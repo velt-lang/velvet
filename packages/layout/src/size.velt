@@ -1,0 +1,394 @@
+// layout (internal): lengths, and how wide a node's content wants to be.
+
+import { columnsWidth } from "./flex";
+import { FIT, LEAST_WIDE, Memo, MOST_WIDE, Past } from "./memo";
+import { MOST, size } from "./sane";
+import { Dim, LayoutStyle } from "./style";
+import { NONE, Tree } from "./tree";
+
+/**
+ * The size of a `measured` node given at most `width` (Infinity: as wide as it likes; 0: as narrow as
+ * it can be, its longest word), as [width, height].
+ */
+export type Measure = (id: i32, width: f64) => [f64, f64];
+
+/** `d` in points, or -1 when it is auto (or a share of a size not known yet, `whole` below 0). */
+export function resolve(d: Dim, whole: f64): f64 {
+  if (d.unit === 1) {
+    return d.value;
+  }
+  if (d.unit !== 2 || whole < 0.0) {
+    return -1.0;
+  }
+  // (Shares of shares may grow without end.)
+  return Math.max(-MOST, Math.min(d.value * whole, MOST));
+}
+
+/** `value` between two limits; below 0: no limit. The lower one wins. */
+export function clamp(value: f64, min: f64, max: f64): f64 {
+  const v = max >= 0.0 && value > max ? max : value;
+  return v < min ? min : v;
+}
+
+/** The width that goes with `height` by the aspect ratio, and the height that goes with `width`. */
+export function wideFor(s: LayoutStyle, height: f64): f64 {
+  return Math.min(height * s.aspect, MOST);
+}
+
+export function highFor(s: LayoutStyle, width: f64): f64 {
+  return Math.min(width / s.aspect, MOST);
+}
+
+export function across(s: LayoutStyle): f64 {
+  return s.paddingLeft + s.paddingRight;
+}
+
+export function down(s: LayoutStyle): f64 {
+  return s.paddingTop + s.paddingBottom;
+}
+
+/** What is remembered of `id`: nothing when it changed. */
+export function memo(t: Tree, id: i32): Memo {
+  const m = t.memo[id];
+  if (t.dirty[id]) {
+    t.dirty[id] = false;
+    t.changed[id] = false;
+    m.reset();
+  }
+  return m;
+}
+
+/** `n`, or the first box after it in `id` when `n` has none: contents nodes are opened up. */
+function box(t: Tree, id: i32, from: i32): i32 {
+  let n = from;
+  while (n !== NONE && t.contents[n]) {
+    t.x[n] = 0.0;
+    t.y[n] = 0.0;
+    memo(t, n);
+    n = t.first[n] !== NONE ? t.first[n] : after(t, id, n);
+  }
+  return n;
+}
+
+function after(t: Tree, id: i32, from: i32): i32 {
+  let n = from;
+  while (t.next[n] === NONE) {
+    n = t.parent[n];
+    if (n === id) {
+      return NONE;
+    }
+  }
+  return t.next[n];
+}
+
+/** The boxes laid out as `id`'s children, those of its `contents` children among them. */
+export function firstBox(t: Tree, id: i32): i32 {
+  return box(t, id, t.first[id]);
+}
+
+export function nextBox(t: Tree, id: i32, n: i32): i32 {
+  return box(t, id, after(t, id, n));
+}
+
+/** The box `id` is laid out in. */
+export function boxParent(t: Tree, id: i32): i32 {
+  let n = t.parent[id];
+  while (n !== NONE && t.contents[n]) {
+    n = t.parent[n];
+  }
+  return n;
+}
+
+/**
+ * The parent asks something of `id` that is remembered once only. `other`: in place of another answer.
+ * When its parent still builds on that one, a change of `id` can't be weighed by its answers alone.
+ */
+export function asks(t: Tree, id: i32, other: bool): void {
+  const p = boxParent(t, id);
+  if (p === NONE) {
+    return;
+  }
+  const [m, up] = [t.memo[id], t.memo[p]];
+  if (other && (m.asked === up.run || up.autoWidth >= 0.0 && m.asked >= up.autoRun)) {
+    up.lost = true;
+  }
+  m.asked = up.run;
+}
+
+/** The size of the text `id`, its padding included, in a box `width` wide. */
+export function textSize(t: Tree, id: i32, width: f64, measure: Measure): [f64, f64] {
+  const m = memo(t, id);
+  const [pads, high] = [across(t.style[id]), down(t.style[id])];
+  const room = Math.max(0.0, width - pads);
+  if (m.most >= 0.0 && width >= m.most) {
+    return [m.most, m.mostTall + high];
+  }
+  if (room >= m.aLow && room <= m.aHigh) {
+    return [m.aWide + pads, m.aTall + high];
+  }
+  if (room >= m.bLow && room <= m.bHigh) {
+    return [m.bWide + pads, m.bTall + high];
+  }
+  const past = m.past;
+  if (past !== null) {
+    for (const p of past) {
+      if (p.what === FIT && room >= p.a && room <= p.b) {
+        return [p.size + pads, p.height + high];
+      }
+    }
+  }
+  m.count(t.before);
+  t.runs += 1;
+  m.run = t.runs;
+  if (m.past !== null && m.bHigh >= 0.0) {
+    const p = new Past();
+    [p.what, p.a, p.b, p.size, p.height] = [FIT, m.bLow, m.bHigh, m.bWide, m.bTall];
+    m.keep(p);
+  }
+  t.visits += 1;
+  const [wide, tall] = measure(id, room);
+  const [w, h] = [size(wide), size(tall)];
+  m.bLow = m.aLow;
+  m.bHigh = m.aHigh;
+  m.bWide = m.aWide;
+  m.bTall = m.aTall;
+  m.aLow = Math.min(w, room);
+  m.aHigh = room;
+  m.aWide = w;
+  m.aTall = h;
+  return [w + pads, h + high];
+}
+
+/**
+ * The width `id`'s content asks for, padding included: all it likes (`most`), or the least it can do
+ * with. `within` is the height inside it, -1 when that isn't known; few contents care.
+ */
+export function contentWidth(t: Tree, id: i32, most: bool, within: f64, measure: Measure): f64 {
+  const m = memo(t, id);
+  if (m.leans && m.within !== within) {
+    keepWidth(m, MOST_WIDE, m.most);
+    keepWidth(m, LEAST_WIDE, m.least);
+    m.least = -1.0;
+    m.most = -1.0;
+    m.leans = false;
+  }
+  const known = most ? m.most : m.least;
+  if (known >= 0.0) {
+    return known;
+  }
+  const past = m.pastWidth(most ? MOST_WIDE : LEAST_WIDE, within);
+  if (past >= 0.0) {
+    m.leans = true;
+    m.within = within;
+    if (most) {
+      m.most = past;
+    } else {
+      m.least = past;
+    }
+    return past;
+  }
+  t.visits += 1;
+  const s = t.style[id];
+  let w = 0.0;
+  if (t.measured[id]) {
+    const [wide, high] = measure(id, most ? Infinity : 0.0);
+    w = size(wide);
+    if (most) {
+      m.mostTall = size(high);
+    }
+  } else if (most && !s.row && (s.wrap || s.wrapReverse)) {
+    m.leans = true;
+    w = columnsWidth(t, id, within, measure);
+  } else {
+    const wraps = s.wrap || s.wrapReverse;
+    const add = s.row && (most || !wraps);
+    let capped = false;
+    const gap = s.columnGap >= 0.0 ? s.columnGap : s.gap;
+    let count = 0.0;
+    for (let k = firstBox(t, id); k !== NONE; k = nextBox(t, id, k)) {
+      if (!t.style[k].absolute) {
+        const one = share(t, id, k, most, within, wraps, measure);
+        const ks = t.style[k];
+        capped = capped || ks.basis.unit === 1 || ks.marginLeft < 0.0 || ks.marginRight < 0.0;
+        w = add ? w + one : Math.max(w, one);
+        count += 1.0;
+      }
+    }
+    if (add && count > 1.0) {
+      w += gap * (count - 1.0);
+    }
+    w = Math.max(0.0, w);
+    if (capped && most && s.row && wraps) {
+      // A basis below the content, or a margin below 0, doesn't help a line of its own.
+      w = Math.max(w, contentWidth(t, id, false, within, measure) - across(s));
+    }
+  }
+  w += across(s);
+  if (most) {
+    m.most = w;
+  } else {
+    m.least = w;
+  }
+  m.within = within;
+  return w;
+}
+
+function keepWidth(m: Memo, what: i32, width: f64): void {
+  if (width >= 0.0 && m.pastWidth(what, m.within) < 0.0) {
+    const p = new Past();
+    [p.what, p.a, p.size] = [what, m.within, width];
+    m.keep(p);
+  }
+}
+
+/** What the child `k` adds to `contentWidth`, its margins included (9.9.3). */
+function share(
+  t: Tree,
+  id: i32,
+  k: i32,
+  most: bool,
+  within: f64,
+  wraps: bool,
+  measure: Measure,
+): f64 {
+  const s = t.style[k];
+  const margins = marginLeft(s) + marginRight(s);
+  let w = resolve(s.width, -1.0);
+  let ratio = -1.0;
+  if (w < 0.0) {
+    let h = resolve(s.height, within);
+    if (h < 0.0 && within >= 0.0 && t.style[id].row && !wraps && stretches(t, id, k)) {
+      h = within - marginTop(s) - marginBottom(s);
+    }
+    h = h >= 0.0 ? heightOf(s, h, within) : h;
+    w = widthAt(t, k, h, within, most, measure);
+    ratio = s.aspect > 0.0 && h >= 0.0 ? w : -1.0;
+    if (s.aspect > 0.0 || t.memo[k].leans) {
+      t.memo[id].leans = true;
+    }
+  }
+  if (t.style[id].row && s.basis.unit === 1 && (most || !wraps)) {
+    // Not larger than its basis unless it grows, not smaller unless it shrinks.
+    w = s.grow === 0.0 ? Math.min(w, s.basis.value) : w;
+    w = s.shrink === 0.0 ? Math.max(w, s.basis.value) : w;
+    if (s.minWidth.unit === 0 && !cuts(s)) {
+      const least = ratio >= 0.0 ? ratio : contentWidth(t, k, false, -1.0, measure);
+      w = Math.max(w, s.width.unit === 1 ? Math.min(least, s.width.value) : least);
+    }
+  }
+  w = clamp(w, resolve(s.minWidth, -1.0), resolve(s.maxWidth, -1.0));
+  return Math.max(w, across(s)) + margins;
+}
+
+/** `w` within `s`'s limits, `whole` being the width its parent has inside. */
+export function widthOf(s: LayoutStyle, w: f64, whole: f64): f64 {
+  const all = whole < Infinity ? whole : -1.0;
+  return Math.max(across(s), clamp(w, resolve(s.minWidth, all), resolve(s.maxWidth, all)));
+}
+
+export function heightOf(s: LayoutStyle, h: f64, whole: f64): f64 {
+  return Math.max(down(s), clamp(h, resolve(s.minHeight, whole), resolve(s.maxHeight, whole)));
+}
+
+/** Its content counts for nothing in its least size: it can cut it off. */
+export function cuts(s: LayoutStyle): bool {
+  return s.clip || s.scrollX || s.scrollY;
+}
+
+/**
+ * The width that `k`'s aspect ratio gives it when it is `height` high, or its content when that isn't
+ * known (-1); when its style says that height, no less than its content's least unless it cuts that off. `whole` is what shares of a
+ * height are of.
+ */
+export function widthAt(
+  t: Tree,
+  k: i32,
+  height: f64,
+  whole: f64,
+  most: bool,
+  measure: Measure,
+): f64 {
+  const s = t.style[k];
+  if (s.aspect <= 0.0) {
+    return contentWidth(
+      t,
+      k,
+      most,
+      height >= 0.0 ? Math.max(0.0, height - down(s)) : -1.0,
+      measure,
+    );
+  }
+
+  if (height >= 0.0) {
+    const w = wideFor(s, height);
+    if (s.height.unit === 0 || s.minWidth.unit !== 0 || cuts(s)) {
+      return w;
+    }
+    return Math.max(w, contentWidth(t, k, false, Math.max(0.0, height - down(s)), measure));
+  }
+  return ratioLimits(s, contentWidth(t, k, most, -1.0, measure), whole);
+}
+
+/** Whether `k` would be as large as its line in `id` on the cross axis. */
+export function stretches(t: Tree, id: i32, k: i32): bool {
+  const [p, s] = [t.style[id], t.style[k]];
+  if ((s.alignSelf >= 0 ? s.alignSelf : p.align) !== 0) {
+    return false;
+  }
+  return p.row
+    ? s.height.unit === 0 && !s.autoTop && !s.autoBottom
+    : s.width.unit === 0 && !s.autoLeft && !s.autoRight;
+}
+
+export function marginLeft(s: LayoutStyle): f64 {
+  return s.autoLeft ? 0.0 : s.marginLeft;
+}
+
+export function marginTop(s: LayoutStyle): f64 {
+  return s.autoTop ? 0.0 : s.marginTop;
+}
+
+export function marginRight(s: LayoutStyle): f64 {
+  return s.autoRight ? 0.0 : s.marginRight;
+}
+
+export function marginBottom(s: LayoutStyle): f64 {
+  return s.autoBottom ? 0.0 : s.marginBottom;
+}
+
+/**
+ * The width `id` takes by itself with `space` for it: its content's, but no more than there is, and
+ * what the limits of its height (shares of them of `whole`) allow by its aspect ratio.
+ */
+export function fitWidth(
+  t: Tree,
+  id: i32,
+  space: f64,
+  within: f64,
+  whole: f64,
+  measure: Measure,
+): f64 {
+  const m = memo(t, id);
+  // (Below 0 would be read as never asked.)
+  const room = Math.max(0.0, space);
+  let w = contentWidth(t, id, true, within, measure);
+  if (w > room) {
+    // A line of text wider than the room is a word that can't break: that is its least width too.
+    if (t.measured[id]) {
+      w = Math.max(room, textSize(t, id, room, measure)[0]);
+      asks(t, id, m.room >= 0.0 && m.room !== room);
+      m.room = room;
+      m.fitted = w;
+    } else {
+      w = Math.max(room, contentWidth(t, id, false, within, measure));
+    }
+  }
+  const s = t.style[id];
+  return s.aspect > 0.0 ? ratioLimits(s, w, whole) : w;
+}
+
+/** `w` within what the limits of the height allow by the aspect ratio. */
+export function ratioLimits(s: LayoutStyle, w: f64, whole: f64): f64 {
+  const low = wideFor(s, Math.max(resolve(s.minHeight, whole), down(s)));
+  return clamp(w, low, wideFor(s, resolve(s.maxHeight, whole)));
+}
