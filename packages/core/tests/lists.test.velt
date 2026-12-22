@@ -1,0 +1,229 @@
+// `For`: which elements move, the live index, the empty state.
+import { component, elements, For, onCleanup, scope, signal, Stage } from "../src/lib";
+import { longestRun } from "../src/runs";
+import { liveNodes } from "veltui-reactive";
+import { describe, expect, it } from "velt/test";
+
+/** The same shuffles every run. */
+class Random {
+  #state: i64;
+
+  constructor(seed: i64) {
+    this.#state = seed;
+  }
+
+  below(n: i64): i64 {
+    this.#state = (this.#state * 1103515245 + 12345) % 2147483648;
+    return (this.#state / 65536) % n;
+  }
+
+  shuffled(items: i64[]): i64[] {
+    const out = items.slice();
+    for (let i: i64 = out.length - 1; i > 0; i--) {
+      const j = this.below(i + 1);
+      const x = out[i];
+      out[i] = out[j];
+      out[j] = x;
+    }
+    return out;
+  }
+}
+
+/** The length of the longest increasing run, the slow and plain way. */
+function plainLongest(places: i64[]): i64 {
+  const best: i64[] = [];
+  let longest: i64 = 0;
+  for (let i = 0; i < places.length; i++) {
+    let n: i64 = 1;
+    for (let j = 0; j < i; j++) {
+      if (places[j] < places[i] && best[j] + 1 > n) {
+        n = best[j] + 1;
+      }
+    }
+    best.push(n);
+    longest = n > longest ? n : longest;
+  }
+  return longest;
+}
+
+function upTo(n: i64): i64[] {
+  const out: i64[] = [];
+  for (let i: i64 = 0; i < n; i++) {
+    out.push(i);
+  }
+  return out;
+}
+
+const Rows = component<{ items: () => i64[] }>(({ props }) => (
+  <view>
+    <text>top</text>
+    <For each={props.items} by={(n) => n} empty={() => <text>none</text>}>
+      {(n) => <text>{n}</text>}
+    </For>
+    <text>end</text>
+  </view>
+));
+
+function rows(items: i64[]): string {
+  const inside = items.length === 0 ? "text(none)" : items.map((n) => `text(${n})`).join(" ");
+  return `view[text(top) ${inside} text(end)]`;
+}
+
+describe("For", () => {
+  it("longestRun marks one longest increasing run, and never what is new (-1)", () => {
+    const random = new Random(7);
+    for (let round = 0; round < 200; round++) {
+      const count = random.below(12);
+      const places = random.shuffled(upTo(count));
+      const stays = longestRun(places);
+      const kept = places.filter((_, i) => stays[i]);
+      expect(kept.every((p, i) => i === 0 || kept[i - 1] < p)).toBe(true);
+      expect(kept.length as i64).toBe(plainLongest(places));
+    }
+    expect(longestRun([-1, 2, -1, 0, 1]).join(",")).toBe("false,false,false,true,true");
+  });
+
+  it("moves the fewest elements that give the new order", () => {
+    const own = scope();
+    const items = own.run(() => signal<i64[]>(upTo(8)));
+    const s = new Stage(300.0, 100.0, 1.0, () => <Rows items={() => items.value} />);
+    const moves = (next: i64[]): i64 => {
+      items.value = next;
+      const before = elements.moves;
+      s.update();
+      expect(s.dump()).toBe(rows(next));
+      return elements.moves - before;
+    };
+    // The first to the end: every other one stays.
+    expect(moves([1, 2, 3, 4, 5, 6, 7, 0])).toBe(1);
+    expect(moves([0, 1, 2, 3, 4, 5, 6, 7])).toBe(1);
+    // Two change places, one goes, one comes.
+    expect(moves([0, 6, 2, 3, 4, 5, 1, 7])).toBe(2);
+    expect(moves([0, 6, 2, 9, 4, 5, 1, 7])).toBe(0);
+    expect(moves([7, 1, 5, 4, 9, 2, 6, 0])).toBe(7);
+    s.dispose();
+    own.dispose();
+  });
+
+  it("shuffles of 100 rows, some gone and some new, move all but a longest run", () => {
+    const own = scope();
+    const items = own.run(() => signal<i64[]>(upTo(100)));
+    const random = new Random(42);
+    const s = new Stage(300.0, 100.0, 1.0, () => <Rows items={() => items.value} />);
+    for (let round = 0; round < 30; round++) {
+      const old = items.value;
+      const next = random.shuffled(upTo(120)).slice(0, 100);
+      const kept = next.filter((n) => old.includes(n));
+      const fewest = (kept.length as i64) - plainLongest(kept.map((n) => old.indexOf(n) as i64));
+      items.value = next;
+      const before = elements.moves;
+      s.update();
+      expect(elements.moves - before).toBe(fewest);
+      expect(s.dump()).toBe(rows(next));
+    }
+    s.dispose();
+    own.dispose();
+  });
+
+  it("the index is live, and costs nothing when it isn't read", () => {
+    const own = scope();
+    const items = own.run(() => signal<string[]>(["a", "b", "c"]));
+    let runs: i64 = 0;
+    const s = new Stage(300.0, 100.0, 1.0, () => (
+      <view>
+        <For each={() => items.value} by={(t) => t}>
+          {(t, index) => (
+            <text>
+              {() => {
+                runs += 1;
+                return index() + 1;
+              }}
+              {t}
+            </text>
+          )}
+        </For>
+      </view>
+    ));
+    expect(s.dump()).toBe("view[text(1a) text(2b) text(3c)]");
+    items.value = ["a", "c", "b", "d"];
+    s.update();
+    expect(s.dump()).toBe("view[text(1a) text(2c) text(3b) text(4d)]");
+    // "a" kept its place: its text wasn't made again.
+    expect(runs).toBe(6);
+    items.value = ["b", "a"];
+    s.update();
+    expect(s.dump()).toBe("view[text(1b) text(2a)]");
+    s.dispose();
+    const before = liveNodes();
+    const plain = new Stage(300.0, 100.0, 1.0, () => (
+      <For each={() => items.value} by={(t) => t}>
+        {(t) => <text>{t}</text>}
+      </For>
+    ));
+    // The stage's scope, the list's scope and effect, a scope for each row.
+    expect(liveNodes() - before).toBe(3 + 2);
+    plain.dispose();
+    own.dispose();
+  });
+
+  it("shows the empty state while there are no items, and leaves nothing behind", () => {
+    const [nodes, live] = [liveNodes(), elements.tree.live];
+    const own = scope();
+    const items = own.run(() => signal<i64[]>([]));
+    let [made, ended]: [i64, i64] = [0, 0];
+    const s = new Stage(300.0, 100.0, 1.0, () => (
+      <view>
+        <For
+          each={() => items.value}
+          by={(n) => n}
+          empty={() => {
+            made += 1;
+            onCleanup(() => {
+              ended += 1;
+            });
+            return <text>nothing yet</text>;
+          }}
+        >
+          {(n, index) => (
+            <text>
+              {n} at {index}
+            </text>
+          )}
+        </For>
+      </view>
+    ));
+    expect(s.dump()).toBe("view[text(nothing yet)]");
+    items.value = [];
+    s.update();
+    expect(made).toBe(1);
+    items.value = [5];
+    s.update();
+    expect(s.dump()).toBe("view[text(5 at 0)]");
+    expect(ended).toBe(1);
+    items.value = [];
+    s.update();
+    expect(s.dump()).toBe("view[text(nothing yet)]");
+    s.dispose();
+    own.dispose();
+    expect(ended).toBe(2);
+    expect(liveNodes()).toBe(nodes);
+    expect(elements.tree.live).toBe(live);
+  });
+
+  it("two items with one key are an error that leaves the list as it was", () => {
+    const own = scope();
+    const items = own.run(() => signal<i64[]>([1, 2]));
+    const s = new Stage(300.0, 100.0, 1.0, () => <Rows items={() => items.value} />);
+    const [nodes, live] = [liveNodes(), elements.tree.live];
+    items.value = [3, 4, 3];
+    expect(() => s.update()).toThrow("two items have the key 3");
+    expect(s.dump()).toBe(rows([1, 2]));
+    expect(liveNodes()).toBe(nodes);
+    expect(elements.tree.live).toBe(live);
+    items.value = [2, 5];
+    s.update();
+    expect(s.dump()).toBe(rows([2, 5]));
+    s.dispose();
+    own.dispose();
+  });
+});
