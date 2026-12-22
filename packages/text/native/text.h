@@ -104,10 +104,15 @@ typedef struct vtext_options {
 // UTF-8 `text`, shaped and broken into lines. What every implementation must promise:
 // - `runs` cover the text (at least one run, even of no text), and two next to each other differ. Letters
 //   are joined across them where the fonts allow it.
-// - A line is at most `width` points wide (0 or less: no limit), not counting the white space at its
-//   end; a text measured at a width fits it again. Only a letter wider than `width` goes over it.
-//   Lines break where Unicode's UAX 14 allows (Thai and the like by their words), and between two
-//   graphemes when a word is wider than the line.
+// - A line is at most `width` points wide (0 or less: no limit), from its leftmost glyph's `x` to the
+//   rightmost `x` + `advance`, but for the white space at its end (common.h `vtext_is_space`); the spacing
+//   after its last letter counts. Only a grapheme wider than `width` goes over it.
+// - Lines are filled one after another, each with all that fits by that sum: a text laid out again at the
+//   width of its widest line has the same lines. Sums of another kind (the OS's own, rounded, or of a
+//   hyphen by itself) may propose a line's end, not decide it.
+// - Lines break where Unicode's UAX 14 allows (Thai and the like by their words; systems differ a little
+//   beside spaces), and between two graphemes when a word is wider than the line.
+// - The work grows in step with the length of the text, in one paragraph or in many.
 // - Each of \n, \r\n, \r, \v, \f, U+0085, U+2028 and U+2029 ends a line. They, tabs and other control
 //   characters have no picture: no glyph, or one that draws nothing.
 // - Each paragraph is ordered by Unicode's bidirectional algorithm, a wrapped line's last white space
@@ -127,6 +132,13 @@ typedef struct vtext_options {
 // - An empty text is one line without glyphs.
 vtext_layout *vtext_layout_new(const char *text, int64_t bytes, const vtext_run *runs, int32_t count,
                                const char *language, vtext_options options);
+
+// The width of the widest part of the text that no line breaks (between two breaks, or two places for a
+// hyphen, which counts), without the white space after it: `vtext_layout_new` with that `width` breaks
+// no word but at a hyphen. Without `wrap`, of the widest line. `width` and `max_lines` don't matter.
+double vtext_min_width(const char *text, int64_t bytes, const vtext_run *runs, int32_t count,
+                       const char *language, vtext_options options);
+
 vtext_info vtext_layout_info(vtext_layout *l);
 void vtext_layout_copy(vtext_layout *l, vtext_glyph *glyphs, vtext_place *places, vtext_line *lines);
 void vtext_layout_free(vtext_layout *l);
@@ -138,9 +150,11 @@ enum {
 };
 
 // Fills `into`, a byte for each UTF-16 index of `text` and one for its end, with VTEXT_GRAPHEME and so
-// on. Graphemes are Unicode's extended ones (UAX 29): emoji sequences, flags, letters with their marks and
-// \r\n are one. Words are UAX 29's, but Chinese, Japanese, Thai and the like are parted by a dictionary, so
-// two systems may differ in those.
+// on. Graphemes: \r\n is one, a newline or another control never joins what is beside it, and a letter with
+// its marks (Thai's and Lao's AM too), a Hangul syllable, a flag and an emoji sequence are one each. In rarer
+// cases (Indic conjuncts) it is what the system says, which follows some version of UAX 29.
+// Words are the system's: letters and digits that belong together are one, by a dictionary in Chinese,
+// Japanese, Thai and the like. Two systems may differ in them.
 void vtext_breaks(const char *text, int64_t bytes, uint8_t *into);
 
 // Draws a glyph `scale` pixels a point, `quarter` quarters of a pixel to the right of its origin;
