@@ -1,0 +1,85 @@
+// gpu (internal): `Read`, memory on its way back from the GPU.
+
+import { Ptr } from "velt/ffi";
+import * as c from "./native";
+import { lastError } from "./device";
+
+/** A copy the GPU was asked for. It holds the values of the moment it was made. */
+export class Read {
+  #ptr: Ptr<c.vgpu_read>;
+
+  constructor(ptr: Ptr<c.vgpu_read> | null) {
+    if (ptr === null) {
+      throw new Error(`gpu: cannot read back: ${lastError()}`);
+    }
+    this.#ptr = ptr;
+  }
+
+  /** Waits for the GPU, and keeps the thread meanwhile. */
+  wait(): void {
+    // SAFETY: a live read (so in every method below).
+    if (unsafe { c.vgpu_read_wait(this.#ptr) } < 0) {
+      throw new Error(`gpu: cannot read back: ${lastError()}`);
+    }
+  }
+
+  /** Resolves when the GPU is done; the thread does other things meanwhile. */
+  async done(): Promise<void> {
+    for (;;) {
+      // SAFETY: as in `wait`.
+      const state = unsafe { c.vgpu_read_done(this.#ptr) };
+      if (state < 0) {
+        throw new Error(`gpu: cannot read back: ${lastError()}`);
+      }
+      if (state > 0) {
+        return;
+      }
+      // Nothing tells us: wgpu calls back only when asked whether the GPU is done.
+      await sleep(1);
+    }
+  }
+
+  bytes(count: i64): u8[] {
+    const out: u8[] = new Array<u8>(count).fill(0);
+    // SAFETY: a finished read; `out` has room for what is asked (so in the three below).
+    const failed = unsafe { c.vgpu_read_take$u8(this.#ptr, out, count as u64) };
+    return this.#given(out, failed);
+  }
+
+  integers(count: i64): u32[] {
+    const out: u32[] = new Array<u32>(count).fill(0);
+    // SAFETY: as `bytes`.
+    const failed = unsafe { c.vgpu_read_take$u32(this.#ptr, out, (count * 4) as u64) };
+    return this.#given(out, failed);
+  }
+
+  floats(count: i64): f32[] {
+    const out: f32[] = new Array<f32>(count).fill(0.0);
+    // SAFETY: as `bytes`.
+    const failed = unsafe { c.vgpu_read_take$f32(this.#ptr, out, (count * 4) as u64) };
+    return this.#given(out, failed);
+  }
+
+  /** Half floats, as whole ones. */
+  halves(count: i64): f32[] {
+    const out: f32[] = new Array<f32>(count).fill(0.0);
+    // SAFETY: as `bytes`.
+    const failed = unsafe { c.vgpu_read_take_halves(this.#ptr, out, count as u64) };
+    return this.#given(out, failed);
+  }
+
+  #given<T>(out: T[], failed: i32): T[] {
+    if (failed !== 0) {
+      throw new Error(`gpu: cannot read back: ${lastError()}`);
+    }
+    return out;
+  }
+
+  /** Once, at any time: also before the GPU is done. */
+  [Symbol.dispose](): void {
+    // SAFETY: live until now.
+    unsafe {
+      c.vgpu_read_free(this.#ptr);
+    }
+  }
+}
