@@ -7,13 +7,18 @@ import {
   Format,
   Pass,
   Pipeline,
+  Resource,
   Sampler,
   submit,
   Texture,
+  TextureUse,
 } from "veltui-gpu";
 import { Color } from "./color";
 import { INSTANCE, Layer, Scene } from "./scene";
 import { LAYER_SHADER, SHADER } from "./shader";
+
+/** Bindings made for these textures; they stay while each frame needs them. */
+type Bound = { textures: Texture[]; bindings: Bindings; frame: i64 };
 
 /** Draws scenes. One per target format; it keeps its buffers from frame to frame. */
 export class Renderer {
@@ -22,64 +27,115 @@ export class Renderer {
   #sampler: Sampler = new Sampler();
   #view: Buffer = new Buffer(16, BufferUse.Uniform);
   #data: Buffer;
-  #bindings: Bindings | null = null;
+  #more: Buffer;
+  /** Bound where a draw call has no texture for the shader's: no such page, no large image. */
+  #none: Texture = Texture.create(1, 1, Format.Rgba8, TextureUse.Sampled);
+  #bound: Bound[] = [];
+  #frame: i64 = 0;
   #layerData: Buffer[] = [];
 
   constructor(format: i32 = Format.Bgra8) {
     this.#items = Pipeline.render(SHADER, { format, strip: true });
     this.#layers = Pipeline.render(LAYER_SHADER, { format, strip: true });
     this.#data = new Buffer(1024 * INSTANCE * 4, BufferUse.Storage);
+    this.#more = new Buffer(4096, BufferUse.Storage);
   }
 
-  /** Draws `scene` over `background` into `target`, and submits it. */
+  /**
+   * Draws `scene` over `background` into `target`, and submits it. Throws when it needs a texture or
+   * an image that is disposed; nothing is drawn then, and the next frame can be.
+   */
   render(scene: Scene, target: Texture, background: Color): void {
+    this.#frame += 1;
     scene.finish();
     this.#upload(scene, target);
-    const a = background.a;
-    const pass = new Pass({
-      color: target,
-      clear: { r: background.r * a, g: background.g * a, b: background.b * a, a },
-    });
-    const temporary: Bindings[] = [];
-    let layers = 0;
-    for (const b of scene.batches) {
-      const bindings = this.#bindings;
-      if (b.count > 0 && bindings !== null) {
+    const layers: Bindings[] = [];
+    try {
+      // All that can fail goes before the pass, which would stay open.
+      const items: (Bindings | null)[] = [];
+      for (const b of scene.batches) {
+        const pages = scene.atlas.textures(b.masks, b.colors, this.#none);
+        items.push(b.count > 0 ? this.#bindings([...pages, b.texture ?? this.#none]) : null);
+        if (b.layer !== null) {
+          layers.push(this.#layer(b.layer, layers.length, target));
+        }
+      }
+      this.#draw(scene, items, layers, target, background);
+    } finally {
+      for (const l of layers) {
+        l.dispose();
+      }
+      this.#drop((b) => b.frame !== this.#frame);
+    }
+  }
+
+  #draw(
+    scene: Scene,
+    items: readonly (Bindings | null)[],
+    layers: readonly Bindings[],
+    target: Texture,
+    background: Color,
+  ): void {
+    const { r, g, b, a } = background;
+    const pass = new Pass({ color: target, clear: { r: r * a, g: g * a, b: b * a, a } });
+    let layer = 0;
+    for (let i = 0; i < items.length; i++) {
+      const [batch, bindings] = [scene.batches[i], items[i]];
+      if (bindings !== null) {
         pass.pipeline(this.#items);
         pass.bind(0, bindings);
-        pass.draw(4, b.count as i32, 0, b.first as i32);
+        pass.draw(4, batch.count as i32, 0, batch.first as i32);
       }
-      const l = b.layer;
-      if (l !== null) {
-        const own = this.#layer(l, layers, target);
-        temporary.push(own);
+      if (batch.layer !== null) {
         pass.pipeline(this.#layers);
-        pass.bind(0, own);
+        pass.bind(0, layers[layer]);
         pass.draw(4);
-        layers += 1;
+        layer += 1;
       }
     }
     pass.end();
     submit();
-    for (const t of temporary) {
-      t.dispose();
+  }
+
+  #bindings(textures: Texture[]): Bindings {
+    for (const b of this.#bound) {
+      if (b.textures.every((t, i) => t === textures[i])) {
+        b.frame = this.#frame;
+        return b.bindings;
+      }
     }
+    const first: Resource[] = [this.#data, this.#more, this.#view, this.#sampler];
+    const bindings = this.#items.bind(0, [...first, ...textures]);
+    this.#bound.push({ textures, bindings, frame: this.#frame });
+    return bindings;
+  }
+
+  #drop(which: (b: Bound) => bool): void {
+    for (const b of this.#bound) {
+      if (which(b)) {
+        b.bindings.dispose();
+      }
+    }
+    this.#bound = this.#bound.filter((b) => !which(b));
   }
 
   #upload(scene: Scene, target: Texture): void {
-    const bytes = (scene.data.length as i64) * 4;
-    if (bytes > this.#data.size) {
-      this.#data.dispose();
-      this.#data = new Buffer(bytes * 2, BufferUse.Storage);
-      this.#bindings?.dispose();
-      this.#bindings = null;
-    }
-    if (this.#bindings === null) {
-      const { masks, colors } = scene.atlas;
-      this.#bindings = this.#items.bind(0, [this.#data, this.#view, masks, colors]);
-    }
+    this.#data = this.#roomFor(scene.data, this.#data);
+    this.#more = this.#roomFor(scene.more, this.#more);
     this.#view.write([target.width as f32, target.height as f32, 0.0, 0.0]);
     this.#data.write(scene.data);
+    this.#more.write(scene.more);
+  }
+
+  /** `buffer`, or a larger one in its place when `data` doesn't fit. */
+  #roomFor(data: readonly f32[], buffer: Buffer): Buffer {
+    const bytes = (data.length as i64) * 4;
+    if (bytes <= buffer.size) {
+      return buffer;
+    }
+    buffer.dispose();
+    this.#drop((_) => true);
+    return new Buffer(bytes * 2, BufferUse.Storage);
   }
 
   #layer(l: Layer, index: f64, target: Texture): Bindings {
