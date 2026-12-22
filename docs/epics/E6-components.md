@@ -1,0 +1,80 @@
+# E6: the component model is SignalX's
+
+**Decided by the user, 2026-12-22:** `<text>{count.value}</text>` updates, as in SignalX. We follow SignalX's
+component model and its names; where this file and SignalX differ in the way something is written, ask.
+SignalX's source is in `~/dev/sigx/core` (read only): `README.md`, `examples/`, `packages/runtime-core/src`
+(`component-types.ts`, `component-lifecycle.ts`, `renderer.ts`, `scheduler.ts`, `error-scope.ts`,
+`use-data.ts`, `di/`, `utils/slots.ts`).
+
+```tsx
+type TodoProps = { todo: Todo; onDone: (id: i64) => void };
+
+export const TodoRow = component<TodoProps>(({ props, signal, onUnmounted }) => {
+  const over = signal(false);                       // setup: runs once
+  return () => (                                    // render: runs again when something it read changes
+    <view style={{ background: over.value ? t.raised : t.surface }} onHover={(e) => { over.value = e.inside; }}>
+      <text>{props.todo.title}</text>
+      {props.todo.done && <text>done</text>}
+      <Button onPress={() => props.onDone(props.todo.id)}>Done</Button>
+    </view>
+  );
+});
+
+export const Todos = component(({ signal }) => {
+  const todos = signal<Todo[]>([]);
+  return () => (
+    <view>
+      {todos.value.length === 0 ? <text>Nothing to do</text> : <text>{todos.value.length} left</text>}
+      {todos.value.map((t) => <TodoRow key={t.id} todo={t} onDone={done} />)}
+    </view>
+  );
+});
+```
+
+## Rules
+
+1. **Setup once, render again.** Setup returns the render function. It runs in an effect of the component's
+   own: only the component that read a changed signal renders again, parents before children, once per frame.
+2. **JSX describes, it doesn't build.** `jsx()` and `jsxComponent()` in a render give light nodes, which are
+   compared with those of the render before; elements are made, changed, moved and freed from that. Nodes
+   live in tables that are used again from render to render, not one object each. Children given to a
+   component are such nodes, so nothing exists before it is shown, context is right, and showing them
+   twice or not at all is harmless.
+3. **Who is the same:** same place among its siblings (or same `key`), and same tag or component. Then the
+   element or component stays, with its state; else the old one ends and a new one starts. Keyed lists move
+   the fewest elements. `null`, `undefined`, `false` and `true` show nothing but keep their place, so
+   `{open && <Panel />}` never shifts its siblings.
+4. **Props stay one object.** Setup may take `props` once; a parent's new render writes the changed fields into
+   that object (`any` access by key: 62 ns for a small one; `Object.assign` on a type parameter is velt
+   #5419) and the component renders again only if a field differs. A new function in an `on…` prop is
+   written but is no reason to render.
+5. **Slots:** what stands between a component's tags is `slots.default?.()`; named ones and ones with a value
+   are given with `slots={{ row: (n) => … }}`. An absent one is `undefined`.
+6. **Names are SignalX's:** `component(setup, { name })`, `signal` in the context and imported, `onMounted`,
+   `onUnmounted`, `onCreated`, `onUpdated`, `ref`, `expose`, `defineInjectable`, `defineProvide`, `errorScope`,
+   `useData`. `onMounted` runs after the first layout, when sizes are known, and before the frame shows.
+7. **Not in SignalX, so not here:** `For`, `Show`, `Switch`, `Boundary`, `resource`, function children as live
+   values. Lists are `map` with `key`, choices are `?:` and `&&`.
+8. **Errors** in setup, render, effects and handlers go to the nearest `errorScope`; what a failed render had
+   begun leaves nothing behind.
+
+## Steps, one commit or more each
+
+| Step | What | Test |
+|---|---|---|
+| 1 | Rules 1 to 4, and `apps/hello`, `apps/bench`, `packages/testkit` and all tests written this way | Random changes: the live tree equals one built from nothing; counts of renders and of touched elements |
+| 2 | Slots, lifecycle, `ref`, `expose`, context | Each by a small component |
+| 3 | `errorScope`, `useData` | Throwing at every place; answers in the wrong order |
+| 4 | Object signals: `signal({ count: 0 })`, read and written as `state.count`, deep, typed as the object. Try `Proxy` first; measure a read. If it can't be typed or is slow, report what Velt would need | `state.list.push(x)`, `state.a.b++`, only readers of that field render |
+| 5 | `use:show`, and `model={() => state.name}` if step 4 allows | |
+
+## Budget (release, quiet moment, `apps/bench`)
+
+| | Before | Allowed |
+|---|---|---|
+| Mount 1,000 rows of 4 elements, each a component | 5.0 ms | 8 ms |
+| One signal, one text, in a small component | 0.004 ms | 0.02 ms |
+| Render a list of 1,000 unchanged row components again | | 1 ms |
+
+No node may cost an allocation on a render that changes nothing, if Velt allows it. Every step has its leak
+test: `liveNodes()` and `elements.tree.live` back where they started.
