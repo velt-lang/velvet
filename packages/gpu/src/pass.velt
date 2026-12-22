@@ -14,38 +14,103 @@ export type PassOptions = {
   depth?: Texture;
   clear?: Clear;
   clearDepth?: f64;
+  /** Of a depth texture with a stencil. */
+  clearStencil?: i32;
+  /** Several colour targets, in the pipeline's order, instead of `color`, `resolve` and `clear`. */
+  targets?: ColorTarget[];
 };
 
-let open = false;
+/**
+ * One of a pass's colour targets. `keep`: a multisampled `texture` that is resolved keeps its samples, so
+ * that a later pass can draw on; without it they are gone, which is faster.
+ */
+export type ColorTarget = { texture: Texture; resolve?: Texture; clear?: Clear; keep?: bool };
 
-function begin(): void {
-  if (open) {
-    throw new Error("gpu: a pass is already open: end it first");
-  }
-  open = true;
+function target(
+  texture: Texture,
+  resolve?: Texture,
+  clear?: Clear,
+  keep: bool = false,
+): c.vgpu_pass_target {
+  return {
+    color: texture.ptr,
+    resolve: resolve?.ptr ?? null,
+    clear: clear !== undefined ? 1 : 0,
+    keep: keep ? 1 : 0,
+    r: clear?.r ?? 0.0,
+    g: clear?.g ?? 0.0,
+    b: clear?.b ?? 0.0,
+    a: clear?.a ?? 0.0,
+  };
 }
 
-/** One pass of drawing. One is open at a time; `end()` it, then `submit()`. */
+/** The number of the open pass, or 0; and how many there were. */
+let open: i64 = 0;
+let passes: i64 = 0;
+
+/**
+ * Throws when a pass is open. That one is ended too: if what drew in it threw, nobody else will, and one
+ * mistake must not stop every pass after it.
+ */
+function ready(): void {
+  if (open !== 0) {
+    close();
+    throw new Error("gpu: a pass is already open: end it first");
+  }
+}
+
+/** The number of the pass that C has just begun: nothing can throw any more. */
+function begun(): i64 {
+  passes += 1;
+  open = passes;
+  return open;
+}
+
+function close(): void {
+  open = 0;
+  // SAFETY: each ends the pass of its kind, if one is open.
+  unsafe {
+    c.vgpu_pass_end();
+    c.vgpu_compute_end();
+  }
+}
+
+/**
+ * One pass of drawing. One is open at a time; `end()` it, then `submit()`. Beginning another first throws,
+ * and ends this one.
+ */
 export class Pass {
+  #id: i64;
+
   constructor(options: PassOptions) {
-    begin();
-    const clear = options.clear;
+    ready();
+    const targets: c.vgpu_pass_target[] = [];
+    for (const t of options.targets ?? []) {
+      targets.push(target(t.texture, t.resolve, t.clear, t.keep ?? false));
+    }
+    const color = options.color;
+    if (color !== undefined && targets.length === 0) {
+      targets.push(target(color, options.resolve, options.clear));
+    }
     const desc: c.vgpu_pass_desc = {
-      color: options.color?.ptr ?? null,
-      resolve: options.resolve?.ptr ?? null,
+      color: null,
+      resolve: null,
       depth: options.depth?.ptr ?? null,
-      clear: clear !== undefined ? 1 : 0,
+      clear: 0,
       clear_depth: options.clearDepth !== undefined ? 1 : 0,
-      r: clear?.r ?? 0.0,
-      g: clear?.g ?? 0.0,
-      b: clear?.b ?? 0.0,
-      a: clear?.a ?? 0.0,
+      r: 0.0,
+      g: 0.0,
+      b: 0.0,
+      a: 0.0,
       depth_value: options.clearDepth ?? 1.0,
+      clear_stencil: options.clearStencil !== undefined ? 1 : 0,
+      stencil_value: (options.clearStencil ?? 0) as u32,
     };
     // SAFETY: live textures; C copies the description.
     unsafe {
-      c.vgpu_pass_begin(desc);
+      c.vgpu_pass_begin_targets(desc, targets, targets.length as i32);
     }
+    this.#id = begun();
   }
 
   pipeline(p: Pipeline): void {
@@ -68,6 +133,22 @@ export class Pass {
     // SAFETY: plain numbers; one outside the target is a validation error.
     unsafe {
       c.vgpu_pass_scissor(x, y, w, h);
+    }
+  }
+
+  /** Draws the whole picture into this rectangle of pixels, depths between `near` and `far`. */
+  viewport(x: f64, y: f64, w: f64, h: f64, near: f64 = 0.0, far: f64 = 1.0): void {
+    // SAFETY: plain numbers; a wrong one is a validation error.
+    unsafe {
+      c.vgpu_pass_viewport(x, y, w, h, near, far);
+    }
+  }
+
+  /** The value the stencil tests that follow compare with, and `Replace` writes (0 at first). */
+  stencil(reference: i32): void {
+    // SAFETY: a plain number.
+    unsafe {
+      c.vgpu_pass_stencil(reference as u32);
     }
   }
 
@@ -100,23 +181,25 @@ export class Pass {
     }
   }
 
+  /** Again, or after another pass has begun, does nothing. */
   end(): void {
-    open = false;
-    // SAFETY: the open pass.
-    unsafe {
-      c.vgpu_pass_end();
+    if (open === this.#id) {
+      close();
     }
   }
 }
 
 /** One pass of computing. */
 export class ComputePass {
+  #id: i64;
+
   constructor() {
-    begin();
+    ready();
     // SAFETY: no pass is open.
     unsafe {
       c.vgpu_compute_begin();
     }
+    this.#id = begun();
   }
 
   /** Runs `p` over `x * y * z` workgroups. */
@@ -138,11 +221,10 @@ export class ComputePass {
     }
   }
 
+  /** Again, or after another pass has begun, does nothing. */
   end(): void {
-    open = false;
-    // SAFETY: the open pass.
-    unsafe {
-      c.vgpu_compute_end();
+    if (open === this.#id) {
+      close();
     }
   }
 }

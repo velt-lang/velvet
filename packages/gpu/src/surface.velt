@@ -2,7 +2,7 @@
 
 import { Ptr } from "velt/ffi";
 import * as c from "./native";
-import { lastError, openGpu } from "./device";
+import { failure, gpuGeneration, gpuLost, openGpu } from "./device";
 import { Texture } from "./texture";
 import { Format } from "./types";
 
@@ -11,6 +11,8 @@ export class Surface {
   #ptr: Ptr<c.vgpu_surface>;
   #width: i32 = 0;
   #height: i32 = 0;
+  /** The device it was sized for. */
+  #device: i32 = 0;
 
   /** `handle`: the platform's `window.surfaceHandle`. */
   constructor(handle: usize) {
@@ -18,7 +20,7 @@ export class Surface {
     // SAFETY: the window's layer, which lives as long as the window; the surface keeps it too.
     const s = unsafe { c.vgpu_surface_new(Ptr.at<void>(handle)) };
     if (s === null) {
-      throw new Error(`gpu: no surface: ${lastError()}`);
+      throw failure("no surface");
     }
     this.#ptr = s;
   }
@@ -32,28 +34,34 @@ export class Surface {
   }
 
   /**
-   * Sizes the surface, in pixels; does nothing when it has that size. Two frames in flight: with
+   * Sizes the surface, in pixels; does nothing when it has that size (and its device wasn't lost). Two frames in flight: with
    * one the CPU waits for the display every frame (docs/spikes/RESULTS.md, S2).
    */
   configure(width: i32, height: i32): void {
-    if (width === this.#width && height === this.#height) {
+    const device = gpuGeneration();
+    if (width === this.#width && height === this.#height && device === this.#device) {
       return;
     }
     // SAFETY: a live surface.
     if (unsafe { c.vgpu_surface_configure(this.#ptr, width, height, Format.Bgra8, 1, 2) } !== 0) {
-      throw new Error(`gpu: cannot size the surface: ${lastError()}`);
+      throw failure("cannot size the surface");
     }
     this.#width = width;
     this.#height = height;
+    this.#device = device;
   }
 
   /**
    * The texture to draw the next frame into; `present()` shows it. Null when there is nothing to
-   * draw to: the window is hidden or covered. Then draw at the next frame event after it shows.
+   * draw to: the window is hidden, minimised or covered, or the display sleeps (known after a second at
+   * most). Then draw at the next frame event after it shows. Asked again before `present()`, it is the same.
    */
   acquire(): Texture | null {
     // SAFETY: a configured surface.
     const t = unsafe { c.vgpu_surface_acquire(this.#ptr) };
+    if (t === null && (gpuLost() || this.#device !== gpuGeneration())) {
+      throw failure("no frame");
+    }
     return t === null ? null : Texture.frame(t, this.#width, this.#height, Format.Bgra8);
   }
 
