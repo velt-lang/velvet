@@ -15,6 +15,8 @@ export const SIGNAL: u8 = 1;
 export const COMPUTED: u8 = 2;
 export const EFFECT: u8 = 3;
 export const SCOPE: u8 = 4;
+/** An effect that runs after the others, and whose nodes stay when it runs again (view.velt). */
+export const VIEW: u8 = 5;
 
 const CLEAN: u8 = 0;
 const CHECK: u8 = 1;
@@ -76,8 +78,10 @@ class Graph {
   tracking: bool = false;
   parent: i32 = NONE;
   queue: i32[] = [];
-  /** Effects that went in a circle, and those that waited beside them: until something changes. */
+  views: i32[] = [];
+  /** What went in a circle, and what waited beside it: until something changes. */
   parked: i32[] = [];
+  parkedViews: i32[] = [];
   depth: i64 = 0;
   flushing: bool = false;
   scheduled: bool = false;
@@ -197,14 +201,42 @@ export function track(id: i32): void {
 
 /** `id`, a source, changed: marks what depends on it, and asks for a flush. */
 export function changed(id: i32): void {
-  if (g.parked.length > 0 && !g.flushing) {
+  unpark();
+  mark(id, DIRTY);
+  if (g.depth === 0 && !g.flushing && waits()) {
+    ask();
+  }
+}
+
+/** `id`, a view, has to run again, whatever it read. */
+export function invalidate(id: i32): void {
+  unpark();
+  if (g.state[id] === CLEAN) {
+    g.views.push(id);
+  }
+  g.state[id] = DIRTY;
+  if (g.depth === 0 && !g.flushing) {
+    ask();
+  }
+}
+
+/** What the limit of a flush stopped gets another try, now that something is different. */
+function unpark(): void {
+  if (g.flushing) {
+    return;
+  }
+  if (g.parked.length > 0) {
     g.queue = g.parked;
     g.parked = [];
   }
-  mark(id, DIRTY);
-  if (g.depth === 0 && !g.flushing && g.queue.length > 0) {
-    ask();
+  if (g.parkedViews.length > 0) {
+    g.views = g.parkedViews;
+    g.parkedViews = [];
   }
+}
+
+function waits(): bool {
+  return g.queue.length > 0 || g.views.length > 0;
 }
 
 function ask(): void {
@@ -229,6 +261,8 @@ function mark(id: i32, state: u8): void {
     if (was === CLEAN) {
       if (g.kind[r] === EFFECT) {
         g.queue.push(r);
+      } else if (g.kind[r] === VIEW) {
+        g.views.push(r);
       } else {
         mark(r, CHECK);
       }
@@ -259,7 +293,7 @@ function settle(id: i32): bool {
       g.state[n] = DIRTY;
       return false;
     }
-    if (g.kind[top] === EFFECT) {
+    if (g.kind[top] === EFFECT || g.kind[top] === VIEW) {
       runEffect(top);
     } else {
       refresh(top);
@@ -386,12 +420,14 @@ export function execute(id: i32): void {
     return;
   }
   const generation = g.generation[id];
-  const broken = disposeOwned(id);
-  if (broken !== null) {
-    report(id, broken);
-  }
-  if (g.generation[id] !== generation) {
-    return;
+  if (g.kind[id] !== VIEW) {
+    const broken = disposeOwned(id);
+    if (broken !== null) {
+      report(id, broken);
+    }
+    if (g.generation[id] !== generation) {
+      return;
+    }
   }
   forgetSources(id);
   g.state[id] = CLEAN;
@@ -567,6 +603,21 @@ export function untrack<T>(fn: () => T): T {
   }
 }
 
+/** Something here owns what is made: `onCleanup` works. */
+export function owned(): bool {
+  return g.parent !== NONE;
+}
+
+/** `id`, an effect or view, is what runs now. */
+export function running(id: i32): bool {
+  return g.current === id;
+}
+
+/** Something that runs now would run again for a signal read here. */
+export function reading(): bool {
+  return g.current !== NONE && g.tracking;
+}
+
 /** What owns new nodes now; `what` was called, and needs one. */
 export function current(what: string): i32 {
   if (g.parent === NONE) {
@@ -640,15 +691,16 @@ export function batch<T>(fn: () => T): T {
     return fn();
   } finally {
     g.depth -= 1;
-    if (g.depth === 0 && !g.flushing && g.queue.length > 0) {
+    if (g.depth === 0 && !g.flushing && waits()) {
       ask();
     }
   }
 }
 
 /**
- * Runs the effects whose sources changed, and those they make run; how many ran. An effect's error
- * goes to the `onError` around it; one without is thrown, the first of them, when all have run.
+ * Runs the effects whose sources changed, then the views, the outer ones before those in them, and
+ * so on with what those change; how many ran. An error goes to the `onError` around what threw it;
+ * one without is thrown, the first of them, when all have run.
  */
 export function flush(): i64 {
   if (g.flushing) {
@@ -657,23 +709,56 @@ export function flush(): i64 {
   g.flushing = true;
   g.scheduled = false;
   g.ran = 0;
-  let rounds: i64 = 0;
-  while (g.queue.length > 0) {
-    rounds += 1;
-    if (rounds > MAX_ROUNDS) {
-      // They still wait, and follow what they read; but each flush going round again helps nobody.
-      g.parked = g.queue;
+  // Times all views that waited had their turn, and times effects made effects run since a view did.
+  let [rounds, waves]: [i64, i64] = [0, 0];
+  let views: i32[] = [];
+  let at: i64 = 0;
+  // Effects in a view that waits: it may end them.
+  let held: i32[] = [];
+  for (;;) {
+    while (g.queue.length > 0 && waves <= MAX_ROUNDS) {
+      waves += 1;
+      const now = g.queue;
       g.queue = [];
+      for (const id of now) {
+        // An effect disposed since it was queued is CLEAN; so is a new one with its index.
+        if (g.kind[id] !== EFFECT || g.state[id] === CLEAN) {
+          continue;
+        }
+        if (inWaitingView(id)) {
+          held.push(id);
+        } else {
+          runEffect(id);
+        }
+      }
+    }
+    if (at === views.length && g.views.length > 0) {
+      rounds += 1;
+      views = g.views;
+      g.views = [];
+      at = 0;
+    }
+    if (g.queue.length > 0 || rounds > MAX_ROUNDS) {
+      // They still wait, and follow what they read; but each flush going round again helps nobody.
+      g.parked = g.queue.concat(held);
+      g.parkedViews = views.slice(at).concat(g.views);
+      g.queue = [];
+      g.views = [];
       g.failed = g.failed ?? new Error("flush: effects keep changing what they read");
       break;
     }
-    const now = g.queue;
-    g.queue = [];
-    for (const id of now) {
-      // An effect disposed since it was queued is CLEAN; so is a new one with its index.
-      if (g.kind[id] === EFFECT && g.state[id] !== CLEAN) {
-        runEffect(id);
-      }
+    if (at === views.length) {
+      break;
+    }
+    const id = views[at];
+    at += 1;
+    if (g.kind[id] === VIEW && g.state[id] !== CLEAN) {
+      runEffect(id);
+    }
+    waves = 0;
+    if (held.length > 0) {
+      g.queue = g.queue.concat(held);
+      held = [];
     }
   }
   g.flushing = false;
@@ -689,6 +774,16 @@ export function flush(): i64 {
 export function onSchedule(fn: (() => void) | null): void {
   g.schedule = fn;
   g.scheduled = false;
+}
+
+/** A view around `id` has to run first. */
+function inWaitingView(id: i32): bool {
+  for (let n = g.owner[id]; n !== NONE; n = g.owner[n]) {
+    if (g.kind[n] === VIEW && g.state[n] !== CLEAN) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /** Nodes in use: back to what it was once a scope is disposed, or something leaks (tests). */

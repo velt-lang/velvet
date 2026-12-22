@@ -1,0 +1,177 @@
+// core (internal): the nodes JSX makes. A node only says what to show: the renderer (render.velt)
+// makes the elements. Nodes are rows of one table, used again from render to render.
+
+import { onCleanup, owned, View } from "veltui-reactive";
+import { Definition } from "./component";
+import { AttrValue, Child, Children } from "./jsx-runtime";
+
+/** What a tag or a component in JSX gives. It lasts until its component has rendered again. */
+export struct Node {
+  readonly id: i32;
+  /** Tells it from a later node in the same row. */
+  readonly turn: i32;
+}
+
+/** What a node or an element is; from `COMPONENTS` on, each component has a number of its own. */
+export const VIEW: i32 = 0;
+export const TEXT: i32 = 1;
+/** A fragment, or an array. */
+export const GROUP: i32 = 2;
+export const COMPONENTS: i32 = 3;
+
+const NONE: i32 = -1;
+
+export class Nodes {
+  // Of components, which have it all in `props` and `inside`.
+  readonly #noNames: string[] = [];
+  readonly #noValues: AttrValue[] = [];
+  readonly #noChildren: Child[] = [];
+  type: i32[] = [];
+  key: (string | null)[] = [];
+  names: string[][] = [];
+  values: AttrValue[][] = [];
+  children: Child[][] = [];
+  /** What stands between a component's tags; `undefined` when nothing does. */
+  inside: Children[] = [];
+  definition: (Definition | null)[] = [];
+  props: any[] = [];
+  turn: i32[] = [];
+  /** A component still holds it, from an earlier render than the last. */
+  kept: bool[] = [];
+  #next: i32[] = [];
+  #free: i32[] = [];
+  /** What renders now, and the nodes it made so far. */
+  #view: View | null = null;
+  #made: i32 = NONE;
+  /** In use: back to what it was once a stage is gone (tests). */
+  live: i64 = 0;
+
+  element(
+    type: i32,
+    names: string[],
+    values: AttrValue[],
+    children: Child[],
+    key: string | null,
+  ): Node {
+    return this.#add(type, names, values, children, null, null, key);
+  }
+
+  component(definition: Definition, props: any, inside: Children): Node {
+    const type = definition.type;
+    const node = this.#add(
+      type,
+      this.#noNames,
+      this.#noValues,
+      this.#noChildren,
+      definition,
+      props,
+      null,
+    );
+    this.inside[node.id] = inside;
+    return node;
+  }
+
+  #add(
+    type: i32,
+    names: string[],
+    values: AttrValue[],
+    children: Child[],
+    definition: Definition | null,
+    props: any,
+    key: string | null,
+  ): Node {
+    let id: i32 = 0;
+    const reused = this.#free.pop();
+    if (reused !== undefined) {
+      id = reused;
+      this.type[id] = type;
+      this.key[id] = key;
+      this.names[id] = names;
+      this.values[id] = values;
+      this.children[id] = children;
+      this.definition[id] = definition;
+      this.props[id] = props;
+      this.#next[id] = NONE;
+    } else {
+      id = this.type.length as i32;
+      this.type.push(type);
+      this.key.push(key);
+      this.names.push(names);
+      this.values.push(values);
+      this.children.push(children);
+      this.inside.push(undefined);
+      this.definition.push(definition);
+      this.props.push(props);
+      this.turn.push(0);
+      this.kept.push(false);
+      this.#next.push(NONE);
+    }
+    this.live += 1;
+    const view = this.#view;
+    if (view !== null && view.running) {
+      this.#next[id] = this.#made;
+      this.#made = id;
+    } else if (owned()) {
+      // Made in a setup, a handler or a computed value: it lasts as long as what was made there.
+      onCleanup(() => {
+        this.#release(id);
+      });
+    }
+    return { id, turn: this.turn[id] };
+  }
+
+  /** Runs `render`, `view`'s, and gives the nodes it made: the first of a list for `free`. */
+  make(view: View, render: () => void): i32 {
+    const [outer, before] = [this.#view, this.#made];
+    this.#view = view;
+    this.#made = NONE;
+    try {
+      render();
+      return this.#made;
+    } catch (e) {
+      this.free(this.#made, NONE);
+      throw e;
+    } finally {
+      this.#view = outer;
+      this.#made = before;
+    }
+  }
+
+  /** Frees the list `first`, but those still held: they join the list `last`, which is the result. */
+  free(first: i32, last: i32): i32 {
+    let [n, rest] = [first, last];
+    while (n !== NONE) {
+      const next = this.#next[n];
+      if (this.kept[n]) {
+        this.kept[n] = false;
+        this.#next[n] = rest;
+        rest = n;
+      } else {
+        this.#release(n);
+      }
+      n = next;
+    }
+    return rest;
+  }
+
+  #release(id: i32): void {
+    this.turn[id] += 1;
+    this.kept[id] = false;
+    this.key[id] = null;
+    this.names[id] = this.#noNames;
+    this.values[id] = this.#noValues;
+    this.children[id] = this.#noChildren;
+    this.inside[id] = undefined;
+    this.definition[id] = null;
+    this.props[id] = null;
+    this.#free.push(id);
+    this.live -= 1;
+  }
+
+  alive(e: Node): bool {
+    return this.turn[e.id] === e.turn;
+  }
+}
+
+/** The process's nodes. */
+export const nodes = new Nodes();

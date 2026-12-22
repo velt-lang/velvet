@@ -1,0 +1,184 @@
+// Views: the effects components render in.
+import {
+  computed,
+  effect,
+  flush,
+  liveNodes,
+  onError,
+  Scope,
+  scope,
+  signal,
+  Signal,
+  View,
+} from "../src/lib";
+import { describe, expect, it } from "velt/test";
+
+/** A view in the scope here that runs `draw`. */
+function view(draw: () => void): View {
+  const v = new View(draw);
+  v.start();
+  return v;
+}
+
+describe("views", () => {
+  it("run after the effects, outer ones first, each once, whatever changed first", () => {
+    const before = liveNodes();
+    const s = scope();
+    const log: string[] = [];
+    s.run(() => {
+      const n = signal<i64>(1);
+      const late = signal<i64>(0);
+      const inner: Scope[] = [];
+      const outer = view(() => {
+        log.push(`outer ${n.value} ${late.value}`);
+      });
+      outer.within(() => {
+        const own = scope();
+        inner.push(own);
+        own.run(() => {
+          effect(() => {
+            log.push(`effect ${n.value}`);
+          });
+          view(() => {
+            log.push(`inner ${n.value}`);
+          });
+        });
+      });
+      effect(() => {
+        late.value = n.value * 10;
+      });
+      log.splice(0);
+      late.value = 0;
+      n.value = 2;
+      flush();
+    });
+    expect(log.join()).toBe("outer 2 20,effect 2,inner 2");
+    s.dispose();
+    expect(liveNodes()).toBe(before);
+  });
+
+  it("one that ends what is in it: neither its effects nor its views run again", () => {
+    const s = scope();
+    const log: string[] = [];
+    s.run(() => {
+      const user = signal<string | null>("ada");
+      let own: Scope | null = null;
+      const outer = view(() => {
+        if (user.value === null) {
+          own?.dispose();
+        }
+      });
+      outer.within(() => {
+        const made = scope();
+        own = made;
+        made.run(() => {
+          effect(() => {
+            log.push(`effect ${user.value ?? "NULL"}`);
+          });
+          const name = computed(() => user.value ?? "NULL");
+          view(() => {
+            log.push(`view ${name.value}`);
+          });
+        });
+      });
+      user.value = null;
+      flush();
+    });
+    s.dispose();
+    expect(log.join()).toBe("effect ada,view ada");
+  });
+
+  it("run again when told to, once, and keep what they made", () => {
+    const s = scope();
+    let runs: i64 = 0;
+    s.run(() => {
+      const kept: Signal<i64>[] = [];
+      const v = view(() => {
+        runs += 1;
+      });
+      v.within(() => {
+        kept.push(signal<i64>(1));
+      });
+      let seen: i64 = 0;
+      v.within(() => {
+        effect(() => {
+          seen = kept[0].value;
+        });
+      });
+      v.invalidate();
+      v.invalidate();
+      flush();
+      expect(runs).toBe(2);
+      kept[0].value = 5;
+      flush();
+      expect(seen).toBe(5);
+      expect(runs).toBe(2);
+    });
+    s.dispose();
+  });
+
+  it("know when they run: not in a computed value they read, nor in what they make", () => {
+    const s = scope();
+    const log: string[] = [];
+    s.run(() => {
+      const views: View[] = [];
+      const c = computed(() => `${views[0].running}`);
+      const v = new View(() => {
+        log.push(`${views[0].running}`, c.value, views[0].within(() => `${views[0].running}`));
+      });
+      views.push(v);
+      v.start();
+      log.push(`${v.running}`);
+    });
+    s.dispose();
+    expect(log.join()).toBe("true,false,false,false");
+  });
+
+  it("an error at the first run or a later one goes to the handler, and the view goes on", () => {
+    const s = scope();
+    const log: string[] = [];
+    s.run(() => {
+      onError((e) => {
+        log.push(e.message);
+      });
+      const n = signal<i64>(0);
+      view(() => {
+        if (n.value < 2) {
+          throw new Error(`no ${n.value}`);
+        }
+        log.push("fine");
+      });
+      n.value = 1;
+      flush();
+      n.value = 2;
+      flush();
+    });
+    s.dispose();
+    expect(log.join()).toBe("no 0,no 1,fine");
+  });
+
+  it("that change what they read stop with an error, and go on once something changes", () => {
+    const s = scope();
+    s.run(() => {
+      const [n, stop]: [Signal<i64>, Signal<bool>] = [signal<i64>(0), signal(false)];
+      let last: i64 = 0;
+      view(() => {
+        last = n.value;
+        if (!stop.value) {
+          n.value = last + 1;
+        }
+      });
+      let other: i64 = -1;
+      view(() => {
+        other = n.value;
+      });
+      expect(() => flush()).toThrow("keep changing");
+      expect(flush()).toBe(0);
+      stop.value = true;
+      flush();
+      expect(last).toBe(n.peek());
+      expect(other).toBe(n.peek());
+    });
+    s.dispose();
+  });
+});

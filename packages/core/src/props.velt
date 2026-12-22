@@ -1,0 +1,111 @@
+// core (internal): `Props`, what a component is given, as one object that is always up to date.
+
+import { reading, Scope, signal, Signal, View } from "veltui-reactive";
+
+/** Children and slots reach a component as its `slots`. */
+function isSlot(key: string): bool {
+  return key === "children" || key === "slots";
+}
+
+/**
+ * The names in `props`. As a record, since a program that lists the keys of an `any` may not pass a
+ * wider object where a narrower one is expected.
+ */
+function names(props: any): string[] {
+  return Object.keys(props as Record<string, any>);
+}
+
+/** Do two components' props say the same? What is between their tags is not looked at. */
+export function sameProps(a: any, b: any): bool {
+  const all = names(b);
+  return all.length === names(a).length && all.every((k) => isSlot(k) || a[k] === b[k]);
+}
+
+/** A handler: written anew at each render, and called when something happens, not to render. */
+function isHandler(key: string, value: any): bool {
+  return key.startsWith("on") && typeof value === "function";
+}
+
+/**
+ * The props of one component. `object` is what its setup is given: it reads the newest values, so the
+ * setup may keep it. An effect or computed value that reads a prop follows that prop; the component
+ * itself is told by `take`'s result.
+ */
+export class Props {
+  #now: any;
+  readonly #owner: Scope;
+  /** The names any use of this component ever read: no other prop can make a difference. */
+  readonly #used: string[];
+  /** What was read by anything but the component's own render: seldom. */
+  #read: Map<string, Signal<i64>> | null = null;
+  /** The component's render, once there is one. */
+  view: View | null = null;
+
+  constructor(now: any, owner: Scope, used: string[]) {
+    this.#now = now;
+    this.#owner = owner;
+    this.#used = used;
+  }
+
+  get(key: string): any {
+    if (!this.#used.includes(key)) {
+      this.#used.push(key);
+    }
+    if (reading() && !(this.view?.running ?? false)) {
+      this.#follow(key);
+    }
+    return this.#now[key];
+  }
+
+  has(key: string): bool {
+    const _ = this.get(key);
+    return key in this.#now;
+  }
+
+  #follow(key: string): void {
+    const read = this.#read ?? new Map<string, Signal<i64>>();
+    this.#read = read;
+    let version = read.get(key);
+    if (version === undefined) {
+      if (!this.#owner.active) {
+        return;
+      }
+      version = this.#owner.run(() => signal<i64>(0));
+      read.set(key, version);
+    }
+    const _ = version.value;
+  }
+
+  /** `next` is what the parent gives now. Does the component have to render for it? */
+  take(next: any): bool {
+    const now = this.#now;
+    this.#now = next;
+    let differs = false;
+    for (const k of this.#used) {
+      if (now[k] !== next[k] && !isSlot(k) && !isHandler(k, next[k])) {
+        differs = true;
+        this.#changed(k);
+      }
+    }
+    return differs;
+  }
+
+  #changed(key: string): void {
+    const version = this.#read?.get(key);
+    if (version !== undefined) {
+      version.value += 1;
+    }
+  }
+}
+
+/** `props` as the type the component declares. */
+export function live<P>(props: Props, first: any): P {
+  return new Proxy(first, {
+    get(first: any, key: string | symbol, receiver: any): any {
+      return props.get(key as string);
+    },
+    has(first: any, key: string | symbol): bool {
+      return props.has(key as string);
+    },
+  }) as P;
+}
