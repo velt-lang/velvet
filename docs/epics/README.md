@@ -1,0 +1,38 @@
+# Epics
+
+How the work is split. Contracts: `docs/contracts/README.md`. Rules for agents: `CLAUDE.md`.
+
+| # | Epic | Folder | Needs | Wave |
+|---|---|---|---|---|
+| E1 | Platform macOS | `packages/platform` | M0 | 1 |
+| E2 | GPU API | `packages/gpu` | M0 | 1 |
+| E3 | 2D renderer | `packages/scene` | M0 | 1 |
+| E4 | Text | `packages/text` | M0 | 1 |
+| E5 | Layout | `packages/layout` | M0 | 1 |
+| E6 | Reactive and JSX | `packages/reactive`, core's `jsx-runtime`, `component` | M0 | 1 |
+| E7 | Core | `packages/core` (the rest) | E5, E6 | 2 |
+| E8 | 3D | `packages/scene3d` | E2, E6 | 2 |
+| E12 | Showcase app | `apps/showcase` | E3 | 2 |
+| E16 | Media | `packages/media` | E2, E3 | 2 |
+| E9 | Component kit | `packages/kit` | E4, E7 | 3 |
+| E10 | Accessibility | `packages/a11y`, platform's `native/mac` | E7 | 3 |
+| E11 | Dev tools | `packages/devtools` | E6, E7 | 3 |
+| E13 | Windows | `native/win` folders | E3, a Windows machine | 4 |
+| E14 | Linux | `native/linux` folders, `parked/linux` | E3, a Linux machine | 4 |
+| E15 | Packaging | `scripts/package` | E12 | 4 |
+
+Milestones: **M1** (wave 1) real text, layout and input in one window. **M2** (wave 2) the showcase with a
+live 3D view beside normal UI. **M3** (wave 3) the full kit, inspector, VoiceOver. **M4** (wave 4) Windows,
+Linux, installable builds.
+
+## A task's life
+
+1. The integrator makes the worktree: `git worktree add ../branches/<task> -b <task>`, then
+   `scripts/fetch-native.sh` and `velt install` there.
+2. The agent gets the epic's brief and one task of it. It writes the test first, sees it fail, then builds.
+3. Done means: `scripts/check.sh` passes, the new mutations are in `scripts/mutations.txt` and noticed,
+   new goldens were looked at, the diff touches the epic's folder only.
+4. Another agent reviews the diff without having seen the reasoning. The author fixes what is right.
+5. The integrator merges one task at a time, runs `scripts/check.sh --full`, and removes the worktree.
+
+Tasks of one epic marked with the same letter touch the same files: do them one after another.

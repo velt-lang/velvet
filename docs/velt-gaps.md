@@ -5,7 +5,7 @@ upstream; that is the user's call.
 
 | Gap | What we do |
 |---|---|
-| Release builds with LLVM grow faster than the code: one codegen unit holds most of it (docs/spikes/RESULTS.md, S4). | Debug for work, `--release --backend cranelift` for speed checks, LLVM for shipping. |
+| One function that uses hundreds of components makes one LLVM unit that takes many minutes (400 in one function: stopped after 7). A component costs about 0.5 CPU s in LLVM otherwise (docs/spikes/RESULTS.md, S4). | Pages of tens of components. Debug for work, `--release --backend cranelift` for speed checks, LLVM for shipping. |
 | `velt fmt` can wrap `x = unsafe { f(…) }` so that `unsafe` is no longer right after its `// SAFETY:` comment; the file then doesn't compile. | Keep the call on one line. |
 | A union can't hold two function types. | One wide type, `Fn`. |
 | `declare c` functions can't be generic. | A declaration per type with a `$suffix`. |
