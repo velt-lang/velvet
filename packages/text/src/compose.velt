@@ -1,6 +1,8 @@
 // text (internal): `Composer`, where lines, glyphs and decorations go: the same for every OS.
 
 import * as c from "./native";
+import { Breaks } from "./breaks";
+import { cellsOf, Stretch } from "./cells";
 import { Decoration, spanAt, TextLayout, TextLine } from "./layout";
 import { LayoutOptions } from "./options";
 import { Span } from "./shape";
@@ -49,6 +51,8 @@ export class Composer {
   readonly #metrics: c.vtext_metrics[] = [];
   readonly #glyphSpans: i32[] = [];
   readonly #decorations: Decoration[] = [];
+  readonly #decorated: bool;
+  #breaks: Breaks | null = null;
 
   constructor(
     text: string,
@@ -64,6 +68,7 @@ export class Composer {
     this.#places = places;
     this.#lines = lines;
     this.#options = options;
+    this.#decorated = spans.some((s) => (s.underline ?? false) || (s.strikethrough ?? false));
     let at: i32 = 0;
     for (const s of spans) {
       this.#starts.push(at);
@@ -98,10 +103,16 @@ export class Composer {
       width,
       height: top,
       glyphs: this.#glyphs,
+      places: this.#places,
       glyphSpans: this.#glyphSpans,
       decorations: this.#decorations,
       rows,
+      counts: this.#lines.map((l) => l.glyphs),
       starts: this.#starts,
+      ascents: this.#metrics.map((m) => m.ascent),
+      descents: this.#metrics.map((m) => m.descent),
+      breaks: this.#breaks,
+      wrapped: most < 1e7 && (this.#options.wrap ?? true) ? box : Infinity,
     });
   }
 
@@ -145,7 +156,9 @@ export class Composer {
       this.#glyphs[i] = { ...g, x: g.x + ((x - p.left) as f32), y: g.y + (baseline as f32) };
       this.#glyphSpans.push(spanAt(this.#starts, g.cluster));
     }
-    this.#decorate(p.first, p.past, p.visible, baseline);
+    if (this.#decorated) {
+      this.#decorate(p, baseline);
+    }
     const { start: from, end, next, cut } = l;
     const height = reach.above + reach.below;
     return { start: from, end, next, cut, x, top, width, height, baseline, rtl };
@@ -208,32 +221,40 @@ export class Composer {
     return { above, below };
   }
 
-  #decorate(first: i64, past: i64, visible: i32, baseline: f64): void {
-    let i = first;
-    while (i < past) {
-      const span = this.#glyphSpans[i];
-      const s = this.#spans[span];
-      const [under, over] = [s.underline ?? false, s.strikethrough ?? false];
-      let [left, right] = [Infinity, -Infinity];
-      for (; i < past && this.#glyphSpans[i] === span; i++) {
-        if ((under || over) && this.#glyphs[i].cluster < visible) {
-          const x = this.#glyphs[i].x as f64;
-          left = Math.min(left, x);
-          right = Math.max(right, x + (this.#places[i].advance as f64));
-        }
-      }
-      if (left >= right) {
+  /** The lines under and through the text of a line. */
+  #decorate(p: Part, baseline: f64): void {
+    const breaks = this.#breaks ?? new Breaks(this.#text);
+    this.#breaks = breaks;
+    const { start, end, cut } = p.line;
+    const line: Stretch = { start, end, cut, first: p.first, past: p.past };
+    let [span, left, right]: [i32, f64, f64] = [-1, 0.0, 0.0];
+    for (const k of cellsOf(this.#text, breaks, line, this.#glyphs, this.#places)) {
+      const hyphen = k.start === k.end;
+      if (k.start >= p.visible && !hyphen) {
         continue;
       }
-      const m = this.#metrics[span];
-      const [x, width, height] = [left, right - left, m.thickness];
-      if (under) {
-        const y = baseline + m.underline;
-        this.#decorations.push({ x, y, width, height, span, over: false });
+      const own = spanAt(this.#starts, hyphen ? k.start - 1 : k.start);
+      if (own !== span) {
+        this.#rule(span, left, right, baseline);
+        [span, left] = [own, k.left];
       }
-      if (over) {
-        this.#decorations.push({ x, y: baseline - m.strike, width, height, span, over: true });
-      }
+      right = k.right;
+    }
+    this.#rule(span, left, right, baseline);
+  }
+
+  #rule(span: i32, x: f64, right: f64, baseline: f64): void {
+    if (span < 0 || right <= x) {
+      return;
+    }
+    const [s, m] = [this.#spans[span], this.#metrics[span]];
+    const [width, height] = [right - x, m.thickness];
+    if (s.underline ?? false) {
+      const y = baseline + m.underline;
+      this.#decorations.push({ x, y, width, height, span, over: false });
+    }
+    if (s.strikethrough ?? false) {
+      this.#decorations.push({ x, y: baseline - m.strike, width, height, span, over: true });
     }
   }
 }
