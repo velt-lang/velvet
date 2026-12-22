@@ -7,6 +7,8 @@
 // it (DIRTY next to it, CHECK further away), and the marked effects run at the next flush. One marked
 // CHECK first asks its computed sources whether they changed, so a computed value whose result stays
 // the same stops the update there.
+//
+// Nothing runs while an owner above it waits to run: that run may end it (`settle`).
 
 export const FREE: u8 = 0;
 export const SIGNAL: u8 = 1;
@@ -47,11 +49,17 @@ class Graph {
   nextOwned: i32[] = [];
   prevOwned: i32[] = [];
   firstReader: i32[] = [];
+  /** In the order they were read: an earlier one may be why a later one was read at all. */
   firstSource: i32[] = [];
+  lastSource: i32[] = [];
   /** An effect's or computed value's function: true when its value changed. */
   run: (Run | null)[] = [];
   cleanups: ((() => void)[] | null)[] = [];
   offer: (Offer | null)[] = [];
+  /** How many runs and scopes under way make things for it: until 0 its place isn't given out. */
+  held: i32[] = [];
+  /** Its sources are being asked whether they changed. */
+  asking: bool[] = [];
   freeNodes: i32[] = [];
   live: i64 = 0;
   // Edges.
@@ -60,16 +68,23 @@ class Graph {
   nextReader: i32[] = [];
   prevReader: i32[] = [];
   nextSource: i32[] = [];
+  /** How often a source ended while something read it. */
+  dropped: i64 = 0;
   freeEdges: i32[] = [];
   // What runs now.
   current: i32 = NONE;
   tracking: bool = false;
   parent: i32 = NONE;
   queue: i32[] = [];
+  /** Effects that went in a circle, and those that waited beside them: until something changes. */
+  parked: i32[] = [];
   depth: i64 = 0;
   flushing: bool = false;
   scheduled: bool = false;
   schedule: (() => void) | null = null;
+  ran: i64 = 0;
+  /** The first error no handler took: the flush throws it, when all is done. */
+  failed: Error | null = null;
 }
 
 let g = new Graph();
@@ -101,6 +116,9 @@ export function node(kind: u8, run: Run | null): i32 {
     g.prevOwned.push(NONE);
     g.firstReader.push(NONE);
     g.firstSource.push(NONE);
+    g.lastSource.push(NONE);
+    g.held.push(0);
+    g.asking.push(false);
     g.run.push(run);
     g.cleanups.push(null);
     g.offer.push(null);
@@ -134,7 +152,7 @@ export function alive(id: i32, generation: i32): bool {
 /** Records that what runs now read `id`. */
 export function track(id: i32): void {
   const reader = g.current;
-  if (reader === NONE || !g.tracking) {
+  if (reader === NONE || !g.tracking || g.kind[reader] === FREE) {
     return;
   }
   // The usual repeats: the source just read, by its latest reader.
@@ -155,24 +173,34 @@ export function track(id: i32): void {
     g.reader[e] = reader;
     g.nextReader[e] = newest;
     g.prevReader[e] = NONE;
-    g.nextSource[e] = g.firstSource[reader];
+    g.nextSource[e] = NONE;
   } else {
     e = g.source.length as i32;
     g.source.push(id);
     g.reader.push(reader);
     g.nextReader.push(newest);
     g.prevReader.push(NONE);
-    g.nextSource.push(g.firstSource[reader]);
+    g.nextSource.push(NONE);
   }
   if (newest !== NONE) {
     g.prevReader[newest] = e;
   }
   g.firstReader[id] = e;
-  g.firstSource[reader] = e;
+  const last = g.lastSource[reader];
+  if (last !== NONE) {
+    g.nextSource[last] = e;
+  } else {
+    g.firstSource[reader] = e;
+  }
+  g.lastSource[reader] = e;
 }
 
 /** `id`, a source, changed: marks what depends on it, and asks for a flush. */
 export function changed(id: i32): void {
+  if (g.parked.length > 0 && !g.flushing) {
+    g.queue = g.parked;
+    g.parked = [];
+  }
   mark(id, DIRTY);
   if (g.depth === 0 && !g.flushing && g.queue.length > 0) {
     ask();
@@ -208,16 +236,106 @@ function mark(id: i32, state: u8): void {
   }
 }
 
-/** Brings a computed value or effect up to date, running it only when a source changed. */
-export function refresh(id: i32): void {
+/**
+ * Lets the owners above `id` that wait run first, the outermost before the others. False when `id`
+ * must not run: it ended by that, or it was read by an owner that has to run again anyway.
+ */
+function settle(id: i32): bool {
+  const generation = g.generation[id];
+  for (;;) {
+    let top: i32 = NONE;
+    let n = g.owner[id];
+    // Up to the run that wants `id` now, if there is one: what is above that had its turn.
+    while (n !== NONE && !g.asking[n] && !(g.held[n] > 0 && g.kind[n] !== SCOPE)) {
+      if (g.state[n] !== CLEAN) {
+        top = n;
+      }
+      n = g.owner[n];
+    }
+    if (top === NONE) {
+      return true;
+    }
+    if (n !== NONE && g.asking[n]) {
+      g.state[n] = DIRTY;
+      return false;
+    }
+    if (g.kind[top] === EFFECT) {
+      runEffect(top);
+    } else {
+      refresh(top);
+    }
+    if (g.generation[id] !== generation) {
+      return false;
+    }
+  }
+}
+
+/** Brings a computed value up to date before it is read; `first`: it was never worked out. */
+export function update(id: i32, first: bool): void {
+  if ((first || g.state[id] !== CLEAN) && settle(id)) {
+    if (first) {
+      execute(id);
+    } else {
+      refresh(id);
+    }
+  }
+}
+
+/** Runs an effect that waits, if a source of it did change. */
+function runEffect(id: i32): void {
+  if (!settle(id) || g.state[id] === CLEAN) {
+    return;
+  }
+  g.ran += 1;
+  const generation = g.generation[id];
+  try {
+    refresh(id);
+  } catch (e) {
+    // One that ended itself is in no handler's reach any more.
+    report(g.generation[id] === generation ? id : NONE, e);
+  }
+}
+
+/** Gives an error to the handler around `id`, else to the flush. Never throws. */
+export function report(id: i32, error: Error): void {
+  let failed = error;
+  const handler = handlerAt(id);
+  if (handler !== null) {
+    try {
+      within(NONE, () => {
+        handler(error);
+      });
+      return;
+    } catch (e) {
+      failed = e;
+    }
+  }
+  g.failed = g.failed ?? failed;
+  if (!g.flushing) {
+    ask();
+  }
+}
+
+/** Runs a computed value or effect whose owners have settled, only when a source changed. */
+function refresh(id: i32): void {
   if (g.state[id] === CHECK) {
+    const [generation, dropped] = [g.generation[id], g.dropped];
+    g.asking[id] = true;
     let e = g.firstSource[id];
     while (e !== NONE && g.state[id] === CHECK) {
       const s = g.source[e];
       e = g.nextSource[e];
       if (g.kind[s] === COMPUTED) {
-        refresh(s);
+        update(s, false);
+        if (g.dropped !== dropped && g.generation[id] === generation) {
+          // A source ended by that, maybe the next one here.
+          g.state[id] = DIRTY;
+        }
       }
+    }
+    g.asking[id] = false;
+    if (g.generation[id] !== generation) {
+      return;
     }
   }
   if (g.state[id] === DIRTY) {
@@ -227,40 +345,79 @@ export function refresh(id: i32): void {
   }
 }
 
+/** Makes `id` the owner of what is made now, until `leave`. */
+function enter(id: i32): void {
+  if (id !== NONE) {
+    g.held[id] += 1;
+  }
+  g.parent = id;
+}
+
+/** Leaves `id`, and the scopes `offer` opened in it, for `parent`. */
+function leave(id: i32, parent: i32): void {
+  while (g.parent !== id) {
+    const n = g.parent;
+    g.parent = g.owner[n];
+    release(n);
+  }
+  g.parent = parent;
+  if (id !== NONE) {
+    release(id);
+  }
+}
+
+function release(id: i32): void {
+  g.held[id] -= 1;
+  if (g.held[id] === 0 && g.kind[id] === FREE) {
+    // It ended while it was making things: they end now.
+    const broken = disposeOwned(id);
+    forgetSources(id);
+    g.freeNodes.push(id);
+    if (broken !== null) {
+      report(NONE, broken);
+    }
+  }
+}
+
 /** Runs a computed value's or effect's function, recording what it reads. */
 export function execute(id: i32): void {
   const run = g.run[id];
   if (run === null) {
     return;
   }
+  const generation = g.generation[id];
   const broken = disposeOwned(id);
+  if (broken !== null) {
+    report(id, broken);
+  }
+  if (g.generation[id] !== generation) {
+    return;
+  }
   forgetSources(id);
   g.state[id] = CLEAN;
   const [current, tracking, parent] = [g.current, g.tracking, g.parent];
   g.current = id;
   g.tracking = true;
-  g.parent = id;
+  enter(id);
   let differs = false;
   try {
     differs = run();
   } finally {
     g.current = current;
     g.tracking = tracking;
-    g.parent = parent;
+    leave(id, parent);
   }
-  if (differs) {
+  if (differs && g.generation[id] === generation) {
     for (let e = g.firstReader[id]; e !== NONE; e = g.nextReader[e]) {
       g.state[g.reader[e]] = DIRTY;
     }
-  }
-  if (broken !== null) {
-    throw broken;
   }
 }
 
 function forgetSources(id: i32): void {
   let e = g.firstSource[id];
   g.firstSource[id] = NONE;
+  g.lastSource[id] = NONE;
   while (e !== NONE) {
     const next = g.nextSource[e];
     unlinkReader(e);
@@ -287,13 +444,11 @@ function unlinkReader(e: i32): void {
  */
 function disposeOwned(id: i32): Error | null {
   let broken: Error | null = null;
-  let child = g.firstOwned[id];
-  g.firstOwned[id] = NONE;
-  while (child !== NONE) {
-    const next = g.nextOwned[child];
+  // One at a time: a cleanup may end others of them.
+  for (let child = g.firstOwned[id]; child !== NONE; child = g.firstOwned[id]) {
+    unlinkOwned(child);
     const failed = free(child);
     broken = broken ?? failed;
-    child = next;
   }
   const cleanups = g.cleanups[id];
   if (cleanups !== null) {
@@ -311,8 +466,7 @@ function disposeOwned(id: i32): Error | null {
   return broken;
 }
 
-/** Ends a node and everything it owns. */
-export function dispose(id: i32): void {
+function unlinkOwned(id: i32): void {
   const [before, after, owner] = [g.prevOwned[id], g.nextOwned[id], g.owner[id]];
   if (before !== NONE) {
     g.nextOwned[before] = after;
@@ -322,13 +476,33 @@ export function dispose(id: i32): void {
   if (after !== NONE) {
     g.prevOwned[after] = before;
   }
-  const broken = free(id);
-  if (broken !== null) {
-    throw broken;
+}
+
+/** Ends a node and everything it owns, to the last of it; the first error of a cleanup in it. */
+export function dispose(id: i32): Error | null {
+  unlinkOwned(id);
+  return free(id);
+}
+
+/** `error` is what `dispose` gave: for the handler around it, the flush under way, or the caller. */
+export function tell(id: i32, error: Error): void {
+  if (g.parent === NONE && !g.flushing && handlerAt(id) === null) {
+    throw error;
   }
+  report(id, error);
+}
+
+/** Who `id` belongs to. */
+export function ownerOf(id: i32): i32 {
+  return g.owner[id];
 }
 
 function free(id: i32): Error | null {
+  // First of all it is over: whatever runs below finds nothing to end again, or to run.
+  g.generation[id] += 1;
+  g.kind[id] = FREE;
+  g.state[id] = CLEAN;
+  g.run[id] = null;
   const broken = disposeOwned(id);
   forgetSources(id);
   // Its readers keep running without it: their edges to it go.
@@ -340,17 +514,16 @@ function free(id: i32): Error | null {
     e = next;
   }
   g.firstReader[id] = NONE;
-  g.kind[id] = FREE;
-  g.state[id] = CLEAN;
-  g.run[id] = null;
   g.offer[id] = null;
-  g.generation[id] += 1;
-  g.freeNodes.push(id);
+  if (g.held[id] === 0) {
+    g.freeNodes.push(id);
+  }
   g.live -= 1;
   return broken;
 }
 
 function dropSource(reader: i32, edge: i32): void {
+  g.dropped += 1;
   let before: i32 = NONE;
   for (let e = g.firstSource[reader]; e !== NONE; e = g.nextSource[e]) {
     if (e === edge) {
@@ -358,6 +531,9 @@ function dropSource(reader: i32, edge: i32): void {
         g.firstSource[reader] = g.nextSource[e];
       } else {
         g.nextSource[before] = g.nextSource[e];
+      }
+      if (g.lastSource[reader] === e) {
+        g.lastSource[reader] = before;
       }
       return;
     }
@@ -370,13 +546,13 @@ export function within<T>(id: i32, fn: () => T): T {
   const [current, tracking, parent] = [g.current, g.tracking, g.parent];
   g.current = NONE;
   g.tracking = false;
-  g.parent = id;
+  enter(id);
   try {
     return fn();
   } finally {
     g.current = current;
     g.tracking = tracking;
-    g.parent = parent;
+    leave(id, parent);
   }
 }
 
@@ -405,7 +581,11 @@ export function sealed<T>(fn: () => T): T {
   try {
     return fn();
   } finally {
-    g.parent = parent;
+    while (g.parent !== parent) {
+      const n = g.parent;
+      g.parent = g.owner[n];
+      release(n);
+    }
   }
 }
 
@@ -414,7 +594,7 @@ export function offer(key: object, value: any): void {
   current("provide");
   const id = node(SCOPE, null);
   g.offer[id] = new Offer(key, value);
-  g.parent = id;
+  enter(id);
 }
 
 /** The nearest offer of `key` around here. */
@@ -466,12 +646,6 @@ export function batch<T>(fn: () => T): T {
   }
 }
 
-/** `fn` is called when effects wait to run: it arranges for `flush()` to be called soon. */
-export function onSchedule(fn: (() => void) | null): void {
-  g.schedule = fn;
-  g.scheduled = false;
-}
-
 /**
  * Runs the effects whose sources changed, and those they make run; how many ran. An effect's error
  * goes to the `onError` around it; one without is thrown, the first of them, when all have run.
@@ -482,42 +656,39 @@ export function flush(): i64 {
   }
   g.flushing = true;
   g.scheduled = false;
-  let ran: i64 = 0;
+  g.ran = 0;
   let rounds: i64 = 0;
-  let failed: Error | null = null;
-  try {
-    while (g.queue.length > 0) {
-      rounds += 1;
-      if (rounds > MAX_ROUNDS) {
-        g.queue = [];
-        throw new Error("flush: effects keep changing what they read");
-      }
-      const now = g.queue;
+  while (g.queue.length > 0) {
+    rounds += 1;
+    if (rounds > MAX_ROUNDS) {
+      // They still wait, and follow what they read; but each flush going round again helps nobody.
+      g.parked = g.queue;
       g.queue = [];
-      for (const id of now) {
-        // An effect disposed since it was queued is CLEAN; so is a new one with its index.
-        if (g.kind[id] === EFFECT && g.state[id] !== CLEAN) {
-          ran += 1;
-          try {
-            refresh(id);
-          } catch (e) {
-            const handler = g.kind[id] === EFFECT ? handlerAt(id) : null;
-            if (handler !== null) {
-              handler(e);
-            } else {
-              failed = failed ?? e;
-            }
-          }
-        }
+      g.failed = g.failed ?? new Error("flush: effects keep changing what they read");
+      break;
+    }
+    const now = g.queue;
+    g.queue = [];
+    for (const id of now) {
+      // An effect disposed since it was queued is CLEAN; so is a new one with its index.
+      if (g.kind[id] === EFFECT && g.state[id] !== CLEAN) {
+        runEffect(id);
       }
     }
-  } finally {
-    g.flushing = false;
   }
+  g.flushing = false;
+  const failed = g.failed;
   if (failed !== null) {
+    g.failed = null;
     throw failed;
   }
-  return ran;
+  return g.ran;
+}
+
+/** `fn` is called when effects wait to run: it arranges for `flush()` to be called soon. */
+export function onSchedule(fn: (() => void) | null): void {
+  g.schedule = fn;
+  g.scheduled = false;
 }
 
 /** Nodes in use: back to what it was once a scope is disposed, or something leaks (tests). */
