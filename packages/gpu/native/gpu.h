@@ -108,6 +108,16 @@ int64_t vgpu_error_count(void);      // validation errors so far: 0 in a correct
 const char *vgpu_adapter_name(void);
 int64_t vgpu_memory(void);           // bytes of GPU memory this process holds now, 0 when not known
 
+// What the next buffer, texture, pass or pipeline that is made is called: in Metal's captures and in errors.
+void vgpu_name(const char *name);
+
+// How long passes take. `vgpu_time(1)` begins to measure those that follow, `vgpu_time(0)` ends it; it gives
+// 1 when the GPU has no clock. `vgpu_timed`: 1, and when the next pass that is done began and ended, in ms
+// by the GPU's clock, in the order they were submitted; or 0.
+int32_t vgpu_time(int32_t on);
+int32_t vgpu_timed(double *into);
+const char *vgpu_timed_name(void); // of the pass `vgpu_timed` gave last
+
 vgpu_buffer *vgpu_buffer_new(uint64_t size, int32_t usage);
 void vgpu_buffer_write(vgpu_buffer *b, uint64_t offset, const void *data, uint64_t size);
 // The same for the bytes of `data` from `skip` on. `offset` and `size` are multiples of 4.
