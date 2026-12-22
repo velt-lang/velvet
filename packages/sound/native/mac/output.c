@@ -13,8 +13,11 @@
 #include "../mixer.h"
 
 #define TICK_MS 100
-// How many ticks without a sign of life before the unit is opened anew.
+// How many ticks without a sign of life before the mixer's time goes on without the device, and before the
+// unit is opened anew. One just opened gets longer: wireless headphones take seconds to wake up, and
+// opened anew each time before they did they would never play.
 #define PATIENCE 5
+#define PATIENCE_NEW 50
 #define PIECE 512
 
 struct vsnd_output {
@@ -28,6 +31,7 @@ struct vsnd_output {
   dispatch_semaphore_t over;
   AudioUnit unit;
   int seen, idle, failed, refusals;
+  int fresh; // the unit was opened, and has taken nothing yet
   uint64_t last; // when the mixer's time was last known to go on, ns
 };
 
@@ -101,6 +105,7 @@ static void open_unit(vsnd_output *o) {
       AudioUnitInitialize(o->unit) != noErr || AudioOutputUnitStart(o->unit) != noErr) {
     shut(o);
   }
+  o->fresh = 1;
 }
 
 static void look(void *context) {
@@ -109,15 +114,16 @@ static void look(void *context) {
   int taken = atomic_load(&o->taken);
   if (taken != o->seen) {
     o->seen = taken;
-    o->idle = o->failed = 0;
+    o->idle = o->failed = o->fresh = 0;
     o->last = now;
     atomic_store(&o->heard, 1);
     return;
   }
   atomic_store(&o->heard, 0);
-  if (++o->idle >= PATIENCE) {
+  o->idle++;
+  o->failed |= o->idle >= PATIENCE;
+  if (o->idle >= (o->unit && o->fresh ? PATIENCE_NEW : PATIENCE)) {
     o->idle = 0;
-    o->failed = 1;
     shut(o);
     open_unit(o);
   }
