@@ -1,0 +1,207 @@
+import { errorCount } from "veltui-gpu";
+import { Picture } from "veltui-golden";
+import { font, shape, TextLayout } from "veltui-text";
+import { Atlas } from "../src/atlas";
+import { Place, Shelves } from "../src/shelves";
+import { BLACK, Image, rgb, Scene } from "../src/lib";
+import { describe, expect, it } from "velt/test";
+import { Canvas, paint, reader } from "./canvas";
+
+const SIGNS =
+  "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!#$%&()*+,-./:;<=>?@[]^_{|}~";
+
+/** Lines of all signs in fonts of `count` sizes from `size` points on, no two glyphs the same. */
+function lines(size: f64, count: i64): TextLayout[] {
+  const out: TextLayout[] = [];
+  for (let i: i64 = 0; i < count; i++) {
+    out.push(shape(SIGNS, font({ size: size + (i as f64) / 64.0 })));
+  }
+  return out;
+}
+
+function show(s: Scene, texts: readonly TextLayout[]): void {
+  let y = 0.0;
+  for (const t of texts) {
+    s.text(t, 0.0, y, BLACK);
+    y += 11.0;
+  }
+}
+
+/** "" when both are the same to the last bit. */
+function differ(a: Picture, b: Picture): string {
+  for (let i: i64 = 0; i < a.pixels.length; i++) {
+    if (a.pixels[i] !== b.pixels[i]) {
+      return `differ at ${i / 4 % a.width},${i / 4 / a.width}`;
+    }
+  }
+  return "";
+}
+
+describe("shelves", () => {
+  it("give places that never meet, and all the room again once everything is given back", () => {
+    const [size, shelves] = [128 as i32, new Shelves(128, 128)];
+    const cells: u8[] = new Array<u8>(128 * 128).fill(0);
+    const mark = (p: Place, w: i32, h: i32, was: u8, now: u8) => {
+      let wrong = 0;
+      for (let y = p.shelf.y; y < p.shelf.y + h; y++) {
+        for (let x = p.x; x < p.x + w; x++) {
+          const at = (y * size + x) as i64;
+          wrong += x >= size || y >= size || cells[at] !== was ? 1 : 0;
+          cells[at] = now;
+        }
+      }
+      expect(wrong).toBe(0);
+    };
+    const taken: [Place, i32, i32][] = [];
+    let [seed, refused]: [i64, i64] = [7, 0];
+    const random = (n: i64): i64 => {
+      seed = (seed * 48271) % 2147483647;
+      return seed % n;
+    };
+    for (let i = 0; i < 3000; i++) {
+      if (random(5) < 2 && taken.length > 0) {
+        const at = random(taken.length as i64) as f64;
+        const [p, w, h] = taken.splice(at, 1)[0];
+        mark(p, w, h, 1, 0);
+        shelves.give(p, w);
+        continue;
+      }
+      const [w, h] = [(random(20) + 1) as i32, (random(20) + 1) as i32];
+      const p = shelves.take(w, h);
+      if (p === null) {
+        refused += 1;
+      } else {
+        mark(p, w, h, 0, 1);
+        taken.push([p, w, h]);
+      }
+    }
+    expect(refused > 100).toBe(true);
+    for (const [p, w, _] of taken) {
+      shelves.give(p, w);
+    }
+    expect(shelves.take(128, 128) !== null).toBe(true);
+    expect(shelves.take(1, 1)).toBeNull();
+  });
+});
+
+describe("atlas", () => {
+  it("50,000 different glyphs over many frames: every frame shows all of its own", () => {
+    // Four pages of 512 pixels hold about 6,000 of them. An atlas used once can't have lost any.
+    const canvas = new Canvas(512, 1.0, new Scene(new Atlas(512)));
+    let glyphs: i64 = 0;
+    for (let frame = 0; frame < 40; frame++) {
+      const texts = lines(9.0 + (frame as f64) * 14.0 / 64.0, 14);
+      for (const t of texts) {
+        glyphs += t.glyphs.length as i64;
+      }
+      const a = canvas.frame((s) => show(s, texts));
+      expect(differ(a, paint(512, 1.0, (s) => show(s, texts)))).toBe("");
+      expect(canvas.scene.batches.length).toBe(1);
+    }
+    expect(glyphs >= 50000).toBe(true);
+    expect(canvas.scene.atlas.added >= 50000).toBe(true);
+    expect(errorCount()).toBe(0);
+  });
+
+  it(
+    "a frame with more glyphs than its pages hold gets more pages, and the next one gives them back",
+    () => {
+      const canvas = new Canvas(512, 1.0, new Scene(new Atlas(128)));
+      const [few, many] = [lines(9.0, 2), lines(12.0, 30)];
+      const small = (s: Scene) => show(s, few);
+      const first = canvas.frame(small);
+      const large = (s: Scene) => {
+        show(s, few);
+        show(s, many);
+        s.rect(0.0, 0.0, 9.0, 9.0, BLACK);
+        show(s, few);
+      };
+      expect(differ(canvas.frame(large), paint(512, 1.0, large))).toBe("");
+      const pages = canvas.scene.atlas.pages;
+      expect(pages > 4).toBe(true);
+      expect(canvas.scene.batches.length > 1).toBe(true);
+      // While frames need them the pages stay, and nothing is drawn again.
+      const added = canvas.scene.atlas.added;
+      expect(differ(canvas.frame(large), paint(512, 1.0, large))).toBe("");
+      expect(canvas.scene.atlas.added).toBe(added);
+      for (let i = 0; i < 2; i++) {
+        expect(differ(canvas.frame(small), first)).toBe("");
+      }
+      expect(canvas.scene.atlas.pages <= 4).toBe(true);
+      expect(canvas.scene.batches.length).toBe(1);
+      expect(differ(canvas.frame(large), paint(512, 1.0, large))).toBe("");
+      expect(errorCount()).toBe(0);
+    },
+  );
+
+  it("the glyphs that leave are those not used for longest", () => {
+    const scene = new Scene(new Atlas(128));
+    const frame = (texts: readonly TextLayout[]): i64 => {
+      const before = scene.atlas.added;
+      scene.begin(512.0, 512.0, 1.0);
+      show(scene, texts);
+      return scene.atlas.added - before;
+    };
+    const [always, first] = [lines(9.0, 1), lines(10.0, 1)];
+    expect(frame(always) > 80).toBe(true);
+    expect(frame(first) > 80).toBe(true);
+    // Four pages hold about seven such lines. Each round shows a new one, and the one of two rounds ago.
+    let [recent, last] = [first, first];
+    for (let i = 0; i < 40; i++) {
+      const fresh = lines(11.0 + (i as f64) / 64.0, 1);
+      expect(frame([...always, ...recent, ...fresh]) < 95).toBe(true);
+      expect(frame([...always, ...recent, ...fresh])).toBe(0);
+      recent = last;
+      last = fresh;
+    }
+    expect(scene.atlas.pages).toBe(4);
+    expect(frame(first) > 80).toBe(true);
+  });
+
+  it(
+    "more images than its pages hold are all right, also mixed with one that has its own texture",
+    () => {
+      const images: Image[] = [];
+      for (let i: i64 = 0; i < 64; i++) {
+        const pixels: u8[] = [];
+        for (let p = 0; p < 32 * 32; p++) {
+          pixels.push((i * 3) as u8, (255 - i) as u8, 7, 255);
+        }
+        images.push(new Image(32, 32, pixels));
+      }
+      const large = new Image(300, 1, new Array<u8>(1200).fill(255));
+      const canvas = new Canvas(64, 1.0, new Scene(new Atlas(128)));
+      for (let frame = 0; frame < 3; frame++) {
+        const at = reader(
+          canvas.frame((s) => {
+            for (let i = 0; i < 64; i++) {
+              s.image(images[i], (i % 8 * 8) as f64, Math.floor(i / 8.0) * 8.0, 8.0, 8.0);
+              s.image(large, 60.0, 60.0, 4.0, 4.0);
+            }
+          }),
+        );
+        for (let i: i64 = 0; i < 64; i++) {
+          expect(at(i % 8 * 8 + 1, i / 8 * 8 + 1)).toBe(`${i * 3},${255 - i},7`);
+        }
+        expect(at(62, 62)).toBe("255,255,255");
+      }
+      expect(errorCount()).toBe(0);
+    },
+  );
+
+  it("a glyph larger than a page is there too, and its page goes with it", () => {
+    const giant = shape("I", font({ size: 900.0, weight: 900 }));
+    const canvas = new Canvas(64, 1.0, new Scene(new Atlas(256)));
+    const at = reader(canvas.frame((s) => s.text(giant, 32.0 - giant.width / 2.0, -500.0, BLACK)));
+    expect([at(1, 1), at(62, 62)].join(" ")).toBe("0,0,0 0,0,0");
+    const added = canvas.scene.atlas.added;
+    canvas.frame((s) => s.text(giant, 32.0 - giant.width / 2.0, -500.0, rgb(0xff0000)));
+    expect(canvas.scene.atlas.added).toBe(added);
+    canvas.frame((_) => {});
+    canvas.frame((_) => {});
+    expect(canvas.scene.atlas.pages).toBe(0);
+    // Larger than any texture: left out, with nothing broken.
+    canvas.frame((s) => s.text(shape("I", font({ size: 13000.0 })), 0.0, 0.0, BLACK));
+    expect(canvas.scene.count).toBe(0);
+  });
+});

@@ -1,13 +1,23 @@
-// scene (internal): `Atlas`, the glyphs drawn so far, in two textures: coverage and colour.
+// scene (internal): `Atlas`, the glyphs and small images drawn so far, in textures ("pages") of two
+// kinds: coverage and colour. When the pages are full, those not used for longest leave.
 
 import { Format, Texture, TextureUse } from "veltui-gpu";
 import { rasterize } from "veltui-text";
-import { Image } from "./image";
+import { Image, MOST } from "./image";
+import { Place, Shelves } from "./shelves";
 
+/** A page's side in pixels. */
 const SIZE: i32 = 2048;
+/**
+ * The pages of a kind that one draw call reaches (the shader's), called a set. The first set is all
+ * there is, unless the glyphs of one frame alone need more.
+ */
+export const MASK_PAGES: i64 = 4;
+export const COLOR_PAGES: i64 = 2;
 
-/** Where a glyph is: its corner in the texture, its size, and its place from its origin (pixels). */
-export struct Slot {
+/** Where a glyph or image is: its corner in its page, its size, its place from its origin (pixels). */
+export class Slot {
+  readonly key: i64;
   readonly x: f64;
   readonly y: f64;
   readonly width: f64;
@@ -15,68 +25,129 @@ export struct Slot {
   readonly left: f64;
   readonly top: f64;
   readonly color: bool;
+  readonly page: i64;
+  /** Null for one without pixels. */
+  readonly place: Place | null;
+  /** The last frame that showed it, and what that was when the slots were last put in order. */
+  used: i64;
+  ordered: i64 = 0;
+
+  constructor(key: i64, at: Room | null, i: Pixels, used: i64) {
+    this.key = key;
+    this.x = (at?.place.x ?? 0) as f64;
+    this.y = (at?.place.shelf.y ?? 0) as f64;
+    this.width = i.width as f64;
+    this.height = i.height as f64;
+    this.left = i.left as f64;
+    this.top = i.top as f64;
+    this.color = i.color;
+    this.page = at?.page ?? 0;
+    this.place = at?.place ?? null;
+    this.used = used;
+  }
 }
 
-/** Rows of glyphs of about the same height, filled left to right. */
-class Sheet {
+type Pixels = { width: i32; height: i32; left: i32; top: i32; color: bool; pixels: readonly u8[] };
+
+type Room = { page: i64; place: Place };
+
+class Page {
   readonly texture: Texture;
-  #x: i32 = 0;
-  #y: i32 = 0;
-  #row: i32 = 0;
+  readonly shelves: Shelves;
+  /** Made for one glyph that is larger than a page. */
+  readonly single: bool;
 
-  constructor(format: i32) {
-    this.texture = Texture.create(SIZE, SIZE, format, TextureUse.Sampled);
+  constructor(width: i32, height: i32, format: i32, single: bool) {
+    this.texture = Texture.create(width, height, format, TextureUse.Sampled);
+    this.shelves = new Shelves(width, height);
+    this.single = single;
+  }
+}
+
+/** The pages of one kind. */
+class Sheet {
+  readonly format: i32;
+  /** Pages in a set. */
+  readonly set: i64;
+  /** A page keeps its index; one that went leaves a null. */
+  pages: (Page | null)[] = [];
+  /** The slots by last use, the oldest at the end, as they were in frame `ordered`. */
+  old: Slot[] = [];
+  ordered: i64 = 0;
+
+  constructor(format: i32, set: i64) {
+    this.format = format;
+    this.set = set;
   }
 
-  /** A free `w` by `h` place as [x, y], or null when the sheet is full. */
-  take(w: i32, h: i32): [i32, i32] | null {
-    if (this.#x + w + 1 > SIZE) {
-      this.#x = 0;
-      this.#y += this.#row + 1;
-      this.#row = 0;
+  /** The first index from `from` on without a page. */
+  hole(from: i64): i64 {
+    let i = from;
+    while (i < this.pages.length && this.pages[i] !== null) {
+      i += 1;
     }
-    if (w > SIZE || this.#y + h > SIZE) {
-      return null;
-    }
-    const at: [i32, i32] = [this.#x, this.#y];
-    this.#x += w + 1;
-    this.#row = Math.max(this.#row, h) as i32;
-    return at;
+    return i;
   }
 
-  reset(): void {
-    this.#x = 0;
-    this.#y = 0;
-    this.#row = 0;
+  add(index: i64, page: Page): void {
+    while (this.pages.length <= index) {
+      this.pages.push(null);
+    }
+    this.pages[index] = page;
+  }
+
+  /** The textures of set `n`, `none` where it has no page. */
+  textures(n: i64, none: Texture): Texture[] {
+    const out: Texture[] = [];
+    for (let i = n * this.set; i < (n + 1) * this.set; i++) {
+      const page = i < this.pages.length ? this.pages[i] : null;
+      out.push(page?.texture ?? none);
+    }
+    return out;
   }
 }
 
 export class Atlas {
-  #masks: Sheet = new Sheet(Format.R8);
-  #colors: Sheet = new Sheet(Format.Rgba8);
+  #size: i32;
+  #masks: Sheet = new Sheet(Format.R8, MASK_PAGES);
+  #colors: Sheet = new Sheet(Format.Rgba8, COLOR_PAGES);
   #slots: Map<i64, Slot> = new Map<i64, Slot>();
-  #full: bool = false;
+  #frame: i64 = 1;
+  #added: i64 = 0;
 
-  get masks(): Texture {
-    return this.#masks.texture;
+  constructor(size: i32 = SIZE) {
+    this.#size = size;
   }
 
-  get colors(): Texture {
-    return this.#colors.texture;
+  /** Glyphs and images put in so far, one that left and came back counted again. */
+  get added(): i64 {
+    return this.#added;
   }
 
-  /** Before a frame: a sheet that was full starts again (epic E4 replaces glyph by glyph). */
-  begin(): void {
-    if (this.#full) {
-      this.#full = false;
-      this.#slots.clear();
-      this.#masks.reset();
-      this.#colors.reset();
+  /** Pages there are now. */
+  get pages(): i64 {
+    let n: i64 = 0;
+    for (const sheet of [this.#masks, this.#colors]) {
+      n += sheet.pages.filter((p) => p !== null).length as i64;
     }
+    return n;
   }
 
-  /** The glyph, drawn now if it wasn't yet; null when there is no room for it in this frame. */
-  glyph(font: i32, glyph: i32, scale: f64, quarter: i32): Slot | null {
+  /** The textures of these sets, coverage first; `none` stands for a page there isn't. */
+  textures(masks: i64, colors: i64, none: Texture): Texture[] {
+    return [...this.#masks.textures(masks, none), ...this.#colors.textures(colors, none)];
+  }
+
+  /** Before a frame. What it shows then stays where it is until the next one. */
+  begin(): void {
+    const [masks, colors] = [this.#masks, this.#colors];
+    this.#shrink(masks);
+    this.#shrink(colors);
+    this.#frame += 1;
+  }
+
+  /** The glyph, drawn now if it wasn't yet. One of more than 8192 pixels a side is left out. */
+  glyph(font: i32, glyph: i32, scale: f64, quarter: i32): Slot {
     const key =
       ((font as i64) << 40) |
       ((glyph as i64) << 16) |
@@ -84,48 +155,147 @@ export class Atlas {
       (Math.round(scale * 64.0) as i64);
     const have = this.#slots.get(key);
     if (have !== undefined) {
+      have.used = this.#frame;
       return have;
     }
-    const { width, height, left, top, color, pixels } = rasterize(font, glyph, scale, quarter);
-    return this.#add(key, width, height, left as f64, top as f64, color, pixels);
-  }
-
-  /** A small image, put in now if it wasn't yet; null when there is no room for it in this frame. */
-  image(i: Image): Slot | null {
-    const have = this.#slots.get(-i.id);
-    return have ?? this.#add(-i.id, i.width, i.height, 0.0, 0.0, true, i.pixels);
-  }
-
-  #add(
-    key: i64,
-    w: i32,
-    h: i32,
-    left: f64,
-    top: f64,
-    color: bool,
-    pixels: readonly u8[],
-  ): Slot | null {
-    let at: [i32, i32] = [0, 0];
-    if (w > 0) {
-      const sheet = color ? this.#colors : this.#masks;
-      const free = sheet.take(w, h);
-      if (free === null) {
-        this.#full = true;
-        return null;
-      }
-      at = free;
-      sheet.texture.write(at[0], at[1], w, h, pixels);
+    const i = rasterize(font, glyph, scale, quarter);
+    if (i.width > MOST || i.height > MOST) {
+      return this.#add(key, { ...i, width: 0, height: 0 });
     }
-    const slot: Slot = {
-      x: at[0] as f64,
-      y: at[1] as f64,
-      width: w as f64,
-      height: h as f64,
-      left,
-      top,
-      color,
-    };
+    return this.#add(key, i);
+  }
+
+  /** A small image, put in now if it wasn't yet. */
+  image(i: Image): Slot {
+    const { id, width, height, pixels } = i;
+    const have = this.#slots.get(-id);
+    if (have !== undefined) {
+      have.used = this.#frame;
+      return have;
+    }
+    return this.#add(-id, { width, height, left: 0, top: 0, color: true, pixels });
+  }
+
+  #add(key: i64, i: Pixels): Slot {
+    let at: Room | null = null;
+    if (i.width > 0) {
+      const sheet = i.color ? this.#colors : this.#masks;
+      at = this.#room(sheet, i.width, i.height);
+      const { x, shelf } = at.place;
+      sheet.pages[at.page]?.texture.write(x, shelf.y, i.width, i.height, i.pixels);
+    }
+    this.#added += 1;
+    const slot = new Slot(key, at, i, this.#frame);
     this.#slots.set(key, slot);
     return slot;
+  }
+
+  /** A place for `w` by `h` pixels: a free one, else an old slot's, else one in a new page. */
+  #room(sheet: Sheet, w: i32, h: i32): Room {
+    if (w > this.#size || h > this.#size) {
+      return this.#newPage(sheet, sheet.hole(sheet.set), new Page(w, h, sheet.format, true), w, h);
+    }
+    for (let page: i64 = 0; page < sheet.pages.length; page++) {
+      const p = sheet.pages[page];
+      const place = p === null || p.single ? null : p.shelves.take(w, h);
+      if (place !== null) {
+        return { page, place };
+      }
+    }
+    if (sheet.hole(0) >= sheet.set) {
+      for (let s = this.#oldest(sheet); s !== null; s = this.#oldest(sheet)) {
+        this.#slots.delete(s.key);
+        const [shelves, was] = [sheet.pages[s.page]?.shelves, s.place];
+        if (shelves !== undefined && was !== null) {
+          shelves.give(was, s.width as i32);
+          const place = shelves.take(w, h);
+          if (place !== null) {
+            return { page: s.page, place };
+          }
+        }
+      }
+    }
+    const page = new Page(this.#size, this.#size, sheet.format, false);
+    return this.#newPage(sheet, sheet.hole(0), page, w, h);
+  }
+
+  #newPage(sheet: Sheet, index: i64, page: Page, w: i32, h: i32): Room {
+    sheet.add(index, page);
+    const place = page.shelves.take(w, h);
+    if (place === null) {
+      throw new Error(`scene: no place for ${w}x${h} pixels in an empty page`);
+    }
+    return { page: index, place };
+  }
+
+  /**
+   * The slot not used for longest, but never one of this frame: its items are in the scene already.
+   * Slots are put in order only when a frame has used up the last order, so using one costs nothing.
+   */
+  #oldest(sheet: Sheet): Slot | null {
+    while (true) {
+      const s = sheet.old.pop();
+      if (s !== undefined) {
+        // One used since then is not old.
+        if (s.used === s.ordered) {
+          return s;
+        }
+      } else if (sheet.ordered === this.#frame) {
+        return null;
+      } else {
+        sheet.ordered = this.#frame;
+        for (const one of this.#slots.values()) {
+          if (
+            one.place !== null && one.color === (sheet === this.#colors) && one.used < this.#frame
+          ) {
+            one.ordered = one.used;
+            sheet.old.push(one);
+          }
+        }
+        sheet.old.sort((a, b) => (b.used - a.used) as f64);
+      }
+    }
+  }
+
+  /**
+   * Ends the pages after the first set when the last frame could have done without them, and those of
+   * one large glyph when it didn't show it. What was on them is drawn again when it is next shown.
+   */
+  #shrink(sheet: Sheet): void {
+    if (sheet.pages.length <= sheet.set) {
+      return;
+    }
+    let area = 0.0;
+    const shown = new Set<i64>();
+    for (const s of this.#slots.values()) {
+      if (s.used === this.#frame && s.color === (sheet === this.#colors) && s.place !== null) {
+        const single = sheet.pages[s.page]?.single ?? false;
+        area += single ? 0.0 : s.width * s.height;
+        shown.add(s.page);
+      }
+    }
+    const side = this.#size as f64;
+    // Half full, the rest being what doesn't fit between others.
+    const enough = area < side * side * (sheet.set as f64) / 2.0;
+    const gone = new Set<i64>();
+    for (let i = sheet.set; i < sheet.pages.length; i++) {
+      const p = sheet.pages[i];
+      if (p !== null && (p.single ? !shown.has(i) : enough)) {
+        p.texture.dispose();
+        sheet.pages[i] = null;
+        gone.add(i);
+      }
+    }
+    while (sheet.pages.length > 0 && sheet.pages[sheet.pages.length - 1] === null) {
+      sheet.pages.pop();
+    }
+    if (gone.size > 0) {
+      sheet.old = [];
+      for (const s of [...this.#slots.values()]) {
+        if (s.place !== null && s.color === (sheet === this.#colors) && gone.has(s.page)) {
+          this.#slots.delete(s.key);
+        }
+      }
+    }
   }
 }
