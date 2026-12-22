@@ -27,7 +27,9 @@ enum {
   // The text being composed is now `text` (empty: none), a to b of it selected; the part x to y of
   // it is being converted, c to d of the program's text gives way to it (-1: no such part).
   VUI_COMPOSE = 11,
-  VUI_COMMIT = 12       // text: typed as one; c to d of the program's text gives way (-1: none)
+  VUI_COMMIT = 12,      // text: typed as one; c to d of the program's text gives way (-1: none)
+  VUI_MOVE = 13,        // x, y: the window's top left corner, from the main display's
+  VUI_FULL_SCREEN = 14  // a: 1 it is now, 0 no longer
 };
 
 typedef struct vui_event {
@@ -57,10 +59,29 @@ void vui_stop(void);
 void vui_wake(void *context);
 void *vui_wake_fn(void);
 
-vui_window *vui_window_open(const char *title, double width, double height, int32_t visible);
+// A window, not shown yet, with its top left corner at x, y from the main display's (NAN: centred).
+// `title_bar`: 0 the OS's, 1 its buttons over the content, 2 none.
+vui_window *vui_window_open(const char *title, double x, double y, double width, double height,
+                            int32_t title_bar);
 void vui_window_close(vui_window *w);
 void vui_window_set_title(vui_window *w, const char *title);
 void vui_window_set_size(vui_window *w, double width, double height);
+// The content is never smaller, for the user nor for `vui_window_set_size`.
+void vui_window_set_min_size(vui_window *w, double width, double height);
+double vui_window_x(vui_window *w);
+double vui_window_y(vui_window *w);
+void vui_window_set_position(vui_window *w, double x, double y);
+// Shows it in front of the app's others, without the keyboard, or hides it.
+void vui_window_set_visible(vui_window *w, int32_t visible);
+int32_t vui_window_visible(vui_window *w);
+// Shows it, gives it the keyboard and brings the app forward.
+void vui_window_focus(vui_window *w);
+// A hidden window goes there once it shows.
+void vui_window_set_full_screen(vui_window *w, int32_t on);
+// The window follows the pointer until the left button, which is down, is up.
+void vui_window_drag(vui_window *w);
+// How much of the content's top the title bar's buttons lie over.
+double vui_window_title_bar_height(vui_window *w);
 double vui_window_width(vui_window *w);
 double vui_window_height(vui_window *w);
 double vui_window_scale(vui_window *w);
@@ -82,11 +103,18 @@ int32_t vui_window_resizing(vui_window *w);
 vui_event vui_next_event(void);
 int64_t vui_dropped(void);
 void vui_push(vui_event e);
+// Takes a closed window's events off it: the next window may get its address.
+void vui_forget(vui_window *w);
 
 // Tests: input given to the window as the OS gives it (an NSEvent sent to the window).
 void vui_test_key(vui_window *w, int32_t os_key, const char *text, int32_t down, int32_t mods);
 void vui_test_mouse(vui_window *w, int32_t button, int32_t down, double x, double y);
 void vui_test_close(vui_window *w);
+void vui_test_quit(void);
+// Tests: makes the window one that nobody sees and that never activates the app; it plays having
+// the keyboard, full screen and dragging. `vui_test_state`: what the OS holds of the window, in words that live until the next.
+void vui_test_ghost(vui_window *w);
+const char *vui_test_state(vui_window *w);
 // Tests: a stand-in for the input method. `vui_test_ime` puts it in place and gives it one more call
 // to make: 0 mark, 1 insert, 2 unmark, 3 a command (-1: none), with `text` and the ranges selected,
 // replaced and converted (from -1: none). It makes them at the next key, or at `vui_test_ime_run`.

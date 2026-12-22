@@ -1,0 +1,253 @@
+// platform: several windows, and what a window can be told. Windows that must be on the screen are
+// ghosts: see-through, deaf to the mouse, and never the ones to take the keyboard from another app.
+// Full screen and the keyboard are played by the ghost too: the real ones are the user's.
+import { App, Event, Key, TitleBar, Window, WindowOptions } from "../src/lib";
+import { describe, expect, it } from "velt/test";
+
+function show(e: Event): string {
+  switch (e.kind) {
+    case "key":
+      return `key ${e.key}`;
+    case "focus":
+      return `focus ${e.focused}`;
+    case "move":
+      return `move ${e.x},${e.y}`;
+    case "resize":
+      return `resize ${e.width}x${e.height}`;
+    case "fullScreen":
+      return `fullScreen ${e.on}`;
+    default:
+      return e.kind;
+  }
+}
+
+/** What `win` has been given so far and nobody read, once the turn that hands it over is done. */
+async function waiting(win: Window): Promise<string> {
+  await sleep(1);
+  const seen: string[] = [];
+  for (;;) {
+    const e = win.poll();
+    if (e === null) {
+      return seen.join("; ");
+    }
+    seen.push(show(e));
+  }
+}
+
+/** Reads `win`'s events up to `last`, or for 3 seconds. */
+async function upTo(win: Window, last: string): Promise<string> {
+  const seen: string[] = [];
+  const end = performance.now() + 3000.0;
+  while (performance.now() < end) {
+    const e = win.poll();
+    if (e === null) {
+      await sleep(5);
+      continue;
+    }
+    seen.push(show(e));
+    if (show(e) === last) {
+      return seen.join("; ");
+    }
+  }
+  return `${seen.join("; ")}: no ${last}`;
+}
+
+const hidden: WindowOptions = { width: 300.0, height: 200.0, visible: false };
+
+describe("several windows", () => {
+  it("each get their own events, and one's close leaves the others", async () => {
+    await App.run(async (app) => {
+      const [a, b] = [app.openWindow(hidden), app.openWindow(hidden)];
+      await waiting(a);
+      await waiting(b);
+      a.sendKeyForTest(0, "", true);
+      b.sendKeyForTest(1, "", true);
+      a.setSize(310.0, 210.0);
+      b.sendCloseForTest();
+      expect(await waiting(a)).toBe(`key ${Key.A}; resize 310x210`);
+      expect(await waiting(b)).toBe(`key ${Key.S}; close`);
+      b.close();
+      expect(await b.next()).toBe(null);
+      a.sendKeyForTest(0, "", true);
+      expect(await waiting(a)).toBe(`key ${Key.A}`);
+      expect(`${a.open} ${b.open}`).toBe("true false");
+    });
+  });
+
+  it("a new window gets nothing meant for one that closed", async () => {
+    await App.run(async (app) => {
+      // C gives a freed window's address to the next one, sooner or later.
+      for (let i = 0; i < 50; i++) {
+        const old = app.openWindow(hidden);
+        old.sendKeyForTest(0, "", true);
+        old.close();
+        const win = app.openWindow(hidden);
+        expect(await waiting(win)).toBe("resize 300x200");
+        win.close();
+      }
+    });
+  });
+
+  it("Cmd-Q asks each to close", async () => {
+    await App.run(async (app) => {
+      const a = app.openWindow(hidden);
+      const b = app.openWindow({ ...hidden, titleBar: "none" });
+      await waiting(a);
+      await waiting(b);
+      app.sendQuitForTest();
+      expect(await waiting(a)).toBe("close");
+      expect(await waiting(b)).toBe("close");
+      expect(`${a.open} ${b.open}`).toBe("true true");
+    });
+  });
+});
+
+describe("a window's place and size", () => {
+  it("opens where it is told, moves, and says so", async () => {
+    await App.run(async (app) => {
+      const win = app.openWindow({ ...hidden, x: 120.0, y: 90.0 });
+      expect(`${win.x},${win.y}`).toBe("120,90");
+      await waiting(win);
+      win.setPosition(40.0, 60.0);
+      expect(await waiting(win)).toBe("move 40,60");
+      expect(`${win.x},${win.y}`).toBe("40,60");
+      win.setPosition(40.0, 60.0);
+      expect(await waiting(win)).toBe("");
+      // The top left corner stays where it is.
+      win.setSize(400.0, 300.0);
+      expect(await waiting(win)).toBe("resize 400x300");
+    });
+  });
+
+  it("is never smaller than its minimum", async () => {
+    await App.run(async (app) => {
+      const win = app.openWindow({ ...hidden, minWidth: 250.0, minHeight: 320.0 });
+      expect(`${win.width}x${win.height}`).toBe("300x320");
+      expect(win.stateForTest()).toContain("minimum 250x320");
+      await waiting(win);
+      win.setSize(10.0, 400.0);
+      expect(await waiting(win)).toBe("resize 250x400");
+      win.setMinSize(260.0, 100.0);
+      expect(await waiting(win)).toBe("resize 260x400");
+      win.setMinSize(0.0, 0.0);
+      win.setSize(100.0, 100.0);
+      expect(await waiting(win)).toBe("resize 100x100");
+      const wrong = () => {
+        win.setMinSize(-1.0, 0.0);
+      };
+      expect(wrong).toThrow("-1x0");
+    });
+  });
+});
+
+describe("a window's title bar", () => {
+  it("is AppKit's, or lies over the content, or is not there; it closes all the same", async () => {
+    await App.run(async (app) => {
+      const seen: string[] = [];
+      for (const titleBar of ["standard", "overlay", "none"] as TitleBar[]) {
+        const win = app.openWindow({ width: 300.0, height: 200.0, visible: false, titleBar });
+        const bar = win.titleBarHeight > 20.0 ? "over the content" : `${win.titleBarHeight}`;
+        await waiting(win);
+        win.sendCloseForTest();
+        const last = await waiting(win);
+        const looks = win.stateForTest().split("; ")[1];
+        seen.push(`${titleBar} ${win.width}x${win.height} ${bar}, ${looks}, ${last}`);
+      }
+      expect(seen.join("\n")).toBe(
+        "standard 300x200 0, title and buttons, close\n" +
+          "overlay 300x200 over the content, buttons, close\n" +
+          "none 300x200 0, nothing, close",
+      );
+    });
+  });
+
+  it("the program drags the window by its own", async () => {
+    await App.run(async (app) => {
+      const win = app.openWindow({ ...hidden, titleBar: "none" });
+      win.ghostForTest();
+      win.drag();
+      await sleep(20);
+      expect(win.stateForTest()).toContain("dragged 0");
+      win.sendMouseForTest(0, true, 20.0, 10.0);
+      win.drag();
+      await sleep(20);
+      expect(win.stateForTest()).toContain("dragged 1");
+      win.sendMouseForTest(0, false, 20.0, 10.0);
+      win.drag();
+      await sleep(20);
+      expect(win.stateForTest()).toContain("dragged 1");
+    });
+  });
+});
+
+describe("showing a window", () => {
+  it("opens it without taking the keyboard", async () => {
+    await App.run(async (app) => {
+      // A real one, small and at once gone.
+      const win = app.openWindow({ width: 80.0, height: 40.0, focused: false });
+      const shown = win.visible;
+      const events = await waiting(win);
+      win.close();
+      expect(shown).toBe(true);
+      expect(events.includes("focus true")).toBe(false);
+    });
+  });
+
+  it(
+    "hides and shows it, in front of the others, and takes the keyboard only when told",
+    async () => {
+      await App.run(async (app) => {
+        const [a, b] = [app.openWindow(hidden), app.openWindow(hidden)];
+        a.ghostForTest();
+        b.ghostForTest();
+        expect(`${a.visible} ${b.visible}`).toBe("false false");
+        a.setVisible(true);
+        b.setVisible(true);
+        expect(`${a.visible} ${b.visible}`).toBe("true true");
+        expect(b.stateForTest()).toContain("in front of 1");
+        a.setVisible(true);
+        expect(a.stateForTest()).toContain("in front of 1");
+        expect(`${a.focused} ${b.focused}`).toBe("false false");
+        b.focus();
+        expect(b.stateForTest()).toContain("in front of 1");
+        await upTo(b, "focus true");
+        expect(`${a.focused} ${b.focused}`).toBe("false true");
+        a.focus();
+        await upTo(a, "focus true");
+        await upTo(b, "focus false");
+        expect(`${a.focused} ${b.focused}`).toBe("true false");
+        b.setVisible(false);
+        expect(b.visible).toBe(false);
+      });
+    },
+  );
+});
+
+describe("full screen", () => {
+  it("goes there and back, once each, whatever is asked meanwhile", async () => {
+    await App.run(async (app) => {
+      const win = app.openWindow(hidden);
+      win.ghostForTest();
+      // Hidden: it waits until the window shows.
+      win.setFullScreen(true);
+      await sleep(20);
+      expect(win.stateForTest()).toContain("changes 0");
+      win.setVisible(true);
+      win.setFullScreen(true);
+      expect(win.stateForTest()).toContain("changes 1");
+      await upTo(win, "fullScreen true");
+      expect(win.fullScreen).toBe(true);
+      win.setFullScreen(true);
+      win.setFullScreen(false);
+      // Asked for while it is on its way back: done after it.
+      win.setFullScreen(true);
+      expect(await upTo(win, "fullScreen true")).toBe("fullScreen false; fullScreen true");
+      expect(win.stateForTest()).toContain("changes 3");
+      // Hiding leaves it first.
+      win.setVisible(false);
+      await upTo(win, "fullScreen false");
+      await sleep(20);
+      expect(`${win.fullScreen} ${win.visible}`).toBe("false false");
+    });
+  });
+});

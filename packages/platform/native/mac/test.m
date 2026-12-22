@@ -1,6 +1,7 @@
 // Tests: input as the OS gives it, and a stand-in for the input method. Nothing here reaches other
 // apps, and nothing outside tests calls it.
 #import "mac.h"
+#import <objc/runtime.h>
 
 static NSEventModifierFlags flags_of(int32_t mods) {
   return ((mods & 1) ? NSEventModifierFlagShift : 0) | ((mods & 2) ? NSEventModifierFlagControl : 0) |
@@ -52,6 +53,56 @@ void vui_test_close(vui_window *w) {
   @autoreleasepool {
     [w->window performClose:nil];
   }
+}
+
+void vui_test_quit(void) {
+  @autoreleasepool {
+    [NSApp terminate:nil];
+  }
+}
+
+@interface VuiGhost : NSWindow
+@end
+// The ghost that plays having the keyboard. AppKit gives it to no window while another app is active.
+static NSWindow *ghost_key;
+@implementation VuiGhost
+- (void)makeKeyAndOrderFront:(id)sender {
+  [self orderFront:sender];
+  NSNotification *n = [NSNotification notificationWithName:@"ghost" object:self];
+  if (ghost_key != self) {
+    [ghost_key.delegate windowDidResignKey:n];
+    ghost_key = self;
+    [self.delegate windowDidBecomeKey:n];
+  }
+}
+- (void)close {
+  if (ghost_key == self) {
+    ghost_key = nil;
+  }
+  [super close];
+}
+- (void)toggleFullScreen:(id)sender {
+  VuiWindowDelegate *d = (VuiWindowDelegate *)self.delegate;
+  NSNotification *n = [NSNotification notificationWithName:@"ghost" object:self];
+  BOOL on = !d->w->full;
+  d->w->changes++;
+  on ? [d windowWillEnterFullScreen:n] : [d windowWillExitFullScreen:n];
+  // Later, as in AppKit, and nowhere when the window closed by then.
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+    id<NSWindowDelegate> still = self.delegate;
+    on ? [still windowDidEnterFullScreen:n] : [still windowDidExitFullScreen:n];
+  });
+}
+- (void)performWindowDragWithEvent:(NSEvent *)e {
+  ((VuiWindowDelegate *)self.delegate)->w->dragged++;
+}
+@end
+
+void vui_test_ghost(vui_window *w) {
+  w->ghost = 1;
+  w->window.alphaValue = 0;
+  w->window.ignoresMouseEvents = YES;
+  object_setClass(w->window, [VuiGhost class]);
 }
 
 // In the place of the view's own NSTextInputContext, whose answers would follow the Mac's input
@@ -134,6 +185,26 @@ void vui_test_ime_run(vui_window *w) {
 }
 
 static char words[4096];
+
+const char *vui_test_state(vui_window *w) {
+  @autoreleasepool {
+    NSWindow *window = w->window;
+    BOOL title = window.titleVisibility == NSWindowTitleVisible;
+    BOOL buttons = ![window standardWindowButton:NSWindowCloseButton].hidden;
+    NSArray<NSWindow *> *order = NSApp.orderedWindows;
+    NSUInteger at = [order indexOfObject:window];
+    int behind = 0;
+    for (NSUInteger i = at; i != NSNotFound && i < order.count; i++) {
+      behind += order[i] != window && order[i].visible;
+    }
+    snprintf(words, sizeof words,
+             "minimum %gx%g; %s; in front of %d; dragged %d; changes %d",
+             window.contentMinSize.width, window.contentMinSize.height,
+             title ? (buttons ? "title and buttons" : "title") : (buttons ? "buttons" : "nothing"),
+             behind, w->dragged, w->changes);
+    return words;
+  }
+}
 
 const char *vui_test_ime_state(vui_window *w, int64_t from, int64_t to) {
   @autoreleasepool {

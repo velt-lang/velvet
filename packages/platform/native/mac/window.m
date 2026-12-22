@@ -1,12 +1,6 @@
 // Windows: an NSWindow whose content view draws into a CAMetalLayer, its input as events.
 #import "mac.h"
 
-@interface VuiWindowDelegate : NSObject <NSWindowDelegate> {
- @public
-  vui_window *w;
-}
-@end
-
 vui_event vui_event_of(vui_window *w, int32_t kind) {
   vui_event e = {0};
   e.kind = kind;
@@ -44,6 +38,8 @@ static void push_size(vui_window *w) {
 - (BOOL)acceptsFirstResponder { return YES; }
 - (BOOL)acceptsFirstMouse:(NSEvent *)e { return YES; }
 - (BOOL)wantsUpdateLayer { return YES; }
+// Under a title bar too, a press is the program's: it drags the window itself (`vui_window_drag`).
+- (BOOL)mouseDownCanMoveWindow { return NO; }
 
 - (void)updateTrackingAreas {
   [super updateTrackingAreas];
@@ -61,6 +57,7 @@ static void push_size(vui_window *w) {
 }
 - (void)dealloc {
   [tracking release];
+  [press release];
   [context release];
   [marked release];
   [stand_in release];
@@ -113,8 +110,16 @@ static void push_size(vui_window *w) {
   vui_push(ev);
   vui_wake(NULL);
 }
-- (void)mouseDown:(NSEvent *)e { [self mouse:e button:0 down:1]; }
-- (void)mouseUp:(NSEvent *)e { [self mouse:e button:0 down:0]; }
+- (void)mouseDown:(NSEvent *)e {
+  [press release];
+  press = [e retain];
+  [self mouse:e button:0 down:1];
+}
+- (void)mouseUp:(NSEvent *)e {
+  [press release];
+  press = nil;
+  [self mouse:e button:0 down:0];
+}
 - (void)rightMouseDown:(NSEvent *)e { [self mouse:e button:1 down:1]; }
 - (void)rightMouseUp:(NSEvent *)e { [self mouse:e button:1 down:0]; }
 - (void)otherMouseDown:(NSEvent *)e { [self mouse:e button:(int)e.buttonNumber down:1]; }
@@ -181,9 +186,19 @@ static void push_size(vui_window *w) {
 }
 - (void)windowDidBecomeKey:(NSNotification *)n { [self focus:1]; }
 - (void)windowDidResignKey:(NSNotification *)n { [self focus:0]; }
+- (void)windowDidMove:(NSNotification *)n { vui_moved(w); }
+// Its top or left edge dragged.
+- (void)windowDidResize:(NSNotification *)n { vui_moved(w); }
+- (void)windowWillEnterFullScreen:(NSNotification *)n { vui_full_screen_starts(w, 1); }
+- (void)windowWillExitFullScreen:(NSNotification *)n { vui_full_screen_starts(w, 0); }
+- (void)windowDidEnterFullScreen:(NSNotification *)n { vui_full_screen_ends(w, 1); }
+- (void)windowDidExitFullScreen:(NSNotification *)n { vui_full_screen_ends(w, 0); }
+- (void)windowDidFailToEnterFullScreen:(NSWindow *)window { vui_full_screen_ends(w, 0); }
+- (void)windowDidFailToExitFullScreen:(NSWindow *)window { vui_full_screen_ends(w, 1); }
 @end
 
-vui_window *vui_window_open(const char *title, double width, double height, int32_t visible) {
+vui_window *vui_window_open(const char *title, double x, double y, double width, double height,
+                            int32_t title_bar) {
   @autoreleasepool {
     vui_window *w = calloc(1, sizeof *w);
     if (!w) {
@@ -191,6 +206,9 @@ vui_window *vui_window_open(const char *title, double width, double height, int3
     }
     NSWindowStyleMask style = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
                               NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable;
+    if (title_bar) {
+      style |= NSWindowStyleMaskFullSizeContentView;
+    }
     NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, width, height)
                                                    styleMask:style
                                                      backing:NSBackingStoreBuffered
@@ -201,6 +219,17 @@ vui_window *vui_window_open(const char *title, double width, double height, int3
     }
     window.releasedWhenClosed = NO;
     window.title = [NSString stringWithUTF8String:title] ?: @"";
+    window.collectionBehavior = NSWindowCollectionBehaviorFullScreenPrimary;
+    window.contentMinSize = NSMakeSize(0, 0);
+    if (title_bar) {
+      window.titlebarAppearsTransparent = YES;
+      window.titleVisibility = NSWindowTitleHidden;
+    }
+    if (title_bar == 2) {
+      [window standardWindowButton:NSWindowCloseButton].hidden = YES;
+      [window standardWindowButton:NSWindowMiniaturizeButton].hidden = YES;
+      [window standardWindowButton:NSWindowZoomButton].hidden = YES;
+    }
     VuiView *view = [[VuiView alloc] initWithFrame:NSMakeRect(0, 0, width, height)];
     view.wantsLayer = YES;
     view.layerContentsRedrawPolicy = NSViewLayerContentsRedrawDuringViewResize;
@@ -208,7 +237,6 @@ vui_window *vui_window_open(const char *title, double width, double height, int3
     view->w = w;
     delegate->w = w;
     window.contentView = view;
-    window.delegate = delegate;
     [window makeFirstResponder:view];
     w->view = view;
     w->delegate = delegate;
@@ -219,10 +247,11 @@ vui_window *vui_window_open(const char *title, double width, double height, int3
     w->window = window;
     push_size(w);
     [window center];
-    if (visible) {
-      [window makeKeyAndOrderFront:nil];
-      [NSApp activate];
-    }
+    vui_window_set_position(w, isnan(x) ? vui_window_x(w) : x, isnan(y) ? vui_window_y(w) : y);
+    w->x = vui_window_x(w);
+    w->y = vui_window_y(w);
+    // From here on: its first place is no move.
+    window.delegate = delegate;
     return w;
   }
 }
@@ -235,6 +264,7 @@ void vui_window_close(vui_window *w) {
     [w->window orderOut:nil];
     [w->window close];
     w->view->w = NULL;
+    vui_forget(w);
     [w->view release];
     [w->delegate release];
     [w->window release];
@@ -245,11 +275,6 @@ void vui_window_close(vui_window *w) {
 void vui_window_set_title(vui_window *w, const char *title) {
   @autoreleasepool {
     w->window.title = [NSString stringWithUTF8String:title] ?: @"";
-  }
-}
-void vui_window_set_size(vui_window *w, double width, double height) {
-  @autoreleasepool {
-    [w->window setContentSize:NSMakeSize(width, height)];
   }
 }
 double vui_window_width(vui_window *w) { return w->view.bounds.size.width; }
