@@ -115,6 +115,10 @@ void vui_test_quit(void);
 // the keyboard, full screen and dragging. `vui_test_state`: what the OS holds of the window, in words that live until the next.
 void vui_test_ghost(vui_window *w);
 const char *vui_test_state(vui_window *w);
+// Tests: a live resize to that size in so many steps, once the turn is over: `interval` seconds apart,
+// or all in one go (0). `vui_test_resize_times`: how long each step took, the program's drawing in it.
+void vui_test_live_resize(vui_window *w, double width, double height, int32_t steps, double interval);
+const char *vui_test_resize_times(void);
 // Tests: a stand-in for the input method. `vui_test_ime` puts it in place and gives it one more call
 // to make: 0 mark, 1 insert, 2 unmark, 3 a command (-1: none), with `text` and the ranges selected,
 // replaced and converted (from -1: none). It makes them at the next key, or at `vui_test_ime_run`.

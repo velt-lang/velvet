@@ -106,8 +106,9 @@ void vui_full_screen_starts(vui_window *w, int on) {
 void vui_full_screen_ends(vui_window *w, int on) {
   w->changing = 0;
   if (on == w->full) {
-    // It failed: asking again would fail again.
+    // It failed: asking again would fail again. A window that is to hide still does.
     w->want_full = on;
+    vui_settle(w);
     return;
   }
   w->full = on;

@@ -105,6 +105,52 @@ void vui_test_ghost(vui_window *w) {
   object_setClass(w->window, [VuiGhost class]);
 }
 
+static NSMutableString *times;
+
+void vui_test_live_resize(vui_window *w, double width, double height, int32_t steps,
+                          double interval) {
+  // Through the window, not `w`, which is gone once the program closes it in the middle.
+  NSWindow *window = w->window;
+  NSSize from = w->view.bounds.size;
+  NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+  void (^step)(int) = ^(int i) {
+    VuiWindowDelegate *d = (VuiWindowDelegate *)window.delegate;
+    if (!d) {
+      return;
+    }
+    double part = (double)i / steps, began = CACurrentMediaTime();
+    vui_window_set_size(d->w, from.width + (width - from.width) * part,
+                        from.height + (height - from.height) * part);
+    [times appendFormat:@"%.3f ", (CACurrentMediaTime() - began) * 1000];
+  };
+  [times release];
+  times = [[NSMutableString alloc] init];
+  CFRunLoopPerformBlock(CFRunLoopGetMain(), kCFRunLoopCommonModes, ^{
+    [center postNotificationName:NSWindowWillStartLiveResizeNotification object:window];
+    if (interval <= 0) {
+      for (int i = 1; i <= steps; i++) {
+        step(i);
+      }
+      [center postNotificationName:NSWindowDidEndLiveResizeNotification object:window];
+      return;
+    }
+    __block int i = 0;
+    [NSTimer scheduledTimerWithTimeInterval:interval
+                                    repeats:YES
+                                      block:^(NSTimer *t) {
+                                        step(++i);
+                                        if (i == steps) {
+                                          [t invalidate];
+                                          [center postNotificationName:
+                                                      NSWindowDidEndLiveResizeNotification
+                                                                object:window];
+                                        }
+                                      }];
+  });
+  CFRunLoopWakeUp(CFRunLoopGetMain());
+}
+const char *vui_test_resize_times(void) { return times ? times.UTF8String : ""; }
+
 // In the place of the view's own NSTextInputContext, whose answers would follow the Mac's input
 // source: at a key it makes the calls it was given.
 @interface VuiTestInput : NSTextInputContext {
@@ -198,10 +244,12 @@ const char *vui_test_state(vui_window *w) {
       behind += order[i] != window && order[i].visible;
     }
     snprintf(words, sizeof words,
-             "minimum %gx%g; %s; in front of %d; dragged %d; changes %d",
+             "minimum %gx%g; %s; in front of %d; dragged %d; changes %d; frames %s",
              window.contentMinSize.width, window.contentMinSize.height,
              title ? (buttons ? "title and buttons" : "title") : (buttons ? "buttons" : "nothing"),
-             behind, w->dragged, w->changes);
+             behind, w->dragged, w->changes,
+             ((CAMetalLayer *)w->view.layer).presentsWithTransaction ? "with the resize"
+                                                                    : "on their own");
     return words;
   }
 }

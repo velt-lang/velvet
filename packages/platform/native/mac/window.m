@@ -172,9 +172,16 @@ static void push_size(vui_window *w) {
   vui_wake(NULL);
   return NO;
 }
-- (void)windowWillStartLiveResize:(NSNotification *)n { w->resizing = 1; }
+// During a live resize a frame reaches the screen in the same transaction as the window's new edge, not
+// when the GPU happens to be done: else the content trails the edge. It costs a wait for the GPU to
+// take the frame, so only then. (wgpu looks at the layer at each frame, and presents to suit.)
+- (void)resizing:(BOOL)on {
+  w->resizing = on;
+  ((CAMetalLayer *)w->view.layer).presentsWithTransaction = on;
+}
+- (void)windowWillStartLiveResize:(NSNotification *)n { [self resizing:YES]; }
 - (void)windowDidEndLiveResize:(NSNotification *)n {
-  w->resizing = 0;
+  [self resizing:NO];
   push_size(w);
   vui_wake(NULL);
 }
