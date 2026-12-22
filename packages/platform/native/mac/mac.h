@@ -6,12 +6,20 @@
 #import <QuartzCore/QuartzCore.h>
 #include "../vui.h"
 
+@interface VuiWindowDelegate : NSObject <NSWindowDelegate> {
+ @public
+  vui_window *w;
+}
+@end
+
 // The content view: draws through its CAMetalLayer (window.m) and takes input, text through the input
 // method (text.m).
 @interface VuiView : NSView {
  @public
   vui_window *w;
   NSTrackingArea *tracking;
+  // The left button's press, while it is down.
+  NSEvent *press;
   // Text input is on (`vui_window_set_text_input`); all below is meant only then.
   BOOL input;
   NSRect caret;
@@ -43,12 +51,23 @@ struct vui_window {
   id delegate;
   CADisplayLink *link;
   int resizing;
+  // Its place as last told to the program.
+  double x, y;
+  // Full screen: is it, should it be, is it on its way; `hide`: off the screen once it is out.
+  int full, want_full, changing, hide;
+  // Tests: a see-through window that never activates the app, and what it was asked.
+  int ghost, dragged, changes;
 };
 
 // Runs a turn now, from inside an OS callback (a live resize must draw before it returns).
 // Does nothing while a turn runs: what it queued is read by that turn or the next.
 void vui_turn_now(void);
 vui_event vui_event_of(vui_window *w, int32_t kind);
+// place.m: the window's frame may have changed; full screen begins or ends; what is left to do of it.
+void vui_moved(vui_window *w);
+void vui_full_screen_starts(vui_window *w, int on);
+void vui_full_screen_ends(vui_window *w, int on);
+void vui_settle(vui_window *w);
 int32_t vui_mods(NSEventModifierFlags flags);
 int32_t vui_key_of(unsigned short code);
 

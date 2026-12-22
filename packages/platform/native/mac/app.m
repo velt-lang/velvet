@@ -42,7 +42,9 @@ void vui_turn_now(void) {
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)app {
   // Cmd-Q asks every window to close: the program decides, as for the close button.
   for (NSWindow *w in app.windows) {
-    [w performClose:nil];
+    if ([w.delegate isKindOfClass:[VuiWindowDelegate class]]) {
+      [w performClose:nil];
+    }
   }
   return NSTerminateCancel;
 }

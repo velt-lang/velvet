@@ -16,7 +16,8 @@ void vui_push(vui_event e) {
     // Only the newest position or size matters while nothing else happened since.
     vui_event *last = &queue[(head + count - 1) % QUEUE];
     if (last->window == e.window && last->kind == e.kind &&
-        (e.kind == VUI_MOUSE_MOVE || e.kind == VUI_RESIZE || e.kind == VUI_FRAME)) {
+        (e.kind == VUI_MOUSE_MOVE || e.kind == VUI_RESIZE || e.kind == VUI_FRAME ||
+         e.kind == VUI_MOVE)) {
       *last = e;
       return;
     }
@@ -48,6 +49,19 @@ vui_event vui_next_event(void) {
     given = e.text;
   }
   return e;
+}
+
+void vui_forget(vui_window *w) {
+  int kept = 0;
+  for (int i = 0; i < count; i++) {
+    vui_event e = queue[(head + i) % QUEUE];
+    if (e.window == w) {
+      free(e.text);
+    } else {
+      queue[(head + kept++) % QUEUE] = e;
+    }
+  }
+  count = kept;
 }
 
 int64_t vui_dropped(void) {

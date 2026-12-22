@@ -11,8 +11,30 @@ import { ImeCallForTest, queueIme, Rect, setInput, TextContext } from "./text_in
 /** The largest side of a window, in points. */
 const MAX_SIZE: f64 = 16384.0;
 
-/** What `App.openWindow` makes. `visible: false` keeps it off the screen (tests, offscreen work). */
-export type WindowOptions = { title?: string; width?: f64; height?: f64; visible?: bool };
+/**
+ * A window's title bar: the OS's (`standard`); its buttons alone, over the content, which then reaches
+ * the window's top (`overlay`: keep `Window.titleBarHeight` clear of what must be seen); or `none`.
+ * Without a standard one the program makes a place to drag the window by (`Window.drag`).
+ */
+export type TitleBar = "standard" | "overlay" | "none";
+
+/**
+ * What `App.openWindow` makes. `x`, `y`: where (`Window.x`), else in the middle of the display.
+ * `visible: false` keeps it off the screen (tests, offscreen work); `focused: false` shows it without
+ * taking the keyboard.
+ */
+export type WindowOptions = {
+  title?: string;
+  width?: f64;
+  height?: f64;
+  minWidth?: f64;
+  minHeight?: f64;
+  x?: f64;
+  y?: f64;
+  titleBar?: TitleBar;
+  visible?: bool;
+  focused?: bool;
+};
 
 /**
  * A desktop window (`app.openWindow(options)`). Its methods may be called only on the first
@@ -27,20 +49,27 @@ export class Window {
   #width: f64;
   #height: f64;
   #scale: f64;
+  #x: f64;
+  #y: f64;
+  #focused: bool = false;
+  #fullScreen: bool = false;
 
   constructor(state: shared<Hosted>, options: WindowOptions) {
     onFirst("App.openWindow");
-    const width = options.width ?? 640.0;
-    const height = options.height ?? 480.0;
+    const [minWidth, minHeight] = [options.minWidth ?? 0.0, options.minHeight ?? 0.0];
+    checkMinimum("App.openWindow", minWidth, minHeight);
+    const width = Math.max(options.width ?? 640.0, minWidth);
+    const height = Math.max(options.height ?? 480.0, minHeight);
     if (!(width >= 1.0 && width <= MAX_SIZE && height >= 1.0 && height <= MAX_SIZE)) {
       throw new RangeError(
         `App.openWindow: a size of ${width}x${height}: each side is 1 to ${MAX_SIZE}`,
       );
     }
     const title = options.title ?? "";
-    const visible: i32 = options.visible ?? true ? 1 : 0;
+    const bar = ["standard", "overlay", "none"].indexOf(options.titleBar ?? "standard") as i32;
+    const [x, y, name] = [options.x ?? NaN, options.y ?? NaN, new CString(title)];
     // SAFETY: on the first thread, between `vui_begin` and `vui_end` (the app runs).
-    const handle = unsafe { c.vui_window_open(new CString(title), width, height, visible) };
+    const handle = unsafe { c.vui_window_open(name, x, y, width, height, bar) };
     if (handle === null) {
       throw new Error("App.openWindow: the OS refused the window");
     }
@@ -52,7 +81,22 @@ export class Window {
     this.#height = height;
     // SAFETY: a live window, on the first thread.
     this.#scale = unsafe { c.vui_window_scale(handle) };
+    // SAFETY: as above.
+    this.#x = unsafe { c.vui_window_x(handle) };
+    // SAFETY: as above.
+    this.#y = unsafe { c.vui_window_y(handle) };
+    // SAFETY: as above.
+    unsafe {
+      c.vui_window_set_min_size(handle, minWidth, minHeight);
+    }
     state.routes.trySend({ window: Ptr.addressOf(handle) as u64, events: this.#events });
+    if (options.visible ?? true) {
+      if (options.focused ?? true) {
+        this.focus();
+      } else {
+        this.setVisible(true);
+      }
+    }
   }
 
   /**
@@ -73,10 +117,20 @@ export class Window {
   }
 
   #note(e: Event | null): void {
-    if (e !== null && e.kind === "resize") {
+    if (e === null) {
+      return;
+    }
+    if (e.kind === "resize") {
       this.#width = e.width;
       this.#height = e.height;
       this.#scale = e.scale;
+    } else if (e.kind === "move") {
+      this.#x = e.x;
+      this.#y = e.y;
+    } else if (e.kind === "focus") {
+      this.#focused = e.focused;
+    } else if (e.kind === "fullScreen") {
+      this.#fullScreen = e.on;
     }
   }
 
@@ -95,7 +149,10 @@ export class Window {
     return this.#title;
   }
 
-  /** Sets the content's size, in points; a `resize` event follows. */
+  /**
+   * Sets the content's size, in points, but no smaller than the minimum; a `resize` event follows. The
+   * top left corner stays.
+   */
   setSize(width: f64, height: f64): void {
     const h = this.#live("Window.setSize");
     // SAFETY: a live window, on the first thread.
@@ -117,6 +174,117 @@ export class Window {
   /** Pixels per point, as of the last event read. */
   get scale(): f64 {
     return this.#scale;
+  }
+
+  /**
+   * The smallest the content may become, by the user or by `setSize`, in points; 0: as small as the OS
+   * lets it. A smaller window grows at once.
+   */
+  setMinSize(width: f64, height: f64): void {
+    const h = this.#live("Window.setMinSize");
+    checkMinimum("Window.setMinSize", width, height);
+    // SAFETY: a live window, on the first thread.
+    unsafe {
+      c.vui_window_set_min_size(h, width, height);
+    }
+  }
+
+  /**
+   * Where the window's left edge is, title bar and all, in points from the main display's, as of the
+   * last event read. A display beside the main one may make it negative.
+   */
+  get x(): f64 {
+    return this.#x;
+  }
+
+  /** Where the window's top edge is, in points from the main display's, as of the last event read. */
+  get y(): f64 {
+    return this.#y;
+  }
+
+  /** Moves the window's top left corner there; a `move` event follows if it was elsewhere. */
+  setPosition(x: f64, y: f64): void {
+    const h = this.#live("Window.setPosition");
+    // SAFETY: a live window, on the first thread.
+    unsafe {
+      c.vui_window_set_position(h, x, y);
+    }
+  }
+
+  /**
+   * How much of the content's top the title bar's buttons lie over, in points: 0 unless the title bar
+   * is an `overlay`, and in full screen.
+   */
+  get titleBarHeight(): f64 {
+    const h = this.#live("Window.titleBarHeight");
+    // SAFETY: a live window, on the first thread.
+    return unsafe { c.vui_window_title_bar_height(h) };
+  }
+
+  /**
+   * Lets the window follow the pointer until the left button is up: for the press on a place of the
+   * program's own to drag it by. Nothing happens when the button is not down. The button's release may
+   * come as no event.
+   */
+  drag(): void {
+    const h = this.#live("Window.drag");
+    // SAFETY: a live window, on the first thread.
+    unsafe {
+      c.vui_window_drag(h);
+    }
+  }
+
+  /**
+   * Shows the window in front of the app's others, but leaves the keyboard where it is (`focus` takes
+   * it), or hides it. A window in full screen leaves it before it hides.
+   */
+  setVisible(visible: bool): void {
+    const h = this.#live("Window.setVisible");
+    // SAFETY: a live window, on the first thread.
+    unsafe {
+      c.vui_window_set_visible(h, visible ? 1 : 0);
+    }
+  }
+
+  /** Whether it is shown, though others may cover it; false while it is minimised. */
+  get visible(): bool {
+    const h = this.#live("Window.visible");
+    // SAFETY: a live window, on the first thread.
+    return unsafe { c.vui_window_visible(h) } !== 0;
+  }
+
+  /**
+   * Shows the window in front, brings the app forward and gives the window the keyboard; a `focus`
+   * event follows if it hadn't it. When it closes, the app's next window in front has the keyboard.
+   */
+  focus(): void {
+    const h = this.#live("Window.focus");
+    // SAFETY: a live window, on the first thread.
+    unsafe {
+      c.vui_window_focus(h);
+    }
+  }
+
+  /** Whether the window has the keyboard, as of the last event read. */
+  get focused(): bool {
+    return this.#focused;
+  }
+
+  /**
+   * Takes the window to full screen or back; a `fullScreen` event tells when it is there, after a
+   * second or so. The last thing asked for counts. A hidden window goes there once it shows.
+   */
+  setFullScreen(on: bool): void {
+    const h = this.#live("Window.setFullScreen");
+    // SAFETY: a live window, on the first thread.
+    unsafe {
+      c.vui_window_set_full_screen(h, on ? 1 : 0);
+    }
+  }
+
+  /** Whether the window is in full screen, as of the last event read (the user can do it too). */
+  get fullScreen(): bool {
+    return this.#fullScreen;
   }
 
   /** Asks for one `frame` event at the display's next refresh. Asking twice gives one. */
@@ -203,6 +371,25 @@ export class Window {
     }
   }
 
+  /**
+   * Test support: makes the window one that nobody sees or clicks and that never takes the keyboard
+   * from another app, however it is shown: having it, full screen and dragging it only plays.
+   */
+  ghostForTest(): void {
+    const h = this.#live("Window.ghostForTest");
+    // SAFETY: a live window, on the first thread.
+    unsafe {
+      c.vui_test_ghost(h);
+    }
+  }
+
+  /** Test support: what the OS holds of the window, in words. */
+  stateForTest(): string {
+    const h = this.#live("Window.stateForTest");
+    // SAFETY: a live window, on the first thread; the words are copied at once.
+    return unsafe { readCString(c.vui_test_state(h)) };
+  }
+
   /** Test support: the close button. */
   sendCloseForTest(): void {
     const h = this.#live("Window.sendCloseForTest");
@@ -250,6 +437,12 @@ export class Window {
       throw new Error(`${what}: the window is closed`);
     }
     return h;
+  }
+}
+
+function checkMinimum(what: string, width: f64, height: f64): void {
+  if (!(width >= 0.0 && width <= MAX_SIZE && height >= 0.0 && height <= MAX_SIZE)) {
+    throw new RangeError(`${what}: a minimum of ${width}x${height}: each side is 0 to ${MAX_SIZE}`);
   }
 }
 
