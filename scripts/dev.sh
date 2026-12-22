@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # scripts/dev.sh check|test|build [package …]: runs velt's command for each package (all when none
-# is named) at the same time, at most $JOBS (4) at once, each for at most
+# is named) at the same time, at most $JOBS (3) at once, each for at most
 # $LIMIT (90) seconds, and prints what failed. Exit 1 if any did.
 set -uo pipefail
 cd "$(dirname "$0")/.."; source scripts/env.sh
@@ -11,7 +11,7 @@ if [ ${#names[@]} = 0 ]; then
 fi
 out=$(mktemp -d); trap 'rm -rf "$out"' EXIT
 export out cmd
-printf '%s\n' "${names[@]}" | xargs -P "${JOBS:-4}" -I{} bash -c \
+printf '%s\n' "${names[@]}" | xargs -P "${JOBS:-3}" -I{} bash -c \
   's=$SECONDS; if scripts/limit.pl "${LIMIT:-90}" velt $cmd -p {} > "$out/{}" 2>&1; then echo "ok   $cmd {} $((SECONDS-s))s"; else echo "FAIL $cmd {} $((SECONDS-s))s"; touch "$out/failed"; fi'
 if [ -e "$out/failed" ]; then
   for f in "$out"/*; do grep -qE 'error|FAIL|panic|limit:' "$f" 2>/dev/null && { echo "== ${f##*/}"; tail -n "${LINES_SHOWN:-60}" "$f"; }; done
