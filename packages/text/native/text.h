@@ -28,22 +28,26 @@ typedef struct vtext_glyph {
 } vtext_glyph;
 
 // More of the glyph of the same index. `advance`: the pen moves this far right for it; less than 0 for
-// some marks. `flags`: VTEXT_RTL.
+// some marks. `flags`: VTEXT_RTL, VTEXT_ADDED.
 typedef struct vtext_place {
   float advance;
   int32_t flags;
 } vtext_place;
 
 enum {
-  VTEXT_RTL = 1,  // read right to left
+  VTEXT_RTL = 1,    // read right to left
+  VTEXT_ADDED = 2,  // not in the text: a hyphen or a "…"
 };
 
 // A line's text is [`start`, `end`), and the next line's starts at `next`: after the newline, if one
 // ended it, else at `end`. The white space it was wrapped at is in the line, however wide it is.
+// `cut`: -1, or where the text that a "…" stands for begins; that text has no glyphs, and goes on to
+// `end`.
 typedef struct vtext_line {
   int32_t start;
   int32_t end;
   int32_t next;
+  int32_t cut;
   int32_t glyphs;  // how many it has; the lines' glyphs follow each other
   int32_t flags;   // VTEXT_RTL: its paragraph reads right to left
 } vtext_line;
@@ -64,6 +68,7 @@ typedef struct vtext_metrics {
   double underline;
   double strike;
   double thickness;
+  double space;  // a space's width
 } vtext_metrics;
 
 // A glyph's pixels: `left`, `top` from its origin (pixels, y down) to the image's corner. `color`:
@@ -83,6 +88,19 @@ int32_t vtext_font(const char *family, double size, int32_t weight, int32_t ital
 
 vtext_metrics vtext_font_metrics(int32_t font);
 
+enum { VTEXT_AUTO, VTEXT_LEFT_TO_RIGHT, VTEXT_RIGHT_TO_LEFT };
+enum { VTEXT_HYPHENS_NONE, VTEXT_HYPHENS_SOFT, VTEXT_HYPHENS_AUTO };
+
+typedef struct vtext_options {
+  double width;       // 0 or less: no limit
+  double tab;         // tab stops are this far apart, from where the paragraph's lines start
+  int32_t wrap;       // 0: only newlines end lines
+  int32_t max_lines;  // 0: no limit
+  int32_t direction;  // VTEXT_AUTO: of the paragraph's first strong letter, left to right without one
+  int32_t hyphens;    // VTEXT_HYPHENS_*
+  int32_t last_line;  // a newline at the very end is followed by one more line, an empty one
+} vtext_options;
+
 // UTF-8 `text`, shaped and broken into lines. What every implementation must promise:
 // - `runs` cover the text (at least one run, even of no text), and two next to each other differ. Letters
 //   are joined across them where the fonts allow it.
@@ -92,16 +110,23 @@ vtext_metrics vtext_font_metrics(int32_t font);
 //   graphemes when a word is wider than the line.
 // - Each of \n, \r\n, \r, \v, \f, U+0085, U+2028 and U+2029 ends a line. They, tabs and other control
 //   characters have no picture: no glyph, or one that draws nothing.
-// - Each paragraph has the direction of its first strong letter (left to right without one), and is
-//   ordered by Unicode's bidirectional algorithm.
+// - Each paragraph is ordered by Unicode's bidirectional algorithm, a wrapped line's last white space
+//   and what is added to a line at the end its direction gives.
 // - A line's glyphs come in the order they are seen, left to right, in right-to-left text too, and
 //   its advances add up: `x` + `advance` is the next glyph's `x`, but for small offsets of marks.
 // - Spacing never parts letters that join (Arabic): it stretches the join, or is left out. Letters with
 //   spacing form no ligatures that are only for looks.
-// - `last_line`: a newline at the very end is followed by one more line, an empty one.
+// - With `max_lines`, the last line allowed ends in "…" when more than white space is left, and, without
+//   `wrap`, so does each line wider than `width`. As many graphemes as fit stay before it, whole words
+//   or not, but no white space. It fits in `width` unless it is alone. Its glyphs' `cluster` is `cut`,
+//   and it looks like that character.
+// - A line may break after a soft hyphen (U+00AD; not with VTEXT_HYPHENS_NONE), and shows a hyphen then,
+//   whose `cluster` is the soft hyphen's; it shows nothing elsewhere. With VTEXT_HYPHENS_AUTO lines
+//   also break inside words where the rules of `language` ("en", "de-CH"; "": none) allow, if the OS
+//   has them; `cluster` is then the character's before. The hyphen fits in `width` too.
 // - An empty text is one line without glyphs.
 vtext_layout *vtext_layout_new(const char *text, int64_t bytes, const vtext_run *runs, int32_t count,
-                               double width, int32_t last_line);
+                               const char *language, vtext_options options);
 vtext_info vtext_layout_info(vtext_layout *l);
 void vtext_layout_copy(vtext_layout *l, vtext_glyph *glyphs, vtext_place *places, vtext_line *lines);
 void vtext_layout_free(vtext_layout *l);
