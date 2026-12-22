@@ -1,0 +1,484 @@
+// layout (internal): a change lays out what it can change, and gives what laying out everything gives.
+import { layout, LayoutStyle, NONE, percent, points, Tree } from "../src/lib";
+import { Case, parse, read, Words, wrap } from "./cases";
+import { describe, expect, it } from "velt/test";
+
+/** The same numbers in every run. */
+class Chance {
+  #s: u32 = 7;
+
+  below(n: i64): i64 {
+    this.#s = this.#s.wrappingMul(1664525).wrappingAdd(1013904223);
+    return ((this.#s >> 8) as i64) % n;
+  }
+}
+
+function boxes(t: Tree, ids: i32[]): f64[] {
+  return ids.flatMap(
+    (id) => [t.x[id], t.y[id], t.width[id], t.height[id], t.contentWidth[id], t.contentHeight[id]],
+  );
+}
+
+/** Whether `id` is in `inside`, or is it. */
+function within(t: Tree, id: i32, inside: i32): bool {
+  let n = id;
+  while (n !== NONE && n !== inside) {
+    n = t.parent[n];
+  }
+  return n === inside;
+}
+
+/** What a node of the file is: enough to make another like it. */
+type Look = { style: LayoutStyle; text: string; words: Words | null; contents: bool };
+
+function look(c: Case, at: i64): Look {
+  const id = c.ids[at];
+  const words = c.words[at];
+  return {
+    style: c.tree.style[id],
+    text: c.text[at].trim(),
+    words: words === null ? null : { widths: words.widths.slice(), height: words.height },
+    contents: c.tree.contents[id],
+  };
+}
+
+/** Makes a node like `l`, with an index that may have been another's. */
+function make(c: Case, l: Look): i32 {
+  const t = c.tree;
+  const id = t.create();
+  t.contents[id] = l.contents;
+  t.measured[id] = l.words !== null;
+  t.baseline[id] = l.words !== null ? l.words.height : -1.0;
+  t.setStyle(id, l.style);
+  const words =
+    l.words === null ? null : { widths: l.words.widths.slice(), height: l.words.height };
+  if ((id as i64) < c.ids.length) {
+    c.gone[id] = false;
+    c.text[id] = l.text;
+    c.words[id] = words;
+  } else {
+    c.ids.push(id);
+    c.gone.push(false);
+    c.text.push(l.text);
+    c.words.push(words);
+  }
+  return id;
+}
+
+/** Changes one thing, the same in each of `twins`, and says what. */
+function change(twins: Case[], chance: Chance, looks: Look[]): string {
+  const c = twins[0];
+  const all = c.ids.filter((id) => !c.gone[id]);
+  const [what, a, b] = [chance.below(12), chance.below(1000), chance.below(1000)];
+  const l = looks[(a * 1000 + b) % looks.length];
+  if (all.length === 1 || what === 0 && all.length < 40) {
+    const to = all[a % all.length];
+    if (c.words[to] !== null) {
+      return "nothing";
+    }
+    // Two, one in the other when it can be.
+    for (const x of twins) {
+      const id = make(x, l);
+      const other = make(x, looks[b % looks.length]);
+      x.tree.insert(l.words === null ? id : to, other);
+      x.tree.insert(to, id, b % 2 === 0 ? NONE : x.tree.first[to]);
+    }
+    return `"${l.text}" and "${looks[b % looks.length].text}" new in ${to}`;
+  }
+  const id = all[1 + chance.below(all.length - 1)];
+  const words = c.words[id];
+  if (what === 1) {
+    for (const x of twins) {
+      for (const n of x.tree.free(id)) {
+        x.gone[n] = true;
+      }
+    }
+    return `${id} freed`;
+  }
+  if (what === 2) {
+    for (const x of twins) {
+      x.width = Math.max(0.0, x.width + (a % 2 === 0 ? 7.0 : -5.0));
+    }
+    return `${c.width} wide`;
+  }
+  if (what === 3) {
+    for (const x of twins) {
+      x.height = Math.max(0.0, x.height + (a % 2 === 0 ? 11.0 : -8.0));
+    }
+    return `${c.height} high`;
+  }
+  if (what < 6 && l.words === null === (words === null) && !c.tree.contents[id]) {
+    for (const x of twins) {
+      x.tree.setStyle(id, l.style);
+      x.text[id] = l.text;
+    }
+    return `${id} is "${l.text}"`;
+  }
+  if (what === 6) {
+    const to = all[a % all.length];
+    if (c.words[to] === null && !within(c.tree, to, id)) {
+      for (const x of twins) {
+        const first = x.tree.first[to];
+        x.tree.insert(to, id, b % 2 === 0 || first === id ? NONE : first);
+      }
+      return `${id} moved to ${to}`;
+    }
+  }
+  if (words !== null) {
+    const w = 5.0 + ((a % 8) as f64) * 5.0;
+    for (const x of twins) {
+      const widths = x.words[id]!.widths;
+      widths[b % widths.length] = w;
+      x.tree.touch(id);
+    }
+    return `a word of ${id} is ${w} wide`;
+  }
+  for (const x of twins) {
+    x.tree.touch(id);
+  }
+  return `${id} touched`;
+}
+
+describe("a change", () => {
+  it("gives the boxes that laying out everything gives", () => {
+    const chance = new Chance();
+    const path = process.env["CASES"] ?? "tests/cases.txt";
+    // (Other cases, made with cases/make.sh, are many.)
+    const rounds: i64 = process.env["CASES"] === undefined ? 100 : 20;
+    const all = read(path).filter((c) => c.ids.length > 1);
+    const twins = read(path).filter((c) => c.ids.length > 1);
+    const looks = all.flatMap((c) => c.ids.slice(1).map((_, i) => look(c, (i as i64) + 1)));
+    let few: i64 = 0;
+    let every: i64 = 0;
+    for (let n = 0; n < all.length; n++) {
+      const [c, twin] = [all[n], twins[n]];
+      c.lay();
+      const done: string[] = [];
+      for (let round = 0; round < rounds; round++) {
+        done.push(change([c, twin], chance, looks));
+        if (round % 3 === 2) {
+          done.push(change([c, twin], chance, looks));
+        }
+        c.lay();
+        few += c.tree.visits;
+        twin.layAll();
+        every += twin.tree.visits;
+        const ids = c.ids.filter((id) => !c.gone[id]);
+        const [have, want] = [boxes(c.tree, ids), boxes(twin.tree, ids)];
+        if (have.every((v, i) => Math.abs(v - want[i]) < 1e-6)) {
+          continue;
+        }
+        const lines = ids.map((id, i) => {
+          const [a, b] = [have.slice(i * 6, i * 6 + 6), want.slice(i * 6, i * 6 + 6)];
+          const off = a.some((v, k) => !(Math.abs(v - b[k]) < 1e-6));
+          const at = `${id} in ${c.tree.parent[id]}: ${c.text[id].trim()}`;
+          return `${at}: ${b.join(" ")}${off ? `   NOT ${a.join(" ")}` : ""}`;
+        });
+        throw new Error(`${c.name}: ${done.join(", ")}\n${lines.join("\n")}`);
+      }
+    }
+    console.log(`${few} visits after a change, ${every} for everything`);
+    expect((few as f64) < (every as f64) * 0.7).toBe(true);
+  });
+
+  it("in one of 1,000 rows looks at that row", () => {
+    const t = new Tree();
+    const add = (parent: i32, change: (s: LayoutStyle) => void) => {
+      const id = t.create();
+      const s = new LayoutStyle();
+      change(s);
+      t.setStyle(id, s);
+      if (parent !== NONE) {
+        t.insert(parent, id);
+      }
+      return id;
+    };
+    const root = add(NONE, (_) => {});
+    const list = add(root, (s) => {
+      s.grow = 1.0;
+    });
+    const texts: i32[] = [];
+    for (let i = 0; i < 1000; i++) {
+      const row = add(list, (s) => {
+        s.row = true;
+      });
+      add(row, (s) => {
+        s.width = points(12.0);
+      });
+      const text = add(row, (_) => {});
+      t.measured[text] = true;
+      texts.push(text);
+      add(row, (_) => {});
+    }
+    const [changed, words] = [texts[500], { widths: [20.0], height: 10.0 }];
+    let measured: i64 = 0;
+    const lay = () => {
+      measured = 0;
+      layout(t, root, 300.0, 200.0, (id, width) => {
+        measured += 1;
+        return id === changed ? wrap(words, width) : [20.0, 10.0];
+      });
+    };
+    lay();
+    expect(measured).toBe(1000);
+    // Other words of the same width: the text alone. Another width: its row too, not the list.
+    t.touch(changed);
+    lay();
+    expect(t.visits).toBe(1);
+    words.widths = [40.0];
+    t.touch(changed);
+    lay();
+    expect(measured).toBe(1);
+    expect(t.visits <= 5).toBe(true);
+    expect(t.x[t.next[changed]]).toBe(52.0);
+    // A second line makes the row higher, and moves the rows below it.
+    words.widths = [200.0, 200.0];
+    t.touch(changed);
+    lay();
+    expect(t.height[t.parent[changed]]).toBe(10.0);
+    t.setStyle(
+      changed,
+      ((s: LayoutStyle) => {
+        s.width = points(200.0);
+        return s;
+      })(new LayoutStyle()),
+    );
+    lay();
+    expect(t.height[t.parent[changed]]).toBe(20.0);
+    expect(t.y[t.next[t.parent[changed]]]).toBe(5020.0);
+    // After another window size a change is as cheap as before it.
+    layout(
+      t,
+      root,
+      310.0,
+      200.0,
+      (id, width) => id === changed ? wrap(words, width) : [20.0, 10.0],
+    );
+    t.touch(texts[3]);
+    layout(t, root, 310.0, 200.0, () => [30.0, 10.0]);
+    expect(t.visits <= 5).toBe(true);
+  });
+
+  it("of a word that no longer fits makes its text wider", () => {
+    const t = new Tree();
+    const root = t.create();
+    const page = new LayoutStyle();
+    page.align = 1;
+    t.setStyle(root, page);
+    const id = t.create();
+    t.measured[id] = true;
+    t.insert(root, id);
+    const words = { widths: [60.0, 40.0], height: 10.0 };
+    const lay = () => layout(t, root, 50.0, 100.0, (_, width) => wrap(words, width));
+    lay();
+    expect(t.width[id]).toBe(60.0);
+    // As long as before on one line, and as high in two.
+    words.widths = [70.0, 30.0];
+    t.touch(id);
+    lay();
+    expect(t.width[id]).toBe(70.0);
+  });
+
+  it("of words beside a box, with no room there, makes them as wide as the longest", () => {
+    const t = new Tree();
+    const [root, tip] = [t.create(), t.create()];
+    const s = new LayoutStyle();
+    s.absolute = true;
+    s.left = percent(100.0);
+    s.marginLeft = 4.0;
+    t.setStyle(tip, s);
+    t.measured[tip] = true;
+    t.insert(root, tip);
+    const words = { widths: [20.0, 40.0], height: 10.0 };
+    const lay = () => layout(t, root, 100.0, 100.0, (_, width) => wrap(words, width));
+    lay();
+    expect(t.width[tip]).toBe(40.0);
+    words.widths = [30.0, 30.0];
+    t.touch(tip);
+    lay();
+    expect(t.width[tip]).toBe(30.0);
+  });
+
+  it("in a wrapping column counts for how wide its columns were found to be", () => {
+    // In all the room it likes the box is one line high, and 20 or 15 of that decides whether the last
+    // one fits below it. In the room it gets it is two lines, 30 high before and after.
+    const [c, twin] = [0, 1].map((_) => parse(`# columns
+row align=1|0 0 100 100
+  wrap align=1 maxHeight=32 shrink=1|
+    row wrap align=1|
+      words=30x10|
+      words=30x20|
+    width=20 height=15|
+  width=60 height=10 shrink=1|`)[0]);
+    c.lay();
+    expect(c.tree.width[1].toFixed(1)).toBe("57.1");
+    for (const x of [c, twin]) {
+      for (const id of [3, 4]) {
+        x.words[id]!.height = 15.0;
+        x.tree.baseline[id] = 10.0;
+        x.tree.touch(id as i32);
+      }
+      x.lay();
+    }
+    expect(twin.tree.width[1].toFixed(1)).toBe("50.0");
+    expect(c.tree.width[1].toFixed(1)).toBe("50.0");
+  });
+
+  it(
+    "of what a wrapping column was asked for one height counts after it was asked for another",
+    () => {
+      const [c, twin] = [0, 1].map((_) => parse(`# columns
+row maxHeight=20 clip paddingTop=8|0 0 120 100
+  row justify=5 height=10 minWidth=40 grow=0.3 paddingLeft=8|
+    reverse wrap alignContent=5 align=1 gap=5 height=60 grow=1 shrink=1 basis=0 paddingTop=8 marginBottom=3|
+      width=40 marginRight=3 words=20,15x8|
+      width=100% height=90 grow=2 shrink=2 autoTop paddingTop=8 paddingBottom=3 words=10x10|
+  height=100% shrink=2 basis=0 autoTop words=15,20,30,15x12|
+  width=25 grow=2 alignSelf=2 words=15,20,30,10x10|`)[0]);
+      c.lay();
+      for (const x of [c, twin]) {
+        x.gone[x.tree.free(4)[0]] = true;
+        x.lay();
+      }
+      expect(c.tree.width[1].toFixed(1)).toBe(twin.tree.width[1].toFixed(1));
+    },
+  );
+
+  it("of the root's direction gives what a new tree like it gives", () => {
+    // [the root before, after, what is in it]: a row whose height decides how wide a wrapping column in it
+    // must be; and a box asked so many things that it is not placed each time.
+    const trees = [
+      [
+        "align=1|0 0 0 100",
+        "row justify=3 align=2|0 0 0 100",
+        `  row grow=1 shrink=2 paddingLeft=8 paddingTop=8|
+    row align=0 minWidth=60|
+      height=40 shrink=2 paddingLeft=8|
+        height=25% basis=50% clip paddingBottom=3 words=15,15,15x12|
+    wrap alignContent=1 justify=2 gap=5 grow=1|
+      minWidth=10 shrink=1 alignSelf=1 marginLeft=-4 clip marginRight=3 words=30,20,30x8|
+      height=100% shrink=0.3 marginLeft=-4 words=10,20,30x8|
+      grow=0.3 aspect=0.5 paddingBottom=3 words=20,20,30x12|`,
+      ],
+      [
+        "reverse wrap alignContent=1 align=0|0 0 120 100",
+        "row align=3 gap=5|0 0 120 100",
+        `  height=10 grow=0.3 shrink=1 marginBottom=3|
+    row wrap alignContent=0 justify=2 align=4 gap=5 autoRight|
+      width=50% alignSelf=2 paddingBottom=3 words=30,10,30x8|
+  gap=5 grow=1 alignSelf=2|
+    contents|
+      width=10 shrink=0.3 words=30,15x8|
+      wrap alignContent=2 justify=2 align=3 gap=5 grow=1 alignSelf=2 marginLeft=-4|
+        wrap alignContent=6 justify=5 align=4 height=20 shrink=2 order=1 absolute top=5|
+        wrap alignContent=3 width=25% height=10 shrink=0.3 paddingBottom=3 marginRight=3|`,
+      ],
+    ];
+    for (const [before, after, inside] of trees) {
+      const c = parse(`# before\n${before}\n${inside}`)[0];
+      const fresh = parse(`# after\n${after}\n${inside}`)[0];
+      c.lay();
+      c.tree.setStyle(0, fresh.tree.style[0]);
+      c.lay();
+      fresh.lay();
+      expect(boxes(c.tree, c.ids).join(" ")).toBe(boxes(fresh.tree, fresh.ids).join(" "));
+    }
+  });
+
+  it("is as cheap when many changes wait in a tree that nobody lays out", () => {
+    const t = new Tree();
+    const roots = [t.create(), t.create()];
+    const kids = roots.map(
+      (r) => Array.from({ length: 500 }, () => {
+        const id = t.create();
+        t.measured[id] = true;
+        t.insert(r, id);
+        return id;
+      }),
+    );
+    let high = 10.0;
+    const lay = (which: i64) => layout(
+      t,
+      roots[which],
+      100.0,
+      9000.0,
+      (id, _) => [10.0, t.parent[id] === roots[1] ? high : 10.0],
+    );
+    lay(0);
+    lay(1);
+    high = 11.0;
+    for (const id of kids[1]) {
+      t.touch(id);
+    }
+    for (let i = 0; i < 3; i++) {
+      t.touch(kids[0][7]);
+      lay(0);
+      expect(t.visits).toBe(1);
+      // Nor does it go through all of them each time.
+      expect(t.changes.length < 100).toBe(true);
+    }
+    lay(1);
+    expect(t.y[kids[1][499]]).toBe(499.0 * 11.0);
+    // And one that got a parent meanwhile.
+    high = 12.0;
+    for (const id of kids[1]) {
+      t.touch(id);
+    }
+    t.touch(kids[0][7]);
+    lay(0);
+    t.insert(roots[0], roots[1]);
+    lay(0);
+    expect(t.height[roots[1]]).toBe(500.0 * 12.0);
+  });
+
+  it("of a node that came in with the change before counts too", () => {
+    const t = new Tree();
+    const root = t.create();
+    const s = new LayoutStyle();
+    s.align = 1;
+    t.setStyle(root, s);
+    const lay = () => layout(t, root, 100.0, 100.0, (_, _w) => [30.0, 10.0]);
+    const old = [t.create(), t.create()];
+    for (const id of old) {
+      t.insert(root, id);
+    }
+    lay();
+    // The text gets the index of one that had changed too, so it is in the list of what did; its box isn't.
+    t.touch(old[0]);
+    t.free(old[0]);
+    t.free(old[1]);
+    const [box, text] = [t.create(), t.create()];
+    expect(text).toBe(old[0]);
+    t.measured[text] = true;
+    t.insert(root, box);
+    t.insert(box, text);
+    lay();
+    expect(t.width[box]).toBe(30.0);
+    t.free(text);
+    lay();
+    expect(t.width[box]).toBe(0.0);
+  });
+
+  it("in another tree waits for that tree's layout", () => {
+    const t = new Tree();
+    const roots = [t.create(), t.create()];
+    const kids = roots.map((r) => {
+      const id = t.create();
+      t.measured[id] = true;
+      t.insert(r, id);
+      return id;
+    });
+    let high = 10.0;
+    const lay = (which: i64) => layout(t, roots[which], 100.0, 100.0, () => [10.0, high]);
+    lay(0);
+    lay(1);
+    high = 20.0;
+    t.touch(kids[0]);
+    t.touch(kids[1]);
+    lay(0);
+    expect(t.height[kids[0]]).toBe(20.0);
+    expect(t.height[kids[1]]).toBe(10.0);
+    lay(1);
+    expect(t.height[kids[1]]).toBe(20.0);
+  });
+});
