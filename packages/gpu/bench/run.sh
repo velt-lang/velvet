@@ -7,6 +7,8 @@ cd "$(dirname "$0")"; source ../../../scripts/env.sh
 out=$(mktemp -d); trap 'rm -rf "$out"' EXIT
 clang -O2 -fobjc-arc -Wall -c mac/pacing.m -o "$out/pacing.o"
 clang -O2 -c ../native/wgpu.c -o "$out/wgpu.o"
+clang -O2 -c ../native/none.c -o "$out/none.o"
+clang -O2 -c ../native/wgsl.c -o "$out/wgsl.o"
 clang -O2 -c ../native/mac/metal.m -o "$out/metal.o"
 clang "$out"/*.o -framework Cocoa -framework Metal -framework QuartzCore -o "$out/pacing"
 uptime

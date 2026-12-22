@@ -9,7 +9,7 @@
 #include <string.h>
 #include <time.h>
 
-#include "include/webgpu/wgpu.h"
+#include "functions.h"
 
 #ifdef __APPLE__
 // mac/metal.m
@@ -17,34 +17,7 @@ int64_t vgpu_metal_memory(void *device);
 void vgpu_metal_layer(void *layer);
 #endif
 
-#define FUNCTIONS(X) \
-  X(CreateInstance) X(InstanceRequestAdapter) X(AdapterRequestDevice) X(AdapterGetInfo) \
-  X(AdapterInfoFreeMembers) X(DeviceGetQueue) X(DeviceCreateBuffer) X(QueueWriteBuffer) \
-  X(BufferMapAsync) X(BufferGetConstMappedRange) X(BufferUnmap) X(BufferRelease) X(BufferDestroy) \
-  X(DeviceCreateTexture) X(TextureCreateView) X(QueueWriteTexture) X(TextureRelease) X(TextureDestroy) \
-  X(TextureViewRelease) X(DeviceCreateSampler) X(SamplerRelease) X(DeviceCreateShaderModule) \
-  X(ShaderModuleRelease) X(DeviceCreateRenderPipeline) X(RenderPipelineRelease) \
-  X(RenderPipelineGetBindGroupLayout) X(DeviceCreateComputePipeline) X(ComputePipelineRelease) \
-  X(ComputePipelineGetBindGroupLayout) X(BindGroupLayoutRelease) X(DeviceCreateBindGroup) \
-  X(BindGroupRelease) X(InstanceCreateSurface) X(SurfaceConfigure) X(SurfaceGetCurrentTexture) \
-  X(SurfacePresent) X(SurfaceRelease) X(DeviceCreateCommandEncoder) X(CommandEncoderBeginRenderPass) \
-  X(CommandEncoderBeginComputePass) X(CommandEncoderCopyTextureToTexture) \
-  X(CommandEncoderCopyTextureToBuffer) X(CommandEncoderCopyBufferToBuffer) X(CommandEncoderFinish) \
-  X(CommandEncoderRelease) X(CommandBufferRelease) X(QueueSubmit) X(RenderPassEncoderSetPipeline) \
-  X(RenderPassEncoderSetBindGroup) X(RenderPassEncoderSetScissorRect) X(RenderPassEncoderSetIndexBuffer) \
-  X(RenderPassEncoderDraw) X(RenderPassEncoderDrawIndexed) X(RenderPassEncoderEnd) \
-  X(RenderPassEncoderRelease) X(ComputePassEncoderSetPipeline) X(ComputePassEncoderSetBindGroup) \
-  X(ComputePassEncoderDispatchWorkgroups) X(ComputePassEncoderEnd) X(ComputePassEncoderRelease) \
-  X(TextureAddRef) X(RenderPassEncoderSetViewport) X(RenderPassEncoderSetStencilReference) X(AdapterHasFeature) X(AdapterRelease) X(DeviceGetLimits) \
-  X(DeviceDestroy) X(QueueOnSubmittedWorkDone)
-
-static struct {
-#define FIELD(name) WGPUProc##name name;
-  FUNCTIONS(FIELD)
-#undef FIELD
-  WGPUBool (*DevicePoll)(WGPUDevice, WGPUBool, const WGPUSubmissionIndex *);
-  void *(*DeviceGetNativeMetalDevice)(WGPUDevice);
-} w;
+static vgpu_functions w;
 
 #define MAX_TARGETS 8
 
@@ -62,6 +35,7 @@ struct vgpu_read {
   uint32_t row, padded;    // a texture's rows, without and with the padding the copy has; 0: a buffer
   int32_t done, abandoned; // `done` as `vgpu_read_done` gives it
   int32_t asked;           // times `vgpu_read_done` looked
+  char why[128];           // there is no memory
   int32_t generation;
 };
 struct vgpu_sampler { WGPUSampler sampler; };
@@ -197,6 +171,24 @@ static int32_t device_new(void) {
   return 0;
 }
 
+// With the functions there: the instance and the first device.
+static int32_t start(void) {
+  WGPUInstanceExtras extras = {.chain = {.sType = (WGPUSType)WGPUSType_InstanceExtras},
+                               .backends = WGPUInstanceBackend_Primary};
+  WGPUInstanceDescriptor id = {.nextInChain = &extras.chain};
+  instance = w.CreateInstance(&id);
+  if (!instance) {
+    fail_text("no GPU instance", NULL);
+    return 1;
+  }
+  return device_new();
+}
+int32_t vgpu_open_none(void) {
+  if (device) return 0;
+  vgpu_none(&w);
+  return start();
+}
+const char *vgpu_calls(void) { return vgpu_none_calls(); }
 int32_t vgpu_open(const char *library) {
   if (device) return 0;
   void *lib = NULL;
@@ -228,15 +220,7 @@ int32_t vgpu_open(const char *library) {
     fail_text("wgpu-native has no function", "wgpuDevicePoll or wgpuDeviceGetNativeMetalDevice");
     return 1;
   }
-  WGPUInstanceExtras extras = {.chain = {.sType = (WGPUSType)WGPUSType_InstanceExtras},
-                               .backends = WGPUInstanceBackend_Primary};
-  WGPUInstanceDescriptor id = {.nextInChain = &extras.chain};
-  instance = w.CreateInstance(&id);
-  if (!instance) {
-    fail_text("no GPU instance", NULL);
-    return 1;
-  }
-  return device_new();
+  return start();
 }
 const char *vgpu_error(void) { return error; }
 int64_t vgpu_error_count(void) { return errors; }
@@ -258,6 +242,7 @@ int32_t vgpu_reopen(void) {
 }
 const char *vgpu_adapter_name(void) { return adapter_name; }
 int64_t vgpu_memory(void) {
+  if (!w.DeviceGetNativeMetalDevice) return vgpu_none_memory();
 #ifdef __APPLE__
   return vgpu_metal_memory(w.DeviceGetNativeMetalDevice(device));
 #else
@@ -426,8 +411,9 @@ static void forget(vgpu_read *r) {
   free(r);
 }
 static void on_map(WGPUMapAsyncStatus status, WGPUStringView message, void *a, void *b) {
-  (void)message; (void)b;
+  (void)b;
   vgpu_read *r = a;
+  snprintf(r->why, sizeof r->why, "%.*s", (int)message.length, message.data ? message.data : "");
   r->done = status == WGPUMapAsyncStatus_Success ? 1 : -1;
   if (r->abandoned) forget(r);
 }
@@ -506,7 +492,7 @@ int32_t vgpu_read_done(vgpu_read *r) {
     impatient(++r->asked);
     w.DevicePoll(device, 0, NULL);
   }
-  if (r->done < 0) fail_text("the GPU did not give the memory", NULL);
+  if (r->done < 0) fail_text("the GPU did not give the memory", r->why);
   return r->done;
 }
 // Not by wgpu's own waiting poll: that one holds a lock every submit needs, and for a command buffer the GPU
