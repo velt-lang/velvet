@@ -1,0 +1,144 @@
+// scene (internal): `Image`, pixels to show with `Scene.image`.
+
+import { Format, Texture, TextureUse } from "veltui-gpu";
+import { Corners } from "./box";
+import { Color } from "./color";
+
+/** An image's longest side in the atlas, in pixels; larger ones have a texture of their own. */
+const SMALL: i32 = 256;
+/** The largest texture every GPU has. */
+const MOST: i32 = 8192;
+
+/** How an image fills its box, as CSS's object-fit. */
+export type Fit = "fill" | "contain" | "cover" | "none" | "scale-down";
+
+export type ImageOptions = {
+  /** "fill" without it. */
+  fit?: Fit;
+  /** Of the box's corners. */
+  radius?: f64 | Corners;
+  /** The colour of all of it: only the image's alpha is used, as for an icon. */
+  tint?: Color;
+  opacity?: f64;
+};
+
+let made: i64 = 0;
+
+/**
+ * A picture: RGBA, a byte each, rows without padding, the alpha not multiplied in unless
+ * `premultiplied`. `density`: its pixels per point (2 for an `@2x` file). Keep it as long as it is
+ * shown: what the GPU has of it belongs to it, and `dispose()` frees that.
+ */
+export class Image {
+  /** In pixels. */
+  readonly width: i32;
+  readonly height: i32;
+  readonly density: f64;
+  /** Its number, never used again (the atlas's). */
+  readonly id: i64;
+  #pixels: u8[];
+  #texture: Texture | null = null;
+  #disposed: bool = false;
+
+  constructor(
+    width: i32,
+    height: i32,
+    pixels: readonly u8[],
+    options: { density?: f64; premultiplied?: bool } = {},
+  ) {
+    if (width < 1 || height < 1 || width > MOST || height > MOST) {
+      throw new RangeError(`scene: an image of ${width}x${height}: a side is 1 to ${MOST} pixels`);
+    }
+    const bytes = (width as i64) * (height as i64) * 4;
+    if (pixels.length < bytes) {
+      throw new RangeError(`scene: ${pixels.length} bytes for ${width}x${height} pixels`);
+    }
+    this.width = width;
+    this.height = height;
+    this.density = options.density ?? 1.0;
+    this.#pixels = pixels.slice();
+    if (!(options.premultiplied ?? false)) {
+      premultiply(this.#pixels);
+    }
+    made += 1;
+    this.id = made;
+  }
+
+  /** It goes in the atlas (`Scene`'s). */
+  get small(): bool {
+    return this.width <= SMALL && this.height <= SMALL;
+  }
+
+  /** Premultiplied (`Scene`'s); none once it has a texture of its own. */
+  get pixels(): readonly u8[] {
+    this.#live();
+    return this.#pixels;
+  }
+
+  /** Its own texture (`Scene`'s), made when first asked for. */
+  get texture(): Texture {
+    this.#live();
+    const have = this.#texture;
+    if (have !== null) {
+      return have;
+    }
+    const t = Texture.create(this.width, this.height, Format.Rgba8, TextureUse.Sampled);
+    t.write(0, 0, this.width, this.height, this.#pixels);
+    this.#texture = t;
+    if (!this.small) {
+      this.#pixels = [];
+    }
+    return t;
+  }
+
+  #live(): void {
+    if (this.#disposed) {
+      throw new Error("scene: the image is disposed");
+    }
+  }
+
+  /** Frees it: after the last frame that shows it was rendered. */
+  dispose(): void {
+    this.#disposed = true;
+    this.#pixels = [];
+    this.#texture?.dispose();
+    this.#texture = null;
+  }
+}
+
+function premultiply(p: u8[]): void {
+  for (let i: i64 = 0; i + 3 < p.length; i += 4) {
+    const a = p[i + 3] as i32;
+    if (a !== 255) {
+      for (let k: i64 = i; k < i + 3; k++) {
+        p[k] = (((p[k] as i32) * a + 127) / 255) as u8;
+      }
+    }
+  }
+}
+
+/**
+ * Where an image of `iw` by `ih` pixels lies in a box of `w` by `h`: x, y, width, height, on whole
+ * pixels. `natural`: the box's pixels an image pixel takes at its own size.
+ */
+export function placeOf(
+  fit: Fit,
+  iw: f64,
+  ih: f64,
+  natural: f64,
+  w: f64,
+  h: f64,
+): [f64, f64, f64, f64] {
+  if (fit === "fill") {
+    return [0.0, 0.0, w, h];
+  }
+  let by = natural;
+  const inside = Math.min(w / iw, h / ih);
+  if (fit === "contain" || (fit === "scale-down" && inside < natural)) {
+    by = inside;
+  } else if (fit === "cover") {
+    by = Math.max(w / iw, h / ih);
+  }
+  const [dw, dh] = [Math.max(1.0, Math.round(iw * by)), Math.max(1.0, Math.round(ih * by))];
+  return [Math.round((w - dw) / 2.0), Math.round((h - dh) / 2.0), dw, dh];
+}

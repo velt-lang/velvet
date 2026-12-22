@@ -13,8 +13,10 @@ struct Item {
 @group(0) @binding(0) var<storage, read> items: array<Item>;
 @group(0) @binding(1) var<storage, read> more: array<vec4f>;
 @group(0) @binding(2) var<uniform> view: vec4f;
-@group(0) @binding(3) var masks: texture_2d<f32>;
-@group(0) @binding(4) var colors: texture_2d<f32>;
+@group(0) @binding(3) var filtering: sampler;
+@group(0) @binding(4) var masks: texture_2d<f32>;
+@group(0) @binding(5) var colors: texture_2d<f32>;
+@group(0) @binding(6) var own: texture_2d<f32>;    // a large image's
 
 struct V {
   @builtin(position) pos: vec4f,
@@ -197,6 +199,35 @@ fn box_shadow_at(at: vec2f, sigma: f32, inner: bool, first: u32) -> f32 {
   return lit * (1.0 - clamp(-2.0 * away, 0.0, 1.0));
 }
 
+// An image at \`p\`, premultiplied. In \`more\`: the box's radii, where the image lies in the box, and
+// where it is in its texture, in pixels.
+fn picture_at(p: vec2f, size: vec2f, page: f32, first: u32) -> vec4f {
+  let place = more[first + 1u];
+  let source = more[first + 2u];
+  let q = p - place.xy;
+  let past = max(max(-q.x, q.x - place.z), max(-q.y, q.y - place.w));
+  let cover = clamp(0.5 - max(past, edge_of(p, size, more[first], vec4f(0.0))), 0.0, 1.0);
+  let step = source.zw / place.zw;
+  // One look takes in two pixels each way, so a smaller image needs several: up to a quarter of the
+  // pixels in each direction, which is right down to an eighth of its size.
+  let looks = clamp(ceil(step * 0.5), vec2f(1.0), vec2f(4.0));
+  // Not past the image's own outermost pixels: its neighbours in the atlas are other images.
+  let low = source.xy + 0.5;
+  let high = source.xy + source.zw - 0.5;
+  var sum = vec4f(0.0);
+  for (var y = 0.5; y < looks.y; y += 1.0) {
+    for (var x = 0.5; x < looks.x; x += 1.0) {
+      let at = clamp(source.xy + (q + vec2f(x, y) / looks - 0.5) * step, low, high);
+      if (page == 0.0) {
+        sum += textureSampleLevel(colors, filtering, at / vec2f(textureDimensions(colors)), 0.0);
+      } else {
+        sum += textureSampleLevel(own, filtering, at / vec2f(textureDimensions(own)), 0.0);
+      }
+    }
+  }
+  return sum / (looks.x * looks.y) * cover;
+}
+
 @fragment fn fs(in: V) -> @location(0) vec4f {
   let it = items[in.item];
   let half = it.rect.zw * 0.5;
@@ -213,6 +244,10 @@ fn box_shadow_at(at: vec2f, sigma: f32, inner: bool, first: u32) -> f32 {
   }
   if (it.shape.x == 4.0) {
     return box_at(in.at - it.rect.xy, it.rect.zw, it.color, u32(it.image.x));
+  }
+  if (it.shape.x == 6.0) {
+    let c = picture_at(in.at - it.rect.xy, it.rect.zw, it.shape.y, u32(it.image.x));
+    return select(c, vec4f(it.color.rgb, 1.0) * c.a, it.shape.z == 1.0) * it.color.a;
   }
   if (it.shape.x == 5.0) {
     let c = box_shadow_at(in.at, it.shape.y, it.shape.z == 1.0, u32(it.image.x));
