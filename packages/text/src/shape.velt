@@ -1,46 +1,116 @@
-// text (internal): `shape`, a string's glyphs and their places.
+// text (internal): `shape` and `layoutSpans`, text as glyphs with places. The OS shapes the letters and
+// breaks the lines (native/text.h); where the lines and their decorations go is worked out here, once
+// for every OS.
 
-import { byteLength } from "velt/ffi";
+import { byteLength, CString } from "velt/ffi";
 import * as c from "./native";
-import { Font } from "./font";
+import { Font, font } from "./font";
+import { Composer } from "./compose";
+import { TextLayout } from "./layout";
+import { finite, LayoutOptions, optionsForC } from "./options";
+import { fold } from "./space";
 
 /**
- * A glyph: `font` and `glyph` name its picture, `x` and `y` its origin on the baseline, in points
- * from the layout's top left corner, `cluster` the index in the string of what it shows.
+ * A part of a text that looks different. Its colour isn't here: glyphs and decorations say which span
+ * they are of (`TextLayout`).
  */
-export type Glyph = c.vtext_glyph;
-
-/** A string laid out in lines. */
-export class TextLayout {
-  readonly width: f64;
-  readonly height: f64;
-  /** The first line's baseline, from the top. */
-  readonly baseline: f64;
-  readonly lines: i32;
-  readonly glyphs: Glyph[];
-
-  constructor(info: c.vtext_info, glyphs: Glyph[]) {
-    this.width = info.width;
-    this.height = info.height;
-    this.baseline = info.baseline;
-    this.lines = info.lines;
-    this.glyphs = glyphs;
-  }
-}
+export type Span = {
+  text: string;
+  font: Font;
+  /** Points more after each letter. Letters that join (Arabic) are never parted. */
+  letterSpacing?: f64;
+  /** The height of a line, in points; the font's own if left out. The line's tallest span decides. */
+  lineHeight?: f64;
+  underline?: bool;
+  strikethrough?: bool;
+};
 
 /** Lays `text` out in lines at most `width` points wide (Infinity: one line per paragraph). */
 export function shape(text: string, font: Font, width: f64 = Infinity): TextLayout {
-  const most = width < 1e7 ? Math.max(width, 1.0) : 0.0;
-  // SAFETY: the length is the string's own, and `font` came from `font()`.
-  const l = unsafe { c.vtext_layout_new(text, byteLength(text) as i64, font, most) };
+  return lay([{ text, font }], { width, align: "left" }, false);
+}
+
+/**
+ * Lays the spans' text out as one text. A newline at its end is followed by an empty line, as an
+ * editor needs it (`shape` leaves that line out).
+ */
+export function layoutSpans(spans: readonly Span[], options: LayoutOptions = {}): TextLayout {
+  return lay(spans.length > 0 ? spans : [{ text: "", font: font() }], options, true);
+}
+
+function folded(spans: readonly Span[], how: "keep" | "fold" | "fold-lines"): readonly Span[] {
+  if (how === "keep") {
+    return spans;
+  }
+  const texts = fold(spans.map((s) => s.text), how === "fold-lines");
+  return spans.map((s, i) => ({ ...s, text: texts[i] }));
+}
+
+/** The runs C gets: spans the shaping can't tell apart are one, so that their letters stay joined. */
+function runsOf(spans: readonly Span[]): c.vtext_run[] {
+  const runs: c.vtext_run[] = [];
+  for (const s of spans) {
+    const [length, spacing] = [s.text.length as i32, finite(s.letterSpacing, 0.0) as f32];
+    const n = (runs.length as i64) - 1;
+    const same = n >= 0 && runs[n].font === s.font && runs[n].spacing === spacing;
+    if (same || (n >= 0 && length === 0)) {
+      runs[n] = { ...runs[n], length: runs[n].length + length };
+    } else {
+      runs.push({ length, font: s.font, spacing });
+    }
+  }
+  return runs;
+}
+
+/**
+ * The least width `spans` can have without a word broken: that of the widest part between two places
+ * where a line may break, a hyphen among them when `hyphens` allows it (CSS's min-content). At this
+ * `width`, `layoutSpans` with the same options breaks nowhere else. Without `wrap`, the widest line's.
+ */
+export function minWidth(spans: readonly Span[], options: LayoutOptions = {}): f64 {
+  if (spans.length === 0) {
+    return 0.0;
+  }
+  const { text, runs, language, forC } = inputs(spans, options, false);
+  const [bytes, count] = [byteLength(text) as i64, runs.length as i32];
+  // SAFETY: the lengths are the text's and the runs' own, and the fonts came from `font()`.
+  return unsafe { c.vtext_min_width(text, bytes, runs, count, language, forC) };
+}
+
+/** What C gets of a text. */
+type Inputs = {
+  spans: readonly Span[];
+  text: string;
+  runs: c.vtext_run[];
+  language: CString;
+  forC: c.vtext_options;
+};
+
+function inputs(given: readonly Span[], options: LayoutOptions, lastLine: bool): Inputs {
+  const spans = folded(given, options.whiteSpace ?? "keep");
+  const text = spans.length === 1 ? spans[0].text : spans.map((s) => s.text).join("");
+  // SAFETY: the span's font came from `font()`.
+  const space = unsafe { c.vtext_font_metrics(spans[0].font) }.space;
+  const forC = optionsForC(options, space * 8.0, lastLine);
+  return { spans, text, runs: runsOf(spans), language: new CString(options.language ?? ""), forC };
+}
+
+function lay(given: readonly Span[], options: LayoutOptions, lastLine: bool): TextLayout {
+  const { spans, text, runs, language, forC } = inputs(given, options, lastLine);
+  const [bytes, count] = [byteLength(text) as i64, runs.length as i32];
+  // SAFETY: the lengths are the text's and the runs' own, and the fonts came from `font()`.
+  const l = unsafe { c.vtext_layout_new(text, bytes, runs, count, language, forC) };
   // SAFETY: just made.
   const info = unsafe { c.vtext_layout_info(l) };
-  const none: Glyph = { font: 0, glyph: 0, cluster: 0, x: 0.0, y: 0.0 };
-  const glyphs = new Array<Glyph>(info.glyphs as i64).fill(none);
-  // SAFETY: `glyphs` has room for the layout's glyphs; the layout is not used after.
+  const none: c.vtext_glyph = { font: 0, glyph: 0, cluster: 0, x: 0.0, y: 0.0 };
+  const glyphs = new Array<c.vtext_glyph>(info.glyphs as i64).fill(none);
+  const places = new Array<c.vtext_place>(info.glyphs as i64).fill({ advance: 0.0, flags: 0 });
+  const nothing: c.vtext_line = { start: 0, end: 0, next: 0, cut: -1, glyphs: 0, flags: 0 };
+  const lines = new Array<c.vtext_line>(info.lines as i64).fill(nothing);
+  // SAFETY: each array has room for all the layout has; the layout is not used after.
   unsafe {
-    c.vtext_layout_glyphs(l, glyphs);
+    c.vtext_layout_copy(l, glyphs, places, lines);
     c.vtext_layout_free(l);
   }
-  return new TextLayout(info, glyphs);
+  return new Composer(text, spans, glyphs, places, lines, options).compose();
 }

@@ -1,0 +1,137 @@
+// text (internal): `cellsOf`, what of a line each grapheme takes, from its glyphs: what carets, clicks,
+// selections and underlines are made of.
+
+import * as c from "./native";
+import { Breaks } from "./breaks";
+
+/**
+ * The width a grapheme (`start` to `end`) takes in its line. A "…" is one cell for all it hides; a
+ * hyphen that was put in is a cell of no text, at the line's end.
+ */
+export struct Cell {
+  readonly start: i32;
+  readonly end: i32;
+  readonly left: f64;
+  readonly right: f64;
+  readonly rtl: bool;
+}
+
+/** A line's text, and which of the glyphs are its own. */
+export struct Stretch {
+  readonly start: i32;
+  readonly end: i32;
+  readonly cut: i32;
+  readonly first: i64;
+  readonly past: i64;
+}
+
+/** Characters that take no room, and may have no glyph: controls, joiners, selectors, marks of direction. */
+function isIgnorable(code: i32): bool {
+  return (code < 0x20 && code !== 0x09) ||
+    (code >= 0x7f && code < 0xa0) ||
+    code === 0xad ||
+    code === 0x61c ||
+    code === 0x180e ||
+    (code >= 0x200b && code <= 0x200f) ||
+    (code >= 0x2028 && code <= 0x202e) ||
+    (code >= 0x2060 && code <= 0x206f) ||
+    (code >= 0xfe00 && code <= 0xfe0f) ||
+    code === 0xfeff;
+}
+
+/** The cells of a line in the order they are seen, left to right. */
+export function cellsOf(
+  text: string,
+  breaks: Breaks,
+  line: Stretch,
+  glyphs: c.vtext_glyph[],
+  places: c.vtext_place[],
+): Cell[] {
+  // Glyphs of one grapheme are one: a letter and its marks may have clusters of their own.
+  const groups: Cell[] = [];
+  for (let i = line.first; i < line.past; i++) {
+    const [g, p] = [glyphs[i], places[i]];
+    let start = g.cluster;
+    if ((p.flags & c.ADDED) === 0) {
+      start = breaks.graphemeAt(start);
+      if (start >= line.end) {
+        continue;
+      }
+    } else if (line.cut < 0) {
+      start = line.end;
+    }
+    const [from, to] = [g.x as f64, (g.x as f64) + (p.advance as f64)];
+    const [left, right] = [Math.min(from, to), Math.max(from, to)];
+    const rtl = (p.flags & c.RTL) !== 0;
+    const n = (groups.length as i64) - 1;
+    if (n >= 0 && groups[n].start === start) {
+      const old = groups[n];
+      groups[n] = { ...old, left: Math.min(old.left, left), right: Math.max(old.right, right) };
+    } else {
+      groups.push({ start, end: start, left, right, rtl });
+    }
+  }
+  // A cluster ends where the next one of the text starts, wherever that is seen.
+  const starts = groups.map((g) => g.start as f64).sort((a, b) => a - b);
+  const cells: Cell[] = [];
+  for (const g of groups) {
+    if (g.start >= line.end) {
+      cells.push(g);
+      continue;
+    }
+    const end = after(starts, g.start as f64, line.end);
+    // What shows nothing at the line's start has no glyph to be with but the first one's.
+    const start = g.start as f64 === starts[0] ? line.start : g.start;
+    if (g.start === line.cut) {
+      cells.push({ ...g, end: line.end });
+    } else {
+      share(cells, text, breaks, { ...g, start, end });
+    }
+  }
+  return cells;
+}
+
+/** The first of `starts`, which are in order, after `start`; `none` when there is none. */
+function after(starts: f64[], start: f64, none: i32): i32 {
+  let [low, high]: [i64, i64] = [0, starts.length as i64];
+  while (low < high) {
+    const middle = (low + high) / 2;
+    if (starts[middle] <= start) {
+      low = middle + 1;
+    } else {
+      high = middle;
+    }
+  }
+  return low < (starts.length as i64) ? starts[low] as i32 : none;
+}
+
+/** Parts a cluster's width evenly among its graphemes that show something. */
+function share(into: Cell[], text: string, breaks: Breaks, all: Cell): void {
+  const parts: i32[] = [];
+  let shown = 0.0;
+  for (let i = all.start; i < all.end; i = breaks.nextGrapheme(i)) {
+    parts.push(i);
+    shown += isIgnorable(text.charCodeAt(i as i64) as i32) ? 0.0 : 1.0;
+  }
+  const n = parts.length as i64;
+  if (n === 1) {
+    into.push(all);
+    return;
+  }
+  const each = (all.right - all.left) / Math.max(shown, 1.0);
+  const cells: Cell[] = [];
+  let at = all.rtl ? all.right : all.left;
+  for (let k: i64 = 0; k < n; k++) {
+    const [start, end] = [parts[k], k + 1 < n ? parts[k + 1] : all.end];
+    const wide = isIgnorable(text.charCodeAt(start as i64) as i32) ? 0.0 : each;
+    const to = all.rtl ? at - wide : at + wide;
+    cells.push({ start, end, left: Math.min(at, to), right: Math.max(at, to), rtl: all.rtl });
+    at = to;
+  }
+  if (all.rtl) {
+    cells.reverse();
+  }
+  for (const cell of cells) {
+    into.push(cell);
+  }
+}
