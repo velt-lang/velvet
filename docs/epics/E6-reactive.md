@@ -1,7 +1,8 @@
 # E6: Reactive and JSX
 
 **Folder:** `packages/reactive`, and in `packages/core`: `src/jsx-runtime.velt`, `src/component.velt`.
-**Goal:** sigx's way of writing, typed, without leaks. **Done when:** lists of 1,000 rows update without leaks.
+**Goal:** SignalX's way of writing, typed, without leaks. **The component model, and the tasks that
+replace 1 to 6 below, are in `E6-components.md`.** **Done when:** lists of 1,000 rows update without leaks.
 
 | Task | What | Test |
 |---|---|---|

@@ -7,13 +7,38 @@ struct Item {
   clip: vec4f,    // left, top, right, bottom in pixels
   color: vec4f,   // not premultiplied
   border: vec4f,
-  shape: vec4f,   // kind, radius, border width, blur
-  image: vec4f,   // x, y in the atlas, in pixels
+  shape: vec4f,   // kind, radius (or page, or blur), border width (or a switch), blur
+  image: vec4f,   // a glyph: x, y in the atlas, in pixels; a box: its first place in \`more\`
 }
 @group(0) @binding(0) var<storage, read> items: array<Item>;
-@group(0) @binding(1) var<uniform> view: vec4f;
-@group(0) @binding(2) var masks: texture_2d<f32>;
-@group(0) @binding(3) var colors: texture_2d<f32>;
+@group(0) @binding(1) var<storage, read> more: array<vec4f>;
+@group(0) @binding(2) var<uniform> view: vec4f;
+@group(0) @binding(3) var filtering: sampler;
+// The atlas's pages (atlas.velt \`MASK_PAGES\`, \`COLOR_PAGES\`), and a large image's own texture.
+@group(0) @binding(4) var mask0: texture_2d<f32>;
+@group(0) @binding(5) var mask1: texture_2d<f32>;
+@group(0) @binding(6) var mask2: texture_2d<f32>;
+@group(0) @binding(7) var mask3: texture_2d<f32>;
+@group(0) @binding(8) var color0: texture_2d<f32>;
+@group(0) @binding(9) var color1: texture_2d<f32>;
+@group(0) @binding(10) var own: texture_2d<f32>;
+
+fn mask(page: u32, at: vec2i) -> f32 {
+  switch page {
+    case 1u: { return textureLoad(mask1, at, 0).r; }
+    case 2u: { return textureLoad(mask2, at, 0).r; }
+    case 3u: { return textureLoad(mask3, at, 0).r; }
+    default: { return textureLoad(mask0, at, 0).r; }
+  }
+}
+// Between the pixels of a page of colours; \`at\` in pixels.
+fn color_at(page: u32, at: vec2f) -> vec4f {
+  switch page {
+    case 1u: { return textureSampleLevel(color1, filtering, at / vec2f(textureDimensions(color1)), 0.0); }
+    case 2u: { return textureSampleLevel(own, filtering, at / vec2f(textureDimensions(own)), 0.0); }
+    default: { return textureSampleLevel(color0, filtering, at / vec2f(textureDimensions(color0)), 0.0); }
+  }
+}
 
 struct V {
   @builtin(position) pos: vec4f,
@@ -24,7 +49,7 @@ struct V {
 @vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> V {
   let it = items[i];
   let corner = vec2f(f32(v & 1u), f32(v >> 1u));
-  let grow = select(0.0, it.shape.w * 3.0, it.shape.x == 1.0);
+  let grow = it.shape.w * 3.0;
   // Cut to the clip here, so a clipped item costs no pixels outside it.
   let p = clamp(it.rect.xy - grow + corner * (it.rect.zw + 2.0 * grow), it.clip.xy, it.clip.zw);
   return V(vec4f(p.x / view.x * 2.0 - 1.0, 1.0 - p.y / view.y * 2.0, 0.0, 1.0), p, i);
@@ -42,13 +67,14 @@ fn erf2(x: vec2f) -> vec2f {
   let t = 1.0 + (0.278393 + (0.230389 + 0.078108 * (a * a)) * a) * a;
   return s - s / (t * t * t * t);
 }
-fn shadow_row(x: f32, y: f32, sigma: f32, radius: f32, half: vec2f) -> f32 {
-  let d = min(half.y - radius - abs(y), 0.0);
-  let curved = half.x - radius + sqrt(max(0.0, radius * radius - d * d));
-  let e = 0.5 + 0.5 * erf2((x + vec2f(-curved, curved)) * (0.70710678 / sigma));
+fn shadow_row(x: f32, y: f32, sigma: f32, r: vec2f, half: vec2f) -> f32 {
+  let d = min(half.y - r - abs(y), vec2f(0.0));
+  let curved = half.x - r + sqrt(max(vec2f(0.0), r * r - d * d));
+  // From the right edge, then from the left one.
+  let e = 0.5 + 0.5 * erf2((x + vec2f(-curved.y, curved.x)) * (0.70710678 / sigma));
   return e.y - e.x;
 }
-fn shadow(p: vec2f, half: vec2f, radius: f32, sigma: f32) -> f32 {
+fn shadow(p: vec2f, half: vec2f, r: vec4f, sigma: f32) -> f32 {
   let low = p.y - half.y;
   let high = p.y + half.y;
   let start = clamp(-3.0 * sigma, low, high);
@@ -58,26 +84,173 @@ fn shadow(p: vec2f, half: vec2f, radius: f32, sigma: f32) -> f32 {
   var sum = 0.0;
   for (var i = 0; i < 4; i++) {
     let g = exp(-(y * y) / (2.0 * sigma * sigma)) / (2.5066283 * sigma);
-    sum += shadow_row(p.x, p.y - y, sigma, radius, half) * g * step;
+    let row = p.y - y;
+    sum += shadow_row(p.x, row, sigma, select(r.wz, r.xy, row < 0.0), half) * g * step;
     y += step;
   }
   return sum;
 }
 
-@fragment fn fs(in: V) -> @location(0) vec4f {
-  let it = items[in.item];
-  let half = it.rect.zw * 0.5;
-  let p = in.at - it.rect.xy - half;
-  if (it.shape.x == 2.0) {
-    let c = textureLoad(masks, vec2i(floor(in.at - it.rect.xy) + it.image.xy), 0).r;
-    return vec4f(it.color.rgb, 1.0) * it.color.a * c;
+// Fours of a box: corners start at the top left, sides at the top, both clockwise. Places are in
+// pixels from the item's top left.
+
+// The distance to a corner's arc, \`q\` going from the corner inwards; an ellipse of radii \`e\`.
+fn arc(q: vec2f, e: vec2f) -> f32 {
+  if (any(q >= e) || any(e <= vec2f(0.0))) {
+    return -1e6;
   }
-  if (it.shape.x == 3.0) {
-    return textureLoad(colors, vec2i(floor(in.at - it.rect.xy) + it.image.xy), 0) * it.color.a;
+  let v = (e - q) / e;
+  let k = length(v);
+  return k * (k - 1.0) / length(v / e);
+}
+
+// The distance to the edge of a box with \`r\` at its corners, less borders of \`w\`: under 0 inside.
+fn edge_of(p: vec2f, size: vec2f, r: vec4f, w: vec4f) -> f32 {
+  let a = p - w.wx;
+  let b = size - w.yz - p;
+  var d = max(max(-a.x, -b.x), max(-a.y, -b.y));
+  d = max(d, arc(a, r.xx - w.wx));
+  d = max(d, arc(vec2f(b.x, a.y), r.yy - w.yx));
+  d = max(d, arc(b, r.zz - w.yz));
+  return max(d, arc(vec2f(a.x, b.y), r.ww - w.wz));
+}
+
+// Where a dashed side is drawn. \`along\` the side of \`size.x\`, \`deep\` into it; \`w\` its width,
+// \`beside\` the widths and \`r\` the radii at its two ends. A dash's middle is at each corner, so the
+// two sides' halves make one, and the gaps stretch to fit.
+fn dash(along: f32, deep: f32, long: f32, w: f32, beside: vec2f, r: vec2f) -> f32 {
+  let start = max(r, beside * 0.5);
+  let bend = max(r - (beside + w) * 0.25, vec2f(0.0));
+  let bends = bend * 0.78539816;
+  let total = long - start.x - start.y + bends.x + bends.y;
+  let first = along < long * 0.5;
+  let near = select(vec3f(long - along, start.y, bend.y), vec3f(along, start.x, bend.x), first);
+  // From the corner's middle: along its bend, then straight.
+  var s = near.x - near.y + near.z * 0.78539816;
+  var stretch = 1.0;
+  if (near.x < near.y && near.z > 0.0) {
+    let v = vec2f(near.y - near.x, near.y - deep);
+    s = (0.78539816 - atan2(v.x, v.y)) * near.z;
+    stretch = length(v) / near.z;
   }
-  if (it.shape.x == 1.0) {
-    return vec4f(it.color.rgb, 1.0) * it.color.a * shadow(p, half, it.shape.y, max(it.shape.w, 0.01));
+  let half = w * select(1.5, 1.0, w >= 3.0);
+  if (total <= 2.0 * half) {
+    return 1.0; // the corners' dashes cover it all
   }
+  let period = total / max(1.0, round(total / (4.0 * half)));
+  let off = abs(fract(s / period + 0.5) - 0.5) * period;
+  return clamp(0.5 + (half - off) * stretch, 0.0, 1.0);
+}
+
+// The border at \`p\`, premultiplied: the colour of the side it is in, which ends on the line from the
+// outer corner to the inner one. \`first\` is the box's place in \`more\`.
+fn border_at(p: vec2f, size: vec2f, r: vec4f, w: vec4f, dashed: bool, first: u32) -> vec4f {
+  let far = size - p;
+  let left = p.x * w.y < far.x * w.w || w.y == 0.0;
+  let top = p.y * w.z < far.y * w.x || w.z == 0.0;
+  let x = select(vec2f(far.x, w.y), vec2f(p.x, w.w), left);
+  let y = select(vec2f(far.y, w.z), vec2f(p.y, w.x), top);
+  let past = (x.x * y.y - y.x * x.y) / max(length(vec2f(x.y, y.y)), 1e-4);
+  let share = clamp(0.5 + past, 0.0, 1.0);
+  let c = mix(more[first + select(4u, 6u, left)], more[first + select(5u, 3u, top)], share);
+  if (!dashed) {
+    return c;
+  }
+  if (share > 0.5) {
+    return c * dash(p.x, y.x, size.x, y.y, w.wy, select(r.wz, r.xy, top));
+  }
+  return c * dash(p.y, x.x, size.y, x.y, w.xz, select(r.yz, r.xw, left));
+}
+
+// The gradient of \`kind\` at \`p\`, premultiplied: its geometry at \`first\`, then \`n\` stops.
+fn gradient_at(p: vec2f, kind: f32, n: u32, first: u32) -> vec4f {
+  let g = more[first];
+  var t = dot(p, g.xy) + g.z;
+  if (kind == 2.0) {
+    t = length((p - g.xy) * g.zw);
+  } else if (kind == 3.0) {
+    let d = p - g.xy;
+    t = fract(atan2(d.x, -d.y) / 6.2831853 - g.z);
+  }
+  var i = 0u;
+  while (i < n && more[first + 1u + i * 2u].x <= t) {
+    i++;
+  }
+  let next = first + 1u + min(i, n - 1u) * 2u;
+  if (i == 0u || i == n) {
+    return more[next + 1u];
+  }
+  let start = more[next - 2u].x;
+  return mix(more[next - 1u], more[next + 1u], (t - start) / (more[next].x - start));
+}
+
+fn box_at(p: vec2f, size: vec2f, fill: vec4f, first: u32) -> vec4f {
+  let r = more[first];
+  let w = more[first + 1u];
+  let how = more[first + 2u];
+  var c = fill;
+  if (how.y > 0.0) {
+    let over = gradient_at(p, how.x, u32(how.y), first + 7u);
+    c = over + c * (1.0 - over.a);
+  }
+  let whole = clamp(0.5 - edge_of(p, size, r, vec4f(0.0)), 0.0, 1.0);
+  if (all(w == vec4f(0.0))) {
+    return c * whole;
+  }
+  // What of the pixel is border: its part in the box but not in the box inside the border.
+  let part = max(whole - clamp(0.5 - edge_of(p, size, r, w), 0.0, 1.0), 0.0);
+  let line = border_at(p, size, r, w, how.z == 1.0, first);
+  return c * (whole - line.a * part) + line * part;
+}
+
+// How much of a box's shadow is at the pixel \`at\`. In \`more\`: the box's radii, borders and place, then
+// the radii and place of what throws the shadow, or of the hole that an inner one leaves out.
+fn box_shadow_at(at: vec2f, sigma: f32, inner: bool, first: u32) -> f32 {
+  let box = more[first + 2u];
+  let away = edge_of(at - box.xy, box.zw, more[first], more[first + 1u]);
+  let r = more[first + 3u];
+  let place = more[first + 4u];
+  let p = at - place.xy;
+  var lit = 0.0;
+  if (sigma > 0.0) {
+    lit = shadow(p - place.zw * 0.5, place.zw * 0.5, r, sigma);
+  } else {
+    lit = clamp(0.5 - edge_of(p, place.zw, r, vec4f(0.0)), 0.0, 1.0);
+  }
+  if (inner) {
+    return (1.0 - lit) * clamp(0.5 - away, 0.0, 1.0);
+  }
+  // Pixels the box covers in part have all of the shadow, or a light line would show around the box.
+  return lit * (1.0 - clamp(-2.0 * away, 0.0, 1.0));
+}
+
+// An image at \`p\`, premultiplied. In \`more\`: the box's radii, where the image lies in the box, and
+// where it is in its texture, in pixels.
+fn picture_at(p: vec2f, size: vec2f, page: u32, first: u32) -> vec4f {
+  let place = more[first + 1u];
+  let source = more[first + 2u];
+  let q = p - place.xy;
+  let past = max(max(-q.x, q.x - place.z), max(-q.y, q.y - place.w));
+  let cover = clamp(0.5 - max(past, edge_of(p, size, more[first], vec4f(0.0))), 0.0, 1.0);
+  let step = source.zw / place.zw;
+  // One look takes in two pixels each way, so a smaller image needs several: up to a quarter of the
+  // pixels in each direction, which is right down to an eighth of its size.
+  let looks = clamp(ceil(step * 0.5), vec2f(1.0), vec2f(4.0));
+  // Not past the image's own outermost pixels: its neighbours in the atlas are other images.
+  let low = source.xy + 0.5;
+  let high = source.xy + source.zw - 0.5;
+  var sum = vec4f(0.0);
+  for (var y = 0.5; y < looks.y; y += 1.0) {
+    for (var x = 0.5; x < looks.x; x += 1.0) {
+      let at = clamp(source.xy + (q + vec2f(x, y) / looks - 0.5) * step, low, high);
+      sum += color_at(page, at);
+    }
+  }
+  return sum / (looks.x * looks.y) * cover;
+}
+
+// A rectangle, the most common item: \`p\` from its middle.
+fn rect_at(p: vec2f, half: vec2f, it: Item) -> vec4f {
   let d = rounded(p, half, it.shape.y);
   let inside = clamp(0.5 - d, 0.0, 1.0);
   let fill = vec4f(it.color.rgb, 1.0) * it.color.a;
@@ -88,6 +261,30 @@ fn shadow(p: vec2f, half: vec2f, radius: f32, sigma: f32) -> f32 {
   let edge = clamp(0.5 + d + it.shape.z, 0.0, 1.0);
   // The border goes over the fill, which shows through it when it isn't opaque.
   return mix(fill, line + fill * (1.0 - it.border.a), edge) * inside;
+}
+
+@fragment fn fs(in: V) -> @location(0) vec4f {
+  let it = items[in.item];
+  let at = in.at - it.rect.xy;
+  let half = it.rect.zw * 0.5;
+  let kind = u32(it.shape.x);
+  if (kind == 0u) {
+    return rect_at(at - half, half, it);
+  }
+  let flat = vec4f(it.color.rgb, 1.0) * it.color.a;
+  let first = u32(it.image.x);
+  switch kind {
+    case 1u: { return flat * shadow(at - half, half, vec4f(it.shape.y), max(it.shape.w, 0.01)); }
+    case 2u: { return flat * mask(u32(it.shape.y), vec2i(floor(at) + it.image.xy)); }
+    // In the middle of a pixel: the pixel itself.
+    case 3u: { return color_at(u32(it.shape.y), floor(at) + it.image.xy + 0.5) * it.color.a; }
+    case 4u: { return box_at(at, it.rect.zw, flat, first); }
+    case 5u: { return flat * box_shadow_at(in.at, it.shape.y, it.shape.z == 1.0, first); }
+    default: {
+      let c = picture_at(at, it.rect.zw, u32(it.shape.y), first);
+      return select(c * it.color.a, flat * c.a, it.shape.z == 1.0);
+    }
+  }
 }
 `;
 

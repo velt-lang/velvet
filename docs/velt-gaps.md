@@ -10,6 +10,8 @@ workaround when its issue is closed and the pinned compiler has the fix.
 | `velt/test` has no `toBeCloseTo`. | A `near()` helper in the tests. | velt #5561 |
 | `["a" as const, "b" as const]` is `string[]`. | `["a", "b"] as T[]`. | velt #5562 |
 | An arrow function that spreads a module-level constant and sets a string-union field crashes the compiler. | Write the fields out, or use a `function`. | velt #5565 |
+| `const [x, y] = c ? [a, b] : [b, a]` is slow with Cranelift (3 times), not with LLVM. | Choose each value by itself in hot code. | velt #5569 |
+| An optional field read through `P & { x?: T }` in a generic function reads the wrong memory and crashes. | `P extends { x?: T }`. | velt #5570 |
 | A package can't ship a prebuilt library. | wgpu is opened with `dlopen`. | velt #2473 |
 
 Not filed, because no small program shows it yet:

@@ -1,0 +1,124 @@
+// scene (internal): gradients, with CSS's meanings, and how the shader gets them.
+
+import { Color } from "./color";
+
+/** A colour at a place on the way, 0 to 1. Without places, stops are spread evenly. */
+export type Stop = { color: Color; at?: f64 };
+
+const LINEAR: f64 = 1.0;
+const RADIAL: f64 = 2.0;
+const CONIC: f64 = 3.0;
+
+/** Colours changing over a box: made by `linearGradient`, `radialGradient`, `conicGradient`. */
+export type Gradient = {
+  readonly kind: f64;
+  readonly stops: readonly Stop[];
+  /** Degrees, clockwise: where a linear one goes (0 is up), where a conic one starts (0 is the top). */
+  readonly angle: f64;
+  /** The middle of a radial or conic one, as a share of the box. */
+  readonly x: f64;
+  readonly y: f64;
+  readonly circle: bool;
+  /** In points; 0: as far as the furthest corner. */
+  readonly radius: f64;
+};
+
+/** Along a line at `angle` degrees: 0 goes up, 90 right, as in CSS. */
+export function linearGradient(angle: f64, stops: readonly Stop[]): Gradient {
+  return { kind: LINEAR, stops, angle, x: 0.5, y: 0.5, circle: false, radius: 0.0 };
+}
+
+/**
+ * From a point outwards, to the furthest corner: an ellipse of the box's shape, or a `circle`. With
+ * `radius` (points) a circle of that size. `x` and `y` are shares of the box, 0.5 without them.
+ */
+export function radialGradient(
+  stops: readonly Stop[],
+  options: { x?: f64; y?: f64; circle?: bool; radius?: f64 } = {},
+): Gradient {
+  const [x, y, radius] = [options.x ?? 0.5, options.y ?? 0.5, options.radius ?? 0.0];
+  const circle = radius > 0.0 || (options.circle ?? false);
+  return { kind: RADIAL, stops, angle: 0.0, x, y, circle, radius };
+}
+
+/** Around a point, clockwise from the top turned by `from` degrees. */
+export function conicGradient(
+  stops: readonly Stop[],
+  options: { from?: f64; x?: f64; y?: f64 } = {},
+): Gradient {
+  const [x, y, angle] = [options.x ?? 0.5, options.y ?? 0.5, options.from ?? 0.0];
+  return { kind: CONIC, stops, angle, x, y, circle: false, radius: 0.0 };
+}
+
+/**
+ * The gradient's four numbers for the shader (`gradient_at`), over a box of `w` by `h` pixels whose
+ * corner is at `left`, `top` in the item.
+ */
+export function pushGeometry(
+  into: f32[],
+  g: Gradient,
+  left: f64,
+  top: f64,
+  w: f64,
+  h: f64,
+  scale: f64,
+): void {
+  const [cx, cy] = [left + w * g.x, top + h * g.y];
+  if (g.kind === LINEAR) {
+    const a = g.angle * Math.PI / 180.0;
+    const [dx, dy] = [Math.sin(a), -Math.cos(a)];
+    // CSS's length: the corners the line points at get exactly the first and the last colour.
+    const long = Math.max(Math.abs(w * dx) + Math.abs(h * dy), 0.001);
+    const [px, py] = [dx / long, dy / long];
+    into.push(px as f32, py as f32, (0.5 - cx * px - cy * py) as f32, 0.0);
+    return;
+  }
+  if (g.kind === CONIC) {
+    into.push(cx as f32, cy as f32, (g.angle / 360.0) as f32, 0.0);
+    return;
+  }
+  const [far, deep] = [w * Math.max(g.x, 1.0 - g.x), h * Math.max(g.y, 1.0 - g.y)];
+  let [rx, ry] = [far * Math.SQRT2, deep * Math.SQRT2];
+  if (g.circle) {
+    rx = g.radius > 0.0 ? g.radius * scale : Math.hypot(far, deep);
+    ry = rx;
+  }
+  const [ix, iy] = [1.0 / Math.max(rx, 0.001), 1.0 / Math.max(ry, 0.001)];
+  into.push(cx as f32, cy as f32, ix as f32, iy as f32);
+}
+
+/**
+ * The stops' places, by CSS's rules: the first is at 0 and the last at 1 unless they say, none is
+ * before an earlier one, and those without a place lie evenly between their neighbours with one.
+ */
+export function placesOf(stops: readonly Stop[]): f64[] {
+  const n = stops.length;
+  const out: f64[] = [];
+  for (let i = 0; i < n; i++) {
+    const at = stops[i].at ?? (i === 0 ? 0.0 : i === n - 1 ? 1.0 : undefined);
+    if (at === undefined) {
+      continue;
+    }
+    // `out` ends with the last stop that has a place.
+    const [before, last] = [out.length, out.at(-1) ?? at];
+    const step = (Math.max(last, at) - last) / (i - before + 1.0);
+    for (let k = before; k <= i; k++) {
+      out.push(last + step * (k - before + 1.0));
+    }
+  }
+  return out;
+}
+
+/** The stops: a place, then the premultiplied colour, each in a vector of four. */
+export function pushStops(into: f32[], stops: readonly Stop[]): void {
+  const places = placesOf(stops);
+  for (let i = 0; i < stops.length; i++) {
+    into.push(places[i] as f32, 0.0, 0.0, 0.0);
+    pushColor(into, stops[i].color);
+  }
+}
+
+/** A colour as the shader blends it: premultiplied. */
+export function pushColor(into: f32[], c: Color): void {
+  into.push((c.r * c.a) as f32, (c.g * c.a) as f32, (c.b * c.a) as f32, c.a as f32);
+}
