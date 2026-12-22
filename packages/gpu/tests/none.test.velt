@@ -1,0 +1,142 @@
+// gpu with VELTUI_GPU=none: no library and no GPU, every mistake a GPU would refuse is refused, what was
+// asked is written down, and nothing can be read back. Runs so whatever the other tests run with.
+import {
+  adapterName,
+  Buffer,
+  BufferUse,
+  Compare,
+  ComputePass,
+  DeviceLostError,
+  errorCount,
+  Format,
+  gpuMemory,
+  hasGpu,
+  lastError,
+  loseGpuForTest,
+  Pass,
+  Pipeline,
+  PipelineOptions,
+  reopenGpu,
+  Sampler,
+  ShaderError,
+  Shape,
+  submit,
+  takeGpuCalls,
+  Texture,
+  TextureUse,
+  waitForGpu,
+} from "../src/lib";
+import { setEnv } from "velt/process";
+import { beforeAll, describe, expect, it } from "velt/test";
+import { BLACK } from "./helpers";
+import { dropped, mistakes, pipeline, rects, said, view } from "./mistakes";
+
+beforeAll(() => {
+  setEnv("VELTUI_GPU", "none");
+  setEnv("VELTUI_WGPU_LIB", "/nowhere");
+});
+
+describe("no GPU", () => {
+  it("is asked for by one word only", () => {
+    setEnv("VELTUI_GPU", "off");
+    const why = said(() => hasGpu());
+    setEnv("VELTUI_GPU", "none");
+    expect(why).toContain("VELTUI_GPU=off");
+    expect(hasGpu()).toBe(false);
+  });
+
+  it("writes down what is submitted, in order", () => {
+    expect(hasGpu()).toBe(false);
+    expect(adapterName()).toContain("none");
+    takeGpuCalls();
+    const color = Texture.create(8, 4, Format.Rgba8, TextureUse.Target);
+    const p = pipeline({ strip: true });
+    const [v, r] = [view(), rects()];
+    v.write([1.0, 2.0]);
+    const pass = new Pass({ color, clear: BLACK });
+    pass.pipeline(p);
+    pass.bind(0, p.bind(0, [v, r]));
+    pass.scissor(0, 0, 8, 2);
+    pass.draw(4, 2);
+    pass.end();
+    expect(takeGpuCalls().join("; ")).toBe(
+      "texture 8x4 rgba8; pipeline vs; buffer 16; buffer 64; write buffer 0+8",
+    );
+    submit();
+    expect(takeGpuCalls().join("; ")).toBe(
+      "pass 8x4; use pipeline; bind 0; scissor 0,0 8x2; draw 4 2 0 0; end; submit",
+    );
+    expect(takeGpuCalls().length).toBe(0);
+    expect(errorCount()).toBe(0);
+  });
+
+  it("never gives contents, at once or later", async () => {
+    const b = new Buffer(16, BufferUse.Storage | BufferUse.Read);
+    b.write([1.0]);
+    const t = Texture.create(2, 2, Format.Rgba8, TextureUse.Target | TextureUse.Read);
+    expect(said(() => b.read(1))).toContain("VELTUI_GPU=none draws nothing");
+    expect(said(() => t.read())).toContain("VELTUI_GPU=none draws nothing");
+    let why = "";
+    try {
+      await b.readAsync(1);
+    } catch (e) {
+      why = `${e}`;
+    }
+    expect(why).toContain("VELTUI_GPU=none draws nothing");
+    // What can't be read on a GPU says that instead.
+    expect(said(() => rects().read(1))).toContain("not for BufferUse.Read");
+    waitForGpu();
+  });
+
+  it("refuses what a GPU refuses, and says why", () => {
+    for (const [why, wrong] of mistakes()) {
+      expect(wrong()).toContain(why);
+    }
+    // What comes after a mistake is good again, and the mistake is not among the calls.
+    expect(dropped((_) => {})).toBe("nothing");
+    takeGpuCalls();
+    dropped((pass) => pass.draw(3));
+    expect(takeGpuCalls().join("; ")).toBe("texture 8x8 rgba8");
+  });
+
+  it("finds the place where a shader is not whole", () => {
+    const at = (wgsl: string): string => {
+      try {
+        Pipeline.compute(wgsl, "main", "a.wgsl");
+      } catch (e) {
+        return e instanceof ShaderError ? `${e.file}:${e.line}:${e.column} ${e}` : `${e}`;
+      }
+      return "nothing";
+    };
+    expect(at("const A = 1;\nfn f() { let x = (1; }")).toContain("a.wgsl:2:22");
+    expect(at("// {\n/* { /* */ */ fn main() { {")).toContain("a.wgsl:2:27");
+    expect(at("const A = 1;\n  hello")).toContain("a.wgsl:2:3");
+    expect(at("@compute @workgroup_size(1) fn main() {}")).toBe("nothing");
+  });
+
+  it("can lose its device, and refuses what the old one made", () => {
+    const b = view();
+    loseGpuForTest();
+    let lost = false;
+    try {
+      view();
+    } catch (e) {
+      lost = e instanceof DeviceLostError;
+    }
+    expect(lost).toBe(true);
+    reopenGpu();
+    expect(said(() => b.write([1.0]))).toContain("another device's");
+    expect(dropped((_) => {})).toBe("nothing");
+  });
+
+  it("counts the memory of what is not freed", () => {
+    const start = gpuMemory();
+    const t = Texture.create(100, 10, Format.Rgba16f, TextureUse.Target);
+    const v = t.view({});
+    expect(gpuMemory() - start).toBe(8000);
+    t.dispose();
+    expect(gpuMemory() - start).toBe(8000);
+    v.dispose();
+    expect(gpuMemory() - start).toBe(0);
+  });
+});

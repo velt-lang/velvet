@@ -92,6 +92,10 @@ typedef struct vgpu_pass_target {
 
 // `library`: wgpu-native's path, or "" for the one beside the program or in its bundle. Opening again after it worked does nothing.
 int32_t vgpu_open(const char *library);
+// Instead of `vgpu_open`: no GPU and no library. What is asked for is checked and written down, nothing is
+// drawn, and every read back fails. `vgpu_calls`: what was asked since the last time, a line each.
+int32_t vgpu_open_none(void);
+const char *vgpu_calls(void);
 // The device can go away: the GPU was taken out, reset, or doesn't answer (30 s). Then what makes something
 // gives NULL, what draws does nothing, `vgpu_submit` gives 1, and `vgpu_error` says why, until
 // `vgpu_reopen` gives a new device. What the old one made is only good for freeing; a surface goes on.

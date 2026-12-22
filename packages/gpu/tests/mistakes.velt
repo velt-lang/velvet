@@ -1,0 +1,187 @@
+// gpu tests (internal): what a GPU must refuse, with a part of the reason that VELTUI_GPU=none gives. Both
+// refuse all of it: checks.test.velt asks the one there is, none.test.velt the one that isn't.
+import {
+  Buffer,
+  BufferUse,
+  Compare,
+  errorCount,
+  Format,
+  lastError,
+  Pass,
+  Pipeline,
+  PipelineOptions,
+  Resource,
+  Sampler,
+  Shape,
+  submit,
+  Texture,
+  TextureUse,
+} from "../src/lib";
+import { BLACK } from "./helpers";
+
+const SHADER = `
+struct View { at: vec4f } // a comment with { and "
+@group(0) @binding(0) var<uniform> view: View;
+@group(0) @binding(1) var<storage, read> rects: array<vec4f>;
+@group(0) @binding(2) var picture: texture_2d<f32>;
+@binding(3) @group(0) var linear: sampler;
+fn place(i: u32) -> vec4f { return rects[i] + view.at; }
+@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f { return place(i); }
+@fragment fn fs() -> @location(0) vec4f { return textureSample(picture, linear, vec2f(0.0)); }
+@fragment fn plain() -> @location(0) vec4f { return vec4f(1.0); }`;
+
+/** What `f` throws. */
+export function said(f: () => void): string {
+  try {
+    f();
+  } catch (e) {
+    return `${e}`;
+  }
+  return "nothing";
+}
+
+/** Why the submit drops what `f` records, on a target of 8 by 8. */
+export function dropped(f: (p: Pass) => void): string {
+  const color = Texture.create(8, 8, Format.Rgba8, TextureUse.Target);
+  return refused(() => {
+    const pass = new Pass({ color, clear: BLACK });
+    f(pass);
+    return pass;
+  });
+}
+
+function refused(record: () => Pass): string {
+  const before = errorCount();
+  record().end();
+  submit();
+  return errorCount() === before ? "nothing" : lastError();
+}
+
+/** One that draws `rects` where `view` says, in one colour. */
+export function pipeline(options: PipelineOptions = {}): Pipeline {
+  return Pipeline.render(SHADER, { fragment: "plain", format: Format.Rgba8, ...options });
+}
+
+export function view(): Buffer {
+  return new Buffer(16, BufferUse.Uniform);
+}
+
+export function rects(): Buffer {
+  return new Buffer(64, BufferUse.Storage);
+}
+
+/** A part of the reason, and what is wrong: it gives the reason, or "nothing". */
+export function mistakes(): [string, () => string][] {
+  return [...ofTextures(), ...ofPipelines(), ...ofBindings(), ...ofPasses(), ...ofTargets()];
+}
+
+function ofTextures(): [string, () => string][] {
+  const { Target, Sampled } = TextureUse;
+  const make = (w: i32, h: i32, use: i32, samples: i32 = 1) => said(
+    () => Texture.create(w, h, Format.Rgba8, use, samples),
+  );
+  const many = Texture.make({ width: 4, height: 4, format: Format.R8, use: Target, mips: 0 });
+  const [r8, cube] = [Format.R8, Shape.Cube];
+  return [
+    ["empty", () => make(0, 4, Target)],
+    ["8192", () => make(9000, 4, Target)],
+    ["1 or 4 samples", () => make(4, 4, Target, 3)],
+    ["4 samples are for a target", () => make(4, 4, Sampled, 4)],
+    [
+      "squares",
+      () => said(
+        () => Texture.make({ width: 4, height: 2, format: r8, use: Sampled, shape: cube }),
+      ),
+    ],
+    ["not for writing", () => said(() => many.write(0, 0, 1, 1, [1]))],
+    ["no buffer of", () => said(() => new Buffer(1 << 40, BufferUse.Storage))],
+    ["not for BufferUse.Read", () => said(() => rects().read(1))],
+    ["anisotropy", () => said(() => new Sampler({ linear: false, anisotropy: 4 }))],
+  ];
+}
+
+function ofPipelines(): [string, () => string][] {
+  const make = (o: PipelineOptions) => () => said(() => pipeline(o));
+  const [depthFormat, stencil] = [Format.Depth32f, { compare: Compare.Equal }];
+  return [
+    ["no @vertex function none", make({ vertex: "none" })],
+    ["no @fragment function vs", make({ fragment: "vs" })],
+    ["no @compute function vs", () => said(() => Pipeline.compute(SHADER, "vs"))],
+    ["can't be blended", make({ format: Format.R32f })],
+    ["no depth format", make({ depthFormat: Format.Rgba8 })],
+    ["no stencil", make({ depthFormat, stencil })],
+    ["2 samples", make({ samples: 2 })],
+  ];
+}
+
+function ofBindings(): [string, () => string][] {
+  const [v, r, linear] = [view(), rects(), new Sampler()];
+  const [plain, whole] = [pipeline(), pipeline({ fragment: "fs" })];
+  const { Target, Sampled } = TextureUse;
+  const format = Format.Rgba8;
+  const picture = Texture.create(2, 2, format, Sampled);
+  const target = Texture.create(2, 2, format, Target);
+  const list = Texture.make({ width: 2, height: 2, format, use: Sampled, layers: 2 });
+  const compares = new Sampler({ compare: Compare.Less });
+  const bind = (p: Pipeline, all: Resource[]) => () => said(() => p.bind(0, all));
+  return [
+    ["@binding(1), rects, is missing", bind(plain, [v])],
+    ["@binding(0): the buffer is not for BufferUse.Uniform", bind(plain, [r, r])],
+    ["@binding(1): the shader has a buffer there", bind(plain, [v, linear])],
+    ["@binding(2): what draws", bind(plain, [v, r, picture])],
+    ["TextureUse.Sampled", bind(whole, [v, r, target, linear])],
+    ["shape", bind(whole, [v, r, list, linear])],
+    ["compares", bind(whole, [v, r, picture, compares])],
+  ];
+}
+
+function ofPasses(): [string, () => string][] {
+  const p = pipeline();
+  const mine = p.bind(0, [view(), rects()]);
+  const three = new Buffer(12, BufferUse.Index);
+  const draw = (by: Pipeline, bound: bool, how: (p: Pass) => void) => () => dropped((pass) => {
+    pass.pipeline(by);
+    if (bound) {
+      pass.bind(0, mine);
+    }
+    how(pass);
+  });
+  const [four, bgra] = [pipeline({ samples: 4 }), pipeline({ format: Format.Bgra8 })];
+  return [
+    ["without a pipeline", () => dropped((pass) => pass.draw(3))],
+    ["nothing is bound to @group(0)", draw(p, false, (pass) => pass.draw(3))],
+    ["another pipeline's", draw(pipeline({ strip: true }), true, (pass) => pass.draw(3))],
+    ["samples 4 and 1", draw(four, false, (_) => {})],
+    ["bgra8 and rgba8", draw(bgra, false, (_) => {})],
+    ["5x8 at 4,0 in a pass of 8x8", () => dropped((pass) => pass.scissor(4, 0, 5, 8))],
+    ["viewport", () => dropped((pass) => pass.viewport(0.0, 0.0, 8.0, 8.0, 1.0, 0.5))],
+    ["BufferUse.Index", () => dropped((pass) => pass.indices(rects()))],
+    [
+      "3 indices from 1 of 3",
+      draw(p, true, (pass) => {
+        pass.indices(three);
+        pass.drawIndexed(3);
+        pass.drawIndexed(3, 1, 1);
+      }),
+    ],
+  ];
+}
+
+function ofTargets(): [string, () => string][] {
+  const [format, use] = [Format.Rgba8, TextureUse.Target];
+  const color = Texture.create(8, 8, format, use);
+  const many = Texture.create(8, 8, format, use, 4);
+  const depth = Texture.create(4, 4, Format.Depth32f, use);
+  const picture = Texture.create(8, 8, format, TextureUse.Sampled);
+  return [
+    ["8x8 and 4x4", () => refused(() => new Pass({ color, depth }))],
+    ["TextureUse.Target", () => refused(() => new Pass({ color: picture }))],
+    ["depth32f as its colour", () => refused(() => new Pass({ color: depth }))],
+    ["only 4 samples", () => refused(() => new Pass({ color, resolve: color }))],
+    [
+      "1 and 4 samples",
+      () => refused(() => new Pass({ targets: [{ texture: color }, { texture: many }] })),
+    ],
+    ["draws into nothing", () => refused(() => new Pass({}))],
+  ];
+}
