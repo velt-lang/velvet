@@ -7,16 +7,38 @@ struct Item {
   clip: vec4f,    // left, top, right, bottom in pixels
   color: vec4f,   // not premultiplied
   border: vec4f,
-  shape: vec4f,   // kind, radius, border width, blur
+  shape: vec4f,   // kind, radius (or page, or blur), border width (or a switch), blur
   image: vec4f,   // a glyph: x, y in the atlas, in pixels; a box: its first place in \`more\`
 }
 @group(0) @binding(0) var<storage, read> items: array<Item>;
 @group(0) @binding(1) var<storage, read> more: array<vec4f>;
 @group(0) @binding(2) var<uniform> view: vec4f;
 @group(0) @binding(3) var filtering: sampler;
-@group(0) @binding(4) var masks: texture_2d<f32>;
-@group(0) @binding(5) var colors: texture_2d<f32>;
-@group(0) @binding(6) var own: texture_2d<f32>;    // a large image's
+// The atlas's pages (atlas.velt \`MASK_PAGES\`, \`COLOR_PAGES\`), and a large image's own texture.
+@group(0) @binding(4) var mask0: texture_2d<f32>;
+@group(0) @binding(5) var mask1: texture_2d<f32>;
+@group(0) @binding(6) var mask2: texture_2d<f32>;
+@group(0) @binding(7) var mask3: texture_2d<f32>;
+@group(0) @binding(8) var color0: texture_2d<f32>;
+@group(0) @binding(9) var color1: texture_2d<f32>;
+@group(0) @binding(10) var own: texture_2d<f32>;
+
+fn mask(page: u32, at: vec2i) -> f32 {
+  switch page {
+    case 1u: { return textureLoad(mask1, at, 0).r; }
+    case 2u: { return textureLoad(mask2, at, 0).r; }
+    case 3u: { return textureLoad(mask3, at, 0).r; }
+    default: { return textureLoad(mask0, at, 0).r; }
+  }
+}
+// Between the pixels of a page of colours; \`at\` in pixels.
+fn color_at(page: u32, at: vec2f) -> vec4f {
+  switch page {
+    case 1u: { return textureSampleLevel(color1, filtering, at / vec2f(textureDimensions(color1)), 0.0); }
+    case 2u: { return textureSampleLevel(own, filtering, at / vec2f(textureDimensions(own)), 0.0); }
+    default: { return textureSampleLevel(color0, filtering, at / vec2f(textureDimensions(color0)), 0.0); }
+  }
+}
 
 struct V {
   @builtin(position) pos: vec4f,
@@ -159,11 +181,11 @@ fn gradient_at(p: vec2f, kind: f32, n: u32, first: u32) -> vec4f {
   return mix(more[next - 1u], more[next + 1u], (t - start) / (more[next].x - start));
 }
 
-fn box_at(p: vec2f, size: vec2f, color: vec4f, first: u32) -> vec4f {
+fn box_at(p: vec2f, size: vec2f, fill: vec4f, first: u32) -> vec4f {
   let r = more[first];
   let w = more[first + 1u];
   let how = more[first + 2u];
-  var c = vec4f(color.rgb, 1.0) * color.a;
+  var c = fill;
   if (how.y > 0.0) {
     let over = gradient_at(p, how.x, u32(how.y), first + 7u);
     c = over + c * (1.0 - over.a);
@@ -201,7 +223,7 @@ fn box_shadow_at(at: vec2f, sigma: f32, inner: bool, first: u32) -> f32 {
 
 // An image at \`p\`, premultiplied. In \`more\`: the box's radii, where the image lies in the box, and
 // where it is in its texture, in pixels.
-fn picture_at(p: vec2f, size: vec2f, page: f32, first: u32) -> vec4f {
+fn picture_at(p: vec2f, size: vec2f, page: u32, first: u32) -> vec4f {
   let place = more[first + 1u];
   let source = more[first + 2u];
   let q = p - place.xy;
@@ -218,41 +240,14 @@ fn picture_at(p: vec2f, size: vec2f, page: f32, first: u32) -> vec4f {
   for (var y = 0.5; y < looks.y; y += 1.0) {
     for (var x = 0.5; x < looks.x; x += 1.0) {
       let at = clamp(source.xy + (q + vec2f(x, y) / looks - 0.5) * step, low, high);
-      if (page == 0.0) {
-        sum += textureSampleLevel(colors, filtering, at / vec2f(textureDimensions(colors)), 0.0);
-      } else {
-        sum += textureSampleLevel(own, filtering, at / vec2f(textureDimensions(own)), 0.0);
-      }
+      sum += color_at(page, at);
     }
   }
   return sum / (looks.x * looks.y) * cover;
 }
 
-@fragment fn fs(in: V) -> @location(0) vec4f {
-  let it = items[in.item];
-  let half = it.rect.zw * 0.5;
-  let p = in.at - it.rect.xy - half;
-  if (it.shape.x == 2.0) {
-    let c = textureLoad(masks, vec2i(floor(in.at - it.rect.xy) + it.image.xy), 0).r;
-    return vec4f(it.color.rgb, 1.0) * it.color.a * c;
-  }
-  if (it.shape.x == 3.0) {
-    return textureLoad(colors, vec2i(floor(in.at - it.rect.xy) + it.image.xy), 0) * it.color.a;
-  }
-  if (it.shape.x == 1.0) {
-    return vec4f(it.color.rgb, 1.0) * it.color.a * shadow(p, half, vec4f(it.shape.y), max(it.shape.w, 0.01));
-  }
-  if (it.shape.x == 4.0) {
-    return box_at(in.at - it.rect.xy, it.rect.zw, it.color, u32(it.image.x));
-  }
-  if (it.shape.x == 6.0) {
-    let c = picture_at(in.at - it.rect.xy, it.rect.zw, it.shape.y, u32(it.image.x));
-    return select(c, vec4f(it.color.rgb, 1.0) * c.a, it.shape.z == 1.0) * it.color.a;
-  }
-  if (it.shape.x == 5.0) {
-    let c = box_shadow_at(in.at, it.shape.y, it.shape.z == 1.0, u32(it.image.x));
-    return vec4f(it.color.rgb, 1.0) * it.color.a * c;
-  }
+// A rectangle, the most common item: \`p\` from its middle.
+fn rect_at(p: vec2f, half: vec2f, it: Item) -> vec4f {
   let d = rounded(p, half, it.shape.y);
   let inside = clamp(0.5 - d, 0.0, 1.0);
   let fill = vec4f(it.color.rgb, 1.0) * it.color.a;
@@ -263,6 +258,30 @@ fn picture_at(p: vec2f, size: vec2f, page: f32, first: u32) -> vec4f {
   let edge = clamp(0.5 + d + it.shape.z, 0.0, 1.0);
   // The border goes over the fill, which shows through it when it isn't opaque.
   return mix(fill, line + fill * (1.0 - it.border.a), edge) * inside;
+}
+
+@fragment fn fs(in: V) -> @location(0) vec4f {
+  let it = items[in.item];
+  let at = in.at - it.rect.xy;
+  let half = it.rect.zw * 0.5;
+  let kind = u32(it.shape.x);
+  if (kind == 0u) {
+    return rect_at(at - half, half, it);
+  }
+  let flat = vec4f(it.color.rgb, 1.0) * it.color.a;
+  let first = u32(it.image.x);
+  switch kind {
+    case 1u: { return flat * shadow(at - half, half, vec4f(it.shape.y), max(it.shape.w, 0.01)); }
+    case 2u: { return flat * mask(u32(it.shape.y), vec2i(floor(at) + it.image.xy)); }
+    // In the middle of a pixel: the pixel itself.
+    case 3u: { return color_at(u32(it.shape.y), floor(at) + it.image.xy + 0.5) * it.color.a; }
+    case 4u: { return box_at(at, it.rect.zw, flat, first); }
+    case 5u: { return flat * box_shadow_at(in.at, it.shape.y, it.shape.z == 1.0, first); }
+    default: {
+      let c = picture_at(at, it.rect.zw, u32(it.shape.y), first);
+      return select(c * it.color.a, flat * c.a, it.shape.z == 1.0);
+    }
+  }
 }
 `;
 

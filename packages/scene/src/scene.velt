@@ -2,7 +2,7 @@
 
 import { Texture } from "veltui-gpu";
 import { TextLayout } from "veltui-text";
-import { Atlas } from "./atlas";
+import { Atlas, COLOR_PAGES, MASK_PAGES, Slot } from "./atlas";
 import {
   allSame,
   BoxOptions,
@@ -32,9 +32,16 @@ const PICTURE: f64 = 6.0;
 
 /**
  * One draw call: items `first` to `first + count`, with the one `texture` of a large image they may
- * need. Then `layer` over them if there is one.
+ * need, and the atlas's pages of these sets. Then `layer` over them if there is one.
  */
-export type Batch = { first: i64; count: i64; texture: Texture | null; layer: Layer | null };
+export type Batch = {
+  first: i64;
+  count: i64;
+  masks: i64;
+  colors: i64;
+  texture: Texture | null;
+  layer: Layer | null;
+};
 
 export type Layer = {
   texture: Texture;
@@ -62,14 +69,20 @@ export class Scene {
   /** What only some items need, in fours: such an item has the place of its first four. */
   readonly more: f32[] = [];
   readonly batches: Batch[] = [];
-  readonly atlas: Atlas = new Atlas();
+  readonly atlas: Atlas;
   #count: i64 = 0;
   #first: i64 = 0;
-  /** The large image's among the items since `#first`. */
+  /** What the items since `#first` need: a large image's texture, sets of the atlas's pages. */
   #texture: Texture | null = null;
+  #masks: i64 = 0;
+  #colors: i64 = 0;
   #scale: f64 = 1.0;
   #clip: Clip = { left: 0.0, top: 0.0, right: 0.0, bottom: 0.0 };
   #clips: Clip[] = [];
+
+  constructor(atlas: Atlas = new Atlas()) {
+    this.atlas = atlas;
+  }
 
   /** Items so far. */
   get count(): i64 {
@@ -89,6 +102,8 @@ export class Scene {
     this.#count = 0;
     this.#first = 0;
     this.#texture = null;
+    this.#masks = 0;
+    this.#colors = 0;
     this.#scale = scale;
     this.#clip = { left: 0.0, top: 0.0, right: width * scale, bottom: height * scale };
     this.#clips = [];
@@ -105,7 +120,8 @@ export class Scene {
   /** Ends a batch: what follows is another draw call. */
   #cut(layer: Layer | null): void {
     const [first, count] = [this.#first, this.#count - this.#first];
-    this.batches.push({ first, count, texture: this.#texture, layer });
+    const [masks, colors, texture] = [this.#masks, this.#colors, this.#texture];
+    this.batches.push({ first, count, masks, colors, texture, layer });
     this.#first = this.#count;
     this.#texture = null;
   }
@@ -169,8 +185,7 @@ export class Scene {
       return;
     }
     const s = this.#scale;
-    const [l, t] = [Math.round(x * s), Math.round(y * s)];
-    const [w, h] = [Math.round((x + width) * s) - l, Math.round((y + height) * s) - t];
+    const [l, t, w, h] = this.#pixels(x, y, width, height);
     if (w <= 0.0 || h <= 0.0) {
       return;
     }
@@ -215,8 +230,7 @@ export class Scene {
     options: BoxOptions = {},
   ): void {
     const s = this.#scale;
-    const [l, t] = [Math.round(x * s), Math.round(y * s)];
-    const [w, h] = [Math.round((x + width) * s) - l, Math.round((y + height) * s) - t];
+    const [l, t, w, h] = this.#pixels(x, y, width, height);
     const inset = shadow.inset ?? false;
     const radii = radiiOf(options.radius, w, h, s);
     const widths = inset ? widthsOf(options.borderWidth, s) : NONE;
@@ -256,6 +270,13 @@ export class Scene {
     }
   }
 
+  /** The rectangle in whole pixels, whose edges are sharp: left, top, width, height. */
+  #pixels(x: f64, y: f64, width: f64, height: f64): [f64, f64, f64, f64] {
+    const s = this.#scale;
+    const [l, t] = [Math.round(x * s), Math.round(y * s)];
+    return [l, t, Math.round((x + width) * s) - l, Math.round((y + height) * s) - t];
+  }
+
   #four(f: Four): void {
     this.more.push(f.a as f32, f.b as f32, f.c as f32, f.d as f32);
   }
@@ -281,12 +302,13 @@ export class Scene {
         quarter = 0;
       }
       const slot = this.atlas.glyph(g.font, g.glyph, s, quarter);
-      if (slot === null || slot.width === 0.0) {
+      if (slot.width === 0.0) {
         continue;
       }
+      const page = this.#pageOf(slot);
       const kind = slot.color ? IMAGE : MASK;
       const [l, t] = [whole + slot.left, py + slot.top];
-      this.#item(l, t, slot.width, slot.height, color, CLEAR, kind, 0.0, 0.0, 0.0, slot.x, slot.y);
+      this.#item(l, t, slot.width, slot.height, color, CLEAR, kind, page, 0.0, 0.0, slot.x, slot.y);
     }
   }
 
@@ -319,14 +341,16 @@ export class Scene {
       return;
     }
     const s = this.#scale;
-    const [l, t] = [Math.round(x * s), Math.round(y * s)];
-    const [w, h] = [Math.round((x + width) * s) - l, Math.round((y + height) * s) - t];
+    const [l, t, w, h] = this.#pixels(x, y, width, height);
     if (w <= 0.0 || h <= 0.0) {
       return;
     }
     const [iw, ih] = [image.width as f64, image.height as f64];
     const slot = image.small ? this.atlas.image(image) : null;
-    if (slot === null) {
+    let page = COLOR_PAGES as f64;
+    if (slot !== null) {
+      page = this.#pageOf(slot);
+    } else {
       this.#own(image.texture);
     }
     const place = placeOf(options.fit ?? "fill", iw, ih, s / image.density, w, h);
@@ -335,10 +359,27 @@ export class Scene {
     this.#four(radiiOf(options.radius, w, h, s));
     this.#four({ a: place[0], b: place[1], c: place[2], d: place[3] });
     this.#four({ a: slot?.x ?? 0.0, b: slot?.y ?? 0.0, c: iw, d: ih });
-    const [tint, page] = [options.tint, slot === null ? 1.0 : 0.0];
+    const tint = options.tint;
     const color = fade(tint ?? WHITE, options.opacity ?? 1.0);
     const tinted = tint === undefined ? 0.0 : 1.0;
     this.#item(l, t, w, h, color, CLEAR, PICTURE, page, tinted, 0.0, at, 0.0);
+  }
+
+  /** The number the shader knows the slot's page by, in the set the next items are drawn with. */
+  #pageOf(slot: Slot): f64 {
+    const [size, have] = slot.color ? [COLOR_PAGES, this.#colors] : [MASK_PAGES, this.#masks];
+    const set = slot.page / size;
+    if (set !== have) {
+      if (this.#count > this.#first) {
+        this.#cut(null);
+      }
+      if (slot.color) {
+        this.#colors = set;
+      } else {
+        this.#masks = set;
+      }
+    }
+    return (slot.page - set * size) as f64;
   }
 
   /** The items from here on may need `texture`: a draw call has one. */
