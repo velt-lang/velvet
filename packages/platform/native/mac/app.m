@@ -83,6 +83,7 @@ int32_t vui_begin(void) {
       NSApp.delegate = [[VuiAppDelegate alloc] init];
       [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
       make_menu();
+      vui_watch_releases();
     }
     // What an earlier app left unread is not this one's.
     while (vui_next_event().kind != VUI_NONE) {
@@ -92,7 +93,10 @@ int32_t vui_begin(void) {
   return 0;
 }
 
-void vui_end(void) { running = 0; }
+void vui_end(void) {
+  vui_pads_stop();
+  running = 0;
+}
 
 void vui_run(vui_turn turn, void *context) {
   turn_fn = turn;

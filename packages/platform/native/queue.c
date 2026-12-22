@@ -21,6 +21,27 @@ void vui_push(vui_event e) {
       *last = e;
       return;
     }
+    if (last->window == e.window && last->kind == e.kind && e.kind == VUI_MOUSE_DELTA) {
+      e.x += last->x;
+      e.y += last->y;
+      e.z += last->z;
+      e.w += last->w;
+      *last = e;
+      return;
+    }
+  }
+  if (e.kind == VUI_PAD_AXIS) {
+    // The same for each of a pad's axes: they change by turns, and in no order that matters.
+    for (int i = count - 1; i >= 0; i--) {
+      vui_event *old = &queue[(head + i) % QUEUE];
+      if (old->kind != VUI_PAD_AXIS || old->window != e.window) {
+        break;
+      }
+      if (old->a == e.a && old->b == e.b) {
+        *old = e;
+        return;
+      }
+    }
   }
   if (count == QUEUE) {
     dropped++;

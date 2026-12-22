@@ -2,9 +2,9 @@
 
 import { CString, Ptr, readCString } from "velt/ffi";
 import { Channel, channel } from "velt/sync";
-import { isFirstThread } from "velt/task";
 import * as c from "./native";
 import { Event } from "./event";
+import { onFirst } from "./first";
 import { Hosted } from "./route";
 import { ImeCallForTest, queueIme, Rect, setInput, TextContext } from "./text_input";
 
@@ -12,6 +12,8 @@ import { ImeCallForTest, queueIme, Rect, setInput, TextContext } from "./text_in
 const MAX_SIZE: f64 = 16384.0;
 /** The farthest place of a window, in points: AppKit ends the process some way beyond. */
 const MAX_PLACE: f64 = 1000000.0;
+/** More than the largest `Key`. */
+const KEYS: i32 = 360;
 
 /**
  * A window's title bar: the OS's (`standard`); its buttons alone, over the content, which then reaches
@@ -55,6 +57,9 @@ export class Window {
   #y: f64;
   #focused: bool = false;
   #fullScreen: bool = false;
+  #pointerLocked: bool = false;
+  /** By `Key`: down, as of the last event read. */
+  #held: u8[] = new Array<u8>(KEYS).fill(0);
 
   constructor(state: shared<Hosted>, options: WindowOptions) {
     onFirst("App.openWindow");
@@ -130,6 +135,12 @@ export class Window {
       this.#focused = e.focused;
     } else if (e.kind === "fullScreen") {
       this.#fullScreen = e.on;
+    } else if (e.kind === "key") {
+      if (e.key >= 0) {
+        this.#held[e.key] = e.pressed ? 1 : 0;
+      }
+    } else if (e.kind === "pointerLock") {
+      this.#pointerLocked = e.locked;
     }
   }
 
@@ -288,6 +299,35 @@ export class Window {
     return this.#fullScreen;
   }
 
+  /**
+   * Whether the key (`Key.W`) is down, as of the last event read. While the window hasn't the keyboard no
+   * key is. A key the input method took (`setTextInput`) doesn't count.
+   */
+  held(key: i32): bool {
+    return key >= 0 && key < KEYS && this.#held[key] !== 0;
+  }
+
+  /**
+   * Locks the pointer, for looking around in a game: it is hidden and stays where it is, and the mouse
+   * gives `mouseDelta` events, which no edge of the screen limits, in place of `mouseMove`. False unlocks
+   * it: it shows again where it was.
+   *
+   * Only the window that has the keyboard can lock it: lock it at a click, or at the `focus` event. The
+   * lock ends when the window loses the keyboard or closes, and is not taken again by itself: call this
+   * again when the player goes on. Each change gives a `pointerLock` event. Returns whether it is locked
+   * now.
+   */
+  lockPointer(on: bool): bool {
+    const h = this.#live("Window.lockPointer");
+    // SAFETY: a live window, on the first thread.
+    return unsafe { c.vui_window_lock_pointer(h, on ? 1 : 0) } !== 0;
+  }
+
+  /** Whether the pointer is locked, as of the last event read. */
+  get pointerLocked(): bool {
+    return this.#pointerLocked;
+  }
+
   /** Asks for one `frame` event at the display's next refresh. Asking twice gives one. */
   requestFrame(): void {
     const h = this.#live("Window.requestFrame");
@@ -395,6 +435,33 @@ export class Window {
     }
   }
 
+  /** Test support: the pointer moves there with no button down, as the OS gives it. */
+  sendMouseMoveForTest(x: f64, y: f64): void {
+    const h = this.#live("Window.sendMouseMoveForTest");
+    // SAFETY: a live window, on the first thread.
+    unsafe {
+      c.vui_test_mouse_move(h, x, y);
+    }
+  }
+
+  /** Test support: the mouse moves by so much, and by `rawX`, `rawY` before the OS's acceleration. */
+  sendMouseDeltaForTest(dx: f64, dy: f64, rawX: f64 = 0.0, rawY: f64 = 0.0): void {
+    const h = this.#live("Window.sendMouseDeltaForTest");
+    // SAFETY: a live window, on the first thread.
+    unsafe {
+      c.vui_test_mouse_delta(h, dx, dy, rawX, rawY);
+    }
+  }
+
+  /** Test support: a modifier key goes down or up, as the OS gives it: `mods` are those down after it. */
+  sendModifierForTest(osKey: i32, mods: i32): void {
+    const h = this.#live("Window.sendModifierForTest");
+    // SAFETY: a live window, on the first thread.
+    unsafe {
+      c.vui_test_modifier(h, osKey, mods);
+    }
+  }
+
   /** Test support: a ghost (`App.ghostsForTest`) minimised to the Dock, or back from it, as far as the program can tell. */
   minimiseForTest(on: bool): void {
     const h = this.#live("Window.minimiseForTest");
@@ -499,14 +566,5 @@ function checkPlace(what: string, x: f64, y: f64): void {
 function checkMinimum(what: string, width: f64, height: f64): void {
   if (!(width >= 0.0 && width <= MAX_SIZE && height >= 0.0 && height <= MAX_SIZE)) {
     throw new RangeError(`${what}: a minimum of ${width}x${height}: each side is 0 to ${MAX_SIZE}`);
-  }
-}
-
-/** Stops the program unless on the first thread, where the OS's windows must be used. */
-export function onFirst(what: string): void {
-  if (!isFirstThread()) {
-    panic(
-      `${what}: not on the first thread: call it from App.run's body or a task spawned { on: firstThread }`,
-    );
   }
 }
