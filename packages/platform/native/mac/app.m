@@ -1,0 +1,118 @@
+// The application and its loop: NSApplication's own, with a run loop source in the common modes
+// that calls the turn. The common modes hold live resizing and menu tracking too, where a loop
+// that polled events itself would stand still.
+#import "mac.h"
+
+static int running;
+static int in_turn;
+static vui_turn turn_fn;
+static void *turn_context;
+// Written before the loop runs and kept for the process's life: `vui_wake` reads it on any thread.
+static CFRunLoopSourceRef source;
+
+static void perform(void *info) {
+  (void)info;
+  vui_turn_now();
+}
+
+void vui_turn_now(void) {
+  if (in_turn || !turn_fn) {
+    return;
+  }
+  in_turn = 1;
+  @autoreleasepool {
+    turn_fn(turn_context);
+  }
+  in_turn = 0;
+}
+
+@interface VuiAppDelegate : NSObject <NSApplicationDelegate>
+@end
+@implementation VuiAppDelegate
+- (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)app {
+  // Cmd-Q asks every window to close: the program decides, as for the close button.
+  for (NSWindow *w in app.windows) {
+    [w performClose:nil];
+  }
+  return NSTerminateCancel;
+}
+- (BOOL)applicationSupportsSecureRestorableState:(NSApplication *)app {
+  return YES;
+}
+@end
+
+static void make_menu(void) {
+  NSMenu *bar = [[NSMenu alloc] init];
+  NSMenuItem *item = [[NSMenuItem alloc] init];
+  [bar addItem:item];
+  NSMenu *menu = [[NSMenu alloc] init];
+  NSString *quit = [@"Quit " stringByAppendingString:NSProcessInfo.processInfo.processName];
+  [menu addItemWithTitle:quit action:@selector(terminate:) keyEquivalent:@"q"];
+  item.submenu = menu;
+  NSApp.mainMenu = bar;
+  [menu release];
+  [item release];
+  [bar release];
+}
+
+int32_t vui_begin(void) {
+  if (running) {
+    return 1;
+  }
+  running = 1;
+  @autoreleasepool {
+    [NSApplication sharedApplication];
+    if (!source) {
+      CFRunLoopSourceContext context = {0};
+      context.perform = perform;
+      source = CFRunLoopSourceCreate(NULL, 0, &context);
+      CFRunLoopAddSource(CFRunLoopGetMain(), source, kCFRunLoopCommonModes);
+      NSApp.delegate = [[VuiAppDelegate alloc] init];
+      [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+      make_menu();
+    }
+    // What an earlier app left unread is not this one's.
+    while (vui_next_event().kind != VUI_NONE) {
+    }
+    vui_dropped();
+  }
+  return 0;
+}
+
+void vui_end(void) { running = 0; }
+
+void vui_run(vui_turn turn, void *context) {
+  turn_fn = turn;
+  turn_context = context;
+  @autoreleasepool {
+    vui_wake(NULL);
+    [NSApp run];
+  }
+  turn_fn = NULL;
+  turn_context = NULL;
+}
+
+void vui_stop(void) {
+  @autoreleasepool {
+    [NSApp stop:nil];
+    // `stop:` takes effect after the next event, so give it one.
+    NSEvent *e = [NSEvent otherEventWithType:NSEventTypeApplicationDefined
+                                    location:NSZeroPoint
+                               modifierFlags:0
+                                   timestamp:0
+                                windowNumber:0
+                                     context:nil
+                                     subtype:0
+                                       data1:0
+                                       data2:0];
+    [NSApp postEvent:e atStart:YES];
+  }
+}
+
+void vui_wake(void *context) {
+  (void)context;
+  CFRunLoopSourceSignal(source);
+  CFRunLoopWakeUp(CFRunLoopGetMain());
+}
+
+void *vui_wake_fn(void) { return (void *)vui_wake; }

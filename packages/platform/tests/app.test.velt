@@ -1,0 +1,114 @@
+// platform: real windows, off the screen. The OS's loop hosts the executor on the first thread:
+// timers, other workers' tasks and the program's awaits must go on while it waits for input,
+// which only a working wake allows (else the test hangs).
+import { App, Event, Key } from "../src/lib";
+import { channel } from "velt/sync";
+import { isFirstThread, workerCount } from "velt/task";
+import { describe, expect, it } from "velt/test";
+
+function show(e: Event): string {
+  switch (e.kind) {
+    case "key":
+      return `key ${e.key} ${e.pressed ? "down" : "up"}`;
+    case "text":
+      return `text ${e.text}`;
+    case "mouseButton":
+      return `button ${e.button} ${e.pressed ? "down" : "up"} ${e.x},${e.y}`;
+    default:
+      return e.kind;
+  }
+}
+
+describe("App", () => {
+  it("opens a window of the size asked for, with its title", async () => {
+    const seen = await App.run(async (app) => {
+      const win = app.openWindow({ title: "first", width: 320.0, height: 200.0, visible: false });
+      win.setTitle("second");
+      return `${win.width}x${win.height} ${win.title} ${isFirstThread()} ${win.open}`;
+    });
+    expect(seen).toBe("320x200 second true true");
+  });
+
+  it("fires a timer while the loop waits", async () => {
+    const seen = await App.run(async (app) => {
+      const win = app.openWindow({ visible: false });
+      await sleep(30);
+      return `${win.open} ${isFirstThread()}`;
+    });
+    expect(seen).toBe("true true");
+  });
+
+  it("another worker's send wakes the loop", async () => {
+    const got = await App.run(async (app) => {
+      const win = app.openWindow({ visible: false });
+      const ch = channel<i64>(1);
+      spawn(
+        async () => {
+          await sleep(50);
+          await ch.send(42);
+        },
+        { worker: workerCount() - 1 },
+      );
+      return await ch.receive() ?? -1;
+    });
+    expect(got).toBe(42);
+  });
+
+  it("delivers keys, text and clicks in order to a handler that awaits", async () => {
+    const seen = await App.run(async (app) => {
+      const win = app.openWindow({ width: 200.0, height: 100.0, visible: false });
+      win.sendKeyForTest(0, "a", true);
+      win.sendKeyForTest(0, "a", false);
+      win.sendMouseForTest(0, true, 20.0, 30.0);
+      win.sendMouseForTest(0, false, 20.0, 30.0);
+      win.sendKeyForTest(49, " ", true);
+      const seen: string[] = [];
+      for (;;) {
+        const e = await win.next();
+        if (e === null) {
+          break;
+        }
+        if (e.kind === "key" || e.kind === "text" || e.kind === "mouseButton") {
+          await sleep(1);
+          seen.push(show(e));
+        }
+        if (e.kind === "text" && e.text === " ") {
+          break;
+        }
+      }
+      return seen.join("; ");
+    });
+    expect(seen).toBe(
+      `key ${Key.A} down; text a; key ${Key.A} up; button 0 down 20,30; button 0 up 20,30; key ${Key.Space} down; text  `,
+    );
+  });
+
+  it("reports a new size, and the close button without closing", async () => {
+    const seen = await App.run(async (app) => {
+      const win = app.openWindow({ width: 200.0, height: 100.0, visible: false });
+      win.setSize(300.0, 150.0);
+      win.sendCloseForTest();
+      for (;;) {
+        const e = await win.next();
+        if (e === null) {
+          return "null";
+        }
+        if (e.kind === "close") {
+          return `${win.width}x${win.height} open ${win.open}`;
+        }
+      }
+    });
+    expect(seen).toBe("300x150 open true");
+  });
+
+  it("runs again after an app ended, and refuses two at once", async () => {
+    const second = await App.run(async (app) => {
+      try {
+        return await App.run(async (inner) => "ran");
+      } catch (e) {
+        return "refused";
+      }
+    });
+    expect(second).toBe("refused");
+  });
+});

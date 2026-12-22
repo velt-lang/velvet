@@ -1,0 +1,109 @@
+// platform (internal): the loop that owns the first thread while an `App` runs
+// (`ForeignLoop.run`'s loop). The OS's own loop runs, and calls the turn whenever there is input
+// or the executor has work: also from inside a live resize or an open menu, where the OS keeps
+// the thread. A turn hands input to the windows' channels, then runs the program's tasks.
+
+import { NativeCallback, Ptr } from "velt/ffi";
+import { Channel } from "velt/sync";
+import { ForeignLoop } from "velt/task";
+import * as c from "./native";
+import { Event } from "./event";
+import { toEvent } from "./convert";
+import { Hosted, WINDOW_QUEUE } from "./route";
+
+type Routes = Map<u64, Channel<Event>>;
+
+/** Runs until `state.quit`; every window is then destroyed and its channel closed. */
+export function eventLoop(state: shared<Hosted>): void {
+  // A mutex because the callback's closure may be called from any thread as far as its type
+  // says; only the first thread calls it, so nothing ever waits for it.
+  const routes = shared(new Mutex(new Map<u64, Channel<Event>>()));
+  using turn = new NativeCallback<c.Turn>(() => {
+    step(state, routes);
+  });
+  // SAFETY: on the first thread, after `vui_begin`; the callback outlives the loop.
+  unsafe {
+    c.vui_run(turn.fn, turn.context);
+  }
+}
+
+/** One turn: input to the windows, then the tasks of the first thread (the handlers of it). */
+function step(state: shared<Hosted>, routes: shared<Mutex<Routes>>): void {
+  if (state.ended.load()) {
+    return;
+  }
+  routes.with((r) => {
+    take(state, r);
+    deliver(state, r);
+  });
+  // Timers, sockets and tasks; std wakes the loop again when the next of them is due.
+  ForeignLoop.runReady();
+  if (state.quit.load()) {
+    routes.with((r) => {
+      take(state, r);
+      end(state, r);
+    });
+    // SAFETY: on the first thread, inside the loop it stops.
+    unsafe {
+      c.vui_stop();
+    }
+  }
+}
+
+/** The app's end: every window still open is destroyed, and its channel closed. */
+function end(state: shared<Hosted>, routes: Routes): void {
+  state.ended.store(true);
+  for (const [window, events] of routes) {
+    events.close();
+    // SAFETY: a window the program opened and has not closed (closing takes its route away), on
+    // the first thread; `ended` keeps its `Window` from using it again.
+    unsafe {
+      c.vui_window_close(Ptr.at<c.vui_window>(window as usize));
+    }
+  }
+  routes.clear();
+}
+
+/** The windows opened and closed since the last turn. */
+function take(state: shared<Hosted>, routes: Routes): void {
+  for (;;) {
+    const r = state.routes.tryReceive();
+    if (r === null) {
+      return;
+    }
+    const events = r.events;
+    if (events === null) {
+      routes.delete(r.window);
+    } else {
+      routes.set(r.window, events);
+    }
+  }
+}
+
+/** The events the OS queued since the last turn, each to its window's channel. */
+function deliver(state: shared<Hosted>, routes: Routes): void {
+  for (;;) {
+    // SAFETY: on the first thread, which the queue belongs to.
+    const e = unsafe { c.vui_next_event() };
+    if (e.kind === c.VUI_NONE) {
+      break;
+    }
+    const w = e.window;
+    if (w === null) {
+      continue;
+    }
+    const events = routes.get(Ptr.addressOf(w) as u64);
+    const ev = toEvent(e);
+    if (events === undefined || ev === null) {
+      continue;
+    }
+    // Unbounded, so a close always fits: other events past the limit are dropped.
+    if (events.length >= WINDOW_QUEUE && ev.kind !== "close") {
+      state.dropped.add(1);
+    } else {
+      events.trySend(ev);
+    }
+  }
+  // SAFETY: on the first thread.
+  state.dropped.add(unsafe { c.vui_dropped() });
+}

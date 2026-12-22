@@ -1,0 +1,121 @@
+// The GPU API's C side: WebGPU's shape, narrowed to what veltui uses, with no WebGPU type in it, so
+// another backend (Dawn, Metal itself) can take wgpu-native's place behind it. Vertex data is read
+// from storage buffers, so a pipeline declares no vertex layout.
+//
+// One device per process. Everything belongs to the thread that called `vgpu_open`. A function
+// that fails gives NULL (or a non-zero status), and `vgpu_error` its reason.
+#ifndef VGPU_H
+#define VGPU_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+typedef struct vgpu_buffer vgpu_buffer;
+typedef struct vgpu_texture vgpu_texture;
+typedef struct vgpu_sampler vgpu_sampler;
+typedef struct vgpu_shader vgpu_shader;
+typedef struct vgpu_pipeline vgpu_pipeline;
+typedef struct vgpu_bindings vgpu_bindings;
+typedef struct vgpu_surface vgpu_surface;
+
+enum { VGPU_BUFFER_STORAGE = 1, VGPU_BUFFER_UNIFORM = 2, VGPU_BUFFER_INDEX = 4, VGPU_BUFFER_READ = 8,
+       VGPU_BUFFER_INDIRECT = 16 };
+enum { VGPU_TEXTURE_SAMPLED = 1, VGPU_TEXTURE_TARGET = 2, VGPU_TEXTURE_STORAGE = 4, VGPU_TEXTURE_READ = 8 };
+enum { VGPU_FORMAT_NONE = 0, VGPU_FORMAT_BGRA8 = 1, VGPU_FORMAT_RGBA8 = 2, VGPU_FORMAT_R8 = 3,
+       VGPU_FORMAT_RGBA16F = 4, VGPU_FORMAT_DEPTH32F = 5, VGPU_FORMAT_BGRA8_SRGB = 6, VGPU_FORMAT_RGBA8_SRGB = 7 };
+enum { VGPU_BLEND_NONE = 0, VGPU_BLEND_PREMULTIPLIED = 1, VGPU_BLEND_ADD = 2, VGPU_BLEND_MULTIPLY = 3 };
+enum { VGPU_COMPARE_ALWAYS = 0, VGPU_COMPARE_LESS = 1, VGPU_COMPARE_LESS_EQUAL = 2, VGPU_COMPARE_GREATER = 3,
+       VGPU_COMPARE_GREATER_EQUAL = 4 };
+enum { VGPU_CULL_NONE = 0, VGPU_CULL_BACK = 1, VGPU_CULL_FRONT = 2 };
+enum { VGPU_BIND_BUFFER = 0, VGPU_BIND_TEXTURE = 1, VGPU_BIND_SAMPLER = 2 };
+
+typedef struct vgpu_pipeline_desc {
+  int32_t color_format;  // VGPU_FORMAT_NONE: depth only
+  int32_t blend;
+  int32_t depth_format;  // VGPU_FORMAT_NONE: no depth
+  int32_t depth_compare;
+  int32_t depth_write;
+  int32_t cull;
+  int32_t strip;         // 1: a triangle strip, 0: a triangle list
+  int32_t samples;       // 1 or 4
+} vgpu_pipeline_desc;
+
+typedef struct vgpu_binding {
+  int32_t slot;
+  int32_t kind;          // VGPU_BIND_*: what `resource` is
+  void *resource;
+  uint64_t offset;       // a buffer's range; size 0: to its end
+  uint64_t size;
+} vgpu_binding;
+
+typedef struct vgpu_pass_desc {
+  vgpu_texture *color;   // NULL: depth only
+  vgpu_texture *resolve; // where a multisampled `color` goes, or NULL
+  vgpu_texture *depth;   // or NULL
+  int32_t clear;         // 1: clear `color` first, 0: keep it
+  int32_t clear_depth;
+  double r, g, b, a;     // premultiplied
+  double depth_value;
+} vgpu_pass_desc;
+
+// `library`: wgpu-native's path. Opening again after it worked does nothing.
+int32_t vgpu_open(const char *library);
+const char *vgpu_error(void);        // the last failure, "" when none; valid until the next call
+int64_t vgpu_error_count(void);      // validation errors so far: 0 in a correct program
+const char *vgpu_adapter_name(void);
+
+vgpu_buffer *vgpu_buffer_new(uint64_t size, int32_t usage);
+void vgpu_buffer_write(vgpu_buffer *b, uint64_t offset, const void *data, uint64_t size);
+int32_t vgpu_buffer_read(vgpu_buffer *b, uint64_t offset, void *into, uint64_t size); // waits
+void vgpu_buffer_free(vgpu_buffer *b);
+
+vgpu_texture *vgpu_texture_new(int32_t width, int32_t height, int32_t format, int32_t usage, int32_t samples);
+void vgpu_texture_write(vgpu_texture *t, int32_t x, int32_t y, int32_t w, int32_t h, const void *data,
+                        int32_t bytes_per_row);
+int32_t vgpu_texture_read(vgpu_texture *t, void *into, uint64_t size); // waits; rows without padding
+int32_t vgpu_texture_width(vgpu_texture *t);
+int32_t vgpu_texture_height(vgpu_texture *t);
+void vgpu_texture_free(vgpu_texture *t);
+
+vgpu_sampler *vgpu_sampler_new(int32_t linear, int32_t repeat);
+void vgpu_sampler_free(vgpu_sampler *s);
+
+vgpu_shader *vgpu_shader_new(const char *wgsl, uint64_t length);
+void vgpu_shader_free(vgpu_shader *s);
+vgpu_pipeline *vgpu_pipeline_new(vgpu_shader *s, const char *vertex, const char *fragment,
+                                 const vgpu_pipeline_desc *desc);
+vgpu_pipeline *vgpu_compute_new(vgpu_shader *s, const char *entry);
+void vgpu_pipeline_free(vgpu_pipeline *p);
+
+vgpu_bindings *vgpu_bindings_new(vgpu_pipeline *p, int32_t group, const vgpu_binding *entries, int32_t count);
+void vgpu_bindings_free(vgpu_bindings *b);
+
+// A window's surface: `handle` is the CAMetalLayer on macOS. `latency`: frames in flight, 1 to 3.
+vgpu_surface *vgpu_surface_new(void *handle);
+int32_t vgpu_surface_configure(vgpu_surface *s, int32_t width, int32_t height, int32_t format, int32_t vsync,
+                               int32_t latency);
+// The frame's texture, freed by `vgpu_surface_present`; NULL: skip this frame (configure again).
+vgpu_texture *vgpu_surface_acquire(vgpu_surface *s);
+void vgpu_surface_present(vgpu_surface *s);
+void vgpu_surface_free(vgpu_surface *s);
+
+// Recording: one encoder at a time, begun by the first pass or copy after a submit.
+void vgpu_pass_begin(const vgpu_pass_desc *desc);
+void vgpu_pass_pipeline(vgpu_pipeline *p);
+void vgpu_pass_bind(int32_t group, vgpu_bindings *b);
+void vgpu_pass_scissor(int32_t x, int32_t y, int32_t w, int32_t h);
+void vgpu_pass_index(vgpu_buffer *b, int32_t wide); // wide: 32-bit indices, else 16
+void vgpu_pass_draw(int32_t vertices, int32_t instances, int32_t first_vertex, int32_t first_instance);
+void vgpu_pass_draw_indexed(int32_t indices, int32_t instances, int32_t first_index, int32_t base_vertex,
+                            int32_t first_instance);
+void vgpu_pass_end(void);
+void vgpu_compute_begin(void);
+void vgpu_compute_pipeline(vgpu_pipeline *p);
+void vgpu_compute_bind(int32_t group, vgpu_bindings *b);
+void vgpu_compute_dispatch(int32_t x, int32_t y, int32_t z);
+void vgpu_compute_end(void);
+void vgpu_copy_texture(vgpu_texture *from, vgpu_texture *to);
+void vgpu_submit(void);
+void vgpu_wait(void); // until the GPU has done everything submitted
+
+#endif
