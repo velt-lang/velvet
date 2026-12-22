@@ -1,0 +1,31 @@
+# veltui
+
+A GPU UI platform in Velt, written in TSX. macOS now; Windows and Linux later. The plan: `docs/epics/README.md`.
+
+## Commands
+- `source scripts/env.sh` first, in every shell: it selects the pinned compiler (`VELT_TOOLCHAIN=veltui`). The installed default `velt` can't read our manifests.
+- `scripts/check.sh` before every merge (about 15 s). `--full` also proves the tests can fail.
+- `scripts/dev.sh test|build|check [package …]` for some packages; `VELTUI_GOLDEN=write velt test` in a package keeps new golden images. Open and look at each one before committing it.
+- A new checkout: `scripts/fetch-native.sh`, then `velt install`.
+- Work in debug. For speed figures use `velt build --release --backend cranelift` (seconds); LLVM release builds are for shipping (docs/spikes/RESULTS.md, S4).
+
+## Rules
+- Work only in this repo. The velt checkout (`../toolchain/velt`) is read-only: read its docs and std, never change it. No issues or pushes unless the user asks. A compiler problem goes in `docs/velt-gaps.md` with a small repro and our workaround.
+- One task, one worktree (`../branches/<task>`), one epic's folder. Another epic's files and everything in `docs/contracts/README.md` change only through the integrator.
+- OS code lives in `packages/*/native/<os>/` only. Velt code never asks which OS it is on.
+- The Mac is shared: at most 3 build jobs at once (`JOBS`), kill only processes you started, delete a finished worktree's `target` folders.
+- A test that can't fail is no test: break the code, see it fail, and add the break to `scripts/mutations.txt`.
+- No waits of a fixed length for something to have happened: wait for the condition, with a deadline.
+
+## Velt, where it differs from TypeScript
+- `signal(0)` holds an `f64`; write `signal<i64>(0)`. Float literals need the point where a type is `f64` and could be read as an integer.
+- Structs are written as object literals with a known type; `new` is for classes; `instanceof` works on classes only.
+- No cycle collector: objects that refer to each other leak. Trees and graphs are tables of indices (`Elements`, `Tree`, the reactive graph).
+- A union can't tell function types apart: every function in JSX is one type (`Fn`), and `IntrinsicElements` gives the exact one.
+- A closure given to C can't change what it captures: use `shared(new Mutex(…))`.
+- `unsafe` needs a `// SAFETY:` comment on the line before. `velt fmt` may wrap a long line and part the two: keep the call short, with its arguments in constants.
+- Objective-C is compiled without ARC.
+
+## Style
+- Every file starts with a comment: its package, `(internal)` when not exported, and what it is.
+- Comments say why, or what a caller must know. British spelling in prose.

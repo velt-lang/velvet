@@ -39,11 +39,14 @@ export const C%(i)d = component<P%(i)d>(({ props }) => {
 '''
 files = [range(i, min(i + 10, n)) for i in range(0, n, 10)]
 for f, r in enumerate(files):
+    page = f"\nexport const Page{f} = component<{{}}>((_) => (\n  <view>\n"
+    page += "".join(f'    <C{i} start={{1}} title="c{i}" />\n' for i in r) + "  </view>\n));\n"
     open(f"{d}/src/part{f}.velt", "w").write(
-        'import { component, computed, DARK, For, Show, signal } from "veltui";\n\n' + "\n".join(part % {"i": i} for i in r))
+        'import { component, computed, DARK, For, Show, signal } from "veltui";\n\n'
+        + "\n".join(part % {"i": i} for i in r) + page)
 main = 'import { run } from "veltui";\n'
-main += "".join(f'import {{ {", ".join(f"C{i}" for i in r)} }} from "./part{f}";\n' for f, r in enumerate(files))
+main += "".join(f'import {{ Page{f} }} from "./part{f}";\n' for f in range(len(files)))
 main += '\nasync function main() {\n  await run({ title: "s4" }, () => (\n    <view>\n'
-main += "".join(f'      <C{i} start={{1}} title="c{i}" />\n' for i in range(n))
+main += "".join(f"      <Page{f} />\n" for f in range(len(files)))
 main += '    </view>\n  ));\n}\n'
 open(d + "/src/main.velt", "w").write(main)
