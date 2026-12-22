@@ -6,7 +6,36 @@
 #import <QuartzCore/QuartzCore.h>
 #include "../vui.h"
 
-@class VuiView;
+// The content view: draws through its CAMetalLayer (window.m) and takes input, text through the input
+// method (text.m).
+@interface VuiView : NSView {
+ @public
+  vui_window *w;
+  NSTrackingArea *tracking;
+  // Text input is on (`vui_window_set_text_input`); all below is meant only then.
+  BOOL input;
+  NSRect caret;
+  // The program's text around the caret as far as known (nil: not at all), its place in the whole
+  // of it, and the selection, counted in the whole.
+  NSString *context;
+  NSUInteger start;
+  NSRange selection;
+  // What is being composed, in the selection's place (nil: nothing), and the selection in it.
+  NSString *marked;
+  NSRange marked_selection;
+  // During a key: the events it made so far, and whether the input method gave the key back.
+  NSMutableData *held;
+  BOOL given_back;
+  // By key code: the key went down for the input method, so its release is not the program's.
+  BOOL taken[256];
+  // Tests: in place of the view's own input context.
+  NSTextInputContext *stand_in;
+}
+- (void)key:(NSEvent *)e action:(int)action;
+@end
+
+@interface VuiView (Text) <NSTextInputClient>
+@end
 
 struct vui_window {
   NSWindow *window;

@@ -2,12 +2,14 @@
 // side on the same thread, so it needs no lock.
 #include "vui.h"
 
+#include <stdlib.h>
 #include <string.h>
 
 #define QUEUE 4096
 static vui_event queue[QUEUE];
 static int head, count;
 static int64_t dropped;
+static char *given; // the text of the event taken last
 
 void vui_push(vui_event e) {
   if (count > 0) {
@@ -22,9 +24,11 @@ void vui_push(vui_event e) {
   if (count == QUEUE) {
     dropped++;
     if (e.kind != VUI_CLOSE) {
+      free(e.text);
       return;
     }
     // A window must stay closable: the newest event gives way to the close.
+    free(queue[(head + count - 1) % QUEUE].text);
     queue[(head + count - 1) % QUEUE] = e;
     return;
   }
@@ -35,10 +39,13 @@ void vui_push(vui_event e) {
 vui_event vui_next_event(void) {
   vui_event e;
   memset(&e, 0, sizeof e);
+  free(given);
+  given = NULL;
   if (count > 0) {
     e = queue[head];
     head = (head + 1) % QUEUE;
     count--;
+    given = e.text;
   }
   return e;
 }

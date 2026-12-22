@@ -1,13 +1,6 @@
 // Windows: an NSWindow whose content view draws into a CAMetalLayer, its input as events.
 #import "mac.h"
 
-@interface VuiView : NSView <NSTextInputClient> {
- @public
-  vui_window *w;
-  NSTrackingArea *tracking;
-}
-@end
-
 @interface VuiWindowDelegate : NSObject <NSWindowDelegate> {
  @public
   vui_window *w;
@@ -68,6 +61,9 @@ static void push_size(vui_window *w) {
 }
 - (void)dealloc {
   [tracking release];
+  [context release];
+  [marked release];
+  [stand_in release];
   [super dealloc];
 }
 
@@ -151,12 +147,6 @@ static void push_size(vui_window *w) {
   vui_push(ev);
   vui_wake(NULL);
 }
-- (void)keyDown:(NSEvent *)e {
-  [self key:e action:e.isARepeat ? 2 : 1];
-  // The input method sees the key too, and gives its text to `insertText:`.
-  [self interpretKeyEvents:@[ e ]];
-}
-- (void)keyUp:(NSEvent *)e { [self key:e action:0]; }
 - (void)flagsChanged:(NSEvent *)e {
   static const struct { unsigned short code; NSEventModifierFlags flag; } keys[] = {
       {56, NSEventModifierFlagShift},   {60, NSEventModifierFlagShift},
@@ -169,37 +159,6 @@ static void push_size(vui_window *w) {
     }
   }
 }
-
-// NSTextInputClient. Composition (marked text), the surrounding text and the caret's place are
-// epic E1's; here committed text arrives as code points.
-- (void)insertText:(id)string replacementRange:(NSRange)range {
-  NSString *s = [string isKindOfClass:[NSAttributedString class]] ? [string string] : string;
-  NSData *d = [s dataUsingEncoding:NSUTF32LittleEndianStringEncoding];
-  const uint32_t *cp = d.bytes;
-  for (NSUInteger i = 0; i < d.length / 4; i++) {
-    vui_event ev = vui_event_of(w, VUI_TEXT);
-    ev.a = (int32_t)cp[i];
-    vui_push(ev);
-  }
-  vui_wake(NULL);
-}
-- (void)doCommandBySelector:(SEL)selector {
-  // Keys that edit (arrows, delete) arrive as key events; no beep.
-}
-- (void)setMarkedText:(id)s selectedRange:(NSRange)a replacementRange:(NSRange)b {}
-- (void)unmarkText {}
-- (NSRange)selectedRange { return NSMakeRange(0, 0); }
-- (NSRange)markedRange { return NSMakeRange(NSNotFound, 0); }
-- (BOOL)hasMarkedText { return NO; }
-- (NSAttributedString *)attributedSubstringForProposedRange:(NSRange)r
-                                                actualRange:(NSRangePointer)a {
-  return nil;
-}
-- (NSArray<NSAttributedStringKey> *)validAttributesForMarkedText { return @[]; }
-- (NSRect)firstRectForCharacterRange:(NSRange)r actualRange:(NSRangePointer)a {
-  return [self.window convertRectToScreen:[self convertRect:self.bounds toView:nil]];
-}
-- (NSUInteger)characterIndexForPoint:(NSPoint)p { return NSNotFound; }
 @end
 
 @implementation VuiWindowDelegate
@@ -299,50 +258,3 @@ double vui_window_scale(vui_window *w) { return w->window.backingScaleFactor; }
 void vui_window_request_frame(vui_window *w) { w->link.paused = NO; }
 void *vui_window_surface(vui_window *w) { return w->view.layer; }
 int32_t vui_window_resizing(vui_window *w) { return w->resizing; }
-
-void vui_test_key(vui_window *w, int32_t os_key, const char *text, int32_t down) {
-  @autoreleasepool {
-    NSString *s = [NSString stringWithUTF8String:text] ?: @"";
-    NSEvent *e = [NSEvent keyEventWithType:down ? NSEventTypeKeyDown : NSEventTypeKeyUp
-                                  location:NSZeroPoint
-                             modifierFlags:0
-                                 timestamp:NSProcessInfo.processInfo.systemUptime
-                              windowNumber:w->window.windowNumber
-                                   context:nil
-                                characters:s
-               charactersIgnoringModifiers:s
-                                 isARepeat:NO
-                                   keyCode:(unsigned short)os_key];
-    // To the window itself: NSApplication drops keys while no window of ours is the key window.
-    [w->window sendEvent:e];
-  }
-}
-
-void vui_test_mouse(vui_window *w, int32_t button, int32_t down, double x, double y) {
-  @autoreleasepool {
-    NSEventType type = button == 1 ? (down ? NSEventTypeRightMouseDown : NSEventTypeRightMouseUp)
-                                   : (down ? NSEventTypeLeftMouseDown : NSEventTypeLeftMouseUp);
-    NSPoint p = [w->view convertPoint:NSMakePoint(x, y) toView:nil];
-    NSEvent *e = [NSEvent mouseEventWithType:type
-                                    location:p
-                               modifierFlags:0
-                                   timestamp:NSProcessInfo.processInfo.systemUptime
-                                windowNumber:w->window.windowNumber
-                                     context:nil
-                                 eventNumber:0
-                                  clickCount:1
-                                    pressure:down ? 1 : 0];
-    // To the view itself: a window off the screen finds no view under the pointer.
-    if (button == 1) {
-      down ? [w->view rightMouseDown:e] : [w->view rightMouseUp:e];
-    } else {
-      down ? [w->view mouseDown:e] : [w->view mouseUp:e];
-    }
-  }
-}
-
-void vui_test_close(vui_window *w) {
-  @autoreleasepool {
-    [w->window performClose:nil];
-  }
-}
