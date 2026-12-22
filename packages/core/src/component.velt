@@ -1,24 +1,65 @@
 // core (internal): `component`, and what its setup is given.
 
-import { onCleanup, Scope, signal } from "veltui-reactive";
+import { onCleanup, signal } from "veltui-reactive";
 import { Child, Children, Element } from "./jsx-runtime";
+import { expose, onCreated, onUpdated } from "./life";
 import { onMounted } from "./mount";
 import { COMPONENTS, nodes } from "./node";
 import { live, Props } from "./props";
+import { refer, Ref } from "./ref";
+import { given, Inside } from "./slots";
 
-/** What stands between a component's tags: `{slots.default?.()}`; absent when nothing does. */
-export type Slots = { default?: () => Children };
+/**
+ * What a component takes beside its props:
+ *
+ * ```tsx
+ * type ListProps = { items: i64[] } & Define.Slot<"row", i64> & Define.Slot<"head"> & Define.Expose<Api>;
+ * ```
+ */
+export namespace Define {
+  /** `slots={{ row: (n) => <text>{n}</text> }}`, or `() => …` for one without a value. It gives
+   * one element: several go in a `<>…</>`. */
+  export type Slot<N extends string, V = void> = {
+    __slots?: { [K in N]?: V extends void ? () => Element : (value: V) => Element };
+  };
+  /** What the component `expose`s, and a `ref` on it gives. */
+  export type Expose<T> = { __exposed?: { __type: T } };
+}
 
-/** What a component's setup is given. */
+type SlotsOf<P> = P extends { __slots?: infer S } ? NonNullable<S> : {};
+type ExposedOf<P> = P extends { __exposed?: { __type: infer T } } ? T : never;
+type PropsOf<P> = { [K in keyof P as K extends "__slots" | "__exposed" ? never : K]: P[K] };
+
+type RefTo<X> = X extends { __type: infer T } ? Ref<T> | ((api: T | null) => void) : never;
+/**
+ * `slots` and `ref`, for a component that declares them. Renamed by a mapped type: `infer` in what a
+ * generic function takes stops the compiler (docs/velt-gaps.md).
+ */
+type TagOf<P> = { [K in keyof P as K extends "__slots" ? "slots" : never]?: P[K] } & { [K in keyof P as K extends "__exposed" ? "ref" : never]?: RefTo<NonNullable<P[K]>> };
+
+/** What may be written on a component's tag. */
+export type Given<P> = PropsOf<P> & TagOf<P> & { children?: Children };
+
+/** `default` is what stands between the component's tags. One that isn't given is `undefined`. */
+export type Slots<P> = { default?: () => Children } & SlotsOf<P>;
+
+/** What a component's setup is given. The functions may be imported too. */
 export type Context<P> = {
   /** One object, always up to date: keep it, and read a prop where it is used. */
-  props: P;
-  slots: Slots;
+  props: PropsOf<P>;
+  /** `{slots.default?.()}`, `{slots.row?.(n)}`: in the render, where they are up to date. */
+  slots: Slots<P>;
   signal: typeof signal;
+  /** Runs `fn` after the setup, before the first render. */
+  onCreated: (fn: () => void) => void;
   /** Runs `fn` once, after the first layout, when sizes are known, and before the frame shows. */
   onMounted: (fn: () => void) => void;
+  /** Runs `fn` after each render but the first, once the component's own elements are changed. */
+  onUpdated: (fn: () => void) => void;
   /** Runs `fn` when the component ends. */
   onUnmounted: (fn: () => void) => void;
+  /** Gives `api` to the `ref` on the component. */
+  expose: (api: ExposedOf<P>) => void;
 };
 
 /** What a component shows: called again when a signal or prop it read changed. */
@@ -28,15 +69,22 @@ export type Render = () => Child;
 export class Definition {
   readonly type: i32;
   readonly name: string;
-  readonly setup: (props: Props, first: any, slots: Slots) => Render;
+  readonly setup: (props: Props, first: any, inside: Inside) => Render;
+  /** Tells the `ref` in such props what it exposes, or null. */
+  readonly refer: (props: any, api: any) => void;
   /** The props it reads (`Props`). */
   readonly used: string[] = [];
 
-  constructor(name: string, setup: (props: Props, first: any, slots: Slots) => Render) {
+  constructor(
+    name: string,
+    setup: (props: Props, first: any, inside: Inside) => Render,
+    refer: (props: any, api: any) => void,
+  ) {
     this.type = next;
     next += 1;
     this.name = name;
     this.setup = setup;
+    this.refer = refer;
   }
 }
 
@@ -57,16 +105,26 @@ let next: i32 = COMPONENTS;
 export function component<P>(
   setup: (ctx: Context<P>) => Render,
   options: { name?: string } = {},
-): (props: P & { children?: Children }) => Element {
+): (props: Given<P>) => Element {
   const definition = new Definition(
     options.name ?? "component",
-    (props, first, slots) => setup({
-      props: live<P>(props, first),
-      slots,
+    (props, first, inside) => setup({
+      props: live<PropsOf<P>>(props, first),
+      slots: given<Slots<P>>(inside),
       signal,
+      onCreated,
       onMounted,
+      onUpdated,
       onUnmounted: onCleanup,
+      expose,
     }),
+    (props, api) => {
+      refer<ExposedOf<P>>(props.ref, api);
+    },
   );
-  return (props: P & { children?: Children }) => nodes.component(definition, props, props.children);
+  return (props: Given<P>) => {
+    const tag: any = props;
+    const more = tag.slots !== undefined || tag.ref !== undefined;
+    return nodes.component(definition, props, props.children, more);
+  };
 }

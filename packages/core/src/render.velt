@@ -28,13 +28,16 @@
 
 import { Scope, scope, View } from "veltui-reactive";
 import { NONE } from "veltui-layout";
-import { Definition, Render, Slots } from "./component";
+import { Definition, Render } from "./component";
 import { elements } from "./element";
 import { Fn, UiEvent } from "./event";
 import { AttrValue, Child, Children, Element } from "./jsx-runtime";
+import { asking } from "./life";
 import { COMPONENTS, GROUP, Node, nodes, TEXT, VIEW } from "./node";
 import { Props, sameProps } from "./props";
+import { Ref, UiElement } from "./ref";
 import { longestRun } from "./runs";
+import { Inside } from "./slots";
 import { sameStyle } from "./style";
 
 const EMPTY: i32 = -1;
@@ -56,32 +59,30 @@ class Shown {
 
 const shown = new Shown();
 
-/** What a component was given between its tags; its `slots` read it here. */
-class Inside {
-  children: Children;
-
-  constructor(children: Children) {
-    this.children = children;
-  }
-}
-
 /** One use of a component. */
 class Instance {
   readonly element: i32;
   readonly scope: Scope;
+  readonly #definition: Definition;
   readonly #props: Props;
-  readonly #slots: Slots = {};
   readonly #inside: Inside;
   #render: Render | null = null;
   #view: View | null = null;
   #made: i32 = NONE;
+  /** Asked for with `onUpdated`. */
+  #updated: (() => void)[] | null = null;
+  #exposed: any = null;
+  #drawn: bool = false;
+  /** Its tag has a `ref` or `slots`. */
+  #more: bool;
 
-  constructor(element: i32, props: any, children: Children, used: string[]) {
+  constructor(element: i32, definition: Definition, props: any, children: Children, more: bool) {
     this.element = element;
     this.scope = scope();
-    this.#props = new Props(props, this.scope, used);
-    this.#inside = new Inside(children);
-    this.#fill();
+    this.#definition = definition;
+    this.#props = new Props(props, this.scope, definition.used);
+    this.#more = more;
+    this.#inside = new Inside(children, more ? props.slots : null);
   }
 
   get view(): View | null {
@@ -89,10 +90,17 @@ class Instance {
   }
 
   /** Runs the setup and the first render, in the view around it. */
-  start(definition: Definition, first: any): void {
+  start(): void {
     const own = this.scope;
     own.run(() => {
-      this.#render = definition.setup(this.#props, first, this.#slots);
+      const life = asking(() => {
+        this.#render = this.#definition.setup(this.#props, this.#props.given, this.#inside);
+      });
+      this.#updated = life.updated;
+      this.#exposed = life.exposed;
+      for (const fn of life.created ?? []) {
+        fn();
+      }
       const id = this.element;
       const view = new View(() => {
         shown.instance[id]?.draw();
@@ -100,13 +108,16 @@ class Instance {
       this.#view = view;
       this.#props.view = view;
       view.start();
+      if (this.#more) {
+        this.#refer(this.#props.given, this.#exposed);
+      }
     });
   }
 
-  #fill(): void {
-    const inside = this.#inside;
-    const has = typeof inside.children !== "undefined";
-    this.#slots.default = has ? () => inside.children : undefined;
+  #refer(props: any, api: any): void {
+    if (props.ref !== undefined) {
+      this.#definition.refer(props, api);
+    }
   }
 
   draw(): void {
@@ -123,28 +134,57 @@ class Instance {
     this.#made = made;
     renderer.bring(view, this.element, out);
     this.#made = nodes.free(old, this.#made);
+    const updated = this.#updated;
+    if (updated !== null) {
+      if (this.#drawn) {
+        view.within(() => {
+          for (const fn of updated) {
+            fn();
+          }
+        });
+      }
+      this.#drawn = true;
+    }
   }
 
   /** The parent rendered again. */
-  update(props: any, children: Children): void {
-    const differs = this.#props.take(props);
-    if (sameChild(this.#inside.children, children)) {
-      if (differs) {
-        this.#view?.invalidate();
+  update(props: any, children: Children, more: bool): void {
+    const inside = this.#inside;
+    let differs = false;
+    if (more || this.#more) {
+      this.#more = more;
+      const [old, named] = [this.#props.given, props.slots];
+      if (inside.named !== named) {
+        // Functions made anew: what they show may differ.
+        inside.named = named;
+        differs = true;
       }
-      return;
+      if (old.ref !== props.ref) {
+        this.#refer(old, null);
+        this.#refer(props, this.#exposed);
+      }
     }
-    this.#inside.children = children;
-    this.#fill();
-    this.#view?.invalidate();
+    differs = this.#props.take(props) || differs;
+    if (!sameChild(inside.children, children)) {
+      inside.children = children;
+      differs = true;
+    }
+    if (differs) {
+      this.#view?.invalidate();
+    }
   }
 
   /** It is over: its scope has ended. */
   forget(): void {
+    if (this.#more && this.#render !== null) {
+      this.#refer(this.#props.given, null);
+    }
     // Twice: the first time those still held only lose their mark.
     nodes.free(nodes.free(this.#made, NONE), NONE);
     this.#made = NONE;
     this.#render = null;
+    this.#updated = null;
+    this.#exposed = null;
   }
 }
 
@@ -227,7 +267,10 @@ function sameValue(a: AttrValue, b: AttrValue): bool {
   if (a === null || a === undefined) {
     return b === null || b === undefined;
   }
-  return typeof b === "object" && b !== null && sameStyle(a, b);
+  if (a instanceof Ref) {
+    return b instanceof Ref && a === b;
+  }
+  return typeof b === "object" && b !== null && !(b instanceof Ref) && sameStyle(a, b);
 }
 
 function sameNames(a: string[], b: string[]): bool {
@@ -254,8 +297,12 @@ function sameValues(names: string[], a: AttrValue[], others: string[], b: AttrVa
   return true;
 }
 
+type Named = { ref: Ref<UiElement>; element: UiElement };
+
 class Renderer {
   readonly #shown: Shown = shown;
+  /** The elements that have a ref: few. */
+  readonly #refs: Map<i32, Named> = new Map<i32, Named>();
   /** How often a component rendered (tests, tools). */
   renders: i64 = 0;
   /** Whose elements are being brought up to date: hears of errors on the way. */
@@ -285,9 +332,10 @@ class Renderer {
   /** Makes an element without a parent that shows what `render` gives, in the scope here. */
   root(render: Render): i32 {
     const id = this.#element(NONE, GROUP, null, NONE);
-    const instance = new Instance(id, {}, undefined, []);
+    const app = new Definition("app", () => render, () => {});
+    const instance = new Instance(id, app, {}, undefined, false);
     this.#shown.instance[id] = instance;
-    instance.start(new Definition("app", () => render), {});
+    instance.start();
     return id;
   }
 
@@ -536,10 +584,10 @@ class Renderer {
       return;
     }
     const props = nodes.props[node];
-    const instance = new Instance(id, props, nodes.inside[node], definition.used);
+    const instance = new Instance(id, definition, props, nodes.inside[node], nodes.more[node]);
     this.#shown.instance[id] = instance;
     try {
-      instance.start(definition, props);
+      instance.start();
     } catch (e) {
       const also = instance.scope.end();
       this.#fail(e);
@@ -569,7 +617,7 @@ class Renderer {
     this.#shown.node[id] = node;
     this.#shown.turn[id] = nodes.turn[node];
     if (type >= COMPONENTS) {
-      this.#shown.instance[id]?.update(nodes.props[node], nodes.inside[node]);
+      this.#shown.instance[id]?.update(nodes.props[node], nodes.inside[node], nodes.more[node]);
       return;
     }
     const children = nodes.children[node];
@@ -630,10 +678,31 @@ class Renderer {
   }
 
   #attribute(id: i32, name: string, value: AttrValue): void {
+    if (name === "ref") {
+      this.#name(id, value instanceof Ref ? value : null);
+      return;
+    }
     try {
       elements.setAttribute(id, name, value);
     } catch (e) {
       this.#fail(e);
+    }
+  }
+
+  /** `id` has `to` as its ref now. */
+  #name(id: i32, to: Ref<UiElement> | null): void {
+    const old = this.#refs.get(id);
+    if (old !== undefined) {
+      // Another element may have taken the ref since.
+      if (old.ref.current === old.element) {
+        old.ref.current = null;
+      }
+      this.#refs.delete(id);
+    }
+    if (to !== null) {
+      const element = new UiElement(elements.named(id));
+      to.current = element;
+      this.#refs.set(id, { ref: to, element });
     }
   }
 
@@ -661,6 +730,9 @@ class Renderer {
 
   #forget(ids: i32[]): void {
     for (const id of ids) {
+      if (this.#refs.size > 0) {
+        this.#name(id, null);
+      }
       this.#shown.instance[id]?.forget();
       this.#shown.key[id] = null;
       this.#shown.names[id] = NO_NAMES;
