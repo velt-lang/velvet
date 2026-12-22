@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# scripts/mutate.sh [file]: proves the tests can fail. Each line of `file` (scripts/mutations.txt) is
-#   package | file | text | its replacement
-# made in a throwaway copy of the repo, where the package's tests must then fail. $JOBS (3) at once.
+# scripts/mutate.sh [folder …]: proves the tests can fail. Each line of a package's mutations.txt is
+#   file | text | its replacement
+# made in a throwaway copy of the repo, where the package's tests must then fail. All packages when no
+# folder (packages/scene) is named. $JOBS (3) at once.
 set -uo pipefail
 cd "$(dirname "$0")/.."; source scripts/env.sh
 export ROOT=$PWD WORK; WORK=$(mktemp -d); trap 'rm -rf "$WORK"' EXIT
@@ -18,5 +19,10 @@ one() {
   else echo "MISSED $pkg: \"$from\" -> \"$to\""; touch "$WORK/bad"; fi
 }
 export -f one
-grep -v '^#' "${1:-scripts/mutations.txt}" | grep . | cat -n | sed 's/^ *\([0-9]*\)	/\1|/' | tr '\n' '\0' | xargs -0 -P "${JOBS:-3}" -I{} bash -c 'one "$1"' _ {}
+[ $# = 0 ] && set -- packages/* apps/*
+for d in "$@"; do
+  [ -f "$d/mutations.txt" ] || continue
+  name=$(sed -n 's/^  name: "\(.*\)",/\1/p' "$d/package.velt")
+  grep -v '^#' "$d/mutations.txt" | grep . | sed "s#^#$name|#"
+done | cat -n | sed 's/^ *\([0-9]*\)	/\1|/' | tr '\n' '\0' | xargs -0 -P "${JOBS:-3}" -I{} bash -c 'one "$1"' _ {}
 [ ! -e "$WORK/bad" ]

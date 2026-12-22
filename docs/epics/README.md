@@ -27,10 +27,9 @@ Linux, installable builds.
 
 ## A task's life
 
-1. The integrator makes the worktree: `git worktree add ../branches/<task> -b <task>`, then
-   `scripts/fetch-native.sh` and `velt install` there.
+1. The integrator makes the worktree: `scripts/worktree.sh <task>` (from `main`).
 2. The agent gets the epic's brief and one task of it. It writes the test first, sees it fail, then builds.
-3. Done means: `scripts/check.sh` passes, the new mutations are in `scripts/mutations.txt` and noticed,
+3. Done means: `scripts/check.sh` passes, the new mutations are in the package's `mutations.txt` and noticed,
    new goldens were looked at, the diff touches the epic's folder only.
 4. Another agent reviews the diff without having seen the reasoning. The author fixes what is right.
 5. The integrator merges one task at a time, runs `scripts/check.sh --full`, and removes the worktree.
