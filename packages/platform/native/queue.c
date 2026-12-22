@@ -51,18 +51,37 @@ vui_event vui_next_event(void) {
   return e;
 }
 
-void vui_forget(vui_window *w) {
+int32_t vui_outdated(vui_event *e) {
+  if (e->kind == VUI_COMPOSE) {
+    free(e->text);
+    return 1;
+  }
+  if (e->kind == VUI_COMMIT) {
+    e->c = e->d = -1;
+  }
+  return 0;
+}
+
+// Takes off what a window's end (`closed`), or its text input's, makes void.
+static void sweep(vui_window *w, int closed) {
   int kept = 0;
   for (int i = 0; i < count; i++) {
     vui_event e = queue[(head + i) % QUEUE];
     if (e.window == w) {
-      free(e.text);
-    } else {
-      queue[(head + kept++) % QUEUE] = e;
+      if (closed) {
+        free(e.text);
+        continue;
+      }
+      if (vui_outdated(&e)) {
+        continue;
+      }
     }
+    queue[(head + kept++) % QUEUE] = e;
   }
   count = kept;
 }
+void vui_forget(vui_window *w) { sweep(w, 1); }
+void vui_forget_text(vui_window *w) { sweep(w, 0); }
 
 int64_t vui_dropped(void) {
   int64_t n = dropped;

@@ -55,13 +55,18 @@ struct vui_window {
   double x, y;
   // Full screen: is it, should it be, is it on its way; `hide`: off the screen once it is out.
   int full, want_full, changing, hide;
-  // Tests: a see-through window that never activates the app, and what it was asked.
-  int ghost, dragged, changes;
+  // Tests: it is a ghost, and how often it was dragged, sent to full screen or back, and asked to take
+  // the keyboard.
+  int ghost, dragged, changes, asked;
 };
 
+// `text`, UTF-8, as it is; empty when it isn't UTF-8. Autoreleased.
+NSString *vui_string(const char *text);
 // Runs a turn now, from inside an OS callback (a live resize must draw before it returns).
 // Does nothing while a turn runs: what it queued is read by that turn or the next.
 void vui_turn_now(void);
+// What a window is made of: NSWindow, or the tests' ghost of it.
+Class vui_window_class(void);
 vui_event vui_event_of(vui_window *w, int32_t kind);
 // place.m: the window's frame may have changed; full screen begins or ends; what is left to do of it.
 void vui_moved(vui_window *w);

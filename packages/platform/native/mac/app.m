@@ -72,6 +72,7 @@ int32_t vui_begin(void) {
     return 1;
   }
   running = 1;
+  vui_test_ghosts(0);
   @autoreleasepool {
     [NSApplication sharedApplication];
     if (!source) {

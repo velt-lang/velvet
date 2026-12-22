@@ -1,7 +1,6 @@
 // Tests: input as the OS gives it, and a stand-in for the input method. Nothing here reaches other
 // apps, and nothing outside tests calls it.
 #import "mac.h"
-#import <objc/runtime.h>
 
 static NSEventModifierFlags flags_of(int32_t mods) {
   return ((mods & 1) ? NSEventModifierFlagShift : 0) | ((mods & 2) ? NSEventModifierFlagControl : 0) |
@@ -66,6 +65,15 @@ void vui_test_quit(void) {
 // The ghost that plays having the keyboard. AppKit gives it to no window while another app is active.
 static NSWindow *ghost_key;
 @implementation VuiGhost
+- (instancetype)initWithContentRect:(NSRect)r
+                          styleMask:(NSWindowStyleMask)style
+                            backing:(NSBackingStoreType)backing
+                              defer:(BOOL)defer {
+  self = [super initWithContentRect:r styleMask:style backing:backing defer:defer];
+  self.alphaValue = 0;
+  self.ignoresMouseEvents = YES;
+  return self;
+}
 - (void)makeKeyAndOrderFront:(id)sender {
   [self orderFront:sender];
   NSNotification *n = [NSNotification notificationWithName:@"ghost" object:self];
@@ -98,11 +106,17 @@ static NSWindow *ghost_key;
 }
 @end
 
-void vui_test_ghost(vui_window *w) {
-  w->ghost = 1;
-  w->window.alphaValue = 0;
-  w->window.ignoresMouseEvents = YES;
-  object_setClass(w->window, [VuiGhost class]);
+static int ghosts;
+void vui_test_ghosts(int32_t on) { ghosts = on; }
+Class vui_window_class(void) { return ghosts ? [VuiGhost class] : [NSWindow class]; }
+
+void vui_test_minimise(vui_window *w, int32_t on) {
+  @autoreleasepool {
+    on ? [w->window orderOut:nil] : [w->window orderFront:nil];
+    NSNotificationName name =
+        on ? NSWindowDidMiniaturizeNotification : NSWindowDidDeminiaturizeNotification;
+    [NSNotificationCenter.defaultCenter postNotificationName:name object:w->window];
+  }
 }
 
 static NSMutableString *times;
@@ -191,7 +205,7 @@ void vui_test_ime(vui_window *w, int32_t call, const char *text, int64_t from, i
     if (call < 0) {
       return;
     }
-    NSString *s = [NSString stringWithUTF8String:text] ?: @"";
+    NSString *s = vui_string(text);
     NSMutableAttributedString *styled =
         [[[NSMutableAttributedString alloc] initWithString:s] autorelease];
     if (clause_from >= 0) {
@@ -244,10 +258,10 @@ const char *vui_test_state(vui_window *w) {
       behind += order[i] != window && order[i].visible;
     }
     snprintf(words, sizeof words,
-             "minimum %gx%g; %s; in front of %d; dragged %d; changes %d; frames %s",
+             "minimum %gx%g; %s; in front of %d; dragged %d; changes %d; asked %d; frames %s",
              window.contentMinSize.width, window.contentMinSize.height,
              title ? (buttons ? "title and buttons" : "title") : (buttons ? "buttons" : "nothing"),
-             behind, w->dragged, w->changes,
+             behind, w->dragged, w->changes, w->asked,
              ((CAMetalLayer *)w->view.layer).presentsWithTransaction ? "with the resize"
                                                                     : "on their own");
     return words;

@@ -4,7 +4,7 @@
 #import "mac.h"
 
 static NSString *plain(id s) {
-  return [s isKindOfClass:[NSAttributedString class]] ? [s string] : s;
+  return ([s isKindOfClass:[NSAttributedString class]] ? [s string] : s) ?: @"";
 }
 
 // `s` as UTF-8 from malloc, which the queue frees. A lone surrogate becomes a question mark.
@@ -23,6 +23,20 @@ static NSRange span(NSUInteger from, NSUInteger to) {
 }
 
 static const NSRange NONE = {NSNotFound, 0};
+
+// The part of `r` from `from` to `to`. A range from outside may lie anywhere and be of any length, and
+// NSString throws, which ends the process: nothing cuts a string with one that did not go through here.
+static NSRange clip(NSRange r, NSUInteger from, NSUInteger to) {
+  NSUInteger at = MIN(r.location, to);
+  NSUInteger end = r.length > to - at ? to : at + r.length;
+  return span(MAX(at, from), MAX(end, from));
+}
+
+NSString *vui_string(const char *text) {
+  NSString *s = [NSString stringWithUTF8String:text] ?: @"";
+  // Foundation takes a byte order mark away, and every place after it would be off by one.
+  return strncmp(text, "\xef\xbb\xbf", 3) ? s : [@"\ufeff" stringByAppendingString:s];
+}
 
 @implementation VuiView (Text)
 
@@ -51,9 +65,12 @@ static const NSRange NONE = {NSNotFound, 0};
   held = events;
   [self interpretKeyEvents:@[ e ]];
   held = nil;
-  // The input method leaves shortcuts alone without saying so.
-  BOOL shortcut = (e.modifierFlags & NSEventModifierFlagCommand) && !events.length;
-  BOOL ours = composing ? (shortcut ? YES : given_back) : marked == nil;
+  // A key that nothing was said about was the input method's own (Escape in the accents of a held key):
+  // it gives back what it has no use for, also what no command is bound to (`noop:`). Shortcuts alone
+  // it may leave without a word.
+  BOOL silent = !given_back && !events.length;
+  BOOL shortcut = (e.modifierFlags & NSEventModifierFlagCommand) != 0;
+  BOOL ours = silent ? shortcut : composing ? given_back : marked == nil;
   taken[e.keyCode & 255] = !ours;
   if (ours && !composing) {
     [self key:e action:action];
@@ -100,6 +117,18 @@ static const NSRange NONE = {NSNotFound, 0};
     vui_wake(NULL);
   }
 }
+// What the key under way made for a text input that is over.
+- (void)forget {
+  vui_forget_text(w);
+  vui_event *made = held.mutableBytes;
+  NSUInteger kept = 0;
+  for (NSUInteger i = 0; i < held.length / sizeof *made; i++) {
+    if (!vui_outdated(&made[i])) {
+      made[kept++] = made[i];
+    }
+  }
+  held.length = kept * sizeof *made;
+}
 - (void)commit:(NSString *)s replace:(NSRange)r {
   vui_event e = vui_event_of(w, VUI_COMMIT);
   e.text = copy_of(s);
@@ -140,8 +169,20 @@ static const NSRange NONE = {NSNotFound, 0};
   selection = NSMakeRange(at.location + s.length, 0);
 }
 
-// `r` of the input method's text in the program's: none when it is the selection's place, or when the
-// program told nothing of its text.
+// `r` as far as it lies in the text the input method was told of; none when it lies nowhere in it.
+- (NSRange)known:(NSRange)r {
+  NSUInteger end = start + context.length + (marked ? marked.length - selection.length : 0);
+  if (r.location == NSNotFound || r.location > end) {
+    return NONE;
+  }
+  if (r.location < start && r.length <= start - r.location) {
+    return NONE;
+  }
+  return clip(r, start, end);
+}
+
+// `r`, a known range of the input method's text, in the program's: none when it is the selection's
+// place, or when the program told nothing of its text.
 - (NSRange)mapped:(NSRange)r {
   if (!context || r.location == NSNotFound) {
     return NONE;
@@ -156,8 +197,7 @@ static const NSRange NONE = {NSNotFound, 0};
       to = to < after ? NSMaxRange(selection) : to - marked.length + selection.length;
     }
   }
-  NSUInteger end = start + context.length;
-  return span(MIN(MAX(from, start), end), MIN(MAX(to, start), end));
+  return span(from, to);
 }
 
 // A range inside what is being composed changes that part of it only: `s` then becomes the whole,
@@ -179,6 +219,7 @@ static const NSRange NONE = {NSNotFound, 0};
     return;
   }
   NSString *s = plain(string);
+  r = [self known:r];
   [self splice:&s range:&r];
   NSRange replace = [self mapped:r];
   if (marked) {
@@ -208,9 +249,9 @@ static const NSRange NONE = {NSNotFound, 0};
                       }
                     }];
   }
-  if (selected.location == NSNotFound) {
-    selected = NSMakeRange(s.length, 0);
-  }
+  // Nowhere (NSNotFound) becomes the end.
+  selected = clip(selected, 0, s.length);
+  r = [self known:r];
   NSUInteger at = [self splice:&s range:&r];
   selected.location += at;
   if (part.location != NSNotFound) {
@@ -223,10 +264,7 @@ static const NSRange NONE = {NSNotFound, 0};
   if (replace.location != NSNotFound) {
     [self insert:@"" at:replace];
   }
-  [self mark:s selection:NSIntersectionRange(selected, NSMakeRange(0, s.length))];
-  if (marked && !selected.length) {
-    marked_selection = NSMakeRange(MIN(selected.location, s.length), 0);
-  }
+  [self mark:s selection:selected];
   [self compose:s clause:part replace:replace];
 }
 
@@ -262,14 +300,14 @@ static const NSRange NONE = {NSNotFound, 0};
   if (r.location == NSNotFound) {
     return nil;
   }
-  NSUInteger from = MAX(r.location, start), to = MIN(NSMaxRange(r), start + all.length);
-  if (from >= to) {
+  r = clip(r, start, start + all.length);
+  if (!r.length) {
     return nil;
   }
   if (actual) {
-    *actual = span(from, to);
+    *actual = r;
   }
-  NSString *s = [all substringWithRange:NSMakeRange(from - start, to - from)];
+  NSString *s = [all substringWithRange:NSMakeRange(r.location - start, r.length)];
   return [[[NSAttributedString alloc] initWithString:s] autorelease];
 }
 - (NSArray<NSAttributedStringKey> *)validAttributesForMarkedText {
@@ -292,19 +330,25 @@ void vui_window_set_text_input(vui_window *w, int32_t on, double x, double y, do
   @autoreleasepool {
     VuiView *v = w->view;
     BOOL was = v->input;
-    if (!on && v->marked) {
-      [v mark:@"" selection:NONE];
-      [v.inputContext discardMarkedText];
+    if (!on) {
+      if (v->marked) {
+        [v mark:@"" selection:NONE];
+        [v.inputContext discardMarkedText];
+      }
+      [v forget];
     }
     v->input = on != 0;
     v->caret = NSMakeRect(x, y, width, height);
     [v->context release];
-    v->context = start < 0 ? nil : [[NSString alloc] initWithUTF8String:text];
+    v->context = start < 0 ? nil : [vui_string(text) retain];
     v->start = v->context ? (NSUInteger)start : 0;
-    v->selection = v->context ? NSMakeRange((NSUInteger)from, (NSUInteger)(to - from))
+    v->selection = v->context ? clip(NSMakeRange((NSUInteger)from, (NSUInteger)(to - from)),
+                                     v->start, v->start + v->context.length)
                               : NSMakeRange(0, 0);
-    if (was != v->input) {
-      // AppKit keeps the first responder's input context: this makes it ask again.
+    if (was && !on) {
+      // Else AppKit keeps the input method's session (a candidate window, say) until the app's next
+      // event; turning it on needs no more than the line below. Seen in a program that took itself for
+      // the active one; no test here can tell, as AppKit has no session while another app is active.
       [NSApp updateWindows];
     }
     [v.inputContext invalidateCharacterCoordinates];
