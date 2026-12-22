@@ -1,0 +1,113 @@
+// scene (internal): the renderer's shader. One instance is one rectangle, shadow or glyph
+// (scene.velt `INSTANCE`), so everything between two layers is one draw call in painting order.
+
+export const SHADER = `
+struct Item {
+  rect: vec4f,    // x, y, width, height in pixels
+  clip: vec4f,    // left, top, right, bottom in pixels
+  color: vec4f,   // not premultiplied
+  border: vec4f,
+  shape: vec4f,   // kind, radius, border width, blur
+  image: vec4f,   // x, y in the atlas, in pixels
+}
+@group(0) @binding(0) var<storage, read> items: array<Item>;
+@group(0) @binding(1) var<uniform> view: vec4f;
+@group(0) @binding(2) var masks: texture_2d<f32>;
+@group(0) @binding(3) var colors: texture_2d<f32>;
+
+struct V {
+  @builtin(position) pos: vec4f,
+  @location(0) at: vec2f,
+  @location(1) @interpolate(flat) item: u32,
+}
+
+@vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> V {
+  let it = items[i];
+  let corner = vec2f(f32(v & 1u), f32(v >> 1u));
+  let grow = select(0.0, it.shape.w * 3.0, it.shape.x == 1.0);
+  // Cut to the clip here, so a clipped item costs no pixels outside it.
+  let p = clamp(it.rect.xy - grow + corner * (it.rect.zw + 2.0 * grow), it.clip.xy, it.clip.zw);
+  return V(vec4f(p.x / view.x * 2.0 - 1.0, 1.0 - p.y / view.y * 2.0, 0.0, 1.0), p, i);
+}
+
+fn rounded(p: vec2f, half: vec2f, radius: f32) -> f32 {
+  let d = abs(p) - half + radius;
+  return length(max(d, vec2f(0.0))) + min(max(d.x, d.y), 0.0) - radius;
+}
+
+// The blurred edge of a box along one axis: the integral of a gaussian (Abramowitz and Stegun).
+fn erf2(x: vec2f) -> vec2f {
+  let s = sign(x);
+  let a = abs(x);
+  let t = 1.0 + (0.278393 + (0.230389 + 0.078108 * (a * a)) * a) * a;
+  return s - s / (t * t * t * t);
+}
+fn shadow_row(x: f32, y: f32, sigma: f32, radius: f32, half: vec2f) -> f32 {
+  let d = min(half.y - radius - abs(y), 0.0);
+  let curved = half.x - radius + sqrt(max(0.0, radius * radius - d * d));
+  let e = 0.5 + 0.5 * erf2((x + vec2f(-curved, curved)) * (0.70710678 / sigma));
+  return e.y - e.x;
+}
+fn shadow(p: vec2f, half: vec2f, radius: f32, sigma: f32) -> f32 {
+  let low = p.y - half.y;
+  let high = p.y + half.y;
+  let start = clamp(-3.0 * sigma, low, high);
+  let end = clamp(3.0 * sigma, low, high);
+  let step = (end - start) / 4.0;
+  var y = start + step * 0.5;
+  var sum = 0.0;
+  for (var i = 0; i < 4; i++) {
+    let g = exp(-(y * y) / (2.0 * sigma * sigma)) / (2.5066283 * sigma);
+    sum += shadow_row(p.x, p.y - y, sigma, radius, half) * g * step;
+    y += step;
+  }
+  return sum;
+}
+
+@fragment fn fs(in: V) -> @location(0) vec4f {
+  let it = items[in.item];
+  let half = it.rect.zw * 0.5;
+  let p = in.at - it.rect.xy - half;
+  if (it.shape.x == 2.0) {
+    let c = textureLoad(masks, vec2i(floor(in.at - it.rect.xy) + it.image.xy), 0).r;
+    return vec4f(it.color.rgb, 1.0) * it.color.a * c;
+  }
+  if (it.shape.x == 3.0) {
+    return textureLoad(colors, vec2i(floor(in.at - it.rect.xy) + it.image.xy), 0) * it.color.a;
+  }
+  if (it.shape.x == 1.0) {
+    return vec4f(it.color.rgb, 1.0) * it.color.a * shadow(p, half, it.shape.y, max(it.shape.w, 0.01));
+  }
+  let d = rounded(p, half, it.shape.y);
+  let inside = clamp(0.5 - d, 0.0, 1.0);
+  let fill = vec4f(it.color.rgb, 1.0) * it.color.a;
+  if (it.shape.z <= 0.0) {
+    return fill * inside;
+  }
+  let line = vec4f(it.border.rgb, 1.0) * it.border.a;
+  let edge = clamp(0.5 + d + it.shape.z, 0.0, 1.0);
+  // The border goes over the fill, which shows through it when it isn't opaque.
+  return mix(fill, line + fill * (1.0 - it.border.a), edge) * inside;
+}
+`;
+
+/** A layer: a texture of ours (a 3D view, a video) in a rounded rectangle. */
+export const LAYER_SHADER = `
+struct Layer { rect: vec4f, clip: vec4f, view: vec4f, shape: vec4f }
+@group(0) @binding(0) var<uniform> layer: Layer;
+@group(0) @binding(1) var image: texture_2d<f32>;
+@group(0) @binding(2) var filtering: sampler;
+struct V { @builtin(position) pos: vec4f, @location(0) at: vec2f }
+@vertex fn vs(@builtin(vertex_index) v: u32) -> V {
+  let corner = vec2f(f32(v & 1u), f32(v >> 1u));
+  let p = clamp(layer.rect.xy + corner * layer.rect.zw, layer.clip.xy, layer.clip.zw);
+  return V(vec4f(p.x / layer.view.x * 2.0 - 1.0, 1.0 - p.y / layer.view.y * 2.0, 0.0, 1.0), p);
+}
+@fragment fn fs(in: V) -> @location(0) vec4f {
+  let half = layer.rect.zw * 0.5;
+  let q = abs(in.at - layer.rect.xy - half) - half + layer.shape.x;
+  let d = length(max(q, vec2f(0.0))) + min(max(q.x, q.y), 0.0) - layer.shape.x;
+  let uv = (in.at - layer.rect.xy) / layer.rect.zw;
+  return textureSample(image, filtering, uv) * clamp(0.5 - d, 0.0, 1.0) * layer.shape.y;
+}
+`;

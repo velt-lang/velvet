@@ -1,0 +1,210 @@
+// scene (internal): `Scene`, a frame's items in painting order.
+
+import { Texture } from "veltui-gpu";
+import { TextLayout } from "veltui-text";
+import { Atlas } from "./atlas";
+import { Color, CLEAR } from "./color";
+
+/** Numbers an item takes in the buffer (shader.velt `Item`). */
+export const INSTANCE: i64 = 24;
+
+const RECT: f64 = 0.0;
+const SHADOW: f64 = 1.0;
+const MASK: f64 = 2.0;
+const IMAGE: f64 = 3.0;
+
+/** Items `first` to `first + count`, then `layer` over them if there is one. */
+export type Batch = { first: i64; count: i64; layer: Layer | null };
+
+export type Layer = {
+  texture: Texture;
+  x: f64;
+  y: f64;
+  width: f64;
+  height: f64;
+  radius: f64;
+  opacity: f64;
+  clip: Clip;
+};
+
+/** Edges in pixels. */
+export struct Clip {
+  readonly left: f64;
+  readonly top: f64;
+  readonly right: f64;
+  readonly bottom: f64;
+}
+
+/** What a frame shows. `begin` it, add items back to front, then give it to `Renderer.render`. */
+export class Scene {
+  /** The items' numbers (the renderer's). */
+  readonly data: f32[] = [];
+  readonly batches: Batch[] = [];
+  readonly atlas: Atlas = new Atlas();
+  #count: i64 = 0;
+  #first: i64 = 0;
+  #scale: f64 = 1.0;
+  #clip: Clip = { left: 0.0, top: 0.0, right: 0.0, bottom: 0.0 };
+  #clips: Clip[] = [];
+
+  /** Items so far. */
+  get count(): i64 {
+    return this.#count;
+  }
+
+  /** Pixels per point. */
+  get scale(): f64 {
+    return this.#scale;
+  }
+
+  /** Starts a new frame of this size in points. */
+  begin(width: f64, height: f64, scale: f64): void {
+    this.data.length = 0;
+    this.batches.length = 0;
+    this.#count = 0;
+    this.#first = 0;
+    this.#scale = scale;
+    this.#clip = { left: 0.0, top: 0.0, right: width * scale, bottom: height * scale };
+    this.#clips = [];
+    this.atlas.begin();
+  }
+
+  /** Ends the frame's list (the renderer calls it). */
+  finish(): void {
+    if (this.#count > this.#first) {
+      this.batches.push({ first: this.#first, count: this.#count - this.#first, layer: null });
+      this.#first = this.#count;
+    }
+  }
+
+  /** What follows shows only inside this rectangle too, until `popClip`. */
+  pushClip(x: f64, y: f64, width: f64, height: f64): void {
+    const [s, c] = [this.#scale, this.#clip];
+    this.#clips.push(c);
+    const left = Math.max(c.left, x * s);
+    const top = Math.max(c.top, y * s);
+    this.#clip = {
+      left,
+      top,
+      right: Math.max(left, Math.min(c.right, (x + width) * s)),
+      bottom: Math.max(top, Math.min(c.bottom, (y + height) * s)),
+    };
+  }
+
+  popClip(): void {
+    const c = this.#clips.pop();
+    if (c === undefined) {
+      throw new Error("Scene.popClip: no clip to end");
+    }
+    this.#clip = c;
+  }
+
+  /** Nothing of this rectangle would show. */
+  hidden(x: f64, y: f64, width: f64, height: f64): bool {
+    const [s, c] = [this.#scale, this.#clip];
+    return x * s >= c.right || y * s >= c.bottom || (x + width) * s <= c.left
+      || (y + height) * s <= c.top;
+  }
+
+  /** A rectangle, its corners rounded by `radius`, with a border inside its edge. */
+  rect(
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    color: Color,
+    radius: f64 = 0.0,
+    borderWidth: f64 = 0.0,
+    border: Color = CLEAR,
+  ): void {
+    const s = this.#scale;
+    // Edges on whole pixels are sharp.
+    const [l, t] = [Math.round(x * s), Math.round(y * s)];
+    const [w, h] = [Math.round((x + width) * s) - l, Math.round((y + height) * s) - t];
+    const r = Math.min(radius * s, Math.min(w, h) / 2.0);
+    this.#item(l, t, w, h, color, border, RECT, r, borderWidth * s, 0.0, 0.0, 0.0);
+  }
+
+  /** The blurred shadow of such a rectangle: `blur` as in CSS. */
+  shadow(x: f64, y: f64, width: f64, height: f64, color: Color, radius: f64, blur: f64): void {
+    const s = this.#scale;
+    const r = Math.min(radius, Math.min(width, height) / 2.0) * s;
+    const [w, h] = [width * s, height * s];
+    this.#item(x * s, y * s, w, h, color, CLEAR, SHADOW, r, 0.0, blur * s / 2.0, 0.0, 0.0);
+  }
+
+  /** Text, its layout's top left corner at `x`, `y`. */
+  text(layout: TextLayout, x: f64, y: f64, color: Color): void {
+    const s = this.#scale;
+    for (const g of layout.glyphs) {
+      const px = (x + (g.x as f64)) * s;
+      const py = Math.round((y + (g.y as f64)) * s);
+      let whole = Math.floor(px);
+      let quarter = Math.round((px - whole) * 4.0) as i32;
+      if (quarter === 4) {
+        whole += 1.0;
+        quarter = 0;
+      }
+      const slot = this.atlas.glyph(g.font, g.glyph, s, quarter);
+      if (slot === null || slot.width === 0.0) {
+        continue;
+      }
+      const kind = slot.color ? IMAGE : MASK;
+      const [l, t] = [whole + slot.left, py + slot.top];
+      this.#item(l, t, slot.width, slot.height, color, CLEAR, kind, 0.0, 0.0, 0.0, slot.x, slot.y);
+    }
+  }
+
+  /** A texture stretched over a rectangle: a 3D view, a video. Its alpha is premultiplied. */
+  layer(
+    texture: Texture,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    radius: f64 = 0.0,
+    opacity: f64 = 1.0,
+  ): void {
+    const s = this.#scale;
+    this.batches.push({
+      first: this.#first,
+      count: this.#count - this.#first,
+      layer: {
+        texture,
+        x: x * s,
+        y: y * s,
+        width: width * s,
+        height: height * s,
+        radius: radius * s,
+        opacity,
+        clip: this.#clip,
+      },
+    });
+    this.#first = this.#count;
+  }
+
+  #item(
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    color: Color,
+    border: Color,
+    kind: f64,
+    radius: f64,
+    line: f64,
+    blur: f64,
+    u: f64,
+    v: f64,
+  ): void {
+    const d = this.data;
+    const c = this.#clip;
+    d.push(x as f32, y as f32, w as f32, h as f32);
+    d.push(c.left as f32, c.top as f32, c.right as f32, c.bottom as f32);
+    d.push(color.r as f32, color.g as f32, color.b as f32, color.a as f32);
+    d.push(border.r as f32, border.g as f32, border.b as f32, border.a as f32);
+    d.push(kind as f32, radius as f32, line as f32, blur as f32);
+    d.push(u as f32, v as f32, 0.0, 0.0);
+    this.#count += 1;
+  }
+}

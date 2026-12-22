@@ -1,0 +1,111 @@
+// scene (internal): `Renderer`, which draws a `Scene` into a texture.
+
+import {
+  Bindings,
+  Buffer,
+  BufferUse,
+  Format,
+  Pass,
+  Pipeline,
+  Sampler,
+  submit,
+  Texture,
+} from "veltui-gpu";
+import { Color } from "./color";
+import { INSTANCE, Layer, Scene } from "./scene";
+import { LAYER_SHADER, SHADER } from "./shader";
+
+/** Draws scenes. One per target format; it keeps its buffers from frame to frame. */
+export class Renderer {
+  #items: Pipeline;
+  #layers: Pipeline;
+  #sampler: Sampler = new Sampler();
+  #view: Buffer = new Buffer(16, BufferUse.Uniform);
+  #data: Buffer;
+  #bindings: Bindings | null = null;
+  #layerData: Buffer[] = [];
+
+  constructor(format: i32 = Format.Bgra8) {
+    this.#items = Pipeline.render(SHADER, { format, strip: true });
+    this.#layers = Pipeline.render(LAYER_SHADER, { format, strip: true });
+    this.#data = new Buffer(1024 * INSTANCE * 4, BufferUse.Storage);
+  }
+
+  /** Draws `scene` over `background` into `target`, and submits it. */
+  render(scene: Scene, target: Texture, background: Color): void {
+    scene.finish();
+    this.#upload(scene, target);
+    const a = background.a;
+    const pass = new Pass({
+      color: target,
+      clear: { r: background.r * a, g: background.g * a, b: background.b * a, a },
+    });
+    const temporary: Bindings[] = [];
+    let layers = 0;
+    for (const b of scene.batches) {
+      const bindings = this.#bindings;
+      if (b.count > 0 && bindings !== null) {
+        pass.pipeline(this.#items);
+        pass.bind(0, bindings);
+        pass.draw(4, b.count as i32, 0, b.first as i32);
+      }
+      const l = b.layer;
+      if (l !== null) {
+        const own = this.#layer(l, layers, target);
+        temporary.push(own);
+        pass.pipeline(this.#layers);
+        pass.bind(0, own);
+        pass.draw(4);
+        layers += 1;
+      }
+    }
+    pass.end();
+    submit();
+    for (const t of temporary) {
+      t.dispose();
+    }
+  }
+
+  #upload(scene: Scene, target: Texture): void {
+    const bytes = (scene.data.length as i64) * 4;
+    if (bytes > this.#data.size) {
+      this.#data.dispose();
+      this.#data = new Buffer(bytes * 2, BufferUse.Storage);
+      this.#bindings?.dispose();
+      this.#bindings = null;
+    }
+    if (this.#bindings === null) {
+      const { masks, colors } = scene.atlas;
+      this.#bindings = this.#items.bind(0, [this.#data, this.#view, masks, colors]);
+    }
+    this.#view.write([target.width as f32, target.height as f32, 0.0, 0.0]);
+    this.#data.write(scene.data);
+  }
+
+  #layer(l: Layer, index: f64, target: Texture): Bindings {
+    if (index >= this.#layerData.length) {
+      this.#layerData.push(new Buffer(64, BufferUse.Uniform));
+    }
+    const data = this.#layerData[index];
+    const c = l.clip;
+    data.write([
+      l.x as f32,
+      l.y as f32,
+      l.width as f32,
+      l.height as f32,
+      c.left as f32,
+      c.top as f32,
+      c.right as f32,
+      c.bottom as f32,
+      target.width as f32,
+      target.height as f32,
+      0.0,
+      0.0,
+      l.radius as f32,
+      l.opacity as f32,
+      0.0,
+      0.0,
+    ]);
+    return this.#layers.bind(0, [data, l.texture, this.#sampler]);
+  }
+}
