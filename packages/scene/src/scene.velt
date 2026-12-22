@@ -2,8 +2,22 @@
 
 import { Texture } from "veltui-gpu";
 import { TextLayout } from "veltui-text";
-import { Atlas } from "./atlas";
-import { Color, CLEAR } from "./color";
+import { Atlas, COLOR_PAGES, MASK_PAGES, Slot } from "./atlas";
+import {
+  allSame,
+  BoxOptions,
+  BoxShadow,
+  colorsOf,
+  Four,
+  innerRadii,
+  NONE,
+  radiiOf,
+  spreadRadii,
+  widthsOf,
+} from "./box";
+import { Color, CLEAR, fade, WHITE } from "./color";
+import { pushColor, pushGeometry, pushStops } from "./gradient";
+import { Image, ImageOptions, placeOf } from "./image";
 
 /** Numbers an item takes in the buffer (shader.velt `Item`). */
 export const INSTANCE: i64 = 24;
@@ -12,9 +26,22 @@ const RECT: f64 = 0.0;
 const SHADOW: f64 = 1.0;
 const MASK: f64 = 2.0;
 const IMAGE: f64 = 3.0;
+const BOX: f64 = 4.0;
+const BOX_SHADOW: f64 = 5.0;
+const PICTURE: f64 = 6.0;
 
-/** Items `first` to `first + count`, then `layer` over them if there is one. */
-export type Batch = { first: i64; count: i64; layer: Layer | null };
+/**
+ * One draw call: items `first` to `first + count`, with the one `texture` of a large image they may
+ * need, and the atlas's pages of these sets. Then `layer` over them if there is one.
+ */
+export type Batch = {
+  first: i64;
+  count: i64;
+  masks: i64;
+  colors: i64;
+  texture: Texture | null;
+  layer: Layer | null;
+};
 
 export type Layer = {
   texture: Texture;
@@ -39,13 +66,23 @@ export struct Clip {
 export class Scene {
   /** The items' numbers (the renderer's). */
   readonly data: f32[] = [];
+  /** What only some items need, in fours: such an item has the place of its first four. */
+  readonly more: f32[] = [];
   readonly batches: Batch[] = [];
-  readonly atlas: Atlas = new Atlas();
+  readonly atlas: Atlas;
   #count: i64 = 0;
   #first: i64 = 0;
+  /** What the items since `#first` need: a large image's texture, sets of the atlas's pages. */
+  #texture: Texture | null = null;
+  #masks: i64 = 0;
+  #colors: i64 = 0;
   #scale: f64 = 1.0;
   #clip: Clip = { left: 0.0, top: 0.0, right: 0.0, bottom: 0.0 };
   #clips: Clip[] = [];
+
+  constructor(atlas: Atlas = new Atlas()) {
+    this.atlas = atlas;
+  }
 
   /** Items so far. */
   get count(): i64 {
@@ -60,11 +97,16 @@ export class Scene {
   /** Starts a new frame of this size in points. */
   begin(width: f64, height: f64, scale: f64): void {
     this.data.length = 0;
+    this.more.length = 0;
     this.batches.length = 0;
     this.#count = 0;
     this.#first = 0;
+    this.#texture = null;
+    this.#masks = 0;
+    this.#colors = 0;
     this.#scale = scale;
-    this.#clip = { left: 0.0, top: 0.0, right: width * scale, bottom: height * scale };
+    const [right, bottom] = [Math.round(width * scale), Math.round(height * scale)];
+    this.#clip = { left: 0.0, top: 0.0, right, bottom };
     this.#clips = [];
     this.atlas.begin();
   }
@@ -72,22 +114,31 @@ export class Scene {
   /** Ends the frame's list (the renderer calls it). */
   finish(): void {
     if (this.#count > this.#first) {
-      this.batches.push({ first: this.#first, count: this.#count - this.#first, layer: null });
-      this.#first = this.#count;
+      this.#cut(null);
     }
+  }
+
+  /** Ends a batch: what follows is another draw call. */
+  #cut(layer: Layer | null): void {
+    const [first, count] = [this.#first, this.#count - this.#first];
+    const [masks, colors, texture] = [this.#masks, this.#colors, this.#texture];
+    this.batches.push({ first, count, masks, colors, texture, layer });
+    this.#first = this.#count;
+    this.#texture = null;
   }
 
   /** What follows shows only inside this rectangle too, until `popClip`. */
   pushClip(x: f64, y: f64, width: f64, height: f64): void {
     const [s, c] = [this.#scale, this.#clip];
     this.#clips.push(c);
-    const left = Math.max(c.left, x * s);
-    const top = Math.max(c.top, y * s);
+    // On whole pixels, as rectangles are: or a rectangle would lack a row its clip should show.
+    const left = Math.max(c.left, Math.round(x * s));
+    const top = Math.max(c.top, Math.round(y * s));
     this.#clip = {
       left,
       top,
-      right: Math.max(left, Math.min(c.right, (x + width) * s)),
-      bottom: Math.max(top, Math.min(c.bottom, (y + height) * s)),
+      right: Math.max(left, Math.min(c.right, Math.round((x + width) * s))),
+      bottom: Math.max(top, Math.min(c.bottom, Math.round((y + height) * s))),
     };
   }
 
@@ -127,6 +178,111 @@ export class Scene {
     this.#item(l, t, w, h, color, border, RECT, r, borderWidth * s, 0.0, 0.0, 0.0);
   }
 
+  /**
+   * A rectangle with all CSS has for one: a radius for each corner, a border for each side, dashes, a
+   * gradient over the fill. One that needs none of these costs what `rect` does.
+   */
+  box(x: f64, y: f64, width: f64, height: f64, fill: Color, options: BoxOptions = {}): void {
+    if (this.hidden(x, y, width, height)) {
+      return;
+    }
+    const s = this.#scale;
+    const [l, t, w, h] = this.#pixels(x, y, width, height);
+    if (w <= 0.0 || h <= 0.0) {
+      return;
+    }
+    const radii = radiiOf(options.radius, w, h, s);
+    const widths = widthsOf(options.borderWidth, s);
+    const colors = colorsOf(options.borderColor);
+    const [gradient, dashed] = [options.gradient, options.dashed ?? false];
+    const [r, line, color] = [radii.a, widths.a, options.borderColor];
+    const oneColor = color === undefined || "r" in color;
+    if (gradient === undefined && !dashed && oneColor && allSame(radii) && allSame(widths)) {
+      this.#item(l, t, w, h, fill, colors[0], RECT, r, line, 0.0, 0.0, 0.0);
+      return;
+    }
+    const m = this.more;
+    const at = m.length / 4.0;
+    this.#four(radii);
+    this.#four(widths);
+    m.push((gradient?.kind ?? 0.0) as f32, (gradient?.stops.length ?? 0.0) as f32);
+    m.push(dashed ? 1.0 : 0.0, 0.0);
+    for (const c of colors) {
+      pushColor(m, c);
+    }
+    if (gradient !== undefined) {
+      const [iw, ih] = [w - widths.b - widths.d, h - widths.a - widths.c];
+      pushGeometry(m, gradient, widths.d, widths.a, iw, ih, s);
+      pushStops(m, gradient.stops);
+    }
+    this.#item(l, t, w, h, fill, CLEAR, BOX, 0.0, 0.0, 0.0, at, 0.0);
+  }
+
+  /**
+   * One shadow of such a box, whose place and `options` (its radius and border) it takes. An outer one
+   * goes before the box, and doesn't show through it; an inner one after it. Of several, CSS's first is
+   * on top: add them from last to first.
+   */
+  boxShadow(
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    shadow: BoxShadow,
+    options: BoxOptions = {},
+  ): void {
+    const s = this.#scale;
+    const [l, t, w, h] = this.#pixels(x, y, width, height);
+    const inset = shadow.inset ?? false;
+    const radii = radiiOf(options.radius, w, h, s);
+    const widths = inset ? widthsOf(options.borderWidth, s) : NONE;
+    // An inner shadow is that of a hole, which gets smaller by the spread.
+    const by = (shadow.spread ?? 0.0) * (inset ? -s : s);
+    const sigma = Math.max(0.0, shadow.blur ?? 0.0) * s / 2.0;
+    const [sx, sy] = [
+      l + widths.d + (shadow.x ?? 0.0) * s - by,
+      t + widths.a + (shadow.y ?? 0.0) * s - by,
+    ];
+    const sw = w - widths.b - widths.d + 2.0 * by;
+    const sh = h - widths.a - widths.c + 2.0 * by;
+    const some = sw > 0.0 && sh > 0.0;
+    // How far past its edges it can be seen; a pixel more for the soft edge of one without a blur.
+    const grow = sigma * 3.0 + 1.0;
+    const out = grow / s;
+    if (
+      inset
+        ? this.hidden(x, y, width, height)
+        : !some || this.hidden(sx / s - out, sy / s - out, sw / s + 2.0 * out, sh / s + 2.0 * out)
+    ) {
+      return;
+    }
+    const m = this.more;
+    const at = m.length / 4.0;
+    this.#four(radii);
+    this.#four(widths);
+    this.#four({ a: l, b: t, c: w, d: h });
+    this.#four(spreadRadii(inset ? innerRadii(radii, widths) : radii, by));
+    // No hole at all: one far away.
+    this.#four(some ? { a: sx, b: sy, c: sw, d: sh } : { a: -1e6, b: -1e6, c: 1.0, d: 1.0 });
+    const c = shadow.color;
+    if (inset) {
+      this.#item(l, t, w, h, c, CLEAR, BOX_SHADOW, sigma, 1.0, 0.0, at, 0.0);
+    } else {
+      this.#item(sx, sy, sw, sh, c, CLEAR, BOX_SHADOW, sigma, 0.0, grow / 3.0, at, 0.0);
+    }
+  }
+
+  /** The rectangle in whole pixels, whose edges are sharp: left, top, width, height. */
+  #pixels(x: f64, y: f64, width: f64, height: f64): [f64, f64, f64, f64] {
+    const s = this.#scale;
+    const [l, t] = [Math.round(x * s), Math.round(y * s)];
+    return [l, t, Math.round((x + width) * s) - l, Math.round((y + height) * s) - t];
+  }
+
+  #four(f: Four): void {
+    this.more.push(f.a as f32, f.b as f32, f.c as f32, f.d as f32);
+  }
+
   /** The blurred shadow of such a rectangle: `blur` as in CSS. */
   shadow(x: f64, y: f64, width: f64, height: f64, color: Color, radius: f64, blur: f64): void {
     const s = this.#scale;
@@ -148,12 +304,13 @@ export class Scene {
         quarter = 0;
       }
       const slot = this.atlas.glyph(g.font, g.glyph, s, quarter);
-      if (slot === null || slot.width === 0.0) {
+      if (slot.width === 0.0) {
         continue;
       }
+      const page = this.#pageOf(slot);
       const kind = slot.color ? IMAGE : MASK;
       const [l, t] = [whole + slot.left, py + slot.top];
-      this.#item(l, t, slot.width, slot.height, color, CLEAR, kind, 0.0, 0.0, 0.0, slot.x, slot.y);
+      this.#item(l, t, slot.width, slot.height, color, CLEAR, kind, page, 0.0, 0.0, slot.x, slot.y);
     }
   }
 
@@ -168,21 +325,72 @@ export class Scene {
     opacity: f64 = 1.0,
   ): void {
     const s = this.#scale;
-    this.batches.push({
-      first: this.#first,
-      count: this.#count - this.#first,
-      layer: {
-        texture,
-        x: x * s,
-        y: y * s,
-        width: width * s,
-        height: height * s,
-        radius: radius * s,
-        opacity,
-        clip: this.#clip,
-      },
+    this.#cut({
+      texture,
+      x: x * s,
+      y: y * s,
+      width: width * s,
+      height: height * s,
+      radius: radius * s,
+      opacity,
+      clip: this.#clip,
     });
-    this.#first = this.#count;
+  }
+
+  /** An image in a box, by default stretched to fill it. */
+  image(image: Image, x: f64, y: f64, width: f64, height: f64, options: ImageOptions = {}): void {
+    if (this.hidden(x, y, width, height)) {
+      return;
+    }
+    const s = this.#scale;
+    const [l, t, w, h] = this.#pixels(x, y, width, height);
+    if (w <= 0.0 || h <= 0.0) {
+      return;
+    }
+    const [iw, ih] = [image.width as f64, image.height as f64];
+    const slot = image.small ? this.atlas.image(image) : null;
+    let page = COLOR_PAGES as f64;
+    if (slot !== null) {
+      page = this.#pageOf(slot);
+    } else {
+      this.#own(image.texture);
+    }
+    const place = placeOf(options.fit ?? "fill", iw, ih, s / image.density, w, h);
+    const m = this.more;
+    const at = m.length / 4.0;
+    this.#four(radiiOf(options.radius, w, h, s));
+    this.#four({ a: place[0], b: place[1], c: place[2], d: place[3] });
+    this.#four({ a: slot?.x ?? 0.0, b: slot?.y ?? 0.0, c: iw, d: ih });
+    const tint = options.tint;
+    const color = fade(tint ?? WHITE, options.opacity ?? 1.0);
+    const tinted = tint === undefined ? 0.0 : 1.0;
+    this.#item(l, t, w, h, color, CLEAR, PICTURE, page, tinted, 0.0, at, 0.0);
+  }
+
+  /** The number the shader knows the slot's page by, in the set the next items are drawn with. */
+  #pageOf(slot: Slot): f64 {
+    const [size, have] = slot.color ? [COLOR_PAGES, this.#colors] : [MASK_PAGES, this.#masks];
+    const set = slot.page / size;
+    if (set !== have) {
+      if (this.#count > this.#first) {
+        this.#cut(null);
+      }
+      if (slot.color) {
+        this.#colors = set;
+      } else {
+        this.#masks = set;
+      }
+    }
+    return (slot.page - set * size) as f64;
+  }
+
+  /** The items from here on may need `texture`: a draw call has one. */
+  #own(texture: Texture): void {
+    const have = this.#texture;
+    if (have !== null && have !== texture) {
+      this.#cut(null);
+    }
+    this.#texture = texture;
   }
 
   #item(

@@ -1,0 +1,230 @@
+import { errorCount } from "veltui-gpu";
+import { golden } from "veltui-golden";
+import { font, shape } from "veltui-text";
+import { BLACK, Color, Image, ImageOptions, linearGradient, rgb, Scene, WHITE } from "../src/lib";
+import { describe, expect, it } from "velt/test";
+import { draw, paint } from "./canvas";
+
+const [RED, GREEN, BLUE] = [rgb(0xff0000), rgb(0x00ff00), rgb(0x0000ff)];
+const NONE = "255,255,255";
+
+/** An image whose pixels `color` gives. */
+function made(
+  width: i64,
+  height: i64,
+  color: (x: i64, y: i64) => Color,
+  density: f64 = 1.0,
+): Image {
+  const pixels: u8[] = [];
+  for (let y: i64 = 0; y < height; y++) {
+    for (let x: i64 = 0; x < width; x++) {
+      const c = color(x, y);
+      pixels.push(
+        (c.r * 255.0) as u8,
+        (c.g * 255.0) as u8,
+        (c.b * 255.0) as u8,
+        (c.a * 255.0) as u8,
+      );
+    }
+  }
+  return new Image(width as i32, height as i32, pixels, { density });
+}
+
+/** Left half red, right half blue: twice as wide as high. */
+function halves(height: i64): Image {
+  return made(height * 2, height, (x, _) => (x < height ? RED : BLUE));
+}
+
+/** The box 16,16 to 48,48 with `image` in it. */
+function boxed(image: Image, options: ImageOptions): (x: i64, y: i64) => string {
+  return draw((s) => s.image(image, 16.0, 16.0, 32.0, 32.0, options));
+}
+
+describe("image", () => {
+  it("at its own size is itself, pixel for pixel, in the atlas or not", () => {
+    for (const size of [40, 300] as i64[]) {
+      const pattern = made(
+        size,
+        size,
+        (x, y) => rgb((x * 5 % 256) << 16 | (y * 3 % 256) << 8 | (x ^ y) & 255),
+      );
+      const at = draw((s) => s.image(pattern, 0.0, 0.0, size as f64, size as f64));
+      for (let i: i64 = 0; i < 40; i++) {
+        const j = 39 - i;
+        expect(at(i, j)).toBe(`${i * 5 % 256},${j * 3 % 256},${i ^ j}`);
+      }
+    }
+  });
+
+  it("fits as CSS's object-fit says", () => {
+    for (const image of [halves(8), halves(200)]) {
+      const fill = boxed(image, {});
+      expect([fill(16, 16), fill(28, 47), fill(35, 16), fill(47, 47), fill(48, 47)].join(" ")).toBe(
+        `255,0,0 255,0,0 0,0,255 0,0,255 ${NONE}`,
+      );
+      const contain = boxed(image, { fit: "contain" });
+      expect([contain(16, 23), contain(16, 24), contain(47, 39), contain(47, 40)].join(" ")).toBe(
+        `${NONE} 255,0,0 0,0,255 ${NONE}`,
+      );
+      const cover = boxed(image, { fit: "cover" });
+      expect(
+        [cover(16, 16), cover(29, 47), cover(34, 16), cover(47, 47), cover(15, 30)].join(" "),
+      ).toBe(`255,0,0 255,0,0 0,0,255 0,0,255 ${NONE}`);
+    }
+  });
+
+  it("`none` keeps its size in points; `scale-down` only makes it smaller", () => {
+    for (const fit of ["none", "scale-down"] as ("none" | "scale-down")[]) {
+      const at = boxed(halves(8), { fit });
+      expect(
+        [at(23, 28), at(24, 28), at(31, 35), at(32, 35), at(39, 28), at(40, 28)].join(" "),
+      ).toBe(`${NONE} 255,0,0 255,0,0 0,0,255 0,0,255 ${NONE}`);
+    }
+    const dense = made(16, 16, () => RED, 2.0);
+    const at = boxed(dense, { fit: "none" });
+    expect([at(27, 28), at(28, 28), at(35, 35), at(36, 35)].join(" ")).toBe(
+      `${NONE} 255,0,0 255,0,0 ${NONE}`,
+    );
+    const large = boxed(halves(200), { fit: "none" });
+    expect([large(16, 16), large(31, 47), large(32, 16), large(48, 16)].join(" ")).toBe(
+      `255,0,0 255,0,0 0,0,255 ${NONE}`,
+    );
+    const down = boxed(halves(200), { fit: "scale-down" });
+    expect([down(16, 23), down(16, 24)].join(" ")).toBe(`${NONE} 255,0,0`);
+  });
+
+  it("rounds the box's corners", () => {
+    const at = boxed(halves(8), { fit: "cover", radius: { topLeft: 12.0 } });
+    expect([at(17, 17), at(46, 17), at(20, 28)].join(" ")).toBe(`${NONE} 0,0,255 255,0,0`);
+  });
+
+  it("a tint colours it by its alpha; opacity fades it", () => {
+    const icon = made(8, 8, (x, _) => (x < 4 ? BLACK : { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
+    const at = boxed(icon, { tint: GREEN });
+    expect([at(16, 16), at(47, 16)].join(" ")).toBe(`0,255,0 ${NONE}`);
+    expect(boxed(icon, { tint: rgb(0x00ff00, 0.4) })(16, 16)).toBe("153,255,153");
+    expect(boxed(icon, { opacity: 0.4 })(16, 16)).toBe("153,153,153");
+    expect(boxed(icon, { opacity: 0.5, tint: rgb(0x00ff00, 0.4) })(16, 16)).toBe("204,255,204");
+  });
+
+  it("its alpha is not multiplied in: a see-through edge has no dark line", () => {
+    const edge = made(2, 1, (x, _) => (x < 1 ? RED : rgb(0x0000ff, 0.0)));
+    const at = boxed(edge, {});
+    for (let x: i64 = 16; x < 48; x++) {
+      expect(at(x, 20).startsWith("255,")).toBe(true);
+    }
+    expect(boxed(made(1, 1, () => rgb(0x808080, 0.4)), {})(20, 20)).toBe("204,204,204");
+    const ready = new Image(1, 1, [100, 0, 0, 100], { premultiplied: true });
+    expect(boxed(ready, {})(20, 20)).toBe("255,155,155");
+  });
+
+  it("neighbours in the atlas don't show at the edges of a stretched one", () => {
+    const [a, b, c] = [made(8, 8, () => RED), made(8, 8, () => GREEN), made(8, 8, () => BLUE)];
+    const at = draw((s) => {
+      s.image(a, 0.0, 0.0, 8.0, 8.0);
+      s.image(b, 16.0, 16.0, 32.0, 32.0);
+      s.image(c, 0.0, 8.0, 8.0, 8.0);
+    });
+    for (let i: i64 = 16; i < 48; i++) {
+      expect([at(i, 16), at(i, 47), at(16, i), at(47, i)].join(" ")).toBe(
+        "0,255,0 0,255,0 0,255,0 0,255,0",
+      );
+    }
+  });
+
+  it("made smaller, all its pixels count", () => {
+    const checks = made(256, 256, (x, y) => ((x / 2 + y) % 4 === 0 ? BLACK : WHITE));
+    const at = boxed(checks, {});
+    for (let i: i64 = 17; i < 47; i++) {
+      expect(at(i, 63 - i)).toBe("191,191,191");
+    }
+  });
+
+  it("small ones, text and boxes are one draw call; so is one large one, two are not", () => {
+    const [small, tiny] = [halves(8), halves(4)];
+    const [large, other] = [halves(200), made(300, 4, () => GREEN)];
+    const count = (fill: (s: Scene) => void) => {
+      const scene = new Scene();
+      scene.begin(64.0, 64.0, 1.0);
+      fill(scene);
+      scene.finish();
+      return scene.batches.length;
+    };
+    const t = shape("a 🎉", font());
+    expect(
+      count((s) => {
+        s.image(small, 0.0, 0.0, 8.0, 8.0);
+        s.text(t, 0.0, 0.0, BLACK);
+        s.image(large, 0.0, 0.0, 8.0, 8.0);
+        s.image(tiny, 0.0, 0.0, 8.0, 8.0);
+        s.box(0.0, 0.0, 9.0, 9.0, RED, { gradient: linearGradient(0.0, [{ color: RED }]) });
+        s.image(large, 9.0, 0.0, 8.0, 8.0);
+      }),
+    ).toBe(1);
+    const two = (s: Scene) => {
+      s.image(large, 0.0, 0.0, 32.0, 32.0);
+      s.image(other, 8.0, 8.0, 32.0, 32.0);
+      s.rect(20.0, 20.0, 4.0, 4.0, BLACK);
+      s.image(large, 30.0, 30.0, 32.0, 32.0);
+    };
+    expect(count(two)).toBe(3);
+    const at = draw(two);
+    expect([at(4, 4), at(10, 10), at(21, 21), at(33, 33)].join(" ")).toBe(
+      "255,0,0 0,255,0 0,0,0 255,0,0",
+    );
+  });
+
+  it("a frame after another draws the same, also when an image has gone", () => {
+    const [a, b] = [halves(200), halves(201)];
+    const at = draw((s) => s.image(a, 0.0, 0.0, 64.0, 64.0));
+    expect(at(4, 4)).toBe("255,0,0");
+    a.dispose();
+    a.dispose();
+    expect(draw((s) => s.image(b, 0.0, 0.0, 64.0, 64.0))(4, 4)).toBe("255,0,0");
+    expect(() => draw((s) => s.image(a, 0.0, 0.0, 64.0, 64.0))).toThrow("disposed");
+  });
+
+  it("refuses a size it can't have", () => {
+    expect(() => new Image(2, 2, [0, 0, 0, 0])).toThrow("4 bytes for 2x2 pixels");
+    expect(() => new Image(0, 2, [])).toThrow("0x2");
+    expect(() => new Image(8193, 1, new Array<u8>(8193 * 4).fill(0))).toThrow("8193x1");
+  });
+
+  it("looks as it did", async () => {
+    // A landscape: sky, a sun, hills. The same picture small, for the atlas, and large.
+    const land = (w: i64, h: i64) => made(w, h, (px, py) => {
+      const [x, y] = [(px as f64) / (w as f64), (py as f64) / (h as f64)];
+      if (y > 0.7 + 0.12 * Math.sin(x * 9.0)) {
+        return rgb(0x2f7d4f);
+      }
+      return Math.hypot((x - 0.7) * 1.5, y - 0.3) < 0.14
+        ? rgb(0xf5c542)
+        : { r: 0.35 + y * 0.5, g: 0.6 + y * 0.3, b: 0.95, a: 1.0 };
+    });
+    const [small, large] = [land(120, 80), land(600, 400)];
+    const ring = made(64, 64, (x, y) => {
+      const d = Math.hypot((x as f64) - 31.5, (y as f64) - 31.5);
+      return { r: 0.0, g: 0.0, b: 0.0, a: Math.max(0.0, Math.min(1.0, 8.0 - Math.abs(d - 22.0))) };
+    });
+    const picture = paint(400, 2.0, (s) => {
+      const fits: ("fill" | "contain" | "cover" | "none")[] = ["fill", "contain", "cover", "none"];
+      let x = 8.0;
+      for (const fit of fits) {
+        for (const [image, y] of [
+          [small, 8.0],
+          [large, 64.0],
+        ] as [Image, f64][]) {
+          s.rect(x, y, 40.0, 48.0, rgb(0xe6e8ee), 8.0);
+          s.image(image, x, y, 40.0, 48.0, { fit, radius: 8.0 });
+        }
+        x += 48.0;
+      }
+      s.image(large, 8.0, 124.0, 64.0, 64.0, { fit: "cover", radius: 32.0 });
+      s.image(ring, 84.0, 124.0, 32.0, 32.0);
+      s.image(ring, 84.0, 160.0, 24.0, 24.0, { tint: rgb(0x2f6fed) });
+      s.image(ring, 124.0, 124.0, 64.0, 64.0, { tint: rgb(0xd0408f), opacity: 0.5 });
+    });
+    expect(await golden("tests/golden/images.png", picture)).toBe("");
+    expect(errorCount()).toBe(0);
+  });
+});
