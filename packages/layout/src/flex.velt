@@ -2,7 +2,8 @@
 // how they share the room, and where they go. And absolute children.
 
 import { placeAbsolute } from "./absolute";
-import { FOLLOWS, GIVEN, Item, NO_BASE } from "./memo";
+import { FOLLOWS, GIVEN, Item, Memo, NO_BASE, Past, RUN } from "./memo";
+import { size } from "./sane";
 import {
   across,
   asks,
@@ -14,6 +15,7 @@ import {
   firstBox,
   fitWidth,
   heightOf,
+  highFor,
   marginBottom,
   marginLeft,
   marginRight,
@@ -26,6 +28,7 @@ import {
   stretches,
   textSize,
   widthAt,
+  wideFor,
   widthOf,
 } from "./size";
 import { LayoutStyle } from "./style";
@@ -50,7 +53,7 @@ export function heightAt(t: Tree, id: i32, width: f64, min: f64, max: f64, measu
     m.autoContent = h;
     m.autoHeight = Math.max(down(t.style[id]), clamp(h, min, max));
   } else {
-    flex(t, id, width, -1.0, FOLLOWS, min, max, measure);
+    run(t, id, width, -1.0, FOLLOWS, min, max, false, measure);
     m.autoRun = m.run;
   }
   m.autoWidth = width;
@@ -64,7 +67,7 @@ export function heightAt(t: Tree, id: i32, width: f64, min: f64, max: f64, measu
  */
 export function ratioHeight(t: Tree, id: i32, width: f64, measure: Measure): f64 {
   const s = t.style[id];
-  const h = width / s.aspect;
+  const h = highFor(s, width);
   if (s.minHeight.unit !== 0 || cuts(s)) {
     return h;
   }
@@ -72,17 +75,22 @@ export function ratioHeight(t: Tree, id: i32, width: f64, measure: Measure): f64
     return Math.max(h, textSize(t, id, width, measure)[1]);
   }
   const high = Math.max(h, down(s));
-  place(t, id, width, high, high - down(s), measure);
+  place(t, id, width, high, high - down(s), false, measure);
   return Math.max(h, t.memo[id].content);
 }
 
-/** Gives `id` its box, and places its children in it. `whole`: what a share of its height is of. */
+/**
+ * Gives `id` its box, and places its children in it. `whole`: what a share of its height is of.
+ * `final`: this is where it stays. Otherwise its parent only asks what the box would be like, and when
+ * that is remembered its children stay where they are, with `memo`'s `width` below 0.
+ */
 export function place(
   t: Tree,
   id: i32,
   width: f64,
   height: f64,
   whole: f64,
+  final: bool,
   measure: Measure,
 ): void {
   t.width[id] = width;
@@ -94,7 +102,8 @@ export function place(
   if (t.measured[id]) {
     m.width = width;
     m.height = height;
-    m.base = t.baseline[id] >= 0.0 ? t.style[id].paddingTop + t.baseline[id] : NO_BASE;
+    const line = t.baseline[id];
+    m.base = line >= 0.0 ? t.style[id].paddingTop + size(line) : NO_BASE;
     m.base = m.base > height && cuts(t.style[id]) ? height : m.base;
     t.contentWidth[id] = width;
     t.contentHeight[id] = height;
@@ -103,12 +112,86 @@ export function place(
   if (whole === FOLLOWS) {
     // The same run that gave this height, if that is still known.
     const again = m.autoWidth === width && m.autoHeight === height;
-    const [min, max] = again ? [m.autoMin, m.autoMax] : [height, height];
-    m.autoWidth = again ? -1.0 : m.autoWidth;
-    heightAt(t, id, width, min, max, measure);
+    const min = again ? m.autoMin : height;
+    const max = again ? m.autoMax : height;
+    asks(t, id, m.autoWidth >= 0.0 && !again);
+    run(t, id, width, -1.0, FOLLOWS, min, max, final, measure);
+    m.autoRun = m.run;
+    m.autoWidth = width;
+    m.autoMin = min;
+    m.autoMax = max;
   } else {
-    flex(t, id, width, height, whole, -1.0, -1.0, measure);
+    run(t, id, width, height, whole, -1.0, -1.0, final, measure);
   }
+}
+
+/** `flex`, or what it gave the last time it was asked the same. */
+function run(
+  t: Tree,
+  id: i32,
+  width: f64,
+  height: f64,
+  whole: f64,
+  min: f64,
+  max: f64,
+  final: bool,
+  measure: Measure,
+): void {
+  if (!final && recall(t.memo[id], width, height, whole, min, max)) {
+    return;
+  }
+  t.memo[id].count(t.before);
+  flex(t, id, width, height, whole, min, max, final, measure);
+  record(t.memo[id], width, height, whole, min, max);
+}
+
+// (These two apart, as what `run` needs of the stack is needed at every level of the tree.)
+
+/** Puts back what `flex` gave for this, if that is remembered. */
+function recall(m: Memo, width: f64, height: f64, whole: f64, min: f64, max: f64): bool {
+  const past = m.past;
+  if (past === null) {
+    return false;
+  }
+  for (const p of past) {
+    if (
+      p.what === RUN &&
+      p.a === width &&
+      p.b === height &&
+      p.c === whole &&
+      p.d === min &&
+      p.e === max
+    ) {
+      m.width = -1.0;
+      m.height = p.height;
+      m.base = p.base;
+      m.leansHeight = p.leans;
+      m.content = p.size;
+      if (height < 0.0) {
+        m.autoContent = p.size;
+        m.autoHeight = p.height;
+      }
+      return true;
+    }
+  }
+  return false;
+}
+
+function record(m: Memo, width: f64, height: f64, whole: f64, min: f64, max: f64): void {
+  if (m.past === null) {
+    return;
+  }
+  const p = new Past();
+  p.a = width;
+  p.b = height;
+  p.c = whole;
+  p.d = min;
+  p.e = max;
+  p.size = m.content;
+  p.height = m.height;
+  p.base = m.base;
+  p.leans = m.leansHeight;
+  m.keep(p);
 }
 
 /** The width of a wrapping column's columns together, in a box `within` high inside. */
@@ -236,7 +319,7 @@ function sizeRowItem(
   let b = said(s, own, width);
   const explicit = b >= 0.0 && s.basis.unit !== 0;
   if (b < 0.0) {
-    b = s.aspect > 0.0 && h >= 0.0 ? h * s.aspect : widthAt(t, k, h, shareOf, true, measure);
+    b = s.aspect > 0.0 && h >= 0.0 ? wideFor(s, h) : widthAt(t, k, h, shareOf, true, measure);
   }
   it.basis = Math.max(b, it.pads);
   it.max = resolve(s.maxWidth, width);
@@ -325,7 +408,7 @@ function sizeColumnItem(
   const min = resolve(s.minHeight, height);
   if (b < 0.0) {
     if (s.aspect > 0.0) {
-      b = it.cross / s.aspect;
+      b = highFor(s, it.cross);
     } else {
       // Where its columns end counts here already, unless that is a share of this height.
       heightAt(t, it.id, it.cross, -1.0, wraps(s) ? resolve(s.maxHeight, -1.0) : -1.0, measure);
@@ -364,19 +447,19 @@ function leastColumn(
   it.minLater = false;
   // Its own height, or the one its aspect ratio gives, is where its columns end.
   const own = resolve(s.height, height);
-  const end = own >= 0.0 ? heightOf(s, own, height) : s.aspect > 0.0 ? it.cross / s.aspect : -1.0;
+  const end = own >= 0.0 ? heightOf(s, own, height) : s.aspect > 0.0 ? highFor(s, it.cross) : -1.0;
   heightAt(t, it.id, it.cross, -1.0, wraps(s) ? end : -1.0, measure);
   let least = t.memo[it.id].autoContent;
   if (s.aspect > 0.0) {
     // Its own height doesn't count here, so its width isn't the one that follows from it.
     const w = own >= 0.0 ? columnItemWidth(t, i, width, -1.0, oneLine, height, measure) : it.cross;
-    least = Math.max(least, w / s.aspect);
+    least = Math.max(least, highFor(s, w));
     const all = width < Infinity ? width : -1.0;
     const [a, b] = [resolve(s.minWidth, all), resolve(s.maxWidth, all)];
-    least = clamp(least, a / s.aspect, b / s.aspect);
+    least = clamp(least, highFor(s, a), highFor(s, b));
   }
   // A share of an unknown height is no height, but the ratio's does then.
-  const says = own < 0.0 && s.height.unit === 2 && s.aspect > 0.0 ? it.cross / s.aspect : own;
+  const says = own < 0.0 && s.height.unit === 2 && s.aspect > 0.0 ? highFor(s, it.cross) : own;
   least = says >= 0.0 ? Math.min(says, least) : least;
   it.min = Math.max(it.pads, clamp(least, -1.0, it.max));
 }
@@ -454,7 +537,8 @@ function share(t: Tree, from: i64, to: i64, room: f64, grow: bool): void {
         const size = it.basis + (weight > 0.0 ? free * part / weight : 0.0);
         const low = it.main > size;
         const high = it.main < size;
-        it.frozen = Math.abs(over) < 1e-9 || (over > 0.0 ? low : high);
+        // (Asked so that a NaN would freeze them all: this must end whatever got in.)
+        it.frozen = !(Math.abs(over) >= 1e-9) || (over > 0.0 ? low : high);
       }
     }
   }
@@ -496,6 +580,7 @@ function flex(
   whole: f64,
   min: f64,
   max: f64,
+  final: bool,
   measure: Measure,
 ): void {
   t.visits += 1;
@@ -535,6 +620,8 @@ function flex(
     const ks = t.style[t.items[i].id];
     leans =
       leans ||
+      // (How wide it wants to be may follow from the height it is stretched to.)
+      t.memo[t.items[i].id].leans ||
       ks.aspect > 0.0 ||
       ks.height.unit === 2 ||
       ks.minHeight.unit === 2 ||
@@ -615,7 +702,7 @@ function flex(
       [at, between] = spread(s.alignContent - 1, free, lines, s.wrapReverse);
     }
   }
-  let [base, based] = [NO_BASE, false];
+  let [base, based, placed] = [NO_BASE, false, true];
   let [farX, farY] = [0.0, 0.0];
   for (let i = from; i < to; i = t.items[i].end) {
     const end = t.items[i].end;
@@ -668,9 +755,11 @@ function flex(
       t.x[kid] = s.paddingLeft + (row ? mainAt : crossAt);
       t.y[kid] = s.paddingTop + (row ? crossAt : mainAt);
       const inner = row || it.whole < 0.0 ? it.whole : Math.max(0.0, h - down(ks));
-      place(t, kid, w, h, inner, measure);
+      place(t, kid, w, h, inner, final, measure);
       const km = t.memo[kid];
-      leans = leans || !row && km.leansHeight;
+      placed = placed && km.width >= 0.0;
+      // (Its automatic minimum may have been asked since the check above.)
+      leans = leans || km.leans || !row && km.leansHeight;
       // The baseline of its first line, wherever that is, and there of an item aligned by it.
       const aligned = row && it.align === 4;
       if (
@@ -687,7 +776,6 @@ function flex(
     at += line + lineGap + between;
   }
   t.used = from;
-  m.width = width;
   m.height = high + padY;
   m.whole = whole;
   m.leansHeight = leans;
@@ -702,10 +790,12 @@ function flex(
   if (loose) {
     for (let k = firstBox(t, id); k !== NONE; k = nextBox(t, id, k)) {
       if (t.style[k].absolute) {
-        placeAbsolute(t, id, k, width, m.height, measure);
+        placeAbsolute(t, id, k, width, m.height, final, measure);
+        placed = placed && t.memo[k].width >= 0.0;
       }
     }
   }
+  m.width = placed ? width : -1.0;
 }
 
 /** What the items of the line that starts at `i` take, as large as they want to be. */
@@ -747,7 +837,7 @@ function crossSize(
   if (s.aspect > 0.0) {
     const h = ratioHeight(t, it.id, it.main, measure);
     it.cross = heightOf(s, h, shareOf);
-    it.whole = Math.max(0.0, heightOf(s, it.main / s.aspect, shareOf) - down(s));
+    it.whole = Math.max(0.0, heightOf(s, highFor(s, it.main), shareOf) - down(s));
     return;
   }
   heightAt(t, it.id, it.main, min, max, measure);
@@ -757,7 +847,7 @@ function crossSize(
 /** From the top of the item's box to its baseline: its children are placed to know. */
 function baselineOf(t: Tree, i: i64, measure: Measure): f64 {
   const it = t.items[i];
-  place(t, it.id, it.main, it.cross, it.whole, measure);
+  place(t, it.id, it.main, it.cross, it.whole, false, measure);
   const b = t.memo[it.id].base;
   return b !== NO_BASE ? b : it.cross;
 }

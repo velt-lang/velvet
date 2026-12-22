@@ -1,7 +1,8 @@
 // layout (internal): lengths, and how wide a node's content wants to be.
 
 import { columnsWidth } from "./flex";
-import { Memo } from "./memo";
+import { FIT, LEAST_WIDE, Memo, MOST_WIDE, Past } from "./memo";
+import { MOST, size } from "./sane";
 import { Dim, LayoutStyle } from "./style";
 import { NONE, Tree } from "./tree";
 
@@ -16,13 +17,26 @@ export function resolve(d: Dim, whole: f64): f64 {
   if (d.unit === 1) {
     return d.value;
   }
-  return d.unit === 2 && whole >= 0.0 ? d.value * whole : -1.0;
+  if (d.unit !== 2 || whole < 0.0) {
+    return -1.0;
+  }
+  // (Shares of shares may grow without end.)
+  return Math.max(-MOST, Math.min(d.value * whole, MOST));
 }
 
 /** `value` between two limits; below 0: no limit. The lower one wins. */
 export function clamp(value: f64, min: f64, max: f64): f64 {
   const v = max >= 0.0 && value > max ? max : value;
   return v < min ? min : v;
+}
+
+/** The width that goes with `height` by the aspect ratio, and the height that goes with `width`. */
+export function wideFor(s: LayoutStyle, height: f64): f64 {
+  return Math.min(height * s.aspect, MOST);
+}
+
+export function highFor(s: LayoutStyle, width: f64): f64 {
+  return Math.min(width / s.aspect, MOST);
 }
 
 export function across(s: LayoutStyle): f64 {
@@ -109,23 +123,39 @@ export function textSize(t: Tree, id: i32, width: f64, measure: Measure): [f64, 
   if (m.most >= 0.0 && width >= m.most) {
     return [m.most, m.mostTall + high];
   }
-  const [a, b] = [m.fit, m.fitBefore];
-  if (room >= a.low && room <= a.high) {
-    return [a.wide + pads, a.tall + high];
+  if (room >= m.aLow && room <= m.aHigh) {
+    return [m.aWide + pads, m.aTall + high];
   }
-  if (room >= b.low && room <= b.high) {
-    return [b.wide + pads, b.tall + high];
+  if (room >= m.bLow && room <= m.bHigh) {
+    return [m.bWide + pads, m.bTall + high];
+  }
+  const past = m.past;
+  if (past !== null) {
+    for (const p of past) {
+      if (p.what === FIT && room >= p.a && room <= p.b) {
+        return [p.size + pads, p.height + high];
+      }
+    }
+  }
+  m.count(t.before);
+  t.runs += 1;
+  m.run = t.runs;
+  if (m.past !== null && m.bHigh >= 0.0) {
+    const p = new Past();
+    [p.what, p.a, p.b, p.size, p.height] = [FIT, m.bLow, m.bHigh, m.bWide, m.bTall];
+    m.keep(p);
   }
   t.visits += 1;
-  const [w, h] = measure(id, room);
-  b.low = a.low;
-  b.high = a.high;
-  b.wide = a.wide;
-  b.tall = a.tall;
-  a.low = Math.min(w, room);
-  a.high = room;
-  a.wide = w;
-  a.tall = h;
+  const [wide, tall] = measure(id, room);
+  const [w, h] = [size(wide), size(tall)];
+  m.bLow = m.aLow;
+  m.bHigh = m.aHigh;
+  m.bWide = m.aWide;
+  m.bTall = m.aTall;
+  m.aLow = Math.min(w, room);
+  m.aHigh = room;
+  m.aWide = w;
+  m.aTall = h;
   return [w + pads, h + high];
 }
 
@@ -136,6 +166,8 @@ export function textSize(t: Tree, id: i32, width: f64, measure: Measure): [f64, 
 export function contentWidth(t: Tree, id: i32, most: bool, within: f64, measure: Measure): f64 {
   const m = memo(t, id);
   if (m.leans && m.within !== within) {
+    keepWidth(m, MOST_WIDE, m.most);
+    keepWidth(m, LEAST_WIDE, m.least);
     m.least = -1.0;
     m.most = -1.0;
     m.leans = false;
@@ -144,14 +176,25 @@ export function contentWidth(t: Tree, id: i32, most: bool, within: f64, measure:
   if (known >= 0.0) {
     return known;
   }
+  const past = m.pastWidth(most ? MOST_WIDE : LEAST_WIDE, within);
+  if (past >= 0.0) {
+    m.leans = true;
+    m.within = within;
+    if (most) {
+      m.most = past;
+    } else {
+      m.least = past;
+    }
+    return past;
+  }
   t.visits += 1;
   const s = t.style[id];
   let w = 0.0;
   if (t.measured[id]) {
     const [wide, high] = measure(id, most ? Infinity : 0.0);
-    w = wide;
+    w = size(wide);
     if (most) {
-      m.mostTall = high;
+      m.mostTall = size(high);
     }
   } else if (most && !s.row && (s.wrap || s.wrapReverse)) {
     m.leans = true;
@@ -188,6 +231,14 @@ export function contentWidth(t: Tree, id: i32, most: bool, within: f64, measure:
   }
   m.within = within;
   return w;
+}
+
+function keepWidth(m: Memo, what: i32, width: f64): void {
+  if (width >= 0.0 && m.pastWidth(what, m.within) < 0.0) {
+    const p = new Past();
+    [p.what, p.a, p.size] = [what, m.within, width];
+    m.keep(p);
+  }
 }
 
 /** What the child `k` adds to `contentWidth`, its margins included (9.9.3). */
@@ -269,7 +320,7 @@ export function widthAt(
   }
 
   if (height >= 0.0) {
-    const w = height * s.aspect;
+    const w = wideFor(s, height);
     if (s.height.unit === 0 || s.minWidth.unit !== 0 || cuts(s)) {
       return w;
     }
@@ -306,18 +357,20 @@ export function marginBottom(s: LayoutStyle): f64 {
 }
 
 /**
- * The width `id` takes by itself with `room` for it: its content's, but no more than there is, and
+ * The width `id` takes by itself with `space` for it: its content's, but no more than there is, and
  * what the limits of its height (shares of them of `whole`) allow by its aspect ratio.
  */
 export function fitWidth(
   t: Tree,
   id: i32,
-  room: f64,
+  space: f64,
   within: f64,
   whole: f64,
   measure: Measure,
 ): f64 {
   const m = memo(t, id);
+  // (Below 0 would be read as never asked.)
+  const room = Math.max(0.0, space);
   let w = contentWidth(t, id, true, within, measure);
   if (w > room) {
     // A line of text wider than the room is a word that can't break: that is its least width too.
@@ -336,6 +389,6 @@ export function fitWidth(
 
 /** `w` within what the limits of the height allow by the aspect ratio. */
 export function ratioLimits(s: LayoutStyle, w: f64, whole: f64): f64 {
-  const low = Math.max(resolve(s.minHeight, whole), down(s)) * s.aspect;
-  return clamp(w, low, resolve(s.maxHeight, whole) * s.aspect);
+  const low = wideFor(s, Math.max(resolve(s.minHeight, whole), down(s)));
+  return clamp(w, low, wideFor(s, resolve(s.maxHeight, whole)));
 }
