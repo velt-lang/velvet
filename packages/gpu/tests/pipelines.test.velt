@@ -11,12 +11,14 @@ import {
   Format,
   Pass,
   Pipeline,
+  PipelineOptions,
   Sampler,
   ShaderError,
   shaderPart,
   Shape,
   StencilOp,
   submit,
+  TargetOptions,
   Texture,
   TextureUse,
 } from "../src/lib";
@@ -173,6 +175,98 @@ struct Out { @location(0) a: vec4f, @location(1) b: vec4f, @location(2) c: vec4f
     expect(errorCount()).toBe(before);
   });
 
+  drawn("stencil: only some bits are changed, and a triangle's back has its own steps", () => {
+    const before = errorCount();
+    const color = Texture.create(4, 4, Format.Rgba8, TARGET);
+    const depth = Texture.create(4, 4, Format.Depth24Stencil8, TextureUse.Target);
+    const common = { format: Format.Rgba8, depthFormat: Format.Depth24Stencil8 };
+    const mark = Pipeline.render(PLAIN, {
+      ...common,
+      targets: [{ format: Format.Rgba8, write: false }],
+      stencil: { pass: StencilOp.Zero },
+      stencilBack: { pass: StencilOp.Replace },
+      stencilWrite: 6,
+    });
+    const equal = Pipeline.render(PLAIN, {
+      ...common,
+      strip: true,
+      stencil: { compare: Compare.Equal },
+    });
+    const shapes = storage([
+      [0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0],
+      [0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0],
+      [0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0],
+    ]);
+    const pass = new Pass({ color, depth, clear: BLACK, clearDepth: 1.0, clearStencil: 9 });
+    // The upper left half, from its corner clockwise: we see its back.
+    pass.pipeline(mark);
+    pass.bind(0, mark.bind(0, [shapes]));
+    pass.stencil(255);
+    pass.draw(3);
+    pass.pipeline(equal);
+    pass.bind(0, equal.bind(0, [shapes]));
+    pass.stencil(9);
+    pass.draw(4, 1, 0, 1);
+    // 9 is 1001; with the bits of 6 set, 1111.
+    pass.stencil(15);
+    pass.draw(4, 1, 0, 2);
+    pass.end();
+    submit();
+    expect(pixel(color, 0, 0)).toBe("0,255,0,255");
+    expect(pixel(color, 3, 3)).toBe("255,0,0,255");
+    expect(errorCount()).toBe(before);
+  });
+
+  drawn("depth is moved by a bias, and by the slope", () => {
+    const before = errorCount();
+    const color = Texture.create(4, 4, Format.Rgba8, TARGET);
+    const depth = Texture.create(4, 4, Format.Depth32f, TextureUse.Target);
+    // A plane from depth 0.25 at the left to 0.75 at the right, in the colour of its number.
+    const plane = `
+struct V { @builtin(position) pos: vec4f, @location(0) @interpolate(flat) i: u32 }
+@vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> V {
+  let p = vec2f(f32(v & 1u), f32(v >> 1u));
+  return V(vec4f(p * 2.0 - 1.0, 0.25 + p.x * 0.5, 1.0), i);
+}
+@fragment fn fs(in: V) -> @location(0) vec4f { return vec4f(f32(in.i), 1.0 - f32(in.i), 0.0, 1.0); }`;
+    const common = { format: Format.Rgba8, strip: true, depthFormat: Format.Depth32f };
+    const less = { ...common, depthCompare: Compare.Less, depthWrite: true };
+    const seen = (second: PipelineOptions): string => {
+      const pass = new Pass({ color, depth, clear: BLACK, clearDepth: 1.0 });
+      pass.pipeline(Pipeline.render(plane, less));
+      pass.draw(4);
+      pass.pipeline(Pipeline.render(plane, second));
+      pass.draw(4, 1, 0, 1);
+      pass.end();
+      submit();
+      return pixel(color, 1, 1);
+    };
+    // The same plane again is not nearer; moved by either it is.
+    expect(seen(less)).toBe("0,255,0,255");
+    expect(seen({ ...less, depthBias: -64 })).toBe("255,0,0,255");
+    expect(seen({ ...less, depthBiasSlope: -1.0 })).toBe("255,0,0,255");
+    expect(seen({ ...less, depthBias: 64 })).toBe("0,255,0,255");
+    expect(errorCount()).toBe(before);
+  });
+
+  drawn("blending: over, added, multiplied, or not at all", () => {
+    const color = Texture.create(4, 4, Format.Rgba8, TARGET);
+    const seen = (blend: i32): string => {
+      const p = Pipeline.render(PLAIN, { format: Format.Rgba8, strip: true, blend });
+      const pass = new Pass({ color, clear: { r: 0.6, g: 0.2, b: 0.0, a: 1.0 } });
+      pass.pipeline(p);
+      pass.bind(0, p.bind(0, [storage([[0.0, 0.0, 0.0, 1.0, 0.2, 0.4, 0.0, 0.6]])]));
+      pass.draw(4);
+      pass.end();
+      submit();
+      return pixel(color, 1, 1);
+    };
+    expect(seen(Blend.None)).toBe("51,102,0,153");
+    expect(seen(Blend.Over)).toBe("112,122,0,255");
+    expect(seen(Blend.Add)).toBe("204,153,0,255");
+    expect(seen(Blend.Multiply)).toBe("92,41,0,255");
+  });
+
   drawn("a viewport draws the whole into a part of the target", () => {
     const color = Texture.create(4, 4, Format.Rgba8, TARGET);
     const p = Pipeline.render(PLAIN, { format: Format.Rgba8, strip: true });
@@ -210,6 +304,17 @@ describe("making pipelines", () => {
     expect(a === Pipeline.render(`${PLAIN} // other`, { format: Format.Rgba8, strip: true })).toBe(
       false,
     );
+    const depth = { depthFormat: Format.Depth32f, format: Format.Rgba8 };
+    const flat = Pipeline.render(PLAIN, depth);
+    expect(flat === Pipeline.render(PLAIN, { ...depth, depthBias: 1 })).toBe(false);
+    expect(flat === Pipeline.render(PLAIN, { ...depth, depthBiasSlope: 1.0 })).toBe(false);
+    // What `targets` takes the place of is no difference.
+    const targets: TargetOptions[] = [{ format: Format.Rgba8 }];
+    const own = Pipeline.render(PLAIN, { targets });
+    expect(own === Pipeline.render(PLAIN, { targets, format: Format.R8, blend: Blend.Add })).toBe(
+      true,
+    );
+    expect(own === Pipeline.render(PLAIN, { targets: [{ format: Format.Bgra8 }] })).toBe(false);
     const c = "@compute @workgroup_size(1) fn a() {} @compute @workgroup_size(1) fn b() {}";
     expect(Pipeline.compute(c, "a") === Pipeline.compute(c, "a")).toBe(true);
     expect(Pipeline.compute(c, "a") === Pipeline.compute(c, "b")).toBe(false);
@@ -284,7 +389,10 @@ describe("making pipelines", () => {
 describe("shader parts and errors", () => {
   drawn("includes a part once, also through another part", () => {
     shaderPart("test/one.wgsl", "const ONE = 1.0;");
-    shaderPart("test/two.wgsl", '#include "test/one.wgsl"\nfn two() -> f32 { return ONE + ONE; }');
+    shaderPart(
+      "test/two.wgsl",
+      '#include "test/one.wgsl" // ONE\nfn two() -> f32 { return ONE + ONE; }',
+    );
     const out = new Buffer(16, BufferUse.Storage | BufferUse.Read);
     const p = Pipeline.compute(`#include "test/one.wgsl"
 #include "test/two.wgsl"
@@ -312,6 +420,23 @@ describe("shader parts and errors", () => {
     e = shaderError(wgsl.replace("return vec4f(broken())", "return broken()"), "scene.wgsl");
     expect(`${e?.file}:${e?.line}:${e?.column}`).toBe("scene.wgsl:3:54");
     expect(e?.message ?? "").toContain("does not match the declared return type");
+  });
+
+  onlyGpu("an error of types is where it is, not where its function begins", () => {
+    const at = (body: string): string => {
+      const e = shaderError(`fn f(x: f32) {}\nfn a() -> f32 {\n${body}\n}`, "a.wgsl");
+      return `${e?.line}:${e?.column} ${e?.message ?? ""}`;
+    };
+    let why = at("  let x = 1u + 2.5f;\n  return 1.0;");
+    expect(why.slice(0, 5)).toBe("3:11 ");
+    expect(why).toContain("a.wgsl:3:11: ");
+    // The last of naga's reasons is the one that helps.
+    expect(why).toContain("Operation Add can't work with");
+    expect(why).toContain("\n      let x = 1u + 2.5f;\n              ^");
+    why = at("\tlet q = 1.0;\n\t\treturn 2u;");
+    expect(why.slice(0, 5)).toBe("4:10 ");
+    expect(why).toContain("does not match the declared return type");
+    expect(at("\n\n  f(1u);\n  return 1.0;").slice(0, 4)).toBe("5:3 ");
   });
 
   it("a part nobody gave is an error with its place", () => {

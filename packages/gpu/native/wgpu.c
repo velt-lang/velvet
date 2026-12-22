@@ -10,6 +10,7 @@
 #include <time.h>
 
 #include "functions.h"
+#include "wgsl.h"
 
 #ifdef __APPLE__
 // mac/metal.m
@@ -21,13 +22,19 @@ static vgpu_functions w;
 
 #define MAX_TARGETS 8
 
-struct vgpu_buffer { WGPUBuffer buffer; uint64_t size; };
+struct vgpu_buffer {
+  WGPUBuffer buffer;
+  uint64_t size; // as asked for, in whole fours; WebGPU's is 4 when this is 0
+  int32_t usage, generation;
+};
 // `view` is what shaders see, `target` what passes draw into: the first level and layer. They are the same
 // where there is only one.
 struct vgpu_texture {
   WGPUTexture texture;
   WGPUTextureView view, target;
-  int32_t width, height, format, owned, mip, layer;
+  int32_t width, height, format, mip, layer;
+  int32_t borrowed; // a surface's frame, or a view of one: `texture` is the surface's to release
+  int32_t usage, samples, generation;
 };
 struct vgpu_read {
   WGPUBuffer staging;
@@ -63,6 +70,7 @@ static char adapter_name[256];
 static _Atomic int64_t errors;
 static _Atomic int lost;
 static int32_t generation;
+static int32_t encoders; // so far
 static uint32_t largest; // side of a texture
 static char lost_why[1024]; // under `losing`
 static pthread_mutex_t losing = PTHREAD_MUTEX_INITIALIZER;
@@ -79,6 +87,13 @@ static void fail_text(const char *what, const char *why) {
   fail(what, (WGPUStringView){why, why ? strlen(why) : 0});
 }
 static WGPUStringView view(const char *s) { return (WGPUStringView){s, WGPU_STRLEN}; }
+
+// Whether `v` is none of the first `count` of its kind (names of types.velt), which `vgpu_error` then says.
+static int unknown(int32_t v, int32_t count, const char *kind) {
+  if (v >= 0 && v < count) return 0;
+  snprintf(error, sizeof error, "%d is no %s", v, kind);
+  return 1;
+}
 
 static void on_error(WGPUDevice const *d, WGPUErrorType type, WGPUStringView message, void *a, void *b) {
   (void)d; (void)type; (void)a; (void)b;
@@ -231,17 +246,40 @@ void vgpu_lose(void) {
   w.DeviceDestroy(device);
   lose("it was given up");
 }
+// Lost devices whose work isn't done: it keeps the memory it uses until someone looks whether it is. None is
+// released: that waits for its work, for ever if the GPU doesn't answer, and jobs may still have it.
+static WGPUDevice left[8];
+static void look_back(void) {
+  for (size_t i = 0; i < sizeof left / sizeof *left; i++) {
+    if (left[i] && w.DevicePoll(left[i], 0, NULL)) left[i] = NULL;
+  }
+}
+static void leave(WGPUDevice d) {
+  look_back();
+  for (size_t i = 0; i < sizeof left / sizeof *left; i++) {
+    if (left[i]) continue;
+    left[i] = d;
+    return;
+  }
+}
 int32_t vgpu_reopen(void) {
   if (!lost) return 0;
-  // The old device is left as it is: releasing it waits for its work, for ever if the GPU doesn't answer.
   w.DeviceDestroy(device);
+  // What was recorded keeps all it uses.
+  if (pass) w.RenderPassEncoderRelease(pass);
+  if (compute) w.ComputePassEncoderRelease(compute);
+  if (encoder) w.CommandEncoderRelease(encoder);
   pass = NULL;
   compute = NULL;
   encoder = NULL;
-  return device_new(); // without one the old stays, still lost; the next try may work
+  WGPUDevice old = device;
+  if (device_new()) return 1; // the old stays, still lost; the next try may work
+  leave(old);
+  return 0;
 }
 const char *vgpu_adapter_name(void) { return adapter_name; }
 int64_t vgpu_memory(void) {
+  look_back();
   if (!w.DeviceGetNativeMetalDevice) return vgpu_none_memory();
 #ifdef __APPLE__
   return vgpu_metal_memory(w.DeviceGetNativeMetalDevice(device));
@@ -265,12 +303,18 @@ static const struct { WGPUTextureFormat format; uint32_t bytes; } formats[] = {
     [VGPU_FORMAT_RG32F] = {WGPUTextureFormat_RG32Float, 8},
     [VGPU_FORMAT_RGBA32F] = {WGPUTextureFormat_RGBA32Float, 16},
     [VGPU_FORMAT_DEPTH24_STENCIL8] = {WGPUTextureFormat_Depth24PlusStencil8, 0}}; // no layout anyone may read
+enum { FORMATS = sizeof formats / sizeof *formats, SHAPES = VGPU_SHAPE_CUBE + 1, BLENDS = VGPU_BLEND_MULTIPLY + 1,
+       COMPARES = VGPU_COMPARE_NEVER + 1, STENCILS = VGPU_STENCIL_DECREMENT_WRAP + 1, CULLS = VGPU_CULL_FRONT + 1 };
 static WGPUTextureFormat format_of(int32_t f) { return formats[f].format; }
 
 static WGPUCommandEncoder recording(void) {
-  if (!encoder) encoder = w.DeviceCreateCommandEncoder(device, NULL);
+  if (!encoder) {
+    encoder = w.DeviceCreateCommandEncoder(device, NULL);
+    encoders++;
+  }
   return encoder;
 }
+int32_t vgpu_recording(void) { return encoder ? encoders : 0; }
 static int in_pass(void) {
   if (!pass && !compute) return 0;
   fail_text("a pass is open: end it first", NULL);
@@ -285,7 +329,7 @@ vgpu_buffer *vgpu_buffer_new(uint64_t size, int32_t usage) {
   if (usage & VGPU_BUFFER_READ) u |= WGPUBufferUsage_CopySrc;
   if (usage & VGPU_BUFFER_INDIRECT) u |= WGPUBufferUsage_Indirect;
   size = (size + 3) & ~3ull;
-  WGPUBufferDescriptor d = {.usage = u, .size = size};
+  WGPUBufferDescriptor d = {.usage = u, .size = size ? size : 4}; // with none, wgpu ends the process where it is used
   catcher c;
   catch_errors(&c);
   WGPUBuffer b = w.DeviceCreateBuffer(device, &d);
@@ -294,7 +338,7 @@ vgpu_buffer *vgpu_buffer_new(uint64_t size, int32_t usage) {
     return NULL;
   }
   vgpu_buffer *out = malloc(sizeof *out);
-  *out = (vgpu_buffer){b, size};
+  *out = (vgpu_buffer){b, size, usage, generation};
   return out;
 }
 int32_t vgpu_buffer_write_from(vgpu_buffer *b, uint64_t offset, const void *data, uint64_t skip, uint64_t size) {
@@ -324,17 +368,18 @@ static WGPUTextureView view_of(WGPUTexture t, int32_t format, int32_t shape, int
       .aspect = !all && format == VGPU_FORMAT_DEPTH24_STENCIL8 ? WGPUTextureAspect_DepthOnly : WGPUTextureAspect_All};
   return w.TextureCreateView(t, &d);
 }
-// Takes the caller's reference of `t`.
-static vgpu_texture *wrap(WGPUTexture t, int32_t width, int32_t height, int32_t format, int32_t shape, int32_t mip,
-                          int32_t mips, int32_t layer, int32_t layers) {
+// `t`, all but its views filled in, of `width` by `height` at level 0. Takes the caller's reference of its
+// texture, unless it is borrowed.
+static vgpu_texture *wrap(vgpu_texture t, int32_t width, int32_t height, int32_t shape, int32_t mips, int32_t layers) {
   catcher c;
   catch_errors(&c);
-  WGPUTextureView view = view_of(t, format, shape, mip, mips, layer, layers, 0);
-  int same = shape == VGPU_SHAPE_FLAT && mips == 1 && format != VGPU_FORMAT_DEPTH24_STENCIL8;
-  WGPUTextureView target = same ? view : view_of(t, format, VGPU_SHAPE_FLAT, mip, 1, layer, 1, 1);
+  t.view = view_of(t.texture, t.format, shape, t.mip, mips, t.layer, layers, 0);
+  int same = shape == VGPU_SHAPE_FLAT && mips == 1 && t.format != VGPU_FORMAT_DEPTH24_STENCIL8;
+  t.target = same ? t.view : view_of(t.texture, t.format, VGPU_SHAPE_FLAT, t.mip, 1, t.layer, 1, 1);
+  t.width = width >> t.mip > 1 ? width >> t.mip : 1;
+  t.height = height >> t.mip > 1 ? height >> t.mip : 1;
   vgpu_texture *out = malloc(sizeof *out);
-  *out = (vgpu_texture){t, view, target, width >> mip > 1 ? width >> mip : 1, height >> mip > 1 ? height >> mip : 1,
-                        format, 1, mip, layer};
+  *out = t;
   if (caught(&c)) {
     vgpu_texture_free(out);
     return NULL;
@@ -342,6 +387,11 @@ static vgpu_texture *wrap(WGPUTexture t, int32_t width, int32_t height, int32_t 
   return out;
 }
 vgpu_texture *vgpu_texture_new(const vgpu_texture_desc *p) {
+  if (unknown(p->format, FORMATS, "Format") || unknown(p->shape, SHAPES, "Shape")) return NULL;
+  if (p->format == VGPU_FORMAT_NONE) {
+    fail_text("0 is no Format a texture can have", NULL);
+    return NULL;
+  }
   WGPUTextureUsage u = 0;
   if (p->usage & VGPU_TEXTURE_SAMPLED) u |= WGPUTextureUsage_TextureBinding | WGPUTextureUsage_CopyDst;
   if (p->usage & VGPU_TEXTURE_TARGET) u |= WGPUTextureUsage_RenderAttachment;
@@ -358,13 +408,17 @@ vgpu_texture *vgpu_texture_new(const vgpu_texture_desc *p) {
     if (t) w.TextureRelease(t);
     return NULL;
   }
-  return wrap(t, p->width, p->height, p->format, p->shape, 0, p->mips, 0, p->layers);
+  vgpu_texture made = {.texture = t, .format = p->format, .usage = p->usage, .samples = p->samples, .generation = generation};
+  return wrap(made, p->width, p->height, p->shape, p->mips, p->layers);
 }
 vgpu_texture *vgpu_texture_view(vgpu_texture *t, int32_t shape, int32_t mip, int32_t mips, int32_t layer,
                                 int32_t layers) {
-  w.TextureAddRef(t->texture);
-  vgpu_texture *v = wrap(t->texture, t->width << t->mip, t->height << t->mip, t->format, shape, t->mip + mip, mips,
-                         t->layer + layer, layers);
+  if (unknown(shape, SHAPES, "Shape")) return NULL;
+  if (!t->borrowed) w.TextureAddRef(t->texture);
+  vgpu_texture part = *t;
+  part.mip += mip;
+  part.layer += layer;
+  vgpu_texture *v = wrap(part, t->width << t->mip, t->height << t->mip, shape, mips, layers);
   if (v) {
     v->width = t->width >> mip > 1 ? t->width >> mip : 1;
     v->height = t->height >> mip > 1 ? t->height >> mip : 1;
@@ -378,6 +432,10 @@ static WGPUTexelCopyTextureInfo first_of(vgpu_texture *t, int32_t x, int32_t y) 
 }
 int32_t vgpu_texture_write(vgpu_texture *t, int32_t x, int32_t y, int32_t width, int32_t height, const void *data,
                            int32_t bytes_per_row) {
+  if (!formats[t->format].bytes) {
+    fail_text("this format can't be written", NULL);
+    return 1;
+  }
   WGPUTexelCopyTextureInfo to = first_of(t, x, y);
   WGPUTexelCopyBufferLayout layout = {.bytesPerRow = (uint32_t)bytes_per_row, .rowsPerImage = (uint32_t)height};
   WGPUExtent3D size = {(uint32_t)width, (uint32_t)height, 1};
@@ -395,10 +453,9 @@ int32_t vgpu_texture_write_halves(vgpu_texture *t, int32_t x, int32_t y, int32_t
   return failed;
 }
 void vgpu_texture_free(vgpu_texture *t) {
-  if (!t->owned) return; // a surface's frame
   if (t->target != t->view) w.TextureViewRelease(t->target);
   w.TextureViewRelease(t->view);
-  w.TextureRelease(t->texture);
+  if (!t->borrowed) w.TextureRelease(t->texture);
   free(t);
 }
 
@@ -440,8 +497,17 @@ static vgpu_read *read_begun(vgpu_read *r, catcher *c) {
   if (caught(c)) r->done = -1;
   return r;
 }
+// Whether something can be read, looked at before the copy is recorded: a wrong one would take all that was
+// recorded before it along.
+static int unreadable(int32_t readable, int32_t made, const char *why) {
+  if (in_pass() || gone()) return 1;
+  if (made != generation) fail_text("it was the device's before this one", NULL);
+  else if (!readable) fail_text(why, NULL);
+  else return 0;
+  return 1;
+}
 vgpu_read *vgpu_buffer_read_start(vgpu_buffer *b, uint64_t offset, uint64_t size) {
-  if (in_pass() || gone()) return NULL;
+  if (unreadable(b->usage & VGPU_BUFFER_READ, b->generation, "the buffer is not for BufferUse.Read")) return NULL;
   catcher c;
   catch_errors(&c);
   vgpu_read *r = read_new((size + 3) & ~3ull);
@@ -459,7 +525,11 @@ vgpu_read *vgpu_texture_read_start(vgpu_texture *t) {
     fail_text("this format can't be read back", NULL);
     return NULL;
   }
-  if (in_pass() || gone()) return NULL;
+  if (unreadable(t->usage & VGPU_TEXTURE_READ, t->generation, "the texture is not for TextureUse.Read")) return NULL;
+  if (t->samples > 1) {
+    fail_text("several samples can't be read: resolve them into another texture", NULL);
+    return NULL;
+  }
   catcher c;
   catch_errors(&c);
   vgpu_read *r = read_new((uint64_t)padded * (uint64_t)t->height);
@@ -543,6 +613,10 @@ static WGPUCompareFunction compare_of(int32_t c) {
 }
 
 vgpu_sampler *vgpu_sampler_new(const vgpu_sampler_desc *p) {
+  if (p->anisotropy < 1 || p->anisotropy > 16) {
+    snprintf(error, sizeof error, "anisotropy %d: 1 to 16", p->anisotropy);
+    return NULL;
+  }
   WGPUFilterMode f = p->linear ? WGPUFilterMode_Linear : WGPUFilterMode_Nearest;
   WGPUAddressMode a = p->mirror   ? WGPUAddressMode_MirrorRepeat
                       : p->repeat ? WGPUAddressMode_Repeat
@@ -569,6 +643,11 @@ void vgpu_sampler_free(vgpu_sampler *s) {
 }
 
 static vgpu_shader *shader_on(WGPUDevice on, const char *wgsl, uint64_t length) {
+  int32_t line, column;
+  if (wgsl_deep(wgsl, length, &line, &column)) { // naga would run out of stack, which ends the process
+    snprintf(error, sizeof error, "Shader '' parsing error: nested too deeply\n  \u250c\u2500 wgsl:%d:%d\n", line, column);
+    return NULL;
+  }
   WGPUShaderSourceWGSL src = {.chain = {.sType = WGPUSType_ShaderSourceWGSL}, .code = {wgsl, length}};
   WGPUShaderModuleDescriptor d = {.nextInChain = &src.chain};
   catcher c;
@@ -604,8 +683,20 @@ static WGPUStencilFaceState face_of(const vgpu_stencil *f) {
   return (WGPUStencilFaceState){compare_of(f->compare), ops[f->fail], ops[f->depth_fail], ops[f->pass]};
 }
 
+static int unknown_face(const vgpu_stencil *f) {
+  return unknown(f->compare, COMPARES, "Compare") || unknown(f->fail, STENCILS, "StencilOp") ||
+         unknown(f->depth_fail, STENCILS, "StencilOp") || unknown(f->pass, STENCILS, "StencilOp");
+}
+
 static vgpu_pipeline *render_pipeline(vgpu_shader *s, const char *vertex, const char *fragment,
                                       const vgpu_pipeline_desc *p, const vgpu_target *targets, int32_t count) {
+  for (int32_t i = 0; i < count; i++) {
+    if (unknown(targets[i].format, FORMATS, "Format") || unknown(targets[i].blend, BLENDS, "Blend")) return NULL;
+  }
+  if (unknown(p->depth_format, FORMATS, "Format") || unknown(p->depth_compare, COMPARES, "Compare") ||
+      unknown(p->cull, CULLS, "Cull") || unknown_face(&p->front) || unknown_face(&p->back)) {
+    return NULL;
+  }
   WGPUBlendComponent over = component(WGPUBlendFactor_One, WGPUBlendFactor_OneMinusSrcAlpha);
   WGPUBlendComponent add = component(WGPUBlendFactor_One, WGPUBlendFactor_One);
   WGPUBlendState blends[] = {{over, over}, {over, over}, {add, add},
@@ -744,6 +835,10 @@ vgpu_bindings *vgpu_bindings_new(vgpu_pipeline *p, int32_t group, const vgpu_bin
     e[i].binding = (uint32_t)entries[i].slot;
     if (entries[i].kind == VGPU_BIND_BUFFER) {
       vgpu_buffer *b = entries[i].resource;
+      if (!b->size) {
+        snprintf(error, sizeof error, "@binding(%d) is an empty buffer: a shader can't have one", entries[i].slot);
+        return NULL;
+      }
       e[i].buffer = b->buffer;
       e[i].offset = entries[i].offset;
       e[i].size = entries[i].size ? entries[i].size : b->size - entries[i].offset;
@@ -786,6 +881,7 @@ vgpu_surface *vgpu_surface_new(void *handle) {
   WGPUSurface s = surface_of(handle);
   if (!s) return NULL;
   vgpu_surface *out = calloc(1, sizeof *out);
+  out->frame.borrowed = 1;
   out->surface = s;
   out->handle = handle;
   return out;
@@ -835,6 +931,7 @@ int32_t vgpu_surface_configure(vgpu_surface *s, int32_t width, int32_t height, i
   s->frame.width = width;
   s->frame.height = height;
   s->frame.format = s->format = format;
+  s->frame.generation = generation;
   s->vsync = vsync;
   s->latency = latency;
   return 0;
@@ -919,7 +1016,7 @@ void vgpu_pass_stencil(uint32_t reference) {
 void vgpu_pass_index(vgpu_buffer *b, int32_t wide) {
   if (!pass) return;
   w.RenderPassEncoderSetIndexBuffer(pass, b->buffer, wide ? WGPUIndexFormat_Uint32 : WGPUIndexFormat_Uint16, 0,
-                                    b->size);
+                                    b->size ? b->size : 4);
 }
 void vgpu_pass_draw(int32_t vertices, int32_t instances, int32_t first_vertex, int32_t first_instance) {
   if (!pass) return;
@@ -961,6 +1058,7 @@ void vgpu_copy_texture(vgpu_texture *from, vgpu_texture *to) {
   w.CommandEncoderCopyTextureToTexture(recording(), &a, &b, &size);
 }
 int32_t vgpu_submit(void) {
+  look_back();
   if (in_pass()) return 2;
   if (!encoder) return gone();
   catcher e;
@@ -978,9 +1076,11 @@ static void on_idle(WGPUQueueWorkDoneStatus status, WGPUStringView message, void
   (void)status; (void)message; (void)b;
   *(int *)a = 1;
 }
-void vgpu_wait(void) {
+int32_t vgpu_wait(void) {
+  if (in_pass()) return 2;
   vgpu_submit();
-  if (gone()) return;
+  if (gone()) return 1;
+  w.QueueSubmit(queue, 0, NULL); // what was only written waits for a submit too
   int *idle = calloc(1, sizeof *idle);
   w.QueueOnSubmittedWorkDone(queue, (WGPUQueueWorkDoneCallbackInfo){.mode = WGPUCallbackMode_AllowSpontaneous,
                                                                      .callback = on_idle, .userdata1 = idle});
@@ -991,4 +1091,5 @@ void vgpu_wait(void) {
     impatient(i);
   }
   if (*idle) free(idle); // else wgpu may still write to it
+  return gone();
 }
