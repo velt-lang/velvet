@@ -52,10 +52,15 @@ wherever such a copy is made of an object still in use. That is every program wi
 keeps `props` one object by writing its fields. So `props` is a typed `Proxy` whose `get` reads the newest object
 the parent gave: nothing is written through `any`, and a typed `Proxy` in the program makes such copies views.
 Where names are needed, `Object.keys(p as Record<string, any>)` is allowed.
-- What a function given as a component's `ref` throws ends the program ("Uncaught Error"). It is called through
-  `any` with a `try` right around the call, which doesn't catch it; in seven small programs of that shape it does.
-  `throws Error` in its type changes nothing. Such a function should only keep what it is given, or be a `ref()`.
-  `slots`, handlers and hooks are not affected (core's `async.test.velt` throws in each).
+- An error thrown by a function called through `any` can end the program ("Uncaught Error") although a `try` stands
+  right around the call. Whether it does is decided for the whole program: when any code in it can't take an `any`
+  as an error, the compiler starts over with such calls as calls that never throw (`VELT_SEMA_TIMINGS=1` prints
+  "any_calls started over without the flag"). So core never calls an app's function through `any`: it casts it
+  back to the very type it was given as, by one alias (`Told` in `ref.velt`); the same type written out a second
+  time is another type here.
+- An element's `ref` takes a `ref()` only, a component's a function too. SignalX takes both on both. Attribute
+  values are one union, and that can hold one function type (`Fn`): `(element: UiElement | null) => void` beside it
+  is refused ("not assignable to `JSX.AttrValue`").
 
 By design, not gaps: `declare c` functions aren't generic (a declaration per type with a `$suffix`), there
 is no cycle collector (tables of indices, owned scopes, leak tests), and a hot swap doesn't run a
