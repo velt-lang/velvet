@@ -31,7 +31,7 @@ typedef struct paragraph {
   int32_t start;
   int32_t end;
   bool rtl;
-  bool marked;  // holds marks that set directions for a stretch: only all of it tells its order
+  bool marked;  // holds marks that set directions for a stretch: any before a line may tell its order
 } paragraph;
 
 // The text while it is broken into lines.
@@ -308,6 +308,7 @@ static void widen(breaker *b, int32_t start) {
   b->asked = start;
   b->from = context_of(b, start);
   b->to = b->length - start > size ? start + size : b->length;
+  // It begins at the paragraph's start then: once whole costs less than a longer window for each few lines.
   if (p->marked && b->to < p->end) b->to = p->end;
   b->window = [text_of(b, b->from, b->to) retain];
   b->setter = CTTypesetterCreateWithAttributedString((CFAttributedStringRef)b->window);
