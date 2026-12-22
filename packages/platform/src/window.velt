@@ -1,0 +1,213 @@
+// platform (internal): `Window`, a desktop window and its events.
+
+import { CString, Ptr } from "velt/ffi";
+import { Channel, channel } from "velt/sync";
+import { isFirstThread } from "velt/task";
+import * as c from "./native";
+import { Event } from "./event";
+import { Hosted } from "./route";
+
+/** The largest side of a window, in points. */
+const MAX_SIZE: f64 = 16384.0;
+
+/** What `App.openWindow` makes. `visible: false` keeps it off the screen (tests, offscreen work). */
+export type WindowOptions = { title?: string; width?: f64; height?: f64; visible?: bool };
+
+/**
+ * A desktop window (`app.openWindow(options)`). Its methods may be called only on the first
+ * thread: in `App.run`'s body, or a task spawned `{ on: firstThread }`. Events come out of
+ * `next()` in order; the window stays open until `close()` or the app's end.
+ */
+export class Window {
+  #handle: Ptr<c.vui_window> | null;
+  #events: Channel<Event>;
+  #state: shared<Hosted>;
+  #title: string;
+  #width: f64;
+  #height: f64;
+  #scale: f64;
+
+  constructor(state: shared<Hosted>, options: WindowOptions) {
+    onFirst("App.openWindow");
+    const width = options.width ?? 640.0;
+    const height = options.height ?? 480.0;
+    if (!(width >= 1.0 && width <= MAX_SIZE && height >= 1.0 && height <= MAX_SIZE)) {
+      throw new RangeError(
+        `App.openWindow: a size of ${width}x${height}: each side is 1 to ${MAX_SIZE}`,
+      );
+    }
+    const title = options.title ?? "";
+    const visible: i32 = options.visible ?? true ? 1 : 0;
+    // SAFETY: on the first thread, between `vui_begin` and `vui_end` (the app runs).
+    const handle = unsafe { c.vui_window_open(new CString(title), width, height, visible) };
+    if (handle === null) {
+      throw new Error("App.openWindow: the OS refused the window");
+    }
+    this.#handle = handle;
+    this.#events = channel<Event>();
+    this.#state = state;
+    this.#title = title;
+    this.#width = width;
+    this.#height = height;
+    // SAFETY: a live window, on the first thread.
+    this.#scale = unsafe { c.vui_window_scale(handle) };
+    state.routes.trySend({ window: Ptr.addressOf(handle) as u64, events: this.#events });
+  }
+
+  /**
+   * The window's next event, in the order they happened; waits for one. Null once the window is
+   * closed (`close()`, or the app ended).
+   */
+  async next(): Promise<Event | null> {
+    const e = await this.#events.receive();
+    this.#note(e);
+    return e;
+  }
+
+  /** The next event if one is waiting, else null (never waits). */
+  poll(): Event | null {
+    const e = this.#events.tryReceive();
+    this.#note(e);
+    return e;
+  }
+
+  #note(e: Event | null): void {
+    if (e !== null && e.kind === "resize") {
+      this.#width = e.width;
+      this.#height = e.height;
+      this.#scale = e.scale;
+    }
+  }
+
+  /** Sets the title bar's text. */
+  setTitle(title: string): void {
+    const h = this.#live("Window.setTitle");
+    // SAFETY: a live window, on the first thread.
+    unsafe {
+      c.vui_window_set_title(h, new CString(title));
+    }
+    this.#title = title;
+  }
+
+  /** The title bar's text. */
+  get title(): string {
+    return this.#title;
+  }
+
+  /** Sets the content's size, in points; a `resize` event follows. */
+  setSize(width: f64, height: f64): void {
+    const h = this.#live("Window.setSize");
+    // SAFETY: a live window, on the first thread.
+    unsafe {
+      c.vui_window_set_size(h, width, height);
+    }
+  }
+
+  /** The content's width in points, as of the last event read. */
+  get width(): f64 {
+    return this.#width;
+  }
+
+  /** The content's height in points, as of the last event read. */
+  get height(): f64 {
+    return this.#height;
+  }
+
+  /** Pixels per point, as of the last event read. */
+  get scale(): f64 {
+    return this.#scale;
+  }
+
+  /** Asks for one `frame` event at the display's next refresh. Asking twice gives one. */
+  requestFrame(): void {
+    const h = this.#live("Window.requestFrame");
+    // SAFETY: a live window, on the first thread.
+    unsafe {
+      c.vui_window_request_frame(h);
+    }
+  }
+
+  /** The user is dragging the window's edge: a frame must reach the screen with the new size. */
+  get resizing(): bool {
+    const h = this.#live("Window.resizing");
+    // SAFETY: a live window, on the first thread.
+    return unsafe { c.vui_window_resizing(h) } !== 0;
+  }
+
+  /** What a GPU surface is made from (veltui-gpu): the address of the CAMetalLayer on macOS. */
+  get surfaceHandle(): usize {
+    const h = this.#live("Window.surfaceHandle");
+    // SAFETY: a live window, on the first thread; the layer lives as long as the window.
+    return Ptr.addressOf(unsafe { c.vui_window_surface(h) });
+  }
+
+  /** Whether the window is still open (not closed, and the app still runs). */
+  get open(): bool {
+    return this.#handle !== null && !this.#state.ended.load();
+  }
+
+  /** Closes the window: `next()` returns null from then on. Closing twice does nothing. */
+  close(): void {
+    onFirst("Window.close");
+    const h = this.#handle;
+    if (h === null) {
+      return;
+    }
+    this.#handle = null;
+    if (this.#state.ended.load()) {
+      // The app's end destroyed it.
+      return;
+    }
+    this.#state.routes.trySend({ window: Ptr.addressOf(h) as u64, events: null });
+    this.#events.close();
+    // SAFETY: a live window, on the first thread; no event of it is used after this.
+    unsafe {
+      c.vui_window_close(h);
+    }
+  }
+
+  /** Test support: a key as the OS gives it (`osKey`: its key code), with the text it types. */
+  sendKeyForTest(osKey: i32, text: string, press: bool): void {
+    const h = this.#live("Window.sendKeyForTest");
+    // SAFETY: a live window, on the first thread.
+    unsafe {
+      c.vui_test_key(h, osKey, new CString(text), press ? 1 : 0);
+    }
+  }
+
+  /** Test support: a mouse button as the OS gives it. */
+  sendMouseForTest(button: i32, press: bool, x: f64, y: f64): void {
+    const h = this.#live("Window.sendMouseForTest");
+    // SAFETY: a live window, on the first thread.
+    unsafe {
+      c.vui_test_mouse(h, button, press ? 1 : 0, x, y);
+    }
+  }
+
+  /** Test support: the close button. */
+  sendCloseForTest(): void {
+    const h = this.#live("Window.sendCloseForTest");
+    // SAFETY: a live window, on the first thread.
+    unsafe {
+      c.vui_test_close(h);
+    }
+  }
+
+  #live(what: string): Ptr<c.vui_window> {
+    onFirst(what);
+    const h = this.#handle;
+    if (h === null || this.#state.ended.load()) {
+      throw new Error(`${what}: the window is closed`);
+    }
+    return h;
+  }
+}
+
+/** Stops the program unless on the first thread, where the OS's windows must be used. */
+export function onFirst(what: string): void {
+  if (!isFirstThread()) {
+    panic(
+      `${what}: not on the first thread: call it from App.run's body or a task spawned { on: firstThread }`,
+    );
+  }
+}
