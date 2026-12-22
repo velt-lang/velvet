@@ -15,8 +15,11 @@ one() {
   d=$WORK/$n; mkdir -p "$d"
   rsync -a --exclude target --exclude .git --exclude third_party "$ROOT/" "$d/"; ln -s "$ROOT/third_party" "$d/third_party"
   FROM=$from TO=$to perl -0pi -e 'BEGIN{$f=$ENV{FROM};$t=$ENV{TO}} $n=s/\Q$f\E/$t/; END{exit($n?0:9)}' "$d/$file" || { echo "STALE $pkg: no \"$from\" in $file"; touch "$WORK/bad"; return; }
-  cd "$d" && "$ROOT/scripts/limit.pl" 45 velt test -p "$pkg" > "$d/log" 2>&1
-  if grep -qE '^FAILED .* > |limit: killed' "$d/log"; then echo "ok    $pkg: \"$from\" -> \"$to\" is noticed"
+  cd "$d" && "$ROOT/scripts/limit.pl" 90 velt test -p "$pkg" > "$d/log" 2>&1
+  if grep -q 'limit: killed' "$d/log"; then
+    # A break may make a test wait for ever, but so may a loaded machine: it proves nothing by itself.
+    echo "SLOW  $pkg: \"$from\" -> \"$to\": no answer in 90 s; give the test a deadline of its own"; touch "$WORK/bad"
+  elif grep -qE '^FAILED .* > ' "$d/log"; then echo "ok    $pkg: \"$from\" -> \"$to\" is noticed"
   elif grep -q 'build failed' "$d/log"; then echo "STALE $pkg: \"$to\" does not compile"; touch "$WORK/bad"
   else echo "MISSED $pkg: \"$from\" -> \"$to\""; touch "$WORK/bad"; fi
 }
