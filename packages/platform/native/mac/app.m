@@ -5,6 +5,8 @@
 
 static int running;
 static int in_turn;
+// A turn was asked for during a turn (AppKit ran its loop inside a call the program made).
+static int missed;
 static vui_turn turn_fn;
 static void *turn_context;
 // Written before the loop runs and kept for the process's life: `vui_wake` reads it on any thread.
@@ -16,7 +18,11 @@ static void perform(void *info) {
 }
 
 void vui_turn_now(void) {
-  if (in_turn || !turn_fn) {
+  if (in_turn) {
+    missed = 1;
+    return;
+  }
+  if (!turn_fn) {
     return;
   }
   in_turn = 1;
@@ -24,6 +30,10 @@ void vui_turn_now(void) {
     turn_fn(turn_context);
   }
   in_turn = 0;
+  if (missed) {
+    missed = 0;
+    vui_wake(NULL);
+  }
 }
 
 @interface VuiAppDelegate : NSObject <NSApplicationDelegate>
