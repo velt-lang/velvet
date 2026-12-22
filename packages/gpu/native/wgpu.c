@@ -81,7 +81,17 @@ static void on_device(WGPURequestDeviceStatus status, WGPUDevice got, WGPUString
 
 int32_t vgpu_open(const char *library) {
   if (device) return 0;
-  void *lib = dlopen(library, RTLD_NOW | RTLD_LOCAL);
+  void *lib = NULL;
+  if (library[0]) {
+    lib = dlopen(library, RTLD_NOW | RTLD_LOCAL);
+  } else {
+    // Beside the program, or in its bundle.
+    static const char *const places[] = {"@executable_path/libwgpu_native.dylib",
+                                         "@executable_path/../Frameworks/libwgpu_native.dylib"};
+    for (size_t i = 0; !lib && i < sizeof places / sizeof *places; i++) {
+      lib = dlopen(places[i], RTLD_NOW | RTLD_LOCAL);
+    }
+  }
   if (!lib) {
     fail_text("cannot load wgpu-native", dlerror());
     return 1;

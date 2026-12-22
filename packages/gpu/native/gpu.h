@@ -58,7 +58,7 @@ typedef struct vgpu_pass_desc {
   double depth_value;
 } vgpu_pass_desc;
 
-// `library`: wgpu-native's path. Opening again after it worked does nothing.
+// `library`: wgpu-native's path, or "" for the one beside the program or in its bundle. Opening again after it worked does nothing.
 int32_t vgpu_open(const char *library);
 const char *vgpu_error(void);        // the last failure, "" when none; valid until the next call
 int64_t vgpu_error_count(void);      // validation errors so far: 0 in a correct program

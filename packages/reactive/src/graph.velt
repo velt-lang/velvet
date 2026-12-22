@@ -1,0 +1,424 @@
+// reactive (internal): the graph. A node is a signal, a computed value, an effect or a scope, named
+// by its index. Its edges (who reads whom) are entries of a table of their own, in two linked lists:
+// the readers of a source, and the sources of a reader. Its owner is the scope, effect or computed
+// value it was made in, and is disposed with it.
+//
+// Updates are push then pull: writing a signal marks the effects and computed values that depend on
+// it (DIRTY next to it, CHECK further away), and the marked effects run at the next flush. One marked
+// CHECK first asks its computed sources whether they changed, so a computed value whose result stays
+// the same stops the update there.
+
+export const FREE: u8 = 0;
+export const SIGNAL: u8 = 1;
+export const COMPUTED: u8 = 2;
+export const EFFECT: u8 = 3;
+export const SCOPE: u8 = 4;
+
+const CLEAN: u8 = 0;
+const CHECK: u8 = 1;
+const DIRTY: u8 = 2;
+
+/** No node, no edge. */
+export const NONE: i32 = -1;
+
+/** How often effects may run each other again in one flush before it stops as an endless loop. */
+const MAX_ROUNDS: i64 = 100;
+
+type Run = () => bool;
+
+class Graph {
+  // Nodes.
+  kind: u8[] = [];
+  state: u8[] = [];
+  generation: i32[] = [];
+  owner: i32[] = [];
+  firstOwned: i32[] = [];
+  nextOwned: i32[] = [];
+  prevOwned: i32[] = [];
+  firstReader: i32[] = [];
+  firstSource: i32[] = [];
+  /** An effect's or computed value's function: true when its value changed. */
+  run: (Run | null)[] = [];
+  cleanups: ((() => void)[] | null)[] = [];
+  freeNodes: i32[] = [];
+  live: i64 = 0;
+  // Edges.
+  source: i32[] = [];
+  reader: i32[] = [];
+  nextReader: i32[] = [];
+  prevReader: i32[] = [];
+  nextSource: i32[] = [];
+  freeEdges: i32[] = [];
+  // What runs now.
+  current: i32 = NONE;
+  tracking: bool = false;
+  parent: i32 = NONE;
+  queue: i32[] = [];
+  depth: i64 = 0;
+  flushing: bool = false;
+  scheduled: bool = false;
+  schedule: (() => void) | null = null;
+}
+
+let g = new Graph();
+
+/** Makes a node owned by what runs now. */
+export function node(kind: u8, run: Run | null): i32 {
+  const reused = g.freeNodes.pop();
+  let id: i32 = 0;
+  if (reused !== undefined) {
+    id = reused;
+    g.kind[id] = kind;
+    g.state[id] = CLEAN;
+    g.run[id] = run;
+  } else {
+    id = g.kind.length as i32;
+    g.kind.push(kind);
+    g.state.push(CLEAN);
+    g.generation.push(0);
+    g.owner.push(NONE);
+    g.firstOwned.push(NONE);
+    g.nextOwned.push(NONE);
+    g.prevOwned.push(NONE);
+    g.firstReader.push(NONE);
+    g.firstSource.push(NONE);
+    g.run.push(run);
+    g.cleanups.push(null);
+  }
+  g.live += 1;
+  const owner = g.parent;
+  g.owner[id] = owner;
+  g.prevOwned[id] = NONE;
+  if (owner !== NONE) {
+    const first = g.firstOwned[owner];
+    g.nextOwned[id] = first;
+    if (first !== NONE) {
+      g.prevOwned[first] = id;
+    }
+    g.firstOwned[owner] = id;
+  } else {
+    g.nextOwned[id] = NONE;
+  }
+  return id;
+}
+
+/** Tells a node from a later one with the same index. */
+export function generationOf(id: i32): i32 {
+  return g.generation[id];
+}
+
+export function alive(id: i32, generation: i32): bool {
+  return g.generation[id] === generation && g.kind[id] !== FREE;
+}
+
+/** Records that what runs now read `id`. */
+export function track(id: i32): void {
+  const reader = g.current;
+  if (reader === NONE || !g.tracking) {
+    return;
+  }
+  // The usual repeats: the source just read, by its latest reader.
+  const newest = g.firstReader[id];
+  if (newest !== NONE && g.reader[newest] === reader) {
+    return;
+  }
+  for (let e = g.firstSource[reader]; e !== NONE; e = g.nextSource[e]) {
+    if (g.source[e] === id) {
+      return;
+    }
+  }
+  const reused = g.freeEdges.pop();
+  let e: i32 = 0;
+  if (reused !== undefined) {
+    e = reused;
+    g.source[e] = id;
+    g.reader[e] = reader;
+    g.nextReader[e] = newest;
+    g.prevReader[e] = NONE;
+    g.nextSource[e] = g.firstSource[reader];
+  } else {
+    e = g.source.length as i32;
+    g.source.push(id);
+    g.reader.push(reader);
+    g.nextReader.push(newest);
+    g.prevReader.push(NONE);
+    g.nextSource.push(g.firstSource[reader]);
+  }
+  if (newest !== NONE) {
+    g.prevReader[newest] = e;
+  }
+  g.firstReader[id] = e;
+  g.firstSource[reader] = e;
+}
+
+/** `id`, a source, changed: marks what depends on it, and asks for a flush. */
+export function changed(id: i32): void {
+  mark(id, DIRTY);
+  if (g.depth === 0 && !g.flushing && g.queue.length > 0) {
+    ask();
+  }
+}
+
+function ask(): void {
+  if (g.scheduled) {
+    return;
+  }
+  const schedule = g.schedule;
+  if (schedule !== null) {
+    g.scheduled = true;
+    schedule();
+  }
+}
+
+function mark(id: i32, state: u8): void {
+  for (let e = g.firstReader[id]; e !== NONE; e = g.nextReader[e]) {
+    const r = g.reader[e];
+    const was = g.state[r];
+    if (was >= state) {
+      continue;
+    }
+    g.state[r] = state;
+    if (was === CLEAN) {
+      if (g.kind[r] === EFFECT) {
+        g.queue.push(r);
+      } else {
+        mark(r, CHECK);
+      }
+    }
+  }
+}
+
+/** Brings a computed value or effect up to date, running it only when a source changed. */
+export function refresh(id: i32): void {
+  if (g.state[id] === CHECK) {
+    let e = g.firstSource[id];
+    while (e !== NONE && g.state[id] === CHECK) {
+      const s = g.source[e];
+      e = g.nextSource[e];
+      if (g.kind[s] === COMPUTED) {
+        refresh(s);
+      }
+    }
+  }
+  if (g.state[id] === DIRTY) {
+    execute(id);
+  } else {
+    g.state[id] = CLEAN;
+  }
+}
+
+/** Runs a computed value's or effect's function, recording what it reads. */
+export function execute(id: i32): void {
+  const run = g.run[id];
+  if (run === null) {
+    return;
+  }
+  disposeOwned(id);
+  forgetSources(id);
+  g.state[id] = CLEAN;
+  const [current, tracking, parent] = [g.current, g.tracking, g.parent];
+  g.current = id;
+  g.tracking = true;
+  g.parent = id;
+  let differs = false;
+  try {
+    differs = run();
+  } finally {
+    g.current = current;
+    g.tracking = tracking;
+    g.parent = parent;
+  }
+  if (differs) {
+    for (let e = g.firstReader[id]; e !== NONE; e = g.nextReader[e]) {
+      g.state[g.reader[e]] = DIRTY;
+    }
+  }
+}
+
+function forgetSources(id: i32): void {
+  let e = g.firstSource[id];
+  g.firstSource[id] = NONE;
+  while (e !== NONE) {
+    const next = g.nextSource[e];
+    unlinkReader(e);
+    g.freeEdges.push(e);
+    e = next;
+  }
+}
+
+function unlinkReader(e: i32): void {
+  const [before, after] = [g.prevReader[e], g.nextReader[e]];
+  if (before !== NONE) {
+    g.nextReader[before] = after;
+  } else {
+    g.firstReader[g.source[e]] = after;
+  }
+  if (after !== NONE) {
+    g.prevReader[after] = before;
+  }
+}
+
+/** Frees what `id` owns, and runs its cleanups: before it runs again, or as it ends. */
+function disposeOwned(id: i32): void {
+  let child = g.firstOwned[id];
+  g.firstOwned[id] = NONE;
+  while (child !== NONE) {
+    const next = g.nextOwned[child];
+    free(child);
+    child = next;
+  }
+  const cleanups = g.cleanups[id];
+  if (cleanups !== null) {
+    g.cleanups[id] = null;
+    untrack(() => {
+      for (let i = cleanups.length - 1; i >= 0; i--) {
+        cleanups[i]();
+      }
+    });
+  }
+}
+
+/** Ends a node and everything it owns. */
+export function dispose(id: i32): void {
+  const [before, after, owner] = [g.prevOwned[id], g.nextOwned[id], g.owner[id]];
+  if (before !== NONE) {
+    g.nextOwned[before] = after;
+  } else if (owner !== NONE && g.firstOwned[owner] === id) {
+    g.firstOwned[owner] = after;
+  }
+  if (after !== NONE) {
+    g.prevOwned[after] = before;
+  }
+  free(id);
+}
+
+function free(id: i32): void {
+  disposeOwned(id);
+  forgetSources(id);
+  // Its readers keep running without it: their edges to it go.
+  let e = g.firstReader[id];
+  while (e !== NONE) {
+    const next = g.nextReader[e];
+    dropSource(g.reader[e], e);
+    g.freeEdges.push(e);
+    e = next;
+  }
+  g.firstReader[id] = NONE;
+  g.kind[id] = FREE;
+  g.state[id] = CLEAN;
+  g.run[id] = null;
+  g.generation[id] += 1;
+  g.freeNodes.push(id);
+  g.live -= 1;
+}
+
+function dropSource(reader: i32, edge: i32): void {
+  let before: i32 = NONE;
+  for (let e = g.firstSource[reader]; e !== NONE; e = g.nextSource[e]) {
+    if (e === edge) {
+      if (before === NONE) {
+        g.firstSource[reader] = g.nextSource[e];
+      } else {
+        g.nextSource[before] = g.nextSource[e];
+      }
+      return;
+    }
+    before = e;
+  }
+}
+
+/** Runs `fn` with new nodes owned by `id`, and nothing it reads recorded. */
+export function within<T>(id: i32, fn: () => T): T {
+  const [current, tracking, parent] = [g.current, g.tracking, g.parent];
+  g.current = NONE;
+  g.tracking = false;
+  g.parent = id;
+  try {
+    return fn();
+  } finally {
+    g.current = current;
+    g.tracking = tracking;
+    g.parent = parent;
+  }
+}
+
+/** Runs `fn` now, without recording what it reads: the running effect won't run again for it. */
+export function untrack<T>(fn: () => T): T {
+  const tracking = g.tracking;
+  g.tracking = false;
+  try {
+    return fn();
+  } finally {
+    g.tracking = tracking;
+  }
+}
+
+/** Runs `fn` when the running effect runs again or ends, or when the current scope is disposed. */
+export function onCleanup(fn: () => void): void {
+  const owner = g.parent;
+  if (owner === NONE) {
+    throw new Error("onCleanup: call it inside a scope, an effect or a component's setup");
+  }
+  const have = g.cleanups[owner];
+  if (have !== null) {
+    have.push(fn);
+  } else {
+    g.cleanups[owner] = [fn];
+  }
+}
+
+/** Runs `fn`, asking for one flush after all its writes rather than at the first. */
+export function batch<T>(fn: () => T): T {
+  g.depth += 1;
+  try {
+    return fn();
+  } finally {
+    g.depth -= 1;
+    if (g.depth === 0 && !g.flushing && g.queue.length > 0) {
+      ask();
+    }
+  }
+}
+
+/** `fn` is called when effects wait to run: it arranges for `flush()` to be called soon. */
+export function onSchedule(fn: (() => void) | null): void {
+  g.schedule = fn;
+  g.scheduled = false;
+}
+
+/** Runs the effects whose sources changed, and those they make run; how many ran. */
+export function flush(): i64 {
+  if (g.flushing) {
+    return 0;
+  }
+  g.flushing = true;
+  g.scheduled = false;
+  let ran: i64 = 0;
+  let rounds: i64 = 0;
+  try {
+    while (g.queue.length > 0) {
+      rounds += 1;
+      if (rounds > MAX_ROUNDS) {
+        g.queue = [];
+        throw new Error("flush: effects keep changing what they read");
+      }
+      const now = g.queue;
+      g.queue = [];
+      for (const id of now) {
+        // An effect disposed since it was queued is CLEAN; so is a new one with its index.
+        if (g.kind[id] === EFFECT && g.state[id] !== CLEAN) {
+          refresh(id);
+          ran += 1;
+        }
+      }
+    }
+  } finally {
+    g.flushing = false;
+  }
+  return ran;
+}
+
+/** Nodes in use: back to what it was once a scope is disposed, or something leaks (tests). */
+export function liveNodes(): i64 {
+  return g.live;
+}
