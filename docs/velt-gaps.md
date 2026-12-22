@@ -9,12 +9,11 @@ workaround when its issue is closed and the pinned compiler has the fix.
 | `writeFile` takes no bytes. | `openWrite`, `writeBytes`, `close`. | velt #5560 |
 | `velt/test` has no `toBeCloseTo`. | A `near()` helper in the tests. | velt #5561 |
 | `["a" as const, "b" as const]` is `string[]`. | `["a", "b"] as T[]`. | velt #5562 |
+| An arrow function that spreads a module-level constant and sets a string-union field crashes the compiler. | Write the fields out, or use a `function`. | velt #5565 |
 | A package can't ship a prebuilt library. | wgpu is opened with `dlopen`. | velt #2473 |
 
 Not filed, because no small program shows it yet:
 
-- The compiler crashed on an object spread followed by an optional field of a string union type ("expected
-  a struct/class definition"). Ten small variants work.
 - One function with 400 of our components took LLVM more than 7 minutes. The same shape without our
   packages grows in step with its size. We keep pages to tens of components.
 - Our JSX runtime failed to tell function types in a union apart; a small program does it fine. Worth
