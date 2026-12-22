@@ -131,6 +131,18 @@ vtext_info vtext_layout_info(vtext_layout *l);
 void vtext_layout_copy(vtext_layout *l, vtext_glyph *glyphs, vtext_place *places, vtext_line *lines);
 void vtext_layout_free(vtext_layout *l);
 
+enum {
+  VTEXT_GRAPHEME = 1,  // a grapheme begins (or the text ends) here
+  VTEXT_SEGMENT = 2,   // a word, or what is between words, begins (or the text ends) here
+  VTEXT_WORD = 4,      // with VTEXT_SEGMENT: it is a word: it has letters or digits
+};
+
+// Fills `into`, a byte for each UTF-16 index of `text` and one for its end, with VTEXT_GRAPHEME and so
+// on. Graphemes are Unicode's extended ones (UAX 29): emoji sequences, flags, letters with their marks and
+// \r\n are one. Words are UAX 29's, but Chinese, Japanese, Thai and the like are parted by a dictionary, so
+// two systems may differ in those.
+void vtext_breaks(const char *text, int64_t bytes, uint8_t *into);
+
 // Draws a glyph `scale` pixels a point, `quarter` quarters of a pixel to the right of its origin;
 // `vtext_raster_copy` then gives its pixels, rows without padding.
 vtext_image vtext_raster(int32_t font, int32_t glyph, double scale, int32_t quarter);
