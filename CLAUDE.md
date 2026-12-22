@@ -13,8 +13,8 @@ A GPU UI platform in Velt, written in TSX. macOS now; Windows and Linux later. T
 - Work only in this repo. The velt checkout (`../toolchain/velt`) is read-only: read its docs and std, never change it. No issues or pushes unless the user asks. A compiler problem goes in `docs/velt-gaps.md` with a small repro and our workaround.
 - One task, one worktree (`../branches/<task>`), one epic's folder. Another epic's files and everything in `docs/contracts/README.md` change only through the integrator.
 - OS code lives in `packages/*/native/<os>/` only. Velt code never asks which OS it is on.
-- The Mac is shared: at most 3 build jobs at once (`JOBS`), kill only processes you started, delete a finished worktree's `target` folders.
-- A test that can't fail is no test: break the code, see it fail, and add the break to `scripts/mutations.txt`.
+- The Mac is shared: run builds, tests and benchmarks through `scripts/dev.sh` or `scripts/limit.pl <seconds> …` only. They wait for one of 3 places all worktrees share, so give the tool call a timeout well above the limit, kill only processes you started, delete a finished worktree's `target` folders.
+- A test that can't fail is no test: break the code, see it fail, and add the break to the package's `mutations.txt`.
 - No waits of a fixed length for something to have happened: wait for the condition, with a deadline.
 
 ## Velt, where it differs from TypeScript
