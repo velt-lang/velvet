@@ -3,6 +3,7 @@
 #include "gpu.h"
 
 #include <dlfcn.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -11,7 +12,9 @@
 #include "include/webgpu/wgpu.h"
 
 #ifdef __APPLE__
-int64_t vgpu_metal_memory(void *device); // mac/memory.m
+// mac/metal.m
+int64_t vgpu_metal_memory(void *device);
+void vgpu_metal_layer(void *layer);
 #endif
 
 #define FUNCTIONS(X) \
@@ -32,7 +35,8 @@ int64_t vgpu_metal_memory(void *device); // mac/memory.m
   X(RenderPassEncoderDraw) X(RenderPassEncoderDrawIndexed) X(RenderPassEncoderEnd) \
   X(RenderPassEncoderRelease) X(ComputePassEncoderSetPipeline) X(ComputePassEncoderSetBindGroup) \
   X(ComputePassEncoderDispatchWorkgroups) X(ComputePassEncoderEnd) X(ComputePassEncoderRelease) \
-  X(TextureAddRef) X(RenderPassEncoderSetViewport) X(RenderPassEncoderSetStencilReference) X(AdapterHasFeature) X(QueueOnSubmittedWorkDone)
+  X(TextureAddRef) X(RenderPassEncoderSetViewport) X(RenderPassEncoderSetStencilReference) X(AdapterHasFeature) X(AdapterRelease) X(DeviceGetLimits) \
+  X(DeviceDestroy) X(QueueOnSubmittedWorkDone)
 
 static struct {
 #define FIELD(name) WGPUProc##name name;
@@ -57,16 +61,25 @@ struct vgpu_read {
   uint64_t size;           // of `staging`
   uint32_t row, padded;    // a texture's rows, without and with the padding the copy has; 0: a buffer
   int32_t done, abandoned; // `done` as `vgpu_read_done` gives it
+  int32_t asked;           // times `vgpu_read_done` looked
+  int32_t generation;
 };
 struct vgpu_sampler { WGPUSampler sampler; };
-struct vgpu_shader { WGPUShaderModule module; };
+struct vgpu_shader { WGPUShaderModule module; WGPUDevice device; };
 struct vgpu_pipeline { WGPURenderPipeline render; WGPUComputePipeline compute; };
 struct vgpu_bindings { WGPUBindGroup group; };
-struct vgpu_surface { WGPUSurface surface; vgpu_texture frame; };
+struct vgpu_surface {
+  WGPUSurface surface;
+  vgpu_texture frame; // `texture` is NULL when none is acquired
+  void *handle;
+  int32_t generation, format, vsync, latency; // of `vgpu_surface_configure`; generation 0: not yet
+};
 
 static WGPUInstance instance;
 static WGPUAdapter adapter;
-static WGPUDevice device;
+// Pool threads read it (`on_lost`), and make pipelines on the one their job was ordered from.
+static _Atomic(WGPUDevice) device;
+static WGPUDevice fresh; // what `on_device` got
 static WGPUQueue queue;
 static WGPUCommandEncoder encoder;
 static WGPURenderPassEncoder pass;
@@ -74,6 +87,11 @@ static WGPUComputePassEncoder compute;
 static _Thread_local char error[4096]; // of this thread's last failure
 static char adapter_name[256];
 static _Atomic int64_t errors;
+static _Atomic int lost;
+static int32_t generation;
+static uint32_t largest; // side of a texture
+static char lost_why[1024]; // under `losing`
+static pthread_mutex_t losing = PTHREAD_MUTEX_INITIALIZER;
 // Where the errors of this thread's calls go while it looks for them: wgpu reports an error on the thread,
 // and inside the call, that made it.
 typedef struct { int hit; char text[4096]; } catcher;
@@ -98,6 +116,31 @@ static void on_error(WGPUDevice const *d, WGPUErrorType type, WGPUStringView mes
     fail("gpu", message);
   }
 }
+static void lose(const char *why) {
+  pthread_mutex_lock(&losing);
+  if (!lost) snprintf(lost_why, sizeof lost_why, "%s", why);
+  lost = 1;
+  pthread_mutex_unlock(&losing);
+}
+static void say_lost(void) {
+  pthread_mutex_lock(&losing);
+  fail_text("the device is lost", lost_why);
+  pthread_mutex_unlock(&losing);
+}
+// wgpu calls it for every call on a lost device, on the thread that made it.
+static void on_lost(WGPUDevice const *d, WGPUDeviceLostReason reason, WGPUStringView message, void *a, void *b) {
+  (void)reason; (void)a; (void)b;
+  if (catching) catching->hit++;
+  if (*d != device) return; // one given up long ago
+  char why[sizeof lost_why];
+  snprintf(why, sizeof why, "%.*s", (int)message.length, message.data);
+  lose(why);
+}
+static int gone(void) {
+  if (!lost) return 0;
+  say_lost();
+  return 1;
+}
 static void catch_errors(catcher *c) {
   c->hit = 0;
   catching = c;
@@ -105,6 +148,7 @@ static void catch_errors(catcher *c) {
 // Whether a call since `catch_errors` failed; `vgpu_error` then says why.
 static int caught(catcher *c) {
   catching = NULL;
+  if (gone()) return 1;
   if (c->hit) fail_text("gpu", c->text);
   return c->hit;
 }
@@ -115,8 +159,42 @@ static void on_adapter(WGPURequestAdapterStatus status, WGPUAdapter got, WGPUStr
 }
 static void on_device(WGPURequestDeviceStatus status, WGPUDevice got, WGPUStringView message, void *a, void *b) {
   (void)a; (void)b;
-  if (status == WGPURequestDeviceStatus_Success) device = got;
+  if (status == WGPURequestDeviceStatus_Success) fresh = got;
   else fail("no GPU device", message);
+}
+
+static int32_t device_new(void) {
+  adapter = NULL;
+  fresh = NULL;
+  WGPURequestAdapterOptions ao = {.powerPreference = WGPUPowerPreference_HighPerformance};
+  w.InstanceRequestAdapter(instance, &ao,
+                           (WGPURequestAdapterCallbackInfo){.mode = WGPUCallbackMode_AllowSpontaneous,
+                                                            .callback = on_adapter});
+  if (!adapter) return 1;
+  WGPUAdapterInfo info = {0};
+  if (w.AdapterGetInfo(adapter, &info) == WGPUStatus_Success) {
+    snprintf(adapter_name, sizeof adapter_name, "%.*s", (int)info.device.length, info.device.data);
+    w.AdapterInfoFreeMembers(info);
+  }
+  // Not every GPU can filter 32-bit floats; without it such a texture is read with textureLoad.
+  WGPUFeatureName wanted[] = {WGPUFeatureName_Float32Filterable};
+  WGPUDeviceDescriptor dd = {.requiredFeatures = wanted,
+                             .requiredFeatureCount = w.AdapterHasFeature(adapter, wanted[0]) ? 1 : 0,
+                             .deviceLostCallbackInfo = {.mode = WGPUCallbackMode_AllowSpontaneous, .callback = on_lost},
+                             .uncapturedErrorCallbackInfo = {.callback = on_error}};
+  w.AdapterRequestDevice(adapter, &dd,
+                         (WGPURequestDeviceCallbackInfo){.mode = WGPUCallbackMode_AllowSpontaneous,
+                                                         .callback = on_device});
+  w.AdapterRelease(adapter);
+  if (!fresh) return 1;
+  queue = w.DeviceGetQueue(fresh);
+  WGPULimits limits = {0};
+  w.DeviceGetLimits(fresh, &limits);
+  largest = limits.maxTextureDimension2D;
+  generation++;
+  device = fresh; // before `lost`: `went`
+  lost = 0;
+  return 0;
 }
 
 int32_t vgpu_open(const char *library) {
@@ -158,30 +236,26 @@ int32_t vgpu_open(const char *library) {
     fail_text("no GPU instance", NULL);
     return 1;
   }
-  WGPURequestAdapterOptions ao = {.powerPreference = WGPUPowerPreference_HighPerformance};
-  w.InstanceRequestAdapter(instance, &ao,
-                           (WGPURequestAdapterCallbackInfo){.mode = WGPUCallbackMode_AllowSpontaneous,
-                                                            .callback = on_adapter});
-  if (!adapter) return 1;
-  WGPUAdapterInfo info = {0};
-  if (w.AdapterGetInfo(adapter, &info) == WGPUStatus_Success) {
-    snprintf(adapter_name, sizeof adapter_name, "%.*s", (int)info.device.length, info.device.data);
-    w.AdapterInfoFreeMembers(info);
-  }
-  // Not every GPU can filter 32-bit floats; without it such a texture is read with textureLoad.
-  WGPUFeatureName wanted[] = {WGPUFeatureName_Float32Filterable};
-  WGPUDeviceDescriptor dd = {.requiredFeatures = wanted,
-                             .requiredFeatureCount = w.AdapterHasFeature(adapter, wanted[0]) ? 1 : 0,
-                             .uncapturedErrorCallbackInfo = {.callback = on_error}};
-  w.AdapterRequestDevice(adapter, &dd,
-                         (WGPURequestDeviceCallbackInfo){.mode = WGPUCallbackMode_AllowSpontaneous,
-                                                         .callback = on_device});
-  if (!device) return 1;
-  queue = w.DeviceGetQueue(device);
-  return 0;
+  return device_new();
 }
 const char *vgpu_error(void) { return error; }
 int64_t vgpu_error_count(void) { return errors; }
+int32_t vgpu_lost(void) { return gone(); }
+int32_t vgpu_generation(void) { return generation; }
+void vgpu_lose(void) {
+  if (lost) return;
+  w.DeviceDestroy(device);
+  lose("it was given up");
+}
+int32_t vgpu_reopen(void) {
+  if (!lost) return 0;
+  // The old device is left as it is: releasing it waits for its work, for ever if the GPU doesn't answer.
+  w.DeviceDestroy(device);
+  pass = NULL;
+  compute = NULL;
+  encoder = NULL;
+  return device_new(); // without one the old stays, still lost; the next try may work
+}
 const char *vgpu_adapter_name(void) { return adapter_name; }
 int64_t vgpu_memory(void) {
 #ifdef __APPLE__
@@ -363,6 +437,7 @@ static vgpu_read *read_new(uint64_t size) {
   if (!b) return NULL;
   vgpu_read *r = calloc(1, sizeof *r);
   r->staging = b;
+  r->generation = generation;
   r->size = size;
   return r;
 }
@@ -380,7 +455,7 @@ static vgpu_read *read_begun(vgpu_read *r, catcher *c) {
   return r;
 }
 vgpu_read *vgpu_buffer_read_start(vgpu_buffer *b, uint64_t offset, uint64_t size) {
-  if (in_pass()) return NULL;
+  if (in_pass() || gone()) return NULL;
   catcher c;
   catch_errors(&c);
   vgpu_read *r = read_new((size + 3) & ~3ull);
@@ -398,7 +473,7 @@ vgpu_read *vgpu_texture_read_start(vgpu_texture *t) {
     fail_text("this format can't be read back", NULL);
     return NULL;
   }
-  if (in_pass()) return NULL;
+  if (in_pass() || gone()) return NULL;
   catcher c;
   catch_errors(&c);
   vgpu_read *r = read_new((uint64_t)padded * (uint64_t)t->height);
@@ -416,19 +491,33 @@ vgpu_read *vgpu_texture_read_start(vgpu_texture *t) {
   w.CommandEncoderCopyTextureToBuffer(recording(), &from, &to, &extent);
   return read_begun(r, &c);
 }
+// How often what waits looks before the device counts as lost: 30 s at least, as nothing looks more often
+// than every 0.1 ms. Counted, not timed: a Mac that slept meanwhile is no lost device.
+enum { PATIENCE = 300000 };
+static void impatient(int32_t times) {
+  if (times > PATIENCE) lose("the GPU doesn't answer");
+}
 int32_t vgpu_read_done(vgpu_read *r) {
-  if (!r->done) w.DevicePoll(device, 0, NULL);
+  if (lost || r->generation != generation) {
+    say_lost();
+    return -1;
+  }
+  if (!r->done) {
+    impatient(++r->asked);
+    w.DevicePoll(device, 0, NULL);
+  }
   if (r->done < 0) fail_text("the GPU did not give the memory", NULL);
   return r->done;
 }
 // Not by wgpu's own waiting poll: that one holds a lock every submit needs, and for a command buffer the GPU
 // gave up on it waits for ever.
 int32_t vgpu_read_wait(vgpu_read *r) {
-  while (!vgpu_read_done(r)) nap();
-  return r->done;
+  int32_t done;
+  while (!(done = vgpu_read_done(r))) nap();
+  return done;
 }
 int32_t vgpu_read_take(vgpu_read *r, void *into, uint64_t size) {
-  if (r->done <= 0) return 1;
+  if (vgpu_read_done(r) <= 0) return 1;
   const uint8_t *p = w.BufferGetConstMappedRange(r->staging, 0, r->size);
   if (!r->row) {
     memcpy(into, p, size < r->size ? size : r->size);
@@ -493,20 +582,22 @@ void vgpu_sampler_free(vgpu_sampler *s) {
   free(s);
 }
 
-vgpu_shader *vgpu_shader_new(const char *wgsl, uint64_t length) {
+static vgpu_shader *shader_on(WGPUDevice on, const char *wgsl, uint64_t length) {
   WGPUShaderSourceWGSL src = {.chain = {.sType = WGPUSType_ShaderSourceWGSL}, .code = {wgsl, length}};
   WGPUShaderModuleDescriptor d = {.nextInChain = &src.chain};
   catcher c;
   catch_errors(&c);
-  WGPUShaderModule m = w.DeviceCreateShaderModule(device, &d);
+  WGPUShaderModule m = w.DeviceCreateShaderModule(on, &d);
   if (caught(&c)) {
     if (m) w.ShaderModuleRelease(m);
     return NULL;
   }
   vgpu_shader *out = malloc(sizeof *out);
   out->module = m;
+  out->device = on;
   return out;
 }
+vgpu_shader *vgpu_shader_new(const char *wgsl, uint64_t length) { return shader_on(device, wgsl, length); }
 void vgpu_shader_free(vgpu_shader *s) {
   w.ShaderModuleRelease(s->module);
   free(s);
@@ -559,7 +650,7 @@ static vgpu_pipeline *render_pipeline(vgpu_shader *s, const char *vertex, const 
       .fragment = count ? &fs : NULL};
   catcher c;
   catch_errors(&c);
-  WGPURenderPipeline r = w.DeviceCreateRenderPipeline(device, &d);
+  WGPURenderPipeline r = w.DeviceCreateRenderPipeline(s->device, &d);
   if (caught(&c)) {
     if (r) w.RenderPipelineRelease(r);
     return NULL;
@@ -577,7 +668,7 @@ vgpu_pipeline *vgpu_compute_new(vgpu_shader *s, const char *entry) {
   WGPUComputePipelineDescriptor d = {.compute = {.module = s->module, .entryPoint = view(entry)}};
   catcher c;
   catch_errors(&c);
-  WGPUComputePipeline p = w.DeviceCreateComputePipeline(device, &d);
+  WGPUComputePipeline p = w.DeviceCreateComputePipeline(s->device, &d);
   if (caught(&c)) {
     if (p) w.ComputePipelineRelease(p);
     return NULL;
@@ -593,6 +684,7 @@ struct vgpu_job {
   vgpu_pipeline_desc desc;
   vgpu_target targets[MAX_TARGETS];
   int32_t count;
+  WGPUDevice device; // the one it was ordered from; never freed, so good on any thread
   vgpu_pipeline *made;
   char error[sizeof error];
 };
@@ -601,6 +693,7 @@ static vgpu_job *job(const char *wgsl, uint64_t length, const char *vertex) {
   j->wgsl = malloc(length + 1);
   memcpy(j->wgsl, wgsl, length);
   j->length = length;
+  j->device = device;
   j->vertex = strdup(vertex);
   return j;
 }
@@ -623,19 +716,25 @@ vgpu_job *vgpu_job_render(const char *wgsl, uint64_t length, const char *vertex,
   return j;
 }
 vgpu_job *vgpu_job_compute(const char *wgsl, uint64_t length, const char *entry) { return job(wgsl, length, entry); }
+// Whether the job's device was lost at any time: then it is lost still, or another took its place.
+static int went(const vgpu_job *j) { return lost || j->device != device; }
 int32_t vgpu_job_run(vgpu_job *j) {
-  vgpu_shader *s = vgpu_shader_new(j->wgsl, j->length);
+  vgpu_shader *s = shader_on(j->device, j->wgsl, j->length);
   if (s) {
     j->made = j->fragment ? render_pipeline(s, j->vertex, j->fragment, &j->desc, j->targets, j->count)
                           : vgpu_compute_new(s, j->vertex);
     vgpu_shader_free(s);
   }
   if (!j->made) memcpy(j->error, error, sizeof error); // this thread's, which the job's owner can't see
-  return j->made ? 0 : s ? 2 : 1;
+  return j->made ? 0 : went(j) ? 3 : s ? 2 : 1;
 }
 const char *vgpu_job_error(vgpu_job *j) { return j->error; }
 vgpu_pipeline *vgpu_job_take(vgpu_job *j) {
   vgpu_pipeline *made = j->made;
+  if (made && went(j)) { // the device went while it was made
+    vgpu_pipeline_free(made);
+    made = NULL;
+  }
   free(j->wgsl);
   free(j->vertex);
   free(j->fragment);
@@ -688,21 +787,50 @@ void vgpu_bindings_free(vgpu_bindings *b) {
   free(b);
 }
 
-vgpu_surface *vgpu_surface_new(void *handle) {
+static WGPUSurface surface_of(void *handle) {
 #ifdef __APPLE__
   WGPUSurfaceSourceMetalLayer src = {.chain = {.sType = WGPUSType_SurfaceSourceMetalLayer}, .layer = handle};
 #else
 #error "epics E13 and E14: this platform's surface source"
 #endif
   WGPUSurfaceDescriptor d = {.nextInChain = &src.chain};
-  WGPUSurface s = w.InstanceCreateSurface(instance, &d);
+  return w.InstanceCreateSurface(instance, &d);
+}
+vgpu_surface *vgpu_surface_new(void *handle) {
+  WGPUSurface s = surface_of(handle);
   if (!s) return NULL;
   vgpu_surface *out = calloc(1, sizeof *out);
   out->surface = s;
+  out->handle = handle;
   return out;
+}
+static int current(vgpu_surface *s) { return !lost && s->generation == generation; }
+// Forgets the frame that was acquired. `release`: if it wasn't shown, wgpu gives it back undrawn then, and
+// ends the process if it can't: a frame of a lost device is left alone.
+static void frame_end(vgpu_surface *s, int release) {
+  if (!s->frame.texture) return;
+  w.TextureViewRelease(s->frame.view);
+  if (release) w.TextureRelease(s->frame.texture);
+  s->frame.view = s->frame.target = NULL;
+  s->frame.texture = NULL;
 }
 int32_t vgpu_surface_configure(vgpu_surface *s, int32_t width, int32_t height, int32_t format, int32_t vsync,
                                int32_t latency) {
+  if (gone()) return 1;
+  // wgpu ends the process for these.
+  if (width < 1 || height < 1 || (uint32_t)width > largest || (uint32_t)height > largest) {
+    char size[64];
+    snprintf(size, sizeof size, "%dx%d, at most %u a side", width, height, largest);
+    fail_text("no surface of this size", size);
+    return 1;
+  }
+  frame_end(s, current(s));
+  if (s->generation && s->generation != generation) {
+    // It still has the lost device, and perhaps a frame of it.
+    WGPUSurface fresh = surface_of(s->handle);
+    if (!fresh) return 1;
+    s->surface = fresh;
+  }
   WGPUSurfaceConfigurationExtras extras = {
       .chain = {.sType = (WGPUSType)WGPUSType_SurfaceConfigurationExtras},
       .desiredMaximumFrameLatency = (uint32_t)latency};
@@ -710,33 +838,50 @@ int32_t vgpu_surface_configure(vgpu_surface *s, int32_t width, int32_t height, i
                                 .usage = WGPUTextureUsage_RenderAttachment, .width = (uint32_t)width,
                                 .height = (uint32_t)height, .alphaMode = WGPUCompositeAlphaMode_Auto,
                                 .presentMode = vsync ? WGPUPresentMode_Fifo : WGPUPresentMode_Immediate};
-  int64_t before = errors;
+  catcher e;
+  catch_errors(&e);
   w.SurfaceConfigure(s->surface, &c);
+  if (caught(&e)) return 1;
+#ifdef __APPLE__
+  vgpu_metal_layer(s->handle);
+#endif
+  s->generation = generation;
   s->frame.width = width;
   s->frame.height = height;
-  s->frame.format = format;
-  return errors != before;
+  s->frame.format = s->format = format;
+  s->vsync = vsync;
+  s->latency = latency;
+  return 0;
 }
 vgpu_texture *vgpu_surface_acquire(vgpu_surface *s) {
-  WGPUSurfaceTexture t = {0};
-  w.SurfaceGetCurrentTexture(s->surface, &t);
-  if (t.status != WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal &&
-      t.status != WGPUSurfaceGetCurrentTextureStatus_SuccessSuboptimal) {
-    if (t.texture) w.TextureRelease(t.texture);
+  if (gone()) return NULL;
+  if (s->generation != generation) {
+    fail_text("the surface has no size: configure it", NULL);
     return NULL;
   }
-  s->frame.texture = t.texture;
-  s->frame.view = s->frame.target = w.TextureCreateView(t.texture, NULL);
-  return &s->frame;
+  if (s->frame.texture) return &s->frame;
+  for (int again = 0; again < 2; again++) {
+    WGPUSurfaceTexture t = {0};
+    w.SurfaceGetCurrentTexture(s->surface, &t);
+    if (t.status == WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal ||
+        t.status == WGPUSurfaceGetCurrentTextureStatus_SuccessSuboptimal) {
+      s->frame.texture = t.texture;
+      s->frame.view = s->frame.target = w.TextureCreateView(t.texture, NULL);
+      return &s->frame;
+    }
+    if (t.texture) w.TextureRelease(t.texture);
+    // The window changed under it: sized again it is as good as new.
+    if (t.status != WGPUSurfaceGetCurrentTextureStatus_Outdated && t.status != WGPUSurfaceGetCurrentTextureStatus_Lost) break;
+    if (vgpu_surface_configure(s, s->frame.width, s->frame.height, s->format, s->vsync, s->latency)) break;
+  }
+  return NULL;
 }
 void vgpu_surface_present(vgpu_surface *s) {
-  w.SurfacePresent(s->surface);
-  w.TextureViewRelease(s->frame.view);
-  w.TextureRelease(s->frame.texture);
-  s->frame.view = s->frame.target = NULL;
-  s->frame.texture = NULL;
+  if (!s->frame.texture) return;
+  frame_end(s, current(s) && w.SurfacePresent(s->surface) == WGPUStatus_Success);
 }
 void vgpu_surface_free(vgpu_surface *s) {
+  frame_end(s, current(s));
   w.SurfaceRelease(s->surface);
   free(s);
 }
@@ -767,44 +912,58 @@ void vgpu_pass_begin(const vgpu_pass_desc *p) {
   vgpu_pass_target t = {p->color, p->resolve, p->clear, 0, p->r, p->g, p->b, p->a};
   vgpu_pass_begin_targets(p, &t, p->color ? 1 : 0);
 }
-void vgpu_pass_pipeline(vgpu_pipeline *p) { w.RenderPassEncoderSetPipeline(pass, p->render); }
+void vgpu_pass_pipeline(vgpu_pipeline *p) {
+  if (pass) w.RenderPassEncoderSetPipeline(pass, p->render);
+}
 void vgpu_pass_bind(int32_t group, vgpu_bindings *b) {
+  if (!pass) return;
   w.RenderPassEncoderSetBindGroup(pass, (uint32_t)group, b->group, 0, NULL);
 }
 void vgpu_pass_scissor(int32_t x, int32_t y, int32_t width, int32_t height) {
+  if (!pass) return;
   w.RenderPassEncoderSetScissorRect(pass, (uint32_t)x, (uint32_t)y, (uint32_t)width, (uint32_t)height);
 }
 void vgpu_pass_viewport(double x, double y, double width, double height, double near, double far) {
+  if (!pass) return;
   w.RenderPassEncoderSetViewport(pass, (float)x, (float)y, (float)width, (float)height, (float)near, (float)far);
 }
-void vgpu_pass_stencil(uint32_t reference) { w.RenderPassEncoderSetStencilReference(pass, reference); }
+void vgpu_pass_stencil(uint32_t reference) {
+  if (pass) w.RenderPassEncoderSetStencilReference(pass, reference);
+}
 void vgpu_pass_index(vgpu_buffer *b, int32_t wide) {
+  if (!pass) return;
   w.RenderPassEncoderSetIndexBuffer(pass, b->buffer, wide ? WGPUIndexFormat_Uint32 : WGPUIndexFormat_Uint16, 0,
                                     b->size);
 }
 void vgpu_pass_draw(int32_t vertices, int32_t instances, int32_t first_vertex, int32_t first_instance) {
+  if (!pass) return;
   w.RenderPassEncoderDraw(pass, (uint32_t)vertices, (uint32_t)instances, (uint32_t)first_vertex,
                           (uint32_t)first_instance);
 }
 void vgpu_pass_draw_indexed(int32_t indices, int32_t instances, int32_t first_index, int32_t base_vertex,
                             int32_t first_instance) {
+  if (!pass) return;
   w.RenderPassEncoderDrawIndexed(pass, (uint32_t)indices, (uint32_t)instances, (uint32_t)first_index, base_vertex,
                                  (uint32_t)first_instance);
 }
 void vgpu_pass_end(void) {
+  if (!pass) return;
   w.RenderPassEncoderEnd(pass);
   w.RenderPassEncoderRelease(pass);
   pass = NULL;
 }
 void vgpu_compute_begin(void) { compute = w.CommandEncoderBeginComputePass(recording(), NULL); }
-void vgpu_compute_pipeline(vgpu_pipeline *p) { w.ComputePassEncoderSetPipeline(compute, p->compute); }
+void vgpu_compute_pipeline(vgpu_pipeline *p) {
+  if (compute) w.ComputePassEncoderSetPipeline(compute, p->compute);
+}
 void vgpu_compute_bind(int32_t group, vgpu_bindings *b) {
-  w.ComputePassEncoderSetBindGroup(compute, (uint32_t)group, b->group, 0, NULL);
+  if (compute) w.ComputePassEncoderSetBindGroup(compute, (uint32_t)group, b->group, 0, NULL);
 }
 void vgpu_compute_dispatch(int32_t x, int32_t y, int32_t z) {
-  w.ComputePassEncoderDispatchWorkgroups(compute, (uint32_t)x, (uint32_t)y, (uint32_t)z);
+  if (compute) w.ComputePassEncoderDispatchWorkgroups(compute, (uint32_t)x, (uint32_t)y, (uint32_t)z);
 }
 void vgpu_compute_end(void) {
+  if (!compute) return;
   w.ComputePassEncoderEnd(compute);
   w.ComputePassEncoderRelease(compute);
   compute = NULL;
@@ -817,7 +976,7 @@ void vgpu_copy_texture(vgpu_texture *from, vgpu_texture *to) {
 }
 int32_t vgpu_submit(void) {
   if (in_pass()) return 2;
-  if (!encoder) return 0;
+  if (!encoder) return gone();
   catcher e;
   catch_errors(&e);
   WGPUCommandBuffer c = w.CommandEncoderFinish(encoder, NULL);
@@ -835,11 +994,15 @@ static void on_idle(WGPUQueueWorkDoneStatus status, WGPUStringView message, void
 }
 void vgpu_wait(void) {
   vgpu_submit();
-  int idle = 0;
+  if (gone()) return;
+  int *idle = calloc(1, sizeof *idle);
   w.QueueOnSubmittedWorkDone(queue, (WGPUQueueWorkDoneCallbackInfo){.mode = WGPUCallbackMode_AllowSpontaneous,
-                                                                     .callback = on_idle, .userdata1 = &idle});
-  while (!idle) {
+                                                                     .callback = on_idle, .userdata1 = idle});
+  for (int32_t i = 0; !*idle && !lost; i++) {
     w.DevicePoll(device, 0, NULL);
-    if (!idle) nap();
+    if (*idle) break;
+    nap();
+    impatient(i);
   }
+  if (*idle) free(idle); // else wgpu may still write to it
 }

@@ -1,0 +1,290 @@
+// gpu: a device that goes away at every moment it can, memory there is none of, and surfaces that have
+// nothing to draw to. None of it may hang or end the process.
+import { CString, Ptr } from "velt/ffi";
+import {
+  vgpu_job_compute,
+  vgpu_job_run,
+  vgpu_job_take,
+  vgpu_test_gives_up,
+  vgpu_test_layer,
+} from "../src/native";
+import {
+  Buffer,
+  BufferUse,
+  ComputePass,
+  DeviceLostError,
+  errorCount,
+  Format,
+  gpuGeneration,
+  gpuLost,
+  loseGpuForTest,
+  Pass,
+  Pipeline,
+  reopenGpu,
+  Sampler,
+  submit,
+  Surface,
+  Texture,
+  TextureUse,
+  waitForGpu,
+} from "../src/lib";
+import { describe, expect, it } from "velt/test";
+import { BLACK, pixel } from "./helpers";
+
+const RED = { r: 1.0, g: 0.0, b: 0.0, a: 1.0 };
+const DOUBLE = `
+@group(0) @binding(0) var<storage, read_write> v: array<f32>;
+@compute @workgroup_size(1) fn main() { v[0] = v[0] * 2.0; }`;
+
+/** What `f` throws, and whether it says that the device is lost. */
+function said(f: () => void): string {
+  try {
+    f();
+  } catch (e) {
+    return `${e instanceof DeviceLostError} ${e}`;
+  }
+  return "nothing";
+}
+
+/** That a device works: it draws, computes and reads back. */
+function works(): string {
+  const t = Texture.create(2, 2, Format.Rgba8, TextureUse.Target | TextureUse.Read);
+  new Pass({ color: t, clear: RED }).end();
+  submit();
+  const b = new Buffer(4, BufferUse.Storage | BufferUse.Read);
+  b.write([21.0]);
+  const p = Pipeline.compute(DOUBLE);
+  const pass = new ComputePass();
+  pass.run(p, [p.bind(0, [b])], 1);
+  pass.end();
+  return `${pixel(t, 1, 1)} ${b.read(1)[0]}`;
+}
+
+/** The layer of a window nobody sees. */
+function layer(): usize {
+  // SAFETY: makes an object, which the test keeps for good.
+  return Ptr.addressOf(unsafe { vgpu_test_layer() });
+}
+
+describe("a lost device", () => {
+  it("says so wherever something is made or read, and draws nothing", () => {
+    expect(works()).toBe("255,0,0,255 42");
+    expect(gpuLost()).toBe(false);
+    const b = new Buffer(16, BufferUse.Storage | BufferUse.Read);
+    const t = Texture.create(
+      2,
+      2,
+      Format.Rgba8,
+      TextureUse.Target | TextureUse.Read | TextureUse.Sampled,
+    );
+    loseGpuForTest();
+    expect(gpuLost()).toBe(true);
+    const use = BufferUse.Storage;
+    const all: [string, () => void][] = [
+      ["a buffer", () => new Buffer(16, use)],
+      ["a texture", () => Texture.create(2, 2, Format.Rgba8, TextureUse.Target)],
+      ["a view", () => t.view({})],
+      ["a sampler", () => new Sampler()],
+      ["a pipeline", () => Pipeline.compute(DOUBLE)],
+      ["a write", () => b.write([1.0])],
+      ["pixels", () => t.write(0, 0, 1, 1, [0, 0, 0, 0])],
+      ["a read", () => b.read(1)],
+      ["a texture's read", () => t.read()],
+      ["a submit", () => submit()],
+      ["a wait", () => waitForGpu()],
+    ];
+    for (const [name, f] of all) {
+      expect(`${name}: ${said(f).slice(0, 4)}`).toBe(`${name}: true`);
+      expect(`${name}: ${said(f)}`).toContain("the device is lost");
+    }
+    // Drawing goes on without a word until it is submitted.
+    const pass = new Pass({ color: t, clear: BLACK });
+    pass.scissor(0, 0, 1, 1);
+    pass.draw(3);
+    pass.end();
+    new ComputePass().end();
+    b.dispose();
+    t.dispose();
+    reopenGpu();
+  });
+
+  it("is followed by another, on which everything can be made again", () => {
+    const first = gpuGeneration();
+    const old = Pipeline.compute(DOUBLE);
+    const b = new Buffer(4, BufferUse.Storage | BufferUse.Read);
+    loseGpuForTest();
+    reopenGpu();
+    reopenGpu();
+    expect(gpuLost()).toBe(false);
+    expect(gpuGeneration()).toBe(first + 1);
+    const before = errorCount();
+    // The shared pipelines were the old device's.
+    expect(Pipeline.compute(DOUBLE) === old).toBe(false);
+    expect(works()).toBe("255,0,0,255 42");
+    expect(errorCount()).toBe(before);
+    // What the old device made is refused, and freed.
+    expect(said(() => b.write([1.0]))).toContain("cannot write the buffer");
+    expect(said(() => b.read(1))).toContain("cannot read back");
+    expect(said(() => Pipeline.compute(DOUBLE).bind(0, [b]))).toContain("bindings");
+    b.dispose();
+    expect(works()).toBe("255,0,0,255 42");
+  });
+
+  it("in the middle of a pass, and between a pass and its submit", () => {
+    const t = Texture.create(2, 2, Format.Rgba8, TextureUse.Target);
+    const pass = new Pass({ color: t, clear: BLACK });
+    loseGpuForTest();
+    pass.draw(3);
+    pass.end();
+    expect(said(() => submit())).toContain("true");
+    reopenGpu();
+    const u = Texture.create(2, 2, Format.Rgba8, TextureUse.Target);
+    new Pass({ color: u, clear: BLACK }).end();
+    loseGpuForTest();
+    expect(said(() => submit())).toContain("true");
+    reopenGpu();
+    // A new device while a pass of the old one is open.
+    const v = Texture.create(2, 2, Format.Rgba8, TextureUse.Target);
+    const open = new Pass({ color: v, clear: BLACK });
+    loseGpuForTest();
+    reopenGpu();
+    open.draw(3);
+    open.end();
+    expect(works()).toBe("255,0,0,255 42");
+  });
+
+  it("doesn't give a pipeline it made to the next device", () => {
+    // `computeAsync` by hand, as nothing else says when its thread is done.
+    const taken = (between: () => void) => {
+      // SAFETY: the job copies the texts.
+      const job = unsafe { vgpu_job_compute(DOUBLE, DOUBLE.length as u64, new CString("main")) };
+      if (job === null) {
+        throw new Error("no job");
+      }
+      // SAFETY: a job nothing else runs.
+      expect(unsafe { vgpu_job_run(job) }).toBe(0);
+      between();
+      // SAFETY: it ran; not used after this.
+      return unsafe { vgpu_job_take(job) } !== null;
+    };
+    expect(taken(() => {})).toBe(true);
+    const after = taken(() => {
+      loseGpuForTest();
+      reopenGpu();
+    });
+    expect(after).toBe(false);
+  });
+
+  it("rejects what waits: a read, a pipeline being made", async () => {
+    const read = () => new Buffer(4, BufferUse.Storage | BufferUse.Read).readAsync(1);
+    const make = (n: string) => Pipeline.computeAsync(DOUBLE.replace("2.0", n));
+    let all = [outcome(read()), outcome(make("3.0"))];
+    loseGpuForTest();
+    expect((await Promise.all(all)).join(" ")).toBe("lost lost");
+    // Also when a new device is there before they notice.
+    reopenGpu();
+    all = [outcome(read()), outcome(make("5.0"))];
+    loseGpuForTest();
+    reopenGpu();
+    expect((await Promise.all(all)).join(" ")).toBe("lost lost");
+    expect(works()).toBe("255,0,0,255 42");
+  });
+});
+
+/** How a promise ends: "lost" when the device did. */
+async function outcome<T>(p: Promise<T>): Promise<string> {
+  try {
+    await p;
+    return "done";
+  } catch (e) {
+    return e instanceof DeviceLostError ? "lost" : `${e}`;
+  }
+}
+
+describe("no memory", () => {
+  it("is an error with its size, and the device goes on", () => {
+    const huge: i64 = 1 << 50;
+    expect(said(() => new Buffer(huge, BufferUse.Storage))).toContain(
+      "false Error: gpu: no buffer of 1125899906842624 bytes",
+    );
+    expect(said(() => Texture.create(100000, 100000, Format.Rgba8, TextureUse.Target))).toContain(
+      "no texture of 100000x100000",
+    );
+    expect(works()).toBe("255,0,0,255 42");
+  });
+});
+
+describe("surfaces", () => {
+  it("draw frames, and forgive what is done twice or not at all", () => {
+    const before = errorCount();
+    const s = new Surface(layer());
+    expect(said(() => s.acquire())).toContain("configure it");
+    s.present();
+    s.configure(8, 8);
+    for (let i = 0; i < 5; i++) {
+      const t = s.acquire();
+      if (t === null) {
+        throw new Error("no frame");
+      }
+      // As when drawing the last one threw: the same frame again, and no crash.
+      expect(s.acquire() === null).toBe(false);
+      new Pass({ color: t, clear: RED }).end();
+      submit();
+      s.present();
+      s.present();
+    }
+    // Sized while a frame is out.
+    s.acquire();
+    s.configure(16, 8);
+    expect(s.acquire()?.width ?? 0).toBe(16);
+    expect(errorCount()).toBe(before);
+    s.dispose();
+  });
+
+  it("refuse a size no surface has", () => {
+    const s = new Surface(layer());
+    expect(said(() => s.configure(0, 10))).toContain("0x10");
+    expect(said(() => s.configure(10, 100000))).toContain("10x100000");
+    s.configure(10, 10);
+    expect(s.acquire() === null).toBe(false);
+    s.dispose();
+  });
+
+  it("go on with a new device, whatever moment the old one went at", () => {
+    const s = new Surface(layer());
+    s.configure(8, 8);
+    for (let moment = 0; moment < 3; moment++) {
+      const t = moment > 0 ? s.acquire() : null;
+      if (t !== null && moment > 1) {
+        new Pass({ color: t, clear: RED }).end();
+        submit();
+      }
+      loseGpuForTest();
+      s.present();
+      expect(said(() => s.acquire())).toContain("true");
+      expect(said(() => s.configure(9, 9))).toContain("true");
+      reopenGpu();
+      expect(said(() => s.acquire())).toContain("configure it");
+      s.configure(8, 8);
+      const after = s.acquire();
+      if (after === null) {
+        throw new Error("no frame after the new device");
+      }
+      new Pass({ color: after, clear: RED }).end();
+      submit();
+      s.present();
+    }
+    s.dispose();
+  });
+
+  // With all its drawables stuck. Only a window's layer has a limit of them, so this looks at the setting:
+  // wgpu turns it off.
+  it("never wait for a frame for ever", () => {
+    const at = layer();
+    const s = new Surface(at);
+    s.configure(8, 8);
+    // SAFETY: the layer above, which lives.
+    expect(unsafe { vgpu_test_gives_up(Ptr.at<void>(at)) }).toBe(1);
+    s.dispose();
+  });
+});
