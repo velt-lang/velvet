@@ -52,7 +52,7 @@ void vui_pads_greet(vui_window *w) {
 }
 
 // Tells the window with the keyboard what is new to it.
-void vui_pads_tell(void) {
+static void tell(void) {
   vui_window *w = vui_keyed();
   for (int32_t i = 0; w && i < VUI_PADS; i++) {
     place *p = &places[i];
@@ -93,7 +93,7 @@ void vui_pads_silent(void) {
   }
 }
 
-static void take(place *p) {
+static void look(place *p) {
   GCExtendedGamepad *g = p->pad.extendedGamepad;
   // By place, as a browser's standard gamepad numbers them. GameController's A is the lowest of the
   // four, whatever is printed on it.
@@ -115,7 +115,21 @@ static void take(place *p) {
       p->down[i] = buttons[i].pressed;
     }
   }
-  vui_pads_tell();
+}
+
+static void take(place *p) {
+  look(p);
+  tell();
+}
+
+void vui_pads_tell(void) {
+  // An app in the background is told of no change: what was let go meanwhile must not count as held.
+  for (int32_t i = 0; i < VUI_PADS; i++) {
+    if (places[i].pad) {
+      look(&places[i]);
+    }
+  }
+  tell();
 }
 
 static int32_t find(GCController *c) {
@@ -154,7 +168,7 @@ static void leave(GCController *c) {
   c.extendedGamepad.valueChangedHandler = nil;
   memset(p->now, 0, sizeof p->now);
   memset(p->down, 0, sizeof p->down);
-  vui_pads_tell();
+  tell();
   for (int i = 0; i < 2; i++) {
     [p->player[i] release];
     [p->engine[i] stopWithCompletionHandler:nil];
@@ -301,7 +315,9 @@ void vui_test_pad_set(int32_t pad, int32_t which, double value) {
     } else if (which >= VUI_PAD_BUTTONS) {
       [d setValueForXAxis:v yAxis:d.yAxis.value];
     }
-    // The system calls it for a real pad.
-    g.valueChangedHandler(g, g.buttonA);
+    // The system calls it for a real pad, but only while the app is the active one.
+    if (vui_keyed()) {
+      g.valueChangedHandler(g, g.buttonA);
+    }
   }
 }
