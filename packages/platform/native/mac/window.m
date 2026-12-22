@@ -1,19 +1,6 @@
 // Windows: an NSWindow whose content view draws into a CAMetalLayer, its input as events.
 #import "mac.h"
 
-@interface VuiView : NSView <NSTextInputClient> {
- @public
-  vui_window *w;
-  NSTrackingArea *tracking;
-}
-@end
-
-@interface VuiWindowDelegate : NSObject <NSWindowDelegate> {
- @public
-  vui_window *w;
-}
-@end
-
 vui_event vui_event_of(vui_window *w, int32_t kind) {
   vui_event e = {0};
   e.kind = kind;
@@ -51,6 +38,8 @@ static void push_size(vui_window *w) {
 - (BOOL)acceptsFirstResponder { return YES; }
 - (BOOL)acceptsFirstMouse:(NSEvent *)e { return YES; }
 - (BOOL)wantsUpdateLayer { return YES; }
+// Under a title bar too, a press is the program's: it drags the window itself (`vui_window_drag`).
+- (BOOL)mouseDownCanMoveWindow { return NO; }
 
 - (void)updateTrackingAreas {
   [super updateTrackingAreas];
@@ -68,6 +57,10 @@ static void push_size(vui_window *w) {
 }
 - (void)dealloc {
   [tracking release];
+  [press release];
+  [context release];
+  [marked release];
+  [stand_in release];
   [super dealloc];
 }
 
@@ -117,8 +110,16 @@ static void push_size(vui_window *w) {
   vui_push(ev);
   vui_wake(NULL);
 }
-- (void)mouseDown:(NSEvent *)e { [self mouse:e button:0 down:1]; }
-- (void)mouseUp:(NSEvent *)e { [self mouse:e button:0 down:0]; }
+- (void)mouseDown:(NSEvent *)e {
+  [press release];
+  press = [e retain];
+  [self mouse:e button:0 down:1];
+}
+- (void)mouseUp:(NSEvent *)e {
+  [press release];
+  press = nil;
+  [self mouse:e button:0 down:0];
+}
 - (void)rightMouseDown:(NSEvent *)e { [self mouse:e button:1 down:1]; }
 - (void)rightMouseUp:(NSEvent *)e { [self mouse:e button:1 down:0]; }
 - (void)otherMouseDown:(NSEvent *)e { [self mouse:e button:(int)e.buttonNumber down:1]; }
@@ -151,12 +152,6 @@ static void push_size(vui_window *w) {
   vui_push(ev);
   vui_wake(NULL);
 }
-- (void)keyDown:(NSEvent *)e {
-  [self key:e action:e.isARepeat ? 2 : 1];
-  // The input method sees the key too, and gives its text to `insertText:`.
-  [self interpretKeyEvents:@[ e ]];
-}
-- (void)keyUp:(NSEvent *)e { [self key:e action:0]; }
 - (void)flagsChanged:(NSEvent *)e {
   static const struct { unsigned short code; NSEventModifierFlags flag; } keys[] = {
       {56, NSEventModifierFlagShift},   {60, NSEventModifierFlagShift},
@@ -169,37 +164,6 @@ static void push_size(vui_window *w) {
     }
   }
 }
-
-// NSTextInputClient. Composition (marked text), the surrounding text and the caret's place are
-// epic E1's; here committed text arrives as code points.
-- (void)insertText:(id)string replacementRange:(NSRange)range {
-  NSString *s = [string isKindOfClass:[NSAttributedString class]] ? [string string] : string;
-  NSData *d = [s dataUsingEncoding:NSUTF32LittleEndianStringEncoding];
-  const uint32_t *cp = d.bytes;
-  for (NSUInteger i = 0; i < d.length / 4; i++) {
-    vui_event ev = vui_event_of(w, VUI_TEXT);
-    ev.a = (int32_t)cp[i];
-    vui_push(ev);
-  }
-  vui_wake(NULL);
-}
-- (void)doCommandBySelector:(SEL)selector {
-  // Keys that edit (arrows, delete) arrive as key events; no beep.
-}
-- (void)setMarkedText:(id)s selectedRange:(NSRange)a replacementRange:(NSRange)b {}
-- (void)unmarkText {}
-- (NSRange)selectedRange { return NSMakeRange(0, 0); }
-- (NSRange)markedRange { return NSMakeRange(NSNotFound, 0); }
-- (BOOL)hasMarkedText { return NO; }
-- (NSAttributedString *)attributedSubstringForProposedRange:(NSRange)r
-                                                actualRange:(NSRangePointer)a {
-  return nil;
-}
-- (NSArray<NSAttributedStringKey> *)validAttributesForMarkedText { return @[]; }
-- (NSRect)firstRectForCharacterRange:(NSRange)r actualRange:(NSRangePointer)a {
-  return [self.window convertRectToScreen:[self convertRect:self.bounds toView:nil]];
-}
-- (NSUInteger)characterIndexForPoint:(NSPoint)p { return NSNotFound; }
 @end
 
 @implementation VuiWindowDelegate
@@ -208,9 +172,16 @@ static void push_size(vui_window *w) {
   vui_wake(NULL);
   return NO;
 }
-- (void)windowWillStartLiveResize:(NSNotification *)n { w->resizing = 1; }
+// During a live resize a frame reaches the screen in the same transaction as the window's new edge, not
+// when the GPU happens to be done: else the content trails the edge. It costs a wait for the GPU to
+// take the frame, so only then. (wgpu looks at the layer at each frame, and presents to suit.)
+- (void)resizing:(BOOL)on {
+  w->resizing = on;
+  ((CAMetalLayer *)w->view.layer).presentsWithTransaction = on;
+}
+- (void)windowWillStartLiveResize:(NSNotification *)n { [self resizing:YES]; }
 - (void)windowDidEndLiveResize:(NSNotification *)n {
-  w->resizing = 0;
+  [self resizing:NO];
   push_size(w);
   vui_wake(NULL);
 }
@@ -222,9 +193,21 @@ static void push_size(vui_window *w) {
 }
 - (void)windowDidBecomeKey:(NSNotification *)n { [self focus:1]; }
 - (void)windowDidResignKey:(NSNotification *)n { [self focus:0]; }
+- (void)windowDidMove:(NSNotification *)n { vui_moved(w); }
+// Its top or left edge dragged.
+- (void)windowDidResize:(NSNotification *)n { vui_moved(w); }
+// Full screen may have been asked for meanwhile.
+- (void)windowDidDeminiaturize:(NSNotification *)n { vui_settle(w); }
+- (void)windowWillEnterFullScreen:(NSNotification *)n { vui_full_screen_starts(w, 1); }
+- (void)windowWillExitFullScreen:(NSNotification *)n { vui_full_screen_starts(w, 0); }
+- (void)windowDidEnterFullScreen:(NSNotification *)n { vui_full_screen_ends(w, 1); }
+- (void)windowDidExitFullScreen:(NSNotification *)n { vui_full_screen_ends(w, 0); }
+- (void)windowDidFailToEnterFullScreen:(NSWindow *)window { vui_full_screen_ends(w, 0); }
+- (void)windowDidFailToExitFullScreen:(NSWindow *)window { vui_full_screen_ends(w, 1); }
 @end
 
-vui_window *vui_window_open(const char *title, double width, double height, int32_t visible) {
+vui_window *vui_window_open(const char *title, double x, double y, double width, double height,
+                            int32_t title_bar) {
   @autoreleasepool {
     vui_window *w = calloc(1, sizeof *w);
     if (!w) {
@@ -232,7 +215,10 @@ vui_window *vui_window_open(const char *title, double width, double height, int3
     }
     NSWindowStyleMask style = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
                               NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable;
-    NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, width, height)
+    if (title_bar) {
+      style |= NSWindowStyleMaskFullSizeContentView;
+    }
+    NSWindow *window = [[vui_window_class() alloc] initWithContentRect:NSMakeRect(0, 0, width, height)
                                                    styleMask:style
                                                      backing:NSBackingStoreBuffered
                                                        defer:NO];
@@ -242,6 +228,17 @@ vui_window *vui_window_open(const char *title, double width, double height, int3
     }
     window.releasedWhenClosed = NO;
     window.title = [NSString stringWithUTF8String:title] ?: @"";
+    window.collectionBehavior = NSWindowCollectionBehaviorFullScreenPrimary;
+    window.contentMinSize = NSMakeSize(0, 0);
+    if (title_bar) {
+      window.titlebarAppearsTransparent = YES;
+      window.titleVisibility = NSWindowTitleHidden;
+    }
+    if (title_bar == 2) {
+      [window standardWindowButton:NSWindowCloseButton].hidden = YES;
+      [window standardWindowButton:NSWindowMiniaturizeButton].hidden = YES;
+      [window standardWindowButton:NSWindowZoomButton].hidden = YES;
+    }
     VuiView *view = [[VuiView alloc] initWithFrame:NSMakeRect(0, 0, width, height)];
     view.wantsLayer = YES;
     view.layerContentsRedrawPolicy = NSViewLayerContentsRedrawDuringViewResize;
@@ -249,7 +246,6 @@ vui_window *vui_window_open(const char *title, double width, double height, int3
     view->w = w;
     delegate->w = w;
     window.contentView = view;
-    window.delegate = delegate;
     [window makeFirstResponder:view];
     w->view = view;
     w->delegate = delegate;
@@ -258,12 +254,14 @@ vui_window *vui_window_open(const char *title, double width, double height, int3
     w->link.paused = YES;
     [w->link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
     w->window = window;
+    w->ghost = [window class] != [NSWindow class];
     push_size(w);
     [window center];
-    if (visible) {
-      [window makeKeyAndOrderFront:nil];
-      [NSApp activate];
-    }
+    vui_window_set_position(w, isnan(x) ? vui_window_x(w) : x, isnan(y) ? vui_window_y(w) : y);
+    w->x = vui_window_x(w);
+    w->y = vui_window_y(w);
+    // From here on: its first place is no move.
+    window.delegate = delegate;
     return w;
   }
 }
@@ -276,6 +274,7 @@ void vui_window_close(vui_window *w) {
     [w->window orderOut:nil];
     [w->window close];
     w->view->w = NULL;
+    vui_forget(w);
     [w->view release];
     [w->delegate release];
     [w->window release];
@@ -288,61 +287,9 @@ void vui_window_set_title(vui_window *w, const char *title) {
     w->window.title = [NSString stringWithUTF8String:title] ?: @"";
   }
 }
-void vui_window_set_size(vui_window *w, double width, double height) {
-  @autoreleasepool {
-    [w->window setContentSize:NSMakeSize(width, height)];
-  }
-}
 double vui_window_width(vui_window *w) { return w->view.bounds.size.width; }
 double vui_window_height(vui_window *w) { return w->view.bounds.size.height; }
 double vui_window_scale(vui_window *w) { return w->window.backingScaleFactor; }
 void vui_window_request_frame(vui_window *w) { w->link.paused = NO; }
 void *vui_window_surface(vui_window *w) { return w->view.layer; }
 int32_t vui_window_resizing(vui_window *w) { return w->resizing; }
-
-void vui_test_key(vui_window *w, int32_t os_key, const char *text, int32_t down) {
-  @autoreleasepool {
-    NSString *s = [NSString stringWithUTF8String:text] ?: @"";
-    NSEvent *e = [NSEvent keyEventWithType:down ? NSEventTypeKeyDown : NSEventTypeKeyUp
-                                  location:NSZeroPoint
-                             modifierFlags:0
-                                 timestamp:NSProcessInfo.processInfo.systemUptime
-                              windowNumber:w->window.windowNumber
-                                   context:nil
-                                characters:s
-               charactersIgnoringModifiers:s
-                                 isARepeat:NO
-                                   keyCode:(unsigned short)os_key];
-    // To the window itself: NSApplication drops keys while no window of ours is the key window.
-    [w->window sendEvent:e];
-  }
-}
-
-void vui_test_mouse(vui_window *w, int32_t button, int32_t down, double x, double y) {
-  @autoreleasepool {
-    NSEventType type = button == 1 ? (down ? NSEventTypeRightMouseDown : NSEventTypeRightMouseUp)
-                                   : (down ? NSEventTypeLeftMouseDown : NSEventTypeLeftMouseUp);
-    NSPoint p = [w->view convertPoint:NSMakePoint(x, y) toView:nil];
-    NSEvent *e = [NSEvent mouseEventWithType:type
-                                    location:p
-                               modifierFlags:0
-                                   timestamp:NSProcessInfo.processInfo.systemUptime
-                                windowNumber:w->window.windowNumber
-                                     context:nil
-                                 eventNumber:0
-                                  clickCount:1
-                                    pressure:down ? 1 : 0];
-    // To the view itself: a window off the screen finds no view under the pointer.
-    if (button == 1) {
-      down ? [w->view rightMouseDown:e] : [w->view rightMouseUp:e];
-    } else {
-      down ? [w->view mouseDown:e] : [w->view mouseUp:e];
-    }
-  }
-}
-
-void vui_test_close(vui_window *w) {
-  @autoreleasepool {
-    [w->window performClose:nil];
-  }
-}
