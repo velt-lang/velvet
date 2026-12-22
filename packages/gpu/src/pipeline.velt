@@ -1,0 +1,132 @@
+// gpu (internal): `Pipeline` and `Bindings`.
+
+import { byteLength, CString, Ptr } from "velt/ffi";
+import * as c from "./native";
+import { Buffer } from "./buffer";
+import { lastError, openGpu } from "./device";
+import { Sampler, Texture } from "./texture";
+import { Blend, Compare, Cull, Format, PipelineOptions } from "./types";
+
+/** What a shader's `@binding` is given. */
+export type Resource = Buffer | Texture | Sampler;
+
+function shader(wgsl: string): Ptr<c.vgpu_shader> {
+  openGpu();
+  // SAFETY: the device is open; the length is the string's own.
+  const s = unsafe { c.vgpu_shader_new(wgsl, byteLength(wgsl) as u64) };
+  if (s === null) {
+    throw new Error(`gpu: the shader does not compile: ${lastError()}`);
+  }
+  return s;
+}
+
+/** A shader (WGSL) and how it draws, or computes. */
+export class Pipeline {
+  #ptr: Ptr<c.vgpu_pipeline>;
+
+  private constructor(ptr: Ptr<c.vgpu_pipeline>) {
+    this.#ptr = ptr;
+  }
+
+  /** Draws with `wgsl`'s vertex and fragment functions (`vs` and `fs` unless named). */
+  static render(wgsl: string, options: PipelineOptions = {}): Pipeline {
+    const s = shader(wgsl);
+    const desc: c.vgpu_pipeline_desc = {
+      color_format: options.format ?? Format.Bgra8,
+      blend: options.blend ?? Blend.Over,
+      depth_format: options.depthFormat ?? Format.None,
+      depth_compare: options.depthCompare ?? Compare.Always,
+      depth_write: options.depthWrite ?? false ? 1 : 0,
+      cull: options.cull ?? Cull.None,
+      strip: options.strip ?? false ? 1 : 0,
+      samples: options.samples ?? 1,
+    };
+    const vertex = new CString(options.vertex ?? "vs");
+    const fragment = new CString(options.fragment ?? "fs");
+    // SAFETY: a live shader and NUL-terminated names; the pipeline keeps what it needs of them.
+    const p = unsafe { c.vgpu_pipeline_new(s, vertex, fragment, desc) };
+    return Pipeline.made(s, p);
+  }
+
+  /** Computes with `wgsl`'s function `entry`. */
+  static compute(wgsl: string, entry: string = "main"): Pipeline {
+    const s = shader(wgsl);
+    // SAFETY: as in `render`.
+    const p = unsafe { c.vgpu_compute_new(s, new CString(entry)) };
+    return Pipeline.made(s, p);
+  }
+
+  private static made(s: Ptr<c.vgpu_shader>, p: Ptr<c.vgpu_pipeline> | null): Pipeline {
+    const why = p === null ? lastError() : "";
+    // SAFETY: made above, used by nothing else.
+    unsafe {
+      c.vgpu_shader_free(s);
+    }
+    if (p === null) {
+      throw new Error(`gpu: no pipeline: ${why}`);
+    }
+    return new Pipeline(p);
+  }
+
+  /** The resources of the shader's `@group(group)`: `resources[i]` is `@binding(i)`. */
+  bind(group: i32, resources: Resource[]): Bindings {
+    const entries: c.vgpu_binding[] = [];
+    for (let i: i32 = 0; i < resources.length as i32; i++) {
+      const r = resources[i];
+      let kind: i32 = 0;
+      let at: usize = 0;
+      if (r instanceof Buffer) {
+        at = Ptr.addressOf(r.ptr);
+      } else if (r instanceof Texture) {
+        kind = 1;
+        at = Ptr.addressOf(r.ptr);
+      } else {
+        kind = 2;
+        at = Ptr.addressOf(r.ptr);
+      }
+      // SAFETY: the address of the live object just read, passed on to C as it is.
+      const resource = unsafe { Ptr.orNull<void>(at) };
+      entries.push({ slot: i, kind, resource, offset: 0, size: 0 });
+    }
+    // SAFETY: a live pipeline and resources, each of the kind it says.
+    const b = unsafe { c.vgpu_bindings_new(this.#ptr, group, entries, entries.length as i32) };
+    if (b === null) {
+      throw new Error(`gpu: the bindings don't fit the shader: ${lastError()}`);
+    }
+    return new Bindings(b);
+  }
+
+  /** The C object (this package only). */
+  get ptr(): Ptr<c.vgpu_pipeline> {
+    return this.#ptr;
+  }
+}
+
+/** Resources bound to a pipeline's group. They stay alive on the GPU as long as this does. */
+export class Bindings {
+  #ptr: Ptr<c.vgpu_bindings> | null;
+
+  constructor(ptr: Ptr<c.vgpu_bindings>) {
+    this.#ptr = ptr;
+  }
+
+  /** The C object (this package only). */
+  get ptr(): Ptr<c.vgpu_bindings> {
+    const p = this.#ptr;
+    if (p === null) {
+      throw new Error("gpu: the bindings are disposed");
+    }
+    return p;
+  }
+
+  dispose(): void {
+    const p = this.#ptr;
+    this.#ptr = null;
+    if (p !== null) {
+      // SAFETY: live until now, and forgotten.
+      unsafe {
+        c.vgpu_bindings_free(p);
+      }
+    }
+  }
+}

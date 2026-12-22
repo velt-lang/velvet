@@ -1,0 +1,108 @@
+// gpu (internal): `Texture` and `Sampler`.
+
+import { Ptr } from "velt/ffi";
+import * as c from "./native";
+import { lastError, openGpu } from "./device";
+import { Format } from "./types";
+
+/** An image the GPU samples or draws into. */
+export class Texture {
+  #ptr: Ptr<c.vgpu_texture> | null;
+  readonly width: i32;
+  readonly height: i32;
+  readonly format: i32;
+
+  private constructor(ptr: Ptr<c.vgpu_texture>, width: i32, height: i32, format: i32) {
+    this.#ptr = ptr;
+    this.width = width;
+    this.height = height;
+    this.format = format;
+  }
+
+  /** `use`: `TextureUse` values joined with `|`; `samples`: 1, or 4 to draw antialiased edges. */
+  static create(width: i32, height: i32, format: i32, use: i32, samples: i32 = 1): Texture {
+    openGpu();
+    // SAFETY: the device is open.
+    const p = unsafe { c.vgpu_texture_new(width, height, format, use, samples) };
+    if (p === null) {
+      throw new Error(`gpu: no texture of ${width}x${height}: ${lastError()}`);
+    }
+    return new Texture(p, width, height, format);
+  }
+
+  /** A surface's frame (this package only). */
+  static frame(p: Ptr<c.vgpu_texture>, width: i32, height: i32, format: i32): Texture {
+    return new Texture(p, width, height, format);
+  }
+
+  /** Bytes a pixel takes. */
+  get pixelBytes(): i64 {
+    return this.format === Format.R8 ? 1 : this.format === Format.Rgba16f ? 8 : 4;
+  }
+
+  /** Writes a rectangle's pixels, rows without padding. */
+  write(x: i32, y: i32, w: i32, h: i32, pixels: readonly u8[]): void {
+    const row = (w as i64) * this.pixelBytes;
+    if (x < 0 || y < 0 || w < 1 || h < 1 || x + w > this.width || y + h > this.height) {
+      throw new RangeError(`gpu: ${w}x${h} at ${x},${y} of ${this.width}x${this.height}`);
+    }
+    if (pixels.length < row * (h as i64)) {
+      throw new RangeError(`gpu: ${pixels.length} bytes for ${w}x${h} pixels`);
+    }
+    const p = this.ptr;
+    // SAFETY: a live texture; the rectangle is inside it, and `pixels` holds all its rows.
+    unsafe {
+      c.vgpu_texture_write(p, x, y, w, h, pixels, row as i32);
+    }
+  }
+
+  /** Every pixel, rows without padding, waiting for the GPU (`TextureUse.Read`). */
+  read(): u8[] {
+    const bytes = (this.width as i64) * (this.height as i64) * this.pixelBytes;
+    const out: u8[] = new Array<u8>(bytes).fill(0);
+    const p = this.ptr;
+    // SAFETY: a live texture; `out` has room for its pixels.
+    if (unsafe { c.vgpu_texture_read(p, out, bytes as u64) } !== 0) {
+      throw new Error(`gpu: cannot read the texture: ${lastError()}`);
+    }
+    return out;
+  }
+
+  /** The C object (this package only). */
+  get ptr(): Ptr<c.vgpu_texture> {
+    const p = this.#ptr;
+    if (p === null) {
+      throw new Error("gpu: the texture is disposed");
+    }
+    return p;
+  }
+
+  dispose(): void {
+    const p = this.#ptr;
+    this.#ptr = null;
+    if (p !== null) {
+      // SAFETY: live until now, and forgotten; a surface's frame is left to its surface.
+      unsafe {
+        c.vgpu_texture_free(p);
+      }
+    }
+  }
+}
+
+/** How a shader reads between a texture's pixels. */
+export class Sampler {
+  #ptr: Ptr<c.vgpu_sampler>;
+
+  constructor(options: { linear?: bool; repeat?: bool } = {}) {
+    openGpu();
+    // SAFETY: the device is open.
+    this.#ptr = unsafe {
+      c.vgpu_sampler_new(options.linear ?? true ? 1 : 0, options.repeat ?? false ? 1 : 0)
+    };
+  }
+
+  /** The C object (this package only). */
+  get ptr(): Ptr<c.vgpu_sampler> {
+    return this.#ptr;
+  }
+}
