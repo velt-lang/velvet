@@ -10,7 +10,8 @@ A GPU UI platform in Velt, written in TSX. macOS now; Windows and Linux later. T
 - Work in debug. For speed figures use `velt build --release --backend cranelift` (seconds); LLVM release builds are for shipping (docs/spikes/RESULTS.md, S4).
 
 ## Rules
-- Work only in this repo. The velt checkout (`../toolchain/velt`) is read-only: read its docs and std, never change it. No issues or pushes unless the user asks. A compiler problem goes in `docs/velt-gaps.md` with a small repro and our workaround.
+- Work only in this repo. The velt checkout (`../toolchain/velt`) is read-only: read its docs and std, never change it. No pushes unless the user asks.
+- A bug or missing feature in Velt is filed in Velt's repo (public) and reported to the user. Agents put a minimal program, the command and its exact output in their report; the integrator confirms it, looks for a duplicate and files it. Only what a small program of its own shows is filed, and nothing in it names the user or this project. A crash or wrong memory in code without `unsafe` is not filed: it goes to Velt's coordinator over the crew first. Our workaround goes in `docs/velt-gaps.md`.
 - One task, one worktree (`../branches/<task>`), one epic's folder. Another epic's files and everything in `docs/contracts/README.md` change only through the integrator.
 - OS code lives in `packages/*/native/<os>/` only. Velt code never asks which OS it is on.
 - The Mac is shared: run builds, tests and benchmarks through `scripts/dev.sh` or `scripts/limit.pl <seconds> …` only. They wait for one of 3 places all worktrees share, so give the tool call a timeout well above the limit, kill only processes you started, delete a finished worktree's `target` folders.
