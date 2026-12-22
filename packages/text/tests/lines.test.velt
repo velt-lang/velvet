@@ -1,0 +1,308 @@
+import { golden } from "veltui-golden";
+import { font, LayoutOptions, layoutSpans, shape, Span, TextLayout } from "../src/lib";
+import { near } from "./near";
+import { Canvas, Ink } from "./picture";
+import { describe, expect, it } from "velt/test";
+
+const F = font({ size: 16.0 });
+/** Every character is as wide as any other in it. */
+const MONO = font({ size: 16.0, family: "monospace" });
+const EM = shape("m", MONO).width;
+
+function mono(text: string, options: LayoutOptions = {}): TextLayout {
+  return layoutSpans([{ text, font: MONO }], options);
+}
+
+/** The text of each line. */
+function lines(t: TextLayout): string[] {
+  return t.rows.map((r) => t.text.slice(r.start as i64, r.end as i64));
+}
+
+/** The characters the glyphs show, left to right, by their indices. */
+function order(t: TextLayout): string {
+  return t.glyphs.map((g) => `${g.cluster}`).join(" ");
+}
+
+describe("lines", () => {
+  it("breaks at white space, keeps it, and doesn't count it", () => {
+    const t = mono("aa bb  cc", { width: 5.0 * EM });
+    expect(lines(t)).toEqual(["aa bb  ", "cc"]);
+    expect(near(t.width, 5.0 * EM)).toBe("");
+    // At its own width it stays as it is.
+    expect(mono("aa bb", { width: mono("aa bb").width }).lines).toBe(1);
+    expect(lines(mono("aa\tbb\ncc", { width: 3.0 * EM }))).toEqual(["aa\t", "bb", "cc"]);
+  });
+
+  it("breaks a word that is wider than the line, but not a letter", () => {
+    expect(lines(mono("abcdefg hi", { width: 3.0 * EM }))).toEqual(["abc", "def", "g ", "hi"]);
+    expect(lines(mono("ab", { width: 1.0 }))).toEqual(["a", "b"]);
+    const family = "👨‍👩‍👧‍👦";
+    expect(lines(mono(`${family}${family}`, { width: 1.0 }))).toEqual([family, family]);
+  });
+
+  it("aligns the lines in the width", () => {
+    const w = 10.0 * EM;
+    const x = (align: "start" | "center" | "end" | "left" | "right", text: string): string => mono(
+      text,
+      { width: w, align },
+    )
+      .rows.map((r) => `${Math.round(r.x / EM * 10.0) / 10.0}`)
+      .join(" ");
+    expect(x("left", "abcd\nab")).toBe("0 0");
+    expect(x("start", "abcd\nab")).toBe("0 0");
+    expect(x("center", "abcd\nab")).toBe("3 4");
+    expect(x("right", "abcd\nab")).toBe("6 8");
+    expect(x("end", "abcd\nab")).toBe("6 8");
+    // The space it is wrapped at hangs over the edge.
+    expect(x("right", "abcdefg hijk")).toBe("3 6");
+    const t = mono("abcd\nab", { width: w, align: "center" });
+    expect(near(t.glyphs[0].x as f64, 3.0 * EM)).toBe("");
+    expect(near(t.width, 4.0 * EM)).toBe("");
+  });
+
+  it("start and end are the paragraph's own", () => {
+    const t = layoutSpans([{ text: "abc\nשלום abc\n12 שלום\n12", font: F }], { width: 200.0 });
+    expect(t.rows.map((r) => r.rtl)).toEqual([false, true, true, false]);
+    expect(t.rows[0].x).toBe(0.0);
+    expect(near(t.rows[1].x + t.rows[1].width, 200.0)).toBe("");
+    const end = layoutSpans([{ text: "abc\nשלום", font: F }], { width: 200.0, align: "end" });
+    expect(near(end.rows[0].x + end.rows[0].width, 200.0)).toBe("");
+    expect(end.rows[1].x).toBe(0.0);
+    // Without a width, in that of the widest line.
+    const free = layoutSpans([{ text: "abcdefgh\nשלום", font: F }]);
+    expect(near(free.rows[1].x + free.rows[1].width, free.width)).toBe("");
+  });
+
+  it("a direction asked for wins over the text's", () => {
+    const t = layoutSpans([{ text: "abc!", font: F }], { width: 200.0, direction: "rtl" });
+    expect(t.rows[0].rtl).toBe(true);
+    // The mark goes to the paragraph's end, the left.
+    expect(order(t)).toBe("3 0 1 2");
+    expect(near(t.rows[0].x + t.rows[0].width, 200.0)).toBe("");
+    const l = layoutSpans([{ text: "שלום!", font: F }], { direction: "ltr" });
+    expect(l.glyphs[l.glyphs.length - 1].cluster).toBe(4);
+  });
+
+  it("a right-to-left line's wrapped space hangs over its left end", () => {
+    const t = layoutSpans([{ text: "שלום שלום", font: F }], { width: 50.0 });
+    expect(t.lines).toBe(2);
+    expect(t.glyphs[0].cluster).toBe(4);
+    expect((t.glyphs[0].x as f64) < t.rows[0].x).toBe(true);
+    expect(near(t.rows[0].x + t.rows[0].width, 50.0)).toBe("");
+  });
+
+  it("justifies all lines but a paragraph's last", () => {
+    const t = mono("a bb c dd\nee", { width: 7.0 * EM, align: "justify" });
+    expect(lines(t)).toEqual(["a bb c ", "dd", "ee"]);
+    expect(near(t.rows[0].width, 7.0 * EM)).toBe("");
+    // One em more than the text needs, in its two spaces.
+    expect(t.glyphs.slice(0, 6).map((g) => Math.round((g.x as f64) / EM * 10.0) / 10.0)).toEqual([
+      0.0,
+      1.0,
+      2.5,
+      3.5,
+      4.5,
+      6.0,
+    ]);
+    expect(near(t.rows[1].width, 2.0 * EM)).toBe("");
+    expect(t.rows[1].x).toBe(0.0);
+  });
+
+  it("ends the last line allowed with …", () => {
+    const t = mono("aa bb ccc dd", { width: 5.0 * EM, maxLines: 2 });
+    expect(t.lines).toBe(2);
+    expect(t.truncated).toBe(true);
+    // Characters fill the line, not words, and no space is left before the …
+    expect(order(t)).toBe("0 1 2 3 4 5 6 7 8 9");
+    expect(t.rows[1].cut).toBe(9);
+    expect(t.rows[1].end).toBe(12);
+    expect(t.rows[1].width <= 5.0 * EM + 0.01).toBe(true);
+    const dots = shape("…", MONO).glyphs[0].glyph;
+    expect(t.glyphs[t.glyphs.length - 1].glyph).toBe(dots);
+    // All of it fits: nothing is cut.
+    const all = mono("aa bb cc dd", { width: 5.0 * EM, maxLines: 2 });
+    expect(all.truncated).toBe(false);
+    expect(all.rows[1].cut).toBe(-1);
+    expect(lines(all)).toEqual(["aa bb ", "cc dd"]);
+  });
+
+  it("… stands for the lines after a newline too, but not for white space", () => {
+    const t = mono("ab\ncd", { maxLines: 1 });
+    expect(order(t)).toBe("0 1 2");
+    expect(t.rows[0].cut).toBe(2);
+    expect(mono("ab\n", { maxLines: 1 }).truncated).toBe(false);
+    expect(mono("ab  \n ", { maxLines: 1, width: 3.0 * EM }).truncated).toBe(false);
+    expect(mono("ab\n", { maxLines: 1 }).lines).toBe(1);
+  });
+
+  it("… comes at the text's end in right-to-left text, and joins no letter to it", () => {
+    const t = layoutSpans([{ text: "שלום שלום שלום", font: F }], { width: 60.0, maxLines: 1 });
+    expect(t.truncated).toBe(true);
+    expect(t.glyphs[0].cluster).toBe(t.rows[0].cut);
+    expect(near(t.rows[0].x + t.rows[0].width, 60.0)).toBe("");
+    expect(t.rows[0].x >= -0.01).toBe(true);
+  });
+
+  it("… has the look of the text it stands for", () => {
+    const big = font({ size: 24.0 });
+    const t = layoutSpans(
+      [
+        { text: "abc", font: F },
+        { text: "defghijkl", font: big },
+      ],
+      { width: 80.0, maxLines: 1 },
+    );
+    const last = t.glyphs.length - 1;
+    expect(t.glyphs[last].font).toBe(big);
+    expect(t.glyphSpans[last]).toBe(1);
+  });
+
+  it("what a … hides doesn't make its line taller", () => {
+    const spans: Span[] = [
+      { text: "abcdefghijkl", font: F },
+      { text: "m", font: font({ size: 40.0 }) },
+    ];
+    const t = layoutSpans(spans, { width: 50.0, maxLines: 1 });
+    expect(t.height).toBe(shape("a", F).height);
+  });
+
+  it("a cut line keeps the order its paragraph gives it", () => {
+    // After Arabic letters "12-34" is read from the right, number by number, on the next line too.
+    const text = "مرحبا بالعالم 12-34 56 78 90";
+    const digits = (t: TextLayout): string => {
+      const at = t.glyphs.map((g) => g.cluster).filter((c) => c >= 14 && c < 19);
+      return at.join(" ");
+    };
+    const whole = layoutSpans([{ text, font: F }], { width: 90.0 });
+    expect(whole.rows[1].start).toBe(14);
+    const cut = layoutSpans([{ text, font: F }], { width: 90.0, maxLines: 2 });
+    const tight = layoutSpans([{ text, font: F }], { width: 82.0, maxLines: 2 });
+    expect(whole.truncated).toBe(false);
+    expect(tight.rows[1].cut > 19).toBe(true);
+    expect(digits(whole)).toBe("17 18 16 14 15");
+    expect(digits(cut)).toBe(digits(whole));
+    expect(digits(tight)).toBe(digits(whole));
+  });
+
+  it("a line wider than the width starts where its paragraph does", () => {
+    const l = mono("abcdefgh", { width: 5.0 * EM, wrap: false, align: "center" });
+    expect(l.rows[0].x).toBe(0.0);
+    const r = mono("abcdefgh", { width: 5.0 * EM, wrap: false, direction: "rtl" });
+    expect(near(r.rows[0].x, -3.0 * EM)).toBe("");
+  });
+
+  it("a line too narrow for anything is a … alone", () => {
+    const t = mono("abc", { width: 1.0, maxLines: 1 });
+    expect(order(t)).toBe("0");
+    expect(t.rows[0].cut).toBe(0);
+  });
+
+  it("doesn't wrap when told so, and cuts each line that is too long", () => {
+    const long = mono("aaa bbb ccc", { width: 5.0 * EM, wrap: false });
+    expect(long.lines).toBe(1);
+    expect(near(long.width, 11.0 * EM)).toBe("");
+    const t = mono("aaa bbb\nab\nabcdefgh", { width: 5.0 * EM, wrap: false, maxLines: 5 });
+    expect(t.rows.map((r) => r.cut)).toEqual([3, -1, 15]);
+    expect(t.rows.map((r) => r.next)).toEqual([8, 11, 19]);
+  });
+
+  it("keeps white space, or folds it as CSS does, across spans too", () => {
+    const spans: Span[] = [
+      { text: "  a \n b", font: F },
+      { text: " \t", font: F },
+      { text: " c\n\nd  ", font: F },
+    ];
+    expect(layoutSpans(spans).text).toBe("  a \n b \t c\n\nd  ");
+    const t = layoutSpans(spans, { whiteSpace: "fold" });
+    expect(t.text).toBe("a b c d");
+    expect(t.lines).toBe(1);
+    // The space is the span's it began in.
+    expect(t.glyphSpans).toEqual([0, 0, 0, 1, 2, 2, 2]);
+    const l = layoutSpans(spans, { whiteSpace: "fold-lines" });
+    expect(l.text).toBe("a\nb c\n\nd");
+    expect(layoutSpans([{ text: "a\u00a0 b", font: F }], { whiteSpace: "fold" }).text).toBe(
+      "a\u00a0 b",
+    );
+    expect(layoutSpans([{ text: " \n ", font: F }], { whiteSpace: "fold" }).text).toBe("");
+  });
+
+  it("tabs go to the next stop", () => {
+    const at = (t: TextLayout, i: i64): f64 =>
+      Math.round((t.glyphs[i].x as f64) / EM * 10.0) / 10.0;
+    const t = mono("a\tb\tcccccccc\td");
+    expect([at(t, 2), at(t, 4), at(t, 13)]).toEqual([8.0, 16.0, 32.0]);
+    const four = mono("a\tb", { tabWidth: 4.0 * EM });
+    expect(at(four, 2)).toBe(4.0);
+    // From the right in right-to-left text.
+    const r = layoutSpans([{ text: "א\tב", font: F }], { tabWidth: 50.0 });
+    const end = r.rows[0].x + r.rows[0].width;
+    const bet = r.glyphs[0];
+    expect(bet.cluster).toBe(2);
+    expect(near(end - (bet.x as f64) - shape("ב", F).width, 50.0, 0.1)).toBe("");
+  });
+
+  it("a soft hyphen shows only where the line breaks at it", () => {
+    const text = "incompre\u00adhensible";
+    const t = mono(text, { width: 10.0 * EM });
+    expect(lines(t)).toEqual(["incompre\u00ad", "hensible"]);
+    const hyphen = shape("-", MONO).glyphs[0].glyph;
+    expect(t.glyphs[8].glyph).toBe(hyphen);
+    expect(t.glyphs[8].cluster).toBe(8);
+    expect(near(t.rows[0].width, 9.0 * EM)).toBe("");
+    expect(near(mono(text).width, 16.0 * EM)).toBe("");
+    // There must be room for the hyphen: "abcde" fills the line without it.
+    const full = mono("abc\u00adde\u00adfgh", { width: 5.0 * EM });
+    expect(lines(full)).toEqual(["abc\u00ad", "de\u00adfgh"]);
+    expect(near(full.rows[0].width, 4.0 * EM)).toBe("");
+    const none = mono(text, { width: 10.0 * EM, hyphens: "none" });
+    expect(lines(none)).toEqual(["incompre\u00adhe", "nsible"]);
+  });
+
+  it("hyphenates by the language's rules when asked", () => {
+    const text = "the incomprehensible thing";
+    const t = mono(text, { width: 13.0 * EM, hyphens: "auto", language: "en" });
+    expect(lines(t)[0]).toBe("the incompre");
+    expect(near(t.rows[0].width, 13.0 * EM)).toBe("");
+    const last = t.glyphs[12];
+    expect(last.glyph).toBe(shape("-", MONO).glyphs[0].glyph);
+    expect(last.cluster).toBe(11);
+    expect(lines(mono(text, { width: 13.0 * EM }))[0]).toBe("the ");
+    // A narrower line takes an earlier place, and one too narrow for any breaks as ever.
+    expect(lines(mono(text, { width: 8.0 * EM, hyphens: "auto", language: "en" }))[0]).toBe(
+      "the in",
+    );
+    // No rules for it, or no language given: not hyphenated.
+    expect(lines(mono(text, { width: 13.0 * EM, hyphens: "auto" }))[0]).toBe("the ");
+    expect(lines(mono(text, { width: 13.0 * EM, hyphens: "auto", language: "tlh" }))[0]).toBe(
+      "the ",
+    );
+  });
+
+  it("looks right", async () => {
+    const ink: Ink = [20, 20, 20];
+    const c = new Canvas(440.0, 330.0);
+    const box = (x: f64, y: f64, text: string, options: LayoutOptions): void => {
+      const w = options.width ?? 0.0;
+      const t = layoutSpans([{ text, font: F }], options);
+      c.rect(x, y, w, t.height, [235, 240, 250]);
+      c.text(t, x, y, [ink]);
+    };
+    const text = "The quick brown fox jumps over the lazy dog, again.";
+    box(10.0, 10.0, text, { width: 130.0 });
+    box(155.0, 10.0, text, { width: 130.0, align: "center" });
+    box(300.0, 10.0, text, { width: 130.0, align: "right" });
+    box(10.0, 100.0, text, { width: 130.0, align: "justify" });
+    box(155.0, 100.0, text, { width: 130.0, maxLines: 2 });
+    box(300.0, 100.0, "Incomprehensible internationalisation everywhere", {
+      width: 130.0,
+      hyphens: "auto",
+      language: "en",
+    });
+    const arabic = "مرحبا بالعالم، هذا نص عربي مع English في وسطه.";
+    box(10.0, 190.0, arabic, { width: 130.0 });
+    box(155.0, 190.0, arabic, { width: 130.0, maxLines: 2 });
+    box(300.0, 190.0, "日本語の文章は、単語の間に空白がありません。", { width: 130.0 });
+    box(10.0, 290.0, "a\tbb\tccc\td", { width: 420.0, tabWidth: 60.0 });
+    expect(await golden("tests/golden/lines.png", c.picture())).toBe("");
+  });
+});

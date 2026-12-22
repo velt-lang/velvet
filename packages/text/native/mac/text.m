@@ -50,13 +50,17 @@ int32_t vtext_font(const char *family, double size, int32_t weight, int32_t ital
 
 vtext_metrics vtext_font_metrics(int32_t font) {
   CTFontRef f = fonts[font];
+  UniChar blank = ' ';
+  CGGlyph space = 0;
+  CTFontGetGlyphsForCharacters(f, &blank, &space, 1);
   double thick = fmax(1, CTFontGetUnderlineThickness(f));
   return (vtext_metrics){.ascent = CTFontGetAscent(f),
                          .descent = CTFontGetDescent(f),
                          .leading = CTFontGetLeading(f),
                          .underline = -CTFontGetUnderlinePosition(f),
                          .strike = CTFontGetXHeight(f) / 2 + thick / 2,
-                         .thickness = thick};
+                         .thickness = thick,
+                         .space = CTFontGetAdvancesForGlyphs(f, kCTFontOrientationHorizontal, &space, NULL, 1)};
 }
 
 static uint8_t *pixels;

@@ -2,10 +2,13 @@
 // breaks the lines (native/text.h); where the lines and their decorations go is worked out here, once
 // for every OS.
 
-import { byteLength } from "velt/ffi";
+import { byteLength, CString } from "velt/ffi";
 import * as c from "./native";
 import { Font, font } from "./font";
-import { Decoration, spanAt, TextLayout, TextLine } from "./layout";
+import { Composer } from "./compose";
+import { TextLayout } from "./layout";
+import { LayoutOptions, optionsForC } from "./options";
+import { fold } from "./space";
 
 /**
  * A part of a text that looks different. Its colour isn't here: glyphs and decorations say which span
@@ -22,13 +25,6 @@ export type Span = {
   strikethrough?: bool;
 };
 
-export type LayoutOptions = {
-  /** Lines are at most this wide, in points (Infinity, the default: one line per paragraph). */
-  width?: f64;
-  /** "left" is the only one yet. */
-  align?: "left";
-};
-
 /** Lays `text` out in lines at most `width` points wide (Infinity: one line per paragraph). */
 export function shape(text: string, font: Font, width: f64 = Infinity): TextLayout {
   return lay([{ text, font }], { width, align: "left" }, false);
@@ -38,12 +34,20 @@ export function shape(text: string, font: Font, width: f64 = Infinity): TextLayo
  * Lays the spans' text out as one text. A newline at its end is followed by an empty line, as an
  * editor needs it (`shape` leaves that line out).
  */
-export function layoutSpans(spans: Span[], options: LayoutOptions = {}): TextLayout {
+export function layoutSpans(spans: readonly Span[], options: LayoutOptions = {}): TextLayout {
   return lay(spans.length > 0 ? spans : [{ text: "", font: font() }], options, true);
 }
 
+function folded(spans: readonly Span[], how: "keep" | "fold" | "fold-lines"): readonly Span[] {
+  if (how === "keep") {
+    return spans;
+  }
+  const texts = fold(spans.map((s) => s.text), how === "fold-lines");
+  return spans.map((s, i) => ({ ...s, text: texts[i] }));
+}
+
 /** The runs C gets: spans the shaping can't tell apart are one, so that their letters stay joined. */
-function runsOf(spans: Span[]): c.vtext_run[] {
+function runsOf(spans: readonly Span[]): c.vtext_run[] {
   const runs: c.vtext_run[] = [];
   for (const s of spans) {
     const [length, spacing] = [s.text.length as i32, (s.letterSpacing ?? 0.0) as f32];
@@ -58,195 +62,27 @@ function runsOf(spans: Span[]): c.vtext_run[] {
   return runs;
 }
 
-function lay(spans: Span[], options: LayoutOptions, lastLine: bool): TextLayout {
+function lay(given: readonly Span[], options: LayoutOptions, lastLine: bool): TextLayout {
+  const spans = folded(given, options.whiteSpace ?? "keep");
   const text = spans.length === 1 ? spans[0].text : spans.map((s) => s.text).join("");
-  const width = options.width ?? Infinity;
-  const most = width < 1e7 ? Math.max(width, 1.0) : 0.0;
   const [bytes, runs] = [byteLength(text) as i64, runsOf(spans)];
-  const [count, last]: [i32, i32] = [runs.length as i32, lastLine ? 1 : 0];
+  const [count, language] = [runs.length as i32, new CString(options.language ?? "")];
+  // SAFETY: the span's font came from `font()`.
+  const space = unsafe { c.vtext_font_metrics(spans[0].font) }.space;
+  const o = optionsForC(options, space * 8.0, lastLine);
   // SAFETY: the lengths are the text's and the runs' own, and the fonts came from `font()`.
-  const l = unsafe { c.vtext_layout_new(text, bytes, runs, count, most, last) };
+  const l = unsafe { c.vtext_layout_new(text, bytes, runs, count, language, o) };
   // SAFETY: just made.
   const info = unsafe { c.vtext_layout_info(l) };
   const none: c.vtext_glyph = { font: 0, glyph: 0, cluster: 0, x: 0.0, y: 0.0 };
   const glyphs = new Array<c.vtext_glyph>(info.glyphs as i64).fill(none);
   const places = new Array<c.vtext_place>(info.glyphs as i64).fill({ advance: 0.0, flags: 0 });
-  const nothing: c.vtext_line = { start: 0, end: 0, next: 0, glyphs: 0, flags: 0 };
+  const nothing: c.vtext_line = { start: 0, end: 0, next: 0, cut: -1, glyphs: 0, flags: 0 };
   const lines = new Array<c.vtext_line>(info.lines as i64).fill(nothing);
   // SAFETY: each array has room for all the layout has; the layout is not used after.
   unsafe {
     c.vtext_layout_copy(l, glyphs, places, lines);
     c.vtext_layout_free(l);
   }
-  return new Composer(text, spans, glyphs, places, lines).compose();
-}
-
-/** White space a line can be wrapped at: it hangs over the line's end. */
-function isSpace(code: i32): bool {
-  return code === 0x20 ||
-    (code >= 0x09 && code <= 0x0d) ||
-    code === 0x85 ||
-    code === 0x1680 ||
-    (code >= 0x2000 && code <= 0x200a && code !== 0x2007) ||
-    code === 0x2028 ||
-    code === 0x2029 ||
-    code === 0x205f ||
-    code === 0x3000;
-}
-
-/** How far a span's part of a line reaches from the baseline. */
-struct Reach {
-  readonly above: f64;
-  readonly below: f64;
-}
-
-/** Puts C's lines and glyphs in their places. */
-class Composer {
-  readonly #text: string;
-  readonly #spans: Span[];
-  readonly #glyphs: c.vtext_glyph[];
-  readonly #places: c.vtext_place[];
-  readonly #lines: c.vtext_line[];
-  readonly #starts: i32[] = [];
-  readonly #metrics: c.vtext_metrics[] = [];
-  readonly #glyphSpans: i32[] = [];
-  readonly #decorations: Decoration[] = [];
-
-  constructor(
-    text: string,
-    spans: Span[],
-    glyphs: c.vtext_glyph[],
-    places: c.vtext_place[],
-    lines: c.vtext_line[],
-  ) {
-    this.#text = text;
-    this.#spans = spans;
-    this.#glyphs = glyphs;
-    this.#places = places;
-    this.#lines = lines;
-    let at: i32 = 0;
-    for (const s of spans) {
-      this.#starts.push(at);
-      at += s.text.length as i32;
-      // SAFETY: the span's font came from `font()`.
-      this.#metrics.push(unsafe { c.vtext_font_metrics(s.font) });
-    }
-  }
-
-  compose(): TextLayout {
-    const rows: TextLine[] = [];
-    let [width, top, first]: [f64, f64, i64] = [0.0, 0.0, 0];
-    const count = this.#lines.length as i64;
-    for (let i: i64 = 0; i < count; i++) {
-      const row = this.#row(this.#lines[i], first, top, i === count - 1);
-      rows.push(row);
-      first += this.#lines[i].glyphs as i64;
-      width = Math.max(width, row.width);
-      top += row.height;
-    }
-    return new TextLayout({
-      text: this.#text,
-      width,
-      height: top,
-      glyphs: this.#glyphs,
-      glyphSpans: this.#glyphSpans,
-      decorations: this.#decorations,
-      rows,
-      starts: this.#starts,
-    });
-  }
-
-  /** Places the line's glyphs, the first of them `first`. */
-  #row(l: c.vtext_line, first: i64, top: f64, last: bool): TextLine {
-    const past = first + (l.glyphs as i64);
-    // The text's last line counts the white space it ends with: another text may follow it.
-    let visible = l.end;
-    while (!last && visible > l.start && this.#isSpace(visible - 1)) {
-      visible -= 1;
-    }
-    let [left, right] = [Infinity, -Infinity];
-    for (let i = first; i < past; i++) {
-      if (this.#glyphs[i].cluster < visible) {
-        const x = this.#glyphs[i].x as f64;
-        left = Math.min(left, x);
-        right = Math.max(right, x + (this.#places[i].advance as f64));
-      }
-    }
-    if (left > right) {
-      [left, right] = [0.0, 0.0];
-    }
-    const reach = this.#reach(l);
-    const baseline = top + reach.above;
-    for (let i = first; i < past; i++) {
-      const g = this.#glyphs[i];
-      this.#glyphs[i] = { ...g, x: g.x - (left as f32), y: g.y + (baseline as f32) };
-      this.#glyphSpans.push(spanAt(this.#starts, this.#glyphs[i].cluster));
-    }
-    this.#decorate(first, past, visible, baseline);
-    return {
-      start: l.start,
-      end: l.end,
-      next: l.next,
-      x: 0.0,
-      top,
-      width: right - left,
-      height: reach.above + reach.below,
-      baseline,
-      rtl: (l.flags & c.RTL) !== 0,
-    };
-  }
-
-  #isSpace(index: i32): bool {
-    return isSpace(this.#text.charCodeAt(index as i64) as i32);
-  }
-
-  /** The most any span of the line reaches. Fonts the OS fell back to don't count: lines stay even. */
-  #reach(l: c.vtext_line): Reach {
-    const last = Math.min(l.start, this.#text.length - 1.0) as i32;
-    let [above, below] = [-Infinity, -Infinity];
-    for (let s = spanAt(this.#starts, last) as i64; s < (this.#spans.length as i64); s++) {
-      if (above > -Infinity && this.#starts[s] >= l.next) {
-        break;
-      }
-      if (this.#spans[s].text === "" && this.#text !== "") {
-        continue;
-      }
-      const m = this.#metrics[s];
-      const own = Math.ceil(m.ascent + m.descent + m.leading);
-      const height = this.#spans[s].lineHeight ?? own;
-      const up = Math.round(m.ascent + (height - m.ascent - m.descent) / 2.0);
-      above = Math.max(above, up);
-      below = Math.max(below, height - up);
-    }
-    return { above, below };
-  }
-
-  #decorate(first: i64, past: i64, visible: i32, baseline: f64): void {
-    let i = first;
-    while (i < past) {
-      const span = this.#glyphSpans[i];
-      const s = this.#spans[span];
-      const [under, over] = [s.underline ?? false, s.strikethrough ?? false];
-      let [left, right] = [Infinity, -Infinity];
-      for (; i < past && this.#glyphSpans[i] === span; i++) {
-        if ((under || over) && this.#glyphs[i].cluster < visible) {
-          const x = this.#glyphs[i].x as f64;
-          left = Math.min(left, x);
-          right = Math.max(right, x + (this.#places[i].advance as f64));
-        }
-      }
-      if (left >= right) {
-        continue;
-      }
-      const m = this.#metrics[span];
-      const [x, width, height] = [left, right - left, m.thickness];
-      if (under) {
-        const y = baseline + m.underline;
-        this.#decorations.push({ x, y, width, height, span, over: false });
-      }
-      if (over) {
-        this.#decorations.push({ x, y: baseline - m.strike, width, height, span, over: true });
-      }
-    }
-  }
+  return new Composer(text, spans, glyphs, places, lines, options).compose();
 }
