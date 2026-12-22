@@ -5,7 +5,8 @@ cd "$(dirname "$0")"; source ../../../scripts/env.sh
 out=$(mktemp -d); trap 'rm -rf "$out"' EXIT
 clang -O2 -fobjc-arc -c bench.m -o "$out/bench.o" -Wno-unused-parameter
 clang -O2 -c ../../../packages/gpu/native/wgpu.c -o "$out/wgpu.o"
-clang "$out/bench.o" "$out/wgpu.o" -framework Cocoa -framework Metal -framework QuartzCore -o "$out/bench"
+clang -O2 -c ../../../packages/gpu/native/mac/metal.m -o "$out/metal.o"
+clang "$out/bench.o" "$out/wgpu.o" "$out/metal.o" -framework Cocoa -framework Metal -framework QuartzCore -o "$out/bench"
 for ((r = 0; r < ${1:-2}; r++)); do
   for m in "wgpu 1" "metal 1" "wgpu 2" "metal 2"; do "$out/bench" $m || true; done
 done
