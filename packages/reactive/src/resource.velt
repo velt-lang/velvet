@@ -1,0 +1,95 @@
+// reactive (internal): `Resource`, a value that is waited for.
+
+import { effect } from "./effect";
+import { onCleanup, untrack } from "./graph";
+import { Signal, signal } from "./signal";
+
+/** What its loads write and a `Resource` shows. */
+class State<T> {
+  readonly value: Signal<T | undefined> = signal<T | undefined>(undefined);
+  readonly error: Signal<Error | null> = signal<Error | null>(null);
+  readonly loading: Signal<bool> = signal(true);
+  readonly tries: Signal<i64> = signal<i64>(0);
+  /** The load whose answer counts: -1 once the owner ended. */
+  turn: i64 = 0;
+
+  begin(): i64 {
+    this.turn += 1;
+    this.loading.value = true;
+    this.error.value = null;
+    return this.turn;
+  }
+
+  /** The answer of load number `turn`: nothing when a newer one has started. */
+  settle(turn: i64, value: T | undefined, error: Error | null): void {
+    if (turn !== this.turn) {
+      return;
+    }
+    if (error === null) {
+      this.value.value = value;
+    }
+    this.error.value = error;
+    this.loading.value = false;
+  }
+}
+
+/** A value loaded by a promise. Effects and live children can follow each part. */
+export class Resource<T> {
+  readonly #state: State<T>;
+
+  constructor(state: State<T>) {
+    this.#state = state;
+  }
+
+  /** The latest answer: undefined before the first. It stays while a newer one is waited for. */
+  get value(): T | undefined {
+    return this.#state.value.value;
+  }
+
+  /** What the latest load failed with; null again once another starts. */
+  get error(): Error | null {
+    return this.#state.error.value;
+  }
+
+  get loading(): bool {
+    return this.#state.loading.value;
+  }
+
+  /** Loads again, at the next flush. */
+  reload(): void {
+    this.#state.tries.value += 1;
+  }
+}
+
+/**
+ * `const user = resource(() => id.value, (id) => fetchUser(id))`: loads now, and again when what
+ * `source` reads changes (what `load` reads isn't followed). `user.loading`, `user.value` and
+ * `user.error` are live. Only the newest load's answer counts, in whatever order they come, and none
+ * does once the component it is made in ended.
+ */
+export function resource<K, T>(source: () => K, load: (key: K) => Promise<T, Error>): Resource<T> {
+  const state = new State<T>();
+  onCleanup(() => {
+    state.turn = -1;
+  });
+  effect(() => {
+    const _ = state.tries.value;
+    const key = source();
+    const turn = state.begin();
+    try {
+      const work = follow(state, turn, untrack(() => load(key)));
+    } catch (e) {
+      state.settle(turn, undefined, e);
+    }
+  });
+  return new Resource<T>(state);
+}
+
+async function follow<T>(state: State<T>, turn: i64, work: Promise<T, Error>): Promise<void> {
+  try {
+    const value = await work;
+    state.settle(turn, value, null);
+  } catch (e) {
+    state.settle(turn, undefined, e);
+  }
+}
