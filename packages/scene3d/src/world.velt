@@ -4,12 +4,15 @@ import { f32x4 } from "velt/simd";
 import { Batches } from "./batches";
 import { Box3 } from "./bounds";
 import { lastChange } from "./changes";
+import { Color } from "./color";
 import { Geometry } from "./geometry";
 import { Light } from "./light";
 import { Mat4 } from "./mat4";
 import { Look, Material, MATERIAL } from "./material";
+import { Memory } from "./memory";
 import { Quat } from "./quat";
 import { Shared } from "./shared";
+import { Sky } from "./sky";
 import { ONE, UP, Vec3, Vec4, ZERO } from "./vec3";
 
 /** Numbers an object takes in the GPU's memory (shader.velt `Object`): three rows of its matrix, then more. */
@@ -30,6 +33,8 @@ const Is = {
   Moved: 4 as i32,
   /** Its matrix turns left into right. */
   Mirrored: 8 as i32,
+  /** It has a light. */
+  Lit: 16 as i32,
 };
 
 /**
@@ -63,6 +68,10 @@ export type ObjectOptions = {
  * worked out once a frame, for what moved.
  */
 export class World {
+  /** The light from all around, seen behind everything if there is no `background`. */
+  sky: Sky | null = null;
+  /** Behind everything, as it is, whatever the light. Without it and without a sky: nothing, not even black. */
+  background: Color | null = null;
   /** Each object's numbers for the GPU (this package only, so all without a comment of their own). */
   readonly objects: f32[] = [];
   /** The spheres around what is drawn, by part; a radius of -Infinity: nothing is. */
@@ -84,6 +93,8 @@ export class World {
   /** The blocks of `objects` that changed since the renderer took them: 1. */
   readonly dirty: u8[] = [];
   anyDirty: bool = false;
+  /** Its tables on the GPU, once it was drawn. */
+  memory: Memory | null = null;
 
   #place: f32[] = [];
   #state: i32[] = [];
@@ -135,6 +146,7 @@ export class World {
     }
     if (light !== undefined) {
       this.#light[s] = light;
+      this.#state[s] = this.#state[s] | Is.Lit;
       this.#lit.push(s);
       this.#lightsMoved = true;
     }
@@ -339,6 +351,13 @@ export class World {
     }
   }
 
+  /** Frees its memory on the GPU, as the last use of it does; drawn again, it gets new. */
+  [Symbol.dispose](): void {
+    const memory = this.memory;
+    this.memory = null;
+    memory?.dispose();
+  }
+
   /** The slot of `object`; throws when it isn't here. */
   #slot(object: Object3D): i32 {
     if (!this.has(object)) {
@@ -358,6 +377,10 @@ export class World {
       return have;
     }
     const s = this.#stamp.length as i32;
+    if (s === 1 << 24) {
+      // The shader gets their numbers as floats, which count no further.
+      throw new RangeError("scene3d: more than 16 million objects");
+    }
     for (let i: i64 = 0; i < OBJECT; i++) {
       this.objects.push(0.0);
     }
@@ -628,7 +651,7 @@ export class World {
     m[o + 10] = (one - (xx + yy)) * sz;
     m[o + 11] = p[k + 2];
     // The axes are at right angles as long as nothing is above.
-    let stretch = Math.max(Math.abs(sx as f64), Math.abs(sy as f64), Math.abs(sz as f64)) as f32;
+    let stretch = larger(larger(sx, sy), sz);
     let mirrored = (sx * sy * sz < 0.0) as bool;
     const was = this.#state[s];
     let state = was & ~(Is.Moved | Is.Shown | Is.Mirrored);
@@ -642,7 +665,7 @@ export class World {
     }
     state = state | (shown ? Is.Shown : 0) | (mirrored ? Is.Mirrored : 0);
     this.#state[s] = state;
-    this.#lightsMoved = this.#lightsMoved || this.#light[s] !== null;
+    this.#lightsMoved = this.#lightsMoved || (state & Is.Lit) !== 0;
     const g = this.#geometry[s];
     if (g < 0) {
       return;
@@ -693,6 +716,12 @@ export class World {
     }
     this.lightVersion += 1;
   }
+}
+
+/** The larger of two sizes, whatever their signs; NaN if the second is. */
+function larger(a: f32, b: f32): f32 {
+  const [x, y] = [a < 0.0 ? -a : a, b < 0.0 ? -b : b];
+  return x > y ? x : y;
 }
 
 /** The most a matrix can stretch anything: exact when its axes are at right angles, else a little more. */

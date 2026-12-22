@@ -1,0 +1,149 @@
+// bench/objects: what a frame with 10,000 objects of 10 geometries costs, 2880 by 1800 pixels, 4 samples.
+// From the root:
+//   scripts/limit.pl 90 velt run --release --backend cranelift packages/scene3d/bench/objects.velt
+//
+// An Apple M4 very busy with other work (load 60 to 90), best of 400 frames, ms. "CPU" is setPlace, update
+// and render; the last column is all of a frame until the GPU is done. The goals are E8's (their GPU goal
+// counts shadows, which aren't there yet).
+//                              CPU: goal  Cranelift  LLVM    bytes sent   GPU too
+//   10,000 moving                    2.0       1.03  0.76       640,064       2.7
+//   10,000 standing still            0.3       0.08  0.06             0       2.7
+//   the camera moving                          0.20  0.15  up to 38,000       2.8
+//   one of them moving                         0.21  0.14         1,024       3.0
+//   standing still, 1 sample                   0.05  0.05             0       1.6
+// Everywhere: 9,690 objects seen, 10 draw calls, 1.4 million triangles. Of `render` with all moving, two
+// fifths are wgpu's: it makes a new buffer for each write. Memory asked for in Velt (counted with
+// breakpoints on mi_malloc and its kin): 6 small blocks a frame, all for the two `Pass`es, whether all
+// objects move or none.
+
+import { Format, Texture, TextureUse, waitForGpu } from "veltui-gpu";
+import {
+  Camera,
+  degrees,
+  Geometry,
+  Light,
+  Material,
+  Object3D,
+  Quat,
+  Renderer,
+  rgb,
+  Sky,
+  vec3,
+  World,
+} from "../src/lib";
+
+const OBJECTS: i64 = 10000;
+/** `objects <part of a name> <rounds>`: only those, for longer, to look at with a profiler. */
+const ONLY = process.argv[2] ?? "";
+const ROUNDS = parseInt(process.argv[3] ?? "40");
+/** Frames between two waits: waiting itself takes about a millisecond. */
+const FRAMES = 10;
+
+/** The machine is shared, so the lower figures say more than the median. */
+function line(name: string, times: f64[]): string {
+  const t = times.toSorted((a, b) => a - b);
+  const at = (q: f64) => t[Math.floor((t.length - 1.0) * q)].toFixed(3);
+  return `  ${name.padEnd(22)} best ${at(0.0)}  25% ${at(0.25)}  median ${at(0.5)} ms`;
+}
+
+const target = Texture.create(2880, 1800, Format.Bgra8, TextureUse.Target);
+
+/** `change` moves what moves; then a picture is made. */
+function measure(
+  name: string,
+  world: World,
+  camera: Camera,
+  samples: i32,
+  change: (time: f64) => void,
+): void {
+  if (!name.includes(ONLY)) {
+    return;
+  }
+  const renderer = new Renderer({ samples });
+  const [moving, working, drawing, whole]: [f64[], f64[], f64[], f64[]] = [[], [], [], []];
+  let time = 0.0;
+  for (let round = 0; round < ROUNDS; round++) {
+    const first = performance.now();
+    for (let i = 0; i < FRAMES; i++) {
+      time += 0.016;
+      const a = performance.now();
+      change(time);
+      const b = performance.now();
+      world.update();
+      const c = performance.now();
+      renderer.render(world, camera, target);
+      const d = performance.now();
+      moving.push(b - a);
+      working.push(c - b);
+      drawing.push(d - c);
+    }
+    waitForGpu();
+    whole.push((performance.now() - first) / FRAMES);
+  }
+  const s = renderer.stats;
+  console.log(name);
+  console.log(
+    `  ${s.objects} seen, ${s.draws} draws, ${s.triangles} triangles, ${s.sent} bytes sent`,
+  );
+  console.log(line("setPlace", moving));
+  console.log(line("update", working));
+  console.log(line("render", drawing));
+  console.log(line("a frame, with the GPU", whole));
+  renderer.dispose();
+}
+
+function main() {
+  const world = new World();
+  const toSun = vec3(-0.5, 0.7, 0.6);
+  world.sky = new Sky({ sun: toSun });
+  world.add({ light: Light.sun(), position: toSun, lookAt: vec3(0.0, 0.0, 0.0) });
+  const shapes = [
+    Geometry.box(),
+    Geometry.sphere(0.6, 16),
+    Geometry.cylinder(0.5, 1.0, 16),
+    Geometry.cone(0.5, 1.0, 16),
+    Geometry.capsule(0.3, 0.5, 16),
+    Geometry.torus(0.4, 0.15, 16),
+    Geometry.box(0.5, 1.5, 0.5),
+    Geometry.sphere(0.4, 12),
+    Geometry.cylinder(0.3, 1.2, 12, 0.5),
+    Geometry.torus(0.5, 0.1, 20),
+  ];
+  const paint: Material[] = [];
+  for (let i: i64 = 0; i < 24; i++) {
+    const color = rgb((i * 2654435) & 0xffffff);
+    paint.push(
+      new Material({ color, roughness: 0.2 + ((i % 4) as f64) * 0.2, metalness: (i % 2) as f64 }),
+    );
+  }
+  const objects: Object3D[] = [];
+  for (let i: i64 = 0; i < OBJECTS; i++) {
+    const position = vec3(((i % 100) as f64 - 50.0) * 1.5, 0.0, ((i / 100) as f64) * -1.5);
+    objects.push(world.add({ geometry: shapes[i % 10], material: paint[i % 24], position }));
+  }
+  const camera = new Camera({
+    position: vec3(0.0, 40.0, 30.0),
+    lookAt: vec3(0.0, 0.0, -70.0),
+    fov: degrees(70.0),
+  });
+  const move = (time: f64) => {
+    const turn = Quat.fromAxisAngle(vec3(0.3, 1.0, 0.0), time);
+    for (let i: i64 = 0; i < OBJECTS; i++) {
+      const y = Math.sin(time + (i as f64));
+      world.setPlace(
+        objects[i],
+        vec3(((i % 100) as f64 - 50.0) * 1.5, y, ((i / 100) as f64) * -1.5),
+        turn,
+      );
+    }
+  };
+  measure("10,000 moving", world, camera, 4, move);
+  measure("10,000 standing still", world, camera, 4, (_) => {});
+  measure("the camera moving", world, camera, 4, (time) => {
+    camera.position = vec3(Math.sin(time) * 5.0, 40.0, 30.0);
+  });
+  measure("one of them moving", world, camera, 4, (time) => {
+    world.setPosition(objects[5000], vec3(0.0, time, -70.0));
+  });
+  measure("standing still, 1 sample", world, camera, 1, (_) => {});
+}
