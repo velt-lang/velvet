@@ -1,0 +1,218 @@
+// game (internal): `Devices`, what is down and how far, as the events told so far, and what a binding
+// makes of it.
+
+import { Event, GAMEPADS, Key, PadAxis, PadButton } from "veltui-platform";
+import { Binding } from "./binding";
+
+const KEYS: i64 = 360;
+const MOUSE: i64 = 32;
+const BUTTONS: i64 = 17;
+const AXES: i64 = 4;
+/** What makes a notch of a trackpad's scrolling, in points: as much as a wheel's notch. */
+const NOTCH: f64 = 16.0;
+
+/** A direction, and whether it counts as pressed. */
+export type Pull = { x: f64; y: f64; down: bool };
+
+const NONE: Pull = { x: 0.0, y: 0.0, down: false };
+
+export class Devices {
+  #keys: bool[] = new Array<bool>(KEYS).fill(false);
+  #mouse: bool[] = new Array<bool>(MOUSE).fill(false);
+  /** Each pad's buttons and axes, one pad after the other. */
+  #pressed: bool[] = new Array<bool>(GAMEPADS as i64 * BUTTONS).fill(false);
+  #values: f64[] = new Array<f64>(GAMEPADS as i64 * BUTTONS).fill(0.0);
+  #axes: f64[] = new Array<f64>(GAMEPADS as i64 * AXES).fill(0.0);
+  /** The pads that count: from this one up to that one. */
+  #from: i64;
+  #to: i64;
+  /** How far the mouse went since the last step. */
+  x: f64 = 0.0;
+  y: f64 = 0.0;
+  rawX: f64 = 0.0;
+  rawY: f64 = 0.0;
+  #scrolled: f64 = 0.0;
+  /** Notches of the wheel that this event made, up counting as positive. */
+  notches: i64 = 0;
+
+  constructor(pad?: i32) {
+    this.#from = (pad ?? 0) as i64;
+    this.#to = (pad === undefined ? GAMEPADS : pad + 1) as i64;
+  }
+
+  /** Takes `e` in. */
+  take(e: Event): void {
+    this.notches = 0;
+    switch (e.kind) {
+      case "key":
+        if (e.key >= 0) {
+          this.#keys[e.key] = e.pressed;
+        }
+        break;
+      case "mouseButton":
+        this.#mouse[e.button] = e.pressed;
+        break;
+      case "mouseDelta":
+        this.x += e.dx;
+        this.y += e.dy;
+        this.rawX += e.rawX;
+        this.rawY += e.rawY;
+        break;
+      case "scroll":
+        this.#scroll(e.dy);
+        break;
+      case "gamepadButton":
+        this.#pressed[partOf(e.pad, BUTTONS, e.button)] = e.pressed;
+        this.#values[partOf(e.pad, BUTTONS, e.button)] = e.value;
+        break;
+      case "gamepadAxis":
+        this.#axes[partOf(e.pad, AXES, e.axis)] = e.value;
+        break;
+      case "focus":
+        if (!e.focused) {
+          this.#letGo();
+        }
+        break;
+      default:
+        break;
+    }
+  }
+
+  #scroll(dy: f64): void {
+    // Turned round: what was left of the other way doesn't count.
+    this.#scrolled = this.#scrolled * dy < 0.0 ? dy : this.#scrolled + dy;
+    const n = Math.trunc(this.#scrolled / NOTCH);
+    this.#scrolled -= n * NOTCH;
+    this.notches = n as i64;
+  }
+
+  #letGo(): void {
+    this.#keys.fill(false);
+    this.#mouse.fill(false);
+    this.#pressed.fill(false);
+    this.#values.fill(0.0);
+    this.#axes.fill(0.0);
+  }
+
+  /** The mouse's way is counted anew. */
+  endStep(): void {
+    [this.x, this.y, this.rawX, this.rawY] = [0.0, 0.0, 0.0, 0.0];
+  }
+
+  /** Whether `b`, pressed or not, is pressed; for a direction, whether there is one. */
+  down(b: Binding, was: bool): bool {
+    switch (b.kind) {
+      case "key":
+        return this.#key(b.key);
+      case "mouseButton":
+        return this.#mouse[b.button];
+      case "padButton":
+        for (let p = this.#from; p < this.#to; p++) {
+          if (this.#pressed[p * BUTTONS + (b.button as i64)]) {
+            return true;
+          }
+        }
+        return false;
+      case "padAxis":
+        // Let go later than pressed: a stick that trembles at the edge is one press.
+        return this.#half(b.axis, b.sign) > (was ? 0.35 : 0.5);
+      case "wheel":
+      case "mouseMove":
+        return false;
+      default:
+        return this.pull(b).down;
+    }
+  }
+
+  /** How far `b` is pressed, 0 to 1. */
+  value(b: Binding, held: bool): f64 {
+    if (b.kind === "padButton") {
+      let most = 0.0;
+      for (let p = this.#from; p < this.#to; p++) {
+        most = Math.max(most, this.#values[p * BUTTONS + (b.button as i64)]);
+      }
+      return most;
+    }
+    if (b.kind === "padAxis") {
+      return this.#half(b.axis, b.sign);
+    }
+    if (b.kind === "keys" || b.kind === "dpad" || b.kind === "stick") {
+      const { x, y } = this.pull(b);
+      return Math.min(1.0, Math.hypot(x, y));
+    }
+    return held && this.down(b, held) ? 1.0 : 0.0;
+  }
+
+  /** The direction `b` gives; `Action.step` makes sure that the sum of all is at most 1 long. */
+  pull(b: Binding): Pull {
+    if (b.kind === "keys") {
+      return fourWays(this.#key(b.up), this.#key(b.left), this.#key(b.down), this.#key(b.right));
+    }
+    for (let p = this.#from; p < this.#to; p++) {
+      const at = p * BUTTONS;
+      if (b.kind === "dpad") {
+        const pull = fourWays(
+          this.#pressed[at + (PadButton.Up as i64)],
+          this.#pressed[at + (PadButton.Left as i64)],
+          this.#pressed[at + (PadButton.Down as i64)],
+          this.#pressed[at + (PadButton.Right as i64)],
+        );
+        if (pull.down) {
+          return pull;
+        }
+      } else if (b.kind === "stick") {
+        const at = p * AXES + (b.x as i64);
+        const [x, y] = [this.#axes[at], this.#axes[at + 1]];
+        const far = Math.hypot(x, y);
+        if (far > b.deadZone) {
+          // Round, not a square: each way is as fast, and slow ways aren't bent towards the axes.
+          const by = Math.min(1.0, (far - b.deadZone) / (1.0 - b.deadZone)) / far;
+          return { x: x * by, y: y * by, down: true };
+        }
+      }
+    }
+    return NONE;
+  }
+
+  #key(key: i32): bool {
+    return key >= 0 && (key as i64) < KEYS && this.#keys[key];
+  }
+
+  /** How far the axis is on that side, the most of all pads. */
+  #half(axis: i32, sign: i32): f64 {
+    let most = 0.0;
+    for (let p = this.#from; p < this.#to; p++) {
+      most = Math.max(most, this.#axes[p * AXES + (axis as i64)] * (sign as f64));
+    }
+    return most;
+  }
+}
+
+/** Where the button or axis `which` of `pad` is in a table with `each` for a pad. */
+function partOf(pad: i32, each: i64, which: i32): i64 {
+  return (pad as i64) * each + (which as i64);
+}
+
+function fourWays(up: bool, left: bool, down: bool, right: bool): Pull {
+  const x = (right ? 1.0 : 0.0) - (left ? 1.0 : 0.0);
+  const y = (down ? 1.0 : 0.0) - (up ? 1.0 : 0.0);
+  return { x, y, down: x !== 0.0 || y !== 0.0 };
+}
+
+/** What `e` presses, as a binding, or null: for the player's own choice of keys. */
+export function pressOf(e: Event): Binding | null {
+  switch (e.kind) {
+    case "key":
+      return e.pressed && !e.repeat && e.key !== Key.Unknown ? { kind: "key", key: e.key } : null;
+    case "mouseButton":
+      return e.pressed ? { kind: "mouseButton", button: e.button } : null;
+    case "gamepadButton":
+      return e.pressed ? { kind: "padButton", button: e.button } : null;
+    case "gamepadAxis":
+      return Math.abs(e.value) > 0.7
+        ? { kind: "padAxis", axis: e.axis, sign: e.value > 0.0 ? 1 : -1 }
+        : null;
+    default:
+      return null;
+  }
+}
