@@ -15,6 +15,7 @@ import {
   Shape,
   submit,
   Texture,
+  TextureOptions,
   TextureUse,
   waitForGpu,
 } from "../src/lib";
@@ -75,6 +76,43 @@ describe("textures", () => {
     );
     expect(near(seen)).toBe("3,0,1,0");
     expect(errorCount()).toBe(before);
+  });
+
+  drawn("a sampler: mirrored, between levels, and sharp along a slant", () => {
+    const [red, linear] = [Format.R8, false];
+    // Two pixels, 0 and 1.
+    const pair = Texture.create(2, 1, red, COPY);
+    pair.write(0, 0, 2, 1, [0, 255]);
+    const at = (s: Sampler, t: Texture, sample: string): f32[] => look(
+      `@group(0) @binding(1) var t: texture_2d<f32>;
+@group(0) @binding(2) var s: sampler;`,
+      `out[0] = vec4f(${sample});`,
+      [t, s],
+      1,
+    );
+    const beyond = "textureSampleLevel(t, s, vec2f(1.25, 0.5), 0.0).x";
+    expect(near(at(new Sampler({ linear }), pair, beyond))).toBe("1");
+    expect(near(at(new Sampler({ linear, repeat: true }), pair, beyond))).toBe("0");
+    expect(near(at(new Sampler({ linear, mirror: true }), pair, beyond))).toBe("1");
+    const farther = beyond.replace("1.25", "1.75");
+    expect(near(at(new Sampler({ linear, repeat: true }), pair, farther))).toBe("1");
+    expect(near(at(new Sampler({ linear, mirror: true }), pair, farther))).toBe("0");
+
+    // White, and black in every level below the first.
+    const deep = Texture.make({ width: 16, height: 16, format: red, use: COPY, mips: 0 });
+    deep.write(0, 0, 16, 16, new Array<u8>(256).fill(255));
+    for (let mip: i32 = 1; mip < deep.mips; mip++) {
+      const v = deep.view({ mip });
+      v.write(0, 0, v.width, v.height, new Array<u8>((v.width as i64) * (v.width as i64)).fill(0));
+    }
+    const between = "textureSampleLevel(t, s, vec2f(0.5), 0.25).x";
+    expect(near(at(new Sampler(), deep, between))).toBe("1");
+    expect(near(at(new Sampler({ smoothMips: true }), deep, between))).toBe("0.75");
+    // Eight pixels along x for one along y: the first level only if it looks along x more than once.
+    const slant = "textureSampleGrad(t, s, vec2f(0.5), vec2f(0.5, 0.0), vec2f(0.0, 0.0625)).x";
+    expect(near(at(new Sampler({ smoothMips: true }), deep, slant))).toBe("0");
+    const sharp = at(new Sampler({ smoothMips: true, anisotropy: 16 }), deep, slant);
+    expect(sharp[0] > 0.5).toBe(true);
   });
 
   drawn("an array: each layer is written, drawn into and sampled alone", () => {
@@ -214,8 +252,8 @@ describe("buffers", () => {
     const b = new Buffer(16, BufferUse.Storage | BufferUse.Read);
     const before = errorCount();
     expect(() => b.write([1.0, 2.0], 12)).toThrow("8 bytes at 12 of a buffer of 16");
-    expect(() => b.writePart([1.0, 2.0], 1, 2)).toThrow("8 bytes at 4");
-    expect(() => b.writePart([1.0, 2.0], -1, 1)).toThrow("-4");
+    expect(() => b.writePart([1.0, 2.0], 1, 2)).toThrow("2 numbers from index 1 of 2");
+    expect(() => b.writePart([1.0, 2.0], -1, 1)).toThrow("index -1");
     expect(() => b.write([1.0], 2)).toThrow("multiples of 4");
     expect(() => b.writeBytes([1, 2, 3])).toThrow("multiples of 4");
     expect(errorCount()).toBe(before);
@@ -304,6 +342,19 @@ describe("reading back without waiting", () => {
     expect(pixel(t, 0, 0)).toBe("0,0,0,255");
   });
 
+  drawn("what can't be read says so, and drops nothing that was recorded before", () => {
+    const before = errorCount();
+    const t = Texture.create(2, 2, Format.Rgba8, TextureUse.Target | TextureUse.Read);
+    const deaf = Texture.create(2, 2, Format.Rgba8, TextureUse.Target);
+    const many = Texture.create(2, 2, Format.Rgba8, TextureUse.Target | TextureUse.Read, 4);
+    new Pass({ color: t, clear: { r: 0.0, g: 0.0, b: 1.0, a: 1.0 } }).end();
+    expect(() => new Buffer(16, BufferUse.Storage).read(1)).toThrow("not for BufferUse.Read");
+    expect(() => deaf.read()).toThrow("not for TextureUse.Read");
+    expect(() => many.read()).toThrow("several samples");
+    expect(errorCount()).toBe(before);
+    expect(pixel(t, 0, 0)).toBe("0,0,255,255");
+  });
+
   drawn("a pass that was never ended costs one error, not every pass after it", () => {
     const t = Texture.create(2, 2, Format.Rgba8, TextureUse.Target | TextureUse.Read);
     const gone = new Buffer(4, BufferUse.Index);
@@ -390,6 +441,58 @@ describe("freeing", () => {
     // All twenty would be 80 MB.
     expect(most < 40000000).toBe(true);
     expect(gpuMemory() - start < 8000000).toBe(true);
+  });
+
+  it("gives back buffers, views, writes, and what mipmaps were made with", () => {
+    const { Target, Sampled } = TextureUse;
+    const format = Format.Rgba8;
+    const cube: TextureOptions = {
+      width: 512,
+      height: 512,
+      format,
+      use: Target | Sampled,
+      shape: Shape.Cube,
+    };
+    const all: [string, () => void][] = [
+      ["buffers", () => new Buffer(8388608, BufferUse.Storage).dispose()],
+      [
+        "views",
+        () => {
+          const t = Texture.make(cube);
+          const v = t.view({ layer: 2 });
+          t.dispose();
+          v.dispose();
+        },
+      ],
+      [
+        "mipmaps",
+        () => {
+          const t = Texture.make({ width: 1024, height: 1024, format, use: cube.use, mips: 0 });
+          generateMips(t);
+          submit();
+          t.dispose();
+        },
+      ],
+      [
+        "writes",
+        () => {
+          const b = new Buffer(8388608, BufferUse.Storage);
+          b.write(new Array<f32>(2097152).fill(1.0));
+          b.dispose();
+        },
+      ],
+    ];
+    for (const [name, round] of all) {
+      waitForGpu();
+      const start = gpuMemory();
+      for (let i = 0; i < 16; i++) {
+        round();
+        waitForGpu();
+      }
+      // Each of the sixteen has 5 MB or more.
+      const stays = (gpuMemory() - start) / 1048576;
+      expect(`${name}: ${stays < 20 ? "freed" : `${stays} MB stay`}`).toBe(`${name}: freed`);
+    }
   });
 
   drawn("twice is once, and a use after it says so", () => {

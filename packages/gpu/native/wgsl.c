@@ -157,12 +157,52 @@ static void declarations(wgsl *w) {
 #undef AT
 }
 
-wgsl *wgsl_read(const char *text, size_t length) {
+static wgsl *words(const char *text, size_t length) {
   wgsl *w = calloc(1, sizeof *w);
   w->text = malloc(length + 1);
   memcpy(w->text, text, length);
   w->text[length] = 0;
   split(w);
+  return w;
+}
+
+// naga still has room at 1000, on a thread of the pool too, and has none at 10,000.
+enum { DEEPEST = 500 };
+int32_t wgsl_deep(const char *text, size_t length, int32_t *line, int32_t *column) {
+  wgsl *w = words(text, length);
+  // By level of brackets, how deep the tree is of what was read there: `now` since the last `,` or `;`, where
+  // each operator may put what was before it one deeper, and `most` of all before that.
+  int32_t now[DEEPEST + 1] = {0}, most[DEEPEST + 1] = {0}, level = 0, above = 0, found = 0;
+  for (int32_t i = 0; i < w->count && !found; i++) {
+    wgsl_token t = w->tokens[i];
+    if (is(t, "(") || is(t, "[") || is(t, "{")) {
+      above += now[level++] + 1; // what is read before it is done
+      now[level] = most[level] = 0;
+    } else if (is(t, ")") || is(t, "]") || is(t, "}")) {
+      if (!level) continue; // naga says what is wrong with that
+      int32_t inside = now[level] > most[level] ? now[level] : most[level];
+      above -= now[--level] + 1;
+      if (inside + 1 > now[level]) now[level] = inside + 1;
+      int more = i + 1 < w->count && is(w->tokens[i + 1], "else");
+      if (!is(t, "}") || more) continue;
+      if (now[level] > most[level]) most[level] = now[level];
+      now[level] = 0;
+    } else if (is(t, ",") || is(t, ";")) {
+      if (now[level] > most[level]) most[level] = now[level];
+      now[level] = 0;
+    } else if (is(t, "else") || (t.length == 1 && strchr("+-*/%&|^!~<>=.", *t.at))) {
+      now[level]++;
+    }
+    found = above + now[level] >= DEEPEST;
+    *line = t.line;
+    *column = t.column;
+  }
+  wgsl_free(w);
+  return found;
+}
+
+wgsl *wgsl_read(const char *text, size_t length) {
+  wgsl *w = words(text, length);
   brackets(w);
   if (!w->error[0]) declarations(w);
   return w;

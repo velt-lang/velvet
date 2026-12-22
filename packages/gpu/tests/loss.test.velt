@@ -17,6 +17,7 @@ import {
   Format,
   gpuGeneration,
   gpuLost,
+  gpuMemory,
   loseGpuForTest,
   openGpu,
   Pass,
@@ -177,6 +178,58 @@ describe("a lost device", () => {
     expect(after).toBe(false);
   });
 
+  it("isn't lost again by what the old one is told", () => {
+    const t = Texture.create(2, 2, Format.Rgba8, TextureUse.Target);
+    loseGpuForTest();
+    reopenGpu();
+    expect(said(() => t.view({}))).toContain("no view");
+    expect(gpuLost()).toBe(false);
+    t.dispose();
+  });
+
+  // What the GPU was doing keeps its memory until it is done, and what was recorded, until it is dropped.
+  it("gives back the memory of what was drawn or recorded", async () => {
+    const format = Format.Rgba8;
+    const ends: [string, () => void][] = [
+      ["recorded", () => {}],
+      ["submitted", () => submit()],
+      [
+        "in an open pass",
+        () => {
+          new Pass({ color: Texture.create(4, 4, format, TextureUse.Target) });
+        },
+      ],
+    ];
+    const all = TextureUse.Target | TextureUse.Read;
+    for (const [name, end] of ends) {
+      waitForGpu();
+      const start = gpuMemory();
+      for (let i = 0; i < 4; i++) {
+        const t = Texture.create(2048, 2048, format, all);
+        new Pass({ color: t, clear: BLACK }).end();
+        end();
+        loseGpuForTest();
+        t.dispose();
+        reopenGpu();
+      }
+      await freed(name, start);
+    }
+  });
+
+  onlyGpuAsync("gives back the memory on its way to a read", async () => {
+    waitForGpu();
+    const start = gpuMemory();
+    for (let i = 0; i < 4; i++) {
+      const b = new Buffer(16777216, BufferUse.Read);
+      const read = outcome(b.readAsync(4194304));
+      loseGpuForTest();
+      b.dispose();
+      expect(await read).toBe("lost");
+      reopenGpu();
+    }
+    await freed("read", start);
+  });
+
   onlyGpuAsync("rejects what waits: a read, a pipeline being made", async () => {
     const read = () => new Buffer(4, BufferUse.Storage | BufferUse.Read).readAsync(1);
     const make = (n: string) => Pipeline.computeAsync(DOUBLE.replace("2.0", n));
@@ -193,8 +246,28 @@ describe("a lost device", () => {
   });
 });
 
-/** How a promise ends: "lost" when the device did. */
+/** Waits until no more than one round of 16 MB is left of what was made since `start`. */
+async function freed(name: string, start: i64): Promise<void> {
+  const until = performance.now() + 10000.0;
+  let stays: i64 = 0;
+  do {
+    stays = (gpuMemory() - start) / 1048576;
+    await sleep(1);
+  } while (stays >= 16 && performance.now() < until);
+  expect(`${name}: ${stays < 16 ? "freed" : `${stays} MB stay`}`).toBe(`${name}: freed`);
+}
+
+/** How a promise ends: "lost" when the device did; "waits" when it doesn't, in ten seconds. */
 async function outcome<T>(p: Promise<T>): Promise<string> {
+  return await Promise.race([ending(p), later()]);
+}
+
+async function later(): Promise<string> {
+  await sleep(10000);
+  return "waits";
+}
+
+async function ending<T>(p: Promise<T>): Promise<string> {
   try {
     await p;
     return "done";
