@@ -3,7 +3,7 @@
 import { byteLength, CString, Ptr, readCString } from "velt/ffi";
 import * as c from "./native";
 import { Buffer } from "./buffer";
-import { lastError, openGpu } from "./device";
+import { DeviceLostError, failure, gpuGeneration, gpuLost, openGpu } from "./device";
 import { Source } from "./shader";
 import { Sampler, Texture } from "./texture";
 import { Blend, Compare, Cull, Format, PipelineOptions, Stencil, StencilOp } from "./types";
@@ -19,11 +19,22 @@ export type Resource = Buffer | Texture | Sampler;
 type Order = { source: Source; key: string; vertex: string; draw: Drawing | null };
 type Drawing = { fragment: string; desc: c.vgpu_pipeline_desc; targets: c.vgpu_target[] };
 
-/** Every pipeline made so far, by its order's key. */
+/** Every pipeline made so far with this device, by its order's key. */
 const pipelines: Map<string, Pipeline> = new Map<string, Pipeline>();
+let device: i32 = 0;
+
+/** The same pipeline, made before. */
+function made(o: Order): Pipeline | null {
+  if (device !== gpuGeneration()) {
+    device = gpuGeneration();
+    pipelines.clear();
+  }
+  return gpuLost() ? null : (pipelines.get(o.key) ?? null);
+}
 
 /** What `vgpu_job_run` gives when the shader is what is wrong. */
 const BAD_SHADER: i32 = 1;
+const DEVICE_WENT: i32 = 3;
 
 function face(s: Stencil | undefined): c.vgpu_stencil {
   return {
@@ -98,7 +109,7 @@ function begin(o: Order): Ptr<c.vgpu_job> {
     job = unsafe { c.vgpu_job_render(text, length, first, fs, draw.desc, targets, count) };
   }
   if (job === null) {
-    throw new Error(`gpu: no pipeline: ${lastError()}`);
+    throw failure("no pipeline");
   }
   return job;
 }
@@ -110,28 +121,31 @@ function end(o: Order, job: Ptr<c.vgpu_job>, state: i32): Pipeline {
   // SAFETY: the same job, not used after this.
   const p = unsafe { c.vgpu_job_take(job) };
   if (p === null) {
+    if (state === 0 || state === DEVICE_WENT) {
+      throw new DeviceLostError(`gpu: no pipeline: the device went while it was made: ${why}`);
+    }
     if (state === BAD_SHADER) {
       throw o.source.error(why);
     }
     throw new Error(`gpu: no pipeline: ${why}`);
   }
   // Another may have been made while this one was.
-  const twin = pipelines.get(o.key);
-  if (twin !== undefined) {
+  const twin = made(o);
+  if (twin !== null) {
     // SAFETY: made just now, used by nothing.
     unsafe {
       c.vgpu_pipeline_free(p);
     }
     return twin;
   }
-  const made = new Pipeline(p);
-  pipelines.set(o.key, made);
-  return made;
+  const fresh = new Pipeline(p);
+  pipelines.set(o.key, fresh);
+  return fresh;
 }
 
 function make(o: Order): Pipeline {
-  const have = pipelines.get(o.key);
-  if (have !== undefined) {
+  const have = made(o);
+  if (have !== null) {
     return have;
   }
   const job = begin(o);
@@ -141,8 +155,8 @@ function make(o: Order): Pipeline {
 }
 
 async function makeAside(o: Order): Promise<Pipeline> {
-  const have = pipelines.get(o.key);
-  if (have !== undefined) {
+  const have = made(o);
+  if (have !== null) {
     return have;
   }
   const job = begin(o);
@@ -213,7 +227,7 @@ export class Pipeline {
     // SAFETY: a live pipeline and resources, each of the kind it says.
     const b = unsafe { c.vgpu_bindings_new(this.#ptr, group, entries, entries.length as i32) };
     if (b === null) {
-      throw new Error(`gpu: the bindings don't fit the shader: ${lastError()}`);
+      throw failure("the bindings don't fit the shader");
     }
     return new Bindings(b);
   }

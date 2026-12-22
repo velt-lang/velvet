@@ -92,6 +92,13 @@ typedef struct vgpu_pass_target {
 
 // `library`: wgpu-native's path, or "" for the one beside the program or in its bundle. Opening again after it worked does nothing.
 int32_t vgpu_open(const char *library);
+// The device can go away: the GPU was taken out, reset, or doesn't answer (30 s). Then what makes something
+// gives NULL, what draws does nothing, `vgpu_submit` gives 1, and `vgpu_error` says why, until
+// `vgpu_reopen` gives a new device. What the old one made is only good for freeing; a surface goes on.
+int32_t vgpu_lost(void);
+int32_t vgpu_generation(void);       // counts the devices
+int32_t vgpu_reopen(void);           // when it is lost, else nothing
+void vgpu_lose(void);                // gives the device up, as if it were lost (tests)
 const char *vgpu_error(void);        // the last failure, "" when none; valid until the next call
 int64_t vgpu_error_count(void);      // validation errors so far: 0 in a correct program
 const char *vgpu_adapter_name(void);
@@ -153,7 +160,8 @@ void vgpu_pipeline_free(vgpu_pipeline *p);
 vgpu_job *vgpu_job_render(const char *wgsl, uint64_t length, const char *vertex, const char *fragment,
                           const vgpu_pipeline_desc *desc, const vgpu_target *targets, int32_t count);
 vgpu_job *vgpu_job_compute(const char *wgsl, uint64_t length, const char *entry);
-int32_t vgpu_job_run(vgpu_job *j);          // 0: made; 1: the shader is wrong; 2: the pipeline is
+int32_t vgpu_job_run(vgpu_job *j);          // 0: made; 1: the shader is wrong; 2: the pipeline is;
+                                            // 3: the device was lost. Then `take` gives NULL, as it may after 0
 const char *vgpu_job_error(vgpu_job *j);
 vgpu_pipeline *vgpu_job_take(vgpu_job *j);  // what was made or NULL; the job is gone
 
@@ -165,6 +173,7 @@ vgpu_surface *vgpu_surface_new(void *handle);
 int32_t vgpu_surface_configure(vgpu_surface *s, int32_t width, int32_t height, int32_t format, int32_t vsync,
                                int32_t latency);
 // The frame's texture, freed by `vgpu_surface_present`; NULL: skip this frame (configure again).
+// Again before it was presented: the same one.
 vgpu_texture *vgpu_surface_acquire(vgpu_surface *s);
 void vgpu_surface_present(vgpu_surface *s);
 void vgpu_surface_free(vgpu_surface *s);
@@ -192,5 +201,9 @@ void vgpu_copy_texture(vgpu_texture *from, vgpu_texture *to);
 // 0, or 1: what was recorded is not valid, and was dropped; 2: a pass is open, nothing was done.
 int32_t vgpu_submit(void);
 void vgpu_wait(void); // until the GPU has done everything submitted
+
+// Test support: a layer of no window, and whether a layer stops waiting for a drawable at some time.
+void *vgpu_test_layer(void);
+int32_t vgpu_test_gives_up(void *layer);
 
 #endif
