@@ -25,7 +25,7 @@ struct V {
 @vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> V {
   let it = items[i];
   let corner = vec2f(f32(v & 1u), f32(v >> 1u));
-  let grow = select(0.0, it.shape.w * 3.0, it.shape.x == 1.0);
+  let grow = it.shape.w * 3.0;
   // Cut to the clip here, so a clipped item costs no pixels outside it.
   let p = clamp(it.rect.xy - grow + corner * (it.rect.zw + 2.0 * grow), it.clip.xy, it.clip.zw);
   return V(vec4f(p.x / view.x * 2.0 - 1.0, 1.0 - p.y / view.y * 2.0, 0.0, 1.0), p, i);
@@ -43,13 +43,14 @@ fn erf2(x: vec2f) -> vec2f {
   let t = 1.0 + (0.278393 + (0.230389 + 0.078108 * (a * a)) * a) * a;
   return s - s / (t * t * t * t);
 }
-fn shadow_row(x: f32, y: f32, sigma: f32, radius: f32, half: vec2f) -> f32 {
-  let d = min(half.y - radius - abs(y), 0.0);
-  let curved = half.x - radius + sqrt(max(0.0, radius * radius - d * d));
-  let e = 0.5 + 0.5 * erf2((x + vec2f(-curved, curved)) * (0.70710678 / sigma));
+fn shadow_row(x: f32, y: f32, sigma: f32, r: vec2f, half: vec2f) -> f32 {
+  let d = min(half.y - r - abs(y), vec2f(0.0));
+  let curved = half.x - r + sqrt(max(vec2f(0.0), r * r - d * d));
+  // From the right edge, then from the left one.
+  let e = 0.5 + 0.5 * erf2((x + vec2f(-curved.y, curved.x)) * (0.70710678 / sigma));
   return e.y - e.x;
 }
-fn shadow(p: vec2f, half: vec2f, radius: f32, sigma: f32) -> f32 {
+fn shadow(p: vec2f, half: vec2f, r: vec4f, sigma: f32) -> f32 {
   let low = p.y - half.y;
   let high = p.y + half.y;
   let start = clamp(-3.0 * sigma, low, high);
@@ -59,7 +60,8 @@ fn shadow(p: vec2f, half: vec2f, radius: f32, sigma: f32) -> f32 {
   var sum = 0.0;
   for (var i = 0; i < 4; i++) {
     let g = exp(-(y * y) / (2.0 * sigma * sigma)) / (2.5066283 * sigma);
-    sum += shadow_row(p.x, p.y - y, sigma, radius, half) * g * step;
+    let row = p.y - y;
+    sum += shadow_row(p.x, row, sigma, select(r.wz, r.xy, row < 0.0), half) * g * step;
     y += step;
   }
   return sum;
@@ -70,7 +72,7 @@ fn shadow(p: vec2f, half: vec2f, radius: f32, sigma: f32) -> f32 {
 
 // The distance to a corner's arc, \`q\` going from the corner inwards; an ellipse of radii \`e\`.
 fn arc(q: vec2f, e: vec2f) -> f32 {
-  if (any(q >= e)) {
+  if (any(q >= e) || any(e <= vec2f(0.0))) {
     return -1e6;
   }
   let v = (e - q) / e;
@@ -174,6 +176,27 @@ fn box_at(p: vec2f, size: vec2f, color: vec4f, first: u32) -> vec4f {
   return c * (whole - line.a * part) + line * part;
 }
 
+// How much of a box's shadow is at the pixel \`at\`. In \`more\`: the box's radii, borders and place, then
+// the radii and place of what throws the shadow, or of the hole that an inner one leaves out.
+fn box_shadow_at(at: vec2f, sigma: f32, inner: bool, first: u32) -> f32 {
+  let box = more[first + 2u];
+  let away = edge_of(at - box.xy, box.zw, more[first], more[first + 1u]);
+  let r = more[first + 3u];
+  let place = more[first + 4u];
+  let p = at - place.xy;
+  var lit = 0.0;
+  if (sigma > 0.0) {
+    lit = shadow(p - place.zw * 0.5, place.zw * 0.5, r, sigma);
+  } else {
+    lit = clamp(0.5 - edge_of(p, place.zw, r, vec4f(0.0)), 0.0, 1.0);
+  }
+  if (inner) {
+    return (1.0 - lit) * clamp(0.5 - away, 0.0, 1.0);
+  }
+  // Pixels the box covers in part have all of the shadow, or a light line would show around the box.
+  return lit * (1.0 - clamp(-2.0 * away, 0.0, 1.0));
+}
+
 @fragment fn fs(in: V) -> @location(0) vec4f {
   let it = items[in.item];
   let half = it.rect.zw * 0.5;
@@ -186,10 +209,14 @@ fn box_at(p: vec2f, size: vec2f, color: vec4f, first: u32) -> vec4f {
     return textureLoad(colors, vec2i(floor(in.at - it.rect.xy) + it.image.xy), 0) * it.color.a;
   }
   if (it.shape.x == 1.0) {
-    return vec4f(it.color.rgb, 1.0) * it.color.a * shadow(p, half, it.shape.y, max(it.shape.w, 0.01));
+    return vec4f(it.color.rgb, 1.0) * it.color.a * shadow(p, half, vec4f(it.shape.y), max(it.shape.w, 0.01));
   }
   if (it.shape.x == 4.0) {
     return box_at(in.at - it.rect.xy, it.rect.zw, it.color, u32(it.image.x));
+  }
+  if (it.shape.x == 5.0) {
+    let c = box_shadow_at(in.at, it.shape.y, it.shape.z == 1.0, u32(it.image.x));
+    return vec4f(it.color.rgb, 1.0) * it.color.a * c;
   }
   let d = rounded(p, half, it.shape.y);
   let inside = clamp(0.5 - d, 0.0, 1.0);
