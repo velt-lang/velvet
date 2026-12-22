@@ -1,0 +1,224 @@
+// layout (internal): one line of flexbox: direction, gap, padding, margins, grow, shrink, justify,
+// align, minimum and maximum sizes, absolute children. What M0 needs; epic E5 replaces this file
+// with the whole of flexbox and grid behind the same `layout` function.
+
+import { Dim } from "./style";
+import { NONE, Tree } from "./tree";
+
+/**
+ * The size of a `measured` node given at most `width` (Infinity: as wide as it likes), as
+ * [width, height].
+ */
+export type Measure = (id: i32, width: f64) => [f64, f64];
+
+/** Places `root`, `width` by `height`, and everything in it. Does nothing when nothing changed. */
+export function layout(t: Tree, root: i32, width: f64, height: f64, measure: Measure): void {
+  if (!t.dirty[root] && t.width[root] === width && t.height[root] === height) {
+    return;
+  }
+  t.x[root] = 0.0;
+  t.y[root] = 0.0;
+  place(t, root, width, height, measure);
+}
+
+/** `d` in points, or -1 when it is auto (or a share of a size not known yet). */
+function resolve(d: Dim, whole: f64): f64 {
+  if (d.unit === 1) {
+    return d.value;
+  }
+  return d.unit === 2 && whole < Infinity ? d.value * whole : -1.0;
+}
+
+function clamp(value: f64, min: Dim, max: Dim, whole: f64): f64 {
+  const [low, high] = [resolve(min, whole), resolve(max, whole)];
+  const v = high >= 0.0 && value > high ? high : value;
+  return low >= 0.0 && v < low ? low : v;
+}
+
+/** The boxes laid out as `id`'s children, those of its `contents` children among them. */
+function collect(t: Tree, id: i32, into: i32[]): void {
+  for (let c = t.first[id]; c !== NONE; c = t.next[c]) {
+    if (t.contents[c]) {
+      t.x[c] = 0.0;
+      t.y[c] = 0.0;
+      t.dirty[c] = false;
+      collect(t, c, into);
+    } else {
+      into.push(c);
+    }
+  }
+}
+
+/** The size `id` takes by itself, given at most `width` and `height`, with its own fixed sizes. */
+function natural(t: Tree, id: i32, width: f64, height: f64, measure: Measure): [f64, f64] {
+  const s = t.style[id];
+  let w = resolve(s.width, width);
+  let h = resolve(s.height, height);
+  if (w < 0.0 || h < 0.0) {
+    const across = s.paddingLeft + s.paddingRight;
+    const down = s.paddingTop + s.paddingBottom;
+    const room = (w >= 0.0 ? w : clamp(width, s.minWidth, s.maxWidth, width)) - across;
+    let [cw, ch] = [0.0, 0.0];
+    if (t.measured[id]) {
+      [cw, ch] = measure(id, room);
+    } else {
+      const inner = (h >= 0.0 ? h : height) - down;
+      const kids: i32[] = [];
+      collect(t, id, kids);
+      let count = 0.0;
+      for (const k of kids) {
+        const ks = t.style[k];
+        if (ks.absolute) {
+          continue;
+        }
+        const [kw, kh] = natural(t, k, room - ks.marginLeft - ks.marginRight, inner, measure);
+        const [ow, oh] = [kw + ks.marginLeft + ks.marginRight, kh + ks.marginTop + ks.marginBottom];
+        if (s.row) {
+          cw += ow;
+          ch = Math.max(ch, oh);
+        } else {
+          ch += oh;
+          cw = Math.max(cw, ow);
+        }
+        count += 1.0;
+      }
+      if (count > 1.0) {
+        if (s.row) {
+          cw += s.gap * (count - 1.0);
+        } else {
+          ch += s.gap * (count - 1.0);
+        }
+      }
+    }
+    w = w >= 0.0 ? w : cw + across;
+    h = h >= 0.0 ? h : ch + down;
+  }
+  return [clamp(w, s.minWidth, s.maxWidth, width), clamp(h, s.minHeight, s.maxHeight, height)];
+}
+
+/** Gives `id` its box, and places its children in it. */
+function place(t: Tree, id: i32, width: f64, height: f64, measure: Measure): void {
+  t.width[id] = width;
+  t.height[id] = height;
+  t.dirty[id] = false;
+  const s = t.style[id];
+  const innerW = Math.max(0.0, width - s.paddingLeft - s.paddingRight);
+  const innerH = Math.max(0.0, height - s.paddingTop - s.paddingBottom);
+  const all: i32[] = [];
+  collect(t, id, all);
+  const kids: i32[] = [];
+  const mains: f64[] = [];
+  const crosses: f64[] = [];
+  const row = s.row;
+  const main = row ? innerW : innerH;
+  const cross = row ? innerH : innerW;
+  let used = 0.0;
+  let grow = 0.0;
+  let shrink = 0.0;
+  for (const k of all) {
+    const ks = t.style[k];
+    if (ks.absolute) {
+      placeAbsolute(t, k, width, height, measure);
+      continue;
+    }
+    const across = ks.marginLeft + ks.marginRight;
+    const down = ks.marginTop + ks.marginBottom;
+    const free = row ? s.scrollX : s.scrollY;
+    const [w, h] = natural(
+      t,
+      k,
+      row && free ? Infinity : innerW - across,
+      !row && free ? Infinity : innerH - down,
+      measure,
+    );
+    const basis = resolve(ks.basis, main);
+    kids.push(k);
+    mains.push(basis >= 0.0 ? basis : row ? w : h);
+    crosses.push(row ? h : w);
+    used += mains[mains.length - 1] + (row ? across : down);
+    grow += ks.grow;
+    shrink += ks.shrink * mains[mains.length - 1];
+  }
+  const n = kids.length;
+  used += n > 1 ? s.gap * ((n - 1) as f64) : 0.0;
+  let left = main - used;
+  if (left > 0.0 && grow > 0.0) {
+    for (let i = 0; i < n; i++) {
+      mains[i] += left * t.style[kids[i]].grow / grow;
+    }
+    left = 0.0;
+  } else if (left < 0.0 && shrink > 0.0) {
+    for (let i = 0; i < n; i++) {
+      mains[i] = Math.max(0.0, mains[i] + left * t.style[kids[i]].shrink * mains[i] / shrink);
+    }
+    left = 0.0;
+  }
+  const spare = Math.max(0.0, left);
+  let at = row ? s.paddingLeft : s.paddingTop;
+  let between = s.gap;
+  const count = n as f64;
+  if (s.justify === 1) {
+    at += left / 2.0;
+  } else if (s.justify === 2) {
+    at += left;
+  } else if (s.justify === 3 && n > 1) {
+    between += spare / (count - 1.0);
+  } else if (s.justify === 4 && n > 0) {
+    between += spare / count;
+    at += spare / count / 2.0;
+  } else if (s.justify === 5) {
+    between += spare / (count + 1.0);
+    at += spare / (count + 1.0);
+  }
+  let widest = 0.0;
+  for (let i = 0; i < n; i++) {
+    const k = kids[i];
+    const ks = t.style[k];
+    const [before, after] = row ? [ks.marginTop, ks.marginBottom] : [ks.marginLeft, ks.marginRight];
+    const align = ks.alignSelf >= 0 ? ks.alignSelf : s.align;
+    const room = cross - before - after;
+    let size = crosses[i];
+    if (align === 0 && (row ? ks.height : ks.width).unit === 0) {
+      size = row
+        ? clamp(room, ks.minHeight, ks.maxHeight, cross)
+        : clamp(room, ks.minWidth, ks.maxWidth, cross);
+    } else if (row && ks.height.unit === 0) {
+      // Its width may differ from what it asked for: text wraps to another height.
+      const [_, h] = natural(t, k, mains[i], innerH, measure);
+      size = h;
+    }
+    let off = before;
+    if (align === 2) {
+      off += (room - size) / 2.0;
+    } else if (align === 3) {
+      off += room - size;
+    }
+    at += row ? ks.marginLeft : ks.marginTop;
+    t.x[k] = row ? at : s.paddingLeft + off;
+    t.y[k] = row ? s.paddingTop + off : at;
+    place(t, k, row ? mains[i] : size, row ? size : mains[i], measure);
+    at += mains[i] + (row ? ks.marginRight : ks.marginBottom);
+    if (i < n - 1) {
+      at += between;
+    }
+    widest = Math.max(widest, off + size + after);
+  }
+  t.contentWidth[id] = row ? at + s.paddingRight : s.paddingLeft + widest + s.paddingRight;
+  t.contentHeight[id] = row ? s.paddingTop + widest + s.paddingBottom : at + s.paddingBottom;
+}
+
+function placeAbsolute(t: Tree, id: i32, width: f64, height: f64, measure: Measure): void {
+  const s = t.style[id];
+  const [l, r] = [resolve(s.left, width), resolve(s.right, width)];
+  const [top, b] = [resolve(s.top, height), resolve(s.bottom, height)];
+  let [w, h] = natural(t, id, width, height, measure);
+  if (s.width.unit === 0 && s.left.unit !== 0 && s.right.unit !== 0) {
+    w = Math.max(0.0, width - l - r);
+  }
+  if (s.height.unit === 0 && s.top.unit !== 0 && s.bottom.unit !== 0) {
+    h = Math.max(0.0, height - top - b);
+  }
+  t.x[id] = s.left.unit !== 0 ? l : s.right.unit !== 0 ? width - r - w : 0.0;
+  t.y[id] = s.top.unit !== 0 ? top : s.bottom.unit !== 0 ? height - b - h : 0.0;
+  place(t, id, w, h, measure);
+}
