@@ -17,12 +17,17 @@ typedef struct vgpu_shader vgpu_shader;
 typedef struct vgpu_pipeline vgpu_pipeline;
 typedef struct vgpu_bindings vgpu_bindings;
 typedef struct vgpu_surface vgpu_surface;
+typedef struct vgpu_read vgpu_read;
 
 enum { VGPU_BUFFER_STORAGE = 1, VGPU_BUFFER_UNIFORM = 2, VGPU_BUFFER_INDEX = 4, VGPU_BUFFER_READ = 8,
        VGPU_BUFFER_INDIRECT = 16 };
 enum { VGPU_TEXTURE_SAMPLED = 1, VGPU_TEXTURE_TARGET = 2, VGPU_TEXTURE_STORAGE = 4, VGPU_TEXTURE_READ = 8 };
 enum { VGPU_FORMAT_NONE = 0, VGPU_FORMAT_BGRA8 = 1, VGPU_FORMAT_RGBA8 = 2, VGPU_FORMAT_R8 = 3,
-       VGPU_FORMAT_RGBA16F = 4, VGPU_FORMAT_DEPTH32F = 5, VGPU_FORMAT_BGRA8_SRGB = 6, VGPU_FORMAT_RGBA8_SRGB = 7 };
+       VGPU_FORMAT_RGBA16F = 4, VGPU_FORMAT_DEPTH32F = 5, VGPU_FORMAT_BGRA8_SRGB = 6, VGPU_FORMAT_RGBA8_SRGB = 7,
+       VGPU_FORMAT_R16F = 8, VGPU_FORMAT_RG16F = 9, VGPU_FORMAT_R32F = 10, VGPU_FORMAT_RG32F = 11,
+       VGPU_FORMAT_RGBA32F = 12, VGPU_FORMAT_DEPTH24_STENCIL8 = 13 };
+// How a shader sees a texture: texture_2d, texture_2d_array, texture_cube (texture_cube_array with 12 layers or more).
+enum { VGPU_SHAPE_FLAT = 0, VGPU_SHAPE_ARRAY = 1, VGPU_SHAPE_CUBE = 2 };
 enum { VGPU_BLEND_NONE = 0, VGPU_BLEND_PREMULTIPLIED = 1, VGPU_BLEND_ADD = 2, VGPU_BLEND_MULTIPLY = 3 };
 enum { VGPU_COMPARE_ALWAYS = 0, VGPU_COMPARE_LESS = 1, VGPU_COMPARE_LESS_EQUAL = 2, VGPU_COMPARE_GREATER = 3,
        VGPU_COMPARE_GREATER_EQUAL = 4 };
@@ -63,19 +68,42 @@ int32_t vgpu_open(const char *library);
 const char *vgpu_error(void);        // the last failure, "" when none; valid until the next call
 int64_t vgpu_error_count(void);      // validation errors so far: 0 in a correct program
 const char *vgpu_adapter_name(void);
+int64_t vgpu_memory(void);           // bytes of GPU memory this process holds now, 0 when not known
 
 vgpu_buffer *vgpu_buffer_new(uint64_t size, int32_t usage);
 void vgpu_buffer_write(vgpu_buffer *b, uint64_t offset, const void *data, uint64_t size);
-int32_t vgpu_buffer_read(vgpu_buffer *b, uint64_t offset, void *into, uint64_t size); // waits
-void vgpu_buffer_free(vgpu_buffer *b);
+// The same for the bytes of `data` from `skip` on. `offset` and `size` are multiples of 4.
+int32_t vgpu_buffer_write_from(vgpu_buffer *b, uint64_t offset, const void *data, uint64_t skip, uint64_t size);
+void vgpu_buffer_free(vgpu_buffer *b); // work already recorded or submitted still has it
 
-vgpu_texture *vgpu_texture_new(int32_t width, int32_t height, int32_t format, int32_t usage, int32_t samples);
-void vgpu_texture_write(vgpu_texture *t, int32_t x, int32_t y, int32_t w, int32_t h, const void *data,
-                        int32_t bytes_per_row);
-int32_t vgpu_texture_read(vgpu_texture *t, void *into, uint64_t size); // waits; rows without padding
-int32_t vgpu_texture_width(vgpu_texture *t);
-int32_t vgpu_texture_height(vgpu_texture *t);
+typedef struct vgpu_texture_desc {
+  int32_t width, height, format, usage;
+  int32_t samples;       // 1 or 4
+  int32_t mips;          // levels, the full size included
+  int32_t layers;        // 6 (or 6 n) for a cube
+  int32_t shape;         // VGPU_SHAPE_*
+} vgpu_texture_desc;
+vgpu_texture *vgpu_texture_new(const vgpu_texture_desc *d);
+// Some levels and layers of `t` as a texture of its own, of the size of level `mip`. It keeps `t`'s memory.
+vgpu_texture *vgpu_texture_view(vgpu_texture *t, int32_t shape, int32_t mip, int32_t mips, int32_t layer,
+                                int32_t layers);
+// Writes to the first level and layer.
+int32_t vgpu_texture_write(vgpu_texture *t, int32_t x, int32_t y, int32_t w, int32_t h, const void *data,
+                           int32_t bytes_per_row);
+// The same for `count` floats, stored as halves.
+int32_t vgpu_texture_write_halves(vgpu_texture *t, int32_t x, int32_t y, int32_t w, int32_t h, const float *data,
+                                  uint64_t count);
 void vgpu_texture_free(vgpu_texture *t);
+
+// Reading back. Starting submits what was recorded and copies the bytes of that moment; the call that
+// finds the copy done (`vgpu_read_done`: 0 not yet, 1 done, -1 failed) never waits, `vgpu_read_wait` does.
+vgpu_read *vgpu_buffer_read_start(vgpu_buffer *b, uint64_t offset, uint64_t size);
+vgpu_read *vgpu_texture_read_start(vgpu_texture *t); // the first level and layer, rows without padding
+int32_t vgpu_read_done(vgpu_read *r);
+int32_t vgpu_read_wait(vgpu_read *r);
+int32_t vgpu_read_take(vgpu_read *r, void *into, uint64_t size); // once, when done
+int32_t vgpu_read_take_halves(vgpu_read *r, float *into, uint64_t count);
+void vgpu_read_free(vgpu_read *r);                               // at any time
 
 vgpu_sampler *vgpu_sampler_new(int32_t linear, int32_t repeat);
 void vgpu_sampler_free(vgpu_sampler *s);
@@ -115,7 +143,8 @@ void vgpu_compute_bind(int32_t group, vgpu_bindings *b);
 void vgpu_compute_dispatch(int32_t x, int32_t y, int32_t z);
 void vgpu_compute_end(void);
 void vgpu_copy_texture(vgpu_texture *from, vgpu_texture *to);
-void vgpu_submit(void);
+// 0, or 1: what was recorded is not valid, and was dropped; 2: a pass is open, nothing was done.
+int32_t vgpu_submit(void);
 void vgpu_wait(void); // until the GPU has done everything submitted
 
 #endif
