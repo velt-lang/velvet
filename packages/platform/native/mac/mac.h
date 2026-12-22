@@ -49,6 +49,8 @@ struct vui_window {
   VuiView *view;
   id delegate;
   CADisplayLink *link;
+  double asked_at;  // when a frame was asked for (CACurrentMediaTime); see `watch`
+  int watched;
   int resizing;
   // Down, as the program was told: keys by the OS's code, mouse buttons by number (input.m).
   uint8_t keys[256], buttons[VUI_BUTTONS];

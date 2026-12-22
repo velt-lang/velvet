@@ -1,0 +1,276 @@
+// text (internal): `Composer`, where lines, glyphs and decorations go: the same for every OS.
+
+import * as c from "./native";
+import { Breaks } from "./breaks";
+import { cellsOf, Stretch } from "./cells";
+import { Decoration, spanAt, TextLayout, TextLine } from "./layout";
+import { finite, LayoutOptions } from "./options";
+import { Span } from "./shape";
+import { isSpace } from "./space";
+
+/** How far a span's part of a line reaches from the baseline. */
+struct Reach {
+  readonly above: f64;
+  readonly below: f64;
+}
+
+/** A line with its glyphs `first` to `past`; its text up to `visible` is `left` to `right` wide. */
+struct Part {
+  readonly line: c.vtext_line;
+  readonly first: i64;
+  readonly past: i64;
+  readonly visible: i32;
+  readonly left: f64;
+  readonly right: f64;
+}
+
+/** How much of the room a line leaves is on its left. */
+function share(align: string, rtl: bool): f64 {
+  switch (align) {
+    case "left":
+      return 0.0;
+    case "center":
+      return 0.5;
+    case "right":
+      return 1.0;
+    case "end":
+      return rtl ? 0.0 : 1.0;
+  }
+  return rtl ? 1.0 : 0.0;
+}
+
+/** Puts C's lines and glyphs in their places. */
+export class Composer {
+  readonly #text: string;
+  readonly #spans: readonly Span[];
+  readonly #glyphs: c.vtext_glyph[];
+  readonly #places: c.vtext_place[];
+  readonly #lines: c.vtext_line[];
+  readonly #options: LayoutOptions;
+  readonly #starts: i32[] = [];
+  readonly #metrics: c.vtext_metrics[] = [];
+  readonly #glyphSpans: i32[] = [];
+  readonly #decorations: Decoration[] = [];
+  readonly #decorated: bool;
+  #breaks: Breaks | null = null;
+
+  constructor(
+    text: string,
+    spans: readonly Span[],
+    glyphs: c.vtext_glyph[],
+    places: c.vtext_place[],
+    lines: c.vtext_line[],
+    options: LayoutOptions,
+  ) {
+    this.#text = text;
+    this.#spans = spans;
+    this.#glyphs = glyphs;
+    this.#places = places;
+    this.#lines = lines;
+    this.#options = options;
+    this.#decorated = spans.some((s) => (s.underline ?? false) || (s.strikethrough ?? false));
+    let at: i32 = 0;
+    for (const s of spans) {
+      this.#starts.push(at);
+      at += s.text.length as i32;
+      // SAFETY: the span's font came from `font()`.
+      this.#metrics.push(unsafe { c.vtext_font_metrics(s.font) });
+    }
+  }
+
+  compose(): TextLayout {
+    const parts: Part[] = [];
+    let [width, first]: [f64, i64] = [0.0, 0];
+    const count = this.#lines.length as i64;
+    for (let i: i64 = 0; i < count; i++) {
+      const p = this.#part(this.#lines[i], first, i === count - 1);
+      parts.push(p);
+      first = p.past;
+      width = Math.max(width, p.right - p.left);
+    }
+    const most = this.#options.width ?? Infinity;
+    const box = most < 1e7 ? Math.max(most, 1.0) : width;
+    const rows: TextLine[] = [];
+    let top = 0.0;
+    for (const p of parts) {
+      const row = this.#place(p, box, top);
+      rows.push(row);
+      width = Math.max(width, row.width);
+      top += row.height;
+    }
+    return new TextLayout({
+      text: this.#text,
+      width,
+      height: top,
+      glyphs: this.#glyphs,
+      places: this.#places,
+      glyphSpans: this.#glyphSpans,
+      decorations: this.#decorations,
+      rows,
+      counts: this.#lines.map((l) => l.glyphs),
+      starts: this.#starts,
+      ascents: this.#metrics.map((m) => m.ascent),
+      descents: this.#metrics.map((m) => m.descent),
+      breaks: this.#breaks,
+      box,
+    });
+  }
+
+  /** The line `l`, whose glyphs start at `first`: how far its text reaches. */
+  #part(l: c.vtext_line, first: i64, last: bool): Part {
+    let visible = l.end;
+    while (l.cut < 0 && visible > l.start && this.#isSpace(visible - 1)) {
+      visible -= 1;
+    }
+    const seen = this.#reached(l, first, visible);
+    if (!last || visible === l.end) {
+      return seen;
+    }
+    // The text's last line counts the white space it ends with, as another text may follow it, but only
+    // as far as the width goes.
+    const all = this.#reached(l, first, l.end);
+    const most = Math.max(this.#options.width ?? Infinity, 1.0, seen.right - seen.left);
+    if (!(all.right - all.left > most)) {
+      return all;
+    }
+    const rtl = (l.flags & c.RTL) !== 0;
+    return rtl ? { ...all, left: all.right - most } : { ...all, right: all.left + most };
+  }
+
+  /** `#part` of the characters before `visible`. */
+  #reached(l: c.vtext_line, first: i64, visible: i32): Part {
+    const past = first + (l.glyphs as i64);
+    let [left, right] = [Infinity, -Infinity];
+    for (let i = first; i < past; i++) {
+      if (this.#glyphs[i].cluster < visible) {
+        const x = this.#glyphs[i].x as f64;
+        left = Math.min(left, x);
+        right = Math.max(right, x + (this.#places[i].advance as f64));
+      }
+    }
+    if (left > right) {
+      [left, right] = [0.0, 0.0];
+    }
+    return { line: l, first, past, visible, left, right };
+  }
+
+  /** Puts the line in its place in `box`, its top at `top`. */
+  #place(part: Part, box: f64, top: f64): TextLine {
+    const align = this.#options.align ?? "start";
+    const p = align === "justify" ? this.#justified(part, box) : part;
+    const l = p.line;
+    const rtl = (l.flags & c.RTL) !== 0;
+    const width = p.right - p.left;
+    const slack = box - width;
+    // What is wider than the box starts where its paragraph does.
+    const left = share(slack < 0.0 && align !== "left" ? "start" : align, rtl);
+    const x = left === 0.0 ? 0.0 : slack * left;
+    const reach = this.#reach(l);
+    const baseline = top + reach.above;
+    for (let i = p.first; i < p.past; i++) {
+      const g = this.#glyphs[i];
+      this.#glyphs[i] = { ...g, x: g.x + ((x - p.left) as f32), y: g.y + (baseline as f32) };
+      this.#glyphSpans.push(spanAt(this.#starts, g.cluster));
+    }
+    if (this.#decorated) {
+      this.#decorate(p, baseline);
+    }
+    const { start: from, end, next, cut } = l;
+    const height = reach.above + reach.below;
+    return { start: from, end, next, cut, x, top, width, height, baseline, rtl };
+  }
+
+  /** The line's spaces widened so that it fills `box`, unless it ends its paragraph. */
+  #justified(p: Part, box: f64): Part {
+    const l = p.line;
+    if (l.cut >= 0 || l.next > l.end || l.next >= (this.#text.length as i32)) {
+      return p;
+    }
+    const stretches = (i: i64): bool => {
+      const at = this.#glyphs[i].cluster;
+      return at < p.visible && this.#text.charCodeAt(at as i64) === 0x20;
+    };
+    let spaces = 0.0;
+    for (let i = p.first; i < p.past; i++) {
+      spaces += stretches(i) ? 1.0 : 0.0;
+    }
+    const more = (box - (p.right - p.left)) / Math.max(spaces, 1.0);
+    if (spaces === 0.0 || more <= 0.0) {
+      return p;
+    }
+    let moved = 0.0;
+    for (let i = p.first; i < p.past; i++) {
+      const g = this.#glyphs[i];
+      this.#glyphs[i] = { ...g, x: g.x + (moved as f32) };
+      if (stretches(i)) {
+        moved += more;
+        const place = this.#places[i];
+        this.#places[i] = { ...place, advance: place.advance + (more as f32) };
+      }
+    }
+    return { ...p, right: p.right + moved };
+  }
+
+  #isSpace(index: i32): bool {
+    return isSpace(this.#text.charCodeAt(index as i64) as i32);
+  }
+
+  /** The most any span of the line reaches. Fonts the OS fell back to don't count: lines stay even. */
+  #reach(l: c.vtext_line): Reach {
+    const last = Math.min(l.start, this.#text.length - 1.0) as i32;
+    const past = l.cut >= 0 ? l.cut + 1 : l.next;
+    let [above, below] = [-Infinity, -Infinity];
+    for (let s = spanAt(this.#starts, last) as i64; s < (this.#spans.length as i64); s++) {
+      if (above > -Infinity && this.#starts[s] >= past) {
+        break;
+      }
+      if (this.#spans[s].text === "" && this.#text !== "") {
+        continue;
+      }
+      const m = this.#metrics[s];
+      const own = Math.ceil(m.ascent + m.descent + m.leading);
+      const height = finite(this.#spans[s].lineHeight, own);
+      const up = Math.round(m.ascent + (height - m.ascent - m.descent) / 2.0);
+      above = Math.max(above, up);
+      below = Math.max(below, height - up);
+    }
+    return { above, below };
+  }
+
+  /** The lines under and through the text of a line. */
+  #decorate(p: Part, baseline: f64): void {
+    const breaks = this.#breaks ?? new Breaks(this.#text);
+    this.#breaks = breaks;
+    const { start, end, cut } = p.line;
+    const line: Stretch = { start, end, cut, first: p.first, past: p.past };
+    let [span, left, right]: [i32, f64, f64] = [-1, 0.0, 0.0];
+    for (const k of cellsOf(this.#text, breaks, line, this.#glyphs, this.#places)) {
+      const hyphen = k.start === k.end;
+      if (k.start >= p.visible && !hyphen) {
+        continue;
+      }
+      const own = spanAt(this.#starts, hyphen ? k.start - 1 : k.start);
+      if (own !== span) {
+        this.#rule(span, left, right, baseline);
+        [span, left] = [own, k.left];
+      }
+      right = k.right;
+    }
+    this.#rule(span, left, right, baseline);
+  }
+
+  #rule(span: i32, x: f64, right: f64, baseline: f64): void {
+    if (span < 0 || right <= x) {
+      return;
+    }
+    const [s, m] = [this.#spans[span], this.#metrics[span]];
+    const [width, height] = [right - x, m.thickness];
+    if (s.underline ?? false) {
+      const y = baseline + m.underline;
+      this.#decorations.push({ x, y, width, height, span, over: false });
+    }
+    if (s.strikethrough ?? false) {
+      this.#decorations.push({ x, y: baseline - m.strike, width, height, span, over: true });
+    }
+  }
+}
