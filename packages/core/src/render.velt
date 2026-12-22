@@ -1,0 +1,708 @@
+// core (internal): the renderer: makes the elements what the components' nodes say.
+//
+// Two tables. A node (node.velt) is what JSX gives: tag or component, key, attributes, children. It only
+// describes, and lasts for one render of the component that made it. An element (element.velt) is what
+// is laid out and painted. `Shown` keeps with each element what it was made of, to compare the new node
+// with: so a node may be shown twice or never, and old nodes needn't stay.
+//
+// Components, fragments and arrays have an element without a box (`contents`). Whatever is in one, it is
+// one child of its parent: it shifts no sibling, and a row moves by moving one element.
+//
+// Who is the same: `#children` walks old elements and new nodes side by side. Without a key it is the
+// place in the list that counts, which `null` and `false` take up too, with one the key; and the tag or
+// component must be the same. From the first keyed one that differs, `#rest` matches by key and moves
+// the fewest (runs.velt). Nothing is allocated for what stays. Texts side by side are one text.
+//
+// A component is an `Instance`: a scope with what its setup made, and in it a `View`, the effect that
+// calls the render function and then, untracked, brings its elements up to date. Components in it belong
+// to that view: they end with it, find its context, and never run while it waits. A flush runs effects
+// first, then views from the outside in, so a component renders once, with what effects changed.
+//
+// Props are a proxy on the newest object the parent gave (props.velt). When one that the component reads
+// differs, its view is told to run, and does in the same flush. Children are the parent's nodes; when
+// they say the same as before, the component doesn't render and keeps the old ones (`kept`), which it
+// may have passed on.
+//
+// Errors go to the `onError` around the component. A setup that threw leaves it empty, a render that
+// threw leaves what was shown before.
+
+import { Scope, scope, View } from "veltui-reactive";
+import { NONE } from "veltui-layout";
+import { Definition, Render, Slots } from "./component";
+import { elements } from "./element";
+import { Fn, UiEvent } from "./event";
+import { AttrValue, Child, Children, Element } from "./jsx-runtime";
+import { COMPONENTS, GROUP, Node, nodes, TEXT, VIEW } from "./node";
+import { Props, sameProps } from "./props";
+import { longestRun } from "./runs";
+import { sameStyle } from "./style";
+
+const EMPTY: i32 = -1;
+const NO_NAMES: string[] = [];
+const NO_VALUES: AttrValue[] = [];
+
+/** What each element was made of, by its id. */
+class Shown {
+  type: i32[] = [];
+  key: (string | null)[] = [];
+  place: i64[] = [];
+  names: string[][] = [];
+  values: AttrValue[][] = [];
+  /** The node shown last: the same one again needs no look. */
+  node: i32[] = [];
+  turn: i32[] = [];
+  instance: (Instance | null)[] = [];
+}
+
+const shown = new Shown();
+
+/** What a component was given between its tags; its `slots` read it here. */
+class Inside {
+  children: Children;
+
+  constructor(children: Children) {
+    this.children = children;
+  }
+}
+
+/** One use of a component. */
+class Instance {
+  readonly element: i32;
+  readonly scope: Scope;
+  readonly #props: Props;
+  readonly #slots: Slots = {};
+  readonly #inside: Inside;
+  #render: Render | null = null;
+  #view: View | null = null;
+  #made: i32 = NONE;
+
+  constructor(element: i32, props: any, children: Children, used: string[]) {
+    this.element = element;
+    this.scope = scope();
+    this.#props = new Props(props, this.scope, used);
+    this.#inside = new Inside(children);
+    this.#fill();
+  }
+
+  get view(): View | null {
+    return this.#view;
+  }
+
+  /** Runs the setup and the first render, in the view around it. */
+  start(definition: Definition, first: any): void {
+    const own = this.scope;
+    own.run(() => {
+      this.#render = definition.setup(this.#props, first, this.#slots);
+      const id = this.element;
+      const view = new View(() => {
+        shown.instance[id]?.draw();
+      });
+      this.#view = view;
+      this.#props.view = view;
+      view.start();
+    });
+  }
+
+  #fill(): void {
+    const inside = this.#inside;
+    const has = typeof inside.children !== "undefined";
+    this.#slots.default = has ? () => inside.children : undefined;
+  }
+
+  draw(): void {
+    const [render, view] = [this.#render, this.#view];
+    if (render === null || view === null) {
+      return;
+    }
+    let out: Child = null;
+    const made = nodes.make(view, () => {
+      out = render();
+    });
+    renderer.renders += 1;
+    const old = this.#made;
+    this.#made = made;
+    renderer.bring(view, this.element, out);
+    this.#made = nodes.free(old, this.#made);
+  }
+
+  /** The parent rendered again. */
+  update(props: any, children: Children): void {
+    const differs = this.#props.take(props);
+    if (sameChild(this.#inside.children, children)) {
+      if (differs) {
+        this.#view?.invalidate();
+      }
+      return;
+    }
+    this.#inside.children = children;
+    this.#fill();
+    this.#view?.invalidate();
+  }
+
+  /** It is over: its scope has ended. */
+  forget(): void {
+    // Twice: the first time those still held only lose their mark.
+    nodes.free(nodes.free(this.#made, NONE), NONE);
+    this.#made = NONE;
+    this.#render = null;
+  }
+}
+
+/** Do they say the same? The old nodes are kept then: `a`, the old one, stays in use. */
+function sameChild(a: Child, b: Child): bool {
+  if (typeof a === "string") {
+    return typeof b === "string" && a === b;
+  }
+  if (typeof a === "number") {
+    return typeof b === "number" && a === b;
+  }
+  if (a === undefined || b === undefined) {
+    // Not as good as `null`: a slot that isn't there.
+    return a === undefined && b === undefined;
+  }
+  if (typeof a === "boolean" || a === null) {
+    return typeof b === "boolean" || b === null;
+  }
+  if (Array.isArray(a)) {
+    return Array.isArray(b) && sameList(a, b);
+  }
+  if (typeof b !== "object" || b === null || Array.isArray(b)) {
+    return false;
+  }
+  if (a.id === b.id && a.turn === b.turn) {
+    return true;
+  }
+  return sameNode(a, b);
+}
+
+function sameList(
+  a: Child[] | Element[] | Element[][],
+  b: Child[] | Element[] | Element[][],
+): bool {
+  if (a.length !== b.length) {
+    return false;
+  }
+  for (let i: i64 = 0; i < a.length; i++) {
+    if (!sameChild(a[i], b[i])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function sameNode(a: Node, b: Node): bool {
+  const [x, y] = [a.id, b.id];
+  if (!nodes.alive(a) || nodes.type[x] !== nodes.type[y] || nodes.key[x] !== nodes.key[y]) {
+    return false;
+  }
+  if (!sameValues(nodes.names[x], nodes.values[x], nodes.names[y], nodes.values[y])) {
+    return false;
+  }
+  if (
+    nodes.type[x] >= COMPONENTS &&
+    !(sameProps(nodes.props[x], nodes.props[y]) && sameChild(nodes.inside[x], nodes.inside[y]))
+  ) {
+    return false;
+  }
+  if (!sameList(nodes.children[x], nodes.children[y])) {
+    return false;
+  }
+  nodes.kept[x] = true;
+  return true;
+}
+
+function sameValue(a: AttrValue, b: AttrValue): bool {
+  if (typeof a === "string") {
+    return typeof b === "string" && a === b;
+  }
+  if (typeof a === "number") {
+    return typeof b === "number" && a === b;
+  }
+  if (typeof a === "boolean") {
+    return typeof b === "boolean" && a === b;
+  }
+  if (typeof a === "function") {
+    return typeof b === "function" && a === b;
+  }
+  if (a === null || a === undefined) {
+    return b === null || b === undefined;
+  }
+  return typeof b === "object" && b !== null && sameStyle(a, b);
+}
+
+function sameNames(a: string[], b: string[]): bool {
+  if (a.length !== b.length) {
+    return false;
+  }
+  for (let i: i64 = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function sameValues(names: string[], a: AttrValue[], others: string[], b: AttrValue[]): bool {
+  if (!sameNames(names, others)) {
+    return false;
+  }
+  for (let i: i64 = 0; i < a.length; i++) {
+    if (!sameValue(a[i], b[i])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+class Renderer {
+  readonly #shown: Shown = shown;
+  /** How often a component rendered (tests, tools). */
+  renders: i64 = 0;
+  /** Whose elements are being brought up to date: hears of errors on the way. */
+  #view: View | null = null;
+  // The child `#look` looked at last.
+  #type: i32 = EMPTY;
+  #key: string | null = null;
+  #text: string = "";
+  #node: i32 = NONE;
+  #list: Element[] | Element[][] | null = null;
+  /** Where the next one starts: texts side by side are one. */
+  #next: i64 = 0;
+
+  /** `element`, a component's, shows `out` now. */
+  bring(view: View, element: i32, out: Child): void {
+    const outer = this.#view;
+    this.#view = view;
+    try {
+      view.within(() => {
+        this.#children(element, Array.isArray(out) ? out : [out]);
+      });
+    } finally {
+      this.#view = outer;
+    }
+  }
+
+  /** Makes an element without a parent that shows what `render` gives, in the scope here. */
+  root(render: Render): i32 {
+    const id = this.#element(NONE, GROUP, null, NONE);
+    const instance = new Instance(id, {}, undefined, []);
+    this.#shown.instance[id] = instance;
+    instance.start(new Definition("app", () => render), {});
+    return id;
+  }
+
+  /** Ends what `root` gave. */
+  drop(id: i32): Error | null {
+    const failed = this.#shown.instance[id]?.scope.end() ?? null;
+    this.#forget(elements.free(id));
+    return failed;
+  }
+
+  /** Calls a handler of `id`: its errors, later ones too, are those of the component it is in. */
+  call(id: i32, fn: Fn, e: UiEvent): void {
+    let n = id;
+    while (n !== NONE && this.#shown.instance[n] === null) {
+      n = elements.tree.parent[n];
+    }
+    const view = n === NONE ? null : this.#shown.instance[n]?.view ?? null;
+    if (view === null) {
+      return;
+    }
+    try {
+      const result = view.within(() => fn(e));
+      if (result instanceof Promise) {
+        // Not `spawn`: handlers stay on this thread.
+        const late: Fn = () => settle(result, view);
+        late(e);
+      }
+    } catch (error) {
+      view.fail(error);
+    }
+  }
+
+  #fail(error: Error): void {
+    this.#view?.fail(error);
+  }
+
+  #look(list: Child[] | Element[] | Element[][], at: i64): void {
+    const c: Child = list[at];
+    this.#key = null;
+    this.#node = NONE;
+    this.#list = null;
+    this.#next = at + 1;
+    if (typeof c === "string" || typeof c === "number") {
+      this.#type = TEXT;
+      this.#text = `${c}`;
+      while (this.#next < list.length) {
+        const more: Child = list[this.#next];
+        if (typeof more === "string" || typeof more === "number") {
+          this.#text += `${more}`;
+        } else if (typeof more !== "boolean" && more !== null && more !== undefined) {
+          break;
+        }
+        this.#next += 1;
+      }
+    } else if (typeof c === "boolean" || c === null || c === undefined) {
+      this.#type = EMPTY;
+    } else if (Array.isArray(c)) {
+      this.#type = GROUP;
+      this.#list = c;
+    } else if (nodes.alive(c)) {
+      this.#type = nodes.type[c.id];
+      this.#key = nodes.key[c.id];
+      this.#node = c.id;
+    } else {
+      this.#type = EMPTY;
+      this.#fail(new Error(STALE));
+    }
+  }
+
+  /** Is `id` what `#look` found at `at`, from the last time? */
+  #fits(id: i32, at: i64): bool {
+    const key = this.#key;
+    return (
+      this.#shown.type[id] === this.#type &&
+      this.#shown.key[id] === key &&
+      (key !== null || this.#shown.place[id] === at)
+    );
+  }
+
+  /** `parent` has `list` in it now. */
+  #children(parent: i32, list: Child[] | Element[] | Element[][]): void {
+    const t = elements.tree;
+    let c = t.first[parent];
+    let keys = false;
+    let at: i64 = 0;
+    while (at < list.length) {
+      this.#look(list, at);
+      if (this.#type === EMPTY) {
+        at += 1;
+        continue;
+      }
+      // Nothing is at their places any more.
+      while (c !== NONE && this.#shown.key[c] === null && !this.#fits(c, at)) {
+        if (this.#shown.place[c] > at) {
+          break;
+        }
+        const next = t.next[c];
+        this.#end(c);
+        c = next;
+      }
+      const next = this.#next;
+      if (c !== NONE && this.#fits(c, at)) {
+        const following = t.next[c];
+        this.#show(c, at);
+        c = following;
+      } else if (c === NONE || (this.#shown.key[c] === null && this.#key === null)) {
+        keys = keys || this.#key !== null;
+        this.#make(parent, at, c);
+      } else {
+        this.#rest(parent, list, at, c);
+        return;
+      }
+      at = next;
+    }
+    while (c !== NONE) {
+      const next = t.next[c];
+      this.#end(c);
+      c = next;
+    }
+    if (keys) {
+      checkKeys(list);
+    }
+  }
+
+  /** From `from` on, where the old child is `first`, they don't go side by side. */
+  #rest(parent: i32, list: Child[] | Element[] | Element[][], from: i64, first: i32): void {
+    const t = elements.tree;
+    const old: i32[] = [];
+    for (let c = first; c !== NONE; c = t.next[c]) {
+      old.push(c);
+    }
+    const at: i64[] = [];
+    for (let i = from; i < list.length; i = this.#next) {
+      this.#look(list, i);
+      if (this.#type !== EMPTY) {
+        at.push(i);
+      }
+    }
+    const found: i32[] = at.map(() => NONE);
+    let [oldEnd, end]: [i64, i64] = [old.length - 1, at.length - 1];
+    while (oldEnd >= 0 && end >= 0) {
+      this.#look(list, at[end]);
+      if (!this.#fits(old[oldEnd], at[end])) {
+        break;
+      }
+      found[end] = old[oldEnd];
+      oldEnd -= 1;
+      end -= 1;
+    }
+    const keyed = new Map<string, i64>();
+    const placed = new Map<i64, i64>();
+    for (let i: i64 = 0; i <= oldEnd; i++) {
+      const key = this.#shown.key[old[i]];
+      if (key === null) {
+        placed.set(this.#shown.place[old[i]], i);
+      } else {
+        keyed.set(key, i);
+      }
+    }
+    const places: i64[] = [];
+    for (let i: i64 = 0; i <= end; i++) {
+      this.#look(list, at[i]);
+      const key = this.#key;
+      const was = key === null ? placed.get(at[i]) : keyed.get(key);
+      if (was !== undefined && old[was] !== NONE && this.#fits(old[was], at[i])) {
+        found[i] = old[was];
+        old[was] = NONE;
+        places.push(was);
+      } else {
+        places.push(-1);
+      }
+    }
+    // First what goes, so that what comes finds its place (a ref, a name) free.
+    for (let i: i64 = 0; i <= oldEnd; i++) {
+      if (old[i] !== NONE) {
+        this.#end(old[i]);
+      }
+    }
+    const stays = longestRun(places);
+    // The next one that stays, for each.
+    const before: i32[] = places.map(() => NONE);
+    let staying: i32 = end + 1 < found.length ? found[end + 1] : NONE;
+    for (let i = end; i >= 0; i--) {
+      before[i] = staying;
+      if (stays[i]) {
+        staying = found[i];
+      }
+    }
+    let made = false;
+    for (let i: i64 = 0; i < at.length; i++) {
+      this.#look(list, at[i]);
+      if (found[i] === NONE) {
+        made = true;
+        this.#make(parent, at[i], before[i]);
+        continue;
+      }
+      if (i <= end && !stays[i]) {
+        elements.place(parent, found[i], before[i]);
+      }
+      this.#show(found[i], at[i]);
+    }
+    if (made) {
+      checkKeys(list);
+    }
+  }
+
+  /** Makes an element for what `#look` found. */
+  #make(parent: i32, at: i64, before: i32): void {
+    const type = this.#type;
+    const id = this.#element(parent, type, this.#key, before);
+    if (type >= COMPONENTS) {
+      this.#start(id, at);
+    } else {
+      this.#show(id, at);
+    }
+  }
+
+  #element(parent: i32, type: i32, key: string | null, before: i32): i32 {
+    const id = elements.create(type === TEXT);
+    while (this.#shown.type.length <= (id as f64)) {
+      this.#shown.type.push(VIEW);
+      this.#shown.key.push(null);
+      this.#shown.place.push(0);
+      this.#shown.names.push(NO_NAMES);
+      this.#shown.values.push(NO_VALUES);
+      this.#shown.node.push(NONE);
+      this.#shown.turn.push(0);
+      this.#shown.instance.push(null);
+    }
+    this.#shown.type[id] = type;
+    this.#shown.key[id] = key;
+    elements.tree.contents[id] = type >= GROUP;
+    if (parent !== NONE) {
+      elements.place(parent, id, before);
+    }
+    return id;
+  }
+
+  #start(id: i32, at: i64): void {
+    const node = this.#node;
+    const definition = nodes.definition[node];
+    this.#shown.place[id] = at;
+    this.#shown.node[id] = node;
+    this.#shown.turn[id] = nodes.turn[node];
+    if (definition === null) {
+      return;
+    }
+    const props = nodes.props[node];
+    const instance = new Instance(id, props, nodes.inside[node], definition.used);
+    this.#shown.instance[id] = instance;
+    try {
+      instance.start(definition, props);
+    } catch (e) {
+      const also = instance.scope.end();
+      this.#fail(e);
+      if (also !== null) {
+        this.#fail(also);
+      }
+    }
+  }
+
+  /** `id`, which fits, shows what `#look` found. */
+  #show(id: i32, at: i64): void {
+    this.#shown.place[id] = at;
+    const [node, list, type] = [this.#node, this.#list, this.#type];
+    if (node === NONE) {
+      this.#shown.node[id] = NONE;
+      if (list !== null) {
+        this.#children(id, list);
+      } else {
+        this.#attributes(id, NO_NAMES, NO_VALUES);
+        elements.setText(id, this.#text);
+      }
+      return;
+    }
+    if (this.#shown.node[id] === node && this.#shown.turn[id] === nodes.turn[node]) {
+      return;
+    }
+    this.#shown.node[id] = node;
+    this.#shown.turn[id] = nodes.turn[node];
+    if (type >= COMPONENTS) {
+      this.#shown.instance[id]?.update(nodes.props[node], nodes.inside[node]);
+      return;
+    }
+    const children = nodes.children[node];
+    this.#attributes(id, nodes.names[node], nodes.values[node]);
+    if (type === TEXT) {
+      elements.setText(id, this.#textOf(children));
+    } else {
+      this.#children(id, children);
+    }
+  }
+
+  #textOf(list: Child[] | Element[] | Element[][]): string {
+    let s = "";
+    for (let i: i64 = 0; i < list.length; i++) {
+      const c: Child = list[i];
+      if (typeof c === "string") {
+        s += c;
+      } else if (typeof c === "number") {
+        s += `${c}`;
+      } else if (Array.isArray(c)) {
+        s += this.#textOf(c);
+      } else if (typeof c === "object" && c !== null) {
+        this.#fail(new Error("text: takes text only, not an element"));
+      }
+    }
+    return s;
+  }
+
+  #attributes(id: i32, names: string[], values: AttrValue[]): void {
+    const [oldNames, old] = [this.#shown.names[id], this.#shown.values[id]];
+    this.#shown.names[id] = names;
+    this.#shown.values[id] = values;
+    if (oldNames.length === 0) {
+      for (let i: i64 = 0; i < names.length; i++) {
+        this.#attribute(id, names[i], values[i]);
+      }
+      return;
+    }
+    if (sameNames(oldNames, names)) {
+      for (let i: i64 = 0; i < names.length; i++) {
+        if (!sameValue(old[i], values[i])) {
+          this.#attribute(id, names[i], values[i]);
+        }
+      }
+      return;
+    }
+    for (const name of oldNames) {
+      if (!names.includes(name)) {
+        this.#attribute(id, name, undefined);
+      }
+    }
+    for (let i: i64 = 0; i < names.length; i++) {
+      const was: i64 = oldNames.indexOf(names[i]);
+      if (was === -1 || !sameValue(old[was], values[i])) {
+        this.#attribute(id, names[i], values[i]);
+      }
+    }
+  }
+
+  #attribute(id: i32, name: string, value: AttrValue): void {
+    try {
+      elements.setAttribute(id, name, value);
+    } catch (e) {
+      this.#fail(e);
+    }
+  }
+
+  /** Ends `id` and all in it. */
+  #end(id: i32): void {
+    this.#endIn(id);
+    this.#forget(elements.free(id));
+  }
+
+  /** Ends the outermost components in `id`: those in them end with them, inner ones first. */
+  #endIn(id: i32): void {
+    const instance = this.#shown.instance[id];
+    if (instance !== null) {
+      const failed = instance.scope.end();
+      if (failed !== null) {
+        this.#fail(failed);
+      }
+      return;
+    }
+    const t = elements.tree;
+    for (let c = t.first[id]; c !== NONE; c = t.next[c]) {
+      this.#endIn(c);
+    }
+  }
+
+  #forget(ids: i32[]): void {
+    for (const id of ids) {
+      this.#shown.instance[id]?.forget();
+      this.#shown.key[id] = null;
+      this.#shown.names[id] = NO_NAMES;
+      this.#shown.values[id] = NO_VALUES;
+      this.#shown.node[id] = NONE;
+      this.#shown.instance[id] = null;
+    }
+  }
+}
+
+async function settle(work: Promise<void, Error>, view: View): Promise<void> {
+  try {
+    await work;
+  } catch (error) {
+    if (view.active) {
+      view.fail(error);
+    } else {
+      // Nobody waits for it any more, and what is shown now had no part in it.
+      console.error(`A handler failed after its component ended: ${error.message}`);
+    }
+  }
+}
+
+function checkKeys(list: Child[] | Element[] | Element[][]): void {
+  const seen = new Set<string>();
+  for (let i: i64 = 0; i < list.length; i++) {
+    const c: Child = list[i];
+    if (typeof c === "object" && c !== null && !Array.isArray(c)) {
+      const key = nodes.key[c.id];
+      if (key !== null) {
+        if (seen.has(key)) {
+          console.warn(
+            `Two children have the key "${key}": give each its own, or they lose their state`,
+          );
+        }
+        seen.add(key);
+      }
+    }
+  }
+}
+
+const STALE =
+  "JSX was shown after the component it was made in rendered again: make it in the render, or in the setup";
+
+export const renderer = new Renderer();

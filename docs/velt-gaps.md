@@ -12,6 +12,10 @@ workaround when its issue is closed and the pinned compiler has the fix.
 | An arrow function that spreads a module-level constant and sets a string-union field crashes the compiler. | Write the fields out, or use a `function`. | velt #5565 |
 | `const [x, y] = c ? [a, b] : [b, a]` is slow with Cranelift (3 times), not with LLVM. | Choose each value by itself in hot code. | velt #5569 |
 | An optional field read through `P & { x?: T }` in a generic function reads the wrong memory and crashes. | `P extends { x?: T }`. | velt #5570 |
+| A program that writes a field through `any` may no longer pass a `{ width: 3.0 }` where a `Style` is wanted if both are still used; the same for listing an `any`'s keys. A typed `Proxy` in the program lifts it. | `props` is a `Proxy` on the newest object; nothing is written through `any`. Keys come from `Object.keys(p as Record<string, any>)`. | not yet |
+| `{ ...props }` of a typed `Proxy` panics: "not supported yet (#823)". | Components name the props they pass on. | velt #823 |
+| A `string[]` isn't converted to an array of a union in a module-level constant, not even inside an arrow there. | The JSX types take one array type, `Element[]`; map to JSX, not to strings. | not yet |
+| A local component used inside its own slot: "cannot move … already borrowed by this call". | Declare components in a module, not in a function. | not yet |
 | A package can't ship a prebuilt library. | wgpu is opened with `dlopen`. | velt #2473 |
 
 Not filed, because no small program shows it yet:
@@ -20,6 +24,8 @@ Not filed, because no small program shows it yet:
   packages grows in step with its size. We keep pages to tens of components.
 - Our JSX runtime failed to tell function types in a union apart; a small program does it fine. Worth
   another try, since it would replace the one wide type `Fn` (E6).
+- `{ ...style }` of a `Style` constant doesn't compile in some programs that also pass an untyped object as a
+  `Style` ("which a cast in this program makes a view of another object"). Constants say `: Style`.
 
 By design, not gaps: `declare c` functions aren't generic (a declaration per type with a `$suffix`), there
 is no cycle collector (tables of indices, owned scopes, leak tests), and a hot swap doesn't run a
