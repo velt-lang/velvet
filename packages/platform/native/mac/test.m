@@ -20,7 +20,27 @@ void vui_test_key(vui_window *w, int32_t os_key, const char *text, int32_t down,
                charactersIgnoringModifiers:s
                                  isARepeat:NO
                                    keyCode:(unsigned short)os_key];
+    if (!down && (mods & 8)) {
+      // The way that a release takes, which stops at NSApplication while Command is down.
+      [NSApp sendEvent:e];
+      return;
+    }
     // To the window itself: NSApplication drops keys while no window of ours is the key window.
+    [w->window sendEvent:e];
+  }
+}
+void vui_test_modifier(vui_window *w, int32_t os_key, int32_t mods) {
+  @autoreleasepool {
+    NSEvent *e = [NSEvent keyEventWithType:NSEventTypeFlagsChanged
+                                  location:NSZeroPoint
+                             modifierFlags:flags_of(mods)
+                                 timestamp:NSProcessInfo.processInfo.systemUptime
+                              windowNumber:w->window.windowNumber
+                                   context:nil
+                                characters:@""
+               charactersIgnoringModifiers:@""
+                                 isARepeat:NO
+                                   keyCode:(unsigned short)os_key];
     [w->window sendEvent:e];
   }
 }
@@ -45,6 +65,34 @@ void vui_test_mouse(vui_window *w, int32_t button, int32_t down, double x, doubl
     } else {
       down ? [w->view mouseDown:e] : [w->view mouseUp:e];
     }
+  }
+}
+
+void vui_test_mouse_move(vui_window *w, double x, double y) {
+  @autoreleasepool {
+    NSEvent *e = [NSEvent mouseEventWithType:NSEventTypeMouseMoved
+                                    location:[w->view convertPoint:NSMakePoint(x, y) toView:nil]
+                               modifierFlags:0
+                                   timestamp:NSProcessInfo.processInfo.systemUptime
+                                windowNumber:w->window.windowNumber
+                                     context:nil
+                                 eventNumber:0
+                                  clickCount:0
+                                    pressure:0];
+    [w->view mouseMoved:e];
+  }
+}
+
+void vui_test_mouse_delta(vui_window *w, double x, double y, double raw_x, double raw_y) {
+  @autoreleasepool {
+    // Made and handed to the view, never posted: no pointer moves.
+    CGEventRef c = CGEventCreateMouseEvent(NULL, kCGEventMouseMoved, CGPointZero, 0);
+    CGEventSetDoubleValueField(c, kCGMouseEventDeltaX, x);
+    CGEventSetDoubleValueField(c, kCGMouseEventDeltaY, y);
+    CGEventSetDoubleValueField(c, kCGEventUnacceleratedPointerMovementX, raw_x);
+    CGEventSetDoubleValueField(c, kCGEventUnacceleratedPointerMovementY, raw_y);
+    [w->view mouseMoved:[NSEvent eventWithCGEvent:c]];
+    CFRelease(c);
   }
 }
 
@@ -258,10 +306,12 @@ const char *vui_test_state(vui_window *w) {
       behind += order[i] != window && order[i].visible;
     }
     snprintf(words, sizeof words,
-             "minimum %gx%g; %s; in front of %d; dragged %d; changes %d; asked %d; frames %s",
+             "minimum %gx%g; %s; in front of %d; dragged %d; changes %d; asked %d; "
+             "pointer %s; frames %s",
              window.contentMinSize.width, window.contentMinSize.height,
              title ? (buttons ? "title and buttons" : "title") : (buttons ? "buttons" : "nothing"),
              behind, w->dragged, w->changes, w->asked,
+             w->locks ? "locked" : "free",
              ((CAMetalLayer *)w->view.layer).presentsWithTransaction ? "with the resize"
                                                                     : "on their own");
     return words;

@@ -90,6 +90,10 @@ static void push_size(vui_window *w) {
 }
 
 - (void)mouse:(NSEvent *)e button:(int)button down:(int)down {
+  if (button >= VUI_BUTTONS || (!down && !w->buttons[button])) {
+    return; // told up already
+  }
+  w->buttons[button] = down;
   NSPoint p = [self convertPoint:e.locationInWindow fromView:nil];
   vui_event ev = vui_event_of(w, VUI_MOUSE_BUTTON);
   ev.a = button;
@@ -102,6 +106,14 @@ static void push_size(vui_window *w) {
   vui_wake(NULL);
 }
 - (void)moved:(NSEvent *)e {
+  if (e.type == NSEventTypeMouseMoved) {
+    // Not a drag, so none is down: a release went elsewhere (the window was dragged by it).
+    vui_buttons_up(w, 0);
+  }
+  if (w->locked) {
+    vui_mouse_delta(w, e);
+    return;
+  }
   NSPoint p = [self convertPoint:e.locationInWindow fromView:nil];
   vui_event ev = vui_event_of(w, VUI_MOUSE_MOVE);
   ev.c = vui_mods(e.modifierFlags);
@@ -144,6 +156,11 @@ static void push_size(vui_window *w) {
 }
 
 - (void)key:(NSEvent *)e action:(int)action {
+  uint8_t *down = &w->keys[e.keyCode & 255];
+  if (!action && !*down) {
+    return; // told up already, or its press was not for us
+  }
+  *down = action != 0;
   vui_event ev = vui_event_of(w, VUI_KEY);
   ev.a = vui_key_of(e.keyCode);
   ev.b = action;
@@ -160,7 +177,8 @@ static void push_size(vui_window *w) {
       {55, NSEventModifierFlagCommand}, {54, NSEventModifierFlagCommand}};
   for (unsigned i = 0; i < sizeof keys / sizeof *keys; i++) {
     if (keys[i].code == e.keyCode) {
-      [self key:e action:(e.modifierFlags & keys[i].flag) ? 1 : 0];
+      // The flag stays while the other key of the two is down.
+      [self key:e action:(e.modifierFlags & keys[i].flag) && !w->keys[e.keyCode]];
     }
   }
 }
@@ -185,14 +203,8 @@ static void push_size(vui_window *w) {
   push_size(w);
   vui_wake(NULL);
 }
-- (void)focus:(int)gained {
-  vui_event e = vui_event_of(w, VUI_FOCUS);
-  e.a = gained;
-  vui_push(e);
-  vui_wake(NULL);
-}
-- (void)windowDidBecomeKey:(NSNotification *)n { [self focus:1]; }
-- (void)windowDidResignKey:(NSNotification *)n { [self focus:0]; }
+- (void)windowDidBecomeKey:(NSNotification *)n { vui_keyboard(w, 1); }
+- (void)windowDidResignKey:(NSNotification *)n { vui_keyboard(w, 0); }
 - (void)windowDidMove:(NSNotification *)n { vui_moved(w); }
 // Its top or left edge dragged.
 - (void)windowDidResize:(NSNotification *)n { vui_moved(w); }
@@ -256,6 +268,7 @@ vui_window *vui_window_open(const char *title, double x, double y, double width,
     w->window = window;
     w->ghost = [window class] != [NSWindow class];
     push_size(w);
+    vui_pads_greet(w);
     [window center];
     vui_window_set_position(w, isnan(x) ? vui_window_x(w) : x, isnan(y) ? vui_window_y(w) : y);
     w->x = vui_window_x(w);
@@ -268,6 +281,7 @@ vui_window *vui_window_open(const char *title, double x, double y, double width,
 
 void vui_window_close(vui_window *w) {
   @autoreleasepool {
+    vui_input_closed(w);
     [w->link invalidate];
     [w->link release];
     w->window.delegate = nil;
