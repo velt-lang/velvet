@@ -32,7 +32,7 @@ int64_t vgpu_metal_memory(void *device); // mac/memory.m
   X(RenderPassEncoderDraw) X(RenderPassEncoderDrawIndexed) X(RenderPassEncoderEnd) \
   X(RenderPassEncoderRelease) X(ComputePassEncoderSetPipeline) X(ComputePassEncoderSetBindGroup) \
   X(ComputePassEncoderDispatchWorkgroups) X(ComputePassEncoderEnd) X(ComputePassEncoderRelease) \
-  X(TextureAddRef) X(AdapterHasFeature) X(QueueOnSubmittedWorkDone)
+  X(TextureAddRef) X(RenderPassEncoderSetViewport) X(RenderPassEncoderSetStencilReference) X(AdapterHasFeature) X(QueueOnSubmittedWorkDone)
 
 static struct {
 #define FIELD(name) WGPUProc##name name;
@@ -41,6 +41,8 @@ static struct {
   WGPUBool (*DevicePoll)(WGPUDevice, WGPUBool, const WGPUSubmissionIndex *);
   void *(*DeviceGetNativeMetalDevice)(WGPUDevice);
 } w;
+
+#define MAX_TARGETS 8
 
 struct vgpu_buffer { WGPUBuffer buffer; uint64_t size; };
 // `view` is what shaders see, `target` what passes draw into: the first level and layer. They are the same
@@ -69,7 +71,7 @@ static WGPUQueue queue;
 static WGPUCommandEncoder encoder;
 static WGPURenderPassEncoder pass;
 static WGPUComputePassEncoder compute;
-static char error[2048];
+static _Thread_local char error[4096]; // of this thread's last failure
 static char adapter_name[256];
 static _Atomic int64_t errors;
 // Where the errors of this thread's calls go while it looks for them: wgpu reports an error on the thread,
@@ -452,13 +454,38 @@ void vgpu_read_free(vgpu_read *r) {
   else r->abandoned = 1;
 }
 
-vgpu_sampler *vgpu_sampler_new(int32_t linear, int32_t repeat) {
-  WGPUFilterMode f = linear ? WGPUFilterMode_Linear : WGPUFilterMode_Nearest;
-  WGPUAddressMode a = repeat ? WGPUAddressMode_Repeat : WGPUAddressMode_ClampToEdge;
-  WGPUSamplerDescriptor d = {.addressModeU = a, .addressModeV = a, .addressModeW = a, .magFilter = f, .minFilter = f,
-                             .mipmapFilter = WGPUMipmapFilterMode_Nearest, .lodMaxClamp = 32, .maxAnisotropy = 1};
+static WGPUCompareFunction compare_of(int32_t c) {
+  switch (c) {
+    case VGPU_COMPARE_LESS: return WGPUCompareFunction_Less;
+    case VGPU_COMPARE_LESS_EQUAL: return WGPUCompareFunction_LessEqual;
+    case VGPU_COMPARE_GREATER: return WGPUCompareFunction_Greater;
+    case VGPU_COMPARE_GREATER_EQUAL: return WGPUCompareFunction_GreaterEqual;
+    case VGPU_COMPARE_EQUAL: return WGPUCompareFunction_Equal;
+    case VGPU_COMPARE_NOT_EQUAL: return WGPUCompareFunction_NotEqual;
+    case VGPU_COMPARE_NEVER: return WGPUCompareFunction_Never;
+  }
+  return WGPUCompareFunction_Always;
+}
+
+vgpu_sampler *vgpu_sampler_new(const vgpu_sampler_desc *p) {
+  WGPUFilterMode f = p->linear ? WGPUFilterMode_Linear : WGPUFilterMode_Nearest;
+  WGPUAddressMode a = p->mirror   ? WGPUAddressMode_MirrorRepeat
+                      : p->repeat ? WGPUAddressMode_Repeat
+                                  : WGPUAddressMode_ClampToEdge;
+  WGPUSamplerDescriptor d = {
+      .addressModeU = a, .addressModeV = a, .addressModeW = a, .magFilter = f, .minFilter = f,
+      .mipmapFilter = p->smooth_mips ? WGPUMipmapFilterMode_Linear : WGPUMipmapFilterMode_Nearest, .lodMaxClamp = 32,
+      .compare = p->compare ? compare_of(p->compare - 1) : WGPUCompareFunction_Undefined,
+      .maxAnisotropy = (uint16_t)p->anisotropy};
+  catcher c;
+  catch_errors(&c);
+  WGPUSampler s = w.DeviceCreateSampler(device, &d);
+  if (caught(&c)) {
+    if (s) w.SamplerRelease(s);
+    return NULL;
+  }
   vgpu_sampler *out = malloc(sizeof *out);
-  out->sampler = w.DeviceCreateSampler(device, &d);
+  out->sampler = s;
   return out;
 }
 void vgpu_sampler_free(vgpu_sampler *s) {
@@ -469,9 +496,13 @@ void vgpu_sampler_free(vgpu_sampler *s) {
 vgpu_shader *vgpu_shader_new(const char *wgsl, uint64_t length) {
   WGPUShaderSourceWGSL src = {.chain = {.sType = WGPUSType_ShaderSourceWGSL}, .code = {wgsl, length}};
   WGPUShaderModuleDescriptor d = {.nextInChain = &src.chain};
-  int64_t before = errors;
+  catcher c;
+  catch_errors(&c);
   WGPUShaderModule m = w.DeviceCreateShaderModule(device, &d);
-  if (!m || errors != before) return NULL;
+  if (caught(&c)) {
+    if (m) w.ShaderModuleRelease(m);
+    return NULL;
+  }
   vgpu_shader *out = malloc(sizeof *out);
   out->module = m;
   return out;
@@ -481,33 +512,41 @@ void vgpu_shader_free(vgpu_shader *s) {
   free(s);
 }
 
-static WGPUCompareFunction compare_of(int32_t c) {
-  switch (c) {
-    case VGPU_COMPARE_LESS: return WGPUCompareFunction_Less;
-    case VGPU_COMPARE_LESS_EQUAL: return WGPUCompareFunction_LessEqual;
-    case VGPU_COMPARE_GREATER: return WGPUCompareFunction_Greater;
-    case VGPU_COMPARE_GREATER_EQUAL: return WGPUCompareFunction_GreaterEqual;
-  }
-  return WGPUCompareFunction_Always;
-}
 static WGPUBlendComponent component(WGPUBlendFactor from, WGPUBlendFactor to) {
   return (WGPUBlendComponent){WGPUBlendOperation_Add, from, to};
 }
 
-vgpu_pipeline *vgpu_pipeline_new(vgpu_shader *s, const char *vertex, const char *fragment,
-                                 const vgpu_pipeline_desc *p) {
+static WGPUStencilFaceState face_of(const vgpu_stencil *f) {
+  static const WGPUStencilOperation ops[] = {
+      [VGPU_STENCIL_KEEP] = WGPUStencilOperation_Keep, [VGPU_STENCIL_ZERO] = WGPUStencilOperation_Zero,
+      [VGPU_STENCIL_REPLACE] = WGPUStencilOperation_Replace, [VGPU_STENCIL_INVERT] = WGPUStencilOperation_Invert,
+      [VGPU_STENCIL_INCREMENT] = WGPUStencilOperation_IncrementClamp,
+      [VGPU_STENCIL_DECREMENT] = WGPUStencilOperation_DecrementClamp,
+      [VGPU_STENCIL_INCREMENT_WRAP] = WGPUStencilOperation_IncrementWrap,
+      [VGPU_STENCIL_DECREMENT_WRAP] = WGPUStencilOperation_DecrementWrap};
+  return (WGPUStencilFaceState){compare_of(f->compare), ops[f->fail], ops[f->depth_fail], ops[f->pass]};
+}
+
+static vgpu_pipeline *render_pipeline(vgpu_shader *s, const char *vertex, const char *fragment,
+                                      const vgpu_pipeline_desc *p, const vgpu_target *targets, int32_t count) {
   WGPUBlendComponent over = component(WGPUBlendFactor_One, WGPUBlendFactor_OneMinusSrcAlpha);
   WGPUBlendComponent add = component(WGPUBlendFactor_One, WGPUBlendFactor_One);
   WGPUBlendState blends[] = {{over, over}, {over, over}, {add, add},
                              {component(WGPUBlendFactor_Dst, WGPUBlendFactor_OneMinusSrcAlpha), over}};
-  WGPUColorTargetState target = {.format = format_of(p->color_format),
-                                 .blend = p->blend ? &blends[p->blend] : NULL, .writeMask = WGPUColorWriteMask_All};
-  WGPUFragmentState fs = {.module = s->module, .entryPoint = view(fragment), .targetCount = 1, .targets = &target};
-  WGPUStencilFaceState face = {WGPUCompareFunction_Always, WGPUStencilOperation_Keep, WGPUStencilOperation_Keep,
-                               WGPUStencilOperation_Keep};
+  WGPUColorTargetState colors[MAX_TARGETS];
+  for (int32_t i = 0; i < count; i++) {
+    colors[i] = (WGPUColorTargetState){.format = format_of(targets[i].format),
+                                       .blend = targets[i].blend ? &blends[targets[i].blend] : NULL,
+                                       .writeMask = targets[i].write ? WGPUColorWriteMask_All : WGPUColorWriteMask_None};
+  }
+  WGPUFragmentState fs = {.module = s->module, .entryPoint = view(fragment), .targetCount = (size_t)count,
+                          .targets = colors};
   WGPUDepthStencilState ds = {.format = format_of(p->depth_format),
                               .depthWriteEnabled = p->depth_write ? WGPUOptionalBool_True : WGPUOptionalBool_False,
-                              .depthCompare = compare_of(p->depth_compare), .stencilFront = face, .stencilBack = face};
+                              .depthCompare = compare_of(p->depth_compare), .stencilFront = face_of(&p->front),
+                              .stencilBack = face_of(&p->back), .stencilReadMask = p->stencil_read,
+                              .stencilWriteMask = p->stencil_write, .depthBias = p->depth_bias,
+                              .depthBiasSlopeScale = p->depth_bias_slope};
   WGPURenderPipelineDescriptor d = {
       .vertex = {.module = s->module, .entryPoint = view(vertex)},
       .primitive = {.topology = p->strip ? WGPUPrimitiveTopology_TriangleStrip : WGPUPrimitiveTopology_TriangleList,
@@ -517,22 +556,91 @@ vgpu_pipeline *vgpu_pipeline_new(vgpu_shader *s, const char *vertex, const char 
                                                              : WGPUCullMode_None},
       .depthStencil = p->depth_format ? &ds : NULL,
       .multisample = {.count = (uint32_t)p->samples, .mask = 0xffffffff},
-      .fragment = p->color_format ? &fs : NULL};
-  int64_t before = errors;
+      .fragment = count ? &fs : NULL};
+  catcher c;
+  catch_errors(&c);
   WGPURenderPipeline r = w.DeviceCreateRenderPipeline(device, &d);
-  if (!r || errors != before) return NULL;
+  if (caught(&c)) {
+    if (r) w.RenderPipelineRelease(r);
+    return NULL;
+  }
   vgpu_pipeline *out = calloc(1, sizeof *out);
   out->render = r;
   return out;
 }
+vgpu_pipeline *vgpu_pipeline_new(vgpu_shader *s, const char *vertex, const char *fragment,
+                                 const vgpu_pipeline_desc *p) {
+  vgpu_target t = {p->color_format, p->blend, 1};
+  return render_pipeline(s, vertex, fragment, p, &t, p->color_format ? 1 : 0);
+}
 vgpu_pipeline *vgpu_compute_new(vgpu_shader *s, const char *entry) {
   WGPUComputePipelineDescriptor d = {.compute = {.module = s->module, .entryPoint = view(entry)}};
-  int64_t before = errors;
-  WGPUComputePipeline c = w.DeviceCreateComputePipeline(device, &d);
-  if (!c || errors != before) return NULL;
+  catcher c;
+  catch_errors(&c);
+  WGPUComputePipeline p = w.DeviceCreateComputePipeline(device, &d);
+  if (caught(&c)) {
+    if (p) w.ComputePipelineRelease(p);
+    return NULL;
+  }
   vgpu_pipeline *out = calloc(1, sizeof *out);
-  out->compute = c;
+  out->compute = p;
   return out;
+}
+
+struct vgpu_job {
+  char *wgsl, *vertex, *fragment; // no `fragment`: `vertex` computes
+  uint64_t length;
+  vgpu_pipeline_desc desc;
+  vgpu_target targets[MAX_TARGETS];
+  int32_t count;
+  vgpu_pipeline *made;
+  char error[sizeof error];
+};
+static vgpu_job *job(const char *wgsl, uint64_t length, const char *vertex) {
+  vgpu_job *j = calloc(1, sizeof *j);
+  j->wgsl = malloc(length + 1);
+  memcpy(j->wgsl, wgsl, length);
+  j->length = length;
+  j->vertex = strdup(vertex);
+  return j;
+}
+vgpu_job *vgpu_job_render(const char *wgsl, uint64_t length, const char *vertex, const char *fragment,
+                          const vgpu_pipeline_desc *desc, const vgpu_target *targets, int32_t count) {
+  if (count > MAX_TARGETS) {
+    fail_text("more than 8 colour targets", NULL);
+    return NULL;
+  }
+  vgpu_job *j = job(wgsl, length, vertex);
+  j->fragment = strdup(fragment);
+  j->desc = *desc;
+  if (count) {
+    memcpy(j->targets, targets, (size_t)count * sizeof *targets);
+    j->count = count;
+  } else if (desc->color_format) {
+    j->targets[0] = (vgpu_target){desc->color_format, desc->blend, 1};
+    j->count = 1;
+  }
+  return j;
+}
+vgpu_job *vgpu_job_compute(const char *wgsl, uint64_t length, const char *entry) { return job(wgsl, length, entry); }
+int32_t vgpu_job_run(vgpu_job *j) {
+  vgpu_shader *s = vgpu_shader_new(j->wgsl, j->length);
+  if (s) {
+    j->made = j->fragment ? render_pipeline(s, j->vertex, j->fragment, &j->desc, j->targets, j->count)
+                          : vgpu_compute_new(s, j->vertex);
+    vgpu_shader_free(s);
+  }
+  if (!j->made) memcpy(j->error, error, sizeof error); // this thread's, which the job's owner can't see
+  return j->made ? 0 : s ? 2 : 1;
+}
+const char *vgpu_job_error(vgpu_job *j) { return j->error; }
+vgpu_pipeline *vgpu_job_take(vgpu_job *j) {
+  vgpu_pipeline *made = j->made;
+  free(j->wgsl);
+  free(j->vertex);
+  free(j->fragment);
+  free(j);
+  return made;
 }
 void vgpu_pipeline_free(vgpu_pipeline *p) {
   if (p->render) w.RenderPipelineRelease(p->render);
@@ -560,13 +668,17 @@ vgpu_bindings *vgpu_bindings_new(vgpu_pipeline *p, int32_t group, const vgpu_bin
       e[i].sampler = ((vgpu_sampler *)entries[i].resource)->sampler;
     }
   }
-  int64_t before = errors;
+  catcher c;
+  catch_errors(&c);
   WGPUBindGroupLayout layout = p->render ? w.RenderPipelineGetBindGroupLayout(p->render, (uint32_t)group)
                                          : w.ComputePipelineGetBindGroupLayout(p->compute, (uint32_t)group);
   WGPUBindGroupDescriptor d = {.layout = layout, .entryCount = (size_t)count, .entries = e};
   WGPUBindGroup g = w.DeviceCreateBindGroup(device, &d);
   w.BindGroupLayoutRelease(layout);
-  if (!g || errors != before) return NULL;
+  if (caught(&c)) {
+    if (g) w.BindGroupRelease(g);
+    return NULL;
+  }
   vgpu_bindings *out = malloc(sizeof *out);
   out->group = g;
   return out;
@@ -629,18 +741,31 @@ void vgpu_surface_free(vgpu_surface *s) {
   free(s);
 }
 
-void vgpu_pass_begin(const vgpu_pass_desc *p) {
-  WGPURenderPassColorAttachment color = {
-      .view = p->color ? p->color->target : NULL, .depthSlice = WGPU_DEPTH_SLICE_UNDEFINED,
-      .resolveTarget = p->resolve ? p->resolve->target : NULL,
-      .loadOp = p->clear ? WGPULoadOp_Clear : WGPULoadOp_Load,
-      .storeOp = p->resolve ? WGPUStoreOp_Discard : WGPUStoreOp_Store, .clearValue = {p->r, p->g, p->b, p->a}};
+void vgpu_pass_begin_targets(const vgpu_pass_desc *p, const vgpu_pass_target *targets, int32_t count) {
+  WGPURenderPassColorAttachment colors[MAX_TARGETS];
+  if (count > MAX_TARGETS) count = MAX_TARGETS;
+  for (int32_t i = 0; i < count; i++) {
+    const vgpu_pass_target *t = &targets[i];
+    colors[i] = (WGPURenderPassColorAttachment){
+        .view = t->color->target, .depthSlice = WGPU_DEPTH_SLICE_UNDEFINED,
+        .resolveTarget = t->resolve ? t->resolve->target : NULL, .loadOp = t->clear ? WGPULoadOp_Clear : WGPULoadOp_Load,
+        .storeOp = t->resolve && !t->keep ? WGPUStoreOp_Discard : WGPUStoreOp_Store, .clearValue = {t->r, t->g, t->b, t->a}};
+  }
   WGPURenderPassDepthStencilAttachment depth = {
       .view = p->depth ? p->depth->target : NULL, .depthLoadOp = p->clear_depth ? WGPULoadOp_Clear : WGPULoadOp_Load,
       .depthStoreOp = WGPUStoreOp_Store, .depthClearValue = (float)p->depth_value};
-  WGPURenderPassDescriptor d = {.colorAttachmentCount = p->color ? 1 : 0, .colorAttachments = &color,
+  if (p->depth && p->depth->format == VGPU_FORMAT_DEPTH24_STENCIL8) {
+    depth.stencilLoadOp = p->clear_stencil ? WGPULoadOp_Clear : WGPULoadOp_Load;
+    depth.stencilStoreOp = WGPUStoreOp_Store;
+    depth.stencilClearValue = p->stencil_value;
+  }
+  WGPURenderPassDescriptor d = {.colorAttachmentCount = (size_t)count, .colorAttachments = colors,
                                 .depthStencilAttachment = p->depth ? &depth : NULL};
   pass = w.CommandEncoderBeginRenderPass(recording(), &d);
+}
+void vgpu_pass_begin(const vgpu_pass_desc *p) {
+  vgpu_pass_target t = {p->color, p->resolve, p->clear, 0, p->r, p->g, p->b, p->a};
+  vgpu_pass_begin_targets(p, &t, p->color ? 1 : 0);
 }
 void vgpu_pass_pipeline(vgpu_pipeline *p) { w.RenderPassEncoderSetPipeline(pass, p->render); }
 void vgpu_pass_bind(int32_t group, vgpu_bindings *b) {
@@ -649,6 +774,10 @@ void vgpu_pass_bind(int32_t group, vgpu_bindings *b) {
 void vgpu_pass_scissor(int32_t x, int32_t y, int32_t width, int32_t height) {
   w.RenderPassEncoderSetScissorRect(pass, (uint32_t)x, (uint32_t)y, (uint32_t)width, (uint32_t)height);
 }
+void vgpu_pass_viewport(double x, double y, double width, double height, double near, double far) {
+  w.RenderPassEncoderSetViewport(pass, (float)x, (float)y, (float)width, (float)height, (float)near, (float)far);
+}
+void vgpu_pass_stencil(uint32_t reference) { w.RenderPassEncoderSetStencilReference(pass, reference); }
 void vgpu_pass_index(vgpu_buffer *b, int32_t wide) {
   w.RenderPassEncoderSetIndexBuffer(pass, b->buffer, wide ? WGPUIndexFormat_Uint32 : WGPUIndexFormat_Uint16, 0,
                                     b->size);
