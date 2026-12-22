@@ -1,33 +1,105 @@
-// core (internal): `Show`, what elements there are by a value.
+// core (internal): `Show` and `Switch`, what elements there are by a value.
 
-import { effect, scope } from "veltui-reactive";
+import { effect, onCleanup, scope } from "veltui-reactive";
+import { NONE } from "veltui-layout";
 import { Element, elements } from "./element";
 import { group } from "./jsx-runtime";
+import { take } from "./match";
 import { row, Row } from "./row";
 
-/** `<Show when={() => open.value}>{() => <Panel />}</Show>`: made when `when` turns true, and ended when it turns false. */
-export function Show(
-  props: { when: () => bool; children: () => Element; otherwise?: () => Element },
-): Element {
+type Make = () => Element;
+
+/** What was shown before and is kept, out of the tree. */
+class Kept {
+  readonly row: Row;
+  /** `elements.fonts` when it was taken out: another one means its texts may be in another font. */
+  fonts: i64 = 0;
+
+  constructor(row: Row) {
+    this.row = row;
+  }
+}
+
+/** Shows what `makes[which()]` makes, nothing for none. `keep`: what is hidden isn't ended. */
+function choose(which: () => i64, makes: (Make | null)[], keep: bool): Element {
   const box = group([]);
   const owner = scope();
-  let shown: Row | null = null;
-  let was: bool | null = null;
+  const made: (Kept | null)[] = makes.map(() => null);
+  let shown: i64 = -1;
   effect(() => {
-    const now = props.when();
-    if (now === was) {
+    const now = which();
+    if (now === shown) {
       return;
     }
-    was = now;
-    shown?.end();
-    shown = null;
-    const make = now ? props.children : props.otherwise;
-    if (make !== undefined) {
-      const r = row(owner, make);
-      elements.tree.insert(box.id, r.id);
-      shown = r;
+    const old = shown === -1 ? null : made[shown];
+    if (old !== null && keep) {
+      elements.tree.remove(old.row.id);
+      old.fonts = elements.fonts;
+    } else if (old !== null) {
+      made[shown] = null;
+      old.row.end();
     }
+    shown = now;
     elements.dirty = true;
+    const make = makes[now];
+    let next = made[now];
+    if (next === null && make !== null) {
+      next = new Kept(row(owner, () => make()));
+      next.fonts = elements.fonts;
+      made[now] = next;
+    }
+    if (next !== null) {
+      elements.place(box.id, next.row.id);
+      if (next.fonts !== elements.fonts) {
+        elements.reshape(next.row.id);
+      }
+    }
   });
+  if (keep) {
+    // What is in the tree goes with it.
+    onCleanup(() => {
+      for (const k of made) {
+        if (k !== null && elements.tree.parent[k.row.id] === NONE) {
+          elements.free(k.row.id);
+        }
+      }
+    });
+  }
   return box;
+}
+
+/**
+ * `<Show when={() => open.value}>{() => <Panel />}</Show>`: made when `when` turns true, and ended
+ * when it turns false; `otherwise` is what is shown then.
+ *
+ * `keep`: what was made once is only taken out of the tree while it is hidden. It keeps its state, and
+ * its effects go on running, so it is up to date when it comes back; it ends with the `Show`.
+ */
+export function Show(
+  props: { when: () => bool; children: Make; otherwise?: Make; keep?: bool },
+): Element {
+  const makes = [props.children, props.otherwise ?? null];
+  return choose(() => props.when() ? 0 : 1, makes, props.keep === true);
+}
+
+/**
+ * `<Switch><Match when={() => tab.value === "log"}>{() => <Log />}</Match>…</Switch>`: the first
+ * `Match` whose `when` is true, else `otherwise`. `keep` is that of `Show`.
+ */
+export function Switch(
+  props: { children: Element | Element[]; otherwise?: Make; keep?: bool },
+): Element {
+  const { children } = props;
+  const choices = (Array.isArray(children) ? children : [children]).map((c) => take(c));
+  const makes = choices.map((c): Make | null => c.make);
+  makes.push(props.otherwise ?? null);
+  const first = (): i64 => {
+    for (let i: i64 = 0; i < choices.length; i++) {
+      if (choices[i].when()) {
+        return i;
+      }
+    }
+    return choices.length;
+  };
+  return choose(first, makes, props.keep === true);
 }
