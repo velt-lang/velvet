@@ -18,6 +18,25 @@ workaround when its issue is closed and the pinned compiler has the fix.
 | A local component used inside its own slot: "cannot move … already borrowed by this call". | Declare components in a module, not in a function. | velt #5589 |
 | A package can't ship a prebuilt library. | wgpu is opened with `dlopen`. | velt #2473 |
 
+**Wrong memory in safe code, velt #5596** (a regression, to be fixed before 0.7.0): a closure whose result is a
+union, converted to one with a wider union, loses what it captured. A debug build crashes when it is called; a
+release build may go on with empty values. Our types can neither prevent nor refuse it, since the conversion is
+made where the closure is passed, in the app's own code:
+
+```tsx
+const head = (): string | null => names[0];               // wrong: converted where it is passed
+<Card slots={{ head }} />
+const head = (): Element => names[0];                     // right: the wide type on the closure itself
+<Card slots={{ head: () => names[0] }} />                 // right: written where the wide type is expected
+```
+
+A generic function that infers its type from the closure converts it too, which nobody would see in the app's
+code; there even `() => string[]` for `() => K | null` crashes. So nothing of ours infers a type from a closure
+that is kept, and `useData` differs from SignalX until this is fixed. To put back then, in core's `data.velt`:
+- A key is text only. SignalX's may be a tuple too, `useData(() => ["user", id], ([, id]) => …)`, with the key's
+  type inferred: `useData<T, K>(key: () => K | Falsy, fetch: (key: K, …) => …)`.
+- `match` gives an `Element`; in SignalX it gives what its arms give, `match<R>(arms: MatchArms<T, R>): R | undefined`.
+
 Not filed, because no small program shows it yet:
 
 - One function with 400 of our components took LLVM more than 7 minutes. The same shape without our
@@ -33,6 +52,10 @@ wherever such a copy is made of an object still in use. That is every program wi
 keeps `props` one object by writing its fields. So `props` is a typed `Proxy` whose `get` reads the newest object
 the parent gave: nothing is written through `any`, and a typed `Proxy` in the program makes such copies views.
 Where names are needed, `Object.keys(p as Record<string, any>)` is allowed.
+- What a function given as a component's `ref` throws ends the program ("Uncaught Error"). It is called through
+  `any` with a `try` right around the call, which doesn't catch it; in seven small programs of that shape it does.
+  `throws Error` in its type changes nothing. Such a function should only keep what it is given, or be a `ref()`.
+  `slots`, handlers and hooks are not affected (core's `async.test.velt` throws in each).
 
 By design, not gaps: `declare c` functions aren't generic (a declaration per type with a `$suffix`), there
 is no cycle collector (tables of indices, owned scopes, leak tests), and a hot swap doesn't run a
