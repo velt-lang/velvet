@@ -1,0 +1,106 @@
+// The sound library's C API: a mixer that is the same on every OS (control.c, mix.c), and what each OS
+// has of its own (native/mac: the device, compressed files).
+//
+// Two sides use a mixer at once. The audio thread calls `vsnd_mix_live` alone, which is in mix.c with all
+// it calls. Everything else is the game's side, on any thread.
+#ifndef VSND_H
+#define VSND_H
+
+#include <stdint.h>
+
+typedef struct vsnd_data vsnd_data;
+typedef struct vsnd_stream vsnd_stream;
+typedef struct vsnd_mixer vsnd_mixer;
+typedef struct vsnd_file vsnd_file;
+
+// Samples are 32-bit floats, 1 or 2 channels by turns. A mixer gives 2 at 48000 a second, and mixes 128
+// at a time: a change is heard with the next such block but one.
+enum { VSND_RATE = 48000, VSND_BLOCK = 128, VSND_GROUPS = 16 };
+
+// A whole sound: a copy of the samples, in which what is no number is silence. NULL: out of memory. Voices
+// that play it keep it: it goes when it was freed and the last of them is over.
+vsnd_data *vsnd_data_new(const float *samples, int64_t frames, int32_t channels, double rate);
+void vsnd_data_free(vsnd_data *d);
+
+// A sound that is written while it plays, about a second ahead. One thread writes it.
+vsnd_stream *vsnd_stream_new(int32_t channels, double rate);
+// How many frames fit now; -1 once the voice that played it is over: nobody will read more.
+int64_t vsnd_stream_room(vsnd_stream *s);
+void vsnd_stream_write(vsnd_stream *s, const float *samples, int64_t frames);
+// What was written is all there is.
+void vsnd_stream_end(vsnd_stream *s);
+void vsnd_stream_free(vsnd_stream *s);
+
+vsnd_mixer *vsnd_mixer_new(int32_t voices);
+// No other thread may use it any more. Closes its output first.
+void vsnd_mixer_free(vsnd_mixer *m);
+// Mixes the next `frames` into `out`, for the game's side.
+void vsnd_mix(vsnd_mixer *m, float *out, int64_t frames);
+// The same for the audio thread. Never waits: gives 0, and silence, while another thread mixes.
+int32_t vsnd_mix_live(vsnd_mixer *m, float *out, int64_t frames);
+// How many frames were given out so far.
+int64_t vsnd_time(vsnd_mixer *m);
+int32_t vsnd_playing(vsnd_mixer *m);
+// How often a stream had not enough written.
+int64_t vsnd_starved(vsnd_mixer *m);
+
+typedef struct vsnd_how {
+  double volume, pitch, pan;
+  // Its place, `placed` != 0; whole up to `near`, silent from `far` on.
+  double x, y, z, near, far;
+  // Loops from frame `loop_from` up to `loop_to` (0: no loop); begins at frame `from`.
+  int64_t from, loop_from, loop_to;
+  // The frame of the mixer's time its first sample is given out at (past: at once).
+  int64_t at;
+  // Seconds it takes to come up.
+  double fade;
+  int32_t placed, group, paused;
+} vsnd_how;
+// Plays `d`, or else `s` (one of them is NULL). Gives the voice, 0 when all are taken.
+int64_t vsnd_play(vsnd_mixer *m, vsnd_data *d, vsnd_stream *s, const vsnd_how *how);
+
+// A voice that is over takes all of these and does nothing.
+int32_t vsnd_voice_playing(vsnd_mixer *m, int64_t voice);
+// The frame of the sound it is at, as last mixed (a stream's: counted on over its loops); -1: it is over.
+int64_t vsnd_voice_at(vsnd_mixer *m, int64_t voice);
+void vsnd_voice_volume(vsnd_mixer *m, int64_t voice, double volume, double seconds);
+void vsnd_voice_pitch(vsnd_mixer *m, int64_t voice, double pitch);
+void vsnd_voice_pan(vsnd_mixer *m, int64_t voice, double pan);
+void vsnd_voice_place(vsnd_mixer *m, int64_t voice, double x, double y, double z);
+void vsnd_voice_pause(vsnd_mixer *m, int64_t voice, int32_t paused);
+void vsnd_voice_stop(vsnd_mixer *m, int64_t voice, double seconds);
+
+// Group 0 to VSND_GROUPS - 1; -1: all.
+void vsnd_group_volume(vsnd_mixer *m, int32_t group, double volume, double seconds);
+void vsnd_group_pause(vsnd_mixer *m, int32_t group, int32_t paused);
+// Where the listener is and looks, and what is to the right: both 1 long.
+void vsnd_listener(vsnd_mixer *m, double x, double y, double z, double ahead_x, double ahead_y,
+                   double ahead_z, double right_x, double right_y, double right_z);
+
+// Samples as a file has them, as floats. `kind`: VSND_U8 and so on, low byte first. Of more than two
+// channels the first two stay left and right, and the others are heard in the middle, half as loud.
+enum { VSND_U8, VSND_S16, VSND_S24, VSND_S32, VSND_F32, VSND_F64 };
+void vsnd_unpack(const uint8_t *bytes, int32_t kind, int32_t channels, int64_t frames, float *samples);
+
+// Plays the mixer on the device the user chose, whichever that is at the time, until `vsnd_stop_output` or
+// `vsnd_mixer_free`. While there is none, or it fails, the mixer's time goes on unheard. `silent`: gives
+// the device silence.
+void vsnd_start_output(vsnd_mixer *m, int32_t silent);
+void vsnd_stop_output(vsnd_mixer *m);
+// Whether a device takes the sound now.
+int32_t vsnd_heard(vsnd_mixer *m);
+// Tests: the device stops without a word, and the next `refusals` tries to open one fail.
+void vsnd_test_break(vsnd_mixer *m, int32_t refusals);
+
+// The OS's part (native/<os>).
+// Opens a file the OS can decode (NULL: it can't), reads the next frames of it (fewer at its end, -1: it
+// is broken), goes to one.
+vsnd_file *vsnd_file_open(const char *path);
+int32_t vsnd_file_channels(vsnd_file *f);
+double vsnd_file_rate(vsnd_file *f);
+int64_t vsnd_file_frames(vsnd_file *f);
+int64_t vsnd_file_read(vsnd_file *f, float *samples, int64_t frames);
+int32_t vsnd_file_seek(vsnd_file *f, int64_t frame);
+void vsnd_file_close(vsnd_file *f);
+
+#endif

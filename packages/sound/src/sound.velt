@@ -1,0 +1,124 @@
+// sound (internal): `Sound`, a whole sound in memory.
+
+import { NativeHandle, Ptr } from "velt/ffi";
+import * as c from "./native";
+import { Reader } from "./reader";
+import { parseWave } from "./wave";
+
+/** As many frames as a sound may have: voices count them in 32 bits. */
+const MOST: i64 = 0x7fff0000;
+
+/**
+ * A whole sound in memory, for all that is short: any number of voices may play it at once
+ * (`mixer.play`). It never changes. A long one is better a `Track`, which is read while it plays.
+ */
+export class Sound {
+  #data: NativeHandle<c.vsnd_data>;
+  /** How many samples each channel has. */
+  readonly frames: i64;
+  /** 1 or 2. */
+  readonly channels: i32;
+  /** Samples a second. */
+  readonly rate: f64;
+
+  /**
+   * A sound of `samples`, -1 to 1; with 2 channels left and right by turns. What is no number is
+   * silence.
+   */
+  constructor(samples: readonly f32[], options: { channels?: i32; rate?: f64 } = {}) {
+    const [channels, rate] = [options.channels ?? 1, options.rate ?? 48000.0];
+    if (channels !== 1 && channels !== 2) {
+      throw new RangeError(`Sound: ${channels} channels: it has 1 or 2`);
+    }
+    if (!(rate >= 100.0 && rate <= 768000.0)) {
+      throw new RangeError(`Sound: ${rate} samples a second: it is 100 to 768000`);
+    }
+    const frames = samples.length / (channels as i64);
+    if (frames < 1 || frames > MOST) {
+      throw new RangeError(`Sound: ${samples.length} samples: too few, or too many for one`);
+    }
+    // SAFETY: `samples` has that many; they are copied.
+    const data = unsafe { c.vsnd_data_new(samples, frames, channels, rate) };
+    if (data === null) {
+      throw new Error(`Sound: no memory for ${frames} frames`);
+    }
+    this.#data = new NativeHandle<c.vsnd_data>(data, (d) => {
+      // SAFETY: `data` came from `vsnd_data_new`; the handle lets go once. Voices have their own hold.
+      unsafe {
+        c.vsnd_data_free(d);
+      }
+    });
+    this.frames = frames;
+    this.channels = channels;
+    this.rate = rate;
+  }
+
+  /** A sound of the function `at`: the sample at each time in seconds, for `seconds`. */
+  static make(seconds: f64, at: (t: f64) => f64): Sound {
+    const n = Math.max(1.0, Math.round(checkSeconds("Sound.make", seconds) * 48000.0)) as i64;
+    const samples: f32[] = [];
+    for (let i: i64 = 0; i < n; i++) {
+      samples.push(at(i as f64 / 48000.0) as f32);
+    }
+    return new Sound(samples);
+  }
+
+  /** The sound of a WAV file's bytes. */
+  static wave(bytes: readonly u8[]): Sound {
+    const l = parseWave(bytes, bytes.length);
+    const channels: i32 = l.channels > 2 ? 2 : l.channels;
+    const samples = new Array<f32>(l.frames * (channels as i64)).fill(0.0);
+    if (l.frames > 0) {
+      const from = bytes.slice(l.at, l.at + l.frames * l.bytes);
+      // SAFETY: `from` has that many frames of that kind, `samples` room for them.
+      unsafe {
+        c.vsnd_unpack(from, l.kind, l.channels, l.frames, samples);
+      }
+    }
+    return new Sound(samples, { channels, rate: l.rate });
+  }
+
+  /** The sound of a file: WAV, or whatever else the OS can decode (MP3, AAC, FLAC and more). */
+  static async load(path: string): Promise<Sound> {
+    const r = new Reader(path);
+    try {
+      const [samples, piece]: [f32[], f32[]] = [[], new Array<f32>(PIECE * 2).fill(0.0)];
+      for (;;) {
+        const n = r.read(piece, PIECE);
+        if (n === 0) {
+          break;
+        }
+        const count = n * (r.channels as i64);
+        for (let i: i64 = 0; i < count; i++) {
+          samples.push(piece[i]);
+        }
+        // A long file must not keep others from this thread.
+        await Promise.resolve();
+      }
+      return new Sound(samples, { channels: r.channels, rate: r.rate });
+    } finally {
+      r.close();
+    }
+  }
+
+  /** How long it is, in seconds. */
+  get duration(): f64 {
+    return this.frames as f64 / this.rate;
+  }
+
+  /** (`Mixer` only.) */
+  get data(): NativeHandle<c.vsnd_data> {
+    return this.#data;
+  }
+}
+
+/** Frames read from a file at a time. */
+export const PIECE: i64 = 8192;
+
+/** `seconds` when it can be a sound's length, else an error. */
+export function checkSeconds(what: string, seconds: f64): f64 {
+  if (!(seconds >= 0.0 && seconds <= 3600.0)) {
+    throw new RangeError(`${what}: ${seconds} seconds: it is 0 to 3600`);
+  }
+  return seconds;
+}

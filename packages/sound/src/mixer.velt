@@ -1,0 +1,338 @@
+// sound (internal): `Mixer`, which plays sounds. What it does is native/mix.c's; this is its control.
+
+import { NativeHandle, Ptr } from "velt/ffi";
+import * as c from "./native";
+import { Group } from "./group";
+import { PIECE, Sound } from "./sound";
+import { Course, Feed, feedLive, Track } from "./track";
+import { least } from "./wave";
+import { checkFade, checkPan, checkPitch, checkPlace, checkVolume, Voice } from "./voice";
+
+const RATE: f64 = 48000.0;
+
+/** `voices`: how many can play at once, 256 unless told otherwise. Those out of earshot cost next to nothing. */
+export type MixerOptions = { voices?: i32 };
+
+/** A place in the world, in the game's own lengths: right, up, and towards the viewer, as in the 3D view. */
+export type Place = { x: f64; y: f64; z: f64 };
+
+/** The part a sound goes round in, in seconds of it. */
+export type Loop = { from: f64; to: f64 };
+
+/** How a sound is played. */
+export type PlayOptions = {
+  /** 1, as recorded, unless told otherwise. */
+  volume?: f64;
+  /** How fast, and so how high: 1 as recorded, 2 an octave up. */
+  pitch?: f64;
+  /** From -1, left, to 1, right. */
+  pan?: f64;
+  /** Over and over; or up to the part's end and then the part over and over. */
+  loop?: bool | Loop;
+  group?: Group;
+  /** Gives the sound a place in the world: how loud it is and from which side then follow from the listener. */
+  place?: Place;
+  /** With a place: up to this distance it is as loud as recorded (1), then half as loud at each double. */
+  near?: f64;
+  /** With a place: from this distance on it is silent (100). */
+  far?: f64;
+  /** Begins in the middle, so many seconds into the sound. */
+  from?: f64;
+  /** Begins at this time of the mixer (`mixer.time`) to the sample; one that is past means now. */
+  at?: f64;
+  /** Comes up in so many seconds. */
+  fade?: f64;
+  paused?: bool;
+};
+
+/**
+ * Plays many sounds at once: on the user's device after `start`, or else into an array (`mix`), which is
+ * how to test sounds and to make files of them. Close it when done; one that nobody holds closes itself.
+ *
+ *     const mixer = new Mixer();
+ *     mixer.start();
+ *     const music = mixer.group("music");
+ *     mixer.play(new Track("theme.mp3"), { group: music, loop: true, fade: 2.0 });
+ *     const shot = await Sound.load("shot.wav");
+ *     mixer.play(shot, { place: { x: 3.0, y: 0.0, z: -5.0 }, pitch: 0.9 });
+ *
+ * The mix is made in a thread of the OS's that nothing in the program can hold up. However loud its voices
+ * add up, the sum is turned down in time and never cut off.
+ */
+export class Mixer {
+  #mixer: NativeHandle<c.vsnd_mixer>;
+  #all: Group;
+  #groups: Group[] = [];
+  /** The tracks played while no device is: `mix` reads them. */
+  #feeds: Feed[] = [];
+  #started: bool = false;
+
+  constructor(options: MixerOptions = {}) {
+    const voices = options.voices ?? 256;
+    if (voices < 1 || voices > 65536) {
+      throw new RangeError(`Mixer: ${voices} voices: it is 1 to 65536`);
+    }
+    // SAFETY: the number is in range.
+    const m = unsafe { c.vsnd_mixer_new(voices) };
+    if (m === null) {
+      throw new Error("Mixer: no memory");
+    }
+    this.#mixer = new NativeHandle<c.vsnd_mixer>(m, (m) => {
+      // SAFETY: `m` came from `vsnd_mixer_new`; the handle frees it once, after its last use.
+      unsafe {
+        c.vsnd_mixer_free(m);
+      }
+    });
+    this.#all = new Group(this.#mixer, "", -1);
+  }
+
+  /**
+   * Plays on the user's device from now on, and on whichever they change to. While there is none, or it
+   * fails, everything goes on unheard, and is heard again as soon as there is one. `silent`: with no sound at
+   * all, for tests.
+   */
+  start(options: { silent?: bool } = {}): void {
+    this.#started = true;
+    // SAFETY: the mixer is open (a closed one throws).
+    unsafe {
+      c.vsnd_start_output(this.#mixer, (options.silent ?? false) ? 1 : 0);
+    }
+    for (const feed of this.#feeds) {
+      const stream = feed.handOver();
+      if (stream !== null) {
+        spawn(feedLive(feed.course, stream));
+      }
+    }
+    this.#feeds = [];
+  }
+
+  /** Leaves the device; time stands still until `start` or `mix`. */
+  stop(): void {
+    this.#started = false;
+    // SAFETY: the mixer is open.
+    unsafe {
+      c.vsnd_stop_output(this.#mixer);
+    }
+  }
+
+  /** Whether a device takes the sound now. It may be false for a moment after `start`. */
+  get heard(): bool {
+    // SAFETY: the mixer is open.
+    return unsafe { c.vsnd_heard(this.#mixer) } !== 0;
+  }
+
+  /**
+   * Mixes the next `frames` (48000 make a second) into an array, left and right by turns. Not while a
+   * device plays.
+   */
+  mix(frames: i64): f32[] {
+    if (this.#started) {
+      throw new Error("Mixer.mix: a device plays it: stop it first");
+    }
+    if (frames < 0 || frames > 0x10000000) {
+      throw new RangeError(`Mixer.mix: ${frames} frames`);
+    }
+    const out = new Array<f32>(frames * 2).fill(0.0);
+    const step = this.#feeds.length > 0 ? PIECE : frames;
+    for (let done: i64 = 0; done < frames; done += step) {
+      this.#pump();
+      const n = least(step, frames - done);
+      // SAFETY: the mixer is open; the array has room for `n` frames from there.
+      unsafe {
+        c.vsnd_mix(this.#mixer, out.subarray(done * 2, (done + n) * 2), n);
+      }
+    }
+    return out;
+  }
+
+  #pump(): void {
+    let over = false;
+    for (const feed of this.#feeds) {
+      if (!feed.pump()) {
+        feed.close();
+        over = true;
+      }
+    }
+    if (over) {
+      this.#feeds = this.#feeds.filter((f) => !f.closed);
+    }
+  }
+
+  /** The mixer's time in seconds: how much of it was given out. What is played now is heard 3 to 6 ms on. */
+  get time(): f64 {
+    // SAFETY: the mixer is open.
+    return unsafe { c.vsnd_time(this.#mixer) } as f64 / RATE;
+  }
+
+  /** How many voices play now, those paused and out of earshot too. */
+  get playing(): i32 {
+    // SAFETY: the mixer is open.
+    return unsafe { c.vsnd_playing(this.#mixer) };
+  }
+
+  /** How often a track had a gap because its file was read too slowly. */
+  get starved(): i64 {
+    // SAFETY: the mixer is open.
+    return unsafe { c.vsnd_starved(this.#mixer) };
+  }
+
+  /** All voices together: the volume of everything, everything paused. */
+  get all(): Group {
+    return this.#all;
+  }
+
+  /** The group of that name, made when it is first asked for. There can be 16. */
+  group(name: string): Group {
+    const known = this.#groups.find((g) => g.name === name);
+    if (known !== undefined) {
+      return known;
+    }
+    // The first of them is that of the voices in none.
+    const index = this.#groups.length + 1;
+    if (index >= c.VSND_GROUPS as i64) {
+      throw new Error(`Mixer.group: no "${name}": there are ${this.#groups.length} already`);
+    }
+    const g = new Group(this.#mixer, name, index as i32);
+    this.#groups.push(g);
+    return g;
+  }
+
+  /**
+   * Where the listener is, where they look and what is up for them; until told otherwise at 0, 0, 0 along
+   * -z, as a camera begins. Call it whenever they move.
+   */
+  listen(at: Place, ahead: Place, up: Place = { x: 0.0, y: 1.0, z: 0.0 }): void {
+    checkPlace("Mixer.listen", at.x, at.y, at.z);
+    const a = unit(ahead);
+    const r = unit({
+      x: a.y * up.z - a.z * up.y,
+      y: a.z * up.x - a.x * up.z,
+      z: a.x * up.y - a.y * up.x,
+    });
+    // SAFETY: the mixer is open.
+    unsafe {
+      c.vsnd_listener(this.#mixer, at.x, at.y, at.z, a.x, a.y, a.z, r.x, r.y, r.z);
+    }
+  }
+
+  /**
+   * Plays a sound or a track. When every voice is taken it isn't heard, and the `Voice` given is over
+   * already.
+   */
+  play(what: Sound | Track, options: PlayOptions = {}): Voice {
+    const where = options.place ?? { x: 0.0, y: 0.0, z: 0.0 };
+    checkPlace("Mixer.play", where.x, where.y, where.z);
+    const [near, far] = [options.near ?? 1.0, options.far ?? 100.0];
+    if (!(near > 0.0 && far > near && far <= 1e9)) {
+      throw new RangeError(
+        `Mixer.play: near ${near}, far ${far}: near is over 0, and far beyond it`,
+      );
+    }
+    const volume = checkVolume("Mixer.play", options.volume ?? 1.0);
+    const pitch = checkPitch("Mixer.play", options.pitch ?? 1.0);
+    const pan = checkPan("Mixer.play", options.pan ?? 0.0);
+    const frames =
+      what instanceof Sound ? what.frames : Math.round(what.duration * what.rate) as i64;
+    const from = Math.round(checkFade("Mixer.play", options.from ?? 0.0) * what.rate) as i64;
+    const loop = loopOf(options.loop ?? false, what.rate, frames);
+    const how: c.vsnd_how = {
+      volume,
+      pitch,
+      pan,
+      x: where.x,
+      y: where.y,
+      z: where.z,
+      near,
+      far,
+      from,
+      loop_from: loop.from,
+      loop_to: loop.to,
+      at: Math.round(Math.max(0.0, options.at ?? 0.0) * RATE) as i64,
+      fade: checkFade("Mixer.play", options.fade ?? 0.0),
+      placed: options.place === undefined ? 0 : 1,
+      group: options.group?.index ?? 0,
+      paused: (options.paused ?? false) ? 1 : 0,
+    };
+    const id = what instanceof Sound ? this.#playSound(what, how) : this.#playTrack(what, how);
+    const since = what instanceof Sound ? 0.0 : from as f64 / what.rate;
+    return new Voice(this.#mixer, id, what.rate, since, volume, pitch, pan);
+  }
+
+  #playSound(sound: Sound, how: c.vsnd_how): i64 {
+    // SAFETY: the mixer is open, the sound alive, and what `how` says in range.
+    return unsafe { c.vsnd_play(this.#mixer, sound.data, null, how) };
+  }
+
+  /** A track's loop is its reader's: the voice sees one long sound. */
+  #playTrack(track: Track, how: c.vsnd_how): i64 {
+    // SAFETY: 1 or 2 channels, at a rate the reader checked.
+    const stream = unsafe { c.vsnd_stream_new(track.channels, track.rate) };
+    if (stream === null) {
+      return 0;
+    }
+    const course: Course = {
+      path: track.path,
+      at: how.loop_to > 0 && how.from >= how.loop_to ? how.loop_from : how.from,
+      from: how.loop_from,
+      to: how.loop_to,
+    };
+    // Begun in its middle it comes up in a moment, as a sound does: a jump into a wave is a click.
+    const fade = how.from > 0 ? Math.max(how.fade, 0.002) : how.fade;
+    const plain: c.vsnd_how = { ...how, from: 0, loop_from: 0, loop_to: 0, fade };
+    // SAFETY: the mixer is open, and the stream alive: we hold it.
+    const id = unsafe { c.vsnd_play(this.#mixer, null, stream, plain) };
+    if (id === 0) {
+      // SAFETY: nobody plays it, and our hold is the last.
+      unsafe {
+        c.vsnd_stream_free(stream);
+      }
+    } else if (this.#started) {
+      // Our hold is the task's now.
+      spawn(feedLive(course, stream));
+    } else {
+      this.#feeds.push(new Feed(course, stream));
+    }
+    return id;
+  }
+
+  /** Ends everything it plays and leaves the device. Its voices and groups then do nothing. */
+  close(): void {
+    this.#started = false;
+    for (const feed of this.#feeds) {
+      feed.close();
+    }
+    this.#feeds = [];
+    this.#mixer.dispose();
+  }
+
+  /** Test support: the device fails without a word, and the next `refusals` tries to open one do too. */
+  breakForTest(refusals: i32): void {
+    // SAFETY: the mixer is open.
+    unsafe {
+      c.vsnd_test_break(this.#mixer, refusals);
+    }
+  }
+}
+
+/** The loop in frames, `to` 0 when there is none. */
+function loopOf(loop: bool | Loop, rate: f64, frames: i64): { from: i64; to: i64 } {
+  if (typeof loop === "boolean") {
+    return { from: 0, to: loop ? frames : 0 };
+  }
+  const [from, to] = [Math.round(loop.from * rate) as i64, Math.round(loop.to * rate) as i64];
+  if (!(loop.from >= 0.0) || !(loop.to > loop.from) || to <= from || to > frames) {
+    throw new RangeError(
+      `Mixer.play: a loop from ${loop.from} to ${loop.to} s in a sound of ${frames as f64 / rate} s`,
+    );
+  }
+  return { from, to };
+}
+
+/** `p` made 1 long. */
+function unit(p: Place): Place {
+  const n = Math.hypot(p.x, p.y, p.z);
+  if (!(n > 1e-9 && n < 1e9)) {
+    throw new RangeError("Mixer.listen: ahead and up must be directions, and not the same one");
+  }
+  return { x: p.x / n, y: p.y / n, z: p.z / n };
+}
