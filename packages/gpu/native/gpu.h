@@ -2,8 +2,8 @@
 // another backend (Dawn, Metal itself) can take wgpu-native's place behind it. Vertex data is read
 // from storage buffers, so a pipeline declares no vertex layout.
 //
-// One device per process. Everything belongs to the thread that called `vgpu_open`. A function
-// that fails gives NULL (or a non-zero status), and `vgpu_error` its reason.
+// One device per process. Everything belongs to the thread that called `vgpu_open`, but for `vgpu_job_run`.
+// A function that fails gives NULL (or a non-zero status), and `vgpu_error` its reason.
 #ifndef VGPU_H
 #define VGPU_H
 
@@ -17,6 +17,7 @@ typedef struct vgpu_shader vgpu_shader;
 typedef struct vgpu_pipeline vgpu_pipeline;
 typedef struct vgpu_bindings vgpu_bindings;
 typedef struct vgpu_surface vgpu_surface;
+typedef struct vgpu_job vgpu_job;
 typedef struct vgpu_read vgpu_read;
 
 enum { VGPU_BUFFER_STORAGE = 1, VGPU_BUFFER_UNIFORM = 2, VGPU_BUFFER_INDEX = 4, VGPU_BUFFER_READ = 8,
@@ -30,9 +31,21 @@ enum { VGPU_FORMAT_NONE = 0, VGPU_FORMAT_BGRA8 = 1, VGPU_FORMAT_RGBA8 = 2, VGPU_
 enum { VGPU_SHAPE_FLAT = 0, VGPU_SHAPE_ARRAY = 1, VGPU_SHAPE_CUBE = 2 };
 enum { VGPU_BLEND_NONE = 0, VGPU_BLEND_PREMULTIPLIED = 1, VGPU_BLEND_ADD = 2, VGPU_BLEND_MULTIPLY = 3 };
 enum { VGPU_COMPARE_ALWAYS = 0, VGPU_COMPARE_LESS = 1, VGPU_COMPARE_LESS_EQUAL = 2, VGPU_COMPARE_GREATER = 3,
-       VGPU_COMPARE_GREATER_EQUAL = 4 };
+       VGPU_COMPARE_GREATER_EQUAL = 4, VGPU_COMPARE_EQUAL = 5, VGPU_COMPARE_NOT_EQUAL = 6, VGPU_COMPARE_NEVER = 7 };
+enum { VGPU_STENCIL_KEEP = 0, VGPU_STENCIL_ZERO = 1, VGPU_STENCIL_REPLACE = 2, VGPU_STENCIL_INVERT = 3,
+       VGPU_STENCIL_INCREMENT = 4, VGPU_STENCIL_DECREMENT = 5, VGPU_STENCIL_INCREMENT_WRAP = 6,
+       VGPU_STENCIL_DECREMENT_WRAP = 7 };
 enum { VGPU_CULL_NONE = 0, VGPU_CULL_BACK = 1, VGPU_CULL_FRONT = 2 };
 enum { VGPU_BIND_BUFFER = 0, VGPU_BIND_TEXTURE = 1, VGPU_BIND_SAMPLER = 2 };
+
+typedef struct vgpu_target {
+  int32_t format, blend;
+  int32_t write;         // 0: the pipeline leaves this target as it is
+} vgpu_target;
+
+typedef struct vgpu_stencil {
+  int32_t compare, fail, depth_fail, pass; // VGPU_COMPARE_*, then VGPU_STENCIL_*
+} vgpu_stencil;
 
 typedef struct vgpu_pipeline_desc {
   int32_t color_format;  // VGPU_FORMAT_NONE: depth only
@@ -43,6 +56,10 @@ typedef struct vgpu_pipeline_desc {
   int32_t cull;
   int32_t strip;         // 1: a triangle strip, 0: a triangle list
   int32_t samples;       // 1 or 4
+  vgpu_stencil front, back; // all 0: the stencil is neither looked at nor changed
+  uint32_t stencil_read, stencil_write; // masks
+  int32_t depth_bias;
+  float depth_bias_slope;
 } vgpu_pipeline_desc;
 
 typedef struct vgpu_binding {
@@ -61,7 +78,17 @@ typedef struct vgpu_pass_desc {
   int32_t clear_depth;
   double r, g, b, a;     // premultiplied
   double depth_value;
+  int32_t clear_stencil; // of a depth texture that has one
+  uint32_t stencil_value;
 } vgpu_pass_desc;
+
+typedef struct vgpu_pass_target {
+  vgpu_texture *color;
+  vgpu_texture *resolve; // or NULL
+  int32_t clear;
+  int32_t keep;          // 1: what `resolve` was made from stays, for a later pass
+  double r, g, b, a;
+} vgpu_pass_target;
 
 // `library`: wgpu-native's path, or "" for the one beside the program or in its bundle. Opening again after it worked does nothing.
 int32_t vgpu_open(const char *library);
@@ -105,7 +132,13 @@ int32_t vgpu_read_take(vgpu_read *r, void *into, uint64_t size); // once, when d
 int32_t vgpu_read_take_halves(vgpu_read *r, float *into, uint64_t count);
 void vgpu_read_free(vgpu_read *r);                               // at any time
 
-vgpu_sampler *vgpu_sampler_new(int32_t linear, int32_t repeat);
+typedef struct vgpu_sampler_desc {
+  int32_t linear, repeat, mirror;
+  int32_t smooth_mips;   // 1: between two levels, 0: the nearest
+  int32_t compare;       // 0: a plain sampler; else 1 + VGPU_COMPARE_*, a sampler_comparison
+  int32_t anisotropy;    // 1 to 16; more than 1 needs `linear` and `smooth_mips`
+} vgpu_sampler_desc;
+vgpu_sampler *vgpu_sampler_new(const vgpu_sampler_desc *d);
 void vgpu_sampler_free(vgpu_sampler *s);
 
 vgpu_shader *vgpu_shader_new(const char *wgsl, uint64_t length);
@@ -114,6 +147,15 @@ vgpu_pipeline *vgpu_pipeline_new(vgpu_shader *s, const char *vertex, const char 
                                  const vgpu_pipeline_desc *desc);
 vgpu_pipeline *vgpu_compute_new(vgpu_shader *s, const char *entry);
 void vgpu_pipeline_free(vgpu_pipeline *p);
+
+// A pipeline to be made, on whatever thread runs the job: it has copies of all it is given. `count` targets
+// take the place of the description's one colour (0: they don't).
+vgpu_job *vgpu_job_render(const char *wgsl, uint64_t length, const char *vertex, const char *fragment,
+                          const vgpu_pipeline_desc *desc, const vgpu_target *targets, int32_t count);
+vgpu_job *vgpu_job_compute(const char *wgsl, uint64_t length, const char *entry);
+int32_t vgpu_job_run(vgpu_job *j);          // 0: made; 1: the shader is wrong; 2: the pipeline is
+const char *vgpu_job_error(vgpu_job *j);
+vgpu_pipeline *vgpu_job_take(vgpu_job *j);  // what was made or NULL; the job is gone
 
 vgpu_bindings *vgpu_bindings_new(vgpu_pipeline *p, int32_t group, const vgpu_binding *entries, int32_t count);
 void vgpu_bindings_free(vgpu_bindings *b);
@@ -129,9 +171,13 @@ void vgpu_surface_free(vgpu_surface *s);
 
 // Recording: one encoder at a time, begun by the first pass or copy after a submit.
 void vgpu_pass_begin(const vgpu_pass_desc *desc);
+// The same with `count` colour targets in the place of the description's one.
+void vgpu_pass_begin_targets(const vgpu_pass_desc *desc, const vgpu_pass_target *targets, int32_t count);
 void vgpu_pass_pipeline(vgpu_pipeline *p);
 void vgpu_pass_bind(int32_t group, vgpu_bindings *b);
 void vgpu_pass_scissor(int32_t x, int32_t y, int32_t w, int32_t h);
+void vgpu_pass_viewport(double x, double y, double w, double h, double near, double far);
+void vgpu_pass_stencil(uint32_t reference);
 void vgpu_pass_index(vgpu_buffer *b, int32_t wide); // wide: 32-bit indices, else 16
 void vgpu_pass_draw(int32_t vertices, int32_t instances, int32_t first_vertex, int32_t first_instance);
 void vgpu_pass_draw_indexed(int32_t indices, int32_t instances, int32_t first_index, int32_t base_vertex,
