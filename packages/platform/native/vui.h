@@ -105,15 +105,23 @@ int64_t vui_dropped(void);
 void vui_push(vui_event e);
 // Takes a closed window's events off it: the next window may get its address.
 void vui_forget(vui_window *w);
+// The same for a text input that is over: takes off what was composed; what was typed stays, but its
+// place to replace was in a text that is no longer the one. `vui_outdated` does it to one event, and
+// gives 1 when nothing is left of it.
+void vui_forget_text(vui_window *w);
+int32_t vui_outdated(vui_event *e);
 
 // Tests: input given to the window as the OS gives it (an NSEvent sent to the window).
 void vui_test_key(vui_window *w, int32_t os_key, const char *text, int32_t down, int32_t mods);
 void vui_test_mouse(vui_window *w, int32_t button, int32_t down, double x, double y);
 void vui_test_close(vui_window *w);
 void vui_test_quit(void);
-// Tests: makes the window one that nobody sees and that never activates the app; it plays having
-// the keyboard, full screen and dragging. `vui_test_state`: what the OS holds of the window, in words that live until the next.
-void vui_test_ghost(vui_window *w);
+// Tests: windows opened from now on are ghosts: nobody sees them, they never activate the app, and they
+// only play having the keyboard, full screen and dragging. Off again when an app begins.
+void vui_test_ghosts(int32_t on);
+// Tests: minimises a ghost, or brings it back: off the screen, with AppKit's notification.
+void vui_test_minimise(vui_window *w, int32_t on);
+// Tests: what the OS holds of the window, in words that live until the next call.
 const char *vui_test_state(vui_window *w);
 // Tests: a live resize to that size in so many steps, once the turn is over: `interval` seconds apart,
 // or all in one go (0). `vui_test_resize_times`: how long each step took, the program's drawing in it.

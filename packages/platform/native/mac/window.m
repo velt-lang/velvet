@@ -196,6 +196,8 @@ static void push_size(vui_window *w) {
 - (void)windowDidMove:(NSNotification *)n { vui_moved(w); }
 // Its top or left edge dragged.
 - (void)windowDidResize:(NSNotification *)n { vui_moved(w); }
+// Full screen may have been asked for meanwhile.
+- (void)windowDidDeminiaturize:(NSNotification *)n { vui_settle(w); }
 - (void)windowWillEnterFullScreen:(NSNotification *)n { vui_full_screen_starts(w, 1); }
 - (void)windowWillExitFullScreen:(NSNotification *)n { vui_full_screen_starts(w, 0); }
 - (void)windowDidEnterFullScreen:(NSNotification *)n { vui_full_screen_ends(w, 1); }
@@ -216,7 +218,7 @@ vui_window *vui_window_open(const char *title, double x, double y, double width,
     if (title_bar) {
       style |= NSWindowStyleMaskFullSizeContentView;
     }
-    NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, width, height)
+    NSWindow *window = [[vui_window_class() alloc] initWithContentRect:NSMakeRect(0, 0, width, height)
                                                    styleMask:style
                                                      backing:NSBackingStoreBuffered
                                                        defer:NO];
@@ -252,6 +254,7 @@ vui_window *vui_window_open(const char *title, double x, double y, double width,
     w->link.paused = YES;
     [w->link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
     w->window = window;
+    w->ghost = [window class] != [NSWindow class];
     push_size(w);
     [window center];
     vui_window_set_position(w, isnan(x) ? vui_window_x(w) : x, isnan(y) ? vui_window_y(w) : y);

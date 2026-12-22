@@ -44,6 +44,7 @@ async function events(act: (w: Window) => void): Promise<string> {
 
 const CARET = { x: 10.0, y: 20.0, width: 1.0, height: 16.0 };
 const [A, ENTER, DOWN, BACKSPACE]: [i32, i32, i32, i32] = [0, 36, 125, 51];
+const ESCAPE: i32 = 53;
 
 describe("keys while no text input is set", () => {
   it("give key and text events, and no text for keys that edit", async () => {
@@ -242,7 +243,8 @@ describe("Window.setTextInput", () => {
       w.setTextInput(CARET);
       expect(w.imeStateForTest(0, 9)).toBe("selected 0+0 marked none no text");
     });
-    expect(seen).toBe(`compose "か" 0-0; key ${Key.A} down; text "a"`);
+    // Nobody read the `compose` yet: it is forgotten too.
+    expect(seen).toBe(`key ${Key.A} down; text "a"`);
   });
 
   it("refuses a selection outside the text, and takes any text", async () => {
@@ -257,6 +259,106 @@ describe("Window.setTextInput", () => {
       const text = "👩b".slice(1);
       w.setTextInput(CARET, { text, start: 0, selection: { start: 2, end: 2 } });
       expect(w.imeStateForTest(0, 3)).toBe('selected 2+0 marked none text "\u{fffd}b" at 0+2');
+    });
+  });
+
+  it("null leaves typed text no place to replace, also before the program's turn", async () => {
+    const seen = await events((w) => {
+      w.setTextInput(CARET, { text: "cafe", start: 0, selection: { start: 4, end: 4 } });
+      w.sendImeForTest([{ call: "insert", text: "é", replace: { start: 3, end: 4 } }]);
+      w.setTextInput(null);
+    });
+    expect(seen).toBe('text "é"');
+  });
+
+  it(
+    "null takes back what waits of it, so that the next editor gets nothing of the last",
+    async () => {
+      await App.run(async (app) => {
+        const win = app.openWindow({ width: 200.0, height: 100.0, visible: false });
+        await sleep(1);
+        while (win.poll() !== null) {}
+        const context: TextContext = { text: "cafe", start: 0, selection: { start: 4, end: 4 } };
+        win.setTextInput(CARET, context);
+        // All in one turn: a click elsewhere, an accent for the letter before the caret, a key.
+        win.sendMouseForTest(0, true, 1.0, 1.0);
+        win.sendImeForTest([{ call: "insert", text: "é", replace: { start: 3, end: 4 } }], A);
+        win.sendImeForTest([{ call: "mark", text: "k" }], DOWN);
+        const click = await win.next();
+        expect(click?.kind ?? "none").toBe("mouseButton");
+        win.setTextInput(null);
+        win.setTextInput(CARET, { text: "", start: 0, selection: { start: 0, end: 0 } });
+        win.sendCloseForTest();
+        const seen: string[] = [];
+        for (;;) {
+          const e = await win.next();
+          if (e === null || e.kind === "close") {
+            break;
+          }
+          seen.push(show(e));
+        }
+        // Typed after the click: the new editor's. The place to replace was in the old one's text.
+        expect(seen.join("; ")).toBe(`key ${Key.A} down; text "é"`);
+      });
+    },
+  );
+
+  it("gives no key that the input method took without a word", async () => {
+    const seen = await events((w) => {
+      w.setTextInput(CARET);
+      // Escape closes the accents of a held key: nothing was marked, nothing is said.
+      w.sendImeForTest([], ESCAPE);
+      w.sendKeyForTest(ESCAPE, "\x1b", false);
+      w.sendImeForTest([], A, Mods.Super);
+      w.sendImeForTest([{ call: "command" }], ESCAPE);
+    });
+    expect(seen).toBe(`key ${Key.A} down; key ${Key.Escape} down`);
+  });
+
+  it("keeps a byte order mark, which is a character like any other here", async () => {
+    const seen = await events((w) => {
+      w.setTextInput(CARET, { text: "\u{feff}ab", start: 0, selection: { start: 3, end: 3 } });
+      w.sendImeForTest([{ call: "insert", text: "\u{feff}c" }]);
+      expect(w.imeStateForTest(0, 9)).toBe(
+        'selected 5+0 marked none text "\u{feff}ab\u{feff}c" at 0+5',
+      );
+    });
+    expect(seen).toBe('text "\u{feff}c"');
+  });
+
+  it("survives ranges that make no sense", async () => {
+    const seen = await events((w) => {
+      const context: TextContext = { text: "abcd", start: 10, selection: { start: 11, end: 12 } };
+      // Its length is negative: AppKit's unsigned lengths make that a huge one.
+      const back = (start: i64): TextRange => ({ start, end: start - 2 });
+      w.setTextInput(CARET, context);
+      w.sendImeForTest([{ call: "mark", text: "xyz", selected: back(2) }]);
+      w.sendImeForTest([{ call: "mark", text: "xyz", selected: { start: 7, end: 9 } }]);
+      w.sendImeForTest([{ call: "mark", text: "w", replace: back(13) }]);
+      expect(w.imeStateForTest(10, 8)).toBe('selected 11+0 marked 11+1 text "aw" at 10+2');
+      // Nowhere in the text: no place at all.
+      w.sendImeForTest([{ call: "insert", text: "!", replace: back(99) }]);
+      w.sendImeForTest([{ call: "insert", text: "?", replace: back(11) }]);
+      w.sendImeForTest([{ call: "insert", text: ".", replace: { start: 0, end: 3 } }]);
+      expect(w.imeStateForTest(0, 99)).toBe('selected 13+0 marked none text "a?." at 10+3');
+    });
+    expect(seen).toBe(
+      'compose "xyz" 2-3; compose "xyz" 3-3; compose "w" 0-0 replace 11-14; ' +
+        'compose "" 0-0; text "!"; text "?" replace 11-12; text "."',
+    );
+  });
+
+  it("refuses a caret that is nowhere, and a text too long to count", async () => {
+    await events((w) => {
+      const nowhere = () => w.setTextInput({ x: NaN, y: 0.0, width: 1.0, height: 1.0 });
+      expect(nowhere).toThrow("NaN");
+      const start: i64 = 3_000_000_000;
+      const far = () => w.setTextInput(CARET, {
+        text: "",
+        start,
+        selection: { start, end: start },
+      });
+      expect(far).toThrow("3000000000");
     });
   });
 });

@@ -55,6 +55,7 @@ void vui_window_set_min_size(vui_window *w, double width, double height) {
 void vui_window_focus(vui_window *w) {
   @autoreleasepool {
     vui_window_set_visible(w, 1);
+    w->asked++;
     [w->window makeKeyAndOrderFront:nil];
     if (!w->ghost) {
       [NSApp activate];
