@@ -41,41 +41,60 @@ export class Renderer {
     this.#more = new Buffer(4096, BufferUse.Storage);
   }
 
-  /** Draws `scene` over `background` into `target`, and submits it. */
+  /**
+   * Draws `scene` over `background` into `target`, and submits it. Throws when it needs a texture or
+   * an image that is disposed; nothing is drawn then, and the next frame can be.
+   */
   render(scene: Scene, target: Texture, background: Color): void {
     this.#frame += 1;
     scene.finish();
     this.#upload(scene, target);
-    const a = background.a;
-    const pass = new Pass({
-      color: target,
-      clear: { r: background.r * a, g: background.g * a, b: background.b * a, a },
-    });
-    const temporary: Bindings[] = [];
-    let layers = 0;
-    for (const b of scene.batches) {
-      if (b.count > 0) {
+    const layers: Bindings[] = [];
+    try {
+      // All that can fail goes before the pass, which would stay open.
+      const items: (Bindings | null)[] = [];
+      for (const b of scene.batches) {
         const pages = scene.atlas.textures(b.masks, b.colors, this.#none);
-        pass.pipeline(this.#items);
-        pass.bind(0, this.#bindings([...pages, b.texture ?? this.#none]));
-        pass.draw(4, b.count as i32, 0, b.first as i32);
+        items.push(b.count > 0 ? this.#bindings([...pages, b.texture ?? this.#none]) : null);
+        if (b.layer !== null) {
+          layers.push(this.#layer(b.layer, layers.length, target));
+        }
       }
-      const l = b.layer;
-      if (l !== null) {
-        const own = this.#layer(l, layers, target);
-        temporary.push(own);
+      this.#draw(scene, items, layers, target, background);
+    } finally {
+      for (const l of layers) {
+        l.dispose();
+      }
+      this.#drop((b) => b.frame !== this.#frame);
+    }
+  }
+
+  #draw(
+    scene: Scene,
+    items: readonly (Bindings | null)[],
+    layers: readonly Bindings[],
+    target: Texture,
+    background: Color,
+  ): void {
+    const { r, g, b, a } = background;
+    const pass = new Pass({ color: target, clear: { r: r * a, g: g * a, b: b * a, a } });
+    let layer = 0;
+    for (let i = 0; i < items.length; i++) {
+      const [batch, bindings] = [scene.batches[i], items[i]];
+      if (bindings !== null) {
+        pass.pipeline(this.#items);
+        pass.bind(0, bindings);
+        pass.draw(4, batch.count as i32, 0, batch.first as i32);
+      }
+      if (batch.layer !== null) {
         pass.pipeline(this.#layers);
-        pass.bind(0, own);
+        pass.bind(0, layers[layer]);
         pass.draw(4);
-        layers += 1;
+        layer += 1;
       }
     }
     pass.end();
     submit();
-    for (const t of temporary) {
-      t.dispose();
-    }
-    this.#drop((b) => b.frame !== this.#frame);
   }
 
   #bindings(textures: Texture[]): Bindings {

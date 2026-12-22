@@ -14,6 +14,8 @@ const SIZE: i32 = 2048;
  */
 export const MASK_PAGES: i64 = 4;
 export const COLOR_PAGES: i64 = 2;
+/** Frames that pages past the first set stay before it is asked whether they are still needed. */
+const PATIENCE: i64 = 60;
 
 /** Where a glyph or image is: its corner in its page, its size, its place from its origin (pixels). */
 export class Slot {
@@ -74,6 +76,11 @@ class Sheet {
   /** The slots by last use, the oldest at the end, as they were in frame `ordered`. */
   old: Slot[] = [];
   ordered: i64 = 0;
+  /** A page past the first set was made in this frame, for this many pixels in use at its end. */
+  grew: bool = false;
+  needed: f64 = 0.0;
+  /** Frames since then, or since the pages past the first set were last looked at. */
+  calm: i64 = 0;
 
   constructor(format: i32, set: i64) {
     this.format = format;
@@ -114,6 +121,7 @@ export class Atlas {
   #slots: Map<i64, Slot> = new Map<i64, Slot>();
   #frame: i64 = 1;
   #added: i64 = 0;
+  #made: i64 = 0;
 
   constructor(size: i32 = SIZE) {
     this.#size = size;
@@ -122,6 +130,11 @@ export class Atlas {
   /** Glyphs and images put in so far, one that left and came back counted again. */
   get added(): i64 {
     return this.#added;
+  }
+
+  /** Pages made so far. */
+  get made(): i64 {
+    return this.#made;
   }
 
   /** Pages there are now. */
@@ -216,11 +229,14 @@ export class Atlas {
       }
     }
     const page = new Page(this.#size, this.#size, sheet.format, false);
-    return this.#newPage(sheet, sheet.hole(0), page, w, h);
+    const index = sheet.hole(0);
+    sheet.grew = sheet.grew || index >= sheet.set;
+    return this.#newPage(sheet, index, page, w, h);
   }
 
   #newPage(sheet: Sheet, index: i64, page: Page, w: i32, h: i32): Room {
     sheet.add(index, page);
+    this.#made += 1;
     const place = page.shelves.take(w, h);
     if (place === null) {
       throw new Error(`scene: no place for ${w}x${h} pixels in an empty page`);
@@ -258,11 +274,20 @@ export class Atlas {
   }
 
   /**
-   * Ends the pages after the first set when the last frame could have done without them, and those of
-   * one large glyph when it didn't show it. What was on them is drawn again when it is next shown.
+   * Ends the pages past the first set that the last frame didn't need: one glyph's own at once when it
+   * isn't shown, the others after a while. What was on them is drawn again when it is next shown.
+   *
+   * Whether the first set would do can't be told from the pixels in use: a few glyphs in the wrong
+   * places leave no room for a tall one. So the pages stay while a frame uses about as many pixels as
+   * the one that they were made for, and a wrong guess costs a page once in many frames, not in each.
    */
   #shrink(sheet: Sheet): void {
     if (sheet.pages.length <= sheet.set) {
+      return;
+    }
+    sheet.calm += 1;
+    const due = sheet.calm >= PATIENCE;
+    if (!due && !sheet.grew && sheet.pages.every((p) => p === null || !p.single)) {
       return;
     }
     let area = 0.0;
@@ -274,9 +299,16 @@ export class Atlas {
         shown.add(s.page);
       }
     }
-    const side = this.#size as f64;
-    // Half full, the rest being what doesn't fit between others.
-    const enough = area < side * side * (sheet.set as f64) / 2.0;
+    let enough = false;
+    if (sheet.grew) {
+      sheet.needed = area;
+      sheet.grew = false;
+      sheet.calm = 0;
+    } else if (due) {
+      const side = this.#size as f64;
+      enough = area < Math.min(sheet.needed * 0.9, side * side * (sheet.set as f64) / 2.0);
+      sheet.calm = 0;
+    }
     const gone = new Set<i64>();
     for (let i = sheet.set; i < sheet.pages.length; i++) {
       const p = sheet.pages[i];
