@@ -1,0 +1,222 @@
+// core (internal): `Stage`, one tree of elements shown somewhere: laid out, painted into a scene, and
+// given the pointer's and keys' events. A window has one (window.velt), and so do tests.
+
+import { flush, scope, Scope } from "veltui-reactive";
+import { layout, NONE } from "veltui-layout";
+import { CLEAR, Scene } from "veltui-scene";
+import { Element, elements, HOVER, KEY, PRESS } from "./element";
+import { UiEvent } from "./event";
+
+export class Stage {
+  readonly scene: Scene = new Scene();
+  readonly root: i32;
+  #scope: Scope;
+  #width: f64;
+  #height: f64;
+  #scale: f64;
+  /** What the button went down on, and what the pointer is over. */
+  #pressed: i32 = NONE;
+  #over: i32[] = [];
+  #focus: i32 = NONE;
+
+  constructor(width: f64, height: f64, scale: f64, app: () => Element) {
+    this.#width = width;
+    this.#height = height;
+    this.#scale = scale;
+    const s = scope();
+    this.#scope = s;
+    this.root = elements.create(false);
+    elements.setStyle(this.root, {});
+    elements.tree.insert(this.root, s.run(app).id);
+  }
+
+  resize(width: f64, height: f64, scale: f64): void {
+    if (width !== this.#width || height !== this.#height || scale !== this.#scale) {
+      this.#width = width;
+      this.#height = height;
+      this.#scale = scale;
+      elements.dirty = true;
+    }
+  }
+
+  /** Brings the elements up to date; true when a frame is due. */
+  update(): bool {
+    flush();
+    return elements.dirty;
+  }
+
+  /** Lays the elements out and fills `scene` with what they show. */
+  frame(): void {
+    flush();
+    elements.dirty = false;
+    layout(elements.tree, this.root, this.#width, this.#height, (id, width) => {
+      const t = elements.shaped(id, width);
+      return [Math.ceil(t.width), t.height];
+    });
+    this.scene.begin(this.#width, this.#height, this.#scale);
+    this.#paint(this.root, 0.0, 0.0);
+  }
+
+  #paint(id: i32, x: f64, y: f64): void {
+    if (elements.hidden[id]) {
+      return;
+    }
+    const t = elements.tree;
+    const [left, top, w, h] = [x + t.x[id], y + t.y[id], t.width[id], t.height[id]];
+    const s = this.scene;
+    if (elements.isText[id]) {
+      if (!s.hidden(left, top, w, h)) {
+        s.text(elements.shaped(id, w), left, top, elements.color(id));
+      }
+      return;
+    }
+    const style = elements.style[id];
+    const radius = style.radius ?? 0.0;
+    if (!t.contents[id]) {
+      const shadow = style.shadow;
+      if (shadow !== undefined) {
+        const [sx, sy] = [left + (shadow.x ?? 0.0), top + (shadow.y ?? 0.0)];
+        s.shadow(sx, sy, w, h, shadow.color, radius, shadow.blur);
+      }
+      const [fill, line] = [style.background, style.borderWidth ?? 0.0];
+      if (fill !== undefined || line > 0.0) {
+        s.rect(left, top, w, h, fill ?? CLEAR, radius, line, style.borderColor ?? CLEAR);
+      }
+    }
+    const clip = style.clip === true;
+    if (clip) {
+      s.pushClip(left, top, w, h);
+    }
+    for (let c = t.first[id]; c !== NONE; c = t.next[c]) {
+      this.#paint(c, left, top);
+    }
+    if (clip) {
+      s.popClip();
+    }
+  }
+
+  /** The front-most element at a place, NONE when there is none. */
+  hit(x: f64, y: f64): i32 {
+    return this.#hit(this.root, x, y);
+  }
+
+  #hit(id: i32, x: f64, y: f64): i32 {
+    if (elements.hidden[id]) {
+      return NONE;
+    }
+    const t = elements.tree;
+    const [px, py] = [x - t.x[id], y - t.y[id]];
+    const inside = px >= 0.0 && py >= 0.0 && px < t.width[id] && py < t.height[id];
+    if (!inside && elements.style[id].clip === true) {
+      return NONE;
+    }
+    for (let c = t.last[id]; c !== NONE; c = t.prev[c]) {
+      const found = this.#hit(c, px, py);
+      if (found !== NONE) {
+        return found;
+      }
+    }
+    return inside && !t.contents[id] ? id : NONE;
+  }
+
+  /** Calls `which` on `id` and the elements it is in, until one stops the event. */
+  #bubble(id: i32, which: i64, e: UiEvent): bool {
+    let called = false;
+    let n = id;
+    while (n !== NONE && !e.stopped) {
+      const up = elements.tree.parent[n];
+      const fn = elements.handler(n, which);
+      if (fn !== null) {
+        called = true;
+        // An async handler goes on by itself; the window doesn't wait for it.
+        fn(e);
+      }
+      n = up;
+    }
+    return called;
+  }
+
+  pointerMoved(x: f64, y: f64, mods: i32): void {
+    const now: i32[] = [];
+    for (let n = this.hit(x, y); n !== NONE; n = elements.tree.parent[n]) {
+      now.push(n);
+    }
+    this.#hover(now, x, y, mods);
+  }
+
+  pointerLeft(): void {
+    this.#hover([], 0.0, 0.0, 0);
+  }
+
+  #hover(now: i32[], x: f64, y: f64, mods: i32): void {
+    const before = this.#over;
+    this.#over = now;
+    const tell = (id: i32, inside: bool) => {
+      const fn = elements.handler(id, HOVER);
+      if (fn !== null) {
+        const e = new UiEvent();
+        e.x = x;
+        e.y = y;
+        e.mods = mods;
+        e.inside = inside;
+        fn(e);
+      }
+    };
+    for (const id of before) {
+      if (!now.includes(id)) {
+        tell(id, false);
+      }
+    }
+    for (const id of now) {
+      if (!before.includes(id)) {
+        tell(id, true);
+      }
+    }
+  }
+
+  /** The main button. A press is down and up on the same pressable element. */
+  pointerButton(down: bool, x: f64, y: f64, mods: i32): void {
+    const at = this.#pressable(this.hit(x, y));
+    if (down) {
+      this.#pressed = at;
+      return;
+    }
+    const pressed = this.#pressed;
+    this.#pressed = NONE;
+    if (pressed !== NONE && pressed === at) {
+      const e = new UiEvent();
+      e.x = x;
+      e.y = y;
+      e.mods = mods;
+      this.#bubble(at, PRESS, e);
+    }
+  }
+
+  #pressable(id: i32): i32 {
+    let n = id;
+    while (n !== NONE && elements.handler(n, PRESS) === null) {
+      n = elements.tree.parent[n];
+    }
+    return n;
+  }
+
+  /** A key went down: to the focused element, or the root's own handler. */
+  keyDown(key: i32, repeat: bool, mods: i32): void {
+    const e = new UiEvent();
+    e.key = key;
+    e.repeat = repeat;
+    e.mods = mods;
+    const first = elements.tree.first[this.root];
+    this.#bubble(this.#focus !== NONE ? this.#focus : first, KEY, e);
+  }
+
+  dump(): string {
+    return elements.dump(elements.tree.first[this.root]);
+  }
+
+  /** Ends the tree: its effects, its elements. */
+  dispose(): void {
+    this.#scope.dispose();
+    elements.free(this.root);
+  }
+}
