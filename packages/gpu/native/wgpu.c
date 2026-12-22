@@ -71,6 +71,9 @@ static _Atomic int64_t errors;
 static _Atomic int lost;
 static int32_t generation;
 static int32_t encoders; // so far
+static int32_t has_clock; // whether passes can be timed
+static void clocks_forget(void);
+static const WGPUPassTimestampWrites *clocked(WGPUPassTimestampWrites *into, const char *name);
 static uint32_t largest; // side of a texture
 static char lost_why[1024]; // under `losing`
 static pthread_mutex_t losing = PTHREAD_MUTEX_INITIALIZER;
@@ -166,9 +169,13 @@ static int32_t device_new(void) {
     w.AdapterInfoFreeMembers(info);
   }
   // Not every GPU can filter 32-bit floats; without it such a texture is read with textureLoad.
-  WGPUFeatureName wanted[] = {WGPUFeatureName_Float32Filterable};
+  static const WGPUFeatureName useful[] = {WGPUFeatureName_Float32Filterable, WGPUFeatureName_TimestampQuery};
+  WGPUFeatureName wanted[2];
+  size_t n = 0;
+  for (size_t i = 0; i < 2; i++) if (w.AdapterHasFeature(adapter, useful[i])) wanted[n++] = useful[i];
+  has_clock = n && wanted[n - 1] == WGPUFeatureName_TimestampQuery;
   WGPUDeviceDescriptor dd = {.requiredFeatures = wanted,
-                             .requiredFeatureCount = w.AdapterHasFeature(adapter, wanted[0]) ? 1 : 0,
+                             .requiredFeatureCount = n,
                              .deviceLostCallbackInfo = {.mode = WGPUCallbackMode_AllowSpontaneous, .callback = on_lost},
                              .uncapturedErrorCallbackInfo = {.callback = on_error}};
   w.AdapterRequestDevice(adapter, &dd,
@@ -231,8 +238,9 @@ int32_t vgpu_open(const char *library) {
   // wgpu.h's own have no type for a pointer to them.
   *(void **)&w.DevicePoll = dlsym(lib, "wgpuDevicePoll");
   *(void **)&w.DeviceGetNativeMetalDevice = dlsym(lib, "wgpuDeviceGetNativeMetalDevice");
-  if (!w.DevicePoll || !w.DeviceGetNativeMetalDevice) {
-    fail_text("wgpu-native has no function", "wgpuDevicePoll or wgpuDeviceGetNativeMetalDevice");
+  *(void **)&w.QueueGetTimestampPeriod = dlsym(lib, "wgpuQueueGetTimestampPeriod");
+  if (!w.DevicePoll || !w.DeviceGetNativeMetalDevice || !w.QueueGetTimestampPeriod) {
+    fail_text("wgpu-native has no function", "wgpuDevicePoll, …GetNativeMetalDevice or …GetTimestampPeriod");
     return 1;
   }
   return start();
@@ -265,6 +273,7 @@ static void leave(WGPUDevice d) {
 int32_t vgpu_reopen(void) {
   if (!lost) return 0;
   w.DeviceDestroy(device);
+  clocks_forget();
   // What was recorded keeps all it uses.
   if (pass) w.RenderPassEncoderRelease(pass);
   if (compute) w.ComputePassEncoderRelease(compute);
@@ -307,6 +316,25 @@ enum { FORMATS = sizeof formats / sizeof *formats, SHAPES = VGPU_SHAPE_CUBE + 1,
        COMPARES = VGPU_COMPARE_NEVER + 1, STENCILS = VGPU_STENCIL_DECREMENT_WRAP + 1, CULLS = VGPU_CULL_FRONT + 1 };
 static WGPUTextureFormat format_of(int32_t f) { return formats[f].format; }
 
+static char next_name[64];
+// Cut between two characters: half a one ends the process.
+void vgpu_name(const char *name) {
+  size_t n = strlen(name);
+  if (n >= sizeof next_name) {
+    n = sizeof next_name - 1;
+    while (n && ((unsigned char)name[n] & 0xC0) == 0x80) n--;
+  }
+  memcpy(next_name, name, n);
+  next_name[n] = 0;
+}
+// The name given for what is made now, once. Good until the next one is given.
+static WGPUStringView named(void) {
+  static char now[sizeof next_name];
+  memcpy(now, next_name, sizeof now);
+  next_name[0] = 0;
+  return view(now);
+}
+
 static WGPUCommandEncoder recording(void) {
   if (!encoder) {
     encoder = w.DeviceCreateCommandEncoder(device, NULL);
@@ -329,7 +357,7 @@ vgpu_buffer *vgpu_buffer_new(uint64_t size, int32_t usage) {
   if (usage & VGPU_BUFFER_READ) u |= WGPUBufferUsage_CopySrc;
   if (usage & VGPU_BUFFER_INDIRECT) u |= WGPUBufferUsage_Indirect;
   size = (size + 3) & ~3ull;
-  WGPUBufferDescriptor d = {.usage = u, .size = size ? size : 4}; // with none, wgpu ends the process where it is used
+  WGPUBufferDescriptor d = {.label = named(), .usage = u, .size = size ? size : 4}; // with none, wgpu ends the process where it is used
   catcher c;
   catch_errors(&c);
   WGPUBuffer b = w.DeviceCreateBuffer(device, &d);
@@ -387,6 +415,7 @@ static vgpu_texture *wrap(vgpu_texture t, int32_t width, int32_t height, int32_t
   return out;
 }
 vgpu_texture *vgpu_texture_new(const vgpu_texture_desc *p) {
+  WGPUStringView name = named(); // also of what isn't made: it is not the next one's
   if (unknown(p->format, FORMATS, "Format") || unknown(p->shape, SHAPES, "Shape")) return NULL;
   if (p->format == VGPU_FORMAT_NONE) {
     fail_text("0 is no Format a texture can have", NULL);
@@ -397,7 +426,7 @@ vgpu_texture *vgpu_texture_new(const vgpu_texture_desc *p) {
   if (p->usage & VGPU_TEXTURE_TARGET) u |= WGPUTextureUsage_RenderAttachment;
   if (p->usage & VGPU_TEXTURE_STORAGE) u |= WGPUTextureUsage_StorageBinding;
   if (p->usage & VGPU_TEXTURE_READ) u |= WGPUTextureUsage_CopySrc;
-  WGPUTextureDescriptor d = {.usage = u, .dimension = WGPUTextureDimension_2D,
+  WGPUTextureDescriptor d = {.label = name, .usage = u, .dimension = WGPUTextureDimension_2D,
                              .size = {(uint32_t)p->width, (uint32_t)p->height, (uint32_t)p->layers},
                              .format = format_of(p->format), .mipLevelCount = (uint32_t)p->mips,
                              .sampleCount = (uint32_t)p->samples};
@@ -484,17 +513,21 @@ static vgpu_read *read_new(uint64_t size) {
   r->size = size;
   return r;
 }
+static void read_map(vgpu_read *r) {
+  catcher c;
+  catch_errors(&c);
+  w.BufferMapAsync(r->staging, WGPUMapMode_Read, 0, r->size,
+                   (WGPUBufferMapCallbackInfo){.mode = WGPUCallbackMode_AllowSpontaneous, .callback = on_map,
+                                               .userdata1 = r});
+  if (caught(&c)) r->done = -1;
+}
 // After the copy into `r->staging` was recorded; `c` has caught since before that.
 static vgpu_read *read_begun(vgpu_read *r, catcher *c) {
   if (caught(c) || vgpu_submit()) {
     forget(r);
     return NULL;
   }
-  catch_errors(c);
-  w.BufferMapAsync(r->staging, WGPUMapMode_Read, 0, r->size,
-                   (WGPUBufferMapCallbackInfo){.mode = WGPUCallbackMode_AllowSpontaneous, .callback = on_map,
-                                               .userdata1 = r});
-  if (caught(c)) r->done = -1;
+  read_map(r);
   return r;
 }
 // Whether something can be read, looked at before the copy is recorded: a wrong one would take all that was
@@ -689,7 +722,8 @@ static int unknown_face(const vgpu_stencil *f) {
 }
 
 static vgpu_pipeline *render_pipeline(vgpu_shader *s, const char *vertex, const char *fragment,
-                                      const vgpu_pipeline_desc *p, const vgpu_target *targets, int32_t count) {
+                                      const vgpu_pipeline_desc *p, const vgpu_target *targets, int32_t count,
+                                      const char *name) {
   for (int32_t i = 0; i < count; i++) {
     if (unknown(targets[i].format, FORMATS, "Format") || unknown(targets[i].blend, BLENDS, "Blend")) return NULL;
   }
@@ -716,6 +750,7 @@ static vgpu_pipeline *render_pipeline(vgpu_shader *s, const char *vertex, const 
                               .stencilWriteMask = p->stencil_write, .depthBias = p->depth_bias,
                               .depthBiasSlopeScale = p->depth_bias_slope};
   WGPURenderPipelineDescriptor d = {
+      .label = view(name),
       .vertex = {.module = s->module, .entryPoint = view(vertex)},
       .primitive = {.topology = p->strip ? WGPUPrimitiveTopology_TriangleStrip : WGPUPrimitiveTopology_TriangleList,
                     .frontFace = WGPUFrontFace_CCW,
@@ -739,10 +774,10 @@ static vgpu_pipeline *render_pipeline(vgpu_shader *s, const char *vertex, const 
 vgpu_pipeline *vgpu_pipeline_new(vgpu_shader *s, const char *vertex, const char *fragment,
                                  const vgpu_pipeline_desc *p) {
   vgpu_target t = {p->color_format, p->blend, 1};
-  return render_pipeline(s, vertex, fragment, p, &t, p->color_format ? 1 : 0);
+  return render_pipeline(s, vertex, fragment, p, &t, p->color_format ? 1 : 0, "");
 }
-vgpu_pipeline *vgpu_compute_new(vgpu_shader *s, const char *entry) {
-  WGPUComputePipelineDescriptor d = {.compute = {.module = s->module, .entryPoint = view(entry)}};
+static vgpu_pipeline *compute_pipeline(vgpu_shader *s, const char *entry, const char *name) {
+  WGPUComputePipelineDescriptor d = {.label = view(name), .compute = {.module = s->module, .entryPoint = view(entry)}};
   catcher c;
   catch_errors(&c);
   WGPUComputePipeline p = w.DeviceCreateComputePipeline(s->device, &d);
@@ -755,7 +790,10 @@ vgpu_pipeline *vgpu_compute_new(vgpu_shader *s, const char *entry) {
   return out;
 }
 
+vgpu_pipeline *vgpu_compute_new(vgpu_shader *s, const char *entry) { return compute_pipeline(s, entry, ""); }
+
 struct vgpu_job {
+  char name[sizeof next_name];
   char *wgsl, *vertex, *fragment; // no `fragment`: `vertex` computes
   uint64_t length;
   vgpu_pipeline_desc desc;
@@ -772,11 +810,13 @@ static vgpu_job *job(const char *wgsl, uint64_t length, const char *vertex) {
   j->length = length;
   j->device = device;
   j->vertex = strdup(vertex);
+  snprintf(j->name, sizeof j->name, "%s", named().data);
   return j;
 }
 vgpu_job *vgpu_job_render(const char *wgsl, uint64_t length, const char *vertex, const char *fragment,
                           const vgpu_pipeline_desc *desc, const vgpu_target *targets, int32_t count) {
   if (count > MAX_TARGETS) {
+    named();
     fail_text("more than 8 colour targets", NULL);
     return NULL;
   }
@@ -798,8 +838,8 @@ static int went(const vgpu_job *j) { return lost || j->device != device; }
 int32_t vgpu_job_run(vgpu_job *j) {
   vgpu_shader *s = shader_on(j->device, j->wgsl, j->length);
   if (s) {
-    j->made = j->fragment ? render_pipeline(s, j->vertex, j->fragment, &j->desc, j->targets, j->count)
-                          : vgpu_compute_new(s, j->vertex);
+    j->made = j->fragment ? render_pipeline(s, j->vertex, j->fragment, &j->desc, j->targets, j->count, j->name)
+                          : compute_pipeline(s, j->vertex, j->name);
     vgpu_shader_free(s);
   }
   if (!j->made) memcpy(j->error, error, sizeof error); // this thread's, which the job's owner can't see
@@ -969,6 +1009,146 @@ void vgpu_surface_free(vgpu_surface *s) {
   free(s);
 }
 
+// The times of passes. Those of one submit write two each into a query set of its own. Only when the GPU has
+// done them are they copied out, and come back as a read does: Metal doesn't make the copy wait for the last
+// pass's end, and what was there before would be taken for it.
+enum { MOST_TIMED = 128, MOST_WAITING = 16 }; // passes of a submit, submits nobody has asked for yet
+typedef struct {
+  WGPUQuerySet clocks;
+  int *idle;       // set when the GPU is done; NULL: not submitted
+  vgpu_read *read; // after that
+  int32_t count, given;
+  char name[MOST_TIMED][sizeof next_name];
+} timing;
+static int32_t timing_on;
+static WGPUBuffer clocks_out;
+static WGPUQuerySet spare[MOST_WAITING + 1]; // that no submit has now
+static int32_t spares;
+static timing *now_timed;             // of what is being recorded, or NULL
+static timing *waiting[MOST_WAITING]; // the oldest first
+static int32_t waits;
+static char last_name[sizeof next_name];
+
+static void on_idle(WGPUQueueWorkDoneStatus status, WGPUStringView message, void *a, void *b) {
+  (void)status; (void)message; (void)b;
+  *(int *)a = 1;
+}
+static int *idle_later(void) {
+  int *idle = calloc(1, sizeof *idle);
+  w.QueueOnSubmittedWorkDone(queue, (WGPUQueueWorkDoneCallbackInfo){.mode = WGPUCallbackMode_AllowSpontaneous,
+                                                                     .callback = on_idle, .userdata1 = idle});
+  return idle;
+}
+static void timing_free(timing *t) {
+  if (!t) return;
+  spare[spares++] = t->clocks;
+  if (t->read) vgpu_read_free(t->read);
+  if (t->idle && *t->idle) free(t->idle); // else wgpu may still write to it
+  free(t);
+}
+// On another device all begins anew.
+static void clocks_forget(void) {
+  timing_free(now_timed);
+  now_timed = NULL;
+  for (int32_t i = 0; i < waits; i++) timing_free(waiting[i]);
+  waits = 0;
+  while (spares) w.QuerySetRelease(spare[--spares]);
+  if (clocks_out) w.BufferRelease(clocks_out);
+  clocks_out = NULL;
+}
+int32_t vgpu_time(int32_t on) {
+  timing_on = on && has_clock;
+  return on && !has_clock;
+}
+static timing *timing_new(void) {
+  catcher c;
+  catch_errors(&c);
+  if (!clocks_out) {
+    WGPUBufferDescriptor b = {.usage = WGPUBufferUsage_QueryResolve | WGPUBufferUsage_CopySrc, .size = MOST_TIMED * 16};
+    clocks_out = w.DeviceCreateBuffer(device, &b);
+  }
+  WGPUQuerySetDescriptor q = {.type = WGPUQueryType_Timestamp, .count = MOST_TIMED * 2};
+  timing *t = calloc(1, sizeof *t);
+  t->clocks = spares ? spare[--spares] : w.DeviceCreateQuerySet(device, &q);
+  if (!caught(&c)) return t;
+  timing_free(t);
+  clocks_forget();
+  timing_on = 0;
+  return NULL;
+}
+// What the pass about to begin is given to be timed, or NULL.
+static const WGPUPassTimestampWrites *clocked(WGPUPassTimestampWrites *into, const char *name) {
+  if (!timing_on || lost || waits == MOST_WAITING) return NULL;
+  if (!now_timed && !(now_timed = timing_new())) return NULL;
+  if (now_timed->count == MOST_TIMED) return NULL;
+  uint32_t i = (uint32_t)now_timed->count++;
+  snprintf(now_timed->name[i], sizeof now_timed->name[i], "%s", name);
+  *into = (WGPUPassTimestampWrites){.querySet = now_timed->clocks, .beginningOfPassWriteIndex = i * 2,
+                                    .endOfPassWriteIndex = i * 2 + 1};
+  return into;
+}
+// After a submit, or after what was recorded was dropped.
+static void clocks_sent(int bad) {
+  timing *t = now_timed;
+  now_timed = NULL;
+  if (!t) return;
+  if (bad) {
+    timing_free(t);
+    return;
+  }
+  t->idle = idle_later();
+  waiting[waits++] = t;
+}
+// Asks for the times of what the GPU has done. How many it asked for.
+static int32_t clocks_copy(void) {
+  int32_t n = 0;
+  for (int32_t i = 0; i < waits && !lost; i++) {
+    timing *t = waiting[i];
+    if (t->read || !*t->idle) continue;
+    uint64_t size = (uint64_t)t->count * 16;
+    catcher c;
+    catch_errors(&c);
+    t->read = read_new(size);
+    if (!t->read) { caught(&c); return n; }
+    WGPUCommandEncoder e = w.DeviceCreateCommandEncoder(device, NULL);
+    w.CommandEncoderResolveQuerySet(e, t->clocks, 0, (uint32_t)t->count * 2, clocks_out, 0);
+    w.CommandEncoderCopyBufferToBuffer(e, clocks_out, 0, t->read->staging, 0, size);
+    WGPUCommandBuffer b = w.CommandEncoderFinish(e, NULL);
+    w.CommandEncoderRelease(e);
+    if (caught(&c)) {
+      t->read->done = -1;
+    } else {
+      w.QueueSubmit(queue, 1, &b);
+      read_map(t->read);
+    }
+    w.CommandBufferRelease(b);
+    n++;
+  }
+  return n;
+}
+int32_t vgpu_timed(double *into) {
+  if (waits && !lost) w.DevicePoll(device, 0, NULL);
+  clocks_copy();
+  while (waits) {
+    timing *t = waiting[0];
+    int32_t state = lost ? -1 : t->read ? vgpu_read_done(t->read) : 0;
+    if (!state) return 0;
+    if (state > 0 && t->given < t->count) {
+      const uint64_t *at = w.BufferGetConstMappedRange(t->read->staging, 0, t->read->size);
+      double ms = w.QueueGetTimestampPeriod(queue) / 1e6;
+      into[0] = (double)at[t->given * 2] * ms;
+      into[1] = (double)at[t->given * 2 + 1] * ms;
+      memcpy(last_name, t->name[t->given++], sizeof last_name);
+      return 1;
+    }
+    timing_free(t);
+    waits--;
+    memmove(waiting, waiting + 1, (size_t)waits * sizeof *waiting);
+  }
+  return 0;
+}
+const char *vgpu_timed_name(void) { return last_name; }
+
 void vgpu_pass_begin_targets(const vgpu_pass_desc *p, const vgpu_pass_target *targets, int32_t count) {
   WGPURenderPassColorAttachment colors[MAX_TARGETS];
   if (count > MAX_TARGETS) count = MAX_TARGETS;
@@ -987,7 +1167,9 @@ void vgpu_pass_begin_targets(const vgpu_pass_desc *p, const vgpu_pass_target *ta
     depth.stencilStoreOp = WGPUStoreOp_Store;
     depth.stencilClearValue = p->stencil_value;
   }
-  WGPURenderPassDescriptor d = {.colorAttachmentCount = (size_t)count, .colorAttachments = colors,
+  WGPUStringView name = named();
+  WGPUPassTimestampWrites clock;
+  WGPURenderPassDescriptor d = {.label = name, .timestampWrites = clocked(&clock, name.data), .colorAttachmentCount = (size_t)count, .colorAttachments = colors,
                                 .depthStencilAttachment = p->depth ? &depth : NULL};
   pass = w.CommandEncoderBeginRenderPass(recording(), &d);
 }
@@ -1035,7 +1217,12 @@ void vgpu_pass_end(void) {
   w.RenderPassEncoderRelease(pass);
   pass = NULL;
 }
-void vgpu_compute_begin(void) { compute = w.CommandEncoderBeginComputePass(recording(), NULL); }
+void vgpu_compute_begin(void) {
+  WGPUStringView name = named();
+  WGPUPassTimestampWrites clock;
+  WGPUComputePassDescriptor d = {.label = name, .timestampWrites = clocked(&clock, name.data)};
+  compute = w.CommandEncoderBeginComputePass(recording(), &d);
+}
 void vgpu_compute_pipeline(vgpu_pipeline *p) {
   if (compute) w.ComputePassEncoderSetPipeline(compute, p->compute);
 }
@@ -1070,20 +1257,12 @@ int32_t vgpu_submit(void) {
   int bad = caught(&e);
   if (!bad) w.QueueSubmit(queue, 1, &c);
   w.CommandBufferRelease(c);
+  clocks_sent(bad);
   return bad;
 }
-static void on_idle(WGPUQueueWorkDoneStatus status, WGPUStringView message, void *a, void *b) {
-  (void)status; (void)message; (void)b;
-  *(int *)a = 1;
-}
-int32_t vgpu_wait(void) {
-  if (in_pass()) return 2;
-  vgpu_submit();
-  if (gone()) return 1;
-  w.QueueSubmit(queue, 0, NULL); // what was only written waits for a submit too
-  int *idle = calloc(1, sizeof *idle);
-  w.QueueOnSubmittedWorkDone(queue, (WGPUQueueWorkDoneCallbackInfo){.mode = WGPUCallbackMode_AllowSpontaneous,
-                                                                     .callback = on_idle, .userdata1 = idle});
+// Until the GPU has done everything; gives up when the device is lost.
+static void idle_now(void) {
+  int *idle = idle_later();
   for (int32_t i = 0; !*idle && !lost; i++) {
     w.DevicePoll(device, 0, NULL);
     if (*idle) break;
@@ -1091,5 +1270,13 @@ int32_t vgpu_wait(void) {
     impatient(i);
   }
   if (*idle) free(idle); // else wgpu may still write to it
+}
+int32_t vgpu_wait(void) {
+  if (in_pass()) return 2;
+  vgpu_submit();
+  if (gone()) return 1;
+  w.QueueSubmit(queue, 0, NULL); // what was only written waits for a submit too
+  idle_now();
+  if (clocks_copy()) idle_now();
   return gone();
 }
