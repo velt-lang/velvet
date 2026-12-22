@@ -18,6 +18,9 @@ A GPU UI platform in Velt, written in TSX. macOS now; Windows and Linux later. T
 - A test that can't fail is no test: break the code, see it fail, and add the break to the package's `mutations.txt`.
 - No waits of a fixed length for something to have happened: wait for the condition, with a deadline.
 
+## Components
+Written as in SignalX (the user's framework, `~/dev/sigx/core`, read only): setup returns `() => <JSX />`, `{count.value}` updates, lists are `map` with `key`, choices are `?:` and `&&`. The rules: `docs/epics/E6-components.md`. When unsure how something is written, look there first, never at React or Solid.
+
 ## Velt, where it differs from TypeScript
 - `signal(0)` holds an `f64`; write `signal<i64>(0)`. Float literals need the point where a type is `f64` and could be read as an integer.
 - Structs are written as object literals with a known type; `new` is for classes; `instanceof` works on classes only.
