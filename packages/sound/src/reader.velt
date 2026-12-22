@@ -1,0 +1,120 @@
+// sound (internal): `Reader`, a file of sound read piece by piece: WAV by us, other formats by the OS.
+
+import { CString, NativeHandle } from "velt/ffi";
+import { closeSync, openSync, readSync, statSync } from "velt/fs";
+import * as c from "./native";
+import { HEAD, isWave, least, parseWave, WaveLayout } from "./wave";
+
+/** An open file. `close` it. Each piece read is 1 or 2 channels (`channels`) of floats. */
+export class Reader {
+  readonly path: string;
+  readonly channels: i32 = 0;
+  readonly rate: f64 = 0.0;
+  /** How long it is; the OS may only guess it for some formats. */
+  readonly frames: i64 = 0;
+  #fd: f64 = -1.0;
+  #layout: WaveLayout | null = null;
+  #file: NativeHandle<c.vsnd_file> | null = null;
+  #at: i64 = 0;
+  #bytes: u8[] = [];
+
+  /** Throws when there is no such file, or nobody can read it as sound. */
+  constructor(path: string) {
+    this.path = path;
+    this.#fd = openSync(path);
+    try {
+      const head = new Array<u8>(HEAD).fill(0);
+      head.length = readSync(this.#fd, head, 0, HEAD as f64, 0);
+      if (isWave(head)) {
+        const l = parseWave(head, statSync(path).size as i64);
+        this.#layout = l;
+        this.channels = l.channels > 2 ? 2 : l.channels;
+        this.rate = l.rate;
+        this.frames = l.frames;
+        return;
+      }
+    } catch (e) {
+      this.close();
+      throw new Error(`${path}: ${e instanceof Error ? e.message : "can't be read"}`);
+    }
+    this.close();
+    // SAFETY: a path that ends with its NUL.
+    const file = unsafe { c.vsnd_file_open(new CString(path)) };
+    if (file === null) {
+      throw new Error(`${path}: not a sound file that can be read`);
+    }
+    this.#file = new NativeHandle<c.vsnd_file>(file, (f) => {
+      // SAFETY: `file` came from `vsnd_file_open`; the handle closes it once.
+      unsafe {
+        c.vsnd_file_close(f);
+      }
+    });
+    // SAFETY: an open file.
+    this.channels = unsafe { c.vsnd_file_channels(file) };
+    // SAFETY: as above.
+    this.rate = unsafe { c.vsnd_file_rate(file) };
+    // SAFETY: as above.
+    this.frames = unsafe { c.vsnd_file_frames(file) };
+  }
+
+  /** Reads the next `frames` into `into`, which has room for them: how many there were, fewer at the end. */
+  read(into: f32[], frames: i64): i64 {
+    const l = this.#layout;
+    if (l !== null) {
+      const n = least(frames, l.frames - this.#at);
+      if (n <= 0) {
+        return 0;
+      }
+      if (this.#bytes.length < n * l.bytes) {
+        this.#bytes = new Array<u8>(n * l.bytes).fill(0);
+      }
+      const got = readSync(
+        this.#fd,
+        this.#bytes,
+        0,
+        (n * l.bytes) as f64,
+        (l.at + this.#at * l.bytes) as f64,
+      );
+      const whole = got as i64 / l.bytes;
+      if (whole > 0) {
+        // SAFETY: `whole` frames of the layout's kind were read; `into` has room for as many.
+        unsafe {
+          c.vsnd_unpack(this.#bytes, l.kind, l.channels, whole, into);
+        }
+      }
+      this.#at += whole;
+      return whole;
+    }
+    const f = this.#file;
+    if (f === null) {
+      return 0;
+    }
+    // SAFETY: an open file; `into` has room for `frames` of its channels.
+    const n = unsafe { c.vsnd_file_read(f, into, frames) };
+    if (n < 0) {
+      throw new Error(`${this.path}: broken`);
+    }
+    return n;
+  }
+
+  /** Reads on from `frame`. */
+  seek(frame: i64): void {
+    this.#at = frame;
+    const f = this.#file;
+    if (f !== null) {
+      // SAFETY: an open file.
+      unsafe {
+        c.vsnd_file_seek(f, frame);
+      }
+    }
+  }
+
+  close(): void {
+    if (this.#fd >= 0.0) {
+      closeSync(this.#fd);
+      this.#fd = -1.0;
+    }
+    this.#file?.dispose();
+    this.#file = null;
+  }
+}
