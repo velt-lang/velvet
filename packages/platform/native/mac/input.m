@@ -105,7 +105,7 @@ int32_t vui_window_lock_pointer(vui_window *w, int32_t on) {
       // In the middle: a click must not land in another app's window, nor on the title bar.
       NSRect r = [w->view convertRect:w->view.bounds toView:nil];
       r = [w->window convertRectToScreen:r];
-      double top = NSMaxY(NSScreen.screens[0].frame);
+      double top = NSMaxY(NSScreen.screens.firstObject.frame);
       CGWarpMouseCursorPosition(CGPointMake(NSMidX(r), top - NSMidY(r)));
       CGAssociateMouseAndMouseCursorPosition(false);
       [NSCursor hide];

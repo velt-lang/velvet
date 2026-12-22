@@ -1,0 +1,337 @@
+// text (internal): `TextLayout`, what `shape` and `layoutSpans` give.
+
+import * as c from "./native";
+import { Breaks } from "./breaks";
+import { Cell, cellsOf, Stretch } from "./cells";
+
+/**
+ * A glyph: `font` and `glyph` name its picture, `x` and `y` its origin on the baseline, in points
+ * from the layout's top left corner, `cluster` the index in the string of what it shows.
+ */
+export type Glyph = c.vtext_glyph;
+
+/**
+ * A line of a layout, `x` to the left end of its text: its text is `start` to `end` without the newline that ended it, and the next
+ * line's starts at `next`. Lengths are in points from the layout's top left corner; `width` leaves out
+ * the white space the line was wrapped at.
+ */
+export struct TextLine {
+  readonly start: i32;
+  readonly end: i32;
+  readonly next: i32;
+  /** -1, or where the text begins that a "…" stands for; it goes on to `end`. */
+  readonly cut: i32;
+  readonly x: f64;
+  readonly top: f64;
+  readonly width: f64;
+  readonly height: f64;
+  readonly baseline: f64;
+  /** Its paragraph reads right to left. */
+  readonly rtl: bool;
+}
+
+/** A line under text, or through it: a rectangle in the colour of `span`. */
+export struct Decoration {
+  readonly x: f64;
+  readonly y: f64;
+  readonly width: f64;
+  readonly height: f64;
+  readonly span: i32;
+  /** Drawn over the glyphs (through the text), else before them. */
+  readonly over: bool;
+}
+
+/** A place between two characters, as a click finds it. */
+export struct TextPlace {
+  readonly index: i32;
+  /** The end of a line that is wrapped here, not the start of the next, which has the same index. */
+  readonly upstream: bool;
+}
+
+/**
+ * Where the caret is at an index: from (`x`, `y`) down, `height` tall. Where text of two directions
+ * meets there are two places: `x` is where text of the paragraph's direction goes if it is typed here,
+ * `other` (else null) where text of the other direction goes.
+ */
+export struct Caret {
+  readonly x: f64;
+  readonly y: f64;
+  readonly height: f64;
+  readonly other: f64 | null;
+  /** The line it is in, of `rows`. */
+  readonly line: i32;
+}
+
+export struct TextRect {
+  readonly x: f64;
+  readonly y: f64;
+  readonly width: f64;
+  readonly height: f64;
+}
+
+/** An edge of a cell that is at an index, and the direction of its text. */
+struct Edge {
+  readonly x: f64;
+  readonly rtl: bool;
+}
+
+/** What a layout is made of: all of it plain data. */
+export type LayoutParts = {
+  text: string;
+  width: f64;
+  height: f64;
+  glyphs: Glyph[];
+  places: c.vtext_place[];
+  glyphSpans: i32[];
+  decorations: Decoration[];
+  rows: TextLine[];
+  /** How many glyphs each line has. */
+  counts: i32[];
+  /** Where each span starts in `text`. */
+  starts: i32[];
+  /** How far each span's font reaches from the baseline. */
+  ascents: f64[];
+  descents: f64[];
+  breaks: Breaks | null;
+  /** The width the lines are aligned in. */
+  box: f64;
+};
+
+/**
+ * Text laid out in lines. Indices are UTF-16 indices in `text`. It holds no colours: whoever draws it
+ * has one for each span, so other colours need no other layout.
+ */
+export class TextLayout {
+  /** The spans' text, one after another. */
+  readonly text: string;
+  /** The widest line's. */
+  readonly width: f64;
+  readonly height: f64;
+  /** The first line's baseline, from the top. */
+  readonly baseline: f64;
+  readonly lines: i32;
+  readonly glyphs: Glyph[];
+  /** A "…" stands for some of the text. */
+  readonly truncated: bool;
+  /** Which span each glyph is of, by the glyph's index. */
+  readonly glyphSpans: i32[];
+  readonly decorations: Decoration[];
+  readonly rows: TextLine[];
+  readonly #parts: LayoutParts;
+  #breaks: Breaks | null;
+  /** The lines' cells, each made when it is first asked for. */
+  #cells: (Cell[] | null)[];
+  /** The index of each line's first glyph, and of the end. */
+  #first: i64[] = [0];
+
+  constructor(p: LayoutParts) {
+    this.text = p.text;
+    this.width = p.width;
+    this.height = p.height;
+    this.baseline = p.rows[0].baseline;
+    this.lines = p.rows.length as i32;
+    this.truncated = p.rows.some((r) => r.cut >= 0);
+    this.glyphs = p.glyphs;
+    this.glyphSpans = p.glyphSpans;
+    this.decorations = p.decorations;
+    this.rows = p.rows;
+    this.#parts = p;
+    this.#breaks = p.breaks;
+    this.#cells = p.rows.map((_): Cell[] | null => null);
+    for (const n of p.counts) {
+      this.#first.push(this.#first[this.#first.length - 1] + (n as i64));
+    }
+  }
+
+  /** The span the character at `index` is of; at the end of the text, the last character's. */
+  spanAt(index: i32): i32 {
+    return spanAt(this.#parts.starts, Math.min(index, this.text.length - 1.0) as i32);
+  }
+
+  /** Where the text's graphemes and words are. */
+  get breaks(): Breaks {
+    const b = this.#breaks ?? new Breaks(this.text);
+    this.#breaks = b;
+    return b;
+  }
+
+  #lineCells(line: i64): Cell[] {
+    const have = this.#cells[line];
+    if (have !== null) {
+      return have;
+    }
+    const r = this.rows[line];
+    const [first, past] = [this.#first[line], this.#first[line + 1]];
+    const stretch: Stretch = { start: r.start, end: r.end, cut: r.cut, first, past };
+    const cells = cellsOf(this.text, this.breaks, stretch, this.glyphs, this.#parts.places);
+    this.#cells[line] = cells;
+    return cells;
+  }
+
+  /** The line wraps at its end: nothing of the text is between it and the next one. */
+  #wraps(line: i64): bool {
+    const r = this.rows[line];
+    return line + 1 < (this.rows.length as i64) && r.end === r.next;
+  }
+
+  /** White space hanging over a line's end shows at the edge of the box, or of what is seen past it. */
+  #within(line: i64, x: f64): f64 {
+    const r = this.rows[line];
+    return Math.min(Math.max(x, Math.min(r.x, 0.0)), Math.max(r.x + r.width, this.#parts.box));
+  }
+
+  /**
+   * The place between two characters nearest to a point. Above the first line and below the last are as
+   * in them, beside a line is its start or its end.
+   */
+  indexAt(x: f64, y: f64): TextPlace {
+    let line: i64 = 0;
+    while (line + 1 < (this.rows.length as i64) && y >= this.rows[line + 1].top) {
+      line += 1;
+    }
+    const r = this.rows[line];
+    const cells = this.#lineCells(line);
+    const n = cells.length as i64;
+    let index = r.start;
+    if (n > 0 && x >= cells[n - 1].right) {
+      index = r.rtl ? r.start : r.end;
+    } else if (n > 0 && x < cells[0].left) {
+      index = r.rtl ? r.end : r.start;
+    } else {
+      const cell = cells.find((k) => x < k.right);
+      if (cell !== undefined) {
+        const before = (x < (cell.left + cell.right) / 2.0) !== cell.rtl;
+        index = before ? cell.start : cell.end;
+      }
+    }
+    return { index, upstream: index === r.next && this.#wraps(line) };
+  }
+
+  /**
+   * The caret before the character at `index`; before its grapheme when `index` is inside one.
+   * `upstream`: where a line is wrapped at `index`, at that line's end instead of the next one's start.
+   */
+  caret(index: i32, upstream: bool = false): Caret {
+    const at = Math.min(Math.max(index, 0), this.text.length) as i32;
+    let line = this.#lineOf(at);
+    if (upstream && line > 0 && at === this.rows[line].start && this.#wraps(line - 1)) {
+      line -= 1;
+    }
+    const r = this.rows[line];
+    const [before, after] = this.#edges(line, at);
+    // The paragraph's own direction wins; the later character when both or neither have it.
+    const first = after.rtl !== r.rtl && before.rtl === r.rtl;
+    const [main, second] = first ? [before, after] : [after, before];
+    const x = this.#within(line, main.x);
+    const two = main.rtl !== second.rtl && Math.abs(main.x - second.x) > 0.01;
+    // As tall as the text that is typed here: it looks like the character before.
+    const span = this.spanAt(at > r.start ? at - 1 : at);
+    const [up, down] = [this.#parts.ascents[span], this.#parts.descents[span]];
+    return {
+      x,
+      y: r.baseline - up,
+      height: up + down,
+      other: two ? this.#within(line, second.x) : null,
+      line: line as i32,
+    };
+  }
+
+  /** The last line that starts at `index` or before it. */
+  #lineOf(index: i32): i64 {
+    let [low, high]: [i64, i64] = [0, (this.rows.length as i64) - 1];
+    while (low < high) {
+      const middle = (low + high + 1) / 2;
+      if (this.rows[middle].start <= index) {
+        low = middle;
+      } else {
+        high = middle - 1;
+      }
+    }
+    return low;
+  }
+
+  /**
+   * Where the character before `index` ends, and where the one at it starts. The line itself, which has
+   * its paragraph's direction, stands for one that isn't there.
+   */
+  #edges(line: i64, index: i32): [Edge, Edge] {
+    const r = this.rows[line];
+    const cells = this.#lineCells(line);
+    const n = cells.length as i64;
+    const [left, right] = n > 0 ? [cells[0].left, cells[n - 1].right] : [r.x, r.x];
+    let before: Edge = { x: r.rtl ? right : left, rtl: r.rtl };
+    let after: Edge = { x: r.rtl ? left : right, rtl: r.rtl };
+    for (const k of cells) {
+      if (k.start === k.end) {
+        continue;
+      }
+      if (index >= k.start && index < k.end) {
+        after = { x: k.rtl ? k.right : k.left, rtl: k.rtl };
+        if (index > k.start) {
+          return [after, after];
+        }
+      } else if (index === k.end || (index > k.end && k.end === r.end)) {
+        before = { x: k.rtl ? k.left : k.right, rtl: k.rtl };
+      }
+    }
+    return [before, after];
+  }
+
+  /**
+   * The rectangles that cover the text from `from` to `to` (in either order), as tall as their lines:
+   * one per line, or more where directions mix. A line of which only the newline is in it gives one
+   * without width, for a caller that wants to show that.
+   */
+  rects(from: i32, to: i32): TextRect[] {
+    const [start, end] = [Math.min(from, to) as i32, Math.max(from, to) as i32];
+    const out: TextRect[] = [];
+    for (let i = this.#lineOf(start); i < (this.rows.length as i64); i++) {
+      const r = this.rows[i];
+      if (r.start >= end) {
+        break;
+      }
+      const [y, height] = [r.top, r.height];
+      const before = out.length;
+      let [left, right] = [0.0, -1.0];
+      for (const k of this.#lineCells(i)) {
+        if (k.start === k.end || k.start >= end || k.end <= start) {
+          continue;
+        }
+        if (right >= left && k.left - right < 0.01) {
+          right = Math.max(right, k.right);
+          continue;
+        }
+        if (right > left) {
+          out.push(this.#rect(i, left, right, y, height));
+        }
+        [left, right] = [k.left, k.right];
+      }
+      if (right > left) {
+        out.push(this.#rect(i, left, right, y, height));
+      }
+      if (out.length === before && r.next > r.end && start < r.next && end > r.end) {
+        out.push({ x: this.caret(r.end).x, y, width: 0.0, height });
+      }
+    }
+    return out;
+  }
+
+  #rect(line: i64, left: f64, right: f64, y: f64, height: f64): TextRect {
+    const x = this.#within(line, left);
+    return { x, y, width: this.#within(line, right) - x, height };
+  }
+}
+
+/** The last span that starts at `index` or before it and isn't empty (or is the first). */
+export function spanAt(starts: i32[], index: i32): i32 {
+  let [low, high]: [i64, i64] = [0, (starts.length as i64) - 1];
+  while (low < high) {
+    const middle = (low + high + 1) / 2;
+    if (starts[middle] <= index) {
+      low = middle;
+    } else {
+      high = middle - 1;
+    }
+  }
+  return low as i32;
+}
