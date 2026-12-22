@@ -74,6 +74,13 @@ class Graph {
 
 let g = new Graph();
 
+class Key {}
+
+/** Error handlers are offers too, by this key. */
+export const ON_ERROR = new Key();
+
+type Handler = (error: Error) => void;
+
 /** Makes a node owned by what runs now. */
 export function node(kind: u8, run: Run | null): i32 {
   const reused = g.freeNodes.pop();
@@ -226,7 +233,7 @@ export function execute(id: i32): void {
   if (run === null) {
     return;
   }
-  disposeOwned(id);
+  const broken = disposeOwned(id);
   forgetSources(id);
   g.state[id] = CLEAN;
   const [current, tracking, parent] = [g.current, g.tracking, g.parent];
@@ -245,6 +252,9 @@ export function execute(id: i32): void {
     for (let e = g.firstReader[id]; e !== NONE; e = g.nextReader[e]) {
       g.state[g.reader[e]] = DIRTY;
     }
+  }
+  if (broken !== null) {
+    throw broken;
   }
 }
 
@@ -271,13 +281,18 @@ function unlinkReader(e: i32): void {
   }
 }
 
-/** Frees what `id` owns, and runs its cleanups: before it runs again, or as it ends. */
-function disposeOwned(id: i32): void {
+/**
+ * Frees what `id` owns, and runs its cleanups: before it runs again, or as it ends. The first error
+ * of a cleanup is given back: it waits until everything has ended.
+ */
+function disposeOwned(id: i32): Error | null {
+  let broken: Error | null = null;
   let child = g.firstOwned[id];
   g.firstOwned[id] = NONE;
   while (child !== NONE) {
     const next = g.nextOwned[child];
-    free(child);
+    const failed = free(child);
+    broken = broken ?? failed;
     child = next;
   }
   const cleanups = g.cleanups[id];
@@ -285,10 +300,15 @@ function disposeOwned(id: i32): void {
     g.cleanups[id] = null;
     untrack(() => {
       for (let i = cleanups.length - 1; i >= 0; i--) {
-        cleanups[i]();
+        try {
+          cleanups[i]();
+        } catch (e) {
+          broken = broken ?? e;
+        }
       }
     });
   }
+  return broken;
 }
 
 /** Ends a node and everything it owns. */
@@ -302,11 +322,14 @@ export function dispose(id: i32): void {
   if (after !== NONE) {
     g.prevOwned[after] = before;
   }
-  free(id);
+  const broken = free(id);
+  if (broken !== null) {
+    throw broken;
+  }
 }
 
-function free(id: i32): void {
-  disposeOwned(id);
+function free(id: i32): Error | null {
+  const broken = disposeOwned(id);
   forgetSources(id);
   // Its readers keep running without it: their edges to it go.
   let e = g.firstReader[id];
@@ -324,6 +347,7 @@ function free(id: i32): void {
   g.generation[id] += 1;
   g.freeNodes.push(id);
   g.live -= 1;
+  return broken;
 }
 
 function dropSource(reader: i32, edge: i32): void {
@@ -395,7 +419,21 @@ export function offer(key: object, value: any): void {
 
 /** The nearest offer of `key` around here. */
 export function lookUp(key: object): Offer | null {
-  for (let n = current("inject"); n !== NONE; n = g.owner[n]) {
+  return offerAt(current("inject"), key);
+}
+
+/** The nearest error handler around `id`. */
+export function handlerAt(id: i32): Handler | null {
+  const o = offerAt(id, ON_ERROR);
+  return o === null ? null : o.value as Handler;
+}
+
+export function handlerHere(): Handler | null {
+  return handlerAt(g.parent);
+}
+
+function offerAt(id: i32, key: object): Offer | null {
+  for (let n = id; n !== NONE; n = g.owner[n]) {
     const o = g.offer[n];
     if (o !== null && o.key === key) {
       return o;
@@ -434,7 +472,10 @@ export function onSchedule(fn: (() => void) | null): void {
   g.scheduled = false;
 }
 
-/** Runs the effects whose sources changed, and those they make run; how many ran. */
+/**
+ * Runs the effects whose sources changed, and those they make run; how many ran. An effect's error
+ * goes to the `onError` around it; one without is thrown, the first of them, when all have run.
+ */
 export function flush(): i64 {
   if (g.flushing) {
     return 0;
@@ -443,6 +484,7 @@ export function flush(): i64 {
   g.scheduled = false;
   let ran: i64 = 0;
   let rounds: i64 = 0;
+  let failed: Error | null = null;
   try {
     while (g.queue.length > 0) {
       rounds += 1;
@@ -455,13 +497,25 @@ export function flush(): i64 {
       for (const id of now) {
         // An effect disposed since it was queued is CLEAN; so is a new one with its index.
         if (g.kind[id] === EFFECT && g.state[id] !== CLEAN) {
-          refresh(id);
           ran += 1;
+          try {
+            refresh(id);
+          } catch (e) {
+            const handler = g.kind[id] === EFFECT ? handlerAt(id) : null;
+            if (handler !== null) {
+              handler(e);
+            } else {
+              failed = failed ?? e;
+            }
+          }
         }
       }
     }
   } finally {
     g.flushing = false;
+  }
+  if (failed !== null) {
+    throw failed;
   }
   return ran;
 }
