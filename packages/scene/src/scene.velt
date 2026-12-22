@@ -15,8 +15,9 @@ import {
   spreadRadii,
   widthsOf,
 } from "./box";
-import { Color, CLEAR } from "./color";
+import { Color, CLEAR, fade, WHITE } from "./color";
 import { pushColor, pushGeometry, pushStops } from "./gradient";
+import { Image, ImageOptions, placeOf } from "./image";
 
 /** Numbers an item takes in the buffer (shader.velt `Item`). */
 export const INSTANCE: i64 = 24;
@@ -27,9 +28,13 @@ const MASK: f64 = 2.0;
 const IMAGE: f64 = 3.0;
 const BOX: f64 = 4.0;
 const BOX_SHADOW: f64 = 5.0;
+const PICTURE: f64 = 6.0;
 
-/** Items `first` to `first + count`, then `layer` over them if there is one. */
-export type Batch = { first: i64; count: i64; layer: Layer | null };
+/**
+ * One draw call: items `first` to `first + count`, with the one `texture` of a large image they may
+ * need. Then `layer` over them if there is one.
+ */
+export type Batch = { first: i64; count: i64; texture: Texture | null; layer: Layer | null };
 
 export type Layer = {
   texture: Texture;
@@ -60,6 +65,8 @@ export class Scene {
   readonly atlas: Atlas = new Atlas();
   #count: i64 = 0;
   #first: i64 = 0;
+  /** The large image's among the items since `#first`. */
+  #texture: Texture | null = null;
   #scale: f64 = 1.0;
   #clip: Clip = { left: 0.0, top: 0.0, right: 0.0, bottom: 0.0 };
   #clips: Clip[] = [];
@@ -81,6 +88,7 @@ export class Scene {
     this.batches.length = 0;
     this.#count = 0;
     this.#first = 0;
+    this.#texture = null;
     this.#scale = scale;
     this.#clip = { left: 0.0, top: 0.0, right: width * scale, bottom: height * scale };
     this.#clips = [];
@@ -90,9 +98,16 @@ export class Scene {
   /** Ends the frame's list (the renderer calls it). */
   finish(): void {
     if (this.#count > this.#first) {
-      this.batches.push({ first: this.#first, count: this.#count - this.#first, layer: null });
-      this.#first = this.#count;
+      this.#cut(null);
     }
+  }
+
+  /** Ends a batch: what follows is another draw call. */
+  #cut(layer: Layer | null): void {
+    const [first, count] = [this.#first, this.#count - this.#first];
+    this.batches.push({ first, count, texture: this.#texture, layer });
+    this.#first = this.#count;
+    this.#texture = null;
   }
 
   /** What follows shows only inside this rectangle too, until `popClip`. */
@@ -286,21 +301,53 @@ export class Scene {
     opacity: f64 = 1.0,
   ): void {
     const s = this.#scale;
-    this.batches.push({
-      first: this.#first,
-      count: this.#count - this.#first,
-      layer: {
-        texture,
-        x: x * s,
-        y: y * s,
-        width: width * s,
-        height: height * s,
-        radius: radius * s,
-        opacity,
-        clip: this.#clip,
-      },
+    this.#cut({
+      texture,
+      x: x * s,
+      y: y * s,
+      width: width * s,
+      height: height * s,
+      radius: radius * s,
+      opacity,
+      clip: this.#clip,
     });
-    this.#first = this.#count;
+  }
+
+  /** An image in a box, by default stretched to fill it. */
+  image(image: Image, x: f64, y: f64, width: f64, height: f64, options: ImageOptions = {}): void {
+    if (this.hidden(x, y, width, height)) {
+      return;
+    }
+    const s = this.#scale;
+    const [l, t] = [Math.round(x * s), Math.round(y * s)];
+    const [w, h] = [Math.round((x + width) * s) - l, Math.round((y + height) * s) - t];
+    if (w <= 0.0 || h <= 0.0) {
+      return;
+    }
+    const [iw, ih] = [image.width as f64, image.height as f64];
+    const slot = image.small ? this.atlas.image(image) : null;
+    if (slot === null) {
+      this.#own(image.texture);
+    }
+    const place = placeOf(options.fit ?? "fill", iw, ih, s / image.density, w, h);
+    const m = this.more;
+    const at = m.length / 4.0;
+    this.#four(radiiOf(options.radius, w, h, s));
+    this.#four({ a: place[0], b: place[1], c: place[2], d: place[3] });
+    this.#four({ a: slot?.x ?? 0.0, b: slot?.y ?? 0.0, c: iw, d: ih });
+    const [tint, page] = [options.tint, slot === null ? 1.0 : 0.0];
+    const color = fade(tint ?? WHITE, options.opacity ?? 1.0);
+    const tinted = tint === undefined ? 0.0 : 1.0;
+    this.#item(l, t, w, h, color, CLEAR, PICTURE, page, tinted, 0.0, at, 0.0);
+  }
+
+  /** The items from here on may need `texture`: a draw call has one. */
+  #own(texture: Texture): void {
+    const have = this.#texture;
+    if (have !== null && have !== texture) {
+      this.#cut(null);
+    }
+    this.#texture = texture;
   }
 
   #item(
