@@ -2,7 +2,8 @@
 
 import { Ptr } from "velt/ffi";
 import * as c from "./native";
-import { lastError, openGpu } from "./device";
+import { failure, openGpu } from "./device";
+import { Read } from "./read";
 
 /** Memory the GPU reads. `dispose()` frees it once the GPU is done with it. */
 export class Buffer {
@@ -16,7 +17,7 @@ export class Buffer {
     // SAFETY: the device is open.
     const p = unsafe { c.vgpu_buffer_new(size as u64, use) };
     if (p === null) {
-      throw new Error(`gpu: no buffer of ${size} bytes: ${lastError()}`);
+      throw failure(`no buffer of ${size} bytes`);
     }
     this.#ptr = p;
     this.size = size;
@@ -24,39 +25,79 @@ export class Buffer {
 
   /** Writes `count` numbers of `data` (all without it) at byte `offset`. */
   write(data: readonly f32[], offset: i64 = 0, count: i64 = -1): void {
-    const bytes = this.#fits(offset, (count < 0 ? data.length : count) * 4, data.length * 4);
-    const p = this.ptr;
-    // SAFETY: a live buffer; `bytes` are inside both it and `data`.
-    unsafe {
-      c.vgpu_buffer_write$f32(p, offset as u64, data, bytes);
-    }
+    this.writePart(data, 0, count < 0 ? data.length : count, offset);
+  }
+
+  /**
+   * Writes the `count` numbers of `data` from index `from` on, at byte `offset`: what changed of a
+   * long list. What passes recorded before it but not submitted read is the new value too.
+   */
+  writePart(data: readonly f32[], from: i64, count: i64, offset: i64 | undefined = from * 4): void {
+    const bytes = this.#fits(offset, count * 4, (data.length - from) * 4);
+    const [p, skip] = [this.ptr, source(from) * 4];
+    // SAFETY: a live buffer; `bytes` are inside both it and `data` after `skip`.
+    this.#wrote(unsafe { c.vgpu_buffer_write_from$f32(p, offset as u64, data, skip, bytes) });
   }
 
   /** Writes unsigned integers (indices) at byte `offset`. */
   writeU32(data: readonly u32[], offset: i64 = 0): void {
     const bytes = this.#fits(offset, data.length * 4, data.length * 4);
     const p = this.ptr;
-    // SAFETY: as `write`.
-    unsafe {
-      c.vgpu_buffer_write$u32(p, offset as u64, data, bytes);
+    // SAFETY: as `writePart`.
+    this.#wrote(unsafe { c.vgpu_buffer_write_from$u32(p, offset as u64, data, 0, bytes) });
+  }
+
+  /** Writes bytes, a multiple of 4 of them, at byte `offset`. */
+  writeBytes(data: readonly u8[], offset: i64 = 0): void {
+    const bytes = this.#fits(offset, data.length, data.length);
+    const p = this.ptr;
+    // SAFETY: as `writePart`.
+    this.#wrote(unsafe { c.vgpu_buffer_write_from$u8(p, offset as u64, data, 0, bytes) });
+  }
+
+  #wrote(failed: i32): void {
+    if (failed !== 0) {
+      throw failure("cannot write the buffer");
     }
   }
 
   /** Reads `count` numbers from the start, waiting for the GPU (`BufferUse.Read`). */
   read(count: i64): f32[] {
-    const bytes = this.#fits(0, count * 4, count * 4);
-    const out: f32[] = new Array<f32>(count).fill(0.0);
+    using r = this.#start(count, 0);
+    r.wait();
+    return r.floats(count);
+  }
+
+  /**
+   * Reads `count` numbers at byte `offset` without keeping the thread (`BufferUse.Read`): the values
+   * after everything recorded so far, which it submits.
+   */
+  async readAsync(count: i64, offset: i64 = 0): Promise<f32[]> {
+    using r = this.#start(count, offset);
+    await r.done();
+    return r.floats(count);
+  }
+
+  /** `readAsync` for unsigned integers. */
+  async readU32Async(count: i64, offset: i64 = 0): Promise<u32[]> {
+    using r = this.#start(count, offset);
+    await r.done();
+    return r.integers(count);
+  }
+
+  #start(count: i64, offset: i64): Read {
+    const bytes = this.#fits(offset, count * 4, count * 4);
     const p = this.ptr;
-    // SAFETY: a live buffer; `out` has room for `bytes`.
-    if (unsafe { c.vgpu_buffer_read$f32(p, 0, out, bytes) } !== 0) {
-      throw new Error(`gpu: cannot read the buffer: ${lastError()}`);
-    }
-    return out;
+    // SAFETY: a live buffer; the range is inside it.
+    return new Read(unsafe { c.vgpu_buffer_read_start(p, offset as u64, bytes) });
   }
 
   #fits(offset: i64, bytes: i64, have: i64): u64 {
-    if (offset < 0 || bytes > have || offset + bytes > this.size) {
+    if (offset < 0 || bytes < 0 || bytes > have || offset + bytes > this.size) {
       throw new RangeError(`gpu: ${bytes} bytes at ${offset} of a buffer of ${this.size}`);
+    }
+    if (offset % 4 !== 0 || bytes % 4 !== 0) {
+      throw new RangeError(`gpu: ${bytes} bytes at ${offset}: both must be multiples of 4`);
     }
     return bytes as u64;
   }
@@ -80,4 +121,11 @@ export class Buffer {
       }
     }
   }
+}
+
+function source(from: i64): u64 {
+  if (from < 0) {
+    throw new RangeError(`gpu: index ${from}`);
+  }
+  return from as u64;
 }

@@ -2,32 +2,87 @@
 
 import { Ptr } from "velt/ffi";
 import * as c from "./native";
-import { lastError, openGpu } from "./device";
-import { Format } from "./types";
+import { failure, openGpu } from "./device";
+import { Read } from "./read";
+import { Format, pixelBytes, Shape } from "./types";
 
-/** An image the GPU samples or draws into. */
+/**
+ * What `Texture.make` makes. `use`: `TextureUse` values joined with `|`. `samples`: 4 draws antialiased
+ * edges; a pass resolves it into a texture without. `mips`: levels, each half the size of the one before;
+ * 0 for all there can be (`generateMips` fills them).
+ */
+export type TextureOptions = {
+  width: i32;
+  height: i32;
+  format: i32;
+  use: i32;
+  samples?: i32;
+  mips?: i32;
+  /** 1, or as many as an array has; a cube has 6 without it. */
+  layers?: i32;
+  /** `Shape`; without it `Flat` for one layer, else `Array`. */
+  shape?: i32;
+};
+
+/** A part of a texture (`Texture.view`): `mips` levels from `mip`, `layers` layers from `layer`. */
+export type ViewOptions = { mip?: i32; mips?: i32; layer?: i32; layers?: i32; shape?: i32 };
+
+/**
+ * An image the GPU samples or draws into. With several levels or layers, a shader sees them all; what
+ * draws, writes or reads takes the first level of the first layer: `view` gives the others.
+ */
 export class Texture {
   #ptr: Ptr<c.vgpu_texture> | null;
   readonly width: i32;
   readonly height: i32;
   readonly format: i32;
+  readonly mips: i32;
+  readonly layers: i32;
 
-  private constructor(ptr: Ptr<c.vgpu_texture>, width: i32, height: i32, format: i32) {
+  private constructor(
+    ptr: Ptr<c.vgpu_texture>,
+    width: i32,
+    height: i32,
+    format: i32,
+    mips: i32 = 1,
+    layers: i32 = 1,
+  ) {
     this.#ptr = ptr;
     this.width = width;
     this.height = height;
     this.format = format;
+    this.mips = mips;
+    this.layers = layers;
   }
 
   /** `use`: `TextureUse` values joined with `|`; `samples`: 1, or 4 to draw antialiased edges. */
   static create(width: i32, height: i32, format: i32, use: i32, samples: i32 = 1): Texture {
+    return Texture.make({ width, height, format, use, samples });
+  }
+
+  /** A texture of any kind: levels, layers, cubes. */
+  static make(options: TextureOptions): Texture {
     openGpu();
+    const { width, height, format } = options;
+    const shape = options.shape ?? ((options.layers ?? 1) > 1 ? Shape.Array : Shape.Flat);
+    const layers = options.layers ?? (shape === Shape.Cube ? 6 : 1);
+    const wanted = options.mips ?? 1;
+    const desc: c.vgpu_texture_desc = {
+      width,
+      height,
+      format,
+      usage: options.use,
+      samples: options.samples ?? 1,
+      mips: wanted === 0 ? levels(width, height) : wanted,
+      layers,
+      shape,
+    };
     // SAFETY: the device is open.
-    const p = unsafe { c.vgpu_texture_new(width, height, format, use, samples) };
+    const p = unsafe { c.vgpu_texture_new(desc) };
     if (p === null) {
-      throw new Error(`gpu: no texture of ${width}x${height}: ${lastError()}`);
+      throw failure(`no texture of ${width}x${height}`);
     }
-    return new Texture(p, width, height, format);
+    return new Texture(p, width, height, format, desc.mips, layers);
   }
 
   /** A surface's frame (this package only). */
@@ -35,37 +90,128 @@ export class Texture {
     return new Texture(p, width, height, format);
   }
 
+  /**
+   * One level of one layer (or more, as `options` says) as a texture that shares this one's memory: to
+   * draw into it, write, read or sample it alone. Its size is the level's. It has its own `dispose`, and
+   * stays valid when this one is disposed.
+   */
+  view(options: ViewOptions): Texture {
+    const [mip, layer] = [options.mip ?? 0, options.layer ?? 0];
+    const [mips, layers] = [options.mips ?? 1, options.layers ?? 1];
+    if (mip < 0 || mips < 1 || mip + mips > this.mips) {
+      throw new RangeError(`gpu: ${mips} levels from ${mip} of ${this.mips}`);
+    }
+    if (layer < 0 || layers < 1 || layer + layers > this.layers) {
+      throw new RangeError(`gpu: ${layers} layers from ${layer} of ${this.layers}`);
+    }
+    const shape = options.shape ?? (layers > 1 ? Shape.Array : Shape.Flat);
+    const p = this.ptr;
+    // SAFETY: a live texture; the levels and layers are its own.
+    const v = unsafe { c.vgpu_texture_view(p, shape, mip, mips, layer, layers) };
+    if (v === null) {
+      throw failure("no view of the texture");
+    }
+    const [w, h] = [half(this.width, mip), half(this.height, mip)];
+    return new Texture(v, w, h, this.format, mips, layers);
+  }
+
   /** Bytes a pixel takes. */
   get pixelBytes(): i64 {
-    return this.format === Format.R8 ? 1 : this.format === Format.Rgba16f ? 8 : 4;
+    return pixelBytes(this.format);
   }
 
   /** Writes a rectangle's pixels, rows without padding. */
   write(x: i32, y: i32, w: i32, h: i32, pixels: readonly u8[]): void {
+    const row = this.#fits(x, y, w, h, pixels.length);
+    const p = this.ptr;
+    // SAFETY: a live texture; the rectangle is inside it, and `pixels` holds all its rows.
+    this.#wrote(unsafe { c.vgpu_texture_write$u8(p, x, y, w, h, pixels, row) });
+  }
+
+  /** `write` for a texture of floats, whole or half: `values` has a number for each channel. */
+  writeFloats(x: i32, y: i32, w: i32, h: i32, values: readonly f32[]): void {
+    const p = this.ptr;
+    const size = this.#floatSize();
+    const row = this.#fits(x, y, w, h, values.length * size);
+    if (size === 2) {
+      const count = ((row as i64) * (h as i64) / size) as u64;
+      // SAFETY: as `write`.
+      this.#wrote(unsafe { c.vgpu_texture_write_halves(p, x, y, w, h, values, count) });
+    } else {
+      // SAFETY: as `write`.
+      this.#wrote(unsafe { c.vgpu_texture_write$f32(p, x, y, w, h, values, row) });
+    }
+  }
+
+  #fits(x: i32, y: i32, w: i32, h: i32, bytes: i64): i32 {
     const row = (w as i64) * this.pixelBytes;
     if (x < 0 || y < 0 || w < 1 || h < 1 || x + w > this.width || y + h > this.height) {
       throw new RangeError(`gpu: ${w}x${h} at ${x},${y} of ${this.width}x${this.height}`);
     }
-    if (pixels.length < row * (h as i64)) {
-      throw new RangeError(`gpu: ${pixels.length} bytes for ${w}x${h} pixels`);
+    if (bytes < row * (h as i64)) {
+      throw new RangeError(`gpu: ${bytes} bytes for ${w}x${h} pixels`);
     }
-    const p = this.ptr;
-    // SAFETY: a live texture; the rectangle is inside it, and `pixels` holds all its rows.
-    unsafe {
-      c.vgpu_texture_write(p, x, y, w, h, pixels, row as i32);
+    return row as i32;
+  }
+
+  #wrote(failed: i32): void {
+    if (failed !== 0) {
+      throw failure("cannot write the texture");
+    }
+  }
+
+  /** The bytes of one of its floats. */
+  #floatSize(): i64 {
+    switch (this.format) {
+      case Format.R16f:
+      case Format.Rg16f:
+      case Format.Rgba16f:
+        return 2;
+      case Format.R32f:
+      case Format.Rg32f:
+      case Format.Rgba32f:
+      case Format.Depth32f:
+        return 4;
+      default:
+        throw new Error("gpu: the texture's pixels are not floats");
     }
   }
 
   /** Every pixel, rows without padding, waiting for the GPU (`TextureUse.Read`). */
   read(): u8[] {
-    const bytes = (this.width as i64) * (this.height as i64) * this.pixelBytes;
-    const out: u8[] = new Array<u8>(bytes).fill(0);
+    using r = this.#start();
+    r.wait();
+    return r.bytes(this.#bytes());
+  }
+
+  /**
+   * `read` without keeping the thread: the pixels after everything recorded so far, which it submits.
+   * What is drawn later doesn't change them.
+   */
+  async readAsync(): Promise<u8[]> {
+    const bytes = this.#bytes();
+    using r = this.#start();
+    await r.done();
+    return r.bytes(bytes);
+  }
+
+  /** `readAsync` for a texture of floats, whole or half: a number for each channel. */
+  async readFloatsAsync(): Promise<f32[]> {
+    const size = this.#floatSize();
+    const count = this.#bytes() / size;
+    using r = this.#start();
+    await r.done();
+    return size === 2 ? r.halves(count) : r.floats(count);
+  }
+
+  #bytes(): i64 {
+    return (this.width as i64) * (this.height as i64) * this.pixelBytes;
+  }
+
+  #start(): Read {
     const p = this.ptr;
-    // SAFETY: a live texture; `out` has room for its pixels.
-    if (unsafe { c.vgpu_texture_read(p, out, bytes as u64) } !== 0) {
-      throw new Error(`gpu: cannot read the texture: ${lastError()}`);
-    }
-    return out;
+    // SAFETY: a live texture.
+    return new Read(unsafe { c.vgpu_texture_read_start(p) });
   }
 
   /** The C object (this package only). */
@@ -89,20 +235,74 @@ export class Texture {
   }
 }
 
+/** A side of level `mip`. */
+function half(side: i32, mip: i32): i32 {
+  return Math.max(side >> mip, 1) as i32;
+}
+
+/** The levels down to one pixel. */
+function levels(width: i32, height: i32): i32 {
+  let n: i32 = 1;
+  while (Math.max(width, height) >> n > 0) {
+    n += 1;
+  }
+  return n;
+}
+
+/** How a sampler reads. Without them: linear, the edge pixel beyond the edge, the nearest level. */
+export type SamplerOptions = {
+  linear?: bool;
+  repeat?: bool;
+  /** Repeats, every other time turned over. */
+  mirror?: bool;
+  /** Between the two nearest levels of a texture with mipmaps. */
+  smoothMips?: bool;
+  /** A `sampler_comparison`: gives how much of a depth texture passes this `Compare` (shadow maps). */
+  compare?: i32;
+  /** Up to 16, for surfaces seen at a slant; needs `smoothMips`. */
+  anisotropy?: i32;
+};
+
 /** How a shader reads between a texture's pixels. */
 export class Sampler {
-  #ptr: Ptr<c.vgpu_sampler>;
+  #ptr: Ptr<c.vgpu_sampler> | null;
 
-  constructor(options: { linear?: bool; repeat?: bool } = {}) {
+  constructor(options: SamplerOptions = {}) {
     openGpu();
-    const linear: i32 = options.linear ?? true ? 1 : 0;
-    const repeat: i32 = options.repeat ?? false ? 1 : 0;
+    const compare = options.compare;
+    const desc: c.vgpu_sampler_desc = {
+      linear: options.linear ?? true ? 1 : 0,
+      repeat: options.repeat ?? false ? 1 : 0,
+      mirror: options.mirror ?? false ? 1 : 0,
+      smooth_mips: options.smoothMips ?? false ? 1 : 0,
+      compare: compare === undefined ? 0 : compare + 1,
+      anisotropy: options.anisotropy ?? 1,
+    };
     // SAFETY: the device is open.
-    this.#ptr = unsafe { c.vgpu_sampler_new(linear, repeat) };
+    const p = unsafe { c.vgpu_sampler_new(desc) };
+    if (p === null) {
+      throw failure("no sampler");
+    }
+    this.#ptr = p;
   }
 
   /** The C object (this package only). */
   get ptr(): Ptr<c.vgpu_sampler> {
-    return this.#ptr;
+    const p = this.#ptr;
+    if (p === null) {
+      throw new Error("gpu: the sampler is disposed");
+    }
+    return p;
+  }
+
+  dispose(): void {
+    const p = this.#ptr;
+    this.#ptr = null;
+    if (p !== null) {
+      // SAFETY: live until now, and forgotten.
+      unsafe {
+        c.vgpu_sampler_free(p);
+      }
+    }
   }
 }

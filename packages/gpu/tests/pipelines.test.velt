@@ -1,0 +1,442 @@
+// gpu: what a pipeline can be told, each shown by pixels; equal ones shared; made beside the thread;
+// shader parts and errors. The last one draws what 3D needs, all at once.
+import {
+  Blend,
+  Buffer,
+  BufferUse,
+  Compare,
+  ComputePass,
+  Cull,
+  errorCount,
+  Format,
+  Pass,
+  Pipeline,
+  Sampler,
+  ShaderError,
+  shaderPart,
+  Shape,
+  StencilOp,
+  submit,
+  Texture,
+  TextureUse,
+} from "../src/lib";
+import { describe, expect, it } from "velt/test";
+import {
+  BLACK,
+  checkUndrawn,
+  drawn,
+  drawnAsync,
+  near,
+  onlyGpu,
+  onlyGpuAsync,
+  pixel,
+} from "./helpers";
+
+const TARGET = TextureUse.Target | TextureUse.Read;
+
+/** Squares: a corner, a size, a depth and a colour each. */
+const SQUARES = `
+struct Square { at: vec4f, color: vec4f }
+@group(0) @binding(0) var<storage, read> squares: array<Square>;
+struct V { @builtin(position) pos: vec4f, @location(0) @interpolate(flat) color: vec4f }
+@vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> V {
+  let s = squares[i];
+  let p = s.at.xy + vec2f(f32(v & 1u), f32(v >> 1u)) * s.at.w;
+  return V(vec4f(p.x * 2.0 - 1.0, 1.0 - p.y * 2.0, s.at.z, 1.0), s.color);
+}`;
+const PLAIN = `${SQUARES}
+@fragment fn fs(in: V) -> @location(0) vec4f { return in.color; }`;
+
+/** A buffer of rows of numbers. */
+function storage(rows: f32[][], use: i32 = BufferUse.Storage): Buffer {
+  const values: f32[] = [];
+  for (const row of rows) {
+    values.push(...row);
+  }
+  const b = new Buffer((values.length as i64) * 4, use);
+  b.write(values);
+  return b;
+}
+
+describe("states", () => {
+  drawnAsync(
+    "several colour targets, each with its format, blending and clear colour",
+    async () => {
+      const before = errorCount();
+      const a = Texture.create(4, 4, Format.Rgba8, TARGET);
+      const b = Texture.create(4, 4, Format.Rgba16f, TARGET);
+      const c = Texture.create(4, 4, Format.Rgba8, TARGET);
+      const p = Pipeline.render(`${SQUARES}
+struct Out { @location(0) a: vec4f, @location(1) b: vec4f, @location(2) c: vec4f }
+@fragment fn fs(in: V) -> Out { return Out(in.color, in.color * 4.0, in.color); }`, {
+        strip: true,
+        targets: [
+          { format: Format.Rgba8, blend: Blend.None },
+          { format: Format.Rgba16f, blend: Blend.Add },
+          { format: Format.Rgba8, write: false },
+        ],
+      });
+      const pass = new Pass({
+        targets: [
+          { texture: a, clear: BLACK },
+          { texture: b, clear: { r: 1.0, g: 1.0, b: 1.0, a: 1.0 } },
+          { texture: c, clear: { r: 0.0, g: 0.0, b: 1.0, a: 1.0 } },
+        ],
+      });
+      pass.pipeline(p);
+      pass.bind(0, p.bind(0, [storage([[0.0, 0.0, 0.0, 0.5, 1.0, 0.0, 0.0, 0.0]])]));
+      pass.draw(4);
+      pass.end();
+      submit();
+      expect(pixel(a, 0, 0)).toBe("255,0,0,0");
+      expect(pixel(a, 3, 3)).toBe("0,0,0,255");
+      expect(near((await b.readFloatsAsync()).slice(0, 4))).toBe("5,1,1,1");
+      expect(pixel(c, 0, 0)).toBe("0,0,255,255");
+      expect(errorCount()).toBe(before);
+    },
+  );
+
+  drawn("stencil: what one pipeline marks, another draws only inside, or only outside", () => {
+    const before = errorCount();
+    const color = Texture.create(4, 4, Format.Rgba8, TARGET);
+    const depth = Texture.create(4, 4, Format.Depth24Stencil8, TextureUse.Target);
+    const common = { format: Format.Rgba8, strip: true, depthFormat: Format.Depth24Stencil8 };
+    const mark = Pipeline.render(PLAIN, {
+      ...common,
+      targets: [{ format: Format.Rgba8, write: false }],
+      stencil: { pass: StencilOp.Replace },
+    });
+    const inside = Pipeline.render(PLAIN, { ...common, stencil: { compare: Compare.Equal } });
+    const outside = Pipeline.render(PLAIN, { ...common, stencil: { compare: Compare.NotEqual } });
+    const all: f32[] = [0.0, 0.0, 0.0, 1.0];
+    const shapes = storage([
+      [0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0, 1.0],
+      all,
+      [1.0, 0.0, 0.0, 1.0],
+      all,
+      [0.0, 1.0, 0.0, 1.0],
+    ]);
+    const pass = new Pass({ color, depth, clear: BLACK, clearDepth: 1.0, clearStencil: 0 });
+    pass.stencil(3);
+    let first: i32 = 0;
+    for (const p of [mark, inside, outside]) {
+      pass.pipeline(p);
+      pass.bind(0, p.bind(0, [shapes]));
+      pass.draw(4, 1, 0, first);
+      first += 1;
+    }
+    pass.end();
+    submit();
+    expect(pixel(color, 0, 0)).toBe("255,0,0,255");
+    expect(pixel(color, 3, 0)).toBe("0,255,0,255");
+    expect(pixel(color, 3, 3)).toBe("0,255,0,255");
+    expect(errorCount()).toBe(before);
+  });
+
+  drawn("stencil: counts, masks, and what happens where the depth test fails", () => {
+    const before = errorCount();
+    const depth = Texture.create(4, 4, Format.Depth24Stencil8, TextureUse.Target);
+    const color = Texture.create(4, 4, Format.Rgba8, TARGET);
+    const common = { format: Format.Rgba8, strip: true, depthFormat: Format.Depth24Stencil8 };
+    // Two of the three squares are behind depth 0.5: they are counted.
+    const count = Pipeline.render(PLAIN, {
+      ...common,
+      depthCompare: Compare.Less,
+      targets: [{ format: Format.Rgba8, write: false }],
+      stencil: { depthFail: StencilOp.Increment, pass: StencilOp.Zero },
+    });
+    const two = Pipeline.render(PLAIN, {
+      ...common,
+      stencil: { compare: Compare.Equal },
+      stencilRead: 2,
+    });
+    const shapes = storage([
+      [0.0, 0.0, 0.7, 0.5, 1.0, 1.0, 1.0, 1.0],
+      [0.0, 0.0, 0.8, 0.5, 1.0, 1.0, 1.0, 1.0],
+      [0.5, 0.5, 0.2, 0.5, 1.0, 1.0, 1.0, 1.0],
+      [0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0, 1.0],
+    ]);
+    const pass = new Pass({ color, depth, clear: BLACK, clearDepth: 0.5, clearStencil: 1 });
+    pass.pipeline(count);
+    pass.bind(0, count.bind(0, [shapes]));
+    pass.draw(4, 3);
+    // 3 (one and two) has the bit of 2; the cleared 1 and the zeroed don't.
+    pass.pipeline(two);
+    pass.bind(0, two.bind(0, [shapes]));
+    pass.stencil(2);
+    pass.draw(4, 1, 0, 3);
+    pass.end();
+    submit();
+    expect(pixel(color, 0, 0)).toBe("255,255,0,255");
+    expect(pixel(color, 3, 0)).toBe("0,0,0,255");
+    expect(pixel(color, 3, 3)).toBe("0,0,0,255");
+    expect(errorCount()).toBe(before);
+  });
+
+  drawn("a viewport draws the whole into a part of the target", () => {
+    const color = Texture.create(4, 4, Format.Rgba8, TARGET);
+    const p = Pipeline.render(PLAIN, { format: Format.Rgba8, strip: true });
+    const pass = new Pass({ color, clear: BLACK });
+    pass.viewport(2.0, 0.0, 2.0, 2.0);
+    pass.pipeline(p);
+    pass.bind(0, p.bind(0, [storage([[0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0]])]));
+    pass.draw(4);
+    pass.end();
+    submit();
+    expect(pixel(color, 2, 1)).toBe("255,255,255,255");
+    expect(pixel(color, 1, 1)).toBe("0,0,0,255");
+    expect(pixel(color, 2, 2)).toBe("0,0,0,255");
+  });
+
+  drawn("four samples are kept for a second pass when asked", () => {
+    const flat = Texture.create(4, 4, Format.Rgba8, TARGET);
+    const many = Texture.create(4, 4, Format.Rgba8, TextureUse.Target, 4);
+    const red = { r: 1.0, g: 0.0, b: 0.0, a: 1.0 };
+    new Pass({ targets: [{ texture: many, resolve: flat, clear: red, keep: true }] }).end();
+    new Pass({ color: flat, clear: BLACK }).end();
+    new Pass({ color: many, resolve: flat }).end();
+    submit();
+    expect(pixel(flat, 1, 1)).toBe("255,0,0,255");
+  });
+});
+
+describe("making pipelines", () => {
+  it("equal ones are one, whatever differs is another", () => {
+    const a = Pipeline.render(PLAIN, { format: Format.Rgba8, strip: true });
+    const same = Pipeline.render(PLAIN, { strip: true, format: Format.Rgba8, blend: Blend.Over });
+    expect(a === same).toBe(true);
+    expect(a === Pipeline.render(PLAIN, { format: Format.Rgba8 })).toBe(false);
+    expect(a === Pipeline.render(PLAIN, { format: Format.Bgra8, strip: true })).toBe(false);
+    expect(a === Pipeline.render(`${PLAIN} // other`, { format: Format.Rgba8, strip: true })).toBe(
+      false,
+    );
+    const c = "@compute @workgroup_size(1) fn a() {} @compute @workgroup_size(1) fn b() {}";
+    expect(Pipeline.compute(c, "a") === Pipeline.compute(c, "a")).toBe(true);
+    expect(Pipeline.compute(c, "a") === Pipeline.compute(c, "b")).toBe(false);
+  });
+
+  onlyGpuAsync("beside the thread: it draws frames while the shader compiles", async () => {
+    const before = errorCount();
+    const color = Texture.create(4, 4, Format.Rgba8, TARGET);
+    // Long, and new to the OS's shader cache each time.
+    const steps: string[] = [];
+    for (let i = 0; i < 3000; i++) {
+      steps.push(`x = sin(x * ${Math.random() + 1.0}) + cos(x + ${i}.5);`);
+    }
+    const heavy = `${SQUARES}
+@fragment fn fs(in: V) -> @location(0) vec4f {
+  var x = in.pos.x; ${steps.join("\n")}
+  return vec4f(0.0, 1.0, x * 0.0, 1.0);
+}`;
+    const start = performance.now();
+    const making = Pipeline.renderAsync(heavy, { format: Format.Rgba8, strip: true });
+    const asked = performance.now() - start;
+    const twin = Pipeline.renderAsync(heavy, { format: Format.Rgba8, strip: true });
+    let done = false;
+    let frames = 0;
+    let longest = 0.0;
+    const drawing = (async () => {
+      while (!done) {
+        const t = performance.now();
+        new Pass({ color, clear: BLACK }).end();
+        submit();
+        longest = Math.max(longest, performance.now() - t);
+        frames += 1;
+        await sleep(1);
+      }
+    })();
+    const p = await making;
+    const took = performance.now() - start;
+    done = true;
+    await drawing;
+    expect(asked < took / 4.0).toBe(true);
+    expect(longest < took / 2.0).toBe(true);
+    expect(frames > 3).toBe(true);
+    expect(p === (await twin)).toBe(true);
+    const pass = new Pass({ color, clear: BLACK });
+    pass.pipeline(p);
+    pass.bind(0, p.bind(0, [storage([[0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0]])]));
+    pass.draw(4);
+    pass.end();
+    submit();
+    expect(pixel(color, 1, 1)).toBe("0,255,0,255");
+    expect(errorCount()).toBe(before);
+  });
+
+  onlyGpuAsync("beside the thread, an error is the promise's", async () => {
+    let said = "";
+    try {
+      await Pipeline.renderAsync("@vertex fn vs() -> nonsense {}", { name: "bad.wgsl" });
+    } catch (e) {
+      said = `${e}`;
+    }
+    expect(said).toContain("bad.wgsl:1:20: ");
+    let compute = "";
+    try {
+      await Pipeline.computeAsync("@compute @workgroup_size(1) fn main() {}", "other");
+    } catch (e) {
+      compute = `${e}`;
+    }
+    expect(compute).toContain("other");
+  });
+});
+
+describe("shader parts and errors", () => {
+  drawn("includes a part once, also through another part", () => {
+    shaderPart("test/one.wgsl", "const ONE = 1.0;");
+    shaderPart("test/two.wgsl", '#include "test/one.wgsl"\nfn two() -> f32 { return ONE + ONE; }');
+    const out = new Buffer(16, BufferUse.Storage | BufferUse.Read);
+    const p = Pipeline.compute(`#include "test/one.wgsl"
+#include "test/two.wgsl"
+@group(0) @binding(0) var<storage, read_write> out: array<f32>;
+@compute @workgroup_size(1) fn main() { out[0] = two() + ONE; }`);
+    expect(p === Pipeline.compute("@compute @workgroup_size(1) fn main() {}")).toBe(false);
+    look1(p, out);
+    expect(out.read(1).join(",")).toBe("3");
+  });
+
+  onlyGpu("an error names the file, the line and the column, in the part it is in", () => {
+    shaderPart("test/broken.wgsl", "const FINE = 1.0;\nfn broken() -> f32 { return missing; }");
+    const wgsl = `// a comment
+#include "test/broken.wgsl"
+@vertex fn vs() -> @builtin(position) vec4f { return vec4f(broken()); }
+@fragment fn fs() -> @location(0) vec4f { return vec4f(1.0); }`;
+    let e = shaderError(wgsl, "scene.wgsl");
+    expect(`${e?.file}:${e?.line}:${e?.column}`).toBe("test/broken.wgsl:2:29");
+    expect(e?.message ?? "").toContain("test/broken.wgsl:2:29: ");
+    expect(e?.message ?? "").toContain("missing");
+    // The line itself, to see what is meant without opening the file.
+    expect(e?.message ?? "").toContain("fn broken() -> f32 { return missing; }");
+    // After a part, the lines of the file itself go on. A type error is found after parsing.
+    shaderPart("test/broken.wgsl", "const FINE = 1.0;\nfn broken() -> f32 { return FINE; }");
+    e = shaderError(wgsl.replace("return vec4f(broken())", "return broken()"), "scene.wgsl");
+    expect(`${e?.file}:${e?.line}:${e?.column}`).toBe("scene.wgsl:3:54");
+    expect(e?.message ?? "").toContain("does not match the declared return type");
+  });
+
+  it("a part nobody gave is an error with its place", () => {
+    const e = shaderError('const A = 1;\n  #include "test/none.wgsl"', "scene.wgsl");
+    expect(e?.message ?? "").toContain('scene.wgsl:2:3: no shader part "test/none.wgsl"');
+  });
+});
+
+function look1(p: Pipeline, out: Buffer): void {
+  const pass = new ComputePass();
+  pass.run(p, [p.bind(0, [out])], 1);
+  pass.end();
+}
+
+function shaderError(wgsl: string, name: string): ShaderError | null {
+  try {
+    Pipeline.render(wgsl, { name });
+  } catch (e) {
+    return e instanceof ShaderError ? e : null;
+  }
+  return null;
+}
+
+/** A floor and a box over it, seen from above and lit from the side, for the 3D test. */
+const SCENE = `
+struct View { matrix: mat4x4f, light: mat4x4f }
+@group(0) @binding(0) var<uniform> view: View;
+@group(0) @binding(1) var<storage, read> boxes: array<vec4f>;
+struct V { @builtin(position) pos: vec4f, @location(0) world: vec3f, @location(1) @interpolate(flat) i: u32 }
+fn corner(v: u32, i: u32) -> vec3f {
+  // A square facing up, twice as large as its box says, at the box's height.
+  let b = boxes[i];
+  return vec3f(b.x + (f32(v & 1u) - 0.5) * b.w * 2.0, b.y, b.z + (f32(v >> 1u) - 0.5) * b.w * 2.0);
+}
+@vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> V {
+  let p = corner(v, i);
+  return V(view.matrix * vec4f(p, 1.0), p, i);
+}
+@vertex fn shadow(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> @builtin(position) vec4f {
+  return view.light * vec4f(corner(v, i), 1.0);
+}`;
+const LIT = `${SCENE}
+@group(0) @binding(2) var shadows: texture_depth_2d_array;
+@group(0) @binding(3) var nearer: sampler_comparison;
+@group(0) @binding(4) var sky: texture_cube<f32>;
+@group(0) @binding(5) var linear: sampler;
+@fragment fn fs(in: V) -> @location(0) vec4f {
+  let l = view.light * vec4f(in.world, 1.0);
+  let lit = textureSampleCompareLevel(shadows, nearer, vec2f(l.x * 0.5 + 0.5, 0.5 - l.y * 0.5), 1, l.z - 0.01);
+  let up = textureSampleLevel(sky, linear, vec3f(0.0, 1.0, 0.0), 0.0).rgb;
+  return vec4f(up * lit, 1.0) * select(vec4f(1.0), vec4f(1.0, 0.0, 0.0, 1.0), in.i == 1u);
+}`;
+
+describe("what 3D needs", () => {
+  drawn("instances, depth, four samples, a shadow map in an array and a cube map, together", () => {
+    const before = errorCount();
+    const map = Texture.make({
+      width: 64,
+      height: 64,
+      format: Format.Depth32f,
+      use: TextureUse.Target | TextureUse.Sampled,
+      layers: 2,
+    });
+    const sky = Texture.make({
+      width: 1,
+      height: 1,
+      format: Format.Rgba16f,
+      use: TextureUse.Sampled,
+      shape: Shape.Cube,
+    });
+    for (let i: i32 = 0; i < 6; i++) {
+      const v: f32 = i === 2 ? 1.0 : 0.0;
+      sky.view({ layer: i }).writeFloats(0, 0, 1, 1, [v, v, v, 1.0]);
+    }
+    // From above: x to the right, z down, height to depth. The light the same, sheared to the left.
+    const view = storage(
+      [
+        [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, -0.5, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 0.5, 1.0],
+        [1.0, 0.0, 0.0, 0.0, -1.0, 0.0, -0.5, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 0.5, 1.0],
+      ],
+      BufferUse.Uniform,
+    );
+    // The floor, and a small square 0.5 over it: its shadow falls 0.5 to the right... or left.
+    const boxes = storage([[0.0, 0.0, 0.0, 1.0, 0.0, 0.5, 0.0, 0.2]]);
+    const caster = Pipeline.render(SCENE, {
+      vertex: "shadow",
+      format: Format.None,
+      depthFormat: Format.Depth32f,
+      depthCompare: Compare.Less,
+      depthWrite: true,
+      depthBias: 1,
+      depthBiasSlope: 1.0,
+      strip: true,
+    });
+    const lit = Pipeline.render(LIT, {
+      format: Format.Rgba8,
+      depthFormat: Format.Depth32f,
+      depthCompare: Compare.Less,
+      depthWrite: true,
+      samples: 4,
+      strip: true,
+      cull: Cull.None,
+    });
+    const from = new Pass({ depth: map.view({ layer: 1 }), clearDepth: 1.0 });
+    from.pipeline(caster);
+    from.bind(0, caster.bind(0, [view, boxes]));
+    from.draw(4, 2);
+    from.end();
+    const color = Texture.create(40, 40, Format.Rgba8, TARGET);
+    const many = Texture.create(40, 40, Format.Rgba8, TextureUse.Target, 4);
+    const depth = Texture.create(40, 40, Format.Depth32f, TextureUse.Target, 4);
+    const pass = new Pass({ color: many, resolve: color, depth, clear: BLACK, clearDepth: 1.0 });
+    pass.pipeline(lit);
+    const nearer = new Sampler({ compare: Compare.Less });
+    pass.bind(0, lit.bind(0, [view, boxes, map, nearer, sky, new Sampler()]));
+    pass.draw(4, 2);
+    pass.end();
+    submit();
+    expect(errorCount()).toBe(before);
+    // The box, red; its shadow, 0.5 (10 pixels) to the side; the floor.
+    expect(pixel(color, 20, 20)).toBe("255,0,0,255");
+    expect(pixel(color, 10, 20)).toBe("0,0,0,255");
+    expect(pixel(color, 30, 20)).toBe("255,255,255,255");
+    expect(pixel(color, 20, 5)).toBe("255,255,255,255");
+  });
+});
+
+checkUndrawn();
