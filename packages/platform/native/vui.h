@@ -23,7 +23,13 @@ enum {
   VUI_FOCUS = 7,        // a: 1 gained, 0 lost
   VUI_CLOSE = 8,        // the close button: the program decides
   VUI_FRAME = 9,        // the display is ready for a frame asked for; x: its time, y: the interval (s)
-  VUI_MOUSE_LEAVE = 10  // the pointer left the content
+  VUI_MOUSE_LEAVE = 10, // the pointer left the content
+  // The text being composed is now `text` (empty: none), a to b of it selected; the part x to y of
+  // it is being converted, c to d of the program's text gives way to it (-1: no such part).
+  VUI_COMPOSE = 11,
+  VUI_COMMIT = 12,      // text: typed as one; c to d of the program's text gives way (-1: none)
+  VUI_MOVE = 13,        // x, y: the window's top left corner, from the main display's
+  VUI_FULL_SCREEN = 14  // a: 1 it is now, 0 no longer
 };
 
 typedef struct vui_event {
@@ -36,6 +42,9 @@ typedef struct vui_event {
   double y;
   double z;
   vui_window *window;
+  // UTF-8 from malloc, or NULL. The queue's from `vui_push` on; what `vui_next_event` gave lives
+  // until the next call of it.
+  char *text;
 } vui_event;
 
 // The app: `vui_begin` gives 1 when one already runs (one per process).
@@ -50,10 +59,29 @@ void vui_stop(void);
 void vui_wake(void *context);
 void *vui_wake_fn(void);
 
-vui_window *vui_window_open(const char *title, double width, double height, int32_t visible);
+// A window, not shown yet, with its top left corner at x, y from the main display's (NAN: centred).
+// `title_bar`: 0 the OS's, 1 its buttons over the content, 2 none.
+vui_window *vui_window_open(const char *title, double x, double y, double width, double height,
+                            int32_t title_bar);
 void vui_window_close(vui_window *w);
 void vui_window_set_title(vui_window *w, const char *title);
 void vui_window_set_size(vui_window *w, double width, double height);
+// The content is never smaller, for the user nor for `vui_window_set_size`.
+void vui_window_set_min_size(vui_window *w, double width, double height);
+double vui_window_x(vui_window *w);
+double vui_window_y(vui_window *w);
+void vui_window_set_position(vui_window *w, double x, double y);
+// Shows it in front of the app's others, without the keyboard, or hides it.
+void vui_window_set_visible(vui_window *w, int32_t visible);
+int32_t vui_window_visible(vui_window *w);
+// Shows it, gives it the keyboard and brings the app forward.
+void vui_window_focus(vui_window *w);
+// A hidden window goes there once it shows.
+void vui_window_set_full_screen(vui_window *w, int32_t on);
+// The window follows the pointer until the left button, which is down, is up.
+void vui_window_drag(vui_window *w);
+// How much of the content's top the title bar's buttons lie over.
+double vui_window_title_bar_height(vui_window *w);
 double vui_window_width(vui_window *w);
 double vui_window_height(vui_window *w);
 double vui_window_scale(vui_window *w);
@@ -61,6 +89,12 @@ double vui_window_scale(vui_window *w);
 void vui_window_request_frame(vui_window *w);
 // What a GPU surface is made from: the CAMetalLayer on macOS.
 void *vui_window_surface(vui_window *w);
+// Turns text input on, with the caret's place in the content (candidate windows appear there), or
+// off. `text` is the program's text around the caret, which starts at `start` in the whole of it and
+// has `from` to `to` selected (UTF-16 units); a negative `start`: unknown.
+void vui_window_set_text_input(vui_window *w, int32_t on, double x, double y, double width,
+                               double height, const char *text, int64_t start, int64_t from,
+                               int64_t to);
 // 1 while the user drags the window's edge: frames must then reach the screen with the resize.
 int32_t vui_window_resizing(vui_window *w);
 
@@ -69,10 +103,39 @@ int32_t vui_window_resizing(vui_window *w);
 vui_event vui_next_event(void);
 int64_t vui_dropped(void);
 void vui_push(vui_event e);
+// Takes a closed window's events off it: the next window may get its address.
+void vui_forget(vui_window *w);
+// The same for a text input that is over: takes off what was composed; what was typed stays, but its
+// place to replace was in a text that is no longer the one. `vui_outdated` does it to one event, and
+// gives 1 when nothing is left of it.
+void vui_forget_text(vui_window *w);
+int32_t vui_outdated(vui_event *e);
 
 // Tests: input given to the window as the OS gives it (an NSEvent sent to the window).
-void vui_test_key(vui_window *w, int32_t os_key, const char *text, int32_t down);
+void vui_test_key(vui_window *w, int32_t os_key, const char *text, int32_t down, int32_t mods);
 void vui_test_mouse(vui_window *w, int32_t button, int32_t down, double x, double y);
 void vui_test_close(vui_window *w);
+void vui_test_quit(void);
+// Tests: windows opened from now on are ghosts: nobody sees them, they never activate the app, and they
+// only play having the keyboard, full screen and dragging. Off again when an app begins.
+void vui_test_ghosts(int32_t on);
+// Tests: minimises a ghost, or brings it back: off the screen, with AppKit's notification.
+void vui_test_minimise(vui_window *w, int32_t on);
+// Tests: what the OS holds of the window, in words that live until the next call.
+const char *vui_test_state(vui_window *w);
+// Tests: a live resize to that size in so many steps, once the turn is over: `interval` seconds apart,
+// or all in one go (0). `vui_test_resize_times`: how long each step took, the program's drawing in it.
+void vui_test_live_resize(vui_window *w, double width, double height, int32_t steps, double interval);
+const char *vui_test_resize_times(void);
+// Tests: a stand-in for the input method. `vui_test_ime` puts it in place and gives it one more call
+// to make: 0 mark, 1 insert, 2 unmark, 3 a command (-1: none), with `text` and the ranges selected,
+// replaced and converted (from -1: none). It makes them at the next key, or at `vui_test_ime_run`.
+void vui_test_ime(vui_window *w, int32_t call, const char *text, int64_t from, int64_t to,
+                  int64_t replace_from, int64_t replace_to, int64_t clause_from, int64_t clause_to);
+void vui_test_ime_run(vui_window *w);
+// What the view answers an input method, in words that live until the next call: the selection, the
+// marked text and the text between two places; and the caret's rectangle in the content.
+const char *vui_test_ime_state(vui_window *w, int64_t from, int64_t to);
+const char *vui_test_ime_rect(vui_window *w);
 
 #endif
