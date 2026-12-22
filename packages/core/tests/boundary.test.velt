@@ -1,0 +1,308 @@
+// `Boundary`: errors of setups, effects and handlers inside, trying again, and nothing left behind.
+import {
+  Boundary,
+  component,
+  effect,
+  elements,
+  For,
+  onCleanup,
+  onMount,
+  scope,
+  Show,
+  Signal,
+  signal,
+  Stage,
+} from "../src/lib";
+import { liveNodes } from "veltui-reactive";
+import { describe, expect, it } from "velt/test";
+
+/** Makes some elements, effects and signals, and throws when `bad` says so. */
+const Risky = component<{ bad: () => string; ended?: () => void }>(({ props }) => {
+  const own = signal<i64>(1);
+  onCleanup(() => {
+    props.ended?.();
+  });
+  const first = (
+    <view>
+      <text>{() => own.value}</text>
+    </view>
+  );
+  if (props.bad() === "setup") {
+    throw new Error("setup failed");
+  }
+  effect(() => {
+    if (props.bad() === "effect") {
+      throw new Error("effect failed");
+    }
+  });
+  onMount(() => {
+    if (props.bad() === "mount") {
+      throw new Error("mount failed");
+    }
+  });
+  return (
+    <view>
+      {first}
+      <text>
+        {() => {
+          if (props.bad() === "text") {
+            throw new Error("text failed");
+          }
+          return "fine";
+        }}
+      </text>
+    </view>
+  );
+});
+
+const Guarded = component<{ bad: Signal<string>; log: string[] }>(({ props }) => (
+  <view>
+    <text>before</text>
+    <Boundary
+      fallback={(e, retry) => (
+        <view
+          style={{ height: 10.0 }}
+          onPress={() => {
+            retry();
+          }}
+        >
+          <text>{e.message}</text>
+        </view>
+      )}
+      onError={(e) => {
+        props.log.push(e.message);
+      }}
+    >
+      {() => (
+        <view>
+          <Risky bad={() => ""} />
+          <Risky
+            bad={() => props.bad.value}
+            ended={() => {
+              props.log.push("ended");
+            }}
+          />
+        </view>
+      )}
+    </Boundary>
+  </view>
+));
+
+const FINE = "view[view[text(1)] text(fine)]";
+const WHOLE = `view[text(before) view[${FINE} ${FINE}]]`;
+
+describe("Boundary", () => {
+  it(
+    "shows the fallback for a setup, effect, live child and onMount that throw; retry makes it anew",
+    () => {
+      const [nodes, live] = [liveNodes(), elements.tree.live];
+      for (const where of ["setup", "effect", "text", "mount"]) {
+        const own = scope();
+        const bad = own.run(() => signal(where));
+        const log: string[] = [];
+        const s = new Stage(300.0, 100.0, 1.0, () => <Guarded bad={bad} log={log} />);
+        s.frame();
+        expect(s.dump()).toBe(`view[text(before) view[text(${where} failed)]]`);
+        const failed = [liveNodes(), elements.tree.live];
+        expect(log.slice().sort().join()).toBe(["ended", `${where} failed`].sort().join());
+        // Again, while it still fails: the same, and no more of anything.
+        const t = elements.tree;
+        const box = t.last[t.first[s.root]];
+        const press = () => {
+          const y = t.y[t.first[box]] + 2.0;
+          s.pointerButton(true, 5.0, y, 0);
+          s.pointerButton(false, 5.0, y, 0);
+          s.frame();
+        };
+        press();
+        expect(s.dump()).toBe(`view[text(before) view[text(${where} failed)]]`);
+        expect(log.length).toBe(4);
+        expect(liveNodes()).toBe(failed[0]);
+        expect(elements.tree.live).toBe(failed[1]);
+        bad.value = "";
+        press();
+        expect(s.dump()).toBe(WHOLE);
+        s.dispose();
+        own.dispose();
+        expect(liveNodes()).toBe(nodes);
+        expect(elements.tree.live).toBe(live);
+      }
+    },
+  );
+
+  it("an effect or live child that throws later, once it was shown", () => {
+    const [nodes, live] = [liveNodes(), elements.tree.live];
+    for (const where of ["effect", "text"]) {
+      const own = scope();
+      const bad = own.run(() => signal(""));
+      const log: string[] = [];
+      const s = new Stage(300.0, 100.0, 1.0, () => <Guarded bad={bad} log={log} />);
+      expect(s.dump()).toBe(WHOLE);
+      bad.value = where;
+      s.update();
+      expect(s.dump()).toBe(`view[text(before) view[text(${where} failed)]]`);
+      expect(log.join()).toBe(`${where} failed,ended`);
+      s.dispose();
+      own.dispose();
+    }
+    expect(liveNodes()).toBe(nodes);
+    expect(elements.tree.live).toBe(live);
+  });
+
+  it("a handler that throws, at once or after an await", async () => {
+    const [nodes, live] = [liveNodes(), elements.tree.live];
+    for (const late of [false, true]) {
+      const s = new Stage(300.0, 100.0, 1.0, () => (
+        <Boundary fallback={(e) => <text>{e.message}</text>}>
+          {() => (
+            <view
+              style={{ height: 20.0 }}
+              onPress={late
+                ? async () => {
+                  await sleep(1);
+                  throw new Error("late");
+                }
+                : () => {
+                  throw new Error("at once");
+                }}
+            />
+          )}
+        </Boundary>
+      ));
+      s.frame();
+      s.pointerButton(true, 5.0, 5.0, 0);
+      s.pointerButton(false, 5.0, 5.0, 0);
+      for (let i = 0; i < 1000 && !s.dump().startsWith("text"); i++) {
+        await sleep(1);
+        s.update();
+      }
+      expect(s.dump()).toBe(late ? "text(late)" : "text(at once)");
+      s.dispose();
+    }
+    expect(liveNodes()).toBe(nodes);
+    expect(elements.tree.live).toBe(live);
+  });
+
+  it("the nearest boundary takes it; what its fallback throws goes to the next one", () => {
+    const own = scope();
+    const bad = own.run(() => signal(""));
+    const worse = own.run(() => signal(false));
+    const s = new Stage(300.0, 100.0, 1.0, () => (
+      <Boundary fallback={(e) => <text>outer: {e.message}</text>}>
+        {() => (
+          <view>
+            <text>beside</text>
+            <Boundary
+              fallback={(e) => (
+                <text>
+                  {() => {
+                    if (worse.value) {
+                      throw new Error("the fallback too");
+                    }
+                    return `inner: ${e.message}`;
+                  }}
+                </text>
+              )}
+            >
+              {() => <Risky bad={() => bad.value} />}
+            </Boundary>
+          </view>
+        )}
+      </Boundary>
+    ));
+    bad.value = "effect";
+    s.update();
+    expect(s.dump()).toBe("view[text(beside) text(inner: effect failed)]");
+    worse.value = true;
+    s.update();
+    expect(s.dump()).toBe("text(outer: the fallback too)");
+    s.dispose();
+    own.dispose();
+  });
+
+  it("rows, shown parts and kept parts that throw while they are made leave nothing", () => {
+    const [nodes, live] = [liveNodes(), elements.tree.live];
+    const own = scope();
+    const items = own.run(() => signal<i64[]>([1]));
+    const on = own.run(() => signal(true));
+    const s = new Stage(300.0, 100.0, 1.0, () => (
+      <Boundary fallback={(e) => <text>{e.message}</text>}>
+        {() => (
+          <view>
+            <Show when={() => on.value} keep otherwise={() => <text>off</text>}>
+              {() => <text>on</text>}
+            </Show>
+            <For each={() => items.value} by={(n) => n}>
+              {(n) => (
+                <view>
+                  <text>{n}</text>
+                  <Risky bad={() => n === 9 ? "setup" : ""} />
+                </view>
+              )}
+            </For>
+          </view>
+        )}
+      </Boundary>
+    ));
+    on.value = false;
+    s.update();
+    items.value = [1, 2, 3, 9];
+    s.update();
+    expect(s.dump()).toBe("text(setup failed)");
+    s.dispose();
+    own.dispose();
+    expect(liveNodes()).toBe(nodes);
+    expect(elements.tree.live).toBe(live);
+  });
+
+  it("a boundary that shows its fallback, inside something that then fails itself", () => {
+    const [nodes, live] = [liveNodes(), elements.tree.live];
+    const s = new Stage(300.0, 100.0, 1.0, () => (
+      <Boundary fallback={(e) => <text>outer: {e.message}</text>}>
+        {() => (
+          <view>
+            <Boundary fallback={() => <text>inner</text>}>
+              {() => <Risky bad={() => "setup"} />}
+            </Boundary>
+            <Risky bad={() => "setup"} />
+          </view>
+        )}
+      </Boundary>
+    ));
+    expect(s.dump()).toBe("text(outer: setup failed)");
+    // The places freed are given out once each.
+    const made = [1, 2, 3, 4, 5, 6, 7, 8].map(() => elements.create(false));
+    expect(new Set(made).size).toBe(8);
+    for (const id of made) {
+      elements.free(id);
+    }
+    s.dispose();
+    expect(liveNodes()).toBe(nodes);
+    expect(elements.tree.live).toBe(live);
+  });
+
+  it("an async handler that throws nothing is one like any other", () => {
+    const s = new Stage(300.0, 100.0, 1.0, () => (
+      <view
+        onPress={async () => {
+          await sleep(1);
+        }}
+      />
+    ));
+    s.dispose();
+  });
+
+  it("without a boundary the error comes out of the stage, and nothing is left of it", () => {
+    const [nodes, live] = [liveNodes(), elements.tree.live];
+    expect(
+      () => new Stage(300.0, 100.0, 1.0, () => (
+        <view>
+          <text>a</text>
+          <Risky bad={() => "setup"} />
+        </view>
+      )),
+    ).toThrow("setup failed");
+    expect(liveNodes()).toBe(nodes);
+    expect(elements.tree.live).toBe(live);
+  });
+});
