@@ -29,9 +29,14 @@ A 3D canvas, a video or a chart is an element of its own package, not of core. T
 2. **A tag:** `const VIDEO = new Tag("video", (place) => new Video(place))`. It is laid out, painted, hit, focused
    and scrolled as a `<view>`; children lie over it. With `{ box: false }` it has no box and is there for the
    custom element it is in (a mesh in its canvas), which its constructor finds with `customsAround(place.id)`.
-3. **A JSX runtime**, `src/jsx-runtime.velt`, whose `IntrinsicElements` are core's and its own, so that TSX checks
-   them. A file that uses the tags begins with `/** @jsxImportSource velvet-canvas3d */`, or the whole package says
-   it (`jsx: { importSource }`).
+3. **The types of its tags**, `src/intrinsic.velt`: `IntrinsicElements`, core's and its own, and no code.
+4. **A JSX runtime**, `src/jsx-runtime.velt`, with core's `jsxWithTags` as its `jsx`. A file that uses the tags
+   begins with `/** @jsxImportSource velvet-canvas3d */`, or its package says it for all (`jsx: { importSource }`).
+
+A file has one runtime. One for the tags of several packages joins their types (`three.IntrinsicElements &
+video.IntrinsicElements`) and has the same `jsx`: that knows a tag once the program has imported its package, and
+says so when it hasn't. The types must come from the `intrinsic.velt`s: 3D's cost a program that has no 3D 0.25 MB
+that way, and 5.9 MB from a file that makes the tags (hello, 13.1 MB stripped, Cranelift release).
 
 What core promises:
 
