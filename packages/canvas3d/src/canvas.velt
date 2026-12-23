@@ -1,0 +1,273 @@
+// canvas3d (internal): `Canvas3D`, what a `<canvas3d>` does: it has a world and a camera, draws them into a
+// texture of its size when something in them is another, and is painted as that.
+
+import { Custom, Owner, owner, Painting, Place } from "velvet-core";
+import { Format, gpuGeneration, Texture, TextureUse } from "velvet-gpu";
+import { reporter } from "velvet-reactive";
+import { Camera, Color, degrees, Fog, Renderer, rgb, Sky, vec3, Watch, World } from "velvet-scene3d";
+import { Bindings } from "./bind";
+
+/** What `onFrame` and `useFrame` are given. */
+export class Frame {
+  readonly world: World;
+  /** What the picture is taken with. */
+  camera: Camera;
+  /** The canvas's size, in points. */
+  width: f64 = 0.0;
+  height: f64 = 0.0;
+  /** Seconds this canvas has been seen moving. */
+  time: f64 = 0.0;
+
+  constructor(world: World, camera: Camera) {
+    this.world = world;
+    this.camera = camera;
+  }
+}
+
+/** `passed`: the seconds since the last frame. */
+export type FrameHandler = (frame: Frame, passed: f64) => unknown;
+
+/** A `FrameHandler`, with who hears of its errors. */
+export class Beat {
+  readonly fn: FrameHandler;
+  readonly #owner: Owner = owner();
+  readonly #fail: (error: Error) => void = reporter();
+
+  constructor(fn: FrameHandler) {
+    this.fn = fn;
+  }
+
+  run(frame: Frame, passed: f64): void {
+    if (this.#owner.active) {
+      try {
+        const _ = this.fn(frame, passed);
+      } catch (e) {
+        this.#fail(e);
+      }
+    }
+  }
+}
+
+/** One for all canvases, by its samples: they share its shaders, and it keeps no more than it uses. */
+const renderers: Map<i32, Renderer> = new Map<i32, Renderer>();
+
+function rendererFor(samples: i32): Renderer {
+  const have = renderers.get(samples);
+  if (have !== undefined) {
+    return have;
+  }
+  const made = new Renderer({ format: Format.Bgra8, samples });
+  renderers.set(samples, made);
+  return made;
+}
+
+/** The light in a canvas that says nothing of its sky. */
+let studio: Sky | null = null;
+
+function standard(): Sky {
+  const sky = studio ?? Sky.studio();
+  studio = sky;
+  return sky;
+}
+
+/** The sky lights the world and isn't seen: the page is behind it. */
+const NOTHING: Color = rgb(0x000000, 0.0);
+
+/** Larger textures no GPU has to have. */
+const MOST: f64 = 8192.0;
+
+export class Canvas3D extends Custom {
+  #world: World | null = null;
+  /** The world was given: how it looks is its owner's business. */
+  #given: bool = false;
+  #frame: Frame | null = null;
+  readonly #standard: Camera =
+    new Camera({ position: vec3(0.0, 0.0, 5.0), fov: degrees(50.0) });
+  /** The attribute, and those of the `<camera>`s in it: the last one counts. */
+  #camera: Camera | null = null;
+  readonly #cameras: Camera[] = [];
+  #texture: Texture | null = null;
+  #device: i32 = -1;
+  readonly #watch: Watch = new Watch();
+  readonly #bindings: Bindings = new Bindings();
+  #samples: i32 = 4;
+  #resolution: f64 = 1.0;
+  #onFrame: Beat | null = null;
+  #beats: Beat[] = [];
+  /** How many pictures it drew (tests, tools). */
+  drawn: i64 = 0;
+
+  constructor(place: Place) {
+    super(place);
+  }
+
+  /** Its world; one of its own when none was given. */
+  get world(): World {
+    const have = this.#world;
+    if (have !== null) {
+      return have;
+    }
+    const made = new World();
+    made.sky = standard();
+    made.background = NOTHING;
+    this.#world = made;
+    return made;
+  }
+
+  get camera(): Camera {
+    return this.#cameras.at(-1) ?? this.#camera ?? this.#standard;
+  }
+
+  /** A `<camera>` came (or went). */
+  addCamera(camera: Camera): void {
+    this.#cameras.push(camera);
+  }
+
+  dropCamera(camera: Camera): void {
+    const at = this.#cameras.indexOf(camera) as i64;
+    if (at >= 0) {
+      this.#cameras.splice(at, 1);
+    }
+  }
+
+  addBeat(beat: Beat): void {
+    this.#beats.push(beat);
+  }
+
+  dropBeat(beat: Beat): void {
+    this.#beats = this.#beats.filter((b) => b !== beat);
+  }
+
+  override set(name: string, value: any): bool {
+    const b = this.#bindings;
+    switch (name) {
+      case "world":
+        this.#setWorld(value === undefined ? null : value as World);
+        return true;
+      case "camera":
+        this.#camera = value === undefined ? null : value as Camera;
+        return true;
+      case "sky":
+        b.set<Sky | null>(name, value, this.#given ? this.world.sky : standard(), (to) => {
+          this.world.sky = to;
+        });
+        return true;
+      case "fog":
+        b.set<Fog | null>(name, value, null, (to) => {
+          this.world.fog = to;
+        });
+        return true;
+      case "background":
+        b.set<Color | "sky">(name, value, NOTHING, (to) => {
+          this.world.background = typeof to === "string" ? null : to;
+        });
+        return true;
+      case "samples":
+        this.#samples = value === undefined ? 4 : value as i32;
+        this.#watch.forget();
+        return true;
+      case "resolution":
+        b.set<f64>(name, value, 1.0, (to) => {
+          this.#resolution = to;
+          this.#watch.forget();
+        });
+        return true;
+      case "onFrame":
+        this.#onFrame = value === undefined || value === null ? null : new Beat(value as FrameHandler);
+        return true;
+    }
+    return false;
+  }
+
+  #setWorld(to: World | null): void {
+    if (this.#world !== null && this.#world !== to) {
+      throw new Error("canvas3d: it has a world already; for another one give it another `key`");
+    }
+    this.#world = to;
+    this.#given = to !== null;
+  }
+
+  override changed(): bool {
+    const [world, camera] = [this.world, this.camera];
+    return this.#watch.changed(world, camera);
+  }
+
+  override paint(on: Painting): void {
+    const side = (points: f64): i32 =>
+      Math.max(1.0, Math.min(MOST, Math.round(points * on.scale))) as i32;
+    const [width, height] = [side(on.width), side(on.height)];
+    const frame = this.#frameNow();
+    [frame.width, frame.height] = [on.width, on.height];
+    let texture = this.#texture;
+    if (
+      texture === null ||
+      this.#device !== gpuGeneration() ||
+      texture.width !== width ||
+      texture.height !== height
+    ) {
+      texture?.dispose();
+      texture = Texture.create(
+        width,
+        height,
+        Format.Bgra8,
+        TextureUse.Target | TextureUse.Sampled,
+      );
+      this.#texture = texture;
+      this.#device = gpuGeneration();
+      this.#watch.forget();
+    }
+    if (this.changed()) {
+      this.#draw(texture);
+    }
+    const radius = on.radius ?? 0.0;
+    // (A layer has one radius for all corners: with several, none is cut that should be there.)
+    const round = typeof radius === "number" ? radius : 0.0;
+    on.scene.layer(texture, on.x, on.y, on.width, on.height, round);
+  }
+
+  override redraw(): bool {
+    const texture = this.#texture;
+    if (texture === null || this.#device !== gpuGeneration()) {
+      return false;
+    }
+    this.#draw(texture);
+    return true;
+  }
+
+  #draw(texture: Texture): void {
+    const renderer = rendererFor(this.#samples);
+    renderer.scale = this.#resolution;
+    const [world, camera] = [this.world, this.camera];
+    renderer.render(world, camera, texture);
+    this.#watch.drawn(world, camera);
+    this.drawn += 1;
+  }
+
+  #frameNow(): Frame {
+    const have = this.#frame ?? new Frame(this.world, this.camera);
+    this.#frame = have;
+    have.camera = this.camera;
+    return have;
+  }
+
+  override ticks(): bool {
+    return this.#onFrame !== null || this.#beats.length > 0;
+  }
+
+  override tick(now: f64, passed: f64): void {
+    const frame = this.#frameNow();
+    frame.time += passed;
+    this.#onFrame?.run(frame, passed);
+    for (const b of this.#beats) {
+      b.run(frame, passed);
+    }
+  }
+
+  override end(): void {
+    this.#bindings.dispose();
+    this.#onFrame = null;
+    this.#beats = [];
+    this.#texture?.dispose();
+    this.#texture = null;
+  }
+}

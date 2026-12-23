@@ -6,6 +6,7 @@ import { layout, NONE } from "velvet-layout";
 import { Scene } from "velvet-scene";
 import { Cursor, Key, Mods } from "velvet-platform";
 import { around, bubble, call } from "./dispatch";
+import { Customs } from "./customs";
 import { BLUR, elements, FOCUS, KEY, PRESS, WHEEL } from "./element";
 import { PointerButton, UiEvent } from "./event";
 import { Focus } from "./focus";
@@ -38,6 +39,11 @@ export class Stage {
   #focus: Focus;
   #pointer: Pointer;
   #scrolling: Scrolling;
+  readonly #customs: Customs;
+  #resized: bool = false;
+  /** How often all was painted, and how often only what custom elements show was drawn anew (tests, tools). */
+  paintings: i64 = 0;
+  redraws: i64 = 0;
   /** How many elements the last frame painted, and (counted on) how many it looked at for that (tests, tools). */
   painted: i64 = 0;
   looked: i64 = 0;
@@ -57,6 +63,7 @@ export class Stage {
     });
     this.#pointer = new Pointer(this.root, this.#focus);
     this.#scrolling = new Scrolling(this.root);
+    this.#customs = new Customs(this.root);
     const mounts = this.#mounts;
     this.#app = this.#scope.run(() => {
       provide(MOUNTS, mounts);
@@ -77,6 +84,7 @@ export class Stage {
       this.#height = height;
       this.#scale = scale;
       elements.dirty = true;
+      this.#resized = true;
     }
   }
 
@@ -85,7 +93,7 @@ export class Stage {
     flush();
     // The clock is read once: "now" is the past at the second look.
     const now = this.clock();
-    return elements.dirty || now >= this.#dueAt(now);
+    return elements.dirty || now >= this.#dueAt(now) || this.#customs.changed(this.paintings);
   }
 
   /** Lays the elements out and fills `scene` with what they show. */
@@ -93,7 +101,12 @@ export class Stage {
     const now = this.clock();
     this.#pointer.tick(now);
     this.#scrolling.swing(now);
+    this.#customs.tick(now, this.paintings);
     flush();
+    if (this.#redraw(now)) {
+      return;
+    }
+    this.#resized = false;
     this.#place();
     // What a component does once it has its place may change the layout, or show further ones.
     while (this.#mounts.run()) {
@@ -114,9 +127,31 @@ export class Stage {
     this.#pointer.refresh();
     this.#again();
     this.painted = 0;
+    this.paintings += 1;
     this.scene.begin(this.#width, this.#height, this.#scale);
     this.#paint(this.root, 0.0, 0.0, now);
     this.#scrolling.keep();
+  }
+
+  /** When only custom elements show something else, and can do so where they are: true, and all is done. */
+  #redraw(now: f64): bool {
+    const quiet = (): bool => !elements.dirty &&
+      !this.#resized &&
+      elements.wanted === null &&
+      elements.asked.length === 0 &&
+      now < this.#dueWithout(now);
+    if (this.paintings === 0 || !quiet() || !this.#customs.changed(this.paintings)) {
+      return false;
+    }
+    // What moves in one may come under the pointer, and tell somebody.
+    this.#pointer.refresh();
+    flush();
+    if (!quiet() || !this.#customs.redraw(this.paintings)) {
+      return false;
+    }
+    this.painted = 0;
+    this.redraws += 1;
+    return true;
   }
 
   /** What a handler changed shows in this frame. */
@@ -169,6 +204,12 @@ export class Stage {
     const style = elements.style[id];
     if (!t.contents[id] && hasBox(style)) {
       paintBox(s, style, left, top, w, h);
+    }
+    const custom = elements.custom[id];
+    if (custom !== null && !t.contents[id]) {
+      custom.painting = this.paintings;
+      const [scale, radius] = [this.#scale, style.radius];
+      custom.paint({ scene: s, x: left, y: top, width: w, height: h, scale, radius });
     }
     if (elements.isText[id]) {
       const l = t.style[id];
@@ -242,6 +283,11 @@ export class Stage {
   }
 
   #dueAt(now: f64): f64 {
+    return this.#customs.ticks(this.paintings) ? now : this.#dueWithout(now);
+  }
+
+  /** The same without the custom elements that move by themselves. */
+  #dueWithout(now: f64): f64 {
     return Math.min(this.#pointer.due, this.#scrolling.due(now));
   }
 
