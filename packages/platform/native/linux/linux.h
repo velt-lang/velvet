@@ -76,6 +76,7 @@ void vui_portal_read(void);
 int vui_bar_pointer(vui_window *w, double x, double y);
 int vui_bar_button(vui_window *w, int32_t button, int down, double x, double y, int32_t clicks);
 void vui_bar_left(vui_window *w);
-int vui_bar_touch(vui_window *w, int32_t what, double x, double y); // the one finger that is on it
+int vui_bar_touch(vui_window *w, int32_t finger, int32_t what, double x, double y); // `finger`: 0 or more, while it is down
+void vui_bar_closed(vui_window *w);
 
 #endif

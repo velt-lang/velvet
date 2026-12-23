@@ -10,5 +10,7 @@ void vui_told_touch(vui_window *w, int64_t id, int32_t what, double x, double y,
 void vui_touch_cancel(vui_window *w); // all of the window's fingers are the system's now; NULL: every window's
 void vui_touch_forget(vui_window *w); // the window is gone, and nobody is told
 int vui_touching(const vui_window *w); // a finger is down in it
+// Each OS's: no sheet covers the window, its space is shown and no menu is open. A finger begins only then.
+int vui_has_input(const vui_window *w);
 
 #endif

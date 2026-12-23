@@ -65,7 +65,8 @@ enum {
   VUI_TOUCH = 28
 };
 // Every BEGIN is followed by one END, or by one CANCEL: the system took the finger, or the window lost the user's input
-// (it was hidden or minimised, or a menu opened), and what the finger began is to be undone.
+// (it was hidden or minimised, or a menu opened), and what the finger began is to be undone. None begins while a menu is
+// open, a sheet covers the window or its space isn't shown.
 enum { VUI_TOUCH_BEGIN = 1, VUI_TOUCH_MOVE = 2, VUI_TOUCH_END = 3, VUI_TOUCH_CANCEL = 4 };
 // The caret goes there; with VUI_EDIT_SELECT added the selection's end does. Left and right are as seen, words and
 // paragraphs as read. A line is one on the screen, a paragraph goes on to the next \n.

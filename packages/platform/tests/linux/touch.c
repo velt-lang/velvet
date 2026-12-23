@@ -30,7 +30,10 @@ void vui_wayland_pressed(uint32_t serial) { note("serial %u; ", serial); }
 double vui_now(void) { return clock_now; }
 void vui_told_close(vui_window *w) { (void)w; note("close; "); }
 vui_event vui_event_of(vui_window *w, int32_t kind) { return (vui_event){.kind = kind, .window = w}; }
-void vui_push(vui_event e) { if (e.kind == VUI_TITLE_PART) note("over %d %d; ", e.a, e.b); }
+static vui_window second = {.on = &system_of_it.windows, .parts = parts};
+void vui_push(vui_event e) {
+  if (e.kind == VUI_TITLE_PART) note("%sover %d %d; ", e.window == &second ? "second " : "", e.a, e.b);
+}
 void vui_wake(void *context) { (void)context; }
 void vui_told_touch(vui_window *w, int64_t id, int32_t what, double x, double y, double width, int32_t mods) {
   static const char *const names[] = {"?", "begin", "move", "end", "cancel"};
@@ -46,6 +49,7 @@ static void is(int line, const char *what) {
 #define F(n) wl_fixed_from_double(n)
 static void on(int32_t id, double x, double y) { lands(NULL, NULL, 40 + (uint32_t)id, 0, HERE, id, F(x), F(y)); }
 static void to(int32_t id, double x, double y) { moves(NULL, NULL, 0, id, F(x), F(y)); }
+static void cancel_one(int32_t id) { int i = find(id); tell(i, VUI_TOUCH_CANCEL); fingers[i].w = NULL; }
 static void off(int32_t id) { lifts(NULL, NULL, 0, 0, id); }
 
 int main(void) {
@@ -100,6 +104,58 @@ int main(void) {
   on(2, 50, 60);
   cancel(NULL, NULL);
   TOLD("serial 41; over 3 1; serial 42; 2 begin 50,60 wide 0 mods 1; over 0 0; 2 cancel 50,60 wide 0 mods 1; ");
+  // Of two on the bar only the one that came first does something, wherever the other goes.
+  on(1, 10, 10);
+  on(2, 20, 10);
+  to(2, 60, 60);
+  to(2, 20, 10);
+  off(2);
+  on(2, 100, 10);
+  to(2, 150, 10);
+  cancel_one(2);
+  TOLD("serial 41; over 3 1; serial 42; serial 42; ");
+  off(1);
+  TOLD("over 3 0; close; over 0 0; ");
+  clock_now += 5;
+  on(1, 100, 10);
+  on(2, 10, 10);
+  off(2);
+  to(1, 110, 10);
+  TOLD("serial 41; serial 42; drag; ");
+  // It moves the window: a button it comes over is none of its business.
+  to(1, 10, 10);
+  off(1);
+  TOLD("");
+  // Nor does a finger while the mouse holds it.
+  vui_bar_button(&window, 0, 1, 10, 10, 1);
+  on(1, 20, 10);
+  to(1, 60, 60);
+  off(1);
+  TOLD("over 3 1; serial 41; ");
+  vui_bar_button(&window, 0, 0, 10, 10, 1);
+  TOLD("over 3 0; close; ");
+  vui_bar_left(&window);
+  TOLD("over 0 0; ");
+  // Nor the mouse while a finger does; beside the bar it is the program's.
+  on(1, 10, 10);
+  if (!vui_bar_pointer(&window, 100, 10) || vui_bar_pointer(&window, 60, 60)) note("pointer; ");
+  if (!vui_bar_button(&window, 0, 1, 100, 10, 1)) note("button; ");
+  vui_bar_button(&window, 0, 0, 10, 10, 1);
+  vui_bar_left(&window);
+  TOLD("serial 41; over 3 1; ");
+  off(1);
+  TOLD("over 3 0; close; over 0 0; ");
+  // The mouse is over another window's button when a finger comes: that looks as if nobody were there.
+  vui_bar_pointer(&second, 10, 10);
+  on(1, 10, 10);
+  vui_bar_pointer(&second, 20, 10);
+  TOLD("second over 3 0; serial 41; second over 0 0; over 3 1; ");
+  // The window closes under a finger that holds its bar: the next one can hold it.
+  vui_wayland_touch_closed(&window);
+  vui_bar_closed(&window);
+  on(2, 10, 10);
+  off(2);
+  TOLD("serial 42; over 3 1; over 3 0; close; over 0 0; ");
   // The window closes under it.
   on(1, 50, 60);
   vui_wayland_touch_closed(&window);

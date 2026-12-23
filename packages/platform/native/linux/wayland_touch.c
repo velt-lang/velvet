@@ -19,7 +19,7 @@ static int find(int32_t id) {
   return -1;
 }
 static void tell(int i, int32_t what) {
-  if (fingers[i].bar) vui_bar_touch(fingers[i].w, what, fingers[i].x, fingers[i].y);
+  if (fingers[i].bar) vui_bar_touch(fingers[i].w, i, what, fingers[i].x, fingers[i].y);
   else vui_told_touch(fingers[i].w, fingers[i].id, what, fingers[i].x, fingers[i].y, fingers[i].width, vui_wayland_mods());
 }
 static void lands(void *data, struct wl_touch *t, uint32_t serial, uint32_t time, struct wl_surface *s, int32_t id, wl_fixed_t x,
@@ -36,7 +36,7 @@ static void lands(void *data, struct wl_touch *t, uint32_t serial, uint32_t time
   fingers[i].x = wl_fixed_to_double(x);
   fingers[i].y = wl_fixed_to_double(y);
   fingers[i].width = 0;
-  fingers[i].bar = vui_bar_touch(w, VUI_TOUCH_BEGIN, fingers[i].x, fingers[i].y);
+  fingers[i].bar = vui_bar_touch(w, i, VUI_TOUCH_BEGIN, fingers[i].x, fingers[i].y);
   if (!fingers[i].bar) tell(i, VUI_TOUCH_BEGIN);
 }
 static void lifts(void *data, struct wl_touch *t, uint32_t serial, uint32_t time, int32_t id) {

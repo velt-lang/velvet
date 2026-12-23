@@ -28,6 +28,7 @@ void vui_told_touch(vui_window *w, int64_t id, int32_t what, double x, double y,
       push(n, VUI_TOUCH_CANCEL);
       fingers[n].w = NULL;
     }
+    if (!vui_has_input(w)) return;
     for (n = 0; n < FINGERS && fingers[n].w; n++) {
     }
     if (n == FINGERS) return;
