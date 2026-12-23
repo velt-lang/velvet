@@ -109,6 +109,8 @@ void vui_watch_releases(void);
 void vui_watch_interruptions(void);
 void vui_look_again(void);
 void vui_no_menu(void);
+// What the user wants of all programs (wishes.m), as it is when an app begins.
+void vui_wishes_begin(void);
 // The one pointer there is; test.m puts its own in its place while windows are ghosts. (And NSCursor's
 // hide and unhide.)
 typedef struct {

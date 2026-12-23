@@ -40,6 +40,8 @@ static const char *all(void) {
       case VUI_FRAME: add("frame; "); break;
       case VUI_CLIPBOARD: add("clipboard %s; ", e.a ? e.text : "none"); break;
       case VUI_MOVE: add("place %g,%g; ", e.x, e.y); break;
+      case VUI_DARK: add("dark %d; ", e.a); break;
+      case VUI_ACCENT: add("accent %x; ", (unsigned)e.a); break;
       default: break;
     }
   }
@@ -209,6 +211,41 @@ static void the_text(void) {
   HOLDS(is("text 78; "));
 }
 
+// The user's settings, played: for this process a key of its own, gone with it, stands in their place.
+static void set(HKEY at, const wchar_t *key, const wchar_t *name, DWORD value) {
+  RegSetKeyValueW(at, key, name, REG_DWORD, &value, sizeof value);
+}
+static void the_wishes(void) {
+  const wchar_t *apps = L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize";
+  const wchar_t *dwm = L"Software\\Microsoft\\Windows\\DWM";
+  wchar_t name[64];
+  HKEY own;
+  swprintf(name, 64, L"Software\\velvet test %lu", GetCurrentProcessId());
+  if (RegCreateKeyExW(HKEY_CURRENT_USER, name, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &own, NULL)) {
+    printf("no key for the settings\n");
+    wrong = 1;
+    return;
+  }
+  RegOverridePredefKey(HKEY_CURRENT_USER, own);
+  HOLDS(vui_dark() == 0 && vui_accent() == -1); // not set
+  SendMessageW(hwnd, WM_SETTINGCHANGE, 0, 0);
+  all();
+  set(own, apps, L"AppsUseLightTheme", 0);
+  set(own, dwm, L"AccentColor", 0xFFD47800);
+  SendMessageW(hwnd, WM_SETTINGCHANGE, 0, (LPARAM)L"ImmersiveColorSet");
+  HOLDS(is("dark 1; accent 78d4; "));
+  set(own, dwm, L"AccentColor", 0xFF2311E8);
+  SendMessageW(hwnd, WM_DWMCOLORIZATIONCOLORCHANGED, 0, 0);
+  HOLDS(is("accent e81123; "));
+  SendMessageW(hwnd, WM_SETTINGCHANGE, 0, 0); // the same again
+  HOLDS(is(""));
+  RegOverridePredefKey(HKEY_CURRENT_USER, NULL);
+  RegDeleteTreeW(HKEY_CURRENT_USER, name);
+  RegCloseKey(own);
+  SendMessageW(hwnd, WM_SETTINGCHANGE, 0, 0);
+  all();
+}
+
 // Only where nobody's clipboard is at stake: the window station of a service has one of its own.
 static int alone(void) {
   USEROBJECTFLAGS f = {0};
@@ -268,6 +305,7 @@ int main(void) {
   the_size();
   the_title_bar();
   the_text();
+  the_wishes();
   vui_after(20, NULL, too_long, 0);
   vui_run(turn, NULL);
   vui_window_close(w);

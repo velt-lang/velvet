@@ -92,7 +92,8 @@ static LRESULT CALLBACK proc(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
       return 0;
     }
     case WM_SETTINGCHANGE:
-      vui_told_less_motion();
+    case WM_DWMCOLORIZATIONCOLORCHANGED:
+      vui_told_wishes();
       break;
     case WM_ENTERSIZEMOVE:
       w->resizing = 1;

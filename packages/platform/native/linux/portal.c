@@ -1,5 +1,6 @@
 // What the user set for all programs, from the desktop's portal (org.freedesktop.portal.Settings) over D-Bus: whether
-// they want less motion. GNOME and KDE each have a name of their own for it, beside the common one that is newer.
+// they want less motion, dark colours, and which colour is theirs. For less motion GNOME and KDE each have a name of
+// their own, beside the common one that is newer.
 #include <dlfcn.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -41,13 +42,30 @@ enum { RETURN = 2, ERROR = 3, SESSION = 0 }; // kinds of message; the bus
 static const char INTERFACE[] = "org.freedesktop.portal.Settings";
 static const struct { const char *space, *key; } wishes[] = {{"org.freedesktop.appearance", "reduced-motion"},
                                                              {"org.gnome.desktop.interface", "enable-animations"},
-                                                             {"org.kde.kdeglobals.KDE", "AnimationDurationFactor"}};
-enum { WISHES = sizeof wishes / sizeof *wishes };
+                                                             {"org.kde.kdeglobals.KDE", "AnimationDurationFactor"},
+                                                             {"org.freedesktop.appearance", "color-scheme"},
+                                                             {"org.freedesktop.appearance", "accent-color"}};
+enum { COMMON, GNOME, KDE, DARK, ACCENT, WISHES };
 static DBusConnection *bus;
 static int looked;
 static uint32_t asked[WISHES]; // the number of the question; 0: it is answered
-static int less[WISHES] = {-1, -1, -1}; // -1: this desktop doesn't say
+static int less[3] = {-1, -1, -1}; // by COMMON, GNOME and KDE; -1: this desktop doesn't say
+static int dark;
+static int32_t accent = -1;
 
+// Red, green and blue from 0 to 1. Anything else means that the user chose none.
+static int32_t color_of(DBusMessageIter *three) {
+  DBusMessageIter part;
+  int32_t color = 0;
+  x_dbus_message_iter_recurse(three, &part);
+  for (int i = 0; i < 3; i++, x_dbus_message_iter_next(&part)) {
+    double much = -1;
+    if (x_dbus_message_iter_get_arg_type(&part) == 'd') x_dbus_message_iter_get_basic(&part, &much);
+    if (!(much >= 0 && much <= 1)) return -1;
+    color = color << 8 | (int32_t)(much * 255 + 0.5);
+  }
+  return color;
+}
 // A value, out of the variants around it.
 static void learn(int wish, DBusMessageIter *at) {
   DBusMessageIter in = *at;
@@ -59,17 +77,22 @@ static void learn(int wish, DBusMessageIter *at) {
   }
   uint32_t number = 0;
   const char *text = NULL;
-  if (wish == 0 && type == 'u') {
+  if (wish == COMMON && type == 'u') {
     x_dbus_message_iter_get_basic(&in, &number);
     less[wish] = number == 1;
-  } else if (wish == 1 && type == 'b') {
+  } else if (wish == GNOME && type == 'b') {
     x_dbus_message_iter_get_basic(&in, &number);
     less[wish] = !number;
-  } else if (wish == 2 && type == 's') {
+  } else if (wish == KDE && type == 's') {
     x_dbus_message_iter_get_basic(&in, &text);
     char *end;
     double factor = strtod(text, &end);
     less[wish] = end != text && factor == 0;
+  } else if (wish == DARK && type == 'u') {
+    x_dbus_message_iter_get_basic(&in, &number);
+    dark = number == 1; // 2: light, 0: as the program likes
+  } else if (wish == ACCENT && type == 'r') {
+    accent = color_of(&in);
   }
 }
 static void take(DBusMessage *m) {
@@ -143,8 +166,16 @@ static void ask(void) {
 int32_t vui_os_less_motion(void) {
   if (!looked) ask();
   // The common name knows best where there is one.
-  if (less[0] >= 0) return less[0];
-  return less[1] == 1 || less[2] == 1;
+  if (less[COMMON] >= 0) return less[COMMON];
+  return less[GNOME] == 1 || less[KDE] == 1;
+}
+int32_t vui_os_dark(void) {
+  if (!looked) ask();
+  return dark;
+}
+int32_t vui_os_accent(void) {
+  if (!looked) ask();
+  return accent;
 }
 int vui_portal_fd(void) {
   int fd = -1;
@@ -153,5 +184,5 @@ int vui_portal_fd(void) {
 }
 void vui_portal_read(void) {
   take_all(0);
-  vui_told_less_motion();
+  vui_told_wishes();
 }

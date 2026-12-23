@@ -375,15 +375,15 @@ const char *vui_test_resize_times(void) { return times ? times.UTF8String : ""; 
 // source: at a key it makes the calls it was given.
 @interface VuiTestInput : NSTextInputContext {
  @public
-  NSMutableArray<void (^)(id<NSTextInputClient>)> *calls;
+  NSMutableArray<void (^)(id<NSTextInputClient>, NSEvent *)> *calls;
 }
 @end
 @implementation VuiTestInput
 - (BOOL)handleEvent:(NSEvent *)e {
   NSArray *now = [[calls copy] autorelease];
   [calls removeAllObjects];
-  for (void (^call)(id<NSTextInputClient>) in now) {
-    call(self.client);
+  for (void (^call)(id<NSTextInputClient>, NSEvent *) in now) {
+    call(self.client, e);
   }
   return YES;
 }
@@ -424,7 +424,7 @@ void vui_test_ime(vui_window *w, int32_t call, const char *text, int64_t from, i
                      range:range_of(clause_from, clause_to)];
     }
     NSRange replace = range_of(replace_from, replace_to);
-    [ime->calls addObject:[[^(id<NSTextInputClient> client) {
+    [ime->calls addObject:[[^(id<NSTextInputClient> client, NSEvent *e) {
       switch (call) {
         case 0:
           [client setMarkedText:clause_from < 0 ? (id)s : styled
@@ -439,7 +439,6 @@ void vui_test_ime(vui_window *w, int32_t call, const char *text, int64_t from, i
           break;
         default: {
           // None named: what AppKit makes of the key. Of those that come here so it is Return or Escape (53).
-          NSEvent *e = NSApp.currentEvent;
           BOOL escape = e.type == NSEventTypeKeyDown && e.keyCode == 53;
           SEL own = escape ? @selector(cancelOperation:) : @selector(insertNewline:);
           [client doCommandBySelector:s.length ? NSSelectorFromString(s) : own];

@@ -52,11 +52,7 @@ static void set_clipboard(const char *text) {
   free(clip);
   clip = text ? strcpy(malloc(strlen(text) + 1), text) : NULL;
 }
-static void told(vui_window *w, int32_t n) {
-  (void)w; (void)n;
-  vui_told_clipboard(&vui_ghosts, clip);
-}
-static void ask_clipboard(vui_window *w) { vui_after(0, w, told, 0); }
+static void ask_clipboard(vui_window *w) { vui_told_clipboard(w->on, clip); }
 
 const vui_system vui_ghosts = {.open = open, .close = close, .show = show, .focus = focus, .title = nothing,
                                .size = size, .limits = nothing, .place = place, .full = full, .drag = nothing,
