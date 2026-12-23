@@ -2,6 +2,7 @@
 #include <dlfcn.h>
 #include <stddef.h>
 #include <stdlib.h>
+#include <time.h>
 
 #include "../gpu.h"
 #include "../os.h"
@@ -72,4 +73,9 @@ void *vgpu_test_layer(void) {
   h->window = window(display, root(display), 0, 0, 8, 8, 0, 0, 0);
   sync(display, 0);
   return h;
+}
+
+void vgpu_os_nap(void) {
+  struct timespec t = {0, 100000};
+  nanosleep(&t, NULL);
 }

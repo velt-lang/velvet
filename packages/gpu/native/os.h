@@ -21,6 +21,8 @@ WGPUSurface vgpu_os_surface(const vgpu_functions *w, WGPUInstance instance, void
 int32_t vgpu_os_one_surface(void);
 // Whether a surface of this window can be sized now; 0: no, and the reason in `why`. (wgpu ends the process.)
 int32_t vgpu_os_presentable(void *handle, char *why, size_t size);
+// Waits about 0.1 ms, never much less: how often a wait looks is what its patience is counted in.
+void vgpu_os_nap(void);
 // After wgpu has sized it: what wgpu leaves in a way we don't want.
 void vgpu_os_configured(void *handle);
 // The bytes of GPU memory the process holds; 0: the OS doesn't say. `metal`: the device's, NULL where it isn't Metal's.

@@ -3,6 +3,7 @@
 #import <Metal/Metal.h>
 #import <QuartzCore/QuartzCore.h>
 #include <dlfcn.h>
+#include <time.h>
 
 #include "../gpu.h"
 #include "../os.h"
@@ -43,3 +44,8 @@ void vgpu_os_configured(void *layer) { ((CAMetalLayer *)layer).allowsNextDrawabl
 
 void *vgpu_test_layer(void) { return [[CAMetalLayer alloc] init]; }
 int32_t vgpu_test_gives_up(void *layer) { return ((CAMetalLayer *)layer).allowsNextDrawableTimeout; }
+
+void vgpu_os_nap(void) {
+  struct timespec t = {0, 100000};
+  nanosleep(&t, NULL);
+}
