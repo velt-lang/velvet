@@ -55,6 +55,11 @@ enum { VSND_SEAM = 6 };
 int32_t vsnd_mix_out(vsnd_mixer *m, int32_t turn, float seam[VSND_SEAM], float *out, int64_t frames);
 // How many frames were given out so far.
 int64_t vsnd_time(vsnd_mixer *m);
+// The last `frames` given out, both channels, but for the newest `back`: whole and in order, whoever mixes
+// meanwhile. Before the first, and since an output was stopped, there is silence. The mixer keeps
+// VSND_KEPT frames, and `back` goes no further than that allows. Never holds the audio thread up.
+enum { VSND_KEPT = 16384, VSND_KEPT_MOST = 8192 };
+void vsnd_recent(vsnd_mixer *m, float *out, int64_t frames, int64_t back);
 int32_t vsnd_playing(vsnd_mixer *m);
 // How often a stream had not enough written.
 int64_t vsnd_starved(vsnd_mixer *m);

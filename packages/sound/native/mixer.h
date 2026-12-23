@@ -7,6 +7,8 @@
 // - What can change while it plays is atomic: the audio thread takes the newest at each block. Nothing
 //   queues up, so nothing can overflow while no device runs. What belongs together is a `letter`.
 // - A stream is a ring with one writer and one reader, each with a count of its own.
+// - What was given out is kept in a ring that is written over, whoever reads it: `keeping` is raised before a
+//   frame is touched and `kept` after, so a reader knows by the first whether what it copied was still whole.
 #ifndef VSND_MIXER_H
 #define VSND_MIXER_H
 
@@ -127,6 +129,9 @@ struct vsnd_mixer {
   int32_t left, primed;
   float out[VSND_BLOCK * 2], ahead[VSND_BLOCK * 2];
   float need, limit; // of `ahead`; at the seam before it
+  // What was given out last, and how many frames in all: those begun, and those done.
+  _Atomic int64_t keeping, kept;
+  _Atomic float recent[VSND_KEPT * 2];
   int32_t count;
   voice voices[];
 };
@@ -136,6 +141,17 @@ static inline float get(const _Atomic float *p) {
 }
 static inline void put(_Atomic float *p, double v) {
   atomic_store_explicit(p, (float)v, memory_order_relaxed);
+}
+
+// Whoever has `busy`: at most VSND_KEPT frames, given out now. NULL: silence.
+static inline void keep(vsnd_mixer *m, const float *out, int64_t frames) {
+  const int64_t at = atomic_load_explicit(&m->kept, memory_order_relaxed);
+  atomic_store_explicit(&m->keeping, at + frames, memory_order_relaxed);
+  atomic_thread_fence(memory_order_release);
+  for (int64_t i = 0; i < frames * 2; i++) {
+    put(&m->recent[(at * 2 + i) & (VSND_KEPT * 2 - 1)], out ? out[i] : 0);
+  }
+  atomic_store_explicit(&m->kept, at + frames, memory_order_release);
 }
 
 static inline void post(letter *l, const double *f, int n) {

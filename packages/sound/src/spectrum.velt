@@ -1,0 +1,175 @@
+// sound (internal): `Spectrum`, how loud what is heard now is, in all and from low to high.
+
+import { Mixer } from "./mixer";
+
+/** Samples looked at: 43 ms. More would part low notes better, and be late for a drum. */
+const SIZE: i64 = 2048;
+const HALF: i64 = 1024;
+const N: f64 = 2048.0;
+const RATE: f64 = 48000.0;
+const BANDS: i64 = 24;
+const LOWEST: f64 = 40.0;
+const HIGHEST: f64 = 16000.0;
+/** So many decibels below full scale is 0. */
+const DEPTH: f64 = 60.0;
+/** How many steps of the transform one tone fills, by the window's shape. */
+const SPREAD: f64 = 1.5;
+
+/**
+ * What music looks like now: 24 bands from 40 Hz to 16 kHz, each as wide for the ear (some 4 half tones),
+ * and how loud all of it is. Make one, and at each frame:
+ *
+ *     const spectrum = new Spectrum(mixer);
+ *     spectrum.look();
+ *     spectrum.bands.map((height, i) => <view key={i} style={{ height: height as f64 * 40.0 }} />)
+ *
+ * Every number is on a scale of decibels: 1 is as loud as can be, 0 is 60 dB below that or less, silence. A tone
+ * reads the same in whichever band it is, and noise with as much in each octave, as music about has, is even.
+ * The lowest five bands (up to 140 Hz) move together: 43 ms are looked at, in which so few waves of a low note
+ * fit that its pitch can't be told closer. Looking at more would part them, and show a drum when it is over.
+ *
+ * It jumps as the music does: let what you show fall slowly by yourself. `look` allocates nothing.
+ */
+export class Spectrum {
+  readonly #mixer: Mixer;
+  readonly #samples: f32[] = new Array<f32>(SIZE * 2).fill(0.0);
+  readonly #window: f64[] = [];
+  /** The transform's: left is the real part and right the imaginary one, so one does for both. */
+  readonly #re: f64[] = new Array<f64>(SIZE).fill(0.0);
+  readonly #im: f64[] = new Array<f64>(SIZE).fill(0.0);
+  readonly #cos: f64[] = [];
+  readonly #sin: f64[] = [];
+  /** Where each band begins, in steps of the transform, and where the last ends. */
+  readonly #edges: f64[] = [];
+  readonly #bands: f32[] = new Array<f32>(BANDS).fill(0.0);
+  #loudness: f64 = 0.0;
+
+  constructor(mixer: Mixer) {
+    this.#mixer = mixer;
+    for (let i: i64 = 0; i < SIZE; i++) {
+      this.#window.push(0.5 - 0.5 * Math.cos(turns(i)));
+    }
+    for (let i: i64 = 0; i < HALF; i++) {
+      this.#cos.push(Math.cos(turns(i)));
+      this.#sin.push(-Math.sin(turns(i)));
+    }
+    for (let i: i64 = 0; i <= BANDS; i++) {
+      const pitch = LOWEST * Math.pow(HIGHEST / LOWEST, (i as f64) / (BANDS as f64));
+      this.#edges.push(pitch / RATE * N);
+    }
+  }
+
+  /** From low to high, 0 to 1 each, as of the last `look`: always the same array. */
+  get bands(): readonly f32[] {
+    return this.#bands;
+  }
+
+  /** How loud all of it is, 0 to 1, as of the last `look`: a tone as loud as can be is 1. */
+  get loudness(): f64 {
+    return this.#loudness;
+  }
+
+  /** Takes what is heard now. */
+  look(): void {
+    // Each by itself: a pair of fields taken at once is an array made for it.
+    const re = this.#re;
+    const im = this.#im;
+    const window = this.#window;
+    const samples = this.#samples;
+    // What is heard now belongs in the middle, where the window looks closest.
+    this.#mixer.hear(samples, N / 2.0 / RATE);
+    let sum = 0.0;
+    for (let i: i64 = 0; i < SIZE; i++) {
+      const [l, r] = [samples[i * 2] as f64 * window[i], samples[i * 2 + 1] as f64 * window[i]];
+      re[i] = l;
+      im[i] = r;
+      sum += l * l + r * r;
+    }
+    this.#loudness = level(sum * 8.0 / (3.0 * N));
+    let first: i64 = 0;
+    while (this.#edges[first + 1] - this.#edges[first] < SPREAD) {
+      const middle = (this.#edges[first] + this.#edges[first + 1]) / 2.0;
+      const both = powerAt(re, im, middle);
+      this.#bands[first] = level(both * 8.0 / (N * N)) as f32;
+      first += 1;
+    }
+    transform(re, im, this.#cos, this.#sin);
+    for (let b = first; b < BANDS; b++) {
+      const from = this.#edges[b];
+      const to = this.#edges[b + 1];
+      let power = 0.0;
+      // Step `k` stands for what is from half a step below to half a step above it.
+      const last = Math.floor(to + 0.5) as i64;
+      for (let k = Math.floor(from + 0.5) as i64; k <= last; k++) {
+        const at = k as f64;
+        const part = Math.min(to, at + 0.5) - Math.max(from, at - 0.5);
+        const m = SIZE - k;
+        power += part * (re[k] * re[k] + im[k] * im[k] + re[m] * re[m] + im[m] * im[m]);
+      }
+      this.#bands[b] = level(power * 4.0 / (N * N * SPREAD)) as f32;
+    }
+  }
+}
+
+function turns(i: i64): f64 {
+  return 2.0 * Math.PI * (i as f64) / N;
+}
+
+/** A power, 1 that of a tone as loud as can be, on the scale of what is shown. */
+function level(power: f64): f64 {
+  return power > 0.0 ? Math.min(1.0, Math.max(0.0, 1.0 + 10.0 * Math.log10(power) / DEPTH)) : 0.0;
+}
+
+/** How much of the tone of `step`, which may lie between two steps of the transform, is in `x` and `y`. */
+function powerAt(x: readonly f64[], y: readonly f64[], step: f64): f64 {
+  const twice = 2.0 * Math.cos(2.0 * Math.PI * step / N);
+  // The last value of each, and the one before it. Both in one loop: each step waits for the last one.
+  let a = 0.0;
+  let b = 0.0;
+  let c = 0.0;
+  let d = 0.0;
+  for (let i: i64 = 0; i < SIZE; i++) {
+    const e = x[i] + twice * a - b;
+    b = a;
+    a = e;
+    const f = y[i] + twice * c - d;
+    d = c;
+    c = f;
+  }
+  return a * a + b * b - twice * a * b + (c * c + d * d - twice * c * d);
+}
+
+/** Fourier's, in place. */
+function transform(re: f64[], im: f64[], cos: readonly f64[], sin: readonly f64[]): void {
+  let j: i64 = 0;
+  for (let i: i64 = 1; i < SIZE; i++) {
+    let bit = HALF;
+    while ((j & bit) !== 0) {
+      j -= bit;
+      bit >>= 1;
+    }
+    j += bit;
+    if (i < j) {
+      const [r, m] = [re[i], im[i]];
+      re[i] = re[j];
+      im[i] = im[j];
+      re[j] = r;
+      im[j] = m;
+    }
+  }
+  let stride = HALF;
+  for (let half: i64 = 1; half < SIZE; half *= 2) {
+    for (let k: i64 = 0; k < half; k++) {
+      const [c, s] = [cos[k * stride], sin[k * stride]];
+      for (let a = k; a < SIZE; a += half * 2) {
+        const b = a + half;
+        const [r, m] = [re[b] * c - im[b] * s, re[b] * s + im[b] * c];
+        re[b] = re[a] - r;
+        im[b] = im[a] - m;
+        re[a] += r;
+        im[a] += m;
+      }
+    }
+    stride >>= 1;
+  }
+}
