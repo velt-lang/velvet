@@ -43,7 +43,8 @@ async function main() {
 ## State
 
 Early, and moving fast: names change without notice, and nothing is released yet. It runs on **macOS with an Apple chip**.
-Windows and Linux are being started; the code for each system is kept apart in `native/<os>` folders.
+**Linux** builds, and all but text, pictures, sound and input methods passes its tests, on Vulkan; a window comes next.
+**Windows** has begun. The code for each system is kept apart in `native/<os>` folders.
 
 | Part | Package | State |
 |---|---|---|
@@ -55,7 +56,8 @@ Windows and Linux are being started; the code for each system is kept apart in `
 | Input for games, gamepads, sound | `game`, `sound` | works |
 | Physics: boxes, balls, joints, a character that walks and jumps | `physics` | works |
 | *Lamplight*, a small game (the picture above) | `apps/game` | to be played |
-| Transforms, motion, menus and dialogs, text input, 3D as elements in TSX | | on their way |
+| Transforms, blur and glass, springs and transitions | `core`, `scene` | works |
+| Menus and dialogs, text input, 3D as elements in TSX | | on their way |
 | Component kit, showcase, accessibility, developer tools | | planned |
 
 Speed is measured, not hoped for: `apps/bench` has the pages and `docs/epics` the goals. Best so far, on an Apple M4 that was busy
