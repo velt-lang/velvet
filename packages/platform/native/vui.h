@@ -198,6 +198,8 @@ double vui_window_y(vui_window *w);
 void vui_window_set_position(vui_window *w, double x, double y);
 // Shows it in front of the app's others, without the keyboard, or hides it.
 void vui_window_set_visible(vui_window *w, int32_t visible);
+// 0 while it is minimised too. Not when the user did that on Wayland, where nobody tells the program: it counts as
+// visible, and only gets no frames.
 int32_t vui_window_visible(vui_window *w);
 // To the Dock or the task bar, as by its own button; showing it brings it back. Nothing happens while it is hidden, nor
 // where the system has no such place or keeps a window in full screen where it is (macOS).
