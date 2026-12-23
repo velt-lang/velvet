@@ -1,0 +1,231 @@
+// core (internal): `Scroller`, where one scrolling element is scrolled to, how far it can go, and how it
+// gives beyond its ends.
+
+import { NONE } from "veltui-layout";
+import { elements, Place } from "./element";
+
+/**
+ * Beyond an end the content follows the fingers this many times slower, and swings back as fast as this
+ * says: the numbers WebKit has for the Mac, so it feels as Safari does.
+ */
+const STIFF: f64 = 20.0;
+const PERIOD: f64 = 1.6;
+const AMPLITUDE: f64 = 0.31;
+/** A pull (points) smaller than this is over. */
+const RESTING: f64 = 0.5;
+/** So many elements after the one that is kept in place are remembered too: it may be gone. */
+const SPARE: i64 = 8;
+
+/** One axis of a scroller. Its numbers are points; more is further right or down. */
+export class Axis {
+  /** The style says that it scrolls this way. */
+  on: bool = false;
+  /** How much of the content is before the box: 0 to `most`. */
+  at: f64 = 0.0;
+  /** As of the last layout. */
+  most: f64 = 0.0;
+  /** The box's size, and the content's. */
+  view: f64 = 0.0;
+  /** What `onScroll` was told last. */
+  told: f64 = 0.0;
+  /** How far it is pulled beyond an end: below 0 before the start. */
+  pull: f64 = 0.0;
+  /** The pull when it was let go, how fast it went then (points a second), and when; -1: it isn't. */
+  #from: f64 = 0.0;
+  #speed: f64 = 0.0;
+  #since: f64 = -1.0;
+
+  /** Is there more to see in the direction of `by`? */
+  can(by: f64): bool {
+    return this.on && (this.pull !== 0.0 || (by > 0.0 ? this.at < this.most : this.at > 0.0));
+  }
+
+  /** What is painted and hit at the box's edge. */
+  get shown(): f64 {
+    return this.at + this.pull;
+  }
+
+  /** To `to`, or as near as it can. */
+  go(to: f64): void {
+    this.at = Math.max(0.0, Math.min(to, this.most));
+  }
+
+  /** The fingers moved it by `by`. */
+  drag(by: f64): void {
+    this.#since = -1.0;
+    // Beyond an end it goes slower, and on the way back as slowly until it is there.
+    let left = by;
+    if (this.pull !== 0.0) {
+      const pulled = this.pull * STIFF + by;
+      if (pulled > 0.0 === this.pull > 0.0 && pulled !== 0.0) {
+        this.pull = pulled / STIFF;
+        return;
+      }
+      this.pull = 0.0;
+      left = pulled;
+    }
+    const to = this.at + left;
+    this.go(to);
+    this.pull = (to - this.at) / STIFF;
+  }
+
+  /** The OS moves it by `by` after the fingers let go; true when that ends here, at an end. */
+  glide(by: f64, speed: f64, now: f64): bool {
+    const to = this.at + by;
+    this.go(to);
+    if (to === this.at || this.most === 0.0) {
+      return false;
+    }
+    this.release(speed, now);
+    return true;
+  }
+
+  /** Lets go of it: from its pull, at that speed, it swings back. */
+  release(speed: f64, now: f64): void {
+    if (this.pull !== 0.0 || speed !== 0.0) {
+      this.#from = this.pull;
+      this.#speed = speed;
+      this.#since = now;
+    }
+  }
+
+  get swinging(): bool {
+    return this.#since >= 0.0;
+  }
+
+  swing(now: f64): void {
+    if (!this.swinging) {
+      return;
+    }
+    const t = now - this.#since;
+    const pull = (this.#from + this.#speed * t * AMPLITUDE) * Math.exp(-t * STIFF / PERIOD);
+    // (At its start one that came at a speed isn't pulled yet.)
+    if (Math.abs(pull) < RESTING && t > 0.05) {
+      this.#since = -1.0;
+      this.pull = 0.0;
+    } else {
+      this.pull = pull;
+    }
+  }
+}
+
+/** An element that is to stay where it is seen, and where it was in the content. */
+type Anchor = { readonly place: Place; readonly at: f64 };
+
+/** Who puts something in its place in a scroller, in place of what `Scroller.settle` does (`List`). */
+export type Arrange = (s: Scroller) => bool;
+
+export class Scroller {
+  readonly place: Place;
+  readonly x: Axis = new Axis();
+  readonly y: Axis = new Axis();
+  /** When it was scrolled last, or its bars were in use: then they show. */
+  used: f64 = -Infinity;
+  /** How much of the bars was to be seen in the last frame: 0 to 1. */
+  strength: f64 = 0.0;
+  /**
+   * Called after each layout and scroll: true when something is to be laid out again. (It mustn't hold this
+   * object: that would be a cycle.)
+   */
+  arrange: Arrange | null = null;
+  /** What is seen first, along the axis it scrolls; the innermost first, then those to take its place. */
+  #anchors: Anchor[] = [];
+
+  constructor(place: Place) {
+    this.place = place;
+  }
+
+  get alive(): bool {
+    return elements.alive(this.place);
+  }
+
+  /** The axis that what is seen is kept in place along. */
+  get #main(): Axis {
+    return this.y.on ? this.y : this.x;
+  }
+
+  /** How large the content is, and so how far it goes. */
+  measure(): void {
+    const [t, id] = [elements.tree, this.place.id];
+    const inside = elements.extents.inside(elements, id);
+    const [x, y] = [this.x, this.y];
+    x.view = t.width[id];
+    y.view = t.height[id];
+    x.most = x.on ? Math.max(0.0, Math.max(t.contentWidth[id], inside.right) - x.view) : 0.0;
+    y.most = y.on ? Math.max(0.0, Math.max(t.contentHeight[id], inside.bottom) - y.view) : 0.0;
+  }
+
+  /** After a layout: what was seen is where it was, whatever changed before it. */
+  settle(): void {
+    this.measure();
+    const axis = this.#main;
+    let by = 0.0;
+    if (axis.at > 0.0) {
+      const a = this.#anchors.find((a) => elements.alive(a.place) && this.#holds(a.place.id));
+      by = a === undefined ? 0.0 : this.#startOf(a.place.id) - a.at;
+    }
+    this.x.go(this.x.at);
+    this.y.go(this.y.at);
+    axis.go(axis.at + by);
+  }
+
+  #holds(id: i32): bool {
+    let n = id;
+    while (n !== NONE && n !== this.place.id) {
+      n = elements.tree.parent[n];
+    }
+    return n !== NONE;
+  }
+
+  /** Where `id`, something in this, starts in the content. */
+  #startOf(id: i32): f64 {
+    const t = elements.tree;
+    const places = this.y.on ? t.y : t.x;
+    let at = 0.0;
+    for (let n = id; n !== this.place.id; n = t.parent[n]) {
+      at += places[n];
+    }
+    return at;
+  }
+
+  /** Remembers what is seen first now, for the next `settle`. */
+  keep(): void {
+    this.#anchors = [];
+    if (this.arrange === null && this.#main.at > 0.0) {
+      this.#keep(this.place.id, 0.0);
+    }
+  }
+
+  /** The first in `id`, which starts at `start`, that isn't wholly before what is seen. */
+  #keep(id: i32, start: f64): void {
+    const [t, line, down] = [elements.tree, this.#main.at, this.y.on];
+    let c = t.first[id];
+    const blocks = elements.extents.blocks(id);
+    if (blocks !== null) {
+      c = blocks.firstPast(line - start, down);
+    }
+    while (c !== NONE) {
+      if (!elements.away[c] && !t.style[c].absolute) {
+        const edges = elements.extents.around(elements, c);
+        const end = down ? edges.bottom : edges.right;
+        if (start + end > line) {
+          break;
+        }
+      }
+      c = t.next[c];
+    }
+    if (c === NONE) {
+      return;
+    }
+    const at = start + (down ? t.y[c] : t.x[c]);
+    if ((at < line || t.contents[c]) && !elements.isText[c] && !elements.cuts(c)) {
+      this.#keep(c, at);
+    }
+    for (let i: i64 = 0; c !== NONE && i < SPARE; i++) {
+      if (!t.contents[c] && !elements.away[c] && !t.style[c].absolute) {
+        this.#anchors.push({ place: elements.named(c), at: start + (down ? t.y[c] : t.x[c]) });
+      }
+      c = t.next[c];
+    }
+  }
+}
