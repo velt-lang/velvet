@@ -4,8 +4,8 @@ import {
   computed,
   effect,
   flush,
-  hold,
-  letGo,
+  keeping,
+  Kept,
   liveNodes,
   scope,
   Signal,
@@ -13,10 +13,17 @@ import {
   untrack,
   View,
 } from "../src/lib";
-import { compared } from "../src/object";
+import { compared, remembered } from "../src/contents";
 import { describe, expect, it } from "velt/test";
 
 type Item = { id: i64; done: bool };
+type Ring = { n: i64; next: Ring | null };
+
+enum Mode {
+  Off,
+  On,
+}
+
 type State = {
   count: i64;
   name: string;
@@ -69,10 +76,11 @@ function within(fn: () => void): void {
   s.dispose();
   flush();
   expect(liveNodes()).toBe(before);
+  expect(remembered()).toBe(0);
 }
 
 describe("an object signal", () => {
-  it("tells only the readers of the field that changed, however deep", () => {
+  it("tells only the readers of the field that changed, or of what is in it, however deep", () => {
     within(() => {
       const s = signal(fresh());
       tell("count", () => `${s.count}`);
@@ -85,10 +93,10 @@ describe("an object signal", () => {
       expect(took()).toBe("count:2");
       s.a.b++;
       flush();
-      expect(took()).toBe("b:2");
+      expect(took()).toBe("b:2 d:x");
       s.a.c.d = "y";
       flush();
-      expect(took()).toBe("d:y");
+      expect(took()).toBe("b:2 d:y");
       s.a.c.d = "y";
       s.name = "nobody reads it";
       expect(flush()).toBe(0);
@@ -98,7 +106,7 @@ describe("an object signal", () => {
       expect(took()).toBe("b:2 d:z");
       s.a.c.d = "w";
       flush();
-      expect(took()).toBe("d:w");
+      expect(took()).toBe("b:2 d:w");
     });
   });
 
@@ -113,6 +121,196 @@ describe("an object signal", () => {
       s.$set(next);
       flush();
       expect(took()).toBe("name:bo");
+    });
+  });
+
+  it("`$set` leaves out what the new one has not", () => {
+    within(() => {
+      const s = signal<{ a: i64; b?: string }>({ a: 1, b: "x" });
+      tell("b", () => s.b ?? "none");
+      took();
+      s.$set({ a: 2 });
+      flush();
+      expect(took()).toBe("b:none");
+      expect(Object.keys(s).join()).toBe("a");
+    });
+  });
+
+  it("every field of any shape can be set, again and again", () => {
+    within(() => {
+      type Two = "x" | "y";
+      const one = signal<{ a: Two }>({ a: "x" });
+      const numbers = signal<{ a: i64; b: i64 }>({ a: 1, b: 2 });
+      const texts = signal<{ a: string; b: string }>({ a: "1", b: "2" });
+      const flags = signal<{ a: bool; b: bool }>({ a: false, b: false });
+      const kinds = signal<{ a: Two; b: Two; c?: Two }>({ a: "x", b: "x" });
+      const lists = signal<{ a: i64[]; b: i64[] }>({ a: [1], b: [2] });
+      const maybe = signal<{ a?: string; b?: string }>({});
+      const mixed = signal<{ n: i32; f: f64; t: string | null; u: string | i64; i: Item }>({
+        n: 1,
+        f: 1.5,
+        t: null,
+        u: "u",
+        i: { id: 1, done: false },
+      });
+      tell("one", () => one.a);
+      took();
+      for (let i: i64 = 1; i <= 6; i++) {
+        const to: Two = i % 2 === 0 ? "x" : "y";
+        one.a = to;
+        numbers.b = i * 2;
+        numbers.a = i;
+        texts.b = `b${i}`;
+        texts.a = `a${i}`;
+        flags.b = i % 2 === 0;
+        flags.a = i % 2 === 1;
+        kinds.b = to;
+        kinds.a = to;
+        kinds.c = to;
+        lists.a = [i, i];
+        lists.b = lists.a;
+        maybe.b = `b${i}`;
+        maybe.a = `a${i}`;
+        mixed.i = { id: i, done: true };
+        mixed.u = i;
+        mixed.t = i % 2 === 0 ? null : "t";
+        mixed.f = 0.5;
+        mixed.n = 7;
+        flush();
+        expect(took()).toBe(`one:${to}`);
+        expect([one.a, kinds.a, kinds.b, kinds.c ?? "-"].join("")).toBe(`${to}${to}${to}${to}`);
+        expect([numbers.a, numbers.b, lists.a[1], lists.b[0]]).toEqual([i, i * 2, i, i]);
+        expect([texts.a, texts.b, maybe.a ?? "", maybe.b ?? ""].join()).toBe(
+          `a${i},b${i},a${i},b${i}`,
+        );
+        expect([flags.a, flags.b]).toEqual([i % 2 === 1, i % 2 === 0]);
+        expect(`${mixed.i.id} ${mixed.u} ${mixed.t ?? "-"} ${mixed.f} ${mixed.n}`).toBe(
+          `${i} ${i} ${i % 2 === 0 ? "-" : "t"} 0.5 7`,
+        );
+      }
+    });
+  });
+
+  it("a field of a literal type can be set, at the top and further in", () => {
+    within(() => {
+      type Filter = "all" | "done";
+      const s = signal<{ filter: Filter; size?: "s" | "l"; in: { filter: Filter } }>({
+        filter: "all",
+        in: { filter: "all" },
+      });
+      tell("filter", () => `${s.filter} ${s.size ?? "-"} ${s.in.filter}`);
+      took();
+      s.filter = "done";
+      s.size = "l";
+      s.in.filter = "done";
+      flush();
+      expect(took()).toBe("filter:done l done");
+    });
+  });
+
+  it("what is in it can be spread, copied and compared", () => {
+    within(() => {
+      const s = signal(fresh());
+      tell("items", () => s.items.map((i) => `${i.id}${i.done}`).join());
+      took();
+      const first = s.items[0];
+      s.items = s.items.map((i) => i.id === 1 ? { ...i, done: true } : i);
+      flush();
+      expect(took()).toBe("items:1true,2false");
+      expect(first.done).toBe(false);
+      const mine: Item = { id: 7, done: false };
+      s.chosen = mine;
+      flush();
+      s.items.push(mine);
+      flush();
+      expect(s.items[2] === mine && s.chosen === mine).toBe(true);
+      took();
+      const text = JSON.stringify(s.items);
+      expect(text).toBe('[{"id":1,"done":true},{"id":2,"done":false},{"id":7,"done":false}]');
+    });
+  });
+
+  it("an enum in an object of a list is followed", () => {
+    within(() => {
+      type Lamp = { mode: Mode; name: string | null };
+      const s = signal<Lamp[]>([{ mode: Mode.Off, name: null }]);
+      tell("on", () => `${s.value[0].mode === Mode.On} ${s.value[0].name}`);
+      took();
+      s.value[0] = { ...s.value[0], mode: Mode.On };
+      flush();
+      expect(took()).toBe("on:true null");
+      s.value[0].name = "desk";
+      flush();
+      expect(took()).toBe("on:true desk");
+      s.value[0] = { ...s.value[0], mode: Mode.Off };
+      flush();
+      expect(took()).toBe("on:false desk");
+    });
+  });
+
+  it("an enum as a field of the signal itself is refused, with what to do", () => {
+    type Look = { mode: Mode; note?: string; size: string | undefined };
+    expect(() => signal<Look>({ mode: Mode.Off, size: undefined })).toThrow('"mode" is an enum');
+    expect(signal<{ a: string | undefined }>({ a: undefined }).a === undefined).toBe(true);
+  });
+
+  it("an object signal in another is followed by its own fields", () => {
+    within(() => {
+      const inner = signal<{ a: i64; b: i64 }>({ a: 1, b: 2 });
+      const s = signal<{ list: { a: i64; b: i64 }[] }>({ list: [inner] });
+      tell("a", () => `${s.list[0].a}`);
+      took();
+      inner.b = 3;
+      expect(flush()).toBe(0);
+      inner.a = 3;
+      flush();
+      expect(took()).toBe("a:3");
+    });
+  });
+
+  it("an object that contains itself is no endless walk", () => {
+    within(() => {
+      const ring: Ring = { n: 1, next: { n: 2, next: null } };
+      const second = ring.next;
+      if (second !== null) {
+        second.next = ring;
+      }
+      const s = signal<{ ring: Ring | null }>({ ring });
+      tell("n", () => `${s.ring?.n}${s.ring?.next?.n}`);
+      took();
+      ring.n = 5;
+      flush();
+      expect(took()).toBe("n:52");
+      if (second !== null) {
+        second.n = 6;
+      }
+      flush();
+      expect(took()).toBe("n:56");
+      ring.next = null;
+    });
+  });
+
+  it("changed from a timer by a variable a setup kept: the setup's effects hear of it", () => {
+    within(() => {
+      const s = signal(fresh());
+      const kept = new Kept();
+      let d = "";
+      const change = keeping(kept, () => {
+        tell("early", () => `${s.count}`);
+        const c = s.a.c;
+        tell("late", () => c.d);
+        const long = computed(() => c.d + c.d);
+        tell("long", () => long.value);
+        return () => {
+          c.d = "z";
+          d = long.value;
+        };
+      });
+      took();
+      change();
+      expect(d).toBe("zz");
+      flush();
+      expect(took()).toBe("late:z long:zz");
     });
   });
 
@@ -139,6 +337,7 @@ describe("an object signal", () => {
       s.chosen.done = true;
       flush();
       expect(took()).toBe("chosen:true first:true");
+      // The fields themselves changed too, so each is told once.
       const mine: Item = { id: 9, done: false };
       s.items = [mine];
       s.chosen = mine;
@@ -147,6 +346,27 @@ describe("an object signal", () => {
       s.items[0].done = true;
       flush();
       expect(took()).toBe("chosen:true first:true");
+    });
+  });
+});
+
+describe("a computed value that gives an array", () => {
+  it("whoever reads it hears of what is done to the array", () => {
+    within(() => {
+      const s = signal(fresh());
+      const some = computed(() => s.count === 0 ? s.list : []);
+      tell("some", () => some.value.join());
+      const sum = computed(() => some.value.reduce((a, b) => a + b, 0));
+      tell("sum", () => `${sum.value}`);
+      took();
+      s.list.push(4);
+      // At once, before any flush.
+      expect(sum.value).toBe(10);
+      flush();
+      expect(took()).toBe("some:3,1,2,4 sum:10");
+      s.count = 1;
+      flush();
+      expect(took()).toBe("some: sum:0");
     });
   });
 });
@@ -209,13 +429,13 @@ describe("an array in one", () => {
       expect(took()).toBe("all:x-x one:true");
       s.items[2].done = false;
       flush();
-      expect(took()).toBe("all:x--");
+      expect(took()).toBe("all:x-- one:true");
       s.items[1] = { id: 4, done: false };
       flush();
       took();
       s.items[1].done = true;
       flush();
-      expect(took()).toBe("all:xx-");
+      expect(took()).toBe("all:xx- one:true");
     });
   });
 
@@ -294,59 +514,76 @@ describe("an array in one", () => {
       expect(took()).toBe("list:3,1,2,0,5");
       expect(flush()).toBe(0);
     });
-    // One that changes what it follows goes round for ever, as with any signal: that is said.
-    const s = scope();
-    s.run(() => {
-      const state = signal(fresh());
+  });
+
+  it("an effect that changes what it follows runs once a change, as in SignalX", () => {
+    within(() => {
+      const s = signal(fresh());
+      let runs: i64 = 0;
       effect(() => {
-        state.list.push(1);
+        runs += 1;
+        s.list.push(s.count);
+        s.items[0].done = !s.items[0].done;
       });
-    });
-    expect(() => {
-      flush();
-    }).toThrow("effects keep changing what they read");
-    s.dispose();
-    flush();
-  });
-
-  it("kept over an await: noticed while a handler is under way", () => {
-    within(() => {
-      const s = signal(fresh());
       tell("list", () => s.list.join());
-      took();
-      hold();
-      const list = s.list;
-      expect(flush()).toBe(0);
-      expect(flush()).toBe(0);
-      list.push(4);
-      letGo();
-      expect(flush()).toBe(1);
-      expect(took()).toBe("list:3,1,2,4");
-      // It is let go then: nothing is compared any more.
-      const before = compared;
       flush();
-      s.count += 1;
+      expect(runs).toBe(1);
+      expect(took()).toBe("list:3,1,2,0");
+      s.count = 5;
+      expect(flush()).toBe(2);
+      expect(runs).toBe(2);
+      expect(took()).toBe("list:3,1,2,0,5");
+      // Someone else's change is a reason to run.
+      s.list.push(9);
       flush();
-      expect(compared).toBe(before);
+      expect(runs).toBe(3);
+      // The list was told of the 9 before the effect ran, then of the 5.
+      expect(took()).toBe("list:3,1,2,0,5,9 list:3,1,2,0,5,9,5");
+      expect(flush()).toBe(0);
     });
   });
 
-  it("one that a handler under way replaced isn't kept", () => {
+  it("an effect that changes what others follow, and reads what is worked out from it", () => {
     within(() => {
       const s = signal(fresh());
-      hold();
-      for (let i: i64 = 0; i < 50; i++) {
-        s.list = [...s.list, i];
-        flush();
-      }
-      const before = compared;
+      const sum = computed(() => s.list.reduce((a, b) => a + b, 0));
+      tell("other", () => s.other.join());
+      const sums: i64[] = [];
+      effect(() => {
+        const n: i64 = s.items.length;
+        const before = sum.value;
+        untrack(() => {
+          s.list.push(n);
+          s.other.push(n);
+        });
+        sums.push(before, sum.value);
+      });
       flush();
-      // The last copy only (and `s.list` was not read again).
-      expect(compared - before <= 53).toBe(true);
-      letGo();
-      flush();
+      expect(sums).toEqual([6, 8]);
+      expect(took()).toBe("other: other:2");
     });
   });
+
+  it(
+    "two effects that each change what the other follows are an endless loop, and that is said",
+    () => {
+      const own = scope();
+      own.run(() => {
+        const s = signal(fresh());
+        effect(() => {
+          s.other.push(s.list.length);
+        });
+        effect(() => {
+          s.list.push(s.other.length);
+        });
+      });
+      expect(() => {
+        flush();
+      }).toThrow("effects keep changing what they read");
+      own.dispose();
+      flush();
+    },
+  );
 
   it("10,000 changes in a row are one comparison", () => {
     within(() => {
@@ -359,19 +596,21 @@ describe("an array in one", () => {
       }
       flush();
       expect(took()).toBe("length:10003");
-      // All for the effect that shows it, which might change it too: a copy, and the look at it.
-      expect(compared - before).toBe(2 * 10003);
+      // Found by its length; the look after the effect ran goes through it.
+      expect(compared - before <= 5 * 10003).toBe(true);
     });
   });
 
-  it("reading it in a computed value copies nothing", () => {
+  it("one that nobody follows is not looked at", () => {
     within(() => {
       const s = signal(fresh());
+      tell("count", () => `${s.count}`);
       const before = compared;
-      const n = computed(() => s.list.length);
-      expect(n.value).toBe(3);
+      s.list.push(1);
+      s.count += 1;
       flush();
       expect(compared).toBe(before);
+      took();
     });
   });
 });
@@ -386,15 +625,12 @@ describe("a record in one", () => {
       tell("has", () => `${"bo" in s.ages}`);
       tell("tags", () => (s.tags["x"] ?? []).join());
       took();
-      s.ages["ada"] = 37;
-      flush();
-      expect(took()).toBe("");
       s.ages["bo"] = 20;
       flush();
       expect(took()).toBe("bo:20 has:true names:ada,bo");
       s.ages["bo"] = (s.ages["bo"] ?? 0) + 1;
       flush();
-      expect(took()).toBe("bo:21 has:true");
+      expect(took()).toBe("bo:21 has:true names:ada,bo");
       delete s.ages["bo"];
       flush();
       expect(took()).toBe("bo:0 has:false names:ada");
@@ -449,16 +685,51 @@ describe("other signals", () => {
     });
   });
 
-  it("a Map says that it isn't followed; an object of a class is left as it is", () => {
+  it("a Map and a Set are followed too; an object of a class is left as it is", () => {
     within(() => {
-      type Odd = { map: Map<string, i64>; n: Signal<i64>; when: Date };
-      const s = signal<Odd>({ map: new Map<string, i64>(), n: signal<i64>(1), when: new Date(0) });
+      type Odd = { map: Map<string, Item>; set: Set<i64>; n: Signal<i64>; when: Date };
+      const s = signal<Odd>({
+        map: new Map<string, Item>(),
+        set: new Set<i64>(),
+        n: signal<i64>(1),
+        when: new Date(0),
+      });
+      tell("map", () => `${s.map.size}${s.map.get("a")?.done ?? "-"}`);
+      tell("set", () => `${s.set.size}`);
+      took();
+      s.map.set("a", { id: 1, done: false });
+      s.set.add(4);
+      flush();
+      expect(took()).toBe("map:1false set:1");
+      const a = s.map.get("a");
+      if (a !== undefined) {
+        a.done = true;
+      }
+      flush();
+      expect(took()).toBe("map:1true");
+      s.map = new Map<string, Item>();
+      flush();
+      expect(took()).toBe("map:0-");
       s.n.value += 1;
       expect(s.n.value).toBe(2);
       expect(s.when.getTime()).toBe(0.0);
-      expect(() => {
-        const _ = s.map;
-      }).toThrow("a Map or Set in it isn't followed");
+    });
+  });
+
+  it("an object in `.value`", () => {
+    within(() => {
+      const user = signal<Item | null>(null);
+      tell("user", () => `${user.value?.done}`);
+      took();
+      user.value = { id: 1, done: false };
+      flush();
+      expect(took()).toBe("user:false");
+      const it = user.value;
+      if (it !== null) {
+        it.done = true;
+      }
+      flush();
+      expect(took()).toBe("user:true");
     });
   });
 });

@@ -16,6 +16,15 @@ workaround when its issue is closed and the pinned compiler has the fix.
 | A `string[]` isn't converted to an array of a union in a module-level constant, not even inside an arrow there. | The JSX types take one array type, `Element[]`; map to JSX, not to strings. | velt #480 (comment) |
 | `infer` in the parameter type of a function that a generic function returns crashes the compiler ("no impl of interface"). | A mapped type renames `__slots` to `slots` and `__exposed` to `ref` (core's `component.velt`). | velt #5588 |
 | A local component used inside its own slot: "cannot move … already borrowed by this call". | Declare components in a module, not in a function. | velt #5589 |
+| Reading `props.children` in `component` itself crashes a component that uses itself. | A generic function of its own reads it (`childrenOf` in core's `component.velt`). | velt #5570, fixed in 0.7.0 |
+| A field of a literal type (`filter: "all" \| "done"`) can't be written through `any`: the program ends. | An object signal keeps its fields in a map (reactive's `object.velt`), and the object it was made from is only its start. | velt #924 |
+| `raw[key as keyof T] = value as T[keyof T]` crashes (exit 139) when `T` is a `Record`, and in a program with a `Proxy` for the first field of a `T` whose fields all have one type. | Not used, for the same map. | to be filed |
+| A number written through `x as Record<string, any>` is garbage in an integer field (`2` becomes 4611686018427387904). | Only text is written that way (`put` in reactive's `contents.velt`). | to be filed |
+| An enum field can't be read through `any`: the program ends; through `as Record<string, any>` it is `undefined`. | `contents.velt` reads that way where a field is empty or an enum. An array of enums can't be read at all: keep those out of the state. | to be filed |
+| Setting an enum field in place, in an object of a type that a signal holds or a `Proxy` has, crashes the compiler ("ICE: expected a struct/class definition"); reading one from a `Proxy` ends the program. | `lamps.value[0] = { ...lamp, mode: Mode.On }`, or a literal type, `"on" \| "off"`. No enums in props or as a field of `signal({ … })`. | to be filed |
+| A function that can't throw, read back through `any` or a `Proxy` as one that can, panics ("the value is not a () => Element (it is a function)"). | Our JSX functions can throw (`MOST` in core's `node.velt`). | to be filed |
+| `keyof` of a struct or class is refused, and no type says "struct". | `[Readonly<T>] extends [T]` holds for object types only (`SignalOf` in reactive's `signal.velt`). | velt #5165 |
+| `JSON.stringify(state)` of an object signal is refused: its type has `$set`, a function, which JS leaves out. | `const plain: State = state;` first. | to be filed |
 | A package can't ship a prebuilt library. | wgpu is opened with `dlopen`. | velt #2473 |
 
 **Wrong memory in safe code, velt #5596** (a regression, to be fixed before 0.7.0): a closure whose result is a
@@ -63,28 +72,20 @@ Where names are needed, `Object.keys(p as Record<string, any>)` is allowed.
   values are one union, and that can hold one function type (`Fn`): `(element: UiElement | null) => void` beside it
   is refused ("not assignable to `JSX.AttrValue`").
 
-**Wish: a typed array that is a `Proxy`.** An object type's value may be one, an array type's may not: `p as number[]`
-of `new Proxy([1, 2] as any, {})` panics ("the value is not a number[] (it is an object)"), `any[]` too. So an array in
-an object signal is a real one, and what is done to it is found by comparing (reactive's `object.velt`). That costs a
-copy and a comparison of each array that a handler or effect was given, per flush (0.2 ms for 10,000 items), and
-leaves two cases in which nobody is told:
-- an array read before an `await` and changed after it, in an async function that nothing of ours called: in
-  handlers, `onCreated`, `onMounted`, `onUpdated` and the loads of `useData` it is found, however long they take;
-- one changed inside a render: `state.list.sort()` there needs a copy first, `[...state.list].sort()`. To find it,
-  every render would have to compare what it reads.
+**Wish: a typed array that is a `Proxy`, and `{ ...todo }` of a typed one** (velt #823). In SignalX all objects and
+arrays in the state are proxies. Here only the object that `signal({ … })` gives is one; what is in it, or in any
+other signal, is the app's own, followed as a whole and compared with what it held (reactive's `object.velt` and
+`contents.velt`). That is done at the start of a flush, after what ran in it, at the end of each turn of the window's
+loop in which anything ran, and when a handler reads a computed value. So a change is shown whoever made it, and
+apps are written as with SignalX. It costs a look at everything that is followed, 1.7 ms for 10,000 objects of three
+fields, and nothing in an idle window. What differs:
+- Who reads `state.user.name` hears of `state.user.age` too, and who shows a list renders when a field of a row changes.
+- After `const user = state.user` in a setup, the render, and the effects and computed values made after it, hear of any
+  change in `user`, whether they use it or not.
+- `{ ...state }` of the object that `signal` itself gave ends the program ("not supported yet (#823)"); of anything in it,
+  it works. `state.$set({ … })` sets all of it.
+- `signal([1, 2])` has a `.value`.
+- `const user = state.user` outside a setup, in a module say, and read by a render through that variable alone: nobody
+  knows that it is read. Read `state.user` in the setup or the render.
 
-(A plain object kept in a variable after it was put in the state, and changed through that variable, tells nobody
-either. That is no gap: SignalX's proxy doesn't see it, too. Read it from the state.)
-
-With typed array proxies all of `Shot`, `Watch` and `look` there would go, and `signal([1, 2])` could be the array
-itself, as in SignalX; here it is `.value`.
-
-**Wish: JSX values without arrays.** Counted with a breakpoint on the heap's `heapAlloc`, for elements made again in a
-render: `<view />` 3 allocations (the arrays of names, values and children), with one attribute 5, with an inline style
-or handler 6, `<text>{n}</text>` 5; a component's tag 1, its props. Our nodes are in tables that are used again, so
-these are nearly all that a render allocates. What would do away with them: a provider that is called without arrays,
-`open(tag, key)`, `attribute(name, value)` for each and `close()`, or that is lent the arrays (it only reads them).
-
-By design, not gaps: `declare c` functions aren't generic (a declaration per type with a `$suffix`), there
-is no cycle collector (tables of indices, owned scopes, leak tests), and a hot swap doesn't run a
-component's setup again (E11 mounts it again).
+With such proxies `contents.velt` would go, most of `object.velt`, `App.onTurn`, and the search in `model`.
