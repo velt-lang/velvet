@@ -1,31 +1,140 @@
 // scene3d (internal): a glTF file's materials and images.
 
 import { Format, generateMips, submit, Texture, TextureUse } from "velvet-gpu";
-import { decode, Decoded } from "velvet-media";
+import { decode, decodeAside, Decoded, sizeOf } from "velvet-media";
 import { Color, within } from "../color";
 import { Material } from "../material";
-import { Doc, TextureDoc, TransformDoc } from "./format";
-import { Numbers, pick } from "./numbers";
+import { Doc, MaterialDoc, TextureDoc, TransformDoc } from "./format";
+import { most, Numbers, pick } from "./numbers";
 
 /** Where a material's images lie on a shape: which of its places (`TEXCOORD_…`), and moved how. */
 export type Laid = { readonly set: i64; readonly by: TransformDoc | null; readonly key: string };
 
 export type Paint = { readonly material: Material; readonly laid: Laid };
 
+/**
+ * The images of a file that are shown. How large they are is known, and that all together aren't too much, before
+ * the first is decoded. Those with the same bytes are one.
+ */
+export class Images {
+  readonly #doc: Doc;
+  readonly #numbers: Numbers;
+  /** Each image that is shown, and the first one with the same bytes. */
+  readonly #first: Map<i64, i64> = new Map<i64, i64>();
+  /** Of those first ones: the pixels they say they have, and these once they are decoded. */
+  readonly #sizes: Map<i64, i64> = new Map<i64, i64>();
+  readonly #pixels: Map<i64, Decoded> = new Map<i64, Decoded>();
+
+  constructor(doc: Doc, numbers: Numbers, shown: Set<i64>) {
+    this.#doc = doc;
+    this.#numbers = numbers;
+    const byBytes = new Map<string, i64>();
+    let total: i64 = 0;
+    for (const i of shown) {
+      const key = sourceOf(doc, i);
+      const first = byBytes.get(key);
+      this.#first.set(i, first ?? i);
+      if (first !== undefined) {
+        continue;
+      }
+      byBytes.set(key, i);
+      try {
+        const { width, height } = sizeOf(imageFile(doc, numbers, i, "a texture"));
+        // (Each side is below 2 to the 32nd: one that alone is too many is enough.)
+        const size = width > most.pixels || height > most.pixels ? most.pixels + 1 : width * height;
+        this.#sizes.set(i, size);
+        if (size <= most.pixels && (width > SIDE || height > SIDE)) {
+          const is = `${width}x${height}`;
+          throw new Error(`it is ${is} pixels, and no more than ${SIDE} along a side can be shown`);
+        }
+        total += size;
+      } catch (e) {
+        throw named(e as Error, i);
+      }
+      if (total > most.pixels) {
+        throw new Error(
+          `gltf: images[${i}]: with it the file's images have more than ${most.pixels} pixels`,
+        );
+      }
+    }
+  }
+
+  /** The first image with the bytes of image `i`. */
+  first(i: i64): i64 {
+    return this.#first.get(i) ?? i;
+  }
+
+  /** Decodes them all, beside the thread and each other. */
+  async decodeAside(): Promise<void> {
+    const all = [...this.#sizes.keys()];
+    const pixels = await Promise.all(all.map((i) => this.#aside(i)));
+    for (const [k, i] of all.entries()) {
+      this.#pixels.set(i, pixels[k]);
+    }
+  }
+
+  async #aside(i: i64): Promise<Decoded> {
+    try {
+      const made = await decodeAside(imageFile(this.#doc, this.#numbers, i, "a texture"));
+      return this.#honest(i, made);
+    } catch (e) {
+      throw named(e as Error, i);
+    }
+  }
+
+  /** The pixels of image `i`, a `first`. */
+  get(i: i64, where: string): Decoded {
+    const have = this.#pixels.get(i);
+    if (have !== undefined) {
+      return have;
+    }
+    try {
+      const made = this.#honest(i, decode(imageFile(this.#doc, this.#numbers, i, where)));
+      this.#pixels.set(i, made);
+      return made;
+    } catch (e) {
+      throw named(e as Error, i);
+    }
+  }
+
+  /** `made`, when it is as large as the file said. */
+  #honest(i: i64, made: Decoded): Decoded {
+    if (made.width * made.height !== this.#sizes.get(i)) {
+      throw new Error("the image has another size than its file says");
+    }
+    return made;
+  }
+}
+
+/** The same for images with the same bytes. */
+function sourceOf(doc: Doc, i: i64): string {
+  const { uri, bufferView } = pick(doc.images, i, "a texture", "image");
+  if (uri !== undefined || bufferView === undefined) {
+    return `${uri}`;
+  }
+  const v = pick(doc.bufferViews, bufferView, `images[${i}]`, "bufferView");
+  return `${v.buffer} ${v.byteOffset ?? 0} ${v.byteLength}`;
+}
+
+/** Pixels along a side that every GPU takes (WebGPU's own limit). */
+const SIDE: i64 = 8192;
+/** glTF's numbers for an image that repeats, and for those that aren't smoothed. */
+const REPEATS: i64 = 10497;
+const ROUGH: i64[] = [9728, 9984, 9986];
+
 const AS_IT_IS: Laid = { set: 0, by: null, key: "0" };
 
 export class Paints {
   readonly #doc: Doc;
-  readonly #numbers: Numbers;
   readonly #leftOut: (what: string) => void;
   #made: Map<i64, Paint> = new Map<i64, Paint>();
-  #pixels: Map<i64, Decoded> = new Map<i64, Decoded>();
+  readonly #images: Images;
   /** By image, and whether it is a colour. */
   #textures: Map<string, Texture> = new Map<string, Texture>();
 
-  constructor(doc: Doc, numbers: Numbers, leftOut: (what: string) => void) {
+  constructor(doc: Doc, images: Images, leftOut: (what: string) => void) {
+    this.#images = images;
     this.#doc = doc;
-    this.#numbers = numbers;
     this.#leftOut = leftOut;
   }
 
@@ -57,13 +166,7 @@ export class Paints {
     if (mode !== "OPAQUE" && mode !== "MASK" && mode !== "BLEND") {
       throw new Error(`gltf: ${at}: there is no alphaMode "${mode}"`);
     }
-    const all = [
-      metal?.baseColorTexture,
-      m.normalTexture,
-      metal?.metallicRoughnessTexture,
-      m.occlusionTexture,
-      m.emissiveTexture,
-    ];
+    const all = imagesOf(m);
     let laid: Laid | null = null;
     for (const t of all) {
       if (t !== undefined) {
@@ -97,6 +200,9 @@ export class Paints {
       occlusionMap: this.#texture(all[3], false, `${at}.occlusionTexture`),
       emissiveMap: this.#texture(all[4], true, `${at}.emissiveTexture`),
     });
+    if ((m.occlusionTexture?.strength ?? 1.0) !== 1.0) {
+      this.#leftOut(`${at}.occlusionTexture: its strength`);
+    }
     return { material, laid: laid ?? AS_IT_IS };
   }
 
@@ -104,17 +210,25 @@ export class Paints {
     if (t === undefined) {
       return undefined;
     }
-    const { source } = pick(this.#doc.textures, t.index, where, "texture");
+    const { source, sampler } = pick(this.#doc.textures, t.index, where, "texture");
+    const how = sampler === undefined ? undefined : at(this.#doc.samplers, sampler);
+    if ((how?.wrapS ?? REPEATS) !== REPEATS || (how?.wrapT ?? REPEATS) !== REPEATS) {
+      this.#leftOut(`samplers[${sampler}]: an image that doesn't repeat`);
+    }
+    if (ROUGH.includes(how?.magFilter ?? 0) || ROUGH.includes(how?.minFilter ?? 0)) {
+      this.#leftOut(`samplers[${sampler}]: an image that isn't smoothed`);
+    }
     if (source === undefined) {
       this.#leftOut(`textures[${t.index}]: its image is of a kind that isn't known`);
       return undefined;
     }
-    const key = `${source} ${isColor}`;
+    const image = this.#images.first(source);
+    const key = `${image} ${isColor}`;
     const have = this.#textures.get(key);
     if (have !== undefined) {
       return have;
     }
-    const { width, height, pixels } = this.#image(source, `textures[${t.index}]`);
+    const { width, height, pixels } = this.#images.get(image, `textures[${t.index}]`);
     const made = Texture.make({
       width: width as i32,
       height: height as i32,
@@ -128,31 +242,56 @@ export class Paints {
     this.#textures.set(key, made);
     return made;
   }
+}
 
-  #image(i: i64, where: string): Decoded {
-    const have = this.#pixels.get(i);
-    if (have !== undefined) {
-      return have;
-    }
-    const { uri, bufferView } = pick(this.#doc.images, i, where, "image");
-    const at = `images[${i}]`;
-    let file: readonly u8[] = [];
-    if (uri !== undefined) {
-      file = this.#numbers.file(uri, at);
-    } else if (bufferView !== undefined) {
-      const { bytes, start, length } = this.#numbers.piece(bufferView, at);
-      file = bytes.slice(start, start + length);
-    } else {
-      throw new Error(`gltf: ${at} has neither a uri nor a bufferView`);
-    }
-    try {
-      const made = decode(file);
-      this.#pixels.set(i, made);
-      return made;
-    } catch (e) {
-      throw new Error(`gltf: ${at}: ${(e as Error).message}`);
+/** A material's images: colour, bumps, metal and roughness, occlusion, its own light. */
+function imagesOf(m: MaterialDoc): (TextureDoc | undefined)[] {
+  const metal = m.pbrMetallicRoughness;
+  return [
+    metal?.baseColorTexture,
+    m.normalTexture,
+    metal?.metallicRoughnessTexture,
+    m.occlusionTexture,
+    m.emissiveTexture,
+  ];
+}
+
+function named(e: Error, i: i64): Error {
+  return e.message.startsWith("gltf: ") ? e : new Error(`gltf: images[${i}]: ${e.message}`);
+}
+
+/** The bytes of image `i`, a PNG or JPEG file. */
+function imageFile(doc: Doc, numbers: Numbers, i: i64, where: string): readonly u8[] {
+  const { uri, bufferView } = pick(doc.images, i, where, "image");
+  const at = `images[${i}]`;
+  if (uri !== undefined) {
+    return numbers.file(uri, at);
+  }
+  if (bufferView === undefined) {
+    throw new Error(`gltf: ${at} has neither a uri nor a bufferView`);
+  }
+  const { bytes, start, length } = numbers.piece(bufferView, at);
+  return bytes.slice(start, start + length);
+}
+
+/** The images of the materials with such numbers; what a file says wrongly is told when they are made. */
+export function imagesIn(doc: Doc, materials: Set<i64>): Set<i64> {
+  const out = new Set<i64>();
+  for (const i of materials) {
+    const m = at(doc.materials, i);
+    for (const t of m === undefined ? [] : imagesOf(m)) {
+      const source = t === undefined ? undefined : at(doc.textures, t.index)?.source;
+      if (source !== undefined) {
+        out.add(source);
+      }
     }
   }
+  return out;
+}
+
+/** The `i`th of `list`, if there is one. */
+export function at<T>(list: (readonly T[]) | undefined, i: i64): T | undefined {
+  return list === undefined || i < 0 || i >= (list.length as i64) ? undefined : list[i];
 }
 
 function laidBy(t: TextureDoc): Laid {

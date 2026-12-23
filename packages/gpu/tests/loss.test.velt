@@ -1,10 +1,11 @@
 // gpu: a device that goes away at every moment it can, memory there is none of, and surfaces that have
 // nothing to draw to. None of it may hang or end the process.
-import { CString, Ptr } from "velt/ffi";
+import { CString, Ptr, StrBytes } from "velt/ffi";
 import {
   vgpu_job_compute,
   vgpu_job_run,
   vgpu_job_take,
+  vgpu_pipeline,
   vgpu_test_gives_up,
   vgpu_test_layer,
 } from "../src/native";
@@ -32,6 +33,15 @@ import {
 } from "../src/lib";
 import { describe, expect, it } from "velt/test";
 import { BLACK, checkUndrawn, drawn, onlyGpuAsync, pixel } from "./helpers";
+
+// In C only: Velt code gives the text to a pipeline.
+declare c type vgpu_shader;
+declare c("vgpu") function vgpu_shader_new(wgsl: StrBytes, length: u64): Ptr<vgpu_shader> | null;
+declare c("vgpu") function vgpu_shader_free(s: Ptr<vgpu_shader>): void;
+declare c("vgpu") function vgpu_compute_new(
+  s: Ptr<vgpu_shader>,
+  entry: CString,
+): Ptr<vgpu_pipeline> | null;
 
 const RED = { r: 1.0, g: 0.0, b: 0.0, a: 1.0 };
 const DOUBLE = `
@@ -181,6 +191,32 @@ describe("a lost device", () => {
     expect(after).toBe(false);
   });
 
+  it("leaves a lost device to the shaders and jobs that still have it", () => {
+    openGpu();
+    // SAFETY: both copy the texts.
+    const job = unsafe { vgpu_job_compute(DOUBLE, DOUBLE.length as u64, new CString("main")) };
+    // SAFETY: as above.
+    const shader = unsafe { vgpu_shader_new(DOUBLE, DOUBLE.length as u64) };
+    if (job === null || shader === null) {
+      throw new Error("no job, or no shader");
+    }
+    loseGpuForTest();
+    reopenGpu();
+    const _ = gpuMemory(); // looks back: nothing was going on, so the old device is let go
+    // SAFETY: a job nothing else runs.
+    expect(unsafe { vgpu_job_run(job) }).toBe(3);
+    // SAFETY: it ran; not used after this.
+    expect(unsafe { vgpu_job_take(job) } === null).toBe(true);
+    // SAFETY: the shader is there until the next line but one.
+    const made = unsafe { vgpu_compute_new(shader, new CString("main")) };
+    expect(made === null).toBe(true);
+    // SAFETY: not used after this.
+    unsafe {
+      vgpu_shader_free(shader);
+    }
+    expect(works()).toBe("255,0,0,255 42");
+  });
+
   it("isn't lost again by what the old one is told", () => {
     const t = Texture.create(2, 2, Format.Rgba8, TextureUse.Target);
     loseGpuForTest();
@@ -199,7 +235,9 @@ describe("a lost device", () => {
       [
         "in an open pass",
         () => {
-          new Pass({ color: Texture.create(4, 4, format, TextureUse.Target) });
+          const small = Texture.create(4, 4, format, TextureUse.Target);
+          new Pass({ color: small });
+          small.dispose(); // the pass has it; not given back, it would keep its device
         },
       ],
     ];

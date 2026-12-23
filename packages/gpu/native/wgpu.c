@@ -2,7 +2,6 @@
 // library, so nothing is linked at build time.
 #include "gpu.h"
 
-#include <dlfcn.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -10,15 +9,11 @@
 #include <time.h>
 
 #include "functions.h"
+#include "os.h"
 #include "wgsl.h"
 
-#ifdef __APPLE__
-// mac/metal.m
-int64_t vgpu_metal_memory(void *device);
-void vgpu_metal_layer(void *layer);
-#endif
-
 static vgpu_functions w;
+static int no_gpu; // `w` is none.c's
 
 #define MAX_TARGETS 8
 
@@ -196,7 +191,7 @@ static int32_t device_new(void) {
 // With the functions there: the instance and the first device.
 static int32_t start(void) {
   WGPUInstanceExtras extras = {.chain = {.sType = (WGPUSType)WGPUSType_InstanceExtras},
-                               .backends = WGPUInstanceBackend_Primary};
+                               .backends = vgpu_os_backends()};
   WGPUInstanceDescriptor id = {.nextInChain = &extras.chain};
   instance = w.CreateInstance(&id);
   if (!instance) {
@@ -208,37 +203,28 @@ static int32_t start(void) {
 int32_t vgpu_open_none(void) {
   if (device) return 0;
   vgpu_none(&w);
+  no_gpu = 1;
   return start();
 }
 const char *vgpu_calls(void) { return vgpu_none_calls(); }
 int32_t vgpu_open(const char *library) {
   if (device) return 0;
-  void *lib = NULL;
-  if (library[0]) {
-    lib = dlopen(library, RTLD_NOW | RTLD_LOCAL);
-  } else {
-    // Beside the program, or in its bundle.
-    static const char *const places[] = {"@executable_path/libwgpu_native.dylib",
-                                         "@executable_path/../Frameworks/libwgpu_native.dylib"};
-    for (size_t i = 0; !lib && i < sizeof places / sizeof *places; i++) {
-      lib = dlopen(places[i], RTLD_NOW | RTLD_LOCAL);
-    }
-  }
+  void *lib = vgpu_os_open(library);
   if (!lib) {
-    fail_text("cannot load wgpu-native", dlerror());
+    fail_text("cannot load wgpu-native", vgpu_os_why());
     return 1;
   }
-#define LOAD(name)                                          \
-  if (!(w.name = (WGPUProc##name)dlsym(lib, "wgpu" #name))) { \
-    fail_text("wgpu-native has no function", "wgpu" #name);   \
-    return 1;                                               \
+#define LOAD(name)                                                     \
+  if (!(w.name = (WGPUProc##name)vgpu_os_find(lib, "wgpu" #name))) { \
+    fail_text("wgpu-native has no function", "wgpu" #name);            \
+    return 1;                                                          \
   }
   FUNCTIONS(LOAD)
 #undef LOAD
   // wgpu.h's own have no type for a pointer to them.
-  *(void **)&w.DevicePoll = dlsym(lib, "wgpuDevicePoll");
-  *(void **)&w.DeviceGetNativeMetalDevice = dlsym(lib, "wgpuDeviceGetNativeMetalDevice");
-  *(void **)&w.QueueGetTimestampPeriod = dlsym(lib, "wgpuQueueGetTimestampPeriod");
+  *(void **)&w.DevicePoll = vgpu_os_find(lib, "wgpuDevicePoll");
+  *(void **)&w.DeviceGetNativeMetalDevice = vgpu_os_find(lib, "wgpuDeviceGetNativeMetalDevice");
+  *(void **)&w.QueueGetTimestampPeriod = vgpu_os_find(lib, "wgpuQueueGetTimestampPeriod");
   if (!w.DevicePoll || !w.DeviceGetNativeMetalDevice || !w.QueueGetTimestampPeriod) {
     fail_text("wgpu-native has no function", "wgpuDevicePoll, …GetNativeMetalDevice or …GetTimestampPeriod");
     return 1;
@@ -254,12 +240,15 @@ void vgpu_lose(void) {
   w.DeviceDestroy(device);
   lose("it was given up");
 }
-// Lost devices whose work isn't done: it keeps the memory it uses until someone looks whether it is. None is
-// released: that waits for its work, for ever if the GPU doesn't answer, and jobs may still have it.
+// Lost devices whose work isn't done: it keeps the memory it uses until someone looks whether it is. Only then
+// are they released: that waits for the work, for ever if the GPU doesn't answer. Shaders and jobs have a
+// reference of their own, as they may still use theirs.
 static WGPUDevice left[8];
 static void look_back(void) {
   for (size_t i = 0; i < sizeof left / sizeof *left; i++) {
-    if (left[i] && w.DevicePoll(left[i], 0, NULL)) left[i] = NULL;
+    if (!left[i] || !w.DevicePoll(left[i], 0, NULL)) continue;
+    w.DeviceRelease(left[i]);
+    left[i] = NULL;
   }
 }
 static void leave(WGPUDevice d) {
@@ -282,7 +271,9 @@ int32_t vgpu_reopen(void) {
   compute = NULL;
   encoder = NULL;
   WGPUDevice old = device;
+  WGPUQueue old_queue = queue;
   if (device_new()) return 1; // the old stays, still lost; the next try may work
+  w.QueueRelease(old_queue); // it keeps its device
   leave(old);
   return 0;
 }
@@ -290,11 +281,7 @@ const char *vgpu_adapter_name(void) { return adapter_name; }
 int64_t vgpu_memory(void) {
   look_back();
   if (!w.DeviceGetNativeMetalDevice) return vgpu_none_memory();
-#ifdef __APPLE__
-  return vgpu_metal_memory(w.DeviceGetNativeMetalDevice(device));
-#else
-  return 0; // epics E13 and E14
-#endif
+  return vgpu_os_memory(w.DeviceGetNativeMetalDevice(device));
 }
 
 static const struct { WGPUTextureFormat format; uint32_t bytes; } formats[] = {
@@ -693,11 +680,13 @@ static vgpu_shader *shader_on(WGPUDevice on, const char *wgsl, uint64_t length) 
   vgpu_shader *out = malloc(sizeof *out);
   out->module = m;
   out->device = on;
+  w.DeviceAddRef(on);
   return out;
 }
 vgpu_shader *vgpu_shader_new(const char *wgsl, uint64_t length) { return shader_on(device, wgsl, length); }
 void vgpu_shader_free(vgpu_shader *s) {
   w.ShaderModuleRelease(s->module);
+  w.DeviceRelease(s->device);
   free(s);
 }
 
@@ -799,7 +788,7 @@ struct vgpu_job {
   vgpu_pipeline_desc desc;
   vgpu_target targets[MAX_TARGETS];
   int32_t count;
-  WGPUDevice device; // the one it was ordered from; never freed, so good on any thread
+  WGPUDevice device; // the one it was ordered from, with a reference: good on any thread, also when it is lost
   vgpu_pipeline *made;
   char error[sizeof error];
 };
@@ -809,6 +798,7 @@ static vgpu_job *job(const char *wgsl, uint64_t length, const char *vertex) {
   memcpy(j->wgsl, wgsl, length);
   j->length = length;
   j->device = device;
+  w.DeviceAddRef(j->device);
   j->vertex = strdup(vertex);
   snprintf(j->name, sizeof j->name, "%s", named().data);
   return j;
@@ -852,6 +842,7 @@ vgpu_pipeline *vgpu_job_take(vgpu_job *j) {
     vgpu_pipeline_free(made);
     made = NULL;
   }
+  w.DeviceRelease(j->device);
   free(j->wgsl);
   free(j->vertex);
   free(j->fragment);
@@ -909,13 +900,10 @@ void vgpu_bindings_free(vgpu_bindings *b) {
 }
 
 static WGPUSurface surface_of(void *handle) {
-#ifdef __APPLE__
-  WGPUSurfaceSourceMetalLayer src = {.chain = {.sType = WGPUSType_SurfaceSourceMetalLayer}, .layer = handle};
-#else
-#error "epics E13 and E14: this platform's surface source"
-#endif
-  WGPUSurfaceDescriptor d = {.nextInChain = &src.chain};
-  return w.InstanceCreateSurface(instance, &d);
+  // With no GPU any window will do, also one that no window system knows.
+  WGPUSurface s = no_gpu ? w.InstanceCreateSurface(instance, NULL) : vgpu_os_surface(&w, instance, handle);
+  if (!s) fail_text("no surface for this window", NULL);
+  return s;
 }
 vgpu_surface *vgpu_surface_new(void *handle) {
   WGPUSurface s = surface_of(handle);
@@ -946,9 +934,18 @@ int32_t vgpu_surface_configure(vgpu_surface *s, int32_t width, int32_t height, i
     fail_text("no surface of this size", size);
     return 1;
   }
+  char why[256] = "";
+  if (!no_gpu && !vgpu_os_presentable(s->handle, why, sizeof why)) {
+    fail_text("nothing can be shown in this window", why);
+    return 1;
+  }
   frame_end(s, current(s));
-  if (s->generation && s->generation != generation) {
+  if (!s->surface || (s->generation && s->generation != generation)) {
     // It still has the lost device, and perhaps a frame of it.
+    if (s->surface && vgpu_os_one_surface()) {
+      w.SurfaceRelease(s->surface);
+      s->surface = NULL;
+    }
     WGPUSurface fresh = surface_of(s->handle);
     if (!fresh) return 1;
     s->surface = fresh;
@@ -964,9 +961,7 @@ int32_t vgpu_surface_configure(vgpu_surface *s, int32_t width, int32_t height, i
   catch_errors(&e);
   w.SurfaceConfigure(s->surface, &c);
   if (caught(&e)) return 1;
-#ifdef __APPLE__
-  vgpu_metal_layer(s->handle);
-#endif
+  vgpu_os_configured(s->handle);
   s->generation = generation;
   s->frame.width = width;
   s->frame.height = height;
@@ -1005,7 +1000,7 @@ void vgpu_surface_present(vgpu_surface *s) {
 }
 void vgpu_surface_free(vgpu_surface *s) {
   frame_end(s, current(s));
-  w.SurfaceRelease(s->surface);
+  if (s->surface) w.SurfaceRelease(s->surface);
   free(s);
 }
 

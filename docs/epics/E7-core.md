@@ -41,3 +41,75 @@ reached and used by keyboard, and motion never stutters.
   A row's height is known once it was seen; until then it counts as the mean of the others. Which rows exist is
   worked out after each layout and laid out again in the same frame, so there are no blank rows. The rows a few
   beyond those seen are made ahead; after a jump they wait for the next frame.
+- What a list holds in place is a row; in a header or footer with no row in sight, that. When the row is gone the
+  nearest one left stands in for it, the next before the last. With none left it is at the start again.
+- `items` may be another array or the same one changed: the list keeps a copy. For 100,000 items that costs
+  nothing that can be measured beside the change itself.
+
+## Layers: what was decided (task 7)
+
+- **`<view layer={…}>`** is all core has for them: such an element stays where it is written (its styles, providers
+  and `onKey` around it are those of that place), takes no room there, and is laid out alone, painted above
+  everything and hit first. Pointer events stop at it; keys go on to what it is written in.
+- `Popover`, `Dialog`, `Tooltip` and `Menu` are made of that, with the parts and props of SignalX's headless
+  library (`Root`, `Trigger`, `Popup`, `placement`, `onOpenChange`, …). They have no looks of their own.
+- **The place** is worked out after every layout and scroll, without a render. A popup that doesn't fit goes to
+  the side with more room, then along its anchor into the window, and is never larger than the room there is.
+  With less than 48 points on both sides it goes over its anchor.
+- It isn't seen while its anchor is scrolled out of sight, and closes when that is gone or hidden.
+- **Closing** goes from the inside out. One Escape closes one layer. A press outside closes all it is outside of,
+  and is a press there too; beside a modal dialog it closes only what is open in the dialog, or else the dialog.
+- **The focus** goes to the first element in it (a tooltip never takes it), and back to where it was if it was
+  still in there. The highlight of a menu's item is the focus, for keys and pointer alike.
+- Not there: arrows on popups (they want transforms, task 8), typing to find an item, choosing from a menu with
+  the button held down, and a safe triangle on the way to a menu in a menu: that one closes after 0.3 s instead.
+
+## Transforms and effects: what was decided (task 8)
+
+- Fields of a style: `translate`, `scale`, `rotate`, `origin` (as in CSS: scaled, then turned, then moved, around the
+  middle), `opacity`, `blur`, `brightness`, `saturate`, and `backdropBlur`, `backdropBrightness`, `backdropSaturate`
+  for what is behind the box. None of them takes a layout, and none changes how far something scrolls.
+- **Where a layer begins.** A layer is a texture of its own. A part that is faded gets one only when things in it
+  overlap (or while its opacity is in motion); else the fade is in the colours. `blur`, `brightness` and `saturate`
+  always take one. Layers of one height share one texture and one pass. Glass ends the pass, copies what is behind,
+  and goes on. Textures are reused, and let go when no frame has asked for them for a while.
+- **At rest and in motion.** What rests and isn't turned is painted where it is shown, on whole pixels, so its text
+  is as sharp as any. What changes twice within 0.1 s is in motion: it is painted once into a space of its own, and
+  from then on a frame only says where that is (a "patch": no layout, no painting, no upload of what is in it).
+  0.1 s after the last change it is painted once more, at rest.
+- Hits, the pointer's place in an element, focus rings, `box()`, bars and `scrollIntoView` go by where a thing is
+  shown. `clip` with a `radius` cuts round corners, in the picture and for the pointer.
+- For later: where two turned edges touch, a thin light seam can be seen, as each is smoothed by itself.
+
+## Motion: what was decided (task 5)
+
+```tsx
+<view style={{ background: GREY, transition: {}, hover: { background: BLUE, scale: 1.05 } }} />
+<view style={{ transition: [{ properties: ["opacity"], duration: 0.2 }, { response: 0.4, damping: 0.7 }] }} />
+{rows.map((r) => <Row key={r.id} style={{ glide: true, enter: { opacity: 0.0 }, leave: { opacity: 0.0 } }} />)}
+
+const x = spring(0);                       // in a component's setup
+<view style={{ translate: { x } }}         // the spring itself: no render at all
+  onDrag={(e) => { x.value = e.deltaX; }}  // follows the finger
+  onDragEnd={() => x.to(0)} />             // goes on with its speed
+```
+
+- SignalX has nothing for motion; the names are CSS's where it has one. A motion is a spring (`response`: about how
+  long it takes, `damping`: 1 doesn't go too far) unless it has a `duration` or a `curve`. A place follows from the
+  time alone, not from how many frames there were. Turned round halfway, a spring goes on with its speed, and a
+  curve does too (its speed fades out over the new one).
+- `enter` is for what comes after the first frame. What leaves has ended for the program at once (its component, its
+  handlers, its `ref`), and can't be pressed or focused; only its picture stays. Its room closes by a margin that
+  grows below zero, or, when those beside it have `glide`, at once, and they glide.
+- `glide` is a transform: the layout runs once, and each goes from where it was. Not when the window's size changed
+  it, and not for what a motion itself moves.
+- The first frame of a motion finds it at most 34 ms on its way, however long that frame took to make.
+- Less motion (the OS's setting, `app.lessMotion`, event `lessMotion`): things are where they go at once; only
+  opacity and colours fade, in 0.15 s. No app has to ask.
+- Frames are for the time the display says it will show them. Nothing in motion: no frame.
+- What enters makes room bit by bit, by a margin that begins below zero. Not when it is absolute, beside `glide`, or
+  in something that is new itself: a panel would slide in its dialog. The rows of a `List` neither enter nor leave.
+- A frame costs what changes in it: a place or a fade a number in the scene; a box's one colour (`background`,
+  `borderColor`) that colour in what was painted; all else a painting, and lengths a layout.
+- Not there: a `Spring` in a field that takes a layout, gradients and font sizes on their way, `enter` and `leave`
+  for `use:show`.

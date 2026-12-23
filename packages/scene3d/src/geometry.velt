@@ -1,16 +1,15 @@
 // scene3d (internal): `Geometry`, triangles that objects are drawn with.
 
 import { f32x4 } from "velt/simd";
-import { Box3, Sphere } from "./bounds";
+import { Box3, Sphere, Vec3, ZERO } from "velvet-math";
 import { within } from "./color";
 import * as shapes from "./shapes";
 import { giveBack, place, Spot, VERTEX } from "./store";
-import { Vec3, ZERO } from "./vec3";
 
 /**
  * Corners and what is known at each, as in glTF. Three numbers a corner: `positions`, `normals`. Two: `uvs`,
  * from an image's top left. Four: `tangents`, with the side in the fourth; `colors`, linear light (`linear`),
- * with the alpha. `indices`: three corners a triangle, against the clock seen from its front; without them each
+ * with the alpha. Four: `joints`, the bones of a `Skin` it hangs on, by number, and `weights`, how much on each. `indices`: three corners a triangle, against the clock seen from its front; without them each
  * three corners are one. Without `normals`, smooth ones are worked out.
  */
 export type GeometryData = {
@@ -19,8 +18,25 @@ export type GeometryData = {
   uvs?: f32[];
   tangents?: f32[];
   colors?: f32[];
+  joints?: u32[];
+  weights?: f32[];
   indices?: u32[];
 };
+
+/** What fits into one binding (128 MB) and one buffer (256 MB) of every GPU: corners of 32 bytes, numbers of 4. */
+const MOST_CORNERS: i64 = 1 << 22;
+const MOST_INDICES: i64 = 1 << 26;
+
+/** Throws when a geometry of this size is more than a GPU has to take. */
+export function fitsGpu(corners: i64, indices: i64): void {
+  if (corners > MOST_CORNERS) {
+    throw new RangeError(`scene3d: ${corners} corners: a geometry can have ${MOST_CORNERS}`);
+  }
+  if (indices > MOST_INDICES) {
+    const most = MOST_INDICES / 3;
+    throw new RangeError(`scene3d: ${indices / 3} triangles: a geometry can have ${most}`);
+  }
+}
 
 /**
  * A shape to give to objects, as many as you like. It can't change, so that the GPU needs it once; its
@@ -35,6 +51,12 @@ export class Geometry {
   readonly boundingSphere: Sphere;
   /** The corners as the shader reads them (this package only). */
   readonly packed: readonly u32[];
+  /** Its bones and weights as the shader reads them, four numbers a corner; empty without (this package only). */
+  readonly bends: readonly u32[];
+  /** One more than the highest number of a bone it hangs on. */
+  readonly bones: i64;
+  /** By bone: the sphere around the corners that hang on it; a radius of -1: none do (this package only). */
+  readonly reaches: readonly f32[];
   #spot: Spot | null = null;
 
   /** Throws, saying what is wrong, when the numbers don't make triangles. */
@@ -44,10 +66,19 @@ export class Geometry {
       throw new RangeError(`scene3d: ${p.length} numbers are no positions: three make one`);
     }
     const count = (p.length as i64) / 3;
+    fitsGpu(count, (data.indices?.length ?? 0) as i64);
     fits("normals", data.normals, 3, count);
     fits("uvs", data.uvs, 2, count);
     fits("tangents", data.tangents, 4, count);
     fits("colors", data.colors, 4, count);
+    const { joints, weights } = data;
+    if ((joints === undefined) !== (weights === undefined)) {
+      throw new TypeError("scene3d: joints and weights are of no use without each other");
+    }
+    if (joints !== undefined && (joints.length as i64) !== 4 * count) {
+      throw new RangeError(`scene3d: ${joints.length} numbers of joints, not ${4 * count}`);
+    }
+    fits("weights", weights, 4, count);
     const indices = data.indices ?? new Array<u32>(count).fill(0).map((_, i) => i as u32);
     if (indices.length % 3 !== 0) {
       throw new RangeError(`scene3d: ${indices.length} corners don't make triangles`);
@@ -62,6 +93,9 @@ export class Geometry {
     this.boundingBox = boxOf(p);
     this.boundingSphere = sphereOf(p, this.boundingBox.center());
     this.packed = pack(data, data.normals ?? smooth(p, indices), count);
+    this.bends = joints === undefined || weights === undefined ? [] : hung(joints, weights);
+    this.bones = bonesOf(this.bends);
+    this.reaches = reachesOf(p, this.bends, this.bones);
   }
 
   get triangles(): i64 {
@@ -74,7 +108,7 @@ export class Geometry {
     if (have !== null && have.device === device) {
       return have;
     }
-    const made = place(this.packed, this.indices, device);
+    const made = place(this.packed, this.indices, device, this.bends);
     this.#spot = made;
     return made;
   }
@@ -237,4 +271,78 @@ function direction(v: Vec3): u32 {
 /** -1 to 1 as 1 to 65535. */
 function part(x: f64): u32 {
   return (Math.round(x * 32767.0) + 32768.0) as u32;
+}
+
+/** Bones, two in a number, then how much of each, which make up one together. */
+function hung(joints: readonly u32[], weights: readonly f32[]): u32[] {
+  const out: u32[] = [];
+  for (let i: i64 = 0; i < (joints.length as i64); i += 4) {
+    const w = [0.0, 0.0, 0.0, 0.0];
+    let sum = 0.0;
+    for (let k: i64 = 0; k < 4; k++) {
+      w[k] = within(weights[i + k] as f64, 0.0, 1e9);
+      sum += w[k];
+      if (joints[i + k] > 65535) {
+        throw new RangeError(`scene3d: there can't be a bone ${joints[i + k]}`);
+      }
+    }
+    if (sum === 0.0) {
+      [w[0], sum] = [1.0, 1.0];
+    }
+    const part = (k: i64) => Math.round(w[k] / sum * 65535.0) as u32;
+    out.push(joints[i] | (joints[i + 1] << 16), joints[i + 2] | (joints[i + 3] << 16));
+    out.push(part(0) | (part(1) << 16), part(2) | (part(3) << 16));
+  }
+  return out;
+}
+
+/** The `k`th of a corner's bones, and whether it hangs on it at all. */
+function boneAt(bends: readonly u32[], corner: i64, k: i64): i64 {
+  const [at, shift] = [corner * 4 + k / 2, (k % 2) * 16];
+  const some = ((bends[at + 2] >> (shift as u32)) & 65535) !== 0;
+  return some ? ((bends[at] >> (shift as u32)) & 65535) as i64 : -1;
+}
+
+function bonesOf(bends: readonly u32[]): i64 {
+  let most: i64 = 0;
+  for (let i: i64 = 0; i < (bends.length as i64) / 4; i++) {
+    for (let k: i64 = 0; k < 4; k++) {
+      const b = boneAt(bends, i, k) + 1;
+      most = b > most ? b : most;
+    }
+  }
+  return most;
+}
+
+function reachesOf(p: readonly f32[], bends: readonly u32[], bones: i64): f32[] {
+  const [low, high]: [Vec3[], Vec3[]] = [[], []];
+  for (let b: i64 = 0; b < bones; b++) {
+    low.push(Box3.empty.min);
+    high.push(Box3.empty.max);
+  }
+  const far = new Array<f64>(bones).fill(-1.0);
+  const count = (bends.length as i64) / 4;
+  // The boxes first, then how far from their middles anything is.
+  for (const pass of [0, 1]) {
+    for (let i: i64 = 0; i < count; i++) {
+      const v = at(p, i * 3);
+      for (let k: i64 = 0; k < 4; k++) {
+        const b = boneAt(bends, i, k);
+        if (b < 0) {
+          continue;
+        }
+        if (pass === 0) {
+          [low[b], high[b]] = [low[b].min(v), high[b].max(v)];
+        } else {
+          far[b] = Math.max(far[b], v.distanceTo((low[b] + high[b]) * 0.5));
+        }
+      }
+    }
+  }
+  const out: f32[] = [];
+  for (let b: i64 = 0; b < bones; b++) {
+    const c = far[b] < 0.0 ? ZERO : (low[b] + high[b]) * 0.5;
+    out.push(c.x as f32, c.y as f32, c.z as f32, (far[b] * 1.00001) as f32);
+  }
+  return out;
 }

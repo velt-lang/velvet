@@ -1,0 +1,274 @@
+// scene (internal): groups. What fades as one, or is blurred, is a `Group`. It is drawn into a texture of its
+// own, a layer, only if it has to be: when things in it lie over each other, or it is blurred itself.
+
+import { around, both, Clip, grown, isEmpty, NOWHERE, overlap } from "./clip";
+import { Corners } from "./box";
+import { reachOf, sizeOf } from "./matrix";
+import { Spaces } from "./space";
+
+/** What is done to a group's picture, or to what is behind it. Lengths in points; what isn't said does nothing. */
+export type Effects = {
+  /** The standard deviation, as CSS's `blur()`. */
+  blur?: f64;
+  /** 1 is as it is, 0 black. */
+  brightness?: f64;
+  /** 1 is as it is, 0 grey. */
+  saturate?: f64;
+};
+
+export type GroupOptions = Effects & {
+  opacity?: f64;
+  /** What lies behind this rectangle is seen through it with these effects, as through frosted glass. */
+  behind?: Glass;
+  /** Its opacity may change until the next painting (`Scene.fade`). */
+  moving?: bool;
+};
+
+export type Glass = Effects & { x: f64; y: f64; width: f64; height: f64; radius?: f64 | Corners };
+
+/** Something painted: its edges in the pixels of a space. */
+export type Blob = { readonly space: i64; readonly edges: Clip };
+
+/** More than so many things in a group aren't compared with each other: it gets a layer. */
+const MOST: i64 = 48;
+/** From so many on, those that follow each other in a space count as one. */
+const MANY: i64 = 256;
+/** So many standard deviations a blur reaches, as good as all of it. */
+export const REACH: f64 = 3.0;
+/** The widest texture layers are put in together, and the highest any GPU has. */
+const WIDEST: f64 = 4096.0;
+const HIGHEST: f64 = 8192.0;
+
+/** The layers of one height in the tree of layers go in one texture, or in more when they don't fit. */
+export type Sheet = { height: i64; width: f64; tall: f64; groups: i64[] };
+
+export class Group {
+  /** Its own space, and the window's space for its picture; 0: none is needed. */
+  readonly space: i64;
+  readonly outer: i64;
+  /** What of the window's pixels its picture may show on, when `outer` is 0. */
+  readonly clip: Clip;
+  opacity: f64;
+  /** In pixels of its space. */
+  blur: f64;
+  readonly behind: Backdrop | null;
+  readonly firstItem: i64;
+  firstBatch: i64;
+  readonly firstBlob: i64;
+  endBlob: i64 = 0;
+  /** Its opacity may change until the next painting. */
+  moving: bool = false;
+  /** It is drawn into a texture. */
+  layered: bool = false;
+  /**
+   * There is glass in it, through which one sees what is behind the group too. So its layer starts with a copy
+   * of that: then it fades from what is there to what will be, without a jump at the end.
+   */
+  through: bool = false;
+  /** The number of its picture's item; and the place of what that needs in `more`. */
+  item: i64 = -1;
+  params: i64 = 0;
+  /** 1 more than that of the highest layer in it. */
+  height: i64 = 1;
+  /** The layer it is in, 0 for the window. */
+  target: i64 = 0;
+  /** What of the window it shows, in whole pixels; and how much more of it is drawn, for the blur. */
+  region: Clip = NOWHERE;
+  sigma: f64 = 0.0;
+  /** The sheet it is in, -1 for a texture of its own, and its place there. */
+  sheet: i64 = -1;
+  x: f64 = 0.0;
+  y: f64 = 0.0;
+
+  constructor(
+    space: i64,
+    outer: i64,
+    clip: Clip,
+    opacity: f64,
+    blur: f64,
+    behind: Backdrop | null,
+    firstItem: i64,
+    firstBatch: i64,
+    firstBlob: i64,
+  ) {
+    this.space = space;
+    this.outer = outer;
+    this.clip = clip;
+    this.opacity = opacity;
+    this.blur = blur;
+    this.behind = behind;
+    this.firstItem = firstItem;
+    this.firstBatch = firstBatch;
+    this.firstBlob = firstBlob;
+  }
+
+  /** Its picture needs what is behind it first, so it can't be drawn before that. */
+  get late(): bool {
+    return this.layered && (this.behind !== null || this.through);
+  }
+}
+
+/** What is seen through a group's glass. */
+export class Backdrop {
+  /** Of its item. */
+  space: i64;
+  readonly edges: Clip;
+  blur: f64;
+  brightness: f64;
+  saturate: f64;
+  /** The place of what its item needs in `more`. */
+  readonly params: i64;
+  /** What of the window is needed for it, and how much it is blurred, in pixels. */
+  region: Clip = NOWHERE;
+  sigma: f64 = 0.0;
+
+  constructor(space: i64, edges: Clip, params: i64, how: Effects, scale: f64) {
+    this.space = space;
+    this.edges = edges;
+    this.params = params;
+    this.blur = Math.max(0.0, how.blur ?? 0.0) * scale;
+    this.brightness = how.brightness ?? 1.0;
+    this.saturate = how.saturate ?? 1.0;
+  }
+}
+
+/** Does something among `blobs` lie over something else, as far as can be told? */
+export function overlaps(blobs: readonly Blob[], from: i64, to: i64, spaces: Spaces): bool {
+  if (to - from > MOST) {
+    return true;
+  }
+  for (let i = from + 1; i < to; i++) {
+    const [a, home] = [blobs[i], homeOf(spaces, blobs[i].space)];
+    for (let k = from; k < i; k++) {
+      if (homeOf(spaces, blobs[k].space) !== home || overlap(a.edges, blobs[k].edges)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/** The space around `n` whose pixels its own are. */
+function homeOf(spaces: Spaces, n: i64): i64 {
+  let at = n;
+  while (at !== 0 && !spaces.at(at).moves) {
+    at = spaces.at(at).parent;
+  }
+  return at;
+}
+
+/** Notes something painted; much of it only by its edges. */
+export function note(blobs: Blob[], from: i64, b: Blob): void {
+  const n: i64 = blobs.length;
+  if (n - from > MANY && blobs[n - 1].space === b.space) {
+    blobs[n - 1] = { space: b.space, edges: around(blobs[n - 1].edges, b.edges) };
+  } else {
+    blobs.push(b);
+  }
+}
+
+function whole(c: Clip): Clip {
+  return {
+    left: Math.floor(c.left),
+    top: Math.floor(c.top),
+    right: Math.ceil(c.right),
+    bottom: Math.ceil(c.bottom),
+  };
+}
+
+/** Where the layers among `groups` are, which start at number 1, and what of the window each needs. */
+export function regions(groups: readonly Group[], blobs: readonly Blob[], spaces: Spaces): void {
+  // What is painted, from the inside out.
+  for (let g: i64 = groups.length - 1; g > 0; g--) {
+    const one = groups[g];
+    if (!one.layered) {
+      continue;
+    }
+    const s = spaces.at(one.space);
+    let all = NOWHERE;
+    for (let i = one.firstBlob; i < one.endBlob; i++) {
+      all = around(all, reachOf(spaces.at(blobs[i].space).whole, blobs[i].edges));
+    }
+    for (
+      let inner = g + 1; inner < groups.length && groups[inner].firstBlob < one.endBlob; inner++
+    ) {
+      if (groups[inner].layered && groups[inner].blur > 0.0) {
+        all = around(all, groups[inner].region);
+      }
+      const b = groups[inner].behind;
+      if (one.through && b !== null) {
+        // What its glass needs to blur.
+        const w = spaces.at(b.space).whole;
+        all = around(all, grown(reachOf(w, b.edges), b.blur * sizeOf(w) * REACH));
+      }
+    }
+    one.sigma = one.blur * sizeOf(s.whole);
+    one.region = grown(all, one.sigma * REACH);
+  }
+  // What of that can be seen, from the outside in.
+  for (let g: i64 = 1; g < groups.length; g++) {
+    const one = groups[g];
+    const seen = seenOf(one, spaces);
+    if (one.layered) {
+      const most = one.through ? spaces.at(0).bounds : whole(grown(seen, one.sigma * REACH));
+      let part = both(whole(one.region), most);
+      if (one.target > 0) {
+        part = both(part, groups[one.target].region);
+      }
+      one.region = part;
+    }
+    const b = one.behind;
+    if (b !== null) {
+      const w = spaces.at(b.space).whole;
+      b.sigma = b.blur * sizeOf(w);
+      // (The target it is taken from cuts it off further.)
+      b.region = both(whole(reachOf(w, b.edges)), whole(seen));
+    }
+  }
+}
+
+function seenOf(g: Group, spaces: Spaces): Clip {
+  return g.outer === 0 ? g.clip : spaces.at(g.outer).bounds;
+}
+
+/** Puts the layers side by side: as few textures, and so passes, as there are heights. */
+export function arrange(groups: readonly Group[], wide: f64): Sheet[] {
+  const sheets: Sheet[] = [];
+  const most = Math.max(Math.min(wide, WIDEST), 256.0);
+  let highest: i64 = 0;
+  for (const g of groups) {
+    highest = Math.max(highest as f64, g.layered ? g.height as f64 : 0.0) as i64;
+  }
+  for (let height: i64 = 1; height <= highest; height++) {
+    let sheet: Sheet | null = null;
+    let [x, y, row] = [0.0, 0.0, 0.0];
+    for (let i: i64 = 1; i < groups.length; i++) {
+      const g = groups[i];
+      if (!g.layered || g.height !== height) {
+        continue;
+      }
+      g.sheet = -1;
+      [g.x, g.y] = [0.0, 0.0];
+      if (g.late || isEmpty(g.region)) {
+        continue;
+      }
+      const [w, h] = [g.region.right - g.region.left, g.region.bottom - g.region.top];
+      if (x > 0.0 && x + w > most) {
+        [x, y, row] = [0.0, y + row, 0.0];
+      }
+      if (sheet === null || y + h > HIGHEST) {
+        sheet = { height, width: 0.0, tall: 0.0, groups: [] };
+        sheets.push(sheet);
+        [x, y, row] = [0.0, 0.0, 0.0];
+      }
+      g.sheet = sheets.length - 1;
+      [g.x, g.y] = [x, y];
+      sheet.groups.push(i);
+      x += w;
+      row = Math.max(row, h);
+      sheet.width = Math.max(sheet.width, x);
+      sheet.tall = Math.max(sheet.tall, y + h);
+    }
+  }
+  return sheets;
+}

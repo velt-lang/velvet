@@ -254,6 +254,10 @@ static WGPUStatus none_DeviceGetLimits(WGPUDevice d, WGPULimits *l) {
   return WGPUStatus_Success;
 }
 static void none_DeviceDestroy(WGPUDevice d) { d->destroyed = 1; }
+// Objects ask their device whether it is lost, so none goes.
+static void none_DeviceAddRef(WGPUDevice d) { (void)d; }
+static void none_DeviceRelease(WGPUDevice d) { (void)d; }
+static void none_QueueRelease(WGPUQueue q) { (void)q; }
 static WGPUFuture none_QueueOnSubmittedWorkDone(WGPUQueue q, WGPUQueueWorkDoneCallbackInfo c) {
   (void)q;
   c.callback(WGPUQueueWorkDoneStatus_Success, view(""), c.userdata1, c.userdata2);

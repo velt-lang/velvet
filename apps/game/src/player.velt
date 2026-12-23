@@ -1,0 +1,243 @@
+// lamplight (internal): `Player`, how the robot moves. What it looks like is robot.velt's.
+//
+// The physics' `Character` finds the way along ground, walls and steps. Speeds are worked out here: a jump that
+// follows the key and an air that is thin on the way up and thick on the way down are no part of physics.
+
+import { Character } from "velvet-physics";
+import { Vec3, vec3 } from "velvet-math";
+import { Feel } from "./feel";
+import { Layer, Stage } from "./stage";
+import { clamp, easing, facing, Going, level, turnTo, yawOf } from "./space";
+
+/** What the player wants, in the world: a direction at most 1 long, and the jump key. */
+export type Wish = { way: Vec3; jump: bool; hold: bool };
+
+const RISE: f64 = 2.0 * Feel.jumpHeight / Feel.jumpTime;
+const WEIGHT: f64 = RISE / Feel.jumpTime;
+
+export class Player {
+  readonly #stage: Stage;
+  readonly character: Character;
+  /** Its feet, for drawing between steps. */
+  place: Going;
+  /** Where it looks. */
+  yaw: f64;
+  yawBefore: f64;
+  /** Its own speed over the ground, without what carries it. */
+  speed: Vec3 = vec3(0.0, 0.0, 0.0);
+  /** Up and down, in the air. */
+  rise: f64 = 0.0;
+  onGround: bool = false;
+  /** Where it last stood safely, and what for: to be put back there. */
+  safe: Vec3;
+  /** What happened in the last step. How fast it landed, 0: it didn't. */
+  jumped: bool = false;
+  landed: f64 = 0.0;
+  stepped: bool = false;
+  /** How far it has run, for its feet. */
+  strides: f64 = 0.0;
+  /** How fast its speed changes, in its own directions, for leaning. */
+  push: Vec3 = vec3(0.0, 0.0, 0.0);
+  spin: f64 = 0.0;
+  /** The speed of what it jumped off. */
+  #carry: Vec3 = vec3(0.0, 0.0, 0.0);
+  #sinceGround: f64 = 10.0;
+  #sinceWish: f64 = 10.0;
+  #jumping: bool = false;
+  #safeFor: f64 = 0.0;
+
+  constructor(stage: Stage, at: Vec3, yaw: f64) {
+    this.#stage = stage;
+    this.character = new Character(stage.bodies, {
+      position: at,
+      radius: Feel.radius,
+      height: Feel.height,
+      stepHeight: Feel.step,
+      strength: Feel.strength,
+      mass: Feel.weight,
+      layers: Layer.Robot,
+      mask: Layer.Solid | Layer.Loose | Layer.Thin,
+    });
+    this.place = Going.at(at);
+    this.safe = at;
+    this.yaw = yaw;
+    this.yawBefore = yaw;
+  }
+
+  get feet(): Vec3 {
+    return this.place.now;
+  }
+
+  /** Puts it somewhere at once. */
+  put(at: Vec3): void {
+    this.character.position = at;
+    this.place = Going.at(at);
+    this.speed = vec3(0.0, 0.0, 0.0);
+    this.#carry = this.speed;
+    this.rise = 0.0;
+    this.onGround = false;
+    this.#jumping = false;
+    this.#sinceGround = 10.0;
+  }
+
+  step(wish: Wish, dt: f64): void {
+    this.jumped = false;
+    this.landed = 0.0;
+    this.stepped = false;
+    this.#sinceGround = this.onGround ? 0.0 : this.#sinceGround + dt;
+    this.#sinceWish = wish.jump ? 0.0 : this.#sinceWish + dt;
+    const before = this.speed;
+    this.#steer(wish.way, dt);
+    if (this.#sinceWish <= Feel.early && this.#sinceGround <= Feel.late && !this.#jumping) {
+      this.#leap();
+    }
+    if (this.onGround) {
+      this.#carry = this.#underfoot();
+      this.character.move(this.speed, dt);
+    } else {
+      this.#fly(wish.hold, dt);
+    }
+    const was = this.onGround;
+    this.onGround = this.character.onGround;
+    const at = this.character.position;
+    const went = this.character.velocity;
+    if (this.onGround) {
+      if (!was) {
+        this.landed = Math.max(-this.rise, 0.1);
+        this.#thump(this.landed);
+      }
+      this.rise = 0.0;
+      this.#jumping = false;
+      // What is in the way slows it, and it starts from there.
+      const free = level(went);
+      if (free.dot(this.speed) < 0.7 * this.speed.dot(this.speed)) {
+        this.speed = this.speed.lerp(free, 0.5);
+      }
+      const stride = this.strides;
+      this.strides += this.speed.length() * dt / Feel.stride;
+      this.stepped = Math.floor(this.strides) !== Math.floor(stride);
+    } else if (was && !this.#jumping) {
+      this.rise = 0.0;
+    } else if (this.rise > 0.0 && went.y < this.rise * 0.4) {
+      // Its head.
+      this.rise = 0.0;
+    }
+    this.place = this.place.to(at);
+    this.#face(wish.way, before, dt);
+    this.#remember(at, dt);
+  }
+
+  #steer(way: Vec3, dt: f64): void {
+    const goal = way * Feel.run;
+    const wants = way.dot(way) > 0.0001;
+    let most = wants ? Feel.start : Feel.stop;
+    if (!this.onGround) {
+      most = wants ? Feel.airStart : Feel.airStop;
+    } else if (wants && this.speed.dot(goal) < 0.0) {
+      most = Feel.turnRound;
+    }
+    const change = goal - this.speed;
+    const length = change.length();
+    this.speed = length <= most * dt ? goal : this.speed + change * (most * dt / length);
+  }
+
+  /** How fast what it stands on goes there. */
+  #underfoot(): Vec3 {
+    const ground = this.character.ground;
+    if (ground === null || !this.#stage.bodies.has(ground)) {
+      return vec3(0.0, 0.0, 0.0);
+    }
+    return this.#stage.bodies.velocityAt(ground, this.character.position);
+  }
+
+  #leap(): void {
+    this.rise = RISE + Math.max(this.#carry.y, 0.0);
+    this.onGround = false;
+    this.#jumping = true;
+    this.#sinceWish = 10.0;
+    this.#sinceGround = 10.0;
+    this.jumped = true;
+  }
+
+  #fly(hold: bool, dt: f64): void {
+    let weight = WEIGHT;
+    if (this.rise <= 0.0) {
+      weight = WEIGHT * Feel.fall;
+    } else if (this.#jumping && !hold) {
+      weight = WEIGHT * Feel.cut;
+    }
+    if (hold && Math.abs(this.rise) < Feel.hangSpeed) {
+      weight = WEIGHT * Feel.hang;
+    }
+    const next = Math.max(this.rise - weight * dt, -Feel.fastest);
+    // The character adds the world's gravity in the middle of its step: what it adds is taken off first.
+    const mean = (this.rise + next) * 0.5 + Feel.weightOfThings * dt * 0.5;
+    const flat = this.speed + level(this.#carry);
+    this.character.velocity = vec3(flat.x, mean, flat.z);
+    this.character.move(flat, dt);
+    this.rise = next;
+    if (!this.character.onGround) {
+      // Along a wall it doesn't keep the speed into it.
+      const went = level(this.character.velocity) - level(this.#carry);
+      if (went.dot(this.speed) < 0.6 * this.speed.dot(this.speed)) {
+        this.speed = this.speed.lerp(went, 0.35);
+      }
+    }
+  }
+
+  /** What it lands on feels it, if it can move. */
+  #thump(speed: f64): void {
+    const ground = this.character.ground;
+    if (ground !== null && this.#stage.bodies.mass(ground) > 0.0) {
+      const push = vec3(0.0, -Feel.weight * Math.min(speed, 10.0) * 0.35, 0.0);
+      this.#stage.bodies.applyImpulse(ground, push, this.character.position);
+    }
+  }
+
+  #face(way: Vec3, before: Vec3, dt: f64): void {
+    this.yawBefore = this.yaw;
+    if (way.dot(way) > 0.0004) {
+      this.yaw += turnTo(this.yaw, yawOf(way)) * easing(Feel.turn, dt);
+    }
+    this.yaw += this.character.turned;
+    this.spin = turnTo(this.yawBefore, this.yaw) / dt;
+    const change = (this.speed - before) * (1.0 / dt);
+    const ahead = facing(this.yaw);
+    const right = vec3(-ahead.z, 0.0, ahead.x);
+    this.push = vec3(change.dot(right), 0.0, change.dot(ahead));
+  }
+
+  /** Where it stands is safe when it is ground that stays, with some more of it all around. */
+  #remember(at: Vec3, dt: f64): void {
+    const ground = this.character.ground;
+    if (!this.onGround || ground === null || !this.#stays(at)) {
+      this.#safeFor = 0.0;
+      return;
+    }
+    this.#safeFor += dt;
+    if (this.#safeFor > 0.25) {
+      this.#safeFor = 0.0;
+      this.safe = at;
+    }
+  }
+
+  #stays(at: Vec3): bool {
+    const bodies = this.#stage.bodies;
+    const down = vec3(0.0, -1.0, 0.0);
+    for (let i = 0; i < 4; i++) {
+      const [x, z] = [i < 2 ? 0.9 : -0.9, i % 2 === 0 ? 0.9 : -0.9];
+      const hit = bodies.raycast({ x: at.x + x, y: at.y + 0.6, z: at.z + z }, down, 1.4, {
+        mask: Layer.Solid,
+      });
+      if (hit === null || !this.#stage.stays(hit.body)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /** Its yaw between two steps. */
+  drawnYaw(t: f64): f64 {
+    return this.yawBefore + turnTo(this.yawBefore, this.yaw) * clamp(t, 0.0, 1.0);
+  }
+}

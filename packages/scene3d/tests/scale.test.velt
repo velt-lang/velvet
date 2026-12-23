@@ -1,0 +1,146 @@
+// scene3d: `Renderer.scale`, a world drawn smaller than its target and enlarged.
+
+import { describe, expect, it } from "velt/test";
+import { golden, Picture } from "velvet-golden";
+import {
+  Bloom,
+  Camera,
+  Geometry,
+  Light,
+  Material,
+  rgb,
+  Sky,
+  ToneMap,
+  vec3,
+  World,
+} from "../src/lib";
+import { beside, Canvas, pixel } from "./canvas";
+
+const [WIDE, HIGH]: [i32, i32] = [270, 180];
+
+/** Thin bars at all angles, round edges, lamps close to the ground: what a smaller picture shows badly. */
+function scene(): [World, Camera] {
+  const world = new World();
+  world.sky = new Sky({ sun: vec3(0.5, 0.6, 0.4) });
+  world.add({
+    light: Light.sun({ intensity: 2.0 }),
+    position: vec3(2.0, 4.0, 3.0),
+    lookAt: vec3(0.0, 0.0, 0.0),
+  });
+  const ground = new Material({ color: rgb(0x404650), roughness: 0.8 });
+  world.add({
+    geometry: Geometry.box(9.0, 0.1, 6.0),
+    material: ground,
+    position: vec3(0.0, -1.0, 0.0),
+  });
+  const bar = Geometry.box(0.05, 2.6, 0.05);
+  const paint = new Material({ color: rgb(0xf0e8d8), roughness: 0.5 });
+  for (let i = 0; i < 9; i++) {
+    const a = i * 0.35;
+    const lookAt = vec3(-1.5 + Math.sin(a), Math.cos(a) + 0.3, 0.0);
+    const position = vec3(-1.5, 0.3, 0.0);
+    world.add({ geometry: bar, material: paint, position, lookAt });
+  }
+  const red = new Material({ color: rgb(0xd04028), roughness: 0.3 });
+  world.add({ geometry: Geometry.sphere(0.9, 48), material: red, position: vec3(1.5, 0.0, 0.0) });
+  for (let i = 0; i < 12; i++) {
+    const light = Light.point({ range: 1.2, intensity: 6.0, color: rgb(0x40a0ff) });
+    world.add({ light, position: vec3(i * 0.7 - 4.0, -0.6, 1.6) });
+  }
+  const camera = new Camera({ position: vec3(0.0, 1.0, 5.5), lookAt: vec3(0.0, 0.0, 0.0) });
+  camera.bloom = new Bloom();
+  return [world, camera];
+}
+
+/** As a sampler enlarges it: each pixel a mean of the 4 around its place. */
+function smooth(p: Picture, width: i64, height: i64): Picture {
+  const pixels: u8[] = [];
+  for (let y: i64 = 0; y < height; y++) {
+    for (let x: i64 = 0; x < width; x++) {
+      const u = ((x as f64) + 0.5) * (p.width as f64) / (width as f64) - 0.5;
+      const v = ((y as f64) + 0.5) * (p.height as f64) / (height as f64) - 0.5;
+      const [left, top] = [Math.floor(u), Math.floor(v)];
+      for (let k: i64 = 0; k < 4; k++) {
+        let sum = 0.0;
+        for (let i = 0; i < 4; i++) {
+          const [a, b] = [i % 2, Math.floor(i / 2)];
+          const px = Math.min(Math.max(left + a, 0.0), (p.width - 1) as f64) as i64;
+          const py = Math.min(Math.max(top + b, 0.0), (p.height - 1) as f64) as i64;
+          const much = (1.0 - Math.abs(u - left - a)) * (1.0 - Math.abs(v - top - b));
+          sum += (p.pixels[(py * p.width + px) * 4 + k] as f64) * much;
+        }
+        pixels.push(Math.round(sum) as u8);
+      }
+    }
+  }
+  return { width, height, pixels };
+}
+
+/** The root of the mean square of how far two pictures are apart, in steps of 255. */
+function apart(a: Picture, b: Picture): f64 {
+  let sum = 0.0;
+  for (let i: i64 = 0; i < (a.pixels.length as i64); i++) {
+    const d = (a.pixels[i] as f64) - (b.pixels[i] as f64);
+    sum += d * d;
+  }
+  return Math.sqrt(sum / (a.pixels.length as f64));
+}
+
+describe("a picture drawn smaller", () => {
+  it("is closer to the whole one than a sampler makes it, at each scale", async () => {
+    const [world, camera] = scene();
+    const canvas = new Canvas(WIDE, HIGH);
+    const whole = canvas.picture(world, camera);
+    const shown = [whole];
+    for (const [scale, most] of [
+      [0.8, 0.85],
+      [2.0 / 3.0, 0.85],
+      [0.5, 0.92],
+    ] as [f64, f64][]) {
+      canvas.renderer.scale = scale;
+      const large = canvas.picture(world, camera);
+      const [w, h] = [Math.round(WIDE * scale), Math.round(HIGH * scale)];
+      const small = new Canvas(w as i32, h as i32).picture(world, camera);
+      const plain = smooth(small, WIDE as i64, HIGH as i64);
+      const [is, was] = [apart(large, whole), apart(plain, whole)];
+      expect(is).toBeLessThan(was * most);
+      if (scale < 0.7) {
+        shown.push(plain, large);
+      }
+    }
+    expect(await golden("tests/golden/scale.png", beside(shown))).toBe("");
+    // And back again, as if nothing had been.
+    canvas.renderer.scale = 1.0;
+    expect(apart(canvas.picture(world, camera), whole)).toBe(0.0);
+  });
+
+  it("has no rims, and lets through what it did", () => {
+    const world = new World();
+    const material = new Material({ color: rgb(0xff8040), unlit: true });
+    world.add({ geometry: Geometry.box(1.0, 1.0, 0.1), material });
+    const canvas = new Canvas(64);
+    canvas.renderer.scale = 0.6;
+    const camera = new Camera({ position: vec3(0.0, 0.0, 5.0), height: 2.0 });
+    camera.toneMap = ToneMap.None;
+    const p = canvas.picture(world, camera);
+    expect(pixel(p, 32, 32)).toBe("255,128,64,255");
+    expect(pixel(p, 4, 32)).toBe("0,0,0,0");
+    for (let i: i64 = 0; i < (p.pixels.length as i64); i += 4) {
+      const [r, g, a] = [p.pixels[i] as f64, p.pixels[i + 1] as f64, p.pixels[i + 3] as f64];
+      // Everywhere the one colour, more or less of it.
+      expect(Math.abs(r - a) <= 1.0 && Math.abs(g - a * 0.502) <= 1.5).toBe(true);
+    }
+  });
+
+  it("takes a scale without sense as the nearest that has some", () => {
+    const world = new World();
+    world.background = rgb(0x336699);
+    const canvas = new Canvas(16);
+    for (const scale of [1.0, 7.0, 0.0, -1.0, NaN]) {
+      canvas.renderer.scale = scale;
+      expect(pixel(canvas.picture(world, new Camera()), 8, 8)).toBe("51,102,153,255");
+    }
+    // Whole for the first two, a quarter for the others.
+    expect(canvas.renderer.stagesMade).toBe(2);
+  });
+});

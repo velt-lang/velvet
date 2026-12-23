@@ -1,0 +1,335 @@
+// core (internal): `Layers`, the layers of one stage: which there are, where they go, what a press or Escape
+// closes, and where the focus goes when one opens or closes.
+
+import { layoutLifted, Measure, NONE } from "velvet-layout";
+import { appRan } from "velvet-reactive";
+import { Clip, reachOf } from "velvet-scene";
+import { around } from "./dispatch";
+import { elements, Place } from "./element";
+import { UiEvent } from "./event";
+import { firstIn, Focus, lastIn, usable } from "./focus";
+import { hit } from "./hit";
+import { Layer, Leaving } from "./layer";
+import { spot } from "./position";
+import { Box, UiElement } from "./ref";
+
+/** One that shows. */
+class Open {
+  readonly place: Place;
+  readonly layer: Layer;
+  /** What had the focus before. */
+  readonly before: Place | null;
+  /** It may be painted and hit. */
+  shown: bool = false;
+  /** It was told that what it is beside is gone. */
+  told: bool = false;
+  /** It has closed: only its picture is there, for as long as its `leave` takes. */
+  left: bool = false;
+  /** Its size when it may have the whole window, and which window that was. */
+  width: f64 = -1.0;
+  height: f64 = -1.0;
+  wide: f64 = -1.0;
+  high: f64 = -1.0;
+  /** It may only have so much on the side where it is. */
+  room: f64 = Infinity;
+
+  constructor(place: Place, layer: Layer, before: Place | null) {
+    this.place = place;
+    this.layer = layer;
+    this.before = before;
+  }
+}
+
+export class Layers {
+  readonly #root: i32;
+  readonly #focus: Focus;
+  /** From the lowest up: as they were opened. */
+  #open: Open[] = [];
+
+  constructor(root: i32, focus: Focus) {
+    this.#root = root;
+    this.#focus = focus;
+  }
+
+  /** Those to paint, from the lowest up. */
+  get shown(): { id: i32; layer: Layer }[] {
+    return this.#open
+      .filter((o) => o.shown && elements.alive(o.place))
+      .map((o) => ({ id: o.place.id, layer: o.layer }));
+  }
+
+  /** The topmost that lets nothing below it be used, or NONE. */
+  get modal(): i32 {
+    return this.#open.toReversed().find((o) => there(o) && o.layer.modal)?.place.id ?? NONE;
+  }
+
+  /** After a render: sees which opened and closed. True when somebody heard of it, who may have changed more. */
+  sync(): bool {
+    if (this.#open.length === 0 && elements.layers.size === 0) {
+      return false;
+    }
+    let told = false;
+    const old = this.#open;
+    this.#open = old.filter(still);
+    for (const o of old.toReversed()) {
+      if (o.left || (still(o) && !elements.leaves(o.place.id))) {
+        continue;
+      }
+      o.left = true;
+      if (this.#focus.lost) {
+        // It had the focus, or something in it did.
+        const opener = o.layer.opener?.current?.place ?? null;
+        told = this.#giveBack(o.before) || this.#giveBack(opener) || told;
+      }
+    }
+    for (const o of this.#open.slice()) {
+      if (
+        !o.told &&
+        !o.left &&
+        o.layer.anchor !== null &&
+        !isThere(o.layer.anchor.current?.place ?? null)
+      ) {
+        o.told = true;
+        o.shown = false;
+        told = ask(o, "gone", new UiEvent()) || told;
+      }
+    }
+    const news: { id: i32; layer: Layer }[] = [];
+    for (const [id, layer] of elements.layers) {
+      if (!this.#open.some((o) => o.place.id === id) && around(id).at(-1)?.id === this.#root) {
+        news.push({ id, layer });
+      }
+    }
+    for (const n of news) {
+      const now = this.#focus.id;
+      const o = new Open(elements.named(n.id), n.layer, now === NONE ? null : elements.named(now));
+      // On top, but below those in it, whichever was there first.
+      const above = this.#open.findIndex((p) => around(p.place.id).includes(o.place));
+      this.#open.splice(above < 0 ? this.#open.length : above, 0, o);
+      told = this.#enter(o) || told;
+    }
+    return told;
+  }
+
+  #giveBack(to: Place | null): bool {
+    if (to === null || !isThere(to) || !usable(to.id)) {
+      return false;
+    }
+    this.#focus.set(to.id);
+    return true;
+  }
+
+  /** The focus goes into a new one. */
+  #enter(o: Open): bool {
+    const [id, how, wanted] = [o.place.id, o.layer.focus, elements.wanted];
+    if (how === "none" || (this.#focus.id !== NONE && around(this.#focus.id).includes(o.place))) {
+      return false;
+    }
+    if (wanted !== null && elements.alive(wanted) && around(wanted.id).includes(o.place)) {
+      return false; // `autoFocus` in it
+    }
+    const to = how === "first" ? firstIn(id) : how === "last" ? lastIn(id) : NONE;
+    this.#focus.set(to === NONE ? id : to);
+    return true;
+  }
+
+  /** Only these were moved or faded, and nothing is laid out for that: is any layer beside one, or dims with it? */
+  follow(moved: Place[]): bool {
+    if (this.#open.length === 0 || moved.length === 0) {
+      return false;
+    }
+    return this.#open.some((o) => {
+      const anchor = o.layer.anchor?.current?.place ?? null;
+      const on = anchor === null || !elements.alive(anchor) ? [] : around(anchor.id);
+      return moved.some((p) => on.includes(p) || (o.layer.modal && p === o.place));
+    });
+  }
+
+  /** Lays out what changed, and puts each to its place. True when something had to be laid out. */
+  lay(wide: f64, high: f64, scale: f64, measure: Measure): bool {
+    let laid = false;
+    for (const o of this.#open) {
+      if (elements.alive(o.place)) {
+        laid = layOne(o, wide, high, scale, measure) || laid;
+      }
+    }
+    return laid;
+  }
+
+  /** The front-most element at a place in the window. Below a modal layer there is none. */
+  hit(x: f64, y: f64): i32 {
+    for (const o of this.#open.toReversed()) {
+      if (there(o)) {
+        const found = hit(o.place.id, x, y);
+        if (found !== NONE || o.layer.modal) {
+          return found;
+        }
+      }
+    }
+    return hit(this.#root, x, y);
+  }
+
+  /** A button goes down at `e`: closes those it is outside of. True: it does nothing else. */
+  pressed(e: UiEvent): bool {
+    if (this.#open.length === 0) {
+      return false;
+    }
+    const on = around(this.hit(e.x, e.y));
+    let asked = false;
+    for (const o of this.#open.toReversed()) {
+      if (!there(o)) {
+        continue;
+      }
+      const [opener, modal] = [o.layer.opener?.current?.place, o.layer.modal];
+      if (on.includes(o.place)) {
+        if (modal) {
+          return false;
+        }
+        continue;
+      }
+      // What opened it closes it by itself.
+      const its = opener !== undefined && on.includes(opener);
+      // From the inside out, and a modal one only when nothing was open in it.
+      if (!its && !(modal && asked)) {
+        const one = new UiEvent();
+        [one.x, one.y, one.mods, one.button] = [e.x, e.y, e.mods, e.button];
+        asked = ask(o, "outside", one) || asked;
+      }
+      if (modal) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** Escape: closes the topmost that Escape closes. False when it is for something else. */
+  escape(e: UiEvent): bool {
+    for (const o of this.#open.toReversed()) {
+      if (there(o) && (ask(o, "escape", e) || o.layer.modal)) {
+        return true;
+      }
+    }
+    return false;
+  }
+}
+
+/** Asks who made `o` to close it: a handler of the app's, that `renderer.call` knows nothing of. */
+function ask(o: Open, why: Leaving, e: UiEvent): bool {
+  appRan();
+  return o.layer.leave?.(why, e) ?? false;
+}
+
+/** Lays `o` out when that has to be, and puts it to its place. True: something was laid out. */
+function layOne(o: Open, wide: f64, high: f64, scale: f64, measure: Measure): bool {
+  const [t, id, layer] = [elements.tree, o.place.id, o.layer];
+  const beside = layer.anchor === null ? layer.at : boxOf(layer.anchor.current?.place ?? null);
+  if (beside === null && layer.anchor !== null) {
+    o.shown = false;
+    return false;
+  }
+  o.shown =
+    !hiddenIn(id) &&
+    (
+      layer.anchor === null ||
+      (beside !== null && inView(layer.anchor.current?.place ?? null, wide, high))
+    );
+  const padding = beside === null ? 0.0 : layer.beside.padding;
+  const [w, h] = [Math.max(0.0, wide - 2.0 * padding), Math.max(0.0, high - 2.0 * padding)];
+  let laid = false;
+  if (t.dirty[id] || o.wide !== w || o.high !== h) {
+    layoutLifted(t, id, w, h, w, h, measure);
+    [o.width, o.height, o.wide, o.high, o.room] = [t.width[id], t.height[id], w, h, Infinity];
+    laid = true;
+  }
+  const whole = (at: f64): f64 => Math.round(at * scale) / scale;
+  if (beside === null) {
+    const s = elements.style[id];
+    if (s.left === undefined && s.right === undefined) {
+      t.x[id] = whole((wide - t.width[id]) / 2.0);
+    }
+    if (s.top === undefined && s.bottom === undefined) {
+      t.y[id] = whole((high - t.height[id]) / 2.0);
+    }
+    return laid;
+  }
+  let at = spot(beside, o.width, o.height, layer.beside, wide, high);
+  const down = at.side === "top" || at.side === "bottom";
+  const room = at.room < (down ? o.height : o.width) ? at.room : Infinity;
+  if (room !== o.room) {
+    o.room = room;
+    layoutLifted(t, id, w, h, down ? w : Math.min(w, room), down ? Math.min(h, room) : h, measure);
+    laid = true;
+  }
+  if (room < Infinity) {
+    at = spot(beside, t.width[id], t.height[id], layer.beside, wide, high);
+  }
+  layer.side = at.side;
+  t.x[id] = whole(at.x);
+  t.y[id] = whole(at.y);
+  return laid;
+}
+
+/** The same element with the same layer as when it opened. */
+function still(o: Open): bool {
+  return elements.alive(o.place) && elements.layers.get(o.place.id) === o.layer;
+}
+
+function there(o: Open): bool {
+  return o.shown && !o.left && elements.alive(o.place);
+}
+
+function hiddenIn(id: i32): bool {
+  for (let n = id; n !== NONE; n = elements.tree.parent[n]) {
+    if (elements.unseen(n)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isThere(p: Place | null): bool {
+  return p !== null && elements.alive(p) && !hiddenIn(p.id) && !elements.leaves(p.id);
+}
+
+/** What it takes of the window, as it is scrolled, moved and turned now. */
+function boxOf(p: Place | null): Box | null {
+  return p === null || !isThere(p) ? null : new UiElement(p).box();
+}
+
+/** Whether something of `p` is left once all it is in cut off what is outside of them, and the window. */
+function inView(p: Place | null, wide: f64, high: f64): bool {
+  if (p === null) {
+    return false;
+  }
+  const t = elements.tree;
+  let r: Clip = { left: 0.0, top: 0.0, right: t.width[p.id], bottom: t.height[p.id] };
+  for (let n = p.id;; n = t.parent[n]) {
+    const s = n === p.id ? null : elements.scroller(n);
+    if (s !== null) {
+      r = moved(r, -s.x.shown, -s.y.shown);
+    }
+    if (n !== p.id && elements.cuts(n)) {
+      r = {
+        left: Math.max(r.left, 0.0),
+        top: Math.max(r.top, 0.0),
+        right: Math.min(r.right, t.width[n]),
+        bottom: Math.min(r.bottom, t.height[n]),
+      };
+      if (r.left >= r.right || r.top >= r.bottom) {
+        return false;
+      }
+    }
+    const look = elements.look[n];
+    if (look !== null && look.turns) {
+      r = reachOf(look.matrix(0.0, 0.0, t.width[n], t.height[n]), r);
+    }
+    r = moved(r, t.x[n], t.y[n]);
+    if (t.parent[n] === NONE || t.lifted[n]) {
+      return r.left < wide && r.right > 0.0 && r.top < high && r.bottom > 0.0;
+    }
+  }
+}
+
+function moved(r: Clip, x: f64, y: f64): Clip {
+  return { left: r.left + x, top: r.top + y, right: r.right + x, bottom: r.bottom + y };
+}

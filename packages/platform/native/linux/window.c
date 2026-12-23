@@ -1,0 +1,219 @@
+// Windows, whichever window system shows them: their place, size limits, visibility, frames, full screen.
+#define _GNU_SOURCE
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "linux.h"
+
+const vui_system *vui_system_now(void);
+vui_window *vui_windows;
+
+vui_event vui_event_of(vui_window *w, int32_t kind) { return (vui_event){.kind = kind, .window = w}; }
+
+static void unlink_window(vui_window *w) {
+  for (vui_window **at = &vui_windows; *at; at = &(*at)->next) {
+    if (*at != w) continue;
+    *at = w->next;
+    return;
+  }
+}
+void vui_to_front(vui_window *w) {
+  unlink_window(w);
+  w->next = vui_windows;
+  vui_windows = w;
+}
+
+static void push_size(vui_window *w) {
+  vui_event e = vui_event_of(w, VUI_RESIZE);
+  e.x = w->width;
+  e.y = w->height;
+  e.z = w->scale;
+  vui_push(e);
+}
+void vui_told_size(vui_window *w, double width, double height, double scale) {
+  if (width == w->width && height == w->height && scale == w->scale) return;
+  w->width = width;
+  w->height = height;
+  w->scale = scale;
+  push_size(w);
+  if (w->resizing) vui_turn_now(); // the new edge shows once this returns: draw first
+  else vui_wake(NULL);
+}
+void vui_told_place(vui_window *w, double x, double y) {
+  if (x == w->x && y == w->y) return;
+  w->x = x;
+  w->y = y;
+  vui_event e = vui_event_of(w, VUI_MOVE);
+  e.x = x;
+  e.y = y;
+  vui_push(e);
+  vui_wake(NULL);
+}
+void vui_told_close(vui_window *w) {
+  vui_push(vui_event_of(w, VUI_CLOSE));
+  vui_wake(NULL);
+}
+
+vui_window *vui_window_open(const char *title, double x, double y, double width, double height, int32_t title_bar) {
+  const vui_system *on = vui_system_now();
+  vui_window *w = on ? calloc(1, sizeof *w) : NULL;
+  if (!w) return NULL;
+  *w = (vui_window){.on = on, .title = strdup(title), .cursor = "default", .scale = 1, .width = width,
+                    .height = height, .title_bar = title_bar};
+  // The system may know better.
+  w->x = isnan(x) ? 0 : x;
+  w->y = isnan(y) ? 0 : y;
+  vui_window **last = &vui_windows;
+  while (*last) last = &(*last)->next;
+  *last = w;
+  if (!on->open(w)) {
+    unlink_window(w);
+    free(w->title);
+    free(w);
+    return NULL;
+  }
+  push_size(w);
+  vui_pads_greet(w);
+  vui_wake(NULL);
+  return w;
+}
+void vui_window_close(vui_window *w) {
+  vui_input_closed(w);
+  vui_never(w);
+  w->on->close(w);
+  unlink_window(w);
+  vui_forget(w);
+  free(w->title);
+  free(w);
+}
+
+void vui_window_set_title(vui_window *w, const char *title) {
+  free(w->title);
+  w->title = strdup(title);
+  w->on->title(w);
+}
+void vui_window_set_size(vui_window *w, double width, double height) {
+  w->on->size(w, fmax(width, w->min_width), fmax(height, w->min_height));
+}
+void vui_window_set_min_size(vui_window *w, double width, double height) {
+  w->min_width = width;
+  w->min_height = height;
+  w->on->limits(w);
+  if (w->width < width || w->height < height) vui_window_set_size(w, w->width, w->height);
+}
+double vui_window_x(vui_window *w) { return w->x; }
+double vui_window_y(vui_window *w) { return w->y; }
+double vui_window_width(vui_window *w) { return w->width; }
+double vui_window_height(vui_window *w) { return w->height; }
+double vui_window_scale(vui_window *w) { return w->scale; }
+int32_t vui_window_visible(vui_window *w) { return w->visible && !w->minimised; }
+int32_t vui_window_resizing(vui_window *w) { return w->resizing; }
+void *vui_window_surface(vui_window *w) { return &w->handle; }
+void vui_window_set_position(vui_window *w, double x, double y) { w->on->place(w, x, y); }
+
+static void show(vui_window *w, int visible) {
+  w->visible = visible;
+  w->on->show(w, visible);
+}
+void vui_window_set_visible(vui_window *w, int32_t visible) {
+  w->hide = !visible;
+  if (visible) {
+    vui_to_front(w);
+    show(w, 1);
+  } else if (w->full || w->changing) {
+    w->want_full = 0; // out of full screen first
+  } else {
+    show(w, 0);
+  }
+  vui_settle(w);
+}
+void vui_window_focus(vui_window *w) {
+  vui_window_set_visible(w, 1);
+  w->asked++;
+  w->on->focus(w);
+}
+
+// Full screen takes the system a while: what is wanted is kept, and seen to once it is done.
+void vui_settle(vui_window *w) {
+  if (w->changing) return;
+  if (w->hide && !w->full) {
+    if (w->visible) show(w, 0);
+  } else if (w->want_full != w->full && vui_window_visible(w)) {
+    w->changing = 1;
+    w->changes++;
+    w->on->full(w, w->want_full);
+  }
+}
+void vui_window_set_full_screen(vui_window *w, int32_t on) {
+  w->want_full = !!on;
+  vui_settle(w);
+}
+void vui_told_full(vui_window *w, int on) {
+  int asked = w->changing;
+  w->changing = 0;
+  // The user's doing; or it failed, and asking again would fail again.
+  if (!asked || on == w->full) w->want_full = on;
+  if (on != w->full) {
+    w->full = on;
+    vui_event e = vui_event_of(w, VUI_FULL_SCREEN);
+    e.a = on;
+    vui_push(e);
+    vui_wake(NULL);
+  }
+  vui_settle(w);
+}
+
+// The system is silent while the window is hidden or the display is off. A program that keeps itself up to
+// date by frames would stand still, so one that is this late (s) comes without it.
+static const double LATE = 0.25;
+static void late(vui_window *w, int32_t n) {
+  (void)n;
+  double left = w->asked_at + LATE - vui_now();
+  w->watched = 0;
+  if (!w->frame_asked) return;
+  if (left > 0.001) {
+    // The one it watched came, and another was asked for since.
+    w->watched = 1;
+    vui_after(left, w, late, 0);
+  } else {
+    vui_told_frame(w, vui_now(), LATE);
+  }
+}
+void vui_window_request_frame(vui_window *w) {
+  if (w->frame_asked) return;
+  w->frame_asked = 1;
+  w->asked_at = vui_now();
+  w->on->frame(w);
+  if (w->watched) return;
+  w->watched = 1;
+  vui_after(LATE, w, late, 0);
+}
+void vui_told_frame(vui_window *w, double time, double interval) {
+  if (!w->frame_asked) return;
+  w->frame_asked = 0;
+  vui_event e = vui_event_of(w, VUI_FRAME);
+  e.x = time;
+  e.y = interval;
+  vui_push(e);
+  vui_turn_now();
+}
+
+void vui_window_set_cursor(vui_window *w, const char *name) {
+  // Kept as one of our own words: `name` is the caller's.
+  static const char *const names[] = {"pointer", "text", "crosshair", "grab", "grabbing", "ew-resize", "ns-resize",
+                                      "nwse-resize", "nesw-resize", "not-allowed", "copy", "context-menu"};
+  w->cursor = "default";
+  for (size_t i = 0; i < sizeof names / sizeof *names; i++) if (!strcmp(name, names[i])) w->cursor = names[i];
+  w->on->cursor(w);
+}
+void vui_window_drag(vui_window *w) {
+  if (!w->buttons[0]) return;
+  w->dragged++;
+  w->on->drag(w);
+}
+// No window system here lays a title bar's buttons over the content: the program has all of it.
+double vui_window_title_bar_height(vui_window *w) {
+  (void)w;
+  return 0;
+}

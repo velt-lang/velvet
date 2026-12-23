@@ -1,0 +1,188 @@
+// physics (internal): `Seams`, makes one floor of boxes that lie side by side.
+//
+// Each box is met alone, and alone it has edges and sides where the next one goes on. What rolls or slides
+// over the seam would be tripped by them. So of all the places where a body meets things that stand, those
+// go which nothing outside can reach: they lie in another box it stands on, and push in a way that one
+// doesn't, and the box they are on doesn't stick out there.
+
+import { Contacts, TRIGGER } from "./contacts";
+import { Frame, Vec3 } from "velvet-math";
+import { Hull } from "./hull";
+import { DYNAMIC, NONE, Store } from "./store";
+
+/** What fits together this well has no seam, and a step this low is none: metres. */
+const FLUSH: f64 = 0.001;
+
+export class Seams {
+  /** The contacts with what stands, as lists: the first of each awake body, and the next. */
+  #first: i32[] = [];
+  #next: i32[] = [];
+  #contact: i32[] = [];
+  /** Bodies that have more than one. */
+  #many: i32[] = [];
+  /** Of one body, the contacts that push another way than most of them do. */
+  #odd: i32[] = [];
+
+  run(s: Store, contacts: Contacts): void {
+    const [first, next, list, many] = [this.#first, this.#next, this.#contact, this.#many];
+    first.length = 0;
+    next.length = 0;
+    list.length = 0;
+    many.length = 0;
+    for (let i: i64 = 0; i < (s.awake.length as i64); i++) {
+      first.push(NONE);
+    }
+    for (const k of contacts.active) {
+      if (contacts.patch[k] === NONE || (contacts.state[k] & TRIGGER) !== 0) {
+        continue;
+      }
+      const [a, b] = [contacts.a[k], contacts.b[k]];
+      const [x, y] = [s.body[a], s.body[b]];
+      const moves = s.kind[x] === DYNAMIC;
+      if (moves === (s.kind[y] === DYNAMIC) || solid(s, moves ? b : a) === null) {
+        continue;
+      }
+      const slot = s.slot[moves ? x : y];
+      if (slot === NONE) {
+        continue;
+      }
+      const before = first[slot];
+      if (before !== NONE && next[before] === NONE) {
+        many.push(slot);
+      }
+      first[slot] = list.length as i32;
+      list.push(k);
+      next.push(before);
+    }
+    for (const slot of many) {
+      // Only what pushes another way hides something. On a floor of many tiles hardly any does, and each of them
+      // needn't look at all others.
+      let way = push(s, contacts, list[first[slot]], contacts.patch[list[first[slot]]]);
+      const count = this.#sort(s, contacts, first[slot], way);
+      if (this.#odd.length * 2.0 > count) {
+        // The first was the odd one, like a wall at the floor's end.
+        const k = this.#odd[0];
+        way = push(s, contacts, k, contacts.patch[k]);
+        this.#sort(s, contacts, first[slot], way);
+      }
+      if (this.#odd.length > 0) {
+        for (let i = first[slot]; i !== NONE; i = next[i]) {
+          this.#clear(s, contacts, first[slot], list[i], alike(s, contacts, list[i], way));
+        }
+      }
+    }
+  }
+
+  /** Notes the contacts of the list from `first` on that push another way than `way`; gives how many there are. */
+  #sort(s: Store, contacts: Contacts, first: i32, way: Vec3): f64 {
+    this.#odd.length = 0;
+    let count = 0.0;
+    for (let i = first; i !== NONE; i = this.#next[i]) {
+      count += 1.0;
+      if (!alike(s, contacts, this.#contact[i], way)) {
+        this.#odd.push(this.#contact[i]);
+      }
+    }
+    return count;
+  }
+
+  /** Drops the patches of contact `k` that another of the list from `first` on hides; `usual`: only an odd one. */
+  #clear(s: Store, contacts: Contacts, first: i32, k: i32, usual: bool): void {
+    let p = contacts.patch[k];
+    while (p !== NONE) {
+      const after = contacts.nextPatch[p];
+      let covered = false;
+      if (usual) {
+        for (let i: i64 = 0; i < (this.#odd.length as i64) && !covered; i++) {
+          covered = hidden(s, contacts, k, p, this.#odd[i]);
+        }
+      } else {
+        for (let i = first; i !== NONE && !covered; i = this.#next[i]) {
+          const other = this.#contact[i];
+          covered = other !== k && hidden(s, contacts, k, p, other);
+        }
+      }
+      if (covered) {
+        contacts.dropPatch(s, k, p);
+      }
+      p = after;
+    }
+  }
+}
+
+/** The way patch `p` of contact `k` pushes what moves. */
+function push(s: Store, contacts: Contacts, k: i32, p: i32): Vec3 {
+  return s.kind[s.body[contacts.a[k]]] !== DYNAMIC ? contacts.normal[p] : -contacts.normal[p];
+}
+
+/** Whether all of contact `k` pushes along `way`: any two that do are the same way for `hidden`, too. */
+function alike(s: Store, contacts: Contacts, k: i32, way: Vec3): bool {
+  for (let p = contacts.patch[k]; p !== NONE; p = contacts.nextPatch[p]) {
+    if (push(s, contacts, k, p).dot(way) < 1.0 - 1.0e-7) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** The faces of a collider that has some. */
+function solid(s: Store, c: i32): Hull | null {
+  return s.shape[c]?.facets ?? null;
+}
+
+/** Whether nothing outside can reach patch `p` of contact `k` because of what stands in contact `other`. */
+function hidden(s: Store, contacts: Contacts, k: i32, p: i32, other: i32): bool {
+  const firstStands = s.kind[s.body[contacts.a[k]]] !== DYNAMIC;
+  const c = firstStands ? contacts.a[k] : contacts.b[k];
+  const n = firstStands ? contacts.normal[p] : -contacts.normal[p];
+  const otherStands = s.kind[s.body[contacts.a[other]]] !== DYNAMIC;
+  const d = otherStands ? contacts.a[other] : contacts.b[other];
+  const [own, cover] = [solid(s, c), solid(s, d)];
+  if (own === null || cover === null) {
+    return false;
+  }
+  const [f, g] = [s.frame[c], s.frame[d]];
+  // The nearest point says what is met; others may be well past the seam.
+  let near = p * 4;
+  for (let i = near + 1; i < p * 4 + contacts.points[p]; i++) {
+    near = contacts.gap[i] < contacts.gap[near] ? i : near;
+  }
+  for (let q = contacts.patch[other]; q !== NONE; q = contacts.nextPatch[q]) {
+    const m = otherStands ? contacts.normal[q] : -contacts.normal[q];
+    if (n.dot(m) > 0.999999) {
+      continue;
+    }
+    // Where it is on the box itself, or a little off it between two edges.
+    const at = contacts.place[near] - n * (contacts.gap[near] * 0.5);
+    const lift = reach(cover, g, m) - at.dot(m) + FLUSH * 2.0;
+    const lifted = at + m * lift - n * (FLUSH * 0.5);
+    if (
+      outside(cover, g, at) <= FLUSH + Math.max(0.0, outside(own, f, at)) &&
+      reach(cover, g, n) - at.dot(n) > FLUSH &&
+      outside(own, f, lifted) > 0.0
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** How far a place of the world is outside, over the plane it is highest above; less than 0: inside. */
+function outside(h: Hull, f: Frame, at: Vec3): f64 {
+  const p = f.placeBack(at);
+  let most = -Infinity;
+  for (let i: i64 = 0; i < h.faces; i++) {
+    most = Math.max(most, p.dot(h.normals[i]) - h.offsets[i]);
+  }
+  return most;
+}
+
+/** How far it reaches along `n`, in the world. */
+function reach(h: Hull, f: Frame, n: Vec3): f64 {
+  const d = f.turnBack(n);
+  let most = -Infinity;
+  for (const p of h.points) {
+    most = Math.max(most, p.dot(d));
+  }
+  return most + f.o.dot(n);
+}

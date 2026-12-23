@@ -1,0 +1,519 @@
+// core (internal): `Motions`, all that is on its way: fields of styles (`transition`, `enter`, `leave`), rows that
+// glide to their new places, and springs driven by code. Each frame `step` says where they are at its time; when
+// none is left there are no more frames.
+//
+// What an element looks like on its way is a style and a `Look` of its own; its target, the style it was given,
+// is kept here. Nothing renders for any of it.
+
+import { NONE } from "velvet-layout";
+import { elements, Place } from "./element";
+import { Look } from "./look";
+import { Motion, Path } from "./path";
+import {
+  fades,
+  GLIDE,
+  isLook,
+  LAYS_OUT,
+  lookAt,
+  MARGIN,
+  marginsOf,
+  PAINTS,
+  PROPERTIES,
+  SCALE,
+  setLook,
+  SHADOW,
+  setStyleAt,
+  styleAt,
+} from "./property";
+import { Spring } from "./spring";
+import { anyMotionOf, motionOf, NO_STYLE, over, Style } from "./style";
+
+/** All that is left of a motion when the OS asks for less of it: a short fade. */
+const SHORT: Motion = { duration: 0.15, curve: "ease" };
+const USUAL: Motion = {};
+/** No motion begins further back than this (s): the frame it was in took long, and nobody saw it begin. */
+const LATE: f64 = 0.034;
+
+/** A property on its way, number by number. */
+class Track {
+  readonly property: i32;
+  paths: Path[];
+
+  constructor(property: i32, paths: Path[]) {
+    this.property = property;
+    this.paths = paths;
+  }
+
+  at(now: f64): f64[] {
+    return this.paths.map((p) => p.at(now)[0]);
+  }
+
+  speed(now: f64): f64[] {
+    return this.paths.map((p) => p.at(now)[1]);
+  }
+
+  get to(): f64[] {
+    return this.paths.map((p) => p.to);
+  }
+
+  done(now: f64): bool {
+    return this.paths.every((p) => p.done(now));
+  }
+}
+
+/** An element on its way. */
+class Going {
+  readonly place: Place;
+  /** What it is to be. */
+  target: Style;
+  tracks: Track[] = [];
+  /** What it looks like on its way, if that is more than its `Look`: a style nobody else has. */
+  own: Style | null = null;
+  /** It is taken away once it is there. */
+  leaves: bool = false;
+
+  constructor(place: Place, target: Style) {
+    this.place = place;
+    this.target = target;
+  }
+}
+
+/** Where something was that glides when it is elsewhere. */
+type Spot = { place: Place; parent: i32; x: f64; y: f64; known: bool };
+
+export class Motions {
+  /** The time of the event or the frame of now, in the stage's seconds. */
+  now: f64 = 0.0;
+  /** The time of the event itself, or of the clock: for how fast a finger is. */
+  heard: f64 = 0.0;
+  /** The user asked the OS for less motion: things are where they go at once, or fade shortly. */
+  calm: bool = false;
+  springs: Spring[] = [];
+  /** The paths no frame has shown yet, and since when they are there. */
+  #fresh: Path[] = [];
+  #since: f64[] = [];
+  /** Those that entered since the last layout, and want room. */
+  #opening: Place[] = [];
+  readonly #going: Map<i32, Going> = new Map<i32, Going>();
+  readonly #spots: Map<i32, Spot> = new Map<i32, Spot>();
+
+  /** It is `now`; time never goes back: a frame is for a moment still to come, the next event is before it. */
+  tell(now: f64): void {
+    this.heard = now;
+    this.#forward(now);
+  }
+
+  #forward(now: f64): void {
+    if (now > this.now || now < this.now - 1.0) {
+      this.now = now;
+    }
+  }
+
+  /** From where something is now to `to`. The first frame that shows it finds it at most `LATE` on its way. */
+  path(from: f64, to: f64, speed: f64, how: Motion, near: f64): Path {
+    const p = new Path(from, to, speed, this.now, how, near);
+    this.#fresh.push(p);
+    this.#since.push(this.now);
+    return p;
+  }
+
+  /** Something is on its way: the next frame is due. */
+  get active(): bool {
+    return this.springs.length > 0 || this.#going.size > 0;
+  }
+
+  /** What `id` is to look like when it is there. */
+  target(id: i32): Style {
+    return this.#going.size === 0
+      ? elements.style[id]
+      : this.#going.get(id)?.target ?? elements.style[id];
+  }
+
+  has(id: i32): bool {
+    return this.#going.size > 0 && this.#going.has(id);
+  }
+
+  /** Its `Look` is on its way, or a part of that. */
+  shows(id: i32): bool {
+    const g = this.#going.size === 0 ? undefined : this.#going.get(id);
+    return g !== undefined && g.tracks.some((t) => isLook(t.property));
+  }
+
+  forget(id: i32): void {
+    if (this.#going.size > 0) {
+      this.#going.delete(id);
+    }
+    if (this.#spots.size > 0) {
+      this.#spots.delete(id);
+    }
+  }
+
+  /**
+   * `id`, which looks like `old` and `look`, is to look like `next`. The result is what it looks like now, or
+   * `next` itself when nothing takes its time. `first`: it wasn't there before, and begins as its `enter`.
+   */
+  turn(id: i32, old: Style, look: Look | null, next: Style, first: bool): Style {
+    const going = this.#going.get(id);
+    const was = first ? over(next, next.enter) : old;
+    if (next.transition === undefined && !first) {
+      if (going !== undefined) {
+        this.#keep(going, going.tracks.filter((t) => t.property === GLIDE), next);
+      }
+      return next;
+    }
+    const tracks = going === undefined ? [] : going.tracks.filter((t) => t.property === GLIDE);
+    const [from, to] = [new Look(), new Look()];
+    if (first || look === null) {
+      from.read(was);
+    }
+    to.read(next);
+    const running = first ? null : going ?? null;
+    for (let p: i32 = 0; p < GLIDE; p++) {
+      const name = PROPERTIES[p].name;
+      const how = motionOf(next, name) ?? (first && next.transition === undefined ? USUAL : null);
+      if (how === null) {
+        continue;
+      }
+      const now =
+        isLook(p) ? lookAt(first || look === null ? from : look, p) : styleAt(was, p, next);
+      const t = this.#track(
+        running,
+        p,
+        now,
+        isLook(p) ? lookAt(to, p) : styleAt(next, p, was),
+        how,
+      );
+      if (t !== null) {
+        tracks.push(t);
+      }
+    }
+    if (tracks.length === 0) {
+      this.#going.delete(id);
+      return next;
+    }
+    const one = going ?? new Going(elements.named(id), next);
+    this.#keep(one, tracks, next);
+    return tracks.some((t) => !isLook(t.property)) ? this.#shown(one) : next;
+  }
+
+  #keep(g: Going, tracks: Track[], target: Style): void {
+    g.tracks = tracks;
+    g.target = target;
+    if (tracks.length === 0) {
+      this.#going.delete(g.place.id);
+    } else {
+      this.#going.set(g.place.id, g);
+    }
+  }
+
+  /** `p` on its way from `now` to `to`; null when there is no way, or nowhere to go. */
+  #track(g: Going | null, p: i32, now: f64[], to: f64[], how: Motion): Track | null {
+    if (now.length === 0 || now.length !== to.length || (this.calm && !fades(p))) {
+      return null;
+    }
+    const have = g?.tracks.find((t) => t.property === p) ?? null;
+    if (have !== null && have.to.every((v, i) => v === to[i])) {
+      return have;
+    }
+    const [from, speed] =
+      have === null ? [now, now.map(() => 0.0)] : [have.at(this.now), have.speed(this.now)];
+    if (from.every((v, i) => v === to[i] && speed[i] === 0.0)) {
+      return null;
+    }
+    const [way, near] = [this.calm ? SHORT : how, PROPERTIES[p].near];
+    // The colour of a shadow is told apart more closely than its place: that serves for all of it.
+    return new Track(p, from.map((v, i) => this.path(v, to[i], speed[i], way, near)));
+  }
+
+  /** The style of `g` as it is now. */
+  #shown(g: Going): Style {
+    const s = over(g.target, NO_STYLE);
+    this.#write(g, s);
+    g.own = s;
+    return s;
+  }
+
+  #write(g: Going, s: Style): void {
+    for (const t of g.tracks) {
+      if (!isLook(t.property)) {
+        setStyleAt(s, t.property, t.at(this.now));
+      }
+    }
+  }
+
+  /** Writes where `id` is on its way into its `look`, which has where it is to go. */
+  show(id: i32, look: Look): void {
+    const g = this.#going.size === 0 ? undefined : this.#going.get(id);
+    if (g === undefined) {
+      return;
+    }
+    for (const t of g.tracks) {
+      if (t.property === SCALE) {
+        look.detail = Math.max(1.0, Math.max(Math.abs(look.scaleX), Math.abs(look.scaleY)));
+      }
+      if (isLook(t.property)) {
+        setLook(look, t.property, t.at(this.now));
+      }
+    }
+  }
+
+  /** All go on to where they are at `now`. */
+  step(now: f64): void {
+    this.#forward(now);
+    if (this.#fresh.length > 0) {
+      const [fresh, since] = [this.#fresh, this.#since];
+      this.#fresh = [];
+      this.#since = [];
+      fresh.forEach((p, i) => p.putOff(Math.max(0.0, this.now - since[i] - LATE)));
+    }
+    if (this.springs.length > 0) {
+      const all = this.springs;
+      this.springs = [];
+      for (const s of all) {
+        if (s.step(this.now)) {
+          this.springs.push(s);
+        }
+      }
+    }
+    if (this.#going.size === 0) {
+      return;
+    }
+    const gone: Going[] = [];
+    const all = [...this.#going.values()];
+    for (const g of all) {
+      if (!elements.alive(g.place)) {
+        this.#going.delete(g.place.id);
+      } else if (this.#move(g)) {
+        gone.push(g);
+      }
+    }
+    for (const g of gone) {
+      elements.gone(g.place.id);
+    }
+  }
+
+  /** `g` goes on; true when it is over, and so is the element. */
+  #move(g: Going): bool {
+    let takes = -1;
+    let left = g.tracks.length;
+    let looks = true;
+    let shadow = false;
+    for (const t of g.tracks) {
+      takes = Math.max(takes, PROPERTIES[t.property].takes as f64);
+      looks = looks && isLook(t.property);
+      shadow = shadow || t.property === SHADOW;
+      if (t.done(this.now)) {
+        // At its end, exactly.
+        const now = this.now;
+        const near = PROPERTIES[t.property].near;
+        t.paths = t.to.map((v) => new Path(v, v, 0.0, now, USUAL, near));
+        left -= 1;
+      }
+    }
+    const id = g.place.id;
+    const over_ = left === 0;
+    if (over_) {
+      if (g.leaves) {
+        return true;
+      }
+      this.#going.delete(id);
+    }
+    const own = g.own;
+    if (over_ || looks) {
+      elements.go(id, g.target, takes as i32, over_);
+    } else if (own !== null && own === elements.style[id] && takes <= PAINTS && !shadow) {
+      // Only colours and the like: nobody compares it with what it was, so it needn't be another one.
+      this.#write(g, own);
+      elements.go(id, own, takes as i32, false);
+    } else {
+      elements.go(id, this.#shown(g), takes as i32, false);
+    }
+    return false;
+  }
+
+  /**
+   * `id` is to be taken away, and has a `leave`: it goes there first, in the place it has now. Its room gets
+   * smaller meanwhile, unless those beside it glide: then they do that. False when there is nothing to wait for.
+   */
+  leave(id: i32): bool {
+    const t = elements.tree;
+    const now = elements.style[id];
+    const look = elements.look[id];
+    const [w, h] = [t.width[id], t.height[id]];
+    const to = over(over(now, NO_STYLE), now.leave);
+    to.transition = to.transition ?? USUAL;
+    // As large as it is, whatever is around it.
+    const from = over(now, NO_STYLE);
+    for (const s of [from, to]) {
+      [s.width, s.height, s.minWidth, s.minHeight] = [w, h, 0.0, 0.0];
+      [s.maxWidth, s.maxHeight, s.aspect, s.basis] = [undefined, undefined, undefined, undefined];
+      [s.grow, s.shrink] = [0.0, 0.0];
+    }
+    const margins = marginsOf(now);
+    // (It takes no room, so there is none to close.)
+    const absolute = now.position === "absolute" || t.lifted[id];
+    if (!absolute && elements.glidesBeside(id)) {
+      for (const s of [from, to]) {
+        s.position = "absolute";
+        [s.left, s.top, s.right, s.bottom] = [
+          t.x[id] - (margins[3] ?? 0.0),
+          t.y[id] - (margins[0] ?? 0.0),
+          undefined,
+          undefined,
+        ];
+      }
+    } else if (!absolute && margins.length === 4) {
+      const [, right, bottom] = this.#closed(id, margins);
+      [to.marginRight, to.marginBottom] = [right, bottom];
+    }
+    const going = this.#going.get(id);
+    const g = going ?? new Going(elements.named(id), to);
+    const [here, there] = [look ?? new Look(), new Look()];
+    if (look === null) {
+      here.read(now);
+    }
+    there.read(to);
+    const tracks: Track[] = [];
+    for (let p: i32 = 0; p < GLIDE; p++) {
+      const how = motionOf(to, PROPERTIES[p].name) ?? (p === MARGIN ? anyMotionOf(to) : null);
+      if (how !== null) {
+        const a = isLook(p) ? lookAt(here, p) : styleAt(from, p, to);
+        const b = isLook(p) ? lookAt(there, p) : styleAt(to, p, from);
+        const track = this.#track(going ?? null, p, a, b, how);
+        if (track !== null) {
+          tracks.push(track);
+        }
+      }
+    }
+    // (One that makes room only, and shows nothing of its own, needn't stay.)
+    if (tracks.length === 0) {
+      return false;
+    }
+    g.leaves = true;
+    this.#keep(g, tracks, to);
+    elements.go(id, this.#shown(g), LAYS_OUT, false);
+    return true;
+  }
+
+  /** `id` glides from now on, or no more. */
+  glides(id: i32, on: bool): void {
+    if (!on) {
+      this.#spots.delete(id);
+    } else if (!this.#spots.has(id)) {
+      const place = elements.named(id);
+      this.#spots.set(id, { place, parent: NONE, x: 0.0, y: 0.0, known: false });
+    }
+  }
+
+  /** `id` entered where others are already: they are to make room for it bit by bit, once it is known how much. */
+  opens(id: i32): void {
+    if (!this.calm) {
+      this.#opening.push(elements.named(id));
+    }
+  }
+
+  /** After a layout: those that entered take no room yet. True when it is to be laid out again. */
+  open(): bool {
+    if (this.#opening.length === 0) {
+      return false;
+    }
+    const all = this.#opening;
+    this.#opening = [];
+    let some = false;
+    for (const p of all) {
+      const id = p.id;
+      if (!elements.alive(p) || elements.tree.width[id] < 0.0 || elements.leaving[id]) {
+        continue;
+      }
+      const target = this.target(id);
+      const to = marginsOf(target);
+      if (target.position === "absolute" || elements.tree.lifted[id] || to.length === 0) {
+        continue;
+      }
+      if (elements.glidesBeside(id)) {
+        continue;
+      }
+      const from = this.#closed(id, to);
+      const how = motionOf(target, "margin") ?? anyMotionOf(target) ?? USUAL;
+      const near = PROPERTIES[MARGIN].near;
+      const track = new Track(MARGIN, from.map((v, i) => this.path(v, to[i], 0.0, how, near)));
+      const g = this.#going.get(id) ?? new Going(p, target);
+      this.#keep(g, [...g.tracks.filter((t) => t.property !== MARGIN), track], target);
+      elements.go(id, this.#shown(g), LAYS_OUT, false);
+      some = true;
+    }
+    return some;
+  }
+
+  /** `margins` of `id` with which it takes no room among those beside it. */
+  #closed(id: i32, margins: f64[]): f64[] {
+    const [t, r, b, l] = [margins[0], margins[1], margins[2], margins[3]];
+    const { down, gap } = elements.roomOf(id);
+    return down
+      ? [t, r, -(elements.tree.height[id] + t + gap), l]
+      : [t, -(elements.tree.width[id] + l + gap), b, l];
+  }
+
+  /**
+   * After a layout, before the painting: what isn't where it was in its parent begins to glide there. `quiet`:
+   * it is only to remember the places, as the layout changed by a motion, which needs no other, or the window did.
+   */
+  settle(quiet: bool): void {
+    if (this.#spots.size === 0) {
+      return;
+    }
+    const t = elements.tree;
+    for (const s of this.#spots.values()) {
+      const id = s.place.id;
+      let parent = t.parent[id];
+      let [x, y] = [t.x[id], t.y[id]];
+      while (parent !== NONE && t.contents[parent]) {
+        x += t.x[parent];
+        y += t.y[parent];
+        parent = t.parent[parent];
+      }
+      if (parent === NONE || elements.away[id] || elements.leaving[id]) {
+        s.known = false;
+        continue;
+      }
+      const [dx, dy] = [s.x - x, s.y - y];
+      if (s.known && s.parent === parent && !quiet && (dx !== 0.0 || dy !== 0.0)) {
+        this.#glide(id, dx, dy);
+      }
+      [s.x, s.y, s.parent, s.known] = [x, y, parent, true];
+    }
+  }
+
+  #glide(id: i32, dx: f64, dy: f64): void {
+    const glide = elements.style[id].glide;
+    if (this.calm || glide === undefined || glide === false) {
+      return;
+    }
+    const g = this.#going.get(id) ?? new Going(elements.named(id), elements.style[id]);
+    const have = g.tracks.find((t) => t.property === GLIDE) ?? null;
+    const [from, speed] =
+      have === null
+        ? [
+          [0.0, 0.0],
+          [0.0, 0.0],
+        ]
+        : [have.at(this.now), have.speed(this.now)];
+    const way: Motion =
+      typeof glide === "object" ? glide : motionOf(elements.style[id], "translate") ?? USUAL;
+    const near = PROPERTIES[GLIDE].near;
+    const paths = [
+      this.path(from[0] + dx, 0.0, speed[0], way, near),
+      this.path(from[1] + dy, 0.0, speed[1], way, near),
+    ];
+    if (have !== null) {
+      have.paths = paths;
+    } else {
+      g.tracks.push(new Track(GLIDE, paths));
+    }
+    this.#going.set(id, g);
+    elements.go(id, elements.style[id], -1, false);
+  }
+}
+
+/** The process's, as its elements. */
+export const motions = new Motions();

@@ -1,20 +1,19 @@
 // scene3d (internal): `World`, the objects.
 
+import { Box3, Mat4, ONE, Quat, UP, Vec3, Vec4, ZERO } from "velvet-math";
 import { f32x4 } from "velt/simd";
 import { Batches } from "./batches";
-import { Box3 } from "./bounds";
 import { lastChange } from "./changes";
 import { Color } from "./color";
 import { Fog } from "./fog";
 import { Geometry } from "./geometry";
 import { Light, SUN } from "./light";
-import { Mat4 } from "./mat4";
 import { Look, Material, MATERIAL } from "./material";
 import { Memory } from "./memory";
-import { Quat } from "./quat";
 import { Shared } from "./shared";
+import { Skin } from "./skin";
+import { Skins } from "./skins";
 import { Sky } from "./sky";
-import { ONE, UP, Vec3, Vec4, ZERO } from "./vec3";
 
 /** Numbers an object takes in the GPU's memory (shader.velt `Object`): three rows of its matrix, then more. */
 export const OBJECT: i64 = 16;
@@ -49,6 +48,10 @@ const Is = {
   Lit: 16 as i32,
   /** It throws a shadow, if its material isn't seen through. */
   Casts: 32 as i32,
+  /** Skins have it for a bone. */
+  Bone: 64 as i32,
+  /** Bones bend what is drawn with it. */
+  Bent: 128 as i32,
 };
 
 /**
@@ -68,6 +71,8 @@ export type ObjectOptions = {
   /** Without one: white, neither rough nor smooth. */
   material?: Material;
   light?: Light;
+  /** Bones that bend the geometry, which must have `joints` and `weights`. */
+  skin?: Skin;
   position?: Vec3;
   rotation?: Quat;
   scale?: Vec3;
@@ -108,6 +113,7 @@ export class World {
   readonly geometries: Shared<Geometry> = new Shared<Geometry>();
   readonly materials: Shared<Material> = new Shared<Material>();
   readonly materialData: f32[] = [];
+  readonly skins: Skins = new Skins();
   readonly lightData: f32[] = [];
   /** Another number after every change of what is drawn, of the materials, of the lights. */
   version: i64 = 0;
@@ -139,6 +145,14 @@ export class World {
   #worked: i64 = 0;
   #climbed: i64 = 0;
 
+  /** By object: its skin's number or -1, where it is in `#bent`, and the version that worked it out last. */
+  #skin: i32[] = [];
+  #bentAt: i32[] = [];
+  #workedAt: i64[] = [];
+  /** The objects that have a skin, in no order. */
+  #bent: i32[] = [];
+  #bonesMoved: bool = false;
+
   /** Objects that have a light, in the order they got it; -1 where one was, until the next update. */
   #lit: i32[] = [];
   /** Where an object is in there, or -1. */
@@ -153,6 +167,7 @@ export class World {
 
   add(options: ObjectOptions = {}): Object3D {
     const parent = options.parent === undefined ? -1 : this.#slot(options.parent);
+    this.#check(options.skin ?? null, options.geometry ?? null);
     const s = this.#room();
     stamps += 1;
     this.#stamp[s] = stamps;
@@ -167,6 +182,7 @@ export class World {
     const aim = target === undefined ? Quat.none : this.#aim(parent, position, target, UP);
     this.#turn(s, options.rotation ?? aim);
     this.#size(s, options.scale ?? ONE);
+    this.#bend(s, options.skin ?? null);
     this.#wear(s, options.geometry ?? null, options.material ?? null);
     this.#shineFrom(s, options.light ?? null);
     return object;
@@ -244,11 +260,14 @@ export class World {
     this.#move(s);
   }
 
-  /** Place and turn in one: what a physics engine gives. */
-  setPlace(object: Object3D, position: Vec3, rotation: Quat): void {
+  /** Place and turn in one, what a physics engine gives, and a size if it has another now. */
+  setPlace(object: Object3D, position: Vec3, rotation: Quat, scale: Vec3 | null = null): void {
     const s = this.#slot(object);
     this.#put(s, position);
     this.#turn(s, rotation);
+    if (scale !== null) {
+      this.#size(s, scale);
+    }
     this.#move(s);
   }
 
@@ -359,6 +378,21 @@ export class World {
     return this.#light[this.#slot(object)];
   }
 
+  /** The bones that bend it, or null. */
+  skin(object: Object3D): Skin | null {
+    const n = this.#skin[this.#slot(object)];
+    return n < 0 ? null : this.skins.all.items[n];
+  }
+
+  /** Has bones bend its geometry, or others, or (null) none. */
+  setSkin(object: Object3D, skin: Skin | null): void {
+    const s = this.#slot(object);
+    const [geometry, material] = [this.geometry(object), this.#material[s]];
+    this.#check(skin, geometry);
+    this.#bend(s, skin);
+    this.#wear(s, geometry, material < 0 ? null : this.materials.items[material]);
+  }
+
   /** Gives it another light, or takes it away. */
   setLight(object: Object3D, to: Light | null): void {
     this.#shineFrom(this.#slot(object), to);
@@ -375,10 +409,20 @@ export class World {
     return { x: column(0, 0.0), y: column(1, 0.0), z: column(2, 0.0), w: column(3, 1.0) };
   }
 
-  /** The box in the world around what is drawn for it (not for those below it): empty for nothing. */
+  /**
+   * The box in the world around what is drawn for it (not for those below it): empty for nothing. Of what bones
+   * bend it is one that is sure to hold it, and may be a little larger.
+   */
   box(object: Object3D): Box3 {
     const g = this.geometry(object);
-    return g === null ? Box3.empty : g.boundingBox.transformed(this.matrix(object));
+    if (g === null) {
+      return Box3.empty;
+    }
+    const m = this.matrix(object);
+    const skin = this.#skin[object.index];
+    return skin >= 0 && g.bones > 0
+      ? this.skins.box(skin, g.reaches)
+      : g.boundingBox.transformed(m);
   }
 
   /** Whether one of its lights has shadows, whatever hides it (this package only). */
@@ -414,6 +458,10 @@ export class World {
         if ((this.#state[s] & Is.Moved) !== 0 && !this.#movedAbove(s)) {
           this.#workTree(s);
         }
+      }
+      if (this.#bonesMoved) {
+        this.#bonesMoved = false;
+        this.#workBones();
       }
       moved.length = 0;
       this.version += 1;
@@ -467,6 +515,9 @@ export class World {
     this.changedAt.push(0);
     this.batch.push(-1);
     this.#state.push(0);
+    this.#skin.push(-1);
+    this.#bentAt.push(-1);
+    this.#workedAt.push(0);
     this.#stamp.push(0);
     this.#parent.push(-1);
     this.#first.push(-1);
@@ -489,6 +540,7 @@ export class World {
     this.#state[s] = 0;
     this.#first[s] = -1;
     this.#undress(s);
+    this.#bend(s, null);
     this.#shineFrom(s, null);
     this.#count -= 1;
   }
@@ -598,8 +650,93 @@ export class World {
     }
   }
 
+  /** Throws when a geometry hangs on bones that a skin hasn't, or the skin on objects that aren't here. */
+  #check(skin: Skin | null, geometry: Geometry | null): void {
+    if (skin === null) {
+      return;
+    }
+    for (const b of skin.bones) {
+      this.#slot(b);
+    }
+    const [needs, has] = [geometry === null ? 0 : geometry.bones, skin.bones.length as i64];
+    if (needs > has) {
+      throw new RangeError(`scene3d: the geometry hangs on ${needs} bones, the skin has ${has}`);
+    }
+  }
+
+  /** Gives a slot its skin; what it wears must be put on again after it. */
+  #bend(s: i32, skin: Skin | null): void {
+    const [bent, was] = [this.#bent, this.#skin[s]];
+    if (skin !== null) {
+      this.#skin[s] = this.skins.use(skin);
+      for (const { index } of skin.bones) {
+        this.#state[index] = this.#state[index] | Is.Bone;
+      }
+      if (was < 0) {
+        this.#state[s] = this.#state[s] | Is.Bent;
+        this.#bentAt[s] = bent.length as i32;
+        bent.push(s);
+      }
+    } else if (was >= 0) {
+      this.#skin[s] = -1;
+      this.#state[s] = this.#state[s] & ~Is.Bent;
+      // The last one takes its place.
+      const [at, last] = [this.#bentAt[s], bent[bent.length - 1]];
+      bent[at] = last;
+      this.#bentAt[last] = at;
+      this.#bentAt[s] = -1;
+      bent.pop();
+    }
+    if (was >= 0) {
+      this.skins.drop(was);
+    }
+  }
+
+  /** Works out the skins whose bones moved in this update, and the spheres around what they bend. */
+  #workBones(): void {
+    const { all, at } = this.skins;
+    const next = this.version + 1;
+    for (let n: i32 = 0; n < (all.items.length as i32); n++) {
+      const skin = all.items[n];
+      if (skin === null) {
+        continue;
+      }
+      let due = at[n] < 0;
+      for (const b of skin.bones) {
+        due = due || (this.#workedAt[b.index] === next && this.#stamp[b.index] === b.stamp);
+      }
+      if (due) {
+        this.skins.work(n, this.objects, OBJECT, this.#stamp);
+        at[n] = next;
+      }
+    }
+    const bent = this.#bent;
+    for (let i = 0; i < bent.length; i++) {
+      const s = bent[i];
+      const g = this.#geometry[s];
+      const geometry = g < 0 ? null : this.geometries.items[g];
+      const due = at[this.#skin[s]] === next || this.#workedAt[s] === next;
+      if (due && geometry !== null && geometry.bones > 0) {
+        const { min, max } = this.skins.box(this.#skin[s], geometry.reaches);
+        const [middle, half] = [(min + max) * 0.5, (max - min) * 0.5];
+        this.sphereX[s] = middle.x as f32;
+        this.sphereY[s] = middle.y as f32;
+        this.sphereZ[s] = middle.z as f32;
+        const shown = (this.#state[s] & Is.Shown) !== 0;
+        this.sphereR[s] = (shown ? half.length() * 1.00001 : -Infinity) as f32;
+        const over = (this.batches.look[this.batch[s]] & Look.Mirrored) !== 0;
+        if (over !== this.skins.mirrored[this.#skin[s]]) {
+          this.#sort(s);
+        }
+        this.#cast(s);
+      }
+    }
+  }
+
   /** Gives an object its geometry and material, both of which it may lack. */
   #wear(s: i32, geometry: Geometry | null, material: Material | null): void {
+    const skinned = this.#skin[s] >= 0;
+    this.#check(skinned ? this.skins.all.items[this.#skin[s]] : null, geometry);
     // The new ones first: what stays the same must not go in between.
     let [g, m]: [i32, i32] = [-1, -1];
     if (geometry !== null) {
@@ -620,6 +757,8 @@ export class World {
     this.#material[s] = m;
     if (g >= 0) {
       this.objects[(s as i64) * OBJECT + 12] = m as f32;
+      this.objects[(s as i64) * OBJECT + 13] =
+        (skinned ? this.skins.first[this.#skin[s]] : 0) as f32;
       this.#sort(s);
     }
     this.#move(s);
@@ -678,8 +817,13 @@ export class World {
   /** Puts an object into the batch it belongs to now. */
   #sort(s: i32): void {
     const m = this.#material[s];
-    const mirrored = (this.#state[s] & Is.Mirrored) !== 0 ? Look.Mirrored : 0;
-    const now = this.batches.use(this.#geometry[s], this.#looks[m] | mirrored, m);
+    const g = this.#geometry[s];
+    const hangs = this.#skin[s] >= 0 && (this.geometries.items[g]?.bones ?? 0) > 0;
+    // Where bones bend it, its own place means nothing.
+    const over = hangs ? this.skins.mirrored[this.#skin[s]] : (this.#state[s] & Is.Mirrored) !== 0;
+    const mirrored = over ? Look.Mirrored : 0;
+    const look = this.#looks[m] | mirrored | (hangs ? Look.Bones : 0);
+    const now = this.batches.use(g, look, m);
     if (this.batch[s] >= 0) {
       this.batches.drop(this.batch[s]);
     }
@@ -715,7 +859,9 @@ export class World {
       const { look } = this.batches;
       for (let s: i32 = 0; s < (this.batch.length as i32); s++) {
         const b = this.batch[s];
-        if (b >= 0 && (look[b] & ~Look.Mirrored) !== this.#looks[this.#material[s]]) {
+        if (
+          b >= 0 && (look[b] & ~(Look.Mirrored | Look.Bones)) !== this.#looks[this.#material[s]]
+        ) {
           this.#sort(s);
         }
       }
@@ -802,6 +948,8 @@ export class World {
     state = state | (shown ? Is.Shown : 0) | (mirrored ? Is.Mirrored : 0);
     this.#state[s] = state;
     this.#lightsMoved = this.#lightsMoved || (state & Is.Lit) !== 0;
+    this.#bonesMoved = this.#bonesMoved || (state & (Is.Bone | Is.Bent)) !== 0;
+    this.#workedAt[s] = this.version + 1;
     const g = this.#geometry[s];
     if (g < 0) {
       return;

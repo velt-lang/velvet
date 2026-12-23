@@ -26,7 +26,7 @@
   X(ComputePassEncoderDispatchWorkgroups) X(ComputePassEncoderEnd) X(ComputePassEncoderRelease) \
   X(TextureAddRef) X(RenderPassEncoderSetViewport) X(RenderPassEncoderSetStencilReference) \
   X(AdapterHasFeature) X(AdapterRelease) X(DeviceGetLimits) \
-  X(DeviceDestroy) X(QueueOnSubmittedWorkDone) X(DeviceCreateQuerySet) X(QuerySetRelease) \
+  X(DeviceDestroy) X(DeviceAddRef) X(DeviceRelease) X(QueueRelease) X(QueueOnSubmittedWorkDone) X(DeviceCreateQuerySet) X(QuerySetRelease) \
   X(CommandEncoderResolveQuerySet)
 
 typedef struct vgpu_functions {
