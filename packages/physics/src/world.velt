@@ -1,0 +1,961 @@
+// physics (internal): `World`, what the user calls.
+
+import { Box3, Frame, Quat, Vec3, ZERO } from "velvet-math";
+import { Contacts } from "./contacts";
+import { Body, Collider, ContactEvent, Joint } from "./handles";
+import { JointOptions, Joints } from "./joints";
+import { Met, Query, Who } from "./query";
+import { Rest } from "./rest";
+import { Seams } from "./seams";
+import { Shape, SURFACE } from "./shape";
+import { capped, FASTEST, FASTEST_SPIN, Solver } from "./solver";
+import { BULLET, DYNAMIC, FIXED, KINEMATIC, NONE, NO_SLEEP, Store, TARGET } from "./store";
+import { Swift } from "./swift";
+
+/** Arrived where `moveTo` sent it: it stops unless it is sent on. */
+const ARRIVED: i32 = 16;
+
+/** The longest step, in seconds. */
+const LONGEST: f64 = 0.1;
+
+export type WorldOptions = {
+  /** Default: 9.81 m/s² down. */
+  gravity?: Vec3;
+  /**
+   * Small steps in a sixtieth of a second: more make high stacks and long chains stiffer. A longer or shorter
+   * step has more or fewer, so that they are about as long. Default: 4.
+   */
+  substeps?: i64;
+};
+
+export type ColliderOptions = {
+  shape: Shape;
+  /** Where it is on its body. */
+  position?: Vec3;
+  rotation?: Quat;
+  /** Kilograms by cubic metre. Default: 1000, water. */
+  density?: f64;
+  /** 0: ice; 1: rubber. Of two that touch the square root of their product counts. Default: 0.5. */
+  friction?: f64;
+  /** What part of its speed it bounces with, 0 to 1; of two that touch the larger counts. Default: 0. */
+  restitution?: f64;
+  /** It pushes nothing, but `events` tells what comes in and goes out. */
+  trigger?: bool;
+  /** The layers it is in, as bits. Default: 1, the first. */
+  layers?: i32;
+  /** The layers it meets. Two meet when each is in a layer the other one meets. Default: all. */
+  mask?: i32;
+};
+
+export type BodyKind = "dynamic" | "kinematic" | "fixed";
+
+export type BodyOptions = {
+  /**
+   * `dynamic`: forces move it. `kinematic`: only you move it, and it pushes others. `fixed`: it stands
+   * still. Default: dynamic.
+   */
+  type?: BodyKind;
+  /** Its shape, with what is said about a collider below; or `colliders`, when it has several. */
+  shape?: Shape;
+  colliders?: ColliderOptions[];
+  position?: Vec3;
+  rotation?: Quat;
+  velocity?: Vec3;
+  /** Radians a second around each axis. */
+  angularVelocity?: Vec3;
+  /** Kilograms, instead of what the densities give, whatever colliders come and go. */
+  mass?: f64;
+  density?: f64;
+  friction?: f64;
+  restitution?: f64;
+  trigger?: bool;
+  layers?: i32;
+  mask?: i32;
+  /** The part of its speed it loses a second, as air would take it. Default: 0, and 0.05 for turning. */
+  linearDamping?: f64;
+  angularDamping?: f64;
+  /** 0: it floats. Default: 1. */
+  gravityScale?: f64;
+  /** Nothing turns it. */
+  lockRotation?: bool;
+  /** A bullet: it doesn't pass through other moving bodies either, however fast. */
+  continuous?: bool;
+  canSleep?: bool;
+  /** It sleeps until something touches it. */
+  asleep?: bool;
+  /** A number of yours, like a row in a table: `World.tag` gives it back. Default: 0. */
+  tag?: i64;
+};
+
+/** Where something is. */
+export struct Place {
+  readonly position: Vec3;
+  readonly rotation: Quat;
+}
+
+export type QueryOptions = {
+  /** Only what is in one of these layers. Default: all. */
+  mask?: i32;
+  /** Not this one. */
+  ignore?: Body;
+  /** Triggers, too. Default: no. */
+  triggers?: bool;
+};
+
+/** What a ray or a moved shape met first. */
+export struct Hit {
+  readonly body: Body;
+  readonly collider: Collider;
+  readonly distance: f64;
+  readonly point: Vec3;
+  /** Out of the surface that was met. */
+  readonly normal: Vec3;
+  /** Which triangle of a mesh or a height field, else -1. */
+  readonly triangle: i32;
+}
+
+/**
+ * Bodies that move, push each other and hang together. Metres, kilograms, seconds, radians, y up.
+ *
+ * The same calls give the same world, to the last bit, on every run.
+ */
+export class World {
+  /** The tables (this package only, like all without a comment of their own). */
+  readonly store: Store = new Store();
+  readonly contacts: Contacts = new Contacts();
+  readonly joints: Joints = new Joints();
+  readonly query: Query = new Query();
+  /** What began and stopped touching in the last step. */
+  readonly events: ContactEvent[] = [];
+  /** Joints that broke in the last step: they are gone already. */
+  readonly broken: Joint[] = [];
+  #solver: Solver = new Solver();
+  #rest: Rest = new Rest();
+  #swift: Swift = new Swift();
+  #seams: Seams = new Seams();
+  #gravity: Vec3;
+  #substeps: i64;
+  /** Bodies the last step moved. */
+  #moved: i32[] = [];
+  #list: i32[] = [];
+  /** The body that joints without a second one hang on. */
+  #anchor: i32 = NONE;
+
+  constructor(options: WorldOptions = {}) {
+    this.#gravity = finite("gravity", options.gravity ?? { x: 0.0, y: -9.81, z: 0.0 });
+    const steps = options.substeps ?? 4;
+    this.#substeps = steps < 1 ? 1 : steps > 64 ? 64 : steps;
+  }
+
+  get gravity(): Vec3 {
+    return this.#gravity;
+  }
+
+  /** Wakes all bodies. */
+  set gravity(to: Vec3) {
+    this.#gravity = finite("gravity", to);
+    for (let b: i32 = 0; (b as i64) < (this.store.kind.length as i64); b++) {
+      if (this.store.stamp[b] !== 0 && this.store.kind[b] === DYNAMIC) {
+        this.contacts.wake(this.store, b);
+      }
+    }
+  }
+
+  /** How many bodies there are, and how many of them are awake. */
+  get count(): i64 {
+    return this.store.count - (this.#anchor === NONE ? 0 : 1);
+  }
+
+  get awake(): i64 {
+    return this.store.awake.length as i64;
+  }
+
+  add(options: BodyOptions = {}): Body {
+    const s = this.store;
+    const kind = kindOf(options.type ?? "dynamic");
+    const position = finite("position", options.position ?? ZERO);
+    const rotation = turn(options.rotation ?? Quat.none);
+    const [velocity, spin] = [options.velocity ?? ZERO, options.angularVelocity ?? ZERO];
+    finite("velocity", velocity);
+    finite("angularVelocity", spin);
+    const mass = options.mass === undefined ? 0.0 : within("mass", options.mass, 1.0e-6, 1.0e12);
+    const damping = within("linearDamping", options.linearDamping ?? 0.0, 0.0, 1.0e6);
+    const spinDamping = within("angularDamping", options.angularDamping ?? 0.05, 0.0, 1.0e6);
+    const gravity = within("gravityScale", options.gravityScale ?? 1.0, -1.0e6, 1.0e6);
+    const colliders: ColliderOptions[] = (options.colliders ?? []).slice();
+    if (options.shape !== undefined) {
+      colliders.push({
+        shape: options.shape,
+        density: options.density,
+        friction: options.friction,
+        restitution: options.restitution,
+        trigger: options.trigger,
+        layers: options.layers,
+        mask: options.mask,
+      });
+    }
+    for (const c of colliders) {
+      check(c, kind);
+    }
+    // From here on nothing throws: a body is there as a whole or not at all.
+    const b = s.addBody(kind);
+    s.place[b] = position;
+    s.turn[b] = rotation;
+    s.placeBefore[b] = position;
+    s.turnBefore[b] = rotation;
+    s.middle[b] = ZERO;
+    s.given[b] = mass;
+    s.upright[b] = options.lockRotation ?? false;
+    s.tag[b] = options.tag ?? 0;
+    s.damping[b] = damping;
+    s.spinDamping[b] = spinDamping;
+    s.gravity[b] = gravity;
+    if (kind !== FIXED) {
+      s.velocity[b] = velocity;
+      s.spin[b] = spin;
+    }
+    s.flags[b] =
+      (options.continuous ?? false ? BULLET : 0) | (options.canSleep ?? true ? 0 : NO_SLEEP);
+    for (const c of colliders) {
+      this.#attach(b, c);
+    }
+    s.weigh(b);
+    const moves = kind === DYNAMIC || velocity.dot(velocity) + spin.dot(spin) > 0.0;
+    if (moves && !(options.asleep ?? false)) {
+      s.rouse(b);
+    }
+    return { index: b, stamp: s.stamp[b] };
+  }
+
+  #attach(b: i32, o: ColliderOptions): i32 {
+    const s = this.store;
+    const c = s.addCollider(
+      b,
+      o.shape,
+      Frame.of(o.position ?? ZERO, turn(o.rotation ?? Quat.none)),
+    );
+    s.density[c] = o.density ?? 1000.0;
+    s.friction[c] = o.friction ?? 0.5;
+    s.restitution[c] = o.restitution ?? 0.0;
+    s.trigger[c] = o.trigger ?? false;
+    s.layers[c] = o.layers ?? 1;
+    s.mask[c] = o.mask ?? -1;
+    return c;
+  }
+
+  /** Takes a body and its joints out; false when it is gone already. */
+  remove(body: Body): bool {
+    if (!this.has(body)) {
+      return false;
+    }
+    const [s, b] = [this.store, body.index];
+    while (s.joint[b] !== NONE) {
+      this.#unjoin(s.joint[b] >> 1);
+    }
+    while (s.collider[b] !== NONE) {
+      this.contacts.removeOf(s, s.collider[b]);
+      s.freeCollider(s.collider[b]);
+    }
+    s.freeBody(b);
+    return true;
+  }
+
+  has(body: Body): bool {
+    const i = body.index as i64;
+    return i >= 0 && i < (this.store.stamp.length as i64) && this.store.stamp[i] === body.stamp;
+  }
+
+  /** The body's row. */
+  row(body: Body): i32 {
+    if (!this.has(body)) {
+      throw new Error("this body isn't in this world (any more)");
+    }
+    return body.index;
+  }
+
+  /** The body at a row. */
+  bodyAt(b: i32): Body {
+    return { index: b, stamp: this.store.stamp[b] };
+  }
+
+  /** Another shape for a body. Unless it was given a mass, that is worked out again from the densities. */
+  addCollider(body: Body, options: ColliderOptions): Collider {
+    const b = this.row(body);
+    check(options, this.store.kind[b]);
+    const c = this.#attach(b, options);
+    this.store.weigh(b);
+    this.contacts.wake(this.store, b);
+    return { index: c, stamp: this.store.colliderStamp[c] };
+  }
+
+  removeCollider(collider: Collider): bool {
+    const [s, c] = [this.store, collider.index];
+    if (!this.#hasCollider(collider)) {
+      return false;
+    }
+    const b = s.body[c];
+    this.contacts.removeOf(s, c);
+    s.freeCollider(c);
+    s.weigh(b);
+    this.contacts.wake(s, b);
+    return true;
+  }
+
+  /**
+   * Gives a collider another shape, at the same place on its body. What it touches with both isn't left and
+   * met again: no events tell of it.
+   */
+  setShape(collider: Collider, shape: Shape): void {
+    const [s, c] = [this.store, collider.index];
+    if (!this.#hasCollider(collider)) {
+      throw new Error("this collider isn't in this world (any more)");
+    }
+    const b = s.body[c];
+    check({ shape }, s.kind[b]);
+    if (s.shape[c]?.kind !== shape.kind) {
+      this.contacts.removeOf(s, c);
+    }
+    s.shape[c] = shape;
+    this.#wakeAround(b);
+    s.weigh(b);
+    s.note(c);
+  }
+
+  #hasCollider(collider: Collider): bool {
+    const [i, stamps] = [collider.index as i64, this.store.colliderStamp];
+    return i >= 0 && i < (stamps.length as i64) && stamps[i] === collider.stamp;
+  }
+
+  /** The colliders of a body, the one added last first. */
+  colliders(body: Body): Collider[] {
+    const [s, out]: [Store, Collider[]] = [this.store, []];
+    for (let c = s.collider[this.row(body)]; c !== NONE; c = s.next[c]) {
+      out.push({ index: c, stamp: s.colliderStamp[c] });
+    }
+    return out;
+  }
+
+  // Where bodies are.
+
+  position(body: Body): Vec3 {
+    return this.store.origin(this.row(body));
+  }
+
+  rotation(body: Body): Quat {
+    return this.store.turn[this.row(body)];
+  }
+
+  /** Where it was before the last step. */
+  previousPosition(body: Body): Vec3 {
+    return this.between(body, 0.0).position;
+  }
+
+  previousRotation(body: Body): Quat {
+    return this.store.turnBefore[this.row(body)];
+  }
+
+  /**
+   * Where to draw a body when `t` of a step has gone by since the last one: from where it was before it
+   * (0) to where it is now (1).
+   */
+  between(body: Body, t: f64): Place {
+    const [s, b] = [this.store, this.row(body)];
+    const rotation = s.turnBefore[b].nlerp(s.turn[b], t);
+    const middle = s.placeBefore[b].lerp(s.place[b], t);
+    return { position: middle - rotation.rotate(s.middle[b]), rotation };
+  }
+
+  /** Calls `f` with each body the last step moved: all others are where they were. */
+  eachMoved(f: (body: Body) => void): void {
+    for (let i: i64 = 0; i < (this.#moved.length as i64); i++) {
+      const b = this.#moved[i];
+      if (this.store.stamp[b] !== 0) {
+        f(this.bodyAt(b));
+      }
+    }
+  }
+
+  /** Puts a body somewhere else at once, whatever is on the way. */
+  setPosition(body: Body, to: Vec3): void {
+    this.setPlace(body, to, this.rotation(body));
+  }
+
+  setRotation(body: Body, to: Quat): void {
+    this.setPlace(body, this.position(body), to);
+  }
+
+  setPlace(body: Body, position: Vec3, rotation: Quat): void {
+    const [s, b] = [this.store, this.row(body)];
+    finite("position", position);
+    // What lay on it or against it finds out.
+    this.#wakeAround(b);
+    s.turn[b] = turn(rotation);
+    s.turnBefore[b] = s.turn[b];
+    s.place[b] = position + s.turn[b].rotate(s.middle[b]);
+    s.placeBefore[b] = s.place[b];
+    s.settle(b);
+    s.rouse(b);
+  }
+
+  #wakeAround(b: i32): void {
+    const s = this.store;
+    if (s.kind[b] === DYNAMIC) {
+      this.contacts.wake(s, b);
+      return;
+    }
+    this.#list.length = 0;
+    for (let e = s.contact[b]; e !== NONE; e = this.contacts.next[e]) {
+      const k = e >> 1;
+      this.#list.push(s.body[(e & 1) === 0 ? this.contacts.b[k] : this.contacts.a[k]]);
+    }
+    for (const other of this.#list) {
+      if (s.kind[other] === DYNAMIC) {
+        this.contacts.wake(s, other);
+      }
+    }
+  }
+
+  /**
+   * Sends a kinematic body to a place: it moves there evenly in the next step, pushing and carrying what it
+   * meets, and stops unless it is sent on.
+   */
+  moveTo(body: Body, position: Vec3, rotation: Quat | null = null): void {
+    const [s, b] = [this.store, this.row(body)];
+    if (s.kind[b] !== KINEMATIC) {
+      throw new Error("moveTo is for kinematic bodies");
+    }
+    finite("position", position);
+    const q = rotation === null ? s.turn[b] : turn(rotation);
+    s.targetTurn[b] = q;
+    s.target[b] = position + q.rotate(s.middle[b]);
+    const near = s.target[b].distanceTo(s.place[b]) === 0.0 && Math.abs(q.dot(s.turn[b])) >= 1.0;
+    if (near && s.slot[b] === NONE) {
+      return;
+    }
+    s.flags[b] = s.flags[b] | TARGET;
+    if (near) {
+      // Told to stay: it may fall asleep.
+      return;
+    }
+    this.contacts.wake(s, b);
+  }
+
+  // How they move.
+
+  /** Of the middle of its mass. */
+  velocity(body: Body): Vec3 {
+    return this.store.velocity[this.row(body)];
+  }
+
+  setVelocity(body: Body, to: Vec3): void {
+    const b = this.row(body);
+    finite("velocity", to);
+    this.#set(b, to, this.store.spin[b]);
+  }
+
+  angularVelocity(body: Body): Vec3 {
+    return this.store.spin[this.row(body)];
+  }
+
+  setAngularVelocity(body: Body, to: Vec3): void {
+    const b = this.row(body);
+    finite("angularVelocity", to);
+    this.#set(b, this.store.velocity[b], to);
+  }
+
+  /** Of the point of the body that is at `point` in the world. */
+  velocityAt(body: Body, point: Vec3): Vec3 {
+    const [s, b] = [this.store, this.row(body)];
+    return s.velocity[b] + s.spin[b].cross(point - s.place[b]);
+  }
+
+  #set(b: i32, velocity: Vec3, spin: Vec3): void {
+    const s = this.store;
+    if (s.kind[b] === FIXED) {
+      return;
+    }
+    if (
+      s.kind[b] === KINEMATIC &&
+      velocity.dot(velocity) + spin.dot(spin) === 0.0 &&
+      s.slot[b] === NONE
+    ) {
+      return;
+    }
+    this.contacts.wake(s, b);
+    // No faster than a step lets it be: what it is told may be past all numbers.
+    s.velocity[b] = capped(velocity, FASTEST);
+    s.spin[b] = capped(spin, FASTEST_SPIN);
+    // It may leave its room in one step now.
+    s.settle(b);
+  }
+
+  /** Pushes with `force`, in newtons, during the next step; at a point of the world, or at its middle. */
+  applyForce(body: Body, force: Vec3, at: Vec3 | null = null): void {
+    const [s, b] = [this.store, this.row(body)];
+    number("force", force);
+    if (s.kind[b] !== DYNAMIC) {
+      return;
+    }
+    this.contacts.wake(s, b);
+    s.force[b] = s.force[b] + force;
+    if (at !== null) {
+      number("at", at);
+      s.torque[b] = s.torque[b] + (at - s.place[b]).cross(force);
+    }
+  }
+
+  applyTorque(body: Body, torque: Vec3): void {
+    const [s, b] = [this.store, this.row(body)];
+    number("torque", torque);
+    if (s.kind[b] === DYNAMIC) {
+      this.contacts.wake(s, b);
+      s.torque[b] = s.torque[b] + torque;
+    }
+  }
+
+  /** Changes its speed at once, by `impulse`, in newton seconds, over its mass. */
+  applyImpulse(body: Body, impulse: Vec3, at: Vec3 | null = null): void {
+    const [s, b] = [this.store, this.row(body)];
+    number("impulse", impulse);
+    if (s.kind[b] !== DYNAMIC) {
+      return;
+    }
+    if (at !== null) {
+      number("at", at);
+    }
+    const twist = at === null ? ZERO : (at - s.place[b]).cross(impulse);
+    this.#set(b, s.velocity[b] + impulse * s.light[b], s.spin[b] + s.easyWorld[b].times(twist));
+  }
+
+  applyAngularImpulse(body: Body, impulse: Vec3): void {
+    const [s, b] = [this.store, this.row(body)];
+    number("impulse", impulse);
+    if (s.kind[b] === DYNAMIC) {
+      this.#set(b, s.velocity[b], s.spin[b] + s.easyWorld[b].times(impulse));
+    }
+  }
+
+  // What they are.
+
+  /** Kilograms; 0 for what isn't dynamic. */
+  mass(body: Body): f64 {
+    const light = this.store.light[this.row(body)];
+    return light > 0.0 ? 1.0 / light : 0.0;
+  }
+
+  /** Makes it weigh `to` kilograms, or, for null, what its colliders and their densities give. */
+  setMass(body: Body, to: f64 | null): void {
+    const [s, b] = [this.store, this.row(body)];
+    s.given[b] = to === null ? 0.0 : within("mass", to, 1.0e-6, 1.0e12);
+    s.weigh(b);
+    this.#wakeAround(b);
+  }
+
+  /** Friction and bounce of all its colliders, as in `ColliderOptions`; what touches it already feels it. */
+  setFriction(body: Body, to: f64): void {
+    const [s, b] = [this.store, this.row(body)];
+    within("friction", to, 0.0, 1.0e3);
+    for (let c = s.collider[b]; c !== NONE; c = s.next[c]) {
+      s.friction[c] = to;
+    }
+    this.#mix(b);
+  }
+
+  setRestitution(body: Body, to: f64): void {
+    const [s, b] = [this.store, this.row(body)];
+    within("restitution", to, 0.0, 1.0);
+    for (let c = s.collider[b]; c !== NONE; c = s.next[c]) {
+      s.restitution[c] = to;
+    }
+    this.#mix(b);
+  }
+
+  #mix(b: i32): void {
+    for (let e = this.store.contact[b]; e !== NONE; e = this.contacts.next[e]) {
+      this.contacts.mix(this.store, e >> 1);
+    }
+    this.#wakeAround(b);
+  }
+
+  type(body: Body): BodyKind {
+    const kind = this.store.kind[this.row(body)];
+    return kind === DYNAMIC ? "dynamic" : kind === KINEMATIC ? "kinematic" : "fixed";
+  }
+
+  /**
+   * Makes it a body of another type, where it is. A fixed one loses its speed. What it touches it meets anew:
+   * events tell of an end and a beginning.
+   */
+  setType(body: Body, to: BodyKind): void {
+    const [s, b] = [this.store, this.row(body)];
+    const kind = kindOf(to);
+    if (kind === s.kind[b]) {
+      return;
+    }
+    for (let c = s.collider[b]; c !== NONE; c = s.next[c]) {
+      if (kind === DYNAMIC && s.shape[c]?.kind === SURFACE) {
+        throw new Error("a mesh or a height field can't be moved by forces");
+      }
+    }
+    const [velocity, spin] = [s.velocity[b], s.spin[b]];
+    for (let c = s.collider[b]; c !== NONE; c = s.next[c]) {
+      this.contacts.removeOf(s, c);
+    }
+    s.become(b, kind);
+    if (kind !== FIXED) {
+      s.velocity[b] = velocity;
+      s.spin[b] = spin;
+      s.settle(b);
+      this.contacts.wake(s, b);
+    }
+  }
+
+  /** The number it was given. */
+  tag(body: Body): i64 {
+    return this.store.tag[this.row(body)];
+  }
+
+  setTag(body: Body, to: i64): void {
+    this.store.tag[this.row(body)] = to;
+  }
+
+  /** The middle of its mass, in the world. */
+  centerOfMass(body: Body): Vec3 {
+    return this.store.place[this.row(body)];
+  }
+
+  setGravityScale(body: Body, to: f64): void {
+    const b = this.row(body);
+    this.store.gravity[b] = within("gravityScale", to, -1.0e6, 1.0e6);
+    this.#wakeAround(b);
+  }
+
+  setDamping(body: Body, linear: f64, angular: f64): void {
+    const b = this.row(body);
+    this.store.damping[b] = within("linearDamping", linear, 0.0, 1.0e6);
+    this.store.spinDamping[b] = within("angularDamping", angular, 0.0, 1.0e6);
+  }
+
+  /** Sets the layers of all colliders of a body, and which ones they meet. */
+  setLayers(body: Body, layers: i32, mask: i32 = -1): void {
+    const [s, b] = [this.store, this.row(body)];
+    for (let c = s.collider[b]; c !== NONE; c = s.next[c]) {
+      s.layers[c] = layers;
+      s.mask[c] = mask;
+      this.contacts.removeOf(s, c);
+      s.note(c);
+    }
+    this.#wakeAround(b);
+  }
+
+  isAwake(body: Body): bool {
+    return this.store.slot[this.row(body)] !== NONE;
+  }
+
+  /** Wakes a body and all that touches it. */
+  wake(body: Body): void {
+    this.#wakeAround(this.row(body));
+  }
+
+  /** The smallest box along the axes around a body, a little larger while it moves. */
+  bounds(body: Body): Box3 {
+    const [s, b] = [this.store, this.row(body)];
+    let box = Box3.empty;
+    for (let c = s.collider[b]; c !== NONE; c = s.next[c]) {
+      const shape = s.shape[c];
+      box = shape === null ? box : box.union(shape.bounds(s.frame[c]));
+    }
+    return box;
+  }
+
+  // Joints.
+
+  addJoint(options: JointOptions): Joint {
+    const s = this.store;
+    const first = this.row(options.a);
+    const other = options.b;
+    const b = other === undefined ? first : this.row(other);
+    if (other !== undefined && first === b) {
+      throw new Error("addJoint: a body can't be joined to itself");
+    }
+    const here = options.anchor ?? s.origin(first);
+    const there =
+      options.kind !== "spring"
+        ? here
+        : options.anchorB ?? (other === undefined ? here : s.origin(b));
+    // The world is the one that holds, and the body the one that a motor moves.
+    const a = other === undefined ? this.#hook() : first;
+    const joint =
+      other === undefined
+        ? this.joints.add(s, options, a, b, there, here)
+        : this.joints.add(s, options, a, b, here, there);
+    // What touched and may not any more is found out again.
+    if (!s.jointMeets[joint.index]) {
+      for (let c = s.collider[b]; c !== NONE; c = s.next[c]) {
+        this.contacts.removeOf(s, c);
+        s.note(c);
+      }
+    }
+    this.#wakeAround(a);
+    this.#wakeAround(b);
+    return joint;
+  }
+
+  #hook(): i32 {
+    if (this.#anchor === NONE) {
+      this.#anchor = this.store.addBody(FIXED);
+      this.store.place[this.#anchor] = ZERO;
+      this.store.turn[this.#anchor] = Quat.none;
+      this.store.middle[this.#anchor] = ZERO;
+    }
+    return this.#anchor;
+  }
+
+  hasJoint(joint: Joint): bool {
+    const i = joint.index as i64;
+    return i >= 0 && i < (this.joints.stamp.length as i64) && this.joints.stamp[i] === joint.stamp;
+  }
+
+  removeJoint(joint: Joint): bool {
+    if (!this.hasJoint(joint)) {
+      return false;
+    }
+    this.#unjoin(joint.index);
+    return true;
+  }
+
+  #unjoin(j: i32): void {
+    const s = this.store;
+    const [a, b] = [this.joints.a[j], this.joints.b[j]];
+    this.joints.remove(s, j);
+    for (let c = s.collider[a]; c !== NONE; c = s.next[c]) {
+      s.note(c);
+    }
+    this.#wakeAround(a);
+    this.#wakeAround(b);
+  }
+
+  #jointRow(joint: Joint): i32 {
+    if (!this.hasJoint(joint)) {
+      throw new Error("this joint isn't in this world (any more)");
+    }
+    return joint.index;
+  }
+
+  /** How far a hinge is turned, a slider moved or a spring drawn out. */
+  jointPosition(joint: Joint): f64 {
+    return this.joints.at(this.store, this.#jointRow(joint));
+  }
+
+  /** The speed a hinge's or slider's motor goes for, and the most torque or force it has; 0: off. */
+  setMotor(joint: Joint, speed: f64, force: f64): void {
+    const j = this.#jointRow(joint);
+    this.joints.motorSpeed[j] = within("motorSpeed", speed, -1.0e9, 1.0e9);
+    this.joints.motorForce[j] = within("motorForce", force, 0.0, 1.0e15);
+    this.#wakeAround(this.joints.a[j]);
+    this.#wakeAround(this.joints.b[j]);
+  }
+
+  setLimits(joint: Joint, min: f64, max: f64): void {
+    const j = this.#jointRow(joint);
+    if (!(min <= max)) {
+      throw new RangeError("setLimits: max is less than min, or one is not a number");
+    }
+    this.joints.min[j] = min;
+    this.joints.max[j] = max;
+    this.#wakeAround(this.joints.a[j]);
+    this.#wakeAround(this.joints.b[j]);
+  }
+
+  // Time.
+
+  /**
+   * Lets `dt` seconds go by, at most a tenth of one; nothing when it isn't over 0. Best always the same,
+   * like 1 / 60: more small steps are better than one large one.
+   */
+  step(dt: f64): void {
+    const s = this.store;
+    this.events.length = 0;
+    this.broken.length = 0;
+    if (!(dt > 0.0)) {
+      return;
+    }
+    const time = Math.max(Math.min(dt, LONGEST), 1.0e-6);
+    s.ahead = time;
+    for (const b of s.awake) {
+      if ((s.flags[b] & (ARRIVED | TARGET)) === ARRIVED) {
+        s.velocity[b] = ZERO;
+        s.spin[b] = ZERO;
+      }
+      s.flags[b] = s.flags[b] & ~ARRIVED;
+    }
+    // Not one more for a rounding error.
+    const steps = Math.max(Math.ceil(time * 60.0 * (this.#substeps as f64) - 0.01), 1.0) as i64;
+    this.contacts.findPairs(s);
+    this.contacts.update(s, time);
+    this.#seams.run(s, this.contacts);
+    this.#solver.run(s, this.contacts, this.joints, this.#gravity, time, steps);
+    for (let i: i64 = 0; i < (this.joints.broken.length as i64); i++) {
+      const j = this.joints.broken[i];
+      this.broken.push({ index: j, stamp: this.joints.stamp[j] });
+      this.#unjoin(j);
+    }
+    this.#moved.length = 0;
+    for (let i: i64 = 0; i < (s.awake.length as i64); i++) {
+      const b = s.awake[i];
+      this.#moved.push(b);
+      if (s.kind[b] === DYNAMIC) {
+        this.#swift.run(s, this.contacts, b);
+      } else if ((s.flags[b] & TARGET) !== 0) {
+        s.flags[b] = s.flags[b] & ~TARGET | ARRIVED;
+      }
+      s.settle(b);
+    }
+    this.#rest.run(s, this.contacts, this.joints, time);
+    for (const e of this.contacts.events) {
+      this.events.push(e);
+    }
+    this.contacts.events.length = 0;
+  }
+
+  // Questions.
+
+  /**
+   * The first thing the ray from `from` along `direction`, at most `most` metres long, meets, or null. Meshes
+   * are met from the front only; what the ray begins in is met at once.
+   */
+  raycast(from: Vec3, direction: Vec3, most: f64 = 1000.0, options: QueryOptions = {}): Hit | null {
+    const d = direction.normalized();
+    if (!from.isFinite() || !(Math.abs(d.dot(d) - 1.0) < 1.0e-6) || !(most >= 0.0)) {
+      return null;
+    }
+    return this.#hit(this.query.ray(this.store, from, d, most, this.#who(options)));
+  }
+
+  /** All colliders the ray meets, the nearest first, each once: where the ray comes into it. */
+  raycastAll(from: Vec3, direction: Vec3, most: f64 = 1000.0, options: QueryOptions = {}): Hit[] {
+    const d = direction.normalized();
+    const out: Hit[] = [];
+    if (!from.isFinite() || !(Math.abs(d.dot(d) - 1.0) < 1.0e-6) || !(most >= 0.0)) {
+      return out;
+    }
+    for (const m of this.query.all(this.store, from, d, most, this.#who(options))) {
+      const hit = this.#hit(m);
+      if (hit !== null) {
+        out.push(hit);
+      }
+    }
+    return out;
+  }
+
+  /**
+   * The first thing `shape` touches when it moves from `position` along `direction` for at most `most`
+   * metres, without turning. What it touches already counts only if it moves into it.
+   */
+  castShape(
+    shape: Shape,
+    position: Vec3,
+    direction: Vec3,
+    most: f64 = 1000.0,
+    rotation: Quat = Quat.none,
+    options: QueryOptions = {},
+  ): Hit | null {
+    const d = direction.normalized();
+    const ok = position.isFinite() && Math.abs(d.dot(d) - 1.0) < 1.0e-6 && most >= 0.0;
+    if (!ok || shape.kind === SURFACE) {
+      return null;
+    }
+    const f = Frame.of(position, turn(rotation));
+    return this.#hit(
+      this.query.shape(this.store, shape, f, d, Math.min(most, 1.0e9), this.#who(options)),
+    );
+  }
+
+  /** The bodies that touch `shape` when it stands at `position`. */
+  overlap(
+    shape: Shape,
+    position: Vec3,
+    rotation: Quat = Quat.none,
+    options: QueryOptions = {},
+  ): Body[] {
+    const out: Body[] = [];
+    if (shape.kind === SURFACE || !position.isFinite()) {
+      return out;
+    }
+    const f = Frame.of(position, turn(rotation));
+    this.query.overlaps(this.store, shape, f, 0.0, this.#who(options), this.#list);
+    for (const c of this.#list) {
+      const body = this.bodyAt(this.store.body[c]);
+      if (!out.includes(body)) {
+        out.push(body);
+      }
+    }
+    return out;
+  }
+
+  #who(o: QueryOptions): Who {
+    const ignore = o.ignore;
+    const but = ignore !== undefined && this.has(ignore) ? ignore.index : NONE;
+    return { mask: o.mask ?? -1, but, nor: NONE, triggers: o.triggers ?? false, layers: 0 };
+  }
+
+  #hit(m: Met): Hit | null {
+    if (m.collider === NONE) {
+      return null;
+    }
+    const [s, c, t] = [this.store, m.collider, m.touch];
+    const surface = s.shape[c]?.surface ?? null;
+    return {
+      body: this.bodyAt(s.body[c]),
+      collider: { index: c, stamp: s.colliderStamp[c] },
+      distance: t.distance,
+      point: t.point,
+      normal: t.normal,
+      triangle: surface === null || t.triangle < 0 ? -1 : surface.source(t.triangle),
+    };
+  }
+}
+
+function finite(name: string, v: Vec3): Vec3 {
+  if (!v.isFinite() || v.largest() > 1.0e9) {
+    throw new RangeError(`${name} is ${v}, which is no place or speed`);
+  }
+  return v;
+}
+
+/** Any size will do, but it must be one. */
+function number(name: string, v: Vec3): void {
+  if (!v.isFinite()) {
+    throw new RangeError(`${name} is ${v}, which is no number`);
+  }
+}
+
+function kindOf(type: BodyKind): u8 {
+  return type === "dynamic" ? DYNAMIC : type === "kinematic" ? KINEMATIC : FIXED;
+}
+
+/** Of length 1 again; nonsense is refused. */
+function turn(q: Quat): Quat {
+  if (!q.isFinite() || !(q.dot(q) > 1.0e-12)) {
+    throw new RangeError(`rotation is ${q}, which is no turn`);
+  }
+  return q.normalized();
+}
+
+function within(name: string, v: f64, least: f64, most: f64): f64 {
+  if (!(v >= least && v <= most)) {
+    throw new RangeError(`${name} is ${v}, not a number from ${least} to ${most}`);
+  }
+  return v;
+}
+
+function check(o: ColliderOptions, kind: u8): void {
+  finite("position", o.position ?? ZERO);
+  turn(o.rotation ?? Quat.none);
+  within("density", o.density ?? 1000.0, 1.0e-3, 1.0e9);
+  within("friction", o.friction ?? 0.5, 0.0, 1.0e3);
+  within("restitution", o.restitution ?? 0.0, 0.0, 1.0);
+  if (o.shape.kind === SURFACE && kind === DYNAMIC) {
+    throw new Error("a mesh or a height field can't be moved by forces: use a hull, or type fixed");
+  }
+}

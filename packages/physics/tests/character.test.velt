@@ -1,0 +1,607 @@
+// physics (internal): a character that walks, climbs, jumps and rides.
+
+import {
+  Body,
+  Character,
+  CharacterOptions,
+  degrees,
+  Quat,
+  Shape,
+  Vec3,
+  vec3,
+  World,
+} from "../src/lib";
+import { hills } from "./ground";
+import { DT, Faults, floor, near, Random } from "./help";
+import { describe, expect, it } from "velt/test";
+
+const NONE = vec3(0.0, 0.0, 0.0);
+const X = vec3(1.0, 0.0, 0.0);
+const Y = vec3(0.0, 1.0, 0.0);
+const Z = vec3(0.0, 0.0, 1.0);
+
+function walk(w: World, c: Character, way: Vec3, seconds: f64, dt: f64 = DT): void {
+  for (let i = 0; i < Math.round(seconds / dt); i++) {
+    c.move(way, dt);
+    w.step(dt);
+  }
+}
+
+function solid(w: World, size: Vec3, position: Vec3, rotation: Quat = Quat.none): Body {
+  return w.add({ type: "fixed", shape: Shape.box(size.x, size.y, size.z), position, rotation });
+}
+
+/** Whether it is in anything by more than a hair. */
+function inside(w: World, c: Character): bool {
+  const thin = Shape.capsule(0.29, 1.2);
+  // Not the other characters: they are in layer 2.
+  const at = c.position + vec3(0.0, 0.9, 0.0);
+  return w.overlap(thin, at, Quat.none, { ignore: c.body, mask: 1 }).length > 0;
+}
+
+describe("on the flat", () => {
+  it("goes as fast as told, at any length of a step", () => {
+    for (const dt of [1.0 / 30.0, 1.0 / 60.0, 1.0 / 240.0]) {
+      const w = new World();
+      floor(w);
+      const c = new Character(w, { position: vec3(0.0, 0.05, 0.0) });
+      walk(w, c, NONE, 0.5, dt);
+      expect(c.onGround).toBe(true);
+      const at = c.position;
+      expect(at.y > 0.0 && at.y < 0.03).toBe(true);
+      walk(w, c, vec3(3.0, 0.0, -4.0), 2.0, dt);
+      expect(c.position.distanceTo(at + vec3(6.0, 0.0, -8.0)) < 1.0e-6).toBe(true);
+      expect(near(c.velocity.length(), 5.0)).toBe(true);
+      // The body others meet is there, too.
+      expect(w.position(c.body).distanceTo(c.position + vec3(0.0, 0.9, 0.0)) < 1.0e-9).toBe(true);
+      walk(w, c, NONE, 1.0, dt);
+      expect(w.awake).toBe(0);
+    }
+  });
+
+  it("jumps as high as the formula says, and lands", () => {
+    for (const dt of [1.0 / 30.0, 1.0 / 144.0]) {
+      const w = new World();
+      floor(w);
+      const c = new Character(w);
+      expect(c.jump(5.0)).toBe(false);
+      walk(w, c, NONE, 0.2, dt);
+      const low = c.position.y;
+      expect(c.jump(5.0)).toBe(true);
+      let [high, time] = [0.0, 0.0];
+      for (let i = 0; i < 400 && (i < 2 || !c.onGround); i++) {
+        walk(w, c, X, dt, dt);
+        high = Math.max(high, c.position.y);
+        time += dt;
+      }
+      expect(`${near(high - low, 25.0 / 2.0 / 9.81, 0.02) ? "" : high}`).toBe("");
+      expect(near(time, 2.0 * 5.0 / 9.81, dt * 1.5)).toBe(true);
+      expect(c.onGround).toBe(true);
+      expect(near(c.position.y, low, 0.01)).toBe(true);
+    }
+  });
+
+  it("jumps less high when the jump is cut short", () => {
+    const heights: f64[] = [];
+    // Never, while it rises, and before it has left the ground.
+    for (const cut of [-1, 6, 0]) {
+      const w = new World();
+      floor(w);
+      const c = new Character(w);
+      walk(w, c, NONE, 0.2);
+      expect(c.cutJump()).toBe(false);
+      c.jump(5.0);
+      let high = 0.0;
+      for (let i = 0; i < 90; i++) {
+        if (i === cut) {
+          expect(c.cutJump(0.5)).toBe(true);
+        }
+        walk(w, c, NONE, DT);
+        high = Math.max(high, c.position.y - 0.015);
+      }
+      heights.push(high);
+      expect(c.onGround && !c.cutJump()).toBe(true);
+    }
+    const g = 9.81;
+    const speed = 5.0 - 0.1 * g;
+    expect(near(heights[0], 25.0 / 2.0 / g, 0.02)).toBe(true);
+    expect(near(heights[1], (25.0 - speed * speed * 0.75) / 2.0 / g, 0.03)).toBe(true);
+    expect(near(heights[2], 6.25 / 2.0 / g, 0.02)).toBe(true);
+  });
+
+  it("falls by its own part of gravity, and never faster than air lets it", () => {
+    const w = new World();
+    const heavy = new Character(w, { position: vec3(0.0, 0.0, 0.0), gravityScale: 2.0 });
+    const light = new Character(w, { position: vec3(5.0, 0.0, 0.0) });
+    light.gravityScale = 0.5;
+    for (let i = 0; i < 60; i++) {
+      heavy.move(NONE, DT);
+      light.move(NONE, DT);
+      w.step(DT);
+    }
+    expect(near(heavy.position.y, -9.81, 1.0e-6)).toBe(true);
+    expect(near(light.position.y, -9.81 / 4.0, 1.0e-6)).toBe(true);
+    walk(w, heavy, NONE, 20.0);
+    expect(near(heavy.velocity.y, -200.0, 0.5)).toBe(true);
+  });
+
+  it("bumps its head and falls again", () => {
+    const w = new World();
+    floor(w);
+    solid(w, vec3(5.0, 1.0, 5.0), vec3(0.0, 2.8, 0.0));
+    const c = new Character(w);
+    walk(w, c, NONE, 0.2);
+    c.jump(8.0);
+    let high = 0.0;
+    for (let i = 0; i < 40; i++) {
+      walk(w, c, NONE, DT);
+      high = Math.max(high, c.position.y);
+    }
+    expect(near(high, 0.5, 0.03)).toBe(true);
+    expect(c.onGround).toBe(true);
+  });
+});
+
+describe("slopes", () => {
+  it("are walked up to the angle, no slower, and are walls beyond", () => {
+    for (const [angle, climbs] of [
+      [20.0, true],
+      [45.0, true],
+      [55.0, false],
+      [80.0, false],
+    ]) {
+      const w = new World();
+      floor(w);
+      const a = degrees(angle as f64);
+      const q = Quat.fromAxisAngle(Z, a);
+      // Its upper side starts at the origin.
+      solid(w, vec3(40.0, 1.0, 10.0), q.rotate(vec3(20.0, -0.5, 0.0)), q);
+      const c = new Character(w, { position: vec3(-1.0, 0.02, 0.0) });
+      walk(w, c, NONE, 0.1);
+      walk(w, c, vec3(4.0, 0.0, 0.0), 1.0);
+      const start = c.position;
+      let always = true;
+      for (let i = 0; i < 60; i++) {
+        walk(w, c, vec3(4.0, 0.0, 0.0), DT);
+        always = always && c.onGround;
+      }
+      const went = c.position.distanceTo(start);
+      expect(
+        `${angle}° ${climbs as bool ? near(went, 4.0, 0.02) : went < 0.01 && c.position.y < 0.1}`,
+      ).toBe(`${angle}° true`);
+      expect(always).toBe(true);
+      expect(near(c.groundNormal.dot(q.rotate(Y)), 1.0)).toBe(climbs as bool);
+      if (climbs as bool) {
+        // Down again, faster: always on the ground.
+        for (let i = 0; i < 20; i++) {
+          walk(w, c, vec3(-7.0, 0.0, 0.0), DT);
+          always = always && c.onGround;
+        }
+        expect(always).toBe(true);
+        // It stands still there.
+        const at = c.position;
+        walk(w, c, NONE, 2.0);
+        expect(c.position.distanceTo(at) < 1.0e-3).toBe(true);
+      }
+    }
+  });
+
+  it("all but upright are no ground, though a ray from its foot begins in them", () => {
+    const w = new World();
+    const q = Quat.fromAxisAngle(Z, degrees(82.0));
+    solid(w, vec3(60.0, 4.0, 10.0), q.rotate(vec3(0.0, -2.0, 0.0)), q);
+    const c = new Character(w, { position: vec3(-0.5, 5.0, 0.0) });
+    let stood = 0;
+    for (let i = 0; i < 60; i++) {
+      walk(w, c, X, DT);
+      stood += c.onGround ? 1 : 0;
+    }
+    expect(stood).toBe(0);
+    expect(c.position.y < 2.0).toBe(true);
+  });
+
+  it("too steep are slid down", () => {
+    const w = new World();
+    floor(w);
+    const q = Quat.fromAxisAngle(Z, degrees(60.0));
+    solid(w, vec3(40.0, 1.0, 10.0), q.rotate(vec3(0.0, -0.5, 0.0)), q);
+    const c = new Character(w, { position: vec3(2.0, 6.0, 0.0) });
+    walk(w, c, vec3(3.0, 0.0, 0.0), 4.0);
+    expect(c.onGround).toBe(true);
+    expect(c.position.y < 0.05).toBe(true);
+  });
+});
+
+/** Stairs up along x from 0, and a flat top. */
+function stairs(w: World, steps: i64, height: f64, depth: f64): void {
+  for (let i: i64 = 0; i < steps; i++) {
+    const h = ((i + 1) as f64) * height;
+    solid(w, vec3(depth, h, 6.0), vec3(((i as f64) + 0.5) * depth, h / 2.0, 0.0));
+  }
+  const top = (steps as f64) * height;
+  solid(w, vec3(5.0, top, 6.0), vec3((steps as f64) * depth + 2.5, top / 2.0, 0.0));
+}
+
+describe("steps", () => {
+  it("are climbed and come down at every speed, without leaving the ground", () => {
+    for (const speed of [0.3, 2.0, 5.0]) {
+      for (const dt of [1.0 / 30.0, 1.0 / 120.0]) {
+        const w = new World();
+        floor(w);
+        stairs(w, 10, 0.3, 0.35);
+        const c = new Character(w, { position: vec3(-0.6, 0.02, 0.0) });
+        let always = true;
+        const time = 4.8 / speed;
+        walk(w, c, NONE, 0.1, dt);
+        for (let i = 0; i < Math.round(time / dt); i++) {
+          c.move(vec3(speed, 0.0, 0.2 * speed), dt);
+          w.step(dt);
+          always = always && c.onGround;
+        }
+        const up = `${speed} m/s, ${dt} s: `;
+        expect(`${up}${near(c.position.y, 3.015, 0.02) ? "up" : c.position}`).toBe(`${up}up`);
+        for (let i = 0; i < Math.round(time / dt * 1.2); i++) {
+          c.move(vec3(-speed, 0.0, -0.1 * speed), dt);
+          w.step(dt);
+          always = always && c.onGround;
+        }
+        expect(`${up}${near(c.position.y, 0.015, 0.02) ? "down" : c.position}`).toBe(`${up}down`);
+        expect(always).toBe(true);
+      }
+    }
+  });
+
+  it("too high are walls, and so is what has no room above", () => {
+    const w = new World();
+    floor(w);
+    solid(w, vec3(2.0, 0.5, 6.0), vec3(2.0, 0.25, 0.0));
+    const c = new Character(w);
+    walk(w, c, vec3(3.0, 0.0, 0.0), 2.0);
+    expect(
+      `${near(c.position.x, 0.7, 0.03) && c.position.y < 0.05 ? "" : c.position.toString()}`,
+    ).toBe("");
+    // A step of 0.3 under a ceiling 2 m over the floor.
+    solid(w, vec3(2.0, 0.3, 6.0), vec3(-2.0, 0.15, 0.0));
+    solid(w, vec3(2.0, 1.0, 6.0), vec3(-2.0, 2.5, 0.0));
+    walk(w, c, vec3(-3.0, 0.0, 0.0), 2.0);
+    expect(
+      `${near(c.position.x, -0.7, 0.03) && c.position.y < 0.05 ? "" : c.position.toString()}`,
+    ).toBe("");
+  });
+});
+
+describe("walls", () => {
+  it("are slid along", () => {
+    const w = new World();
+    floor(w);
+    solid(w, vec3(1.0, 5.0, 40.0), vec3(2.0, 2.0, 0.0));
+    const c = new Character(w);
+    walk(w, c, vec3(3.0, 0.0, 3.0), 3.0);
+    expect(near(c.position.x, 1.2, 0.03)).toBe(true);
+    expect(near(c.position.z, 9.0, 0.05)).toBe(true);
+  });
+
+  it("make corners it stands still in, and gets out of", () => {
+    for (const angle of [30.0, 60.0, 90.0, 140.0]) {
+      const w = new World();
+      floor(w);
+      const half = degrees(angle * 0.5);
+      for (const side of [-1.0, 1.0]) {
+        // Two walls that meet at x = 5, open to the left.
+        const q = Quat.fromAxisAngle(Y, side * half);
+        const at = vec3(5.0, 1.0, 0.0) + q.rotate(vec3(-5.0, 0.0, side * 0.5));
+        solid(w, vec3(10.0, 4.0, 1.0), at, q);
+      }
+      const c = new Character(w, { position: vec3(-1.0, 0.02, 0.1) });
+      walk(w, c, vec3(4.0, 0.0, 0.3), 3.0);
+      const at = c.position;
+      const bad = new Faults();
+      for (let i = 0; i < 60; i++) {
+        walk(w, c, vec3(4.0, 0.0, 0.3), DT);
+        bad.check(c.position.distanceTo(at) < 0.01, () => `${angle}°: it trembles`);
+        bad.check(!inside(w, c), () => `${angle}°: it is in a wall`);
+      }
+      // As far in as it fits.
+      const should = 5.0 - 0.3 / Math.sin(half);
+      bad.check(near(at.x, should, 0.08), () => `${angle}°: it is at ${at}, not ${should}`);
+      walk(w, c, vec3(-4.0, 0.0, 0.0), 0.5);
+      bad.check(
+        near(c.position.x, at.x - 2.0, 0.03),
+        () => `${angle}°: it sticks at ${c.position}`,
+      );
+      expect(bad.text).toBe("");
+    }
+  });
+});
+
+describe("what moves", () => {
+  it("carries it: along, up, down and around", () => {
+    const w = new World();
+    const lift = w.add({
+      type: "kinematic",
+      shape: Shape.box(6.0, 0.4, 6.0),
+      position: vec3(0.0, 0.0, 0.0),
+    });
+    const c = new Character(w, { position: vec3(1.5, 0.21, 0.0) });
+    walk(w, c, NONE, 0.2);
+    expect(c.ground === lift).toBe(true);
+    const start = c.position;
+    const bad = new Faults();
+    let [t, turned] = [0.0, 0.0];
+    for (let i = 0; i < 400; i++) {
+      t += DT;
+      const q = Quat.fromAxisAngle(Y, t * 0.8);
+      const to = vec3(Math.sin(t) * 8.0, 2.0 - 2.0 * Math.cos(t * 2.0), 0.0);
+      w.moveTo(lift, to, q);
+      c.move(NONE, DT);
+      w.step(DT);
+      turned += c.turned;
+      const should = to + q.rotate(start);
+      bad.check(
+        c.position.distanceTo(should) < 0.02,
+        () => `after ${t} s it is ${c.position.distanceTo(should)} off`,
+      );
+      bad.check(c.onGround, () => `after ${t} s it is in the air`);
+      bad.check(c.velocity.length() < 0.5, () => `it walks by itself: ${c.velocity}`);
+    }
+    expect(bad.text).toBe("");
+    expect(near(turned, t * 0.8, 0.02)).toBe(true);
+    // Moved after the character, it is a step behind, and no more.
+    for (let i = 0; i < 100; i++) {
+      t += DT;
+      const to = vec3(Math.sin(t) * 8.0, 2.0 - 2.0 * Math.cos(t * 2.0), 0.0);
+      c.move(NONE, DT);
+      w.moveTo(lift, to);
+      w.step(DT);
+      bad.check(c.onGround, () => `after ${t} s it is in the air`);
+      bad.check((c.position - to).length() < 1.9, () => `after ${t} s it is left behind`);
+    }
+    expect(bad.text).toBe("");
+  });
+
+  it("gives its speed to a jump", () => {
+    const w = new World();
+    const lift = w.add({
+      type: "kinematic",
+      shape: Shape.box(60.0, 0.4, 6.0),
+      velocity: vec3(5.0, 0.0, 0.0),
+    });
+    const c = new Character(w, { position: vec3(0.0, 0.21, 0.0) });
+    walk(w, c, NONE, 0.5);
+    const on = c.position.x - w.position(lift).x;
+    c.jump(4.0);
+    walk(w, c, NONE, 0.5);
+    expect(c.onGround).toBe(false);
+    walk(w, c, NONE, 0.5);
+    expect(c.onGround).toBe(true);
+    expect(near(c.position.x - w.position(lift).x, on, 0.1)).toBe(true);
+  });
+
+  it("pushes it aside, and never through the floor", () => {
+    const w = new World();
+    floor(w);
+    const c = new Character(w);
+    walk(w, c, NONE, 0.2);
+    // A wall that comes from the left, then a press that comes down and stops at one metre.
+    const wall = w.add({
+      type: "kinematic",
+      shape: Shape.box(1.0, 3.0, 5.0),
+      position: vec3(-2.0, 1.6, 0.0),
+    });
+    for (let i = 0; i < 120; i++) {
+      w.moveTo(wall, vec3(-2.0 + (i as f64) * 0.03, 1.6, 0.0));
+      walk(w, c, NONE, DT);
+    }
+    expect(near(c.position.x, -2.0 + 119.0 * 0.03 + 0.8, 0.05)).toBe(true);
+    w.remove(wall);
+    const x = c.position.x;
+    const press = w.add({
+      type: "kinematic",
+      shape: Shape.box(5.0, 1.0, 5.0),
+      position: vec3(x, 3.0, 0.0),
+    });
+    const bad = new Faults();
+    for (let i = 0; i < 180; i++) {
+      w.moveTo(press, vec3(x, Math.max(3.0 - (i as f64) * 0.02, 1.5), 0.0));
+      walk(w, c, X, DT);
+      bad.check(c.position.isFinite() && c.position.y > -0.1, () => `it is at ${c.position}`);
+    }
+    expect(bad.text).toBe("");
+    w.remove(press);
+    walk(w, c, NONE, 1.0);
+    expect(c.onGround && near(c.position.y, 0.015, 0.02)).toBe(true);
+  });
+
+  it("is pushed by it: a crate, but not a ton", () => {
+    for (const [mass, moves] of [
+      [20.0, true],
+      [2000.0, false],
+    ]) {
+      const w = new World();
+      floor(w);
+      const crate = w.add({
+        shape: Shape.box(1.0, 1.0, 1.0),
+        position: vec3(1.5, 0.5, 0.0),
+        mass: mass as f64,
+      });
+      const c = new Character(w);
+      walk(w, c, vec3(2.0, 0.0, 0.0), 3.0);
+      const x = w.position(crate).x;
+      expect(`${mass}: ${x > 3.0}`).toBe(`${mass}: ${moves}`);
+      expect(c.position.x < x - 0.75).toBe(true);
+      expect(w.position(crate).y > 0.45).toBe(true);
+      expect(w.velocity(crate).length() < 2.6).toBe(true);
+    }
+  });
+
+  it("can be stood on", () => {
+    const w = new World();
+    floor(w);
+    const crate = w.add({
+      shape: Shape.box(2.0, 1.0, 2.0),
+      position: vec3(0.0, 0.5, 0.0),
+      mass: 100.0,
+    });
+    const c = new Character(w, { position: vec3(0.3, 1.1, 0.0) });
+    walk(w, c, NONE, 2.0);
+    expect(c.ground === crate).toBe(true);
+    expect(near(c.position.y, 1.015, 0.02)).toBe(true);
+    expect(w.position(crate).distanceTo(vec3(0.0, 0.5, 0.0)) < 0.02).toBe(true);
+    w.remove(crate);
+    walk(w, c, NONE, 1.0);
+    expect(near(c.position.y, 0.015, 0.02)).toBe(true);
+  });
+});
+
+it("can duck where it is low, and rises only where there is room", () => {
+  const w = new World();
+  floor(w);
+  solid(w, vec3(4.0, 1.0, 4.0), vec3(3.0, 1.7, 0.0));
+  const c = new Character(w);
+  walk(w, c, vec3(3.0, 0.0, 0.0), 1.0);
+  expect(c.position.x < 0.8).toBe(true);
+  expect(c.resize(1.0)).toBe(true);
+  walk(w, c, vec3(3.0, 0.0, 0.0), 1.0);
+  expect(c.position.x > 2.0).toBe(true);
+  expect(c.resize(1.8)).toBe(false);
+  walk(w, c, vec3(3.0, 0.0, 0.0), 1.5);
+  expect(c.resize(1.8)).toBe(true);
+  walk(w, c, NONE, 0.1);
+  expect(near(c.position.y, 0.015, 0.01)).toBe(true);
+});
+
+it("ducks in a trigger without leaving it", () => {
+  const w = new World();
+  floor(w);
+  w.add({ type: "fixed", trigger: true, shape: Shape.sphere(3.0) });
+  const c = new Character(w);
+  let told = 0;
+  for (let i = 0; i < 60; i++) {
+    if (i % 10 === 5) {
+      expect(c.resize(i % 20 === 5 ? 1.0 : 1.8)).toBe(true);
+    }
+    walk(w, c, NONE, DT);
+    told += w.events.filter((e) => e.trigger).length as i32;
+  }
+  expect(told).toBe(1);
+});
+
+it("goes through what doesn't meet its layers", () => {
+  const w = new World();
+  floor(w);
+  const block = Shape.box(1.0, 4.0, 4.0);
+  w.add({ type: "fixed", shape: block, position: vec3(2.0, 2.0, 0.0), mask: 1 });
+  const wall = w.add({ type: "fixed", shape: block, position: vec3(5.0, 2.0, 0.0), mask: 3 });
+  const c = new Character(w, { layers: 2 });
+  walk(w, c, vec3(4.0, 0.0, 0.0), 3.0);
+  expect(near(c.position.x, 4.2, 0.03) && w.has(wall)).toBe(true);
+});
+
+it("walks at random over everything, and never falls through, sticks or gets into things", () => {
+  const [w, r, bad] = [new World(), new Random(91), new Faults()];
+  const ground = hills(40, 60.0, 1.0);
+  w.add({ type: "fixed", shape: ground });
+  // Boxes, balls and hulls half in the ground, some leaning on each other: every kind of corner.
+  for (let i: i64 = 0; i < 150; i++) {
+    const at = vec3(r.number(-20.0, 20.0), r.number(-0.5, 1.0), r.number(-20.0, 20.0));
+    w.add({ type: "fixed", shape: r.shape(i % 4), position: at, rotation: r.turn() });
+  }
+  for (const [x, z, a] of [
+    [25.0, 0.0, 0.0],
+    [-25.0, 0.0, 0.0],
+    [0.0, 25.0, 1.0],
+    [0.0, -25.0, 1.0],
+  ]) {
+    solid(w, a === 0.0 ? vec3(1.0, 20.0, 51.0) : vec3(51.0, 20.0, 1.0), vec3(x, 5.0, z));
+  }
+  const all: Character[] = [];
+  const ways: Vec3[] = [];
+  for (let i = 0; i < 12; i++) {
+    all.push(
+      new Character(w, {
+        position: vec3(r.number(-20.0, 20.0), 6.0, r.number(-20.0, 20.0)),
+        mask: 1,
+        layers: 2,
+      }),
+    );
+    ways.push(NONE);
+  }
+  let [walked, jumped, air] = [0.0, 0, 0];
+  for (let step: i64 = 0; step < 2400; step++) {
+    for (let i: i64 = 0; i < 12; i++) {
+      const c = all[i];
+      if ((step + i * 7) % 50 === 0) {
+        const d = r.direction();
+        ways[i] = vec3(d.x, 0.0, d.z).normalized() * r.number(1.0, 7.0);
+        jumped += r.number() < 0.3 && c.jump(5.0) ? 1 : 0;
+      }
+      const before = c.position;
+      c.move(ways[i], DT);
+      const p = c.position;
+      walked += p.distanceTo(before);
+      air += c.onGround ? 0 : 1;
+      const most = Math.max(ways[i].length() * DT * 1.7, 0.36) + 0.4;
+      bad.check(
+        p.distanceTo(before) < most,
+        () => `${step}: it went ${p.distanceTo(before)} m at once`,
+      );
+      if (step % 10 === i % 10) {
+        const down = w.raycast(p + vec3(0.0, 0.9, 0.0), vec3(0.0, -1.0, 0.0), 100.0, {
+          ignore: c.body,
+        });
+        bad.check(down !== null, () => `${step}: nothing is below ${p}`);
+        bad.check(!inside(w, c), () => `${step}: it is in something at ${p}`);
+      }
+    }
+    w.step(DT);
+  }
+  expect(bad.text).toBe("");
+  expect(jumped > 50 && air < 12 * 2400 / 3).toBe(true);
+  // Of 12 that walk 4 m/s for 40 s: they got stuck now and then, but never for good.
+  expect(`${walked > 900.0 ? "" : walked}`).toBe("");
+  for (const c of all) {
+    // Out of wherever it is there is a way.
+    const at = c.position;
+    let most = 0.0;
+    for (let k = 0; k < 8 && most < 0.5; k++) {
+      c.position = at;
+      const a = k * Math.PI / 4.0;
+      for (let i = 0; i < 40; i++) {
+        if (i % 20 === 5) {
+          c.jump(5.0);
+        }
+        c.move(vec3(Math.cos(a) * 4.0, 0.0, Math.sin(a) * 4.0), DT);
+        w.step(DT);
+      }
+      most = Math.max(most, vec3(c.position.x - at.x, 0.0, c.position.z - at.z).length());
+    }
+    bad.check(most >= 0.5, () => `it is stuck at ${at}`);
+  }
+  expect(bad.text).toBe("");
+});
+
+it("refuses nonsense", () => {
+  const w = new World();
+  const options: CharacterOptions[] = [
+    { radius: 0.0 },
+    { radius: 1.0, height: 1.0 },
+    { maxSlope: 2.0 },
+    { stepHeight: 5.0 },
+    { position: vec3(0.0 / 0.0, 0.0, 0.0) },
+  ];
+  for (const o of options) {
+    expect(() => new Character(w, o)).toThrow();
+  }
+  expect(w.count).toBe(0);
+  const c = new Character(w);
+  c.move(vec3(0.0 / 0.0, 0.0, 0.0), DT);
+  c.move(X, 0.0 / 0.0);
+  expect(c.position.length()).toBe(0.0);
+  c.position = vec3(1.0, 2.0, 3.0);
+  expect(c.position.distanceTo(vec3(1.0, 2.0, 3.0)) < 1.0e-12).toBe(true);
+  c.velocity = vec3(0.0, 3.0, 0.0);
+  c.move(NONE, DT);
+  expect(c.position.y > 2.04).toBe(true);
+  expect(c.remove()).toBe(true);
+  expect(() => c.move(X, DT)).toThrow();
+});

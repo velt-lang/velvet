@@ -1,0 +1,275 @@
+// lamplight (internal): what the islands are made of and what stands on them. All of it goes into a `Clay`.
+
+import { Vec3, vec3 } from "velvet-math";
+import { Clay } from "./clay";
+import { Hue, Paint, paint } from "./colors";
+import { Chance } from "./space";
+
+/**
+ * A ring of an island: how far out it is, by the outline there, how high, and how it moves about: `rough` in and
+ * out and up and down, `twist` around, in parts of the way to the next corner.
+ */
+type Row = { out: f64; y: f64; rough: f64; twist?: f64 };
+
+/** An outline that is round, but not quite. */
+class Outline {
+  readonly points: f64[] = [];
+
+  constructor(radius: f64, sides: i64, wild: f64, chance: Chance) {
+    const [a, b, c] = [chance.number(0.0, 6.0), chance.number(0.0, 6.0), chance.number(0.0, 6.0)];
+    for (let i: i64 = 0; i < sides; i++) {
+      const t = (i as f64) / (sides as f64) * Math.PI * 2.0;
+      const wave =
+        Math.sin(t * 2.0 + a) * 0.5 + Math.sin(t * 3.0 + b) * 0.35 + Math.sin(t * 5.0 + c) * 0.25;
+      this.points.push(radius * (1.0 + wild * wave + chance.number(-wild, wild) * 0.25));
+    }
+  }
+}
+
+/** Soft hills of about one metre between -1 and 1. */
+function hills(x: f64, z: f64, seed: f64): f64 {
+  return Math.sin(x * 0.45 + seed) * Math.cos(z * 0.38 - seed * 1.7) * 0.6 +
+    Math.sin(x * 0.21 - z * 0.27 + seed * 2.3) * 0.4;
+}
+
+/** `every`: only each so many-th corner of the outline. */
+function ring(at: Vec3, outline: Outline, row: Row, chance: Chance, every: i64 = 1): Vec3[] {
+  const n = outline.points.length as i64;
+  const twist = row.twist ?? 0.0;
+  const out: Vec3[] = [];
+  for (let i: i64 = 0; i < n; i += every) {
+    // Or the corners of all rings would lie in straight lines from the middle.
+    const aside = twist > 0.0 ? chance.number(-twist, twist) * (every as f64) : 0.0;
+    const t = ((i as f64) + aside) / (n as f64) * Math.PI * 2.0;
+    const r = outline.points[i] * row.out * (1.0 + chance.number(-row.rough, row.rough));
+    const y = row.y + chance.number(-row.rough, row.rough) * 1.5;
+    out.push(vec3(at.x + Math.sin(t) * r, at.y + y, at.z + Math.cos(t) * r));
+  }
+  return out;
+}
+
+/** Triangles between a ring and the next one below or outside it, each in a colour of `color`. */
+function between(
+  clay: Clay,
+  inner: readonly Vec3[],
+  outer: readonly Vec3[],
+  color: (middle: Vec3, normal: Vec3) => Paint,
+): void {
+  const [n, m] = [inner.length as i64, outer.length as i64];
+  const add = (p: Vec3, q: Vec3, r: Vec3) => {
+    const normal = (q - p).cross(r - p).normalized();
+    clay.tri(p, q, r, color((p + q + r) * (1.0 / 3.0), normal));
+  };
+  for (let i: i64 = 0; i < n; i++) {
+    const [a, d] = [inner[i], inner[(i + 1) % n]];
+    if (m === n) {
+      add(a, outer[i], outer[(i + 1) % n]);
+      add(a, outer[(i + 1) % n], d);
+    } else {
+      // The outer one has twice as many.
+      const [b, c, e] = [outer[i * 2], outer[i * 2 + 1], outer[(i * 2 + 2) % m]];
+      add(a, b, c);
+      add(a, c, d);
+      add(d, c, e);
+    }
+  }
+}
+
+export type IslandOptions = {
+  radius: f64;
+  /** How far down its rock goes; its own radius unless told. */
+  depth?: f64;
+  /** How far from round it is, and how hilly. */
+  wild?: f64;
+  hilly?: f64;
+  seed?: i64;
+};
+
+/** An island in the air: grass above, rock below, down to a point. */
+export function island(clay: Clay, at: Vec3, o: IslandOptions): void {
+  const seed = o.seed ?? 1;
+  const chance = new Chance(seed);
+  const R = o.radius;
+  const [depth, wild, hilly] = [o.depth ?? R, o.wild ?? 0.1, o.hilly ?? 0.16];
+  const sides = (Math.round((12.0 + R * 1.9) / 4.0) as i64) * 4;
+  const outline = new Outline(R, sides, wild, chance);
+  const [grass, light, dark] = [paint(Hue.grass), paint(Hue.grassLight), paint(Hue.grassDark)];
+  const tone = (p: Vec3, normal: Vec3): Paint => {
+    const h = hills(p.x * 1.7, p.z * 1.7, (seed as f64) * 3.1) + chance.number(-0.35, 0.35);
+    const c = h > 0.0 ? grass.mix(light, Math.min(h, 1.0) * 0.8) : grass.mix(dark, -h * 0.8);
+    return normal.y < 0.7 ? c.mix(dark, 0.7) : c;
+  };
+  const surface = (rows: Vec3[]): Vec3[] => rows.map((p) => {
+    const h = hills(p.x, p.z, seed as f64) * hilly;
+    return vec3(p.x, p.y + h, p.z);
+  });
+  const peak = surface([at])[0];
+  let last: Vec3[] = [];
+  for (const [out, every] of [
+    [0.24, 4],
+    [0.46, 2],
+    [0.65, 1],
+    [0.82, 1],
+    [0.94, 1],
+  ] as [f64, i64][]) {
+    // Few corners in the middle, or it would look like a wheel.
+    const now = surface(
+      ring(at, outline, { out, y: 0.0, rough: 0.03, twist: 0.34 }, chance, every),
+    );
+    if (last.length === 0) {
+      for (let i: i64 = 0; i < now.length; i++) {
+        const [b, c] = [now[i], now[(i + 1) % now.length]];
+        clay.tri(peak, b, c, tone(b, vec3(0.0, 1.0, 0.0)));
+      }
+    } else {
+      between(clay, last, now, tone);
+    }
+    last = now;
+  }
+  // The grass bends over the edge and hangs down a little.
+  const lip = ring(at, outline, { out: 1.0, y: -0.24, rough: 0.012 }, chance);
+  between(clay, last, lip, (p, n) => tone(p, n).mix(light, 0.35));
+  const hang = ring(at, outline, { out: 0.985, y: -0.62, rough: 0.03 }, chance);
+  between(clay, lip, hang, (_, _n) => dark.mix(grass, chance.number()));
+  last = hang;
+  const [soil, rock, deep] = [paint(Hue.soil), paint(Hue.rock), paint(Hue.rockDark)];
+  const rows: [f64, f64][] = [
+    [0.93, 0.13],
+    [0.86, 0.24],
+    [0.66, 0.42],
+    [0.42, 0.64],
+    [0.2, 0.84],
+  ];
+  for (const [out, down] of rows) {
+    const now = ring(at, outline, { out, y: -0.6 - depth * down, rough: 0.09 }, chance);
+    between(clay, last, now, (p, n) => {
+      const under = Math.min((at.y - p.y) / depth, 1.0);
+      const c = under < 0.16 ? soil : rock.mix(deep, under * 0.8 + chance.number(0.0, 0.25));
+      return n.y > -0.25 ? c.mix(paint(Hue.rockLight), 0.22) : c;
+    });
+    last = now;
+  }
+  const tip = at + vec3(chance.number(-0.6, 0.6), -0.6 - depth, chance.number(-0.6, 0.6));
+  for (let i: i64 = 0; i < sides; i++) {
+    clay.tri(tip, last[(i + 1) % sides], last[i], deep);
+  }
+}
+
+/** A flat rock with grass on top, that stands `height` over `at`. */
+export function mound(clay: Clay, at: Vec3, radius: f64, height: f64, seed: i64): void {
+  const chance = new Chance(seed);
+  const sides = Math.round(9.0 + radius * 2.2) as i64;
+  const outline = new Outline(radius, sides, 0.07, chance);
+  const [grass, light, dark] = [paint(Hue.grass), paint(Hue.grassLight), paint(Hue.grassDark)];
+  const [rock, deep, pale] = [paint(Hue.rock), paint(Hue.rockDark), paint(Hue.rockLight)];
+  const top = at + vec3(0.0, height, 0.0);
+  const green = (_: Vec3, _n: Vec3): Paint => grass.mix(light, chance.number(0.1, 0.75));
+  const inner = ring(top, outline, { out: 0.55, y: 0.0, rough: 0.008 }, chance);
+  for (let i: i64 = 0; i < sides; i++) {
+    clay.tri(top, inner[i], inner[(i + 1) % sides], green(top, top));
+  }
+  const edge = ring(top, outline, { out: 0.95, y: 0.0, rough: 0.008 }, chance);
+  between(clay, inner, edge, green);
+  const lip = ring(top, outline, { out: 1.0, y: -0.14, rough: 0.008 }, chance);
+  between(clay, edge, lip, (_, _n) => light);
+  const hang = ring(top, outline, { out: 0.985, y: -0.34, rough: 0.02 }, chance);
+  between(clay, lip, hang, (_, _n) => dark.mix(grass, chance.number()));
+  const waist = ring(top, outline, { out: 0.99, y: height * -0.55, rough: 0.05 }, chance);
+  const wall = (_: Vec3, n: Vec3): Paint => (n.y > 0.1 ? rock.mix(pale, 0.5) : rock).mix(
+    deep,
+    chance.number(0.0, 0.4),
+  );
+  between(clay, hang, waist, wall);
+  const foot = ring(at, outline, { out: 1.05, y: -0.7, rough: 0.03 }, chance);
+  between(clay, waist, foot, wall);
+}
+
+/** A tree with round leaves; `size` 1 is some 4 m high. `warm`: how much of its leaves is red. */
+export function tree(clay: Clay, at: Vec3, size: f64, seed: i64, warm: f64 = 0.0): void {
+  const chance = new Chance(seed);
+  const lean = vec3(chance.number(-0.25, 0.25), 0.0, chance.number(-0.25, 0.25));
+  const [bark, leaf] = [paint(Hue.trunk), paint(Hue.leaf).mix(paint(Hue.leafWarm), warm)];
+  const light = paint(Hue.leafLight).mix(paint(0xffb58a), warm);
+  clay.place(at, chance.number(0.0, 6.0));
+  clay.pillar(
+    vec3(0.0, -0.3, 0.0),
+    0.24 * size,
+    0.15 * size,
+    1.9 * size,
+    6,
+    bark,
+    bark,
+    chance,
+    0.12,
+  );
+  const crown = lean * size + vec3(0.0, 2.5 * size, 0.0);
+  clay.lump(crown, vec3(1.25, 1.0, 1.2) * size, leaf, light, chance);
+  const side = vec3(0.75, -0.35, 0.35) * size;
+  clay.lump(crown + side, vec3(0.8, 0.65, 0.8) * size, leaf, light, chance);
+  clay.lump(
+    crown + vec3(-0.6, 0.45, -0.3) * size,
+    vec3(0.8, 0.7, 0.75) * size,
+    leaf,
+    light,
+    chance,
+  );
+  clay.place(vec3(0.0, 0.0, 0.0));
+}
+
+/** A slim tree of cones, some 4 m high. */
+export function pine(clay: Clay, at: Vec3, size: f64, seed: i64): void {
+  const chance = new Chance(seed);
+  const [bark, leaf, light] = [paint(Hue.trunk), paint(Hue.leaf), paint(Hue.leafLight)];
+  clay.place(at, chance.number(0.0, 6.0));
+  clay.pillar(vec3(0.0, -0.3, 0.0), 0.17 * size, 0.1 * size, 1.4 * size, 5, bark);
+  for (let i: i64 = 0; i < 4; i++) {
+    const k = i as f64;
+    const c = leaf.mix(light, k * 0.17);
+    const foot =
+      vec3(chance.number(-0.05, 0.05), 0.75 + k * 0.72, chance.number(-0.05, 0.05)) * size;
+    clay.pillar(foot, (1.02 - k * 0.2) * size, 0.0, 1.25 * size, 8, c, c, chance, 0.1);
+  }
+  clay.place(vec3(0.0, 0.0, 0.0));
+}
+
+export function rock(clay: Clay, at: Vec3, size: Vec3, seed: i64): void {
+  const chance = new Chance(seed);
+  clay.place(at, chance.number(0.0, 6.0));
+  const [dark, light] = [paint(Hue.rock), paint(Hue.rockLight)];
+  clay.lump(vec3(0.0, size.y * 0.25, 0.0), size, dark, light, chance, 0.17, 6, 4);
+  clay.place(vec3(0.0, 0.0, 0.0));
+}
+
+/** Blades of grass around `at`, and now and then a flower. */
+export function tuft(clay: Clay, at: Vec3, seed: i64): void {
+  const chance = new Chance(seed);
+  const [low, high] = [paint(Hue.grass), paint(Hue.grassLight)];
+  const blades = 3 + (chance.number(0.0, 3.0) as i64);
+  for (let i: i64 = 0; i < blades; i++) {
+    const foot = at + vec3(chance.number(-0.2, 0.2), -0.05, chance.number(-0.2, 0.2));
+    const tip =
+      foot + vec3(chance.number(-0.14, 0.14), chance.number(0.2, 0.42), chance.number(-0.14, 0.14));
+    const w = 0.045;
+    const [a, b, c] = [
+      foot + vec3(0.0, 0.0, w),
+      foot + vec3(w, 0.0, -w * 0.6),
+      foot + vec3(-w, 0.0, -w * 0.6),
+    ];
+    clay.blade(a, b, tip, low, high);
+    clay.blade(b, c, tip, low, high);
+    clay.blade(c, a, tip, low, high);
+  }
+  if (chance.number() < 0.3) {
+    const c = paint(chance.number() < 0.5 ? Hue.bloom : Hue.goldPale);
+    const p =
+      at + vec3(chance.number(-0.2, 0.2), chance.number(0.24, 0.36), chance.number(-0.2, 0.2));
+    clay.lump(p, vec3(0.075, 0.06, 0.075), c, c, chance, 0.05, 5, 3);
+  }
+}
+
+/** A post with a cap, as at the ends of bridges. */
+export function post(clay: Clay, at: Vec3, height: f64): void {
+  const [wood, dark] = [paint(Hue.wood), paint(Hue.woodDark)];
+  clay.pillar(at - vec3(0.0, 0.4, 0.0), 0.15, 0.12, height + 0.4, 6, dark, wood);
+  clay.pillar(at + vec3(0.0, height, 0.0), 0.19, 0.13, 0.12, 6, wood);
+}

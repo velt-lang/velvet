@@ -25,7 +25,7 @@ vmedia_image *vmedia_open(const uint8_t *bytes, uint64_t length, vmedia_info *in
       NSDictionary *about = [(NSDictionary *)CGImageSourceCopyPropertiesAtIndex(source, 0, NULL) autorelease];
       long long width = [about[(NSString *)kCGImagePropertyPixelWidth] longLongValue];
       long long height = [about[(NSString *)kCGImagePropertyPixelHeight] longLongValue];
-      info->state = vmedia_size(width, height);
+      info->state = vmedia_size(width, height, length);
       if (info->state == VMEDIA_FINE) {
         NSDictionary *now = @{(NSString *)kCGImageSourceShouldCacheImmediately : @YES};
         image = CGImageSourceCreateImageAtIndex(source, 0, (CFDictionaryRef)now);

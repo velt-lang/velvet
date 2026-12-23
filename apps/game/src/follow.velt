@@ -1,0 +1,199 @@
+// lamplight (internal): `Follow`, the camera behind the robot. It is moved once a picture, not once a step:
+// what the hand does to the mouse is seen at once.
+
+import * as physics from "velvet-physics";
+import { Bloom, Camera, Quat, ToneMap, Vec3, vec3 } from "velvet-scene3d";
+import { Feel } from "./feel";
+import { Player } from "./player";
+import { clamp, easing, level, smooth, turnTo, yawOf, X, Y } from "./space";
+import { Layer, Stage } from "./stage";
+
+const PROBE: physics.Shape = physics.Shape.sphere(Feel.room);
+/** Over its feet: a place in its body that is never inside anything. */
+const HEART: f64 = 0.62;
+
+export class Follow {
+  readonly camera: Camera = new Camera({
+    fov: Feel.view,
+    near: 0.12,
+    far: 900.0,
+    toneMap: ToneMap.Film,
+    bloom: new Bloom({ strength: 0.5, threshold: 1.1, spread: 0.6 }),
+  });
+  yaw: f64;
+  pitch: f64 = Feel.pitch;
+  /** How far away it wants to be: a place may ask for more. */
+  distance: f64 = Feel.distance;
+  /**
+   * What the robot climbs around, seen from above; null: nothing. The camera then goes round with it on the
+   * outside, where there is room, unless the player looks elsewhere.
+   */
+  around: Vec3 | null = null;
+  readonly #stage: Stage;
+  #focus: Vec3;
+  #ahead: Vec3 = vec3(0.0, 0.0, 0.0);
+  #far: f64 = Feel.distance;
+  /** So much higher than the player has it, as something is behind. */
+  #lift: f64 = 0.0;
+  /** Seconds since the player looked around. */
+  #still: f64 = 10.0;
+  #shake: f64 = 0.0;
+  #shaken: f64 = 10.0;
+
+  constructor(stage: Stage, player: Player) {
+    this.#stage = stage;
+    this.yaw = player.yaw;
+    this.#focus = player.feet + vec3(0.0, Feel.over, 0.0);
+  }
+
+  /** How far it is from what it looks at. */
+  get far(): f64 {
+    return this.#far;
+  }
+
+  /** The player looks around: radians to the right and down. */
+  look(x: f64, y: f64): void {
+    if (x !== 0.0 || y !== 0.0) {
+      this.yaw -= x;
+      this.pitch = clamp(this.pitch + y, Feel.pitchLeast, Feel.pitchMost);
+      this.#still = 0.0;
+    }
+  }
+
+  /** Turned by who shows the game: it goes on drifting after it. */
+  turn(x: f64): void {
+    this.yaw -= x;
+  }
+
+  /** The robot landed so hard. */
+  landed(speed: f64): void {
+    const by = (speed - 11.0) * Feel.shake;
+    if (by > 0.0) {
+      this.#shake = Math.min(by, Feel.shakeMost);
+      this.#shaken = 0.0;
+    }
+  }
+
+  draw(player: Player, t: f64, seconds: f64): void {
+    const feet = player.place.drawn(t);
+    // From near by it looks at the robot itself, or that would be out of the picture.
+    const near = smooth((this.#far - 1.2) / 4.5);
+    const head = feet + vec3(0.0, HEART + 0.3 + (Feel.over - HEART - 0.3) * near, 0.0);
+    this.#ahead = this.#ahead.lerp(level(player.speed) * Feel.ahead, easing(3.0, seconds));
+    const goal = head + this.#ahead;
+    const flat = this.#focus.lerp(goal, easing(Feel.follow, seconds));
+    const up = player.onGround ? Feel.followUp : Feel.followJump;
+    let y = this.#focus.y + (goal.y - this.#focus.y) * easing(up, seconds);
+    // It never loses it, neither above nor below.
+    y = clamp(y, goal.y - Feel.slack, goal.y + Feel.slack * 0.6);
+    this.#focus = vec3(flat.x, y, flat.z);
+    if (this.#focus.distanceTo(goal) > 12.0) {
+      this.#focus = goal;
+    }
+
+    this.#still += seconds;
+    const middle = this.around;
+    if (this.#still > Feel.driftAfter && middle !== null) {
+      const off = turnTo(this.yaw, yawOf(level(middle - feet)));
+      this.yaw += clamp(off * Feel.goRound, -Feel.goMost, Feel.goMost) * seconds;
+    } else if (this.#still > Feel.driftAfter) {
+      const right = vec3(Math.cos(this.yaw), 0.0, -Math.sin(this.yaw));
+      this.yaw -= player.speed.dot(right) / Feel.run * Feel.drift * seconds;
+    }
+
+    // First from inside the robot to where it looks, then from there back: each part as far as it is free.
+    const focus = this.#free(feet + vec3(0.0, HEART, 0.0), this.#focus);
+    const lift = this.#over(focus);
+    this.#lift += (lift - this.#lift) * easing(lift > this.#lift ? Feel.rise : Feel.sink, seconds);
+    const turn = this.#turn(this.#lift);
+    const back = turn.rotate(vec3(0.0, 0.0, 1.0));
+    const room = this.#room(focus, back, this.distance);
+    this.#far = this.#drawnIn(focus, back, room, seconds);
+    if (!this.#fits(focus + back * this.#far)) {
+      this.#far = this.#reach(focus, back, this.#far);
+    }
+    this.camera.rotation = turn;
+    this.camera.position = focus + back * this.#far + this.#trembling(seconds);
+  }
+
+  #turn(lift: f64): Quat {
+    const pitch = Math.min(this.pitch + lift, Math.max(Feel.pitchMost, this.pitch));
+    return Quat.fromAxisAngle(Y, this.yaw) * Quat.fromAxisAngle(X, -pitch);
+  }
+
+  /** How much higher it must be to be `nearest` away or more; 0 when that is no use either. */
+  #over(focus: Vec3): f64 {
+    const least = Math.min(Feel.nearest, this.distance);
+    for (let lift = 0.0; lift < 0.75; lift += 0.15) {
+      const back = this.#turn(lift).rotate(vec3(0.0, 0.0, 1.0));
+      if (this.#room(focus, back, least) >= least) {
+        return lift;
+      }
+    }
+    return 0.0;
+  }
+
+  /**
+   * The new distance, when there is `room` for so much. Outwards it goes slowly. Inwards it must be quick, but
+   * no jump, if it can be helped: beyond a wall that came in between it is as free as before it, and flies in.
+   */
+  #drawnIn(focus: Vec3, back: Vec3, room: f64, seconds: f64): f64 {
+    if (room >= this.#far) {
+      return this.#far + (room - this.#far) * easing(Feel.back, seconds);
+    }
+    const next = room + (this.#far - room) * (1.0 - easing(Feel.fly, seconds));
+    if (next - room < 0.1) {
+      return room;
+    }
+    const at = focus + back * next;
+    const bodies = this.#stage.bodies;
+    // Whoever is inside the land sees no surface towards the robot: those are met from the front only.
+    const wall = bodies.castShape(PROBE, at, back * -1.0, next - room, Quat.none, {
+      mask: Layer.Solid,
+    });
+    return wall !== null && this.#fits(at) ? next : room;
+  }
+
+  /** Whether there is room for it at `at`. */
+  #fits(at: Vec3): bool {
+    const options: physics.QueryOptions = { mask: Layer.Solid };
+    return this.#stage.bodies.overlap(PROBE, at, Quat.none, options).length === 0;
+  }
+
+  #free(from: Vec3, to: Vec3): Vec3 {
+    const way = to - from;
+    const length = way.length();
+    if (length < 1e-4) {
+      return to;
+    }
+    const d = way * (1.0 / length);
+    return from + d * (this.#reach(from, d, length));
+  }
+
+  /** How far away it can see `focus` from: what only comes near the line between them is not in the way. */
+  #room(focus: Vec3, back: Vec3, most: f64): f64 {
+    const room = this.#reach(focus, back, most);
+    if (room >= most) {
+      return most;
+    }
+    const seen = this.#stage.bodies.raycast(focus, back, most, { mask: Layer.Solid }) === null;
+    return seen && this.#fits(focus + back * most) ? most : room;
+  }
+
+  /** How far a ball the size of the camera gets from `from` along `d`, at most `most`. */
+  #reach(from: Vec3, d: Vec3, most: f64): f64 {
+    const options: physics.QueryOptions = { mask: Layer.Solid };
+    const hit = this.#stage.bodies.castShape(PROBE, from, d, most, Quat.none, options);
+    return hit === null ? most : Math.max(hit.distance - 0.02, 0.0);
+  }
+
+  #trembling(seconds: f64): Vec3 {
+    this.#shaken += seconds;
+    const left = 1.0 - this.#shaken / Feel.shakeTime;
+    if (left <= 0.0) {
+      return vec3(0.0, 0.0, 0.0);
+    }
+    // Down first and back, once: a nod, no rattle.
+    return vec3(0.0, -this.#shake * left * left * Math.sin(this.#shaken * 34.0), 0.0);
+  }
+}
