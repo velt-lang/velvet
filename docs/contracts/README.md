@@ -15,7 +15,7 @@ goes through the integrator, who changes every user of it in the same commit.
 | Reactive | `packages/reactive/src/lib.velt` | Effects run at `flush()`, once each however many of their sources changed; their order is not promised. A scope's end ends everything made in it. | E6 |
 | Elements | `packages/core/src/element.velt` | One table, ids from the layout tree. Freed ids are used again: never keep one past its element. | E7 |
 | JSX | `packages/core/src/jsx-runtime.velt` | SignalX's model (`docs/epics/E6-components.md`): setup runs once and returns the render function, which runs again when a signal it read changes. An `Element` is a node, a text, a number, a boolean, null or undefined; `Children` is one or lists of them, `Child` what may stand in a list. An app is `() => <App />`. | E6 |
-| Style, theme | `packages/core/src/{style,theme}.velt` | CSS's names and meanings. Components use theme roles, never colours. | E7 |
+| Style, theme | `packages/core/src/{style,theme}.velt` | CSS's names and meanings. Components use theme roles, never colours; `checkTheme` finds those that can't be read on another. | E7 |
 | Testkit | `packages/testkit/src/lib.velt` | `picture()` draws off the screen, `golden()` compares. | integrator |
 
 ## Not made yet, agreed here
