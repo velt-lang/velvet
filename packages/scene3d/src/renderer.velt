@@ -19,10 +19,18 @@ import {
 } from "veltui-gpu";
 import { Camera } from "./camera";
 import { within } from "./color";
-import { DRAW } from "./list";
+import { DRAW, DrawList } from "./list";
 import { Look } from "./material";
 import { Memory } from "./memory";
-import { finishShader, shaderParts, SKY_SHADER, SPLIT_SHADER, surfaceShader } from "./shader";
+import {
+  casterShader,
+  finishShader,
+  shaderParts,
+  SKY_SHADER,
+  SPLIT_SHADER,
+  surfaceShader,
+} from "./shader";
+import { ShadowMap } from "./shadows";
 import { Page } from "./store";
 import { Uniforms } from "./uniforms";
 import { View } from "./view";
@@ -50,6 +58,8 @@ export type Stats = {
   sent: i64;
   /** Whether it had to find out what is seen. */
   searched: bool;
+  /** The shadow maps drawn: of the sun and the spots, those in which something moved. */
+  shadows: i64;
 };
 
 /** What a picture of one size is made in. */
@@ -83,6 +93,7 @@ class Kit {
   readonly finish: Pipeline;
   readonly sky: Pipeline;
   readonly surfaces: Map<i64, Pipeline> = new Map<i64, Pipeline>();
+  readonly casters: Map<i64, Pipeline> = new Map<i64, Pipeline>();
   views: View[] = [];
   stages: Stage[] = [];
 
@@ -142,7 +153,14 @@ type Step = {
  * so use one for all of them.
  */
 export class Renderer {
-  readonly stats: Stats = { objects: 0, draws: 0, triangles: 0, sent: 0, searched: false };
+  readonly stats: Stats = {
+    objects: 0,
+    draws: 0,
+    triangles: 0,
+    sent: 0,
+    searched: false,
+    shadows: 0,
+  };
   #format: i32;
   #samples: i32;
   #kit: Kit | null = null;
@@ -177,7 +195,14 @@ export class Renderer {
     view.prepare(target, memory, sky);
     const stage = this.#stage(kit, target);
     this.#finish(stage, world, camera);
-    this.#plan(kit, view, memory);
+    this.stats.shadows = 0;
+    for (const map of view.shadows.maps) {
+      if (map.used && map.due) {
+        this.#shade(kit, map, world, memory);
+      }
+    }
+    [this.stats.draws, this.stats.triangles] = this.#plan(kit, world, view.list, memory, view);
+    this.stats.objects = view.list.count;
     this.#draw(kit, stage, view, sky !== null, target);
     this.stats.sent = memory.sent + view.sent - sent;
     this.stats.searched = view.filled !== filled;
@@ -236,9 +261,32 @@ export class Renderer {
     stage.uniforms.send();
   }
 
-  /** Gets all the draw calls need, before the pass is open. */
-  #plan(kit: Kit, view: View, memory: Memory): void {
-    const [world, list, steps] = [view.world, view.list, this.#steps];
+  /** Draws what a light sees. */
+  #shade(kit: Kit, map: ShadowMap, world: World, memory: Memory): void {
+    const depth = map.target;
+    if (depth === null) {
+      return;
+    }
+    const [n, _] = this.#plan(kit, world, map.list, memory, map);
+    const pass = new Pass({ name: "scene3d/shadow", depth, clearDepth: 0.0 });
+    this.#run(pass, this.#steps, 0, n);
+    pass.end();
+    map.due = false;
+    this.stats.shadows += 1;
+  }
+
+  /**
+   * Gets all that `list`'s draw calls need, before the pass is open: into the first of `#steps`, so many as
+   * it says, and then how many triangles they have.
+   */
+  #plan(
+    kit: Kit,
+    world: World,
+    list: DrawList,
+    memory: Memory,
+    seenBy: View | ShadowMap,
+  ): [i64, i64] {
+    const steps = this.#steps;
     const [batches, draws] = [world.batches, list.draws];
     let [n, triangles]: [i64, i64] = [0, 0];
     for (let i: i64 = 0; i < (draws.length as i64); i += DRAW) {
@@ -248,15 +296,18 @@ export class Renderer {
         continue;
       }
       const look = batches.look[b];
-      const pipeline = this.#surface(kit, look);
+      const caster = seenBy instanceof ShadowMap;
+      const pipeline = caster ? this.#caster(kit, look) : this.#surface(kit, look);
       const spot = geometry.spot(kit.device);
       const m = batches.images[b];
-      const material = m < 0 ? null : world.materials.items[m];
-      const [frame, corners] = [
-        view.bindings(pipeline, memory, kit.split, kit.smoothly),
-        spot.page.bindings(pipeline),
-      ];
-      const images = material === null ? null : memory.images(material, pipeline);
+      const holes = (look & Look.Holes) !== 0;
+      const material = m < 0 || (caster && !holes) ? null : world.materials.items[m];
+      const frame =
+        seenBy instanceof ShadowMap
+          ? seenBy.bindings(pipeline, memory, holes)
+          : seenBy.bindings(pipeline, memory, kit.split, kit.smoothly);
+      const corners = spot.page.bindings(pipeline);
+      const images = material === null ? null : memory.images(material, pipeline, caster);
       const [page, indices, index, corner] = [
         spot.page,
         spot.indices as i32,
@@ -292,9 +343,27 @@ export class Renderer {
       n += 1;
       triangles += geometry.triangles * (count as i64);
     }
-    this.stats.objects = list.count;
-    this.stats.draws = n;
-    this.stats.triangles = triangles;
+    return [n, triangles];
+  }
+
+  /** What draws a shadow map: the same for all kinds of materials but those with holes. */
+  #caster(kit: Kit, look: i64): Pipeline {
+    const holes = (look & Look.Holes) !== 0;
+    const kind = holes ? look & (Look.Holes | Look.Maps) : 0;
+    const have = kit.casters.get(kind);
+    if (have !== undefined) {
+      return have;
+    }
+    const made = Pipeline.render(casterShader(holes, (kind & Look.Maps) !== 0), {
+      format: Format.None,
+      fragment: holes ? "fs" : undefined,
+      depthFormat: Format.Depth32f,
+      depthCompare: Compare.Greater,
+      depthWrite: true,
+      name: "scene3d/shadow",
+    });
+    kit.casters.set(kind, made);
+    return made;
   }
 
   #surface(kit: Kit, look: i64): Pipeline {

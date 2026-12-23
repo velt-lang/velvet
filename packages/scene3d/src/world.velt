@@ -6,7 +6,7 @@ import { Box3 } from "./bounds";
 import { lastChange } from "./changes";
 import { Color } from "./color";
 import { Geometry } from "./geometry";
-import { Light } from "./light";
+import { Light, SUN } from "./light";
 import { Mat4 } from "./mat4";
 import { Look, Material, MATERIAL } from "./material";
 import { Memory } from "./memory";
@@ -21,6 +21,8 @@ export const OBJECT: i64 = 16;
 export const LIGHT: i64 = 16;
 /** Objects are sent to the GPU by blocks of this many. */
 export const BLOCK: i64 = 16;
+/** Shadows are numbered from 1, a sun's, to below this. */
+export const SHADOWS: i64 = 18;
 /** Where a place, a turn and a size are kept. */
 const PLACE: i64 = 12;
 
@@ -35,6 +37,8 @@ const Is = {
   Mirrored: 8 as i32,
   /** It has a light. */
   Lit: 16 as i32,
+  /** It throws a shadow, if its material isn't seen through. */
+  Casts: 32 as i32,
 };
 
 /**
@@ -61,6 +65,8 @@ export type ObjectOptions = {
   /** It moves, turns, grows and hides with this one. */
   parent?: Object3D;
   visible?: bool;
+  /** Whether it throws a shadow in lights with `shadows` (true without it). What is seen through never does. */
+  castsShadow?: bool;
 };
 
 /**
@@ -79,6 +85,10 @@ export class World {
   readonly sphereY: f32[] = [];
   readonly sphereZ: f32[] = [];
   readonly sphereR: f32[] = [];
+  /** `sphereR` of what throws shadows, -Infinity for the rest. */
+  readonly castR: f32[] = [];
+  /** The `version` that the object's last change brought. */
+  readonly changedAt: i64[] = [];
   /** Each object's batch, or -1. */
   readonly batch: i32[] = [];
   readonly batches: Batches = new Batches();
@@ -130,7 +140,8 @@ export class World {
     const s = this.#room();
     stamps += 1;
     this.#stamp[s] = stamps;
-    this.#state[s] = options.visible ?? true ? Is.Visible : 0;
+    this.#state[s] =
+      (options.visible ?? true ? Is.Visible : 0) | (options.castsShadow ?? true ? Is.Casts : 0);
     this.#count += 1;
     this.#link(s, parent);
     const object: Object3D = { index: s, stamp: stamps };
@@ -247,6 +258,17 @@ export class World {
       this.#state[s] = this.#state[s] ^ Is.Visible;
       this.#move(s);
     }
+  }
+
+  castsShadow(object: Object3D): bool {
+    return (this.#state[this.#slot(object)] & Is.Casts) !== 0;
+  }
+
+  setCastsShadow(object: Object3D, to: bool): void {
+    const s = this.#slot(object);
+    const state = this.#state[s];
+    this.#state[s] = to ? state | Is.Casts : state & ~Is.Casts;
+    this.#move(s);
   }
 
   parent(object: Object3D): Object3D | null {
@@ -391,6 +413,8 @@ export class World {
     this.sphereY.push(0.0);
     this.sphereZ.push(0.0);
     this.sphereR.push(-Infinity as f32);
+    this.castR.push(-Infinity as f32);
+    this.changedAt.push(0);
     this.batch.push(-1);
     this.#state.push(0);
     this.#stamp.push(0);
@@ -414,6 +438,7 @@ export class World {
     this.#state[s] = 0;
     this.#first[s] = -1;
     this.sphereR[s] = -Infinity as f32;
+    this.castR[s] = -Infinity as f32;
     this.#undress(s);
     if (this.#light[s] !== null) {
       this.#light[s] = null;
@@ -560,6 +585,15 @@ export class World {
       this.batches.drop(this.batch[s]);
     }
     this.batch[s] = now;
+    this.#cast(s);
+  }
+
+  /** Notes that an object changed, and whether it throws a shadow now. */
+  #cast(s: i32): void {
+    const casts =
+      (this.#state[s] & Is.Casts) !== 0 && (this.batches.look[this.batch[s]] & Look.Blend) === 0;
+    this.castR[s] = casts ? this.sphereR[s] : -Infinity as f32;
+    this.changedAt[s] = this.version + 1;
   }
 
   /** Looks for materials and lights that were changed. */
@@ -681,6 +715,7 @@ export class World {
     if (((state ^ was) & Is.Mirrored) !== 0) {
       this.#sort(s);
     }
+    this.#cast(s);
   }
 
   /** The matrix at `child` becomes the one at `parent` times it. */
@@ -700,6 +735,8 @@ export class World {
   #shine(): void {
     const [out, m] = [this.lightData, this.objects];
     out.length = 0;
+    // A sun's shadow is number 1, whether there is one or not.
+    let [sun, spots]: [i64, i64] = [1, 2];
     for (const s of this.#lit) {
       const light = this.#light[s];
       if (light === null || (this.#state[s] & Is.Shown) === 0) {
@@ -711,7 +748,15 @@ export class World {
       const back = z.normalized();
       const at: Vec3 = { x: m[o + 3] as f64, y: m[o + 7] as f64, z: m[o + 11] as f64 };
       if (at.isFinite() && back.isFinite()) {
-        light.write(out, at, back);
+        let shadow: i64 = 0;
+        if (light.shadows && light.kind === SUN) {
+          shadow = sun;
+          sun = 0;
+        } else if (light.shadows && spots < SHADOWS) {
+          spots += 1;
+          shadow = spots - 1;
+        }
+        light.write(out, at, back, shadow);
       }
     }
     this.lightVersion += 1;
