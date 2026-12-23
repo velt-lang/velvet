@@ -131,7 +131,8 @@ void vgpu_os_nap(void) {
 }
 
 // Direct3D gives a program one device for each GPU, so asking for one gives wgpu's. It must be let go of with the
-// rest: while anything of a removed device is held, there is no new one on that GPU.
+// rest: while anything of a removed device is held, there is no new one on that GPU. (Of two GPUs of one name the
+// first is watched. If wgpu has the other, a loss is known by the first call that fails.)
 static ID3D12Device5 *watched;
 void vgpu_os_watch(const char *adapter) {
   if (watched) ID3D12Device5_Release(watched);

@@ -329,6 +329,12 @@ static void leave(WGPUDevice d) {
     return;
   }
 }
+static void let_go_of_all(void) {
+  for (held *h = holding.after, *after; h != &holding; h = after) {
+    after = h->after; // a read may be gone then
+    h->let_go(h);
+  }
+}
 int32_t vgpu_reopen(void) {
   if (!taken()) return 0;
   if (device) w.DeviceDestroy(device);
@@ -342,10 +348,7 @@ int32_t vgpu_reopen(void) {
   encoder = NULL;
   spoilt = 0;
   // Of a device that Windows took away nothing may be left, or there is no new one.
-  for (held *h = holding.after, *after; h != &holding; h = after) {
-    after = h->after; // a read may be gone then
-    h->let_go(h);
-  }
+  let_go_of_all();
   for (vgpu_surface *s = surfaces; s; s = s->after) {
     frame_end(s, 0); // one that was held when the device was lost
     if (s->ghost) w.TextureRelease(s->ghost);
@@ -362,9 +365,12 @@ int32_t vgpu_reopen(void) {
   char why[8];
   int32_t removed = !no_gpu && vgpu_os_removed(why, sizeof why);
   if (!no_gpu) vgpu_os_watch(NULL);
-  // Threads that make a pipeline have it too, for as long as that takes.
-  if (removed) for (int32_t i = 0; jobs_running && i < PATIENCE; i++) vgpu_os_nap();
-  if (removed) look_back();
+  if (removed) {
+    // Threads that make a pipeline have it too, for as long as that takes; then what they made can go.
+    for (int32_t i = 0; jobs_running && i < PATIENCE; i++) vgpu_os_nap();
+    let_go_of_all(); // now those too
+    look_back();
+  }
   return device_new(); // without one the old is lost still, and the next try may work
 }
 const char *vgpu_adapter_name(void) { return adapter_name; }
@@ -1548,7 +1554,7 @@ int32_t vgpu_submit(void) {
 // Until the GPU has done everything; gives up when the device is lost.
 static void idle_now(void) {
   int *idle = idle_later();
-  for (int32_t i = 0; !*idle && !lost; i++) {
+  for (int32_t i = 0; !*idle && !taken(); i++) {
     w.DevicePoll(device, 0, NULL);
     if (*idle) break;
     vgpu_os_nap();
