@@ -115,7 +115,12 @@ reached and used by keyboard, and motion never stutters.
 - **An input method** is told the caret's place and up to 1,000 characters to each side. What is being composed isn't
   in the model until it is done; when the focus goes, or a click or an edit comes, it stays as it is.
 - **Pasting asks and gets an answer later**; that is dropped when anything was typed or moved in between.
-- Not there: passwords, a greatest length, dragging a selection elsewhere, a context menu, checking the spelling,
+- **`type="password"`** shows a dot for each letter. It can be selected and pasted into, not copied or cut, and what Control-K
+  took there no other field can bring back. It is all one word, so that no jump tells where a space is. Input methods are
+  told where the caret is, and none of the text. The program shows it by `type="text"`.
+- **`maxLength`** counts letters as a person does. Too much is cut at the end of a letter, of a paste and of a word that
+  was composed: that one is whole until it is done. A program's text may be longer; then one can only delete.
+- Not there: dragging a selection elsewhere, a context menu, checking the spelling,
   text of several looks (E9 or later).
 
 ## Transforms and effects: what was decided (task 8)

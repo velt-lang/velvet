@@ -9,6 +9,7 @@ import { EditCommand, TextRange } from "velvet-platform";
 import { Clip as Reach, Color, fade, rgb, Scene } from "velvet-scene";
 import { layoutSpans, Span, TextLayout, TextLine } from "velvet-text";
 import { linesOf } from "./border";
+import { endOf, fitting, lettersIn } from "./count";
 import { Editor, Kind } from "./editor";
 import { call } from "./dispatch";
 import { elements, INPUT, Place } from "./element";
@@ -36,6 +37,8 @@ const PULL: f64 = 0.15;
 const SELECTED: Color = rgb(0x3b82f6, 0.35);
 const SELECTED_AWAY: Color = rgb(0x808080, 0.3);
 const HINT: f64 = 0.45;
+/** What stands for each letter of a text that nobody may see. */
+const DOT = "\u2022";
 /** How wide it is when nothing says. */
 const WIDE: f64 = 160.0;
 
@@ -110,6 +113,9 @@ export class Field {
   /** The program's side of the text: what is typed goes there. */
   write: ((text: string) => void) | null = null;
   read: (() => string) | null = null;
+  /** So many letters the user may make of it; -1: any number. What the program writes may be longer. */
+  most: i64 = -1;
+
   /** The program wasn't asked for the text since it was told of what was typed. */
   #told: bool = false;
 
@@ -198,8 +204,9 @@ export class Field {
     if (text === e.text) {
       return;
     }
-    // Who scrolled away from the caret reads something else, a log that grows say, and stays there.
-    const seen = this.#on && (this.#reveal || this.#caretSeen());
+    // Who scrolled away from the caret reads something else, a log that grows say, and stays there. (Until the next
+    // frame a change before this one still wants it seen: `#moved` keeps that.)
+    const seen = this.#on && this.#caretSeen();
     e.put(text, echo);
     // (A newline in one line is none here, each time.)
     if (e.version !== was) {
@@ -220,6 +227,37 @@ export class Field {
     this.#later.cancel(this.#pulls);
     this.#blinks = 0;
     this.#pulls = 0;
+  }
+
+  // — A text that nobody may see —
+  //
+  // Its layout is one of dots. Places in it are others than in the text, where a letter may be longer than one.
+
+  get secret(): bool {
+    return this.editor.secret;
+  }
+
+  set secret(on: bool) {
+    if (on === this.editor.secret) {
+      return;
+    }
+    this.editor.secret = on;
+    this.reshape();
+    this.#changed(false);
+  }
+
+  #shown(text: string): string {
+    return this.secret ? DOT.repeat(lettersIn(text) as f64) : text;
+  }
+
+  /** Where the place `at` of `text` is in what is shown of it. */
+  #placeIn(text: string, at: i64): i64 {
+    return this.secret ? lettersIn(text.slice(0, at)) : at;
+  }
+
+  /** And back. */
+  #placeOf(text: string, shown: i64): i64 {
+    return this.secret ? endOf(text, shown) : shown;
   }
 
   // — Its lines —
@@ -286,13 +324,14 @@ export class Field {
     const caret = this.editor.spot(this.editor.head);
     if (c !== null && caret.row === row) {
       const marked: Letters = this.#marked();
+      const composed = c.text;
       spans.push(
-        look.span(text.slice(0, caret.at)),
-        marked.span(c.text),
-        look.span(text.slice(caret.at)),
+        look.span(this.#shown(text.slice(0, caret.at))),
+        marked.span(this.#shown(composed)),
+        look.span(this.#shown(text.slice(caret.at))),
       );
     } else {
-      spans.push(look.span(text));
+      spans.push(look.span(this.#shown(text)));
     }
     const l = layoutSpans(spans, look.options(this.#width, 0));
     this.#laid[row] = l;
@@ -391,7 +430,11 @@ export class Field {
     const { row, at } = this.editor.spot(index);
     const l = this.#layout(row);
     const c = this.#composing;
-    const i = c !== null && index === this.editor.head ? at + c.to : at;
+    let i = this.#placeIn(this.editor.row(row), at);
+    if (c !== null && index === this.editor.head) {
+      const composed = c.text;
+      i += this.#placeIn(composed, c.to);
+    }
     const { x, y, height, line } = l.caret(i as i32, upstream);
     const start = this.#heights.start(row);
     const { top, height: high } = l.rows[line];
@@ -434,11 +477,16 @@ export class Field {
     let at: i64 = index as i64;
     const c = this.#composing;
     const caret = this.editor.spot(this.editor.head);
-    if (c !== null && caret.row === row && at > caret.at) {
-      const long = c.text.length as i64;
-      at = at > caret.at + long ? at - long : caret.at;
+    const text = this.editor.row(row);
+    if (c !== null && caret.row === row) {
+      const composed = c.text;
+      const before = this.#placeIn(text, caret.at);
+      const long = this.#shown(composed).length as i64;
+      if (at > before) {
+        at = at > before + long ? at - long : before;
+      }
     }
-    return { index: this.editor.startOf(row) + at, upstream };
+    return { index: this.editor.startOf(row) + this.#placeOf(text, at), upstream };
   }
 
   // — After a layout —
@@ -557,8 +605,9 @@ export class Field {
       const start = this.editor.startOf(row);
       const end = start + (this.editor.row(row).length as i64);
       if (this.#on && !empty && c === null && from <= end && to >= start) {
-        const a: i64 = from < start ? 0 : from - start;
-        const b: i64 = (to < end ? to : end) - start;
+        const text = this.editor.row(row);
+        const a = this.#placeIn(text, from < start ? 0 : from - start);
+        const b = this.#placeIn(text, (to < end ? to : end) - start);
         for (const r of l.rects(a as i32, b as i32)) {
           s.rect(x + r.x, y + r.y, r.width, r.height, chosen);
         }
@@ -574,7 +623,11 @@ export class Field {
       if (clause !== null) {
         const caret = this.editor.spot(this.editor.head);
         if (caret.row === row) {
-          for (const r of l.rects((caret.at + clause[0]) as i32, (caret.at + clause[1]) as i32)) {
+          const before = this.#placeIn(this.editor.row(row), caret.at);
+          const composed = c?.text ?? "";
+          const a = before + this.#placeIn(composed, clause[0]);
+          const b = before + this.#placeIn(composed, clause[1]);
+          for (const r of l.rects(a as i32, b as i32)) {
             s.rect(x + r.x, y + r.y + r.height - 2.0, r.width, 2.0, color);
           }
         }
@@ -617,7 +670,7 @@ export class Field {
     };
     const e = this.editor;
     const [from, to] = [e.from, e.to];
-    if (to - from > TOLD) {
+    if (this.secret || to - from > TOLD) {
       return { rect };
     }
     let start: i64 = from > AROUND ? from - AROUND : 0;
@@ -725,10 +778,26 @@ export class Field {
   }
 
   #insert(text: string, kind: Kind = "other"): void {
-    if (!this.readOnly && (text !== "" || !this.editor.empty)) {
-      this.editor.insert(text, kind);
+    if (this.readOnly || (text === "" && this.editor.empty)) {
+      return;
+    }
+    const came = this.#fitting(this.editor.clean(text));
+    // (When nothing of it fits, what is selected stays.)
+    if (came !== "" || text === "") {
+      this.editor.insert(came, kind);
       this.#tell();
     }
+  }
+
+  /** What there is room for of `came`, in place of what is selected. */
+  #fitting(came: string): string {
+    const e = this.editor;
+    const [most, from, to] = [this.most, e.from, e.to];
+    // (No letter is shorter than one, so most texts aren't looked at.)
+    if (most < 0 || e.length - (to - from) + (came.length as i64) <= most) {
+      return came;
+    }
+    return fitting(came, e.slice(0, from), e.slice(to, e.length), most);
   }
 
   /** `replace`: in place of that part, not of the selection. */
@@ -809,7 +878,7 @@ export class Field {
     switch (command) {
       case "copy":
       case "cut":
-        if (!e.empty) {
+        if (!e.empty && !this.secret) {
           clip.set(e.selected);
           if (command === "cut") {
             this.#insert("");
@@ -908,7 +977,7 @@ export class Field {
       return;
     }
     const [a, b]: i64[] = to < at ? [to, at] : [at, to];
-    if (far) {
+    if (far && !this.secret) {
       killed = e.slice(a, b);
     }
     e.replace(a, b, "", kind);
@@ -1001,10 +1070,10 @@ export class Field {
     const x = this.#goal ?? c.x;
     switch (way) {
       case "lineStart":
-        return there(start + (line.start as i64));
+        return there(start + this.#placeOf(e.row(row), line.start as i64));
       case "lineEnd":
         return {
-          index: start + (line.end as i64),
+          index: start + this.#placeOf(e.row(row), line.end as i64),
           upstream: line.end === line.next && c.line + 1 < lines.length,
         };
       case "up":
