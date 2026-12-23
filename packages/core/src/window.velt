@@ -1,11 +1,12 @@
 // core (internal): `run`, an app in a window.
 
-import { App, Cursor, Window } from "veltui-platform";
+import { App, Cursor, now, Window } from "veltui-platform";
 import { onSchedule } from "veltui-reactive";
 import { DeviceLostError, reopenGpu, Surface } from "veltui-gpu";
 import { Color, Renderer, WHITE } from "veltui-scene";
 import { Render } from "./component";
 import { elements } from "./element";
+import { motions } from "./motions";
 import { Stage } from "./stage";
 
 export type RunOptions = {
@@ -42,6 +43,9 @@ export async function run(options: RunOptions, app: Render): Promise<void> {
     const win = host.openWindow({ title, width, height });
     const surface = new Surface(win.surfaceHandle);
     const stage = new Stage(win.width, win.height, win.scale, show);
+    // Frames and input say when they are by this one.
+    stage.clock = now;
+    motions.calm = host.lessMotion;
     const renderer = new Renderer();
     // Signals written outside an event (after an await, by a timer) ask for a frame themselves.
     onSchedule(() => {
@@ -50,9 +54,9 @@ export async function run(options: RunOptions, app: Render): Promise<void> {
       }
     });
     const ready = options.onReady?.(win, stage);
-    await events(win, stage, () => {
+    await events(win, stage, (at) => {
       try {
-        draw(win, surface, stage, renderer, options.background ?? WHITE);
+        draw(win, surface, stage, renderer, options.background ?? WHITE, at);
       } catch (e) {
         if (!(e instanceof DeviceLostError)) {
           throw e;
@@ -71,12 +75,20 @@ export async function run(options: RunOptions, app: Render): Promise<void> {
   });
 }
 
-function draw(win: Window, surface: Surface, stage: Stage, r: Renderer, background: Color): void {
+/** `at`: when it will be seen. */
+function draw(
+  win: Window,
+  surface: Surface,
+  stage: Stage,
+  r: Renderer,
+  background: Color,
+  at: f64,
+): void {
   const [w, h] = [Math.round(win.width * win.scale), Math.round(win.height * win.scale)];
   surface.configure(Math.max(w, 1.0) as i32, Math.max(h, 1.0) as i32);
   // Before the drawable is asked for: a covered window's elements still get their places, and the
   // drawable is held for the drawing only.
-  stage.frame();
+  stage.frame(at);
   const target = surface.acquire();
   if (target === null) {
     // Hidden or covered: the next change, or the window's focus, asks again.
@@ -128,7 +140,7 @@ class Alarm {
   }
 }
 
-async function events(win: Window, stage: Stage, draw: () => void): Promise<void> {
+async function events(win: Window, stage: Stage, draw: (at: f64) => void): Promise<void> {
   const alarm = new Alarm(win);
   let shape: Cursor = "default";
   try {
@@ -145,7 +157,12 @@ async function events(win: Window, stage: Stage, draw: () => void): Promise<void
 }
 
 /** Gives the stage the window's events; `after` each of them, as long as the window is open. */
-async function each(win: Window, stage: Stage, draw: () => void, after: () => void): Promise<void> {
+async function each(
+  win: Window,
+  stage: Stage,
+  draw: (at: f64) => void,
+  after: () => void,
+): Promise<void> {
   for (;;) {
     const e = await win.next();
     if (e === null || e.kind === "close") {
@@ -155,24 +172,27 @@ async function each(win: Window, stage: Stage, draw: () => void, after: () => vo
       case "resize":
         stage.resize(e.width, e.height, e.scale);
         // At once: the OS shows the window's new size when this event is done.
-        draw();
+        draw(now());
         break;
       case "frame":
         if (stage.update()) {
-          draw();
+          draw(e.time);
         }
         break;
       case "focus":
-        draw();
+        draw(now());
+        break;
+      case "lessMotion":
+        motions.calm = e.on;
         break;
       case "mouseMove":
-        stage.pointerMoved(e.x, e.y, e.mods);
+        stage.pointerMoved(e.x, e.y, e.mods, e.time);
         break;
       case "mouseLeave":
         stage.pointerLeft();
         break;
       case "mouseButton":
-        stage.pointerButton(e.pressed, e.x, e.y, e.mods, e.button, e.clicks);
+        stage.pointerButton(e.pressed, e.x, e.y, e.mods, e.button, e.clicks, e.time);
         break;
       case "scroll":
         stage.scrolled(e);

@@ -122,6 +122,7 @@ static const double LATE = 0.25;
   ev.d = (int32_t)e.clickCount;
   ev.x = p.x;
   ev.y = p.y;
+  ev.z = e.timestamp;
   vui_push(ev);
   vui_wake(NULL);
 }
@@ -131,6 +132,7 @@ static const double LATE = 0.25;
   ev.c = vui_mods(e.modifierFlags);
   ev.x = p.x;
   ev.y = p.y;
+  ev.z = e.timestamp;
   vui_push(ev);
   vui_wake(NULL);
 }

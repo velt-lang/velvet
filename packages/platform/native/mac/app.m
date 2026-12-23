@@ -36,6 +36,20 @@ void vui_turn_now(void) {
   }
 }
 
+double vui_now(void) { return CACurrentMediaTime(); }
+
+// Tests: what they say it is; -1: the user's own setting.
+static int played = -1;
+int32_t vui_less_motion(void) {
+  return played >= 0 ? played : NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
+}
+void vui_test_less_motion(int32_t on) {
+  played = on;
+  [NSWorkspace.sharedWorkspace.notificationCenter
+      postNotificationName:NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification
+                    object:nil];
+}
+
 @interface VuiAppDelegate : NSObject <NSApplicationDelegate>
 @end
 @implementation VuiAppDelegate
@@ -47,6 +61,21 @@ void vui_turn_now(void) {
     }
   }
   return NSTerminateCancel;
+}
+- (void)displayOptionsChanged:(NSNotification *)n {
+  static int last = -1;
+  int now = vui_less_motion();
+  // Other options come this way too (contrast, transparency).
+  if (now == last) return;
+  last = now;
+  for (NSWindow *w in NSApp.windows) {
+    if ([w.delegate isKindOfClass:[VuiWindowDelegate class]]) {
+      vui_event e = vui_event_of(((VuiWindowDelegate *)w.delegate)->w, VUI_LESS_MOTION);
+      e.a = now;
+      vui_push(e);
+    }
+  }
+  vui_wake(NULL);
 }
 - (BOOL)applicationSupportsSecureRestorableState:(NSApplication *)app {
   return YES;
@@ -73,6 +102,7 @@ int32_t vui_begin(void) {
   }
   running = 1;
   vui_test_ghosts(0);
+  played = -1;
   @autoreleasepool {
     [NSApplication sharedApplication];
     if (!source) {
@@ -81,6 +111,11 @@ int32_t vui_begin(void) {
       source = CFRunLoopSourceCreate(NULL, 0, &context);
       CFRunLoopAddSource(CFRunLoopGetMain(), source, kCFRunLoopCommonModes);
       NSApp.delegate = [[VuiAppDelegate alloc] init];
+      [NSWorkspace.sharedWorkspace.notificationCenter
+          addObserver:NSApp.delegate
+             selector:@selector(displayOptionsChanged:)
+                 name:NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification
+               object:nil];
       [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
       make_menu();
     }
