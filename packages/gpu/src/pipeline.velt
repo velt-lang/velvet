@@ -236,11 +236,14 @@ export class Pipeline {
    * or its memory after that: what is bound follows it.
    */
   bind(group: i32, resources: Resource[]): Bindings {
-    const bindings = new Bindings(this.bound(group, resources));
-    if (resources.some((r) => r instanceof GpuMemory)) {
-      bindings.follow(this, group, resources);
+    const ptr = this.bound(group, resources);
+    if (!resources.some((r) => r instanceof GpuMemory)) {
+      return new Bindings(ptr);
     }
-    return bindings;
+    follows += 1;
+    const stamps = stampsOf(resources);
+    followed.set(follows, { ptr, pipeline: this, group, resources: resources.slice(), stamps });
+    return new Bindings(ptr, follows);
   }
 
   /** What `bind` gives, as C has it (this package only). */
@@ -287,6 +290,46 @@ export class Pipeline {
   }
 }
 
+/** Bindings with a `GpuArray` among them: how they are now, what they are made anew of, and what each array was then. */
+type Followed = {
+  ptr: Ptr<c.vgpu_bindings>;
+  pipeline: Pipeline;
+  group: i32;
+  resources: Resource[];
+  stamps: Stamp[];
+};
+
+/**
+ * Until they are disposed. Here and not in them: what changes when it is used can't be in what a caller draws from, as
+ * Velt then takes all of that for changed.
+ */
+const followed: Map<i64, Followed> = new Map<i64, Followed>();
+let follows: i64 = 0;
+
+/** Bindings `id`, made anew when an array has another buffer or length by now. */
+function renewed(id: i64): Ptr<c.vgpu_bindings> {
+  const f = followed.get(id);
+  if (f === undefined) {
+    throw new Error("gpu: the bindings are disposed");
+  }
+  for (const r of f.resources) {
+    if (r instanceof GpuMemory) {
+      const _ = r.use();
+    }
+  }
+  if (f.stamps.every((s) => s.now)) {
+    return f.ptr;
+  }
+  const had = f.ptr;
+  f.ptr = f.pipeline.bound(f.group, f.resources);
+  f.stamps = stampsOf(f.resources);
+  // SAFETY: live until now, and forgotten; what was recorded with it keeps what it needs.
+  unsafe {
+    c.vgpu_bindings_free(had);
+  }
+  return f.ptr;
+}
+
 function stampsOf(resources: Resource[]): Stamp[] {
   const all: Stamp[] = [];
   for (const r of resources) {
@@ -300,18 +343,12 @@ function stampsOf(resources: Resource[]): Stamp[] {
 /** Resources bound to a pipeline's group. They stay alive on the GPU as long as this does. */
 export class Bindings {
   #ptr: Ptr<c.vgpu_bindings> | null;
-  /** With a `GpuArray` among them: what they are made anew of, and the state each of those had. */
-  #from: { pipeline: Pipeline; group: i32; resources: Resource[] } | null = null;
-  #stamps: Stamp[] = [];
+  /** Its number in `followed`, with a `GpuArray` among them; else 0. */
+  readonly #follows: i64;
 
-  constructor(ptr: Ptr<c.vgpu_bindings>) {
+  constructor(ptr: Ptr<c.vgpu_bindings>, follows: i64 = 0) {
     this.#ptr = ptr;
-  }
-
-  /** This package only. */
-  follow(pipeline: Pipeline, group: i32, resources: Resource[]): void {
-    this.#from = { pipeline, group, resources: resources.slice() };
-    this.#stamps = stampsOf(resources);
+    this.#follows = follows;
   }
 
   /** The C object, for something that is recorded now (this package only). */
@@ -320,32 +357,15 @@ export class Bindings {
     if (p === null) {
       throw new Error("gpu: the bindings are disposed");
     }
-    const from = this.#from;
-    if (from === null) {
-      return p;
-    }
-    for (const r of from.resources) {
-      if (r instanceof GpuMemory) {
-        const _ = r.use();
-      }
-    }
-    if (this.#stamps.every((s) => s.now)) {
-      return p;
-    }
-    const fresh = from.pipeline.bound(from.group, from.resources);
-    this.#ptr = fresh;
-    this.#stamps = stampsOf(from.resources);
-    // SAFETY: live until now, and forgotten; what was recorded with it keeps what it needs.
-    unsafe {
-      c.vgpu_bindings_free(p);
-    }
-    return fresh;
+    return this.#follows === 0 ? p : renewed(this.#follows);
   }
 
   dispose(): void {
-    const p = this.#ptr;
+    const had = this.#ptr;
     this.#ptr = null;
-    if (p !== null) {
+    if (had !== null) {
+      const p = followed.get(this.#follows)?.ptr ?? had;
+      const _ = followed.delete(this.#follows);
       // SAFETY: live until now, and forgotten.
       unsafe {
         c.vgpu_bindings_free(p);
