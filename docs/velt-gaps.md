@@ -82,6 +82,9 @@ package, never file by file):
   to a type with one in it, as core does with props (velt #5970). Code that runs in each picture returns a `struct`.
 - The functions made for a `type` have its whole text in their names, up to where macOS' linker gives up ("Assertion
   failed: (name.size() <= maxLength)", velt #5969). A type that has functions of large types in it is a `struct`.
+- With a timer or a task in the program each lookup of a module's variables costs about 15 ns by Cranelift, 1 to 2 ns by
+  LLVM, and a function that uses several in the order in which they are declared looks up each (velt #6010). In hot code
+  take them into locals first, the last declared one first. Not worth looking for: what ships is built by LLVM.
 - A function taken out of an `any` is called through a converter, 4 to 5 times slower, once an object with a method that
   throws is given to an `any` (velt #5958). Give such a function the whole loop, not one element.
 - `Map.delete` keeps the key alive until the map tidies itself up (velt #5942): no leak, but it looks like one.
