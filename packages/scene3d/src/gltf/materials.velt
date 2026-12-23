@@ -1,10 +1,10 @@
 // scene3d (internal): a glTF file's materials and images.
 
 import { Format, generateMips, submit, Texture, TextureUse } from "veltui-gpu";
-import { decode, Decoded } from "veltui-media";
+import { decode, decodeAside, Decoded } from "veltui-media";
 import { Color, within } from "../color";
 import { Material } from "../material";
-import { Doc, TextureDoc, TransformDoc } from "./format";
+import { Doc, MaterialDoc, TextureDoc, TransformDoc } from "./format";
 import { Numbers, pick } from "./numbers";
 
 /** Where a material's images lie on a shape: which of its places (`TEXCOORD_…`), and moved how. */
@@ -19,11 +19,18 @@ export class Paints {
   readonly #numbers: Numbers;
   readonly #leftOut: (what: string) => void;
   #made: Map<i64, Paint> = new Map<i64, Paint>();
-  #pixels: Map<i64, Decoded> = new Map<i64, Decoded>();
+  /** By image: those that were decoded already, and the others when they are needed. */
+  #pixels: Map<i64, Decoded>;
   /** By image, and whether it is a colour. */
   #textures: Map<string, Texture> = new Map<string, Texture>();
 
-  constructor(doc: Doc, numbers: Numbers, leftOut: (what: string) => void) {
+  constructor(
+    doc: Doc,
+    numbers: Numbers,
+    pixels: Map<i64, Decoded>,
+    leftOut: (what: string) => void,
+  ) {
+    this.#pixels = pixels;
     this.#doc = doc;
     this.#numbers = numbers;
     this.#leftOut = leftOut;
@@ -57,13 +64,7 @@ export class Paints {
     if (mode !== "OPAQUE" && mode !== "MASK" && mode !== "BLEND") {
       throw new Error(`gltf: ${at}: there is no alphaMode "${mode}"`);
     }
-    const all = [
-      metal?.baseColorTexture,
-      m.normalTexture,
-      metal?.metallicRoughnessTexture,
-      m.occlusionTexture,
-      m.emissiveTexture,
-    ];
+    const all = imagesOf(m);
     let laid: Laid | null = null;
     for (const t of all) {
       if (t !== undefined) {
@@ -134,24 +135,67 @@ export class Paints {
     if (have !== undefined) {
       return have;
     }
-    const { uri, bufferView } = pick(this.#doc.images, i, where, "image");
-    const at = `images[${i}]`;
-    let file: readonly u8[] = [];
-    if (uri !== undefined) {
-      file = this.#numbers.file(uri, at);
-    } else if (bufferView !== undefined) {
-      const { bytes, start, length } = this.#numbers.piece(bufferView, at);
-      file = bytes.slice(start, start + length);
-    } else {
-      throw new Error(`gltf: ${at} has neither a uri nor a bufferView`);
-    }
     try {
-      const made = decode(file);
+      const made = decode(imageFile(this.#doc, this.#numbers, i, where));
       this.#pixels.set(i, made);
       return made;
     } catch (e) {
-      throw new Error(`gltf: ${at}: ${(e as Error).message}`);
+      throw named(e as Error, i);
     }
+  }
+}
+
+/** A material's images: colour, bumps, metal and roughness, occlusion, its own light. */
+function imagesOf(m: MaterialDoc): (TextureDoc | undefined)[] {
+  const metal = m.pbrMetallicRoughness;
+  return [
+    metal?.baseColorTexture,
+    m.normalTexture,
+    metal?.metallicRoughnessTexture,
+    m.occlusionTexture,
+    m.emissiveTexture,
+  ];
+}
+
+function named(e: Error, i: i64): Error {
+  return e.message.startsWith("gltf: ") ? e : new Error(`gltf: images[${i}]: ${e.message}`);
+}
+
+/** The bytes of image `i`, a PNG or JPEG file. */
+function imageFile(doc: Doc, numbers: Numbers, i: i64, where: string): readonly u8[] {
+  const { uri, bufferView } = pick(doc.images, i, where, "image");
+  const at = `images[${i}]`;
+  if (uri !== undefined) {
+    return numbers.file(uri, at);
+  }
+  if (bufferView === undefined) {
+    throw new Error(`gltf: ${at} has neither a uri nor a bufferView`);
+  }
+  const { bytes, start, length } = numbers.piece(bufferView, at);
+  return bytes.slice(start, start + length);
+}
+
+/** Decodes all images that materials use, beside the thread and each other. */
+export async function decodeImages(doc: Doc, numbers: Numbers): Promise<Map<i64, Decoded>> {
+  const used = new Set<i64>();
+  for (const m of doc.materials ?? []) {
+    for (const t of imagesOf(m)) {
+      const source = t === undefined ? undefined : doc.textures?.at(t.index as f64)?.source;
+      if (source !== undefined) {
+        used.add(source);
+      }
+    }
+  }
+  const all = [...used];
+  const pixels = await Promise.all(all.map((i) => decodeOne(doc, numbers, i)));
+  return new Map<i64, Decoded>(all.map((i, k) => [i, pixels[k]] as [i64, Decoded]));
+}
+
+async function decodeOne(doc: Doc, numbers: Numbers, i: i64): Promise<Decoded> {
+  try {
+    return await decodeAside(imageFile(doc, numbers, i, "a texture"));
+  } catch (e) {
+    throw named(e as Error, i);
   }
 }
 
