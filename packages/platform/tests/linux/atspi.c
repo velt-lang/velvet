@@ -5,6 +5,7 @@
 #include "../../native/linux/atspi_test.c"
 
 #include <errno.h> // the program's name
+#include <math.h>
 
 static int wrong;
 #define HOLDS(what) ((what) ? (void)0 : (void)(wrong = 1, printf("line %d: not %s\n", __LINE__, #what)))
@@ -264,6 +265,39 @@ int main(void) {
   IS(notices(), "RemoveAccessible 6; ChildrenChanged remove 1 of 30064771081 node 6; "
                 "ChildrenChanged add 0 of 30064771081 node 7; AddAccessible 7; StateChanged selected 0 of 5");
 
+  // A child that comes before the one it is in is told of once too.
+  begin(WINDOW, SLIDER);
+  item(PLUM, "Plum", 0);
+  list_head();
+  IDS(HEARD_CHILDREN, PLUM, FIG, PEAR);
+  give(w);
+  IS(notices(), "AddAccessible 6; ChildrenChanged add 0 of 30064771081 node 6");
+  begin(WINDOW, SLIDER);
+  list_head();
+  IDS(HEARD_CHILDREN, FIG, PEAR);
+  gone(PLUM);
+  give(w);
+  notices();
+  // Two texts come, one of them only a button's name.
+  begin(WINDOW, SLIDER);
+  add_node(31, HEARD_ROLE_text, 0, 0);
+  add_text(HEARD_TEXT, "A word");
+  add_node(33, HEARD_ROLE_text, 0, 0);
+  add_text(HEARD_TEXT, "Its name");
+  add_node(32, HEARD_ROLE_button, 0, 0);
+  IDS(HEARD_CHILDREN, 33);
+  list_head();
+  IDS(HEARD_CHILDREN, FIG, PEAR, 31, 32);
+  give(w);
+  const char *came = notices();
+  HOLDS(strstr(came, "AddAccessible 31") && strstr(came, "AddAccessible 32") && !strstr(came, "AddAccessible 33"));
+  begin(WINDOW, SLIDER);
+  list_head();
+  IDS(HEARD_CHILDREN, FIG, PEAR);
+  gone(31), gone(32), gone(33);
+  give(w);
+  notices();
+
   // What may be asked comes into the queue; which is gone, disabled or can't do it refuses.
   HOLDS(vui_test_ask(w, BUTTON, VUI_ASK_PRESS, 0, 0, 0, NULL) && vui_test_ask(w, BUTTON, VUI_ASK_FOCUS, 0, 0, 0, NULL));
   HOLDS(vui_test_ask(w, BUTTON, VUI_ASK_MENU, 0, 0, 0, NULL));
@@ -313,6 +347,30 @@ int main(void) {
   bus_dbus_message_iter_recurse(&at, &in);
   text_at(&in);
   IS(strrchr(text_at(&in), '/'), "/5");
+  bus_dbus_message_unref(m);
+
+  // Any program may send any number: more than an int holds, or none at all.
+  static const double numbers[] = {4e9, -4e9, NAN, INFINITY, 7};
+  static const int32_t kept[] = {INT32_MAX, INT32_MIN, 0, INT32_MAX, 7};
+  for (int i = 0; i < 5; i++) {
+    int32_t is = 1;
+    const char *root = "/org/a11y/atspi/accessible/root";
+    m = question(root, "org.freedesktop.DBus.Properties", "Set", "ssv",
+                 (given){.text = {SPI "Application", "Id"}, .value = numbers[i]});
+    HOLDS(m);
+    if (m) bus_dbus_message_unref(m);
+    m = property(root, SPI "Application", "Id", &at);
+    bus_dbus_message_iter_get_basic(&at, &is);
+    bus_dbus_message_unref(m);
+    HOLDS(is == kept[i]);
+  }
+  HOLDS(!vui_test_ask(w, SLIDER, VUI_ASK_SET_NUMBER, 0, NAN, 0, NULL));
+  IS(queue(), "");
+  m = question(path, SPI "Accessible", "GetChildAtIndex", "u", (given){.number = {-294967296}}); // 4,000,000,000
+  HOLDS(m && bus_dbus_message_iter_init(m, &at));
+  bus_dbus_message_iter_recurse(&at, &in);
+  text_at(&in);
+  IS(text_at(&in), "/org/a11y/atspi/null");
   bus_dbus_message_unref(m);
 
   // Announced, and what is live and changes.

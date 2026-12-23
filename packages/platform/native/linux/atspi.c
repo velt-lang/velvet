@@ -37,6 +37,9 @@ typedef struct {
   heard_tree *tree;
   int64_t focus;
   int whole; // its first tree is there, and it is in the application
+  // Whether a reader comes to the texts in this node, as asked last in this update: it is the same for all of them.
+  int64_t texts_of;
+  int texts;
 } heard;
 
 static DBusConnection *bus;
@@ -392,14 +395,15 @@ static void put_states(iter *to, const object *o) {
   put_uint(&in, (uint32_t)(s >> 32));
   shut(to, &in);
 }
-static void put_item(iter *to, const object *o) {
+// `at_index`: which of those around it it is.
+static void put_item(iter *to, const object *o, int32_t at_index) {
   iter in;
   path at;
   open(to, 'r', NULL, &in);
   put_object(&in, path_of(at, o->w, o->id));
   put_object(&in, ROOT);
   put_object(&in, parent_of(at, o));
-  put_int(&in, index_of(o));
+  put_int(&in, at_index);
   put_int(&in, children_of(o));
   interfaces(&in, o);
   char *name = o->root ? copy("") : name_of(o), *description = o->root ? copy("") : heard_description(o->h->tree, o->id);
@@ -418,7 +422,7 @@ static void cached(vui_window *w, int64_t id, int there) {
   if (!m) return;
   bus_dbus_message_iter_init_append(m, &to);
   object o = node_of(w, id);
-  if (there) put_item(&to, &o);
+  if (there) put_item(&to, &o, index_of(&o));
   else put_object(&to, path_of(at, w, id));
   send(m);
 }
@@ -504,7 +508,13 @@ static void told(void *context, int64_t id, uint32_t changes, void **keeps) {
     return;
   }
   object o = node_of(w, id);
-  int comes_to = (o.n->role != HEARD_ROLE_text && o.n->role != HEARD_ROLE_paragraph) || is_window(&o) || index_of(&o) >= 0;
+  int comes_to = o.n->role != HEARD_ROLE_paragraph;
+  if (o.n->role == HEARD_ROLE_text && !is_window(&o)) {
+    int64_t in = heard_parent(h->tree, id);
+    if (!in || in != h->texts_of) h->texts = index_of(&o) >= 0;
+    h->texts_of = in;
+    comes_to = h->texts;
+  }
   if (changes & HEARD_IS_NEW) {
     if (*keeps || !comes_to) return;
     *keeps = skin_of(&o);
@@ -608,6 +618,7 @@ void vui_window_heard(vui_window *w, const void *bytes, int64_t length) {
   object before = node_of(w, had);
   int32_t place = had ? index_of(&before) : 0;
   update = lines.length;
+  h->texts_of = 0;
   if (!heard_take(h->tree, bytes, (size_t)length, told, spoken, w)) return;
   int64_t has_now = heard_root(h->tree);
   if (h->whole && had == has_now) return;
@@ -642,6 +653,9 @@ static double number_in(question *q) {
   q->more = (int)bus_dbus_message_iter_next(&q->in);
   return type == 'i' ? v.i : type == 'u' ? v.u : v.d;
 }
+// A whole one. Any program on the bus may send any number: what an int can't hold is the nearest that it can.
+static int32_t whole(double v) { return v != v ? 0 : v >= INT32_MAX ? INT32_MAX : v <= INT32_MIN ? INT32_MIN : (int32_t)v; }
+static int32_t int_in(question *q) { return whole(number_in(q)); }
 static const char *text_in(question *q) {
   const char *text = "";
   if (!q->more || bus_dbus_message_iter_get_arg_type(&q->in) != 's') return q->refused = 1, text;
@@ -653,9 +667,15 @@ static const char *text_in(question *q) {
 static void put_children(question *q) {
   iter in;
   path at;
-  int32_t many = children_of(q->o);
+  const object *o = q->o;
+  uint32_t many = 0;
   open(&q->to, 'a', "(so)", &in);
-  for (int32_t i = 0; i < many; i++) put_object(&in, child_of(at, q->o, i));
+  int64_t *all = o->root ? NULL : heard_shown(o->h->tree, o->id, &many);
+  for (uint32_t i = 0; i < many; i++) put_object(&in, path_of(at, o->w, all[i]));
+  free(all);
+  for (vui_window *w = o->root ? vui_windows : NULL; w; w = w->next) {
+    if (counts(w)) put_object(&in, path_of(at, w, heard_root(((heard *)w->heard)->tree)));
+  }
   shut(&q->to, &in);
 }
 static void put_attribute(void *context, const char *name, const char *value) {
@@ -712,7 +732,7 @@ static uint32_t role_of(const object *o) { return o->root ? ROLE_APPLICATION : w
 // Gives 0 for what it doesn't have.
 static int accessible(question *q, const char *what) {
   path at;
-  if (!strcmp(what, "GetChildAtIndex")) put_object(&q->to, child_of(at, q->o, (int32_t)number_in(q)));
+  if (!strcmp(what, "GetChildAtIndex")) put_object(&q->to, child_of(at, q->o, int_in(q)));
   else if (!strcmp(what, "GetChildren")) put_children(q);
   else if (!strcmp(what, "GetIndexInParent")) put_int(&q->to, index_of(q->o));
   else if (!strcmp(what, "GetRelationSet")) put_relations(q);
@@ -733,12 +753,12 @@ static int component(question *q, const char *what) {
   path at;
   if (!strcmp(what, "GetExtents")) {
     iter in;
-    box_of(o, (uint32_t)number_in(q), box);
+    box_of(o, (uint32_t)int_in(q), box);
     open(&q->to, 'r', NULL, &in);
     for (int i = 0; i < 4; i++) put_int(&in, box[i]);
     shut(&q->to, &in);
   } else if (!strcmp(what, "GetPosition")) {
-    box_of(o, (uint32_t)number_in(q), box);
+    box_of(o, (uint32_t)int_in(q), box);
     put_int(&q->to, box[0]);
     put_int(&q->to, box[1]);
   } else if (!strcmp(what, "GetSize")) {
@@ -746,12 +766,12 @@ static int component(question *q, const char *what) {
     put_int(&q->to, box[2]);
     put_int(&q->to, box[3]);
   } else if (!strcmp(what, "Contains")) {
-    int32_t px = (int32_t)number_in(q), py = (int32_t)number_in(q);
-    box_of(o, (uint32_t)number_in(q), box);
+    int32_t px = int_in(q), py = int_in(q);
+    box_of(o, (uint32_t)int_in(q), box);
     put_bool(&q->to, px >= box[0] && py >= box[1] && px < box[0] + box[2] && py < box[1] + box[3]);
   } else if (!strcmp(what, "GetAccessibleAtPoint")) {
-    int32_t px = (int32_t)number_in(q), py = (int32_t)number_in(q);
-    place_of(o, (uint32_t)number_in(q), px, py, &x, &y);
+    int32_t px = int_in(q), py = int_in(q);
+    place_of(o, (uint32_t)int_in(q), px, py, &x, &y);
     int64_t found = heard_at(o->h->tree, x, y);
     put_object(&q->to, found ? path_of(at, o->w, found) : NOBODY);
   } else if (!strcmp(what, "GetLayer")) {
@@ -790,7 +810,7 @@ static int action(question *q, const char *what) {
   }
   int name = !strcmp(what, "GetName") || !strcmp(what, "GetLocalizedName");
   if (!name && strcmp(what, "GetDescription") && strcmp(what, "GetKeyBinding") && strcmp(what, "DoAction")) return 0;
-  act a = act_at(o->n, (int32_t)number_in(q));
+  act a = act_at(o->n, int_in(q));
   if (!strcmp(what, "DoAction")) put_bool(&q->to, !q->refused && a.ask && ask(o, a.ask, a.which, 0));
   else put_text(&q->to, name ? a.name : "");
   return 1;
@@ -894,34 +914,37 @@ static int properties(question *q, const char *what) {
   bus_dbus_message_iter_recurse(&value, &q->in);
   double v = number_in(q);
   if (q->refused) return 1;
-  if (q->o->root && !strcmp(name, "Id")) application = (int32_t)v;
-  else if (q->o->root || strcmp(name, "CurrentValue") || !ask(q->o, VUI_ASK_SET_NUMBER, 0, v)) q->refused = 1;
+  if (q->o->root && !strcmp(name, "Id")) application = whole(v);
+  else if (q->o->root || strcmp(name, "CurrentValue") || !isfinite(v) ||
+           !ask(q->o, VUI_ASK_SET_NUMBER, 0, v)) q->refused = 1;
   return 1;
 }
 static void put_all(iter *to) {
   iter in;
   object root = {.root = 1};
   open(to, 'a', ITEM, &in);
-  put_item(&in, &root);
+  put_item(&in, &root, -1);
   for (vui_window *w = vui_windows; w; w = w->next) {
     if (!counts(w)) continue;
     heard *h = w->heard;
     // In the order in which they are read, without calling oneself: a list of those still to come.
     size_t many = 1, room = 64, left = heard_size(h->tree);
-    int64_t *next = malloc(room * sizeof *next);
+    struct to_come { int64_t id; int32_t at; } *next = malloc(room * sizeof *next);
     if (!next) abort();
-    next[0] = heard_root(h->tree);
+    object window = node_of(w, heard_root(h->tree));
+    next[0] = (struct to_come){window.id, index_of(&window)};
     while (many && left--) {
-      object o = node_of(w, next[--many]);
+      int32_t place = next[--many].at;
+      object o = node_of(w, next[many].id);
       uint32_t more;
       if (!o.n) continue;
-      put_item(&in, &o);
+      put_item(&in, &o, place);
       int64_t *shown = heard_shown(h->tree, o.id, &more);
       if (many + more > room) {
         next = realloc(next, (room = (many + more) * 2) * sizeof *next);
         if (!next) abort();
       }
-      for (uint32_t i = more; i-- > 0;) next[many++] = shown[i];
+      for (uint32_t i = more; i-- > 0;) next[many++] = (struct to_come){shown[i], (int32_t)i};
       free(shown);
     }
     free(next);

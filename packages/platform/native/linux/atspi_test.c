@@ -140,6 +140,7 @@ typedef struct {
   char *name, *description, *active, *kept[8];
   char *acts[32];
   states is;
+  int32_t place; // among those around it
 } node;
 static void learn(node *n, const char *name, const char *value) {
   static const char *const names[] = {"xml-roles", "placeholder-text", "valuetext", "haspopup", "sort", "live"};
@@ -167,6 +168,10 @@ static void look(node *n, const char *path) {
     bus_dbus_message_unref(m);
   }
   uint32_t two[2] = {0, 0}, role = 0;
+  if ((m = ask(path, SPI "Accessible", "GetIndexInParent", &at))) {
+    bus_dbus_message_iter_get_basic(&at, &n->place);
+    bus_dbus_message_unref(m);
+  }
   if ((m = ask(path, SPI "Accessible", "GetState", &at))) {
     bus_dbus_message_iter_recurse(&at, &in);
     for (int i = 0; i < 2 && next_is(&in, 'u'); i++, bus_dbus_message_iter_next(&in)) {
@@ -251,7 +256,11 @@ static void check(heard_words *out, const char *path, const node *n) {
     bus_dbus_message_iter_recurse(&of, &object);
     text_at(&object);
     if (strcmp(text_at(&object), path)) continue;
-    for (int i = 0; i < 6; i++) bus_dbus_message_iter_next(&of); // to its name
+    int32_t place = -1;
+    for (int i = 0; i < 3; i++) bus_dbus_message_iter_next(&of);
+    bus_dbus_message_iter_get_basic(&of, &place);
+    if (place != n->place) heard_write(out, " BUT ANOTHER PLACE IN THE CACHE");
+    for (int i = 0; i < 3; i++) bus_dbus_message_iter_next(&of); // to its name
     const char *name = text_at(&of);
     uint32_t role, two[2] = {0, 0};
     bus_dbus_message_iter_get_basic(&of, &role);
