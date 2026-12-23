@@ -1,0 +1,101 @@
+// gpu (internal): `GpuMemory`, what a `GpuArray` is whatever its numbers are: a buffer, and how much of it is in use.
+
+import * as c from "./native";
+import { Buffer } from "./buffer";
+import { DeviceLostError, gpuGeneration, submit } from "./device";
+
+/** Of an array's memory at one time: `now` is false once its buffer or its length is another. */
+export class Stamp {
+  now: bool = true;
+}
+
+/** Submits so far. */
+export function submits(): i64 {
+  // SAFETY: reads a counter.
+  return unsafe { c.vgpu_submits() };
+}
+
+export class GpuMemory {
+  #buffer: Buffer | null;
+  #length: i64;
+  #device: i32 = gpuGeneration();
+  #stamp: Stamp = new Stamp();
+  /** `submits()` when something recorded used it last. */
+  #used: i64 = -1;
+  /** What messages call its numbers: "f32", "i32" or "u32". */
+  readonly kind: string;
+
+  constructor(kind: string, buffer: Buffer, length: i64) {
+    this.kind = kind;
+    this.#buffer = buffer;
+    this.#length = length;
+  }
+
+  /** How many numbers it has. */
+  get length(): i64 {
+    return this.#length;
+  }
+
+  /** This package only (all below but `dispose`). */
+  get stamp(): Stamp {
+    return this.#stamp;
+  }
+
+  /** Its numbers went with the GPU that had them. */
+  get lost(): bool {
+    return this.#device !== gpuGeneration();
+  }
+
+  /** The buffer, whether or not its numbers are there. */
+  get buffer(): Buffer {
+    const b = this.#buffer;
+    if (b === null) {
+      throw new Error("gpu: the GpuArray is disposed");
+    }
+    return b;
+  }
+
+  /** The buffer, for something that is recorded now. */
+  use(): Buffer {
+    const b = this.buffer;
+    if (this.lost) {
+      throw new DeviceLostError("gpu: the GpuArray's numbers went with the GPU: `set` them again");
+    }
+    this.#used = submits();
+    return b;
+  }
+
+  /**
+   * Before it is written to: what is recorded and reads it must read what is there now. Writing goes before all
+   * that isn't submitted, so that is submitted first.
+   */
+  settle(): void {
+    if (this.#used === submits() && !this.lost) {
+      submit();
+    }
+  }
+
+  /** From now on it is `length` numbers in `buffer`. */
+  become(buffer: Buffer, length: i64): void {
+    const had = this.buffer;
+    if (had === buffer && length === this.#length) {
+      return;
+    }
+    this.#stamp.now = false;
+    this.#stamp = new Stamp();
+    this.#buffer = buffer;
+    this.#length = length;
+    this.#device = gpuGeneration();
+    if (had !== buffer) {
+      had.dispose();
+    }
+  }
+
+  /** Frees its memory, once the GPU is done with it. Again does nothing. */
+  dispose(): void {
+    this.#stamp.now = false;
+    this.#buffer?.dispose();
+    this.#buffer = null;
+    this.#length = 0;
+  }
+}

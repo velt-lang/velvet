@@ -1,0 +1,128 @@
+// gpu: the shader around a function of Velt's, from the examples of Velt's design.
+
+import { errorCount, Pipeline } from "../src/lib";
+import { groupsOf, Module } from "../src/module";
+import { gpuBlock, GpuItem, GpuParam, gpuText, GpuType } from "../src/velt-gpu";
+import { describe, expect, it } from "velt/test";
+import { onlyGpu } from "./helpers";
+
+function type(name: string): GpuType {
+  const stored = name === "bool" ? "u32" : name;
+  return { name, stored, size: 4, align: 4, stride: 4, sameInMemory: name !== "bool", fields: [] };
+}
+
+function buffer(of: string, name: string, kind: string, written: bool): GpuParam {
+  return { name, symbol: `${of}_${name}`, kind: "buffer", written, type: type(kind) };
+}
+
+function value(name: string, kind: string): GpuParam {
+  return { name, symbol: name, kind: "value", written: false, type: type(kind) };
+}
+
+const LIMIT: GpuItem = {
+  name: "LIMIT_g8w1ju",
+  text: "const LIMIT_g8w1ju: f32 = 100.0f;",
+  file: "add.velt",
+  lines: [1],
+};
+const ADD: GpuItem = { name: "add_9qv3xe", text: `fn add_9qv3xe(by: f32, twice: bool, i: u32) {
+  var sum: f32 = add_9qv3xe_a[i] + add_9qv3xe_b[i] * by;
+  if (twice && (sum < LIMIT_g8w1ju)) {
+    sum = sum * 2.0f;
+  } else if (sum >= LIMIT_g8w1ju) {
+    sum = LIMIT_g8w1ju;
+  }
+  add_9qv3xe_a[i] = sum;
+}`, file: "add.velt", lines: [4, 5, 6, 7, 8, 9, 10, 11, 12] };
+const PARAMS: GpuParam[] = [
+  buffer("add_9qv3xe", "a", "f32", true),
+  buffer("add_9qv3xe", "b", "f32", false),
+  value("by", "f32"),
+  value("twice", "bool"),
+  value("i", "u32"),
+];
+
+describe("a module", () => {
+  it("has the buffers, the block and the entry point around the function", () => {
+    const m = new Module("add_9qv3xe", PARAMS, [LIMIT, ADD]);
+    expect(m.text).toBe(`struct gpu_Block {
+  gpu_of_by: f32,
+  gpu_of_twice: u32,
+  gpu_count: u32,
+}
+@group(0) @binding(0) var<storage, read_write> add_9qv3xe_a: array<f32>;
+@group(0) @binding(1) var<storage, read> add_9qv3xe_b: array<f32>;
+@group(1) @binding(0) var<uniform> gpu_block: gpu_Block;
+
+${LIMIT.text}
+
+${ADD.text}
+
+@compute @workgroup_size(64)
+fn gpu_main(@builtin(global_invocation_id) gpu_id: vec3<u32>) {
+  let gpu_index = gpu_id.y * 4194240u + gpu_id.x;
+  if (gpu_index < gpu_block.gpu_count) {
+    add_9qv3xe(gpu_block.gpu_of_by, gpu_block.gpu_of_twice != 0u, gpu_index);
+  }
+}`);
+    expect(m.buffers.map((b) => b.name).join()).toBe("a,b");
+    expect(`${m.block.size}`).toBe("12");
+  });
+
+  onlyGpu("is a shader that the GPU takes", () => {
+    const before = errorCount();
+    const _ = Pipeline.compute(
+      new Module("add_9qv3xe", PARAMS, [LIMIT, ADD]).text,
+      "gpu_main",
+      "add",
+    );
+    expect(errorCount()).toBe(before);
+  });
+
+  it("says where a line stands in Velt, and nothing of a line of its own", () => {
+    const m = new Module("add_9qv3xe", PARAMS, [LIMIT, ADD]);
+    const lines = m.text.split("\n");
+    const at = (text: string): string => {
+      const p = m.place((lines.findIndex((l) => l.includes(text)) as i64) + 1);
+      return p === null ? "ours" : `${p.file}:${p.line}`;
+    };
+    expect([at("const LIMIT"), at("sum * 2.0f"), at("fn add_9qv3xe")].join(" ")).toBe(
+      "add.velt:1 add.velt:7 add.velt:4",
+    );
+    expect([at("struct gpu_Block"), at("@compute"), at("gpu_count) {")].join(" ")).toBe(
+      "ours ours ours",
+    );
+    expect(m.place(0) === null && m.place(1000) === null).toBe(true);
+  });
+});
+
+describe("gpuText", () => {
+  it("has each item once, where it first appears", () => {
+    expect(gpuText([[LIMIT, ADD], [LIMIT]])).toBe(`${LIMIT.text}\n\n${ADD.text}`);
+    expect(gpuText([[ADD], [LIMIT, ADD]])).toBe(`${ADD.text}\n\n${LIMIT.text}`);
+  });
+});
+
+describe("gpuBlock", () => {
+  it("lays values out as WGSL does", () => {
+    const wide: GpuParam = {
+      ...value("v", "vec3f"),
+      type: { ...type("vec3f"), size: 12, align: 16 },
+    };
+    const all = gpuBlock([value("a", "f32"), wide, value("b", "bool"), value("c", "u32")]);
+    expect(all.fields.map((f) => `${f.param.name} ${f.offset}`).join(", ")).toBe(
+      "a 0, v 16, b 28, c 32",
+    );
+    expect(`${all.size} ${gpuBlock([]).size}`).toBe("48 0");
+  });
+});
+
+describe("workgroups", () => {
+  it("are as many as it takes, in rows when there are more than a device takes in one", () => {
+    const said = [0, 1, 64, 65, 65535 * 64, 65535 * 64 + 1, 10000000].map((n) => {
+      const [x, y] = groupsOf(n as i64);
+      return `${x}x${y}`;
+    });
+    expect(said.join(" ")).toBe("0x1 1x1 1x1 2x1 65535x1 65535x2 65535x3");
+  });
+});

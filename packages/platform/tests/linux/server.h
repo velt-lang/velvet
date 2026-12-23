@@ -1,5 +1,9 @@
 // platform (internal): what x11.c and wayland.c beside this share: a server of the test's own, that nobody sees and that
 // goes with the test, and what the program was told.
+// (x11.c and wayland.c have a function `open` of their own.)
+#define open open_file
+#include <fcntl.h>
+#undef open
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -34,6 +38,22 @@ static void start_server(char *const words[], int keep) {
   close(missing[0]);
   if (n == 1) waitpid(server, NULL, 0), exit(LEFT_OUT);
   atexit(end_server);
+}
+
+// Xvfb, a screen that nobody sees; the program finds it by $DISPLAY.
+__attribute__((unused)) static void start_xvfb(void) {
+  int number[2];
+  char fd[12], name[16] = ":";
+  if (pipe(number)) exit(1);
+  snprintf(fd, sizeof fd, "%d", number[1]);
+  start_server((char *[]){"Xvfb", "-displayfd", fd, "-screen", "0", "800x600x24", "-nolisten", "tcp", NULL}, number[1]);
+  close(number[1]);
+  // It writes its number once it takes programs in, and closes the pipe if it can't.
+  ssize_t n = read(number[0], name + 1, sizeof name - 2);
+  if (n < 2) puts("Xvfb didn't start"), exit(1);
+  name[n] = 0; // the end of the line
+  close(number[0]);
+  setenv("DISPLAY", name, 1);
 }
 
 static int wrong;
