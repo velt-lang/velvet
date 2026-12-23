@@ -63,13 +63,15 @@ static char *copy(const char *s) {
   return memcpy(malloc(n), s, n);
 }
 
-vui_window *vui_window_open(const char *title, double x, double y, double width, double height, int32_t title_bar) {
+vui_window *vui_window_open(const char *title, double x, double y, double width, double height,
+                            int32_t title_bar, int32_t flags) {
   const vui_system *on = vui_system_now();
   vui_window *w = on ? calloc(1, sizeof *w) : NULL;
   if (!w) return NULL;
   static int64_t windows;
   *w = (vui_window){.on = on, .number = ++windows, .title = copy(title), .cursor = "default", .scale = 1, .width = width,
-                    .height = height, .title_bar = title_bar};
+                    .height = height, .title_bar = title_bar, .solids = -1,
+                    .wanted = title_bar == 2 ? flags : flags & ~VUI_WINDOW_CLEAR};
   w->x = x;
   w->y = y;
   vui_window **last = &vui_windows;
@@ -98,6 +100,7 @@ void vui_window_close(vui_window *w) {
   vui_forget(w);
   vui_ime_closed(w);
   free(w->parts);
+  free(w->solid);
   free(w->title);
   free(w);
 }
@@ -245,6 +248,64 @@ void vui_window_set_title_parts(vui_window *w, const double *buttons, const doub
   if (count) memcpy(w->parts + 12, captions, of_captions);
   w->captions = count;
   w->on->parts(w);
+}
+int32_t vui_window_flags(vui_window *w) { return w->flags; }
+void vui_told_flags(vui_window *w, int32_t flags) {
+  int32_t changed = w->flags ^ flags;
+  w->flags = flags;
+  if (!(changed & VUI_WINDOW_CLEAR)) return;
+  vui_event e = vui_event_of(w, VUI_WINDOW_FLAGS);
+  e.a = flags;
+  vui_push(e);
+  vui_wake(NULL);
+}
+int32_t vui_window_set_on_top(vui_window *w, int32_t on) {
+  int is = w->on->top && w->on->top(w, !!on);
+  w->flags = is ? w->flags | VUI_WINDOW_ON_TOP : w->flags & ~VUI_WINDOW_ON_TOP;
+  return is;
+}
+void vui_window_set_solid(vui_window *w, const double *parts, int32_t count) {
+  if (!(w->wanted & VUI_WINDOW_CLEAR)) return;
+  size_t of_parts = count > 0 ? 4 * (size_t)count * sizeof *w->solid : 0;
+  free(w->solid);
+  w->solid = of_parts ? memcpy(malloc(of_parts), parts, of_parts) : NULL;
+  w->solids = count < 0 ? -1 : count;
+  if (w->on->solid) w->on->solid(w);
+}
+static void drop(vui_window *w, int32_t what, double x, double y, char *paths) {
+  vui_event e = vui_event_of(w, VUI_DROP);
+  e.b = what;
+  e.x = w->drop_x = x;
+  e.y = w->drop_y = y;
+  e.text = paths;
+  w->dropping = what == VUI_DROP_OVER;
+  vui_push(e);
+  vui_wake(NULL);
+}
+void vui_window_take_files(vui_window *w, int32_t on) {
+  if (w->takes_files == !!on) return;
+  w->takes_files = !!on;
+  if (!on && w->dropping) drop(w, VUI_DROP_LEAVE, w->drop_x, w->drop_y, NULL);
+  if (w->on->files) w->on->files(w);
+}
+int vui_told_drop(vui_window *w, int32_t what, double x, double y, const char *paths) {
+  int takes = w->takes_files && what != VUI_DROP_LEAVE && vui_solid_at(w, x, y);
+  if (takes && what == VUI_DROP_FILES && paths && *paths) {
+    drop(w, what, x, y, copy(paths));
+  } else if (takes && what == VUI_DROP_OVER) {
+    if (!w->dropping || x != w->drop_x || y != w->drop_y) drop(w, what, x, y, NULL);
+  } else {
+    takes = 0;
+    if (w->dropping) drop(w, VUI_DROP_LEAVE, w->drop_x, w->drop_y, NULL);
+  }
+  return takes;
+}
+int vui_solid_at(vui_window *w, double x, double y) {
+  for (int32_t i = 0; i < w->solids; i++) {
+    const double *p = w->solid + 4 * i;
+    if (x >= p[0] && y >= p[1] && x < p[0] + p[2] && y < p[1] + p[3]) return 1;
+  }
+  return w->solids < 0;
 }
 int32_t vui_part_at(vui_window *w, double x, double y) {
   for (int32_t i = 0; w->parts && i < 3 + w->captions; i++) {
