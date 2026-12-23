@@ -18,7 +18,9 @@ static FT_Outline *outline_of(const vt_face *f, int32_t glyph, double pixels, in
   FT_Outline *o = &d->glyph->outline;
   if (f->bold) {
     FT_Pos much = (FT_Pos)lround(pixels * 64 / 24);
-    FT_Outline_EmboldenXY(o, much, 0);
+    // Level strokes get half as much, above and below alike: with none, Japanese looks as if it had serifs.
+    FT_Outline_EmboldenXY(o, much, much / 2);
+    FT_Outline_Translate(o, 0, -much / 4);
   }
   if (f->slanted) {
     static const FT_Matrix lean = {0x10000, 0x3666, 0, 0x10000}; // 12 degrees

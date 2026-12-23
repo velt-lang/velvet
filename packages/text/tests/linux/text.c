@@ -319,6 +319,13 @@ static bool check_dots(const char *emoji) {
       }
     }
   }
+  // A made-up bold: upright strokes are heavier by a 24th of the size, level ones by half of that, above and below alike.
+  int32_t thin = vtext_find("Velvet Test Letters", 400, 0), bold = vtext_find("Velvet Test Letters", 700, 0);
+  int32_t letter = 1; // an "a"
+  vtext_image was = vtext_picture(thin, 480, letter, 1, 0), is = vtext_picture(bold, 480, letter, 1, 0);
+  int32_t up = was.top - is.top, down = is.top + is.height - was.top - was.height, wider = is.width - was.width;
+  if (abs(up - 5) > 1 || abs(down - 5) > 1 || abs(wider - 20) > 1)
+    wrong = 1, printf("bold goes %d up, %d down and %d to the side\n", up, down, wider);
   if (!drawn) printf("the font for monospace is %s\n", vt_face_at(face) ? vt_face_at(face)->key : "none");
   // Is it the first choice at all?
   FcPattern *p = FcPatternCreate();
