@@ -232,6 +232,32 @@ static const char *said(vui_window *w, int64_t id, const char *of, const char *w
   bus_dbus_message_unref(m);
   return all;
 }
+// A property that is a number, a pair of them or a node; "refused".
+static const char *has_property(vui_window *w, int64_t id, const char *of, const char *name) {
+  static char all[64];
+  char path[96], full[64];
+  iter value, two;
+  int32_t v[2] = {0, 0};
+  snprintf(path, sizeof path, "/org/a11y/atspi/accessible/%lld/%lld", (long long)w->number, (long long)id);
+  snprintf(full, sizeof full, SPI "%s", of);
+  DBusMessage *m = property(path, full, name, &value);
+  if (!m) return "refused";
+  if (next_is(&value, 'i')) {
+    bus_dbus_message_iter_get_basic(&value, v);
+    snprintf(all, sizeof all, "%d", v[0]);
+  } else {
+    bus_dbus_message_iter_recurse(&value, &two);
+    if (next_is(&two, 's')) {
+      text_at(&two);
+      snprintf(all, sizeof all, "node %s", strrchr(text_at(&two), '/') + 1);
+    } else {
+      for (int i = 0; i < 2; i++, bus_dbus_message_iter_next(&two)) bus_dbus_message_iter_get_basic(&two, &v[i]);
+      snprintf(all, sizeof all, "%d %d", v[0], v[1]);
+    }
+  }
+  bus_dbus_message_unref(m);
+  return all;
+}
 #define TEXT(what, types, ...) said(w, LETTER, "Text", what, types, (given){__VA_ARGS__})
 #define EDIT(what, types, ...) said(w, LETTER, "EditableText", what, types, (given){__VA_ARGS__})
 
@@ -301,6 +327,29 @@ static void fields_tree(void) {
   secret("\u2022\u2022", 2);
   add_node(FIND, HEARD_ROLE_searchbox, 0, WRITES);
   add_node(CHOICE, HEARD_ROLE_combobox, 0, HEARD_CAN_OPEN);
+}
+// What a reader is told that this one is under; "": nothing.
+static const char *under(vui_window *w, int64_t id) {
+  static char all[24];
+  char path[96];
+  iter at, in, one, list, two;
+  snprintf(path, sizeof path, "/org/a11y/atspi/accessible/%lld/%lld", (long long)w->number, (long long)id);
+  DBusMessage *m = ask(path, SPI "Accessible", "GetRelationSet", &at);
+  all[0] = 0;
+  if (!m) return "refused";
+  for (bus_dbus_message_iter_recurse(&at, &in); next_is(&in, 'r'); bus_dbus_message_iter_next(&in)) {
+    uint32_t kind;
+    bus_dbus_message_iter_recurse(&in, &one);
+    bus_dbus_message_iter_get_basic(&one, &kind);
+    bus_dbus_message_iter_next(&one);
+    bus_dbus_message_iter_recurse(&one, &list);
+    if (kind != RELATION_NODE_CHILD_OF || !next_is(&list, 'r')) continue;
+    bus_dbus_message_iter_recurse(&list, &two);
+    text_at(&two);
+    snprintf(all, sizeof all, "%s", strrchr(text_at(&two), '/') + 1);
+  }
+  bus_dbus_message_unref(m);
+  return all;
 }
 
 static void changes_of_a_text(void) {
@@ -452,6 +501,35 @@ static void fields(void) {
   IS(EDIT("PasteText", "i", .number = {0}), "refused");
   IS(queue(), "");
 
+  // A combobox shows its value as its text, or else the text in it. It is one piece, and nothing is selected in it.
+  notices();
+  begin(WINDOW, LETTER);
+  add_node(CHOICE, HEARD_ROLE_combobox, 0, HEARD_CAN_OPEN);
+  IDS(HEARD_CHILDREN, PEAR);
+  add_node(PEAR, HEARD_ROLE_text, 0, 0);
+  add_text(HEARD_TEXT, "Pear");
+  give(w);
+  notices();
+  begin(WINDOW, LETTER);
+  add_node(PEAR, HEARD_ROLE_text, 0, 0);
+  add_text(HEARD_TEXT, "Plum");
+  give(w);
+  HOLDS(strstr(notices(), "TextChanged insert 1 of 26 \"lum\""));
+  IS(said(w, CHOICE, "Text", "GetText", "ii", (given){.number = {0, -1}}), "\"Plum\"");
+  begin(WINDOW, LETTER);
+  add_node(CHOICE, HEARD_ROLE_combobox, 0, HEARD_CAN_OPEN);
+  add_text(HEARD_VALUE_TEXT, "Fig");
+  gone(PEAR);
+  give(w);
+  HOLDS(strstr(notices(), "TextChanged insert 0 of 26 \"Fig\""));
+  IS(said(w, CHOICE, "Text", "GetStringAtOffset", "iu", (given){.number = {1, 1}}), "\"Fig\" 0 3");
+  IS(said(w, CHOICE, "Text", "GetTextAfterOffset", "iu", (given){.number = {1, 1}}), "\"\" 0 0");
+  IS(said(w, CHOICE, "Text", "GetCharacterExtents", "iu", (given){.number = {1, 1}}), "20 40 100 50");
+  IS(has_property(w, CHOICE, "Text", "CaretOffset"), "-1");
+  IS(said(w, CHOICE, "EditableText", "SetTextContents", "s", (given){.text = {"x"}}), "refused");
+  HOLDS(strstr(vui_test_hears(w), "combobox said \"Fig\""));
+  queue();
+
   // One that can't be written in, and one that is disabled.
   begin(WINDOW, LETTER);
   add_node(LETTER, HEARD_ROLE_textbox, 1u << HEARD_READ_ONLY, HEARD_CAN_SELECT);
@@ -515,32 +593,6 @@ static void table_tree(void) {
   tabs(PICKED, FREE);
 }
 #define TABLE_SAYS(what, types, ...) said(w, TABLE, "Table", what, types, (given){.number = {__VA_ARGS__}})
-// A property that is a number, a pair of them or a node; "refused".
-static const char *has_property(vui_window *w, int64_t id, const char *of, const char *name) {
-  static char all[64];
-  char path[96], full[64];
-  iter value, two;
-  int32_t v[2] = {0, 0};
-  snprintf(path, sizeof path, "/org/a11y/atspi/accessible/%lld/%lld", (long long)w->number, (long long)id);
-  snprintf(full, sizeof full, SPI "%s", of);
-  DBusMessage *m = property(path, full, name, &value);
-  if (!m) return "refused";
-  if (next_is(&value, 'i')) {
-    bus_dbus_message_iter_get_basic(&value, v);
-    snprintf(all, sizeof all, "%d", v[0]);
-  } else {
-    bus_dbus_message_iter_recurse(&value, &two);
-    if (next_is(&two, 's')) {
-      text_at(&two);
-      snprintf(all, sizeof all, "node %s", strrchr(text_at(&two), '/') + 1);
-    } else {
-      for (int i = 0; i < 2; i++, bus_dbus_message_iter_next(&two)) bus_dbus_message_iter_get_basic(&two, &v[i]);
-      snprintf(all, sizeof all, "%d %d", v[0], v[1]);
-    }
-  }
-  bus_dbus_message_unref(m);
-  return all;
-}
 static void tables(void) {
   vui_window *w = vui_window_open("Tables", 30, 40, 400, 300, 1, 0);
   vui_test_reader(w, 1);
@@ -629,6 +681,29 @@ static void tables(void) {
   IS(has_property(w, INNER_CELL, "TableCell", "Table"), "node 54");
   IS(has_property(w, INNER, "Table", "NRows"), "1");
   IS(has_property(w, TABLE, "Selection", "NSelectedChildren"), "1");
+  // A tree's items in one row: each is under the nearest before it that is a level up. Where one of those isn't there,
+  // nothing is said, as a reader counts them.
+  begin(WINDOW, 0);
+  add_node(INNER_CELL, HEARD_ROLE_tree, 0, 0);
+  const int32_t levels[] = {1, 2, 3, 2, 1, 3, 4};
+  IDS(HEARD_CHILDREN, 61, 62, 63, 64, 65, 66, 67);
+  for (int i = 0; i < 7; i++) {
+    add_node(61 + i, HEARD_ROLE_treeitem, 0, 0);
+    add_text(HEARD_LABEL, "Item");
+    add_int(HEARD_LEVEL, levels[i]);
+  }
+  give(w);
+  const char *const all_under[] = {"56", "61", "62", "61", "56", "", ""};
+  for (int i = 0; i < 7; i++) IS(under(w, 61 + i), all_under[i]);
+  // Or each in the one it is under.
+  begin(WINDOW, 0);
+  add_node(66, HEARD_ROLE_treeitem, 0, 0);
+  add_int(HEARD_LEVEL, 1);
+  IDS(HEARD_CHILDREN, 68);
+  add_node(68, HEARD_ROLE_treeitem, 0, 0);
+  add_int(HEARD_LEVEL, 2);
+  give(w);
+  IS(under(w, 68), "66");
   // A table that is in itself comes to an end.
   begin(WINDOW, 0);
   add_node(GROUP, HEARD_ROLE_rowgroup, 0, 0);

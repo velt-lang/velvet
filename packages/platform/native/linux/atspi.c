@@ -141,13 +141,29 @@ static char *name_of(const object *o) {
   return copy(o->w->title);
 }
 
-// Whether it has the interface Text. A combobox has it when one can write in it.
+// What a combobox shows that one can't write in: what its value is said as, or the text in it. Orca reads it as its Text.
+static const char *shown_in(const object *o) {
+  uint32_t bytes, many;
+  const char *text = heard_text(o->n, HEARD_VALUE_TEXT, &bytes);
+  if (o->n->role != HEARD_ROLE_combobox || text) return text;
+  const int64_t *in = heard_list(o->n, HEARD_CHILDREN, &many);
+  for (uint32_t i = 0; i < many && !text; i++) {
+    const heard_node *n = heard_get(o->h->tree, in[i]);
+    if (n && n->role == HEARD_ROLE_text) text = heard_text(n, HEARD_TEXT, &bytes);
+  }
+  return text;
+}
+// Its text is in paragraphs, which say where its letters are.
+static int is_laid_out(const object *o) {
+  char *text = heard_field(o->h->tree, o->id);
+  free(text);
+  return text != NULL;
+}
+// Whether it has the interface Text.
 static int is_field(const object *o) {
   if (o->root || !o->n) return 0;
   if (o->n->role == HEARD_ROLE_textbox || o->n->role == HEARD_ROLE_searchbox) return 1;
-  char *text = o->n->role == HEARD_ROLE_combobox ? heard_field(o->h->tree, o->id) : NULL;
-  free(text);
-  return text != NULL;
+  return o->n->role == HEARD_ROLE_combobox && (shown_in(o) || is_laid_out(o));
 }
 static int is_editable(const object *o) {
   return is_field(o) && o->n->can & HEARD_CAN_SET_TEXT && !HEARD_STATE(o->n, DISABLED);
@@ -158,7 +174,8 @@ static int is_cell(const object *o) {
 // From malloc.
 static char *field_of(const object *o) {
   char *text = heard_field(o->h->tree, o->id);
-  return text ? text : copy("");
+  const char *shown = text || o->n->role != HEARD_ROLE_combobox ? NULL : shown_in(o);
+  return text ? text : copy(shown ? shown : "");
 }
 // The selection in characters of `text`, the caret at `to`; -1: there is none.
 static void selection_of(const object *o, const char *text, long *from, long *to) {
@@ -572,6 +589,7 @@ static void told(void *context, int64_t id, uint32_t changes, void **keeps) {
     void **theirs = heard_skin(h->tree, up);
     object p = node_of(w, up);
     if (!theirs || !*theirs || !p.n) return;
+    if (p.n->role == HEARD_ROLE_combobox) compare(&p, theirs); // the text in it is what it shows
     char *name = name_of(&p);
     int same = !strcmp(name, ((skin *)*theirs)->name);
     if (!same) tell(w, up, "PropertyChange", "accessible-name", 0, 0, 's', name);
@@ -750,6 +768,9 @@ static void put_relations(question *q) {
     put_relation(&in, q->o, RELATION_DESCRIBED_BY, all, many);
     all = (const int64_t *)(const void *)heard_part(q->o->n, HEARD_ACTIVE);
     put_relation(&in, q->o, RELATION_CONTROLLER_FOR, all, all != NULL);
+    // Orca counts a tree's levels by whom each is under.
+    int64_t under = table_tree_parent(q->o->h->tree, q->o->id);
+    put_relation(&in, q->o, RELATION_NODE_CHILD_OF, &under, under != 0);
   }
   shut(&q->to, &in);
 }
@@ -870,6 +891,7 @@ static void put_range_box(question *q, const char *all, long from, long to, uint
     box[2] = right - box[0];
     box[3] = bottom - box[1];
   }
+  if (!is_laid_out(q->o)) heard_box(q->o->h->tree, q->o->id, box), many = 1;
   if (many) box_for(q->o, of, box, is);
   for (int i = 0; i < 4; i++) put_int(&q->to, is[i]);
   free(boxes);
@@ -889,6 +911,13 @@ static void piece_at(question *q, const char *what, const char *all, long at) {
   if (by >= (newer ? 5 : 7)) q->refused = 1;
   if (q->refused) return;
   int unit = newer ? granularities[by] : boundaries[by];
+  if (!is_laid_out(q->o)) { // nobody told its words: it is one piece
+    int there = !strcmp(what, "GetStringAtOffset") || !strcmp(what, "GetTextAtOffset");
+    put_text(&q->to, there ? all : "");
+    put_int(&q->to, 0);
+    put_int(&q->to, there ? (int32_t)field_count(all) : 0);
+    return;
+  }
   const heard_tree *t = q->o->h->tree;
   long end = heard_length(t, q->o->id);
   heard_range r = heard_unit_at(t, q->o->id, field_to_units(all, at), unit);

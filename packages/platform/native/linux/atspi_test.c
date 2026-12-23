@@ -226,6 +226,8 @@ static void look(node *n, const char *path) {
   if (s->has_selection) s->from = field_to_units(n->text, from), s->to = field_to_units(n->text, to);
   // One that is empty and has no caret is as one of which no text was told.
   if (!s->has_selection && n->text && !*n->text) s->text = NULL;
+  // What a combobox shows is its value, or a text in it: said once is enough.
+  if (!s->has_selection && s->role && !strcmp(s->role, "combobox") && !HAS(EDITABLE)) s->text = NULL;
   s->has_value = number_of(path, "CurrentValue", &s->value);
   if (s->has_value) {
     number_of(path, "MinimumValue", &s->min);

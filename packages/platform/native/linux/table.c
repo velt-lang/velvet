@@ -84,6 +84,30 @@ static int64_t around(const heard_tree *t, int64_t id, int (*is)(const heard_nod
 int64_t table_around(const heard_tree *t, int64_t cell) { return around(t, cell, table_is); }
 int64_t table_chooser(const heard_tree *t, int64_t id) { return around(t, id, table_is_chooser); }
 
+static int is_item(const heard_node *n) { return n->role == HEARD_ROLE_treeitem; }
+static int is_tree(const heard_node *n) { return n->role == HEARD_ROLE_tree; }
+// The item one level above `level` that is nearest before `id`, or around it.
+static int64_t above(const heard_tree *t, int64_t id, int32_t level) {
+  uint32_t many, i = 0;
+  const int64_t *in = heard_list(heard_get(t, heard_parent(t, id)), HEARD_CHILDREN, &many);
+  while (i < many && in[i] != id) i++;
+  while (i-- > 0) {
+    const heard_node *n = heard_get(t, in[i]);
+    int32_t is = n && is_item(n) ? number(n, HEARD_LEVEL, 0) : level;
+    if (is < level) return is == level - 1 ? in[i] : 0;
+  }
+  int64_t outer = around(t, id, is_item);
+  return outer && number(heard_get(t, outer), HEARD_LEVEL, 0) == level - 1 ? outer : 0;
+}
+int64_t table_tree_parent(const heard_tree *t, int64_t item) {
+  const heard_node *n = heard_get(t, item);
+  int32_t level = n && is_item(n) ? number(n, HEARD_LEVEL, 0) : 0;
+  if (level < 1) return 0;
+  int64_t tree = around(t, item, is_tree), first = level == 1 ? tree : above(t, item, level), up = first;
+  while (up && level > 2) up = above(t, up, --level);
+  return tree && up ? first : 0;
+}
+
 static void add_selected(const heard_tree *t, int64_t id, int64_t *all, uint32_t *many, size_t *left) {
   uint32_t count;
   const int64_t *in = heard_list(heard_get(t, id), HEARD_CHILDREN, &count);

@@ -27,6 +27,9 @@ const table_cell *table_find(const table_grid *g, int64_t id);
 int64_t table_around(const heard_tree *t, int64_t cell);
 // The nearest around it of which something can be selected; 0: none.
 int64_t table_chooser(const heard_tree *t, int64_t id);
+// What a tree's item is under: the item before it that is one level up, or the tree itself. 0: it says no level, or one of
+// those above it isn't there now, by which its level would be counted wrong.
+int64_t table_tree_parent(const heard_tree *t, int64_t item);
 // Those in it that are selected, from malloc. What is in a table within it is that one's.
 int64_t *table_selected(const heard_tree *t, int64_t id, uint32_t *many);
 
