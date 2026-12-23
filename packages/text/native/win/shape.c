@@ -44,8 +44,16 @@ typedef struct {
   int32_t count, room;
 } paragraph;
 
+// Letters for which the system's answer is kept: whole texts are made of them, and each question takes longer than shaping.
+typedef enum { OTHERS, IDEOGRAPHS, KANA, HANGUL, PICTURES, BLOCKS } block;
+typedef struct {
+  int32_t own, other;  // for what `own` lacks; `own` -1: not asked yet
+  float scale;
+} fallback;
+
 struct vtext_text {
   const vtext_source *source;
+  fallback known[BLOCKS];
   WCHAR language[LOCALE_NAME_MAX_LENGTH];
   paragraph *paragraphs;  // as the source's; those without units are not looked at yet
 };
@@ -177,12 +185,57 @@ static int32_t picture_of(const paragraph *p, int32_t from, int32_t to, const vt
   return face;
 }
 
+static block block_of(uint32_t c) {
+  if ((c >= 0x3400 && c <= 0x9FFF) || (c >= 0x20000 && c <= 0x3FFFF)) return IDEOGRAPHS;
+  if (c >= 0x3041 && c <= 0x30FF) return KANA;
+  if (c >= 0xAC00 && c <= 0xD7A3) return HANGUL;
+  return c >= 0x1F300 && c <= 0x1FAFF ? PICTURES : OTHERS;
+}
+
+// How far from `from` the font `face` has all, up to `to`, of letters that belong to `b`.
+static int32_t reach(const paragraph *p, const uint8_t *marks, int32_t from, int32_t to, block b, int32_t face) {
+  uint32_t characters[MOST];
+  uint16_t glyphs[MOST];
+  int32_t n = 0, end = from;
+  for (int32_t i = from; i < to; i++) {
+    uint32_t c = vtext_character(p->units, to, i);
+    if (!shows_nothing(c) && block_of(c) != b) break;
+    i += c > 0xFFFF;
+    characters[n++] = c;
+  }
+  vtext_glyphs_of(face, characters, n, glyphs);
+  for (int32_t i = from, k = 0; k < n && (glyphs[k] || shows_nothing(characters[k])); k++) {
+    i += characters[k] > 0xFFFF ? 2 : 1;
+    if (i == to || marks[i] & VTEXT_GRAPHEME) end = i;
+  }
+  return end;
+}
+
+// Finds a font for the start of [`at`, `to`), which `own` lacks, and gives where its part ends.
+static int32_t fall_back(vtext_text *t, talk *k, const uint8_t *marks, int32_t at, int32_t to, int32_t own, fallback *f) {
+  block b = block_of(vtext_character(k->p->units, to, at));
+  fallback *known = &t->known[b];
+  if (b != OTHERS && known->own == own) {
+    int32_t end = reach(k->p, marks, at, to, b, known->other);
+    *f = *known;
+    if (end > at) return end;
+  }
+  int32_t length = to - at;
+  *f = (fallback){.own = own, .scale = 1};
+  f->other = vtext_fallback(&k->asked, at, &length, own, &f->scale);
+  if (f->other >= 0) *known = *f;
+  // Whole graphemes only.
+  int32_t end = at + max(length, 1);
+  while (end < to && !(marks[end] & VTEXT_GRAPHEME)) end++;
+  return end;
+}
+
 // Adds [`from`, `to`), at most MOST long and alike but for the fonts, as pieces of one font each.
-static void add_fonts(paragraph *p, talk *k, const uint8_t *marks, int32_t from, int32_t to, piece like, const vtext_run *run) {
+static void add_fonts(vtext_text *t, paragraph *p, talk *k, const uint8_t *marks, int32_t from, int32_t to, piece like, const vtext_run *run) {
   uint32_t characters[MOST];
   uint16_t glyphs[MOST];
   bool lacks[MOST] = {false};  // by the unit a grapheme starts at
-  int32_t n = 0, own = like.face;
+  int32_t n = 0, own = like.face, first = p->count;
   for (int32_t i = from; i < to; i++) {
     characters[n] = vtext_character(p->units, to, i);
     i += characters[n++] > 0xFFFF;
@@ -211,13 +264,14 @@ static void add_fonts(paragraph *p, talk *k, const uint8_t *marks, int32_t from,
       end = one;
       like.face = picture;
     } else if (lacking) {
-      int32_t length = end - at;
-      float scale = 1;
-      int32_t other = vtext_fallback(&k->asked, at, &length, own, &scale);
-      // Whole graphemes only.
-      for (length = max(length, 1); at + length < end && !(marks[at + length] & VTEXT_GRAPHEME);) length++;
-      end = at + length;
-      if (other >= 0) like.face = other, like.size = run->size * scale;
+      fallback found;
+      end = fall_back(t, k, marks, at, end, own, &found);
+      if (found.other >= 0) like.face = found.other, like.size = run->size * found.scale;
+    }
+    piece *before = p->count > first ? &p->pieces[p->count - 1] : NULL;
+    if (before && before->face == like.face && before->size == like.size) {
+      before->end = end;
+      continue;
     }
     like.start = at, like.end = end;
     add_piece(p, like);
@@ -237,9 +291,10 @@ static int32_t part_at(const paragraph *p, const uint8_t *marks, int32_t from) {
   return most - (p->units[most] >= 0xDC00 && p->units[most] <= 0xDFFF);
 }
 
+static bool is_japanese(uint16_t c) { return c >= 0x3000 && c <= 0x9FFF; }
 static bool in_letters(uint16_t c) { return c != '\t' && !vtext_is_control(c); }
 
-static void cut(const vtext_text *t, paragraph *p) {
+static void cut(vtext_text *t, paragraph *p) {
   const vtext_source *s = t->source;
   size_t n = (size_t)p->length;
   p->levels = malloc(n);
@@ -262,11 +317,18 @@ static void cut(const vtext_text *t, paragraph *p) {
       continue;
     }
     int32_t most = p->length;
-    if (k.count && k.scripts[script].to > at) most = min(most, k.scripts[script].to);
+    if (k.count && k.scripts[script].to > at) {
+      int32_t last = script;
+      // Japanese changes its script every few letters, and its fonts treat them alike.
+      while (last + 1 < k.count && k.scripts[last].to - at < MOST && is_japanese(p->units[k.scripts[last].to - 1]) &&
+             is_japanese(p->units[k.scripts[last].to]))
+        last++;
+      most = min(most, k.scripts[last].to);
+    }
     if (p->run < 0 && run + 1 < s->run_count) most = min(most, s->run_starts[run + 1] - p->start);
     while (end < most && end - at <= MOST && p->levels[end] == p->levels[at] && in_letters(p->units[end])) end++;
     if (end - at > MOST) end = part_at(p, marks, at);
-    add_fonts(p, &k, marks, at, end, like, r);
+    add_fonts(t, p, &k, marks, at, end, like, r);
   }
   free(k.scripts);
   free(marks);
@@ -371,6 +433,7 @@ static void drop_paragraph(paragraph *p) {
 vtext_text *vtext_open(const vtext_source *source) {
   vtext_text *t = calloc(1, sizeof *t);
   t->source = source;
+  for (int i = 0; i < BLOCKS; i++) t->known[i].own = -1;
   t->paragraphs = calloc((size_t)source->paragraph_count + 1, sizeof *t->paragraphs);
   if (!source->language[0] ||
       !MultiByteToWideChar(CP_UTF8, 0, source->language, -1, t->language, LOCALE_NAME_MAX_LENGTH))
