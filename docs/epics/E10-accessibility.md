@@ -29,6 +29,7 @@ are kept, without the `aria-`. Where ARIA wants an `id`, a `ref` stands: Velvet 
 | `activeItem` | `aria-activedescendant` | a `ref`: the item in question while the focus stays in the field |
 | `live` | `aria-live` | "polite", "assertive"; the roles `status`, `log` and `alert` bring it along |
 | `silent` | `aria-hidden` | it and all in it are for the eye only |
+| `keyShortcuts` | `aria-keyshortcuts` | the keys that do the same, as `keys` takes them: "mod+c". `Menu.Shortcut` gives them to its item, and is `silent` |
 
 **One spelling: `readOnly`,** in core and in the kit. SignalX has both: `readOnly` on its tags, `readonly` on its kit's
 controls, beside `maxlength`. Ours are written `maxLength`, `autoFocus`, `iconOnly`, so `readOnly` is the one that fits, and

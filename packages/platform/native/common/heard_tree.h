@@ -87,6 +87,14 @@ long heard_letter_at(const heard_tree *t, int64_t id, double x, double y);
 // combobox. It lives until the next update. (One that can be written in has its text as a field: `heard_field`.)
 const char *heard_shows(const heard_tree *t, int64_t id);
 
+// Keys as HEARD_KEYS has them (`keys`, may be NULL), written for a reader: each name that is in `words` becomes the other one,
+// the rest stays. Or `back`. From malloc, NULL for NULL. `words` ends with one of NULLs, and has no name twice, on neither side,
+// nor one with a space or a plus in it.
+typedef struct {
+  const char *web, *here;
+} heard_key_word;
+char *heard_keys(const char *keys, const heard_key_word *words, int back);
+
 // Where it is, x, y, width and height in points from the window's corner.
 void heard_box(const heard_tree *t, int64_t id, double box[4]);
 // The innermost node at x, y that a reader comes to; 0: none.
@@ -112,6 +120,7 @@ typedef struct {
   const char *role;
   const char *name, *text, *placeholder, *said, *description, *active; // NULL or "": not said
   const char *popup, *sorted, *turned, *live;                          // the words of JSX, or NULL
+  const char *keys;                                                    // as in HEARD_KEYS, or NULL
   int checked, expanded, selected;                                     // as in `states`
   int has_value, has_min, has_max, has_step, has_level, has_index, has_count, has_selection;
   double value, min, max, step;
