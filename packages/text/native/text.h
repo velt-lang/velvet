@@ -101,6 +101,21 @@ vtext_layout *vtext_layout_new(const char *text, int64_t bytes, const vtext_run 
 double vtext_min_width(const char *text, int64_t bytes, const vtext_run *runs, int32_t count,
                        const char *language, vtext_options options);
 
+// A text that is asked more than once: it is shaped once, and gives its lines in one width after another, each time the same
+// as `vtext_layout_new`. `options` of `vtext_keep`: `tab`, `direction` and `hyphens` are the text's own and stay; the others
+// are each question's. One thread at a time may ask, any one.
+typedef struct vtext_kept vtext_kept;
+
+vtext_kept *vtext_keep(const char *text, int64_t bytes, const vtext_run *runs, int32_t count, const char *language,
+                       vtext_options options);
+vtext_layout *vtext_kept_lines(vtext_kept *k, vtext_options options);
+double vtext_kept_narrowest(vtext_kept *k, vtext_options options);  // `vtext_min_width`
+int64_t vtext_kept_bytes(const vtext_kept *k);  // the memory it takes now: most of it comes with the first question
+void vtext_kept_free(vtext_kept *k);
+
+// For tests: 1: every line is shaped by itself, for all texts, until it is 0 again. The lines must be the same.
+void vtext_shape_anew(int32_t on);
+
 vtext_info vtext_layout_info(const vtext_layout *l);
 void vtext_layout_copy(const vtext_layout *l, vtext_glyph *glyphs, vtext_place *places, vtext_line *lines);
 void vtext_layout_free(vtext_layout *l);

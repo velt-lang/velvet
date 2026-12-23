@@ -2,6 +2,10 @@
 //
 // The glyphs' own sum, added up as src/compose.velt does it, decides what fits. So a line's width is one number, the same
 // for the check and for the caller, and a text laid out at the width it came to gives the same lines.
+//
+// A text is shaped once, up to each newline (`whole`), and its lines are cut out of that where their ends change no letter
+// (`slice`): after white space, and between ideographs. Only the others are shaped by themselves: letters join, ligatures
+// are parted, and what has two directions is in another order. A `vtext_kept` holds all that for the next question.
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -24,6 +28,8 @@ static const double UNLIMITED = INFINITY;
 // A place for a "…" or a hyphen is looked for in this much more than there is: a letter may come closer to it than to what
 // follows it in the text.
 static const double SLACK = 1;
+// So much nearer to a letter than it is wide a "…" may come, in ems.
+static const double KERNING = 0.25;
 
 enum {
   WORD = 128,      // the longest word looked at whole, in units, on each side of a letter
@@ -32,18 +38,29 @@ enum {
   LIGATURE = 8,    // the longest whose letters are looked at one by one, in units
   CHUNK = 1024,    // so much is looked through at once for places to break
   MARGIN = 160,    // and this much on each side, which may change what is found there
+  // More marks of a unit, beside system.h's.
+  LEARNED = 32,    // breaks were looked for here
+  WHOLE = 64,      // a line up to its newline begins here, and its glyphs are in `whole`
 };
+
+// For tests (text.h, `vtext_shape_anew`).
+static bool anew;
 
 // The text while it is broken into lines.
 typedef struct breaker {
   vtext_layout *layout;
-  vtext_text *text;
+  vtext_text *text;  // NULL until something must be shaped
   const vtext_source *source;
   const uint16_t *u;
   int32_t length;
   uint8_t *marks;   // of all graphemes; and of places to break, from the start of the line up to the newline to `known`
-  int32_t line, known;
+  int32_t line, after, known;  // `after`: where the next such line starts
   double width;     // UNLIMITED: no limit
+  bool sparing;     // few lines may be all there are: a long text isn't shaped whole
+  bool keeps;       // all glyphs are wanted again
+  // The glyphs of whole lines up to their newlines, and the index of the first one of what begins at each unit, or -1.
+  vtext_glyphs whole;
+  int32_t *at;
   bool hyphenates;  // by the language's rules
   // How wide what begins at each unit from `from` to `to` is.
   float *wide;
@@ -78,8 +95,12 @@ static int32_t newline_after(breaker *b, int32_t start, int32_t *stop) {
   while (i < b->length && !vtext_ends_line(u[i])) i++;
   *stop = i;
   b->line = b->known = start;
-  if (i + 1 < b->length && u[i] == '\r' && u[i + 1] == '\n') return i + 2;
-  return i < b->length ? i + 1 : i;
+  b->after = i + 1 < b->length && u[i] == '\r' && u[i + 1] == '\n' ? i + 2 : i < b->length ? i + 1 : i;
+  if (b->marks[start] & WHOLE) {
+    b->from = start;
+    b->to = b->after;
+  }
+  return b->after;
 }
 
 // Glyphs and lines of the result.
@@ -104,12 +125,84 @@ static void replace(vtext_layout *l, int32_t before, int32_t from) {
   g->count -= from - before;
 }
 
-// Adds the glyphs of the text from `start` to `end`, then those of `mark` unless it is 0, and gives the width of the text up
-// to `seen` without the white space it ends with: to the bit what src/compose.velt `#part` finds.
-static double put(breaker *b, int32_t start, int32_t end, uint16_t mark, int32_t like, int32_t seen) {
-  vtext_glyphs *g = &b->layout->glyphs;
-  int32_t before = g->count;
-  vtext_shape(b->text, start, end, mark, like, g);
+static bool is_whole(const breaker *b) { return b->marks[b->line] & WHOLE; }
+
+// Keeps the glyphs from `before` on, which are those of all the line up to its newline.
+static void keep_whole(breaker *b, int32_t before) {
+  int32_t count = b->layout->glyphs.count - before, first = b->whole.count;
+  if (!b->at) {
+    b->at = malloc((size_t)b->length * sizeof *b->at);
+    for (int32_t i = 0; i < b->length; i++) b->at[i] = -1;
+  }
+  vtext_shaped *all = vtext_more(&b->whole, count);
+  if (count > 0) memcpy(all, b->layout->glyphs.all + before, (size_t)count * sizeof *all);
+  for (int32_t i = 0; i < count; i++) {
+    int32_t c = all[i].cluster;
+    if (c >= b->line && c < b->after && b->at[c] < 0) b->at[c] = first + i;
+  }
+  b->marks[b->line] |= WHOLE;
+}
+
+// White space a line may end after, which the next can't start with. No-break spaces aren't.
+static bool parts_words(uint16_t c) { return vtext_is_space(c) && c != 0xA0 && c != 0x2007 && c != 0x202F; }
+
+static bool is_ideograph(uint16_t c) { return c >= 0x3000 && c < 0xA000; }
+
+// No letter before `i` joins the one there.
+static bool parts_letters(const uint16_t *u, int32_t i) {
+  return parts_words(u[i - 1]) || (is_ideograph(u[i - 1]) && is_ideograph(u[i]));
+}
+
+// Lines can be cut out of the text from `start` to `end`, wherever they are to end. Without that it isn't worth shaping
+// whole; and a system may take long over a row of thousands that belong together (CoreText: flags).
+static bool has_places(const uint16_t *u, int32_t start, int32_t end) {
+  for (int32_t i = start + 1, last = start; i < end; i++) {
+    if (parts_letters(u, i)) last = i;
+    else if (i - last > STRETCH) return false;
+  }
+  return true;
+}
+
+// A line that ends or begins at `i` has the letters there that the whole text has.
+static bool is_apart(const breaker *b, int32_t i) {
+  if (i == b->line || i == b->after) return true;
+  // (Without a glyph of its own it may be the rest of a ligature.)
+  return begins(b, i) && b->at[i] >= 0 && parts_letters(b->u, i);
+}
+
+// Adds the glyphs of the text from `start` to `end` out of `whole`, if they are the same in a line of their own.
+static bool slice(breaker *b, int32_t start, int32_t end) {
+  if (anew || start >= end || !is_whole(b) || !is_apart(b, start) || !is_apart(b, end)) return false;
+  bool all = start == b->line && end == b->after;
+  const vtext_paragraph *p = vtext_paragraph_at(b->source, start);
+  if (!all && p->marked) return false;
+  int32_t first = INT32_MAX, past = 0, count = 0;
+  for (int32_t i = start; i < end; i++) {
+    // A tab is as wide as it must be where it is.
+    if (!all && b->u[i] == '\t') return false;
+    int32_t g = b->at[i];
+    if (g < 0) continue;
+    first = least_of(first, g);
+    for (; g < b->whole.count && b->whole.all[g].cluster == i; g++, count++) {
+      // What reads the other way than its paragraph lies elsewhere in another line.
+      if (!all && ((b->whole.all[g].flags & VTEXT_RTL) != 0) != p->rtl) return false;
+    }
+    past = most_of(past, g);
+  }
+  if (count == 0 || past - first != count) return false;
+  memcpy(vtext_more(&b->layout->glyphs, count), b->whole.all + first, (size_t)count * sizeof *b->whole.all);
+  return true;
+}
+
+static void shape(breaker *b, int32_t start, int32_t end, uint16_t mark, int32_t like) {
+  if (!b->text) b->text = vtext_open(b->source);
+  vtext_shape(b->text, start, end, mark, like, &b->layout->glyphs);
+}
+
+// The width of the glyphs since there were `before`, which begin at `start` in the text: of the text up to `seen` without
+// the white space it ends with, to the bit what src/compose.velt `#part` finds.
+static double width_of(const breaker *b, int32_t before, int32_t start, int32_t seen) {
+  const vtext_glyphs *g = &b->layout->glyphs;
   while (seen > start && vtext_is_space(b->u[seen - 1])) seen--;
   double left = INFINITY, right = -INFINITY, pen = 0;
   for (int32_t i = before; i < g->count; i++) {
@@ -121,6 +214,13 @@ static double put(breaker *b, int32_t start, int32_t end, uint16_t mark, int32_t
     pen = next;
   }
   return left < right ? right - left : 0;
+}
+
+// Adds the glyphs of the text from `start` to `end`, then those of `mark` unless it is 0, and gives their `width_of`.
+static double put(breaker *b, int32_t start, int32_t end, uint16_t mark, int32_t like, int32_t seen) {
+  int32_t before = b->layout->glyphs.count;
+  if (mark || !slice(b, start, end)) shape(b, start, end, mark, like);
+  return width_of(b, before, start, seen);
 }
 
 // A line of the glyphs added since there were `before`.
@@ -162,11 +262,12 @@ static vtext_paragraph *paragraphs_of(const uint16_t *u, int32_t length, int32_t
 
 // Where lines may end.
 
-// White space a line may end after, which the next can't start with. No-break spaces aren't.
-static bool parts_words(uint16_t c) { return vtext_is_space(c) && c != 0xA0 && c != 0x2007 && c != 0x202F; }
-
 // Looks for places to break from `known` on, always in the same stretches of the text, however wide the lines are.
 static void learn(breaker *b, int32_t after) {
+  if (b->marks[b->known] & LEARNED) {
+    while (b->known < after && b->marks[b->known] & LEARNED) b->known++;
+    return;
+  }
   int32_t from = most_of(b->line, b->known - MARGIN), to = b->known;
   while (from > b->line && !begins(b, from)) from--;
   to = after - to > CHUNK + MARGIN ? to + CHUNK + MARGIN : after;
@@ -174,7 +275,7 @@ static void learn(breaker *b, int32_t after) {
   int32_t past = to < after ? to - MARGIN : after;
   uint8_t *found = calloc((size_t)(to - from) + 1, 1);
   vtext_marks(b->u + from, to - from, b->source->language, VTEXT_BREAK, found);
-  for (int32_t i = b->known; i < past; i++) b->marks[i] |= found[i - from] & VTEXT_BREAK;
+  for (int32_t i = b->known; i < past; i++) b->marks[i] |= (found[i - from] & VTEXT_BREAK) | LEARNED;
   free(found);
   b->known = past;
 }
@@ -194,15 +295,23 @@ static int32_t hung(const breaker *b, int32_t end, int32_t stop, int32_t after) 
   return end < stop ? end : after;
 }
 
-// Measures `least` units from `start` or more, if there are as many up to `after`. Their glyphs are added; gives their width.
+// Measures `least` units from `start` or more, if there are as many up to `after`: all, unless that may be in vain. Their
+// glyphs are added; gives their width.
 static double measure(breaker *b, int32_t start, int32_t after, int32_t least) {
-  int32_t size = most_of(b->stretch, least);
-  b->stretch = least_of(b->stretch * 2, STRETCH);
+  bool all = !anew && start == b->line &&
+             (after - start <= LITTLE || (!b->sparing && has_places(b->u, start, after)));
+  int32_t size = all ? after - start : most_of(b->stretch, least);
+  if (!all) b->stretch = least_of(b->stretch * 2, STRETCH);
   int32_t to = after - start > size ? start + size : after, before = b->layout->glyphs.count;
   while (to < after && !begins(b, to)) to++;
   double width = put(b, start, to, 0, 0, to);
   b->from = start;
   b->to = to;
+  // (What fits as it is needn't be cut.)
+  if (all && (b->keeps || !(width <= b->width))) {
+    keep_whole(b, before);
+    return width;
+  }
   b->wide = realloc(b->wide, (size_t)(to - start) * sizeof *b->wide);
   memset(b->wide, 0, (size_t)(to - start) * sizeof *b->wide);
   for (int32_t i = before; i < b->layout->glyphs.count; i++) {
@@ -213,6 +322,21 @@ static double measure(breaker *b, int32_t start, int32_t after, int32_t least) {
 }
 
 static bool measured(const breaker *b, int32_t at) { return at >= b->from && at < b->to; }
+
+// How wide what begins at the unit `at` is, which is `measured`.
+static double wide_at(const breaker *b, int32_t at) {
+  if (!is_whole(b)) return (double)b->wide[at - b->from];
+  double x = 0;
+  for (int32_t g = b->at[at]; g >= 0 && g < b->whole.count && b->whole.all[g].cluster == at; g++) {
+    x += (double)b->whole.all[g].advance;
+  }
+  return x;
+}
+
+// Puts all from `start`, where a line up to a newline begins, to `after`; gives its width.
+static double put_all(breaker *b, int32_t start, int32_t after) {
+  return anew || measured(b, start) ? put(b, start, after, 0, 0, after) : measure(b, start, after, 0);
+}
 
 // About where a line at most `width` wide ends: at a break of the text's, else (`letters`: always) after the last grapheme
 // that fits, but after one at least. `after` when all fits up to the newline at `stop`. About, because letters may be a
@@ -227,7 +351,7 @@ static int32_t guess(breaker *b, int32_t start, int32_t stop, int32_t after, dou
       drop(b->layout, before);
     }
     if (b->u[i] == '\t') x = (floor(x / b->source->tab) + 1) * b->source->tab;
-    else x += (double)b->wide[i - b->from];
+    else x += wide_at(b, i);
     if (x > width && !vtext_is_space(b->u[i])) break;
   }
   if (i == stop) return after;
@@ -244,16 +368,17 @@ static int32_t guess(breaker *b, int32_t start, int32_t stop, int32_t after, dou
 // go on.
 static bool is_steady(uint16_t c) { return (c >= 0x20 && c < 0x300) || (c >= 0x3000 && c < 0xA000); }
 
-// A line from `start` to `end` is much too wide, by what was measured: it needn't be shaped to know.
-static bool too_wide(const breaker *b, int32_t start, int32_t end) {
+// A line from `start` to `end` with `more` points after it is too wide by more than `hair` ems, by what was measured: it
+// needn't be shaped to know.
+static bool too_wide(const breaker *b, int32_t start, int32_t end, double more, double hair) {
   while (end > start && vtext_is_space(b->u[end - 1])) end--;
   if (start < b->from || end > b->to) return false;
   double x = 0;
   for (int32_t i = start; i < end; i++) {
     if (!is_steady(b->u[i])) return false;
-    x += (double)b->wide[i - b->from];
+    x += wide_at(b, i);
   }
-  return x > b->width + (double)b->source->runs[vtext_run_at(b->source, end - 1)].size;
+  return x + more > b->width + hair * (double)b->source->runs[vtext_run_at(b->source, end - 1)].size;
 }
 
 // Breaking.
@@ -334,7 +459,7 @@ static int32_t next_end(breaker *b, int32_t end, int32_t stop, int32_t after) {
 static int32_t grow(breaker *b, int32_t before, int32_t start, int32_t end, int32_t stop, int32_t after) {
   for (bool letters = false; end < stop;) {
     int32_t next = letters ? hung(b, grapheme_end(b, end), stop, after) : next_end(b, end, stop, after);
-    if (next != end && !too_wide(b, start, next)) {
+    if (next != end && !too_wide(b, start, next, 0, 1)) {
       int32_t had = b->layout->glyphs.count;
       if (put_plain(b, start, next, stop) <= b->width) {
         replace(b->layout, before, had);
@@ -387,18 +512,62 @@ static int32_t put_wrapped(breaker *b, int32_t start, int32_t stop, int32_t afte
 
 static const uint16_t DOTS = 0x2026;
 
+// How wide a "…" is that looks like the unit `like`. Kept for all texts: one is asked for with each that is cut.
+static double dots_width(breaker *b, int32_t like) {
+  static struct {
+    vtext_run run;
+    char language[16];
+    double width;  // 0: none yet
+  } known[64];
+  const vtext_run *run = &b->source->runs[vtext_run_at(b->source, like)];
+  const char *language = b->source->language;
+  uint32_t hash = (uint32_t)run->face * 31 + (uint32_t)(run->size * 8);
+  bool keeps = !anew && strlen(language) < sizeof known->language;
+  size_t i = hash % 64;
+  if (keeps && known[i].width > 0 && known[i].run.face == run->face && known[i].run.size == run->size &&
+      known[i].run.spacing == run->spacing && !strcmp(known[i].language, language)) {
+    return known[i].width;
+  }
+  int32_t before = b->layout->glyphs.count;
+  double width = put(b, like, like, DOTS, like, like + 1);
+  drop(b->layout, before);
+  if (keeps) {
+    known[i].run = *run;
+    known[i].width = width;
+    memcpy(known[i].language, language, strlen(language) + 1);
+  }
+  return width;
+}
+
+// Puts the line from `start` to `cut` with a "…" after it; gives its width. Only its last word is shaped with the "…", where
+// what is before that is the same as in the text.
+static double put_cut(breaker *b, int32_t start, int32_t cut, int32_t end) {
+  int32_t before = b->layout->glyphs.count, word = cut;
+  if (is_whole(b) && !vtext_paragraph_at(b->source, start)->rtl) {
+    while (word > start && !is_apart(b, word)) word--;
+    if (word > start && slice(b, start, word)) {
+      int32_t i = b->layout->glyphs.count;
+      shape(b, word, cut, DOTS, cut);
+      while (i < b->layout->glyphs.count && !(b->layout->glyphs.all[i].flags & VTEXT_RTL)) i++;
+      if (i == b->layout->glyphs.count) return width_of(b, before, start, end);
+      drop(b->layout, before);
+    }
+  }
+  return put(b, start, cut, DOTS, cut, end);
+}
+
 // Adds the line from `start` that ends in "…", for all from there to `end` that doesn't fit before it; `most`: the "…" is
 // there or before.
 static void add_cut_line(breaker *b, int32_t start, int32_t most, int32_t stop, int32_t after, int32_t end,
                          int32_t next) {
   int32_t before = b->layout->glyphs.count, cut = most;
-  if (b->width < UNLIMITED) {
+  bool limited = b->width < UNLIMITED;
+  if (limited) {
     // More than fits; then less until it does. The "…" is of the font where it stands.
     cut = least_of(most, guess(b, start, stop, after, b->width + SLACK, true));
     for (int32_t from = b->length;;) {
       int32_t like = least_of(cut, least_of(from, b->length) - 1);
-      double mark = put(b, like, like, DOTS, like, like + 1);
-      drop(b->layout, before);
+      double mark = dots_width(b, like);
       cut = least_of(cut, guess(b, start, stop, after, fmax(0, b->width + SLACK - mark / 2), true));
       from = b->source->run_starts[vtext_run_at(b->source, like)];
       if (cut >= from || from <= start) break;
@@ -406,16 +575,20 @@ static void add_cut_line(breaker *b, int32_t start, int32_t most, int32_t stop, 
     }
     // A ligature's first letter has the width of all of it: its others may fit where it doesn't as a whole.
     int32_t past = cut < most ? grapheme_end(b, cut) : most, letter = past;
-    while (past < most && past - cut < LIGATURE && measured(b, past) && b->wide[past - b->from] == 0) {
+    while (past < most && past - cut < LIGATURE && measured(b, past) && wide_at(b, past) == 0) {
       past = grapheme_end(b, past);
     }
     if (past > letter) cut = least_of(past, most);
   }
   for (;;) {
     while (cut > start && vtext_is_space(b->u[cut - 1]) && begins(b, cut - 1)) cut--;
-    double width = put(b, start, cut, DOTS, cut, end);
-    if (cut == start || width <= b->width) break;
-    drop(b->layout, before);
+    // (Not inside a ligature, all of whose width counts for its first letter.)
+    bool known = !anew && limited && cut > start && cut < most && measured(b, cut) && wide_at(b, cut) > 0;
+    if (!known || !too_wide(b, start, cut, dots_width(b, cut), KERNING)) {
+      double width = put_cut(b, start, cut, end);
+      if (cut == start || width <= b->width) break;
+      drop(b->layout, before);
+    }
     cut = grapheme_before(b, cut, start);
   }
   add_line(b->layout, before, line_of(b, start, end, next, cut));
@@ -438,7 +611,7 @@ static double break_lines(breaker *b, vtext_options o) {
       } else if (o.wrap) {
         next = put_wrapped(b, start, stop, after);
       } else {
-        double width = put(b, start, after, 0, 0, stop);
+        double width = put_all(b, start, after);
         wide = o.max_lines > 0 && width > b->width;
       }
       bool more = last && next < seen;
@@ -492,8 +665,14 @@ static double part_width(breaker *b, int32_t start, int32_t end, int32_t stop) {
 
 static double min_width(breaker *b, vtext_options o) {
   double widest = 0;
+  b->keeps = true;
+  b->sparing = false;
   for (int32_t start = 0, stop, after; start < b->length; start = after) {
     after = newline_after(b, start, &stop);
+    if (stop > start && !measured(b, start)) {
+      put_all(b, start, after);
+      drop(b->layout, 0);
+    }
     for (int32_t from = start, end; from < stop; from = end) {
       end = o.wrap ? part_end(b, from, stop, after) : after;
       widest = fmax(widest, part_width(b, from, end, stop));
@@ -502,74 +681,171 @@ static double min_width(breaker *b, vtext_options o) {
   return widest;
 }
 
-// Calls `work` with a breaker of the text, which has at least one unit.
-static double with_breaker(vtext_layout *l, uint16_t *u, int32_t length, const vtext_run *runs, int32_t count,
-                           const char *language, vtext_options o, double (*work)(breaker *, vtext_options)) {
+// A text with all that the breaker needs of it.
+struct vtext_kept {
+  breaker b;
+  vtext_source source;
+  uint16_t *u;
+  vtext_run *runs;
+  int32_t *starts;
+  vtext_paragraph *paragraphs;
+  char *language;
+};
+
+// Makes `k`, which is all 0, ready for the text. Common code is let in (`vtext_lock`).
+static void open_kept(vtext_kept *k, const char *text, int64_t bytes, const vtext_run *runs, int32_t count,
+                      const char *language, vtext_options o) {
+  int32_t length, paragraph_count = 0;
+  uint16_t *u = k->u = vtext_utf16(text, bytes, &length);
+  k->b.length = length;
+  if (!length) return;
   if (o.hyphens == VTEXT_HYPHENS_NONE) {
     // A word joiner instead: as long, shows as little, and nothing breaks at it.
     for (int32_t i = 0; i < length; i++) u[i] = u[i] == 0xAD ? 0x2060 : u[i];
   }
-  vtext_run *own = malloc((size_t)count * sizeof *own);
-  int32_t *starts = malloc((size_t)count * sizeof *starts), paragraph_count = 0;
+  k->runs = malloc((size_t)count * sizeof *k->runs);
+  k->starts = malloc((size_t)count * sizeof *k->starts);
   for (int32_t i = 0, at = 0; i < count; at += runs[i++].length) {
-    starts[i] = at;
-    own[i] = runs[i];
-    own[i].size = (float)vtext_sane((double)own[i].size);
+    k->starts[i] = at;
+    k->runs[i] = runs[i];
+    k->runs[i].size = (float)vtext_sane((double)runs[i].size);
   }
-  vtext_lock();
-  vtext_paragraph *paragraphs = paragraphs_of(u, length, o.direction, &paragraph_count);
-  vtext_source source = {.units = u,
-                         .length = length,
-                         .runs = own,
-                         .run_starts = starts,
-                         .run_count = count,
-                         .paragraphs = paragraphs,
-                         .paragraph_count = paragraph_count,
-                         .language = language,
-                         .tab = o.tab > 0 ? o.tab : 1};
-  breaker b = {.layout = l,
-               .text = vtext_open(&source),
-               .source = &source,
-               .u = u,
-               .length = length,
-               .marks = vtext_marked(u, length, VTEXT_GRAPHEME),
-               .width = o.width > 0 ? o.width : UNLIMITED,
-               .stretch = LITTLE,
-               .hyphenates = o.hyphens == VTEXT_HYPHENS_AUTO && language[0] && vtext_hyphenates(language)};
-  double result = work(&b, o);
-  vtext_close(b.text);
-  vtext_unlock();
-  free(b.wide);
-  free(b.marks);
-  free(paragraphs);
-  free(starts);
-  free(own);
-  return result;
+  size_t named = strlen(language) + 1;
+  k->language = memcpy(malloc(named), language, named);
+  k->paragraphs = paragraphs_of(u, length, o.direction, &paragraph_count);
+  k->source = (vtext_source){.units = u,
+                             .length = length,
+                             .runs = k->runs,
+                             .run_starts = k->starts,
+                             .run_count = count,
+                             .paragraphs = k->paragraphs,
+                             .paragraph_count = paragraph_count,
+                             .language = k->language,
+                             .tab = o.tab > 0 ? o.tab : 1};
+  k->b.source = &k->source;
+  k->b.u = u;
+  k->b.marks = vtext_marked(u, length, VTEXT_GRAPHEME);
+  k->b.hyphenates = o.hyphens == VTEXT_HYPHENS_AUTO && language[0] && vtext_hyphenates(language);
+}
+
+// Puts the lines into `l`, or gives the width that `work` does.
+static double ask(vtext_kept *k, vtext_layout *l, vtext_options o, double (*work)(breaker *, vtext_options)) {
+  breaker *b = &k->b;
+  b->layout = l;
+  b->width = o.width > 0 ? o.width : UNLIMITED;
+  b->sparing = o.wrap && o.max_lines > 0 && b->width < UNLIMITED;
+  b->stretch = LITTLE;
+  b->from = b->to = 0;
+  if (b->length) return work(b, o);
+  if (work == break_lines) {
+    add_line(l, 0, (vtext_line){.cut = -1, .flags = o.direction == VTEXT_RIGHT_TO_LEFT ? VTEXT_RTL : 0});
+  }
+  return 0;
+}
+
+// Lets go of what is of use for one question only.
+static void rest(vtext_kept *k) {
+  breaker *b = &k->b;
+  if (b->text) vtext_close(b->text);
+  free(b->wide);
+  b->text = NULL;
+  b->wide = NULL;
+  b->layout = NULL;
+}
+
+static void close_kept(vtext_kept *k) {
+  rest(k);
+  free(k->b.marks);
+  free(k->b.whole.all);
+  free(k->b.at);
+  free(k->paragraphs);
+  free(k->language);
+  free(k->starts);
+  free(k->runs);
+  free(k->u);
 }
 
 vtext_layout *vtext_layout_new(const char *text, int64_t bytes, const vtext_run *runs, int32_t count,
                                const char *language, vtext_options o) {
   vtext_layout *l = calloc(1, sizeof *l);
-  int32_t length;
-  uint16_t *u = vtext_utf16(text, bytes, &length);
-  if (length) {
-    with_breaker(l, u, length, runs, count, language, o, break_lines);
-  } else {
-    add_line(l, 0, (vtext_line){.cut = -1, .flags = o.direction == VTEXT_RIGHT_TO_LEFT ? VTEXT_RTL : 0});
-  }
-  free(u);
+  vtext_kept k = {0};
+  vtext_lock();
+  open_kept(&k, text, bytes, runs, count, language, o);
+  ask(&k, l, o, break_lines);
+  close_kept(&k);
+  vtext_unlock();
   return l;
 }
 
 double vtext_min_width(const char *text, int64_t bytes, const vtext_run *runs, int32_t count,
                        const char *language, vtext_options o) {
+  vtext_layout l = {0};
+  vtext_kept k = {0};
+  vtext_lock();
+  open_kept(&k, text, bytes, runs, count, language, o);
+  double width = ask(&k, &l, o, min_width);
+  close_kept(&k);
+  vtext_unlock();
+  free(l.glyphs.all);
+  return width;
+}
+
+vtext_kept *vtext_keep(const char *text, int64_t bytes, const vtext_run *runs, int32_t count, const char *language,
+                       vtext_options o) {
+  vtext_kept *k = calloc(1, sizeof *k);
+  vtext_lock();
+  open_kept(k, text, bytes, runs, count, language, o);
+  vtext_unlock();
+  k->b.keeps = true;
+  return k;
+}
+
+// Asks a text that stays: with no more room in its lists than they need.
+static double ask_again(vtext_kept *k, vtext_layout *l, vtext_options o, double (*work)(breaker *, vtext_options)) {
+  vtext_lock();
+  double width = ask(k, l, o, work);
+  rest(k);
+  vtext_unlock();
+  vtext_glyphs *g = &k->b.whole;
+  if (g->room > g->count && g->count > 0) {
+    g->all = realloc(g->all, (size_t)g->count * sizeof *g->all);
+    g->room = g->count;
+  }
+  return width;
+}
+
+vtext_layout *vtext_kept_lines(vtext_kept *k, vtext_options o) {
   vtext_layout *l = calloc(1, sizeof *l);
-  int32_t length;
-  uint16_t *u = vtext_utf16(text, bytes, &length);
-  double w = length ? with_breaker(l, u, length, runs, count, language, o, min_width) : 0;
-  free(u);
-  vtext_layout_free(l);
-  return w;
+  ask_again(k, l, o, break_lines);
+  return l;
+}
+
+double vtext_kept_narrowest(vtext_kept *k, vtext_options o) {
+  vtext_layout l = {0};
+  double width = ask_again(k, &l, o, min_width);
+  free(l.glyphs.all);
+  return width;
+}
+
+int64_t vtext_kept_bytes(const vtext_kept *k) {
+  const breaker *b = &k->b;
+  int64_t unit = (int64_t)(sizeof *b->u + sizeof *b->marks + (b->at ? sizeof *b->at : 0));
+  return (int64_t)sizeof *k + b->length * unit + b->whole.room * (int64_t)sizeof *b->whole.all +
+         k->source.run_count * (int64_t)(sizeof *k->runs + sizeof *k->starts) +
+         k->source.paragraph_count * (int64_t)sizeof *k->paragraphs;
+}
+
+void vtext_kept_free(vtext_kept *k) {
+  vtext_lock();
+  close_kept(k);
+  vtext_unlock();
+  free(k);
+}
+
+void vtext_shape_anew(int32_t on) {
+  vtext_lock();
+  anew = on;
+  vtext_unlock();
 }
 
 vtext_info vtext_layout_info(const vtext_layout *l) { return (vtext_info){l->glyphs.count, l->line_count}; }

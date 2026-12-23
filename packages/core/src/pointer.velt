@@ -24,10 +24,11 @@ import {
   POINTER_UP,
   PRESS,
 } from "./element";
-import { PointerButton, UiEvent } from "./event";
+import { PointerButton, PointerType, UiEvent } from "./event";
 import { Focus } from "./focus";
 import { Layers } from "./layers";
 import { HOVERED, PRESSED } from "./style";
+import { HOLD, LOOK, SLACK as FINGER_SLACK } from "./touch-limits";
 
 /** So far (points) the pointer may go with the button down before that is a drag. */
 const SLACK: f64 = 4.0;
@@ -49,6 +50,12 @@ class Down {
   still: bool = true;
   /** When it is a long press. */
   long: f64;
+  /** When it looks pressed: a finger that may turn out to scroll doesn't at once. Infinity: it does already. */
+  lit: f64 = Infinity;
+  /** Somebody heard the long press, or the finger went far: when it is lifted that is no tap. */
+  spent: bool = false;
+  /** The focus went there already, or the app stopped the event: then it stays where it is. */
+  settled: bool = false;
 
   constructor(x: f64, y: f64, on: Place[], time: f64) {
     this.x = x;
@@ -72,6 +79,11 @@ function nearest(on: Place[], which: i32): Place | null {
   return p === null || on.length === 0 || isOff(on[0].id) ? null : p;
 }
 
+/** Somebody hears of a long press there, or of what a finger has in place of the right button. */
+function holds(on: Place[]): bool {
+  return nearest(on, LONG_PRESS) !== null || nearest(on, CONTEXT_MENU) !== null;
+}
+
 export class Pointer {
   readonly #root: i32;
   readonly #focus: Focus;
@@ -84,6 +96,10 @@ export class Pointer {
   /** What has the pointer alone until `#button` is up. */
   #captor: Place | null = null;
   #button: i32 = 0;
+  #type: PointerType = "mouse";
+  /** Pressed so shortly that it is only seen now, and until when. */
+  #flash: Place[] = [];
+  #dark: f64 = Infinity;
 
   constructor(root: i32, focus: Focus, layers: Layers) {
     this.#root = root;
@@ -93,7 +109,8 @@ export class Pointer {
 
   /** When `tick` has something to do: Infinity for never. */
   get due(): f64 {
-    return this.#down?.long ?? Infinity;
+    const d = this.#down;
+    return Math.min(this.#dark, d === null ? Infinity : Math.min(d.long, d.lit));
   }
 
   /** Its shape: what the innermost element under it says. */
@@ -125,6 +142,7 @@ export class Pointer {
   /** What an event of now says. */
   #event(): UiEvent {
     const e = new UiEvent();
+    e.pointerType = this.#type;
     const at = this.#at;
     if (at !== null) {
       e.x = at.x;
@@ -157,30 +175,36 @@ export class Pointer {
     return at === null ? [] : this.at(at.x, at.y);
   }
 
-  /** What is under a pointer at rest may be another now. */
-  refresh(): void {
-    if (this.#at !== null || this.#over.length > 0) {
-      this.#hover(this.#hearers());
-    }
-  }
-
-  moved(x: f64, y: f64, mods: i32): void {
-    const old = this.#at;
-    this.#at = { x, y, mods };
+  /** Further than `slack` from where it went down it is no long press any more, and drags what can be. */
+  #drags(x: f64, y: f64, slack: f64): Down | null {
     const d = this.#down;
-    if (d !== null && d.still && Math.hypot(x - d.x, y - d.y) >= SLACK) {
+    if (d !== null && d.still && Math.hypot(x - d.x, y - d.y) >= slack) {
       d.still = false;
       d.long = Infinity;
       if (d.drag !== null) {
         this.#startDrag(d, d.drag);
       }
     }
+    return d;
+  }
+
+  /** What is under a pointer at rest may be another now. */
+  refresh(): void {
+    if (this.#at !== null || this.#over.length > 0) {
+      this.#hover(this.#type === "touch" ? [] : this.#hearers());
+    }
+  }
+
+  moved(x: f64, y: f64, mods: i32): void {
+    const old = this.#at;
+    this.#at = { x, y, mods };
+    const pressed = this.#drags(x, y, SLACK);
     const on = this.#hearers();
     this.#hover(on);
     if (old === null || old.x !== x || old.y !== y) {
       bubble(on, POINTER_MOVE, this.#event());
-      if (d !== null && d.dragging && d.drag !== null) {
-        call(d.drag, DRAG, this.#event());
+      if (pressed !== null && pressed.dragging && pressed.drag !== null) {
+        call(pressed.drag, DRAG, this.#event());
       }
     }
   }
@@ -263,20 +287,140 @@ export class Pointer {
     e.button = button;
     e.clicks = clicks;
     bubble(on, POINTER_DOWN, e);
-    if (e.captor !== null) {
-      this.#captor = e.captor;
-      this.#button = button;
-      if (this.#down !== null && this.#down.drag !== e.captor) {
-        // What it is in isn't dragged by it.
-        this.#down.drag = null;
-      }
-    }
+    this.#capture(e, button);
     if (main && !e.stopped) {
       this.#focus.click(on.find((p) => elements.alive(p))?.id ?? NONE);
     }
     if (button === PointerButton.Right) {
       bubble(on, CONTEXT_MENU, this.#event());
     }
+  }
+
+  /** Whoever asked for the pointer in `e` has it until `button` is up. */
+  #capture(e: UiEvent, button: i32): void {
+    if (e.captor === null) {
+      return;
+    }
+    this.#captor = e.captor;
+    this.#button = button;
+    if (this.#down !== null && this.#down.drag !== e.captor) {
+      // What it is in isn't dragged by it.
+      this.#down.drag = null;
+    }
+  }
+
+  // — A finger (touch.velt says what it is) —
+
+  /** The mouse has a button down, or somebody has captured it. */
+  get busy(): bool {
+    return this.#down !== null || this.#captor !== null;
+  }
+
+  /** What it could drag. */
+  get handle(): Place | null {
+    return this.#down?.drag ?? null;
+  }
+
+  get captured(): bool {
+    return this.#captor !== null;
+  }
+
+  /** The finger is somebody's, or was held: it doesn't scroll. */
+  get taken(): bool {
+    return this.#captor !== null || (this.#down?.spent ?? false);
+  }
+
+  /** A finger came down. `may`: it may scroll, so nothing looks pressed yet. */
+  lands(x: f64, y: f64, mods: i32, clicks: i32, may: bool, time: f64): void {
+    this.#hover([]);
+    this.#unflash();
+    this.#type = "touch";
+    this.#at = { x, y, mods };
+    const on = this.at(x, y);
+    const d = new Down(x, y, on, time);
+    d.long = holds(on) ? time + HOLD : Infinity;
+    d.lit = may ? time + LOOK : Infinity;
+    this.#down = d;
+    if (!may) {
+      this.#light(on, true);
+    }
+    const e = this.#event();
+    e.clicks = clicks;
+    bubble(on, POINTER_DOWN, e);
+    this.#capture(e, PointerButton.Main);
+    d.settled = e.stopped;
+    if (e.captor !== null) {
+      this.#focuses(d);
+    }
+  }
+
+  #focuses(d: Down): void {
+    if (!d.settled) {
+      d.settled = true;
+      this.#focus.click(d.on.find((p) => elements.alive(p))?.id ?? NONE);
+    }
+  }
+
+  #light(on: Place[], lit: bool): void {
+    for (const p of on) {
+      look(p, PRESSED, lit);
+    }
+  }
+
+  #unflash(): void {
+    this.#light(this.#flash, false);
+    this.#flash = [];
+    this.#dark = Infinity;
+  }
+
+  /** The finger moved, and nothing is scrolled by it. */
+  follows(x: f64, y: f64, mods: i32): void {
+    this.#at = { x, y, mods };
+    // (What nobody captured touch.velt decides about.)
+    const d = this.#captor !== null ? this.#drags(x, y, FINGER_SLACK) : this.#down;
+    bubble(this.#hearers(), POINTER_MOVE, this.#event());
+    if (d !== null && d.dragging && d.drag !== null) {
+      call(d.drag, DRAG, this.#event());
+    }
+  }
+
+  /** It went too far for a press: what can be dragged is, from here on. */
+  strays(): void {
+    const d = this.#down;
+    if (d === null) {
+      return;
+    }
+    [d.still, d.spent] = [false, true];
+    d.press = null;
+    [d.long, d.lit] = [Infinity, Infinity];
+    if (d.drag !== null) {
+      this.#startDrag(d, d.drag);
+    } else {
+      this.#light(d.on, false);
+    }
+  }
+
+  /** The finger is up, or `cancelled`: it scrolls from now on, or the system took it. */
+  lifts(clicks: i32, cancelled: bool, time: f64): void {
+    const d = this.#down;
+    if (d !== null && !cancelled && !d.spent && !d.dragging) {
+      this.#focuses(d);
+      if (d.lit !== Infinity) {
+        // It never looked pressed: so it does for a moment now.
+        [this.#flash, this.#dark] = [d.on, time + LOOK];
+      }
+    }
+    if (d !== null) {
+      this.#released(PointerButton.Main, clicks, cancelled);
+      this.#light(this.#flash, true);
+    }
+    this.#rests();
+  }
+
+  /** No finger any more: the next to come may be the mouse. */
+  #rests(): void {
+    this.#at = null;
+    this.#type = "mouse";
   }
 
   #released(button: i32, clicks: i32, cancelled: bool): void {
@@ -334,6 +478,9 @@ export class Pointer {
       return false;
     }
     this.#released(dragging ? PointerButton.Main : this.#button, 0, true);
+    if (this.#type === "touch") {
+      this.#rests();
+    }
     return true;
   }
 
@@ -347,13 +494,33 @@ export class Pointer {
   }
 
   tick(time: f64): void {
+    if (time >= this.#dark) {
+      this.#unflash();
+    }
     const d = this.#down;
-    if (d === null || time < d.long) {
+    if (d === null) {
+      return;
+    }
+    if (time >= d.lit) {
+      d.lit = Infinity;
+      this.#light(d.on, true);
+    }
+    if (time < d.long) {
       return;
     }
     d.long = Infinity;
-    if (bubble(d.on, LONG_PRESS, this.#event())) {
+    const e = this.#event();
+    let heard = bubble(d.on, LONG_PRESS, e);
+    this.#capture(e, PointerButton.Main);
+    if (!heard && this.#type === "touch") {
+      heard = bubble(d.on, CONTEXT_MENU, this.#event());
+    }
+    if (heard) {
       d.press = null;
+      d.spent = true;
+      if (e.captor !== null && this.#type === "touch") {
+        this.#focuses(d);
+      }
     }
   }
 }
