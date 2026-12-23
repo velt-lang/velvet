@@ -1,0 +1,278 @@
+// core: what a window's loop does with a turn: when objects and arrays are looked at, and that nothing
+// is drawn or handled late for it.
+
+import { expect, describe, it } from "velt/test";
+import {
+  component,
+  computed,
+  effect,
+  endTurn,
+  handle,
+  inTurns,
+  signal,
+  Stage,
+  Style,
+} from "../src/lib";
+import { leavesNothing } from "./help";
+
+type Item = { name: string; done: bool };
+
+const SMALL: Style = { height: 10.0, width: 10.0, shrink: 0.0 };
+
+/** A stage in a loop of ours: what its frames showed, and events for it. */
+class Loop {
+  readonly stage: Stage;
+  readonly drawn: string[] = [];
+
+  constructor(stage: Stage) {
+    this.stage = stage;
+  }
+
+  #draw(): void {
+    this.stage.frame();
+    this.drawn.push(this.stage.dump());
+  }
+
+  frame(): void {
+    handle({ kind: "frame", time: 0.0, interval: 0.0 }, this.stage, () => this.#draw());
+  }
+
+  resize(width: f64): void {
+    handle({ kind: "resize", width, height: 100.0, scale: 1.0 }, this.stage, () => this.#draw());
+  }
+
+  focus(): void {
+    handle({ kind: "focus", focused: true }, this.stage, () => this.#draw());
+  }
+
+  button(at: i32, pressed: bool): void {
+    const y = 5.0 + 10.0 * (at as f64);
+    handle(
+      { kind: "mouseButton", button: 0, pressed, mods: 0, clicks: 1, x: 5.0, y },
+      this.stage,
+      () => this.#draw(),
+    );
+  }
+
+  /** Presses the element that is the `at`th from the top. */
+  press(at: i32): void {
+    this.button(at, true);
+    this.button(at, false);
+  }
+}
+
+/** Runs `fn` as in a window, with `app` on the stage and its first frame drawn. */
+function turns(app: () => JSX.Element, fn: (loop: Loop) => void): void {
+  leavesNothing(() => {
+    inTurns(true);
+    const s = new Stage(100.0, 100.0, 1.0, app);
+    const loop = new Loop(s);
+    try {
+      endTurn(s);
+      loop.frame();
+      endTurn(s);
+      loop.drawn.length = 0;
+      fn(loop);
+    } finally {
+      s.dispose();
+      inTurns(false);
+    }
+  });
+}
+
+const Shown = component<{ log: Item[] }>(({ props }) => () => <text>{props.log[0].name}</text>);
+
+describe("a turn of the window's loop", () => {
+  it("a press and a frame in one: the frame shows what the press did in an object", () => {
+    const state = signal<{ items: Item[] }>({ items: [{ name: "a", done: false }] });
+    const App = component(
+      () => () => (
+        <view>
+          <view
+            style={SMALL}
+            onPress={() => {
+              state.items[0].name += "b";
+            }}
+          />
+          <text>{state.items[0].name}</text>
+        </view>
+      ),
+    );
+    turns(
+      () => <App />,
+      (loop) => {
+        loop.press(0);
+        loop.frame();
+        expect(loop.drawn.join()).toContain("text(ab)");
+        // It drew all of it: nothing asks for another.
+        expect(endTurn(loop.stage)).toBe(false);
+        loop.frame();
+        expect(loop.drawn.length).toBe(1);
+      },
+    );
+  });
+
+  it("a timer, and a frame, a new size or the focus in one: what is drawn shows it", () => {
+    const item: Item = { name: "a", done: false };
+    const state = signal<{ items: Item[] }>({ items: [item] });
+    const App = component(() => () => <text>{state.items[0].name}</text>);
+    turns(
+      () => <App />,
+      (loop) => {
+        const mine = state.items[0];
+        // Nobody says that a timer ran.
+        mine.name = "b";
+        loop.frame();
+        mine.name = "c";
+        loop.resize(90.0);
+        mine.name = "d";
+        loop.focus();
+        expect(loop.drawn[0]).toContain("text(b)");
+        expect(loop.drawn[1]).toContain("text(c)");
+        expect(loop.drawn[2]).toContain("text(d)");
+        mine.name = "e";
+        expect(endTurn(loop.stage)).toBe(true);
+        loop.frame();
+        expect(loop.drawn[3]).toContain("text(e)");
+      },
+    );
+  });
+
+  it("two presses in one: the second meets what the first one made", () => {
+    const seen: string[] = [];
+    const state = signal<{ items: Item[] }>({ items: [{ name: "a", done: false }] });
+    const App = component(() => {
+      const names = computed(() => state.items.map((i) => i.name).join("+"));
+      return () => {
+        const count = state.items.length;
+        return (
+          <view
+            style={SMALL}
+            onPress={() => {
+              seen.push(`${count} ${names.value}`);
+              state.items.push({ name: "b", done: false });
+              seen.push(names.value);
+            }}
+          />
+        );
+      };
+    });
+    turns(
+      () => <App />,
+      (loop) => {
+        loop.press(0);
+        loop.press(0);
+        expect(seen.join()).toBe("1 a,a+b,2 a+b,a+b+b");
+      },
+    );
+  });
+
+  it("a row that the list drops renders no more, whatever else it follows", () => {
+    const failed: string[] = [];
+    const state = signal<{ items: Item[] }>({
+      items: [
+        { name: "a", done: false },
+        { name: "b", done: false },
+      ],
+    });
+    const tick = signal<i64>(0);
+    const Row = component<{ at: i64 }>(
+      ({ props }) => () => {
+        if (props.at >= (state.items.length as i64)) {
+          failed.push(`row ${props.at}`);
+        }
+        return <text>{`${tick.value} ${state.items.length}`}</text>;
+      },
+    );
+    const App = component(
+      () => () => (
+        <view>
+          <view
+            style={SMALL}
+            onPress={() => {
+              state.items.pop();
+              tick.value += 1;
+            }}
+          />
+          {state.items.map((_, at) => (
+            <Row key={at} at={at as i64} />
+          ))}
+        </view>
+      ),
+    );
+    turns(
+      () => <App />,
+      (loop) => {
+        loop.press(0);
+        expect(endTurn(loop.stage)).toBe(true);
+        expect(failed.join()).toBe("");
+        expect(loop.stage.dump()).toContain("text(1 1)");
+      },
+    );
+  });
+
+  it("what a render does to an object is shown by the next frame, which it asks for", () => {
+    const log: Item[] = [{ name: "none", done: false }];
+    const state = signal<{ log: Item[] }>({ log });
+    const tick = signal<i64>(0);
+    const Quiet = component(
+      () => () => {
+        if (tick.value > 0) {
+          log[0].name = `${tick.value}`;
+        }
+        return <text>quiet</text>;
+      },
+    );
+    const App = component(
+      () => () => (
+        <view>
+          <Shown log={state.log} />
+          <Quiet />
+        </view>
+      ),
+    );
+    turns(
+      () => <App />,
+      (loop) => {
+        tick.value = 1;
+        expect(endTurn(loop.stage)).toBe(true);
+        loop.frame();
+        expect(loop.drawn.join()).toContain("text(1)");
+        expect(endTurn(loop.stage)).toBe(false);
+      },
+    );
+  });
+
+  it("an effect runs after the handler, once for all it changed, and before the next event", () => {
+    const seen: string[] = [];
+    const state = signal<{ items: Item[] }>({ items: [] });
+    const count = signal<i64>(0);
+    const App = component(() => {
+      effect(() => {
+        seen.push(`effect ${count.value} ${state.items.length}`);
+      });
+      return () => (
+        <view
+          style={SMALL}
+          onPress={() => {
+            count.value += 1;
+            state.items.push({ name: "a", done: false });
+            count.value += 1;
+            seen.push("press");
+          }}
+        />
+      );
+    });
+    turns(
+      () => <App />,
+      (loop) => {
+        seen.length = 0;
+        loop.press(0);
+        expect(seen.join()).toBe("press");
+        loop.press(0);
+        endTurn(loop.stage);
+        expect(seen.join()).toBe("press,effect 2 1,press,effect 4 2");
+      },
+    );
+  });
+});
