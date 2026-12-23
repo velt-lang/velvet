@@ -7,7 +7,7 @@
 #include "../common/common.h"
 
 // What `vui_window_surface` gives (packages/gpu/native/linux/handle.h is the same).
-enum { VUI_HANDLE_NONE = 0, VUI_HANDLE_WAYLAND = 1, VUI_HANDLE_X11 = 2 };
+enum { VUI_HANDLE_WAYLAND = 1, VUI_HANDLE_X11 = 2 };
 typedef struct {
   int32_t kind;
   void *display;   // wl_display, or Xlib's Display

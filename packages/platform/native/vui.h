@@ -182,7 +182,10 @@ double vui_window_height(vui_window *w);
 double vui_window_scale(vui_window *w);
 // Asks for one VUI_FRAME event at the display's next refresh; asking again before it does nothing.
 void vui_window_request_frame(vui_window *w);
-// What a GPU surface is made from: the CAMetalLayer on macOS, a struct of its own on Linux (native/linux/linux.h).
+// What a GPU surface is made from: the CAMetalLayer on macOS, a struct of its own on Linux (native/linux/linux.h), the
+// HWND on Windows. An odd one is a ghost's (`vui_test_ghosts`; the Mac's have a layer): the address of an int32_t, plus 1,
+// that isn't 0 while the ghost is shown. That number is never given back: it may be read after the window closed, and is
+// 0 then. What is drawn goes into a texture (packages/gpu/native/gpu.h).
 void *vui_window_surface(vui_window *w);
 // Hides the pointer and keeps it in place while the mouse gives VUI_MOUSE_DELTA, or gives it back. Only
 // for the window that has the keyboard, and only while it has it. Gives 1 when it is locked now. Each
