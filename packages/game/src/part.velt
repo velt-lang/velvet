@@ -1,0 +1,278 @@
+// game: `Part`, what plugs into a `Game`; `GameError`, what ended one; and (internal) `Parts`, those of a game and the
+// order in which they run.
+
+import { Event } from "velvet-platform";
+
+/**
+ * Something a game is made of: the wind, a crowd, the weather. It does nothing: override the stages that yours needs.
+ *
+ *     class Wind extends Part {
+ *       override before(dt: f64): void {
+ *         this.#bodies.push(…);
+ *       }
+ *     }
+ *
+ * Give it what it works on in its constructor. It doesn't know the game: a way back to it would be a circle, and that is
+ * never freed. What ends by itself, an explosion or a sound, sets `done`.
+ */
+export class Part {
+  /**
+   * Set it to true when the part is through: after the stage that runs, or else the next one, the game takes it out and
+   * disposes it, as `Game.remove` does. The game itself sets it before each `dispose`: so whoever knows a part sees that
+   * it is gone.
+   */
+  done: bool = false;
+
+  /**
+   * An event of the window, before the input has it, also while the game is paused: for a pause menu, a console, tools.
+   * The last part is asked first, as what came later lies on top. True: it was for this part, and nobody else gets it.
+   * (The game goes on by it all the same: a frame is still played, and the close button still ends `Game.run`.)
+   *
+   * What the game itself feels, above all its physics, goes through the `Input` and `before`: events come between two
+   * steps, and the same input no longer gives the same game.
+   */
+  event(_e: Event): bool {
+    return false;
+  }
+
+  /** In a step of `dt` seconds, before the physics: decide, push, set motors. */
+  before(_dt: f64): void {}
+
+  /** In the same step, after the physics: read where things are now, and what touched. */
+  after(_dt: f64): void {}
+
+  /**
+   * For a picture, `t` of the way from the last step but one (0) to the last (1). `seconds` have gone by since the last
+   * picture, by the player's clock: also while the game is paused, or slow. Nobody may see that picture: none follows
+   * while the window is hidden. So change here only what is seen, and nothing that a step reads.
+   */
+  draw(_t: f64, _seconds: f64): void {}
+
+  /** It was taken out, or the game is over: give back its bodies, its objects and what it has on the graphics card. */
+  dispose(): void {}
+}
+
+/** Where something can go wrong in a game: a part's stages, and what the game was given. */
+export type GameStage =
+  | "event"
+  | "input"
+  | "before"
+  | "physics"
+  | "after"
+  | "draw"
+  | "picture"
+  | "dispose";
+
+/** What ended a game: "Wind.before: …" for a part of the class `Wind`, "Game, physics: …" for what is no part's. */
+export class GameError extends Error {
+  /** The class of the part; "" for the input, the physics and the picture. */
+  readonly part: string;
+  readonly stage: GameStage;
+  /** What was thrown there. */
+  readonly cause: Error;
+
+  constructor(part: string, stage: GameStage, cause: Error) {
+    super(`${part === "" ? `Game, ${stage}` : `${part}.${stage}`}: ${cause.message}`);
+    this.part = part;
+    this.stage = stage;
+    this.cause = cause;
+  }
+}
+
+/** The parts of one game. The functions of its `Loop` hold this and not the game, which holds the loop. */
+export class Parts {
+  /** In the order in which they were put in. While a stage runs it stays as it is. */
+  #all: Part[] = [];
+  /** What came and went during the stage that runs: it counts from its end on. */
+  #coming: Part[] = [];
+  #going: Part[] = [];
+  #running: bool = false;
+  /** The game is to end when the stage that runs is through. */
+  #ending: bool = false;
+  #over: bool = false;
+
+  /** How many there are. */
+  get count(): i64 {
+    return this.#all.length + this.#coming.length;
+  }
+
+  get over(): bool {
+    return this.#over;
+  }
+
+  /** Throws when the game is over. */
+  check(): void {
+    if (this.#over) {
+      throw new Error("Game: it is over, make another one");
+    }
+  }
+
+  add(part: Part): void {
+    this.check();
+    if (this.#all.includes(part) || this.#coming.includes(part)) {
+      throw new Error(`Game: ${part.constructor.name} is in the game already`);
+    }
+    if (part.done) {
+      // It has given back what it had.
+      throw new Error(`Game: ${part.constructor.name} is done, make another one`);
+    }
+    if (this.#running) {
+      this.#coming.push(part);
+    } else {
+      this.#all.push(part);
+    }
+  }
+
+  remove(part: Part): void {
+    if (this.#coming.includes(part)) {
+      this.#coming = this.#coming.filter((p) => p !== part);
+      this.#out([part]);
+    } else if (this.#all.includes(part) && !this.#going.includes(part)) {
+      if (this.#running) {
+        this.#going.push(part);
+      } else {
+        this.#all = this.#all.filter((p) => p !== part);
+        this.#out([part]);
+      }
+    }
+  }
+
+  /** Whether one of them took it. */
+  event(e: Event): bool {
+    this.#running = true;
+    let taken = false;
+    for (let i: i64 = this.#all.length - 1; i >= 0 && !taken; i--) {
+      const p = this.#all[i];
+      try {
+        taken = p.event(e);
+      } catch (thrown) {
+        throw this.fails(p.constructor.name, "event", thrown);
+      }
+    }
+    this.#settle();
+    return taken;
+  }
+
+  before(dt: f64): void {
+    this.#running = true;
+    for (let i: i64 = 0; i < this.#all.length; i++) {
+      const p = this.#all[i];
+      try {
+        p.before(dt);
+      } catch (e) {
+        throw this.fails(p.constructor.name, "before", e);
+      }
+    }
+    this.#settle();
+  }
+
+  after(dt: f64): void {
+    this.#running = true;
+    for (let i: i64 = 0; i < this.#all.length; i++) {
+      const p = this.#all[i];
+      try {
+        p.after(dt);
+      } catch (e) {
+        throw this.fails(p.constructor.name, "after", e);
+      }
+    }
+    this.#settle();
+  }
+
+  draw(t: f64, seconds: f64): void {
+    this.#running = true;
+    for (let i: i64 = 0; i < this.#all.length; i++) {
+      const p = this.#all[i];
+      try {
+        p.draw(t, seconds);
+      } catch (e) {
+        throw this.fails(p.constructor.name, "draw", e);
+      }
+    }
+    this.#settle();
+  }
+
+  /** Disposes all of them, the last one first; when a stage runs, once that is through. Again does nothing. */
+  end(): void {
+    if (this.#running) {
+      this.#ending = true;
+      return;
+    }
+    if (this.#over) {
+      return;
+    }
+    this.#over = true;
+    const all = [...this.#all, ...this.#coming];
+    this.#all = [];
+    this.#coming = [];
+    this.#going = [];
+    dispose(all.toReversed());
+  }
+
+  /** Ends the game for `cause`, and gives the error that says where that was. `part`: "" when it was in none. */
+  fails(part: string, stage: GameStage, cause: Error): GameError {
+    this.#stop();
+    return new GameError(part, stage, cause);
+  }
+
+  /** The stage is through: what came and went during it counts now, and who is done goes. */
+  #settle(): void {
+    this.#running = false;
+    if (this.#ending) {
+      this.end();
+      return;
+    }
+    if (this.#coming.length > 0) {
+      this.#all.push(...this.#coming);
+      this.#coming = [];
+    }
+    for (let i: i64 = 0; i < this.#all.length; i++) {
+      const p = this.#all[i];
+      if (p.done && !this.#going.includes(p)) {
+        this.#going.push(p);
+      }
+    }
+    if (this.#going.length > 0) {
+      const going = this.#going;
+      this.#going = [];
+      this.#all = this.#all.filter((p) => !going.includes(p));
+      this.#out(going);
+    }
+  }
+
+  /** Disposes `parts`, which are out; one that throws ends the game. */
+  #out(parts: Part[]): void {
+    try {
+      dispose(parts);
+    } catch (e) {
+      this.#stop();
+      throw e;
+    }
+  }
+
+  /** Ends the game for an error. One of a `dispose` after that is not told: the first is why it ended. */
+  #stop(): void {
+    this.#running = false;
+    try {
+      this.end();
+    } catch (e) {
+      // (See above.)
+    }
+  }
+}
+
+/** Disposes each of `parts`, also after one that throws; then throws the first error. */
+function dispose(parts: Part[]): void {
+  let first: GameError | null = null;
+  for (const p of parts) {
+    p.done = true;
+    try {
+      p.dispose();
+    } catch (e) {
+      first = first ?? new GameError(p.constructor.name, "dispose", e);
+    }
+  }
+  if (first !== null) {
+    throw first;
+  }
+}

@@ -1,0 +1,791 @@
+// game: `Game` and its parts: their order, those that come and go, the end, and what goes wrong; by a clock of the
+// test's own, and in a window nobody sees.
+import { App, Event, Key, PadAxis, PadButton } from "velvet-platform";
+import {
+  Game,
+  GameError,
+  GameOptions,
+  Input,
+  key,
+  mouseButton,
+  padAxis,
+  padButton,
+  Part,
+} from "../src/lib";
+import { describe, expect, it } from "velt/test";
+
+/** What the parts of a test did, in order. */
+class Log {
+  #all: string[] = [];
+
+  add(what: string): void {
+    this.#all.push(what);
+  }
+
+  /** All since the last time. */
+  get told(): string {
+    const all = this.#all.join(" ");
+    this.#all = [];
+    return all;
+  }
+}
+
+/** Notes each of its stages, and does `then` in them. */
+class Noted extends Part {
+  readonly name: string;
+  readonly #log: Log;
+  /** Called with the stage's name. */
+  then: (stage: string) => void = (_) => {};
+  gone: bool = false;
+
+  constructor(name: string, log: Log) {
+    super();
+    this.name = name;
+    this.#log = log;
+  }
+
+  #at(stage: string): void {
+    this.#log.add(`${this.name}.${stage}${this.gone ? "!" : ""}`);
+    this.then(stage);
+  }
+
+  override event(e: Event): bool {
+    // (A window has others all the time.)
+    if (e.kind === "key") {
+      this.#at("event");
+    }
+    return false;
+  }
+
+  override before(_dt: f64): void {
+    this.#at("before");
+  }
+
+  override after(_dt: f64): void {
+    this.#at("after");
+  }
+
+  override draw(_t: f64, _seconds: f64): void {
+    this.#at("draw");
+  }
+
+  override dispose(): void {
+    this.#at("dispose");
+    this.gone = true;
+  }
+}
+
+/** Another class, for its name in an error. */
+class Wind extends Noted {}
+
+/** Says what time it is told. */
+class Clock extends Part {
+  readonly told: string[] = [];
+
+  override before(dt: f64): void {
+    this.told.push(`before ${dt}`);
+  }
+
+  override after(dt: f64): void {
+    this.told.push(`after ${dt}`);
+  }
+
+  override draw(t: f64, seconds: f64): void {
+    this.told.push(`draw ${t.toFixed(2)} ${seconds.toFixed(2)}`);
+  }
+}
+
+/** Lies over the game, as a menu or a console does: takes every event while it is open, and closes for Escape. */
+class Menu extends Part {
+  open: bool = true;
+  readonly heard: string[] = [];
+
+  override event(e: Event): bool {
+    this.heard.push(e.kind);
+    if (e.kind === "key" && e.key === Key.Escape && e.pressed) {
+      this.open = false;
+      return true;
+    }
+    return this.open;
+  }
+}
+
+function press(code: i32, pressed: bool = true): Event {
+  return { kind: "key", key: code, pressed, repeat: false, mods: 0, scancode: 0 };
+}
+
+/** An input that can't be stepped. */
+class Torn extends Input {
+  override step(_seconds: f64, _group: string = ""): void {
+    throw new Error("torn");
+  }
+}
+
+/** A game that notes its physics and its pictures too, sixty steps a second, and a clock for it. */
+class Desk {
+  readonly log: Log = new Log();
+  readonly game: Game;
+  #now: f64 = 0.0;
+
+  constructor(more: GameOptions = {}) {
+    const log = this.log;
+    this.game = new Game({
+      input: more.input,
+      physics: more.physics ?? ((_) => log.add("physics")),
+      picture:
+        more.picture ??
+        ((_, _s) => {
+          log.add("picture");
+          return true;
+        }),
+      rate: more.rate,
+      most: more.most,
+    });
+    // The first frame only starts the clock.
+    this.game.frame(0.0);
+    const _ = this.log.told;
+  }
+
+  part(name: string): Noted {
+    return this.game.use(new Noted(name, this.log));
+  }
+
+  /** A frame, `steps` steps later. */
+  frame(steps: f64 = 1.0): string {
+    this.#now += steps / 60.0;
+    this.game.frame(this.#now);
+    return this.log.told;
+  }
+}
+
+function message(run: () => void): string {
+  try {
+    run();
+  } catch (e) {
+    return e.message;
+  }
+  return "nothing thrown";
+}
+
+describe("a game", () => {
+  it("runs the stages in order, and in each the parts in the order they were put in", () => {
+    const d = new Desk();
+    d.part("a");
+    d.part("b");
+    expect(d.frame()).toBe("a.before b.before physics a.after b.after a.draw b.draw picture");
+    expect(d.frame(2.0)).toBe(
+      "a.before b.before physics a.after b.after a.before b.before physics a.after b.after " +
+        "a.draw b.draw picture",
+    );
+    expect(d.game.parts).toBe(2);
+    d.game.dispose();
+  });
+
+  it("gives a part back with its own type, and is told of the time as its loop is", () => {
+    const game = new Game({ rate: 4.0, most: 2 });
+    const clock = game.use(new Clock());
+    game.frame(10.0);
+    game.frame(10.375);
+    expect(clock.told.join(", ")).toBe("draw 0.00 0.00, before 0.25, after 0.25, draw 0.50 0.38");
+    game.frame(20.0);
+    expect(`${game.loop.steps} ${game.loop.dropped > 8.0}`).toBe("3 true");
+  });
+
+  it("steps the input before all parts, so that they see the same", () => {
+    const input = new Input();
+    const jump = input.map("jump", [key(Key.Space)]);
+    const seen: bool[] = [];
+    const d = new Desk({ input });
+    for (const name of ["a", "b"]) {
+      d.part(name).then = (stage) => {
+        if (stage === "before" || stage === "after") {
+          seen.push(jump.pressed);
+        }
+      };
+    }
+    input.feed({ kind: "key", key: Key.Space, pressed: true, repeat: false, mods: 0, scancode: 0 });
+    d.frame();
+    expect(seen).toEqual([true, true, true, true]);
+    d.frame();
+    expect(seen.slice(4)).toEqual([false, false, false, false]);
+  });
+
+  it("asks the parts for an event, the last one first, and the input when none takes it", () => {
+    const input = new Input();
+    const jump = input.map("jump", [key(Key.Space)]);
+    const d = new Desk({ input });
+    const [under, menu] = [d.game.use(new Menu()), d.game.use(new Menu())];
+    under.open = false;
+    // Also while there are no steps.
+    d.game.loop.paused = true;
+    expect(d.game.event(press(Key.Space))).toBe(true);
+    expect(`${menu.heard.length} ${under.heard.length}`).toBe("1 0");
+    expect(d.game.event(press(Key.Escape))).toBe(true);
+    expect(d.game.event(press(Key.Space))).toBe(false);
+    expect(`${menu.heard.length} ${under.heard.length}`).toBe("3 1");
+    d.game.loop.paused = false;
+    // (The first frame only starts the clock again.)
+    d.frame();
+    d.frame();
+    // The first press was the menu's.
+    expect(`${jump.pressed} ${jump.presses}`).toBe("true 1");
+  });
+
+  it("lets the input know what is let go, also when a part takes that", () => {
+    const pad = (value: f64): Event => ({
+      kind: "gamepadButton",
+      pad: 0,
+      button: PadButton.South,
+      pressed: value > 0.5,
+      value,
+    });
+    const mouse = (pressed: bool): Event => ({
+      kind: "mouseButton",
+      button: 0,
+      pressed,
+      x: 0.0,
+      y: 0.0,
+      clicks: 1,
+      mods: 0,
+      time: 0.0,
+    });
+    const push = (value: f64): Event => ({ kind: "gamepadAxis", pad: 0, axis: 0, value });
+    for (const [down, up] of [
+      [press(Key.Space), press(Key.Space, false)],
+      [press(Key.Space), { kind: "focus", focused: false }],
+      [mouse(true), mouse(false)],
+      [pad(1.0), pad(0.0)],
+      [push(1.0), push(0.05)],
+    ] as [Event, Event][]) {
+      const input = new Input();
+      const fire = input.map("fire", [
+        key(Key.Space),
+        mouseButton(0),
+        padButton(PadButton.South),
+        padAxis(PadAxis.LeftX, "+"),
+      ]);
+      const d = new Desk({ input });
+      d.game.event(down);
+      d.frame();
+      expect(fire.held).toBe(true);
+      const menu = d.game.use(new Menu());
+      expect(d.game.event(up)).toBe(true);
+      d.frame();
+      expect(`${up.kind} ${fire.held}`).toBe(`${up.kind} false`);
+      // And nothing else.
+      d.game.event(down);
+      d.frame();
+      expect(`${fire.held} ${menu.heard.length}`).toBe("false 2");
+    }
+  });
+
+  it("draws but doesn't step while it is paused, and goes on slowly when told", () => {
+    const d = new Desk();
+    d.part("a");
+    d.game.loop.paused = true;
+    expect(d.frame()).toBe("a.draw picture");
+    expect(d.frame()).toBe("a.draw picture");
+    d.game.loop.paused = false;
+    d.frame();
+    d.game.loop.speed = 0.25;
+    const all = [1, 2, 3, 4].map((_) => d.frame()).join(" ");
+    expect(all.split("physics").length).toBe(2);
+    expect(all.split("a.draw").length).toBe(5);
+  });
+
+  it("has a part that came during a stage in the next one", () => {
+    const d = new Desk();
+    const a = d.part("a");
+    a.then = (stage) => {
+      if (stage === "before") {
+        a.then = (_) => {};
+        d.part("b");
+        expect(d.game.parts).toBe(2);
+      }
+    };
+    expect(d.frame()).toBe("a.before physics a.after b.after a.draw b.draw picture");
+    expect(d.frame()).toBe("a.before b.before physics a.after b.after a.draw b.draw picture");
+  });
+
+  it(
+    "disposes one that is taken out once the stage is through: a later one may still use it",
+    () => {
+      const d = new Desk();
+      const [a, b, c] = [d.part("a"), d.part("b"), d.part("c")];
+      a.then = (stage) => {
+        if (stage === "before") {
+          d.game.remove(b);
+          // Twice is once.
+          d.game.remove(b);
+        }
+      };
+      const met: bool[] = [];
+      c.then = (stage) => {
+        if (stage === "before") {
+          met.push(b.gone);
+        }
+      };
+      expect(d.frame()).toBe(
+        "a.before b.before c.before b.dispose physics a.after c.after a.draw c.draw picture",
+      );
+      a.then = (_) => {};
+      d.frame();
+      expect(met).toEqual([false, true]);
+      // Between two frames at once, and one that isn't in it is left alone.
+      d.game.remove(c);
+      d.game.remove(b);
+      expect(`${d.log.told} ${d.game.parts}`).toBe("c.dispose 1");
+      expect(d.frame()).toBe("a.before physics a.after a.draw picture");
+    },
+  );
+
+  it("disposes one that came and went within one stage, and never runs it", () => {
+    const d = new Desk();
+    const a = d.part("a");
+    a.then = (stage) => {
+      if (stage === "before") {
+        a.then = (_) => {};
+        const b = d.part("b");
+        d.game.remove(b);
+      }
+    };
+    expect(d.frame()).toBe("a.before b.dispose physics a.after a.draw picture");
+  });
+
+  it("takes out a part that is done, after the stage in which it says so or the next one", () => {
+    for (const [stage, want] of [
+      ["before", "a.before b.before a.dispose physics b.after b.draw picture"],
+      ["after", "a.before b.before physics a.after b.after a.dispose b.draw picture"],
+      ["draw", "a.before b.before physics a.after b.after a.draw b.draw a.dispose picture"],
+    ] as [string, string][]) {
+      const d = new Desk();
+      const a = d.part("a");
+      const b = d.part("b");
+      a.then = (now) => {
+        if (now === stage) {
+          a.done = true;
+          // Both is once.
+          d.game.remove(a);
+        }
+      };
+      expect(d.frame()).toBe(want);
+      expect(d.game.parts).toBe(1);
+      // Between two frames: it still has the next stage.
+      b.done = true;
+      expect(d.frame()).toBe("b.before b.dispose physics picture");
+      expect(d.game.parts).toBe(0);
+    }
+  });
+
+  it("says that a part is done before it disposes it, and takes none back after that", () => {
+    const d = new Desk();
+    const seen: string[] = [];
+    const parts = ["a", "b"].map((name) => d.part(name));
+    for (const p of parts) {
+      p.then = (stage) => {
+        if (stage === "dispose") {
+          seen.push(`${p.name} ${p.done}`);
+        }
+      };
+    }
+    expect(parts[1].done).toBe(false);
+    d.game.remove(parts[1]);
+    expect(
+      message(() => {
+        const _ = d.game.use(parts[1]);
+      }),
+    ).toBe("Game: Noted is done, make another one");
+    d.game.dispose();
+    expect(seen.join()).toBe("b true,a true");
+  });
+
+  it("has a part once only", () => {
+    const d = new Desk();
+    const a = d.part("a");
+    expect(
+      message(() => {
+        const _ = d.game.use(a);
+      }),
+    ).toBe("Game: Noted is in the game already");
+    // Also one that has only just come.
+    const said: string[] = [];
+    a.then = (stage) => {
+      if (stage === "before") {
+        a.then = (_) => {};
+        const b = d.part("b");
+        said.push(
+          message(() => {
+            const _ = d.game.use(b);
+          }),
+        );
+      }
+    };
+    d.frame();
+    expect(said.join()).toBe("Game: Noted is in the game already");
+  });
+});
+
+describe("the end of a game", () => {
+  it(
+    "disposes all parts, the last one first, once, and nothing can be done with it after that",
+    () => {
+      const d = new Desk();
+      for (const name of ["a", "b", "c"]) {
+        d.part(name);
+      }
+      expect(d.game.over).toBe(false);
+      d.game.dispose();
+      d.game.dispose();
+      expect(`${d.log.told} ${d.game.over} ${d.game.parts}`).toBe(
+        "c.dispose b.dispose a.dispose true 0",
+      );
+      const over = "Game: it is over, make another one";
+      expect(
+        message(() => {
+          const _ = d.part("d");
+        }),
+      ).toBe(over);
+      expect(
+        message(() => {
+          const _ = d.frame();
+        }),
+      ).toBe(over);
+    },
+  );
+
+  it("asked for by a part comes when that stage is through, and nothing follows it", () => {
+    for (const [stage, want] of [
+      ["before", "a.before b.before b.dispose a.dispose"],
+      ["after", "a.before b.before physics a.after b.after b.dispose a.dispose"],
+      ["draw", "a.before b.before physics a.after b.after a.draw b.draw b.dispose a.dispose"],
+    ] as [string, string][]) {
+      const d = new Desk();
+      const a = d.part("a");
+      d.part("b");
+      a.then = (now) => {
+        if (now === stage) {
+          d.game.dispose();
+        }
+      };
+      expect(d.frame()).toBe(want);
+      expect(d.game.over).toBe(true);
+    }
+  });
+
+  it("comes when a part throws, which is named with its stage", () => {
+    for (const [stage, ran] of [
+      ["before", "a.before w.before"],
+      ["after", "a.before w.before c.before physics a.after w.after"],
+      ["draw", "a.before w.before c.before physics a.after w.after c.after a.draw w.draw"],
+    ] as [string, string][]) {
+      const d = new Desk();
+      d.part("a");
+      const wind = d.game.use(new Wind("w", d.log));
+      d.part("c");
+      wind.then = (now) => {
+        if (now === stage) {
+          throw new RangeError("too strong");
+        }
+      };
+      let said = "";
+      try {
+        const _ = d.frame();
+      } catch (e) {
+        if (e instanceof GameError) {
+          said = `${e.message}, ${e.part}, ${e.stage}, ${e.cause instanceof RangeError}`;
+        }
+      }
+      expect(said).toBe(`Wind.${stage}: too strong, Wind, ${stage}, true`);
+      expect(d.log.told).toBe(`${ran} c.dispose w.dispose a.dispose`);
+      expect(d.game.over).toBe(true);
+    }
+  });
+
+  it("gives back a part that had only just come when another one throws", () => {
+    const d = new Desk();
+    const a = d.part("a");
+    a.then = (stage) => {
+      if (stage === "before") {
+        d.part("b");
+        throw new Error("no more");
+      }
+    };
+    expect(
+      message(() => {
+        const _ = d.frame();
+      }),
+    ).toBe("Noted.before: no more");
+    expect(d.log.told).toBe("a.before b.dispose a.dispose");
+  });
+
+  it("comes when a part throws for an event, and what it does in one counts after it", () => {
+    const d = new Desk();
+    const [a, b] = [d.part("a"), d.part("b")];
+    let what = "add";
+    b.then = (stage) => {
+      if (stage === "event" && what === "add") {
+        d.part("c");
+        d.game.remove(b);
+      }
+    };
+    a.then = (stage) => {
+      if (stage === "event" && what === "throw") {
+        throw new Error("no such key");
+      }
+    };
+    const _ = d.game.event(press(Key.Space));
+    expect(`${d.log.told} ${d.game.parts}`).toBe("b.event a.event b.dispose 2");
+    what = "throw";
+    expect(
+      message(() => {
+        const _ = d.game.event(press(Key.Space));
+      }),
+    ).toBe("Noted.event: no such key");
+    expect(`${d.log.told} ${d.game.over}`).toBe("c.event a.event c.dispose a.dispose true");
+    expect(
+      message(() => {
+        const _ = d.game.event(press(Key.Space));
+      }),
+    ).toBe("Game: it is over, make another one");
+  });
+
+  it("comes when the input, the physics or the picture throws, which is named as well", () => {
+    const breaks = (): void => {
+      throw new Error("no room");
+    };
+    const input = new Desk({ input: new Torn() });
+    input.part("a");
+    expect(
+      message(() => {
+        const _ = input.frame();
+      }),
+    ).toBe("Game, input: torn");
+    expect(`${input.log.told} ${input.game.over}`).toBe("a.dispose true");
+    const physics = new Desk({ physics: (_) => breaks() });
+    physics.part("a");
+    expect(
+      message(() => {
+        const _ = physics.frame();
+      }),
+    ).toBe("Game, physics: no room");
+    expect(physics.log.told).toBe("a.before a.dispose");
+    let good = true;
+    const picture = new Desk({
+      picture: (_, _s) => {
+        if (!good) {
+          breaks();
+        }
+        return true;
+      },
+    });
+    picture.part("a");
+    good = false;
+    expect(
+      message(() => {
+        const _ = picture.frame();
+      }),
+    ).toBe("Game, picture: no room");
+    expect(picture.log.told).toBe("a.before physics a.after a.draw a.dispose");
+  });
+
+  it("gives all parts back also when one of them can't, and tells the first error", () => {
+    const d = new Desk();
+    const parts = ["a", "b", "c"].map((name) => d.part(name));
+    for (const p of parts.slice(1)) {
+      p.then = (stage) => {
+        if (stage === "dispose") {
+          throw new Error(`${p.name} is stuck`);
+        }
+      };
+    }
+    expect(message(() => d.game.dispose())).toBe("Noted.dispose: c is stuck");
+    expect(d.log.told).toBe("c.dispose b.dispose a.dispose");
+    // What came first is told, not what its end brought.
+    const e = new Desk();
+    const only = e.part("a");
+    only.then = (stage) => {
+      throw new Error(stage);
+    };
+    expect(
+      message(() => {
+        const _ = e.frame();
+      }),
+    ).toBe("Noted.before: before");
+  });
+
+  it("comes when one that is taken out can't be disposed", () => {
+    for (const within of [false, true]) {
+      const d = new Desk();
+      const [a, b] = [d.part("a"), d.part("b")];
+      b.then = (stage) => {
+        if (stage === "dispose") {
+          throw new Error("stuck");
+        }
+      };
+      a.then = (stage) => {
+        if (within && stage === "after") {
+          d.game.remove(b);
+        }
+      };
+      expect(
+        message(() => {
+          if (within) {
+            const _ = d.frame();
+          } else {
+            d.game.remove(b);
+          }
+        }),
+      ).toBe("Noted.dispose: stuck");
+      expect(d.game.over).toBe(true);
+      expect(d.log.told.endsWith("b.dispose a.dispose")).toBe(true);
+    }
+  });
+});
+
+describe("a game in a window", () => {
+  it("feeds its input, plays until the window closes, and gives its parts back then", async () => {
+    const said = await App.run(async (app) => {
+      app.ghostsForTest();
+      const win = app.openWindow({ width: 200.0, height: 100.0, visible: false });
+      const late = setTimeout(() => win.close(), 20000);
+      const [log, input] = [new Log(), new Input()];
+      input.map("stop", [key(Key.Escape)]);
+      const events: string[] = [];
+      let steps = 0;
+      const game = new Game({
+        input,
+        physics: (_) => {
+          steps += 1;
+          if (steps === 3) {
+            win.sendKeyForTest(Key.Escape, "", true);
+          }
+          if (input.pressed("stop") || steps > 600) {
+            win.sendCloseForTest();
+          }
+        },
+      });
+      for (const name of ["a", "b"]) {
+        game.use(new Noted(name, log));
+      }
+      await game.run(win, (e) => {
+        if (e.kind === "key" || e.kind === "close") {
+          events.push(e.kind);
+        }
+      });
+      clearTimeout(late);
+      win.close();
+      const last = log.told.split(" ").slice(-2).join(" ");
+      return `${events.join()} ${last} ${game.over} ${steps < 600}`;
+    });
+    expect(said).toBe("key,close b.dispose a.dispose true true");
+  });
+
+  it("ends for an error with the window still open, and gives its parts back", async () => {
+    const said = await App.run(async (app) => {
+      app.ghostsForTest();
+      const win = app.openWindow({ width: 200.0, height: 100.0, visible: false });
+      const late = setTimeout(() => win.close(), 20000);
+      const [log, game] = [new Log(), new Game()];
+      const wind = game.use(new Wind("w", log));
+      wind.then = (stage) => {
+        if (stage === "after") {
+          throw new Error("too strong");
+        }
+      };
+      let error = "none";
+      try {
+        await game.run(win);
+      } catch (e) {
+        error = e.message;
+      }
+      clearTimeout(late);
+      const open = win.open;
+      win.close();
+      return `${error} ${log.told.split(" ").slice(-1).join()} ${open}`;
+    });
+    expect(said).toBe("Wind.after: too strong w.dispose true");
+  });
+
+  it(
+    "gives events to its parts while it is paused, and to the app what none of them took",
+    async () => {
+      const said = await App.run(async (app) => {
+        app.ghostsForTest();
+        const win = app.openWindow({ width: 200.0, height: 100.0, visible: false });
+        const late = setTimeout(() => win.close(), 20000);
+        const game = new Game();
+        const menu = game.use(new Menu());
+        game.loop.paused = true;
+        const keys: string[] = [];
+        win.sendKeyForTest(Key.A, "", true);
+        win.sendKeyForTest(Key.Escape, "", true);
+        win.sendKeyForTest(Key.B, "", true);
+        await game.run(win, (e) => {
+          if (e.kind === "key" && e.pressed) {
+            keys.push(e.key === Key.B ? "b" : "another");
+            game.dispose();
+          }
+        });
+        clearTimeout(late);
+        const [open, heard] = [win.open, menu.heard.filter((kind) => kind === "key").length];
+        win.close();
+        return `${keys.join()} ${heard} ${open} ${game.loop.steps}`;
+      });
+      expect(said).toBe("b 3 true 0");
+    },
+  );
+
+  it("returns when the game is over, whoever ended it, with the window still open", async () => {
+    // By a part in a step; from outside, also while the game is paused; and by a part that can't be disposed.
+    for (const how of ["step", "outside", "paused", "stuck"]) {
+      const said = await App.run(async (app) => {
+        app.ghostsForTest();
+        const win = app.openWindow({ width: 200.0, height: 100.0, visible: false });
+        const late = setTimeout(() => win.close(), 20000);
+        const [log, game] = [new Log(), new Game()];
+        const a = game.use(new Noted("a", log));
+        let steps = 0;
+        let error = "";
+        a.then = (stage) => {
+          if (stage === "dispose" && how === "stuck") {
+            throw new Error("stuck");
+          }
+          if (stage !== "before") {
+            return;
+          }
+          steps += 1;
+          if (steps !== 3) {
+            return;
+          }
+          if (how === "step") {
+            game.dispose();
+            return;
+          }
+          game.loop.paused = how === "paused";
+          setTimeout(
+            () => {
+              error = message(() => {
+                if (how === "stuck") {
+                  game.remove(a);
+                } else {
+                  game.dispose();
+                }
+              });
+            },
+            300,
+          );
+        };
+        await game.run(win);
+        clearTimeout(late);
+        const open = win.open;
+        win.close();
+        return `${open} ${game.over} ${log.told.split(" ").slice(-1).join()} ${error}`;
+      });
+      const error = new Map([
+        ["step", ""],
+        ["stuck", "Noted.dispose: stuck"],
+      ]).get(how);
+      expect(`${how}: ${said}`).toBe(`${how}: true true a.dispose ${error ?? "nothing thrown"}`);
+    }
+  });
+});
