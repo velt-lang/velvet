@@ -1,6 +1,19 @@
 // Tests: input as the OS gives it, and a stand-in for the input method. Nothing here reaches other
 // apps, and nothing outside tests calls it.
 #import "mac.h"
+#import <objc/runtime.h>
+
+// The keys of a pair, left and right, and the flag's bit that is each one's own (IOLLEvent.h).
+static const struct {
+  int32_t key[2];
+  NSUInteger bit[2];
+  int32_t mod;
+} pairs[] = {{{56, 60}, {0x2, 0x4}, 1},
+             {{59, 62}, {0x1, 0x2000}, 2},
+             {{58, 61}, {0x20, 0x40}, 4},
+             {{55, 54}, {0x8, 0x10}, 8}};
+// What of them the tests hold down, in whichever window.
+static int down_now[4][2];
 
 static NSEventModifierFlags flags_of(int32_t mods) {
   return ((mods & 1) ? NSEventModifierFlagShift : 0) | ((mods & 2) ? NSEventModifierFlagControl : 0) |
@@ -31,9 +44,16 @@ void vui_test_key(vui_window *w, int32_t os_key, const char *text, int32_t down,
 }
 void vui_test_modifier(vui_window *w, int32_t os_key, int32_t mods) {
   @autoreleasepool {
+    NSUInteger own = 0;
+    for (int i = 0; i < 4; i++) {
+      for (int k = 0; k < 2; k++) {
+        down_now[i][k] = (mods & pairs[i].mod) && down_now[i][k] != (pairs[i].key[k] == os_key);
+        own |= down_now[i][k] ? pairs[i].bit[k] : 0;
+      }
+    }
     NSEvent *e = [NSEvent keyEventWithType:NSEventTypeFlagsChanged
                                   location:NSZeroPoint
-                             modifierFlags:flags_of(mods)
+                             modifierFlags:flags_of(mods) | own
                                  timestamp:NSProcessInfo.processInfo.systemUptime
                               windowNumber:w->window.windowNumber
                                    context:nil
@@ -47,6 +67,16 @@ void vui_test_modifier(vui_window *w, int32_t os_key, int32_t mods) {
 
 void vui_test_mouse(vui_window *w, int32_t button, int32_t down, double x, double y) {
   @autoreleasepool {
+    if (button > 1) {
+      // Made and handed to the view, never posted.
+      CGEventRef c = CGEventCreateMouseEvent(
+          NULL, down ? kCGEventOtherMouseDown : kCGEventOtherMouseUp, CGPointZero, 0);
+      CGEventSetIntegerValueField(c, kCGMouseEventButtonNumber, button);
+      NSEvent *e = [NSEvent eventWithCGEvent:c];
+      down ? [w->view otherMouseDown:e] : [w->view otherMouseUp:e];
+      CFRelease(c);
+      return;
+    }
     NSEventType type = button == 1 ? (down ? NSEventTypeRightMouseDown : NSEventTypeRightMouseUp)
                                    : (down ? NSEventTypeLeftMouseDown : NSEventTypeLeftMouseUp);
     NSPoint p = [w->view convertPoint:NSMakePoint(x, y) toView:nil];
@@ -122,6 +152,11 @@ static NSWindow *ghost_key;
   self.ignoresMouseEvents = YES;
   return self;
 }
+// Whatever the user of the Mac does with its spaces meanwhile.
+- (BOOL)isOnActiveSpace {
+  VuiWindowDelegate *d = (VuiWindowDelegate *)self.delegate;
+  return !d || !d->w->elsewhere; // AppKit asks before there is one
+}
 - (void)makeKeyAndOrderFront:(id)sender {
   [self orderFront:sender];
   NSNotification *n = [NSNotification notificationWithName:@"ghost" object:self];
@@ -154,8 +189,64 @@ static NSWindow *ghost_key;
 }
 @end
 
+// The pointer that ghosts play with: what was done to it, instead of doing it to the real one.
+static struct {
+  CGPoint at;
+  int hidden, parted;
+} played;
+static CGPoint played_where(void) { return played.at; }
+static CGError played_warp(CGPoint to) {
+  played.at = to;
+  return kCGErrorSuccess;
+}
+static CGError played_associate(boolean_t with_mouse) {
+  played.parted = !with_mouse;
+  return kCGErrorSuccess;
+}
+
 static int ghosts;
-void vui_test_ghosts(int32_t on) { ghosts = on; }
+void vui_test_ghosts(int32_t on) {
+  // NSCursor's own two methods give way as well: what calls them is the code that is tested.
+  static IMP real[2];
+  Method hide = class_getClassMethod([NSCursor class], @selector(hide));
+  Method unhide = class_getClassMethod([NSCursor class], @selector(unhide));
+  if (on && !ghosts) {
+    played.at = CGPointMake(7, 9);
+    played.hidden = played.parted = 0;
+    vui_the_pointer = (vui_pointer){played_where, played_warp, played_associate};
+    real[0] = method_setImplementation(hide, imp_implementationWithBlock(^(id c) {
+      played.hidden++;
+    }));
+    real[1] = method_setImplementation(unhide, imp_implementationWithBlock(^(id c) {
+      played.hidden--;
+    }));
+  } else if (!on && ghosts) {
+    vui_the_pointer = vui_real_pointer;
+    method_setImplementation(hide, real[0]);
+    method_setImplementation(unhide, real[1]);
+  }
+  ghosts = on;
+}
+
+void vui_test_interrupt(vui_window *w, int32_t which, int32_t on) {
+  @autoreleasepool {
+    NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+    if (which == 0) {
+      [center postNotificationName:on ? NSMenuDidBeginTrackingNotification
+                                      : NSMenuDidEndTrackingNotification
+                            object:NSApp.mainMenu];
+    } else if (which == 1) {
+      [center postNotificationName:on ? NSWindowWillBeginSheetNotification
+                                      : NSWindowDidEndSheetNotification
+                            object:w->window];
+    } else {
+      w->elsewhere = on;
+      [NSWorkspace.sharedWorkspace.notificationCenter
+          postNotificationName:NSWorkspaceActiveSpaceDidChangeNotification
+                        object:NSWorkspace.sharedWorkspace];
+    }
+  }
+}
 Class vui_window_class(void) { return ghosts ? [VuiGhost class] : [NSWindow class]; }
 
 void vui_test_minimise(vui_window *w, int32_t on) {
@@ -307,11 +398,12 @@ const char *vui_test_state(vui_window *w) {
     }
     snprintf(words, sizeof words,
              "minimum %gx%g; %s; in front of %d; dragged %d; changes %d; asked %d; "
-             "pointer %s; frames %s",
+             "pointer %s, %s, at %g,%g; frames %s",
              window.contentMinSize.width, window.contentMinSize.height,
              title ? (buttons ? "title and buttons" : "title") : (buttons ? "buttons" : "nothing"),
              behind, w->dragged, w->changes, w->asked,
-             w->locks ? "locked" : "free",
+             played.hidden ? "hidden" : "shown", played.parted ? "parted" : "with the mouse",
+             played.at.x, played.at.y,
              ((CAMetalLayer *)w->view.layer).presentsWithTransaction ? "with the resize"
                                                                     : "on their own");
     return words;

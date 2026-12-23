@@ -156,6 +156,8 @@ void vui_test_quit(void);
 void vui_test_ghosts(int32_t on);
 // Tests: minimises a ghost, or brings it back: off the screen, with AppKit's notification.
 void vui_test_minimise(vui_window *w, int32_t on);
+// `w` or the app loses the user's input to a menu (0), a sheet over `w` (1) or another space (2).
+void vui_test_interrupt(vui_window *w, int32_t which, int32_t on);
 // Tests: what the OS holds of the window, in words that live until the next call.
 const char *vui_test_state(vui_window *w);
 // Tests: a live resize to that size in so many steps, once the turn is over: `interval` seconds apart,
