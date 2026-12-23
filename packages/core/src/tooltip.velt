@@ -1,0 +1,241 @@
+// core: `Tooltip`, a few words beside what the pointer rests on.
+
+import { inject } from "veltui-reactive";
+import { component, Define } from "./component";
+import { Handler } from "./event";
+import { defineInjectable, defineProvide } from "./inject";
+import { Later, LATER } from "./later";
+import { BesideProps, Opening, OpenProps, PartProps } from "./opening";
+
+/** Milliseconds until one opens, until it closes (for the way from its trigger to it), and in which the next is quick. */
+const [OPEN, CLOSE, SKIP]: [f64, f64, f64] = [600.0, 120.0, 300.0];
+
+/** What tooltips near each other share: once one was open, the next opens at once. */
+class Group {
+  openDelay: f64 = OPEN;
+  closeDelay: f64 = CLOSE;
+  skipDelay: f64 = SKIP;
+  closedAt: f64 = -Infinity;
+  /** Closes the one that is open, and which that is. */
+  close: (() => void) | null = null;
+  open: i64 = 0;
+  #ids: i64 = 0;
+
+  id(): i64 {
+    this.#ids += 1;
+    return this.#ids;
+  }
+}
+
+/** Without a `Tooltip.Group` all of the program are one. */
+const useGroup = defineInjectable<Group>(() => new Group());
+
+class Tip {
+  readonly opening: Opening;
+  readonly group: Group;
+  readonly #later: Later;
+  readonly #id: i64;
+  #waits: i64 = 0;
+  openDelay: f64 | undefined = undefined;
+  closeDelay: f64 | undefined = undefined;
+
+  constructor(opening: Opening, group: Group, later: Later) {
+    this.opening = opening;
+    this.group = group;
+    this.#later = later;
+    this.#id = group.id();
+  }
+
+  #in(ms: f64, open: bool): void {
+    this.stay();
+    if (this.opening.open === open) {
+      return;
+    }
+    if (ms <= 0.0) {
+      this.#set(open);
+    } else {
+      const later = this.#later;
+      this.#waits = later.after(ms / 1000.0, () => {
+        this.#waits = 0;
+        this.#set(open);
+      });
+    }
+  }
+
+  #set(open: bool): void {
+    const g = this.group;
+    if (open) {
+      if (g.open !== this.#id) {
+        g.close?.();
+      }
+      g.open = this.#id;
+      g.close = () => {
+        this.hide(0.0);
+      };
+    } else if (g.open === this.#id) {
+      g.open = 0;
+      g.close = null;
+      g.closedAt = this.#later.now;
+    }
+    this.opening.open = open;
+  }
+
+  /** The pointer rests on the trigger, or (at once) the keyboard went to it. */
+  show(now: bool): void {
+    const g = this.group;
+    const next = g.open !== 0 || (this.#later.now - g.closedAt) * 1000.0 < g.skipDelay;
+    this.#in(now || next ? 0.0 : this.openDelay ?? g.openDelay, true);
+  }
+
+  hide(ms: f64): void {
+    this.#in(ms, false);
+  }
+
+  /** The pointer left; it may be on its way to the popup. */
+  left(): void {
+    this.hide(this.closeDelay ?? this.group.closeDelay);
+  }
+
+  /** It stays as it is. */
+  stay(): void {
+    if (this.#waits !== 0) {
+      this.#later.cancel(this.#waits);
+      this.#waits = 0;
+    }
+  }
+
+  end(): void {
+    this.stay();
+    if (this.group.open === this.#id) {
+      this.group.open = 0;
+      this.group.close = null;
+    }
+    this.opening.end();
+  }
+}
+
+const useTooltip = defineInjectable<Tip>("Tooltip.Root");
+
+/** In milliseconds. */
+export type DelayProps = { openDelay?: f64; closeDelay?: f64 };
+
+const GroupRoot = component<DelayProps & { skipDelay?: f64 }>(
+  ({ props, slots }) => {
+    const g = defineProvide(useGroup, () => new Group());
+    return () => {
+      g.openDelay = props.openDelay ?? OPEN;
+      g.closeDelay = props.closeDelay ?? CLOSE;
+      g.skipDelay = props.skipDelay ?? SKIP;
+      return slots.default?.();
+    };
+  },
+  { name: "Tooltip.Group" },
+);
+
+export type TooltipRootProps = Define.Model<bool> & OpenProps & BesideProps & DelayProps;
+
+const Root = component<TooltipRootProps>(
+  ({ props, slots, onUnmounted }) => {
+    const o = new Opening(
+      props.defaultOpen ?? false,
+      () => props.model,
+      (open) => {
+        props.onOpenChange?.(open);
+      },
+    );
+    const tip = new Tip(o, useGroup(), inject(LATER));
+    defineProvide(useTooltip, () => tip);
+    o.layer.focus = "none";
+    o.layer.opener = null;
+    o.layer.leave = (why, e) => {
+      if (why === "outside") {
+        return false; // it goes with the pointer
+      }
+      tip.hide(0.0);
+      return true;
+    };
+    onUnmounted(() => {
+      tip.end();
+    });
+    return () => {
+      [tip.openDelay, tip.closeDelay] = [props.openDelay, props.closeDelay];
+      o.goes(props, "top", 6.0);
+      return slots.default?.();
+    };
+  },
+  { name: "Tooltip.Root" },
+);
+
+/** What it is about, or a box around that: it doesn't take the focus itself. */
+const Trigger = component<PartProps & { onPress?: Handler }>(
+  ({ props, slots }) => {
+    const tip = useTooltip();
+    return () => (
+      <view
+        ref={tip.opening.trigger}
+        label={props.label}
+        style={props.style}
+        onPress={props.onPress}
+        onPointerEnter={() => {
+          tip.show(false);
+        }}
+        onPointerLeave={() => {
+          tip.left();
+        }}
+        onPointerDown={() => {
+          // What the press opens isn't to be covered.
+          tip.hide(0.0);
+        }}
+        onFocusIn={(e) => {
+          if (e.focusVisible) {
+            tip.show(true);
+          }
+        }}
+        onFocusOut={() => {
+          tip.hide(0.0);
+        }}
+      >
+        {slots.default?.()}
+      </view>
+    );
+  },
+  { name: "Tooltip.Trigger" },
+);
+
+const Popup = component<PartProps>(
+  ({ props, slots }) => {
+    const tip = useTooltip();
+    return () => tip.opening.open ? (
+      <view
+        layer={tip.opening.layer}
+        role="tooltip"
+        label={props.label}
+        style={props.style}
+        onPointerEnter={() => {
+          tip.stay();
+        }}
+        onPointerLeave={() => {
+          tip.left();
+        }}
+      >
+        {slots.default?.()}
+      </view>
+    ) : null;
+  },
+  { name: "Tooltip.Popup" },
+);
+
+/**
+ * A few words beside what the pointer rests on, after a while; the next one, soon after, at once:
+ *
+ * ```tsx
+ * <Tooltip.Root>
+ *   <Tooltip.Trigger><Save /></Tooltip.Trigger>
+ *   <Tooltip.Popup style={tip}>Save the file</Tooltip.Popup>
+ * </Tooltip.Root>
+ * ```
+ *
+ * The keyboard's focus in the trigger opens it too. Escape, a press on the trigger and leaving it close it; the
+ * pointer may go onto it. `Tooltip.Group` around some gives them delays of their own, in milliseconds.
+ */
+export const Tooltip = { Group: GroupRoot, Root, Trigger, Popup };

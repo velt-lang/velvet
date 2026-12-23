@@ -1,0 +1,456 @@
+// core: `Menu`, a list of things to do beside what opens it or where the pointer is, with menus in it.
+
+import { inject } from "veltui-reactive";
+import { Key } from "veltui-platform";
+import { component, Define } from "./component";
+import { elements, Place } from "./element";
+import { Handler, UiEvent } from "./event";
+import { tabStops } from "./focus";
+import { defineInjectable, defineProvide } from "./inject";
+import { Later, LATER } from "./later";
+import {
+  BesideProps,
+  button,
+  ButtonProps,
+  LeavingProps,
+  Opening,
+  OpenProps,
+  PartProps,
+} from "./opening";
+import { Ref, ref, UiElement } from "./ref";
+
+/** So long (s) the pointer rests on an item before the menu in it opens, and is elsewhere before that closes. */
+const [OPENS, CLOSES]: [f64, f64] = [0.1, 0.3];
+
+/** A menu, or one in it. */
+class Level {
+  readonly opening: Opening;
+  /** The one it is in. */
+  readonly up: Level | null;
+  readonly popup: Ref<UiElement> = ref<UiElement>();
+  readonly #later: Later;
+  /** The item with the focus. */
+  active: Place | null = null;
+  loop: bool = true;
+  closeOnSelect: bool = true;
+  /** Tells the app of what was chosen. */
+  chose: ((value: string) => void) | null = null;
+  /** Closes the menu that is open in this one. */
+  closeSub: (() => void) | null = null;
+  #waits: i64 = 0;
+
+  constructor(opening: Opening, up: Level | null, later: Later) {
+    this.opening = opening;
+    this.up = up;
+    this.#later = later;
+  }
+
+  /** Not where the pointer was. */
+  besideTrigger(): void {
+    this.opening.layer.anchor = this.opening.trigger;
+    this.opening.layer.at = null;
+  }
+
+  /** Does `fn` in a while, in place of what waits. */
+  soon(seconds: f64, fn: () => void): void {
+    this.settle();
+    this.#waits = this.#later.after(seconds, fn);
+  }
+
+  settle(): void {
+    if (this.#waits !== 0) {
+      this.#later.cancel(this.#waits);
+      this.#waits = 0;
+    }
+  }
+
+  /** The focus to its first item, or the last; when it is open. */
+  enter(last: bool = false): void {
+    this.opening.layer.focus = last ? "last" : "first";
+    if (this.opening.open) {
+      this.#go(last ? -1 : 0);
+    } else {
+      this.opening.open = true;
+    }
+  }
+
+  /** To the item `at`, from the end when it is less than 0. */
+  #go(at: i64): void {
+    const all = this.#items();
+    const count: i64 = all.length;
+    if (count > 0) {
+      const to = all[at < 0 ? count + at : at];
+      new UiElement(elements.named(to)).focus({ focusVisible: true });
+    }
+  }
+
+  #items(): i32[] {
+    const box = this.popup.current?.place;
+    return box === undefined || !elements.alive(box) ? [] : tabStops(box.id);
+  }
+
+  /** `by` items on. */
+  #move(by: i64): void {
+    const all = this.#items();
+    // Two keys may come in one frame.
+    const wanted = elements.wanted;
+    const now = wanted !== null && all.includes(wanted.id) ? wanted : this.active;
+    const [at, count]: i64[] = [now === null ? -1 : all.indexOf(now.id), all.length];
+    if (at < 0) {
+      this.#go(by > 0 ? 0 : -1);
+    } else if (this.loop || (at + by >= 0 && at + by < count)) {
+      this.#go((at + by + count) % count);
+    }
+  }
+
+  key(e: UiEvent): void {
+    switch (e.key) {
+      case Key.Down:
+        this.#move(1);
+        break;
+      case Key.Up:
+        this.#move(-1);
+        break;
+      case Key.Home:
+        this.#go(0);
+        break;
+      case Key.End:
+        this.#go(-1);
+        break;
+      case Key.Left:
+        if (this.up === null) {
+          return;
+        }
+        this.opening.open = false;
+        break;
+      case Key.Tab:
+        this.closeAll();
+        break;
+      default:
+        return;
+    }
+    e.stop();
+  }
+
+  closeAll(): void {
+    this.opening.open = false;
+    this.up?.closeAll();
+  }
+
+  choose(value: string | undefined, close: bool): void {
+    let root: Level = this;
+    while (root.up !== null) {
+      root = root.up;
+    }
+    if (close) {
+      this.closeAll();
+    }
+    if (value !== undefined) {
+      root.opening.try(() => {
+        root.chose?.(value);
+      });
+    }
+  }
+
+  end(): void {
+    this.settle();
+    this.chose = null;
+    this.closeSub = null;
+    this.opening.end();
+  }
+}
+
+const useMenu = defineInjectable<Level>("Menu.Root");
+
+export type MenuRootProps = Define.Model<bool> & OpenProps & BesideProps & LeavingProps & {
+  /** The `value` of the item that was chosen. */
+  onSelect?: (value: string) => void;
+  /** An item closes the menu. True when not said. */
+  closeOnSelect?: bool;
+  /** Down goes from the last item to the first. True when not said. */
+  loop?: bool;
+};
+
+const Root = component<MenuRootProps>(
+  ({ props, slots, onUnmounted }) => {
+    const o = new Opening(
+      props.defaultOpen ?? false,
+      () => props.model,
+      (open) => {
+        props.onOpenChange?.(open);
+      },
+    );
+    const level = new Level(o, null, inject(LATER));
+    defineProvide(useMenu, () => level);
+    level.chose = (value) => {
+      props.onSelect?.(value);
+    };
+    o.layer.leave = (why, e) => o.leave(
+      why,
+      e,
+      why === "escape" ? props.onEscapeKeyDown : props.onInteractOutside,
+    );
+    onUnmounted(() => {
+      level.end();
+    });
+    return () => {
+      [level.loop, level.closeOnSelect] = [props.loop ?? true, props.closeOnSelect ?? true];
+      o.goes(props, "bottom-start", 4.0);
+      return slots.default?.();
+    };
+  },
+  { name: "Menu.Root" },
+);
+
+/** Opens it below; Down and Up open it too, at the first item or the last. */
+const Trigger = component<ButtonProps>(
+  ({ props, slots }) => {
+    const level = useMenu();
+    const o = level.opening;
+    const press = (e: UiEvent) => {
+      level.besideTrigger();
+      // By a key (no clicks) it goes on with keys.
+      o.layer.focus = e.clicks === 0 ? "first" : "self";
+      o.open = !o.open;
+    };
+    const key = (e: UiEvent) => {
+      if (e.key === Key.Down || e.key === Key.Up) {
+        level.besideTrigger();
+        level.enter(e.key === Key.Up);
+        e.stop();
+      }
+    };
+    return () => button(props, slots.default?.(), press, o.trigger, key);
+  },
+  { name: "Menu.Trigger" },
+);
+
+/** The right button on it opens the menu there. */
+const ContextTrigger = component<PartProps>(
+  ({ props, slots }) => {
+    const level = useMenu();
+    const layer = level.opening.layer;
+    const open = (e: UiEvent) => {
+      layer.anchor = null;
+      layer.at = { x: e.x, y: e.y, width: 0.0, height: 0.0 };
+      layer.focus = "self";
+      elements.dirty = true;
+      level.closeSub?.();
+      // It may be there still: the press that led to this closed it, and nothing was rendered since.
+      level.popup.current?.focus();
+      level.opening.open = true;
+      e.stop();
+    };
+    return () => (
+      <view label={props.label} style={props.style} onContextMenu={open}>
+        {slots.default?.()}
+      </view>
+    );
+  },
+  { name: "Menu.ContextTrigger" },
+);
+
+/** The items, while it is open. A long menu with `scroll: "y"` scrolls when the window is too small for it. */
+const Popup = component<PartProps>(
+  ({ props, slots }) => {
+    const level = useMenu();
+    const o = level.opening;
+    return () => o.open ? (
+      <view
+        ref={level.popup}
+        layer={o.layer}
+        role="menu"
+        label={props.label}
+        style={props.style}
+        onKey={(e) => {
+          level.key(e);
+        }}
+        onPointerEnter={() => {
+          // It is where the pointer was heading.
+          level.up?.settle();
+        }}
+        onPointerLeave={() => {
+          if (level.closeSub === null) {
+            level.popup.current?.focus();
+          }
+        }}
+      >
+        {slots.default?.()}
+      </view>
+    ) : null;
+  },
+  { name: "Menu.Popup" },
+);
+
+export type MenuItemProps = PartProps & {
+  /** For the root's `onSelect`. */
+  value?: string;
+  onSelect?: () => void;
+  disabled?: bool;
+  /** This one closes the menu, or doesn't, whatever the root says. */
+  closeOnSelect?: bool;
+};
+
+/** The one with the focus is what Enter, Space and a click choose: `focus` in its style shows it. */
+const Item = component<MenuItemProps>(
+  ({ props, slots }) => {
+    const level = useMenu();
+    const me = ref<UiElement>();
+    return () => (
+      <view
+        ref={me}
+        role="menuitem"
+        label={props.label}
+        style={props.style}
+        disabled={props.disabled}
+        onFocus={() => {
+          level.active = me.current?.place ?? null;
+        }}
+        onBlur={() => {
+          level.active = null;
+        }}
+        onPointerMove={() => {
+          over(level, me);
+          if (level.closeSub !== null) {
+            level.soon(CLOSES, () => {
+              level.closeSub?.();
+            });
+          }
+        }}
+        onPress={() => {
+          level.choose(props.value, props.closeOnSelect ?? level.closeOnSelect);
+          level.opening.try(() => {
+            props.onSelect?.();
+          });
+        }}
+      >
+        {slots.default?.()}
+      </view>
+    );
+  },
+  { name: "Menu.Item" },
+);
+
+/** The pointer moved on it: not that it came under a resting one, as when keys scroll the menu. */
+function over(level: Level, me: Ref<UiElement>): void {
+  if (level.active === null || level.active !== me.current?.place) {
+    me.current?.focus({ focusVisible: true });
+  }
+}
+
+/** A menu in a menu, around its `SubTrigger` and `SubPopup`. */
+const Sub = component<Define.Model<bool> & OpenProps & BesideProps>(
+  ({ props, slots, onUnmounted }) => {
+    const up = useMenu();
+    const close = () => {
+      level.opening.open = false;
+    };
+    const o = new Opening(
+      props.defaultOpen ?? false,
+      () => props.model,
+      (open) => {
+        up.settle();
+        if (open) {
+          up.closeSub?.();
+          up.closeSub = close;
+        } else {
+          up.closeSub = null;
+        }
+        props.onOpenChange?.(open);
+      },
+    );
+    const level = new Level(o, up, inject(LATER));
+    defineProvide(useMenu, () => level);
+    o.layer.leave = (why, e) => o.leave(why, e, undefined);
+    onUnmounted(() => {
+      if (o.open) {
+        up.closeSub = null;
+      }
+      level.end();
+    });
+    return () => {
+      [level.loop, level.closeOnSelect] = [up.loop, up.closeOnSelect];
+      o.goes(props, "right-start", 0.0);
+      return slots.default?.();
+    };
+  },
+  { name: "Menu.Sub" },
+);
+
+/** The item that opens it: Right, Enter, a click, or the pointer after a moment. */
+const SubTrigger = component<PartProps & { disabled?: bool }>(
+  ({ props, slots }) => {
+    const level = useMenu();
+    const [o, up] = [level.opening, level.up!];
+    return () => (
+      <view
+        ref={o.trigger}
+        role="menuitem"
+        label={props.label}
+        style={props.style}
+        disabled={props.disabled}
+        onFocus={() => {
+          up.active = o.trigger.current?.place ?? null;
+        }}
+        onBlur={() => {
+          up.active = null;
+        }}
+        onPointerMove={() => {
+          over(up, o.trigger);
+          if (o.open) {
+            up.settle();
+          } else {
+            up.soon(OPENS, () => {
+              o.layer.focus = "none";
+              o.open = true;
+            });
+          }
+        }}
+        onPress={() => {
+          level.enter();
+        }}
+        onKey={(e) => {
+          if (e.key === Key.Right) {
+            level.enter();
+            e.stop();
+          }
+        }}
+      >
+        {slots.default?.()}
+      </view>
+    );
+  },
+  { name: "Menu.SubTrigger" },
+);
+
+/**
+ * A list of things to do:
+ *
+ * ```tsx
+ * <Menu.Root onSelect={(what) => act(what)}>
+ *   <Menu.Trigger>Actions</Menu.Trigger>
+ *   <Menu.Popup style={panel}>
+ *     <Menu.Item value="rename" style={item}>Rename</Menu.Item>
+ *     <Menu.Sub>
+ *       <Menu.SubTrigger style={item}>Share</Menu.SubTrigger>
+ *       <Menu.SubPopup style={panel}>
+ *         <Menu.Item value="email" style={item}>Email</Menu.Item>
+ *       </Menu.SubPopup>
+ *     </Menu.Sub>
+ *   </Menu.Popup>
+ * </Menu.Root>
+ * ```
+ *
+ * With `Menu.ContextTrigger` around something, the right button opens it there. The arrows, Home and End move,
+ * Enter and Space choose, Left and Escape go back a menu, a press outside and Tab close them all.
+ */
+export const Menu = {
+  Root,
+  Trigger,
+  ContextTrigger,
+  Popup,
+  Item,
+  Sub,
+  SubTrigger,
+  SubPopup: Popup,
+};

@@ -41,3 +41,21 @@ reached and used by keyboard, and motion never stutters.
   A row's height is known once it was seen; until then it counts as the mean of the others. Which rows exist is
   worked out after each layout and laid out again in the same frame, so there are no blank rows. The rows a few
   beyond those seen are made ahead; after a jump they wait for the next frame.
+
+## Layers: what was decided (task 7)
+
+- **`<view layer={…}>`** is all core has for them: such an element stays where it is written (its styles, providers
+  and `onKey` around it are those of that place), takes no room there, and is laid out alone, painted above
+  everything and hit first. Pointer events stop at it; keys go on to what it is written in.
+- `Popover`, `Dialog`, `Tooltip` and `Menu` are made of that, with the parts and props of SignalX's headless
+  library (`Root`, `Trigger`, `Popup`, `placement`, `onOpenChange`, …). They have no looks of their own.
+- **The place** is worked out after every layout and scroll, without a render. A popup that doesn't fit goes to
+  the side with more room, then along its anchor into the window, and is never larger than the room there is.
+  With less than 48 points on both sides it goes over its anchor.
+- It isn't seen while its anchor is scrolled out of sight, and closes when that is gone or hidden.
+- **Closing** goes from the inside out. One Escape closes one layer. A press outside closes all it is outside of,
+  and is a press there too; beside a modal dialog it closes only what is open in the dialog, or else the dialog.
+- **The focus** goes to the first element in it (a tooltip never takes it), and back to where it was if it was
+  still in there. The highlight of a menu's item is the focus, for keys and pointer alike.
+- Not there: arrows on popups (they want transforms, task 8), typing to find an item, choosing from a menu with
+  the button held down, and a safe triangle on the way to a menu in a menu: that one closes after 0.3 s instead.

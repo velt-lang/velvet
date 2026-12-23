@@ -5,11 +5,12 @@ import { flush, provide, scope, Scope } from "veltui-reactive";
 import { layout, NONE } from "veltui-layout";
 import { Scene } from "veltui-scene";
 import { Cursor, Key, Mods } from "veltui-platform";
-import { around, bubble, call } from "./dispatch";
-import { BLUR, elements, FOCUS, KEY, PRESS, WHEEL } from "./element";
+import { around, aroundIn, bubble, call } from "./dispatch";
+import { BLUR, elements, FOCUS, FOCUS_IN, FOCUS_OUT, KEY, PRESS, WHEEL } from "./element";
 import { PointerButton, UiEvent } from "./event";
 import { Focus } from "./focus";
-import { hit } from "./hit";
+import { Later, LATER } from "./later";
+import { Layers } from "./layers";
 import { Mounts, MOUNTS } from "./mount";
 import { Render } from "./component";
 import { BLOCK, Edges, lastOf } from "./extent";
@@ -36,8 +37,10 @@ export class Stage {
   #height: f64;
   #scale: f64;
   #focus: Focus;
+  #layers: Layers;
   #pointer: Pointer;
   #scrolling: Scrolling;
+  #later: Later = new Later();
   /** How many elements the last frame painted, and (counted on) how many it looked at for that (tests, tools). */
   painted: i64 = 0;
   looked: i64 = 0;
@@ -52,14 +55,20 @@ export class Stage {
     this.#scope = scope();
     this.root = elements.create(false);
     elements.setStyle(this.root, {});
-    this.#focus = new Focus(this.root, (p, inside) => {
-      call(p, inside ? FOCUS : BLUR, new UiEvent());
+    this.#focus = new Focus(this.root, (p, inside, shows) => {
+      const e = new UiEvent();
+      e.focusVisible = shows;
+      const on = around(p.id);
+      call(p, inside ? FOCUS : BLUR, e);
+      bubble(on, inside ? FOCUS_IN : FOCUS_OUT, e);
     });
-    this.#pointer = new Pointer(this.root, this.#focus);
+    this.#layers = new Layers(this.root, this.#focus);
+    this.#pointer = new Pointer(this.root, this.#focus, this.#layers);
     this.#scrolling = new Scrolling(this.root);
-    const mounts = this.#mounts;
+    const [mounts, later] = [this.#mounts, this.#later];
     this.#app = this.#scope.run(() => {
       provide(MOUNTS, mounts);
+      provide(LATER, later);
       return renderer.root(app);
     });
     elements.place(this.root, this.#app);
@@ -82,18 +91,33 @@ export class Stage {
 
   /** Brings the elements up to date; true when a frame is due. */
   update(): bool {
-    flush();
+    this.#flush();
     // The clock is read once: "now" is the past at the second look.
-    const now = this.clock();
+    const now = this.#now();
     return elements.dirty || now >= this.#dueAt(now);
+  }
+
+  /** The time, for what handlers do later too. */
+  #now(): f64 {
+    this.#later.now = this.clock();
+    return this.#later.now;
+  }
+
+  /** Renders what changed, and sees to the layers that opened or closed with it. */
+  #flush(): void {
+    flush();
+    for (let i = 0; i < MOST_ROUNDS && this.#layers.sync(); i++) {
+      flush();
+    }
   }
 
   /** Lays the elements out and fills `scene` with what they show. */
   frame(): void {
-    const now = this.clock();
+    const now = this.#now();
+    this.#later.tick(now);
     this.#pointer.tick(now);
     this.#scrolling.swing(now);
-    flush();
+    this.#flush();
     this.#place();
     // What a component does once it has its place may change the layout, or show further ones.
     while (this.#mounts.run()) {
@@ -103,7 +127,7 @@ export class Stage {
     if (wanted !== null && (!elements.alive(wanted) || this.#focus.has(wanted.id))) {
       elements.wanted = null;
       if (elements.alive(wanted)) {
-        this.#focus.set(wanted.id);
+        this.#focus.set(wanted.id, elements.wantedShows ?? undefined);
         this.#reveal();
         this.#again();
       }
@@ -116,12 +140,18 @@ export class Stage {
     this.painted = 0;
     this.scene.begin(this.#width, this.#height, this.#scale);
     this.#paint(this.root, 0.0, 0.0, now);
+    for (const { id, layer } of this.#layers.shown) {
+      if (layer.modal) {
+        this.scene.rect(0.0, 0.0, this.#width, this.#height, layer.backdrop);
+      }
+      this.#paint(id, 0.0, 0.0, now);
+    }
     this.#scrolling.keep();
   }
 
   /** What a handler changed shows in this frame. */
   #again(): void {
-    flush();
+    this.#flush();
     if (elements.dirty) {
       this.#place();
     }
@@ -131,12 +161,14 @@ export class Stage {
   #place(): void {
     for (let i = 0; i < MOST_ROUNDS; i++) {
       this.#layout();
-      const again = this.#scrolling.settle(this.clock(), this.#focus.id);
+      const [now, focused] = [this.#now(), this.#focus.id];
+      const again = this.#scrolling.settle(now, focused);
       elements.dirty = false;
-      if (!again) {
+      // What they are beside may have been scrolled now, and what is in them laid out anew.
+      if (!again && !this.#layLayers()) {
         return;
       }
-      flush();
+      this.#flush();
     }
   }
 
@@ -150,12 +182,12 @@ export class Stage {
   }
 
   #layout(): void {
-    layout(elements.tree, this.root, this.#width, this.#height, (id, width) => {
-      // 0 asks how narrow it can be.
-      const t = elements.shaped(id, width > 0.0 ? width : elements.narrowest(id));
-      elements.tree.baseline[id] = t.baseline;
-      return [Math.ceil(t.width), t.height];
-    });
+    layout(elements.tree, this.root, this.#width, this.#height, measure);
+    const _ = this.#layLayers();
+  }
+
+  #layLayers(): bool {
+    return this.#layers.lay(this.#width, this.#height, this.#scale, measure);
   }
 
   #paint(id: i32, x: f64, y: f64, now: f64): void {
@@ -201,7 +233,9 @@ export class Stage {
     const blocks = elements.extents.blocks(id);
     if (blocks === null) {
       for (let c = t.first[id]; c !== NONE; c = t.next[c]) {
-        this.#paint(c, x, y, now);
+        if (!t.lifted[c]) {
+          this.#paint(c, x, y, now);
+        }
       }
       return;
     }
@@ -209,7 +243,9 @@ export class Stage {
     for (let b: i64 = 0; b < blocks.edges.length; b++) {
       if (this.#seen(blocks.edges[b], x, y)) {
         for (let i = b * BLOCK; i < lastOf(blocks, b); i++) {
-          this.#paint(all[i], x, y, now);
+          if (!t.lifted[all[i]]) {
+            this.#paint(all[i], x, y, now);
+          }
         }
       }
     }
@@ -225,7 +261,12 @@ export class Stage {
 
   /** The front-most element at a place, NONE when there is none. */
   hit(x: f64, y: f64): i32 {
-    return hit(this.root, x, y);
+    return this.#layers.hit(x, y);
+  }
+
+  /** The element with the focus, or NONE. */
+  get focused(): i32 {
+    return this.#focus.id;
   }
 
   /** The pointer's shape now. */
@@ -238,27 +279,31 @@ export class Stage {
    * `update` is true from then on, until `frame`.
    */
   get due(): f64 {
-    return this.#dueAt(this.clock());
+    const now = this.#now();
+    return this.#dueAt(now);
   }
 
   #dueAt(now: f64): f64 {
-    return Math.min(this.#pointer.due, this.#scrolling.due(now));
+    return Math.min(this.#later.due, Math.min(this.#pointer.due, this.#scrolling.due(now)));
   }
 
   pointerMoved(x: f64, y: f64, mods: i32): void {
-    if (this.#scrolling.moved(this.#pointer.at(x, y), x, y, this.clock())) {
+    const now = this.#now();
+    if (this.#scrolling.moved(this.#pointer.at(x, y), x, y, now)) {
       return;
     }
     this.#pointer.moved(x, y, mods);
   }
 
   pointerLeft(): void {
-    this.#scrolling.left(this.clock());
+    const now = this.#now();
+    this.#scrolling.left(now);
     this.#pointer.left();
   }
 
   /** The wheel or the trackpad: `onWheel` hears of it, then something scrolls. */
   scrolled(e: Wheel): void {
+    const now = this.#now();
     if (e.phase === "begin" || e.phase === "wheel") {
       // The window may have come up under a pointer that never moved in it.
       this.#pointer.moved(e.x, e.y, e.mods);
@@ -273,7 +318,7 @@ export class Stage {
         return;
       }
     }
-    if (this.#scrolling.wheel(on, e, this.clock())) {
+    if (this.#scrolling.wheel(on, e, now)) {
       this.#pointer.scrolled();
     }
   }
@@ -287,7 +332,14 @@ export class Stage {
     button: i32 = PointerButton.Main,
     clicks: i32 = 1,
   ): void {
-    const now = this.clock();
+    const now = this.#now();
+    if (down) {
+      const press = new UiEvent();
+      [press.x, press.y, press.mods, press.button] = [x, y, mods, button];
+      if (this.#layers.pressed(press)) {
+        return;
+      }
+    }
     if (button === PointerButton.Main) {
       const on = this.#pointer.at(x, y);
       if (this.#scrolling.button(down, on, x, y, mods, now)) {
@@ -303,9 +355,11 @@ export class Stage {
   /**
    * A key went down: to the focused element and those around it, or to the app's first. If none stops it,
    * Tab moves the focus, Enter and Space press what has it, and arrows, Page Up and Down, Home and End
-   * scroll. Escape first of all ends a drag.
+   * scroll. Escape first of all ends a drag, and closes a layer when none stops it.
    */
   keyDown(key: i32, repeat: bool, mods: i32): void {
+    const now = this.#now();
+    this.#focus.keyed();
     if (key === Key.Escape && this.#pointer.cancel()) {
       return;
     }
@@ -319,10 +373,17 @@ export class Stage {
     while (first !== NONE && t.contents[first]) {
       first = t.first[first];
     }
-    const focused = this.#focus.id;
-    bubble(around(focused !== NONE ? focused : first), KEY, e);
+    const [focused, modal] = [this.#focus.id, this.#layers.modal];
+    bubble(around(focused !== NONE ? focused : modal !== NONE ? modal : first), KEY, e);
     if (e.stopped) {
       return;
+    }
+    if (key === Key.Escape) {
+      const leave = new UiEvent();
+      [leave.key, leave.mods] = [key, mods];
+      if (this.#layers.escape(leave)) {
+        return;
+      }
     }
     if (key === Key.Tab) {
       this.#focus.move((mods & Mods.Shift) !== 0);
@@ -330,9 +391,9 @@ export class Stage {
     } else if (!repeat && focused !== NONE && PRESSING.includes(key)) {
       const press = new UiEvent();
       press.mods = mods;
-      bubble(around(focused), PRESS, press);
+      bubble(aroundIn(focused), PRESS, press);
     } else {
-      const _ = this.#scrolling.key(focused, key, mods, this.clock());
+      const _ = this.#scrolling.key(focused, key, mods, now);
     }
   }
 
@@ -352,4 +413,11 @@ export class Stage {
       throw failed;
     }
   }
+}
+
+/** A text's size in `width`; 0 asks how narrow it can be. */
+function measure(id: i32, width: f64): [f64, f64] {
+  const t = elements.shaped(id, width > 0.0 ? width : elements.narrowest(id));
+  elements.tree.baseline[id] = t.baseline;
+  return [Math.ceil(t.width), t.height];
 }
