@@ -9,8 +9,15 @@ export type Picture = { width: i64; height: i64; pixels: u8[] };
 
 /** A part of a pixel may differ by this much: GPUs round differently. */
 const NEAR: i64 = 3;
-/** With `VELVET_PICTURES`, one pixel of so many may differ by more: where two edges meet they round apart. */
+/**
+ * In a picture another machine made, an edge may lie a part of a pixel beside where it was: a pixel is near enough when
+ * each part of it is between the least and the greatest of the 3 x 3 kept ones around it, give or take this.
+ */
+const EDGE: i64 = 12;
+/** One pixel of so many may differ by more there, if none of them touch: where two edges meet they round apart. */
 const FEW: i64 = 5000;
+/** And so many of a hundred may differ at all: a picture moved by a pixel is all edges, each of them near enough. */
+const MOST: i64 = 2;
 
 /**
  * Where the machine keeps pictures of its own (`VELVET_PICTURES=linux`, which scripts/env.sh sets where they
@@ -25,8 +32,9 @@ function own(path: string): string {
  * "" when `p` looks like the PNG at `path`, else what is wrong; the picture is then kept beside it as
  * `<path>.new.png`. `expect(await golden(…)).toBe("")`.
  *
- * With `VELVET_PICTURES` the machine's own picture counts, if there is one, and is as strict; without one, a few
- * pixels of the common one may differ. Make one only where the picture must be another: other fonts, another filter.
+ * With `VELVET_PICTURES` the machine's own picture counts, if there is one, and is as strict; without one, the common one
+ * does, whose edges may lie a little beside (`beside`). Make one only where the picture must be another: other fonts,
+ * another filter.
  *
  * With `VELVET_GOLDEN=write` one that is missing or looks different is kept as the new one. That is no pass, as nothing
  * was compared: the next run, with or without it, does that. What looks right already is left as it is.
@@ -34,9 +42,9 @@ function own(path: string): string {
 export async function golden(path: string, p: Picture): Promise<string> {
   const mine = own(path);
   const kept = mine !== "" && existsSync(mine) ? mine : path;
-  const few = mine !== "" && kept === path ? p.width * p.height / FEW : 0;
+  const common = mine !== "" && kept === path;
   const there = existsSync(kept);
-  const wrong = there ? compare(decodePng(readFileBytesSync(kept)), p, few) : "there was none";
+  const wrong = there ? compare(decodePng(readFileBytesSync(kept)), p, common) : "there was none";
   if (wrong === "") {
     return "";
   }
@@ -59,24 +67,90 @@ async function write(path: string, bytes: u8[]): Promise<void> {
   await f.close();
 }
 
-/** `few`: so many pixels may differ. */
-function compare(a: Picture, b: Picture, few: i64): string {
+/** `common`: another machine made `a`. */
+function compare(a: Picture, b: Picture, common: bool): string {
   if (a.width !== b.width || a.height !== b.height) {
     return `${b.width}x${b.height}, was ${a.width}x${a.height}`;
   }
-  let [count, x, y]: [i64, i64, i64] = [0, 0, 0];
+  let [count, first]: [i64, i64] = [0, 0];
   for (let i: i64 = 0; i < a.width * a.height; i++) {
-    for (let k: i64 = 0; k < 4; k++) {
-      const d = (a.pixels[i * 4 + k] as i64) - (b.pixels[i * 4 + k] as i64);
-      if (d > NEAR || d < -NEAR) {
-        if (count === 0) {
-          x = i % a.width;
-          y = i / a.width;
-        }
-        count += 1;
-        break;
-      }
+    if (differs(a, b, i)) {
+      first = count === 0 ? i : first;
+      count += 1;
     }
   }
-  return count <= few ? "" : `${count} pixels differ, the first at ${x},${y}`;
+  if (count === 0) {
+    return "";
+  }
+  return common ? beside(a, b, count) : `${count} pixels differ, the first at ${place(a, first)}`;
+}
+
+function differs(a: Picture, b: Picture, i: i64): bool {
+  for (let k: i64 = 0; k < 4; k++) {
+    const d = (a.pixels[i * 4 + k] as i64) - (b.pixels[i * 4 + k] as i64);
+    if (d > NEAR || d < -NEAR) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function place(p: Picture, i: i64): string {
+  return `${i % p.width},${i / p.width}`;
+}
+
+/** "" when the `count` pixels of `b` that differ do so as edges drawn by another GPU, else each limit they break. */
+function beside(a: Picture, b: Picture, count: i64): string {
+  const [w, all] = [a.width, a.width * a.height];
+  const far = new Array<bool>(all).fill(false);
+  let [many, first, touch]: [i64, i64, i64] = [0, 0, -1];
+  for (let i: i64 = 0; i < all; i++) {
+    if (!differs(a, b, i) || onEdge(a, b, i)) {
+      continue;
+    }
+    first = many === 0 ? i : first;
+    many += 1;
+    far[i] = true;
+    const [left, right] = [i % w > 0, i % w < w - 1];
+    const meets =
+      (left && far[i - 1]) ||
+      (i >= w && (far[i - w] || (left && far[i - w - 1]) || (right && far[i - w + 1])));
+    touch = meets && touch < 0 ? i : touch;
+  }
+  const wrong: string[] = [];
+  if (count * 100 > all * MOST) {
+    const share = (count as f64) * 100.0 / (all as f64);
+    wrong.push(`${count} pixels differ, ${share.toFixed(2)}% where ${MOST}% may`);
+  }
+  if (many > all / FEW) {
+    wrong.push(
+      `${many} pixels differ by more than an edge may, where ${all / FEW} may, the first at ${place(a, first)}`,
+    );
+  }
+  if (touch >= 0) {
+    wrong.push(`two pixels that differ by more than an edge may touch, at ${place(a, touch)}`);
+  }
+  return wrong.join("; ");
+}
+
+/** Whether pixel `i` of `b` is one that an edge in `a` could make, had it lain a little beside. */
+function onEdge(a: Picture, b: Picture, i: i64): bool {
+  const [x, y] = [i % a.width, i / a.width];
+  for (let k: i64 = 0; k < 4; k++) {
+    let [least, most]: [i64, i64] = [255, 0];
+    for (let v = y - 1; v <= y + 1; v++) {
+      for (let u = x - 1; u <= x + 1; u++) {
+        if (u >= 0 && u < a.width && v >= 0 && v < a.height) {
+          const near = a.pixels[(v * a.width + u) * 4 + k] as i64;
+          least = near < least ? near : least;
+          most = near > most ? near : most;
+        }
+      }
+    }
+    const is = b.pixels[i * 4 + k] as i64;
+    if (is < least - EDGE || is > most + EDGE) {
+      return false;
+    }
+  }
+  return true;
 }
