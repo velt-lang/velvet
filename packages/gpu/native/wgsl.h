@@ -28,6 +28,9 @@ typedef struct {
   char error[512]; // "" when there is none; as naga says it, with its place
 } wgsl;
 
+// Whether something in `text` is nested so deep (brackets, a long sum, `else if` after `else if`) that what
+// goes down into it by calling itself runs out of stack. Gives the place where it gets too deep.
+int32_t wgsl_deep(const char *text, size_t length, int32_t *line, int32_t *column);
 wgsl *wgsl_read(const char *text, size_t length);
 void wgsl_free(wgsl *w);
 // Marks what the entry point uses, itself or through what it calls. 0: there is no such entry point.

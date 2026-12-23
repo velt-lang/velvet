@@ -4,7 +4,8 @@ import { Ptr } from "velt/ffi";
 import * as c from "./native";
 import { failure, openGpu } from "./device";
 import { Read } from "./read";
-import { Format, pixelBytes, Shape } from "./types";
+import { name } from "./timing";
+import { Compare, Format, pixelBytes, Shape } from "./types";
 
 /**
  * What `Texture.make` makes. `use`: `TextureUse` values joined with `|`. `samples`: 4 draws antialiased
@@ -12,6 +13,8 @@ import { Format, pixelBytes, Shape } from "./types";
  * 0 for all there can be (`generateMips` fills them).
  */
 export type TextureOptions = {
+  /** What captures and errors call it. */
+  name?: string;
   width: i32;
   height: i32;
   format: i32;
@@ -27,12 +30,23 @@ export type TextureOptions = {
 /** A part of a texture (`Texture.view`): `mips` levels from `mip`, `layers` layers from `layer`. */
 export type ViewOptions = { mip?: i32; mips?: i32; layer?: i32; layers?: i32; shape?: i32 };
 
+/** A surface's frame, from `acquire` until it is shown or given back (this package only). */
+export class Frame {
+  over: bool = false;
+  /** What was being recorded (`vgpu_recording`) when a pass last drew into it. */
+  recorded: i32 = 0;
+}
+
 /**
  * An image the GPU samples or draws into. With several levels or layers, a shader sees them all; what
  * draws, writes or reads takes the first level of the first layer: `view` gives the others.
  */
 export class Texture {
   #ptr: Ptr<c.vgpu_texture> | null;
+  /** Of a surface's frame, and of its views. */
+  readonly #frame: Frame | null;
+  /** The frame itself, not a view of it. */
+  #lent: bool = false;
   readonly width: i32;
   readonly height: i32;
   readonly format: i32;
@@ -46,8 +60,10 @@ export class Texture {
     format: i32,
     mips: i32 = 1,
     layers: i32 = 1,
+    frame: Frame | null = null,
   ) {
     this.#ptr = ptr;
+    this.#frame = frame;
     this.width = width;
     this.height = height;
     this.format = format;
@@ -77,6 +93,7 @@ export class Texture {
       layers,
       shape,
     };
+    name(options.name);
     // SAFETY: the device is open.
     const p = unsafe { c.vgpu_texture_new(desc) };
     if (p === null) {
@@ -86,8 +103,15 @@ export class Texture {
   }
 
   /** A surface's frame (this package only). */
-  static frame(p: Ptr<c.vgpu_texture>, width: i32, height: i32, format: i32): Texture {
-    return new Texture(p, width, height, format);
+  static frame(p: Ptr<c.vgpu_texture>, width: i32, height: i32, format: i32, of: Frame): Texture {
+    const t = new Texture(p, width, height, format, 1, 1, of);
+    t.#lent = true;
+    return t;
+  }
+
+  /** The frame it is or shows, if it is a surface's (this package only). */
+  get frame(): Frame | null {
+    return this.#frame;
   }
 
   /**
@@ -98,10 +122,10 @@ export class Texture {
   view(options: ViewOptions): Texture {
     const [mip, layer] = [options.mip ?? 0, options.layer ?? 0];
     const [mips, layers] = [options.mips ?? 1, options.layers ?? 1];
-    if (mip < 0 || mips < 1 || mip + mips > this.mips) {
+    if (mip < 0 || mips < 1 || mips > this.mips - mip) {
       throw new RangeError(`gpu: ${mips} levels from ${mip} of ${this.mips}`);
     }
-    if (layer < 0 || layers < 1 || layer + layers > this.layers) {
+    if (layer < 0 || layers < 1 || layers > this.layers - layer) {
       throw new RangeError(`gpu: ${layers} layers from ${layer} of ${this.layers}`);
     }
     const shape = options.shape ?? (layers > 1 ? Shape.Array : Shape.Flat);
@@ -112,7 +136,7 @@ export class Texture {
       throw failure("no view of the texture");
     }
     const [w, h] = [half(this.width, mip), half(this.height, mip)];
-    return new Texture(v, w, h, this.format, mips, layers);
+    return new Texture(v, w, h, this.format, mips, layers, this.#frame);
   }
 
   /** Bytes a pixel takes. */
@@ -145,7 +169,8 @@ export class Texture {
 
   #fits(x: i32, y: i32, w: i32, h: i32, bytes: i64): i32 {
     const row = (w as i64) * this.pixelBytes;
-    if (x < 0 || y < 0 || w < 1 || h < 1 || x + w > this.width || y + h > this.height) {
+    const inside = x >= 0 && y >= 0 && w >= 1 && h >= 1;
+    if (!inside || w > this.width - x || h > this.height - y) {
       throw new RangeError(`gpu: ${w}x${h} at ${x},${y} of ${this.width}x${this.height}`);
     }
     if (bytes < row * (h as i64)) {
@@ -220,14 +245,18 @@ export class Texture {
     if (p === null) {
       throw new Error("gpu: the texture is disposed");
     }
+    if (this.#frame !== null && this.#frame.over) {
+      throw new Error("gpu: the frame is over: the surface's acquire() gives the next one");
+    }
     return p;
   }
 
   dispose(): void {
     const p = this.#ptr;
     this.#ptr = null;
-    if (p !== null) {
-      // SAFETY: live until now, and forgotten; a surface's frame is left to its surface.
+    // A frame itself is its surface's, which may be gone.
+    if (p !== null && !this.#lent) {
+      // SAFETY: live until now, and forgotten.
       unsafe {
         c.vgpu_texture_free(p);
       }
@@ -270,6 +299,9 @@ export class Sampler {
   constructor(options: SamplerOptions = {}) {
     openGpu();
     const compare = options.compare;
+    if (compare !== undefined && (compare < Compare.Always || compare > Compare.Never)) {
+      throw new RangeError(`gpu: no sampler: ${compare} is no Compare`);
+    }
     const desc: c.vgpu_sampler_desc = {
       linear: options.linear ?? true ? 1 : 0,
       repeat: options.repeat ?? false ? 1 : 0,

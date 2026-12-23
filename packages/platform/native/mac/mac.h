@@ -50,6 +50,8 @@ struct vui_window {
   VuiView *view;
   id delegate;
   CADisplayLink *link;
+  double asked_at;  // when a frame was asked for (CACurrentMediaTime); see `watch`
+  int watched;
   int resizing;
   // Its place as last told to the program.
   double x, y;

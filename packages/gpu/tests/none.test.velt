@@ -1,5 +1,6 @@
 // gpu with VELTUI_GPU=none: no library and no GPU, every mistake a GPU would refuse is refused, what was
 // asked is written down, and nothing can be read back. Runs so whatever the other tests run with.
+import { vgpu_buffer_read_start, vgpu_read_free } from "../src/native";
 import {
   adapterName,
   Buffer,
@@ -9,6 +10,8 @@ import {
   DeviceLostError,
   errorCount,
   Format,
+  generateMips,
+  gpuLost,
   gpuMemory,
   hasGpu,
   lastError,
@@ -22,8 +25,10 @@ import {
   Shape,
   submit,
   takeGpuCalls,
+  takeGpuTimes,
   Texture,
   TextureUse,
+  timeGpu,
   waitForGpu,
 } from "../src/lib";
 import { setEnv } from "velt/process";
@@ -70,6 +75,23 @@ describe("no GPU", () => {
     expect(errorCount()).toBe(0);
   });
 
+  it("writes down names, and has no clock", () => {
+    expect(timeGpu(true)).toBe(false);
+    takeGpuCalls();
+    const [name, format, use] = ["map", Format.Rgba8, TextureUse.Target];
+    const color = Texture.make({ name, width: 8, height: 4, format, use });
+    new Buffer(16, BufferUse.Storage, "view");
+    Pipeline.compute("@compute @workgroup_size(1) fn main() {}", "main", "sum.wgsl");
+    new Pass({ name: "shadows", color }).end();
+    new ComputePass("sum").end();
+    submit();
+    expect(takeGpuCalls().join("; ")).toBe(
+      "texture 8x4 rgba8 map; buffer 16 view; pipeline main sum.wgsl; pass 8x4 shadows; end; " +
+        "compute sum; end; submit",
+    );
+    expect(takeGpuTimes().length).toBe(0);
+  });
+
   it("never gives contents, at once or later", async () => {
     const b = new Buffer(16, BufferUse.Storage | BufferUse.Read);
     b.write([1.0]);
@@ -109,7 +131,7 @@ describe("no GPU", () => {
       return "nothing";
     };
     expect(at("const A = 1;\nfn f() { let x = (1; }")).toContain("a.wgsl:2:22");
-    expect(at("// {\n/* { /* */ */ fn main() { {")).toContain("a.wgsl:2:27");
+    expect(at("// {\n/* } /* } */ } */ fn main() { {")).toContain("a.wgsl:2:31");
     expect(at("const A = 1;\n  hello")).toContain("a.wgsl:2:3");
     expect(at("@compute @workgroup_size(1) fn main() {}")).toBe("nothing");
   });
@@ -126,7 +148,38 @@ describe("no GPU", () => {
     expect(lost).toBe(true);
     reopenGpu();
     expect(said(() => b.write([1.0]))).toContain("another device's");
+    const p = pipeline();
+    expect(said(() => p.bind(0, [b, rects()]))).toContain("@binding(0) is another device's");
+    expect(said(() => p.bind(0, [view(), rects()]))).toBe("nothing");
     expect(dropped((_) => {})).toBe("nothing");
+  });
+
+  it("lets go of what the old device was recording and reading", () => {
+    waitForGpu();
+    const { Target } = TextureUse;
+    const start = gpuMemory();
+    const t = Texture.create(8, 8, Format.Rgba8, Target);
+    const old = Texture.create(8, 8, Format.Rgba8, Target);
+    const b = new Buffer(16, BufferUse.Read);
+    // SAFETY: a live buffer of 16 bytes. (`readAsync` looks at once, and here all is done at once.)
+    const read = unsafe { vgpu_buffer_read_start(b.ptr, 0, 16) };
+    if (read === null) {
+      throw new Error("no read");
+    }
+    new Pass({ color: t }).end();
+    loseGpuForTest();
+    t.dispose();
+    b.dispose();
+    // SAFETY: the read begun above, not used after this.
+    unsafe {
+      vgpu_read_free(read);
+    }
+    reopenGpu();
+    // What the old one says when it is asked for something is no loss of the new one.
+    expect(said(() => old.view({}))).toContain("no view");
+    expect(gpuLost()).toBe(false);
+    old.dispose();
+    expect(gpuMemory() - start).toBe(0);
   });
 
   it("counts the memory of what is not freed", () => {
@@ -138,5 +191,25 @@ describe("no GPU", () => {
     expect(gpuMemory() - start).toBe(8000);
     v.dispose();
     expect(gpuMemory() - start).toBe(0);
+    // A cube's own view, the one passes draw into, and all that its levels are made with.
+    const use = TextureUse.Target | TextureUse.Sampled;
+    const cube = Texture.make({
+      width: 8,
+      height: 8,
+      format: Format.Rgba8,
+      use,
+      shape: Shape.Cube,
+      mips: 0,
+    });
+    expect(gpuMemory() - start).toBe((64 + 16 + 4 + 1) * 4 * 6);
+    generateMips(cube);
+    submit();
+    cube.dispose();
+    const b = rects();
+    const p = pipeline().bind(0, [view(), b]);
+    b.dispose();
+    expect(gpuMemory() - start).toBe(80);
+    p.dispose();
+    expect(gpuMemory() - start).toBe(16);
   });
 });

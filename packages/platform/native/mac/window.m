@@ -82,11 +82,34 @@ static void push_size(vui_window *w) {
 
 - (void)frame:(CADisplayLink *)link {
   link.paused = YES;
+  [self frameAt:link.targetTimestamp every:link.duration];
+}
+- (void)frameAt:(double)time every:(double)interval {
   vui_event e = vui_event_of(w, VUI_FRAME);
-  e.x = link.targetTimestamp;
-  e.y = link.duration;
+  e.x = time;
+  e.y = interval;
   vui_push(e);
   vui_turn_now();
+}
+// The display's link is silent while the window is hidden or the display is off. A program that keeps
+// itself up to date by frames would stand still, so one that is this late (s) comes without it.
+static const double LATE = 0.25;
+- (void)watch {
+  w->watched = 1;
+  double left = w->asked_at + LATE - CACurrentMediaTime();
+  // The block keeps the view; a closed window has left it by then.
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(fmax(left, 0.001) * NSEC_PER_SEC)),
+                 dispatch_get_main_queue(), ^{
+                   if (!self->w) return;
+                   self->w->watched = 0;
+                   if (self->w->link.paused) return;
+                   if (CACurrentMediaTime() - self->w->asked_at < LATE) {
+                     [self watch];
+                     return;
+                   }
+                   self->w->link.paused = YES;
+                   [self frameAt:CACurrentMediaTime() every:LATE];
+                 });
 }
 
 - (void)mouse:(NSEvent *)e button:(int)button down:(int)down {
@@ -290,6 +313,11 @@ void vui_window_set_title(vui_window *w, const char *title) {
 double vui_window_width(vui_window *w) { return w->view.bounds.size.width; }
 double vui_window_height(vui_window *w) { return w->view.bounds.size.height; }
 double vui_window_scale(vui_window *w) { return w->window.backingScaleFactor; }
-void vui_window_request_frame(vui_window *w) { w->link.paused = NO; }
+void vui_window_request_frame(vui_window *w) {
+  if (!w->link.paused) return;  // asked already
+  w->link.paused = NO;
+  w->asked_at = CACurrentMediaTime();
+  if (!w->watched) [w->view watch];
+}
 void *vui_window_surface(vui_window *w) { return w->view.layer; }
 int32_t vui_window_resizing(vui_window *w) { return w->resizing; }
