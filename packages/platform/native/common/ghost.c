@@ -15,6 +15,7 @@ static void *surface(vui_window *w) {
   return vui_os_no_surface();
 }
 static void nothing(vui_window *w) { (void)w; }
+static int has_bar(vui_window *w) { return !w->parts; }
 static void show(vui_window *w, int visible) { (void)w; (void)visible; }
 static void close(vui_window *w) { w->key = 0; }
 static void focus(vui_window *w) {
@@ -38,7 +39,8 @@ static void lock(vui_window *w, int on) {
 
 const vui_system vui_ghosts = {.open = open, .close = close, .show = show, .focus = focus, .title = nothing,
                                .size = size, .limits = nothing, .place = place, .full = full, .drag = nothing,
-                               .cursor = nothing, .frame = nothing, .lock = lock, .surface = surface};
+                               .cursor = nothing, .frame = nothing, .lock = lock, .surface = surface,
+                               .has_bar = has_bar, .parts = nothing};
 
 static int ghosts;
 void vui_test_ghosts(int32_t on) {

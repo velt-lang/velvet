@@ -72,6 +72,7 @@ int32_t vui_begin(void) {
   running = 1;
   vui_test_ghosts(0);
   vui_input_begin();
+  vui_wishes_begin();
   vui_os_begin();
   // What an earlier app left unread is not this one's.
   while (vui_next_event().kind != VUI_NONE) {

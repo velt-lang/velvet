@@ -91,6 +91,7 @@ void vui_window_close(vui_window *w) {
   w->on->close(w);
   unlink_window(w);
   vui_forget(w);
+  free(w->parts);
   free(w->title);
   free(w);
 }
@@ -225,8 +226,29 @@ void vui_window_drag(vui_window *w) {
   w->dragged++;
   w->on->drag(w);
 }
-// Neither OS lays a title bar's buttons over the content: the program has all of it.
-double vui_window_title_bar_height(vui_window *w) {
-  (void)w;
-  return 0;
+// The height that the OS's own bar would have, as advice for the program's.
+double vui_window_title_bar_height(vui_window *w) { return w->title_bar == 1 ? 32 : 0; }
+void vui_window_set_title_parts(vui_window *w, const double *buttons, const double *captions, int32_t count) {
+  size_t of_buttons = 12 * sizeof *w->parts, of_captions = 4 * (size_t)count * sizeof *w->parts;
+  free(w->parts);
+  w->parts = malloc(of_buttons + of_captions);
+  memcpy(w->parts, buttons, of_buttons);
+  if (count) memcpy(w->parts + 12, captions, of_captions);
+  w->captions = count;
+  w->on->parts(w);
+}
+int32_t vui_part_at(vui_window *w, double x, double y) {
+  for (int32_t i = 0; w->parts && i < 3 + w->captions; i++) {
+    const double *p = w->parts + 4 * i;
+    if (x >= p[0] && y >= p[1] && x < p[0] + p[2] && y < p[1] + p[3]) return i < 3 ? i + 1 : VUI_CAPTION;
+  }
+  return VUI_BUTTON_NONE;
+}
+void vui_told_maximised(vui_window *w, int on) {
+  if (w->maximised == !!on) return;
+  w->maximised = !!on;
+  vui_event e = vui_event_of(w, VUI_MAXIMISED);
+  e.a = w->maximised;
+  vui_push(e);
+  vui_wake(NULL);
 }

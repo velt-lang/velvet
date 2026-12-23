@@ -1,0 +1,175 @@
+// core (internal): `Look`, how an element is shown beside where it is laid out: moved, turned, scaled, faded,
+// blurred. Few elements have one. Changing it takes no layout, and mostly no painting either: the scene keeps what
+// was painted, and is told where it is now (stage.velt `#patch`).
+
+import { Clip, Matrix, transform } from "velvet-scene";
+import { Spring } from "./spring";
+import { Length, Style } from "./style";
+
+/** What changes again within so many seconds is in motion: it is painted for that until it rests. */
+export const CALM: f64 = 0.1;
+
+export class Look {
+  /** Moved by points, and by shares of its own size. */
+  x: f64 = 0.0;
+  y: f64 = 0.0;
+  shareX: f64 = 0.0;
+  shareY: f64 = 0.0;
+  scaleX: f64 = 1.0;
+  scaleY: f64 = 1.0;
+  rotate: f64 = 0.0;
+  originX: f64 = 0.0;
+  originY: f64 = 0.0;
+  originShareX: f64 = 0.5;
+  originShareY: f64 = 0.5;
+  opacity: f64 = 1.0;
+  blur: f64 = 0.0;
+  brightness: f64 = 1.0;
+  saturate: f64 = 1.0;
+  behindBlur: f64 = 0.0;
+  behindBrightness: f64 = 1.0;
+  behindSaturate: f64 = 1.0;
+  /** So far it still is from its place, to which it glides. */
+  glideX: f64 = 0.0;
+  glideY: f64 = 0.0;
+  /** Those of the numbers above that code moves. */
+  springs: Spring[] = NO_SPRINGS;
+  /** Text is made for this scale: that of where it goes. */
+  detail: f64 = 1.0;
+  /** A motion of ours moves it: it needn't be guessed that it goes on. And when that is over, nor that it rests. */
+  goes: bool = false;
+  rests: bool = false;
+  /** In which frame it was noted that it changed. */
+  noted: i64 = -1;
+  /** It is in motion: where it reaches is known only at the moment. */
+  moving: bool = false;
+  /** When it changed last. */
+  changed: f64 = -Infinity;
+  /** As painted last: which painting that was, the numbers in the scene (0: none), and its box there. */
+  painting: i64 = -1;
+  space: i64 = 0;
+  group: i64 = 0;
+  left: f64 = 0.0;
+  top: f64 = 0.0;
+  width: f64 = 0.0;
+  height: f64 = 0.0;
+  /** It was out of view then: what could be seen where it is, and how far it reaches there. */
+  missed: bool = false;
+  view: Clip = NOTHING;
+  reach: Clip = NOTHING;
+
+  /** Takes what `s` says: at its place, unless `Motions.show` says after this how far it still is from there. */
+  read(s: Style): void {
+    [this.glideX, this.glideY] = [0.0, 0.0];
+    this.springs = NO_SPRINGS;
+    [this.x, this.shareX] = this.#split(s.translate?.x, 0.0);
+    [this.y, this.shareY] = this.#split(s.translate?.y, 0.0);
+    [this.originX, this.originShareX] = this.#split(s.origin?.x, 0.5);
+    [this.originY, this.originShareY] = this.#split(s.origin?.y, 0.5);
+    const scale = s.scale;
+    if (typeof scale === "object" && !(scale instanceof Spring)) {
+      [this.scaleX, this.scaleY] = [this.#number(scale.x, 1.0), this.#number(scale.y, 1.0)];
+    } else {
+      this.scaleX = this.#number(scale, 1.0);
+      this.scaleY = this.scaleX;
+    }
+    this.rotate = this.#number(s.rotate, 0.0);
+    this.opacity = Math.max(0.0, Math.min(1.0, this.#number(s.opacity, 1.0)));
+    this.blur = this.#number(s.blur, 0.0);
+    this.brightness = this.#number(s.brightness, 1.0);
+    this.saturate = this.#number(s.saturate, 1.0);
+    this.behindBlur = this.#number(s.backdropBlur, 0.0);
+    this.behindBrightness = this.#number(s.backdropBrightness, 1.0);
+    this.behindSaturate = this.#number(s.backdropSaturate, 1.0);
+  }
+
+  #number(v: f64 | Spring | undefined, none: f64): f64 {
+    if (v === undefined) {
+      return none;
+    }
+    return typeof v === "number" ? v : this.#follow(v);
+  }
+
+  #follow(s: Spring): f64 {
+    if (this.springs.length === 0) {
+      // (All that have none share one list.)
+      this.springs = [s];
+    } else if (!this.springs.includes(s)) {
+      this.springs.push(s);
+    }
+    return s.peek();
+  }
+
+  /** A length in points, and as a share. */
+  #split(v: Length | Spring | undefined, share: f64): [f64, f64] {
+    if (v === undefined) {
+      return [0.0, share];
+    }
+    if (typeof v === "string") {
+      if (!v.endsWith("%")) {
+        throw new Error(`style: a length is points or a percentage, not "${v}"`);
+      }
+      return [0.0, parseFloat(v) / 100.0];
+    }
+    return [typeof v === "number" ? v : this.#follow(v), 0.0];
+  }
+
+  /** What takes a new painting when it changes, as one number that differs then. */
+  get painted(): f64 {
+    return (
+      this.blur +
+      7.0 * this.brightness +
+      49.0 * this.saturate +
+      343.0 * this.behindBlur +
+      2401.0 * this.behindBrightness +
+      16807.0 * this.behindSaturate
+    );
+  }
+
+  /** It isn't shown where it is laid out. */
+  get turns(): bool {
+    return (
+      this.x !== 0.0 ||
+      this.y !== 0.0 ||
+      this.shareX !== 0.0 ||
+      this.shareY !== 0.0 ||
+      this.scaleX !== 1.0 ||
+      this.scaleY !== 1.0 ||
+      this.rotate !== 0.0 ||
+      this.glideX !== 0.0 ||
+      this.glideY !== 0.0
+    );
+  }
+
+  /** Where points of a box at `left`, `top` are shown. */
+  matrix(left: f64, top: f64, width: f64, height: f64): Matrix {
+    return transform(
+      this.x + this.shareX * width + this.glideX,
+      this.y + this.shareY * height + this.glideY,
+      this.rotate,
+      this.scaleX,
+      this.scaleY,
+      left + this.originX + this.originShareX * width,
+      top + this.originY + this.originShareY * height,
+    );
+  }
+
+  /** What is behind its box is seen through it, changed. */
+  get glass(): bool {
+    return this.behindBlur > 0.0 || this.behindBrightness !== 1.0 || this.behindSaturate !== 1.0;
+  }
+
+  /** All in it is to be taken together. */
+  get groups(): bool {
+    return (
+      this.opacity < 1.0 ||
+      this.blur > 0.0 ||
+      this.brightness !== 1.0 ||
+      this.saturate !== 1.0 ||
+      this.glass
+    );
+  }
+}
+
+const NO_SPRINGS: Spring[] = [];
+const NOTHING: Clip = { left: 0.0, top: 0.0, right: 0.0, bottom: 0.0 };

@@ -24,6 +24,10 @@ typedef struct vui_system {
   void (*frame)(vui_window *w);        // asked for one; late ones come without it
   void (*lock)(vui_window *w, int on); // hides the pointer and parts it from the mouse, or gives it back
   void *(*surface)(vui_window *w);
+  int (*has_bar)(vui_window *w); // whether it draws one now
+  // What the program drew as its bar changed: `w->parts`. The system moves the window by the captions and does what
+  // the buttons are for.
+  void (*parts)(vui_window *w);
 } vui_system;
 
 enum { VUI_KEYS = 768, VUI_BUTTONS = 32 };
@@ -44,7 +48,10 @@ struct vui_window {
   uint8_t keys[VUI_KEYS], buttons[VUI_BUTTONS];
   // The system gives it the keyboard; something covers it, it is on a desktop that isn't shown; and all in all.
   int key, covered, away, focused;
-  int locked;
+  int locked, maximised;
+  // `vui_window_set_title_parts`: three buttons, then captions, each x, y, width, height; NULL: never told.
+  double *parts;
+  int32_t captions;
   double pointer_x, pointer_y; // over the content
   // Tests: how often it was dragged, sent to full screen or back, asked to take the keyboard.
   int dragged, changes, asked;
@@ -56,7 +63,7 @@ extern vui_window *vui_windows; // the one shown in front first
 void vui_os_begin(void);                     // an app begins; more than one may, one after another
 const vui_system *vui_os_system(void);       // what windows are opened on; NULL: there is none
 void *vui_os_no_surface(void);               // the surface of a window nobody sees; not NULL
-double vui_now(void);                        // seconds, of a clock that never goes back
+int32_t vui_os_less_motion(void);            // as vui.h's; a change is told by `vui_told_less_motion`
 int32_t vui_key_of(int32_t code);            // a key code of vui.h's for the OS's, less than VUI_KEYS; -1: none
 int32_t vui_code_of(int32_t key);            // the first that gives it; -1: none
 void vui_os_pads_start(void);                // reports the pads there are, and what they do from now on
@@ -85,6 +92,15 @@ void vui_told_full(vui_window *w, int on);
 void vui_told_minimised(vui_window *w, int on);
 void vui_told_frame(vui_window *w, double time, double interval);
 void vui_told_close(vui_window *w);
+void vui_told_maximised(vui_window *w, int on);
+// Which of the title bar's parts is at x, y: a VUI_BUTTON_…, VUI_CAPTION, or VUI_BUTTON_NONE for the content.
+enum { VUI_CAPTION = -1 };
+int32_t vui_part_at(vui_window *w, double x, double y);
+
+// --- wishes.c
+
+void vui_wishes_begin(void);
+void vui_told_less_motion(void); // it may have changed
 
 // --- input.c. Codes are the OS's, buttons vui.h's.
 

@@ -21,6 +21,7 @@ static void push_key(vui_window *w, int32_t code, int32_t action, int32_t mods) 
 static void button_up(vui_window *w, int32_t button) {
   w->buttons[button] = 0;
   vui_event e = vui_event_of(w, VUI_MOUSE_BUTTON);
+  e.z = vui_now();
   e.a = button;
   e.x = w->pointer_x;
   e.y = w->pointer_y;
@@ -97,6 +98,7 @@ void vui_told_button(vui_window *w, int32_t button, int32_t down, double x, doub
   w->pointer_x = x;
   w->pointer_y = y;
   vui_event e = vui_event_of(w, VUI_MOUSE_BUTTON);
+  e.z = vui_now();
   e.a = button;
   e.b = !!down;
   e.c = mods;
@@ -113,6 +115,7 @@ void vui_told_pointer(vui_window *w, double x, double y, int32_t mods, int none_
   w->pointer_y = y;
   if (w->locked) return;
   vui_event e = vui_event_of(w, VUI_MOUSE_MOVE);
+  e.z = vui_now();
   e.c = mods;
   e.x = x;
   e.y = y;
