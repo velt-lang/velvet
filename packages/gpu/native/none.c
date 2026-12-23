@@ -1,5 +1,5 @@
-// A GPU that isn't there (VELTUI_GPU=none), in wgpu-native's place behind wgpu.c: what it is told is checked
-// by WebGPU's rules, as far as veltui can break them, and written down (`vgpu_none_calls`); nothing is
+// A GPU that isn't there (VELVET_GPU=none), in wgpu-native's place behind wgpu.c: what it is told is checked
+// by WebGPU's rules, as far as velvet can break them, and written down (`vgpu_none_calls`); nothing is
 // drawn, no contents are kept, and reading back is an error. Of shaders it knows what wgsl.h finds.
 #include <stdarg.h>
 #include <pthread.h>
@@ -229,7 +229,7 @@ static WGPUFuture none_InstanceRequestAdapter(WGPUInstance i, const WGPURequestA
 }
 static WGPUStatus none_AdapterGetInfo(WGPUAdapter a, WGPUAdapterInfo *info) {
   (void)a;
-  *info = (WGPUAdapterInfo){.device = view("none (VELTUI_GPU=none)")};
+  *info = (WGPUAdapterInfo){.device = view("none (VELVET_GPU=none)")};
   return WGPUStatus_Success;
 }
 static void none_AdapterInfoFreeMembers(WGPUAdapterInfo info) { (void)info; }
@@ -304,7 +304,7 @@ static WGPUFuture none_BufferMapAsync(WGPUBuffer b, WGPUMapMode mode, size_t off
 }
 static WGPUBool none_DevicePoll(WGPUDevice d, WGPUBool wait, const WGPUSubmissionIndex *i) {
   (void)wait; (void)i;
-  while (d->mapping) answer(d->mapping, WGPUMapAsyncStatus_Error, "VELTUI_GPU=none draws nothing and keeps nothing");
+  while (d->mapping) answer(d->mapping, WGPUMapAsyncStatus_Error, "VELVET_GPU=none draws nothing and keeps nothing");
   return 1;
 }
 static const void *none_BufferGetConstMappedRange(WGPUBuffer b, size_t offset, size_t size) {

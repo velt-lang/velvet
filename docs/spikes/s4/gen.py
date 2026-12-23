@@ -8,9 +8,9 @@ open(d + "/package.velt", "w").write('''import type { Package } from "velt/packa
 export const pkg: Package = {
   name: "%s",
   version: "0.1.0",
-  jsx: { importSource: "veltui" },
-  allowNative: ["veltui-gpu", "veltui-platform", "veltui-text"],
-  dependencies: { veltui: "workspace" },
+  jsx: { importSource: "velvet" },
+  allowNative: ["velvet-gpu", "velvet-platform", "velvet-text"],
+  dependencies: { velvet: "workspace" },
 };
 ''' % os.path.basename(d))
 part = '''export type P%(i)d = { start: i64; title: string; onPick?: (n: i64) => void };
@@ -42,9 +42,9 @@ for f, r in enumerate(files):
     page = f"\nexport const Page{f} = component<{{}}>((_) => (\n  <view>\n"
     page += "".join(f'    <C{i} start={{1}} title="c{i}" />\n' for i in r) + "  </view>\n));\n"
     open(f"{d}/src/part{f}.velt", "w").write(
-        'import { component, computed, DARK, For, Show, signal } from "veltui";\n\n'
+        'import { component, computed, DARK, For, Show, signal } from "velvet";\n\n'
         + "\n".join(part % {"i": i} for i in r) + page)
-main = 'import { run } from "veltui";\n'
+main = 'import { run } from "velvet";\n'
 main += "".join(f'import {{ Page{f} }} from "./part{f}";\n' for f in range(len(files)))
 main += '\nasync function main() {\n  await run({ title: "s4" }, () => (\n    <view>\n'
 main += "".join(f"      <Page{f} />\n" for f in range(len(files)))
