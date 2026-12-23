@@ -6,7 +6,7 @@ import { ContactEvent } from "./handles";
 import { NAMELESS } from "./onsurface";
 import { Pairs } from "./pairs";
 import { SURFACE } from "./shape";
-import { DYNAMIC, FIXED, NEAR, NONE, Store } from "./store";
+import { DYNAMIC, FIXED, KINEMATIC, NEAR, NONE, Store } from "./store";
 import { Vec3, ZERO } from "veltui-math";
 
 /** Bits of `state`. */
@@ -16,6 +16,9 @@ export const TOUCHING: i32 = 2;
 
 /** Farther apart than this, and not pushing, two that touched don't any more. */
 const LEFT: f64 = 0.005;
+
+/** What is put into a sleeper by more than this wakes it. */
+const DEEP: f64 = 0.01;
 
 /** What comes this fast against something asleep wakes it at once, in metres a second. */
 const HIT: f64 = 0.2;
@@ -78,6 +81,8 @@ export class Contacts {
   #wake: i32[] = [];
   /** Sleeping bodies that were pushed in the last step: the next one wakes them. */
   #pushedAsleep: i32[] = [];
+  /** New contacts of bodies that both sleep or stand: the next step looks at them once. */
+  #fresh: i32[] = [];
 
   /** Contacts for all colliders with a new place that are near others now. */
   findPairs(s: Store): void {
@@ -150,8 +155,7 @@ export class Contacts {
     this.a[k] = a;
     this.b[k] = b;
     this.state[k] = s.trigger[a] || s.trigger[b] ? TRIGGER : 0;
-    this.friction[k] = Math.sqrt(s.friction[a] * s.friction[b]);
-    this.restitution[k] = Math.max(s.restitution[a], s.restitution[b]);
+    this.mix(s, k);
     this.held[k] = ZERO;
     this.patch[k] = NONE;
     this.at[k] = NONE;
@@ -159,6 +163,16 @@ export class Contacts {
     this.#link(s, s.body[a], k * 2);
     this.#link(s, s.body[b], k * 2 + 1);
     this.#activate(s, k);
+    if (this.at[k] === NONE) {
+      this.#fresh.push(k);
+    }
+  }
+
+  /** What the surfaces of its two make together. */
+  mix(s: Store, k: i32): void {
+    const [a, b] = [this.a[k], this.b[k]];
+    this.friction[k] = Math.sqrt(s.friction[a] * s.friction[b]);
+    this.restitution[k] = Math.max(s.restitution[a], s.restitution[b]);
   }
 
   #link(s: Store, body: i32, e: i32): void {
@@ -203,7 +217,7 @@ export class Contacts {
 
   remove(s: Store, k: i32): void {
     if ((this.state[k] & TOUCHING) !== 0) {
-      this.#tell(s, k, false, ZERO, ZERO, 0.0);
+      this.#tell(s, k, false, ZERO, ZERO, 0.0, 0.0);
     }
     const [a, b] = [this.a[k], this.b[k]];
     this.#pairs.remove(a, b);
@@ -298,6 +312,10 @@ export class Contacts {
       }
     }
     this.#pushedAsleep.length = 0;
+    for (let i: i64 = 0; i < (this.#fresh.length as i64); i++) {
+      this.#look(s, this.#fresh[i]);
+    }
+    this.#fresh.length = 0;
     let i: i64 = 0;
     // Its length may grow meanwhile: what is touched wakes.
     while (i < (this.active.length as i64)) {
@@ -341,16 +359,62 @@ export class Contacts {
     }
   }
 
+  /** Something was put where a body sleeps: a trigger tells of it, what is in it wakes it. */
+  #look(s: Store, k: i32): void {
+    const [a, b] = [this.a[k], this.b[k]];
+    const [sa, sb] = [s.shape[a], s.shape[b]];
+    if (this.at[k] !== NONE || this.#pairs.get(a, b) !== k || sa === null || sb === null) {
+      return;
+    }
+    const found = this.#found;
+    this.collide.run(sa, s.frame[a], sb, s.frame[b], 0.0, ZERO, found);
+    if ((this.state[k] & TRIGGER) !== 0) {
+      this.#overlap(s, k, found.patches > 0);
+      return;
+    }
+    let least = 0.0;
+    for (const gap of found.gaps) {
+      least = Math.min(least, gap);
+    }
+    if (least < -DEEP) {
+      const [x, y] = [s.body[a], s.body[b]];
+      this.wake(s, s.kind[x] === DYNAMIC ? x : y);
+      this.wake(s, s.kind[y] === DYNAMIC ? y : x);
+    }
+  }
+
+  /** Takes a patch away, and with the last one the contact ends. */
+  dropPatch(s: Store, k: i32, p: i32): void {
+    if (this.patch[k] === p) {
+      this.patch[k] = this.nextPatch[p];
+    } else {
+      let before = this.patch[k];
+      while (this.nextPatch[before] !== p) {
+        before = this.nextPatch[before];
+      }
+      this.nextPatch[before] = this.nextPatch[p];
+    }
+    this.#freePatches.push(p);
+    if (this.patch[k] === NONE) {
+      this.#part(s, k);
+    }
+  }
+
   /**
    * Whether body `b` is about to hit the sleeping body of contact `k`. If it only comes to lie against it,
-   * the sleeper stands still like a fixed body until it is pushed.
+   * the sleeper stands still like a fixed body until it is pushed. What is moved by hand is never held by a
+   * sleeper, so however slow it is, it wakes what it touches.
    */
   #hits(k: i32, b: i32, s: Store, dt: f64): bool {
     const [velocity, spin, middle] = [s.velocity[b], s.spin[b], s.place[b]];
+    const byHand = s.kind[b] === KINEMATIC;
+    if (byHand && velocity.dot(velocity) + spin.dot(spin) === 0.0) {
+      return false;
+    }
     for (let p = this.patch[k]; p !== NONE; p = this.nextPatch[p]) {
       for (let i = p * 4; i < p * 4 + this.points[p]; i++) {
         const speed = Math.abs((velocity + spin.cross(this.place[i] - middle)).dot(this.normal[p]));
-        if (speed > HIT && this.gap[i] < speed * dt) {
+        if (byHand && this.gap[i] < LEFT || speed > HIT && this.gap[i] < speed * dt) {
           return true;
         }
       }
@@ -363,7 +427,7 @@ export class Contacts {
     if (now && !before) {
       this.state[k] = this.state[k] | TOUCHING;
       const n = this.#found.normals[0];
-      this.#tell(s, k, true, this.#found.places[0], n, 0.0);
+      this.#tell(s, k, true, this.#found.places[0], n, 0.0, 0.0);
     } else if (!now && before) {
       this.#part(s, k);
     }
@@ -373,12 +437,15 @@ export class Contacts {
     this.held[k] = ZERO;
     if ((this.state[k] & TOUCHING) !== 0) {
       this.state[k] = this.state[k] & ~TOUCHING;
-      this.#tell(s, k, false, ZERO, ZERO, 0.0);
+      this.#tell(s, k, false, ZERO, ZERO, 0.0, 0.0);
     }
   }
 
-  /** After a step: whether `k` pushed, `speed` the fastest its points came together. */
-  pushed(s: Store, k: i32, did: bool, speed: f64): void {
+  /**
+   * After a step: whether `k` pushed, `speed` the fastest its points came together, `impulse` what it pushed in
+   * the whole step.
+   */
+  pushed(s: Store, k: i32, did: bool, speed: f64, impulse: f64): void {
     const p = this.patch[k];
     const before = (this.state[k] & TOUCHING) !== 0;
     if (did) {
@@ -391,7 +458,7 @@ export class Contacts {
       this.held[k] = this.normal[p];
       if (!before) {
         this.state[k] = this.state[k] | TOUCHING;
-        this.#tell(s, k, true, this.place[p * 4], this.normal[p], speed);
+        this.#tell(s, k, true, this.place[p * 4], this.normal[p], speed, impulse);
       }
     } else if (before) {
       let least = Infinity;
@@ -406,7 +473,7 @@ export class Contacts {
     }
   }
 
-  #tell(s: Store, k: i32, begin: bool, point: Vec3, normal: Vec3, speed: f64): void {
+  #tell(s: Store, k: i32, begin: bool, point: Vec3, normal: Vec3, speed: f64, impulse: f64): void {
     const [a, b] = [this.a[k], this.b[k]];
     const [x, y] = [s.body[a], s.body[b]];
     this.events.push({
@@ -419,6 +486,7 @@ export class Contacts {
       point,
       normal,
       speed,
+      impulse,
     });
   }
 
