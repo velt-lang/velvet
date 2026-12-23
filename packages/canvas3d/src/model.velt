@@ -1,0 +1,244 @@
+// canvas3d (internal): `<model>`: a glTF file in the world, and the clip that moves it.
+
+import { Place, signal, Signal } from "velvet-core";
+import { reporter } from "velvet-reactive";
+import { Animator, loadGltf, Model, ModelInstance, Playing } from "velvet-scene3d";
+import { Canvas3D } from "./canvas";
+import { Moving } from "./controls";
+import { Element3D } from "./element";
+
+/** What came of reading a file. */
+type Read = { path: string; model: Model | null; error: Error | null };
+
+/** A file that is read, and by how many. */
+class Shared {
+  readonly model: Promise<Read>;
+  users: i64 = 1;
+
+  constructor(path: string) {
+    this.model = read(path);
+  }
+}
+
+/** Those in use, by their paths: a model that stands in ten places is read once, and forgotten with the last. */
+const files: Map<string, Shared> = new Map<string, Shared>();
+
+async function read(path: string): Promise<Read> {
+  try {
+    return { path, model: await loadGltf(path), error: null };
+  } catch (e) {
+    return { path, model: null, error: e instanceof Error ? e as Error : new Error(`${e}`) };
+  }
+}
+
+function take(path: string): Promise<Read> {
+  const have = files.get(path);
+  if (have !== undefined) {
+    have.users += 1;
+    return have.model;
+  }
+  const made = new Shared(path);
+  files.set(path, made);
+  return made.model;
+}
+
+function giveBack(path: string): void {
+  const have = files.get(path);
+  if (have !== undefined) {
+    have.users -= 1;
+    if (have.users === 0) {
+      files.delete(path);
+    }
+  }
+}
+
+/** How many files are in use (tests). */
+export function filesInUse(): i64 {
+  return files.size as i64;
+}
+
+/** Keeps the pictures coming while a clip plays. */
+class Dance extends Moving {
+  animator: Animator | null = null;
+
+  override ticks(): bool {
+    return this.animator?.playing.some(goesOn) ?? false;
+  }
+
+  override tick(canvas: Canvas3D, passed: f64): void {
+    this.animator?.update(passed);
+  }
+}
+
+/** Whether the next picture of it is another: it moves, fades, or is over and to be taken away. */
+function goesOn(p: Playing): bool {
+  return (p.speed !== 0.0 && !p.ended) ||
+    p.growth < 0.0 ||
+    (p.growth > 0.0 && p.weight < 1.0) ||
+    p.weight === 0.0;
+}
+
+/** Named by a `ref` on the tag, it has what a program may want to do itself: `instance` and `animator`. */
+export class ModelElement extends Element3D {
+  /** What is there of it now; null until it is read. */
+  instance: ModelInstance | null = null;
+  readonly #dance: Dance = new Dance();
+  readonly #fail: (error: Error) => void = reporter();
+  /** The file that is read or shown. */
+  #path: string | null = null;
+  /** A signal, so that a window that sleeps wakes when the file is there. */
+  readonly #read: Signal<Read | null> = signal<Read | null>(null);
+  #clip: string | null = null;
+  #speed: f64 = 1.0;
+  #fade: f64 = 0.3;
+  #loop: bool = true;
+  #casts: bool = true;
+  #onLoad: ((e: ModelElement) => unknown) | null = null;
+  #onError: ((e: Error) => unknown) | null = null;
+  #ended: bool = false;
+
+  constructor(place: Place) {
+    super(place);
+    this.canvas.addMoving(this.#dance);
+    const b = this.bindings;
+    b.set<Read | null>("(file)", this.#read, null, (to) => this.#arrived(to));
+  }
+
+  /** Plays its clips; null until it is read. */
+  get animator(): Animator | null {
+    return this.#dance.animator;
+  }
+
+  override set(name: string, value: any): bool {
+    const b = this.bindings;
+    switch (name) {
+      case "src":
+        b.set<any>(name, value, null, (to) => this.#from(to));
+        return true;
+      case "clip":
+        b.set<string | null>(name, value, null, (to) => {
+          this.#clip = to;
+          this.#play(this.#fade);
+        });
+        return true;
+      case "speed":
+        b.set<f64>(name, value, 1.0, (to) => {
+          this.#speed = to;
+          for (const p of this.animator?.playing ?? []) {
+            p.speed = to;
+          }
+        });
+        return true;
+      case "fade":
+        b.set<f64>(name, value, 0.3, (to) => {
+          this.#fade = to;
+        });
+        return true;
+      case "loop":
+        b.set<bool>(name, value, true, (to) => {
+          this.#loop = to;
+        });
+        return true;
+      case "castShadow":
+        b.set<bool>(name, value, true, (to) => {
+          const other = to !== this.#casts;
+          this.#casts = to;
+          const now = this.instance;
+          if (other && now !== null) {
+            this.#show(now.model);
+          }
+        });
+        return true;
+      case "onLoad":
+        this.#onLoad =
+          value === undefined || value === null ? null : value as (e: ModelElement) => unknown;
+        return true;
+      case "onError":
+        this.#onError =
+          value === undefined || value === null ? null : value as (e: Error) => unknown;
+        return true;
+    }
+    return super.set(name, value);
+  }
+
+  #from(src: any): void {
+    const path: string | null = typeof src === "string" ? src as string : null;
+    if (path !== null && path === this.#path) {
+      return;
+    }
+    const before = this.#path;
+    this.#path = path;
+    if (path !== null) {
+      // What was there stays until this one is.
+      const _ = this.#load(path);
+    } else {
+      this.#show(src instanceof Model ? src as Model : null);
+    }
+    // After the other was taken: that may be the same file's.
+    if (before !== null) {
+      giveBack(before);
+    }
+  }
+
+  async #load(path: string): Promise<void> {
+    this.#read.value = await take(path);
+  }
+
+  #arrived(read: Read | null): void {
+    // It may be for something else by now, or gone.
+    if (read === null || this.#ended || read.path !== this.#path) {
+      return;
+    }
+    const { model, error } = read;
+    if (model !== null) {
+      this.#show(model);
+      const _ = this.#onLoad?.(this);
+    } else if (error !== null) {
+      this.#show(null);
+      const fn = this.#onError;
+      if (fn === null) {
+        this.#fail(error);
+      } else {
+        const _ = fn(error);
+      }
+    }
+  }
+
+  #show(model: Model | null): void {
+    const [world, before] = [this.world, this.instance];
+    if (before !== null && world.has(before.root)) {
+      world.remove(before.root);
+    }
+    this.instance = null;
+    this.#dance.animator = null;
+    if (model !== null) {
+      const made = model.addTo(world, { parent: this.object, castsShadow: this.#casts });
+      this.instance = made;
+      this.#dance.animator = new Animator(world, made);
+      this.#play(0.0);
+    }
+  }
+
+  #play(fade: f64): void {
+    const [animator, clip] = [this.animator, this.#clip];
+    if (animator === null) {
+      return;
+    }
+    if (clip === null) {
+      animator.stop(fade);
+    } else {
+      const _ = animator.play(clip, { fade, speed: this.#speed, loop: this.#loop });
+    }
+  }
+
+  override end(): void {
+    this.#ended = true;
+    this.canvas.dropMoving(this.#dance);
+    const path = this.#path;
+    this.#path = null;
+    if (path !== null) {
+      giveBack(path);
+    }
+    super.end();
+  }
+}
