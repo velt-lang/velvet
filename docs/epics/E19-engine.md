@@ -59,27 +59,42 @@ A `Pose` holds a place for each node of a model. The `Animator` fills it from th
 only then it goes into the world:
 
 ```ts
-export interface PoseLayer {
-  apply(pose: Pose, seconds: f64): void;
+/** Does nothing: a layer overrides what it needs. */
+export class PoseLayer {
+  /** In a step, before the physics: what the clips and the layers before this one want. */
+  advance(pose: Pose, dt: f64): void {}
+  /** For a picture, `t` of the way between the last two steps. */
+  show(pose: Pose, t: f64): void {}
 }
 
 animator.layers.push(new LookAt(head, () => player.position));
 ```
 
+- The order of layers has a meaning: what comes before a ragdoll is what its muscles want, what comes after it changes the
+  picture only.
 - `Pose` gives and takes places both against the parent and in the model's space.
 - Without layers an `Animator` costs what it does today. That is measured, not assumed.
-- `advance(dt)` belongs to a step and `show(t)` to a picture. `update(seconds)` does both, as now. Without this split
-  muscles would pull towards a pose that depends on the display's rate, against rule 5.
+- The `Animator` has the same two: `advance(dt)` in a step, `show(t)` in a picture. `update(seconds)` does both, as now.
+  Without this split muscles would pull towards a pose that depends on the display's rate, against rule 5.
 
 The same layers later carry feet that find the ground, hands that hold something, and looking at somebody.
 
 ## 3. Joints for bodies (`velvet-physics`)
 
-- `ball` gets `twistMin` and `twistMax`: how far it turns around its own axis.
-- `ball` and `hinge` get a drive: `setDrive(joint, { target, frequency, damping, most })` pulls towards a turn like a
-  spring, with at most so much torque. That is a muscle. `most: 0` is limp.
+- **Rest:** `rest` in `JointOptions` is `b`'s turn seen from `a` that counts as 0; default: how they stand now. A doll begins
+  in the middle of a run, and its bent knee must not become the straight one.
+- **Twist:** `ball` gets `twistMin` and `twistMax`: how far it turns around its own axis.
+- **Drive:** `ball` and `hinge` are pulled towards a turn like by a damped spring, with at most so much torque: a muscle.
+  - `setDrive(joint, { frequency, damping, most })` says how strongly, and is called seldom. `frequency: 0` with a `most`
+    above 0 is a brake: a limp doll has a weak one, or it dangles for long and never sleeps.
+  - `setTarget(joint, turn, spin)` says where to, in each step: `b`'s turn seen from `a`, and how fast that turns itself, so
+    that limbs don't lag behind the clip. `setTargetAngle(joint, angle)` for a hinge. Bodies wake only if it changed.
+  - `frequency` counts for the joint's two bodies, not for what hangs on them: choose it for the weight of the whole limb.
+  - A hinge has a drive or a motor, whichever was set last.
+- **Group:** bodies with the same `group`, other than 0, never push each other: the two thighs of a doll, or a `Character`
+  and its own doll.
 
-Both are useful without people: doors that close, cranes, suspension, robots.
+All of it is useful without people: doors that close, cranes, suspension, robots.
 
 ## 4. Ragdolls (`packages/ragdoll`, new)
 
@@ -89,17 +104,26 @@ const doll = new Ragdoll(bodies, instance, plan);
 
 doll.limp();                                        // falls
 doll.drive(1.0);                                    // muscles hold the animation's pose
-doll.setStrength("leftArm", 0.2);                   // one limb hangs
+doll.follow(plan.hips);                             // this part goes where the clip says, whatever pushes it
+doll.free(plan.leftArm);                            // and this one has its muscles only
+doll.setStrength(plan.leftArm, 0.2);                // weak ones: it hangs
 doll.hit(hit.body, hit.point, impulse);             // pushes the part that was hit
 ```
 
 - A **plan** says which bones get a body, its shape and weight, and how far each joint goes. `humanoid` finds the bones by
   their names and the shapes by the skin; each entry can be changed, and a plan can be written by hand for a dog or a
   crane. If it can't find a bone it says which, and which names it saw.
-- A `Ragdoll` is a pose layer: it reads the pose that the clips want and writes the one that the bodies have. Bones without
-  a body (fingers, face) keep moving by the clip.
+  Limbs are handles of the plan: `plan.leftArm`, or `plan.limb("tail")` once for one written by hand, which throws if
+  there is none.
+- A `Ragdoll` is a pose layer: in a step it reads the pose that the clips want, for a picture it writes the one that the
+  bodies have. Bones without a body (fingers, face) keep moving by the clip.
+- It writes turns only, and a place for the root alone: joints give a little under load, and that would stretch the skin.
+- Muscles work between parts, so nothing holds up the hips. A figure that stands or walks has parts that `follow` the clip,
+  and a shot hits the arm and not a capsule around the whole person.
 - When it begins, each body gets the speed that its bone had. Somebody who runs falls forwards.
-- Its own neighbouring parts don't push each other. Dolls at rest sleep.
+- A plan is in the model's units; a doll makes its shapes for the scale of its instance, which must be the same in all
+  directions. Its weight is an option.
+- The parts of one doll don't push each other. Dolls at rest sleep.
 
 ## 5. People (`packages/figure`, new)
 
@@ -123,8 +147,8 @@ hardest part, and nothing before it waits for it.
 | 1 Contract | The interfaces above as code with fakes; a part written outside this repository against the public names only | It builds there |
 | 2 (a) `Game`, `Part` | Stages, order, `use`, `remove` | Order, removal in the middle of a step, nothing allocated |
 | 3 (b) `Pose` and layers | `Animator` through a `Pose`; `advance`, `show`; `LookAt` as the first layer | Same goldens as before; cost without layers within 2 % |
-| 4 (c) Joints | Twist limits, drives | A joint stays in its limits under load; a drive reaches its target; same steps, same result |
-| 5 Ragdoll (needs 3, 4) | Plan, limp, drive, hit | Falls from 200 random poses: no joint further than its limits, no part through the floor, all asleep within 10 s |
+| 4 (c) Joints | Rest, twist limits, drives, groups | A joint stays in its limits under load; a drive reaches its target; same steps, same result |
+| 5 Ragdoll (needs 3, 4) | Plan, limp, drive, hit | Falls from 200 random poses: no joint more than 3 degrees past its limits (the worst is printed), no part through the floor, all asleep within 10 s |
 | 6 Figure (needs 2, 5) | The states above | Pushed at every phase of a step: stands again, feet on the ground, no jump of a bone between two pictures |
 | 7 City | People stumble when bumped into, fall when a car catches them, and get up | The owner plays it |
 | 8 Active | Balance, steps, hands | Stays up under pushes that task 6 falls from |
