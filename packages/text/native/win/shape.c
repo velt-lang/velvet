@@ -189,7 +189,8 @@ static bool covers(const paragraph *p, int32_t from, int32_t to, int32_t face) {
 }
 
 // The face for the grapheme [`from`, `to`), which `own` lacks something of or which says how it wants to be seen: U+FE0F
-// after an emoji asks for the picture, U+FE0E for the plain shape, unless the text is set in the emoji's font. `ASK`: the system is to be asked.
+// after an emoji asks for the picture, U+FE0E for the plain shape, unless the text is set in the emoji's font. `ASK`: the
+// system is to be asked.
 enum { ASK = -1 };
 static int32_t face_for(const paragraph *p, int32_t from, int32_t to, int32_t own) {
   uint16_t wants = 0;
