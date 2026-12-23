@@ -4,10 +4,8 @@
 `role` and `label` to what they draw themselves. *Done when the showcase can be used with VoiceOver*, and Narrator, NVDA
 and Orca read the same tree.
 
-**Status:** decided 2026-12-23: the names of section 1 with `role` as a union, the contracts of section 7, our own adapter
-on the Mac and one format of ours before all adapters. **AccessKit on Windows and Linux is recommended and waits for the
-owner,** as it is a new library from outside; tasks 1 to 4 don't hang on it. Looked up on the same day; the sources are at
-the end.
+**Status:** decided 2026-12-23: our own on all three systems, behind one format; the names of section 1, with `role` as a
+union; the contracts of section 7. The sources, looked up on the same day, are at the end.
 
 ## 1. What the tree says
 
@@ -49,6 +47,9 @@ the kit's `RadioGroup`, and who uses them. The old spelling is then an error of 
 <view role="button" label="Red" onPress={() => pick(RED)} style={swatch(RED)} />
 ```
 
+**A table** needs no names of its own: its `count` is its rows, a row's `index` is which one, a row's `count` is its columns
+and a cell's `index` is its column. So rows and columns that don't exist yet are counted too.
+
 **Rules, so that authors need not think of it:**
 - A `<text>` is text. A `<view>` without a role, a label or a press is left out, and what is in it moves up.
 - What can be pressed and has no role is a `button`. Buttons, tabs, items, cells and the like take their name from the text
@@ -56,48 +57,35 @@ the kit's `RadioGroup`, and who uses them. The old spelling is then an error of 
 - `role` becomes a union of the names we know. A misspelt one is an error of the compiler, not silence.
 - What can be used and has no name is an author's mistake. The inspector shows it, and `stage.unnamed()` lists it for tests.
 
-## 2. AccessKit, or our own
+## 2. Our own adapter on each system
 
-AccessKit is one tree in Rust with a C library and an adapter for each system. Zed's GPUI and Godot use it.
-
-| | AccessKit | Our own |
+| | Interface | Written in |
 |---|---|---|
-| State | C library 0.24.0 of 2026-12-06, a release about each month. Two people wrote most of it. | nothing yet |
-| Licence | MIT or Apache-2.0, parts BSD (Chromium): fits | – |
-| Size | Mac 0.85 MB, Windows 0.36 MB, Linux 23.7 MB as shipped (what stripping saves is not measured) | about nothing |
-| To fetch | one archive of 72 MB for all systems, pinned as wgpu-native is | – |
-| While nobody listens | no tree; the adapter asks for one when needed | the same |
-| Fields | one line and many: caret, selection, words, lines. A run ends at 256 characters (#886). | what `Field` knows already |
-| Tables, long lists | takes `row_count` and `row_index`, but no adapter passes them on (#871) | ours to do |
-| Mending it | takes no pull requests from outside: an issue with a plan first | at once |
+| Mac | `NSAccessibility` | Objective-C |
+| Windows | UI Automation | C, through COM |
+| Linux | AT-SPI over `libdbus`, which we open at run time already | C |
 
-What we need, and whether its main branch passes it on (read in its adapters):
+Core hands the platform one list of changed nodes, in one format, and knows nothing of the systems. Each adapter keeps a
+copy of the tree and answers from it alone. So nothing is fetched and nothing ships beside the app.
 
-| | Mac | Windows | Linux |
+**Why not AccessKit,** the library that Zed's GPUI and Godot use: it takes much of this in, but its adapters pass on too
+little of it. Read in its main branch:
+
+| All three of ours must pass on | AccessKit: Mac | Windows | Linux |
 |---|---|---|---|
-| open or closed | **missing** (#904) | there | **missing** (#824) |
-| level | **missing** (#904) | there | **missing** (#860) |
+| open or closed | **missing** | there | **missing** |
+| level | **missing** | there | **missing** |
 | place among how many | **missing** | there | there |
-| invalid | **missing** | **missing** | **missing** (#858) |
-| rows and columns of a table | **missing** | **missing** (#29) | **missing** (#843) |
+| invalid | **missing** | **missing** | **missing** |
+| rows and columns of a table | **missing** | **missing** | **missing** |
 
-**Recommendation: our own adapter on the Mac, AccessKit on Windows and Linux, both behind one format of ours.**
-
-- **The Mac** has the most holes, and VoiceOver is how this epic is measured. It is also the easiest to do well: all
-  questions come on the first thread, in Objective-C, which `native/mac` is written in, and nothing has to be shipped.
-- **Windows and Linux** are where AccessKit saves most. UI Automation asks from other threads through COM, and AT-SPI is
-  some ten D-Bus interfaces. Its Windows adapter passes on nearly all we need.
-- **The format is the insurance.** Core hands the platform a list of changed nodes and knows nothing of AccessKit. If its
-  holes on Linux stay, that adapter is replaced and nothing else changes.
-
-*Against it:* two ways to the same end, which can drift apart; section 6's tests per system are there for that. *The other
-choices:* AccessKit everywhere is less work, but VoiceOver then can't tell an open menu from a closed one until they mend
-it. A fork of it with the holes closed needs Rust in our builds and releases of our own.
+It takes no pull requests from outside, so its holes would have been ours to wait for. What we take on instead is most work
+on Windows and Linux, and three adapters that can drift apart; section 6 has one list of expectations against that.
 
 ## 3. What it costs
 
 **Nobody listens: nothing.** No node, no memory for each element, no work in a picture but one `if` where an element
-changes. AccessKit's library is opened at run time and only when somebody asks, as `libdbus` is today.
+changes. On Linux `libdbus` is opened at run time, as it is today; on Windows UI Automation's library is, at the first question.
 
 | | Somebody is there when |
 |---|---|
@@ -205,9 +193,16 @@ stage.act("button", "Delete", "press");
 
 | | How it asks | Permission |
 |---|---|---|
-| Mac | calls the `NSAccessibility` methods of our own view, in the test's process, as AccessKit's own tests do | none; VoiceOver stays off |
+| Mac | calls the `NSAccessibility` methods of our own view, in the test's process | none; VoiceOver stays off |
 | Windows | a UI Automation client on a second thread. *To find out: does it see a window that is hidden?* | none |
 | Linux | a D-Bus session of the test's own with the AT-SPI registry, asked as Zed's test does | none |
+
+**One list of expectations, so that the three can't drift apart.** `packages/a11y` has one tree written by hand, with every
+role and every state in it, and what is to be heard of it as text. Each system's test sends that tree, asks for it through
+the system's interface, translates the answers back and writes them in the same form. The text must be the same on all
+three. Then the same again after random changes, against the text that `packages/a11y` makes of them itself. What a system has no
+word for stands in one table beside the tree, by system and with the reason. A hole is thus written down, and one that
+closes fails the test until its line is taken out.
 
 What no test shows is how it sounds. That is tried by hand with the owner: the gallery page by page, then the showcase.
 
@@ -218,50 +213,66 @@ What no test shows is how it sounds. That is tried by hand with the owner: the g
 | 1 | **The format:** node, roles, comparing, as bytes and as text. No other package needed. | `packages/a11y` | – | 2 |
 | 2 | **The contract:** the functions and events below, a stand-in that keeps the bytes for tests | `vui.h`, `native/common` | – | 1 |
 | 3 | **The tree from core:** new attributes, notes of what changed, `heard()`, actions, `announce` | core: `says`, `element`, `stage`, new `heard.velt` | 1 | 4, 5, 6 |
-| 4 | **Mac:** nodes, then fields, then long lists | `native/mac` | 1, 2 | 3, 5, 6 |
-| 5 | **Windows** through AccessKit | `native/win`, `native/common`, `fetch-native.sh` | 1, 2 | 3, 4 |
-| 6 | **Linux** through AccessKit | `native/linux`; shares the bridge with 5, which comes first | 1, 2, 5's bridge | 3, 4 |
+| 4 | **Mac:** nodes (4a), then fields (4b), then long lists and tables (4c) | `native/mac` | 1, 2 | 3, 5, 6 |
+| 5a | **Windows: nodes.** Names, roles, states, focus, actions, notices: buttons and menus can be heard | `native/win` | 1, 2 | 3, 4, 6 |
+| 5b | **Windows: fields,** then **5c long lists** and tables | `native/win` | 5a | 3, 4, 6 |
+| 6a | **Linux: nodes,** as 5a | `native/linux` | 1, 2 | 3, 4, 5 |
+| 6b | **Linux: fields,** then **6c long lists** and tables | `native/linux` | 6a | 3, 4, 5 |
 | 7 | **The kit:** each component's `heard()` test, and what it shows to be wrong | `packages/kit`; core's layers and `List` | 3 | 8 |
 | 8 | **3D and custom elements** | core's `custom`, `packages/canvas3d` | 3 | 7 |
 | 9 | **By hand** with VoiceOver, Narrator, NVDA and Orca | – | all | – |
 
-Tasks 4 to 6 don't wait for core: a tree written by hand in the new format is enough to begin with. Tasks 5 and 6 wait for
-the owner's word on AccessKit.
+Tasks 4 to 6 don't wait for core or for each other: the tree written by hand is enough to begin with.
 
-**To check in task 5:**
-- AccessKit has two adapters for Windows. The one that subclasses the window has to be made before the window shows, which
-  rules out opening the library only when somebody asks. The other is fed from our own `WM_GETOBJECT`: is it enough?
-- What it answers to the first question, before there is a tree, and that the tree is noticed when it comes.
-- Who asks on a normal Windows without a screen reader, and how often.
-- Whether UI Automation sees a hidden window (section 6). This is tried first.
-- Its licence texts go with every app that ships it: E15 has to know.
+**Windows has to have:**
+- *Nodes:* one COM object for each node that somebody asked for, holding the id only: `IRawElementProviderSimple` and
+  `IRawElementProviderFragment`, on the window's `IRawElementProviderFragmentRoot`. The root is given out at `WM_GETOBJECT`.
+  Patterns by what the node is: Invoke, Toggle, ExpandCollapse, SelectionItem, RangeValue, Value, ScrollItem. An object whose
+  node is gone answers `UIA_E_ELEMENTNOTAVAILABLE`.
+- *The thread:* with `ProviderOptions_UseComThreading` the calls come on the thread that made the objects, if that is a
+  single-threaded apartment. Then the tree needs no lock. Today only `drop.c` calls `OleInitialize`, at the first window that
+  takes drops; it has to come before the first object too. The calls come while the thread takes messages, so perhaps in the
+  middle of a turn: they read the copy and never call Velt.
+- *Notices* only while `UiaClientsAreListening`: focus, changed properties, changed structure, and
+  `UiaRaiseNotificationEvent` for `announce`.
+- *Fields:* `ITextProvider` and a range object of our own, `ITextRangeProvider`, the largest part of the work.
+- *Rows that don't exist yet:* the list answers `IItemContainerProvider` with a stand-in for the row, which has
+  `IVirtualizedItemProvider`; its `Realize` becomes our action "show it". Asked for the next one (property 0), that works at
+  once. By name it can't: only the app knows the names of rows that don't exist. Grid and Table give rows and columns.
+
+**Linux has to have:**
+- *Nodes, in this order:* the bus for accessibility, whose address `org.a11y.Bus` gives, opened on another thread as
+  `portal.c` does; `Socket.Embed` to say that we are there; then `Application`, `Accessible`, `Component`, `Action`, `Value`,
+  one object path for each id. `portal.c` only asks today: answering, and opening a bus by its address, need more of
+  `libdbus`'s functions.
+- *Notices:* `StateChanged` (focus too), `PropertyChange`, `ChildrenChanged`, and `Announcement` for `announce`.
+- *The cache:* `Cache.GetItems` gives a whole window in one answer, `AddAccessible` and `RemoveAccessible` what came and went. Without
+  it a reader asks for each property of each node by itself. It comes with the nodes, not later.
+- *Fields:* `Text` and `EditableText`. They count characters where we count UTF-16, so an emoji shifts all that follows: the
+  adapter translates.
+- *Long lists:* `Selection`, `Table`, `TableCell`. Level and place among how many go as attributes of the node. It has no
+  pattern for rows that don't exist yet; the page more on both sides (section 3) has to do.
 
 **Contracts, changed by the integrator only:**
 - **`vui.h` (E1), task 2:** `vui_window_heard(w, bytes, length)` for changed nodes and `vui_window_announce(w, text, urgent)`;
-  the events "somebody listens" and "an action", their numbers given by the integrator; `vui_test_reader`. AccessKit calls
-  back from other threads on Linux, and may on Windows, and only `vui_wake` is safe there: actions need a queue with a lock.
+  the events "somebody listens" and "an action", their numbers given by the integrator; `vui_test_reader`. All three adapters
+  are asked on the first thread, so actions need no lock; they wait in the queue of events for the turn.
 - **The element table and `IntrinsicElements` (E7), task 3:** the names of section 1. They live in `Says`, so an element that
   uses none pays nothing. `role` as a union may break apps that made up their own names.
 - **`Custom` (E7), task 8:** the one new method.
 - **`docs/contracts/README.md`:** "Roles" moves from "agreed here" to the contracts.
 
-**For the owner:** AccessKit on Windows and Linux, and whether we write its holes there to them as issues. Nothing is sent
-until then.
-
 ## Sources
 
-- AccessKit: [its state and licence](https://github.com/AccessKit/accesskit), [the C library's
-  releases](https://github.com/AccessKit/accesskit-c/releases) (sizes read from the archive of 0.24.0), [who may
-  contribute](https://github.com/AccessKit/accesskit/blob/main/CONTRIBUTING.md), and its issues
-  [#29](https://github.com/AccessKit/accesskit/issues/29), [#824](https://github.com/AccessKit/accesskit/issues/824),
-  [#843](https://github.com/AccessKit/accesskit/issues/843), [#858](https://github.com/AccessKit/accesskit/issues/858),
-  [#860](https://github.com/AccessKit/accesskit/issues/860), [#871](https://github.com/AccessKit/accesskit/issues/871),
-  [#886](https://github.com/AccessKit/accesskit/issues/886), [#904](https://github.com/AccessKit/accesskit/issues/904)
-- Who uses it: [Godot 4.5](https://godotengine.org/releases/4.5/), [Zed's test over
-  AT-SPI](https://github.com/zed-industries/zed/blob/main/nix/tests/a11y_atspi_test.py)
+- AccessKit, as read for section 2: [its adapters](https://github.com/AccessKit/accesskit/tree/main/adapters), [who may
+  contribute](https://github.com/AccessKit/accesskit/blob/main/CONTRIBUTING.md)
+- [Zed's test over AT-SPI](https://github.com/zed-industries/zed/blob/main/nix/tests/a11y_atspi_test.py)
 - SignalX: [its kit's page on accessibility](https://github.com/signalxjs/signalxjs.github.io/blob/main/src/pages/zero/docs/accessibility.mdx)
 - Is a reader there: [Mac](https://developer.apple.com/documentation/appkit/nsworkspace/isvoiceoverenabled),
   [Windows](https://github.com/MicrosoftDocs/win32/blob/docs/desktop-src/WinAuto/uiauto-howto-expose-serverside-uiautomation-provider.md),
   [Linux](https://wiki.freedesktop.org/www/Accessibility/AT-SPI2/)
-- [Rows that don't exist yet, on Windows](https://learn.microsoft.com/en-us/windows/win32/winauto/uiauto-workingwithvirtualizeditems):
-  a pattern of its own, which AccessKit doesn't have; arrow keys and scrolling work without it
+- Windows: [what a provider has to have](https://learn.microsoft.com/en-us/windows/win32/winauto/uiauto-serversideprovider),
+  [its thread](https://learn.microsoft.com/en-us/windows/win32/api/uiautomationcore/ne-uiautomationcore-provideroptions),
+  rows that don't exist yet: [the list](https://learn.microsoft.com/en-us/windows/win32/winauto/uiauto-implementingitemcontainer)
+  and [the stand-in](https://learn.microsoft.com/en-us/windows/win32/winauto/uiauto-implementingvirtualizeditem)
+- Linux: [AT-SPI's interfaces](https://github.com/GNOME/at-spi2-core/tree/main/xml), with what each is for in their comments
