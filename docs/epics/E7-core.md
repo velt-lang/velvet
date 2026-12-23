@@ -41,6 +41,28 @@ reached and used by keyboard, and motion never stutters.
   A row's height is known once it was seen; until then it counts as the mean of the others. Which rows exist is
   worked out after each layout and laid out again in the same frame, so there are no blank rows. The rows a few
   beyond those seen are made ahead; after a jump they wait for the next frame.
+- What a list holds in place is a row; in a header or footer with no row in sight, that. When the row is gone the
+  nearest one left stands in for it, the next before the last. With none left it is at the start again.
+- `items` may be another array or the same one changed: the list keeps a copy. For 100,000 items that costs
+  nothing that can be measured beside the change itself.
+
+## Layers: what was decided (task 7)
+
+- **`<view layer={…}>`** is all core has for them: such an element stays where it is written (its styles, providers
+  and `onKey` around it are those of that place), takes no room there, and is laid out alone, painted above
+  everything and hit first. Pointer events stop at it; keys go on to what it is written in.
+- `Popover`, `Dialog`, `Tooltip` and `Menu` are made of that, with the parts and props of SignalX's headless
+  library (`Root`, `Trigger`, `Popup`, `placement`, `onOpenChange`, …). They have no looks of their own.
+- **The place** is worked out after every layout and scroll, without a render. A popup that doesn't fit goes to
+  the side with more room, then along its anchor into the window, and is never larger than the room there is.
+  With less than 48 points on both sides it goes over its anchor.
+- It isn't seen while its anchor is scrolled out of sight, and closes when that is gone or hidden.
+- **Closing** goes from the inside out. One Escape closes one layer. A press outside closes all it is outside of,
+  and is a press there too; beside a modal dialog it closes only what is open in the dialog, or else the dialog.
+- **The focus** goes to the first element in it (a tooltip never takes it), and back to where it was if it was
+  still in there. The highlight of a menu's item is the focus, for keys and pointer alike.
+- Not there: arrows on popups (they want transforms, task 8), typing to find an item, choosing from a menu with
+  the button held down, and a safe triangle on the way to a menu in a menu: that one closes after 0.3 s instead.
 
 ## Transforms and effects: what was decided (task 8)
 
@@ -57,7 +79,7 @@ reached and used by keyboard, and motion never stutters.
   0.1 s after the last change it is painted once more, at rest.
 - Hits, the pointer's place in an element, focus rings, `box()`, bars and `scrollIntoView` go by where a thing is
   shown. `clip` with a `radius` cuts round corners, in the picture and for the pointer.
-- Known: where two turned edges touch, a thin light seam can be seen, as each is smoothed by itself.
+- For later: where two turned edges touch, a thin light seam can be seen, as each is smoothed by itself.
 
 ## Motion: what was decided (task 5)
 
@@ -85,5 +107,9 @@ const x = spring(0);                       // in a component's setup
 - Less motion (the OS's setting, `app.lessMotion`, event `lessMotion`): things are where they go at once; only
   opacity and colours fade, in 0.15 s. No app has to ask.
 - Frames are for the time the display says it will show them. Nothing in motion: no frame.
-- Not there: a `Spring` in a field that takes a layout, gradients and font sizes on their way, room that opens
-  smoothly for what enters without `glide`, `enter` and `leave` for `use:show`.
+- What enters makes room bit by bit, by a margin that begins below zero. Not when it is absolute, beside `glide`, or
+  in something that is new itself: a panel would slide in its dialog. The rows of a `List` neither enter nor leave.
+- A frame costs what changes in it: a place or a fade a number in the scene; a box's one colour (`background`,
+  `borderColor`) that colour in what was painted; all else a painting, and lengths a layout.
+- Not there: a `Spring` in a field that takes a layout, gradients and font sizes on their way, `enter` and `leave`
+  for `use:show`.

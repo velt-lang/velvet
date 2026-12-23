@@ -17,6 +17,8 @@ import { Sums, UNKNOWN } from "./sums";
 const MORE: i64 = 3;
 /** No more than this at once, whatever their sizes: rows may be empty until they have loaded. */
 const MOST: i64 = 1000;
+/** The arrow keys pass over so many rows in which nothing takes the focus, then they give up. */
+const PASSED: i64 = 200;
 /** Less than this (points) is no distance: sums of many sizes are rounded. */
 const HAIR: f64 = 0.001;
 /** A row's height when nobody says. */
@@ -25,35 +27,42 @@ const GUESS: f64 = 40.0;
 /** A list's items without their type. Each render of the list's parent makes a new one. */
 export class Source {
   readonly count: i64;
-  readonly items: any;
+  /**
+   * The items as they were when the list took them, once it did: the app may change its array itself, and then
+   * nothing else would know what was there. (100,000 of them: see E7's figures.)
+   */
+  kept: any = null;
+  readonly copy: () => any;
   readonly render: (row: i64) => Element;
   /** Null: rows are the same while their items are. */
   readonly key: ((row: i64) => string) | null;
   /** How many at the start are the same as in `old`, and how many at the end, but for the first `front`. */
   readonly front: (old: Source) => i64;
   readonly back: (old: Source, front: i64) => i64;
+  /** The keys of `old`'s items. */
+  readonly keysOf: (old: Source) => (row: i64) => string;
 
   constructor(
     count: i64,
-    items: any,
+    copy: () => any,
     render: (row: i64) => Element,
     key: ((row: i64) => string) | null,
     front: (old: Source) => i64,
     back: (old: Source, front: i64) => i64,
+    keysOf: (old: Source) => (row: i64) => string,
   ) {
     this.count = count;
-    this.items = items;
+    this.copy = copy;
     this.render = render;
     this.key = key;
     this.front = front;
     this.back = back;
+    this.keysOf = keysOf;
   }
 }
 
-const NO_ITEMS: any = null;
-
 function nothing(): Source {
-  return new Source(0, NO_ITEMS, (_) => null, null, (_) => 0, (_, _2) => 0);
+  return new Source(0, () => null, (_) => null, null, (_) => 0, (_, _2) => 0, (_) => (_2) => "");
 }
 
 /** A row that exists, or the room of those between two that do. */
@@ -63,8 +72,37 @@ export struct Part {
   readonly room: f64;
 }
 
-/** What stays where it is: the start, the end, or a row at `#offset` from the box's top. */
-type Hold = "start" | "end" | "row";
+/**
+ * What stays where it is: the start, the end, a row at `#offset` from the box's top (or what is after the last
+ * one), or in the header, with no row to go by, the number of points.
+ */
+type Hold = "start" | "end" | "row" | "place";
+
+/** Which row of `now` one of `old` is; -1: none. All but `front` at the start and `back` at the end are others. */
+function matches(old: Source, now: Source, front: i64, back: i64): (row: i64) => i64 {
+  const [was, is] = [old.count - back, now.count - back];
+  const [key, before] = [now.key, old.key === null ? null : now.keysOf(old)];
+  const byKey: Map<string, i64> = new Map<string, i64>();
+  if (key !== null && before !== null && was > front) {
+    for (let i = front; i < is; i++) {
+      const k = key(i);
+      byKey.set(k, byKey.has(k) ? -1 : i);
+    }
+  }
+  return (row: i64): i64 => {
+    if (row < front) {
+      return row;
+    }
+    if (row >= was) {
+      return row - was + is;
+    }
+    if (key === null || before === null) {
+      // As many as before: items changed for others in their places, which are the same rows.
+      return was === is ? row : -1;
+    }
+    return byKey.get(before(row)) ?? -1;
+  };
+}
 
 export class Rows {
   source: Source = nothing();
@@ -94,8 +132,12 @@ export class Rows {
   #hold: Hold = "start";
   #row: i64 = 0;
   #offset: f64 = 0.0;
+  /** The end was asked for, not only reached. */
+  #toEnd: bool = false;
   /** The row it is to go to from there, -1: none. */
   #goal: i64 = -1;
+  /** It counts in the items there are when the list renders next, not in those of now. */
+  #ahead: bool = false;
   #block: ScrollBlock = "start";
   /** The rows seen in the last frame, from and to (this one not). */
   #from: i64 = 0;
@@ -103,9 +145,18 @@ export class Rows {
   /** The row that has the focus, and the one that is to get it; -1: none. */
   #focused: i64 = -1;
   #wanted: i64 = -1;
+  /** From where the focus goes to `#wanted`, and which way it goes on when that doesn't take it: 1 or -1. */
+  #leaves: i64 = -1;
+  #step: i64 = 1;
+  #passed: i64 = 0;
+  /** The row that is dragged, and the one that something is about to get the focus in; -1: none. */
+  #held: i64 = -1;
+  #gets: i64 = -1;
   #told: i64 = -1;
   /** None of the rows now seen was there before: the few more wait for the next frame. */
   #jumped: bool = true;
+  /** Where it was scrolled to at the end of the last frame. */
+  #rested: f64 = NaN;
   #warned: bool = false;
 
   /** A row's height until one is known. */
@@ -121,7 +172,7 @@ export class Rows {
     const s = box === null ? null : elements.scroller(box.id);
     if (s !== null) {
       this.#hold = this.sticky ? "end" : "start";
-      s.arrange = (s, focused) => this.#arrange(s, focused);
+      s.arrange = (s, focused, held) => this.#arrange(s, focused, held);
       s.key = (focused, key) => this.#key(focused, key);
       elements.dirty = true;
     }
@@ -140,103 +191,119 @@ export class Rows {
   }
 
   goTo(row: i64, block: ScrollBlock): void {
-    if (this.source.count > 0) {
-      this.#follow();
-      this.#goal = clampRow(row, this.source.count);
-      this.#block = block;
-      elements.dirty = true;
-    }
+    this.#follow();
+    this.#goal = row < 0 ? 0 : row;
+    this.#ahead = true;
+    this.#block = block;
+    elements.dirty = true;
   }
 
   goToEnd(): void {
     this.#follow();
     this.#goal = -1;
     this.#hold = "end";
+    this.#toEnd = true;
     elements.dirty = true;
   }
 
   // — Other items —
 
-  /** The list's items are these now: what is seen stays, by item or key. In the render, before `parts`. */
+  /**
+   * The list's items are these now: what is seen stays, by item or key. In the render, before `parts`. When the
+   * app's `keyExtractor` throws, all is as before.
+   */
   take(source: Source): void {
     const old = this.source;
     if (old === source) {
       return;
     }
-    this.source = source;
     const front = source.front(old);
     if (front === old.count && front === source.count) {
+      source.kept = old.kept;
+      this.source = source;
+      if (source.key === null) {
+        // (It may have had keys until now.)
+        this.#rename(front, front, front);
+      }
       return;
     }
     this.#follow();
+    if (this.#hold === "end" && !this.#toEnd && !this.sticky) {
+      // It came to the end of the rows there were.
+      this.#pin();
+    }
     const back = source.back(old, front);
-    const to = this.#matches(old, front, back);
-    this.#keepSizes(old, front, back, to);
-    this.#focused = this.#focused < 0 ? -1 : to(this.#focused);
-    this.#wanted = this.#wanted < 0 ? -1 : to(this.#wanted);
-    this.#goal = this.#goal < 0 ? -1 : to(this.#goal);
-    this.#told = -1;
+    const to = matches(old, source, front, back);
+    const [was, is] = [old.count - back, source.count - back];
+    const between = new Array<f64>(is - front).fill(UNKNOWN);
+    let left = front > 0 || back > 0;
+    for (let i = front; i < was; i++) {
+      const row = this.#sums.isKnown(i) ? to(i) : -1;
+      if (row >= 0) {
+        between[row - front] = this.#sums.size(i);
+        left = true;
+      }
+    }
+    this.#carry(old, source.count, to);
+    this.source = source;
+    source.kept = source.copy();
+    if (source.key === null) {
+      this.#rename(front, was, is);
+    }
+    this.#sums = this.#sums.replaced(front, was, between);
+    if (!left) {
+      // All are others: so may their sizes be.
+      this.#enough = 1;
+    }
+    this.#from = 0;
+    this.#to = 0;
+    if (source.count === 0) {
+      this.#told = -1;
+    }
     this.#plan(this.#target());
   }
 
-  /** Which row an old one is now; -1: none. */
-  #matches(old: Source, front: i64, back: i64): (row: i64) => i64 {
-    const count = this.source.count;
-    const [was, is] = [old.count - back, count - back];
-    const key = this.source.key;
-    const before = old.key;
-    const byKey: Map<string, i64> = new Map<string, i64>();
-    if (key !== null && before !== null && was > front) {
-      for (let i = front; i < is; i++) {
-        byKey.set(key(i), i);
-      }
+  /** What is held, has the focus or is asked for goes with its row. */
+  #carry(old: Source, count: i64, to: (row: i64) => i64): void {
+    const goes = (row: i64): i64 => row < 0 || row >= old.count ? -1 : to(row);
+    const [focused, wanted, leaves] = [goes(this.#focused), goes(this.#wanted), goes(this.#leaves)];
+    const [held, gets] = [goes(this.#held), goes(this.#gets)];
+    const goal = this.#ahead ? this.#goal : goes(this.#goal);
+    if (this.#hold === "row") {
+      this.#holdNear(old, count, to);
     }
-    return (row: i64): i64 => {
-      if (row < front) {
-        return row;
-      }
-      if (row >= was) {
-        return row - was + is;
-      }
-      if (key === null || before === null) {
-        // As many as before: items changed for others in their places, which are the same rows.
-        return was === is ? row : -1;
-      }
-      return byKey.get(before(row)) ?? -1;
-    };
+    [this.#focused, this.#wanted, this.#leaves] = [focused, wanted, leaves];
+    [this.#held, this.#gets] = [held, gets];
+    this.#goal = goal;
+    this.#ahead = false;
   }
 
-  /** Sizes, names and what is held go with their rows. */
-  #keepSizes(old: Source, front: i64, back: i64, to: (row: i64) => i64): void {
-    const count = this.source.count;
+  /** The row that was held, or the nearest of those left stands in for it: one after it, else one before. */
+  #holdNear(old: Source, count: i64, to: (row: i64) => i64): void {
     const sums = this.#sums;
-    const [was, is] = [old.count - back, count - back];
-    const between = new Array<f64>(is - front).fill(UNKNOWN);
-    for (let i = front; i < was; i++) {
-      const row = sums.isKnown(i) ? to(i) : -1;
+    if (this.#row >= old.count) {
+      // What is after the rows.
+      this.#row = count;
+      return;
+    }
+    const from = sums.start(this.#row);
+    for (let i = this.#row; i < old.count; i++) {
+      const row = to(i);
       if (row >= 0) {
-        between[row - front] = sums.size(i);
+        this.#row = row;
+        // One that wasn't seen takes the place of the one that was held.
+        this.#offset += i < this.#to ? sums.start(i) - from : 0.0;
+        return;
       }
     }
-    if (this.source.key === null) {
-      this.#rename(front, was, is);
-    }
-    // What was held, or the next of those seen that is still there.
-    if (this.#hold === "row") {
-      let found: i64 = -1;
-      const from = sums.start(this.#row);
-      for (let i = this.#row; i < old.count && (i === this.#row || i < this.#to); i++) {
-        found = to(i);
-        if (found >= 0) {
-          this.#offset += sums.start(i) - from;
-          break;
-        }
+    for (let i = this.#row - 1; i >= 0; i--) {
+      const row = to(i);
+      if (row >= 0) {
+        this.#row = clampRow(row + 1, count);
+        return;
       }
-      this.#row = found >= 0 ? found : clampRow(front, count);
     }
-    this.#sums = sums.replaced(front, was, between);
-    this.#from = 0;
-    this.#to = 0;
+    this.#hold = this.sticky ? "end" : "start";
   }
 
   /** Rows without keys: as many as before keep their names, else those that aren't the same get new ones. */
@@ -267,6 +334,7 @@ export class Rows {
     const down = s.y.at > this.#at;
     this.#at = s.y.at;
     this.#goal = -1;
+    this.#toEnd = false;
     if (down && this.#at >= s.y.most) {
       this.#hold = "end";
     } else {
@@ -279,6 +347,16 @@ export class Rows {
     const y = this.#at - this.#head;
     if (this.#at <= 0.0 || this.source.count === 0) {
       this.#hold = "start";
+      return;
+    }
+    if (y < -HAIR) {
+      this.#hold = "place";
+      return;
+    }
+    if (y >= this.#sums.total) {
+      this.#hold = "row";
+      this.#row = this.source.count;
+      this.#offset = this.#sums.total - y;
       return;
     }
     let row = this.#sums.find(y + HAIR);
@@ -297,21 +375,24 @@ export class Rows {
     const sums = this.#sums;
     const most = Math.max(0.0, this.#rest + sums.total - this.#view);
     let at = 0.0;
-    if (this.source.count === 0) {
+    if (this.source.count === 0 || this.#hold === "place") {
       at = this.#at;
     } else if (this.#hold === "end") {
       at = most;
     } else if (this.#hold === "row") {
       at = this.#head + sums.start(this.#row) - this.#offset;
     }
-    if (this.#goal >= 0) {
-      const y = this.#head + sums.start(this.#goal);
-      at = placed(at, this.#view, y, sums.size(this.#goal), this.#block);
+    if (this.#goal >= 0 && this.source.count > 0) {
+      const goal = clampRow(this.#goal, this.source.count);
+      at = placed(at, this.#view, this.#head + sums.start(goal), sums.size(goal), this.#block);
     }
     return Math.max(0.0, Math.min(at, most));
   }
 
-  /** The rows seen at `at`, a few more, and those around the focus, which keep it. True: others than before. */
+  /**
+   * The rows seen at `at`, a few more, those around the focus, which keep it, and the one that is dragged. True:
+   * others than before.
+   */
   #plan(at: f64): bool {
     const [sums, count] = [this.#sums, this.source.count];
     const parts: Part[] = [];
@@ -322,7 +403,10 @@ export class Rows {
       const to: i64 = clampRow(sums.find(y + this.#view - HAIR) + more, count);
       const last: i64 = to - from < MOST ? to : from + MOST;
       const rows: i64[] = [];
-      for (const focus of [this.#focused, this.#wanted]) {
+      if (this.#held >= 0 && (this.#held < from || this.#held > last)) {
+        rows.push(this.#held);
+      }
+      for (const focus of [this.#focused, this.#wanted, this.#gets]) {
         const end: i64 = focus < 0 ? -1 : clampRow(focus + 1, count);
         for (let i = clampRow(focus - 1, count); i <= end; i++) {
           if (i < from || i > last) {
@@ -337,7 +421,7 @@ export class Rows {
       const inOrder: i64[] = rows.toSorted((a, b) => a - b);
       for (const row of inOrder) {
         if (row < next) {
-          // (Both the one that has the focus and the one that gets it are beside it.)
+          // (It is one of those for more than one reason.)
           continue;
         }
         if (row > next) {
@@ -369,7 +453,7 @@ export class Rows {
   // — After a layout —
 
   /** Learns the sizes of the rows there are, and puts what is held in its place. True: lay out again. */
-  #arrange(s: Scroller, focused: i32): bool {
+  #arrange(s: Scroller, focused: i32, held: i32): bool {
     const [t, body] = [elements.tree, this.#body];
     if (body === null || !elements.alive(body)) {
       return false;
@@ -381,7 +465,8 @@ export class Rows {
       this.#head += t.y[n];
     }
     this.#rest = t.contentHeight[s.place.id] - t.height[body.id];
-    this.#focused = -1;
+    [this.#focused, this.#held, this.#gets] = [-1, -1, -1];
+    const soon = elements.wanted;
     let c = firstPart(body);
     for (const p of this.parts) {
       if (c === NONE) {
@@ -392,6 +477,12 @@ export class Rows {
         if (focused !== NONE && holds(c, focused)) {
           this.#focused = p.row;
         }
+        if (held !== NONE && holds(c, held)) {
+          this.#held = p.row;
+        }
+        if (soon !== null && elements.alive(soon) && holds(c, soon.id)) {
+          this.#gets = p.row;
+        }
       }
       c = t.next[c];
     }
@@ -401,14 +492,12 @@ export class Rows {
       this.#enough = known * 2;
     }
     const at = this.#target();
-    if (this.#lands(at)) {
+    // (It may rest where there is no row to be seen.)
+    if (Math.abs(at - this.#rested) > HAIR && this.#lands(at)) {
       this.#jumped = true;
     }
     if (this.#plan(at)) {
-      this.#at = at;
-      s.y.at = at;
-      this.version.value += 1;
-      return true;
+      return this.#anew(s, at);
     }
     // (The sum of many sizes is a hair off now and then: that is no scroll.)
     if (Math.abs(at - s.y.at) > HAIR) {
@@ -417,29 +506,39 @@ export class Rows {
     this.#at = s.y.at;
     s.unfinished = this.#jumped && this.source.count > 0;
     this.#jumped = false;
+    this.#rested = this.#at;
     this.#arrived();
+    if (this.#wanted >= 0 && !this.#focusOn(body) && this.#plan(this.#at)) {
+      return this.#anew(s, this.#at);
+    }
     return false;
+  }
+
+  /** `parts` are others: the list renders again. */
+  #anew(s: Scroller, at: f64): bool {
+    this.#at = at;
+    s.y.at = at;
+    this.version.value += 1;
+    return true;
   }
 
   /** All that is seen is there, and stands where it is to be. */
   #arrived(): void {
     const count = this.source.count;
+    this.#goal = -1;
+    this.#ahead = false;
+    this.#toEnd = false;
     if (count === 0) {
       return;
     }
     const [sums, y] = [this.#sums, this.#at - this.#head];
     this.#from = sums.find(y + HAIR);
     this.#to = sums.find(y + this.#view - HAIR) + 1;
-    this.#goal = -1;
     const total = this.#rest + sums.total - this.#view;
     if (!(this.sticky && this.#at >= total - 1.0)) {
       this.#pin();
     } else {
       this.#hold = "end";
-    }
-    if (this.#wanted >= 0) {
-      this.#focusOn(this.#wanted);
-      this.#wanted = -1;
     }
     if (this.#to + this.threshold >= count && this.#told !== count) {
       this.#told = count;
@@ -467,21 +566,44 @@ export class Rows {
 
   // — The focus —
 
-  #focusOn(row: i64): void {
-    const body = this.#body;
-    let c = body === null ? NONE : firstPart(body);
+  /**
+   * Gives the row that is wanted the focus, or when nothing in it takes that, the next one that does. False: that
+   * one isn't there yet, and is wanted now.
+   */
+  #focusOn(body: Place): bool {
+    const there: Map<i64, i32> = new Map<i64, i32>();
+    let c = firstPart(body);
     for (const p of this.parts) {
-      if (c !== NONE && p.row === row) {
-        const to = firstIn(c);
-        if (to !== NONE) {
-          elements.wanted = elements.named(to);
-        } else {
-          elements.asked.push({ place: elements.named(c), view: "nearest" });
-        }
-        elements.dirty = true;
-        return;
+      if (c !== NONE) {
+        there.set(p.row, c);
+        c = elements.tree.next[c];
       }
-      c = c === NONE ? NONE : elements.tree.next[c];
+    }
+    for (;;) {
+      const row = this.#wanted;
+      const id = there.get(row);
+      if (id === undefined) {
+        return false;
+      }
+      const to = firstIn(id);
+      if (to !== NONE) {
+        elements.wanted = elements.named(to);
+        elements.wantedShows = null;
+        this.#wanted = -1;
+      } else {
+        const next = row + this.#step;
+        this.#passed += 1;
+        const over = next < 0 || next >= this.source.count || next === this.#leaves;
+        this.#wanted = over || this.#passed >= PASSED ? -1 : next;
+        if (this.#wanted < 0) {
+          // None takes it: at least one sees where it went.
+          elements.asked.push({ place: elements.named(id), view: "nearest" });
+        }
+      }
+      elements.dirty = true;
+      if (this.#wanted < 0) {
+        return true;
+      }
     }
   }
 
@@ -508,6 +630,10 @@ export class Rows {
       return false;
     }
     this.#wanted = to;
+    this.#leaves = from;
+    this.#passed = 0;
+    // Home is the first one that takes it, End the last.
+    this.#step = key === Key.Down || key === Key.PageDown || key === Key.Home ? 1 : -1;
     elements.dirty = true;
     return true;
   }

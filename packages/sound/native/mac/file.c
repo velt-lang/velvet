@@ -1,13 +1,13 @@
-// Files in the formats the OS decodes (MP3, AAC, FLAC, Apple Lossless and more), as floats at their own
-// rate.
+// Files in the formats that only the OS decodes (os_file.h): AAC, Apple Lossless, CAF, AIFF and more, as floats
+// at their own rate.
 #include <AudioToolbox/AudioToolbox.h>
 #include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
 
-#include "../sound.h"
+#include "../os_file.h"
 
-struct vsnd_file {
+struct vsnd_os_file {
   ExtAudioFileRef file;
   int32_t channels; // what is given, 1 or 2
   int32_t has, left, right; // what the file has, and which of them are left and right
@@ -20,7 +20,7 @@ struct vsnd_file {
 
 // Which channels are left and right, as the file's layout has it: AAC begins with the centre. The first two
 // when it says nothing.
-static void sides(vsnd_file *f) {
+static void sides(vsnd_os_file *f) {
   f->left = 0, f->right = 1;
   UInt32 size = 0;
   if (ExtAudioFileGetPropertyInfo(f->file, kExtAudioFileProperty_FileChannelLayout, &size, NULL) != noErr ||
@@ -61,8 +61,8 @@ static void sides(vsnd_file *f) {
   free(l);
 }
 
-vsnd_file *vsnd_file_open(const char *path) {
-  vsnd_file *f = calloc(1, sizeof *f);
+vsnd_os_file *vsnd_os_file_open(const char *path) {
+  vsnd_os_file *f = calloc(1, sizeof *f);
   CFURLRef url = CFURLCreateFromFileSystemRepresentation(NULL, (const UInt8 *)path,
                                                          (CFIndex)strlen(path), false);
   AudioStreamBasicDescription is;
@@ -110,16 +110,16 @@ no:
     CFRelease(url);
   }
   if (f) {
-    vsnd_file_close(f);
+    vsnd_os_file_close(f);
   }
   return NULL;
 }
 
-int32_t vsnd_file_channels(vsnd_file *f) { return f->channels; }
-double vsnd_file_rate(vsnd_file *f) { return f->rate; }
-int64_t vsnd_file_frames(vsnd_file *f) { return f->frames; }
+int32_t vsnd_os_file_channels(vsnd_os_file *f) { return f->channels; }
+double vsnd_os_file_rate(vsnd_os_file *f) { return f->rate; }
+int64_t vsnd_os_file_frames(vsnd_os_file *f) { return f->frames; }
 
-int64_t vsnd_file_read(vsnd_file *f, float *samples, int64_t frames) {
+int64_t vsnd_os_file_read(vsnd_os_file *f, float *samples, int64_t frames) {
   const int64_t most = f->room ? PIECE : 1 << 20;
   UInt32 n = (UInt32)(frames < most ? frames : most);
   AudioBufferList into = {
@@ -133,11 +133,11 @@ int64_t vsnd_file_read(vsnd_file *f, float *samples, int64_t frames) {
   return n;
 }
 
-int32_t vsnd_file_seek(vsnd_file *f, int64_t frame) {
+int32_t vsnd_os_file_seek(vsnd_os_file *f, int64_t frame) {
   return ExtAudioFileSeek(f->file, frame) == noErr;
 }
 
-void vsnd_file_close(vsnd_file *f) {
+void vsnd_os_file_close(vsnd_os_file *f) {
   if (f->file) {
     ExtAudioFileDispose(f->file);
   }

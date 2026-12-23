@@ -3,9 +3,10 @@
 import { NO_DECODER } from "../src/native";
 import { why } from "../src/why";
 import { describe, expect, it } from "velt/test";
+import { deflate } from "velt/compress";
 import { readFileBytes } from "velt/fs";
 import { decode, decodeAside, sizeOf } from "../src/lib";
-import { chunk, GREY, GREY_ALPHA, PALETTE, png, RGB, RGBA } from "./png";
+import { chunk, filtered, GREY, GREY_ALPHA, PALETTE, png, RGB, RGBA } from "./png";
 
 /** The pixels of a file, a pixel "r,g,b,a". */
 function pixels(file: readonly u8[]): string {
@@ -69,6 +70,124 @@ describe("a PNG file", () => {
   });
 });
 
+/** Bytes in no order, the same each time: few kinds, so that a filter often has two that are as near. */
+function noise(n: i64, seed: i64): u8[] {
+  const out: u8[] = [];
+  let x = seed;
+  for (let i: i64 = 0; i < n; i++) {
+    x = (x * 1103515245 + 12345) % 2147483648;
+    out.push(((x >> 16) % 7 * 41) as u8);
+  }
+  return out;
+}
+
+describe("the rows of a PNG", () => {
+  it("come out whichever of the five filters each has, whatever a pixel's size", () => {
+    for (const [kind, bits, step] of [
+      [GREY, 8, 1],
+      [RGB, 8, 3],
+      [RGBA, 8, 4],
+      [RGBA, 16, 8],
+    ] as [i64, i64, i64][]) {
+      const rows = new Array<u8[]>(11).fill([]).map((_, y) => noise(7 * step, y as i64 + 1));
+      const plain = pixels(png(7, 11, bits, kind, rows));
+      for (let turn: i64 = 0; turn < 5; turn++) {
+        const packed = deflate(filtered(rows, step, (y) => (y + turn) % 5));
+        expect(pixels(png(7, 11, bits, kind, [], [], packed))).toBe(plain);
+      }
+    }
+  });
+
+  it("may come as seven pictures, one finer than the other", () => {
+    for (const [width, height] of [
+      [1, 1],
+      [5, 3],
+      [8, 8],
+      [13, 10],
+    ] as [i64, i64][]) {
+      const rows = new Array<u8[]>(height).fill([]).map((_, y) => noise(width * 3, y as i64 + 9));
+      const all: u8[] = [];
+      for (const [x, y, across, down] of [
+        [0, 0, 8, 8],
+        [4, 0, 8, 8],
+        [0, 4, 4, 8],
+        [2, 0, 4, 4],
+        [0, 2, 2, 4],
+        [1, 0, 2, 2],
+        [0, 1, 1, 2],
+      ] as [i64, i64, i64, i64][]) {
+        const part: u8[][] = [];
+        for (let v = y; v < height && x < width; v += down) {
+          const row: u8[] = [];
+          for (let h = x; h < width; h += across) {
+            row.push(rows[v][h * 3], rows[v][h * 3 + 1], rows[v][h * 3 + 2]);
+          }
+          part.push(row);
+        }
+        all.push(...filtered(part, 3, (v) => (v + x) % 5));
+      }
+      const file = png(width, height, 8, RGB, [], [], deflate(all), true);
+      expect(pixels(file)).toBe(pixels(png(width, height, 8, RGB, rows)));
+    }
+  });
+
+  it("have a colour that is transparent, if the file names one", () => {
+    const grey = chunk("tRNS", [0, 1]);
+    expect(pixels(png(4, 1, 2, GREY, [[0b00011011]], [grey]))).toBe(
+      "4x1 0,0,0,255 85,85,85,0 170,170,170,255 255,255,255,255",
+    );
+    const clear = chunk("tRNS", [0, 1, 0, 2, 0, 3]);
+    expect(pixels(png(3, 1, 8, RGB, [[1, 2, 3, 1, 2, 4, 1, 2, 3]], [clear]))).toBe(
+      "3x1 1,2,3,0 1,2,4,255 1,2,3,0",
+    );
+  });
+});
+
+describe("a PNG that isn't as it should be", () => {
+  it("is refused, whatever is wrong with it", () => {
+    const row: u8[] = [1, 2, 3, 4];
+    const good = png(1, 1, 8, RGBA, [row]);
+    const changed = (at: i64, to: u8) => {
+      const file = good.slice();
+      file[at] = to;
+      return file;
+    };
+    const recolored = png(1, 1, 8, PALETTE, [[0]], [chunk("PLTE", [1, 2, 3])]);
+    // The palette's first number: after the start, a part of 25 bytes, and 8 of its own.
+    expect(recolored[41]).toBe(1);
+    recolored[41] = 9;
+    // As many bytes as are unpacked at a time: the sum comes after them.
+    const even = png(255, 256, 8, GREY, new Array<u8[]>(256).fill(noise(255, 3)));
+    even[even.length as i64 - 17] = even[even.length as i64 - 17] ^ 1;
+    const wrong: [string, u8[]][] = [
+      ["the sum of what is packed, by itself", even],
+      ["a colour of its palette, by the part's sum", recolored],
+      [
+        "the sum of what is packed",
+        changed(good.length as i64 - 17, good[good.length as i64 - 17] ^ 1),
+      ],
+      ["no such kind of colour", png(1, 1, 8, 5, [row])],
+      ["no such depth for its kind", png(1, 1, 4, RGBA, [row])],
+      ["a filter that there isn't", png(1, 1, 8, RGBA, [], [], deflate([5, 1, 2, 3, 4]))],
+      ["a row too short", png(1, 1, 8, RGBA, [], [], deflate([0, 1, 2, 3]))],
+      ["a palette that is missing", png(1, 1, 8, PALETTE, [[0]])],
+      ["a part that must be understood", png(1, 1, 8, RGBA, [row], [chunk("ABCD", [])])],
+    ];
+    for (const [what, file] of wrong) {
+      let said = "nothing";
+      try {
+        decode(file);
+      } catch (e) {
+        said = `${e}`;
+      }
+      expect(`${what}: ${said.includes("media: ")}`).toBe(`${what}: true`);
+    }
+  });
+});
+
+/** Anything at a module's top level: tasks take turns at it. */
+let turns: i64 = 0;
+
 describe("a file decoded on another thread", () => {
   it("is the same, also many at a time, and what is wrong with it comes back", async () => {
     const files: u8[][] = [];
@@ -91,6 +210,27 @@ describe("a file decoded on another thread", () => {
       }
       expect(said).toContain(message);
     }
+  });
+
+  it("leaves this one free, also what the other tasks share", async () => {
+    // Large enough to take a while, in little space.
+    const packed = deflate(new Array<u8>(3000 * 12001).fill(0));
+    const file = png(3000, 3000, 8, RGBA, [], [], packed.length > 0 ? packed : null);
+    let [most, last, done] = [0.0, performance.now(), false];
+    const start = last;
+    const _ = (async () => {
+      const p = await decodeAside(file);
+      done = p.width === 3000;
+    })();
+    while (!done && last - start < 20000.0) {
+      await sleep(1);
+      turns += 1;
+      const now = performance.now();
+      most = Math.max(most, now - last);
+      last = now;
+    }
+    const took = last - start;
+    expect(done && most < took / 3.0 ? "" : `${done}: held for ${most} of ${took} ms`).toBe("");
   });
 });
 
@@ -126,6 +266,19 @@ describe("a broken file", () => {
     expect(() => decode(row)).toThrow("damaged");
   });
 
+  it("is told when a JPEG's pixels end too early", async () => {
+    const whole = [...(await readFileBytes("tests/halves.jpg"))];
+    let start = 0;
+    while (!(whole[start] === 255 && whole[start + 1] === 218)) {
+      start += 1;
+    }
+    // Some of them are there, some aren't: the OS's decoder leaves the rest grey, and calls it complete.
+    for (const part of [0.3, 0.6]) {
+      const end = start + 14.0 + Math.floor((whole.length - start - 14.0) * part);
+      expect(() => decode(whole.slice(0, end))).toThrow("damaged");
+    }
+  });
+
   it("can't take more memory than what is in it", () => {
     // It says 16000 by 4000 and has one row; the parts are all there.
     const lie = png(16000, 4000, 8, RGBA, [new Array<u8>(64000).fill(0)]);
@@ -133,6 +286,10 @@ describe("a broken file", () => {
     expect(() => decode(png(16000, 16000, 1, GREY, [new Array<u8>(2000).fill(0)]))).toThrow(
       "media: ",
     );
+    // The file is long enough for so many, but not its pixels: the rest is a remark.
+    const remark = chunk("tEXt", new Array<u8>(20000).fill(65));
+    const long = png(16000, 4000, 8, RGBA, [new Array<u8>(64000).fill(0)], [remark]);
+    expect(() => decode(long)).toThrow("damaged");
     // All of it is there: 144 million pixels in some 20 kB.
     const row = new Array<u8>(1500).fill(0);
     expect(() => decode(png(12000, 12000, 1, GREY, new Array<u8[]>(12000).fill(row)))).toThrow(
@@ -210,5 +367,5 @@ describe("the size a file says it has", () => {
 
 it("a system without a decoder says so, and doesn't blame the file", () => {
   // (Where there is one no file gives this.)
-  expect(why(NO_DECODER)).toBe("media: no picture decoder on this system yet");
+  expect(why(NO_DECODER)).toBe("media: no decoder for this kind of picture on this system yet");
 });

@@ -240,12 +240,15 @@ void vgpu_lose(void) {
   w.DeviceDestroy(device);
   lose("it was given up");
 }
-// Lost devices whose work isn't done: it keeps the memory it uses until someone looks whether it is. None is
-// released: that waits for its work, for ever if the GPU doesn't answer, and jobs may still have it.
+// Lost devices whose work isn't done: it keeps the memory it uses until someone looks whether it is. Only then
+// are they released: that waits for the work, for ever if the GPU doesn't answer. Shaders and jobs have a
+// reference of their own, as they may still use theirs.
 static WGPUDevice left[8];
 static void look_back(void) {
   for (size_t i = 0; i < sizeof left / sizeof *left; i++) {
-    if (left[i] && w.DevicePoll(left[i], 0, NULL)) left[i] = NULL;
+    if (!left[i] || !w.DevicePoll(left[i], 0, NULL)) continue;
+    w.DeviceRelease(left[i]);
+    left[i] = NULL;
   }
 }
 static void leave(WGPUDevice d) {
@@ -268,7 +271,9 @@ int32_t vgpu_reopen(void) {
   compute = NULL;
   encoder = NULL;
   WGPUDevice old = device;
+  WGPUQueue old_queue = queue;
   if (device_new()) return 1; // the old stays, still lost; the next try may work
+  w.QueueRelease(old_queue); // it keeps its device
   leave(old);
   return 0;
 }
@@ -470,10 +475,6 @@ void vgpu_texture_free(vgpu_texture *t) {
   free(t);
 }
 
-static void nap(void) {
-  struct timespec t = {0, 100000};
-  nanosleep(&t, NULL);
-}
 static void forget(vgpu_read *r) {
   w.BufferRelease(r->staging);
   free(r);
@@ -584,7 +585,7 @@ int32_t vgpu_read_done(vgpu_read *r) {
 // gave up on it waits for ever.
 int32_t vgpu_read_wait(vgpu_read *r) {
   int32_t done;
-  while (!(done = vgpu_read_done(r))) nap();
+  while (!(done = vgpu_read_done(r))) vgpu_os_nap();
   return done;
 }
 int32_t vgpu_read_take(vgpu_read *r, void *into, uint64_t size) {
@@ -675,11 +676,13 @@ static vgpu_shader *shader_on(WGPUDevice on, const char *wgsl, uint64_t length) 
   vgpu_shader *out = malloc(sizeof *out);
   out->module = m;
   out->device = on;
+  w.DeviceAddRef(on);
   return out;
 }
 vgpu_shader *vgpu_shader_new(const char *wgsl, uint64_t length) { return shader_on(device, wgsl, length); }
 void vgpu_shader_free(vgpu_shader *s) {
   w.ShaderModuleRelease(s->module);
+  w.DeviceRelease(s->device);
   free(s);
 }
 
@@ -781,7 +784,7 @@ struct vgpu_job {
   vgpu_pipeline_desc desc;
   vgpu_target targets[MAX_TARGETS];
   int32_t count;
-  WGPUDevice device; // the one it was ordered from; never freed, so good on any thread
+  WGPUDevice device; // the one it was ordered from, with a reference: good on any thread, also when it is lost
   vgpu_pipeline *made;
   char error[sizeof error];
 };
@@ -791,6 +794,7 @@ static vgpu_job *job(const char *wgsl, uint64_t length, const char *vertex) {
   memcpy(j->wgsl, wgsl, length);
   j->length = length;
   j->device = device;
+  w.DeviceAddRef(j->device);
   j->vertex = strdup(vertex);
   snprintf(j->name, sizeof j->name, "%s", named().data);
   return j;
@@ -834,6 +838,7 @@ vgpu_pipeline *vgpu_job_take(vgpu_job *j) {
     vgpu_pipeline_free(made);
     made = NULL;
   }
+  w.DeviceRelease(j->device);
   free(j->wgsl);
   free(j->vertex);
   free(j->fragment);
@@ -969,6 +974,7 @@ vgpu_texture *vgpu_surface_acquire(vgpu_surface *s) {
     return NULL;
   }
   if (s->frame.texture) return &s->frame;
+  if (!no_gpu && !vgpu_os_visible(s->handle)) return NULL;
   for (int again = 0; again < 2; again++) {
     WGPUSurfaceTexture t = {0};
     w.SurfaceGetCurrentTexture(s->surface, &t);
@@ -1252,7 +1258,7 @@ static void idle_now(void) {
   for (int32_t i = 0; !*idle && !lost; i++) {
     w.DevicePoll(device, 0, NULL);
     if (*idle) break;
-    nap();
+    vgpu_os_nap();
     impatient(i);
   }
   if (*idle) free(idle); // else wgpu may still write to it

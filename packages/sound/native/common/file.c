@@ -1,6 +1,7 @@
-// Compressed files on Linux and Windows: FLAC by dr_flac and MP3 by dr_mp3 (dr_libs/ORIGIN.md), built in, so
-// that they sound the same on both and nothing needs to be installed. Other formats don't open. A file is not to be trusted: what it says of
-// itself is looked at before memory is asked for, and one that ends before it should is broken.
+// Compressed files: FLAC by dr_flac and MP3 by dr_mp3 (dr_libs/ORIGIN.md), built in on every system, so that
+// they are the same samples everywhere and nothing needs to be installed. Whatever is neither is the OS's to
+// read (os_file.h). A file is not to be trusted: what it says of itself is looked at before memory is asked
+// for, and one that ends before it should is broken.
 #include <stdlib.h>
 #include <string.h>
 
@@ -15,7 +16,7 @@
 #define DRMP3_API static
 #include "dr_libs/dr_mp3.h"
 
-#include "../sound.h"
+#include "../os_file.h"
 
 // Frames read at once. Less than an MP3 frame has, so that none goes by unseen.
 #define PIECE 512
@@ -24,7 +25,8 @@
 static int64_t slack_of(double rate) { return rate < 32000 ? 2 * 576 : 2 * 1152; }
 
 struct vsnd_file {
-  drflac *flac; // or else it is `mp3`
+  vsnd_os_file *os; // or else it is
+  drflac *flac; // or else
   drmp3 mp3;
   int32_t open; // `mp3` is
   int32_t channels, has;
@@ -122,7 +124,16 @@ vsnd_file *vsnd_file_open(const char *path) {
                     ? (int64_t)drmp3_get_pcm_frame_count(&f->mp3)
                     : -1;
   }
-  if ((!f->flac && !f->open) || f->has < 1 || f->has > VSND_CHANNELS) {
+  // A tag may stand before other kinds too; but what begins as one of ours does and is damaged is nobody's.
+  if (!f->flac && !f->open && memcmp(head, "fLaC", 4) && (head[0] != 0xff || !is_mp3(head))) {
+    f->os = vsnd_os_file_open(path);
+    if (f->os) {
+      f->has = vsnd_os_file_channels(f->os);
+      f->rate = vsnd_os_file_rate(f->os);
+      f->frames = vsnd_os_file_frames(f->os);
+    }
+  }
+  if ((!f->flac && !f->open && !f->os) || f->has < 1 || f->has > VSND_CHANNELS) {
     vsnd_file_close(f);
     return NULL;
   }
@@ -134,6 +145,9 @@ double vsnd_file_rate(vsnd_file *f) { return f->rate; }
 int64_t vsnd_file_frames(vsnd_file *f) { return f->frames; }
 
 int64_t vsnd_file_read(vsnd_file *f, float *samples, int64_t frames) {
+  if (f->os) {
+    return vsnd_os_file_read(f->os, samples, frames);
+  }
   const int64_t want = frames < PIECE ? frames : PIECE;
   int64_t n;
   if (f->flac) {
@@ -156,6 +170,9 @@ int64_t vsnd_file_read(vsnd_file *f, float *samples, int64_t frames) {
 }
 
 int32_t vsnd_file_seek(vsnd_file *f, int64_t frame) {
+  if (f->os) {
+    return vsnd_os_file_seek(f->os, frame);
+  }
   // Beyond the end dr_flac goes to the end, and dr_mp3 fails.
   const int32_t there = f->flac ? drflac_seek_to_pcm_frame(f->flac, (drflac_uint64)frame) &&
                                       (int64_t)f->flac->currentPCMFrame == frame
@@ -165,6 +182,9 @@ int32_t vsnd_file_seek(vsnd_file *f, int64_t frame) {
 }
 
 void vsnd_file_close(vsnd_file *f) {
+  if (f->os) {
+    vsnd_os_file_close(f->os);
+  }
   if (f->flac) {
     drflac_close(f->flac);
   }
