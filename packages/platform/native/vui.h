@@ -64,8 +64,16 @@ enum {
   // A finger on a touch screen. a: which: the lowest number that is free, its own until it is lifted; b: a VUI_TOUCH_…;
   // c: mods; x, y: where; z: when, as `vui_now`; w: how wide it lies there, in points, 0: not told. It stays the window's
   // that it began in, also outside of it, and the system makes no mouse of it. (A pen is no finger: it is a mouse.)
-  VUI_TOUCH = 28
+  VUI_TOUCH = 28,
+  VUI_WINDOW_FLAGS = 29, // a: `vui_window_flags` now: the system took VUI_WINDOW_CLEAR away, or gave it back
+  // Files that somebody drags from another program, over a window that takes them (`vui_window_take_files`). b: a VUI_DROP_…;
+  // x, y: where. What is dragged from a browser or a mail and is no file yet makes none.
+  VUI_DROP = 30
 };
+// OVER: they are over the window, or were moved there. Then LEAVE: they are over it no longer; or FILES: they were let go
+// here, and `text` is their paths, each followed by \n, in the order given. One with a \n in it is left out; when none is
+// left it is a LEAVE. The files stay whose they were: they are to be read, not moved.
+enum { VUI_DROP_OVER = 1, VUI_DROP_LEAVE = 2, VUI_DROP_FILES = 3 };
 // Every BEGIN is followed by one END, or by one CANCEL: the system took the finger, or the window lost the user's input
 // (it was hidden or minimised, or a menu opened), and what the finger began is to be undone. None begins while a menu is
 // open, a sheet covers the window or its space isn't shown.
@@ -150,13 +158,36 @@ int32_t vui_main_modifier(void);
 // `vui_window_set_title_parts`; until it did, the window has the OS's ordinary bar.
 int32_t vui_draws_title_buttons(void);
 
+// `flags` of `vui_window_open`. What can't be had is left out without an error: `vui_window_flags` tells.
+enum {
+  // What is behind the window is seen where nothing is drawn: no background, and no shadow round it. The colours of its
+  // surface are multiplied by their alpha. For the window's whole life, and with a `title_bar` of 2 only. It is a window
+  // like any other to the user: in the task bar or the Dock, and among those they switch between.
+  VUI_WINDOW_CLEAR = 1,
+  VUI_WINDOW_ON_TOP = 2 // it stays above the windows of other programs (`vui_window_set_on_top`)
+};
+
 // A window, not shown yet, with its top left corner at x, y from the main display's (NAN: centred).
 // `title_bar`: 0 the OS's, 1 its buttons over the content, 2 none.
 // Sizes are true points everywhere. Positions are of the frame that is seen (no invisible borders), and good for
 // giving back to the same system only: with displays of several scales they aren't points of one plane. A system
 // may neither tell them (0 then) nor take them (Wayland).
 vui_window *vui_window_open(const char *title, double x, double y, double width, double height,
-                            int32_t title_bar);
+                            int32_t title_bar, int32_t flags);
+// Which of the flags hold now. CLEAR is lost while X11 has no compositor: what isn't drawn is black then, so the program
+// draws a background. VUI_WINDOW_FLAGS tells of that; the others are only to be asked for.
+int32_t vui_window_flags(vui_window *w);
+// Gives whether it is so now: 0 where the system lets no program do it (Wayland).
+int32_t vui_window_set_on_top(vui_window *w, int32_t on);
+// The parts of a CLEAR window that take the pointer, each x, y, width, height in points from the content's top left corner.
+// A press beside them (of a mouse, a finger or a pen) and a scroll go to what is behind, another program's window too, and
+// make no event here; VUI_MOUSE_LEAVE comes when the pointer goes there. What began inside stays the window's until it is
+// up. `count` below 0: all of it, as at first; 0: none, and then only the program itself can bring the window back to the
+// user. Copied. They stay where they are when the size changes: say them anew. No effect on a window that isn't CLEAR.
+void vui_window_set_solid(vui_window *w, const double *parts, int32_t count);
+// Whether files may be let go over the window; not at first, and the system shows that. Beside the solid parts of a CLEAR
+// window it takes none.
+void vui_window_take_files(vui_window *w, int32_t on);
 void vui_window_close(vui_window *w);
 void vui_window_set_title(vui_window *w, const char *title);
 void vui_window_set_size(vui_window *w, double width, double height);
@@ -264,6 +295,10 @@ void vui_test_pinch(vui_window *w, double x, double y, double by, int32_t phase,
 void vui_test_touch(vui_window *w, int32_t id, int32_t what, double x, double y);
 // Tests: the shape the pointer would have over the content, by CSS's name.
 const char *vui_test_cursor(vui_window *w);
+// Whether the window takes a press at x, y in the content, as `vui_window_set_solid` was told.
+int32_t vui_test_solid(vui_window *w, double x, double y);
+// Files are dragged over the window, away from it, or let go there (`what`: a VUI_DROP_…); `paths` as VUI_DROP's text.
+void vui_test_drop(vui_window *w, int32_t what, double x, double y, const char *paths);
 // Tests: the mouse moved to there; or by so much, with `raw_x`, `raw_y` as the device measured it.
 void vui_test_mouse_move(vui_window *w, double x, double y);
 void vui_test_mouse_delta(vui_window *w, double x, double y, double raw_x, double raw_y);

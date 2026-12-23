@@ -1,0 +1,168 @@
+// gpu: a device that the system really takes away, as when a driver is changed or stops answering. Only Windows
+// lets a program do that to itself. There is no new one there while anything of the old one is held.
+import {
+  adapterName,
+  Buffer,
+  BufferUse,
+  ComputePass,
+  DeviceLostError,
+  errorCount,
+  Format,
+  gpuLost,
+  lastError,
+  openGpu,
+  Pass,
+  Pipeline,
+  reopenGpu,
+  Sampler,
+  submit,
+  Surface,
+  Texture,
+  TextureUse,
+  waitForGpu,
+} from "../src/lib";
+import { describe, expect, it } from "velt/test";
+import { BLACK, next, onSurface, target, windowsLayer } from "./helpers";
+import { said } from "./mistakes";
+
+declare c("vgpu") function vgpu_test_remove(): i32;
+
+const DOUBLE = `
+@group(0) @binding(0) var<storage, read_write> v: array<f32>;
+@compute @workgroup_size(1) fn main() { v[0] = v[0] * 2.0; }`;
+
+/** A shader whose pipeline is still being made when the device goes. */
+function slow(n: f64): string {
+  const steps: string[] = [];
+  for (let i = 0; i < 400; i++) {
+    steps.push(`x = sin(x * ${i + 2}.0) + cos(x + ${i}.${n});`);
+  }
+  return DOUBLE.replace("v[0] = v[0] * 2.0;", `var x = v[0]; ${steps.join(" ")} v[0] = x;`);
+}
+
+/** Takes the device away; false: this system can't. */
+function remove(): bool {
+  openGpu();
+  // SAFETY: on the UI's thread.
+  return unsafe { vgpu_test_remove() } !== 0;
+}
+
+/** That the program goes on, on the same GPU. */
+function goesOn(gpu: string): void {
+  reopenGpu();
+  expect(gpuLost()).toBe(false);
+  expect(adapterName()).toBe(gpu);
+  expect(next()).toBe("drawn");
+}
+
+/** How a promise ends: "lost" when the device did. */
+async function ending<T>(p: Promise<T>): Promise<string> {
+  try {
+    await p;
+    return "done";
+  } catch (e) {
+    return e instanceof DeviceLostError ? "lost" : `${e}`;
+  }
+}
+
+if (!remove()) {
+  console.log(
+    "skipped (this system takes no device away when it is asked) a device that is taken away",
+  );
+} else {
+  reopenGpu();
+  describe("a device that is taken away", () => {
+    it("is noticed by a submit, and followed by another", () => {
+      const gpu = adapterName();
+      const before = errorCount();
+      new Pass({ color: target(), clear: BLACK }).end();
+      remove();
+      expect(said(() => submit())).toContain("Windows took it away");
+      expect(gpuLost()).toBe(true);
+      goesOn(gpu);
+      expect(errorCount()).toBe(before);
+    });
+
+    it("is noticed by all that would make something, or wait", () => {
+      const gpu = adapterName();
+      for (const make of [
+        () => {
+          new Buffer(4, BufferUse.Storage);
+        },
+        () => {
+          target();
+        },
+        () => {
+          new Sampler();
+        },
+        () => waitForGpu(),
+      ]) {
+        remove();
+        expect(said(make)).toContain("Windows took it away");
+        goesOn(gpu);
+      }
+    });
+
+    it("is followed by another while the program still has all it made", async () => {
+      const gpu = adapterName();
+      const before = errorCount();
+      const b = new Buffer(4, BufferUse.Storage | BufferUse.Read);
+      const t = Texture.create(4, 4, Format.Rgba8, TextureUse.Target | TextureUse.Sampled);
+      const [part, sampler, p] = [t.view({}), new Sampler(), Pipeline.compute(DOUBLE)];
+      const group = p.bind(0, [b]);
+      // Several: a thread that hasn't begun with its own has nothing of the device yet.
+      const ends = Promise.all([
+        ending(b.readAsync(1)),
+        ...[1, 2, 3, 4].map((n) => ending(Pipeline.computeAsync(slow(n)))),
+      ]);
+      const pass = new ComputePass();
+      pass.run(p, [group], 1);
+      pass.end();
+      remove();
+      expect(said(() => submit())).toContain("Windows took it away");
+      goesOn(gpu);
+      expect((await ends).join(" ")).toBe("lost lost lost lost lost");
+      // What is left of it is refused, and goes.
+      expect(said(() => b.write([1.0]))).toContain("before this one");
+      expect(said(() => t.view({}))).toContain("before this one");
+      new Pass({ color: part, clear: BLACK }).end();
+      submit(); // drops it
+      expect(lastError()).toContain("before this one");
+      const other = new ComputePass();
+      other.run(p, [group], 1);
+      other.end();
+      submit();
+      expect(lastError()).toContain("before this one");
+      expect(errorCount()).toBeGreaterThan(before + 1);
+      b.dispose();
+      part.dispose();
+      t.dispose();
+      sampler.dispose();
+      expect(next()).toBe("drawn");
+    });
+
+    onSurface("takes the window's frame with it, whatever moment it goes at", () => {
+      const gpu = adapterName();
+      for (let moment = 0; moment < 4; moment++) {
+        const s = new Surface(windowsLayer());
+        s.configure(8, 8);
+        const t = moment > 0 ? s.acquire() : null;
+        if (t !== null && moment > 1) {
+          new Pass({ color: t, clear: BLACK }).end();
+          submit();
+        }
+        if (moment > 2) {
+          s.present();
+        }
+        remove();
+        expect(said(() => s.configure(9, 9))).toContain("Windows took it away");
+        goesOn(gpu);
+        s.configure(8, 8);
+        new Pass({ color: s.acquire()!, clear: BLACK }).end();
+        submit();
+        s.present();
+        s.dispose();
+      }
+    });
+  });
+}
