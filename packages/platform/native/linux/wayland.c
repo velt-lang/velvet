@@ -15,6 +15,7 @@
 #include "protocols/fractional-scale-client.h"
 #include "protocols/pointer-constraints-client.h"
 #include "protocols/relative-pointer-client.h"
+#include "protocols/text-input-client.h"
 #include "protocols/viewporter-client.h"
 #include "protocols/xdg-decoration-client.h"
 #include "protocols/xdg-shell-client.h"
