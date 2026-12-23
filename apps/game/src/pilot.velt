@@ -1,0 +1,285 @@
+// lamplight (internal): `Pilot`, who plays the game by itself: for the tests, and to show it. It sees only what
+// a player could, and does only what a player can: a direction and a jump.
+
+import { Vec3, vec3 } from "veltui-scene3d";
+import { Place } from "./level";
+import { Play } from "./play";
+import { Wish } from "./player";
+import { level, toBody, yawed } from "./space";
+
+/** One thing to do. */
+type Order = {
+  name: string;
+  /** Where to; asked for again at each step, as it may move. */
+  to: (p: Play) => Vec3;
+  /** There is so near; 0: it is over when `until` says so. */
+  near: f64;
+  /** Stands still until this is so. */
+  after: (p: Play) => bool;
+  until: (p: Play) => bool;
+  /** Jumps over gaps and onto what is in the way; else it pushes. */
+  hops: bool;
+};
+
+const DOWN: Vec3 = { x: 0.0, y: -1.0, z: 0.0 };
+
+/** Seconds that one order may take. */
+const PATIENCE: f64 = 25.0;
+
+export class Pilot {
+  readonly #orders: Order[] = [];
+  #now: i64 = 0;
+  #since: f64 = 0.0;
+  #slow: f64 = 0.0;
+  #begun: bool = false;
+  /** How long it still holds the jump key. */
+  #hold: f64 = 0.0;
+  /** What it couldn't do, or "". */
+  failed: string = "";
+
+  constructor() {
+    this.#plan();
+  }
+
+  get done(): bool {
+    return this.#now >= this.#orders.length || this.failed !== "";
+  }
+
+  /** What it is at. */
+  get doing(): string {
+    return this.#now < this.#orders.length ? this.#orders[this.#now].name : "nothing";
+  }
+
+  #go(name: string, to: (p: Play) => Vec3, near: f64 = 0.5): void {
+    this.#when(name, (_) => true, to, near);
+  }
+
+  #when(name: string, after: (p: Play) => bool, to: (p: Play) => Vec3, near: f64 = 0.5): void {
+    this.#orders.push({
+      name,
+      to: (p) => to(p),
+      near,
+      after: (p) => after(p),
+      until: (_) => false,
+      hops: true,
+    });
+  }
+
+  /** Walks towards `to` without a jump until `until`. */
+  #push(name: string, to: (p: Play) => Vec3, until: (p: Play) => bool): void {
+    this.#orders.push({
+      name,
+      to: (p) => to(p),
+      near: 0.0,
+      after: (_) => true,
+      until: (p) => until(p),
+      hops: false,
+    });
+  }
+
+  #plan(): void {
+    const wisp = (i: i64) => (p: Play): Vec3 => p.level.wisps[i].place.now;
+    const found = (n: i64) => (p: Play): bool => p.found >= n;
+    const lit = (n: i64) => (p: Play): bool => p.beacons >= n;
+    const by = (i: i64, x: f64, z: f64) => (p: Play): Vec3 =>
+      p.level.beacons[i].at + vec3(x, 0.0, z);
+
+    // The first island: a light, its beacon, three stones.
+    this.#go("the first light", wisp(0), 0.6);
+    this.#go("the first beacon", by(0, 0.8, 1.9));
+    const out = (Place.Garden - Place.Landing).normalized();
+    const stone = (i: i64) => (p: Play): Vec3 => p.stage.position(p.level.stones[i].body);
+    const stones = (p: Play): bool => p.beacons >= 1 && p.level.stones.every((s) => s.at === 1.0);
+    this.#when("the edge", stones, (_) => out * 7.2, 0.3);
+    this.#go("stone 1", stone(0), 0.35);
+    this.#go("stone 2", stone(1), 0.35);
+    this.#go("stone 3", stone(2), 0.35);
+    this.#go("the garden", (_) => Place.Garden - out * 7.4);
+
+    // The garden: a crate to the ledge, a light on it; a door, a light behind it; a gate.
+    const ledge = Place.Garden + vec3(5.2, 0.0, 2.2);
+    const crate = (p: Play): Vec3 => p.stage.position(p.level.crates[0].body);
+    const behind = (p: Play): Vec3 => {
+      const c = crate(p);
+      return c + level(c - ledge).normalized() * 1.5;
+    };
+    /** Pushes from right behind, or the crate would turn away. */
+    const drive = (c: Vec3, goal: Vec3): Vec3 => c - level(goal - c).normalized() * 0.55;
+    this.#go("behind the crate", behind, 0.25);
+    this.#push(
+      "the crate to the ledge",
+      (p) => drive(crate(p), ledge),
+      (p) => level(crate(p) - ledge).length() < 3.25,
+    );
+    this.#go("away from it", behind, 0.4);
+    this.#go("onto the crate", crate, 0.3);
+    this.#go("onto the ledge", (_) => ledge, 0.7);
+    this.#go("down again", (_) => ledge + vec3(-4.4, 0.0, -2.4), 0.5);
+    const ruin = Place.Garden + vec3(-3.6, 0.0, -3.4);
+    const inRuin = (x: f64, z: f64): Vec3 => ruin + yawed(0.5).rotate(vec3(x, 0.0, z));
+    this.#go("before the door", (_) => inRuin(0.2, 4.2), 0.3);
+    this.#push("through the door", (_) => inRuin(0.0, -0.4), found(3));
+    this.#push(
+      "out of the door",
+      (_) => inRuin(0.1, 4.4),
+      (p) => {
+        return p.player.feet.distanceTo(inRuin(0.1, 4.4)) < 1.4;
+      },
+    );
+    this.#go("the second beacon", by(1, -1.0, 1.5));
+    const over = (Place.Quarry - Place.Garden).normalized();
+    this.#when("the gate", lit(2), (_) => Place.Garden + over * 6.6, 0.3);
+    this.#go("the bridge", (_) => Place.Garden + over * 9.6, 0.4);
+    this.#go("across it", (_) => Place.Quarry - over * 6.8, 0.6);
+
+    // The quarry: a wheel to a light out there and back; a see-saw to one on a rock.
+    const hub = Place.Quarry + vec3(12.6, 0.25, -1.0);
+    const islet = Place.Quarry + vec3(19.6, 0.4, -1.8);
+    const arm = (k: i64, to: Vec3) => (p: Play): bool => {
+      const a = Math.atan2(to.x, to.z) - p.level.wheels[k].turn;
+      // How far the next arm still is from there, against its way.
+      const quarter = Math.PI * 0.5;
+      const off = a - Math.round(a / quarter) * quarter;
+      return Math.abs(off) < 0.12;
+    };
+    this.#go("the wheel", (_) => Place.Quarry + vec3(7.0, 0.0, -0.6), 0.3);
+    this.#when("its middle", arm(0, vec3(-1.0, 0.0, 0.08)), (_) => hub, 0.5);
+    this.#when("the light out there", arm(0, vec3(1.0, 0.0, -0.1)), (_) => islet, 0.6);
+    this.#when("its middle again", arm(0, vec3(1.0, 0.0, -0.1)), (_) => hub, 0.5);
+    this.#when(
+      "back",
+      arm(0, vec3(-1.0, 0.0, 0.08)),
+      (_) => Place.Quarry + vec3(6.4, 0.0, -0.6),
+      0.5,
+    );
+    const tip = Place.Quarry + vec3(-1.4, 0.0, -2.2);
+    const along = yawed(Math.PI * 0.45);
+    this.#go("the see-saw", (_) => tip + along.rotate(vec3(0.0, 0.0, 4.0)), 0.3);
+    this.#go("up it", (_) => tip + along.rotate(vec3(0.0, 0.0, -0.1)), 0.3);
+    this.#go("the light on the rock", (_) => Place.Quarry + vec3(-4.4, 0.0, -2.6), 0.6);
+    this.#go("the third beacon", by(2, 1.2, 1.2), 0.6);
+    const on = (Place.Yard - Place.Quarry).normalized();
+    const ferry = (p: Play): Vec3 => p.stage.position(p.level.ferries[0].body);
+    this.#when("the pier", lit(3), (_) => Place.Quarry + on * 7.4, 0.3);
+    this.#when("the raft", (p) => p.level.ferries[0].at < 0.02, ferry, 0.4);
+    this.#when("the yard", (p) => p.level.ferries[0].at > 0.98, (_) => Place.Yard - on * 7.4);
+
+    // The yard: a crate onto the plate, and a heap of crates to run through.
+    const plate = (p: Play): Vec3 => p.level.plates[0].at;
+    const heavy = (p: Play): Vec3 => p.stage.position(p.level.crates[1].body);
+    this.#go(
+      "behind the second crate",
+      (p) => heavy(p) + level(heavy(p) - plate(p)).normalized() * 1.5,
+      0.25,
+    );
+    this.#push(
+      "it to the plate",
+      (p) => drive(heavy(p), plate(p)),
+      (p) => level(heavy(p) - plate(p)).length() < 0.35,
+    );
+    const inside = (x: f64, z: f64, yaw: f64, dx: f64, dz: f64): Vec3 =>
+      Place.Yard + vec3(x, 0.0, z) + yawed(yaw).rotate(vec3(dx, 0.0, dz));
+    this.#go("before the cell", (_) => inside(-4.2, -4.0, 0.45, 0.0, 4.0), 0.4);
+    this.#go("into the cell", wisp(5), 1.0);
+    this.#go("out of it", (_) => inside(-4.2, -4.0, 0.45, 0.0, 4.0), 0.5);
+    this.#go("before the heap", (_) => inside(4.4, -4.2, -0.4, 0.0, 4.2), 0.4);
+    this.#push("through the heap", (_) => inside(4.4, -4.2, -0.4, 0.0, -0.5), found(7));
+    this.#push(
+      "out of the shed",
+      (_) => inside(4.4, -4.2, -0.4, 0.2, 4.4),
+      (p) => {
+        return p.player.feet.distanceTo(inside(4.4, -4.2, -0.4, 0.2, 4.4)) < 1.2;
+      },
+    );
+    this.#go("the fourth beacon", by(3, 1.4, 0.6), 0.6);
+    const last = (Place.Tower - Place.Yard).normalized();
+    const middle = Place.Yard + last * 15.0;
+    this.#when("the edge of the yard", lit(4), (_) => Place.Yard + last * 8.4, 0.3);
+    this.#when("the last wheel", arm(1, last * -1.0), (_) => middle, 0.5);
+    this.#when("the tower", arm(1, last), (_) => Place.Tower - last * 9.0);
+
+    // The tower: a light at its foot, then up.
+    this.#go("around it", (_) => Place.Tower + vec3(6.0, 0.0, 3.0));
+    this.#go("in front", (_) => Place.Tower + vec3(1.0, 0.0, 7.0));
+    this.#go("the light at its foot", wisp(7), 0.8);
+    this.#go("back in front", (_) => Place.Tower + vec3(1.0, 0.0, 7.0));
+    this.#go("the stairs", (_) => Place.Tower + vec3(6.4, 0.0, 0.4));
+    for (let i: i64 = 0; i < 12; i++) {
+      const moving = i === 5 ? 0 : i === 9 ? 1 : -1;
+      if (moving >= 0) {
+        const k = moving;
+        this.#when(
+          `step ${i + 1}, which moves`,
+          (p) => p.level.lifts[k].at < 0.05,
+          (p) => p.stage.position(p.level.lifts[k].body),
+          0.35,
+        );
+      } else if (i === 6 || i === 10) {
+        const k = i === 6 ? 0 : 1;
+        this.#when(`step ${i + 1}`, (p) => p.level.lifts[k].at > 0.95, stair(i), 0.35);
+      } else {
+        this.#go(`step ${i + 1}`, stair(i), 0.35);
+      }
+    }
+    this.#go("the top", (_) => Place.Tower + vec3(0.0, 0.0, -2.4), 0.5);
+    this.#push("the last beacon", (p) => p.player.feet, (p) => p.won);
+  }
+
+  /** What it wants in the next step. */
+  step(p: Play, dt: f64): Wish {
+    const still: Wish = { way: vec3(0.0, 0.0, 0.0), jump: false, hold: false };
+    if (this.done) {
+      return still;
+    }
+    const o = this.#orders[this.#now];
+    this.#since += dt;
+    if (this.#since > PATIENCE) {
+      const at = p.player.feet;
+      const where = `${at.x.toFixed(1)}, ${at.y.toFixed(1)}, ${at.z.toFixed(1)}`;
+      const to = o.to(p);
+      this.failed = `${o.name}: at ${where}, not ${to.x.toFixed(1)}, ${to.y.toFixed(1)}, ${to.z.toFixed(1)}`;
+      return still;
+    }
+    if (!this.#begun && !o.after(p)) {
+      return still;
+    }
+    this.#begun = true;
+    const way = level(o.to(p) - p.player.feet);
+    const there = o.near > 0.0 ? way.length() < o.near && p.player.onGround : o.until(p);
+    if (there) {
+      this.#now += 1;
+      this.#since = 0.0;
+      this.#slow = 0.0;
+      this.#begun = false;
+      return still;
+    }
+    const far = way.length();
+    // Slower at the end, or it would run past.
+    const go = far < 0.05 ? way : way * (Math.min(far * 2.2, 1.0) / far);
+    this.#hold -= dt;
+    this.#slow = p.player.speed.length() < 2.2 && far > 0.5 ? this.#slow + dt : 0.0;
+    const jump =
+      o.hops &&
+      p.player.onGround &&
+      this.#hold <= 0.0 &&
+      (this.#slow > 0.16 || this.#gap(p, way.normalized()));
+    if (jump) {
+      this.#hold = 0.45;
+      this.#slow = 0.0;
+    }
+    return { way: go, jump, hold: this.#hold > 0.0 };
+  }
+
+  /** Whether the ground ends right ahead, where it runs. */
+  #gap(p: Play, d: Vec3): bool {
+    if (p.player.speed.length() < 2.0) {
+      return false;
+    }
+    const from = p.player.feet + d * 0.62 + vec3(0.0, 0.4, 0.0);
+    return p.stage.bodies.raycast(toBody(from), toBody(DOWN), 1.3, { mask: 3 }) === null;
+  }
+}
+
+function stair(i: i64): (p: Play) => Vec3 {
+  return (p) => p.level.stair(i as f64);
+}

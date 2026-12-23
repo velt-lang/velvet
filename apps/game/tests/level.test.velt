@@ -1,0 +1,159 @@
+// lamplight: the whole level, played from inside by `Pilot`, without a picture.
+import * as physics from "veltui-physics";
+import { Vec3, vec3 } from "veltui-math";
+import { describe, expect, it } from "velt/test";
+import { Feel } from "../src/feel";
+import { Place } from "../src/level";
+import { Pilot } from "../src/pilot";
+import { Play } from "../src/play";
+import { Wish } from "../src/player";
+import { toBody } from "../src/space";
+import { Layer } from "../src/stage";
+
+const DT: f64 = 1.0 / 60.0;
+const LENS: physics.Shape = physics.Shape.sphere(0.1);
+const HEART: physics.Shape = physics.Shape.sphere(0.2);
+
+const STILL: Wish = { way: vec3(0.0, 0.0, 0.0), jump: false, hold: false };
+
+function touches(play: Play, shape: physics.Shape, at: Vec3): bool {
+  const bodies = play.stage.bodies;
+  return bodies.overlap(shape, toBody(at), physics.Quat.none, { mask: Layer.Solid }).length > 0;
+}
+
+/** All of a run in one number: two that differ anywhere, ever so little, have different ones. */
+class Print {
+  #sum: u64 = 1469598103934665603 as u64;
+
+  add(v: Vec3): void {
+    for (const x of [v.x, v.y, v.z]) {
+      this.#sum = (this.#sum ^ ((x * 1e6) as i64 as u64)) * (1099511628211 as u64);
+    }
+  }
+
+  get text(): string {
+    return `${this.#sum}`;
+  }
+}
+
+/** Plays the level to its end, and says what was wrong on the way. */
+function run(wrong: string[]): [Play, string] {
+  const [play, pilot, print] = [new Play(), new Pilot(), new Print()];
+  const note = (what: string) => {
+    if (wrong.length < 10) {
+      wrong.push(`${what} at ${play.time.toFixed(2)} s, ${pilot.doing}`);
+    }
+  };
+  while (!pilot.done && play.time < 300.0) {
+    const wish = pilot.step(play, DT);
+    play.step(wish, DT);
+    play.draw(1.0, DT);
+    const feet = play.player.feet;
+    print.add(feet);
+    print.add(play.camera.position);
+    if (touches(play, LENS, play.camera.position)) {
+      note("the camera is in the ground");
+    }
+    if (touches(play, HEART, feet + vec3(0.0, 0.5, 0.0))) {
+      note("the robot is in something");
+    }
+    const far = play.camera.position.distanceTo(feet + vec3(0.0, 0.6, 0.0));
+    if (far > Feel.distance + 4.0) {
+      note(`the camera is ${far.toFixed(1)} m away`);
+    }
+  }
+  if (pilot.failed !== "") {
+    wrong.push(pilot.failed);
+  }
+  for (const c of play.level.crates) {
+    print.add(play.stage.position(c.body));
+  }
+  return [play, print.text];
+}
+
+describe("the level", () => {
+  it("can be finished without a fall, and nothing is where it can't be", () => {
+    const wrong: string[] = [];
+    const [play, first] = run(wrong);
+    expect(wrong.join("\n")).toBe("");
+    expect(play.won).toBe(true);
+    expect(play.found).toBe(play.level.wisps.length);
+    expect(play.beacons).toBe(play.level.beacons.length);
+    expect(play.falls).toBe(0);
+    expect(play.time > 60.0 && play.time < 150.0).toBe(true);
+    // Time stands still once it is won.
+    const time = play.time;
+    play.step(STILL, DT);
+    expect(play.time).toBe(time);
+    // Every crate lies on its island.
+    for (const c of play.level.crates) {
+      const at = play.stage.position(c.body);
+      const island = [Place.Garden, Place.Yard].find((p) => {
+        return Math.hypot(p.x - at.x, p.z - at.z) < 12.0 && at.y > p.y && at.y < p.y + 5.0;
+      });
+      expect(island !== undefined).toBe(true);
+    }
+    // The same again, to the last digit.
+    const [_, second] = run([]);
+    expect(second).toBe(first);
+  });
+
+  it("puts who falls back where it stood, with its lights", () => {
+    const [play, pilot] = [new Play(), new Pilot()];
+    while (play.found < 1) {
+      const wish = pilot.step(play, DT);
+      play.step(wish, DT);
+    }
+    // Straight to the edge that is nearest, and over it.
+    let least = 0.0;
+    for (let i = 0; i < 60 * 12 && play.falls === 0; i++) {
+      play.step({ way: vec3(-1.0, 0.0, 0.3), jump: false, hold: false }, DT);
+      least = Math.min(least, play.player.feet.y);
+    }
+    expect(play.falls).toBe(1);
+    expect(play.found).toBe(1);
+    expect(least > -Feel.lost - 1.0).toBe(true);
+    for (let i = 0; i < 60; i++) {
+      play.step(STILL, DT);
+    }
+    expect(play.player.onGround).toBe(true);
+    expect(Math.abs(play.player.feet.y) < 1.5).toBe(true);
+    expect(play.falls).toBe(1);
+  });
+
+  it("opens nothing before its beacon is lit", () => {
+    const play = new Play();
+    const stone = play.stage.position(play.level.stones[0].body);
+    for (let i = 0; i < 300; i++) {
+      play.step(STILL, DT);
+    }
+    expect(play.stage.position(play.level.stones[0].body).distanceTo(stone) < 0.01).toBe(true);
+    expect(play.beacons).toBe(0);
+    expect(play.won).toBe(false);
+  });
+
+  it("makes no more memory while it is played on, nor by beginning again", () => {
+    const play = new Play();
+    const go = (seconds: f64) => {
+      for (let i = 0; i < seconds * 60.0; i++) {
+        const a = (i as f64) * 0.02;
+        const way = vec3(Math.sin(a) * 0.4, 0.0, Math.cos(a) * 0.4);
+        play.step({ way, jump: i % 50 === 0, hold: true }, DT);
+        play.draw(1.0, DT);
+      }
+    };
+    go(10.0);
+    const before = process.memoryUsage().rss;
+    go(60.0);
+    expect(process.memoryUsage().rss - before < 2_000_000).toBe(true);
+    for (let i = 0; i < 4; i++) {
+      new Play().step(STILL, DT);
+    }
+    const some = process.memoryUsage().rss;
+    for (let i = 0; i < 10; i++) {
+      new Play().step(STILL, DT);
+    }
+    // One is about 10 MB.
+    expect(process.memoryUsage().rss - some < 12_000_000).toBe(true);
+  });
+});

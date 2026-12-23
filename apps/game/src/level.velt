@@ -1,0 +1,671 @@
+// lamplight (internal): `Level`, the islands and where everything is on them.
+//
+// Five islands go round a dark tower, which is seen from everywhere, and rise as they go: the way is never in
+// doubt. Each has a beacon at its far end that wants lights, and gives the next crossing its power. What is new
+// is met alone first: a jump on the first island, a crate and a door on the second, things that turn and tip on
+// the third, weight on a plate on the fourth; the tower asks for all of it.
+
+import * as physics from "veltui-physics";
+import { Geometry, Material, Quat, Vec3, vec3 } from "veltui-scene3d";
+import { Clay } from "./clay";
+import { Hue, paint } from "./colors";
+import { Beacon, Crumbs, LightKit, Wisp } from "./lights";
+import {
+  Bridge,
+  clayMaterial,
+  Crate,
+  crateLook,
+  Door,
+  Machine,
+  Plate,
+  raft,
+  SeeSaw,
+  Shuttle,
+  slab,
+  Wheel,
+} from "./machines";
+import { island, IslandOptions, mound, pine, rock, tree, tuft } from "./scenery";
+import { Chance, yawed } from "./space";
+import { Layer, Stage } from "./stage";
+
+const NONE: Vec3 = { x: 0.0, y: 0.0, z: 0.0 };
+
+/** The islands' middles. */
+export const Place = {
+  Landing: vec3(0.0, 0.0, 0.0),
+  Garden: vec3(19.0, 1.2, -15.0),
+  Quarry: vec3(31.0, 3.0, -42.0),
+  Yard: vec3(16.0, 5.5, -69.0),
+  Tower: vec3(-6.0, 7.3, -47.0),
+};
+
+/** The rocks that are too high for a jump alone. */
+export const GARDEN_LEDGE: Vec3 = Place.Garden + vec3(5.2, 0.0, 2.2);
+export const QUARRY_LEDGE: Vec3 = Place.Quarry + vec3(-4.4, 0.0, -2.6);
+
+/** Of the tower: how high its top is over the ground, and how far out the steps around it are. */
+const TOP: f64 = 13.0;
+const STEPS: f64 = 4.45;
+
+/** Four arms of planks, `reach` long, its top at 0. */
+function cross(reach: f64, wide: f64): Clay {
+  const clay = new Clay();
+  clay.pillar(vec3(0.0, -0.75, 0.0), 0.5, 1.15, 0.78, 10, paint(Hue.metal), paint(Hue.stone));
+  for (let k: i64 = 0; k < 4; k++) {
+    clay.place(NONE, (k as f64) * Math.PI * 0.5);
+    const n: i64 = 6;
+    const each = (reach - 0.9) / (n as f64);
+    for (let i: i64 = 0; i < n; i++) {
+      const z = 0.9 + ((i as f64) + 0.5) * each;
+      const c = paint(i % 2 === 0 ? Hue.wood : Hue.woodLight);
+      clay.block(vec3(0.0, -0.09, z), vec3(wide, 0.18, each - 0.04), 0.03, c);
+    }
+    clay.block(vec3(0.0, -0.25, reach * 0.5), vec3(0.24, 0.16, reach), 0.03, paint(Hue.woodDark));
+  }
+  clay.place(NONE);
+  return clay;
+}
+
+function crossed(reach: f64, wide: f64): physics.ColliderOptions[] {
+  return [
+    { shape: physics.Shape.box(wide, 0.2, reach * 2.0), position: { x: 0.0, y: -0.1, z: 0.0 } },
+    { shape: physics.Shape.box(reach * 2.0, 0.2, wide), position: { x: 0.0, y: -0.1, z: 0.0 } },
+    { shape: physics.Shape.cylinder(1.1, 0.7, 12), position: { x: 0.0, y: -0.35, z: 0.0 } },
+  ];
+}
+
+/** The place on the ground at `x`, `z` from an island's middle. */
+function on(stage: Stage, island: Vec3, x: f64, z: f64, over: f64 = 0.0): Vec3 {
+  const [px, pz] = [island.x + x, island.z + z];
+  return vec3(px, stage.ground(px, pz, island.y + 9.0) + over, pz);
+}
+
+/** Where an island ends along `way`: the last of its grass. */
+function rim(stage: Stage, island: Vec3, way: Vec3): Vec3 {
+  let last = island;
+  for (let r = 1.0; r < 14.0; r += 0.1) {
+    const p = island + way * r;
+    const y = stage.ground(p.x, p.z, island.y + 1.2);
+    if (y > island.y + 1.0 || y < island.y - 0.3) {
+      break;
+    }
+    last = vec3(p.x, y, p.z);
+  }
+  return last;
+}
+
+/** Grass here and there. */
+function grass(
+  stage: Stage,
+  clay: Clay,
+  island: Vec3,
+  radius: f64,
+  count: i64,
+  seed: i64,
+  most: f64 = 2.7,
+): void {
+  const chance = new Chance(seed);
+  for (let i: i64 = 0; i < count; i++) {
+    const [a, r] = [chance.number(0.0, 6.283), Math.sqrt(chance.number(0.02, 0.82)) * radius];
+    const at = on(stage, island, Math.sin(a) * r, Math.cos(a) * r);
+    // Not on roofs and steps.
+    if (at.y < island.y + most) {
+      tuft(clay, at, seed * 100 + i);
+    }
+  }
+}
+
+export class Level {
+  readonly start: Vec3 = vec3(-1.6, 0.0, 4.6);
+  readonly yaw: f64 = -0.36;
+  readonly machines: Machine[] = [];
+  readonly bridges: Bridge[] = [];
+  readonly crates: Crate[] = [];
+  readonly wisps: Wisp[] = [];
+  readonly beacons: Beacon[] = [];
+  /** What each beacon gives power to. */
+  readonly powers: Machine[][] = [];
+  readonly plates: Plate[] = [];
+  readonly plated: Machine[] = [];
+  /** What crosses from island to island, for who has to wait for it. */
+  readonly wheels: Wheel[] = [];
+  readonly ferries: Shuttle[] = [];
+  readonly stones: Shuttle[] = [];
+  readonly lifts: Shuttle[] = [];
+  readonly crumbs: Crumbs;
+  /** Below this nothing comes back. */
+  readonly floor: f64 = -14.0;
+  readonly #stage: Stage;
+  readonly #kit: LightKit = new LightKit();
+  readonly #matter: Material = clayMaterial();
+  /** What lies on the ground and lets it through. */
+  readonly #soft: Material;
+  readonly #box: Geometry;
+
+  constructor(stage: Stage) {
+    this.#stage = stage;
+    this.crumbs = new Crumbs(stage, this.#kit);
+    this.#soft = new Material({ transparent: true, unlit: true });
+    this.#box = crateLook().geometry();
+    this.#lands();
+    this.#landing();
+    this.#garden();
+    this.#quarry();
+    this.#yard();
+    this.#tower();
+  }
+
+  // The parts that all islands have.
+
+  /** The land of an island, to walk on; `raise` adds hills and rocks to it. */
+  #land(at: Vec3, o: IslandOptions, raise: (clay: Clay) => void = (_) => {}): void {
+    const clay = new Clay();
+    island(clay, at, o);
+    raise(clay);
+    this.#stage.world.add({ geometry: clay.geometry(), material: this.#matter });
+    this.#stage.fixed(clay.shape(), NONE);
+  }
+
+  /** Things that stand: `solid` to bump into, too. */
+  #put(solid: (clay: Clay) => void, soft: (clay: Clay) => void = (_) => {}): void {
+    const clay = new Clay();
+    solid(clay);
+    if (!clay.empty) {
+      this.#stage.fixed(clay.shape(), NONE);
+    }
+    soft(clay);
+    this.#stage.world.add({ geometry: clay.geometry(), material: this.#matter });
+  }
+
+  /** Dark spots under what stands there, and other colour on the ground. */
+  #spots(all: readonly [Vec3, f64][]): void {
+    const clay = new Clay();
+    const dark = paint(0x120e30, 0.62);
+    for (const [at, radius] of all) {
+      clay.spot(at, radius, dark, (x, z) => this.#stage.ground(x, z, at.y + 0.6) + 0.035);
+    }
+    this.#stage.world.add({ geometry: clay.geometry(), material: this.#soft });
+  }
+
+  #wisp(at: Vec3): void {
+    this.wisps.push(new Wisp(this.#stage, this.#kit, at, this.wisps.length as f64));
+  }
+
+  #beacon(at: Vec3, wants: i64, powers: Machine[]): void {
+    this.beacons.push(new Beacon(this.#stage, this.#kit, this.#matter, { at, wants }));
+    this.powers.push(powers);
+    this.machines.push(...powers);
+  }
+
+  #crate(at: Vec3, size: f64, mass: f64, yaw: f64 = 0.0): void {
+    const middle = at + vec3(0.0, size * 0.5 + 0.02, 0.0);
+    this.crates.push(new Crate(this.#stage, this.#matter, this.#box, middle, size, mass, yaw));
+  }
+
+  /** Crumbs from one place to another, `high` over the line between them in the middle. */
+  #trail(from: Vec3, to: Vec3, count: i64, high: f64 = 0.0): void {
+    for (let i: i64 = 0; i < count; i++) {
+      const t = ((i as f64) + 0.5) / (count as f64);
+      const over = high * 4.0 * t * (1.0 - t);
+      this.crumbs.add(from.lerp(to, t) + vec3(0.0, 0.62 + over, 0.0));
+    }
+  }
+
+  // The islands.
+
+  /** All land first: what goes from one island to the next asks both where they end. */
+  #lands(): void {
+    this.#land(Place.Landing, { radius: 8.0, depth: 8.5, seed: 11 }, (c) => {
+      mound(c, Place.Landing + vec3(1.4, 0.0, -1.6), 1.7, 0.75, 3);
+      rock(c, Place.Landing + vec3(-5.0, 0.0, -2.0), vec3(1.0, 0.9, 0.8), 4);
+      rock(c, Place.Landing + vec3(-4.1, 0.0, -3.1), vec3(0.5, 0.4, 0.5), 5);
+    });
+    this.#land(Place.Garden, { radius: 9.6, depth: 10.0, seed: 29, wild: 0.07 }, (c) => {
+      mound(c, GARDEN_LEDGE, 2.3, 2.45, 8);
+      rock(c, Place.Garden + vec3(7.6, 0.0, -1.4), vec3(1.0, 0.8, 0.9), 9);
+    });
+    this.#land(Place.Quarry, { radius: 8.6, depth: 9.5, seed: 41 }, (c) => {
+      mound(c, QUARRY_LEDGE, 2.1, 2.6, 14);
+      rock(c, Place.Quarry + vec3(5.4, 0.0, 4.4), vec3(1.2, 1.1, 1.0), 15);
+      rock(c, Place.Quarry + vec3(6.3, 0.0, 3.2), vec3(0.6, 0.6, 0.6), 16);
+    });
+    this.#land(Place.Yard, { radius: 9.6, depth: 10.5, seed: 57, wild: 0.07, hilly: 0.08 }, (c) => {
+      rock(c, Place.Yard + vec3(7.2, 0.0, 2.4), vec3(1.1, 1.0, 1.2), 61);
+    });
+    this.#land(Place.Tower, { radius: 11.4, depth: 15.0, seed: 77, wild: 0.08, hilly: 0.1 }, (
+      c,
+    ) => {
+      rock(c, Place.Tower + vec3(7.4, 0.0, 5.2), vec3(1.4, 1.2, 1.1), 81);
+      rock(c, Place.Tower + vec3(-7.0, 0.0, 5.6), vec3(1.0, 1.6, 1.2), 82);
+    });
+  }
+
+  #landing(): void {
+    const stage = this.#stage;
+    const at = Place.Landing;
+    const [b1, b2, b3] = [
+      on(stage, at, -5.2, 2.0),
+      on(stage, at, -3.2, -5.2),
+      on(stage, at, 4.6, 3.6),
+    ];
+    this.#put(
+      (_) => {},
+      (c) => {
+        tree(c, b1, 1.05, 21);
+        pine(c, b2, 1.1, 22);
+        pine(c, on(stage, at, -4.6, -4.4), 0.8, 23);
+        tree(c, b3, 0.8, 24, 0.75);
+        grass(stage, c, at, 7.4, 46, 3);
+      },
+    );
+    this.#trunk(b1, 0.25);
+    this.#trunk(b2, 0.2);
+    this.#trunk(b3, 0.2);
+    this.#wisp(on(stage, at, 1.4, -1.6, 1.0));
+    const beacon = on(stage, at, 2.6, -5.8);
+    this.#spots([
+      [b1, 2.0],
+      [b2, 1.7],
+      [on(stage, at, -4.6, -4.4), 1.2],
+      [b3, 1.5],
+      [beacon, 1.6],
+      [on(stage, at, -4.8, -2.3), 1.7],
+    ]);
+    // Three stones that rise out of the deep once there is light.
+    const way = (Place.Garden - at).normalized();
+    const near = rim(stage, at, way) + way * 1.7;
+    const far = rim(stage, Place.Garden, -way) - way * 1.7;
+    for (let i: i64 = 0; i < 3; i++) {
+      const to = near.lerp(far, (i as f64) * 0.5) + vec3(0.0, 0.05, 0.0);
+      this.stones.push(
+        new Shuttle(this.#stage, this.#matter, {
+          geometry: slab(1.05, 0.5).geometry(),
+          shape: slab(1.05, 0.5).shape(),
+          from: to - vec3(0.0, 9.0 + (i as f64) * 1.5, 0.0),
+          to,
+          travel: 1.5 + (i as f64) * 0.45,
+          once: true,
+        }),
+      );
+    }
+    this.#beacon(beacon, 1, [...this.stones]);
+    this.#trail(on(stage, at, -1.2, 2.6), on(stage, at, 0.4, 0.4), 3);
+    this.#trail(near, far, 5, 0.35);
+  }
+
+  /** What stops one at a tree: its trunk alone. */
+  #trunk(at: Vec3, radius: f64): void {
+    const middle = at + vec3(0.0, 0.9, 0.0);
+    this.#stage.fixed(physics.Shape.capsule(radius, 1.8), middle, Quat.none, Layer.Thin);
+  }
+
+  #garden(): void {
+    const stage = this.#stage;
+    const at = Place.Garden;
+    const [t1, t2, t3] = [
+      on(stage, at, -2.4, 6.6),
+      on(stage, at, 6.4, 3.4),
+      on(stage, at, -7.4, -2.6),
+    ];
+    // A small ruin without a roof, a light in it.
+    const ruin = on(stage, at, -3.6, -3.4);
+    this.#put(
+      (c) => {
+        c.place(ruin - vec3(0.0, 0.3, 0.0), 0.5);
+        const [stone, dark] = [paint(Hue.stone), paint(Hue.stoneDark)];
+        const wall = (x: f64, z: f64, w: f64, d: f64, h: f64, k: f64) => {
+          c.block(vec3(x, h * 0.5, z), vec3(w, h, d), 0.07, stone.mix(dark, k));
+        };
+        wall(-1.9, 0.0, 0.42, 4.2, 2.5, 0.1);
+        wall(1.9, 0.0, 0.42, 4.2, 2.1, 0.3);
+        wall(0.0, -1.9, 4.2, 0.42, 2.8, 0.2);
+        wall(-1.35, 1.9, 1.1, 0.42, 2.5, 0.0);
+        wall(1.35, 1.9, 1.1, 0.42, 2.5, 0.25);
+        c.block(vec3(0.0, 2.66, 1.9), vec3(3.3, 0.36, 0.6), 0.08, stone);
+        c.place(NONE);
+      },
+      (c) => {
+        tree(c, t1, 1.15, 31, 0.9);
+        pine(c, t2, 0.75, 32);
+        tree(c, t3, 0.9, 33);
+        grass(stage, c, at, 8.8, 60, 7);
+      },
+    );
+    this.#trunk(t1, 0.27);
+    this.#trunk(t3, 0.2);
+    const hinge = ruin + yawed(0.5).rotate(vec3(-0.7, 0.0, 1.9));
+    this.machines.push(new Door(this.#stage, this.#matter, hinge, 0.5, 1.42, 1.92));
+    this.#wisp(ruin + yawed(0.5).rotate(vec3(0.0, 0.95, -0.7)));
+    this.#wisp(on(stage, at, 5.4, 2.0, 1.25));
+    this.#crate(on(stage, at, 0.6, 3.2), 1.15, 26.0, 0.2);
+    // The gate to the bridge: it sinks into the ground.
+    const way = (Place.Quarry - at).normalized();
+    const side = vec3(-way.z, 0.0, way.x);
+    const gate = at + way * 8.0;
+    const foot = vec3(gate.x, this.#stage.ground(gate.x, gate.z, at.y + 5.0), gate.z);
+    const yaw = Math.atan2(-way.x, -way.z);
+    const bars = new Clay();
+    for (let i: i64 = 0; i < 5; i++) {
+      const x = ((i as f64) - 2.0) * 0.44;
+      bars.pillar(vec3(x, -1.1, 0.0), 0.07, 0.07, 2.2, 6, paint(Hue.metal));
+    }
+    bars.block(vec3(0.0, 0.7, 0.0), vec3(2.1, 0.14, 0.12), 0.03, paint(Hue.metal));
+    bars.block(vec3(0.0, -0.4, 0.0), vec3(2.1, 0.14, 0.12), 0.03, paint(Hue.metal));
+    const up = foot + vec3(0.0, 1.05, 0.0);
+    const portal = new Shuttle(this.#stage, this.#matter, {
+      geometry: bars.geometry(),
+      shape: physics.Shape.box(2.1, 2.2, 0.16),
+      from: up,
+      to: up - vec3(0.0, 2.35, 0.0),
+      travel: 1.6,
+      once: true,
+      rotation: yawed(yaw),
+    });
+    this.#put((c) => {
+      c.place(foot, yaw);
+      for (const x of [-1.42, 1.42]) {
+        c.block(vec3(x, 1.2, 0.0), vec3(0.62, 3.0, 0.62), 0.09, paint(Hue.stone));
+        c.block(vec3(x, 2.78, 0.0), vec3(0.8, 0.2, 0.8), 0.06, paint(Hue.stoneDark));
+      }
+      c.block(vec3(0.0, 3.02, 0.0), vec3(3.9, 0.3, 0.56), 0.08, paint(Hue.stone));
+      // Low walls beside it: nobody goes round.
+      c.block(vec3(-2.95, 0.4, 0.15), vec3(2.6, 1.9, 0.5), 0.09, paint(Hue.stoneDark));
+      c.block(vec3(2.95, 0.4, 0.15), vec3(2.6, 1.9, 0.5), 0.09, paint(Hue.stoneDark));
+      c.place(NONE);
+    });
+    const beacon = on(stage, at, way.x * 5.6 + side.x * 2.5, way.z * 5.6 + side.z * 2.5);
+    this.#beacon(beacon, 2, [portal]);
+    this.#spots([
+      [t1, 2.2],
+      [t3, 1.8],
+      [t2, 1.2],
+      [ruin, 3.4],
+      [beacon, 1.6],
+      [foot, 2.6],
+    ]);
+    const from = rim(stage, at, way) - way * 0.35;
+    const to = rim(stage, Place.Quarry, -way) + way * 0.35;
+    this.bridges.push(new Bridge(this.#stage, this.#matter, from, to));
+    this.#trail(from, to, 6, -0.35);
+    this.#trail(on(stage, at, -5.5, 4.4), on(stage, at, -1.0, 3.6), 3);
+  }
+
+  #quarry(): void {
+    const stage = this.#stage;
+    const at = Place.Quarry;
+    // A light on a rock out there; a cross that turns goes by it.
+    const hub = at + vec3(12.6, 0.25, -1.0);
+    const islet = at + vec3(19.6, 0.4, -1.8);
+    this.#land(islet, { radius: 2.2, depth: 4.2, seed: 43 });
+    const arms = cross(4.9, 1.7);
+    const turning = new Wheel(this.#stage, this.#matter, {
+      geometry: arms.geometry(),
+      colliders: crossed(4.9, 1.7),
+      position: hub,
+      speed: 0.42,
+      on: true,
+    });
+    this.machines.push(turning);
+    this.wheels.push(turning);
+    this.#wisp(islet + vec3(0.2, 1.05, 0.0));
+    const [t1, t2] = [on(stage, at, 0.4, 6.2), on(stage, at, -6.4, 2.6)];
+    this.#put(
+      (_) => {},
+      (c) => {
+        pine(c, t1, 1.0, 51);
+        pine(c, t2, 1.25, 52);
+        pine(c, on(stage, at, -5.4, 4.2), 0.85, 53);
+        pine(c, islet + vec3(0.9, 0.0, 1.0), 0.45, 54);
+        grass(stage, c, at, 7.8, 44, 13);
+      },
+    );
+    this.#trunk(t1, 0.2);
+    this.#trunk(t2, 0.22);
+    const tip = on(stage, at, -1.4, -2.2, 1.12);
+    new SeeSaw(this.#stage, this.#matter, tip, Math.PI * 0.45, 5.2, 1.5);
+    this.#wisp(on(stage, at, -4.6, -2.8, 1.3));
+    const way = (Place.Yard - at).normalized();
+    const side = vec3(-way.z, 0.0, way.x);
+    const beacon = on(stage, at, way.x * 5.6 - side.x * 2.0, way.z * 5.6 - side.z * 2.0);
+    const from = rim(stage, at, way) + way * 1.55;
+    const to = rim(stage, Place.Yard, -way) - way * 1.55;
+    const ferry = new Shuttle(this.#stage, this.#matter, {
+      geometry: raft(2.8, 2.8).geometry(),
+      shape: physics.Shape.box(2.8, 0.3, 2.8),
+      from: from - vec3(0.0, 0.15, 0.0),
+      to: to - vec3(0.0, 0.15, 0.0),
+      travel: 4.2,
+      wait: 1.8,
+      rotation: yawed(Math.atan2(-way.x, -way.z)),
+    });
+    this.ferries.push(ferry);
+    this.#beacon(beacon, 2, [ferry]);
+    this.#spots([
+      [t1, 1.6],
+      [t2, 1.9],
+      [on(stage, at, -5.4, 4.2), 1.3],
+      [beacon, 1.6],
+      [tip - vec3(0.0, 1.1, 0.0), 1.7],
+      [on(stage, at, 5.6, 4.1), 1.9],
+    ]);
+    this.#trail(on(stage, at, 5.4, -0.6), on(stage, at, 7.4, -0.9), 2);
+    this.#trail(from.lerp(to, 0.2), from.lerp(to, 0.8), 4, 0.5);
+  }
+
+  #yard(): void {
+    const stage = this.#stage;
+    const at = Place.Yard;
+    // Left a cell behind a gate that a plate holds open; right a shed whose door is full of crates.
+    const [cell, shed] = [on(stage, at, -4.2, -4.0), on(stage, at, 4.4, -4.2)];
+    const [stone, dark] = [paint(Hue.stone), paint(Hue.stoneDark)];
+    const walls = (c: Clay, foot: Vec3, yaw: f64, high: f64) => {
+      c.place(foot - vec3(0.0, 0.3, 0.0), yaw);
+      c.block(vec3(-1.7, high * 0.5, 0.0), vec3(0.42, high, 3.4), 0.08, stone);
+      c.block(vec3(1.7, high * 0.5, 0.0), vec3(0.42, high, 3.4), 0.08, stone.mix(dark, 0.4));
+      c.block(vec3(0.0, high * 0.5, -1.6), vec3(3.8, high, 0.42), 0.08, stone.mix(dark, 0.2));
+      c.block(vec3(0.0, high + 0.12, 1.5), vec3(3.9, 0.36, 0.56), 0.08, stone);
+      c.place(NONE);
+    };
+    const [turnCell, turnShed] = [0.45, -0.4];
+    const [t1, t2] = [on(stage, at, 0.2, -7.6), on(stage, at, -7.8, 1.4)];
+    this.#put(
+      (c) => {
+        walls(c, cell, turnCell, 3.6);
+        walls(c, shed, turnShed, 2.9);
+      },
+      (c) => {
+        tree(c, t1, 1.2, 71, 0.55);
+        tree(c, t2, 0.85, 72, 1.0);
+        grass(stage, c, at, 8.8, 40, 17, 1.0);
+      },
+    );
+    this.#trunk(t1, 0.28);
+    this.#trunk(t2, 0.2);
+    const front = cell + yawed(turnCell).rotate(vec3(0.0, 0.0, 1.5));
+    const bars = new Clay();
+    for (let i: i64 = 0; i < 6; i++) {
+      bars.pillar(vec3(((i as f64) - 2.5) * 0.5, -1.55, 0.0), 0.07, 0.07, 3.1, 6, paint(Hue.metal));
+    }
+    bars.block(vec3(0.0, 0.9, 0.0), vec3(3.0, 0.14, 0.12), 0.03, paint(Hue.metal));
+    bars.block(vec3(0.0, -0.8, 0.0), vec3(3.0, 0.14, 0.12), 0.03, paint(Hue.metal));
+    const shut = front + vec3(0.0, 1.5, 0.0);
+    const gate = new Shuttle(this.#stage, this.#matter, {
+      geometry: bars.geometry(),
+      shape: physics.Shape.box(3.0, 3.1, 0.16),
+      from: shut,
+      to: shut - vec3(0.0, 3.2, 0.0),
+      travel: 0.8,
+      once: true,
+      rotation: yawed(turnCell),
+    });
+    this.machines.push(gate);
+    // Who comes from the raft and runs straight on pushes the crate onto the plate, and sees what it does.
+    const come = (at - Place.Quarry).normalized();
+    const spot = on(stage, at, come.x * 0.8, come.z * 0.8, 0.05);
+    this.plates.push(new Plate(stage, this.#matter, spot, 1.15));
+    this.plated.push(gate);
+    this.#crate(
+      on(stage, at, come.x * -2.8, come.z * -2.8),
+      1.15,
+      26.0,
+      Math.atan2(come.x, come.z),
+    );
+    this.#wisp(cell + yawed(turnCell).rotate(vec3(0.0, 1.0, -0.3)));
+    // The crates in the shed's door: three, two, one.
+    const turn = yawed(turnShed);
+    for (let row: i64 = 0; row < 3; row++) {
+      for (let i: i64 = 0; i < 4 - row; i++) {
+        const x = ((i as f64) - ((3 - row) as f64) * 0.5) * 0.74;
+        const foot = shed + turn.rotate(vec3(x, (row as f64) * 0.71 + 0.02, 1.35));
+        this.#crate(foot, 0.7, 6.0, turnShed);
+      }
+    }
+    this.#wisp(shed + turn.rotate(vec3(0.0, 0.95, -0.5)));
+    const way = (Place.Tower - at).normalized();
+    const side = vec3(-way.z, 0.0, way.x);
+    const beacon = on(stage, at, way.x * 6.4 + side.x * 2.4, way.z * 6.4 + side.z * 2.4);
+    const hub = at.lerp(Place.Tower, 0.0) + way * 15.0 + vec3(0.0, 0.7, 0.0);
+    const turning = new Wheel(this.#stage, this.#matter, {
+      geometry: cross(4.6, 1.8).geometry(),
+      colliders: crossed(4.6, 1.8),
+      position: hub,
+      speed: -0.5,
+      begin: 0.6,
+    });
+    this.wheels.push(turning);
+    this.#beacon(beacon, 2, [turning]);
+    this.#spots([
+      [t1, 2.3],
+      [t2, 1.7],
+      [cell, 3.0],
+      [shed, 3.0],
+      [beacon, 1.6],
+      [on(stage, at, 7.0, 2.5), 1.9],
+    ]);
+    this.#trail(at - come * 7.4, at - come * 4.4, 3);
+    this.#trail(at + way * 9.8 + vec3(0.0, 0.4, 0.0), hub, 3, 0.4);
+  }
+
+  /** Where step `i` around the tower is. */
+  stair(i: f64): Vec3 {
+    const a = 2.2 - i * 0.58;
+    return Place.Tower + vec3(Math.sin(a) * STEPS, 1.0 + i * 1.02, Math.cos(a) * STEPS);
+  }
+
+  #tower(): void {
+    const stage = this.#stage;
+    const at = Place.Tower;
+    const [stone, dark, metal] = [paint(Hue.stone), paint(Hue.stoneDark), paint(Hue.metal)];
+    const top = at + vec3(0.0, TOP, 0.0);
+    const trees = [on(stage, at, -7.6, 1.0), on(stage, at, 5.2, 8.0), on(stage, at, -3.8, 8.2)];
+    this.#put(
+      (c) => {
+        // Rings of stone, each a little slimmer, every other one darker.
+        const n: i64 = 9;
+        const each = (TOP - 0.5) / (n as f64);
+        for (let i: i64 = 0; i < n; i++) {
+          const [a, b] = [(i as f64) / (n as f64), ((i + 1) as f64) / (n as f64)];
+          const color = i % 2 === 0 ? stone : stone.mix(dark, 0.6);
+          const foot = at + vec3(0.0, (i as f64) * each - 0.3, 0.0);
+          c.pillar(foot, 3.05 - a * 0.95, 3.05 - b * 0.95, each + 0.3, 16, color);
+        }
+        c.pillar(top - vec3(0.0, 0.75, 0.0), 2.1, 3.15, 0.45, 16, dark, dark);
+        c.pillar(top - vec3(0.0, 0.3, 0.0), 3.25, 3.25, 0.3, 16, stone, stone);
+        for (let i: i64 = 0; i < 6; i++) {
+          const a = (i as f64) / 6.0 * Math.PI * 2.0;
+          c.pillar(
+            top + vec3(Math.sin(a) * 1.35, 0.0, Math.cos(a) * 1.35),
+            0.12,
+            0.1,
+            2.9,
+            7,
+            metal,
+          );
+        }
+        c.pillar(top + vec3(0.0, 2.9, 0.0), 1.9, 1.75, 0.24, 14, metal);
+        c.pillar(top + vec3(0.0, 3.14, 0.0), 1.95, 0.0, 1.9, 14, paint(Hue.roof));
+        c.pillar(top, 0.75, 0.55, 0.9, 10, dark, stone);
+        // Steps of wood that stand out of the wall.
+        for (let i: i64 = 0; i < 12; i++) {
+          if (i !== 5 && i !== 9) {
+            const p = this.stair(i as f64);
+            c.place(p, Math.atan2(p.x - at.x, p.z - at.z));
+            c.block(vec3(0.0, -0.13, -0.1), vec3(1.9, 0.26, 1.9), 0.05, paint(Hue.wood));
+            c.block(vec3(0.0, -0.36, -0.7), vec3(0.3, 0.3, 1.9), 0.04, paint(Hue.woodDark));
+            c.place(NONE);
+          }
+        }
+      },
+      (c) => {
+        tree(c, trees[0], 1.3, 91);
+        pine(c, trees[1], 1.2, 92);
+        pine(c, trees[2], 0.9, 93);
+        pine(c, on(stage, at, 6.4, 7.2), 0.8, 94);
+        // A door, and windows that are still dark.
+        c.place(at + vec3(0.0, 0.0, 3.0));
+        c.block(vec3(0.0, 1.0, 0.0), vec3(1.3, 2.3, 0.3), 0.08, dark);
+        c.block(vec3(0.0, 0.95, 0.1), vec3(1.0, 2.0, 0.2), 0.05, paint(Hue.woodDark));
+        c.place(NONE);
+        grass(stage, c, at, 10.4, 60, 19, 0.8);
+      },
+    );
+    this.#trunk(trees[0], 0.3);
+    this.#trunk(trees[1], 0.22);
+    this.#trunk(trees[2], 0.2);
+    // Two of the steps move: one up and down, one in and out.
+    const wood = raft(2.0, 1.8);
+    const look = wood.geometry();
+    for (const [i, off] of [
+      [5.0, vec3(0.0, -1.5, 0.0)],
+      [9.0, vec3(0.0, -1.2, 0.0)],
+    ] as [f64, Vec3][]) {
+      const p = this.stair(i);
+      this.lifts.push(
+        new Shuttle(this.#stage, this.#matter, {
+          geometry: look,
+          shape: physics.Shape.box(2.0, 0.3, 1.8),
+          from: p - vec3(0.0, 0.15, 0.0) + off,
+          to: p - vec3(0.0, 0.0, 0.0),
+          travel: 1.8,
+          wait: 1.1,
+          on: true,
+          begin: i,
+          rotation: yawed(Math.atan2(p.x - at.x, p.z - at.z)),
+        }),
+      );
+    }
+    this.machines.push(...this.lifts);
+    this.#wisp(on(stage, at, -5.0, 4.6, 0.95));
+    this.#wisp(this.stair(4.0) + vec3(0.0, 1.0, 0.0));
+    this.#wisp(this.stair(8.0) + vec3(0.0, 1.0, 0.0));
+    this.beacons.push(
+      new Beacon(this.#stage, this.#kit, this.#matter, {
+        at: top + vec3(0.0, 0.0, 0.0),
+        wants: 3,
+        size: 2.6,
+        range: 46.0,
+        intensity: 60.0,
+        height: 1.75,
+        bare: true,
+      }),
+    );
+    this.powers.push([]);
+    this.#spots([
+      [at, 4.6],
+      [trees[0], 2.4],
+      [trees[1], 1.8],
+      [trees[2], 1.4],
+      [on(stage, at, 7.2, 5.0), 2.0],
+      [on(stage, at, -6.8, 5.4), 1.9],
+    ]);
+    for (let i: i64 = 1; i < 12; i++) {
+      this.crumbs.add(this.stair((i as f64) - 0.5) + vec3(0.0, 1.35, 0.0));
+    }
+  }
+
+  step(dt: f64): void {
+    for (const m of this.machines) {
+      m.step(dt);
+    }
+  }
+}
