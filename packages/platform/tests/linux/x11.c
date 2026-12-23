@@ -3,25 +3,8 @@
 #define _GNU_SOURCE
 #include "../../native/linux/x11.c"
 
-#define open open_file
-#include <fcntl.h>
-#undef open
 #include "server.h"
 
-static void start_xvfb(void) {
-  int number[2];
-  char fd[12], name[16] = ":";
-  if (pipe(number)) exit(1);
-  snprintf(fd, sizeof fd, "%d", number[1]);
-  start_server((char *[]){"Xvfb", "-displayfd", fd, "-screen", "0", "800x600x24", "-nolisten", "tcp", NULL}, number[1]);
-  close(number[1]);
-  // It writes its number once it takes programs in, and closes the pipe if it can't.
-  ssize_t n = read(number[0], name + 1, sizeof name - 2);
-  if (n < 2) puts("Xvfb didn't start"), exit(1);
-  name[n] = 0; // the end of the line
-  close(number[0]);
-  setenv("DISPLAY", name, 1);
-}
 static void settle_all(void) {
   x_XSync(display, False);
   prepare();
