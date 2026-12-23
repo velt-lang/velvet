@@ -13,7 +13,9 @@ one() {
   [ "$to" = "$rest" ] && to=''   # nothing after the last separator
   from=${from% |}
   d=$WORK/$n; mkdir -p "$d"
-  rsync -a --exclude target --exclude .git --exclude third_party "$ROOT/" "$d/"; ln -s "$ROOT/third_party" "$d/third_party"
+  if command -v rsync >/dev/null; then rsync -a --exclude target --exclude .git --exclude third_party "$ROOT/" "$d/"
+  else tar -C "$ROOT" --exclude target --exclude .git --exclude third_party -cf - . | tar -C "$d" -xf -; fi # Git Bash
+  ln -s "$ROOT/third_party" "$d/third_party"
   FROM=$from TO=$to perl -0pi -e 'BEGIN{$f=$ENV{FROM};$t=$ENV{TO}} $n=s/\Q$f\E/$t/; END{exit($n?0:9)}' "$d/$file" || { echo "STALE $pkg: no \"$from\" in $file"; touch "$WORK/bad"; return; }
   cd "$d" && "$ROOT/scripts/limit.pl" 90 velt test -p "$pkg" > "$d/log" 2>&1
   if grep -q 'limit: killed' "$d/log"; then
