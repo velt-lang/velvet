@@ -136,10 +136,10 @@ reached and used by keyboard, and motion never stutters.
 ## Fingers in a text field: the menu and the handles
 
 A tap puts the caret, a second one or a held finger selects the word, moving scrolls. With the handles a finger changes
-the selection's ends, with the menu it cuts, copies and pastes. Only the mouse's right button is still to come.
+the selection's ends, with the menu it cuts, copies and pastes. The mouse's right button opens the same menu.
 
-**The menu** (`editmenu.velt`, and `editing.velt` for what the fields tell it). Core has no words and no looks, so it is a component whose parts an app (or E9) fills. One for a window,
-as one field has the focus; fields need nothing:
+**The menu** (`editmenu.velt`, and `editing.velt` for what the fields tell it). Core has no words and no looks, so it is
+a component whose parts an app (or E9) fills. One for a window, as one field has the focus; fields need nothing:
 
 ```tsx
 <EditMenu.Popup style={bar}>
@@ -183,14 +183,15 @@ their line. A tap on what the mouse or a key selected brings them too.
    then `drag` as for the mouse, and `drop`; `Field.handles`, a signal: there are handles.
 3. `Editing.state`, a signal of the stage for the menu: whether it shows, and what can be done in the field.
 
-**To come:** pictures of both, the right button, and from E9 their looks. Tests send fingers to a `Stage` and compare with the same selection made by the mouse; at random too: whatever
+**To come:** their looks, from E9. Tests send fingers to a `Stage` and compare with the same selection made by the mouse; at random too: whatever
 is dragged where, the selection is never empty and the other end stays.
 
 **Decided**
 
-- The right button of the mouse opens the same menu at the pointer, on every system: the last step. A press on what is
-  selected keeps the selection, one elsewhere puts the caret there first. An app's own handler for that button goes
-  first, and without an `EditMenu` a field does nothing with it, as today.
+- The right button of the mouse opens the same menu at the pointer, on every system. A press on what is selected keeps
+  the selection, one elsewhere puts the caret there first, and the field has the focus. An `onContextMenu` of the field's
+  own goes first, and `e.stop()` in it keeps ours away; one of what the field is in isn't asked. Without an `EditMenu` a
+  field does nothing with that button.
 - No handle at the caret alone: a tap puts it anywhere already.
 - Not in it: a magnifier (the page painted twice), selecting in a `<text>` (core has no such selection yet), and what a
   pen does, which counts as a mouse for now. On a Mac nothing of it is seen: it has no touch screen.
