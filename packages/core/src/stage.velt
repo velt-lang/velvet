@@ -1,13 +1,14 @@
 // core (internal): `Stage`, one tree of elements shown somewhere: laid out, painted into a scene, and
 // given the pointer's and keys' events. A window has one (window.velt), and so do tests.
 
-import { flush, provide, scope, Scope, unseen } from "velvet-reactive";
+import { flush, provide, scope, Scope, signal, unseen, untrack } from "velvet-reactive";
 import { layout, NONE } from "velvet-layout";
 import { CLEAR, Clip, Corners, fade, Glass, GroupOptions, reachOf, Scene } from "velvet-scene";
-import { Cursor, Key, Mods } from "velvet-platform";
+import { Cursor, EditCommand, Key, Mods, TextRange } from "velvet-platform";
 import { around, aroundIn, bubble, call } from "./dispatch";
 import { BLUR, elements, FOCUS, FOCUS_IN, FOCUS_OUT, KEY, Place, PRESS, WHEEL } from "./element";
 import { PointerButton, UiEvent } from "./event";
+import { Clip as Clipboard, Field, TextInput } from "./field";
 import { Focus } from "./focus";
 import { Later, LATER } from "./later";
 import { Layers } from "./layers";
@@ -59,6 +60,13 @@ export class Stage {
   #frames: i64 = 0;
   #asked: bool = false;
   #resized: bool = false;
+  /** The app stopped the last key: what else comes of it isn't done. */
+  #mute: bool = false;
+  /** A key that went to a field, until it is known whether that does something with it. */
+  #waiting: { key: i32; mods: i32 } | null = null;
+  #active: bool = true;
+  /** What fields copy to and paste from: one in memory, until the window gives its own. */
+  clipboard: Clipboard = inMemory();
   /** The time in seconds, from anywhere (tests have their own). */
   clock: () => f64 = () => performance.now() / 1000.0;
 
@@ -143,6 +151,7 @@ export class Stage {
   frame(at: f64 = this.clock()): void {
     const now = this.#now();
     this.#frames += 1;
+    this.#unwait(now);
     this.#later.tick(now);
     this.#pointer.tick(now);
     this.#scrolling.swing(now);
@@ -471,6 +480,11 @@ export class Stage {
       }
     }
     if (elements.isText[id]) {
+      const field = elements.field(id);
+      if (field !== null) {
+        field.paint(s, left, top, elements.color(id));
+        return;
+      }
       const l = t.style[id];
       const text = elements.shaped(id, w - l.paddingLeft - l.paddingRight);
       const [x, y] = [left + l.paddingLeft, top + l.paddingTop];
@@ -639,8 +653,11 @@ export class Stage {
   keyDown(key: i32, repeat: bool, mods: i32): void {
     const now = this.#now();
     motions.tell(now);
+    this.#unwait(now);
+    this.#mute = false;
     this.#focus.keyed();
     if (key === Key.Escape && this.#pointer.cancel()) {
+      this.#mute = true;
       return;
     }
     const e = new UiEvent();
@@ -652,6 +669,7 @@ export class Stage {
     const from = focused !== NONE ? focused : modal !== NONE ? modal : elements.firstBox(this.#app);
     bubble(around(from), KEY, e);
     if (e.stopped) {
+      this.#mute = true;
       return;
     }
     if (key === Key.Escape) {
@@ -664,6 +682,10 @@ export class Stage {
     if (key === Key.Tab) {
       this.#focus.move((mods & Mods.Shift) !== 0);
       this.#reveal();
+    } else if (elements.fieldIn(focused) !== null) {
+      // What the key means to it comes next, if anything: else it may scroll.
+      this.#waiting = { key, mods };
+      elements.dirty = true;
     } else if (!repeat && focused !== NONE && PRESSING.includes(key)) {
       const press = new UiEvent();
       press.mods = mods;
@@ -671,6 +693,73 @@ export class Stage {
     } else {
       const _ = this.#scrolling.key(focused, key, mods, now);
     }
+  }
+
+  /** A key was let go: what comes now isn't that one's. */
+  keyUp(): void {
+    this.#mute = false;
+  }
+
+  /** The key that the field with the focus made nothing of scrolls. */
+  #unwait(now: f64): void {
+    const w = this.#waiting;
+    this.#waiting = null;
+    if (w !== null) {
+      const _ = this.#scrolling.key(this.#focus.id, w.key, w.mods, now);
+    }
+  }
+
+  /** The field that has the focus, for what comes from a key: none when the app stopped that. */
+  #typed(): Field | null {
+    const _ = this.#now();
+    this.#waiting = null;
+    return this.#mute ? null : elements.fieldIn(this.#focus.id);
+  }
+
+  /** Text was typed. `replace`: in place of that part of the text. */
+  text(text: string, replace: TextRange | null = null): void {
+    this.#typed()?.type(text, replace);
+  }
+
+  /** An input method composes `text`, all of it each time; empty: it is done, or gave up. */
+  compose(
+    text: string,
+    selection: TextRange,
+    clause: TextRange | null = null,
+    replace: TextRange | null = null,
+  ): void {
+    this.#typed()?.compose(text, selection, clause, replace);
+  }
+
+  /** What the last key means to an editor. */
+  edit(command: EditCommand): void {
+    this.#typed()?.edit(command, this.clipboard);
+  }
+
+  /** The clipboard's text, for the field that asked for it; null: it has none. */
+  pasted(text: string | null): void {
+    const _ = this.#now();
+    elements.fieldIn(this.#focus.id)?.paste(text);
+  }
+
+  /** The window has the keyboard, or not. */
+  set active(on: bool) {
+    this.#active = on;
+    const field = elements.fieldIn(this.#focus.id);
+    if (field !== null) {
+      field.active = on;
+    }
+  }
+
+  /** What an input method is to know (`Window.setTextInput`): null while no field has the focus. */
+  get textInput(): TextInput | null {
+    const field = elements.fieldIn(this.#focus.id);
+    return field === null || field.readOnly ? null : field.input;
+  }
+
+  /** The field that has the focus (`textInput` is about), as a number that no other has; 0: none. */
+  get editing(): i64 {
+    return elements.fieldIn(this.#focus.id)?.id ?? 0;
   }
 
   dump(): string {
@@ -691,8 +780,24 @@ export class Stage {
   }
 }
 
+function inMemory(): Clipboard {
+  const held = signal<string>("");
+  return {
+    set: (text) => {
+      held.value = text;
+    },
+    ask: () => untrack(() => held.value),
+  };
+}
+
 /** A text's size in `width`; 0 asks how narrow it can be. */
 function measure(id: i32, width: f64): [f64, f64] {
+  const field = elements.field(id);
+  if (field !== null) {
+    const [wide, high] = field.measure(width);
+    elements.tree.baseline[id] = field.baseline;
+    return [wide, high];
+  }
   const t = elements.shaped(id, width);
   elements.tree.baseline[id] = t.baseline;
   return [Math.ceil(t.width), t.height];
