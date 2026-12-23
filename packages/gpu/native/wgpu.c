@@ -72,6 +72,7 @@ static int32_t has_clock; // whether passes can be timed
 static void clocks_forget(void);
 static const WGPUPassTimestampWrites *clocked(WGPUPassTimestampWrites *into, const char *name);
 static uint32_t largest; // side of a texture
+static uint64_t unsent_bytes; // written or made since the last submit (`unsent`)
 static int32_t most_buffers; // storage buffers of a shader
 static char lost_why[1024]; // under `losing`
 static pthread_mutex_t losing = PTHREAD_MUTEX_INITIALIZER;
@@ -193,6 +194,7 @@ static int32_t device_new(void) {
   largest = limits.maxTextureDimension2D;
   most_buffers = (int32_t)limits.maxStorageBuffersPerShaderStage;
   generation++;
+  unsent_bytes = 0;
   device = fresh; // before `lost`: `went`
   lost = 0;
   return 0;
@@ -346,6 +348,22 @@ static int in_pass(void) {
   return 1;
 }
 
+// What is written waits for the next submit, with a copy of it and the whole buffer or texture it goes to, though that
+// was freed: a program that paints and never draws would fill the memory. So once this much waits it is sent off, and
+// what the GPU is done with is let go. No order changes by it, not in the middle of a pass either: what is being
+// recorded is submitted later in any case, and all that was written until then comes before it.
+// (What is made counts though nothing may be written to it: an empty submit costs next to nothing.)
+enum { MOST_UNSENT = 64 << 20 };
+static void unsent(uint64_t bytes) {
+  if (unsent_bytes && unsent_bytes + bytes > MOST_UNSENT && !lost) {
+    w.QueueSubmit(queue, 0, NULL);
+    w.DevicePoll(device, 0, NULL);
+    unsent_bytes = 0;
+  }
+  unsent_bytes += bytes;
+}
+int64_t vgpu_unsent(void) { return (int64_t)unsent_bytes; }
+
 int32_t vgpu_most_buffers(void) { return most_buffers; }
 vgpu_buffer *vgpu_buffer_new(uint64_t size, int32_t usage) {
   WGPUBufferUsage u = WGPUBufferUsage_CopyDst;
@@ -355,6 +373,7 @@ vgpu_buffer *vgpu_buffer_new(uint64_t size, int32_t usage) {
   if (usage & VGPU_BUFFER_READ) u |= WGPUBufferUsage_CopySrc;
   if (usage & VGPU_BUFFER_INDIRECT) u |= WGPUBufferUsage_Indirect;
   size = (size + 3) & ~3ull;
+  unsent(size);
   WGPUBufferDescriptor d = {.label = named(), .usage = u, .size = size ? size : 4}; // with none, wgpu ends the process where it is used
   catcher c;
   catch_errors(&c);
@@ -369,6 +388,7 @@ vgpu_buffer *vgpu_buffer_new(uint64_t size, int32_t usage) {
 }
 int32_t vgpu_buffer_write_from(vgpu_buffer *b, uint64_t offset, const void *data, uint64_t skip, uint64_t size) {
   if (!size) return 0;
+  unsent(size); // a copy of `data`
   catcher c;
   catch_errors(&c);
   w.QueueWriteBuffer(queue, b->buffer, offset, (const char *)data + skip, size);
@@ -412,6 +432,14 @@ static vgpu_texture *wrap(vgpu_texture t, int32_t width, int32_t height, int32_t
   }
   return out;
 }
+// About so many, for `unsent`; 0 for sizes that are refused.
+static uint64_t bytes_of(const vgpu_texture_desc *p) {
+  if (p->width < 1 || p->height < 1 || p->layers < 1 || p->samples < 1) return 0;
+  if ((uint32_t)p->width > largest || (uint32_t)p->height > largest) return 0;
+  uint32_t pixel = formats[p->format].bytes ? formats[p->format].bytes : 4;
+  uint64_t one = (uint64_t)p->width * (uint64_t)p->height * (uint64_t)p->layers * (uint64_t)p->samples * pixel;
+  return p->mips > 1 ? one + one / 3 : one;
+}
 vgpu_texture *vgpu_texture_new(const vgpu_texture_desc *p) {
   WGPUStringView name = named(); // also of what isn't made: it is not the next one's
   if (unknown(p->format, FORMATS, "Format") || unknown(p->shape, SHAPES, "Shape")) return NULL;
@@ -428,6 +456,7 @@ vgpu_texture *vgpu_texture_new(const vgpu_texture_desc *p) {
                              .size = {(uint32_t)p->width, (uint32_t)p->height, (uint32_t)p->layers},
                              .format = format_of(p->format), .mipLevelCount = (uint32_t)p->mips,
                              .sampleCount = (uint32_t)p->samples};
+  unsent(bytes_of(p));
   catcher c;
   catch_errors(&c);
   WGPUTexture t = w.DeviceCreateTexture(device, &d);
@@ -463,6 +492,7 @@ int32_t vgpu_texture_write(vgpu_texture *t, int32_t x, int32_t y, int32_t width,
     fail_text("this format can't be written", NULL);
     return 1;
   }
+  unsent((uint64_t)bytes_per_row * (uint64_t)height);
   WGPUTexelCopyTextureInfo to = first_of(t, x, y);
   WGPUTexelCopyBufferLayout layout = {.bytesPerRow = (uint32_t)bytes_per_row, .rowsPerImage = (uint32_t)height};
   WGPUExtent3D size = {(uint32_t)width, (uint32_t)height, 1};
@@ -1328,7 +1358,7 @@ int32_t vgpu_submit(void) {
   int bad = caught(&e);
   if (!bad) {
     w.QueueSubmit(queue, 1, &c);
-    submits++;
+    submits++, unsent_bytes = 0;
   }
   w.CommandBufferRelease(c);
   clocks_sent(bad);
@@ -1350,6 +1380,7 @@ int32_t vgpu_wait(void) {
   vgpu_submit();
   if (gone()) return 1;
   w.QueueSubmit(queue, 0, NULL); // what was only written waits for a submit too
+  unsent_bytes = 0; // the wait sent it
   idle_now();
   if (clocks_copy()) idle_now();
   return gone();
