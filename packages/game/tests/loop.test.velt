@@ -1,0 +1,281 @@
+// game: the loop, by a clock of the test's own, and in a window nobody sees.
+import { App } from "veltui-platform";
+import { Loop } from "../src/lib";
+import { describe, expect, it } from "velt/test";
+
+/** A ball that goes a metre a second, and what was drawn of it. */
+class Ball {
+  before: f64 = 0.0;
+  now: f64 = 0.0;
+  steps: i64 = 0;
+  /** Where each picture showed it. */
+  readonly seen: f64[] = [];
+  readonly seconds: f64[] = [];
+  /** Whether there is something to draw to. */
+  shown: bool = true;
+
+  step(dt: f64): void {
+    this.before = this.now;
+    this.now += dt;
+    this.steps += 1;
+  }
+
+  draw(t: f64, seconds: f64): bool {
+    if (this.shown) {
+      this.seen.push(this.before + (this.now - this.before) * t);
+      this.seconds.push(seconds);
+    }
+    return this.shown;
+  }
+}
+
+function loopOf(ball: Ball, rate: f64 = 60.0, most: i64 = 5): Loop {
+  return new Loop({
+    step: (dt) => ball.step(dt),
+    draw: (t, seconds) => ball.draw(t, seconds),
+    rate,
+    most,
+  });
+}
+
+/** The largest difference between how far the ball got from picture to picture and what `want` says. */
+function uneven(ball: Ball, want: (i: i64) => f64): f64 {
+  let most = 0.0;
+  for (let i: i64 = 1; i < ball.seen.length; i++) {
+    if (ball.seen[i - 1] === 0.0) {
+      // It has not begun: a picture is a step behind.
+      continue;
+    }
+    most = Math.max(most, Math.abs(ball.seen[i] - ball.seen[i - 1] - want(i)));
+  }
+  return most;
+}
+
+describe("a loop", () => {
+  it("makes one step a frame at the display's own rate, however the times are rounded", () => {
+    const [ball, counts] = [new Ball(), [] as i64[]];
+    const loop = loopOf(ball);
+    for (let i = 0; i <= 600; i++) {
+      const before = ball.steps;
+      loop.frame(1000.0 + Math.round(i / 60.0 * 1e7) / 1e7);
+      counts.push(ball.steps - before);
+    }
+    expect(counts.slice(1).every((n) => n === 1)).toBe(true);
+    expect(`${loop.steps} ${loop.time.toFixed(6)}`).toBe("600 10.000000");
+  });
+
+  it("moves things evenly at 144 and at 50 pictures a second, and when they come unevenly", () => {
+    for (const rate of [144.0, 50.0, 60.0]) {
+      const ball = new Ball();
+      const loop = loopOf(ball);
+      for (let i = 0; i < 400; i++) {
+        loop.frame(i / rate);
+      }
+      expect(uneven(ball, (_) => 1.0 / rate) < 3e-6).toBe(true);
+      expect(Math.abs((ball.steps as f64) - 399.0 / rate * 60.0) <= 1.0).toBe(true);
+    }
+    const [ball, times] = [new Ball(), [0.0]];
+    const loop = loopOf(ball);
+    for (let i: i64 = 0; i < 300; i++) {
+      times.push(times[i] + [0.004, 0.021, 0.0083, 0.035][i % 4]);
+      loop.frame(times[i]);
+    }
+    expect(uneven(ball, (i) => times[i] - times[i - 1]) < 3e-6).toBe(true);
+    // A picture is told how long it was, for what goes on beside the steps.
+    expect(ball.seconds.slice(1, 5).map((s) => s.toFixed(4)).join(" ")).toBe(
+      "0.0040 0.0210 0.0083 0.0350",
+    );
+  });
+
+  it("gives the same steps whatever the display does", () => {
+    const ends: string[] = [];
+    for (const rate of [30.0, 60.0, 120.0, 143.0]) {
+      const ball = new Ball();
+      const loop = loopOf(ball);
+      for (let i = 0; loop.steps < 300; i++) {
+        loop.frame(i / rate);
+      }
+      ends.push(`${ball.steps >= 300} ${ball.now / (ball.steps as f64) * 300.0}`.slice(0, 12));
+    }
+    expect(ends.every((e) => e === ends[0])).toBe(true);
+  });
+
+  it("goes slower on a slow machine, and never stands", () => {
+    const [ball, clock] = [new Ball(), [0.0, 0.03]];
+    const loop = new Loop({
+      step: (dt) => {
+        ball.step(dt);
+        if (ball.steps > 2000) {
+          throw new Error("ever more steps");
+        }
+        // A step takes longer than it lasts.
+        clock[0] += clock[1];
+      },
+      draw: (t, seconds) => ball.draw(t, seconds),
+    });
+    let most: i64 = 0;
+    for (let i = 0; i < 100; i++) {
+      const before = ball.steps;
+      loop.frame(clock[0]);
+      most = ball.steps - before > most ? ball.steps - before : most;
+      clock[0] += 0.001;
+    }
+    expect(most).toBe(5);
+    expect(loop.dropped > 1.0).toBe(true);
+    // Fast again, it owes nothing.
+    clock[1] = 0.0;
+    loop.frame(clock[0]);
+    const before = ball.steps;
+    clock[0] += 1.0 / 60.0;
+    loop.frame(clock[0]);
+    loop.frame(clock[0] + 1.0 / 60.0);
+    expect(ball.steps - before <= 3).toBe(true);
+    const [then, dropped] = [ball.steps, loop.dropped];
+    for (let i = 2; i < 62; i++) {
+      loop.frame(clock[0] + i / 60.0);
+    }
+    expect(`${ball.steps - then} ${loop.dropped - dropped}`).toBe("60 0");
+  });
+
+  it(
+    "stands still while it is paused, also when a step pauses it, and then goes on from there",
+    () => {
+      const [ball, stop] = [new Ball(), [30 as i64]];
+      const loop: Loop = loopOf(ball);
+      let now = 0.0;
+      const go = (frames: i64) => {
+        for (let i: i64 = 0; i < frames; i++) {
+          now += 1.0 / 60.0;
+          loop.frame(now);
+          if (ball.steps === stop[0]) {
+            loop.paused = true;
+          }
+        }
+      };
+      go(100);
+      expect(`${ball.steps} ${loop.paused}`).toBe("30 true");
+      const at = ball.seen[ball.seen.length - 1];
+      now += 100.0;
+      loop.paused = false;
+      stop[0] = -1;
+      go(1);
+      // Neither a jump nor a step: that frame only starts the clock.
+      expect(ball.steps).toBe(30);
+      expect(ball.seen[ball.seen.length - 1]).toBe(at);
+      expect(ball.seconds[ball.seconds.length - 1]).toBe(0.0);
+      go(10);
+      expect(ball.steps).toBe(40);
+      expect(loop.dropped).toBe(0.0);
+    },
+  );
+
+  it("has no more steps in a frame once one of them pauses it", () => {
+    let steps = 0;
+    const loop = new Loop({
+      step: (_, loop) => {
+        steps += 1;
+        loop.paused = steps === 2;
+      },
+      draw: (_, _s) => true,
+    });
+    loop.frame(0.0);
+    loop.frame(5.0 / 60.0);
+    expect(steps).toBe(2);
+  });
+
+  it("goes slowly and evenly in slow motion", () => {
+    const ball = new Ball();
+    const loop = loopOf(ball);
+    loop.speed = 0.1;
+    for (let i = 0; i <= 600; i++) {
+      loop.frame(i / 60.0);
+    }
+    expect(ball.steps).toBe(60);
+    expect(uneven(ball, (_) => 0.1 / 60.0) < 3e-6).toBe(true);
+    // The pictures' own time goes on as ever.
+    expect(ball.seconds[100].toFixed(6)).toBe((1.0 / 60.0).toFixed(6));
+  });
+
+  it("stands still while there is nothing to draw to, and owes nothing after it", () => {
+    const ball = new Ball();
+    const loop = loopOf(ball);
+    for (let i = 0; i < 10; i++) {
+      loop.frame(i / 60.0);
+    }
+    ball.shown = false;
+    loop.frame(10.0 / 60.0);
+    const before = ball.steps;
+    for (let i = 1; i < 40; i++) {
+      expect(loop.frame(i * 0.25)).toBe(false);
+    }
+    expect(ball.steps).toBe(before);
+    ball.shown = true;
+    loop.frame(10.0);
+    loop.frame(10.0 + 1.0 / 60.0);
+    expect(ball.steps <= before + 1).toBe(true);
+    loop.frame(10.0 + 2.0 / 60.0);
+    expect(ball.steps - before >= 1).toBe(true);
+    expect(loop.dropped).toBe(0.0);
+  });
+
+  it("refuses a rate and a number of steps that make no sense", () => {
+    for (const [rate, most] of [
+      [0.0, 5],
+      [NaN, 5],
+      [60.0, 0],
+    ] as [f64, i64][]) {
+      expect(() => loopOf(new Ball(), rate, most)).toThrow();
+    }
+  });
+});
+
+describe("a loop in a window", () => {
+  it(
+    "plays, does nothing while paused, draws a new size at once, goes on, and ends with it",
+    async () => {
+      const said = await App.run(async (app) => {
+        app.ghostsForTest();
+        const win = app.openWindow({ width: 200.0, height: 100.0, visible: false });
+        const [ball, events, said] = [new Ball(), [] as string[], [] as string[]];
+        const loop = loopOf(ball);
+        const late = setTimeout(() => win.close(), 20000);
+        /** Waits for `done`, at most 5 seconds. */
+        const until = async (what: string, done: () => bool) => {
+          for (let i = 0; i < 500 && !done(); i++) {
+            await sleep(10);
+          }
+          said.push(done() ? what : `not ${what}`);
+        };
+        const drive = async () => {
+          await until("plays", () => ball.steps >= 5);
+          loop.paused = true;
+          // The frame that was asked for already may still come.
+          await sleep(600);
+          const [steps, pictures] = [ball.steps, ball.seen.length];
+          await sleep(600);
+          said.push(
+            ball.steps === steps && ball.seen.length === pictures ? "rests" : "goes on when paused",
+          );
+          win.setSize(300.0, 200.0);
+          await until("draws the new size", () => ball.seen.length > pictures);
+          said.push(ball.steps === steps ? "without a step" : "with a step");
+          loop.paused = false;
+          await until("goes on", () => ball.steps > steps);
+          win.sendCloseForTest();
+        };
+        const driver = drive();
+        await loop.run(win, (e) => {
+          if (e.kind === "resize" || e.kind === "close") {
+            events.push(e.kind);
+          }
+        });
+        await driver;
+        clearTimeout(late);
+        said.push(events.includes("resize") && events.includes("close") ? "tells" : "is silent");
+        win.close();
+        return said.join(", ");
+      });
+      expect(said).toBe("plays, rests, draws the new size, without a step, goes on, tells");
+    },
+  );
+});
