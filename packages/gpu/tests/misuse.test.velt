@@ -1,0 +1,449 @@
+// gpu: whatever Velt code without `unsafe` does wrong, it gets an error that names the mistake, and the next
+// frame draws. Each case is a test of its own: some of them ended the process once, and one that dies
+// names no more than the test it was in.
+import { Ptr } from "velt/ffi";
+import { vgpu_test_layer } from "../src/native";
+import {
+  Buffer,
+  BufferUse,
+  ColorTarget,
+  ComputePass,
+  errorCount,
+  Format,
+  hasGpu,
+  lastError,
+  Pass,
+  Pipeline,
+  PipelineOptions,
+  Sampler,
+  SamplerOptions,
+  submit,
+  Surface,
+  TargetOptions,
+  Texture,
+  TextureOptions,
+  TextureUse,
+  waitForGpu,
+} from "../src/lib";
+import { describe, expect, it } from "velt/test";
+import { BLACK, pixel } from "./helpers";
+import { said } from "./mistakes";
+
+const ALL = TextureUse.Target | TextureUse.Read | TextureUse.Sampled;
+const TRIANGLE = `
+@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+  return vec4f(f32(i & 1u) * 4.0 - 1.0, f32(i >> 1u) * 4.0 - 1.0, 0.0, 1.0);
+}
+@fragment fn fs() -> @location(0) vec4f { return vec4f(1.0); }`;
+const DOUBLE = `
+@group(0) @binding(0) var<storage, read_write> v: array<f32>;
+@compute @workgroup_size(1) fn main() { v[0] = v[0] * 2.0; }`;
+const SAMPLES = `
+@group(0) @binding(0) var t: texture_2d<f32>;
+@group(0) @binding(1) var s: sampler;
+@vertex fn vs() -> @builtin(position) vec4f { return vec4f(0.0); }
+@fragment fn fs() -> @location(0) vec4f { return textureSample(t, s, vec2f(0.5)); }`;
+
+function target(): Texture {
+  return Texture.create(4, 4, Format.Rgba8, ALL);
+}
+
+function triangle(options: PipelineOptions = {}): Pipeline {
+  return Pipeline.render(TRIANGLE, { format: Format.Rgba8, ...options });
+}
+
+/** What drawing with `f` throws or, when it is submitted, leaves as the last error. */
+function drawing(f: (p: Pass) => void): string {
+  const before = errorCount();
+  const pass = new Pass({ color: target(), clear: BLACK });
+  pass.pipeline(triangle());
+  const why = said(() => f(pass));
+  pass.end();
+  submit();
+  return why !== "nothing" || errorCount() === before ? why : lastError();
+}
+
+/** Whether a frame drawn now is right. */
+function next(): string {
+  const before = errorCount();
+  const t = target();
+  new Pass({ color: t, clear: { r: 1.0, g: 0.0, b: 0.0, a: 1.0 } }).end();
+  submit();
+  if (errorCount() !== before) {
+    return lastError();
+  }
+  return !hasGpu() || pixel(t, 3, 3) === "255,0,0,255" ? "drawn" : "not drawn";
+}
+
+/** The test: `wrong` gives an error with `why` in it, and the frame after it is drawn. */
+function refused(name: string, why: string, wrong: () => string): void {
+  it(name, () => {
+    expect(wrong()).toContain(why);
+    expect(next()).toBe("drawn");
+  });
+}
+
+// First in the file, and each file is a process: nothing has opened the GPU yet.
+describe("before anything else", () => {
+  it("computing opens the GPU", () => {
+    new ComputePass().end();
+    submit();
+    waitForGpu();
+    expect(next()).toBe("drawn");
+  });
+});
+
+describe("numbers that mean nothing", () => {
+  const { None, Rgba8, Depth24Stencil8 } = Format;
+  const make = (o: { format?: i32; shape?: i32 }) => () => {
+    const { format = Rgba8, shape } = o;
+    return said(() => Texture.make({ width: 4, height: 4, format, use: ALL, shape }));
+  };
+  refused("a texture of no format", "0 is no Format", make({ format: None }));
+  refused("a texture of an unknown format", "99 is no Format", make({ format: 99 }));
+  refused("a texture of a negative format", "-1000000 is no Format", make({ format: -1000000 }));
+  refused("a texture of an unknown shape", "9 is no Shape", make({ shape: 9 }));
+  refused(
+    "a view of an unknown shape",
+    "9 is no Shape",
+    () => said(() => target().view({ shape: 9 })),
+  );
+
+  const sampler = (o: SamplerOptions) => () => said(() => new Sampler(o));
+  refused("a sampler's compare", "99 is no Compare", sampler({ compare: 99 }));
+  refused("a sampler's negative compare", "-1 is no Compare", sampler({ compare: -1 }));
+  refused("anisotropy", "65537", sampler({ anisotropy: 65537, smoothMips: true }));
+
+  const pipe = (o: PipelineOptions) => () => said(() => triangle(o));
+  const depthFormat = Depth24Stencil8;
+  refused("a pipeline's format", "99 is no Format", pipe({ format: 99 }));
+  refused("a pipeline's depth format", "-3 is no Format", pipe({ depthFormat: -3 }));
+  refused("a pipeline's blend", "99 is no Blend", pipe({ blend: 99 }));
+  refused("a pipeline's negative blend", "-5 is no Blend", pipe({ blend: -5 }));
+  refused("a pipeline's compare", "8 is no Compare", pipe({ depthFormat, depthCompare: 8 }));
+  refused("a pipeline's cull", "3 is no Cull", pipe({ cull: 3 }));
+  refused(
+    "a stencil's step",
+    "2000000000 is no StencilOp",
+    pipe({ depthFormat, stencil: { pass: 2000000000 } }),
+  );
+  refused(
+    "a stencil's compare, at the back",
+    "-1 is no Compare",
+    pipe({ depthFormat, stencilBack: { compare: -1 } }),
+  );
+  const of = (t: TargetOptions) => pipe({ targets: [{ format: Rgba8 }, t] });
+  refused("a target's format", "14 is no Format", of({ format: 14 }));
+  refused("a target's blend", "4 is no Blend", of({ format: Rgba8, blend: 4 }));
+
+  refused(
+    "a buffer of less than nothing",
+    "-1 bytes",
+    () => said(() => new Buffer(-1, BufferUse.Storage)),
+  );
+  const readable = () => new Buffer(16, BufferUse.Read);
+  refused("a read of more than there can be", "of 16", () => said(() => readable().read(1 << 62)));
+  refused("a read of less than nothing", "of 16", () => said(() => readable().read(-(1 << 62))));
+  refused(
+    "a write from beyond the list",
+    "index",
+    () => said(() => readable().writePart([1.0, 2.0], 1 << 62, 2, 0)),
+  );
+  refused(
+    "a write at the far end",
+    "of 16",
+    () => said(() => readable().write([1.0], 9223372036854775804)),
+  );
+  refused(
+    "pixels at the far end",
+    "of 4x4",
+    () => said(() => target().write(2147483647, 0, 2, 1, [0, 0, 0, 0, 0, 0, 0, 0])),
+  );
+  refused(
+    "levels at the far end",
+    "of 1",
+    () => said(() => target().view({ mip: 1, mips: 2147483647 })),
+  );
+  refused("less than no vertices", "draw(-1", () => drawing((p) => p.draw(-1)));
+  refused(
+    "less than no indices",
+    "drawIndexed(3, 1, -1",
+    () => drawing((p) => {
+      p.indices(new Buffer(16, BufferUse.Index));
+      p.drawIndexed(3, 1, -1);
+    }),
+  );
+  refused("less than no workgroups", "run(1, 1, -1)", () => {
+    const [pass, p] = [new ComputePass(), Pipeline.compute(DOUBLE)];
+    const why = said(() => pass.run(p, [], 1, 1, -1));
+    pass.end();
+    submit();
+    return why;
+  });
+  refused("a surface of no window", "handle", () => said(() => new Surface(0)));
+});
+
+describe("the wrong thing", () => {
+  refused(
+    "a pipeline that computes, to draw",
+    "computes",
+    () => drawing((p) => p.pipeline(Pipeline.compute(DOUBLE))),
+  );
+  refused("a pipeline that draws, to compute", "draws", () => {
+    const pass = new ComputePass();
+    const why = said(() => pass.run(triangle(), [], 1));
+    pass.end();
+    submit();
+    return why;
+  });
+  refused(
+    "an empty buffer, for a shader",
+    "empty buffer",
+    () => said(() => Pipeline.compute(DOUBLE).bind(0, [new Buffer(0, BufferUse.Storage)])),
+  );
+  it("an empty buffer, for no indices", () => {
+    const before = errorCount();
+    const why = drawing((p) => {
+      p.indices(new Buffer(0, BufferUse.Index));
+      p.drawIndexed(0);
+    });
+    expect(why).toBe("nothing");
+    expect(errorCount()).toBe(before);
+    expect(next()).toBe("drawn");
+  });
+  refused("pixels for a stencil", "can't be written", () => {
+    const t = Texture.create(4, 4, Format.Depth24Stencil8, ALL);
+    return said(() => t.write(0, 0, 4, 4, []));
+  });
+  refused(
+    "a ninth target",
+    "9 colour targets",
+    () => said(() => {
+      const targets: ColorTarget[] = [];
+      for (let i = 0; i < 9; i++) {
+        targets.push({ texture: target() });
+      }
+      new Pass({ targets });
+    }),
+  );
+  refused("a pass that has ended", "the pass has ended", () => {
+    const t = target();
+    const first = new Pass({ color: target() });
+    first.end();
+    const second = new Pass({ color: t, clear: BLACK });
+    const all = [
+      said(() => first.pipeline(triangle())),
+      said(() => first.scissor(0, 0, 1, 1)),
+      said(() => first.viewport(0.0, 0.0, 1.0, 1.0)),
+      said(() => first.stencil(1)),
+      said(() => first.indices(new Buffer(4, BufferUse.Index))),
+      said(() => first.drawIndexed(3)),
+      said(() => first.draw(3)),
+    ];
+    second.end();
+    submit();
+    expect(hasGpu() ? pixel(t, 0, 0) : "0,0,0,255").toBe("0,0,0,255");
+    expect(all.every((why) => why.includes("the pass has ended"))).toBe(true);
+    return all[0];
+  });
+  refused("a computing pass that has ended", "the pass has ended", () => {
+    const pass = new ComputePass();
+    pass.end();
+    return said(() => pass.run(Pipeline.compute(DOUBLE), [], 1));
+  });
+  refused("waiting while a pass is open", "a pass is open", () => {
+    const pass = new Pass({ color: target() });
+    const why = said(() => waitForGpu());
+    pass.end();
+    return why;
+  });
+});
+
+describe("a shader nested without end", () => {
+  const n: i64 = 100000;
+  const bad = (body: string, before: string = "") => () => said(
+    () => Pipeline.render(`${before}fn a(x: f32) -> f32 { ${body} }${TRIANGLE}`, {}),
+  );
+  const why = "nested too deeply";
+  refused("in brackets", why, bad(`return ${"(".repeat(n)}x${")".repeat(n)};`));
+  refused("in one sum", why, bad(`return ${"x+".repeat(n)}x;`));
+  refused("in denials", why, bad(`return f32(${"!".repeat(n)}true);`));
+  refused("in choices", why, bad(`${"if true {} else ".repeat(n)}{} return x;`));
+  refused("in types", why, bad("return x;", `var<private> a: ${"array<".repeat(n)};\n`));
+  // Neither is much, but together they are.
+  const step = `(${"x+".repeat(40)}`;
+  const sums = `${"(".repeat(300)}x${`${"+x".repeat(40)})`.repeat(300)}`;
+  refused("in sums within sums", why, bad(`return ${sums};`));
+  refused("in sums that start sums", why, bad(`return ${step.repeat(300)}x${")".repeat(300)};`));
+
+  it("says where, and lets through what nobody writes by hand", () => {
+    const deep = `return ${"(".repeat(200)}x${"+x".repeat(200)}${")".repeat(200)};`;
+    const table = (name: string) => `let ${name} = array(${"x, ".repeat(2000)}x);\n`;
+    expect(bad(`${table("t")}${table("u")}${deep}`)()).toBe("nothing");
+    expect(bad(`\n  return ${"-(".repeat(n)}`)()).toContain("shader:2:");
+  });
+});
+
+/** The layer of a window nobody sees, sized. */
+function shown(): Surface {
+  // SAFETY: makes an object, which the test keeps for good.
+  const s = new Surface(Ptr.addressOf(unsafe { vgpu_test_layer() }));
+  s.configure(8, 8);
+  return s;
+}
+
+function frame(s: Surface): Texture {
+  const t = s.acquire();
+  if (t === null) {
+    throw new Error("no frame");
+  }
+  return t;
+}
+
+function clear(t: Texture): void {
+  new Pass({ color: t, clear: BLACK }).end();
+}
+
+/** That a surface goes on: two frames of it, without an error. */
+function goesOn(s: Surface): void {
+  const before = errorCount();
+  for (let i = 0; i < 2; i++) {
+    clear(frame(s));
+    submit();
+    s.present();
+  }
+  expect(errorCount()).toBe(before);
+}
+
+describe("a frame", () => {
+  refused("shown before it is submitted", "submit()", () => {
+    const s = shown();
+    clear(frame(s));
+    const why = said(() => s.present());
+    // It isn't lost: submitted, it shows.
+    submit();
+    s.present();
+    goesOn(s);
+    return why;
+  });
+
+  it("shown while another one waits to be submitted", () => {
+    const [a, b] = [shown(), shown()];
+    clear(frame(a));
+    submit();
+    clear(frame(b));
+    a.present();
+    submit();
+    b.present();
+    goesOn(a);
+    goesOn(b);
+  });
+
+  it("recorded and never submitted, when the surface is sized", () => {
+    const before = errorCount();
+    const s = shown();
+    const t = target();
+    clear(t);
+    clear(frame(s));
+    s.configure(16, 16);
+    submit();
+    // What else was recorded isn't lost with it.
+    expect(hasGpu() ? pixel(t, 0, 0) : "0,0,0,255").toBe("0,0,0,255");
+    goesOn(s);
+    expect(errorCount()).toBe(before);
+    expect(next()).toBe("drawn");
+  });
+
+  refused("with a pass open, when the surface is sized", "the pass has ended", () => {
+    const s = shown();
+    const pass = new Pass({ color: frame(s), clear: BLACK });
+    s.configure(16, 16);
+    const why = said(() => pass.draw(3));
+    pass.end();
+    submit();
+    goesOn(s);
+    return why;
+  });
+
+  it("recorded and never submitted, when the surface is disposed", () => {
+    const before = errorCount();
+    const s = shown();
+    clear(frame(s));
+    s.dispose();
+    submit();
+    expect(errorCount()).toBe(before);
+    expect(next()).toBe("drawn");
+  });
+
+  for (const [end, over] of ends()) {
+    refused(`used after ${end}`, "the frame is over", () => {
+      const s = shown();
+      const f = frame(s);
+      const view = f.view({});
+      over(s);
+      const all = [
+        said(() => f.view({})),
+        said(() => f.read()),
+        said(() => f.write(0, 0, 1, 1, [0, 0, 0, 0])),
+        said(() => Pipeline.render(SAMPLES, {}).bind(0, [f, new Sampler()])),
+        said(() => clear(f)),
+        said(() => clear(view)),
+        said(() => view.view({})),
+      ];
+      expect(all.every((why) => why.includes("the frame is over"))).toBe(true);
+      f.dispose();
+      view.dispose();
+      return all[0];
+    });
+  }
+
+  it("whose view is kept, or drawn through", () => {
+    const before = errorCount();
+    const s = shown();
+    // As one of several targets it is waited for too.
+    const listed = frame(s);
+    new Pass({ targets: [{ texture: listed, clear: BLACK }] }).end();
+    expect(said(() => s.present())).toContain("submit()");
+    submit();
+    const kept = frame(s).view({});
+    clear(kept);
+    submit();
+    s.present();
+    const other = frame(s).view({});
+    kept.dispose();
+    clear(other);
+    s.configure(16, 16);
+    goesOn(s);
+    const last = frame(s).view({});
+    s.dispose();
+    last.dispose();
+    other.dispose();
+    expect(errorCount()).toBe(before);
+    expect(next()).toBe("drawn");
+  });
+
+  refused("of a surface that is disposed", "the surface is disposed", () => {
+    const s = shown();
+    s.dispose();
+    s.dispose();
+    const all = [
+      said(() => s.present()),
+      said(() => s.configure(9, 9)),
+      said(() => s.configure(8, 8)),
+      said(() => {
+        s.acquire();
+      }),
+    ];
+    expect(all.every((why) => why.includes("the surface is disposed"))).toBe(true);
+    return all[0];
+  });
+});
+
+/** The ways a frame ends. */
+function ends(): [string, (s: Surface) => void][] {
+  return [
+    ["it was shown", (s) => s.present()],
+    ["its surface was sized", (s) => s.configure(16, 16)],
+    ["its surface was disposed", (s) => s.dispose()],
+  ];
+}

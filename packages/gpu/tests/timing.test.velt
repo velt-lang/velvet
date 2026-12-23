@@ -1,0 +1,202 @@
+// gpu: how long passes take, by the GPU's own clock, and the names they have there.
+import {
+  Buffer,
+  BufferUse,
+  ComputePass,
+  errorCount,
+  Format,
+  loseGpuForTest,
+  Pass,
+  PassTime,
+  Pipeline,
+  reopenGpu,
+  submit,
+  takeGpuTimes,
+  Texture,
+  TextureUse,
+  timeGpu,
+  waitForGpu,
+} from "../src/lib";
+import { describe, expect, it } from "velt/test";
+import { BLACK, onlyGpu, onlyGpuAsync } from "./helpers";
+import { said } from "./mistakes";
+
+/** Fills the target, with `steps` of work for each pixel. */
+function pipeline(steps: i32): Pipeline {
+  return Pipeline.render(`
+@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+  return vec4f(f32(i & 1u) * 4.0 - 1.0, f32(i >> 1u) * 4.0 - 1.0, 0.0, 1.0);
+}
+@fragment fn fs(@builtin(position) p: vec4f) -> @location(0) vec4f {
+  var x = p.x;
+  for (var i = 0; i < ${steps}; i++) { x = sin(x) + cos(x * 1.1); }
+  return vec4f(x);
+}`, { format: Format.Rgba8 });
+}
+
+const color = Texture.create(1024, 1024, Format.Rgba8, TextureUse.Target);
+
+function pass(name: string | undefined, steps: i32): void {
+  const p = new Pass({ name, color, clear: BLACK });
+  p.pipeline(pipeline(steps));
+  p.draw(3);
+  p.end();
+}
+
+function names(times: PassTime[]): string {
+  return times.map((t) => t.name).join(",");
+}
+
+/** The least of several rounds: what else the GPU does only makes them longer. */
+function least(all: PassTime[], name: string): f64 {
+  return Math.min(...all.filter((t) => t.name === name).map((t) => t.ms));
+}
+
+describe("the time of a pass", () => {
+  onlyGpu("is more for more work, and no more than was waited", () => {
+    const before = errorCount();
+    expect(timeGpu(true)).toBe(true);
+    const all: PassTime[] = [];
+    const start = performance.now();
+    for (let i = 0; i < 8; i++) {
+      pass("light", 20);
+      pass("heavy", 400);
+      submit();
+      waitForGpu();
+      const times = takeGpuTimes();
+      expect(names(times)).toBe("light,heavy");
+      all.push(...times);
+    }
+    const waited = performance.now() - start;
+    timeGpu(false);
+    const [light, heavy] = [least(all, "light"), least(all, "heavy")];
+    expect(light > 0.0).toBe(true);
+    // Twenty times the work; the rest of a pass costs something too.
+    expect(heavy / light > 4.0 ? "longer" : `${heavy} ${light}`).toBe("longer");
+    expect(all.reduce((sum, t) => sum + t.ms, 0.0) <= waited).toBe(true);
+    expect(all.every((t) => t.end >= t.begin)).toBe(true);
+    expect(errorCount()).toBe(before);
+  });
+
+  onlyGpuAsync("comes later by itself, in order, computing among them", async () => {
+    timeGpu(true);
+    const b = new Buffer(16, BufferUse.Storage);
+    const p = Pipeline.compute(`
+@group(0) @binding(0) var<storage, read_write> v: array<f32>;
+@compute @workgroup_size(1) fn main() { v[0] = 1.0; }`);
+    const got: PassTime[] = [];
+    const wanted: string[] = [];
+    // Many, as an end that is taken too early is right by luck now and then.
+    for (let i = 0; i < 12; i++) {
+      wanted.push(`compute ${i}`, `draw ${i}`);
+      const c = new ComputePass(`compute ${i}`);
+      c.run(p, [p.bind(0, [b])], 1);
+      c.end();
+      pass(`draw ${i}`, 400);
+      submit();
+      // Asked for while the GPU still draws: it has to wait for the end, not take an old one.
+      got.push(...takeGpuTimes());
+    }
+    const until = performance.now() + 10000.0;
+    while (got.length < 24 && performance.now() < until) {
+      got.push(...takeGpuTimes());
+      await sleep(1);
+    }
+    timeGpu(false);
+    expect(names(got)).toBe(wanted.join(","));
+    expect(got.every((t) => t.end >= t.begin)).toBe(true);
+    expect(takeGpuTimes().length).toBe(0);
+  });
+
+  onlyGpu(
+    "isn't taken unless asked for, nor of what is dropped, nor beyond what there is room for",
+    () => {
+      const before = errorCount();
+      timeGpu(false);
+      pass("not asked for", 1);
+      waitForGpu();
+      expect(names(takeGpuTimes())).toBe("");
+      timeGpu(true);
+      const wrong = new Pass({ name: "wrong", color });
+      wrong.scissor(0, 0, 5000, 1);
+      wrong.end();
+      submit();
+      expect(errorCount()).toBe(before + 1);
+      for (let i = 0; i < 130; i++) {
+        new Pass({ name: `${i}`, color, clear: BLACK }).end();
+      }
+      waitForGpu();
+      let times = takeGpuTimes();
+      expect(`${times.length} ${times[0].name} ${times[127].name}`).toBe("128 0 127");
+      // Nobody takes them: it stops, and starts again when somebody has.
+      for (let i = 0; i < 20; i++) {
+        new Pass({ name: `${i}`, color, clear: BLACK }).end();
+        submit();
+      }
+      waitForGpu();
+      times = takeGpuTimes();
+      expect(`${times.length} ${times[15].name}`).toBe("16 15");
+      pass("again", 1);
+      waitForGpu();
+      expect(names(takeGpuTimes())).toBe("again");
+      timeGpu(false);
+      expect(errorCount()).toBe(before + 1);
+    },
+  );
+
+  onlyGpu("of a lost device never comes, and the next one's does", () => {
+    timeGpu(true);
+    pass("before", 1);
+    submit();
+    const open = new Pass({ name: "open", color });
+    loseGpuForTest();
+    open.end();
+    expect(names(takeGpuTimes())).toBe("");
+    reopenGpu();
+    const t = Texture.create(4, 4, Format.Rgba8, TextureUse.Target);
+    new Pass({ name: "after", color: t, clear: BLACK }).end();
+    waitForGpu();
+    expect(names(takeGpuTimes())).toBe("after");
+    timeGpu(false);
+  });
+});
+
+describe("names", () => {
+  onlyGpu("can be long: they are cut between two characters", () => {
+    const color = Texture.create(4, 4, Format.Rgba8, TextureUse.Target);
+    timeGpu(true);
+    for (const name of ["", "a" + "å".repeat(40), "日".repeat(30), "a" + "🙂".repeat(20)]) {
+      new Pass({ name, color, clear: BLACK }).end();
+    }
+    // One with a NUL is refused, and no pass is left open.
+    expect(said(() => new Pass({ name: "one\0two", color }))).toContain("NUL");
+    expect(said(() => new ComputePass("one\0two"))).toContain("NUL");
+    waitForGpu();
+    const times = takeGpuTimes();
+    timeGpu(false);
+    expect(names(times)).toBe(`,${"a" + "å".repeat(31)},${"日".repeat(21)},${"a" + "🙂".repeat(15)}`);
+  });
+
+  onlyGpu("are in what the GPU says is wrong", () => {
+    const t = Texture.make({
+      name: "the atlas",
+      width: 4,
+      height: 4,
+      format: Format.Rgba8,
+      use: TextureUse.Target,
+    });
+    expect(said(() => t.write(0, 0, 1, 1, [0, 0, 0, 0]))).toContain("'the atlas'");
+    // A name is one thing's, also when that isn't made.
+    said(
+      () => Texture.make({
+        name: "nothing",
+        width: 4,
+        height: 4,
+        format: 99,
+        use: TextureUse.Target,
+      }),
+    );
+    const other = Texture.create(4, 4, Format.Rgba8, TextureUse.Target);
+    expect(said(() => other.write(0, 0, 1, 1, [0, 0, 0, 0]))).toContain("''");
+  });
+});

@@ -1,0 +1,93 @@
+--- a/packages/platform/native/mac/window.m	2026-12-22 21:22:45
++++ b/packages/platform/native/mac/window.m	2026-12-22 21:58:50
+@@ -1,6 +1,8 @@
+ // Windows: an NSWindow whose content view draws into a CAMetalLayer, its input as events.
+ #import "mac.h"
+ 
++#include <stdatomic.h>
++
+ vui_event vui_event_of(vui_window *w, int32_t kind) {
+   vui_event e = {0};
+   e.kind = kind;
+@@ -24,11 +26,64 @@
+   e.y = s.height;
+   e.z = scale;
+   vui_push(e);
++}
++
++// A layer that knows how long its frames take to the screen. The least is two refreshes from the tick a frame
++// is drawn at. One that took three met another in the screen's queue, and so does every frame after it: one
++// goes in and one comes out at each refresh, so a single late frame makes all later ones late. Leaving one
++// tick out empties the queue (docs/spikes/RESULTS.md).
++@interface VuiLayer : CAMetalLayer {
++ @public
++  double vsync, refresh;       // of the tick that is being drawn; `vsync` 0: a frame for no tick (a resize)
++  double last;                 // the tick before
++  int64_t drawn;               // frames so far
++  _Atomic int64_t shown;       // the last one on the screen: its number * 8 + the refreshes it took (up to 7)
++  int64_t judged, resume, wait;
++}
++- (BOOL)queued:(CADisplayLink *)link;
++@end
++@implementation VuiLayer
++- (id<CAMetalDrawable>)nextDrawable {
++  id<CAMetalDrawable> d = [super nextDrawable];
++  int64_t n = ++drawn;
++  double from = vsync, each = refresh;
++  if (d && from > 0) {
++    [d addPresentedHandler:^(id<MTLDrawable> x) { // on a thread of Metal's; it keeps the layer
++      if (x.presentedTime <= 0) return;
++      int64_t took = (int64_t)((x.presentedTime - from) / each + 0.5);
++      atomic_store(&shown, n * 8 + MIN(MAX(took, 0), 7));
++    }];
++  }
++  return d;
+ }
++// Whether this tick should be left out. Judged by the last frame known to be shown, and again only by one
++// drawn after that; where it doesn't help (the window server itself is late) it is tried ever more seldom.
++- (BOOL)queued:(CADisplayLink *)link {
++  vsync = link.timestamp;
++  refresh = link.targetTimestamp - link.timestamp;
++  BOOL rested = vsync - last > 1.5 * refresh;
++  last = vsync;
++  if (rested) {
++    judged = drawn; // no frame at the tick before: the queue is empty
++    return NO;
++  }
++  int64_t s = atomic_load(&shown);
++  if (s / 8 <= judged) return NO;
++  if (s % 8 < 3) {
++    wait = 4;
++    return NO;
++  }
++  if (drawn < resume) return NO;
++  judged = drawn;
++  resume = drawn + wait;
++  wait = MIN(MAX(wait, 4) * 2, 240);
++  return YES;
++}
++@end
+ 
+ @implementation VuiView
+ - (CALayer *)makeBackingLayer {
+-  CAMetalLayer *layer = [CAMetalLayer layer];
++  VuiLayer *layer = [VuiLayer layer];
+   // While a resize outruns the drawing, the old frame stays put instead of stretching.
+   layer.contentsGravity = kCAGravityTopLeft;
+   layer.allowsNextDrawableTimeout = YES;
+@@ -81,12 +136,15 @@
+ }
+ 
+ - (void)frame:(CADisplayLink *)link {
++  VuiLayer *layer = (VuiLayer *)self.layer;
++  if ([layer queued:link]) return; // it stays asked for: the next tick draws it
+   link.paused = YES;
+   vui_event e = vui_event_of(w, VUI_FRAME);
+   e.x = link.targetTimestamp;
+   e.y = link.duration;
+   vui_push(e);
+   vui_turn_now();
++  layer->vsync = 0;
+ }
+ 
+ - (void)mouse:(NSEvent *)e button:(int)button down:(int)down {
