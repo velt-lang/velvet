@@ -1,0 +1,95 @@
+// hearth (tool): the fire by itself at a fixed time of a made-up music, off the screen: over black, white and a ground like a
+// photograph. From the root:
+//   scripts/limit.pl 170 velt run --release --backend cranelift apps/player/tools/fire.velt <folder> [case …]
+
+import { openWrite, readFileSync } from "velt/fs";
+import { encodePng } from "velvet-golden";
+import { Format, takeGpuTimes, Texture, TextureUse, timeGpu, waitForGpu } from "velvet-gpu";
+import { Blaze } from "../src/blaze";
+import { FLAMES } from "../src/flames";
+import { HEIGHT, outline, ROOM, WIDTH } from "../src/shape";
+
+/** What is heard `t` seconds in: low, loud, high, beat. */
+type Heard = { low: f64; loud: f64; high: f64; beat: f64; open: f64 };
+
+function heard(name: string, t: f64): Heard {
+  const drum = Math.exp(-(t % 0.5) * 7.0);
+  switch (name) {
+    case "quiet":
+      return { low: 0.12, loud: 0.3, high: 0.2, beat: 0.0, open: 0.8 };
+    case "drum":
+      return { low: 0.25 + 0.7 * drum, loud: 0.4 + 0.3 * drum, high: 0.1, beat: drum, open: 1.0 };
+    case "loud":
+      return { low: 0.8 + 0.2 * drum, loud: 0.95, high: 0.8, beat: 0.6 * drum, open: 1.0 };
+    default:
+      return { low: 0.0, loud: 0.1, high: 0.0, beat: 0.0, open: 0.45 };
+  }
+}
+
+/** A colour behind it: black, white, or something like hills in the evening. */
+function ground(k: i64, x: f64, y: f64): [f64, f64, f64] {
+  if (k < 2) {
+    return [k as f64, k as f64, k as f64];
+  }
+  const hill = 0.55 + 0.12 * Math.sin(x * 7.0) + 0.05 * Math.sin(x * 17.0 + 1.0);
+  if (y > hill) {
+    const g = 0.5 + 0.5 * Math.sin(x * 90.0) * Math.sin(y * 70.0);
+    return [0.16 + 0.05 * g, 0.24 + 0.10 * g, 0.18 + 0.04 * g];
+  }
+  return [0.45 + 0.4 * y, 0.62 + 0.15 * y, 0.85 - 0.2 * y];
+}
+
+async function main() {
+  const folder = process.argv[2] ?? ".";
+  const names =
+    process.argv.length > 3 ? process.argv.slice(3) : ["quiet", "drum", "loud", "paused"];
+  const own = process.env.SHADER;
+  const shader = own === undefined ? FLAMES : readFileSync(own);
+  const scale = 2.0;
+  const [w, h] = [(WIDTH * scale) as i32, (HEIGHT * scale) as i32];
+  const target = Texture.create(w, h, Format.Rgba8, TextureUse.Target | TextureUse.Read);
+  for (const name of names) {
+    const fire = new Blaze(
+      { width: WIDTH, height: HEIGHT, room: ROOM, body: outline(0.0) },
+      shader,
+    );
+    timeGpu(true);
+    let [sum, count] = [0.0, 0.0];
+    // On the beat's flank: 4.1 s in.
+    for (let i = 0; i < 246; i++) {
+      const at = heard(name, fire.time);
+      [fire.low, fire.loud, fire.high] = [at.low, at.loud, at.high];
+      [fire.beat, fire.open] = [at.beat, at.open];
+      fire.step();
+      fire.draw(target, scale);
+      waitForGpu();
+      for (const p of takeGpuTimes()) {
+        sum += p.ms;
+      }
+      count += 1.0;
+    }
+    const seen = target.read();
+    const wide = (w as i64) * 3;
+    const all = new Array<u8>(wide * (h as i64) * 4).fill(255);
+    for (let k: i64 = 0; k < 3; k++) {
+      for (let y: i64 = 0; y < (h as i64); y++) {
+        for (let x: i64 = 0; x < (w as i64); x++) {
+          const from = (y * (w as i64) + x) * 4;
+          const to = (y * wide + k * (w as i64) + x) * 4;
+          const [r, g, b] = ground(k, (x as f64) / (w as f64), (y as f64) / (h as f64));
+          const left = 1.0 - (seen[from + 3] as f64) / 255.0;
+          all[to] = Math.min((seen[from] as f64) + r * left * 255.0, 255.0) as u8;
+          all[to + 1] = Math.min((seen[from + 1] as f64) + g * left * 255.0, 255.0) as u8;
+          all[to + 2] = Math.min((seen[from + 2] as f64) + b * left * 255.0, 255.0) as u8;
+        }
+      }
+    }
+    const f = await openWrite(`${folder}/fire-${name}.png`);
+    await f.writeBytes(encodePng({ width: wide, height: h as i64, pixels: all }));
+    await f.close();
+    console.log(`${name}: ${(sum / count).toFixed(3)} ms of the GPU for a step and a picture`);
+    fire.dispose();
+  }
+}
+
+await main();

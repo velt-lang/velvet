@@ -1,0 +1,204 @@
+// hearth (internal): `Blaze`, the fire: air that is lifted by heat and swirls, in small cells on the graphics card, and
+// what burns in it. It burns on the upper edge of a body, and goes round that. The same steps give the same fire.
+
+import {
+  Bindings,
+  Blend,
+  Buffer,
+  BufferUse,
+  ComputePass,
+  Pass,
+  Pipeline,
+  submit,
+  Texture,
+} from "velvet-gpu";
+import { FLAMES } from "./flames";
+
+/** A part of the body: a box with round corners, in points. */
+export type Block = { x: f64; y: f64; width: f64; height: f64; radius: f64 };
+
+export type BlazeOptions = {
+  /** Its picture, in points: the body with room above it. */
+  width: f64;
+  height: f64;
+  /** So far down from the top there is fire; below that only the body. */
+  room?: f64;
+  /** What it burns on: up to 8 parts, whose joints are rounded by `soft` points. */
+  body: readonly Block[];
+  soft?: f64;
+};
+
+/** Seconds of a step. */
+export const STEP: f64 = 1.0 / 60.0;
+/** Points along a side of a cell of air, and of heat. */
+const AIR = 3.0;
+const HEAT = 1.0;
+/** How often the pressure is evened out in a step. */
+const ROUNDS = 10;
+const STEPS: readonly string[] = [
+  "lift",
+  "swirl",
+  "curl",
+  "spread",
+  "red",
+  "black",
+  "settle",
+  "take",
+  "burn",
+  "keep",
+];
+const NUMBERS: i64 = 104;
+
+export class Blaze {
+  readonly width: f64;
+  readonly height: f64;
+  /** Of the music, 0 to 1: low notes make it higher, loudness brighter, high ones restless; `beat`: just now. */
+  low: f64 = 0.0;
+  loud: f64 = 0.0;
+  high: f64 = 0.0;
+  beat: f64 = 0.0;
+  /** How much of the edge burns at all. */
+  open: f64 = 1.0;
+  time: f64 = 0.0;
+  readonly bands: f32[] = new Array<f32>(24).fill(0.0);
+  readonly #shader: string;
+  readonly #numbers: f32[] = new Array<f32>(NUMBERS).fill(0.0);
+  readonly #params: Buffer = new Buffer(NUMBERS * 4, BufferUse.Uniform);
+  readonly #buffers: Buffer[] = [];
+  readonly #steps: Pipeline[] = [];
+  readonly #bound: Bindings[] = [];
+  readonly #across: i32;
+  readonly #down: i32;
+  readonly #fineAcross: i32;
+  readonly #fineDown: i32;
+  #draws: Pipeline | null = null;
+  #drawn: Bindings | null = null;
+  #metal: Pipeline | null = null;
+  #covered: Bindings | null = null;
+
+  /** `shader`: another than its own (tools). */
+  constructor(options: BlazeOptions, shader: string = FLAMES) {
+    this.width = options.width;
+    this.height = options.height;
+    this.#shader = shader;
+    this.#across = Math.ceil(options.width / AIR) as i32;
+    this.#down = Math.ceil((options.room ?? options.height) / AIR) as i32;
+    this.#fineAcross = Math.ceil(options.width / HEAT) as i32;
+    this.#fineDown = Math.ceil((options.room ?? options.height) / HEAT) as i32;
+    const n = this.#numbers;
+    n[4] = this.#across as f32;
+    n[5] = this.#down as f32;
+    n[6] = this.#fineAcross as f32;
+    n[7] = this.#fineDown as f32;
+    n[13] = options.body.length as f32;
+    n[14] = (options.soft ?? 12.0) as f32;
+    for (const [i, b] of options.body.entries()) {
+      const k = 40 + (i as i64) * 4;
+      n[k] = (b.x + b.width / 2.0) as f32;
+      n[k + 1] = (b.y + b.height / 2.0) as f32;
+      n[k + 2] = (b.width / 2.0) as f32;
+      n[k + 3] = (b.height / 2.0) as f32;
+      n[k + 32] = b.radius as f32;
+    }
+    const cells = (this.#across * this.#down) as i64;
+    const fine = (this.#fineAcross * this.#fineDown) as i64;
+    for (const floats of [cells * 2, cells * 2, cells, cells * 2, cells * 2, fine * 4]) {
+      this.#buffers.push(new Buffer(floats * 4, BufferUse.Storage));
+    }
+    for (const name of STEPS) {
+      const p = Pipeline.compute(shader, name, "hearth/fire");
+      this.#steps.push(p);
+      this.#bound.push(p.bind(0, [this.#params, ...this.#buffers]));
+    }
+  }
+
+  dispose(): void {
+    for (const b of this.#bound) {
+      b.dispose();
+    }
+    this.#drawn?.dispose();
+    this.#covered?.dispose();
+    for (const b of this.#buffers) {
+      b.dispose();
+    }
+    this.#params.dispose();
+  }
+
+  #write(scale: f64): void {
+    const n = this.#numbers;
+    n[0] = this.width as f32;
+    n[1] = this.height as f32;
+    n[2] = scale as f32;
+    n[3] = this.time as f32;
+    n[8] = this.low as f32;
+    n[9] = this.loud as f32;
+    n[10] = this.high as f32;
+    n[11] = this.beat as f32;
+    n[12] = STEP as f32;
+    n[15] = this.open as f32;
+    for (let i: i64 = 0; i < 24; i++) {
+      n[16 + i] = this.bands[i];
+    }
+    this.#params.write(n);
+  }
+
+  /** `STEP` seconds go by. */
+  step(): void {
+    this.time += STEP;
+    this.#write(1.0);
+    const pass = new ComputePass("hearth/fire, a step");
+    const [x, y] = [(this.#across + 7) / 8, (this.#down + 7) / 8];
+    const [fx, fy] = [(this.#fineAcross + 7) / 8, (this.#fineDown + 7) / 8];
+    const run = (i: i64, x: i32, y: i32): void => pass.run(this.#steps[i], [this.#bound[i]], x, y);
+    for (let i: i64 = 0; i < 4; i++) {
+      run(i, x, y);
+    }
+    for (let k = 0; k < ROUNDS; k++) {
+      run(4, x, y);
+      run(5, x, y);
+    }
+    run(6, x, y);
+    run(7, x, y);
+    run(8, fx, fy);
+    run(9, fx, fy);
+    pass.end();
+    submit();
+  }
+
+  /** Fills `target`, which is clear around it: its colours are premultiplied. */
+  draw(target: Texture, scale: f64): void {
+    this.#write(scale);
+    let [p, b, m, c] = [this.#draws, this.#drawn, this.#metal, this.#covered];
+    if (p === null || b === null || m === null || c === null) {
+      p = Pipeline.render(this.#shader, {
+        format: target.format,
+        blend: Blend.None,
+        name: "hearth/fire",
+      });
+      b = p.bind(0, [this.#params, this.#buffers[4], this.#buffers[5]]);
+      m = Pipeline.render(this.#shader, {
+        format: target.format,
+        fragment: "metal",
+        name: "hearth/fire",
+      });
+      c = m.bind(0, [this.#params, this.#buffers[4]]);
+      this.#metal = m;
+      this.#covered = c;
+      this.#draws = p;
+      this.#drawn = b;
+    }
+    const pass = new Pass({
+      name: "hearth/fire",
+      color: target,
+      clear: { r: 0.0, g: 0.0, b: 0.0, a: 0.0 },
+    });
+    pass.pipeline(p);
+    pass.bind(0, b);
+    pass.draw(3);
+    pass.pipeline(m);
+    pass.bind(0, c);
+    pass.draw(3);
+    pass.end();
+    submit();
+  }
+}
