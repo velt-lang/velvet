@@ -1,0 +1,406 @@
+// scene3d (internal): `Renderer`, which draws a world into a texture.
+
+import {
+  Bindings,
+  Blend,
+  Compare,
+  ComputePass,
+  Cull,
+  Format,
+  gpuGeneration,
+  gpuLost,
+  openGpu,
+  Pass,
+  Pipeline,
+  Sampler,
+  submit,
+  Texture,
+  TextureUse,
+} from "veltui-gpu";
+import { Camera } from "./camera";
+import { within } from "./color";
+import { DRAW } from "./list";
+import { Look } from "./material";
+import { Memory } from "./memory";
+import { finishShader, shaderParts, SKY_SHADER, SPLIT_SHADER, surfaceShader } from "./shader";
+import { Page } from "./store";
+import { Uniforms } from "./uniforms";
+import { View } from "./view";
+import { World } from "./world";
+
+/** The side of the table of `split_at`. */
+const SPLIT: i32 = 64;
+/** What was not drawn for this many pictures is let go. */
+const PATIENCE: i64 = 16;
+
+export type RendererOptions = {
+  /** The pixels of what it draws into. */
+  format?: i32;
+  /** Smooth edges: 4 samples a pixel; 1 without. */
+  samples?: i32;
+};
+
+/** What the last `render` did. */
+export type Stats = {
+  /** Objects seen, and the draw calls for them. */
+  objects: i64;
+  draws: i64;
+  triangles: i64;
+  /** Bytes sent to the GPU. */
+  sent: i64;
+  /** Whether it had to find out what is seen. */
+  searched: bool;
+};
+
+/** What a picture of one size is made in. */
+class Stage {
+  readonly light: Texture;
+  readonly depth: Texture;
+  readonly uniforms: Uniforms = new Uniforms(8);
+  readonly bindings: Bindings;
+  used: i64 = 0;
+
+  constructor(width: i32, height: i32, samples: i32, finish: Pipeline) {
+    const use = TextureUse.Target;
+    this.light = Texture.create(width, height, Format.Rgba16f, use | TextureUse.Sampled, samples);
+    this.depth = Texture.create(width, height, Format.Depth32f, use, samples);
+    this.bindings = finish.bind(0, [this.uniforms.buffer, this.light]);
+  }
+
+  dispose(): void {
+    this.bindings.dispose();
+    this.uniforms.dispose();
+    this.light.dispose();
+    this.depth.dispose();
+  }
+}
+
+/** What it has on a GPU; a new one when the GPU was lost. */
+class Kit {
+  readonly device: i32 = gpuGeneration();
+  readonly split: Texture;
+  readonly smoothly: Sampler = new Sampler({ smoothMips: true });
+  readonly finish: Pipeline;
+  readonly sky: Pipeline;
+  readonly surfaces: Map<i64, Pipeline> = new Map<i64, Pipeline>();
+  views: View[] = [];
+  stages: Stage[] = [];
+
+  constructor(format: i32, samples: i32) {
+    shaderParts();
+    const use = TextureUse.Sampled | TextureUse.Storage;
+    this.split = Texture.create(SPLIT, SPLIT, Format.Rgba16f, use);
+    const p = Pipeline.compute(SPLIT_SHADER, "main", "scene3d/split");
+    const bindings = p.bind(0, [this.split]);
+    const pass = new ComputePass("scene3d/split");
+    pass.run(p, [bindings], SPLIT / 8, SPLIT / 8);
+    pass.end();
+    bindings.dispose();
+    this.finish = Pipeline.render(finishShader(samples), {
+      format,
+      blend: Blend.None,
+      name: "scene3d/finish",
+    });
+    this.sky = Pipeline.render(SKY_SHADER, {
+      format: Format.Rgba16f,
+      blend: Blend.None,
+      depthFormat: Format.Depth32f,
+      depthCompare: Compare.GreaterEqual,
+      samples,
+      name: "scene3d/sky",
+    });
+  }
+
+  dispose(): void {
+    for (const v of this.views) {
+      v.dispose();
+    }
+    for (const s of this.stages) {
+      s.dispose();
+    }
+    this.split.dispose();
+    this.smoothly.dispose();
+  }
+}
+
+/** A draw call that is ready: all that could go wrong with it has been done. */
+type Step = {
+  pipeline: Pipeline;
+  frame: Bindings;
+  page: Page;
+  corners: Bindings;
+  images: Bindings | null;
+  indices: i32;
+  index: i32;
+  corner: i32;
+  first: i32;
+  count: i32;
+};
+
+/**
+ * Draws worlds, with any camera, into textures of one format. It keeps what it needs from picture to picture,
+ * so use one for all of them.
+ */
+export class Renderer {
+  readonly stats: Stats = { objects: 0, draws: 0, triangles: 0, sent: 0, searched: false };
+  #format: i32;
+  #samples: i32;
+  #kit: Kit | null = null;
+  #frame: i64 = 0;
+  /** The first `stats.draws` of them are this picture's; the others wait, so that no picture makes any. */
+  #steps: Step[] = [];
+
+  constructor(options: RendererOptions = {}) {
+    this.#format = options.format ?? Format.Bgra8;
+    this.#samples = options.samples ?? 4;
+  }
+
+  /**
+   * Draws `world` as `camera` sees it into all of `target`, and submits it. Throws when it needs a texture
+   * that is disposed; nothing is drawn then. A lost GPU draws nothing either: after `reopenGpu` all is
+   * made again but the images of materials (`Material.imagesLost`).
+   */
+  render(world: World, camera: Camera, target: Texture): void {
+    openGpu();
+    if (gpuLost()) {
+      return;
+    }
+    const kit = this.#ready();
+    this.#frame += 1;
+    const memory = memoryOf(world);
+    world.update();
+    const view = this.#view(kit, world, camera);
+    const [sent, filled] = [memory.sent + view.sent, view.filled];
+    const around = world.sky;
+    memory.sync(world, around);
+    const sky = world.background === null ? around : null;
+    view.prepare((target.width as f64) / (target.height as f64), memory, sky);
+    const stage = this.#stage(kit, target);
+    this.#finish(stage, world, camera);
+    this.#plan(kit, view, memory);
+    this.#draw(kit, stage, view, sky !== null, target);
+    this.stats.sent = memory.sent + view.sent - sent;
+    this.stats.searched = view.filled !== filled;
+    if (this.#frame % PATIENCE === 0) {
+      this.#sweep(kit);
+      memory.sweep(world);
+    }
+  }
+
+  #ready(): Kit {
+    const have = this.#kit;
+    if (have !== null && have.device === gpuGeneration()) {
+      return have;
+    }
+    have?.dispose();
+    const made = new Kit(this.#format, this.#samples);
+    this.#kit = made;
+    return made;
+  }
+
+  #view(kit: Kit, world: World, camera: Camera): View {
+    for (const v of kit.views) {
+      if (v.world === world && v.camera === camera) {
+        v.used = this.#frame;
+        return v;
+      }
+    }
+    const made = new View(world, camera);
+    made.used = this.#frame;
+    kit.views.push(made);
+    return made;
+  }
+
+  #stage(kit: Kit, target: Texture): Stage {
+    for (const s of kit.stages) {
+      if (s.light.width === target.width && s.light.height === target.height) {
+        s.used = this.#frame;
+        return s;
+      }
+    }
+    const made = new Stage(target.width, target.height, this.#samples, kit.finish);
+    made.used = this.#frame;
+    kit.stages.push(made);
+    return made;
+  }
+
+  #finish(stage: Stage, world: World, camera: Camera): void {
+    const [d, back] = [stage.uniforms.data, world.background];
+    const a = back === null ? 0.0 : within(back.a, 0.0, 1.0);
+    d[0] = (within(back?.r ?? 0.0, 0.0, 1.0) * a) as f32;
+    d[1] = (within(back?.g ?? 0.0, 0.0, 1.0) * a) as f32;
+    d[2] = (within(back?.b ?? 0.0, 0.0, 1.0) * a) as f32;
+    d[3] = a as f32;
+    d[4] = camera.toneMap as f32;
+    d[5] = this.#format === Format.Bgra8Srgb || this.#format === Format.Rgba8Srgb ? 1.0 : 0.0;
+    stage.uniforms.send();
+  }
+
+  /** Gets all the draw calls need, before the pass is open. */
+  #plan(kit: Kit, view: View, memory: Memory): void {
+    const [world, list, steps] = [view.world, view.list, this.#steps];
+    const [batches, draws] = [world.batches, list.draws];
+    let [n, triangles]: [i64, i64] = [0, 0];
+    for (let i: i64 = 0; i < (draws.length as i64); i += DRAW) {
+      const [b, first, count] = [draws[i], draws[i + 1], draws[i + 2]];
+      const geometry = world.geometries.items[batches.geometry[b]];
+      if (geometry === null) {
+        continue;
+      }
+      const look = batches.look[b];
+      const pipeline = this.#surface(kit, look);
+      const spot = geometry.spot(kit.device);
+      const m = batches.images[b];
+      const material = m < 0 ? null : world.materials.items[m];
+      const [frame, corners] = [
+        view.bindings(pipeline, memory, kit.split, kit.smoothly),
+        spot.page.bindings(pipeline),
+      ];
+      const images = material === null ? null : memory.images(material, pipeline);
+      const [page, indices, index, corner] = [
+        spot.page,
+        spot.indices as i32,
+        spot.index as i32,
+        spot.corner as i32,
+      ];
+      if (n === (steps.length as i64)) {
+        steps.push({
+          pipeline,
+          frame,
+          page,
+          corners,
+          images,
+          indices,
+          index,
+          corner,
+          first,
+          count,
+        });
+      } else {
+        const s = steps[n];
+        s.pipeline = pipeline;
+        s.frame = frame;
+        s.page = page;
+        s.corners = corners;
+        s.images = images;
+        s.indices = indices;
+        s.index = index;
+        s.corner = corner;
+        s.first = first;
+        s.count = count;
+      }
+      n += 1;
+      triangles += geometry.triangles * (count as i64);
+    }
+    this.stats.objects = list.count;
+    this.stats.draws = n;
+    this.stats.triangles = triangles;
+  }
+
+  #surface(kit: Kit, look: i64): Pipeline {
+    const have = kit.surfaces.get(look);
+    if (have !== undefined) {
+      return have;
+    }
+    const through = (look & Look.Blend) !== 0;
+    const mirrored = (look & Look.Mirrored) !== 0;
+    const made = Pipeline.render(surfaceShader(look, this.#samples), {
+      format: Format.Rgba16f,
+      blend: through ? Blend.Over : Blend.None,
+      depthFormat: Format.Depth32f,
+      depthCompare: Compare.Greater,
+      depthWrite: !through,
+      cull: (look & Look.BothSides) !== 0 ? Cull.None : mirrored ? Cull.Front : Cull.Back,
+      samples: this.#samples,
+      name: "scene3d/surface",
+    });
+    kit.surfaces.set(look, made);
+    return made;
+  }
+
+  #draw(kit: Kit, stage: Stage, view: View, sky: bool, target: Texture): void {
+    const behind = sky ? view.behind(kit.sky) : null;
+    const pass = new Pass({
+      name: "scene3d/world",
+      color: stage.light,
+      depth: stage.depth,
+      clear: { r: 0.0, g: 0.0, b: 0.0, a: 0.0 },
+      clearDepth: 0.0,
+    });
+    const steps = this.#steps;
+    this.#run(pass, steps, 0, view.list.solid);
+    if (behind !== null) {
+      // After what hides it, before what it is seen through.
+      pass.pipeline(kit.sky);
+      pass.bind(0, behind);
+      pass.draw(3);
+    }
+    this.#run(pass, steps, view.list.solid, this.stats.draws);
+    pass.end();
+    const last = new Pass({
+      name: "scene3d/finish",
+      color: target,
+      clear: { r: 0.0, g: 0.0, b: 0.0, a: 0.0 },
+    });
+    last.pipeline(kit.finish);
+    last.bind(0, stage.bindings);
+    last.draw(3);
+    last.end();
+    submit();
+  }
+
+  #run(pass: Pass, steps: readonly Step[], from: i64, end: i64): void {
+    for (let i = from; i < end; i++) {
+      const s = steps[i];
+      const before = i > from ? steps[i - 1] : null;
+      const other = before === null || before.pipeline !== s.pipeline;
+      if (other) {
+        pass.pipeline(s.pipeline);
+        pass.bind(0, s.frame);
+      }
+      if (other || before?.page !== s.page) {
+        pass.bind(1, s.corners);
+        pass.indices(s.page.indices);
+      }
+      const images = s.images;
+      if (images !== null && (other || before?.images !== images)) {
+        pass.bind(2, images);
+      }
+      pass.drawIndexed(s.indices, s.count, s.index, s.corner, s.first);
+    }
+  }
+
+  #sweep(kit: Kit): void {
+    const old = this.#frame - PATIENCE;
+    for (const v of kit.views) {
+      if (v.used < old) {
+        v.dispose();
+      }
+    }
+    for (const s of kit.stages) {
+      if (s.used < old) {
+        s.dispose();
+      }
+    }
+    kit.views = kit.views.filter((v) => v.used >= old);
+    kit.stages = kit.stages.filter((s) => s.used >= old);
+  }
+
+  /** Frees its memory; the next `render` makes it again. */
+  dispose(): void {
+    this.#kit?.dispose();
+    this.#kit = null;
+    this.#steps.length = 0;
+  }
+}
+
+function memoryOf(world: World): Memory {
+  const have = world.memory;
+  if (have !== null && have.device === gpuGeneration()) {
+    return have;
+  }
+  have?.dispose();
+  const made = new Memory(world);
+  world.memory = made;
+  return made;
+}

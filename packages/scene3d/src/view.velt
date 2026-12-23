@@ -1,0 +1,178 @@
+// scene3d (internal): `View`, a world seen by a camera.
+
+import { Bindings, Buffer, BufferUse, Pipeline, Sampler, Texture } from "veltui-gpu";
+import { Frustum } from "./bounds";
+import { Camera } from "./camera";
+import { within } from "./color";
+import { DrawList } from "./list";
+import { Mat4 } from "./mat4";
+import { Memory } from "./memory";
+import { Sky, SKY } from "./sky";
+import { Uniforms } from "./uniforms";
+import { ONE, vec3, Vec4, ZERO } from "./vec3";
+import { LIGHT, World } from "./world";
+
+/** Where the shader's `View` has what (in numbers). */
+const EYE = 32;
+const LIGHTS = 36;
+const VIEW: i64 = 40;
+
+/** Kept from frame to frame: when neither the world nor the camera changed, its list is still right. */
+export class View {
+  readonly world: World;
+  readonly camera: Camera;
+  readonly list: DrawList = new DrawList();
+  /** The frame it was last drawn in. */
+  used: i64 = 0;
+  /** How often its list was made. */
+  filled: i64 = 0;
+  #version: i64 = -1;
+  #sent: i64 = 0;
+  #view: Uniforms = new Uniforms(VIEW);
+  #sky: Uniforms = new Uniforms(SKY + 20);
+  #seen: Buffer = new Buffer(4096, BufferUse.Storage);
+  /** What `#seen` holds. */
+  #seenLast: f32[] = [];
+  #bound: Map<Pipeline, Bindings> = new Map<Pipeline, Bindings>();
+  #epoch: i64 = -1;
+  #behindBound: Bindings | null = null;
+
+  constructor(world: World, camera: Camera) {
+    this.world = world;
+    this.camera = camera;
+  }
+
+  /** Bytes sent so far. */
+  get sent(): i64 {
+    return this.#sent + this.#view.sent + this.#sky.sent;
+  }
+
+  /** Finds out what is seen, and sends what changed. */
+  prepare(aspect: f64, memory: Memory, sky: Sky | null): void {
+    const [camera, world] = [this.camera, this.world];
+    const [lens, view] = [camera.projection(aspect), camera.view()];
+    const toClip = lens * view;
+    const forward = camera.rotation.normalized().rotate(vec3(0.0, 0.0, -1.0));
+    const d = this.#view.data;
+    column(d, 0, toClip.x);
+    column(d, 4, toClip.y);
+    column(d, 8, toClip.z);
+    column(d, 12, toClip.w);
+    const eye = camera.height === null ? camera.position : -forward;
+    column(d, EYE, { x: eye.x, y: eye.y, z: eye.z, w: camera.height === null ? 1.0 : 0.0 });
+    d[LIGHTS] = ((world.lightData.length as i64) / LIGHT) as f32;
+    d[LIGHTS + 1] = memory.surroundings.levels as f32;
+    d[LIGHTS + 2] = within(camera.exposure, 0.0, 1e6) as f32;
+    const changed = this.#view.send();
+    if (changed || this.#version !== world.version) {
+      this.#version = world.version;
+      this.filled += 1;
+      this.list.fill(world, Frustum.of(toClip), camera.position, forward);
+      this.#send();
+    }
+    if (sky !== null) {
+      this.#sendSky(lens, camera, sky);
+    }
+  }
+
+  #send(): void {
+    const n = this.list.count;
+    if (n * 4 > this.#seen.size) {
+      this.#seen.dispose();
+      this.#seen = new Buffer(n * 8, BufferUse.Storage);
+      this.#epoch = -1;
+      this.#seenLast.length = 0;
+    }
+    // Often the same objects are seen as before: only from the first other one to the last is sent.
+    const [now, last] = [this.list.seen, this.#seenLast];
+    while ((last.length as i64) < n) {
+      last.push(-1.0);
+    }
+    let [from, end]: [i64, i64] = [n, 0];
+    for (let i: i64 = 0; i < n; i++) {
+      if (now[i] !== last[i]) {
+        last[i] = now[i];
+        from = i < from ? i : from;
+        end = i + 1;
+      }
+    }
+    if (end > from) {
+      this.#seen.writePart(now, from, end - from);
+      this.#sent += (end - from) * 4;
+    }
+  }
+
+  /** What the sky's shader needs: directions only, so where the camera is doesn't count. */
+  #sendSky(lens: Mat4, camera: Camera, sky: Sky): void {
+    const turn = Mat4.compose(ZERO, camera.rotation.normalized(), ONE);
+    const back = turn * (lens.inverse() ?? Mat4.identity);
+    const d = this.#sky.data;
+    column(d, 0, back.x);
+    column(d, 4, back.y);
+    column(d, 8, back.z);
+    column(d, 12, back.w);
+    d[16] = this.#view.data[LIGHTS + 2];
+    for (let i: i64 = 0; i < SKY; i++) {
+      d[20 + i] = sky.data[i];
+    }
+    this.#sky.send();
+  }
+
+  /** What every surface's shader reads, for the group 0 of `p`. */
+  bindings(p: Pipeline, memory: Memory, split: Texture, smoothly: Sampler): Bindings {
+    if (this.#epoch !== memory.epoch) {
+      this.#epoch = memory.epoch;
+      this.#unbind();
+    }
+    const have = this.#bound.get(p);
+    if (have !== undefined) {
+      return have;
+    }
+    const { mirrored, scattered } = memory.surroundings;
+    const made = p.bind(0, [
+      this.#view.buffer,
+      memory.objects,
+      this.#seen,
+      memory.materials,
+      memory.lights,
+      mirrored,
+      scattered,
+      split,
+      smoothly,
+    ]);
+    this.#bound.set(p, made);
+    return made;
+  }
+
+  behind(p: Pipeline): Bindings {
+    const have = this.#behindBound;
+    if (have !== null) {
+      return have;
+    }
+    const made = p.bind(0, [this.#sky.buffer]);
+    this.#behindBound = made;
+    return made;
+  }
+
+  #unbind(): void {
+    for (const b of this.#bound.values()) {
+      b.dispose();
+    }
+    this.#bound.clear();
+  }
+
+  dispose(): void {
+    this.#unbind();
+    this.#behindBound?.dispose();
+    this.#view.dispose();
+    this.#sky.dispose();
+    this.#seen.dispose();
+  }
+}
+
+function column(d: f32[], at: i64, v: Vec4): void {
+  d[at] = v.x as f32;
+  d[at + 1] = v.y as f32;
+  d[at + 2] = v.z as f32;
+  d[at + 3] = v.w as f32;
+}
