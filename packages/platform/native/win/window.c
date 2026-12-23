@@ -107,10 +107,12 @@ static LRESULT CALLBACK proc(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
       return 0;
     case WM_ENTERMENULOOP:
       vui_windows_loop(1);
+      vui_win_of(w)->menu = 1;
       vui_menu(1);
       return 0;
     case WM_EXITMENULOOP:
       vui_windows_loop(0);
+      vui_win_of(w)->menu = 0;
       vui_menu(0);
       return 0;
     case WM_SYSCOMMAND:
@@ -169,6 +171,11 @@ static int win_open(vui_window *w) {
 static void win_close(vui_window *w) {
   win_window *o = w->own;
   SetWindowLongPtrW(o->hwnd, GWLP_USERDATA, 0); // it hears nothing of its own end
+  if (o->menu) {
+    // Nor of its menu's: the other windows would wait for that for ever.
+    w->key = 0;
+    vui_menu(0);
+  }
   DestroyWindow(o->hwnd);
   w->own = NULL;
   free(o);

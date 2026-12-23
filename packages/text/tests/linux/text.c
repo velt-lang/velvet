@@ -1,10 +1,15 @@
 // text (internal): what native/linux promises and no test in Velt can see. linux.test.velt builds and runs it, once as it
-// is, and once with "without", where the system has no ICU. Prints what doesn't hold, and gives 1.
+// is, once with "without", where the system has no ICU, and once with "deaf", where the desktop doesn't answer, and with
+// "dots", where the font for a kind is made of pictures. Prints what doesn't hold, and gives 1.
 #define _GNU_SOURCE
 #include <dlfcn.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
 #include <unistd.h>
 
 #include "../../native/text.h"
@@ -12,6 +17,8 @@
 static bool without;
 static void *open_library(const char *file, int how) { return without && strstr(file, "libicu") ? NULL : dlopen(file, how); }
 #define dlopen open_library
+static char hyphen_folder[] = "/tmp/velvet-hyphens-XXXXXX";
+#define VT_HYPHENS hyphen_folder
 #include "../../native/linux/desktop.h"
 #include "../../native/linux/fonts.h"
 #include "../../native/linux/raster.h"
@@ -51,6 +58,14 @@ static void check(const char *text, const char *order, const char *marks) {
   free(lines);
 }
 
+static void check_graphemes(const char *text, const char *should) {
+  uint8_t into[16] = {0};
+  char found[16] = "";
+  vtext_breaks(text, (int64_t)strlen(text), into);
+  for (int32_t k = 0; k <= length_of(text); k++) found[k] = (char)('0' + (into[k] & VTEXT_GRAPHEME));
+  if (strcmp(found, should)) wrong = 1, printf("graphemes: %s, not %s\n", found, should);
+}
+
 // The glyphs of an Arabic text by cluster, with that many points between letters and in lines of that width.
 typedef struct { int32_t glyph[32]; float dy[32]; double width; } joined;
 static joined shape_joined(const char *text, float spacing, double narrow) {
@@ -74,7 +89,12 @@ static void check_joined(void) {
   // In lines of a letter each, they keep the shapes they have in the word; and nothing comes between them.
   joined whole = shape_joined("مرحبا", 0, 0), apart = shape_joined("مرحبا", 0, 1), wide = shape_joined("مرحبا", 5, 0);
   if (memcmp(whole.glyph, apart.glyph, sizeof whole.glyph)) wrong = 1, puts("letters at a line's end don't join");
-  if (whole.width != wide.width) wrong = 1, puts("letters that join are spaced");
+  // Of its five letters the first has nothing on its right, and the third stands apart from the second. (Without ICU nobody
+  // knows that of the third.)
+  if (fabs(wide.width - whole.width - (without ? 5 : 10)) > 0.01 || memcmp(whole.glyph, wide.glyph, sizeof whole.glyph))
+    wrong = 1, printf("spacing in letters that join: %g more\n", wide.width - whole.width);
+  double more = shape_joined("ab ab", 5, 0).width - shape_joined("ab ab", 0, 0).width;
+  if (fabs(more - 25) > 0.01) wrong = 1, printf("spacing in five letters: %g more\n", more);
   // A mark over a mark over a letter.
   if (shape_joined("بَّ", 0, 0).dy[0] == 0) wrong = 1, puts("marks lie at the base line");
 }
@@ -143,8 +163,153 @@ static void check_added(void) {
   HOLDS(vtext_find("Rubik", 650, 0) != vtext_find("Rubik", 700, 0));
   HOLDS(vtext_find("No Such Family", 400, 0) == -1);
   HOLDS(vtext_find("", 400, 0) != rubik);
+  // Also from another folder.
+  char here[1024];
+  HOLDS(getcwd(here, sizeof here) && !chdir("/"));
+  HOLDS(vtext_find("Rubik", 555, 0) >= 0);
+  HOLDS(!chdir(here));
   // The system's are still found.
   HOLDS(vtext_find(vt_face_at(vtext_find("sans-serif", 400, 0))->draws->family_name, 400, 0) >= 0);
+}
+
+// Which face shows the grapheme, by what the text's own has.
+static int32_t face_of_text(const char *text, int32_t face) {
+  vtext_run run = {.length = length_of(text), .face = face, .size = 16};
+  vtext_layout *l = vtext_layout_new(text, (int64_t)strlen(text), &run, 1, "", (vtext_options){.tab = 50});
+  vtext_glyph g[16] = {{.face = -1}};
+  vtext_place p[16];
+  vtext_line lines[2];
+  if (vtext_layout_info(l).glyphs <= 16) vtext_layout_copy(l, g, p, lines);
+  vtext_layout_free(l);
+  return g[0].face;
+}
+static void check_fallback(void) {
+  HOLDS(vtext_add("tests/linux/letters.ttf") == 1);
+  int32_t own = vtext_find("Velvet Test Letters", 400, 0), emoji = vtext_find("emoji", 400, 0);
+  HOLDS(own >= 0 && emoji >= 0 && own != emoji);
+  // An emoji of the font's own; the system's when the text asks for it, but only if that has the character.
+  HOLDS(face_of_text("😀", own) == own);
+  HOLDS(face_of_text("😀\uFE0F", own) == emoji);
+  HOLDS(face_of_text("😀\uFE0E", own) == own);
+  HOLDS(face_of_text("a\uFE0F", own) == own);
+  HOLDS(face_of_text("🎉", own) == emoji);
+  // An accent apart from its letter, which the font has as one.
+  HOLDS(face_of_text("e\u0301", own) == own);
+  HOLDS(face_of_text("a\u0301", own) != own);
+}
+
+// The user's language as the environment has it, though nobody called `setlocale`.
+static char asked_language[32];
+static __typeof__(vt_hb_language_from_string) real_language;
+static hb_language_t language_asked(const char *name, int length) {
+  snprintf(asked_language, sizeof asked_language, "%.*s", length < 0 ? (int)strlen(name) : length, name);
+  return real_language(name, length);
+}
+static void check_language(void) {
+  real_language = vt_hb_language_from_string;
+  vt_hb_language_from_string = language_asked;
+  setenv("LANG", "ja_JP.UTF-8", 1);
+  unsetenv("LC_CTYPE");
+  unsetenv("LC_ALL");
+  face_of_text("a", 0);
+  HOLDS(!strcmp(asked_language, "ja_JP"));
+  setenv("LC_CTYPE", "", 1);
+  setenv("LC_ALL", "sr@latin", 1);
+  face_of_text("a", 0);
+  HOLDS(!strcmp(asked_language, "sr"));
+  unsetenv("LC_ALL");
+  vt_hb_language_from_string = real_language;
+}
+
+// Rules for hyphens stay, whatever other language is asked for between; not more than a few.
+static int loads, frees;
+static __typeof__(x_hnj_hyphen_load) real_load;
+static __typeof__(x_hnj_hyphen_free) real_free;
+static HyphenDict *count_load(const char *file) { return loads++, real_load(file); }
+static void count_free(HyphenDict *d) { frees++, real_free(d); }
+static void check_hyphens(void) {
+  HOLDS(mkdtemp(hyphen_folder) != NULL);
+  char file[128];
+  static const char *const names[] = {"de_DE", "xa", "xb", "xc", "xd", "xe", "xf", "xg", "xh"};
+  for (int i = 0; i < 9; i++) {
+    snprintf(file, sizeof file, "%s/hyph_%s.dic", hyphen_folder, names[i]);
+    FILE *f = fopen(file, "w");
+    fprintf(f, "UTF-8\nLEFTHYPHENMIN 1\nRIGHTHYPHENMIN 1\n%s\n", i ? "b1a" : "a1b");
+    fclose(f);
+  }
+  // The countries' files are links to one, as Debian has them.
+  snprintf(file, sizeof file, "%s/hyph_de_AT.dic", hyphen_folder);
+  HOLDS(!symlink("hyph_de_DE.dic", file));
+  if (!vtext_hyphenates("de")) {
+    wrong = 1, puts("hyphens: this machine has no libhyphen");
+  } else {
+    real_load = x_hnj_hyphen_load;
+    real_free = x_hnj_hyphen_free;
+    x_hnj_hyphen_load = count_load;
+    x_hnj_hyphen_free = count_free;
+    static const uint16_t word[] = {'a', 'b', 'a'};
+    for (int i = 0; i < 3; i++) {
+      uint8_t german[4] = {0}, other[4] = {0};
+      vtext_marks(word, 3, i == 1 ? "de-AT" : "de", VTEXT_HYPHEN, german);
+      vtext_marks(word, 3, "xa", VTEXT_HYPHEN, other);
+      HOLDS(german[1] == VTEXT_HYPHEN && !german[2] && other[2] == VTEXT_HYPHEN && !other[1]);
+    }
+    HOLDS(loads == 1 && !frees);
+    for (int i = 2; i < 9; i++) HOLDS(vtext_hyphenates(names[i]));
+    HOLDS(loads == 8 && frees == 1 && vtext_hyphenates("de") && loads == 9 && frees == 2);
+    HOLDS(!vtext_hyphenates("qq") && loads == 9);
+  }
+  for (int i = 0; i < 9; i++) {
+    snprintf(file, sizeof file, "%s/hyph_%s.dic", hyphen_folder, names[i]);
+    unlink(file);
+  }
+  snprintf(file, sizeof file, "%s/hyph_de_AT.dic", hyphen_folder);
+  unlink(file);
+  rmdir(hyphen_folder);
+}
+
+// A system whose first choice for a kind is a font of pictures: the next one is taken.
+// (And one whose first choice for letters is the emoji font, `emoji`: not for what is to be plain.)
+static bool check_dots(const char *emoji) {
+  char dots[] = "/tmp/velvet-dots-XXXXXX", file[128], here[1024];
+  if (!mkdtemp(dots) || !getcwd(here, sizeof here)) return false;
+  snprintf(file, sizeof file, "%s/dots.bdf", dots);
+  FILE *f = fopen(file, "w");
+  fputs("STARTFONT 2.1\nFONT -velvet-Velvet Dots-Medium-R-Normal--8-80-75-75-C-80-ISO10646-1\nSIZE 8 75 75\n"
+        "FONTBOUNDINGBOX 8 8 0 0\nSTARTPROPERTIES 3\nFAMILY_NAME \"Velvet Dots\"\nFONT_ASCENT 8\nFONT_DESCENT 0\n"
+        "ENDPROPERTIES\nCHARS 1\nSTARTCHAR A\nENCODING 65\nSWIDTH 1000 0\nDWIDTH 8 0\nBBX 8 1 0 0\nBITMAP\nFF\nENDCHAR\n"
+        "ENDFONT\n", f);
+  fclose(f);
+  snprintf(file, sizeof file, "%s/emoji.ttf", dots);
+  if (symlink(emoji, file)) puts("no link to the emoji font");
+  char conf[128];
+  snprintf(conf, sizeof conf, "%s/fonts.conf", dots);
+  f = fopen(conf, "w");
+  fprintf(f, "<?xml version=\"1.0\"?><fontconfig><dir>%s</dir><dir>%s/tests</dir><cachedir>%s/cache</cachedir>"
+             "<alias binding=\"same\"><family>monospace</family><prefer><family>Velvet Dots</family></prefer></alias>"
+             "<alias binding=\"same\"><family>sans-serif</family><prefer><family>Noto Color Emoji</family></prefer></alias>"
+             "</fontconfig>", dots, here, dots);
+  fclose(f);
+  setenv("FONTCONFIG_FILE", conf, 1);
+  int32_t black = vtext_find("Rubik", 900, 0), face = vtext_find("monospace", 400, 0); // not just any that is there already
+  bool drawn = black >= 0 && face != black && vt_face_at(face);
+  int32_t plain = face_of_text("😀\uFE0E", black), colored = face_of_text("😀", black);
+  if (!strstr(vt_face_at(plain)->key, "letters.ttf") || !strstr(vt_face_at(colored)->key, "emoji.ttf"))
+    wrong = 1, printf("a plain emoji is from %s, one in colour from %s\n", vt_face_at(plain)->key, vt_face_at(colored)->key);
+  if (!drawn) printf("the font for monospace is %s\n", vt_face_at(face) ? vt_face_at(face)->key : "none");
+  // Is it the first choice at all?
+  FcPattern *p = FcPatternCreate();
+  FcPatternAddString(p, FC_FAMILY, (const FcChar8 *)"monospace");
+  FcConfigSubstitute(NULL, p, FcMatchPattern);
+  FcDefaultSubstitute(p);
+  FcResult result;
+  FcPattern *first = FcFontMatch(NULL, p, &result);
+  FcChar8 *path = NULL;
+  bool tried = first && FcPatternGetString(first, FC_FILE, 0, &path) == FcResultMatch && strstr((char *)path, "dots.bdf");
+  if (!tried) printf("fontconfig's first choice was %s\n", path ? (char *)path : "none");
+  char all[160];
+  snprintf(all, sizeof all, "rm -r %s", dots);
+  return !system(all) && drawn && tried && !wrong;
 }
 
 // colour.ttf, made for this: a drawing for each way to go on (pad, repeat, reflect) of four gradients, one more, the 28 ways
@@ -174,6 +339,20 @@ static void check_painted(void) {
   }
 }
 
+// A session bus that takes a connection and never says a word.
+static char folder[] = "/tmp/velvet-bus-XXXXXX";
+static struct sockaddr_un at = {.sun_family = AF_UNIX};
+static void deaf_bus(void) {
+  char address[160];
+  if (!mkdtemp(folder)) return;
+  snprintf(at.sun_path, sizeof at.sun_path, "%s/bus", folder);
+  snprintf(address, sizeof address, "unix:path=%s", at.sun_path);
+  int s = socket(AF_UNIX, SOCK_STREAM, 0);
+  if (bind(s, (struct sockaddr *)&at, sizeof at) || listen(s, 4)) puts("no socket");
+  setenv("DBUS_SESSION_BUS_ADDRESS", address, 1);
+}
+static void no_bus(void) { unlink(at.sun_path), rmdir(folder); }
+
 // The same font with a drawing whose right edge is left of its left one, as a damaged file may say.
 static void check_damaged(void) {
   static uint8_t font[1 << 16];
@@ -202,6 +381,19 @@ static void check_damaged(void) {
 }
 
 int main(int count, char **words) {
+  if (count > 1 && !strcmp(words[1], "deaf")) { // the first text comes all the same
+    deaf_bus();
+    alarm(20);
+    bool fails = vtext_face("", 400, 0) < 0 || vt_desktop_font()[0];
+    no_bus();
+    return fails;
+  }
+  if (count > 1 && !strcmp(words[1], "emoji")) { // where that font is
+    const char *key = vt_face_at(vtext_find("emoji", 400, 0))->key;
+    printf("%.*s", (int)strcspn(key, ":"), key);
+    return 0;
+  }
+  if (count > 2 && !strcmp(words[1], "dots")) return !check_dots(words[2]);
   if (count > 1 && !strcmp(words[1], "show")) { // writes colour.inc anew
     show = true;
     vtext_add("tests/linux/colour.ttf");
@@ -218,10 +410,20 @@ int main(int count, char **words) {
   width = 1; // a letter a line, the space after it too
   check("x אב גד", "0 1 2 3 4 5 6 ", NULL);
   width = 0;
+  // A mark for a direction holds the space before it.
+  check("אab \u200E", "1 2 3 0 ", NULL);
+  // What common code sees to, as systems differ: Thai's and Lao's AM with its letter, and nothing goes with a control.
+  check_graphemes("กำx", "1011");
+  check_graphemes("ນຳx", "1011");
+  check_graphemes("\u200b\u0301x", "1111");
+  check_graphemes("\r\n\u0301x", "10111");
   check_joined();
   check_added();
   check_painted();
   check_damaged();
+  check_fallback();
+  check_language();
+  check_hyphens();
   // The name as it is, and how it gets shorter while no font has it.
   static const char *const said[][2] = {{"Cantarell 11", "Cantarell"}, {"Arial Black 10", "Arial Black|Arial"},
                                         {"Noto Sans Semi-Bold Italic 10.5", "Noto Sans Semi-Bold Italic|Noto Sans Semi-Bold|Noto Sans"},

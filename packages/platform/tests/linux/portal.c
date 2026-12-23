@@ -1,16 +1,23 @@
 // platform (internal): native/linux/portal.c with a bus played here, for its answers and changes. linux.test.velt
 // builds and runs it.
 #include <stdio.h>
+#include <sys/socket.h>
+#include <sys/un.h>
 
 #include "../../native/linux/portal.c"
 
-double vui_now(void) { return 0; }
+double vui_now(void) {
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return (double)t.tv_sec + (double)t.tv_nsec / 1e9;
+}
+void vui_wake(void *context) { (void)context; }
 static int told;
 void vui_told_wishes(void) { told++; }
 
 // A message: its values in a row, those inside a variant after a 'v'.
 typedef struct { int type; uint32_t number; const char *text; double much; } value;
-struct DBusMessage { int type; uint32_t answers; value values[6]; };
+struct DBusMessage { int type; uint32_t answers; value values[7]; /* the last is 0 */ };
 static value *at_of(DBusMessageIter *i) { return i->room[0]; }
 static uint32_t init(DBusMessage *m, DBusMessageIter *i) { return i->room[0] = m->values, m->values[0].type != 0; }
 static uint32_t next(DBusMessageIter *i) { return i->room[0] = at_of(i) + 1, at_of(i)->type != 0; }
@@ -49,7 +56,42 @@ static void change(const char *space, const char *key, value v) {
 #define YES_NO(n) (value){.type = 'b', .number = n}
 #define TEXT(t) (value){.type = 's', .text = t}
 
+// A bus that came late: what is asked of it.
+static int sent;
+static void add_match(DBusConnection *c, const char *rule, void *error) { (void)c, (void)rule, (void)error; }
+static DBusMessage *call(const char *to, const char *path, const char *interface, const char *what) {
+  static DBusMessage m;
+  (void)to, (void)path, (void)interface, (void)what;
+  return &m;
+}
+static uint32_t append(DBusMessage *m, int type, ...) { return (void)m, (void)type, 1; }
+static uint32_t send_(DBusConnection *c, DBusMessage *m, uint32_t *serial) { return (void)c, (void)m, *serial = (uint32_t)++sent + 4; }
+static int unsent = 1, waiting; // a message that the bus doesn't take, and answers that are here
+static uint32_t has_unsent(DBusConnection *c) { return (void)c, unsent; }
+static uint32_t read_write(DBusConnection *c, int milliseconds) { return (void)c, (void)milliseconds, 1; }
+static DBusMessage *pop(DBusConnection *c) {
+  static DBusMessage m = {RETURN, DARK + 5, {{.type = 'v'}, {.type = 'v'}, {.type = 'u', .number = 1}}};
+  return (void)c, waiting-- > 0 ? &m : NULL;
+}
+static void unref(DBusMessage *m) { (void)m; }
+static uint32_t descriptor(DBusConnection *c, int *fd) { return (void)c, *fd = 77, 1; }
+
+// A session bus that takes a connection and never says a word.
+static char folder[] = "/tmp/velvet-bus-XXXXXX";
+static struct sockaddr_un at = {.sun_family = AF_UNIX};
+static void deaf_bus(void) {
+  char address[160];
+  if (!mkdtemp(folder)) return;
+  snprintf(at.sun_path, sizeof at.sun_path, "%s/bus", folder);
+  snprintf(address, sizeof address, "unix:path=%s", at.sun_path);
+  int s = socket(AF_UNIX, SOCK_STREAM, 0);
+  if (bind(s, (struct sockaddr *)&at, sizeof at) || listen(s, 4)) puts("no socket");
+  setenv("DBUS_SESSION_BUS_ADDRESS", address, 1);
+}
+static void no_bus(void) { unlink(at.sun_path), rmdir(folder); }
+
 int main(void) {
+  alarm(20);
   looked = 1;
   x_dbus_message_iter_init = init;
   x_dbus_message_iter_next = next;
@@ -104,5 +146,32 @@ int main(void) {
     take(&m);
     HOLDS(vui_os_accent() == colors[i].is);
   }
+  // The loop takes a bus that opened after nobody waited for it any more, once.
+  x_dbus_bus_add_match = add_match;
+  x_dbus_message_new_method_call = call;
+  x_dbus_message_append_args = append;
+  x_dbus_connection_send = send_;
+  x_dbus_connection_has_messages_to_send = has_unsent;
+  x_dbus_connection_read_write = read_write;
+  x_dbus_connection_pop_message = pop;
+  x_dbus_message_unref = unref;
+  x_dbus_connection_get_unix_fd = descriptor;
+  opening = 1;
+  HOLDS(vui_portal_fd() == -1 && opening && !sent);
+  double began = vui_now();
+  waiting = 1;
+  opened.bus = (DBusConnection *)&opened;
+  opened.over = 1;
+  HOLDS(vui_portal_fd() == 77 && vui_portal_fd() == 77 && sent == WISHES && !opening);
+  // An answer that came with the asking is told at once; and asking took no longer than it may.
+  HOLDS(vui_os_dark() == 1 && told == 1);
+  HOLDS(vui_now() - began < 1);
+  told = 0;
+  // One that never answers holds nobody up.
+  bus = opened.bus = NULL;
+  opened.over = looked = dark = 0;
+  deaf_bus();
+  HOLDS(vui_os_dark() == 0 && vui_portal_fd() == -1);
+  no_bus();
   return wrong || told;
 }

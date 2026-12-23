@@ -71,6 +71,74 @@ static CGFloat weight_of(int32_t weight) {
   return steps[low] + (steps[low + 1] - steps[low]) * (at - low);
 }
 
+// The fonts of files that were added, as descriptors, and the files. They aren't registered with the system: that would
+// leave it to the system which of two fonts of one name is meant.
+static NSMutableArray *added;
+static NSMutableSet *added_paths;
+
+int32_t vtext_add(const char *path) {
+  @autoreleasepool {
+    NSString *p = [[NSString stringWithUTF8String:path] stringByStandardizingPath];
+    if (!p.length) return 0;
+    NSURL *url = [NSURL fileURLWithPath:p];
+    if ([added_paths containsObject:url.path]) return 1;
+    NSArray *found = [(NSArray *)CTFontManagerCreateFontDescriptorsFromURL((CFURLRef)url) autorelease];
+    if (!found.count) return 0;
+    if (!added) {
+      added = [[NSMutableArray alloc] init];
+      added_paths = [[NSMutableSet alloc] init];
+    }
+    [added addObjectsFromArray:found];
+    [added_paths addObject:url.path];
+    return 1;
+  }
+}
+
+static bool is_named(CTFontRef f, NSString *family) {
+  CFStringRef names[] = {CTFontCopyFamilyName(f), CTFontCopyLocalizedName(f, kCTFontFamilyNameKey, NULL)};
+  bool same = false;
+  for (int i = 0; i < 2; i++) {
+    if (!names[i]) continue;
+    same = same || [(NSString *)names[i] caseInsensitiveCompare:family] == NSOrderedSame;
+    CFRelease(names[i]);
+  }
+  return same;
+}
+
+enum { WEIGHT_AXIS = 'wght' };
+
+// `f` at a weight from 1 to 1000 on its axis, or as it is when it has none.
+static CTFontRef weighted(CTFontRef f, int32_t weight) {
+  bool has = false;
+  NSArray *axes = [(NSArray *)CTFontCopyVariationAxes(f) autorelease];
+  for (NSDictionary *a in axes) has = has || [a[(id)kCTFontVariationAxisIdentifierKey] intValue] == WEIGHT_AXIS;
+  if (!has) return (CTFontRef)CFRetain(f);
+  NSDictionary *more = @{(id)kCTFontVariationAttribute : @{@(WEIGHT_AXIS) : @(weight)}};
+  CTFontDescriptorRef d = CTFontDescriptorCreateWithAttributes((CFDictionaryRef)more);
+  CTFontRef out = CTFontCreateCopyWithAttributes(f, USUAL, NULL, d);
+  CFRelease(d);
+  return out;
+}
+
+// The one of a family among the files' fonts: slanted or not as asked if it can be, then the nearest weight. Autoreleased.
+static CTFontRef of_files(NSString *family, int32_t weight, int32_t italic) {
+  CTFontRef best = NULL;
+  double off = INFINITY;
+  for (id d in added) {
+    CTFontRef f = (CTFontRef)[(id)CTFontCreateWithFontDescriptor((CTFontDescriptorRef)d, USUAL, NULL) autorelease];
+    if (!is_named(f, family)) continue;
+    CTFontRef w = (CTFontRef)[(id)weighted(f, weight) autorelease];
+    NSDictionary *traits = [(NSDictionary *)CTFontCopyTraits(w) autorelease];
+    bool slanted = CTFontGetSymbolicTraits(w) & kCTFontTraitItalic;
+    double by = fabs([traits[(id)kCTFontWeightTrait] doubleValue] - weight_of(weight)) + (slanted == (italic != 0) ? 0 : 10);
+    if (by < off) {
+      off = by;
+      best = w;
+    }
+  }
+  return best;
+}
+
 static NSFont *of_family(NSString *family, CGFloat weight) {
   NSFontDescriptor *d = [NSFontDescriptor fontDescriptorWithFontAttributes:@{
     NSFontFamilyAttribute : family,
@@ -79,11 +147,7 @@ static NSFont *of_family(NSString *family, CGFloat weight) {
   NSFont *f = [NSFont fontWithDescriptor:d size:USUAL];
   if (!f) return nil;
   // AppKit may give another family's rather than none.
-  NSString *plain = [(NSString *)CTFontCopyFamilyName((CTFontRef)f) autorelease];
-  NSString *local = [(NSString *)CTFontCopyLocalizedName((CTFontRef)f, kCTFontFamilyNameKey, NULL) autorelease];
-  bool same = [plain caseInsensitiveCompare:family] == NSOrderedSame ||
-              (local && [local caseInsensitiveCompare:family] == NSOrderedSame);
-  return same ? f : nil;
+  return is_named((CTFontRef)f, family) ? f : nil;
 }
 
 int32_t vtext_find(const char *family, int32_t weight, int32_t italic) {
@@ -92,6 +156,8 @@ int32_t vtext_find(const char *family, int32_t weight, int32_t italic) {
     NSString *name = [NSString stringWithUTF8String:family];
     if (!name) return -1;
     NSFont *f = nil;
+    CTFontRef own = name.length ? of_files(name, weight, italic) : NULL;
+    if (own) return vtext_face_of(own);
     if (!name.length) {
       f = [NSFont systemFontOfSize:USUAL weight:w];
     } else if ([name caseInsensitiveCompare:@"monospace"] == NSOrderedSame) {
@@ -109,7 +175,9 @@ int32_t vtext_find(const char *family, int32_t weight, int32_t italic) {
     }
     if (!f) return -1;
     if (italic) {
-      NSFontDescriptor *d = [f.fontDescriptor fontDescriptorWithSymbolicTraits:NSFontDescriptorTraitItalic];
+      // With what it has already: asked for the slant alone, a family gives up its weight.
+      NSFontDescriptorSymbolicTraits traits = f.fontDescriptor.symbolicTraits | NSFontDescriptorTraitItalic;
+      NSFontDescriptor *d = [f.fontDescriptor fontDescriptorWithSymbolicTraits:traits];
       f = [NSFont fontWithDescriptor:d size:USUAL] ?: f;
     }
     return vtext_face_of((CTFontRef)f);
@@ -131,13 +199,54 @@ vtext_metrics vtext_face_metrics(int32_t face, double size) {
                          .space = CTFontGetAdvancesForGlyphs(f, kCTFontOrientationHorizontal, &space, NULL, 1)};
 }
 
+static bool draw(CTFontRef f, CGGlyph g, CGContextRef c, double x, double y, double scale) {
+  if (!c) return false;
+  CGContextSetShouldSmoothFonts(c, false);
+  CGContextSetAllowsFontSubpixelPositioning(c, true);
+  CGContextSetShouldSubpixelPositionFonts(c, true);
+  CGContextSetShouldSubpixelQuantizeFonts(c, false);
+  CGContextTranslateCTM(c, x, y);
+  CGContextScaleCTM(c, scale, scale);
+  CGPoint at = CGPointZero;
+  CTFontDrawGlyphs(f, &g, &at, 1, c);
+  CGContextRelease(c);
+  return true;
+}
+
+static CGContextRef context_of(void *into, vtext_image i, int64_t row) {
+  CGColorSpaceRef space = i.color ? CGColorSpaceCreateWithName(kCGColorSpaceSRGB) : NULL;
+  CGContextRef c = CGBitmapContextCreate(into, (size_t)i.width, (size_t)i.height, 8, (size_t)row, space,
+                                         i.color ? (CGBitmapInfo)kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big
+                                                 : (CGBitmapInfo)kCGImageAlphaOnly);
+  if (space) CGColorSpaceRelease(space);
+  return c;
+}
+
+// The glyph has colours of its own. A font with some has plain glyphs too, which take the colour they are given: a small
+// picture of it in pure green has something else in it, or hasn't.
+static bool has_colour(CTFontRef f, CGGlyph g, CGRect box) {
+  if (!(CTFontGetSymbolicTraits(f) & kCTFontTraitColorGlyphs)) return false;
+  enum { SIDE = 16 };
+  uint8_t p[SIDE * SIDE * 4] = {0};
+  double scale = SIDE / fmax(box.size.width, box.size.height);
+  CGContextRef c = context_of(p, (vtext_image){.width = SIDE, .height = SIDE, .color = 1}, SIDE * 4);
+  if (c) CGContextSetRGBFillColor(c, 0, 1, 0, 1);
+  draw(f, g, c, -box.origin.x * scale, -box.origin.y * scale, scale);
+  for (int32_t i = 0; i < SIDE * SIDE * 4; i += 4) {
+    // (sRGB's pure green, whatever space the colour above was meant in: a little of the others may come with it.)
+    if (p[i] > 40 || p[i + 2] > 40 || (p[i + 3] > 80 && p[i + 1] < p[i + 3] - 40)) return true;
+  }
+  return false;
+}
+
 vtext_image vtext_glyph_box(int32_t face, double size, int32_t glyph, double scale, int32_t quarter) {
   vtext_image none = {0};
   CTFontRef f = vtext_font_at(face, size);
   CGGlyph g = (CGGlyph)glyph;
   CGRect box = CTFontGetBoundingRectsForGlyphs(f, kCTFontOrientationHorizontal, &g, NULL, 1);
   if (CGRectIsEmpty(box)) return none;
-  double shift = quarter * 0.25;
+  bool colour = has_colour(f, g, box);
+  double shift = colour ? 0 : quarter * 0.25;
   // A pixel around it for the antialiasing.
   double left = floor(box.origin.x * scale + shift) - 1;
   double right = ceil((box.origin.x + box.size.width) * scale + shift) + 1;
@@ -149,28 +258,11 @@ vtext_image vtext_glyph_box(int32_t face, double size, int32_t glyph, double sca
                        .height = (int32_t)(high - low),
                        .left = (int32_t)left,
                        .top = -(int32_t)high,
-                       .color = (CTFontGetSymbolicTraits(f) & kCTFontTraitColorGlyphs) ? 1 : 0};
+                       .color = colour ? 1 : 0};
 }
 
 int32_t vtext_draw(int32_t face, double size, int32_t glyph, double scale, int32_t quarter, vtext_image i,
                    uint8_t *into, int64_t row) {
-  CTFontRef f = vtext_font_at(face, size);
-  CGGlyph g = (CGGlyph)glyph;
-  CGColorSpaceRef space = i.color ? CGColorSpaceCreateWithName(kCGColorSpaceSRGB) : NULL;
-  CGContextRef c = CGBitmapContextCreate(
-      into, (size_t)i.width, (size_t)i.height, 8, (size_t)row, space,
-      i.color ? (CGBitmapInfo)kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big
-              : (CGBitmapInfo)kCGImageAlphaOnly);
-  if (space) CGColorSpaceRelease(space);
-  if (!c) return 0;
-  CGContextSetShouldSmoothFonts(c, false);
-  CGContextSetAllowsFontSubpixelPositioning(c, true);
-  CGContextSetShouldSubpixelPositionFonts(c, true);
-  CGContextSetShouldSubpixelQuantizeFonts(c, false);
-  CGContextTranslateCTM(c, -i.left + quarter * 0.25, i.top + i.height);
-  CGContextScaleCTM(c, scale, scale);
-  CGPoint at = CGPointZero;
-  CTFontDrawGlyphs(f, &g, &at, 1, c);
-  CGContextRelease(c);
-  return 1;
+  double shift = i.color ? 0 : quarter * 0.25;
+  return draw(vtext_font_at(face, size), (CGGlyph)glyph, context_of(into, i, row), -i.left + shift, i.top + i.height, scale);
 }

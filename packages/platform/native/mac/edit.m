@@ -166,7 +166,8 @@ void vui_window_ask_clipboard(vui_window *w) {
   @autoreleasepool {
     vui_event e = vui_event_of(w, VUI_CLIPBOARD);
     NSString *s = [board() stringForType:NSPasteboardTypeString];
-    if (s) {
+    // AppKit has read all of it by now and can't be asked before; but each step below makes one more of it.
+    if (s && [s lengthOfBytesUsingEncoding:NSUTF8StringEncoding] <= VUI_PASTE_MOST) {
       s = [s stringByReplacingOccurrencesOfString:@"\r\n" withString:@"\n"];
       s = [s stringByReplacingOccurrencesOfString:@"\r" withString:@"\n"];
       s = [s stringByReplacingOccurrencesOfString:@"\0" withString:@""];

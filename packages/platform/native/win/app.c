@@ -31,7 +31,7 @@ static LRESULT CALLBACK hub(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
       vui_pads_look();
       return 0;
     case VUI_CLIP:
-      vui_clip_told((char *)lp);
+      vui_clip_told((char *)lp, (DWORD)wp);
       return 0;
     case WM_TIMER:
       vui_run_due();
