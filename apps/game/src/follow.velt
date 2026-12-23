@@ -1,0 +1,124 @@
+// lamplight (internal): `Follow`, the camera behind the robot. It is moved once a picture, not once a step:
+// what the hand does to the mouse is seen at once.
+
+import * as physics from "veltui-physics";
+import { Camera, Quat, ToneMap, Vec3, vec3 } from "veltui-scene3d";
+import { Feel } from "./feel";
+import { Player } from "./player";
+import { clamp, easing, level, toBody, X, Y } from "./space";
+import { Layer, Stage } from "./stage";
+
+const PROBE: physics.Shape = physics.Shape.sphere(Feel.room);
+/** Over its feet: what the camera looks at, and a place in its body that is never inside anything. */
+const HEAD: f64 = 1.05;
+const HEART: f64 = 0.62;
+
+export class Follow {
+  readonly camera: Camera = new Camera({
+    fov: Feel.view,
+    near: 0.12,
+    far: 900.0,
+    toneMap: ToneMap.Film,
+  });
+  yaw: f64;
+  pitch: f64 = Feel.pitch;
+  /** How far away it wants to be: a place may ask for more. */
+  distance: f64 = Feel.distance;
+  readonly #stage: Stage;
+  #focus: Vec3;
+  #ahead: Vec3 = vec3(0.0, 0.0, 0.0);
+  #far: f64 = Feel.distance;
+  /** Seconds since the player looked around. */
+  #still: f64 = 10.0;
+  #shake: f64 = 0.0;
+  #shaken: f64 = 10.0;
+
+  constructor(stage: Stage, player: Player) {
+    this.#stage = stage;
+    this.yaw = player.yaw;
+    this.#focus = player.feet + vec3(0.0, HEAD, 0.0);
+  }
+
+  /** The player looks around: radians to the right and down. */
+  look(x: f64, y: f64): void {
+    if (x !== 0.0 || y !== 0.0) {
+      this.yaw -= x;
+      this.pitch = clamp(this.pitch + y, Feel.pitchLeast, Feel.pitchMost);
+      this.#still = 0.0;
+    }
+  }
+
+  /** The robot landed so hard. */
+  landed(speed: f64): void {
+    const by = (speed - 11.0) * Feel.shake;
+    if (by > 0.0) {
+      this.#shake = Math.min(by, Feel.shakeMost);
+      this.#shaken = 0.0;
+    }
+  }
+
+  draw(player: Player, t: f64, seconds: f64): void {
+    const feet = player.place.drawn(t);
+    const head = feet + vec3(0.0, HEAD, 0.0);
+    this.#ahead = this.#ahead.lerp(level(player.speed) * Feel.ahead, easing(3.0, seconds));
+    const goal = head + this.#ahead;
+    const flat = this.#focus.lerp(goal, easing(Feel.follow, seconds));
+    const up = player.onGround ? Feel.followUp : Feel.followJump;
+    let y = this.#focus.y + (goal.y - this.#focus.y) * easing(up, seconds);
+    // It never loses it, neither above nor below.
+    y = clamp(y, goal.y - Feel.slack, goal.y + Feel.slack * 0.6);
+    this.#focus = vec3(flat.x, y, flat.z);
+    if (this.#focus.distanceTo(goal) > 12.0) {
+      this.#focus = goal;
+    }
+
+    this.#still += seconds;
+    if (this.#still > Feel.driftAfter) {
+      const right = vec3(Math.cos(this.yaw), 0.0, -Math.sin(this.yaw));
+      this.yaw -= player.speed.dot(right) / Feel.run * Feel.drift * seconds;
+    }
+
+    const turn = Quat.fromAxisAngle(Y, this.yaw) * Quat.fromAxisAngle(X, -this.pitch);
+    const back = turn.rotate(vec3(0.0, 0.0, 1.0));
+    // First from inside the robot to where it looks, then from there back: each part as far as it is free.
+    const focus = this.#free(feet + vec3(0.0, HEART, 0.0), this.#focus);
+    const room = this.#reach(focus, back, this.distance);
+    this.#far = Math.min(room, this.#far + (room - this.#far) * easing(Feel.back, seconds));
+    this.camera.rotation = turn;
+    this.camera.position = focus + back * this.#far + this.#trembling(seconds);
+  }
+
+  #free(from: Vec3, to: Vec3): Vec3 {
+    const way = to - from;
+    const length = way.length();
+    if (length < 1e-4) {
+      return to;
+    }
+    const d = way * (1.0 / length);
+    return from + d * (this.#reach(from, d, length));
+  }
+
+  /** How far a ball the size of the camera gets from `from` along `d`, at most `most`. */
+  #reach(from: Vec3, d: Vec3, most: f64): f64 {
+    const options: physics.QueryOptions = { mask: Layer.Solid };
+    const hit = this.#stage.bodies.castShape(
+      PROBE,
+      toBody(from),
+      toBody(d),
+      most,
+      physics.Quat.none,
+      options,
+    );
+    return hit === null ? most : Math.max(hit.distance - 0.02, 0.0);
+  }
+
+  #trembling(seconds: f64): Vec3 {
+    this.#shaken += seconds;
+    const left = 1.0 - this.#shaken / Feel.shakeTime;
+    if (left <= 0.0) {
+      return vec3(0.0, 0.0, 0.0);
+    }
+    // Down first and back, once: a nod, no rattle.
+    return vec3(0.0, -this.#shake * left * left * Math.sin(this.#shaken * 34.0), 0.0);
+  }
+}

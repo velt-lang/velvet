@@ -1,0 +1,121 @@
+// lamplight: `show`, the game in a window.
+
+import { DeviceLostError, Format, reopenGpu, Surface, Texture, TextureUse } from "veltui-gpu";
+import { Loop } from "veltui-game";
+import { App, Window } from "veltui-platform";
+import { Renderer } from "veltui-scene3d";
+import { Mixer } from "veltui-sound";
+import { Game } from "./game";
+
+export type ShowOptions = {
+  width?: f64;
+  height?: f64;
+  visible?: bool;
+  /** Plays on no device: for tests. */
+  silent?: bool;
+  /** Draws into a texture and not into the window, which may then be hidden: for tests. */
+  offscreen?: bool;
+  /** After each picture. */
+  shown?: (win: Window, game: Game) => void;
+};
+
+/** Opens a window with the game in it, until it is closed. */
+export async function show(app: App, options: ShowOptions = {}): Promise<void> {
+  const win = app.openWindow({
+    title: "Lamplight",
+    width: options.width ?? 1440.0,
+    height: options.height ?? 900.0,
+    minWidth: 480.0,
+    minHeight: 300.0,
+    visible: options.visible ?? true,
+  });
+  app.useGamepads();
+  const mixer = new Mixer();
+  mixer.start({ silent: options.silent ?? false });
+  const canvas = new Canvas(options.offscreen === true ? null : new Surface(win.surfaceHandle));
+  const [renderer, game] = [new Renderer(), new Game(mixer)];
+  const shown = options.shown ?? ((_, _g) => {});
+
+  const loop = new Loop({
+    step: (dt, loop) => {
+      game.step(dt);
+      loop.speed = game.speed;
+    },
+    draw: (t, seconds) => {
+      const pixels = (points: f64): i32 => Math.max(Math.round(points * win.scale), 1.0) as i32;
+      try {
+        const [width, height] = [pixels(win.width), pixels(win.height)];
+        const target = canvas.next(width, height);
+        if (target !== null) {
+          game.draw(t, seconds);
+          renderer.render(game.play.stage.world, game.play.camera, target);
+          canvas.show();
+          shown(win, game);
+        }
+        return target !== null;
+      } catch (e) {
+        if (!(e instanceof DeviceLostError)) {
+          throw e;
+        }
+        // All that is drawn with makes itself again.
+        reopenGpu();
+        return false;
+      }
+    },
+  });
+
+  await loop.run(win, (e) => {
+    const before = game.play;
+    game.feed(e);
+    if (game.paused !== loop.paused || game.play !== before) {
+      loop.paused = game.paused;
+      loop.redraw();
+    }
+    // The mouse belongs to the game while it is played, and to nobody while it is not.
+    const wanted = !game.paused && win.focused;
+    if (
+      win.open && wanted !== win.pointerLocked && e.kind !== "frame" && e.kind !== "pointerLock"
+    ) {
+      win.lockPointer(wanted);
+    }
+  });
+  mixer.close();
+  canvas.dispose();
+  win.close();
+}
+
+/** What is drawn into: the window, or a texture in its place. */
+class Canvas {
+  readonly #surface: Surface | null;
+  #texture: Texture | null = null;
+
+  constructor(surface: Surface | null) {
+    this.#surface = surface;
+  }
+
+  /** Null: the window can't be seen. */
+  next(width: i32, height: i32): Texture | null {
+    const surface = this.#surface;
+    if (surface !== null) {
+      surface.configure(width, height);
+      return surface.acquire();
+    }
+    const have = this.#texture;
+    if (have !== null && have.width === width && have.height === height) {
+      return have;
+    }
+    have?.dispose();
+    const made = Texture.create(width, height, Format.Bgra8, TextureUse.Target);
+    this.#texture = made;
+    return made;
+  }
+
+  show(): void {
+    this.#surface?.present();
+  }
+
+  dispose(): void {
+    this.#surface?.dispose();
+    this.#texture?.dispose();
+  }
+}
