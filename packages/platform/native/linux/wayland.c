@@ -659,6 +659,23 @@ static void title(vui_window *w) {
   some[n] = 0;
   xdg_toplevel_set_title(of(w)->top, some);
 }
+// Tells of what comes until `is` holds, for so many seconds at most.
+static void wait_for(const int *is, double seconds) {
+  double until = vui_now() + seconds;
+  while (!*is && !failed()) {
+    if (wl_display_prepare_read(display)) {
+      wl_display_dispatch_pending(display);
+      continue;
+    }
+    wl_display_flush(display);
+    double left = until - vui_now();
+    struct pollfd fd = {.fd = wl_display_get_fd(display), .events = POLLIN};
+    if (left > 0 && poll(&fd, 1, (int)ceil(left * 1000)) > 0) wl_display_read_events(display);
+    else wl_display_cancel_read(display);
+    wl_display_dispatch_pending(display);
+    if (left <= 0) return;
+  }
+}
 static void show(vui_window *w, int visible) {
   land *l = of(w);
   if (!visible) {
@@ -679,9 +696,9 @@ static void show(vui_window *w, int visible) {
   title(w);
   limits(w);
   wl_surface_commit(l->surface);
-  // Until the compositor has answered, what is drawn would end the connection.
-  while (!l->configured && wl_display_roundtrip(display) >= 0) {
-  }
+  // Until the compositor has answered, what is drawn would end the connection. One that is slow or stands still answers
+  // later, and the window is drawn then.
+  wait_for(&l->configured, 1);
 }
 static void close_window(vui_window *w) {
   land *l = of(w);

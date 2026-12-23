@@ -67,6 +67,7 @@ static void take_told(void) {
     if (e.kind == VUI_MOUSE_MOVE) snprintf(to, room, "at %g,%g; ", e.x, e.y);
     if (e.kind == VUI_MOUSE_LEAVE) snprintf(to, room, "left; ");
     if (e.kind == VUI_POINTER_LOCK) snprintf(to, room, "lock %d; ", e.a);
+    if (e.kind == VUI_MOUSE_DELTA) snprintf(to, room, "by %g,%g (%g,%g); ", e.x, e.y, e.z, e.w);
     if (e.kind == VUI_RESIZE) snprintf(to, room, "size %gx%g; ", e.x, e.y);
   }
 }

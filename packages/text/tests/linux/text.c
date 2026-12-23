@@ -58,6 +58,14 @@ static void check(const char *text, const char *order, const char *marks) {
   free(lines);
 }
 
+static void check_graphemes(const char *text, const char *should) {
+  uint8_t into[16] = {0};
+  char found[16] = "";
+  vtext_breaks(text, (int64_t)strlen(text), into);
+  for (int32_t k = 0; k <= length_of(text); k++) found[k] = (char)('0' + (into[k] & VTEXT_GRAPHEME));
+  if (strcmp(found, should)) wrong = 1, printf("graphemes: %s, not %s\n", found, should);
+}
+
 // The glyphs of an Arabic text by cluster, with that many points between letters and in lines of that width.
 typedef struct { int32_t glyph[32]; float dy[32]; double width; } joined;
 static joined shape_joined(const char *text, float spacing, double narrow) {
@@ -404,6 +412,11 @@ int main(int count, char **words) {
   width = 0;
   // A mark for a direction holds the space before it.
   check("אab \u200E", "1 2 3 0 ", NULL);
+  // What common code sees to, as systems differ: Thai's and Lao's AM with its letter, and nothing goes with a control.
+  check_graphemes("กำx", "1011");
+  check_graphemes("ນຳx", "1011");
+  check_graphemes("\u200b\u0301x", "1111");
+  check_graphemes("\r\n\u0301x", "10111");
   check_joined();
   check_added();
   check_painted();
