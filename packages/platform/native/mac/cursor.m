@@ -1,0 +1,41 @@
+// The pointer's shapes, by CSS's names.
+#import "mac.h"
+
+static const struct {
+  const char *name;
+  const char *cursor;
+} names[] = {
+    {"pointer", "pointingHandCursor"},     {"text", "IBeamCursor"},
+    {"crosshair", "crosshairCursor"},      {"grab", "openHandCursor"},
+    {"grabbing", "closedHandCursor"},      {"ew-resize", "resizeLeftRightCursor"},
+    {"ns-resize", "resizeUpDownCursor"},   {"not-allowed", "operationNotAllowedCursor"},
+    {"copy", "dragCopyCursor"},            {"context-menu", "contextualMenuCursor"},
+};
+
+NSCursor *vui_cursor_of(const char *name) {
+  if (@available(macOS 15.0, *)) {
+    if (!strcmp(name, "nwse-resize") || !strcmp(name, "nesw-resize")) {
+      return [NSCursor frameResizeCursorFromPosition:name[1] == 'w' ? NSCursorFrameResizePositionTopLeft
+                                                                    : NSCursorFrameResizePositionTopRight
+                                        inDirections:NSCursorFrameResizeDirectionsAll];
+    }
+  }
+  for (unsigned i = 0; i < sizeof names / sizeof *names; i++) {
+    if (!strcmp(name, names[i].name)) {
+      return [NSCursor performSelector:NSSelectorFromString(@(names[i].cursor))];
+    }
+  }
+  return NSCursor.arrowCursor;
+}
+
+const char *vui_test_cursor(vui_window *w) {
+  @autoreleasepool {
+    NSCursor *c = w->view->cursor;
+    for (unsigned i = 0; i < sizeof names / sizeof *names; i++) {
+      if (c == vui_cursor_of(names[i].name)) {
+        return names[i].name;
+      }
+    }
+    return !c || c == NSCursor.arrowCursor ? "default" : "another";
+  }
+}

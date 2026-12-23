@@ -58,6 +58,7 @@ static void push_size(vui_window *w) {
 - (void)dealloc {
   [tracking release];
   [press release];
+  [cursor release];
   [context release];
   [marked release];
   [stand_in release];
@@ -149,12 +150,14 @@ static const double LATE = 0.25;
 - (void)mouseDown:(NSEvent *)e {
   [press release];
   press = [e retain];
-  [self mouse:e button:0 down:1];
+  // As everywhere on the Mac: with Control held it is the right button.
+  secondary = (e.modifierFlags & NSEventModifierFlagControl) != 0;
+  [self mouse:e button:secondary down:1];
 }
 - (void)mouseUp:(NSEvent *)e {
   [press release];
   press = nil;
-  [self mouse:e button:0 down:0];
+  [self mouse:e button:secondary down:0];
 }
 - (void)rightMouseDown:(NSEvent *)e { [self mouse:e button:1 down:1]; }
 - (void)rightMouseUp:(NSEvent *)e { [self mouse:e button:1 down:0]; }
@@ -168,8 +171,25 @@ static const double LATE = 0.25;
   vui_push(vui_event_of(w, VUI_MOUSE_LEAVE));
   vui_wake(NULL);
 }
+static int32_t phase_of(NSEvent *e) {
+  NSEventPhase p = e.phase, glide = e.momentumPhase;
+  if (glide != NSEventPhaseNone) {
+    return glide & (NSEventPhaseEnded | NSEventPhaseCancelled) ? VUI_PHASE_STOP : VUI_PHASE_GLIDE;
+  }
+  if (p == NSEventPhaseNone) return VUI_PHASE_NONE;
+  if (p & NSEventPhaseMayBegin) return VUI_PHASE_REST;
+  if (p & NSEventPhaseBegan) return VUI_PHASE_BEGIN;
+  return p & (NSEventPhaseEnded | NSEventPhaseCancelled) ? VUI_PHASE_END : VUI_PHASE_MOVE;
+}
 - (void)scrollWheel:(NSEvent *)e {
   vui_event ev = vui_event_of(w, VUI_SCROLL);
+  // One without a window (a program's own) has its place on the screen.
+  NSPoint p = e.window ? e.locationInWindow : [w->window convertPointFromScreen:e.locationInWindow];
+  p = [self convertPoint:p fromView:nil];
+  ev.at_x = p.x;
+  ev.at_y = p.y;
+  ev.z = e.timestamp > 0 ? e.timestamp : CACurrentMediaTime();
+  ev.b = phase_of(e);
   double unit = e.hasPreciseScrollingDeltas ? 1 : 16;
   ev.a = e.hasPreciseScrollingDeltas ? 1 : 0;
   ev.c = vui_mods(e.modifierFlags);
@@ -177,6 +197,11 @@ static const double LATE = 0.25;
   ev.y = e.scrollingDeltaY * unit;
   vui_push(ev);
   vui_wake(NULL);
+}
+
+// AppKit asks for this while the window has the keyboard, and gives the pointer the shape over it.
+- (void)resetCursorRects {
+  [self addCursorRect:self.bounds cursor:cursor ?: NSCursor.arrowCursor];
 }
 
 - (void)key:(NSEvent *)e action:(int)action {
@@ -347,6 +372,18 @@ void vui_window_close(vui_window *w) {
 void vui_window_set_title(vui_window *w, const char *title) {
   @autoreleasepool {
     w->window.title = [NSString stringWithUTF8String:title] ?: @"";
+  }
+}
+void vui_window_set_cursor(vui_window *w, const char *name) {
+  @autoreleasepool {
+    NSCursor *old = w->view->cursor;
+    w->view->cursor = [vui_cursor_of(name) retain];
+    [old release];
+    [w->window invalidateCursorRectsForView:w->view];
+    // While a button is down AppKit leaves the shape alone.
+    if (w->view->press && w->window.keyWindow) {
+      [w->view->cursor set];
+    }
   }
 }
 double vui_window_width(vui_window *w) { return w->view.bounds.size.width; }

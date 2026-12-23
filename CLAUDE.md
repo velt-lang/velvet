@@ -1,25 +1,25 @@
-# velvet
+# Velvet
 
 A GPU UI platform in Velt, written in TSX. macOS now; Windows and Linux later. The plan: `docs/epics/README.md`.
 
 ## Commands
 - `source scripts/env.sh` first, in every shell: it selects the pinned compiler (`VELT_TOOLCHAIN=velvet`). The installed default `velt` can't read our manifests.
-- `scripts/check.sh` before every merge (about 15 s). `--full` also proves the tests can fail.
+- `scripts/check.sh` before every merge (minutes on a busy machine; `LIMIT=400` gives each package longer). `--full` also proves the tests can fail.
 - `scripts/dev.sh test|build|check [package …]` for some packages; `VELVET_GOLDEN=write velt test` in a package keeps new golden images. Open and look at each one before committing it.
 - A new checkout: `scripts/fetch-native.sh`, then `velt install`.
 - Work in debug. For speed figures use `velt build --release --backend cranelift` (seconds); LLVM release builds are for shipping (docs/spikes/RESULTS.md, S4).
 
 ## Rules
-- Work only in this repo. The velt checkout (`../toolchain/velt`) is read-only: read its docs and std, never change it. No pushes unless the user asks.
-- A bug or missing feature in Velt is filed in Velt's repo (public) and reported to the user. Agents put a minimal program, the command and its exact output in their report; the integrator confirms it, looks for a duplicate and files it. Only what a small program of its own shows is filed, and nothing in it names the user or this project. A crash or wrong memory in code without `unsafe` is not filed: it goes to Velt's coordinator over the crew first. Our workaround goes in `docs/velt-gaps.md`. The integrator adds every finding, also wishes, slow spots and what works well, to the tracking issue velt #5676 (its text on GitHub is the master: read it, change it, add a line to its log).
+- Work only in this repo. The velt checkout (`../toolchain/velt`) is read-only: read its docs and std, never change it. The repository is public: no paths of a machine, no names or addresses of people, no keys in code, comments, tests or commit messages; commit with GitHub's anonymous address. Only the integrator pushes to `main`; everybody else pushes their own branch.
+- A bug or missing feature in Velt is filed in Velt's repo and reported to the owner. Agents put a minimal program, the command and its exact output in their report; the integrator confirms it, looks for a duplicate and files it. Only what a small program of its own shows is filed, and the program stands by itself, without this repository. A crash or wrong memory in code without `unsafe` is not filed: it goes to Velt's coordinator over the crew first. Our workaround goes in `docs/velt-gaps.md`. The integrator adds every finding, also wishes, slow spots and what works well, to the tracking issue velt #5676 (its text on GitHub is the master: read it, change it, add a line to its log).
 - One task, one worktree (`../branches/<task>`), one epic's folder. Another epic's files and everything in `docs/contracts/README.md` change only through the integrator.
 - OS code lives in `packages/*/native/<os>/` only. Velt code never asks which OS it is on.
-- The Mac is shared: run builds, tests and benchmarks through `scripts/dev.sh` or `scripts/limit.pl <seconds> …` only. They wait for one of 3 places all worktrees share, so give the tool call a timeout well above the limit, kill only processes you started, delete a finished worktree's `target` folders.
+- The machines are shared: run builds, tests and benchmarks through `scripts/dev.sh` or `scripts/limit.pl <seconds> …` only. They wait for one of 3 places all worktrees share, so give the tool call a timeout well above the limit, kill only processes you started, delete a finished worktree's `target` folders.
 - A test that can't fail is no test: break the code, see it fail, and add the break to the package's `mutations.txt`.
 - No waits of a fixed length for something to have happened: wait for the condition, with a deadline.
 
 ## Components
-Written as in SignalX (the user's framework, `~/dev/sigx/core`, read only): setup returns `() => <JSX />`, `{count.value}` updates, lists are `map` with `key`, choices are `?:` and `&&`. The rules: `docs/epics/E6-components.md`. When unsure how something is written, look there first, never at React or Solid.
+Written as in SignalX (https://github.com/signalxjs/core): setup returns `() => <JSX />`, `{count.value}` updates, lists are `map` with `key`, choices are `?:` and `&&`. The rules: `docs/epics/E6-components.md`. When unsure how something is written, look there first, never at React or Solid.
 
 ## Velt, where it differs from TypeScript
 - `signal(0)` holds an `f64`; write `signal<i64>(0)`. Float literals need the point where a type is `f64` and could be read as an integer.
