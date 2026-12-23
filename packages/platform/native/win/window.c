@@ -94,6 +94,8 @@ static LRESULT CALLBACK proc(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
         vui_turn_now();
       }
       return 0;
+    case WM_WINDOWPOSCHANGING:
+      return 0; // else Windows makes a small one as wide as its title bar's buttons need
     case WM_WINDOWPOSCHANGED:
       result = DefWindowProcW(hwnd, m, wp, lp); // sends WM_SIZE, in which the program may close it
       if (GetWindowLongPtrW(hwnd, GWLP_USERDATA)) {
