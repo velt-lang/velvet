@@ -151,7 +151,7 @@ fn sun_at(sky: Sky, d: vec3f, ahead: vec3f) -> vec3f {
 const TABLES = `
 struct View {
   to_clip: mat4x4f,
-  from_clip: mat4x4f,
+  lens: mat4x4f,   // in its first column what makes metres of a depth: its slope and its start (\`room_behind\`)
   eye: vec4f,      // where it is, w 1; without perspective the direction to it, w 0
   lights: f32,     // how many are for every pixel
   levels: f32,     // of the surroundings' mirror image, less one
@@ -331,47 +331,8 @@ fn spot_reaches(number: u32, at: vec3f, n: vec3f, to: vec3f) -> f32 {
 }
 `;
 
-/** A lit surface; \`MAPS\`, \`PIXEL\` and \`RESULT\` are put in by `surfaceShader`. */
-const SURFACE = `
-#include "scene3d/brdf"
-#include "scene3d/frame"
-#include "scene3d/shade"
-struct V {
-  @builtin(position) pos: vec4f,
-  @location(0) at: vec3f,
-  // Taken inside the triangle: at its edge a pixel's middle may be outside, where they mean nothing. A place
-  // is still in its plane there, and the bumps need how it changes, which is only right between middles.
-  @location(1) @interpolate(perspective, centroid) normal: vec3f,
-  @location(2) @interpolate(perspective, centroid) tangent: vec4f,
-  @location(3) uv: vec2f,
-  @location(4) color: vec4f,
-  @location(5) @interpolate(flat) material: u32,
-  @location(6) @interpolate(flat) side: f32,  // -1: mirrored
-MORE
-}
-
-@vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> V {
-  let o = object_of(v, i);
-  let c = vertices[v];
-  let p = vec4f(c.x, c.y, c.z, 1.0);
-  var at = vec3f(dot(o.x, p), dot(o.y, p), dot(o.z, p));
-  // The matrix for normals, right for uneven scales too: its rows but for their length. A mirroring one
-  // turns them inside out, and its triangles' fronts to the back: \`fs\` takes both back at once.
-  let across = mat3x3f(cross(o.y.xyz, o.z.xyz), cross(o.z.xyz, o.x.xyz), cross(o.x.xyz, o.y.xyz));
-  let side = select(1.0, -1.0, dot(o.x.xyz, across[0]) < 0.0);
-  let t = unfold(c.tangent);
-  let tangent = vec3f(dot(o.x.xyz, t), dot(o.y.xyz, t), dot(o.z.xyz, t));
-  var hand = 0.0;
-  if (c.tangent != 0u) {
-    hand = select(-side, side, (c.tangent & 1u) == 1u);
-  }
-  var n = direction(unfold(c.normal) * across, vec3f(0.0));
-  var uv = vec2f(c.u, c.v);
-  var color = unpack4x8unorm(c.color);
-MOVED
-  return V(view.to_clip * vec4f(at, 1.0), at, n, vec4f(tangent, hand), uv, color, u32(o.material), side BESIDES);
-}
-
+/** What is between things, for whoever has `view`, `lights`, `mirrored` and `smoothly`. */
+const AROUND = `
 // The way from a place to the light \`i\`, and how much of that gets so far, but for shadows; 0: it doesn't reach it.
 fn falling(i: u32, at: vec3f) -> vec4f {
   // First what is cheap: each lamp of the cell comes here, and most don't reach this very place.
@@ -397,29 +358,6 @@ fn falling(i: u32, at: vec3f) -> vec4f {
   let off = to - back;
   let cone = clamp(lights[i].start - 0.5 * dot(off, off) * lights[i].slope, 0.0, 1.0);
   return vec4f(to, reach * cone * cone);
-}
-// What its shadow leaves of it. \`n\`: the surface's way up without bumps.
-fn shaded(i: u32, at: vec3f, n: vec3f, to: vec3f) -> f32 {
-  let shadow = lights[i].shadow;
-  if (shadow == 1.0) {
-    return sun_reaches(at, n);
-  } else if (shadow > 1.0) {
-    return spot_reaches(u32(shadow), at, n, to);
-  }
-  return 1.0;
-}
-// What the light \`i\` sends at a surface's place, thrown back to the eye.
-fn lit_by(i: u32, s: Side, at: vec3f, n: vec3f) -> vec3f {
-  let there = falling(i, at);
-  let nol = dot(s.normal, there.xyz);
-  if (there.w <= 0.0 || nol <= 0.0) {
-    return vec3f(0.0);
-  }
-  let reach = there.w * shaded(i, at, n, there.xyz);
-  if (lights[i].dull == 1.0) {
-    return s.inside / PI * nol * lights[i].color * reach;
-  }
-  return thrown(s, there.xyz) * lights[i].color * reach;
 }
 // The number of the cell that a pixel's place is in (lamps.velt).
 fn cell_of(pixel: vec2f, at: vec3f) -> u32 {
@@ -458,7 +396,147 @@ fn direction(v: vec3f, other: vec3f) -> vec3f {
   let n = dot(v, v);
   return select(other, v * inverseSqrt(n), n > 1e-30);
 }
+`;
 
+/** What things that draw themselves can read (drawn.velt). `SOFT` is for those that read the depth. */
+const DRAWN = `
+#include "scene3d/tables"
+@group(0) @binding(0) var<uniform> view: View;
+@group(0) @binding(1) var<storage, read> lights: array<Light>;
+@group(0) @binding(2) var<storage, read> cells: array<u32>;
+@group(0) @binding(3) var mirrored: texture_cube<f32>;
+@group(0) @binding(4) var scattered: texture_cube<f32>;
+@group(0) @binding(5) var smoothly: sampler;
+#include "scene3d/around"
+SOFT
+// A vertex shader must call it: what a pipeline's shaders don't use it doesn't have, and could not be bound.
+fn drawn_all() -> f32 {
+  let up = vec3f(0.0, 1.0, 0.0);
+  return view.eye.x + lights[0].end + f32(cells[0]) + textureSampleLevel(mirrored, smoothly, up, 0.0).x +
+    textureSampleLevel(scattered, smoothly, up, 0.0).x ALSO;
+}
+// The light that a small thing at a place gets from all sides, for something in the air: no shadows.
+fn light_at(at: vec3f) -> vec3f {
+  var sum = vec3f(0.0);
+  let sides = array(vec3f(0.0, 1.0, 0.0), vec3f(0.0, -1.0, 0.0));
+  for (var i = 0; i < 2; i++) {
+    sum += (view.tints * textureSampleLevel(scattered, smoothly, sides[i], 0.0)).rgb * 0.5;
+  }
+  // A ball takes a quarter of what a flat thing takes that is turned to the light.
+  for (var i = 0u; i < u32(view.lights); i++) {
+    let n = cells[${CELLS + 1}u + i];
+    sum += lights[n].color * (falling(n, at).w * 0.25 / 3.14159265);
+  }
+  if (view.lamps == 1.0) {
+    let to = view.to_clip * vec4f(at, 1.0);
+    let on = to.xy / max(to.w, 1e-6) * vec2f(0.5, -0.5) + 0.5;
+    let cell = cell_of(clamp(on, vec2f(0.0), vec2f(1.0)) * vec2f(${COLUMNS}.0, ${ROWS}.0) / view.cells.xy, at);
+    let end = cells[cell + 1u];
+    for (var i = cells[cell]; i < end; i++) {
+      sum += lights[cells[i]].color * (falling(cells[i], at).w * 0.25 / 3.14159265);
+    }
+  }
+  return sum;
+}
+// \`c\`: light, times its alpha. \`adds\`: it covers nothing (Blend.Add).
+fn shown(c: vec4f, at: vec3f, adds: bool) -> vec4f {
+  var d = c;
+  if (view.fog.w > 0.0) {
+    d = fogged(c, at, direction(view.eye.xyz - at * view.eye.w, vec3f(0.0, 0.0, 1.0)), adds);
+  }
+  let bright = min(max(d.rgb * view.exposure, vec3f(0.0)), vec3f(6e4));
+  return vec4f(bright, select(d.a, min(max(max(bright.r, bright.g), bright.b), 1.0), adds));
+}
+`;
+const SOFT = `
+@group(0) @binding(6) var solid: TEXTURE;
+// How many metres it is, in the camera's direction, from a pixel of ours to what is solid behind it; less than 0: before.
+fn room_behind(pos: vec4f, at: vec3f) -> f32 {
+  let z = textureLoad(solid, vec2i(pos.xy), 0);
+  let lens = view.lens[0];
+  let perspective = lens.y / max(z + lens.x, 1e-9);
+  let far = select((lens.y - z) / max(lens.x, 1e-9), perspective, view.eye.w == 1.0);
+  return far - (dot(view.ahead.xyz, at) + view.ahead.w);
+}`;
+
+/** The name of the part for such a one. */
+export function drawnPart(soft: bool, samples: i32): string {
+  return !soft ? "scene3d/drawn" : samples > 1 ? "scene3d/soft" : "scene3d/soft1";
+}
+
+function drawnText(soft: bool, samples: i32): string {
+  const texture = samples > 1 ? "texture_depth_multisampled_2d" : "texture_depth_2d";
+  return DRAWN.replace("SOFT", soft ? SOFT.replace("TEXTURE", texture) : "").replace(
+    " ALSO",
+    soft ? " + textureLoad(solid, vec2i(0), 0)" : "",
+  );
+}
+
+/** A lit surface; \`MAPS\`, \`PIXEL\` and \`RESULT\` are put in by `surfaceShader`. */
+const SURFACE = `
+#include "scene3d/brdf"
+#include "scene3d/frame"
+#include "scene3d/shade"
+#include "scene3d/around"
+struct V {
+  @builtin(position) pos: vec4f,
+  @location(0) at: vec3f,
+  // Taken inside the triangle: at its edge a pixel's middle may be outside, where they mean nothing. A place
+  // is still in its plane there, and the bumps need how it changes, which is only right between middles.
+  @location(1) @interpolate(perspective, centroid) normal: vec3f,
+  @location(2) @interpolate(perspective, centroid) tangent: vec4f,
+  @location(3) uv: vec2f,
+  @location(4) color: vec4f,
+  @location(5) @interpolate(flat) material: u32,
+  @location(6) @interpolate(flat) side: f32,  // -1: mirrored
+MORE
+}
+
+@vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> V {
+  let o = object_of(v, i);
+  let c = vertices[v];
+  let p = vec4f(c.x, c.y, c.z, 1.0);
+  var at = vec3f(dot(o.x, p), dot(o.y, p), dot(o.z, p));
+  // The matrix for normals, right for uneven scales too: its rows but for their length. A mirroring one
+  // turns them inside out, and its triangles' fronts to the back: \`fs\` takes both back at once.
+  let across = mat3x3f(cross(o.y.xyz, o.z.xyz), cross(o.z.xyz, o.x.xyz), cross(o.x.xyz, o.y.xyz));
+  let side = select(1.0, -1.0, dot(o.x.xyz, across[0]) < 0.0);
+  let t = unfold(c.tangent);
+  let tangent = vec3f(dot(o.x.xyz, t), dot(o.y.xyz, t), dot(o.z.xyz, t));
+  var hand = 0.0;
+  if (c.tangent != 0u) {
+    hand = select(-side, side, (c.tangent & 1u) == 1u);
+  }
+  var n = direction(unfold(c.normal) * across, vec3f(0.0));
+  var uv = vec2f(c.u, c.v);
+  var color = unpack4x8unorm(c.color);
+MOVED
+  return V(view.to_clip * vec4f(at, 1.0), at, n, vec4f(tangent, hand), uv, color, u32(o.material), side BESIDES);
+}
+
+// What its shadow leaves of it. \`n\`: the surface's way up without bumps.
+fn shaded(i: u32, at: vec3f, n: vec3f, to: vec3f) -> f32 {
+  let shadow = lights[i].shadow;
+  if (shadow == 1.0) {
+    return sun_reaches(at, n);
+  } else if (shadow > 1.0) {
+    return spot_reaches(u32(shadow), at, n, to);
+  }
+  return 1.0;
+}
+// What the light \`i\` sends at a surface's place, thrown back to the eye.
+fn lit_by(i: u32, s: Side, at: vec3f, n: vec3f) -> vec3f {
+  let there = falling(i, at);
+  let nol = dot(s.normal, there.xyz);
+  if (there.w <= 0.0 || nol <= 0.0) {
+    return vec3f(0.0);
+  }
+  let reach = there.w * shaded(i, at, n, there.xyz);
+  if (lights[i].dull == 1.0) {
+    return s.inside / PI * nol * lights[i].color * reach;
+  }
+  return thrown(s, there.xyz) * lights[i].color * reach;
+}
 OBJECT
 PIXEL
 MAPS
@@ -1220,6 +1298,10 @@ export function shaderParts(): void {
     shaderPart("scene3d/tables", TABLES);
     shaderPart("scene3d/frame", FRAME);
     shaderPart("scene3d/shade", SHADE);
+    shaderPart("scene3d/around", AROUND);
+    shaderPart("scene3d/drawn", drawnText(false, 4));
+    shaderPart("scene3d/soft", drawnText(true, 4));
+    shaderPart("scene3d/soft1", drawnText(true, 1));
     checkShadersWith((own) => {
       const textures = own.textures.length + own.buffers.length > 0 ? Look.Own : 0;
       const look = lookOf(own.number) | textures;

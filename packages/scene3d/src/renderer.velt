@@ -22,6 +22,7 @@ import {
 import { Glare, levelsOf, prepareBloom } from "./bloom";
 import { Camera } from "./camera";
 import { linear, within } from "./color";
+import { Drawn, Sight } from "./drawn";
 import { Chain, Effect } from "./effect";
 import { Kept } from "./kept";
 import { DRAW, DrawList } from "./list";
@@ -31,6 +32,7 @@ import { Memory } from "./memory";
 import { Pipelines, Recipe } from "./pipelines";
 import {
   casterShader,
+  drawnPart,
   ENLARGE_SHADER,
   finishShader,
   ownGroupOf,
@@ -115,8 +117,14 @@ class Small {
   }
 }
 
+/** Stages made in this program. */
+let stagesEver: i64 = 0;
+
 /** What a picture of one size is made in. */
 class Stage {
+  readonly read: bool;
+  /** Its own for good. */
+  readonly number: i64;
   readonly light: Texture;
   readonly depth: Texture;
   readonly uniforms: Uniforms = new Uniforms(16);
@@ -125,10 +133,15 @@ class Stage {
   #small: Small | null = null;
   #chain: Chain | null = null;
 
-  constructor(width: i32, height: i32, samples: i32, finish: Pipeline) {
+  /** `read`: something reads its depth. */
+  constructor(width: i32, height: i32, samples: i32, finish: Pipeline, read: bool) {
     const use = TextureUse.Target;
+    this.read = read;
+    stagesEver += 1;
+    this.number = stagesEver;
     this.light = Texture.create(width, height, Format.Rgba16f, use | TextureUse.Sampled, samples);
-    this.depth = Texture.create(width, height, Format.Depth32f, use, samples);
+    const deep = read ? use | TextureUse.Sampled : use;
+    this.depth = Texture.create(width, height, Format.Depth32f, deep, samples);
     this.bindings = finish.bind(0, [this.uniforms.buffer, this.light]);
   }
 
@@ -366,6 +379,8 @@ export class Renderer {
   #pass: Pass | null = null;
   /** The first `stats.draws` of them are this picture's; the others wait, so that no picture makes any. */
   #steps: Step[] = [];
+  /** Those of this picture. */
+  #drawns: [Drawn, Sight][] = [];
 
   constructor(options: RendererOptions = {}) {
     this.#linear = options.linear ?? false;
@@ -407,8 +422,13 @@ export class Renderer {
     const around = world.sky;
     memory.sync(world, around);
     const sky = world.background === null ? around : null;
-    const stage = this.#stage(kit, target);
+    let soft = false;
+    world.forDrawns((d) => {
+      soft = soft || d.soft;
+    });
+    const stage = this.#stage(kit, target, soft);
     view.prepare(target, stage.light, memory, sky);
+    this.#gather(kit, world, view, memory, stage);
     const chain = this.#linear
       ? null
       : stage.chain(camera.after, this.#samples, finishOptions(this.#format));
@@ -499,18 +519,18 @@ export class Renderer {
     return kit.views.add(new View(world, camera));
   }
 
-  #stage(kit: Kit, target: Texture): Stage {
+  #stage(kit: Kit, target: Texture, read: bool): Stage {
     const scale = within(this.scale, 0.25, 1.0);
     const width = Math.max(1.0, Math.round((target.width as f64) * scale)) as i32;
     const height = Math.max(1.0, Math.round((target.height as f64) * scale)) as i32;
     for (let i: i64 = 0; i < kit.stages.length; i++) {
-      const { light } = kit.stages.at(i);
-      if (light.width === width && light.height === height) {
+      const have = kit.stages.at(i);
+      if (have.light.width === width && have.light.height === height && (have.read || !read)) {
         return kit.stages.use(i);
       }
     }
     this.stagesMade += 1;
-    return kit.stages.add(new Stage(width, height, this.#samples, kit.finish));
+    return kit.stages.add(new Stage(width, height, this.#samples, kit.finish, read));
   }
 
   /** Says how the light becomes a picture; what bloom takes, if there is some. */
@@ -542,6 +562,48 @@ export class Renderer {
       return chain.glare();
     }
     return stage.glare(this.#samples, this.#format);
+  }
+
+  /** Finds the things that draw themselves and can be seen, and has them get ready. */
+  #gather(kit: Kit, world: World, view: View, memory: Memory, stage: Stage): void {
+    const all = this.#drawns;
+    all.length = 0;
+    const { eye, turn, frustum } = view.sight;
+    const samples = this.#samples;
+    world.forDrawns((drawn, object) => {
+      const place = world.matrix(object);
+      const { x, y, z } = place.w;
+      if (frustum.touchesSphere({ center: { x, y, z }, radius: drawn.reach })) {
+        const { soft } = drawn;
+        const bind = (p: Pipeline): Bindings =>
+          view.drawn(p, memory, kit.smoothly, soft ? stage.depth : null, stage.number);
+        const part = drawnPart(soft, samples);
+        all.push([drawn, { world, eye, turn, place, samples, part, bind }]);
+      }
+    });
+    for (const [drawn, sight] of all) {
+      drawn.prepare(sight);
+    }
+  }
+
+  /** Draws those that are `soft`, or the others, over the picture. */
+  #overlay(stage: Stage, soft: bool): void {
+    const all = this.#drawns;
+    if (!all.some((d) => d[0].soft === soft)) {
+      return;
+    }
+    const pass = this.#begin(
+      soft
+        ? { name: "scene3d/drawn", color: stage.light }
+        : { name: "scene3d/drawn", color: stage.light, depth: stage.depth },
+    );
+    for (const [drawn, sight] of all) {
+      if (drawn.soft === soft) {
+        drawn.draw(pass, sight);
+        this.stats.draws += 1;
+      }
+    }
+    pass.end();
   }
 
   /** Draws what a light sees. */
@@ -679,6 +741,8 @@ export class Renderer {
     }
     this.#run(pass, steps, plan.solid, plan.steps);
     pass.end();
+    this.#overlay(stage, false);
+    this.#overlay(stage, true);
     const begin = (o: PassOptions): Pass => this.#begin(o);
     chain?.runLight(begin);
     glare?.run();
@@ -750,6 +814,7 @@ export class Renderer {
     this.#kit?.dispose();
     this.#kit = null;
     this.#steps.length = 0;
+    this.#drawns.length = 0;
   }
 
   [Symbol.dispose](): void {
