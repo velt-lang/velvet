@@ -23,6 +23,7 @@ typedef struct { void *room[16]; } DBusMessageIter; // the library's has 14 of t
   X(DBusMessage *, dbus_message_new_method_call, (const char *to, const char *path, const char *interface, const char *)) \
   X(uint32_t, dbus_message_append_args, (DBusMessage *, int type, ...)) \
   X(uint32_t, dbus_message_iter_init, (DBusMessage *, DBusMessageIter *)) \
+  X(uint32_t, dbus_message_iter_next, (DBusMessageIter *)) \
   X(int, dbus_message_iter_get_arg_type, (DBusMessageIter *)) \
   X(void, dbus_message_iter_recurse, (DBusMessageIter *, DBusMessageIter *)) \
   X(void, dbus_message_iter_get_basic, (DBusMessageIter *, void *)) \
@@ -30,61 +31,84 @@ typedef struct { void *room[16]; } DBusMessageIter; // the library's has 14 of t
 #define DEFINE(gives, name, takes) static gives(*x_##name) takes;
 FUNCTIONS(DEFINE)
 
-static bool ends_in(const char *text, size_t length, const char *word) {
-  size_t n = strlen(word);
-  return length > n && text[length - n - 1] == ' ' && !strncasecmp(text + length - n, word, n);
-}
 // Pango writes "Noto Sans Semi-Bold Italic 11", Qt "Noto Sans,11,-1,5,50,0,0,0,0,0".
 void vt_family_in(const char *said, char *into, size_t room) {
   const char *comma = strchr(said, ',');
-  size_t n = comma ? (size_t)(comma - said) : strlen(said);
-  static const char *const words[] = {"Regular", "Book", "Medium", "Bold", "Semi-Bold", "Semibold", "Demi-Bold", "Ultra-Bold",
-                                      "Extra-Bold", "Heavy", "Black", "Light", "Ultra-Light", "Extra-Light", "Thin", "Italic",
-                                      "Oblique", "Roman"};
-  if (!comma) {
-    size_t digits = n;
-    while (digits && ((said[digits - 1] >= '0' && said[digits - 1] <= '9') || said[digits - 1] == '.')) digits--;
-    if (digits < n && digits && said[digits - 1] == ' ') n = digits;
-    for (bool more = true; more;) {
-      more = false;
-      while (n && said[n - 1] == ' ') n--;
-      for (size_t i = 0; i < sizeof words / sizeof *words && !more; i++) {
-        if (!ends_in(said, n, words[i])) continue;
-        n -= strlen(words[i]);
-        more = true;
-      }
-    }
-  }
+  size_t n = comma ? (size_t)(comma - said) : strlen(said), digits = n;
+  while (!comma && digits && ((said[digits - 1] >= '0' && said[digits - 1] <= '9') || said[digits - 1] == '.')) digits--;
+  if (digits < n && digits && said[digits - 1] == ' ') n = digits;
+  while (n && said[n - 1] == ' ') n--;
   if (n >= room) n = 0;
   memcpy(into, said, n);
   into[n] = 0;
 }
 
-static bool ask(DBusConnection *bus, const char *space, const char *key, char *into, size_t room) {
-  DBusMessage *m = x_dbus_message_new_method_call("org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop",
-                                                  "org.freedesktop.portal.Settings", "Read");
-  if (!m) return false;
-  x_dbus_message_append_args(m, 's', &space, 's', &key, 0);
-  DBusMessage *answer = x_dbus_connection_send_with_reply_and_block(bus, m, 100, NULL);
-  x_dbus_message_unref(m);
-  if (!answer) return false;
-  DBusMessageIter at, inner;
-  into[0] = 0;
-  if (x_dbus_message_iter_init(answer, &at)) {
-    while (x_dbus_message_iter_get_arg_type(&at) == 'v') {
-      x_dbus_message_iter_recurse(&at, &inner);
-      at = inner;
+bool vt_less_style(char *family) {
+  static const char *const words[] = {"Regular", "Book", "Medium", "Bold", "Semi-Bold", "Semibold", "Demi-Bold", "Ultra-Bold",
+                                      "Extra-Bold", "Heavy", "Black", "Light", "Ultra-Light", "Extra-Light", "Thin", "Italic",
+                                      "Oblique", "Roman", "Condensed", "Semi-Condensed"};
+  char *last = strrchr(family, ' ');
+  for (size_t i = 0; last && i < sizeof words / sizeof *words; i++) {
+    if (strcasecmp(last + 1, words[i])) continue;
+    *last = 0;
+    return true;
+  }
+  return false;
+}
+
+// The desktops' names for it, the first one's first.
+static const struct { const char *space, *key; } names[] = {{"org.gnome.desktop.interface", "font-name"},
+                                                            {"org.kde.kdeglobals.General", "font"}};
+enum { NAMES = 2 };
+
+// Reads a map from strings: calls `each` with every name, and the place its value is at.
+static void read_map(DBusMessageIter *map, const char *space, void (*each)(const char *, DBusMessageIter *, const char *, char *),
+                     char *into) {
+  DBusMessageIter entry, pair;
+  if (x_dbus_message_iter_get_arg_type(map) != 'a') return;
+  for (x_dbus_message_iter_recurse(map, &entry); x_dbus_message_iter_get_arg_type(&entry) == 'e'; x_dbus_message_iter_next(&entry)) {
+    const char *name = "";
+    x_dbus_message_iter_recurse(&entry, &pair);
+    if (x_dbus_message_iter_get_arg_type(&pair) != 's') return;
+    x_dbus_message_iter_get_basic(&pair, &name);
+    if (x_dbus_message_iter_next(&pair)) each(name, &pair, space, into);
+  }
+}
+static void a_value(const char *key, DBusMessageIter *at, const char *space, char *into) {
+  for (int i = 0; i < NAMES; i++) {
+    if (strcmp(space, names[i].space) || strcmp(key, names[i].key) || (i && into[0])) continue;
+    DBusMessageIter in = *at, inner;
+    while (x_dbus_message_iter_get_arg_type(&in) == 'v') {
+      x_dbus_message_iter_recurse(&in, &inner);
+      in = inner;
     }
     const char *said = NULL;
-    if (x_dbus_message_iter_get_arg_type(&at) == 's') x_dbus_message_iter_get_basic(&at, &said);
-    if (said) vt_family_in(said, into, room);
+    if (x_dbus_message_iter_get_arg_type(&in) == 's') x_dbus_message_iter_get_basic(&in, &said);
+    if (said) vt_family_in(said, into, VT_FAMILY);
   }
+}
+static void a_space(const char *name, DBusMessageIter *at, const char *space, char *into) {
+  (void)space;
+  read_map(at, name, a_value, into);
+}
+
+// One question for all, and one wait: this is before the first text.
+static void ask(DBusConnection *bus, char *into) {
+  DBusMessage *m = x_dbus_message_new_method_call("org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop",
+                                                  "org.freedesktop.portal.Settings", "ReadAll");
+  if (!m) return;
+  const char *spaces[NAMES] = {names[0].space, names[1].space}, **all = spaces;
+  x_dbus_message_append_args(m, 'a', 's', &all, NAMES, 0);
+  DBusMessage *answer = x_dbus_connection_send_with_reply_and_block(bus, m, 100, NULL);
+  x_dbus_message_unref(m);
+  if (!answer) return;
+  DBusMessageIter at;
+  if (x_dbus_message_iter_init(answer, &at)) read_map(&at, "", a_space, into);
   x_dbus_message_unref(answer);
-  return into[0];
 }
 
 const char *vt_desktop_font(void) {
-  static char family[256];
+  static char family[VT_FAMILY];
   static bool asked;
   if (asked) return family;
   asked = true;
@@ -101,8 +125,7 @@ const char *vt_desktop_font(void) {
   DBusConnection *bus = ok ? x_dbus_bus_get_private(0, NULL) : NULL;
   if (!bus) return family;
   x_dbus_connection_set_exit_on_disconnect(bus, 0);
-  if (!ask(bus, "org.gnome.desktop.interface", "font-name", family, sizeof family) &&
-      !ask(bus, "org.kde.kdeglobals.General", "font", family, sizeof family)) family[0] = 0;
+  ask(bus, family);
   x_dbus_connection_close(bus);
   x_dbus_connection_unref(bus);
   return family;
