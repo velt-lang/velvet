@@ -194,7 +194,7 @@ is dragged where, the selection is never empty and the other end stays.
 - Not in it: a magnifier (the page painted twice), selecting in a `<text>` (core has no such selection yet), and what a
   pen does, which counts as a mouse for now. On a Mac nothing of it is seen: it has no touch screen.
 
-## A window of its own shape, and files dropped on it (a plan, nothing of it is built)
+## A window of its own shape, and files dropped on it
 
 A small player that stands freely on the desktop: no frame, what is behind it seen around it, moved by its body, songs
 dropped on it. All an app writes:
@@ -241,29 +241,33 @@ types) and nothing for windows. Electron has a style, `app-region: drag`, Tauri 
 - `transparent: true` alone is enough: it takes `titleBar: "none"` with it. Nothing is painted behind the elements then,
   unless `background` says so. Where the system can't show what is behind (Linux without a compositor; it may change while
   the app runs), `background` is painted, or white: else it would be black.
-- `useWindow()` gives a small object of core's, not platform's `Window`: `close()`, `minimise()`, `title`, `alwaysOnTop`,
+- `useWindow()` gives a small object of core's, not platform's `Window`: `close()`, `minimize()`, `title`, `alwaysOnTop`,
   `transparent`. A window without a frame has no button of the system's, so an app must be able to close it. A stage
   without a window has one too, which only notes what it was told: so a component that uses it can be tested and
-  photographed.
+  photographed. What it gives back is what holds: Wayland lets no program stay on top, so `alwaysOnTop` stays false there.
+  Nor does it take `x` and `y`.
 
 **What takes the pointer.** An app never lists it. The rule: *what one sees or can press.* An element counts if
 
-- it paints something: a background or a gradient that isn't wholly clear, a border, an image, a text, a field, an element
-  of the app's own (`customElement`); or
+- it paints something: a background or a gradient that isn't wholly clear, a border, an image, a text, a field, frosted
+  glass, an element of the app's own (`customElement`); or
 - it can be pressed: `onPress`, `onPointerDown`, `onLongPress`, `onContextMenu`, `onDrag…`, `dragsWindow`.
 
-Other handlers don't count: `onKey`, `onDrop`, `onHover`, `onPointerMove` and `onWheel` often stand on the outermost
-element, and one of them would make the whole window solid without a word. Shadows don't count, nor what is hidden or has
-no opacity.
+Other handlers don't count, as decided with the integrator: `onKey`, `onDrop`, `onHover`, `onPointerMove` and `onWheel`
+often stand on the outermost element, and one of them would make the whole window solid without a word. Shadows don't
+count, nor what is hidden or has no opacity.
 
 - It counts by its box, cut off by what it is in, in steps of 4 points along round corners: a disc is a disc, and the desktop
   beside it can be clicked. One that is turned counts by the box around it, but a disc stays one, so a turning record is
-  no news. The open layers count too, and all of the window under a modal one's `backdrop`.
+  no news. The open layers count too, and all of the window under a modal one's `backdrop`. A `background` given to
+  `run` is seen everywhere, so all of the window counts then.
 - `pointerEvents: "none"` takes an element and all in it out, as in CSS, and `"auto"` in there takes one back in. It is a
   rule of `hit`, so it also works in an ordinary window: a glow over a button no longer keeps presses from it.
 - What lies in one that counts adds nothing, so a player is a handful of parts. They are gathered after a painting, only
   in a transparent window, into an array that is kept; the window is told when they differ. A frame that changes none of
-  them allocates nothing.
+  them allocates nothing: a fire over the player is an element with `pointerEvents: "none"`.
+- *A finger on a hole* goes to what is behind on X11 and Wayland, where the hole is cut out of the window's input. On
+  Windows the first touch goes by where the mouse was. No Mac has a touch screen. Read from the code; nobody has tried it.
 
 **What moves the window.** `dragsWindow` on an element: pressed on it or on something in it that doesn't take the press,
 the window follows the pointer once that has gone 4 points (a finger: 8). So the element may have an `onPress` of its own.
@@ -276,27 +280,31 @@ What the files are isn't known before they are let go. Any drop there is also a 
 element with `onDrop` that isn't disabled, and no longer: the system shows the pointer's sign for that. In a transparent
 window they can be dropped only where it is solid.
 
-**What platform lacks**
+Tests: the parts against a look at every element, for random trees, turned, cut off and scrolled; the rest by events as
+the window gives them, on ghosts. No window is shown.
 
-1. *On the Mac the solid parts don't decide about presses.* `vui_solid_at` is asked for dropped files and by the tests, not
-   for the mouse, though `vui.h` says that a press beside them goes to what is behind. What the system does by itself, at
-   clear places and at a glow painted there, isn't known: nobody has tried it on a real window. To be sure, the window
-   would ignore the mouse while the pointer is over a hole (`ignoresMouseEvents`), as it is done on Windows.
-2. *Nothing minimises a window.* Linux has the function for its own bar; it takes `vui_window_minimise` in `vui.h`,
-   macOS and Windows, and `Window.minimise()`.
-3. Moving the window is there on all three, by a finger on Windows and Linux too.
+**Open**
 
-**Order,** a commit each: `run`'s options and `useWindow`; `pointerEvents`; the solid parts; `dragsWindow`; dropping.
-Tests: the parts against asking `hit` and the elements at each point, for random trees, turned, cut off and scrolled;
-`solidAtForTest`, `sendDropForTest` and the count of drags on ghosts; no window is shown.
+- *On the Mac the solid parts don't decide about presses.* `vui_solid_at` is asked for dropped files and by the tests, not
+  for the mouse, though `vui.h` says that a press beside them goes to what is behind. What the system does by itself, at
+  clear places and at a glow painted there, is being tried on a real window. If it isn't enough, the window ignores the
+  mouse while the pointer is over a hole (`ignoresMouseEvents`), as on Windows; then something must say when it is back.
+- A double click on `dragsWindow` does nothing. On an ordinary window's own bar it would have to zoom or minimise, as the
+  user set it; that is for a title bar, later.
+- A box that scrolls and paints nothing isn't solid between its rows: give it a background. The same holds for a menu.
+- Of two round boxes that cut off, one in the other, only the inner one's corners count.
+- macOS gives a dropped file's path with an accent apart from its letter, which isn't equal to one that was typed.
 
-**To decide first**
+**Later: a component that is given the same thing written anew**
 
-- Handlers count only when they are for pressing. The other way, every handler counts, is simpler to say, but an `onKey`
-  on the outermost element would then take the desktop's clicks around the player.
-- `useWindow()` as core's own object. Platform's `Window` would be less to write, but then such a component has no test.
-- A double click on `dragsWindow` does nothing. On an ordinary window's own bar it would have to zoom or minimise, as the user
-  set it; that is for a title bar, later.
+An element compares a `style` by its content; a component's props are compared by identity, as in SignalX, so
+`style={{ … }}` and `onPress={() => …}` render it again. For an element SignalX only swaps the listener's function. Measure
+first, four pages of 200: plain elements, tooltips given nothing new, with an inline style, with an `onPress`. Then two
+experiments, which go beyond SignalX in cost and not in how one writes:
+
+1. A `style` prop is compared by its content where its identity differs. Against it: large styles that do differ cost more.
+2. A new handler alone is put in place without a render. To solve: the component passes `props.onPress` on as a value, so
+   its element holds the old function; and a prop that is a function called while rendering must still render.
 
 ## Transforms and effects: what was decided (task 8)
 
