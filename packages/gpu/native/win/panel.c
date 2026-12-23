@@ -23,7 +23,7 @@ typedef struct {
   com *device, *target, *visual;
 } panel;
 
-// The chain is what the window shows from now on. NULL: nothing.
+// The chain is what the window shows from now on.
 static HRESULT STDMETHODCALLTYPE show(panel *p, IUnknown *chain) {
   HRESULT r = CALL(p->visual, VISUAL_CONTENT, void *, void *)(p->visual, chain);
   return FAILED(r) ? r : CALL(p->device, DEVICE_COMMIT, void *)(p->device);
@@ -40,8 +40,6 @@ static ULONG STDMETHODCALLTYPE add(panel *p) { return (ULONG)InterlockedIncremen
 static ULONG STDMETHODCALLTYPE release(panel *p) {
   LONG users = InterlockedDecrement(&p->users);
   if (users) return (ULONG)users;
-  // The desktop would hold the chain a while longer, and with it a removed device.
-  if (p->visual) show(p, NULL);
   let_go(p->visual);
   let_go(p->target);
   let_go(p->device);

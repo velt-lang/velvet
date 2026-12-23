@@ -66,7 +66,8 @@ int main(void) {
   vgpu_surface *s = vgpu_surface_new(w);
   HOLDS(s && configure(s, 1) && strstr(vgpu_error(), "nothing behind this window"));
   HOLDS(s && !configure(s, 0) && shows(s, 0, 0, 128));
-  vgpu_surface_free(s);
+  HOLDS(s && configure(s, 1) && shows(s, 0, 0, 128)); // a refusal leaves it as it was
+  if (s) vgpu_surface_free(s);
   DestroyWindow(w);
 
   w = window(L"ours", WS_EX_NOREDIRECTIONBITMAP | WS_EX_LAYERED);
@@ -85,7 +86,7 @@ int main(void) {
   // A window has room for one such surface: the first must have let go of it.
   s = vgpu_surface_new(w);
   HOLDS(s && !configure(s, 1) && shows(s, 0, 127, 128));
-  vgpu_surface_free(s);
+  if (s) vgpu_surface_free(s);
   HOLDS(vgpu_error_count() == 0);
   return wrong;
 }
