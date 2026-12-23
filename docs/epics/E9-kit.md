@@ -186,6 +186,9 @@ const send = () => {
 };
 ```
 
+What is disabled, by the field or by itself, is right as it is: `validate()` is true and nothing is shown, until it isn't
+disabled any more. `reset()` of the `ref` forgets that anybody was there: for a form that is emptied after it was sent.
+
 An empty number is `null`, not 0, so its state is an `f64 | null`. What is typed gets to the model when the focus leaves or
 by Enter, not while `-` or `1e` stands there; the arrows and the two buttons step it, which can be held.
 
@@ -196,12 +199,13 @@ by Enter, not while `-` or `1e` stands there; the arrows and the two buttons ste
 | `Input.Label` … | `label`, or a `Field.Label` | |
 | `Field.Error match="tooShort"` … | `Field.Error` shows what `validate` said, or what stands in it | `match` is about what a browser checks |
 | `validateOn` is `submit` | `blur` | There is no `<form>` to be sent |
+| `maxlength`, `autofocus` | `maxLength`, `autoFocus` | As core's fields have them |
 | `pattern`, `minlength`, `inputmode`, `spellcheck`, `autocomplete` … | not there | The browser's |
 | `NumberInput.IncrementTrigger` … | the two buttons are part of it | |
 | `NumberInput allowWheel`, `locale`, `formatOptions` | `format` and `parse` | Until Velt has `Intl` |
 
 From core: `Amount` (a number that is typed or stepped) and `Repeat` (what goes on while a button is held); in `Says`: `invalid`
-and `required`. The field keeps refs of its label, its hint and what is wrong, for E10's `labelledBy` and `describedBy`.
+and `required`. The field keeps refs of its label, and of each hint and each error in it, for E10's `labelledBy` and `describedBy`.
 Looks: `input` (the box, for all three), `inputText`, `numberStep`, `fieldLabel`, `fieldDescription`, `fieldError`.
 
 ### 2b: `Select`, `Combobox`
