@@ -85,19 +85,27 @@ with other work: a frame of scrolling through 100,000 rows of unknown height tak
 
 ## Building
 
-Velvet needs a build of Velt newer than its last release (0.6.0), at commit `3187572aa8`. In a shell (Git Bash on Windows):
+Velvet needs a build of Velt newer than its last release (0.6.0), at commit `3187572aa8`, and an installed `velt` to link it with:
 
 ```sh
 git clone https://github.com/velt-lang/velt && cd velt && git checkout 3187572aa8
+
+# macOS and Linux
 scripts/package.sh --no-bundled-linker --no-archive
 velt toolchain link velvet "$PWD/dist/<the folder it made>"
+
+# Windows, in Git Bash
+pwsh -NoProfile -File scripts/package.ps1 -NoBundledLinker -NoArchive
+velt toolchain link velvet "$(cygpath -m "$PWD")/dist/velt-0.6.0-x86_64-pc-windows-msvc"
 ```
 
-The folder is named after the system: `velt-0.6.0-aarch64-apple-darwin`, `velt-0.6.0-x86_64-pc-windows-msvc` or
-`velt-0.6.0-x86_64-unknown-linux-gnu`.
+The folder is `velt-0.6.0-aarch64-apple-darwin` on macOS and `velt-0.6.0-x86_64-unknown-linux-gnu` on Linux.
 
-It takes Rust (rustup) and clang 16 or newer. On Ubuntu 24.04: `build-essential clang lld git curl perl unzip`. Velvet itself needs
-no `-dev` packages: the libraries of the desktop are opened when an app starts. To run it, Linux needs a Vulkan driver.
+Building Velt takes Rust (rustup) and:
+
+- **Windows:** Visual Studio's Build Tools with "Desktop development with C++", PowerShell 7, and Git for Windows.
+- **Linux:** clang 16 or newer. On Ubuntu 24.04: `build-essential clang lld git curl perl unzip`. Velvet itself needs no `-dev`
+  packages: the libraries of the desktop are opened when an app starts. To run it, there must be a Vulkan driver.
 
 Then, in this repository:
 
