@@ -189,20 +189,20 @@ static bool covers(const paragraph *p, int32_t from, int32_t to, int32_t face) {
 }
 
 // The face for the grapheme [`from`, `to`), which `own` lacks something of or which says how it wants to be seen: U+FE0F
-// after an emoji asks for the picture, U+FE0E for the plain shape. `ASK`: the system is to be asked.
+// after an emoji asks for the picture, U+FE0E for the plain shape, unless the text is set in the emoji's font. `ASK`: the system is to be asked.
 enum { ASK = -1 };
 static int32_t face_for(const paragraph *p, int32_t from, int32_t to, int32_t own) {
   uint16_t wants = 0;
   for (int32_t i = from, before = from; i < to; i++) {
-    if ((p->units[i] & 0xFFFE) == 0xFE0E && i > from && vtext_is_emoji(vtext_character(p->units, to, before))) wants = p->units[i];
+    bool selects = (p->units[i] & 0xFFFE) == 0xFE0E && i > from;
+    if (selects && vtext_is_emoji(vtext_character(p->units, to, before))) wants = p->units[i];
     if (p->units[i] < 0xDC00 || p->units[i] > 0xDFFF) before = i;
   }
   if (wants == 0xFE0F) {
     int32_t emoji = vtext_find("emoji", 400, 0);
     if (covers(p, from, to, emoji)) return emoji;
   }
-  bool picture = wants == 0xFE0E && IDWriteFontFace5_IsColorFont(vtext_font_at(own));
-  if (picture || (wants && !covers(p, from, to, own))) {
+  if (wants && !covers(p, from, to, own)) {
     // The system would answer with the picture, whatever that lacks.
     int32_t plain = vtext_find("Segoe UI Symbol", 400, 0);
     if (plain >= 0 && covers(p, from, to, plain)) return plain;

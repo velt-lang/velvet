@@ -166,7 +166,9 @@ static void check_one_face(void) {
     look in = {.family = families[i]};
     shaped picture = shape("\xE2\x9D\xA4\xEF\xB8\x8F", in), plain = shape("\xE2\x9D\xA4\xEF\xB8\x8E", in);
     check(picture.count == 1 && picture.glyph[0].face == emoji, "a heart asked for as a picture isn't one");
-    check(plain.count == 1 && plain.glyph[0].face != emoji && plain.glyph[0].glyph, "a heart asked for as a plain shape isn't one");
+    // A text that is set in the emoji's font stays in it.
+    check(plain.count == 1 && (plain.glyph[0].face == emoji) == (i == 1), "a heart asked for as a plain shape isn't one");
+    check(plain.glyph[0].glyph, "a heart asked for as a plain shape is none");
   }
   // The emoji's font has the heart, but not the accent on it.
   shaped both = shape("\xE2\x9D\xA4\xEF\xB8\x8F\xCC\x81", (look){0});
