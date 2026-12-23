@@ -93,7 +93,11 @@ static void preedit_draw(XIC c, XPointer data, XPointer call) {
 static void method_gone(XIM m, XPointer data, XPointer call) {
   (void)m; (void)data; (void)call;
   method = NULL;
-  for (vui_window *w = vui_windows; w; w = w->next) if (of(w)) of(w)->context = NULL;
+  for (vui_window *w = vui_windows; w; w = w->next) {
+    struct vui_x11_text *t = of(w);
+    // The next one is told anew of who listens, and where the caret is.
+    if (t) *t = (struct vui_x11_text){.window = t->window};
+  }
   nothing_composed();
 }
 static void method_came(Display *d, XPointer data, XPointer call) {
@@ -218,6 +222,7 @@ void vui_x11_text(vui_window *w) {
 }
 void vui_x11_text_focus(vui_window *w, int has) {
   struct vui_x11_text *t = of(w);
+  if (has && !t->context) vui_x11_text(w); // the input method came while another window had the keyboard
   if (!t->context || !t->on) return;
   if (has) x_XSetICFocus(t->context);
   else x_XUnsetICFocus(t->context);
@@ -240,6 +245,7 @@ int vui_x11_text_takes(XEvent *e, vui_window *w) {
 }
 int vui_x11_text_typed(vui_window *w, XKeyEvent *e, char *text, int room) {
   struct vui_x11_text *t = of(w);
+  if (e->type == KeyPress && !e->keycode && e->send_event) return 2; // another program's: Xlib would look for what isn't there
   if ((!t->on && e->keycode) || !t->context || e->type != KeyPress) return 0;
   KeySym sym;
   Status how = 0;

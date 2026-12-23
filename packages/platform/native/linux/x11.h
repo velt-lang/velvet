@@ -30,6 +30,7 @@ void vui_x11_clip_start(Display *d, Window root);
 void vui_x11_clip_input(Time t); // when the user last pressed something
 void vui_x11_clip_set(const char *text);
 void vui_x11_clip_ask(vui_window *w);
+void vui_x11_clip_over(void);
 int vui_x11_clip_event(XEvent *e); // 1: it was the clipboard's
 
 // x11_screens.c

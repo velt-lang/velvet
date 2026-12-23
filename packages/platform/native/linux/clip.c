@@ -78,18 +78,29 @@ void vui_clip_take(int fd, const vui_system *on) {
   asker = on;
 }
 int vui_clip_fd(void) { return from; }
+static void end(const char *text) {
+  vui_told_clipboard(asker, text);
+  stop();
+}
+// Not all at once: the loop comes back for the rest, and does other things between.
 void vui_clip_read(void) {
-  for (;;) {
-    if (length + 65536 > room) got = realloc(got, room = 2 * room + 65537);
+  for (size_t before = length; length - before < 1 << 20;) {
+    if (length + 65536 > room) {
+      size_t more = 2 * room + 65537;
+      char *larger = realloc(got, more);
+      if (!larger) return end(NULL);
+      got = larger;
+      room = more;
+    }
     ssize_t n = read(from, got + length, 65536);
     if (n > 0) {
       length += (size_t)n;
+      if (length > VUI_PASTE_MOST) return end(NULL);
       continue;
     }
     if (n < 0 && (errno == EAGAIN || errno == EINTR)) return;
     got[length] = 0;
-    vui_told_clipboard(asker, n == 0 ? got : NULL);
-    stop();
-    return;
+    return end(n == 0 ? got : NULL);
   }
 }
+void vui_clip_over(void) { stop(); }

@@ -23,7 +23,9 @@ FT_Library vt_freetype(void);
 // The face of that number, or the one of "" where there is none; NULL when nothing can be drawn.
 const vt_face *vt_face_at(int32_t number);
 bool vt_has(const vt_face *f, uint32_t character);
-// The face for a grapheme that `face` lacks, or -1. `emoji`: in colour if there is such a font.
-int32_t vt_face_for(int32_t face, const uint32_t *characters, int32_t count, bool emoji, const char *language);
+// The system's emoji font if it has the character, or -1.
+int32_t vt_emoji_face(uint32_t character);
+// The face for a grapheme that `face` lacks, or -1. `plain`: one in colour only if no other has it.
+int32_t vt_face_for(int32_t face, const uint32_t *characters, int32_t count, bool plain, const char *language);
 
 #endif

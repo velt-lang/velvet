@@ -1,0 +1,243 @@
+// scene3d (tests): what the GPU's memory holds while sizes, cameras, worlds, images and bloom come and go. memory.test.velt
+// runs these on the GPU, leaks.test.velt without one.
+
+import { expect } from "velt/test";
+import { Format, gpuMemory, hasGpu, Texture, TextureUse, waitForGpu } from "velvet-gpu";
+import {
+  BLACK,
+  Bloom,
+  Camera,
+  Geometry,
+  Light,
+  Material,
+  Renderer,
+  rgb,
+  ToneMap,
+  vec3,
+  World,
+} from "../src/lib";
+import { Canvas, weighed } from "./canvas";
+
+const MB = 1048576;
+
+export const flat = (): Camera => {
+  return new Camera({ height: 2.0, position: vec3(0.0, 0.0, 5.0), toneMap: ToneMap.None });
+};
+
+/** What the GPU holds once it has done all it was given. */
+export function held(): i64 {
+  waitForGpu();
+  return gpuMemory();
+}
+
+/** The memory of what a picture of this size is made in: 4 samples of light and depth. */
+const stage = (width: i64, height: i64): i64 => width * height * 4 * 12;
+
+function eye(strength: f64): Camera {
+  const camera = flat();
+  camera.bloom = new Bloom({ strength });
+  return camera;
+}
+
+/** A small square that shines. */
+function lamp(): World {
+  const world = new World();
+  world.background = BLACK;
+  const material = new Material({ color: BLACK, emissive: rgb(0xffffff), emissiveIntensity: 5.0 });
+  world.add({ geometry: Geometry.plane(0.25, 0.25), material });
+  return world;
+}
+
+export type Case = {
+  name: string;
+  /** It has more to say than how much memory there is. */
+  always: boolean;
+  run: () => void;
+};
+
+export const CASES: readonly Case[] = [
+  {
+    name: "holds hardly more than two sizes while a window is dragged",
+    always: false,
+    run: () => {
+      const [world, camera, renderer] = [
+        new World(),
+        flat(),
+        new Renderer({ format: Format.Rgba8 }),
+      ];
+      world.add({ geometry: Geometry.box() });
+      const before = held();
+      let most: i64 = 0;
+      for (let i: i32 = 0; i < 40; i++) {
+        const target = Texture.create(600 + i, 400, Format.Rgba8, TextureUse.Target);
+        renderer.render(world, camera, target);
+        target.dispose();
+        const now = held() - before;
+        most = now > most ? now : most;
+      }
+      const limit = 2 * stage(640, 400) + 6 * MB;
+      expect(most < limit ? "" : `${most} bytes`).toBe("");
+      renderer.dispose();
+    },
+  },
+  {
+    name: "keeps what is drawn in turn: many sizes, many cameras",
+    always: true,
+    run: () => {
+      const [world, renderer] = [new World(), new Renderer({ format: Format.Rgba8 })];
+      world.add({ geometry: Geometry.box() });
+      const cameras = [0, 1, 2, 3, 4, 5].map((_) => flat());
+      const targets = [0, 1, 2, 3, 4, 5].map((i) => {
+        return Texture.create(20 + (i as i32), 20, Format.Rgba8, TextureUse.Target);
+      });
+      const round = (): i64 => {
+        let searched: i64 = 0;
+        for (let i = 0; i < 6; i++) {
+          renderer.render(world, cameras[i], targets[i]);
+          searched += renderer.stats.searched ? 1 : 0;
+        }
+        return searched;
+      };
+      for (let i = 0; i < 12; i++) {
+        round();
+      }
+      const [before, stages] = [held(), renderer.stagesMade];
+      for (let i = 0; i < 12; i++) {
+        expect(round()).toBe(0);
+      }
+      expect(renderer.stagesMade).toBe(stages);
+      if (weighed()) {
+        expect(held()).toBe(before);
+      }
+    },
+  },
+  {
+    name: "holds no more for a camera that is made anew for each picture",
+    always: false,
+    run: () => {
+      const [world, canvas] = [new World(), new Canvas(16)];
+      world.add({ geometry: Geometry.box() });
+      world.add({ light: Light.sun({ shadows: true }), position: vec3(1.0, 1.0, 1.0) });
+      const before = held();
+      let most: i64 = 0;
+      for (let i = 0; i < 20; i++) {
+        canvas.draw(world, flat());
+        const now = held() - before;
+        most = now > most ? now : most;
+      }
+      // A sun's maps are 64 MB.
+      expect(most < 200 * MB ? "" : `${most} bytes`).toBe("");
+      canvas.renderer.dispose();
+    },
+  },
+  {
+    name: "lets images go with their materials, whichever of the worlds they were in",
+    always: false,
+    run: () => {
+      const [canvas, camera] = [new Canvas(16), flat()];
+      const worlds = [new World(), new World()];
+      const geometry = Geometry.plane();
+      const rounds = (n: i64): i64 => {
+        for (let i: i64 = 0; i < n; i++) {
+          for (const world of worlds) {
+            const map = Texture.create(256, 256, Format.Rgba8Srgb, TextureUse.Sampled);
+            const o = world.add({ geometry, material: new Material({ map, unlit: true }) });
+            canvas.draw(world, camera);
+            world.remove(o);
+            map.dispose();
+          }
+        }
+        return held();
+      };
+      const before = rounds(32);
+      const more = rounds(64) - before;
+      expect(more < 2 * MB ? "" : `${more} bytes more`).toBe("");
+    },
+  },
+  {
+    name: "holds as much for a world that grew as for one made at once",
+    always: false,
+    run: () => {
+      const [geometry, camera] = [Geometry.box(0.1, 0.1, 0.1), flat()];
+      // The memory of a world of its own that is drawn with so many things, one number after the other.
+      const grown = (counts: readonly i64[]): i64 => {
+        const [canvas, world, before] = [new Canvas(16), new World(), held()];
+        let n: i64 = 0;
+        for (const count of counts) {
+          for (; n < count; n++) {
+            const position = vec3(
+              ((n % 30) as f64) * 0.1 - 1.5,
+              ((n / 30) as f64) * 0.1 - 1.5,
+              0.0,
+            );
+            world.add({ geometry, material: new Material({ color: rgb(n) }), position });
+            if (n % 8 === 0) {
+              world.add({ light: Light.point({ range: 0.5 }), position });
+            }
+          }
+          canvas.draw(world, camera);
+        }
+        const more = held() - before;
+        canvas.renderer.dispose();
+        return more;
+      };
+      grown([900]);
+      const [once, slowly] = [grown([900]), grown([1, 20, 90, 300, 900])];
+      const more = slowly - once;
+      // (A GPU's buffers are of whole pages.)
+      const most = hasGpu() ? 65536 : 0;
+      expect(more >= -most && more <= most ? "" : `${more} bytes more than ${once}`).toBe("");
+    },
+  },
+  {
+    name: "goes with a renderer that is dropped",
+    always: false,
+    run: () => {
+      const [world, camera] = [new World(), flat()];
+      const target = Texture.create(400, 400, Format.Rgba8, TextureUse.Target);
+      const make = (n: i64) => {
+        for (let i: i64 = 0; i < n; i++) {
+          new Renderer({ format: Format.Rgba8 }).render(world, camera, target);
+        }
+      };
+      make(1);
+      const before = held();
+      make(6);
+      const more = held() - before;
+      expect(more < MB ? "" : `${more} bytes more`).toBe("");
+    },
+  },
+  {
+    name: "bloom works at any size, and gives its memory back when it is not used",
+    always: false,
+    run: () => {
+      for (const [w, h] of [
+        [1, 1],
+        [2, 1],
+        [3, 200],
+        [31, 33],
+        [64, 64],
+        [501, 77],
+      ] as [i32, i32][]) {
+        const canvas = new Canvas(w, h);
+        canvas.draw(lamp(), eye(1.0));
+      }
+      const [canvas, world, plain] = [new Canvas(512), lamp(), flat()];
+      const after = (): i64 => {
+        canvas.draw(world, plain);
+        return held();
+      };
+      const before = after();
+      canvas.draw(world, eye(0.0));
+      expect(after() - before < 100000).toBe(true);
+      canvas.draw(world, eye(1.0));
+      // Half the size and a quarter, 8 bytes a pixel, and their smaller ones.
+      const more = after() - before;
+      expect(more > 800000 && more < 1100000 ? "" : `${more} bytes`).toBe("");
+      for (let i = 0; i < 70; i++) {
+        canvas.draw(world, plain);
+      }
+      expect(after() - before < 100000).toBe(true);
+    },
+  },
+];

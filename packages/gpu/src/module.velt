@@ -1,0 +1,106 @@
+// gpu (internal): `Module`, the text of a shader that runs a function of Velt's (`GpuCode`): what the compiler printed,
+// and around it the buffers, the block of values and the entry point. All names of ours begin with `gpu_`.
+
+import { GpuBlock, gpuBlock, GpuItem, GpuParam, itemsOf } from "./velt-gpu";
+
+/** Invocations of a workgroup, and workgroups in a row at most: what every device can do. */
+export const GROUP: i64 = 64;
+export const ROW: i64 = 65535;
+
+/** `count` comes with the values: a workgroup is always whole, and what is beyond it must not run. */
+const COUNT: GpuParam = {
+  name: "count",
+  symbol: "gpu_count",
+  kind: "value",
+  written: false,
+  type: {
+    name: "u32",
+    stored: "u32",
+    size: 4,
+    align: 4,
+    stride: 4,
+    sameInMemory: true,
+    fields: [],
+  },
+};
+
+/** Where a line of the shader stands in Velt. */
+export struct Place {
+  file: string;
+  line: u32;
+}
+
+export class Module {
+  readonly text: string;
+  /** Bound at 0, 1, … of group 0. The block has a group of its own: it changes when they don't. */
+  readonly buffers: GpuParam[];
+  /** The values, then the count. */
+  readonly block: GpuBlock;
+  /** Of the text's lines, the first of what is Velt's, and the places of those. */
+  readonly #first: i64;
+  readonly #places: (Place | null)[] = [];
+
+  /** `params` of the function called `name`, the last of which is the index. */
+  constructor(name: string, params: readonly GpuParam[], items: readonly GpuItem[]) {
+    const given = params.slice(0, -1);
+    this.buffers = given.filter((p) => p.kind === "buffer");
+    this.block = gpuBlock([...given.filter((p) => p.kind === "value"), COUNT]);
+    const lines: string[] = ["struct gpu_Block {"];
+    for (const { param } of this.block.fields) {
+      lines.push(`  gpu_${fieldOf(param)}: ${param.type.stored},`);
+    }
+    lines.push("}");
+    let at = 0;
+    for (const b of this.buffers) {
+      const access = b.written ? "read_write" : "read";
+      lines.push(
+        `@group(0) @binding(${at}) var<storage, ${access}> ${b.symbol}: array<${b.type.stored}>;`,
+      );
+      at += 1;
+    }
+    lines.push("@group(1) @binding(0) var<uniform> gpu_block: gpu_Block;", "");
+    this.#first = lines.length;
+    for (const i of itemsOf([items])) {
+      const text = i.text.trimEnd().split("\n");
+      for (let n: i64 = 0; n < text.length; n++) {
+        lines.push(text[n]);
+        this.#places.push(n < i.lines.length ? { file: i.file, line: i.lines[n] } : null);
+      }
+      lines.push("");
+      this.#places.push(null);
+    }
+    const passed = given.filter((p) => p.kind === "value").map(argument);
+    lines.push(
+      `@compute @workgroup_size(${GROUP})`,
+      "fn gpu_main(@builtin(global_invocation_id) gpu_id: vec3<u32>) {",
+      `  let gpu_index = gpu_id.y * ${ROW * GROUP}u + gpu_id.x;`,
+      "  if (gpu_index < gpu_block.gpu_count) {",
+      `    ${name}(${[...passed, "gpu_index"].join(", ")});`,
+      "  }",
+      "}",
+    );
+    this.text = lines.join("\n");
+  }
+
+  /** Where line `line` (from 1) of the text stands in Velt; null for a line of ours. */
+  place(line: i64): Place | null {
+    const i = line - 1 - this.#first;
+    return i >= 0 && i < this.#places.length ? this.#places[i] : null;
+  }
+}
+
+/** (A parameter may be called `count`, too: that is why each field says whose it is.) */
+function fieldOf(p: GpuParam): string {
+  return p.symbol === COUNT.symbol ? "count" : `of_${p.symbol}`;
+}
+
+function argument(p: GpuParam): string {
+  const field = `gpu_block.gpu_${fieldOf(p)}`;
+  return p.type.name === "bool" ? `${field} != 0u` : field;
+}
+
+/** Workgroups across and down for `count` runs. */
+export function groupsOf(count: i64): [i64, i64] {
+  const all = (count + GROUP - 1) / GROUP;
+  return all <= ROW ? [all, 1] : [ROW, (all + ROW - 1) / ROW];
+}

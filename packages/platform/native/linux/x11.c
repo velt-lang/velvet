@@ -9,6 +9,7 @@
 #include <X11/extensions/XInput2.h>
 #include <dlfcn.h>
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -27,12 +28,16 @@
   X(XResourceManagerString) X(XrmInitialize) X(XrmGetStringDatabase) X(XrmGetResource) X(XrmDestroyDatabase) \
   X(XSetErrorHandler) X(XGrabPointer) X(XUngrabPointer) X(XWarpPointer) X(XDefineCursor) X(XFreeCursor) \
   X(XCreateFontCursor) X(XCreateBitmapFromData) X(XCreatePixmapCursor) X(XFreePixmap) X(XQueryExtension) \
-  X(XGetEventData) X(XFreeEventData) X(XQueryPointer)
+  X(XGetEventData) X(XFreeEventData) X(XQueryPointer) X(XSetIOErrorHandler)
 #define DEFINE(name) static __typeof__(name) *x_##name;
 X_FUNCTIONS(DEFINE)
 static __typeof__(XcursorLibraryLoadCursor) *x_XcursorLibraryLoadCursor; // NULL: there is no such library
 static __typeof__(XISelectEvents) *x_XISelectEvents;                     // the same
 static __typeof__(XIQueryVersion) *x_XIQueryVersion;
+static __typeof__(XIQueryDevice) *x_XIQueryDevice;
+static __typeof__(XIFreeDeviceInfo) *x_XIFreeDeviceInfo;
+// Since libX11 1.7. NULL: before that a server that goes ends the program, whatever we do.
+static void (*x_XSetIOErrorExitHandler)(Display *, void (*)(Display *, void *), void *);
 
 static int load(void) {
   void *lib = dlopen("libX11.so.6", RTLD_NOW | RTLD_LOCAL);
@@ -40,10 +45,13 @@ static int load(void) {
 #define FIND(name) ok = ok && (*(void **)&x_##name = dlsym(lib, #name)) != NULL;
   X_FUNCTIONS(FIND)
 #undef FIND
+  if (lib) *(void **)&x_XSetIOErrorExitHandler = dlsym(lib, "XSetIOErrorExitHandler");
   void *cursors = dlopen("libXcursor.so.1", RTLD_NOW | RTLD_LOCAL), *input = dlopen("libXi.so.6", RTLD_NOW | RTLD_LOCAL);
   if (cursors) *(void **)&x_XcursorLibraryLoadCursor = dlsym(cursors, "XcursorLibraryLoadCursor");
   if (input) *(void **)&x_XISelectEvents = dlsym(input, "XISelectEvents");
   if (input) *(void **)&x_XIQueryVersion = dlsym(input, "XIQueryVersion");
+  if (input) *(void **)&x_XIQueryDevice = dlsym(input, "XIQueryDevice");
+  if (input) *(void **)&x_XIFreeDeviceInfo = dlsym(input, "XIFreeDeviceInfo");
   return ok;
 }
 
@@ -112,11 +120,34 @@ static int complaint(Display *d, XErrorEvent *e) {
   return 0;
 }
 
+// The server went. Xlib would end the program, by its handler of the one and by that of the other; now all that asks for
+// something does nothing, and the program may save what it has.
+static int gone;
+static int broken(Display *d) {
+  (void)d;
+  if (!gone) fputs("velvet: the X server ended the connection\n", stderr);
+  return 0;
+}
+static void ended(Display *d, void *none) {
+  (void)d; (void)none;
+  if (gone) return;
+  gone = 1;
+  for (vui_window *w = vui_windows; w; w = w->next) {
+    if (w->on != &vui_x11.windows) continue;
+    of(w)->handle.shown = 0;
+    vui_told_close(w);
+  }
+}
+
 static int start(void) {
   if (!load()) return 0;
   display = x_XOpenDisplay(NULL);
   if (!display) return 0;
   x_XSetErrorHandler(complaint);
+  if (x_XSetIOErrorExitHandler) {
+    x_XSetIOErrorHandler(broken);
+    x_XSetIOErrorExitHandler(display, ended, NULL);
+  }
   vui_load_xkb();
   screen = DefaultScreen(display);
   root = RootWindow(display, screen);
@@ -143,7 +174,7 @@ static int start(void) {
   int event, error, major = 2, minor = 0;
   if (x_XISelectEvents && x_XIQueryVersion && x_XQueryExtension(display, "XInputExtension", &raw_events, &event, &error) &&
       x_XIQueryVersion(display, &major, &minor) != Success) raw_events = 0;
-  if (!x_XISelectEvents || !x_XIQueryVersion) raw_events = 0;
+  if (!x_XISelectEvents || !x_XIQueryVersion || !x_XIQueryDevice || !x_XIFreeDeviceInfo) raw_events = 0;
   vui_x11_text_start(display, scale);
   vui_x11_clip_start(display, root);
   vui_x11_screens_start(display, root);
@@ -210,17 +241,49 @@ static void on_button(vui_window *w, XButtonEvent *e) {
 }
 static void on_pointer(vui_window *w, int x, int y, unsigned state) {
   int none = !(state & (Button1Mask | Button2Mask | Button3Mask));
+  // `state` knows nothing of the buttons beside these.
+  for (int32_t i = 3; i < VUI_BUTTONS; i++) if (w->buttons[i]) none = 0;
   if (!vui_bar_pointer(w, x / scale, y / scale)) vui_told_pointer(w, x / scale, y / scale, mods_of(state), none);
+}
+// What the last movement came from. A tablet, and the mouse of a virtual machine, tell where they are and not how far they
+// went: `places`.
+static struct {
+  int device, places, known;
+  double low[2], size[2], at[2]; // of its two directions; `at` in pixels of the screen, once it is `known`
+} source;
+static void look_at_source(int device) {
+  int n = 0;
+  memset(&source, 0, sizeof source);
+  source.device = device;
+  XIDeviceInfo *d = x_XIQueryDevice(display, device, &n);
+  int found = 0;
+  for (int i = 0; d && n > 0 && i < d->num_classes; i++) {
+    const XIValuatorClassInfo *v = (const XIValuatorClassInfo *)(void *)d->classes[i];
+    if (v->type != XIValuatorClass || v->number < 0 || v->number > 1 || v->mode != XIModeAbsolute || !(v->max > v->min)) continue;
+    source.low[v->number] = v->min;
+    source.size[v->number] = v->max - v->min;
+    found++;
+  }
+  source.places = found == 2;
+  if (d) x_XIFreeDeviceInfo(d);
 }
 static void on_raw(XIRawEvent *e) {
   vui_window *w = vui_keyed();
   if (!w || w->on != &vui_x11.windows) return;
+  if (e->sourceid != source.device) look_at_source(e->sourceid);
   double by[2] = {0, 0}, raw[2] = {0, 0};
   const double *value = e->valuators.values, *measured = e->raw_values;
   for (int i = 0; i < e->valuators.mask_len * 8 && i < 2; i++) {
     if (!XIMaskIsSet(e->valuators.mask, i)) continue;
     by[i] = *value++ / scale;
     raw[i] = *measured++;
+    if (!source.places) continue;
+    // How far it is from the last place; what it measures has no size of its own.
+    double at = (raw[i] - source.low[i]) / source.size[i] * (i ? DisplayHeight(display, screen) : DisplayWidth(display, screen));
+    by[i] = source.known & 1 << i ? (at - source.at[i]) / scale : 0;
+    source.at[i] = at;
+    source.known |= 1 << i;
+    raw[i] = 0;
   }
   if (by[0] || by[1]) vui_told_delta(w, by[0], by[1], raw[0], raw[1], 0);
 }
@@ -349,9 +412,15 @@ static void on_event(XEvent *e) {
   }
 }
 
-static int file(void) { return ConnectionNumber(display); }
+static int file(void) { return gone ? -1 : ConnectionNumber(display); }
 static void prepare(void) {
-  while (x_XPending(display)) { // sends what waits, too
+  double until = vui_now() + 0.01;
+  while (!gone && x_XPending(display)) { // sends what waits, too
+    if (vui_now() > until) {
+      // Somebody sends as fast as we read: the loop comes back for the rest, and does other things between.
+      vui_wake(NULL);
+      break;
+    }
     XEvent e;
     x_XNextEvent(display, &e);
     if (!vui_x11_text_takes(&e, window_of(e.xany.window))) on_event(&e);
@@ -387,6 +456,7 @@ static void parts(vui_window *w) {
 static void *surface(vui_window *w) { return &of(w)->handle; }
 
 static int open(vui_window *w) {
+  if (gone) return 0;
   int32_t wide = pixels(w->width), high = pixels(w->height);
   int placed = !isnan(w->x) || !isnan(w->y);
   if (isnan(w->x)) w->x = (DisplayWidth(display, screen) - wide) / 2 / scale;
@@ -424,7 +494,7 @@ static void close_window(vui_window *w) {
 }
 static void show(vui_window *w, int visible) {
   land *l = of(w);
-  l->handle.shown = visible;
+  l->handle.shown = visible && !gone;
   if (visible) {
     x_XMapRaised(display, l->window);
   } else {
@@ -507,6 +577,7 @@ static void cursor(vui_window *w) {
   if (was) x_XFreeCursor(display, was);
 }
 static void lock(vui_window *w, int on) {
+  source.known = 0; // where it was before is no movement
   if (raw_events) {
     unsigned char bits[XIMaskLen(XI_RawMotion)] = {0};
     if (on) XISetMask(bits, XI_RawMotion);
@@ -546,5 +617,6 @@ const linux_system vui_x11 = {
     .windows = {.open = open, .close = close_window, .show = show, .focus = take_keyboard, .title = title, .size = size,
                 .limits = limits, .place = place, .full = full, .drag = drag, .cursor = cursor, .frame = frame,
                 .lock = lock, .surface = surface, .has_bar = has_bar, .parts = parts,
-                .text = vui_x11_text, .set_clipboard = vui_x11_clip_set, .ask_clipboard = vui_x11_clip_ask},
+                .text = vui_x11_text, .set_clipboard = vui_x11_clip_set, .ask_clipboard = vui_x11_clip_ask,
+                .clipboard_over = vui_x11_clip_over},
     .start = start, .fd = file, .prepare = prepare, .read = take, .minimise = minimise, .maximise = maximise};

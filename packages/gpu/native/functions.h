@@ -25,7 +25,7 @@
   X(RenderPassEncoderRelease) X(ComputePassEncoderSetPipeline) X(ComputePassEncoderSetBindGroup) \
   X(ComputePassEncoderDispatchWorkgroups) X(ComputePassEncoderEnd) X(ComputePassEncoderRelease) \
   X(TextureAddRef) X(RenderPassEncoderSetViewport) X(RenderPassEncoderSetStencilReference) \
-  X(AdapterHasFeature) X(AdapterRelease) X(DeviceGetLimits) \
+  X(AdapterHasFeature) X(AdapterGetLimits) X(AdapterRelease) X(DeviceGetLimits) \
   X(DeviceDestroy) X(DeviceAddRef) X(DeviceRelease) X(QueueRelease) X(QueueOnSubmittedWorkDone) X(DeviceCreateQuerySet) X(QuerySetRelease) \
   X(CommandEncoderResolveQuerySet)
 

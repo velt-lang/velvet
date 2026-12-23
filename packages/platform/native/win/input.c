@@ -171,6 +171,7 @@ static void wheel(vui_window *w, WPARAM wp, LPARAM lp, int across) {
 // when another app comes in front, and with the process.
 void vui_lock(vui_window *w, int on) {
   win_window *o = vui_win_of(w);
+  o->placed = 0;
   RAWINPUTDEVICE mouse = {1, 2, on ? 0 : RIDEV_REMOVE, on ? o->hwnd : NULL};
   RegisterRawInputDevices(&mouse, 1, sizeof mouse);
   if (on) {
@@ -190,14 +191,31 @@ void vui_lock(vui_window *w, int on) {
     SetCursor(vui_cursor_of(w->cursor));
   }
 }
+// From a mouse that tells places and not steps, as a remote desktop's and a virtual machine's: how far it is from the last.
+// They count from 0 to 65535 across the display, or across all of them.
+static void placed(win_window *o, const RAWINPUT *in, double *x, double *y) {
+  const RAWMOUSE *m = &in->data.mouse;
+  int all = m->usFlags & MOUSE_VIRTUAL_DESKTOP;
+  if (o->placed && o->mouse == in->header.hDevice) {
+    *x = (m->lLastX - o->mouse_x) * (double)GetSystemMetrics(all ? SM_CXVIRTUALSCREEN : SM_CXSCREEN) / 65535;
+    *y = (m->lLastY - o->mouse_y) * (double)GetSystemMetrics(all ? SM_CYVIRTUALSCREEN : SM_CYSCREEN) / 65535;
+  } else {
+    *x = *y = 0;
+  }
+  o->placed = 1;
+  o->mouse = in->header.hDevice;
+  o->mouse_x = m->lLastX;
+  o->mouse_y = m->lLastY;
+}
 // Windows tells of the mouse's own steps only, not what the pointer would have made of them.
 static void raw_input(vui_window *w, LPARAM lp) {
   RAWINPUT in;
   UINT size = sizeof in;
   if (GetRawInputData((HRAWINPUT)lp, RID_INPUT, &in, &size, sizeof(RAWINPUTHEADER)) == (UINT)-1 ||
-      in.header.dwType != RIM_TYPEMOUSE || (in.data.mouse.usFlags & MOUSE_MOVE_ABSOLUTE))
+      in.header.dwType != RIM_TYPEMOUSE)
     return;
   double x = in.data.mouse.lLastX, y = in.data.mouse.lLastY;
+  if (in.data.mouse.usFlags & MOUSE_MOVE_ABSOLUTE) placed(vui_win_of(w), &in, &x, &y);
   if (x != 0 || y != 0) vui_told_delta(w, x / w->scale, y / w->scale, x, y, vui_mods_now(w));
 }
 

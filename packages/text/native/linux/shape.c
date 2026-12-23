@@ -61,8 +61,13 @@ static bool is_quiet(uint32_t c) {
 }
 static bool has_all(int32_t face, const uint32_t *all, int32_t count) {
   const vt_face *f = vt_face_at(face);
-  for (int32_t i = 0; i < count; i++) if (!is_quiet(all[i]) && !vt_has(f, all[i])) return false;
-  return true;
+  uint32_t letter = all[0], both;
+  for (int32_t i = 1; i < count; i++) {
+    // An accent and its letter in one, as HarfBuzz puts them together: "é" for "e" and U+0301.
+    if (hb_unicode_compose(hb_unicode_funcs_get_default(), letter, all[i], &both) && vt_has(f, both)) letter = both;
+    else if (!is_quiet(all[i]) && !vt_has(f, all[i])) return false;
+  }
+  return is_quiet(letter) || vt_has(f, letter);
 }
 // The script, with those that are written together as one.
 static hb_script_t family_of(uint32_t c) {
@@ -81,16 +86,19 @@ static int32_t face_for(const vtext_source *s, int32_t face, int32_t from, int32
   uint32_t all[MOST];
   int32_t count = 0;
   for (int32_t i = from, next; i < to && count < MOST; i = next) all[count++] = vt_character(s->units, to, i, &next);
-  bool emoji = vt_is_emoji(all[0]), lacks = !has_all(face, all, count);
-  for (int32_t i = 1; i < count; i++) {
-    if (all[i] == 0xFE0F) emoji = true;
-    if (all[i] == 0xFE0E) emoji = false;
-  }
-  if (!lacks && !emoji) return face;
+  // The run's face shows all it has, an emoji too. U+FE0F asks for the system's emoji font first, U+FE0E for any other.
+  bool asked = false, plain = false;
+  for (int32_t i = 1; i < count; i++) asked = asked || all[i] == 0xFE0F, plain = plain || all[i] == 0xFE0E;
+  bool lacks = !has_all(face, all, count);
+  if (!lacks && !asked) return face;
+  bool emoji = !plain && (asked || vt_is_emoji(all[0]));
+  int32_t colored = emoji ? vt_emoji_face(all[0]) : -1;
+  if (colored >= 0) return colored;
+  if (!lacks) return face;
   // The one that the letters before it came from, if it can: two fonts in one word look wrong.
   hb_script_t script = family_of(all[0]);
   if (!emoji && last->face >= 0 && last->from == face && last->script == script && has_all(last->face, all, count)) return last->face;
-  int32_t other = vt_face_for(face, all, count, emoji, s->language);
+  int32_t other = vt_face_for(face, all, count, plain, s->language);
   if (other < 0) return face;
   if (!emoji) *last = (borrowed){face, other, script};
   return other;
@@ -124,6 +132,16 @@ static void part_all(vtext_text *t) {
   free(marks);
 }
 
+// HarfBuzz asks the C library for the user's, which knows it only once the program has called `setlocale`.
+static hb_language_t language_of(const char *said) {
+  static const char *const names[] = {"LC_ALL", "LC_CTYPE", "LANG"};
+  for (int i = 0; i < 3 && !said[0]; i++) {
+    const char *is = getenv(names[i]);
+    if (is) said = is;
+  }
+  return said[0] ? hb_language_from_string(said, (int)strcspn(said, ".@")) : hb_language_get_default();
+}
+
 vtext_text *vtext_open(const vtext_source *source) {
   vtext_text *t = calloc(1, sizeof *t);
   t->source = source;
@@ -131,7 +149,7 @@ vtext_text *vtext_open(const vtext_source *source) {
   t->levels = malloc((size_t)source->length + 1);
   t->leveled = calloc((size_t)source->paragraph_count + 1, sizeof *t->leveled);
   t->buffer = hb_buffer_create();
-  t->language = source->language[0] ? hb_language_from_string(source->language, -1) : hb_language_get_default();
+  t->language = language_of(source->language);
   part_all(t);
   return t;
 }
@@ -156,13 +174,6 @@ static vtext_shaped *more(vtext_text *t, int32_t count) {
   return t->line + t->made - count;
 }
 
-// Letters of these are written joined: no space may part them.
-static bool joins(hb_script_t s) {
-  return s == HB_SCRIPT_ARABIC || s == HB_SCRIPT_SYRIAC || s == HB_SCRIPT_MONGOLIAN || s == HB_SCRIPT_NKO ||
-         s == HB_SCRIPT_MANDAIC || s == HB_SCRIPT_MANICHAEAN || s == HB_SCRIPT_PHAGS_PA || s == HB_SCRIPT_ADLAM ||
-         s == HB_SCRIPT_PSALTER_PAHLAVI || s == HB_SCRIPT_HANIFI_ROHINGYA || s == HB_SCRIPT_SOGDIAN;
-}
-
 // Shapes [`start`, `end`) of `text`, whose units from `low` to `high` may tell how its ends look. Clusters are its indices.
 // Gives how wide it is.
 static double shape(vtext_text *t, const uint16_t *text, int32_t low, int32_t high, int32_t start, int32_t end,
@@ -178,7 +189,7 @@ static double shape(vtext_text *t, const uint16_t *text, int32_t low, int32_t hi
   hb_buffer_set_flags(b, HB_BUFFER_FLAG_REMOVE_DEFAULT_IGNORABLES);
   static const hb_feature_t apart[] = {{HB_TAG('l', 'i', 'g', 'a'), 0, 0, (unsigned)-1},
                                        {HB_TAG('c', 'l', 'i', 'g'), 0, 0, (unsigned)-1}};
-  bool spaced = run->spacing != 0 && !joins(of->script);
+  bool spaced = run->spacing != 0;
   hb_shape(f->shapes, b, apart, spaced ? 2 : 0);
   unsigned count = 0;
   const hb_glyph_info_t *info = hb_buffer_get_glyph_infos(b, &count);
@@ -187,7 +198,11 @@ static double shape(vtext_text *t, const uint16_t *text, int32_t low, int32_t hi
   vtext_shaped *out = more(t, (int32_t)count);
   for (unsigned i = 0; i < count; i++) {
     double advance = at[i].x_advance * unit;
-    if (spaced && (i + 1 == count || info[i + 1].cluster != info[i].cluster)) advance += (double)run->spacing;
+    if (spaced && (i + 1 == count || info[i + 1].cluster != info[i].cluster)) {
+      // On the right of the letter, and not where it joins its neighbour there.
+      int32_t right = rtl ? (int32_t)info[i].cluster : i + 1 < count ? (int32_t)info[i + 1].cluster : end - low;
+      if (!vt_joins(text + low, high - low, right)) advance += (double)run->spacing;
+    }
     out[i] = (vtext_shaped){.face = of->face,
                             .size = run->size,
                             .glyph = (int32_t)info[i].codepoint,
@@ -255,9 +270,10 @@ static void reorder(piece *all, int32_t count) {
 }
 
 // Isolates and embeddings, which a line's end takes with the white space (UAX 9, L1).
+// (U+200E and U+200F are letters in this: who writes one there wants the white space before it to stay.)
 static bool hangs(uint16_t c) {
   return vtext_is_space(c) || vtext_ends_line(c) || (c >= 0x2066 && c <= 0x2069) || (c >= 0x202A && c <= 0x202E) ||
-         c == 0x200B || c == 0x200E || c == 0x200F || c == 0xFEFF;
+         c == 0x200B || c == 0xFEFF;
 }
 
 static void shape_mark(vtext_text *t, uint16_t mark, int32_t like, bool rtl) {
