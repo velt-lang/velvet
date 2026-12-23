@@ -17,12 +17,14 @@ typedef struct vsnd_file vsnd_file;
 // at a time: a change is heard with the next such block but one.
 enum { VSND_RATE = 48000, VSND_BLOCK = 128, VSND_GROUPS = 16 };
 
-// A whole sound: a copy of the samples, in which what is no number is silence. NULL: out of memory. Voices
+// A whole sound: a copy of the samples, in which what is no number is silence, and what is beyond all
+// measure as loud as a million. NULL: out of memory. Voices
 // that play it keep it: it goes when it was freed and the last of them is over.
 vsnd_data *vsnd_data_new(const float *samples, int64_t frames, int32_t channels, double rate);
 void vsnd_data_free(vsnd_data *d);
 
-// A sound that is written while it plays, about a second ahead. One thread writes it.
+// A sound that is written while it plays, a second or more ahead, by one thread. It holds at least 16384
+// frames: a writer that waits for room for 8192 never waits for ever.
 vsnd_stream *vsnd_stream_new(int32_t channels, double rate);
 // How many frames fit now; -1 once the voice that played it is over: nobody will read more.
 int64_t vsnd_stream_room(vsnd_stream *s);
@@ -36,8 +38,9 @@ vsnd_mixer *vsnd_mixer_new(int32_t voices);
 void vsnd_mixer_free(vsnd_mixer *m);
 // Mixes the next `frames` into `out`, for the game's side.
 void vsnd_mix(vsnd_mixer *m, float *out, int64_t frames);
-// The same for the audio thread. Never waits: gives 0, and silence, while another thread mixes.
-int32_t vsnd_mix_live(vsnd_mixer *m, float *out, int64_t frames);
+// The same for the audio thread. Never waits: gives 0, and silence, while another thread mixes, or when
+// another output has the turn.
+int32_t vsnd_mix_live(vsnd_mixer *m, int32_t turn, float *out, int64_t frames);
 // How many frames were given out so far.
 int64_t vsnd_time(vsnd_mixer *m);
 int32_t vsnd_playing(vsnd_mixer *m);
@@ -84,17 +87,19 @@ void vsnd_unpack(const uint8_t *bytes, int32_t kind, int32_t channels, int64_t f
 
 // Plays the mixer on the device the user chose, whichever that is at the time, until `vsnd_stop_output` or
 // `vsnd_mixer_free`. While there is none, or it fails, the mixer's time goes on unheard. `silent`: gives
-// the device silence.
-void vsnd_start_output(vsnd_mixer *m, int32_t silent);
+// the device silence. `opening`: tests, seconds that a device takes to open.
+void vsnd_start_output(vsnd_mixer *m, int32_t silent, double opening);
+// Once this returns no device mixes. The device itself closes by and by.
 void vsnd_stop_output(vsnd_mixer *m);
 // Whether a device takes the sound now.
 int32_t vsnd_heard(vsnd_mixer *m);
-// Tests: the device stops without a word, and the next `refusals` tries to open one fail.
-void vsnd_test_break(vsnd_mixer *m, int32_t refusals);
+// Tests: the device stops without a word, and the next `refusals` tries to open one fail. Each one opened
+// then takes nothing for the first `deaf` tenths of a second, as headphones that wake up.
+void vsnd_test_break(vsnd_mixer *m, int32_t refusals, int32_t deaf);
 
 // The OS's part (native/<os>).
-// Opens a file the OS can decode (NULL: it can't), reads the next frames of it (fewer at its end, -1: it
-// is broken), goes to one.
+// Opens a file the OS can decode (NULL: it can't), reads the next frames of it (as many as there are at
+// once, 0: its end, -1: it is broken), goes to one.
 vsnd_file *vsnd_file_open(const char *path);
 int32_t vsnd_file_channels(vsnd_file *f);
 double vsnd_file_rate(vsnd_file *f);

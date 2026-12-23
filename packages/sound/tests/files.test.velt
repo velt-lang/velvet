@@ -1,6 +1,7 @@
 // sound: files: WAV of every kind, what the OS decodes, and tracks read while they play.
 import { tmpdir } from "velt/os";
 import { closeSync, openSync, rmSync, writeSync } from "velt/fs";
+import { exec } from "velt/process/child";
 import { Mixer, Sound, Track } from "../src/lib";
 import { jump, left, off, peak, steady, wave } from "./hear";
 import { describe, expect, it } from "velt/test";
@@ -72,9 +73,14 @@ function keep(name: string, seconds: f64, rate: f64, at: (t: f64) => f64): strin
     data.push((n & 255) as u8);
     data.push((n >> 8 & 255) as u8);
   }
-  const path = `${tmpdir()}/veltui-sound-${process.pid}-${name}.wav`;
+  return save(`${name}.wav`, file(1, 16, 1, rate as i64, data));
+}
+
+/** A file of `data` in the temporary folder: its path. */
+function save(name: string, data: u8[]): string {
+  const path = `${tmpdir()}/veltui-sound-${process.pid}-${name}`;
   const fd = openSync(path, "w");
-  writeSync(fd, file(1, 16, 1, rate as i64, data));
+  writeSync(fd, data);
   closeSync(fd);
   return path;
 }
@@ -115,6 +121,7 @@ describe("a WAV file", () => {
       [word("hello"), "not a WAV"],
       [file(2, 4, 1, 48000, [0, 0]), "format 2"],
       [file(1, 16, 0, 48000, [0, 0]), "0 channels"],
+      [file(1, 16, 1, 768001, [0, 0]), "768001 a second"],
       [file(1, 16, 1, 48000, [0, 0]).slice(0, 40), "without samples"],
       [[...word("RIFF"), ...bytes(0, 4), ...word("WAVEdata"), ...bytes(2, 4), 0, 0], "nothing"],
     ];
@@ -123,6 +130,36 @@ describe("a WAV file", () => {
         Sound.wave(b);
       }).toThrow(why);
     }
+  });
+});
+
+describe("a file", () => {
+  it("may have much before its samples", async () => {
+    const parts = [...word("JUNK"), ...bytes(70000, 4), ...new Array<u8>(70000).fill(0)];
+    const path = save("junk.wav", file(1, 16, 1, 48000, [0, 0x40, 0, 0xc0], { parts }));
+    const sound = await Sound.load(path);
+    expect(`${sound.frames} ${new Track(path).duration * 48000.0}`).toBe("2 2");
+    expect(heard(sound, 1)).toBe(((0.5 * HALF).toFixed(4) + " ").repeat(2).trim());
+    rmSync(path);
+  });
+
+  it("whose rate makes no sense is an error", () => {
+    // Apple's own format, which says its rate as a double; with the highest bytes first.
+    const big = (n: i64, count: i64) => bytes(n, count).toReversed();
+    const caf = (rate: i64) => [
+      ...[...word("caff"), ...big(1, 2), ...big(0, 2)],
+      ...[...word("desc"), ...big(32, 8), ...big(rate, 8), ...word("lpcm"), ...big(0, 4)],
+      ...[...big(2, 4), ...big(1, 4), ...big(1, 4), ...big(16, 4)],
+      ...[...word("data"), ...big(204, 8), ...big(0, 4), ...new Array<u8>(200).fill(16)],
+    ];
+    const good = save("good.caf", caf(0x40e7700000000000));
+    expect(new Track(good).rate).toBe(48000.0);
+    const bad = save("bad.caf", caf(0));
+    expect(() => {
+      new Track(bad);
+    }).toThrow("bad.caf");
+    rmSync(good);
+    rmSync(bad);
   });
 });
 
@@ -185,6 +222,50 @@ describe("a track", () => {
     const [both, one] = [mixer.mix(48000), alone.mix(48000)];
     expect(off(both, (i) => one[i] as f64) < 1e-5).toBe(true);
     rmSync(path);
+  });
+
+  it("of any rate plays to its end", () => {
+    for (const rate of [4000.0, 8000.0, 11025.0]) {
+      const path = keep("low", 3.0, rate, (t) => Math.sin(t * 1000.0) * 0.5);
+      const mixer = new Mixer();
+      const voice = mixer.play(new Track(path));
+      for (let second = 0; second < 3; second++) {
+        expect(peak(mixer.mix(47000)) > 0.3).toBe(true);
+      }
+      mixer.mix(6000);
+      expect(`${voice.playing} ${mixer.starved}`).toBe("false 0");
+      rmSync(path);
+    }
+  });
+
+  it("whose file is another by the time it is played ends", () => {
+    const two = new Array<u8>(4 * 48000).fill(32);
+    for (const [channels, rate] of [
+      [1, 48000],
+      [2, 44100],
+    ] as [i64, i64][]) {
+      const track = new Track(save("other.wav", file(1, 16, 2, 48000, two)));
+      save("other.wav", file(1, 16, channels, rate, two));
+      const mixer = new Mixer();
+      const voice = mixer.play(track, { loop: true });
+      expect(peak(mixer.mix(9000))).toBe(0.0);
+      expect(voice.playing).toBe(false);
+      rmSync(track.path);
+    }
+  });
+
+  it("begun beyond its loop goes round in it", () => {
+    const path = keep("beyond", 1.0, 48000.0, (t) => t < 0.5 ? 0.25 : 0.75);
+    const mixer = new Mixer();
+    mixer.play(new Track(path), { loop: { from: 0.1, to: 0.4 }, from: 0.6 });
+    const out = left(mixer.mix(48000));
+    expect(off(out, () => 0.25 * HALF, 256) < 1e-4).toBe(true);
+    rmSync(path);
+  });
+
+  it("doesn't keep a program that is done from ending", async () => {
+    const ran = await exec("velt", ["run", "tests/exits.velt"]);
+    expect(`${ran.code} ${ran.stdout.trim()}`).toBe("0 plays: true");
   });
 
   it("goes round without a seam, also in a part", () => {

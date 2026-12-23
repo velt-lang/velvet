@@ -1,10 +1,15 @@
 // The game's side of the mixer: what may allocate, free and wait. Its threads take turns at the gate; the
 // audio thread never comes near it.
 #include <math.h>
-#include <sched.h>
 #include <stdlib.h>
 
 #include "mixer.h"
+
+// Loud beyond all measure is as good as this: the mix of all voices at their loudest stays a number.
+static float clean(float s) {
+  const float MOST = 1e6f;
+  return isfinite(s) ? fmaxf(-MOST, fminf(MOST, s)) : 0;
+}
 
 vsnd_data *vsnd_data_new(const float *samples, int64_t frames, int32_t channels, double rate) {
   vsnd_data *d = malloc(sizeof *d + sizeof(float) * (size_t)(frames * channels));
@@ -16,7 +21,7 @@ vsnd_data *vsnd_data_new(const float *samples, int64_t frames, int32_t channels,
   d->rate = rate;
   d->frames = frames;
   for (int64_t i = 0; i < frames * channels; i++) {
-    d->samples[i] = isfinite(samples[i]) ? samples[i] : 0;
+    d->samples[i] = clean(samples[i]);
   }
   return d;
 }
@@ -27,7 +32,7 @@ void vsnd_data_free(vsnd_data *d) {
 }
 
 vsnd_stream *vsnd_stream_new(int32_t channels, double rate) {
-  int64_t size = 1024;
+  int64_t size = 16384;
   while (size < rate) {
     size *= 2;
   }
@@ -52,8 +57,7 @@ int64_t vsnd_stream_room(vsnd_stream *s) {
 void vsnd_stream_write(vsnd_stream *s, const float *samples, int64_t frames) {
   int64_t at = atomic_load_explicit(&s->written, memory_order_relaxed);
   for (int64_t i = 0; i < frames * s->channels; i++) {
-    s->samples[(at * s->channels + i) & (s->size * s->channels - 1)] =
-        isfinite(samples[i]) ? samples[i] : 0;
+    s->samples[(at * s->channels + i) & (s->size * s->channels - 1)] = clean(samples[i]);
   }
   atomic_store_explicit(&s->written, at + frames, memory_order_release);
 }
@@ -109,7 +113,7 @@ void vsnd_unpack(const uint8_t *bytes, int32_t kind, int32_t channels, int64_t f
 
 static void enter(vsnd_mixer *m) {
   while (atomic_flag_test_and_set_explicit(&m->gate, memory_order_acquire)) {
-    sched_yield();
+    vsnd_yield();
   }
 }
 static void leave(vsnd_mixer *m) { atomic_flag_clear_explicit(&m->gate, memory_order_release); }
@@ -130,6 +134,7 @@ vsnd_mixer *vsnd_mixer_new(int32_t voices) {
   if (!m) {
     return NULL;
   }
+  atomic_init(&m->users, 1);
   m->count = voices;
   m->need = m->limit = 1;
   put(&m->ear[5], -1); // looks along -z, x to the right
@@ -148,7 +153,6 @@ static void clear(voice *v) {
     vsnd_data_free(v->data);
   }
   if (v->stream) {
-    atomic_store_explicit(&v->stream->over, 1, memory_order_release);
     vsnd_stream_free(v->stream);
   }
   v->data = NULL;
@@ -156,35 +160,57 @@ static void clear(voice *v) {
   atomic_store_explicit(&v->state, FREE, memory_order_relaxed);
 }
 
-void vsnd_mixer_free(vsnd_mixer *m) {
-  vsnd_stop_output(m);
+void vsnd_mixer_drop(vsnd_mixer *m) {
+  if (atomic_fetch_sub(&m->users, 1) != 1) {
+    return;
+  }
   for (int i = 0; i < m->count; i++) {
     clear(&m->voices[i]);
   }
   free(m);
 }
+void vsnd_mixer_free(vsnd_mixer *m) {
+  vsnd_stop_output(m);
+  // An output may still be closing: who plays a stream must hear of it now.
+  for (int i = 0; i < m->count; i++) {
+    if (m->voices[i].stream) {
+      atomic_store_explicit(&m->voices[i].stream->over, 1, memory_order_release);
+    }
+  }
+  vsnd_mixer_drop(m);
+}
 
-void vsnd_start_output(vsnd_mixer *m, int32_t silent) {
+void vsnd_start_output(vsnd_mixer *m, int32_t silent, double opening) {
   if (!m->output) {
-    m->output = vsnd_output_open(m, silent);
+    atomic_fetch_add(&m->users, 1);
+    m->output = vsnd_output_open(m, atomic_load(&m->turn), silent, opening);
+    if (!m->output) {
+      vsnd_mixer_drop(m);
+    }
   }
 }
 void vsnd_stop_output(vsnd_mixer *m) {
   if (m->output) {
+    atomic_fetch_add(&m->turn, 1);
+    // The block that is being mixed is the last.
+    while (atomic_flag_test_and_set_explicit(&m->busy, memory_order_acquire)) {
+      vsnd_yield();
+    }
+    atomic_flag_clear_explicit(&m->busy, memory_order_release);
     vsnd_output_close(m->output);
     m->output = NULL;
   }
 }
 int32_t vsnd_heard(vsnd_mixer *m) { return m->output && vsnd_output_heard(m->output); }
-void vsnd_test_break(vsnd_mixer *m, int32_t refusals) {
+void vsnd_test_break(vsnd_mixer *m, int32_t refusals, int32_t deaf) {
   if (m->output) {
-    vsnd_output_break(m->output, refusals);
+    vsnd_output_break(m->output, refusals, deaf);
   }
 }
 
 void vsnd_mix(vsnd_mixer *m, float *out, int64_t frames) {
-  while (!vsnd_mix_live(m, out, frames)) {
-    sched_yield();
+  while (!vsnd_mix_live(m, atomic_load(&m->turn), out, frames)) {
+    vsnd_yield();
   }
 }
 int64_t vsnd_time(vsnd_mixer *m) { return atomic_load_explicit(&m->time, memory_order_relaxed); }
@@ -250,11 +276,12 @@ int64_t vsnd_play(vsnd_mixer *m, vsnd_data *d, vsnd_stream *s, const vsnd_how *h
   v->near = (float)how->near;
   v->far = (float)how->far;
   v->place = how->from * ((int64_t)1 << 32);
-  v->base = 0;
+  v->base = v->step = 0;
   v->begun = v->looped = 0;
   // Begun in its middle a sound jumps from silence into a wave: that is a click.
   v->rise = how->fade > 0 ? (float)how->fade : 0.002f;
-  v->run = how->fade > 0 || how->from > 0 ? 0 : 1;
+  v->come = how->fade > 0 || how->from > 0 ? 0 : 1;
+  v->run = 1;
   int64_t name = ((int64_t)v->turn << 32) | slot;
   atomic_store_explicit(&v->state, READY, memory_order_release);
   leave(m);

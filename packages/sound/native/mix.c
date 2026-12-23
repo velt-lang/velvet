@@ -187,7 +187,7 @@ static void play(vsnd_mixer *m, voice *v) {
     }
     skip = v->start > m->clock ? (int)(v->start - m->clock) : 0;
   }
-  const int64_t step = (int64_t)((double)get(&v->pitch) * v->rate / VSND_RATE * (double)ONE);
+  int64_t step = (int64_t)((double)get(&v->pitch) * v->rate / VSND_RATE * (double)ONE);
   // How far the sound goes: known, or as far as it was written.
   int64_t frames = v->frames;
   int hungry = 0;
@@ -199,9 +199,13 @@ static void play(vsnd_mixer *m, voice *v) {
       v->base += far;
     }
     frames = atomic_load_explicit(&v->stream->written, memory_order_acquire) - v->base;
-    // Two blocks' worth, so that there is one to go down in.
-    hungry = all < 0 && frames - (v->place >> 32) < ((step * VSND_BLOCK) >> 32) * 2 + 8;
+    // Less than three blocks' worth: it goes down in two, and the last block saw that there were three.
+    hungry = all < 0 && frames - (v->place >> 32) < ((step * VSND_BLOCK) >> 32) * 3 + 8;
+    if (hungry && v->begun && v->step < step) {
+      step = v->step; // so there were, at the pitch it had: the new one waits
+    }
   }
+  v->step = step;
   const group *g = &m->groups[v->group];
   const int held = hungry || atomic_load_explicit(&v->paused, memory_order_relaxed) ||
                    atomic_load_explicit(&g->paused, memory_order_relaxed) ||
@@ -209,19 +213,17 @@ static void play(vsnd_mixer *m, voice *v) {
   if (!v->begun && held) {
     return; // it begins when it may, at its full volume
   }
-  const float run = v->run;
+  const float run = v->run, come = v->come;
   if (stop >= 0) {
-    v->run = fmaxf(0, run - part(stop));
+    v->run = fmaxf(0, run - (hungry ? fmaxf(part(QUICK), part(stop)) : part(stop)));
   } else if (held) {
     v->run = fmaxf(0, run - part(QUICK));
     if (hungry && run > 0 && v->run == 0) {
       atomic_fetch_add_explicit(&m->starved, 1, memory_order_relaxed);
     }
   } else {
-    v->run = fminf(1, run + part(v->rise));
-    if (v->run == 1) {
-      v->rise = QUICK;
-    }
+    v->run = fminf(1, run + part(QUICK));
+    v->come = fminf(1, come + part(v->rise));
   }
   if (run == 0 && v->run == 0) {
     if (stop >= 0) {
@@ -238,9 +240,9 @@ static void play(vsnd_mixer *m, voice *v) {
   for (int i = 0; i < ways; i++) {
     float d = want[i] - v->way[i];
     v->way[i] = !v->begun || fabsf(d) < 1e-4f ? want[i] : v->way[i] + d * MOVE;
-    gain[i] = v->way[i] * level * v->run * g->now * m->all.now;
+    gain[i] = v->way[i] * level * v->come * v->run * g->now * m->all.now;
     if (!v->begun) {
-      v->gain[i] = v->way[i] * level * run * g->before * m->all.before;
+      v->gain[i] = v->way[i] * level * come * run * g->before * m->all.before;
     }
     heard = fmaxf(heard, fmaxf(fabsf(gain[i]), fabsf(v->gain[i])));
   }
@@ -352,12 +354,18 @@ static void mix(vsnd_mixer *m, float *out, int64_t frames) {
   atomic_fetch_add_explicit(&m->time, frames, memory_order_relaxed);
 }
 
-int32_t vsnd_mix_live(vsnd_mixer *m, float *out, int64_t frames) {
-  if (atomic_flag_test_and_set_explicit(&m->busy, memory_order_acquire)) {
-    memset(out, 0, sizeof *out * 2 * frames);
-    return 0;
+int32_t vsnd_mix_live(vsnd_mixer *m, int32_t turn, float *out, int64_t frames) {
+  int32_t mixed = 0;
+  if (!atomic_flag_test_and_set_explicit(&m->busy, memory_order_acquire)) {
+    // Looked at with `busy` taken: who raises the turn and then sees `busy` free knows that we are done.
+    mixed = atomic_load_explicit(&m->turn, memory_order_relaxed) == turn;
+    if (mixed) {
+      mix(m, out, frames);
+    }
+    atomic_flag_clear_explicit(&m->busy, memory_order_release);
   }
-  mix(m, out, frames);
-  atomic_flag_clear_explicit(&m->busy, memory_order_release);
-  return 1;
+  if (!mixed) {
+    memset(out, 0, sizeof *out * 2 * frames);
+  }
+  return mixed;
 }
