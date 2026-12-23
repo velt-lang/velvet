@@ -58,7 +58,8 @@ static HRESULT STDMETHODCALLTYPE leave(IDropTarget *t) {
   return tell((target *)t, VUI_DROP_LEAVE, (POINTL){0, 0}, NULL, &none);
 }
 
-// Their paths, each ended by \n, which no name has on Windows; from malloc.
+// Their paths, each ended by \n, which no name has on Windows; from malloc. Without those that UTF-8 can't say: Windows
+// takes half a character in a name.
 static char *paths_of(HDROP files) {
   UINT n = DragQueryFileW(files, 0xFFFFFFFF, NULL, 0);
   size_t room = 1, used = 0;
@@ -66,7 +67,7 @@ static char *paths_of(HDROP files) {
   wchar_t *all = calloc(room, sizeof *all);
   for (UINT i = 0; i < n; i++) {
     UINT one = DragQueryFileW(files, i, all + used, (UINT)(room - used));
-    if (!one) continue;
+    if (!one || !WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, all + used, (int)one, NULL, 0, NULL, NULL)) continue;
     used += one;
     all[used++] = '\n';
   }

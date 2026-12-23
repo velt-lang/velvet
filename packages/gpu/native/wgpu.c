@@ -1163,9 +1163,13 @@ static int offers(WGPUSurface s, WGPUCompositeAlphaMode mode) {
 }
 static int32_t size_window(vgpu_surface *s, int32_t width, int32_t height, int32_t format, int32_t vsync,
                            int32_t latency, int32_t clear) {
-  if (!s->surface || (s->generation && (s->generation != generation || s->clear != clear))) {
-    // It still has the lost device, and perhaps a frame of it; or images that were made with an alpha, or without: on
-    // Windows wgpu only sizes the ones there are.
+  if (s->surface && s->generation == generation && s->clear != clear) {
+    // Its images were made with an alpha, or without: on Windows wgpu only sizes the ones there are.
+    surface_release(s);
+    s->surface = NULL;
+  }
+  if (!s->surface || (s->generation && s->generation != generation)) {
+    // It still has the lost device, and perhaps a frame of it.
     if (s->surface && vgpu_os_one_surface()) {
       surface_release(s);
       s->surface = NULL;

@@ -154,7 +154,7 @@ static void the_files(void) {
   IDropTarget *t = vui_win_of(w)->target;
   HOLDS(t && RegisterDragDrop(hwnd, t) == DRAGDROP_E_ALREADYREGISTERED);
   if (!t) return;
-  static const wchar_t TWO[] = L"C:\\caf\u00e9\\a b.png\0D:\\\u65e5\u672c.txt\0";
+  static const wchar_t TWO[] = L"C:\\caf\u00e9\\a b.png\0C:\\\xD83D.png\0D:\\\u65e5\u672c.txt\0";
   dragged = TWO;
   dragged_size = sizeof TWO;
   IDropTarget_DragEnter(t, &object, MK_LBUTTON, at(150, 100), &effect);
