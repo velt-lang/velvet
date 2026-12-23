@@ -5,9 +5,11 @@
 
 It fetches what it needs (about 75 MB a person) from a fixed version of the library. In the files it makes: metres, y up,
 looking towards -z; 22 bones by name, whose axes are the world's in the pose the person was made in; the movements
-"walk <metres a second>" and "stand"; for those with an umbrella a node "umbrella" in the fist, y along the pole.
+"walk <metres a second>", "stand", "start" and two times "stop <seconds of the walk at which it leaves it>", with
+the way these cover as the movement of a node "way"; for those with an umbrella a node "umbrella" in the fist, y along the pole.
 """
 
+import copy
 import io
 import json
 import math
@@ -118,9 +120,12 @@ class Person:
 
 
 class Movement:
-    """By key: every bone's turn against the pose the person was made in, and where the hips are. It goes on the spot."""
+    """
+    By key: every bone's turn against the pose the person was made in, and where the hips are. It goes on the spot, and
+    begins again after its end; with `once` it is left as it was recorded, from the place where the hips are first.
+    """
 
-    def __init__(self, path, person, goes):
+    def __init__(self, path, person, goes, once=False):
         scene, bind = Scene(path), person.bind
         times = max((c[0] for c in scene.curves.values()), key=len)
         self.turns, self.hips = np.zeros((len(times), len(BONES), 4)), np.zeros((len(times), 3))
@@ -132,7 +137,11 @@ class Movement:
             for j, (_, u) in enumerate(BONES):
                 self.turns[i, j] = quaternion(world[j] if u < 0 else world[u].T @ world[j])
             self.hips[i] = FLIP @ now["Pelvis"][1] * METRE * size
-        self.times = times - times[0]
+        self.times, self.way = times - times[0], np.zeros(len(times))
+        if once:
+            self.hips -= self.hips[0] * [1, 0, 1]
+            self.smooth()
+            return
         part = self.times / self.times[-1]
         way = (self.hips[-1] - self.hips[0]) * [1, 0, 1]
         self.speed = -way[2] / self.times[-1] if goes else 0.0
@@ -151,6 +160,17 @@ class Movement:
         for i in range(1, len(self.turns)):
             self.turns[i][(self.turns[i] * self.turns[i - 1]).sum(1) < 0] *= -1
 
+    def at(self, t):
+        """Turns and hips at a time, of one that begins again after its end."""
+        t = t % self.times[-1]
+        i = min(int(np.searchsorted(self.times, t, "right")) - 1, len(self.times) - 2)
+        k = (t - self.times[i]) / (self.times[i + 1] - self.times[i])
+        return between(self.turns[i], self.turns[i + 1], k), self.hips[i] * (1 - k) + self.hips[i + 1] * k
+
+    def feet(self, offsets):
+        """Where the toes are, by key and side, against the place where the person is."""
+        return np.array([[self.pose(i, offsets)[1][AT[s + " Toe0"]] for s in "LR"] for i in range(len(self.times))])
+
     def pose(self, i, offsets):
         turns, places = [], []
         for j, (_, u) in enumerate(BONES):
@@ -158,6 +178,17 @@ class Movement:
             turns.append(r if u < 0 else turns[u] @ r)
             places.append(self.hips[i] if u < 0 else places[u] + turns[u] @ offsets[j])
         return turns, places
+
+
+def between(a, b, k):
+    b = np.where((a * b).sum(-1, keepdims=True) < 0, -b, b)
+    q = a * (1 - k) + b * k
+    return q / np.linalg.norm(q, axis=-1, keepdims=True)
+
+
+def soft(t):
+    t = min(max(t, 0.0), 1.0)
+    return t * t * (3 - 2 * t)
 
 
 def share(q, k):
@@ -223,6 +254,176 @@ def plant(walk, person):
             bend(walk, i, AT[side + " Thigh"], moves[i, s], offsets)
     walk.turns[-1] = walk.turns[0]
     walk.smooth()
+
+
+def standing(m, person):
+    """Which feet are down, by key and side: low, and not moving over the ground."""
+    toes = m.feet(person.offsets) - np.outer(m.way, [0, 0, 1])[:, None]
+    speeds = np.gradient(toes, m.times[1], axis=0)
+    return (toes[..., 1] < toes[..., 1].min(0) + 0.02) & (np.hypot(speeds[..., 0], speeds[..., 2]) < 0.35)
+
+
+def pin(m, person, down, first, last):
+    """The feet of a start or a stop that are `down` stand still; `first`, `last`: where, against the place then."""
+    n = len(m.times)
+    toes = m.feet(person.offsets) - np.outer(m.way, [0, 0, 1])[:, None]
+    moves = np.zeros((n, 2, 3))
+    for s in range(2):
+        runs, i = [], 0
+        while i < n:
+            if down[i, s]:
+                k = i
+                while k + 1 < n and down[k + 1, s]:
+                    k += 1
+                if k - i >= 2:
+                    runs.append((i, k))
+                i = k
+            i += 1
+        gone = lambda i: np.array([0, 0, m.way[i]])
+        for a, b in runs:
+            goal = toes[a : b + 1, s].mean(0)
+            if a == 0:
+                goal = first[s] - gone(0)
+            elif b == n - 1:
+                goal = last[s] - gone(n - 1)
+            goal[1] = person.joints[AT["LR"[s] + " Toe0"]][1]
+            moves[a : b + 1, s] = goal - toes[a : b + 1, s]
+        # In the air it goes over from the one to the other, and at an end to what comes there.
+        stays = [(a, b, None) for a, b in runs]
+        if not runs or runs[0][0] > 0:
+            stays.insert(0, (-1, -1, first[s] - gone(0) - toes[0, s]))
+        if not runs or runs[-1][1] < n - 1:
+            stays.append((n, n, last[s] - gone(n - 1) - toes[-1, s]))
+        for (_, b, u), (a, _, v) in zip(stays, stays[1:]):
+            u = moves[b, s].copy() if u is None else u
+            v = moves[a, s].copy() if v is None else v
+            for i in range(b + 1, a):
+                t = soft((i - max(b, 0)) / (min(a, n - 1) - max(b, 0)))
+                moves[i, s] = u * (1 - t) + v * t
+            # One that goes somewhere is lifted, however low it was recorded.
+            goes = toes[:, s] + moves[:, s]
+            off = lambda i, k: math.hypot(*(goes[i] - goes[min(max(k, 0), n - 1)])[[0, 2]])
+            for i in range(max(b, 0) + 1, min(a, n)):
+                over = 0.02 * soft(min(off(i, b), off(i, a)) / 0.05)
+                least = person.joints[AT["LR"[s] + " Toe0"]][1] + over
+                moves[i, s, 1] += max(0.0, least - goes[i, 1])
+    for i in range(n):
+        for s, side in enumerate("LR"):
+            bend(m, i, AT[side + " Thigh"], moves[i, s], person.offsets)
+    m.smooth()
+
+
+def join(way, times, where, value, slope):
+    """Changes the way within 0.4 s of its beginning (`where` 0) or end (-1), so that it has that value and speed there."""
+    long = min(0.4, times[-1] * 0.5)
+    d, e = value - way[where], (slope - np.gradient(way, times)[where]) * long * (1 if where == -1 else -1)
+    for i, t in enumerate(times):
+        x = 1 - (t if where == 0 else times[-1] - t) / long
+        if x > 0:
+            way[i] += d * x * x * (3 - 2 * x) + e * x * x * (x - 1)
+
+
+def nearest(walk, feet, person):
+    """The key of the walk whose feet are most where `feet` (two keys, one after the other) are."""
+    w, dt = walk.feet(person.offsets)[:-1], walk.times[1]
+    go = (np.roll(w, -1, 0) - np.roll(w, 1, 0)) / (2 * dt)
+    a, b = feet[0], (feet[1] - feet[0]) / dt
+    # (Against their middle: where the hips are the way sees to.)
+    flat = lambda x: x - x.mean(-2, keepdims=True) * [1, 0, 1]
+    off = np.abs(flat(w) - flat(a)).sum((1, 2)) + 0.05 * np.abs(flat(go) - flat(b)).sum((1, 2))
+    return int(off.argmin())
+
+
+def recorded(path, person, walk, stand, arm, part, cut=0):
+    """A start or a stop as fast as the walk; `part`: the keys in which it goes; the place is right under the hips."""
+    m = Movement(path, person, True, True)
+    for what in ("times", "turns", "hips", "way"):
+        setattr(m, what, getattr(m, what)[cut:])
+    m.times, m.hips = m.times - m.times[0], m.hips - m.hips[0] * [1, 0, 1]
+    for bone in arm:
+        m.turns[:, AT[bone]] = stand.turns[0, AT[bone]]
+    speed = -np.gradient(m.hips[:, 2], m.times)[part].mean()
+    m.times = m.times * min(max(speed / walk.speed, 0.75), 1.3)
+    m.way = -m.hips[:, 2]
+    m.hips[:, 2] = 0
+    return m
+
+
+def mirrored(m, stand, arm):
+    """The same with the other foot."""
+    n = copy.deepcopy(m)
+    n.hips[:, 0] *= -1
+    for j, (name, _) in enumerate(BONES):
+        other = {"L": "R", "R": "L"}.get(name[0]) if name[1] == " " else None
+        n.turns[:, AT[other + name[1:]] if other else j] = m.turns[:, j] * [1, -1, -1, 1]
+    for bone in arm:
+        n.turns[:, AT[bone]] = stand.turns[0, AT[bone]]
+    return n
+
+
+def begin_and_end(starting, stopping, cut, walk, stand, person, arm):
+    """
+    A step out of standing into the walk, and two out of the walk into standing, one with either foot. The start ends in
+    the walk's first moment, which is moved to where that fits; a stop begins at `leaves` seconds of the walk. Their ends
+    are the walk's and the standing one's own poses, so nothing has to be faded there. `cut`: keys left out of the stop.
+    """
+    start = recorded(starting, person, walk, stand, arm, slice(-10, None))
+    stop = recorded(stopping, person, walk, stand, arm, slice(0, 10), cut)
+    # Nobody stands in it for longer than it takes to come to rest.
+    speed = np.gradient(stop.way, stop.times)
+    rest = next(i for i in range(len(speed)) if (np.abs(speed[i:]) < 0.12).all())
+    for what in ("times", "turns", "hips", "way"):
+        setattr(stop, what, getattr(stop, what)[: rest + 1])
+    stops = [stop, mirrored(stop, stand, arm)]
+
+    starts = start.feet(person.offsets)
+    first = nearest(walk, starts[[-2, -1]], person)
+    for what in ("turns", "hips"):
+        a = np.roll(getattr(walk, what)[:-1], -first, 0)
+        setattr(walk, what, np.concatenate([a, a[:1]]))
+    walk.smooth()
+    steps = walk.feet(person.offsets)
+
+    # Where the place is: in the walk's moment where the walk has it from the foot that stands, at rest where it is for
+    # one who stands.
+    resting, left = stand.feet(person.offsets).mean((0, 1)), None
+    for m in stops:
+        feet, before = m.feet(person.offsets), m.way.copy()
+        m.key = nearest(walk, feet[[0, 1]], person)
+        m.leaves = m.key * walk.times[1]
+        q = int(feet[0, :, 1].argmin())
+        join(m.way, m.times, 0, m.way[0] + steps[m.key, q, 2] - feet[0, q, 2], walk.speed)
+        join(m.way, m.times, -1, m.way[-1] + resting[2] - feet[-1].mean(0)[2], 0.0)
+        m.hips[:, 2] = m.way - before
+        left = m.feet(person.offsets)[-1] if left is None else left
+    # Who stands has the feet where the first of them leaves them, and doesn't move them.
+    for s in range(2):
+        left[s, 1] = person.joints[AT["LR"[s] + " Toe0"]][1]
+    stand.hips[:, 0] += left.mean(0)[0] - resting[0]
+    for i in range(len(stand.times)):
+        now = stand.pose(i, person.offsets)[1]
+        for s, side in enumerate("LR"):
+            bend(stand, i, AT[side + " Thigh"], left[s] - now[AT[side + " Toe0"]], person.offsets)
+    stand.smooth()
+    k, before = int(starts[-1, :, 1].argmin()), start.way.copy()
+    join(start.way, start.times, 0, start.way[0] + left.mean(0)[2] - starts[0].mean(0)[2], 0.0)
+    join(start.way, start.times, -1, start.way[-1] + steps[0, k, 2] - starts[-1, k, 2], walk.speed)
+    start.hips[:, 2] = start.way - before
+
+    for m in (start, *stops):
+        # (As they were recorded: a foot that is drawn over to where another movement has it is down all the same.)
+        down = standing(m, person)
+        for i, t in enumerate(m.times):
+            back = m.times[-1] - t
+            goes = walk.at(-back) if m is start else walk.at(m.leaves + t)
+            for of, k in ((goes, back if m is start else t), (stand.at(0), t if m is start else back)):
+                k = 1 - soft(k / 0.3)
+                m.turns[i] = between(m.turns[i], of[0], k)
+                m.hips[i] = m.hips[i] * (1 - k) + of[1] * k
+        m.smooth()
+        pin(m, person, down, left if m is start else steps[m.key], steps[0] if m is start else left)
+        m.way -= m.way[0]
+    return start, stops
 
 
 def bend(walk, i, j, by, offsets):
@@ -369,7 +570,7 @@ def dress(glb, person, name, folder):
     look = glb.image(image.resize((SIDE // 2, SIDE // 2), Image.LANCZOS), clear=True)
     return [body, {
         "name": "hair",
-        "pbrMetallicRoughness": {"baseColorTexture": look, "metallicFactor": 0, "roughnessFactor": 0.6},
+        "pbrMetallicRoughness": {"baseColorTexture": look, "metallicFactor": 0, "roughnessFactor": 1},
         "alphaMode": "MASK",
         "alphaCutoff": 0.35,
         "doubleSided": True,
@@ -459,6 +660,16 @@ def convert(name, source, out):
         for bone in ("L Clavicle", "L UpperArm", "L Forearm", "L Hand"):
             walk.turns[:, AT[bone]] = stand.turns[0, AT[bone]]
     plant(walk, person)
+    start, stops = begin_and_end(
+        fetch(f"{motion}xy/{sex}_walk_start.max.fbx", moves),
+        fetch(f"{motion}xy/{sex}_walk_stop.max.fbx", moves),
+        # The men's takes a step more.
+        {"f": 0, "m": 15}[sex],
+        walk,
+        stand,
+        person,
+        ("L Clavicle", "L UpperArm", "L Forearm", "L Hand") if umbrella else (),
+    )
     # Ten keys a second are enough for somebody who stands.
     for what in ("times", "turns", "hips"):
         a = getattr(stand, what)
@@ -472,6 +683,7 @@ def convert(name, source, out):
         for j, (n, _) in enumerate(BONES)
     ]
     nodes.append({"name": "body", "mesh": 0, "skin": 0})
+    nodes.append({"name": "way"})
     if umbrella:
         at, turn = fist(person, left)
         nodes.append({"name": "umbrella", "translation": at.tolist(), "rotation": turn.tolist()})
@@ -483,17 +695,22 @@ def convert(name, source, out):
     back[:, 3, :3] = -person.joints
     skin = {"joints": list(range(len(BONES))), "inverseBindMatrices": glb.put(back.reshape(-1, 16), "MAT4")}
     animations = []
-    for what, m in ((f"walk {walk.speed:.4f}", walk), ("stand", stand)):
+    clips = {f"walk {walk.speed:.4f}": walk, "stand": stand, "start": start}
+    clips |= {f"stop {m.leaves:.4f}": m for m in stops}
+    for what, m in clips.items():
         times = glb.put(m.times[:, None], "SCALAR", limits=True)
         samplers = [{"input": times, "output": glb.put(m.hips, "VEC3")}]
         channels = [{"sampler": 0, "target": {"node": 0, "path": "translation"}}]
         for j in range(len(BONES)):
             samplers.append({"input": times, "output": glb.put(m.turns[:, j], "VEC4")})
             channels.append({"sampler": j + 1, "target": {"node": j, "path": "rotation"}})
+        if m is start or m in stops:
+            samplers.append({"input": times, "output": glb.put(np.outer(m.way, [0, 0, -1]), "VEC3")})
+            channels.append({"sampler": len(BONES) + 1, "target": {"node": len(BONES) + 1, "path": "translation"}})
         animations.append({"name": what, "samplers": samplers, "channels": channels})
     glb.save(os.path.join(out, name + ".glb"), {
         "scene": 0,
-        "scenes": [{"nodes": [0, len(BONES)]}],
+        "scenes": [{"nodes": [0, len(BONES), len(BONES) + 1]}],
         "nodes": nodes,
         "meshes": [{"primitives": parts}],
         "skins": [skin],

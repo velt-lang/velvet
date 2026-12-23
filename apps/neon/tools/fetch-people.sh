@@ -4,7 +4,7 @@
 # people/convert.py. With a file as argument that is taken in place of the download.
 set -euo pipefail
 out=$(cd "$(dirname "$0")/.." && pwd)/people
-sum=88432cf5a4c61dbded24d877b45a9aad1f9199fcf986535b0ddfd8bcbbc77c7d
+sum=1469589da80c7bb665d07fd04d5ba5d7078e43300eab753a4d0f9841bf9ceaf3
 if [ "$(cat "$out/SUM" 2>/dev/null)" = "$sum" ]; then exit 0; fi
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 if [ $# -gt 0 ]; then

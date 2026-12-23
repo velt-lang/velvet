@@ -22,6 +22,7 @@ import { Kit, Lamp } from "./kit";
 import { Mould } from "./mould";
 import { COATS, DOMES, HAIR, SKINS, umbrella } from "./people";
 import { Shine } from "./shine";
+import { Doing, Steps } from "./steps";
 import { Drive } from "./stir";
 import { KERB } from "./street";
 
@@ -84,7 +85,8 @@ const EDGE = 1.1;
 
 /** One of the city's own figures. */
 function own(model: Model, clips: [string, string]): Cast {
-  return { name: "", model, clips, pace: PACE, bones: 14, head: Bone.Head as i64, under: [] };
+  const head = Bone.Head as i64;
+  return { name: "", model, clips, pace: PACE, bones: 14, head, under: [], start: null, stops: [] };
 }
 
 export class Person {
@@ -107,6 +109,8 @@ export class Person {
   /** Which end of it they go to. */
   to: i64 = 0;
   walks: bool = false;
+  /** Those from files go step by step. */
+  steps: Steps | null = null;
   /** Where the head is turned to, against the body: to a side, up. */
   look: [f64, f64] = [0.0, 0.0];
   due: f64 = 0.0;
@@ -232,7 +236,12 @@ export class Life {
       p.speed = ahead * cruise;
       p.yaw = Math.atan2(-ahead.x, -ahead.z);
       p.walks = true;
-      p.animator.play(p.clips[0], { from: c.number(0.0, 1.0) });
+      const from = c.number(0.0, 1.0);
+      if (cast.start === null) {
+        p.animator.play(p.clips[0], { from });
+      } else {
+        p.steps = new Steps(cast, p.animator, size, cruise, from);
+      }
       if (holds) {
         // (Those from files are not made for a lamp a hand before their face.)
         const glows = c.happens(0.2) && who === null;
@@ -423,7 +432,11 @@ export class Life {
     const fast = Math.hypot(wanted.x, wanted.z);
     const most = p.cruise * 1.25;
     wanted = fast > most ? wanted * (most / fast) : wanted;
-    p.speed = p.speed + (wanted - p.speed) * (1.0 - Math.exp(-seconds * 3.5));
+    if (p.steps === null) {
+      p.speed = p.speed + (wanted - p.speed) * (1.0 - Math.exp(-seconds * 3.5));
+    } else {
+      p.speed = this.#stride(p, seconds, wanted, along, from, car);
+    }
     let [x, z] = [p.at.x + p.speed.x * seconds, p.at.z + p.speed.z * seconds];
     // Nobody is pushed off the pavement.
     const side = (x - from[0]) * right.x + (z - from[1]) * right.z;
@@ -440,6 +453,9 @@ export class Life {
     p.at = vec3(x, p.at.y + (high - p.at.y) * (1.0 - Math.exp(-seconds * 12.0)), z);
     if (seconds > 0.0) {
       p.speed = moved;
+    }
+    if (p.steps !== null) {
+      return;
     }
     const now = Math.hypot(p.speed.x, p.speed.z);
     if (now > 0.15) {
@@ -459,6 +475,51 @@ export class Life {
         c.speed = Math.max(ahead, 0.3) / (p.cast.pace * p.size);
       }
     }
+  }
+
+  /** How fast, and where to, somebody goes who does it step by step: only ahead, and round a bend. */
+  #stride(
+    p: Person,
+    seconds: f64,
+    wanted: Vec3,
+    along: Vec3,
+    from: [f64, f64],
+    car: Drive | null,
+  ): Vec3 {
+    const steps = p.steps;
+    if (steps === null) {
+      return p.speed;
+    }
+    const fast = Math.hypot(wanted.x, wanted.z);
+    const bend = fast > 0.05 ? angle(Math.atan2(-wanted.x, -wanted.z) - p.yaw) : 0.0;
+    p.yaw += steps.turn(seconds, bend);
+    let ahead = fast * Math.max(Math.cos(bend), 0.5);
+    // Before a crossing they stand still in time when a car comes, a step from the kerb.
+    let [halt, now] = [false, false];
+    const kerb = Math.abs(p.at.z) - 3.55;
+    if (
+      car !== null &&
+      Math.abs(along.z) > 0.9 &&
+      p.at.z * along.z < 0.0 &&
+      kerb > -0.05 &&
+      kerb < 1.7 &&
+      Math.abs(p.at.x) < 5.8 &&
+      car.comes(from[0])
+    ) {
+      halt = true;
+      // A step into standing takes them 0.7 m, and there may be half a one before it.
+      now = kerb < 0.45 && steps.doing === Doing.Walks;
+    }
+    // A step into standing goes straight on: not over the edge of the pavement, so they come back from there first.
+    const right = vec3(-along.z, 0.0, along.x);
+    const off = vec3(p.at.x - from[0], 0.0, p.at.z - from[1]).dot(right);
+    const end = off + vec3(-Math.sin(p.yaw), 0.0, -Math.cos(p.yaw)).dot(right) * 0.75;
+    if (steps.doing === Doing.Walks && !now && Math.abs(end) > 0.93) {
+      halt = false;
+      ahead = Math.max(ahead, p.cruise * 0.45);
+    }
+    const gone = steps.go(seconds, now ? 0.0 : ahead, halt, now) / Math.max(seconds, 1e-4);
+    return vec3(-Math.sin(p.yaw) * gone, 0.0, -Math.cos(p.yaw) * gone);
   }
 
   /** At an end: any other way from there, or back where there is none. */
