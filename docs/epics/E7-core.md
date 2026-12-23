@@ -119,7 +119,8 @@ reached and used by keyboard, and motion never stutters.
 - **Pasting asks and gets an answer later**; that is dropped when anything was typed or moved in between.
 - **`type="password"`** shows a dot for each letter. It can be selected and pasted into, not copied or cut, and what Control-K
   took there no other field can bring back. It is all one word, so that no jump tells where a space is. Input methods are
-  told where the caret is, and none of the text. The program shows it by `type="text"`.
+  told where the caret is, and none of the text. The program shows it by `type="text"`. Its
+  `Says.secret` is for what reads the screen aloud: how many letters there are may be told, never which.
 - **For later: a secure flag in `setTextInput`**, for such a field while it has the focus and no longer. Without it an
   input method sees what is composed with it, may show that in its list and may learn it, and on a Mac other programs
   can read the keys. On macOS `EnableSecureEventInput`, and its end when the focus goes; on Windows an input scope for
