@@ -80,6 +80,7 @@ typedef struct vgpu_pass_desc {
   double depth_value;
   int32_t clear_stencil; // of a depth texture that has one
   uint32_t stencil_value;
+  int32_t drop_depth;    // 1: nobody needs `depth`, or its stencil, after the pass
 } vgpu_pass_desc;
 
 typedef struct vgpu_pass_target {
@@ -120,6 +121,7 @@ int32_t vgpu_timed(double *into);
 const char *vgpu_timed_name(void); // of the pass `vgpu_timed` gave last
 int64_t vgpu_timed_submit(void);   // and which submit it was in, as `vgpu_submits` counts them
 int64_t vgpu_submits(void);        // submits so far
+int64_t vgpu_unsent(void);        // about how many bytes were made or written since the last one, and are kept until then
 int64_t vgpu_untimed(void);        // passes so far that should have been timed and never will be told of
 int64_t vgpu_answered(void);       // the last submit of which, and of all before it, nothing more will be told
 
@@ -191,10 +193,12 @@ void vgpu_bindings_free(vgpu_bindings *b);
 // A window's surface: `handle` is what the platform package's `vui_window_surface` gives, the CAMetalLayer on macOS.
 // An odd handle is a ghost's, a window that only tests have: the address of an int32_t, plus 1, that isn't 0 while the
 // ghost is shown and is never given back, so the surface may outlive the ghost. It is drawn into a texture.
-// `latency`: frames in flight, 1 to 3.
+// `latency`: frames in flight, 1 to 3. `clear`: what is behind the window shows where a frame isn't opaque (its colours are
+// premultiplied); an error where this window can't. A ghost takes both. (On X11 a window that has an
+// alpha shows it without `clear` too.)
 vgpu_surface *vgpu_surface_new(void *handle);
 int32_t vgpu_surface_configure(vgpu_surface *s, int32_t width, int32_t height, int32_t format, int32_t vsync,
-                               int32_t latency);
+                               int32_t latency, int32_t clear);
 // The frame's texture, never by `vgpu_texture_free` but by `vgpu_surface_present`; NULL: skip this frame (configure again).
 // Again before it was presented: the same one.
 vgpu_texture *vgpu_surface_acquire(vgpu_surface *s);
@@ -230,6 +234,7 @@ int32_t vgpu_recording(void); // a number of what is recorded and not submitted 
 // Test support: a layer of no window, and whether a layer stops waiting for a drawable at some time (-1: not known).
 void *vgpu_test_layer(void);
 int32_t vgpu_test_gives_up(void *layer);
+int32_t vgpu_test_opaque(void *layer); // whether it hides what is behind it (-1: not known)
 int32_t vgpu_test_remove(void); // the system takes the device away; 0: that can't be asked of it here
 // Test support: a ghost's handle, or with one that number of it; and what was drawn into its surface last (NULL: nothing).
 void *vgpu_test_ghost(void *handle, int32_t shown);
