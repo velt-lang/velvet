@@ -1,0 +1,297 @@
+// media (internal): `decodeJpeg`, a JPEG's pixels, for the systems whose own decoder isn't used: baseline and
+// progressive, grey and in colour, however few pixels the colours have. The same numbers as libjpeg-turbo gives.
+
+import { Decoded } from "../decoded";
+import { checkSize } from "../size";
+import { damaged } from "../why";
+import { Bits, Codes } from "./bits";
+import { colors, Plane } from "./plane";
+import { Scan } from "./scan";
+
+/** More scans than any program writes: each may be some bytes, and costs a look at every block. */
+const SCANS: i64 = 100;
+
+/** What the file said so far. */
+class Said {
+  width: i64 = 0;
+  height: i64 = 0;
+  progressive: bool = false;
+  planes: Plane[] = [];
+  /** Units of 8 by 8 pixels times the most blocks a colour has in one. */
+  units: [i64, i64] = [0, 0];
+  codes: (Codes | null)[] = [null, null, null, null, null, null, null, null];
+  steps: i32[][] = [[], [], [], []];
+  restart: i64 = 0;
+  /** What an Adobe part says of the colours; -1: there was none. */
+  adobe: i32 = -1;
+  /** All blocks are in one scan. */
+  whole: bool = false;
+  scans: i64 = 0;
+}
+
+/** The place in a block's rows of each number, in the file's order: in stripes from corner to corner. */
+function stripes(): i64[] {
+  const out: i64[] = [];
+  for (let sum: i64 = 0; sum < 15; sum++) {
+    for (let i: i64 = 0; i <= sum; i++) {
+      const [x, y] = sum % 2 === 0 ? [i, sum - i] : [sum - i, i];
+      if (x < 8 && y < 8) {
+        out.push(y * 8 + x);
+      }
+    }
+  }
+  return out;
+}
+
+/** The pixels of a JPEG, whose first bytes were looked at. Throws "media: …" when it is damaged, too large or no such. */
+export function decodeJpeg(file: readonly u8[]): Decoded {
+  const said = new Said();
+  const order = stripes();
+  const bits = new Bits(file, 2);
+  const n = file.length as i64;
+  for (;;) {
+    const mark = bits.marker();
+    if (mark === 0 || mark === 0xd9) {
+      break;
+    }
+    bits.at += 2;
+    if (mark === 0x01 || (mark >= 0xd0 && mark <= 0xd8)) {
+      continue; // nothing follows these
+    }
+    const from = bits.at + 2;
+    const end = from <= n ? bits.at + two(file, bits.at) : 0;
+    if (end < from || end > n) {
+      throw damaged();
+    }
+    if (mark === 0xdb) {
+      readSteps(said, file, from, end, order);
+    } else if (mark === 0xc4) {
+      readCodes(said, file, from, end);
+    } else if (mark >= 0xc0 && mark <= 0xcf && mark !== 0xc8 && mark !== 0xcc) {
+      readFrame(said, file, from, end, mark);
+    } else if (mark === 0xdd) {
+      if (end !== from + 2) {
+        throw damaged();
+      }
+      said.restart = two(file, from);
+    } else if (mark === 0xee && end >= from + 12 && isAdobe(file, from)) {
+      said.adobe = file[from + 11] as i32;
+    } else if (mark === 0xda) {
+      bits.at = end;
+      readScan(said, bits, from, end, order);
+      if (said.whole) {
+        // Whatever follows, all of the picture is here.
+        break;
+      }
+      continue;
+    }
+    bits.at = end;
+  }
+  return finish(said, bits, order);
+}
+
+function two(file: readonly u8[], at: i64): i64 {
+  return (file[at] as i64) << 8 | (file[at + 1] as i64);
+}
+
+/** "Adobe" */
+function isAdobe(file: readonly u8[], at: i64): bool {
+  return file[at] === 65 &&
+    file[at + 1] === 100 &&
+    file[at + 2] === 111 &&
+    file[at + 3] === 98 &&
+    file[at + 4] === 101;
+}
+
+function readSteps(said: Said, file: readonly u8[], from: i64, end: i64, order: i64[]): void {
+  let at = from;
+  while (at < end) {
+    const wide: i64 = file[at] >> 4 === 0 ? 1 : 2;
+    const which = (file[at] & 15) as i64;
+    at += 1;
+    if (which > 3 || at + 64 * wide > end) {
+      throw damaged();
+    }
+    const steps = new Array<i32>(64).fill(0);
+    for (let k: i64 = 0; k < 64; k++) {
+      steps[order[k]] = (wide === 1 ? file[at + k] as i64 : two(file, at + 2 * k)) as i32;
+    }
+    said.steps[which] = steps;
+    at += 64 * wide;
+  }
+}
+
+function readCodes(said: Said, file: readonly u8[], from: i64, end: i64): void {
+  let at = from;
+  while (at < end) {
+    const kind = (file[at] >> 4) as i64;
+    const which = (file[at] & 15) as i64;
+    if (kind > 1 || which > 3 || at + 17 > end) {
+      throw damaged();
+    }
+    let many: i64 = 0;
+    for (let i: i64 = 1; i <= 16; i++) {
+      many += file[at + i] as i64;
+    }
+    const values = at + 17;
+    if (many > 256 || values + many > end) {
+      throw damaged();
+    }
+    said.codes[kind * 4 + which] = new Codes(
+      file.slice(at + 1, values),
+      file.slice(values, values + many),
+    );
+    at = values + many;
+  }
+}
+
+function readFrame(said: Said, file: readonly u8[], from: i64, end: i64, mark: u8): void {
+  if (mark > 0xc2) {
+    throw new Error(
+      "media: a JPEG of a kind that nobody writes (lossless, or with arithmetic codes)",
+    );
+  }
+  if (said.planes.length > 0 || end < from + 6) {
+    throw damaged();
+  }
+  if (file[from] !== 8) {
+    throw new Error("media: a JPEG of 12 bits a colour, which isn't read");
+  }
+  said.progressive = mark === 0xc2;
+  said.height = two(file, from + 1);
+  said.width = two(file, from + 3);
+  const many = file[from + 5] as i64;
+  if (end !== from + 6 + many * 3 || many === 0 || many === 2 || many > 4) {
+    throw damaged();
+  }
+  if (many === 4) {
+    throw new Error("media: a JPEG in the four colours of print (CMYK), which isn't read");
+  }
+  checkSize(said.width, said.height, file.length as i64);
+  // 64 pixels take a bit at the very least: else it lies, and we'd ask for memory for nothing.
+  if (said.width * said.height > (file.length as i64) * 512) {
+    throw damaged();
+  }
+  let most: i64 = 1;
+  let tall: i64 = 1;
+  for (let i: i64 = 0; i < many; i++) {
+    const at = from + 6 + i * 3;
+    const across = (file[at + 1] >> 4) as i64;
+    const down = (file[at + 1] & 15) as i64;
+    if (across < 1 || across > 4 || down < 1 || down > 4 || file[at + 2] > 3) {
+      throw damaged();
+    }
+    said.planes.push(new Plane(file[at], across, down, file[at + 2] as i64));
+    most = across > most ? across : most;
+    tall = down > tall ? down : tall;
+  }
+  said.units = [up(said.width, 8 * most), up(said.height, 8 * tall)];
+  for (const p of said.planes) {
+    p.width = up(said.width * p.across, most);
+    p.height = up(said.height * p.down, tall);
+    p.wide = said.units[0] * p.across;
+    p.high = said.units[1] * p.down;
+    p.stride = p.wide * 8;
+  }
+}
+
+/** a / b, rounded up. */
+function up(a: i64, b: i64): i64 {
+  return (a + b - 1) / b;
+}
+
+function readScan(said: Said, bits: Bits, from: i64, end: i64, order: i64[]): void {
+  const file = bits.file;
+  const many = from < end ? file[from] as i64 : 0;
+  said.scans += 1;
+  if (
+    said.planes.length === 0 ||
+    many < 1 ||
+    many > (said.planes.length as i64) ||
+    end !== from + 4 + many * 2 ||
+    said.scans > SCANS
+  ) {
+    throw damaged();
+  }
+  const planes: Plane[] = [];
+  for (let i: i64 = 0; i < many; i++) {
+    const id = file[from + 1 + i * 2];
+    const at = said.planes.findIndex((p) => p.id === id);
+    if (at < 0 || planes.some((p) => p.id === id)) {
+      throw damaged();
+    }
+    const p = said.planes[at];
+    p.dc = (file[from + 2 + i * 2] >> 4) as i64;
+    p.ac = (file[from + 2 + i * 2] & 15) as i64;
+    if (p.dc > 3 || p.ac > 3 || said.steps[p.steps].length === 0) {
+      throw damaged();
+    }
+    planes.push(p);
+  }
+  const scan = new Scan(bits, said.codes, said.steps, order, said.restart);
+  if (!said.progressive) {
+    const whole = many === (said.planes.length as i64);
+    for (const p of planes) {
+      if (p.known[0] >= 0) {
+        throw damaged(); // it came already
+      }
+      p.known.fill(0);
+      p.pixels = new Array<u8>(p.stride * p.high * 8).fill(0);
+    }
+    scan.run(planes, said.units, true);
+    said.whole = whole || said.planes.every((p) => p.known[0] === 0);
+    return;
+  }
+  const at = from + 1 + many * 2;
+  scan.first = file[at] as i64;
+  scan.last = file[at + 1] as i64;
+  scan.high = (file[at + 2] >> 4) as i32;
+  scan.low = (file[at + 2] & 15) as i32;
+  const fits = scan.first === 0 ? scan.last === 0 : scan.last >= scan.first && many === 1;
+  if (!fits || scan.last > 63 || scan.low > 13 || (scan.high !== 0 && scan.high !== scan.low + 1)) {
+    throw damaged();
+  }
+  for (const p of planes) {
+    if (p.numbers.length === 0) {
+      p.numbers = new Array<i16>(p.wide * p.high * 64).fill(0);
+    }
+    for (let k = scan.first; k <= scan.last; k++) {
+      // Finer bits of what is there, or all of what isn't.
+      if (scan.high === 0 ? p.known[k] >= 0 : p.known[k] !== scan.high) {
+        throw damaged();
+      }
+      p.known[k] = scan.low;
+    }
+  }
+  scan.run(planes, said.units, false);
+}
+
+function finish(said: Said, bits: Bits, order: i64[]): Decoded {
+  const planes = said.planes;
+  if (planes.length === 0) {
+    throw damaged();
+  }
+  for (const p of planes) {
+    // A file that was cut has less than all; one that lacks only its end mark has it. What no scan told of is 0.
+    if (p.known[0] !== 0 || p.known.some((low) => low > 0)) {
+      throw damaged();
+    }
+  }
+  if (said.progressive) {
+    if (bits.marker() === 0 && planes.some((p) => p.known.some((low) => low < 0))) {
+      throw damaged();
+    }
+    const scan = new Scan(bits, said.codes, said.steps, order, 0);
+    for (const p of planes) {
+      p.pixels = new Array<u8>(p.stride * p.high * 8).fill(0);
+      scan.finish(p);
+      p.numbers = [];
+    }
+  }
+  // Red, green and blue as they are: Adobe's part says so, or the names do.
+  const named =
+    planes.length === 3 && planes[0].id === 82 && planes[1].id === 71 && planes[2].id === 66;
+  const plain = said.adobe === 0 || (said.adobe < 0 && named);
+  const { width, height } = said;
+  return { width, height, pixels: colors(planes, width, height, plain) };
+}

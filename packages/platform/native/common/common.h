@@ -3,9 +3,12 @@
 #ifndef VUI_COMMON_H
 #define VUI_COMMON_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 #include "../vui.h"
+
+typedef struct vui_ime vui_ime;
 
 // A window system. What it is told to do it may do later, or not at all: only what it reports counts.
 typedef struct vui_system {
@@ -29,6 +32,12 @@ typedef struct vui_system {
   // What the program drew as its bar changed: `w->parts`. The system moves the window by the captions and does what
   // the buttons are for.
   void (*parts)(vui_window *w);
+  // Its text input changed: on or off, `caret`, or the text around it (ime.c). Off: what was composed is over.
+  void (*text)(vui_window *w);
+  // The clipboard. Asked for it, it tells what is there by `vui_told_clipboard`, now or later; asked again before
+  // that, once is enough.
+  void (*set_clipboard)(const char *text);
+  void (*ask_clipboard)(vui_window *w);
 } vui_system;
 
 enum { VUI_KEYS = 768, VUI_BUTTONS = 32 };
@@ -55,13 +64,16 @@ struct vui_window {
   int32_t captions;
   int64_t number; // no other window ever has it, though one may get its address
   double pointer_x, pointer_y; // over the content
+  vui_ime *ime;                // ime.c's; NULL: it never had a text input
+  double caret[4];             // x, y, width, height in the content, while it has one
+  int clip_asked, clip_round; // clipboard.c: askings without an answer
   // Tests: how often it was dragged, sent to full screen or back, asked to take the keyboard.
   int dragged, changes, asked;
 };
 extern vui_window *vui_windows; // the one shown in front first
 
-// --- What the OS brings, beside `vui_run`, `vui_stop`, `vui_wake`, `vui_wake_fn`, `vui_now` and
-// `vui_window_set_text_input` of vui.h.
+// --- What the OS brings, beside `vui_run`, `vui_stop`, `vui_wake`, `vui_wake_fn` and `vui_now` of
+// vui.h.
 
 int32_t vui_os_begin(void);                  // an app begins; more than one may, one after another. 0: it can't
 const vui_system *vui_os_system(void);       // what windows are opened on; NULL: there is none
@@ -107,6 +119,7 @@ void vui_told_less_motion(void); // it may have changed
 
 // --- input.c. Codes are the OS's, buttons vui.h's.
 
+enum { VUI_SHORTCUT = 2 + 4 + 8 }; // Control, Alt, Super: with one of them a key types nothing
 void vui_told_keyboard(vui_window *w, int has);
 // `text`: what it types by itself, in UTF-8, or NULL. It is left out with Control, Alt or Super in `mods`, as a shortcut's:
 // where AltGr comes as Control and Alt, the OS side takes those two out of `mods` first.
@@ -118,11 +131,45 @@ void vui_told_pointer(vui_window *w, double x, double y, int32_t mods, int none_
 void vui_told_pointer_left(vui_window *w);
 void vui_told_delta(vui_window *w, double x, double y, double raw_x, double raw_y, int32_t mods);
 void vui_told_scroll(vui_window *w, vui_event e); // all of a VUI_SCROLL but kind and window
+void vui_told_pinch(vui_window *w, vui_event e);  // the same of a VUI_PINCH
 void vui_keyboard(vui_window *w);                 // `covered` or `away` changed
 vui_window *vui_keyed(void);                      // the window with the keyboard, or NULL
 void vui_menu(int on);                            // a menu opens, which takes all input, or closes
 void vui_input_begin(void);
 void vui_input_closed(vui_window *w);
+
+// --- ime.c: what an input method says of the window's text. Without a text input nothing comes of it. Places are UTF-16
+// units of the program's text with what is composed in the selection's place; from -1: none.
+
+typedef struct {
+  int64_t from, to;
+} vui_span;
+int vui_ime_on(vui_window *w);
+int vui_ime_composes(vui_window *w);
+// Composed is now `text`, with `selected` and `clause` (being converted) counted in it. `replace` gives way to it.
+void vui_told_mark(vui_window *w, const char *text, vui_span selected, vui_span clause, vui_span replace);
+void vui_told_insert(vui_window *w, const char *text, vui_span replace); // typed, in place of what is composed
+void vui_told_unmark(vui_window *w);                                     // what is composed counts as typed
+// The program's text around the caret, from malloc, in at most so many bytes of UTF-8, and where in it the selection
+// is, in bytes. Without what is composed. NULL: the program told nothing of it, or too much is selected.
+char *vui_ime_around(vui_window *w, int64_t room, vui_span *selected);
+vui_span vui_ime_selection(vui_window *w);       // in the program's text
+char *vui_valid(const char *text); // from malloc: the same, with U+FFFD for what is no UTF-8
+int64_t vui_units_in(const char *text, int64_t bytes); // UTF-16 units of the first so many bytes
+// For a system that asks: the text of `r`, from malloc, and what of it there is; what is composed; what is selected.
+char *vui_ime_text(vui_window *w, vui_span r, vui_span *got);
+vui_span vui_ime_marked(vui_window *w);
+vui_span vui_ime_selected(vui_window *w);
+// A key for an input method that answers at once: `ask` gives it the key, and 1 when it has no use for it. The program
+// is told of the key only if it is not the input method's, before the text it types. Gives 1 then.
+int vui_key_through(vui_window *w, int32_t code, int32_t action, int32_t mods, int (*ask)(vui_window *w));
+void vui_ime_closed(vui_window *w);
+
+// --- edit.c, clipboard.c
+
+// What a key means to an editor: a VUI_EDIT_…, or 0. `text`: what it types, as for `vui_told_key`.
+int32_t vui_edit_of(int32_t key, int32_t mods, const char *text);
+void vui_told_clipboard(const vui_system *on, const char *text); // UTF-8; NULL: there is no text on it
 
 // --- pads.c
 

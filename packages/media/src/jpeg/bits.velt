@@ -1,0 +1,145 @@
+// media (internal): a JPEG's packed numbers: bits from the file, and the codes (Huffman's) that they are packed in. As
+// in png.velt: plain numbers only at a module's top level.
+
+import { damaged } from "../why";
+
+/** One table of codes. */
+export class Codes {
+  /** By the next 9 bits: the code's length << 8 | what it stands for; 0: it is longer, or none. */
+  readonly short: i32[] = new Array<i32>(512).fill(0);
+  /** By length: the last code that is so long (-1: none is), and what to add to one for its place in `values`. */
+  readonly last: i32[] = new Array<i32>(17).fill(-1);
+  readonly shift: i32[] = new Array<i32>(17).fill(0);
+  readonly values: u8[];
+
+  /** `counts`: how many codes there are of 1 to 16 bits, which come in order. */
+  constructor(counts: readonly u8[], values: u8[]) {
+    this.values = values;
+    let code: i32 = 0;
+    let k: i32 = 0;
+    for (let long: i32 = 1; long <= 16; long++) {
+      const n = counts[long - 1] as i32;
+      this.shift[long] = k - code;
+      if (code + n > (1 << long) || k + n > (values.length as i32)) {
+        throw damaged();
+      }
+      for (let i: i32 = 0; i < n; i++) {
+        if (long <= 9) {
+          const from = code << (9 - long);
+          const many = 1 << (9 - long);
+          for (let j: i32 = 0; j < many; j++) {
+            this.short[from + j] = (long << 8) | (values[k] as i32);
+          }
+        }
+        code += 1;
+        k += 1;
+      }
+      if (n > 0) {
+        this.last[long] = code - 1;
+      }
+      code = code << 1;
+    }
+  }
+}
+
+/** The bits of a scan, up to the next marker; beyond it they are 0, and `check` throws once such were used. */
+export class Bits {
+  readonly file: readonly u8[];
+  /** The next byte; at a marker, or the file's end, it stays. */
+  at: i64;
+  #hold: u64 = 0;
+  #have: i32 = 0;
+  /** So many of those held are made up. */
+  #made: i32 = 0;
+
+  constructor(file: readonly u8[], at: i64) {
+    this.file = file;
+    this.at = at;
+  }
+
+  /** 32 bits at least. */
+  #fill(): void {
+    const file = this.file;
+    const end = file.length as i64;
+    let at = this.at;
+    let hold = this.#hold;
+    let have = this.#have;
+    while (have <= 48) {
+      let b: u8 = 0;
+      if (at < end && file[at] !== 255) {
+        b = file[at];
+        at += 1;
+      } else if (at + 1 < end && file[at + 1] === 0) {
+        b = 255;
+        at += 2;
+      } else {
+        this.#made += 8;
+      }
+      hold = (hold << 8) | (b as u64);
+      have += 8;
+    }
+    this.at = at;
+    this.#hold = hold;
+    this.#have = have;
+  }
+
+  /** What the next code stands for. */
+  symbol(c: Codes): i32 {
+    if (this.#have < 32) {
+      this.#fill();
+    }
+    const s = c.short[((this.#hold >> ((this.#have - 9) as u64)) & 511) as i64];
+    if (s !== 0) {
+      this.#have -= s >> 8;
+      return s & 255;
+    }
+    const next = ((this.#hold >> ((this.#have - 16) as u64)) & 0xffff) as i32;
+    for (let long: i32 = 10; long <= 16; long++) {
+      const code = next >> (16 - long);
+      if (code <= c.last[long]) {
+        this.#have -= long;
+        return c.values[code + c.shift[long]] as i32;
+      }
+    }
+    throw damaged();
+  }
+
+  /** The next `n` bits (1 to 16) as they are. */
+  bits(n: i32): i32 {
+    if (this.#have < 32) {
+      this.#fill();
+    }
+    this.#have -= n;
+    return ((this.#hold >> (this.#have as u64)) & ((1 << (n as u64)) - 1)) as i32;
+  }
+
+  /** The next `n` bits (1 to 15) as a number with a sign: those that begin with 0 are the negative ones. */
+  number(n: i32): i32 {
+    const v = this.bits(n);
+    return v < (1 << (n - 1)) ? v - (1 << n) + 1 : v;
+  }
+
+  /** Throws when more was read than there is. */
+  check(): void {
+    if (this.#have < this.#made) {
+      throw damaged();
+    }
+  }
+
+  /** Lets go of what is left before the next marker, and goes to it; gives its number, or 0 at the file's end. */
+  marker(): u8 {
+    const file = this.file;
+    const end = file.length as i64;
+    this.#hold = 0;
+    this.#have = 0;
+    this.#made = 0;
+    while (this.at + 1 < end) {
+      const next = file[this.at + 1];
+      if (file[this.at] === 255 && next !== 0 && next !== 255) {
+        return next;
+      }
+      this.at += 1;
+    }
+    return 0;
+  }
+}

@@ -15,6 +15,7 @@
 #include "protocols/fractional-scale-client.h"
 #include "protocols/pointer-constraints-client.h"
 #include "protocols/relative-pointer-client.h"
+#include "protocols/text-input-client.h"
 #include "protocols/viewporter-client.h"
 #include "protocols/xdg-decoration-client.h"
 #include "protocols/xdg-shell-client.h"
@@ -30,6 +31,7 @@ typedef struct {
   struct zwp_locked_pointer_v1 *locked;
   vui_handle handle;
   int configured, full, maximised, asks_resize;
+  uint32_t on; // the displays it shows on, by `output.bit`
   uint32_t mode; // the bar's, as the compositor has it
   int32_t wide, high; // of the last configure; 0: ours to choose
   double own_width, own_height; // when it is neither full screen nor maximised
@@ -54,6 +56,7 @@ typedef struct output {
   struct wl_output *output;
   uint32_t name;
   int32_t scale, refresh; // mHz
+  uint32_t bit;           // no other of now has it; 0: more displays than bits
 } output;
 static output *outputs;
 
@@ -123,19 +126,18 @@ static void point(vui_window *w) {
   wl_surface_commit(cursor_surface);
 }
 
-static int32_t mods_now(void);
-static vui_window *window_of(struct wl_surface *s) {
+vui_window *vui_wayland_window(struct wl_surface *s) {
   // The surface may be one that we just gave up, or the cursor's.
   for (vui_window *w = vui_windows; s && w; w = w->next) if (w->on == &vui_wayland.windows && of(w)->surface == s) return w;
   return NULL;
 }
 static void pointed(void) {
-  if (!vui_bar_pointer(over, at_x, at_y)) vui_told_pointer(over, at_x, at_y, mods_now(), !down);
+  if (!vui_bar_pointer(over, at_x, at_y)) vui_told_pointer(over, at_x, at_y, vui_wayland_mods(), !down);
 }
 static void pointer_enter(void *data, struct wl_pointer *p, uint32_t serial, struct wl_surface *s, wl_fixed_t x,
                           wl_fixed_t y) {
   (void)data; (void)p;
-  over = window_of(s);
+  over = vui_wayland_window(s);
   entered = serial;
   at_x = wl_fixed_to_double(x);
   at_y = wl_fixed_to_double(y);
@@ -174,8 +176,9 @@ static void pointer_button(void *data, struct wl_pointer *p, uint32_t serial, ui
     press.x = at_x;
     press.y = at_y;
     pressed_serial = serial;
+    vui_wayland_clip_input(serial);
   }
-  if (!vui_bar_button(over, n, on, at_x, at_y, press.count)) vui_told_button(over, n, on, at_x, at_y, mods_now(), press.count);
+  if (!vui_bar_button(over, n, on, at_x, at_y, press.count)) vui_told_button(over, n, on, at_x, at_y, vui_wayland_mods(), press.count);
 }
 static void pointer_axis(void *data, struct wl_pointer *p, uint32_t time, uint32_t axis, wl_fixed_t value) {
   (void)data; (void)p;
@@ -187,7 +190,7 @@ static void pointer_frame(void *data, struct wl_pointer *p) {
   (void)data; (void)p;
   int wheel = scroll.source == WL_POINTER_AXIS_SOURCE_WHEEL || scroll.source == WL_POINTER_AXIS_SOURCE_WHEEL_TILT;
   if (over && (scroll.any || (scroll.stopped && gliding))) {
-    vui_event e = {.a = !wheel, .c = mods_now(), .at_x = at_x, .at_y = at_y, .x = scroll.x, .y = scroll.y,
+    vui_event e = {.a = !wheel, .c = vui_wayland_mods(), .at_x = at_x, .at_y = at_y, .x = scroll.x, .y = scroll.y,
                    .z = vui_now()};
     if (wheel) {
       // As on the other systems: 16 points a line, a step is three of them.
@@ -229,7 +232,7 @@ static void moved(void *data, struct zwp_relative_pointer_v1 *p, uint32_t high, 
   (void)data; (void)p; (void)high; (void)low;
   if (!over) return;
   vui_told_delta(over, wl_fixed_to_double(x), wl_fixed_to_double(y), wl_fixed_to_double(raw_x),
-                 wl_fixed_to_double(raw_y), mods_now());
+                 wl_fixed_to_double(raw_y), vui_wayland_mods());
 }
 static const struct zwp_relative_pointer_v1_listener on_relative = {.relative_motion = moved};
 
@@ -243,7 +246,7 @@ static vui_window *typing;
 static int32_t repeat_rate = 25, repeat_delay = 400, repeating; // `repeating`: which start of it this is
 static uint32_t repeated;
 
-static int32_t mods_now(void) {
+int32_t vui_wayland_mods(void) {
   static const char *const names[] = {XKB_MOD_NAME_SHIFT, XKB_MOD_NAME_CTRL, XKB_MOD_NAME_ALT,
                                       XKB_MOD_NAME_LOGO, XKB_MOD_NAME_CAPS, XKB_MOD_NAME_NUM};
   int32_t mods = 0;
@@ -255,7 +258,7 @@ static int32_t mods_now(void) {
 static void tell_key(uint32_t code, int32_t action) {
   char text[64] = "";
   if (keys && action) xkb_state_key_get_utf8(keys, code + 8, text, sizeof text);
-  if (typing) vui_told_key(typing, (int32_t)code, action, mods_now(), text);
+  if (typing) vui_told_key(typing, (int32_t)code, action, vui_wayland_mods(), text);
 }
 static void repeat(vui_window *w, int32_t n) {
   (void)w;
@@ -281,7 +284,7 @@ static void keyboard_enter(void *data, struct wl_keyboard *k, uint32_t serial, s
                            struct wl_array *held) {
   // What is held already was pressed elsewhere: its release isn't told either.
   (void)data; (void)k; (void)serial; (void)held;
-  typing = window_of(s);
+  typing = vui_wayland_window(s);
   if (typing) vui_told_keyboard(typing, 1);
 }
 static void keyboard_leave(void *data, struct wl_keyboard *k, uint32_t serial, struct wl_surface *s) {
@@ -293,8 +296,9 @@ static void keyboard_leave(void *data, struct wl_keyboard *k, uint32_t serial, s
 }
 static void keyboard_key(void *data, struct wl_keyboard *k, uint32_t serial, uint32_t time, uint32_t code,
                          uint32_t state) {
-  (void)data; (void)k; (void)serial; (void)time;
+  (void)data; (void)k; (void)time;
   int on = state == WL_KEYBOARD_KEY_STATE_PRESSED;
+  if (on) vui_wayland_clip_input(serial);
   tell_key(code, on);
   if (on && repeat_rate > 0 && keymap && xkb_keymap_key_repeats(keymap, code + 8)) {
     repeated = code;
@@ -322,11 +326,13 @@ static void seat_can(void *data, struct wl_seat *s, uint32_t can) {
   if ((can & WL_SEAT_CAPABILITY_POINTER) && !pointer) {
     pointer = wl_seat_get_pointer(s);
     wl_pointer_add_listener(pointer, &on_pointer, NULL);
+    vui_wayland_pinch(pointer);
     if (relatives) {
       relative = zwp_relative_pointer_manager_v1_get_relative_pointer(relatives, pointer);
       zwp_relative_pointer_v1_add_listener(relative, &on_relative, NULL);
     }
   } else if (!(can & WL_SEAT_CAPABILITY_POINTER) && pointer) {
+    vui_wayland_pinch(NULL);
     if (relative) zwp_relative_pointer_v1_destroy(relative);
     wl_pointer_destroy(pointer);
     relative = NULL;
@@ -356,22 +362,41 @@ static void output_mode(void *data, struct wl_output *o, uint32_t flags, int32_t
   (void)o; (void)w; (void)h;
   if (flags & WL_OUTPUT_MODE_CURRENT) ((output *)data)->refresh = refresh;
 }
-static void output_done(void *data, struct wl_output *o) { (void)data; (void)o; }
+// Without fractional scales: that of the display it shows on, the largest of several. None: as it was.
+static void look_at_scale(vui_window *w) {
+  land *l = of(w);
+  int32_t scale = 0;
+  for (output *o = outputs; o; o = o->next) if (l->on & o->bit && o->scale > scale) scale = o->scale;
+  if (l->fraction || !scale || scale == w->scale) return;
+  // A viewport does it better: the one drawn before the change needs no size that `scale` divides.
+  if (!l->viewport) wl_surface_set_buffer_scale(l->surface, scale);
+  vui_told_size(w, w->width, w->height, scale);
+}
+static void output_done(void *data, struct wl_output *o) {
+  (void)o;
+  // The user gave it another scale.
+  for (vui_window *w = vui_windows; w; w = w->next) {
+    if (w->on == &vui_wayland.windows && of(w)->on & ((output *)data)->bit) look_at_scale(w);
+  }
+}
 static void output_scale(void *data, struct wl_output *o, int32_t scale) { (void)o; ((output *)data)->scale = scale; }
 static const struct wl_output_listener on_output = {
     .geometry = output_geometry, .mode = output_mode, .done = output_done, .scale = output_scale};
 
-// Without fractional scales: the scale of the display it is on.
-static void surface_enter(void *data, struct wl_surface *s, struct wl_output *on) {
-  vui_window *w = data;
-  if (of(w)->fraction) return;
-  for (output *o = outputs; o; o = o->next) {
-    if (o->output != on || o->scale == (int32_t)w->scale) continue;
-    wl_surface_set_buffer_scale(s, o->scale);
-    vui_told_size(w, w->width, w->height, o->scale);
-  }
+static uint32_t bit_of(struct wl_output *of_it) {
+  for (output *o = outputs; o; o = o->next) if (o->output == of_it) return o->bit;
+  return 0;
 }
-static void surface_leave(void *data, struct wl_surface *s, struct wl_output *o) { (void)data; (void)s; (void)o; }
+static void surface_enter(void *data, struct wl_surface *s, struct wl_output *o) {
+  (void)s;
+  of(data)->on |= bit_of(o);
+  look_at_scale(data);
+}
+static void surface_leave(void *data, struct wl_surface *s, struct wl_output *o) {
+  (void)s;
+  of(data)->on &= ~bit_of(o);
+  look_at_scale(data);
+}
 static const struct wl_surface_listener on_surface = {.enter = surface_enter, .leave = surface_leave};
 
 static void fraction(void *data, struct wp_fractional_scale_v1 *f, uint32_t scale) {
@@ -400,6 +425,9 @@ static void there_is(void *data, struct wl_registry *r, uint32_t name, const cha
   else if (IS(wp_viewporter)) viewporter = BIND(wp_viewporter, 1);
   else if (IS(wp_fractional_scale_manager_v1)) fractions = BIND(wp_fractional_scale_manager_v1, 1);
   else if (IS(zwp_relative_pointer_manager_v1)) relatives = BIND(zwp_relative_pointer_manager_v1, 1);
+  else if (!strcmp(kind, "zwp_pointer_gestures_v1")) vui_wayland_pinch_start(r, name);
+  else if (IS(wl_data_device_manager)) vui_wayland_clip_start(r, name, version);
+  else if (IS(zwp_text_input_manager_v3)) vui_wayland_text_start(r, name);
   else if (IS(zwp_pointer_constraints_v1)) constraints = BIND(zwp_pointer_constraints_v1, 1);
   else if (IS(xdg_wm_base)) {
     base = BIND(xdg_wm_base, 2);
@@ -408,7 +436,9 @@ static void there_is(void *data, struct wl_registry *r, uint32_t name, const cha
     seat = BIND(wl_seat, 8);
   } else if (IS(wl_output)) {
     output *o = calloc(1, sizeof *o);
-    *o = (output){.next = outputs, .output = BIND(wl_output, 2), .name = name, .scale = 1, .refresh = 60000};
+    uint32_t taken = 0;
+    for (output *other = outputs; other; other = other->next) taken |= other->bit;
+    *o = (output){.next = outputs, .output = BIND(wl_output, 2), .name = name, .scale = 1, .refresh = 60000, .bit = ~taken & (taken + 1)};
     outputs = o;
     wl_output_add_listener(o->output, &on_output, o);
   }
@@ -421,6 +451,12 @@ static void is_gone(void *data, struct wl_registry *r, uint32_t name) {
     output *o = *at;
     if (o->name != name) continue;
     *at = o->next;
+    // It was unplugged. The compositor says where its windows went; not every one says that they left it.
+    for (vui_window *w = vui_windows; w; w = w->next) {
+      if (w->on != &vui_wayland.windows) continue;
+      of(w)->on &= ~o->bit;
+      look_at_scale(w);
+    }
     wl_output_destroy(o->output);
     free(o);
     return;
@@ -442,6 +478,8 @@ static int start(void) {
   }
   // After all of them are known: the pointer needs `relatives`.
   if (seat) wl_seat_add_listener(seat, &on_seat, NULL);
+  if (seat) vui_wayland_text_seat(seat);
+  if (seat) vui_wayland_clip_seat(seat);
   wl_display_roundtrip(display);
   return 1;
 }
@@ -553,8 +591,8 @@ static int open(vui_window *w) {
   w->x = w->y = 0;
   l->surface = wl_compositor_create_surface(compositor);
   wl_surface_add_listener(l->surface, &on_surface, w);
+  if (viewporter) l->viewport = wp_viewporter_get_viewport(viewporter, l->surface);
   if (viewporter && fractions) {
-    l->viewport = wp_viewporter_get_viewport(viewporter, l->surface);
     l->fraction = wp_fractional_scale_manager_v1_get_fractional_scale(fractions, l->surface);
     wp_fractional_scale_v1_add_listener(l->fraction, &on_fraction, w);
   }
@@ -609,6 +647,7 @@ static void show(vui_window *w, int visible) {
 static void close_window(vui_window *w) {
   land *l = of(w);
   hide(w);
+  vui_wayland_text_closed(w);
   vui_bar_left(w);
   if (over == w) over = NULL;
   if (typing == w) typing = NULL;
@@ -652,7 +691,10 @@ static void framed(void *data, struct wl_callback *c, uint32_t time) {
   vui_window *w = data;
   wl_callback_destroy(c);
   of(w)->frame = NULL;
-  double interval = outputs && outputs->refresh > 0 ? 1000.0 / outputs->refresh : 1 / 60.0;
+  // Of the fastest display it shows on.
+  int32_t refresh = 0;
+  for (output *o = outputs; o; o = o->next) if (of(w)->on & o->bit && o->refresh > refresh) refresh = o->refresh;
+  double interval = refresh ? 1000.0 / refresh : 1 / 60.0;
   vui_told_frame(w, vui_now() + interval, interval);
 }
 static const struct wl_callback_listener on_frame = {.done = framed};
@@ -677,5 +719,7 @@ static void lock(vui_window *w, int on) {
 const linux_system vui_wayland = {
     .windows = {.open = open, .close = close_window, .show = show, .focus = focus, .title = title, .size = size,
                 .limits = limits, .place = place, .full = full, .drag = drag, .cursor = point, .frame = frame,
-                .lock = lock, .surface = surface, .has_bar = has_bar, .parts = parts},
+                .lock = lock, .surface = surface, .has_bar = has_bar, .parts = parts,
+                .text = vui_wayland_text, .set_clipboard = vui_wayland_clip_set,
+                .ask_clipboard = vui_wayland_clip_ask},
     .start = start, .fd = file, .prepare = prepare, .read = take, .minimise = minimise, .maximise = maximise};

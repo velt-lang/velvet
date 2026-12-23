@@ -12,7 +12,7 @@ typedef struct vmedia_job vmedia_job;
 enum {
   VMEDIA_FINE = 0,
   VMEDIA_BROKEN = 1,     // it doesn't decode, or ends too early
-  VMEDIA_NO_DECODER = 3,  // nothing here can read pictures yet
+  VMEDIA_NO_DECODER = 3,  // the system's isn't used here: src/lib.velt decodes itself
   VMEDIA_TOO_LARGE = 2,  // more than `VMEDIA_SIDE` pixels along a side or `VMEDIA_PIXELS` in all
 };
 
