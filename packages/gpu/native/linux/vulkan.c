@@ -32,8 +32,10 @@ WGPUSurface vgpu_os_surface(const vgpu_functions *w, WGPUInstance instance, void
   return w->InstanceCreateSurface(instance, &d);
 }
 
-// Vulkan may refuse a second swapchain of a window (VK_ERROR_NATIVE_WINDOW_IN_USE_KHR).
-int32_t vgpu_os_one_surface(void) { return 1; }
+// Vulkan may refuse a window a second swapchain (VK_ERROR_NATIVE_WINDOW_IN_USE_KHR); Mesa on X11 doesn't. Letting
+// go of the first is no way out: with a lost device's frame wgpu ends the process ("SwapchainAcquireSemaphore
+// that is still in use").
+int32_t vgpu_os_one_surface(void) { return 0; }
 int32_t vgpu_os_presentable(void *handle, char *why, size_t size) {
   (void)handle; (void)why; (void)size;
   return 1;
