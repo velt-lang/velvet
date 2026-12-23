@@ -3,6 +3,7 @@
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "../common.h"
 
@@ -15,6 +16,14 @@ int32_t vtext_find(const char *family, int32_t weight, int32_t italic) {
   (void)weight;
   (void)italic;
   return family[0] ? -1 : 0;
+}
+
+int32_t vtext_add(const char *path) {
+  FILE *f = fopen(path, "rb");
+  uint8_t head[4] = {0};
+  bool font = f && fread(head, 1, 4, f) == 4 && (!memcmp(head, "\0\1\0\0", 4) || !memcmp(head, "OTTO", 4) || !memcmp(head, "ttcf", 4));
+  if (f) fclose(f);
+  return font;
 }
 
 vtext_metrics vtext_face_metrics(int32_t face, double size) {

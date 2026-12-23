@@ -25,11 +25,22 @@ static bool stands_alone(unichar c) {
          (c >= 0x4E00 && c <= 0x9FFF);
 }
 
+// One half of a flag, of two units, begins at `i`.
+static bool is_flag(const uint16_t *u, CFIndex length, CFIndex i) {
+  return i + 1 < length && u[i] == 0xD83C && u[i + 1] >= 0xDDE6 && u[i + 1] <= 0xDDFF;
+}
+
 static void graphemes(CFStringRef s, const uint16_t *u, CFIndex length, uint8_t *into) {
   for (CFIndex i = 0; i < length;) {
     into[i] |= VTEXT_GRAPHEME;
     if (stands_alone(u[i]) && (i + 1 == length || stands_alone(u[i + 1]))) {
       i++;
+      continue;
+    }
+    // CoreFoundation looks back to the first of a row of flags for each, to know which halves are pairs.
+    if (is_flag(u, length, i) && is_flag(u, length, i + 2) &&
+        (i + 4 == length || stands_alone(u[i + 4]) || is_flag(u, length, i + 4))) {
+      i += 4;
       continue;
     }
     CFRange r = CFStringGetRangeOfComposedCharactersAtIndex(s, i);

@@ -86,6 +86,19 @@ int32_t vtext_face(const char *families, int32_t weight, int32_t italic) {
   return face;
 }
 
+int32_t vtext_add_font(const char *path) {
+  vtext_lock();
+  int32_t added = vtext_add(path);
+  // A family that wasn't there may be now.
+  for (uint32_t i = 0; added && i < table_size; i++) {
+    free(table[i].families);
+    table[i].families = NULL;
+  }
+  if (added) table_count = 0;
+  vtext_unlock();
+  return added;
+}
+
 double vtext_sane(double size) { return !isfinite(size) ? 14 : size < 0.01 ? 0.01 : size > 1e6 ? 1e6 : size; }
 
 vtext_metrics vtext_metrics_of(int32_t face, double size) {

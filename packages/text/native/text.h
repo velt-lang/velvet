@@ -10,6 +10,9 @@
 // for "", it is the system's UI font. The same arguments give the same number.
 int32_t vtext_face(const char *families, int32_t weight, int32_t italic);
 
+// `vtext_add` of system.h. What `vtext_face` gave before stays as it was; asked again, it may find the new font.
+int32_t vtext_add_font(const char *path);
+
 // (`vtext_face_metrics`, for any number as a size.)
 vtext_metrics vtext_metrics_of(int32_t face, double size);
 

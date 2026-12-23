@@ -32,6 +32,12 @@
 // number. (Common code splits lists of families, and asks once for each.)
 int32_t vtext_find(const char *family, int32_t weight, int32_t italic);
 
+// Makes the fonts of a file (.ttf, .otf, .ttc; its path in UTF-8) known to `vtext_find`, by the typographic family's name,
+// also where the font as it lies in the file goes by another ("Rubik Light"), and at any weight on its variable axis. They
+// come before the system's of the same name, and are there for this process only. The file stays where it is for as long.
+// 1 when that is done, also when it was before; 0 when there is no such file or it is no font.
+int32_t vtext_add(const char *path);
+
 // Of a face at a size, in points. All of them are 0 or more, but `underline`. DirectWrite and FreeType have other signs
 // for some.
 typedef struct vtext_metrics {

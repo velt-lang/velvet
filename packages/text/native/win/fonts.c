@@ -93,6 +93,12 @@ int32_t vtext_find(const char *family, int32_t weight, int32_t italic) {
   return font_count++;
 }
 
+// Not yet (epic E13, task 3): a font collection of the files' own, asked before the system's.
+int32_t vtext_add(const char *path) {
+  (void)path;
+  return 0;
+}
+
 // Any number may come: the system's font stands for one that was never given out.
 static const face *font_at(int32_t number) {
   if (number < 0 || number >= font_count) number = vtext_find("", 400, 0);
