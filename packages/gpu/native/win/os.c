@@ -3,6 +3,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <initguid.h>
 #include <windows.h>
+#include <d3d12.h>
 #include <dxgi1_4.h>
 #include <stdio.h>
 #include <string.h>
@@ -127,4 +128,38 @@ void vgpu_os_nap(void) {
   LARGE_INTEGER due = {.QuadPart = -1000}; // 0.1 ms, in steps of 100 ns from now
   if (timer && SetWaitableTimer(timer, &due, 0, NULL, NULL, FALSE)) WaitForSingleObject(timer, INFINITE);
   else Sleep(1);
+}
+
+// Direct3D gives a program one device for each GPU, so asking for one gives wgpu's. It must be let go of with the
+// rest: while anything of a removed device is held, there is no new one on that GPU.
+static ID3D12Device5 *watched;
+void vgpu_os_watch(const char *adapter) {
+  if (watched) ID3D12Device5_Release(watched);
+  watched = NULL;
+  HMODULE d3d = adapter ? LoadLibraryExW(L"d3d12.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32) : NULL;
+  PFN_D3D12_CREATE_DEVICE make = d3d ? (PFN_D3D12_CREATE_DEVICE)(void *)GetProcAddress(d3d, "D3D12CreateDevice") : NULL;
+  IDXGIFactory1 *factory;
+  if (!make || FAILED(CreateDXGIFactory1(&IID_IDXGIFactory1, (void **)&factory))) return;
+  IDXGIAdapter1 *a;
+  for (UINT i = 0; !watched && SUCCEEDED(IDXGIFactory1_EnumAdapters1(factory, i, &a)); i++) {
+    DXGI_ADAPTER_DESC1 d;
+    char name[512];
+    if (SUCCEEDED(IDXGIAdapter1_GetDesc1(a, &d)) &&
+        WideCharToMultiByte(CP_UTF8, 0, d.Description, -1, name, sizeof name, NULL, NULL) && !strcmp(name, adapter)) {
+      make((IUnknown *)a, D3D_FEATURE_LEVEL_11_0, &IID_ID3D12Device5, (void **)&watched);
+    }
+    IDXGIAdapter1_Release(a);
+  }
+  IDXGIFactory1_Release(factory);
+}
+int32_t vgpu_os_removed(char *reason, size_t size) {
+  HRESULT why = watched ? ID3D12Device5_GetDeviceRemovedReason(watched) : S_OK;
+  if (why == S_OK) return 0;
+  snprintf(reason, size, "Windows took it away (%08lx)", (unsigned long)why);
+  return 1;
+}
+int32_t vgpu_test_remove(void) {
+  if (!watched) return 0;
+  ID3D12Device5_RemoveDevice(watched);
+  return 1;
 }
