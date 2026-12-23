@@ -611,11 +611,28 @@ static void maximise(vui_window *w, int on) {
 }
 static void *surface(vui_window *w) { return &of(w)->handle; }
 
+// The parts that take the pointer; what is beside them goes to the window behind.
+static void solid(vui_window *w) {
+  struct wl_region *region = NULL; // all of it
+  if (w->solids >= 0) region = wl_compositor_create_region(compositor);
+  for (int32_t i = 0; i < w->solids; i++) {
+    // Its edges, and not its size, to whole points: parts that meet leave no gap.
+    const double *p = w->solid + 4 * i;
+    int32_t left = (int32_t)round(p[0]), top = (int32_t)round(p[1]);
+    wl_region_add(region, left, top, (int32_t)round(p[0] + p[2]) - left, (int32_t)round(p[1] + p[3]) - top);
+  }
+  wl_surface_set_input_region(of(w)->surface, region);
+  if (region) wl_region_destroy(region);
+  if (of(w)->configured) wl_surface_commit(of(w)->surface); // until then `show` does it
+}
+
 static int open(vui_window *w) {
   land *l = w->own = calloc(1, sizeof *l);
   l->own_width = w->width;
   l->own_height = w->height;
   w->x = w->y = 0;
+  // Every surface may be clear here, and none may ask to stay above.
+  w->flags = w->wanted & VUI_WINDOW_CLEAR;
   l->surface = wl_compositor_create_surface(compositor);
   wl_surface_add_listener(l->surface, &on_surface, w);
   if (viewporter) l->viewport = wp_viewporter_get_viewport(viewporter, l->surface);
@@ -705,6 +722,7 @@ static void close_window(vui_window *w) {
   hide(w);
   vui_wayland_text_closed(w);
   vui_wayland_touch_closed(w);
+  vui_wayland_drop_closed(w);
   vui_bar_closed(w);
   if (over == w) over = NULL;
   if (typing == w) typing = NULL;
@@ -776,7 +794,8 @@ static void lock(vui_window *w, int on) {
 const linux_system vui_wayland = {
     .windows = {.open = open, .close = close_window, .show = show, .focus = focus, .title = title, .size = size,
                 .limits = limits, .place = place, .full = full, .drag = drag, .cursor = point, .frame = frame,
-                .lock = lock, .surface = surface, .has_bar = has_bar, .parts = parts,
+                .lock = lock, .surface = surface, .has_bar = has_bar, .parts = parts, .solid = solid,
+                .files = vui_wayland_drop_changed,
                 .text = vui_wayland_text, .set_clipboard = vui_wayland_clip_set,
                 .ask_clipboard = vui_wayland_clip_ask, .clipboard_over = vui_clip_over},
     .start = start, .fd = file, .prepare = prepare, .read = take, .minimise = minimise, .maximise = maximise};

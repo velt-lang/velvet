@@ -1,6 +1,6 @@
 # Velvet
 
-A GPU UI platform in Velt, written in TSX. macOS now; Windows and Linux later. The plan: `docs/epics/README.md`.
+A GPU platform for apps and games in Velt, written in TSX, on macOS, Windows and Linux. The plan: `docs/epics/README.md`.
 
 ## Commands
 - `source scripts/env.sh` first, in every shell: it selects the pinned compiler (`VELT_TOOLCHAIN=velvet`). The installed default `velt` can't read our manifests.
@@ -25,6 +25,7 @@ Written as in SignalX (https://github.com/signalxjs/core): setup returns `() => 
 - `signal(0)` holds an `f64`; write `signal<i64>(0)`. Float literals need the point where a type is `f64` and could be read as an integer.
 - Structs are written as object literals with a known type; `new` is for classes; `instanceof` works on classes only.
 - No cycle collector: objects that refer to each other leak. Trees and graphs are tables of indices (`Elements`, `Tree`, the reactive graph).
+- In code that runs in each picture return a `struct`, never a `[f64, f64]`: in an app with components a pair is on the heap (velt #5970).
 - A union can't tell function types apart: every function in JSX is one type (`Fn`), and `IntrinsicElements` gives the exact one.
 - A closure given to C can't change what it captures: use `shared(new Mutex(…))`.
 - `unsafe` needs a `// SAFETY:` comment on the line before. `velt fmt` may wrap a long line and part the two: keep the call short, with its arguments in constants.

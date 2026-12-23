@@ -53,6 +53,18 @@ void vui_clip_take(int fd, const vui_system *on);     // tells what comes from i
 int vui_clip_fd(void);                                // what the loop waits on; -1: nothing
 void vui_clip_read(void);
 void vui_clip_over(void);
+// A pipe that the loop reads to its end: `end` hears all of it once (NULL: it broke, or was too much), and it is closed.
+typedef struct {
+  int from; // -1: none
+  void (*end)(const char *text);
+  char *got;
+  size_t length, room;
+} vui_pipe;
+void vui_pipe_take(vui_pipe *p, int fd);
+void vui_pipe_read(vui_pipe *p);
+void vui_pipe_stop(vui_pipe *p); // `end` hears nothing
+// drop.c: the paths of the files in a `text/uri-list`, as VUI_DROP has them; from malloc.
+char *vui_paths_of(const char *uris);
 // wayland_touch.c
 void vui_wayland_pressed(uint32_t serial); // wayland.c's: the user pressed something, which asks for what comes of it
 void vui_wayland_touch(struct wl_seat *seat); // a seat with a touch screen; NULL: without one
@@ -68,6 +80,20 @@ void vui_wayland_clip_seat(struct wl_seat *seat);
 void vui_wayland_clip_input(uint32_t serial); // of a key or button pressed
 void vui_wayland_clip_set(const char *text);
 void vui_wayland_clip_ask(vui_window *w);
+// wayland_drop.c. An offer's own data, which wayland_clip.c keeps: 1 + the best kind of text it has (0: none), and these.
+enum { VUI_OFFER_TEXT = 15, VUI_OFFER_FILES = 16, VUI_OFFER_NO_COPY = 32 /* only moves */, VUI_OFFER_COPIES = 64 /* agreed */ };
+struct wl_data_offer;
+void vui_wayland_offers(struct wl_data_offer *o, const char *kind);
+void vui_wayland_offer_may(struct wl_data_offer *o, uint32_t actions);
+void vui_wayland_offer_agreed(struct wl_data_offer *o, uint32_t action);
+void vui_wayland_drag_in(uint32_t serial, struct wl_surface *s, double x, double y, struct wl_data_offer *o); // takes `o`
+void vui_wayland_drag(double x, double y);
+void vui_wayland_drag_out(void);
+void vui_wayland_dropped(void);
+void vui_wayland_drop_changed(vui_window *w); // whether it takes files
+void vui_wayland_drop_closed(vui_window *w);
+int vui_drop_fd(void); // what the loop waits on for the paths; -1: nothing
+void vui_drop_read(void);
 
 // portal.c: the desktop's settings, as the loop needs them.
 int vui_portal_fd(void);

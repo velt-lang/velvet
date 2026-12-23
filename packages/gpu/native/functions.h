@@ -16,7 +16,7 @@
   X(RenderPipelineGetBindGroupLayout) X(DeviceCreateComputePipeline) X(ComputePipelineRelease) \
   X(ComputePipelineGetBindGroupLayout) X(BindGroupLayoutRelease) X(DeviceCreateBindGroup) \
   X(BindGroupRelease) X(InstanceCreateSurface) X(SurfaceConfigure) X(SurfaceGetCurrentTexture) \
-  X(SurfacePresent) X(SurfaceRelease) X(DeviceCreateCommandEncoder) X(CommandEncoderBeginRenderPass) \
+  X(SurfaceGetCapabilities) X(SurfaceCapabilitiesFreeMembers) X(SurfacePresent) X(SurfaceRelease) X(DeviceCreateCommandEncoder) X(CommandEncoderBeginRenderPass) \
   X(CommandEncoderBeginComputePass) X(CommandEncoderCopyTextureToTexture) \
   X(CommandEncoderCopyTextureToBuffer) X(CommandEncoderCopyBufferToBuffer) X(CommandEncoderFinish) \
   X(CommandEncoderRelease) X(CommandBufferRelease) X(QueueSubmit) X(RenderPassEncoderSetPipeline) \
