@@ -36,11 +36,14 @@ A 3D canvas, a video or a chart is an element of its own package, not of core. T
 4. **A JSX runtime**, `src/jsx-runtime.velt`, with core's `jsxWithTags` as its `jsx`. A file that uses the tags
    begins with `/** @jsxImportSource velvet-canvas3d */`, or its package says it for all (`jsx: { importSource }`).
 
-A file has one runtime. An app's is `velvet`, for the tags of all packages (`packages/ui/src/jsx-runtime.velt`):
-it joins their types (`three.IntrinsicElements & video.IntrinsicElements`) and has the same `jsx`, which knows a
-tag once the program has imported its package, and says so when it hasn't. The types must come from the
-`intrinsic.velt`s: 3D's cost a program that has no 3D 0.25 MB that way, and 5.9 MB from a file that makes the
-tags (hello, 13.1 MB stripped, Cranelift release).
+A file has one runtime. An app's is `velvet`, which is core's: its tags' attributes keep their types, and it knows
+nothing of other packages: their tags are an error there, "Property 'canvas3d' does not exist on type
+'JSX.IntrinsicElements'", until the file begins with their package's line. In such a file core's tags are the same and
+cost more, as each attribute goes through an `any` at each render: 200 elements with four attributes take memory 2,416
+times instead of 1,415, and a third longer. So let it have the canvas and what is in it, and the page around it a file
+of its own.
+The tags' types come from `intrinsic.velt` and not from a file that makes the tags, so that a runtime for the tags of
+several packages can join them (`three.IntrinsicElements & video.IntrinsicElements`) without all their code.
 
 What core promises:
 
