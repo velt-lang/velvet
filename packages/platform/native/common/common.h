@@ -131,6 +131,7 @@ void vui_told_pointer(vui_window *w, double x, double y, int32_t mods, int none_
 void vui_told_pointer_left(vui_window *w);
 void vui_told_delta(vui_window *w, double x, double y, double raw_x, double raw_y, int32_t mods);
 void vui_told_scroll(vui_window *w, vui_event e); // all of a VUI_SCROLL but kind and window
+void vui_told_pinch(vui_window *w, vui_event e);  // the same of a VUI_PINCH
 void vui_keyboard(vui_window *w);                 // `covered` or `away` changed
 vui_window *vui_keyed(void);                      // the window with the keyboard, or NULL
 void vui_menu(int on);                            // a menu opens, which takes all input, or closes

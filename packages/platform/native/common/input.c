@@ -165,6 +165,12 @@ void vui_told_scroll(vui_window *w, vui_event e) {
   vui_push(e);
   vui_wake(NULL);
 }
+void vui_told_pinch(vui_window *w, vui_event e) {
+  e.kind = VUI_PINCH;
+  e.window = w;
+  vui_push(e);
+  vui_wake(NULL);
+}
 
 int32_t vui_window_lock_pointer(vui_window *w, int32_t on) {
   if (w->locked == !!on || (on && keyed != w)) return w->locked;
