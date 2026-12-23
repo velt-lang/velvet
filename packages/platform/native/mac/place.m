@@ -136,6 +136,14 @@ void vui_window_drag(vui_window *w) {
   }
 }
 
+int32_t vui_window_has_title_bar(vui_window *w) {
+  @autoreleasepool {
+    return ![w->window standardWindowButton:NSWindowCloseButton].hidden;
+  }
+}
+void vui_window_set_title_parts(vui_window *w, const double *buttons, const double *captions, int32_t count) {
+  (void)w, (void)buttons, (void)captions, (void)count; // AppKit draws and minds its own
+}
 double vui_window_title_bar_height(vui_window *w) {
   @autoreleasepool {
     // With no title bar AppKit still counts one, unseen.

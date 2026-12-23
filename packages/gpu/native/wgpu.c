@@ -13,6 +13,7 @@
 #include "wgsl.h"
 
 static vgpu_functions w;
+static int no_gpu; // `w` is none.c's
 
 #define MAX_TARGETS 8
 
@@ -202,6 +203,7 @@ static int32_t start(void) {
 int32_t vgpu_open_none(void) {
   if (device) return 0;
   vgpu_none(&w);
+  no_gpu = 1;
   return start();
 }
 const char *vgpu_calls(void) { return vgpu_none_calls(); }
@@ -238,12 +240,15 @@ void vgpu_lose(void) {
   w.DeviceDestroy(device);
   lose("it was given up");
 }
-// Lost devices whose work isn't done: it keeps the memory it uses until someone looks whether it is. None is
-// released: that waits for its work, for ever if the GPU doesn't answer, and jobs may still have it.
+// Lost devices whose work isn't done: it keeps the memory it uses until someone looks whether it is. Only then
+// are they released: that waits for the work, for ever if the GPU doesn't answer. Shaders and jobs have a
+// reference of their own, as they may still use theirs.
 static WGPUDevice left[8];
 static void look_back(void) {
   for (size_t i = 0; i < sizeof left / sizeof *left; i++) {
-    if (left[i] && w.DevicePoll(left[i], 0, NULL)) left[i] = NULL;
+    if (!left[i] || !w.DevicePoll(left[i], 0, NULL)) continue;
+    w.DeviceRelease(left[i]);
+    left[i] = NULL;
   }
 }
 static void leave(WGPUDevice d) {
@@ -266,7 +271,9 @@ int32_t vgpu_reopen(void) {
   compute = NULL;
   encoder = NULL;
   WGPUDevice old = device;
+  WGPUQueue old_queue = queue;
   if (device_new()) return 1; // the old stays, still lost; the next try may work
+  w.QueueRelease(old_queue); // it keeps its device
   leave(old);
   return 0;
 }
@@ -673,11 +680,13 @@ static vgpu_shader *shader_on(WGPUDevice on, const char *wgsl, uint64_t length) 
   vgpu_shader *out = malloc(sizeof *out);
   out->module = m;
   out->device = on;
+  w.DeviceAddRef(on);
   return out;
 }
 vgpu_shader *vgpu_shader_new(const char *wgsl, uint64_t length) { return shader_on(device, wgsl, length); }
 void vgpu_shader_free(vgpu_shader *s) {
   w.ShaderModuleRelease(s->module);
+  w.DeviceRelease(s->device);
   free(s);
 }
 
@@ -779,7 +788,7 @@ struct vgpu_job {
   vgpu_pipeline_desc desc;
   vgpu_target targets[MAX_TARGETS];
   int32_t count;
-  WGPUDevice device; // the one it was ordered from; never freed, so good on any thread
+  WGPUDevice device; // the one it was ordered from, with a reference: good on any thread, also when it is lost
   vgpu_pipeline *made;
   char error[sizeof error];
 };
@@ -789,6 +798,7 @@ static vgpu_job *job(const char *wgsl, uint64_t length, const char *vertex) {
   memcpy(j->wgsl, wgsl, length);
   j->length = length;
   j->device = device;
+  w.DeviceAddRef(j->device);
   j->vertex = strdup(vertex);
   snprintf(j->name, sizeof j->name, "%s", named().data);
   return j;
@@ -832,6 +842,7 @@ vgpu_pipeline *vgpu_job_take(vgpu_job *j) {
     vgpu_pipeline_free(made);
     made = NULL;
   }
+  w.DeviceRelease(j->device);
   free(j->wgsl);
   free(j->vertex);
   free(j->fragment);
@@ -889,7 +900,8 @@ void vgpu_bindings_free(vgpu_bindings *b) {
 }
 
 static WGPUSurface surface_of(void *handle) {
-  WGPUSurface s = vgpu_os_surface(&w, instance, handle);
+  // With no GPU any window will do, also one that no window system knows.
+  WGPUSurface s = no_gpu ? w.InstanceCreateSurface(instance, NULL) : vgpu_os_surface(&w, instance, handle);
   if (!s) fail_text("no surface for this window", NULL);
   return s;
 }
@@ -923,7 +935,7 @@ int32_t vgpu_surface_configure(vgpu_surface *s, int32_t width, int32_t height, i
     return 1;
   }
   char why[256] = "";
-  if (!vgpu_os_presentable(s->handle, why, sizeof why)) {
+  if (!no_gpu && !vgpu_os_presentable(s->handle, why, sizeof why)) {
     fail_text("nothing can be shown in this window", why);
     return 1;
   }
@@ -966,6 +978,7 @@ vgpu_texture *vgpu_surface_acquire(vgpu_surface *s) {
     return NULL;
   }
   if (s->frame.texture) return &s->frame;
+  if (!no_gpu && !vgpu_os_visible(s->handle)) return NULL;
   for (int again = 0; again < 2; again++) {
     WGPUSurfaceTexture t = {0};
     w.SurfaceGetCurrentTexture(s->surface, &t);

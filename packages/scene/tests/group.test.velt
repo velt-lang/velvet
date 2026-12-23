@@ -1,0 +1,301 @@
+// scene: what fades as one, is blurred, or is seen through glass; and how few layers and passes that takes.
+
+import { errorCount } from "velvet-gpu";
+import { font, shape } from "velvet-text";
+import { BLACK, rgb, Scene, transform, WHITE } from "../src/lib";
+import { describe, expect, it } from "velt/test";
+import { Canvas, reader } from "./canvas";
+
+const RED = rgb(0xff0000);
+const BLUE = rgb(0x0000ff);
+
+/** Two squares, one over the other. */
+const pair = (s: Scene, x: f64, y: f64) => {
+  s.rect(x, y, 10.0, 10.0, RED);
+  s.rect(x + 5.0, y, 10.0, 10.0, BLUE);
+};
+
+function red(at: (x: i64, y: i64) => string, x: i64, y: i64): f64 {
+  return Number(at(x, y).split(",")[0]);
+}
+
+describe("a group", () => {
+  it("fades as one: what lies under something else in it doesn't shine through", () => {
+    const c = new Canvas(64);
+    const at = reader(
+      c.frame((s) => {
+        const _ = s.pushGroup({ opacity: 0.5 });
+        pair(s, 0.0, 0.0);
+        s.popGroup();
+        pair(s, 0.0, 20.0);
+      }),
+    );
+    expect([at(2, 2), at(7, 2), at(12, 2), at(20, 2)].join(" ")).toBe(
+      "255,128,128 128,128,255 128,128,255 255,255,255",
+    );
+    expect([at(2, 22), at(7, 22)].join(" ")).toBe("255,0,0 0,0,255");
+    expect(`${c.scene.layers} ${c.renderer.passes}`).toBe("1 2");
+  });
+
+  it("needs no layer when nothing in it lies over anything else", () => {
+    const c = new Canvas(64);
+    const text = shape("AVAVA", font({ size: 14.0 }));
+    const at = reader(
+      c.frame((s) => {
+        const _ = s.pushGroup({ opacity: 0.5 });
+        s.rect(0.0, 0.0, 10.0, 10.0, RED);
+        s.rect(10.0, 0.0, 10.0, 10.0, BLUE);
+        // Its glyphs touch each other, which nobody sees.
+        s.text(text, 0.0, 20.0, BLACK);
+        const _ = s.pushGroup({ opacity: 0.5 });
+        s.rect(0.0, 50.0, 10.0, 10.0, BLACK);
+        s.popGroup();
+        s.popGroup();
+      }),
+    );
+    expect([at(2, 2), at(12, 2), at(2, 52)].join(" ")).toBe("255,128,128 128,128,255 191,191,191");
+    expect(`${c.scene.layers} ${c.renderer.passes}`).toBe("0 1");
+  });
+
+  it("many of them share a layer's texture and pass; one in another takes one more", () => {
+    const c = new Canvas(200);
+    const at = reader(
+      c.frame((s) => {
+        for (let i = 0; i < 40; i++) {
+          const _ = s.pushGroup({ opacity: 0.5 });
+          pair(s, (i % 10) as f64 * 20.0, Math.floor((i as f64) / 10.0) * 20.0);
+          s.popGroup();
+        }
+      }),
+    );
+    for (let i: i64 = 0; i < 40; i++) {
+      const [x, y] = [i % 10 * 20, i / 10 * 20];
+      expect(`${at(x + 7, y + 5)} ${at(x + 17, y + 5)}`).toBe("128,128,255 255,255,255");
+    }
+    expect(`${c.scene.layers} ${c.renderer.passes} ${c.renderer.canvases}`).toBe("40 2 1");
+    // In rows, not in one long one that no GPU could have.
+    expect(c.scene.sheets[0].width <= 256.0 && c.scene.sheets[0].tall > 10.0).toBe(true);
+    const nested = reader(
+      c.frame((s) => {
+        const _ = s.pushGroup({ opacity: 0.5 });
+        s.rect(0.0, 0.0, 64.0, 64.0, BLACK);
+        const _ = s.pushGroup({ opacity: 0.5 });
+        pair(s, 0.0, 0.0);
+        s.popGroup();
+        s.popGroup();
+      }),
+    );
+    // Half red on black, that half on white.
+    expect([nested(2, 2), nested(7, 2), nested(40, 40)].join(" ")).toBe(
+      "191,128,128 128,128,191 128,128,128",
+    );
+    expect(`${c.scene.layers} ${c.renderer.passes}`).toBe("2 3");
+  });
+
+  it("fades what is a layer in it once", () => {
+    const c = new Canvas(64);
+    const at = reader(
+      c.frame((s) => {
+        const _ = s.pushGroup({ opacity: 0.5 });
+        const _ = s.pushGroup({ blur: 1.0 });
+        s.rect(0.0, 0.0, 40.0, 40.0, BLACK);
+        s.popGroup();
+        s.popGroup();
+      }),
+    );
+    expect(at(20, 20)).toBe("128,128,128");
+    expect(c.scene.layers).toBe(1);
+  });
+
+  it("goes on fading and moving without new items", () => {
+    const c = new Canvas(64);
+    let [space, group]: i64[] = [0, 0];
+    const _ = c.frame((s) => {
+      const move = transform(0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0);
+      space = s.pushSpace(move, { moving: true });
+      group = s.pushGroup({ opacity: 1.0, moving: true });
+      pair(s, 0.0, 0.0);
+      s.popGroup();
+      s.popSpace();
+    });
+    c.scene.fade(group, 0.5);
+    const _ = c.scene.turn(space, transform(30.0, 30.0, 0.0, 1.0, 1.0, 0.0, 0.0));
+    const at = reader(c.again());
+    expect([at(32, 32), at(37, 32), at(2, 2)].join(" ")).toBe(
+      "255,128,128 128,128,255 255,255,255",
+    );
+  });
+
+  it("is brighter or greyer without a layer", () => {
+    const c = new Canvas(64);
+    const at = reader(
+      c.frame((s) => {
+        const _ = s.pushGroup({ brightness: 0.5 });
+        pair(s, 0.0, 0.0);
+        s.popGroup();
+        const _ = s.pushGroup({ saturate: 0.0 });
+        pair(s, 0.0, 20.0);
+        s.popGroup();
+      }),
+    );
+    expect([at(2, 2), at(7, 2), at(2, 22), at(7, 22)].join(" ")).toBe(
+      "128,0,0 0,0,128 54,54,54 18,18,18",
+    );
+    expect(c.scene.layers).toBe(0);
+  });
+
+  it("uses its textures again, and lets go of those nobody needs", () => {
+    const c = new Canvas(200);
+    for (let i = 0; i < 200; i++) {
+      const _ = c.frame((s) => {
+        const _ = s.pushGroup({ opacity: 0.5, blur: 4.0 });
+        pair(s, (i % 50) as f64, 50.0 + (i % 20) as f64);
+        s.rect(20.0, 20.0, 20.0 + (i % 60) as f64, 20.0, RED);
+        s.popGroup();
+      });
+    }
+    expect(c.renderer.canvasesMade < 12).toBe(true);
+    for (let i = 0; i < 70; i++) {
+      const _ = c.frame((s) => s.rect(0.0, 0.0, 9.0, 9.0, RED));
+    }
+    expect(c.renderer.canvases).toBe(0);
+    expect(errorCount()).toBe(0);
+  });
+});
+
+describe("blur", () => {
+  it("is as wide as asked for: an edge fades as the integral of a gaussian", () => {
+    const c = new Canvas(200);
+    for (const sigma of [1.0, 2.5, 5.0, 12.0, 20.0]) {
+      const at = reader(
+        c.frame((s) => {
+          const _ = s.pushGroup({ blur: sigma });
+          s.rect(-200.0, -200.0, 300.0, 600.0, BLACK);
+          s.popGroup();
+        }),
+      );
+      for (const by of [-1.5, -1.0, -0.5, 0.0, 0.5, 1.0, 1.5]) {
+        const x = Math.round(100.0 + by * sigma) as i64;
+        const u = ((x as f64) + 0.5 - 100.0) / sigma;
+        // The normal distribution, by its integral in small steps.
+        let sum = 0.5;
+        const step = u / 200.0;
+        for (let i = 0; i < 200; i++) {
+          const v = (i + 0.5) * step;
+          sum += Math.exp(-v * v / 2.0) / Math.sqrt(2.0 * Math.PI) * step;
+        }
+        const wrong = Math.abs(red(at, x, 100) - 255.0 * sum);
+        expect(
+          wrong < 4.0 ? "right" : `${sigma} at ${by}: ${red(at, x, 100)} not ${sum * 255.0}`,
+        ).toBe("right");
+      }
+    }
+  });
+
+  it("goes past the edges of what is blurred, but not of what cuts it off", () => {
+    const at = reader(
+      new Canvas(64).frame((s) => {
+        s.pushClip(0.0, 0.0, 40.0, 64.0);
+        const _ = s.pushGroup({ blur: 4.0 });
+        s.rect(20.0, 20.0, 18.0, 20.0, BLACK);
+        s.popGroup();
+        s.popClip();
+      }),
+    );
+    expect(red(at, 17, 30) < 230.0).toBe(true);
+    expect(red(at, 39, 30) < 190.0).toBe(true);
+    expect(at(40, 30)).toBe("255,255,255");
+  });
+});
+
+describe("glass", () => {
+  /** Black left of the middle, white right of it. */
+  const halves = (s: Scene) => s.rect(0.0, 0.0, 32.0, 64.0, BLACK);
+
+  it("shows what is behind it blurred, itself sharp, and nothing else is changed", () => {
+    const c = new Canvas(64);
+    const at = reader(
+      c.frame((s) => {
+        halves(s);
+        const _ = s.pushGroup({
+          behind: { x: 16.0, y: 16.0, width: 32.0, height: 32.0, radius: 8.0, blur: 6.0 },
+        });
+        s.rect(20.0, 20.0, 4.0, 4.0, RED);
+        s.popGroup();
+        s.rect(0.0, 60.0, 4.0, 4.0, BLUE);
+      }),
+    );
+    expect([at(30, 5), at(33, 5), at(30, 60), at(33, 60)].join(" ")).toBe(
+      "0,0,0 255,255,255 0,0,0 255,255,255",
+    );
+    const [near, far] = [red(at, 30, 32), red(at, 40, 32)];
+    expect(near > 60.0 && near < 128.0 && far > 200.0 && far < 254.0).toBe(true);
+    expect([at(21, 21), at(1, 61)].join(" ")).toBe("255,0,0 0,0,255");
+    // Its corner is round: outside of it nothing is blurred.
+    expect([at(46, 17), at(17, 17)].join(" ")).toBe("255,255,255 0,0,0");
+    expect(c.scene.layers).toBe(0);
+    // Up to the glass; halved once, across, down; on from there; to the target.
+    expect(c.renderer.passes).toBe(6);
+    expect(errorCount()).toBe(0);
+  });
+
+  it("makes what is behind it more colourful or darker", () => {
+    const at = reader(
+      new Canvas(64).frame((s) => {
+        s.rect(0.0, 0.0, 64.0, 64.0, rgb(0x806060));
+        const glass = { x: 0.0, y: 0.0, width: 32.0, height: 64.0 };
+        const behind = { ...glass, brightness: 0.5 };
+        const _ = s.pushGroup({ behind });
+        s.popGroup();
+        const _ = s.pushGroup({ behind: { ...glass, x: 32.0, saturate: 0.0 } });
+        s.popGroup();
+      }),
+    );
+    expect([at(10, 32), at(50, 32)].join(" ")).toBe("64,48,48 103,103,103");
+  });
+
+  it("fades with what is on it, and lies in another group that fades", () => {
+    const c = new Canvas(64);
+    const glass = { x: 0.0, y: 16.0, width: 64.0, height: 32.0, brightness: 0.0 };
+    const at = reader(
+      c.frame((s) => {
+        const _ = s.pushGroup({ opacity: 0.5, behind: glass });
+        s.rect(0.0, 16.0, 32.0, 32.0, RED);
+        s.popGroup();
+      }),
+    );
+    // Half of red over (white made black), and of that black itself.
+    expect([at(10, 30), at(50, 30), at(10, 5)].join(" ")).toBe(
+      "255,128,128 128,128,128 255,255,255",
+    );
+    const inner = reader(
+      c.frame((s) => {
+        const _ = s.pushGroup({ opacity: 0.5 });
+        s.rect(0.0, 0.0, 64.0, 64.0, RED);
+        const _ = s.pushGroup({ behind: glass });
+        s.rect(0.0, 16.0, 32.0, 32.0, BLUE);
+        s.popGroup();
+        s.popGroup();
+      }),
+    );
+    expect([inner(10, 5), inner(10, 30), inner(50, 30)].join(" ")).toBe(
+      "255,128,128 128,128,255 128,128,128",
+    );
+    expect(errorCount()).toBe(0);
+  });
+
+  it("lies where it is turned to", () => {
+    const at = reader(
+      new Canvas(64).frame((s) => {
+        const _ = s.pushSpace(transform(0.0, 0.0, 45.0, 1.0, 1.0, 32.0, 32.0));
+        const _ = s.pushGroup({
+          behind: { x: 22.0, y: 22.0, width: 20.0, height: 20.0, brightness: 0.0 },
+        });
+        s.popGroup();
+        s.popSpace();
+      }),
+    );
+    expect([at(32, 32), at(20, 32), at(32, 44)].join(" ")).toBe("0,0,0 0,0,0 0,0,0");
+    expect([at(23, 23), at(41, 41)].join(" ")).toBe("255,255,255 255,255,255");
+  });
+});

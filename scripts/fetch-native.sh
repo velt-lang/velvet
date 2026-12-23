@@ -8,6 +8,10 @@ case "$(uname -s)-$(uname -m)" in
     asset=wgpu-macos-aarch64-release.zip
     sum=a5797a37b1adf720bcd5dcffb291edbbd5b7b14be0a3874c28e6393a655a7a3e
     lib=libwgpu_native.dylib ;;
+  Linux-x86_64)
+    asset=wgpu-linux-x86_64-release.zip
+    sum=95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a
+    lib=libwgpu_native.so ;;
   *) echo "fetch-native: no pinned wgpu-native for $(uname -s)-$(uname -m) yet (epics E13, E14)" >&2; exit 1 ;;
 esac
 out="$root/third_party/bin"

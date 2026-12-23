@@ -4,6 +4,7 @@ import { describe, expect, it } from "velt/test";
 import { base64Encode } from "velt/encoding";
 import { mkdir, openWrite, rm, writeFile } from "velt/fs";
 import { encodePng, golden, Picture } from "velvet-golden";
+import { Texture } from "velvet-gpu";
 import {
   Animator,
   Between,
@@ -23,7 +24,7 @@ import {
   vec3,
   World,
 } from "../src/lib";
-import { whole } from "../src/gltf/numbers";
+import { limitFilesForTest, whole } from "../src/gltf/numbers";
 import { Canvas, pixel } from "./canvas";
 import { floatBytes, glb, Making, text, wholeBytes } from "./making";
 import { arm, inverses, tube } from "./tube";
@@ -286,7 +287,7 @@ describe("a glTF file's nodes", () => {
     ]);
     const model = parseGltf(
       m.glb(
-        '"nodes":[{"children":[1,2],"skin":0},{},{}],' +
+        '"nodes":[{"children":[1,2],"skin":0},{},{"skin":1}],' +
           `"skins":[{"joints":[2,1],"inverseBindMatrices":${back}},{"joints":[1]}],` +
           '"animations":[{"name":"wave","channels":[' +
           '{"sampler":0,"target":{"node":2,"path":"translation"}},' +
@@ -387,6 +388,65 @@ describe("a glTF file's bones", () => {
   });
 });
 
+describe("a glTF file with more than its scene shows", () => {
+  it("lists all that isn't as it says", () => {
+    const m = square();
+    const image = m.piece(encodePng({ width: 1, height: 1, pixels: [1, 2, 3, 255] }));
+    const of = (strength: string, sampler: string, uses: string): string => {
+      const file = m.glb(
+        `"extensionsUsed":[${uses}],"images":[{"bufferView":${image}}],"samplers":[{${sampler}}],` +
+          `"textures":[{"source":0,"sampler":0}],"materials":[{"occlusionTexture":{"index":0${strength}}}],` +
+          mesh(`${PLAIN},"material":0`),
+      );
+      return parseGltf(file).leftOut.join("; ");
+    };
+    expect(of("", "", '"KHR_materials_unlit"')).toBe("");
+    expect(
+      of(',"strength":1', '"wrapS":10497,"wrapT":10497,"magFilter":9729,"minFilter":9987', ""),
+    ).toBe("");
+    expect(of(',"strength":0', '"wrapT":33071,"magFilter":9728', '"KHR_materials_clearcoat"')).toBe(
+      "KHR_materials_clearcoat; samplers[0]: an image that doesn't repeat; " +
+        "samplers[0]: an image that isn't smoothed; materials[0].occlusionTexture: its strength",
+    );
+  });
+
+  it("keeps the turn of what is flattened", () => {
+    // Turned by a quarter around x, and flat along each of its axes in turn.
+    const turn = Quat.fromAxisAngle(vec3(1.0, 0.0, 0.0), Math.PI * 0.5);
+    for (const scale of [vec3(0.0, 2.0, 3.0), vec3(2.0, 0.0, 3.0), vec3(2.0, 3.0, 0.0)]) {
+      const { x, y, z } = Mat4.compose(vec3(0.0, 0.0, 0.0), turn, scale);
+      const all = [x, y, z].map((c) => `${c.x},${c.y},${c.z},0`).join();
+      const json = `{"asset":{"version":"2.0"},"nodes":[{"matrix":[${all},5,6,7,1]}]}`;
+      const n = parseGltf(glb(json, [])).nodes[0];
+      const { x: a, y: b, z: c } = Mat4.compose(n.position, n.rotation, n.scale);
+      const is = [a, b, c].map((v) => `${v.x},${v.y},${v.z},0`).join();
+      const far = Math.max(
+        ...is.split(",").map((v, i) => {
+          return Math.abs(parseFloat(v) - parseFloat(all.split(",")[i]));
+        }),
+      );
+      expect(far < 1e-9 ? "" : `${is} for ${all}`).toBe("");
+      expect(Math.abs(n.rotation.dot(turn)) > 0.999999).toBe(true);
+    }
+  });
+
+  it("has the bones of the scene, whatever others there are", () => {
+    // The first skin is another scene's; one node has the second, and one the third, which is the same.
+    const nodes = '[{"children":[2,3,4]},{},{},{"skin":1},{"skin":2}]';
+    const skins = '[{"joints":[1]},{"joints":[2]},{"joints":[3,2]}]';
+    const model = parseGltf(
+      glb(
+        `{"asset":{"version":"2.0"},"nodes":${nodes},"scenes":[{"nodes":[0]}],"skins":${skins}}`,
+        [],
+      ),
+    );
+    expect(model.nodes.map((n) => n.skin).join()).toBe("-1,-1,0,1");
+    expect(model.skins.map((s) => s.joints.join(" ")).join()).toBe("1,2 1");
+    // They go into a world as they are.
+    expect(model.addTo(new World()).objects.length).toBe(4);
+  });
+});
+
 describe("a broken glTF file", () => {
   it("is told what is wrong with it, and where", () => {
     const m = square();
@@ -454,13 +514,19 @@ describe("a broken glTF file", () => {
       [nodes('{"skin":0}'), "nodes[0]: there is no skin 0"],
       ['"scene":3,"scenes":[{}]', "there is no scene 3, only 1"],
       ['"extensionsRequired":["KHR_draco_mesh_compression"]', "KHR_draco_mesh_compression, which"],
-      [`${nodes("{},{}")},"scenes":[{"nodes":[0]}],"skins":[{"joints":[1]}]`, "node 1 isn't in"],
-      [`${nodes("{}")},"skins":[{"joints":[0],"inverseBindMatrices":0}]`, "is VEC3, not MAT4"],
+      [
+        `${nodes('{"skin":0},{}')},"scenes":[{"nodes":[0]}],"skins":[{"joints":[1]}]`,
+        "node 1 isn't in",
+      ],
+      [
+        `${nodes('{"skin":0}')},"skins":[{"joints":[0],"inverseBindMatrices":0}]`,
+        "is VEC3, not MAT4",
+      ],
       [moves(`{"input":${back},"output":0}`), "its times don't go up"],
       [moves(`{"input":${once},"output":0}`), "has 1 times and 4 values"],
       [moves(`{"input":${once},"output":0,"interpolation":"MAGIC"}`), 'interpolation "MAGIC"'],
       [moves(""), "there is no sampler 0"],
-      [`${nodes("{}")},"skins":[{"joints":[]}]`, "skins[0] has no joints"],
+      [`${nodes('{"skin":0}')},"skins":[{"joints":[]}]`, "skins[0] has no joints"],
     ] as [string, string][]) {
       let said = "nothing";
       try {
@@ -483,6 +549,134 @@ describe("a broken glTF file", () => {
     }
     const file = m.glb(`"nodes":[{"mesh":0}],"meshes":[{"primitives":[${parts.join()}]}]`);
     expect(() => parseGltf(file)).toThrow("the file asks for more than 134217728 numbers");
+  });
+
+  it("can't have corners made without end where it has no normals", () => {
+    // 3000 corners are asked for, all 0; flat triangles have 20 numbers for each.
+    const m = new Making();
+    const parts = ["POSITION", "TEXCOORD_0", "COLOR_0", "JOINTS_0", "WEIGHTS_0"].map((name, i) => {
+      const type = i === 0 ? "VEC3" : i === 1 ? "VEC2" : "VEC4";
+      const n = m.accessor(`"componentType":${i === 3 ? 5121 : 5126},"count":3,"type":"${type}"`);
+      return `"${name}":${n}`;
+    });
+    const all = m.accessor('"componentType":5125,"count":3000,"type":"SCALAR"');
+    const file = m.glb(mesh(`"attributes":{${parts.join()}},"indices":${all}`));
+    limitFilesForTest({ numbers: 60000 });
+    try {
+      expect(() => parseGltf(file)).toThrow("asks for more than 60000 numbers");
+      // (Those of the file itself are counted too: 51.)
+      limitFilesForTest({ numbers: 63051 });
+      expect(parseGltf(file).nodes[0].parts[0].geometry.triangles).toBe(1000);
+    } finally {
+      limitFilesForTest({});
+    }
+  });
+
+  /** A square with so many materials, whose images are those: views of the file's own buffer, or files. */
+  const painted = (m: Making, images: readonly string[], shown: i64 = 0): string => {
+    const materials = images.map(
+      (_, i) => `{"pbrMetallicRoughness":{"baseColorTexture":{"index":${i}}}}`,
+    );
+    const parts = images
+      .slice(0, shown === 0 ? images.length : shown as f64)
+      .map((_, i) => `{${PLAIN},"material":${i}}`);
+    return `"images":[${images.join()}],"materials":[${materials.join()}],` +
+      `"textures":[${images.map((_, i) => `{"source":${i}}`).join()}],` +
+      `"nodes":[{"mesh":0}],"meshes":[{"primitives":[${parts.join()}]}]`;
+  };
+
+  /** What both ways to read a file say of it. */
+  const both = async (file: u8[]): Promise<string> => {
+    const said: string[] = [];
+    try {
+      const { nodes } = parseGltf(file);
+      said.push(`${nodes.length} nodes`);
+    } catch (e) {
+      said.push((e as Error).message);
+    }
+    const folder = "target/gltf-both";
+    await mkdir(folder, { recursive: true });
+    const out = await openWrite(`${folder}/a.glb`);
+    await out.writeBytes(file);
+    await out.close();
+    try {
+      const { nodes } = await loadGltf(`${folder}/a.glb`);
+      said.push(`${nodes.length} nodes`);
+    } catch (e) {
+      said.push((e as Error).message);
+    }
+    await rm(folder, { recursive: true, force: true });
+    return said[0] === said[1] ? said[0] : said.join(", but loaded: ");
+  };
+
+  it("can't have more pixels than there is memory for", async () => {
+    const m = square();
+    const images: string[] = [];
+    for (let i: i64 = 1; i <= 3; i++) {
+      const pixels = new Array<u8>(8 * i * 4).fill(9);
+      images.push(`{"bufferView":${m.piece(encodePng({ width: 8, height: i, pixels }))}}`);
+    }
+    const file = m.glb(painted(m, images));
+    limitFilesForTest({ pixels: 48 });
+    try {
+      expect(await both(file)).toBe("1 nodes");
+      limitFilesForTest({ pixels: 47 });
+      expect(await both(file)).toBe(
+        "gltf: images[2]: with it the file's images have more than 47 pixels",
+      );
+    } finally {
+      limitFilesForTest({});
+    }
+  });
+
+  it("is told so before anything is decoded", async () => {
+    // Each says it has 64 million pixels, and has no more than a few zeros: that isn't come by.
+    const m = square();
+    const images: string[] = [];
+    for (let i: i64 = 0; i < 5; i++) {
+      images.push(`{"bufferView":${m.piece(large(8000, 8000 + i))}}`);
+    }
+    expect(await both(m.glb(painted(m, images)))).toBe(
+      "gltf: images[4]: with it the file's images have more than 268435456 pixels",
+    );
+  });
+
+  it("has an image that it names again and again only once", async () => {
+    const m = square();
+    const pixels = new Array<u8>(20 * 20 * 4).fill(90);
+    const view = m.piece(encodePng({ width: 20, height: 20, pixels }));
+    const images = new Array<string>(30).fill(`{"bufferView":${view}}`);
+    const file = m.glb(painted(m, images));
+    limitFilesForTest({ pixels: 400 });
+    try {
+      expect(await both(file)).toBe("1 nodes");
+    } finally {
+      limitFilesForTest({});
+    }
+    const maps = new Set<Texture | undefined>();
+    for (const { material } of parseGltf(file).nodes[0].parts) {
+      maps.add(material.options.map);
+    }
+    expect(maps.size).toBe(1);
+  });
+
+  it("is told of an image that is too large for a GPU", async () => {
+    const m = square();
+    const pixels = new Array<u8>(8193 * 4).fill(200);
+    const image = m.piece(encodePng({ width: 8193, height: 1, pixels }));
+    expect(await both(m.glb(painted(m, [`{"bufferView":${image}}`])))).toBe(
+      "gltf: images[0]: it is 8193x1 pixels, and no more than 8192 along a side can be shown",
+    );
+  });
+
+  it("isn't refused for an image that nothing shows", async () => {
+    const m = square();
+    const good = m.piece(encodePng({ width: 1, height: 1, pixels: [1, 2, 3, 255] }));
+    const images = [`{"bufferView":${good}}`, `{"bufferView":${m.piece([1, 2, 3])}}`];
+    expect(await both(m.glb(painted(m, images, 1)))).toBe("1 nodes");
+    expect(await both(m.glb(painted(m, images)))).toBe(
+      "gltf: images[1]: media: this is neither a PNG nor a JPEG file",
+    );
   });
 
   it("may be something else altogether", () => {
@@ -613,6 +807,97 @@ describe("a file with others beside it", () => {
     await rm(folder, { recursive: true, force: true });
   });
 });
+
+describe("the files that a file names", () => {
+  it("are in its folder or below it, however that is written", async () => {
+    const folder = "target/gltf-names";
+    await rm(folder, { recursive: true, force: true });
+    await mkdir(`${folder}/model/parts`, { recursive: true });
+    const m = square();
+    for (const path of ["secret.bin", "model/a.bin", "model/parts/a.bin", "model/..a..bin"]) {
+      const out = await openWrite(`${folder}/${path}`);
+      await out.writeBytes(m.bytes);
+      await out.close();
+    }
+    const load = async (uri: string): Promise<string> => {
+      await writeFile(`${folder}/model/a.gltf`, m.json(mesh(PLAIN), `"uri":"${uri}",`));
+      try {
+        const { nodes } = await loadGltf(`${folder}/model/a.gltf`);
+        return `${nodes.length} nodes`;
+      } catch (e) {
+        return (e as Error).message;
+      }
+    };
+    for (const uri of ["a.bin", "./a.bin", "parts/a.bin", "%70arts/a.bin", "..a..bin"]) {
+      expect(`${uri}: ${await load(uri)}`).toBe(`${uri}: 1 nodes`);
+    }
+    for (const uri of [
+      "../secret.bin",
+      "%2e%2e/secret.bin",
+      "..%2fsecret.bin",
+      "parts/../../secret.bin",
+      "parts/../a.bin",
+      "..",
+      ".. /secret.bin",
+      ".../a.bin",
+      "..\\\\secret.bin",
+      "parts\\\\a.bin",
+      "%5c%5cserver%5cshare%5ca.bin",
+      "//server/share/a.bin",
+      "/etc/a.bin",
+      "C:/secret.bin",
+      "C:secret.bin",
+      "file:///etc/a.bin",
+      "https://a.example/a.bin",
+      "a.bin%00.png",
+      "NUL",
+      "COM1",
+      "parts/lpt\u00b2.bin",
+      "com\u00b9",
+      "parts/con.bin",
+      "%2e%2e%2fsecret.bin",
+    ]) {
+      const said = await load(uri);
+      expect(said.includes("isn't beside the file") ? "" : `${uri}: ${said}`).toBe("");
+    }
+    // A `\\` in the path that the program gives stands between folders, or is a letter of the file's name:
+    // whichever it is here, what is beside the file is found.
+    await mkdir(`${folder}/there\\`, { recursive: true });
+    await mkdir(`${folder}/odd`, { recursive: true });
+    const put = async (path: string, bytes: u8[]) => {
+      const out = await openWrite(`${folder}/${path}`);
+      await out.writeBytes(bytes);
+      await out.close();
+    };
+    const beside = async (path: string): Promise<i64> => {
+      await writeFile(`${folder}/${path}`, m.json(mesh(PLAIN), '"uri":"a.bin",'));
+      return (await loadGltf(`${folder}/${path}`)).nodes.length;
+    };
+    // What isn't beside it is too short, so that it shows.
+    await put("a.bin", [1]);
+    await put("there\\a.bin", m.bytes);
+    expect(await beside("there\\a.gltf")).toBe(1);
+    await put("odd\\a.bin", [1]);
+    await put("odd/a.bin", m.bytes);
+    await put("a.bin", m.bytes);
+    expect(await beside("odd\\a.gltf")).toBe(1);
+    // What was decoded once isn't again.
+    expect(await load("%252e%252e/secret.bin")).toContain('the file names "%2e%2e/secret.bin"');
+    await rm(folder, { recursive: true, force: true });
+  });
+});
+
+/** A PNG that says how large it is and has not a row of that, though enough bytes for one that packs well. */
+function large(width: i64, height: i64): u8[] {
+  const four = (n: i64): u8[] => [24, 16, 8, 0].map((by) => ((n >> (by as i64)) & 255) as u8);
+  const part = (name: string, data: readonly u8[]): u8[] => {
+    return [...four(data.length as i64), ...text(name), ...data, 0, 0, 0, 0];
+  };
+  const head: u8[] = [...four(width), ...four(height), 8, 0, 0, 0, 0];
+  const signature: u8[] = [137, 80, 78, 71, 13, 10, 26, 10];
+  const pixels = new Array<u8>(70000).fill(0);
+  return [...signature, ...part("IHDR", head), ...part("IDAT", pixels), ...part("IEND", [])];
+}
 
 /** A little place with a lamp, of one file with all that a file can have; `binary`: bytes that aren't JSON. */
 function village(): { file: u8[]; binary: f64 } {

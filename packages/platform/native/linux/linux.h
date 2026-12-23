@@ -1,0 +1,38 @@
+// The Linux layer's own declarations. native/common has all of a window that isn't Linux's.
+#ifndef VUI_LINUX_H
+#define VUI_LINUX_H
+
+#include <stdint.h>
+
+#include "../common/common.h"
+
+// What `vui_window_surface` gives (packages/gpu/native/linux/handle.h is the same).
+enum { VUI_HANDLE_NONE = 0, VUI_HANDLE_WAYLAND = 1, VUI_HANDLE_X11 = 2 };
+typedef struct {
+  int32_t kind;
+  void *display;   // wl_display, or Xlib's Display
+  void *surface;   // wl_surface
+  uint64_t window; // X11's
+  int32_t shown;   // it is on the screen, so it may be drawn
+} vui_handle;
+
+// A window system as the loop needs it.
+typedef struct {
+  vui_system windows;
+  int (*start)(void); // 1 when it is there. Once a process.
+  int (*fd)(void);
+  // Before the loop waits: sends what is to be sent, and tells of the events that are here already.
+  void (*prepare)(void);
+  // After it waited: takes the events in. `ready`: the fd has some.
+  void (*read)(int ready);
+  void (*minimise)(vui_window *w);
+  void (*maximise)(vui_window *w, int on);
+} linux_system;
+extern const linux_system vui_wayland, vui_x11;
+
+// bar.c: the mouse over the title bar that the program drew. 1: the event was the bar's, and the program isn't told.
+int vui_bar_pointer(vui_window *w, double x, double y);
+int vui_bar_button(vui_window *w, int32_t button, int down, double x, double y, int32_t clicks);
+void vui_bar_left(vui_window *w);
+
+#endif
