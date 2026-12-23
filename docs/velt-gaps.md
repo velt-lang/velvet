@@ -74,13 +74,21 @@ wherever such a copy is made of an object still in use. That is every program wi
 keeps `props` one object by writing its fields. So `props` is a typed `Proxy` whose `get` reads the newest object
 the parent gave: nothing is written through `any`, and a typed `Proxy` in the program makes such copies views.
 Where names are needed, `Object.keys(p as Record<string, any>)` is allowed.
+- **For authors of apps: throw `Error`, or plain classes of it, never a string or an object,** until velt #5681 is
+  mended. One such function can keep `errorScope`, or a `try` of yours, from catching errors elsewhere in the program.
 - An error thrown by a function called through `any` can end the program ("Uncaught Error") although a `try` stands
-  right around the call. Whether it does is decided for the whole program: when any code in it can't take an `any`
+  right around the call (velt #5681). Whether it does is decided for the whole program: when any code in it can't take an `any`
   as an error, the compiler starts over with such calls as calls that never throw (`VELT_SEMA_TIMINGS=1` prints
   "any_calls started over without the flag"). So core never calls an app's function through `any`: it casts it
   back to the very type it was given as, by one alias (`Told` in `ref.velt`); the same type written out a second
   time is another type here.
   An error can't leave a proxy's `get` or `set` at all: a wrong `model` tells the component's `errorScope` itself.
+  Such code is a function, an arrow function or a generator that calls through `any` and whose `throws` names a
+  string, an object or a generic class; or a `switch` on what a `catch` caught. One in the program is enough, called
+  or not. There is none in our packages.
+  **Without a test because of it:** a new function given as `model` that throws when it is first asked. `Binding`
+  (`model.velt`) catches that and tells the `errorScope` around its component, not the parent whose render gave it;
+  in core's test program the error ends the program. The test belongs in `tests/model.velt`, once Velt has mended it.
 - An element's `ref` takes a `ref()` only, a component's a function too. SignalX takes both on both. Attribute
   values are one union, and that can hold one function type (`Fn`): `(element: UiElement | null) => void` beside it
   is refused ("not assignable to `JSX.AttrValue`").
