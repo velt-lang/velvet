@@ -8,6 +8,7 @@ import { Letters, Run, sameLetters, sameRuns } from "./letters";
 import {
   awayOf,
   DISABLED,
+  cutsOff,
   layoutOf,
   NO_STYLE,
   PLAIN,
@@ -17,6 +18,9 @@ import {
   styleIn,
 } from "./style";
 import { Fn } from "./event";
+import { Extents } from "./extent";
+import { Scroller } from "./scroller";
+import { sameShadows } from "./same";
 import { AttrValue } from "./jsx-runtime";
 import { Ref } from "./ref";
 
@@ -25,6 +29,17 @@ export struct Place {
   readonly id: i32;
   readonly generation: i32;
 }
+
+/** Where an element is to be when it comes into view. "nearest": as little is scrolled as it takes. */
+export type ScrollBlock = "start" | "center" | "end" | "nearest";
+
+/** A scroll for the next frame, when the layout is right: to a place in a scroller, or until it is seen. */
+export type Asked = {
+  readonly place: Place;
+  readonly left?: f64;
+  readonly top?: f64;
+  readonly view?: ScrollBlock;
+};
 
 /** The handlers an element may have, by number. */
 export const PRESS: i32 = 0;
@@ -101,6 +116,11 @@ export class Elements {
   #handles: i32[] = [];
   /** By the element's id times `KINDS`, and the kind. */
   readonly #handlers: Map<i64, Fn> = new Map<i64, Fn>();
+  readonly extents: Extents = new Extents();
+  /** Those that scroll: few. */
+  readonly scrollers: Map<i32, Scroller> = new Map<i32, Scroller>();
+  /** Scrolls asked for since the stage last looked. */
+  asked: Asked[] = [];
   /** Something changed since the last frame. */
   dirty: bool = true;
   /** How often an element was moved to another place (tests, tools). */
@@ -175,6 +195,10 @@ export class Elements {
       for (let i: i32 = 0; this.#handles[n] !== 0; i++) {
         this.setHandler(n, i, null);
       }
+      if (this.scrollers.size > 0) {
+        this.scrollers.delete(n);
+      }
+      this.extents.forget(n);
       this.#touch();
     }
     return freed;
@@ -260,6 +284,11 @@ export class Elements {
     for (let n = id; n !== NONE; n = t.parent[n]) {
       x += t.x[n];
       y += t.y[n];
+      const s = n === id ? null : this.scroller(n);
+      if (s !== null) {
+        x -= s.x.shown;
+        y -= s.y.shown;
+      }
     }
     return [x, y];
   }
@@ -295,7 +324,36 @@ export class Elements {
     if (!sameLetters(old, style)) {
       this.#reshape(id);
     }
+    if (old.scroll !== style.scroll) {
+      this.#scrolls(id, style.scroll);
+    }
+    // How far things reach follows from these beside the layout.
+    if (!sameShadows(old.shadow, style.shadow) || cutsOff(old) !== cutsOff(style)) {
+      this.tree.forget(id);
+      this.tree.forget(this.tree.parent[id]);
+    }
     this.#touch();
+  }
+
+  /** What of `id` is outside of its box isn't seen. */
+  cuts(id: i32): bool {
+    return cutsOff(this.style[id]);
+  }
+
+  #scrolls(id: i32, how: "x" | "y" | "both" | undefined): void {
+    if (how === undefined) {
+      this.scrollers.delete(id);
+      return;
+    }
+    const s = this.scrollers.get(id) ?? new Scroller(this.named(id));
+    s.x.on = how !== "y";
+    s.y.on = how !== "x";
+    this.scrollers.set(id, s);
+  }
+
+  /** How `id` scrolls, null when it doesn't. */
+  scroller(id: i32): Scroller | null {
+    return this.style[id].scroll === undefined ? null : this.scrollers.get(id) ?? null;
   }
 
   /** The text in `id` has other letters or lines now. */
@@ -321,6 +379,8 @@ export class Elements {
     this.away[id] = !shown;
     const style = this.style[id];
     this.tree.setStyle(id, shown ? layoutOf(style) : awayOf(style));
+    // (The layout of an absolute one stays the same.)
+    this.tree.forget(this.tree.parent[id]);
     this.#touch();
   }
 
@@ -365,6 +425,12 @@ export class Elements {
     this.#least[id] = left ? Math.min(t.width, width) : width;
     this.#most[id] = width;
     return t;
+  }
+
+  /** How wide `id`'s text came out, with its padding: more than its box when it may not break. */
+  textWidth(id: i32): f64 {
+    const l = this.tree.style[id];
+    return (this.#shaped[id]?.width ?? 0.0) + l.paddingLeft + l.paddingRight;
   }
 
   /** The least width `id`'s text can have with no word broken. */
