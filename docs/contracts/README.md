@@ -40,8 +40,8 @@ A file has one runtime. An app's is `velvet`, which is core's: its tags' attribu
 nothing of other packages: their tags are an error there, "Property 'canvas3d' does not exist on type
 'JSX.IntrinsicElements'", until the file begins with their package's line. In such a file core's tags are the same and
 cost more, as each attribute goes through an `any` at each render: 200 elements with four attributes take memory 2,416
-times instead of 1,415, and a third longer. So let it have the canvas and what is in it, and the page around it a file
-of its own.
+times instead of 1,415, and a tenth to a third longer (on a busy Mac). So let it have the canvas and what is in it, and
+the page around it a file of its own.
 The tags' types come from `intrinsic.velt` and not from a file that makes the tags, so that a runtime for the tags of
 several packages can join them (`three.IntrinsicElements & video.IntrinsicElements`) without all their code.
 
