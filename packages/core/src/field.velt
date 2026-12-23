@@ -6,6 +6,7 @@
 
 import { NONE } from "velvet-layout";
 import { EditCommand, TextRange } from "velvet-platform";
+import { signal, Signal } from "velvet-reactive";
 import { Clip as Reach, Color, fade, reachOf, rgb, Scene } from "velvet-scene";
 import { layoutSpans, Span, TextLayout, TextLine } from "velvet-text";
 import { linesOf } from "./border";
@@ -161,6 +162,14 @@ export class Field {
   #first: [i64, i64] = [0, 0];
   #pointer: [f64, f64] = [0.0, 0.0];
   #pulls: i64 = 0;
+  /** A finger made the selection. */
+  #finger: bool = false;
+  /** An end of the selection is dragged by its handle, and so far that is from the finger. */
+  #grabbed: bool = false;
+  #last: bool = false;
+  #apart: [f64, f64] = [0.0, 0.0];
+  /** There are handles at the selection's ends. */
+  readonly handles: Signal<bool> = signal<bool>(false);
 
   constructor(many: bool, later: Later) {
     fields += 1;
@@ -460,7 +469,20 @@ export class Field {
 
   /** The caret's line where the caret is, in the window: null when nothing of that is in view. */
   get seat(): Box | null {
-    const [c, p] = [this.#caret(), this.inside];
+    const c = this.#caret();
+    return this.#seatOf(c);
+  }
+
+  /** The same for the selection's start, or its end (`last`). */
+  seatAt(last: bool): Box | null {
+    const index = last ? this.editor.to : this.editor.from;
+    // (A line that ends with it has it at its end, not the next one at its start.)
+    const c = this.#caretAt(index, last);
+    return this.#seatOf(c);
+  }
+
+  #seatOf(c: Caret | null): Box | null {
+    const p = this.inside;
     if (c === null || p === null || !elements.alive(p)) {
       return null;
     }
@@ -717,8 +739,10 @@ export class Field {
     this.finish();
     this.#on = false;
     this.#unit = 0;
+    this.#finger = false;
     this.#asks = [];
     this.#still();
+    this.#handle();
     elements.dirty = true;
   }
 
@@ -731,8 +755,19 @@ export class Field {
     }
   }
 
+  /** The handles come and go. */
+  #handle(): void {
+    const has = this.#finger && this.#on && this.#active && !this.editor.empty;
+    if (!has && this.#grabbed) {
+      // What was dragged is no longer there.
+      this.up();
+    }
+    this.handles.value = has;
+  }
+
   /** The caret is there, and blinks from now on. */
   #steady(): void {
+    this.#handle();
     this.#later.cancel(this.#blinks);
     this.#blinks = 0;
     this.#lit = true;
@@ -888,6 +923,8 @@ export class Field {
   /** What a key means here. */
   edit(command: EditCommand, clip: Clip): void {
     this.finish();
+    this.#finger = false;
+    this.#handle();
     const e = this.editor;
     switch (command) {
       case "copy":
@@ -1125,9 +1162,14 @@ export class Field {
 
   // — The pointer —
 
-  /** The main button went down at a point of the window. `clicks`: 2 selects a word, 3 a paragraph. */
-  down(x: f64, y: f64, clicks: i64, extend: bool): void {
+  /**
+   * The main button went down at a point of the window, or a `finger` did. `clicks`: 2 selects a word, 3 a
+   * paragraph.
+   */
+  down(x: f64, y: f64, clicks: i64, extend: bool, finger: bool = false): void {
     this.finish();
+    this.#finger = finger;
+    this.#grabbed = false;
     this.#unit = extend ? 1 : clicks > 3 ? 3 : clicks < 1 ? 1 : clicks;
     this.#pointer = [x, y];
     this.#goal = null;
@@ -1150,12 +1192,34 @@ export class Field {
     return index >= this.editor.from && index < this.editor.to;
   }
 
+  /** A finger tapped on what is selected, whoever did that. */
+  tapped(): void {
+    this.#finger = true;
+    this.#handle();
+  }
+
+  /** A finger takes hold of the selection's start, or of its end (`last`): the other one stays. */
+  grab(last: bool, x: f64, y: f64): void {
+    this.finish();
+    const at = this.seatAt(last);
+    const e = this.editor;
+    if (at === null || e.empty) {
+      return;
+    }
+    this.#unit = 1;
+    this.#grabbed = true;
+    this.#last = last;
+    this.#goal = null;
+    // Nothing jumps to the finger, which would cover it.
+    this.#apart = [at.x - x, at.y + at.height / 2.0 - y];
+  }
+
   /** It moved with the button down. */
   drag(x: f64, y: f64): void {
     if (this.#unit === 0) {
       return;
     }
-    this.#pointer = [x, y];
+    this.#pointer = this.#grabbed ? [x + this.#apart[0], y + this.#apart[1]] : [x, y];
     this.#draw();
     if (this.#pulls === 0) {
       this.#pull();
@@ -1164,6 +1228,7 @@ export class Field {
 
   up(): void {
     this.#unit = 0;
+    this.#grabbed = false;
     this.#later.cancel(this.#pulls);
     this.#pulls = 0;
   }
@@ -1205,6 +1270,17 @@ export class Field {
   /** Selects from what was under the pointer first to what is there now. */
   #draw(): void {
     const p = this.#under(this.#unit > 1);
+    if (this.#grabbed) {
+      // No further than one letter from the other end.
+      const e = this.editor;
+      const stays = this.#last ? e.from : e.to;
+      const least = this.#last ? e.forward(stays) : e.back(stays);
+      const free = this.#last ? p.index > least : p.index < least;
+      e.select(stays, free ? p.index : least);
+      this.upstream = free && p.upstream;
+      this.#moved(false);
+      return;
+    }
     const [from, to] = this.#whole(p.index);
     const [a, b] = this.#first;
     if (from < a) {
