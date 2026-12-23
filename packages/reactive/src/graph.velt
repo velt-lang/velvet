@@ -1,4 +1,4 @@
-// reactive (internal): the graph. A node is a signal, a computed value, an effect or a scope, named
+// reactive (internal): the graph. A node is a signal that something reads, a computed value, an effect or a scope, named
 // by its index. Its edges (who reads whom) are entries of a table of their own, in two linked lists:
 // the readers of a source, and the sources of a reader. Its owner is the scope, effect or computed
 // value it was made in, and is disposed with it.
@@ -11,13 +11,12 @@
 // Nothing runs while an owner above it waits to run: that run may end it (`settle`).
 
 export const FREE: u8 = 0;
-export const SIGNAL: u8 = 1;
 export const COMPUTED: u8 = 2;
 export const EFFECT: u8 = 3;
 export const SCOPE: u8 = 4;
 /** An effect that runs after the others, and whose nodes stay when it runs again (view.velt). */
 export const VIEW: u8 = 5;
-/** A source nobody owns, there only while something reads it (object.velt). */
+/** A source nobody owns, there only while something reads it (dep.velt). */
 export const KEY: u8 = 6;
 
 const CLEAN: u8 = 0;
@@ -66,6 +65,8 @@ class Graph {
   readIn: i64[] = [];
   /** Its sources are being asked whether they changed. */
   asking: bool[] = [];
+  /** It stays although nothing reads it: it has an owner, or something holds it. */
+  kept: bool[] = [];
   freeNodes: i32[] = [];
   live: i64 = 0;
   // Edges.
@@ -120,6 +121,7 @@ export function node(kind: u8, run: Run | null): i32 {
     g.state[id] = CLEAN;
     g.run[id] = run;
     g.readIn[id] = 0;
+    g.kept[id] = kind !== KEY;
   } else {
     id = g.kind.length as i32;
     g.kind.push(kind);
@@ -135,6 +137,7 @@ export function node(kind: u8, run: Run | null): i32 {
     g.held.push(0);
     g.asking.push(false);
     g.readIn.push(0);
+    g.kept.push(kind !== KEY);
     g.run.push(run);
     g.cleanups.push(null);
     g.offer.push(null);
@@ -157,12 +160,35 @@ export function node(kind: u8, run: Run | null): i32 {
 }
 
 /** A node of `kind` that belongs to nothing. */
-export function loose(kind: u8): i32 {
+export function loose(kind: u8, run: Run | null): i32 {
   const parent = g.parent;
   g.parent = NONE;
-  const id = node(kind, null);
+  const id = node(kind, run);
   g.parent = parent;
   return id;
+}
+
+/** Nobody holds `id`, a `loose` one, any more: it ends once nothing reads it. */
+export function unheld(id: i32, generation: i32): void {
+  if (!alive(id, generation)) {
+    return;
+  }
+  g.kept[id] = false;
+  if (g.firstReader[id] === NONE) {
+    drop(id);
+  }
+}
+
+function drop(id: i32): void {
+  const broken = free(id);
+  if (broken !== null) {
+    report(NONE, broken);
+  }
+}
+
+/** What is made here is made in a setup, an effect or a scope: it ends with that, or its next run. */
+export function owning(): bool {
+  return g.parent !== NONE && g.kind[g.parent] !== VIEW;
 }
 
 /** Tells a node from a later one with the same index. */
@@ -484,8 +510,8 @@ function forgetSources(id: i32): void {
     const s = g.source[e];
     unlinkReader(e);
     g.freeEdges.push(e);
-    if (g.kind[s] === KEY && g.firstReader[s] === NONE) {
-      free(s);
+    if (!g.kept[s] && g.firstReader[s] === NONE) {
+      drop(s);
     }
     e = next;
   }
