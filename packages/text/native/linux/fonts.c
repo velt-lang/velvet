@@ -9,6 +9,7 @@
 #include <string.h>
 
 #include "../common.h"
+#include "desktop.h"
 
 static pthread_mutex_t one = PTHREAD_MUTEX_INITIALIZER;
 void vtext_lock(void) { pthread_mutex_lock(&one); }
@@ -152,6 +153,11 @@ static int32_t none_at_all(void) {
 
 int32_t vtext_find(const char *family, int32_t weight, int32_t italic) {
   bool generic = is_generic(family);
+  // The font of the user's desktop, if it is there.
+  if (!family[0] && vt_freetype() && vt_desktop_font()[0] && !is_generic(vt_desktop_font())) {
+    int32_t own = vtext_find(vt_desktop_font(), weight, italic);
+    if (own >= 0) return own;
+  }
   if (!vt_freetype()) return generic ? 0 : -1;
   const char *name = family[0] ? family : "system-ui";
   FcPattern *p = wish(name, weight, italic, "");
