@@ -1,5 +1,8 @@
 // The windows of tests, which nobody sees: no window system, all of it is played in memory. They need no
 // display, so they work wherever a test runs.
+#include <stdlib.h>
+#include <string.h>
+
 #include "common.h"
 
 vui_played vui_ghost_pointer = {.x = 7, .y = 9};
@@ -43,14 +46,30 @@ static void lock(vui_window *w, int on) {
   }
 }
 
+// A clipboard of their own, never the user's.
+static char *clip;
+static void set_clipboard(const char *text) {
+  free(clip);
+  clip = text ? strcpy(malloc(strlen(text) + 1), text) : NULL;
+}
+static void told(vui_window *w, int32_t n) {
+  (void)w; (void)n;
+  vui_told_clipboard(&vui_ghosts, clip);
+}
+static void ask_clipboard(vui_window *w) { vui_after(0, w, told, 0); }
+
 const vui_system vui_ghosts = {.open = open, .close = close, .show = show, .focus = focus, .title = nothing,
                                .size = size, .limits = nothing, .place = place, .full = full, .drag = nothing,
                                .cursor = nothing, .frame = frame, .lock = lock, .surface = surface,
-                               .has_bar = has_bar, .parts = nothing, .text = nothing};
+                               .has_bar = has_bar, .parts = nothing, .text = nothing,
+                               .set_clipboard = set_clipboard, .ask_clipboard = ask_clipboard};
 
 static int ghosts;
 void vui_test_ghosts(int32_t on) {
-  if (on && !ghosts) vui_ghost_pointer = (vui_played){.x = 7, .y = 9};
+  if (on && !ghosts) {
+    vui_ghost_pointer = (vui_played){.x = 7, .y = 9};
+    set_clipboard(NULL);
+  }
   ghosts = on;
 }
 const vui_system *vui_system_now(void) { return ghosts ? &vui_ghosts : vui_os_system(); }

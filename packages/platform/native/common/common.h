@@ -3,6 +3,7 @@
 #ifndef VUI_COMMON_H
 #define VUI_COMMON_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 #include "../vui.h"
@@ -33,6 +34,10 @@ typedef struct vui_system {
   void (*parts)(vui_window *w);
   // Its text input changed: on or off, `caret`, or the text around it (ime.c). Off: what was composed is over.
   void (*text)(vui_window *w);
+  // The clipboard. Asked for it, it tells what is there by `vui_told_clipboard`, now or later; asked again before
+  // that, once is enough.
+  void (*set_clipboard)(const char *text);
+  void (*ask_clipboard)(vui_window *w);
 } vui_system;
 
 enum { VUI_KEYS = 768, VUI_BUTTONS = 32 };
@@ -61,6 +66,7 @@ struct vui_window {
   double pointer_x, pointer_y; // over the content
   vui_ime *ime;                // ime.c's; NULL: it never had a text input
   double caret[4];             // x, y, width, height in the content, while it has one
+  int clip_asked, clip_round; // clipboard.c: askings without an answer
   // Tests: how often it was dragged, sent to full screen or back, asked to take the keyboard.
   int dragged, changes, asked;
 };
@@ -147,6 +153,7 @@ void vui_told_unmark(vui_window *w);                                     // what
 // is, in bytes. Without what is composed. NULL: the program told nothing of it, or too much is selected.
 char *vui_ime_around(vui_window *w, int64_t room, vui_span *selected);
 vui_span vui_ime_selection(vui_window *w);       // in the program's text
+char *vui_valid(const char *text); // from malloc: the same, with U+FFFD for what is no UTF-8
 int64_t vui_units_in(const char *text, int64_t bytes); // UTF-16 units of the first so many bytes
 // For a system that asks: the text of `r`, from malloc, and what of it there is; what is composed; what is selected.
 char *vui_ime_text(vui_window *w, vui_span r, vui_span *got);
@@ -156,6 +163,12 @@ vui_span vui_ime_selected(vui_window *w);
 // is told of the key only if it is not the input method's, before the text it types. Gives 1 then.
 int vui_key_through(vui_window *w, int32_t code, int32_t action, int32_t mods, int (*ask)(vui_window *w));
 void vui_ime_closed(vui_window *w);
+
+// --- edit.c, clipboard.c
+
+// What a key means to an editor: a VUI_EDIT_…, or 0. `text`: what it types, as for `vui_told_key`.
+int32_t vui_edit_of(int32_t key, int32_t mods, const char *text);
+void vui_told_clipboard(const vui_system *on, const char *text); // UTF-8; NULL: there is no text on it
 
 // --- pads.c
 

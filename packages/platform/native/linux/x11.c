@@ -145,6 +145,7 @@ static int start(void) {
       x_XIQueryVersion(display, &major, &minor) != Success) raw_events = 0;
   if (!x_XISelectEvents || !x_XIQueryVersion) raw_events = 0;
   vui_x11_text_start(display, scale);
+  vui_x11_clip_start(display, root);
   return 1;
 }
 
@@ -287,6 +288,9 @@ static void on_event(XEvent *e) {
     }
     return;
   }
+  if (vui_x11_clip_event(e)) return;
+  if (e->type == KeyPress || e->type == KeyRelease) vui_x11_clip_input(e->xkey.time);
+  if (e->type == ButtonPress || e->type == ButtonRelease) vui_x11_clip_input(e->xbutton.time);
   vui_window *w = window_of(e->xany.window);
   if (!w) return;
   int changed;
@@ -533,5 +537,5 @@ const linux_system vui_x11 = {
     .windows = {.open = open, .close = close_window, .show = show, .focus = take_keyboard, .title = title, .size = size,
                 .limits = limits, .place = place, .full = full, .drag = drag, .cursor = cursor, .frame = frame,
                 .lock = lock, .surface = surface, .has_bar = has_bar, .parts = parts,
-                .text = vui_x11_text},
+                .text = vui_x11_text, .set_clipboard = vui_x11_clip_set, .ask_clipboard = vui_x11_clip_ask},
     .start = start, .fd = file, .prepare = prepare, .read = take, .minimise = minimise, .maximise = maximise};

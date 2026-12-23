@@ -67,6 +67,12 @@ static char *text_of(const uint16_t *u, int64_t n) {
   *t = 0;
   return text;
 }
+char *vui_valid(const char *text) {
+  units u = units_of(text);
+  char *valid = text_of(u.at, u.n);
+  free(u.at);
+  return valid;
+}
 int64_t vui_units_in(const char *text, int64_t bytes) {
   int64_t n = 0;
   for (int64_t i = 0; i < bytes && text[i]; i++) {
