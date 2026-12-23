@@ -33,6 +33,9 @@ void vgpu_os_watch(const char *adapter);
 int32_t vgpu_os_removed(char *why, size_t size);
 // Waits about 0.1 ms, never much less: how often a wait looks is what its patience is counted in.
 void vgpu_os_nap(void);
+// Before wgpu sizes a window's surface: one of `vgpu_test_layer`'s gets that size where it matters, as nobody else gives it
+// one. A real window has its size already.
+void vgpu_os_sizing(void *handle, int32_t width, int32_t height);
 // After wgpu has sized it: what wgpu leaves in a way we don't want.
 void vgpu_os_configured(void *handle);
 // The bytes of GPU memory the process holds; 0: the OS doesn't say. `metal`: the device's, NULL where it isn't Metal's.
