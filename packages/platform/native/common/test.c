@@ -165,6 +165,8 @@ const char *vui_test_ime_rect(vui_window *w) {
 
 void vui_test_key(vui_window *w, int32_t key, const char *text, int32_t down, int32_t mods) {
   int32_t code = vui_code_of(key);
+  // From U+F700 to U+F8FF: the Mac's own characters for arrows and the like, which type nothing.
+  if ((uint8_t)text[0] == 0xEF && (uint8_t)text[1] >= 0x9C && (uint8_t)text[1] <= 0xA3) text = "";
   if (down && vui_ime_on(w) && stand_in.number == w->number) vui_key_through(w, code, 1, mods, answer);
   else vui_told_key(w, code, !!down, mods, text);
 }
