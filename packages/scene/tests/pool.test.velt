@@ -1,0 +1,120 @@
+// scene: how long textures to draw into are kept.
+
+import { Format, Texture, TextureUse } from "velvet-gpu";
+import { BLACK, Renderer, Scene, WHITE } from "../src/lib";
+import { Pool } from "../src/pool";
+import { describe, expect, it } from "velt/test";
+import { Canvas } from "./canvas";
+
+const RGBA: i32 = Format.Rgba8;
+
+/** A frame that takes textures of these sides. */
+const frame = (p: Pool, sides: readonly f64[], now: f64): void => {
+  for (const side of sides) {
+    const _ = p.take(side, side, RGBA);
+  }
+  for (const c of p.end(now)) {
+    c.dispose();
+  }
+};
+
+describe("the pool", () => {
+  it("lets go of the smaller ones when something grows", () => {
+    const c = new Canvas(1024);
+    for (let i = 1; i <= 8; i++) {
+      const _ = c.frame((s) => {
+        const _ = s.pushGroup({ blur: 1.0 });
+        s.rect(0.0, 0.0, (i as f64) * 120.0, (i as f64) * 120.0, BLACK);
+        s.popGroup();
+      });
+      // Its layer, and one for each way it is blurred.
+      expect(c.renderer.canvases <= 3).toBe(true);
+    }
+  });
+
+  it("keeps those of each frame, whatever else is made", () => {
+    const p = new Pool();
+    frame(p, [100.0, 500.0], 0.0);
+    frame(p, [100.0, 700.0], 1.0);
+    expect(`${p.size} ${p.made}`).toBe("2 3");
+    frame(p, [100.0, 700.0], 2.0);
+    expect(`${p.size} ${p.made}`).toBe("2 3");
+    p.clear();
+  });
+
+  it("keeps one that isn't needed for some frames, but not for long, however few those are", () => {
+    const p = new Pool(1000.0);
+    frame(p, [500.0, 100.0], 0.0);
+    frame(p, [100.0], 900.0);
+    expect(p.size).toBe(2);
+    frame(p, [100.0], 1100.0);
+    expect(p.size).toBe(1);
+    // When there are no more frames, all of them.
+    expect([p.wait(1100.0), p.wait(1800.0), p.wait(2100.0), p.wait(9000.0)].join(" ")).toBe(
+      "1000 300 0 0",
+    );
+    p.clear();
+  });
+
+  it("gives nobody else one of an earlier frame that is held", () => {
+    const p = new Pool();
+    const held = p.take(100.0, 100.0, RGBA);
+    expect(p.end(0.0).length).toBe(0);
+    p.hold(held);
+    expect(p.take(100.0, 100.0, RGBA) === held).toBe(false);
+    // For this frame.
+    expect(p.end(1.0).length).toBe(0);
+    expect(p.take(100.0, 100.0, RGBA) === held).toBe(true);
+    p.clear();
+  });
+
+  it("gets the layer of a blurred group back for the next one in the same frame", () => {
+    const c = new Canvas(200);
+    const _ = c.frame((s) => {
+      // Inside each other: side by side they would share one layer.
+      for (let i: i64 = 0; i < 6; i++) {
+        const _ = s.pushGroup({ blur: 3.0 });
+        s.rect(0.0, 0.0, 150.0, 150.0, i % 2 === 0 ? BLACK : WHITE);
+      }
+      for (let i: i64 = 0; i < 6; i++) {
+        s.popGroup();
+      }
+    });
+    // A limit, as fewer would be as good: six pictures that stay, and two to draw with. One more for each if not.
+    expect(c.renderer.canvases <= 8).toBe(true);
+  });
+
+  it("keeps no more of them than a little memory's worth", () => {
+    const p = new Pool();
+    // 16 MB each.
+    frame(p, [2048.0, 2048.0, 2048.0, 2048.0, 2048.0, 2048.0], 0.0);
+    expect(p.size).toBe(6);
+    frame(p, [], 1.0);
+    expect(p.size).toBe(4);
+    p.clear();
+  });
+
+  it("is empty when a window has been at rest for a while", async () => {
+    const renderer = new Renderer(Format.Rgba8, 30.0);
+    const target = Texture.create(64, 64, Format.Rgba8, TextureUse.Target | TextureUse.Read);
+    const scene = new Scene();
+    const draw = () => {
+      scene.begin(64.0, 64.0, 1.0);
+      const _ = scene.pushGroup({ blur: 2.0 });
+      scene.rect(0.0, 0.0, 64.0, 64.0, BLACK);
+      scene.popGroup();
+      renderer.render(scene, target, WHITE);
+      return target.read()[(32 * 64 + 32) * 4];
+    };
+    // And again: it goes on as before, and is looked after as before.
+    for (let i = 0; i < 2; i++) {
+      expect(draw()).toBe(0);
+      expect(renderer.canvases > 0).toBe(true);
+      const end = performance.now() + 20000.0;
+      while (renderer.canvases > 0 && performance.now() < end) {
+        await new Promise<void>((done) => setTimeout(done, 1));
+      }
+      expect(renderer.canvases).toBe(0);
+    }
+  });
+});

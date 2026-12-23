@@ -1,0 +1,263 @@
+// scene: what a frame doesn't do again, and what glasses take; the picture is the same as if it had.
+
+import { errorCount, Format, Texture, TextureUse } from "velvet-gpu";
+import { Atlas } from "../src/atlas";
+import { BLACK, Color, Image, rgb, Scene, transform, WHITE } from "../src/lib";
+import { describe, expect, it } from "velt/test";
+import { Canvas, like, reader } from "./canvas";
+
+const RED = rgb(0xff0000);
+const BLUE = rgb(0x0000ff);
+
+/** An image of one colour. */
+function plain(side: i32, r: u8, g: u8, b: u8): Image {
+  const pixels: u8[] = [];
+  for (let i: i64 = 0; i < (side as i64) * (side as i64); i++) {
+    pixels.push(r, g, b, 255);
+  }
+  return new Image(side, side, pixels);
+}
+
+describe("a layer", () => {
+  /** A blurred square in one colour, faded ones side by side, and something that blinks. */
+  const show = (s: Scene, color: Color, frame: i64, opacity: f64 = 1.0): void => {
+    s.rect(60.0, 60.0, 2.0, 2.0, frame % 2 === 0 ? BLACK : BLUE);
+    const _ = s.pushGroup({ blur: 3.0, opacity });
+    s.rect(10.0, 10.0, 20.0, 20.0, color);
+    s.popGroup();
+    for (let i: i64 = 0; i < 2; i++) {
+      const _ = s.pushGroup({ opacity: 0.5 });
+      s.rect(40.0, (i as f64) * 20.0, 10.0, 10.0, BLACK);
+      s.rect(42.0, (i as f64) * 20.0 + 2.0, 6.0, 6.0, i === 1 ? color : RED);
+      s.popGroup();
+    }
+  };
+
+  it("in which nothing changed keeps its picture, and one that changed is drawn anew", () => {
+    const c = new Canvas(64);
+    const _ = c.frame((s) => show(s, RED, 0));
+    expect(`${c.renderer.kept} ${c.renderer.passes}`).toBe("0 4");
+    const at = reader(c.frame((s) => show(s, RED, 1)));
+    expect(`${c.renderer.kept} ${c.renderer.passes}`).toBe("3 1");
+    expect(
+      like(
+        [at(61, 61), at(20, 20), at(45, 5), at(45, 25)].join(" "),
+        "0,0,255 255,0,0 255,128,128 255,128,128",
+      ),
+    ).toBe("");
+    const other = reader(c.frame((s) => show(s, BLUE, 2)));
+    expect(c.renderer.kept).toBe(0);
+    expect(
+      like(
+        [other(20, 20), other(45, 5), other(45, 25)].join(" "),
+        "0,0,255 255,128,128 128,128,255",
+      ),
+    ).toBe("");
+    // To fade it takes no more than to show it.
+    const faded = reader(c.frame((s) => show(s, BLUE, 3, 0.5)));
+    expect(`${c.renderer.kept} ${c.renderer.passes}`).toBe("3 1");
+    expect(like(faded(20, 20), "128,128,255")).toBe("");
+    // A frame without any layer in between.
+    const _ = c.frame((s) => s.rect(0.0, 0.0, 9.0, 9.0, RED));
+    const again = reader(c.frame((s) => show(s, BLUE, 4)));
+    expect(`${c.renderer.kept} ${again(20, 20)}`).toBe("0 0,0,255");
+    expect(errorCount()).toBe(0);
+  });
+
+  it("keeps its picture when an image in the one around it is another", () => {
+    // Larger than what images share, so each is a texture of its own.
+    const [one, two, three] = [plain(300, 255, 0, 0), plain(300, 0, 255, 0), plain(300, 0, 0, 255)];
+    const c = new Canvas(64);
+    let kept: i64 = 0;
+    for (let n = 0; n < 4; n++) {
+      const _ = c.frame((s) => {
+        // The outer group begins in the middle of what is drawn at once.
+        s.rect(0.0, 40.0, 5.0, 5.0, BLACK);
+        const _ = s.pushGroup({ blur: 1.0 });
+        s.rect(20.0, 20.0, 5.0, 5.0, RED);
+        s.image(n % 2 === 0 ? one : two, 10.0, 10.0, 8.0, 8.0);
+        const _ = s.pushGroup({ blur: 2.0 });
+        s.image(three, 30.0, 30.0, 8.0, 8.0);
+        s.popGroup();
+        s.popGroup();
+      });
+      kept += c.renderer.kept;
+    }
+    // A limit, as more would be as good: the inner one's, in all frames but the first.
+    expect(kept >= 3).toBe(true);
+  });
+
+  it("is drawn anew when only what is in its textures is another", () => {
+    // Pages for one image each: what is shown no more leaves its place to the next.
+    const c = new Canvas(64, 1.0, new Scene(new Atlas(48)));
+    const [red, blue] = [plain(40, 255, 0, 0), plain(40, 0, 0, 255)];
+    const other = plain(40, 0, 255, 0);
+    const small = (image: Image) => reader(
+      c.frame((s) => {
+        s.image(other, 0.0, 0.0, 8.0, 8.0);
+        const _ = s.pushGroup({ blur: 2.0 });
+        s.image(image, 10.0, 10.0, 40.0, 40.0);
+        s.popGroup();
+      }),
+    )(30, 30);
+    expect([small(red), small(blue), small(red)].join(" ")).toBe("255,0,0 0,0,255 255,0,0");
+    // Two scenes, each with its own at the same place.
+    const target = Texture.create(64, 64, Format.Rgba8, TextureUse.Target | TextureUse.Read);
+    const middle = [red, blue].map((image) => {
+      const scene = new Scene();
+      scene.begin(64.0, 64.0, 1.0);
+      const _ = scene.pushGroup({ blur: 2.0 });
+      scene.image(image, 10.0, 10.0, 40.0, 40.0);
+      scene.popGroup();
+      c.renderer.render(scene, target, WHITE);
+      return target.read()[(30 * 64 + 30) * 4];
+    });
+    expect(middle.join(" ")).toBe("255 0");
+    // Large ones have textures of their own: the same one is the same picture.
+    const large = [plain(300, 255, 0, 0), plain(300, 0, 0, 255)];
+    const seen: string[] = [];
+    for (const n of [0, 0, 1] as i64[]) {
+      const at = reader(
+        c.frame((s) => {
+          const _ = s.pushGroup({ blur: 2.0 });
+          s.image(large[n], 0.0, 0.0, 64.0, 64.0);
+          s.popGroup();
+        }),
+      );
+      seen.push(`${at(30, 30)} ${c.renderer.kept}`);
+    }
+    expect(seen.join(" ")).toBe("255,0,0 0 255,0,0 1 0,0,255 0");
+  });
+
+  it("with a view of the app's in it is drawn in each frame", () => {
+    const c = new Canvas(64);
+    const view = Texture.create(1, 1, Format.Rgba8, TextureUse.Sampled);
+    const seen: string[] = [];
+    for (const red of [255, 0] as u8[]) {
+      view.write(0, 0, 1, 1, [red, 0, 0, 255]);
+      const at = reader(
+        c.frame((s) => {
+          const _ = s.pushGroup({ blur: 2.0 });
+          s.layer(view, 0.0, 0.0, 64.0, 64.0);
+          s.popGroup();
+        }),
+      );
+      seen.push(at(30, 30));
+    }
+    expect(seen.join(" ")).toBe("255,0,0 0,0,0");
+    // One painted after it isn't.
+    for (const kept of [0, 1] as i64[]) {
+      const _ = c.frame((s) => {
+        s.layer(view, 0.0, 0.0, 20.0, 20.0);
+        const _ = s.pushGroup({ blur: 2.0 });
+        s.rect(30.0, 30.0, 20.0, 20.0, RED);
+        s.popGroup();
+      });
+      expect(c.renderer.kept).toBe(kept);
+    }
+  });
+
+  it("that moves sends one item, not all of them", () => {
+    const c = new Canvas(64);
+    let space: i64 = 0;
+    const at = (x: f64) => transform(x, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0);
+    const _ = c.frame((s) => {
+      for (let i: i64 = 0; i < 100; i++) {
+        s.rect(0.0, 40.0, 5.0, 5.0, BLACK);
+      }
+      space = s.pushSpace(at(0.0), { moving: true });
+      const _ = s.pushGroup({ blur: 1.0 });
+      s.rect(5.0, 5.0, 20.0, 20.0, RED);
+      s.popGroup();
+      s.popSpace();
+    });
+    const uploads = c.renderer.uploads;
+    for (let i: i64 = 1; i <= 3; i++) {
+      const _ = c.scene.turn(space, at((i as f64) * 10.0));
+      const now = reader(c.again());
+      expect(`${now(i * 10 + 15, 15)} ${c.renderer.patches}`).toBe(`255,0,0 ${i}`);
+    }
+    // One colour of many things, one by one or all at once.
+    for (const many of [3, 100] as i64[]) {
+      const before = c.renderer.patches;
+      for (let i = 100 - many; i < 100; i++) {
+        expect(c.scene.recolor(i, BLUE, undefined)).toBe(true);
+      }
+      expect(reader(c.again())(2, 42)).toBe("0,0,255");
+      expect(c.renderer.patches - before).toBe(many);
+    }
+    expect(c.renderer.uploads).toBe(uploads);
+    // Every second one of a hundred: as one piece with those between them, which is quicker than fifty small ones.
+    // A limit, as it may take in more than from the first to the last.
+    const before = c.renderer.patches;
+    for (let i: i64 = 0; i < 100; i += 2) {
+      expect(c.scene.recolor(i, RED, undefined)).toBe(true);
+    }
+    expect(reader(c.again())(2, 42)).toBe("0,0,255");
+    expect(c.renderer.patches - before >= 90).toBe(true);
+  });
+
+  it("that can't be seen isn't drawn", () => {
+    const c = new Canvas(64);
+    let group: i64 = 0;
+    const glass = { x: 40.0, y: 40.0, width: 20.0, height: 20.0, brightness: 0.0 };
+    const none = reader(
+      c.frame((s) => {
+        group = s.pushGroup({ opacity: 0.0, moving: true });
+        const _ = s.pushGroup({ blur: 3.0 });
+        s.rect(10.0, 10.0, 20.0, 20.0, RED);
+        s.popGroup();
+        const _ = s.pushGroup({ behind: glass });
+        s.popGroup();
+        s.popGroup();
+      }),
+    );
+    expect([none(20, 20), none(50, 50)].join(" ")).toBe("255,255,255 255,255,255");
+    expect(c.renderer.passes).toBe(1);
+    c.scene.fade(group, 0.5);
+    const half = reader(c.again());
+    expect(like([half(20, 20), half(50, 50)].join(" "), "255,128,128 128,128,128")).toBe("");
+    // Nor a layer by itself that is faded away.
+    const _ = c.frame((s) => {
+      const _ = s.pushGroup({ opacity: 0.0 });
+      s.rect(10.0, 10.0, 20.0, 20.0, RED);
+      s.rect(15.0, 15.0, 20.0, 20.0, BLUE);
+      s.popGroup();
+    });
+    expect(`${c.scene.layers} ${c.renderer.passes}`).toBe("1 1");
+  });
+});
+
+describe("glasses", () => {
+  const glass = (s: Scene, x: f64, y: f64, blur: f64) => {
+    const _ = s.pushGroup({ behind: { x, y, width: 20.0, height: 20.0, blur } });
+    s.popGroup();
+  };
+
+  it("in a row use the same few textures", () => {
+    const c = new Canvas(200);
+    const _ = c.frame((s) => {
+      s.rect(0.0, 0.0, 10.0, 200.0, BLACK);
+      for (let i: i64 = 0; i < 9; i++) {
+        glass(s, 0.0, (i as f64) * 21.0, 4.0);
+      }
+    });
+    // The frame's own; and of each glass's halves one is read while the next is drawn, and one is shown.
+    expect(c.renderer.canvases <= 4).toBe(true);
+    expect(errorCount()).toBe(0);
+  });
+
+  it("without a blur are one pass each, a copy", () => {
+    const c = new Canvas(64);
+    const at = reader(
+      c.frame((s) => {
+        s.rect(0.0, 0.0, 64.0, 64.0, rgb(0x806040));
+        const behind = { x: 0.0, y: 0.0, width: 32.0, height: 64.0, brightness: 0.5 };
+        const _ = s.pushGroup({ behind });
+        s.popGroup();
+      }),
+    );
+    expect(like(`${at(10, 10)} ${at(40, 10)}`, "64,48,32 128,96,64")).toBe("");
+    expect(c.renderer.passes).toBe(4);
+  });
+});

@@ -69,17 +69,6 @@ NSString *vui_string(const char *text) {
   BOOL silent = !given_back && !events.length;
   BOOL shortcut = (e.modifierFlags & NSEventModifierFlagCommand) != 0;
   BOOL ours = silent ? shortcut : composing ? given_back : marked == nil;
-  int32_t shortcut_edit = ours ? vui_shortcut_of(e) : 0;
-  if (shortcut_edit != 0) {
-    if (marked) {
-      // It is for the text with what is being composed in it.
-      held = events;
-      [self unmarkText];
-      held = nil;
-      [self.inputContext discardMarkedText];
-    }
-    [self edit:shortcut_edit into:events];
-  }
   // A key comes before what it does. What it committed on the way comes before the key.
   const vui_event *made = events.bytes;
   NSUInteger n = events.length / sizeof *made, i = 0;

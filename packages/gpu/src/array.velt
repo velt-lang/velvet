@@ -1,0 +1,175 @@
+// gpu: `GpuArray`, an array of numbers in the graphics card's memory.
+
+import { typeOf } from "velt/reflect";
+import { Buffer } from "./buffer";
+import { DeviceLostError, submit } from "./device";
+import { GpuMemory } from "./memory";
+import { ComputePass } from "./pass";
+import { Pipeline } from "./pipeline";
+import { BufferUse } from "./types";
+
+/** What a `GpuArray` may have in it. */
+export type GpuNumber = f32 | i32 | u32;
+
+const USE = BufferUse.Storage | BufferUse.Read;
+/** Numbers there is room for at least: growing from one to two makes no new buffer. */
+const LEAST: i64 = 16;
+
+/** Copies the numbers of `had` to the beginning of `now`: as bits, whatever they are. */
+const COPY = `
+@group(0) @binding(0) var<storage, read> had: array<u32>;
+@group(0) @binding(1) var<storage, read_write> now: array<u32>;
+@compute @workgroup_size(64) fn main(@builtin(global_invocation_id) id: vec3u) {
+  let i = id.y * 4194240u + id.x;
+  if (i < arrayLength(&had)) { now[i] = had[i]; }
+}`;
+
+/**
+ * Numbers in the graphics card's memory, for functions that run there (`GpuFunction`) and for what draws from them: a
+ * pipeline's `bind` takes it, and follows it when it grows. `T`: `f32`, `i32` or `u32`.
+ *
+ * Changing it from here waits for nothing. What was asked for before still sees what was in it then; for that, what is
+ * recorded and not submitted yet is submitted when it uses the array.
+ */
+export class GpuArray<T extends GpuNumber> extends GpuMemory {
+  /** With what is in `numbers`, which is copied; or with so many zeros. */
+  constructor(numbers: (readonly T[]) | i64) {
+    const none: T[] = [];
+    const length = typeof numbers === "number" ? numbers : (numbers.length as i64);
+    if (length < 0) {
+      throw new RangeError(`gpu: a GpuArray of ${length} numbers`);
+    }
+    super(typeOf(none).name.slice(0, -2), new Buffer(roomFor(length) * 4, USE), length);
+    if (typeof numbers !== "number") {
+      this.#write(numbers, 0);
+    }
+  }
+
+  /** From now on it has these numbers, and as many. Also after the GPU was lost. */
+  set(numbers: readonly T[]): void {
+    if (this.lost || numbers.length > this.buffer.size / 4) {
+      this.become(new Buffer(roomFor(numbers.length) * 4, USE), numbers.length);
+    } else {
+      this.settle();
+      this.become(this.buffer, numbers.length);
+    }
+    this.#write(numbers, 0);
+  }
+
+  /** Changes those from index `at` on. */
+  setPart(at: i64, numbers: readonly T[]): void {
+    if (at < 0 || at + numbers.length > this.length) {
+      throw new RangeError(
+        `gpu: ${numbers.length} numbers from index ${at} on of a GpuArray of ${this.length}`,
+      );
+    }
+    this.#there();
+    this.settle();
+    this.#write(numbers, at);
+  }
+
+  /** Adds these behind the others. */
+  push(...numbers: T[]): void {
+    const had = this.length;
+    this.#there();
+    this.settle();
+    this.#grow(had + numbers.length);
+    this.#write(numbers, had);
+  }
+
+  /** Makes it longer, with zeros, or shorter. */
+  resize(length: i64): void {
+    if (length < 0) {
+      throw new RangeError(`gpu: a GpuArray of ${length} numbers`);
+    }
+    this.#there();
+    const had = this.length;
+    if (length <= had) {
+      this.become(this.buffer, length);
+      return;
+    }
+    this.settle();
+    // (A new buffer is all zeros. What is left in this one of numbers it had isn't.)
+    const old = Math.min(length as f64, (this.buffer.size / 4) as f64) as i64;
+    const fresh = this.#grow(length);
+    if (!fresh && old > had) {
+      this.buffer.writeU32(new Array<u32>(old - had).fill(0), had * 4);
+    }
+  }
+
+  /**
+   * Fills `into`, which is as long as this, with the numbers that are there after all that was asked for so far: it
+   * submits that. Without `into` in an array of its own. The thread does other things meanwhile.
+   */
+  async read(into: T[] = new Array<T>(this.length).fill(0 as T)): Promise<T[]> {
+    if (into.length !== this.length) {
+      throw new RangeError(
+        `gpu: a GpuArray of ${this.length} read into an array of ${into.length}`,
+      );
+    }
+    if (this.length === 0) {
+      return into;
+    }
+    using r = this.use().start(this.length);
+    await r.done();
+    const all: any = into;
+    if (this.kind === "f32") {
+      r.intoFloats(all as f32[]);
+    } else if (this.kind === "i32") {
+      r.intoSigned(all as i32[]);
+    } else {
+      r.intoIntegers(all as u32[]);
+    }
+    return into;
+  }
+
+  #there(): void {
+    if (this.lost) {
+      throw new DeviceLostError("gpu: the GpuArray's numbers went with the GPU: `set` them again");
+    }
+  }
+
+  /** True when it needed another buffer for that. */
+  #grow(length: i64): bool {
+    const [had, count] = [this.buffer, this.length];
+    if (length <= had.size / 4) {
+      this.become(had, length);
+      return false;
+    }
+    const twice = had.size / 2;
+    const now = new Buffer(roomFor(length > twice ? length : twice) * 4, USE);
+    if (count > 0) {
+      const p = Pipeline.compute(COPY, "main", "GpuArray");
+      // Only what is in use: the rest stays 0.
+      const part = new GpuMemory(this.kind, had, count);
+      const b = p.bind(0, [part, now]);
+      const groups = (count + 63) / 64;
+      const pass = new ComputePass("GpuArray");
+      pass.run(p, [b], (groups < 65535 ? groups : 65535) as i32, ((groups + 65534) / 65535) as i32);
+      pass.end();
+      b.dispose();
+      // What is written into it next goes behind the copy.
+      submit();
+    }
+    this.become(now, length);
+    return true;
+  }
+
+  #write(numbers: readonly T[], at: i64): void {
+    if (numbers.length === 0) {
+      return;
+    }
+    const [all, b, n]: [any, Buffer, i64] = [numbers, this.buffer, numbers.length];
+    if (this.kind === "f32") {
+      b.writePart(all as f32[], 0, n, at * 4);
+    } else if (this.kind === "i32") {
+      b.writeI32Part(all as i32[], 0, n, at * 4);
+    } else {
+      b.writeU32Part(all as u32[], 0, n, at * 4);
+    }
+  }
+}
+
+function roomFor(length: i64): i64 {
+  return length > LEAST ? length : LEAST;
+}

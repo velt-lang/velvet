@@ -64,6 +64,31 @@ reached and used by keyboard, and motion never stutters.
 - Not there: arrows on popups (they want transforms, task 8), typing to find an item, choosing from a menu with
   the button held down, and a safe triangle on the way to a menu in a menu: that one closes after 0.3 s instead.
 
+## Text input: what was decided (task 2)
+
+- **`<input>`** (one line) and **`<textarea>`** (any number) are core's own and have no look: `model`, or `value` and
+  `onInput` (`e.text`), `placeholder`, `readOnly`, all of a `<view>`'s handlers, and in the style `caretColor`,
+  `selectionColor`, `placeholderColor`. E9 builds its fields on them.
+- **Its size is its box's.** A field is 160 points wide when nothing says, whatever is typed; a `<textarea>` without
+  a height is as high as its lines, and scrolls when the style stops it. One line shows no bar.
+- **What a key means is the system's** (`edit` events: AppKit's own bindings, the user's too). The key itself goes to
+  the app's `onKey` first, from the field outwards; `e.stop()` there takes its edits and its text away too. Enter and
+  Space press nothing in a field, Tab goes on (all of one line is selected then), and a key that means nothing to the
+  field scrolls it, or what it is in.
+- **On a Mac** copy, cut, paste, undo, redo and select all are the items of the menu Edit, which every app has: they
+  come as `edit` without a key, and only while a field has the focus. Without one, Command-C is a key as any other.
+- **A field shows that it has the focus** (`focus` in its style) however it got it: the keys go there from now on.
+- **Each paragraph is a layout of its own**, made when it is seen. A key costs one of them, plus one copy of the
+  text for the model. Heights not seen yet are guessed, as a list's rows are; up to 64 paragraphs are all known.
+- **Undo** goes back by runs of typing or of deleting, which end where the caret is moved. What the program makes of
+  the typing (a model that turns it into capitals) is part of that step. Any other change by the program can't be
+  undone, and nothing before it: it isn't what the user knew.
+- **An input method** is told the caret's place and up to 1,000 characters to each side. What is being composed isn't
+  in the model until it is done; when the focus goes, or a click or an edit comes, it stays as it is.
+- **Pasting asks and gets an answer later**; that is dropped when anything was typed or moved in between.
+- Not there: passwords, a greatest length, dragging a selection elsewhere, a context menu, checking the spelling,
+  text of several looks (E9 or later).
+
 ## Transforms and effects: what was decided (task 8)
 
 - Fields of a style: `translate`, `scale`, `rotate`, `origin` (as in CSS: scaled, then turned, then moved, around the

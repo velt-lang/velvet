@@ -92,6 +92,7 @@ vui_window *vui_window_open(const char *title, double x, double y, double width,
 void vui_window_close(vui_window *w) {
   vui_input_closed(w);
   vui_never(w);
+  vui_clipboard_closed(w);
   w->on->close(w);
   unlink_window(w);
   vui_forget(w);

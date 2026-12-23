@@ -24,7 +24,9 @@ enum {
   VUI_SCROLL = 5,
   VUI_RESIZE = 6,       // x, y: the new size; z: the scale (pixels per point)
   VUI_FOCUS = 7,        // a: 1 gained, 0 lost
-  VUI_CLOSE = 8,        // the close button: the program decides
+  // The close button: the program decides. Also once for every window when the display server goes (Linux): that one can't
+  // be refused, nothing is drawn after it, and the program should save what it can and end.
+  VUI_CLOSE = 8,
   VUI_FRAME = 9,        // the display is ready for a frame asked for; x: its time, y: the interval (s)
   VUI_MOUSE_LEAVE = 10, // the pointer left the content
   // The text being composed is now `text` (empty: none), a to b of it selected; the part x to y of
@@ -46,8 +48,8 @@ enum {
   // OS's, and makes no VUI_MOUSE_*. a: the button it is over (a VUI_BUTTON), b: 1 while that is pressed
   VUI_TITLE_PART = 21,
   VUI_MAXIMISED = 22, // a: 1 it is now, 0 no longer: its maximise button then shows "restore"
-  // What a key means to whoever edits text. a: a VUI_EDIT_…; right after its VUI_KEY and before any text, only
-  // while text input is on. One key may make several (a binding of the user's own). Those the system knows but
+  // What a key means to whoever edits text, or an item of the Mac's menu Edit (whose shortcut makes no VUI_KEY then).
+  // a: a VUI_EDIT_…; right after its VUI_KEY and before any text, only while text input is on. One key may make several (a binding of the user's own). Those the system knows but
   // that aren't here make none.
   VUI_EDIT = 23,
   // The answer to `vui_window_ask_clipboard`. a: 1 `text` is what is there, 0 there is none, or nobody gave it.
@@ -62,6 +64,7 @@ enum {
   // A finger on a touch screen. a: which: the lowest number that is free, its own until it is lifted; b: a VUI_TOUCH_…;
   // c: mods; x, y: where; z: when, as `vui_now`; w: how wide it lies there, in points, 0: not told. It stays the window's
   // that it began in, also outside of it, and the system makes no mouse of it. (A pen is no finger: it is a mouse.)
+  // On X11 and Windows a finger comes as the mouse the system makes of it, until core reads these.
   VUI_TOUCH = 28
 };
 // Every BEGIN is followed by one END, or by one CANCEL: the system took the finger, or the window lost the user's input
@@ -224,6 +227,11 @@ int32_t vui_pad_rumble(int32_t pad, double strong, double weak, double seconds);
 // The clipboard, plain text only (UTF-8). Setting is done at once. Reading is asked for: another program may have
 // to send it, which nobody waits for, so exactly one VUI_CLIPBOARD comes to `w` for each asking, within 2 seconds.
 // Ghosts have a clipboard of their own, never the user's. What is on it goes into no message and no log.
+// A text of more than VUI_PASTE_MOST bytes is as if nothing were there, never a part of it: another program decides how
+// much it sends, and the size is looked at while it comes in. One that isn't there whole within 1.5 seconds is given up.
+#ifndef VUI_PASTE_MOST // (a test has fewer)
+#define VUI_PASTE_MOST (64 << 20)
+#endif
 void vui_clipboard_set(const char *text);
 void vui_window_ask_clipboard(vui_window *w);
 

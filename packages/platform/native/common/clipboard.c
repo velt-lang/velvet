@@ -7,6 +7,7 @@
 static const double WAIT = 1.5; // vui.h promises 2 seconds
 
 static void answer(vui_window *w, const char *text) {
+  if (text && strlen(text) > VUI_PASTE_MOST) text = NULL;
   for (; w->clip_asked; w->clip_asked--) {
     vui_event e = vui_event_of(w, VUI_CLIPBOARD);
     e.a = text != NULL;
@@ -24,7 +25,20 @@ static void answer(vui_window *w, const char *text) {
   }
   vui_wake(NULL);
 }
-static void late(vui_window *w, int32_t round) { if (w->clip_round == round) answer(w, NULL); }
+static void over(const vui_system *on) {
+  for (vui_window *w = vui_windows; w; w = w->next) if (w->on == on && w->clip_asked) return;
+  if (on->clipboard_over) on->clipboard_over();
+}
+static void late(vui_window *w, int32_t round) {
+  if (w->clip_round != round) return;
+  answer(w, NULL);
+  over(w->on);
+}
+void vui_clipboard_closed(vui_window *w) {
+  if (!w->clip_asked) return;
+  w->clip_asked = 0;
+  over(w->on);
+}
 
 void vui_told_clipboard(const vui_system *on, const char *text) {
   for (vui_window *w = vui_windows; w; w = w->next) if (w->on == on && w->clip_asked) answer(w, text);

@@ -72,6 +72,7 @@ static int32_t has_clock; // whether passes can be timed
 static void clocks_forget(void);
 static const WGPUPassTimestampWrites *clocked(WGPUPassTimestampWrites *into, const char *name);
 static uint32_t largest; // side of a texture
+static int32_t most_buffers; // storage buffers of a shader
 static char lost_why[1024]; // under `losing`
 static pthread_mutex_t losing = PTHREAD_MUTEX_INITIALIZER;
 // Where the errors of this thread's calls go while it looks for them: wgpu reports an error on the thread,
@@ -171,7 +172,13 @@ static int32_t device_new(void) {
   size_t n = 0;
   for (size_t i = 0; i < 2; i++) if (w.AdapterHasFeature(adapter, useful[i])) wanted[n++] = useful[i];
   has_clock = n && wanted[n - 1] == WGPUFeatureName_TimestampQuery;
-  WGPUDeviceDescriptor dd = {.requiredFeatures = wanted,
+  // WebGPU promises 8 storage buffers to a shader; most GPUs have more, but only for who asks.
+  enum { ENOUGH_BUFFERS = 16 };
+  WGPULimits has = {0}, ask = WGPU_LIMITS_INIT;
+  if (w.AdapterGetLimits(adapter, &has) == WGPUStatus_Success && has.maxStorageBuffersPerShaderStage > 8)
+    ask.maxStorageBuffersPerShaderStage =
+        has.maxStorageBuffersPerShaderStage < ENOUGH_BUFFERS ? has.maxStorageBuffersPerShaderStage : ENOUGH_BUFFERS;
+  WGPUDeviceDescriptor dd = {.requiredLimits = &ask, .requiredFeatures = wanted,
                              .requiredFeatureCount = n,
                              .deviceLostCallbackInfo = {.mode = WGPUCallbackMode_AllowSpontaneous, .callback = on_lost},
                              .uncapturedErrorCallbackInfo = {.callback = on_error}};
@@ -184,6 +191,7 @@ static int32_t device_new(void) {
   WGPULimits limits = {0};
   w.DeviceGetLimits(fresh, &limits);
   largest = limits.maxTextureDimension2D;
+  most_buffers = (int32_t)limits.maxStorageBuffersPerShaderStage;
   generation++;
   device = fresh; // before `lost`: `went`
   lost = 0;
@@ -338,6 +346,7 @@ static int in_pass(void) {
   return 1;
 }
 
+int32_t vgpu_most_buffers(void) { return most_buffers; }
 vgpu_buffer *vgpu_buffer_new(uint64_t size, int32_t usage) {
   WGPUBufferUsage u = WGPUBufferUsage_CopyDst;
   if (usage & VGPU_BUFFER_STORAGE) u |= WGPUBufferUsage_Storage;
@@ -854,8 +863,9 @@ void vgpu_pipeline_free(vgpu_pipeline *p) {
 }
 
 vgpu_bindings *vgpu_bindings_new(vgpu_pipeline *p, int32_t group, const vgpu_binding *entries, int32_t count) {
-  WGPUBindGroupEntry e[16];
-  if (count > 16) {
+  enum { MOST_BINDINGS = 16 };
+  WGPUBindGroupEntry e[MOST_BINDINGS];
+  if (count > MOST_BINDINGS) {
     fail_text("more than 16 bindings in a group", NULL);
     return NULL;
   }

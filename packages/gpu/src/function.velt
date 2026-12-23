@@ -1,0 +1,397 @@
+// gpu: `GpuFunction`, a function of Velt's that runs on the graphics card (`@gpu`), once for each index.
+
+import { entryCount, entryValue, typeOf } from "velt/reflect";
+import * as c from "./native";
+import { GpuArray } from "./array";
+import { Buffer } from "./buffer";
+import { gpuGeneration, openGpu } from "./device";
+import { GpuMemory, Stamp, submits } from "./memory";
+import { groupsOf, Module } from "./module";
+import { ComputePass } from "./pass";
+import { Bindings, Pipeline, Resource } from "./pipeline";
+import { Source } from "./shader";
+import { BufferUse } from "./types";
+import { GpuCode, GpuParam } from "./velt-gpu";
+
+/** What `run` takes for a parameter: an array's numbers are on the graphics card. */
+type Arg<T> = T extends readonly f32[] ? GpuArray<f32> : T extends readonly i32[] ? GpuArray<i32> : T extends readonly u32[] ? GpuArray<u32> : T;
+
+/**
+ * What `run` takes for a function of type `F`: all its parameters but the last, the index. Written out, for up to twelve;
+ * with more it is `never`, and no call of `run` compiles. (Velt has no tuples of any length yet, velt #943 and #934.
+ * Then `run(count, x, speed, dt)` will do.)
+ */
+export type GpuArguments<F> = F extends ((p1: infer P1, i: u32) => void) ? [Arg<P1>] : F extends ((p1: infer P1, p2: infer P2, i: u32) => void) ? [Arg<P1>, Arg<P2>] : F extends ((p1: infer P1, p2: infer P2, p3: infer P3, i: u32) => void) ? [Arg<P1>, Arg<P2>, Arg<P3>] : F extends ((p1: infer P1, p2: infer P2, p3: infer P3, p4: infer P4, i: u32) => void) ? [Arg<P1>, Arg<P2>, Arg<P3>, Arg<P4>] : F extends ((p1: infer P1, p2: infer P2, p3: infer P3, p4: infer P4, p5: infer P5, i: u32) => void) ? [Arg<P1>, Arg<P2>, Arg<P3>, Arg<P4>, Arg<P5>] : F extends ((p1: infer P1, p2: infer P2, p3: infer P3, p4: infer P4, p5: infer P5, p6: infer P6, i: u32) => void) ? [Arg<P1>, Arg<P2>, Arg<P3>, Arg<P4>, Arg<P5>, Arg<P6>] : F extends ((p1: infer P1, p2: infer P2, p3: infer P3, p4: infer P4, p5: infer P5, p6: infer P6, p7: infer P7, i: u32) => void) ? [Arg<P1>, Arg<P2>, Arg<P3>, Arg<P4>, Arg<P5>, Arg<P6>, Arg<P7>] : F extends ((p1: infer P1, p2: infer P2, p3: infer P3, p4: infer P4, p5: infer P5, p6: infer P6, p7: infer P7, p8: infer P8, i: u32) => void) ? [Arg<P1>, Arg<P2>, Arg<P3>, Arg<P4>, Arg<P5>, Arg<P6>, Arg<P7>, Arg<P8>] : F extends ((p1: infer P1, p2: infer P2, p3: infer P3, p4: infer P4, p5: infer P5, p6: infer P6, p7: infer P7, p8: infer P8, p9: infer P9, i: u32) => void) ? [Arg<P1>, Arg<P2>, Arg<P3>, Arg<P4>, Arg<P5>, Arg<P6>, Arg<P7>, Arg<P8>, Arg<P9>] : F extends ((p1: infer P1, p2: infer P2, p3: infer P3, p4: infer P4, p5: infer P5, p6: infer P6, p7: infer P7, p8: infer P8, p9: infer P9, p10: infer P10, i: u32) => void) ? [Arg<P1>, Arg<P2>, Arg<P3>, Arg<P4>, Arg<P5>, Arg<P6>, Arg<P7>, Arg<P8>, Arg<P9>, Arg<P10>] : F extends ((p1: infer P1, p2: infer P2, p3: infer P3, p4: infer P4, p5: infer P5, p6: infer P6, p7: infer P7, p8: infer P8, p9: infer P9, p10: infer P10, p11: infer P11, i: u32) => void) ? [Arg<P1>, Arg<P2>, Arg<P3>, Arg<P4>, Arg<P5>, Arg<P6>, Arg<P7>, Arg<P8>, Arg<P9>, Arg<P10>, Arg<P11>] : F extends ((p1: infer P1, p2: infer P2, p3: infer P3, p4: infer P4, p5: infer P5, p6: infer P6, p7: infer P7, p8: infer P8, p9: infer P9, p10: infer P10, p11: infer P11, p12: infer P12, i: u32) => void) ? [Arg<P1>, Arg<P2>, Arg<P3>, Arg<P4>, Arg<P5>, Arg<P6>, Arg<P7>, Arg<P8>, Arg<P9>, Arg<P10>, Arg<P11>, Arg<P12>] : never;
+
+export type GpuFunctionOptions = {
+  /** What captures and times (`takeGpuTimes`) call it: its name in Velt without this. */
+  name?: string;
+  /**
+   * Array parameters that aren't one number an index, such as a table: they may be shorter than `count`. The function
+   * itself must keep to their length.
+   */
+  tables?: string[];
+};
+
+/** Arrays that were bound together, and what each was then. */
+type Group = { stamps: Stamp[]; bindings: Bindings };
+
+/** So many are kept: two or three arrays that change places in every step are as many groups. */
+const GROUPS: i64 = 8;
+
+/** The values of one run. Those of another in the same submit need a place of their own: writing goes before all of it. */
+type Block = { buffer: Buffer; bindings: Bindings; data: u32[]; written: bool };
+
+/**
+ * A function that runs on the graphics card for each index from 0 to a count, many at once and in any order:
+ *
+ *     const step = new GpuFunction(gpuCode(move));
+ *     const [x, speed] = [new GpuArray<f32>(xs), new GpuArray<f32>(speeds)];
+ *     step.run(xs.length, [x, speed, dt]);
+ *     await x.read(xs);
+ *
+ * Its last parameter is the index, a `u32` marked `@index`; an array is given as a `GpuArray`. The shader is made at the first run, or by
+ * `ready`, once for the same function.
+ */
+export class GpuFunction<F> {
+  readonly name: string;
+  readonly #module: Module;
+  /** In `run`'s order: which are arrays; of an array whether it may be short. */
+  readonly #params: GpuParam[];
+  readonly #tables: bool[];
+  readonly #text: string;
+  #device: i32 = -1;
+  #pipeline: Pipeline | null = null;
+  #groups: Group[] = [];
+  #oldest: i64 = 0;
+  /** Of the runs since the last submit, `#next` are taken. */
+  #blocks: Block[] = [];
+  #next: i64 = 0;
+  #sent: i64 = -1;
+  #pass: ComputePass | null = null;
+  /** Of the run that is being made; the same again and again. */
+  #arrays: GpuMemory[] = [];
+  #values: u32[] = [];
+  #bound: Bindings[] = [];
+
+  /** `code`: what `gpuCode(f)` gives. */
+  constructor(code: GpuCode<F>, options: GpuFunctionOptions = {}) {
+    const called = code.name;
+    this.name = options.name ?? called;
+    const marked = code.params.filter((p) => p.index);
+    if (marked.length !== 1) {
+      const how = marked.length === 0 ? "none" : `${marked.length}`;
+      throw new TypeError(
+        `gpu: ${called} has to have one index, the number of the run, and has ${how}: mark a u32 parameter with @index`,
+      );
+    }
+    if (code.params.at(-1)?.index !== true) {
+      // (What `run` takes is worked out from the function's type, which says nothing of marks.)
+      throw new TypeError(
+        `gpu: ${called}: its index, ${marked[0].name}, has to be its last parameter`,
+      );
+    }
+    if (code.result !== null) {
+      throw new TypeError(
+        `gpu: ${called} returns a ${code.result.name}, which nobody would get: write it into an array`,
+      );
+    }
+    this.#params = code.params.slice(0, -1);
+    const tables = options.tables ?? [];
+    for (const t of tables) {
+      if (!this.#params.some((p) => p.name === t && p.kind === "buffer")) {
+        throw new TypeError(`gpu: ${called} has no array parameter "${t}" (tables)`);
+      }
+    }
+    this.#tables = this.#params.map((p) => tables.includes(p.name));
+    this.#module = new Module(code.symbol, code.params, code.items);
+    this.#text = this.#module.text;
+    if (this.#module.buffers.length === 0) {
+      throw new TypeError(`gpu: ${called} has no array to write to: nothing would come of it`);
+    }
+  }
+
+  /**
+   * Makes the shader without keeping the thread. It belongs where a program loads: the first run without it waits until
+   * the shader is made, which was 76 ms for a small one on an M4, some frames of a game. What is wrong with the shader
+   * rejects.
+   */
+  async ready(): Promise<void> {
+    this.#fits();
+    const p = await Pipeline.computeOfAsync(this.#source(), "gpu_main", this.name);
+    this.#take(p);
+  }
+
+  /** The shader is there: `run` waits for nothing. */
+  get made(): bool {
+    return this.#pipeline !== null && this.#device === gpuGeneration();
+  }
+
+  /**
+   * Runs the function for each index below `count`, with these arguments. It is asked for here, and done after all that
+   * was asked for before. What draws from the arrays later in the frame has what it wrote.
+   *
+   * It sends nothing to the graphics card by itself: the next `submit()` does, and with it whatever draws a page or a
+   * world, and `GpuArray.read`, which sends all that was recorded before it, in order. A program without a window may
+   * run it 600 times and then read: that is one submit. If it never reads or submits, nothing is ever computed.
+   *
+   * Not while a pass is open. Runs nothing when `count` is 0 or an array is empty. It takes no memory but two or three
+   * small blocks for the arguments.
+   */
+  run(count: i64, args: GpuArguments<F>): void {
+    if (count < 0 || count > 0xffffffff) {
+      throw new RangeError(`gpu: ${this.name}: ${count} runs: there can be 0 to 4294967295`);
+    }
+    const all: any = args;
+    if (!this.#look(count, all)) {
+      return;
+    }
+    const p = this.#ready();
+    const arrays = this.#group(p);
+    const block = this.#block(p);
+    const [x, y] = groupsOf(count);
+    let pass = this.#pass;
+    if (pass === null) {
+      pass = new ComputePass(this.name);
+      this.#pass = pass;
+    } else {
+      pass.again(this.name);
+    }
+    if (this.#bound.length === 0) {
+      this.#bound.push(arrays, block);
+    } else {
+      [this.#bound[0], this.#bound[1]] = [arrays, block];
+    }
+    pass.run(p, this.#bound, x as i32, y as i32);
+    pass.end();
+    // So that an array isn't kept by who ran with it last.
+    this.#arrays.length = 0;
+  }
+
+  /** Takes the arguments apart, and says what is wrong with them. False: there is nothing to run. */
+  #look(count: i64, args: any): bool {
+    const given = entryCount(args);
+    if (given !== this.#params.length) {
+      const names = this.#params.map((p) => p.name).join(", ");
+      throw new TypeError(
+        `gpu: ${this.name} takes ${this.#params.length} arguments beside the index (${names}), not ${given}`,
+      );
+    }
+    let [some, arrays, values]: [bool, i64, i64] = [count > 0, 0, 0];
+    for (let i: i64 = 0; i < given; i++) {
+      const [p, v] = [this.#params[i], entryValue(args, i)];
+      if (p.kind === "buffer") {
+        const a = this.#array(p, v);
+        if (a.length === 0) {
+          some = false;
+        } else if (a.length < count && !this.#tables[i]) {
+          throw new RangeError(
+            `gpu: ${this.name}: ${p.name} has ${a.length} numbers for ${count} runs: resize it, run fewer, or, if it isn't one number an index, name it in \`tables\``,
+          );
+        }
+        put(this.#arrays, arrays, a);
+        arrays += 1;
+      } else {
+        put(this.#values, values, this.#value(p, v));
+        values += 1;
+      }
+    }
+    put(this.#values, values, count as u32);
+    this.#alone();
+    return some;
+  }
+
+  #array(p: GpuParam, v: any): GpuMemory {
+    if (!(v instanceof GpuMemory)) {
+      throw new TypeError(
+        `gpu: ${this.name}: ${p.name} is an array: give it a GpuArray<${p.type.name}>, not ${what(v)}`,
+      );
+    }
+    if (v.kind !== p.type.name) {
+      throw new TypeError(
+        `gpu: ${this.name}: ${p.name} takes a GpuArray<${p.type.name}>, not a GpuArray<${v.kind}>`,
+      );
+    }
+    return v;
+  }
+
+  /** As it lies in the block. */
+  #value(p: GpuParam, v: any): u32 {
+    if (p.type.name === "bool" ? typeof v !== "boolean" : typeof v !== "number") {
+      throw new TypeError(`gpu: ${this.name}: ${p.name} is a ${p.type.name}, not ${what(v)}`);
+    }
+    switch (p.type.name) {
+      case "bool":
+        return (v as bool) ? 1 : 0;
+      case "f32":
+        return (v as f32).toBits();
+      case "i32":
+        return (v as i32) as u32;
+      case "u32":
+        return v as u32;
+      default:
+        throw new TypeError(
+          `gpu: ${this.name}: ${p.name} is a ${p.type.name}, which can't be passed yet`,
+        );
+    }
+  }
+
+  /** What is written must not be another parameter too: nobody could say which one is read when. */
+  #alone(): void {
+    const all = this.#module.buffers;
+    for (let i: i64 = 0; i < all.length; i++) {
+      for (let k: i64 = 0; k < i; k++) {
+        if (this.#arrays[i] === this.#arrays[k] && (all[i].written || all[k].written)) {
+          const [a, b] = [all[k], all[i]];
+          const written = a.written ? a.name : b.name;
+          throw new TypeError(
+            `gpu: ${this.name}: ${a.name} and ${b.name} are the same GpuArray, and ${written} is written: give one a copy`,
+          );
+        }
+      }
+    }
+  }
+
+  /** Throws when the graphics card has too few places for its arrays. */
+  #fits(): void {
+    openGpu();
+    // SAFETY: the device is open.
+    const [most, wanted] = [unsafe { c.vgpu_most_buffers() } as i64, this.#module.buffers.length];
+    if (wanted > most) {
+      throw new RangeError(
+        `gpu: ${this.name} has ${wanted} arrays, and this graphics card takes ${most} in one function: put some together, or make two functions of it`,
+      );
+    }
+  }
+
+  #source(): Source {
+    const [source, module] = [new Source(this.#text, this.name), this.#module];
+    source.written((line) => {
+      const p = module.place(line);
+      return p === null ? null : { file: p.file, line: p.line as i32 };
+    });
+    return source;
+  }
+
+  #ready(): Pipeline {
+    const have = this.#pipeline;
+    if (have !== null && this.#device === gpuGeneration()) {
+      return have;
+    }
+    this.#fits();
+    const p = Pipeline.computeOf(this.#source(), "gpu_main", this.name);
+    this.#take(p);
+    return p;
+  }
+
+  #take(p: Pipeline): void {
+    if (this.#pipeline !== p) {
+      this.#forget();
+      this.#pipeline = p;
+      this.#device = gpuGeneration();
+    }
+  }
+
+  /** `#arrays`, bound. Those whose memory is another by now go. */
+  #group(p: Pipeline): Bindings {
+    const count = this.#module.buffers.length;
+    for (let i: i64 = 0; i < count; i++) {
+      const _ = this.#arrays[i].use();
+    }
+    for (let i: i64 = 0; i < this.#groups.length; i++) {
+      const g = this.#groups[i];
+      if (this.#same(g)) {
+        return g.bindings;
+      }
+    }
+    this.#groups = this.#groups.filter((g) => {
+      const now = g.stamps.every((s) => s.now);
+      if (!now) {
+        g.bindings.dispose();
+      }
+      return now;
+    });
+    const [resources, stamps]: [Resource[], Stamp[]] = [[], []];
+    for (let i: i64 = 0; i < count; i++) {
+      resources.push(this.#arrays[i]);
+      stamps.push(this.#arrays[i].stamp);
+    }
+    // (Not `bind`: that would follow the arrays by itself, and keep them.)
+    const g: Group = { stamps, bindings: new Bindings(p.bound(0, resources)) };
+    if (this.#groups.length < GROUPS) {
+      this.#groups.push(g);
+    } else {
+      this.#groups[this.#oldest].bindings.dispose();
+      this.#groups[this.#oldest] = g;
+      this.#oldest = (this.#oldest + 1) % GROUPS;
+    }
+    return g.bindings;
+  }
+
+  #same(g: Group): bool {
+    for (let i: i64 = 0; i < g.stamps.length; i++) {
+      if (g.stamps[i] !== this.#arrays[i].stamp) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /** `#values` where the shader finds them, in a place no other run of this submit has. */
+  #block(p: Pipeline): Bindings {
+    const sent = submits();
+    if (sent !== this.#sent) {
+      [this.#sent, this.#next] = [sent, 0];
+    }
+    if (this.#next === this.#blocks.length) {
+      const buffer = new Buffer(this.#module.block.size, BufferUse.Uniform, this.name);
+      const data = this.#module.block.fields.map((): u32 => 0);
+      const bindings = p.bind(1, [buffer]);
+      this.#blocks.push({ buffer, bindings, data, written: false });
+    }
+    const b = this.#blocks[this.#next];
+    this.#next += 1;
+    let same = b.written;
+    for (let i: i64 = 0; i < b.data.length; i++) {
+      same = same && b.data[i] === this.#values[i];
+      b.data[i] = this.#values[i];
+    }
+    if (!same) {
+      b.buffer.writeU32(b.data);
+      b.written = true;
+    }
+    return b.bindings;
+  }
+
+  #forget(): void {
+    for (const g of this.#groups) {
+      g.bindings.dispose();
+    }
+    for (const b of this.#blocks) {
+      b.bindings.dispose();
+      b.buffer.dispose();
+    }
+    this.#groups = [];
+    this.#blocks = [];
+    this.#oldest = 0;
+    this.#next = 0;
+  }
+
+  /** Frees what it keeps for its runs. It can still run, and makes that again. The shader lasts as long as the program. */
+  dispose(): void {
+    this.#forget();
+    this.#arrays = [];
+  }
+}
+
+function put<T>(all: T[], at: i64, one: T): void {
+  if (at < all.length) {
+    all[at] = one;
+  } else {
+    all.push(one);
+  }
+}
+
+function what(v: any): string {
+  return v === null || v === undefined ? `${v}` : `a ${typeOf(v).name}`;
+}
