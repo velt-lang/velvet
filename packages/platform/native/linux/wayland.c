@@ -12,7 +12,6 @@
 
 #include "libs.h"
 #include "linux.h"
-#include "protocols/text-input-client.h"
 #include "protocols/fractional-scale-client.h"
 #include "protocols/pointer-constraints-client.h"
 #include "protocols/relative-pointer-client.h"
