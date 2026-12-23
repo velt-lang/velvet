@@ -36,7 +36,7 @@ static void turn(void *context) {
 int main(void) {
   start_xvfb();
   vui_begin();
-  vui_window *w = vui_window_open("one", 0, 0, 200, 100, 0), *other = vui_window_open("two", 0, 0, 200, 100, 0);
+  vui_window *w = vui_window_open("one", 0, 0, 200, 100, 0, 0), *other = vui_window_open("two", 0, 0, 200, 100, 0, 0);
   if (!w || !other) return puts("no window"), 1;
   vui_window_set_visible(w, 1);
   settle_all();
@@ -89,7 +89,7 @@ int main(void) {
     vui_window_set_full_screen(w, 1);
     vui_window_lock_pointer(w, 1);
     HOLDS(!of(w)->handle.shown && !of(other)->handle.shown);
-    HOLDS(!vui_window_open("three", 0, 0, 200, 100, 0));
+    HOLDS(!vui_window_open("three", 0, 0, 200, 100, 0, 0));
     prepare();
     take_told();
     HOLDS(!strstr(told, "close"));

@@ -23,11 +23,16 @@ static int open(vui_window *w) {
   s->next = all_seen;
   all_seen = s;
   w->own = s;
+  w->flags = w->wanted;
   return 1;
 }
 // The gpu package's `ghost_of` takes it apart.
 static void *surface(vui_window *w) { return (char *)&((seen *)w->own)->shown + 1; }
 static void nothing(vui_window *w) { (void)w; }
+static int top(vui_window *w, int on) {
+  (void)w;
+  return on;
+}
 static int has_bar(vui_window *w) { return !w->parts; }
 static void show(vui_window *w, int visible) {
   (void)visible; // it may be minimised as well
@@ -73,7 +78,7 @@ static void ask_clipboard(vui_window *w) { vui_told_clipboard(w->on, clip); }
 const vui_system vui_ghosts = {.open = open, .close = close, .show = show, .focus = focus, .title = nothing,
                                .size = size, .limits = nothing, .place = place, .full = full, .drag = nothing,
                                .cursor = nothing, .frame = frame, .lock = lock, .surface = surface,
-                               .has_bar = has_bar, .parts = nothing, .text = nothing,
+                               .has_bar = has_bar, .parts = nothing, .top = top, .text = nothing,
                                .set_clipboard = set_clipboard, .ask_clipboard = ask_clipboard};
 
 static int ghosts;
