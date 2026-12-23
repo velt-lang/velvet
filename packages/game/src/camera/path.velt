@@ -1,0 +1,255 @@
+// game (internal): `Path`, a camera's way through places.
+
+import { Quat, Vec3, vec3, ZERO } from "velvet-math";
+import { clamp, Pose, smooth, Y } from "./pose";
+
+/** A place a path goes through, and what it looks at there. */
+export type Stop = { position: Vec3; target: Vec3 };
+
+/** `round`: from the last stop back to the first, and so on, without a corner. */
+export type PathOptions = { round?: bool };
+
+/** Between two stops the way is measured, and its turns are kept, at so many places. */
+const PARTS: i64 = 128;
+const PER: f64 = 128.0;
+/** So much it rolls at most from one of those to the next, in radians: half a turn in a quarter of the way. */
+const ROLL: f64 = 0.1;
+/** Looking up or down as steeply as this, nothing is upright. */
+const STEEP: f64 = 0.9999;
+const AHEAD: Vec3 = { x: 0.0, y: 0.0, z: -1.0 };
+const SIDE: Vec3 = { x: 1.0, y: 0.0, z: 0.0 };
+
+/** A piece of the way between two stops: where it is and by which speed, as `t` goes from 0 to 1. */
+struct Piece {
+  readonly start: Vec3;
+  readonly end: Vec3;
+  readonly from: Vec3;
+  readonly to: Vec3;
+
+  at(t: f64): Vec3 {
+    const [t2, t3] = [t * t, t * t * t];
+    return (
+      this.start * (2.0 * t3 - 3.0 * t2 + 1.0) +
+      this.from * (t3 - 2.0 * t2 + t) +
+      this.end * (3.0 * t2 - 2.0 * t3) +
+      this.to * (t3 - t2)
+    );
+  }
+
+  speed(t: f64): f64 {
+    const t2 = t * t;
+    const way =
+      (this.start - this.end) * (6.0 * t2 - 6.0 * t) +
+      this.from * (3.0 * t2 - 4.0 * t + 1.0) +
+      this.to * (3.0 * t2 - 2.0 * t);
+    return way.length();
+  }
+}
+
+/**
+ * A smooth way through places, looking from one target to the next, for a flight through a level or an intro.
+ * It is a line and has no time: `at` tells what is seen after so many metres. So its speed is the app's, and is
+ * even when the app's is:
+ *
+ *     const flight = new Path([
+ *       { position: vec3(0.0, 2.0, 30.0), target: vec3(0.0, 1.0, 0.0) },
+ *       { position: vec3(20.0, 6.0, 0.0), target: vec3(0.0, 1.0, 0.0) },
+ *       { position: vec3(0.0, 3.0, -30.0), target: vec3(0.0, 5.0, 20.0) },
+ *     ], { round: true });
+ *     // each picture:
+ *     const pose = flight.at(8.0 * time);
+ *
+ * Between two stops with the same target it looks at that all the way. It is upright; only where it looks
+ * straight up or down it has to turn over, and does it in a moment, not at once.
+ */
+export class Path {
+  /** Metres from the first stop to the last, or back to the first. */
+  readonly length: f64;
+  readonly round: bool;
+  readonly #stops: readonly Stop[];
+  readonly #spans: i64;
+  /** At each measured place: the metres up to there, and the turn. */
+  readonly #metres: f64[] = [];
+  readonly #turns: Quat[] = [];
+  readonly #looks: Vec3[] = [];
+
+  constructor(stops: readonly Stop[], options: PathOptions = {}) {
+    this.round = options.round ?? false;
+    this.#stops = stops.slice();
+    if (stops.length < 2) {
+      throw new RangeError(`Path: ${stops.length} stops: it needs two`);
+    }
+    this.#spans = this.round ? stops.length : stops.length - 1;
+    for (let i: i64 = 0; i < this.#spans; i++) {
+      if (!(this.#stop(i).position.distanceTo(this.#stop(i + 1).position) > 1e-6)) {
+        throw new RangeError(
+          `Path: stops ${i} and ${(i + 1) % stops.length} are at the same place`,
+        );
+      }
+    }
+    const count = this.#spans * PARTS;
+    let [length, before] = [0.0, this.#stop(0).position];
+    for (let i: i64 = 0; i <= count; i++) {
+      const place = this.#place(i);
+      length += place.distanceTo(before);
+      before = place;
+      this.#metres.push(length);
+    }
+    this.length = length;
+    this.#look(count);
+    this.#turn();
+  }
+
+  /** What is seen after so many metres: up to its ends, or round and round. */
+  at(metres: f64): Pose {
+    let m = metres - metres === 0.0 ? metres : 0.0;
+    m = this.round ? m - Math.floor(m / this.length) * this.length : clamp(m, 0.0, this.length);
+    // The last measured place that isn't beyond it.
+    let [low, high]: [i64, i64] = [0, this.#metres.length - 1];
+    while (high - low > 1) {
+      const middle = (low + high) / 2;
+      if (this.#metres[middle] <= m) {
+        low = middle;
+      } else {
+        high = middle;
+      }
+    }
+    const [a, b] = [this.#metres[low], this.#metres[high]];
+    const t = b > a ? clamp((m - a) / (b - a), 0.0, 1.0) : 0.0;
+    const piece = this.#piece(low / PARTS);
+    const start = ((low % PARTS) as f64) / PER;
+    return {
+      position: piece.at(start + evenly(piece, start, b - a, t) / PER),
+      rotation: this.#turns[low].nlerp(this.#turns[high], t),
+    };
+  }
+
+  #stop(i: i64): Stop {
+    const n: i64 = this.#stops.length;
+    return this.#stops[(i % n + n) % n];
+  }
+
+  /** From stop `i` to the next, on a curve through all of them (Catmull and Rom's, centripetal). */
+  #piece(i: i64): Piece {
+    const [b, c] = [this.#stop(i).position, this.#stop(i + 1).position];
+    // At its ends it goes on as it came.
+    const a = !this.round && i === 0 ? b * 2.0 - c : this.#stop(i - 1).position;
+    const d = !this.round && i === this.#spans - 1 ? c * 2.0 - b : this.#stop(i + 2).position;
+    const [ab, bc, cd] = [root(a, b), root(b, c), root(c, d)];
+    const middle = (c - b) * (1.0 / bc);
+    return {
+      start: b,
+      end: c,
+      from: ((b - a) * (1.0 / ab) - (c - a) * (1.0 / (ab + bc)) + middle) * bc,
+      to: (middle - (d - b) * (1.0 / (bc + cd)) + (d - c) * (1.0 / cd)) * bc,
+    };
+  }
+
+  /** The piece that the `n`th measured place is on: the very last is the end of one. */
+  #pieceOf(n: i64): i64 {
+    const i = n / PARTS;
+    return i < this.#spans ? i : this.#spans - 1;
+  }
+
+  /** The `n`th measured place. */
+  #place(n: i64): Vec3 {
+    const i = this.#pieceOf(n);
+    return this.#piece(i).at(((n - i * PARTS) as f64) / PER);
+  }
+
+  /** Where it looks at each measured place: from the one target over to the other. */
+  #look(count: i64): void {
+    let [axis, long, before] = [Y, false, AHEAD];
+    for (let n: i64 = 0; n <= count; n++) {
+      const i = this.#pieceOf(n);
+      const place = this.#place(n);
+      const a = towards(place, this.#stop(i).target, before);
+      const b = towards(place, this.#stop(i + 1).target, before);
+      const [across, cos] = [a.cross(b), a.dot(b)];
+      const size = across.length();
+      if (n === i * PARTS) {
+        // The short way round; to straight behind by the side.
+        long = false;
+        axis = size > 1e-6 ? across * (1.0 / size) : Math.abs(a.y) < 0.9 ? Y : SIDE;
+      } else if (size > 1e-6) {
+        let now = across * ((long ? -1.0 : 1.0) / size);
+        if (cos < 0.0 && now.dot(axis) < 0.0) {
+          // They have passed the point where they look apart: it goes on round the same side.
+          long = !long;
+          now = -now;
+        }
+        axis = now;
+      }
+      const angle = Math.atan2(size, cos);
+      const turn = (long ? 2.0 * Math.PI - angle : angle) * smooth(((n - i * PARTS) as f64) / PER);
+      before = Quat.fromAxisAngle(axis, turn).rotate(a).normalized();
+      this.#looks.push(before);
+    }
+  }
+
+  /**
+   * The turns at all measured places: upright. Looking straight up or down nothing is, and beyond that the
+   * picture would have turned over from one place to the next: there it rolls no faster than `ROLL`.
+   */
+  #turn(): void {
+    const looks = this.#looks;
+    // It begins as the first place that has an upright.
+    let first: i64 = 0;
+    while (first < looks.length - 1 && Math.abs(looks[first].y) > STEEP) {
+      first++;
+    }
+    let shown = Quat.lookAlong(looks[first], Y);
+    for (let i = first; i > 0; i--) {
+      shown = Quat.between(looks[i], looks[i - 1]) * shown;
+    }
+    // Round and round: how it is turned at the end is how it begins.
+    for (let lap = this.round ? 0 : 1; lap < 2; lap++) {
+      this.#turns.length = 0;
+      let was = looks[0];
+      for (const look of looks) {
+        shown = Quat.between(was, look) * shown;
+        // The very first is as it was found above, or as the lap before ended.
+        if (this.#turns.length > 0 && Math.abs(look.y) <= STEEP) {
+          const roll = rollOf(shown, Quat.lookAlong(look, Y), look);
+          shown = Quat.fromAxisAngle(look, clamp(roll, -ROLL, ROLL)) * shown;
+        }
+        shown = shown.normalized();
+        was = look;
+        this.#turns.push(shown);
+      }
+    }
+    // They were only needed for this.
+    this.#looks.length = 0;
+  }
+}
+
+/** The root of a distance: by that the curve makes neither loops nor wide bends where stops are near each other. */
+function root(a: Vec3, b: Vec3): f64 {
+  return Math.sqrt(a.distanceTo(b));
+}
+
+/** The direction of `target`; `before` when it is there already. */
+function towards(place: Vec3, target: Vec3, before: Vec3): Vec3 {
+  const way = target - place;
+  return way.length() > 1e-6 ? way.normalized() : before;
+}
+
+/**
+ * How much of a measured part, `long` metres from `start` on, it has gone when `t` of its metres are gone: on
+ * the curve it isn't as fast at one end as at the other.
+ */
+function evenly(piece: Piece, start: f64, long: f64, t: f64): f64 {
+  const [a, b] = [piece.speed(start) / PER, piece.speed(start + 1.0 / PER) / PER];
+  if (!(a > long * 0.5 && b > long * 0.5)) {
+    return t;
+  }
+  const [from, to] = [long / a, long / b];
+  const [t2, t3] = [t * t, t * t * t];
+  return from * (t3 - 2.0 * t2 + t) + 3.0 * t2 - 2.0 * t3 + to * (t3 - t2);
+}
+
+/** By how much `to` is rolled around `axis`, where both look, against `from`: -pi to pi. */
+function rollOf(from: Quat, to: Quat, axis: Vec3): f64 {
+  const [a, b] = [from.rotate(Y), to.rotate(Y)];
+  return Math.atan2(a.cross(b).dot(axis), a.dot(b));
+}
