@@ -175,6 +175,7 @@ static void pointer_button(void *data, struct wl_pointer *p, uint32_t serial, ui
     press.x = at_x;
     press.y = at_y;
     pressed_serial = serial;
+    vui_wayland_clip_input(serial);
   }
   if (!vui_bar_button(over, n, on, at_x, at_y, press.count)) vui_told_button(over, n, on, at_x, at_y, mods_now(), press.count);
 }
@@ -294,8 +295,9 @@ static void keyboard_leave(void *data, struct wl_keyboard *k, uint32_t serial, s
 }
 static void keyboard_key(void *data, struct wl_keyboard *k, uint32_t serial, uint32_t time, uint32_t code,
                          uint32_t state) {
-  (void)data; (void)k; (void)serial; (void)time;
+  (void)data; (void)k; (void)time;
   int on = state == WL_KEYBOARD_KEY_STATE_PRESSED;
+  if (on) vui_wayland_clip_input(serial);
   tell_key(code, on);
   if (on && repeat_rate > 0 && keymap && xkb_keymap_key_repeats(keymap, code + 8)) {
     repeated = code;
@@ -401,6 +403,7 @@ static void there_is(void *data, struct wl_registry *r, uint32_t name, const cha
   else if (IS(wp_viewporter)) viewporter = BIND(wp_viewporter, 1);
   else if (IS(wp_fractional_scale_manager_v1)) fractions = BIND(wp_fractional_scale_manager_v1, 1);
   else if (IS(zwp_relative_pointer_manager_v1)) relatives = BIND(zwp_relative_pointer_manager_v1, 1);
+  else if (IS(wl_data_device_manager)) vui_wayland_clip_start(r, name, version);
   else if (IS(zwp_text_input_manager_v3)) vui_wayland_text_start(r, name);
   else if (IS(zwp_pointer_constraints_v1)) constraints = BIND(zwp_pointer_constraints_v1, 1);
   else if (IS(xdg_wm_base)) {
@@ -445,6 +448,7 @@ static int start(void) {
   // After all of them are known: the pointer needs `relatives`.
   if (seat) wl_seat_add_listener(seat, &on_seat, NULL);
   if (seat) vui_wayland_text_seat(seat);
+  if (seat) vui_wayland_clip_seat(seat);
   wl_display_roundtrip(display);
   return 1;
 }
@@ -682,5 +686,6 @@ const linux_system vui_wayland = {
     .windows = {.open = open, .close = close_window, .show = show, .focus = focus, .title = title, .size = size,
                 .limits = limits, .place = place, .full = full, .drag = drag, .cursor = point, .frame = frame,
                 .lock = lock, .surface = surface, .has_bar = has_bar, .parts = parts,
-                .text = vui_wayland_text},
+                .text = vui_wayland_text, .set_clipboard = vui_wayland_clip_set,
+                .ask_clipboard = vui_wayland_clip_ask},
     .start = start, .fd = file, .prepare = prepare, .read = take, .minimise = minimise, .maximise = maximise};

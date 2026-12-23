@@ -44,6 +44,21 @@ void vui_wayland_text_seat(struct wl_seat *seat);                  // and a seat
 void vui_wayland_text(vui_window *w);
 void vui_wayland_text_closed(vui_window *w);
 
+// clip.c: the clipboard's text while it is this program's (NULL: it isn't), and the pipes that carry it on Wayland.
+const char *vui_clip_mine(void);
+void vui_clip_keep(const char *text);
+int vui_clip_answer_mine(vui_window *w);              // 1: it is ours, and `w` is told soon
+void vui_clip_give(int fd);                           // writes ours to it, and closes it
+void vui_clip_take(int fd, const vui_system *on);     // tells what comes from it, and closes it
+int vui_clip_fd(void);                                // what the loop waits on; -1: nothing
+void vui_clip_read(void);
+// wayland_clip.c
+void vui_wayland_clip_start(struct wl_registry *r, uint32_t name, uint32_t version);
+void vui_wayland_clip_seat(struct wl_seat *seat);
+void vui_wayland_clip_input(uint32_t serial); // of a key or button pressed
+void vui_wayland_clip_set(const char *text);
+void vui_wayland_clip_ask(vui_window *w);
+
 // bar.c: the mouse over the title bar that the program drew. 1: the event was the bar's, and the program isn't told.
 int vui_bar_pointer(vui_window *w, double x, double y);
 int vui_bar_button(vui_window *w, int32_t button, int down, double x, double y, int32_t clicks);

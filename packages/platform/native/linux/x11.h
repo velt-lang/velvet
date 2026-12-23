@@ -25,4 +25,11 @@ int vui_x11_text_takes(XEvent *e, vui_window *w); // 1: the event was the input 
 int vui_x11_text_typed(vui_window *w, XKeyEvent *e, char *text, int room);
 void vui_x11_text_tell(void); // once no event waits: what is composed now
 
+// x11_clip.c
+void vui_x11_clip_start(Display *d, Window root);
+void vui_x11_clip_input(Time t); // when the user last pressed something
+void vui_x11_clip_set(const char *text);
+void vui_x11_clip_ask(vui_window *w);
+int vui_x11_clip_event(XEvent *e); // 1: it was the clipboard's
+
 #endif
