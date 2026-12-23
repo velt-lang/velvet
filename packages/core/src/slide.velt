@@ -1,0 +1,224 @@
+// core: `Slide`, a number between two others that a slider sets, without looks.
+
+import { Signal, signal } from "velvet-reactive";
+import { Key, Mods } from "velvet-platform";
+import { Define } from "./component";
+import { UiEvent } from "./event";
+import { Model } from "./model";
+
+/** What such a component takes, whatever it looks like. */
+export type SlideProps = Define.Model<f64> & {
+  /** At first, without a `model`; `min` when not said. */
+  defaultValue?: f64;
+  onValueChange?: (value: f64) => void;
+  /** Once at the end of a drag, and after each key: when it is time to do what costs something. */
+  onValueCommit?: (value: f64) => void;
+  /** 0 when not said. */
+  min?: f64;
+  /** 100 when not said. */
+  max?: f64;
+  /** It takes only values that are so many of these from `min`, and `max`; 1 when not said, 0: any. */
+  step?: f64;
+  /** What Page Up, Page Down and an arrow with Shift go; ten steps when not said. */
+  largeStep?: f64;
+  disabled?: bool;
+  /** It has the focus and is read out, but doesn't change. */
+  readonly?: bool;
+  /** What the number is of. */
+  label?: string;
+  /** How it is said: "20 %". The number when not said. */
+  getValueText?: (value: f64) => string;
+};
+
+/** Between what, and how far a key goes. */
+export struct Limits {
+  readonly min: f64;
+  readonly max: f64;
+  readonly step: f64;
+  readonly large: f64;
+}
+
+/** Where the pointer can take it: `long` from end to end, and `thumb` of that is the thumb's. */
+export struct Rail {
+  readonly long: f64;
+  readonly thumb: f64;
+  /** From below upwards. */
+  readonly up: bool;
+}
+
+/** What `min`, `max` … say, and what they are when not said. */
+export function limitsOf(min?: f64, max?: f64, step?: f64, large?: f64): Limits {
+  const [low, by] = [min ?? 0.0, step ?? 1.0];
+  const high = Math.max(low, max ?? 100.0);
+  return {
+    min: low,
+    max: high,
+    step: by,
+    large: large ?? (by > 0.0 ? by * 10.0 : (high - low) / 10.0),
+  };
+}
+
+/** How many digits after the point `n` has. */
+function digits(n: f64): i64 {
+  // "0.05", or "5e-7" for one so small.
+  const [s, tens] = [`${n}`.split("e")[0], `${n}`.split("e").at(1)];
+  const at: i64 = s.indexOf(".");
+  const here = at < 0 ? 0 : (s.length as i64) - at - 1;
+  const all = here - (tens === undefined ? 0 : parseInt(tens) as i64);
+  return all > 0 ? all : 0;
+}
+
+/** The number, kept by the parent in a `model`, or by itself when there is none. Made in a setup. */
+export class Slide {
+  readonly #own: Signal<f64>;
+  readonly #model: () => Model<f64> | undefined;
+  readonly #limits: () => Limits;
+  readonly #changed: (value: f64) => void;
+  readonly #committed: (value: f64) => void;
+  readonly #held: Signal<bool> = signal(false);
+  /** What it was when the button went down. */
+  #before: f64 = 0.0;
+  /** How far from the thumb's middle the pointer took it. */
+  #grip: f64 = 0.0;
+
+  constructor(
+    first: f64,
+    model: () => Model<f64> | undefined,
+    limits: () => Limits,
+    changed: (value: f64) => void,
+    committed: (value: f64) => void,
+  ) {
+    this.#own = signal(first);
+    this.#model = model;
+    this.#limits = limits;
+    this.#changed = changed;
+    this.#committed = committed;
+  }
+
+  get value(): f64 {
+    const model = this.#model();
+    const { min, max } = this.#limits();
+    return Math.min(Math.max(model === undefined ? this.#own.value : model.value, min), max);
+  }
+
+  /** To the nearest value it takes. */
+  set value(next: f64) {
+    const { min, max, step } = this.#limits();
+    let v = next;
+    if (step > 0.0 && next < max) {
+      // (0.1 + 0.2 is to be 0.3.)
+      const [a, b] = [digits(min), digits(step)];
+      const places = a > b ? a : b;
+      const by = Math.pow(10.0, places as f64);
+      v = Math.round((min + Math.round((next - min) / step) * step) * by) / by;
+    }
+    this.#put(Math.min(Math.max(v, min), max));
+  }
+
+  #put(v: f64): void {
+    if (v === this.value) {
+      return;
+    }
+    const model = this.#model();
+    if (model === undefined) {
+      this.#own.value = v;
+    } else {
+      model.value = v;
+    }
+    this.#changed(v);
+  }
+
+  /** How far it is from `min` to `max`: 0 to 1. */
+  get share(): f64 {
+    const { min, max } = this.#limits();
+    return max > min ? (this.value - min) / (max - min) : 0.0;
+  }
+
+  /** The pointer has it. */
+  get held(): bool {
+    return this.#held.value;
+  }
+
+  /** The button went down on the slider: the thumb comes there, unless it was the thumb. */
+  down(e: UiEvent, rail: Rail): void {
+    if (e.button !== 0) {
+      return;
+    }
+    e.capture();
+    this.#before = this.value;
+    const at = this.#along(e, rail) - (rail.thumb / 2.0 + this.share * (rail.long - rail.thumb));
+    this.#grip = Math.abs(at) <= rail.thumb / 2.0 ? at : 0.0;
+    this.#held.value = true;
+    this.move(e, rail);
+  }
+
+  move(e: UiEvent, rail: Rail): void {
+    if (!this.#held.peek() || rail.long <= rail.thumb) {
+      return;
+    }
+    const { min, max } = this.#limits();
+    const at = this.#along(e, rail) - this.#grip - rail.thumb / 2.0;
+    this.value = min + (at / (rail.long - rail.thumb)) * (max - min);
+  }
+
+  /** The button is up again; Escape takes it back. */
+  up(e: UiEvent): void {
+    if (!this.#held.peek()) {
+      return;
+    }
+    this.#held.value = false;
+    if (e.cancelled) {
+      // As it was, though that may be none of its steps.
+      this.#put(this.#before);
+    }
+    this.#commit(this.#before);
+  }
+
+  /** The focus is on it. `still`: it isn't to change, though the key is its own. */
+  key(e: UiEvent, still: bool = false): void {
+    const { min, max, step, large } = this.#limits();
+    const before = this.value;
+    const by = (e.mods & Mods.Shift) !== 0 ? large : step > 0.0 ? step : large / 10.0;
+    let to = before;
+    switch (e.key) {
+      case Key.Right:
+      case Key.Up:
+        to = before + by;
+        break;
+      case Key.Left:
+      case Key.Down:
+        to = before - by;
+        break;
+      case Key.PageUp:
+        to = before + large;
+        break;
+      case Key.PageDown:
+        to = before - large;
+        break;
+      case Key.Home:
+        to = min;
+        break;
+      case Key.End:
+        to = max;
+        break;
+      default:
+        return;
+    }
+    e.stop();
+    if (!still) {
+      this.value = to;
+      this.#commit(before);
+    }
+  }
+
+  #commit(before: f64): void {
+    const now = this.value;
+    if (now !== before) {
+      this.#committed(now);
+    }
+  }
+
+  #along(e: UiEvent, rail: Rail): f64 {
+    return rail.up ? rail.long - e.offsetY : e.offsetX;
+  }
+}

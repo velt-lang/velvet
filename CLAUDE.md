@@ -1,11 +1,11 @@
 # Velvet
 
-A GPU UI platform in Velt, written in TSX. macOS now; Windows and Linux later. The plan: `docs/epics/README.md`.
+A GPU platform for apps and games in Velt, written in TSX, on macOS, Windows and Linux. The plan: `docs/epics/README.md`.
 
 ## Commands
 - `source scripts/env.sh` first, in every shell: it selects the pinned compiler (`VELT_TOOLCHAIN=velvet`). The installed default `velt` can't read our manifests.
 - `scripts/check.sh` before every merge (minutes on a busy machine; `LIMIT=400` gives each package longer). `--full` also proves the tests can fail. If it says that a break no longer matches the code, bring that line of `mutations.txt` up to date.
-- `scripts/dev.sh test|build|check [package …]` for some packages; `VELVET_GOLDEN=write velt test` in a package keeps new golden images. Open and look at each one before committing it.
+- `scripts/dev.sh test|build|check [package …]` for some packages; `VELVET_GOLDEN=write velt test` in a package keeps the golden images that are missing or look different, and fails: open and look at each one, then run the tests without it.
 - A new checkout: `scripts/fetch-native.sh`, then `velt install`, and `git config core.hooksPath scripts/hooks`: it refuses to push commits with a private address.
 - Work in debug. For speed figures use `velt build --release --backend cranelift` (seconds); LLVM release builds are for shipping (docs/spikes/RESULTS.md, S4).
 
@@ -15,6 +15,7 @@ A GPU UI platform in Velt, written in TSX. macOS now; Windows and Linux later. T
 - One task, one worktree (`../branches/<task>`), one epic's folder. Another epic's files and everything in `docs/contracts/README.md` change only through the integrator.
 - OS code lives in `packages/*/native/<os>/` only. Velt code never asks which OS it is on.
 - The machines are shared: run builds, tests and benchmarks through `scripts/dev.sh` or `scripts/limit.pl <seconds> …` only. They wait for one of 3 places all worktrees share, so give the tool call a timeout well above the limit, kill only processes you started, delete a finished worktree's `target` folders.
+- Shell commands are short and serve one purpose, so that none stops at a permission prompt in front of the owner. Delete only what you made, by full, written-out paths, in a command that does nothing else: no `*`, no `cd` before it, no variables in the path. Write files and scripts with the editing tools, not inside shell commands, and let a background task report when it ends instead of waiting for it in a loop.
 - A test that can't fail is no test: break the code, see it fail, and add the break to the package's `mutations.txt`.
 - No waits of a fixed length for something to have happened: wait for the condition, with a deadline.
 
@@ -25,6 +26,9 @@ Written as in SignalX (https://github.com/signalxjs/core): setup returns `() => 
 - `signal(0)` holds an `f64`; write `signal<i64>(0)`. Float literals need the point where a type is `f64` and could be read as an integer.
 - Structs are written as object literals with a known type; `new` is for classes; `instanceof` works on classes only.
 - No cycle collector: objects that refer to each other leak. Trees and graphs are tables of indices (`Elements`, `Tree`, the reactive graph).
+- In code that runs in each picture return a `struct`, never a `[f64, f64]`: in an app with components a pair is on the heap (velt #5970).
+- Never take apart an element of an array that a call just made: `const [a, b] = pairs()[0]` gives wrong numbers. Give the
+  array a name first.
 - A union can't tell function types apart: every function in JSX is one type (`Fn`), and `IntrinsicElements` gives the exact one.
 - A closure given to C can't change what it captures: use `shared(new Mutex(…))`.
 - `unsafe` needs a `// SAFETY:` comment on the line before. `velt fmt` may wrap a long line and part the two: keep the call short, with its arguments in constants.
