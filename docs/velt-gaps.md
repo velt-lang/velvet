@@ -11,6 +11,11 @@ workaround when its issue is closed and the pinned compiler has the fix.
 | `["a" as const, "b" as const]` is `string[]`. | `["a", "b"] as T[]`. | velt #5562 |
 | An arrow function that spreads a module-level constant and sets a string-union field crashes the compiler. | Write the fields out, or use a `function`. | velt #5565 |
 | `const [x, y] = c ? [a, b] : [b, a]` is slow with Cranelift (3 times), not with LLVM. | Choose each value by itself in hot code. | velt #5569 |
+| `let [a, b] = [0.0, 0.0]`, changed in a loop, is 3 to 4 times slower than two `let`s with Cranelift. | Two `let`s in hot code. | velt #5569 (comment) |
+| A static method can't have the name of an instance field. | Another name. | velt #5613 |
+| A component that uses itself (`P & { children?: … }`, a recursive generic value) crashes. | E6 has the way round; fixed in 0.7.0. | velt #5570, #5576 |
+| `{ ...x }` of a typed proxy, as every object of a signal is, ends the program. | E6 has the way round; being worked on. | velt #823, #4711 |
+| `keyof` of a struct isn't supported, so a generic type can't ask what fields it has. | E6. | velt #5165 |
 | An optional field read through `P & { x?: T }` in a generic function reads the wrong memory and crashes. | `P extends { x?: T }`. | velt #5570 |
 | `{ ...props }` of a typed `Proxy` panics: "not supported yet (#823)". | Components name the props they pass on. | velt #823 |
 | A `string[]` isn't converted to an array of a union in a module-level constant, not even inside an arrow there. | The JSX types take one array type, `Element[]`; map to JSX, not to strings. | velt #480 (comment) |

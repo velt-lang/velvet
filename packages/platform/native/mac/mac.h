@@ -34,8 +34,6 @@
   // During a key: the events it made so far, and whether the input method gave the key back.
   NSMutableData *held;
   BOOL given_back;
-  // By key code: the key went down for the input method, so its release is not the program's.
-  BOOL taken[256];
   // Tests: in place of the view's own input context.
   NSTextInputContext *stand_in;
 }
@@ -45,6 +43,7 @@
 @interface VuiView (Text) <NSTextInputClient>
 @end
 
+enum { VUI_BUTTONS = 32 };
 struct vui_window {
   NSWindow *window;
   VuiView *view;
@@ -53,13 +52,21 @@ struct vui_window {
   double asked_at;  // when a frame was asked for (CACurrentMediaTime); see `watch`
   int watched;
   int resizing;
+  // Down, as the program was told: keys by the OS's code, mouse buttons by number (input.m).
+  uint8_t keys[256], buttons[VUI_BUTTONS];
+  // The pointer is locked; where it goes back to; its next movement is the warp's.
+  int locked, warped;
+  // The OS gives it the keyboard; a sheet covers it; its space isn't shown; and all in all: the program
+  // was told that it has the keyboard.
+  int key, covered, away, focused;
+  CGPoint pointer;
   // Its place as last told to the program.
   double x, y;
   // Full screen: is it, should it be, is it on its way; `hide`: off the screen once it is out.
   int full, want_full, changing, hide;
   // Tests: it is a ghost, and how often it was dragged, sent to full screen or back, and asked to take
-  // the keyboard.
-  int ghost, dragged, changes, asked;
+  // the keyboard; it plays being in a space that isn't shown.
+  int ghost, dragged, changes, asked, elsewhere;
 };
 
 // `text`, UTF-8, as it is; empty when it isn't UTF-8. Autoreleased.
@@ -75,6 +82,33 @@ void vui_moved(vui_window *w);
 void vui_full_screen_starts(vui_window *w, int on);
 void vui_full_screen_ends(vui_window *w, int on);
 void vui_settle(vui_window *w);
+// input.m: the window that has the keyboard, or NULL; whether `w` has it may have changed; it closes.
+vui_window *vui_keyed(void);
+void vui_keyboard(vui_window *w);
+void vui_input_closed(vui_window *w);
+// Lets go of the buttons told down, all but those of `still` (a bit each).
+void vui_buttons_up(vui_window *w, NSUInteger still);
+void vui_mouse_delta(vui_window *w, NSEvent *e);
+void vui_watch_releases(void);
+// Menus and spaces, which take the input without a word to the window; `vui_no_menu`: a new app begins.
+void vui_watch_interruptions(void);
+void vui_look_again(void);
+void vui_no_menu(void);
+// The one pointer there is; test.m puts its own in its place while windows are ghosts. (And NSCursor's
+// hide and unhide.)
+typedef struct {
+  CGPoint (*where)(void);
+  CGError (*warp)(CGPoint to);
+  CGError (*associate)(boolean_t with_mouse);
+} vui_pointer;
+extern vui_pointer vui_the_pointer;
+extern const vui_pointer vui_real_pointer;
+// pads.m: tells a new window which are connected; tells the window with the keyboard what changed, or
+// that everything is let go; the app's end.
+void vui_pads_greet(vui_window *w);
+void vui_pads_tell(void);
+void vui_pads_silent(void);
+void vui_pads_stop(void);
 int32_t vui_mods(NSEventModifierFlags flags);
 int32_t vui_key_of(unsigned short code);
 

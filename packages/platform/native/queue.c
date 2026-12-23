@@ -5,35 +5,90 @@
 #include <stdlib.h>
 #include <string.h>
 
+// More than so many are dropped, but not what `matters`: for that it grows.
 #define QUEUE 4096
-static vui_event queue[QUEUE];
-static int head, count;
+static vui_event first[QUEUE];
+static vui_event *queue = first;
+static int size = QUEUE, head, count;
 static int64_t dropped;
 static char *given; // the text of the event taken last
+
+// Whether `e` ends something, or says how things are now: without it the program would go on wrongly.
+static int matters(const vui_event *e) {
+  switch (e->kind) {
+    case VUI_KEY:
+    case VUI_MOUSE_BUTTON:
+      return !e->b;
+    case VUI_PAD_BUTTON:
+      return !e->c;
+    case VUI_TEXT:
+    case VUI_COMMIT:
+    case VUI_COMPOSE:
+    case VUI_SCROLL:
+    case VUI_MOUSE_MOVE:
+    case VUI_MOUSE_DELTA:
+      return 0;
+    default:
+      return 1;
+  }
+}
+
+// Twice the room. 0: there is no memory.
+static int grow(void) {
+  vui_event *more = malloc(sizeof *more * (size_t)size * 2);
+  if (!more) {
+    return 0;
+  }
+  for (int i = 0; i < count; i++) {
+    more[i] = queue[(head + i) % size];
+  }
+  if (queue != first) {
+    free(queue);
+  }
+  queue = more;
+  size *= 2;
+  head = 0;
+  return 1;
+}
 
 void vui_push(vui_event e) {
   if (count > 0) {
     // Only the newest position or size matters while nothing else happened since.
-    vui_event *last = &queue[(head + count - 1) % QUEUE];
+    vui_event *last = &queue[(head + count - 1) % size];
     if (last->window == e.window && last->kind == e.kind &&
         (e.kind == VUI_MOUSE_MOVE || e.kind == VUI_RESIZE || e.kind == VUI_FRAME ||
          e.kind == VUI_MOVE)) {
       *last = e;
       return;
     }
-  }
-  if (count == QUEUE) {
-    dropped++;
-    if (e.kind != VUI_CLOSE) {
-      free(e.text);
+    if (last->window == e.window && last->kind == e.kind && e.kind == VUI_MOUSE_DELTA) {
+      e.x += last->x;
+      e.y += last->y;
+      e.z += last->z;
+      e.w += last->w;
+      *last = e;
       return;
     }
-    // A window must stay closable: the newest event gives way to the close.
-    free(queue[(head + count - 1) % QUEUE].text);
-    queue[(head + count - 1) % QUEUE] = e;
+  }
+  if (e.kind == VUI_PAD_AXIS) {
+    // The same for each of a pad's axes: they change by turns, and in no order that matters.
+    for (int i = count - 1; i >= 0; i--) {
+      vui_event *old = &queue[(head + i) % size];
+      if (old->kind != VUI_PAD_AXIS || old->window != e.window) {
+        break;
+      }
+      if (old->a == e.a && old->b == e.b) {
+        *old = e;
+        return;
+      }
+    }
+  }
+  if ((count >= QUEUE && !matters(&e)) || (count == size && !grow())) {
+    dropped++;
+    free(e.text);
     return;
   }
-  queue[(head + count) % QUEUE] = e;
+  queue[(head + count) % size] = e;
   count++;
 }
 
@@ -44,7 +99,7 @@ vui_event vui_next_event(void) {
   given = NULL;
   if (count > 0) {
     e = queue[head];
-    head = (head + 1) % QUEUE;
+    head = (head + 1) % size;
     count--;
     given = e.text;
   }
@@ -66,7 +121,7 @@ int32_t vui_outdated(vui_event *e) {
 static void sweep(vui_window *w, int closed) {
   int kept = 0;
   for (int i = 0; i < count; i++) {
-    vui_event e = queue[(head + i) % QUEUE];
+    vui_event e = queue[(head + i) % size];
     if (e.window == w) {
       if (closed) {
         free(e.text);
@@ -76,7 +131,7 @@ static void sweep(vui_window *w, int closed) {
         continue;
       }
     }
-    queue[(head + kept++) % QUEUE] = e;
+    queue[(head + kept++) % size] = e;
   }
   count = kept;
 }

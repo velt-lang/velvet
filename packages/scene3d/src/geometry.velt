@@ -1,0 +1,240 @@
+// scene3d (internal): `Geometry`, triangles that objects are drawn with.
+
+import { f32x4 } from "velt/simd";
+import { Box3, Sphere } from "./bounds";
+import { within } from "./color";
+import * as shapes from "./shapes";
+import { giveBack, place, Spot, VERTEX } from "./store";
+import { Vec3, ZERO } from "./vec3";
+
+/**
+ * Corners and what is known at each, as in glTF. Three numbers a corner: `positions`, `normals`. Two: `uvs`,
+ * from an image's top left. Four: `tangents`, with the side in the fourth; `colors`, linear light (`linear`),
+ * with the alpha. `indices`: three corners a triangle, against the clock seen from its front; without them each
+ * three corners are one. Without `normals`, smooth ones are worked out.
+ */
+export type GeometryData = {
+  positions: f32[];
+  normals?: f32[];
+  uvs?: f32[];
+  tangents?: f32[];
+  colors?: f32[];
+  indices?: u32[];
+};
+
+/**
+ * A shape to give to objects, as many as you like. It can't change, so that the GPU needs it once; its
+ * memory goes when nothing uses it any more.
+ */
+export class Geometry {
+  /** Three numbers a corner. */
+  readonly positions: readonly f32[];
+  /** Three corners a triangle. */
+  readonly indices: readonly u32[];
+  readonly boundingBox: Box3;
+  readonly boundingSphere: Sphere;
+  /** The corners as the shader reads them (this package only). */
+  readonly packed: readonly u32[];
+  #spot: Spot | null = null;
+
+  /** Throws, saying what is wrong, when the numbers don't make triangles. */
+  constructor(data: GeometryData) {
+    const p = data.positions;
+    if (p.length % 3 !== 0) {
+      throw new RangeError(`scene3d: ${p.length} numbers are no positions: three make one`);
+    }
+    const count = (p.length as i64) / 3;
+    fits("normals", data.normals, 3, count);
+    fits("uvs", data.uvs, 2, count);
+    fits("tangents", data.tangents, 4, count);
+    fits("colors", data.colors, 4, count);
+    const indices = data.indices ?? new Array<u32>(count).fill(0).map((_, i) => i as u32);
+    if (indices.length % 3 !== 0) {
+      throw new RangeError(`scene3d: ${indices.length} corners don't make triangles`);
+    }
+    for (const i of indices) {
+      if ((i as i64) >= count) {
+        throw new RangeError(`scene3d: a triangle has corner ${i} of ${count}`);
+      }
+    }
+    this.positions = p;
+    this.indices = indices;
+    this.boundingBox = boxOf(p);
+    this.boundingSphere = sphereOf(p, this.boundingBox.center());
+    this.packed = pack(data, data.normals ?? smooth(p, indices), count);
+  }
+
+  get triangles(): i64 {
+    return (this.indices.length as i64) / 3;
+  }
+
+  /** Where it is in the memory of the GPU's `device`; puts it there first (this package only). */
+  spot(device: i32): Spot {
+    const have = this.#spot;
+    if (have !== null && have.device === device) {
+      return have;
+    }
+    const made = place(this.packed, this.indices, device);
+    this.#spot = made;
+    return made;
+  }
+
+  [Symbol.dispose](): void {
+    const spot = this.#spot;
+    this.#spot = null;
+    if (spot !== null) {
+      giveBack(spot);
+    }
+  }
+
+  /** A box around the origin. */
+  static box(width: f64 = 1.0, height: f64 = 1.0, depth: f64 = 1.0): Geometry {
+    return new Geometry(shapes.box(width, height, depth));
+  }
+
+  /** A ball around the origin, of `segments` round and half as many from top to bottom. */
+  static sphere(radius: f64 = 1.0, segments: i64 = 32): Geometry {
+    return new Geometry(shapes.capsule(radius, 0.0, segments));
+  }
+
+  /** A rectangle that stands at the origin and faces z. */
+  static plane(width: f64 = 1.0, height: f64 = 1.0): Geometry {
+    return new Geometry(shapes.plane(width, height));
+  }
+
+  /** A rectangle that lies at the origin and faces up. */
+  static ground(width: f64 = 1.0, depth: f64 = 1.0): Geometry {
+    return new Geometry(shapes.ground(width, depth));
+  }
+
+  /** Around the y axis, its middle at the origin. `top`: the upper end's radius, if it is another. */
+  static cylinder(
+    radius: f64 = 1.0,
+    height: f64 = 1.0,
+    segments: i64 = 32,
+    top: f64 = radius,
+  ): Geometry {
+    return new Geometry(shapes.cylinder(radius, top, height, segments));
+  }
+
+  static cone(radius: f64 = 1.0, height: f64 = 1.0, segments: i64 = 32): Geometry {
+    return new Geometry(shapes.cylinder(radius, 0.0, height, segments));
+  }
+
+  /** A cylinder with round ends around the y axis, `length` without the ends. */
+  static capsule(radius: f64 = 0.5, length: f64 = 1.0, segments: i64 = 32): Geometry {
+    return new Geometry(shapes.capsule(radius, length, segments));
+  }
+
+  /** A ring around the z axis: `radius` to the middle of the `tube`, which has a radius too. */
+  static torus(radius: f64 = 1.0, tube: f64 = 0.4, segments: i64 = 48): Geometry {
+    return new Geometry(shapes.torus(radius, tube, segments));
+  }
+}
+
+function fits(what: string, values: f32[] | undefined, each: i64, count: i64): void {
+  if (values !== undefined && (values.length as i64) !== each * count) {
+    const n = each * count;
+    throw new RangeError(`scene3d: ${values.length} numbers of ${what}, not ${n}`);
+  }
+}
+
+function boxOf(p: readonly f32[]): Box3 {
+  let b = Box3.empty;
+  for (let i: i64 = 0; i < (p.length as i64); i += 3) {
+    const v = at(p, i);
+    if (!v.isFinite()) {
+      throw new RangeError(`scene3d: position ${i / 3} is not a number: ${v}`);
+    }
+    b = b.with(v);
+  }
+  return b;
+}
+
+function sphereOf(p: readonly f32[], center: Vec3): Sphere {
+  let radius = 0.0;
+  for (let i: i64 = 0; i < (p.length as i64); i += 3) {
+    radius = Math.max(radius, at(p, i).distanceTo(center));
+  }
+  return { center, radius };
+}
+
+function at(p: readonly f32[], i: i64): Vec3 {
+  return { x: p[i] as f64, y: p[i + 1] as f64, z: p[i + 2] as f64 };
+}
+
+/** At each corner the mean of its triangles' normals, the larger ones counting more. */
+function smooth(p: readonly f32[], indices: readonly u32[]): f32[] {
+  const out: f32[] = new Array<f32>(p.length as i64).fill(0.0);
+  for (let i: i64 = 0; i < (indices.length as i64); i += 3) {
+    const [a, b, c] = [
+      (indices[i] as i64) * 3,
+      (indices[i + 1] as i64) * 3,
+      (indices[i + 2] as i64) * 3,
+    ];
+    const o = at(p, a);
+    const n = (at(p, b) - o).cross(at(p, c) - o);
+    for (const k of [a, b, c]) {
+      out[k] += n.x as f32;
+      out[k + 1] += n.y as f32;
+      out[k + 2] += n.z as f32;
+    }
+  }
+  return out;
+}
+
+function pack(data: GeometryData, normals: readonly f32[], count: i64): u32[] {
+  const [p, uvs, tangents, colors] = [data.positions, data.uvs, data.tangents, data.colors];
+  const out: u32[] = new Array<u32>(count * VERTEX).fill(0);
+  for (let i: i64 = 0; i < count; i++) {
+    const o = i * VERTEX;
+    out[o] = bits(p[i * 3]);
+    out[o + 1] = bits(p[i * 3 + 1]);
+    out[o + 2] = bits(p[i * 3 + 2]);
+    out[o + 3] = direction(at(normals, i * 3));
+    if (uvs !== undefined) {
+      out[o + 4] = bits(uvs[i * 2]);
+      out[o + 5] = bits(uvs[i * 2 + 1]);
+    }
+    if (tangents !== undefined) {
+      // The lowest bit of a direction says which side; 0 in all of them: there is no tangent.
+      const side: u32 = tangents[i * 4 + 3] < 0.0 ? 0 : 1;
+      out[o + 6] = (direction(at(tangents, i * 4)) & 0xfffffffe) | side;
+    }
+    out[o + 7] = 0xffffffff;
+    if (colors !== undefined) {
+      const [r, g] = [byte(colors[i * 4]), byte(colors[i * 4 + 1])];
+      out[o + 7] = r | (g << 8) | (byte(colors[i * 4 + 2]) << 16) | (byte(colors[i * 4 + 3]) << 24);
+    }
+  }
+  return out;
+}
+
+function bits(x: f32): u32 {
+  return f32x4.splat(x).asU32x4().lane(0);
+}
+
+function byte(x: f32): u32 {
+  return Math.round(within(x as f64, 0.0, 1.0) * 255.0) as u32;
+}
+
+/** A direction in 2 times 16 bits: the octahedron's faces unfolded into a square. Never 0. */
+function direction(v: Vec3): u32 {
+  let n = v.isFinite() ? v.normalized() : ZERO;
+  if (n.dot(n) === 0.0) {
+    n = { x: 0.0, y: 1.0, z: 0.0 };
+  }
+  const k = 1.0 / (Math.abs(n.x) + Math.abs(n.y) + Math.abs(n.z));
+  let [x, y] = [n.x * k, n.y * k];
+  if (n.z < 0.0) {
+    const [a, b] = [x, y];
+    x = (1.0 - Math.abs(b)) * (a < 0.0 ? -1.0 : 1.0);
+    y = (1.0 - Math.abs(a)) * (b < 0.0 ? -1.0 : 1.0);
+  }
+  return part(x) | (part(y) << 16);
+}
+
+/** -1 to 1 as 1 to 65535. */
+function part(x: f64): u32 {
+  return (Math.round(x * 32767.0) + 32768.0) as u32;
+}
