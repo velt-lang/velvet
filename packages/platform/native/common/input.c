@@ -1,15 +1,15 @@
 // What is held down, the pointer lock, and which window has the keyboard. A game acts on what is held: a
 // release that never comes leaves its player running, so each press told is let go here at the latest when
 // the keyboard goes elsewhere.
-#include <stdlib.h>
-#include <string.h>
+#include <stddef.h>
 
-#include "linux.h"
+#include "common.h"
 
 static vui_window *keyed;
 static int menus;
+enum { SHORTCUT = 2 + 4 + 8 }; // Control, Alt, Super: with one of them a key types nothing
 vui_window *vui_keyed(void) { return keyed; }
-void vui_no_menu(void) { menus = 0; }
+void vui_input_begin(void) { menus = 0; }
 
 static void push_key(vui_window *w, int32_t code, int32_t action, int32_t mods) {
   vui_event e = vui_event_of(w, VUI_KEY);
@@ -76,12 +76,9 @@ void vui_input_closed(vui_window *w) {
   vui_pads_silent();
 }
 
-void vui_told_key(vui_window *w, int32_t code, int32_t action, int32_t mods, const char *text) {
-  if (code < 0 || code >= VUI_KEYS || (!action && !w->keys[code])) return; // told up already
-  w->keys[code] = action != 0;
-  push_key(w, code, action, mods);
-  // Shortcuts type nothing, nor do control characters.
-  for (const uint8_t *s = (const uint8_t *)text; action && s && *s && !(mods & (2 | 8));) {
+// Control characters are left out.
+void vui_told_text(vui_window *w, const char *text) {
+  for (const uint8_t *s = (const uint8_t *)text; s && *s;) {
     int more = *s < 0x80 ? 0 : *s < 0xE0 ? 1 : *s < 0xF0 ? 2 : 3;
     int32_t c = more ? *s & (0x3F >> more) : *s;
     for (s++; more && *s; more--) c = c << 6 | (*s++ & 0x3F);
@@ -90,6 +87,19 @@ void vui_told_key(vui_window *w, int32_t code, int32_t action, int32_t mods, con
     e.a = c;
     vui_push(e);
   }
+  vui_wake(NULL);
+}
+void vui_told_key(vui_window *w, int32_t code, int32_t action, int32_t mods, const char *text) {
+  if (code < 0 || code >= VUI_KEYS || (!action && !w->keys[code])) return; // told up already
+  w->keys[code] = action != 0;
+  // A modifier's own event has it as it is after it; the systems tell that a little later.
+  int32_t key = vui_key_of(code);
+  if (key >= 340 && key <= 347) {
+    int32_t kind = (key - 340) % 4, other = vui_code_of(key < 344 ? key + 4 : key - 4);
+    mods = action || (other >= 0 && w->keys[other]) ? mods | 1 << kind : mods & ~(1 << kind);
+  }
+  push_key(w, code, action, mods);
+  if (action && !(mods & SHORTCUT)) vui_told_text(w, text); // shortcuts type nothing
   vui_wake(NULL);
 }
 
@@ -110,10 +120,10 @@ void vui_told_button(vui_window *w, int32_t button, int32_t down, double x, doub
   vui_wake(NULL);
 }
 
-void vui_told_pointer(vui_window *w, double x, double y, int32_t mods, int32_t none_down) {
-  if (none_down) buttons_up(w); // a release went elsewhere (the window was dragged by it)
+void vui_told_pointer(vui_window *w, double x, double y, int32_t mods, int none_down) {
   w->pointer_x = x;
   w->pointer_y = y;
+  if (none_down) buttons_up(w); // a release went elsewhere (the window was dragged by it)
   if (w->locked) return;
   vui_event e = vui_event_of(w, VUI_MOUSE_MOVE);
   e.z = vui_now();
@@ -121,6 +131,10 @@ void vui_told_pointer(vui_window *w, double x, double y, int32_t mods, int32_t n
   e.x = x;
   e.y = y;
   vui_push(e);
+  vui_wake(NULL);
+}
+void vui_told_pointer_left(vui_window *w) {
+  vui_push(vui_event_of(w, VUI_MOUSE_LEAVE));
   vui_wake(NULL);
 }
 void vui_told_delta(vui_window *w, double x, double y, double raw_x, double raw_y, int32_t mods) {
@@ -151,11 +165,4 @@ int32_t vui_window_lock_pointer(vui_window *w, int32_t on) {
   vui_push(e);
   vui_wake(NULL);
   return w->locked;
-}
-
-// Input methods, not yet (epic E14, task 4): every key types what it types by itself.
-void vui_window_set_text_input(vui_window *w, int32_t on, double x, double y, double width, double height,
-                               const char *text, int64_t start, int64_t from, int64_t to) {
-  (void)w; (void)on; (void)x; (void)y; (void)width; (void)height;
-  (void)text; (void)start; (void)from; (void)to;
 }

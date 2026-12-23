@@ -2,7 +2,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "linux.h"
+#include "common.h"
 
 void vui_test_key(vui_window *w, int32_t key, const char *text, int32_t down, int32_t mods) {
   vui_told_key(w, vui_code_of(key), !!down, mods, text);
@@ -40,8 +40,7 @@ void vui_test_quit(void) {
   for (vui_window *w = vui_windows; w; w = w->next) vui_told_close(w);
 }
 void vui_test_minimise(vui_window *w, int32_t on) {
-  w->minimised = on;
-  vui_settle(w);
+  vui_told_minimised(w, on);
 }
 void vui_test_interrupt(vui_window *w, int32_t which, int32_t on) {
   if (which == 0) {
@@ -73,25 +72,23 @@ static struct {
 static char times[4096];
 static void resize_step(vui_window *w, int32_t i) {
   w->resizing = 1;
+  int64_t number = w->number;
   double part = (double)i / live.steps, began = vui_now();
   vui_told_size(w, live.from_w + (live.to_w - live.from_w) * part, live.from_h + (live.to_h - live.from_h) * part,
                 w->scale);
   size_t n = strlen(times);
   snprintf(times + n, sizeof times - n, "%.3f ", (vui_now() - began) * 1000);
   // The program may have closed it in the step: then nothing of `w` is left.
-  for (vui_window *o = vui_windows; o != w; o = o->next) if (!o) return;
+  vui_window *o = vui_windows;
+  while (o && (o != w || o->number != number)) o = o->next;
+  if (!o) return;
   if (i < live.steps) {
     if (live.interval > 0) vui_after(live.interval, w, resize_step, i + 1);
     else resize_step(w, i + 1);
     return;
   }
   w->resizing = 0;
-  vui_event e = vui_event_of(w, VUI_RESIZE);
-  e.x = w->width;
-  e.y = w->height;
-  e.z = w->scale;
-  vui_push(e);
-  vui_wake(NULL);
+  vui_told_size_again(w);
 }
 void vui_test_live_resize(vui_window *w, double width, double height, int32_t steps, double interval) {
   times[0] = 0;
