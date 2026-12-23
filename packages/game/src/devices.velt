@@ -1,0 +1,291 @@
+// game (internal): `Devices`, what is down and how far, as the events told so far, and what a binding
+// makes of it.
+
+import { Event, GAMEPADS, Key, PadAxis, PadButton } from "veltui-platform";
+import { Binding } from "./binding";
+
+const KEYS: i64 = 360;
+const MOUSE: i64 = 32;
+const BUTTONS: i64 = 17;
+const AXES: i64 = 4;
+/** A stick is in the middle up to here, for one that is to be let go: none stands quite still there. */
+const REST: f64 = 0.15;
+/** So far out a stick is an answer to `Input.listen`. */
+const OUT: f64 = 0.7;
+/** What makes a notch of a trackpad's scrolling, in points: as much as a wheel's notch. */
+const NOTCH: f64 = 16.0;
+
+/** A direction, and whether it counts as pressed. */
+export type Pull = { x: f64; y: f64; down: bool };
+
+const NONE: Pull = { x: 0.0, y: 0.0, down: false };
+
+export class Devices {
+  #keys: bool[] = new Array<bool>(KEYS).fill(false);
+  #mouse: bool[] = new Array<bool>(MOUSE).fill(false);
+  /** Each pad's buttons and axes, one pad after the other. */
+  #pressed: bool[] = new Array<bool>(GAMEPADS as i64 * BUTTONS).fill(false);
+  #values: f64[] = new Array<f64>(GAMEPADS as i64 * BUTTONS).fill(0.0);
+  #axes: f64[] = new Array<f64>(GAMEPADS as i64 * AXES).fill(0.0);
+  /**
+   * What counts as let go until it really is: what the player answered `Input.listen` with, whose press is
+   * nothing they do in the game. A stick by its first axis: nobody pushes one axis alone.
+   */
+  #muteKeys: bool[] = new Array<bool>(KEYS).fill(false);
+  #muteMouse: bool[] = new Array<bool>(MOUSE).fill(false);
+  #muteButtons: bool[] = new Array<bool>(GAMEPADS as i64 * BUTTONS).fill(false);
+  #muteAxes: bool[] = new Array<bool>(GAMEPADS as i64 * AXES).fill(false);
+  /** The pads that count: from this one up to that one. */
+  #from: i64;
+  #to: i64;
+  /** How far the mouse went since the last step. */
+  x: f64 = 0.0;
+  y: f64 = 0.0;
+  rawX: f64 = 0.0;
+  rawY: f64 = 0.0;
+  #scrolled: f64 = 0.0;
+  /** Notches of the wheel that this event made, up counting as positive. */
+  notches: i64 = 0;
+
+  constructor(pad?: i32) {
+    this.#from = (pad ?? 0) as i64;
+    this.#to = (pad === undefined ? GAMEPADS : pad + 1) as i64;
+  }
+
+  /** Takes `e` in. */
+  take(e: Event): void {
+    this.notches = 0;
+    switch (e.kind) {
+      case "key":
+        if (e.key >= 0) {
+          this.#keys[e.key] = e.pressed;
+          this.#muteKeys[e.key] = this.#muteKeys[e.key] && e.pressed;
+        }
+        break;
+      case "mouseButton":
+        this.#mouse[e.button] = e.pressed;
+        this.#muteMouse[e.button] = this.#muteMouse[e.button] && e.pressed;
+        break;
+      case "mouseDelta":
+        this.x += e.dx;
+        this.y += e.dy;
+        this.rawX += e.rawX;
+        this.rawY += e.rawY;
+        break;
+      case "scroll":
+        this.#scroll(e.dy);
+        break;
+      case "gamepadButton": {
+        const at = partOf(e.pad, BUTTONS, e.button);
+        this.#pressed[at] = e.pressed;
+        this.#values[at] = e.value;
+        this.#muteButtons[at] = this.#muteButtons[at] && (e.pressed || e.value > 0.0);
+        break;
+      }
+      case "gamepadAxis": {
+        this.#axes[partOf(e.pad, AXES, e.axis)] = e.value;
+        const at = partOf(e.pad, AXES, e.axis - e.axis % 2);
+        const far = Math.max(Math.abs(this.#axes[at]), Math.abs(this.#axes[at + 1]));
+        this.#muteAxes[at] = this.#muteAxes[at] && far > REST;
+        break;
+      }
+      case "focus":
+        if (!e.focused) {
+          this.#letGo();
+        }
+        break;
+      default:
+        break;
+    }
+  }
+
+  #scroll(dy: f64): void {
+    // Turned round: what was left of the other way doesn't count.
+    this.#scrolled = this.#scrolled * dy < 0.0 ? dy : this.#scrolled + dy;
+    const n = Math.trunc(this.#scrolled / NOTCH);
+    this.#scrolled -= n * NOTCH;
+    this.notches = n as i64;
+  }
+
+  #letGo(): void {
+    this.#keys.fill(false);
+    this.#mouse.fill(false);
+    this.#pressed.fill(false);
+    this.#values.fill(0.0);
+    this.#axes.fill(0.0);
+    this.#muteKeys.fill(false);
+    this.#muteMouse.fill(false);
+    this.#muteButtons.fill(false);
+    this.#muteAxes.fill(false);
+  }
+
+  /** What `e`, not taken in yet, begins to press, as a binding; null when it was pressed already, or isn't. */
+  begins(e: Event): Binding | null {
+    switch (e.kind) {
+      case "key": {
+        const news = e.pressed && !e.repeat && e.key !== Key.Unknown;
+        return news ? { kind: "key", key: e.key } : null;
+      }
+      case "mouseButton":
+        return e.pressed ? { kind: "mouseButton", button: e.button } : null;
+      case "gamepadButton": {
+        const was = this.#pressed[partOf(e.pad, BUTTONS, e.button)];
+        const news = e.pressed && !was && this.#counts(e.pad);
+        return news ? { kind: "padButton", button: e.button } : null;
+      }
+      case "gamepadAxis": {
+        const was = Math.abs(this.#axes[partOf(e.pad, AXES, e.axis)]) > OUT;
+        const news = Math.abs(e.value) > OUT && !was && this.#counts(e.pad);
+        return news ? { kind: "padAxis", axis: e.axis, sign: e.value > 0.0 ? 1 : -1 } : null;
+      }
+      default:
+        return null;
+    }
+  }
+
+  /** What `e` is about counts as let go until it is. */
+  mute(e: Event): void {
+    switch (e.kind) {
+      case "key":
+        this.#muteKeys[e.key] = true;
+        break;
+      case "mouseButton":
+        this.#muteMouse[e.button] = true;
+        break;
+      case "gamepadButton":
+        this.#muteButtons[partOf(e.pad, BUTTONS, e.button)] = true;
+        break;
+      case "gamepadAxis":
+        this.#muteAxes[partOf(e.pad, AXES, e.axis - e.axis % 2)] = true;
+        break;
+      default:
+        break;
+    }
+  }
+
+  #counts(pad: i32): bool {
+    return pad as i64 >= this.#from && pad as i64 < this.#to;
+  }
+
+  /** The mouse's way is counted anew. */
+  endStep(): void {
+    [this.x, this.y, this.rawX, this.rawY] = [0.0, 0.0, 0.0, 0.0];
+  }
+
+  /** Whether `b`, pressed or not, is pressed; for a direction, whether there is one. */
+  down(b: Binding, was: bool): bool {
+    switch (b.kind) {
+      case "key":
+        return this.#key(b.key);
+      case "mouseButton":
+        return isOne(b.button, MOUSE) && this.#mouse[b.button] && !this.#muteMouse[b.button];
+      case "padButton":
+        for (let p = this.#from; p < this.#to; p++) {
+          if (this.#button(p, b.button)) {
+            return true;
+          }
+        }
+        return false;
+      case "padAxis":
+        // Let go later than pressed: a stick that trembles at the edge is one press.
+        return this.#half(b.axis, b.sign) > (was ? 0.35 : 0.5);
+      case "wheel":
+      case "mouseMove":
+        return false;
+      default:
+        return this.pull(b).down;
+    }
+  }
+
+  /** How far `b` is pressed, 0 to 1. */
+  value(b: Binding, held: bool): f64 {
+    if (b.kind === "padButton") {
+      let most = 0.0;
+      for (let p = this.#from; p < this.#to; p++) {
+        most = Math.max(most, this.#value(p, b.button));
+      }
+      return most;
+    }
+    if (b.kind === "padAxis") {
+      return this.#half(b.axis, b.sign);
+    }
+    if (b.kind === "keys" || b.kind === "dpad" || b.kind === "stick") {
+      const { x, y } = this.pull(b);
+      return Math.min(1.0, Math.hypot(x, y));
+    }
+    return held && this.down(b, held) ? 1.0 : 0.0;
+  }
+
+  /** The direction `b` gives; `Action.step` makes sure that the sum of all is at most 1 long. */
+  pull(b: Binding): Pull {
+    if (b.kind === "keys") {
+      return fourWays(this.#key(b.up), this.#key(b.left), this.#key(b.down), this.#key(b.right));
+    }
+    for (let p = this.#from; p < this.#to; p++) {
+      if (b.kind === "dpad") {
+        const pull = fourWays(
+          this.#button(p, PadButton.Up),
+          this.#button(p, PadButton.Left),
+          this.#button(p, PadButton.Down),
+          this.#button(p, PadButton.Right),
+        );
+        if (pull.down) {
+          return pull;
+        }
+      } else if (b.kind === "stick" && b.x % 2 === 0) {
+        const [x, y] = [this.#axis(p, b.x), this.#axis(p, b.x + 1)];
+        const far = Math.hypot(x, y);
+        if (far > b.deadZone) {
+          // Round, not a square: each way is as fast, and slow ways aren't bent towards the axes.
+          const by = Math.min(1.0, (far - b.deadZone) / (1.0 - b.deadZone)) / far;
+          return { x: x * by, y: y * by, down: true };
+        }
+      }
+    }
+    return NONE;
+  }
+
+  // A binding may come from a file: one that is none of ours is never pressed.
+  #key(key: i32): bool {
+    return isOne(key, KEYS) && this.#keys[key] && !this.#muteKeys[key];
+  }
+
+  #button(pad: i64, button: i32): bool {
+    const at = pad * BUTTONS + (button as i64);
+    return isOne(button, BUTTONS) && this.#pressed[at] && !this.#muteButtons[at];
+  }
+
+  #value(pad: i64, button: i32): f64 {
+    const at = pad * BUTTONS + (button as i64);
+    return isOne(button, BUTTONS) && !this.#muteButtons[at] ? this.#values[at] : 0.0;
+  }
+
+  #axis(pad: i64, axis: i32): f64 {
+    const at = pad * AXES + (axis as i64);
+    return isOne(axis, AXES) && !this.#muteAxes[at - at % 2] ? this.#axes[at] : 0.0;
+  }
+
+  /** How far the axis is on that side, the most of all pads. */
+  #half(axis: i32, sign: i32): f64 {
+    let most = 0.0;
+    for (let p = this.#from; p < this.#to; p++) {
+      most = Math.max(most, this.#axis(p, axis) * (sign as f64));
+    }
+    return most;
+  }
+}
+
+function isOne(which: i32, of: i64): bool {
+  return which >= 0 && (which as i64) < of;
+}
+
+/** Where the button or axis `which` of `pad` is in a table with `each` for a pad. */
+function partOf(pad: i32, each: i64, which: i32): i64 {
+  return (pad as i64) * each + (which as i64);
+}
+
+function fourWays(up: bool, left: bool, down: bool, right: bool): Pull {
+  const x = (right ? 1.0 : 0.0) - (left ? 1.0 : 0.0);
+  const y = (down ? 1.0 : 0.0) - (up ? 1.0 : 0.0);
+  return { x, y, down: x !== 0.0 || y !== 0.0 };
+}
