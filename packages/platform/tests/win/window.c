@@ -34,6 +34,7 @@ static const char *all(void) {
       case VUI_MOUSE_BUTTON: add("button %d %d x%d at %g,%g; ", e.a, e.b, e.d, e.x, e.y); break;
       case VUI_SCROLL: add("scroll %d,%d; ", e.x > 0 ? 1 : e.x < 0 ? -1 : 0, e.y > 0 ? 1 : e.y < 0 ? -1 : 0); break;
       case VUI_PINCH: add("pinch %d %.3f at %g,%g; ", e.b, e.x, e.at_x, e.at_y); break;
+      case VUI_TOUCH: add("finger %d %d at %g,%g wide %g; ", e.a, e.b, e.x, e.y, e.w); break;
       case VUI_RESIZE: add("size %gx%g; ", e.x, e.y); break;
       case VUI_FULL_SCREEN: add("full %d; ", e.a); break;
       case VUI_TITLE_PART: add("part %d %d; ", e.a, e.b); break;
@@ -113,6 +114,63 @@ static void the_mouse(void) {
   HOLDS(is("scroll 0,1; scroll -1,0; scroll 0,1; ")); // Shift is asked of the keyboard, where it is up
 }
 
+// A mouse that is read by itself, played.
+static RAWINPUT read;
+static UINT WINAPI play_input(HRAWINPUT which, UINT what, void *into, UINT *size, UINT header) {
+  (void)which, (void)what, (void)header;
+  memcpy(into, &read, sizeof read);
+  return *size = sizeof read;
+}
+UINT(WINAPI *__imp_GetRawInputData)(HRAWINPUT, UINT, void *, UINT *, UINT) = play_input;
+static vui_event stepped(USHORT flags, LONG x, LONG y) {
+  read.header.dwType = RIM_TYPEMOUSE;
+  read.data.mouse.usFlags = flags;
+  read.data.mouse.lLastX = x;
+  read.data.mouse.lLastY = y;
+  SendMessageW(hwnd, WM_INPUT, RIM_INPUT, 0);
+  vui_event e = vui_next_event();
+  all();
+  return e;
+}
+static int near_to(double a, double b) { return fabs(a - b) < 1e-6; }
+static void the_locked_mouse(void) {
+  w->locked = 1; // not by the system: the pointer is the user's
+  vui_event e = stepped(MOUSE_MOVE_RELATIVE, 6, -3);
+  HOLDS(e.kind == VUI_MOUSE_DELTA && near_to(e.x, 6 / w->scale) && e.z == 6 && e.w == -3);
+  // One that tells places: its first says nothing of how far.
+  HOLDS(stepped(MOUSE_MOVE_ABSOLUTE, 30000, 20000).kind == VUI_NONE);
+  e = stepped(MOUSE_MOVE_ABSOLUTE, 30655, 19345);
+  double wide = GetSystemMetrics(SM_CXSCREEN), high = GetSystemMetrics(SM_CYSCREEN);
+  HOLDS(e.kind == VUI_MOUSE_DELTA && near_to(e.z, 655 * wide / 65535) && near_to(e.w, -655 * high / 65535));
+  HOLDS(near_to(e.x, e.z / w->scale) && near_to(e.y, e.w / w->scale));
+  HOLDS(stepped(MOUSE_MOVE_ABSOLUTE, 30655, 19345).kind == VUI_NONE);
+  // Another one has a place of its own.
+  read.header.hDevice = (HANDLE)1;
+  HOLDS(stepped(MOUSE_MOVE_ABSOLUTE, 100, 100).kind == VUI_NONE);
+  read.header.hDevice = NULL;
+  w->locked = 0;
+}
+
+// The program closes a window while that one's menu is open: the others have the keyboard again.
+static void the_menu(void) {
+  vui_window *other = vui_window_open("", 0, 0, 100, 100, 1);
+  HWND its = vui_window_surface(other);
+  SendMessageW(its, WM_SETFOCUS, 0, 0);
+  HOLDS(vui_keyed() == other);
+  SendMessageW(its, WM_ENTERMENULOOP, 0, 0);
+  HOLDS(vui_keyed() == NULL);
+  vui_window_close(other);
+  HOLDS(vui_keyed() == NULL);
+  SendMessageW(hwnd, WM_SETFOCUS, 0, 0);
+  HOLDS(vui_keyed() == w);
+  // One that ends as it should.
+  SendMessageW(hwnd, WM_ENTERMENULOOP, 0, 0);
+  SendMessageW(hwnd, WM_EXITMENULOOP, 0, 0);
+  HOLDS(vui_keyed() == w);
+  SendMessageW(hwnd, WM_KILLFOCUS, 0, 0);
+  all();
+}
+
 static void run_posted(void) {
   for (MSG m; PeekMessageW(&m, hwnd, 0, 0, PM_REMOVE);) DispatchMessageW(&m);
 }
@@ -142,6 +200,52 @@ static void the_pinch(void) {
   SendMessageW(hwnd, WM_MOUSEWHEEL, larger, at);
   hold(VK_LCONTROL, 0);
   HOLDS(is("scroll 0,1; "));
+}
+
+// Windows is asked about a finger by its number. These answer in its place: a finger that Windows itself made up would
+// reach whatever window is in front.
+static POINTER_INPUT_TYPE played_type;
+static POINTER_TOUCH_INFO played;
+static BOOL WINAPI play_type(UINT32 id, POINTER_INPUT_TYPE *type) {
+  *type = played_type;
+  return id >= 7;
+}
+static BOOL WINAPI play_touch(UINT32 id, POINTER_TOUCH_INFO *t) {
+  *t = played;
+  return id >= 7;
+}
+BOOL (WINAPI *__imp_GetPointerType)(UINT32, POINTER_INPUT_TYPE *) = play_type;
+BOOL (WINAPI *__imp_GetPointerTouchInfo)(UINT32, POINTER_TOUCH_INFO *) = play_touch;
+static void finger(UINT m, int id, double x, double y, POINTER_FLAGS flags) {
+  POINT p = {(LONG)lround(x * w->scale), (LONG)lround(y * w->scale)};
+  ClientToScreen(hwnd, &p);
+  played.pointerInfo.ptPixelLocation = p;
+  played.pointerInfo.pointerFlags = flags;
+  played.touchMask = TOUCH_MASK_CONTACTAREA;
+  played.rcContact = (RECT){p.x, p.y, p.x + (LONG)lround(8 * w->scale), p.y + 1};
+  SendMessageW(hwnd, m, MAKEWPARAM(id, 0), MAKELPARAM(p.x, p.y));
+}
+static void the_fingers(void) {
+  played_type = PT_TOUCH;
+  finger(WM_POINTERUPDATE, 7, 5, 5, POINTER_FLAG_INRANGE); // near, but not down
+  finger(WM_POINTERDOWN, 7, 20, 10, POINTER_FLAG_INCONTACT);
+  finger(WM_POINTERDOWN, 9, 40, 30, POINTER_FLAG_INCONTACT);
+  finger(WM_POINTERUPDATE, 9, 41, 30, POINTER_FLAG_INCONTACT);
+  finger(WM_POINTERUPDATE, 7, -20, 10, POINTER_FLAG_INCONTACT); // outside, and still the window's
+  finger(WM_POINTERUP, 7, -20, 10, 0);
+  finger(WM_POINTERUP, 9, 41, 30, POINTER_FLAG_CANCELED);
+  HOLDS(is("finger 0 1 at 20,10 wide 8; finger 1 1 at 40,30 wide 8; finger 1 2 at 41,30 wide 8; "
+           "finger 0 2 at -20,10 wide 8; finger 0 3 at -20,10 wide 8; finger 1 4 at 41,30 wide 8; "));
+  // Another window took it.
+  finger(WM_POINTERDOWN, 7, 20, 10, POINTER_FLAG_INCONTACT);
+  finger(WM_POINTERCAPTURECHANGED, 7, 20, 10, POINTER_FLAG_INCONTACT);
+  finger(WM_POINTERUP, 7, 20, 10, 0);
+  HOLDS(is("finger 0 1 at 20,10 wide 8; finger 0 4 at 20,10 wide 8; "));
+  // A pen is Windows' to make a mouse of.
+  played_type = PT_PEN;
+  finger(WM_POINTERDOWN, 7, 20, 10, POINTER_FLAG_INCONTACT);
+  finger(WM_POINTERUP, 7, 20, 10, 0);
+  HOLDS(!strstr(all(), "finger"));
 }
 
 static LRESULT part_under(double x, double y) {
@@ -280,6 +384,47 @@ static int alone(void) {
   USEROBJECTFLAGS f = {0};
   return GetUserObjectInformationW(GetProcessWindowStation(), UOI_FLAGS, &f, sizeof f, NULL) && !(f.dwFlags & WSF_VISIBLE);
 }
+// Another program that holds the clipboard open.
+static HANDLE holds, let_go;
+static DWORD WINAPI holder(void *context) {
+  (void)context;
+  HWND own = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, NULL, NULL, NULL);
+  HOLDS(OpenClipboard(own));
+  SetEvent(holds);
+  WaitForSingleObject(let_go, INFINITE);
+  CloseClipboard();
+  DestroyWindow(own);
+  SetEvent(holds);
+  return 0;
+}
+// Puts `n` times `c` there, as another program would.
+static void copied(size_t n, wchar_t c) {
+  HGLOBAL g = GlobalAlloc(GMEM_MOVEABLE, (n + 1) * sizeof c);
+  wchar_t *s = GlobalLock(g);
+  for (size_t i = 0; i < n; i++) s[i] = c;
+  s[n] = 0;
+  GlobalUnlock(g);
+  HOLDS(OpenClipboard(vui_hub));
+  EmptyClipboard();
+  SetClipboardData(CF_UNICODETEXT, g);
+  CloseClipboard();
+}
+// What the thread that asks hands over: native/common refuses what is too long as well, but only once it is there.
+static WNDPROC hub_proc;
+static int64_t handed;
+static LRESULT CALLBACK watch(HWND h, UINT m, WPARAM wp, LPARAM lp) {
+  if (m == VUI_CLIP) handed = lp ? (int64_t)strlen((const char *)lp) : -1;
+  return CallWindowProcW(hub_proc, h, m, wp, lp);
+}
+static const struct {
+  size_t n;
+  wchar_t c;
+  int64_t comes;
+} LONG_ONES[] = {{VUI_PASTE_MOST, 'x', VUI_PASTE_MOST},
+                 {VUI_PASTE_MOST + 1, 'x', -1},
+                 {VUI_PASTE_MOST / 3, 0x20AC, VUI_PASTE_MOST / 3 * 3},
+                 {VUI_PASTE_MOST / 3 + 1, 0x20AC, -1}};
+static int one;
 static int step;
 static double began;
 static int64_t changes;
@@ -307,7 +452,46 @@ static void turn(void *context) {
     }
   } else if (step == 2 && strstr(told, "clipboard")) {
     HOLDS(!strcmp(told, "clipboard a\nb\n\xf0\x9f\x98\x80; "));
-    step = 3;
+    // An answer from before something else was copied: it isn't given.
+    w->clip_asked = 1; // by itself, as one thread asks at a time
+    vui_clip_told(_strdup("old"), (DWORD)changes);
+    step = 4;
+  } else if (step == 4 && strstr(told, "clipboard")) {
+    HOLDS(!strcmp(told, "clipboard a\nb\n\xf0\x9f\x98\x80; "));
+    // What can't be put there is ours for as long as we try, and no longer.
+    holds = CreateEventW(NULL, FALSE, FALSE, NULL);
+    let_go = CreateEventW(NULL, FALSE, FALSE, NULL);
+    CloseHandle(CreateThread(NULL, 0, holder, NULL, 0, NULL));
+    WaitForSingleObject(holds, 10000);
+    vui_clipboard_set("mine");
+    vui_window_ask_clipboard(w);
+    step = 5;
+  } else if (step == 5 && strstr(told, "clipboard")) {
+    if (!strcmp(told, "clipboard mine; ")) {
+      vui_window_ask_clipboard(w); // still trying: too_long ends it if that never does
+    } else {
+      HOLDS(!strcmp(told, "clipboard none; "));
+      SetEvent(let_go);
+      WaitForSingleObject(holds, 10000);
+      vui_window_ask_clipboard(w);
+      step = 6;
+    }
+  } else if (step == 6 && strstr(told, "clipboard")) {
+    HOLDS(!strcmp(told, "clipboard a\nb\n\xf0\x9f\x98\x80; "));
+    hub_proc = (WNDPROC)SetWindowLongPtrW(vui_hub, GWLP_WNDPROC, (LONG_PTR)watch);
+    copied(LONG_ONES[0].n, LONG_ONES[0].c);
+    vui_window_ask_clipboard(w);
+    step = 7;
+  } else if (step == 7 && strstr(told, "clipboard")) {
+    HOLDS(handed == LONG_ONES[one].comes);
+    HOLDS(!strcmp(told, "clipboard none; ") == (handed < 0));
+    if (++one < 4) {
+      copied(LONG_ONES[one].n, LONG_ONES[one].c);
+      vui_window_ask_clipboard(w);
+    } else {
+      SetWindowLongPtrW(vui_hub, GWLP_WNDPROC, (LONG_PTR)hub_proc);
+      step = 3;
+    }
   }
   if (step == 3) vui_stop();
 }
@@ -331,7 +515,10 @@ int main(void) {
   HOLDS(vui_window_x(w) == 40 && vui_window_y(w) == 50);
   the_keys();
   the_mouse();
+  the_locked_mouse();
+  the_menu();
   the_pinch();
+  the_fingers();
   the_size();
   the_title_bar();
   the_text();

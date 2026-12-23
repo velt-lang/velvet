@@ -13,9 +13,6 @@ static void acknowledge(struct xdg_surface *s, uint32_t serial) { if (serial) xd
 #define zwp_pointer_constraints_v1_lock_pointer(...) NULL
 #include "../../native/linux/wayland.c"
 
-#define open open_file
-#include <fcntl.h>
-#undef open
 #include <sys/stat.h>
 
 #include "server.h"
@@ -44,8 +41,28 @@ static void start_weston(void) {
 
 // What the program does in its next turn.
 static vui_window *closes;
+static int ends;
+static void synced(void *data, struct wl_callback *c, uint32_t n) {
+  (void)data; (void)n;
+  wl_callback_destroy(c);
+  vui_turn_now();
+}
+static const struct wl_callback_listener on_sync = {.done = synced};
 static void turn(void *context) {
   (void)context;
+  // `ends`: 3 is a turn whose own wake is still to come, 2 leaves an event that `prepare` tells of, and 1 is its turn.
+  if (ends == 1) vui_stop();
+  if (ends == 2) {
+    wl_callback_add_listener(wl_display_sync(display), &on_sync, NULL);
+    while (wl_display_prepare_read(display)) wl_display_dispatch_pending(display);
+    wl_display_flush(display);
+    poll(&(struct pollfd){.fd = wl_display_get_fd(display), .events = POLLIN}, 1, 5000);
+    wl_display_read_events(display);
+  }
+  if (ends) {
+    ends--;
+    return;
+  }
   if (closes) vui_window_close(closes);
   closes = NULL;
   take_told();
@@ -53,6 +70,7 @@ static void turn(void *context) {
 }
 
 int main(void) {
+  alarm(30);
   start_weston();
   vui_begin();
   vui_window *w = vui_window_open("one", 0, 0, 200, 100, 0), *other = vui_window_open("two", 0, 0, 200, 100, 0);
@@ -99,6 +117,28 @@ int main(void) {
   for (int i = 1; i + 2 < 6000; i += 2) memcpy(title_of_it + i, "\xc3\xa9", 3);
   vui_window_set_title(w, title_of_it);
   HOLDS(wl_display_roundtrip(display) >= 0);
+
+  // The app ends in a turn that telling of an event ran: the loop waits for nothing more.
+  double began = vui_now();
+  ends = 3;
+  vui_wake(NULL);
+  vui_after(5, NULL, stop_loop, 0);
+  vui_run(turn, NULL);
+  HOLDS(!ends && vui_now() - began < 2);
+  vui_never(NULL);
+
+  // The compositor stands still: a window that shows waits for it a moment only, and is drawn once it answers.
+  vui_window *late_one = vui_window_open("late", 0, 0, 200, 100, 0);
+  kill(server, SIGSTOP);
+  began = vui_now();
+  vui_window_set_visible(late_one, 1);
+  HOLDS(vui_now() - began > 0.9 && vui_now() - began < 3 && !of(late_one)->handle.shown);
+  kill(server, SIGCONT);
+  wait_for(&of(late_one)->configured, 5);
+  HOLDS(of(late_one)->handle.shown);
+  vui_window_close(late_one);
+  take_told();
+  told[0] = 0;
 
   // The compositor goes: the window is told, and the loop goes on.
   kill(server, SIGKILL);

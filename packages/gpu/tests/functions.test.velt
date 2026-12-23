@@ -1,0 +1,407 @@
+// gpu: functions of Velt's on the graphics card against the same on the processor; what goes round them; and what is said
+// when an argument is wrong.
+
+import {
+  Buffer,
+  BufferUse,
+  ComputePass,
+  errorCount,
+  Format,
+  GpuArray,
+  GpuCode,
+  GpuFunction,
+  GpuParam,
+  loseGpuForTest,
+  Pass,
+  Pipeline,
+  reopenGpu,
+  submit,
+  takeGpuTimes,
+  Texture,
+  TextureUse,
+  timeGpu,
+  waitForGpu,
+} from "../src/lib";
+import { submits } from "../src/memory";
+import { describe, expect, it } from "velt/test";
+import { BLACK, onlyGpu, onlyGpuAsync } from "./helpers";
+import { said } from "./mistakes";
+import { buffer, COUNT, count, indexed, item, MOVE, move, SPREAD, spread, value } from "./programs";
+
+function zeros(n: i64): f32[] {
+  return new Array<f32>(n).fill(0.0);
+}
+
+/** `x[i] = x[i] * by + (on ? 1 : 0) + more`, with every kind of value there is. */
+function change(x: f32[], by: f32, on: bool, more: i32, i: u32): void {
+  x[i] = x[i] * by + (on ? 1.0 : 0.0) + (more as f32);
+}
+
+const N = "change_c1h2g3";
+const CHANGE: GpuCode<typeof change> = {
+  target: "wgsl",
+  name: "change",
+  symbol: N,
+  params: [
+    buffer(N, "x", "f32", true),
+    value("by", "f32"),
+    value("on", "bool"),
+    value("more", "i32"),
+    indexed("i"),
+  ],
+  result: null,
+  items: [item(N, "change.velt", 3, `fn ${N}(by: f32, on: bool, more: i32, i: u32) {
+  ${N}_x[i] = ${N}_x[i] * by + select(0.0f, 1.0f, on) + f32(more);
+}`)],
+};
+
+/** `to[i] = from[i]` */
+function copy(to: f32[], from: readonly f32[], i: u32): void {
+  to[i] = from[i];
+}
+
+const K = "copy_k4l5m6";
+const COPY: GpuCode<typeof copy> = {
+  target: "wgsl",
+  name: "copy",
+  symbol: K,
+  params: [buffer(K, "to", "f32", true), buffer(K, "from", "f32", false), indexed("i")],
+  result: null,
+  items: [item(K, "copy.velt", 9, `fn ${K}(i: u32) {\n  ${K}_to[i] = ${K}_from[i];\n}`)],
+};
+
+type Reads = readonly f32[];
+type Nine = (to: f32[], a: Reads, b: Reads, c: Reads, d: Reads, e: Reads, f: Reads, g: Reads, h: Reads, i: u32) => void;
+
+describe("a function on the graphics card", () => {
+  onlyGpuAsync("counts as the processor does, to the last bit", async () => {
+    const n: i64 = 4096;
+    const [primes, falls]: [u32[], u32[]] = [new Array<u32>(n).fill(0), new Array<u32>(n).fill(0)];
+    const mixed = new Array<i32>(n).fill(0);
+    for (let i: i64 = 0; i < n; i++) {
+      count(primes, falls, mixed, i as u32);
+    }
+    const [a, b, c] = [new GpuArray<u32>(n), new GpuArray<u32>(n), new GpuArray<i32>(n)];
+    new GpuFunction(COUNT).run(n, [a, b, c]);
+    expect((await a.read()).join()).toBe(primes.join());
+    expect((await b.read()).join()).toBe(falls.join());
+    expect((await c.read()).join()).toBe(mixed.join());
+  });
+
+  onlyGpuAsync("makes a wave, whose three arrays change places in each step", async () => {
+    const [wide, high]: [i32, i32] = [96, 64];
+    const hill = zeros(96 * 64);
+    for (let i: i64 = 0; i < hill.length; i++) {
+      const [dx, dy] = [i % 96 - 30, i / 96 - 20];
+      const far = dx * dx + dy * dy;
+      hill[i] = far < 64 ? (64 - far) as f32 * 0.015625 : 0.0;
+    }
+    let [last, now, next] = [hill.slice(), hill.slice(), hill.slice()];
+    let [l, w, x] = [new GpuArray<f32>(hill), new GpuArray<f32>(hill), new GpuArray<f32>(hill)];
+    const step = new GpuFunction(SPREAD);
+    const before = submits();
+    for (let k = 0; k < 500; k++) {
+      for (let i: i64 = 0; i < hill.length; i++) {
+        spread(next, now, last, wide, high, i as u32);
+      }
+      [last, now, next] = [now, next, last];
+      step.run(hill.length, [x, w, l, wide, high]);
+      [l, w, x] = [w, x, l];
+    }
+    // All of it is one submit, which reading makes.
+    expect(submits() - before).toBe(0);
+    const got = await w.read();
+    let most = 0.0;
+    for (let i: i64 = 0; i < got.length; i++) {
+      most = Math.max(most, Math.abs((got[i] - now[i]) as f64));
+    }
+    expect(most < 0.001 ? "near" : `${most} away`).toBe("near");
+    expect(now.some((h) => Math.abs(h as f64) > 0.05)).toBe(true);
+  });
+
+  onlyGpuAsync("moves particles, each run of a submit with its own values", async () => {
+    const n: i64 = 4096;
+    const all = [0, 1, 2, 3, 4, 5].map(() => zeros(n));
+    const left = new Array<u32>(n).fill(0).map((_, i) => (i as u32) % 64);
+    const there = all.map((a) => new GpuArray<f32>(a));
+    const lives = new GpuArray<u32>(left);
+    const step = new GpuFunction(MOVE);
+    const [x, y, z, vx, vy, vz] = [all[0], all[1], all[2], all[3], all[4], all[5]];
+    for (let k: u32 = 0; k < 600; k++) {
+      for (let i: u32 = 0; i < (n as u32); i++) {
+        move(x, y, z, vx, vy, vz, left, k, i);
+      }
+      step.run(n, [there[0], there[1], there[2], there[3], there[4], there[5], lives, k]);
+      if (k % 100 === 99) {
+        submit();
+      }
+    }
+    expect((await lives.read()).join()).toBe(left.join());
+    const wanted = [x, y, z, vx, vy, vz];
+    const away = new Set<i64>();
+    for (let a: i64 = 0; a < 6; a++) {
+      const got = await there[a].read();
+      for (let i: i64 = 0; i < n; i++) {
+        if (Math.abs((got[i] - wanted[a][i]) as f64) > 0.001) {
+          away.add(i);
+        }
+      }
+    }
+    // Those that touched the floor a step sooner or later (bench/gpu-functions/README.md).
+    expect(away.size <= 41 ? "near" : `${away.size} away`).toBe("near");
+  });
+
+  onlyGpuAsync("may have more than the eight arrays that every device takes", async () => {
+    // All graphics cards of desktops have more, if they are asked for when the device opens.
+    const name = "sum_s1u2m3";
+    const names = new Array<i64>(9).fill(0).map((_, i) => `a${i}`);
+    const sum = names.slice(1).map((n) => `${name}_${n}[i]`).join(" + ");
+    const nine: GpuCode<Nine> = {
+      target: "wgsl",
+      name: "sum",
+      symbol: name,
+      params: [...names.map((n) => buffer(name, n, "f32", n === "a0")), indexed("i")],
+      result: null,
+      items: [item(name, "sum.velt", 1, `fn ${name}(i: u32) {\n  ${name}_a0[i] = ${sum};\n}`)],
+    };
+    const [to, one] = [new GpuArray<f32>(2), new GpuArray<f32>([1.0, 2.0])];
+    new GpuFunction(nine).run(2, [to, one, one, one, one, one, one, one, one]);
+    expect((await to.read()).join()).toBe("8,16");
+  });
+
+  onlyGpuAsync(
+    "is given values of every kind, and runs for no index beyond the count",
+    async () => {
+      const x = new GpuArray<f32>([1.0, 2.0, 3.0, 4.0, 5.0]);
+      const f = new GpuFunction(CHANGE);
+      f.run(3, [x, 2.0, true, -10]);
+      f.run(2, [x, 1.0, false, 100]);
+      expect((await x.read()).join()).toBe("93,95,-3,4,5");
+      f.run(0, [x, 0.0, false, 0]);
+      expect((await x.read()).join()).toBe("93,95,-3,4,5");
+    },
+  );
+
+  onlyGpuAsync("runs more than 65,535 workgroups can", async () => {
+    const n: i64 = 65535 * 64 + 1000;
+    const x = new GpuArray<f32>(n);
+    new GpuFunction(CHANGE).run(n, [x, 0.0, true, 1]);
+    const got = await x.read();
+    expect(`${got.findIndex((v) => v !== 2.0)}`).toBe("-1");
+  });
+
+  onlyGpu("is timed by its name in Velt, or the one it is given", () => {
+    if (!timeGpu(true)) {
+      return;
+    }
+    waitForGpu();
+    const _ = takeGpuTimes();
+    const x = new GpuArray<f32>(4);
+    new GpuFunction(CHANGE).run(4, [x, 0.0, true, 1]);
+    new GpuFunction(CHANGE, { name: "again" }).run(4, [x, 0.0, true, 1]);
+    waitForGpu();
+    const names = takeGpuTimes().map((t) => t.name).join();
+    timeGpu(false);
+    expect(names).toBe("change,again");
+  });
+
+  onlyGpuAsync("goes on with a new device, once its arrays have numbers again", async () => {
+    const x = new GpuArray<f32>([1.0, 2.0]);
+    const f = new GpuFunction(CHANGE);
+    f.run(2, [x, 2.0, false, 0]);
+    loseGpuForTest();
+    reopenGpu();
+    expect(said(() => f.run(2, [x, 2.0, false, 0]))).toContain("`set` them again");
+    expect(said(() => x.push(1.0))).toContain("`set` them again");
+    x.set([5.0, 6.0]);
+    f.run(2, [x, 2.0, false, 0]);
+    expect((await x.read()).join()).toBe("10,12");
+  });
+
+  onlyGpuAsync("makes its shader aside, too", async () => {
+    const f = new GpuFunction(COPY);
+    expect(f.made).toBe(false);
+    await f.ready();
+    expect(f.made).toBe(true);
+    const [a, b] = [new GpuArray<f32>(3), new GpuArray<f32>([1.0, 2.0, 3.0])];
+    f.run(3, [a, b]);
+    f.dispose();
+    f.run(3, [a, b]);
+    expect((await a.read()).join()).toBe("1,2,3");
+  });
+});
+
+describe("what draws from an array", () => {
+  /** The first number as a colour's red, all over a pixel. */
+  const SHOW = `
+@group(0) @binding(0) var<storage, read> x: array<f32>;
+@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+  return vec4f(f32(i & 1u) * 4.0 - 1.0, f32(i >> 1u) * 4.0 - 1.0, 0.0, 1.0);
+}
+@fragment fn fs() -> @location(0) vec4f { return vec4f(x[0], f32(arrayLength(&x)) / 255.0, 0.0, 1.0); }`;
+
+  onlyGpu("has what was computed before it in the same frame, and follows it when it grows", () => {
+    const before = errorCount();
+    const target = Texture.create(1, 1, Format.Rgba8, TextureUse.Target | TextureUse.Read);
+    const p = Pipeline.render(SHOW, { format: Format.Rgba8 });
+    const x = new GpuArray<f32>([0.0, 0.0]);
+    const bindings = p.bind(0, [x]);
+    const f = new GpuFunction(CHANGE);
+    const draw = (): string => {
+      const pass = new Pass({ color: target, clear: BLACK });
+      pass.pipeline(p);
+      pass.bind(0, bindings);
+      pass.draw(3);
+      pass.end();
+      return target.read().slice(0, 2).join();
+    };
+    f.run(2, [x, 0.0, true, 0]);
+    expect(draw()).toBe("255,2");
+    f.run(2, [x, 0.0, false, 0]);
+    // Another buffer: with the old one it would be 0 and two numbers.
+    x.resize(100);
+    x.setPart(0, [1.0]);
+    expect(draw()).toBe("255,100");
+    x.resize(3);
+    expect(draw()).toBe("255,3");
+    x.resize(0);
+    expect(said(() => draw())).toContain("an empty GpuArray can't be bound");
+    expect(errorCount()).toBe(before);
+    // (The pass that failed is still open.)
+    expect(said(() => new ComputePass())).toContain("a pass is already open");
+    x.set([1.0]);
+    expect(draw()).toBe("255,1");
+    bindings.dispose();
+    bindings.dispose();
+    expect(said(() => draw())).toContain("the bindings are disposed");
+    expect(said(() => new ComputePass())).toContain("a pass is already open");
+  });
+});
+
+describe("a GpuArray", () => {
+  onlyGpuAsync("grows, shrinks and changes as an array does", async () => {
+    const x = new GpuArray<i32>([1, -2, 3]);
+    x.push(4, 5);
+    expect((await x.read()).join()).toBe("1,-2,3,4,5");
+    x.resize(2);
+    x.resize(4);
+    expect((await x.read()).join()).toBe("1,-2,0,0");
+    x.resize(40);
+    x.setPart(38, [7, 8]);
+    const all = await x.read();
+    expect(`${all.length}: ${all.filter((n) => n !== 0).join()}`).toBe("40: 1,-2,7,8");
+    x.set([9]);
+    expect(`${x.length}: ${(await x.read()).join()}`).toBe("1: 9");
+    x.set([]);
+    expect(`${x.length}: ${(await x.read()).join()}`).toBe("0: ");
+    const into: i32[] = [0, 0];
+    x.set([3, 4]);
+    expect((await x.read(into)) === into).toBe(true);
+    expect(into.join()).toBe("3,4");
+  });
+
+  onlyGpuAsync("that is changed after a run leaves the run what was there", async () => {
+    const [from, to] = [new GpuArray<f32>([1.0, 2.0]), new GpuArray<f32>(2)];
+    const f = new GpuFunction(COPY);
+    f.run(2, [to, from]);
+    from.set([8.0, 9.0]);
+    expect((await to.read()).join()).toBe("1,2");
+    f.run(2, [to, from]);
+    from.setPart(1, [5.0]);
+    expect((await to.read()).join()).toBe("8,9");
+    f.run(2, [to, from]);
+    from.dispose();
+    expect((await to.read()).join()).toBe("8,5");
+  });
+
+  it("says what can't be", () => {
+    const x = new GpuArray<f32>([1.0, 2.0]);
+    expect(said(() => x.setPart(1, [1.0, 2.0]))).toContain("2 numbers from index 1 on");
+    expect(said(() => x.setPart(-1, [1.0]))).toContain("from index -1");
+    expect(said(() => x.resize(-1))).toContain("a GpuArray of -1 numbers");
+    x.dispose();
+    x.dispose();
+    expect(said(() => x.push(1.0))).toContain("the GpuArray is disposed");
+  });
+});
+
+describe("a wrong argument", () => {
+  const f = new GpuFunction(COPY);
+  it("is said, with what to do", () => {
+    const [a, b] = [new GpuArray<f32>(4), new GpuArray<f32>(2)];
+    expect(said(() => f.run(4, [a, b]))).toBe(
+      "RangeError: gpu: copy: from has 2 numbers for 4 runs: resize it, run fewer, or, if it isn't one number an index, name it in `tables`",
+    );
+    expect(said(() => f.run(2, [a, a]))).toBe(
+      "TypeError: gpu: copy: to and from are the same GpuArray, and to is written: give one a copy",
+    );
+    expect(said(() => f.run(-1, [a, b]))).toContain("-1 runs: there can be 0 to 4294967295");
+    expect(said(() => new GpuFunction(COPY, { tables: ["form"] }))).toContain(
+      'copy has no array parameter "form"',
+    );
+    f.run(4, [a, new GpuArray<f32>(0)]);
+    new GpuFunction(COPY, { tables: ["from"] }).run(4, [a, b]);
+    waitForGpu();
+  });
+
+  it("is said of a function that can't run", () => {
+    const none: GpuCode<typeof copy> = { ...COPY, params: COPY.params.slice(0, 2) };
+    expect(said(() => new GpuFunction(none))).toBe(
+      "TypeError: gpu: copy has to have one index, the number of the run, and has none: mark a u32 parameter with @index",
+    );
+    const two: GpuCode<typeof copy> = { ...COPY, params: [...COPY.params, indexed("k")] };
+    expect(said(() => new GpuFunction(two))).toContain("and has 2: mark");
+    const early: GpuCode<typeof copy> = { ...COPY, params: COPY.params.toReversed() };
+    expect(said(() => new GpuFunction(early))).toContain(
+      "its index, i, has to be its last parameter",
+    );
+    const gives: GpuCode<typeof copy> = { ...COPY, result: COPY.params[0].type };
+    expect(said(() => new GpuFunction(gives))).toContain("copy returns a f32");
+    const idle: GpuCode<typeof copy> = { ...COPY, params: COPY.params.slice(2) };
+    expect(said(() => new GpuFunction(idle))).toContain("copy has no array to write to");
+  });
+
+  it("is found where the compiler can't: when the code isn't the function's", () => {
+    const [a, b] = [new GpuArray<f32>(4), new GpuArray<f32>(4)];
+    const run = (params: GpuParam[]): string => {
+      const other: GpuCode<typeof copy> = { ...COPY, params: [...params, indexed("i")] };
+      return said(() => new GpuFunction(other).run(4, [a, b]));
+    };
+    const to = COPY.params[0];
+    expect(run([to])).toContain("copy takes 1 arguments beside the index (to), not 2");
+    expect(run([to, buffer(K, "from", "u32", false)])).toContain(
+      "from takes a GpuArray<u32>, not a GpuArray<f32>",
+    );
+    expect(run([to, value("by", "f32")])).toContain("by is a f32, not a GpuArray");
+    const wrong: GpuCode<typeof change> = {
+      ...CHANGE,
+      params: [CHANGE.params[0], buffer(N, "by", "f32", false), ...CHANGE.params.slice(2)],
+    };
+    expect(said(() => new GpuFunction(wrong).run(4, [a, 1.0, true, 1]))).toContain(
+      "by is an array: give it a GpuArray<f32>, not a number",
+    );
+  });
+
+  onlyGpuAsync("is more arrays than the graphics card takes", async () => {
+    const params = new Array<i64>(17).fill(0).map((_, i) => buffer(K, `a${i}`, "f32", true));
+    const many: GpuCode<typeof copy> = { ...COPY, params: [...params, indexed("i")] };
+    let why = "nothing";
+    try {
+      await new GpuFunction(many).ready();
+    } catch (e) {
+      why = `${e}`;
+    }
+    expect(why).toMatch(
+      /copy has 17 arrays, and this graphics card takes (8|9|1[0-6]) in one function/,
+    );
+  });
+
+  onlyGpu("in the shader is said at its line in Velt", () => {
+    const wrong: GpuCode<typeof copy> = {
+      ...COPY,
+      items: [item(K, "copy.velt", 9, `fn ${K}(i: u32) {\n  ${K}_to[i] = 1u;\n}`)],
+    };
+    const [a, b] = [new GpuArray<f32>(4), new GpuArray<f32>(4)];
+    expect(said(() => new GpuFunction(wrong).run(4, [a, b]))).toContain("copy.velt:10:");
+  });
+});

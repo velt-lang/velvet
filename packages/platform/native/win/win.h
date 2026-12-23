@@ -35,6 +35,10 @@ typedef struct {
   DWORD click_at;
   int inside, last_x, last_y; // the pointer; WM_MOUSELEAVE is on its way
   POINT pointer;              // where it was locked
+  int placed;                 // `mouse_x` and `mouse_y` are where the mouse said it was last, if it tells that
+  LONG mouse_x, mouse_y;
+  HANDLE mouse;               // which one said it
+  int menu;                   // its menu is open
   int pinching;               // two fingers on a touchpad, and where
   double pinch_x, pinch_y;
   int asking, due;            // for a frame; it gets one of this tick
@@ -72,6 +76,8 @@ int32_t vui_mods_now(vui_window *w);
 void vui_let_go(vui_window *w); // tells of the buttons that went up where we weren't told
 void vui_lock(vui_window *w, int on);
 int vui_input_message(vui_window *w, UINT m, WPARAM wp, LPARAM lp, LRESULT *result);
+// touch.c
+int vui_touch_message(vui_window *w, UINT m, WPARAM wp);
 // text.c
 void vui_text(vui_window *w);
 int vui_text_message(vui_window *w, UINT m, WPARAM wp, LPARAM lp, LRESULT *result);
@@ -83,6 +89,6 @@ void vui_pads_look(void);
 // clip.c
 void vui_clip_set(const char *text);
 void vui_clip_ask(vui_window *w);
-void vui_clip_told(char *text); // from malloc, or NULL; it frees it
+void vui_clip_told(char *text, DWORD change); // from malloc, or NULL; it frees it. `change`: the clipboard's number then
 
 #endif

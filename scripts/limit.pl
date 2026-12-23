@@ -3,13 +3,67 @@
 # group once the time is up (exit 124), so a hung test never outlives its run. It first waits for one of
 # the machine's $VELVET_SLOTS (3) places, which all worktrees share, in the order they came; the wait
 # doesn't count as time. With VELVET_FIRST=1 it goes before all who wait: for the integrator's full check.
-use strict; use warnings; use Fcntl ':flock'; use Time::HiRes 'time';
-my $s = shift; my $slot = slot();
+# A program of the group that takes more than $VELVET_MEMORY (1.5) GB ends it too (exit 125), before the whole machine
+# stands still; a compiler may take 8. On Windows limit-windows.cs does the looking and the ending.
+use strict; use warnings; use Digest::SHA 'sha1_hex'; use Fcntl ':flock'; use IPC::Open2; use POSIX ':sys_wait_h'; use Time::HiRes 'time';
+$SIG{CHLD} = 'DEFAULT'; # a caller that ignores it would leave nothing to wait for
+$SIG{PIPE} = 'IGNORE';
+my $windows = $^O =~ /^(?:msys|cygwin)$/; my ($told, $tell); # what limit-windows says, and is told
+my $compilers = 'veltc?|zig|cc|ld|lld|lld-link|ld\\.lld|ld64\\.lld|clang(?:\\+\\+)?(?:-\\d+)?';
+my $most = $ENV{VELVET_MEMORY} // 1.5;
+my $s = shift; my $helper = $windows && helper(); my $slot = slot();
+pipe my $wait, my $go or die;
 my $pid = fork // die;
-if (!$pid) { setpgrp; exec @ARGV or die "limit: $ARGV[0]: $!" }
-$SIG{ALRM} = sub { print STDERR "limit: killed after ${s}s: @ARGV\n"; kill 'KILL', -$pid; waitpid $pid, 0; exit 124 };
-$SIG{INT} = $SIG{TERM} = sub { kill 'KILL', -$pid; exit 130 };
-alarm $s; waitpid $pid, 0; exit($? & 127 ? 128 + ($? & 127) : $? >> 8);
+if (!$pid) {
+  setpgrp; close $go; defined <$wait> or exit 130; # nobody is there to watch it
+  $SIG{PIPE} = 'DEFAULT'; # what is ignored stays so in what is started
+  close $wait; exec @ARGV or die "limit: $ARGV[0]: $!";
+}
+close $wait; watch() if $helper; syswrite $go, "\n"; close $go; # all that it starts is watched
+$SIG{ALRM} = sub { print STDERR "limit: killed after ${s}s: @ARGV\n"; end(); waitpid $pid, 0; exit 124 };
+$SIG{INT} = $SIG{TERM} = sub { end(); exit 130 };
+alarm $s; my $look = time + 2;
+until (waitpid($pid, WNOHANG) > 0) {
+  select undef, undef, undef, 0.05;
+  if (!$windows && time > $look) { too_large(); $look = time + 2 }
+}
+my $code = $? & 127 ? 128 + ($? & 127) : $? >> 8;
+if ($told) {
+  print $tell "done\n"; close $tell;
+  if ((<$told> // '') =~ /^large (\d+) (.*\S)/) { say_large($1, $2); $code = 125 }
+}
+exit $code;
+
+sub end { close $tell if $tell; kill 'KILL', -$pid }
+sub say_large { my ($mb, $name) = @_; print STDERR "limit: killed, too large: $mb MB ($name): @ARGV\n" }
+
+# limit-windows, built once for each of its versions.
+sub helper {
+  (my $source = $0) =~ s/limit\.pl$/limit-windows.cs/;
+  open my $f, '<', $source or return 0; my $text = do { local $/; <$f> };
+  my $dir = "$ENV{HOME}/.cache/velvet-slots"; my $exe = sprintf '%s/limit-%s.exe', $dir, substr sha1_hex($text), 0, 12;
+  return $exe if -e $exe;
+  system 'mkdir', '-p', $dir; my $new = "$dir/new-$$.exe";
+  my ($csc) = glob '/c/Windows/Microsoft.NET/Framework64/v4*/csc.exe';
+  chomp(my ($out, $in) = map { `cygpath -w '$_'` } $new, $source);
+  my $said = $csc ? `'$csc' -nologo -optimize '-out:$out' '$in' 2>&1` : 'no csc.exe';
+  return $exe if -e $new && rename($new, $exe) || -e $exe;
+  print STDERR "limit: no limit of memory: $said\n"; return 0;
+}
+sub watch {
+  open my $f, '<', "/proc/$pid/winpid" or return; chomp(my $id = <$f>);
+  open2($told, $tell, $helper, $id, $most, 8, $compilers);
+  return if (<$told> // '') =~ /^ready/;
+  print STDERR "limit: no limit of memory: limit-windows gave up\n"; $told = $tell = undef;
+}
+
+sub too_large {
+  for (`ps -axo pgid=,rss=,comm= 2>/dev/null`) {
+    my ($group, $kb, $name) = /^\s*(\d+)\s+(\d+)\s+(.*\S)/ or next;
+    next if $group != $pid || $kb < ($name =~ m{(?:^|/)(?:$compilers)$} ? 8 : $most) * 1048576;
+    say_large(int($kb / 1024), $name); end(); waitpid $pid, 0; exit 125;
+  }
+}
 
 # A lock ends with this process, however it ends; the command doesn't inherit it.
 sub slot {

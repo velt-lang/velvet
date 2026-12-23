@@ -58,6 +58,14 @@ static void check(const char *text, const char *order, const char *marks) {
   free(lines);
 }
 
+static void check_graphemes(const char *text, const char *should) {
+  uint8_t into[16] = {0};
+  char found[16] = "";
+  vtext_breaks(text, (int64_t)strlen(text), into);
+  for (int32_t k = 0; k <= length_of(text); k++) found[k] = (char)('0' + (into[k] & VTEXT_GRAPHEME));
+  if (strcmp(found, should)) wrong = 1, printf("graphemes: %s, not %s\n", found, should);
+}
+
 // The glyphs of an Arabic text by cluster, with that many points between letters and in lines of that width.
 typedef struct { int32_t glyph[32]; float dy[32]; double width; } joined;
 static joined shape_joined(const char *text, float spacing, double narrow) {
@@ -280,6 +288,16 @@ static bool check_dots(const char *emoji) {
   fprintf(f, "<?xml version=\"1.0\"?><fontconfig><dir>%s</dir><dir>%s/tests</dir><cachedir>%s/cache</cachedir>"
              "<alias binding=\"same\"><family>monospace</family><prefer><family>Velvet Dots</family></prefer></alias>"
              "<alias binding=\"same\"><family>sans-serif</family><prefer><family>Noto Color Emoji</family></prefer></alias>"
+             // As every system has it (90-synthetic.conf): what is to be made bolder or slanted is called bold and slanted.
+             "<match target=\"font\"><test name=\"weight\" compare=\"less_eq\"><const>medium</const></test>"
+             "<test target=\"pattern\" name=\"weight\" compare=\"more_eq\"><const>bold</const></test>"
+             "<edit name=\"embolden\"><bool>true</bool></edit>"
+             "<edit name=\"weight\" mode=\"assign\"><const>bold</const></edit></match>"
+             "<match target=\"font\"><test name=\"slant\"><const>roman</const></test>"
+             "<test target=\"pattern\" name=\"slant\" compare=\"not_eq\"><const>roman</const></test>"
+             "<edit name=\"matrix\" mode=\"assign\"><times><name>matrix</name>"
+             "<matrix><double>1</double><double>0.2</double><double>0</double><double>1</double></matrix></times></edit>"
+             "<edit name=\"slant\" mode=\"assign\"><const>oblique</const></edit></match>"
              "</fontconfig>", dots, here, dots);
   fclose(f);
   setenv("FONTCONFIG_FILE", conf, 1);
@@ -288,6 +306,26 @@ static bool check_dots(const char *emoji) {
   int32_t plain = face_of_text("😀\uFE0E", black), colored = face_of_text("😀", black);
   if (!strstr(vt_face_at(plain)->key, "letters.ttf") || !strstr(vt_face_at(colored)->key, "emoji.ttf"))
     wrong = 1, printf("a plain emoji is from %s, one in colour from %s\n", vt_face_at(plain)->key, vt_face_at(colored)->key);
+  for (int32_t weight = 400; weight <= 900; weight += 100) {
+    for (int32_t italic = 0; italic < 2; italic++) {
+      // By its name, and as the one that has what another lacks.
+      int32_t named = vtext_find("Velvet Test Letters", weight, italic);
+      int32_t lent = face_of_text("😀\uFE0E", vtext_find("Rubik", weight, italic));
+      for (int k = 0; k < 2; k++) {
+        const vt_face *f = vt_face_at(k ? lent : named);
+        if (strstr(f->key, "letters.ttf") && f->bold == (weight >= 600) && f->slanted == italic) continue;
+        wrong = 1;
+        printf("weight %d, italic %d, %s: %s\n", weight, italic, k ? "lent" : "named", f->key);
+      }
+    }
+  }
+  // A made-up bold: upright strokes are heavier by a 24th of the size, level ones by half of that, above and below alike.
+  int32_t thin = vtext_find("Velvet Test Letters", 400, 0), bold = vtext_find("Velvet Test Letters", 700, 0);
+  int32_t letter = 1; // an "a"
+  vtext_image was = vtext_picture(thin, 480, letter, 1, 0), is = vtext_picture(bold, 480, letter, 1, 0);
+  int32_t up = was.top - is.top, down = is.top + is.height - was.top - was.height, wider = is.width - was.width;
+  if (abs(up - 5) > 1 || abs(down - 5) > 1 || abs(wider - 20) > 1)
+    wrong = 1, printf("bold goes %d up, %d down and %d to the side\n", up, down, wider);
   if (!drawn) printf("the font for monospace is %s\n", vt_face_at(face) ? vt_face_at(face)->key : "none");
   // Is it the first choice at all?
   FcPattern *p = FcPatternCreate();
@@ -404,6 +442,11 @@ int main(int count, char **words) {
   width = 0;
   // A mark for a direction holds the space before it.
   check("אab \u200E", "1 2 3 0 ", NULL);
+  // What common code sees to, as systems differ: Thai's and Lao's AM with its letter, and nothing goes with a control.
+  check_graphemes("กำx", "1011");
+  check_graphemes("ນຳx", "1011");
+  check_graphemes("\u200b\u0301x", "1111");
+  check_graphemes("\r\n\u0301x", "10111");
   check_joined();
   check_added();
   check_painted();

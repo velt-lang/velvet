@@ -17,3 +17,10 @@ thinks in Mac terms is changed for all, through the integrator.
 | 6 Feel | Dark mode and accent from the portal, frame pacing by presentation feedback, both desktops tried by a person. | Measured against the budget |
 
 A machine without a graphics card can draw with Mesa's lavapipe (Vulkan on the CPU): right for goldens and tests, not for speed.
+
+Tests see one set of fonts (`scripts/fonts-linux.conf`, which `scripts/env.sh` sets), as Linux' own pictures (`tests/golden/linux`)
+are made with it. Debian and Ubuntu call the packages `fonts-dejavu-core`, `fonts-dejavu-mono`, `fonts-noto-cjk`,
+`fonts-noto-color-emoji` and `fonts-tlwg-loma-otf` (Thai).
+
+Known, and left as it is: the first text input on X11 sets the program's locale for characters (`setlocale`, which Xlib's input methods
+need), while other threads may be using it.

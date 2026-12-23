@@ -6,7 +6,6 @@
 #include <X11/Xlib.h>
 #include <X11/Xresource.h>
 #include <X11/Xutil.h>
-#include <X11/extensions/XInput2.h>
 #include <dlfcn.h>
 #include <math.h>
 #include <stdio.h>
@@ -34,6 +33,8 @@ X_FUNCTIONS(DEFINE)
 static __typeof__(XcursorLibraryLoadCursor) *x_XcursorLibraryLoadCursor; // NULL: there is no such library
 static __typeof__(XISelectEvents) *x_XISelectEvents;                     // the same
 static __typeof__(XIQueryVersion) *x_XIQueryVersion;
+static __typeof__(XIQueryDevice) *x_XIQueryDevice;
+static __typeof__(XIFreeDeviceInfo) *x_XIFreeDeviceInfo;
 // Since libX11 1.7. NULL: before that a server that goes ends the program, whatever we do.
 static void (*x_XSetIOErrorExitHandler)(Display *, void (*)(Display *, void *), void *);
 
@@ -48,6 +49,8 @@ static int load(void) {
   if (cursors) *(void **)&x_XcursorLibraryLoadCursor = dlsym(cursors, "XcursorLibraryLoadCursor");
   if (input) *(void **)&x_XISelectEvents = dlsym(input, "XISelectEvents");
   if (input) *(void **)&x_XIQueryVersion = dlsym(input, "XIQueryVersion");
+  if (input) *(void **)&x_XIQueryDevice = dlsym(input, "XIQueryDevice");
+  if (input) *(void **)&x_XIFreeDeviceInfo = dlsym(input, "XIFreeDeviceInfo");
   return ok;
 }
 
@@ -167,10 +170,12 @@ static int start(void) {
     x_XrmDestroyDatabase(db);
   }
   x_XkbSetDetectableAutoRepeat(display, True, NULL);
-  int event, error, major = 2, minor = 0;
+  int event, error, major = 2, minor = 2; // it answers with what it has, up to this
   if (x_XISelectEvents && x_XIQueryVersion && x_XQueryExtension(display, "XInputExtension", &raw_events, &event, &error) &&
       x_XIQueryVersion(display, &major, &minor) != Success) raw_events = 0;
-  if (!x_XISelectEvents || !x_XIQueryVersion) raw_events = 0;
+  if (!x_XISelectEvents || !x_XIQueryVersion || !x_XIQueryDevice || !x_XIFreeDeviceInfo) raw_events = 0;
+  int touches = raw_events && (major > 2 || (major == 2 && minor >= 2));
+  vui_x11_touch_start(scale, touches ? x_XISelectEvents : NULL);
   vui_x11_text_start(display, scale);
   vui_x11_clip_start(display, root);
   vui_x11_screens_start(display, root);
@@ -241,15 +246,45 @@ static void on_pointer(vui_window *w, int x, int y, unsigned state) {
   for (int32_t i = 3; i < VUI_BUTTONS; i++) if (w->buttons[i]) none = 0;
   if (!vui_bar_pointer(w, x / scale, y / scale)) vui_told_pointer(w, x / scale, y / scale, mods_of(state), none);
 }
+// What the last movement came from. A tablet, and the mouse of a virtual machine, tell where they are and not how far they
+// went: `places`.
+static struct {
+  int device, places, known;
+  double low[2], size[2], at[2]; // of its two directions; `at` in pixels of the screen, once it is `known`
+} source;
+static void look_at_source(int device) {
+  int n = 0;
+  memset(&source, 0, sizeof source);
+  source.device = device;
+  XIDeviceInfo *d = x_XIQueryDevice(display, device, &n);
+  int found = 0;
+  for (int i = 0; d && n > 0 && i < d->num_classes; i++) {
+    const XIValuatorClassInfo *v = (const XIValuatorClassInfo *)(void *)d->classes[i];
+    if (v->type != XIValuatorClass || v->number < 0 || v->number > 1 || v->mode != XIModeAbsolute || !(v->max > v->min)) continue;
+    source.low[v->number] = v->min;
+    source.size[v->number] = v->max - v->min;
+    found++;
+  }
+  source.places = found == 2;
+  if (d) x_XIFreeDeviceInfo(d);
+}
 static void on_raw(XIRawEvent *e) {
   vui_window *w = vui_keyed();
   if (!w || w->on != &vui_x11.windows) return;
+  if (e->sourceid != source.device) look_at_source(e->sourceid);
   double by[2] = {0, 0}, raw[2] = {0, 0};
   const double *value = e->valuators.values, *measured = e->raw_values;
   for (int i = 0; i < e->valuators.mask_len * 8 && i < 2; i++) {
     if (!XIMaskIsSet(e->valuators.mask, i)) continue;
     by[i] = *value++ / scale;
     raw[i] = *measured++;
+    if (!source.places) continue;
+    // How far it is from the last place; what it measures has no size of its own.
+    double at = (raw[i] - source.low[i]) / source.size[i] * (i ? DisplayHeight(display, screen) : DisplayWidth(display, screen));
+    by[i] = source.known & 1 << i ? (at - source.at[i]) / scale : 0;
+    source.at[i] = at;
+    source.known |= 1 << i;
+    raw[i] = 0;
   }
   if (by[0] || by[1]) vui_told_delta(w, by[0], by[1], raw[0], raw[1], 0);
 }
@@ -314,6 +349,12 @@ static void on_event(XEvent *e) {
   if (e->type == GenericEvent) {
     if (raw_events && e->xcookie.extension == raw_events && x_XGetEventData(display, &e->xcookie)) {
       if (e->xcookie.evtype == XI_RawMotion) on_raw(e->xcookie.data);
+      if (e->xcookie.evtype >= XI_TouchBegin && e->xcookie.evtype <= XI_TouchEnd) {
+        const XIDeviceEvent *touch = e->xcookie.data;
+        vui_window *in = window_of(touch->event);
+        if (touch->evtype != XI_TouchUpdate) vui_x11_clip_input(touch->time);
+        if (in) vui_x11_touch(in, touch, mods_of((unsigned)touch->mods.effective));
+      }
       x_XFreeEventData(display, &e->xcookie);
     }
     return;
@@ -445,12 +486,14 @@ static int open(vui_window *w) {
   x_XSetWMProtocols(display, made, (Atom[]){atoms[WM_DELETE_WINDOW], atoms[NET_WM_PING]}, 2);
   long pid = getpid();
   x_XChangeProperty(display, made, atoms[NET_WM_PID], XA_CARDINAL, 32, PropModeReplace, (unsigned char *)&pid, 1);
+  vui_x11_touch_opened(display, made);
   title(w);
   limits(w);
   parts(w);
   return 1;
 }
 static void close_window(vui_window *w) {
+  vui_x11_touch_closed(w);
   vui_bar_closed(w);
   vui_x11_text_closed(w);
   if (of(w)->cursor) x_XFreeCursor(display, of(w)->cursor);
@@ -513,7 +556,8 @@ static void drag(vui_window *w) {
   Window over_root, child;
   int x, y, in_x, in_y;
   unsigned mask;
-  if (!x_XQueryPointer(display, root, &over_root, &child, &x, &y, &in_x, &in_y, &mask)) return;
+  if (!vui_x11_touch_at(w, &x, &y) &&
+      !x_XQueryPointer(display, root, &over_root, &child, &x, &y, &in_x, &in_y, &mask)) return;
   x_XUngrabPointer(display, CurrentTime); // the press's own grab, which the window manager needs
   ask(w, NET_WM_MOVERESIZE, x, y, 8 /* move */, Button1, 1);
 }
@@ -543,6 +587,7 @@ static void cursor(vui_window *w) {
   if (was) x_XFreeCursor(display, was);
 }
 static void lock(vui_window *w, int on) {
+  source.known = 0; // where it was before is no movement
   if (raw_events) {
     unsigned char bits[XIMaskLen(XI_RawMotion)] = {0};
     if (on) XISetMask(bits, XI_RawMotion);
