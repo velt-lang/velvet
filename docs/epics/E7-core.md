@@ -84,6 +84,8 @@ reached and used by keyboard, and motion never stutters.
 - **A field shows that it has the focus** (`focus` in its style) however it got it: the keys go there from now on.
 - **Each paragraph is a layout of its own**, made when it is seen. A key costs one of them, plus one copy of the
   text for the model. Heights not seen yet are guessed, as a list's rows are; up to 64 paragraphs are all known.
+- **The caret comes into view** with each key and edit. After a change by the program only when it was in view before:
+  who scrolled up in a log stays there while lines come.
 - **Undo** goes back by runs of typing or of deleting, which end where the caret is moved. What the program makes of
   the typing (a model that turns it into capitals) is part of that step. Any other change by the program can't be
   undone, and nothing before it: it isn't what the user knew.
