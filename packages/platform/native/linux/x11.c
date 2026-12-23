@@ -350,6 +350,8 @@ static void take_keyboard(vui_window *w) {
   else x_XSetInputFocus(display, of(w)->window, RevertToPointerRoot, CurrentTime);
 }
 
+static void solid(vui_window *w) { vui_x11_solid(w, of(w)->window, scale); }
+
 static void on_event(XEvent *e) {
   if (e->type == GenericEvent) {
     if (raw_events && e->xcookie.extension == raw_events && x_XGetEventData(display, &e->xcookie)) {
@@ -394,6 +396,8 @@ static void on_event(XEvent *e) {
     case MapNotify:
       of(w)->mapped = 1;
       look_at_place(w);
+      // A window manager may hear of the parts for its frame around the window only from now on (Openbox).
+      if (w->solids >= 0) solid(w);
       if (of(w)->wants_keyboard) take_keyboard(w);
       break;
     case UnmapNotify: of(w)->mapped = 0; break;
@@ -478,7 +482,6 @@ static int top(vui_window *w, int on) {
   else write_top(w, on);
   return on;
 }
-static void solid(vui_window *w) { vui_x11_solid(w, of(w)->window, scale); }
 static void files(vui_window *w) { vui_x11_drop_changed(w, of(w)->window); }
 
 static int open(vui_window *w) {
@@ -654,6 +657,7 @@ const linux_system vui_x11 = {
     .windows = {.open = open, .close = close_window, .show = show, .focus = take_keyboard, .title = title, .size = size,
                 .limits = limits, .place = place, .full = full, .drag = drag, .cursor = cursor, .frame = frame,
                 .lock = lock, .surface = surface, .has_bar = has_bar, .parts = parts, .top = top,
-                .solid = solid, .files = files, .text = vui_x11_text, .set_clipboard = vui_x11_clip_set, .ask_clipboard = vui_x11_clip_ask,
+                .solid = solid, .files = files,
+                .text = vui_x11_text, .set_clipboard = vui_x11_clip_set, .ask_clipboard = vui_x11_clip_ask,
                 .clipboard_over = vui_x11_clip_over},
     .start = start, .fd = file, .prepare = prepare, .read = take, .minimise = minimise, .maximise = maximise};

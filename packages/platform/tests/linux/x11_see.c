@@ -112,6 +112,26 @@ int main(void) {
   settle();
   look();
 
+  // Set before it shows, they are said again once it does: a window manager listens only from then on.
+  vui_window_set_visible(w, 0);
+  vui_window_set_solid(w, (double[]){0, 0, 50, 100}, 1);
+  settle();
+  int major = 2, minor = 0;
+  x_XFixesQueryVersion(other, &major, &minor);
+  x_XFixesSetWindowShapeRegion(other, window_in(w), SHAPE_INPUT, 0, 0, None); // as if nobody had heard of them
+  settle();
+  vui_window_set_visible(w, 1);
+  settle();
+  settle();
+  look();
+  go(120, 110);
+  WHERE("below left; above 20,10; ");
+  go(170, 110);
+  WHERE("above left; below 70,10; ");
+  vui_window_set_solid(w, NULL, -1);
+  settle();
+  look();
+
   // Without a window manager nobody keeps it above.
   HOLDS(!vui_window_set_on_top(w, 1) && !vui_window_flags(w));
   Atom can[] = {named("_NET_WM_STATE_ABOVE")}, first;

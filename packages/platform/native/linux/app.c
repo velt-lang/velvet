@@ -1,5 +1,6 @@
-// The loop: it waits on the window system's file descriptor, the gamepads', the clipboard's, the desktop settings', that
-// of files let go over a window, and an eventfd of its own, which `vui_wake` writes to from any thread, and calls the turn when one of them had something.
+// The loop: it waits on the window system's file descriptor, the gamepads', the clipboard's, the desktop settings', that of
+// files let go over a window, and an eventfd of its own, which `vui_wake` writes to from any thread, and calls the turn
+// when one of them had something.
 #define _GNU_SOURCE
 #include <errno.h>
 #include <math.h>
