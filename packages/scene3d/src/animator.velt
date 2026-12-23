@@ -3,7 +3,7 @@
 import { Between, Clip, Moves, Track } from "./clip";
 import { ModelInstance } from "./model";
 import { PLACED, Pose, PoseLayer, read, write } from "./pose";
-import { Placement, Quat, Vec3, vec3 } from "velvet-math";
+import { Quat, Vec3, vec3 } from "velvet-math";
 import { World } from "./world";
 
 export type PlayOptions = {
@@ -185,8 +185,9 @@ export class Animator {
   }
 
   /**
-   * A step of so many seconds: clips and layers go on, and the world stays as it is until `show`. For the same movement
-   * everywhere all steps have to be as long as each other.
+   * A step of so many seconds: clips and layers go on, and the world stays as it is until `show`. A `Playing` with speed 0
+   * stays at the `time` that the program gave it. The same steps give the same movement, so make them all equally long; for
+   * somebody far away it may be every fourth, with the seconds of all four.
    */
   advance(seconds: f64): void {
     const s = this.#stepping();
@@ -199,9 +200,9 @@ export class Animator {
       write(s.now, n, { position, rotation, scale });
       s.movedNow[n] = false;
     }
-    for (const n of this.#moved) {
-      const { position, rotation, scale } = this.#placeOf(n);
-      write(s.now, n, { position, rotation: rotation.normalized(), scale });
+    const moved = this.#moved;
+    for (const n of moved) {
+      this.#note(n, s.now);
       s.movedNow[n] = true;
     }
     if (!s.begun) {
@@ -220,8 +221,17 @@ export class Animator {
   }
 
   /**
-   * Puts the model's objects `t` of the way from the last step but one (0) to the last (1), as the layers show it. Nothing
-   * goes on by it, however often it is called. Before the first `advance` it does nothing.
+   * Puts the model's objects `t` of the way from the pose of the last step but one (0) to that of the last (1), as the layers
+   * show it: between two poses, whatever the clips did, so one that begins without a fade doesn't jump either. Nothing goes
+   * on by it, however often it is called. Before the first `advance` it does nothing.
+   *
+   * It leaves the instance's `root` alone. If that moves in steps, too, put it at the same `t` before this, or a foot that
+   * stands slides, and what looks at a place looks beside it:
+   *
+   *     world.setPlace(instance.root, before.lerp(now, t), from.nlerp(to, t));
+   *     animator.show(t);
+   *
+   * With an `advance` in every fourth step only, `t` counts from the last `advance` but one, over all four.
    */
   show(t: f64): void {
     const s = this.#steps;
@@ -316,18 +326,11 @@ export class Animator {
     sums[start + 10 + (track.moves as i64)] += weight;
   }
 
-  /** Puts a node where the sums say. */
-  #put(n: i64): void {
-    const object = this.instance.objects[n];
-    if (!this.#world.has(object)) {
-      return;
-    }
-    const { position, rotation, scale } = this.#placeOf(n);
-    this.#world.setPlace(object, position, rotation, scale);
-  }
-
-  /** Where the sums say that a node is; what is missing to 1 is the model's own pose. */
-  #placeOf(n: i64): Placement {
+  /**
+   * Writes into a table what `#put` puts into the world. The same sums twice, on purpose: one function for both would cost
+   * an Animator without layers 3 % more, and one that gives the place back 4 % (cranelift, bench/poses.velt).
+   */
+  #note(n: i64, into: f64[]): void {
     const [s, at, node] = [this.#sums, n * NODE, this.instance.model.nodes[n]];
     const [p, r, z] = [1.0 - s[at + 10], 1.0 - s[at + 11], 1.0 - s[at + 12]];
     const position = vec3(s[at], s[at + 1], s[at + 2]) + node.position * p;
@@ -341,8 +344,29 @@ export class Animator {
       z: sum.z + own.z * k,
       w: sum.w + own.w * k,
     };
-    // (Its length isn't 1 yet: the world sees to that, and so does `advance`.)
-    return { position, rotation, scale };
+    write(into, n, { position, rotation: rotation.normalized(), scale });
+  }
+
+  /** Puts a node where the sums say; what is missing to 1 is the model's own pose. */
+  #put(n: i64): void {
+    const [s, at, node] = [this.#sums, n * NODE, this.instance.model.nodes[n]];
+    const object = this.instance.objects[n];
+    if (!this.#world.has(object)) {
+      return;
+    }
+    const [p, r, z] = [1.0 - s[at + 10], 1.0 - s[at + 11], 1.0 - s[at + 12]];
+    const position = vec3(s[at], s[at + 1], s[at + 2]) + node.position * p;
+    const scale: Vec3 = vec3(s[at + 7], s[at + 8], s[at + 9]) + node.scale * z;
+    const own = node.rotation;
+    const sum: Quat = { x: s[at + 3], y: s[at + 4], z: s[at + 5], w: s[at + 6] };
+    const k = sum.dot(own) < 0.0 ? -r : r;
+    const rotation: Quat = {
+      x: sum.x + own.x * k,
+      y: sum.y + own.y * k,
+      z: sum.z + own.z * k,
+      w: sum.w + own.w * k,
+    };
+    this.#world.setPlace(object, position, rotation, scale);
   }
 }
 
