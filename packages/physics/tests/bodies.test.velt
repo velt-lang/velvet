@@ -1,0 +1,310 @@
+// physics (internal): how bodies move, by the laws they are to follow.
+
+import { Body, degrees, Quat, Shape, Vec3, vec3, World } from "../src/lib";
+import { deepest, DT, energy, Faults, floor, momentum, near, Random, run } from "./help";
+import { describe, expect, it } from "velt/test";
+
+const NONE = vec3(0.0, 0.0, 0.0);
+
+describe("what flies", () => {
+  it("follows the formula", () => {
+    const w = new World();
+    const v = vec3(3.0, 12.0, -1.0);
+    const b = w.add({ shape: Shape.sphere(0.2), velocity: v });
+    const bad = new Faults();
+    let t = 0.0;
+    run(w, 2.0, () => {
+      t += DT;
+      const should = v * t + w.gravity * (0.5 * t * t);
+      // Small steps of a constant speed: late by half a small step, no more.
+      const off = w.position(b).distanceTo(should + w.gravity * (0.5 * t * DT / 4.0));
+      bad.check(off < 1.0e-9, () => `after ${t} s ${off} m off`);
+      bad.check(w.velocity(b).distanceTo(v + w.gravity * t) < 1.0e-9, () => `speed after ${t} s`);
+    });
+    expect(bad.text).toBe("");
+  });
+
+  it("is pushed by forces, impulses and damping as the formula says", () => {
+    const w = new World({ gravity: NONE });
+    const b = w.add({ shape: Shape.box(1.0, 1.0, 1.0), mass: 4.0, angularDamping: 0.0 });
+    w.applyImpulse(b, vec3(8.0, 0.0, 0.0));
+    expect(near(w.velocity(b).x, 2.0)).toBe(true);
+    for (let i = 0; i < 60; i++) {
+      w.applyForce(b, vec3(0.0, 4.0, 0.0));
+      w.step(DT);
+    }
+    expect(near(w.velocity(b).y, 1.0)).toBe(true);
+    // Beside the middle it turns, too: the box's inertia is m / 6.
+    w.applyImpulse(b, vec3(0.0, 4.0, 0.0), w.position(b) + vec3(0.5, 0.0, 0.0));
+    expect(near(w.angularVelocity(b).z, 4.0 * 0.5 / (4.0 / 6.0))).toBe(true);
+    expect(near(w.velocityAt(b, w.position(b) + vec3(1.0, 0.0, 0.0)).y, 2.0 + 3.0)).toBe(true);
+    const c = w.add({
+      shape: Shape.sphere(0.5),
+      velocity: vec3(5.0, 0.0, 0.0),
+      position: vec3(0.0, 50.0, 0.0),
+      linearDamping: 0.7,
+    });
+    run(w, 1.0);
+    expect(near(w.velocity(c).x, 5.0 * Math.exp(-0.7), 0.01)).toBe(true);
+    // A force lasts for one step, and gravity can be left out.
+    const v = w.velocity(b);
+    run(w, 0.5);
+    expect(w.velocity(b).distanceTo(v) < 1.0e-12).toBe(true);
+  });
+
+  it("tumbles without gaining energy, and keeps its angular momentum", () => {
+    const w = new World({ gravity: NONE });
+    const shape = Shape.box(0.2, 1.0, 2.0);
+    // Around the middle axis: it turns over and over.
+    const b = w.add({ shape, angularVelocity: vec3(0.02, 6.0, 0.01), angularDamping: 0.0 });
+    const [start, l] = [energy(w), momentum(w)[1]];
+    let last = start;
+    const bad = new Faults();
+    let turned = false;
+    run(w, 10.0, () => {
+      const now = energy(w);
+      bad.check(now <= last * (1.0 + 1.0e-4), () => `${last} J became ${now}`);
+      last = now;
+      turned =
+        turned ||
+        w.angularVelocity(b).y * l.y < 0.0 ||
+        w.rotation(b).rotate(vec3(0.0, 1.0, 0.0)).y < 0.0;
+      const off = momentum(w)[1].distanceTo(l) / l.length();
+      bad.check(off < 0.1, () => `the angular momentum is ${off} off`);
+    });
+    expect(bad.text).toBe("");
+    expect(last > start * 0.8).toBe(true);
+    expect(turned).toBe(true);
+  });
+});
+
+describe("a collision", () => {
+  it("keeps momentum and adds no energy, whoever meets", () => {
+    const [r, bad] = [new Random(21), new Faults()];
+    let met = 0;
+    for (let round: i64 = 0; round < 60; round++) {
+      const w = new World({ gravity: NONE });
+      const bounce = (round % 3) as f64 * 0.5;
+      for (let i: i64 = 0; i < 6; i++) {
+        const position = r.direction() * 4.0;
+        w.add({
+          shape: r.shape(i % 4),
+          position,
+          rotation: r.turn(),
+          velocity: position * -1.0 + r.vector(0.5),
+          angularVelocity: r.vector(2.0),
+          angularDamping: 0.0,
+          restitution: bounce,
+          canSleep: false,
+        });
+      }
+      const [p, l] = momentum(w);
+      let e = energy(w);
+      const start = e;
+      run(w, 2.0, () => {
+        met += w.events.filter((x) => x.begin).length;
+        const now = energy(w);
+        bad.check(
+          now <= e + start * 0.02,
+          () => `round ${round}: ${e} J became ${now} of ${start}`,
+        );
+        e = Math.min(e, now);
+      });
+      const [q, m] = momentum(w);
+      bad.check(
+        p.distanceTo(q) < 1.0e-6 * start,
+        () => `round ${round}: momentum ${p} became ${q}`,
+      );
+      bad.check(
+        l.distanceTo(m) < 0.05 * start,
+        () => `round ${round}: angular ${l} became ${m} (${start} J)`,
+      );
+    }
+    expect(bad.text).toBe("");
+    expect(met > 200).toBe(true);
+  });
+
+  it("bounces as high as its restitution says", () => {
+    for (const back of [0.0, 0.5, 0.8]) {
+      const w = new World();
+      floor(w);
+      const b = w.add({
+        shape: Shape.sphere(0.25),
+        position: vec3(0.0, 2.25, 0.0),
+        restitution: back,
+      });
+      let [low, high] = [Infinity, 0.0];
+      let down = false;
+      run(w, 1.6, () => {
+        const y = w.position(b).y;
+        low = Math.min(low, y);
+        down = down || y < 0.3;
+        high = down && w.velocity(b).y > -0.2 ? Math.max(high, y) : high;
+      });
+      const should = 0.25 + 2.0 * back * back;
+      expect(`${back}: ${near(high, should, 0.1) ? should : high}`).toBe(`${back}: ${should}`);
+      // It doesn't sink in on the way.
+      expect(low > 0.2).toBe(true);
+    }
+  });
+
+  it("passes speed on from ball to ball", () => {
+    const w = new World({ gravity: NONE });
+    const ball = Shape.sphere(0.5);
+    const a = w.add({
+      shape: ball,
+      position: vec3(-3.0, 0.0, 0.0),
+      velocity: vec3(4.0, 0.0, 0.0),
+      restitution: 1.0,
+    });
+    const b = w.add({ shape: ball, restitution: 1.0 });
+    run(w, 1.5);
+    expect(near(w.velocity(a).x, 0.0, 0.01)).toBe(true);
+    expect(near(w.velocity(b).x, 4.0, 0.01)).toBe(true);
+  });
+});
+
+describe("friction", () => {
+  it("holds on a slope up to its angle, and beyond slows by what it should", () => {
+    for (const [angle, slides] of [
+      [25.0, false],
+      [35.0, true],
+    ]) {
+      const w = new World();
+      const a = degrees(angle as f64);
+      const slope = Quat.fromAxisAngle(vec3(0.0, 0.0, 1.0), -a);
+      // tan 30° = 0.577.
+      w.add({
+        type: "fixed",
+        shape: Shape.box(200.0, 1.0, 10.0),
+        rotation: slope,
+        friction: 0.577,
+      });
+      const up = slope.rotate(vec3(0.0, 1.0, 0.0));
+      const b = w.add({
+        shape: Shape.box(1.0, 0.5, 1.0),
+        position: up * 0.75,
+        rotation: slope,
+        friction: 0.577,
+      });
+      run(w, 2.0);
+      const went = w.position(b).distanceTo(up * 0.75);
+      const should = slides as bool ? 0.5 * 9.81 * (Math.sin(a) - 0.577 * Math.cos(a)) * 4.0 : 0.0;
+      expect(`${angle}°: ${near(went, should, 0.03) ? should : went}`).toBe(`${angle}°: ${should}`);
+    }
+  });
+
+  it("makes a ball roll and stops what spins", () => {
+    const w = new World();
+    floor(w);
+    const b = w.add({
+      shape: Shape.sphere(0.5),
+      position: vec3(0.0, 0.5, 0.0),
+      velocity: vec3(5.0, 0.0, 0.0),
+      angularDamping: 0.0,
+    });
+    run(w, 2.0);
+    // Sliding turns into rolling at 5/7 of the speed.
+    expect(near(w.velocity(b).x, 5.0 * 5.0 / 7.0, 0.03)).toBe(true);
+    expect(near(w.angularVelocity(b).z, -5.0 * 5.0 / 7.0 / 0.5, 0.06)).toBe(true);
+    const top = w.add({
+      shape: Shape.box(1.0, 0.2, 1.0),
+      position: vec3(0.0, 0.1, 9.0),
+      angularVelocity: vec3(0.0, 8.0, 0.0),
+    });
+    run(w, 3.0);
+    expect(w.angularVelocity(top).length() < 0.01).toBe(true);
+    expect(w.position(top).distanceTo(vec3(0.0, 0.1, 9.0)) < 0.05).toBe(true);
+  });
+});
+
+/** The speeds of the fastest body and of the fastest corner of any. */
+function fastest(w: World, bodies: Body[]): f64 {
+  let v = 0.0;
+  for (const b of bodies) {
+    v = Math.max(v, w.velocity(b).length() + w.angularVelocity(b).length());
+  }
+  return v;
+}
+
+describe("piles", () => {
+  it("of ten boxes stand for a minute without ever sleeping", () => {
+    const w = new World();
+    floor(w);
+    const boxes: Body[] = [];
+    for (let i = 0; i < 10; i++) {
+      boxes.push(
+        w.add({
+          shape: Shape.box(1.0, 1.0, 1.0),
+          position: vec3(0.0, 0.5 + i, 0.0),
+          canSleep: false,
+        }),
+      );
+    }
+    run(w, 60.0);
+    const off = boxes.map((b, i) => w.position(b).distanceTo(vec3(0.0, 0.5 + (i as f64), 0.0)));
+    expect(`${Math.max(...off) < 0.06 ? "" : off}`).toBe("");
+    expect(fastest(w, boxes) < 0.01).toBe(true);
+    expect(deepest(w) < 0.006).toBe(true);
+  });
+
+  it("of 210 boxes in a pyramid come to rest where they were put", () => {
+    const w = new World();
+    floor(w);
+    const boxes: Body[] = [];
+    const places: Vec3[] = [];
+    for (let row = 0; row < 20; row++) {
+      for (let i = 0; i < 20 - row; i++) {
+        const p = vec3((i + row * 0.5 - 9.5) * 1.05, 0.5 + row, 0.0);
+        places.push(p);
+        boxes.push(w.add({ shape: Shape.box(1.0, 1.0, 1.0), position: p }));
+      }
+    }
+    expect(boxes.length).toBe(210);
+    const start = energy(w);
+    run(w, 4.0);
+    expect(w.awake).toBe(0);
+    expect(energy(w) <= start).toBe(true);
+    const off = boxes.map((b, i) => w.position(b).distanceTo(places[i]));
+    expect(`${Math.max(...off) < 0.12 ? "" : Math.max(...off)}`).toBe("");
+  });
+
+  it("of all shapes fall, lose energy and sleep without sinking into each other", () => {
+    const [w, r, bad] = [new World(), new Random(31), new Faults()];
+    floor(w);
+    const wall = Shape.box(6.0, 6.0, 1.0);
+    for (let i = 0; i < 4; i++) {
+      const q = Quat.fromAxisAngle(vec3(0.0, 1.0, 0.0), (i as f64) * Math.PI / 2.0);
+      w.add({ type: "fixed", shape: wall, position: q.rotate(vec3(0.0, 3.0, 2.5)), rotation: q });
+    }
+    const all: Body[] = [];
+    let [deep, deepLate, t] = [0.0, 0.0, 0.0];
+    for (let i: i64 = 0; i < 60; i++) {
+      const at = vec3(r.number(-1.0, 1.0), 12.0, r.number(-1.0, 1.0));
+      all.push(w.add({ shape: r.shape(i % 4), position: at, rotation: r.turn() }));
+      run(w, 0.75, () => {
+        deep = Math.max(deep, deepest(w));
+      });
+    }
+    let e = energy(w);
+    const start = e;
+    run(w, 16.0, () => {
+      t += DT;
+      const now = energy(w);
+      // Pushing two apart that sank in adds a little; over a second it must go down.
+      bad.check(now <= e + start * 0.001, () => `after ${t} s ${e} J became ${now} (of ${start})`);
+      e = Math.min(e, now);
+      deep = Math.max(deep, deepest(w));
+      deepLate = t > 12.0 ? Math.max(deepLate, deepest(w)) : 0.0;
+    });
+    expect(bad.text).toBe("");
+    for (const b of all) {
+      const p = w.position(b);
+      bad.check(Math.abs(p.x) < 2.0 && Math.abs(p.z) < 2.0 && p.y > 0.0, () => `one is at ${p}`);
+    }
+    expect(bad.text).toBe("");
+    expect(`${deep < 0.15 ? "" : deep}`).toBe("");
+    expect(`${deepLate < 0.02 ? "" : deepLate}`).toBe("");
+    expect(`${w.awake < 8 ? "" : w.awake}`).toBe("");
+  });
+});

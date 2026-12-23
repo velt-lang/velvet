@@ -1,0 +1,378 @@
+// physics (internal): `Store`, the tables of bodies and of their colliders, and where they are.
+
+import { Box3 } from "./box3";
+import { Frame, Sym3 } from "./frame";
+import { Quat } from "./quat";
+import { Shape, SPHERE, SURFACE } from "./shape";
+import { Tree } from "./tree";
+import { Vec3, ZERO } from "./vec3";
+
+/** No row. */
+export const NONE: i32 = -1;
+
+/** How a body moves. */
+export const FIXED: u8 = 0;
+export const KINEMATIC: u8 = 1;
+export const DYNAMIC: u8 = 2;
+
+/** Bits of `flags`. */
+export const TARGET: i32 = 1;
+export const BULLET: i32 = 2;
+export const NO_SLEEP: i32 = 4;
+/** In `moved` already. */
+export const NOTED: i32 = 8;
+
+/** Shapes nearer to each other than this get a contact, so that it is there before they touch. */
+export const NEAR: f64 = 0.02;
+
+/** The room around what moves: only when it leaves that, is it looked at whom it may meet. */
+const ROOM: f64 = 0.08;
+
+export class Store {
+  // Bodies. Places and speeds are those of the middle of the mass.
+  readonly stamp: i64[] = [];
+  readonly kind: u8[] = [];
+  readonly flags: i32[] = [];
+  readonly place: Vec3[] = [];
+  readonly turn: Quat[] = [];
+  /** Where they were before the last step. */
+  readonly placeBefore: Vec3[] = [];
+  readonly turnBefore: Quat[] = [];
+  /** The middle of the mass, seen from the body's own origin. */
+  readonly middle: Vec3[] = [];
+  readonly velocity: Vec3[] = [];
+  readonly spin: Vec3[] = [];
+  readonly force: Vec3[] = [];
+  readonly torque: Vec3[] = [];
+  /** 1 by the mass; 0: nothing moves it. */
+  readonly light: f64[] = [];
+  /** What undoes the inertia and the inertia, along the body's own axes, and what undoes it in the world. */
+  readonly easy: Sym3[] = [];
+  readonly heavy: Sym3[] = [];
+  readonly easyWorld: Sym3[] = [];
+  readonly damping: f64[] = [];
+  readonly spinDamping: f64[] = [];
+  readonly gravity: f64[] = [];
+  /** The ball around the middle that is always inside, and the one all of it is in. */
+  readonly inner: f64[] = [];
+  readonly outer: f64[] = [];
+  /** How long it has hardly moved, in seconds. */
+  readonly still: f64[] = [];
+  /** Where it is in `awake`, or NONE. */
+  readonly slot: i32[] = [];
+  /** Where a kinematic body is to be after the next step. */
+  readonly target: Vec3[] = [];
+  readonly targetTurn: Quat[] = [];
+  readonly collider: i32[] = [];
+  /** The first of the contacts and of the joints it is in (contacts.velt, joints.velt). */
+  readonly contact: i32[] = [];
+  readonly joint: i32[] = [];
+  /**
+   * Each joint is in the lists of both its bodies, as twice its number and as one more; `joint` is the
+   * first. The body on the other side, and whether the two may push each other.
+   */
+  readonly jointNext: i32[] = [];
+  readonly jointOther: i32[] = [];
+  readonly jointMeets: bool[] = [];
+  /** Bodies that a step does something for. */
+  readonly awake: i32[] = [];
+  #freeBodies: i32[] = [];
+  #count: i64 = 0;
+
+  // Colliders.
+  readonly colliderStamp: i64[] = [];
+  readonly body: i32[] = [];
+  readonly shape: (Shape | null)[] = [];
+  /** Where it is on its body (seen from the body's middle), and in the world. */
+  readonly own: Frame[] = [];
+  readonly frame: Frame[] = [];
+  readonly next: i32[] = [];
+  readonly leaf: i32[] = [];
+  /** The box it is in the tree with. */
+  readonly room: Box3[] = [];
+  readonly layers: i32[] = [];
+  readonly mask: i32[] = [];
+  readonly friction: f64[] = [];
+  readonly restitution: f64[] = [];
+  readonly density: f64[] = [];
+  readonly trigger: bool[] = [];
+  /** It is in `moved`. */
+  readonly noted: bool[] = [];
+  #freeColliders: i32[] = [];
+
+  /** Colliders of fixed bodies, and of all others. */
+  readonly standing: Tree = new Tree();
+  readonly moving: Tree = new Tree();
+  /** Colliders whose place in the tree is new: whom they may meet is looked for in the next step. */
+  readonly moved: i32[] = [];
+  /** How long the last step was: about how far ahead to look for what may be met. */
+  ahead: f64 = 1.0 / 60.0;
+  /** Stamps given so far; no two rows ever have the same. */
+  stamps: i64 = 0;
+
+  get count(): i64 {
+    return this.#count;
+  }
+
+  /** A new row for a body, all 0. */
+  addBody(kind: u8): i32 {
+    this.#count += 1;
+    this.stamps += 1;
+    const reused = this.#freeBodies.pop();
+    if (reused !== undefined) {
+      this.stamp[reused] = this.stamps;
+      this.kind[reused] = kind;
+      this.flags[reused] = 0;
+      this.velocity[reused] = ZERO;
+      this.spin[reused] = ZERO;
+      this.force[reused] = ZERO;
+      this.torque[reused] = ZERO;
+      this.still[reused] = 0.0;
+      this.slot[reused] = NONE;
+      this.collider[reused] = NONE;
+      this.contact[reused] = NONE;
+      this.joint[reused] = NONE;
+      return reused;
+    }
+    this.stamp.push(this.stamps);
+    this.kind.push(kind);
+    this.flags.push(0);
+    this.place.push(ZERO);
+    this.turn.push(Quat.none);
+    this.placeBefore.push(ZERO);
+    this.turnBefore.push(Quat.none);
+    this.middle.push(ZERO);
+    this.velocity.push(ZERO);
+    this.spin.push(ZERO);
+    this.force.push(ZERO);
+    this.torque.push(ZERO);
+    this.light.push(0.0);
+    this.easy.push(Sym3.none);
+    this.heavy.push(Sym3.none);
+    this.easyWorld.push(Sym3.none);
+    this.damping.push(0.0);
+    this.spinDamping.push(0.0);
+    this.gravity.push(1.0);
+    this.inner.push(0.0);
+    this.outer.push(0.0);
+    this.still.push(0.0);
+    this.slot.push(NONE);
+    this.target.push(ZERO);
+    this.targetTurn.push(Quat.none);
+    this.collider.push(NONE);
+    this.contact.push(NONE);
+    this.joint.push(NONE);
+    return (this.stamp.length - 1) as i32;
+  }
+
+  /** Frees a body's row, which has no colliders any more. */
+  freeBody(b: i32): void {
+    this.sleep(b);
+    this.stamp[b] = 0;
+    this.#freeBodies.push(b);
+    this.#count -= 1;
+  }
+
+  /** Puts a new collider on body `b`; `own` is seen from the body's origin. */
+  addCollider(b: i32, shape: Shape, own: Frame): i32 {
+    this.stamps += 1;
+    const reused = this.#freeColliders.pop();
+    const c = reused ?? (this.colliderStamp.length as i32);
+    if (reused === undefined) {
+      this.colliderStamp.push(0);
+      this.body.push(b);
+      this.shape.push(null);
+      this.own.push(own);
+      this.frame.push(own);
+      this.next.push(NONE);
+      this.leaf.push(NONE);
+      this.room.push(Box3.empty);
+      this.layers.push(1);
+      this.mask.push(-1);
+      this.friction.push(0.0);
+      this.restitution.push(0.0);
+      this.density.push(0.0);
+      this.trigger.push(false);
+      this.noted.push(false);
+    }
+    this.colliderStamp[c] = this.stamps;
+    this.body[c] = b;
+    this.shape[c] = shape;
+    this.own[c] = { o: own.o - this.middle[b], x: own.x, y: own.y, z: own.z };
+    this.next[c] = this.collider[b];
+    this.collider[b] = c;
+    this.leaf[c] = NONE;
+    return c;
+  }
+
+  /** Takes a collider, which has no contacts any more, off its body. */
+  freeCollider(c: i32): void {
+    const b = this.body[c];
+    if (this.collider[b] === c) {
+      this.collider[b] = this.next[c];
+    } else {
+      let before = this.collider[b];
+      while (this.next[before] !== c) {
+        before = this.next[before];
+      }
+      this.next[before] = this.next[c];
+    }
+    this.#tree(b).remove(this.leaf[c]);
+    this.shape[c] = null;
+    this.colliderStamp[c] = 0;
+    this.leaf[c] = NONE;
+    this.#freeColliders.push(c);
+  }
+
+  #tree(b: i32): Tree {
+    return this.kind[b] === FIXED ? this.standing : this.moving;
+  }
+
+  /** Works out what a body weighs from its colliders; `mass` (over 0) is what they are to weigh together. */
+  weigh(b: i32, mass: f64, turns: bool): void {
+    const origin = this.place[b] - this.turn[b].rotate(this.middle[b]);
+    let [volume, weight, middle] = [0.0, 0.0, ZERO];
+    for (let c = this.collider[b]; c !== NONE; c = this.next[c]) {
+      const s = this.shape[c];
+      if (s !== null && s.kind !== SURFACE && !this.trigger[c]) {
+        const m = s.solid.volume * this.density[c];
+        volume += s.solid.volume;
+        weight += m;
+        middle = middle + (this.own[c].place(s.solid.center) + this.middle[b]) * m;
+      }
+    }
+    middle = weight > 0.0 ? middle * (1.0 / weight) : ZERO;
+    const shift = this.middle[b] - middle;
+    this.middle[b] = middle;
+    let inertia = Sym3.none;
+    let [inner, outer] = [Infinity, 0.0];
+    for (let c = this.collider[b]; c !== NONE; c = this.next[c]) {
+      const own = this.own[c];
+      const f: Frame = { o: own.o + shift, x: own.x, y: own.y, z: own.z };
+      this.own[c] = f;
+      const s = this.shape[c];
+      if (s !== null && s.kind !== SURFACE) {
+        const at = f.place(s.solid.center);
+        outer = Math.max(outer, at.length() + s.outer);
+        if (!this.trigger[c]) {
+          const m = s.solid.volume * this.density[c];
+          inertia = inertia + s.solid.inertia.turned(f) * this.density[c] + Sym3.ofPoint(m, at);
+          inner = Math.min(inner, s.inner);
+        }
+      }
+    }
+    this.inner[b] = inner === Infinity ? 0.0 : inner;
+    this.outer[b] = outer;
+    this.place[b] = origin + this.turn[b].rotate(middle);
+    this.placeBefore[b] = this.place[b];
+    if (this.kind[b] === DYNAMIC) {
+      if (!(weight > 0.0)) {
+        // Nothing to go by: a ball of 1 kg, half a metre wide.
+        weight = 1.0;
+        inertia = Sym3.diagonal(0.1, 0.1, 0.1);
+      }
+      const k = mass > 0.0 ? mass / weight : 1.0;
+      this.light[b] = 1.0 / (weight * k);
+      this.heavy[b] = inertia * k;
+      this.easy[b] = turns ? this.heavy[b].inverse() : Sym3.none;
+    } else {
+      this.light[b] = 0.0;
+      this.heavy[b] = Sym3.none;
+      this.easy[b] = Sym3.none;
+    }
+    this.settle(b);
+  }
+
+  /** Works out all that follows from a body's place and turn. */
+  settle(b: i32): void {
+    const f = Frame.of(this.place[b], this.turn[b]);
+    this.easyWorld[b] = this.easy[b].turned(f);
+    for (let c = this.collider[b]; c !== NONE; c = this.next[c]) {
+      const own = f.holding(this.own[c]);
+      this.frame[c] = own;
+      this.#sort(b, c, own);
+    }
+  }
+
+  /** Sees that a collider's box in the tree holds it. */
+  #sort(b: i32, c: i32, f: Frame): void {
+    const s = this.shape[c];
+    if (s === null) {
+      return;
+    }
+    const tight = s.bounds(f);
+    if (this.kind[b] === FIXED) {
+      if (this.leaf[c] === NONE) {
+        this.leaf[c] = this.standing.add(tight, c);
+      } else {
+        this.standing.move(this.leaf[c], tight);
+      }
+      this.room[c] = tight;
+      this.note(c);
+      return;
+    }
+    // As far as it gets in the next step, too.
+    const need = tight.grown(NEAR).swept(this.velocity[b] * this.ahead);
+    if (this.leaf[c] !== NONE && this.room[c].contains(need)) {
+      return;
+    }
+    const room = need.grown(ROOM).swept(this.velocity[b] * (2.0 * this.ahead));
+    this.room[c] = room;
+    if (this.leaf[c] === NONE) {
+      this.leaf[c] = this.moving.add(room, c);
+    } else {
+      this.moving.move(this.leaf[c], room);
+    }
+    this.note(c);
+  }
+
+  /** Whom `c` may meet is looked for in the next step. */
+  note(c: i32): void {
+    if (!this.noted[c]) {
+      this.noted[c] = true;
+      this.moved.push(c);
+    }
+  }
+
+  /** Puts a body among those a step works for. It alone: contacts.velt wakes what it touches. */
+  rouse(b: i32): void {
+    this.still[b] = 0.0;
+    if (this.slot[b] === NONE && this.kind[b] !== FIXED) {
+      this.slot[b] = this.awake.length as i32;
+      this.awake.push(b);
+    }
+  }
+
+  /** Takes a body out of them, at rest. */
+  sleep(b: i32): void {
+    const at = this.slot[b];
+    if (at === NONE) {
+      return;
+    }
+    const last = this.awake.pop() ?? b;
+    if (last !== b) {
+      this.awake[at] = last;
+      this.slot[last] = at;
+    }
+    this.slot[b] = NONE;
+    this.velocity[b] = ZERO;
+    this.spin[b] = ZERO;
+    this.placeBefore[b] = this.place[b];
+    this.turnBefore[b] = this.turn[b];
+  }
+
+  /** The place of a body's origin. */
+  origin(b: i32): Vec3 {
+    return this.place[b] - this.turn[b].rotate(this.middle[b]);
+  }
+
+  /** Whether a ball is all there is of it: turning changes nothing then. */
+  isBall(b: i32): bool {
+    const c = this.collider[b];
+    if (c === NONE || this.next[c] !== NONE) {
+      return false;
+    }
+    const s = this.shape[c];
+    return s !== null && s.kind === SPHERE;
+  }
+}
