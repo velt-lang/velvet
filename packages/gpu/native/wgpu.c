@@ -363,6 +363,7 @@ static int in_pass(void) {
 // was freed: a program that paints and never draws would fill the memory. So once this much waits it is sent off, and
 // what the GPU is done with is let go. No order changes by it, not in the middle of a pass either: what is being
 // recorded is submitted later in any case, and all that was written until then comes before it.
+// Nothing that was recorded goes with it, as it submits no commands: so it may fall inside a frame or a pass.
 // (What is made counts though nothing may be written to it: an empty submit costs next to nothing.)
 enum { MOST_UNSENT = 64 << 20 };
 static void unsent(uint64_t bytes) {
