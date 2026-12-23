@@ -1,17 +1,16 @@
-// Compressed files on Linux: FLAC by dr_flac and MP3 by dr_mp3 (dr_libs/ORIGIN.md), built in, so that they
-// sound the same everywhere and nothing needs to be installed. A file is not to be trusted: what it says of
+// Compressed files on Linux and Windows: FLAC by dr_flac and MP3 by dr_mp3 (dr_libs/ORIGIN.md), built in, so
+// that they sound the same on both and nothing needs to be installed. Other formats don't open. A file is not to be trusted: what it says of
 // itself is looked at before memory is asked for, and one that ends before it should is broken.
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #define DR_FLAC_IMPLEMENTATION
 #define DR_FLAC_NO_OGG
-#define DR_FLAC_NO_WCHAR
+#define DR_FLAC_NO_STDIO
 #define DRFLAC_API static
 #include "dr_libs/dr_flac.h"
 #define DR_MP3_IMPLEMENTATION
-#define DR_MP3_NO_WCHAR
+#define DR_MP3_NO_STDIO
 #define DR_MP3_FLOAT_OUTPUT
 #define DRMP3_API static
 #include "dr_libs/dr_mp3.h"
@@ -31,17 +30,46 @@ struct vsnd_file {
   int32_t channels, has;
   double rate;
   int64_t frames, at; // -1: nobody knows how many
+  vsnd_bytes *bytes;
+  int64_t size, place; // of `bytes`; the byte a decoder reads next
   size_t most; // the memory a decoder may ask for at once
   float room[PIECE * VSND_CHANNELS];
 };
 
-// FLAC's largest block and MP3's data take less than the first part, and a table of a file's places no more
-// than twice what it takes in the file.
-static size_t most_of(FILE *f) {
-  long size = fseek(f, 0, SEEK_END) ? 0 : ftell(f);
-  rewind(f);
-  return ((size_t)6 << 20) + 2 * (size_t)(size > 0 ? size : 0);
+// What the decoders read with. FLAC's names for the three kinds of seeking have the values of MP3's.
+static size_t read_bytes(void *context, void *into, size_t count) {
+  vsnd_file *f = context;
+  int64_t n = vsnd_bytes_read(f->bytes, f->place, into, (int64_t)count);
+  f->place += n > 0 ? n : 0;
+  return n > 0 ? (size_t)n : 0;
 }
+static int64_t place_of(const vsnd_file *f, int offset, int from) {
+  return offset + (from == DRMP3_SEEK_SET ? 0 : from == DRMP3_SEEK_CUR ? f->place : f->size);
+}
+static drflac_bool32 seek_flac(void *context, int offset, drflac_seek_origin from) {
+  vsnd_file *f = context;
+  _Static_assert((int)DRFLAC_SEEK_SET == (int)DRMP3_SEEK_SET && (int)DRFLAC_SEEK_CUR == (int)DRMP3_SEEK_CUR &&
+                     (int)DRFLAC_SEEK_END == (int)DRMP3_SEEK_END,
+                 "the kinds of seeking");
+  const int64_t to = place_of(f, offset, (int)from);
+  if (to < 0 || to > f->size) {
+    return 0; // as dr_flac asks: it looks for the end so
+  }
+  f->place = to;
+  return 1;
+}
+static drmp3_bool32 seek_mp3(void *context, int offset, drmp3_seek_origin from) {
+  return (drmp3_bool32)seek_flac(context, offset, (drflac_seek_origin)from);
+}
+static drflac_bool32 tell_flac(void *context, drflac_int64 *place) {
+  *place = ((vsnd_file *)context)->place;
+  return 1;
+}
+static drmp3_bool32 tell_mp3(void *context, drmp3_int64 *place) {
+  *place = ((vsnd_file *)context)->place;
+  return 1;
+}
+
 static void *get_memory(size_t size, void *f) {
   return size <= ((vsnd_file *)f)->most ? malloc(size) : NULL;
 }
@@ -61,32 +89,32 @@ static int is_mp3(const uint8_t *b) {
 
 vsnd_file *vsnd_file_open(const char *path) {
   uint8_t head[4] = {0};
-  FILE *file = fopen(path, "rb");
-  if (!file) {
-    return NULL;
-  }
-  const size_t got = fread(head, 1, sizeof head, file);
   vsnd_file *f = calloc(1, sizeof *f);
-  if (f) {
-    f->most = most_of(file);
-  }
-  fclose(file);
-  if (!f || got < sizeof head) {
-    free(f);
+  if (!f) {
     return NULL;
   }
+  f->bytes = vsnd_bytes_open(path);
+  f->size = f->bytes ? vsnd_bytes_size(f->bytes) : 0;
+  if (f->size < (int64_t)sizeof head || vsnd_bytes_read(f->bytes, 0, head, sizeof head) != sizeof head) {
+    vsnd_file_close(f);
+    return NULL;
+  }
+  // FLAC's largest block and MP3's data take less than the first part, and a table of a file's places no more
+  // than twice what it takes in the file.
+  f->most = ((size_t)6 << 20) + 2 * (size_t)f->size;
   // A FLAC file may have an MP3's tag before it.
   if (!memcmp(head, "fLaC", 4) || !memcmp(head, "ID3", 3)) {
     const drflac_allocation_callbacks memory = {f, get_memory, more_memory, free_memory};
-    f->flac = drflac_open_file(path, &memory);
+    f->flac = drflac_open(read_bytes, seek_flac, tell_flac, f, &memory);
   }
   if (f->flac) {
     f->has = f->flac->channels;
     f->rate = f->flac->sampleRate;
     f->frames = f->flac->totalPCMFrameCount > 0 ? (int64_t)f->flac->totalPCMFrameCount : -1;
   } else if (is_mp3(head)) {
+    f->place = 0;
     const drmp3_allocation_callbacks memory = {f, get_memory, more_memory, free_memory};
-    f->open = (int32_t)drmp3_init_file(&f->mp3, path, &memory);
+    f->open = (int32_t)drmp3_init(&f->mp3, read_bytes, seek_mp3, tell_mp3, NULL, f, &memory);
     f->has = (int32_t)f->mp3.channels;
     f->rate = f->mp3.sampleRate;
     // To count them without this it would have to be decoded once.
@@ -142,6 +170,9 @@ void vsnd_file_close(vsnd_file *f) {
   }
   if (f->open) {
     drmp3_uninit(&f->mp3);
+  }
+  if (f->bytes) {
+    vsnd_bytes_close(f->bytes);
   }
   free(f);
 }

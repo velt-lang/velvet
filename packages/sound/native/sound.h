@@ -149,8 +149,8 @@ int64_t vsnd_bytes_size(vsnd_bytes *b);
 int64_t vsnd_bytes_read(vsnd_bytes *b, int64_t at, uint8_t *into, int64_t count);
 void vsnd_bytes_close(vsnd_bytes *b);
 
-// The OS's part (native/<os>/file.c): compressed files, as floats at their own rate, on any thread, each file
-// on one at a time.
+// The OS's part (native/mac/file.c; native/common/file.c, which Linux and Windows share): compressed files,
+// as floats at their own rate, on any thread, each file on one at a time.
 // - FLAC and MP3 are read on every system, so that a game that has them sounds everywhere; whatever else the
 //   OS can (AAC as a rule) is welcome, and no app may count on it. WAV is read by us and never comes here.
 // - More than two channels become two by `vsnd_fold`, with the file's own left and right.
