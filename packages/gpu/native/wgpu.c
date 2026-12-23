@@ -60,7 +60,7 @@ struct vgpu_surface {
   WGPUTexture ghost;
   vgpu_texture frame; // `texture` is NULL when none is acquired
   void *handle;
-  int32_t generation, format, vsync, latency; // of `vgpu_surface_configure`; generation 0: not yet
+  int32_t generation, format, vsync, latency, clear; // of `vgpu_surface_configure`; generation 0: not yet
   int32_t stuck; // a frame of a lost device is left in it
   vgpu_surface *before, *after; // in `surfaces`
 };
@@ -208,6 +208,9 @@ static void on_device(WGPURequestDeviceStatus status, WGPUDevice got, WGPUString
 }
 
 static int32_t device_new(void) {
+  // It is kept for as long as its device, as surfaces are asked by it what they can. It goes before the next is asked
+  // for: Windows gives no new device while something of a removed one is held.
+  if (adapter) w.AdapterRelease(adapter);
   adapter = NULL;
   fresh = NULL;
   WGPURequestAdapterOptions ao = {.powerPreference = WGPUPowerPreference_HighPerformance};
@@ -239,7 +242,6 @@ static int32_t device_new(void) {
   w.AdapterRequestDevice(adapter, &dd,
                          (WGPURequestDeviceCallbackInfo){.mode = WGPUCallbackMode_AllowSpontaneous,
                                                          .callback = on_device});
-  w.AdapterRelease(adapter);
   if (!fresh) return 1;
   queue = w.DeviceGetQueue(fresh);
   WGPULimits limits = {0};
@@ -1151,8 +1153,16 @@ static int32_t size_ghost(vgpu_surface *s, int32_t width, int32_t height, int32_
   s->ghost = t;
   return 0;
 }
+static int offers(WGPUSurface s, WGPUCompositeAlphaMode mode) {
+  WGPUSurfaceCapabilities can = {0};
+  if (w.SurfaceGetCapabilities(s, adapter, &can) != WGPUStatus_Success) return 0;
+  int found = 0;
+  for (size_t i = 0; i < can.alphaModeCount; i++) found |= can.alphaModes[i] == mode;
+  w.SurfaceCapabilitiesFreeMembers(can);
+  return found;
+}
 static int32_t size_window(vgpu_surface *s, int32_t width, int32_t height, int32_t format, int32_t vsync,
-                           int32_t latency) {
+                           int32_t latency, int32_t clear) {
   if (!s->surface || (s->generation && s->generation != generation)) {
     // It still has the lost device, and perhaps a frame of it.
     if (s->surface && vgpu_os_one_surface()) {
@@ -1163,12 +1173,17 @@ static int32_t size_window(vgpu_surface *s, int32_t width, int32_t height, int32
     if (!fresh) return 1;
     s->surface = fresh;
   }
+  WGPUCompositeAlphaMode alpha = clear ? vgpu_os_clear() : WGPUCompositeAlphaMode_Auto;
+  if (clear && !offers(s->surface, alpha)) {
+    fail_text("nothing behind this window can show through it", NULL);
+    return 1;
+  }
   WGPUSurfaceConfigurationExtras extras = {
       .chain = {.sType = (WGPUSType)WGPUSType_SurfaceConfigurationExtras},
       .desiredMaximumFrameLatency = (uint32_t)latency};
   WGPUSurfaceConfiguration c = {.nextInChain = &extras.chain, .device = device, .format = format_of(format),
                                 .usage = WGPUTextureUsage_RenderAttachment, .width = (uint32_t)width,
-                                .height = (uint32_t)height, .alphaMode = WGPUCompositeAlphaMode_Auto,
+                                .height = (uint32_t)height, .alphaMode = alpha,
                                 .presentMode = vsync ? WGPUPresentMode_Fifo : WGPUPresentMode_Immediate};
   catcher e;
   catch_errors(&e);
@@ -1178,7 +1193,7 @@ static int32_t size_window(vgpu_surface *s, int32_t width, int32_t height, int32
   return 0;
 }
 int32_t vgpu_surface_configure(vgpu_surface *s, int32_t width, int32_t height, int32_t format, int32_t vsync,
-                               int32_t latency) {
+                               int32_t latency, int32_t clear) {
   if (taken()) return 1;
   if (s->stuck && vgpu_os_one_surface()) {
     fail_text("the window keeps the last frame of the GPU that went away: open another", NULL);
@@ -1199,7 +1214,7 @@ int32_t vgpu_surface_configure(vgpu_surface *s, int32_t width, int32_t height, i
     }
   }
   frame_end(s, current(s));
-  if (s->shown ? size_ghost(s, width, height, format) : size_window(s, width, height, format, vsync, latency)) return 1;
+  if (s->shown ? size_ghost(s, width, height, format) : size_window(s, width, height, format, vsync, latency, clear)) return 1;
   s->generation = generation;
   s->frame.width = width;
   s->frame.height = height;
@@ -1207,6 +1222,7 @@ int32_t vgpu_surface_configure(vgpu_surface *s, int32_t width, int32_t height, i
   s->frame.generation = generation;
   s->vsync = vsync;
   s->latency = latency;
+  s->clear = clear;
   return 0;
 }
 vgpu_texture *vgpu_surface_acquire(vgpu_surface *s) {
@@ -1235,7 +1251,7 @@ vgpu_texture *vgpu_surface_acquire(vgpu_surface *s) {
     if (t.texture) w.TextureRelease(t.texture);
     // The window changed under it: sized again it is as good as new.
     if (t.status != WGPUSurfaceGetCurrentTextureStatus_Outdated && t.status != WGPUSurfaceGetCurrentTextureStatus_Lost) break;
-    if (vgpu_surface_configure(s, s->frame.width, s->frame.height, s->format, s->vsync, s->latency)) break;
+    if (vgpu_surface_configure(s, s->frame.width, s->frame.height, s->format, s->vsync, s->latency, s->clear)) break;
   }
   return NULL;
 }

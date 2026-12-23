@@ -36,6 +36,8 @@ WGPUSurface vgpu_os_surface(const vgpu_functions *w, WGPUInstance instance, void
 // A Wayland surface that is drawn to before it has its place on the screen ends the connection. A ghost never has.
 int32_t vgpu_os_visible(void *handle) { return ((linux_handle *)handle)->shown; }
 
+WGPUCompositeAlphaMode vgpu_os_clear(void) { return WGPUCompositeAlphaMode_Premultiplied; }
+
 // NVIDIA's driver refuses a window a second swapchain while the first is there, and wgpu ends the process for that ("Invalid
 // surface"), on X11 and on Wayland. Mesa allows it, so no test on Mesa alone sees the difference: tests/linux/lost.c counts
 // the surfaces instead.
@@ -47,6 +49,10 @@ int32_t vgpu_os_presentable(void *handle, char *why, size_t size) {
 
 // Nothing to set: by its source wgpu waits a second at most for a frame of a swapchain, which nothing here can see.
 void vgpu_os_configured(void *handle) { (void)handle; }
+int32_t vgpu_test_opaque(void *handle) {
+  (void)handle;
+  return -1;
+}
 int32_t vgpu_test_gives_up(void *handle) {
   (void)handle;
   return -1;
