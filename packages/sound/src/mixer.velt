@@ -3,12 +3,15 @@
 import { NativeHandle, Ptr } from "velt/ffi";
 import * as c from "./native";
 import { Group } from "./group";
-import { PIECE, Sound } from "./sound";
-import { Course, Feed, feedLive, Track } from "./track";
+import { Course, END, Supply } from "./feed";
+import { Sound } from "./sound";
+import { Track } from "./track";
 import { least } from "./wave";
 import { checkFade, checkPan, checkPitch, checkPlace, checkVolume, Voice } from "./voice";
 
 const RATE: f64 = 48000.0;
+/** Frames that `mix` makes between two looks at the tracks: no ring runs dry in them at any pitch. */
+const STEP: i64 = 1024;
 
 /** `voices`: how many can play at once, 256 unless told otherwise. Those out of earshot cost next to nothing. */
 export type MixerOptions = { voices?: i32 };
@@ -29,6 +32,7 @@ export type PlayOptions = {
   pan?: f64;
   /** Over and over; or up to the part's end and then the part over and over. */
   loop?: bool | Loop;
+  /** One of this mixer's (`mixer.group`). */
   group?: Group;
   /** Gives the sound a place in the world: how loud it is and from which side then follow from the listener. */
   place?: Place;
@@ -63,8 +67,8 @@ export class Mixer {
   #mixer: NativeHandle<c.vsnd_mixer>;
   #all: Group;
   #groups: Group[] = [];
-  /** The tracks played while no device is: `mix` reads them. */
-  #feeds: Feed[] = [];
+  /** What supplies the tracks that play: by itself while a device does, else when `mix` asks. */
+  #supplies: Supply[] = [];
   #started: bool = false;
 
   constructor(options: MixerOptions = {}) {
@@ -89,30 +93,30 @@ export class Mixer {
   /**
    * Plays on the user's device from now on, and on whichever they change to. While there is none, or it
    * fails, everything goes on unheard, and is heard again as soon as there is one. `silent`: with no sound at
-   * all, for tests; `openingForTest`: seconds the device takes to open.
+   * all, for tests; `pretendForTest`: on no device, but as if there were one; `openingForTest`: seconds the
+   * device takes to open.
    */
-  start(options: { silent?: bool; openingForTest?: f64 } = {}): void {
-    this.#started = true;
+  start(options: { silent?: bool; pretendForTest?: bool; openingForTest?: f64 } = {}): void {
+    const silent = (options.silent ?? false) ? c.VSND_SILENT : c.VSND_AUDIBLE;
+    const how = (options.pretendForTest ?? false) ? c.VSND_PRETENDED : silent;
     // SAFETY: the mixer is open (a closed one throws).
     unsafe {
-      c.vsnd_start_output(
-        this.#mixer,
-        (options.silent ?? false) ? 1 : 0,
-        options.openingForTest ?? 0.0,
-      );
+      c.vsnd_start_output(this.#mixer, how, options.openingForTest ?? 0.0);
     }
-    for (const feed of this.#feeds) {
-      const stream = feed.handOver();
-      if (stream !== null) {
-        spawn(feedLive(feed.course, stream));
+    if (!this.#started) {
+      this.#started = true;
+      for (const supply of this.#supplies) {
+        supply.begin();
       }
     }
-    this.#feeds = [];
   }
 
-  /** Leaves the device; time stands still until `start` or `mix`. */
+  /** Leaves the device; time stands still until `start` or `mix`, which go on where it was. */
   stop(): void {
     this.#started = false;
+    for (const supply of this.#supplies) {
+      supply.rest();
+    }
     // SAFETY: the mixer is open.
     unsafe {
       c.vsnd_stop_output(this.#mixer);
@@ -137,9 +141,12 @@ export class Mixer {
       throw new RangeError(`Mixer.mix: ${frames} frames`);
     }
     const out = new Array<f32>(frames * 2).fill(0.0);
-    const step = this.#feeds.length > 0 ? PIECE : frames;
+    this.#forget();
+    const step = this.#supplies.length > 0 ? STEP : frames;
     for (let done: i64 = 0; done < frames; done += step) {
-      this.#pump();
+      for (const supply of this.#supplies) {
+        supply.pump();
+      }
       const n = least(step, frames - done);
       // SAFETY: the mixer is open; the array has room for `n` frames from there.
       unsafe {
@@ -149,23 +156,30 @@ export class Mixer {
     return out;
   }
 
-  #pump(): void {
-    let over = false;
-    for (const feed of this.#feeds) {
-      if (!feed.pump()) {
-        feed.close();
-        over = true;
-      }
-    }
-    if (over) {
-      this.#feeds = this.#feeds.filter((f) => !f.closed);
+  /** Lets go of the supplies that are done. */
+  #forget(): void {
+    if (this.#supplies.some((s) => s.over)) {
+      this.#supplies = this.#supplies.filter((s) => !s.over);
     }
   }
 
-  /** The mixer's time in seconds: how much of it was given out. What is played now is heard 3 to 6 ms on. */
+  /**
+   * The mixer's time in seconds: how much of it was given out. What is played now is given out 3 to 6 ms on,
+   * and heard `latency` after that.
+   */
   get time(): f64 {
     // SAFETY: the mixer is open.
     return unsafe { c.vsnd_time(this.#mixer) } as f64 / RATE;
+  }
+
+  /**
+   * How long the device takes until what it was given is heard, in seconds: a hundredth or two as a rule, a
+   * tenth and more with wireless headphones. 0 when nobody knows, or no device plays. To show what is heard
+   * at `time`, wait that long.
+   */
+  get latency(): f64 {
+    // SAFETY: the mixer is open.
+    return unsafe { c.vsnd_latency(this.#mixer) };
   }
 
   /** How many voices play now, those paused and out of earshot too. */
@@ -235,10 +249,16 @@ export class Mixer {
     const volume = checkVolume("Mixer.play", options.volume ?? 1.0);
     const pitch = checkPitch("Mixer.play", options.pitch ?? 1.0);
     const pan = checkPan("Mixer.play", options.pan ?? 0.0);
+    // A track's length may be a guess: its loop goes to where the file ends.
     const frames =
-      what instanceof Sound ? what.frames : Math.round(what.duration * what.rate) as i64;
+      what instanceof Sound
+        ? what.frames
+        : what.exact ? Math.round(what.duration * what.rate) as i64 : END;
     const from = Math.round(checkFade("Mixer.play", options.from ?? 0.0) * what.rate) as i64;
     const loop = loopOf(options.loop ?? false, what.rate, frames);
+    if (what instanceof Track && options.loop === true) {
+      loop.to = END;
+    }
     const how: c.vsnd_how = {
       volume,
       pitch,
@@ -246,15 +266,15 @@ export class Mixer {
       x: where.x,
       y: where.y,
       z: where.z,
-      near,
-      far,
+      full: near,
+      gone: far,
       from,
       loop_from: loop.from,
       loop_to: loop.to,
       at: Math.round(Math.max(0.0, options.at ?? 0.0) * RATE) as i64,
       fade: checkFade("Mixer.play", options.fade ?? 0.0),
       placed: options.place === undefined ? 0 : 1,
-      group: options.group?.index ?? 0,
+      group: options.group?.numberIn(this.#mixer) ?? 0,
       paused: (options.paused ?? false) ? 1 : 0,
     };
     const id = what instanceof Sound ? this.#playSound(what, how) : this.#playTrack(what, how);
@@ -270,8 +290,24 @@ export class Mixer {
   /** A track's loop is its reader's: the voice sees one long sound. */
   #playTrack(track: Track, how: c.vsnd_how): i64 {
     // SAFETY: 1 or 2 channels, at a rate the reader checked.
-    const stream = unsafe { c.vsnd_stream_new(track.channels, track.rate) };
-    if (stream === null) {
+    const ring = unsafe { c.vsnd_stream_new(track.channels, track.rate) };
+    if (ring === null) {
+      return 0;
+    }
+    // From here on it goes by itself, also when the mixer is closed and playing throws.
+    const stream = new NativeHandle<c.vsnd_stream>(ring, (s) => {
+      // SAFETY: `ring` came from `vsnd_stream_new`; the handle lets go once. The voice has its own hold.
+      unsafe {
+        c.vsnd_stream_free(s);
+      }
+    });
+    // Begun in its middle it comes up in a moment, as a sound does: a jump into a wave is a click.
+    const fade = how.from > 0 ? Math.max(how.fade, 0.002) : how.fade;
+    const plain: c.vsnd_how = { ...how, from: 0, loop_from: 0, loop_to: 0, fade };
+    // SAFETY: the mixer is open, and the stream alive: we hold it.
+    const id = unsafe { c.vsnd_play(this.#mixer, null, stream, plain) };
+    if (id === 0) {
+      stream.dispose();
       return 0;
     }
     const course: Course = {
@@ -282,33 +318,26 @@ export class Mixer {
       from: how.loop_from,
       to: how.loop_to,
     };
-    // Begun in its middle it comes up in a moment, as a sound does: a jump into a wave is a click.
-    const fade = how.from > 0 ? Math.max(how.fade, 0.002) : how.fade;
-    const plain: c.vsnd_how = { ...how, from: 0, loop_from: 0, loop_to: 0, fade };
-    // SAFETY: the mixer is open, and the stream alive: we hold it.
-    const id = unsafe { c.vsnd_play(this.#mixer, null, stream, plain) };
-    if (id === 0) {
-      // SAFETY: nobody plays it, and our hold is the last.
-      unsafe {
-        c.vsnd_stream_free(stream);
-      }
-    } else if (this.#started) {
-      // Our hold is the task's now.
-      spawn(feedLive(course, stream));
-    } else {
-      this.#feeds.push(new Feed(course, stream));
+    const supply = new Supply(course, stream);
+    this.#forget();
+    this.#supplies.push(supply);
+    if (this.#started) {
+      supply.begin();
     }
     return id;
   }
 
   /** Ends everything it plays and leaves the device. Its voices and groups then do nothing. */
   close(): void {
-    this.#started = false;
-    for (const feed of this.#feeds) {
-      feed.close();
-    }
-    this.#feeds = [];
     this.#mixer.dispose();
+    // Those with a task of their own see that nobody hears them; the others have only us.
+    if (!this.#started) {
+      for (const supply of this.#supplies) {
+        supply.close();
+      }
+    }
+    this.#started = false;
+    this.#supplies = [];
   }
 
   /**
