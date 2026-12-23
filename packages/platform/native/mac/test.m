@@ -208,7 +208,9 @@ void vui_test_quit(void) {
   }
 }
 
-@interface VuiGhost : NSWindow
+@interface VuiGhost : NSWindow {
+  BOOL away; // in the Dock, as far as the program can tell
+}
 @end
 // The ghost that plays having the keyboard. AppKit gives it to no window while another app is active.
 static NSWindow *ghost_key;
@@ -243,6 +245,23 @@ static NSWindow *ghost_key;
     ghost_key = self;
     [self.delegate windowDidBecomeKey:n];
   }
+}
+- (BOOL)isMiniaturized { return away; }
+// Whether AppKit would bring it back by this alone is not relied on.
+- (void)orderFront:(id)sender {
+  if (!away) {
+    [super orderFront:sender];
+  }
+}
+- (void)miniaturize:(id)sender {
+  away = YES;
+  [self orderOut:nil];
+  [NSNotificationCenter.defaultCenter postNotificationName:NSWindowDidMiniaturizeNotification object:self];
+}
+- (void)deminiaturize:(id)sender {
+  away = NO;
+  [self orderFront:nil];
+  [NSNotificationCenter.defaultCenter postNotificationName:NSWindowDidDeminiaturizeNotification object:self];
 }
 - (void)close {
   if (ghost_key == self) {
@@ -334,10 +353,7 @@ Class vui_window_class(void) { return ghosts ? [VuiGhost class] : [NSWindow clas
 
 void vui_test_minimise(vui_window *w, int32_t on) {
   @autoreleasepool {
-    on ? [w->window orderOut:nil] : [w->window orderFront:nil];
-    NSNotificationName name =
-        on ? NSWindowDidMiniaturizeNotification : NSWindowDidDeminiaturizeNotification;
-    [NSNotificationCenter.defaultCenter postNotificationName:name object:w->window];
+    on ? [w->window miniaturize:nil] : [w->window deminiaturize:nil];
   }
 }
 

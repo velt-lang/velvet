@@ -71,7 +71,7 @@ enum {
   VUI_DROP = 30,
   // Somebody listens to what is in the window, a screen reader or another program: a: 1 from now on, 0 no longer. After
   // the 1 the program gives the whole tree (`vui_window_heard`), and from then on what changed, until the 0. A window that
-  // opens while somebody listens is told too. (PROPOSED: the integrator gives this number and the next.)
+  // opens while somebody listens is told too.
   VUI_HEARD = 31,
   // They ask for something, of a node that `can` it. a: a VUI_ASK_…; c, d: its id, the lower and the upper half.
   // STEP: b: 1 up, -1 down. SET_NUMBER: x. SET_TEXT: text. SCROLL: b: a VUI_EDIT_PAGE_UP, PAGE_DOWN, LEFT or RIGHT. NAMED: b: which
@@ -214,6 +214,9 @@ void vui_window_set_position(vui_window *w, double x, double y);
 // Shows it in front of the app's others, without the keyboard, or hides it.
 void vui_window_set_visible(vui_window *w, int32_t visible);
 int32_t vui_window_visible(vui_window *w);
+// To the Dock or the task bar, as by its own button; showing it brings it back. Nothing happens while it is hidden, nor
+// where the system has no such place or keeps a window in full screen where it is (macOS).
+void vui_window_minimise(vui_window *w);
 // Shows it, gives it the keyboard and brings the app forward; where an app may only ask for that, asks.
 void vui_window_focus(vui_window *w);
 // A hidden window goes there once it shows.
@@ -254,8 +257,10 @@ void vui_window_set_text_input(vui_window *w, int32_t on, double x, double y, do
                                double height, const char *text, int64_t start, int64_t from,
                                int64_t to);
 // What a screen reader hears of the window: what changed since the last call, in the format of native/common/heard.h.
-// Copied. The adapter keeps the tree and answers the system from it alone, on the first thread, also in the middle of a
-// turn: it never calls the program for it. Before the first call the window is empty. No effect while nobody listens.
+// Copied. The adapter keeps the tree and answers the system from it alone, also in the middle of a turn: it never calls the
+// program for it. The system may ask from other threads (UI Automation, D-Bus): whether the adapter has itself asked on
+// the first thread or guards its copy with a lock is its own affair, and what is an action goes by the queue (VUI_ASK) and
+// `vui_wake`. Before the first call the window is empty. No effect while nobody listens.
 void vui_window_heard(vui_window *w, const void *bytes, int64_t length);
 // Has it said, though it isn't in the tree. `urgent`: 1 at once, 0 when what is being said is over.
 void vui_window_announce(vui_window *w, const char *text, int32_t urgent);

@@ -255,8 +255,9 @@ Tasks 4 to 6 don't wait for core or for each other: the tree written by hand is 
 
 **Contracts, changed by the integrator only:**
 - **`vui.h` (E1), task 2:** `vui_window_heard(w, bytes, length)` for changed nodes and `vui_window_announce(w, text, urgent)`;
-  the events "somebody listens" and "an action", their numbers given by the integrator; `vui_test_reader`. All three adapters
-  are asked on the first thread, so actions need no lock; they wait in the queue of events for the turn.
+  the events "somebody listens" and "an action", their numbers given by the integrator; `vui_test_reader`. Each
+  adapter sees to its threads itself: it is asked on the first one, or guards its copy with a lock. Actions wait in the
+  queue of events for the turn.
 - **The element table and `IntrinsicElements` (E7), task 3:** the names of section 1. They live in `Says`, so an element that
   uses none pays nothing. `role` as a union may break apps that made up their own names.
 - **`Custom` (E7), task 8:** the one new method.

@@ -18,6 +18,7 @@ typedef struct vui_system {
   void (*close)(vui_window *w);
   void (*show)(vui_window *w, int visible);
   void (*focus)(vui_window *w); // after `show`
+  void (*minimise)(vui_window *w); // it is shown; it reports by `vui_told_minimised`. NULL: it can't
   void (*title)(vui_window *w);
   void (*size)(vui_window *w, double width, double height); // no smaller than the minimum
   void (*limits)(vui_window *w);                            // the minimum changed
