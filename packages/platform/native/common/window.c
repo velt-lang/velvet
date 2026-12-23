@@ -68,9 +68,8 @@ vui_window *vui_window_open(const char *title, double x, double y, double width,
   if (!w) return NULL;
   *w = (vui_window){.on = on, .title = copy(title), .cursor = "default", .scale = 1, .width = width,
                     .height = height, .title_bar = title_bar};
-  // The system may know better.
-  w->x = isnan(x) ? 0 : x;
-  w->y = isnan(y) ? 0 : y;
+  w->x = x;
+  w->y = y;
   vui_window **last = &vui_windows;
   while (*last) last = &(*last)->next;
   *last = w;
@@ -80,6 +79,9 @@ vui_window *vui_window_open(const char *title, double x, double y, double width,
     free(w);
     return NULL;
   }
+  // Where the system put it, or nowhere that it tells.
+  if (isnan(w->x)) w->x = 0;
+  if (isnan(w->y)) w->y = 0;
   push_size(w);
   vui_pads_greet(w);
   vui_wake(NULL);
