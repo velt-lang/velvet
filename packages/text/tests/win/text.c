@@ -173,6 +173,20 @@ int main(void) {
   // What an isolate holds doesn't say how a paragraph reads.
   static const uint16_t isolated[] = {0x2066, 'a', 0x2069, 0x5D0}, open[] = {0x2069, 'a', 0x5D0};
   check(vtext_reads_rtl(isolated, 4) && !vtext_reads_rtl(open, 3), "an isolate says how a paragraph reads");
+  // DirectWrite itself draws none this large. As much of it is ink as of a small one.
+  double share[2];
+  for (int i = 0; i < 2; i++) {
+    double size = i ? 1500 : 150;
+    vtext_image b = vtext_picture(vtext_face("", 400, 0), size, shape("&", (look){0}).glyph[0].glyph, 1, 0);
+    size_t n = (size_t)b.width * (size_t)b.height;
+    uint8_t *pixels = calloc(n + 1, 1);
+    vtext_pixels(vtext_face("", 400, 0), size, shape("&", (look){0}).glyph[0].glyph, 1, 0, b, pixels);
+    double ink = 0;
+    for (size_t k = 0; k < n; k++) ink += pixels[k];
+    share[i] = ink / 255 / size / size;
+    free(pixels);
+  }
+  check(share[0] > 0.1 && fabs(share[0] - share[1]) < 0.001, "a large glyph isn't as a small one");
   // Low, but too wide.
   check(vtext_picture(vtext_face("", 400, 0), 20000, shape("—", (look){0}).glyph[0].glyph, 1, 0).width == 0,
         "a picture is wider than there may be");
@@ -180,7 +194,7 @@ int main(void) {
   check_joined();
   check_ligatures();
   check_fallback();
-  static const double sizes[] = {0.7, 9, 16, 300};
+  static const double sizes[] = {0.7, 9, 16, 700};
   for (int i = 0; i < 4; i++) {
     check_picture("g", sizes[i], false);
     check_picture("🎉", sizes[i], true);

@@ -18,6 +18,21 @@ void vtext_glyphs_of(int32_t face, const uint32_t *characters, int32_t count, ui
 // goes and `*scale` how much larger it is to be. -1: no font has it.
 int32_t vtext_fallback(IDWriteTextAnalysisSource *source, int32_t from, int32_t *length, int32_t like, float *scale);
 
+// --- outline.c
+
+typedef struct {
+  float x0, y0, x1, y1;
+} vtext_edge;
+// Straight lines in pixels, y down; `lines` is to be freed.
+typedef struct {
+  vtext_edge *lines;
+  int32_t count, room;
+} vtext_outline;
+// The outline of `run` at `x`, `y`, and the pixels it touches: none when it is empty.
+vtext_outline vtext_outline_of(const DWRITE_GLYPH_RUN *run, float x, float y, RECT *box);
+// Its coverage in all of `image`, a byte a pixel.
+void vtext_outline_draw(const vtext_outline *outline, vtext_image image, uint8_t *into);
+
 // --- marks.c
 
 // The character at `i`, whose units are two when it is above U+FFFF.
