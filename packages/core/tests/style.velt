@@ -1,0 +1,321 @@
+// core: what a style's fields do to layout and paint, and the parts of a text that look different.
+
+import { elements, rgb, signal, Stage, Style } from "../src/lib";
+import { NONE } from "veltui-layout";
+import { sameStyle } from "../src/style";
+import { describe, expect, it } from "velt/test";
+import { fields, shadows, shapes } from "./styles";
+
+const LONG = "The quick brown fox jumps over the lazy dog and then goes home to sleep";
+const RED = rgb(0xff0000);
+const BLUE = rgb(0x0000ff);
+
+/** Is `a` within half a point of `b`? */
+function near(a: f64, b: f64): void {
+  expect(Math.abs(a - b) < 0.5 ? "near" : `${a}, not ${b}`).toBe("near");
+}
+
+/** The app's own first element. */
+function first(s: Stage): i32 {
+  const t = elements.tree;
+  return t.first[t.first[s.root]];
+}
+
+/** Where the children of a 100 by 100 box in this style are: `x,y,width,height` of each. */
+function placed(style: Style, children: Style[]): string {
+  const s = new Stage(100.0, 100.0, 1.0, () => (
+    <view style={{ width: 100.0, height: 100.0, ...style }}>
+      {children.map((c, i) => (
+        <view key={i} style={c} />
+      ))}
+    </view>
+  ));
+  s.frame();
+  const t = elements.tree;
+  const out: string[] = [];
+  // The list has a node of its own, without a box.
+  for (let c = t.first[t.first[first(s)]]; c !== NONE; c = t.next[c]) {
+    out.push([t.x[c], t.y[c], t.width[c], t.height[c]].join(","));
+  }
+  s.dispose();
+  return out.join(" ");
+}
+
+const SMALL: Style = { width: 40.0, height: 10.0 };
+
+describe("a style's layout", () => {
+  it("goes from the other end", () => {
+    expect(placed({ direction: "row-reverse" }, [SMALL, SMALL])).toBe("60,0,40,10 20,0,40,10");
+    expect(placed({ direction: "column-reverse" }, [SMALL, SMALL])).toBe("0,90,40,10 0,80,40,10");
+  });
+
+  it("wraps into lines, which have their own place and gap", () => {
+    const row: Style = { direction: "row", wrap: true, alignContent: "start" };
+    const three = [SMALL, SMALL, SMALL];
+    expect(placed(row, three)).toBe("0,0,40,10 40,0,40,10 0,10,40,10");
+    expect(placed({ ...row, gap: 4.0, rowGap: 6.0 }, three)).toBe(
+      "0,0,40,10 44,0,40,10 0,16,40,10",
+    );
+    expect(placed({ ...row, gap: 4.0, columnGap: 6.0 }, three)).toBe(
+      "0,0,40,10 46,0,40,10 0,14,40,10",
+    );
+    expect(placed({ ...row, alignContent: "end" }, three)).toBe(
+      "0,80,40,10 40,80,40,10 0,90,40,10",
+    );
+    expect(placed({ ...row, wrap: "reverse" }, three)).toBe("0,90,40,10 40,90,40,10 0,80,40,10");
+  });
+
+  it("has order, basis and aspect", () => {
+    expect(placed({}, [{ ...SMALL, order: 1 }, SMALL])).toBe("0,10,40,10 0,0,40,10");
+    expect(placed({ direction: "row" }, [{ basis: 30.0, height: 5.0 }])).toBe("0,0,30,5");
+    expect(placed({ direction: "row" }, [{ basis: "50%", width: 9.0, height: 5.0 }])).toBe(
+      "0,0,50,5",
+    );
+    expect(placed({ direction: "row" }, [{ basis: "content", width: 9.0, height: 5.0 }])).toBe(
+      "0,0,0,5",
+    );
+    expect(placed({ align: "start" }, [{ width: 60.0, aspect: 2.0 }])).toBe("0,0,60,30");
+  });
+
+  it("a side of a padding or margin wins over both and all sides", () => {
+    const child: Style = { width: 10.0, height: 10.0, marginLeft: 3.0, marginX: 5.0, margin: 7.0 };
+    const box: Style = { align: "start", padding: 1.0, paddingY: 2.0, paddingTop: 4.0 };
+    expect(placed(box, [child, child])).toBe("4,11,10,10 4,35,10,10");
+    const other: Style = { align: "end", justify: "end", paddingRight: 6.0, paddingBottom: 8.0 };
+    expect(placed(other, [{ ...SMALL, marginRight: 1.0, marginBottom: 2.0 }])).toBe("53,80,40,10");
+  });
+
+  it("an auto margin takes the room that is left", () => {
+    expect(placed({ direction: "row" }, [SMALL, { ...SMALL, marginLeft: "auto" }])).toBe(
+      "0,0,40,10 60,0,40,10",
+    );
+    expect(placed({}, [{ ...SMALL, margin: "auto" }])).toBe("30,45,40,10");
+    expect(placed({}, [{ ...SMALL, marginX: "auto", marginBottom: "auto" }])).toBe("30,0,40,10");
+  });
+
+  it("texts of two sizes stand on one line", () => {
+    const s = new Stage(300.0, 100.0, 1.0, () => (
+      <view style={{ direction: "row", align: "baseline" }}>
+        <text style={{ fontSize: 40.0 }}>Big</text>
+        <text style={{ fontSize: 10.0, padding: 3.0 }}>small</text>
+      </view>
+    ));
+    s.frame();
+    const t = elements.tree;
+    const big = t.first[first(s)];
+    const small = t.next[big];
+    const line = (id: i32, padding: f64) =>
+      t.y[id] + padding + elements.shaped(id, t.width[id] - 2.0 * padding).baseline;
+    expect(t.y[small]).toBeGreaterThan(10.0);
+    near(line(small, 3.0), line(big, 0.0));
+    s.dispose();
+  });
+});
+
+describe("a text", () => {
+  it("is laid out once for as long as nothing of it changes", () => {
+    const other = signal(0);
+    const align = signal<"start" | "center">("start");
+    const s = new Stage(200.0, 200.0, 1.0, () => (
+      <view style={{ background: other.value > 0.0 ? RED : BLUE }}>
+        <text style={{ textAlign: align.value }}>{LONG}</text>
+      </view>
+    ));
+    for (const a of ["start", "center"] as const) {
+      align.value = a;
+      s.frame();
+      const text = elements.tree.first[first(s)];
+      const width = elements.tree.width[text];
+      const before = elements.shaped(text, width);
+      expect(before.lines).toBeGreaterThan(1);
+      other.value += 1.0;
+      s.frame();
+      expect(elements.shaped(text, width) === before).toBe(true);
+    }
+    s.dispose();
+  });
+
+  it("is laid out again for a width at which its lines would be others", () => {
+    const s = new Stage(200.0, 200.0, 1.0, () => <text>{LONG}</text>);
+    s.frame();
+    const id = first(s);
+    const wide = elements.shaped(id, 200.0);
+    expect(elements.shaped(id, Math.ceil(wide.width)) === wide).toBe(true);
+    const narrow = elements.shaped(id, 100.0);
+    expect(narrow.lines).toBeGreaterThan(wide.lines);
+    expect(elements.shaped(id, 200.0).lines).toBe(wide.lines);
+    // Narrower than a word: not laid out again each time either.
+    const least = elements.shaped(id, 5.0);
+    expect(least.width).toBeGreaterThan(5.0);
+    expect(elements.shaped(id, 5.0) === least).toBe(true);
+    s.dispose();
+  });
+
+  it("stands where its alignment says, in the element's own width", () => {
+    const s = new Stage(200.0, 200.0, 1.0, () => (
+      <view>
+        <text>Hi</text>
+        <text style={{ textAlign: "center" }}>Hi</text>
+        <text style={{ textAlign: "right", paddingRight: 20.0 }}>Hi</text>
+        <text>שלום</text>
+      </view>
+    ));
+    s.frame();
+    const t = elements.tree;
+    const xs: f64[] = [];
+    for (let c = t.first[first(s)]; c !== NONE; c = t.next[c]) {
+      const l = elements.shaped(c, t.width[c] - t.style[c].paddingRight);
+      xs.push(l.rows[0].x, l.rows[0].x + l.rows[0].width);
+    }
+    expect(xs[0]).toBe(0.0);
+    near(xs[2] + xs[3], 200.0);
+    near(xs[5], 180.0);
+    near(xs[7], 200.0);
+    // Its lines would be the same in less room, but they lie elsewhere.
+    const hebrew = elements.shaped(t.last[first(s)], 100.0).rows[0];
+    near(hebrew.x + hebrew.width, 100.0);
+    s.dispose();
+  });
+
+  it("ends in a … at its last line, and may then be narrower than its words", () => {
+    const s = new Stage(120.0, 200.0, 1.0, () => (
+      <view style={{ direction: "row" }}>
+        <text style={{ maxLines: 2 }}>{LONG}</text>
+        <text style={{ maxLines: 1, textWrap: "nowrap" }}>{LONG}</text>
+      </view>
+    ));
+    s.frame();
+    const t = elements.tree;
+    const a = t.first[first(s)];
+    const b = t.next[a];
+    expect(t.x[b] + t.width[b]).toBeLessThanOrEqual(120.0);
+    for (const [id, lines] of [
+      [a, 2],
+      [b, 1],
+    ] as [i32, i32][]) {
+      const l = elements.shaped(id, t.width[id]);
+      expect([l.lines, l.truncated].join()).toBe([lines, true].join());
+    }
+    s.dispose();
+  });
+
+  it("inherits its letters, and a change of them measures it again", () => {
+    const styles: Style[] = [
+      {},
+      { letterSpacing: 2.0 },
+      { lineHeight: 3.0 },
+      { fontWeight: 900 },
+      { fontFamily: "monospace" },
+      { fontSize: 28.0 },
+    ];
+    const which = signal<i64>(0);
+    const s = new Stage(400.0, 200.0, 1.0, () => (
+      <view style={{ align: "start", ...styles[which.value] }}>
+        <text>wide words</text>
+      </view>
+    ));
+    const size = (n: i64): [f64, f64] => {
+      which.value = n;
+      s.frame();
+      const id = elements.tree.first[first(s)];
+      return [elements.tree.width[id], elements.tree.height[id]];
+    };
+    const [w, h] = size(0);
+    expect(size(1)[0]).toBeGreaterThan(w + 15.0);
+    near(size(2)[1], 42.0);
+    expect(size(3)[0]).toBeGreaterThan(w);
+    expect(size(4)[0]).toBeGreaterThan(w);
+    expect(size(5)[1]).toBeGreaterThan(h + 10.0);
+    expect(size(0).join()).toBe([w, h].join());
+    s.dispose();
+  });
+});
+
+describe("a text in a text", () => {
+  it("is a part of it, in its own letters and colour", () => {
+    const s = new Stage(400.0, 200.0, 1.0, () => (
+      <text style={{ color: BLUE }}>
+        one{" "}
+        <text style={{ fontSize: 30.0 }}>
+          two <text style={{ color: RED }}>three</text>
+        </text>{" "}
+        four
+      </text>
+    ));
+    s.frame();
+    const id = first(s);
+    expect(elements.text(id)).toBe("one two three four");
+    expect(elements.tree.first[id]).toBe(NONE);
+    expect(
+      elements
+        .colors(id)
+        .map((c) => (c === RED ? "red" : "blue"))
+        .join(),
+    ).toBe("blue,blue,red,blue");
+    // The third part has the size of the text it is in.
+    expect(elements.tree.height[id]).toBeGreaterThan(33.0);
+    const l = elements.shaped(id, 400.0);
+    const fonts = [0, 4, 8].map((i) => l.glyphs[i].font);
+    expect(fonts[1] === fonts[2] && fonts[0] !== fonts[1]).toBe(true);
+    s.dispose();
+  });
+
+  it("in another colour needs no layout, in other letters it does", () => {
+    const [color, size, word] = [signal(false), signal(14.0), signal("b")];
+    const s = new Stage(400.0, 200.0, 1.0, () => (
+      <text>
+        a{" "}
+        <text style={{ color: color.value ? BLUE : RED, fontSize: size.value }}>{word.value}</text>
+      </text>
+    ));
+    s.frame();
+    const id = first(s);
+    const before = elements.shaped(id, 400.0);
+    color.value = true;
+    s.update();
+    expect(elements.dirty).toBe(true);
+    s.frame();
+    expect(elements.shaped(id, 400.0) === before).toBe(true);
+    expect(elements.colors(id)[1] === BLUE).toBe(true);
+    size.value = 28.0;
+    s.frame();
+    expect(elements.tree.height[id]).toBeGreaterThan(before.height + 5.0);
+    word.value = "";
+    s.frame();
+    expect(elements.text(id)).toBe("a ");
+    expect(elements.colors(id).length).toBe(0);
+    s.dispose();
+  });
+
+  it("takes a style only", () => {
+    expect(
+      () => new Stage(400.0, 200.0, 1.0, () => (
+        <text>
+          a <text role="button">b</text>
+        </text>
+      )),
+    ).toThrow('not "role"');
+  });
+});
+
+describe("sameStyle", () => {
+  it("knows every field of a style", () => {
+    // Twice, so that the same object is never compared with itself.
+    const all = (): Style[] => [
+      {},
+      ...Object.values(fields()),
+      ...Object.values(shadows()),
+      ...shapes(),
+      { width: "1%" },
+    ];
+    const [styles, others] = [all(), all()];
+    expect(styles.length).toBeGreaterThan(98);
+    for (let i: i64 = 0; i < styles.length; i++) {
+      for (let j: i64 = 0; j < others.length; j++) {
+        if (sameStyle(styles[i], others[j]) !== (i === j)) {
+          throw new Error(`styles ${i} and ${j}`);
+        }
+      }
+    }
+  });
+});
