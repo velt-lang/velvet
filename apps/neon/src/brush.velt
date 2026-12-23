@@ -9,6 +9,7 @@ import {
   generateMips,
   Pass,
   Pipeline,
+  PipelineOptions,
   Texture,
   TextureUse,
 } from "velvet-gpu";
@@ -90,8 +91,51 @@ fn hue(h: f32) -> vec3f {
 const NOTHING = { r: 0.0, g: 0.0, b: 0.0, a: 0.0 };
 const USE: i32 = TextureUse.Target | TextureUse.Sampled;
 
-function blank(name: string, width: i32, height: i32, format: i32, mips: i32 = 0): Texture {
-  return Texture.make({ name, width, height, format, use: USE, mips });
+/** While `prepare` only asks which shaders are needed: those, and images of a pixel in place of the real ones. */
+let asked: { wgsl: string; options: PipelineOptions }[] | null = null;
+const small: Texture[] = [];
+
+/**
+ * Makes the shaders that `paint` paints with, aside and many at a time: on a first start they are what takes longest,
+ * and nothing else could go on meanwhile. `paint` is run once without painting; run it again afterwards.
+ * `done`: called as each is ready, with how many of how many are.
+ */
+export async function prepare(paint: () => void, done: (n: f64, of: f64) => void): Promise<void> {
+  asked = [];
+  paint();
+  const all = asked ?? [];
+  asked = null;
+  for (const t of small) {
+    t.dispose();
+  }
+  small.length = 0;
+  let ready = 0.0;
+  const count = all.length as f64;
+  await Promise.all(
+    all.map(async ({ wgsl, options }) => {
+      const _ = await Pipeline.renderAsync(wgsl, options);
+      ready += 1.0;
+      done(ready, count);
+    }),
+  );
+}
+
+/** Whether only the shader was wanted. */
+function onlyAsked(wgsl: string, options: PipelineOptions): bool {
+  if (asked === null) {
+    return false;
+  }
+  asked.push({ wgsl, options });
+  return true;
+}
+
+function blank(name: string, width: i32, height: i32, format: i32): Texture {
+  if (asked !== null) {
+    const t = Texture.make({ name, width: 1, height: 1, format, use: USE });
+    small.push(t);
+    return t;
+  }
+  return Texture.make({ name, width, height, format, use: USE, mips: 0 });
 }
 
 /** An image: \`fragment\` has a \`fn image(uv: vec2f) -> vec4f\`, linear light. */
@@ -105,7 +149,11 @@ export function image(
   const t = blank(name, width, height, format);
   const wgsl = `${LIB}${fragment}
 @fragment fn fs(in: V) -> @location(0) vec4f { return image(in.uv); }`;
-  const p = Pipeline.render(wgsl, { format, blend: Blend.None, name: `saltlight/${name}` });
+  const options: PipelineOptions = { format, blend: Blend.None, name: `saltlight/${name}` };
+  if (onlyAsked(wgsl, options)) {
+    return t;
+  }
+  const p = Pipeline.render(wgsl, options);
   const color = t.view({ mip: 0 });
   const pass = new Pass({ name: "saltlight/paint", color, clear: NOTHING });
   pass.pipeline(p);
@@ -149,12 +197,16 @@ struct Out { @location(0) color: vec4f, @location(1) bumps: vec4f, @location(2) 
 }`;
   const formats = [Format.Rgba8Srgb, Format.Rgba8, Format.Rgba8, Format.Rgba8Srgb];
   const all: Texture[] = glow === null ? [color, bumps, rough] : [color, bumps, rough, glow];
-  const p = Pipeline.render(wgsl, {
+  const options: PipelineOptions = {
     targets: all.map((_, i) => {
       return { format: formats[i], blend: Blend.None };
     }),
     name: `saltlight/${name}`,
-  });
+  };
+  if (onlyAsked(wgsl, options)) {
+    return { color, bumps, rough, glow };
+  }
+  const p = Pipeline.render(wgsl, options);
   const views = all.map((t) => t.view({ mip: 0 }));
   const pass = new Pass({
     name: "saltlight/paint",
@@ -211,12 +263,16 @@ const SIZE = vec2f(WIDTH, HEIGHT);
 export function shapes(name: string, width: i32, height: i32, marks: readonly f32[]): Texture {
   const t = blank(name, width, height, Format.Rgba8Srgb);
   const wgsl = SHAPES.replace("WIDTH", `${width}.0`).replace("HEIGHT", `${height}.0`);
-  const p = Pipeline.render(wgsl, {
+  const options: PipelineOptions = {
     format: Format.Rgba8Srgb,
     blend: Blend.Over,
     strip: true,
     name: `saltlight/${name}`,
-  });
+  };
+  if (onlyAsked(wgsl, options)) {
+    return t;
+  }
+  const p = Pipeline.render(wgsl, options);
   const buffer = new Buffer((marks.length as i64) * 4, BufferUse.Storage);
   buffer.write(marks);
   const b: Bindings = p.bind(0, [buffer]);
