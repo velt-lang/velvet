@@ -757,7 +757,10 @@ static WGPURenderPassEncoder none_CommandEncoderBeginRenderPass(WGPUCommandEncod
     if (d->depthStencilAttachment->view) p->depth = d->depthStencilAttachment->view->texture->format;
   }
   if (!p->colors && !d->depthStencilAttachment) spoil(e, "a pass that draws into nothing");
-  say(e, "pass %ux%u%s", p->width, p->height, name_of(d->label).text);
+  const WGPURenderPassDepthStencilAttachment *z = d->depthStencilAttachment;
+  int stencil = z && z->view && FORMAT(z->view->texture->format).stencil;
+  int dropped = z && z->depthStoreOp == WGPUStoreOp_Discard && (!stencil || z->stencilStoreOp == WGPUStoreOp_Discard);
+  say(e, "pass %ux%u%s%s", p->width, p->height, name_of(d->label).text, dropped ? ", depth dropped" : "");
   return p;
 }
 static void none_RenderPassEncoderSetPipeline(WGPURenderPassEncoder p, WGPURenderPipeline pipeline) {

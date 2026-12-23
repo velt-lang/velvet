@@ -80,6 +80,7 @@ typedef struct vgpu_pass_desc {
   double depth_value;
   int32_t clear_stencil; // of a depth texture that has one
   uint32_t stencil_value;
+  int32_t drop_depth;    // 1: nobody needs `depth`, or its stencil, after the pass
 } vgpu_pass_desc;
 
 typedef struct vgpu_pass_target {

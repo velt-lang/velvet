@@ -1491,12 +1491,13 @@ void vgpu_pass_begin_targets(const vgpu_pass_desc *p, const vgpu_pass_target *ta
         .resolveTarget = t->resolve ? t->resolve->target : NULL, .loadOp = t->clear ? WGPULoadOp_Clear : WGPULoadOp_Load,
         .storeOp = t->resolve && !t->keep ? WGPUStoreOp_Discard : WGPUStoreOp_Store, .clearValue = {t->r, t->g, t->b, t->a}};
   }
+  WGPUStoreOp after = p->drop_depth ? WGPUStoreOp_Discard : WGPUStoreOp_Store;
   WGPURenderPassDepthStencilAttachment depth = {
       .view = p->depth ? p->depth->target : NULL, .depthLoadOp = p->clear_depth ? WGPULoadOp_Clear : WGPULoadOp_Load,
-      .depthStoreOp = WGPUStoreOp_Store, .depthClearValue = (float)p->depth_value};
+      .depthStoreOp = after, .depthClearValue = (float)p->depth_value};
   if (p->depth && p->depth->format == VGPU_FORMAT_DEPTH24_STENCIL8) {
     depth.stencilLoadOp = p->clear_stencil ? WGPULoadOp_Clear : WGPULoadOp_Load;
-    depth.stencilStoreOp = WGPUStoreOp_Store;
+    depth.stencilStoreOp = after;
     depth.stencilClearValue = p->stencil_value;
   }
   WGPUStringView name = named();
