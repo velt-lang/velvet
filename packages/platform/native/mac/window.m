@@ -145,7 +145,6 @@ static const double LATE = 0.25;
   [press release];
   press = nil;
   [self mouse:e button:secondary down:0];
-  secondary = NO;
 }
 - (void)rightMouseDown:(NSEvent *)e { [self mouse:e button:1 down:1]; }
 - (void)rightMouseUp:(NSEvent *)e { [self mouse:e button:1 down:0]; }
