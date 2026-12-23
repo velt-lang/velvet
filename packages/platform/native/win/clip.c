@@ -28,7 +28,14 @@ static int put(void) {
 static void again(vui_window *w, int32_t n) {
   (void)w;
   if (!wanted || n / TRIES != round_) return;
-  if (!put() && n % TRIES + 1 < TRIES) vui_after(PAUSE / 1000.0, NULL, again, n + 1);
+  if (put()) return;
+  if (n % TRIES + 1 < TRIES) {
+    vui_after(PAUSE / 1000.0, NULL, again, n + 1);
+  } else {
+    // Given up: what is on the clipboard is another's, and stays so.
+    free(wanted);
+    wanted = NULL;
+  }
 }
 void vui_clip_set(const char *text) {
   // Lines end with \r\n there.
@@ -51,6 +58,7 @@ static int asking; // a thread is
 static DWORD WINAPI ask_thread(void *context) {
   (void)context;
   char *text = NULL;
+  DWORD change = GetClipboardSequenceNumber();
   for (int i = 0; i < TRIES; i++) {
     if (!OpenClipboard(NULL)) {
       Sleep(PAUSE);
@@ -62,16 +70,12 @@ static DWORD WINAPI ask_thread(void *context) {
       text = vui_narrow(s, (int)wcsnlen(s, GlobalSize(g) / sizeof *s));
       GlobalUnlock(g);
     }
+    change = GetClipboardSequenceNumber(); // after the owner gave it, which counts as a change
     CloseClipboard();
     break;
   }
-  PostMessageW(vui_hub, VUI_CLIP, 0, (LPARAM)text);
+  PostMessageW(vui_hub, VUI_CLIP, change, (LPARAM)text);
   return 0;
-}
-void vui_clip_told(char *text) {
-  asking = 0;
-  vui_told_clipboard(&vui_win, text);
-  free(text);
 }
 void vui_clip_ask(vui_window *w) {
   (void)w;
@@ -85,6 +89,13 @@ void vui_clip_ask(vui_window *w) {
   HANDLE t = CreateThread(NULL, 0, ask_thread, NULL, 0, NULL);
   asking = t != NULL;
   if (t) CloseHandle(t);
+}
+void vui_clip_told(char *text, DWORD change) {
+  asking = 0;
+  // Something else was copied since, maybe before the asking that is still open: that one wants the new.
+  if (wanted || change != GetClipboardSequenceNumber()) vui_clip_ask(NULL);
+  else vui_told_clipboard(&vui_win, text);
+  free(text);
 }
 
 int64_t vui_test_clipboard_changes(void) { return GetClipboardSequenceNumber(); }
