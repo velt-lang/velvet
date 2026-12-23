@@ -1,0 +1,216 @@
+// scene3d: the light that spreads around what is bright.
+
+import { describe, expect, it } from "velt/test";
+import { gpuMemory, waitForGpu } from "veltui-gpu";
+import { golden, Picture } from "veltui-golden";
+import {
+  BLACK,
+  Bloom,
+  BloomOptions,
+  Camera,
+  Color,
+  Geometry,
+  Light,
+  linear,
+  Material,
+  rgb,
+  ToneMap,
+  vec3,
+  World,
+} from "../src/lib";
+import { Canvas, pixel } from "./canvas";
+import { Random } from "./random";
+
+function eye(bloom?: BloomOptions): Camera {
+  const camera = new Camera({ height: 2.0, position: vec3(0.0, 0.0, 5.0), toneMap: ToneMap.None });
+  camera.bloom = bloom === undefined ? null : new Bloom(bloom);
+  return camera;
+}
+
+/** A square as wide as an eighth of the picture, of `hex`'s light, `glow` times. */
+function lamp(hex: i64, glow: f64 = 1.0): World {
+  const world = new World();
+  world.background = BLACK;
+  const material = new Material({ color: BLACK, emissive: rgb(hex), emissiveIntensity: glow });
+  world.add({ geometry: Geometry.plane(0.25, 0.25), material });
+  return world;
+}
+
+/** All of a picture's red light, in pixels of white. */
+function light(p: Picture): f64 {
+  let sum = 0.0;
+  for (let i = 0; i < p.pixels.length; i += 4) {
+    sum += linear((p.pixels[i] as f64) / 255.0);
+  }
+  return sum;
+}
+
+function red(p: Picture, x: i64, y: i64): f64 {
+  return linear((p.pixels[(y * p.width + x) * 4] as f64) / 255.0);
+}
+
+describe("bloom", () => {
+  it("adds as much light as it is told, on all sides alike", () => {
+    for (const samples of [1, 4] as i32[]) {
+      const canvas = new Canvas(256, 256, samples);
+      const world = lamp(0xff0000, 0.4);
+      const without = light(canvas.picture(world, eye()));
+      const p = canvas.picture(world, eye({ strength: 1.0, threshold: 0.0, spread: 0.5 }));
+      const more = light(p) / without;
+      expect(Math.abs(more - 2.0) < 0.1 ? "" : `${more} times the light`).toBe("");
+      for (const far of [18, 24, 40, 52] as i64[]) {
+        const all = [
+          red(p, 128 + far, 128),
+          red(p, 127 - far, 128),
+          red(p, 128, 128 + far),
+          red(p, 128, 127 - far),
+        ];
+        const [low, high] = [Math.min(...all), Math.max(...all)];
+        expect(high > 0.0 && high - low < 0.004 ? "" : `${far}: ${all.join()}`).toBe("");
+      }
+      expect(red(p, 146, 128) > red(p, 152, 128) && red(p, 152, 128) > red(p, 168, 128)).toBe(true);
+      expect(pixel(p, 146, 128).endsWith(",0,0,255")).toBe(true);
+    }
+  });
+
+  it("takes only what is over the threshold, after the exposure", () => {
+    const canvas = new Canvas(128);
+    const [world, camera] = [lamp(0xffffff, 0.8), eye({ strength: 1.0 })];
+    expect(pixel(canvas.picture(world, camera), 80, 64)).toBe("0,0,0,255");
+    camera.exposure = 4.0;
+    expect(red(canvas.picture(world, camera), 80, 64) > 0.01).toBe(true);
+    camera.exposure = 1.0;
+    camera.bloom = new Bloom({ strength: 1.0, threshold: 0.3 });
+    expect(red(canvas.picture(world, camera), 80, 64) > 0.01).toBe(true);
+    // None of it is none.
+    camera.bloom = new Bloom({ strength: 0.0, threshold: 0.0 });
+    const none = canvas.picture(world, camera).pixels;
+    expect(none.join() === canvas.picture(world, eye()).pixels.join()).toBe(true);
+  });
+
+  it("is as wide in a picture twice as large, and wider with more spread", () => {
+    const at = (size: i32, spread: f64): f64[] => {
+      const p = new Canvas(size).picture(lamp(0xffffff, 20.0), eye({ strength: 1.0, spread }));
+      const side = size as i64;
+      return [0.6, 0.66, 0.75].map((x) => red(p, ((side as f64) * x) as i64, side / 2));
+    };
+    const [small, large, wider] = [at(200, 0.6), at(400, 0.6), at(200, 0.95)];
+    for (let i = 0; i < 3; i++) {
+      const ratio = small[i] / large[i];
+      expect(ratio > 0.7 && ratio < 1.4 ? "" : `${i}: ${small[i]}, ${large[i]}`).toBe("");
+    }
+    expect(wider[2] > small[2] * 1.5).toBe(true);
+  });
+
+  it("shows before nothing, and over a background", () => {
+    const [canvas, world, camera] = [new Canvas(128), lamp(0xffffff, 9.0), eye({ strength: 1.0 })];
+    world.background = null;
+    const p = canvas.picture(world, camera);
+    const i = (64 * 128 + 80) * 4;
+    // As the UI takes it: no part is more than its cover.
+    expect(p.pixels[i] > 20 && p.pixels[i] <= p.pixels[i + 3] && p.pixels[i + 3] < 255).toBe(true);
+    world.background = rgb(0x0000ff);
+    const [r, , b, a] = canvas.picture(world, camera).pixels.slice(i, i + 4);
+    expect(r > 20 && b > 200 && a === 255).toBe(true);
+  });
+
+  it("works at any size, and gives its memory back when it is not used", () => {
+    for (const [w, h] of [
+      [1, 1],
+      [2, 1],
+      [3, 200],
+      [31, 33],
+      [64, 64],
+      [501, 77],
+    ] as [i32, i32][]) {
+      const canvas = new Canvas(w, h);
+      canvas.draw(lamp(0xffffff, 5.0), eye({ strength: 1.0 }));
+    }
+    const [canvas, world, plain] = [new Canvas(512), lamp(0xffffff, 5.0), eye()];
+    const held = () => {
+      canvas.draw(world, plain);
+      waitForGpu();
+      return gpuMemory();
+    };
+    const before = held();
+    canvas.draw(world, eye({ strength: 1.0 }));
+    // Twice half the size, 8 bytes a pixel, and their smaller ones.
+    const more = held() - before;
+    expect(more > 1300000 && more < 1600000 ? "" : `${more} bytes`).toBe("");
+    for (let i = 0; i < 70; i++) {
+      canvas.draw(world, plain);
+    }
+    expect(held() - before < 100000).toBe(true);
+  });
+});
+
+describe("a picture with bloom", () => {
+  it("of lanterns, signs and sparks at night", async () => {
+    const [random, world] = [new Random(8), new World()];
+    world.background = rgb(0x070a14);
+    const lit = (c: Color, k: f64) => {
+      return new Material({ color: BLACK, emissive: c, emissiveIntensity: k });
+    };
+    const floor = new Material({ color: rgb(0x55586a), roughness: 0.35 });
+    world.add({ geometry: Geometry.ground(60.0, 60.0), material: floor });
+    const wall = new Material({ color: rgb(0x4a4458), roughness: 0.9 });
+    world.add({
+      geometry: Geometry.box(16.0, 7.0, 0.5),
+      material: wall,
+      position: vec3(0.0, 3.5, -5.0),
+    });
+    const post = new Material({ color: rgb(0x22232b), roughness: 0.6 });
+    const warm = rgb(0xffb050);
+    for (let i: i64 = 0; i < 4; i++) {
+      const x = (i as f64) * 3.4 - 5.1;
+      const z = i % 2 === 0 ? -1.0 : -2.5;
+      world.add({
+        geometry: Geometry.cylinder(0.06, 2.4, 12),
+        material: post,
+        position: vec3(x, 1.2, z),
+      });
+      const at = vec3(x, 2.55, z);
+      world.add({ geometry: Geometry.sphere(0.2, 24), material: lit(warm, 7.0), position: at });
+      const light = Light.point({ color: warm, intensity: 9.0, range: 9.0 });
+      world.add({ light, position: at + vec3(0.0, 0.0, 0.3) });
+    }
+    // Two signs: a ring of tubes and three bars.
+    for (let k: i64 = 0; k < 20; k++) {
+      const a = (k as f64) / 10.0 * Math.PI;
+      const at = vec3(-2.6 + Math.cos(a) * 1.0, 4.7 + Math.sin(a) * 1.0, -4.6);
+      const o = world.add({
+        geometry: Geometry.box(0.07, 0.33, 0.07),
+        material: lit(rgb(0xff2a6a), 5.0),
+        position: at,
+      });
+      world.lookAt(o, at + vec3(0.0, 0.0, -1.0), vec3(-Math.sin(a), Math.cos(a), 0.0));
+    }
+    for (let k: i64 = 0; k < 3; k++) {
+      const position = vec3(2.6, 4.1 + (k as f64) * 0.55, -4.6);
+      const geometry = Geometry.box(2.4 - (k as f64) * 0.6, 0.09, 0.07);
+      world.add({ geometry, material: lit(rgb(0x30c8ff), 5.0), position });
+    }
+    const spark = new Material({
+      color: rgb(0xffd890),
+      emissive: rgb(0xffc060),
+      emissiveIntensity: 12.0,
+      additive: true,
+    });
+    for (let k = 0; k < 60; k++) {
+      const position = vec3(
+        random.number(-6.0, 6.0),
+        random.number(0.2, 4.0),
+        random.number(-4.0, 2.0),
+      );
+      world.add({
+        geometry: Geometry.sphere(random.number(0.01, 0.03), 8),
+        material: spark,
+        position,
+      });
+    }
+    const camera = new Camera({ position: vec3(0.0, 2.2, 7.5), lookAt: vec3(0.0, 2.5, -4.0) });
+    camera.bloom = new Bloom();
+    const p = new Canvas(640, 400).picture(world, camera);
+    expect(await golden("tests/golden/night.png", p)).toBe("");
+  });
+});
