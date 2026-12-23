@@ -153,6 +153,13 @@ A `Figure` is a model with an `Animator`, a `Character` and a `Ragdoll`, and cha
 | getting up | a clip for lying on the back or the front, faded in from how it lies | the clip ends |
 
 `figure.walk(way)`, `figure.hit(…)`, `figure.fall()`, `figure.rise()`, `figure.state`. The thresholds are options.
+**Clips for getting up** are still to be found: the library of the city's people has none (nor any of lying), only a crouch
+that could be the end of one. To be tried in this order:
+1. A library in the public domain (CC0), such as Quaternius' Universal Animation Library: look through its clips and check
+   which are in the free part. A clip of somebody falling dead, played backwards, may do for one of the two sides.
+2. A few poses of our own, with hands and feet held to the ground by calculation, ending in that crouch.
+Data that may not be used commercially or changed (such as LAFAN1, which has falls and getting up) is out.
+
 An **active** ragdoll, which steps to keep its balance and puts its hands out, is a later layer on the same drive. It is the
 hardest part, and nothing before it waits for it.
 
@@ -165,7 +172,8 @@ hardest part, and nothing before it waits for it.
 | 3 (b) `Pose` and layers | `Animator` through a `Pose`; `advance`, `show`; `LookAt` as the first layer | Same goldens as before; cost without layers within 2 % |
 | 4 (c) Joints | Rest, twist limits, drives, groups | A joint stays in its limits under load; a drive reaches its target; same steps, same result |
 | 5 Ragdoll (needs 3, 4) | Plan, limp, drive, hit | Falls from 200 random poses: no joint more than 3 degrees past its limits (the worst is printed), no part through the floor, all asleep within 10 s |
-| 6 Figure (needs 2, 5) | The states above | Pushed at every phase of a step: stands again, feet on the ground, no jump of a bone between two pictures |
+| 5b Clips for getting up | From the back and from the front, on our skeleton, with a licence that lets them be given on | Feet and hands stay on the ground; looked at from two sides |
+| 6 Figure (needs 2, 5, 5b) | The states above | Pushed at every phase of a step: stands again, feet on the ground, no jump of a bone between two pictures |
 | 7 City | People stumble when bumped into, fall when a car catches them, and get up | The owner plays it |
 | 8 Active | Balance, steps, hands | Stays up under pushes that task 6 falls from |
 
