@@ -54,6 +54,12 @@ void vui_clip_set(const char *text) {
   if (!put()) vui_after(PAUSE / 1000.0, NULL, again, round_ * TRIES);
 }
 
+// As UTF-8, from malloc; NULL: longer than a paste may be, which is looked at before anything is made of it.
+static char *pasted(const wchar_t *s, size_t room) {
+  size_t units = wcsnlen(s, room < VUI_PASTE_MOST + 1 ? room : VUI_PASTE_MOST + 1); // none makes less than a byte
+  if (WideCharToMultiByte(CP_UTF8, 0, s, (int)units, NULL, 0, NULL, NULL) > VUI_PASTE_MOST) return NULL;
+  return vui_narrow(s, (int)units);
+}
 static int asking; // a thread is
 static DWORD WINAPI ask_thread(void *context) {
   (void)context;
@@ -67,7 +73,7 @@ static DWORD WINAPI ask_thread(void *context) {
     HGLOBAL g = GetClipboardData(CF_UNICODETEXT);
     const wchar_t *s = g ? GlobalLock(g) : NULL;
     if (s) {
-      text = vui_narrow(s, (int)wcsnlen(s, GlobalSize(g) / sizeof *s));
+      text = pasted(s, GlobalSize(g) / sizeof *s);
       GlobalUnlock(g);
     }
     change = GetClipboardSequenceNumber(); // after the owner gave it, which counts as a change

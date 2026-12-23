@@ -350,6 +350,34 @@ static DWORD WINAPI holder(void *context) {
   SetEvent(holds);
   return 0;
 }
+// Puts `n` times `c` there, as another program would.
+static void copied(size_t n, wchar_t c) {
+  HGLOBAL g = GlobalAlloc(GMEM_MOVEABLE, (n + 1) * sizeof c);
+  wchar_t *s = GlobalLock(g);
+  for (size_t i = 0; i < n; i++) s[i] = c;
+  s[n] = 0;
+  GlobalUnlock(g);
+  HOLDS(OpenClipboard(vui_hub));
+  EmptyClipboard();
+  SetClipboardData(CF_UNICODETEXT, g);
+  CloseClipboard();
+}
+// What the thread that asks hands over: native/common refuses what is too long as well, but only once it is there.
+static WNDPROC hub_proc;
+static int64_t handed;
+static LRESULT CALLBACK watch(HWND h, UINT m, WPARAM wp, LPARAM lp) {
+  if (m == VUI_CLIP) handed = lp ? (int64_t)strlen((const char *)lp) : -1;
+  return CallWindowProcW(hub_proc, h, m, wp, lp);
+}
+static const struct {
+  size_t n;
+  wchar_t c;
+  int64_t comes;
+} LONG_ONES[] = {{VUI_PASTE_MOST, 'x', VUI_PASTE_MOST},
+                 {VUI_PASTE_MOST + 1, 'x', -1},
+                 {VUI_PASTE_MOST / 3, 0x20AC, VUI_PASTE_MOST / 3 * 3},
+                 {VUI_PASTE_MOST / 3 + 1, 0x20AC, -1}};
+static int one;
 static int step;
 static double began;
 static int64_t changes;
@@ -403,7 +431,20 @@ static void turn(void *context) {
     }
   } else if (step == 6 && strstr(told, "clipboard")) {
     HOLDS(!strcmp(told, "clipboard a\nb\n\xf0\x9f\x98\x80; "));
-    step = 3;
+    hub_proc = (WNDPROC)SetWindowLongPtrW(vui_hub, GWLP_WNDPROC, (LONG_PTR)watch);
+    copied(LONG_ONES[0].n, LONG_ONES[0].c);
+    vui_window_ask_clipboard(w);
+    step = 7;
+  } else if (step == 7 && strstr(told, "clipboard")) {
+    HOLDS(handed == LONG_ONES[one].comes);
+    HOLDS(!strcmp(told, "clipboard none; ") == (handed < 0));
+    if (++one < 4) {
+      copied(LONG_ONES[one].n, LONG_ONES[one].c);
+      vui_window_ask_clipboard(w);
+    } else {
+      SetWindowLongPtrW(vui_hub, GWLP_WNDPROC, (LONG_PTR)hub_proc);
+      step = 3;
+    }
   }
   if (step == 3) vui_stop();
 }
