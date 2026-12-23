@@ -1,0 +1,200 @@
+// physics (internal): `Vehicle`, a body on wheels that are springs and rays.
+
+import { Frame } from "./frame";
+import { Body } from "./handles";
+import { Quat } from "./quat";
+import { Met, Who } from "./query";
+import { DYNAMIC, NONE } from "./store";
+import { Vec3 } from "./vec3";
+import { Place, World } from "./world";
+
+export type WheelOptions = {
+  /** Where the wheel's middle is on the body when the spring is pressed together; it hangs down from there. */
+  position: Vec3;
+  radius: f64;
+  /** How far down it can hang, in metres. Default: 0.3. */
+  travel?: f64;
+  /** How often a second the body would swing on its springs, and how much that is damped. Default: 1.5, 0.6. */
+  frequency?: f64;
+  damping?: f64;
+  /** How much of the load on it the wheel can push along the ground. Default: 1. */
+  friction?: f64;
+  steers?: bool;
+  /** Whether the engine turns it. Default: yes. */
+  drives?: bool;
+};
+
+/** What a wheel does now. */
+export struct Wheel {
+  /** What it stands on, or null. */
+  readonly ground: Body | null;
+  /** How far it hangs down, how far it has rolled, in radians, and the newtons on it. */
+  readonly hangs: f64;
+  readonly rolled: f64;
+  readonly load: f64;
+}
+
+/**
+ * A car. It drives along its body's -z, up is y. Set `engine`, `brake` and `steering`, and call `update`
+ * before each step of the world:
+ *
+ *     const car = new Vehicle(world, body, [{ position: vec3(-0.8, -0.2, -1.4), radius: 0.35, steers: true }, …]);
+ *     car.engine = 4000.0;
+ *     car.update(dt);
+ *     world.step(dt);
+ */
+export class Vehicle {
+  readonly body: Body;
+  /** What the engine pushes with, in newtons, by all wheels it drives together; less than 0: backwards. */
+  engine: f64 = 0.0;
+  /** What the brakes hold with, in newtons, by all wheels together. */
+  brake: f64 = 0.0;
+  /** How far the wheels are turned, in radians, to the left. */
+  steering: f64 = 0.0;
+  /**
+   * How much a bend makes it lean: 1 as a real one with its weight up there would, and fall over; 0: not at
+   * all. Default: 0.3.
+   */
+  lean: f64 = 0.3;
+  #world: World;
+  #options: WheelOptions[];
+  #wheels: Wheel[] = [];
+  #drives: f64 = 0.0;
+
+  constructor(world: World, body: Body, wheels: readonly WheelOptions[]) {
+    if (world.store.kind[world.row(body)] !== DYNAMIC) {
+      throw new Error("a vehicle needs a dynamic body");
+    }
+    this.#world = world;
+    this.body = body;
+    this.#options = wheels.slice();
+    for (const w of wheels) {
+      const travel = w.travel ?? 0.3;
+      if (!(w.radius > 0.0 && travel > 0.0 && w.position.isFinite())) {
+        throw new RangeError("a wheel needs a radius and a travel over 0, and a place");
+      }
+      this.#drives += w.drives ?? true ? 1.0 : 0.0;
+      this.#wheels.push({ ground: null, hangs: travel, rolled: 0.0, load: 0.0 });
+    }
+  }
+
+  wheel(i: i64): Wheel {
+    return this.#wheels[i];
+  }
+
+  /** Where to draw wheel `i`, whose axle is x; `t` as for `World.between`. */
+  wheelPlace(i: i64, t: f64 = 1.0): Place {
+    const at = this.#world.between(this.body, t);
+    const [o, w] = [this.#options[i], this.#wheels[i]];
+    const down: Vec3 = { x: 0.0, y: -w.hangs, z: 0.0 };
+    const turned = Quat.fromAxisAngle({ x: 0.0, y: 1.0, z: 0.0 }, this.#angle(o));
+    const rolled = Quat.fromAxisAngle({ x: 1.0, y: 0.0, z: 0.0 }, -w.rolled);
+    return {
+      position: at.position + at.rotation.rotate(o.position + down),
+      rotation: at.rotation * turned * rolled,
+    };
+  }
+
+  #angle(o: WheelOptions): f64 {
+    return o.steers ?? false ? this.steering : 0.0;
+  }
+
+  /** How fast it drives forwards, in metres a second. */
+  get speed(): f64 {
+    const forward = this.#world.rotation(this.body).rotate({ x: 0.0, y: 0.0, z: -1.0 });
+    return this.#world.velocity(this.body).dot(forward);
+  }
+
+  /** Before each step of the world: pushes the body with what springs, engine, brakes and tyres give. */
+  update(dt: f64): void {
+    const world = this.#world;
+    const s = world.store;
+    const b = world.row(this.body);
+    if (!(dt > 0.0)) {
+      return;
+    }
+    if (s.slot[b] === NONE) {
+      if (this.engine === 0.0) {
+        return;
+      }
+      world.wake(this.body);
+    }
+    const f = Frame.of(s.origin(b), s.turn[b]);
+    const count = this.#options.length as f64;
+    // Every wheel does its part of what is to be done to the body as it is now.
+    const [velocity, spin] = [s.velocity[b], s.spin[b]];
+    const share = 1.0 / (s.light[b] * count);
+    for (let i: i64 = 0; i < (this.#options.length as i64); i++) {
+      const o = this.#options[i];
+      const travel = o.travel ?? 0.3;
+      const top = f.place(o.position);
+      const who: Who = {
+        mask: -1 as i32,
+        but: b,
+        nor: NONE,
+        triggers: false,
+        layers: this.#layers(b),
+      };
+      const met: Met = world.query.ray(s, top, -f.y, travel + o.radius, who);
+      const before = this.#wheels[i];
+      if (met.collider === NONE) {
+        this.#wheels[i] = { ...before, ground: null, hangs: travel, load: 0.0 };
+        continue;
+      }
+      const [n, point] = [met.touch.normal, met.touch.point];
+      const hangs = Math.max(met.touch.distance - o.radius, 0.0);
+      const ground = world.bodyAt(s.body[met.collider]);
+      const other = ground.index;
+      const seen =
+        velocity +
+        spin.cross(point - s.place[b]) -
+        s.velocity[other] -
+        s.spin[other].cross(point - s.place[other]);
+      const omega = 2.0 * Math.PI * (o.frequency ?? 1.5);
+      const spring = share * omega * omega * (travel - hangs);
+      const damper = -2.0 * (o.damping ?? 0.6) * share * omega * seen.dot(n);
+      const load = Math.max(spring + damper, 0.0);
+      this.#give(b, other, n * load, point);
+
+      // Along the ground: what the speed is there, and what gravity adds in the step to come.
+      const heading = this.#angle(o);
+      const forward = f.z * -Math.cos(heading) - f.x * Math.sin(heading);
+      const side = forward.cross(n).normalized();
+      const along = n.cross(side);
+      const slip = seen + world.gravity * (s.gravity[b] * dt);
+      const drive = o.drives ?? true ? this.engine / this.#drives : 0.0;
+      const [rolls, slides] = [slip.dot(along), slip.dot(side)];
+      const stop = Math.min(Math.abs(rolls) * share / dt, Math.max(this.brake, 0.0) / count);
+      let push = along * (drive - (rolls > 0.0 ? stop : -stop)) - side * (slides * share / dt);
+      const [most, asked] = [(o.friction ?? 1.0) * load, push.length()];
+      if (asked > most) {
+        push = push * (most / asked);
+      }
+      // Higher up than where the tyre is, a push leans the body less.
+      const height = f.y.dot(s.place[b] - point) * (1.0 - this.lean);
+      this.#give(b, other, along * push.dot(along), point + f.y * height);
+      this.#give(b, other, side * push.dot(side), point + f.y * height);
+      const rolled = (before.rolled + rolls * dt / o.radius) % (2.0 * Math.PI);
+      this.#wheels[i] = { ground, hangs, rolled, load };
+    }
+  }
+
+  /** The wheels stand on what the body would lie on. */
+  #layers(b: i32): i32 {
+    const s = this.#world.store;
+    return s.collider[b] === NONE ? 0 : s.layers[s.collider[b]];
+  }
+
+  /**
+   * As a force, which works all through the step like gravity, against which it holds the body. Not by
+   * `applyForce`: that would keep a parked car awake for ever.
+   */
+  #give(b: i32, other: i32, force: Vec3, at: Vec3): void {
+    const s = this.#world.store;
+    s.force[b] = s.force[b] + force;
+    s.torque[b] = s.torque[b] + (at - s.place[b]).cross(force);
+    if (s.kind[other] === DYNAMIC) {
+      this.#world.applyForce(this.#world.bodyAt(other), -force, at);
+    }
+  }
+}

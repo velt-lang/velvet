@@ -1,0 +1,226 @@
+// physics (internal): `Heights`, ground given by its height at the points of a grid.
+
+import { Box3, enters, inverseOf } from "./box3";
+import { bendsAway, rayTriangle, Surface, SurfaceHit, Triangle } from "./surface";
+import { Vec3 } from "./vec3";
+
+/** How far below its lowest point the ground still pushes things up. */
+const BELOW: f64 = 2.0;
+
+export type HeightFieldOptions = {
+  /** Points along x and along z, at least 2. */
+  columns: i64;
+  rows: i64;
+  /** Row by row: from the lowest x to the highest, then the next row, from the lowest z on. */
+  heights: readonly f32[];
+  /** How long it is along x and along z; its middle is at the origin. */
+  width: f64;
+  depth: f64;
+};
+
+export class Heights extends Surface {
+  readonly columns: i64;
+  readonly rows: i64;
+  readonly heights: f32[] = [];
+  /** The lowest x and z, and a cell's size. */
+  #x: f64;
+  #z: f64;
+  #dx: f64;
+  #dz: f64;
+  #bounds: Box3;
+  /** Two triangles a cell; for each which edges are real. */
+  #edges: u8[] = [];
+
+  constructor(o: HeightFieldOptions) {
+    super();
+    const { columns, rows, width, depth } = o;
+    if (!(columns >= 2 && rows >= 2) || (o.heights.length as i64) !== columns * rows) {
+      throw new RangeError(
+        "Shape.heightField: heights needs columns times rows numbers, at least 2 by 2",
+      );
+    }
+    if (!(width > 0.0 && width < 1.0e9 && depth > 0.0 && depth < 1.0e9)) {
+      throw new RangeError("Shape.heightField: width and depth must be lengths over 0");
+    }
+    this.columns = columns;
+    this.rows = rows;
+    this.#x = width * -0.5;
+    this.#z = depth * -0.5;
+    this.#dx = width / ((columns - 1) as f64);
+    this.#dz = depth / ((rows - 1) as f64);
+    let low = Infinity;
+    let high = -Infinity;
+    for (const y of o.heights) {
+      const h = y as f64;
+      if (!(Math.abs(h) < 1.0e9)) {
+        throw new RangeError("Shape.heightField: a height is not a number");
+      }
+      low = Math.min(low, h);
+      high = Math.max(high, h);
+      this.heights.push(y);
+    }
+    this.#bounds = {
+      min: { x: this.#x, y: low - BELOW, z: this.#z },
+      max: { x: -this.#x, y: high, z: -this.#z },
+    };
+    this.#findEdges();
+  }
+
+  #point(i: i64, j: i64): Vec3 {
+    return {
+      x: this.#x + (i as f64) * this.#dx,
+      y: this.heights[j * this.columns + i] as f64,
+      z: this.#z + (j as f64) * this.#dz,
+    };
+  }
+
+  #findEdges(): void {
+    const across = this.columns - 1;
+    const count = across * (this.rows - 1) * 2;
+    for (let t: i64 = 0; t < count; t++) {
+      this.#edges.push(0);
+    }
+    for (let t: i64 = 0; t < count; t++) {
+      const cell = t / 2;
+      const [i, j] = [cell % across, cell / across];
+      const lower = t % 2 === 0;
+      const own = this.triangle(t as i32);
+      // ab runs along x's low (high) side, bc is the diagonal, ca runs along z's low (high) side.
+      const ab = lower ? (i > 0 ? t - 1 : -1) : i + 1 < across ? t + 1 : -1;
+      const bc = lower ? t + 1 : t - 1;
+      const ca =
+        lower ? (j > 0 ? t - across * 2 + 1 : -1) : j + 2 < this.rows ? t + across * 2 - 1 : -1;
+      let edges = 0;
+      edges = this.#real(own.normal, own.a, ab, 2) ? edges | 1 : edges;
+      edges = this.#real(own.normal, own.b, bc, 0) ? edges | 2 : edges;
+      edges = this.#real(own.normal, own.a, ca, 1) ? edges | 4 : edges;
+      this.#edges[t] = edges as u8;
+    }
+  }
+
+  /** `corner`: which of `other`'s is not on the edge. */
+  #real(n: Vec3, at: Vec3, other: i64, corner: i32): bool {
+    if (other < 0) {
+      return true;
+    }
+    const t = this.triangle(other as i32);
+    return bendsAway(n, at, t.normal, corner === 0 ? t.a : corner === 1 ? t.b : t.c);
+  }
+
+  isGround(): bool {
+    return true;
+  }
+
+  bounds(): Box3 {
+    return this.#bounds;
+  }
+
+  source(t: i32): i32 {
+    return t;
+  }
+
+  triangle(t: i32): Triangle {
+    const across = this.columns - 1;
+    const cell = (t as i64) / 2;
+    const [i, j] = [cell % across, cell / across];
+    const lower = (t & 1) === 0;
+    const a = lower ? this.#point(i, j) : this.#point(i + 1, j + 1);
+    const b = lower ? this.#point(i, j + 1) : this.#point(i + 1, j);
+    const c = lower ? this.#point(i + 1, j) : this.#point(i, j + 1);
+    return { a, b, c, normal: (b - a).cross(c - a).normalized(), edges: this.#edges[t] as i32 };
+  }
+
+  /** The cell a distance from the lowest side is in, `cells` of them, each `size` long. */
+  #cell(from: f64, size: f64, cells: i64): i64 {
+    const at = Math.floor(from / size);
+    return at >= 0.0 ? Math.min(at, (cells - 1) as f64) as i64 : 0;
+  }
+
+  near(box: Box3, out: i32[]): void {
+    out.length = 0;
+    const b = this.#bounds;
+    if (!b.touches(box)) {
+      return;
+    }
+    const across = this.columns - 1;
+    const [i0, i1] = [
+      this.#cell(box.min.x - this.#x, this.#dx, across),
+      this.#cell(box.max.x - this.#x, this.#dx, across),
+    ];
+    const [j0, j1] = [
+      this.#cell(box.min.z - this.#z, this.#dz, this.rows - 1),
+      this.#cell(box.max.z - this.#z, this.#dz, this.rows - 1),
+    ];
+    for (let j = j0; j <= j1; j++) {
+      for (let i = i0; i <= i1; i++) {
+        const k = j * this.columns + i;
+        const [p, q] = [this.heights[k] as f64, this.heights[k + 1] as f64];
+        const [r, s] = [
+          this.heights[k + this.columns] as f64,
+          this.heights[k + this.columns + 1] as f64,
+        ];
+        const t = ((j * across + i) * 2) as i32;
+        const middle = Math.max(q, r);
+        if (Math.max(p, middle) >= box.min.y) {
+          out.push(t);
+        }
+        if (Math.max(s, middle) >= box.min.y) {
+          out.push(t + 1);
+        }
+      }
+    }
+  }
+
+  ray(o: Vec3, d: Vec3, most: f64, both: bool): SurfaceHit {
+    const none: SurfaceHit = { distance: most, triangle: -1 };
+    const inverse = inverseOf(d);
+    let t = enters(this.#bounds, o, inverse, most);
+    if (t === Infinity) {
+      return none;
+    }
+    const across = this.columns - 1;
+    let i = this.#cell(o.x + d.x * t - this.#x, this.#dx, across);
+    let j = this.#cell(o.z + d.z * t - this.#z, this.#dz, this.rows - 1);
+    // From cell to cell: the one the ray leaves first says which is next.
+    for (;;) {
+      const [x, z] = [this.#x + (i as f64) * this.#dx, this.#z + (j as f64) * this.#dz];
+      const tx = ((d.x > 0.0 ? x + this.#dx : x) - o.x) * inverse.x;
+      const tz = ((d.z > 0.0 ? z + this.#dz : z) - o.z) * inverse.z;
+      const out = Math.min(d.x === 0.0 ? Infinity : tx, d.z === 0.0 ? Infinity : tz, most);
+      const hit = this.#rayCell(o, d, i, j, Math.min(o.y + d.y * t, o.y + d.y * out), most, both);
+      if (hit.triangle >= 0) {
+        return hit;
+      }
+      if (out >= most) {
+        return none;
+      }
+      t = Math.max(t, out);
+      if (d.x !== 0.0 && tx <= out) {
+        i += d.x > 0.0 ? 1 : -1;
+      } else {
+        j += d.z > 0.0 ? 1 : -1;
+      }
+      if (i < 0 || i >= across || j < 0 || j >= this.rows - 1) {
+        return none;
+      }
+    }
+  }
+
+  /** `low`: the ray's lowest point over this cell. */
+  #rayCell(o: Vec3, d: Vec3, i: i64, j: i64, low: f64, most: f64, both: bool): SurfaceHit {
+    const none: SurfaceHit = { distance: most, triangle: -1 };
+    const [p, q] = [this.#point(i, j), this.#point(i + 1, j)];
+    const [r, s] = [this.#point(i, j + 1), this.#point(i + 1, j + 1)];
+    if (low > Math.max(p.y, q.y, r.y, s.y)) {
+      return none;
+    }
+    const first = rayTriangle(o, d, p, r, q, both);
+    const second = rayTriangle(o, d, s, q, r, both);
+    const at = Math.min(first, second);
+    if (at > most) {
+      return none;
+    }
+    const t = ((j * (this.columns - 1) + i) * 2) as i32;
+    return { distance: at, triangle: first <= second ? t : t + 1 };
+  }
+}

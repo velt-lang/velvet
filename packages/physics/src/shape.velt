@@ -1,0 +1,202 @@
+// physics (internal): `Shape`, what a body is made of.
+
+import { Box3 } from "./box3";
+import { Frame, Sym3 } from "./frame";
+import { HeightFieldOptions, Heights } from "./heights";
+import { Hull, Solid } from "./hull";
+import { Mesh } from "./mesh";
+import { Surface } from "./surface";
+import { Vec3, ZERO } from "./vec3";
+
+/** The kinds, the simple ones first: of two that meet, the one with the higher number is asked. */
+export const SPHERE: i32 = 0;
+export const CAPSULE: i32 = 1;
+export const BOX: i32 = 2;
+export const HULL: i32 = 3;
+export const SURFACE: i32 = 4;
+
+/** The least and the largest size, in metres. */
+const THIN: f64 = 1.0e-4;
+const LONG: f64 = 1.0e6;
+
+/**
+ * A shape to give to bodies, as many as you like; it can't change. All but meshes and height fields are around
+ * the origin. The sizes are those of scene3d's `Geometry`.
+ */
+export class Shape {
+  readonly kind: i32;
+  /** (The engine's own, like all below.) A box's half sizes; of a capsule half its line, in y. */
+  readonly half: Vec3;
+  /** How far the surface is around `points`' hull. */
+  readonly radius: f64;
+  /** The corners: a sphere's middle, a capsule's two ends. */
+  readonly points: Vec3[];
+  /** A box's or a hull's faces. */
+  readonly facets: Hull | null;
+  readonly surface: Surface | null;
+  /** With a density of 1. */
+  readonly solid: Solid;
+  /** The largest ball around its middle that fits in, and the smallest that it fits in. */
+  readonly inner: f64;
+  readonly outer: f64;
+
+  private constructor(
+    kind: i32,
+    half: Vec3,
+    radius: f64,
+    points: Vec3[],
+    facets: Hull | null,
+    surface: Surface | null,
+    solid: Solid,
+    inner: f64,
+  ) {
+    this.kind = kind;
+    this.half = half;
+    this.radius = radius;
+    this.facets = facets;
+    this.surface = surface;
+    this.solid = solid;
+    this.inner = inner;
+    let outer = 0.0;
+    for (const p of points) {
+      outer = Math.max(outer, p.distanceTo(solid.center) + radius);
+    }
+    this.outer = outer;
+    this.points = points;
+  }
+
+  static sphere(radius: f64 = 0.5): Shape {
+    const r = size("sphere", "radius", radius);
+    const volume = 4.0 / 3.0 * Math.PI * r * r * r;
+    const i = volume * 0.4 * r * r;
+    const solid: Solid = { volume, center: ZERO, inertia: Sym3.diagonal(i, i, i) };
+    return new Shape(SPHERE, ZERO, r, [ZERO], null, null, solid, r);
+  }
+
+  /** Around the y axis, `length` without the round ends. */
+  static capsule(radius: f64 = 0.5, length: f64 = 1.0): Shape {
+    const r = size("capsule", "radius", radius);
+    const h = size("capsule", "length", length) * 0.5;
+    const middle = Math.PI * r * r * h * 2.0;
+    const ball = 4.0 / 3.0 * Math.PI * r * r * r;
+    const around = middle * 0.5 * r * r + ball * 0.4 * r * r;
+    // The two half balls: each around its own middle, which lies 3/8 r from the flat side.
+    const across =
+      middle * (r * r / 4.0 + h * h / 3.0) + ball * (0.4 * r * r + h * h + 0.75 * h * r);
+    const solid: Solid = {
+      volume: middle + ball,
+      center: ZERO,
+      inertia: Sym3.diagonal(across, around, across),
+    };
+    const ends: Vec3[] = [
+      { x: 0.0, y: -h, z: 0.0 },
+      { x: 0.0, y: h, z: 0.0 },
+    ];
+    return new Shape(CAPSULE, { x: 0.0, y: h, z: 0.0 }, r, ends, null, null, solid, r);
+  }
+
+  static box(width: f64 = 1.0, height: f64 = 1.0, depth: f64 = 1.0): Shape {
+    const half: Vec3 = {
+      x: size("box", "width", width) * 0.5,
+      y: size("box", "height", height) * 0.5,
+      z: size("box", "depth", depth) * 0.5,
+    };
+    const hull = Hull.box(half);
+    const inner = Math.min(half.x, half.y, half.z);
+    return new Shape(BOX, half, 0.0, hull.points, hull, null, hull.solid(), inner);
+  }
+
+  /** The tight skin around `points`, 64 corners at most. Throws when they all lie in a plane. */
+  static hull(points: readonly Vec3[]): Shape {
+    for (const p of points) {
+      if (!p.isFinite() || p.largest() > LONG) {
+        throw new RangeError("Shape.hull: a point is not a place");
+      }
+    }
+    const hull = Hull.around(points);
+    if (hull === null) {
+      throw new RangeError("Shape.hull: the points have no volume between them");
+    }
+    const solid = hull.solid();
+    let inner = Infinity;
+    for (let f: i64 = 0; f < hull.faces; f++) {
+      inner = Math.min(inner, hull.offsets[f] - hull.normals[f].dot(solid.center));
+    }
+    if (!(solid.volume > 0.0 && inner > THIN * 0.1)) {
+      throw new RangeError("Shape.hull: the points have no volume between them");
+    }
+    return new Shape(HULL, ZERO, 0.0, hull.points, hull, null, solid, inner);
+  }
+
+  /** Around the y axis; a hull with `sides` sides. */
+  static cylinder(radius: f64 = 0.5, height: f64 = 1.0, sides: i64 = 16): Shape {
+    const r = size("cylinder", "radius", radius);
+    const h = size("cylinder", "height", height) * 0.5;
+    const n: i64 = sides < 3 ? 3 : sides > 32 ? 32 : sides;
+    const points: Vec3[] = [];
+    for (let i: i64 = 0; i < n; i++) {
+      const a = (i as f64) / (n as f64) * 2.0 * Math.PI;
+      points.push({ x: r * Math.cos(a), y: -h, z: r * Math.sin(a) });
+      points.push({ x: r * Math.cos(a), y: h, z: r * Math.sin(a) });
+    }
+    return Shape.hull(points);
+  }
+
+  /**
+   * Triangles that stand still: three numbers a corner, three corners a triangle, against the clock seen from
+   * the front. Things are kept out of the front and pass through from behind.
+   */
+  static mesh(positions: readonly f32[], indices: readonly u32[]): Shape {
+    return Shape.#still(new Mesh(positions, indices));
+  }
+
+  /** Ground that stands still, given by its height at the points of a grid. All below it is solid. */
+  static heightField(options: HeightFieldOptions): Shape {
+    return Shape.#still(new Heights(options));
+  }
+
+  static #still(surface: Surface): Shape {
+    const none: Solid = { volume: 0.0, center: ZERO, inertia: Sym3.none };
+    return new Shape(SURFACE, ZERO, 0.0, [], null, surface, none, 0.0);
+  }
+
+  /** The box along the world's axes around it when it is at `f`. */
+  bounds(f: Frame): Box3 {
+    const r = this.radius;
+    if (this.kind === SPHERE) {
+      const o = f.o;
+      return {
+        min: { x: o.x - r, y: o.y - r, z: o.z - r },
+        max: { x: o.x + r, y: o.y + r, z: o.z + r },
+      };
+    }
+    if (this.kind === HULL) {
+      let box = Box3.empty;
+      for (const p of this.points) {
+        box = box.with(f.place(p));
+      }
+      return box;
+    }
+    let h = this.half;
+    let o = f.o;
+    const s = this.surface;
+    if (s !== null) {
+      const b = s.bounds();
+      h = (b.max - b.min) * 0.5;
+      o = f.place(b.center());
+    }
+    const reach: Vec3 = {
+      x: Math.abs(f.x.x) * h.x + Math.abs(f.y.x) * h.y + Math.abs(f.z.x) * h.z + r,
+      y: Math.abs(f.x.y) * h.x + Math.abs(f.y.y) * h.y + Math.abs(f.z.y) * h.z + r,
+      z: Math.abs(f.x.z) * h.x + Math.abs(f.y.z) * h.y + Math.abs(f.z.z) * h.z + r,
+    };
+    return { min: o - reach, max: o + reach };
+  }
+}
+
+function size(shape: string, name: string, v: f64): f64 {
+  if (!(v >= THIN && v <= LONG)) {
+    throw new RangeError(`Shape.${shape}: ${name} is ${v}, not a length from 0.0001 to 1000000 m`);
+  }
+  return v;
+}
