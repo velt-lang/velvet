@@ -41,9 +41,12 @@ int32_t vgpu_os_presentable(void *handle, char *why, size_t size) {
   return 1;
 }
 
-// Nothing to set: wgpu waits a second at most for a frame of a swapchain.
+// Nothing to set: by its source wgpu waits a second at most for a frame of a swapchain, which nothing here can see.
 void vgpu_os_configured(void *handle) { (void)handle; }
-int32_t vgpu_test_gives_up(void *handle) { return handle != NULL; }
+int32_t vgpu_test_gives_up(void *handle) {
+  (void)handle;
+  return -1;
+}
 
 // Vulkan tells what a heap holds (VK_EXT_memory_budget), but wgpu-native gives nobody its device.
 int64_t vgpu_os_memory(void *metal) {
