@@ -5,6 +5,7 @@
 #include "win.h"
 
 #include <math.h>
+#include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -65,8 +66,8 @@ typedef struct {
   stretch *scripts;
   int32_t count, room;
 } talk;
-static talk *of_source(IDWriteTextAnalysisSource *s) { return CONTAINING_RECORD(s, talk, asked); }
-static talk *of_sink(IDWriteTextAnalysisSink *s) { return CONTAINING_RECORD(s, talk, told); }
+static talk *of_source(IDWriteTextAnalysisSource *s) { return (talk *)((char *)s - offsetof(talk, asked)); }
+static talk *of_sink(IDWriteTextAnalysisSink *s) { return (talk *)((char *)s - offsetof(talk, told)); }
 
 static HRESULT WINAPI source_query(IDWriteTextAnalysisSource *s, REFIID id, void **out) {
   bool known = IsEqualGUID(id, &IID_IUnknown) || IsEqualGUID(id, &IID_IDWriteTextAnalysisSource);
@@ -265,7 +266,10 @@ static void shape(const vtext_text *t, const paragraph *p, piece *q) {
   const DWRITE_TYPOGRAPHIC_FEATURES *sets = &set;
   UINT32 ranges = run->spacing != 0;
   IDWriteFontFace *font = (IDWriteFontFace *)vtext_font_at(q->face);
-  BOOL rtl = q->level & 1;
+  bool rtl = q->level & 1;
+  // The parts of a picture lie as they do from left to right, whichever way the text goes: the font knows no other.
+  bool picture = rtl && IDWriteFontFace5_IsColorFont(vtext_font_at(q->face));
+  BOOL turned = rtl && !picture;
 
   UINT16 *map = malloc(n * sizeof *map), *glyphs = NULL;
   DWRITE_SHAPING_TEXT_PROPERTIES *of_text = malloc(n * sizeof *of_text);
@@ -274,7 +278,7 @@ static void shape(const vtext_text *t, const paragraph *p, piece *q) {
   for (;; room *= 2) {
     glyphs = realloc(glyphs, room * sizeof *glyphs);
     of_glyphs = realloc(of_glyphs, room * sizeof *of_glyphs);
-    done = IDWriteTextAnalyzer_GetGlyphs(analyzer(), text, n, font, FALSE, rtl, &q->script, t->language, NULL,
+    done = IDWriteTextAnalyzer_GetGlyphs(analyzer(), text, n, font, FALSE, turned, &q->script, t->language, NULL,
                                          ranges ? &sets : NULL, ranges ? &n : NULL, ranges, room, map, of_text, glyphs,
                                          of_glyphs, &count);
     if (done != E_NOT_SUFFICIENT_BUFFER || room > 65535) break;
@@ -283,7 +287,7 @@ static void shape(const vtext_text *t, const paragraph *p, piece *q) {
   DWRITE_GLYPH_OFFSET *offsets = calloc(room, sizeof *offsets);
   if (SUCCEEDED(done))
     done = IDWriteTextAnalyzer_GetGlyphPlacements(analyzer(), text, map, of_text, n, glyphs, of_glyphs, count, font,
-                                                  q->size, FALSE, rtl, &q->script, t->language, ranges ? &sets : NULL,
+                                                  q->size, FALSE, turned, &q->script, t->language, ranges ? &sets : NULL,
                                                   ranges ? &n : NULL, ranges, advances, offsets);
   if (FAILED(done)) count = 0;
 
@@ -301,15 +305,16 @@ static void shape(const vtext_text *t, const paragraph *p, piece *q) {
     if (from >= to) continue;
     bool holds = (before && i == 0) || (after && end == n);
     int32_t begin = kept;
-    for (UINT32 g = map[i]; g < last; g++) {
+    for (UINT32 k = map[i]; k < last; k++) {
+      UINT32 g = picture ? map[i] + last - 1 - k : k;
       if (holds && glyphs[g] == joining && advances[g] == 0 && last - map[i] > 1) continue;
       q->glyphs[kept++] = (vtext_shaped){.face = q->face,
                                          .size = q->size,
                                          .glyph = glyphs[g],
                                          .cluster = p->start + q->start + from,
                                          .advance = advances[g],
-                                         .dx = rtl ? -offsets[g].advanceOffset : offsets[g].advanceOffset,
-                                         .dy = offsets[g].ascenderOffset == 0 ? 0 : -offsets[g].ascenderOffset};
+                                         .dx = turned ? 0 - offsets[g].advanceOffset : offsets[g].advanceOffset,
+                                         .dy = 0 - offsets[g].ascenderOffset};
     }
     for (int32_t k = from; k < to; k++) q->first[k] = begin;
     // On the right of the letter, and not where it joins its neighbour there.
