@@ -14,7 +14,8 @@ enum {
   HEARD_IS_GONE = 1 << 1,     // it is there for this call yet, and then no more
   // Its label or description, or the text in it that names it. Whom that labels besides (`labelledBy`) isn't told.
   HEARD_NEW_NAME = 1 << 2,
-  HEARD_NEW_VALUE = 1 << 3,   // also whether it is checked, a text's text, and a field's, which its paragraphs have
+  HEARD_NEW_VALUE = 1 << 3,   // also whether it is checked, a text's text, a field's, which its paragraphs have, and what
+                              // a combobox shows (heard_shows)
   HEARD_NEW_EXPANDED = 1 << 4,
   HEARD_NEW_SELECTED = 1 << 5,
   HEARD_NEW_CHILDREN = 1 << 6,
@@ -81,6 +82,10 @@ char *heard_text_in(const heard_tree *t, int64_t id, heard_range r);
 double *heard_range_boxes(const heard_tree *t, int64_t id, heard_range r, uint32_t *many);
 // The letter nearest to there: where it begins.
 long heard_letter_at(const heard_tree *t, int64_t id, double x, double y);
+
+// What a combobox shows that one can't write in: what its value is said as, or else the text in it. NULL: nothing, or it is no
+// combobox. It lives until the next update. (One that can be written in has its text as a field: `heard_field`.)
+const char *heard_shows(const heard_tree *t, int64_t id);
 
 // Where it is, x, y, width and height in points from the window's corner.
 void heard_box(const heard_tree *t, int64_t id, double box[4]);

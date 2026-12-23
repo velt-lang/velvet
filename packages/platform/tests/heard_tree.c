@@ -331,6 +331,35 @@ static void renames(void) {
   free(name);
   heard_close(t, NULL, NULL);
 }
+// A combobox that shows the text in it; from round 2 on what its value is said as, whatever that text is.
+static void shows(void) {
+  heard_tree *t = heard_open();
+  static bytes b;
+  for (int round = 0; round < 4; round++) {
+    begin(&b);
+    one(&b, 3, HEARD_ROLE_text, 0, round == 0 ? "Plum" : round == 3 ? "Fig" : "Pear", NULL, 0);
+    if (round == 0) one(&b, 2, HEARD_ROLE_combobox, 0, NULL, (int64_t[]){3}, 1);
+    if (round == 0) one(&b, 1, HEARD_ROLE_group, 0, NULL, (int64_t[]){2}, 1);
+    if (round == 2) {
+      size_t start = b.length;
+      heard_node n = {.id = 2, .role = HEARD_ROLE_combobox, .parts = HEARD_VALUE_TEXT | HEARD_CHILDREN};
+      put(&b, &n, sizeof n);
+      put_text(&b, "a pear");
+      put(&b, (uint32_t[]){1, 0}, 8), put(&b, (int64_t[]){3}, 8);
+      n.size = (uint32_t)(b.length - start);
+      memcpy(b.all + start, &n, sizeof n);
+    }
+    finish(&b, round == 0 ? 3 : round == 2 ? 2 : 1, 1, 0);
+    memset(of, 0, sizeof of);
+    check(heard_take(t, b.all, b.length, changed, NULL, NULL), "a combobox is taken", 0);
+    const char *now = heard_shows(t, 2);
+    check(now && !strcmp(now, round == 0 ? "Plum" : round == 1 ? "Pear" : "a pear"), "what a combobox shows", 0);
+    if (round == 1) check(of[2] == HEARD_NEW_VALUE && of[3] == HEARD_NEW_VALUE, "its text is its value", 0);
+    if (round == 3) check(!of[2] && of[3] == HEARD_NEW_VALUE, "not when the value has words of its own", 0);
+  }
+  check(!heard_shows(t, 3) && !heard_shows(t, 1) && !heard_shows(t, 9), "nothing else shows anything", 0);
+  heard_close(t, NULL, NULL);
+}
 // A window with a log, a notice and one that is busy.
 static void speaks(void) {
   enum { WINDOW = 1, LOG, STATUS, FIRST, SAVED, SECOND, WARNING, DEEP };
@@ -406,5 +435,6 @@ int main(void) {
   selects();
   renames();
   reads();
+  shows();
   speaks();
 }
