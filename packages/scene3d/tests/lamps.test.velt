@@ -16,7 +16,7 @@ import {
   Vec3,
   World,
 } from "../src/lib";
-import { CELLS, COLUMNS, Lamps, lightEverywhereForTest, ROWS, Sight, SLICES } from "../src/lamps";
+import { COLUMNS, Lamps, lightEverywhereForTest, ROWS, Sight, SLICES } from "../src/lamps";
 import { golden, Picture } from "velvet-golden";
 import { Canvas } from "./canvas";
 import { Random } from "./random";
@@ -31,20 +31,29 @@ function lightsAt(lamps: Lamps, s: Sight, p: Vec3): u32[] | null {
   if (z < s.near || Math.abs(x) >= 1.0 || Math.abs(y) >= 1.0) {
     return null;
   }
-  // As the shader does it (`cell_of`).
+  // As the shader does it (`lights_near`, `next_light`).
   const along = (s.perspective ? Math.log2(z) : z) * lamps.slope + lamps.start;
   const slice = Math.floor(Math.min(Math.max(along, 0.0), (SLICES - 1) as f64)) as i64;
   const column = Math.floor((x * 0.5 + 0.5) * (COLUMNS as f64)) as i64;
   const row = Math.floor((0.5 - y * 0.5) * (ROWS as f64)) as i64;
-  const cell = (slice * ROWS + row) * COLUMNS + column;
-  const d = lamps.data;
-  return [
-    ...d.slice(CELLS + 1, CELLS + 1 + lamps.common),
-    ...(lamps.some ? d.slice(d[cell] as i64, d[cell + 1] as i64) : []),
-  ];
+  return numbers(lamps, slice, SLICES + row * COLUMNS + column);
 }
 
-describe("the lamps of a cell", () => {
+/** The lights whose bits two parts of the table share, from the lowest number on. */
+function numbers(lamps: Lamps, a: i64, b: i64): u32[] {
+  const [found, { data, words }]: [u32[], Lamps] = [[], lamps];
+  for (let w: i64 = 0; w < words; w++) {
+    const bits = data[a * words + w] & data[b * words + w];
+    for (let k: u32 = 0; k < 32; k++) {
+      if (((bits >> k) & 1) === 1) {
+        found.push((w as u32) * 32 + k);
+      }
+    }
+  }
+  return found;
+}
+
+describe("the lamps of a tile and a slice", () => {
   it("are all that reach it, and most of them do", () => {
     const random = new Random(7);
     const [lamps, counts]: [Lamps, i64[]] = [new Lamps(), [0, 0, 0, 0]];
@@ -103,18 +112,124 @@ describe("the lamps of a cell", () => {
             counts[3] += list.includes(l as u32) ? 0 : 1;
           }
         }
-        // In the order of the world, those for all first.
-        const own = list.slice(lamps.common);
-        expect(own.join(",")).toBe(own.toSorted((a, b) => a < b ? -1 : 1).join(","));
       }
     }
     expect(counts[0] > 3000 && counts[2] > 1000 ? "" : counts.join(" ")).toBe("");
     expect(counts[3]).toBe(0);
-    // Not many that don't reach the place: 2.5 are looked at for each that does (with 24 slices 2.7).
-    expect(counts[1] * 10 < counts[2] * 26 ? "few" : counts.join(" ")).toBe("few");
+    // Not many that don't reach the place: 2.7 are looked at for each that does.
+    expect(counts[1] * 10 < counts[2] * 28 ? "few" : counts.join(" ")).toBe("few");
   });
 
-  it("are cut finer where lamps end, not close before the camera", () => {
+  it("are in the last tile that they reach, on each side, and in none beyond", () => {
+    const lamps = new Lamps();
+    const sight: Sight = {
+      eye: vec3(0.0, 0.0, 0.0),
+      turn: Quat.none,
+      wide: 1.0,
+      high: 1.0,
+      near: 0.1,
+      perspective: true,
+    };
+    // How far beside a lamp that reaches a metre is, 5 metres ahead, when it is seen as far as `edge` metres for each.
+    const besideFor = (edge: f64): f64 => {
+      let [low, high] = [0.0, 5.0];
+      for (let i: i64 = 0; i < 60; i++) {
+        const x = (low + high) * 0.5;
+        const seen = Math.tan(Math.atan2(x, 5.0) + Math.asin(1.0 / Math.hypot(x, 5.0)));
+        [low, high] = seen < edge ? [x, high] : [low, x];
+      }
+      return low;
+    };
+    // Half of the way from the middle to an edge of the picture a tile ends. This many tiles past that:
+    const beyond = (side: i64, past: f64): bool => {
+      const many = side < 2 ? COLUMNS : ROWS;
+      const off = besideFor(0.5 + past * 2.0 / (many as f64)) * (side % 2 === 0 ? 1.0 : -1.0);
+      const data: f32[] = [];
+      const at = side < 2 ? vec3(off, 0.0, -5.0) : vec3(0.0, off, -5.0);
+      Light.point({ range: 1.0 }).write(data, at, vec3(0.0, 1.0, 0.0));
+      lamps.fill(data, sight);
+      const [column, row]: [i64, i64] = [
+        side === 0 ? COLUMNS / 4 * 3 : side === 1 ? COLUMNS / 4 - 1 : COLUMNS / 2,
+        side === 2 ? ROWS / 4 - 1 : side === 3 ? ROWS / 4 * 3 : ROWS / 2,
+      ];
+      return lamps.data[SLICES + row * COLUMNS + column] === 1;
+    };
+    const names = ["right", "left", "top", "bottom"];
+    const said = names.map((name, i) => {
+      const side = i as i64;
+      return `${name} ${beyond(side, 0.001)} ${beyond(side, -0.02)}`;
+    });
+    expect(said.join()).toBe("right true false,left true false,top true false,bottom true false");
+  });
+
+  it("are in the first and the last slice that they reach, and in none beyond", () => {
+    const lamps = new Lamps();
+    const sight: Sight = {
+      eye: vec3(0.0, 0.0, 0.0),
+      turn: Quat.none,
+      wide: 1.0,
+      high: 1.0,
+      near: 0.1,
+      perspective: true,
+    };
+    // The first two say where the slices are; the third reaches a metre to each side of `z`.
+    const fill = (z: f64) => {
+      const data: f32[] = [];
+      for (const ahead of [2.0, 99.0, z]) {
+        const at = vec3(0.0, 0.0, -ahead);
+        Light.point({ range: 1.0 }).write(data, at, vec3(0.0, 1.0, 0.0));
+      }
+      lamps.fill(data, sight);
+    };
+    const has = (slice: i64) => (lamps.data[slice] & 4) === 4;
+    fill(50.0);
+    const depth = (slice: f64) => 2.0 ** ((slice - lamps.start) / lamps.slope);
+    // It begins a little before a slice's front, or a little behind it.
+    fill(depth(59.999) + 1.0);
+    expect(`${has(58)} ${has(59)} ${has(60)}`).toBe("false true true");
+    fill(depth(60.02) + 1.0);
+    expect(`${has(59)} ${has(60)}`).toBe("false true");
+    // It ends a little behind a slice's front, or a little before it.
+    fill(depth(60.001) - 1.0);
+    expect(`${has(59)} ${has(60)} ${has(61)}`).toBe("true true false");
+    fill(depth(59.98) - 1.0);
+    expect(`${has(59)} ${has(60)}`).toBe("true false");
+  });
+
+  it("have a larger table from the 33rd on, and keep it when they go", () => {
+    const lamps = new Lamps();
+    const sight: Sight = {
+      eye: vec3(0.0, 0.0, 5.0),
+      turn: Quat.none,
+      wide: 1.0,
+      high: 1.0,
+      near: 0.1,
+      perspective: true,
+    };
+    const one = lamps.buffer.size;
+    /** Whether the buffer is another one then, how large it is, and whether all are found, each in its own number. */
+    const fill = (count: i64): string => {
+      const data: f32[] = [];
+      for (let i: i64 = 0; i < count; i++) {
+        Light.point({ range: 1.0 }).write(data, vec3(0.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0));
+      }
+      const other = lamps.fill(data, sight);
+      const found = lightsAt(lamps, sight, vec3(0.0, 0.0, 0.0)) ?? [];
+      const all =
+        (found.length as i64) === count && found.every((n, i) => (n as i64) === (i as i64));
+      return `${other} ${lamps.buffer.size / one} ${all}`;
+    };
+    expect(fill(32)).toBe("false 1 true");
+    expect(fill(33)).toBe("true 2 true");
+    // With room for more: not another one for each number.
+    expect(fill(65)).toBe("true 4 true");
+    expect(fill(128)).toBe("false 4 true");
+    expect(fill(33)).toBe("false 4 true");
+    expect(fill(1)).toBe("false 4 true");
+    expect(fill(300)).toBe("true 16 true");
+  });
+
+  it("are cut into slices from the first lamp's front to the last one's back", () => {
     const lamps = new Lamps();
     const sight: Sight = {
       eye: vec3(0.0, 0.0, 0.0),
@@ -124,21 +239,19 @@ describe("the lamps of a cell", () => {
       near: 0.01,
       perspective: true,
     };
+    const slice = (z: f64) => (Math.log2(z) * lamps.slope + lamps.start).toFixed(2);
     const data: f32[] = [];
-    // Around the camera and far away; one reaches 2 metres, one 8: 4 in the middle.
-    for (const [range, z] of [[2.0, 1.0], [8.0, 40.0]]) {
-      Light.point({ range }).write(data, vec3(0.0, 0.0, -z), vec3(0.0, 1.0, 0.0));
-    }
-    // Twice: what the last picture's lamps reached is forgotten.
+    Light.point({ range: 2.0 }).write(data, vec3(0.0, 0.0, -4.0), vec3(0.0, 1.0, 0.0));
+    Light.point({ range: 8.0 }).write(data, vec3(0.0, 0.0, -40.0), vec3(0.0, 1.0, 0.0));
     lamps.fill(data, sight);
+    expect(`${slice(2.0)} ${slice(48.0)}`).toBe(`1.00 ${SLICES}.00`);
+    // One around the camera: not finer than a thousandth of the way.
+    Light.point({ range: 2.0 }).write(data, vec3(0.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0));
     lamps.fill(data, sight);
-    const slice = (z: f64) => Math.log2(z) * lamps.slope + lamps.start;
-    // The first ends at a quarter of 4 metres, the last where the last lamp does.
-    expect(slice(1.0).toFixed(2)).toBe("1.00");
-    expect(slice(48.0).toFixed(2)).toBe(`${SLICES}.00`);
+    expect(`${slice(0.048)} ${slice(48.0)}`).toBe(`1.00 ${SLICES}.00`);
   });
 
-  it("take no memory twice, and none are there without lamps", () => {
+  it("are sent when they changed, and suns alone once", () => {
     const lamps = new Lamps();
     const sight: Sight = {
       eye: vec3(0.0, 0.0, 5.0),
@@ -150,32 +263,61 @@ describe("the lamps of a cell", () => {
     };
     const [data, sun]: [f32[], f32[]] = [[], []];
     Light.sun().write(sun, vec3(0.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0));
+    const table = (SLICES + COLUMNS * ROWS) * 4;
+    // Without any light there is nothing to send.
+    lamps.fill([], sight);
+    expect(`${lamps.words} ${lamps.sent}`).toBe("0 0");
+    // A sun is everywhere, wherever the camera goes.
     lamps.fill(sun, sight);
-    expect(`${lamps.common} ${lamps.some} ${lamps.sent}`).toBe("1 false 4");
+    lamps.fill(sun, { ...sight, eye: vec3(1.0, 0.0, 5.0) });
+    expect(`${lamps.words} ${lamps.sent / table} ${lamps.data.every((x) => x === 1)}`).toBe(
+      "1 1 true",
+    );
+    const has = (light: u32) => {
+      const at = lightsAt(lamps, sight, vec3(0.0, 0.0, 0.0));
+      return at !== null && at.includes(light);
+    };
+    // One that ends, and one that doesn't.
     const lamp = Light.point({ range: 1.0 });
     lamp.write(data, vec3(0.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0));
     Light.point().write(data, vec3(0.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0));
     lamps.fill(data, sight);
-    expect(`${lamps.common} ${lamps.some}`).toBe("1 true");
-    // Behind the camera, and so large that it is everywhere.
+    expect(`${has(0)} ${has(1)} ${lamps.data.every((x) => (x & 2) === 2)}`).toBe("true true true");
+    // Behind the camera, and beside what it sees.
     const others: f32[] = [];
     lamp.write(others, vec3(0.0, 0.0, 9.0), vec3(0.0, 1.0, 0.0));
-    Light.point({ range: 100.0 }).write(others, vec3(0.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0));
+    lamp.write(others, vec3(40.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0));
     lamps.fill(others, sight);
-    expect(`${lamps.common} ${lamps.some}`).toBe("1 false");
-    // After many, only what counts for the few goes to the GPU.
+    expect(lamps.data.every((x) => x === 0)).toBe(true);
+    // What was there goes away with the last lamp, also for a camera that stands still.
+    lamps.fill(data, sight);
+    lamps.fill(sun, sight);
+    expect(lamps.data.every((x) => x === 1)).toBe(true);
+    // Two of which the nearer is beside the picture, and then both are behind the camera.
+    const two: f32[] = [];
+    lamp.write(two, vec3(40.0, 0.0, 2.0), vec3(0.0, 1.0, 0.0));
+    lamp.write(two, vec3(0.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0));
+    lamps.fill(two, sight);
+    expect(`${has(0)} ${has(1)}`).toBe("false true");
+    lamps.fill(two, { ...sight, eye: vec3(0.0, 0.0, -9.0) });
+    expect(lamps.data.every((x) => x === 0)).toBe(true);
+    // Another sun, and as many lights as before.
+    lamps.fill(sun, sight);
+    lamps.fill([...sun, ...sun], sight);
+    expect(lamps.data.every((x) => x === 3)).toBe(true);
+    // The 33rd needs a second number; after many, only what counts for the few goes to the GPU.
     const many: f32[] = [];
-    for (let i: i64 = 0; i < 300; i++) {
+    for (let i: i64 = 0; i < 33; i++) {
       lamp.write(many, vec3((i % 20) as f64 * 0.2 - 2.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0));
     }
     lamps.fill(many, sight);
-    lamps.fill(data, sight);
+    expect(`${lamps.words} ${has(32)}`).toBe("2 true");
     const before = lamps.sent;
     lamps.fill(data, sight);
-    expect(lamps.sent - before).toBe((lamps.data[CELLS] as i64) * 4);
+    expect((lamps.sent - before) / table).toBe(1);
   });
 
-  it("are round, also in a slice far deeper than the lamp", () => {
+  it("are round, and as large as they are seen", () => {
     const lamps = new Lamps();
     const sight: Sight = {
       eye: vec3(0.0, 0.0, 0.0),
@@ -191,24 +333,20 @@ describe("the lamps of a cell", () => {
       vec3(x, y, -z),
       vec3(0.0, 1.0, 0.0),
     );
-    // The first slice goes from the second lamp to a metre, a thousandth of the way to the third.
     add(0.05, 0.04, 0.04, 0.8);
-    add(0.01, 0.0, 0.0, 0.05);
-    add(1.0, 0.0, 0.0, 1000.0);
     lamps.fill(data, sight);
-    // How many cells of each row hold the first lamp, from the top one that does.
+    // How many tiles of each row have it, from the top one that does.
     const wide: i64[] = [];
     for (let row: i64 = 0; row < ROWS; row++) {
       let n: i64 = 0;
-      for (let c = row * COLUMNS; c < (row + 1) * COLUMNS; c++) {
-        const own = lamps.data.slice(lamps.data[c] as i64, lamps.data[c + 1] as i64);
-        n += own.includes(0) ? 1 : 0;
+      for (let column: i64 = 0; column < COLUMNS; column++) {
+        n += lamps.data[SLICES + row * COLUMNS + column] === 1 ? 1 : 0;
       }
       if (n > 0) {
         wide.push(n);
       }
     }
-    expect(wide.join(" ")).toBe("8 11 12 13 13 13 13 12 8");
+    expect(wide.join(" ")).toBe("5 10 12 13 13 13 12 11 8");
   });
 });
 
@@ -259,7 +397,7 @@ function same(a: Picture, b: Picture): string {
 }
 
 describe("200 lamps", () => {
-  it("make the picture that they make without cells", async () => {
+  it("make the picture that they make without tiles", async () => {
     const world = hall();
     const [canvas, plain] = [new Canvas(640, 400), new Canvas(640, 400)];
     const cameras = [
@@ -317,7 +455,7 @@ describe("200 lamps", () => {
     expect(right()).toBe("");
     world.setPosition(first, vec3(0.0, 1.0, 3.0));
     expect(right()).toBe("");
-    // Only the cells' lists grow.
+    // The same lamps, in far more tiles.
     for (const o of many) {
       const light = world.light(o);
       if (light !== null) {

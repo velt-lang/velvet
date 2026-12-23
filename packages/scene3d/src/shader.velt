@@ -1,7 +1,7 @@
 // scene3d (internal): the shaders. Parts first, by the names other shaders `#include` them with.
 
 import { shaderPart } from "velvet-gpu";
-import { CELLS, COLUMNS, ROWS, SLICES } from "./lamps";
+import { COLUMNS, ROWS, SLICES } from "./lamps";
 import { Look } from "./material";
 import { CASCADES } from "./shadows";
 import { SHADOWS } from "./world";
@@ -152,12 +152,12 @@ struct View {
   to_clip: mat4x4f,
   from_clip: mat4x4f,
   eye: vec4f,      // where it is, w 1; without perspective the direction to it, w 0
-  lights: f32,     // how many are for every pixel
+  lights: f32,     // how many numbers of 32 bits a tile and a slice have for them
   levels: f32,     // of the surroundings' mirror image, less one
   exposure: f32,
-  lamps: f32,      // 1: the cells have some
+  spare: f32,
   ahead: vec4f,    // where it looks; with w it gives a place's depth
-  cells: vec4f,    // columns and rows for a pixel, then a slice from the depth: a slope and a start
+  tiles: vec4f,    // columns and rows for a pixel, then a slice from the depth: a slope and a start
   air: vec4f,      // how thick the fog is at its base, 1 over the metres to a third of it, its base, its start
   fog: vec4f,      // its colour; w: 0 there is none, 1 that colour, 2 the sky's, 3 none, things get see-through
   tints: mat4x4f,  // the sky's zenith, horizon, ground and glow: \`mirrored\` and \`scattered\` hold how much of each
@@ -187,7 +187,7 @@ struct Material {
 }
 struct Light {
   at: vec3f,
-  end: f32,        // 1 over its range; beside \`at\`, as most lamps of a cell are left for these four alone
+  end: f32,        // 1 over its range; beside \`at\`, as many lamps are left for these four alone
   color: vec3f,
   kind: f32,       // 0 sun, 1 point, 2 spot
   back: vec4f,     // against where it shines
@@ -221,7 +221,7 @@ const FRAME = `
 @group(0) @binding(6) var scattered: texture_cube<f32>;
 @group(0) @binding(7) var split: texture_2d<f32>;
 @group(0) @binding(8) var smoothly: sampler;
-@group(0) @binding(9) var<storage, read> cells: array<u32>;
+@group(0) @binding(9) var<storage, read> near_lights: array<u32>;
 @group(0) @binding(10) var<uniform> shadows: array<Shadow, ${SHADOWS - 1}>;
 @group(0) @binding(11) var sun_maps: texture_depth_2d_array;
 @group(0) @binding(12) var spot_maps: texture_depth_2d_array;
@@ -370,7 +370,7 @@ struct V {
 
 // What the light \`i\` sends at a surface's place, thrown back to the eye. \`n\`: its way up without bumps.
 fn lit_by(i: u32, s: Surface, at: vec3f, n: vec3f) -> vec3f {
-  // First what is cheap: each lamp of the cell comes here, and most don't reach this very place.
+  // First what is cheap: each lamp of the tile and slice comes here, and some don't reach this very place.
   let lamp = &lights[i];
   let place = vec4f((*lamp).at, (*lamp).end);
   let d = place.xyz - at;
@@ -412,13 +412,30 @@ fn lit_by(i: u32, s: Surface, at: vec3f, n: vec3f) -> vec3f {
   }
   return thrown(s, to) * (*lamp).color * reach;
 }
-// The number of the cell that a pixel's place is in (lamps.velt).
-fn cell_of(pixel: vec2f, at: vec3f) -> u32 {
+// The lights that may reach a place, gone through one by one (lamps.velt): where the bits of its slice and of its tile
+// are, which number of 32 bits is next, and what is left of the one before.
+struct Near { slice: u32, tile: u32, next: u32, bits: u32 }
+const NO_LIGHT = 0xffffffffu;
+fn lights_near(pixel: vec2f, at: vec3f) -> Near {
   let depth = dot(view.ahead.xyz, at) + view.ahead.w;
   let along = select(depth, log2(max(depth, 1e-30)), view.eye.w == 1.0);
-  let slice = u32(clamp(along * view.cells.z + view.cells.w, 0.0, ${SLICES - 1}.0));
-  let tile = min(vec2u(pixel * view.cells.xy), vec2u(${COLUMNS - 1}u, ${ROWS - 1}u));
-  return (slice * ${ROWS}u + tile.y) * ${COLUMNS}u + tile.x;
+  let slice = u32(clamp(along * view.tiles.z + view.tiles.w, 0.0, ${SLICES - 1}.0));
+  let tile = min(vec2u(pixel * view.tiles.xy), vec2u(${COLUMNS - 1}u, ${ROWS - 1}u));
+  let words = u32(view.lights);
+  return Near(slice * words, (${SLICES}u + tile.y * ${COLUMNS}u + tile.x) * words, 0u, 0u);
+}
+// The next one's number, or NO_LIGHT.
+fn next_light(l: ptr<function, Near>) -> u32 {
+  while ((*l).bits == 0u) {
+    if ((*l).next == u32(view.lights)) {
+      return NO_LIGHT;
+    }
+    (*l).bits = near_lights[(*l).slice + (*l).next] & near_lights[(*l).tile + (*l).next];
+    (*l).next += 1u;
+  }
+  let n = ((*l).next - 1u) * 32u + firstTrailingBit((*l).bits);
+  (*l).bits &= (*l).bits - 1u;
+  return n;
 }
 
 // What fog leaves of a place's light: it is as thick as e to the height says, so along a line it has a sum.
@@ -487,19 +504,11 @@ fn light_from(m: Material, l: Looks, in: V, v: vec3f, front: bool) -> vec3f {
   let around = (view.tints * textureSampleLevel(scattered, smoothly, n, 0.0)).rgb;
   let back = (view.tints * textureSampleLevel(mirrored, smoothly, reflect(-v, n), roughness * view.levels)).rgb;
   var light = (s.inside * around + s.share * back) * l.open + l.glow;
-  // First those that reach all, then the cell's. In one loop: \`lit_by\` has all of the shadows' code in it, and
-  // Windows' compiler takes seconds for each place that calls it.
-  let for_all = u32(view.lights);
-  var first = 0u;
-  var count = for_all;
-  if (view.lamps == 1.0) {
-    let cell = cell_of(in.pos.xy, in.at);
-    first = cells[cell];
-    count += cells[cell + 1u] - first;
-  }
-  for (var i = 0u; i < count; i++) {
-    let number = cells[select(first + i - for_all, ${CELLS + 1}u + i, i < for_all)];
-    light += lit_by(number, s, in.at, flat_n);
+  // (One loop for suns and lamps: \`lit_by\` has all of the shadows' code in it, and Windows' compiler takes seconds
+  // for each place that calls it.)
+  var near = lights_near(in.pos.xy, in.at);
+  for (var i = next_light(&near); i != NO_LIGHT; i = next_light(&near)) {
+    light += lit_by(i, s, in.at, flat_n);
   }
   return light;
 }
