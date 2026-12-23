@@ -1,0 +1,304 @@
+// devtools: the overlay on a page and over a game's picture: when it shows, when it changes, what it leaves.
+
+import {
+  component,
+  elements,
+  endTurn,
+  handle,
+  inTurns,
+  Key,
+  meter,
+  nodes,
+  Part,
+  scope,
+  Signal,
+  signal,
+  Stage,
+} from "velvet";
+import { Event } from "velvet-platform";
+import { errorCount, Format, hasGpu, Pass, Texture, TextureUse } from "velvet-gpu";
+import { readFileSync, rmSync } from "velt/fs";
+import { tmpdir } from "velt/os";
+import { describe, expect, it } from "velt/test";
+import { FrameStats, frameStats, measureFrames, StatsOverlay } from "../src/lib";
+import { REAL, recorder } from "../src/recorder";
+import { Writer } from "../src/writer";
+import { frame, is, measured, World } from "./help";
+
+function key(key: i32, repeat: bool = false): Event {
+  return { kind: "key", key, scancode: 0, pressed: true, repeat, mods: 0 };
+}
+
+/** A window's loop without the window. */
+class Page {
+  readonly stage: Stage;
+  readonly w: World;
+  /** A frame is asked for. */
+  asked: bool = false;
+  drawn: i64 = 0;
+
+  constructor(w: World, app: () => JSX.Element) {
+    this.w = w;
+    this.stage = new Stage(600.0, 500.0, 1.0, app);
+    this.stage.clock = () => w.time / 1000.0;
+  }
+
+  give(e: Event): void {
+    if (handle(e, this.stage)) {
+      this.stage.frame();
+      this.drawn += 1;
+      meter.end(true);
+    }
+    meter.end(false);
+    meter.to(Part.None);
+    this.turn();
+  }
+
+  turn(): void {
+    if (endTurn(this.stage)) {
+      meter.ask();
+      this.asked = true;
+    }
+  }
+
+  /** The screen's next frame, if one was asked for. */
+  frame(): void {
+    this.w.pass(10.0);
+    if (this.asked) {
+      this.asked = false;
+      this.give({ kind: "frame", time: this.w.time / 1000.0, interval: 0.01 });
+    }
+  }
+
+  /** What the overlay says first: how many frames a second. Empty: it doesn't show. */
+  get rate(): string {
+    const all = this.stage.dump();
+    const at = all.indexOf("view[view[view[text(");
+    return at < 0 ? "" : all.slice(at + 20, all.indexOf(")", at + 20));
+  }
+}
+
+const Count = component<{ n: Signal<i64> }>(({ props }) => () => <text>n {props.n.value}</text>);
+
+/** A page with an overlay on it, whose first frame is drawn. */
+function page(shown: bool, fn: (p: Page, n: Signal<i64>, w: World) => void): void {
+  const left = () => [elements.tree.live, nodes.live, elements.layers.size].join();
+  const [before, clock, w] = [left(), meter.clock, new World()];
+  recorder.sources = w.sources();
+  meter.clock = () => {
+    w.reads += 1;
+    return w.time;
+  };
+  const own = scope();
+  const n = own.run(() => signal<i64>(0));
+  inTurns(true);
+  const p = new Page(w, () => (
+    <view>
+      <Count n={n} />
+      <FrameStats shown={shown} />
+    </view>
+  ));
+  try {
+    p.turn();
+    p.frame();
+    fn(p, n, w);
+  } finally {
+    p.stage.dispose();
+    own.dispose();
+    inTurns(false);
+    w.pass(5000.0);
+    recorder.sources = REAL;
+    meter.clock = clock;
+  }
+  expect(left()).toBe(before);
+  expect(`${recorder.on} ${meter.on} ${meter.key(Key.F3, false, 0)}`).toBe("false false false");
+}
+
+/** Frames in which the page changes. */
+function busy(p: Page, n: Signal<i64>, frames: i64): void {
+  for (let i: i64 = 0; i < frames; i++) {
+    n.value += 1;
+    p.turn();
+    p.frame();
+  }
+}
+
+describe("the overlay", () => {
+  it("shows and hides by its key, which the app doesn't hear of, and measures only then", () => {
+    page(false, (p, n, w) => {
+      busy(p, n, 5);
+      expect(`${p.rate}|${meter.on}|${w.reads}`).toBe("|false|0");
+      p.give(key(Key.F4));
+      expect(meter.on).toBe(false);
+      p.give(key(Key.F3));
+      // Held down.
+      p.give(key(Key.F3, true));
+      expect(`${p.asked} ${meter.on}`).toBe("true true");
+      p.frame();
+      expect(p.rate).toBe("idle");
+      p.give(key(Key.F3));
+      p.frame();
+      const reads = w.reads;
+      expect(`${p.rate}|${meter.on}`).toBe("|false");
+      busy(p, n, 5);
+      expect(w.reads).toBe(reads);
+    });
+  });
+
+  it("says how many frames come, and that none do, with one frame more", () => {
+    page(true, (p, n, w) => {
+      expect(p.rate).toBe("idle");
+      busy(p, n, 60);
+      expect(p.rate).toBe("100 fps");
+      const drawn = p.drawn;
+      expect(p.asked).toBe(false);
+      for (let i = 0; i < 500; i++) {
+        p.frame();
+        // What waited has run: the end of that turn.
+        p.turn();
+      }
+      expect(p.rate).toBe("idle");
+      expect(p.drawn - drawn).toBe(1);
+      expect(w.waits.length).toBe(0);
+    });
+  });
+
+  it("makes no frame of its own for a page that changes now and then", () => {
+    page(true, (p, n) => {
+      const drawn = p.drawn;
+      for (let i = 0; i < 5; i++) {
+        busy(p, n, 1);
+        for (let k = 0; k < 100; k++) {
+          p.frame();
+          p.turn();
+        }
+      }
+      expect(`${p.drawn - drawn} ${p.rate}`).toBe("5 idle");
+    });
+  });
+
+  it("changes four times a second at most", () => {
+    page(true, (p, n) => {
+      let [changes, last] = [0, ""];
+      for (let i = 0; i < 200; i++) {
+        busy(p, n, 1);
+        const now = p.stage.dump().split("n ")[0] + p.stage.dump().split(")").slice(1).join();
+        changes += now === last ? 0 : 1;
+        last = now;
+      }
+      expect(changes >= 7 && changes <= 9 ? "eight" : `${changes}`).toBe("eight");
+      expect(frameStats().own.frames).toBe(9);
+    });
+  });
+});
+
+describe("measureFrames", () => {
+  it("measures without an overlay, however often it is said", () => {
+    page(false, (p, n) => {
+      expect(frameStats().state).toBe("off");
+      measureFrames(true);
+      measureFrames(true);
+      busy(p, n, 10);
+      const f = frameStats();
+      expect(`${f.state} ${f.frames} ${f.own.frames}`).toBe("running 10 0");
+      measureFrames(false);
+      expect(frameStats().state).toBe("off");
+    });
+  });
+});
+
+describe("VELVET_STATS", () => {
+  it("has a line a second, and one for the rest", () => {
+    const file = `${tmpdir()}/velvet-stats-${process.pid}.jsonl`;
+    measured((w, r) => {
+      const writer = new Writer(file, r);
+      r.add({
+        change: () => {
+          writer.frame();
+          return false;
+        },
+        rest: () => {
+          writer.rest();
+        },
+      });
+      for (let i = 0; i <= 250; i++) {
+        frame(w, 5000.0 + i * 10.0, {}, i < 250);
+      }
+      w.pass(5000.0);
+      const lines = readFileSync(file).trim().split("\n");
+      rmSync(file);
+      expect(lines.length).toBe(3);
+      const said = lines.map((l) => {
+        const o = JSON.parse(l) as { t: f64; state: string; fps: f64 | null; frames: f64 };
+        return `${o.t} ${o.state} ${o.fps?.toFixed(0)} ${o.frames}`;
+      });
+      expect(said.join(", ")).toBe(
+        "1.01 running 100 101, 2.01 running 100 100, 3 idle undefined 50",
+      );
+    });
+  });
+});
+
+/** How many pixels have anything on them. */
+function painted(t: Texture): i64 {
+  const all = t.read();
+  let n: i64 = 0;
+  for (let i: i64 = 3; i < all.length; i += 4) {
+    n += all[i] > 0 ? 1 : 0;
+  }
+  return n;
+}
+
+describe("over a game's picture", () => {
+  if (!hasGpu()) {
+    return;
+  }
+  it("it is drawn in its corner, as its own work, and only while it shows", () => {
+    const [w, clock, errors] = [new World(), meter.clock, errorCount()];
+    recorder.sources = w.sources();
+    meter.clock = () => w.time;
+    let redraws = 0;
+    const target = Texture.create(700, 500, Format.Bgra8, TextureUse.Target | TextureUse.Read);
+    const stats = new StatsOverlay({
+      world: () => ({ objects: 7, draws: 5, triangles: 100, waiting: 0 }),
+      redraw: () => {
+        redraws += 1;
+      },
+    });
+    const picture = (): i64 => {
+      w.pass(10.0);
+      const _ = stats.event({ kind: "frame", time: w.time / 1000.0, interval: 0.01 });
+      w.pass(1.0);
+      stats.part(Part.World);
+      new Pass({ color: target, clear: { r: 0.0, g: 0.0, b: 0.0, a: 0.0 } }).end();
+      w.pass(2.0);
+      stats.draw(target, 1.0);
+      w.pass(0.5);
+      stats.end(true);
+      return painted(target);
+    };
+    expect(picture()).toBe(0);
+    expect(stats.event(key(Key.F3))).toBe(true);
+    expect(`${stats.shown} ${redraws}`).toBe("true 1");
+    expect(picture() > 10000).toBe(true);
+    for (let i = 0; i < 40; i++) {
+      const _ = picture();
+    }
+    const f = frameStats();
+    is(f.cpu?.app, 1.0);
+    is(f.cpu?.world, 2.0);
+    is(f.cpu?.handOver, 0.5);
+    is(f.cpu?.other, 0.0);
+    is(f.cpu?.layout, 0.0);
+    expect(`${f.state} ${f.draws} ${f.objects}`).toBe("running 5 7");
+    // The game stands still: one picture more, to say so.
+    stats.end(false);
+    stats.show(false);
+    expect(picture()).toBe(0);
+    stats.dispose();
+    w.pass(5000.0);
+    recorder.sources = REAL;
+    meter.clock = clock;
+    expect(errorCount()).toBe(errors);
+  });
+});

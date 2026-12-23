@@ -5,16 +5,21 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "../../native/text.h"
 
 static bool without;
 static void *open_library(const char *file, int how) { return without && strstr(file, "libicu") ? NULL : dlopen(file, how); }
 #define dlopen open_library
+#include "../../native/linux/desktop.h"
+#include "../../native/linux/fonts.h"
+#include "../../native/linux/raster.h"
 #include "../../native/linux/marks.c"
 #undef dlopen
 
 static int wrong;
+static bool show;
 static int32_t length_of(const char *text) {
   int32_t n = 0;
   for (; *text; text++) n += (uint8_t)*text >= 0xF0 ? 2 : ((uint8_t)*text & 0xC0) != 0x80;
@@ -106,7 +111,103 @@ static void check_picture(const char *text, double size, bool color) {
   vtext_layout_free(l);
 }
 
+// --- Fonts of the program's own.
+
+// (system.h has it soon.)
+int32_t vtext_add(const char *path);
+
+static double wide(const char *family, int32_t weight) {
+  int32_t face = vtext_find(family, weight, 0), glyph = -1;
+  vtext_run run = {.length = 1, .face = face, .size = 100};
+  vtext_layout *l = vtext_layout_new("m", 1, &run, 1, "", (vtext_options){.tab = 50});
+  vtext_glyph g[4];
+  vtext_place p[4];
+  vtext_line lines[2];
+  if (vtext_layout_info(l).glyphs == 1) vtext_layout_copy(l, g, p, lines), glyph = g[0].glyph;
+  vtext_layout_free(l);
+  return face < 0 || glyph < 0 ? -1 : (double)p[0].advance;
+}
+static void check_added(void) {
+#define HOLDS(what) if (!(what)) wrong = 1, printf("line %d: not %s\n", __LINE__, #what)
+  HOLDS(vtext_find("Velvet Test Colour", 400, 0) == -1);
+  HOLDS(vtext_add("tests/fonts/none.ttf") == 0);
+  HOLDS(vtext_add("tests/fonts/ORIGIN.md") == 0);
+  HOLDS(vtext_add("tests/fonts/Rubik.ttf") == 1);
+  HOLDS(vtext_add("tests/linux/colour.ttf") == 1);
+  int32_t rubik = vtext_find("Rubik", 400, 0);
+  HOLDS(rubik >= 0 && vtext_find("rubik", 400, 0) == rubik);
+  HOLDS(vtext_add("tests/fonts/Rubik.ttf") == 1 && vtext_find("Rubik", 400, 0) == rubik);
+  // Any weight on its axis, not only those it has names for.
+  double light = wide("Rubik", 300), odd = wide("Rubik", 650), bold = wide("Rubik", 700), black = wide("Rubik", 900);
+  HOLDS(light > 0 && light < odd && odd < bold && bold < black);
+  HOLDS(vtext_find("Rubik", 650, 0) != vtext_find("Rubik", 700, 0));
+  HOLDS(vtext_find("No Such Family", 400, 0) == -1);
+  HOLDS(vtext_find("", 400, 0) != rubik);
+  // The system's are still found.
+  HOLDS(vtext_find(vt_face_at(vtext_find("sans-serif", 400, 0))->draws->family_name, 400, 0) >= 0);
+}
+
+// colour.ttf, made for this: a drawing for each way to go on (pad, repeat, reflect) of four gradients, one more, the 28 ways
+// to blend, one that is turned, one in the text's colour. Three pixels of each, as they came out when all but the sweep
+// gradients had been compared with HarfBuzz's own hb-view; RRGGBBAA, at (30, -30), (10, -55) and (52, -10) of 100 pixels an em.
+static const uint32_t painted[][3] = {
+#include "colour.inc"
+};
+static void check_painted(void) {
+  static const int32_t places[3][2] = {{30, -30}, {10, -55}, {52, -10}};
+  int32_t face = vtext_find("Velvet Test Colour", 400, 0);
+  for (size_t k = 0; k < sizeof painted / sizeof *painted; k++) {
+    vtext_image i = vtext_picture(face, 100, (int32_t)k + 5, 1, 0);
+    uint8_t *pixels = calloc((size_t)i.width * (size_t)i.height + 1, 4);
+    vtext_pixels(face, 100, (int32_t)k + 5, 1, 0, i, pixels);
+    uint32_t is[3];
+    bool same = true;
+    for (int n = 0; n < 3; n++) {
+      int32_t x = places[n][0] - i.left, y = places[n][1] - i.top;
+      const uint8_t *at = x >= 0 && y >= 0 && x < i.width && y < i.height ? pixels + (y * i.width + x) * 4 : (const uint8_t[4]){0};
+      is[n] = (uint32_t)at[0] << 24 | (uint32_t)at[1] << 16 | (uint32_t)at[2] << 8 | at[3];
+      for (int c = 0; c < 4; c++) same = same && abs(at[c] - (int)(painted[k][n] >> (24 - 8 * c) & 0xFF)) <= 3;
+    }
+    if (show) printf("    {0x%08X, 0x%08X, 0x%08X},\n", is[0], is[1], is[2]);
+    else if (!same) wrong = 1, printf("drawing %d: %08X %08X %08X\n", (int)k, is[0], is[1], is[2]);
+    free(pixels);
+  }
+}
+
+// The same font with a drawing whose right edge is left of its left one, as a damaged file may say.
+static void check_damaged(void) {
+  static uint8_t font[1 << 16];
+  FILE *from = fopen("tests/linux/colour.ttf", "rb");
+  size_t size = from ? fread(font, 1, sizeof font, from) : 0;
+  if (from) fclose(from);
+  HOLDS(size > 3372 && font[3372] == 0x03);
+  font[3372] = 0xFF; // the high byte of the first clip box's right edge
+  static const char is[] = "\0V\0e\0l\0v\0e\0t", to[] = "\0B\0r\0o\0k\0e\0n";
+  for (uint8_t *at = font; (at = memmem(at, size - (size_t)(at - font), is, sizeof is - 1));) memcpy(at, to, sizeof to - 1);
+  char path[] = "/tmp/velvet-damaged-XXXXXX";
+  int file = mkstemp(path);
+  HOLDS(file >= 0 && write(file, font, size) == (ssize_t)size);
+  if (file >= 0) close(file);
+  HOLDS(vtext_add(path) == 1);
+  int32_t face = vtext_find("Broken Test Colour", 400, 0);
+  HOLDS(face >= 0);
+  // Nothing to draw, or something with room for its clear edge.
+  vtext_image i = vtext_picture(face, 16, 5, 1, 0);
+  HOLDS(!i.width || (i.width > 2 && i.height > 2));
+  HOLDS(vtext_picture(face, 16, 6, 1, 0).width > 2);
+  // Whatever picture it is asked for.
+  uint8_t pixels[64] = {0};
+  for (int32_t side = 0; side < 3; side++) vt_paint(vt_face_at(face), 6, 16, (vtext_image){.width = side, .height = 3, .color = 1}, pixels, side * 4);
+  unlink(path);
+}
+
 int main(int count, char **words) {
+  if (count > 1 && !strcmp(words[1], "show")) { // writes colour.inc anew
+    show = true;
+    vtext_add("tests/linux/colour.ttf");
+    check_painted();
+    return 0;
+  }
   without = count > 1 && !strcmp(words[1], "without");
   check("abc אבג def", "0 1 2 3 6 5 4 7 8 9 10 ", "711371137113");
   check("אב 12 גד", "7 6 5 3 4 2 1 0 ", "713713713");
@@ -118,6 +219,21 @@ int main(int count, char **words) {
   check("x אב גד", "0 1 2 3 4 5 6 ", NULL);
   width = 0;
   check_joined();
+  check_added();
+  check_painted();
+  check_damaged();
+  // The name as it is, and how it gets shorter while no font has it.
+  static const char *const said[][2] = {{"Cantarell 11", "Cantarell"}, {"Arial Black 10", "Arial Black|Arial"},
+                                        {"Noto Sans Semi-Bold Italic 10.5", "Noto Sans Semi-Bold Italic|Noto Sans Semi-Bold|Noto Sans"},
+                                        {"Noto Sans,10,-1,5,50,0,0,0,0,0", "Noto Sans"}, {"Source Sans 3 11", "Source Sans 3"},
+                                        {"Bold", "Bold"}, {"Gothic720", "Gothic720"}, {"", ""}};
+  for (size_t i = 0; i < sizeof said / sizeof *said; i++) {
+    char family[VT_FAMILY], all[256] = "";
+    vt_family_in(said[i][0], family, sizeof family);
+    do sprintf(all + strlen(all), "%s%s", all[0] ? "|" : "", family);
+    while (vt_less_style(family));
+    if (strcmp(all, said[i][1])) wrong = 1, printf("\"%s\" is the font %s\n", said[i][0], all);
+  }
   if (icu() == without) wrong = 1, puts("ICU: this machine has none, or it was found all the same");
   static const double sizes[] = {0.7, 9, 16, 300};
   for (int i = 0; i < 4; i++) {

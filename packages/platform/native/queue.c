@@ -24,6 +24,8 @@ static int matters(const vui_event *e) {
     case VUI_SCROLL:
     case VUI_PINCH:
       return e->b == VUI_PHASE_END || e->b == VUI_PHASE_STOP;
+    case VUI_TOUCH:
+      return e->b == VUI_TOUCH_END || e->b == VUI_TOUCH_CANCEL;
     case VUI_TEXT:
     case VUI_COMMIT:
     case VUI_COMPOSE:
@@ -71,6 +73,19 @@ void vui_push(vui_event e) {
       e.w += last->w;
       *last = e;
       return;
+    }
+  }
+  if (e.kind == VUI_TOUCH && e.b == VUI_TOUCH_MOVE) {
+    // Each finger's newest place, among those that nobody read and only moved.
+    for (int i = count - 1; i >= 0; i--) {
+      vui_event *old = &queue[(head + i) % size];
+      if (old->kind != VUI_TOUCH || old->b != VUI_TOUCH_MOVE || old->window != e.window) {
+        break;
+      }
+      if (old->a == e.a) {
+        *old = e;
+        return;
+      }
     }
   }
   if (e.kind == VUI_PAD_AXIS) {

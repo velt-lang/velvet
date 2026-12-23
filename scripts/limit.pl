@@ -2,7 +2,7 @@
 # limit.pl <seconds> <command …>: runs the command in a process group of its own and kills the whole
 # group once the time is up (exit 124), so a hung test never outlives its run. It first waits for one of
 # the machine's $VELVET_SLOTS (3) places, which all worktrees share, in the order they came; the wait
-# doesn't count as time.
+# doesn't count as time. With VELVET_FIRST=1 it goes before all who wait: for the integrator's full check.
 use strict; use warnings; use Fcntl ':flock'; use Time::HiRes 'time';
 my $s = shift; my $slot = slot();
 my $pid = fork // die;
@@ -15,7 +15,7 @@ alarm $s; waitpid $pid, 0; exit($? & 127 ? 128 + ($? & 127) : $? >> 8);
 sub slot {
   my $dir = "$ENV{HOME}/.cache/velvet-slots"; system 'mkdir', '-p', $dir;
   # Only the first in the queue looks for a place, or whoever came last could be the one who gets it.
-  my $me = sprintf '%017.6f-%d', time, $$; my $line = "$dir/queue"; mkdir $line;
+  my $me = sprintf '%017.6f-%d', $ENV{VELVET_FIRST} ? 1 : time, $$; my $line = "$dir/queue"; mkdir $line;
   open my $ticket, '>', "$line/$me" or die "limit: $line/$me: $!"; flock $ticket, LOCK_EX;
   while (1) {
     if (!first($line, $me)) { select undef, undef, undef, 0.2; next }

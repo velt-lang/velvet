@@ -175,8 +175,7 @@ static void pointer_button(void *data, struct wl_pointer *p, uint32_t serial, ui
     press.button = button;
     press.x = at_x;
     press.y = at_y;
-    pressed_serial = serial;
-    vui_wayland_clip_input(serial);
+    vui_wayland_pressed(serial);
   }
   if (!vui_bar_button(over, n, on, at_x, at_y, press.count)) vui_told_button(over, n, on, at_x, at_y, vui_wayland_mods(), press.count);
 }
@@ -245,6 +244,11 @@ static struct xkb_state *keys;
 static vui_window *typing;
 static int32_t repeat_rate = 25, repeat_delay = 400, repeating; // `repeating`: which start of it this is
 static uint32_t repeated;
+
+void vui_wayland_pressed(uint32_t serial) {
+  pressed_serial = serial;
+  vui_wayland_clip_input(serial);
+}
 
 int32_t vui_wayland_mods(void) {
   static const char *const names[] = {XKB_MOD_NAME_SHIFT, XKB_MOD_NAME_CTRL, XKB_MOD_NAME_ALT,
@@ -340,6 +344,7 @@ static void seat_can(void *data, struct wl_seat *s, uint32_t can) {
     over = NULL;
     down = 0;
   }
+  vui_wayland_touch(can & WL_SEAT_CAPABILITY_TOUCH ? s : NULL);
   if ((can & WL_SEAT_CAPABILITY_KEYBOARD) && !keyboard) {
     keyboard = wl_seat_get_keyboard(s);
     wl_keyboard_add_listener(keyboard, &on_keyboard, NULL);
@@ -648,7 +653,8 @@ static void close_window(vui_window *w) {
   land *l = of(w);
   hide(w);
   vui_wayland_text_closed(w);
-  vui_bar_left(w);
+  vui_wayland_touch_closed(w);
+  vui_bar_closed(w);
   if (over == w) over = NULL;
   if (typing == w) typing = NULL;
   if (l->frame) wl_callback_destroy(l->frame);
