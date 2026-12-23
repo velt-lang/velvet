@@ -39,7 +39,6 @@ The names are those of SignalX's `zero`, which splits things as we do: behaviour
 | `<Button.Root>`, `<Checkbox.Root>`, `<Slider.Root>` with its track and thumb, `<Progress.Root>` | `<Button>`, `<Slider>`, `<Progress>`; `RadioGroup.Root` and `.Item`, `Tabs.Root`, `.List`, `.Tab`, `.Panel`, `Card.Root` … where there are parts to place | One part needs no name |
 | `<Slider>` with several values | one value | Until somebody needs a range |
 | `Tabs.Indicator` | each `Tabs.Tab` brings it | It goes from tab to tab by itself |
-| `Dialog.Title`, `Dialog.Description` | `Card.Title`, `Card.Description`, `Card.Footer` in it | They look the same |
 | `Badge.Dot`, `Divider.Label` | what stands between the tags | |
 | `Divider` | the same, not `Separator` | |
 | `onClick` | `onPress` | Core's name: a key does it too |
