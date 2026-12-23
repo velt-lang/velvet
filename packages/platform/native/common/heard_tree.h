@@ -12,20 +12,21 @@ typedef struct heard_tree heard_tree;
 enum {
   HEARD_IS_NEW = 1 << 0,
   HEARD_IS_GONE = 1 << 1,     // it is there for this call yet, and then no more
-  HEARD_NEW_NAME = 1 << 2,    // its own label or description; whom that names besides isn't told
-  HEARD_NEW_VALUE = 1 << 3,   // also whether it is checked, and a text's text
+  // Its label or description, or the text in it that names it. Whom that labels besides (`labelledBy`) isn't told.
+  HEARD_NEW_NAME = 1 << 2,
+  HEARD_NEW_VALUE = 1 << 3,   // also whether it is checked, a text's text, and a field's, which its paragraphs have
   HEARD_NEW_EXPANDED = 1 << 4,
   HEARD_NEW_SELECTED = 1 << 5,
   HEARD_NEW_CHILDREN = 1 << 6,
   HEARD_NEW_ACTIVE = 1 << 7,
   HEARD_NEW_SELECTION = 1 << 8, // of text
-  HEARD_NEW_STATE = 1 << 9,     // any other of its states
+  HEARD_NEW_STATE = 1 << 9,     // any other of its states, or what it can, its limits, level or place among others
   HEARD_NEW_FOCUS = 1 << 10,    // it has the focus now; with the id 0: nobody has
   HEARD_NEW_PLACE = 1 << 11
 };
 // `skin`: what the adapter keeps with the node, NULL at first. With HEARD_IS_GONE it lets go of it.
 typedef void (*heard_told)(void *context, int64_t id, uint32_t changes, void **skin);
-// Something with `live` appeared or changed. `text` lives for the call.
+// Something with `live` appeared or changed. `text` lives for the call. It comes before `told`, after those that are gone.
 typedef void (*heard_speak)(void *context, const char *text, int urgent);
 
 heard_tree *heard_open(void);
@@ -52,10 +53,33 @@ char *heard_name(const heard_tree *t, int64_t id);
 char *heard_description(const heard_tree *t, int64_t id);
 // A field's text, its paragraphs with a \n between each two. As above; NULL when it has none.
 char *heard_field(const heard_tree *t, int64_t id);
-// The selection of a field, counted over that text in UTF-16, the caret at `to`. 0: it has none.
+// The selection of a field, counted over that text in UTF-16, the caret at `to`. 0: it has none, or a paragraph that it
+// names isn't there; then `from` and `to` stay as they were.
 int heard_selected(const heard_tree *t, int64_t id, long *from, long *to);
 // How many UTF-16 units a piece of UTF-8 has.
 size_t heard_units(const char *text, size_t bytes);
+
+// --- A field's text by its parts (heard_text.c), or that of a `text`. All places are in UTF-16, in the text as `heard_field`
+// gives it. What lies outside counts as its beginning or its end.
+typedef struct {
+  long from, to;
+} heard_range;
+enum { HEARD_LETTER, HEARD_WORD, HEARD_LINE, HEARD_PARAGRAPH };
+long heard_length(const heard_tree *t, int64_t id);
+// The letter, word, line or paragraph that `at` is in. A word goes up to the next one, spaces and all. A \n is a letter and a
+// word by itself, and the end of its line and paragraph; so the next begins at `to`. At the end of all: empty, or the last line.
+heard_range heard_unit_at(const heard_tree *t, int64_t id, long at, int unit);
+// Which line that is, from 0; and where one is. 0: there is none.
+long heard_line_number(const heard_tree *t, int64_t id, long at);
+int heard_line_range(const heard_tree *t, int64_t id, long number, heard_range *r);
+// The text there, never NULL, from malloc. No letter is cut in two.
+char *heard_text_in(const heard_tree *t, int64_t id, heard_range r);
+// Where that is in the window: four numbers for each line, from malloc. An empty range is a caret, with a width of 0. As wide
+// as the paragraph where nobody told the places of its letters.
+double *heard_range_boxes(const heard_tree *t, int64_t id, heard_range r, uint32_t *many);
+// The letter nearest to there: where it begins.
+long heard_letter_at(const heard_tree *t, int64_t id, double x, double y);
+
 // Where it is, x, y, width and height in points from the window's corner.
 void heard_box(const heard_tree *t, int64_t id, double box[4]);
 // The innermost node at x, y that a reader comes to; 0: none.
@@ -93,6 +117,11 @@ void heard_write(heard_words *out, const char *text);
 void heard_line(heard_words *out, int indent, const heard_said *s);
 // A line as `Reader.boxes()` has it.
 void heard_box_line(heard_words *out, int indent, const char *role, const char *name, const double box[4]);
+// Adds a line for `vui_test_notices`: what the system was told of node `id`. The words that all share: "focus", "value",
+// "name", "children", "expanded", "selected" (the item, or the list it is in where the system says that), "selection" of
+// text. "gone", "opened" and "closed" are for who has them. And one for what was announced.
+void heard_notice(heard_words *out, const heard_tree *t, const char *word, int64_t id);
+void heard_announced(heard_words *out, const char *text, int urgent);
 // All of the tree as itself, as `Reader.text()` and `Reader.boxes()` have it: what an adapter's own answers should give.
 // From malloc.
 char *heard_lines(const heard_tree *t);
