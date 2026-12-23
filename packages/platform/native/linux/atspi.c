@@ -4,7 +4,7 @@
 //
 // An application is one object, `ROOT`, its windows are in it, and each node is ACCESSIBLE/<the window's number>/<its
 // id>. A reader takes all of a window at once from the cache (`GetItems`), and then hears what changes. The interfaces
-// are those of at-spi2-core's xml folder. Not here yet: Selection, Table, TableCell.
+// are those of at-spi2-core's xml folder.
 #define _GNU_SOURCE // the program's name
 #include "atspi.h"
 
@@ -15,6 +15,7 @@
 #include <string.h>
 
 #include "field.h"
+#include "table.h"
 #include "words.h"
 
 #define ACCESSIBLE "/org/a11y/atspi/accessible"
@@ -45,6 +46,9 @@ typedef struct {
   int64_t asked;
   char *wanted;
   double asked_at;
+  // Those in which an update selected something else: each is told of once, when all of it is there.
+  int64_t chosen[8];
+  int many_chosen;
 } heard;
 
 static DBusConnection *bus;
@@ -147,6 +151,9 @@ static int is_field(const object *o) {
 }
 static int is_editable(const object *o) {
   return is_field(o) && o->n->can & HEARD_CAN_SET_TEXT && !HEARD_STATE(o->n, DISABLED);
+}
+static int is_cell(const object *o) {
+  return !o->root && o->n && table_is_cell(o->n) && table_around(o->h->tree, o->id);
 }
 // From malloc.
 static char *field_of(const object *o) {
@@ -381,6 +388,9 @@ static void interfaces(iter *to, const object *o) {
     if (heard_part(o->n, HEARD_VALUE)) put_text(&in, SPI "Value");
     if (is_field(o)) put_text(&in, SPI "Text");
     if (is_editable(o)) put_text(&in, SPI "EditableText");
+    if (table_is_chooser(o->n)) put_text(&in, SPI "Selection");
+    if (table_is(o->n)) put_text(&in, SPI "Table");
+    if (is_cell(o)) put_text(&in, SPI "TableCell");
   }
   shut(to, &in);
 }
@@ -503,6 +513,20 @@ static void compare(const object *o, void **keeps) {
   free_skin(was);
   *keeps = is;
 }
+static void tell_chosen(vui_window *w) {
+  heard *h = w->heard;
+  for (int i = 0; i < h->many_chosen; i++) {
+    if (heard_get(h->tree, h->chosen[i])) tell(w, h->chosen[i], "SelectionChanged", "", 0, 0, 'i', &(int32_t){0});
+  }
+  h->many_chosen = 0;
+}
+static void chosen_in(vui_window *w, int64_t id) {
+  heard *h = w->heard;
+  int64_t in = table_chooser(h->tree, id);
+  if (!in || has(h->chosen, (uint32_t)h->many_chosen, in)) return;
+  if (h->many_chosen == 8) tell_chosen(w);
+  h->chosen[h->many_chosen++] = in;
+}
 static void forget_wanted(heard *h) {
   free(h->wanted);
   h->wanted = NULL;
@@ -532,6 +556,7 @@ static void told(void *context, int64_t id, uint32_t changes, void **keeps) {
   } else if (*keeps) {
     compare(&o, keeps);
   }
+  if (changes & HEARD_NEW_SELECTED && h->whole) chosen_in(w, id);
   if (changes & HEARD_NEW_ACTIVE && h->whole) {
     const char *active = heard_part(o.n, HEARD_ACTIVE);
     path at;
@@ -629,6 +654,7 @@ void vui_window_heard(vui_window *w, const void *bytes, int64_t length) {
   object before = node_of(w, had);
   int32_t place = had ? index_of(&before) : 0;
   if (!heard_take(h->tree, bytes, (size_t)length, told, spoken, w)) return;
+  tell_chosen(w);
   int64_t has_now = heard_root(h->tree);
   if (h->whole && had == has_now) return;
   if (h->whole && had) tell(NULL, 0, "ChildrenChanged", "remove", place, 0, 'o', path_of(at, w, had));
@@ -972,6 +998,150 @@ static int editable(question *q, const char *what) {
   return 1;
 }
 
+// --- What is selected in a list or a table, and a table by rows and columns
+
+static void put_node(question *q, int64_t id) {
+  path at;
+  put_object(&q->to, id ? path_of(at, q->o->w, id) : NOBODY);
+}
+static int selection(question *q, const char *what) {
+  const object *o = q->o;
+  const heard_tree *t = o->h->tree;
+  // More than one at once, and none: nothing here can be asked for that.
+  if (!strcmp(what, "SelectAll") || !strcmp(what, "ClearSelection")) return put_bool(&q->to, 0), 1;
+  int one = !strcmp(what, "GetSelectedChild"), is = !strcmp(what, "IsChildSelected"), pick = !strcmp(what, "SelectChild");
+  if (!one && !is && !pick && strcmp(what, "DeselectChild") && strcmp(what, "DeselectSelectedChild")) return 0;
+  uint32_t many;
+  int32_t which = (int32_t)number_in(q);
+  if (q->refused) return 1;
+  int64_t *in = one ? table_selected(t, o->id, &many) : heard_shown(t, o->id, &many);
+  object c = node_of(o->w, which >= 0 && (uint32_t)which < many ? in[which] : 0);
+  free(in);
+  int selected = c.n && HEARD_STATE(c.n, SELECTED) == 2;
+  // Pressing an option or a tab selects it. What it does with a row or in a tree is the program's: it may open it.
+  int picks = c.n && (c.n->role == HEARD_ROLE_option || c.n->role == HEARD_ROLE_tab);
+  if (one) put_node(q, c.n ? c.id : 0);
+  else if (is) put_bool(&q->to, selected);
+  else put_bool(&q->to, pick && picks && (selected || ask(&c, VUI_ASK_PRESS, 0, 0)));
+  return 1;
+}
+static int cell_selected(const object *o, const table_cell *c) {
+  const heard_tree *t = o->h->tree;
+  return c && (HEARD_STATE(heard_get(t, c->id), SELECTED) == 2 || HEARD_STATE(heard_get(t, c->row_id), SELECTED) == 2);
+}
+// Those that name a cell's column or its row: the cells of `role` there.
+static int names_it(const object *o, const table_cell *c, uint32_t role, int32_t row, int32_t column) {
+  return heard_get(o->h->tree, c->id)->role == role && (role == HEARD_ROLE_rowheader ? c->row == row : c->column == column);
+}
+static int64_t header(const object *o, const table_grid *g, uint32_t role, int32_t at) {
+  for (uint32_t i = 0; i < g->many; i++) if (names_it(o, &g->cells[i], role, at, at)) return g->cells[i].id;
+  return 0;
+}
+// The rows that are selected as a whole, each once; into `to`, or only counted.
+static int32_t selected_rows(const object *o, const table_grid *g, iter *to) {
+  int32_t many = 0;
+  int64_t last = 0;
+  for (uint32_t i = 0; i < g->many; i++) {
+    const table_cell *c = &g->cells[i];
+    if (c->row_id == last || HEARD_STATE(heard_get(o->h->tree, c->row_id), SELECTED) != 2) continue;
+    last = c->row_id;
+    many++;
+    if (to) put_int(to, c->row);
+  }
+  return many;
+}
+static int table_with(question *q, const char *what, const table_grid *g) {
+  const object *o = q->o;
+#define ASKED(name) (!strcmp(what, name))
+  int rows = ASKED("GetSelectedRows");
+  if (rows || ASKED("GetSelectedColumns")) { // a column is never selected: nobody can say so
+    iter in;
+    open(&q->to, 'a', "i", &in);
+    if (rows) selected_rows(o, g, &in);
+    return shut(&q->to, &in), 1;
+  }
+  int selects = ASKED("AddRowSelection") || ASKED("AddColumnSelection") || ASKED("RemoveRowSelection") ||
+                ASKED("RemoveColumnSelection") || ASKED("IsColumnSelected");
+  int two = ASKED("GetAccessibleAt") || ASKED("GetIndexAt") || ASKED("GetRowExtentAt") || ASKED("GetColumnExtentAt") ||
+            ASKED("IsSelected");
+  int by_index = ASKED("GetRowAtIndex") || ASKED("GetColumnAtIndex") || ASKED("GetRowColumnExtentsAtIndex");
+  int of_row = ASKED("GetRowHeader") || ASKED("GetRowDescription");
+  int of_column = ASKED("GetColumnHeader") || ASKED("GetColumnDescription");
+  if (!selects && !two && !by_index && !of_row && !of_column && !ASKED("IsRowSelected")) return 0;
+  int32_t row = (int32_t)number_in(q), column = two ? (int32_t)number_in(q) : 0;
+  if (q->refused) return 1;
+  if (selects) return put_bool(&q->to, 0), 1;
+  if (of_row || of_column) {
+    int64_t id = header(o, g, of_row ? HEARD_ROLE_rowheader : HEARD_ROLE_columnheader, row);
+    if (ASKED("GetRowHeader") || ASKED("GetColumnHeader")) return put_node(q, id), 1;
+    char *name = id ? heard_name(o->h->tree, id) : copy("");
+    put_text(&q->to, name);
+    return free(name), 1;
+  }
+  if (by_index) { // its cells row by row, those too that have no node
+    int fits = row >= 0 && g->columns && row / g->columns < g->rows;
+    column = fits ? row % g->columns : -1;
+    row = fits ? row / g->columns : -1;
+  }
+  const table_cell *c = table_at(g, row, column);
+  int inside = row >= 0 && column >= 0 && row < g->rows && column < g->columns;
+  if (ASKED("GetAccessibleAt")) put_node(q, c ? c->id : 0);
+  else if (ASKED("GetIndexAt")) put_int(&q->to, inside ? row * g->columns + column : -1);
+  else if (ASKED("GetRowExtentAt") || ASKED("GetColumnExtentAt")) put_int(&q->to, inside);
+  else if (ASKED("IsSelected")) put_bool(&q->to, cell_selected(o, c));
+  else if (ASKED("GetRowAtIndex")) put_int(&q->to, row);
+  else if (ASKED("GetColumnAtIndex")) put_int(&q->to, column);
+  else if (ASKED("IsRowSelected")) {
+    int is = 0;
+    for (uint32_t i = 0; i < g->many; i++) {
+      if (g->cells[i].row == row) is |= HEARD_STATE(heard_get(o->h->tree, g->cells[i].row_id), SELECTED) == 2;
+    }
+    put_bool(&q->to, is);
+  } else {
+    put_bool(&q->to, inside);
+    put_int(&q->to, row);
+    put_int(&q->to, column);
+    put_int(&q->to, inside);
+    put_int(&q->to, inside);
+    put_bool(&q->to, cell_selected(o, c));
+  }
+  return 1;
+#undef ASKED
+}
+static int table(question *q, const char *what) {
+  table_grid g = table_read(q->o->h->tree, q->o->id);
+  int known = table_with(q, what, &g);
+  free(g.cells);
+  return known;
+}
+static int cell(question *q, const char *what) {
+  int columns = !strcmp(what, "GetColumnHeaderCells"), span = !strcmp(what, "GetRowColumnSpan");
+  if (!columns && !span && strcmp(what, "GetRowHeaderCells")) return 0;
+  const object *o = q->o;
+  table_grid g = table_read(o->h->tree, table_around(o->h->tree, o->id));
+  const table_cell *c = table_find(&g, o->id);
+  int32_t row = c ? c->row : -1, column = c ? c->column : -1;
+  if (span) {
+    // Four numbers: libatspi refuses the yes or no that the xml has before them.
+    put_int(&q->to, row);
+    put_int(&q->to, column);
+    put_int(&q->to, 1);
+    put_int(&q->to, 1);
+  } else {
+    iter in;
+    path at;
+    uint32_t role = columns ? HEARD_ROLE_columnheader : HEARD_ROLE_rowheader;
+    open(&q->to, 'a', "(so)", &in);
+    for (uint32_t i = 0; c && i < g.many; i++) {
+      const table_cell *h = &g.cells[i];
+      if (h->id != o->id && names_it(o, h, role, row, column)) put_object(&in, path_of(at, o->w, h->id));
+    }
+    shut(&q->to, &in);
+  }
+  free(g.cells);
+  return 1;
+}
+
 static void variant(iter *to, int type, const void *value) {
   iter in;
   open(to, 'v', (char[]){(char)type, 0}, &in);
@@ -990,7 +1160,11 @@ static const char *const props[] = {SPI "Accessible", "Name", "Description", "Pa
                                     SPI "Action", "NActions", NULL,
                                     SPI "Value", "MinimumValue", "MaximumValue", "MinimumIncrement", "CurrentValue", "Text",
                                     NULL,
-                                    SPI "Text", "CharacterCount", "CaretOffset", NULL, NULL};
+                                    SPI "Text", "CharacterCount", "CaretOffset", NULL,
+                                    SPI "Selection", "NSelectedChildren", NULL,
+                                    SPI "Table", "NRows", "NColumns", "Caption", "Summary", "NSelectedRows",
+                                    "NSelectedColumns", NULL,
+                                    SPI "TableCell", "ColumnSpan", "RowSpan", "Position", "Table", NULL, NULL};
 static int has_interface(const object *o, const char *name) {
   if (!strcmp(name, SPI "Accessible")) return 1;
   if (!strcmp(name, SPI "Application")) return o->root;
@@ -999,18 +1173,60 @@ static int has_interface(const object *o, const char *name) {
   if (!strcmp(name, SPI "Action")) return many_acts(o->n) > 0;
   if (!strcmp(name, SPI "Text")) return is_field(o);
   if (!strcmp(name, SPI "EditableText")) return is_editable(o);
+  if (!strcmp(name, SPI "Selection")) return table_is_chooser(o->n);
+  if (!strcmp(name, SPI "Table")) return table_is(o->n);
+  if (!strcmp(name, SPI "TableCell")) return is_cell(o);
   return !strcmp(name, SPI "Value") && heard_part(o->n, HEARD_VALUE);
+}
+static void object_variant(iter *to, const char *at) {
+  iter in;
+  open(to, 'v', "(so)", &in);
+  put_object(&in, at);
+  shut(to, &in);
+}
+static int table_property(iter *to, const object *o, const char *name) {
+  table_grid g = table_read(o->h->tree, o->id);
+  int known = 1;
+  if (!strcmp(name, "NRows")) variant(to, 'i', &g.rows);
+  else if (!strcmp(name, "NColumns")) variant(to, 'i', &g.columns);
+  else if (!strcmp(name, "NSelectedRows")) variant(to, 'i', &(int32_t){selected_rows(o, &g, NULL)});
+  else if (!strcmp(name, "NSelectedColumns")) variant(to, 'i', &(int32_t){0});
+  else if (!strcmp(name, "Caption") || !strcmp(name, "Summary")) object_variant(to, NOBODY); // it has a name
+  else known = 0;
+  free(g.cells);
+  return known;
+}
+static int cell_property(iter *to, const object *o, const char *name) {
+  path at;
+  int64_t table = table_around(o->h->tree, o->id);
+  if (!strcmp(name, "Table")) return object_variant(to, path_of(at, o->w, table)), 1;
+  if (!strcmp(name, "ColumnSpan") || !strcmp(name, "RowSpan")) return variant(to, 'i', &(int32_t){1}), 1;
+  if (strcmp(name, "Position")) return 0;
+  table_grid g = table_read(o->h->tree, table);
+  const table_cell *c = table_find(&g, o->id);
+  iter in, two;
+  open(to, 'v', "(ii)", &in);
+  open(&in, 'r', NULL, &two);
+  put_int(&two, c ? c->row : -1);
+  put_int(&two, c ? c->column : -1);
+  shut(&in, &two);
+  shut(to, &in);
+  free(g.cells);
+  return 1;
 }
 // Its value as a variant. 0: there is no such property.
 static int property(iter *to, const object *o, const char *of, const char *name) {
   if (!has_interface(o, of)) return 0;
+  if (!strcmp(of, SPI "Table")) return table_property(to, o, name);
+  if (!strcmp(of, SPI "TableCell")) return cell_property(to, o, name);
 #define IS(i, n) (!strcmp(of, SPI i) && !strcmp(name, n))
   if (IS("Accessible", "Parent")) {
-    iter in;
     path at;
-    open(to, 'v', "(so)", &in);
-    put_object(&in, parent_of(at, o));
-    shut(to, &in);
+    object_variant(to, parent_of(at, o));
+  } else if (IS("Selection", "NSelectedChildren")) {
+    uint32_t many;
+    free(table_selected(o->h->tree, o->id, &many));
+    variant(to, 'i', &(int32_t){(int32_t)many});
   } else if (IS("Accessible", "Name") || IS("Accessible", "Description")) {
     char *text = o->root ? copy(name[0] == 'N' ? program_invocation_short_name : "")
                          : name[0] == 'N' ? name_of(o) : heard_description(o->h->tree, o->id);
@@ -1131,6 +1347,9 @@ static int answer(question *q, const char *at, const char *of, const char *what)
   if (!strcmp(of, "Action")) return action(q, what);
   if (!strcmp(of, "Text")) return text(q, what);
   if (!strcmp(of, "EditableText")) return editable(q, what);
+  if (!strcmp(of, "Selection")) return selection(q, what);
+  if (!strcmp(of, "Table")) return table(q, what);
+  if (!strcmp(of, "TableCell")) return cell(q, what);
   if (strcmp(of, "Application") || strcmp(what, "GetLocale")) return 0;
   put_text(&q->to, "");
   return 1;

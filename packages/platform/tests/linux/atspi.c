@@ -197,6 +197,34 @@ static const char *said(vui_window *w, int64_t id, const char *of, const char *w
       snprintf(to, room, "%s\"%s\"", space, text_at(&at));
       continue;
     }
+    if (type == 'r') { // an object, by its id
+      iter two;
+      bus_dbus_message_iter_recurse(&at, &two);
+      text_at(&two);
+      snprintf(to, room, "%snode %s", space, strrchr(text_at(&two), '/') + 1);
+      bus_dbus_message_iter_next(&at);
+      continue;
+    }
+    if (type == 'a') { // a list, item by item
+      iter all_of;
+      bus_dbus_message_iter_recurse(&at, &all_of);
+      snprintf(to, room, "%s[", space);
+      for (; next_is(&all_of, 'i') || next_is(&all_of, 'r'); bus_dbus_message_iter_next(&all_of)) {
+        to = all + strlen(all);
+        if (next_is(&all_of, 'i')) {
+          bus_dbus_message_iter_get_basic(&all_of, &v);
+          sprintf(to, " %d", v);
+          continue;
+        }
+        iter two;
+        bus_dbus_message_iter_recurse(&all_of, &two);
+        text_at(&two);
+        sprintf(to, " %s", strrchr(text_at(&two), '/') + 1);
+      }
+      strcat(all, " ]");
+      bus_dbus_message_iter_next(&at);
+      continue;
+    }
     if (type == 'i' || type == 'b') bus_dbus_message_iter_get_basic(&at, &v), snprintf(to, room, "%s%d", space, v);
     else snprintf(to, room, "%s%c", space, type);
     bus_dbus_message_iter_next(&at);
@@ -323,8 +351,8 @@ static void fields(void) {
   IS(TEXT("GetTextBeforeOffset", "iu", .number = {1, 1}), "\"\" 0 0");
   IS(TEXT("GetTextAfterOffset", "iu", .number = {10, 6}), "\"a\U0001F600b\" 13 16");
   IS(TEXT("GetTextAfterOffset", "iu", .number = {14, 6}), "\"\" 16 16");
-  IS(TEXT("GetAttributes", "i", .number = {4}), "a 0 16");
-  IS(TEXT("GetAttributeRun", "i", .number = {4}), "a 0 16");
+  IS(TEXT("GetAttributes", "i", .number = {4}), "[ ] 0 16");
+  IS(TEXT("GetAttributeRun", "i", .number = {4}), "[ ] 0 16");
   IS(TEXT("GetBoundedRanges", ""), "refused");
 
   // Where they are: the field is at 20, 40 in the window; another line, and two lines at once.
@@ -443,6 +471,175 @@ static void fields(void) {
   notices();
 }
 
+// --- Lists and tables: a long table of which three rows are there, in a group; and tabs.
+
+enum { TABLE = 40, GROUP, HEAD, NAME, AGE, ROW, ANN, ANN_AGE, NEXT, BOB, BOB_AGE, TABS, HERE, THERE,
+       INNER, INNER_ROW, INNER_CELL };
+static void add_int(uint32_t bit, int32_t v) { put(&v, 4), part(bit); }
+static const uint32_t PICKED = 2u << HEARD_SELECTED, FREE = 1u << HEARD_SELECTED;
+static void row(int64_t id, uint32_t is, int32_t index, int64_t a, int64_t b) {
+  add_node(id, HEARD_ROLE_row, is, 0);
+  add_int(HEARD_COUNT, 4); // two of its columns have no node
+  if (index >= 0) add_int(HEARD_INDEX, index);
+  IDS(HEARD_CHILDREN, a, b);
+}
+static void one_cell(int64_t id, uint32_t role, uint32_t is, int32_t index, const char *label) {
+  add_node(id, role, is, HEARD_CAN_PRESS);
+  add_text(HEARD_LABEL, label);
+  if (index >= 0) add_int(HEARD_INDEX, index);
+}
+static void tabs(uint32_t here, uint32_t there) {
+  one_cell(HERE, HEARD_ROLE_tab, here, 0, "Here");
+  one_cell(THERE, HEARD_ROLE_tab, there, 1, "There");
+}
+static void table_tree(void) {
+  begin(WINDOW, 0);
+  add_node(WINDOW, HEARD_ROLE_window, 0, 0);
+  IDS(HEARD_CHILDREN, TABLE, TABS);
+  add_node(TABLE, HEARD_ROLE_grid, 0, 0);
+  add_int(HEARD_COUNT, 1000);
+  IDS(HEARD_CHILDREN, GROUP);
+  add_node(GROUP, HEARD_ROLE_rowgroup, 0, 0);
+  IDS(HEARD_CHILDREN, HEAD, ROW, NEXT);
+  row(HEAD, 0, 0, NAME, AGE);
+  one_cell(NAME, HEARD_ROLE_columnheader, 0, -1, "Name");
+  one_cell(AGE, HEARD_ROLE_columnheader, 0, 2, "Age");
+  row(ROW, PICKED, 411, ANN, ANN_AGE);
+  one_cell(ANN, HEARD_ROLE_rowheader, 0, -1, "Ann");
+  one_cell(ANN_AGE, HEARD_ROLE_gridcell, 0, 2, "40");
+  row(NEXT, FREE, -1, BOB, BOB_AGE); // says no number: the next one
+  one_cell(BOB, HEARD_ROLE_rowheader, 0, -1, "Bob");
+  one_cell(BOB_AGE, HEARD_ROLE_gridcell, PICKED, 2, "50");
+  add_node(TABS, HEARD_ROLE_tablist, 0, 0);
+  IDS(HEARD_CHILDREN, HERE, THERE);
+  tabs(PICKED, FREE);
+}
+#define TABLE_SAYS(what, types, ...) said(w, TABLE, "Table", what, types, (given){.number = {__VA_ARGS__}})
+// A property that is a number, a pair of them or a node; "refused".
+static const char *has_property(vui_window *w, int64_t id, const char *of, const char *name) {
+  static char all[64];
+  char path[96], full[64];
+  iter value, two;
+  int32_t v[2] = {0, 0};
+  snprintf(path, sizeof path, "/org/a11y/atspi/accessible/%lld/%lld", (long long)w->number, (long long)id);
+  snprintf(full, sizeof full, SPI "%s", of);
+  DBusMessage *m = property(path, full, name, &value);
+  if (!m) return "refused";
+  if (next_is(&value, 'i')) {
+    bus_dbus_message_iter_get_basic(&value, v);
+    snprintf(all, sizeof all, "%d", v[0]);
+  } else {
+    bus_dbus_message_iter_recurse(&value, &two);
+    if (next_is(&two, 's')) {
+      text_at(&two);
+      snprintf(all, sizeof all, "node %s", strrchr(text_at(&two), '/') + 1);
+    } else {
+      for (int i = 0; i < 2; i++, bus_dbus_message_iter_next(&two)) bus_dbus_message_iter_get_basic(&two, &v[i]);
+      snprintf(all, sizeof all, "%d %d", v[0], v[1]);
+    }
+  }
+  bus_dbus_message_unref(m);
+  return all;
+}
+static void tables(void) {
+  vui_window *w = vui_window_open("Tables", 30, 40, 400, 300, 1, 0);
+  vui_test_reader(w, 1);
+  table_tree();
+  give(w);
+  // Counted by all there are, of which most have no node.
+  IS(has_property(w, TABLE, "Table", "NRows"), "1000");
+  IS(has_property(w, TABLE, "Table", "NColumns"), "4");
+  IS(has_property(w, TABLE, "Table", "NSelectedRows"), "1");
+  IS(has_property(w, TABLE, "Table", "NSelectedColumns"), "0");
+  IS(has_property(w, TABLE, "Table", "Caption"), "node null");
+  IS(has_property(w, TABS, "Table", "NRows"), "refused");
+  IS(TABLE_SAYS("GetAccessibleAt", "ii", 411, 2), "node 47");
+  IS(TABLE_SAYS("GetAccessibleAt", "ii", 412, 0), "node 49");
+  IS(TABLE_SAYS("GetAccessibleAt", "ii", 411, 1), "node null");
+  IS(TABLE_SAYS("GetAccessibleAt", "ii", 500, 0), "node null");
+  IS(TABLE_SAYS("GetIndexAt", "ii", 411, 2), "1646");
+  IS(TABLE_SAYS("GetIndexAt", "ii", 411, 4), "-1");
+  IS(TABLE_SAYS("GetRowAtIndex", "i", 1646), "411");
+  IS(TABLE_SAYS("GetColumnAtIndex", "i", 1646), "2");
+  IS(TABLE_SAYS("GetRowAtIndex", "i", 4000), "-1");
+  IS(TABLE_SAYS("GetRowColumnExtentsAtIndex", "i", 1646), "1 411 2 1 1 1");
+  IS(TABLE_SAYS("GetRowExtentAt", "ii", 999, 3), "1");
+  IS(TABLE_SAYS("GetRowHeader", "i", 412), "node 49");
+  IS(TABLE_SAYS("GetColumnHeader", "i", 2), "node 44");
+  IS(TABLE_SAYS("GetColumnHeader", "i", 1), "node null");
+  IS(TABLE_SAYS("GetRowDescription", "i", 411), "\"Ann\"");
+  IS(TABLE_SAYS("GetColumnDescription", "i", 2), "\"Age\"");
+  IS(TABLE_SAYS("GetColumnDescription", "i", 1), "\"\"");
+  IS(TABLE_SAYS("GetSelectedRows", ""), "[ 411 ]");
+  IS(TABLE_SAYS("GetSelectedColumns", ""), "[ ]");
+  IS(TABLE_SAYS("IsRowSelected", "i", 411), "1");
+  IS(TABLE_SAYS("IsRowSelected", "i", 412), "0");
+  IS(TABLE_SAYS("IsSelected", "ii", 411, 2), "1"); // with its row
+  IS(TABLE_SAYS("IsSelected", "ii", 412, 2), "1");
+  IS(TABLE_SAYS("IsSelected", "ii", 412, 0), "0");
+  IS(TABLE_SAYS("AddRowSelection", "i", 412), "0");
+  IS(TABLE_SAYS("GetRowHeader", ""), "refused");
+  // A cell by itself.
+  IS(has_property(w, BOB_AGE, "TableCell", "Position"), "412 2");
+  IS(has_property(w, BOB_AGE, "TableCell", "RowSpan"), "1");
+  IS(has_property(w, BOB_AGE, "TableCell", "Table"), "node 40");
+  IS(has_property(w, ROW, "TableCell", "Position"), "refused");
+  IS(said(w, BOB_AGE, "TableCell", "GetRowColumnSpan", "", (given){0}), "412 2 1 1");
+  IS(said(w, BOB_AGE, "TableCell", "GetColumnHeaderCells", "", (given){0}), "[ 44 ]");
+  IS(said(w, BOB_AGE, "TableCell", "GetRowHeaderCells", "", (given){0}), "[ 49 ]");
+  IS(said(w, AGE, "TableCell", "GetColumnHeaderCells", "", (given){0}), "[ ]"); // not itself
+
+  // What is selected: in the grid a row and a cell of another, of the tabs one. A tab can be chosen.
+  IS(has_property(w, TABLE, "Selection", "NSelectedChildren"), "2");
+  IS(said(w, TABLE, "Selection", "GetSelectedChild", "i", (given){.number = {1}}), "node 50");
+  IS(has_property(w, TABS, "Selection", "NSelectedChildren"), "1");
+  IS(said(w, TABS, "Selection", "GetSelectedChild", "i", (given){.number = {0}}), "node 52");
+  IS(said(w, TABS, "Selection", "GetSelectedChild", "i", (given){.number = {1}}), "node null");
+  IS(said(w, TABS, "Selection", "IsChildSelected", "i", (given){.number = {0}}), "1");
+  IS(said(w, TABS, "Selection", "IsChildSelected", "i", (given){.number = {1}}), "0");
+  queue();
+  IS(said(w, TABS, "Selection", "SelectChild", "i", (given){.number = {1}}), "1");
+  IS(queue(), "1 0 of 53 0");
+  IS(said(w, TABS, "Selection", "SelectChild", "i", (given){.number = {0}}), "1"); // it is
+  IS(said(w, TABS, "Selection", "SelectChild", "i", (given){.number = {2}}), "0");
+  IS(said(w, TABS, "Selection", "DeselectChild", "i", (given){.number = {0}}), "0");
+  IS(said(w, TABS, "Selection", "SelectAll", "", (given){0}), "0");
+  IS(said(w, TABLE, "Selection", "SelectChild", "i", (given){.number = {0}}), "0"); // a group of rows
+  IS(said(w, GROUP, "Selection", "SelectAll", "", (given){0}), "refused");
+  IS(queue(), "");
+  // Another one is: each says so, and then what they are in, once.
+  notices();
+  begin(WINDOW, 0);
+  tabs(FREE, PICKED);
+  give(w);
+  IS(notices(), "StateChanged selected 0 of 52; StateChanged selected 1 of 53; SelectionChanged 0 of 51");
+  // A row that comes with the scrolling is no other selection. A table in a cell has its own.
+  begin(WINDOW, 0);
+  add_node(BOB_AGE, HEARD_ROLE_gridcell, 0, 0);
+  IDS(HEARD_CHILDREN, INNER);
+  add_node(INNER, HEARD_ROLE_table, 0, 0);
+  IDS(HEARD_CHILDREN, INNER_ROW);
+  add_node(INNER_ROW, HEARD_ROLE_row, PICKED, 0);
+  IDS(HEARD_CHILDREN, INNER_CELL);
+  one_cell(INNER_CELL, HEARD_ROLE_cell, 0, -1, "In it");
+  give(w);
+  const char *told = notices();
+  HOLDS(strstr(told, "SelectionChanged 0 of 40") && !strstr(told, "SelectionChanged 0 of 54"));
+  IS(has_property(w, INNER_CELL, "TableCell", "Position"), "0 0");
+  IS(has_property(w, INNER_CELL, "TableCell", "Table"), "node 54");
+  IS(has_property(w, INNER, "Table", "NRows"), "1");
+  IS(has_property(w, TABLE, "Selection", "NSelectedChildren"), "1");
+  // A table that is in itself comes to an end.
+  begin(WINDOW, 0);
+  add_node(GROUP, HEARD_ROLE_rowgroup, 0, 0);
+  IDS(HEARD_CHILDREN, GROUP);
+  give(w);
+  IS(has_property(w, TABLE, "Table", "NRows"), "1000");
+  IS(has_property(w, TABLE, "Selection", "NSelectedChildren"), "0");
+  vui_window_close(w);
+  notices();
+}
+
 int main(void) {
   alarm(60);
   if (system("command -v dbus-daemon > /dev/null")) return 77;
@@ -515,7 +712,8 @@ int main(void) {
   gone(PLUM);
   give(w);
   IS(notices(), "RemoveAccessible 6; ChildrenChanged remove 1 of 30064771081 node 6; "
-                "ChildrenChanged add 0 of 30064771081 node 7; AddAccessible 7; StateChanged selected 0 of 5");
+                "ChildrenChanged add 0 of 30064771081 node 7; AddAccessible 7; StateChanged selected 0 of 5; "
+                "SelectionChanged 0 of 30064771081");
 
   // What may be asked comes into the queue; which is gone, disabled or can't do it refuses.
   HOLDS(vui_test_ask(w, BUTTON, VUI_ASK_PRESS, 0, 0, 0, NULL) && vui_test_ask(w, BUTTON, VUI_ASK_FOCUS, 0, 0, 0, NULL));
@@ -659,5 +857,6 @@ int main(void) {
 
   changes_of_a_text();
   fields();
+  tables();
   return wrong;
 }
