@@ -21,10 +21,11 @@ static int32_t length_of(const char *text) {
   return n;
 }
 // The clusters of a text in one line as they are seen, and its marks: with and without ICU the same, in simple texts (`marks` NULL: they differ).
+static double width; // of its lines; 0: one line
 static void check(const char *text, const char *order, const char *marks) {
   int32_t n = length_of(text);
   vtext_run run = {.length = n, .face = vtext_face("", 400, 0), .size = 16};
-  vtext_layout *l = vtext_layout_new(text, (int64_t)strlen(text), &run, 1, "", (vtext_options){.tab = 50, .wrap = 1});
+  vtext_layout *l = vtext_layout_new(text, (int64_t)strlen(text), &run, 1, "", (vtext_options){.tab = 50, .wrap = 1, .width = width});
   vtext_info i = vtext_layout_info(l);
   vtext_glyph *g = malloc(sizeof *g * (size_t)(i.glyphs + 1));
   vtext_place *p = malloc(sizeof *p * (size_t)(i.glyphs + 1));
@@ -43,6 +44,34 @@ static void check(const char *text, const char *order, const char *marks) {
   free(g);
   free(p);
   free(lines);
+}
+
+// The glyphs of an Arabic text by cluster, with that many points between letters and in lines of that width.
+typedef struct { int32_t glyph[32]; float dy[32]; double width; } joined;
+static joined shape_joined(const char *text, float spacing, double narrow) {
+  joined j = {0};
+  vtext_run run = {.length = length_of(text), .face = vtext_face("", 400, 0), .size = 16, .spacing = spacing};
+  vtext_layout *l = vtext_layout_new(text, (int64_t)strlen(text), &run, 1, "", (vtext_options){.tab = 50, .wrap = 1, .width = narrow});
+  vtext_glyph g[64];
+  vtext_place p[64];
+  vtext_line lines[32];
+  vtext_info i = vtext_layout_info(l);
+  if (i.glyphs <= 64 && i.lines <= 32) vtext_layout_copy(l, g, p, lines);
+  for (int32_t k = 0; k < i.glyphs && i.glyphs <= 64; k++) {
+    j.glyph[g[k].cluster] = g[k].glyph;
+    if (g[k].dy != 0) j.dy[g[k].cluster] = g[k].dy;
+    j.width += (double)p[k].advance;
+  }
+  vtext_layout_free(l);
+  return j;
+}
+static void check_joined(void) {
+  // In lines of a letter each, they keep the shapes they have in the word; and nothing comes between them.
+  joined whole = shape_joined("مرحبا", 0, 0), apart = shape_joined("مرحبا", 0, 1), wide = shape_joined("مرحبا", 5, 0);
+  if (memcmp(whole.glyph, apart.glyph, sizeof whole.glyph)) wrong = 1, puts("letters at a line's end don't join");
+  if (whole.width != wide.width) wrong = 1, puts("letters that join are spaced");
+  // A mark over a mark over a letter.
+  if (shape_joined("بَّ", 0, 0).dy[0] == 0) wrong = 1, puts("marks lie at the base line");
 }
 
 // A picture is clear all round, and in colour no more than its alpha.
@@ -84,6 +113,11 @@ int main(int count, char **words) {
   check("שלום! abc", "6 7 8 5 4 3 2 1 0 ", "7111337113");
   check("שלום 12-34 x", "11 10 5 6 7 8 9 4 3 2 1 0 ", "7111371371373");
   check("مرحبا 12-34 3.5", "12 13 14 11 9 10 8 6 7 5 4 3 2 1 0 ", NULL);
+  // The space a line ends with has the paragraph's direction.
+  width = 1; // a letter a line, the space after it too
+  check("x אב גד", "0 1 2 3 4 5 6 ", NULL);
+  width = 0;
+  check_joined();
   if (icu() == without) wrong = 1, puts("ICU: this machine has none, or it was found all the same");
   static const double sizes[] = {0.7, 9, 16, 300};
   for (int i = 0; i < 4; i++) {
