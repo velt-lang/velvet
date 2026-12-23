@@ -2,7 +2,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "linux.h"
+#include "common.h"
 
 void vui_test_key(vui_window *w, int32_t key, const char *text, int32_t down, int32_t mods) {
   vui_told_key(w, vui_code_of(key), !!down, mods, text);
@@ -40,8 +40,7 @@ void vui_test_quit(void) {
   for (vui_window *w = vui_windows; w; w = w->next) vui_told_close(w);
 }
 void vui_test_minimise(vui_window *w, int32_t on) {
-  w->minimised = on;
-  vui_settle(w);
+  vui_told_minimised(w, on);
 }
 void vui_test_interrupt(vui_window *w, int32_t which, int32_t on) {
   if (which == 0) {
@@ -86,12 +85,7 @@ static void resize_step(vui_window *w, int32_t i) {
     return;
   }
   w->resizing = 0;
-  vui_event e = vui_event_of(w, VUI_RESIZE);
-  e.x = w->width;
-  e.y = w->height;
-  e.z = w->scale;
-  vui_push(e);
-  vui_wake(NULL);
+  vui_told_size_again(w);
 }
 void vui_test_live_resize(vui_window *w, double width, double height, int32_t steps, double interval) {
   times[0] = 0;

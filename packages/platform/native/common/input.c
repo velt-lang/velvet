@@ -1,15 +1,14 @@
 // What is held down, the pointer lock, and which window has the keyboard. A game acts on what is held: a
 // release that never comes leaves its player running, so each press told is let go here at the latest when
 // the keyboard goes elsewhere.
-#include <stdlib.h>
-#include <string.h>
+#include <stddef.h>
 
-#include "linux.h"
+#include "common.h"
 
 static vui_window *keyed;
 static int menus;
 vui_window *vui_keyed(void) { return keyed; }
-void vui_no_menu(void) { menus = 0; }
+void vui_input_begin(void) { menus = 0; }
 
 static void push_key(vui_window *w, int32_t code, int32_t action, int32_t mods) {
   vui_event e = vui_event_of(w, VUI_KEY);
@@ -108,7 +107,7 @@ void vui_told_button(vui_window *w, int32_t button, int32_t down, double x, doub
   vui_wake(NULL);
 }
 
-void vui_told_pointer(vui_window *w, double x, double y, int32_t mods, int32_t none_down) {
+void vui_told_pointer(vui_window *w, double x, double y, int32_t mods, int none_down) {
   if (none_down) buttons_up(w); // a release went elsewhere (the window was dragged by it)
   w->pointer_x = x;
   w->pointer_y = y;
@@ -118,6 +117,10 @@ void vui_told_pointer(vui_window *w, double x, double y, int32_t mods, int32_t n
   e.x = x;
   e.y = y;
   vui_push(e);
+  vui_wake(NULL);
+}
+void vui_told_pointer_left(vui_window *w) {
+  vui_push(vui_event_of(w, VUI_MOUSE_LEAVE));
   vui_wake(NULL);
 }
 void vui_told_delta(vui_window *w, double x, double y, double raw_x, double raw_y, int32_t mods) {

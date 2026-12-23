@@ -1,12 +1,10 @@
 // Windows, whichever window system shows them: their place, size limits, visibility, frames, full screen.
-#define _GNU_SOURCE
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
-#include "linux.h"
+#include "common.h"
 
-const vui_system *vui_system_now(void);
 vui_window *vui_windows;
 
 vui_event vui_event_of(vui_window *w, int32_t kind) { return (vui_event){.kind = kind, .window = w}; }
@@ -18,7 +16,7 @@ static void unlink_window(vui_window *w) {
     return;
   }
 }
-void vui_to_front(vui_window *w) {
+static void to_front(vui_window *w) {
   unlink_window(w);
   w->next = vui_windows;
   vui_windows = w;
@@ -30,6 +28,10 @@ static void push_size(vui_window *w) {
   e.y = w->height;
   e.z = w->scale;
   vui_push(e);
+}
+void vui_told_size_again(vui_window *w) {
+  push_size(w);
+  vui_wake(NULL);
 }
 void vui_told_size(vui_window *w, double width, double height, double scale) {
   if (width == w->width && height == w->height && scale == w->scale) return;
@@ -55,11 +57,16 @@ void vui_told_close(vui_window *w) {
   vui_wake(NULL);
 }
 
+static char *copy(const char *s) {
+  size_t n = strlen(s) + 1;
+  return memcpy(malloc(n), s, n);
+}
+
 vui_window *vui_window_open(const char *title, double x, double y, double width, double height, int32_t title_bar) {
   const vui_system *on = vui_system_now();
   vui_window *w = on ? calloc(1, sizeof *w) : NULL;
   if (!w) return NULL;
-  *w = (vui_window){.on = on, .title = strdup(title), .cursor = "default", .scale = 1, .width = width,
+  *w = (vui_window){.on = on, .title = copy(title), .cursor = "default", .scale = 1, .width = width,
                     .height = height, .title_bar = title_bar};
   // The system may know better.
   w->x = isnan(x) ? 0 : x;
@@ -90,7 +97,7 @@ void vui_window_close(vui_window *w) {
 
 void vui_window_set_title(vui_window *w, const char *title) {
   free(w->title);
-  w->title = strdup(title);
+  w->title = copy(title);
   w->on->title(w);
 }
 void vui_window_set_size(vui_window *w, double width, double height) {
@@ -109,9 +116,10 @@ double vui_window_height(vui_window *w) { return w->height; }
 double vui_window_scale(vui_window *w) { return w->scale; }
 int32_t vui_window_visible(vui_window *w) { return w->visible && !w->minimised; }
 int32_t vui_window_resizing(vui_window *w) { return w->resizing; }
-void *vui_window_surface(vui_window *w) { return &w->handle; }
+void *vui_window_surface(vui_window *w) { return w->on->surface(w); }
 void vui_window_set_position(vui_window *w, double x, double y) { w->on->place(w, x, y); }
 
+static void settle(vui_window *w);
 static void show(vui_window *w, int visible) {
   w->visible = visible;
   w->on->show(w, visible);
@@ -119,14 +127,14 @@ static void show(vui_window *w, int visible) {
 void vui_window_set_visible(vui_window *w, int32_t visible) {
   w->hide = !visible;
   if (visible) {
-    vui_to_front(w);
+    to_front(w);
     show(w, 1);
   } else if (w->full || w->changing) {
     w->want_full = 0; // out of full screen first
   } else {
     show(w, 0);
   }
-  vui_settle(w);
+  settle(w);
 }
 void vui_window_focus(vui_window *w) {
   vui_window_set_visible(w, 1);
@@ -135,7 +143,7 @@ void vui_window_focus(vui_window *w) {
 }
 
 // Full screen takes the system a while: what is wanted is kept, and seen to once it is done.
-void vui_settle(vui_window *w) {
+static void settle(vui_window *w) {
   if (w->changing) return;
   if (w->hide && !w->full) {
     if (w->visible) show(w, 0);
@@ -147,7 +155,7 @@ void vui_settle(vui_window *w) {
 }
 void vui_window_set_full_screen(vui_window *w, int32_t on) {
   w->want_full = !!on;
-  vui_settle(w);
+  settle(w);
 }
 void vui_told_full(vui_window *w, int on) {
   int asked = w->changing;
@@ -161,7 +169,12 @@ void vui_told_full(vui_window *w, int on) {
     vui_push(e);
     vui_wake(NULL);
   }
-  vui_settle(w);
+  settle(w);
+}
+
+void vui_told_minimised(vui_window *w, int on) {
+  w->minimised = on;
+  settle(w); // full screen may have been asked for meanwhile
 }
 
 // The system is silent while the window is hidden or the display is off. A program that keeps itself up to
@@ -212,7 +225,7 @@ void vui_window_drag(vui_window *w) {
   w->dragged++;
   w->on->drag(w);
 }
-// No window system here lays a title bar's buttons over the content: the program has all of it.
+// Neither OS lays a title bar's buttons over the content: the program has all of it.
 double vui_window_title_bar_height(vui_window *w) {
   (void)w;
   return 0;
