@@ -7,12 +7,16 @@
 void vui_test_key(vui_window *w, int32_t key, const char *text, int32_t down, int32_t mods) {
   vui_told_key(w, vui_code_of(key), !!down, mods, text);
 }
-// `mods` says whether its kind is down; which of the two of a kind, what was told before.
+// What the tests hold down of the modifiers, in whichever window: Shift, Control, Alt, Super; left, right.
+static int down_now[4][2];
 void vui_test_modifier(vui_window *w, int32_t key, int32_t mods) {
-  int32_t code = vui_code_of(key), kind = key >= 344 ? key - 344 : key - 340;
+  int right = key >= 344, kind = key - (right ? 344 : 340);
   if (kind < 0 || kind > 3) return;
-  int down = (mods >> kind & 1) && !w->keys[code];
-  vui_told_key(w, code, down, mods, "");
+  int32_t code = vui_code_of(key);
+  for (int i = 0; i < 4; i++) {
+    for (int k = 0; k < 2; k++) down_now[i][k] = (mods >> i & 1) && down_now[i][k] != (i == kind && k == right);
+  }
+  vui_told_key(w, code, down_now[kind][right], mods, "");
 }
 void vui_test_mouse(vui_window *w, int32_t button, int32_t down, double x, double y) {
   vui_test_click(w, button, down, x, y, 0, 1);
