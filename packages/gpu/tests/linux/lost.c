@@ -1,6 +1,9 @@
 // gpu (internal): a device that the system takes away while a window's frame is held, which no test in Velt can bring
 // about: there frames are given back first. linux.test.velt builds and runs it for each moment: without a GPU, and with
 // one ("gpu") where there is an X server. Prints what doesn't hold, and gives 1.
+#include <dlfcn.h>
+
+#include "../../native/linux/handle.h"
 #include "../../native/wgpu.c"
 
 enum { NONE, OUT, DRAWN, SHOWN, MOMENTS };
@@ -21,7 +24,19 @@ static void uncounted(WGPUSurface s) {
   release(s);
 }
 
-static int configure(vgpu_surface *s) { return vgpu_surface_configure(s, 8, 8, VGPU_FORMAT_BGRA8, 1, 2, 0); }
+static int configure(vgpu_surface *s) { return vgpu_surface_configure(s, 24, 16, VGPU_FORMAT_BGRA8, 1, 2, 0); }
+
+// Whether a test's window has the size its surface has: NVIDIA's driver gives no frame otherwise, Mesa does.
+static int sized(const linux_handle *h) {
+  void *x = dlopen("libX11.so.6", RTLD_NOW | RTLD_LOCAL);
+  int (*ask)(void *, unsigned long, unsigned long *, int *, int *, unsigned *, unsigned *, unsigned *, unsigned *);
+  *(void **)&ask = dlsym(x, "XGetGeometry");
+  unsigned long root;
+  int left, top;
+  unsigned width = 0, height = 0, border, depth;
+  ask(h->display, h->window, &root, &left, &top, &width, &height, &border, &depth);
+  return width == 24 && height == 16;
+}
 
 int main(int count, char **words) {
   int moment = count > 1 ? atoi(words[1]) : NONE, gpu = count > 2 && !strcmp(words[2], "gpu");
@@ -35,6 +50,7 @@ int main(int count, char **words) {
 
   vgpu_surface *s = vgpu_surface_new(window);
   HOLDS(s && !configure(s));
+  HOLDS(!gpu || sized(window));
   vgpu_texture *t = moment > NONE ? vgpu_surface_acquire(s) : NULL;
   HOLDS(!t == (moment == NONE));
   if (moment >= DRAWN) {
@@ -50,15 +66,32 @@ int main(int count, char **words) {
   lose("the system took it");
   HOLDS(vgpu_lost());
   HOLDS(!vgpu_reopen());
-  // A frame that can't be given back holds the window: it gets no other surface, and says so.
-  int kept = moment == OUT || moment == DRAWN;
-  HOLDS(configure(s) == kept);
-  if (kept) HOLDS(strstr(vgpu_error(), "open another"));
-  if (!kept) {
-    HOLDS(vgpu_surface_acquire(s));
-    vgpu_surface_present(s);
+  // A frame that can't be given back holds the window. With NVIDIA's driver it gets no other surface then, and says so;
+  // nor with one that has no name. With Mesa's it goes on.
+  int kept = moment == OUT || moment == DRAWN, goes_on = !kept;
+  char real[sizeof driver_name];
+  memcpy(real, driver_name, sizeof real);
+  HOLDS(!gpu || real[0]);
+  if (kept) {
+    static const char *const refused[] = {"NVIDIA", ""};
+    for (int i = 0; i < 2; i++) {
+      strcpy(driver_name, refused[i]);
+      HOLDS(configure(s) && strstr(vgpu_error(), "open another"));
+    }
+    HOLDS(!two);
+    strcpy(driver_name, gpu ? real : "llvmpipe");
+    goes_on = strcmp(driver_name, "NVIDIA") != 0;
   }
-  HOLDS(!two);
+  if (goes_on) {
+    HOLDS(!configure(s));
+    // More than once round its images.
+    for (int i = 0; i < 6; i++) {
+      HOLDS(vgpu_surface_acquire(s));
+      vgpu_surface_present(s);
+    }
+    HOLDS(!vgpu_lost());
+  }
+  HOLDS(two == (kept && goes_on));
   vgpu_surface_free(s);
   HOLDS(there == kept);
   fflush(stdout);

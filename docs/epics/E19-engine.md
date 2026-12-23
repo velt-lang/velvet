@@ -45,19 +45,32 @@ class Wind extends Part {
   override before(dt: f64): void { … }
 }
 
-const game = new Game({ scene, bodies });
+const game = new Game({
+  input,
+  physics: (dt) => bodies.step(dt),          // between `before` and `after`
+  picture: (t, seconds) => show(t, seconds), // after the parts' `draw`
+});
 const wind = game.use(new Wind(bodies, { speed: 6.0 }));
 const crowd = game.use(new Figures(scene, bodies));
-await game.run(win, input);
+await game.run(win);
 ```
 
 `Part` is a class and no interface because Velt's interfaces have no methods that may be left out (tried, 2026-12-23).
 `use` gives the part back with its own type, so `crowd.add(…)` is checked. Inside a stage parts run in the order in which
 they were added. `Loop` stays as it is, for who wants to do all of it alone.
 
+- **No engine behind it:** the physics and the picture are functions, so a game in 2D, or with another physics, pays for
+  neither, and `velvet-game` depends on nothing new.
 - **End:** `remove` takes a part out and disposes it, once the stage that runs is through. When the game ends it disposes all of
   them, the last one first, as later ones may stand on earlier ones. A test counts bodies, objects and GPU memory before
   and after.
+- **Events:** `event(e)` gets every event of the window before the input does, the last part first, also while the game is
+  paused; true: it was for this part. For menus, consoles and tools. What the physics feels goes through the `Input`, in
+  steps (rule 5).
+- **By itself:** a part that is through, such as an explosion, sets `done` and is taken out after the stage. `game.dispose()`
+  ends `run` too, and the window stays open: a menu may follow.
+- **Later, in a package that knows `velvet-scene3d`:** a ready-made `picture` for a window, a camera and a renderer, which also
+  gets over a lost graphics card.
 - **Pause and slow motion:** both are the `Loop`'s, `paused` and `speed`. No steps while it is paused, but `draw` goes on
   when a picture is asked for, so that a camera and a menu still move. `seconds` in `draw` is real time, `dt` the game's.
 - **Errors:** when a part throws, the game ends, disposes its parts and says which part and which stage it was. It never
@@ -77,7 +90,7 @@ export class PoseLayer {
   show(pose: Pose, t: f64): void {}
 }
 
-animator.layers.push(new LookAt(head, () => player.position));
+animator.add(new LookAt(head, () => player.position));
 ```
 
 - The order of layers has a meaning: what comes before a ragdoll is what its muscles want, what comes after it changes the
@@ -147,6 +160,13 @@ A `Figure` is a model with an `Animator`, a `Character` and a `Ragdoll`, and cha
 | getting up | a clip for lying on the back or the front, faded in from how it lies | the clip ends |
 
 `figure.walk(way)`, `figure.hit(…)`, `figure.fall()`, `figure.rise()`, `figure.state`. The thresholds are options.
+**Clips for getting up** are still to be found: the library of the city's people has none (nor any of lying), only a crouch
+that could be the end of one. To be tried in this order:
+1. A library in the public domain (CC0), such as Quaternius' Universal Animation Library: look through its clips and check
+   which are in the free part. A clip of somebody falling dead, played backwards, may do for one of the two sides.
+2. A few poses of our own, with hands and feet held to the ground by calculation, ending in that crouch.
+Data that may not be used commercially or changed (such as LAFAN1, which has falls and getting up) is out.
+
 An **active** ragdoll, which steps to keep its balance and puts its hands out, is a later layer on the same drive. It is the
 hardest part, and nothing before it waits for it.
 
@@ -159,7 +179,8 @@ hardest part, and nothing before it waits for it.
 | 3 (b) `Pose` and layers | `Animator` through a `Pose`; `advance`, `show`; `LookAt` as the first layer | Same goldens as before; cost without layers within 2 % |
 | 4 (c) Joints | Rest, twist limits, drives, groups | A joint stays in its limits under load; a drive reaches its target; same steps, same result |
 | 5 Ragdoll (needs 3, 4) | Plan, limp, drive, hit | Falls from 200 random poses: no joint more than 3 degrees past its limits (the worst is printed), no part through the floor, all asleep within 10 s |
-| 6 Figure (needs 2, 5) | The states above | Pushed at every phase of a step: stands again, feet on the ground, no jump of a bone between two pictures |
+| 5b Clips for getting up | From the back and from the front, on our skeleton, with a licence that lets them be given on | Feet and hands stay on the ground; looked at from two sides |
+| 6 Figure (needs 2, 5, 5b) | The states above | Pushed at every phase of a step: stands again, feet on the ground, no jump of a bone between two pictures |
 | 7 City | People stumble when bumped into, fall when a car catches them, and get up | The owner plays it |
 | 8 Active | Balance, steps, hands | Stays up under pushes that task 6 falls from |
 
