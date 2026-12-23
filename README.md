@@ -75,8 +75,9 @@ Early, and moving fast: names change without notice, and nothing is released yet
 | Sound: mixer, places in 3D, long files streamed, spectrum | `sound` | works |
 | Work of your own on the GPU, in Velt; the same function runs on the processor too | `gpu` | works |
 | What a frame costs, shown over the app | `devtools` | works |
+| See-through windows, files dropped on a window | `platform` | works; not in TSX yet |
 | *Lamplight*, a small game (the picture above) | `apps/game` | to be played |
-| 3D as elements in TSX, see-through windows, files dropped on a window | | on their way |
+| 3D as elements in TSX | | on its way |
 | Shaders of your own on 3D things, particles | | on their way |
 | Component kit, showcase, screen readers | | planned |
 
