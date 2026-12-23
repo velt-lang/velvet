@@ -327,8 +327,8 @@ int64_t vsnd_play(vsnd_mixer *m, vsnd_data *d, vsnd_stream *s, const vsnd_how *h
   v->group = how->group;
   v->placed = how->placed;
   // Over 0 as a float too: the distance is divided by it.
-  v->near = fmaxf((float)how->near, 1e-30f);
-  v->far = (float)how->far;
+  v->near = fmaxf((float)how->full, 1e-30f);
+  v->far = (float)how->gone;
   // Beyond its end is at its end.
   v->place = (d && how->from > d->frames ? d->frames : how->from) * ((int64_t)1 << 32);
   v->base = v->step = 0;

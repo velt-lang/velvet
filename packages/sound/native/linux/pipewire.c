@@ -1,0 +1,255 @@
+// Sound by PipeWire. It turns our 48000 frames of 2 floats into what the device wants, and its session manager
+// takes the stream along when the user chooses another device or one is pulled out. It calls on a thread of its
+// own, for which it gets real-time priority itself, from the system or from rtkit.
+#include <pipewire/context.h>
+#include <pipewire/keys.h>
+#include <pipewire/stream.h>
+#include <pipewire/thread-loop.h>
+#include <spa/param/audio/raw.h>
+#include <spa/param/format.h>
+
+#include <dlfcn.h>
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "linux.h"
+
+// `pw_stream_get_time_n` came with 0.3.50: what is older has other buffers too, and counts as not there.
+#define FUNCTIONS(X)                                                                                     \
+  X(pw_thread_loop_new) X(pw_thread_loop_destroy) X(pw_thread_loop_get_loop) X(pw_thread_loop_start)     \
+  X(pw_thread_loop_stop) X(pw_thread_loop_lock) X(pw_thread_loop_unlock) X(pw_thread_loop_signal)        \
+  X(pw_thread_loop_timed_wait) X(pw_properties_new) X(pw_context_new) X(pw_context_destroy)              \
+  X(pw_context_connect) X(pw_core_disconnect) X(pw_proxy_destroy) X(pw_stream_new) X(pw_stream_destroy)  \
+  X(pw_stream_add_listener) X(pw_stream_connect) X(pw_stream_set_active) X(pw_stream_dequeue_buffer)     \
+  X(pw_stream_queue_buffer) X(pw_stream_get_time_n)
+#define DEFINE(name) static __typeof__(name) *f_##name;
+FUNCTIONS(DEFINE)
+
+static int there; // the library is
+static void load(void) {
+  void *lib = dlopen("libpipewire-0.3.so.0", RTLD_NOW | RTLD_LOCAL);
+  if (!lib) {
+    return;
+  }
+  void (*init)(int *, char ***) = (void (*)(int *, char ***))dlsym(lib, "pw_init");
+  int ok = init != NULL;
+#define FIND(name) ok = ok && (*(void **)&f_##name = dlsym(lib, #name)) != NULL;
+  FUNCTIONS(FIND)
+  if (ok) {
+    init(NULL, NULL);
+  }
+  there = ok;
+}
+
+struct vsnd_pipewire {
+  vsnd_output *output;
+  struct pw_thread_loop *loop;
+  struct pw_context *context;
+  struct pw_core *core;
+  struct pw_registry *registry;
+  struct pw_stream *stream;
+  struct spa_hook of_core, of_registry, of_stream;
+  int answered, sinks; // the loop's
+  atomic_int failed;
+  _Atomic float latency;
+};
+
+// A second at most for an answer: a service that hangs is as good as none.
+enum { WAIT_S = 1 };
+
+static void fail(vsnd_pipewire *p) {
+  if (!atomic_exchange(&p->failed, 1)) {
+    vsnd_output_look(p->output);
+  }
+  f_pw_thread_loop_signal(p->loop, false);
+}
+
+static void on_done(void *context, uint32_t id, int seq) {
+  (void)seq;
+  vsnd_pipewire *p = context;
+  if (id == PW_ID_CORE) {
+    p->answered = 1;
+    f_pw_thread_loop_signal(p->loop, false);
+  }
+}
+static void on_error(void *context, uint32_t id, int seq, int res, const char *message) {
+  (void)seq, (void)res, (void)message;
+  if (id == PW_ID_CORE) {
+    fail(context); // the service is gone
+  }
+}
+static const struct pw_core_events core_events = {
+    .version = PW_VERSION_CORE_EVENTS, .done = on_done, .error = on_error};
+
+static void on_global(void *context, uint32_t id, uint32_t permissions, const char *type, uint32_t version,
+                      const struct spa_dict *props) {
+  (void)id, (void)permissions, (void)type, (void)version;
+  const char *class = props ? spa_dict_lookup(props, PW_KEY_MEDIA_CLASS) : NULL;
+  if (class && (!strcmp(class, "Audio/Sink") || !strcmp(class, "Audio/Duplex"))) {
+    ((vsnd_pipewire *)context)->sinks++;
+  }
+}
+static const struct pw_registry_events registry_events = {.version = PW_VERSION_REGISTRY_EVENTS,
+                                                          .global = on_global};
+
+static void on_state(void *context, enum pw_stream_state old, enum pw_stream_state state,
+                     const char *error) {
+  (void)old, (void)error;
+  if (state == PW_STREAM_STATE_ERROR || state == PW_STREAM_STATE_UNCONNECTED) {
+    fail(context);
+  }
+}
+// On PipeWire's thread of real-time priority: none of these calls waits or asks for memory.
+static void on_process(void *context) {
+  vsnd_pipewire *p = context;
+  struct pw_buffer *b = f_pw_stream_dequeue_buffer(p->stream);
+  if (!b) {
+    return;
+  }
+  struct spa_data *d = &b->buffer->datas[0];
+  uint64_t n = d->data ? d->maxsize / (2 * sizeof(float)) : 0;
+  if (b->requested && b->requested < n) {
+    n = b->requested;
+  }
+  if (n) {
+    vsnd_output_take(p->output, d->data, (int64_t)n);
+  }
+  d->chunk->offset = 0;
+  d->chunk->stride = 2 * sizeof(float);
+  d->chunk->size = (uint32_t)(n * 2 * sizeof(float));
+  f_pw_stream_queue_buffer(p->stream, b);
+  // What the graph and the device still have before these, in the graph's own time, and what the stream has.
+  struct pw_time t = {0};
+  if (!f_pw_stream_get_time_n(p->stream, &t, sizeof t) && t.rate.denom) {
+    const double ahead = (double)(t.delay + (int64_t)t.buffered) * t.rate.num / t.rate.denom;
+    atomic_store_explicit(&p->latency, ahead > 0 ? (float)ahead : 0, memory_order_relaxed);
+  }
+}
+static const struct pw_stream_events stream_events = {
+    .version = PW_VERSION_STREAM_EVENTS, .state_changed = on_state, .process = on_process};
+
+// Our format as PipeWire writes such things: an object of named numbers, each padded to 8 bytes.
+typedef struct {
+  struct spa_pod_prop prop; // with the value's own size and kind
+  uint32_t value, pad;
+} number;
+static const struct {
+  struct spa_pod_object object;
+  number type, subtype, format, rate, channels;
+  struct spa_pod_prop position;
+  struct spa_pod each;
+  uint32_t sides[2];
+} OURS = {
+#define NUMBER(name, kind, n) \
+  { .prop = {.key = (name), .value = {sizeof(uint32_t), (kind)}}, .value = (n) }
+    .object = {{sizeof OURS - sizeof(struct spa_pod), SPA_TYPE_Object},
+               {SPA_TYPE_OBJECT_Format, SPA_PARAM_EnumFormat}},
+    .type = NUMBER(SPA_FORMAT_mediaType, SPA_TYPE_Id, SPA_MEDIA_TYPE_audio),
+    .subtype = NUMBER(SPA_FORMAT_mediaSubtype, SPA_TYPE_Id, SPA_MEDIA_SUBTYPE_raw),
+    .format = NUMBER(SPA_FORMAT_AUDIO_format, SPA_TYPE_Id, SPA_AUDIO_FORMAT_F32),
+    .rate = NUMBER(SPA_FORMAT_AUDIO_rate, SPA_TYPE_Int, VSND_RATE),
+    .channels = NUMBER(SPA_FORMAT_AUDIO_channels, SPA_TYPE_Int, 2),
+    .position = {.key = SPA_FORMAT_AUDIO_position,
+                 .value = {sizeof(struct spa_pod) + 2 * sizeof(uint32_t), SPA_TYPE_Array}},
+    .each = {sizeof(uint32_t), SPA_TYPE_Id},
+    .sides = {SPA_AUDIO_CHANNEL_FL, SPA_AUDIO_CHANNEL_FR},
+};
+
+// With the loop locked. Whether the service runs and has something to play on.
+static int find_sinks(vsnd_pipewire *p) {
+  p->core = f_pw_context_connect(p->context, NULL, 0);
+  if (!p->core) {
+    return 0;
+  }
+  pw_core_add_listener(p->core, &p->of_core, &core_events, p);
+  p->registry = pw_core_get_registry(p->core, PW_VERSION_REGISTRY, 0);
+  if (!p->registry) {
+    return 0;
+  }
+  pw_registry_add_listener(p->registry, &p->of_registry, &registry_events, p);
+  // Its answer comes after all that it has now was told.
+  pw_core_sync(p->core, PW_ID_CORE, 0);
+  while (!p->answered && !atomic_load(&p->failed) && !f_pw_thread_loop_timed_wait(p->loop, WAIT_S)) {
+  }
+  return p->answered && p->sinks > 0;
+}
+static int connect_stream(vsnd_pipewire *p) {
+  p->stream = f_pw_stream_new(
+      p->core, "sound",
+      f_pw_properties_new(PW_KEY_MEDIA_TYPE, "Audio", PW_KEY_MEDIA_CATEGORY, "Playback", PW_KEY_MEDIA_ROLE,
+                          "Game", PW_KEY_NODE_LATENCY, "512/48000", NULL));
+  if (!p->stream) {
+    return 0;
+  }
+  f_pw_stream_add_listener(p->stream, &p->of_stream, &stream_events, p);
+  const struct spa_pod *format = &OURS.object.pod;
+  return f_pw_stream_connect(p->stream, PW_DIRECTION_OUTPUT, PW_ID_ANY,
+                             PW_STREAM_FLAG_AUTOCONNECT | PW_STREAM_FLAG_MAP_BUFFERS |
+                                 PW_STREAM_FLAG_RT_PROCESS | PW_STREAM_FLAG_INACTIVE,
+                             &format, 1) >= 0;
+}
+
+vsnd_pipewire *vsnd_pipewire_open(vsnd_output *o) {
+  static pthread_once_t once = PTHREAD_ONCE_INIT;
+  pthread_once(&once, load);
+  vsnd_pipewire *p = there ? calloc(1, sizeof *p) : NULL;
+  if (!p) {
+    return NULL;
+  }
+  p->output = o;
+  p->loop = f_pw_thread_loop_new("sound", NULL);
+  // Its settings for programs with a thread of real-time priority; where they aren't, the usual ones.
+  struct pw_loop *loop = p->loop ? f_pw_thread_loop_get_loop(p->loop) : NULL;
+  p->context = loop ? f_pw_context_new(loop, f_pw_properties_new(PW_KEY_CONFIG_NAME, "client-rt.conf", NULL), 0)
+                    : NULL;
+  if (loop && !p->context) {
+    p->context = f_pw_context_new(loop, NULL, 0);
+  }
+  if (!p->context || f_pw_thread_loop_start(p->loop) < 0) {
+    vsnd_pipewire_close(p);
+    return NULL;
+  }
+  f_pw_thread_loop_lock(p->loop);
+  const int ok = find_sinks(p) && connect_stream(p);
+  f_pw_thread_loop_unlock(p->loop);
+  if (!ok) {
+    vsnd_pipewire_close(p);
+    return NULL;
+  }
+  return p;
+}
+int32_t vsnd_pipewire_start(vsnd_pipewire *p) {
+  f_pw_thread_loop_lock(p->loop);
+  const int ok = f_pw_stream_set_active(p->stream, true) >= 0;
+  f_pw_thread_loop_unlock(p->loop);
+  return ok;
+}
+int32_t vsnd_pipewire_gone(vsnd_pipewire *p) { return atomic_load(&p->failed); }
+double vsnd_pipewire_latency(vsnd_pipewire *p) {
+  return atomic_load_explicit(&p->latency, memory_order_relaxed);
+}
+void vsnd_pipewire_close(vsnd_pipewire *p) {
+  if (p->loop) {
+    f_pw_thread_loop_stop(p->loop); // also while it was never started
+  }
+  // Closing the stream ends the calls of its thread; what it still tells us goes nowhere.
+  atomic_store(&p->failed, 1);
+  if (p->stream) {
+    f_pw_stream_destroy(p->stream);
+  }
+  if (p->registry) {
+    f_pw_proxy_destroy((struct pw_proxy *)p->registry);
+  }
+  if (p->core) {
+    f_pw_core_disconnect(p->core);
+  }
+  if (p->context) {
+    f_pw_context_destroy(p->context);
+  }
+  if (p->loop) {
+    f_pw_thread_loop_destroy(p->loop);
+  }
+  free(p);
+}

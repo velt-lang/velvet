@@ -22,6 +22,8 @@
   NSEvent *press;
   // That press was the right button's by its Control key, so its release is too.
   BOOL secondary;
+  // How large the pinch under way made things, all in all.
+  double pinched;
   // The pointer's shape over the content; nil: the arrow.
   NSCursor *cursor;
   // Text input is on (`vui_window_set_text_input`); all below is meant only then.
@@ -75,6 +77,13 @@ struct vui_window {
 
 // `text`, UTF-8, as it is; empty when it isn't UTF-8. Autoreleased.
 NSString *vui_string(const char *text);
+// `s` as UTF-8 from malloc, which the queue frees. A lone surrogate becomes a question mark.
+char *vui_copy_of(NSString *s);
+// edit.m: what a command means for an editor, one VUI_EDIT_… or two; gives how many. The shortcut that `e`
+// is, 0 for none. The ghosts' clipboard in place of the user's.
+int32_t vui_edits_of(SEL selector, int32_t edits[2]);
+int32_t vui_shortcut_of(NSEvent *e);
+void vui_play_clipboard(int on);
 // Runs a turn now, from inside an OS callback (a live resize must draw before it returns).
 // Does nothing while a turn runs: what it queued is read by that turn or the next.
 void vui_turn_now(void);
@@ -100,6 +109,8 @@ void vui_watch_releases(void);
 void vui_watch_interruptions(void);
 void vui_look_again(void);
 void vui_no_menu(void);
+// What the user wants of all programs (wishes.m), as it is when an app begins.
+void vui_wishes_begin(void);
 // The one pointer there is; test.m puts its own in its place while windows are ghosts. (And NSCursor's
 // hide and unhide.)
 typedef struct {

@@ -1,7 +1,6 @@
 // sound (internal): `Reader`, a file of sound read piece by piece: WAV by us, other formats by the OS.
 
 import { CString, NativeHandle } from "velt/ffi";
-import { closeSync, openSync, readSync, statSync } from "velt/fs";
 import { Lower, PIECE } from "./lower";
 import * as c from "./native";
 import { isRate, isWave, least, parseWave, WaveLayout } from "./wave";
@@ -17,7 +16,7 @@ export class Reader {
   /** How long it is; when not `exact` the OS may only guess it, or say -1: it doesn't know. */
   frames: i64 = 0;
   readonly exact: bool = false;
-  #fd: f64 = -1.0;
+  #data: NativeHandle<c.vsnd_bytes> | null = null;
   #layout: WaveLayout | null = null;
   #file: NativeHandle<c.vsnd_file> | null = null;
   #at: i64 = 0;
@@ -27,20 +26,28 @@ export class Reader {
   /** Throws when there is no such file, or nobody can read it as sound. */
   constructor(path: string) {
     this.path = path;
-    // Opening a pipe would wait until somebody writes to it.
-    if (!statSync(path).isFile()) {
-      throw new Error(`${path}: not a file`);
+    // SAFETY: a path that ends with its NUL.
+    const opened = unsafe { c.vsnd_bytes_open(new CString(path)) };
+    if (opened === null) {
+      throw new Error(`${path}: not a file that can be opened`);
     }
-    this.#fd = openSync(path);
+    const data = new NativeHandle<c.vsnd_bytes>(opened, (b) => {
+      // SAFETY: `opened` came from `vsnd_bytes_open`; the handle closes it once.
+      unsafe {
+        c.vsnd_bytes_close(b);
+      }
+    });
+    this.#data = data;
     try {
-      const fd = this.#fd;
       const read = (at: i64, count: i64) => {
         const b = new Array<u8>(count).fill(0);
-        b.length = readSync(fd, b, 0, count as f64, at as f64);
+        const got = bytesFrom(data, at, b, count);
+        b.length = got as f64;
         return b;
       };
       if (isWave(read(0, 12))) {
-        const l = parseWave(read, statSync(path).size as i64);
+        // SAFETY: an open file.
+        const l = parseWave(read, unsafe { c.vsnd_bytes_size(data) });
         this.#layout = l;
         this.channels = l.channels > 2 ? 2 : l.channels;
         this.rate = l.rate;
@@ -57,7 +64,9 @@ export class Reader {
     // SAFETY: a path that ends with its NUL.
     const file = unsafe { c.vsnd_file_open(new CString(path)) };
     if (file === null) {
-      throw new Error(`${path}: not a sound file that can be read`);
+      throw new Error(
+        `${path}: not a sound file that can be read: WAV, FLAC and MP3 can on every system`,
+      );
     }
     this.#file = new NativeHandle<c.vsnd_file>(file, (f) => {
       // SAFETY: `file` came from `vsnd_file_open`; the handle closes it once.
@@ -97,8 +106,8 @@ export class Reader {
 
   /** The same of the file as it is. */
   #read(into: f32[], frames: i64): i64 {
-    const l = this.#layout;
-    if (l !== null) {
+    const [l, data] = [this.#layout, this.#data];
+    if (l !== null && data !== null) {
       const n = least(frames, l.frames - this.#at);
       if (n <= 0) {
         return 0;
@@ -106,14 +115,8 @@ export class Reader {
       if (this.#bytes.length < n * l.bytes) {
         this.#bytes = new Array<u8>(n * l.bytes).fill(0);
       }
-      const got = readSync(
-        this.#fd,
-        this.#bytes,
-        0,
-        (n * l.bytes) as f64,
-        (l.at + this.#at * l.bytes) as f64,
-      );
-      const whole = got as i64 / l.bytes;
+      const at = l.at + this.#at * l.bytes;
+      const whole = bytesFrom(data, at, this.#bytes, n * l.bytes) / l.bytes;
       if (whole > 0) {
         // SAFETY: `whole` frames of the layout's kind were read; `into` has room for as many.
         unsafe {
@@ -148,11 +151,19 @@ export class Reader {
   }
 
   close(): void {
-    if (this.#fd >= 0.0) {
-      closeSync(this.#fd);
-      this.#fd = -1.0;
-    }
+    this.#data?.dispose();
+    this.#data = null;
     this.#file?.dispose();
     this.#file = null;
   }
+}
+
+/** Reads `count` bytes of the file from `at` on into `into`, which has room for them: how many there were. */
+function bytesFrom(data: NativeHandle<c.vsnd_bytes>, at: i64, into: u8[], count: i64): i64 {
+  // SAFETY: an open file, and the room is there.
+  const n = unsafe { c.vsnd_bytes_read(data, at, into, count) };
+  if (n < 0) {
+    throw new Error("can't be read");
+  }
+  return n;
 }

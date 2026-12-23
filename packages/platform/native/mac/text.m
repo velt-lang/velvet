@@ -7,8 +7,7 @@ static NSString *plain(id s) {
   return ([s isKindOfClass:[NSAttributedString class]] ? [s string] : s) ?: @"";
 }
 
-// `s` as UTF-8 from malloc, which the queue frees. A lone surrogate becomes a question mark.
-static char *copy_of(NSString *s) {
+char *vui_copy_of(NSString *s) {
   NSData *d = [s dataUsingEncoding:NSUTF8StringEncoding allowLossyConversion:YES];
   char *text = malloc(d.length + 1);
   if (text) {
@@ -70,15 +69,31 @@ NSString *vui_string(const char *text) {
   BOOL silent = !given_back && !events.length;
   BOOL shortcut = (e.modifierFlags & NSEventModifierFlagCommand) != 0;
   BOOL ours = silent ? shortcut : composing ? given_back : marked == nil;
-  if (ours && !composing) {
-    [self key:e action:action];
+  int32_t shortcut_edit = ours ? vui_shortcut_of(e) : 0;
+  if (shortcut_edit != 0) {
+    if (marked) {
+      // It is for the text with what is being composed in it.
+      held = events;
+      [self unmarkText];
+      held = nil;
+      [self.inputContext discardMarkedText];
+    }
+    [self edit:shortcut_edit into:events];
   }
+  // A key comes before what it does. What it committed on the way comes before the key.
   const vui_event *made = events.bytes;
-  for (NSUInteger i = 0; i < events.length / sizeof *made; i++) {
-    vui_push(made[i]);
+  NSUInteger n = events.length / sizeof *made, i = 0;
+  while (composing && i < n && made[i].kind != VUI_EDIT) {
+    vui_push(made[i++]);
   }
-  if (ours && composing) {
+  if (ours) {
     [self key:e action:action];
+  }
+  for (; i < n; i++) {
+    // The input method kept the key: its commands are nobody's.
+    if (ours || made[i].kind != VUI_EDIT) {
+      vui_push(made[i]);
+    }
   }
   vui_wake(NULL);
 }
@@ -111,6 +126,16 @@ NSString *vui_string(const char *text) {
     vui_wake(NULL);
   }
 }
+- (void)edit:(int32_t)what into:(NSMutableData *)events {
+  vui_event e = vui_event_of(w, VUI_EDIT);
+  e.a = what;
+  if (events) {
+    [events appendBytes:&e length:sizeof e];
+  } else {
+    vui_push(e);
+    vui_wake(NULL);
+  }
+}
 // What the key under way made for a text input that is over.
 - (void)forget {
   vui_forget_text(w);
@@ -125,14 +150,14 @@ NSString *vui_string(const char *text) {
 }
 - (void)commit:(NSString *)s replace:(NSRange)r {
   vui_event e = vui_event_of(w, VUI_COMMIT);
-  e.text = copy_of(s);
+  e.text = vui_copy_of(s);
   e.c = r.location == NSNotFound ? -1 : (int32_t)r.location;
   e.d = r.location == NSNotFound ? -1 : (int32_t)NSMaxRange(r);
   [self emit:e];
 }
 - (void)compose:(NSString *)s clause:(NSRange)part replace:(NSRange)r {
   vui_event e = vui_event_of(w, VUI_COMPOSE);
-  e.text = copy_of(s);
+  e.text = vui_copy_of(s);
   e.a = (int32_t)marked_selection.location;
   e.b = (int32_t)NSMaxRange(marked_selection);
   e.c = r.location == NSNotFound ? -1 : (int32_t)r.location;
@@ -270,8 +295,12 @@ NSString *vui_string(const char *text) {
 }
 
 - (void)doCommandBySelector:(SEL)selector {
-  // Keys that edit (arrows, delete) arrive as key events; no beep.
+  // One that nobody knows is nothing, and no beep.
   given_back = YES;
+  int32_t edits[2], n = input ? vui_edits_of(selector, edits) : 0;
+  for (int32_t i = 0; i < n; i++) {
+    [self edit:edits[i] into:held];
+  }
 }
 
 - (NSRange)selectedRange {

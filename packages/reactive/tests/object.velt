@@ -10,6 +10,9 @@ import {
   scope,
   Signal,
   signal,
+  steady,
+  tellsRuns,
+  unseen,
   untrack,
   View,
 } from "../src/lib";
@@ -561,6 +564,10 @@ describe("an array in one", () => {
       flush();
       expect(sums).toEqual([6, 8]);
       expect(took()).toBe("other: other:2");
+      // In a flush too: it looks at what it follows itself, and the others hear of the rest.
+      s.items.push({ id: 3, done: false });
+      flush();
+      expect(took()).toBe("other:2,3");
     });
   });
 
@@ -661,6 +668,19 @@ describe("a record of its own, and `$set` with one in it", () => {
 });
 
 describe("other signals", () => {
+  it("a struct and an object of a class are in `.value`", () => {
+    within(() => {
+      const [look, point] = [signal<Look>({ hue: 1 }), signal(new Point())];
+      tell("hue", () => `${look.value.hue} ${point.value.x}`);
+      took();
+      look.value = { hue: 1 };
+      expect(flush()).toBe(0);
+      look.value = { hue: 2 };
+      flush();
+      expect(took()).toBe("hue:2 1");
+    });
+  });
+
   it("an array of its own, in `.value`", () => {
     within(() => {
       const [list, items] = [signal<i64[]>([1]), signal<Item[]>([{ id: 1, done: false }])];
@@ -734,7 +754,210 @@ describe("other signals", () => {
   });
 });
 
+struct Look {
+  hue: i64;
+}
+
+struct Tagged {
+  id: i64;
+  tags: string[] | null;
+}
+
+class Point {
+  x: i64 = 1;
+}
+
+describe("the type of a list", () => {
+  it("becomes known after a change that nobody has heard of: it is still told", () => {
+    within(() => {
+      const all: i64[] = [1];
+      const state = signal<{ list: i64[] }>({ list: all });
+      const own = new Signal<i64[]>(all);
+      tell("state", () => state.list.join());
+      flush();
+      took();
+      all.push(2);
+      // Knows the type, and sees the 2 already.
+      tell("own", () => own.value.join());
+      expect(took()).toBe("own:1,2");
+      flush();
+      expect(took()).toBe("state:1,2");
+    });
+  });
+});
+
+describe("a long list", () => {
+  it("of structs, or of objects of a class, is one thing to look at", () => {
+    within(() => {
+      const looks: Look[] = [];
+      const points: Point[] = [];
+      for (let hue: i64 = 0; hue < 1000; hue++) {
+        looks.push({ hue });
+        points.push(new Point());
+      }
+      const [a, b] = [signal<Look[]>(looks), signal<Point[]>(points)];
+      tell("looks", () => `${a.value.length} ${a.value[7].hue}`);
+      tell("points", () => `${b.value.length} ${b.value[7].x}`);
+      took();
+      expect(remembered()).toBe(2);
+      a.value[7] = { hue: 7 };
+      expect(flush()).toBe(0);
+      a.value[7] = { hue: 8 };
+      flush();
+      expect(took()).toBe("looks:1000 8");
+      const other = new Point();
+      other.x = 5;
+      b.value[7] = other;
+      flush();
+      expect(took()).toBe("points:1000 5");
+    });
+  });
+
+  it("of structs with an array in them is followed with those", () => {
+    within(() => {
+      const all = signal<Tagged[]>([]);
+      tell("tags", () => all.value.map((t) => `${t.id}${t.tags?.join("") ?? "-"}`).join());
+      took();
+      all.value.push({ id: 1, tags: null }, { id: 2, tags: ["a"] });
+      flush();
+      expect(took()).toBe("tags:1-,2a");
+      // Only the one that holds something is looked into.
+      expect(remembered()).toBe(3);
+      all.value[1].tags?.push("b");
+      flush();
+      expect(took()).toBe("tags:1-,2ab");
+    });
+  });
+
+  it("of Maps is followed with what is in them", () => {
+    within(() => {
+      const all = signal<Map<string, i64>[]>([new Map<string, i64>()]);
+      tell("size", () => `${all.value[0].size}`);
+      took();
+      all.value[0].set("a", 1);
+      flush();
+      expect(took()).toBe("size:1");
+    });
+  });
+
+  it("goes on following each item, whatever was done to the list", () => {
+    within(() => {
+      const item = (id: i64): Item => ({ id, done: false });
+      const all = signal<Item[]>([0, 1, 2, 3, 4, 5].map((id) => item(id as i64)));
+      const done = (): string => all.value.filter((i) => i.done).map((i) => i.id).join("+");
+      tell("done", done);
+      const changes: (() => void)[] = [
+        () => {
+          all.value.push(item(6));
+        },
+        () => {
+          all.value.splice(2, 1);
+        },
+        () => {
+          all.value.unshift(item(7));
+        },
+        () => {
+          all.value[3] = item(8);
+        },
+        () => {
+          all.value.reverse();
+        },
+      ];
+      for (const change of changes) {
+        change();
+        flush();
+        for (const i of all.value.slice()) {
+          took();
+          i.done = true;
+          flush();
+          expect(took()).toBe(`done:${i.id}`);
+          i.done = false;
+          flush();
+        }
+        expect(remembered()).toBe(all.value.length + 1);
+      }
+    });
+  });
+});
+
+describe("looking", () => {
+  it("is done once for all views of a flush, and for all of the next", () => {
+    const s = scope();
+    s.run(() => {
+      const all: Item[] = [];
+      for (let id: i64 = 0; id < 100; id++) {
+        all.push({ id, done: false });
+      }
+      const state = signal<{ list: Item[] }>({ list: all });
+      const tick = signal<i64>(0);
+      const seen: string[] = [];
+      const first = new View(() => {
+        seen.push(`first ${state.list[0].done}`);
+      });
+      first.start();
+      for (const item of state.list) {
+        const row = new View(() => {
+          if (tick.value > 0 && item.id === 5) {
+            all[0].done = true;
+          }
+        });
+        row.start();
+      }
+      flush();
+      // As in a window: else each flush looks, whatever ran.
+      tellsRuns(true);
+      const before = compared;
+      tick.value = 1;
+      seen.length = 0;
+      // What views did is left to the next flush, if that is asked for.
+      flush(false);
+      expect(seen.join()).toBe("");
+      expect(unseen()).toBe(true);
+      flush();
+      expect(seen.join()).toBe("first true");
+      expect(unseen()).toBe(false);
+      // Four looks at 100, not one for each view.
+      expect(compared - before < 1000).toBe(true);
+    });
+    tellsRuns(false);
+    s.dispose();
+  });
+});
+
 describe("what a run read", () => {
+  it("a computed value whose source it changed itself tells it of the next change", () => {
+    within(() => {
+      const n = signal<i64>(1);
+      const twice = computed(() => n.value * 2);
+      const seen: i64[] = [];
+      effect(() => {
+        seen.push(twice.value);
+        if (n.peek() === 1) {
+          n.value = 2;
+        }
+      });
+      expect(flush()).toBe(0);
+      n.value = 10;
+      expect(flush()).toBe(1);
+      expect(seen).toEqual([2, 20]);
+    });
+  });
+
+  it("a render that changes nothing is no error, whatever it is given for the first time", () => {
+    within(() => {
+      const [s, all] = [signal(fresh()), signal<Item[]>([{ id: 1, done: false }])];
+      let drawn = "";
+      const view = new View(() => {
+        steady("Card", new Kept(), () => {
+          drawn = `${s.items.length} ${s.a.c.d} ${all.value.length}`;
+        });
+      });
+      view.start();
+      expect(drawn).toBe("2 x 1");
+      expect(flush()).toBe(0);
+    });
+  });
+
   it("a computed value made in the place of one it read before is followed too", () => {
     within(() => {
       const n = signal<i64>(2);
@@ -769,6 +992,8 @@ describe("what it leaves", () => {
         flush();
       }
       expect(liveNodes()).toBe(before);
+      // The object, its list and two rows, and the other lists in it at most.
+      expect(remembered() <= 12).toBe(true);
       took();
     });
   });

@@ -135,6 +135,8 @@ export class Elements {
   #shaped: (TextLayout | null)[] = [];
   /** `#shaped` is the same at every width from the one to the other. */
   #least: f64[] = [];
+  /** How narrow the text can be, once that was asked; -1 before. */
+  #narrow: f64[] = [];
   #most: f64[] = [];
   /** Which handlers each has, a bit for each kind: most have none. */
   #handles: i32[] = [];
@@ -176,6 +178,7 @@ export class Elements {
       this.#runs.push(null);
       this.#shaped.push(null);
       this.#least.push(0.0);
+      this.#narrow.push(-1.0);
       this.#most.push(0.0);
       this.#handles.push(0);
     }
@@ -222,7 +225,7 @@ export class Elements {
       this.trap[n] = false;
       this.#text[n] = "";
       this.#runs[n] = null;
-      this.#shaped[n] = null;
+      this.#unshape(n);
       for (let i: i32 = 0; this.#handles[n] !== 0; i++) {
         this.setHandler(n, i, null);
       }
@@ -540,8 +543,8 @@ export class Elements {
    */
   leave(id: i32): i32[] | null {
     const t = this.tree;
-    const boxes: i32[] = [];
-    this.#boxesOf(id, boxes);
+    const [boxes, around]: i32[][] = [[], []];
+    this.#boxesOf(id, boxes, around);
     // (Most have none.)
     if (!boxes.some((n) => this.style[n].leave !== undefined) || !this.#joins(id)) {
       return null;
@@ -568,7 +571,6 @@ export class Elements {
       }
       this.trap[n] = false;
     }
-    this.leaving[id] = true;
     for (const n of stay) {
       this.leaving[n] = true;
     }
@@ -577,29 +579,55 @@ export class Elements {
         const _ = this.free(n);
       }
     }
+    // What stands around them goes with the last of them, the innermost first; where there is none, now.
+    for (const n of around.toReversed()) {
+      this.leaving[n] = true;
+      if (t.first[n] === NONE) {
+        const _ = this.free(n);
+      }
+    }
     this.#touch();
     return all;
   }
 
-  /** The elements with a box that `id` stands for: itself, or those in it. */
-  #boxesOf(id: i32, into: i32[]): void {
+  /** The elements with a box that `id` stands for: itself, or those in it. `around`: those without one. */
+  #boxesOf(id: i32, into: i32[], around: i32[] | null = null): void {
     const t = this.tree;
     if (!t.contents[id]) {
       into.push(id);
       return;
     }
+    around?.push(id);
     for (let c = t.first[id]; c !== NONE; c = t.next[c]) {
-      this.#boxesOf(c, into);
+      this.#boxesOf(c, into, around);
     }
   }
 
-  /** (`Motions`.) `id` has left: it ends, with what stood for it if that is empty now. */
+  /** The first element with a box that `id` stands for and that isn't leaving; NONE when there is none. */
+  firstBox(id: i32): i32 {
+    if (!this.tree.contents[id]) {
+      return id;
+    }
+    for (let c = this.firstIn(id); c !== NONE; c = this.after(c)) {
+      const box = this.firstBox(c);
+      if (box !== NONE) {
+        return box;
+      }
+    }
+    return NONE;
+  }
+
+  /** (`Motions`.) `id` has left: it ends, with the elements without a box around it that are empty now. */
   gone(id: i32): void {
     let n = id;
     while (true) {
       const parent = this.tree.parent[n];
       const _ = this.free(n);
-      if (parent === NONE || !this.leaving[parent] || this.tree.first[parent] !== NONE) {
+      if (
+        parent === NONE ||
+        !(this.leaving[parent] && this.tree.contents[parent]) ||
+        this.tree.first[parent] !== NONE
+      ) {
         return;
       }
       n = parent;
@@ -689,7 +717,7 @@ export class Elements {
   /** The text in `id` has other letters or lines now. */
   #reshape(id: i32): void {
     if (this.isText[id]) {
-      this.#shaped[id] = null;
+      this.#unshape(id);
       this.tree.touch(id);
     }
     for (let c = this.tree.first[id]; c !== NONE; c = this.tree.next[c]) {
@@ -747,14 +775,20 @@ export class Elements {
     this.#text[id] = text;
     this.#runs[id] = runs;
     if (!same || !sameRuns(old, runs, sameLetters)) {
-      this.#shaped[id] = null;
+      this.#unshape(id);
       this.tree.touch(id);
     }
     this.#touch();
   }
 
   /** A text's glyphs in lines at most `width` wide. */
-  shaped(id: i32, width: f64): TextLayout {
+  shaped(id: i32, room: f64): TextLayout {
+    let width = room;
+    if (!(room > 0.0)) {
+      // No room at all asks how narrow it can be: it sticks out of its box then, no word is broken.
+      this.#narrow[id] = this.#narrow[id] < 0.0 ? this.#narrowest(id) : this.#narrow[id];
+      width = this.#narrow[id];
+    }
     const have = this.#shaped[id];
     if (have !== null && width >= this.#least[id] && width <= this.#most[id]) {
       return have;
@@ -777,8 +811,14 @@ export class Elements {
     return (this.#shaped[id]?.width ?? 0.0) + l.paddingLeft + l.paddingRight;
   }
 
+  /** The text's letters or its lines are others now. */
+  #unshape(id: i32): void {
+    this.#shaped[id] = null;
+    this.#narrow[id] = -1.0;
+  }
+
   /** The least width `id`'s text can have with no word broken. */
-  narrowest(id: i32): f64 {
+  #narrowest(id: i32): f64 {
     return Math.ceil(
       minWidth(this.#spans(id), this.#letters(id).options(Infinity, this.#lines(id))),
     );

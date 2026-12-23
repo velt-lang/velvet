@@ -1,4 +1,4 @@
-// media.h on Linux, not yet (epic E14, task 5): there is no decoder.
+// media.h on Linux: no decoder of the system's, so src/lib.velt takes our own.
 #include <stddef.h>
 
 #include "../media.h"

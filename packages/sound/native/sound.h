@@ -1,5 +1,6 @@
 // The sound library's C API: a mixer and its output, the same on every OS (control.c, mix.c, output.c), and
-// what each OS has of its own: compressed files (`vsnd_file_…`, below) and the device (device.h).
+// what each OS has of its own: a file's bytes (`vsnd_bytes_…`) and the device (device.h), and those
+// compressed files that only it reads (os_file.h).
 //
 // Two sides use a mixer at once. The audio thread calls `vsnd_mix_out` or `vsnd_mix_live`, which are in
 // mix.c with all they call, and nothing else. Everything else is the game's side, on any thread.
@@ -11,6 +12,7 @@
 typedef struct vsnd_data vsnd_data;
 typedef struct vsnd_stream vsnd_stream;
 typedef struct vsnd_mixer vsnd_mixer;
+typedef struct vsnd_bytes vsnd_bytes;
 typedef struct vsnd_file vsnd_file;
 typedef struct vsnd_lower vsnd_lower;
 
@@ -59,8 +61,9 @@ int64_t vsnd_starved(vsnd_mixer *m);
 
 typedef struct vsnd_how {
   double volume, pitch, pan;
-  // Its place, `placed` != 0; whole up to `near`, silent from `far` on.
-  double x, y, z, near, far;
+  // Its place, `placed` != 0; as loud as recorded up to `full` away, silent from `gone` on. (Not near and
+  // far: Windows' headers make those words nothing.)
+  double x, y, z, full, gone;
   // Loops from frame `loop_from` up to `loop_to` (0: no loop); begins at frame `from`.
   int64_t from, loop_from, loop_to;
   // The frame of the mixer's time its first sample is given out at (past: at once).
@@ -136,13 +139,21 @@ void vsnd_test_break(vsnd_mixer *m, int32_t refusals, int32_t deaf);
 // Tests: how many pretended devices were closed in the middle of a wave.
 int32_t vsnd_test_cuts(void);
 
-// The OS's part (native/<os>/file.c): compressed files, as floats at their own rate, on any thread, each file
-// on one at a time.
-// - FLAC and MP3 are read on every system, so that a game that has them sounds everywhere; whatever else the
-//   OS can (AAC as a rule) is welcome, and no app may count on it. WAV is read by us and never comes here.
-// - More than two channels become two by `vsnd_fold`, with the file's own left and right.
-// - The silence an encoder puts before and after the sound is left out where the file says how much it is: a
-//   loop would have a hole.
+// The OS's part (native/posix/bytes.c, native/win/bytes.c): a file as it is on the disk, read a piece at a
+// time. `path` is UTF-8. NULL: there is no such file, it can't be read, or it is no plain one: a folder, or a pipe,
+// which would be waited for. Others may write to it, move it and delete it meanwhile.
+vsnd_bytes *vsnd_bytes_open(const char *path);
+// How many it has now; -1: it can't be told.
+int64_t vsnd_bytes_size(vsnd_bytes *b);
+// Reads `count` from byte `at` on: how many there were, fewer only at the end; -1: it fails.
+int64_t vsnd_bytes_read(vsnd_bytes *b, int64_t at, uint8_t *into, int64_t count);
+void vsnd_bytes_close(vsnd_bytes *b);
+
+// Compressed files (native/common/file.c), as floats at their own rate, on any thread, each file on one at a
+// time. FLAC and MP3 are read by our own decoders on every system: a game that has them sounds the same
+// everywhere. Whatever else the OS reads (os_file.h: AAC and more on a Mac) is welcome, and no app may count on
+// it. WAV never comes here. More than two channels become two by `vsnd_fold`; what an encoder put before and
+// after the sound is left out.
 // `path` is UTF-8. NULL: no such file, or none that can be read.
 vsnd_file *vsnd_file_open(const char *path);
 int32_t vsnd_file_channels(vsnd_file *f); // 1 or 2, as read
