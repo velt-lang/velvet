@@ -218,8 +218,10 @@ From core: `Later`, its clock, for components outside of it. Looks: `toast`.
   model={() => state.open} model:expandedValues={() => state.expanded} />
 ```
 
-Both are data here, where `zero` has them written out in parts: that is what lets a `List` make only the rows one sees, and
-100,000 of them cost no more than 50. A `Table` written out (`Table.Row`, `Table.Cell`) is for later, if somebody asks.
+**Both take data (`items`, `columns`), on purpose, where `zero` has them written out in parts.** Only so can a `List` make
+just the rows one sees, and 100,000 of them cost no more than 50: rows written between the tags would all be made before
+anything could leave them out. It is the largest difference from `zero`. A `Table` written out (`Table.Row`, `Table.Cell`)
+is for later, if somebody asks.
 From core: scrolling sideways together with a head that stays; in `Says`: the level, the place among how many, sorted.
 Looks: `table`, `tableHead`, `tableRow`, `treeRow`.
 
@@ -250,12 +252,15 @@ As in SignalX's `zero`, checked in its source:
 | The pointer moves from one button to another | 0.1 ms, no render |
 | A checkbox is pressed, with 1,000 on the page | 0.2 ms |
 | The theme changes, 1,000 buttons | 15 ms |
+| A menu of 10 items opens: from the press to the scene of its first frame | 2 ms |
+| A slider is dragged: each move, to the scene of its frame | 0.2 ms |
 | Nothing happens | no frame |
 
 ## Wanted from others
 
-- **Core, for step 1c:** typing to find an item, the safe way to a menu in a menu. **For step 2:** what stands there at each
-  component; a hidden text and `Says` are first.
+- **Core, for step 1c:** typing to find an item, the safe way to a menu in a menu (`core/menu-finds`). **For step 2,** in this
+  order: hidden text and a greatest length in `<input>`; invalid, required and who describes whom in `Says`; a popup as
+  wide as what it is beside; `Later` for components outside of core; for 2d a head that stays while a table scrolls sideways.
 - **E10:** invalid, required, level, place among how many, sorted, and who names or describes whom.
 - **Platform:** `dark` and the user's own colour (`vui_dark`, `vui_accent`) up to the app, for `theme={null}`.
 - **E16:** icons from SVG paths. Until then marks are drawn with borders and turned.
