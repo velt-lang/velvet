@@ -230,6 +230,7 @@ int32_t vgpu_recording(void); // a number of what is recorded and not submitted 
 // Test support: a layer of no window, and whether a layer stops waiting for a drawable at some time (-1: not known).
 void *vgpu_test_layer(void);
 int32_t vgpu_test_gives_up(void *layer);
+int32_t vgpu_test_remove(void); // the system takes the device away; 0: that can't be asked of it here
 // Test support: a ghost's handle, or with one that number of it; and what was drawn into its surface last (NULL: nothing).
 void *vgpu_test_ghost(void *handle, int32_t shown);
 vgpu_read *vgpu_test_ghost_read(vgpu_surface *s);

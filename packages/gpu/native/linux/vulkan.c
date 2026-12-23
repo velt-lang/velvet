@@ -87,3 +87,11 @@ void vgpu_os_nap(void) {
   struct timespec t = {0, 100000};
   nanosleep(&t, NULL);
 }
+
+// Neither can be asked, nor done.
+void vgpu_os_watch(const char *adapter) { (void)adapter; }
+int32_t vgpu_os_removed(char *why, size_t size) {
+  (void)why; (void)size;
+  return 0;
+}
+int32_t vgpu_test_remove(void) { return 0; }
