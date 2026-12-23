@@ -43,7 +43,7 @@ async function main() {
 ## State
 
 Early, and moving fast: names change without notice, and nothing is released yet. It runs on **macOS with an Apple chip**.
-**Linux** builds, and all but text, pictures, sound and input methods passes its tests, on Vulkan; a window comes next.
+**Linux** runs on Vulkan, in windows of Wayland and X11, with input methods, gamepads, PNG pictures and sound; text comes next.
 **Windows** has begun. The code for each system is kept apart in `native/<os>` folders.
 
 | Part | Package | State |
