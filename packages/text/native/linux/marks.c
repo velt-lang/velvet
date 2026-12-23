@@ -3,6 +3,7 @@
 #include <dirent.h>
 #include <dlfcn.h>
 #include <iconv.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -285,7 +286,7 @@ static void file_for(const char *language, char into[512]) {
 // The rules of a file; some take seconds to load, so those of a few files stay.
 enum { FILES = 8, LANGUAGES = 32 };
 typedef struct rules {
-  char file[512]; // "": a free place
+  char file[PATH_MAX]; // "": a free place
   HyphenDict *words; // NULL: the file is no good
   iconv_t to; // the letters as the dictionary has them
 } rules;
@@ -320,7 +321,7 @@ static const rules *rules_for(const char *language) {
             (*(void **)&x_hnj_hyphen_hyphenate2 = dlsym(lib, "hnj_hyphen_hyphenate2"));
   }
   // Which file a language has: the folder is read once for each.
-  static struct { char language[64], file[512]; } known[LANGUAGES];
+  static struct { char language[64], file[PATH_MAX]; } known[LANGUAGES];
   static int next;
   if (!there || !language[0] || strlen(language) >= sizeof known[0].language) return NULL;
   int at = 0;
@@ -329,7 +330,10 @@ static const rules *rules_for(const char *language) {
     at = next;
     next = (next + 1) % LANGUAGES;
     strcpy(known[at].language, language);
-    file_for(language, known[at].file);
+    char name[512];
+    file_for(language, name);
+    // Where a link leads: those of several countries are one file.
+    if (!name[0] || !realpath(name, known[at].file)) known[at].file[0] = 0;
   }
   const rules *r = known[at].file[0] ? load_rules(known[at].file) : NULL;
   return r && r->words ? r : NULL;

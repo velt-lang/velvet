@@ -229,6 +229,9 @@ static void check_hyphens(void) {
     fprintf(f, "UTF-8\nLEFTHYPHENMIN 1\nRIGHTHYPHENMIN 1\n%s\n", i ? "b1a" : "a1b");
     fclose(f);
   }
+  // The countries' files are links to one, as Debian has them.
+  snprintf(file, sizeof file, "%s/hyph_de_AT.dic", hyphen_folder);
+  HOLDS(!symlink("hyph_de_DE.dic", file));
   if (!vtext_hyphenates("de")) {
     wrong = 1, puts("hyphens: this machine has no libhyphen");
   } else {
@@ -252,6 +255,8 @@ static void check_hyphens(void) {
     snprintf(file, sizeof file, "%s/hyph_%s.dic", hyphen_folder, names[i]);
     unlink(file);
   }
+  snprintf(file, sizeof file, "%s/hyph_de_AT.dic", hyphen_folder);
+  unlink(file);
   rmdir(hyphen_folder);
 }
 
