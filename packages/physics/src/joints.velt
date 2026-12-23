@@ -73,6 +73,22 @@ export type JointOptions = {
   breakTorque?: f64;
   /** Whether the two still push each other. Default: no. */
   collide?: bool;
+  /**
+   * Solves it at once with all `exact` joints that it hangs together with, instead of one after the other. Long
+   * chains with drives want it, and stand still only with it: a tail, a tentacle, the arm of a crane. The
+   * `frequency` of a drive is then for all that hangs on the joint, not for the two bodies alone.
+   *
+   * It is also for a ragdoll that is seen from close by; while that moves, a step costs about twice as much. Of 40
+   * that fell, with limbs 4 times as hard to turn (`inertiaScale`), a joint was bent 6° too far in 0.05% of
+   * the steps instead of 0.22%, and in 99% of them no part was deeper in the ground than 2.6 mm instead of 9.1.
+   * With limbs as light as they are it is no cure: a wrist was bent 31° too far, and 21° without it.
+   *
+   * Sliders and springs are solved as without, and so is the joint that closes a ring, the last one that was added.
+   * A bridge that hangs at both ends is such a ring, and gains much: with 21 planks on hinges its joints part by 0.6 mm
+   * in the mean instead of 9, but the last one by 11. A small ring of four bars gains nothing, and comes to rest
+   * later. `World.setExact` changes it at any time. Default: no.
+   */
+  exact?: bool;
 };
 
 /**
@@ -88,7 +104,7 @@ export type DriveOptions = {
    * So a long chain of joints swings on for long. Six links that get lighter outwards need some ten seconds to
    * come to rest at 10, and about five at 30 or with a `damping` of 3. Six that don't get lighter outwards swing on
    * whatever is chosen, and more small steps don't change that: up to three hold still in the end when they are
-   * all alike.
+   * all alike. With `exact` joints all of these stand still after a few seconds.
    */
   frequency: f64;
   /** 1: it just doesn't swing; less: it does; more: it creeps. Default: 1. */
@@ -227,6 +243,8 @@ export class Joints {
   readonly targetSpin: Vec3[] = [];
   readonly targetAngle: f64[] = [];
   readonly targetSpeed: f64[] = [];
+  /** Whether it is solved with all that it hangs together with. */
+  readonly exact: bool[] = [];
   /** Those that the last step broke. */
   readonly broken: i32[] = [];
   /** The pushes of the last small step: at the anchor, around the axes, of the motor, limits and spring. */
@@ -257,8 +275,6 @@ export class Joints {
   readonly trees: Trees = new Trees();
   #treed: bool[] = [];
   #pulls: Pulls[] = [];
-  solved: f64 = 0.0;
-  asked: f64 = 0.0;
   /** How much of the step is left, in seconds. */
   #left: f64 = 0.0;
   /** All that they pushed and turned in this step. */
@@ -343,6 +359,7 @@ export class Joints {
     this.targetSpin[j] = ZERO;
     this.targetAngle[j] = 0.0;
     this.targetSpeed[j] = 0.0;
+    this.exact[j] = o.exact ?? false;
     this.#hold[j] = ZERO;
     this.#bend[j] = ZERO;
     this.#motor[j] = 0.0;
@@ -395,6 +412,7 @@ export class Joints {
     this.targetSpin.push(ZERO);
     this.targetAngle.push(0.0);
     this.targetSpeed.push(0.0);
+    this.exact.push(false);
     this.#hold.push(ZERO);
     this.#bend.push(ZERO);
     this.#motor.push(0.0);
@@ -581,17 +599,22 @@ export class Joints {
     this.#plant(s, solver);
   }
 
-  /** Finds the trees among them. What closes a ring, sliders and springs stay with those solved in turn. */
+  /** Finds the trees among those that are `exact`. What closes a ring, sliders and springs are solved in turn. */
   #plant(s: Store, solver: Solver): void {
     const trees = this.trees;
     this.#treed.length = 0;
     this.#pulls.length = 0;
     const count = this.#active.length as i64;
-    trees.begin(count > 0 ? solver.light.length as i64 : 0);
+    let any = false;
+    for (const j of this.#active) {
+      any = any || this.exact[j];
+    }
+    trees.begin(any ? solver.light.length as i64 : 0);
     for (let i: i64 = 0; i < count; i++) {
-      const kind = this.kind[this.#active[i]];
+      const j = this.#active[i];
+      const kind = this.kind[j];
       this.#treed.push(false);
-      if (kind === BALL || kind === HINGE || kind === FIXED) {
+      if (this.exact[j] && (kind === BALL || kind === HINGE || kind === FIXED)) {
         const [a, b] = [this.#rowA[i], this.#rowB[i]];
         trees.link(i, a, b, solver.light[a] === 0.0, solver.light[b] === 0.0);
       }
@@ -626,10 +649,8 @@ export class Joints {
       }
       // Which limits push and which drives are at their most isn't known before: what turns out otherwise is
       // changed, and all is solved again. To cut only what is wrong would leave the pushes that went with it.
-      this.asked += 1.0;
       for (let round = 0; round < ROUNDS; round++) {
         trees.solve(t);
-        this.solved += 1.0;
         let changed = false;
         for (let k = t.from; k < t.to; k++) {
           if (this.#check(k, h, round < ROUNDS / 2)) {
@@ -667,9 +688,17 @@ export class Joints {
     const own = this.#springs[i];
     let given = this.#bend[j];
     let across = ZERO;
-    let [full, pull, n, m] = [0.0, ZERO, now.own.x, now.own.x];
-    let [lowTo, upTo, coneTo] = [-Infinity, -Infinity, -Infinity];
-    let [lowWas, upWas, coneWas] = [0.0, 0.0, 0.0];
+    let full = 0.0;
+    let pull = ZERO;
+    let n = now.own.x;
+    let m = n;
+    // One by one: three at once would be an array on the heap, for each joint in each pass.
+    let lowTo = -Infinity;
+    let upTo = -Infinity;
+    let coneTo = -Infinity;
+    let lowWas = 0.0;
+    let upWas = 0.0;
+    let coneWas = 0.0;
     if (kind === FIXED) {
       const off = askew(now);
       across = home(off * (rate * back(off.length(), LITTLE_TURN))) * -1.0;
@@ -710,7 +739,8 @@ export class Joints {
       m = along(now);
       const cos = Math.min(Math.max(now.own.x.dot(now.other.x), -1.0), 1.0);
       if (this.max[j] < Infinity) {
-        coneTo = least(this.max[j] - Math.acos(cos), rate, h);
+        const leans = Math.acos(cos);
+        coneTo = least(this.max[j] - leans, rate, h);
       }
       if (cos > AWAY - 1.0) {
         const at = twisted(now);
@@ -817,7 +847,8 @@ export class Joints {
     const j = this.#active[i];
     const p = this.#pulls[k];
     const c = this.trees.parts[k];
-    const [spin, kind] = [p.spin + c.around, this.kind[j]];
+    const kind = this.kind[j];
+    const spin = p.spin + c.around;
     const speed = spin.dot(p.m);
     const hold = p.at.times(p.goal - p.parting - c.at);
     const low = p.low ? Math.max((p.lowTo - speed) * p.firm, 0.0) : 0.0;
@@ -839,9 +870,9 @@ export class Joints {
       around = bend + p.m * (motor + low - up);
     } else {
       const most = this.driveMost[j] * h;
-      const all = (p.pull - spin) * p.drive;
-      const much = all.length();
-      const pull = much > most ? all * (most / much) : all;
+      const wants = (p.pull - spin) * p.drive;
+      const much = wants.length();
+      const pull = much > most ? wants * (most / much) : wants;
       const cone = p.cone ? Math.max((p.coneTo + spin.dot(p.n)) * p.firm, 0.0) : 0.0;
       this.#pull[j] = p.acts ? pull : this.#pull[j];
       this.#high[j] = cone;
