@@ -288,6 +288,16 @@ static bool check_dots(const char *emoji) {
   fprintf(f, "<?xml version=\"1.0\"?><fontconfig><dir>%s</dir><dir>%s/tests</dir><cachedir>%s/cache</cachedir>"
              "<alias binding=\"same\"><family>monospace</family><prefer><family>Velvet Dots</family></prefer></alias>"
              "<alias binding=\"same\"><family>sans-serif</family><prefer><family>Noto Color Emoji</family></prefer></alias>"
+             // As every system has it (90-synthetic.conf): what is to be made bolder or slanted is called bold and slanted.
+             "<match target=\"font\"><test name=\"weight\" compare=\"less_eq\"><const>medium</const></test>"
+             "<test target=\"pattern\" name=\"weight\" compare=\"more_eq\"><const>bold</const></test>"
+             "<edit name=\"embolden\"><bool>true</bool></edit>"
+             "<edit name=\"weight\" mode=\"assign\"><const>bold</const></edit></match>"
+             "<match target=\"font\"><test name=\"slant\"><const>roman</const></test>"
+             "<test target=\"pattern\" name=\"slant\" compare=\"not_eq\"><const>roman</const></test>"
+             "<edit name=\"matrix\" mode=\"assign\"><times><name>matrix</name>"
+             "<matrix><double>1</double><double>0.2</double><double>0</double><double>1</double></matrix></times></edit>"
+             "<edit name=\"slant\" mode=\"assign\"><const>oblique</const></edit></match>"
              "</fontconfig>", dots, here, dots);
   fclose(f);
   setenv("FONTCONFIG_FILE", conf, 1);
@@ -296,6 +306,19 @@ static bool check_dots(const char *emoji) {
   int32_t plain = face_of_text("😀\uFE0E", black), colored = face_of_text("😀", black);
   if (!strstr(vt_face_at(plain)->key, "letters.ttf") || !strstr(vt_face_at(colored)->key, "emoji.ttf"))
     wrong = 1, printf("a plain emoji is from %s, one in colour from %s\n", vt_face_at(plain)->key, vt_face_at(colored)->key);
+  for (int32_t weight = 400; weight <= 900; weight += 100) {
+    for (int32_t italic = 0; italic < 2; italic++) {
+      // By its name, and as the one that has what another lacks.
+      int32_t named = vtext_find("Velvet Test Letters", weight, italic);
+      int32_t lent = face_of_text("😀\uFE0E", vtext_find("Rubik", weight, italic));
+      for (int k = 0; k < 2; k++) {
+        const vt_face *f = vt_face_at(k ? lent : named);
+        if (strstr(f->key, "letters.ttf") && f->bold == (weight >= 600) && f->slanted == italic) continue;
+        wrong = 1;
+        printf("weight %d, italic %d, %s: %s\n", weight, italic, k ? "lent" : "named", f->key);
+      }
+    }
+  }
   if (!drawn) printf("the font for monospace is %s\n", vt_face_at(face) ? vt_face_at(face)->key : "none");
   // Is it the first choice at all?
   FcPattern *p = FcPatternCreate();

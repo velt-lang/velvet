@@ -29,7 +29,7 @@
   X(hb_unicode_general_category) X(hb_unicode_compose) X(hb_script_get_horizontal_direction) X(hb_font_get_h_extents) X(hb_font_get_face)
 #define FONTCONFIG_FUNCTIONS(X) \
   X(FcInit) X(FcConfigCreate) X(FcConfigAppFontAddFile) X(FcPatternCreate) X(FcPatternDestroy) X(FcPatternAddString) X(FcPatternAddDouble) X(FcPatternAddInteger) \
-  X(FcPatternAddBool) X(FcPatternGetString) X(FcPatternGetInteger) X(FcPatternGetBool) X(FcPatternGetDouble) \
+  X(FcPatternAddBool) X(FcPatternGetString) X(FcPatternGetInteger) X(FcPatternGetBool) X(FcPatternGetDouble) X(FcPatternGetMatrix) \
   X(FcPatternGetCharSet) X(FcConfigSubstitute) X(FcDefaultSubstitute) X(FcFontMatch) X(FcFontSort) \
   X(FcFontRenderPrepare) X(FcFontSetDestroy) X(FcCharSetHasChar) X(FcStrCmpIgnoreCase) X(FcWeightFromOpenTypeDouble) \
   X(FcWeightToOpenTypeDouble)
@@ -107,6 +107,7 @@ bool vt_libraries(void);
 #define FcPatternGetInteger vt_FcPatternGetInteger
 #define FcPatternGetBool vt_FcPatternGetBool
 #define FcPatternGetDouble vt_FcPatternGetDouble
+#define FcPatternGetMatrix vt_FcPatternGetMatrix
 #define FcPatternGetCharSet vt_FcPatternGetCharSet
 #define FcConfigSubstitute vt_FcConfigSubstitute
 #define FcDefaultSubstitute vt_FcDefaultSubstitute
