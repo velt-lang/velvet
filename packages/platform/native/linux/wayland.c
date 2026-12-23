@@ -31,6 +31,7 @@ typedef struct {
   struct zwp_locked_pointer_v1 *locked;
   vui_handle handle;
   int configured, full, maximised, asks_resize;
+  uint32_t on; // the displays it shows on, by `output.bit`
   uint32_t mode; // the bar's, as the compositor has it
   int32_t wide, high; // of the last configure; 0: ours to choose
   double own_width, own_height; // when it is neither full screen nor maximised
@@ -55,6 +56,7 @@ typedef struct output {
   struct wl_output *output;
   uint32_t name;
   int32_t scale, refresh; // mHz
+  uint32_t bit;           // no other of now has it; 0: more displays than bits
 } output;
 static output *outputs;
 
@@ -360,22 +362,41 @@ static void output_mode(void *data, struct wl_output *o, uint32_t flags, int32_t
   (void)o; (void)w; (void)h;
   if (flags & WL_OUTPUT_MODE_CURRENT) ((output *)data)->refresh = refresh;
 }
-static void output_done(void *data, struct wl_output *o) { (void)data; (void)o; }
+// Without fractional scales: that of the display it shows on, the largest of several. None: as it was.
+static void look_at_scale(vui_window *w) {
+  land *l = of(w);
+  int32_t scale = 0;
+  for (output *o = outputs; o; o = o->next) if (l->on & o->bit && o->scale > scale) scale = o->scale;
+  if (l->fraction || !scale || scale == w->scale) return;
+  // A viewport does it better: the one drawn before the change needs no size that `scale` divides.
+  if (!l->viewport) wl_surface_set_buffer_scale(l->surface, scale);
+  vui_told_size(w, w->width, w->height, scale);
+}
+static void output_done(void *data, struct wl_output *o) {
+  (void)o;
+  // The user gave it another scale.
+  for (vui_window *w = vui_windows; w; w = w->next) {
+    if (w->on == &vui_wayland.windows && of(w)->on & ((output *)data)->bit) look_at_scale(w);
+  }
+}
 static void output_scale(void *data, struct wl_output *o, int32_t scale) { (void)o; ((output *)data)->scale = scale; }
 static const struct wl_output_listener on_output = {
     .geometry = output_geometry, .mode = output_mode, .done = output_done, .scale = output_scale};
 
-// Without fractional scales: the scale of the display it is on.
-static void surface_enter(void *data, struct wl_surface *s, struct wl_output *on) {
-  vui_window *w = data;
-  if (of(w)->fraction) return;
-  for (output *o = outputs; o; o = o->next) {
-    if (o->output != on || o->scale == (int32_t)w->scale) continue;
-    wl_surface_set_buffer_scale(s, o->scale);
-    vui_told_size(w, w->width, w->height, o->scale);
-  }
+static uint32_t bit_of(struct wl_output *of_it) {
+  for (output *o = outputs; o; o = o->next) if (o->output == of_it) return o->bit;
+  return 0;
 }
-static void surface_leave(void *data, struct wl_surface *s, struct wl_output *o) { (void)data; (void)s; (void)o; }
+static void surface_enter(void *data, struct wl_surface *s, struct wl_output *o) {
+  (void)s;
+  of(data)->on |= bit_of(o);
+  look_at_scale(data);
+}
+static void surface_leave(void *data, struct wl_surface *s, struct wl_output *o) {
+  (void)s;
+  of(data)->on &= ~bit_of(o);
+  look_at_scale(data);
+}
 static const struct wl_surface_listener on_surface = {.enter = surface_enter, .leave = surface_leave};
 
 static void fraction(void *data, struct wp_fractional_scale_v1 *f, uint32_t scale) {
@@ -415,7 +436,9 @@ static void there_is(void *data, struct wl_registry *r, uint32_t name, const cha
     seat = BIND(wl_seat, 8);
   } else if (IS(wl_output)) {
     output *o = calloc(1, sizeof *o);
-    *o = (output){.next = outputs, .output = BIND(wl_output, 2), .name = name, .scale = 1, .refresh = 60000};
+    uint32_t taken = 0;
+    for (output *other = outputs; other; other = other->next) taken |= other->bit;
+    *o = (output){.next = outputs, .output = BIND(wl_output, 2), .name = name, .scale = 1, .refresh = 60000, .bit = ~taken & (taken + 1)};
     outputs = o;
     wl_output_add_listener(o->output, &on_output, o);
   }
@@ -428,6 +451,12 @@ static void is_gone(void *data, struct wl_registry *r, uint32_t name) {
     output *o = *at;
     if (o->name != name) continue;
     *at = o->next;
+    // It was unplugged. The compositor says where its windows went; not every one says that they left it.
+    for (vui_window *w = vui_windows; w; w = w->next) {
+      if (w->on != &vui_wayland.windows) continue;
+      of(w)->on &= ~o->bit;
+      look_at_scale(w);
+    }
     wl_output_destroy(o->output);
     free(o);
     return;
@@ -562,8 +591,8 @@ static int open(vui_window *w) {
   w->x = w->y = 0;
   l->surface = wl_compositor_create_surface(compositor);
   wl_surface_add_listener(l->surface, &on_surface, w);
+  if (viewporter) l->viewport = wp_viewporter_get_viewport(viewporter, l->surface);
   if (viewporter && fractions) {
-    l->viewport = wp_viewporter_get_viewport(viewporter, l->surface);
     l->fraction = wp_fractional_scale_manager_v1_get_fractional_scale(fractions, l->surface);
     wp_fractional_scale_v1_add_listener(l->fraction, &on_fraction, w);
   }
@@ -662,7 +691,10 @@ static void framed(void *data, struct wl_callback *c, uint32_t time) {
   vui_window *w = data;
   wl_callback_destroy(c);
   of(w)->frame = NULL;
-  double interval = outputs && outputs->refresh > 0 ? 1000.0 / outputs->refresh : 1 / 60.0;
+  // Of the fastest display it shows on.
+  int32_t refresh = 0;
+  for (output *o = outputs; o; o = o->next) if (of(w)->on & o->bit && o->refresh > refresh) refresh = o->refresh;
+  double interval = refresh ? 1000.0 / refresh : 1 / 60.0;
   vui_told_frame(w, vui_now() + interval, interval);
 }
 static const struct wl_callback_listener on_frame = {.done = framed};
