@@ -27,7 +27,8 @@ static const double SLACK = 1;
 
 enum {
   WORD = 128,      // the longest word looked at whole, in units, on each side of a letter
-  STRETCH = 768,   // so much is measured at once, for the lines in it
+  LITTLE = 192,    // so much is measured at first, for the lines in it: a text may be cut after two
+  STRETCH = 768,   // and so much later
   CHUNK = 1024,    // so much is looked through at once for places to break
   MARGIN = 160,    // and this much on each side, which may change what is found there
 };
@@ -45,7 +46,7 @@ typedef struct breaker {
   bool hyphenates;  // by the language's rules
   // How wide what begins at each unit from `from` to `to` is.
   float *wide;
-  int32_t from, to;
+  int32_t from, to, stretch;
   // Where the word from `first` to `past` may get a hyphen.
   uint8_t hyphens[WORD * 2 + 1];
   int32_t first, past;
@@ -94,6 +95,13 @@ vtext_shaped *vtext_more(vtext_glyphs *into, int32_t count) {
 }
 
 static void drop(vtext_layout *l, int32_t glyphs) { l->glyphs.count = glyphs; }
+
+// Drops the glyphs from `before` up to `from` only: those after them take their place.
+static void replace(vtext_layout *l, int32_t before, int32_t from) {
+  vtext_glyphs *g = &l->glyphs;
+  memmove(g->all + before, g->all + from, (size_t)(g->count - from) * sizeof *g->all);
+  g->count -= from - before;
+}
 
 // Adds the glyphs of the text from `start` to `end`, then those of `mark` unless it is 0, and gives the width of the text up
 // to `seen` without the white space it ends with: to the bit what src/compose.velt `#part` finds.
@@ -185,8 +193,10 @@ static int32_t hung(const breaker *b, int32_t end, int32_t stop, int32_t after) 
   return end < stop ? end : after;
 }
 
-// Measures at least `size` units from `start`, if there are as many up to `after`. Their glyphs are added; gives their width.
-static double measure(breaker *b, int32_t start, int32_t after, int32_t size) {
+// Measures `least` units from `start` or more, if there are as many up to `after`. Their glyphs are added; gives their width.
+static double measure(breaker *b, int32_t start, int32_t after, int32_t least) {
+  int32_t size = most_of(b->stretch, least);
+  b->stretch = least_of(b->stretch * 2, STRETCH);
   int32_t to = after - start > size ? start + size : after, before = b->layout->glyphs.count;
   while (to < after && !begins(b, to)) to++;
   double width = put(b, start, to, 0, 0, to);
@@ -212,7 +222,7 @@ static int32_t guess(breaker *b, int32_t start, int32_t stop, int32_t after, dou
   for (; i < stop; i++) {
     if (!measured(b, i)) {
       int32_t before = b->layout->glyphs.count;
-      measure(b, start, after, most_of(STRETCH, (i - start) * 2));
+      measure(b, start, after, (i - start) * 2);
       drop(b->layout, before);
     }
     if (b->u[i] == '\t') x = (floor(x / b->source->tab) + 1) * b->source->tab;
@@ -227,6 +237,22 @@ static int32_t guess(breaker *b, int32_t start, int32_t stop, int32_t after, dou
   }
   if (!begins(b, i)) i = grapheme_before(b, i, start);
   return hung(b, i > start ? i : grapheme_end(b, start), stop, after);
+}
+
+// A letter that is as wide wherever it is, but for a hair (kerning): no Arabic, say, whose letters end otherwise than they
+// go on.
+static bool is_steady(uint16_t c) { return (c >= 0x20 && c < 0x300) || (c >= 0x3000 && c < 0xA000); }
+
+// A line from `start` to `end` is much too wide, by what was measured: it needn't be shaped to know.
+static bool too_wide(const breaker *b, int32_t start, int32_t end) {
+  while (end > start && vtext_is_space(b->u[end - 1])) end--;
+  if (start < b->from || end > b->to) return false;
+  double x = 0;
+  for (int32_t i = start; i < end; i++) {
+    if (!is_steady(b->u[i])) return false;
+    x += (double)b->wide[i - b->from];
+  }
+  return x > b->width + (double)b->source->runs[vtext_run_at(b->source, end - 1)].size;
 }
 
 // Breaking.
@@ -307,14 +333,14 @@ static int32_t next_end(breaker *b, int32_t end, int32_t stop, int32_t after) {
 static int32_t grow(breaker *b, int32_t before, int32_t start, int32_t end, int32_t stop, int32_t after) {
   for (bool letters = false; end < stop;) {
     int32_t next = letters ? hung(b, grapheme_end(b, end), stop, after) : next_end(b, end, stop, after);
-    if (next != end) {
-      drop(b->layout, before);
+    if (next != end && !too_wide(b, start, next)) {
+      int32_t had = b->layout->glyphs.count;
       if (put_plain(b, start, next, stop) <= b->width) {
+        replace(b->layout, before, had);
         end = next;
         continue;
       }
-      drop(b->layout, before);
-      put_plain(b, start, end, stop);
+      drop(b->layout, had);
     }
     if (letters || ends_at(b, end, after)) break;
     letters = true;
@@ -327,7 +353,7 @@ static int32_t put_longest(breaker *b, int32_t start, int32_t stop, int32_t afte
   int32_t before = b->layout->glyphs.count;
   if (!measured(b, start)) {
     // Most texts are one line, and have it with this.
-    if (measure(b, start, after, STRETCH) <= b->width && b->to == after) return after;
+    if (measure(b, start, after, 0) <= b->width && b->to == after) return after;
     drop(b->layout, before);
   }
   int32_t end = guess(b, start, stop, after, b->width, false);
@@ -495,6 +521,7 @@ static double with_breaker(vtext_layout *l, uint16_t *u, int32_t length, const v
                .length = length,
                .marks = vtext_marked(u, length, VTEXT_GRAPHEME),
                .width = o.width > 0 ? o.width : UNLIMITED,
+               .stretch = LITTLE,
                .hyphenates = o.hyphens == VTEXT_HYPHENS_AUTO && language[0] && vtext_hyphenates(language)};
   double result = work(&b, o);
   vtext_close(b.text);
