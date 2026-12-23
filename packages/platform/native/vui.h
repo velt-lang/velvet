@@ -55,6 +55,7 @@ enum {
   VUI_CLIPBOARD = 24,
   // Two fingers move apart or together on a trackpad or a touch screen. x: how much larger since the last one (0.1: a
   // tenth, below 0: smaller); b: a VUI_PHASE, never REST, GLIDE or STOP; c: mods; z: when; at_x, at_y: between them.
+  // One that the system takes back (it was another gesture) ends with the change that undoes it.
   VUI_PINCH = 25
 };
 // The caret goes there; with VUI_EDIT_SELECT added the selection's end does. Left and right are as seen, words and
