@@ -1,0 +1,126 @@
+// devtools (tests): a clock, a GPU and a screen of the tests' own.
+
+import { meter, Part } from "velvet";
+import { GpuTiming, PassTime } from "velvet-gpu";
+import { expect } from "velt/test";
+import { Recorder, Sources } from "../src/recorder";
+
+/** Is it, but for how numbers are rounded? */
+export function is(x: f64 | null | undefined, wanted: f64): void {
+  const near = x !== null && x !== undefined && Math.abs(x - wanted) < 1e-6;
+  expect(near ? wanted : x).toBe(wanted);
+}
+
+/** What the recorder asks, as the test says. */
+export class World {
+  /** In milliseconds. */
+  time: f64 = 5000.0;
+  /** How often the clock was read. */
+  reads: i64 = 0;
+  timed: bool = false;
+  hasClock: bool = true;
+  passes: PassTime[] = [];
+  gpu: GpuTiming = { submits: 0, answered: 0, untimed: 0 };
+  memory: i64 = 0;
+  /** What waits, and until when. */
+  waits: { at: f64; fn: () => void }[] = [];
+
+  /** Goes on by `ms`; what waited for that runs. */
+  pass(ms: f64): void {
+    const until = this.time + ms;
+    for (;;) {
+      const next = this.waits.toSorted((a, b) => a.at - b.at).at(0);
+      if (next === undefined || next.at > until) {
+        break;
+      }
+      this.time = Math.max(next.at, this.time);
+      this.waits = this.waits.filter((w) => w !== next);
+      next.fn();
+    }
+    this.time = until;
+  }
+
+  /** One pass of a submit of its own. */
+  submit(name: string, ms: f64): void {
+    this.gpu.submits += 1;
+    const submit = this.gpu.submits;
+    if (this.timed) {
+      this.passes.push({ name, ms, begin: 0.0, end: ms, submit });
+    }
+  }
+
+  sources(): Sources {
+    return {
+      timeGpu: (on) => {
+        this.timed = on && this.hasClock;
+        return this.timed;
+      },
+      takeGpuTimes: () => {
+        const { answered } = this.gpu;
+        const told = this.passes.filter((p) => p.submit <= answered);
+        this.passes = this.passes.filter((p) => p.submit > answered);
+        return told;
+      },
+      gpuTiming: () => ({ ...this.gpu }),
+      gpuMemory: () => this.memory,
+      processMemory: () => 0,
+      later: (ms, fn) => {
+        this.waits.push({ at: this.time + ms, fn: () => fn() });
+      },
+    };
+  }
+}
+
+/** Runs `fn` with a recorder that measures, by a clock that only the test moves. */
+export function measured(fn: (w: World, r: Recorder) => void, w: World = new World()): void {
+  const clock = meter.clock;
+  meter.clock = () => {
+    w.reads += 1;
+    return w.time;
+  };
+  const r = new Recorder(w.sources());
+  r.hold();
+  try {
+    fn(w, r);
+  } finally {
+    r.release();
+    // They refer to each other.
+    w.waits = [];
+    meter.clock = clock;
+  }
+}
+
+/** What a frame takes, in milliseconds by part. */
+export type Work = {
+  app?: f64;
+  layout?: f64;
+  paint?: f64;
+  world?: f64;
+  handOver?: f64;
+  wait?: f64;
+};
+
+/** A frame seen at `at` milliseconds, on a screen of 100 Hz. `again`: the app asks for another in it. */
+export function frame(w: World, at: f64, work: Work = {}, again: bool = true): void {
+  if (at > w.time) {
+    w.pass(at - w.time);
+  }
+  meter.to(Part.App);
+  meter.begin(at / 1000.0, 0.01);
+  w.pass(work.app ?? 0.0);
+  meter.to(Part.Layout);
+  w.pass(work.layout ?? 0.0);
+  meter.to(Part.Paint);
+  w.pass(work.paint ?? 0.0);
+  meter.to(Part.World);
+  w.pass(work.world ?? 0.0);
+  meter.to(Part.Wait);
+  w.pass(work.wait ?? 0.0);
+  meter.to(Part.HandOver);
+  w.pass(work.handOver ?? 0.0);
+  meter.end(true);
+  if (again) {
+    meter.ask();
+  }
+  meter.rest(again);
+}

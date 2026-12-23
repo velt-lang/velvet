@@ -42,6 +42,7 @@ void vui_test_quit(void) {
 }
 void vui_test_minimise(vui_window *w, int32_t on) {
   vui_told_minimised(w, on);
+  if (w->on == &vui_ghosts) vui_ghosts.show(w, w->visible);
 }
 void vui_test_interrupt(vui_window *w, int32_t which, int32_t on) {
   if (which == 0) {
