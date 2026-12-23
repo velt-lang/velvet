@@ -28,6 +28,7 @@ enum {
 // Windows' part of a window (`own`).
 typedef struct {
   HWND hwnd;
+  LONG_PTR style; // when it isn't full screen
   int bare;       // the program draws its title bar: Windows' is gone
   int over, down; // the title bar's button the pointer is on, and whether it is pressed
   // The last press, to count clicks.
@@ -46,6 +47,8 @@ typedef struct {
   uint16_t high;              // the first half of a character typed in two
   int composes;               // the input method is on
   vui_span again;             // what the input method converts once more; from -1: nothing
+  int through, looking;       // the pointer goes through it, over a hole; `vui_holes` is on its way
+  void *target;               // OLE's, while it takes files
 } win_window;
 
 // app.c
@@ -76,6 +79,16 @@ int32_t vui_mods_now(vui_window *w);
 void vui_let_go(vui_window *w); // tells of the buttons that went up where we weren't told
 void vui_lock(vui_window *w, int on);
 int vui_input_message(vui_window *w, UINT m, WPARAM wp, LPARAM lp, LRESULT *result);
+void vui_pointer_gone(vui_window *w); // tells that it left, once
+// touch.c
+int vui_touch_message(vui_window *w, UINT m, WPARAM wp);
+// clear.c
+void vui_holes(vui_window *w);             // looks where the pointer is: over a hole it goes to what is behind
+int vui_hole_at(vui_window *w, POINT at);  // `at`: pixels of the content
+LRESULT vui_clear_part(vui_window *w, LPARAM at); // the answer to WM_NCHITTEST
+// drop.c
+void vui_files(vui_window *w);
+void vui_no_files(win_window *o); // before its window goes
 // text.c
 void vui_text(vui_window *w);
 int vui_text_message(vui_window *w, UINT m, WPARAM wp, LPARAM lp, LRESULT *result);

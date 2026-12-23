@@ -30,6 +30,7 @@ import { appRan, Kept, keeping, Scope, scope, steady, View } from "velvet-reacti
 import { callHook, Hook, settle } from "./hook";
 import { NONE } from "velvet-layout";
 import { Definition, Render } from "./component";
+import { Custom, customsAround, Given, isCustom, plainValue, tagOf } from "./custom";
 import { elements } from "./element";
 import { Fn, UiEvent } from "./event";
 import { AttrValue, Child, Children, Element, Many } from "./jsx-runtime";
@@ -62,6 +63,14 @@ class Shown {
 
 const shown = new Shown();
 
+/** The element of the component whose setup runs. */
+let settingUp: i32 = NONE;
+
+/** In a setup: the custom elements the component is in, from the inside out. */
+export function customsHere(): Custom[] {
+  return settingUp === NONE ? [] : customsAround(settingUp);
+}
+
 /** One use of a component. */
 class Instance {
   readonly element: i32;
@@ -77,6 +86,8 @@ class Instance {
   /** Asked for with `onUpdated`. */
   #updated: Hook[] | null = null;
   #exposed: any = null;
+  /** What goes wrong at its end isn't for the component it is in, but for who is around that. */
+  outwards: bool = false;
   #drawn: bool = false;
   /** Its tag has a `ref` or `slots`. */
   #more: bool;
@@ -98,17 +109,27 @@ class Instance {
   start(): void {
     const own = this.scope;
     own.run(() => {
-      const life = asking(() => {
-        keeping(this.#kept, () => {
-          this.#render = this.#definition.setup(this.#props, this.#props.given, this.#inside);
-        });
+      const life = asking(this.#definition.name, () => {
+        const outer = settingUp;
+        settingUp = this.element;
+        try {
+          keeping(this.#kept, () => {
+            this.#render = this.#definition.setup(this.#props, this.#props.given, this.#inside);
+          });
+        } finally {
+          settingUp = outer;
+        }
       });
       const render = this.#render;
       if (life.around !== null && render !== null) {
         this.#render = life.around(render);
       }
+      // What it did to state is no render's doing, nor is what the onUnmounted of the one that was here did, or a
+      // `ref` that is a function.
+      appRan();
       this.#updated = life.updated;
       this.#exposed = life.exposed;
+      this.outwards = life.outwards;
       const created = life.created;
       if (created !== null) {
         keeping(this.#kept, () => {
@@ -130,14 +151,14 @@ class Instance {
     });
   }
 
+  /** Tells the ref in `props` that it has `api` now, or null: that it hasn't this component any more. */
   #refer(props: any, api: any): void {
     if (props.ref === undefined) {
       return;
     }
-    try {
-      this.#definition.refer(props, api);
-    } catch (e) {
-      renderer.fail(e);
+    const failed = this.#definition.refer(props, api, this.#exposed);
+    if (failed !== null) {
+      renderer.fail(failed);
     }
   }
 
@@ -155,8 +176,11 @@ class Instance {
     renderer.renders += 1;
     const old = this.#made;
     this.#made = made;
-    renderer.bring(view, this.element, out);
-    nodes.free(old);
+    try {
+      renderer.bring(view, this.element, out);
+    } finally {
+      nodes.free(old);
+    }
     const updated = this.#updated;
     if (updated !== null) {
       if (this.#drawn) {
@@ -289,6 +313,9 @@ function sameValue(a: AttrValue, b: AttrValue): bool {
   if (a instanceof Layer || b instanceof Layer) {
     return a instanceof Layer && b instanceof Layer && a === b;
   }
+  if (a instanceof Given || b instanceof Given) {
+    return a instanceof Given && b instanceof Given && Object.is(a.value, b.value);
+  }
   return typeof b === "object" && b !== null && !(b instanceof Ref) && sameStyle(a, b);
 }
 
@@ -350,14 +377,20 @@ class Renderer {
     }
   }
 
-  /** Makes an element without a parent that shows what `render` gives, in the scope here. */
+  /**
+   * Makes an element without a parent that shows what `render` gives, in the scope here, once it is told to
+   * `begin`: not in a function given to `Scope.run`, or no app can catch what its `model` throws (velt #5681).
+   */
   root(render: Render): i32 {
     const id = this.#element(NONE, GROUP, null, NONE);
-    const app = new Definition("app", () => render, () => {});
-    const instance = new Instance(id, app, {}, undefined, false);
-    this.#shown.instance[id] = instance;
-    instance.start();
+    const app = new Definition("app", () => render, () => null);
+    this.#shown.instance[id] = new Instance(id, app, {}, undefined, false);
     return id;
+  }
+
+  /** Shows what `root` made. */
+  begin(id: i32): void {
+    this.#shown.instance[id]?.start();
   }
 
   /** Ends what `root` gave. */
@@ -595,9 +628,16 @@ class Renderer {
     }
     this.#shown.type[id] = type;
     this.#shown.key[id] = key;
-    elements.tree.contents[id] = type >= GROUP;
+    elements.tree.contents[id] = type >= GROUP || (isCustom(type) && !tagOf(type).box);
     if (parent !== NONE) {
       elements.place(parent, id, before);
+    }
+    if (isCustom(type)) {
+      try {
+        elements.setCustom(id, tagOf(type).make(elements.named(id)));
+      } catch (e) {
+        this.fail(e);
+      }
     }
     return id;
   }
@@ -702,7 +742,11 @@ class Renderer {
       if (names[i] !== "style") {
         this.fail(new Error(`text: a <text> in a <text> takes a style only, not "${names[i]}"`));
       } else if (
-        typeof v === "object" && v !== null && !(v instanceof Ref) && !(v instanceof Layer)
+        typeof v === "object" &&
+        v !== null &&
+        !(v instanceof Ref) &&
+        !(v instanceof Layer) &&
+        !(v instanceof Given)
       ) {
         style = v;
       }
@@ -711,6 +755,22 @@ class Renderer {
   }
 
   #attributes(id: i32, names: string[], values: AttrValue[]): void {
+    const custom = elements.custom[id];
+    if (custom === null) {
+      const _ = this.#attributesOf(id, names, values);
+      return;
+    }
+    try {
+      if (this.#attributesOf(id, names, values)) {
+        custom.applied();
+      }
+    } catch (e) {
+      this.fail(e);
+    }
+  }
+
+  /** True when one is another now. */
+  #attributesOf(id: i32, names: string[], values: AttrValue[]): bool {
     const [oldNames, old] = [this.#shown.names[id], this.#shown.values[id]];
     this.#shown.names[id] = names;
     this.#shown.values[id] = values;
@@ -718,30 +778,52 @@ class Renderer {
       for (let i: i64 = 0; i < names.length; i++) {
         this.#attribute(id, names[i], values[i]);
       }
-      return;
+      return true;
     }
+    let other = false;
     if (sameNames(oldNames, names)) {
       for (let i: i64 = 0; i < names.length; i++) {
         if (!sameValue(old[i], values[i])) {
+          other = true;
           this.#attribute(id, names[i], values[i]);
         }
       }
-      return;
+      return other;
     }
     for (const name of oldNames) {
       if (!names.includes(name)) {
+        other = true;
         this.#attribute(id, name, undefined);
       }
     }
     for (let i: i64 = 0; i < names.length; i++) {
       const was: i64 = oldNames.indexOf(names[i]);
       if (was === -1 || !sameValue(old[was], values[i])) {
+        other = true;
         this.#attribute(id, names[i], values[i]);
       }
     }
+    return other;
   }
 
-  #attribute(id: i32, name: string, value: AttrValue): void {
+  #attribute(id: i32, name: string, given: AttrValue): void {
+    let value = given;
+    const custom = elements.custom[id];
+    if (custom !== null) {
+      try {
+        if (given instanceof Given) {
+          if (custom.set(name, given.value)) {
+            return;
+          }
+          value = plainValue(given.value);
+        } else if (given === undefined && custom.set(name, undefined)) {
+          return;
+        }
+      } catch (e) {
+        this.fail(e);
+        return;
+      }
+    }
     if (name === "ref") {
       this.#name(id, value instanceof Ref ? value : null);
       return;
@@ -782,7 +864,7 @@ class Renderer {
     if (instance !== null) {
       const failed = instance.scope.end();
       if (failed !== null) {
-        this.fail(failed);
+        this.#hears(instance)?.fail(failed);
       }
       return;
     }
@@ -790,6 +872,25 @@ class Renderer {
     for (let c = t.first[id]; c !== NONE; c = t.next[c]) {
       this.#endIn(c);
     }
+  }
+
+  /** Who is told what goes wrong at the end of `instance`. */
+  #hears(instance: Instance): View | null {
+    if (!instance.outwards) {
+      return this.#view;
+    }
+    // Around the component it is a part of.
+    const around = this.#around(this.#around(instance.element));
+    return around === NONE ? this.#view : this.#shown.instance[around]?.view ?? null;
+  }
+
+  /** The component that `id` is in. */
+  #around(id: i32): i32 {
+    let n = id === NONE ? NONE : elements.tree.parent[id];
+    while (n !== NONE && this.#shown.instance[n] === null) {
+      n = elements.tree.parent[n];
+    }
+    return n;
   }
 
   #forget(ids: i32[]): void {

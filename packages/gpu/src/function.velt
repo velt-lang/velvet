@@ -1,14 +1,15 @@
-// gpu: `GpuFunction`, a function of Velt's that runs on the graphics card (`@gpu`), once for each index.
+// gpu: `GpuFunction`, a function of Velt's that runs on the graphics card (`@gpu`) or on the processor, once for each index.
 
 import { entryCount, entryValue, typeOf } from "velt/reflect";
 import * as c from "./native";
 import { GpuArray } from "./array";
 import { Buffer } from "./buffer";
-import { gpuGeneration, openGpu } from "./device";
+import { gpuGeneration, hasCard, openGpu } from "./device";
 import { GpuMemory, Stamp, submits } from "./memory";
 import { groupsOf, Module } from "./module";
 import { ComputePass } from "./pass";
 import { Bindings, Pipeline, Resource } from "./pipeline";
+import { runHere } from "./processor";
 import { Source } from "./shader";
 import { BufferUse } from "./types";
 import { GpuCode, GpuParam } from "./velt-gpu";
@@ -24,14 +25,19 @@ type Arg<T> = T extends readonly f32[] ? GpuArray<f32> : T extends readonly i32[
 export type GpuArguments<F> = F extends ((p1: infer P1, i: u32) => void) ? [Arg<P1>] : F extends ((p1: infer P1, p2: infer P2, i: u32) => void) ? [Arg<P1>, Arg<P2>] : F extends ((p1: infer P1, p2: infer P2, p3: infer P3, i: u32) => void) ? [Arg<P1>, Arg<P2>, Arg<P3>] : F extends ((p1: infer P1, p2: infer P2, p3: infer P3, p4: infer P4, i: u32) => void) ? [Arg<P1>, Arg<P2>, Arg<P3>, Arg<P4>] : F extends ((p1: infer P1, p2: infer P2, p3: infer P3, p4: infer P4, p5: infer P5, i: u32) => void) ? [Arg<P1>, Arg<P2>, Arg<P3>, Arg<P4>, Arg<P5>] : F extends ((p1: infer P1, p2: infer P2, p3: infer P3, p4: infer P4, p5: infer P5, p6: infer P6, i: u32) => void) ? [Arg<P1>, Arg<P2>, Arg<P3>, Arg<P4>, Arg<P5>, Arg<P6>] : F extends ((p1: infer P1, p2: infer P2, p3: infer P3, p4: infer P4, p5: infer P5, p6: infer P6, p7: infer P7, i: u32) => void) ? [Arg<P1>, Arg<P2>, Arg<P3>, Arg<P4>, Arg<P5>, Arg<P6>, Arg<P7>] : F extends ((p1: infer P1, p2: infer P2, p3: infer P3, p4: infer P4, p5: infer P5, p6: infer P6, p7: infer P7, p8: infer P8, i: u32) => void) ? [Arg<P1>, Arg<P2>, Arg<P3>, Arg<P4>, Arg<P5>, Arg<P6>, Arg<P7>, Arg<P8>] : F extends ((p1: infer P1, p2: infer P2, p3: infer P3, p4: infer P4, p5: infer P5, p6: infer P6, p7: infer P7, p8: infer P8, p9: infer P9, i: u32) => void) ? [Arg<P1>, Arg<P2>, Arg<P3>, Arg<P4>, Arg<P5>, Arg<P6>, Arg<P7>, Arg<P8>, Arg<P9>] : F extends ((p1: infer P1, p2: infer P2, p3: infer P3, p4: infer P4, p5: infer P5, p6: infer P6, p7: infer P7, p8: infer P8, p9: infer P9, p10: infer P10, i: u32) => void) ? [Arg<P1>, Arg<P2>, Arg<P3>, Arg<P4>, Arg<P5>, Arg<P6>, Arg<P7>, Arg<P8>, Arg<P9>, Arg<P10>] : F extends ((p1: infer P1, p2: infer P2, p3: infer P3, p4: infer P4, p5: infer P5, p6: infer P6, p7: infer P7, p8: infer P8, p9: infer P9, p10: infer P10, p11: infer P11, i: u32) => void) ? [Arg<P1>, Arg<P2>, Arg<P3>, Arg<P4>, Arg<P5>, Arg<P6>, Arg<P7>, Arg<P8>, Arg<P9>, Arg<P10>, Arg<P11>] : F extends ((p1: infer P1, p2: infer P2, p3: infer P3, p4: infer P4, p5: infer P5, p6: infer P6, p7: infer P7, p8: infer P8, p9: infer P9, p10: infer P10, p11: infer P11, p12: infer P12, i: u32) => void) ? [Arg<P1>, Arg<P2>, Arg<P3>, Arg<P4>, Arg<P5>, Arg<P6>, Arg<P7>, Arg<P8>, Arg<P9>, Arg<P10>, Arg<P11>, Arg<P12>] : never;
 
 export type GpuFunctionOptions = {
-  /** What captures and times (`takeGpuTimes`) call it: its name in the shader without this, which has a tag behind
-   * the one in Velt. */
+  /** What captures and times (`takeGpuTimes`) call it: its name in Velt without this. */
   name?: string;
   /**
    * Array parameters that aren't one number an index, such as a table: they may be shorter than `count`. The function
    * itself must keep to their length.
    */
   tables?: string[];
+  /**
+   * Where it runs. Without this on the graphics card, or on the processor where there is none. `"processor"`: always
+   * there, which costs less for a few hundred indices. `"card"`: always there; with `VELVET_GPU=none` it is then only
+   * written down for `takeGpuCalls`, and computes nothing.
+   */
+  on?: "card" | "processor";
 };
 
 /** Arrays that were bound together, and what each was then. */
@@ -44,15 +50,20 @@ const GROUPS: i64 = 8;
 type Block = { buffer: Buffer; bindings: Bindings; data: u32[]; written: bool };
 
 /**
- * A function that runs on the graphics card for each index from 0 to a count, many at once and in any order:
+ * A function that runs for each index from 0 to a count, on the graphics card, many at once and in any order:
  *
  *     const step = new GpuFunction(gpuCode(move));
  *     const [x, speed] = [new GpuArray<f32>(xs), new GpuArray<f32>(speeds)];
  *     step.run(xs.length, [x, speed, dt]);
  *     await x.read(xs);
  *
- * Its last parameter is the index, a `u32`; an array is given as a `GpuArray`. The shader is made at the first run, or by
+ * Its last parameter is the index, a `u32` marked `@index`; an array is given as a `GpuArray`. The shader is made at the first run, or by
  * `ready`, once for the same function.
+ *
+ * Where there is no graphics card (or `VELVET_GPU=none`) the same call runs it on the processor. Whole numbers come out
+ * the same to the bit, an `f32` nearly so. There each index sees what those before it wrote; on the graphics card
+ * nobody knows what it sees, so a function must not read what another index writes. An index outside an array, or a
+ * whole number divided by 0, stops the program on the processor, and gives some number on the graphics card.
  */
 export class GpuFunction<F> {
   readonly name: string;
@@ -61,6 +72,8 @@ export class GpuFunction<F> {
   readonly #params: GpuParam[];
   readonly #tables: bool[];
   readonly #text: string;
+  readonly #call: F;
+  readonly #on: "card" | "processor" | undefined;
   #device: i32 = -1;
   #pipeline: Pipeline | null = null;
   #groups: Group[] = [];
@@ -74,15 +87,27 @@ export class GpuFunction<F> {
   #arrays: GpuMemory[] = [];
   #values: u32[] = [];
   #bound: Bindings[] = [];
+  /** What the function takes on the processor. */
+  #here: any[] = [];
 
   /** `code`: what `gpuCode(f)` gives. */
   constructor(code: GpuCode<F>, options: GpuFunctionOptions = {}) {
-    const index = code.params.at(-1);
-    // (Its name in the text, tag and all: nothing says yet which part of it is the name in Velt.)
     const called = code.name;
     this.name = options.name ?? called;
-    if (index === undefined || index.kind !== "value" || index.type.name !== "u32") {
-      throw new TypeError(`gpu: ${called}: its last parameter must be the index, a u32`);
+    this.#call = code.call;
+    this.#on = options.on;
+    const marked = code.params.filter((p) => p.index);
+    if (marked.length !== 1) {
+      const how = marked.length === 0 ? "none" : `${marked.length}`;
+      throw new TypeError(
+        `gpu: ${called} has to have one index, the number of the run, and has ${how}: mark a u32 parameter with @index`,
+      );
+    }
+    if (code.params.at(-1)?.index !== true) {
+      // (What `run` takes is worked out from the function's type, which says nothing of marks.)
+      throw new TypeError(
+        `gpu: ${called}: its index, ${marked[0].name}, has to be its last parameter`,
+      );
     }
     if (code.result !== null) {
       throw new TypeError(
@@ -97,7 +122,7 @@ export class GpuFunction<F> {
       }
     }
     this.#tables = this.#params.map((p) => tables.includes(p.name));
-    this.#module = new Module(code.name, code.params, code.items);
+    this.#module = new Module(code.symbol, code.params, code.items);
     this.#text = this.#module.text;
     if (this.#module.buffers.length === 0) {
       throw new TypeError(`gpu: ${called} has no array to write to: nothing would come of it`);
@@ -107,9 +132,12 @@ export class GpuFunction<F> {
   /**
    * Makes the shader without keeping the thread. It belongs where a program loads: the first run without it waits until
    * the shader is made, which was 76 ms for a small one on an M4, some frames of a game. What is wrong with the shader
-   * rejects.
+   * rejects. Nothing is to be made where it runs on the processor.
    */
   async ready(): Promise<void> {
+    if (this.onProcessor) {
+      return;
+    }
     this.#fits();
     const p = await Pipeline.computeOfAsync(this.#source(), "gpu_main", this.name);
     this.#take(p);
@@ -117,14 +145,23 @@ export class GpuFunction<F> {
 
   /** The shader is there: `run` waits for nothing. */
   get made(): bool {
-    return this.#pipeline !== null && this.#device === gpuGeneration();
+    return this.onProcessor || this.#pipeline !== null && this.#device === gpuGeneration();
+  }
+
+  /** It runs on the processor: it was told to, or there is no graphics card. */
+  get onProcessor(): bool {
+    return this.#on === "processor" || (this.#on !== "card" && !hasCard());
   }
 
   /**
    * Runs the function for each index below `count`, with these arguments. It is asked for here, and done after all that
    * was asked for before. What draws from the arrays later in the frame has what it wrote.
    *
-   * It sends nothing to the graphics card by itself: the next `submit()` does, and with it whatever draws a page or a
+   * On the processor it is done when this returns. If the newest numbers of an array are on the graphics card, it sends
+   * what was recorded and waits for them, a millisecond or more: in each frame, if functions of the two sides hand an
+   * array to each other. The other way costs one copy of the array, when something uses it there.
+   *
+   * On the graphics card it sends nothing to the graphics card by itself: the next `submit()` does, and with it whatever draws a page or a
    * world, and `GpuArray.read`, which sends all that was recorded before it, in order. A program without a window may
    * run it 600 times and then read: that is one submit. If it never reads or submits, nothing is ever computed.
    *
@@ -132,13 +169,50 @@ export class GpuFunction<F> {
    * small blocks for the arguments.
    */
   run(count: i64, args: GpuArguments<F>): void {
+    const all: any = args;
+    this.#go(count, all);
+  }
+
+  #go(count: i64, all: any): void {
     if (count < 0 || count > 0xffffffff) {
       throw new RangeError(`gpu: ${this.name}: ${count} runs: there can be 0 to 4294967295`);
     }
-    const all: any = args;
     if (!this.#look(count, all)) {
+      this.#arrays.length = 0;
       return;
     }
+    if (this.onProcessor) {
+      this.#compute(count, all);
+    } else {
+      this.#record(count);
+    }
+    // So that an array isn't kept by who ran with it last.
+    this.#arrays.length = 0;
+  }
+
+  /** Here and now. */
+  #compute(count: i64, args: any): void {
+    const [values, written] = [this.#here, this.#module.buffers];
+    let arrays: i64 = 0;
+    for (let i: i64 = 0; i < this.#params.length; i++) {
+      if (this.#params[i].kind === "buffer") {
+        // (All of them: a function may leave out an index of what it writes.)
+        put(values, i, this.#arrays[arrays].here());
+        arrays += 1;
+      } else {
+        put(values, i, entryValue(args, i));
+      }
+    }
+    runHere(this.#call, values, count);
+    values.length = 0;
+    for (let i: i64 = 0; i < arrays; i++) {
+      if (written[i].written) {
+        this.#arrays[i].changedHere();
+      }
+    }
+  }
+
+  #record(count: i64): void {
     const p = this.#ready();
     const arrays = this.#group(p);
     const block = this.#block(p);
@@ -157,8 +231,12 @@ export class GpuFunction<F> {
     }
     pass.run(p, this.#bound, x as i32, y as i32);
     pass.end();
-    // So that an array isn't kept by who ran with it last.
-    this.#arrays.length = 0;
+    const used = this.#module.buffers;
+    for (let i: i64 = 0; i < used.length; i++) {
+      if (used[i].written) {
+        this.#arrays[i].changedThere();
+      }
+    }
   }
 
   /** Takes the arguments apart, and says what is wrong with them. False: there is nothing to run. */
@@ -252,7 +330,7 @@ export class GpuFunction<F> {
     const [most, wanted] = [unsafe { c.vgpu_most_buffers() } as i64, this.#module.buffers.length];
     if (wanted > most) {
       throw new RangeError(
-        `gpu: ${this.name} has ${wanted} arrays, and this graphics card takes ${most} in one function: put some together, or make two functions of it`,
+        `gpu: ${this.name} has ${wanted} arrays, and this graphics card takes ${most} in one function: put some together, make two functions of it, or run it on the processor (option on)`,
       );
     }
   }

@@ -30,6 +30,10 @@ void vui_test_scroll(vui_window *w, double x, double y, double dx, double dy, in
 void vui_test_pinch(vui_window *w, double x, double y, double by, int32_t phase, int32_t mods) {
   vui_told_pinch(w, (vui_event){.x = by, .b = phase, .c = mods, .z = vui_now(), .at_x = x, .at_y = y});
 }
+void vui_test_drop(vui_window *w, int32_t what, double x, double y, const char *paths) {
+  vui_told_drop(w, what, x, y, paths);
+}
+int32_t vui_test_solid(vui_window *w, double x, double y) { return vui_solid_at(w, x, y); }
 const char *vui_test_cursor(vui_window *w) { return w->cursor; }
 void vui_test_mouse_move(vui_window *w, double x, double y) { vui_told_pointer(w, x, y, 0, 1); }
 void vui_test_mouse_delta(vui_window *w, double x, double y, double raw_x, double raw_y) {
@@ -39,6 +43,11 @@ void vui_test_close(vui_window *w) { vui_told_close(w); }
 // What asks every window to close: the session's end.
 void vui_test_quit(void) {
   for (vui_window *w = vui_windows; w; w = w->next) vui_told_close(w);
+}
+int32_t vui_test_windows(void) {
+  int32_t n = 0;
+  for (vui_window *w = vui_windows; w; w = w->next) n++;
+  return n;
 }
 void vui_test_minimise(vui_window *w, int32_t on) {
   vui_told_minimised(w, on);
@@ -165,6 +174,8 @@ const char *vui_test_ime_rect(vui_window *w) {
 
 void vui_test_key(vui_window *w, int32_t key, const char *text, int32_t down, int32_t mods) {
   int32_t code = vui_code_of(key);
+  // From U+F700 to U+F8FF: the Mac's own characters for arrows and the like, which type nothing.
+  if ((uint8_t)text[0] == 0xEF && (uint8_t)text[1] >= 0x9C && (uint8_t)text[1] <= 0xA3) text = "";
   if (down && vui_ime_on(w) && stand_in.number == w->number) vui_key_through(w, code, 1, mods, answer);
   else vui_told_key(w, code, !!down, mods, text);
 }

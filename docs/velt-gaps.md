@@ -40,7 +40,14 @@ All of it, in order of weight and with what is no gap, is in the tracking issue 
 | `cond ? [] : [...xs]` inside a spread is an array of `never`. | The branches swapped. | velt #5737 |
 | On Linux a debug build loses the system `links` of a C library built from `sources`: the program doesn't start ("undefined symbol"). | `native/linux` opens Wayland's and X11's libraries with `dlopen`, which it wants anyway. | velt #5712 |
 | A task that touches a module's state, a constant list among it, holds one lock for the whole program until its next `await` (Velt's `semantics.md`, "Module state"). Long work on another thread then stops the window's. | Such work touches plain numbers only at a module's top level (media's `png.velt`). | velt #1487 |
+| An object type has its whole text in the name of all that is made for it. An optional field of functions that take such types makes that a million letters, and macOS' linker takes none so long; hello's debug build is mostly names. | The kit's `Looks` is a `struct`, which has only its own name. `Style` can't be one: it has itself in it. | velt #5969 |
 | A package can't ship a prebuilt library. | wgpu is opened with `dlopen`. | velt #2473 |
+| A closure turned into `any` that changes what it captured is refused ("closure modifies captured") as soon as a promise anywhere in the program brings a value from another thread in which there may be an `any`: an `Error` has one, its `cause`. | What such a promise gives is plain data: scene3d decodes images into `Decoded \| string`, not `Error` (`gltf/materials.velt`). | not yet |
+| `this.#all.push(null)` on a `readonly #all: (Item \| null)[]` can leave the field's array as it was, whatever is pushed, and a loop until it is long enough takes all memory. Seen in one place, canvas3d's `addElement`; what else it takes isn't known yet. | The array gets a name first (`const all = this.#all`), and the length is checked after it (`canvas.velt`). | told Velt |
+| "This closure modifies captured … it is sent on a channel here", for closures that no thread but the first ever sees, once a program awaits certain promises: `exists(…)`, or one of its own that brings an object with functions somewhere in it. It depends on the types of the whole program, so an edit elsewhere brings it or takes it away. `velt check` passes; `velt test` and `velt build` say it. | `existsSync` in scene3d's `gltf.velt`; `loadInto`, whose promise brings nothing, for canvas3d's `<model>`. | told Velt |
+| A cast from `any` to a class with a type argument is exact (a `Signal<f64>` is no `Signal<Vec3 \| f64>`), and its fields can't be read through `any`: "not supported for this value yet". | An attribute of canvas3d takes a signal of one type only: `Bind<Vec3> \| f64`. | velt #924 |
+| The `constructor` of a std error such as `IoError` can't be read through `any`: "not supported yet". The walk over what the signals hold does that, so an error in a signal ends the program at the next turn. | No `Error` in a signal: canvas3d's `<model>` keeps a count there, and the error in a field. | velt #926 |
+| `const [x, y] = f()[0]`, an element of an array that the call just made, reads it after the array was freed: the first number is another one, in release builds both, silently. The same with `{ x, y }` and with an assignment. | Name the array first: `const all = f(); const [x, y] = all[0];`. | not filed, Velt knows; perhaps mended with velt #5517 |
 
 **Wrong memory in safe code, velt #5596** (a regression, to be fixed before 0.7.0): a closure whose result is a
 union, converted to one with a wider union, loses what it captured. A debug build crashes when it is called; a
@@ -68,22 +75,77 @@ Not filed, because no small program shows it yet:
 - Our JSX runtime failed to tell function types in a union apart; a small program does it fine. Worth
   another try, since it would replace the one wide type `Fn` (E6).
 
+Costly: a `Map` as a field of a class that components share (`defineInjectable`, `defineProvide`) made Velt compile each
+map, and many a class, of the whole program with the checks for a Proxy that may stand in for it. With one in tooltip.velt's
+`Group`, `apps/hello` grew from 2.8 to 4.5 million lines of VIR, and one method of the 3D engine, which has nothing to do
+with it, from 168 to 2,685 lines. With a list in its place all is as before. By which way the map gets there isn't known:
+keeping the value itself out of `any` and `object` changed nothing. heapcount's `frames.test.velt` hears of it: a warm
+picture takes memory then.
+
+Costly, and decided for the whole program, so a package's own tests may not show it (run heapcount's tests as one
+package, never file by file):
+
+- **A `[f64, f64]` that a function returns is on the heap** in a program that writes to one somewhere, or casts an `any`
+  to a type with one in it, as core does with props (velt #5970). Code that runs in each picture returns a `struct`.
+- The functions made for a `type` have its whole text in their names, up to where macOS' linker gives up ("Assertion
+  failed: (name.size() <= maxLength)", velt #5969). A type that has functions of large types in it is a `struct`.
+- With a timer or a task in the program each lookup of a module's variables costs about 15 ns by Cranelift, 1 to 2 ns by
+  LLVM, and a function that uses several in the order in which they are declared looks up each (velt #6010). In hot code
+  take them into locals first, the last declared one first. Not worth looking for: what ships is built by LLVM.
+- A function taken out of an `any` is called through a converter, 4 to 5 times slower, once an object with a method that
+  throws is given to an `any` (velt #5958). Give such a function the whole loop, not one element.
+- `Map.delete` keeps the key alive until the map tidies itself up (velt #5942): no leak, but it looks like one.
+
 By design, and met with a `Proxy`: an object passed as a narrower or an all-optional type (`{ width: 3.0 }` as
 a `Style`) is a copy, so a program that also writes a field through `any`, or lists an `any`'s keys, is refused
 wherever such a copy is made of an object still in use. That is every program with a constant style, and SignalX
 keeps `props` one object by writing its fields. So `props` is a typed `Proxy` whose `get` reads the newest object
 the parent gave: nothing is written through `any`, and a typed `Proxy` in the program makes such copies views.
 Where names are needed, `Object.keys(p as Record<string, any>)` is allowed.
-- An error thrown by a function called through `any` can end the program ("Uncaught Error") although a `try` stands
-  right around the call. Whether it does is decided for the whole program: when any code in it can't take an `any`
-  as an error, the compiler starts over with such calls as calls that never throw (`VELT_SEMA_TIMINGS=1` prints
-  "any_calls started over without the flag"). So core never calls an app's function through `any`: it casts it
-  back to the very type it was given as, by one alias (`Told` in `ref.velt`); the same type written out a second
-  time is another type here.
-  An error can't leave a proxy's `get` or `set` at all: a wrong `model` tells the component's `errorScope` itself.
+- **An error of a function called through `any` can end the program ("Uncaught Error") although a `try` stands right
+  around the call** (velt #5681). Whether it does is decided for the whole program: in some programs the compiler
+  takes such calls as calls that never throw. One piece of code sets it off, called or not:
+  - a function, an arrow function or a generator that calls through `any` and whose `throws` names a string, an
+    object or a generic class;
+  - a `switch` on what a `catch` caught;
+  - a function value that comes back to the function that calls it in a `try`, with a call through `any` on the way.
+
+  **For authors of apps**, until Velt has mended it: throw `Error`, or plain classes of it, never a string or an
+  object; and where functions call each other round through a function type, write what it throws into the type:
+  `const go: (n: i64) => void throws any = …`. Else one such function can keep `errorScope`, or a `try` of yours,
+  from catching errors elsewhere in the program.
+
+  To call a function that you hold as `any` so that its error can be caught in such a program too, give it and cast it
+  back by one and the same alias. The type written out again, or the alias of another type, doesn't do:
+
+  ```ts
+  type Get<T> = () => T;
+  const typed: Get<string> = () => { throw new Error("no"); };
+  const held: any = typed;
+  (held as Get<string>)();      // its error can be caught
+  (held as () => string)();     // ends the program
+  ```
+
+  In core it concerns a function given as `model`: its type is lost on the way through a component's props, while handlers
+  (`Fn`) and functions as `ref` (`Told`) are called by the alias they were given as. **So today an error thrown in a
+  `model` ends the program.** One thrown in a setup, an effect, a handler, a `ref` function or a load reaches the
+  `errorScope`. What sets it off is in `run` (`window.velt`), so it is in every app; we don't know what it is. Two more
+  places did, and look a little odd since: `refer` (`ref.velt`) gives an error back instead of throwing it, and a
+  stage's app begins outside of `Scope.run`.
+
+  Tests that throw at each place, in core (`tests/async.velt`) and in an app (`apps/hello/tests/errors.test.velt`), show
+  what is caught. `VELT_SEMA_TIMINGS=1 velt check` prints "any_calls started over without the flag" for such a
+  program, but not for every one.
+- An error can't leave a proxy's `get` or `set` at all: a wrong `model` tells the component's `errorScope` itself.
 - An element's `ref` takes a `ref()` only, a component's a function too. SignalX takes both on both. Attribute
   values are one union, and that can hold one function type (`Fn`): `(element: UiElement | null) => void` beside it
   is refused ("not assignable to `JSX.AttrValue`").
+- `<input model={props.model}>`, a component's own passed on, doesn't compile: write `model={() => props.model.value}`.
+  Were `Model<string>` in that union too, taking the `Style` out of it would be "a cast that makes a view of another
+  object", and with one of those anywhere in a program, `{ ...style }` is refused everywhere in it.
+- A `WeakRef` to an object that a closure of its captures an `X | null`, `X` a class, can end the compiler ("VIR
+  verification failed: … invalid projection Field(1) on Ptr"). So core's tests with a `WeakRef` (`leaks.velt`) are a
+  part of the small test program, not of the big one.
 
 **Wish: a typed array that is a `Proxy`, and `{ ...todo }` of a typed one** (velt #823). In SignalX all objects and
 arrays in the state are proxies. Here only the object that `signal({ … })` gives is one; what is in it, or in any

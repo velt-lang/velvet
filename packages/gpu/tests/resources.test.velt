@@ -1,5 +1,6 @@
 // gpu: textures of every kind, writing parts, reading back, freeing. Everything is proved by what comes
 // back from the GPU.
+import { vgpu_unsent } from "../src/native";
 import {
   adapterName,
   Blend,
@@ -34,6 +35,12 @@ import {
   pixelOf,
   solid,
 } from "./helpers";
+
+/** Bytes that wait for a submit. */
+function unsent(): i64 {
+  // SAFETY: reads a number.
+  return unsafe { vgpu_unsent() };
+}
 
 const RED: u8[] = [255, 0, 0, 255];
 const GREEN: u8[] = [0, 255, 0, 255];
@@ -275,12 +282,12 @@ describe("buffers", () => {
 });
 
 /** Work that keeps the GPU for some milliseconds, which ends by writing `value` to `into`. */
-function slow(into: Buffer, value: string): void {
+function slow(into: Buffer, value: string, rounds: i64 = 20000): void {
   const p = Pipeline.compute(`
 @group(0) @binding(0) var<storage, read_write> v: array<f32>;
 @compute @workgroup_size(64) fn main(@builtin(global_invocation_id) id: vec3u) {
   var x = f32(id.x) * 0.001;
-  for (var i = 0; i < 20000; i++) { x = sin(x) + cos(x * 1.1); }
+  for (var i = 0; i < ${rounds}; i++) { x = sin(x) + cos(x * 1.1); }
   // Never so, which the compiler can't know: without it there is nothing to compute.
   if (x > 1000.0) { v[1] = x; }
   if (id.x == 0u) { v[0] = ${value}; }
@@ -294,31 +301,37 @@ describe("reading back without waiting", () => {
   drawnAsync(
     "leaves the thread free, and gives the values of the moment it was asked",
     async () => {
-      const b = new Buffer(16, BufferUse.Storage | BufferUse.Read);
-      slow(b, "1.0");
-      const start = performance.now();
-      const first = b.readAsync(1);
-      const asked = performance.now() - start;
-      b.write([2.0]);
-      const second = b.readAsync(1);
-      let turns = 0;
-      let done = false;
-      const other = (async () => {
-        while (!done) {
-          turns += 1;
-          await sleep(0);
+      for (let rounds: i64 = 20000;; rounds *= 4) {
+        const b = new Buffer(16, BufferUse.Storage | BufferUse.Read);
+        slow(b, "1.0", rounds);
+        const start = performance.now();
+        const first = b.readAsync(1);
+        const asked = performance.now() - start;
+        b.write([2.0]);
+        const second = b.readAsync(1);
+        let turns = 0;
+        let done = false;
+        const other = (async () => {
+          while (!done) {
+            turns += 1;
+            await sleep(0);
+          }
+        })();
+        const got = await first;
+        const waited = performance.now() - start;
+        done = true;
+        await other;
+        expect(got.join(",")).toBe("1");
+        expect((await second).join(",")).toBe("2");
+        if (waited < 20.0 && rounds < 5000000) {
+          continue; // too fast a GPU to tell
         }
-      })();
-      const got = await first;
-      const waited = performance.now() - start;
-      done = true;
-      await other;
-      expect(got.join(",")).toBe("1");
-      expect((await second).join(",")).toBe("2");
-      // Mesa's lavapipe draws on the CPU, and there wgpu's poll that shouldn't wait does until all is done.
-      expect(turns > 1 || adapterName().startsWith("llvmpipe")).toBe(true);
-      // It returned long before the GPU was done.
-      expect(asked < waited / 2.0).toBe(true);
+        // Mesa's lavapipe draws on the CPU, and there wgpu's poll that shouldn't wait does until all is done.
+        expect(turns > 1 || adapterName().startsWith("llvmpipe")).toBe(true);
+        // It returned long before the GPU was done.
+        expect(asked < waited / 2.0).toBe(true);
+        return;
+      }
     },
   );
 
@@ -509,6 +522,91 @@ describe("freeing", () => {
       const stays = (gpuMemory() - start) / 1048576;
       expect(`${name}: ${stays < 20 ? "freed" : `${stays} MB stay`}`).toBe(`${name}: freed`);
     }
+  });
+
+  it("lets go of what was written, though nothing is ever drawn", () => {
+    const [mega, most]: i64[] = [1048576, 64 * 1048576];
+    waitForGpu();
+    expect(unsent()).toBe(0);
+    let highest: i64 = 0;
+    const heard = () => {
+      highest = unsent() > highest ? unsent() : highest;
+    };
+    // As stages do that are painted and never drawn: 400 MB of pages for glyphs, with one each.
+    for (let i = 0; i < 100; i++) {
+      const page = Texture.create(2048, 2048, Format.R8, TextureUse.Sampled);
+      page.write(0, 0, 2, 2, [1, 2, 3, 4]);
+      page.dispose();
+      heard();
+    }
+    expect(highest > most / 2 && highest <= most).toBe(true);
+    // Buffers wait as textures do; and what is written again and again to the same one, as a copy each time.
+    const numbers: f32[] = new Array<f32>(mega / 4).fill(1.0);
+    const same = new Buffer(mega, BufferUse.Storage);
+    for (const [what, write] of [
+      [
+        "new ones",
+        () => {
+          const b = new Buffer(4 * mega, BufferUse.Storage);
+          b.write([1.0]);
+          b.dispose();
+        },
+      ],
+      ["the same", () => same.write(numbers)],
+    ] as [string, () => void][]) {
+      waitForGpu();
+      highest = 0;
+      for (let i = 0; i < 100; i++) {
+        write();
+        heard();
+      }
+      expect(`${what} ${highest > most / 2} ${highest <= most}`).toBe(`${what} true true`);
+    }
+    // One that is larger than that by itself is made all the same, after what waited was sent off.
+    const large = new Buffer(100 * mega, BufferUse.Storage);
+    expect(unsent()).toBe(100 * mega);
+    large.dispose();
+    new Pass({ color: Texture.create(1, 1, Format.Rgba8, TextureUse.Target), clear: BLACK }).end();
+    submit();
+    expect(unsent()).toBe(0);
+  });
+
+  drawn("sent off early, writes are still before all that is drawn with them", () => {
+    const image = Texture.create(1, 1, Format.Rgba8, TextureUse.Sampled);
+    const p = Pipeline.render(`
+@group(0) @binding(0) var image: texture_2d<f32>;
+@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+  return vec4f(f32(i & 1u) * 4.0 - 1.0, f32(i >> 1u) * 4.0 - 1.0, 0.0, 1.0);
+}
+@fragment fn fs() -> @location(0) vec4f { return textureLoad(image, vec2u(0), 0); }`, { format: Format.Rgba8 });
+    const bindings = p.bind(0, [image]);
+    const [none, much]: i64[] = [0, 100];
+    const seen: string[] = [];
+    for (const megabytes of [none, much]) {
+      const color = Texture.create(1, 1, Format.Rgba8, TextureUse.Target | TextureUse.Read);
+      const fill = () => {
+        for (let i: i64 = 0; i < megabytes; i += 4) {
+          Texture.create(1024, 1024, Format.Rgba8, TextureUse.Sampled).dispose();
+        }
+      };
+      image.write(0, 0, 1, 1, RED);
+      fill();
+      const pass = new Pass({ color, clear: BLACK });
+      pass.pipeline(p);
+      pass.bind(0, bindings);
+      fill();
+      pass.draw(3);
+      // As WebGPU has it: all writes come first, and the last one counts.
+      image.write(0, 0, 1, 1, BLUE);
+      fill();
+      pass.end();
+      submit();
+      // And this is for the next.
+      image.write(0, 0, 1, 1, GREEN);
+      fill();
+      seen.push(pixel(color, 0, 0));
+    }
+    expect(seen.join(" ")).toBe("0,0,255,255 0,0,255,255");
   });
 
   drawn("twice is once, and a use after it says so", () => {

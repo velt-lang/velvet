@@ -41,7 +41,7 @@ struct WGPUTextureImpl {
   WGPUTextureFormat format;
   WGPUTextureUsage usage;
   int64_t bytes;
-  WGPUSurface surface; // whose frame it is, or NULL
+  WGPUSurface surface; // whose frame it is, which it holds, or NULL
 };
 struct WGPUTextureViewImpl {
   head h;
@@ -92,7 +92,13 @@ struct WGPUComputePassEncoderImpl {
   WGPUComputePipeline pipeline;
   WGPUBindGroup group[MOST_GROUPS];
 };
-struct WGPUSurfaceImpl { head h; uint32_t width, height; WGPUTextureFormat format; WGPUTexture frame; };
+struct WGPUSurfaceImpl {
+  head h;
+  uint32_t width, height;
+  WGPUTextureFormat format;
+  WGPUTexture frame;
+  int32_t frames; // there are of it, also shown ones that something still holds
+};
 
 static _Atomic int64_t live; // bytes of buffers and textures
 static text calls;           // under `writing`: pipelines are made on any thread
@@ -295,6 +301,7 @@ static void none_QueueWriteBuffer(WGPUQueue q, WGPUBuffer b, uint64_t offset, co
   else if (!fits(b, offset, size)) refuse(d, "a write of %zu bytes at %llu of a buffer of %llu", size, (unsigned long long)offset, (unsigned long long)b->size);
   else say(NULL, "write buffer %llu+%zu", (unsigned long long)offset, size);
 }
+static void none_BufferRelease(WGPUBuffer b);
 // Tells who asked for the contents that there are none, or that it was called off.
 static void answer(WGPUBuffer b, WGPUMapAsyncStatus status, const char *why) {
   WGPUBufferMapCallbackInfo c = b->on_map;
@@ -303,11 +310,14 @@ static void answer(WGPUBuffer b, WGPUMapAsyncStatus status, const char *why) {
   }
   b->on_map = (WGPUBufferMapCallbackInfo){0};
   c.callback(status, view(why), c.userdata1, c.userdata2);
+  none_BufferRelease(b); // the list's
 }
 static WGPUFuture none_BufferMapAsync(WGPUBuffer b, WGPUMapMode mode, size_t offset, size_t size, WGPUBufferMapCallbackInfo c) {
   (void)mode; (void)offset; (void)size;
   if (!alive(b->h.device)) return (WGPUFuture){0};
   b->on_map = c;
+  // Who asked may let go of it before the answer, which a lost device gives late.
+  keep(b);
   b->next = b->h.device->mapping;
   b->h.device->mapping = b;
   return (WGPUFuture){0};
@@ -338,6 +348,7 @@ static uint32_t most_mips(uint32_t width, uint32_t height) {
   for (uint32_t side = width > height ? width : height; side > 1; side >>= 1) n++;
   return n;
 }
+static void none_SurfaceRelease(WGPUSurface s) { if (last(s)) free(s); }
 static WGPUTexture none_DeviceCreateTexture(WGPUDevice d, const WGPUTextureDescriptor *p) {
   if (!alive(d)) return NULL;
   WGPUExtent3D s = p->size;
@@ -370,7 +381,11 @@ static void none_TextureAddRef(WGPUTexture t) { keep(t); }
 static void none_TextureRelease(WGPUTexture t) {
   if (!last(t)) return;
   live -= t->bytes;
-  if (t->surface && t->surface->frame == t) t->surface->frame = NULL;
+  if (t->surface) {
+    if (t->surface->frame == t) t->surface->frame = NULL;
+    t->surface->frames--;
+    none_SurfaceRelease(t->surface);
+  }
   free(t);
 }
 static WGPUTextureView none_TextureCreateView(WGPUTexture t, const WGPUTextureViewDescriptor *p) {
@@ -669,7 +684,11 @@ static void none_CommandBufferRelease(WGPUCommandBuffer c) {
   free(c);
 }
 static void none_QueueSubmit(WGPUQueue q, size_t count, const WGPUCommandBuffer *all) {
-  if (!alive(q->h.device) || !count) return;
+  if (!alive(q->h.device)) return;
+  if (!count) { // of what was only written
+    say(NULL, "send");
+    return;
+  }
   for (size_t i = 0; i < count; i++) if (all[i]->calls.length) record(all[i]->calls.at, all[i]->calls.length);
   say(NULL, "submit");
 }
@@ -738,7 +757,10 @@ static WGPURenderPassEncoder none_CommandEncoderBeginRenderPass(WGPUCommandEncod
     if (d->depthStencilAttachment->view) p->depth = d->depthStencilAttachment->view->texture->format;
   }
   if (!p->colors && !d->depthStencilAttachment) spoil(e, "a pass that draws into nothing");
-  say(e, "pass %ux%u%s", p->width, p->height, name_of(d->label).text);
+  const WGPURenderPassDepthStencilAttachment *z = d->depthStencilAttachment;
+  int stencil = z && z->view && FORMAT(z->view->texture->format).stencil;
+  int dropped = z && z->depthStoreOp == WGPUStoreOp_Discard && (!stencil || z->stencilStoreOp == WGPUStoreOp_Discard);
+  say(e, "pass %ux%u%s%s", p->width, p->height, name_of(d->label).text, dropped ? ", depth dropped" : "");
   return p;
 }
 static void none_RenderPassEncoderSetPipeline(WGPURenderPassEncoder p, WGPURenderPipeline pipeline) {
@@ -852,19 +874,34 @@ static WGPUSurface none_InstanceCreateSurface(WGPUInstance i, const WGPUSurfaceD
   (void)i; (void)d;
   return object(sizeof(struct WGPUSurfaceImpl), NULL);
 }
+static WGPUStatus none_SurfaceGetCapabilities(WGPUSurface s, WGPUAdapter a, WGPUSurfaceCapabilities *c) {
+  static const WGPUCompositeAlphaMode modes[] = {WGPUCompositeAlphaMode_Opaque, WGPUCompositeAlphaMode_Premultiplied,
+                                                 WGPUCompositeAlphaMode_Unpremultiplied};
+  (void)s; (void)a;
+  c->alphaModes = modes;
+  c->alphaModeCount = sizeof modes / sizeof *modes;
+  return WGPUStatus_Success;
+}
+static void none_SurfaceCapabilitiesFreeMembers(WGPUSurfaceCapabilities c) { (void)c; }
 static void none_SurfaceConfigure(WGPUSurface s, const WGPUSurfaceConfiguration *c) {
   if (!alive(c->device)) return;
+  // As Direct3D does, where wgpu ends the process for it.
+  if (s->frames) {
+    refuse(c->device, "a surface is sized while something holds a frame of it");
+    return;
+  }
   s->h.device = c->device;
   s->width = c->width;
   s->height = c->height;
   s->format = c->format;
-  say(NULL, "surface %ux%u", c->width, c->height);
+  say(NULL, "surface %ux%u%s", c->width, c->height, c->alphaMode ? ", see-through" : "");
 }
 static void none_SurfaceGetCurrentTexture(WGPUSurface s, WGPUSurfaceTexture *out) {
   WGPUTexture t = object(sizeof *t, s->h.device);
   *t = (struct WGPUTextureImpl){.h = {1, s->h.device}, .width = s->width, .height = s->height, .layers = 1, .mips = 1,
-                                .samples = 1, .format = s->format, .usage = WGPUTextureUsage_RenderAttachment, .surface = s};
+                                .samples = 1, .format = s->format, .usage = WGPUTextureUsage_RenderAttachment, .surface = keep(s)};
   s->frame = t;
+  s->frames++;
   out->texture = t;
   out->status = WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal;
 }
@@ -873,11 +910,6 @@ static WGPUStatus none_SurfacePresent(WGPUSurface s) {
   s->frame = NULL;
   say(NULL, "present");
   return WGPUStatus_Success;
-}
-static void none_SurfaceRelease(WGPUSurface s) {
-  if (!last(s)) return;
-  if (s->frame) s->frame->surface = NULL;
-  free(s);
 }
 
 // No clock: `AdapterHasFeature` says so, and nobody asks for the time.

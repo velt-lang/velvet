@@ -34,6 +34,7 @@ static const char *all(void) {
       case VUI_MOUSE_BUTTON: add("button %d %d x%d at %g,%g; ", e.a, e.b, e.d, e.x, e.y); break;
       case VUI_SCROLL: add("scroll %d,%d; ", e.x > 0 ? 1 : e.x < 0 ? -1 : 0, e.y > 0 ? 1 : e.y < 0 ? -1 : 0); break;
       case VUI_PINCH: add("pinch %d %.3f at %g,%g; ", e.b, e.x, e.at_x, e.at_y); break;
+      case VUI_TOUCH: add("finger %d %d at %g,%g wide %g; ", e.a, e.b, e.x, e.y, e.w); break;
       case VUI_RESIZE: add("size %gx%g; ", e.x, e.y); break;
       case VUI_FULL_SCREEN: add("full %d; ", e.a); break;
       case VUI_TITLE_PART: add("part %d %d; ", e.a, e.b); break;
@@ -152,7 +153,7 @@ static void the_locked_mouse(void) {
 
 // The program closes a window while that one's menu is open: the others have the keyboard again.
 static void the_menu(void) {
-  vui_window *other = vui_window_open("", 0, 0, 100, 100, 1);
+  vui_window *other = vui_window_open("", 0, 0, 100, 100, 1, 0);
   HWND its = vui_window_surface(other);
   SendMessageW(its, WM_SETFOCUS, 0, 0);
   HOLDS(vui_keyed() == other);
@@ -199,6 +200,52 @@ static void the_pinch(void) {
   SendMessageW(hwnd, WM_MOUSEWHEEL, larger, at);
   hold(VK_LCONTROL, 0);
   HOLDS(is("scroll 0,1; "));
+}
+
+// Windows is asked about a finger by its number. These answer in its place: a finger that Windows itself made up would
+// reach whatever window is in front.
+static POINTER_INPUT_TYPE played_type;
+static POINTER_TOUCH_INFO played;
+static BOOL WINAPI play_type(UINT32 id, POINTER_INPUT_TYPE *type) {
+  *type = played_type;
+  return id >= 7;
+}
+static BOOL WINAPI play_touch(UINT32 id, POINTER_TOUCH_INFO *t) {
+  *t = played;
+  return id >= 7;
+}
+BOOL (WINAPI *__imp_GetPointerType)(UINT32, POINTER_INPUT_TYPE *) = play_type;
+BOOL (WINAPI *__imp_GetPointerTouchInfo)(UINT32, POINTER_TOUCH_INFO *) = play_touch;
+static void finger(UINT m, int id, double x, double y, POINTER_FLAGS flags) {
+  POINT p = {(LONG)lround(x * w->scale), (LONG)lround(y * w->scale)};
+  ClientToScreen(hwnd, &p);
+  played.pointerInfo.ptPixelLocation = p;
+  played.pointerInfo.pointerFlags = flags;
+  played.touchMask = TOUCH_MASK_CONTACTAREA;
+  played.rcContact = (RECT){p.x, p.y, p.x + (LONG)lround(8 * w->scale), p.y + 1};
+  SendMessageW(hwnd, m, MAKEWPARAM(id, 0), MAKELPARAM(p.x, p.y));
+}
+static void the_fingers(void) {
+  played_type = PT_TOUCH;
+  finger(WM_POINTERUPDATE, 7, 5, 5, POINTER_FLAG_INRANGE); // near, but not down
+  finger(WM_POINTERDOWN, 7, 20, 10, POINTER_FLAG_INCONTACT);
+  finger(WM_POINTERDOWN, 9, 40, 30, POINTER_FLAG_INCONTACT);
+  finger(WM_POINTERUPDATE, 9, 41, 30, POINTER_FLAG_INCONTACT);
+  finger(WM_POINTERUPDATE, 7, -20, 10, POINTER_FLAG_INCONTACT); // outside, and still the window's
+  finger(WM_POINTERUP, 7, -20, 10, 0);
+  finger(WM_POINTERUP, 9, 41, 30, POINTER_FLAG_CANCELED);
+  HOLDS(is("finger 0 1 at 20,10 wide 8; finger 1 1 at 40,30 wide 8; finger 1 2 at 41,30 wide 8; "
+           "finger 0 2 at -20,10 wide 8; finger 0 3 at -20,10 wide 8; finger 1 4 at 41,30 wide 8; "));
+  // Another window took it.
+  finger(WM_POINTERDOWN, 7, 20, 10, POINTER_FLAG_INCONTACT);
+  finger(WM_POINTERCAPTURECHANGED, 7, 20, 10, POINTER_FLAG_INCONTACT);
+  finger(WM_POINTERUP, 7, 20, 10, 0);
+  HOLDS(is("finger 0 1 at 20,10 wide 8; finger 0 4 at 20,10 wide 8; "));
+  // A pen is Windows' to make a mouse of.
+  played_type = PT_PEN;
+  finger(WM_POINTERDOWN, 7, 20, 10, POINTER_FLAG_INCONTACT);
+  finger(WM_POINTERUP, 7, 20, 10, 0);
+  HOLDS(!strstr(all(), "finger"));
 }
 
 static LRESULT part_under(double x, double y) {
@@ -457,7 +504,7 @@ static void too_long(vui_window *x, int32_t n) {
 
 int main(void) {
   HOLDS(vui_begin() == 0);
-  w = vui_window_open("caf\xc3\xa9", 40, 50, 300, 200, 1);
+  w = vui_window_open("caf\xc3\xa9", 40, 50, 300, 200, 1, 0);
   if (!w) return printf("no window\n"), 1;
   hwnd = vui_window_surface(w);
   HOLDS(IsWindow(hwnd) && !IsWindowVisible(hwnd));
@@ -471,6 +518,7 @@ int main(void) {
   the_locked_mouse();
   the_menu();
   the_pinch();
+  the_fingers();
   the_size();
   the_title_bar();
   the_text();

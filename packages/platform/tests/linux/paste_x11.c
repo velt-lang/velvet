@@ -101,10 +101,12 @@ static int begin(void) {
   }
   close(ends[1]);
   char display[16] = ":";
-  ssize_t n = read(ends[0], display + 1, sizeof display - 2);
+  // To the line's end, which comes by itself: a part of the number would be another server's.
+  size_t n = 1;
+  while (n < sizeof display - 1 && read(ends[0], display + n, 1) == 1 && display[n] != '\n') n++;
   close(ends[0]);
-  if (n <= 0) return 0;
-  display[strcspn(display, "\n")] = 0;
+  if (n < 2 || display[n] != '\n') return 0;
+  display[n] = 0;
   setenv("DISPLAY", display, 1);
   setenv("VELVET_DISPLAY", "x11", 1);
   shared = mmap(NULL, sizeof *shared, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
@@ -127,7 +129,7 @@ int main(void) {
     return 1;
   }
   vui_begin();
-  vui_window *w = vui_window_open("", 0, 0, 100, 100, 0);
+  vui_window *w = vui_window_open("", 0, 0, 100, 100, 0, 0);
   HOLDS(w->on != &vui_ghosts);
   // After each that goes wrong a good one, which has nothing of it.
 #define GIVES(what, bytes) do { shared->does = (what); paste(w); HOLDS(came == (bytes)); } while (0)

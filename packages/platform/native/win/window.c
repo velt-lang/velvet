@@ -34,8 +34,9 @@ static LRESULT CALLBACK proc(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
   vui_window *w = vui_win_from(hwnd);
   if (!w) return DefWindowProcW(hwnd, m, wp, lp);
   LRESULT result = 0;
+  if (m == WM_NCHITTEST && (w->flags & VUI_WINDOW_CLEAR)) return vui_clear_part(w, lp);
   if (vui_title_message(w, m, wp, lp, &result) || vui_text_message(w, m, wp, lp, &result) ||
-      vui_input_message(w, m, wp, lp, &result))
+      vui_input_message(w, m, wp, lp, &result) || vui_touch_message(w, m, wp))
     return result;
   switch (m) {
     case WM_CLOSE:
@@ -135,17 +136,26 @@ static int win_open(vui_window *w) {
   double main = vui_main_scale();
   int left = isnan(w->x) ? 0 : (int)lround(w->x * main), top = isnan(w->y) ? 0 : (int)lround(w->y * main);
   wchar_t *name = vui_wide(w->title);
-  HWND hwnd = CreateWindowExW(0, L"velvet window", name, WS_OVERLAPPEDWINDOW, left, top, 0, 0, NULL, NULL, us, NULL);
+  // Without a frame Windows draws no shadow. Without a bitmap of its own what is behind shows; a layered one can let the
+  // pointer through (clear.c).
+  int clear = w->wanted & VUI_WINDOW_CLEAR;
+  DWORD style = clear ? WS_POPUP | WS_SYSMENU | WS_MINIMIZEBOX : WS_OVERLAPPEDWINDOW;
+  DWORD more = (clear ? WS_EX_NOREDIRECTIONBITMAP | WS_EX_LAYERED : 0) |
+               (w->wanted & VUI_WINDOW_ON_TOP ? WS_EX_TOPMOST : 0);
+  HWND hwnd = CreateWindowExW(more, L"velvet window", name, style, left, top, 0, 0, NULL, NULL, us, NULL);
   free(name);
+  if (hwnd && clear) SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA); // until then a layered one isn't shown
   win_window *o = hwnd ? calloc(1, sizeof *o) : NULL;
   if (!o) {
     if (hwnd) DestroyWindow(hwnd);
     return 0;
   }
   o->hwnd = hwnd;
+  o->style = style;
   o->last_x = o->last_y = INT32_MIN;
   o->again.from = -1;
   w->own = o;
+  w->flags = w->wanted;
   w->scale = GetDpiForWindow(hwnd) / 96.0;
   RECT size = vui_outer(w, w->width, w->height);
   int width = size.right - size.left, height = size.bottom - size.top;
@@ -170,6 +180,7 @@ static int win_open(vui_window *w) {
 }
 static void win_close(vui_window *w) {
   win_window *o = w->own;
+  vui_no_files(o);
   SetWindowLongPtrW(o->hwnd, GWLP_USERDATA, 0); // it hears nothing of its own end
   if (o->menu) {
     // Nor of its menu's: the other windows would wait for that for ever.
@@ -189,6 +200,7 @@ static void win_show(vui_window *w, int visible) {
   if (visible) SetWindowPos(o->hwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
   vui_ours--;
   if (visible && o->asking) vui_frame_ask(w);
+  vui_holes(w);
 }
 // Windows lets only the app in front, or one it just started, do this; else the taskbar's button blinks.
 static void win_focus(vui_window *w) { SetForegroundWindow(vui_win_of(w)->hwnd); }
@@ -211,6 +223,11 @@ static void win_drag(vui_window *w) {
   ReleaseCapture();
   PostMessageW(vui_win_of(w)->hwnd, WM_SYSCOMMAND, SC_MOVE | HTCAPTION, 0);
 }
+static int win_top(vui_window *w, int on) {
+  HWND hwnd = vui_win_of(w)->hwnd;
+  SetWindowPos(hwnd, on ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+  return (GetWindowLongW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
+}
 static void *win_surface(vui_window *w) { return vui_win_of(w)->hwnd; }
 static int win_has_bar(vui_window *w) { return !vui_no_bar(w); }
 
@@ -218,4 +235,5 @@ const vui_system vui_win = {.open = win_open, .close = win_close, .show = win_sh
                             .title = win_title, .size = win_size, .limits = win_limits, .place = vui_place,
                             .full = vui_full, .drag = win_drag, .cursor = vui_cursor, .frame = vui_frame_ask,
                             .lock = vui_lock, .surface = win_surface, .has_bar = win_has_bar, .parts = vui_parts,
+                            .top = win_top, .solid = vui_holes, .files = vui_files,
                             .text = vui_text, .set_clipboard = vui_clip_set, .ask_clipboard = vui_clip_ask};

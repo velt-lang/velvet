@@ -18,7 +18,7 @@ import {
   vgpu_test_ghost,
   vgpu_test_ghost_read,
   vgpu_test_gives_up,
-  vgpu_test_layer,
+  vgpu_test_opaque,
 } from "../src/native";
 import {
   Buffer,
@@ -45,7 +45,17 @@ import {
 } from "../src/lib";
 import { Frame } from "../src/texture";
 import { describe, expect, it } from "velt/test";
-import { BLACK, checkUndrawn, drawn, measured, onlyGpuAsync, pixel, onlyGpu } from "./helpers";
+import {
+  BLACK,
+  checkUndrawn,
+  drawn,
+  measured,
+  onlyGpu,
+  onlyGpuAsync,
+  onSurface,
+  pixel,
+  windowsLayer,
+} from "./helpers";
 
 // In C only: Velt code gives the text to a pipeline.
 declare c type vgpu_shader;
@@ -83,12 +93,6 @@ function works(): string {
   pass.run(p, [p.bind(0, [b])], 1);
   pass.end();
   return `${pixel(t, 1, 1)} ${b.read(1)[0]}`;
-}
-
-/** The layer of a window nobody sees. */
-function windowsLayer(): usize {
-  // SAFETY: makes an object, which the test keeps for good.
-  return Ptr.addressOf(unsafe { vgpu_test_layer() });
 }
 
 describe("a lost device", () => {
@@ -178,6 +182,12 @@ describe("a lost device", () => {
     reopenGpu();
     open.draw(3);
     open.end();
+    expect(works()).toBe("255,0,0,255 42");
+    // One that nobody ends went with its device: it doesn't stand in the way of the next.
+    const w = Texture.create(2, 2, Format.Rgba8, TextureUse.Target);
+    const _ = new Pass({ color: w, clear: BLACK });
+    loseGpuForTest();
+    reopenGpu();
     expect(works()).toBe("255,0,0,255 42");
   });
 
@@ -363,12 +373,12 @@ function showGhost(at: usize, on: bool): void {
 }
 
 // What holds for a window's surface holds for a ghost's texture in its place.
-for (const [whose, layer] of [
-  ["", windowsLayer],
-  ["of ghosts ", ghost],
-] as [string, () => usize][]) {
+for (const [whose, layer, test] of [
+  ["", windowsLayer, onSurface],
+  ["of ghosts ", ghost, (name, run) => it(name, run)],
+] as [string, () => usize, (name: string, run: () => void) => void][]) {
   describe(`surfaces ${whose}`.trim(), () => {
-    it("draw frames, and forgive what is done twice or not at all", () => {
+    test("draw frames, and forgive what is done twice or not at all", () => {
       const before = errorCount();
       const s = new Surface(layer());
       expect(said(() => s.acquire())).toContain("configure it");
@@ -394,7 +404,7 @@ for (const [whose, layer] of [
       s.dispose();
     });
 
-    it("refuse a size no surface has", () => {
+    test("refuse a size no surface has", () => {
       const s = new Surface(layer());
       expect(said(() => s.configure(0, 10))).toContain("0x10");
       expect(said(() => s.configure(10, 100000))).toContain("10x100000");
@@ -403,14 +413,22 @@ for (const [whose, layer] of [
       s.dispose();
     });
 
-    it("go on with a new device, whatever moment the old one went at", () => {
-      const s = new Surface(layer());
-      s.configure(8, 8);
-      for (let moment = 0; moment < 3; moment++) {
+    for (const [moment, how] of [
+      [0, "between two frames"],
+      [1, "with a frame out"],
+      [2, "with a frame drawn"],
+      [3, "right after a frame was shown"],
+    ] as [i64, string][]) {
+      test(`go on with a new device, the old one lost ${how}`, () => {
+        const s = new Surface(layer());
+        s.configure(8, 8);
         const t = moment > 0 ? s.acquire() : null;
         if (t !== null && moment > 1) {
           new Pass({ color: t, clear: RED }).end();
           submit();
+        }
+        if (moment > 2) {
+          s.present();
         }
         loseGpuForTest();
         s.present();
@@ -426,9 +444,9 @@ for (const [whose, layer] of [
         new Pass({ color: after, clear: RED }).end();
         submit();
         s.present();
-      }
-      s.dispose();
-    });
+        s.dispose();
+      });
+    }
   });
 }
 
@@ -439,7 +457,7 @@ describe("a window's surface", () => {
   if (unsafe { vgpu_test_gives_up(null) } < 0) {
     console.log("skipped (nothing here can tell) never wait for a frame for ever");
   } else {
-    it("never wait for a frame for ever", () => {
+    onSurface("never wait for a frame for ever", () => {
       const at = windowsLayer();
       const s = new Surface(at);
       s.configure(8, 8);
@@ -448,6 +466,32 @@ describe("a window's surface", () => {
       s.dispose();
     });
   }
+
+  onSurface("show what is behind them when asked to, or say that this window can't", () => {
+    const at = windowsLayer();
+    const s = new Surface(at);
+    // SAFETY: the layer above, which lives.
+    const opaque = (): i32 => unsafe { vgpu_test_opaque(Ptr.at<void>(at)) };
+    s.configure(8, 8);
+    const known = opaque() >= 0;
+    expect(opaque()).toBe(known ? 1 : -1);
+    let why = "";
+    try {
+      s.configure(8, 8, { transparent: true });
+    } catch (e) {
+      why = `${e}`;
+    }
+    if (why === "") {
+      expect(opaque()).toBe(known ? 0 : -1);
+    } else {
+      expect(why).toContain("nothing behind this window can show through it");
+    }
+    // Either way it can still be drawn into, and goes on as an ordinary one, at the same size.
+    expect(s.acquire() === null).toBe(false);
+    s.configure(8, 8);
+    expect(opaque()).toBe(known ? 1 : -1);
+    s.dispose();
+  });
 });
 
 /** A colour of the last thing drawn into the ghost's surface. */
@@ -479,7 +523,7 @@ describe("a ghost's surface", () => {
       [300, 20],
     ] as [i32, i32][]) {
       // SAFETY: a live surface; its frame is given back before it is sized again.
-      expect(unsafe { vgpu_surface_configure(s, width, height, Format.Bgra8, 1, 2) }).toBe(0);
+      expect(unsafe { vgpu_surface_configure(s, width, height, Format.Bgra8, 1, 2, 0) }).toBe(0);
       // SAFETY: as above.
       const t = unsafe { vgpu_surface_acquire(s) };
       new Pass({

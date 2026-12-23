@@ -4,7 +4,7 @@
 import { channel } from "velt/sync";
 import { ForeignLoop, ForeignLoopWake, firstThread } from "velt/task";
 import * as c from "./native";
-import { eventLoop, onTurn } from "./event_loop";
+import { destroy, eventLoop, onTurn } from "./event_loop";
 import { Hosted, Route } from "./route";
 import { AppHandle } from "./app_handle";
 import { Clipboard } from "./clipboard";
@@ -32,6 +32,7 @@ export class App {
   /**
    * Runs `body` on the first thread with the app, from any task: the OS's loop hosts the
    * executor until the body's promise settles or `quit()` is called, then every window closes
+   * (it is destroyed once the body is done, so what was made from it can be freed first)
    * and `run` resolves with the body's result (or rethrows its error). The body runs
    * in a task of its own, so it gives its results back by returning them. It may await; work for
    * the UI from other tasks goes through `spawn(work(), { on: firstThread })`. One app runs at a
@@ -230,6 +231,7 @@ async function host<T>(body: (app: App) => Promise<T>): Promise<T> {
       try {
         return await body(app);
       } finally {
+        state.done.store(true);
         state.quit.store(true);
       }
     },
@@ -237,12 +239,13 @@ async function host<T>(body: (app: App) => Promise<T>): Promise<T> {
   );
   // SAFETY: `vui_wake` is safe on any thread.
   const wake = ForeignLoopWake.callback(unsafe { c.vui_wake_fn() }, null);
-  await ForeignLoop.run(() => eventLoop(state), wake);
-  // The loop closed every window when it returned; the body may still run (a window's `next()`
-  // now gives null).
+  const windows = await ForeignLoop.run(() => eventLoop(state), wake);
+  // The body may still run, when it was `quit()`: a window's `next()` now gives null, and it frees what it made from
+  // the windows, as a GPU's surface.
   try {
     return await finished;
   } finally {
+    destroy(windows);
     // SAFETY: every window is destroyed, the body is done; on the first thread.
     unsafe {
       c.vui_end();

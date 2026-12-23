@@ -1,0 +1,437 @@
+// core (internal): `Editor`, a text that is edited: its paragraphs, the caret and the selection, and undoing.
+// It doesn't know how the text looks: what a line is, is field.velt's.
+//
+// Places count UTF-16 units from the text's start, newlines too. All that one key does takes as long as its
+// paragraph, but for making the whole text, which is one copy, and a newline, which moves the paragraphs' list.
+
+import { Breaks } from "velvet-text";
+import { Sums } from "./sums";
+
+/** So many steps can be undone. */
+const MOST: i64 = 1000;
+
+/** A place in a paragraph. */
+export struct Spot {
+  readonly row: i64;
+  readonly at: i64;
+}
+
+/** In place of the `gone` paragraphs from `row` on there are `came` others. */
+export struct Change {
+  readonly row: i64;
+  readonly gone: i64;
+  readonly came: i64;
+}
+
+/** What makes one step of several: letters typed one after the other, or deleted so. */
+export type Kind = "type" | "back" | "forward" | "other";
+
+/** One that can be undone: `came` is where `gone` was. */
+class Step {
+  at: i64;
+  gone: string;
+  came: string;
+  readonly kind: Kind;
+  /** The selection before it. */
+  readonly anchor: i64;
+  readonly head: i64;
+  /** It goes with the one before it. */
+  joined: bool = false;
+
+  constructor(at: i64, gone: string, came: string, kind: Kind, anchor: i64, head: i64) {
+    this.at = at;
+    this.gone = gone;
+    this.came = came;
+    this.kind = kind;
+    this.anchor = anchor;
+    this.head = head;
+  }
+}
+
+/** (A string says so as an `f64`.) */
+function long(text: string): i64 {
+  return text.length as i64;
+}
+
+/** Is there a half of a letter outside of the first 65536 at `at`, whose other half is before it? */
+function splits(text: string, at: i64): bool {
+  if (at <= 0 || at >= long(text)) {
+    return false;
+  }
+  const a = text.charCodeAt(at - 1);
+  const b = text.charCodeAt(at);
+  return a >= 0xd800 && a < 0xdc00 && b >= 0xdc00 && b < 0xe000;
+}
+
+/** What two texts have in common at their start and, of the rest, at their end. */
+function common(a: string, b: string): [i64, i64] {
+  const most: i64 = long(a) < long(b) ? long(a) : long(b);
+  let front: i64 = 0;
+  while (front < most && a.charCodeAt(front) === b.charCodeAt(front)) {
+    front += 1;
+  }
+  if (splits(a, front) || splits(b, front)) {
+    front -= 1;
+  }
+  let back: i64 = 0;
+  while (
+    back < most - front && a.charCodeAt(long(a) - 1 - back) === b.charCodeAt(long(b) - 1 - back)
+  ) {
+    back += 1;
+  }
+  if (splits(a, long(a) - back) || splits(b, long(b) - back)) {
+    back -= 1;
+  }
+  return [front, back];
+}
+
+function sizeOf(row: string): f64 {
+  return row.length + 1.0;
+}
+
+export class Editor {
+  /** Several lines are possible: else a newline is a space. */
+  readonly many: bool;
+  /** Nobody may see what it is, so all of it is one word: moving by words would show where the spaces are. */
+  secret: bool = false;
+  #rows: string[] = [""];
+  /** How long each is, with its newline. */
+  #sums: Sums = new Sums([1.0], 0.0);
+  /** All of it, once somebody asked. */
+  #text: string | null = "";
+  /** Where the selection began, and its other end, where the caret is. */
+  anchor: i64 = 0;
+  head: i64 = 0;
+  /** Counts what changes the text, the caret or the selection. */
+  version: i64 = 0;
+  /** Which paragraphs are others, since somebody looked (and emptied it). */
+  changes: Change[] = [];
+  #done: Step[] = [];
+  #undone: Step[] = [];
+  /** The next one typed is a step of its own. */
+  #sealed: bool = true;
+  /** The paragraph asked about last, and its words. */
+  #known: string = "";
+  #breaks: Breaks = new Breaks("");
+
+  constructor(many: bool) {
+    this.many = many;
+  }
+
+  get text(): string {
+    const text = this.#text ?? this.#rows.join("\n");
+    this.#text = text;
+    return text;
+  }
+
+  get length(): i64 {
+    return (this.#sums.total as i64) - 1;
+  }
+
+  /** How many paragraphs there are: one at least. */
+  get rows(): i64 {
+    return this.#rows.length;
+  }
+
+  row(row: i64): string {
+    return this.#rows[row];
+  }
+
+  /** Where paragraph `row` begins. */
+  startOf(row: i64): i64 {
+    return this.#sums.start(row) as i64;
+  }
+
+  spot(index: i64): Spot {
+    const row = this.#sums.find(index as f64);
+    return { row, at: index - this.startOf(row) };
+  }
+
+  get from(): i64 {
+    return this.anchor < this.head ? this.anchor : this.head;
+  }
+
+  get to(): i64 {
+    return this.anchor < this.head ? this.head : this.anchor;
+  }
+
+  /** There is a caret, and nothing is selected. */
+  get empty(): bool {
+    return this.anchor === this.head;
+  }
+
+  slice(from: i64, to: i64): string {
+    const [a, b] = [this.spot(from), this.spot(to)];
+    if (a.row === b.row) {
+      return this.#rows[a.row].slice(a.at, b.at);
+    }
+    const rows = this.#rows.slice(a.row, b.row + 1);
+    rows[0] = rows[0].slice(a.at);
+    rows[rows.length - 1] = rows[rows.length - 1].slice(0, b.at);
+    return rows.join("\n");
+  }
+
+  get selected(): string {
+    return this.slice(this.from, this.to);
+  }
+
+  // — The caret —
+
+  /** The caret goes to `index`; `select`: the selection's end alone. */
+  go(index: i64, select: bool = false): void {
+    const to = index < 0 ? 0 : index > this.length ? this.length : index;
+    this.#set(select ? this.anchor : to, to);
+  }
+
+  select(anchor: i64, head: i64): void {
+    this.go(anchor);
+    this.go(head, true);
+  }
+
+  #set(anchor: i64, head: i64): void {
+    if (anchor !== this.anchor || head !== this.head) {
+      [this.anchor, this.head] = [anchor, head];
+      this.version += 1;
+    }
+    this.#sealed = true;
+  }
+
+  #breaksOf(row: i64): Breaks {
+    const text = this.#rows[row];
+    if (text !== this.#known) {
+      this.#known = text;
+      this.#breaks = new Breaks(text);
+    }
+    return this.#breaks;
+  }
+
+  /** The letter before `index` begins there, and the one at it ends there. */
+  back(index: i64): i64 {
+    const { row, at } = this.spot(index);
+    return at === 0
+      ? (index > 0 ? index - 1 : 0)
+      : index - at + (this.#breaksOf(row).previousGrapheme(at as i32) as i64);
+  }
+
+  forward(index: i64): i64 {
+    const { row, at } = this.spot(index);
+    return at === long(this.#rows[row])
+      ? (index < this.length ? index + 1 : index)
+      : index - at + (this.#breaksOf(row).nextGrapheme(at as i32) as i64);
+  }
+
+  /** The start of the word before `index`, and the end of the one after it, in other paragraphs too. */
+  wordBack(index: i64): i64 {
+    if (this.secret) {
+      return 0;
+    }
+    let { row, at } = this.spot(index);
+    while (at === 0 && row > 0) {
+      row -= 1;
+      at = long(this.#rows[row]);
+    }
+    return this.startOf(row) + (this.#breaksOf(row).previousWord(at as i32) as i64);
+  }
+
+  wordForward(index: i64): i64 {
+    if (this.secret) {
+      return this.length;
+    }
+    let { row, at } = this.spot(index);
+    while (at === long(this.#rows[row]) && row + 1 < this.rows) {
+      row += 1;
+      at = 0;
+    }
+    return this.startOf(row) + (this.#breaksOf(row).nextWord(at as i32) as i64);
+  }
+
+  /** From where to where a double click at `index` selects. */
+  wordAt(index: i64): [i64, i64] {
+    if (this.secret) {
+      return [0, this.length];
+    }
+    const { row, at } = this.spot(index);
+    if (long(this.#rows[row]) === 0) {
+      return [index, index];
+    }
+    const [from, to] = this.#breaksOf(row).wordAt(at as i32);
+    return [index - at + (from as i64), index - at + (to as i64)];
+  }
+
+  /** The same of a triple click: the paragraph, with its newline. */
+  paragraphAt(index: i64): [i64, i64] {
+    const { row, at } = this.spot(index);
+    const end = index - at + long(this.#rows[row]);
+    return [index - at, end < this.length ? end + 1 : end];
+  }
+
+  // — Changes —
+
+  /** `text` as it can be here: no control characters but tabs and, in several lines, newlines. */
+  clean(text: string): string {
+    let fits = true;
+    for (let i: i64 = 0; i < long(text) && fits; i++) {
+      const c = text.charCodeAt(i);
+      fits = (c >= 32 && c !== 127) || c === 9 || (c === 10 && this.many);
+    }
+    if (fits) {
+      return text;
+    }
+    const parts: string[] = [];
+    let [from, i]: i64[] = [0, 0];
+    for (; i < long(text); i++) {
+      const c = text.charCodeAt(i);
+      if ((c >= 32 && c !== 127) || c === 9 || (c === 10 && this.many)) {
+        continue;
+      }
+      parts.push(text.slice(from, i));
+      from = i + 1;
+      if (c === 13 && text.charCodeAt(i + 1) === 10) {
+        // The newline after it stands for both.
+      } else if (c === 10 || c === 13) {
+        parts.push(this.many ? "\n" : " ");
+      }
+    }
+    parts.push(text.slice(from));
+    return parts.join("");
+  }
+
+  /** `text` in place of what is selected, with the caret after it. */
+  insert(text: string, kind: Kind = "other"): void {
+    this.replace(this.from, this.to, text, kind);
+  }
+
+  /** `text` in place of what is from `from` to `to`, with the caret after it. */
+  replace(from: i64, to: i64, text: string, kind: Kind = "other"): void {
+    const came = this.clean(text);
+    if (from === to && came === "") {
+      return;
+    }
+    this.#note(from, this.slice(from, to), came, kind);
+    this.#undone = [];
+    this.#change(from, to, came);
+    this.#set(from + long(came), from + long(came));
+    this.#sealed = kind === "other";
+  }
+
+  /** The step from here on, or more of the last one. */
+  #note(at: i64, gone: string, came: string, kind: Kind): void {
+    const last = this.#done.at(-1);
+    if (!this.#sealed && last !== undefined && last.kind === kind) {
+      if (kind === "type" && gone === "" && at === last.at + long(last.came) && came !== "\n") {
+        last.came += came;
+        return;
+      }
+      if (kind === "back" && at + long(gone) === last.at) {
+        last.gone = gone + last.gone;
+        last.at = at;
+        return;
+      }
+      if (kind === "forward" && at === last.at) {
+        last.gone += gone;
+        return;
+      }
+    }
+    this.#done.push(new Step(at, gone, came, kind, this.anchor, this.head));
+    if (this.#done.length > MOST) {
+      this.#done.shift();
+    }
+  }
+
+  #change(from: i64, to: i64, came: string): void {
+    const [a, b] = [this.spot(from), this.spot(to)];
+    const text = this.#text;
+    const pieces = came.split("\n");
+    const last: i64 = pieces.length - 1;
+    const [head, tail] = [this.#rows[a.row].slice(0, a.at), this.#rows[b.row].slice(b.at)];
+    pieces[0] = head + pieces[0];
+    pieces[last] = pieces[last] + tail;
+    if (a.row === b.row && last === 0) {
+      this.#rows[a.row] = pieces[0];
+      this.#sums.set(a.row, sizeOf(pieces[0]));
+    } else {
+      const rows = this.#rows;
+      this.#rows = [...rows.slice(0, a.row), ...pieces, ...rows.slice(b.row + 1)];
+      this.#sums = this.#sums.replaced(a.row, b.row + 1, pieces.map(sizeOf));
+    }
+    this.#text = text === null ? null : text.slice(0, from) + came + text.slice(to);
+    this.changes.push({ row: a.row, gone: b.row - a.row + 1, came: last + 1 });
+    this.version += 1;
+  }
+
+  /**
+   * The program says what the text is. What is the same before and after stays, and the caret in it. `echo`: it
+   * made that of what was typed, so one undoes both; else nothing from before can come back.
+   */
+  put(text: string, echo: bool): void {
+    const [old, next] = [this.text, this.clean(text)];
+    if (old === next) {
+      return;
+    }
+    const [front, back] = common(old, next);
+    const [from, to]: i64[] = [front, long(old) - back];
+    const came = next.slice(front, long(next) - back);
+    const by = long(came) - (to - from);
+    const end = from + long(came);
+    // (In what changed it stays as far from its start: most changes are letter by letter. The first text of
+    // one line has it at its end.)
+    const moved = (at: i64): i64 =>
+      at >= to && (at > from || (old === "" && !this.many)) ? at + by : at < end ? at : end;
+    if (echo && this.#done.length > 0) {
+      const step = new Step(from, old.slice(from, to), came, "other", this.anchor, this.head);
+      step.joined = true;
+      this.#done.push(step);
+    } else {
+      this.#done = [];
+    }
+    this.#undone = [];
+    const [anchor, head] = [moved(this.anchor), moved(this.head)];
+    this.#change(from, to, came);
+    this.#set(anchor, head);
+  }
+
+  /** Takes back the last step; false when there is none. */
+  undo(): bool {
+    for (let some = false;; some = true) {
+      const step = this.#done.pop();
+      if (step === undefined) {
+        return some;
+      }
+      this.#undone.push(step);
+      this.#change(step.at, step.at + long(step.came), step.gone);
+      this.#set(step.anchor, step.head);
+      if (!step.joined) {
+        return true;
+      }
+    }
+  }
+
+  redo(): bool {
+    for (let some = false;; some = true) {
+      const step = this.#undone.at(-1);
+      if (step === undefined || (some && !step.joined)) {
+        return some;
+      }
+      const _ = this.#undone.pop();
+      this.#done.push(step);
+      this.#change(step.at, step.at + long(step.gone), step.came);
+      const end = step.at + long(step.came);
+      this.#set(end, end);
+    }
+  }
+
+  /** The letters before and after the caret change places; at a paragraph's end, the last two. */
+  transpose(): void {
+    if (!this.empty) {
+      return;
+    }
+    const { row, at } = this.spot(this.head);
+    const middle = at === long(this.#rows[row]) ? this.back(this.head) : this.head;
+    const start = this.startOf(row);
+    if (middle <= start) {
+      return;
+    }
+    const [from, to] = [this.back(middle), this.forward(middle)];
+    this.replace(from, to, this.slice(middle, to) + this.slice(from, middle));
+  }
+}

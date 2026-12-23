@@ -32,6 +32,9 @@ reached and used by keyboard, and motion never stutters.
 - **`scroll: "x" | "y" | "both"`** is a style. Unlike in CSS nothing in it shrinks along that axis: here every
   view is a flex column whose children shrink, so rows with a height would collapse to fit, and never scroll.
   How far it goes counts absolute elements and what reaches out of what is in it, up to where that is cut off.
+- **What is in a box that scrolls or cuts off is seen inside its border**, and its round corners there: painted, pressed,
+  scrolled to, and where the bars are. The border itself is the box's. It takes room as in CSS: the box is as
+  large as its style says, and its padding, its content and what is absolute in it are inside of the border.
 - Speed and glide are the OS's events. Made here is only what happens beyond an end: a twentieth of the pull,
   and the swing back, with WebKit's numbers. Bars are the overlay kind, whatever the system's setting is.
 - Keys, `scrollTo` and `scrollToIndex` go there at once. Motion on the way is task 5's.
@@ -46,6 +49,26 @@ reached and used by keyboard, and motion never stutters.
 - `items` may be another array or the same one changed: the list keeps a copy. For 100,000 items that costs
   nothing that can be measured beside the change itself.
 
+## Fingers: what was decided
+
+- **A finger does what the mouse does**, by the same handlers: apps need nothing new. `e.pointerType` is `"mouse"`, `"touch"`
+  or `"pen"`, as in the DOM; a pen counts as a mouse for now.
+- **Lifted within 8 points** it is a press; two within 0.3 s and 40 points are a double one. **Held for 0.5 s** it is
+  `onLongPress`, or `onContextMenu` where nobody hears that; lifting it then presses nothing. These numbers are in
+  `touch-limits.velt`, as desktops have settings for some.
+- **Beyond 8 points** the first from the inside out that takes it has it to the end: what has `onDrag…`, or what scrolls that
+  way. So a row that is dragged keeps the finger, and a list of such rows needs a handle in them. What it was on hears
+  `onPointerUp` with `cancelled`. What calls `e.capture()`, also in `onLongPress`, has the finger alone.
+- The focus moves with a press, not when a finger comes down: scrolling a page doesn't take it from a field. Where something
+  may scroll, what is under the finger looks pressed only after 0.1 s; a shorter press is seen for a moment after it.
+- **The glide** is made here, as no system makes one of a finger: the speed of the last 0.1 s, of which 0.998 is left after
+  each thousandth. A finger that stops it presses nothing. `onWheel` isn't told of a finger.
+- Two fingers scroll by their mean. A finger hovers over nothing. It and the mouse don't mix: the first has the stage.
+- **In a text field** a tap puts the caret, a second one selects the word, and one on what is selected keeps that. Moving
+  scrolls the field, then what is around it. Held, it selects the word, and more words as it moves on.
+- For later: `onPinch` for two fingers and trackpads; an element that says which way it is dragged, so that a slider in a list
+  lets the other way scroll; a magnifier, and a menu for fingers to copy and paste.
+
 ## Layers: what was decided (task 7)
 
 - **`<view layer={…}>`** is all core has for them: such an element stays where it is written (its styles, providers
@@ -53,16 +76,123 @@ reached and used by keyboard, and motion never stutters.
   everything and hit first. Pointer events stop at it; keys go on to what it is written in.
 - `Popover`, `Dialog`, `Tooltip` and `Menu` are made of that, with the parts and props of SignalX's headless
   library (`Root`, `Trigger`, `Popup`, `placement`, `onOpenChange`, …). They have no looks of their own.
+- `anchorWidth="exact"` makes a popup as wide as what it is beside, as a select's list is; `"least"` lets it be wider
+  when what is in it asks for that. Both stop at the window's edges. A `minWidth` or `maxWidth` of its style still holds
+  with "exact", as in CSS; with "least" a `minWidth` in points is the least when it is more, and one in percent is dropped.
+- `Layer.follow` gives a place that moves: `() => field.current?.caret() ?? null` is where the caret is, and null hides
+  the layer. It is asked after each layout and scroll and when something moved, never while the window is at rest.
 - **The place** is worked out after every layout and scroll, without a render. A popup that doesn't fit goes to
   the side with more room, then along its anchor into the window, and is never larger than the room there is.
   With less than 48 points on both sides it goes over its anchor.
 - It isn't seen while its anchor is scrolled out of sight, and closes when that is gone or hidden.
 - **Closing** goes from the inside out. One Escape closes one layer. A press outside closes all it is outside of,
   and is a press there too; beside a modal dialog it closes only what is open in the dialog, or else the dialog.
+- When the window loses the keyboard, menus close (`Layer.fleeting`); popovers and dialogs stay.
 - **The focus** goes to the first element in it (a tooltip never takes it), and back to where it was if it was
-  still in there. The highlight of a menu's item is the focus, for keys and pointer alike.
+  still in there. When what has it is disabled or goes away, the popup itself has it. A popup that is scrolled out
+  of sight with its anchor gets no key but Escape. The highlight of a menu's item is the focus, for keys and pointer
+  alike.
 - Not there: arrows on popups (they want transforms, task 8), typing to find an item, choosing from a menu with
-  the button held down, and a safe triangle on the way to a menu in a menu: that one closes after 0.3 s instead.
+  the button held down, and a safe triangle on the way to a menu in a menu: that one closes 0.3 s after the pointer
+  came to another item.
+
+## Text input: what was decided (task 2)
+
+- **`<input>`** (one line) and **`<textarea>`** (any number) are core's own and have no look: `model`, or `value` and
+  `onInput` (`e.text`), `placeholder`, `readOnly`, all of a `<view>`'s handlers, and in the style `caretColor`,
+  `selectionColor`, `placeholderColor`. E9 builds its fields on them.
+- **Its size is its box's.** A field is 160 points wide when nothing says, whatever is typed; a `<textarea>` without
+  a height is as high as its lines, and scrolls when the style stops it. One line shows no bar.
+- **What a key means is the system's** (`edit` events: AppKit's own bindings, the user's too). The key itself goes to
+  the app's `onKey` first, from the field outwards; `e.stop()` there takes its edits and its text away too. Enter and
+  Space press nothing in a field, Tab goes on (all of one line is selected then), and a key that means nothing to the
+  field scrolls it, or what it is in.
+- **On a Mac** copy, cut, paste, undo, redo and select all are the items of the menu Edit, which every app has: they
+  come as `edit` without a key, and only while a field has the focus. Without one, Command-C is a key as any other.
+- **A field shows that it has the focus** (`focus` in its style) however it got it: the keys go there from now on.
+- **Each paragraph is a layout of its own**, made when it is seen. A key costs one of them, plus one copy of the
+  text for the model. Heights not seen yet are guessed, as a list's rows are; up to 64 paragraphs are all known.
+- **The caret comes into view** with each key and edit. After a change by the program only when it was in view before:
+  who scrolled up in a log stays there while lines come.
+- **Undo** goes back by runs of typing or of deleting, which end where the caret is moved. What the program makes of
+  the typing (a model that turns it into capitals) is part of that step. Any other change by the program can't be
+  undone, and nothing before it: it isn't what the user knew.
+- **An input method** is told the caret's place and up to 1,000 characters to each side. What is being composed isn't
+  in the model until it is done; when the focus goes, or a click or an edit comes, it stays as it is.
+- **Pasting asks and gets an answer later**; that is dropped when anything was typed or moved in between.
+- **`type="password"`** shows a dot for each letter. It can be selected and pasted into, not copied or cut, and what Control-K
+  took there no other field can bring back. It is all one word, so that no jump tells where a space is. Input methods are
+  told where the caret is, and none of the text. The program shows it by `type="text"`. Its
+  `Says.secret` is for what reads the screen aloud: how many letters there are may be told, never which.
+- **For later: a secure flag in `setTextInput`**, for such a field while it has the focus and no longer. Without it an
+  input method sees what is composed with it, may show that in its list and may learn it, and on a Mac other programs
+  can read the keys. On macOS `EnableSecureEventInput`, and its end when the focus goes; on Windows an input scope for
+  passwords; on Wayland the content purpose "password"; on X11 no input method for such a field.
+- **`maxLength`** counts letters as a person does. Too much is cut at the end of a letter, of a paste and of a word that
+  was composed: that one is whole until it is done. A program's text may be longer; then one can only delete.
+- Not there: dragging a selection elsewhere, a context menu, checking the spelling,
+  text of several looks (E9 or later).
+
+## Fingers in a text field: the menu (a plan) and the handles
+
+What there is: a tap puts the caret, a second one or a held finger selects the word, moving scrolls. What is missing is
+to change the selection's ends, and to cut, copy and paste without a keyboard. The parts below are what layers, the
+field and `Touches` have already, and three small new things.
+
+**The menu.** Core has no words and no looks, so it is a component whose parts an app (or E9) fills. One for a window,
+as one field has the focus; fields need nothing:
+
+```tsx
+<EditMenu.Popup style={bar}>
+  <EditMenu.Item command="cut" style={item}>Cut</EditMenu.Item>
+  <EditMenu.Item command="copy" style={item}>Copy</EditMenu.Item>
+  <EditMenu.Item command="paste" style={item}>Paste</EditMenu.Item>
+  <EditMenu.Item command="selectAll" style={item}>Select all</EditMenu.Item>
+</EditMenu.Popup>
+```
+
+- It opens when a finger is lifted that was held or moved a handle, with a tap on what is selected, and with a tap where
+  the caret was already. It goes while a finger scrolls or drags, and comes back after that. It closes with typing, with
+  each edit but "select all", with a press elsewhere, with Escape, and when the focus or the window's keyboard goes.
+- An item is there when it can do something: cut and copy with a selection, cut and paste where one may write, "select
+  all" while not all is. Paste is always there: whether the clipboard holds text can't be known without reading it,
+  and reading may make the system ask the user. An empty one pastes nothing.
+- In a password only pasting and "select all" are there, as its keys do no more.
+- An item does what its key does (`Stage.edit`), so undo, `onKey`'s rules and pasting's late answer are the same.
+- It never takes the focus (`Layer.focus` "none", as a tooltip), or the field would lose its selection's colour, and on
+  systems that have one the keyboard on the screen would go.
+- It goes above the lines that are selected and seen, else below them, the handles left free.
+
+**The handles** (built: `handles.velt`) are at both ends of a selection that a finger made; the mouse, a key and typing take them away. Each is
+a `<view layer>` that the field's own component writes, so they lie over the field's border, are hit first, and belong to
+the popover or dialog that the field is in. They are round, 20 points wide, in `caretColor`, below their line, and
+44 points around them take the finger; between two that are close the nearer one does. Where the window ends they are above
+their line. A tap on what the mouse or a key selected brings them too.
+
+- The finger keeps its distance from the end it took hold of, so that nothing jumps and the finger doesn't cover it.
+- They stop one letter before each other. Beyond the field's edge it scrolls, as with the mouse.
+- One whose end is scrolled away isn't seen (`inView`, with that part of the field).
+
+**New in core for it**
+
+1. `Layer.follow: (() => Box | null) | null`: the place it goes beside, asked for after each layout and scroll; null
+   hides it. `at` is a place that stays. A list of suggestions at the caret needs the same.
+2. `Field.seatAt(last)`: an end of the selection in the window, or null when that isn't seen; `Field.grab(last, x, y)`,
+   then `drag` and `up` as for the mouse; `Field.handles`, a signal: there are handles.
+3. A signal of the stage for the menu: which field, what can be done there, and whether the menu is wanted.
+
+**Order:** 1 with its tests; the handles; the menu; pictures of both; then E9 gives them their looks. Each is a commit
+of its own. Tests send fingers to a `Stage` and compare with the same selection made by the mouse; at random too: whatever
+is dragged where, the selection is never empty and the other end stays.
+
+**Decided**
+
+- The right button of the mouse opens the same menu at the pointer, on every system: the last step. A press on what is
+  selected keeps the selection, one elsewhere puts the caret there first. An app's own handler for that button goes
+  first, and without an `EditMenu` a field does nothing with it, as today.
+- No handle at the caret alone: a tap puts it anywhere already.
+- Not in it: a magnifier (the page painted twice), selecting in a `<text>` (core has no such selection yet), and what a
+  pen does, which counts as a mouse for now. On a Mac nothing of it is seen: it has no touch screen.
 
 ## Transforms and effects: what was decided (task 8)
 
@@ -110,6 +240,6 @@ const x = spring(0);                       // in a component's setup
 - What enters makes room bit by bit, by a margin that begins below zero. Not when it is absolute, beside `glide`, or
   in something that is new itself: a panel would slide in its dialog. The rows of a `List` neither enter nor leave.
 - A frame costs what changes in it: a place or a fade a number in the scene; a box's one colour (`background`,
-  `borderColor`) that colour in what was painted; all else a painting, and lengths a layout.
+  `borderColor`) that colour in what was painted; lengths, a border's width too, take a layout, and all else a painting.
 - Not there: a `Spring` in a field that takes a layout, gradients and font sizes on their way, `enter` and `leave`
   for `use:show`.

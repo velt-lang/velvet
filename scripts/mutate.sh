@@ -30,7 +30,9 @@ one() {
   rsync -a --exclude target --exclude .git --exclude third_party "$ROOT/" "$d/"; ln -s "$ROOT/third_party" "$d/third_party"
   FROM=$from TO=$to perl -0pi -e 'BEGIN{$f=$ENV{FROM};$t=$ENV{TO}} $n=s/\Q$f\E/$t/; END{exit($n?0:9)}' "$d/$file" || { echo "STALE $pkg: no \"$from\" in $file"; touch "$WORK/bad"; return; }
   cd "$d" && "$ROOT/scripts/limit.pl" "${LIMIT:-90}" velt test -p "$pkg" > "$d/log" 2>&1
-  if grep -q 'limit: killed' "$d/log"; then
+  if grep -q 'limit: killed, too large' "$d/log"; then
+    echo "LARGE $pkg: \"$from\" -> \"$to\": a test took all the memory it could get; have it stop by itself"; touch "$WORK/bad"
+  elif grep -q 'limit: killed' "$d/log"; then
     # A break may make a test wait for ever, but so may a loaded machine: it proves nothing by itself.
     echo "SLOW  $pkg: \"$from\" -> \"$to\": no answer in ${LIMIT:-90} s; give the test a deadline of its own, or this a longer LIMIT"; touch "$WORK/bad"
   elif failed "$d/log" | comm -23 - "$WORK/$pkg.known" | grep -q .; then echo "ok    $pkg: \"$from\" -> \"$to\" is noticed"

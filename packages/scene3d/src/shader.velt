@@ -187,14 +187,14 @@ struct Material {
 }
 struct Light {
   at: vec3f,
-  kind: f32,       // 0 sun, 1 point, 2 spot
+  end: f32,        // 1 over its range; beside \`at\`, as most lamps of a cell are left for these four alone
   color: vec3f,
-  end: f32,        // 1 over its range
+  kind: f32,       // 0 sun, 1 point, 2 spot
   back: vec4f,     // against where it shines
   slope: f32,
   start: f32,
   shadow: f32,     // the number of its shadow, from 1, or 0
-  spare: f32,
+  dull: f32,       // 1: without highlights
 }
 // Of a sun: the ways right, up and towards it; then for each map its middle (2), 1 over half its side, how
 // large a pixel is; the lowest place in it and 1 over its depth. Of a spot: rows of the matrix to its map,
@@ -366,32 +366,47 @@ struct V {
 
 // What the light \`i\` sends at a surface's place, thrown back to the eye. \`n\`: its way up without bumps.
 fn lit_by(i: u32, s: Surface, at: vec3f, n: vec3f) -> vec3f {
-  let lamp = lights[i];
-  var to = lamp.back.xyz;
-  var reach = 1.0;
-  if (lamp.kind != 0.0) {
-    let d = lamp.at - at;
-    let far = dot(d, d);
-    to = d * inverseSqrt(max(far, 1e-12));
-    let past = far * lamp.end * lamp.end;
-    let left = clamp(1.0 - past * past, 0.0, 1.0);
-    reach = left * left / max(far, 1e-4);
-    if (lamp.kind == 2.0) {
-      // Half of its square is 1 - the cosine, and exact in a narrow cone, where the cosine is nearly 1.
-      let off = to - lamp.back.xyz;
-      let cone = clamp(lamp.start - 0.5 * dot(off, off) * lamp.slope, 0.0, 1.0);
-      reach *= cone * cone;
-    }
-  }
-  if (reach <= 0.0 || dot(s.normal, to) <= 0.0) {
+  // First what is cheap: each lamp of the cell comes here, and most don't reach this very place.
+  let lamp = &lights[i];
+  let place = vec4f((*lamp).at, (*lamp).end);
+  let d = place.xyz - at;
+  let far = dot(d, d);
+  let past = far * place.w * place.w;
+  if (past >= 1.0) {
     return vec3f(0.0);
   }
-  if (lamp.shadow == 1.0) {
-    reach *= sun_reaches(at, n);
-  } else if (lamp.shadow > 1.0) {
-    reach *= spot_reaches(u32(lamp.shadow), at, n, to);
+  let back = (*lamp).back.xyz;
+  let kind = (*lamp).kind;
+  var to = back;
+  var reach = 1.0;
+  if (kind != 0.0) {
+    to = d * inverseSqrt(max(far, 1e-12));
+    let left = clamp(1.0 - past * past, 0.0, 1.0);
+    reach = left * left / max(far, 1e-4);
   }
-  return thrown(s, to) * lamp.color * reach;
+  let nol = dot(s.normal, to);
+  if (nol <= 0.0) {
+    return vec3f(0.0);
+  }
+  if (kind == 2.0) {
+    // Half of its square is 1 - the cosine, and exact in a narrow cone, where the cosine is nearly 1.
+    let off = to - back;
+    let cone = clamp((*lamp).start - 0.5 * dot(off, off) * (*lamp).slope, 0.0, 1.0);
+    reach *= cone * cone;
+    if (reach <= 0.0) {
+      return vec3f(0.0);
+    }
+  }
+  let shadow = (*lamp).shadow;
+  if (shadow == 1.0) {
+    reach *= sun_reaches(at, n);
+  } else if (shadow > 1.0) {
+    reach *= spot_reaches(u32(shadow), at, n, to);
+  }
+  if ((*lamp).dull == 1.0) {
+    return s.inside / PI * nol * (*lamp).color * reach;
+  }
+  return thrown(s, to) * (*lamp).color * reach;
 }
 // The number of the cell that a pixel's place is in (lamps.velt).
 fn cell_of(pixel: vec2f, at: vec3f) -> u32 {
@@ -468,15 +483,19 @@ fn light_from(m: Material, l: Looks, in: V, v: vec3f, front: bool) -> vec3f {
   let around = (view.tints * textureSampleLevel(scattered, smoothly, n, 0.0)).rgb;
   let back = (view.tints * textureSampleLevel(mirrored, smoothly, reflect(-v, n), roughness * view.levels)).rgb;
   var light = (s.inside * around + s.share * back) * l.open + l.glow;
-  for (var i = 0u; i < u32(view.lights); i++) {
-    light += lit_by(cells[${CELLS + 1}u + i], s, in.at, flat_n);
-  }
+  // First those that reach all, then the cell's. In one loop: \`lit_by\` has all of the shadows' code in it, and
+  // Windows' compiler takes seconds for each place that calls it.
+  let for_all = u32(view.lights);
+  var first = 0u;
+  var count = for_all;
   if (view.lamps == 1.0) {
     let cell = cell_of(in.pos.xy, in.at);
-    let end = cells[cell + 1u];
-    for (var i = cells[cell]; i < end; i++) {
-      light += lit_by(cells[i], s, in.at, flat_n);
-    }
+    first = cells[cell];
+    count += cells[cell + 1u] - first;
+  }
+  for (var i = 0u; i < count; i++) {
+    let number = cells[select(first + i - for_all, ${CELLS + 1}u + i, i < for_all)];
+    light += lit_by(number, s, in.at, flat_n);
   }
   return light;
 }
@@ -500,9 +519,16 @@ const MAPPED = `
 fn looks(m: Material, in: V) -> Looks {
   let mr = textureSample(metal_rough_map, again, in.uv);
   let bump = textureSample(normal_map, again, in.uv).xyz * 2.0 - 1.0;
+  var open = 1.0;
+  var glow = m.glow;
+  if (OPEN_MAP) {
+    open = textureSample(occlusion_map, again, in.uv).r;
+  }
+  if (GLOW_MAP) {
+    glow *= textureSample(glow_map, again, in.uv).rgb;
+  }
   return Looks(m.color * in.color * textureSample(color_map, again, in.uv), m.metal * mr.b, m.roughness * mr.g,
-    textureSample(occlusion_map, again, in.uv).r, m.glow * textureSample(glow_map, again, in.uv).rgb,
-    vec3f(bump.xy * m.bumps, bump.z));
+    open, glow, vec3f(bump.xy * m.bumps, bump.z));
 }
 // A bump's direction in the world. Without tangents they come from how the image lies on the surface. Seen from
 // behind (\`facing\` -1) all of it is turned round, not only \`n\`: a hill is a hollow there.
@@ -537,6 +563,8 @@ export function surfaceShader(look: i64, samples: i32): string {
   const holes = (look & Look.Holes) !== 0;
   const result = holes ? HOLED_RESULT.replace("SAMPLES", `${samples}`) : "return P(done);";
   return SURFACE.replace("MAPS", (look & Look.Maps) !== 0 ? MAPPED : PLAIN)
+    .replace("OPEN_MAP", (look & Look.OpenMap) !== 0 ? "true" : "false")
+    .replace("GLOW_MAP", (look & Look.GlowMap) !== 0 ? "true" : "false")
     .replace("PIXEL", holes ? HOLED : WHOLE)
     .replace("OBJECT", objectOf((look & Look.Bones) !== 0, 14))
     .replace("UNLIT", (look & Look.Unlit) !== 0 ? "true" : "false")

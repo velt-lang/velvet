@@ -11,7 +11,7 @@ import { Clip, Color, fade, reachOf, rgb, Scene } from "velvet-scene";
 import { call } from "./dispatch";
 import { Asked, elements, Place, SCROLL, ScrollBlock } from "./element";
 import { UiEvent } from "./event";
-import { Axis, placed, Scroller } from "./scroller";
+import { Axis, Scroller } from "./scroller";
 
 /** A wheel's or trackpad's event, as the window gives it (velvet-platform's `scroll`). */
 export type Wheel = {
@@ -146,14 +146,43 @@ export class Scrolling {
     } else {
       // (Events that came together say nothing of their speed.)
       const t = Math.max(since, 0.004);
+      const top = s.y.at;
       this.#deafX = this.#deafX || (s.x.on && s.x.glide(dx, dx / t, now));
       this.#deafY = this.#deafY || (s.y.on && s.y.glide(dy, dy / t, now));
+      s.glided += s.y.at - top;
     }
     if (s.x.shown === x && s.y.shown === y && !s.x.swinging && !s.y.swinging) {
       return false;
     }
     this.#use(s, now);
     return true;
+  }
+
+  /**
+   * Whose a movement of fingers by `dx`, `dy` (to the right and down) would be, if it began on these; `can`: it goes
+   * that way, and doesn't only give a little.
+   */
+  taker(on: Place[], dx: f64, dy: f64): { place: Place; can: bool } | null {
+    const p = choose(on, -dx, -dy, true);
+    const s = this.#scrollerOf(p);
+    if (p === null || s === null) {
+      return null;
+    }
+    const across = Math.abs(dx) > Math.abs(dy);
+    return { place: p, can: (across ? s.x : s.y).can(across ? -dx : -dy) };
+  }
+
+  /** Whose the gesture is, or was last. */
+  get owner(): Place | null {
+    return this.#owner;
+  }
+
+  /** Something of `on` has more than is seen. */
+  could(on: Place[]): bool {
+    return on.some((p) => {
+      const s = this.#scrollerOf(p);
+      return s !== null && (s.x.most > 0.0 || s.y.most > 0.0);
+    });
   }
 
   #under(on: Place[]): bool {
@@ -265,7 +294,7 @@ export class Scrolling {
   #go(a: Asked, now: f64): bool {
     const view = a.view;
     if (view !== undefined) {
-      return this.#show(a.place.id, view, now);
+      return this.#show(a.place.id, view, a.part, now);
     }
     const s = elements.scroller(a.place.id);
     if (s === null) {
@@ -282,21 +311,21 @@ export class Scrolling {
   }
 
   /** Scrolls all `id` is in, from the inside out, until it is seen. */
-  #show(id: i32, block: ScrollBlock, now: f64): bool {
+  #show(id: i32, block: ScrollBlock, part: Clip | undefined, now: f64): bool {
     const t = elements.tree;
     let scrolled = false;
     // What `id`'s box takes of each it is in, from its corner.
-    let r: Clip = { left: 0.0, top: 0.0, right: t.width[id], bottom: t.height[id] };
+    let r: Clip = part ?? { left: 0.0, top: 0.0, right: t.width[id], bottom: t.height[id] };
     for (let n = id; n !== NONE; n = t.parent[n]) {
       let [dx, dy] = [t.x[n], t.y[n]];
       const s = n === id ? null : elements.scroller(n);
       if (s !== null) {
         const [left, top] = [s.x.at, s.y.at];
         const [w, h] = [r.right - r.left, r.bottom - r.top];
-        s.x.go(placed(s.x.at, s.x.view, r.left, w, "nearest"));
-        s.y.go(placed(s.y.at, s.y.view, r.top, h, block));
+        s.x.go(s.toSee(false, r.left, w, "nearest"));
+        s.y.go(s.toSee(true, r.top, h, block));
         if (!s.y.on) {
-          s.x.go(placed(s.x.at, s.x.view, r.left, w, block));
+          s.x.go(s.toSee(false, r.left, w, block));
         }
         if (s.x.at !== left || s.y.at !== top) {
           this.#settled(s, now);
@@ -379,13 +408,15 @@ export class Scrolling {
   }
 
   #strength(s: Scroller, now: f64): f64 {
-    return this.#inUse(s) ? 1.0 : Math.max(0.0, Math.min(1.0, (s.used + STAY + FADE - now) / FADE));
+    return !s.bars
+      ? 0.0
+      : this.#inUse(s) ? 1.0 : Math.max(0.0, Math.min(1.0, (s.used + STAY + FADE - now) / FADE));
   }
 
   /** Paints the bars of `s`, whose box is at `x`, `y`. */
   paint(scene: Scene, s: Scroller, x: f64, y: f64, now: f64): void {
     const strength = this.#strength(s, now);
-    s.strength = s.x.most > 0.0 || s.y.most > 0.0 ? strength : 0.0;
+    s.strength = (s.x.most > 0.0 || s.y.most > 0.0) ? strength : 0.0;
     if (s.strength <= 0.0) {
       return;
     }
@@ -575,13 +606,14 @@ function stepOf(axis: Axis, key: i32): f64 {
 
 function trackOf(s: Scroller, down: bool, x: f64, y: f64): Track {
   const [axis, other] = down ? [s.y, s.x] : [s.x, s.y];
-  const from = (down ? y : x) + GAP;
-  const length = axis.view - 2.0 * GAP - (other.most > 0.0 ? PLACE - GAP : 0.0);
+  const [[near, far], [_, beside]] = [s.covered(down), s.covered(!down)];
+  const from = (down ? y : x) + near + GAP;
+  const length = axis.view - near - far - 2.0 * GAP - (other.most > 0.0 ? PLACE - GAP : 0.0);
   const share = length * axis.view / (axis.view + axis.most);
   // Beyond an end it is pressed against it.
   const thumb = Math.max(THIN, Math.min(length, Math.max(SHORTEST, share)) - Math.abs(axis.pull));
   const at = axis.most > 0.0 ? (length - thumb) * axis.at / axis.most : 0.0;
-  return { side: (down ? x : y) + other.view - PLACE, from, length, thumb, at };
+  return { side: (down ? x : y) + other.view - beside - PLACE, from, length, thumb, at };
 }
 
 /** A rectangle by its places across and along an axis. */

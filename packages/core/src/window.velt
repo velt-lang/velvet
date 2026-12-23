@@ -6,6 +6,7 @@ import { DeviceLostError, reopenGpu, Surface } from "velvet-gpu";
 import { Color, Renderer, WHITE } from "velvet-scene";
 import { Render } from "./component";
 import { elements } from "./element";
+import { TextInput } from "./field";
 import { meter, Part } from "./meter";
 import { motions } from "./motions";
 import { Stage } from "./stage";
@@ -43,48 +44,85 @@ export async function run(options: RunOptions, app: Render): Promise<void> {
       host.ghostsForTest();
     }
     const win = host.openWindow({ title, width, height });
-    const surface = new Surface(win.surfaceHandle);
-    const stage = new Stage(win.width, win.height, win.scale, show);
-    // Frames and input say when they are by this one.
-    stage.clock = now;
-    motions.calm = host.lessMotion;
-    const renderer = new Renderer();
-    // Signals written outside an event (after an await, by a timer) ask for a frame themselves.
-    onSchedule(() => {
-      if (win.open) {
-        ask(win);
-      }
-    });
-    const late = new Late();
-    inTurns(true);
-    host.onTurn(() => {
-      turned(win, stage, late);
-    });
-    const ready = options.onReady?.(win, stage);
+    // Also when something in the app threw: it may go on without this window, or open another.
     try {
-      await events(win, stage, late, (at) => {
-        try {
-          draw(win, surface, stage, renderer, options.background ?? WHITE, at);
-        } catch (e) {
-          if (!(e instanceof DeviceLostError)) {
-            throw e;
-          }
-          // The renderer and the scene make theirs again by themselves. No new GPU ends the app.
-          reopenGpu();
-          elements.dirty = true;
+      const surface = new Surface(win.surfaceHandle);
+      try {
+        await live(host, win, surface, options, show);
+      } finally {
+        surface.dispose();
+      }
+    } finally {
+      win.close();
+    }
+  });
+}
+
+/** `app` in its window, until that is closed. */
+async function live(
+  host: App,
+  win: Window,
+  surface: Surface,
+  options: RunOptions,
+  app: Render,
+): Promise<void> {
+  const renderer = new Renderer();
+  try {
+    // This stays before the stage is made. Making it runs the app's setups, and one may send a spring off: it must know
+    // by then that the user wants less motion. No test would notice the other order: the platform forgets what a test
+    // says the user wants when an app begins, and this is the first moment after that.
+    motions.less(host.lessMotion);
+    const stage = new Stage(win.width, win.height, win.scale, app);
+    try {
+      // Frames and input say when they are by this one.
+      stage.clock = now;
+      stage.clipboard = {
+        set: (text) => {
+          host.clipboard.setText(text);
+        },
+        ask: () => {
+          win.askClipboard();
+          return undefined;
+        },
+      };
+      // Signals written outside an event (after an await, by a timer) ask for a frame themselves.
+      onSchedule(() => {
+        if (win.open) {
           ask(win);
         }
       });
+      const late = new Late();
+      inTurns(true);
+      host.onTurn(() => {
+        turned(win, stage, late);
+      });
+      const ready = options.onReady?.(win, stage);
+      try {
+        await events(win, stage, late, (at) => {
+          try {
+            draw(win, surface, stage, renderer, options.background ?? WHITE, at);
+          } catch (e) {
+            if (!(e instanceof DeviceLostError)) {
+              throw e;
+            }
+            // The renderer and the scene make theirs again by themselves. No new GPU ends the app.
+            reopenGpu();
+            elements.dirty = true;
+            ask(win);
+          }
+        });
+      } finally {
+        host.onTurn(null);
+        inTurns(false);
+        onSchedule(null);
+      }
+      await ready;
     } finally {
-      host.onTurn(null);
-      inTurns(false);
-      onSchedule(null);
+      stage.dispose();
     }
-    await ready;
-    stage.dispose();
-    surface.dispose();
-    win.close();
-  });
+  } finally {
+    renderer.dispose();
+  }
 }
 
 function ask(win: Window): void {
@@ -127,6 +165,7 @@ function draw(
   stage.frame(at);
   const was = meter.enter(Part.Wait);
   const target = surface.acquire();
+  motions.shown(target !== null);
   meter.to(target === null ? was : Part.HandOver);
   if (target === null) {
     // Hidden or covered: the next change, or the window's focus, asks again.
@@ -180,6 +219,48 @@ class Alarm {
   }
 }
 
+/** Tells the input method where one types, and in what text. */
+class Typing {
+  readonly #win: Window;
+  /** Which field it knows, and what of it. */
+  #field: i64 = 0;
+  #told: TextInput | null = null;
+
+  constructor(win: Window) {
+    this.#win = win;
+  }
+
+  set(stage: Stage): void {
+    const now = stage.textInput;
+    const field = now === null ? 0 : stage.editing;
+    if (this.#told !== null && field !== this.#field) {
+      // What was composed in the other one ends with it.
+      this.#told = null;
+      this.#win.setTextInput(null);
+    }
+    this.#field = field;
+    if (now !== null && !sameInput(now, this.#told)) {
+      this.#told = now;
+      const { x, y, width, height } = now.rect;
+      this.#win.setTextInput({ x, y, width, height }, now.context);
+    }
+  }
+}
+
+function sameInput(a: TextInput, b: TextInput | null): bool {
+  if (b === null) {
+    return false;
+  }
+  const [r, q, s, t] = [a.rect, b.rect, a.context, b.context];
+  return r.x === q.x &&
+    r.y === q.y &&
+    r.height === q.height &&
+    s?.start === t?.start &&
+    s?.selection.start === t?.selection.start &&
+    s?.selection.end === t?.selection.end &&
+    s?.text === t?.text;
+}
+
 async function events(
   win: Window,
   stage: Stage,
@@ -187,10 +268,12 @@ async function events(
   draw: (at: f64) => void,
 ): Promise<void> {
   const alarm = new Alarm(win);
+  const typing = new Typing(win);
   let shape: Cursor = "default";
   try {
     await each(win, stage, late, draw, () => {
       alarm.set(stage);
+      typing.set(stage);
       if (stage.cursor !== shape) {
         shape = stage.cursor;
         win.setCursor(shape);

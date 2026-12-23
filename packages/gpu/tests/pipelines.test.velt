@@ -10,8 +10,10 @@ import {
   errorCount,
   Format,
   Pass,
+  PassOptions,
   Pipeline,
   PipelineOptions,
+  pipelinesWaitedFor,
   Sampler,
   ShaderError,
   shaderPart,
@@ -60,6 +62,21 @@ function storage(rows: f32[][], use: i32 = BufferUse.Storage): Buffer {
   b.write(values);
   return b;
 }
+
+describe("the count of pipelines that the thread waited for", () => {
+  it("takes in each one once, and none that was made beside it or was there", async () => {
+    const times = (n: string): string => `
+@group(0) @binding(0) var<storage, read_write> all: array<f32>;
+@compute @workgroup_size(1) fn main() { all[0] *= ${n}; }`;
+    const before = pipelinesWaitedFor();
+    const aside = await Pipeline.computeAsync(times("31.0"));
+    expect(Pipeline.compute(times("31.0")) === aside).toBe(true);
+    expect(pipelinesWaitedFor() - before).toBe(0);
+    const _ = Pipeline.compute(times("37.0"));
+    const _again = Pipeline.compute(times("37.0"));
+    expect(pipelinesWaitedFor() - before).toBe(1);
+  });
+});
 
 describe("states", () => {
   drawnAsync(
@@ -247,6 +264,47 @@ struct V { @builtin(position) pos: vec4f, @location(0) @interpolate(flat) i: u32
     expect(seen({ ...less, depthBias: -64 })).toBe("255,0,0,255");
     expect(seen({ ...less, depthBiasSlope: -1.0 })).toBe("255,0,0,255");
     expect(seen({ ...less, depthBias: 64 })).toBe("0,255,0,255");
+    expect(errorCount()).toBe(before);
+  });
+
+  drawn("depth stays for the next pass, unless it says otherwise", () => {
+    const before = errorCount();
+    const color = Texture.create(4, 4, Format.Rgba8, TARGET);
+    const common = {
+      format: Format.Rgba8,
+      strip: true,
+      depthCompare: Compare.Greater,
+      depthWrite: true,
+    };
+    const green: f32[] = [0.0, 1.0, 0.0, 1.0];
+    // In front, then behind it in a pass of its own. (The near end is 1, as what is lost may read as 0.)
+    const shapes = storage([
+      [0.0, 0.0, 0.8, 1.0],
+      [1.0, 0.0, 0.0, 1.0],
+      [0.0, 0.0, 0.2, 1.0],
+      green,
+    ]);
+    for (const depthFormat of [Format.Depth32f, Format.Depth24Stencil8]) {
+      const depth = Texture.create(4, 4, depthFormat, TextureUse.Target);
+      const p = Pipeline.render(PLAIN, { ...common, depthFormat });
+      const draw = (options: PassOptions, first: i32) => {
+        const pass = new Pass({ color, depth, ...options });
+        pass.pipeline(p);
+        pass.bind(0, p.bind(0, [shapes]));
+        pass.draw(4, 1, 0, first);
+        pass.end();
+      };
+      const clearStencil: i32 | undefined = depthFormat === Format.Depth32f ? undefined : 0;
+      draw({ clear: BLACK, clearDepth: 0.0, clearStencil }, 0);
+      draw({}, 1);
+      submit();
+      expect(pixel(color, 1, 1)).toBe("255,0,0,255");
+      // Dropped, it is still there for the pass itself, and one that clears it may go on with the texture.
+      draw({ clear: BLACK, clearDepth: 0.0, clearStencil, dropDepth: true }, 0);
+      draw({ clearDepth: 0.0, clearStencil, dropDepth: true }, 1);
+      submit();
+      expect(pixel(color, 1, 1)).toBe("0,255,0,255");
+    }
     expect(errorCount()).toBe(before);
   });
 

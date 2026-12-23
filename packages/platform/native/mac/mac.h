@@ -40,6 +40,9 @@
   // During a key: the events it made so far, and whether the input method gave the key back.
   NSMutableData *held;
   BOOL given_back;
+  // Files are over it, as the program was told, and where (drop.m).
+  BOOL dropping;
+  NSPoint drop;
   // Tests: in place of the view's own input context.
   NSTextInputContext *stand_in;
 }
@@ -47,6 +50,10 @@
 @end
 
 @interface VuiView (Text) <NSTextInputClient>
+- (void)edit:(int32_t)what into:(NSMutableData *)events;
+@end
+
+@interface VuiView (Edits) <NSMenuItemValidation>
 @end
 
 enum { VUI_BUTTONS = 32 };
@@ -70,19 +77,26 @@ struct vui_window {
   double x, y;
   // Full screen: is it, should it be, is it on its way; `hide`: off the screen once it is out.
   int full, want_full, changing, hide;
+  int flags; // VUI_WINDOW_…, as they hold
+  // `vui_window_set_solid`: parts of x, y, width, height; `solids` below 0: all of it.
+  double *solid;
+  int32_t solids;
   // Tests: it is a ghost, and how often it was dragged, sent to full screen or back, and asked to take
   // the keyboard; it plays being in a space that isn't shown.
   int ghost, dragged, changes, asked, elsewhere;
 };
 
+// Whether the window takes a press there (`vui_window_set_solid`).
+int vui_solid_at(vui_window *w, double x, double y);
 // `text`, UTF-8, as it is; empty when it isn't UTF-8. Autoreleased.
 NSString *vui_string(const char *text);
 // `s` as UTF-8 from malloc, which the queue frees. A lone surrogate becomes a question mark.
 char *vui_copy_of(NSString *s);
-// edit.m: what a command means for an editor, one VUI_EDIT_… or two; gives how many. The shortcut that `e`
-// is, 0 for none. The ghosts' clipboard in place of the user's.
+// edit.m: what a command means for an editor, one VUI_EDIT_… or two; gives how many. The ghosts'
+// clipboard in place of the user's.
 int32_t vui_edits_of(SEL selector, int32_t edits[2]);
-int32_t vui_shortcut_of(NSEvent *e);
+// The item in `menu`, or in one in it, that is for an editor and whose shortcut `e` is; nil: none.
+NSMenuItem *vui_edit_item(NSMenu *menu, NSEvent *e);
 void vui_play_clipboard(int on);
 // Runs a turn now, from inside an OS callback (a live resize must draw before it returns).
 // Does nothing while a turn runs: what it queued is read by that turn or the next.

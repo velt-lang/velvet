@@ -1,6 +1,6 @@
 // gpu with VELVET_GPU=none: no library and no GPU, every mistake a GPU would refuse is refused, what was
 // asked is written down, and nothing can be read back. Runs so whatever the other tests run with.
-import { vgpu_buffer_read_start, vgpu_read_free } from "../src/native";
+import { vgpu_buffer_read_start, vgpu_read_free, vgpu_test_layer } from "../src/native";
 import {
   adapterName,
   Buffer,
@@ -26,6 +26,7 @@ import {
   ShaderError,
   Shape,
   submit,
+  Surface,
   takeGpuCalls,
   takeGpuTimes,
   Texture,
@@ -33,10 +34,11 @@ import {
   timeGpu,
   waitForGpu,
 } from "../src/lib";
+import { Ptr } from "velt/ffi";
 import { setEnv } from "velt/process";
 import { beforeAll, describe, expect, it } from "velt/test";
 import { BLACK } from "./helpers";
-import { MOVE } from "./programs";
+import { MOVE, SPREAD } from "./programs";
 import { dropped, mistakes, pipeline, rects, said, view } from "./mistakes";
 
 beforeAll(() => {
@@ -75,6 +77,102 @@ describe("no GPU", () => {
       "pass 8x4; use pipeline; bind 0; scissor 0,0 8x2; draw 4 2 0 0; end; submit",
     );
     expect(takeGpuCalls().length).toBe(0);
+    expect(errorCount()).toBe(0);
+  });
+
+  it(
+    "sends off what was only written once more than 64 MB of it wait, and counts anew after each submit",
+    () => {
+      const mega: i64 = 1048576;
+      waitForGpu();
+      const same = new Buffer(mega, BufferUse.Storage);
+      const numbers: f32[] = new Array<f32>(mega / 4).fill(1.0);
+      /** Writes so many megabytes: how often that sent something off. */
+      const sent = (megabytes: i64): i64 => {
+        takeGpuCalls();
+        for (let i: i64 = 0; i < megabytes; i++) {
+          same.write(numbers);
+        }
+        return takeGpuCalls().filter((c) => c === "send").length;
+      };
+      const color = Texture.create(8, 4, Format.Rgba8, TextureUse.Target);
+      const frame = () => {
+        new Pass({ color, clear: BLACK }).end();
+        submit();
+      };
+      frame();
+      // 63 MB wait, or 64: nothing. One more, and they go; that one waits then.
+      const seen = [sent(63), sent(1), sent(1), sent(63), sent(1)];
+      // After a frame's own submit, and after a wait, it begins anew.
+      for (const begin of [frame, () => waitForGpu()]) {
+        const _ = sent(40);
+        begin();
+        seen.push(sent(63), sent(2));
+        begin();
+      }
+      expect(seen.join()).toBe("0,0,1,0,1,0,1,0,1");
+      // What is made counts as what is written does: its memory waits too. In the middle of a pass as well.
+      const pass = new Pass({ color, clear: BLACK });
+      takeGpuCalls();
+      for (let i = 0; i < 17; i++) {
+        Texture.create(1024, 1024, Format.Rgba8, TextureUse.Sampled).dispose();
+      }
+      expect(takeGpuCalls().filter((c) => c === "send").length).toBe(1);
+      pass.end();
+      submit();
+      expect(takeGpuCalls().join("; ")).toBe("pass 8x4; end; submit");
+      // And what is written to a texture.
+      const image = Texture.create(512, 512, Format.Rgba8, TextureUse.Sampled);
+      const pixels: u8[] = new Array<u8>(mega).fill(1);
+      takeGpuCalls();
+      for (let i = 0; i < 65; i++) {
+        image.write(0, 0, 512, 512, pixels);
+      }
+      expect(takeGpuCalls().filter((c) => c === "send").length).toBe(1);
+      expect(errorCount()).toBe(0);
+    },
+  );
+
+  it("sends nothing to a lost device, and counts anew with the next", () => {
+    const mega: i64 = 1048576;
+    const numbers: f32[] = new Array<f32>(mega / 4).fill(1.0);
+    const write = (b: Buffer, megabytes: i64): string => {
+      takeGpuCalls();
+      const why = said(() => {
+        for (let i: i64 = 0; i < megabytes; i++) {
+          b.write(numbers);
+        }
+      });
+      const n = takeGpuCalls().filter((c) => c === "send").length;
+      return `${why === "nothing" ? "written" : "refused"} ${n}`;
+    };
+    waitForGpu();
+    const old = new Buffer(mega, BufferUse.Storage);
+    const seen = [write(old, 60)];
+    // Its write waits still, and goes with the device.
+    new Buffer(mega, BufferUse.Storage).dispose();
+    loseGpuForTest();
+    seen.push(write(old, 60));
+    reopenGpu();
+    seen.push(write(old, 60));
+    const fresh = new Buffer(mega, BufferUse.Storage);
+    seen.push(write(fresh, 62), write(fresh, 2));
+    old.dispose();
+    expect(seen.join()).toBe("written 0,refused 0,refused 0,written 0,written 1");
+  });
+
+  it("says which passes drop their depth", () => {
+    for (const format of [Format.Depth32f, Format.Depth24Stencil8]) {
+      const depth = Texture.create(8, 4, format, TextureUse.Target);
+      const clearStencil: i32 | undefined = format === Format.Depth32f ? undefined : 0;
+      const _ = takeGpuCalls();
+      for (const dropDepth of [undefined, false, true] as (bool | undefined)[]) {
+        new Pass({ depth, clearDepth: 1.0, clearStencil, dropDepth }).end();
+      }
+      submit();
+      const passes = takeGpuCalls().filter((c) => c.startsWith("pass"));
+      expect(passes.join("; ")).toBe("pass 8x4; pass 8x4; pass 8x4, depth dropped");
+    }
     expect(errorCount()).toBe(0);
   });
 
@@ -124,6 +222,39 @@ describe("no GPU", () => {
     expect(takeGpuCalls().join("; ")).toBe("texture 8x8 rgba8");
   });
 
+  it("sizes a surface when no view of its frames is left, as Direct3D does", () => {
+    const before = errorCount();
+    // SAFETY: makes an object or a window, which the test keeps for good.
+    const layer = unsafe { vgpu_test_layer() };
+    // Without a GPU any window will do, but on macOS it must have a layer: `configure` writes to that.
+    const s = new Surface(layer === null ? 8 : Ptr.addressOf(layer));
+    s.configure(8, 8);
+    const [first, kept] = [s.acquire()!.view({}), s.acquire()!.view({})];
+    const more = [first.view({}), kept.view({})];
+    first.dispose();
+    s.configure(16, 16);
+    kept.dispose();
+    more[0].dispose();
+    s.acquire()!.view({});
+    s.configure(8, 8);
+    more[1].dispose();
+    s.dispose();
+    expect(errorCount()).toBe(before);
+  });
+
+  it("sizes a surface again when only what shows behind it changes", () => {
+    // SAFETY: makes an object or a window, which the test keeps for good.
+    const layer = unsafe { vgpu_test_layer() };
+    const s = new Surface(layer === null ? 8 : Ptr.addressOf(layer));
+    takeGpuCalls();
+    s.configure(8, 8);
+    s.configure(8, 8, { transparent: true });
+    s.configure(8, 8, { transparent: true });
+    s.configure(8, 8);
+    s.dispose();
+    expect(takeGpuCalls().join("; ")).toBe("surface 8x8; surface 8x8, see-through; surface 8x8");
+  });
+
   it("finds the place where a shader is not whole", () => {
     const at = (wgsl: string): string => {
       try {
@@ -150,15 +281,18 @@ describe("no GPU", () => {
     }
     expect(lost).toBe(true);
     reopenGpu();
-    expect(said(() => b.write([1.0]))).toContain("another device's");
+    expect(said(() => b.write([1.0]))).toContain("the device's before this one");
     const p = pipeline();
-    expect(said(() => p.bind(0, [b, rects()]))).toContain("@binding(0) is another device's");
+    expect(said(() => p.bind(0, [b, rects()]))).toContain("the device's before this one");
     expect(said(() => p.bind(0, [view(), rects()]))).toBe("nothing");
     expect(dropped((_) => {})).toBe("nothing");
   });
 
   it("lets go of what the old device was recording and reading", () => {
     waitForGpu();
+    // What the tests before this one left goes with their device.
+    loseGpuForTest();
+    reopenGpu();
     const { Target } = TextureUse;
     const start = gpuMemory();
     const t = Texture.create(8, 8, Format.Rgba8, Target);
@@ -181,6 +315,8 @@ describe("no GPU", () => {
     // What the old one says when it is asked for something is no loss of the new one.
     expect(said(() => old.view({}))).toContain("no view");
     expect(gpuLost()).toBe(false);
+    // Its memory went with its device already.
+    expect(gpuMemory() - start).toBe(0);
     old.dispose();
     expect(gpuMemory() - start).toBe(0);
   });
@@ -217,7 +353,7 @@ describe("no GPU", () => {
   });
 
   it("shows that a function makes nothing anew when it runs again", () => {
-    const f = new GpuFunction(MOVE);
+    const f = new GpuFunction(MOVE, { on: "card" });
     const [a, left] = [
       new Array<i64>(6).fill(0).map((_) => new GpuArray<f32>(100)),
       new GpuArray<u32>(100),
@@ -228,10 +364,45 @@ describe("no GPU", () => {
       return takeGpuCalls().join("; ");
     };
     expect(run(1)).toContain("pipeline");
-    const name = "move_p4r7c1";
+    const name = "move";
     const calls = `compute ${name}; use pipeline; bind 0; bind 1; dispatch 2 1 1; end; submit`;
     expect(run(2)).toBe(`write buffer 0+8; ${calls}`);
     // Not even its values when they are the same.
     expect(run(2)).toBe(calls);
+  });
+
+  it("computes by a function all the same, on the processor", async () => {
+    const [x, left] = [
+      [1, 2, 3, 4, 5, 6].map((_) => new GpuArray<f32>(2)),
+      new GpuArray<u32>([0, 5]),
+    ];
+    const f = new GpuFunction(MOVE);
+    expect(f.onProcessor).toBe(true);
+    f.run(2, [x[0], x[1], x[2], x[3], x[4], x[5], left, 1]);
+    // The first begins anew, one high; the other lives a step less.
+    expect(`${(await x[1].read())[0]} ${(await left.read())[1]}`).toBe("1 4");
+    expect(takeGpuCalls().filter((c) => c.startsWith("compute")).length).toBe(0);
+  });
+
+  it("shows that only the changed part of an array is sent", () => {
+    const [next, now, last] = [
+      new GpuArray<f32>(100),
+      new GpuArray<f32>(100),
+      new GpuArray<f32>(100),
+    ];
+    const f = new GpuFunction(SPREAD, { on: "card" });
+    const sent = (): string => {
+      const _ = takeGpuCalls();
+      f.run(100, [next, now, last, 10, 10]);
+      submit();
+      return takeGpuCalls().filter((c) => c.startsWith("write")).join("; ");
+    };
+    // All three, and the values.
+    expect(sent()).toContain("write buffer 0+400; write buffer 0+400; write buffer 0+400");
+    expect(sent()).toBe("");
+    now.setPart(10, [1.0]);
+    last.setPart(20, [1.0, 1.0]);
+    last.setPart(30, [1.0]);
+    expect(sent()).toBe("write buffer 40+4; write buffer 80+44");
   });
 });
