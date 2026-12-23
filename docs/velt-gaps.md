@@ -68,6 +68,14 @@ Not filed, because no small program shows it yet:
 - Our JSX runtime failed to tell function types in a union apart; a small program does it fine. Worth
   another try, since it would replace the one wide type `Fn` (E6).
 
+Costly, in a program with a `Proxy` (each app of ours has one, for `model`): a cast from `any` to a class, `v as Group`,
+makes Velt take that class, and all that its fields hold, for what a Proxy may stand in for, in the whole program. When
+`Group` got a `Map`, every map of the program was compiled with the traps' checks: `apps/hello` grew from 2.8 to 4.5
+million lines of VIR, and a class of the 3D engine that has nothing to do with it from 168 to 2,685 lines for one method.
+So what is provided for `inject` never goes through `any` (reactive's `context.velt`): a function puts it in a place of
+its type. The same way is right wherever a class would come back out of an `any`. heapcount's `frames.test.velt` hears
+of it: a warm picture takes memory then.
+
 By design, and met with a `Proxy`: an object passed as a narrower or an all-optional type (`{ width: 3.0 }` as
 a `Style`) is a copy, so a program that also writes a field through `any`, or lists an `any`'s keys, is refused
 wherever such a copy is made of an object still in use. That is every program with a constant style, and SignalX
