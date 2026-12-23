@@ -1,0 +1,228 @@
+// scene: what is moved, turned, scaled and cut off by round corners.
+
+import { errorCount } from "veltui-gpu";
+import { Picture } from "veltui-golden";
+import { font, shape } from "veltui-text";
+import { BLACK, Clip, IDENTITY, inverse, Matrix, rgb, Scene, times, transform } from "../src/lib";
+import { describe, expect, it } from "velt/test";
+import { Canvas, draw, reader } from "./canvas";
+
+const RED = rgb(0xff0000);
+const BLUE = rgb(0x0000ff);
+const WHITE = "255,255,255";
+
+const shift = (x: f64, y: f64): Matrix => transform(x, y, 0.0, 1.0, 1.0, 0.0, 0.0);
+
+/** Pixels that differ by more than `by` in any colour. */
+export function different(a: Picture, b: Picture, by: i32 = 0): i64 {
+  let n: i64 = 0;
+  for (let i: i64 = 0; i < a.pixels.length; i++) {
+    n += Math.abs((a.pixels[i] as f64) - (b.pixels[i] as f64)) > (by as f64) ? 1 : 0;
+  }
+  return n;
+}
+
+describe("a matrix", () => {
+  it("scales, turns and moves around a point, and back", () => {
+    const m = transform(10.0, 0.0, 90.0, 2.0, 1.0, 5.0, 5.0);
+    // 5,5 stays but for the move; what was right of it is below it, twice as far.
+    const at = (
+      m: Matrix,
+      x: f64,
+      y: f64,
+    ) => `${Math.round(m.a * x + m.c * y + m.x)},${Math.round(m.b * x + m.d * y + m.y)}`;
+    expect([at(m, 5.0, 5.0), at(m, 6.0, 5.0), at(m, 5.0, 6.0)].join(" ")).toBe("15,5 15,7 14,5");
+    const back = times(inverse(m) ?? IDENTITY, m);
+    expect([at(back, 7.0, 9.0), at(back, -3.0, 2.0)].join(" ")).toBe("7,9 -3,2");
+    expect(inverse(transform(0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0)) === null).toBe(true);
+  });
+});
+
+describe("a space", () => {
+  /** Text, a box with a border and round corners, a shadow: at 0,0. */
+  const things = (s: Scene) => {
+    s.boxShadow(4.0, 4.0, 30.0, 20.0, { color: BLACK, blur: 6.0 });
+    s.box(4.0, 4.0, 30.0, 20.0, RED, { radius: 6.0, borderWidth: 1.0, borderColor: BLACK });
+    s.text(shape("Ag", font({ size: 12.0 })), 8.0, 6.0, BLACK);
+  };
+
+  it("moved by whole pixels gives the same pixels, painted there or moved there later", () => {
+    const plain = new Canvas(64);
+    const there = plain.frame((s) => {
+      s.boxShadow(21.0, 27.0, 30.0, 20.0, { color: BLACK, blur: 6.0 });
+      s.box(21.0, 27.0, 30.0, 20.0, RED, { radius: 6.0, borderWidth: 1.0, borderColor: BLACK });
+      s.text(shape("Ag", font({ size: 12.0 })), 25.0, 29.0, BLACK);
+    });
+    const still = new Canvas(64);
+    let space: i64 = -1;
+    const baked = still.frame((s) => {
+      space = s.pushSpace(shift(17.0, 23.0));
+      things(s);
+      s.popSpace();
+    });
+    expect(space).toBe(0);
+    expect(different(there, baked)).toBe(0);
+    const canvas = new Canvas(64);
+    const first = canvas.frame((s) => {
+      space = s.pushSpace(shift(-60.0, 0.0), { moving: true });
+      things(s);
+      s.popSpace();
+    });
+    expect(reader(first)(30, 30)).toBe(WHITE);
+    const [items, uploads] = [canvas.scene.count, canvas.renderer.uploads];
+    expect(canvas.scene.turn(space, shift(17.0, 23.0))).toBe(true);
+    // (The shader's sums end a bit elsewhere.)
+    expect(different(there, canvas.again(), 1)).toBe(0);
+    // Its items were neither made nor sent to the GPU again, and it took one pass.
+    expect(canvas.scene.count).toBe(items);
+    expect(canvas.renderer.uploads).toBe(uploads);
+    expect(canvas.renderer.passes).toBe(1);
+    expect(errorCount()).toBe(0);
+  });
+
+  it("between two pixels is half in each", () => {
+    const at = draw((s) => {
+      const _ = s.pushSpace(shift(10.5, 0.0), { moving: true });
+      s.rect(0.0, 0.0, 10.0, 10.0, BLACK);
+      s.popSpace();
+    });
+    expect([at(9, 5), at(10, 5), at(11, 5), at(20, 5), at(21, 5)].join(" ")).toBe(
+      `${WHITE} 128,128,128 0,0,0 128,128,128 ${WHITE}`,
+    );
+  });
+
+  it("turned by a quarter lies across, and keeps its corners", () => {
+    const at = draw((s) => {
+      // Around the middle of the rectangle, which is 32,32.
+      const _ = s.pushSpace(transform(0.0, 0.0, 90.0, 1.0, 1.0, 32.0, 32.0));
+      s.box(12.0, 22.0, 40.0, 20.0, RED, { radius: { topLeft: 10.0 } });
+      s.popSpace();
+    });
+    expect([at(32, 13), at(32, 50), at(23, 32), at(41, 45)].join(" ")).toBe(
+      "255,0,0 255,0,0 255,0,0 255,0,0",
+    );
+    expect([at(20, 32), at(43, 32)].join(" ")).toBe(`${WHITE} ${WHITE}`);
+    // The round corner went from the top left to the top right.
+    expect([at(41, 12), at(22, 12), at(41, 51), at(22, 51)].join(" ")).toBe(
+      `${WHITE} 255,0,0 255,0,0 255,0,0`,
+    );
+  });
+
+  it("made twice as large has fine text: the glyphs are drawn for that size", () => {
+    const t = shape("a", font({ size: 24.0 }));
+    const large = shape("a", font({ size: 48.0 }));
+    const count = (at: (x: i64, y: i64) => string): i64 => {
+      let solid: i64 = 0;
+      for (let y: i64 = 0; y < 64; y++) {
+        for (let x: i64 = 0; x < 64; x++) {
+          solid += at(x, y) === "0,0,0" ? 1 : 0;
+        }
+      }
+      return solid;
+    };
+    const scaled = count(
+      draw((s) => {
+        const _ = s.pushSpace(transform(0.0, 0.0, 0.0, 2.0, 2.0, 0.0, 0.0));
+        s.text(t, 0.0, 0.0, BLACK);
+        s.popSpace();
+      }),
+    );
+    const moving = count(
+      draw((s) => {
+        const how = { moving: true, detail: 2.0 };
+        const _ = s.pushSpace(transform(0.0, 0.0, 0.0, 2.0, 2.0, 0.0, 0.0), how);
+        s.text(t, 0.0, 0.0, BLACK);
+        s.popSpace();
+      }),
+    );
+    const real = count(draw((s) => s.text(large, 0.0, 0.0, BLACK)));
+    expect(real > 100).toBe(true);
+    expect(Math.abs((scaled - real) as f64) < 0.1 * (real as f64)).toBe(true);
+    expect(Math.abs((moving - real) as f64) < 0.1 * (real as f64)).toBe(true);
+  });
+
+  it("is cut off by what it is in, and by what is in it", () => {
+    const at = draw((s) => {
+      s.pushClip(0.0, 0.0, 32.0, 64.0);
+      const _ = s.pushSpace(transform(0.0, 0.0, 45.0, 1.0, 1.0, 32.0, 32.0));
+      s.pushClip(22.0, 22.0, 20.0, 20.0);
+      s.rect(0.0, 0.0, 64.0, 64.0, RED);
+      s.popClip();
+      s.popSpace();
+      s.popClip();
+    });
+    // A square on its corner, 14 from its middle to each, its right half cut off.
+    expect([at(31, 32), at(20, 32), at(31, 20), at(31, 44)].join(" ")).toBe(
+      "255,0,0 255,0,0 255,0,0 255,0,0",
+    );
+    expect([at(33, 32), at(16, 32), at(22, 22), at(31, 16), at(31, 48)].join(" ")).toBe(
+      `${WHITE} ${WHITE} ${WHITE} ${WHITE} ${WHITE}`,
+    );
+  });
+
+  it("turned, cuts off what turns in it by its own edges", () => {
+    const at = draw((s) => {
+      const _ = s.pushSpace(transform(0.0, 0.0, 45.0, 1.0, 1.0, 32.0, 32.0));
+      s.pushClip(22.0, 22.0, 20.0, 20.0);
+      // Back again: a square that lies straight, cut off by one on its corner.
+      const _ = s.pushSpace(transform(0.0, 0.0, -45.0, 1.0, 1.0, 32.0, 32.0));
+      s.rect(0.0, 0.0, 64.0, 64.0, RED);
+      s.popSpace();
+      s.popClip();
+      s.popSpace();
+    });
+    expect([at(31, 32), at(20, 32), at(43, 32)].join(" ")).toBe("255,0,0 255,0,0 255,0,0");
+    expect([at(16, 32), at(22, 22), at(42, 42)].join(" ")).toBe(`${WHITE} ${WHITE} ${WHITE}`);
+  });
+
+  it("cuts off by round corners, wherever they are", () => {
+    const at = draw((s) => {
+      s.pushClip(0.0, 0.0, 40.0, 40.0, 20.0);
+      s.rect(0.0, 0.0, 64.0, 64.0, RED);
+      s.pushClip(0.0, 0.0, 40.0, 40.0, { bottomRight: 40.0 });
+      s.rect(0.0, 0.0, 64.0, 64.0, BLUE);
+      s.popClip();
+      s.popClip();
+      s.rect(50.0, 0.0, 4.0, 4.0, BLACK);
+    });
+    expect([at(2, 2), at(37, 2), at(37, 37), at(41, 20)].join(" ")).toBe(
+      `${WHITE} ${WHITE} ${WHITE} ${WHITE}`,
+    );
+    expect([at(20, 20), at(20, 1), at(32, 32), at(51, 1)].join(" ")).toBe(
+      "0,0,255 0,0,255 255,0,0 0,0,0",
+    );
+  });
+
+  it("moves with the round corners that cut it off", () => {
+    const canvas = new Canvas(64);
+    let space: i64 = 0;
+    const _ = canvas.frame((s) => {
+      space = s.pushSpace(shift(0.0, 0.0), { moving: true });
+      s.pushClip(0.0, 0.0, 20.0, 20.0, 10.0);
+      s.rect(0.0, 0.0, 64.0, 64.0, RED);
+      s.popClip();
+      s.popSpace();
+    });
+    expect(canvas.scene.turn(space, shift(30.0, 30.0))).toBe(true);
+    const at = reader(canvas.again());
+    expect([at(31, 31), at(48, 48), at(10, 10), at(51, 40)].join(" ")).toBe(
+      `${WHITE} ${WHITE} ${WHITE} ${WHITE}`,
+    );
+    expect([at(40, 40), at(31, 40), at(40, 48)].join(" ")).toBe("255,0,0 255,0,0 255,0,0");
+  });
+
+  it("much larger than the window is painted in part, and then can't just be moved", () => {
+    const canvas = new Canvas(64);
+    let space: i64 = 0;
+    const reach: Clip = { left: 0.0, top: 0.0, right: 64.0, bottom: 6400.0 };
+    const _ = canvas.frame((s) => {
+      space = s.pushSpace(shift(0.0, -64.0), { moving: true }, reach);
+      for (let i = 0; i < 100; i++) {
+        s.box(0.0, (i as f64) * 64.0, 64.0, 60.0, RED);
+      }
+      s.popSpace();
+    });
+    expect(canvas.scene.count).toBe(1);
+    expect(canvas.scene.turn(space, shift(0.0, -128.0))).toBe(false);
+  });
+});
