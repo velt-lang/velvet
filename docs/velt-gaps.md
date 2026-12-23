@@ -43,6 +43,7 @@ All of it, in order of weight and with what is no gap, is in the tracking issue 
 | A package can't ship a prebuilt library. | wgpu is opened with `dlopen`. | velt #2473 |
 | A closure turned into `any` that changes what it captured is refused ("closure modifies captured") as soon as a promise anywhere in the program brings a value from another thread in which there may be an `any`: an `Error` has one, its `cause`. | What such a promise gives is plain data: scene3d decodes images into `Decoded \| string`, not `Error` (`gltf/materials.velt`). | not yet |
 | `this.#all.push(null)` on a `readonly #all: (Item \| null)[]` can leave the field's array as it was, whatever is pushed, and a loop until it is long enough takes all memory. Seen in one place, canvas3d's `addElement`; what else it takes isn't known yet. | The array gets a name first (`const all = this.#all`), and the length is checked after it (`canvas.velt`). | told Velt |
+| `await exists(…)` anywhere in a program can have closures refused that have nothing to do with it: "this closure modifies captured … it is stored in a `Field`, which is sent on a channel here", for every one that canvas3d gives `effect`. `await readFileBytes(…)` in the same place doesn't. `velt check` passes; `velt test` and `velt build` say it. | `existsSync` in scene3d's `loadGltf`. | told Velt |
 
 **Wrong memory in safe code, velt #5596** (a regression, to be fixed before 0.7.0): a closure whose result is a
 union, converted to one with a wider union, loses what it captured. A debug build crashes when it is called; a

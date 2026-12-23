@@ -1,17 +1,7 @@
 // canvas3d (internal): `Canvas3D`, what a `<canvas3d>` does: it has a world and a camera, draws them into a
 // texture of its size when something in them is another, and is painted as that.
 
-import {
-  Custom,
-  Handler,
-  meter,
-  Owner,
-  owner,
-  Painting,
-  Part,
-  Place,
-  UiEvent,
-} from "velvet-core";
+import { Custom, Handler, meter, Owner, owner, Painting, Part, Place, UiEvent } from "velvet-core";
 import { Format, gpuGeneration, Texture, TextureUse } from "velvet-gpu";
 import { reporter } from "velvet-reactive";
 import {
@@ -74,17 +64,31 @@ export class Beat {
   }
 }
 
-/** One for all canvases, by its samples: they share its shaders, and it keeps no more than it uses. */
-const renderers: Map<i32, Renderer> = new Map<i32, Renderer>();
+/** What draws the canvases of so many samples: they share what it needs, and it goes with the last of them. */
+type Drawer = { readonly renderer: Renderer; users: i64 };
 
-function rendererFor(samples: i32): Renderer {
-  const have = renderers.get(samples);
+const drawers: Map<i32, Drawer> = new Map<i32, Drawer>();
+
+function takeDrawer(samples: i32): Renderer {
+  const have = drawers.get(samples);
   if (have !== undefined) {
-    return have;
+    have.users += 1;
+    return have.renderer;
   }
-  const made = new Renderer({ format: Format.Bgra8, samples });
-  renderers.set(samples, made);
-  return made;
+  const renderer = new Renderer({ format: Format.Bgra8, samples });
+  drawers.set(samples, { renderer, users: 1 });
+  return renderer;
+}
+
+function dropDrawer(samples: i32): void {
+  const have = drawers.get(samples);
+  if (have !== undefined) {
+    have.users -= 1;
+    if (have.users === 0) {
+      drawers.delete(samples);
+      have.renderer.dispose();
+    }
+  }
 }
 
 /** The light in a canvas that says nothing of its sky. */
@@ -118,6 +122,9 @@ export class Canvas3D extends Custom {
   readonly #watch: Watch = new Watch();
   readonly #bindings: Bindings = new Bindings();
   #samples: i32 = 4;
+  /** What it was drawn with last, and that one's samples. */
+  #renderer: Renderer | null = null;
+  #rendererSamples: i32 = 0;
   #resolution: f64 = 1.0;
   #onFrame: Beat | null = null;
   #beats: Beat[] = [];
@@ -333,9 +340,15 @@ export class Canvas3D extends Custom {
         });
         return true;
       case "background":
-        b.set<Color | "sky">(name, value, NOTHING, (to) => {
-          this.world.background = typeof to === "string" ? null : to;
-        });
+        if (typeof value === "string") {
+          b.set<string>(name, value, "", (_) => {
+            this.world.background = null;
+          });
+        } else {
+          b.set<Color>(name, value, NOTHING, (to) => {
+            this.world.background = to;
+          });
+        }
         return true;
       case "samples":
         this.#samples = value === undefined ? 4 : value as i32;
@@ -411,7 +424,7 @@ export class Canvas3D extends Custom {
   }
 
   #draw(texture: Texture): void {
-    const renderer = rendererFor(this.#samples);
+    const renderer = this.#drawer();
     renderer.scale = this.#resolution;
     const [world, camera] = [this.world, this.camera];
     const was = meter.enter(Part.World);
@@ -424,6 +437,24 @@ export class Canvas3D extends Custom {
     meter.drew(objects, draws, triangles, waiting);
     this.#watch.drawn(world, camera);
     this.drawn += 1;
+  }
+
+  #drawer(): Renderer {
+    const have = this.#renderer;
+    if (have !== null && this.#rendererSamples === this.#samples) {
+      return have;
+    }
+    const made = takeDrawer(this.#samples);
+    this.#dropDrawer();
+    [this.#renderer, this.#rendererSamples] = [made, this.#samples];
+    return made;
+  }
+
+  #dropDrawer(): void {
+    if (this.#renderer !== null) {
+      this.#renderer = null;
+      dropDrawer(this.#rendererSamples);
+    }
   }
 
   #frameNow(): Frame {
@@ -460,11 +491,21 @@ export class Canvas3D extends Custom {
     }
   }
 
+  /** All it has on the GPU goes now, whoever still names it (a `ref`, a handler). A world that was given stays. */
   override end(): void {
     this.#bindings.dispose();
     this.#onFrame = null;
     this.#beats = [];
     this.#texture?.dispose();
     this.#texture = null;
+    this.#dropDrawer();
+    const world = this.#world;
+    if (world !== null && !this.#given) {
+      world[Symbol.dispose]();
+    }
+    // Its elements name it, and end after it: named by it too, they would all stay.
+    const [elements, controls, moving] = [this.#elements, this.#controls, this.#moving];
+    [elements.length, controls.length, moving.length] = [0, 0, 0];
+    this.#handlers.clear();
   }
 }
