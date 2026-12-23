@@ -5,7 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "../native/common/heard_tree.h"
+#include "heard_bytes.h"
 
 static void check(int fine, const char *what, unsigned seed) {
   if (fine) return;
@@ -26,23 +26,6 @@ static struct {
   int dirty;
 } model[MOST];
 
-typedef struct {
-  _Alignas(8) char all[1 << 16];
-  size_t length;
-} bytes;
-static void put(bytes *b, const void *what, size_t length) {
-  memcpy(b->all + b->length, what, length);
-  b->length += length;
-}
-static void fill(bytes *b) {
-  while (b->length % 8) b->all[b->length++] = 0;
-}
-static void put_text(bytes *b, const char *text) {
-  uint32_t length = (uint32_t)strlen(text);
-  put(b, &length, 4);
-  put(b, text, length + 1);
-  fill(b);
-}
 static void put_node(bytes *b, int i) {
   static const char *const words[] = {"", "Save", "a \"b\"", "\xF0\x9F\x98\x80!", "one\ntwo"};
   unsigned says = model[i].says;
@@ -91,10 +74,12 @@ static bytes *update(int whole, const int64_t *gone, uint32_t many, int64_t focu
 
 static int skins, spoken;
 static void told(void *context, int64_t id, uint32_t changes, void **skin) {
-  (void)context, (void)id;
   if (!skin) return;
   if (changes & HEARD_IS_NEW) *skin = malloc(1), skins++;
-  if (changes & HEARD_IS_GONE) free(*skin), skins--;
+  if (changes & HEARD_IS_GONE) {
+    free(heard_name(context, id)); // it is all there yet
+    free(*skin), skins--;
+  }
 }
 static void speak(void *context, const char *text, int urgent) {
   (void)context, (void)urgent;
@@ -151,7 +136,7 @@ static void follow(unsigned seed) {
     for (int i = 0; i < MOST; i++) count += model[i].there;
     int64_t focused = model[focus].there ? focus + 1 : 0;
     bytes *b = update(0, gone, told_of, focused), *all = update(1, NULL, 0, focused);
-    check(heard_take(t, b->all, b->length, told, speak, NULL), "an update is taken", seed);
+    check(heard_take(t, b->all, b->length, told, speak, t), "an update is taken", seed);
     heard_tree *anew = heard_open();
     heard_take(anew, all->all, all->length, NULL, NULL, NULL);
     check((int)heard_size(t) == count && skins == count, "all are there", seed);
@@ -163,21 +148,10 @@ static void follow(unsigned seed) {
     heard_close(anew, NULL, NULL);
     for (int i = 0; i < MOST; i++) model[i].dirty = 0;
   }
-  heard_close(t, told, NULL);
+  heard_close(t, told, t);
   check(skins == 0, "every skin is let go of", seed);
 }
 
-// One node by hand, with a text or with others in it.
-static void one(bytes *b, int64_t id, uint32_t role, uint32_t states, const char *text, const int64_t *in, uint32_t many) {
-  size_t start = b->length;
-  heard_node n = {.id = id, .role = role, .states = states};
-  uint32_t count[2] = {many, 0};
-  put(b, &n, sizeof n);
-  if (many) n.parts |= HEARD_CHILDREN, put(b, count, 8), put(b, in, 8 * many);
-  if (text) n.parts |= HEARD_TEXT, put_text(b, text);
-  n.size = (uint32_t)(b->length - start);
-  memcpy(b->all + start, &n, sizeof n);
-}
 static char last[200];
 static void note(void *context, const char *text, int urgent) {
   (void)context;
@@ -193,6 +167,134 @@ static void send(heard_tree *t, bytes *b, uint32_t nodes, const char *said, cons
   check(!strcmp(last, said), what, 0);
   memset(b, 0, sizeof *b);
   b->length = sizeof u;
+}
+// A field of two paragraphs, selected from the first to one in the second; then to one that isn't there.
+static void selects(void) {
+  heard_tree *t = heard_open();
+  for (int there = 1; there >= 0; there--) {
+    static bytes b;
+    memset(&b, 0, sizeof b);
+    b.length = sizeof(heard_update);
+    one(&b, 1, HEARD_ROLE_textbox, 0, NULL, (int64_t[]){2, 3}, 2);
+    heard_node *n = (heard_node *)(b.all + sizeof(heard_update));
+    heard_selection s = {.anchor = 2, .caret = there ? 3 : 4, .anchor_at = 1, .caret_at = 2};
+    n->parts |= HEARD_SELECTION;
+    put(&b, &s, sizeof s);
+    n->size += sizeof s;
+    one(&b, 2, HEARD_ROLE_paragraph, 0, "\xF0\x9F\x98\x80!", NULL, 0);
+    one(&b, 3, HEARD_ROLE_paragraph, 0, "two", NULL, 0);
+    send(t, &b, 3, "", "a field is taken");
+    long from = -7, to = -7;
+    int has = heard_selected(t, 1, &from, &to);
+    if (there) check(has && from == 1 && to == 6, "the selection, over both", 0);
+    else check(!has && from == -7 && to == -7, "none to a paragraph that isn't there", 0);
+  }
+  heard_close(t, NULL, NULL);
+}
+static int is(heard_range r, long from, long to) { return r.from == from && r.to == to; }
+static void box_is(heard_tree *t, long from, long to, uint32_t lines, const double *all, const char *what) {
+  uint32_t many;
+  double *boxes = heard_range_boxes(t, 1, (heard_range){from, to}, &many);
+  check(many == lines && !memcmp(boxes, all, 4 * lines * sizeof *all), what, 0);
+  free(boxes);
+}
+// "ab \U0001F600 cd" on two lines, wrapped after the emoji's space, then "", then "xy".
+static void reads(void) {
+  heard_tree *t = heard_open();
+  static bytes b;
+  memset(&b, 0, sizeof b);
+  b.length = sizeof(heard_update);
+  one(&b, 1, HEARD_ROLE_textbox, 0, NULL, (int64_t[]){2, 3, 4}, 3);
+  paragraph(&b, 2, 0, "ab \xF0\x9F\x98\x80 cd", (int32_t[]){0, 1, 2, 3, 5, 6, 7}, 7, (int32_t[]){0, 6}, 2, (int32_t[]){0, 6}, 2);
+  paragraph(&b, 3, 40, "", NULL, 0, NULL, 0, (int32_t[]){0}, 1);
+  paragraph(&b, 4, 60, "xy", (int32_t[]){0, 1}, 2, (int32_t[]){0}, 1, (int32_t[]){0}, 1);
+  send(t, &b, 4, "", "a field with lines is taken");
+  check(heard_length(t, 1) == 12, "its length", 0);
+  check(is(heard_unit_at(t, 1, 4, HEARD_LETTER), 3, 5), "a letter of two", 0);
+  check(is(heard_unit_at(t, 1, 8, HEARD_LETTER), 8, 9), "a newline is a letter", 0);
+  check(is(heard_unit_at(t, 1, 12, HEARD_LETTER), 12, 12), "nothing behind the end", 0);
+  check(is(heard_unit_at(t, 1, 99, HEARD_LINE), 10, 12), "beyond it the last line", 0);
+  check(is(heard_unit_at(t, 1, 3, HEARD_WORD), 0, 6) && is(heard_unit_at(t, 1, 7, HEARD_WORD), 6, 8), "words", 0);
+  check(is(heard_unit_at(t, 1, 5, HEARD_LINE), 0, 6) && is(heard_unit_at(t, 1, 6, HEARD_LINE), 6, 9), "lines", 0);
+  check(is(heard_unit_at(t, 1, 9, HEARD_LINE), 9, 10), "an empty line has its newline", 0);
+  check(is(heard_unit_at(t, 1, 7, HEARD_PARAGRAPH), 0, 9), "a paragraph", 0);
+  for (long line = 0; line < 4; line++) {
+    static const long begins[] = {0, 6, 9, 10, 12};
+    heard_range r;
+    check(heard_line_range(t, 1, line, &r) && is(r, begins[line], begins[line + 1]), "a line by its number", 0);
+    check(heard_line_number(t, 1, begins[line]) == line, "and its number", 0);
+  }
+  heard_range none;
+  check(!heard_line_range(t, 1, 4, &none) && !heard_line_range(t, 1, -1, &none), "no fifth line", 0);
+  char *s = heard_text_in(t, 1, (heard_range){1, 11}), *half = heard_text_in(t, 1, (heard_range){4, 6});
+  check(!strcmp(s, "b \xF0\x9F\x98\x80 cd\n\nx"), "the text in a range", 0);
+  check(!strcmp(half, "\xF0\x9F\x98\x80 "), "a letter isn't cut", 0);
+  free(s), free(half);
+  box_is(t, 1, 7, 2, (double[]){15, 0, 40, 20, 5, 20, 10, 20}, "a selection over two lines");
+  box_is(t, 6, 9, 1, (double[]){5, 20, 20, 20}, "a line with its newline");
+  box_is(t, 6, 6, 1, (double[]){5, 20, 0, 20}, "a caret where the line begins");
+  box_is(t, 8, 8, 1, (double[]){25, 20, 0, 20}, "a caret behind the last letter");
+  box_is(t, 9, 9, 1, (double[]){5, 40, 0, 20}, "a caret on an empty line");
+  check(heard_letter_at(t, 1, 36, 5) == 3 && heard_letter_at(t, 1, 14, 25) == 6, "the letter at a place", 0);
+  check(heard_letter_at(t, 1, 900, 45) == 9 && heard_letter_at(t, 1, 900, 900) == 11, "the nearest one", 0);
+  heard_close(t, NULL, NULL);
+}
+// Whom a changed text names: a button without a label, though the update hasn't it; not one with a label.
+static uint32_t of[10];
+static void changed(void *context, int64_t id, uint32_t changes, void **skin) {
+  (void)context, (void)skin;
+  check(!of[id], "each is told once", 0);
+  of[id] = changes;
+}
+static void renames(void) {
+  heard_tree *t = heard_open();
+  for (int round = 0; round < 2; round++) {
+    static bytes b;
+    memset(&b, 0, sizeof b);
+    heard_update u = {.version = HEARD_VERSION, .nodes = round ? 3 : 5, .root = 1};
+    put(&b, &u, sizeof u);
+    if (!round) {
+      one(&b, 1, HEARD_ROLE_group, 0, NULL, (int64_t[]){2, 4}, 2);
+      one(&b, 2, HEARD_ROLE_button, 0, NULL, (int64_t[]){3}, 1);
+      size_t start = b.length;
+      heard_node n = {.id = 4, .role = HEARD_ROLE_button, .parts = HEARD_LABEL | HEARD_CHILDREN};
+      put(&b, &n, sizeof n);
+      put_text(&b, "Close");
+      put(&b, (uint32_t[]){1, 0}, 8);
+      put(&b, (int64_t[]){5}, 8);
+      n.size = (uint32_t)(b.length - start);
+      memcpy(b.all + start, &n, sizeof n);
+    }
+    if (round) one(&b, 2, HEARD_ROLE_button, 0, NULL, (int64_t[]){3}, 1); // as it was
+    one(&b, 3, HEARD_ROLE_text, 0, round ? "Pause" : "Play", NULL, 0);
+    one(&b, 5, HEARD_ROLE_text, 0, round ? "y" : "x", NULL, 0);
+    memset(of, 0, sizeof of);
+    check(heard_take(t, b.all, b.length, changed, NULL, NULL), "two buttons are taken", 0);
+  }
+  // And a field whose second paragraph changed, or goes.
+  static bytes f;
+  for (int round = 0; round < 3; round++) {
+    begin(&f);
+    one(&f, 7, HEARD_ROLE_paragraph, 0, round ? "yours" : "mine", NULL, 0);
+    if (!round) one(&f, 8, HEARD_ROLE_paragraph, 0, "", NULL, 0);
+    if (round != 1) one(&f, 6, HEARD_ROLE_textbox, 0, NULL, (int64_t[]){7, 8}, round ? 1 : 2);
+    if (!round) one(&f, 1, HEARD_ROLE_group, 0, NULL, (int64_t[]){2, 4, 6}, 3);
+    finish(&f, round ? 1 + (round == 2) : 4, 1, 0);
+    uint32_t had[10];
+    memcpy(had, of, sizeof of);
+    memset(of, 0, sizeof of);
+    check(heard_take(t, f.all, f.length, changed, NULL, NULL), "a field is taken", 0);
+    if (round == 0) check(of[6] == HEARD_IS_NEW, "a new field", 0);
+    if (round == 1) check(of[7] == HEARD_NEW_VALUE && of[6] == HEARD_NEW_VALUE, "what is typed is the field's value", 0);
+    if (round == 2) check(of[6] == (HEARD_NEW_VALUE | HEARD_NEW_CHILDREN) && !of[7], "so is a paragraph less", 0);
+    memcpy(of, had, sizeof of);
+  }
+  check(of[2] == HEARD_NEW_NAME && of[3] == HEARD_NEW_VALUE, "a button's text is its name", 0);
+  check(of[4] == 0 && of[5] == HEARD_NEW_VALUE, "one with a label keeps its name", 0);
+  char *name = heard_name(t, 2);
+  check(!strcmp(name, "Pause"), "the new name", 0);
+  free(name);
+  heard_close(t, NULL, NULL);
 }
 // A window with a log, a notice and one that is busy.
 static void speaks(void) {
@@ -253,5 +355,8 @@ int main(void) {
   check(heard_may(t, 1, HEARD_NAMED, 1) && !heard_may(t, 1, HEARD_NAMED, 2), "an action that it has, by its place", 0);
   check(!heard_may(t, 1, HEARD_NAMED, -1) && !heard_may(t, 2, HEARD_CAN_PRESS, 0), "nothing of nobody", 0);
   heard_close(t, NULL, NULL);
+  selects();
+  renames();
+  reads();
   speaks();
 }

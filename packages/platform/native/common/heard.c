@@ -14,6 +14,7 @@ typedef struct {
   // In an update: what it did, and the turn it was reached in (a loop in the bytes must not hang us).
   uint32_t changes;
 } place;
+enum { WAS_TOLD = 1 << 30 };
 
 // Places by a hash of the id, the next one when it is taken; at least half of them are free.
 struct heard_tree {
@@ -78,8 +79,9 @@ void heard_close(heard_tree *t, heard_told told, void *context) {
     place *p = &t->places[i];
     if (!p->id) continue;
     if (told) told(context, p->id, HEARD_IS_GONE, &p->skin);
-    free(p->node);
   }
+  // Not before: what one is called may be in another.
+  for (size_t i = 0; i < t->room; i++) free(t->places[i].node);
   free(t->places);
   free(t);
 }
@@ -273,7 +275,7 @@ int heard_may(const heard_tree *t, int64_t id, int32_t ask, int32_t which) {
   if (n->can & ask) return 1;
   uint32_t many;
   heard_list(n, HEARD_ACTIONS, &many);
-  return ask == HEARD_NAMED && which >= 0 && (uint32_t)which < many;
+  return ask == HEARD_NAMED && (uint32_t)which < many;
 }
 
 // --- An update
@@ -307,8 +309,11 @@ static uint32_t changes_of(const heard_node *a, const heard_node *b) {
   if (part_differs(a, b, HEARD_ACTIVE)) c |= HEARD_NEW_ACTIVE;
   if (part_differs(a, b, HEARD_SELECTION)) c |= HEARD_NEW_SELECTION;
   const uint32_t others = ~((1u << HEARD_BUSY) - 1);
-  if ((a->states & others) != (b->states & others) || a->role != b->role || a->can != b->can) c |= HEARD_NEW_STATE;
-  if (a->x != b->x || a->y != b->y || a->width != b->width || a->height != b->height || part_differs(a, b, HEARD_SCROLL)) c |= HEARD_NEW_PLACE;
+  const uint32_t numbers = HEARD_PLACEHOLDER | HEARD_MIN | HEARD_MAX | HEARD_STEP | HEARD_LEVEL | HEARD_COUNT | HEARD_INDEX;
+  if ((a->states & others) != (b->states & others) || a->role != b->role || a->can != b->can ||
+      any_differs(a, b, numbers | HEARD_ACTIONS)) c |= HEARD_NEW_STATE;
+  const uint32_t places = HEARD_SCROLL | HEARD_LETTERS | HEARD_WORDS | HEARD_LINES | HEARD_TOPS | HEARD_PLACES;
+  if (a->x != b->x || a->y != b->y || a->width != b->width || a->height != b->height || any_differs(a, b, places)) c |= HEARD_NEW_PLACE;
   return c;
 }
 
@@ -379,6 +384,39 @@ static int fits(const heard_update *u, size_t length) {
   return left == 8 * (size_t)u->gone;
 }
 
+// Those that are called what the text in them says have a new name when that changed, and a field a new value. They are added to `ids` when the
+// update hasn't them; there is room for as many again. Gives how many there are then.
+static int is_field(const heard_node *n) {
+  return n->role == HEARD_ROLE_textbox || n->role == HEARD_ROLE_searchbox || n->role == HEARD_ROLE_combobox;
+}
+static uint32_t add_named(heard_tree *t, int64_t *ids, uint32_t many) {
+  uint32_t all = many;
+  for (uint32_t i = 0; i < many; i++) {
+    const place *p = find(t, ids[i]);
+    if (!p || !(p->changes & (HEARD_IS_NEW | HEARD_NEW_NAME | HEARD_NEW_VALUE | HEARD_NEW_CHILDREN))) continue;
+    int64_t id = ids[i];
+    place *field = p->node->role == HEARD_ROLE_paragraph ? find(t, p->parent) : is_field(p->node) ? find(t, id) : NULL;
+    if (field) {
+      if (field->changes & HEARD_IS_NEW || (field->id == id && !(p->changes & HEARD_NEW_CHILDREN))) continue;
+      if (!field->changes) ids[all++] = field->id;
+      field->changes |= HEARD_NEW_VALUE;
+      continue;
+    }
+    for (int depth = 0; id && depth < DEEP; depth++) {
+      place *n = find(t, id);
+      if (!n) break;
+      if (named_by_text(n->node->role)) {
+        if (n->changes & HEARD_IS_NEW || n->node->parts & (HEARD_LABEL | HEARD_LABELLED_BY)) break;
+        if (!n->changes) ids[all++] = id;
+        n->changes |= HEARD_NEW_NAME;
+        break;
+      }
+      id = n->parent;
+    }
+  }
+  return all;
+}
+
 int heard_take(heard_tree *t, const void *bytes, size_t length, heard_told told, heard_speak speak, void *context) {
   if ((uintptr_t)bytes % 8) {
     void *copy = malloc(length + 1);
@@ -390,7 +428,7 @@ int heard_take(heard_tree *t, const void *bytes, size_t length, heard_told told,
   const heard_update *u = bytes;
   if (!fits(u, length)) return 0;
   int first = !t->count;
-  int64_t *ids = malloc(((size_t)u->nodes + 1) * sizeof *ids);
+  int64_t *ids = malloc((2 * (size_t)u->nodes + 1) * sizeof *ids);
   if (!ids) abort();
   const char *from = (const char *)(u + 1);
   for (uint32_t i = 0; i < u->nodes; i++, from += ((const heard_node *)from)->size) {
@@ -430,17 +468,20 @@ int heard_take(heard_tree *t, const void *bytes, size_t length, heard_told told,
     if (told) told(context, p->id, HEARD_IS_GONE, &p->skin);
     take_out(t, find(t, gone[i]));
   }
-  for (uint32_t i = 0; i < u->nodes; i++) {
+  if (speak && !first) speak_all(t, ids, u->nodes, speak, context);
+  uint32_t all = add_named(t, ids, u->nodes);
+  for (uint32_t i = 0; i < all; i++) {
     place *p = find(t, ids[i]);
-    if (p && p->changes && told) told(context, p->id, p->changes, &p->skin);
+    if (!p || !p->changes || p->changes & WAS_TOLD) continue;
+    if (told) told(context, p->id, p->changes, &p->skin);
+    p->changes |= WAS_TOLD;
   }
   if (had != t->focus && told) {
     place *p = find(t, t->focus);
     void *none = NULL;
     told(context, t->focus, HEARD_NEW_FOCUS, p ? &p->skin : &none);
   }
-  if (speak && !first) speak_all(t, ids, u->nodes, speak, context);
-  for (uint32_t i = 0; i < u->nodes; i++) {
+  for (uint32_t i = 0; i < all; i++) {
     place *p = find(t, ids[i]);
     if (p) p->changes = 0;
   }
@@ -567,6 +608,25 @@ void heard_box_line(heard_words *out, int indent, const char *role, const char *
   }
 }
 
+void heard_notice(heard_words *out, const heard_tree *t, const char *word, int64_t id) {
+  const heard_node *n = heard_get(t, id);
+  char *name = heard_name(t, id);
+  if (out->length) heard_write(out, "\n");
+  heard_write(out, word);
+  heard_write(out, " ");
+  heard_write(out, n ? heard_role_name(n->role) : "nobody");
+  if (*name) {
+    heard_write(out, " ");
+    quoted(out, name);
+  }
+  free(name);
+}
+void heard_announced(heard_words *out, const char *text, int urgent) {
+  if (out->length) heard_write(out, "\n");
+  heard_write(out, urgent ? "announce assertive " : "announce polite ");
+  quoted(out, text);
+}
+
 static int number_of(const heard_node *n, uint32_t part, double *v) {
   const char *at = heard_part(n, part);
   if (at) *v = *(const double *)at;
@@ -605,8 +665,10 @@ int heard_selected(const heard_tree *t, int64_t id, long *from, long *to) {
   const heard_node *n = heard_get(t, id);
   const heard_selection *s = n ? (const heard_selection *)heard_part(n, HEARD_SELECTION) : NULL;
   if (!s) return 0;
-  *from = place_in(t, n, s->anchor, s->anchor_at);
-  *to = place_in(t, n, s->caret, s->caret_at);
+  long anchor = place_in(t, n, s->anchor, s->anchor_at), caret = place_in(t, n, s->caret, s->caret_at);
+  if (anchor < 0 || caret < 0) return 0;
+  *from = anchor;
+  *to = caret;
   return 1;
 }
 static const char *word_of(uint32_t which, const char *const *words) { return which ? words[which - 1] : NULL; }
