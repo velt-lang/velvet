@@ -234,6 +234,8 @@ void vui_test_click(vui_window *w, int32_t button, int32_t down, double x, doubl
                     int32_t clicks);
 // Tests: a scroll with the pointer at x, y. `phase` as above.
 void vui_test_scroll(vui_window *w, double x, double y, double dx, double dy, int32_t phase);
+// Tests: two fingers around x, y make it larger by `by`. (On a Mac VUI_PHASE_STOP: the system takes it back.)
+void vui_test_pinch(vui_window *w, double x, double y, double by, int32_t phase, int32_t mods);
 // Tests: the shape the pointer would have over the content, by CSS's name.
 const char *vui_test_cursor(vui_window *w);
 // Tests: the mouse moved to there; or by so much, with `raw_x`, `raw_y` as the device measured it.

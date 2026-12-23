@@ -120,6 +120,38 @@ void vui_test_scroll(vui_window *w, double x, double y, double dx, double dy, in
   }
 }
 
+// AppKit makes such events itself and lets nobody else: this one says what a trackpad's would.
+@interface VuiTestPinch : NSEvent {
+ @public
+  NSPoint at;
+  double by;
+  NSEventPhase part;
+  NSEventModifierFlags held;
+}
+@end
+@implementation VuiTestPinch
+- (NSEventType)type { return NSEventTypeMagnify; }
+- (NSPoint)locationInWindow { return at; }
+- (CGFloat)magnification { return by; }
+- (NSEventPhase)phase { return part; }
+- (NSEventModifierFlags)modifierFlags { return held; }
+- (NSTimeInterval)timestamp { return NSProcessInfo.processInfo.systemUptime; }
+@end
+
+void vui_test_pinch(vui_window *w, double x, double y, double by, int32_t phase, int32_t mods) {
+  @autoreleasepool {
+    VuiTestPinch *e = [[[VuiTestPinch alloc] init] autorelease];
+    e->at = [w->view convertPoint:NSMakePoint(x, y) toView:nil];
+    e->by = by;
+    e->part = phase == VUI_PHASE_BEGIN ? NSEventPhaseBegan
+              : phase == VUI_PHASE_END ? NSEventPhaseEnded
+              : phase == VUI_PHASE_STOP ? NSEventPhaseCancelled
+                                       : NSEventPhaseChanged;
+    e->held = flags_of(mods);
+    [w->view magnifyWithEvent:e];
+  }
+}
+
 void vui_test_mouse_move(vui_window *w, double x, double y) {
   @autoreleasepool {
     NSEvent *e = [NSEvent mouseEventWithType:NSEventTypeMouseMoved
@@ -254,6 +286,9 @@ void vui_test_ghosts(int32_t on) {
     vui_the_pointer = vui_real_pointer;
     method_setImplementation(hide, real[0]);
     method_setImplementation(unhide, real[1]);
+  }
+  if (!on != !ghosts) {
+    vui_play_clipboard(on);
   }
   ghosts = on;
 }
@@ -403,7 +438,7 @@ void vui_test_ime(vui_window *w, int32_t call, const char *text, int64_t from, i
           [client unmarkText];
           break;
         default:
-          [client doCommandBySelector:@selector(insertNewline:)];
+          [client doCommandBySelector:s.length ? NSSelectorFromString(s) : @selector(insertNewline:)];
       }
     } copy] autorelease]];
   }

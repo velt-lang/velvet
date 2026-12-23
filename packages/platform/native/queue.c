@@ -27,6 +27,7 @@ static int matters(const vui_event *e) {
     case VUI_TEXT:
     case VUI_COMMIT:
     case VUI_COMPOSE:
+    case VUI_EDIT:
     case VUI_MOUSE_MOVE:
     case VUI_MOUSE_DELTA:
       return 0;
