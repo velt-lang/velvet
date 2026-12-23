@@ -1,0 +1,362 @@
+// sound: what is heard now: the samples kept of the mix, and what `Spectrum` makes of them.
+import { NativeHandle, Ptr } from "velt/ffi";
+import { currentWorker, workerCount } from "velt/task";
+import { Mixer, Sound, Spectrum } from "../src/lib";
+import * as c from "../src/native";
+import { describe, expect, it } from "velt/test";
+
+const BANDS: i64 = 24;
+
+/** The band that `pitch` belongs in. */
+function bandOf(pitch: f64): i64 {
+  return Math.floor(24.0 * Math.log(pitch / 40.0) / Math.log(400.0)) as i64;
+}
+
+/** Two channels, so that in the middle each is as it is here. */
+function both(frames: i64, left: (i: i64) => f64, right: (i: i64) => f64): Sound {
+  const samples: f32[] = [];
+  for (let i: i64 = 0; i < frames; i++) {
+    samples.push(left(i) as f32);
+    samples.push(right(i) as f32);
+  }
+  return new Sound(samples, { channels: 2 });
+}
+
+function tone(pitch: f64, volume: f64): (i: i64) => f64 {
+  return (i) => Math.sin(2.0 * Math.PI * pitch * (i as f64) / 48000.0) * volume;
+}
+
+/** What is seen of a sound while it plays. */
+function seen(sound: Sound): Spectrum {
+  const mixer = new Mixer();
+  mixer.play(sound);
+  mixer.mix(6000);
+  const spectrum = new Spectrum(mixer);
+  spectrum.look();
+  mixer.close();
+  return spectrum;
+}
+
+function highest(bands: readonly f32[]): i64 {
+  let at: i64 = 0;
+  for (let i: i64 = 1; i < bands.length; i++) {
+    at = bands[i] > bands[at] ? i : at;
+  }
+  return at;
+}
+
+/** Each frame is one step on from the frame before it, round after 65536 of them. */
+const STEP: f64 = 1.0 / 65536.0;
+
+function ramp(): Sound {
+  return both(65536, (i) => (i as f64) * STEP, (i) => (i as f64) * -STEP);
+}
+
+/** How many frames of `heard` don't follow the one before. */
+function torn(heard: readonly f32[]): i64 {
+  let n: i64 = 0;
+  for (let i: i64 = 2; i < heard.length; i += 2) {
+    const [was, is] = [heard[i - 2] as f64, heard[i] as f64];
+    const on = Math.abs(is - was - STEP) < STEP / 4.0 || (is === 0.0 && was > 1.0 - STEP * 1.5);
+    n += on && heard[i + 1] === -heard[i] ? 0 : 1;
+  }
+  return n;
+}
+
+describe("hear", () => {
+  it("gives the last of the mix, and silence before the first", () => {
+    const mixer = new Mixer();
+    const heard = new Array<f32>(600).fill(9.0);
+    mixer.hear(heard);
+    expect(heard.every((s) => s === 0.0)).toBe(true);
+    mixer.play(ramp(), { loop: true });
+    const first = mixer.mix(100);
+    mixer.hear(heard);
+    expect(heard.slice(0, 400).every((s) => s === 0.0)).toBe(true);
+    expect(heard.slice(400).join()).toBe(first.join());
+    // Often round the ring, and in the middle of a block.
+    const more = mixer.mix(50001);
+    mixer.hear(heard);
+    expect(heard.join()).toBe(more.slice(100002 - 600).join());
+    expect(() => mixer.hear(new Array<f32>(3).fill(0.0))).toThrow("two for a frame");
+    expect(() => mixer.hear(new Array<f32>(16386).fill(0.0))).toThrow("8192 frames at most");
+    mixer.close();
+  });
+
+  it("is so much behind as the device is, and silent once that is left", async () => {
+    const mixer = new Mixer();
+    mixer.start({ pretendForTest: true });
+    mixer.play(ramp(), { loop: true });
+    const [now, newest, again] = [
+      new Array<f32>(200).fill(0.0),
+      new Array<f32>(200).fill(0.0),
+      new Array<f32>(200).fill(0.0),
+    ];
+    const end = performance.now() + 8000.0;
+    let behind = -1.0;
+    while (behind < 0.0 && performance.now() < end) {
+      await sleep(3);
+      mixer.hear(newest, 1.0);
+      mixer.hear(now);
+      mixer.hear(again, 1.0);
+      // Not when the device took more in between, nor before all of it is the ramp.
+      if (
+        mixer.latency > 0.0 && newest[199] === again[199] && now[0] > 0.0 && newest[198] > now[198]
+      ) {
+        behind = Math.round((newest[198] - now[198]) as f64 / STEP);
+      }
+    }
+    // The pretended one says 20 ms.
+    expect(behind).toBe(960.0);
+    mixer.stop();
+    mixer.hear(now);
+    expect(now.every((s) => s === 0.0)).toBe(true);
+    mixer.close();
+  });
+
+  it(
+    "gives whole ones, the oldest there are, though they are written over all the time",
+    async () => {
+      // SAFETY: the number is in range.
+      const made = unsafe { c.vsnd_mixer_new(4) };
+      if (made === null) {
+        throw new Error("no memory");
+      }
+      const mixer = new NativeHandle<c.vsnd_mixer>(made, (m) => {
+        // SAFETY: it came from `vsnd_mixer_new`; the handle frees it once, after its last use.
+        unsafe {
+          c.vsnd_mixer_free(m);
+        }
+      });
+      const sound = ramp();
+      const how: c.vsnd_how = {
+        volume: 1.0,
+        pitch: 1.0,
+        pan: 0.0,
+        x: 0.0,
+        y: 0.0,
+        z: 0.0,
+        full: 1.0,
+        gone: 100.0,
+        from: 0,
+        loop_from: 0,
+        loop_to: 65536,
+        at: 0,
+        fade: 0.0,
+        placed: 0,
+        group: 0,
+        paused: 0,
+      };
+      // SAFETY: the mixer and the sound are alive, and what `how` says is in range.
+      const _ = unsafe { c.vsnd_play(mixer, sound.data, null, how) };
+      const over = shared(new Atomic<bool>(false));
+      const [here, last] = [currentWorker(), workerCount() - 1];
+      const mixes = spawn(mixing(made, over.clone()), {
+        worker: here !== last || last === 0 ? last : last - 1,
+      });
+      // SAFETY: the mixer is alive.
+      const time = () => unsafe { c.vsnd_time(mixer) };
+      const end = performance.now() + 8000.0;
+      while (time() < 20000 && performance.now() < end) {
+        await sleep(1);
+      }
+      const from = time();
+      const heard = new Array<f32>(16384).fill(0.0);
+      let [bad, asked]: [i64, i64] = [0, 0];
+      while (asked < 3000 && performance.now() < end) {
+        // SAFETY: the mixer is alive, and the array has room.
+        unsafe {
+          c.vsnd_recent(mixer, heard, 8192, 0x10000000);
+        }
+        bad += torn(heard);
+        asked += 1;
+      }
+      const mixed = time() - from;
+      over.store(true);
+      await mixes;
+      expect(bad).toBe(0);
+      // It was written over again and again meanwhile.
+      expect(asked > 100 && mixed > 16384 * 20).toBe(true);
+      // The oldest: 2048 are left between them and what is written next.
+      // SAFETY: as above.
+      unsafe {
+        c.vsnd_recent(mixer, heard, 8192, 0x10000000);
+      }
+      const newest = new Array<f32>(2).fill(0.0);
+      // SAFETY: as above.
+      unsafe {
+        c.vsnd_recent(mixer, newest, 1, 0);
+      }
+      const back = Math.round((newest[0] - heard[16382]) as f64 / STEP);
+      expect(back < 0.0 ? back + 65536.0 : back).toBe(16384.0 - 8192.0 - 2048.0);
+    },
+  );
+});
+
+/** Mixes as fast as it can. */
+async function mixing(mixer: Ptr<c.vsnd_mixer>, over: shared<Atomic<bool>>): Promise<void> {
+  const out = new Array<f32>(1024).fill(0.0);
+  while (!over.load()) {
+    // SAFETY: who waits for us holds the mixer, and the array has room for 512 frames.
+    unsafe {
+      c.vsnd_mix(mixer, out, 512);
+    }
+  }
+}
+
+describe("Spectrum", () => {
+  it("shows a tone in its band, as loud as it is, wherever that is", () => {
+    for (const pitch of [60.0, 440.0, 900.0, 3000.0, 12000.0]) {
+      const s = seen(both(6000, tone(pitch, 0.5), tone(pitch, 0.5)));
+      expect(highest(s.bands)).toBe(bandOf(pitch));
+      // Half of full scale is 6 dB down, of 60.
+      expect(Math.abs(s.bands[bandOf(pitch)] as f64 - 0.9) < 0.02).toBe(true);
+      expect(Math.abs(s.loudness - 0.9) < 0.005).toBe(true);
+    }
+  });
+
+  it("shows 1000 Hz hardly anywhere else", () => {
+    const s = seen(both(6000, tone(1000.0, 0.5), tone(1000.0, 0.5)));
+    const own = bandOf(1000.0);
+    expect(highest(s.bands)).toBe(own);
+    for (let i: i64 = 0; i < BANDS; i++) {
+      // It is at its band's upper end, so the next one sees some of it.
+      expect(s.bands[i] < ((i === own ? 1.0 : i === own + 1 ? 0.7 : 0.05))).toBe(true);
+    }
+  });
+
+  it("shares a tone between two bands out to them, and no more than there is", () => {
+    for (const i of [8, 13, 20]) {
+      const pitch = 40.0 * Math.pow(400.0, (i as f64) / 24.0);
+      const s = seen(both(6000, tone(pitch, 0.5), tone(pitch, 0.5)));
+      const power = (b: f32) => Math.pow(10.0, (b as f64 - 1.0) * 6.0);
+      const [below, above] = [power(s.bands[i - 1]), power(s.bands[i])];
+      expect(Math.abs(below + above - 0.25) < 0.005).toBe(true);
+      expect(Math.abs(below - above) < 0.05).toBe(true);
+    }
+  });
+
+  it("shows what is on one side only, and what is opposite on both", () => {
+    const own = bandOf(900.0);
+    const same = seen(both(6000, tone(900.0, 0.5), tone(900.0, 0.5)));
+    const against = seen(both(6000, tone(900.0, 0.5), tone(900.0, -0.5)));
+    expect(Math.abs((same.bands[own] - against.bands[own]) as f64) < 0.001).toBe(true);
+    expect(Math.abs(same.loudness - against.loudness) < 0.001).toBe(true);
+    // Half the power: 3 dB less.
+    for (const one of [
+      seen(both(6000, tone(900.0, 0.5), () => 0.0)),
+      seen(both(6000, () => 0.0, tone(900.0, 0.5))),
+    ]) {
+      expect(Math.abs((same.bands[own] - one.bands[own]) as f64 - 0.05) < 0.001).toBe(true);
+      expect(Math.abs(same.loudness - one.loudness - 0.05) < 0.001).toBe(true);
+    }
+  });
+
+  it("looks closest at what is heard now, as far as the device got", async () => {
+    const mixer = new Mixer();
+    mixer.start({ pretendForTest: true });
+    // Louder all the time, so that each moment has a loudness of its own.
+    mixer.play(both(480000, (i) => (i as f64) / 480000.0, () => 0.0));
+    const spectrum = new Spectrum(mixer);
+    const samples = new Array<f32>(4096).fill(0.0);
+    const end = performance.now() + 8000.0;
+    let [seen, wanted] = [0.0, -1.0];
+    while (wanted < 0.0 && performance.now() < end) {
+      await sleep(3);
+      spectrum.look();
+      seen = spectrum.loudness;
+      // It is 20 ms behind, and half of what is looked at is 21: that is the newest there is.
+      mixer.hear(samples, 1.0);
+      spectrum.look();
+      if (mixer.latency > 0.0 && spectrum.loudness === seen && samples[0] > 0.01) {
+        let sum = 0.0;
+        for (let i: i64 = 0; i < 2048; i++) {
+          const x = samples[i * 2] as f64 * Math.pow(Math.sin(Math.PI * (i as f64) / 2048.0), 2.0);
+          sum += x * x;
+        }
+        wanted = 1.0 + Math.log10(sum / 768.0) / 6.0;
+      }
+    }
+    mixer.close();
+    expect(Math.abs(seen - wanted) < 1e-9).toBe(true);
+  });
+
+  it("is 0 all over in silence, also after a sound", () => {
+    const mixer = new Mixer();
+    const spectrum = new Spectrum(mixer);
+    const none = () => spectrum.loudness === 0.0 && spectrum.bands.every((b) => b === 0.0);
+    spectrum.look();
+    expect(spectrum.bands.length).toBe(24);
+    expect(none()).toBe(true);
+    mixer.play(both(3000, tone(900.0, 0.5), tone(900.0, 0.5)));
+    mixer.mix(3000);
+    spectrum.look();
+    expect(none()).toBe(false);
+    mixer.mix(3000);
+    spectrum.look();
+    expect(none()).toBe(true);
+    mixer.close();
+  });
+
+  it(
+    "is even for noise with as much in each octave, and rises for one with as much in each step",
+    () => {
+      const [pink, white] = [decibels(noise(true)), decibels(noise(false))];
+      let middle = 0.0;
+      for (let i: i64 = 5; i < BANDS; i++) {
+        middle += pink[i] / 19.0;
+      }
+      for (let i: i64 = 0; i < BANDS; i++) {
+        const more = pink[i] - middle;
+        // The lowest five take in some of their neighbours, the more the narrower they are; and this noise has
+        // a little too much near 16 kHz.
+        expect(more > -1.0 && more < (i < 5 ? 6.0 : 1.5)).toBe(true);
+      }
+      // Each band is 1.28 times as wide as the one below it: 1.08 dB.
+      expect(Math.abs((white[23] - white[7]) / 16.0 - 1.08) < 0.1).toBe(true);
+    },
+  );
+});
+
+/** The mean power in each band, in decibels, over some seconds. */
+function decibels(sound: Sound): f64[] {
+  const mixer = new Mixer();
+  mixer.play(sound);
+  const spectrum = new Spectrum(mixer);
+  const sums = new Array<f64>(BANDS).fill(0.0);
+  mixer.mix(4096);
+  for (let n = 0; n < 200; n++) {
+    mixer.mix(2048);
+    spectrum.look();
+    for (let i: i64 = 0; i < BANDS; i++) {
+      sums[i] += Math.pow(10.0, (spectrum.bands[i] as f64 - 1.0) * 6.0);
+    }
+  }
+  mixer.close();
+  return sums.map((s) => 10.0 * Math.log10(s / 200.0));
+}
+
+/** Noise, the same each time: as much in each hertz, or in each octave (Paul Kellet's filter). */
+function noise(pink: bool): Sound {
+  let seed: i64 = 1;
+  const b = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+  const [keep, take] = [
+    [0.99886, 0.99332, 0.969, 0.8665, 0.55, -0.7616],
+    [0.0555179, 0.0750759, 0.153852, 0.3104856, 0.5329522, -0.016898],
+  ];
+  const next = (_: i64): f64 => {
+    seed = seed * 48271 % 2147483647;
+    const w = (seed as f64) / 1073741823.5 - 1.0;
+    if (!pink) {
+      return w * 0.25;
+    }
+    let sum = b[6] + w * 0.5362;
+    for (let i: i64 = 0; i < 6; i++) {
+      b[i] = b[i] * keep[i] + w * take[i];
+      sum += b[i];
+    }
+    b[6] = w * 0.115926;
+    return sum * 0.05;
+  };
+  return both(420000, next, next);
+}
