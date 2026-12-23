@@ -1,19 +1,14 @@
-// gpu: `GpuArray`, an array of numbers in the graphics card's memory.
+// gpu: `GpuArray`, an array of numbers for functions that run on the graphics card, or on the processor.
 
 import { typeOf } from "velt/reflect";
 import { Buffer } from "./buffer";
-import { DeviceLostError, submit } from "./device";
-import { GpuMemory } from "./memory";
+import { DeviceLostError, hasCard, submit } from "./device";
+import { GpuMemory, roomFor, USE } from "./memory";
 import { ComputePass } from "./pass";
 import { Pipeline } from "./pipeline";
-import { BufferUse } from "./types";
 
 /** What a `GpuArray` may have in it. */
 export type GpuNumber = f32 | i32 | u32;
-
-const USE = BufferUse.Storage | BufferUse.Read;
-/** Numbers there is room for at least: growing from one to two makes no new buffer. */
-const LEAST: i64 = 16;
 
 /** Copies the numbers of `had` to the beginning of `now`: as bits, whatever they are. */
 const COPY = `
@@ -28,6 +23,10 @@ const COPY = `
  * Numbers in the graphics card's memory, for functions that run there (`GpuFunction`) and for what draws from them: a
  * pipeline's `bind` takes it, and follows it when it grows. `T`: `f32`, `i32` or `u32`.
  *
+ * When a function ran on the processor its numbers are there, and go to the graphics card once, when something uses them
+ * there; so without a graphics card they are always there. All below works the same wherever they are. The second copy
+ * is only made for an array that is used on both sides.
+ *
  * Changing it from here waits for nothing. What was asked for before still sees what was in it then; for that, what is
  * recorded and not submitted yet is submitted when it uses the array.
  */
@@ -39,21 +38,31 @@ export class GpuArray<T extends GpuNumber> extends GpuMemory {
     if (length < 0) {
       throw new RangeError(`gpu: a GpuArray of ${length} numbers`);
     }
-    super(typeOf(none).name.slice(0, -2), new Buffer(roomFor(length) * 4, USE), length);
-    if (typeof numbers !== "number") {
-      this.#write(numbers, 0);
+    const there = hasCard();
+    super(
+      typeOf(none).name.slice(0, -2),
+      there ? new Buffer(roomFor(length) * 4, USE) : null,
+      length,
+      there ? null : typeof numbers === "number" ? zeros<T>(length) : numbers.slice(),
+    );
+    if (there && typeof numbers !== "number") {
+      this.write(this.buffer, numbers, length, 0);
     }
   }
 
   /** From now on it has these numbers, and as many. Also after the GPU was lost. */
   set(numbers: readonly T[]): void {
+    if (this.isHere) {
+      this.becomeHere(numbers.slice(), numbers.length);
+      return;
+    }
     if (this.lost || numbers.length > this.buffer.size / 4) {
       this.become(new Buffer(roomFor(numbers.length) * 4, USE), numbers.length);
     } else {
       this.settle();
       this.become(this.buffer, numbers.length);
     }
-    this.#write(numbers, 0);
+    this.write(this.buffer, numbers, numbers.length, 0);
   }
 
   /** Changes those from index `at` on. */
@@ -63,18 +72,32 @@ export class GpuArray<T extends GpuNumber> extends GpuMemory {
         `gpu: ${numbers.length} numbers from index ${at} on of a GpuArray of ${this.length}`,
       );
     }
+    if (this.isHere) {
+      const all = this.here() as T[];
+      for (let i: i64 = 0; i < numbers.length; i++) {
+        all[at + i] = numbers[i];
+      }
+      this.changedHere();
+      return;
+    }
     this.#there();
     this.settle();
-    this.#write(numbers, at);
+    this.write(this.buffer, numbers, numbers.length, at);
   }
 
   /** Adds these behind the others. */
   push(...numbers: T[]): void {
     const had = this.length;
+    if (this.isHere) {
+      const all = this.here() as T[];
+      all.push(...numbers);
+      this.becomeHere(all, all.length);
+      return;
+    }
     this.#there();
     this.settle();
     this.#grow(had + numbers.length);
-    this.#write(numbers, had);
+    this.write(this.buffer, numbers, numbers.length, had);
   }
 
   /** Makes it longer, with zeros, or shorter. */
@@ -82,8 +105,18 @@ export class GpuArray<T extends GpuNumber> extends GpuMemory {
     if (length < 0) {
       throw new RangeError(`gpu: a GpuArray of ${length} numbers`);
     }
-    this.#there();
     const had = this.length;
+    if (this.isHere) {
+      const all = this.here() as T[];
+      if (length < had) {
+        all.length = length as number;
+      } else {
+        all.push(...zeros<T>(length - had));
+      }
+      this.becomeHere(all, length);
+      return;
+    }
+    this.#there();
     if (length <= had) {
       this.become(this.buffer, length);
       return;
@@ -99,13 +132,21 @@ export class GpuArray<T extends GpuNumber> extends GpuMemory {
 
   /**
    * Fills `into`, which is as long as this, with the numbers that are there after all that was asked for so far: it
-   * submits that. Without `into` in an array of its own. The thread does other things meanwhile.
+   * submits that. Without `into` in an array of its own. The thread does other things meanwhile. (Numbers that a
+   * function left on the processor are there already: nothing is submitted for them.)
    */
-  async read(into: T[] = new Array<T>(this.length).fill(0 as T)): Promise<T[]> {
+  async read(into: T[] = zeros<T>(this.length)): Promise<T[]> {
     if (into.length !== this.length) {
       throw new RangeError(
         `gpu: a GpuArray of ${this.length} read into an array of ${into.length}`,
       );
+    }
+    if (this.isHere) {
+      const all = this.here() as T[];
+      for (let i: i64 = 0; i < all.length; i++) {
+        into[i] = all[i];
+      }
+      return into;
     }
     if (this.length === 0) {
       return into;
@@ -154,22 +195,8 @@ export class GpuArray<T extends GpuNumber> extends GpuMemory {
     this.become(now, length);
     return true;
   }
-
-  #write(numbers: readonly T[], at: i64): void {
-    if (numbers.length === 0) {
-      return;
-    }
-    const [all, b, n]: [any, Buffer, i64] = [numbers, this.buffer, numbers.length];
-    if (this.kind === "f32") {
-      b.writePart(all as f32[], 0, n, at * 4);
-    } else if (this.kind === "i32") {
-      b.writeI32Part(all as i32[], 0, n, at * 4);
-    } else {
-      b.writeU32Part(all as u32[], 0, n, at * 4);
-    }
-  }
 }
 
-function roomFor(length: i64): i64 {
-  return length > LEAST ? length : LEAST;
+function zeros<T extends GpuNumber>(length: i64): T[] {
+  return new Array<T>(length).fill(0 as T);
 }
