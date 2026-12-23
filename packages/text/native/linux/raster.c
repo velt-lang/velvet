@@ -1,10 +1,10 @@
 // system.h's pixels on FreeType: outlines as coverage; glyphs in colour as layers of outlines (COLR) or as pictures that the
-// font has in some sizes (CBDT, sbix), which are scaled here.
+// font has in some sizes (CBDT, sbix), which are scaled here. Those that are drawings (COLR version 1) are colour.c's.
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
-#include "fonts.h"
+#include "raster.h"
 
 // --- Outlines.
 
@@ -206,6 +206,8 @@ vtext_image vtext_glyph_box(int32_t face, double size, int32_t glyph, double sca
   if (!f || !isfinite(pixels)) return (vtext_image){0};
   double by = picture_of(f, glyph, pixels);
   if (by > 0) return picture_box(f, by);
+  vtext_image painted = vt_painted_box(f, glyph, pixels);
+  if (painted.width) return painted;
   vtext_image colored = layers_box(f, glyph, pixels);
   if (colored.width) return colored;
   FT_Outline *o = outline_of(f, glyph, pixels, quarter);
@@ -219,7 +221,9 @@ int32_t vtext_draw(int32_t face, double size, int32_t glyph, double scale, int32
   double pixels = size * scale;
   if (image.color) {
     double by = picture_of(f, glyph, pixels);
-    return by > 0 ? draw_picture(f, by, image, into, row) : draw_layers(f, glyph, pixels, image, into, row);
+    if (by > 0) return draw_picture(f, by, image, into, row);
+    if (vt_painted_box(f, glyph, pixels).width) return vt_paint(f, glyph, pixels, image, into, row);
+    return draw_layers(f, glyph, pixels, image, into, row);
   }
   FT_Outline *o = outline_of(f, glyph, pixels, quarter);
   return o && cover(o, image, into, row);
