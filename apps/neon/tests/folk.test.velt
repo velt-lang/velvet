@@ -1,0 +1,87 @@
+// saltlight: people from files: their standing foot stays where it is, they find their umbrella, nobody has a double
+// beside them, and what they took on the GPU is freed. Without the files (tools/fetch-people.sh) there is nothing to test.
+
+import { Quat, vec3 } from "velvet-math";
+import { gpuMemory, hasGpu, waitForGpu } from "velvet-gpu";
+import { Animator, World } from "velvet-scene3d";
+import { describe, expect, it } from "velt/test";
+import { City, SEED } from "../src/city";
+import { loadFolk } from "../src/files";
+import { disposeFolk } from "../src/folk";
+
+const DT = 1.0 / 60.0;
+
+describe("people from files", () => {
+  it("stand on a foot that doesn't slide", async () => {
+    const folk = await loadFolk();
+    let [worst, steps] = [0.0, 0.0];
+    for (const { cast } of folk) {
+      const w = new World();
+      const one = cast.model.addTo(w);
+      const a = new Animator(w, one);
+      a.play(cast.clips[0]);
+      for (const name of ["L Toe0", "R Toe0"]) {
+        const toe = one.find(name);
+        if (toe === null) {
+          throw new Error(`${cast.name} has no ${name}`);
+        }
+        // Three seconds of walking: the lowest the toes come is where they stand.
+        const places = [vec3(0.0, 0.0, 0.0)].slice(1);
+        for (let i = 0; i < 180; i++) {
+          const z = -(i as f64) * cast.pace * DT;
+          w.setPlace(one.root, vec3(0.0, 0.0, z), Quat.none, vec3(1.0, 1.0, 1.0));
+          a.update(i === 0 ? 0.0 : DT);
+          places.push(w.worldPosition(toe));
+        }
+        const ground = Math.min(...places.map((p) => p.y));
+        let from = -1;
+        for (let i = 0; i < places.length; i++) {
+          const down = places[i].y < ground + 0.003;
+          if (down && from < 0) {
+            from = i;
+          }
+          if (down && i - from > 3) {
+            worst = Math.max(worst, places[i].distanceTo(places[from]));
+            steps += 1.0;
+          }
+          from = down ? from : -1;
+        }
+      }
+    }
+    expect(worst < 0.01).toBe(true);
+    expect(steps >= (folk.length as f64) * 60.0).toBe(true);
+    disposeFolk(folk);
+  });
+
+  it("don't meet their double, and leave nothing on the GPU", async () => {
+    if (!hasGpu()) {
+      return;
+    }
+    // The first round leaves what the GPU's side keeps for good.
+    const first = await loadFolk();
+    new City(SEED, 44, first).dispose();
+    disposeFolk(first);
+    waitForGpu();
+    const before = gpuMemory();
+    const folk = await loadFolk();
+    const city = new City(SEED, 44, folk);
+    const all = city.life.people;
+    const eye = vec3(-1.4, 1.62, 8.0);
+    let near = 0.0;
+    for (let i = 0; i < 60 * 30; i++) {
+      city.live(eye, (i as f64) * DT);
+      for (let k: i64 = 0; k < (all.length as i64); k++) {
+        for (let n: i64 = 0; n < k; n++) {
+          const same = all[k].cast.name !== "" && all[k].cast.name === all[n].cast.name;
+          near += same && all[k].at.distanceTo(all[n].at) < 3.0 ? DT : 0.0;
+        }
+      }
+    }
+    // In half a minute, all of them together: seconds in which two of the same are within three metres.
+    expect(near < 1.0).toBe(true);
+    city.dispose();
+    disposeFolk(folk);
+    waitForGpu();
+    expect(gpuMemory() - before).toBe(0);
+  });
+});

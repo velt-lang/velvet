@@ -4,6 +4,7 @@
 import { Quat, Vec3, vec3 } from "velvet-math";
 import {
   Animator,
+  Color,
   Geometry,
   Light,
   Material,
@@ -15,10 +16,12 @@ import {
 } from "velvet-scene3d";
 import { Chance, clamp } from "./chance";
 import { Bone, figures, HAND, Looks, PACE, PEAK, SEAT } from "./figure";
+import { alone, Cast, Folk } from "./folk";
 import { grey, Hue, tint } from "./hues";
-import { Kit } from "./kit";
+import { Kit, Lamp } from "./kit";
 import { Mould } from "./mould";
 import { COATS, DOMES, HAIR, SKINS, umbrella } from "./people";
+import { Shine } from "./shine";
 import { Drive } from "./stir";
 import { KERB } from "./street";
 
@@ -75,6 +78,15 @@ const THINGS: readonly [f64, f64, f64][] = [
 const NEAR = 15.0;
 const TALL = 1.74;
 
+/** How much light of the place is all over somebody, and how bright the lamp is that draws their edge. */
+const FILL = 0.13;
+const EDGE = 1.1;
+
+/** One of the city's own figures. */
+function own(model: Model, clips: [string, string]): Cast {
+  return { name: "", model, clips, pace: PACE, bones: 14, head: Bone.Head as i64, under: [] };
+}
+
 export class Person {
   readonly shown: ModelInstance;
   /** The same one in the world that the wet ground shows. */
@@ -84,6 +96,7 @@ export class Person {
   readonly size: f64;
   /** How fast they like to go, in m/s; 0: they stay. */
   readonly cruise: f64;
+  readonly cast: Cast;
   readonly clips: [string, string];
   /** How much to a side of the way they keep. */
   readonly beside: f64;
@@ -98,10 +111,19 @@ export class Person {
   look: [f64, f64] = [0.0, 0.0];
   due: f64 = 0.0;
   inMirror: bool = true;
+  /** Materials that nobody else wears: they take the colour of the place. */
+  readonly worn: readonly Material[];
+  /** Stands beside them where most of the light comes from, a little behind: it draws their edge. */
+  readonly lamp: Object3D;
+  readonly light: Light = Light.point({ intensity: 0.0, range: 2.8 });
+  /** What falls on them there, and from which side; `goal`: what it was when it was last worked out. */
+  lit: Vec3 = vec3(0.0, 0.0, 0.0);
+  side: Vec3 = vec3(0.0, 0.0, 0.0);
+  goal: [Vec3, Vec3] | null = null;
 
   constructor(
     number: i64,
-    model: Model,
+    cast: Cast,
     world: World,
     mirror: World,
     at: Vec3,
@@ -109,8 +131,11 @@ export class Person {
     size: f64,
     cruise: f64,
     beside: f64,
-    clips: [string, string],
+    worn: readonly Material[],
   ) {
+    const { model } = cast;
+    this.worn = worn;
+    this.lamp = world.add({ light: this.light, position: at });
     const scale = vec3(size, size, size);
     const rotation = Quat.fromAxisAngle(vec3(0.0, 1.0, 0.0), yaw);
     this.number = number;
@@ -122,7 +147,8 @@ export class Person {
     this.size = size;
     this.cruise = cruise;
     this.beside = beside;
-    this.clips = clips;
+    this.cast = cast;
+    this.clips = cast.clips;
   }
 }
 
@@ -131,6 +157,7 @@ export class Life {
   readonly #world: World;
   readonly #mirror: World;
   readonly #chance: Chance;
+  readonly #shine: Shine;
   #picture: i64 = 0;
 
   constructor(
@@ -140,7 +167,10 @@ export class Life {
     seed: i64,
     many: i64,
     cooks: readonly [Vec3, f64][],
+    lamps: readonly Lamp[],
+    folk: readonly Folk[] = [],
   ) {
+    this.#shine = new Shine(lamps);
     this.#world = world;
     this.#mirror = mirror;
     const c = new Chance(seed + 24);
@@ -158,9 +188,11 @@ export class Life {
     }
     looks.push({ coat: tint(0xb8b0a4, 0.7), skin: SKINS[1], hair: HAIR[0], style: 2, apron: true });
     const models = figures(looks, kit.felt);
-    const domes = DOMES.map((hex) => dome(hex));
-    const sticks = [Hue.teal, Hue.magenta, Hue.cyan].map((hue) => stick(hue));
-    const plain = pole();
+    const domes = DOMES.map((hex) => dome(hex, PEAK));
+    const held = DOMES.map((hex) => dome(hex, UP));
+    const poles = pole(GRIP, UP);
+    const sticks = [Hue.teal, Hue.magenta, Hue.cyan].map((hue) => stick(hue, HAND, PEAK));
+    const plain = pole(HAND, PEAK);
     for (let i: i64 = 0; i < many; i++) {
       const way = c.below(WAYS.length as i64);
       const [a, b] = WAYS[way];
@@ -175,20 +207,24 @@ export class Life {
         t = 0.05 + (t + 0.05) % 0.9;
       }
       const { x, z } = place(t);
-      const holds = c.happens(0.7);
-      const clips: [string, string] =
-        holds ? ["walk, umbrella", "stand, umbrella"] : ["walk", "stand"];
-      const size = c.number(1.58, 1.86) / TALL;
-      const cruise = c.number(0.85, 1.35);
-      const p = this.#add(
-        models[c.below(8)],
-        vec3(x, KERB, z),
-        0.0,
-        size,
-        cruise,
-        c.number(-0.35, 0.35),
-        clips,
-      );
+      const who = (folk.length as i64) > 0 ? this.#farthest(folk, vec3(x, KERB, z), way) : null;
+      const holds = who === null ? c.happens(0.7) : who.grip >= 0;
+      const size = who === null ? c.number(1.58, 1.86) / TALL : c.number(0.96, 1.04);
+      // Everybody has their own speed, near the one the walk was recorded at.
+      const cruise =
+        who === null ? c.number(0.85, 1.35) : who.cast.pace * size * c.number(0.88, 1.04);
+      const none: Material[] = [];
+      const [cast, worn]: [Cast, Material[]] =
+        who !== null
+          ? alone(who.cast)
+          : [
+            own(
+              models[c.below(8)],
+              holds ? ["walk, umbrella", "stand, umbrella"] : ["walk", "stand"],
+            ),
+            none,
+          ];
+      const p = this.#add(cast, vec3(x, KERB, z), 0.0, size, cruise, c.number(-0.35, 0.35), worn);
       p.way = way;
       p.to = c.happens(0.5) ? a : b;
       const end = PLACES[p.to];
@@ -196,19 +232,24 @@ export class Life {
       p.speed = ahead * cruise;
       p.yaw = Math.atan2(-ahead.x, -ahead.z);
       p.walks = true;
-      p.animator.play(clips[0], { from: c.number(0.0, 0.9) });
+      p.animator.play(p.clips[0], { from: c.number(0.0, 1.0) });
       if (holds) {
-        const glows = c.happens(0.2);
+        // (Those from files are not made for a lamp a hand before their face.)
+        const glows = c.happens(0.2) && who === null;
         const k = c.below(3);
-        this.#carry(p, domes[c.below(domes.length as i64)], kit.cloth);
-        this.#carry(p, glows ? sticks[k] : plain, glows ? kit.tubes : kit.steel);
+        const n = c.below(DOMES.length as i64);
+        const [on, grip, peak]: [i64, Vec3, Vec3] =
+          who === null ? [Bone.Chest as i64, HAND, PEAK] : [who.grip, GRIP, UP];
+        this.#carry(p, on, (who === null ? domes : held)[n], kit.cloth);
+        const rod = who !== null ? poles : glows ? sticks[k] : plain;
+        this.#carry(p, on, rod, glows ? kit.tubes : kit.steel);
         if (glows) {
           const light = Light.point({
             color: rgb([Hue.teal, Hue.magenta, Hue.cyan][k]),
-            intensity: 1.1,
+            intensity: 0.5,
             range: 1.8,
           });
-          world.add({ light, position: (HAND + PEAK) * 0.5, parent: p.shown.objects[Bone.Chest] });
+          world.add({ light, position: (grip + peak) * 0.5, parent: p.shown.objects[on] });
         }
       }
     }
@@ -220,48 +261,118 @@ export class Life {
       this.#stays(models[8], at, yaw, 0.99, "cook");
     }
     // One waits at the corner, others where there is light.
-    const one = this.#stays(models[1], vec3(3.62, KERB, -4.0), 0.5, 1.0, "stand, umbrella");
-    this.#carry(one, domes[1], kit.cloth);
-    this.#carry(one, sticks[1], kit.tubes);
-    this.#stays(models[3], vec3(5.0, KERB, -13.6), Math.PI * 0.5, 1.02, "stand");
-    this.#stays(models[6], vec3(4.0, KERB, -23.6), -Math.PI * 0.5, 0.94, "stand");
-    this.#stays(models[2], vec3(-4.2, KERB, -17.6), Math.PI * 0.5, 1.0, "stand");
+    const waits = (k: i64, at: Vec3, yaw: f64, size: f64, holds: bool): void => {
+      const fit = folk.filter((f) => (f.grip >= 0) === holds);
+      if ((fit.length as i64) > 0) {
+        const who = this.#farthest(fit, at, -1);
+        const [cast, worn] = alone(who.cast);
+        const p = this.#add(cast, at, yaw, 1.0, 0.0, 0.0, worn);
+        p.animator.play(p.clips[1], { from: c.number(0.0, 10.0) });
+        if (holds) {
+          this.#carry(p, who.grip, held[1], kit.cloth);
+          this.#carry(p, who.grip, poles, kit.steel);
+        }
+        return;
+      }
+      const p = this.#stays(models[k], at, yaw, size, holds ? "stand, umbrella" : "stand");
+      if (holds) {
+        this.#carry(p, Bone.Chest as i64, domes[1], kit.cloth);
+        this.#carry(p, Bone.Chest as i64, sticks[1], kit.tubes);
+      }
+    };
+    waits(1, vec3(3.62, KERB, -4.0), 0.5, 1.0, true);
+    waits(3, vec3(5.0, KERB, -13.6), Math.PI * 0.5, 1.02, false);
+    waits(6, vec3(4.0, KERB, -23.6), -Math.PI * 0.5, 0.94, false);
+    waits(2, vec3(-4.2, KERB, -17.6), Math.PI * 0.5, 1.0, false);
   }
 
   #add(
-    model: Model,
+    cast: Cast,
     at: Vec3,
     yaw: f64,
     size: f64,
     cruise: f64,
     beside: f64,
-    clips: [string, string],
+    worn: readonly Material[],
   ): Person {
     const n = this.people.length as i64;
-    const p = new Person(n, model, this.#world, this.#mirror, at, yaw, size, cruise, beside, clips);
+    const p = new Person(n, cast, this.#world, this.#mirror, at, yaw, size, cruise, beside, worn);
     this.people.push(p);
     return p;
   }
 
+  /** Whom of them one is farthest from meeting at `at`, on that way. */
+  #farthest(folk: readonly Folk[], at: Vec3, way: i64): Folk {
+    let [best, most]: [Folk, f64] = [folk[0], -1000.0];
+    for (const f of folk) {
+      let [near, many] = [1000.0, 0.0];
+      for (const p of this.people) {
+        if (p.cast.name === f.cast.name) {
+          near = Math.min(near, p.at.distanceTo(at));
+          // On one way they would meet, or go one behind the other all along it.
+          const meet =
+            p.cruise > 0.0 ? p.way === way || way < 0 && passes(p.way, at) : passes(way, p.at);
+          near = meet ? Math.min(near, 2.0) : near;
+          many += 1.0;
+        }
+      }
+      if (near - many > most) {
+        best = f;
+        most = near - many;
+      }
+    }
+    return best;
+  }
+
+  /** The colour of the place on them: a little all over, and more along one edge. */
+  #lighten(i: i64, seconds: f64, eye: Vec3, far: f64): void {
+    const p = this.people[i];
+    const near = clamp((24.0 - far) / 6.0, 0.0, 1.0);
+    if (near <= 0.0) {
+      if (p.light.intensity > 0.0) {
+        p.light.intensity = 0.0;
+        this.#world.setVisible(p.lamp, false);
+      }
+      return;
+    }
+    const chest = p.at + vec3(0.0, 1.25, 0.0);
+    const first = p.goal === null;
+    const goal =
+      p.goal === null || (this.#picture + p.number) % 6 === 0 ? this.#shine.reach(chest) : p.goal;
+    p.goal = goal;
+    const k = first ? 1.0 : 1.0 - Math.exp(-seconds * 3.0);
+    p.lit = p.lit + (goal[0] - p.lit) * k;
+    p.side = p.side + (goal[1] - p.side) * k;
+    const top = Math.max(p.lit.x, p.lit.y, p.lit.z, 1e-3);
+    // Part of its colour is the night's own: under one red sign nobody is all red.
+    const hue = p.lit * (0.6 / top) + vec3(0.32, 0.34, 0.40);
+    const color: Color = { r: hue.x, g: hue.y, b: hue.z, a: 1.0 };
+    for (const m of p.worn) {
+      m.emissive = color;
+      m.emissiveIntensity = FILL * clamp(0.55 + top * 0.5, 0.6, 1.3);
+    }
+    const back = vec3(chest.x - eye.x, 0.0, chest.z - eye.z).normalized();
+    const right = vec3(-back.z, 0.0, back.x);
+    const to = p.side.dot(right) < 0.0 ? -1.15 : 1.15;
+    if (p.light.intensity === 0.0) {
+      this.#world.setVisible(p.lamp, true);
+    }
+    // The edge has the signs' own colour.
+    const edge = p.lit * (0.95 / top) + vec3(0.08, 0.08, 0.10);
+    p.light.color = { r: edge.x, g: edge.y, b: edge.z, a: 1.0 };
+    p.light.intensity = EDGE * near * clamp(0.5 + top * 0.5, 0.5, 1.4);
+    this.#world.setPosition(p.lamp, chest + right * to + back * 0.8 + vec3(0.0, 0.1, 0.0));
+  }
+
   #stays(model: Model, at: Vec3, yaw: f64, size: f64, clip: string): Person {
-    const p = this.#add(model, at, yaw, size, 0.0, 0.0, [clip, clip]);
+    const p = this.#add(own(model, [clip, clip]), at, yaw, size, 0.0, 0.0, []);
     p.animator.play(clip, { from: this.#chance.number(0.0, 6.0) });
     return p;
   }
 
-  #carry(p: Person, geometry: Geometry, material: Material): void {
-    this.#world.add({
-      geometry,
-      material,
-      parent: p.shown.objects[Bone.Chest],
-      castsShadow: false,
-    });
-    this.#mirror.add({
-      geometry,
-      material,
-      parent: p.mirrored.objects[Bone.Chest],
-      castsShadow: false,
-    });
+  #carry(p: Person, on: i64, geometry: Geometry, material: Material): void {
+    this.#world.add({ geometry, material, parent: p.shown.objects[on], castsShadow: false });
+    this.#mirror.add({ geometry, material, parent: p.mirrored.objects[on], castsShadow: false });
   }
 
   /** `seconds` go by; `eye`: where one sees it from, whom people walk round. */
@@ -345,7 +456,7 @@ export class Life {
     for (const c of p.animator.playing) {
       if (c.clip.name === p.clips[0]) {
         // The feet go as fast as the ground.
-        c.speed = Math.max(ahead, 0.3) / (PACE * p.size);
+        c.speed = Math.max(ahead, 0.3) / (p.cast.pace * p.size);
       }
     }
   }
@@ -359,11 +470,45 @@ export class Life {
         others.push(k);
       }
     }
+    // Nobody should meet their double: to where that one neither is nor goes, or as far from there as there is.
+    let [best, most]: [i64, f64] = [p.way, -1.0];
+    const free: i64[] = [];
+    for (const k of others) {
+      const room = this.#room(p, k);
+      if (room > 14.0) {
+        free.push(k);
+      }
+      if (room > most) {
+        best = k;
+        most = room;
+      }
+    }
     if ((others.length as i64) > 0) {
-      p.way = this.#chance.of(others);
+      p.way = (free.length as i64) > 0 ? this.#chance.of(free) : best;
     }
     const [a, b] = WAYS[p.way];
     p.to = p.to === a ? b : a;
+  }
+
+  /** How far from their double one is who goes along `way`, in m. */
+  #room(p: Person, way: i64): f64 {
+    const [a, b] = WAYS[way];
+    const [x, z] = PLACES[p.to === a ? b : a];
+    const end = vec3(x, KERB, z);
+    let room = 1000.0;
+    for (const q of this.people) {
+      if (q === p || !twins(p, q)) {
+        continue;
+      }
+      if (q.cruise === 0.0) {
+        room = passes(way, q.at) ? 0.0 : room;
+        continue;
+      }
+      const [u, v] = PLACES[q.to];
+      const far = Math.min(end.distanceTo(q.at), end.distanceTo(vec3(u, KERB, v)));
+      room = Math.min(room, q.way === way ? 0.0 : far);
+    }
+    return room;
   }
 
   #move(i: i64, seconds: f64, eye: Vec3): void {
@@ -376,6 +521,7 @@ export class Life {
       w.setPlace(p.shown.root, p.at, turn, size);
     }
     p.due += seconds;
+    this.#lighten(i, seconds, eye, far);
     // Far away nobody sees that a leg moves 30 or 15 times a second; and not all of them in the same picture.
     const each: i64 = far < NEAR ? 1 : far < 35.0 ? 2 : 4;
     const near = far < NEAR;
@@ -392,7 +538,7 @@ export class Life {
     if (near) {
       // What the wet ground shows is the same moment.
       m.setPlace(p.mirrored.root, p.at, turn, size);
-      for (let n: i64 = 0; n < 14; n++) {
+      for (let n: i64 = 0; n < p.cast.bones; n++) {
         const o = p.shown.objects[n];
         m.setPlace(p.mirrored.objects[n], w.position(o), w.rotation(o));
       }
@@ -427,8 +573,34 @@ export class Life {
     p.look = [p.look[0] + (side - p.look[0]) * k, p.look[1] + (up - p.look[1]) * k];
     const turn = Quat.fromAxisAngle(vec3(0.0, 1.0, 0.0), p.look[0]);
     const nod = Quat.fromAxisAngle(vec3(1.0, 0.0, 0.0), p.look[1]);
-    this.#world.setRotation(p.shown.objects[Bone.Head], turn * nod);
+    const { head, under } = p.cast;
+    const [w, o] = [this.#world, p.shown.objects];
+    if ((under.length as i64) === 0) {
+      w.setRotation(o[head], turn * nod);
+      return;
+    }
+    // Over what the walk does with the head, and as seen from the whole body, whichever way the neck is just bent.
+    let neck = Quat.none;
+    for (const i of under) {
+      neck = neck * w.rotation(o[i]);
+    }
+    w.setRotation(o[head], neck.inverse() * turn * nod * neck * w.rotation(o[head]));
   }
+}
+
+/** Whether one who goes along `way` comes by `at`. */
+function passes(way: i64, at: Vec3): bool {
+  if (way < 0) {
+    return false;
+  }
+  const [[ax, az], [bx, bz]] = [PLACES[WAYS[way][0]], PLACES[WAYS[way][1]]];
+  const [dx, dz] = [bx - ax, bz - az];
+  const t = clamp(((at.x - ax) * dx + (at.z - az) * dz) / (dx * dx + dz * dz), 0.0, 1.0);
+  return Math.hypot(ax + dx * t - at.x, az + dz * t - at.z) < 4.0;
+}
+
+function twins(p: Person, q: Person): bool {
+  return p.cast.name !== "" && p.cast.name === q.cast.name;
 }
 
 function angle(a: f64): f64 {
@@ -459,22 +631,26 @@ function shy(p: Person, at: Vec3, speed: Vec3, room: f64): Vec3 {
   return push;
 }
 
-function dome(hex: i64): Geometry {
+/** An umbrella as somebody's fist holds it, and its top. */
+const GRIP = vec3(0.0, 0.0, 0.0);
+const UP = vec3(0.0, 0.90, 0.0);
+
+function dome(hex: i64, peak: Vec3): Geometry {
   const m = new Mould();
-  umbrella(m, PEAK, tint(hex), 0.62);
+  umbrella(m, peak, tint(hex), 0.62);
   return m.geometry();
 }
 
-function pole(): Geometry {
+function pole(grip: Vec3, peak: Vec3): Geometry {
   const m = new Mould();
-  m.tint = grey(0.3);
-  m.tube([HAND - (PEAK - HAND) * 0.12, PEAK + (PEAK - HAND) * 0.07], 0.008, 5, true);
+  m.tint = grey(0.12);
+  m.tube([grip - (peak - grip) * 0.12, peak + (peak - grip) * 0.07], 0.008, 5, true);
   return m.geometry();
 }
 
-function stick(hue: i64): Geometry {
+function stick(hue: i64, grip: Vec3, peak: Vec3): Geometry {
   const m = new Mould();
   m.tint = tint(hue, 0.5);
-  m.tube([HAND - (PEAK - HAND) * 0.12, PEAK], 0.012, 6, true);
+  m.tube([grip - (peak - grip) * 0.12, peak], 0.012, 6, true);
   return m.geometry();
 }
