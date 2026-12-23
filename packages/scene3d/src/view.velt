@@ -1,20 +1,17 @@
 // scene3d (internal): `View`, a world seen by a camera.
 
 import { Bindings, Pipeline, Resource, Sampler, Texture } from "velvet-gpu";
-import { Frustum } from "./bounds";
+import { Frustum, Mat4, ONE, Quat, Vec3, vec3, Vec4, ZERO } from "velvet-math";
 import { Camera } from "./camera";
 import { within } from "./color";
 import { FOG } from "./fog";
 import { COLUMNS, Lamps, ROWS, Sight } from "./lamps";
 import { DrawList } from "./list";
-import { Mat4 } from "./mat4";
-import { Quat } from "./quat";
 import { Memory } from "./memory";
 import { Bound, Seen } from "./seen";
 import { Shadows } from "./shadows";
 import { Sky, SKY } from "./sky";
 import { Uniforms } from "./uniforms";
-import { ONE, vec3, Vec3, Vec4, ZERO } from "./vec3";
 import { World } from "./world";
 
 /** Where the shader's `View` has what (in numbers). */
@@ -23,7 +20,11 @@ const LIGHTS = 36;
 const AHEAD = 40;
 const GRID = 44;
 const AIR = 48;
-const VIEW: i64 = 48 + FOG;
+const TINTS = 56;
+const VIEW: i64 = 56 + 16;
+
+/** Where a `Sky` has its colours, in the order of `parts_at`: zenith, horizon, ground, glow. */
+const TINT: readonly i64[] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 16, 17, 18, 19];
 
 /** Kept from frame to frame: when neither the world nor the camera changed, its list is still right. */
 export class View {
@@ -64,16 +65,16 @@ export class View {
       this.shadows.sent;
   }
 
-  /** Finds out what is seen, and sends what changed. */
-  prepare(target: Texture, memory: Memory, sky: Sky | null): void {
+  /** Finds out what is seen, and sends what changed. `light`: what it is drawn into first, as large or smaller. */
+  prepare(target: Texture, light: Texture, memory: Memory, sky: Sky | null): void {
     const [camera, world] = [this.camera, this.world];
-    const [width, height] = [target.width as f64, target.height as f64];
+    const [width, height] = [light.width as f64, light.height as f64];
     const { position, rotation: turn } = camera.placeIn(world);
     const forward = turn.rotate(vec3(0.0, 0.0, -1.0));
     const endless = camera.height !== null && camera.far === Infinity;
     const end = endless ? this.#reach(position, forward, camera.near) : 0.0;
     const back = turn.inverse();
-    const lens = camera.lens(width / height, end);
+    const lens = camera.lens((target.width as f64) / (target.height as f64), end);
     const toClip = lens * Mat4.compose(back.rotate(-position), back, ONE);
     const d = this.#view.data;
     column(d, 0, toClip.x);
@@ -98,8 +99,12 @@ export class View {
     const changed = this.#view.changed;
     const others = this.#lightVersion !== world.lightVersion;
     const near = perspective ? within(camera.near, 1e-4, 1e6) : within(camera.near, -1e9, 1e9);
-    const [wide, high] = [lens.x.x, lens.y.y];
-    const sight: Sight = { eye: position, turn, wide, high, near, perspective };
+    // (After `changed`: another colour of the sky moves nothing.)
+    const around = world.sky;
+    for (let i = 0; i < 16; i++) {
+      d[TINTS + i] = around === null ? 0.0 : around.data[TINT[i]];
+    }
+    const sight: Sight = { eye: position, turn, wide: lens.x.x, high: lens.y.y, near, perspective };
     if (changed || others) {
       this.#lightVersion = world.lightVersion;
       this.#sort(sight);
@@ -174,8 +179,8 @@ export class View {
     this.#sky.send();
   }
 
-  /** What every surface's shader reads, for the group 0 of `p`. */
-  bindings(p: Pipeline, memory: Memory, split: Texture, smoothly: Sampler): Bindings {
+  /** What every surface's shader reads, for the group 0 of `p`; if it is `bent`, the bones too. */
+  bindings(p: Pipeline, memory: Memory, split: Texture, smoothly: Sampler, bent: bool): Bindings {
     // Each only grows, so no two sets of buffers have one sum.
     const epoch = memory.epoch + this.#seen.epoch + this.#lampsEpoch + this.shadows.epoch;
     const have = this.#bound.get(p, epoch);
@@ -183,7 +188,7 @@ export class View {
       return have;
     }
     const { mirrored, scattered } = memory.surroundings;
-    const made = p.bind(0, [
+    const all: Resource[] = [
       this.#view.buffer,
       memory.objects,
       this.#seen.buffer,
@@ -198,12 +203,12 @@ export class View {
       this.shadows.sunMaps,
       this.shadows.spotMaps,
       this.shadows.nearer,
-    ]);
-    return this.#bound.keep(p, made);
+    ];
+    return this.#bound.keep(p, p.bind(0, bent ? [...all, memory.bones] : all));
   }
 
   /** What `PLAIN_SHADER` reads, for the group 0 of `p`. */
-  plainly(p: Pipeline, memory: Memory): Bindings {
+  plainly(p: Pipeline, memory: Memory, bent: bool): Bindings {
     const have = this.#plainBound.get(p, memory.epoch + this.#seen.epoch);
     if (have !== null) {
       return have;
@@ -214,7 +219,7 @@ export class View {
       this.#seen.buffer,
       memory.materials,
     ];
-    return this.#plainBound.keep(p, p.bind(0, all));
+    return this.#plainBound.keep(p, p.bind(0, bent ? [...all, memory.bones] : all));
   }
 
   behind(p: Pipeline): Bindings {

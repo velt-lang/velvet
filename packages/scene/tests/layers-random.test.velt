@@ -1,0 +1,283 @@
+// scene: random rectangles in random groups, spaces and clips, against a picture made by hand: each group on a
+// copy of what is under it, of which its opacity is then taken. Then all is moved and faded, and compared again.
+// VELVET_SEEDS=2000 for a long run.
+
+import { errorCount } from "velvet-gpu";
+import { rgb, Scene, transform } from "../src/lib";
+import { describe, expect, it } from "velt/test";
+import { Canvas } from "./canvas";
+
+const SIDE: i64 = 48;
+
+class Random {
+  #state: i64;
+
+  constructor(seed: i64) {
+    this.#state = seed;
+  }
+
+  below(n: i64): i64 {
+    this.#state = (this.#state * 1103515245 + 12345) % 2147483648;
+    return (this.#state / 65536) % n;
+  }
+}
+
+/** A part and what is in it. `kind`: 0 a rectangle, 1 a group, 2 a space, 3 a clip, 4 glass. */
+class Part {
+  kind: i64 = 0;
+  x: i64 = 0;
+  y: i64 = 0;
+  w: i64 = 0;
+  h: i64 = 0;
+  color: i64 = 0;
+  alpha: f64 = 1.0;
+  opacity: f64 = 1.0;
+  /** It may be moved and faded later, and its number for that. */
+  moving: bool = false;
+  number: i64 = 0;
+  readonly parts: Part[] = [];
+}
+
+const PARTS: f64[] = [1.0, 0.75, 0.5, 0.25, 0.0];
+
+function change(r: Random, p: Part): void {
+  if (p.kind === 2) {
+    p.x = r.below(30) - 15;
+    p.y = r.below(30) - 15;
+  } else {
+    p.opacity = PARTS[r.below(5)];
+  }
+}
+
+function make(r: Random, depth: i64): Part {
+  const p = new Part();
+  p.kind = depth === 0 ? 0 : r.below(5);
+  [p.x, p.y, p.w, p.h] = [r.below(40), r.below(40), r.below(30) + 1, r.below(30) + 1];
+  p.color = r.below(16777216);
+  p.alpha = r.below(3) === 0 ? 0.5 : 1.0;
+  p.moving = r.below(2) === 0;
+  if (p.kind === 1 || p.kind === 2) {
+    change(r, p);
+  }
+  if (p.kind === 4) {
+    p.opacity = PARTS[r.below(5)];
+  }
+  if (p.kind !== 0) {
+    for (let n = r.below(4) + 1; n > 0; n--) {
+      p.parts.push(make(r, depth - 1));
+    }
+  }
+  return p;
+}
+
+function paint(s: Scene, p: Part): void {
+  const [x, y, w, h] = [p.x as f64, p.y as f64, p.w as f64, p.h as f64];
+  const inside = () => {
+    for (const c of p.parts) {
+      paint(s, c);
+    }
+  };
+  switch (p.kind) {
+    case 1:
+      p.number = s.pushGroup({ opacity: p.opacity, moving: p.moving });
+      inside();
+      s.popGroup();
+      break;
+    case 2:
+      p.number = s.pushSpace(transform(x, y, 0.0, 1.0, 1.0, 0.0, 0.0), { moving: p.moving });
+      inside();
+      s.popSpace();
+      break;
+    case 3:
+      s.pushClip(x, y, w, h);
+      inside();
+      s.popClip();
+      break;
+    case 4: {
+      const behind = { x, y, width: w, height: h, brightness: 0.5 };
+      p.number = s.pushGroup({ opacity: p.opacity, moving: p.moving, behind });
+      inside();
+      s.popGroup();
+      break;
+    }
+    default:
+      s.rect(x, y, w, h, rgb(p.color, p.alpha));
+  }
+}
+
+/** Premultiplied, four numbers a pixel. */
+type Sheet = f64[];
+
+function empty(): Sheet {
+  return new Array<f64>(SIDE * SIDE * 4).fill(0.0);
+}
+
+/** `p` by hand, moved by `dx`, `dy`, inside the edges `l t r b`. */
+function lay(on: Sheet, p: Part, dx: i64, dy: i64, clip: i64[]): void {
+  const [x, y] = [p.x + dx, p.y + dy];
+  const least = (a: i64, b: i64): i64 => (a < b ? a : b);
+  const most = (a: i64, b: i64): i64 => (a > b ? a : b);
+  const box = [
+    most(clip[0], x),
+    most(clip[1], y),
+    least(clip[2], x + p.w),
+    least(clip[3], y + p.h),
+  ];
+  const over = (at: i64, c: f64[], by: f64) => {
+    const a = c[3] * by;
+    for (let k: i64 = 0; k < 4; k++) {
+      on[at + k] = c[k] * by + on[at + k] * (1.0 - a);
+    }
+  };
+  switch (p.kind) {
+    case 0: {
+      const part = (n: i64): f64 => ((p.color >> n) & 255) as f64 / 255.0 * p.alpha;
+      const c = [part(16), part(8), part(0), p.alpha];
+      for (let j = box[1]; j < box[3]; j++) {
+        for (let i = box[0]; i < box[2]; i++) {
+          over((j * SIDE + i) * 4, c, 1.0);
+        }
+      }
+      break;
+    }
+    case 2:
+      for (const c of p.parts) {
+        lay(on, c, x, y, clip);
+      }
+      break;
+    case 3:
+      for (const c of p.parts) {
+        lay(on, c, dx, dy, box);
+      }
+      break;
+    default: {
+      // On a copy, so that its glass shows what is behind it: without glass that is the same as a sheet of its
+      // own.
+      const own = on.slice();
+      if (p.kind === 4) {
+        for (let j = box[1]; j < box[3]; j++) {
+          for (let i = box[0]; i < box[2]; i++) {
+            const at = (j * SIDE + i) * 4;
+            for (let k: i64 = 0; k < 4; k++) {
+              own[at + k] *= k < 3 ? 0.5 : 1.0;
+            }
+          }
+        }
+      }
+      for (const c of p.parts) {
+        lay(own, c, dx, dy, clip);
+      }
+      for (let at: i64 = 0; at < own.length; at += 4) {
+        over(at, [own[at], own[at + 1], own[at + 2], own[at + 3]], p.opacity);
+      }
+    }
+  }
+}
+
+/** The most that a pixel's colour differs. */
+function wrong(pixels: u8[], tree: Part): f64 {
+  const on = empty().map(() => 1.0);
+  lay(on, tree, 0, 0, [0, 0, SIDE, SIDE]);
+  let most = 0.0;
+  for (let i: i64 = 0; i < on.length; i++) {
+    most = Math.max(most, Math.abs(on[i] * 255.0 - (pixels[i] as f64)));
+  }
+  return most;
+}
+
+/** The tree in a line, for a failure. */
+function show(p: Part): string {
+  const kind = ["rect", "group", "space", "clip", "glass"][p.kind];
+  const inside = p.parts.map((c) => show(c)).join(" ");
+  const how = `${p.x},${p.y} ${p.w}x${p.h} ${p.alpha} ${p.opacity}${p.moving ? " moving" : ""}`;
+  return `(${kind} ${how} ${inside})`;
+}
+
+/** `p` without the part whose number, counted from the outside in, is `gone`. */
+function without(p: Part, gone: i64, count: { n: i64 }): Part {
+  const q = new Part();
+  [q.kind, q.x, q.y, q.w, q.h, q.color] = [p.kind, p.x, p.y, p.w, p.h, p.color];
+  [q.alpha, q.opacity, q.moving] = [p.alpha, p.opacity, p.moving];
+  for (const c of p.parts) {
+    count.n += 1;
+    const drop = count.n === gone;
+    const kept = without(c, gone, count);
+    if (!drop) {
+      q.parts.push(kept);
+    }
+  }
+  return q;
+}
+
+/** Takes away what isn't needed for `fails` to be so. */
+function shrink(p: Part, fails: (p: Part) => bool): Part {
+  let best = p;
+  let i: i64 = 1;
+  while (true) {
+    const count = { n: 0 as i64 };
+    const less = without(best, i, count);
+    if (count.n < i) {
+      return best;
+    }
+    if (fails(less)) {
+      best = less;
+    } else {
+      i += 1;
+    }
+  }
+}
+
+function each(p: Part, fn: (p: Part) => void): void {
+  fn(p);
+  for (const c of p.parts) {
+    each(c, fn);
+  }
+}
+
+describe("layers", () => {
+  it("give what a sheet for each group gives, painted or moved there", () => {
+    const seeds = Number(process.env.VELVET_SEEDS ?? "120") as i64;
+    const depth = Number(process.env.VELVET_DEPTH ?? "3") as i64;
+    const canvas = new Canvas(SIDE as i32);
+    let [layers, moved, passes]: i64[] = [0, 0, 0];
+    for (let seed: i64 = 1; seed <= seeds; seed++) {
+      const r = new Random(seed * 7919);
+      const tree = make(r, depth);
+      const first = canvas.frame((s) => paint(s, tree));
+      // Each layer is rounded to a byte, so a few of them add up.
+      const off = wrong(first.pixels, tree);
+      if (off > 5.0) {
+        const less = shrink(tree, (t) => wrong(canvas.frame((s) => paint(s, t)).pixels, t) > 5.0);
+        throw new Error(`seed ${seed}: ${off} ${show(less)}`);
+      }
+      layers += canvas.scene.layers;
+      passes += canvas.renderer.passes;
+      for (let step = 0; step < 2; step++) {
+        each(tree, (p) => {
+          if (p.moving && p.number !== 0 && (p.kind === 1 || p.kind === 2)) {
+            change(r, p);
+            if (p.kind === 1) {
+              canvas.scene.fade(p.number, p.opacity);
+            } else {
+              expect(
+                canvas.scene.turn(
+                  p.number,
+                  transform(p.x as f64, p.y as f64, 0.0, 1.0, 1.0, 0.0, 0.0),
+                ),
+              ).toBe(true);
+            }
+            moved += 1;
+          }
+        });
+        const after = wrong(canvas.again().pixels, tree);
+        expect(after < 5.0 ? "right" : `seed ${seed}, moved ${step}: ${after} ${show(tree)}`).toBe(
+          "right",
+        );
+      }
+    }
+    // It did draw layers, and few more passes than it must.
+    expect(layers * 4 > seeds && moved > seeds).toBe(true);
+    expect(canvas.renderer.canvases < 40).toBe(true);
+    expect(errorCount()).toBe(0);
+  });
+});

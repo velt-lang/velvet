@@ -1,16 +1,14 @@
 // scene3d (internal): `loadGltf` and `parseGltf`, which make a `Model` of a glTF 2.0 file.
 
 import { base64Decode, utf8Decode } from "velt/encoding";
-import { readFileBytes } from "velt/fs";
+import { exists, readFileBytes } from "velt/fs";
 import { Between, Clip, Moves, Track } from "../clip";
 import { Geometry } from "../geometry";
 import { Light } from "../light";
-import { Mat4 } from "../mat4";
+import { Mat4, Quat, Vec3, vec3, Vec4 } from "velvet-math";
 import { Model, ModelNode, ModelPart, ModelSkin } from "../model";
-import { Quat } from "../quat";
-import { vec3, Vec3, Vec4 } from "../vec3";
 import { AnimationDoc, Doc, LightDoc, NodeDoc, PrimitiveDoc } from "./format";
-import { color, Laid, Paints } from "./materials";
+import { at as maybe, color, Images, imagesIn, Laid, Paints } from "./materials";
 import { Beside, Numbers, pick, Piece, whole } from "./numbers";
 
 /** What a file may need to be understood. */
@@ -28,13 +26,14 @@ const JSON_PART: i64 = 0x4e4f534a;
 const BINARY_PART: i64 = 0x004e4942;
 
 /**
- * Reads a `.glb` or `.gltf` file and the files beside it that it names. Throws, saying what is wrong and where,
- * when it can't be read whole. What it has that this engine doesn't show is in `Model.leftOut`.
+ * Reads a `.glb` or `.gltf` file and the files it names, which must be in its folder or below it: a file from
+ * anywhere can't have others read. Throws, saying what is wrong and where, when it can't be read whole. Its images
+ * are decoded on other threads. What it has that this engine doesn't show is in `Model.leftOut`.
  */
 export async function loadGltf(path: string): Promise<Model> {
   const file = [...(await readFileBytes(path))];
   const { doc, own } = open(file);
-  const folder = path.slice(0, path.lastIndexOf("/") + 1);
+  const folder = await folderOf(path);
   const beside: Beside = new Map<string, readonly u8[]>();
   for (const uri of named(doc)) {
     let name = uri;
@@ -43,7 +42,7 @@ export async function loadGltf(path: string): Promise<Model> {
     } catch {
       // Then it is as it stands there.
     }
-    if (name.startsWith("/") || name.includes("://")) {
+    if (!isBelow(name)) {
       throw new Error(`gltf: "${name.slice(0, 100)}" isn't beside the file: only such are read`);
     }
     try {
@@ -52,13 +51,91 @@ export async function loadGltf(path: string): Promise<Model> {
       throw new Error(`gltf: the file names "${name.slice(0, 100)}": ${(e as Error).message}`);
     }
   }
-  return make(doc, own, beside);
+  const numbers = numbersOf(doc, own, beside);
+  const images = new Images(doc, numbers, imagesIn(doc, shownMaterials(doc)));
+  await images.decodeAside();
+  return new Reader(doc, numbers, images).model();
 }
 
-/** Like `loadGltf`, of a file's bytes. `beside`: those of the files it names, by name. */
+/** What is before the file's name in `path`, with the last `/`. */
+async function folderOf(path: string): Promise<string> {
+  const slash = path.lastIndexOf("/");
+  const other = path.lastIndexOf("\\");
+  if (other > slash) {
+    // Between folders in one OS, a letter of a name in others: there is such a folder, or there isn't.
+    const folder = path.slice(0, other + 1);
+    if (await exists(folder)) {
+      return folder;
+    }
+  }
+  return path.slice(0, slash + 1);
+}
+
+/** Names that stand for a device in any folder, for some OS, whatever comes after a point. */
+const DEVICE = /^(con|prn|aux|nul|conin\$|conout\$|com[0-9]|lpt[0-9])[ ]*(\..*)?$/i;
+
+/**
+ * Whether `name`, decoded, is of something in a folder or below it, for every OS: no way up, no way that starts
+ * elsewhere (`/a`, `C:a`, `\\server`, `file:…`), and nothing that a system might take for one of these.
+ */
+function isBelow(name: string): bool {
+  for (let i = 0; i < name.length; i++) {
+    if (name.charCodeAt(i) < 32) {
+      return false;
+    }
+  }
+  if (name.startsWith("/") || name.includes("\\") || name.includes(":")) {
+    return false;
+  }
+  // Points and blanks at the end of a name don't count for some: `.. ` is a way up there.
+  return name.split("/").every((p) => p === "." || (!/^[. ]+$/.test(p) && !DEVICE.test(p)));
+}
+
+/** Like `loadGltf`, of a file's bytes and at once, images too. `beside`: those of the files it names, by name. */
 export function parseGltf(file: readonly u8[], beside: Beside = new Map<string, u8[]>()): Model {
   const { doc, own } = open(file);
-  return make(doc, own, new Map<string, readonly u8[]>(beside));
+  const numbers = numbersOf(doc, own, new Map<string, readonly u8[]>(beside));
+  const images = new Images(doc, numbers, imagesIn(doc, shownMaterials(doc)));
+  return new Reader(doc, numbers, images).model();
+}
+
+/** The nodes that hang on none, of the scene that is shown. */
+function rootsOf(doc: Doc): i64[] {
+  const { scene, scenes, nodes } = doc;
+  if (scenes !== undefined && scenes.length > 0) {
+    return pick(scenes, scene ?? 0, "scene", "scene").nodes ?? [];
+  }
+  const below = new Set<i64>();
+  for (const n of nodes ?? []) {
+    for (const c of n.children ?? []) {
+      below.add(c);
+    }
+  }
+  return (nodes ?? []).map((_, i) => i as i64).filter((i) => !below.has(i));
+}
+
+/** The materials of what the scene shows; what is wrong with it is told when it is made. */
+function shownMaterials(doc: Doc): Set<i64> {
+  const [nodes, meshes, out] = [new Set<i64>(rootsOf(doc)), new Set<i64>(), new Set<i64>()];
+  // (What is added on the way is come by too.)
+  for (const i of nodes) {
+    const n = maybe(doc.nodes, i);
+    for (const c of n?.children ?? []) {
+      nodes.add(c);
+    }
+    const mesh = n?.mesh;
+    if (mesh !== undefined) {
+      meshes.add(mesh);
+    }
+  }
+  for (const i of meshes) {
+    for (const { mode, material } of maybe(doc.meshes, i)?.primitives ?? []) {
+      if (material !== undefined && (mode ?? 4) >= 4) {
+        out.add(material);
+      }
+    }
+  }
+  return out;
 }
 
 /** The files a file names, but not what stands in it as text (`data:`). */
@@ -120,7 +197,8 @@ function open(file: readonly u8[]): { doc: Doc; own: Piece | null } {
   return { doc, own };
 }
 
-function make(doc: Doc, own: Piece | null, beside: Beside): Model {
+/** The numbers of a file, with what stands in it as text (`data:`) read. */
+function numbersOf(doc: Doc, own: Piece | null, beside: Beside): Numbers {
   const inside: string[] = [];
   for (const { uri } of doc.buffers ?? []) {
     inside.push(uri ?? "");
@@ -141,7 +219,7 @@ function make(doc: Doc, own: Piece | null, beside: Beside): Model {
       }
     }
   }
-  return new Reader(doc, new Numbers(doc, own, beside)).model();
+  return new Numbers(doc, own, beside);
 }
 
 class Reader {
@@ -154,11 +232,11 @@ class Reader {
   #meshes: Map<i64, ModelPart[]> = new Map<i64, ModelPart[]>();
   #lights: Map<i64, Light> = new Map<i64, Light>();
 
-  constructor(doc: Doc, numbers: Numbers) {
+  constructor(doc: Doc, numbers: Numbers, images: Images) {
     this.#doc = doc;
     this.#numbers = numbers;
     const leftOut = this.#leftOut;
-    this.#paints = new Paints(doc, numbers, (what: string) => {
+    this.#paints = new Paints(doc, images, (what: string) => {
       leftOut.add(what);
     });
   }
@@ -167,7 +245,7 @@ class Reader {
     // The scene's nodes, those above first; `places`: where each of the file's is in there.
     const docs = this.#doc.nodes ?? [];
     const places = new Array<i64>(docs.length).fill(-1);
-    const order: [i64, i64][] = this.#roots().map((i) => [i, -1] as [i64, i64]);
+    const order: [i64, i64][] = rootsOf(this.#doc).map((i) => [i, -1] as [i64, i64]);
     const nodes: ModelNode[] = [];
     for (let k = 0; k < order.length; k++) {
       const [i, parent] = order[k];
@@ -186,20 +264,6 @@ class Reader {
     return new Model(nodes, clips, skins, [...this.#leftOut]);
   }
 
-  #roots(): i64[] {
-    const { scene, scenes, nodes } = this.#doc;
-    if (scenes !== undefined && scenes.length > 0) {
-      return pick(scenes, scene ?? 0, "scene", "scene").nodes ?? [];
-    }
-    const below = new Set<i64>();
-    for (const n of nodes ?? []) {
-      for (const c of n.children ?? []) {
-        below.add(c);
-      }
-    }
-    return (nodes ?? []).map((_, i) => i as i64).filter((i) => !below.has(i));
-  }
-
   #node(n: NodeDoc, i: i64, parent: i64): ModelNode {
     const at = `nodes[${i}]`;
     let position = triple(n.translation, vec3(0.0, 0.0, 0.0), `${at}.translation`);
@@ -216,8 +280,16 @@ class Reader {
       const placed = matrix(n.matrix, 0).decompose();
       [position, rotation, scale] = [placed.position, placed.rotation, placed.scale];
     }
+    const parts = n.mesh === undefined ? [] : this.#mesh(n.mesh, at);
     if (n.skin !== undefined) {
-      pick(this.#doc.skins, n.skin, at, "skin");
+      const has = pick(this.#doc.skins, n.skin, at, "skin").joints.length as i64;
+      for (const { geometry } of parts) {
+        if (geometry.bones > has) {
+          throw new Error(
+            `gltf: ${at}: its mesh hangs on ${geometry.bones} joints, its skin has ${has}`,
+          );
+        }
+      }
     }
     const light = n.extensions?.KHR_lights_punctual?.light;
     return {
@@ -226,7 +298,7 @@ class Reader {
       position,
       rotation,
       scale,
-      parts: n.mesh === undefined ? [] : this.#mesh(n.mesh, at),
+      parts,
       light: light === undefined ? null : this.#light(light, at),
       skin: n.skin ?? -1,
     };
@@ -272,7 +344,19 @@ class Reader {
   #geometry(p: PrimitiveDoc, mode: i64, laid: Laid, at: string): Geometry {
     const of = (name: string) => p.attributes.get(name);
     const uv = of(`TEXCOORD_${laid.set}`);
-    const all = [of("POSITION"), of("NORMAL"), of("TANGENT"), uv, of("COLOR_0"), p.indices];
+    const [joints, weights] = [of("JOINTS_0"), of("WEIGHTS_0")];
+    const hangs = joints !== undefined && weights !== undefined;
+    const all: (i64 | undefined)[] = [
+      of("POSITION"),
+      of("NORMAL"),
+      of("TANGENT"),
+      uv,
+      of("COLOR_0"),
+    ];
+    all.push(p.indices, hangs ? joints : undefined, hangs ? weights : undefined);
+    if (of("JOINTS_1") !== undefined) {
+      this.#leftOut.add(`${at}: more than four bones a corner`);
+    }
     const key = `${all.map((i) => `${i ?? -1}`).join()} ${mode} ${uv === undefined ? "" : laid.key}`;
     const have = this.#geometries.get(key);
     if (have !== undefined) {
@@ -284,7 +368,7 @@ class Reader {
   }
 
   #build(all: readonly (i64 | undefined)[], mode: i64, laid: Laid, at: string): Geometry {
-    const [position, normal, tangent, uv, tint, corners] = all;
+    const [position, normal, tangent, uv, tint, corners, bones, much] = all;
     if (position === undefined) {
       throw new Error(`gltf: ${at} has no POSITION`);
     }
@@ -304,6 +388,8 @@ class Reader {
       }
       colors = four;
     }
+    const joints = bones === undefined ? undefined : n.wholes(bones, `${at}.JOINTS_0`, "VEC4");
+    const weights = much === undefined ? undefined : n.floats(much, `${at}.WEIGHTS_0`, ["VEC4"]);
     const given =
       corners === undefined
         ? new Array<u32>(count).fill(0).map((_, i) => i as u32)
@@ -314,7 +400,9 @@ class Reader {
         const normals = n.floats(normal, `${at}.NORMAL`, ["VEC3"]);
         const tangents =
           tangent === undefined ? undefined : n.floats(tangent, `${at}.TANGENT`, ["VEC4"]);
-        return new Geometry({ positions, normals, tangents, uvs, colors, indices });
+        return new Geometry({
+          ...{ positions, normals, tangents, uvs, colors, joints, weights, indices },
+        });
       }
       if (indices.length % 3 !== 0) {
         throw new RangeError(`${indices.length} corners don't make triangles`);
@@ -325,12 +413,22 @@ class Reader {
           throw new RangeError(`a triangle has corner ${i} of ${count}`);
         }
       }
+      // Counted before they are made: a few of them may be named again and again.
+      const each =
+        6 +
+        (uvs === undefined ? 0 : 2) +
+        (colors === undefined ? 0 : 4) +
+        (joints === undefined ? 0 : 4) +
+        (weights === undefined ? 0 : 4);
+      n.take((indices.length as i64) * (each as i64), at);
       const flat = spread(positions, indices, 3);
       return new Geometry({
         positions: flat,
         normals: facing(flat),
         uvs: uvs === undefined ? undefined : spread(uvs, indices, 2),
         colors: colors === undefined ? undefined : spread(colors, indices, 4),
+        joints: joints === undefined ? undefined : spread(joints, indices, 4),
+        weights: weights === undefined ? undefined : spread(weights, indices, 4),
       });
     } catch (e) {
       const { message } = e as Error;
@@ -344,6 +442,9 @@ class Reader {
   #skin(i: i64, places: readonly i64[]): ModelSkin {
     const { joints, inverseBindMatrices } = pick(this.#doc.skins, i, "the file", "skin");
     const at = `skins[${i}]`;
+    if (joints.length === 0) {
+      throw new Error(`gltf: ${at} has no joints`);
+    }
     const bones = joints.map((j) => this.#placeOf(j, places, `${at}.joints`));
     if (inverseBindMatrices === undefined) {
       return { joints: bones, inverse: bones.map((_) => Mat4.identity) };
@@ -466,11 +567,11 @@ function triangles(given: u32[], mode: i64): u32[] {
 }
 
 /** The numbers of each corner of each triangle. */
-function spread(values: readonly f32[], indices: readonly u32[], each: i64): f32[] {
+function spread<T>(values: readonly T[], indices: readonly u32[], each: i64): T[] {
   if ((values.length as i64) % each !== 0) {
     return [];
   }
-  const out: f32[] = [];
+  const out: T[] = [];
   for (const i of indices) {
     for (let k: i64 = 0; k < each; k++) {
       const at = (i as i64) * each + k;

@@ -1,0 +1,199 @@
+// game (internal): `Loop`, a game's time: steps of one length, and pictures in between, as many as the
+// display has.
+
+import { Event, Window } from "velvet-platform";
+
+/** So much of a step may be missing for it to count as due: the times of frames are rounded. */
+const NEARLY: f64 = 1e-6;
+
+export type LoopOptions = {
+  /**
+   * Lets `dt` seconds of the game go by: always as many, so that the same input gives the same game. `loop` is
+   * the loop itself, for a step that pauses it: a closure that kept it would keep it for ever.
+   */
+  step: (dt: f64, loop: Loop) => void;
+  /**
+   * Makes a picture. `t` is how far it is from the step before the last (0) to the last (1): draw what moves
+   * in between, as `World.between` of the physics gives it. `seconds` have gone by since the last picture, for
+   * what is no part of the game: a camera that follows the mouse, a lamp that flickers.
+   *
+   * False: there was nothing to draw to (`Surface.acquire` gave null). The game then stands still until
+   * there is again.
+   */
+  draw: (t: f64, seconds: f64) => bool;
+  /** Steps a second. Default: 60. */
+  rate?: f64;
+  /**
+   * How many steps one picture makes up for at most. What a slow machine still owes then is dropped: the game
+   * goes slower, but never stands. Default: 5.
+   */
+  most?: i64;
+};
+
+/**
+ * The time of a game: steps of one length, whatever the display does, and pictures in between.
+ *
+ *     const loop = new Loop({
+ *       step: (dt) => {
+ *         input.step(dt);
+ *         game.step(dt);
+ *       },
+ *       draw: (t, seconds) => game.draw(surface, t, seconds),
+ *     });
+ *     await loop.run(win, (e) => input.feed(e));
+ *
+ * Without a window `frame` does the same by a clock of your own: in a test, or in a loop that you have.
+ */
+export class Loop {
+  /** Seconds a step takes. */
+  readonly dt: f64;
+  /** How fast the game's time goes: 0.2 is slow motion, as smooth as ever. */
+  speed: f64 = 1.0;
+  #step: (dt: f64, loop: Loop) => void;
+  #draw: (t: f64, seconds: f64) => bool;
+  #most: i64;
+  #paused: bool = false;
+  /** The clock at the last frame; null when the time from there to the next one doesn't count. */
+  #last: f64 | null = null;
+  /** Of the game's time, what no step has taken yet. */
+  #due: f64 = 0.0;
+  #steps: i64 = 0;
+  #dropped: f64 = 0.0;
+  #window: Window | null = null;
+
+  constructor(options: LoopOptions) {
+    const [rate, most] = [options.rate ?? 60.0, options.most ?? 5];
+    if (!(rate >= 1.0 && rate <= 10000.0) || most < 1) {
+      throw new RangeError(`Loop: ${rate} steps a second, at most ${most} at once`);
+    }
+    this.dt = 1.0 / rate;
+    this.#step = options.step;
+    this.#draw = options.draw;
+    this.#most = most;
+  }
+
+  /** The game's own time in seconds: that of its steps. */
+  get time(): f64 {
+    return (this.#steps as f64) * this.dt;
+  }
+
+  /** How many steps there were. */
+  get steps(): i64 {
+    return this.#steps;
+  }
+
+  /** Seconds of the game dropped so far, because the machine was too slow. */
+  get dropped(): f64 {
+    return this.#dropped;
+  }
+
+  /** While true there are no steps, and `run` asks for no pictures: the last one stays. */
+  get paused(): bool {
+    return this.#paused;
+  }
+
+  set paused(on: bool) {
+    if (on !== this.#paused) {
+      this.#paused = on;
+      this.#last = null;
+      this.redraw();
+    }
+  }
+
+  /** Has `run` draw once more, also while paused: after a change that no step made. */
+  redraw(): void {
+    const win = this.#window;
+    if (win !== null && win.open) {
+      win.requestFrame();
+    }
+  }
+
+  /**
+   * A frame at `now`, in seconds of any clock (`frame` events have one): the steps that are due, then a
+   * picture. Returns what `draw` did.
+   */
+  frame(now: f64): bool {
+    const last = this.#last;
+    const since = last === null ? 0.0 : Math.max(now - last, 0.0);
+    this.#last = now;
+    if (!this.#paused) {
+      this.#go(since * Math.max(this.speed, 0.0));
+    }
+    const seen = this.#draw(this.#between(), Math.min(since, this.dt * (this.#most as f64)));
+    if (!seen) {
+      // Nobody saw the time go by.
+      this.#last = null;
+    }
+    return seen;
+  }
+
+  #between(): f64 {
+    return Math.min(Math.max(this.#due / this.dt, 0.0), 1.0);
+  }
+
+  #go(seconds: f64): void {
+    this.#due += seconds;
+    // A step may pause the game: it is the last one then.
+    for (let i: i64 = 0; i < this.#most && !this.#paused; i++) {
+      if (this.#due < this.dt - NEARLY) {
+        return;
+      }
+      this.#due -= this.dt;
+      this.#steps += 1;
+      this.#step(this.dt, this);
+    }
+    if (!this.#paused && this.#due >= this.dt) {
+      const left = this.#due % this.dt;
+      this.#dropped += this.#due - left;
+      this.#due = left;
+    }
+  }
+
+  /**
+   * Plays the game in `win` until it closes, or its close button is pressed. `event` gets every event before
+   * the loop does; there a game may pause itself when it loses the keyboard:
+   *
+   *     (e) => {
+   *       input.feed(e);
+   *       loop.paused = loop.paused || (e.kind === "focus" && !e.focused);
+   *     }
+   *
+   * While the game is paused nothing at all is done. Nor while the window can't be seen, but for a look, four
+   * times a second, whether it can again.
+   */
+  async run(win: Window, event: (e: Event) => void = (_) => {}): Promise<void> {
+    this.#window = win;
+    this.redraw();
+    try {
+      for (;;) {
+        const e = await win.next();
+        if (e === null) {
+          return;
+        }
+        event(e);
+        switch (e.kind) {
+          case "close":
+            return;
+          case "frame":
+            this.frame(e.time);
+            if (win.open && !this.#paused) {
+              win.requestFrame();
+            }
+            break;
+          case "resize":
+            // At once and without steps: the OS shows the new size when this event is done.
+            this.#draw(this.#between(), 0.0);
+            break;
+          case "focus":
+            // Its picture may be gone after a while behind others.
+            this.redraw();
+            break;
+          default:
+            break;
+        }
+      }
+    } finally {
+      this.#window = null;
+    }
+  }
+}
