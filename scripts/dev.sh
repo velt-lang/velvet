@@ -17,4 +17,9 @@ if [ -e "$out/failed" ]; then
   for f in "$out"/*; do grep -qE 'error|FAIL|panic|limit:' "$f" 2>/dev/null && { echo "== ${f##*/}"; tail -n "${LINES_SHOWN:-60}" "$f"; }; done
   exit 1
 fi
-grep -h "test result" "$out"/* 2>/dev/null || true
+# What was left out, and why ("skipped (why) test"): it must not count as passed.
+for f in "$out"/*; do
+  result=$(grep "test result" "$f" | tail -1) || continue
+  left=$(sed -n 's/^skipped[ :]*(\([^)]*\)).*/\1/p' "$f" | sort | uniq -c | sed 's/^ *\([0-9]*\) \(.*\)/; \1 LEFT OUT: \2/' | tr -d '\n')
+  echo "${f##*/}: ${result#test result: }$left"
+done
