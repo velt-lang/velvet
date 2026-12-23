@@ -263,6 +263,10 @@ fn look(map: texture_depth_2d_array, at: vec2f, layer: i32, uv: vec2f, depth: f3
 // Each look takes in the pixels around it, over which \`slope\` can't help: a place is looked up from so many
 // pixels off its surface, by as much as that leans.
 const REACH = 1.6;
+// And by so many always: a round shape is made of flat triangles, which lean a little where its smooth way up says
+// that it faces the light, and would throw dark dots on themselves there. (The triangle's own way up, from how its
+// place changes, is wrong where two of them meet in a pixel.) More would take the shadows from low steps far away.
+const LEAST = 0.6;
 
 // What map \`i\` of the sun knows of a place, as the maps have it: added to \`sum\`'s x, and taken from its y, what
 // is still to know. \`out\` and \`lean\`: the surface's, for a pixel of a metre.
@@ -289,7 +293,7 @@ fn sun_reaches(at: vec3f, n: vec3f) -> f32 {
   if (up.z <= 0.0) {
     return 0.0;
   }
-  let out = up * REACH * length(up.xy);
+  let out = up * (REACH * length(up.xy) + LEAST);
   let lean = up.xy / max(up.z, 1e-3);
   // One by one too: this and \`soft\` as loops cost 3.5 ms more than no shadows, like this about one.
   var sum = vec2f(0.0, 1.0);
@@ -309,7 +313,7 @@ fn spot_reaches(number: u32, at: vec3f, n: vec3f, to: vec3f) -> f32 {
   let shadow = &shadows[number - 1u];
   let pixel = (*shadow).parts[0].x * dot((*shadow).w, vec4f(at, 1.0));
   let c = dot(n, to);
-  let p = vec4f(at + n * REACH * pixel * sqrt(max(1.0 - c * c, 0.0)), 1.0);
+  let p = vec4f(at + n * pixel * (REACH * sqrt(max(1.0 - c * c, 0.0)) + LEAST), 1.0);
   let w = dot((*shadow).w, p);
   let q = vec2f(dot((*shadow).x, p), dot((*shadow).y, p)) / w;
   if (w <= 0.0 || max(abs(q.x), abs(q.y)) >= 0.995) {
@@ -483,15 +487,19 @@ fn light_from(m: Material, l: Looks, in: V, v: vec3f, front: bool) -> vec3f {
   let around = (view.tints * textureSampleLevel(scattered, smoothly, n, 0.0)).rgb;
   let back = (view.tints * textureSampleLevel(mirrored, smoothly, reflect(-v, n), roughness * view.levels)).rgb;
   var light = (s.inside * around + s.share * back) * l.open + l.glow;
-  for (var i = 0u; i < u32(view.lights); i++) {
-    light += lit_by(cells[${CELLS + 1}u + i], s, in.at, flat_n);
-  }
+  // First those that reach all, then the cell's. In one loop: \`lit_by\` has all of the shadows' code in it, and
+  // Windows' compiler takes seconds for each place that calls it.
+  let for_all = u32(view.lights);
+  var first = 0u;
+  var count = for_all;
   if (view.lamps == 1.0) {
     let cell = cell_of(in.pos.xy, in.at);
-    let end = cells[cell + 1u];
-    for (var i = cells[cell]; i < end; i++) {
-      light += lit_by(cells[i], s, in.at, flat_n);
-    }
+    first = cells[cell];
+    count += cells[cell + 1u] - first;
+  }
+  for (var i = 0u; i < count; i++) {
+    let number = cells[select(first + i - for_all, ${CELLS + 1}u + i, i < for_all)];
+    light += lit_by(number, s, in.at, flat_n);
   }
   return light;
 }
@@ -515,9 +523,16 @@ const MAPPED = `
 fn looks(m: Material, in: V) -> Looks {
   let mr = textureSample(metal_rough_map, again, in.uv);
   let bump = textureSample(normal_map, again, in.uv).xyz * 2.0 - 1.0;
+  var open = 1.0;
+  var glow = m.glow;
+  if (OPEN_MAP) {
+    open = textureSample(occlusion_map, again, in.uv).r;
+  }
+  if (GLOW_MAP) {
+    glow *= textureSample(glow_map, again, in.uv).rgb;
+  }
   return Looks(m.color * in.color * textureSample(color_map, again, in.uv), m.metal * mr.b, m.roughness * mr.g,
-    textureSample(occlusion_map, again, in.uv).r, m.glow * textureSample(glow_map, again, in.uv).rgb,
-    vec3f(bump.xy * m.bumps, bump.z));
+    open, glow, vec3f(bump.xy * m.bumps, bump.z));
 }
 // A bump's direction in the world. Without tangents they come from how the image lies on the surface. Seen from
 // behind (\`facing\` -1) all of it is turned round, not only \`n\`: a hill is a hollow there.
@@ -552,6 +567,8 @@ export function surfaceShader(look: i64, samples: i32): string {
   const holes = (look & Look.Holes) !== 0;
   const result = holes ? HOLED_RESULT.replace("SAMPLES", `${samples}`) : "return P(done);";
   return SURFACE.replace("MAPS", (look & Look.Maps) !== 0 ? MAPPED : PLAIN)
+    .replace("OPEN_MAP", (look & Look.OpenMap) !== 0 ? "true" : "false")
+    .replace("GLOW_MAP", (look & Look.GlowMap) !== 0 ? "true" : "false")
     .replace("PIXEL", holes ? HOLED : WHOLE)
     .replace("OBJECT", objectOf((look & Look.Bones) !== 0, 14))
     .replace("UNLIT", (look & Look.Unlit) !== 0 ? "true" : "false")
