@@ -4,7 +4,7 @@
 # the machine's $VELVET_SLOTS (3) places, which all worktrees share, in the order they came; the wait
 # doesn't count as time. With VELVET_FIRST=1 it goes before all who wait: for the integrator's full check.
 # A program of the group that takes more than $VELVET_MEMORY (1.5) GB ends it too (exit 125), before the whole machine
-# stands still; a compiler may take 8.
+# stands still; a compiler may take 8. (Not on Windows yet, whose ps tells neither.)
 use strict; use warnings; use Fcntl ':flock'; use POSIX ':sys_wait_h'; use Time::HiRes 'time';
 my $s = shift; my $slot = slot();
 my $pid = fork // die;
@@ -23,7 +23,7 @@ sub too_large {
     my ($group, $kb, $name) = /^\s*(\d+)\s+(\d+)\s+(.*\S)/ or next;
     my $most = $name =~ m{(?:^|/)(?:veltc?|clang|ld|lld|cc)$} ? 8 : $ENV{VELVET_MEMORY} // 1.5;
     next if $group != $pid || $kb < $most * 1048576;
-    printf STDERR "limit: killed at %.1f GB of memory (%s): %s\n", $kb / 1048576, $name, "@ARGV";
+    printf STDERR "limit: killed, too large: %d MB (%s): %s\n", $kb / 1024, $name, "@ARGV";
     kill 'KILL', -$pid; waitpid $pid, 0; exit 125;
   }
 }
