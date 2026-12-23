@@ -94,6 +94,7 @@ void vui_window_close(vui_window *w) {
   w->on->close(w);
   unlink_window(w);
   vui_forget(w);
+  vui_ime_closed(w);
   free(w->parts);
   free(w->title);
   free(w);

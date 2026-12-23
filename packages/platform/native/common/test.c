@@ -1,12 +1,10 @@
 // Tests: input told as the window systems tell it, and what a window is. Nothing here reaches another app.
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "common.h"
 
-void vui_test_key(vui_window *w, int32_t key, const char *text, int32_t down, int32_t mods) {
-  vui_told_key(w, vui_code_of(key), !!down, mods, text);
-}
 // What the tests hold down of the modifiers, in whichever window: Shift, Control, Alt, Super; left, right.
 static int down_now[4][2];
 void vui_test_modifier(vui_window *w, int32_t key, int32_t mods) {
@@ -102,15 +100,67 @@ void vui_test_live_resize(vui_window *w, double width, double height, int32_t st
 }
 const char *vui_test_resize_times(void) { return times; }
 
-// Input methods, not yet (epic E14, task 4).
-void vui_test_ime(vui_window *w, int32_t call, const char *text, int64_t from, int64_t to, int64_t replace_from,
+// In the place of an input method: at a key it makes the calls it was given.
+typedef struct {
+  int32_t what;
+  char *text;
+  vui_span selected, replace, clause;
+} call;
+static struct {
+  int64_t number; // the window's it stands in for
+  call *calls;
+  int n;
+} stand_in;
+// A range that ends before it starts goes on to the text's end.
+static vui_span span_of(int64_t from, int64_t to) { return (vui_span){from, to < from ? INT64_MAX : to}; }
+void vui_test_ime(vui_window *w, int32_t what, const char *text, int64_t from, int64_t to, int64_t replace_from,
                   int64_t replace_to, int64_t clause_from, int64_t clause_to) {
-  (void)w; (void)call; (void)text; (void)from; (void)to;
-  (void)replace_from; (void)replace_to; (void)clause_from; (void)clause_to;
+  if (stand_in.number != w->number) stand_in.n = 0;
+  stand_in.number = w->number;
+  if (what < 0) return;
+  stand_in.calls = realloc(stand_in.calls, sizeof(call) * (size_t)(stand_in.n + 1));
+  char *kept = malloc(strlen(text) + 1);
+  strcpy(kept, text);
+  stand_in.calls[stand_in.n++] = (call){.what = what, .text = kept, .selected = span_of(from, to),
+                                        .replace = span_of(replace_from, replace_to),
+                                        .clause = span_of(clause_from, clause_to)};
 }
-void vui_test_ime_run(vui_window *w) { (void)w; }
+static int answer(vui_window *w) {
+  int given_back = 0;
+  for (int i = 0; i < stand_in.n; i++) {
+    call *c = &stand_in.calls[i];
+    if (c->what == 0) vui_told_mark(w, c->text, c->selected, c->clause, c->replace);
+    else if (c->what == 1) vui_told_insert(w, c->text, c->replace);
+    else if (c->what == 2) vui_told_unmark(w);
+    else given_back = 1;
+    free(c->text);
+  }
+  stand_in.n = 0;
+  return given_back;
+}
+void vui_test_ime_run(vui_window *w) { if (stand_in.number == w->number) answer(w); }
+
 const char *vui_test_ime_state(vui_window *w, int64_t from, int64_t to) {
-  (void)w; (void)from; (void)to;
-  return "not yet";
+  vui_span selected = vui_ime_selected(w), marked = vui_ime_marked(w), got;
+  char *text = vui_ime_text(w, span_of(from, to), &got);
+  size_t n = (size_t)snprintf(words, sizeof words, "selected %lld+%lld marked ", (long long)selected.from,
+                              (long long)(selected.to - selected.from));
+  if (marked.from < 0) n += (size_t)snprintf(words + n, sizeof words - n, "none ");
+  else n += (size_t)snprintf(words + n, sizeof words - n, "%lld+%lld ", (long long)marked.from,
+                             (long long)(marked.to - marked.from));
+  if (text) snprintf(words + n, sizeof words - n, "text \"%s\" at %lld+%lld", text, (long long)got.from,
+                     (long long)(got.to - got.from));
+  else snprintf(words + n, sizeof words - n, "no text");
+  free(text);
+  return words;
 }
-const char *vui_test_ime_rect(vui_window *w) { (void)w; return "not yet"; }
+const char *vui_test_ime_rect(vui_window *w) {
+  snprintf(words, sizeof words, "%g,%g %gx%g", w->caret[0], w->caret[1], w->caret[2], w->caret[3]);
+  return words;
+}
+
+void vui_test_key(vui_window *w, int32_t key, const char *text, int32_t down, int32_t mods) {
+  int32_t code = vui_code_of(key);
+  if (down && vui_ime_on(w) && stand_in.number == w->number) vui_key_through(w, code, 1, mods, answer);
+  else vui_told_key(w, code, !!down, mods, text);
+}
