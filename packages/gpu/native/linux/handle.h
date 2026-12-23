@@ -12,6 +12,7 @@ typedef struct {
   void *display;   // wl_display, or Xlib's Display
   void *surface;   // wl_surface
   uint64_t window; // X11's
+  int32_t shown;   // it is on the screen, so it may be drawn
 } linux_handle;
 
 #endif

@@ -13,6 +13,7 @@ typedef struct {
   void *display;   // wl_display, or Xlib's Display
   void *surface;   // wl_surface
   uint64_t window; // X11's
+  int32_t shown;   // it is on the screen, so it may be drawn
 } vui_handle;
 
 // A window system as the loop needs it.
@@ -24,7 +25,14 @@ typedef struct {
   void (*prepare)(void);
   // After it waited: takes the events in. `ready`: the fd has some.
   void (*read)(int ready);
+  void (*minimise)(vui_window *w);
+  void (*maximise)(vui_window *w, int on);
 } linux_system;
 extern const linux_system vui_wayland, vui_x11;
+
+// bar.c: the mouse over the title bar that the program drew. 1: the event was the bar's, and the program isn't told.
+int vui_bar_pointer(vui_window *w, double x, double y);
+int vui_bar_button(vui_window *w, int32_t button, int down, double x, double y, int32_t clicks);
+void vui_bar_left(vui_window *w);
 
 #endif

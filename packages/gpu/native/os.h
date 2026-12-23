@@ -16,6 +16,8 @@ const char *vgpu_os_why(void);
 WGPUInstanceBackend vgpu_os_backends(void);
 // A surface for a window's handle (the platform package's `vui_window_surface`); NULL: that is no window here.
 WGPUSurface vgpu_os_surface(const vgpu_functions *w, WGPUInstance instance, void *handle);
+// Whether the window is where it can be drawn to now; 0: a frame of it is none, and nothing is asked of wgpu.
+int32_t vgpu_os_visible(void *handle);
 // Whether a window can have one surface only: after a lost device the old one is let go of before the new is made.
 // Where it needn't be it is kept: a surface that has a lost device's frame can end the process as it goes.
 int32_t vgpu_os_one_surface(void);

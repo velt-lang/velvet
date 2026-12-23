@@ -92,6 +92,12 @@ void vui_told_text(vui_window *w, const char *text) {
 void vui_told_key(vui_window *w, int32_t code, int32_t action, int32_t mods, const char *text) {
   if (code < 0 || code >= VUI_KEYS || (!action && !w->keys[code])) return; // told up already
   w->keys[code] = action != 0;
+  // A modifier's own event has it as it is after it; the systems tell that a little later.
+  int32_t key = vui_key_of(code);
+  if (key >= 340 && key <= 347) {
+    int32_t kind = (key - 340) % 4, other = vui_code_of(key < 344 ? key + 4 : key - 4);
+    mods = action || (other >= 0 && w->keys[other]) ? mods | 1 << kind : mods & ~(1 << kind);
+  }
   push_key(w, code, action, mods);
   if (action && !(mods & SHORTCUT)) vui_told_text(w, text); // shortcuts type nothing
   vui_wake(NULL);
