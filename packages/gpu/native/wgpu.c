@@ -1010,6 +1010,7 @@ typedef struct {
   int *idle;       // set when the GPU is done; NULL: not submitted
   vgpu_read *read; // after that
   int32_t count, given;
+  int64_t submit;  // which one it is of
   char name[MOST_TIMED][sizeof next_name];
 } timing;
 static int32_t timing_on;
@@ -1020,6 +1021,7 @@ static timing *now_timed;             // of what is being recorded, or NULL
 static timing *waiting[MOST_WAITING]; // the oldest first
 static int32_t waits;
 static char last_name[sizeof next_name];
+static int64_t submits, last_submit, untimed;
 
 static void on_idle(WGPUQueueWorkDoneStatus status, WGPUStringView message, void *a, void *b) {
   (void)status; (void)message; (void)b;
@@ -1040,9 +1042,13 @@ static void timing_free(timing *t) {
 }
 // On another device all begins anew.
 static void clocks_forget(void) {
+  if (now_timed) untimed += now_timed->count;
   timing_free(now_timed);
   now_timed = NULL;
-  for (int32_t i = 0; i < waits; i++) timing_free(waiting[i]);
+  for (int32_t i = 0; i < waits; i++) {
+    untimed += waiting[i]->count - waiting[i]->given;
+    timing_free(waiting[i]);
+  }
   waits = 0;
   while (spares) w.QuerySetRelease(spare[--spares]);
   if (clocks_out) w.BufferRelease(clocks_out);
@@ -1070,9 +1076,12 @@ static timing *timing_new(void) {
 }
 // What the pass about to begin is given to be timed, or NULL.
 static const WGPUPassTimestampWrites *clocked(WGPUPassTimestampWrites *into, const char *name) {
-  if (!timing_on || lost || waits == MOST_WAITING) return NULL;
-  if (!now_timed && !(now_timed = timing_new())) return NULL;
-  if (now_timed->count == MOST_TIMED) return NULL;
+  if (!timing_on || lost) return NULL;
+  if (waits == MOST_WAITING || (now_timed && now_timed->count == MOST_TIMED) ||
+      (!now_timed && !(now_timed = timing_new()))) {
+    untimed++;
+    return NULL;
+  }
   uint32_t i = (uint32_t)now_timed->count++;
   snprintf(now_timed->name[i], sizeof now_timed->name[i], "%s", name);
   *into = (WGPUPassTimestampWrites){.querySet = now_timed->clocks, .beginningOfPassWriteIndex = i * 2,
@@ -1085,9 +1094,11 @@ static void clocks_sent(int bad) {
   now_timed = NULL;
   if (!t) return;
   if (bad) {
+    untimed += t->count;
     timing_free(t);
     return;
   }
+  t->submit = submits;
   t->idle = idle_later();
   waiting[waits++] = t;
 }
@@ -1131,8 +1142,10 @@ int32_t vgpu_timed(double *into) {
       into[0] = (double)at[t->given * 2] * ms;
       into[1] = (double)at[t->given * 2 + 1] * ms;
       memcpy(last_name, t->name[t->given++], sizeof last_name);
+      last_submit = t->submit;
       return 1;
     }
+    untimed += t->count - t->given; // that couldn't be read
     timing_free(t);
     waits--;
     memmove(waiting, waiting + 1, (size_t)waits * sizeof *waiting);
@@ -1140,6 +1153,10 @@ int32_t vgpu_timed(double *into) {
   return 0;
 }
 const char *vgpu_timed_name(void) { return last_name; }
+int64_t vgpu_timed_submit(void) { return last_submit; }
+int64_t vgpu_submits(void) { return submits; }
+int64_t vgpu_untimed(void) { return untimed; }
+int64_t vgpu_answered(void) { return waits ? waiting[0]->submit - 1 : submits; }
 
 void vgpu_pass_begin_targets(const vgpu_pass_desc *p, const vgpu_pass_target *targets, int32_t count) {
   WGPURenderPassColorAttachment colors[MAX_TARGETS];
@@ -1247,7 +1264,10 @@ int32_t vgpu_submit(void) {
   encoder = NULL;
   // An invalid one must not reach QueueSubmit, which ends the process.
   int bad = caught(&e);
-  if (!bad) w.QueueSubmit(queue, 1, &c);
+  if (!bad) {
+    w.QueueSubmit(queue, 1, &c);
+    submits++;
+  }
   w.CommandBufferRelease(c);
   clocks_sent(bad);
   return bad;

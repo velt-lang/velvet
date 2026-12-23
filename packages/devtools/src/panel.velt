@@ -1,0 +1,193 @@
+// devtools: `Panel`, the figures in words and a graph. It only shows what it is given.
+
+import { component, mix, Style, Theme } from "velvet";
+import { FrameFigures } from "./figures";
+
+/** Where an overlay goes. */
+export type Corner = "topLeft" | "topRight" | "bottomLeft" | "bottomRight";
+
+/** In points. */
+export const WIDTH: f64 = 264.0;
+const PADDING: f64 = 12.0;
+export const BARS: i64 = 120;
+const BAR: f64 = 2.0;
+const HIGH: f64 = 36.0;
+/** The graph's height is so many of the screen's intervals; so many milliseconds where nobody knows that. */
+const INTERVALS: f64 = 3.0;
+const UNKNOWN: f64 = 50.0;
+/** So many intervals after the last one a frame is late. */
+const LATE: f64 = 1.5;
+
+const row: Style = { direction: "row", justify: "between", gap: 8.0, shrink: 0.0 };
+const bars: Style = {
+  direction: "row",
+  align: "end",
+  justify: "end",
+  height: HIGH,
+  width: (BARS as f64) * BAR,
+  shrink: 0.0,
+  clip: true,
+};
+
+function ms(x: f64): string {
+  return x.toFixed(x < 10.0 ? 2 : 1);
+}
+
+function count(n: i64): string {
+  const x = n as f64;
+  return n < 10000 ? `${n}` : n < 1000000 ? `${n / 1000}k` : `${(x / 1e6).toFixed(1)}M`;
+}
+
+function megabytes(n: i64 | null): string {
+  return n === null ? "not known" : `${n / 1048576} MB`;
+}
+
+const Line = component<{ name: string; value: string; color: Theme; strong?: bool }>(
+  ({ props }) => () => (
+    <view style={row}>
+      <text style={{ color: props.strong === true ? props.color.text : props.color.muted }}>
+        {props.name}
+      </text>
+      <text style={{ textWrap: "nowrap" }}>{props.value}</text>
+    </view>
+  ),
+);
+
+export type PanelProps = {
+  figures: FrameFigures;
+  /** `Recorder.graph`: from frame to frame, the newest last; -1 where frames began anew. */
+  graph: f64[];
+  theme: Theme;
+};
+
+export const Panel = component<PanelProps>(
+  ({ props }) => () => {
+    const [f, t] = [props.figures, props.theme];
+    const style: Style = {
+      width: WIDTH,
+      padding: PADDING,
+      gap: 2.0,
+      background: t.surface,
+      borderWidth: 1.0,
+      borderColor: t.line,
+      radius: t.radius,
+      color: t.text,
+      fontSize: 11.0,
+    };
+    const { frame, cpu, gpu, own } = f;
+    const rate = f.fps === null ? f.state === "off" ? "off" : "idle" : `${f.fps.toFixed(0)} fps`;
+    return (
+      <view style={style} role="status" label="Frame statistics">
+        <view style={{ ...row, align: "center" }}>
+          <text style={{ fontSize: 18.0, fontWeight: 600 }}>{rate}</text>
+          <text style={{ color: t.muted }}>
+            {f.hz === null ? "screen not known" : `screen ${f.hz.toFixed(0)} Hz`}
+          </text>
+        </view>
+        <Graph graph={props.graph} interval={f.hz === null ? null : 1000.0 / f.hz} theme={t} />
+        <Line name="ms" value="half   95 %   worst" color={t} />
+        <Line
+          name="Frame"
+          value={frame === null
+            ? "none yet"
+            : `${ms(frame.median)}  ${ms(frame.p95)}  ${ms(frame.worst)}`}
+          color={t}
+          strong
+        />
+        <Line name="  missed" value={`${f.missed} of ${f.missed + f.frames}`} color={t} />
+        <Line
+          name="CPU"
+          value={cpu === null ? "none yet" : `${ms(cpu.median)}  ${ms(cpu.p95)}  ${ms(cpu.worst)}`}
+          color={t}
+          strong
+        />
+        {cpu !== null && <Line name="  app" value={ms(cpu.app)} color={t} />}
+        {cpu !== null && <Line name="  layout" value={ms(cpu.layout)} color={t} />}
+        {cpu !== null && <Line name="  painting" value={ms(cpu.paint)} color={t} />}
+        {cpu !== null && <Line name="  3D" value={ms(cpu.world)} color={t} />}
+        {cpu !== null && <Line name="  handing over" value={ms(cpu.handOver)} color={t} />}
+        {cpu !== null && <Line name="  other" value={ms(cpu.other)} color={t} />}
+        <Line name="GPU" value={gpu === null ? "not known" : ms(gpu.ms)} color={t} strong />
+        {(gpu?.passes ?? []).map((p, i) => (
+          <Line key={i} name={`  ${p.name}`} value={ms(p.ms)} color={t} />
+        ))}
+        {f.draws !== null && (
+          <Line
+            name="Draw calls, objects"
+            value={`${count(f.draws)}, ${count(f.objects ?? 0)}`}
+            color={t}
+          />
+        )}
+        {f.triangles !== null && <Line name="Triangles" value={count(f.triangles)} color={t} />}
+        {(f.waiting ?? 0) > 0 && (
+          <Line name="Shaders not ready" value={count(f.waiting ?? 0)} color={t} />
+        )}
+        <Line name="Memory: GPU" value={megabytes(f.memory.gpu)} color={t} />
+        <Line name="  process" value={megabytes(f.memory.process)} color={t} />
+        <Line name="This display" value={`${ms(own.ms)}, ${own.frames} changes`} color={t} />
+      </view>
+    );
+  },
+);
+
+/** Frames beside each other whose bars look the same. */
+type Bars = { frames: i64; height: f64; late: bool };
+
+/**
+ * The bars, those that look the same as one: the panel is painted in each frame, and frames that keep up are all alike.
+ * `top`: how many milliseconds are as high as the graph.
+ */
+export function barsOf(graph: f64[], interval: f64 | null, top: f64): Bars[] {
+  const all: Bars[] = [];
+  for (const x of graph) {
+    const late = interval !== null && x > interval * LATE;
+    // (In half points: that is a pixel on most screens.)
+    const share = Math.min(x / top, 1.0) * HIGH;
+    const height = x < 0.0 ? 0.0 : Math.max(Math.round(share * 2.0) / 2.0, 0.5);
+    const last = all.at(-1);
+    if (last !== undefined && last.height === height && last.late === late) {
+      last.frames += 1;
+    } else {
+      all.push({ frames: 1, height, late });
+    }
+  }
+  return all;
+}
+
+/** A bar a frame, and a line where the screen's interval is. */
+export const Graph = component<{ graph: f64[]; interval: f64 | null; theme: Theme }>(
+  ({ props }) => () => {
+    const [t, interval] = [props.theme, props.interval];
+    const good = mix(t.surface, t.accent, 0.75);
+    const all = barsOf(props.graph, interval, interval === null ? UNKNOWN : interval * INTERVALS);
+    return (
+      <view style={{ height: HIGH, marginY: 4.0, shrink: 0.0 }}>
+        <view style={bars}>
+          {all.map((b, i) => (
+            <view
+              key={i}
+              style={{
+                width: (b.frames as f64) * BAR,
+                height: b.height,
+                shrink: 0.0,
+                background: b.late ? t.danger : good,
+              }}
+            />
+          ))}
+        </view>
+        {interval !== null && (
+          <view
+            style={{
+              position: "absolute",
+              left: 0.0,
+              right: 0.0,
+              bottom: HIGH / INTERVALS,
+              height: 1.0,
+              background: t.muted,
+            }}
+          />
+        )}
+      </view>
+    );
+  },
+);

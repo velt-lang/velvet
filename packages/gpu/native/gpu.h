@@ -117,6 +117,10 @@ void vgpu_name(const char *name);
 int32_t vgpu_time(int32_t on);
 int32_t vgpu_timed(double *into);
 const char *vgpu_timed_name(void); // of the pass `vgpu_timed` gave last
+int64_t vgpu_timed_submit(void);   // and which submit it was in, as `vgpu_submits` counts them
+int64_t vgpu_submits(void);        // submits so far
+int64_t vgpu_untimed(void);        // passes so far that should have been timed and never will be told of
+int64_t vgpu_answered(void);       // the last submit of which, and of all before it, nothing more will be told
 
 vgpu_buffer *vgpu_buffer_new(uint64_t size, int32_t usage);
 void vgpu_buffer_write(vgpu_buffer *b, uint64_t offset, const void *data, uint64_t size);
