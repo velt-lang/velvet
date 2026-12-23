@@ -40,6 +40,8 @@ double vui_now(void) { return CACurrentMediaTime(); }
 
 // Tests: what they say it is; -1: the user's own setting.
 static int played = -1;
+int32_t vui_main_modifier(void) { return 8; }
+int32_t vui_draws_title_buttons(void) { return 1; }
 int32_t vui_less_motion(void) {
   return played >= 0 ? played : NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
 }
