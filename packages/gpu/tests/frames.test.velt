@@ -1,0 +1,183 @@
+// gpu: a frame of a window's surface, used at the wrong time: it gets an error that names the mistake, or does
+// no harm, and the surface goes on. (What else Velt code does wrong: misuse.test.velt.)
+import { errorCount, hasGpu, Pass, Pipeline, Sampler, submit, Surface, Texture } from "../src/lib";
+import { describe, expect } from "velt/test";
+import { BLACK, next, onSurface, pixel, target, windowsLayer } from "./helpers";
+import { said } from "./mistakes";
+
+const SAMPLES = `
+@group(0) @binding(0) var t: texture_2d<f32>;
+@group(0) @binding(1) var s: sampler;
+@vertex fn vs() -> @builtin(position) vec4f { return vec4f(0.0); }
+@fragment fn fs() -> @location(0) vec4f { return textureSample(t, s, vec2f(0.5)); }`;
+
+/** The test: `wrong` gives an error with `why` in it, and the frame after it is drawn. */
+function refused(name: string, why: string, wrong: () => string): void {
+  onSurface(name, () => {
+    expect(wrong()).toContain(why);
+    expect(next()).toBe("drawn");
+  });
+}
+
+/** The layer of a window nobody sees, sized. */
+function shown(): Surface {
+  const s = new Surface(windowsLayer());
+  s.configure(8, 8);
+  return s;
+}
+
+function frame(s: Surface): Texture {
+  const t = s.acquire();
+  if (t === null) {
+    throw new Error("no frame");
+  }
+  return t;
+}
+
+function clear(t: Texture): void {
+  new Pass({ color: t, clear: BLACK }).end();
+}
+
+/** That a surface goes on: two frames of it, without an error. */
+function goesOn(s: Surface): void {
+  const before = errorCount();
+  for (let i = 0; i < 2; i++) {
+    clear(frame(s));
+    submit();
+    s.present();
+  }
+  expect(errorCount()).toBe(before);
+}
+
+describe("a frame", () => {
+  refused("shown before it is submitted", "submit()", () => {
+    const s = shown();
+    clear(frame(s));
+    const why = said(() => s.present());
+    // It isn't lost: submitted, it shows.
+    submit();
+    s.present();
+    goesOn(s);
+    return why;
+  });
+
+  onSurface("shown while another one waits to be submitted", () => {
+    const [a, b] = [shown(), shown()];
+    clear(frame(a));
+    submit();
+    clear(frame(b));
+    a.present();
+    submit();
+    b.present();
+    goesOn(a);
+    goesOn(b);
+  });
+
+  onSurface("recorded and never submitted, when the surface is sized", () => {
+    const before = errorCount();
+    const s = shown();
+    const t = target();
+    clear(t);
+    clear(frame(s));
+    s.configure(16, 16);
+    submit();
+    // What else was recorded isn't lost with it.
+    expect(hasGpu() ? pixel(t, 0, 0) : "0,0,0,255").toBe("0,0,0,255");
+    goesOn(s);
+    expect(errorCount()).toBe(before);
+    expect(next()).toBe("drawn");
+  });
+
+  refused("with a pass open, when the surface is sized", "the pass has ended", () => {
+    const s = shown();
+    const pass = new Pass({ color: frame(s), clear: BLACK });
+    s.configure(16, 16);
+    const why = said(() => pass.draw(3));
+    pass.end();
+    submit();
+    goesOn(s);
+    return why;
+  });
+
+  onSurface("recorded and never submitted, when the surface is disposed", () => {
+    const before = errorCount();
+    const s = shown();
+    clear(frame(s));
+    s.dispose();
+    submit();
+    expect(errorCount()).toBe(before);
+    expect(next()).toBe("drawn");
+  });
+
+  for (const [end, over] of ends()) {
+    refused(`used after ${end}`, "the frame is over", () => {
+      const s = shown();
+      const f = frame(s);
+      const view = f.view({});
+      over(s);
+      const all = [
+        said(() => f.view({})),
+        said(() => f.read()),
+        said(() => f.write(0, 0, 1, 1, [0, 0, 0, 0])),
+        said(() => Pipeline.render(SAMPLES, {}).bind(0, [f, new Sampler()])),
+        said(() => clear(f)),
+        said(() => clear(view)),
+        said(() => view.view({})),
+      ];
+      expect(all.every((why) => why.includes("the frame is over"))).toBe(true);
+      f.dispose();
+      view.dispose();
+      return all[0];
+    });
+  }
+
+  onSurface("whose view is kept, or drawn through", () => {
+    const before = errorCount();
+    const s = shown();
+    // As one of several targets it is waited for too.
+    const listed = frame(s);
+    new Pass({ targets: [{ texture: listed, clear: BLACK }] }).end();
+    expect(said(() => s.present())).toContain("submit()");
+    submit();
+    const kept = frame(s).view({});
+    clear(kept);
+    submit();
+    s.present();
+    const other = frame(s).view({});
+    kept.dispose();
+    clear(other);
+    s.configure(16, 16);
+    goesOn(s);
+    const last = frame(s).view({});
+    s.dispose();
+    last.dispose();
+    other.dispose();
+    expect(errorCount()).toBe(before);
+    expect(next()).toBe("drawn");
+  });
+
+  refused("of a surface that is disposed", "the surface is disposed", () => {
+    const s = shown();
+    s.dispose();
+    s.dispose();
+    const all = [
+      said(() => s.present()),
+      said(() => s.configure(9, 9)),
+      said(() => s.configure(8, 8)),
+      said(() => {
+        s.acquire();
+      }),
+    ];
+    expect(all.every((why) => why.includes("the surface is disposed"))).toBe(true);
+    return all[0];
+  });
+});
+
+/** The ways a frame ends. */
+function ends(): [string, (s: Surface) => void][] {
+  return [
+    ["it was shown", (s) => s.present()],
+    ["its surface was sized", (s) => s.configure(16, 16)],
+    ["its surface was disposed", (s) => s.dispose()],
+  ];
+}
