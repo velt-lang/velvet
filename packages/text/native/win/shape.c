@@ -161,28 +161,54 @@ static bool shows_nothing(uint32_t c) {
   return c == ZWNJ || c == ZWJ || (c >= 0xFE00 && c <= 0xFE0F) || (c >= 0xE0000 && c <= 0xE0FFF);
 }
 
-// The emoji's face when the grapheme [`from`, `to`) is one that is asked for as a picture, and is there; else -1.
-static int32_t picture_of(const paragraph *p, int32_t from, int32_t to, const vtext_run *run) {
-  uint32_t characters[16];
-  uint16_t glyphs[16];
-  int32_t n = 0;
-  bool asked = false;
-  for (int32_t i = from; i < to; i++) {
-    uint32_t c = vtext_character(p->units, to, i);
-    i += c > 0xFFFF;
-    asked = asked || (c == 0xFE0F && n > 0 && vtext_is_emoji(characters[n - 1]));
-    if (shows_nothing(c)) continue;
-    if (n == 16) return -1;
-    characters[n++] = c;
+// `face` has all of the grapheme [`from`, `to`). An accent that it lacks may be part of a letter that it has: DirectWrite puts
+// the two together itself, but only in a font it is given.
+static bool covers(const paragraph *p, int32_t from, int32_t to, int32_t face) {
+  enum { LONGEST = 32 };
+  uint16_t units[LONGEST], glyphs[LONGEST];
+  uint32_t characters[LONGEST];
+  for (int composed = 0; composed < 2; composed++) {
+    const uint16_t *u = p->units + from;
+    int32_t length = to - from, n = 0;
+    if (length > LONGEST) return false;
+    if (composed) {
+      length = NormalizeString(NormalizationC, (const WCHAR *)u, length, (WCHAR *)units, LONGEST);
+      u = units;
+    }
+    for (int32_t i = 0; i < length; i++) {
+      uint32_t c = vtext_character(u, length, i);
+      i += c > 0xFFFF;
+      if (!shows_nothing(c)) characters[n++] = c;
+    }
+    vtext_glyphs_of(face, characters, n, glyphs);
+    bool all = length > 0;
+    for (int32_t i = 0; i < n; i++) all = all && glyphs[i];
+    if (all) return true;
   }
-  if (!asked) return -1;
-  int32_t face = vtext_find("emoji", 400, 0);
-  if (face == run->face) return -1;
-  vtext_glyphs_of(face, characters, n, glyphs);
-  for (int32_t i = 0; i < n; i++) {
-    if (!glyphs[i]) return -1;
+  return false;
+}
+
+// The face for the grapheme [`from`, `to`), which `own` lacks something of or which says how it wants to be seen: U+FE0F
+// after an emoji asks for the picture, U+FE0E for the plain shape, unless the text is set in the emoji's font. `ASK`: the
+// system is to be asked.
+enum { ASK = -1 };
+static int32_t face_for(const paragraph *p, int32_t from, int32_t to, int32_t own) {
+  uint16_t wants = 0;
+  for (int32_t i = from, before = from; i < to; i++) {
+    bool selects = (p->units[i] & 0xFFFE) == 0xFE0E && i > from;
+    if (selects && vtext_is_emoji(vtext_character(p->units, to, before))) wants = p->units[i];
+    if (p->units[i] < 0xDC00 || p->units[i] > 0xDFFF) before = i;
   }
-  return face;
+  if (wants == 0xFE0F) {
+    int32_t emoji = vtext_find("emoji", 400, 0);
+    if (covers(p, from, to, emoji)) return emoji;
+  }
+  if (wants && !covers(p, from, to, own)) {
+    // The system would answer with the picture, whatever that lacks.
+    int32_t plain = vtext_find("Segoe UI Symbol", 400, 0);
+    if (plain >= 0 && covers(p, from, to, plain)) return plain;
+  }
+  return covers(p, from, to, own) ? own : ASK;
 }
 
 static block block_of(uint32_t c) {
@@ -234,7 +260,7 @@ static int32_t fall_back(vtext_text *t, talk *k, const uint8_t *marks, int32_t a
 static void add_fonts(vtext_text *t, paragraph *p, talk *k, const uint8_t *marks, int32_t from, int32_t to, piece like, const vtext_run *run) {
   uint32_t characters[MOST];
   uint16_t glyphs[MOST];
-  bool lacks[MOST] = {false};  // by the unit a grapheme starts at
+  int32_t faces[MOST];  // by the unit a grapheme starts at
   int32_t n = 0, own = like.face, first = p->count;
   for (int32_t i = from; i < to; i++) {
     characters[n] = vtext_character(p->units, to, i);
@@ -242,10 +268,18 @@ static void add_fonts(vtext_text *t, paragraph *p, talk *k, const uint8_t *marks
   }
   vtext_glyphs_of(own, characters, n, glyphs);
   bool any = false;
-  for (int32_t i = from, start = from, c = 0; i < to; i += characters[c++] > 0xFFFF ? 2 : 1) {
-    if (marks[i] & VTEXT_GRAPHEME) start = i;
-    bool missing = !glyphs[c] && !shows_nothing(characters[c]);
-    if (missing || characters[c] == 0xFE0F) any = lacks[start - from] = true;
+  for (int32_t at = from, end, next = 0; at < to; at = end) {
+    bool plain = true;  // all is there, and nothing special is asked for
+    end = at;
+    do {
+      uint32_t c = characters[next];
+      plain = plain && (c & 0xFFFFFFFE) != 0xFE0E && (glyphs[next] || shows_nothing(c));
+      end += c > 0xFFFF ? 2 : 1;
+      next++;
+    } while (end < to && !(marks[end] & VTEXT_GRAPHEME));
+    faces[at - from] = own;
+    if (!plain) faces[at - from] = face_for(p, at, end, own);
+    any = any || faces[at - from] != own;
   }
   if (!any) {
     like.start = from, like.end = to;
@@ -253,20 +287,15 @@ static void add_fonts(vtext_text *t, paragraph *p, talk *k, const uint8_t *marks
     return;
   }
   for (int32_t at = from, end; at < to; at = end) {
-    bool lacking = lacks[at - from];
-    for (end = at + 1; end < to && (!(marks[end] & VTEXT_GRAPHEME) || lacks[end - from] == lacking);) end++;
-    like.face = own;
+    int32_t face = faces[at - from];
+    for (end = at + 1; end < to && (!(marks[end] & VTEXT_GRAPHEME) || faces[end - from] == face);) end++;
+    like.face = face;
     like.size = run->size;
-    int32_t one = at + 1;
-    while (one < to && !(marks[one] & VTEXT_GRAPHEME)) one++;
-    int32_t picture = lacking ? picture_of(p, at, one, run) : -1;
-    if (picture >= 0) {
-      end = one;
-      like.face = picture;
-    } else if (lacking) {
+    if (face == ASK) {
       fallback found;
       end = fall_back(t, k, marks, at, end, own, &found);
-      if (found.other >= 0) like.face = found.other, like.size = run->size * found.scale;
+      like.face = found.other >= 0 ? found.other : own;
+      if (found.other >= 0) like.size *= found.scale;
     }
     piece *before = p->count > first ? &p->pieces[p->count - 1] : NULL;
     if (before && before->face == like.face && before->size == like.size) {

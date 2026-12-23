@@ -1,4 +1,4 @@
-// What AppKit's commands mean for an editor, the shortcuts it has no command for, and the clipboard.
+// What AppKit's commands mean for an editor, the menu's items for one, and the clipboard.
 #import "mac.h"
 
 #include <string.h>
@@ -88,32 +88,61 @@ int32_t vui_edits_of(SEL selector, int32_t edits[2]) {
   return edit != NOTHING;
 }
 
-// AppKit has these in a menu, not in its bindings, and a program without the menu gets the bare key.
-int32_t vui_shortcut_of(NSEvent *e) {
-  NSEventModifierFlags held = e.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagControl |
-                                                 NSEventModifierFlagOption | NSEventModifierFlagShift);
-  // By what the key types with Command, which is the Latin letter in every keyboard layout.
-  NSString *s = e.characters.lowercaseString;
-  if ([s isEqualToString:@"z"] && held == (NSEventModifierFlagCommand | NSEventModifierFlagShift)) {
-    return VUI_EDIT_REDO;
+NSMenuItem *vui_edit_item(NSMenu *menu, NSEvent *e) {
+  const NSEventModifierFlags all = NSEventModifierFlagCommand | NSEventModifierFlagControl |
+                                   NSEventModifierFlagOption | NSEventModifierFlagShift;
+  for (NSMenuItem *item in menu.itemArray) {
+    if (item.submenu) {
+      NSMenuItem *in = vui_edit_item(item.submenu, e);
+      if (in) {
+        return in;
+      }
+      continue;
+    }
+    // A capital is Shift too. What a key types with Command is the Latin letter in every keyboard layout.
+    NSString *key = item.keyEquivalent, *small = key.lowercaseString;
+    NSEventModifierFlags held =
+        item.keyEquivalentModifierMask | ([key isEqualToString:small] ? 0 : NSEventModifierFlagShift);
+    int32_t edits[2];
+    if (key.length && [small isEqualToString:e.characters.lowercaseString] &&
+        held == (e.modifierFlags & all) && vui_edits_of(item.action, edits)) {
+      return item;
+    }
   }
-  if (held != NSEventModifierFlagCommand || s.length != 1) {
-    return NOTHING;
-  }
-  switch ([s characterAtIndex:0]) {
-    case 'a':
-      return VUI_EDIT_SELECT_ALL;
-    case 'c':
-      return VUI_EDIT_COPY;
-    case 'x':
-      return VUI_EDIT_CUT;
-    case 'v':
-      return VUI_EDIT_PASTE;
-    case 'z':
-      return VUI_EDIT_UNDO;
-  }
-  return NOTHING;
+  return nil;
 }
+
+// The items of the menu Edit (app.m): their shortcuts are the menu's, and the view hears of no key then.
+@implementation VuiView (Edits)
+- (void)act:(SEL)selector {
+  int32_t edits[2];
+  if (!input || !vui_edits_of(selector, edits)) {
+    return;
+  }
+  if (marked) {
+    // It is for the text with what is being composed in it.
+    [self unmarkText];
+    [self.inputContext discardMarkedText];
+  }
+  [self edit:edits[0] into:nil];
+}
+- (void)undo:(id)sender { [self act:_cmd]; }
+- (void)redo:(id)sender { [self act:_cmd]; }
+- (void)cut:(id)sender { [self act:_cmd]; }
+- (void)copy:(id)sender { [self act:_cmd]; }
+- (void)paste:(id)sender { [self act:_cmd]; }
+- (void)selectAll:(id)sender { [self act:_cmd]; }
+- (BOOL)validateMenuItem:(NSMenuItem *)item { return input; }
+// AppKit asks this before the menu, which keeps the key of a grey item to itself. Without a text input Command-C
+// is a key as any other.
+- (BOOL)performKeyEquivalent:(NSEvent *)e {
+  if (!input && vui_edit_item(NSApp.mainMenu, e)) {
+    [self keyDown:e];
+    return YES;
+  }
+  return [super performKeyEquivalent:e];
+}
+@end
 
 // The ghosts' own; nil: the user's is used.
 static NSPasteboard *played;
@@ -137,7 +166,8 @@ void vui_window_ask_clipboard(vui_window *w) {
   @autoreleasepool {
     vui_event e = vui_event_of(w, VUI_CLIPBOARD);
     NSString *s = [board() stringForType:NSPasteboardTypeString];
-    if (s) {
+    // AppKit has read all of it by now and can't be asked before; but each step below makes one more of it.
+    if (s && [s lengthOfBytesUsingEncoding:NSUTF8StringEncoding] <= VUI_PASTE_MOST) {
       s = [s stringByReplacingOccurrencesOfString:@"\r\n" withString:@"\n"];
       s = [s stringByReplacingOccurrencesOfString:@"\r" withString:@"\n"];
       s = [s stringByReplacingOccurrencesOfString:@"\0" withString:@""];

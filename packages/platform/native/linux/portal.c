@@ -2,9 +2,12 @@
 // they want less motion, dark colours, and which colour is theirs. For less motion GNOME and KDE each have a name of
 // their own, beside the common one that is newer.
 #include <dlfcn.h>
+#include <pthread.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "linux.h"
@@ -14,13 +17,14 @@ typedef struct DBusConnection DBusConnection;
 typedef struct DBusMessage DBusMessage;
 typedef struct { void *room[16]; } DBusMessageIter; // the library's has 14 of them or fewer
 #define FUNCTIONS(X) \
+  X(uint32_t, dbus_threads_init_default, (void)) \
   X(DBusConnection *, dbus_bus_get_private, (int bus, void *error)) \
   X(void, dbus_connection_set_exit_on_disconnect, (DBusConnection *, uint32_t)) \
   X(uint32_t, dbus_connection_get_unix_fd, (DBusConnection *, int *fd)) \
   X(uint32_t, dbus_connection_read_write, (DBusConnection *, int milliseconds)) \
   X(DBusMessage *, dbus_connection_pop_message, (DBusConnection *)) \
   X(uint32_t, dbus_connection_send, (DBusConnection *, DBusMessage *, uint32_t *serial)) \
-  X(void, dbus_connection_flush, (DBusConnection *)) \
+  X(uint32_t, dbus_connection_has_messages_to_send, (DBusConnection *)) \
   X(void, dbus_connection_close, (DBusConnection *)) \
   X(void, dbus_connection_unref, (DBusConnection *)) \
   X(void, dbus_bus_add_match, (DBusConnection *, const char *rule, void *error)) \
@@ -125,6 +129,57 @@ static void take_all(int wait) {
   bus = NULL;
 }
 
+// Connecting to a bus has no limit, and this is before the first window: so another thread does it. It shares only this
+// with the first one, which goes on without it after a moment.
+static struct {
+  pthread_mutex_t one;
+  pthread_cond_t done;
+  int over;
+  DBusConnection *bus; // NULL: there is none
+} opened = {.one = PTHREAD_MUTEX_INITIALIZER};
+static int opening; // the thread may still give one
+
+static void *open_bus(void *none) {
+  void *lib = dlopen("libdbus-1.so.3", RTLD_NOW | RTLD_LOCAL);
+  int ok = lib != NULL;
+#define FIND(gives, name, takes) ok = ok && (*(void **)&x_##name = dlsym(lib, #name)) != NULL;
+  FUNCTIONS(FIND)
+  DBusConnection *made = ok && x_dbus_threads_init_default() ? x_dbus_bus_get_private(SESSION, NULL) : NULL;
+  if (made) x_dbus_connection_set_exit_on_disconnect(made, 0); // it would end the program with the bus
+  pthread_mutex_lock(&opened.one);
+  opened.bus = made;
+  opened.over = 1;
+  pthread_cond_signal(&opened.done);
+  pthread_mutex_unlock(&opened.one);
+  vui_wake(NULL); // the loop takes it if nobody waits any more
+  return none;
+}
+// Takes the bus if it is open by now, and asks. Waits for it until then; NULL: not at all.
+static void take_bus(const struct timespec *until) {
+  pthread_mutex_lock(&opened.one);
+  while (until && !opened.over && !pthread_cond_timedwait(&opened.done, &opened.one, until)) {
+  }
+  if (opened.over) {
+    opening = 0;
+    bus = opened.bus;
+  }
+  pthread_mutex_unlock(&opened.one);
+  if (!bus) return;
+  x_dbus_bus_add_match(bus, "type='signal',interface='org.freedesktop.portal.Settings',member='SettingChanged'", NULL);
+  for (int i = 0; i < WISHES; i++) {
+    DBusMessage *m = x_dbus_message_new_method_call("org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop",
+                                                    INTERFACE, "Read");
+    if (!m) continue;
+    x_dbus_message_append_args(m, 's', &wishes[i].space, 's', &wishes[i].key, 0);
+    x_dbus_connection_send(bus, m, &asked[i]);
+    x_dbus_message_unref(m);
+  }
+  // (dbus_connection_flush would wait for a bus that takes nothing for as long as it likes.)
+  double end = vui_now() + 0.1;
+  do x_dbus_connection_read_write(bus, 10);
+  while (x_dbus_connection_has_messages_to_send(bus) && vui_now() < end);
+}
+
 static void ask(void) {
   looked = 1;
   // Without an address libdbus would start a bus of its own.
@@ -134,32 +189,29 @@ static void ask(void) {
     if (!run || strlen(run) > 200) return;
     if (access(strcat(strcpy(socket, run), "/bus"), F_OK)) return;
   }
-  void *lib = dlopen("libdbus-1.so.3", RTLD_NOW | RTLD_LOCAL);
-  int ok = lib != NULL;
-#define FIND(gives, name, takes) ok = ok && (*(void **)&x_##name = dlsym(lib, #name)) != NULL;
-  FUNCTIONS(FIND)
-  bus = ok ? x_dbus_bus_get_private(SESSION, NULL) : NULL;
-  if (!bus) return;
-  x_dbus_connection_set_exit_on_disconnect(bus, 0); // it would end the program with the bus
-  x_dbus_bus_add_match(bus, "type='signal',interface='org.freedesktop.portal.Settings',member='SettingChanged'", NULL);
-  int waits = 0;
-  for (int i = 0; i < WISHES; i++) {
-    DBusMessage *m = x_dbus_message_new_method_call("org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop",
-                                                    INTERFACE, "Read");
-    if (!m) continue;
-    x_dbus_message_append_args(m, 's', &wishes[i].space, 's', &wishes[i].key, 0);
-    x_dbus_connection_send(bus, m, &asked[i]);
-    x_dbus_message_unref(m);
-    waits++;
-  }
-  x_dbus_connection_flush(bus);
   // A moment for the answers, so that the first window is right already. A portal that must be started first is slower:
   // then it is a change like any other.
   double until = vui_now() + 0.1;
-  while (bus && waits && vui_now() < until) {
-    take_all(1 + (int)((until - vui_now()) * 1000));
+  pthread_condattr_t clock;
+  pthread_condattr_init(&clock);
+  pthread_condattr_setclock(&clock, CLOCK_MONOTONIC); // vui_now's
+  pthread_cond_init(&opened.done, &clock);
+  pthread_condattr_destroy(&clock);
+  // The program's signals are not for this thread.
+  sigset_t all, before;
+  sigfillset(&all);
+  pthread_sigmask(SIG_SETMASK, &all, &before);
+  pthread_t thread;
+  opening = !pthread_create(&thread, NULL, open_bus, NULL);
+  pthread_sigmask(SIG_SETMASK, &before, NULL);
+  if (!opening) return;
+  pthread_detach(thread);
+  take_bus(&(struct timespec){.tv_sec = (time_t)until, .tv_nsec = (long)((until - (double)(time_t)until) * 1e9)});
+  if (bus) take_all(0); // what came while it was asked
+  for (int waits = 1; bus && waits && vui_now() < until;) {
     waits = 0;
     for (int i = 0; i < WISHES; i++) waits += asked[i] != 0;
+    if (waits) take_all(1 + (int)((until - vui_now()) * 1000));
   }
 }
 
@@ -179,6 +231,11 @@ int32_t vui_os_accent(void) {
 }
 int vui_portal_fd(void) {
   int fd = -1;
+  if (opening) {
+    take_bus(NULL);
+    // Answers may have come while it was asked: the loop waits for new ones only.
+    if (bus) vui_portal_read();
+  }
   if (bus) x_dbus_connection_get_unix_fd(bus, &fd);
   return fd;
 }

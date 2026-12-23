@@ -17,6 +17,9 @@ struct vtext_text {
   int32_t from, to, asked;
 };
 
+// The face a run of the text asked for, among its attributes: CoreText hands it back with the glyphs.
+static NSString *const FACE = @"VelvetFace";
+
 static CTParagraphStyleRef paragraph_style(bool rtl, double tab) {
   CTWritingDirection direction = rtl ? kCTWritingDirectionRightToLeft : kCTWritingDirectionLeftToRight;
   CFArrayRef stops = (CFArrayRef) @[];
@@ -34,7 +37,8 @@ static NSArray *looks_of(const vtext_source *s) {
   NSString *language = s->language[0] ? [NSString stringWithUTF8String:s->language] : nil;
   for (int32_t i = 0; i < s->run_count * 2; i++) {
     const vtext_run *r = &s->runs[i / 2];
-    NSMutableDictionary *d = [NSMutableDictionary dictionaryWithCapacity:4];
+    NSMutableDictionary *d = [NSMutableDictionary dictionaryWithCapacity:5];
+    d[FACE] = @(r->face);
     d[(id)kCTFontAttributeName] = (id)vtext_font_at(r->face, r->size);
     d[(id)kCTParagraphStyleAttributeName] = (id)styles[i % 2];
     if (r->spacing != 0) d[(id)kCTTrackingAttributeName] = @(r->spacing);
@@ -65,11 +69,30 @@ static NSDictionary *look_at(const vtext_text *t, int32_t at) {
   return t->looks[(NSUInteger)(vtext_run_at(t->source, at) * 2 + vtext_paragraph_at(t->source, at)->rtl)];
 }
 
+// Which font shows an emoji is ours to say (system.h), and CoreText sees it otherwise in two cases. It takes "a" from another
+// font when U+FE0F follows, though none has a picture of it, and it gives up the emoji font at U+FE0E even where a run asked
+// for just that font. Neither sign is anything to it then but a word joiner, which is as long and shows as little.
+static bool is_void(const vtext_source *s, int32_t at) {
+  const uint16_t *u = s->units;
+  static int32_t emoji = -1;
+  if (at == 0 || (u[at] != 0xFE0E && u[at] != 0xFE0F)) return false;
+  const vtext_run *r = &s->runs[vtext_run_at(s, at)];
+  if (emoji < 0) emoji = vtext_find("emoji", 400, 0);
+  bool pair = at > 1 && u[at - 1] >= 0xDC00 && u[at - 1] <= 0xDFFF;
+  CGGlyph glyphs[2] = {0};
+  CTFontRef font = vtext_font_at(u[at] == 0xFE0F ? emoji : r->face, r->size);
+  bool has = CTFontGetGlyphsForCharacters(font, u + at - (pair ? 2 : 1), glyphs, pair ? 2 : 1);
+  return has == (u[at] == 0xFE0E);
+}
+
 static NSMutableAttributedString *text_of(const vtext_text *t, int32_t from, int32_t to) {
   const vtext_source *s = t->source;
   NSString *plain = [NSString stringWithCharacters:s->units + from length:(NSUInteger)(to - from)];
   NSMutableAttributedString *a = [[[NSMutableAttributedString alloc] initWithString:plain] autorelease];
   if (from >= to) return a;
+  for (int32_t at = from; at < to; at++) {
+    if (is_void(s, at)) [a replaceCharactersInRange:NSMakeRange((NSUInteger)(at - from), 1) withString:@"\u2060"];
+  }
   const vtext_paragraph *p = vtext_paragraph_at(s, from);
   int32_t run = vtext_run_at(s, from);
   for (int32_t at = from, end; at < to; at = end) {
@@ -120,13 +143,29 @@ static bool sees(const vtext_text *t, int32_t start, int32_t end) {
          (t->to >= vtext_paragraph_at(t->source, start)->end || end + MARGIN <= t->to);
 }
 
+// The face of the font that shows a run's glyphs.
+static int32_t face_of(CFDictionaryRef look, CTFontRef font) {
+  if (CTFontGetSymbolicTraits(font) & kCTFontTraitColorGlyphs) {
+    // One with colours comes back with a palette chosen, as another font: it is the face asked for all the same.
+    int32_t asked = [((NSDictionary *)look)[FACE] intValue];
+    CGFontRef shows = CTFontCopyGraphicsFont(font, NULL);
+    CGFontRef own = CTFontCopyGraphicsFont(vtext_font_at(asked, CTFontGetSize(font)), NULL);
+    bool same = CFEqual(shows, own);
+    CFRelease(shows);
+    CFRelease(own);
+    if (same) return asked;
+  }
+  return vtext_face_of(font);
+}
+
 // Adds a run's glyphs, of a line that begins at `origin`. The string begins at `from` in the text, and what is at `added` or after isn't in it: that is `like`'s.
 static void add(CTRunRef run, int32_t from, int32_t added, int32_t like, double origin, double *pen,
                 vtext_glyphs *into) {
   int32_t count = (int32_t)CTRunGetGlyphCount(run);
   if (count <= 0) return;
-  CTFontRef font = CFDictionaryGetValue(CTRunGetAttributes(run), kCTFontAttributeName);
-  int32_t face = vtext_face_of(font), flags = CTRunGetStatus(run) & kCTRunStatusRightToLeft ? VTEXT_RTL : 0;
+  CFDictionaryRef look = CTRunGetAttributes(run);
+  CTFontRef font = CFDictionaryGetValue(look, kCTFontAttributeName);
+  int32_t face = face_of(look, font), flags = CTRunGetStatus(run) & kCTRunStatusRightToLeft ? VTEXT_RTL : 0;
   float size = (float)CTFontGetSize(font);
   size_t n = (size_t)count;
   CGGlyph *g = malloc(n * sizeof *g);

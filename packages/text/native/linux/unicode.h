@@ -11,5 +11,7 @@ uint32_t vt_character(const uint16_t *u, int32_t length, int32_t i, int32_t *nex
 void vt_levels(const uint16_t *u, int32_t length, bool rtl, uint8_t *into);
 // It is meant to be seen as an emoji where nothing says otherwise.
 bool vt_is_emoji(uint32_t c);
+// The letters on both sides of `i` are written joined.
+bool vt_joins(const uint16_t *u, int32_t length, int32_t i);
 
 #endif
