@@ -42,7 +42,7 @@ RECT vui_outer(vui_window *w, int width, int height) {
   RECT r = {0, 0, width, height};
   AdjustWindowRectExForDpi(&r, (DWORD)GetWindowLongW(w->hwnd, GWL_STYLE), FALSE,
                            (DWORD)GetWindowLongW(w->hwnd, GWL_EXSTYLE), (UINT)lround(w->scale * 96));
-  if (w->title_bar) {
+  if (w->title_bar == 2) {
     r.top = 0; // see WM_NCCALCSIZE
   }
   return r;
@@ -164,12 +164,8 @@ void vui_window_drag(vui_window *w) {
   PostMessageW(w->hwnd, WM_SYSCOMMAND, SC_MOVE | HTCAPTION, 0);
 }
 
+// Not yet: buttons over the content, which the program would have to draw. Such a window has the ordinary bar.
 double vui_window_title_bar_height(vui_window *w) {
-  if (w->title_bar != 1) {
-    return 0;
-  }
-  UINT dpi = GetDpiForWindow(w->hwnd);
-  return (GetSystemMetricsForDpi(SM_CYCAPTION, dpi) + GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) +
-          GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi)) /
-         w->scale;
+  (void)w;
+  return 0;
 }

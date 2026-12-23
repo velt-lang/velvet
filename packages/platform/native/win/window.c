@@ -57,7 +57,7 @@ static LRESULT CALLBACK proc(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
       ValidateRect(hwnd, NULL); // what the GPU drew stays with the desktop
       return 0;
     case WM_NCCALCSIZE:
-      if (wp && w->title_bar) {
+      if (wp && w->title_bar == 2) {
         // The content goes up to the window's top; the edges at its sides and below stay, to resize it by.
         RECT *r = &((NCCALCSIZE_PARAMS *)lp)->rgrc[0];
         LONG top = r->top;
@@ -71,7 +71,7 @@ static LRESULT CALLBACK proc(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
       }
       break;
     case WM_NCHITTEST:
-      if (w->title_bar && !w->full && !IsZoomed(hwnd)) {
+      if (w->title_bar == 2 && !w->full && !IsZoomed(hwnd)) {
         RECT r;
         GetWindowRect(hwnd, &r);
         if (GET_Y_LPARAM(lp) >= r.top && GET_Y_LPARAM(lp) < r.top + (int)(4 * w->scale)) {

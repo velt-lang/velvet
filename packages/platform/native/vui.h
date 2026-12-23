@@ -153,10 +153,11 @@ void vui_forget(vui_window *w);
 void vui_forget_text(vui_window *w);
 int32_t vui_outdated(vui_event *e);
 
-// Tests: input given to the window as the OS gives it (an NSEvent sent to the window).
-void vui_test_key(vui_window *w, int32_t os_key, const char *text, int32_t down, int32_t mods);
+// Tests: input given to the window as the OS gives it (an NSEvent sent to the window). `key`: as in a VUI_KEY,
+// GLFW's; the event has the OS's code for it.
+void vui_test_key(vui_window *w, int32_t key, const char *text, int32_t down, int32_t mods);
 // A modifier key: `mods` are those down once it changed.
-void vui_test_modifier(vui_window *w, int32_t os_key, int32_t mods);
+void vui_test_modifier(vui_window *w, int32_t key, int32_t mods);
 void vui_test_mouse(vui_window *w, int32_t button, int32_t down, double x, double y);
 // Tests: with modifier keys, as the so many-th click at that place.
 void vui_test_click(vui_window *w, int32_t button, int32_t down, double x, double y, int32_t mods,

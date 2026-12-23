@@ -2,7 +2,6 @@
 // library, so nothing is linked at build time.
 #include "gpu.h"
 
-#include <dlfcn.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -191,7 +190,7 @@ static int32_t device_new(void) {
 // With the functions there: the instance and the first device.
 static int32_t start(void) {
   WGPUInstanceExtras extras = {.chain = {.sType = (WGPUSType)WGPUSType_InstanceExtras},
-                               .backends = WGPUInstanceBackend_Primary};
+                               .backends = vgpu_os_backends()};
   WGPUInstanceDescriptor id = {.nextInChain = &extras.chain};
   instance = w.CreateInstance(&id);
   if (!instance) {
@@ -208,27 +207,22 @@ int32_t vgpu_open_none(void) {
 const char *vgpu_calls(void) { return vgpu_none_calls(); }
 int32_t vgpu_open(const char *library) {
   if (device) return 0;
-  void *lib = NULL;
-  if (library[0]) {
-    lib = dlopen(library, RTLD_NOW | RTLD_LOCAL);
-  } else {
-    for (const char *const *at = vgpu_os_libraries; !lib && *at; at++) lib = dlopen(*at, RTLD_NOW | RTLD_LOCAL);
-  }
+  void *lib = vgpu_os_open(library);
   if (!lib) {
-    fail_text("cannot load wgpu-native", dlerror());
+    fail_text("cannot load wgpu-native", vgpu_os_why());
     return 1;
   }
-#define LOAD(name)                                          \
-  if (!(w.name = (WGPUProc##name)dlsym(lib, "wgpu" #name))) { \
-    fail_text("wgpu-native has no function", "wgpu" #name);   \
-    return 1;                                               \
+#define LOAD(name)                                                     \
+  if (!(w.name = (WGPUProc##name)vgpu_os_find(lib, "wgpu" #name))) { \
+    fail_text("wgpu-native has no function", "wgpu" #name);            \
+    return 1;                                                          \
   }
   FUNCTIONS(LOAD)
 #undef LOAD
   // wgpu.h's own have no type for a pointer to them.
-  *(void **)&w.DevicePoll = dlsym(lib, "wgpuDevicePoll");
-  *(void **)&w.DeviceGetNativeMetalDevice = dlsym(lib, "wgpuDeviceGetNativeMetalDevice");
-  *(void **)&w.QueueGetTimestampPeriod = dlsym(lib, "wgpuQueueGetTimestampPeriod");
+  *(void **)&w.DevicePoll = vgpu_os_find(lib, "wgpuDevicePoll");
+  *(void **)&w.DeviceGetNativeMetalDevice = vgpu_os_find(lib, "wgpuDeviceGetNativeMetalDevice");
+  *(void **)&w.QueueGetTimestampPeriod = vgpu_os_find(lib, "wgpuQueueGetTimestampPeriod");
   if (!w.DevicePoll || !w.DeviceGetNativeMetalDevice || !w.QueueGetTimestampPeriod) {
     fail_text("wgpu-native has no function", "wgpuDevicePoll, …GetNativeMetalDevice or …GetTimestampPeriod");
     return 1;
@@ -928,9 +922,18 @@ int32_t vgpu_surface_configure(vgpu_surface *s, int32_t width, int32_t height, i
     fail_text("no surface of this size", size);
     return 1;
   }
+  char why[256] = "";
+  if (!vgpu_os_presentable(s->handle, why, sizeof why)) {
+    fail_text("nothing can be shown in this window", why);
+    return 1;
+  }
   frame_end(s, current(s));
-  if (s->generation && s->generation != generation) {
+  if (!s->surface || (s->generation && s->generation != generation)) {
     // It still has the lost device, and perhaps a frame of it.
+    if (s->surface && vgpu_os_one_surface()) {
+      w.SurfaceRelease(s->surface);
+      s->surface = NULL;
+    }
     WGPUSurface fresh = surface_of(s->handle);
     if (!fresh) return 1;
     s->surface = fresh;
@@ -985,7 +988,7 @@ void vgpu_surface_present(vgpu_surface *s) {
 }
 void vgpu_surface_free(vgpu_surface *s) {
   frame_end(s, current(s));
-  w.SurfaceRelease(s->surface);
+  if (s->surface) w.SurfaceRelease(s->surface);
   free(s);
 }
 

@@ -2,12 +2,25 @@
 // keeps the thread, and layers of no window for tests.
 #import <Metal/Metal.h>
 #import <QuartzCore/QuartzCore.h>
+#include <dlfcn.h>
 
 #include "../gpu.h"
 #include "../os.h"
 
-const char *const vgpu_os_libraries[] = {"@executable_path/libwgpu_native.dylib",
-                                         "@executable_path/../Frameworks/libwgpu_native.dylib", NULL};
+static const char *const beside[] = {"@executable_path/libwgpu_native.dylib",
+                                     "@executable_path/../Frameworks/libwgpu_native.dylib"};
+void *vgpu_os_open(const char *path) {
+  if (path[0]) return dlopen(path, RTLD_NOW | RTLD_LOCAL);
+  void *lib = NULL;
+  for (size_t i = 0; !lib && i < sizeof beside / sizeof *beside; i++) lib = dlopen(beside[i], RTLD_NOW | RTLD_LOCAL);
+  return lib;
+}
+void *vgpu_os_find(void *library, const char *name) { return dlsym(library, name); }
+const char *vgpu_os_why(void) {
+  const char *why = dlerror();
+  return why ? why : "";
+}
+WGPUInstanceBackend vgpu_os_backends(void) { return WGPUInstanceBackend_Primary; }
 
 WGPUSurface vgpu_os_surface(const vgpu_functions *w, WGPUInstance instance, void *handle) {
   WGPUSurfaceSourceMetalLayer src = {.chain = {.sType = WGPUSType_SurfaceSourceMetalLayer}, .layer = handle};
@@ -16,6 +29,12 @@ WGPUSurface vgpu_os_surface(const vgpu_functions *w, WGPUInstance instance, void
 }
 
 int64_t vgpu_os_memory(void *metal) { return (int64_t)((id<MTLDevice>)metal).currentAllocatedSize; }
+
+int32_t vgpu_os_one_surface(void) { return 0; }
+int32_t vgpu_os_presentable(void *layer, char *why, size_t size) {
+  (void)layer, (void)why, (void)size;
+  return 1;
+}
 
 // wgpu makes asking for a drawable wait for as long as it takes. With all of them stuck (the display asleep,
 // a window just covered) that is for ever; now it gives up after a second, which `vgpu_surface_acquire`

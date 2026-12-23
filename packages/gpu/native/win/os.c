@@ -10,13 +10,12 @@
 
 #include "../gpu.h"
 #include "../os.h"
-#include "dlfcn.h"
 
 enum { ROOM = 32768 }; // the longest path there is
 
 static char why[512];
 
-char *dlerror(void) { return why; }
+const char *vgpu_os_why(void) { return why; }
 static void say_why(DWORD code) {
   wchar_t text[256];
   DWORD n = FormatMessageW(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, NULL, code, 0, text, 256, NULL);
@@ -26,13 +25,9 @@ static void say_why(DWORD code) {
   if (!m) snprintf(why, sizeof why, "error %lu", code);
 }
 
-// Beside the program: `dlopen` below looks there for a bare name.
-const char *const vgpu_os_libraries[] = {"wgpu_native.dll", NULL};
-
-void *dlopen(const char *path, int flags) {
-  (void)flags;
-  static wchar_t given[ROOM], full[ROOM]; // `vgpu_open` is called on one thread
-  if (strpbrk(path, "/\\")) {
+void *vgpu_os_open(const char *path) {
+  static wchar_t given[ROOM], full[ROOM]; // it is called on one thread
+  if (path[0]) {
     // Whole, so that what the library itself needs is looked for beside it.
     if (!MultiByteToWideChar(CP_UTF8, 0, path, -1, given, ROOM) || !GetFullPathNameW(given, ROOM, full, NULL)) {
       say_why(GetLastError());
@@ -41,14 +36,24 @@ void *dlopen(const char *path, int flags) {
   } else {
     DWORD n = GetModuleFileNameW(NULL, full, ROOM);
     while (n && full[n - 1] != L'\\') n--;
-    if (n + 20 > ROOM) return NULL;
+    if (n + 20 > ROOM) {
+      say_why(ERROR_FILENAME_EXCED_RANGE);
+      return NULL;
+    }
     wcscpy(full + n, L"wgpu_native.dll");
   }
   HMODULE lib = LoadLibraryExW(full, NULL, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
   if (!lib) say_why(GetLastError());
   return lib;
 }
-void *dlsym(void *library, const char *name) { return (void *)GetProcAddress(library, name); }
+void *vgpu_os_find(void *library, const char *name) {
+  void *f = (void *)GetProcAddress(library, name);
+  if (!f) say_why(GetLastError());
+  return f;
+}
+
+// Not Vulkan too: which one ran would depend on the driver.
+WGPUInstanceBackend vgpu_os_backends(void) { return WGPUInstanceBackend_DX12; }
 
 WGPUSurface vgpu_os_surface(const vgpu_functions *w, WGPUInstance instance, void *handle) {
   if (!IsWindow(handle)) return NULL;
@@ -56,6 +61,22 @@ WGPUSurface vgpu_os_surface(const vgpu_functions *w, WGPUInstance instance, void
                                       .hinstance = GetModuleHandleW(NULL), .hwnd = handle};
   WGPUSurfaceDescriptor d = {.nextInChain = &src.chain};
   return w->InstanceCreateSurface(instance, &d);
+}
+// A window has one swap chain at most. Untried: letting go of a surface that still has a lost device's frame.
+int32_t vgpu_os_one_surface(void) { return 1; }
+// DXGI refuses every swap chain where nothing is ever shown, as in a service (DXGI_ERROR_NOT_CURRENTLY_AVAILABLE).
+int32_t vgpu_os_presentable(void *handle, char *reason, size_t size) {
+  USEROBJECTFLAGS station = {0};
+  if (!IsWindow(handle)) {
+    snprintf(reason, size, "the window is gone");
+    return 0;
+  }
+  if (GetUserObjectInformationW(GetProcessWindowStation(), UOI_FLAGS, &station, sizeof station, NULL) &&
+      !(station.dwFlags & WSF_VISIBLE)) {
+    snprintf(reason, size, "this program runs where nothing is shown: nobody is logged on there");
+    return 0;
+  }
+  return 1;
 }
 // Nothing to do: wgpu itself waits at most a second for a swap chain.
 void vgpu_os_configured(void *handle) { (void)handle; }
