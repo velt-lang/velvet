@@ -7,7 +7,6 @@
 
 static vui_window *keyed;
 static int menus;
-enum { SHORTCUT = 2 + 4 + 8 }; // Control, Alt, Super: with one of them a key types nothing
 vui_window *vui_keyed(void) { return keyed; }
 void vui_input_begin(void) { menus = 0; }
 
@@ -78,6 +77,11 @@ void vui_input_closed(vui_window *w) {
 
 // Control characters are left out.
 void vui_told_text(vui_window *w, const char *text) {
+  if (text && vui_ime_on(w)) {
+    // In one piece, as an input method's.
+    if ((uint8_t)text[0] >= 0x20 && text[0] != 0x7F) vui_told_insert(w, text, (vui_span){-1, -1});
+    return;
+  }
   for (const uint8_t *s = (const uint8_t *)text; s && *s;) {
     int more = *s < 0x80 ? 0 : *s < 0xE0 ? 1 : *s < 0xF0 ? 2 : 3;
     int32_t c = more ? *s & (0x3F >> more) : *s;
@@ -99,7 +103,7 @@ void vui_told_key(vui_window *w, int32_t code, int32_t action, int32_t mods, con
     mods = action || (other >= 0 && w->keys[other]) ? mods | 1 << kind : mods & ~(1 << kind);
   }
   push_key(w, code, action, mods);
-  if (action && !(mods & SHORTCUT)) vui_told_text(w, text); // shortcuts type nothing
+  if (action && !(mods & VUI_SHORTCUT)) vui_told_text(w, text); // shortcuts type nothing
   vui_wake(NULL);
 }
 

@@ -15,6 +15,7 @@
 
 #include "libs.h"
 #include "linux.h"
+#include "x11.h"
 
 // Its libraries are opened at run time, as libs.h does it.
 #define X_FUNCTIONS(X) \
@@ -49,6 +50,7 @@ static int load(void) {
 typedef struct {
   vui_handle handle;
   Window window;
+  struct vui_x11_text text;
   Cursor cursor;
   int mapped, wants_keyboard, placed;
   int turning; // 1 + the full screen that is so, and told once its size has come
@@ -57,6 +59,7 @@ typedef struct {
   double back_x, back_y, back_wide, back_high; // without a window manager: before full screen
 } land;
 static land *of(vui_window *w) { return w->own; }
+struct vui_x11_text *vui_x11_text_of(vui_window *w) { return w->on == &vui_x11.windows ? &of(w)->text : NULL; }
 
 static Display *display;
 static Window root;
@@ -141,6 +144,7 @@ static int start(void) {
   if (x_XISelectEvents && x_XIQueryVersion && x_XQueryExtension(display, "XInputExtension", &raw_events, &event, &error) &&
       x_XIQueryVersion(display, &major, &minor) != Success) raw_events = 0;
   if (!x_XISelectEvents || !x_XIQueryVersion) raw_events = 0;
+  vui_x11_text_start(display, scale);
   return 1;
 }
 
@@ -150,7 +154,7 @@ static int32_t mods_of(unsigned state) {
   return (state & ShiftMask ? 1 : 0) | (state & ControlMask ? 2 : 0) | (state & Mod1Mask ? 4 : 0) |
          (state & Mod4Mask ? 8 : 0) | (state & LockMask ? 16 : 0) | (state & Mod2Mask ? 32 : 0);
 }
-static void utf8(uint32_t c, char *into) {
+void vui_utf8(uint32_t c, char *into) {
   int n = 0;
   if (c < 0x80) into[n++] = (char)c;
   else if (c < 0x800) into[n++] = (char)(0xC0 | c >> 6);
@@ -161,13 +165,14 @@ static void utf8(uint32_t c, char *into) {
 }
 static void on_key(vui_window *w, XKeyEvent *e) {
   int32_t code = (int32_t)e->keycode - 8; // evdev's, as every X server today has it
-  char text[8] = "", latin[8];
-  int on = e->type == KeyPress;
-  if (on) {
+  char text[256] = "", latin[8];
+  int on = e->type == KeyPress, typed = vui_x11_text_typed(w, e, text, sizeof text);
+  if (typed == 2) return;
+  if (on && !typed) {
     KeySym sym = 0;
     x_XLookupString(e, latin, sizeof latin, &sym, NULL);
     uint32_t c = vui_xkb_keysym_to_utf32 ? vui_xkb_keysym_to_utf32((xkb_keysym_t)sym) : sym < 0x100 ? (uint32_t)sym : 0;
-    if (c) utf8(c, text);
+    if (c) vui_utf8(c, text);
   }
   int again = on && code >= 0 && code < VUI_KEYS && w->keys[code];
   vui_told_key(w, code, on ? (again ? 2 : 1) : 0, mods_of(e->state), text);
@@ -304,6 +309,7 @@ static void on_event(XEvent *e) {
       // A grab of the keyboard (a shortcut of the desktop's) takes it for a moment only.
       if (e->xfocus.mode == NotifyGrab || e->xfocus.mode == NotifyUngrab || e->xfocus.detail == NotifyPointer) break;
       vui_told_keyboard(w, e->type == FocusIn);
+      vui_x11_text_focus(w, e->type == FocusIn);
       break;
     case MapNotify:
       of(w)->mapped = 1;
@@ -343,8 +349,9 @@ static void prepare(void) {
   while (x_XPending(display)) { // sends what waits, too
     XEvent e;
     x_XNextEvent(display, &e);
-    on_event(&e);
+    if (!vui_x11_text_takes(&e, window_of(e.xany.window))) on_event(&e);
   }
+  vui_x11_text_tell();
 }
 static void take(int ready) { if (ready) prepare(); }
 
@@ -388,7 +395,7 @@ static int open(vui_window *w) {
                                 CopyFromParent, CWEventMask | CWBitGravity, &a);
   if (!made) return 0;
   land *l = w->own = calloc(1, sizeof *l);
-  l->window = made;
+  l->window = l->text.window = made;
   l->placed = placed;
   l->wide = wide;
   l->high = high;
@@ -404,6 +411,7 @@ static int open(vui_window *w) {
 }
 static void close_window(vui_window *w) {
   vui_bar_left(w);
+  vui_x11_text_closed(w);
   if (of(w)->cursor) x_XFreeCursor(display, of(w)->cursor);
   x_XDestroyWindow(display, of(w)->window);
   x_XFlush(display);
@@ -524,5 +532,6 @@ static void frame(vui_window *w) { if (of(w)->mapped) vui_after(INTERVAL - fmod(
 const linux_system vui_x11 = {
     .windows = {.open = open, .close = close_window, .show = show, .focus = take_keyboard, .title = title, .size = size,
                 .limits = limits, .place = place, .full = full, .drag = drag, .cursor = cursor, .frame = frame,
-                .lock = lock, .surface = surface, .has_bar = has_bar, .parts = parts},
+                .lock = lock, .surface = surface, .has_bar = has_bar, .parts = parts,
+                .text = vui_x11_text},
     .start = start, .fd = file, .prepare = prepare, .read = take, .minimise = minimise, .maximise = maximise};
