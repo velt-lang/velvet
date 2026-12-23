@@ -22,11 +22,11 @@ wanted() {
   [ "$passed" = "$n" ] || { echo "FAIL $dir $*: $passed of $n passed"; bad=1; }
 }
 wanted 10 packages/gpu tests/frames.test.velt
-wanted 3 packages/gpu tests/loss.test.velt --filter 'surfaces > '
+wanted 5 packages/gpu tests/loss.test.velt --filter 'surfaces > '
 wanted 1 packages/gpu tests/loss.test.velt --filter 'never wait for a frame'
 wanted 1 apps/hello tests/hello.test.velt
 if [ $bad = 0 ]; then
-  [ $untold = 0 ] && echo "ok   all 15 tests that draw into a window's surface" ||
-    echo "ok   14 tests that draw into a window's surface; 1 can't be told here: never wait for a frame for ever"
+  [ $untold = 0 ] && echo "ok   all 17 tests that draw into a window's surface" ||
+    echo "ok   16 tests that draw into a window's surface; 1 can't be told here: never wait for a frame for ever"
 fi
 exit $bad
