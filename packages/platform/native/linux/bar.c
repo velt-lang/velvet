@@ -68,7 +68,7 @@ static int pressed(vui_window *w, int32_t who, int32_t button, int down, double 
     say(w, at, 0);
     if (at != held) return 1;
     if (at == VUI_BUTTON_CLOSE) vui_told_close(w);
-    if (at == VUI_BUTTON_MINIMISE) of(w)->minimise(w);
+    if (at == VUI_BUTTON_MINIMISE) w->on->minimise(w);
     if (at == VUI_BUTTON_MAXIMISE) of(w)->maximise(w, !w->maximised);
     return 1;
   }

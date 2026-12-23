@@ -90,7 +90,9 @@ export class PoseLayer {
   show(pose: Pose, t: f64): void {}
 }
 
-animator.add(new LookAt(head, () => player.position));
+const looks = animator.add(new LookAt([neck, head]));
+// In each step:
+looks.at = player.position;
 ```
 
 - The order of layers has a meaning: what comes before a ragdoll is what its muscles want, what comes after it changes the
