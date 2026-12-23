@@ -1,10 +1,11 @@
-#!/bin/bash
+#!/usr/bin/env bash
 # scripts/clean-commits.sh <branch> [<base>]: before a merge, takes out of a branch's own commits what doesn't
 # belong in this repository: lines that name a tool as co-author or link to its sessions, and a tool as author. Trees,
 # dates and the shape of the history stay; commits of <base> (origin/main) and older aren't touched. It moves the
 # local branch only, and prints how to push it. Says what it would do with DRY=1. With `all` as <base> it goes
 # back to the first commit; two branches cleaned that way still share the commits they shared.
 set -euo pipefail
+[ "${BASH_VERSINFO[0]}" -ge 4 ] || { echo "clean-commits: needs bash 4 or later (macOS has 3.2)" >&2; exit 1; }
 branch=${1:?usage: scripts/clean-commits.sh <branch> [<base>]}
 base=${2:-origin/main}
 if [ "$base" = all ]; then range=(); else range=(--not "$base"); fi
