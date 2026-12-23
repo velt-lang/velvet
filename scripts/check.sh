@@ -10,8 +10,12 @@ format() { velt fmt packages apps --check; }
 # Apple's headers and frameworks belong in native/mac folders and package manifests only.
 apple() { ! grep -rnE '#import|<(Cocoa|Metal|CoreText|QuartzCore)/|objc_msgSend' packages apps \
   --include='*.velt' --include='*.c' --include='*.h' --include='*.m' --exclude-dir=mac --exclude-dir=target; }
+# So do Windows' in native/win folders.
+windows() { ! grep -rniE '#include +<(windows|windowsx|winuser|dwrite|d3d1[12]|dxgi[0-9_]*|dwmapi|imm|mmdeviceapi|wincodec|xinput)\.h>' \
+  packages apps --include='*.velt' --include='*.c' --include='*.h' --exclude-dir=win --exclude-dir=target; }
 step format format
-step "OS code in its place" apple
+step "macOS code in its place" apple
+step "Windows code in its place" windows
 step tests scripts/dev.sh test
 step builds scripts/dev.sh build hello bench
 [ "${1:-}" = --full ] && step mutations scripts/mutate.sh
