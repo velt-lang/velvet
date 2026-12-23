@@ -22,7 +22,7 @@ How the work is split. Contracts: `docs/contracts/README.md`. Rules for agents: 
 | E14 | Linux | `native/linux` folders, `parked/linux` | E3, a Linux machine | 4 |
 | E15 | Packaging | `scripts/package` | E12 | 4 |
 
-The user's goal (2026-12-22): the best GUI framework for Velt, for UIs and 3D games, with best-class
+The goal (2026-12-22): the best GUI framework for Velt, for UIs and 3D games, with best-class
 performance; waves follow each other without a stop until there are powerful demos of both.
 
 Milestones: **M1** (wave 1) real text, layout and input in one window. **M2** (wave 2) the showcase with a

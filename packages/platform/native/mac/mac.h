@@ -117,5 +117,6 @@ void vui_pads_silent(void);
 void vui_pads_stop(void);
 int32_t vui_mods(NSEventModifierFlags flags);
 int32_t vui_key_of(unsigned short code);
+unsigned short vui_code_of(int32_t key); // the first that gives it; 0xFFFF: none
 
 #endif
