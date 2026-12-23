@@ -41,6 +41,7 @@ All of it, in order of weight and with what is no gap, is in the tracking issue 
 | On Linux a debug build loses the system `links` of a C library built from `sources`: the program doesn't start ("undefined symbol"). | `native/linux` opens Wayland's and X11's libraries with `dlopen`, which it wants anyway. | velt #5712 |
 | A task that touches a module's state, a constant list among it, holds one lock for the whole program until its next `await` (Velt's `semantics.md`, "Module state"). Long work on another thread then stops the window's. | Such work touches plain numbers only at a module's top level (media's `png.velt`). | velt #1487 |
 | A package can't ship a prebuilt library. | wgpu is opened with `dlopen`. | velt #2473 |
+| A closure turned into `any` that changes what it captured is refused ("closure modifies captured") as soon as a promise anywhere in the program brings a value from another thread in which there may be an `any`: an `Error` has one, its `cause`. | What such a promise gives is plain data: scene3d decodes images into `Decoded \| string`, not `Error` (`gltf/materials.velt`). | not yet |
 
 **Wrong memory in safe code, velt #5596** (a regression, to be fixed before 0.7.0): a closure whose result is a
 union, converted to one with a wider union, loses what it captured. A debug build crashes when it is called; a
