@@ -1,0 +1,223 @@
+// core (internal): elements of other packages: how one takes part in paint, layout and events. What a
+// package has to do for its tags is in docs/contracts/README.md, "Elements of other packages".
+
+import { NONE } from "velvet-layout";
+import { Corners, Scene } from "velvet-scene";
+import { elements, Place } from "./element";
+import { Fn } from "./event";
+import { AttrValue, Child, Element, jsx } from "./jsx-runtime";
+import { Layer } from "./layer";
+import { nodes } from "./node";
+import { Ref, UiElement } from "./ref";
+import { Style } from "./style";
+
+/** Where an element is painted, in points. */
+export type Painting = {
+  readonly scene: Scene;
+  readonly x: f64;
+  readonly y: f64;
+  readonly width: f64;
+  readonly height: f64;
+  /** Pixels a point. */
+  readonly scale: f64;
+  /** Its style's round corners. */
+  readonly radius: f64 | Corners | undefined;
+};
+
+/**
+ * What one element of another package does. Core makes it with the element and calls it from then on; it
+ * keeps the element's `place`, never the other way round, and what it needs of the custom elements around it.
+ */
+export class Custom {
+  readonly place: Place;
+  /** (The stage's own.) The painting that came by it last, and when it was ticked. */
+  painting: i64 = -1;
+  ticked: f64 = -1.0;
+
+  constructor(place: Place) {
+    this.place = place;
+  }
+
+  /**
+   * An attribute is another now; `undefined`: the tag has it no more. False: it is none of its own, and core
+   * takes it, as for a `<view>`.
+   */
+  set(name: string, value: any): bool {
+    return false;
+  }
+
+  /** After the attributes of a render that changed some, the first too. */
+  applied(): void {}
+
+  /** What it shows isn't what it painted or drew last. Asked after everything that happens: be quick. */
+  changed(): bool {
+    return false;
+  }
+
+  /** Paints it, over its style's background and under its children. Only when it can be seen. */
+  paint(on: Painting): void {}
+
+  /**
+   * It `changed` and nothing else did: brings what is painted up to date where it is (a texture given to
+   * `Scene.layer`). False: it has to be painted, and all else with it.
+   */
+  redraw(): bool {
+    return false;
+  }
+
+  /** It moves by itself: `tick` it before each frame, as long as it can be seen. */
+  ticks(): bool {
+    return false;
+  }
+
+  /** `now` and how long since the last time, in seconds; 0 when it wasn't seen before this. */
+  tick(now: f64, passed: f64): void {}
+
+  /** Which element is at a place in its box: itself, or one of its custom elements without a box. */
+  hit(x: f64, y: f64): i32 {
+    return this.place.id;
+  }
+
+  /** The element ended. Those in it end after it. */
+  end(): void {}
+
+  /** Gives core an attribute of its own for this element, as if it stood on the tag: a handler that it wraps. */
+  attribute(name: string, value: AttrValue): void {
+    elements.setAttribute(this.place.id, name, value);
+  }
+
+  /** A place in the window (an event's), counted from this element's top left corner, as it is shown now. */
+  within(x: f64, y: f64): [f64, f64] {
+    return elements.within(this.place.id, x, y);
+  }
+}
+
+/** One tag of another package. */
+export class Tag {
+  readonly type: i32;
+  readonly name: string;
+  /** It is laid out, painted and hit as a `<view>` is. Without a box it is there for what it is in. */
+  readonly box: bool;
+  readonly make: (place: Place) => Custom;
+
+  constructor(name: string, make: (place: Place) => Custom, options: { box?: bool } = {}) {
+    if (named.has(name)) {
+      throw new Error(`core: there is a <${name}> already`);
+    }
+    named.set(name, this);
+    this.name = name;
+    this.make = make;
+    this.box = options.box ?? true;
+    this.type = LAST - (tags.length as i32);
+    tags.push(this);
+  }
+}
+
+/** Nodes of such tags have a type from here down. */
+const LAST: i32 = -2;
+const tags: Tag[] = [];
+const named: Map<string, Tag> = new Map<string, Tag>();
+
+export function isCustom(type: i32): bool {
+  return type <= LAST;
+}
+
+export function tagOf(type: i32): Tag {
+  return tags[LAST - type];
+}
+
+/** An attribute only the tag's own package understands. */
+export class Given {
+  readonly value: any;
+
+  constructor(value: any) {
+    this.value = value;
+  }
+}
+
+/** Core's own tags. */
+const OWN = ["view", "text", "input", "textarea"];
+
+/**
+ * The `jsx` of a runtime that has tags of other packages beside core's. It knows those whose package the program
+ * has imported: so a runtime can have the types of many, and a program carries only what it uses.
+ */
+export function jsxWithTags(
+  tag: string,
+  names: string[],
+  values: any[],
+  children: Child[],
+  key: string | null,
+): Element {
+  if (OWN.includes(tag)) {
+    return jsx(tag, names, plainValues(values), children, key);
+  }
+  const own = named.get(tag);
+  if (own === undefined) {
+    throw new Error(`core: <${tag}> isn't there: import the package that has it`);
+  }
+  return customElement(own, names, values, children, key);
+}
+
+/** What a tag of another package gives. */
+export function customElement(
+  tag: Tag,
+  names: string[],
+  values: any[],
+  children: Child[],
+  key: string | null,
+): Element {
+  const all: AttrValue[] = [];
+  for (let i: i64 = 0; i < names.length; i++) {
+    // (Styles are made anew at each render: they are compared by what they say.)
+    all.push(names[i] === "style" ? plainValue(values[i]) : new Given(values[i]));
+  }
+  return nodes.element(tag.type, names, all, children, key);
+}
+
+/** The attributes of core's own tags. */
+function plainValues(values: any[]): AttrValue[] {
+  const all: AttrValue[] = [];
+  for (let i: i64 = 0; i < values.length; i++) {
+    all.push(plainValue(values[i]));
+  }
+  return all;
+}
+
+/** `v`, which the compiler has checked to be one of these: every kind there is in `AttrValue`. */
+export function plainValue(v: any): AttrValue {
+  if (v === null || v === undefined) {
+    return null;
+  }
+  if (typeof v === "string") {
+    return v as string;
+  }
+  if (typeof v === "boolean") {
+    return v as bool;
+  }
+  if (typeof v === "number") {
+    return v as f64;
+  }
+  if (typeof v === "function") {
+    return v as Fn;
+  }
+  if (v instanceof Ref) {
+    return v as Ref<UiElement>;
+  }
+  if (v instanceof Layer) {
+    return v as Layer;
+  }
+  return v as Style;
+}
+
+/** The custom elements that `id` is in, from the inside out. */
+export function customsAround(id: i32): Custom[] {
+  const all: Custom[] = [];
+  for (let n = elements.tree.parent[id]; n !== NONE; n = elements.tree.parent[n]) {
+    const custom = elements.custom[n];
+    if (custom !== null) {
+      all.push(custom);
+    }
+  }
+  return all;
+}

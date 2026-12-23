@@ -1,0 +1,292 @@
+// canvas3d (internal): `Element3D`, what every element in a `<canvas3d>` is: something with a place in its world.
+
+import { Cursor, Custom, customsAround, Handler, Place, Ref, UiEvent } from "velvet-core";
+import { Hit, Object3D, Quat, Vec3, vec3, World } from "velvet-scene3d";
+import { Bindings } from "./bind";
+import { Canvas3D } from "./canvas";
+import { MeshEvent, MeshHandler } from "./event";
+
+/** Those of core's that come with a `MeshEvent`. */
+const HANDLERS: string[] = [
+  "onPress",
+  "onLongPress",
+  "onHover",
+  "onPointerDown",
+  "onPointerMove",
+  "onPointerUp",
+  "onPointerEnter",
+  "onPointerLeave",
+  "onDragStart",
+  "onDrag",
+  "onDragEnd",
+  "onWheel",
+];
+
+const ZERO = vec3(0.0, 0.0, 0.0);
+const ONE = vec3(1.0, 1.0, 1.0);
+
+/** What a `ref` on such an element gives. */
+export class Element3D extends Custom {
+  readonly canvas: Canvas3D;
+  /** Its object in `world`. */
+  readonly object: Object3D;
+  readonly bindings: Bindings = new Bindings();
+  #ref: Ref<Element3D> | null = null;
+  #lookAt: Vec3 | null = null;
+  /** False: the pointer goes through it, and through what is in it. */
+  #pickable: bool = true;
+  /** The names of its handlers. */
+  #heard: string[] = [];
+  /** Where the pointer met it last. */
+  #met: Hit | null = null;
+  // `rotation-x` and the others.
+  #turnX: f64 = 0.0;
+  #turnY: f64 = 0.0;
+  #turnZ: f64 = 0.0;
+
+  constructor(place: Place) {
+    super(place);
+    const all = customsAround(place.id);
+    const around: Custom | null = all.length === 0 ? null : all[0];
+    if (around instanceof Element3D) {
+      const parent = around as Element3D;
+      this.canvas = parent.canvas;
+      this.object = this.canvas.world.add({ parent: parent.object });
+    } else if (around instanceof Canvas3D) {
+      this.canvas = around as Canvas3D;
+      this.object = this.canvas.world.add();
+    } else {
+      throw new Error("canvas3d: this element has to be in a <canvas3d>");
+    }
+    this.canvas.addElement(this);
+    // It has no box to show a focus by.
+    this.attribute("focusable", false);
+  }
+
+  /** Whether the pointer meets it: it and all it is in are `pickable`. */
+  get pickable(): bool {
+    if (!this.#pickable) {
+      return false;
+    }
+    const around = this.world.parent(this.object);
+    return around === null || (this.canvas.elementOf(around)?.pickable ?? true);
+  }
+
+  get world(): World {
+    return this.canvas.world;
+  }
+
+  /** Relative to the element it is in. Set by code it stays until the attribute gives another. */
+  get position(): Vec3 {
+    const { world, object } = this;
+    return world.position(object);
+  }
+
+  set position(to: Vec3) {
+    this.world.setPosition(this.object, to);
+    this.#aim();
+    this.placed();
+  }
+
+  get rotation(): Quat {
+    const { world, object } = this;
+    return world.rotation(object);
+  }
+
+  set rotation(to: Quat) {
+    this.world.setRotation(this.object, to);
+    this.placed();
+  }
+
+  /** It was given another place or turn. */
+  placed(): void {}
+
+  get scale(): Vec3 {
+    const { world, object } = this;
+    return world.scale(object);
+  }
+
+  set scale(to: Vec3) {
+    this.world.setScale(this.object, to);
+  }
+
+  /** Turns it further, by angles around its axes. */
+  turn(x: f64, y: f64, z: f64): void {
+    const now = this.rotation;
+    this.rotation = now * Quat.fromEuler(x, y, z);
+  }
+
+  /** Turns it to a place in the world, again whenever it is moved itself. */
+  lookAt(target: Vec3 | null): void {
+    this.#lookAt = target;
+    this.#aim();
+    this.placed();
+  }
+
+  #aim(): void {
+    const target = this.#lookAt;
+    if (target !== null) {
+      const { world, object } = this;
+      world.lookAt(object, target);
+    }
+  }
+
+  override set(name: string, value: any): bool {
+    const b = this.bindings;
+    switch (name) {
+      case "position":
+        b.set<Vec3>(name, value, ZERO, (to) => {
+          this.position = to;
+        });
+        return true;
+      case "position-x":
+        b.set<f64>(name, value, 0.0, (to) => {
+          const p = this.position;
+          this.position = vec3(to, p.y, p.z);
+        });
+        return true;
+      case "position-y":
+        b.set<f64>(name, value, 0.0, (to) => {
+          const p = this.position;
+          this.position = vec3(p.x, to, p.z);
+        });
+        return true;
+      case "position-z":
+        b.set<f64>(name, value, 0.0, (to) => {
+          const p = this.position;
+          this.position = vec3(p.x, p.y, to);
+        });
+        return true;
+      case "rotation":
+        b.set<Quat>(name, value, Quat.none, (to) => {
+          this.rotation = to;
+        });
+        return true;
+      case "rotation-x":
+        b.set<f64>(name, value, 0.0, (to) => {
+          this.#turnX = to;
+          this.#turn();
+        });
+        return true;
+      case "rotation-y":
+        b.set<f64>(name, value, 0.0, (to) => {
+          this.#turnY = to;
+          this.#turn();
+        });
+        return true;
+      case "rotation-z":
+        b.set<f64>(name, value, 0.0, (to) => {
+          this.#turnZ = to;
+          this.#turn();
+        });
+        return true;
+      case "scale":
+        if (typeof value === "number") {
+          b.set<f64>(name, value, 1.0, (to) => {
+            this.scale = vec3(to, to, to);
+          });
+        } else {
+          b.set<Vec3>(name, value, ONE, (to) => {
+            this.scale = to;
+          });
+        }
+        return true;
+      case "lookAt":
+        b.set<Vec3 | null>(name, value, null, (to) => this.lookAt(to));
+        return true;
+      case "pickable":
+        b.set<bool>(name, value, true, (to) => {
+          this.#pickable = to;
+        });
+        return true;
+      case "cursor":
+        this.#hear(name, value !== undefined);
+        this.attribute("style", value === undefined ? null : { cursor: value as Cursor });
+        return true;
+      case "visible":
+        b.set<bool>(name, value, true, (to) => this.world.setVisible(this.object, to));
+        return true;
+      case "ref":
+        this.#refer(value === undefined || value === null ? null : value as Ref<Element3D>);
+        return true;
+    }
+    if (HANDLERS.includes(name)) {
+      const fn: MeshHandler | null =
+        value === undefined || value === null ? null : value as MeshHandler;
+      this.#hear(name, fn !== null);
+      const handler: Handler | null = fn === null ? null : (e) => fn(this.#eventOf(e));
+      this.attribute(name, handler);
+      return true;
+    }
+    if (value === undefined) {
+      return true;
+    }
+    throw new Error(`canvas3d: no attribute of this element is called "${name}"`);
+  }
+
+  #hear(name: string, on: bool): void {
+    const before = this.#heard.length > 0;
+    this.#heard = this.#heard.filter((n) => n !== name);
+    if (on) {
+      this.#heard.push(name);
+    }
+    const now = this.#heard.length > 0;
+    if (now !== before) {
+      this.canvas.listen(now ? 1 : -1);
+    }
+  }
+
+  #eventOf(e: UiEvent): MeshEvent {
+    const canvas = this.canvas;
+    const [x, y] = canvas.within(e.x, e.y);
+    const hit = canvas.metAt(x, y);
+    // It may be on another by now, that this one has nothing to do with.
+    let around = hit === null ? null : canvas.elementOf(hit.object);
+    while (around !== null && around !== this) {
+      const outer = this.world.parent(around.object);
+      around = outer === null ? null : canvas.elementOf(outer);
+    }
+    const met: Hit =
+      around !== null && hit !== null
+        ? hit
+        : this.#met ?? {
+            object: this.object,
+            point: this.world.matrix(this.object).w.xyz(),
+            normal: ZERO,
+            distance: 0.0,
+          };
+    this.#met = met;
+    return new MeshEvent(e, canvas.ray(x, y), met);
+  }
+
+  #turn(): void {
+    this.rotation = Quat.fromEuler(this.#turnX, this.#turnY, this.#turnZ);
+  }
+
+  #refer(to: Ref<Element3D> | null): void {
+    const old = this.#ref;
+    // (Another element may have it by now.)
+    if (old !== null && old.current === this) {
+      old.current = null;
+    }
+    this.#ref = to;
+    if (to !== null) {
+      to.current = this;
+    }
+  }
+
+  override end(): void {
+    this.bindings.dispose();
+    this.#refer(null);
+    const { canvas, world, object } = this;
+    canvas.dropElement(object, this);
+    if (this.#heard.length > 0) {
+      this.#heard = [];
+      canvas.listen(-1);
+    }
+    // It went with the one it is in, if that ended too.
+    if (world.has(object)) {
+      world.remove(object);
+    }
+  }
+}

@@ -1,0 +1,244 @@
+// canvas3d: `OrbitControls`: drags turn the camera around a place, the wheel goes nearer, Shift moves the place.
+
+import { component, Mods, UiEvent } from "velvet-core";
+import { Vec3, vec3 } from "velvet-scene3d";
+import { Canvas3D } from "./canvas";
+import { aimCamera, Controls } from "./controls";
+import { useCanvas } from "./frames";
+
+/** Names and meanings are three.js's. */
+export type OrbitProps = {
+  /** What the camera looks at and goes around: the middle of the world when it isn't said. */
+  target?: Vec3;
+  minDistance?: f64;
+  maxDistance?: f64;
+  /** How near it gets to straight above: 0, and up to `Math.PI`, straight below. */
+  minPolarAngle?: f64;
+  maxPolarAngle?: f64;
+  enableRotate?: bool;
+  enableZoom?: bool;
+  enablePan?: bool;
+  /** It goes on when it is let go, and slows down. */
+  enableDamping?: bool;
+  /** It goes round by itself when nobody drags it. */
+  autoRotate?: bool;
+  /** 2: once round in 30 seconds. */
+  autoRotateSpeed?: f64;
+};
+
+/** From straight above and below there is no telling which way is round. */
+const POLE: f64 = 0.01;
+/** Of how fast it turns, what is left after a second is e to the minus this. */
+const SLOWING: f64 = 5.0;
+/** How fast it goes to where the wheel wants it. */
+const NEARING: f64 = 14.0;
+/** A pointer that stood still for so long before it let go gives no speed (s). */
+const STOPPED: f64 = 0.08;
+/** Of the distance, for a point of the wheel. */
+const ZOOM: f64 = 0.0025;
+
+/** What `<OrbitControls>` does: for a program that makes its own. */
+export class Orbit extends Controls {
+  props: OrbitProps;
+  target: Vec3;
+  /** Around the y axis from z, and down from straight above. */
+  #around: f64 = 0.0;
+  #polar: f64 = Math.PI / 2.0;
+  #distance: f64 = 1.0;
+  /** What the wheel wants, as a part of what is. */
+  #zoom: f64 = 1.0;
+  /** Radians a second, after it was let go. */
+  #turning: f64 = 0.0;
+  #rising: f64 = 0.0;
+  #held: bool = false;
+  /** The last move of a drag: how far the pointer was then, and when. */
+  #x: f64 = 0.0;
+  #y: f64 = 0.0;
+  #at: f64 = 0.0;
+  /** The time in seconds (tests have their own). */
+  clock: () => f64 = () => performance.now() / 1000.0;
+
+  constructor(props: OrbitProps = {}) {
+    super();
+    this.props = props;
+    this.target = props.target ?? vec3(0.0, 0.0, 0.0);
+  }
+
+  /** Other `props`: another `target` moves the camera with it. */
+  set(props: OrbitProps, canvas: Canvas3D): void {
+    const [old, now] = [this.props.target, props.target];
+    this.props = props;
+    if (now !== undefined && (old === undefined || (now - old).length() > 0.0)) {
+      this.#read(canvas);
+      this.target = now;
+      this.#put(canvas);
+    }
+  }
+
+  /** Turns the camera to the target, no nearer and no farther than it may be. */
+  aim(canvas: Canvas3D): void {
+    this.#read(canvas);
+    this.#put(canvas);
+  }
+
+  /** From where the camera is, whoever put it there. */
+  #read(canvas: Canvas3D): void {
+    const from = canvas.camera.placeIn(canvas.world).position - this.target;
+    const far = from.length();
+    if (far > 1e-9) {
+      this.#distance = far;
+      this.#polar = Math.acos(Math.max(-1.0, Math.min(1.0, from.y / far)));
+      if (Math.hypot(from.x, from.z) > far * 1e-6) {
+        this.#around = Math.atan2(from.x, from.z);
+      }
+    }
+  }
+
+  #put(canvas: Canvas3D): void {
+    const { minDistance, maxDistance, minPolarAngle, maxPolarAngle } = this.props;
+    const low = Math.max(minPolarAngle ?? 0.0, POLE);
+    this.#polar = Math.max(low, Math.min(this.#polar, maxPolarAngle ?? Math.PI, Math.PI - POLE));
+    this.#distance = Math.max(minDistance ?? 1e-3, Math.min(this.#distance, maxDistance ?? 1e9));
+    const [flat, d] = [Math.sin(this.#polar), this.#distance];
+    const way = vec3(
+      flat * Math.sin(this.#around),
+      Math.cos(this.#polar),
+      flat * Math.cos(this.#around),
+    );
+    aimCamera(canvas, this.target + way * d, this.target);
+  }
+
+  override heard(event: string, e: UiEvent, canvas: Canvas3D): void {
+    if (event === "onWheel") {
+      if ((this.props.enableZoom ?? true) && e.deltaY !== 0.0) {
+        this.#zoom *= Math.exp(e.deltaY * ZOOM);
+        e.stop();
+      }
+      return;
+    }
+    if (event === "onDragStart") {
+      [this.#x, this.#y, this.#at] = [0.0, 0.0, this.clock()];
+      this.#held = true;
+      this.#rest();
+      return;
+    }
+    if (event === "onDragEnd") {
+      this.#held = false;
+      const goesOn = (this.props.enableDamping ?? true) && this.clock() - this.#at < STOPPED;
+      if (!goesOn) {
+        this.#rest();
+      }
+      return;
+    }
+    const [x, y, now] = [e.deltaX - this.#x, e.deltaY - this.#y, this.clock()];
+    const passed = Math.max(now - this.#at, 1e-3);
+    [this.#x, this.#y, this.#at] = [e.deltaX, e.deltaY, now];
+    this.#read(canvas);
+    const high = Math.max(canvas.height, 1.0);
+    if ((e.mods & Mods.Shift) !== 0) {
+      this.#rest();
+      if (this.props.enablePan ?? true) {
+        // What is as far away as the target stays under the pointer.
+        const { height, fov } = canvas.camera;
+        const metres = (height ?? 2.0 * this.#distance * Math.tan(fov / 2.0)) / high;
+        const { rotation } = canvas.camera.placeIn(canvas.world);
+        this.target = this.target + rotation.rotate(vec3(-x * metres, y * metres, 0.0));
+        this.#put(canvas);
+      }
+      return;
+    }
+    if (!(this.props.enableRotate ?? true)) {
+      return;
+    }
+    // Once down the canvas is half around, whatever its size.
+    const [around, up] = [-x / high * Math.PI, -y / high * Math.PI];
+    this.#around += around;
+    this.#polar += up;
+    // Several moves come between two pictures, not evenly: some of the speed before stays.
+    const part = 1.0 - Math.exp(-passed / 0.04);
+    this.#turning += (around / passed - this.#turning) * part;
+    this.#rising += (up / passed - this.#rising) * part;
+    this.#put(canvas);
+  }
+
+  #rest(): void {
+    [this.#turning, this.#rising] = [0.0, 0.0];
+  }
+
+  override ticks(): bool {
+    return this.#zoom !== 1.0 ||
+      (
+        !this.#held &&
+        (this.#turning !== 0.0 || this.#rising !== 0.0 || (this.props.autoRotate ?? false))
+      );
+  }
+
+  override tick(canvas: Canvas3D, passed: f64): void {
+    if (passed <= 0.0) {
+      return;
+    }
+    this.#read(canvas);
+    if (this.#zoom !== 1.0) {
+      const part = 1.0 - Math.exp(-NEARING * passed);
+      const by = Math.abs(this.#zoom - 1.0) < 1e-3 ? this.#zoom : this.#zoom ** part;
+      const camera = canvas.camera;
+      const { height } = camera;
+      if (height !== null) {
+        camera.height = height * by;
+      } else {
+        this.#distance *= by;
+      }
+      this.#zoom = by === this.#zoom ? 1.0 : this.#zoom / by;
+    }
+    if (!this.#held) {
+      if (this.#turning !== 0.0 || this.#rising !== 0.0) {
+        const left = Math.exp(-SLOWING * passed);
+        // As far as it gets while it slows down, whatever the pictures' pace.
+        const time = (1.0 - left) / SLOWING;
+        this.#around += this.#turning * time;
+        this.#polar += this.#rising * time;
+        this.#turning *= left;
+        this.#rising *= left;
+        if (Math.hypot(this.#turning, this.#rising) < 0.02) {
+          this.#rest();
+        }
+      } else if (this.props.autoRotate ?? false) {
+        this.#around -= (this.props.autoRotateSpeed ?? 2.0) * passed * Math.PI / 30.0;
+      }
+    }
+    this.#put(canvas);
+  }
+}
+
+/** What `p` says now. (Written out: `{ ...props }` ends the program, `props` being followed: docs/velt-gaps.md.) */
+function said(p: OrbitProps): OrbitProps {
+  return {
+    target: p.target,
+    minDistance: p.minDistance,
+    maxDistance: p.maxDistance,
+    minPolarAngle: p.minPolarAngle,
+    maxPolarAngle: p.maxPolarAngle,
+    enableRotate: p.enableRotate,
+    enableZoom: p.enableZoom,
+    enablePan: p.enablePan,
+    enableDamping: p.enableDamping,
+    autoRotate: p.autoRotate,
+    autoRotateSpeed: p.autoRotateSpeed,
+  };
+}
+
+/**
+ * In a `<canvas3d>`: a drag turns its camera around `target`, the wheel or two fingers go nearer and farther, and
+ * a drag with Shift moves `target`. A mesh with an `onDrag` of its own keeps its drags.
+ */
+export const OrbitControls = component<OrbitProps>(({ props, onMounted, onUnmounted }) => {
+  const canvas = useCanvas();
+  const orbit = new Orbit(said(props));
+  canvas.addControls(orbit);
+  onMounted(() => orbit.aim(canvas));
+  onUnmounted(() => canvas.dropControls(orbit));
+  return () => {
+    orbit.set(said(props), canvas);
+    return null;
+  };
+});

@@ -1,0 +1,168 @@
+// saltlight (internal): what moves without being alive: strings of lanterns in the wind, a sign with a loose contact,
+// a car that drives by and stops for people. Each is made of the same objects in the street and in the wet ground, which
+// always get the same place.
+
+import { Quat, Vec3, vec3 } from "velvet-math";
+import { World } from "velvet-scene3d";
+import { Person } from "./life";
+import { Piece } from "./kit";
+
+const ONE = vec3(1.0, 1.0, 1.0);
+
+/** Puts all `pieces`, made around where the world's middle is, to `at`, turned by `turn`. */
+function put(pieces: readonly Piece[], world: World, mirror: World, at: Vec3, turn: Quat): void {
+  for (const p of pieces) {
+    const place = at + turn.rotate(p.at);
+    world.setPlace(p.here, place, turn, ONE);
+    if (p.mirrored !== null) {
+      mirror.setPlace(p.mirrored, place, turn, ONE);
+    }
+  }
+}
+
+/** Hangs between two places and swings around the line through them. */
+export class Swing {
+  readonly #pieces: readonly Piece[];
+  readonly #from: Vec3;
+  readonly #axis: Vec3;
+  readonly #phase: f64;
+
+  constructor(pieces: readonly Piece[], from: Vec3, to: Vec3) {
+    this.#pieces = pieces;
+    this.#from = from;
+    this.#axis = (to - from).normalized();
+    this.#phase = from.z;
+  }
+
+  step(time: f64, world: World, mirror: World): void {
+    const t = time + this.#phase;
+    // Gusts: how far it swings goes up and down, too.
+    const gust = 0.055 + 0.04 * Math.sin(t * 0.23);
+    const turn = Quat.fromAxisAngle(
+      this.#axis,
+      0.03 + gust * Math.sin(t * 1.9) + 0.012 * Math.sin(t * 4.3),
+    );
+    put(this.#pieces, world, mirror, this.#from - turn.rotate(this.#from), turn);
+  }
+}
+
+/** Is lit, but every few seconds it falters. */
+export class Falter {
+  readonly #pieces: readonly Piece[];
+  #lit: bool = true;
+
+  constructor(pieces: readonly Piece[]) {
+    this.#pieces = pieces;
+  }
+
+  get lit(): bool {
+    return this.#lit;
+  }
+
+  step(time: f64, world: World, mirror: World): void {
+    const t = time % 11.0;
+    const falters = (t > 6.0 && t < 6.7) || (t > 9.1 && t < 9.3);
+    const lit = !falters || Math.sin(t * 61.0) + Math.sin(t * 37.0) > 0.35;
+    if (lit !== this.#lit) {
+      this.#lit = lit;
+      for (const p of this.#pieces) {
+        world.setVisible(p.here, lit);
+        if (p.mirrored !== null) {
+          mirror.setVisible(p.mirrored, lit);
+        }
+      }
+    }
+  }
+}
+
+/** Where people cross the street that it drives along. */
+const CROSSINGS: readonly f64[] = [-4.4, 4.4];
+/** Where it comes from and goes to, and the middle of its lane. */
+const FROM = -66.0;
+const TO = 66.0;
+const LANE = -1.75;
+/** Metres a second, and how hard it brakes and gathers speed. */
+const FAST = 8.5;
+const BRAKES = 3.2;
+const GATHERS = 1.8;
+/** From its middle to where its front must stop before somebody. */
+const FRONT = 3.3;
+const PAUSE = 9.0;
+
+/** Drives along the street across from time to time. */
+export class Drive {
+  readonly #pieces: readonly Piece[];
+  x: f64 = FROM;
+  speed: f64 = FAST;
+  #waits: f64 = 4.0;
+  #stood: f64 = 0.0;
+
+  constructor(pieces: readonly Piece[]) {
+    this.#pieces = pieces;
+  }
+
+  get at(): Vec3 {
+    return vec3(this.x, 0.0, LANE);
+  }
+
+  /** Whether one had better not step before it at `x`: it comes, and can't stop any more, or has waited for long. */
+  comes(x: f64): bool {
+    const room = x - 0.9 - FRONT - this.x;
+    return (
+      this.#waits <= 0.0 &&
+      this.x < x + 3.6 &&
+      room < 14.0 &&
+      (this.#stood > 5.0 || room < this.speed * this.speed / (2.0 * BRAKES) + 0.6)
+    );
+  }
+
+  step(seconds: f64, eye: Vec3, people: readonly Person[], world: World, mirror: World): void {
+    if (this.#waits > 0.0) {
+      this.#waits -= seconds;
+    } else {
+      this.#go(seconds, eye, people);
+      if (this.x > TO) {
+        this.x = FROM;
+        this.speed = FAST;
+        this.#waits = PAUSE;
+      }
+    }
+    put(
+      this.#pieces,
+      world,
+      mirror,
+      this.at,
+      Quat.fromAxisAngle(vec3(0.0, 1.0, 0.0), -Math.PI * 0.5),
+    );
+  }
+
+  #go(seconds: f64, eye: Vec3, people: readonly Person[]): void {
+    // How far it may go: to a crossing with somebody on it, or to who stands in its lane.
+    let room = 1e9;
+    const before = (x: f64): void => {
+      const d = x - FRONT - this.x;
+      if (d > -1.5) {
+        room = Math.min(room, Math.max(d, 0.0));
+      }
+    };
+    for (const x of CROSSINGS) {
+      for (const p of people) {
+        const { at, speed } = p;
+        const on = Math.abs(at.z) < 3.4;
+        const steps = Math.abs(at.z) < 4.3 && at.z * speed.z < -0.1 && this.#stood < 5.0;
+        // Who has passed its lane and goes away from it is no reason to wait.
+        const past = at.z > 0.2 && speed.z > 0.1;
+        if (Math.abs(at.x - x) < 1.5 && (on || steps) && !past) {
+          before(x - 0.9);
+        }
+      }
+    }
+    if (eye.y < 3.0 && Math.abs(eye.z - LANE) < 1.7) {
+      before(eye.x - 0.6);
+    }
+    const may = Math.min(FAST, Math.sqrt(2.0 * BRAKES * room));
+    this.speed = may < this.speed ? may : Math.min(may, this.speed + GATHERS * seconds);
+    this.#stood = this.speed < 0.2 ? this.#stood + seconds : Math.max(this.#stood - seconds, 0.0);
+    this.x += this.speed * seconds;
+  }
+}

@@ -32,8 +32,11 @@ import { anyMotionOf, motionOf, NO_STYLE, over, Style } from "./style";
 /** All that is left of a motion when the OS asks for less of it: a short fade. */
 const SHORT: Motion = { duration: 0.15, curve: "ease" };
 const USUAL: Motion = {};
+const AT_ONCE: Motion = { duration: 0.0 };
 /** No motion begins further back than this (s): the frame it was in took long, and nobody saw it begin. */
 const LATE: f64 = 0.034;
+/** So often (s) a window that isn't seen looks whether it is again, when something goes round in it. */
+const UNSEEN: f64 = 0.5;
 
 /** A property on its way, number by number. */
 class Track {
@@ -79,8 +82,22 @@ class Going {
   }
 }
 
-/** Where something was that glides when it is elsewhere. */
-type Spot = { place: Place; parent: i32; x: f64; y: f64; known: bool };
+/**
+ * Where something was that glides when it is elsewhere: in its parent, and in what it is scrolled with (NONE:
+ * nothing). `madeX`, `madeY`: how far that had gone by itself (`Scroller.made`).
+ */
+type Spot = {
+  place: Place;
+  parent: i32;
+  x: f64;
+  y: f64;
+  known: bool;
+  scroller: i32;
+  inX: f64;
+  inY: f64;
+  madeX: f64;
+  madeY: f64;
+};
 
 export class Motions {
   /** The time of the event or the frame of now, in the stage's seconds. */
@@ -89,7 +106,11 @@ export class Motions {
   heard: f64 = 0.0;
   /** The user asked the OS for less motion: things are where they go at once, or fade shortly. */
   calm: bool = false;
+  /** They did a moment ago: what is on its way is to be there. */
+  #hurry: bool = false;
   springs: Spring[] = [];
+  /** Nobody can see the window: when to look again. No event says that it is uncovered. */
+  #hidden: f64 | null = null;
   /** The paths no frame has shown yet, and since when they are there. */
   #fresh: Path[] = [];
   #since: f64[] = [];
@@ -102,6 +123,34 @@ export class Motions {
   tell(now: f64): void {
     this.heard = now;
     this.#forward(now);
+  }
+
+  /** The user wants less motion, or as much as there is again. */
+  less(on: bool): void {
+    this.#hurry = on && !this.calm;
+    this.calm = on;
+  }
+
+  /** All that moves is where it goes, but for what has no end; and what fades does so shortly. */
+  #arrive(): void {
+    this.#hurry = false;
+    const springs = this.springs;
+    this.springs = [];
+    for (const s of springs) {
+      if (s.endless) {
+        // It has nowhere to be: it stands still, and goes on once there is to be motion again.
+        this.springs.push(s);
+      } else {
+        s.arrive();
+      }
+    }
+    for (const g of this.#going.values()) {
+      for (const t of g.tracks) {
+        const [now, speed, to] = [t.at(this.now), t.speed(this.now), t.to];
+        const how = fades(t.property) ? SHORT : AT_ONCE;
+        t.paths = to.map((v, i) => this.path(now[i], v, speed[i], how, nearOf(t.property, i)));
+      }
+    }
   }
 
   #forward(now: f64): void {
@@ -118,9 +167,23 @@ export class Motions {
     return p;
   }
 
-  /** Something is on its way: the next frame is due. */
+  /**
+   * Something is on its way: the next frame is due. What has no end takes none while nobody sees it, nor while the
+   * user wants less motion.
+   */
   get active(): bool {
-    return this.springs.length > 0 || this.#going.size > 0;
+    const all = this.#hidden === null && !this.calm;
+    return this.#going.size > 0 || this.springs.some((s) => all || !s.endless);
+  }
+
+  /** A frame was, or wasn't, drawn where it can be seen. */
+  shown(seen: bool): void {
+    this.#hidden = seen ? null : this.now + UNSEEN;
+  }
+
+  /** When what goes on without an end looks whether it can be seen again: Infinity for never. */
+  get due(): f64 {
+    return this.calm || this.springs.length === 0 ? Infinity : this.#hidden ?? Infinity;
   }
 
   /** What `id` is to look like when it is there. */
@@ -138,6 +201,28 @@ export class Motions {
   shows(id: i32): bool {
     const g = this.#going.size === 0 ? undefined : this.#going.get(id);
     return g !== undefined && g.tracks.some((t) => isLook(t.property));
+  }
+
+  /** Something on its way takes a layout in each frame. */
+  get laysOut(): bool {
+    for (const g of this.#going.values()) {
+      if (g.tracks.some((t) => PROPERTIES[t.property].takes === LAYS_OUT)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** There are some that glide. */
+  get watches(): bool {
+    return this.#spots.size > 0;
+  }
+
+  /** `id` is as it was given, at once. */
+  drop(id: i32): void {
+    if (this.#going.size > 0) {
+      this.#going.delete(id);
+    }
   }
 
   forget(id: i32): void {
@@ -249,7 +334,9 @@ export class Motions {
     }
     for (const t of g.tracks) {
       if (t.property === SCALE) {
-        look.detail = Math.max(1.0, Math.max(Math.abs(look.scaleX), Math.abs(look.scaleY)));
+        // That of where it goes: what is made on the way is made once.
+        const [x, y] = [t.paths[0].to, t.paths[1].to];
+        look.detail = Math.max(1.0, Math.max(Math.abs(x), Math.abs(y)));
       }
       if (isLook(t.property)) {
         setLook(look, t.property, t.at(this.now));
@@ -260,6 +347,9 @@ export class Motions {
   /** All go on to where they are at `now`. */
   step(now: f64): void {
     this.#forward(now);
+    if (this.#hurry) {
+      this.#arrive();
+    }
     if (this.#fresh.length > 0) {
       const [fresh, since] = [this.#fresh, this.#since];
       this.#fresh = [];
@@ -301,6 +391,7 @@ export class Motions {
     let left = g.tracks.length;
     let looks = true;
     let shadow = false;
+    const ended: Track[] = [];
     for (const t of g.tracks) {
       takes = Math.max(takes, PROPERTIES[t.property].takes as f64);
       looks = looks && isLook(t.property);
@@ -308,8 +399,11 @@ export class Motions {
       if (t.done(this.now)) {
         // At its end, exactly.
         const now = this.now;
-        const near = PROPERTIES[t.property].near;
-        t.paths = t.to.map((v) => new Path(v, v, 0.0, now, USUAL, near));
+        t.paths = t.to.map((v) => new Path(v, v, 0.0, now, AT_ONCE, 0.0));
+        ended.push(t);
+        left -= 1;
+      } else if (g.leaves && t.property === GLIDE) {
+        // It needn't get there: nobody sees it any more.
         left -= 1;
       }
     }
@@ -330,6 +424,10 @@ export class Motions {
       elements.go(id, own, takes as i32, false);
     } else {
       elements.go(id, this.#shown(g), takes as i32, false);
+    }
+    if (ended.length > 0 && !over_) {
+      // This frame shows them there. The others go on without them, and take no more than they need.
+      g.tracks = g.tracks.filter((t) => !ended.includes(t));
     }
     return false;
   }
@@ -376,7 +474,9 @@ export class Motions {
       here.read(now);
     }
     there.read(to);
-    const tracks: Track[] = [];
+    // (Halfway to its place it still goes there.)
+    const tracks = going === undefined ? [] : going.tracks.filter((t) => t.property === GLIDE);
+    const glides = tracks.length;
     for (let p: i32 = 0; p < GLIDE; p++) {
       const how = motionOf(to, PROPERTIES[p].name) ?? (p === MARGIN ? anyMotionOf(to) : null);
       if (how !== null) {
@@ -389,7 +489,7 @@ export class Motions {
       }
     }
     // (One that makes room only, and shows nothing of its own, needn't stay.)
-    if (tracks.length === 0) {
+    if (tracks.length === glides) {
       return false;
     }
     g.leaves = true;
@@ -404,7 +504,18 @@ export class Motions {
       this.#spots.delete(id);
     } else if (!this.#spots.has(id)) {
       const place = elements.named(id);
-      this.#spots.set(id, { place, parent: NONE, x: 0.0, y: 0.0, known: false });
+      this.#spots.set(id, {
+        place,
+        parent: NONE,
+        x: 0.0,
+        y: 0.0,
+        known: false,
+        scroller: NONE,
+        inX: 0.0,
+        inY: 0.0,
+        madeX: 0.0,
+        madeY: 0.0,
+      });
     }
   }
 
@@ -430,7 +541,8 @@ export class Motions {
       }
       const target = this.target(id);
       const to = marginsOf(target);
-      if (target.position === "absolute" || elements.tree.lifted[id] || to.length === 0) {
+      const stays = target.enter === undefined;
+      if (stays || target.position === "absolute" || elements.tree.lifted[id] || to.length === 0) {
         continue;
       }
       if (elements.glidesBeside(id)) {
@@ -479,11 +591,26 @@ export class Motions {
         s.known = false;
         continue;
       }
-      const [dx, dy] = [s.x - x, s.y - y];
+      let [dx, dy] = [s.x - x, s.y - y];
+      // Where it is in what it is scrolled with.
+      let [scroller, inX, inY] = [parent, x, y];
+      while (scroller !== NONE && elements.scroller(scroller) === null) {
+        inX += t.x[scroller];
+        inY += t.y[scroller];
+        scroller = t.lifted[scroller] ? NONE : t.parent[scroller];
+      }
+      const made = scroller === NONE ? undefined : elements.scroller(scroller)?.made;
+      const [madeX, madeY] = [made?.[0] ?? 0.0, made?.[1] ?? 0.0];
+      if (s.scroller === scroller) {
+        // That was scrolled so that what is seen stays: it is only as far off as it is seen to be.
+        dx = madeX === s.madeX ? dx : s.inX - inX + madeX - s.madeX;
+        dy = madeY === s.madeY ? dy : s.inY - inY + madeY - s.madeY;
+      }
       if (s.known && s.parent === parent && !quiet && (dx !== 0.0 || dy !== 0.0)) {
         this.#glide(id, dx, dy);
       }
       [s.x, s.y, s.parent, s.known] = [x, y, parent, true];
+      [s.scroller, s.inX, s.inY, s.madeX, s.madeY] = [scroller, inX, inY, madeX, madeY];
     }
   }
 

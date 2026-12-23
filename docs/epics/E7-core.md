@@ -67,7 +67,7 @@ reached and used by keyboard, and motion never stutters.
 - **In a text field** a tap puts the caret, a second one selects the word, and one on what is selected keeps that. Moving
   scrolls the field, then what is around it. Held, it selects the word, and more words as it moves on.
 - For later: `onPinch` for two fingers and trackpads; an element that says which way it is dragged, so that a slider in a list
-  lets the other way scroll; handles at a selection's ends, a magnifier, and a menu for fingers to copy and paste.
+  lets the other way scroll; a magnifier, and a menu for fingers to copy and paste.
 
 ## Layers: what was decided (task 7)
 
@@ -133,7 +133,7 @@ reached and used by keyboard, and motion never stutters.
 - Not there: dragging a selection elsewhere, a context menu, checking the spelling,
   text of several looks (E9 or later).
 
-## Fingers in a text field: the menu and the handles (a plan, nothing of it is built)
+## Fingers in a text field: the menu (a plan) and the handles
 
 What there is: a tap puts the caret, a second one or a held finger selects the word, moving scrolls. What is missing is
 to change the selection's ends, and to cut, copy and paste without a keyboard. The parts below are what layers, the
@@ -163,10 +163,11 @@ as one field has the focus; fields need nothing:
   systems that have one the keyboard on the screen would go.
 - It goes above the lines that are selected and seen, else below them, the handles left free.
 
-**The handles** are at both ends of a selection that a finger made; the mouse, a key and typing take them away. Each is
+**The handles** (built: `handles.velt`) are at both ends of a selection that a finger made; the mouse, a key and typing take them away. Each is
 a `<view layer>` that the field's own component writes, so they lie over the field's border, are hit first, and belong to
 the popover or dialog that the field is in. They are round, 20 points wide, in `caretColor`, below their line, and
-44 points around them take the finger; between two that are close the nearer one does.
+44 points around them take the finger; between two that are close the nearer one does. Where the window ends they are above
+their line. A tap on what the mouse or a key selected brings them too.
 
 - The finger keeps its distance from the end it took hold of, so that nothing jumps and the finger doesn't cover it.
 - They stop one letter before each other. Beyond the field's edge it scrolls, as with the mouse.
@@ -176,9 +177,9 @@ the popover or dialog that the field is in. They are round, 20 points wide, in `
 
 1. `Layer.follow: (() => Box | null) | null`: the place it goes beside, asked for after each layout and scroll; null
    hides it. `at` is a place that stays. A list of suggestions at the caret needs the same.
-2. `Field.ends`: both ends of the selection in the window, or null for one that isn't seen; `Field.grab(end, x, y)`,
-   then `drag` and `up` as for the mouse.
-3. Whether a finger made the selection, as a signal of the stage: which field, and whether the menu is wanted.
+2. `Field.seatAt(last)`: an end of the selection in the window, or null when that isn't seen; `Field.grab(last, x, y)`,
+   then `drag` and `up` as for the mouse; `Field.handles`, a signal: there are handles.
+3. A signal of the stage for the menu: which field, what can be done there, and whether the menu is wanted.
 
 **Order:** 1 with its tests; the handles; the menu; pictures of both; then E9 gives them their looks. Each is a commit
 of its own. Tests send fingers to a `Stage` and compare with the same selection made by the mouse; at random too: whatever

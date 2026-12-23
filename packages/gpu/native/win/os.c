@@ -85,6 +85,10 @@ int32_t vgpu_os_visible(void *handle) { return IsWindow(handle) && !IsIconic(han
 WGPUCompositeAlphaMode vgpu_os_clear(void) { return WGPUCompositeAlphaMode_Premultiplied; }
 // A window has one swap chain at most. Untried: letting go of a surface that still has a lost device's frame.
 int32_t vgpu_os_one_surface(void) { return 1; }
+int32_t vgpu_os_second_surface(const char *driver) {
+  (void)driver;
+  return 0;
+}
 // DXGI refuses every swap chain where nothing is ever shown, as in a service (DXGI_ERROR_NOT_CURRENTLY_AVAILABLE).
 int32_t vgpu_os_presentable(void *handle, char *reason, size_t size) {
   USEROBJECTFLAGS station = {0};
@@ -101,6 +105,8 @@ int32_t vgpu_os_presentable(void *handle, char *reason, size_t size) {
 }
 // Nothing to do: wgpu itself waits at most a second for a swap chain.
 void vgpu_os_configured(void *handle) { (void)handle; }
+// Nor here: DXGI stretches a frame of another size to the window.
+void vgpu_os_sizing(void *handle, int32_t width, int32_t height) { (void)handle; (void)width; (void)height; }
 
 // DXGI counts per process and adapter, and the process uses one, so the sum is that one's.
 int64_t vgpu_os_memory(void *metal) {
