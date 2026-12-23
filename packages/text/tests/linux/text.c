@@ -121,7 +121,7 @@ int main(int count, char **words) {
   check_joined();
   static const char *const said[][2] = {{"Cantarell 11", "Cantarell"}, {"Noto Sans Semi-Bold Italic 10.5", "Noto Sans"},
                                         {"Noto Sans,10,-1,5,50,0,0,0,0,0", "Noto Sans"}, {"Source Sans 3 11", "Source Sans 3"},
-                                        {"Bold", "Bold"}, {"", ""}};
+                                        {"Bold", "Bold"}, {"Gothic720", "Gothic720"}, {"", ""}};
   for (size_t i = 0; i < sizeof said / sizeof *said; i++) {
     char family[64];
     vt_family_in(said[i][0], family, sizeof family);
