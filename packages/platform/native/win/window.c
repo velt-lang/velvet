@@ -43,7 +43,7 @@ static LRESULT CALLBACK proc(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
     return DefWindowProcW(hwnd, m, wp, lp);
   }
   LRESULT result = 0;
-  if (vui_input_message(w, m, wp, lp, &result)) {
+  if (vui_title_message(w, m, wp, lp, &result) || vui_input_message(w, m, wp, lp, &result)) {
     return result;
   }
   switch (m) {
@@ -57,7 +57,7 @@ static LRESULT CALLBACK proc(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
       ValidateRect(hwnd, NULL); // what the GPU drew stays with the desktop
       return 0;
     case WM_NCCALCSIZE:
-      if (wp && w->title_bar == 2) {
+      if (wp && vui_no_bar(w)) {
         // The content goes up to the window's top; the edges at its sides and below stay, to resize it by.
         RECT *r = &((NCCALCSIZE_PARAMS *)lp)->rgrc[0];
         LONG top = r->top;
@@ -70,15 +70,6 @@ static LRESULT CALLBACK proc(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
         return 0;
       }
       break;
-    case WM_NCHITTEST:
-      if (w->title_bar == 2 && !w->full && !IsZoomed(hwnd)) {
-        RECT r;
-        GetWindowRect(hwnd, &r);
-        if (GET_Y_LPARAM(lp) >= r.top && GET_Y_LPARAM(lp) < r.top + (int)(4 * w->scale)) {
-          return HTTOP;
-        }
-      }
-      break;
     case WM_GETMINMAXINFO: {
       MINMAXINFO *i = (MINMAXINFO *)lp;
       RECT r = vui_outer(w, (int)lround(w->min_width * w->scale), (int)lround(w->min_height * w->scale));
@@ -89,6 +80,7 @@ static LRESULT CALLBACK proc(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
     case WM_SIZE:
       w->minimised = wp == SIZE_MINIMIZED;
       if (!w->minimised) {
+        vui_title_sized(w);
         vui_push_size(w);
         // Windows shows the new size when this returns: draw it first.
         vui_turn_now();
@@ -204,6 +196,7 @@ vui_window *vui_window_open(const char *title, double x, double y, double width,
 void vui_window_close(vui_window *w) {
   vui_input_closed(w);
   vui_ghost_closed(w);
+  vui_title_closed(w);
   for (vui_window **at = &vui_front; *at; at = &(*at)->next) {
     if (*at == w) {
       *at = w->next;

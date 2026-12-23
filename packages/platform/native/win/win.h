@@ -12,6 +12,12 @@
 
 #include "../vui.h"
 
+// These are vui.h's as agreed; they go from here when it has them.
+enum { VUI_TITLE_PART = 120, VUI_MAXIMISED = 121 };
+enum { VUI_BUTTON_NONE = 0, VUI_BUTTON_MINIMISE = 1, VUI_BUTTON_MAXIMISE = 2, VUI_BUTTON_CLOSE = 3 };
+int32_t vui_draws_title_buttons(void);
+void vui_window_set_title_parts(vui_window *w, const double *buttons, const double *captions, int32_t count);
+
 // Keys by their place: the scan code, with VUI_EXTENDED for those that come with E0.
 enum { VUI_BUTTONS = 5, VUI_EXTENDED = 0x100, VUI_CODES = 0x200 };
 
@@ -28,6 +34,9 @@ struct vui_window {
   vui_window *next; // the one behind it (`vui_front`)
   double scale;     // pixels per point, of the display it is on
   int title_bar;
+  // The program draws its title bar: where, in points; the button the pointer is over, and whether it is down.
+  int parted, caption_count, title_over, title_down, maximised;
+  double title_buttons[12], *captions;
   double min_width, min_height;
   // It may show, and should; what a ghost only plays.
   int shown, minimised, ghost;
@@ -74,6 +83,11 @@ void vui_moved(vui_window *w);
 void vui_settle(vui_window *w);
 RECT vui_outer(vui_window *w, int width, int height); // the window's size around a content of so many pixels
 int vui_on_screen(vui_window *w);
+// title.c
+int vui_no_bar(vui_window *w); // the content goes up to the window's top
+int vui_title_message(vui_window *w, UINT m, WPARAM wp, LPARAM lp, LRESULT *result);
+void vui_title_sized(vui_window *w);
+void vui_title_closed(vui_window *w);
 // input.c
 vui_window *vui_keyed(void);
 void vui_keyboard(vui_window *w);
