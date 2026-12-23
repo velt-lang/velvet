@@ -15,8 +15,9 @@ How the work is split. Contracts: `docs/contracts/README.md`. Rules for agents: 
 | E12 | Showcase app | `apps/showcase` | E3 | 2 |
 | E16 | Media | `packages/media` | E2, E3 | 2 |
 | E17 | Games | `packages/game`, `apps/game` | E1, E8 | 2 |
+| E19 | Engine | `packages/game`, `packages/physics`, `packages/scene3d` | E17 | 3 |
 | E9 | Component kit | `packages/kit` | E4, E7 | 3 |
-| E10 | Accessibility | `packages/a11y`, platform's `native/mac` | E7 | 3 |
+| E10 | Accessibility | `packages/a11y`, platform's `heard` files on each system | E7 | 3 |
 | E11 | Dev tools | `packages/devtools` | E6, E7 | 3 |
 | E13 | Windows | `native/win` folders | E3, a Windows machine | 4 |
 | E14 | Linux | `native/linux` folders, `parked/linux` | E3, a Linux machine | 4 |

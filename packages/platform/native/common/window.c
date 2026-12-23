@@ -148,6 +148,9 @@ void vui_window_set_visible(vui_window *w, int32_t visible) {
   }
   settle(w);
 }
+void vui_window_minimise(vui_window *w) {
+  if (vui_window_visible(w) && w->on->minimise) w->on->minimise(w);
+}
 void vui_window_focus(vui_window *w) {
   vui_window_set_visible(w, 1);
   w->asked++;
