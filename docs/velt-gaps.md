@@ -77,8 +77,9 @@ picture takes memory then.
 
 Costly, from velt #5728 on: `list.length = 0` gives the list's memory back, so filling it again takes memory anew, when its
 elements are or hold objects of a class, or `any`, and the program has a `[Symbol.dispose]` or a generator anywhere, on
-whatever class. `pop()` keeps it: gpu's `function.velt` empties its lists that way, as they run in every picture. Lists of
-numbers, strings and plain values keep theirs either way.
+whatever class. `pop()` keeps it: gpu's `function.velt`, scene's batches and platform's `Inbox` are emptied that way, as
+that is in every picture. Lists of numbers and strings keep theirs either way. A list of a union of plain values, as the
+`Inbox`'s, loses it in a program that draws a picture and keeps it in one that doesn't; why isn't known.
 
 By design, and met with a `Proxy`: an object passed as a narrower or an all-optional type (`{ width: 3.0 }` as
 a `Style`) is a copy, so a program that also writes a field through `any`, or lists an `any`'s keys, is refused
