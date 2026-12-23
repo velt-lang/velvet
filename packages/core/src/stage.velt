@@ -7,6 +7,7 @@ import { CLEAR, Clip, Corners, fade, Glass, GroupOptions, reachOf, Scene } from 
 import { Cursor, EditCommand, Key, Mods, TextRange, TouchPhase } from "velvet-platform";
 import { drawn, inner, linesOf } from "./border";
 import { around, aroundIn, bubble, call } from "./dispatch";
+import { Customs } from "./customs";
 import {
   BLUR,
   elements,
@@ -61,12 +62,16 @@ export class Stage {
   #layers: Layers;
   #pointer: Pointer;
   #scrolling: Scrolling;
+  readonly #customs: Customs;
   #touches: Touches;
   #later: Later = new Later();
   /** How many elements the last frame painted, and (counted on) how many it looked at for that (tests, tools). */
   painted: i64 = 0;
   looked: i64 = 0;
-  /** How often all was painted, and how often it was enough to say where things are now (tests, tools). */
+  /**
+   * How often all was painted, and how often it was enough to say where things are now, or to draw what custom
+   * elements show (tests, tools).
+   */
   paintings: i64 = 0;
   patches: i64 = 0;
   /** What moves though no motion of ours moves it: it changed twice in a short time. */
@@ -115,6 +120,7 @@ export class Stage {
     this.#layers = new Layers(this.root, this.#focus);
     this.#pointer = new Pointer(this.root, this.#focus, this.#layers);
     this.#scrolling = new Scrolling(this.root);
+    this.#customs = new Customs(this.root);
     this.#touches = new Touches(this.#pointer, this.#scrolling, this.#layers);
     const [mounts, later] = [this.#mounts, this.#later];
     this.#app = this.#scope.run(() => {
@@ -159,7 +165,8 @@ export class Stage {
       motions.active ||
       this.#any(elements.turned) ||
       this.#any(elements.recoloured) ||
-      now >= this.#dueAt(now);
+      now >= this.#dueAt(now) ||
+      this.#customs.changed(this.paintings);
   }
 
   /** The time, for what handlers do later too. */
@@ -199,6 +206,7 @@ export class Stage {
     this.#pointer.tick(now);
     this.#touches.step(now);
     this.#scrolling.swing(now);
+    this.#customs.tick(now, this.paintings);
     this.#flush();
     this.#asked = elements.dirty;
     if (this.#asked && this.paintings > 0 && motions.watches && motions.laysOut) {
@@ -317,15 +325,22 @@ export class Stage {
     return this.#layers.lay(this.#width, this.#height, this.#scale, measure);
   }
 
-  /** What was only moved, turned or faded since the last frame: true when no new painting is needed. */
+  /**
+   * What was only moved, turned or faded since the last frame, or changed in a custom element that can show it
+   * where it is: true when no new painting is needed.
+   */
   #patch(now: f64): bool {
     if (
       elements.dirty ||
-      (!this.#any(elements.turned) && !this.#any(elements.recoloured)) ||
+      (
+        !this.#any(elements.turned) &&
+        !this.#any(elements.recoloured) &&
+        !this.#customs.live(this.paintings)
+      ) ||
       elements.wanted !== null ||
       elements.asked.length > 0 ||
       this.paintings === 0 ||
-      now >= this.#dueAt(now)
+      now >= this.#dueWithout(now)
     ) {
       return false;
     }
@@ -344,7 +359,7 @@ export class Stage {
         return false;
       }
     }
-    if (!this.#recolor()) {
+    if (!this.#recolor() || !this.#customs.redraw(this.paintings)) {
       return false;
     }
     this.painted = 0;
@@ -548,6 +563,12 @@ export class Stage {
         this.#boxes.set(id, item);
       }
     }
+    const custom = elements.custom[id];
+    if (custom !== null && !t.contents[id]) {
+      custom.painting = this.paintings;
+      const [scale, radius] = [this.#scale, style.radius];
+      custom.paint({ scene: s, x: left, y: top, width: w, height: h, scale, radius });
+    }
     if (elements.isText[id]) {
       const field = elements.field(id);
       if (field !== null) {
@@ -643,6 +664,11 @@ export class Stage {
   }
 
   #dueAt(now: f64): f64 {
+    return this.#customs.ticks(this.paintings) ? now : this.#dueWithout(now);
+  }
+
+  /** The same without the custom elements that move by themselves. */
+  #dueWithout(now: f64): f64 {
     if (this.#touches.gliding) {
       return now;
     }

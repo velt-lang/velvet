@@ -1,0 +1,545 @@
+// canvas3d (internal): `Canvas3D`, what a `<canvas3d>` does: it has a world and a camera, draws them into a
+// texture of its size when something in them is another, and is painted as that.
+
+import { Custom, Handler, meter, Owner, owner, Painting, Part, Place, UiEvent } from "velvet-core";
+import { Format, gpuGeneration, Texture, TextureUse } from "velvet-gpu";
+import { reporter } from "velvet-reactive";
+import {
+  Camera,
+  Color,
+  degrees,
+  Fog,
+  Hit,
+  Object3D,
+  Ray,
+  Renderer,
+  rgb,
+  Sky,
+  vec3,
+  Watch,
+  World,
+} from "velvet-scene3d";
+import { Bindings } from "./bind";
+import { CONTROLLED, Controls, Moving } from "./controls";
+import { Element3D } from "./element";
+
+/** What `onFrame` and `useFrame` are given. */
+export class Frame {
+  readonly world: World;
+  /** What the picture is taken with. */
+  camera: Camera;
+  /** The canvas's size, in points. */
+  width: f64 = 0.0;
+  height: f64 = 0.0;
+  /** Seconds this canvas has been seen moving. */
+  time: f64 = 0.0;
+
+  constructor(world: World, camera: Camera) {
+    this.world = world;
+    this.camera = camera;
+  }
+}
+
+/** `passed`: the seconds since the last frame. */
+export type FrameHandler = (frame: Frame, passed: f64) => unknown;
+
+/** A `FrameHandler`, with who hears of its errors. */
+export class Beat {
+  readonly fn: FrameHandler;
+  readonly #owner: Owner = owner();
+  readonly #fail: (error: Error) => void = reporter();
+
+  constructor(fn: FrameHandler) {
+    this.fn = fn;
+  }
+
+  run(frame: Frame, passed: f64): void {
+    if (this.#owner.active) {
+      try {
+        const _ = this.fn(frame, passed);
+      } catch (e) {
+        this.#fail(e);
+      }
+    }
+  }
+}
+
+/** What draws the canvases of so many samples: they share what it needs, and it goes with the last of them. */
+type Drawer = { readonly renderer: Renderer; users: i64 };
+
+const drawers: Map<i32, Drawer> = new Map<i32, Drawer>();
+
+function takeDrawer(samples: i32): Renderer {
+  const have = drawers.get(samples);
+  if (have !== undefined) {
+    have.users += 1;
+    return have.renderer;
+  }
+  const renderer = new Renderer({ format: Format.Bgra8, samples });
+  drawers.set(samples, { renderer, users: 1 });
+  return renderer;
+}
+
+function dropDrawer(samples: i32): void {
+  const have = drawers.get(samples);
+  if (have !== undefined) {
+    have.users -= 1;
+    if (have.users === 0) {
+      drawers.delete(samples);
+      have.renderer.dispose();
+    }
+  }
+}
+
+/** The light in a canvas that says nothing of its sky. */
+let studio: Sky | null = null;
+
+function standard(): Sky {
+  const sky = studio ?? Sky.studio();
+  studio = sky;
+  return sky;
+}
+
+/** The sky lights the world and isn't seen: the page is behind it. */
+const NOTHING: Color = rgb(0x000000, 0.0);
+
+/** Larger textures no GPU has to have. */
+const MOST: f64 = 8192.0;
+/** The highest number of an object that an element may have. */
+const HIGHEST: i64 = 1 << 24;
+
+export class Canvas3D extends Custom {
+  #world: World | null = null;
+  /** The world was given: how it looks is its owner's business. */
+  #given: bool = false;
+  /** Somebody has asked for the world, and may keep it: no other takes its place. */
+  #asked: bool = false;
+  /** Which of `sky`, `fog` and `background` were said. */
+  readonly #looks: string[] = [];
+  #frame: Frame | null = null;
+  readonly #standard: Camera = new Camera({ position: vec3(0.0, 0.0, 5.0), fov: degrees(50.0) });
+  /** The attribute, and those of the `<camera>`s in it: the last one counts. */
+  #camera: Camera | null = null;
+  readonly #cameras: Camera[] = [];
+  #texture: Texture | null = null;
+  #device: i32 = -1;
+  readonly #watch: Watch = new Watch();
+  readonly #bindings: Bindings = new Bindings();
+  #samples: i32 = 4;
+  /** What it was drawn with last, and that one's samples. */
+  #renderer: Renderer | null = null;
+  #rendererSamples: i32 = 0;
+  #resolution: f64 = 1.0;
+  #onFrame: Beat | null = null;
+  #beats: Beat[] = [];
+  readonly #controls: Controls[] = [];
+  readonly #moving: Moving[] = [];
+  /** The tag's own handlers of what controls hear of too. */
+  readonly #handlers: Map<string, Handler> = new Map<string, Handler>();
+  /** By an object's index: the element that has it. */
+  readonly #elements: (Element3D | null)[] = [];
+  /** How many of them want to hear of the pointer: without any nothing is looked for under it. */
+  #listeners: i64 = 0;
+  /** What `hit` found last, and where. */
+  #met: { x: f64; y: f64; hit: Hit | null } = { x: NaN, y: NaN, hit: null };
+  /** How many pictures it drew (tests, tools). */
+  drawn: i64 = 0;
+
+  constructor(place: Place) {
+    super(place);
+  }
+
+  /** Its world; one of its own when none was given. */
+  get world(): World {
+    this.#asked = true;
+    return this.#worldNow();
+  }
+
+  #worldNow(): World {
+    const have = this.#world;
+    if (have !== null) {
+      return have;
+    }
+    const made = new World();
+    made.sky = standard();
+    made.background = NOTHING;
+    this.#world = made;
+    return made;
+  }
+
+  get camera(): Camera {
+    return this.#cameras.at(-1) ?? this.#camera ?? this.#standard;
+  }
+
+  /** A `<camera>` came (or went). */
+  addCamera(camera: Camera): void {
+    this.#cameras.push(camera);
+  }
+
+  dropCamera(camera: Camera): void {
+    const at = this.#cameras.indexOf(camera) as i64;
+    if (at >= 0) {
+      this.#cameras.splice(at, 1);
+    }
+  }
+
+  addElement(element: Element3D): void {
+    const at = element.object.index as i64;
+    // No world can have so many: it would only take all the memory there is.
+    if (at < 0 || at > HIGHEST) {
+      throw new RangeError(`canvas3d: an element's object has the number ${at}`);
+    }
+    // (By a name of its own: `this.#elements.push(null)` leaves the field as short as it was, docs/velt-gaps.md. Were
+    // that so here too one day, this would take all memory: so it is counted.)
+    const all = this.#elements;
+    const more = at + 1 - (all.length as i64);
+    for (let i: i64 = 0; i < more; i++) {
+      all.push(null);
+    }
+    if ((this.#elements.length as i64) <= at) {
+      throw new Error(`canvas3d: there is no room for an element with the number ${at}`);
+    }
+    all[at] = element;
+  }
+
+  dropElement(object: Object3D, element: Element3D): void {
+    const [all, at] = [this.#elements, object.index as i64];
+    if (at < (all.length as i64) && all[at] === element) {
+      all[at] = null;
+    }
+  }
+
+  /** One more element wants to hear of the pointer (1), or one less (-1). */
+  listen(by: i64): void {
+    this.#listeners += by;
+  }
+
+  /** The element that `object` belongs to: its own, or the one it is in. */
+  elementOf(object: Object3D): Element3D | null {
+    const world = this.world;
+    for (let o: Object3D | null = object; o !== null; o = world.parent(o)) {
+      const e: Element3D | null =
+        (o.index as i64) < (this.#elements.length as i64) ? this.#elements[o.index] : null;
+      if (e !== null && e.object === o) {
+        return e;
+      }
+    }
+    return null;
+  }
+
+  /** What can be seen at a place in the canvas's box, in points: from the camera, into the world. */
+  ray(x: f64, y: f64): Ray {
+    const { world, camera } = this;
+    const { width, height } = this.#frameNow();
+    const [w, h] = [Math.max(width, 1e-6), Math.max(height, 1e-6)];
+    return camera.ray(x / w * 2.0 - 1.0, 1.0 - y / h * 2.0, w / h, world);
+  }
+
+  /** What is seen at a place in the canvas's box, whoever it belongs to. What isn't `pickable` is looked through. */
+  pick(x: f64, y: f64): Hit | null {
+    const world = this.world;
+    const accepts = (o: Object3D): bool => this.elementOf(o)?.pickable ?? true;
+    return world.pick(this.ray(x, y), { accepts });
+  }
+
+  /** What an event at a place in the canvas's box is about. */
+  metAt(x: f64, y: f64): Hit | null {
+    const { x: atX, y: atY, hit } = this.#met;
+    // (A handler before this one may have removed it.)
+    const there = hit === null || this.world.has(hit.object);
+    return atX === x && atY === y && there ? hit : this.pick(x, y);
+  }
+
+  override hit(x: f64, y: f64): i32 {
+    if (this.#listeners === 0) {
+      return this.place.id;
+    }
+    const hit = this.pick(x, y);
+    this.#met = { x, y, hit };
+    const element = hit === null ? null : this.elementOf(hit.object);
+    return element === null ? this.place.id : element.place.id;
+  }
+
+  /** Its height in points, when it was painted last. */
+  get height(): f64 {
+    return this.#frameNow().height;
+  }
+
+  /** `controls` move the camera from now on. */
+  addControls(controls: Controls): void {
+    this.#controls.push(controls);
+    this.addMoving(controls);
+    this.#listenFor();
+  }
+
+  dropControls(controls: Controls): void {
+    const at = this.#controls.indexOf(controls) as i64;
+    if (at >= 0) {
+      this.#controls.splice(at, 1);
+      this.dropMoving(controls);
+      this.#listenFor();
+    }
+  }
+
+  addMoving(what: Moving): void {
+    this.#moving.push(what);
+  }
+
+  dropMoving(what: Moving): void {
+    const at = this.#moving.indexOf(what) as i64;
+    if (at >= 0) {
+      this.#moving.splice(at, 1);
+    }
+  }
+
+  #listenFor(): void {
+    for (const name of CONTROLLED) {
+      const own = this.#handlers.get(name) ?? null;
+      const heard: Handler = (e) => {
+        const done = own === null ? undefined : own(e);
+        this.#control(name, e);
+        return done;
+      };
+      this.attribute(name, this.#controls.length === 0 ? own : heard);
+    }
+  }
+
+  #control(name: string, e: UiEvent): void {
+    for (const c of this.#controls.slice()) {
+      if (!e.stopped) {
+        c.heard(name, e, this);
+      }
+    }
+  }
+
+  addBeat(beat: Beat): void {
+    this.#beats.push(beat);
+  }
+
+  dropBeat(beat: Beat): void {
+    this.#beats = this.#beats.filter((b) => b !== beat);
+  }
+
+  override set(name: string, value: any): bool {
+    const b = this.#bindings;
+    if (CONTROLLED.includes(name)) {
+      if (value === undefined || value === null) {
+        this.#handlers.delete(name);
+      } else {
+        this.#handlers.set(name, value as Handler);
+      }
+      this.#listenFor();
+      return true;
+    }
+    switch (name) {
+      case "world":
+        this.#setWorld(value === undefined ? null : value as World);
+        return true;
+      case "camera":
+        this.#camera = value === undefined ? null : value as Camera;
+        return true;
+      case "sky":
+        this.#look(name, value);
+        b.set<Sky | null>(name, value, this.#given ? this.#worldNow().sky : standard(), (to) => {
+          this.#worldNow().sky = to;
+        });
+        return true;
+      case "fog":
+        this.#look(name, value);
+        b.set<Fog | null>(name, value, null, (to) => {
+          this.#worldNow().fog = to;
+        });
+        return true;
+      case "background":
+        this.#look(name, value);
+        if (typeof value === "string") {
+          b.set<string>(name, value, "", (_) => {
+            this.#worldNow().background = null;
+          });
+        } else {
+          b.set<Color>(name, value, NOTHING, (to) => {
+            this.#worldNow().background = to;
+          });
+        }
+        return true;
+      case "samples":
+        this.#samples = value === undefined ? 4 : value as i32;
+        this.#watch.forget();
+        return true;
+      case "resolution":
+        b.set<f64>(name, value, 1.0, (to) => {
+          this.#resolution = to;
+          this.#watch.forget();
+        });
+        return true;
+      case "onFrame":
+        this.#onFrame =
+          value === undefined || value === null ? null : new Beat(value as FrameHandler);
+        return true;
+    }
+    return false;
+  }
+
+  #look(name: string, value: any): void {
+    if (value !== undefined && !this.#looks.includes(name)) {
+      this.#looks.push(name);
+    }
+  }
+
+  /** Attributes come as they are written: `sky` before `world` has made a world, which nobody else has seen yet. */
+  #setWorld(to: World | null): void {
+    const have = this.#world;
+    if (to === null && !this.#given) {
+      return;
+    }
+    if (have !== null && have !== to && (this.#given || this.#asked || to === null)) {
+      throw new Error("canvas3d: it has a world already; for another one give it another `key`");
+    }
+    [this.#world, this.#given] = [to, true];
+    if (have !== null && to !== null && have !== to) {
+      if (this.#looks.includes("sky")) {
+        to.sky = have.sky;
+      }
+      if (this.#looks.includes("fog")) {
+        to.fog = have.fog;
+      }
+      if (this.#looks.includes("background")) {
+        to.background = have.background;
+      }
+      have[Symbol.dispose]();
+    }
+  }
+
+  override changed(): bool {
+    const [world, camera] = [this.world, this.camera];
+    const was = meter.enter(Part.World);
+    try {
+      return this.#watch.changed(world, camera);
+    } finally {
+      meter.to(was);
+    }
+  }
+
+  override paint(on: Painting): void {
+    const side = (points: f64): i32 =>
+      Math.max(1.0, Math.min(MOST, Math.round(points * on.scale))) as i32;
+    const [width, height] = [side(on.width), side(on.height)];
+    const frame = this.#frameNow();
+    [frame.width, frame.height] = [on.width, on.height];
+    let texture = this.#texture;
+    if (
+      texture === null ||
+      this.#device !== gpuGeneration() ||
+      texture.width !== width ||
+      texture.height !== height
+    ) {
+      texture?.dispose();
+      texture = Texture.create(width, height, Format.Bgra8, TextureUse.Target | TextureUse.Sampled);
+      this.#texture = texture;
+      this.#device = gpuGeneration();
+      this.#watch.forget();
+    }
+    if (this.changed()) {
+      this.#draw(texture);
+    }
+    const radius = on.radius ?? 0.0;
+    // (A layer has one radius for all corners: with several, none is cut that should be there.)
+    const round = typeof radius === "number" ? radius : 0.0;
+    on.scene.layer(texture, on.x, on.y, on.width, on.height, round);
+  }
+
+  override redraw(): bool {
+    const texture = this.#texture;
+    if (texture === null || this.#device !== gpuGeneration()) {
+      return false;
+    }
+    this.#draw(texture);
+    return true;
+  }
+
+  #draw(texture: Texture): void {
+    const renderer = this.#drawer();
+    renderer.scale = this.#resolution;
+    const [world, camera] = [this.world, this.camera];
+    const was = meter.enter(Part.World);
+    try {
+      renderer.render(world, camera, texture);
+    } finally {
+      meter.to(was);
+    }
+    const { objects, draws, triangles, waiting } = renderer.stats;
+    meter.drew(objects, draws, triangles, waiting);
+    this.#watch.drawn(world, camera);
+    this.drawn += 1;
+  }
+
+  #drawer(): Renderer {
+    const have = this.#renderer;
+    if (have !== null && this.#rendererSamples === this.#samples) {
+      return have;
+    }
+    const made = takeDrawer(this.#samples);
+    this.#dropDrawer();
+    [this.#renderer, this.#rendererSamples] = [made, this.#samples];
+    return made;
+  }
+
+  #dropDrawer(): void {
+    if (this.#renderer !== null) {
+      this.#renderer = null;
+      dropDrawer(this.#rendererSamples);
+    }
+  }
+
+  #frameNow(): Frame {
+    const have = this.#frame ?? new Frame(this.world, this.camera);
+    this.#frame = have;
+    have.camera = this.camera;
+    return have;
+  }
+
+  override ticks(): bool {
+    return this.#onFrame !== null || this.#beats.length > 0 || this.#moving.some((m) => m.ticks());
+  }
+
+  override tick(now: f64, passed: f64): void {
+    const was = meter.enter(Part.App);
+    try {
+      this.#beat(passed);
+    } finally {
+      meter.to(was);
+    }
+  }
+
+  #beat(passed: f64): void {
+    const frame = this.#frameNow();
+    frame.time += passed;
+    this.#onFrame?.run(frame, passed);
+    for (const b of this.#beats) {
+      b.run(frame, passed);
+    }
+    for (const m of this.#moving.slice()) {
+      if (m.ticks()) {
+        m.tick(this, passed);
+      }
+    }
+  }
+
+  /** All it has on the GPU goes now, whoever still names it (a `ref`, a handler). A world that was given stays. */
+  override end(): void {
+    this.#bindings.dispose();
+    this.#onFrame = null;
+    this.#beats = [];
+    this.#texture?.dispose();
+    this.#texture = null;
+    this.#dropDrawer();
+    const world = this.#world;
+    if (world !== null && !this.#given) {
+      world[Symbol.dispose]();
+    }
+    // Its elements name it, and end after it: named by it too, they would all stay.
+    const [elements, controls, moving] = [this.#elements, this.#controls, this.#moving];
+    [elements.length, controls.length, moving.length] = [0, 0, 0];
+    this.#handlers.clear();
+  }
+}

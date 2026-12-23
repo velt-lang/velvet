@@ -18,9 +18,46 @@ goes through the integrator, who changes every user of it in the same commit.
 | Style, theme | `packages/core/src/{style,theme}.velt` | CSS's names and meanings. Components use theme roles, never colours. | E7 |
 | Testkit | `packages/testkit/src/lib.velt` | `picture()` draws off the screen, `golden()` compares. | integrator |
 
+## Elements of other packages
+
+A 3D canvas, a video or a chart is an element of its own package, not of core. The base is
+`packages/core/src/custom.velt`; `packages/canvas3d` is the example. Such a package has:
+
+1. **A class for each kind, `extends Custom`.** Core makes one with each element and calls it: `set` for each
+   attribute that is another now (false: core takes it, as for a `<view>`: `style`, `onPress`, `ref` …), `applied`
+   after them, `end` when the element goes. It keeps its `place`, not the element. Free in `end` what it has on
+   the GPU: a `ref` or a handler may keep the object longer. A value comes as an `any`, and a cast is exact: a
+   `Signal<f64>` is no `Signal<Vec3 | f64>`, and nothing tells which it is. So only one type may come by a signal:
+   `Bind<Vec3> | f64`.
+2. **A tag:** `const VIDEO = new Tag("video", (place) => new Video(place))`. It is laid out, painted, hit, focused
+   and scrolled as a `<view>`; children lie over it. With `{ box: false }` it has no box and is there for the
+   custom element it is in (a mesh in its canvas), which its constructor finds with `customsAround(place.id)`.
+3. **The types of its tags**, `src/intrinsic.velt`: `IntrinsicElements`, core's and its own, and no code.
+4. **A JSX runtime**, `src/jsx-runtime.velt`, with core's `jsxWithTags` as its `jsx`. A file that uses the tags
+   begins with `/** @jsxImportSource velvet-canvas3d */`, or its package says it for all (`jsx: { importSource }`).
+
+A file has one runtime. An app's is `velvet`, which is core's: its tags' attributes keep their types, and it knows
+nothing of other packages: their tags are an error there, "Property 'canvas3d' does not exist on type
+'JSX.IntrinsicElements'", until the file begins with their package's line. In such a file core's tags are the same and
+cost more, as each attribute goes through an `any` at each render: 200 elements with four attributes take memory 2,416
+times instead of 1,415, and a tenth to a third longer (on a busy Mac). So let it have the canvas and what is in it, and
+the page around it a file of its own.
+The tags' types come from `intrinsic.velt` and not from a file that makes the tags, so that a runtime for the tags of
+several packages can join them (`three.IntrinsicElements & video.IntrinsicElements`) without all their code.
+
+What core promises:
+
+- `paint(on)` is called with the place in points, the scale and the corners, over the background and under the
+  children, and only when some of it can be seen. It paints into `on.scene`; clips, scrolling and opacity
+  are there already.
+- After whatever happens it asks `changed()`. When only custom elements changed, it calls `redraw()` and paints
+  nothing: one that draws into a texture it gave to `Scene.layer` brings that up to date and returns true.
+- While `ticks()` is true and it can be seen, `tick(now, passed)` comes before each frame. Nothing else keeps
+  frames coming: a page that stands still costs nothing.
+- `hit(x, y)` says which element is there: itself, or one of its own without a box. Presses, hovers and bubbling
+  then go as for every element.
+
 ## Not made yet, agreed here
 
-- **Custom layers** (E8, E16): an element `canvas` with `onDraw(target: Texture, time: f64)`; core makes
-  the texture at the element's size in pixels and paints it with `Scene.layer`.
 - **Style fields for E3 and E5** (gradients, blur, grid): the epic proposes the field, the integrator adds it.
 - **Roles** (E10): `role` and `label` are in the element table now; components must set them.

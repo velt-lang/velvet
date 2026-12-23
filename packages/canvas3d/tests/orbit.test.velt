@@ -1,0 +1,341 @@
+// canvas3d: `OrbitControls` moves the camera as the pointer says, and what it hangs on doesn't matter.
+
+import { describe, expect, it } from "velt/test";
+import { component, Mods, signal, Stage, Style, UiEvent } from "velvet-core";
+import { Geometry, Vec3, vec3 } from "velvet-scene3d";
+import { Canvas3D, Orbit, OrbitControls, useCanvas } from "../src/lib";
+
+const box: Style = { width: 200.0, height: 200.0 };
+
+/** Gives a test the canvas it is in. */
+const Spy = component<{ tell: (c: Canvas3D) => void }>(({ props }) => {
+  props.tell(useCanvas());
+  return () => null;
+});
+
+function show(v: Vec3): string {
+  const r = (x: f64): f64 => Math.round(x * 100.0) / 100.0 + 0.0;
+  return `${r(v.x)} ${r(v.y)} ${r(v.z)}`;
+}
+
+/** Where the camera is, and what is a metre before it. */
+function eye(c: Canvas3D | null): string {
+  if (c === null) {
+    return "";
+  }
+  const { position, rotation } = c.camera.placeIn(c.world);
+  return `${show(position)} to ${show(rotation.rotate(vec3(0.0, 0.0, -1.0)))}`;
+}
+
+/** Runs frames for so many seconds, one each sixtieth, and gives how many were due. */
+function run(s: Stage, seconds: f64): i64 {
+  let due: i64 = 0;
+  for (let i = 0; i < seconds * 60.0; i++) {
+    const at = s.clock() + 1.0 / 60.0;
+    s.clock = () => at;
+    if (s.update()) {
+      s.frame();
+      due += 1;
+    }
+  }
+  return due;
+}
+
+function stage(app: () => JSX.Element): Stage {
+  const s = new Stage(400.0, 400.0, 1.0, app);
+  s.clock = () => 1.0;
+  s.frame();
+  s.frame();
+  return s;
+}
+
+/** From the middle by `x`, `y`, and it stands still before it is let go. */
+function drag(s: Stage, x: f64, y: f64, mods: i32 = 0): void {
+  s.pointerMoved(100.0, 100.0, mods);
+  s.pointerButton(true, 100.0, 100.0, mods);
+  s.pointerMoved(100.0 + x / 2.0, 100.0 + y / 2.0, mods);
+  s.pointerMoved(100.0 + x, 100.0 + y, mods);
+}
+
+describe("OrbitControls", () => {
+  it("turn the camera around the target, wherever it hangs", () => {
+    for (const where of [0, 1, 2]) {
+      let canvas: Canvas3D | null = null;
+      const s = stage(() => (
+        <canvas3d style={box}>
+          <Spy
+            tell={(c) => {
+              canvas = c;
+            }}
+          />
+          {where === 1 && <camera position={vec3(0.0, 0.0, 5.0)} />}
+          {where === 2 && (
+            <group position={vec3(3.0, 1.0, 0.0)} rotation-y={1.0} scale={2.0}>
+              <camera lookAt={vec3(0.0, 0.0, 0.0)} />
+            </group>
+          )}
+          <OrbitControls enableDamping={false} />
+        </canvas3d>
+      ));
+      const far = canvas?.camera.placeIn(canvas?.world).position.length() ?? 0.0;
+      if (where < 2) {
+        expect(eye(canvas)).toBe("0 0 5 to 0 0 -1");
+        // A quarter around: half of the canvas's height.
+        drag(s, -100.0, 0.0);
+        expect(eye(canvas)).toBe("5 0 0 to -1 0 0");
+      } else {
+        drag(s, -37.0, 21.0);
+      }
+      // As far away as before, and it looks at the target.
+      const now = canvas?.camera.placeIn(canvas?.world);
+      const [at, turn] = [now?.position ?? vec3(0.0, 0.0, 0.0), now?.rotation];
+      expect(Math.abs(at.length() - far) < 1e-3 ? "" : `${where} ${at.length()} ${far}`).toBe("");
+      const ahead = turn?.rotate(vec3(0.0, 0.0, -1.0)) ?? at;
+      expect(ahead.dot(at) < -0.99999 * far).toBe(true);
+      s.pointerButton(false, 0.0, 100.0, 0);
+      expect(run(s, 0.5) < 3).toBe(true);
+      s.dispose();
+    }
+  });
+
+  it("stop above and below, and where they are told", () => {
+    let canvas: Canvas3D | null = null;
+    const s = stage(() => (
+      <canvas3d style={box}>
+        <Spy
+          tell={(c) => {
+            canvas = c;
+          }}
+        />
+        <OrbitControls maxPolarAngle={Math.PI / 2.0} />
+      </canvas3d>
+    ));
+    drag(s, 0.0, 180.0);
+    const y = canvas?.camera.position.y ?? 0.0;
+    expect(y > 4.99 && y < 5.0 ? "" : `${y}`).toBe("");
+    s.pointerMoved(100.0, -200.0, 0);
+    expect(eye(canvas)).toBe("0 0 5 to 0 0 -1");
+    s.dispose();
+  });
+
+  it("go on when let go, slow down and come to rest", () => {
+    let canvas: Canvas3D | null = null;
+    let now = 0.0;
+    const orbit = new Orbit();
+    orbit.clock = () => now;
+    const Own = component(({ onUnmounted }) => {
+      const c = useCanvas();
+      canvas = c;
+      c.addControls(orbit);
+      onUnmounted(() => c.dropControls(orbit));
+      return () => null;
+    });
+    const s = stage(() => (
+      <canvas3d style={box}>
+        <Own />
+      </canvas3d>
+    ));
+    const flick = (pause: f64) => {
+      s.pointerMoved(100.0, 100.0, 0);
+      s.pointerButton(true, 100.0, 100.0, 0);
+      for (let i = 1; i <= 10; i++) {
+        now += 0.01;
+        s.pointerMoved(100.0 - (i as f64) * 4.0, 100.0, 0);
+      }
+      now += pause;
+      s.pointerButton(false, 60.0, 100.0, 0);
+    };
+    flick(0.0);
+    const angle = (): f64 => Math.atan2(
+      canvas?.camera.position.x ?? 0.0,
+      canvas?.camera.position.z ?? 0.0,
+    );
+    const let_go = angle();
+    const due = run(s, 4.0);
+    // 400 points a second are 2 pi radians; it goes on for a fifth of a second of that.
+    const more = angle() - let_go;
+    expect(more > 0.9 && more < 1.3 ? "" : `${more}`).toBe("");
+    expect(due > 30 && due < 100 ? "" : `${due}`).toBe("");
+    // One that stood still first stays.
+    flick(0.2);
+    const there = angle();
+    expect(run(s, 1.0) < 3).toBe(true);
+    expect(angle()).toBe(there);
+    s.dispose();
+  });
+
+  it("go nearer by the wheel, which the page then doesn't get", () => {
+    const wheels: f64[] = [];
+    const zoom = signal(true);
+    let canvas: Canvas3D | null = null;
+    const s = stage(() => (
+      <view onWheel={(e: UiEvent) => wheels.push(e.deltaY)}>
+        <canvas3d style={box}>
+          <Spy
+            tell={(c) => {
+              canvas = c;
+            }}
+          />
+          <OrbitControls minDistance={3.0} enableZoom={zoom.value} />
+        </canvas3d>
+      </view>
+    ));
+    const wheel = (dy: f64) => {
+      s.scrolled({
+        x: 100.0,
+        y: 100.0,
+        dx: 0.0,
+        dy: -dy,
+        precise: false,
+        phase: "wheel",
+        mods: 0,
+        time: 1.0,
+      });
+    };
+    wheel(100.0);
+    // Smoothly: not all at once.
+    expect(run(s, 0.05) > 0).toBe(true);
+    const some = canvas?.camera.position.z ?? 0.0;
+    expect(some > 5.1 && some < 6.0 ? "" : `${some}`).toBe("");
+    expect(run(s, 2.0) < 100).toBe(true);
+    expect(Math.abs((canvas?.camera.position.z ?? 0.0) - 5.0 * Math.exp(0.25)) < 0.01).toBe(true);
+    wheel(-900.0);
+    run(s, 2.0);
+    expect(eye(canvas)).toBe("0 0 3 to 0 0 -1");
+    expect(wheels.length).toBe(0);
+    zoom.value = false;
+    s.update();
+    wheel(50.0);
+    expect(wheels.join()).toBe("50");
+    s.dispose();
+  });
+
+  it("move the target with Shift, and what is there stays under the pointer", () => {
+    let canvas: Canvas3D | null = null;
+    const s = stage(() => (
+      <canvas3d style={box}>
+        <Spy
+          tell={(c) => {
+            canvas = c;
+          }}
+        />
+        <camera position={vec3(0.0, 0.0, 10.0)} height={4.0} />
+        <OrbitControls />
+      </canvas3d>
+    ));
+    drag(s, 50.0, 25.0, Mods.Shift);
+    expect(eye(canvas)).toBe("-1 0.5 10 to 0 0 -1");
+    s.dispose();
+  });
+
+  it("go where the program says, and end with their element", () => {
+    let canvas: Canvas3D | null = null;
+    const [place, target, on] = [signal(5.0), signal(vec3(0.0, 0.0, 0.0)), signal(true)];
+    const s = stage(() => (
+      <canvas3d style={box}>
+        <Spy
+          tell={(c) => {
+            canvas = c;
+          }}
+        />
+        <group position={vec3(0.0, 0.0, 1.0)}>
+          <camera position={vec3(0.0, 0.0, 4.0)} position-x={place} />
+        </group>
+        {on.value && <OrbitControls enableDamping={false} target={target.value} />}
+      </canvas3d>
+    ));
+    drag(s, -100.0, 0.0);
+    s.pointerButton(false, 0.0, 100.0, 0);
+    place.value = 0.0;
+    s.frame();
+    expect(eye(canvas)).toBe("0 0 5 to 0 0 -1");
+    // The camera goes with another target.
+    target.value = vec3(1.0, 2.0, 0.0);
+    s.frame();
+    expect(eye(canvas)).toBe("1 2 5 to 0 0 -1");
+    on.value = false;
+    s.frame();
+    drag(s, -100.0, 0.0);
+    s.pointerButton(false, 0.0, 100.0, 0);
+    expect(eye(canvas)).toBe("1 2 5 to 0 0 -1");
+    s.dispose();
+  });
+
+  it("leave what the canvas's own handler stopped, and make a flat picture larger", () => {
+    let canvas: Canvas3D | null = null;
+    const stops = signal(true);
+    const wheels: f64[] = [];
+    const s = stage(() => (
+      <canvas3d
+        style={box}
+        onWheel={(e: UiEvent) => {
+          wheels.push(e.deltaY);
+          if (stops.value) {
+            e.stop();
+          }
+        }}
+      >
+        <Spy
+          tell={(c) => {
+            canvas = c;
+          }}
+        />
+        <camera position={vec3(0.0, 0.0, 10.0)} height={4.0} />
+        <OrbitControls />
+      </canvas3d>
+    ));
+    const wheel = () => {
+      const [x, y, dx, dy] = [100.0, 100.0, 0.0, 100.0];
+      s.scrolled({ x, y, dx, dy, precise: false, phase: "wheel", mods: 0, time: 1.0 });
+      run(s, 2.0);
+    };
+    wheel();
+    expect(canvas?.camera.height ?? 0.0).toBe(4.0);
+    stops.value = false;
+    wheel();
+    const height = canvas?.camera.height ?? 0.0;
+    expect(Math.abs(height - 4.0 * Math.exp(-0.25)) < 0.01 ? "" : `${height}`).toBe("");
+    expect(wheels.length).toBe(2);
+    expect(eye(canvas)).toBe("0 0 10 to 0 0 -1");
+    s.dispose();
+  });
+
+  it("go round by themselves, and leave a mesh its own drags", () => {
+    let canvas: Canvas3D | null = null;
+    let drags = 0;
+    const turns = signal(true);
+    const s = stage(() => (
+      <canvas3d
+        style={box}
+        onDrag={() => {
+          drags += 100;
+        }}
+      >
+        <Spy
+          tell={(c) => {
+            canvas = c;
+          }}
+        />
+        <OrbitControls autoRotate={turns.value} autoRotateSpeed={15.0} />
+        <mesh
+          geometry={Geometry.box()}
+          onDrag={() => {
+            drags += 1;
+          }}
+        />
+      </canvas3d>
+    ));
+    // 15: a round in 4 seconds. The first frame only begins.
+    expect(run(s, 1.0)).toBe(60);
+    const x = canvas?.camera.position.x ?? 0.0;
+    expect(Math.abs(x + 5.0 * Math.sin(Math.PI / 2.0 * 59.0 / 60.0)) < 0.02 ? "" : `${x}`).toBe("");
+    turns.value = false;
+    expect(run(s, 1.0) < 3).toBe(true);
+    const before = eye(canvas);
+    drag(s, 30.0, 0.0);
+    s.pointerButton(false, 130.0, 100.0, 0);
+    expect(eye(canvas)).toBe(before);
+    expect(drags).toBe(2);
+    s.dispose();
+  });
+});
