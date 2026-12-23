@@ -1,6 +1,7 @@
 // scene3d (internal): `World`, the objects.
 
 import { Box3, Mat4, ONE, Quat, Ray, UP, Vec3, Vec4, ZERO } from "velvet-math";
+import { inline } from "velt/compiler";
 import { f32x4 } from "velt/simd";
 import { Batches } from "./batches";
 import { lastChange } from "./changes";
@@ -187,7 +188,7 @@ export class World {
   #valuesVersions: i64[] = [];
   /** How far the materials' own shaders move corners. */
   #reaches: f32[] = [];
-  /** Whether any does: else nobody needs to look at that table for each thing that moves. */
+  /** Whether any did so far: else `#reachOut` has nothing to do. */
   #reaching: bool = false;
   #versions: i64[] = [];
   #looks: i64[] = [];
@@ -566,6 +567,9 @@ export class World {
           this.#workTree(s);
         }
       }
+      if (this.#reaching) {
+        this.#reachOut();
+      }
       if (this.#bonesMoved) {
         this.#bonesMoved = false;
         this.#workBones();
@@ -807,6 +811,20 @@ export class World {
     }
   }
 
+  /**
+   * Makes the spheres of this update larger by what shaders move corners. Apart from `#work`, where two more tables to
+   * read cost a tenth of its time in a world of many moving things, also when no shader moves any.
+   */
+  #reachOut(): void {
+    const next = this.version + 1;
+    for (let s: i32 = 0; s < (this.#workedAt.length as i32); s++) {
+      if (this.#workedAt[s] === next && this.#geometry[s] >= 0) {
+        this.sphereR[s] += this.#reaches[this.#material[s]];
+        this.#cast(s);
+      }
+    }
+  }
+
   /** Works out the skins whose bones moved in this update, and the spheres around what they bend. */
   #workBones(): void {
     const { all, at } = this.skins;
@@ -838,7 +856,8 @@ export class World {
         this.sphereY[s] = middle.y as f32;
         this.sphereZ[s] = middle.z as f32;
         const shown = (this.#state[s] & Is.Shown) !== 0;
-        this.sphereR[s] = (shown ? half.length() * 1.00001 : -Infinity) as f32;
+        const more = this.#reaches[this.#material[s]] as f64;
+        this.sphereR[s] = (shown ? half.length() * 1.00001 + more : -Infinity) as f32;
         const over = (this.batches.look[this.batch[s]] & Look.Mirrored) !== 0;
         if (over !== this.skins.mirrored[this.#skin[s]]) {
           this.#sort(s);
@@ -1069,18 +1088,17 @@ export class World {
     const [xy, xz, yz] = [x * y2, x * z2, y * z2];
     const [wx, wy, wz] = [w * x2, w * y2, w * z2];
     const one: f32 = 1.0;
-    m[o] = (one - (yy + zz)) * sx;
-    m[o + 1] = (xy - wz) * sy;
-    m[o + 2] = (xz + wy) * sz;
-    m[o + 3] = p[k];
-    m[o + 4] = (xy + wz) * sx;
-    m[o + 5] = (one - (xx + zz)) * sy;
-    m[o + 6] = (yz - wx) * sz;
-    m[o + 7] = p[k + 1];
-    m[o + 8] = (xz - wy) * sx;
-    m[o + 9] = (yz + wx) * sy;
-    m[o + 10] = (one - (xx + yy)) * sz;
-    m[o + 11] = p[k + 2];
+    // By rows: a number written by itself may be the table's next new one, and for that way there and back the compiler
+    // puts away all it has in hand, twelve times.
+    row((one - (yy + zz)) * sx, (xy - wz) * sy, (xz + wy) * sz, p[k]).store(m, o as usize);
+    row((xy + wz) * sx, (one - (xx + zz)) * sy, (yz - wx) * sz, p[k + 1]).store(
+      m,
+      (o + 4) as usize,
+    );
+    row((xz - wy) * sx, (yz + wx) * sy, (one - (xx + yy)) * sz, p[k + 2]).store(
+      m,
+      (o + 8) as usize,
+    );
     // The axes are at right angles as long as nothing is above.
     let stretch = larger(larger(sx, sy), sz);
     let mirrored = (sx * sy * sz < 0.0) as bool;
@@ -1109,9 +1127,6 @@ export class World {
     this.sphereY[s] = m[o + 4] * cx + m[o + 5] * cy + m[o + 6] * cz + m[o + 7];
     this.sphereZ[s] = m[o + 8] * cx + m[o + 9] * cy + m[o + 10] * cz + m[o + 11];
     this.sphereR[s] = shown ? c[i + 3] * stretch : -Infinity as f32;
-    if (this.#reaching) {
-      this.sphereR[s] += this.#reaches[this.#material[s]];
-    }
     this.dirty[(s as i64) / BLOCK] = 1;
     this.anyDirty = true;
     if (((state ^ was) & Is.Mirrored) !== 0) {
@@ -1237,4 +1252,9 @@ function plain(): Material {
   const made = new Material();
   plainOne = made;
   return made;
+}
+
+@inline("always")
+function row(x: f32, y: f32, z: f32, w: f32): f32x4 {
+  return f32x4.splat(x).withLane(1, y).withLane(2, z).withLane(3, w);
 }
