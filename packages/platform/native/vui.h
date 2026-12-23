@@ -56,7 +56,9 @@ enum {
   // Two fingers move apart or together on a trackpad or a touch screen. x: how much larger since the last one (0.1: a
   // tenth, below 0: smaller); b: a VUI_PHASE, never REST, GLIDE or STOP; c: mods; z: when; at_x, at_y: between them.
   // One that the system takes back (it was another gesture) ends with the change that undoes it.
-  VUI_PINCH = 25
+  VUI_PINCH = 25,
+  VUI_DARK = 26,  // a: 1 the user wants dark colours now, 0 light ones
+  VUI_ACCENT = 27 // a: the user's colour for what is chosen, as `vui_accent`
 };
 // The caret goes there; with VUI_EDIT_SELECT added the selection's end does. Left and right are as seen, words and
 // paragraphs as read. A line is one on the screen, a paragraph goes on to the next \n.
@@ -128,6 +130,10 @@ void *vui_wake_fn(void);
 double vui_now(void);
 // 1 when the user has asked the OS for less motion. Each open window is told of a change (VUI_LESS_MOTION).
 int32_t vui_less_motion(void);
+// 1 when the user wants dark colours, 0: light ones, or the OS doesn't say. Each open window is told of a change.
+int32_t vui_dark(void);
+// The colour the user has chosen for what is selected, 0xRRGGBB in sRGB; -1: none, or the OS doesn't say. As above.
+int32_t vui_accent(void);
 // The modifier of an app's own shortcuts, as a bit of mods: Command on macOS, Control elsewhere.
 int32_t vui_main_modifier(void);
 // Whether the OS draws the buttons of `title_bar` 1. 0: the program draws them, and says where they are with
@@ -250,6 +256,9 @@ void vui_test_close(vui_window *w);
 void vui_test_quit(void);
 // Tests: as if the user had asked for less motion (1), or not (0), or as it really is (-1).
 void vui_test_less_motion(int32_t on);
+// Tests: the same for dark colours; and a colour for `vui_accent` (-1: none, -2: as it really is).
+void vui_test_dark(int32_t on);
+void vui_test_accent(int32_t rgb);
 // Tests: an event that only some systems make.
 void vui_test_event(vui_window *w, int32_t kind, int32_t a, int32_t b);
 // Tests: how often the user's own clipboard has changed, where the system counts it (else 0): ghosts leave it alone.
