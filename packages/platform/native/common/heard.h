@@ -11,11 +11,12 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define HEARD_VERSION 1
+#define HEARD_VERSION 2
 
 // Then `nodes` nodes, whole ones, new or changed; then `gone` ids, int64_t each. `root` and `focus` may be 0: none.
+// `number`: which update it is, 1, 2 and so on, after 2147483647 comes 1 again. The program counts, not the adapter.
 typedef struct {
-  uint32_t version, nodes, gone, zero;
+  uint32_t version, nodes, gone, number;
   int64_t root, focus;
 } heard_update;
 

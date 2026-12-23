@@ -218,14 +218,31 @@ int main(void) {
   slider(2);
   give(w);
   IS(notices(), "StateChanged busy 1 of 2; StateChanged pressed 1 of 2; PropertyChange accessible-name 0 of 2 \"Stop\"; "
-                "PropertyChange accessible-name 0 of 3 \"Stop\"; PropertyChange accessible-value 0 of 4 2; "
+                "PropertyChange accessible-value 0 of 4 2; "
                 "StateChanged focused 0 of 2; StateChanged focused 1 of 4");
   // Also when the button itself wasn't sent. One that isn't pressed is still one that can be.
   begin(WINDOW, SLIDER);
   add_node(WORD, HEARD_ROLE_text, 0, 0);
   add_text(HEARD_TEXT, "Wait");
   give(w);
-  IS(notices(), "PropertyChange accessible-name 0 of 3 \"Wait\"; PropertyChange accessible-name 0 of 2 \"Wait\"");
+  IS(notices(), "PropertyChange accessible-name 0 of 2 \"Wait\"");
+  // With a name of its own the button is a node with a text in it, which is told of from then on; and then no more.
+  begin(WINDOW, SLIDER);
+  add_node(BUTTON, HEARD_ROLE_button, 2u << HEARD_CHECKED | 1u << HEARD_BUSY,
+           HEARD_CAN_PRESS | HEARD_CAN_FOCUS | HEARD_CAN_MENU);
+  add_text(HEARD_LABEL, "Now");
+  IDS(HEARD_CHILDREN, WORD);
+  give(w);
+  IS(notices(), "PropertyChange accessible-name 0 of 2 \"Now\"; ChildrenChanged add 0 of 2 node 3; AddAccessible 3");
+  begin(WINDOW, SLIDER);
+  add_node(WORD, HEARD_ROLE_text, 0, 0);
+  add_text(HEARD_TEXT, "Soon");
+  give(w);
+  IS(notices(), "PropertyChange accessible-name 0 of 3 \"Soon\"");
+  begin(WINDOW, SLIDER);
+  button("Soon", 2u << HEARD_CHECKED | 1u << HEARD_BUSY);
+  give(w);
+  IS(notices(), "PropertyChange accessible-name 0 of 2 \"Soon\"; ChildrenChanged remove 0 of 2 node 3; RemoveAccessible 3");
   begin(WINDOW, SLIDER);
   button("Stop", 1u << HEARD_CHECKED);
   give(w);
@@ -267,10 +284,15 @@ int main(void) {
   add_node(BUTTON, HEARD_ROLE_menuitem, 1u << HEARD_DISABLED | 1u << HEARD_EXPANDED, 0xFFF);
   put((uint32_t[]){1, 0, 2}, 12), put("up", 3);
   part(HEARD_ACTIONS);
+  notices();
   gone(WORD);
   give(w);
-  for (int32_t bit = 1; bit <= VUI_ASK_NAMED; bit <<= 1) HOLDS(!vui_test_ask(w, BUTTON, bit, 0, 0, 0, NULL));
-  IS(queue(), "");
+  HOLDS(!strstr(notices(), "RemoveAccessible")); // nobody knew of it
+  // Only to be shown may be asked of it.
+  for (int32_t bit = 1; bit <= VUI_ASK_REPLACE; bit <<= 1) {
+    HOLDS(vui_test_ask(w, BUTTON, bit, 0, 0, 0, NULL) == (bit == VUI_ASK_SHOW));
+  }
+  IS(queue(), "256 0 of 2 0");
   begin(WINDOW, SLIDER);
   add_node(BUTTON, HEARD_ROLE_menuitem, 1u << HEARD_EXPANDED, 0xFFF);
   put((uint32_t[]){2, 0, 2}, 12), put("up", 3), put("\0", 1);
@@ -296,7 +318,7 @@ int main(void) {
   // Announced, and what is live and changes.
   vui_window_announce(w, "Link copied", 0);
   vui_window_announce(w, "Fire", 1);
-  IS(vui_test_announced(w), "Link copied\nFire");
+  IS(vui_test_announced(w), "Link copied\n! Fire");
   IS(vui_test_announced(w), "");
   notices();
   vui_window_announce(w, "Link copied", 0);

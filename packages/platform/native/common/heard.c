@@ -21,6 +21,7 @@ struct heard_tree {
   place *places;
   size_t room, count;
   int64_t root, focus;
+  int32_t number;
 };
 
 static size_t start_of(const heard_tree *t, int64_t id) {
@@ -88,6 +89,7 @@ void heard_close(heard_tree *t, heard_told told, void *context) {
 
 int64_t heard_root(const heard_tree *t) { return t->root; }
 int64_t heard_focus(const heard_tree *t) { return t->focus; }
+int32_t heard_number(const heard_tree *t) { return t->number; }
 size_t heard_size(const heard_tree *t) { return t->count; }
 const heard_node *heard_get(const heard_tree *t, int64_t id) {
   place *p = find(t, id);
@@ -271,7 +273,8 @@ int64_t heard_at(const heard_tree *t, double x, double y) { return at(t, t->root
 
 int heard_may(const heard_tree *t, int64_t id, int32_t ask, int32_t which) {
   const heard_node *n = heard_get(t, id);
-  if (!n) return 0;
+  if (!n || (HEARD_STATE(n, DISABLED) && ask != HEARD_CAN_SHOW)) return 0;
+  if (ask == HEARD_REPLACE) return n->can & HEARD_CAN_SET_TEXT && !HEARD_STATE(n, READ_ONLY);
   if (n->can & ask) return 1;
   uint32_t many;
   heard_list(n, HEARD_ACTIONS, &many);
@@ -428,6 +431,7 @@ int heard_take(heard_tree *t, const void *bytes, size_t length, heard_told told,
   const heard_update *u = bytes;
   if (!fits(u, length)) return 0;
   int first = !t->count;
+  t->number = (int32_t)u->number;
   int64_t *ids = malloc((2 * (size_t)u->nodes + 1) * sizeof *ids);
   if (!ids) abort();
   const char *from = (const char *)(u + 1);

@@ -77,13 +77,21 @@ enum {
   // STEP: b: 1 up, -1 down. SET_NUMBER: x. SET_TEXT: text. SCROLL: b: a VUI_EDIT_PAGE_UP, PAGE_DOWN, LEFT or RIGHT. NAMED: b: which
   // of its `actions`. SELECT: from x to y, where the caret then is: places in the field's text, as its paragraphs with a \n
   // between each two, in UTF-16. The node may be gone by the time the program reads this.
+  // REPLACE: what is from x to y in that text, x <= y, becomes `text`; an empty one takes it out. It is no SET_TEXT, with which
+  // what the user types meanwhile would be lost. Only of a node that can SET_TEXT and is neither disabled nor read-only.
+  // The places are of the text as the reader heard it, and b says which that was: the number of the update that the adapter took
+  // last, as it stood in the bytes (native/common/heard.h). The program counts them, one more for each that it sends, from 1 to
+  // 2147483647 and then from 1 again; which of two is later is told by the shorter way round. It refuses when that field's own
+  // text, and nothing else in the window counts, has changed since that update, sent or not, and never moves the places. It
+  // looks too whether both are in the text and cut no letter of two units. If all is well it is as if the user had typed. Of a secret field the places are right, as there is a dot for each unit; `text` is what was really
+  // typed: it goes into the field and nowhere else, into no log either.
   VUI_ASK = 32
 };
-// As the bits HEARD_CAN_… in native/common/heard.h, and one more.
+// As the bits HEARD_CAN_… in native/common/heard.h, and two more.
 enum {
   VUI_ASK_PRESS = 1, VUI_ASK_FOCUS = 2, VUI_ASK_STEP = 4, VUI_ASK_SET_NUMBER = 8, VUI_ASK_SET_TEXT = 16, VUI_ASK_SELECT = 32,
   VUI_ASK_OPEN = 64, VUI_ASK_CLOSE = 128, VUI_ASK_SHOW = 256, VUI_ASK_DISMISS = 512, VUI_ASK_MENU = 1024,
-  VUI_ASK_SCROLL = 2048, VUI_ASK_NAMED = 4096
+  VUI_ASK_SCROLL = 2048, VUI_ASK_NAMED = 4096, VUI_ASK_REPLACE = 8192
 };
 // OVER: they are over the window, or were moved there. Then LEAVE: they are over it no longer; or FILES: they were let go
 // here, and `text` is their paths, each followed by \n, in the order given. One with a \n in it, or that isn't UTF-8,
@@ -375,10 +383,15 @@ const char *vui_test_ime_rect(vui_window *w);
 void vui_test_reader(vui_window *w, int32_t on);
 // Tests: the whole tree as the system's own interface tells it, translated back into the words of packages/a11y's
 // `Reader.text()`: the one list of expectations for all systems. And where each node is, as `Reader.boxes()`. And what was
-// announced since the last call, a line each. They live until the next call. A system that has no adapter yet gives NULL.
+// announced since the last call, a line each, "! " before the urgent. They live until the next call. A system that has no
+// adapter yet gives NULL.
 const char *vui_test_hears(vui_window *w);
 const char *vui_test_hears_boxes(vui_window *w);
 const char *vui_test_announced(vui_window *w);
+// Tests: what the adapter told the system since the last call, a line each, as native/common/heard_tree.h's `heard_notice`
+// writes them: `value slider "Volume"`, `focus button "Save"`. The one function that sends a notice writes its line, by the
+// system's constant that it sends. The order in one update isn't promised, but that the focus comes last.
+const char *vui_test_notices(vui_window *w);
 // Tests: asks, through the system's own interface, as VUI_ASK has it. Gives 0 when the interface refuses.
 int32_t vui_test_ask(vui_window *w, int64_t id, int32_t ask, int32_t which, double x, double y, const char *text);
 

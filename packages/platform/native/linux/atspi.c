@@ -42,6 +42,8 @@ typedef struct {
 static DBusConnection *bus;
 static int32_t application; // the number that the registry gives us
 static int only_tests;      // `vui_test_reader` was called: no real reader is looked for
+static heard_words lines;   // for tests: what was told, in the words of heard_tree.h's `heard_notice`
+static size_t update;       // where in it what this update brought begins
 
 static char *copy(const char *text) {
   size_t n = strlen(text) + 1;
@@ -229,7 +231,7 @@ static act act_at(const heard_node *n, int32_t which) {
 }
 // Puts it into the queue. 0: it can't be asked for now.
 static int ask(const object *o, int32_t what, int32_t which, double x) {
-  if (o->root || HEARD_STATE(o->n, DISABLED) || !heard_may(o->h->tree, o->id, what, which)) return 0;
+  if (o->root || !heard_may(o->h->tree, o->id, what, which)) return 0;
   vui_event e = vui_event_of(o->w, VUI_ASK);
   e.a = what;
   e.b = which;
@@ -294,6 +296,44 @@ static void send_event(DBusMessage *m, iter *to) {
   shut(to, &none);
   send(m);
 }
+// The word that all systems' tests share for a notice; NULL: they have none.
+static const char *word_for(const char *name, const char *detail, int32_t on) {
+  static const char *const words[][3] = {
+      {"StateChanged", "expanded", "expanded"}, {"StateChanged", "collapsed", "expanded"},
+      {"StateChanged", "checked", "value"}, {"StateChanged", "pressed", "value"}, 
+      {"StateChanged", "indeterminate", "value"},
+      {"PropertyChange", "accessible-name", "name"}, {"PropertyChange", "accessible-value", "value"},
+      {"ChildrenChanged", "add", "children"}, {"ChildrenChanged", "remove", "children"}};
+  if (!strcmp(name, "StateChanged") && on && (!strcmp(detail, "focused") || !strcmp(detail, "selected"))) {
+    return detail[0] == 'f' ? "focus" : "selected";
+  }
+  for (size_t i = 0; i < sizeof words / sizeof *words; i++) {
+    if (!strcmp(words[i][0], name) && !strcmp(words[i][1], detail)) return words[i][2];
+  }
+  return NULL;
+}
+// AT-SPI has two notices for what is one thing to the others: it is written once for each update.
+static void write_down(const vui_window *w, int64_t id, const char *word) {
+  heard_words line = {0};
+  if (!only_tests || !w || !word) return;
+  heard_notice(&line, ((heard *)w->heard)->tree, word, id);
+  size_t length = strlen(line.text);
+  int there = 0;
+  for (const char *at = lines.text ? lines.text + update : NULL; at && *at && !there;) {
+    const char *end = strchrnul(at, '\n');
+    there = (size_t)(end - at) == length && !memcmp(at, line.text, length);
+    at = *end ? end + 1 : end;
+  }
+  if (!there && lines.length) heard_write(&lines, "\n");
+  if (!there) heard_write(&lines, line.text);
+  free(line.text);
+}
+char *atspi_notices(void) {
+  char *all = lines.text ? lines.text : copy("");
+  lines = (heard_words){0};
+  update = 0;
+  return all;
+}
 // With a value of `type`: a text, a double, an int or another object's path.
 static void tell(vui_window *w, int64_t id, const char *name, const char *detail, int32_t a, int32_t b, int type,
                  const void *value) {
@@ -302,6 +342,8 @@ static void tell(vui_window *w, int64_t id, const char *name, const char *detail
   if (!bus) return;
   DBusMessage *m = event(path_of(at, w, id), SPI "Event.Object", name, detail, a, b, &to);
   if (!m) return;
+  write_down(w, id, word_for(name, detail, a));
+  if (only_tests && !strcmp(name, "Announcement")) heard_announced(&lines, value, a == 2);
   open(&to, 'v', type == 'o' ? "(so)" : (char[]){(char)type, 0}, &in);
   if (type == 'o') put_object(&in, value);
   else if (type == 's') put_text(&in, value);
@@ -405,17 +447,28 @@ static int has(const int64_t *all, uint32_t many, int64_t id) {
   for (uint32_t i = 0; i < many; i++) if (all[i] == id) return 1;
   return 0;
 }
+// A reader comes to it now, or no more: a text that is only a button's name is nothing by itself.
+static void met(vui_window *w, int64_t id, int is) {
+  void **keeps = heard_skin(((heard *)w->heard)->tree, id);
+  if (!keeps || (*keeps != NULL) == is) return;
+  object o = node_of(w, id);
+  cached(w, id, is);
+  free_skin(*keeps);
+  *keeps = is ? skin_of(&o) : NULL;
+}
 static void children_changed(vui_window *w, int64_t id, const skin *was, const skin *is) {
   path at;
   // Each place is that at the moment of the notice: so what left is told from the last on.
   for (uint32_t i = was->many; i-- > 0;) {
     if (!has(is->in, is->many, was->in[i])) {
       tell(w, id, "ChildrenChanged", "remove", (int32_t)i, 0, 'o', path_of(at, w, was->in[i]));
+      met(w, was->in[i], 0);
     }
   }
   for (uint32_t i = 0; i < is->many; i++) {
     if (!has(was->in, was->many, is->in[i])) {
       tell(w, id, "ChildrenChanged", "add", (int32_t)i, 0, 'o', path_of(at, w, is->in[i]));
+      met(w, is->in[i], 1);
     }
   }
 }
@@ -439,7 +492,7 @@ static void told(void *context, int64_t id, uint32_t changes, void **keeps) {
   vui_window *w = context;
   heard *h = w->heard;
   if (changes & HEARD_IS_GONE) {
-    if (h->whole) cached(w, id, 0);
+    if (h->whole && *keeps) cached(w, id, 0);
     free_skin(*keeps);
     *keeps = NULL;
     return;
@@ -451,7 +504,9 @@ static void told(void *context, int64_t id, uint32_t changes, void **keeps) {
     return;
   }
   object o = node_of(w, id);
+  int comes_to = (o.n->role != HEARD_ROLE_text && o.n->role != HEARD_ROLE_paragraph) || is_window(&o) || index_of(&o) >= 0;
   if (changes & HEARD_IS_NEW) {
+    if (*keeps || !comes_to) return;
     *keeps = skin_of(&o);
     if (h->whole) cached(w, id, 1);
   } else if (*keeps) {
@@ -552,6 +607,7 @@ void vui_window_heard(vui_window *w, const void *bytes, int64_t length) {
   int64_t had = heard_root(h->tree);
   object before = node_of(w, had);
   int32_t place = had ? index_of(&before) : 0;
+  update = lines.length;
   if (!heard_take(h->tree, bytes, (size_t)length, told, spoken, w)) return;
   int64_t has_now = heard_root(h->tree);
   if (h->whole && had == has_now) return;

@@ -49,10 +49,15 @@ static void serve(DBusMessage *m) {
     bus_dbus_connection_send(client, to, NULL);
     bus_dbus_message_unref(to);
   } else if (bus_dbus_message_is_signal(m, SPI "Event.Object", "Announcement") && bus_dbus_message_iter_init(m, &at)) {
-    for (int i = 0; i < 3; i++) bus_dbus_message_iter_next(&at);
+    int32_t urgent = 0;
+    bus_dbus_message_iter_next(&at);
+    bus_dbus_message_iter_get_basic(&at, &urgent);
+    for (int i = 0; i < 2; i++) bus_dbus_message_iter_next(&at);
     if (!next_is(&at, 'v')) return;
     bus_dbus_message_iter_recurse(&at, &in);
-    add(&spoken, text_at(&in));
+    char *line = NULL;
+    if (asprintf(&line, "%s%s", urgent == 2 ? "! " : "", text_at(&in)) > 0) add(&spoken, line);
+    free(line);
   }
 }
 // Sends `m`, and waits for what comes back. NULL: it was refused, or nothing came for 5 s.
@@ -324,8 +329,16 @@ static const char *all_of(vui_window *w, int boxes) {
   cache = NULL;
   return out.text ? out.text : "";
 }
-const char *vui_test_hears(vui_window *w) { return all_of(w, 0); }
-const char *vui_test_hears_boxes(vui_window *w) { return all_of(w, 1); }
+static int has_reader(void);
+const char *vui_test_hears(vui_window *w) { return has_reader() ? all_of(w, 0) : NULL; }
+const char *vui_test_hears_boxes(vui_window *w) { return has_reader() ? all_of(w, 1) : NULL; }
+const char *vui_test_notices(vui_window *w) {
+  static char *last;
+  (void)w;
+  if (!has_reader()) return NULL;
+  free(last);
+  return last = atspi_notices();
+}
 const char *vui_test_announced(vui_window *w) {
   static char *last;
   iter at;
@@ -406,15 +419,16 @@ static DBusConnection *join(const char *address) {
   if (c) bus_dbus_connection_set_exit_on_disconnect(c, 0);
   return c && bus_dbus_bus_register(c, NULL) ? c : NULL;
 }
-void vui_test_reader(vui_window *w, int32_t on) {
+// 0: this machine has none for tests, which it says.
+static int has_reader(void) {
   atspi_only_tests();
-  if (!client && on && bus_load()) {
+  if (!client && bus_load()) {
     client = start_bus() ? join(address) : NULL;
     DBusConnection *ours = client ? join(address) : NULL;
     if (!ours) {
       fprintf(stderr, "velvet: no bus for a test's reader: dbus-daemon has to be there\n");
       client = NULL;
-      return;
+      return 0;
     }
     // The registry, which each application tells that it is there.
     const char *name = SPI "Registry";
@@ -431,5 +445,11 @@ void vui_test_reader(vui_window *w, int32_t on) {
     bus_dbus_bus_add_match(client, "type='signal'", NULL);
     bus_test(ours);
   }
-  if (client) atspi_listen(w, on);
+  return client != NULL;
+}
+void vui_test_reader(vui_window *w, int32_t on) {
+  if (!has_reader()) return;
+  // Nothing is left over from a window before.
+  if (on) vui_test_announced(w), vui_test_notices(w);
+  atspi_listen(w, on);
 }
