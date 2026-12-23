@@ -1,0 +1,480 @@
+// physics (internal): `Hull`, a solid with flat faces and no dents: its corners, faces and edges.
+
+import { Sym3 } from "./frame";
+import { sideways, Vec3, ZERO } from "./vec3";
+
+/** Corners a hull has at most: more cost time in every contact and are not seen. */
+const MOST: i64 = 64;
+
+/** What a solid of density 1 weighs, where its middle is and how heavy it is to turn around that. */
+export struct Solid {
+  readonly volume: f64;
+  readonly center: Vec3;
+  readonly inertia: Sym3;
+}
+
+export class Hull {
+  readonly points: Vec3[] = [];
+  /** Each face's plane: `normal · p = offset`; the normals have length 1 and point out. */
+  readonly normals: Vec3[] = [];
+  readonly offsets: f64[] = [];
+  /** Face `f` has the corners `corners[starts[f]]` up to `starts[f + 1]`, against the clock seen from outside. */
+  readonly starts: i32[] = [0];
+  readonly corners: i32[] = [];
+  /** Edges: one end, and what to go from there to the other. */
+  readonly edgeFrom: i32[] = [];
+  readonly edgeTo: i32[] = [];
+  readonly edgeAlong: Vec3[] = [];
+  /**
+   * The directions in which an edge is what sticks out most are those at right angles to it that point
+   * along both of these: each lies in one of its two faces and points from the edge out of the face.
+   */
+  readonly edgeOutA: Vec3[] = [];
+  readonly edgeOutB: Vec3[] = [];
+
+  get faces(): i64 {
+    return this.normals.length as i64;
+  }
+
+  /** Adds a face; its corners in a plane, in order. */
+  face(corners: readonly i32[]): void {
+    let n = ZERO;
+    const a = this.points[corners[0]];
+    for (let i: i64 = 2; i < (corners.length as i64); i++) {
+      n = n + (this.points[corners[i - 1]] - a).cross(this.points[corners[i]] - a);
+    }
+    n = n.normalized();
+    // The plane touches the corner that is farthest out, so that no corner is in front of it.
+    let offset = -Infinity;
+    for (const c of corners) {
+      offset = Math.max(offset, this.points[c].dot(n));
+      this.corners.push(c);
+    }
+    this.normals.push(n);
+    this.offsets.push(offset);
+    this.starts.push(this.corners.length as i32);
+  }
+
+  /** Finds the edges, once all faces are there. */
+  close(): void {
+    this.#dropUnused();
+    for (let f: i64 = 0; f < this.faces; f++) {
+      const [from, to] = [this.starts[f] as i64, this.starts[f + 1] as i64];
+      for (let i = from; i < to; i++) {
+        const [a, b] = [this.corners[i], this.corners[i + 1 < to ? i + 1 : from]];
+        const g = this.#faceWith(b, a);
+        // Each edge once: from the face with the lower number. One that has no other face (where rounding
+        // joined corners to one face only) is left out: nobody can say when it sticks out most.
+        if (g > f) {
+          const along = this.points[b] - this.points[a];
+          this.edgeFrom.push(a);
+          this.edgeTo.push(b);
+          this.edgeAlong.push(along.normalized());
+          this.edgeOutA.push(along.cross(this.normals[f]).normalized());
+          this.edgeOutB.push(this.normals[g].cross(along).normalized());
+        }
+      }
+    }
+  }
+
+  /** Points that lie on an edge or in a face are nobody's corner. */
+  #dropUnused(): void {
+    const used: bool[] = new Array<bool>(this.points.length).fill(false);
+    for (const c of this.corners) {
+      used[c] = true;
+    }
+    const to: i32[] = [];
+    let n: i64 = 0;
+    for (let i: i64 = 0; i < (used.length as i64); i++) {
+      to.push(n as i32);
+      if (used[i]) {
+        this.points[n] = this.points[i];
+        n += 1;
+      }
+    }
+    this.points.length = n as f64;
+    for (let i: i64 = 0; i < (this.corners.length as i64); i++) {
+      this.corners[i] = to[this.corners[i]];
+    }
+  }
+
+  /** The face that goes from corner `a` to corner `b`, or -1. */
+  #faceWith(a: i32, b: i32): i64 {
+    for (let f: i64 = 0; f < this.faces; f++) {
+      const [from, to] = [this.starts[f] as i64, this.starts[f + 1] as i64];
+      for (let i = from; i < to; i++) {
+        if (this.corners[i] === a && this.corners[i + 1 < to ? i + 1 : from] === b) {
+          return f;
+        }
+      }
+    }
+    return -1;
+  }
+
+  solid(): Solid {
+    // Of the tetrahedra between each face's triangles and one point: their sums, by that point.
+    const o = this.points[0];
+    let volume = 0.0;
+    let middle = ZERO;
+    let [xx, yy, zz, xy, xz, yz] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+    for (let f: i64 = 0; f < this.faces; f++) {
+      const from = this.starts[f] as i64;
+      const a = this.points[this.corners[from]] - o;
+      for (let i = from + 2; i < (this.starts[f + 1] as i64); i++) {
+        const b = this.points[this.corners[i - 1]] - o;
+        const c = this.points[this.corners[i]] - o;
+        const six = a.dot(b.cross(c));
+        const sum = a + b + c;
+        volume += six / 6.0;
+        middle = middle + sum * (six / 24.0);
+        const k = six / 120.0;
+        xx += k * (a.x * a.x + b.x * b.x + c.x * c.x + sum.x * sum.x);
+        yy += k * (a.y * a.y + b.y * b.y + c.y * c.y + sum.y * sum.y);
+        zz += k * (a.z * a.z + b.z * b.z + c.z * c.z + sum.z * sum.z);
+        xy += k * (a.x * a.y + b.x * b.y + c.x * c.y + sum.x * sum.y);
+        xz += k * (a.x * a.z + b.x * b.z + c.x * c.z + sum.x * sum.z);
+        yz += k * (a.y * a.z + b.y * b.z + c.y * c.z + sum.y * sum.z);
+      }
+    }
+    if (!(volume > 0.0)) {
+      return { volume: 0.0, center: ZERO, inertia: Sym3.none };
+    }
+    const center = middle * (1.0 / volume);
+    const about: Sym3 = { xx: yy + zz, yy: xx + zz, zz: xx + yy, xy: -xy, xz: -xz, yz: -yz };
+    return { volume, center: center + o, inertia: about + Sym3.ofPoint(-volume, center) };
+  }
+
+  /** A box around the origin. */
+  static box(half: Vec3): Hull {
+    const h = new Hull();
+    for (let i = 0; i < 8; i++) {
+      h.points.push({
+        x: (i & 1) !== 0 ? half.x : -half.x,
+        y: (i & 2) !== 0 ? half.y : -half.y,
+        z: (i & 4) !== 0 ? half.z : -half.z,
+      });
+    }
+    h.face([1, 3, 7, 5]);
+    h.face([0, 4, 6, 2]);
+    h.face([2, 6, 7, 3]);
+    h.face([0, 1, 5, 4]);
+    h.face([4, 5, 7, 6]);
+    h.face([0, 2, 3, 1]);
+    h.close();
+    return h;
+  }
+
+  /** The smallest hull around `points`, or one with fewer corners nearly as large; null when they lie in a plane. */
+  static around(points: readonly Vec3[]): Hull | null {
+    const b = new Builder(points);
+    return b.build();
+  }
+
+  /** A triangle with a front and a back, to be moved with `setTriangle`. */
+  static triangle(): Hull {
+    const h = new Hull();
+    h.points.push(
+      { x: 0.0, y: 0.0, z: 0.0 },
+      { x: 1.0, y: 0.0, z: 0.0 },
+      { x: 0.0, y: 0.0, z: -1.0 },
+    );
+    h.face([0, 1, 2]);
+    h.face([0, 2, 1]);
+    h.close();
+    return h;
+  }
+
+  /** Moves the corners of a hull made by `triangle`; `n` is its normal. */
+  setTriangle(a: Vec3, b: Vec3, c: Vec3, n: Vec3): void {
+    this.points[0] = a;
+    this.points[1] = b;
+    this.points[2] = c;
+    this.normals[0] = n;
+    this.normals[1] = -n;
+    this.offsets[0] = n.dot(a);
+    this.offsets[1] = -this.offsets[0];
+    this.#side(0, b - a, n);
+    this.#side(1, c - b, n);
+    this.#side(2, a - c, n);
+  }
+
+  #side(edge: i64, along: Vec3, n: Vec3): void {
+    const d = along.normalized();
+    const out = d.cross(n);
+    this.edgeAlong[edge] = d;
+    this.edgeOutA[edge] = out;
+    this.edgeOutB[edge] = out;
+  }
+}
+
+/** Finds the hull of points: a tetrahedron that takes in the farthest point until none is outside. */
+class Builder {
+  #points: readonly Vec3[];
+  /** Nearer than this to a plane is in it. */
+  #slack: f64 = 0.0;
+  /** Triangles: three points each; gone when the first is -1. */
+  #a: i32[] = [];
+  #b: i32[] = [];
+  #c: i32[] = [];
+  #normal: Vec3[] = [];
+  #offset: f64[] = [];
+  /** Twice their area. */
+  #area: f64[] = [];
+  /** The point farthest in front of each, and how far. */
+  #far: i32[] = [];
+  #distance: f64[] = [];
+  #used: bool[];
+
+  constructor(points: readonly Vec3[]) {
+    this.#points = points;
+    this.#used = new Array<bool>(points.length).fill(false);
+  }
+
+  build(): Hull | null {
+    if (!this.#start()) {
+      return null;
+    }
+    for (let corners: i64 = 4; corners < MOST; corners++) {
+      let best: i64 = -1;
+      for (let t: i64 = 0; t < (this.#a.length as i64); t++) {
+        if (
+          this.#a[t] >= 0 && this.#distance[t] > (best < 0 ? this.#slack : this.#distance[best])
+        ) {
+          best = t;
+        }
+      }
+      if (best < 0) {
+        break;
+      }
+      this.#take(this.#far[best], best);
+    }
+    return this.#finish();
+  }
+
+  #start(): bool {
+    const p = this.#points;
+    const n = p.length as i64;
+    if (n < 4) {
+      return false;
+    }
+    // The two farthest along an axis, the farthest from their line, the farthest from that plane.
+    let [low, high] = [p[0], p[0]];
+    const ends: i64[] = [0, 0, 0, 0, 0, 0];
+    for (let i: i64 = 1; i < n; i++) {
+      const v = p[i];
+      if (v.x < p[ends[0]].x) {
+        ends[0] = i;
+      }
+      if (v.x > p[ends[1]].x) {
+        ends[1] = i;
+      }
+      if (v.y < p[ends[2]].y) {
+        ends[2] = i;
+      }
+      if (v.y > p[ends[3]].y) {
+        ends[3] = i;
+      }
+      if (v.z < p[ends[4]].z) {
+        ends[4] = i;
+      }
+      if (v.z > p[ends[5]].z) {
+        ends[5] = i;
+      }
+      low = low.min(v);
+      high = high.max(v);
+    }
+    const size = high - low;
+    this.#slack = size.largest() * 1.0e-5;
+    const axis: i64 = size.x >= size.y && size.x >= size.z ? 0 : size.y >= size.z ? 2 : 4;
+    const [a, b] = [ends[axis], ends[axis + 1]];
+    const along = (p[b] - p[a]).normalized();
+    let [c, d]: [i64, i64] = [-1, -1];
+    let most = this.#slack;
+    for (let i: i64 = 0; i < n; i++) {
+      const off = (p[i] - p[a]).cross(along).length();
+      if (off > most) {
+        most = off;
+        c = i;
+      }
+    }
+    if (c < 0) {
+      return false;
+    }
+    const up = (p[b] - p[a]).cross(p[c] - p[a]).normalized();
+    most = this.#slack;
+    for (let i: i64 = 0; i < n; i++) {
+      const off = Math.abs((p[i] - p[a]).dot(up));
+      if (off > most) {
+        most = off;
+        d = i;
+      }
+    }
+    if (d < 0) {
+      return false;
+    }
+    let [i, j, k, l] = [a as i32, b as i32, c as i32, d as i32];
+    if ((p[d] - p[a]).dot(up) > 0.0) {
+      [j, k] = [k, j];
+    }
+    this.#used[i] = true;
+    this.#used[j] = true;
+    this.#used[k] = true;
+    this.#used[l] = true;
+    this.#triangle(i, j, k);
+    this.#triangle(i, k, l);
+    this.#triangle(k, j, l);
+    this.#triangle(j, i, l);
+    return true;
+  }
+
+  #triangle(a: i32, b: i32, c: i32): void {
+    const p = this.#points;
+    const cross = (p[b] - p[a]).cross(p[c] - p[a]);
+    const n = cross.normalized();
+    const offset = n.dot(p[a]);
+    let [far, most]: [i32, f64] = [-1, 0.0];
+    for (let i: i64 = 0; i < (p.length as i64); i++) {
+      const off = p[i].dot(n) - offset;
+      if (off > most && !this.#used[i]) {
+        far = i as i32;
+        most = off;
+      }
+    }
+    this.#a.push(a);
+    this.#b.push(b);
+    this.#c.push(c);
+    this.#normal.push(n);
+    this.#offset.push(offset);
+    this.#area.push(cross.length());
+    this.#far.push(far);
+    this.#distance.push(most);
+  }
+
+  /** Puts triangles from point `p` in the place of those it is in front of, `first` one of them. */
+  #take(p: i32, first: i64): void {
+    this.#used[p] = true;
+    const point = this.#points[p];
+    // Only those that hang together, so that what is left has one hole with one rim.
+    const seen: i64[] = [first];
+    for (let i: i64 = 0; i < (seen.length as i64); i++) {
+      const t = seen[i];
+      const own: i32[] = [this.#a[t], this.#b[t], this.#c[t]];
+      for (let e: i64 = 0; e < 3; e++) {
+        const other = this.#across(own[(e + 1) % 3], own[e]);
+        if (
+          other >= 0 &&
+          point.dot(this.#normal[other]) > this.#offset[other] &&
+          !seen.includes(other)
+        ) {
+          seen.push(other);
+        }
+      }
+    }
+    const rim: i32[] = [];
+    for (const t of seen) {
+      const own: i32[] = [this.#a[t], this.#b[t], this.#c[t]];
+      for (let e: i64 = 0; e < 3; e++) {
+        const [a, b] = [own[e], own[(e + 1) % 3]];
+        if (!seen.includes(this.#across(b, a))) {
+          rim.push(a, b);
+        }
+      }
+    }
+    for (const t of seen) {
+      this.#a[t] = -1;
+    }
+    for (let i: i64 = 0; i < (rim.length as i64); i += 2) {
+      this.#triangle(rim[i], rim[i + 1], p);
+    }
+  }
+
+  /** The triangle that goes from `a` to `b`, or -1. */
+  #across(a: i32, b: i32): i64 {
+    for (let t: i64 = 0; t < (this.#a.length as i64); t++) {
+      const [x, y, z] = [this.#a[t], this.#b[t], this.#c[t]];
+      if (x >= 0 && (x === a && y === b || y === a && z === b || z === a && x === b)) {
+        return t;
+      }
+    }
+    return -1;
+  }
+
+  /** Faces of all corners in a plane instead of triangles, the largest triangle's plane first. */
+  #finish(): Hull {
+    const hull = new Hull();
+    const left: i32[] = [];
+    const number: i32[] = new Array<i32>(this.#points.length).fill(-1);
+    for (let t: i64 = 0; t < (this.#a.length as i64); t++) {
+      if (this.#a[t] >= 0) {
+        left.push(t as i32);
+        for (const c of [this.#a[t], this.#b[t], this.#c[t]]) {
+          if (number[c] < 0) {
+            number[c] = hull.points.length as i32;
+            hull.points.push(this.#points[c]);
+          }
+        }
+      }
+    }
+    const order = left.toSorted((s, t) => {
+      const d = this.#area[t] - this.#area[s];
+      return d !== 0.0 ? d : (s - t) as f64;
+    });
+    const done: bool[] = new Array<bool>(this.#a.length).fill(false);
+    for (const t of order) {
+      if (done[t]) {
+        continue;
+      }
+      const [n, offset] = [this.#normal[t], this.#offset[t]];
+      const flat: bool[] = hull.points.map((p) => p.dot(n) - offset > -4.0 * this.#slack);
+      for (const s of order) {
+        const [a, b, c] = [number[this.#a[s]], number[this.#b[s]], number[this.#c[s]]];
+        if (flat[a] && flat[b] && flat[c] && this.#normal[s].dot(n) > 0.0) {
+          done[s] = true;
+        }
+      }
+      const loop = around(hull.points, flat, n);
+      if (loop.length >= 3) {
+        hull.face(loop);
+      }
+    }
+    hull.close();
+    return hull;
+  }
+}
+
+/** Those of `points` that are `flat`, in the order they go around `n`, without the ones inside. */
+function around(points: readonly Vec3[], flat: readonly bool[], n: Vec3): i32[] {
+  const x = sideways(n);
+  const y = n.cross(x);
+  const all: i32[] = [];
+  for (let i: i64 = 0; i < (points.length as i64); i++) {
+    if (flat[i]) {
+      all.push(i as i32);
+    }
+  }
+  // The flat hull by Andrew: along x, the lower side and then the upper one.
+  const order = all.toSorted((a, b) => {
+    const d = points[a].dot(x) - points[b].dot(x);
+    return d !== 0.0 ? d : points[a].dot(y) - points[b].dot(y);
+  });
+  const loop: i32[] = [];
+  const add = (c: i32, least: i64) => {
+    while ((loop.length as i64) >= least + 2) {
+      const [a, b] = [points[loop[loop.length - 2]], points[loop[loop.length - 1]]];
+      if ((b - a).cross(points[c] - b).dot(n) > 0.0) {
+        break;
+      }
+      loop.pop();
+    }
+    loop.push(c);
+  };
+  for (const c of order) {
+    add(c, 0);
+  }
+  const lower = loop.length as i64 - 1;
+  for (let i = order.length as i64 - 2; i >= 0; i--) {
+    add(order[i], lower);
+  }
+  loop.pop();
+  return loop;
+}
