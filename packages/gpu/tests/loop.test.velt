@@ -1,19 +1,10 @@
 // gpu: a function with an ordinary loop: on the processor it is called once, on the graphics card each turn is a run, and
 // both come to the same. Without a graphics card (`VELVET_GPU=none`) all of it runs on the processor.
 
-import {
-  gpu,
-  GpuArray,
-  GpuCode,
-  gpuCode,
-  GpuFunction,
-  GpuFunctionOptions,
-  index,
-} from "../src/lib";
+import { gpu, GpuArray, GpuCode, gpuCode, GpuFunction, GpuFunctionOptions } from "../src/lib";
 import { describe, expect, it } from "velt/test";
 import { onlyGpuAsync } from "./helpers";
 import { said } from "./mistakes";
-import { MOVE, MOVE_ONE, move, moveOne } from "./programs";
 
 /** Every kind of value, the turn's number in it, and one that is left out. */
 @gpu
@@ -66,11 +57,41 @@ function lengths(to: f32[], one: readonly f32[], two: readonly f32[], four: read
   }
 }
 
-/** With an index it may write more than one number a run. */
+const WAYS: u32 = 3;
+
+/** Three numbers a turn, by a constant and in a helper, each read before it is written. */
 @gpu
-function pairs(to: u32[], one: readonly u32[], @index i: u32): void {
-  to[i * 2] = one[i];
-  to[i * 2 + 1] = one[i] + 100;
+function push(places: f32[], ways: readonly f32[], by: f32, runs: u32): void {
+  for (let i: u32 = 0; i < runs; i++) {
+    const k = i * WAYS;
+    places[k] += ways[k] * by;
+    places[i * WAYS + 1] += ways[k + 1] * by;
+    add(places, k + 2, ways[2 + WAYS * i] * by);
+  }
+}
+
+function add(to: f32[], at: u32, more: f32): void {
+  to[at] = to[at] + more;
+}
+
+/** Two numbers a turn, and four. */
+@gpu
+function corners(two: u32[], four: u32[], one: readonly u32[]): void {
+  for (let i = 0; i < one.length; i++) {
+    two[i * 2] = one[i];
+    two[i * 2 + 1] = one[i] + 100;
+    four[i * 4 + 3] = one[i] * 7;
+    four[i * 4] <<= 1;
+  }
+}
+
+/** What is left of a division has the sign of the first number: some graphics cards' own `%` hasn't. */
+@gpu
+function rest(to: i32[], of: i32[], a: readonly i32[], b: readonly i32[]): void {
+  for (let i = 0; i < to.length; i++) {
+    to[i] = a[i] % b[i];
+    of[i] %= b[i];
+  }
 }
 
 const MIX: GpuCode<typeof mix> = gpuCode(mix);
@@ -79,7 +100,9 @@ const FIRST: GpuCode<typeof first> = gpuCode(first);
 const SIGNED: GpuCode<typeof signed> = gpuCode(signed);
 const LOOK: GpuCode<typeof look> = gpuCode(look);
 const LENGTHS: GpuCode<typeof lengths> = gpuCode(lengths);
-const PAIRS: GpuCode<typeof pairs> = gpuCode(pairs);
+const PUSH: GpuCode<typeof push> = gpuCode(push);
+const CORNERS: GpuCode<typeof corners> = gpuCode(corners);
+const REST: GpuCode<typeof rest> = gpuCode(rest);
 
 const HERE: GpuFunctionOptions = { on: "processor" };
 const SIDES: GpuFunctionOptions[] = [HERE, {}];
@@ -100,44 +123,6 @@ describe("a loop", () => {
       return (await x.read()).join();
     });
     expect(got).toBe(wanted.join());
-  });
-
-  it("moves particles as the same function with an index does", async () => {
-    const n: i64 = 1000;
-    const zeros = (): f32[] => new Array<f32>(n).fill(0.0);
-    const [x, y, z, vx, vy, vz] = [zeros(), zeros(), zeros(), zeros(), zeros(), zeros()];
-    const left = new Array<u32>(n).fill(0).map((_, i) => (i as u32) % 64);
-    const [px, py, pz] = [x.slice(), y.slice(), z.slice()];
-    const [pu, pv, pw, lives] = [vx.slice(), vy.slice(), vz.slice(), left.slice()];
-    for (let k: u32 = 0; k < 100; k++) {
-      move(x, y, z, vx, vy, vz, left, k);
-      for (let i: u32 = 0; i < (n as u32); i++) {
-        moveOne(px, py, pz, pu, pv, pw, lives, k, i);
-      }
-    }
-    expect(`${y.join()} ${left.join()}`).toBe(`${py.join()} ${lives.join()}`);
-    // (Between the processor and the graphics card an f32 may differ; between the two forms on one side nothing does.)
-    for (const side of SIDES) {
-      const got: string[] = [];
-      for (const loop of [true, false]) {
-        const a = [0, 1, 2, 3, 4, 5].map((_) => new GpuArray<f32>(n));
-        const l = new GpuArray<u32>(new Array<u32>(n).fill(0).map((_, i) => (i as u32) % 64));
-        const [all, one] = [new GpuFunction(MOVE, side), new GpuFunction(MOVE_ONE, side)];
-        for (let k: u32 = 0; k < 100; k++) {
-          if (loop) {
-            all.run([a[0], a[1], a[2], a[3], a[4], a[5], l, k]);
-          } else {
-            one.runIndexed(n, [a[0], a[1], a[2], a[3], a[4], a[5], l, k]);
-          }
-        }
-        expect((await l.read()).join()).toBe(left.join());
-        got.push(`${(await a[1].read()).join()} ${(await a[3].read()).join()}`);
-      }
-      expect(got[0] === got[1] ? "the same" : "other numbers").toBe("the same");
-      if (side.on === "processor") {
-        expect(got[0]).toBe(`${y.join()} ${vx.join()}`);
-      }
-    }
   });
 
   it("is counted by the array it says, not by the one it writes", async () => {
@@ -192,13 +177,13 @@ describe("a loop", () => {
     for (const side of SIDES) {
       const [three, two] = [new GpuArray<u32>(3), new GpuArray<u32>(2)];
       expect(said(() => new GpuFunction(WIDE, side).run([two, three]))).toBe(
-        "RangeError: gpu: wide: to has 2 numbers for 3 runs: resize it, or run fewer",
+        "RangeError: gpu: wide: to has 2 numbers, and 3 turns need 3",
       );
       expect(said(() => new GpuFunction(FIRST, side).run([two, 3]))).toContain(
-        "x has 2 numbers for 3 runs",
+        "x has 2 numbers, and 3 turns need 3",
       );
       expect(said(() => new GpuFunction(FIRST, side).run([new GpuArray<u32>(0), 3]))).toContain(
-        "x has 0 numbers for 3 runs",
+        "x has 0 numbers, and 3 turns need 3",
       );
     }
     const got = await onBoth(async (side) => {
@@ -223,19 +208,65 @@ describe("a loop", () => {
     expect(got).toBe(wanted.join());
   });
 
-  it("is told apart from a function that is given its index", async () => {
-    const [x, y] = [new GpuArray<u32>(4), new GpuArray<u32>([1, 2])];
-    const [f, g] = [new GpuFunction(FIRST, HERE), new GpuFunction(PAIRS, HERE)];
-    expect(said(() => f.runIndexed(2, [x]))).toContain(
-      "first has a loop, which says itself how often",
-    );
-    // (The types take it: nothing in them says which of its numbers is the index.)
-    expect(said(() => g.run([x, y, 1]))).toContain("pairs has no loop, but an @index");
-    const got = await onBoth(async (side) => {
-      new GpuFunction(PAIRS, side).runIndexed(2, [x, y]);
-      return (await x.read()).join();
+  it("writes two, three and four numbers a turn, each its own", async () => {
+    const some = (n: i64): f32[] => new Array<f32>(n)
+      .fill(0.0)
+      .map((_, i): f32 => (i as f32) + 1.0);
+    const wanted = some(300);
+    push(wanted, some(300), 0.5, 100);
+    const pushed = await onBoth(async (side) => {
+      const places = new GpuArray<f32>(some(300));
+      new GpuFunction(PUSH, side).run([places, new GpuArray<f32>(some(300)), 0.5, 100]);
+      return (await places.read()).join();
     });
-    expect(got).toBe("1,101,2,102");
+    expect(pushed).toBe(wanted.join());
+    const got = await onBoth(async (side) => {
+      const [two, four] = [new GpuArray<u32>(4), new GpuArray<u32>([1, 2, 3, 4, 5, 6, 7, 8, 9])];
+      new GpuFunction(CORNERS, side).run([two, four, new GpuArray<u32>([1, 2])]);
+      return `${(await two.read()).join()} ${(await four.read()).join()}`;
+    });
+    expect(got).toBe("1,101,2,102 2,2,3,7,10,6,7,14,9");
+  });
+
+  it("says when an array has too few for so many a turn", () => {
+    const one = new GpuArray<u32>([1, 2]);
+    for (const side of SIDES) {
+      const f = new GpuFunction(CORNERS, side);
+      const run = (two: i64, four: i64): string => {
+        return said(() => f.run([new GpuArray<u32>(two), new GpuArray<u32>(four), one]));
+      };
+      expect(run(3, 8)).toBe(
+        "RangeError: gpu: corners: two has 3 numbers, and 2 turns need 4, 2 for each",
+      );
+      expect(run(4, 7)).toContain("four has 7 numbers, and 2 turns need 8, 4 for each");
+      expect(run(4, 8)).toBe("nothing");
+    }
+  });
+
+  it("leaves what a division leaves, with the sign of the first number", async () => {
+    const [low, high]: [i32, i32] = [-2147483648, 2147483647];
+    const [a, b]: [i32[], i32[]] = [[], []];
+    for (const x of [-7, 7, -1, 0, 6, -6, low, high, -1000000007] as i32[]) {
+      for (const y of [3, -3, 1, -1, 7, -7, low, high, 65536] as i32[]) {
+        a.push(x);
+        b.push(y);
+      }
+    }
+    const got = await onBoth(async (side) => {
+      const [to, of] = [new GpuArray<i32>(a.length), new GpuArray<i32>(a)];
+      new GpuFunction(REST, side).run([to, of, new GpuArray<i32>(a), new GpuArray<i32>(b)]);
+      expect((await of.read()).join()).toBe((await to.read()).join());
+      return (await to.read()).join();
+    });
+    expect(got.startsWith("-1,-1,0,0,0,0,-7,-7,-7,1,1,0,0,0,0,7,7,7,-1")).toBe(true);
+    expect(got).toBe(a.map((x, i) => x % b[i]).join());
+  });
+
+  onlyGpuAsync("gives 0 for what a division by 0 leaves, where the processor stops", async () => {
+    const to = new GpuArray<i32>([5, 5]);
+    const [of, by] = [new GpuArray<i32>([-7, 7]), new GpuArray<i32>([0, 0])];
+    new GpuFunction(REST).run([to, of, new GpuArray<i32>([-7, 7]), by]);
+    expect(`${(await to.read()).join()} ${(await of.read()).join()}`).toBe("0,0 0,0");
   });
 
   onlyGpuAsync("goes from side to side, each after the other", async () => {
@@ -250,17 +281,17 @@ describe("a loop", () => {
     expect((await x.read()).join()).toBe(wanted.join());
   });
 
-  it("knows which arrays need a number for each turn", () => {
+  it("knows how many numbers of an array are each turn's", () => {
     const of = <F>(c: GpuCode<F>): string => {
       return c.params
         .filter((p) => p.kind === "buffer")
         .map((p) => `${p.name} ${p.perRun}`)
         .join();
     };
-    expect(of(WIDE)).toBe("to true,from true");
-    expect(of(LOOK)).toBe("to true,at true,table false");
-    // Only the first is known to be long enough: two and four numbers a turn count as a table.
-    expect(of(LENGTHS)).toBe("to true,one true,two false,four false");
-    expect(of(PAIRS)).toBe("to false,one true");
+    expect(of(WIDE)).toBe("to 1,from 1");
+    expect(of(LOOK)).toBe("to 1,at 1,table 0");
+    expect(of(LENGTHS)).toBe("to 1,one 1,two 2,four 4");
+    expect(of(PUSH)).toBe("places 3,ways 3");
+    expect(of(CORNERS)).toBe("two 2,four 4,one 1");
   });
 });
