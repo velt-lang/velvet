@@ -15,7 +15,7 @@
 #define FUNCTIONS(X) \
   X(XSetLocaleModifiers) X(XOpenIM) X(XGetIMValues) X(XSetIMValues) X(XCreateIC) X(XDestroyIC) X(XSetICFocus) \
   X(XUnsetICFocus) X(XSetICValues) X(XGetICValues) X(XVaCreateNestedList) X(XFilterEvent) X(Xutf8LookupString) \
-  X(Xutf8ResetIC) X(XRegisterIMInstantiateCallback) X(XSelectInput) X(XGetWindowAttributes) X(XFree)
+  X(XRegisterIMInstantiateCallback) X(XSelectInput) X(XGetWindowAttributes) X(XFree)
 #define DEFINE(name) static __typeof__(name) *x_##name;
 FUNCTIONS(DEFINE)
 
@@ -158,6 +158,38 @@ static void make_context(vui_window *w) {
   if (x_XGetWindowAttributes(display, t->window, &a)) x_XSelectInput(display, t->window, a.your_event_mask | wants);
 }
 
+// Characters, as UTF-16 counts them.
+static int64_t units(const wchar_t *text, int n) {
+  int64_t all = 0;
+  for (int i = 0; i < n; i++) all += text[i] > 0xFFFF ? 2 : 1;
+  return all;
+}
+static char *composed(void) {
+  char *text = malloc((size_t)count * 4 + 1), *t = text;
+  for (int i = 0; i < count; i++, t += strlen(t)) vui_utf8((uint32_t)shown[i], t);
+  *t = 0;
+  return text;
+}
+// The text input is over, and what was being composed with it. Some input methods send that as typed text now, which
+// may come when the next text input is on already: it is known by what it says. (Xutf8ResetIC is there for this, but
+// waits for an answer, and for ever if a key is on its way to the input method.)
+static char *over;
+static double over_at;
+static void let_go(XIC context, vui_window *w) {
+  free(over);
+  over = whose == w && count ? composed() : NULL;
+  over_at = vui_now();
+  x_XUnsetICFocus(context);
+  nothing_composed();
+  changed = 0;
+}
+static int is_over(const char *text) {
+  int is = over && !strcmp(over, text) && vui_now() - over_at < 0.5;
+  free(over);
+  over = NULL;
+  return is;
+}
+
 void vui_x11_text_start(Display *d, double dots) {
   display = d;
   scale = dots;
@@ -173,15 +205,9 @@ void vui_x11_text(vui_window *w) {
   if (on != t->on) {
     t->on = on;
     if (on) x_XSetICFocus(t->context);
-    else {
-      char *rest = x_Xutf8ResetIC(t->context); // what was composed: nobody wants it
-      if (rest) x_XFree(rest);
-      x_XUnsetICFocus(t->context);
-      nothing_composed();
-      changed = 0;
-    }
+    else let_go(t->context, w);
   }
-  if (!on || !(style & (XIMPreeditCallbacks | XIMPreeditNothing))) return;
+  if ( !(style & (XIMPreeditCallbacks | XIMPreeditNothing))) return;
   // The candidates' window goes under the caret: a spot is on the letters' base line.
   XPoint at = {(short)round(w->caret[0] * scale), (short)round((w->caret[1] + w->caret[3]) * scale)};
   if (at.x == t->at.x && at.y == t->at.y) return;
@@ -214,7 +240,7 @@ int vui_x11_text_takes(XEvent *e, vui_window *w) {
 }
 int vui_x11_text_typed(vui_window *w, XKeyEvent *e, char *text, int room) {
   struct vui_x11_text *t = of(w);
-  if (!t->on || !t->context || e->type != KeyPress) return 0;
+  if ((!t->on && e->keycode) || !t->context || e->type != KeyPress) return 0;
   KeySym sym;
   Status how = 0;
   int n = x_Xutf8LookupString(t->context, e, text, room - 1, &sym, &how);
@@ -229,30 +255,22 @@ int vui_x11_text_typed(vui_window *w, XKeyEvent *e, char *text, int room) {
   }
   text[how == XLookupChars || how == XLookupBoth ? n : 0] = 0;
   if (e->keycode) return 1;
-  // No key: it is what the input method made of several.
-  if (text[0]) vui_told_insert(w, text, (vui_span){-1, -1});
-  changed = whose == w; // it took the place of what is composed, of which the input method may have told already
+  // No key: it is what the input method made of several, and takes the place of what was composed. What it composes
+  // since then it may have told already, and `changed` says so.
+  if (text[0] && !is_over(text)) vui_told_insert(w, text, (vui_span){-1, -1});
   return 2;
-}
-static int64_t units(const wchar_t *text, int n) {
-  int64_t all = 0;
-  for (int i = 0; i < n; i++) all += text[i] > 0xFFFF ? 2 : 1;
-  return all;
 }
 void vui_x11_text_tell(void) {
   vui_window *w = whose;
   if (!changed || !w) return;
   changed = 0;
-  char *text = malloc((size_t)count * 4 + 1), *t = text;
+  char *text = composed();
   vui_span clause = {-1, -1};
   for (int i = 0; i < count; i++) {
-    vui_utf8((uint32_t)shown[i], t);
-    t += strlen(t);
     if (!(looks[i] & (XIMReverse | XIMHighlight))) continue;
     if (clause.from < 0) clause.from = units(shown, i);
     clause.to = units(shown, i + 1);
   }
-  *t = 0;
   int64_t at = units(shown, caret < 0 ? 0 : caret > count ? count : caret);
   vui_told_mark(w, text, (vui_span){at, at}, clause, (vui_span){-1, -1});
   free(text);

@@ -12,6 +12,8 @@ static struct zwp_text_input_manager_v3 *manager;
 static struct zwp_text_input_v3 *input;
 static vui_window *inside; // the window whose text it is, as the compositor says
 static int enabled;
+// How often we committed, and how often when it was enabled: what the input method says of before is of another text.
+static uint32_t commits, enabled_at;
 // What the compositor was told last: the same again would only make work.
 static struct {
   char *text;
@@ -44,6 +46,7 @@ static void tell(void) {
     enabled = 0;
     zwp_text_input_v3_disable(input);
     zwp_text_input_v3_commit(input);
+    commits++;
     return;
   }
   vui_span selected = {-1, -1};
@@ -56,7 +59,11 @@ static void tell(void) {
     free(text);
     return;
   }
-  if (!enabled) zwp_text_input_v3_enable(input);
+  commits++;
+  if (!enabled) {
+    zwp_text_input_v3_enable(input);
+    enabled_at = commits;
+  }
   enabled = 1;
   if (text) zwp_text_input_v3_set_surrounding_text(input, text, (int32_t)selected.to, (int32_t)selected.from);
   zwp_text_input_v3_set_text_change_cause(input, by_method ? ZWP_TEXT_INPUT_V3_CHANGE_CAUSE_INPUT_METHOD
@@ -114,10 +121,10 @@ static vui_span around(vui_window *w) {
   return all;
 }
 static void done(void *data, struct zwp_text_input_v3 *t, uint32_t serial) {
-  (void)data; (void)t; (void)serial;
+  (void)data; (void)t;
   const vui_span none = {-1, -1};
   vui_window *w = inside;
-  if (w && vui_ime_on(w)) {
+  if (w && enabled && (int32_t)(serial - enabled_at) >= 0) {
     by_method = 1;
     if (next.typed || next.before || next.after) {
       // The places count without what was composed: that goes first.
