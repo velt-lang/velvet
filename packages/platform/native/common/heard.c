@@ -197,6 +197,18 @@ char *heard_description(const heard_tree *t, int64_t id) {
   if (n) names(t, n, HEARD_DESCRIBED_BY, &out);
   return given(&out);
 }
+const char *heard_shows(const heard_tree *t, int64_t id) {
+  const heard_node *n = heard_get(t, id);
+  if (!n || n->role != HEARD_ROLE_combobox) return NULL;
+  uint32_t many, bytes;
+  const char *text = heard_text(n, HEARD_VALUE_TEXT, &bytes);
+  const int64_t *in = heard_list(n, HEARD_CHILDREN, &many);
+  for (uint32_t i = 0; i < many && !text; i++) {
+    const heard_node *c = heard_get(t, in[i]);
+    if (c && c->role == HEARD_ROLE_text) text = heard_text(c, HEARD_TEXT, &bytes);
+  }
+  return text;
+}
 char *heard_field(const heard_tree *t, int64_t id) {
   heard_words out = {0};
   const heard_node *n = heard_get(t, id);
@@ -392,13 +404,20 @@ static int fits(const heard_update *u, size_t length) {
 static int is_field(const heard_node *n) {
   return n->role == HEARD_ROLE_textbox || n->role == HEARD_ROLE_searchbox || n->role == HEARD_ROLE_combobox;
 }
+// The one whose value `p` is, or is a part of: a field's paragraph, the text that a combobox shows. NULL: nobody.
+static place *valued(heard_tree *t, place *p) {
+  if (is_field(p->node)) return p;
+  place *in = p->node->role == HEARD_ROLE_paragraph || p->node->role == HEARD_ROLE_text ? find(t, p->parent) : NULL;
+  if (!in || p->node->role == HEARD_ROLE_paragraph) return in;
+  return in->node->role == HEARD_ROLE_combobox && !(in->node->parts & HEARD_VALUE_TEXT) ? in : NULL;
+}
 static uint32_t add_named(heard_tree *t, int64_t *ids, uint32_t many) {
   uint32_t all = many;
   for (uint32_t i = 0; i < many; i++) {
-    const place *p = find(t, ids[i]);
+    place *p = find(t, ids[i]);
     if (!p || !(p->changes & (HEARD_IS_NEW | HEARD_NEW_NAME | HEARD_NEW_VALUE | HEARD_NEW_CHILDREN))) continue;
     int64_t id = ids[i];
-    place *field = p->node->role == HEARD_ROLE_paragraph ? find(t, p->parent) : is_field(p->node) ? find(t, id) : NULL;
+    place *field = valued(t, p);
     if (field) {
       if (field->changes & HEARD_IS_NEW || (field->id == id && !(p->changes & HEARD_NEW_CHILDREN))) continue;
       if (!field->changes) ids[all++] = field->id;
