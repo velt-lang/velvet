@@ -1,0 +1,111 @@
+// sound (internal): what a WAV file says of itself: where its samples are, and of what kind.
+
+import * as c from "./native";
+
+/** The samples from byte `at` on, `frames` of `channels` each, `bytes` a frame; `kind`: `VSND_S16`… */
+export type WaveLayout = { at: i64; frames: i64; channels: i32; rate: f64; kind: i32; bytes: i64 };
+
+/** The `count` bytes from `at` on of what is read; fewer where it ends. */
+export type Bytes = (at: i64, count: i64) => readonly u8[];
+
+/** How many parts a file may have before its samples: more make no sense, and take for ever. */
+const PARTS: i64 = 10000;
+
+/** Whether `head`, a file's first bytes, is a WAV file's. */
+export function isWave(head: readonly u8[]): bool {
+  return head.length >= 12 && word(head, 0) === "RIFF" && word(head, 8) === "WAVE";
+}
+
+/**
+ * Reads the layout of a file that has `size` bytes. Throws for a file that is
+ * broken or of a kind this can't read. What it says of its length is held against `size`: a recording that
+ * was cut off plays as far as it goes.
+ */
+export function parseWave(read: Bytes, size: i64): WaveLayout {
+  if (!isWave(read(0, 12))) {
+    throw new Error("not a WAV file");
+  }
+  let [kind, channels, rate, bytes]: [i32, i64, i64, i64] = [-1, 0, 0, 0];
+  let at: i64 = 12;
+  for (let part: i64 = 0; part < PARTS; part++) {
+    const head = read(at, 8);
+    if (head.length < 8) {
+      break;
+    }
+    const name = word(head, 0);
+    const length = number(head, 4, 4);
+    at += 8;
+    const fmt: readonly u8[] = name === "fmt " ? read(at, least(length, 40)) : [];
+    if (fmt.length >= 16) {
+      let format = number(fmt, 0, 2);
+      channels = number(fmt, 2, 2);
+      rate = number(fmt, 4, 4);
+      const bits = number(fmt, 14, 2);
+      if (format === 0xfffe && fmt.length >= 40) {
+        // The long form: the format is the first of a longer name's bytes.
+        format = number(fmt, 24, 2);
+      }
+      kind = kindOf(format, bits);
+      bytes = channels * bits / 8;
+      if (kind < 0) {
+        throw new Error(`a WAV file of format ${format} with ${bits} bits, which can't be read`);
+      }
+      if (channels < 1 || channels > 32 || !isRate(rate as f64)) {
+        throw new Error(`a WAV file of ${channels} channels at ${rate} a second`);
+      }
+    } else if (name === "data") {
+      if (kind < 0) {
+        throw new Error("a WAV file that says nothing of its format");
+      }
+      const frames = least(length, size - at) / bytes;
+      return { at, frames, channels: channels as i32, rate: rate as f64, kind, bytes };
+    }
+    // Each part begins at an even place.
+    at += length + length % 2;
+  }
+  throw new Error("a WAV file without samples");
+}
+
+/** Whether a sound can have so many samples a second. */
+export function isRate(rate: f64): bool {
+  return rate >= 100.0 && rate <= 768000.0;
+}
+
+function kindOf(format: i64, bits: i64): i32 {
+  if (format === 1) {
+    switch (bits) {
+      case 8:
+        return c.VSND_U8;
+      case 16:
+        return c.VSND_S16;
+      case 24:
+        return c.VSND_S24;
+      case 32:
+        return c.VSND_S32;
+      default:
+        return -1;
+    }
+  }
+  if (format === 3) {
+    return bits === 32 ? c.VSND_F32 : bits === 64 ? c.VSND_F64 : -1;
+  }
+  return -1;
+}
+
+/** The smaller of two. */
+export function least(a: i64, b: i64): i64 {
+  return a < b ? a : b;
+}
+
+/** `count` bytes as a number, the lowest first. */
+function number(b: readonly u8[], at: i64, count: i64): i64 {
+  let n: i64 = 0;
+  for (let i = count - 1; i >= 0; i--) {
+    n = n * 256 + (b[at + i] as i64);
+  }
+  return n;
+}
+
+function word(b: readonly u8[], at: i64): string {
+  return String.fromCharCode(b[at], b[at + 1], b[at + 2], b[at + 3]);
+}
