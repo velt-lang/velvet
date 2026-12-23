@@ -30,6 +30,10 @@ typedef struct {
 } linux_system;
 extern const linux_system vui_wayland, vui_x11;
 
+// pads.c: what the loop waits on for the gamepads (-1: nobody uses them), and what it calls when there is something.
+int vui_pads_fd(void);
+void vui_pads_read(void);
+
 // bar.c: the mouse over the title bar that the program drew. 1: the event was the bar's, and the program isn't told.
 int vui_bar_pointer(vui_window *w, double x, double y);
 int vui_bar_button(vui_window *w, int32_t button, int down, double x, double y, int32_t clicks);

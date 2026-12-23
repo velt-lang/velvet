@@ -45,7 +45,34 @@ enum {
   // For a title bar that the program draws (`vui_window_set_title_parts`): the mouse over its buttons is the
   // OS's, and makes no VUI_MOUSE_*. a: the button it is over (a VUI_BUTTON), b: 1 while that is pressed
   VUI_TITLE_PART = 21,
-  VUI_MAXIMISED = 22 // a: 1 it is now, 0 no longer: its maximise button then shows "restore"
+  VUI_MAXIMISED = 22, // a: 1 it is now, 0 no longer: its maximise button then shows "restore"
+  // What a key means to whoever edits text. a: a VUI_EDIT_…; right after its VUI_KEY and before any text, only
+  // while text input is on. One key may make several (a binding of the user's own). Those the system knows but
+  // that aren't here make none.
+  VUI_EDIT = 23,
+  // The answer to `vui_window_ask_clipboard`. a: 1 `text` is what is there, 0 there is none, or nobody gave it.
+  // Lines end with \n, and it has no NUL.
+  VUI_CLIPBOARD = 24
+};
+// The caret goes there; with VUI_EDIT_SELECT added the selection's end does. Left and right are as seen, words and
+// paragraphs as read. A line is one on the screen, a paragraph goes on to the next \n.
+enum {
+  VUI_EDIT_LEFT = 1, VUI_EDIT_RIGHT = 2, VUI_EDIT_UP = 3, VUI_EDIT_DOWN = 4,
+  VUI_EDIT_WORD_LEFT = 5, VUI_EDIT_WORD_RIGHT = 6,
+  VUI_EDIT_LINE_START = 7, VUI_EDIT_LINE_END = 8,
+  VUI_EDIT_PARAGRAPH_START = 9, VUI_EDIT_PARAGRAPH_END = 10,
+  VUI_EDIT_PAGE_UP = 11, VUI_EDIT_PAGE_DOWN = 12,
+  VUI_EDIT_DOCUMENT_START = 13, VUI_EDIT_DOCUMENT_END = 14,
+  VUI_EDIT_SELECT = 32,
+  // These take away the selection if there is one, or else from the caret to there.
+  VUI_EDIT_DELETE_BACK = 64, VUI_EDIT_DELETE_FORWARD = 65,
+  VUI_EDIT_DELETE_WORD_BACK = 66, VUI_EDIT_DELETE_WORD_FORWARD = 67,
+  VUI_EDIT_DELETE_LINE_START = 68, VUI_EDIT_DELETE_LINE_END = 69,
+  VUI_EDIT_DELETE_PARAGRAPH_START = 70, VUI_EDIT_DELETE_PARAGRAPH_END = 71,
+  // Return, Tab, Shift and Tab, Escape. What a field makes of them is the program's: they come as no text.
+  VUI_EDIT_NEWLINE = 80, VUI_EDIT_TAB = 81, VUI_EDIT_BACK_TAB = 82, VUI_EDIT_CANCEL = 83,
+  VUI_EDIT_COPY = 96, VUI_EDIT_CUT = 97, VUI_EDIT_PASTE = 98, VUI_EDIT_UNDO = 99, VUI_EDIT_REDO = 100,
+  VUI_EDIT_SELECT_ALL = 101
 };
 // The buttons of a title bar.
 enum { VUI_BUTTON_NONE = 0, VUI_BUTTON_MINIMISE = 1, VUI_BUTTON_MAXIMISE = 2, VUI_BUTTON_CLOSE = 3 };
@@ -169,6 +196,12 @@ int32_t vui_pad_down(int32_t pad, int32_t button);
 // Shakes its heavy and its light motor, each 0 to 1 strong, in place of what they do now. Gives 0 when
 // it can't.
 int32_t vui_pad_rumble(int32_t pad, double strong, double weak, double seconds);
+
+// The clipboard, plain text only (UTF-8). Setting is done at once. Reading is asked for: another program may have
+// to send it, which nobody waits for, so exactly one VUI_CLIPBOARD comes to `w` for each asking, within 2 seconds.
+// Ghosts have a clipboard of their own, never the user's. What is on it goes into no message and no log.
+void vui_clipboard_set(const char *text);
+void vui_window_ask_clipboard(vui_window *w);
 
 // The queue. The oldest event, taken off it (VUI_NONE: empty). A full queue drops new events
 // (counted), except a close.
