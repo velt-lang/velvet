@@ -124,8 +124,11 @@ Goals (release, quiet Mac), to be measured in the first task:
 
 **Text fields.** The adapter holds a copy of the field's text with its lines and the caret and selection, so that it answers
 questions by character, word, line and place without asking Velt. `Field` has the lines and `velvet-text`'s `Breaks` the
-words. Typing sends the changed paragraph only. Paragraphs far from what is seen go without the places of their letters. Of
-a password only the number of characters ever leaves core.
+words. Typing sends the changed paragraph only. Paragraphs far from what is seen go without the places of their letters.
+
+**Of a password** only the number of characters ever leaves, and there are two locks on that door. Core gives the text that
+the field shows, its dots, never the real one. And packages/a11y puts a "•" in place of each unit of whatever text it is
+given of a secret field and of all in it, says that it is one word, and leaves out a number as its value.
 
 **What speaks by itself.** A node with `live` is spoken when it appears or its text changes: "polite" waits, "assertive"
 interrupts. `Field.Error` and a toast bring it along. A toast's time stops while the reader is on it, as SignalX's does
@@ -160,18 +163,32 @@ world. A custom element that draws many things itself, a chart for example, give
 ## 5. Actions
 
 They come as an event, are run in the turn, and go the way that keys and pointer go. So an app has nothing to add, and what
-is disabled or below a modal dialog refuses.
+is disabled or below a modal dialog refuses. What is disabled is refused already by the adapter (`heard_may`), so that the
+reader hears "no" at once; only "show it" is done for it too, as that changes nothing in the app, and who can't see a
+disabled button must be able to find it as others do. What is below a modal dialog has no node any more, and nothing can be asked of what isn't there;
+an ask that was under way when the dialog opened is refused by core in the turn.
 
 | The reader asks | Core does |
 |---|---|
 | press | what Enter does: `onPress`, bubbling, without moving the focus |
 | up or down a step | the arrow key, given to that element: a slider written for keys just works |
 | set a value | a field: selects all and types; the kit's `Slider`: the value, then `onValueCommit` |
+| replace a part of a text | what typing over that part does: `onInput`, `maxLength`, one step of undo, the caret after it |
 | open, close | presses the trigger if it isn't so already; in a tree the right or left arrow |
 | show it | `scrollIntoView`; in a `List` also to a row that doesn't exist yet |
 | focus, select text | `focus()`; the field's selection |
 | dismiss | Escape, given to that element: closes one layer |
 | the context menu | `onContextMenu`, in the middle of the element |
+
+**A part of a text** is what dictation, a braille display and VoiceOver's own typing change (`VUI_ASK_REPLACE`). With the whole
+text instead, what the user types at that moment would be lost, and the undo and the caret with it. The places are those of
+the text as the reader heard it, in UTF-16. The adapter refuses (`heard_may_replace`) when the field is disabled, read-only
+or can't be set, and when the range is the wrong way round, reaches outside the text or cuts a letter of two units. Each
+update has a number, and the ask brings that of the update the reader heard. Core refuses when the field's own text has
+changed since, whether that was sent yet or not; the range could still fit and be the wrong letters. Nothing else in the
+window counts, or each clock would refuse dictation. Core never moves the range. In a password the places are right too, as
+there is a dot for each unit, but only core can see whether a letter is cut. The text that comes in is the real one: it goes
+into the field, never into the bytes or a log.
 
 What only works by dragging needs another way: `actions={[{ label: "Move up", onPress: up }]}`, which the reader lists.
 
@@ -224,6 +241,21 @@ What no test shows is how it sounds. That is tried by hand with the owner: the g
 
 Tasks 4 to 6 don't wait for core or for each other: the tree written by hand is enough to begin with.
 
+**Core has to have (task 3), beside sections 1 to 5:**
+- *An ask that comes too late:* one that was under way when a modal dialog opened, or when its element was disabled or went,
+  is refused in the turn, not run. "Show it" is still done for what is disabled. The test queues the asks, opens the dialog,
+  and only then lets the turn run: no handler of the app may be called.
+- *A part of a text:* "replace" as typing does it, one step of undo and the caret after it. Where a field's text changes, core
+  notes the number of the next update (`after(sender.number)`), and refuses an ask when that `isLater` than the ask's. The
+  test types one letter before the range, between the ask and the turn: nothing may be written then.
+- *No refusal in silence:* the adapter has told the reader "done" by then. So core sends the field's text again as a change,
+  though it is what it was, and the reader hears what stands there now. (The `Sender` leaves out what is the same: it needs a
+  way to be told so.)
+- *Known:* of two changes that a reader makes quickly after each other the second is refused, as the first has changed the
+  text. That is the safe side. If it shows with real dictation: core moves the second one's range by what the first changed,
+  as long as only the reader's own changes lie between.
+- *A password:* the dots that the field shows, never the real text; core's own test looks for that in what it hands on.
+
 **Windows has to have:**
 - *Nodes:* one COM object for each node that somebody asked for, holding the id only: `IRawElementProviderSimple` and
   `IRawElementProviderFragment`, on the window's `IRawElementProviderFragmentRoot`. The root is given out at `WM_GETOBJECT`.
@@ -248,8 +280,8 @@ Tasks 4 to 6 don't wait for core or for each other: the tree written by hand is 
 - *Notices:* `StateChanged` (focus too), `PropertyChange`, `ChildrenChanged`, and `Announcement` for `announce`.
 - *The cache:* `Cache.GetItems` gives a whole window in one answer, `AddAccessible` and `RemoveAccessible` what came and went. Without
   it a reader asks for each property of each node by itself. It comes with the nodes, not later.
-- *Fields:* `Text` and `EditableText`. They count characters where we count UTF-16, so an emoji shifts all that follows: the
-  adapter translates.
+- *Fields:* `Text` and `EditableText`, whose `InsertText` and `DeleteText` are our "replace". They count characters where we
+  count UTF-16, so an emoji shifts all that follows: the adapter translates.
 - *Long lists:* `Selection`, `Table`, `TableCell`. Level and place among how many go as attributes of the node. It has no
   pattern for rows that don't exist yet; the page more on both sides (section 3) has to do.
 

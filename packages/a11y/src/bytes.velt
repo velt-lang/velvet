@@ -1,9 +1,12 @@
 // a11y (internal): the format in which nodes go to the adapters, which read it in C. Numbers are little-endian, there are
 // no pointers, and each struct and each part begins at a multiple of 8 from the start, so C lays its structs over it:
 //
-//   struct update { uint32_t version, nodes, gone, zero; int64_t root, focus; };   // focus 0: nothing has it
+//   struct update { uint32_t version, nodes, gone, number; int64_t root, focus; };   // focus 0: nothing has it
 //   struct node   { uint32_t size, role; int64_t id; uint32_t states, parts; int32_t can; uint32_t zero;
 //                   float x, y, width, height; };
+//
+// `number` says which update of its `Sender` it is: 1, 2 and so on, after 2147483647 comes 1 again. The adapter hands it
+// back with what a reader wants put in a text, so that the program knows which text they heard (`isLater`).
 //
 // After the update come its nodes, whole ones, new or changed: the next is `size` bytes on. Then the ids of those gone,
 // int64_t each. `role` is a place in `ROLES`. After a node come its parts, those whose bit is set in `parts`, in the order
@@ -11,6 +14,9 @@
 //
 //   a text:  uint32_t bytes; char utf8[bytes]; and at least one zero, which `bytes` doesn't count.
 //   a list:  uint32_t many, zero; then its items without gaps.
+//
+// Of a secret field, and of all in it, no letter is in here: a "•" stands for each unit of UTF-16, so that places in the
+// text stay right; it is one word, and has no number as its value.
 //
 // An id that is in no list of children is the root or is gone; one that is gone is in no list any more. Each child is in
 // one list, once.
@@ -20,7 +26,7 @@ import { Heard, Live, Popup, Sorted, Turned } from "./heard";
 import { numberOf } from "./role";
 
 /** Up by one whenever the bytes mean something else. */
-export const VERSION: i64 = 1;
+export const VERSION: i64 = 2;
 
 /** Parts of a node, by their bits. */
 export const SCROLL: i64 = 1; // four f32: x, y, most x, most y
@@ -142,6 +148,18 @@ export class Bytes {
     this.fill();
   }
 
+  /** `count` times "•". */
+  dots(count: i64): void {
+    this.u32(count * 3);
+    for (let i: i64 = 0; i < count; i++) {
+      this.all.push(0xe2);
+      this.all.push(0x80);
+      this.all.push(0xa2);
+    }
+    this.all.push(0);
+    this.fill();
+  }
+
   /** What a list begins with. */
   many(count: i64): void {
     this.u32(count);
@@ -176,8 +194,12 @@ function statesOf(h: Heard): i64 {
   return s;
 }
 
-/** Appends the node `id`, which says `h`. The same `h` gives the same bytes: so two nodes are compared by them. */
-export function writeNode(to: Bytes, id: i64, h: Heard): void {
+/**
+ * Appends the node `id`, which says `h`. The same `h` gives the same bytes: so two nodes are compared by them. `within`: it
+ * is in a secret field, and as secret as that.
+ */
+export function writeNode(to: Bytes, id: i64, h: Heard, within: bool = false): void {
+  const hides = within || h.secret;
   const start = to.length;
   to.u32(0);
   to.u32(numberOf(h.role));
@@ -202,8 +224,8 @@ export function writeNode(to: Bytes, id: i64, h: Heard): void {
   parts |= text(to, h.label, LABEL);
   parts |= text(to, h.description, DESCRIPTION);
   parts |= text(to, h.placeholder, PLACEHOLDER);
-  parts |= text(to, h.valueText, VALUE_TEXT);
-  parts |= number(to, h.value, VALUE);
+  parts |= shown(to, h.valueText, VALUE_TEXT, hides);
+  parts |= number(to, hides ? null : h.value, VALUE);
   parts |= number(to, h.min, MIN);
   parts |= number(to, h.max, MAX);
   parts |= number(to, h.step, STEP);
@@ -231,9 +253,16 @@ export function writeNode(to: Bytes, id: i64, h: Heard): void {
     to.u32(h.anchorAt as i64);
     to.u32(h.caretAt as i64);
   }
-  parts |= text(to, h.text, TEXT);
+  parts |= shown(to, h.text, TEXT, hides);
   parts |= wholes(to, h.letters, LETTERS);
-  parts |= wholes(to, h.words, WORDS);
+  if (hides && h.words.length > 0) {
+    // Where its words begin says where the spaces are.
+    parts |= WORDS;
+    to.many(1);
+    to.i64(0); // the one that begins at 0, and what fills it up
+  } else {
+    parts |= wholes(to, h.words, WORDS);
+  }
   parts |= wholes(to, h.lines, LINES);
   parts |= numbers(to, h.tops, TOPS);
   parts |= numbers(to, h.places, PLACES);
@@ -248,6 +277,15 @@ function text(to: Bytes, s: string, part: i64): i64 {
     return 0;
   }
   to.text(s);
+  return part;
+}
+
+/** A text that may be secret. */
+function shown(to: Bytes, s: string, part: i64, hides: bool): i64 {
+  if (!hides || s === "") {
+    return text(to, s, part);
+  }
+  to.dots(s.length as i64);
   return part;
 }
 
