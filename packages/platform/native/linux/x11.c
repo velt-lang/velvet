@@ -146,6 +146,7 @@ static int start(void) {
   if (!x_XISelectEvents || !x_XIQueryVersion) raw_events = 0;
   vui_x11_text_start(display, scale);
   vui_x11_clip_start(display, root);
+  vui_x11_screens_start(display, root);
   return 1;
 }
 
@@ -288,7 +289,7 @@ static void on_event(XEvent *e) {
     }
     return;
   }
-  if (vui_x11_clip_event(e)) return;
+  if (vui_x11_clip_event(e) || vui_x11_screens_event(e)) return;
   if (e->type == KeyPress || e->type == KeyRelease) vui_x11_clip_input(e->xkey.time);
   if (e->type == ButtonPress || e->type == ButtonRelease) vui_x11_clip_input(e->xbutton.time);
   vui_window *w = window_of(e->xany.window);
@@ -414,7 +415,7 @@ static int open(vui_window *w) {
   return 1;
 }
 static void close_window(vui_window *w) {
-  vui_bar_left(w);
+  vui_bar_closed(w);
   vui_x11_text_closed(w);
   if (of(w)->cursor) x_XFreeCursor(display, of(w)->cursor);
   x_XDestroyWindow(display, of(w)->window);
@@ -525,13 +526,21 @@ static void lock(vui_window *w, int on) {
   x_XFlush(display);
 }
 
-// No frame clock yet (the Present extension has one): sixty a second.
-static const double INTERVAL = 1 / 60.0;
+// By the clock, at the speed of the fastest screen it shows on.
+static double interval_of(vui_window *w) {
+  const land *l = of(w);
+  // Its place is the frame's.
+  return vui_x11_interval((int)round(w->x * scale) + l->left, (int)round(w->y * scale) + l->top, l->wide, l->high);
+}
 static void framed(vui_window *w, int32_t n) {
   (void)n;
-  vui_told_frame(w, vui_now() + INTERVAL, INTERVAL);
+  double interval = interval_of(w);
+  vui_told_frame(w, vui_now() + interval, interval);
 }
-static void frame(vui_window *w) { if (of(w)->mapped) vui_after(INTERVAL - fmod(vui_now(), INTERVAL), w, framed, 0); }
+static void frame(vui_window *w) {
+  double interval = interval_of(w);
+  if (of(w)->mapped) vui_after(interval - fmod(vui_now(), interval), w, framed, 0);
+}
 
 const linux_system vui_x11 = {
     .windows = {.open = open, .close = close_window, .show = show, .focus = take_keyboard, .title = title, .size = size,

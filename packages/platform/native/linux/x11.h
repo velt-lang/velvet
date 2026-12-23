@@ -32,4 +32,10 @@ void vui_x11_clip_set(const char *text);
 void vui_x11_clip_ask(vui_window *w);
 int vui_x11_clip_event(XEvent *e); // 1: it was the clipboard's
 
+// x11_screens.c
+void vui_x11_screens_start(Display *d, Window root);
+int vui_x11_screens_event(XEvent *e); // 1: it was of the screens
+// Seconds between two frames of what shows there, in the root's pixels.
+double vui_x11_interval(int left, int top, int wide, int high);
+
 #endif

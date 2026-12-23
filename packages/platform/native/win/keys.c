@@ -21,4 +21,8 @@ static const short keys[VUI_CODES] = {
     [0x15C] = 347,
 };
 
-int32_t vui_key_of(int code) { return code >= 0 && code < VUI_CODES && keys[code] ? keys[code] : -1; }
+int32_t vui_key_of(int32_t code) { return code >= 0 && code < VUI_CODES && keys[code] ? keys[code] : -1; }
+int32_t vui_code_of(int32_t key) {
+  for (int32_t i = 0; i < VUI_CODES; i++) if (keys[i] && keys[i] == key) return i;
+  return -1;
+}

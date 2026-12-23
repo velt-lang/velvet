@@ -3,29 +3,52 @@
 
 #include "common.h"
 
-static int32_t played = -1; // by a test; -1: it isn't
+// Each as it was told, and as a test plays it (REALLY: it doesn't).
+enum { REALLY = -2 };
+typedef struct {
+  int32_t kind;
+  int32_t (*ask)(void);
+  int32_t played, told;
+} wish;
+static wish motion = {VUI_LESS_MOTION, vui_os_less_motion, REALLY, 0};
+static wish dark = {VUI_DARK, vui_os_dark, REALLY, 0};
+static wish accent = {VUI_ACCENT, vui_os_accent, REALLY, -1};
 
-int32_t vui_less_motion(void) { return played < 0 ? vui_os_less_motion() : played; }
-static int32_t told;
-void vui_wishes_begin(void) {
-  played = -1;
-  told = vui_less_motion();
-}
-void vui_told_less_motion(void) {
-  if (vui_less_motion() == told) return;
-  told = !told;
+static int32_t now(const wish *of) { return of->played == REALLY ? of->ask() : of->played; }
+static void look(wish *of) {
+  int32_t is = now(of);
+  if (is == of->told) return;
+  of->told = is;
   for (vui_window *w = vui_windows; w; w = w->next) {
-    vui_event e = vui_event_of(w, VUI_LESS_MOTION);
-    e.a = told;
+    vui_event e = vui_event_of(w, of->kind);
+    e.a = is;
     vui_push(e);
   }
   vui_wake(NULL);
 }
-
-void vui_test_less_motion(int32_t on) {
-  played = on;
-  vui_told_less_motion();
+static void play(wish *of, int32_t as) {
+  of->played = as;
+  look(of);
 }
+void vui_wishes_begin(void) {
+  wish *all[] = {&motion, &dark, &accent};
+  for (int i = 0; i < 3; i++) {
+    all[i]->played = REALLY;
+    all[i]->told = now(all[i]);
+  }
+}
+void vui_told_wishes(void) {
+  look(&motion);
+  look(&dark);
+  look(&accent);
+}
+
+int32_t vui_less_motion(void) { return now(&motion); }
+int32_t vui_dark(void) { return now(&dark); }
+int32_t vui_accent(void) { return now(&accent); }
+void vui_test_less_motion(int32_t on) { play(&motion, on < 0 ? REALLY : on); }
+void vui_test_dark(int32_t on) { play(&dark, on < 0 ? REALLY : on); }
+void vui_test_accent(int32_t rgb) { play(&accent, rgb); }
 
 int32_t vui_main_modifier(void) { return 2; } // Control
 int32_t vui_draws_title_buttons(void) { return 0; }

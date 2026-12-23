@@ -8,6 +8,7 @@ the SignalX way. **Done when:** every part below works by mouse and by keyboard 
 |---|---|---|
 | Shell | Side bar, tabs, command palette, light and dark theme switched with a glide, a meter with real frame times | E7 1, 2, 5, 7 |
 | Gallery | Every component of the kit, its states, and the TSX that makes it | E9 |
+| Motion | Springs beside curves, a list that reorders, a card that grows into a page, dialogs and menus coming and going, a number that rolls; each with its TSX, a slider for its spring, and slow motion | E7 8, E9 |
 | Studio | `<canvas3d>` with a lit model beside a tree, sliders and colour pickers that change it live | E8 1 to 6, 10 |
 | Board | 5,000 cards on an endless canvas: zoom, pan, drag | E7 3, 8 |
 | Trading | Charts and a table with 1,000 changes a second | E7 6 |

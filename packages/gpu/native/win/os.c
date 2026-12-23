@@ -62,6 +62,8 @@ WGPUSurface vgpu_os_surface(const vgpu_functions *w, WGPUInstance instance, void
   WGPUSurfaceDescriptor d = {.nextInChain = &src.chain};
   return w->InstanceCreateSurface(instance, &d);
 }
+// Hidden ones are drawn to as well; a minimised one has no size.
+int32_t vgpu_os_visible(void *handle) { return IsWindow(handle) && !IsIconic(handle); }
 // A window has one swap chain at most. Untried: letting go of a surface that still has a lost device's frame.
 int32_t vgpu_os_one_surface(void) { return 1; }
 // DXGI refuses every swap chain where nothing is ever shown, as in a service (DXGI_ERROR_NOT_CURRENTLY_AVAILABLE).

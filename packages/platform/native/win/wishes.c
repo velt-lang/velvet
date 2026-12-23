@@ -1,33 +1,24 @@
-// Windows: what the user wants of all programs. Less motion is its setting "Animation effects", turned off.
+// What the user wants of all programs, by Windows' settings. Less motion is "Animation effects", turned off.
 #include "win.h"
 
-static int32_t played = -1; // by a test; -1: it isn't
-static int32_t told = -1;   // what windows know; -1: nobody asked yet
-
-int32_t vui_less_motion(void) {
-  if (played >= 0) return played;
+int32_t vui_os_less_motion(void) {
   BOOL animate = TRUE;
   SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &animate, 0);
   return !animate;
 }
 
-void vui_wishes_look(void) {
-  int32_t now = vui_less_motion();
-  if (now == told) return;
-  int first = told < 0;
-  told = now;
-  if (first) return;
-  for (vui_window *w = vui_front; w; w = w->next) {
-    vui_event e = vui_event_of(w, VUI_LESS_MOTION);
-    e.a = now;
-    vui_push(e);
-  }
-  vui_wake(NULL);
+// A number of the user's settings; `none` where there is none.
+static DWORD setting(const wchar_t *key, const wchar_t *name, DWORD none) {
+  DWORD value, size = sizeof value;
+  return RegGetValueW(HKEY_CURRENT_USER, key, name, RRF_RT_REG_DWORD, NULL, &value, &size) == ERROR_SUCCESS ? value
+                                                                                                             : none;
 }
-void vui_test_less_motion(int32_t on) {
-  vui_wishes_look(); // what it is before
-  played = on;
-  vui_wishes_look();
+// Of apps; Windows' own taskbar and menus have a setting beside it.
+int32_t vui_os_dark(void) {
+  return !setting(L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", L"AppsUseLightTheme", 1);
 }
-
-int32_t vui_main_modifier(void) { return 2; } // Control
+// Kept as 0xAABBGGRR. (Its neighbour ColorizationColor is mixed with others.)
+int32_t vui_os_accent(void) {
+  DWORD c = setting(L"Software\\Microsoft\\Windows\\DWM", L"AccentColor", 0);
+  return c ? (int32_t)((c & 0xFF) << 16 | (c & 0xFF00) | (c >> 16 & 0xFF)) : -1;
+}

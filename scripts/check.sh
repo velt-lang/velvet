@@ -19,7 +19,7 @@ linux() { ! grep -rnE '#include <(wayland-|X11/|xcb/|sys/(epoll|eventfd|timerfd)
 # Each line of a mutations.txt names a piece of code (scripts/mutate.sh) that must still be there.
 breaks() {
   cat packages/*/mutations.txt apps/*/mutations.txt 2>/dev/null | perl -CSD -ne 'next if /^#|^\s*$/; chomp; s/^@\w+ //;
-    my ($file, $rest) = split / \| /, $_, 2; my ($from) = split / \| /, $rest, 2; $from =~ s/ \|\s*$//;
+    my ($file, $rest) = split / \| /, $_, 2; my ($from) = split / \| /, $rest // "", 2; if (!defined $from) { print "no break: $_\n"; $bad = 1; next } $from =~ s/ \|\s*$//;
     my $code = do { local $/; open my $f, "<:utf8", $file; $f ? <$f> : "" };
     if (index($code, $from) < 0) { print "no \"$from\" in $file\n"; $bad = 1 } END { exit($bad ? 1 : 0) }'
 }

@@ -19,12 +19,8 @@ void vui_clip_keep(const char *text) {
   mine = text ? strcpy(malloc(strlen(text) + 1), text) : NULL;
 }
 
-static void own_answer(vui_window *w, int32_t n) {
-  (void)n;
-  vui_told_clipboard(w->on, mine);
-}
 int vui_clip_answer_mine(vui_window *w) {
-  if (mine) vui_after(0, w, own_answer, 0);
+  if (mine) vui_told_clipboard(w->on, mine);
   return mine != NULL;
 }
 
