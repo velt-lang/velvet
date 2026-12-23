@@ -1,0 +1,97 @@
+// saltlight (internal): `Grade`, the last step of a picture, as a film is graded: darker towards its corners, its
+// shadows a little cooler and its lights a little warmer, its colours parted by a hair at the edges as by a lens,
+// and grain. The engine has no place for a step of one's own, so the city is drawn into a texture first.
+
+import {
+  Bindings,
+  Blend,
+  Buffer,
+  BufferUse,
+  Pass,
+  Pipeline,
+  Sampler,
+  submit,
+  Texture,
+  TextureUse,
+} from "velvet-gpu";
+
+const SHADER = `
+struct How { much: vec4f }  // seconds
+@group(0) @binding(0) var<uniform> how: How;
+@group(0) @binding(1) var taken: texture_2d<f32>;
+@group(0) @binding(2) var smoothly: sampler;
+@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+  return vec4f(vec2f(f32((i << 1u) & 2u), f32(i & 2u)) * 2.0 - 1.0, 0.0, 1.0);
+}
+@fragment fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
+  let size = vec2f(textureDimensions(taken));
+  let uv = pos.xy / size;
+  let off = uv - 0.5;
+  let r = dot(off, off);
+  let part = off * r * 0.0042;
+  var c = vec3f(textureSampleLevel(taken, smoothly, uv + part, 0.0).r, textureLoad(taken, vec2i(pos.xy), 0).g,
+    textureSampleLevel(taken, smoothly, uv - part, 0.0).b);
+  let light = dot(c, vec3f(0.25, 0.6, 0.15));
+  // Black is never quite black where there is air.
+  c = c * mix(vec3f(0.93, 1.0, 1.07), vec3f(1.04, 1.0, 0.95), light) + vec3f(0.006, 0.011, 0.017) * (1.0 - light);
+  c *= 1.0 - 0.95 * r * r - 0.28 * r;
+  let grain = fract(sin(dot(floor(pos.xy), vec2f(12.9898, 78.233)) + how.much.x) * 43758.547) - 0.5;
+  c += grain * 0.022 * (1.0 - 0.6 * light);
+  return vec4f(clamp(c, vec3f(0.0), vec3f(1.0)), 1.0);
+}`;
+
+export class Grade {
+  readonly #numbers: Buffer = new Buffer(16, BufferUse.Uniform);
+  readonly #data: f32[] = [0.0, 0.0, 0.0, 0.0];
+  readonly #smoothly: Sampler = new Sampler();
+  #taken: Texture | null = null;
+  #pipeline: Pipeline | null = null;
+  #bindings: Bindings | null = null;
+  #pass: Pass | null = null;
+
+  /** What to draw into in place of `target`. */
+  taken(target: Texture): Texture {
+    const have = this.#taken;
+    if (
+      have !== null &&
+      have.width === target.width &&
+      have.height === target.height &&
+      have.format === target.format
+    ) {
+      return have;
+    }
+    this.#bindings?.dispose();
+    have?.dispose();
+    const { width, height, format } = target;
+    const made = Texture.create(width, height, format, TextureUse.Target | TextureUse.Sampled);
+    const p = Pipeline.render(SHADER, { format, blend: Blend.None, name: "saltlight/grade" });
+    this.#taken = made;
+    this.#pipeline = p;
+    this.#bindings = p.bind(0, [this.#numbers, made, this.#smoothly]);
+    return made;
+  }
+
+  /** Puts what was drawn there into `target`. */
+  draw(target: Texture, time: f64): void {
+    const [p, b] = [this.#pipeline, this.#bindings];
+    if (p === null || b === null) {
+      return;
+    }
+    this.#data[0] = (time % 10.0) as f32;
+    this.#numbers.write(this.#data);
+    const options = {
+      name: "saltlight/grade",
+      color: target,
+      clear: { r: 0.0, g: 0.0, b: 0.0, a: 1.0 },
+    };
+    const have = this.#pass;
+    have?.again(options);
+    const pass = have ?? new Pass(options);
+    this.#pass = pass;
+    pass.pipeline(p);
+    pass.bind(0, b);
+    pass.draw(3);
+    pass.end();
+    submit();
+  }
+}
