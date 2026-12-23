@@ -26,18 +26,23 @@ void vui_test_key(vui_window *w, int32_t os_key, const char *text, int32_t down,
 }
 
 void vui_test_mouse(vui_window *w, int32_t button, int32_t down, double x, double y) {
+  vui_test_click(w, button, down, x, y, 0, 1);
+}
+
+void vui_test_click(vui_window *w, int32_t button, int32_t down, double x, double y, int32_t mods,
+                    int32_t clicks) {
   @autoreleasepool {
     NSEventType type = button == 1 ? (down ? NSEventTypeRightMouseDown : NSEventTypeRightMouseUp)
                                    : (down ? NSEventTypeLeftMouseDown : NSEventTypeLeftMouseUp);
     NSPoint p = [w->view convertPoint:NSMakePoint(x, y) toView:nil];
     NSEvent *e = [NSEvent mouseEventWithType:type
                                     location:p
-                               modifierFlags:0
+                               modifierFlags:flags_of(mods)
                                    timestamp:NSProcessInfo.processInfo.systemUptime
                                 windowNumber:w->window.windowNumber
                                      context:nil
                                  eventNumber:0
-                                  clickCount:1
+                                  clickCount:clicks
                                     pressure:down ? 1 : 0];
     // To the view itself: a window off the screen finds no view under the pointer.
     if (button == 1) {
@@ -45,6 +50,22 @@ void vui_test_mouse(vui_window *w, int32_t button, int32_t down, double x, doubl
     } else {
       down ? [w->view mouseDown:e] : [w->view mouseUp:e];
     }
+  }
+}
+
+void vui_test_scroll(vui_window *w, double x, double y, double dx, double dy, int32_t phase) {
+  @autoreleasepool {
+    // Made, not posted: nobody but this view gets it.
+    BOOL wheel = phase == VUI_PHASE_NONE;
+    CGEventRef made = CGEventCreateScrollWheelEvent2(
+        NULL, wheel ? kCGScrollEventUnitLine : kCGScrollEventUnitPixel, 2, (int32_t)dy, (int32_t)dx, 0);
+    static const int64_t phases[] = {0, 128, 1, 2, 4, 0, 0}, glides[] = {0, 0, 0, 0, 0, 2, 3};
+    CGEventSetIntegerValueField(made, kCGScrollWheelEventScrollPhase, phases[phase]);
+    CGEventSetIntegerValueField(made, kCGScrollWheelEventMomentumPhase, glides[phase]);
+    NSPoint p = [w->window convertPointToScreen:[w->view convertPoint:NSMakePoint(x, y) toView:nil]];
+    CGEventSetLocation(made, CGPointMake(p.x, NSMaxY(NSScreen.screens.firstObject.frame) - p.y));
+    [w->view scrollWheel:[NSEvent eventWithCGEvent:made]];
+    CFRelease(made);
   }
 }
 
