@@ -3,7 +3,7 @@
 // VELVET_SEEDS=2000 for a long run.
 
 import { errorCount } from "velvet-gpu";
-import { rgb, Scene, transform } from "../src/lib";
+import { Glass, rgb, Scene, transform } from "../src/lib";
 import { describe, expect, it } from "velt/test";
 import { Canvas } from "./canvas";
 
@@ -32,6 +32,10 @@ class Part {
   color: i64 = 0;
   alpha: f64 = 1.0;
   opacity: f64 = 1.0;
+  /** Of a wild one's groups, glasses and clips; the picture by hand knows nothing of these. */
+  blur: f64 = 0.0;
+  bright: f64 = 1.0;
+  radius: f64 = 0.0;
   /** It may be moved and faded later, and its number for that. */
   moving: bool = false;
   number: i64 = 0;
@@ -49,7 +53,7 @@ function change(r: Random, p: Part): void {
   }
 }
 
-function make(r: Random, depth: i64): Part {
+function make(r: Random, depth: i64, wild: bool = false): Part {
   const p = new Part();
   p.kind = depth === 0 ? 0 : r.below(5);
   [p.x, p.y, p.w, p.h] = [r.below(40), r.below(40), r.below(30) + 1, r.below(30) + 1];
@@ -62,9 +66,14 @@ function make(r: Random, depth: i64): Part {
   if (p.kind === 4) {
     p.opacity = PARTS[r.below(5)];
   }
+  if (wild) {
+    p.blur = r.below(2) === 0 ? r.below(6) as f64 : 0.0;
+    p.bright = [1.0, 1.0, 0.5, 2.0][r.below(4)];
+    p.radius = r.below(2) as f64 * 5.0;
+  }
   if (p.kind !== 0) {
     for (let n = r.below(4) + 1; n > 0; n--) {
-      p.parts.push(make(r, depth - 1));
+      p.parts.push(make(r, depth - 1, wild));
     }
   }
   return p;
@@ -72,6 +81,7 @@ function make(r: Random, depth: i64): Part {
 
 function paint(s: Scene, p: Part): void {
   const [x, y, w, h] = [p.x as f64, p.y as f64, p.w as f64, p.h as f64];
+  const { opacity, moving, blur, bright, radius } = p;
   const inside = () => {
     for (const c of p.parts) {
       paint(s, c);
@@ -79,7 +89,7 @@ function paint(s: Scene, p: Part): void {
   };
   switch (p.kind) {
     case 1:
-      p.number = s.pushGroup({ opacity: p.opacity, moving: p.moving });
+      p.number = s.pushGroup({ opacity, moving, blur, brightness: bright });
       inside();
       s.popGroup();
       break;
@@ -89,13 +99,13 @@ function paint(s: Scene, p: Part): void {
       s.popSpace();
       break;
     case 3:
-      s.pushClip(x, y, w, h);
+      s.pushClip(x, y, w, h, radius);
       inside();
       s.popClip();
       break;
     case 4: {
-      const behind = { x, y, width: w, height: h, brightness: 0.5 };
-      p.number = s.pushGroup({ opacity: p.opacity, moving: p.moving, behind });
+      const behind: Glass = { x, y, width: w, height: h, brightness: 0.5, blur, radius };
+      p.number = s.pushGroup({ opacity, moving, behind });
       inside();
       s.popGroup();
       break;
@@ -190,7 +200,8 @@ function show(p: Part): string {
   const kind = ["rect", "group", "space", "clip", "glass"][p.kind];
   const inside = p.parts.map((c) => show(c)).join(" ");
   const how = `${p.x},${p.y} ${p.w}x${p.h} ${p.alpha} ${p.opacity}${p.moving ? " moving" : ""}`;
-  return `(${kind} ${how} ${inside})`;
+  const wild = `${p.blur} ${p.bright} ${p.radius}`;
+  return `(${kind} ${how}${wild === "0 1 0" ? "" : " wild " + wild} ${inside})`;
 }
 
 /** `p` without the part whose number, counted from the outside in, is `gone`. */
@@ -198,6 +209,7 @@ function without(p: Part, gone: i64, count: { n: i64 }): Part {
   const q = new Part();
   [q.kind, q.x, q.y, q.w, q.h, q.color] = [p.kind, p.x, p.y, p.w, p.h, p.color];
   [q.alpha, q.opacity, q.moving] = [p.alpha, p.opacity, p.moving];
+  [q.blur, q.bright, q.radius] = [p.blur, p.bright, p.radius];
   for (const c of p.parts) {
     count.n += 1;
     const drop = count.n === gone;
@@ -278,6 +290,50 @@ describe("layers", () => {
     // It did draw layers, and few more passes than it must.
     expect(layers * 4 > seeds && moved > seeds).toBe(true);
     expect(canvas.renderer.canvases < 40).toBe(true);
+    expect(errorCount()).toBe(0);
+  });
+
+  it("blurred and all, look the same whatever the frames before were", () => {
+    const seeds = Number(process.env.VELVET_SEEDS ?? "40") as i64;
+    const canvas = new Canvas(SIDE as i32);
+    let [kept, patches]: i64[] = [0, 0];
+    for (let seed: i64 = 1; seed <= seeds; seed++) {
+      const r = new Random(seed * 104729);
+      const tree = make(r, 3, true);
+      const _ = canvas.frame((s) => paint(s, tree));
+      for (let step = 0; step < 4; step++) {
+        const before = canvas.renderer.patches;
+        // Nothing, something moved or faded, or all painted again.
+        if (step > 0) {
+          each(tree, (p) => {
+            if (p.moving && p.number !== 0 && (p.kind === 1 || p.kind === 2) && r.below(3) === 0) {
+              change(r, p);
+              if (p.kind === 1) {
+                canvas.scene.fade(p.number, p.opacity);
+              } else {
+                const _ = canvas.scene.turn(
+                  p.number,
+                  transform(p.x as f64, p.y as f64, 0.0, 1.0, 1.0, 0.0, 0.0),
+                );
+              }
+            }
+          });
+        }
+        const now = step === 2 ? canvas.frame((s) => paint(s, tree)) : canvas.again();
+        kept += canvas.renderer.kept;
+        patches += canvas.renderer.patches - before;
+        // Never drew anything before.
+        const other = new Canvas(SIDE as i32).frame((s) => paint(s, tree));
+        let far = 0.0;
+        for (let i: i64 = 0; i < now.pixels.length; i++) {
+          far = Math.max(far, Math.abs((now.pixels[i] as f64) - (other.pixels[i] as f64)));
+        }
+        expect(far === 0.0 ? "same" : `seed ${seed}, step ${step}: ${far} ${show(tree)}`).toBe(
+          "same",
+        );
+      }
+    }
+    expect(kept > seeds && patches > 0).toBe(true);
     expect(errorCount()).toBe(0);
   });
 });

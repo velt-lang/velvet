@@ -8,6 +8,8 @@
 #include "../../native/common.h"
 #include "../../native/text.h"
 
+void vtext_glyphs_of(int32_t face, const uint32_t *characters, int32_t count, uint16_t *glyphs);  // native/win/win.h
+
 static int wrong;
 static void check(bool holds, const char *what) {
   if (holds) return;
@@ -146,6 +148,34 @@ static void check_fallback(void) {
   }
 }
 
+// A letter written as two characters is of the text's own font where that has the letter, though not the accent; what follows
+// an emoji says how it is to be seen, in any font.
+static void check_one_face(void) {
+  look impact = {.family = "Impact"};
+  int32_t own = vtext_find("Impact", 400, 0), emoji = vtext_find("emoji", 400, 0);
+  shaped parted = shape("xe\xCC\x81x", impact), whole = shape("x\xC3\xA9x", impact);
+  uint32_t accent = 0x301;
+  uint16_t glyph;
+  vtext_glyphs_of(own, &accent, 1, &glyph);
+  check(!glyph, "Impact has the accent now: another font is needed here");
+  check(parted.count == 3 && whole.count == 3, "a letter and its accent are two glyphs");
+  for (int32_t k = 0; k < parted.count; k++) check(parted.glyph[k].face == own, "an accent takes its letter to another font");
+  check(glyph_at(&parted, 1) == glyph_at(&whole, 1), "a letter of two characters isn't as that of one");
+  static const char *families[] = {"", "emoji", "Impact"};
+  for (int i = 0; i < 3; i++) {
+    look in = {.family = families[i]};
+    shaped picture = shape("\xE2\x9D\xA4\xEF\xB8\x8F", in), plain = shape("\xE2\x9D\xA4\xEF\xB8\x8E", in);
+    check(picture.count == 1 && picture.glyph[0].face == emoji, "a heart asked for as a picture isn't one");
+    // A text that is set in the emoji's font stays in it.
+    check(plain.count == 1 && (plain.glyph[0].face == emoji) == (i == 1), "a heart asked for as a plain shape isn't one");
+    check(plain.glyph[0].glyph, "a heart asked for as a plain shape is none");
+  }
+  // The emoji's font has the heart, but not the accent on it.
+  shaped both = shape("\xE2\x9D\xA4\xEF\xB8\x8F\xCC\x81", (look){0});
+  check(both.count > 0, "a heart with an accent is nothing");
+  for (int32_t k = 0; k < both.count; k++) check(both.glyph[k].glyph, "an emoji's font is taken that lacks a part");
+}
+
 // A picture is clear all round, in colour no more than its alpha, and drawn alike with room after each row.
 static void check_picture(const char *text, double size, bool color) {
   shaped s = shape(text, (look){0});
@@ -175,6 +205,14 @@ static void check_picture(const char *text, double size, bool color) {
     free(pixels);
     free(other);
   }
+}
+
+// A language is whatever a program gives: one of any length is as one that isn't known.
+static void check_language(void) {
+  static char longest[100000];
+  memset(longest, 'x', sizeof longest - 1);
+  shaped s = shape("two words", (look){.language = longest, .width = 50});
+  check(s.count == 9 && s.lines == 2, "a text of a language with a long name");
 }
 
 int main(void) {
@@ -210,6 +248,8 @@ int main(void) {
   check_joined();
   check_ligatures();
   check_fallback();
+  check_one_face();
+  check_language();
   static const double sizes[] = {0.7, 9, 16, 700};
   for (int i = 0; i < 4; i++) {
     check_picture("g", sizes[i], false);
