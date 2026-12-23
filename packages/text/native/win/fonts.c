@@ -87,8 +87,14 @@ int32_t vtext_font(const char *family, double size, int32_t weight, int32_t ital
   return font_count++;
 }
 
+// Any number may come: the system's font stands for one that was never given out.
+static const face *font_at(int32_t font) {
+  if (font < 0 || font >= font_count) font = vtext_font("", 14, 400, 0);
+  return &fonts[font];
+}
+
 void vtext_font_glyphs(int32_t font, const uint32_t *characters, int32_t count, uint16_t *glyphs, float *advances) {
-  const face *f = &fonts[font];
+  const face *f = font_at(font);
   double unit = f->size / f->metrics.designUnitsPerEm;
   DWRITE_GLYPH_METRICS *m = calloc((size_t)count + 1, sizeof *m);
   memset(glyphs, 0, (size_t)count * sizeof *glyphs);
@@ -99,7 +105,7 @@ void vtext_font_glyphs(int32_t font, const uint32_t *characters, int32_t count, 
 }
 
 vtext_metrics vtext_font_metrics(int32_t font) {
-  const face *f = &fonts[font];
+  const face *f = font_at(font);
   const DWRITE_FONT_METRICS *m = &f->metrics;
   double unit = f->size / m->designUnitsPerEm, thick = fmax(1, m->underlineThickness * unit);
   uint32_t blank = ' ';
@@ -118,8 +124,12 @@ vtext_metrics vtext_font_metrics(int32_t font) {
 static uint8_t *pixels;
 static size_t pixels_room, pixels_size;
 
-vtext_image vtext_raster(int32_t font, int32_t glyph, double scale, int32_t quarter) {
-  const face *f = &fonts[font];
+vtext_image vtext_raster(int32_t font, int32_t glyph, double scale, int32_t quarter, int32_t most) {
+  if (!isfinite(scale) || scale <= 0) {
+    pixels_size = 0;
+    return (vtext_image){0};
+  }
+  const face *f = font_at(font);
   UINT16 index = (UINT16)glyph;
   FLOAT advance = 0;
   DWRITE_GLYPH_RUN run = {.fontFace = f->face, .fontEmSize = (FLOAT)(f->size * scale), .glyphCount = 1,
@@ -137,13 +147,15 @@ vtext_image vtext_raster(int32_t font, int32_t glyph, double scale, int32_t quar
   }
   // (With grey antialiasing this kind of texture has a byte of coverage a pixel.)
   if (SUCCEEDED(IDWriteGlyphRunAnalysis_GetAlphaTextureBounds(a, DWRITE_TEXTURE_ALIASED_1x1, &box)) &&
-      box.right > box.left && box.bottom > box.top) {
+      box.right > box.left && box.bottom > box.top && (int64_t)box.right - box.left <= most &&
+      (int64_t)box.bottom - box.top <= most) {
     size_t size = (size_t)(box.right - box.left) * (size_t)(box.bottom - box.top);
     if (size > pixels_room) {
-      pixels_room = size * 2;
-      pixels = realloc(pixels, pixels_room);
+      free(pixels);
+      pixels = malloc(size);
+      pixels_room = pixels ? size : 0;
     }
-    if (SUCCEEDED(IDWriteGlyphRunAnalysis_CreateAlphaTexture(a, DWRITE_TEXTURE_ALIASED_1x1, &box, pixels, (UINT32)size))) {
+    if (pixels && SUCCEEDED(IDWriteGlyphRunAnalysis_CreateAlphaTexture(a, DWRITE_TEXTURE_ALIASED_1x1, &box, pixels, (UINT32)size))) {
       pixels_size = size;
       out = (vtext_image){.width = box.right - box.left, .height = box.bottom - box.top, .left = box.left, .top = box.top};
     }
@@ -153,5 +165,5 @@ vtext_image vtext_raster(int32_t font, int32_t glyph, double scale, int32_t quar
 }
 
 void vtext_raster_copy(uint8_t *into, int64_t bytes) {
-  memcpy(into, pixels, (size_t)bytes < pixels_size ? (size_t)bytes : pixels_size);
+  if (pixels_size) memcpy(into, pixels, (size_t)bytes < pixels_size ? (size_t)bytes : pixels_size);
 }

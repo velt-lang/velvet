@@ -16,10 +16,18 @@ windows() { ! grep -rniE '#include +<(windows|windowsx|winuser|dwrite|d3d1[12]|d
 # As are Linux's in native/linux.
 linux() { ! grep -rnE '#include <(wayland-|X11/|xcb/|sys/(epoll|eventfd|timerfd)|linux/|ft2build|hb|fontconfig/|alsa/|pipewire/)' \
   packages apps --include='*.c' --include='*.h' --exclude-dir=linux --exclude-dir=target --exclude-dir=webgpu; }
+# Each line of a mutations.txt names a piece of code (scripts/mutate.sh) that must still be there.
+breaks() {
+  cat packages/*/mutations.txt apps/*/mutations.txt 2>/dev/null | perl -CSD -ne 'next if /^#|^\s*$/; chomp; s/^@\w+ //;
+    my ($file, $rest) = split / \| /, $_, 2; my ($from) = split / \| /, $rest, 2; $from =~ s/ \|\s*$//;
+    my $code = do { local $/; open my $f, "<:utf8", $file; $f ? <$f> : "" };
+    if (index($code, $from) < 0) { print "no \"$from\" in $file\n"; $bad = 1 } END { exit($bad ? 1 : 0) }'
+}
 step format format
 step "macOS code in its place" apple
 step "Windows code in its place" windows
 step "Linux code in its place" linux
+step "breaks match the code" breaks
 step tests scripts/dev.sh test
 step builds scripts/dev.sh build hello bench
 [ "${1:-}" = --full ] && step mutations scripts/mutate.sh

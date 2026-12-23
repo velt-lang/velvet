@@ -15,6 +15,7 @@
 #include "protocols/fractional-scale-client.h"
 #include "protocols/pointer-constraints-client.h"
 #include "protocols/relative-pointer-client.h"
+#include "protocols/text-input-client.h"
 #include "protocols/viewporter-client.h"
 #include "protocols/xdg-decoration-client.h"
 #include "protocols/xdg-shell-client.h"
@@ -124,7 +125,7 @@ static void point(vui_window *w) {
 }
 
 static int32_t mods_now(void);
-static vui_window *window_of(struct wl_surface *s) {
+vui_window *vui_wayland_window(struct wl_surface *s) {
   // The surface may be one that we just gave up, or the cursor's.
   for (vui_window *w = vui_windows; s && w; w = w->next) if (w->on == &vui_wayland.windows && of(w)->surface == s) return w;
   return NULL;
@@ -135,7 +136,7 @@ static void pointed(void) {
 static void pointer_enter(void *data, struct wl_pointer *p, uint32_t serial, struct wl_surface *s, wl_fixed_t x,
                           wl_fixed_t y) {
   (void)data; (void)p;
-  over = window_of(s);
+  over = vui_wayland_window(s);
   entered = serial;
   at_x = wl_fixed_to_double(x);
   at_y = wl_fixed_to_double(y);
@@ -174,6 +175,7 @@ static void pointer_button(void *data, struct wl_pointer *p, uint32_t serial, ui
     press.x = at_x;
     press.y = at_y;
     pressed_serial = serial;
+    vui_wayland_clip_input(serial);
   }
   if (!vui_bar_button(over, n, on, at_x, at_y, press.count)) vui_told_button(over, n, on, at_x, at_y, mods_now(), press.count);
 }
@@ -281,7 +283,7 @@ static void keyboard_enter(void *data, struct wl_keyboard *k, uint32_t serial, s
                            struct wl_array *held) {
   // What is held already was pressed elsewhere: its release isn't told either.
   (void)data; (void)k; (void)serial; (void)held;
-  typing = window_of(s);
+  typing = vui_wayland_window(s);
   if (typing) vui_told_keyboard(typing, 1);
 }
 static void keyboard_leave(void *data, struct wl_keyboard *k, uint32_t serial, struct wl_surface *s) {
@@ -293,8 +295,9 @@ static void keyboard_leave(void *data, struct wl_keyboard *k, uint32_t serial, s
 }
 static void keyboard_key(void *data, struct wl_keyboard *k, uint32_t serial, uint32_t time, uint32_t code,
                          uint32_t state) {
-  (void)data; (void)k; (void)serial; (void)time;
+  (void)data; (void)k; (void)time;
   int on = state == WL_KEYBOARD_KEY_STATE_PRESSED;
+  if (on) vui_wayland_clip_input(serial);
   tell_key(code, on);
   if (on && repeat_rate > 0 && keymap && xkb_keymap_key_repeats(keymap, code + 8)) {
     repeated = code;
@@ -400,6 +403,8 @@ static void there_is(void *data, struct wl_registry *r, uint32_t name, const cha
   else if (IS(wp_viewporter)) viewporter = BIND(wp_viewporter, 1);
   else if (IS(wp_fractional_scale_manager_v1)) fractions = BIND(wp_fractional_scale_manager_v1, 1);
   else if (IS(zwp_relative_pointer_manager_v1)) relatives = BIND(zwp_relative_pointer_manager_v1, 1);
+  else if (IS(wl_data_device_manager)) vui_wayland_clip_start(r, name, version);
+  else if (IS(zwp_text_input_manager_v3)) vui_wayland_text_start(r, name);
   else if (IS(zwp_pointer_constraints_v1)) constraints = BIND(zwp_pointer_constraints_v1, 1);
   else if (IS(xdg_wm_base)) {
     base = BIND(xdg_wm_base, 2);
@@ -442,6 +447,8 @@ static int start(void) {
   }
   // After all of them are known: the pointer needs `relatives`.
   if (seat) wl_seat_add_listener(seat, &on_seat, NULL);
+  if (seat) vui_wayland_text_seat(seat);
+  if (seat) vui_wayland_clip_seat(seat);
   wl_display_roundtrip(display);
   return 1;
 }
@@ -609,6 +616,7 @@ static void show(vui_window *w, int visible) {
 static void close_window(vui_window *w) {
   land *l = of(w);
   hide(w);
+  vui_wayland_text_closed(w);
   vui_bar_left(w);
   if (over == w) over = NULL;
   if (typing == w) typing = NULL;
@@ -677,5 +685,7 @@ static void lock(vui_window *w, int on) {
 const linux_system vui_wayland = {
     .windows = {.open = open, .close = close_window, .show = show, .focus = focus, .title = title, .size = size,
                 .limits = limits, .place = place, .full = full, .drag = drag, .cursor = point, .frame = frame,
-                .lock = lock, .surface = surface, .has_bar = has_bar, .parts = parts},
+                .lock = lock, .surface = surface, .has_bar = has_bar, .parts = parts,
+                .text = vui_wayland_text, .set_clipboard = vui_wayland_clip_set,
+                .ask_clipboard = vui_wayland_clip_ask},
     .start = start, .fd = file, .prepare = prepare, .read = take, .minimise = minimise, .maximise = maximise};

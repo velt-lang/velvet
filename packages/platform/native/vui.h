@@ -52,7 +52,10 @@ enum {
   VUI_EDIT = 23,
   // The answer to `vui_window_ask_clipboard`. a: 1 `text` is what is there, 0 there is none, or nobody gave it.
   // Lines end with \n, and it has no NUL.
-  VUI_CLIPBOARD = 24
+  VUI_CLIPBOARD = 24,
+  // Two fingers move apart or together on a trackpad or a touch screen. x: how much larger since the last one (0.1: a
+  // tenth, below 0: smaller); b: a VUI_PHASE, never REST, GLIDE or STOP; c: mods; z: when; at_x, at_y: between them.
+  VUI_PINCH = 25
 };
 // The caret goes there; with VUI_EDIT_SELECT added the selection's end does. Left and right are as seen, words and
 // paragraphs as read. A line is one on the screen, a paragraph goes on to the next \n.

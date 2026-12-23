@@ -159,17 +159,23 @@ static bool is_letter(uint16_t c) {
   return [[NSCharacterSet letterCharacterSet] characterIsMember:c];
 }
 
+// An accent and the like: NSCharacterSet counts it among the letters, but it has no direction of its own.
+static bool is_accent(uint16_t c) {
+  return c >= 0x300 && [[NSCharacterSet nonBaseCharacterSet] characterIsMember:c];
+}
+
 // The direction of the first strong letter. Only the text up to the first letter of any kind matters,
-// unless marks hide some of it.
+// unless marks hide some of it. An emoji is none, nor is any other pair of surrogates taken for one: if it
+// is a letter, that is seen when all up to the next is looked at.
 static bool reads_right_to_left(const uint16_t *u, const paragraph *p) {
   int32_t end = p->start;
-  while (end < p->end && !is_letter(u[end]) && (u[end] < 0xD800 || u[end] > 0xDFFF)) end++;
+  while (end < p->end && (!is_letter(u[end]) || is_accent(u[end]))) end++;
   if (end < p->end && u[end] < 0x590 && !p->marked) {
     bool plain = true;
     for (int32_t i = p->start; i < end && plain; i++) plain = u[i] < 0x590;
     if (plain) return false;
   }
-  end = p->marked ? p->end : MIN(end + 2, p->end);
+  end = p->marked ? p->end : MIN(end + 1, p->end);
   CFIndex n = end - p->start;
   CFStringRef s = CFStringCreateWithCharacters(NULL, u + p->start, n);
   CFAttributedStringRef a = CFAttributedStringCreate(NULL, s, NULL);
