@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "../../native/text.h"
 
@@ -13,6 +14,7 @@ static void *open_library(const char *file, int how) { return without && strstr(
 #define dlopen open_library
 #include "../../native/linux/desktop.h"
 #include "../../native/linux/fonts.h"
+#include "../../native/linux/raster.h"
 #include "../../native/linux/marks.c"
 #undef dlopen
 
@@ -172,6 +174,33 @@ static void check_painted(void) {
   }
 }
 
+// The same font with a drawing whose right edge is left of its left one, as a damaged file may say.
+static void check_damaged(void) {
+  static uint8_t font[1 << 16];
+  FILE *from = fopen("tests/linux/colour.ttf", "rb");
+  size_t size = from ? fread(font, 1, sizeof font, from) : 0;
+  if (from) fclose(from);
+  HOLDS(size > 3372 && font[3372] == 0x03);
+  font[3372] = 0xFF; // the high byte of the first clip box's right edge
+  static const char is[] = "\0V\0e\0l\0v\0e\0t", to[] = "\0B\0r\0o\0k\0e\0n";
+  for (uint8_t *at = font; (at = memmem(at, size - (size_t)(at - font), is, sizeof is - 1));) memcpy(at, to, sizeof to - 1);
+  char path[] = "/tmp/velvet-damaged-XXXXXX";
+  int file = mkstemp(path);
+  HOLDS(file >= 0 && write(file, font, size) == (ssize_t)size);
+  if (file >= 0) close(file);
+  HOLDS(vtext_add(path) == 1);
+  int32_t face = vtext_find("Broken Test Colour", 400, 0);
+  HOLDS(face >= 0);
+  // Nothing to draw, or something with room for its clear edge.
+  vtext_image i = vtext_picture(face, 16, 5, 1, 0);
+  HOLDS(!i.width || (i.width > 2 && i.height > 2));
+  HOLDS(vtext_picture(face, 16, 6, 1, 0).width > 2);
+  // Whatever picture it is asked for.
+  uint8_t pixels[64] = {0};
+  for (int32_t side = 0; side < 3; side++) vt_paint(vt_face_at(face), 6, 16, (vtext_image){.width = side, .height = 3, .color = 1}, pixels, side * 4);
+  unlink(path);
+}
+
 int main(int count, char **words) {
   if (count > 1 && !strcmp(words[1], "show")) { // writes colour.inc anew
     show = true;
@@ -192,6 +221,7 @@ int main(int count, char **words) {
   check_joined();
   check_added();
   check_painted();
+  check_damaged();
   // The name as it is, and how it gets shorter while no font has it.
   static const char *const said[][2] = {{"Cantarell 11", "Cantarell"}, {"Arial Black 10", "Arial Black|Arial"},
                                         {"Noto Sans Semi-Bold Italic 10.5", "Noto Sans Semi-Bold Italic|Noto Sans Semi-Bold|Noto Sans"},
