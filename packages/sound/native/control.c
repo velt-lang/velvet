@@ -5,10 +5,12 @@
 
 #include "mixer.h"
 
-// Loud beyond all measure is as good as this: the mix of all voices at their loudest stays a number.
+// Loud beyond all measure is as good as this: the mix of all voices at their loudest stays a number. And
+// what nobody could ever hear is silence: an x86 takes many times as long for the smallest numbers there
+// are, which a decoder leaves in what fades out.
 static float clean(float s) {
-  const float MOST = 1e6f;
-  return isfinite(s) ? fmaxf(-MOST, fminf(MOST, s)) : 0;
+  const float MOST = 1e6f, LEAST = 1e-15f;
+  return isfinite(s) && fabsf(s) >= LEAST ? fmaxf(-MOST, fminf(MOST, s)) : 0;
 }
 
 // Tests: how many sounds and streams hold memory.
@@ -222,11 +224,11 @@ void vsnd_mixer_free(vsnd_mixer *m) {
   vsnd_mixer_drop(m);
 }
 
-void vsnd_start_output(vsnd_mixer *m, int32_t silent, double opening) {
+void vsnd_start_output(vsnd_mixer *m, int32_t how, double opening) {
   enter(m);
   if (!m->output) {
     atomic_fetch_add(&m->users, 1);
-    m->output = vsnd_output_open(m, atomic_load(&m->turn), silent, opening);
+    m->output = vsnd_output_open(m, atomic_load(&m->turn), how, opening);
     if (!m->output) {
       atomic_fetch_sub(&m->users, 1); // never the last: the caller has one
     }
@@ -252,6 +254,12 @@ int32_t vsnd_heard(vsnd_mixer *m) {
   int32_t heard = m->output && vsnd_output_heard(m->output);
   leave(m);
   return heard;
+}
+double vsnd_latency(vsnd_mixer *m) {
+  enter(m);
+  double latency = m->output ? vsnd_output_latency(m->output) : 0;
+  leave(m);
+  return latency;
 }
 void vsnd_test_break(vsnd_mixer *m, int32_t refusals, int32_t deaf) {
   enter(m);

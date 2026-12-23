@@ -1,5 +1,5 @@
-// The sound library's C API: a mixer that is the same on every OS (control.c, mix.c), and what each OS
-// has of its own (native/mac: the device, compressed files).
+// The sound library's C API: a mixer and its output, the same on every OS (control.c, mix.c, output.c), and
+// what each OS has of its own: compressed files (`vsnd_file_…`, below) and the device (device.h).
 //
 // Two sides use a mixer at once. The audio thread calls `vsnd_mix_out` or `vsnd_mix_live`, which are in
 // mix.c with all they call, and nothing else. Everything else is the game's side, on any thread.
@@ -115,27 +115,44 @@ void vsnd_lower_give(vsnd_lower *l, const float *samples, int64_t frames);
 // Up to `frames` new ones: how many; 0: it needs more of the file, -1: that was the end.
 int64_t vsnd_lower_take(vsnd_lower *l, float *to, int64_t frames);
 
-// Plays the mixer on the device the user chose, whichever that is at the time, until `vsnd_stop_output` or
-// `vsnd_mixer_free`. While there is none, or it fails, the mixer's time goes on unheard. `silent`: gives
-// the device silence. `opening`: tests, seconds that a device takes to open.
-void vsnd_start_output(vsnd_mixer *m, int32_t silent, double opening);
+// Plays the mixer on the device the user chose, whichever that is at the time (within a second or so of the
+// choice), until `vsnd_stop_output` or `vsnd_mixer_free`. While there is none, or it fails, the mixer's time
+// goes on unheard. `how`: VSND_SILENT mixes, but the device gets zeros, and no volume is touched;
+// VSND_PRETENDED is for tests, on machines without a device: a thread that takes the sound as one would.
+// `opening`: tests, seconds that a device takes to open.
+enum { VSND_AUDIBLE, VSND_SILENT, VSND_PRETENDED };
+void vsnd_start_output(vsnd_mixer *m, int32_t how, double opening);
 // Once this returns no device mixes: the one that did goes down from its last sample to silence, and closes
 // by and by.
 void vsnd_stop_output(vsnd_mixer *m);
 // Whether a device takes the sound now.
 int32_t vsnd_heard(vsnd_mixer *m);
+// How many seconds after `vsnd_time` the device lets that be heard: 0.01 to 0.05 as a rule, 0.1 to 0.2 with
+// wireless headphones; 0: unknown, or no device.
+double vsnd_latency(vsnd_mixer *m);
 // Tests: the device stops without a word, and the next `refusals` tries to open one fail. Each one opened
 // then takes nothing for the first `deaf` tenths of a second, as headphones that wake up.
 void vsnd_test_break(vsnd_mixer *m, int32_t refusals, int32_t deaf);
+// Tests: how many pretended devices were closed in the middle of a wave.
+int32_t vsnd_test_cuts(void);
 
-// The OS's part (native/<os>).
-// Opens a file the OS can decode (NULL: it can't), reads the next frames of it (as many as there are at
-// once, 0: its end, -1: it is broken), goes to one.
+// The OS's part (native/<os>/file.c): compressed files, as floats at their own rate, on any thread, each file
+// on one at a time.
+// - FLAC and MP3 are read on every system, so that a game that has them sounds everywhere; whatever else the
+//   OS can (AAC as a rule) is welcome, and no app may count on it. WAV is read by us and never comes here.
+// - More than two channels become two by `vsnd_fold`, with the file's own left and right.
+// - The silence an encoder puts before and after the sound is left out where the file says how much it is: a
+//   loop would have a hole.
+// `path` is UTF-8. NULL: no such file, or none that can be read.
 vsnd_file *vsnd_file_open(const char *path);
-int32_t vsnd_file_channels(vsnd_file *f);
+int32_t vsnd_file_channels(vsnd_file *f); // 1 or 2, as read
 double vsnd_file_rate(vsnd_file *f);
+// How many frames it has, maybe only a guess; -1: unknown.
 int64_t vsnd_file_frames(vsnd_file *f);
+// Reads the next frames, as many as there are at once: 0: its end, -1: it is broken.
 int64_t vsnd_file_read(vsnd_file *f, float *samples, int64_t frames);
+// The next frame read is this one, exactly. 0: that can't be done, also when it lies beyond the end; what is
+// read then is anybody's guess.
 int32_t vsnd_file_seek(vsnd_file *f, int64_t frame);
 void vsnd_file_close(vsnd_file *f);
 

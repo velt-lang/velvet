@@ -88,7 +88,7 @@ vsnd_file *vsnd_file_open(const char *path) {
     sides(f);
   }
   f->rate = is.mSampleRate;
-  f->frames = frames;
+  f->frames = frames > 0 ? frames : -1;
   AudioStreamBasicDescription want = {
       .mSampleRate = is.mSampleRate,
       .mFormatID = kAudioFormatLinearPCM,
