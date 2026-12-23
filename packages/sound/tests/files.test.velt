@@ -1,11 +1,11 @@
 // sound: files: WAV of every kind, what the OS decodes, and tracks read while they play.
-import { tmpdir } from "velt/os";
-import { closeSync, openSync, rmSync } from "velt/fs";
+import { platform, tmpdir } from "velt/os";
+import { rmSync, writeFileSync } from "velt/fs";
 import { exec } from "velt/process/child";
 import { Mixer, Sound, Track } from "../src/lib";
 import * as c from "../src/native";
 import { jump, left, off, peak, steady, wave } from "./hear";
-import { bytes, file, keep, save, word } from "./write";
+import { bytes, file, flac, keep, save, word } from "./write";
 import { describe, expect, it } from "velt/test";
 
 const HALF: f64 = 0.7071067811865476;
@@ -71,7 +71,7 @@ describe("a WAV file", () => {
 describe("a file", () => {
   it("may have much before its samples", async () => {
     const parts = [...word("JUNK"), ...bytes(70000, 4), ...new Array<u8>(70000).fill(0)];
-    const path = save("junk.wav", file(1, 16, 1, 48000, [0, 0x40, 0, 0xc0], { parts }));
+    const path = await save("junk.wav", file(1, 16, 1, 48000, [0, 0x40, 0, 0xc0], { parts }));
     const sound = await Sound.load(path);
     expect(`${sound.frames} ${new Track(path).duration * 48000.0}`).toBe("2 2");
     expect(heard(sound, 1)).toBe(((0.5 * HALF).toFixed(4) + " ").repeat(2).trim());
@@ -79,7 +79,7 @@ describe("a file", () => {
   });
 
   it("that is too large for memory is refused, one that is allowed isn't", async () => {
-    const path = keep("large", 3.0, 48000.0, () => 0.5);
+    const path = await keep("large", 3.0, 48000.0, () => 0.5);
     // 144000 frames of 4 bytes: 0.55 megabytes.
     await expect(Sound.load(path, { megabytes: 0.5 })).rejects.toThrow("large.wav: more than 0.5");
     expect((await Sound.load(path, { megabytes: 0.6 })).frames).toBe(144000);
@@ -87,7 +87,7 @@ describe("a file", () => {
   });
 
   it("that is long lets others have the thread while it is loaded", async () => {
-    const path = keep("minute", 60.0, 48000.0, () => 0.25);
+    const path = await keep("minute", 60.0, 48000.0, () => 0.25);
     let [turns, done] = [0, false];
     const others = async () => {
       while (!done) {
@@ -103,13 +103,14 @@ describe("a file", () => {
     rmSync(path);
   });
 
-  it("whose rate makes no sense is an error", () => {
-    const good = save("good.caf", caf(0x40e7700000000000, 1, new Array<u8>(200).fill(16)));
+  it("whose rate makes no sense is an error", async () => {
+    const some = new Array<i64>(200).fill(4096);
+    const good = await save("good.flac", flac(1, 48000, some));
     expect(new Track(good).rate).toBe(48000.0);
-    const bad = save("bad.caf", caf(0, 1, new Array<u8>(200).fill(16)));
+    const bad = await save("bad.flac", flac(1, 1000000, some));
     expect(() => {
       new Track(bad);
-    }).toThrow("bad.caf");
+    }).toThrow("bad.flac");
     rmSync(good);
     rmSync(bad);
   });
@@ -120,7 +121,7 @@ describe("a file", () => {
       // 1000 a second is heard; 30000 isn't, and must not come out as 18000.
       const at = (t: f64) => (wave(1000.0, t) as f64 + (wave(30000.0, t) as f64)) * 0.9;
       for (const rate of [96000.0, 88200.0, 192000.0]) {
-        const path = keep("high", 1.0, rate, at);
+        const path = await keep("high", 1.0, rate, at);
         const [sound, track] = [await Sound.load(path), new Track(path)];
         expect(`${sound.rate} ${sound.frames} ${sound.channels}`).toBe("48000 48000 1");
         expect(`${track.rate} ${track.duration}`).toBe("48000 1");
@@ -140,7 +141,7 @@ describe("a file", () => {
   );
 
   it("with more than 48000 a second goes round without a seam", async () => {
-    const path = keep("round", 0.1, 96000.0, (t) => wave(500.0, t) as f64);
+    const path = await keep("round", 0.1, 96000.0, (t) => wave(500.0, t) as f64);
     for (const what of [await Sound.load(path), new Track(path)] as (Sound | Track)[]) {
       const mixer = new Mixer();
       mixer.play(what, { loop: true });
@@ -156,7 +157,7 @@ describe("a file", () => {
       data.push(...bytes(i % 2 === 0 ? 0x2000 : i, 2));
     }
     const b = file(1, 16, 2, 96000, data);
-    const path = save("both.wav", b);
+    const path = await save("both.wav", b);
     const [one, two] = [Sound.wave(b), await Sound.load(path)];
     expect(`${one.frames} ${one.rate}`).toBe(`${two.frames} ${two.rate}`);
     expect(heard(one, 5000)).toBe(heard(two, 5000));
@@ -165,20 +166,20 @@ describe("a file", () => {
 });
 
 /** Apple's own format, with the highest bytes first; its rate as a double's bits; 16 bits. */
-function caf(rate: i64, channels: i64, data: u8[], order: i64 = 0): u8[] {
+function caf(rate: i64, channels: i64, data: u8[], order: i64): u8[] {
   const big = (n: i64, count: i64) => bytes(n, count).toReversed();
   return [
     ...[...word("caff"), ...big(1, 2), ...big(0, 2)],
     ...[...word("desc"), ...big(32, 8), ...big(rate, 8), ...word("lpcm"), ...big(0, 4)],
     ...[...big(channels * 2, 4), ...big(1, 4), ...big(channels, 4), ...big(16, 4)],
     // Which channel is which, by the number CoreAudio has for the order.
-    ...(order !== 0 ? [...word("chan"), ...big(12, 8), ...big(order, 4), ...big(0, 8)] : []),
+    ...[...word("chan"), ...big(12, 8), ...big(order, 4), ...big(0, 8)],
     ...[...word("data"), ...big(data.length + 4, 8), ...big(0, 4), ...data],
   ];
 }
 
 describe("a file the OS decodes", () => {
-  // Both are 0.25 s of a sine of 300, half as loud as can be, at 24000 samples a second.
+  // Each is 0.25 s of a sine of 300, half as loud as can be, at 24000 samples a second.
   it("sounds as it did, exactly or nearly", async () => {
     const flac = await Sound.load("tests/files/sine.flac");
     expect(`${flac.channels} ${flac.frames} ${flac.rate}`).toBe("1 6000 24000");
@@ -186,22 +187,66 @@ describe("a file the OS decodes", () => {
     mixer.play(flac);
     const want = (i: i64) => wave(300.0, i as f64 / 48000.0) as f64 * HALF;
     expect(off(left(mixer.mix(11900)), want, 2) < 3e-4).toBe(true);
-    const aac = await Sound.load("tests/files/sine.m4a");
-    expect(Math.abs(aac.duration - 0.25) < 0.05).toBe(true);
+    // What the encoder put before and after it is gone; it made it a twentieth quieter, too.
+    const mp3 = await Sound.load("tests/files/sine.mp3");
+    expect(`${mp3.channels} ${mp3.frames} ${mp3.rate}`).toBe("1 6000 24000");
     const other = new Mixer();
-    other.play(aac);
-    expect(Math.abs(peak(other.mix(9600)) - 0.5 * HALF) < 0.05).toBe(true);
+    other.play(mp3);
+    expect(off(left(other.mix(11000)), want, 1000) < 0.02).toBe(true);
+  });
+
+  if (platform() === "darwin") {
+    it("may be AAC on a Mac", async () => {
+      const aac = await Sound.load("tests/files/sine.m4a");
+      expect(Math.abs(aac.duration - 0.25) < 0.05).toBe(true);
+      const other = new Mixer();
+      other.play(aac);
+      expect(Math.abs(peak(other.mix(9600)) - 0.5 * HALF) < 0.05).toBe(true);
+    });
+
+    // As AAC has it (MPEG_3_0_B).
+    it("may begin with the centre", async () => {
+      const path = save(
+        "centre.caf",
+        caf(0x40e7700000000000, 3, [0x20, 0, 0x40, 0, 0, 0], 7471107),
+      );
+      expect(heard(await Sound.load(path), 1)).toBe("0.6250 0.1250");
+      rmSync(path);
+    });
+  }
+
+  it("is read from any place on", async () => {
+    for (const name of ["sine.flac", "sine.mp3"]) {
+      const path = `tests/files/${name}`;
+      const whole = new Mixer();
+      whole.play(await Sound.load(path));
+      const all = left(whole.mix(12000));
+      const mixer = new Mixer();
+      mixer.play(new Track(path), { from: 0.1, loop: true });
+      const out = left(mixer.mix(30000));
+      // From 0.1 s on to its end, and then the whole of it over and over.
+      const want = (i: i64) => all[(i + 4800) % 12000] as f64;
+      const seams = [7200, 19200] as i64[];
+      let worst = 0.0;
+      for (let i: i64 = 200; i < out.length; i++) {
+        if (seams.every((s) => Math.abs((i - s) as f64) > 4.0)) {
+          worst = Math.max(worst, Math.abs(out[i] as f64 - want(i)));
+        }
+      }
+      expect(worst < 1e-3).toBe(true);
+    }
   });
 
   it("with more than two channels follows the same rule as a WAV file", async () => {
-    const path = save("three.caf", caf(0x40e7700000000000, 3, [0x40, 0, 0, 0, 0x20, 0]));
+    // One frame is less than a FLAC block may have.
+    const frame = [0x4000, 0, 0x2000] as i64[];
+    const path = await save(
+      "three.flac",
+      flac(3, 48000, new Array<i64>(192).fill(0).map((_, i) => frame[i % 3])),
+    );
     const sound = await Sound.load(path);
     expect(`${sound.channels} ${heard(sound, 1)}`).toBe("2 0.6250 0.1250");
     rmSync(path);
-    // The same with the centre first, as AAC has it (MPEG_3_0_B).
-    const other = save("centre.caf", caf(0x40e7700000000000, 3, [0x20, 0, 0x40, 0, 0, 0], 7471107));
-    expect(heard(await Sound.load(other), 1)).toBe("0.6250 0.1250");
-    rmSync(other);
   });
 
   it("begun beyond its end is over, and not back at its beginning", () => {
@@ -220,6 +265,15 @@ describe("a file the OS decodes", () => {
     },
   );
 
+  it("may have a name in any script; a folder is no file", async () => {
+    const path = await keep("Glöckchen 鈴", 0.1, 48000.0, () => 0.5);
+    expect((await Sound.load(path)).frames).toBe(4800);
+    rmSync(path);
+    expect(() => {
+      new Track(tmpdir());
+    }).toThrow("not a file");
+  });
+
   it("that isn't there or is no sound is an error that names it", async () => {
     await expect(Sound.load("tests/files/none.wav")).rejects.toThrow("none.wav");
     await expect(Sound.load("tests/hear.velt")).rejects.toThrow("hear.velt");
@@ -231,7 +285,7 @@ describe("a file the OS decodes", () => {
 
 describe("a track", () => {
   it("sounds as the whole sound does, read piece by piece", async () => {
-    const path = keep("long", 4.0, 44100.0, (t) => Math.sin(t * t * 900.0) * 0.5);
+    const path = await keep("long", 4.0, 44100.0, (t) => Math.sin(t * t * 900.0) * 0.5);
     const [track, sound] = [new Track(path), await Sound.load(path)];
     expect(`${track.duration} ${track.channels} ${track.rate}`).toBe("4 1 44100");
     // At the last pitch the reader is one frame behind just where the ring has room for its next piece:
@@ -265,9 +319,9 @@ describe("a track", () => {
     rmSync(path);
   });
 
-  it("of any rate plays to its end", () => {
+  it("of any rate plays to its end", async () => {
     for (const rate of [4000.0, 8000.0, 11025.0]) {
-      const path = keep("low", 3.0, rate, (t) => Math.sin(t * 1000.0) * 0.5);
+      const path = await keep("low", 3.0, rate, (t) => Math.sin(t * 1000.0) * 0.5);
       const mixer = new Mixer();
       const voice = mixer.play(new Track(path));
       for (let second = 0; second < 3; second++) {
@@ -279,14 +333,14 @@ describe("a track", () => {
     }
   });
 
-  it("whose file is another by the time it is played ends", () => {
+  it("whose file is another by the time it is played ends", async () => {
     const two = new Array<u8>(4 * 48000).fill(32);
     for (const [channels, rate] of [
       [1, 48000],
       [2, 44100],
     ] as [i64, i64][]) {
-      const track = new Track(save("other.wav", file(1, 16, 2, 48000, two)));
-      save("other.wav", file(1, 16, channels, rate, two));
+      const track = new Track(await save("other.wav", file(1, 16, 2, 48000, two)));
+      await save("other.wav", file(1, 16, channels, rate, two));
       const mixer = new Mixer();
       const voice = mixer.play(track, { loop: true });
       expect(peak(mixer.mix(9000))).toBe(0.0);
@@ -295,8 +349,8 @@ describe("a track", () => {
     }
   });
 
-  it("begun beyond its loop goes round in it", () => {
-    const path = keep("beyond", 1.0, 48000.0, (t) => t < 0.5 ? 0.25 : 0.75);
+  it("begun beyond its loop goes round in it", async () => {
+    const path = await keep("beyond", 1.0, 48000.0, (t) => t < 0.5 ? 0.25 : 0.75);
     const mixer = new Mixer();
     mixer.play(new Track(path), { loop: { from: 0.1, to: 0.4 }, from: 0.6 });
     const out = left(mixer.mix(48000));
@@ -314,9 +368,9 @@ describe("a track", () => {
     expect(`${ran.code} ${ran.stdout.trim()}`).toBe("0 plays: true");
   });
 
-  it("goes round without a seam, also in a part", () => {
+  it("goes round without a seam, also in a part", async () => {
     // 0.3 s from 0.1 on are whole waves; what is before is never heard again.
-    const path = keep("loop", 0.5, 48000.0, (t) => t < 0.1 ? 0.0 : wave(100.0, t) as f64);
+    const path = await keep("loop", 0.5, 48000.0, (t) => t < 0.1 ? 0.0 : wave(100.0, t) as f64);
     const mixer = new Mixer();
     const voice = mixer.play(new Track(path), { loop: { from: 0.1, to: 0.4 }, from: 0.2 });
     const out = left(mixer.mix(480000));
@@ -331,8 +385,8 @@ describe("a track", () => {
     rmSync(path);
   });
 
-  it("whose file goes or was never whole ends, and the program goes on", () => {
-    const path = keep("gone", 3.0, 48000.0, () => 0.5);
+  it("whose file goes or was never whole ends, and the program goes on", async () => {
+    const path = await keep("gone", 3.0, 48000.0, () => 0.5);
     const mixer = new Mixer();
     const track = new Track(path);
     rmSync(path);
@@ -342,12 +396,12 @@ describe("a track", () => {
     expect(`${voice.playing} ${other.playing}`).toBe("false true");
   });
 
-  it("cut short while it plays ends there, and the program goes on", () => {
-    const path = keep("short", 9.0, 48000.0, () => 0.5);
+  it("cut short while it plays ends there, and the program goes on", async () => {
+    const path = await keep("short", 9.0, 48000.0, () => 0.5);
     const mixer = new Mixer();
     const voice = mixer.play(new Track(path), { loop: { from: 1.0, to: 9.0 } });
     expect(peak(mixer.mix(48000)) > 0.3).toBe(true);
-    closeSync(openSync(path, "w"));
+    writeFileSync(path, "");
     // What was read ahead is heard; the loop then finds nothing to go back to.
     expect(peak(mixer.mix(9600)) > 0.3).toBe(true);
     mixer.mix(96000);
@@ -355,12 +409,12 @@ describe("a track", () => {
     rmSync(path);
   });
 
-  it("goes round at its file's end, not where that was thought to be", () => {
+  it("goes round at its file's end, not where that was thought to be", async () => {
     // What another system's decoder guesses wrong a file that grows does: as short, and as nothing at all.
     for (const guessed of [1.0, 0.0]) {
-      const path = keep("guess", guessed, 48000.0, () => 0.25);
+      const path = await keep("guess", guessed, 48000.0, () => 0.25);
       const track = new Track(path);
-      keep("guess", 2.0, 48000.0, (t) => t < 1.0 ? 0.25 : 0.75);
+      await keep("guess", 2.0, 48000.0, (t) => t < 1.0 ? 0.25 : 0.75);
       const mixer = new Mixer();
       const voice = mixer.play(track, { loop: true });
       const out = left(mixer.mix(240000));
@@ -376,10 +430,10 @@ describe("a track", () => {
     }
   });
 
-  it("that is tiny goes round in memory", () => {
+  it("that is tiny goes round in memory", async () => {
     // 0.5 and -0.5 by turns, so one frame too many or too few would be heard.
     for (const frames of [2, 100, 4096] as i64[]) {
-      const path = keep(
+      const path = await keep(
         "tiny",
         frames as f64 / 48000.0,
         48000.0,
@@ -389,7 +443,7 @@ describe("a track", () => {
       const voice = mixer.play(new Track(path), { loop: true });
       const out = left(mixer.mix(9000));
       // The file isn't asked again.
-      closeSync(openSync(path, "w"));
+      writeFileSync(path, "");
       out.push(...left(mixer.mix(200000)));
       const want = (i: i64) => (i % 2 === 0 ? 0.5 : -0.5) * HALF;
       expect(off(out, want) < 1e-4).toBe(true);
@@ -398,8 +452,8 @@ describe("a track", () => {
     }
   });
 
-  it("at the highest pitch has no gap when it is mixed into an array", () => {
-    const path = keep("fast", 60.0, 16000.0, () => 0.5);
+  it("at the highest pitch has no gap when it is mixed into an array", async () => {
+    const path = await keep("fast", 60.0, 16000.0, () => 0.5);
     const mixer = new Mixer();
     mixer.play(new Track(path), { pitch: 16.0 });
     const out = mixer.mix(96000);
@@ -408,8 +462,8 @@ describe("a track", () => {
     rmSync(path);
   });
 
-  it("played on a closed mixer leaves nothing behind", () => {
-    const path = keep("closed", 1.0, 48000.0, () => 0.5);
+  it("played on a closed mixer leaves nothing behind", async () => {
+    const path = await keep("closed", 1.0, 48000.0, () => 0.5);
     const [mixer, track] = [new Mixer(), new Track(path)];
     mixer.close();
     // SAFETY: a count.
