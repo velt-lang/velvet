@@ -1,0 +1,226 @@
+// scene3d (internal): `DrawList`, what is seen from somewhere, as few draw calls.
+
+import { f32x4 } from "velt/simd";
+import { Frustum, Plane } from "./bounds";
+import { Look } from "./material";
+import { Vec3 } from "./vec3";
+import { World } from "./world";
+
+/** Numbers a draw call takes in `DrawList.draws`: its batch, its first place in `seen`, how many. */
+export const DRAW: i64 = 3;
+
+/** What one view of a world draws. Its lists stay, so that filling them again takes no memory. */
+export class DrawList {
+  /** The numbers of the objects seen, those of a draw call one after another. */
+  readonly seen: f32[] = [];
+  readonly draws: i32[] = [];
+  /** How many of the draw calls come before those that let light through, which go from far to near. */
+  solid: i64 = 0;
+  /** How many objects are seen. */
+  count: i64 = 0;
+  /** Whether some of them have holes. */
+  holes: bool = false;
+  #found: i32[] = [];
+  /** By batch: how many are seen, then where the next one goes. */
+  #next: i64[] = [];
+  #clear: i32[] = [];
+  #keys: u32[] = [];
+  #clearToo: i32[] = [];
+  #keysToo: u32[] = [];
+
+  /** Finds what of `world` is in `frustum`; `eye` and `forward` say what is far. */
+  fill(world: World, frustum: Frustum, eye: Vec3, forward: Vec3): void {
+    this.count = this.#find(world, frustum, world.sphereR, -Infinity);
+    const solid = this.#solid(world);
+    this.solid = (this.draws.length as i64) / DRAW;
+    this.#through(world, solid, eye, forward);
+  }
+
+  /** Finds what in `frustum` throws a shadow, but for what has a radius below `least`. */
+  cast(world: World, frustum: Frustum, least: f64): void {
+    this.count = this.#find(world, frustum, world.castR, least);
+    this.#solid(world);
+    this.solid = (this.draws.length as i64) / DRAW;
+  }
+
+  /** Lists what is in sight in `#found`, and gives how many. `rs`: the spheres' radii. */
+  #find(world: World, f: Frustum, rs: f32[], least: f64): i64 {
+    const [xs, ys, zs] = [world.sphereX, world.sphereY, world.sphereZ];
+    const end = xs.length as i64;
+    room(this.#found, end, 0);
+    const found = this.#found;
+    const [a, b] = [four(f.left), four(f.right)];
+    const [c, d] = [four(f.bottom), four(f.top)];
+    const [e, g] = [four(f.near), four(f.far)];
+    const [zero, small] = [f32x4.splat(0.0), f32x4.splat(least as f32)];
+    let n: i64 = 0;
+    for (let i: i64 = 0; i < end; i += 4) {
+      const at = i as usize;
+      const [x, y] = [f32x4.loadPartial(xs, at), f32x4.loadPartial(ys, at)];
+      const [z, r] = [f32x4.loadPartial(zs, at), f32x4.loadPartial(rs, at)];
+      // The least distance to a plane, from its back: a number that is none is out of sight.
+      const across = a.over(x, y, z).min(b.over(x, y, z));
+      const upright = c.over(x, y, z).min(d.over(x, y, z));
+      const along = e.over(x, y, z).min(g.over(x, y, z));
+      const seen = (across.min(upright).min(along) + r).ge(zero).bitmask();
+      let bits = seen & r.ge(small).bitmask();
+      while (bits !== 0) {
+        const k = i + (bits.trailingZeros() as i64);
+        bits = bits & (bits - 1);
+        if (k < end) {
+          found[n] = k as i32;
+          n += 1;
+        }
+      }
+    }
+    return n;
+  }
+
+  /** One draw call for each batch that hides what is behind it; gives where `seen` goes on. */
+  #solid(world: World): i64 {
+    const [batches, batch, found] = [world.batches, world.batch, this.#found];
+    const next = this.#next;
+    room(next, batches.end, 0);
+    next.fill(0);
+    for (let i: i64 = 0; i < this.count; i++) {
+      next[batch[found[i]]] += 1;
+    }
+    this.draws.length = 0;
+    this.holes = false;
+    let first: i64 = 0;
+    for (const b of batches.order) {
+      const n = next[b];
+      if (n === 0) {
+        continue;
+      }
+      if ((batches.look[b] & Look.Blend) !== 0) {
+        next[b] = -1;
+        continue;
+      }
+      this.holes = this.holes || (batches.look[b] & Look.Holes) !== 0;
+      this.draws.push(b, first as i32, n as i32);
+      next[b] = first;
+      first += n;
+    }
+    room(this.seen, this.count, 0.0);
+    const seen = this.seen;
+    let through: i64 = 0;
+    for (let i: i64 = 0; i < this.count; i++) {
+      const s = found[i];
+      const at = next[batch[s]];
+      if (at < 0) {
+        found[through] = s;
+        through += 1;
+      } else {
+        seen[at] = s as f32;
+        next[batch[s]] = at + 1;
+      }
+    }
+    return first;
+  }
+
+  /** What is seen through, from far to near; neighbours of one batch are one draw call. */
+  #through(world: World, first: i64, eye: Vec3, forward: Vec3): void {
+    const n = this.count - first;
+    if (n === 0) {
+      return;
+    }
+    for (const list of [this.#clear, this.#clearToo]) {
+      room(list, n, 0);
+    }
+    for (const list of [this.#keys, this.#keysToo]) {
+      room(list, n, 0);
+    }
+    const [clear, keys, found] = [this.#clear, this.#keys, this.#found];
+    const [xs, ys, zs] = [world.sphereX, world.sphereY, world.sphereZ];
+    const [fx, fy, fz] = [forward.x as f32, forward.y as f32, forward.z as f32];
+    const start = -eye.dot(forward) as f32;
+    for (let i: i64 = 0; i < n; i++) {
+      const s = found[i];
+      const depth = xs[s] * fx + ys[s] * fy + zs[s] * fz + start;
+      clear[i] = s;
+      // The bits of numbers from 0 up are in the numbers' order: turned over, the farthest is first. Those
+      // below 0, behind the eye, have the highest bit and are in the other order already.
+      const bits = f32x4.splat(depth).asU32x4().lane(0);
+      keys[i] = depth < 0.0 ? bits : 0x7fffffff ^ (bits & 0x7fffffff);
+    }
+    this.#sort(n);
+    let last: i32 = -1;
+    for (let i: i64 = 0; i < n; i++) {
+      const s = this.#clear[i];
+      this.seen[first + i] = s as f32;
+      const b = world.batch[s];
+      if (b === last) {
+        this.draws[this.draws.length - 1] += 1;
+      } else {
+        this.draws.push(b, (first + i) as i32, 1);
+        last = b;
+      }
+    }
+  }
+
+  /** Sorts `#clear` by `#keys`, equal ones as they were (by digits of 8 bits, the lowest first). */
+  #sort(n: i64): void {
+    room(this.#next, 256, 0);
+    const next = this.#next;
+    for (let shift: u32 = 0; shift < 32; shift += 8) {
+      const [from, keys] = [this.#clear, this.#keys];
+      next.fill(0);
+      for (let i: i64 = 0; i < n; i++) {
+        next[(keys[i] >> shift) & 255] += 1;
+      }
+      if (next[(keys[0] >> shift) & 255] === n) {
+        continue;
+      }
+      let at: i64 = 0;
+      for (let d: i64 = 0; d < 256; d++) {
+        const many = next[d];
+        next[d] = at;
+        at += many;
+      }
+      const [to, keysTo] = [this.#clearToo, this.#keysToo];
+      for (let i: i64 = 0; i < n; i++) {
+        const digit = (keys[i] >> shift) & 255;
+        const place = next[digit];
+        next[digit] = place + 1;
+        to[place] = from[i];
+        keysTo[place] = keys[i];
+      }
+      this.#clear = to;
+      this.#keys = keysTo;
+      this.#clearToo = from;
+      this.#keysToo = keys;
+    }
+  }
+}
+
+/** A plane for four spheres at once. */
+struct Four {
+  readonly x: f32x4;
+  readonly y: f32x4;
+  readonly z: f32x4;
+  readonly w: f32x4;
+
+  /** How far four points are in front of it. */
+  over(x: f32x4, y: f32x4, z: f32x4): f32x4 {
+    return this.x * x + this.y * y + this.z * z + this.w;
+  }
+}
+
+function four(p: Plane): Four {
+  return {
+    x: f32x4.splat(p.normal.x as f32),
+    y: f32x4.splat(p.normal.y as f32),
+    z: f32x4.splat(p.normal.z as f32),
+    w: f32x4.splat(p.offset as f32),
+  };
+}
+
+/** Makes `list` at least `n` long, with some to spare. */
+function room<T>(list: T[], n: i64, value: T): void {
+  if ((list.length as i64) < n) {
+    for (let i = list.length as i64; i < n + n / 2 + 16; i++) {
+      list.push(value);
+    }
+  }
+}
