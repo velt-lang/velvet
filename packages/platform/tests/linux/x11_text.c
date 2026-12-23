@@ -9,7 +9,7 @@ int main(void) {
   start_xvfb();
   setenv("XMODIFIERS", "@im=none", 1);
   vui_begin();
-  vui_window *w = vui_window_open("one", 0, 0, 200, 100, 0), *other = vui_window_open("two", 0, 0, 200, 100, 0);
+  vui_window *w = vui_window_open("one", 0, 0, 200, 100, 0, 0), *other = vui_window_open("two", 0, 0, 200, 100, 0, 0);
   if (!w || !other) return puts("no window"), 1;
   vui_told_keyboard(w, 1);
   vui_window_set_text_input(w, 1, 30, 10, 1, 12, "", 0, 0, 0);
