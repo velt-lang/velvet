@@ -1,0 +1,195 @@
+// particles (internal): `Sorter`, which puts particles that cover each other in order, the farthest first, on the GPU.
+//
+// A radix sort of 16 bits, 4 at a time: of each block of 64 it is counted how many have which 4 bits, those counts
+// are added up to the place where each block's go, and there they are put. What is equally far stays as it was, so
+// that the same particles give the same picture. Nothing is read back; it takes 13 small dispatches.
+
+import { Bindings, Buffer, BufferUse, ComputePass, Pipeline } from "velvet-gpu";
+import { Vec3 } from "velvet-math";
+import { Range } from "./clock";
+import { TYPES } from "./step";
+
+/** Of one workgroup. */
+const BLOCK: i64 = 64;
+/** Values that 4 bits have. */
+const DIGITS: i64 = 16;
+const ROUNDS: i64 = 4;
+
+/** What each of them is sorted by, and which it is. (Half a `f32`'s bits are in the same order as it is.) */
+const KEYS = `
+${TYPES}
+struct From { eye: vec3f, first: f32, ahead: vec3f, count: f32, capacity: f32, between: f32, spare: vec2f }
+@group(0) @binding(0) var<uniform> look: From;
+@group(0) @binding(1) var<storage, read> grains: array<Grain>;
+@group(0) @binding(2) var<storage, read_write> to: array<vec2u>;
+@compute @workgroup_size(${BLOCK}) fn main(@builtin(global_invocation_id) id: vec3u) {
+  if (id.x >= u32(look.count)) {
+    return;
+  }
+  let i = (u32(look.first) + id.x) % u32(look.capacity);
+  let g = grains[i];
+  let far = max(dot(mix(g.before, g.at, look.between) - look.eye, look.ahead), 0.0);
+  to[id.x] = vec2u(0xffffu - (bitcast<u32>(far) >> 15u), i);
+}`;
+
+const ROUND = "struct Round { shift: u32, count: u32, blocks: u32, spare: u32 }";
+
+/** The places of the counts: all blocks' of the first digit, then of the second… so that adding them up is all there is to do. */
+const COUNT = `
+${ROUND}
+@group(0) @binding(0) var<uniform> now: Round;
+@group(0) @binding(1) var<storage, read> all: array<vec2u>;
+@group(0) @binding(2) var<storage, read_write> counts: array<u32>;
+var<workgroup> tally: array<atomic<u32>, ${DIGITS}>;
+@compute @workgroup_size(${BLOCK})
+fn main(@builtin(workgroup_id) block: vec3u, @builtin(local_invocation_index) k: u32) {
+  let i = block.x * ${BLOCK}u + k;
+  if (i < now.count) {
+    atomicAdd(&tally[(all[i].x >> now.shift) & 15u], 1u);
+  }
+  workgroupBarrier();
+  if (k < ${DIGITS}u) {
+    counts[k * now.blocks + block.x] = atomicLoad(&tally[k]);
+  }
+}`;
+
+/** One for each digit, which adds up all blocks. */
+const ADD = `
+${ROUND}
+@group(0) @binding(0) var<uniform> now: Round;
+@group(0) @binding(1) var<storage, read_write> counts: array<u32>;
+var<workgroup> sums: array<u32, ${DIGITS}>;
+@compute @workgroup_size(${DIGITS}) fn main(@builtin(local_invocation_index) k: u32) {
+  var sum = 0u;
+  for (var b = 0u; b < now.blocks; b++) {
+    sum += counts[k * now.blocks + b];
+  }
+  sums[k] = sum;
+  workgroupBarrier();
+  var before = 0u;
+  for (var d = 0u; d < k; d++) {
+    before += sums[d];
+  }
+  for (var b = 0u; b < now.blocks; b++) {
+    let at = k * now.blocks + b;
+    let here = counts[at];
+    counts[at] = before;
+    before += here;
+  }
+}`;
+
+const PUT = `
+${ROUND}
+@group(0) @binding(0) var<uniform> now: Round;
+@group(0) @binding(1) var<storage, read> all: array<vec2u>;
+@group(0) @binding(2) var<storage, read> counts: array<u32>;
+@group(0) @binding(3) var<storage, read_write> to: array<vec2u>;
+var<workgroup> digits: array<u32, ${BLOCK}>;
+@compute @workgroup_size(${BLOCK})
+fn main(@builtin(workgroup_id) block: vec3u, @builtin(local_invocation_index) k: u32) {
+  let i = block.x * ${BLOCK}u + k;
+  let there = i < now.count;
+  var digit = ${DIGITS}u;
+  if (there) {
+    digit = (all[i].x >> now.shift) & 15u;
+  }
+  digits[k] = digit;
+  workgroupBarrier();
+  if (there) {
+    var before = 0u;
+    for (var j = 0u; j < k; j++) {
+      before += u32(digits[j] == digit);
+    }
+    to[counts[digit * now.blocks + block.x] + before] = all[i];
+  }
+}`;
+
+export class Sorter {
+  /** Two numbers for each: the second is its place in the ring. In order after `run`. */
+  readonly order: Buffer;
+  readonly #other: Buffer;
+  readonly #counts: Buffer;
+  readonly #look: Buffer = new Buffer(48, BufferUse.Uniform);
+  readonly #rounds: Buffer[] = [];
+  readonly #keys: Pipeline = Pipeline.compute(KEYS, "main", "particles/sort");
+  readonly #count: Pipeline = Pipeline.compute(COUNT, "main", "particles/sort");
+  readonly #add: Pipeline = Pipeline.compute(ADD, "main", "particles/sort");
+  readonly #put: Pipeline = Pipeline.compute(PUT, "main", "particles/sort");
+  readonly #from: Bindings;
+  /** Of each round: for counting, adding and putting. */
+  readonly #steps: Bindings[][] = [];
+  #pass: ComputePass | null = null;
+
+  constructor(grains: Buffer, capacity: i64) {
+    const blocks = blocksOf(capacity);
+    this.order = new Buffer(capacity * 8, BufferUse.Storage | BufferUse.Read, "particles");
+    this.#other = new Buffer(capacity * 8, BufferUse.Storage, "particles");
+    this.#counts = new Buffer(blocks * DIGITS * 4, BufferUse.Storage, "particles");
+    this.#from = this.#keys.bind(0, [this.#look, grains, this.order]);
+    for (let r: i64 = 0; r < ROUNDS; r++) {
+      const now = new Buffer(16, BufferUse.Uniform);
+      this.#rounds.push(now);
+      // Four rounds, there and back twice: they end where they began.
+      const [all, to] = r % 2 === 0 ? [this.order, this.#other] : [this.#other, this.order];
+      this.#steps.push([
+        this.#count.bind(0, [now, all, this.#counts]),
+        this.#add.bind(0, [now, this.#counts]),
+        this.#put.bind(0, [now, all, this.#counts, to]),
+      ]);
+    }
+  }
+
+  /** Puts those of `range` in order for an eye that looks `ahead`, as they are `between` their last two steps. */
+  run(range: Range, capacity: i64, eye: Vec3, ahead: Vec3, between: f64): void {
+    const { first, count } = range;
+    if (count === 0) {
+      return;
+    }
+    this.#look.write([
+      eye.x as f32,
+      eye.y as f32,
+      eye.z as f32,
+      first as f32,
+      ahead.x as f32,
+      ahead.y as f32,
+      ahead.z as f32,
+      count as f32,
+      capacity as f32,
+      between as f32,
+      0.0,
+      0.0,
+    ]);
+    const blocks = blocksOf(count);
+    for (const [r, b] of this.#rounds.entries()) {
+      b.writeU32([(r * 4) as u32, count as u32, blocks as u32, 0]);
+    }
+    const pass = this.#pass ?? new ComputePass("particles/sort");
+    if (this.#pass !== null) {
+      pass.again("particles/sort");
+    }
+    this.#pass = pass;
+    pass.run(this.#keys, [this.#from], blocks as i32);
+    for (const b of this.#steps) {
+      pass.run(this.#count, [b[0]], blocks as i32);
+      pass.run(this.#add, [b[1]], 1);
+      pass.run(this.#put, [b[2]], blocks as i32);
+    }
+    pass.end();
+  }
+
+  dispose(): void {
+    this.#from.dispose();
+    for (const some of this.#steps) {
+      for (const b of some) {
+        b.dispose();
+      }
+    }
+    for (const b of [this.order, this.#other, this.#counts, this.#look, ...this.#rounds]) {
+      b.dispose();
+    }
+  }
+}
+
+function blocksOf(count: i64): i64 {
+  return (count + BLOCK - 1) / BLOCK;
+}
