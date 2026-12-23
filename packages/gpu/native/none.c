@@ -684,7 +684,11 @@ static void none_CommandBufferRelease(WGPUCommandBuffer c) {
   free(c);
 }
 static void none_QueueSubmit(WGPUQueue q, size_t count, const WGPUCommandBuffer *all) {
-  if (!alive(q->h.device) || !count) return;
+  if (!alive(q->h.device)) return;
+  if (!count) { // of what was only written
+    say(NULL, "send");
+    return;
+  }
   for (size_t i = 0; i < count; i++) if (all[i]->calls.length) record(all[i]->calls.at, all[i]->calls.length);
   say(NULL, "submit");
 }

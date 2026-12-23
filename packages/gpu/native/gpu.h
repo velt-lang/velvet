@@ -120,6 +120,7 @@ int32_t vgpu_timed(double *into);
 const char *vgpu_timed_name(void); // of the pass `vgpu_timed` gave last
 int64_t vgpu_timed_submit(void);   // and which submit it was in, as `vgpu_submits` counts them
 int64_t vgpu_submits(void);        // submits so far
+int64_t vgpu_unsent(void);        // about how many bytes were made or written since the last one, and are kept until then
 int64_t vgpu_untimed(void);        // passes so far that should have been timed and never will be told of
 int64_t vgpu_answered(void);       // the last submit of which, and of all before it, nothing more will be told
 
