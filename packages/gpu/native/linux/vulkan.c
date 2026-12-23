@@ -2,6 +2,7 @@
 #include <dlfcn.h>
 #include <stddef.h>
 #include <stdlib.h>
+#include <string.h>
 #include <time.h>
 
 #include "../gpu.h"
@@ -42,6 +43,10 @@ WGPUCompositeAlphaMode vgpu_os_clear(void) { return WGPUCompositeAlphaMode_Premu
 // surface"), on X11 and on Wayland. Mesa allows it, so no test on Mesa alone sees the difference: tests/linux/lost.c counts
 // the surfaces instead.
 int32_t vgpu_os_one_surface(void) { return 1; }
+// So with Mesa a window outlives also the common loss, that of a submit, when its frame is drawn. Mesa's own driver for
+// NVIDIA's cards has another name (NVK). Untried: AMD's own closed driver, which gets a second
+// one too. Should it refuse, as NVIDIA's does, its name belongs here.
+int32_t vgpu_os_second_surface(const char *driver) { return driver[0] && strcmp(driver, "NVIDIA"); }
 int32_t vgpu_os_presentable(void *handle, char *why, size_t size) {
   (void)handle; (void)why; (void)size;
   return 1;
@@ -64,28 +69,43 @@ int64_t vgpu_os_memory(void *metal) {
   return 0;
 }
 
-// An X11 window that is never shown. Xlib is asked for at run time: only tests need it here.
+// X11 windows that are never shown, which live as long as the process. Xlib is asked for at run time: only tests need it here.
+typedef struct test_window {
+  linux_handle handle;
+  struct test_window *before;
+} test_window;
+static test_window *test_windows;
+static int (*resize)(void *, unsigned long, unsigned, unsigned);
+static int (*sync)(void *, int);
 void *vgpu_test_layer(void) {
   void *x = dlopen("libX11.so.6", RTLD_NOW | RTLD_LOCAL);
   if (!x) return NULL;
   void *(*open)(const char *);
   unsigned long (*root)(void *);
   unsigned long (*window)(void *, unsigned long, int, int, unsigned, unsigned, unsigned, unsigned long, unsigned long);
-  int (*sync)(void *, int);
   *(void **)&open = dlsym(x, "XOpenDisplay");
   *(void **)&root = dlsym(x, "XDefaultRootWindow");
   *(void **)&window = dlsym(x, "XCreateSimpleWindow");
+  *(void **)&resize = dlsym(x, "XResizeWindow");
   *(void **)&sync = dlsym(x, "XSync");
   static void *display;
   if (!display) display = open(NULL);
   if (!display) return NULL;
-  linux_handle *h = calloc(1, sizeof *h);
-  h->kind = HANDLE_X11;
-  h->shown = 1;
-  h->display = display;
-  h->window = window(display, root(display), 0, 0, 8, 8, 0, 0, 0);
+  test_window *t = calloc(1, sizeof *t);
+  t->handle = (linux_handle){.kind = HANDLE_X11, .shown = 1, .display = display};
+  t->handle.window = window(display, root(display), 0, 0, 8, 8, 0, 0, 0);
+  t->before = test_windows;
+  test_windows = t;
   sync(display, 0);
-  return h;
+  return &t->handle;
+}
+// NVIDIA's driver has no frame for a surface of another size than its window's; Mesa gives one all the same.
+void vgpu_os_sizing(void *handle, int32_t width, int32_t height) {
+  for (test_window *t = test_windows; t; t = t->before) {
+    if (&t->handle != handle) continue;
+    resize(t->handle.display, t->handle.window, (unsigned)width, (unsigned)height);
+    sync(t->handle.display, 0);
+  }
 }
 
 void vgpu_os_nap(void) {
