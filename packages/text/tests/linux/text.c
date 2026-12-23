@@ -1,10 +1,13 @@
 // text (internal): what native/linux promises and no test in Velt can see. linux.test.velt builds and runs it, once as it
-// is, and once with "without", where the system has no ICU. Prints what doesn't hold, and gives 1.
+// is, once with "without", where the system has no ICU, and once with "deaf", where the desktop doesn't answer. Prints what
+// doesn't hold, and gives 1.
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
+#include <sys/un.h>
 #include <unistd.h>
 
 #include "../../native/text.h"
@@ -174,6 +177,20 @@ static void check_painted(void) {
   }
 }
 
+// A session bus that takes a connection and never says a word.
+static char folder[] = "/tmp/velvet-bus-XXXXXX";
+static struct sockaddr_un at = {.sun_family = AF_UNIX};
+static void deaf_bus(void) {
+  char address[160];
+  if (!mkdtemp(folder)) return;
+  snprintf(at.sun_path, sizeof at.sun_path, "%s/bus", folder);
+  snprintf(address, sizeof address, "unix:path=%s", at.sun_path);
+  int s = socket(AF_UNIX, SOCK_STREAM, 0);
+  if (bind(s, (struct sockaddr *)&at, sizeof at) || listen(s, 4)) puts("no socket");
+  setenv("DBUS_SESSION_BUS_ADDRESS", address, 1);
+}
+static void no_bus(void) { unlink(at.sun_path), rmdir(folder); }
+
 // The same font with a drawing whose right edge is left of its left one, as a damaged file may say.
 static void check_damaged(void) {
   static uint8_t font[1 << 16];
@@ -202,6 +219,13 @@ static void check_damaged(void) {
 }
 
 int main(int count, char **words) {
+  if (count > 1 && !strcmp(words[1], "deaf")) { // the first text comes all the same
+    deaf_bus();
+    alarm(20);
+    bool fails = vtext_face("", 400, 0) < 0 || vt_desktop_font()[0];
+    no_bus();
+    return fails;
+  }
   if (count > 1 && !strcmp(words[1], "show")) { // writes colour.inc anew
     show = true;
     vtext_add("tests/linux/colour.ttf");
