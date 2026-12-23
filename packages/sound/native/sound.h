@@ -139,8 +139,8 @@ void vsnd_test_break(vsnd_mixer *m, int32_t refusals, int32_t deaf);
 // Tests: how many pretended devices were closed in the middle of a wave.
 int32_t vsnd_test_cuts(void);
 
-// The OS's part (native/posix/bytes.c, native/win/bytes.c): a file as it is on the disk, with which WAV is read, a piece at a time.
-// `path` is UTF-8. NULL: there is no such file, it can't be read, or it is no plain one: a folder, or a pipe,
+// The OS's part (native/posix/bytes.c, native/win/bytes.c): a file as it is on the disk, read a piece at a
+// time. `path` is UTF-8. NULL: there is no such file, it can't be read, or it is no plain one: a folder, or a pipe,
 // which would be waited for. Others may write to it, move it and delete it meanwhile.
 vsnd_bytes *vsnd_bytes_open(const char *path);
 // How many it has now; -1: it can't be told.
