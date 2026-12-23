@@ -203,6 +203,31 @@ static int32_t phase_of(NSEvent *e) {
   vui_wake(NULL);
 }
 
+// Two fingers apart or together. AppKit gives no other event of theirs meanwhile.
+- (void)magnifyWithEvent:(NSEvent *)e {
+  vui_event ev = vui_event_of(w, VUI_PINCH);
+  NSPoint p = [self convertPoint:e.locationInWindow fromView:nil];
+  NSEventPhase phase = e.phase;
+  // One that was another gesture after all is undone.
+  BOOL back = (phase & NSEventPhaseCancelled) != 0;
+  if (phase & NSEventPhaseBegan) {
+    pinched = 1;
+  }
+  if (!back) {
+    pinched *= 1 + e.magnification;
+  }
+  ev.x = back ? 1 / pinched - 1 : e.magnification;
+  ev.b = phase & NSEventPhaseBegan                              ? VUI_PHASE_BEGIN
+         : phase & (NSEventPhaseEnded | NSEventPhaseCancelled) ? VUI_PHASE_END
+                                                               : VUI_PHASE_MOVE;
+  ev.c = vui_mods(e.modifierFlags);
+  ev.z = e.timestamp > 0 ? e.timestamp : CACurrentMediaTime();
+  ev.at_x = p.x;
+  ev.at_y = p.y;
+  vui_push(ev);
+  vui_wake(NULL);
+}
+
 // AppKit asks for this while the window has the keyboard, and gives the pointer the shape over it.
 - (void)resetCursorRects {
   [self addCursorRect:self.bounds cursor:cursor ?: NSCursor.arrowCursor];

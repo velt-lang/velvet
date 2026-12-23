@@ -1,0 +1,258 @@
+// platform: what keys mean for an editor, and the clipboard, on a Mac (native/mac). The keys go through AppKit's own bindings, which
+// a user may have changed: those tried here are the ones that nobody binds anew.
+import { App, Clipboard, Event, Key, Mods, Window } from "../src/lib";
+import { platform } from "velt/os";
+import { describe, expect, it } from "velt/test";
+
+function onMac(name: string, run: () => Promise<void>): void {
+  if (platform() === "darwin") {
+    it(name, run);
+  }
+}
+
+const CARET = { x: 10.0, y: 20.0, width: 1.0, height: 16.0 };
+
+function show(e: Event): string {
+  switch (e.kind) {
+    case "key":
+      return `key ${e.key}`;
+    case "text":
+      return `text ${e.text}`;
+    case "compose":
+      return `compose ${e.text}`;
+    case "edit":
+      return e.command;
+    case "clipboard":
+      return e.text === null ? "nothing" : JSON.stringify(e.text);
+    default:
+      return e.kind;
+  }
+}
+
+/** What `act` makes a new ghost give, up to the close it ends with. */
+async function events(act: (w: Window, app: App) => void): Promise<string> {
+  return await App.run(async (app) => {
+    app.ghostsForTest();
+    const win = app.openWindow({ width: 200.0, height: 100.0, visible: false });
+    act(win, app);
+    win.sendCloseForTest();
+    const seen: string[] = [];
+    for (;;) {
+      const e = await win.next();
+      if (e === null || e.kind === "close") {
+        return seen.join("; ");
+      }
+      if (e.kind !== "resize" && e.kind !== "lessMotion") {
+        seen.push(show(e));
+      }
+    }
+  });
+}
+
+/** What AppKit's command `selector` is, given back for a key that types nothing. */
+async function commands(selectors: string[]): Promise<string> {
+  const all = await events((w) => {
+    w.setTextInput(CARET);
+    for (const s of selectors) {
+      w.sendImeForTest([{ call: "command", text: s }], Key.F1);
+    }
+  });
+  return all.replaceAll(`key ${Key.F1}`, "|").replaceAll("; ", " ");
+}
+
+describe("a key in an editor", () => {
+  onMac("comes with what it means there", async () => {
+    const seen = await events((w) => {
+      w.setTextInput(CARET);
+      w.sendKeyForTest(Key.Left, "\u{f702}", true);
+      w.sendKeyForTest(Key.Right, "\u{f703}", true, Mods.Shift);
+      w.sendKeyForTest(Key.Left, "\u{f702}", true, Mods.Alt);
+      w.sendKeyForTest(Key.Down, "\u{f701}", true, Mods.Super);
+      w.sendKeyForTest(Key.Backspace, "\x7f", true, Mods.Alt);
+      w.sendKeyForTest(Key.Enter, "\r", true);
+    });
+    expect(seen).toBe(
+      `key ${Key.Left}; left; key ${Key.Right}; selectRight; key ${Key.Left}; wordLeft; ` +
+        `key ${Key.Down}; documentEnd; key ${Key.Backspace}; deleteWordBack; key ${Key.Enter}; newline`,
+    );
+  });
+
+  onMac("may mean several things, one after the other", async () => {
+    // Option and the arrow up.
+    expect(await commands(["moveBackward:"])).toBe("| back");
+    const seen = await events((w) => {
+      w.setTextInput(CARET);
+      w.sendImeForTest(
+        [
+          { call: "command", text: "moveBackward:" },
+          { call: "command", text: "moveToBeginningOfParagraph:" },
+        ],
+        Key.Up,
+      );
+    });
+    expect(seen).toBe(`key ${Key.Up}; back; paragraphStart`);
+  });
+
+  onMac("means nothing while there is no editor", async () => {
+    const seen = await events((w) => {
+      w.sendKeyForTest(Key.Left, "\u{f702}", true);
+      w.sendKeyForTest(Key.C, "c", true, Mods.Super);
+      w.setTextInput(CARET);
+      w.setTextInput(null);
+      w.sendKeyForTest(Key.Left, "\u{f702}", true);
+    });
+    expect(seen).toBe(`key ${Key.Left}; key ${Key.C}; key ${Key.Left}`);
+  });
+
+  onMac("knows AppKit's ways to go, with the selection and without", async () => {
+    const names = [
+      ["moveLeft", "left"],
+      ["moveRight", "right"],
+      ["moveBackward", "back"],
+      ["moveForward", "forward"],
+      ["moveUp", "up"],
+      ["moveDown", "down"],
+      ["moveWordLeft", "wordLeft"],
+      ["moveWordRight", "wordRight"],
+      ["moveWordBackward", "wordLeft"],
+      ["moveWordForward", "wordRight"],
+      ["moveToBeginningOfLine", "lineStart"],
+      ["moveToLeftEndOfLine", "lineStart"],
+      ["moveToEndOfLine", "lineEnd"],
+      ["moveToRightEndOfLine", "lineEnd"],
+      ["moveToBeginningOfParagraph", "paragraphStart"],
+      ["moveToEndOfParagraph", "paragraphEnd"],
+      ["moveToBeginningOfDocument", "documentStart"],
+      ["moveToEndOfDocument", "documentEnd"],
+      ["pageUp", "pageUp"],
+      ["pageDown", "pageDown"],
+    ];
+    const plain = await commands(names.map((n) => `${n[0]}:`));
+    expect(plain).toBe(names.map((n) => `| ${n[1]}`).join(" "));
+    const selecting = await commands(names.map((n) => `${n[0]}AndModifySelection:`));
+    expect(selecting).toBe(
+      names.map((n) => `| select${n[1].slice(0, 1).toUpperCase()}${n[1].slice(1)}`).join(" "),
+    );
+    expect(
+      await commands([
+        "moveParagraphBackwardAndModifySelection:",
+        "moveParagraphForwardAndModifySelection:",
+      ]),
+    ).toBe("| selectBack selectParagraphStart | selectForward selectParagraphEnd");
+  });
+
+  onMac("knows AppKit's ways to change a text, and takes the rest for nothing", async () => {
+    const names = [
+      ["deleteBackward:", "deleteBack"],
+      ["deleteBackwardByDecomposingPreviousCharacter:", "deleteBack"],
+      ["deleteForward:", "deleteForward"],
+      ["deleteWordBackward:", "deleteWordBack"],
+      ["deleteWordForward:", "deleteWordForward"],
+      ["deleteToBeginningOfLine:", "deleteToLineStart"],
+      ["deleteToEndOfLine:", "deleteToLineEnd"],
+      ["deleteToBeginningOfParagraph:", "deleteToParagraphStart"],
+      ["deleteToEndOfParagraph:", "deleteToParagraphEnd"],
+      ["insertNewline:", "newline"],
+      ["insertLineBreak:", "newline"],
+      ["insertParagraphSeparator:", "newline"],
+      ["insertNewlineIgnoringFieldEditor:", "newline"],
+      ["insertTab:", "tab"],
+      ["insertBacktab:", "backTab"],
+      ["cancelOperation:", "cancel"],
+      ["transpose:", "transpose"],
+      ["yank:", "yank"],
+      ["selectAll:", "selectAll"],
+      ["copy:", "copy"],
+      ["cut:", "cut"],
+      ["paste:", "paste"],
+      ["undo:", "undo"],
+      ["redo:", "redo"],
+    ];
+    expect(await commands(names.map((n) => n[0]))).toBe(names.map((n) => `| ${n[1]}`).join(" "));
+    expect(
+      await commands(["noop:", "complete:", "scrollPageUp:", "noopAndModifySelection:", "x:"]),
+    ).toBe("| | | | |");
+  });
+
+  onMac("copies, cuts, pastes, selects all, undoes and does again with Command", async () => {
+    const seen = await events((w) => {
+      w.setTextInput(CARET);
+      // (By the stand-in, which leaves shortcuts without a word, as AppKit does.)
+      w.sendImeForTest([]);
+      for (const [key, letter] of [
+        [Key.C, "c"],
+        [Key.X, "x"],
+        [Key.V, "v"],
+        [Key.A, "a"],
+        [Key.Z, "z"],
+      ] as [i32, string][]) {
+        w.sendKeyForTest(key, letter, true, Mods.Super);
+      }
+      w.sendKeyForTest(Key.Z, "Z", true, Mods.Super | Mods.Shift);
+      w.sendKeyForTest(Key.C, "c", true, Mods.Super | Mods.Alt);
+      w.sendKeyForTest(Key.S, "s", true, Mods.Super);
+    });
+    expect(seen).toBe(
+      `key ${Key.C}; copy; key ${Key.X}; cut; key ${Key.V}; paste; key ${Key.A}; selectAll; ` +
+        `key ${Key.Z}; undo; key ${Key.Z}; redo; key ${Key.C}; key ${Key.S}`,
+    );
+  });
+
+  onMac("commits what is being composed first, when it is a shortcut", async () => {
+    const seen = await events((w) => {
+      w.setTextInput(CARET);
+      w.sendImeForTest([{ call: "mark", text: "か" }], Key.K);
+      w.sendKeyForTest(Key.A, "a", true, Mods.Super);
+      expect(w.imeStateForTest(0, 0)).toContain("marked none");
+    });
+    expect(seen).toBe(`compose か; compose ; text か; key ${Key.A}; selectAll`);
+  });
+
+  onMac("is the input method's when that begins to compose with it", async () => {
+    const seen = await events((w) => {
+      w.setTextInput(CARET);
+      w.sendImeForTest([{ call: "mark", text: "か" }, { call: "command" }], Key.K);
+    });
+    expect(seen).toBe("compose か");
+  });
+
+  onMac("comes after what it committed, and before what it does", async () => {
+    const seen = await events((w) => {
+      w.setTextInput(CARET);
+      w.sendImeForTest([{ call: "mark", text: "한" }], Key.G);
+      w.sendImeForTest([{ call: "insert", text: "한" }, { call: "command" }], Key.Enter);
+    });
+    expect(seen).toBe(`compose 한; compose ; text 한; key ${Key.Enter}; newline`);
+  });
+});
+
+describe("the clipboard", () => {
+  onMac("gives what was put there, once for each time it is asked", async () => {
+    const seen = await events((w, app) => {
+      w.askClipboard();
+      app.clipboard.setText("a\r\nb\rc\n\td é😀\0e");
+      w.askClipboard();
+      w.askClipboard();
+      app.clipboard.setText("");
+      w.askClipboard();
+    });
+    const text = '"a\\nb\\nc\\n\\td é😀e"';
+    expect(seen).toBe(`nothing; ${text}; ${text}; ""`);
+  });
+
+  onMac("is never the user's while windows are ghosts", async () => {
+    // Whoever sits at the machine may copy something at that moment, but not each time.
+    for (let i = 0; i < 5; i++) {
+      const before = Clipboard.changesForTest();
+      const seen = await events((w, app) => {
+        app.clipboard.setText("ours");
+        w.askClipboard();
+      });
+      expect(seen).toBe('"ours"');
+      if (Clipboard.changesForTest() === before) {
+        return;
+      }
+    }
+    throw new Error("the user's clipboard was written to");
+  });
+});
