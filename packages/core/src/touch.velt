@@ -1,0 +1,306 @@
+// core (internal): `Touches`, what the fingers on a stage do. A finger does what the mouse does, by the same two:
+// `Pointer` presses, holds and drags, `Scrolling` scrolls. Which of them it is, is decided once for each touch:
+//
+// - Lifted within a few points it is a press; held there, a long press, or else what the right button does.
+// - Beyond them, the first from the inside out that takes it has it: what is dragged, or what scrolls that way.
+//   What captured it (`e.capture()`) has it from the start. A list whose rows are dragged needs a handle in them.
+// - Two fingers scroll by their mean. A second one beside a drag does nothing, nor does a third.
+//
+// No system makes a glide of it, so it is made here.
+
+import { elements, Place } from "./element";
+import { PointerButton, UiEvent } from "./event";
+import { Layers } from "./layers";
+import { Pointer } from "./pointer";
+import { Scrolling } from "./scroll";
+import { NEAR, SLACK, TWICE } from "./touch-limits";
+import { ScrollPhase, TouchPhase } from "velvet-platform";
+
+/** A glide keeps so much of its speed in a second: 0.998 of it in each thousandth, as on a phone. */
+const KEEPS: f64 = Math.pow(0.998, 1000.0);
+/** Its speed (points a second) at the least, and when it is over. */
+const SLOWEST: f64 = 50.0;
+const OVER: f64 = 10.0;
+/** The speed is that of so long (s) before the finger was lifted. */
+const LATELY: f64 = 0.1;
+
+/** What the touch is. */
+const NOTHING: i32 = 0;
+/** Not known yet. */
+const OPEN: i32 = 1;
+const SCROLLS: i32 = 2;
+/** It is dragged, captured, held, or strays about where nothing scrolls: the pointer's. */
+const POINTS: i32 = 3;
+/** It closed a layer, and does no more. */
+const DONE: i32 = 4;
+
+class Finger {
+  readonly id: i32;
+  x: f64;
+  y: f64;
+
+  constructor(id: i32, x: f64, y: f64) {
+    this.id = id;
+    this.x = x;
+    this.y = y;
+  }
+}
+
+/** How far all was scrolled at a time. */
+type Trace = { readonly time: f64; readonly x: f64; readonly y: f64 };
+
+/** What goes on by itself: its speed in points a second, when it was that, and where the finger was. */
+class Glide {
+  readonly on: Place[];
+  readonly x: f64;
+  readonly y: f64;
+  across: f64;
+  down: f64;
+  time: f64;
+
+  constructor(on: Place[], x: f64, y: f64, across: f64, down: f64, time: f64) {
+    this.on = on;
+    this.x = x;
+    this.y = y;
+    this.across = across;
+    this.down = down;
+    this.time = time;
+  }
+}
+
+export class Touches {
+  readonly #pointer: Pointer;
+  readonly #scrolling: Scrolling;
+  readonly #layers: Layers;
+  #is: i32 = NOTHING;
+  /** Those that count: two at most, and the first came first. */
+  #fingers: Finger[] = [];
+  /** Where the first came down, and what is there. */
+  #from: [f64, f64] = [0.0, 0.0];
+  #on: Place[] = [];
+  /** It stopped a glide: it presses nothing, and the pointer hears nothing of it. */
+  #quiet: bool = false;
+  #clicks: i32 = 0;
+  /** The last tap. */
+  #tap: { time: f64; x: f64; y: f64; clicks: i32 } | null = null;
+  #sum: [f64, f64] = [0.0, 0.0];
+  #trail: Trace[] = [];
+  #glide: Glide | null = null;
+
+  constructor(pointer: Pointer, scrolling: Scrolling, layers: Layers) {
+    this.#pointer = pointer;
+    this.#scrolling = scrolling;
+    this.#layers = layers;
+  }
+
+  /** A finger is down: the mouse waits until it is up. */
+  get busy(): bool {
+    return this.#is !== NOTHING;
+  }
+
+  /** `step` has something to do in each frame. */
+  get gliding(): bool {
+    return this.#glide !== null;
+  }
+
+  /** `time`: when it was; `now`: the stage's time. */
+  tell(id: i32, phase: TouchPhase, x: f64, y: f64, mods: i32, time: f64, now: f64): void {
+    if (phase === "begin") {
+      this.#begin(id, x, y, mods, time, now);
+      return;
+    }
+    const f = this.#fingers.find((f) => f.id === id);
+    if (f === undefined) {
+      return;
+    }
+    if (phase === "move") {
+      this.#move(f, x, y, mods, time, now);
+    } else {
+      this.#end(f, phase === "cancel", time, now);
+    }
+  }
+
+  #begin(id: i32, x: f64, y: f64, mods: i32, time: f64, now: f64): void {
+    if (this.#is !== NOTHING) {
+      const free =
+        this.#is === SCROLLS || (this.#is === OPEN && (this.#quiet || !this.#pointer.taken));
+      if (free && this.#fingers.length === 1) {
+        if (this.#is === OPEN) {
+          this.#scroll(now);
+        }
+        this.#fingers.push(new Finger(id, x, y));
+      }
+      return;
+    }
+    if (this.#pointer.busy) {
+      return;
+    }
+    const stopped = this.halt();
+    this.#fingers = [new Finger(id, x, y)];
+    this.#from = [x, y];
+    this.#on = this.#pointer.at(x, y);
+    this.#quiet = stopped !== null && this.#on.includes(stopped);
+    const e = new UiEvent();
+    [e.x, e.y, e.mods, e.button] = [x, y, mods, PointerButton.Main];
+    e.pointerType = "touch";
+    if (this.#layers.pressed(e)) {
+      this.#is = DONE;
+      return;
+    }
+    this.#is = OPEN;
+    if (this.#quiet) {
+      return;
+    }
+    const t = this.#tap;
+    const again = t !== null && time - t.time < TWICE && Math.hypot(x - t.x, y - t.y) < NEAR;
+    this.#clicks = again ? (t?.clicks ?? 0) + 1 : 1;
+    this.#pointer.lands(x, y, mods, this.#clicks, this.#scrolling.could(this.#on), now);
+  }
+
+  #move(f: Finger, x: f64, y: f64, mods: i32, time: f64, now: f64): void {
+    const [dx, dy] = [x - f.x, y - f.y];
+    [f.x, f.y] = [x, y];
+    if (this.#is === SCROLLS) {
+      const n = this.#fingers.length;
+      this.#by(dx / n, dy / n, time, now);
+      return;
+    }
+    if (this.#is === OPEN) {
+      const [ax, ay] = [x - this.#from[0], y - this.#from[1]];
+      if (!this.#quiet && this.#pointer.captured) {
+        this.#is = POINTS;
+      } else if (Math.hypot(ax, ay) >= SLACK) {
+        if (!this.#quiet && this.#pointer.taken) {
+          // Held first: it doesn't scroll any more, but may be dragged.
+          this.#is = POINTS;
+          this.#pointer.strays();
+        } else {
+          this.#decide(ax, ay, time, now);
+        }
+      }
+    }
+    if (this.#is !== SCROLLS && this.#is !== DONE && !this.#quiet) {
+      this.#pointer.follows(x, y, mods);
+    }
+  }
+
+  /** It has gone by `dx`, `dy`, which is too far for a press. */
+  #decide(dx: f64, dy: f64, time: f64, now: f64): void {
+    const handle = this.#quiet ? null : this.#pointer.handle;
+    const taker = this.#scrolling.taker(this.#on, dx, dy);
+    if (
+      taker === null ||
+      (handle !== null && (!taker.can || this.#on.indexOf(handle) <= this.#on.indexOf(taker.place)))
+    ) {
+      this.#is = POINTS;
+      this.#pointer.strays();
+      return;
+    }
+    this.#scroll(now);
+    // From where it went too far, so that nothing jumps.
+    const rest = 1.0 - SLACK / Math.hypot(dx, dy);
+    this.#by(dx * rest, dy * rest, time, now);
+  }
+
+  /** From now on it scrolls. */
+  #scroll(now: f64): void {
+    this.#is = SCROLLS;
+    if (!this.#quiet) {
+      this.#pointer.lifts(this.#clicks, true, now);
+    }
+    this.#sum = [0.0, 0.0];
+    this.#trail = [];
+    this.#tap = null;
+    const on = this.#on;
+    const _ = this.#wheel(on, "begin", 0.0, 0.0, now);
+  }
+
+  #by(dx: f64, dy: f64, time: f64, now: f64): void {
+    this.#sum = [this.#sum[0] + dx, this.#sum[1] + dy];
+    this.#trail = this.#trail.filter((t) => time - t.time <= LATELY);
+    this.#trail.push({ time, x: this.#sum[0], y: this.#sum[1] });
+    const on = this.#on;
+    const _ = this.#wheel(on, "move", dx, dy, now);
+  }
+
+  #wheel(on: Place[], phase: ScrollPhase, dx: f64, dy: f64, time: f64): bool {
+    const [x, y] = this.#from;
+    return this.#scrolling.wheel(on, { x, y, dx, dy, precise: true, phase, mods: 0, time }, time);
+  }
+
+  #end(f: Finger, cancelled: bool, time: f64, now: f64): void {
+    const was = this.#is;
+    this.#fingers = this.#fingers.filter((g) => g !== f);
+    if (this.#fingers.length > 0) {
+      // The other one goes on scrolling.
+      return;
+    }
+    this.#is = NOTHING;
+    if (was === SCROLLS) {
+      const on = this.#on;
+      const _ = this.#wheel(on, "end", 0.0, 0.0, now);
+      if (!cancelled) {
+        this.#goOn(time, now);
+      }
+    } else if (was !== DONE && !this.#quiet) {
+      const tap = was === OPEN && !cancelled && !this.#pointer.taken;
+      const counts = tap || this.#pointer.captured;
+      this.#tap = tap ? { time, x: this.#from[0], y: this.#from[1], clicks: this.#clicks } : null;
+      this.#pointer.lifts(counts ? this.#clicks : 0, cancelled, now);
+    }
+  }
+
+  /** What was scrolled glides on, if the finger didn't rest before it was lifted. */
+  #goOn(time: f64, now: f64): void {
+    const trail = this.#trail.filter((t) => time - t.time <= LATELY);
+    const [first, last] = [trail.at(0), trail.at(-1)];
+    if (first === undefined || last === undefined || last.time - first.time < 0.001) {
+      return;
+    }
+    const took = last.time - first.time;
+    const [across, down] = [(last.x - first.x) / took, (last.y - first.y) / took];
+    if (Math.hypot(across, down) >= SLOWEST) {
+      this.#glide = new Glide(this.#on, this.#from[0], this.#from[1], across, down, now);
+      elements.dirty = true;
+    }
+  }
+
+  /** In each frame. */
+  step(now: f64): void {
+    const g = this.#glide;
+    if (g === null) {
+      return;
+    }
+    if (elements.asked.length > 0) {
+      // The program scrolls.
+      const _ = this.halt();
+      return;
+    }
+    // How far it goes until then: the speed's sum, which gets less all the time.
+    const [left, fades] = [Math.pow(KEEPS, now - g.time), -Math.log(KEEPS)];
+    const far = (1.0 - left) / fades;
+    const went = this.#wheel(g.on, "glide", g.across * far, g.down * far, now);
+    [g.across, g.down, g.time] = [g.across * left, g.down * left, now];
+    if ((!went && far > 0.0) || Math.hypot(g.across, g.down) < OVER) {
+      const _ = this.halt();
+    }
+  }
+
+  /** Whatever glides stands still; gives what did. */
+  halt(): Place | null {
+    const g = this.#glide;
+    if (g === null) {
+      return null;
+    }
+    this.#glide = null;
+    const _ = this.#wheel(g.on, "stop", 0.0, 0.0, g.time);
+    return this.#scrolling.owner;
+  }
+
+  /** Escape ended what the finger did: it does no more. */
+  drop(): void {
+    if (this.#is !== NOTHING) {
+      this.#is = DONE;
+    }
+  }
+}

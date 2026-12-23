@@ -76,6 +76,8 @@ int32_t vui_mods_now(vui_window *w);
 void vui_let_go(vui_window *w); // tells of the buttons that went up where we weren't told
 void vui_lock(vui_window *w, int on);
 int vui_input_message(vui_window *w, UINT m, WPARAM wp, LPARAM lp, LRESULT *result);
+// touch.c
+int vui_touch_message(vui_window *w, UINT m, WPARAM wp);
 // text.c
 void vui_text(vui_window *w);
 int vui_text_message(vui_window *w, UINT m, WPARAM wp, LPARAM lp, LRESULT *result);
