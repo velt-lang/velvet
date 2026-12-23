@@ -15,3 +15,17 @@
 **Merged 2026-12-23.** Left: tests of scene, testkit and the apps that read pixels must be skipped, and say so,
 when `hasGpu()` is false; pacing (task 3) is to be measured again on a quiet Mac before `platform-drain.patch`
 is taken or thrown away.
+
+## Shaders written in Velt: `@gpu`
+
+`@gpu function move(bodies: Body[], dt: f32, i: u32) { … }` in place of a text in WGSL: ordinary Velt, checked by the compiler
+and printed at build time. The compiler's part is Velt's (velt #5800, with `Math` on `f32`, velt #3375). Velt prints the
+functions and describes their parameters; ours is all that knows a graphics card:
+
+- `run(move, bodies, dt)`: buffers, groups and bindings by the description, the pipeline kept.
+- Structs of the app laid out for the graphics card, and read back.
+- Vertex and pixel stages, and materials of scene3d (`new Shader`), from such functions.
+- Programs that Velt can test against: particles, a wave, the wet street.
+
+Until then everything is written in WGSL, own shaders and particles too, and changes over one at a time. A version of our own,
+with overloaded operators and `when(…)` for `if`, was planned and is dropped: it would be a second style for a short time.

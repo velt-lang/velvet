@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "../touch.h"
 #include "common.h"
 
 vui_window *vui_windows;
@@ -91,6 +92,7 @@ vui_window *vui_window_open(const char *title, double x, double y, double width,
 void vui_window_close(vui_window *w) {
   vui_input_closed(w);
   vui_never(w);
+  vui_clipboard_closed(w);
   w->on->close(w);
   unlink_window(w);
   vui_forget(w);
@@ -127,6 +129,7 @@ void vui_window_set_position(vui_window *w, double x, double y) { w->on->place(w
 static void settle(vui_window *w);
 static void show(vui_window *w, int visible) {
   w->visible = visible;
+  if (!visible) vui_touch_cancel(w);
   w->on->show(w, visible);
 }
 void vui_window_set_visible(vui_window *w, int32_t visible) {
@@ -180,6 +183,7 @@ void vui_told_full(vui_window *w, int on) {
 
 void vui_told_minimised(vui_window *w, int on) {
   w->minimised = on;
+  if (on) vui_touch_cancel(w);
   settle(w); // full screen may have been asked for meanwhile
 }
 
@@ -227,7 +231,7 @@ void vui_window_set_cursor(vui_window *w, const char *name) {
   w->on->cursor(w);
 }
 void vui_window_drag(vui_window *w) {
-  if (!w->buttons[0]) return;
+  if (!w->buttons[0] && !vui_touching(w)) return;
   w->dragged++;
   w->on->drag(w);
 }

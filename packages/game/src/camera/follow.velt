@@ -1,0 +1,212 @@
+// game (internal): `Follow`, a camera behind somebody.
+
+import { Vec3, vec3, ZERO } from "velvet-math";
+import { chase, chaseVec, clamp, headTurn, left, Pose, span } from "./pose";
+
+/**
+ * How far a ball the size of the camera gets from `from` along `direction`, which is 1 long: at most `most`.
+ * Leave out what is thin (a post, a branch): the camera would come near for a moment each time one passes.
+ */
+export type Free = (from: Vec3, direction: Vec3, most: f64) => f64;
+
+export type FollowOptions = {
+  /** Where it looks at first, as `yaw` and `pitch`: along -z, a little down (-0.24). */
+  yaw?: f64;
+  pitch?: f64;
+  /** How far it can look down and up, in radians from straight ahead: -1.2 and 0.35. */
+  minPitch?: f64;
+  maxPitch?: f64;
+  /** How far away it is when nothing is in the way: 6. */
+  distance?: f64;
+  /** Nearer than this it doesn't come, even if it is inside of something then: 0, so that it never is. */
+  minDistance?: f64;
+  /** It looks at a place so far over the target: 1.6. More: the target is lower in the picture. */
+  height?: f64;
+  /** How quickly it follows: 11. More: closer behind; less: softer. At a speed of `v` it is `v / stiffness` metres behind. */
+  stiffness?: f64;
+  /** The same up and down: 6. In the air a fifth of it, so that a jump doesn't shake the picture. */
+  verticalStiffness?: f64;
+  /** Up and down it is never further behind than this: 1.9. Less: it goes along with jumps. */
+  slack?: f64;
+  /** It looks ahead by so many seconds of the target's speed: 0.16. More: more room where it goes to. 0: none. */
+  lookAhead?: f64;
+  /** How quickly it goes to its distance, when that was changed or nothing is in the way any more: 2.4. More: sooner. */
+  returnSpeed?: f64;
+  /**
+   * Turns along when the target goes sideways, a second after the player last looked around: radians for each
+   * metre. 0: never. More: sooner behind it; 0.1 is as much as nobody notices.
+   */
+  drift?: f64;
+  /** What is in the way; without it nothing is. */
+  free?: Free;
+};
+
+/** How the target moves, for `Follow.draw`. */
+export type Moving = {
+  /** In metres a second, for `lookAhead` and `drift`. */
+  speed?: Vec3;
+  /** It jumps or falls: up and down the camera hardly follows then. */
+  airborne?: bool;
+};
+
+const AIRBORNE: f64 = 0.2;
+/** How quickly it changes its mind about how far ahead to look. */
+const AHEAD: f64 = 3.0;
+const DRIFT_AFTER: f64 = 1.1;
+
+/**
+ * Behind somebody or something, looks a little ahead of it and lets nothing come between. The player turns it
+ * around the target. Towards the target it goes at once when something is in the way, and back softly.
+ *
+ *     const behind = new Follow({
+ *       distance: 7.0,
+ *       free: (from, direction, most) => room(from, direction, most),
+ *     });
+ *     input.map("look", [mouseMove(0.0026), stick("right", { perSecond: 2.7 })], "picture");
+ *     const loop = new Loop({
+ *       step: (dt) => {
+ *         input.step(dt);
+ *         hero.step(input.vector("move"), behind.yaw, dt);
+ *       },
+ *       draw: (t, seconds) => {
+ *         input.step(seconds, "picture");
+ *         const by = input.vector("look");
+ *         behind.look(by.x, by.y);
+ *         const pose = shake.on(behind.draw(hero.drawn(t), seconds, { speed: hero.speed, airborne: hero.jumps }), seconds);
+ *         camera.position = pose.position;
+ *         camera.rotation = pose.rotation;
+ *         return draw();
+ *       },
+ *     });
+ */
+export class Follow {
+  /** Radians around y, to the left: 0 looks along -z, half of pi along -x. Set it at any time. */
+  yaw: f64;
+  #pitch: f64;
+  /** How far away it wants to be: set it at any time, it goes there softly. */
+  distance: f64;
+  height: f64;
+  readonly #minPitch: f64;
+  readonly #maxPitch: f64;
+  readonly #minDistance: f64;
+  readonly #stiffness: f64;
+  readonly #vertical: f64;
+  readonly #slack: f64;
+  readonly #lookAhead: f64;
+  readonly #returnSpeed: f64;
+  readonly #drift: f64;
+  readonly #free: Free | null;
+  #begun: bool = false;
+  #far: f64;
+  /** Where it looks, and where it wants to: as of the last picture. */
+  #focus: Vec3 = ZERO;
+  #goal: Vec3 = ZERO;
+  #ahead: Vec3 = ZERO;
+  /** Seconds since the player looked around. */
+  #still: f64 = 0.0;
+
+  constructor(options: FollowOptions = {}) {
+    this.#minPitch = options.minPitch ?? -1.2;
+    this.#maxPitch = options.maxPitch ?? 0.35;
+    this.yaw = options.yaw ?? 0.0;
+    this.#pitch = clamp(options.pitch ?? -0.24, this.#minPitch, this.#maxPitch);
+    this.distance = options.distance ?? 6.0;
+    this.height = options.height ?? 1.6;
+    this.#minDistance = options.minDistance ?? 0.0;
+    this.#stiffness = options.stiffness ?? 11.0;
+    this.#vertical = options.verticalStiffness ?? 6.0;
+    this.#slack = options.slack ?? 1.9;
+    this.#lookAhead = options.lookAhead ?? 0.16;
+    this.#returnSpeed = options.returnSpeed ?? 2.4;
+    this.#drift = options.drift ?? 0.0;
+    this.#free = options.free ?? null;
+    this.#far = this.distance;
+  }
+
+  /** Radians upwards from straight ahead, within `minPitch` and `maxPitch`: below 0 it is above the target. */
+  get pitch(): f64 {
+    return this.#pitch;
+  }
+  set pitch(angle: f64) {
+    this.#pitch = clamp(angle, this.#minPitch, this.#maxPitch);
+  }
+
+  /** How far it is from where it looks now: when that is little, the target is better not drawn. */
+  get far(): f64 {
+    return this.#far;
+  }
+
+  /** Looks around by so many radians: `x` to the right, `y` down; all as `FirstPerson.look`. */
+  look(x: f64, y: f64): void {
+    if (x !== 0.0 || y !== 0.0) {
+      this.yaw -= x;
+      this.pitch = this.#pitch - y;
+      this.#still = 0.0;
+    }
+  }
+
+  /**
+   * What it sees with the target there, `seconds` after the picture before.
+   */
+  draw(target: Vec3, seconds: f64, how: Moving = {}): Pose {
+    const speed = how.speed ?? ZERO;
+    const airborne = how.airborne ?? false;
+    const t = span(seconds);
+    const level = vec3(speed.x, 0.0, speed.z);
+    const over = target + vec3(0.0, this.height, 0.0);
+    const want = level * this.#lookAhead;
+    if (!this.#begun) {
+      this.#begun = true;
+      this.#ahead = want;
+      this.#goal = over + want;
+      this.#focus = this.#goal;
+      this.#far = this.distance;
+    }
+    this.#ahead = want + (this.#ahead - want) * left(AHEAD, t);
+    const [was, goal] = [this.#goal, over + this.#ahead];
+    const flat = chaseVec(this.#focus, was, goal, this.#stiffness, t);
+    const up = this.#vertical * (airborne ? AIRBORNE : 1.0);
+    const y = chase(this.#focus.y, was.y, goal.y, up, t);
+    this.#focus = vec3(flat.x, clamp(y, goal.y - this.#slack, goal.y + this.#slack), flat.z);
+    this.#goal = goal;
+
+    // Only the part of the time counts in which it was long enough ago.
+    this.#still += t;
+    const drifts = Math.min(t, Math.max(this.#still - DRIFT_AFTER, 0.0));
+    const right = vec3(Math.cos(this.yaw), 0.0, -Math.sin(this.yaw));
+    this.yaw -= level.dot(right) * this.#drift * drifts;
+
+    const rotation = headTurn(this.yaw, this.#pitch);
+    const back = rotation.rotate(vec3(0.0, 0.0, 1.0));
+    const focus = this.#reached(over, this.#focus);
+    // To its distance softly, inwards and outwards; but at once no further than it is free, or it would be behind
+    // what is in the way.
+    const soft = this.distance + (this.#far - this.distance) * left(this.#returnSpeed, t);
+    this.#far = this.#room(focus, back, soft);
+    return { position: focus + back * this.#far, rotation };
+  }
+
+  /** The target was put elsewhere: the next picture is from there, not on the way. */
+  snap(): void {
+    this.#begun = false;
+  }
+
+  /** As far from `from` to `to` as it is free: what is ahead may be behind a wall. */
+  #reached(from: Vec3, to: Vec3): Vec3 {
+    const [way, free] = [to - from, this.#free];
+    const long = way.length();
+    if (free === null || long < 1e-6) {
+      return to;
+    }
+    const d = way * (1.0 / long);
+    return from + d * clamp(free(from, d, long), 0.0, long);
+  }
+
+  #room(focus: Vec3, back: Vec3, most: f64): f64 {
+    const free = this.#free;
+    if (free === null) {
+      return most;
+    }
+    return Math.max(clamp(free(focus, back, most), 0.0, most), Math.min(this.#minDistance, most));
+  }
+}

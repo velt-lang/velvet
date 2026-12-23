@@ -67,12 +67,13 @@ fn v_of(pos: vec2f, at: vec2f, win: vec2f, item: u32) -> V {
   return V(vec4f(pos.x / view.x * 2.0 - 1.0, 1.0 - pos.y / view.y * 2.0, 0.0, 1.0), at, win, item);
 }
 
-// How large a pixel of the space of what is drawn now is, in the window's; and whether it has one.
-var<private> zoom: f32 = 1.0;
+// How many of the window's pixels lie between two lines that are a pixel of the space of what is drawn now
+// apart: lines across x, and across y. Not the same where it is squeezed one way. And whether it has a space.
+var<private> zoom: vec2f = vec2f(1.0);
 var<private> moved: bool = false;
 
-// How much of a pixel is inside an edge that is \`d\` away, under 0 inside.
-fn cover(d: f32) -> f32 { return clamp(0.5 - d * zoom, 0.0, 1.0); }
+// How much of a pixel is inside an edge that is \`d\` of the window's pixels away, under 0 inside.
+fn cover(d: f32) -> f32 { return clamp(0.5 - d, 0.0, 1.0); }
 
 @vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> V {
   let it = items[i];
@@ -83,14 +84,14 @@ fn cover(d: f32) -> f32 { return clamp(0.5 - d * zoom, 0.0, 1.0); }
     let p = clamp(it.rect.xy - grow + corner * (it.rect.zw + 2.0 * grow), it.clip.xy, it.clip.zw);
     return v_of(p, p, p, i);
   }
-  // Space's fours (space.velt \`write\`): the matrix, its place with its scale and the first cut, the edges
-  // in the window, fade with brightness and saturation, and how far its layer is moved.
+  // Space's fours (space.velt \`write\`): the matrix, its place and the first cut, the edges in the window, fade
+  // with brightness and saturation, and how far its layer is moved, with \`zoom\`.
   let s = u32(it.image.z) - 1u;
   let m = more[s];
   let to = more[s + 1u];
   let edges = more[s + 2u];
   // A pixel more on each side, for edges that lie between pixels.
-  let soft = 1.0 / max(to.z, 0.001);
+  let soft = 1.0 / max(more[s + 4u].zw, vec2f(0.001));
   let all = grow + soft;
   var p = clamp(it.rect.xy - all + corner * (it.rect.zw + 2.0 * all), it.clip.xy - soft, it.clip.zw + soft);
   var w = m.xy * p.x + m.zw * p.y + to.xy;
@@ -107,7 +108,7 @@ fn cut_at(win: vec2f, first: u32) -> f32 {
   let to = more[first + 1u];
   let rect = more[first + 2u];
   let p = m.xy * win.x + m.zw * win.y + to.xy - rect.xy;
-  zoom = to.z;
+  zoom = more[first + 4u].xy;
   return cover(edge_of(p, rect.zw, more[first + 3u], vec4f(0.0)));
 }
 
@@ -118,9 +119,19 @@ fn toned(c: vec4f, brightness: f32, saturate: f32) -> vec4f {
   return vec4f(clamp(rgb, vec3f(0.0), vec3f(c.a)), c.a);
 }
 
-fn rounded(p: vec2f, half: vec2f, radius: f32) -> f32 {
+// How many of the window's pixels it is from \`p\` to the edge of a rectangle around 0 that is made smaller by
+// \`less\`: under 0 inside.
+fn rounded(p: vec2f, half: vec2f, radius: f32, less: f32) -> f32 {
   let d = abs(p) - half + radius;
-  return length(max(d, vec2f(0.0))) + min(max(d.x, d.y), 0.0) - radius;
+  if (zoom.x == zoom.y) {
+    return (length(max(d, vec2f(0.0))) + min(max(d.x, d.y), 0.0) - radius + less) * zoom.x;
+  }
+  if (all(d > vec2f(0.0))) {
+    return (length(d) - radius + less) * length(d) / length(d / zoom);
+  }
+  // The nearest side is the one that is nearest in the window.
+  let sides = (d - radius + less) * zoom;
+  return max(sides.x, sides.y);
 }
 
 // The blurred edge of a box along one axis: the integral of a gaussian (Abramowitz and Stegun).
@@ -164,14 +175,15 @@ fn arc(q: vec2f, e: vec2f) -> f32 {
   }
   let v = (e - q) / e;
   let k = length(v);
-  return k * (k - 1.0) / length(v / e);
+  return k * (k - 1.0) / length(v / e / zoom);
 }
 
-// The distance to the edge of a box with \`r\` at its corners, less borders of \`w\`: under 0 inside.
+// How many of the window's pixels it is to the edge of a box with \`r\` at its corners, less borders of \`w\`:
+// under 0 inside.
 fn edge_of(p: vec2f, size: vec2f, r: vec4f, w: vec4f) -> f32 {
   let a = p - w.wx;
   let b = size - w.yz - p;
-  var d = max(max(-a.x, -b.x), max(-a.y, -b.y));
+  var d = max(max(-a.x, -b.x) * zoom.x, max(-a.y, -b.y) * zoom.y);
   d = max(d, arc(a, r.xx - w.wx));
   d = max(d, arc(vec2f(b.x, a.y), r.yy - w.yx));
   d = max(d, arc(b, r.zz - w.yz));
@@ -181,7 +193,7 @@ fn edge_of(p: vec2f, size: vec2f, r: vec4f, w: vec4f) -> f32 {
 // Where a dashed side is drawn. \`along\` the side of \`size.x\`, \`deep\` into it; \`w\` its width,
 // \`beside\` the widths and \`r\` the radii at its two ends. A dash's middle is at each corner, so the
 // two sides' halves make one, and the gaps stretch to fit.
-fn dash(along: f32, deep: f32, long: f32, w: f32, beside: vec2f, r: vec2f) -> f32 {
+fn dash(along: f32, deep: f32, long: f32, w: f32, beside: vec2f, r: vec2f, zoom: f32) -> f32 {
   let start = max(r, beside * 0.5);
   let bend = max(r - (beside + w) * 0.25, vec2f(0.0));
   let bends = bend * 0.78539816;
@@ -202,7 +214,7 @@ fn dash(along: f32, deep: f32, long: f32, w: f32, beside: vec2f, r: vec2f) -> f3
   }
   let period = total / max(1.0, round(total / (4.0 * half)));
   let off = abs(fract(s / period + 0.5) - 0.5) * period;
-  return cover((off - half) * stretch);
+  return cover((off - half) * stretch * zoom);
 }
 
 // The border at \`p\`, premultiplied: the colour of the side it is in, which ends on the line from the
@@ -213,16 +225,16 @@ fn border_at(p: vec2f, size: vec2f, r: vec4f, w: vec4f, dashed: bool, first: u32
   let top = p.y * w.z < far.y * w.x || w.z == 0.0;
   let x = select(vec2f(far.x, w.y), vec2f(p.x, w.w), left);
   let y = select(vec2f(far.y, w.z), vec2f(p.y, w.x), top);
-  let past = (x.x * y.y - y.x * x.y) / max(length(vec2f(x.y, y.y)), 1e-4);
+  let past = (x.x * y.y - y.x * x.y) / max(length(vec2f(y.y, x.y) / zoom), 1e-4);
   let share = cover(-past);
   let c = mix(more[first + select(4u, 6u, left)], more[first + select(5u, 3u, top)], share);
   if (!dashed) {
     return c;
   }
   if (share > 0.5) {
-    return c * dash(p.x, y.x, size.x, y.y, w.wy, select(r.wz, r.xy, top));
+    return c * dash(p.x, y.x, size.x, y.y, w.wy, select(r.wz, r.xy, top), zoom.x);
   }
-  return c * dash(p.y, x.x, size.y, x.y, w.xz, select(r.yz, r.xw, left));
+  return c * dash(p.y, x.x, size.y, x.y, w.xz, select(r.yz, r.xw, left), zoom.y);
 }
 
 // The gradient of \`kind\` at \`p\`, premultiplied: its geometry at \`first\`, then \`n\` stops.
@@ -284,7 +296,7 @@ fn box_shadow_at(at: vec2f, sigma: f32, inner: bool, first: u32) -> f32 {
     return (1.0 - lit) * cover(away);
   }
   // Pixels the box covers in part have all of the shadow, or a light line would show around the box.
-  return lit * (1.0 - clamp(-2.0 * away * zoom, 0.0, 1.0));
+  return lit * (1.0 - clamp(-2.0 * away, 0.0, 1.0));
 }
 
 // An image at \`p\`, premultiplied. In \`more\`: the box's radii, where the image lies in the box, and
@@ -293,7 +305,7 @@ fn picture_at(p: vec2f, size: vec2f, page: u32, first: u32) -> vec4f {
   let place = more[first + 1u];
   let source = more[first + 2u];
   let q = p - place.xy;
-  let past = max(max(-q.x, q.x - place.z), max(-q.y, q.y - place.w));
+  let past = max(max(-q.x, q.x - place.z) * zoom.x, max(-q.y, q.y - place.w) * zoom.y);
   let part = cover(max(past, edge_of(p, size, more[first], vec4f(0.0))));
   let step = source.zw / place.zw;
   // One look takes in two pixels each way, so a smaller image needs several: up to a quarter of the
@@ -314,14 +326,13 @@ fn picture_at(p: vec2f, size: vec2f, page: u32, first: u32) -> vec4f {
 
 // A rectangle, the most common item: \`p\` from its middle.
 fn rect_at(p: vec2f, half: vec2f, it: Item) -> vec4f {
-  let d = rounded(p, half, it.shape.y);
-  let inside = cover(d);
+  let inside = cover(rounded(p, half, it.shape.y, 0.0));
   let fill = vec4f(it.color.rgb, 1.0) * it.color.a;
   if (it.shape.z <= 0.0) {
     return fill * inside;
   }
   let line = vec4f(it.border.rgb, 1.0) * it.border.a;
-  let edge = cover(-d - it.shape.z);
+  let edge = cover(-rounded(p, half, it.shape.y, it.shape.z));
   // The border goes over the fill, which shows through it when it isn't opaque.
   return mix(fill, line + fill * (1.0 - it.border.a), edge) * inside;
 }
@@ -399,7 +410,7 @@ fn item_at(in: V, it: Item) -> vec4f {
     // A texture of the app's (a 3D view, a video), stretched.
     case 7u: {
       let c = textureSampleLevel(own, filtering, at / it.rect.zw, 0.0);
-      return c * it.color.a * cover(rounded(at - half, half, it.shape.y));
+      return c * it.color.a * cover(rounded(at - half, half, it.shape.y, 0.0));
     }
     default: { return group_at(in.win, at, it.rect.zw, first); }
   }
@@ -422,8 +433,8 @@ fn item_at(in: V, it: Item) -> vec4f {
     next = u32(more[next + 1u].w);
   }
   moved = true;
-  zoom = more[s + 1u].z;
-  let in_clip = min(in.at - it.clip.xy, it.clip.zw - in.at);
+  zoom = more[s + 4u].zw;
+  let in_clip = min(in.at - it.clip.xy, it.clip.zw - in.at) * zoom;
   part *= cover(-min(in_clip.x, in_clip.y));
   let look = more[s + 3u];
   return toned(item_at(in, it), look.y, look.z) * (part * look.x);

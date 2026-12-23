@@ -38,9 +38,10 @@ void vui_buttons_up(vui_window *w, NSUInteger still) {
 
 // How many menus are open. A menu takes all input for itself, and the window stays the key window.
 static int menus;
+int vui_has_input(const vui_window *w) { return !w->covered && !w->away && !menus; }
 
 void vui_keyboard(vui_window *w) {
-  int has = w->key && !w->covered && !w->away && !menus;
+  int has = w->key && vui_has_input(w);
   if (has == w->focused) {
     return;
   }

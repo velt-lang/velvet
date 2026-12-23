@@ -40,10 +40,6 @@ const vui_system *vui_os_system(void) {
   looked = 1;
   return all_ghosts ? &vui_ghosts : here ? &here->windows : NULL;
 }
-void *vui_os_no_surface(void) {
-  static vui_handle none = {.kind = VUI_HANDLE_NONE};
-  return &none;
-}
 
 int32_t vui_os_begin(void) {
   if (wake_fd < 0) wake_fd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);

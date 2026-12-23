@@ -5,7 +5,7 @@
 
 #include <stdint.h>
 
-enum { HANDLE_NONE = 0, HANDLE_WAYLAND = 1, HANDLE_X11 = 2 };
+enum { HANDLE_WAYLAND = 1, HANDLE_X11 = 2 };
 
 typedef struct {
   int32_t kind;

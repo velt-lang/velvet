@@ -2,6 +2,7 @@
 #define _GNU_SOURCE
 #include "fonts.h"
 
+#include <limits.h>
 #include <math.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -9,6 +10,7 @@
 #include <string.h>
 
 #include "../common.h"
+#include "desktop.h"
 
 static pthread_mutex_t one = PTHREAD_MUTEX_INITIALIZER;
 void vtext_lock(void) { pthread_mutex_lock(&one); }
@@ -150,8 +152,45 @@ static int32_t none_at_all(void) {
   return 0;
 }
 
+// The fonts of files that the program brought, apart from the system's: fontconfig would give a system's font of the same
+// name before one of these.
+static FcConfig *brought;
+
+int32_t vtext_add(const char *given) {
+  static char **known;
+  static int32_t count;
+  // In full: each weight opens it anew, and the program may have gone to another folder by then.
+  char path[PATH_MAX];
+  if (!vt_freetype() || !realpath(given, path)) return 0;
+  for (int32_t i = 0; i < count; i++) if (!strcmp(known[i], path)) return 1;
+  // (fontconfig takes a file that is none as well: it would find no font in it.)
+  FT_Face f;
+  if (FT_New_Face(vt_freetype(), path, 0, &f)) return 0;
+  FT_Done_Face(f);
+  if (!brought) brought = FcConfigCreate();
+  if (!brought || !FcConfigAppFontAddFile(brought, (const FcChar8 *)path)) return 0;
+  known = realloc(known, (size_t)(count + 1) * sizeof *known);
+  known[count++] = strdup(path);
+  return 1;
+}
+
+static bool is_family(FcPattern *font, const char *family) {
+  FcChar8 *its;
+  for (int i = 0; FcPatternGetString(font, FC_FAMILY, i, &its) == FcResultMatch; i++)
+    if (!FcStrCmpIgnoreCase(its, (const FcChar8 *)family)) return true;
+  return false;
+}
+
 int32_t vtext_find(const char *family, int32_t weight, int32_t italic) {
   bool generic = is_generic(family);
+  // The font of the user's desktop, if it is there.
+  char own[VT_FAMILY];
+  strcpy(own, !family[0] && vt_freetype() ? vt_desktop_font() : "");
+  while (own[0] && !is_generic(own)) {
+    int32_t face = vtext_find(own, weight, italic);
+    if (face >= 0) return face;
+    if (!vt_less_style(own)) break;
+  }
   if (!vt_freetype()) return generic ? 0 : -1;
   const char *name = family[0] ? family : "system-ui";
   FcPattern *p = wish(name, weight, italic, "");
@@ -159,13 +198,17 @@ int32_t vtext_find(const char *family, int32_t weight, int32_t italic) {
   if (generic) FcConfigSubstitute(NULL, p, FcMatchPattern);
   FcDefaultSubstitute(p);
   FcResult result;
-  FcPattern *found = FcFontMatch(NULL, p, &result);
-  FcPatternDestroy(p);
-  if (!found) return generic ? none_at_all() : -1;
-  bool same = generic;
-  FcChar8 *its;
-  for (int i = 0; !same && FcPatternGetString(found, FC_FAMILY, i, &its) == FcResultMatch; i++)
-    same = !FcStrCmpIgnoreCase(its, (const FcChar8 *)family);
+  FcPattern *found = !generic && brought ? FcFontMatch(brought, p, &result) : NULL;
+  if (found && !is_family(found, family)) {
+    FcPatternDestroy(found);
+    found = NULL;
+  }
+  if (!found) found = FcFontMatch(NULL, p, &result);
+  if (!found) {
+    FcPatternDestroy(p);
+    return generic ? none_at_all() : -1;
+  }
+  bool same = generic || is_family(found, family);
   int spacing = 0;
   FcPatternGetInteger(found, FC_SPACING, 0, &spacing);
   const char *kind = !strcasecmp(family, "monospace") || spacing == FC_MONO ? "monospace"
@@ -173,6 +216,11 @@ int32_t vtext_find(const char *family, int32_t weight, int32_t italic) {
                                                                             : "sans-serif";
   int32_t face = same ? face_of(found, weight, italic, kind) : -1;
   FcPatternDestroy(found);
+  // The best one for a kind may be made of pictures only: then the next that can be drawn.
+  FcFontSet *next = face < 0 && generic ? FcFontSort(NULL, p, FcTrue, NULL, &result) : NULL;
+  for (int i = 0; next && face < 0 && i < next->nfont; i++) face = face_of(next->fonts[i], weight, italic, kind);
+  if (next) FcFontSetDestroy(next);
+  FcPatternDestroy(p);
   if (face < 0 && generic) face = none_at_all();
   return face;
 }
@@ -196,7 +244,8 @@ typedef struct {
   const char *kind;
   int32_t weight, italic;
   FcPattern *asked;
-  FcFontSet *fonts;
+  FcFontSet *fonts; // without those whose characters all are in the ones before
+  FcFontSet *all;   // with them; NULL: nobody asked yet
 } choice;
 static choice choices[32];
 static int32_t choice_count;
@@ -212,6 +261,7 @@ static choice *choice_for(const vt_face *f, const char *language) {
     for (int32_t i = 0; i < 32; i++) {
       FcPatternDestroy(choices[i].asked);
       if (choices[i].fonts) FcFontSetDestroy(choices[i].fonts);
+      if (choices[i].all) FcFontSetDestroy(choices[i].all);
     }
     choice_count = 0;
   }
@@ -245,13 +295,22 @@ static struct {
   char language[32];
 } lately[1024];
 
-static int32_t look_for(const vt_face *f, const uint32_t *characters, int32_t count, const char *language) {
+static bool is_colored(FcPattern *font) {
+  FcBool colored = FcFalse;
+  FcPatternGetBool(font, FC_COLOR, 0, &colored);
+  return colored;
+}
+static int32_t look_for(const vt_face *f, const uint32_t *characters, int32_t count, bool plain, const char *language) {
   choice *c = choice_for(f, language);
+  // A plain font may have nothing that the one in colour lacks.
+  FcResult result;
+  if (plain && !c->all) c->all = FcFontSort(NULL, c->asked, FcFalse, NULL, &result);
+  const FcFontSet *from = plain ? c->all : c->fonts;
   // All of it from one font; or else its letter, and an accent goes without.
   for (int32_t much = count; much > 0; much = much > 1 ? 1 : 0) {
-    for (int i = 0; c->fonts && i < c->fonts->nfont; i++) {
-      if (!font_has(c->fonts->fonts[i], characters, much)) continue;
-      FcPattern *whole = FcFontRenderPrepare(NULL, c->asked, c->fonts->fonts[i]);
+    for (int i = 0; from && i < from->nfont; i++) {
+      if (!font_has(from->fonts[i], characters, much) || (plain && is_colored(from->fonts[i]))) continue;
+      FcPattern *whole = FcFontRenderPrepare(NULL, c->asked, from->fonts[i]);
       int32_t face = whole ? face_of(whole, f->weight, f->italic, f->kind) : -1;
       if (whole) FcPatternDestroy(whole);
       if (face >= 0) return face;
@@ -260,22 +319,23 @@ static int32_t look_for(const vt_face *f, const uint32_t *characters, int32_t co
   return -1;
 }
 
-int32_t vt_face_for(int32_t face, const uint32_t *characters, int32_t count, bool emoji, const char *language) {
+int32_t vt_emoji_face(uint32_t character) {
+  static int32_t colored = -2;
+  if (colored == -2) colored = vtext_find("emoji", 400, 0);
+  return colored >= 0 && vt_has(vt_face_at(colored), character) ? colored : -1;
+}
+
+int32_t vt_face_for(int32_t face, const uint32_t *characters, int32_t count, bool plain, const char *language) {
   const vt_face *f = vt_face_at(face);
   if (!f) return -1;
-  if (emoji) {
-    static int32_t colored = -2;
-    if (colored == -2) colored = vtext_find("emoji", 400, 0);
-    if (colored >= 0 && vt_has(vt_face_at(colored), characters[0])) return colored;
-    f = vt_face_at(face); // the table may have moved
-  }
   uint32_t place = (characters[0] ^ (uint32_t)face * 31u) % 1024;
-  bool plain = count == 1 && strlen(language) < sizeof lately[0].language;
-  if (plain && lately[place].character == characters[0] && lately[place].from == face &&
+  bool simple = count == 1 && !plain && strlen(language) < sizeof lately[0].language;
+  if (simple && lately[place].character == characters[0] && lately[place].from == face &&
       !strcmp(lately[place].language, language)) return lately[place].face;
   vt_face wished = *f;
-  int32_t found = look_for(&wished, characters, count, language);
-  if (plain) {
+  int32_t found = look_for(&wished, characters, count, plain, language);
+  if (found < 0 && plain) found = look_for(&wished, characters, count, false, language);
+  if (simple) {
     lately[place].character = characters[0];
     lately[place].from = face;
     lately[place].face = found;

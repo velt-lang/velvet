@@ -57,11 +57,6 @@ int32_t vui_os_begin(void) {
   return vui_hub != NULL;
 }
 const vui_system *vui_os_system(void) { return &vui_win; }
-// No HWND, as nothing at this address is one: the GPU package says that there is no window.
-void *vui_os_no_surface(void) {
-  static int none;
-  return &none;
-}
 
 void vui_windows_loop(int on) {
   loops += on ? 1 : loops > 0 ? -1 : 0;

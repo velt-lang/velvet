@@ -38,6 +38,7 @@ typedef struct vui_system {
   // that, once is enough.
   void (*set_clipboard)(const char *text);
   void (*ask_clipboard)(vui_window *w);
+  void (*clipboard_over)(void); // nobody waits for it any more: what still comes is let be. NULL: nothing would
 } vui_system;
 
 enum { VUI_KEYS = 768, VUI_BUTTONS = 32 };
@@ -77,7 +78,6 @@ extern vui_window *vui_windows; // the one shown in front first
 
 int32_t vui_os_begin(void);                  // an app begins; more than one may, one after another. 0: it can't
 const vui_system *vui_os_system(void);       // what windows are opened on; NULL: there is none
-void *vui_os_no_surface(void);               // the surface of a window nobody sees; not NULL
 int32_t vui_os_less_motion(void);            // as vui.h's, like the two after it; `vui_told_wishes` tells a change
 int32_t vui_os_dark(void);
 int32_t vui_os_accent(void);
@@ -171,6 +171,7 @@ void vui_ime_closed(vui_window *w);
 
 // What a key means to an editor: a VUI_EDIT_…, or 0. `text`: what it types, as for `vui_told_key`.
 int32_t vui_edit_of(int32_t key, int32_t mods, const char *text);
+void vui_clipboard_closed(vui_window *w);
 void vui_told_clipboard(const vui_system *on, const char *text); // UTF-8; NULL: there is no text on it
 
 // --- pads.c
