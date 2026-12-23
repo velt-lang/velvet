@@ -80,6 +80,11 @@ class Run {
     }
   }
 
+  get starved(): i64 {
+    // SAFETY: as above.
+    return unsafe { c.vsnd_starved(this.mixer) };
+  }
+
   get at(): i64 {
     // SAFETY: as above.
     return unsafe { c.vsnd_voice_at(this.mixer, this.voice) };
@@ -117,6 +122,19 @@ describe("a stream", () => {
     expect(worst < 0.005).toBe(true);
   });
 
+  it("that ran dry is counted, and comes up again when there is more", () => {
+    const run = new Run();
+    run.write(ones.slice(0, 8192));
+    run.mix(12000);
+    expect(run.starved).toBe(1);
+    run.write(ones);
+    const out = run.mix(9600);
+    expect(jump(out) < 0.012 && Math.abs(peak(out) - HALF) < 1e-4).toBe(true);
+    expect(run.starved).toBe(1);
+    run.close();
+    run.free();
+  });
+
   it("that runs dry while it is stopped slowly, or made faster, doesn't click either", () => {
     const acts: ((run: Run) => void)[] = [
       (run) => run.stop(0.5),
@@ -131,6 +149,8 @@ describe("a stream", () => {
       act(run);
       const out = run.mix(30000);
       expect(jump(out) < 0.005 && peak(out) > 0.6).toBe(true);
+      // Told to end it is over, and doesn't wait for more.
+      expect(run.at < 0).toBe(act === acts[0]);
       run.close();
       run.free();
     }
@@ -179,5 +199,38 @@ describe("a stream", () => {
       expect(run.room).toBe(-1);
       run.free();
     }
+  });
+});
+
+/** What a device gets (`vsnd_mix_out`), with the turn that is the mixer's or an old one. */
+function out(mixer: Ptr<c.vsnd_mixer>, turn: i32, seam: f32[], frames: i64): f32[] {
+  const out = new Array<f32>(frames * 2).fill(9.0);
+  // SAFETY: the mixer is alive, `seam` has its six and `out` the room.
+  unsafe {
+    c.vsnd_mix_out(mixer, turn, seam, out, frames);
+  }
+  return out;
+}
+
+describe("a device", () => {
+  it("gets a mix that begins and ends without a click, in the middle of a wave", () => {
+    const run = new Run();
+    run.write(ones);
+    run.mix(4800);
+    // Pieces as short as this must do it together.
+    for (const piece of [32, 100, 480] as i64[]) {
+      const seam = new Array<f32>(6).fill(0.0);
+      const [given, ends]: [f32[], string[]] = [[], []];
+      for (const turn of [0, 1, 0, 1] as i32[]) {
+        for (let n: i64 = 0; n < 1024; n += piece) {
+          given.push(...out(run.mixer, turn, seam, piece));
+        }
+        ends.push((given[given.length - 1] as f64).toFixed(4));
+      }
+      expect(Math.abs(given[0] as f64) < 0.005 && jump(given) < 0.005).toBe(true);
+      expect(ends).toEqual(["0.7071", "0.0000", "0.7071", "0.0000"]);
+    }
+    run.close();
+    run.free();
   });
 });

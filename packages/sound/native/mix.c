@@ -12,6 +12,8 @@ static const float CEILING = 0.999f;
 static const float RELEASE = (float)VSND_BLOCK / VSND_RATE / 0.15f;
 // A pause and its end, a hole in a stream: seconds.
 static const float QUICK = 0.005f;
+// To where a fade begins, when that is elsewhere than the volume is.
+static const float LEAD = 0.01f;
 // How much of the way to its new place a sound goes in a block.
 static const float MOVE = 0.4f;
 
@@ -23,19 +25,32 @@ static float part(float seconds) {
   return blocks > 1 ? 1 / blocks : 1;
 }
 
-// The volume at the end of this block.
-static float glide_on(glide *g) {
-  two w = {atomic_load_explicit(&g->wish, memory_order_relaxed)};
-  if (w.bits != g->seen) {
-    g->seen = w.bits;
-    g->to = w.f[0];
-    g->blocks = (int32_t)ceilf(w.f[1] * VSND_RATE / VSND_BLOCK);
-    if (g->blocks < 1) {
-      g->blocks = 1;
+static int32_t blocks_of(float seconds) {
+  return (int32_t)fmaxf(1, ceilf(seconds * VSND_RATE / VSND_BLOCK));
+}
+
+// The volume at the end of this block. `silent`: nothing of what it is for is heard, so it may jump.
+static float glide_on(glide *g, int silent) {
+  float w[3];
+  if (fetched(&g->wish, &g->seen, w, 3)) {
+    g->to = w[0];
+    g->blocks = blocks_of(w[1]);
+    g->from = w[2];
+    g->lead = 0;
+    if (g->from >= 0 && silent) {
+      g->now = g->from;
+    } else if (g->from >= 0 && g->from != g->now) {
+      g->lead = blocks_of(LEAD);
+      g->step = (g->from - g->now) / g->lead;
     }
-    g->step = (g->to - g->now) / g->blocks;
+    if (!g->lead) {
+      g->step = (g->to - g->now) / g->blocks;
+    }
   }
-  if (g->blocks > 0) {
+  if (g->lead > 0) {
+    g->now = --g->lead ? g->now + g->step : g->from;
+    g->step = g->lead ? g->step : (g->to - g->now) / g->blocks;
+  } else if (g->blocks > 0) {
     g->now = --g->blocks ? g->now + g->step : g->to;
   }
   return g->now;
@@ -44,15 +59,12 @@ static float glide_on(glide *g) {
 // From the sound's channels to left and right: `way` 0 and 1 are the first's (or the only one's), 2 and 3
 // the second's.
 static void aim(const vsnd_mixer *m, const voice *v, float way[4]) {
-  const float HALF = (float)M_PI_2;
+  const float HALF = 1.57079632679489662f; // of pi
   float pan = get(&v->pan), loud = 1;
   int two = v->channels == 2;
   if (v->placed) {
-    float ear[9];
-    for (int i = 0; i < 9; i++) {
-      ear[i] = get(&m->ear[i]);
-    }
-    float x = get(&v->x) - ear[0], y = get(&v->y) - ear[1], z = get(&v->z) - ear[2];
+    const float *ear = m->ear;
+    float x = v->spot[0] - ear[0], y = v->spot[1] - ear[1], z = v->spot[2] - ear[2];
     float far = sqrtf(x * x + y * y + z * z);
     float part = far / v->far, edge = 1 - part * part * part * part;
     // Half as loud at twice the distance, and down to nothing at `far`.
@@ -166,20 +178,22 @@ static void fetch(voice *v, float into[2][VSND_BLOCK], int n, int64_t step, int6
   }
 }
 
-static void end(voice *v) {
+static void end(vsnd_mixer *m, voice *v) {
   if (v->stream) {
     atomic_store_explicit(&v->stream->over, 1, memory_order_release);
   }
   atomic_store_explicit(&v->state, OVER, memory_order_release);
+  atomic_store_explicit(&m->over, 1, memory_order_release);
 }
 
 static void play(vsnd_mixer *m, voice *v) {
   const float stop = get(&v->stop);
-  const float level = glide_on(&v->volume);
+  const float level = glide_on(&v->volume, !v->begun || v->run == 0);
+  fetched(&v->where, &v->seen, v->spot, 3);
   int skip = 0;
   if (!v->begun) {
     if (stop >= 0) {
-      end(v);
+      end(m, v);
       return;
     }
     if (v->start >= m->clock + VSND_BLOCK) {
@@ -206,17 +220,23 @@ static void play(vsnd_mixer *m, voice *v) {
     }
   }
   v->step = step;
-  const group *g = &m->groups[v->group];
-  const int held = hungry || atomic_load_explicit(&v->paused, memory_order_relaxed) ||
-                   atomic_load_explicit(&g->paused, memory_order_relaxed) ||
-                   atomic_load_explicit(&m->all.paused, memory_order_relaxed);
+  group *g = &m->groups[v->group];
+  const int paused = atomic_load_explicit(&v->paused, memory_order_relaxed) ||
+                     atomic_load_explicit(&g->paused, memory_order_relaxed) ||
+                     atomic_load_explicit(&m->all.paused, memory_order_relaxed);
+  const int held = hungry || paused;
   if (!v->begun && held) {
     return; // it begins when it may, at its full volume
   }
   const float run = v->run, come = v->come;
-  if (stop >= 0) {
-    v->run = fmaxf(0, run - (hungry ? fmaxf(part(QUICK), part(stop)) : part(stop)));
-  } else if (held) {
+  // Told to end while it is silent it is over, and so is one on its way out that has nothing to read. But
+  // one that was paused on its way out goes on from there.
+  if (run == 0 && stop >= 0 && (stop != v->told || (hungry && !paused))) {
+    end(m, v);
+    return;
+  }
+  v->told = stop;
+  if (held) {
     v->run = fmaxf(0, run - part(QUICK));
     if (hungry && run > 0 && v->run == 0) {
       atomic_fetch_add_explicit(&m->starved, 1, memory_order_relaxed);
@@ -226,10 +246,10 @@ static void play(vsnd_mixer *m, voice *v) {
     v->come = fminf(1, come + part(v->rise));
   }
   if (run == 0 && v->run == 0) {
-    if (stop >= 0) {
-      end(v);
-    }
     return;
+  }
+  if (stop >= 0) {
+    v->leave = fmaxf(0, v->leave - part(stop));
   }
 
   float want[4], gain[4];
@@ -240,7 +260,7 @@ static void play(vsnd_mixer *m, voice *v) {
   for (int i = 0; i < ways; i++) {
     float d = want[i] - v->way[i];
     v->way[i] = !v->begun || fabsf(d) < 1e-4f ? want[i] : v->way[i] + d * MOVE;
-    gain[i] = v->way[i] * level * v->come * v->run * g->now * m->all.now;
+    gain[i] = v->way[i] * level * v->come * v->run * v->leave * g->now * m->all.now;
     if (!v->begun) {
       v->gain[i] = v->way[i] * level * come * run * g->before * m->all.before;
     }
@@ -258,6 +278,7 @@ static void play(vsnd_mixer *m, voice *v) {
       v->looped = 1;
     }
   } else {
+    g->loud = m->all.loud = 1;
     float in[2][VSND_BLOCK];
     fetch(v, in, n, step, frames);
     float *restrict out = m->ahead + skip * 2;
@@ -287,20 +308,26 @@ static void play(vsnd_mixer *m, voice *v) {
     // One is kept, for the value between it and the next.
     atomic_store_explicit(&v->stream->read, v->base + (frame > 0 ? frame - 1 : 0), memory_order_release);
   }
-  if ((stop >= 0 && v->run == 0) || (!v->to && !hungry && frame >= frames)) {
-    end(v);
+  if (v->leave == 0 || (!v->to && !hungry && frame >= frames)) {
+    end(m, v);
   }
 }
 
 static void group_on(group *g) {
+  const int silent = !g->loud;
+  g->loud = 0;
   g->before = g->now;
-  g->now = glide_on(&g->volume);
+  g->now = glide_on(&g->volume, silent);
+  if (silent) {
+    g->before = g->now;
+  }
 }
 
 // Mixes the next block behind `out`, and has the limiter make `out` ready to give out.
 static void block(vsnd_mixer *m) {
   memcpy(m->out, m->ahead, sizeof m->out);
   memset(m->ahead, 0, sizeof m->ahead);
+  fetched(&m->listener, &m->ear_seen, m->ear, LETTER);
   group_on(&m->all);
   for (int i = 0; i < VSND_GROUPS; i++) {
     group_on(&m->groups[i]);
@@ -368,4 +395,28 @@ int32_t vsnd_mix_live(vsnd_mixer *m, int32_t turn, float *out, int64_t frames) {
     memset(out, 0, sizeof *out * 2 * frames);
   }
   return mixed;
+}
+
+enum { LAST = 0, FROM = 2, COME = 4, GO = 5 };
+static const float EDGE = 1.0f / 256; // some 5 ms
+
+int32_t vsnd_mix_out(vsnd_mixer *m, int32_t turn, float seam[VSND_SEAM], float *out, int64_t frames) {
+  int32_t mixed = vsnd_mix_live(m, turn, out, frames);
+  if (!mixed && seam[COME] > 0) {
+    // It was the wave until now: from its last value down.
+    seam[FROM] = seam[LAST], seam[FROM + 1] = seam[LAST + 1];
+    seam[COME] = 0, seam[GO] = 1;
+  }
+  const int32_t sounds = mixed || seam[GO] > 0;
+  for (int64_t i = 0; i < frames && (seam[GO] > 0 || (mixed && seam[COME] < 1)); i++) {
+    seam[COME] = mixed ? fminf(1, seam[COME] + EDGE) : 0;
+    seam[GO] = fmaxf(0, seam[GO] - EDGE);
+    for (int c = 0; c < 2; c++) {
+      out[i * 2 + c] = out[i * 2 + c] * seam[COME] + seam[FROM + c] * seam[GO];
+    }
+  }
+  if (frames > 0) {
+    memcpy(&seam[LAST], out + (frames - 1) * 2, sizeof *out * 2);
+  }
+  return sounds;
 }

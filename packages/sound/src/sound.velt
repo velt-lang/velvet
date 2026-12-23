@@ -1,6 +1,7 @@
 // sound (internal): `Sound`, a whole sound in memory.
 
 import { NativeHandle, Ptr } from "velt/ffi";
+import { Lower, PIECE } from "./lower";
 import * as c from "./native";
 import { Reader } from "./reader";
 import { isRate, least, parseWave } from "./wave";
@@ -18,7 +19,7 @@ export class Sound {
   readonly frames: i64;
   /** 1 or 2. */
   readonly channels: i32;
-  /** Samples a second. */
+  /** Samples a second. A file with more than 48000 is brought down to that: more can't be heard. */
   readonly rate: f64;
 
   /**
@@ -79,26 +80,72 @@ export class Sound {
         c.vsnd_unpack(from, l.kind, l.channels, l.frames, samples);
       }
     }
-    return new Sound(samples, { channels, rate: l.rate });
+    if (l.rate <= 48000.0) {
+      return new Sound(samples, { channels, rate: l.rate });
+    }
+    const [lower, piece] = [new Lower(channels, l.rate), new Array<f32>(PIECE * 2).fill(0.0)];
+    const [low, end]: [f32[], i64] = [[], samples.length];
+    let at: i64 = 0;
+    const source = (into: f32[]) => {
+      const n = least(PIECE * (channels as i64), end - at);
+      for (let i: i64 = 0; i < n; i++) {
+        into[i] = samples[at + i];
+      }
+      at += n;
+      return n / (channels as i64);
+    };
+    for (let n = lower.read(piece, PIECE, source); n > 0; n = lower.read(piece, PIECE, source)) {
+      low.push(...piece.slice(0, n * (channels as i64)));
+    }
+    return new Sound(low, { channels });
   }
 
-  /** The sound of a file: WAV, or whatever else the OS can decode (MP3, AAC, FLAC and more). */
-  static async load(path: string): Promise<Sound> {
+  /**
+   * The sound of a file: WAV, FLAC and MP3, and whatever else the OS can decode (AAC and more). Others have
+   * the thread between its pieces. One that takes more than `megabytes` (512) in memory is an error: a
+   * small file can hold hours of silence. A minute with two channels at 48000 takes 23.
+   */
+  static async load(path: string, options: { megabytes?: f64 } = {}): Promise<Sound> {
+    const megabytes = options.megabytes ?? 512.0;
+    if (!(megabytes > 0.0)) {
+      throw new RangeError(`Sound.load: ${megabytes} megabytes`);
+    }
     const r = new Reader(path);
     try {
-      const [samples, piece]: [f32[], f32[]] = [[], new Array<f32>(PIECE * 2).fill(0.0)];
+      const channels = r.channels as i64;
+      const fit = Math.min(megabytes * 1048576.0 / ((channels * 4) as f64), MOST as f64) as i64;
+      const refuse = () => {
+        throw new RangeError(
+          `${path}: more than ${megabytes} megabytes as a sound: play it as a Track, or allow more`,
+        );
+      };
+      if (r.exact && r.frames > fit) {
+        refuse();
+      }
+      // Where the length is known the memory is asked for once.
+      const samples = new Array<f32>(r.exact ? r.frames * channels : 0 as i64).fill(0.0);
+      const piece = new Array<f32>(PIECE * channels).fill(0.0);
+      let count: i64 = 0;
       for (;;) {
         const n = r.read(piece, PIECE);
         if (n === 0) {
           break;
         }
-        const count = n * (r.channels as i64);
-        for (let i: i64 = 0; i < count; i++) {
-          samples.push(piece[i]);
+        if (count / channels + n > fit) {
+          refuse();
         }
-        // A long file must not keep others from this thread.
-        await Promise.resolve();
+        for (let i: i64 = 0; i < n * channels; i++) {
+          if (count < samples.length) {
+            samples[count] = piece[i];
+          } else {
+            samples.push(piece[i]);
+          }
+          count++;
+        }
+        await yieldNow();
       }
+      // A file cut short meanwhile has fewer than it said.
+      samples.length = count as f64;
       return new Sound(samples, { channels: r.channels, rate: r.rate });
     } finally {
       r.close();
@@ -115,9 +162,6 @@ export class Sound {
     return this.#data;
   }
 }
-
-/** Frames read from a file at a time. */
-export const PIECE: i64 = 8192;
 
 /** `seconds` when it can be a sound's length, else an error. */
 export function checkSeconds(what: string, seconds: f64): f64 {
