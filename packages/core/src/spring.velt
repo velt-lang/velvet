@@ -1,0 +1,174 @@
+// core (internal): `spring`, a number that code sends somewhere, and that takes its time to get there.
+//
+//   const x = spring(0);
+//   <view style={{ translate: { x } }} onPress={() => x.to(100)} />
+//
+// Given itself (`x`) to a field of a style it moves the element without a render, a layout or, mostly, a painting.
+// Read as `x.value` it is as any signal: who reads it renders again at each step.
+
+import { onCleanup, Signal, signal } from "velvet-reactive";
+import { elements, Place } from "./element";
+import { motions } from "./motions";
+import { Motion, Path } from "./path";
+
+/** How far back (s) one looks for the speed of what follows a finger. */
+const BACK: f64 = 0.1;
+
+export class Spring {
+  readonly #value: Signal<f64>;
+  readonly #how: Motion;
+  #path: Path | null = null;
+  /** The elements whose style has it. */
+  #places: Place[] = [];
+  /** When it was set last, and to what: for its speed. */
+  #times: f64[] = [];
+  #values: f64[] = [];
+  /** `motions` steps it. */
+  #on: bool = false;
+
+  constructor(start: f64, how: Motion) {
+    this.#value = signal(start);
+    this.#how = how;
+  }
+
+  /** Where it is now. */
+  get value(): f64 {
+    return this.#value.value;
+  }
+
+  /** The same, for who doesn't follow it. */
+  peek(): f64 {
+    return this.#value.peek();
+  }
+
+  /** At once: what follows a finger. `to` then goes on with the speed it had. */
+  set value(v: f64) {
+    const now = motions.heard;
+    this.#path = null;
+    while (this.#times.length > 0 && now - this.#times[0] > BACK) {
+      this.#times.shift();
+      this.#values.shift();
+    }
+    // Of several at one moment the last counts.
+    if (this.#times.length > 0 && this.#times[this.#times.length - 1] === now) {
+      this.#times.pop();
+      this.#values.pop();
+    }
+    this.#times.push(now);
+    this.#values.push(v);
+    this.#put(v);
+  }
+
+  /** Where it goes; where it is when it rests. */
+  get target(): f64 {
+    return this.#path?.to ?? this.#value.peek();
+  }
+
+  /** It is on its way. */
+  get moving(): bool {
+    return this.#path !== null;
+  }
+
+  /** In units a second: on its way, or by how it was set in the last tenth of a second. */
+  get velocity(): f64 {
+    if (this.#path !== null) {
+      return this.#path.at(motions.now)[1];
+    }
+    const now = motions.heard;
+    const [t, v] = [this.#times, this.#values];
+    let first: i64 = 0;
+    while (first < t.length && now - t[first] > BACK) {
+      first += 1;
+    }
+    const last: i64 = t.length - 1;
+    // One that is held still has none. (What it was sent to since isn't among them.)
+    return last <= first || t[last] <= t[first] ? 0.0 : (v[last] - v[first]) / (t[last] - t[first]);
+  }
+
+  /**
+   * Goes to `target`, from where it is and as fast as it is now: also halfway to another place. `how`, when it
+   * isn't the way `spring` was told; `velocity`: the speed to begin with, when code knows better.
+   */
+  to(target: f64, how: Motion & { velocity?: f64 } = {}): void {
+    const now = motions.now;
+    const speed = how.velocity ?? this.velocity;
+    const from = this.#path?.at(now)[0] ?? this.#value.peek();
+    this.#times = [];
+    this.#values = [];
+    const own = this.#how;
+    // A curve instead of a spring or the other way round, all of it.
+    const said = how.response ?? how.damping ?? how.duration ?? how.delay;
+    const way: Motion =
+      said === undefined && how.curve === undefined
+        ? own
+        : {
+          response: how.response,
+          damping: how.damping,
+          duration: how.duration,
+          curve: how.curve,
+          delay: how.delay,
+        };
+    if (motions.calm || (from === target && speed === 0.0)) {
+      this.#path = null;
+      this.#put(target);
+      return;
+    }
+    const near = Math.max(1e-6, Math.abs(target - from) * 0.0005);
+    this.#path = motions.path(from, target, speed, way, Math.min(near, 0.05));
+    if (!this.#on) {
+      this.#on = true;
+      motions.springs.push(this);
+    }
+  }
+
+  /** Stays where it is. */
+  stop(): void {
+    this.#path = null;
+    this.#times = [];
+    this.#values = [];
+  }
+
+  /** (`motions`.) To where it is at `now`; false when it rests. */
+  step(now: f64): bool {
+    const p = this.#path;
+    if (p === null) {
+      this.#on = false;
+      return false;
+    }
+    const done = p.done(now);
+    if (done) {
+      this.#path = null;
+      this.#on = false;
+    }
+    this.#put(done ? p.to : p.at(now)[0]);
+    return !done;
+  }
+
+  #put(v: f64): void {
+    if (this.#value.peek() === v) {
+      return;
+    }
+    this.#value.value = v;
+    if (this.#places.length > 0) {
+      this.#places = this.#places.filter((p) => elements.follow(p, this));
+    }
+  }
+
+  /** (`Elements`.) `p` has it in its style. */
+  watch(p: Place): void {
+    if (!this.#places.some((q) => q === p)) {
+      this.#places.push(p);
+    }
+  }
+}
+
+/** A number to be sent places, for a component's setup or longer. It ends with the component. */
+export function spring(start: f64, how: Motion = {}): Spring {
+  const s = new Spring(start, how);
+  try {
+    onCleanup(() => s.stop());
+  } catch {
+    // Outside of all components: it is there as long as the program.
+  }
+  return s;
+}

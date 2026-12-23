@@ -1,0 +1,208 @@
+// scene (internal): spaces. Items that are moved, turned, scaled or faded together are in one `Space`, whose
+// numbers the shader reads beside theirs. So moving them later changes only those numbers.
+
+import { Four } from "./box";
+import { both, Clip, EVERYWHERE } from "./clip";
+import { IDENTITY, inverse, Matrix, sizeOf, times } from "./matrix";
+
+/** Fours a space and a cut take in `more` (the shader's `at_home`, `cut_at`). */
+const SPACE_FOURS: i64 = 5;
+const CUT_FOURS: i64 = 4;
+
+export class Space {
+  /** Its first four in `more`. */
+  place: i64 = 0;
+  /** The one it is in; 0: the window. */
+  parent: i64 = 0;
+  /** Something moves, turns or scales it, `turn` says how. */
+  moves: bool = false;
+  /** It moves or is in one that does: its pixels aren't the window's. */
+  turned: bool = false;
+  /** Takes its pixels to its parent's, and to the window's. */
+  local: Matrix = IDENTITY;
+  whole: Matrix = IDENTITY;
+  /** Its pixels are the window's though its parent's aren't: for a layer. */
+  window: bool = false;
+  /** What was cut off around it, in the window's pixels: when no space around it is turned. */
+  outer: Clip = EVERYWHERE;
+  /** The first of the cuts that count for it, 0 for none. */
+  chain: i64 = 0;
+  /** Only what could be seen of it was painted. */
+  partial: bool = false;
+  fade: f64 = 1.0;
+  brightness: f64 = 1.0;
+  saturate: f64 = 1.0;
+  /** It is that of a layer: how all around it fades is done to the layer's picture. */
+  alone: bool = false;
+  /** The layer its items are drawn in; -1: not known yet, 0: the window. */
+  target: i64 = -1;
+  /** How points become pixels around it, and how many times more pixels a point has in it: for `turn`. */
+  scale: f64 = 1.0;
+  ox: f64 = 0.0;
+  oy: f64 = 0.0;
+  detail: f64 = 1.0;
+  /** Worked out by `settle`: with those of the spaces around it. */
+  bounds: Clip = EVERYWHERE;
+  allFade: f64 = 1.0;
+  allBrightness: f64 = 1.0;
+  allSaturate: f64 = 1.0;
+
+  /** `m`, given in points, is how it lies in its parent now. */
+  turn(m: Matrix): void {
+    const [q, s] = [this.detail, this.scale];
+    const [a, b, c, d] = [m.a / q, m.b / q, m.c / q, m.d / q];
+    this.local = {
+      a,
+      b,
+      c,
+      d,
+      x: s * m.x + this.ox - a * this.ox - c * this.oy,
+      y: s * m.y + this.oy - b * this.ox - d * this.oy,
+    };
+  }
+}
+
+/** Cuts off what is outside of a rectangle with round corners, given in the pixels of a space. */
+export class Cut {
+  readonly place: i64;
+  readonly space: i64;
+  readonly rect: Clip;
+  readonly radii: Four;
+  /** The one around it, 0 for none. */
+  readonly next: i64;
+
+  constructor(place: i64, space: i64, rect: Clip, radii: Four, next: i64) {
+    this.place = place;
+    this.space = space;
+    this.rect = rect;
+    this.radii = radii;
+    this.next = next;
+  }
+}
+
+/** What is sent to the shader for nothing at all. */
+const FLAT: Matrix = { a: 0.0, b: 0.0, c: 0.0, d: 0.0, x: -1e6, y: -1e6 };
+
+/** The spaces of a frame, by number from 1: 0 is the window itself. An inner one comes after those around it. */
+export class Spaces {
+  readonly #all: Space[] = [new Space()];
+  #used: i64 = 1;
+  #cuts: Cut[] = [];
+
+  get count(): i64 {
+    return this.#used;
+  }
+
+  begin(): void {
+    this.#used = 1;
+    if (this.#cuts.length > 0) {
+      this.#cuts = [];
+    }
+  }
+
+  at(n: i64): Space {
+    return this.#all[n];
+  }
+
+  /** A new one in `parent`, as if it weren't there. `more` is the scene's, everywhere here. */
+  add(more: f32[], parent: i64): i64 {
+    const n = this.#used;
+    this.#used += 1;
+    if (n === this.#all.length) {
+      this.#all.push(new Space());
+    }
+    const [s, p] = [this.#all[n], this.#all[parent]];
+    s.place = room(more, SPACE_FOURS);
+    s.parent = parent;
+    s.moves = false;
+    s.turned = p.turned;
+    s.local = IDENTITY;
+    s.window = false;
+    s.outer = EVERYWHERE;
+    s.chain = p.chain;
+    s.partial = false;
+    s.fade = 1.0;
+    s.brightness = 1.0;
+    s.saturate = 1.0;
+    s.alone = false;
+    s.target = -1;
+    s.detail = 1.0;
+    return n;
+  }
+
+  /** What is in `space` is cut off by such a rectangle in the pixels of `of` too. */
+  cut(more: f32[], space: i64, of: i64, rect: Clip, radii: Four): void {
+    const s = this.#all[space];
+    this.#cuts.push(new Cut(room(more, CUT_FOURS), of, rect, radii, s.chain));
+    s.chain = this.#cuts.length;
+  }
+
+  /** Works out where all of them are now, in a window that ends at `window`. */
+  settle(window: Clip): void {
+    this.#all[0].bounds = window;
+    for (let n: i64 = 1; n < this.#used; n++) {
+      const s = this.#all[n];
+      const p = this.#all[s.parent];
+      s.whole = s.window ? IDENTITY : times(p.whole, s.local);
+      s.bounds = both(p.bounds, s.outer);
+      s.allFade = s.alone ? s.fade : p.allFade * s.fade;
+      s.allBrightness = s.alone ? s.brightness : p.allBrightness * s.brightness;
+      s.allSaturate = s.alone ? s.saturate : p.allSaturate * s.saturate;
+    }
+  }
+
+  /**
+   * Writes them for the shader. `into` says where in its texture the layer `target` is drawn: how far it is
+   * moved, and what part of the window it shows.
+   */
+  write(m: f32[], into: (target: i64) => { x: f64; y: f64; region: Clip }): void {
+    for (let n: i64 = 1; n < this.#used; n++) {
+      const s = this.#all[n];
+      const [at, w] = [s.place * 4, s.whole];
+      let [bounds, x, y] = [s.bounds, 0.0, 0.0];
+      if (s.target > 0) {
+        const t = into(s.target);
+        [x, y] = [t.x, t.y];
+        bounds = both(bounds, t.region);
+      }
+      put(m, at, w.a, w.b, w.c, w.d);
+      put(
+        m,
+        at + 4,
+        w.x,
+        w.y,
+        sizeOf(w),
+        s.chain === 0 ? 0.0 : this.#cuts[s.chain - 1].place as f64,
+      );
+      put(m, at + 8, bounds.left, bounds.top, bounds.right, bounds.bottom);
+      put(m, at + 12, s.allFade, s.allBrightness, s.allSaturate, 0.0);
+      put(m, at + 16, x, y, 0.0, 0.0);
+    }
+    for (const c of this.#cuts) {
+      const w = this.#all[c.space].whole;
+      const i = inverse(w) ?? FLAT;
+      const [at, r] = [c.place * 4, c.rect];
+      const next = c.next === 0 ? 0.0 : this.#cuts[c.next - 1].place as f64;
+      put(m, at, i.a, i.b, i.c, i.d);
+      put(m, at + 4, i.x, i.y, sizeOf(w), next);
+      put(m, at + 8, r.left, r.top, r.right - r.left, r.bottom - r.top);
+      put(m, at + 12, c.radii.a, c.radii.b, c.radii.c, c.radii.d);
+    }
+  }
+}
+
+/** The place of `n` fours at the end of `more`. */
+function room(more: f32[], n: i64): i64 {
+  const at = (more.length as i64) / 4;
+  for (let i: i64 = 0; i < n; i++) {
+    more.push(0.0, 0.0, 0.0, 0.0);
+  }
+  return at;
+}
+
+function put(m: f32[], at: i64, a: f64, b: f64, c: f64, d: f64): void {
+  m[at] = a as f32;
+  m[at + 1] = b as f32;
+  m[at + 2] = c as f32;
+  m[at + 3] = d as f32;
+}

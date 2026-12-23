@@ -16,8 +16,9 @@ enum {
   VUI_NONE = 0,
   VUI_KEY = 1,          // a: key (GLFW's codes), b: 0 up, 1 down, 2 repeat, c: mods, d: OS key code
   VUI_TEXT = 2,         // a: a code point typed
-  VUI_MOUSE_MOVE = 3,   // x, y; c: mods
-  VUI_MOUSE_BUTTON = 4, // a: button, b: 0 up, 1 down, c: mods, d: click count; x, y: where
+  VUI_MOUSE_MOVE = 3,   // x, y; c: mods; z: when, as `vui_now`
+  // a: button, b: 0 up, 1 down, c: mods, d: click count; x, y: where; z: when, as `vui_now`
+  VUI_MOUSE_BUTTON = 4,
   // x, y: the offsets in points; z: when, in seconds; a: 1 when precise (a trackpad); b: a VUI_PHASE;
   // c: mods; at_x, at_y: where the pointer is.
   VUI_SCROLL = 5,
@@ -38,7 +39,8 @@ enum {
   VUI_MOUSE_DELTA = 16,
   VUI_PAD = 17,        // a: the pad, b: 1 it was connected, 0 it is gone
   VUI_PAD_BUTTON = 18, // a: the pad, b: the button, c: 1 down, 0 up; x: how far, 0 to 1
-  VUI_PAD_AXIS = 19    // a: the pad, b: the axis; x: -1 (left, up) to 1 (right, down)
+  VUI_PAD_AXIS = 19,   // a: the pad, b: the axis; x: -1 (left, up) to 1 (right, down)
+  VUI_LESS_MOTION = 20 // a: 1 the user wants less motion now, 0 no longer
 };
 
 // Where in a gesture a VUI_SCROLL is. A wheel with steps has none.
@@ -81,6 +83,10 @@ void vui_stop(void);
 // Makes the loop call `turn` soon: safe on any thread (ForeignLoopWake.callback's shape).
 void vui_wake(void *context);
 void *vui_wake_fn(void);
+// The clock of a frame's time and of input: seconds, from any moment.
+double vui_now(void);
+// 1 when the user has asked the OS for less motion. Each open window is told of a change (VUI_LESS_MOTION).
+int32_t vui_less_motion(void);
 
 // A window, not shown yet, with its top left corner at x, y from the main display's (NAN: centred).
 // `title_bar`: 0 the OS's, 1 its buttons over the content, 2 none.
@@ -176,6 +182,8 @@ void vui_test_pad_set(int32_t pad, int32_t which, double value);
 void vui_test_pad_leave(int32_t pad);
 void vui_test_close(vui_window *w);
 void vui_test_quit(void);
+// Tests: as if the user had asked for less motion (1), or not (0), or as it really is (-1).
+void vui_test_less_motion(int32_t on);
 // Tests: windows opened from now on are ghosts: nobody sees them, they never activate the app, and they
 // only play having the keyboard, full screen, dragging and the pointer lock. Off again when an app begins.
 void vui_test_ghosts(int32_t on);
