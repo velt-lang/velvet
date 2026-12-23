@@ -64,6 +64,10 @@ they were added. `Loop` stays as it is, for who wants to do all of it alone.
 - **End:** `remove` takes a part out and disposes it, once the stage that runs is through. When the game ends it disposes all of
   them, the last one first, as later ones may stand on earlier ones. A test counts bodies, objects and GPU memory before
   and after.
+- **By itself:** a part that is through, such as an explosion, sets `done` and is taken out after the stage. `game.dispose()`
+  ends `run` too, and the window stays open: a menu may follow.
+- **Later, in a package that knows `velvet-scene3d`:** a ready-made `picture` for a window, a camera and a renderer, which also
+  gets over a lost graphics card.
 - **Pause and slow motion:** both are the `Loop`'s, `paused` and `speed`. No steps while it is paused, but `draw` goes on
   when a picture is asked for, so that a camera and a menu still move. `seconds` in `draw` is real time, `dt` the game's.
 - **Errors:** when a part throws, the game ends, disposes its parts and says which part and which stage it was. It never
