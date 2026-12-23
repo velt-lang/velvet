@@ -3,6 +3,7 @@
 #define VUI_LINUX_X11_H
 
 #include <X11/Xlib.h>
+#include <X11/extensions/XInput2.h>
 
 #include "linux.h"
 
@@ -32,6 +33,14 @@ void vui_x11_clip_set(const char *text);
 void vui_x11_clip_ask(vui_window *w);
 void vui_x11_clip_over(void);
 int vui_x11_clip_event(XEvent *e); // 1: it was the clipboard's
+
+// x11_touch.c
+// `select`: XISelectEvents, or NULL where the server knows no touches.
+void vui_x11_touch_start(double scale, int (*select)(Display *, Window, XIEventMask *, int));
+void vui_x11_touch_opened(Display *d, Window window);
+void vui_x11_touch_closed(vui_window *w);
+void vui_x11_touch(vui_window *w, const XIDeviceEvent *e, int32_t mods);
+int vui_x11_touch_at(vui_window *w, int *x, int *y); // 1: a finger is down in it, there on the screen in pixels
 
 // x11_screens.c
 void vui_x11_screens_start(Display *d, Window root);
