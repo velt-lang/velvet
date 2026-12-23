@@ -58,7 +58,7 @@ void vui_full(vui_window *w, int on) {
     SetWindowPos(o->hwnd, HWND_TOP, r->left, r->top, r->right - r->left, r->bottom - r->top,
                  SWP_FRAMECHANGED | SWP_NOACTIVATE);
   } else {
-    SetWindowLongPtrW(o->hwnd, GWL_STYLE, (style & ~(LONG_PTR)WS_POPUP) | WS_OVERLAPPEDWINDOW);
+    SetWindowLongPtrW(o->hwnd, GWL_STYLE, (style & ~(LONG_PTR)WS_POPUP) | o->style);
     if (w->hide) o->before.showCmd = SW_HIDE;
     SetWindowPlacement(o->hwnd, &o->before);
     SetWindowPos(o->hwnd, NULL, 0, 0, 0, 0,

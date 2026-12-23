@@ -11,33 +11,14 @@ static void acknowledge(struct xdg_surface *s, uint32_t serial) { if (serial) xd
 #define wl_pointer_set_cursor(...) ((void)0)
 #define wl_pointer_destroy(it) ((void)(it))
 #define zwp_pointer_constraints_v1_lock_pointer(...) NULL
+// What a window says of its parts.
+static char parts_said[256];
+#define SAY(...) snprintf(parts_said + strlen(parts_said), sizeof parts_said - strlen(parts_said), __VA_ARGS__)
+#define wl_region_add(region, x, y, wide, high) (SAY("%d,%d %dx%d; ", x, y, wide, high), (wl_region_add)(region, x, y, wide, high))
+#define wl_surface_set_input_region(s, region) (SAY((region) ? "these" : "all"), (wl_surface_set_input_region)(s, region))
 #include "../../native/linux/wayland.c"
 
-#include <sys/stat.h>
-
-#include "server.h"
-
-static char folder[] = "/tmp/velvet-weston-XXXXXX";
-static void clean(void) {
-  end_server();
-  char all[64];
-  static const char *const files[] = {"velvet-test", "velvet-test.lock"};
-  for (int i = 0; i < 2; i++) snprintf(all, sizeof all, "%s/%s", folder, files[i]), unlink(all);
-  rmdir(folder);
-}
-static void start_weston(void) {
-  if (!mkdtemp(folder)) exit(1);
-  atexit(clean);
-  setenv("XDG_RUNTIME_DIR", folder, 1);
-  setenv("WAYLAND_DISPLAY", "velvet-test", 1);
-  start_server((char *[]){"weston", "--backend=headless", "--socket=velvet-test", "--idle-time=0", "--no-config", NULL}, -1);
-  // It is there once somebody can connect.
-  double until = vui_now() + 10;
-  if (!vui_load_wayland()) puts("no libwayland-client"), exit(1);
-  for (struct wl_display *d; !(d = wl_display_connect(NULL)); usleep(5000)) {
-    if (vui_now() > until || waitpid(server, NULL, WNOHANG)) puts("Weston didn't start"), exit(1);
-  }
-}
+#include "weston.h"
 
 // What the program does in its next turn.
 static vui_window *closes;
@@ -117,6 +98,20 @@ int main(void) {
   for (int i = 1; i + 2 < 6000; i += 2) memcpy(title_of_it + i, "\xc3\xa9", 3);
   vui_window_set_title(w, title_of_it);
   HOLDS(wl_display_roundtrip(display) >= 0);
+
+  // The parts that take the pointer, by their edges in whole points.
+  vui_window *clear = vui_window_open("clear", 0, 0, 200, 100, 2, VUI_WINDOW_CLEAR);
+  HOLDS(vui_window_flags(clear) == VUI_WINDOW_CLEAR && !vui_window_flags(w));
+  vui_window_set_visible(clear, 1);
+  vui_window_set_solid(clear, (double[]){0, 0, 10.4, 20, 10.4, 0, 10.4, 20}, 2);
+  HOLDS(!strcmp(parts_said, "0,0 10x20; 10,0 11x20; these"));
+  parts_said[0] = 0;
+  vui_window_set_solid(clear, NULL, 0);
+  HOLDS(!strcmp(parts_said, "these"));
+  parts_said[0] = 0;
+  vui_window_set_solid(clear, NULL, -1);
+  HOLDS(!strcmp(parts_said, "all") && wl_display_roundtrip(display) >= 0);
+  vui_window_close(clear);
 
   // The app ends in a turn that telling of an event ran: the loop waits for nothing more.
   double began = vui_now();

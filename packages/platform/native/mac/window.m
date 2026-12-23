@@ -320,6 +320,9 @@ static int32_t phase_of(NSEvent *e) {
 - (void)windowDidFailToExitFullScreen:(NSWindow *)window { vui_full_screen_ends(w, 1); }
 @end
 
+static int32_t windows; // there are now
+int32_t vui_test_windows(void) { return windows; }
+
 vui_window *vui_window_open(const char *title, double x, double y, double width, double height,
                             int32_t title_bar, int32_t flags) {
   @autoreleasepool {
@@ -386,6 +389,7 @@ vui_window *vui_window_open(const char *title, double x, double y, double width,
     w->y = vui_window_y(w);
     // From here on: its first place is no move.
     window.delegate = delegate;
+    windows++;
     return w;
   }
 }
@@ -405,6 +409,7 @@ void vui_window_close(vui_window *w) {
     [w->window release];
     free(w->solid);
     free(w);
+    windows--;
   }
 }
 

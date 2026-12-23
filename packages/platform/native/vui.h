@@ -71,8 +71,8 @@ enum {
   VUI_DROP = 30
 };
 // OVER: they are over the window, or were moved there. Then LEAVE: they are over it no longer; or FILES: they were let go
-// here, and `text` is their paths, each followed by \n, in the order given. One with a \n in it is left out; when none is
-// left it is a LEAVE. The files stay whose they were: they are to be read, not moved.
+// here, and `text` is their paths, each followed by \n, in the order given. One with a \n in it, or that isn't UTF-8,
+// is left out; when none is left it is a LEAVE. The files stay whose they were: they are to be read, not moved.
 enum { VUI_DROP_OVER = 1, VUI_DROP_LEAVE = 2, VUI_DROP_FILES = 3 };
 // Every BEGIN is followed by one END, or by one CANCEL: the system took the finger, or the window lost the user's input
 // (it was hidden or minimised, or a menu opened), and what the finger began is to be undone. None begins while a menu is
@@ -309,6 +309,8 @@ void vui_test_pad_set(int32_t pad, int32_t which, double value);
 void vui_test_pad_leave(int32_t pad);
 void vui_test_close(vui_window *w);
 void vui_test_quit(void);
+// Tests: how many windows there are, opened and not yet destroyed.
+int32_t vui_test_windows(void);
 // Tests: as if the user had asked for less motion (1), or not (0), or as it really is (-1).
 void vui_test_less_motion(int32_t on);
 // Tests: the same for dark colours; and a colour for `vui_accent` (-1: none, -2: as it really is).

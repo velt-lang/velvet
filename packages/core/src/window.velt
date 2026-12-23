@@ -44,13 +44,38 @@ export async function run(options: RunOptions, app: Render): Promise<void> {
       host.ghostsForTest();
     }
     const win = host.openWindow({ title, width, height });
-    const surface = new Surface(win.surfaceHandle);
-    const renderer = new Renderer();
+    // Also when something in the app threw: it may go on without this window, or open another.
     try {
-      const stage = new Stage(win.width, win.height, win.scale, show);
+      const surface = new Surface(win.surfaceHandle);
+      try {
+        await live(host, win, surface, options, show);
+      } finally {
+        surface.dispose();
+      }
+    } finally {
+      win.close();
+    }
+  });
+}
+
+/** `app` in its window, until that is closed. */
+async function live(
+  host: App,
+  win: Window,
+  surface: Surface,
+  options: RunOptions,
+  app: Render,
+): Promise<void> {
+  const renderer = new Renderer();
+  try {
+    // This stays before the stage is made. Making it runs the app's setups, and one may send a spring off: it must know
+    // by then that the user wants less motion. No test would notice the other order: the platform forgets what a test
+    // says the user wants when an app begins, and this is the first moment after that.
+    motions.less(host.lessMotion);
+    const stage = new Stage(win.width, win.height, win.scale, app);
+    try {
       // Frames and input say when they are by this one.
       stage.clock = now;
-      motions.calm = host.lessMotion;
       stage.clipboard = {
         set: (text) => {
           host.clipboard.setText(text);
@@ -73,36 +98,31 @@ export async function run(options: RunOptions, app: Render): Promise<void> {
       });
       const ready = options.onReady?.(win, stage);
       try {
-        try {
-          await events(win, stage, late, (at) => {
-            try {
-              draw(win, surface, stage, renderer, options.background ?? WHITE, at);
-            } catch (e) {
-              if (!(e instanceof DeviceLostError)) {
-                throw e;
-              }
-              // The renderer and the scene make theirs again by themselves. No new GPU ends the app.
-              reopenGpu();
-              elements.dirty = true;
-              ask(win);
+        await events(win, stage, late, (at) => {
+          try {
+            draw(win, surface, stage, renderer, options.background ?? WHITE, at);
+          } catch (e) {
+            if (!(e instanceof DeviceLostError)) {
+              throw e;
             }
-          });
-        } finally {
-          host.onTurn(null);
-          inTurns(false);
-          onSchedule(null);
-        }
-        await ready;
+            // The renderer and the scene make theirs again by themselves. No new GPU ends the app.
+            reopenGpu();
+            elements.dirty = true;
+            ask(win);
+          }
+        });
       } finally {
-        stage.dispose();
+        host.onTurn(null);
+        inTurns(false);
+        onSchedule(null);
       }
+      await ready;
     } finally {
-      // Also when something in the app threw: it may go on without this window, or open another.
-      renderer.dispose();
-      surface.dispose();
-      win.close();
+      stage.dispose();
     }
-  });
+  } finally {
+    renderer.dispose();
+  }
 }
 
 function ask(win: Window): void {
@@ -145,6 +165,7 @@ function draw(
   stage.frame(at);
   const was = meter.enter(Part.Wait);
   const target = surface.acquire();
+  motions.shown(target !== null);
   meter.to(target === null ? was : Part.HandOver);
   if (target === null) {
     // Hidden or covered: the next change, or the window's focus, asks again.

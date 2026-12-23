@@ -1,6 +1,8 @@
 # Velvet
 
-Smooth native interfaces and 3D games, written in TSX and compiled by [Velt](https://github.com/velt-lang/velt).
+Native apps and 3D games for **macOS, Windows and Linux** from one source, written in TSX and compiled by
+[Velt](https://github.com/velt-lang/velt). No browser and no web view inside: Velvet lays out, draws and plays everything itself, on
+the GPU.
 
 ![Lamplight, a small game made with Velvet](docs/images/lamplight.png)
 
@@ -35,43 +37,76 @@ async function main() {
 ```
 
 - **One language.** Layout, text, drawing, 3D, physics and sound are written in Velt, with C and Objective-C only where they
-  meet the system and the GPU.
+  meet the system and the GPU, and in the sound's real-time thread.
+- **Three systems, one code.** An app never asks which system it is on. Windows, input methods, fonts, the clipboard, gamepads and
+  sound are each system's own, kept apart in `native/<os>` folders.
+- **Everything on the GPU:** Metal, Direct3D 12 and Vulkan, through [wgpu](https://github.com/gfx-rs/wgpu-native).
+- **Interfaces and games together.** Lists, text fields and menus stand beside 3D scenes, physics, sound and gamepads, in the same
+  language.
 - **Components as in [SignalX](https://github.com/signalxjs/core):** setup runs once and returns the render function; signals say
   what changed.
-- **Everything on the GPU:** Metal today, Direct3D 12 and Vulkan next, through [wgpu](https://github.com/gfx-rs/wgpu-native).
+
+## Three systems
+
+| | macOS | Windows | Linux |
+|---|---|---|---|
+| Runs on | Apple chips | Windows 11, x64 | x64, Wayland and X11 |
+| Graphics | Metal | Direct3D 12 | Vulkan |
+| Text | Core Text | DirectWrite, ICU | HarfBuzz, FreeType, fontconfig, ICU |
+| Sound | Core Audio | WASAPI | PipeWire or ALSA |
+| The same tests run there | yes | yes | yes |
+| Not there yet | | hyphenation; the first picture of a 3D app takes some seconds | real graphics cards beyond the two that it was tried on, one from NVIDIA and one from Intel |
 
 ## State
 
-Early, and moving fast: names change without notice, and nothing is released yet. It runs on **macOS with an Apple chip**.
-**Linux** runs on Vulkan, in windows of Wayland and X11, with input methods, gamepads, PNG pictures and sound; text comes next.
-**Windows** has begun. The code for each system is kept apart in `native/<os>` folders.
+Early, and moving fast: names change without notice, and nothing is released yet.
 
 | Part | Package | State |
 |---|---|---|
 | Components, signals, lists, slots, errors, async | `core`, `reactive` | works |
-| Styles, looks by state, focus, keys, pointer | `core` | works |
+| Styles, themes, looks by state, focus, keys, pointer, touch | `core` | works |
 | Scrolling, lists of any length | `core` | works |
-| Layout (flexbox), text, 2D drawing | `layout`, `text`, `scene` | works |
-| 3D: lamps, shadows, fog, bloom, glTF | `scene3d` | works |
-| Input for games, gamepads, sound | `game`, `sound` | works |
-| Physics: boxes, balls, joints, a character that walks and jumps | `physics` | works |
-| *Lamplight*, a small game (the picture above) | `apps/game` | to be played |
+| Text fields, menus, dialogs, popovers, tooltips | `core` | works |
 | Transforms, blur and glass, springs and transitions | `core`, `scene` | works |
-| Menus and dialogs, text input, 3D as elements in TSX | | on their way |
-| Component kit, showcase, accessibility, developer tools | | planned |
+| Layout (flexbox), text, 2D drawing, PNG and JPEG pictures | `layout`, `text`, `scene`, `media` | works |
+| 3D: lamps, shadows, fog, bloom, sky, glTF with animation | `scene3d` | works |
+| Physics: bodies, joints, characters, cars, landscapes | `physics` | works |
+| Games: actions for keys, mouse and gamepads, cameras, a steady loop | `game` | works |
+| Sound: mixer, places in 3D, long files streamed, spectrum | `sound` | works |
+| Work of your own on the GPU, in Velt; the same function runs on the processor too | `gpu` | works |
+| What a frame costs, shown over the app | `devtools` | works |
+| See-through windows, files dropped on a window | `platform` | works; not in TSX yet |
+| *Lamplight*, a small game (the picture above) | `apps/game` | to be played |
+| 3D as elements in TSX | | on its way |
+| Shaders of your own on 3D things, particles | | on their way |
+| Component kit, showcase, screen readers | | planned |
 
 Speed is measured, not hoped for: `apps/bench` has the pages and `docs/epics` the goals. Best so far, on an Apple M4 that was busy
 with other work: a frame of scrolling through 100,000 rows of unknown height takes 0.17 ms of CPU (median).
 
 ## Building
 
-Velvet needs a build of Velt newer than its last release (0.6.0), at commit `3187572aa8`:
+Velvet needs a build of Velt newer than its last release (0.6.0), at commit `3187572aa8`, and an installed `velt` to link it with:
 
 ```sh
 git clone https://github.com/velt-lang/velt && cd velt && git checkout 3187572aa8
+
+# macOS and Linux
 scripts/package.sh --no-bundled-linker --no-archive
-velt toolchain link velvet "$PWD/dist/velt-0.6.0-aarch64-apple-darwin"
+velt toolchain link velvet "$PWD/dist/<the folder it made>"
+
+# Windows, in Git Bash
+pwsh -NoProfile -File scripts/package.ps1 -NoBundledLinker -NoArchive
+velt toolchain link velvet "$(cygpath -m "$PWD")/dist/velt-0.6.0-x86_64-pc-windows-msvc"
 ```
+
+The folder is `velt-0.6.0-aarch64-apple-darwin` on macOS and `velt-0.6.0-x86_64-unknown-linux-gnu` on Linux.
+
+Building Velt takes Rust (rustup) and:
+
+- **Windows:** Visual Studio's Build Tools with "Desktop development with C++", PowerShell 7, and Git for Windows.
+- **Linux:** clang 16 or newer. On Ubuntu 24.04: `build-essential clang lld git curl perl unzip`. Velvet itself needs no `-dev`
+  packages: the libraries of the desktop are opened when an app starts. To run it, there must be a Vulkan driver.
 
 Then, in this repository:
 
