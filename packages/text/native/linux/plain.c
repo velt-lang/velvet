@@ -2,6 +2,7 @@
 // character is half as wide as the font is large and draws nothing; lines break at spaces, and inside a word
 // that is too wide. No other scripts, fallback fonts, hyphens or "…".
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 
 #include "../common.h"
@@ -97,7 +98,7 @@ vtext_layout *vtext_layout_new(const char *text, int64_t bytes, const vtext_run 
       line->glyphs++;
       x += l.advance[i];
     }
-    again = options.last_line && next == l.length && next > end && next > from;
+    again = options.last_line && out->info.lines != options.max_lines && next == l.length && next > end && next > from;
     from = next;
   } while (from < l.length || again);
   letters_free(&l);
@@ -156,6 +157,9 @@ void vtext_breaks(const char *text, int64_t bytes, uint8_t *into) {
 
 vtext_image vtext_raster(int32_t font, int32_t glyph, double scale, int32_t quarter) {
   (void)font; (void)glyph; (void)scale; (void)quarter;
+  static bool said;
+  if (!said) fputs("velvet: text isn't drawn on Linux yet\n", stderr);
+  said = true;
   return (vtext_image){0};
 }
 void vtext_raster_copy(uint8_t *into, int64_t bytes) { (void)into; (void)bytes; }
