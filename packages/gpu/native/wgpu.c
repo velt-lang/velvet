@@ -13,6 +13,7 @@
 #include "wgsl.h"
 
 static vgpu_functions w;
+static int no_gpu; // `w` is none.c's
 
 #define MAX_TARGETS 8
 
@@ -202,6 +203,7 @@ static int32_t start(void) {
 int32_t vgpu_open_none(void) {
   if (device) return 0;
   vgpu_none(&w);
+  no_gpu = 1;
   return start();
 }
 const char *vgpu_calls(void) { return vgpu_none_calls(); }
@@ -889,7 +891,8 @@ void vgpu_bindings_free(vgpu_bindings *b) {
 }
 
 static WGPUSurface surface_of(void *handle) {
-  WGPUSurface s = vgpu_os_surface(&w, instance, handle);
+  // With no GPU any window will do, also one that no window system knows.
+  WGPUSurface s = no_gpu ? w.InstanceCreateSurface(instance, NULL) : vgpu_os_surface(&w, instance, handle);
   if (!s) fail_text("no surface for this window", NULL);
   return s;
 }
