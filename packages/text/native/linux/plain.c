@@ -19,8 +19,10 @@ int32_t vtext_font(const char *family, double size, int32_t weight, int32_t ital
   return font_count++;
 }
 
+static double size_of(int32_t font) { return font >= 0 && font < font_count ? sizes[font] : 14; }
+
 vtext_metrics vtext_font_metrics(int32_t font) {
-  double s = sizes[font];
+  double s = size_of(font);
   return (vtext_metrics){.ascent = s * 0.95, .descent = s * 0.25, .underline = s * 0.1, .strike = s * 0.25,
                          .thickness = fmax(1, s / 15), .space = s / 2};
 }
@@ -50,7 +52,7 @@ static letters letters_of(const char *text, int64_t bytes, const vtext_run *runs
     for (int32_t end = i + runs[r].length; i < end && i < l.length; i++) {
       l.font[i] = runs[r].font;
       bool none = low(l.u[i]) || vtext_is_control(l.u[i]) || vtext_ends_line(l.u[i]);
-      l.advance[i] = none ? 0 : (float)sizes[runs[r].font] / 2 + runs[r].spacing;
+      l.advance[i] = none ? 0 : (float)size_of(runs[r].font) / 2 + runs[r].spacing;
     }
   }
   return l;
@@ -155,8 +157,8 @@ void vtext_breaks(const char *text, int64_t bytes, uint8_t *into) {
   free(u);
 }
 
-vtext_image vtext_raster(int32_t font, int32_t glyph, double scale, int32_t quarter) {
-  (void)font; (void)glyph; (void)scale; (void)quarter;
+vtext_image vtext_raster(int32_t font, int32_t glyph, double scale, int32_t quarter, int32_t most) {
+  (void)font; (void)glyph; (void)scale; (void)quarter; (void)most;
   static bool said;
   if (!said) fputs("velvet: text isn't drawn on Linux yet\n", stderr);
   said = true;
