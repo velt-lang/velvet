@@ -5,11 +5,12 @@ import { Fog, Geometry, Light, Material, Object3D, rgb, Sky, World } from "velve
 import { Chance } from "./chance";
 import { house } from "./front";
 import { grey, Hue, tint } from "./hues";
-import { Kit, Parts } from "./kit";
+import { Kit, Parts, Piece } from "./kit";
+import { Life } from "./life";
 import { Mould } from "./mould";
 import { Page } from "./page";
-import { person, someone } from "./people";
 import { boxSign, halo, neon } from "./signs";
+import { Drive, Falter, Swing } from "./stir";
 import {
   bridge,
   cables,
@@ -55,26 +56,41 @@ export function layout(seed: i64): Plan {
   };
   houses(parts, seed);
   streets(parts, seed);
-  crowd(parts(), seed);
   sky(parts, seed);
   return { page, parts: all };
 }
 
 export class City {
   readonly world: World = new World();
-  /** What the wet ground shows, for a camera under it: less than `world`, and nothing in it ever changes. */
+  /** What the wet ground shows, for a camera under it: less than `world`, and of what moves only what is near. */
   readonly mirror: World = new World();
   readonly kit: Kit;
   readonly #rain: Object3D[] = [];
+  readonly life: Life;
+  readonly #swings: Swing[] = [];
+  readonly #falters: Falter[] = [];
+  readonly car: Drive;
   lamps: i64 = 0;
+  #lived: f64 = 0.0;
 
-  constructor(seed: i64 = SEED) {
+  constructor(seed: i64 = SEED, people: i64 = 50) {
     const plan = layout(seed);
     this.kit = new Kit(plan.page);
+    let driven: Piece[] = [];
     for (const p of plan.parts) {
-      p.build(this.world, this.mirror, this.kit);
+      const [pieces, moves] = [p.build(this.world, this.mirror, this.kit), p.moves];
+      if (moves !== null && moves.kind === "swings") {
+        this.#swings.push(new Swing(pieces, moves.a, moves.b));
+      } else if (moves !== null && moves.kind === "falters") {
+        this.#falters.push(new Falter(pieces));
+      } else if (moves !== null) {
+        driven = pieces;
+      }
       this.lamps += p.lamps.length as i64;
     }
+    this.car = new Drive(driven);
+    const cooks = plan.parts.flatMap((p) => p.cooks);
+    this.life = new Life(this.world, this.mirror, this.kit, seed, people, cooks);
     air(this.world);
     air(this.mirror);
     this.#drops(seed);
@@ -103,6 +119,22 @@ export class City {
     const material = new Material({ color: rgb(0xb8ccd8), roughness: 0.9, additive: true });
     for (let i = 0; i < 48; i++) {
       this.#rain.push(this.world.add({ geometry, material, castsShadow: false }));
+    }
+  }
+
+  /** Lets all that lives go on until `time`, seen from `eye`: before either world is drawn, so that both show the same. */
+  live(eye: Vec3, time: f64): void {
+    // After a rest nobody has run on.
+    const seconds = Math.min(Math.max(time - this.#lived, 0.0), 0.1);
+    this.#lived = time;
+    const [w, m, car] = [this.world, this.mirror, this.car];
+    this.life.step(seconds, eye, car);
+    car.step(seconds, eye, this.life.people, w, m);
+    for (const s of this.#swings) {
+      s.step(time, w, m);
+    }
+    for (const f of this.#falters) {
+      f.step(time, w, m);
     }
   }
 
@@ -317,6 +349,14 @@ function streets(parts: () => Parts, seed: i64): void {
     stripe(p, x, -CROSS - 2.6, x + 0.5, -CROSS - 0.3, 0.9);
     stripe(p, x, CROSS + 0.3, x + 0.5, CROSS + 2.6, 0.9);
   }
+  // Over the street across, and at the lane's far end.
+  for (let z = -CROSS + 0.35; z < CROSS - 0.5; z += 1.0) {
+    stripe(p, LANE + 0.2, z, LANE + 2.3, z + 0.5, 0.9);
+    stripe(p, -LANE - 2.3, z, -LANE - 0.2, z + 0.5, 0.9);
+  }
+  for (let x = -LANE + 0.35; x < LANE - 0.5; x += 1.0) {
+    stripe(p, x, -79.1, x + 0.5, -76.9, 0.9);
+  }
   for (let z = -10.0; z > -90.0; z -= 5.0) {
     stripe(p, -0.06, z - 2.2, 0.06, z, 0.6);
   }
@@ -343,8 +383,14 @@ function streets(parts: () => Parts, seed: i64): void {
   vent(q, c, vec3(0.9, 0.0, -44.0), Hue.amber, 0.7);
 
   const r = parts();
-  lanterns(r, c, vec3(-WALL, 5.4, -11.0), vec3(WALL, 5.9, -12.5), 9, [0xff6a2a, 0xff8a3a, Hue.red]);
-  lanterns(r, c, vec3(-WALL, 6.1, -17.5), vec3(WALL, 5.6, -16.0), 9, [0xff6a2a, 0xff8a3a, Hue.red]);
+  for (const [a, b] of [
+    [vec3(-WALL, 5.4, -11.0), vec3(WALL, 5.9, -12.5)],
+    [vec3(-WALL, 6.1, -17.5), vec3(WALL, 5.6, -16.0)],
+  ] as [Vec3, Vec3][]) {
+    const swings = parts();
+    swings.moves = { kind: "swings", a, b };
+    lanterns(swings, c, a, b, 9, [0xff6a2a, 0xff8a3a, Hue.red]);
+  }
   cables(r, c, -WALL, WALL, -10.0, 9, 7.0, 13.0);
   cables(r, c, -WALL, WALL, -22.0, 8, 7.0, 17.0);
   cables(r, c, -WALL, WALL, -48.0, 9, 7.0, 16.0);
@@ -355,80 +401,17 @@ function streets(parts: () => Parts, seed: i64): void {
   r.place(vec3(-2.3, 0.0, -27.75));
   boxSign(r, c, 0.0, 6.9, 4.6, 1.15, 0.0, Hue.amber, 1.2);
   // Beside the crossing: the first thing one sees of it.
-  r.place(vec3(WALL, 0.0, -6.0), 0.0);
-  neon(r, c, 0.9, 6.2, 3.4, 0.62, Hue.magenta, Hue.cyan);
+  const loose = parts();
+  loose.moves = { kind: "falters" };
+  loose.place(vec3(WALL, 0.0, -6.0), 0.0);
+  neon(loose, c, 0.9, 6.2, 3.4, 0.62, Hue.magenta, Hue.cyan);
   screen(r, c, vec3(-WALL + 1.3, 12.4, -7.0), Math.PI * 0.5, 7.0, 4.4, Hue.magenta, Hue.amber);
   screen(r, c, vec3(WALL - 0.1, 15.0, -36.5), -Math.PI * 0.5, 12.0, 7.0, Hue.cyan, Hue.magenta);
-}
-
-/** Where cars and stands are, with room for an umbrella around: x from and to, z from and to. */
-const TAKEN: [f64, f64, f64, f64][] = [
-  [0.8, 3.3, -11.3, -6.0],
-  [-3.4, -0.8, -33.7, -28.4],
-  [4.1, 5.6, -29.2, -20.8],
-  [-5.9, -4.1, -20.0, -12.6],
-];
-
-function free(x: f64, z: f64): bool {
-  return !TAKEN.some(([a, b, c, d]) => x > a && x < b && z > c && z < d);
-}
-
-function crowd(p: Parts, seed: i64): void {
-  const c = new Chance(seed + 2);
-  // One who walks away from the eye down the middle, others where the light is.
-  person(p, vec3(0.75, 0.0, -1.2), {
-    yaw: 0.06,
-    umbrella: tint(0x10161e),
-    glow: Hue.magenta,
-    coat: tint(0x2a2c34),
-    step: 0.8,
-    bag: true,
-  });
-  person(p, vec3(-3.75, KERB, -9.4), {
-    yaw: Math.PI * 0.5,
-    umbrella: null,
-    coat: tint(0x2c3a44),
-    step: 0.0,
-    hood: true,
-  });
-  person(p, vec3(-3.75, KERB, -7.7), {
-    yaw: Math.PI * 0.46,
-    umbrella: null,
-    coat: tint(0x4a2c26),
-    step: 0.0,
-    hood: false,
-    tall: 1.66,
-  });
-  person(p, vec3(4.3, KERB, -11.4), {
-    yaw: -0.2,
-    umbrella: tint(0x8a1426),
-    coat: tint(0x1c2026),
-    step: -0.7,
-    tall: 1.68,
-  });
-  person(p, vec3(3.9, KERB, -16.2), {
-    yaw: 2.9,
-    umbrella: tint(0x0f4a50),
-    coat: tint(0x3a3a40),
-    step: 0.6,
-  });
-  for (let i = 0; i < 26; i++) {
-    const left = c.happens(0.5);
-    const z = c.number(-58.0, -13.0);
-    const onRoad = c.happens(0.3);
-    const x = onRoad ? c.number(-2.4, 2.4) : (left ? -1.0 : 1.0) * c.number(LANE + 0.5, WALL - 0.7);
-    const yaw = (c.happens(0.5) ? 0.0 : Math.PI) + c.number(-0.25, 0.25);
-    if (free(x, z)) {
-      someone(p, c, vec3(x, onRoad ? 0.0 : KERB, z), yaw);
-    }
-  }
-  for (let i = 0; i < 10; i++) {
-    const left = c.happens(0.5);
-    const z = (c.happens(0.5) ? 1.0 : -1.0) * c.number(CROSS + 0.6, CORNER - 0.7);
-    const at = vec3((left ? -1.0 : 1.0) * c.number(7.0, 26.0), KERB, z);
-    const yaw = (c.happens(0.5) ? 0.5 : -0.5) * Math.PI + c.number(-0.3, 0.3);
-    someone(p, c, at, yaw);
-  }
+  // It drives by: made in the middle, headlights first along -z.
+  const drives = parts();
+  drives.moves = { kind: "drives" };
+  car(drives, vec3(0.0, 0.0, 0.0), 0.0, tint(0x14303a), Hue.cyan);
+  drives.lamp(vec3(0.0, 0.6, -4.6), Hue.cold, 2.6, 7.0);
 }
 
 function sky(parts: () => Parts, seed: i64): void {
