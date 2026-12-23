@@ -3,6 +3,7 @@
 #import <Metal/Metal.h>
 #import <QuartzCore/QuartzCore.h>
 #include <dlfcn.h>
+#include <time.h>
 
 #include "../gpu.h"
 #include "../os.h"
@@ -30,6 +31,11 @@ WGPUSurface vgpu_os_surface(const vgpu_functions *w, WGPUInstance instance, void
 
 int64_t vgpu_os_memory(void *metal) { return (int64_t)((id<MTLDevice>)metal).currentAllocatedSize; }
 
+// A layer gives no drawable while its window is hidden, which wgpu tells.
+int32_t vgpu_os_visible(void *layer) {
+  (void)layer;
+  return 1;
+}
 int32_t vgpu_os_one_surface(void) { return 0; }
 int32_t vgpu_os_presentable(void *layer, char *why, size_t size) {
   (void)layer, (void)why, (void)size;
@@ -43,3 +49,8 @@ void vgpu_os_configured(void *layer) { ((CAMetalLayer *)layer).allowsNextDrawabl
 
 void *vgpu_test_layer(void) { return [[CAMetalLayer alloc] init]; }
 int32_t vgpu_test_gives_up(void *layer) { return ((CAMetalLayer *)layer).allowsNextDrawableTimeout; }
+
+void vgpu_os_nap(void) {
+  struct timespec t = {0, 100000};
+  nanosleep(&t, NULL);
+}

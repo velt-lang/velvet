@@ -1,19 +1,20 @@
-// sound (internal): `Track`, a long sound that is read while it plays, and `Feed`, which reads it.
+// sound (internal): `Track`, a long sound that is read while it plays (by `Supply`, feed.velt).
 
-import { Ptr } from "velt/ffi";
-import * as c from "./native";
 import { Reader } from "./reader";
-import { PIECE } from "./sound";
-import { least } from "./wave";
 
 /**
  * A long sound in a file, for music and speech: `mixer.play` reads it while it plays, about a second
- * ahead, and takes a few hundred kilobytes whatever its length. WAV, or whatever else the OS can decode.
+ * ahead, and takes a few hundred kilobytes whatever its length. WAV, FLAC and MP3, and whatever else the OS
+ * can decode.
  */
 export class Track {
   readonly path: string;
-  /** As the file says; for some formats a guess. */
+  /**
+   * As the file says; for some formats a guess (then not `exact`), by which nothing is cut off. -1: nobody
+   * knows.
+   */
   readonly duration: f64;
+  readonly exact: bool;
   readonly channels: i32;
   readonly rate: f64;
 
@@ -21,140 +22,10 @@ export class Track {
   constructor(path: string) {
     const r = new Reader(path);
     this.path = path;
-    this.duration = r.frames as f64 / r.rate;
+    this.duration = r.frames < 0 ? -1.0 : r.frames as f64 / r.rate;
+    this.exact = r.exact;
     this.channels = r.channels;
     this.rate = r.rate;
     r.close();
   }
-}
-
-/**
- * What is read: the file, as it was when the track was made; where it is read on from, and between which
- * frames it goes round (`to` 0: it doesn't).
- */
-export type Course = { path: string; channels: i32; rate: f64; at: i64; from: i64; to: i64 };
-
-/** Reads a track into the ring that a voice plays (`stream`), on whichever thread calls `pump`. */
-export class Feed {
-  #course: Course;
-  /** Null once it is given back or handed over. */
-  #stream: Ptr<c.vsnd_stream> | null;
-  #reader: Reader | null = null;
-  #piece: f32[] = [];
-  #ended: bool = false;
-
-  /** `stream` is the feed's own hold of it, given back by `close`. */
-  constructor(course: Course, stream: Ptr<c.vsnd_stream>) {
-    this.#course = course;
-    this.#stream = stream;
-  }
-
-  /** What another feed needs to go on in this one's place. */
-  get course(): Course {
-    return this.#course;
-  }
-
-  /** Fills the ring. False once there is no more to do: all is read, or the voice is over. */
-  pump(): bool {
-    const s = this.#stream;
-    for (;;) {
-      // SAFETY: the feed holds the stream until `close`.
-      const room = s === null ? -1 as i64 : unsafe { c.vsnd_stream_room(s) };
-      if (s === null || room < 0 || this.#ended) {
-        return false;
-      }
-      if (room < PIECE) {
-        return true;
-      }
-      this.#read(s);
-    }
-  }
-
-  #read(s: Ptr<c.vsnd_stream>): void {
-    const at = this.#course;
-    let r = this.#reader;
-    let n: i64 = 0;
-    try {
-      if (r === null) {
-        r = new Reader(at.path);
-        if (r.channels !== at.channels || r.rate !== at.rate) {
-          // The ring is made for the file that was there.
-          r.close();
-          throw new Error(`${at.path}: another file by now`);
-        }
-        this.#reader = r;
-        this.#piece = new Array<f32>(PIECE * (r.channels as i64)).fill(0.0);
-        r.seek(at.at);
-      }
-      // Begun beyond its loop it has none to read, and goes to the loop's beginning.
-      const most = at.to > 0 ? least(PIECE, at.to - at.at) : PIECE;
-      n = most > 0 ? r.read(this.#piece, most) : 0;
-    } catch (e) {
-      // The file went while it played: that ends the track, not the program.
-      n = 0;
-      r = null;
-    }
-    if (n > 0) {
-      // SAFETY: as above; the piece has `n` frames, and the ring room for them.
-      unsafe {
-        c.vsnd_stream_write(s, this.#piece, n);
-      }
-    }
-    let next = at.at + n;
-    if (at.to > 0 && (n === 0 || next >= at.to) && r !== null && next > at.from) {
-      next = at.from;
-      r.seek(next);
-    } else if (n === 0) {
-      this.#ended = true;
-      // SAFETY: as above.
-      unsafe {
-        c.vsnd_stream_end(s);
-      }
-    }
-    this.#course = { ...at, at: next };
-  }
-
-  /** Closes the file, and gives the hold of the stream to the caller; null when there is none any more. */
-  handOver(): Ptr<c.vsnd_stream> | null {
-    this.#reader?.close();
-    this.#reader = null;
-    const s = this.#stream;
-    this.#stream = null;
-    return s;
-  }
-
-  /** Closes the file and lets go of the stream. */
-  close(): void {
-    const s = this.handOver();
-    if (s !== null) {
-      // SAFETY: the feed's own hold, let go once.
-      unsafe {
-        c.vsnd_stream_free(s);
-      }
-    }
-  }
-
-  get closed(): bool {
-    return this.#stream === null;
-  }
-}
-
-/** Feeds a track that the device plays, until it is over. A task of its own: the game may be busy. */
-export async function feedLive(course: Course, stream: Ptr<c.vsnd_stream>): Promise<void> {
-  const feed = new Feed(course, stream);
-  try {
-    while (feed.pump()) {
-      // The ring lasts for a second or more.
-      await quietly(60);
-    }
-  } finally {
-    feed.close();
-  }
-}
-
-/** Waits so many milliseconds, but keeps no program from ending: as far as sound goes, it is done. */
-function quietly(ms: i64): Promise<void> {
-  return new Promise<void>((resolve) => {
-    setTimeout(async () => resolve(), ms).unref();
-  });
 }
