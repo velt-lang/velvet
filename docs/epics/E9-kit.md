@@ -64,8 +64,8 @@ example uses them.
 | Text sizes | new `textXs`, `textSm`, `fontSize`, new `textLg`, `textXl`, `text2xl` | 11, 12, 14, 16, 20, 28 |
 | Time | new `quick` (0.12 s) | Colours under the pointer. What moves is a spring |
 
-Not roles, but worked out: `soft` fills are 12 % of the colour; under the pointer a fill goes 8 % away from what is
-written on it, pressed 16 %, so its text never gets harder to read; disabled is 45 % of all of it.
+Not roles, but worked out: `soft` fills are 10 % of the colour (16 % on a dark ground); under the pointer a fill goes 8 % away from what is
+written on it, pressed 16 %, so its text never gets harder to read; disabled is 45 % of all of it (60 % on a dark ground).
 
 Today's dark theme has white on `accent` with a contrast of 3.7 and on `danger` with 3.9: both get darker fills.
 
