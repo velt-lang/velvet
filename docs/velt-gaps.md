@@ -76,6 +76,17 @@ with it, from 168 to 2,685 lines. With a list in its place all is as before. By 
 keeping the value itself out of `any` and `object` changed nothing. heapcount's `frames.test.velt` hears of it: a warm
 picture takes memory then.
 
+Costly, and decided for the whole program, so a package's own tests may not show it (run heapcount's tests as one
+package, never file by file):
+
+- **A `[f64, f64]` that a function returns is on the heap** in a program that writes to one somewhere, or casts an `any`
+  to a type with one in it, as core does with props (velt #5970). Code that runs in each picture returns a `struct`.
+- The functions made for a `type` have its whole text in their names, up to where macOS' linker gives up ("Assertion
+  failed: (name.size() <= maxLength)", velt #5969). A type that has functions of large types in it is a `struct`.
+- A function taken out of an `any` is called through a converter, 4 to 5 times slower, once an object with a method that
+  throws is given to an `any` (velt #5958). Give such a function the whole loop, not one element.
+- `Map.delete` keeps the key alive until the map tidies itself up (velt #5942): no leak, but it looks like one.
+
 By design, and met with a `Proxy`: an object passed as a narrower or an all-optional type (`{ width: 3.0 }` as
 a `Style`) is a copy, so a program that also writes a field through `any`, or lists an `any`'s keys, is refused
 wherever such a copy is made of an object still in use. That is every program with a constant style, and SignalX

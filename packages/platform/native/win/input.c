@@ -131,6 +131,15 @@ static void button(vui_window *w, int n, int down, LPARAM lp) {
   if (!any && GetCapture() == o->hwnd) ReleaseCapture();
 }
 
+void vui_pointer_gone(vui_window *w) {
+  win_window *o = vui_win_of(w);
+  if (!o->inside) return;
+  TRACKMOUSEEVENT t = {.cbSize = sizeof t, .dwFlags = TME_CANCEL | TME_LEAVE, .hwndTrack = o->hwnd};
+  TrackMouseEvent(&t);
+  o->inside = 0;
+  o->last_x = o->last_y = INT32_MIN;
+  vui_told_pointer_left(w);
+}
 static void moved(vui_window *w, WPARAM wp, LPARAM lp) {
   win_window *o = vui_win_of(w);
   if (!o->inside) {
@@ -151,6 +160,7 @@ static void wheel(vui_window *w, WPARAM wp, LPARAM lp, int across) {
   double steps = GET_WHEEL_DELTA_WPARAM(wp) / (double)WHEEL_DELTA;
   POINT at = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)}; // of the screen
   ScreenToClient(vui_win_of(w)->hwnd, &at);
+  if (vui_hole_at(w, at)) return; // Windows may send it to who has the keyboard
   if (!across && (GET_KEYSTATE_WPARAM(wp) & MK_CONTROL) && !held(VK_CONTROL)) {
     pinched(w, steps, at);
     return;
@@ -258,9 +268,7 @@ int vui_input_message(vui_window *w, UINT m, WPARAM wp, LPARAM lp, LRESULT *resu
       moved(w, wp, lp);
       return 1;
     case WM_MOUSELEAVE:
-      o->inside = 0;
-      o->last_x = o->last_y = INT32_MIN;
-      vui_told_pointer_left(w);
+      vui_pointer_gone(w);
       return 1;
     case WM_MOUSEWHEEL:
     case WM_MOUSEHWHEEL:
@@ -272,6 +280,7 @@ int vui_input_message(vui_window *w, UINT m, WPARAM wp, LPARAM lp, LRESULT *resu
       return 1;
     case WM_CAPTURECHANGED:
       if ((HWND)lp != o->hwnd) buttons_up(w, 0);
+      vui_holes(w);
       return 1;
     case WM_INPUT:
       raw_input(w, lp);

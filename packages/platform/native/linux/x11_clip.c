@@ -23,7 +23,7 @@ static Atom atoms[ATOMS];
 static Time since; // we have it
 // Where a text is put for us: another place each time, as one that was given up may still come.
 enum { PLACES = 4 };
-static Atom places[PLACES], place;
+static Atom places[PLACES];
 
 void vui_x11_clip_start(Display *d, Window root) {
   void *lib = dlopen("libX11.so.6", RTLD_NOW | RTLD_LOCAL);
@@ -73,98 +73,106 @@ static void give(const XSelectionRequestEvent *r) {
 
 // --- Taking it. A long text comes in pieces, each once we took away the one before.
 
-static char *got;
-static size_t length, room;
-static int in_pieces, taking, turn;
-static Time asked_at;
-static void forget(void) {
-  free(got);
-  got = NULL;
-  length = room = 0;
-  taking = in_pieces = 0;
+void vui_x11_haul_stop(struct vui_x11_haul *h) {
+  free(h->got);
+  h->got = NULL;
+  h->length = h->room = 0;
+  h->taking = h->in_pieces = 0;
 }
-static void end(const char *text) {
-  if (taking) vui_told_clipboard(&vui_x11.windows, text);
-  forget();
+static void end(struct vui_x11_haul *h, const char *text) {
+  if (h->taking) h->done(text);
+  vui_x11_haul_stop(h);
 }
 // Reads the property and takes it away. -1: there is none, or too much; else how many bytes it had.
-static long take_piece(void) {
+static long take_piece(struct vui_x11_haul *h) {
   Atom type;
   int format;
   unsigned long n = 0, rest = 0;
   unsigned char *data = NULL;
   long at = 0, all = -1;
   do {
-    if (x_XGetWindowProperty(display, courier, place, at / 4, 1 << 18, False, AnyPropertyType, &type, &format, &n,
+    if (x_XGetWindowProperty(display, h->into, h->place, at / 4, 1 << 18, False, AnyPropertyType, &type, &format, &n,
                              &rest, &data)) return -1;
     if (type == None) return -1;
     // As much again for what isn't there yet.
-    size_t needed = length + 2 * (n + rest) + 1;
-    char *larger = needed > room && length + n + rest <= VUI_PASTE_MOST ? realloc(got, 2 * needed) : got;
-    if (length + n + rest > VUI_PASTE_MOST || !larger) {
+    size_t needed = h->length + 2 * (n + rest) + 1;
+    int too_much = h->length + n + rest > VUI_PASTE_MOST;
+    char *larger = needed > h->room && !too_much ? realloc(h->got, 2 * needed) : h->got;
+    if (too_much || !larger) {
       x_XFree(data);
       return -1;
     }
-    got = larger;
-    if (needed > room) room = 2 * needed;
+    h->got = larger;
+    if (needed > h->room) h->room = 2 * needed;
     if (type == atoms[INCR]) {
-      in_pieces = 1;
+      h->in_pieces = 1;
       n = rest = 0;
     }
     all = at += (long)n;
     if (format == 8 && n) {
       // Latin 1, from a program older than UTF-8, becomes two bytes at most.
       for (unsigned long i = 0; i < n; i++) {
-        if (type == XA_STRING && data[i] >= 0x80) got[length++] = (char)(0xC0 | data[i] >> 6), data[i] &= 0xBF;
-        got[length++] = (char)data[i];
+        if (type == XA_STRING && data[i] >= 0x80) h->got[h->length++] = (char)(0xC0 | data[i] >> 6), data[i] &= 0xBF;
+        h->got[h->length++] = (char)data[i];
       }
     }
     x_XFree(data);
     data = NULL;
   } while (rest);
-  x_XDeleteProperty(display, courier, place);
-  got[length] = 0;
+  x_XDeleteProperty(display, h->into, h->place);
+  h->got[h->length] = 0;
   return all;
 }
+void vui_x11_haul_ask(struct vui_x11_haul *h) {
+  vui_x11_haul_stop(h); // one that nobody finished
+  h->taking = 1;
+  x_XDeleteProperty(display, h->into, h->place);
+  x_XConvertSelection(display, h->selection, h->kind, h->place, h->into, h->at);
+  x_XFlush(display);
+}
+int vui_x11_haul_event(struct vui_x11_haul *h, XEvent *e) {
+  if (e->type == SelectionNotify && e->xselection.selection == h->selection) {
+    if (!h->taking || e->xselection.time != h->at) return 1;
+    if (e->xselection.property == None) {
+      if (e->xselection.target == h->other_kind || !h->other_kind) end(h, NULL);
+      else x_XConvertSelection(display, h->selection, h->other_kind, h->place, h->into, h->at);
+      return 1;
+    }
+    if (take_piece(h) < 0) end(h, NULL);
+    else if (!h->in_pieces) end(h, h->got);
+    return 1;
+  }
+  if (e->type != PropertyNotify || e->xproperty.atom != h->place) return 0;
+  if (!h->in_pieces || e->xproperty.state != PropertyNewValue) return 1;
+  long bytes = take_piece(h);
+  if (bytes < 0) end(h, NULL);
+  if (bytes == 0) end(h, h->got); // an empty piece is the last
+  return 1;
+}
+
+static void pasted(const char *text) { vui_told_clipboard(&vui_x11.windows, text); }
+static struct vui_x11_haul paste = {.done = pasted, .other_kind = XA_STRING};
 void vui_x11_clip_ask(vui_window *w) {
+  static int turn;
   if (vui_clip_answer_mine(w)) return;
   if (!courier || x_XGetSelectionOwner(display, atoms[CLIPBOARD]) == None) {
     vui_told_clipboard(w->on, NULL);
     return;
   }
-  forget(); // one that nobody finished
-  taking = 1;
-  asked_at = now;
-  place = places[turn = (turn + 1) % PLACES];
-  x_XDeleteProperty(display, courier, place);
-  x_XConvertSelection(display, atoms[CLIPBOARD], atoms[UTF8], place, courier, now);
-  x_XFlush(display);
+  paste.into = courier;
+  paste.place = places[turn = (turn + 1) % PLACES];
+  paste.selection = atoms[CLIPBOARD];
+  paste.kind = atoms[UTF8];
+  paste.at = now;
+  vui_x11_haul_ask(&paste);
 }
 
-void vui_x11_clip_over(void) { forget(); }
+void vui_x11_clip_over(void) { vui_x11_haul_stop(&paste); }
 
 int vui_x11_clip_event(XEvent *e) {
   if (!courier || e->xany.window != courier) return 0;
-  switch (e->type) {
-    case SelectionRequest: give(&e->xselectionrequest); break;
-    case SelectionClear: vui_clip_keep(NULL); break;
-    case SelectionNotify:
-      if (!taking || e->xselection.time != asked_at) break;
-      if (e->xselection.property == None) {
-        if (e->xselection.target == XA_STRING) end(NULL);
-        else x_XConvertSelection(display, atoms[CLIPBOARD], XA_STRING, place, courier, asked_at);
-        break;
-      }
-      if (take_piece() < 0) end(NULL);
-      else if (!in_pieces) end(got);
-      break;
-    case PropertyNotify:
-      if (!in_pieces || e->xproperty.atom != place || e->xproperty.state != PropertyNewValue) break;
-      long bytes = take_piece();
-      if (bytes < 0) end(NULL);
-      if (bytes == 0) end(got); // an empty piece is the last
-      break;
-    default: break;
-  }
+  if (e->type == SelectionRequest) give(&e->xselectionrequest);
+  else if (e->type == SelectionClear) vui_clip_keep(NULL);
+  else vui_x11_haul_event(&paste, e);
   return 1;
 }

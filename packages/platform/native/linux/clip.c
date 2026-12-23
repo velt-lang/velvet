@@ -60,47 +60,51 @@ void vui_clip_give(int fd) {
 
 // --- Taking it: the loop waits on the pipe's end.
 
-static int from = -1;
-static char *got;
-static size_t length, room;
-static const vui_system *asker;
-static void stop(void) {
-  if (from >= 0) close(from);
-  from = -1;
-  free(got);
-  got = NULL;
-  length = room = 0;
+void vui_pipe_stop(vui_pipe *p) {
+  if (p->from >= 0) close(p->from);
+  p->from = -1;
+  free(p->got);
+  p->got = NULL;
+  p->length = p->room = 0;
 }
-void vui_clip_take(int fd, const vui_system *on) {
-  stop();
+void vui_pipe_take(vui_pipe *p, int fd) {
+  vui_pipe_stop(p);
   fcntl(fd, F_SETFL, O_NONBLOCK);
-  from = fd;
-  asker = on;
+  p->from = fd;
 }
-int vui_clip_fd(void) { return from; }
-static void end(const char *text) {
-  vui_told_clipboard(asker, text);
-  stop();
+static void end(vui_pipe *p, const char *text) {
+  p->end(text);
+  vui_pipe_stop(p);
 }
 // Not all at once: the loop comes back for the rest, and does other things between.
-void vui_clip_read(void) {
-  for (size_t before = length; length - before < 1 << 20;) {
-    if (length + 65536 > room) {
-      size_t more = 2 * room + 65537;
-      char *larger = realloc(got, more);
-      if (!larger) return end(NULL);
-      got = larger;
-      room = more;
+void vui_pipe_read(vui_pipe *p) {
+  for (size_t before = p->length; p->length - before < 1 << 20;) {
+    if (p->length + 65536 > p->room) {
+      size_t more = 2 * p->room + 65537;
+      char *larger = realloc(p->got, more);
+      if (!larger) return end(p, NULL);
+      p->got = larger;
+      p->room = more;
     }
-    ssize_t n = read(from, got + length, 65536);
+    ssize_t n = read(p->from, p->got + p->length, 65536);
     if (n > 0) {
-      length += (size_t)n;
-      if (length > VUI_PASTE_MOST) return end(NULL);
+      p->length += (size_t)n;
+      if (p->length > VUI_PASTE_MOST) return end(p, NULL);
       continue;
     }
     if (n < 0 && (errno == EAGAIN || errno == EINTR)) return;
-    got[length] = 0;
-    return end(n == 0 ? got : NULL);
+    p->got[p->length] = 0;
+    return end(p, n == 0 ? p->got : NULL);
   }
 }
-void vui_clip_over(void) { stop(); }
+
+static const vui_system *asker;
+static void pasted(const char *text) { vui_told_clipboard(asker, text); }
+static vui_pipe paste = {.from = -1, .end = pasted};
+void vui_clip_take(int fd, const vui_system *on) {
+  vui_pipe_take(&paste, fd);
+  asker = on;
+}
+int vui_clip_fd(void) { return paste.from; }
+void vui_clip_read(void) { vui_pipe_read(&paste); }
+void vui_clip_over(void) { vui_pipe_stop(&paste); }
