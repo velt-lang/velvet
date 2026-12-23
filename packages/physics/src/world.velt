@@ -15,6 +15,9 @@ import { Swift } from "./swift";
 /** Arrived where `moveTo` sent it: it stops unless it is sent on. */
 const ARRIVED: i32 = 16;
 
+/** Either: it is on its way to where `moveTo` sent it, or has just got there. */
+const SENT: i32 = ARRIVED | TARGET;
+
 /** The longest step, in seconds. */
 const LONGEST: f64 = 0.1;
 
@@ -135,8 +138,9 @@ export class World {
   #seams: Seams = new Seams();
   #gravity: Vec3;
   #substeps: i64;
-  /** Bodies the last step moved. */
+  /** Bodies the last step moved, and their stamps: a row may be another's by the time it is asked for. */
   #moved: i32[] = [];
+  #movedStamp: i64[] = [];
   #list: i32[] = [];
   /** The body that joints without a second one hang on. */
   #anchor: i32 = NONE;
@@ -303,7 +307,7 @@ export class World {
 
   /**
    * Gives a collider another shape, at the same place on its body. What it touches with both isn't left and
-   * met again: no events tell of it.
+   * met again, and no events tell of it, when both are of one kind, like two capsules; else they do.
    */
   setShape(collider: Collider, shape: Shape): void {
     const [s, c] = [this.store, collider.index];
@@ -369,7 +373,7 @@ export class World {
   eachMoved(f: (body: Body) => void): void {
     for (let i: i64 = 0; i < (this.#moved.length as i64); i++) {
       const b = this.#moved[i];
-      if (this.store.stamp[b] !== 0) {
+      if (this.store.stamp[b] === this.#movedStamp[i]) {
         f(this.bodyAt(b));
       }
     }
@@ -389,6 +393,12 @@ export class World {
     finite("position", position);
     // What lay on it or against it finds out.
     this.#wakeAround(b);
+    if (s.kind[b] === DYNAMIC) {
+      s.unload(b);
+      for (let e = s.contact[b]; e !== NONE; e = this.contacts.next[e]) {
+        s.unload(s.body[(e & 1) === 0 ? this.contacts.b[e >> 1] : this.contacts.a[e >> 1]]);
+      }
+    }
     s.turn[b] = turn(rotation);
     s.turnBefore[b] = s.turn[b];
     s.place[b] = position + s.turn[b].rotate(s.middle[b]);
@@ -417,7 +427,7 @@ export class World {
 
   /**
    * Sends a kinematic body to a place: it moves there evenly in the next step, pushing and carrying what it
-   * meets, and stops unless it is sent on.
+   * meets, and stops unless it is sent on. Telling it a velocity after this counts instead.
    */
   moveTo(body: Body, position: Vec3, rotation: Quat | null = null): void {
     const [s, b] = [this.store, this.row(body)];
@@ -426,9 +436,11 @@ export class World {
     }
     finite("position", position);
     const q = rotation === null ? s.turn[b] : turn(rotation);
-    s.targetTurn[b] = q;
-    s.target[b] = position + q.rotate(s.middle[b]);
-    const near = s.target[b].distanceTo(s.place[b]) === 0.0 && Math.abs(q.dot(s.turn[b])) >= 1.0;
+    const to = position + q.rotate(s.middle[b]);
+    // But for rounding errors it is there already.
+    const near = to.distanceTo(s.place[b]) <= 1.0e-9 && Math.abs(q.dot(s.turn[b])) >= 1.0 - 1.0e-15;
+    s.targetTurn[b] = near ? s.turn[b] : q;
+    s.target[b] = near ? s.place[b] : to;
     if (near && s.slot[b] === NONE) {
       return;
     }
@@ -450,7 +462,7 @@ export class World {
   setVelocity(body: Body, to: Vec3): void {
     const b = this.row(body);
     finite("velocity", to);
-    this.#set(b, to, this.store.spin[b]);
+    this.#set(b, to, this.#arrived(b) ? ZERO : this.store.spin[b]);
   }
 
   angularVelocity(body: Body): Vec3 {
@@ -460,13 +472,18 @@ export class World {
   setAngularVelocity(body: Body, to: Vec3): void {
     const b = this.row(body);
     finite("angularVelocity", to);
-    this.#set(b, this.store.velocity[b], to);
+    this.#set(b, this.#arrived(b) ? ZERO : this.store.velocity[b], to);
   }
 
   /** Of the point of the body that is at `point` in the world. */
   velocityAt(body: Body, point: Vec3): Vec3 {
     const [s, b] = [this.store, this.row(body)];
     return s.velocity[b] + s.spin[b].cross(point - s.place[b]);
+  }
+
+  /** It has got to where it was sent: the speed it still has is that of its way there. */
+  #arrived(b: i32): bool {
+    return (this.store.flags[b] & ARRIVED) !== 0;
   }
 
   #set(b: i32, velocity: Vec3, spin: Vec3): void {
@@ -482,6 +499,8 @@ export class World {
       return;
     }
     this.contacts.wake(s, b);
+    // From here on it goes on by its speed, not to where it was sent.
+    s.flags[b] = s.flags[b] & ~SENT;
     // No faster than a step lets it be: what it is told may be past all numbers.
     s.velocity[b] = capped(velocity, FASTEST);
     s.spin[b] = capped(spin, FASTEST_SPIN);
@@ -801,9 +820,11 @@ export class World {
       this.#unjoin(j);
     }
     this.#moved.length = 0;
+    this.#movedStamp.length = 0;
     for (let i: i64 = 0; i < (s.awake.length as i64); i++) {
       const b = s.awake[i];
       this.#moved.push(b);
+      this.#movedStamp.push(s.stamp[b]);
       if (s.kind[b] === DYNAMIC) {
         this.#swift.run(s, this.contacts, b);
       } else if ((s.flags[b] & TARGET) !== 0) {
