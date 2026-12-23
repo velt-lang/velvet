@@ -40,6 +40,7 @@ All of it, in order of weight and with what is no gap, is in the tracking issue 
 | `cond ? [] : [...xs]` inside a spread is an array of `never`. | The branches swapped. | velt #5737 |
 | On Linux a debug build loses the system `links` of a C library built from `sources`: the program doesn't start ("undefined symbol"). | `native/linux` opens Wayland's and X11's libraries with `dlopen`, which it wants anyway. | velt #5712 |
 | A task that touches a module's state, a constant list among it, holds one lock for the whole program until its next `await` (Velt's `semantics.md`, "Module state"). Long work on another thread then stops the window's. | Such work touches plain numbers only at a module's top level (media's `png.velt`). | velt #1487 |
+| An object type has its whole text in the name of all that is made for it. An optional field of functions that take such types makes that a million letters, and macOS' linker takes none so long; hello's debug build is mostly names. | The kit's `Looks` is a `struct`, which has only its own name. `Style` can't be one: it has itself in it. | velt #5969 |
 | A package can't ship a prebuilt library. | wgpu is opened with `dlopen`. | velt #2473 |
 
 **Wrong memory in safe code, velt #5596** (a regression, to be fixed before 0.7.0): a closure whose result is a
