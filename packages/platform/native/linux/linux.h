@@ -64,6 +64,10 @@ void vui_wayland_clip_input(uint32_t serial); // of a key or button pressed
 void vui_wayland_clip_set(const char *text);
 void vui_wayland_clip_ask(vui_window *w);
 
+// portal.c: the desktop's settings, as the loop needs them.
+int vui_portal_fd(void);
+void vui_portal_read(void);
+
 // bar.c: the mouse over the title bar that the program drew. 1: the event was the bar's, and the program isn't told.
 int vui_bar_pointer(vui_window *w, double x, double y);
 int vui_bar_button(vui_window *w, int32_t button, int down, double x, double y, int32_t clicks);

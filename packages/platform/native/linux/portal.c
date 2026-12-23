@@ -1,0 +1,157 @@
+// What the user set for all programs, from the desktop's portal (org.freedesktop.portal.Settings) over D-Bus: whether
+// they want less motion. GNOME and KDE each have a name of their own for it, beside the common one that is newer.
+#include <dlfcn.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#include "linux.h"
+
+// libdbus-1's few functions that this needs, by its documentation; opened at run time.
+typedef struct DBusConnection DBusConnection;
+typedef struct DBusMessage DBusMessage;
+typedef struct { void *room[16]; } DBusMessageIter; // the library's has 14 of them or fewer
+#define FUNCTIONS(X) \
+  X(DBusConnection *, dbus_bus_get_private, (int bus, void *error)) \
+  X(void, dbus_connection_set_exit_on_disconnect, (DBusConnection *, uint32_t)) \
+  X(uint32_t, dbus_connection_get_unix_fd, (DBusConnection *, int *fd)) \
+  X(uint32_t, dbus_connection_read_write, (DBusConnection *, int milliseconds)) \
+  X(DBusMessage *, dbus_connection_pop_message, (DBusConnection *)) \
+  X(uint32_t, dbus_connection_send, (DBusConnection *, DBusMessage *, uint32_t *serial)) \
+  X(void, dbus_connection_flush, (DBusConnection *)) \
+  X(void, dbus_connection_close, (DBusConnection *)) \
+  X(void, dbus_connection_unref, (DBusConnection *)) \
+  X(void, dbus_bus_add_match, (DBusConnection *, const char *rule, void *error)) \
+  X(DBusMessage *, dbus_message_new_method_call, (const char *to, const char *path, const char *interface, const char *)) \
+  X(uint32_t, dbus_message_append_args, (DBusMessage *, int type, ...)) \
+  X(int, dbus_message_get_type, (DBusMessage *)) \
+  X(uint32_t, dbus_message_get_reply_serial, (DBusMessage *)) \
+  X(uint32_t, dbus_message_is_signal, (DBusMessage *, const char *interface, const char *name)) \
+  X(uint32_t, dbus_message_iter_init, (DBusMessage *, DBusMessageIter *)) \
+  X(uint32_t, dbus_message_iter_next, (DBusMessageIter *)) \
+  X(int, dbus_message_iter_get_arg_type, (DBusMessageIter *)) \
+  X(void, dbus_message_iter_recurse, (DBusMessageIter *, DBusMessageIter *)) \
+  X(void, dbus_message_iter_get_basic, (DBusMessageIter *, void *)) \
+  X(void, dbus_message_unref, (DBusMessage *))
+#define DEFINE(gives, name, takes) static gives(*x_##name) takes;
+FUNCTIONS(DEFINE)
+enum { RETURN = 2, ERROR = 3, SESSION = 0 }; // kinds of message; the bus
+
+static const char INTERFACE[] = "org.freedesktop.portal.Settings";
+static const struct { const char *space, *key; } wishes[] = {{"org.freedesktop.appearance", "reduced-motion"},
+                                                             {"org.gnome.desktop.interface", "enable-animations"},
+                                                             {"org.kde.kdeglobals.KDE", "AnimationDurationFactor"}};
+enum { WISHES = sizeof wishes / sizeof *wishes };
+static DBusConnection *bus;
+static int looked;
+static uint32_t asked[WISHES]; // the number of the question; 0: it is answered
+static int less[WISHES] = {-1, -1, -1}; // -1: this desktop doesn't say
+
+// A value, out of the variants around it.
+static void learn(int wish, DBusMessageIter *at) {
+  DBusMessageIter in = *at;
+  int type;
+  while ((type = x_dbus_message_iter_get_arg_type(&in)) == 'v') {
+    DBusMessageIter inner;
+    x_dbus_message_iter_recurse(&in, &inner);
+    in = inner;
+  }
+  uint32_t number = 0;
+  const char *text = NULL;
+  if (wish == 0 && type == 'u') {
+    x_dbus_message_iter_get_basic(&in, &number);
+    less[wish] = number == 1;
+  } else if (wish == 1 && type == 'b') {
+    x_dbus_message_iter_get_basic(&in, &number);
+    less[wish] = !number;
+  } else if (wish == 2 && type == 's') {
+    x_dbus_message_iter_get_basic(&in, &text);
+    char *end;
+    double factor = strtod(text, &end);
+    less[wish] = end != text && factor == 0;
+  }
+}
+static void take(DBusMessage *m) {
+  DBusMessageIter at;
+  int type = x_dbus_message_get_type(m), some = (int)x_dbus_message_iter_init(m, &at);
+  for (int i = 0; i < WISHES && (type == RETURN || type == ERROR); i++) {
+    if (!asked[i] || x_dbus_message_get_reply_serial(m) != asked[i]) continue;
+    asked[i] = 0;
+    if (type == RETURN && some) learn(i, &at);
+  }
+  if (!some || !x_dbus_message_is_signal(m, INTERFACE, "SettingChanged")) return;
+  const char *name[2] = {"", ""};
+  for (int i = 0; i < 2; i++) {
+    if (x_dbus_message_iter_get_arg_type(&at) != 's') return;
+    x_dbus_message_iter_get_basic(&at, &name[i]);
+    if (!x_dbus_message_iter_next(&at)) return;
+  }
+  for (int i = 0; i < WISHES; i++) if (!strcmp(name[0], wishes[i].space) && !strcmp(name[1], wishes[i].key)) learn(i, &at);
+}
+static void take_all(int wait) {
+  int there = (int)x_dbus_connection_read_write(bus, wait);
+  for (DBusMessage *m; (m = x_dbus_connection_pop_message(bus));) {
+    take(m);
+    x_dbus_message_unref(m);
+  }
+  if (there) return;
+  // The session's bus ended.
+  x_dbus_connection_close(bus);
+  x_dbus_connection_unref(bus);
+  bus = NULL;
+}
+
+static void ask(void) {
+  looked = 1;
+  // Without an address libdbus would start a bus of its own.
+  const char *address = getenv("DBUS_SESSION_BUS_ADDRESS"), *run = getenv("XDG_RUNTIME_DIR");
+  char socket[256];
+  if (!address || !address[0]) {
+    if (!run || strlen(run) > 200) return;
+    if (access(strcat(strcpy(socket, run), "/bus"), F_OK)) return;
+  }
+  void *lib = dlopen("libdbus-1.so.3", RTLD_NOW | RTLD_LOCAL);
+  int ok = lib != NULL;
+#define FIND(gives, name, takes) ok = ok && (*(void **)&x_##name = dlsym(lib, #name)) != NULL;
+  FUNCTIONS(FIND)
+  bus = ok ? x_dbus_bus_get_private(SESSION, NULL) : NULL;
+  if (!bus) return;
+  x_dbus_connection_set_exit_on_disconnect(bus, 0); // it would end the program with the bus
+  x_dbus_bus_add_match(bus, "type='signal',interface='org.freedesktop.portal.Settings',member='SettingChanged'", NULL);
+  int waits = 0;
+  for (int i = 0; i < WISHES; i++) {
+    DBusMessage *m = x_dbus_message_new_method_call("org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop",
+                                                    INTERFACE, "Read");
+    if (!m) continue;
+    x_dbus_message_append_args(m, 's', &wishes[i].space, 's', &wishes[i].key, 0);
+    x_dbus_connection_send(bus, m, &asked[i]);
+    x_dbus_message_unref(m);
+    waits++;
+  }
+  x_dbus_connection_flush(bus);
+  // A moment for the answers, so that the first window is right already. A portal that must be started first is slower:
+  // then it is a change like any other.
+  double until = vui_now() + 0.1;
+  while (bus && waits && vui_now() < until) {
+    take_all(1 + (int)((until - vui_now()) * 1000));
+    waits = 0;
+    for (int i = 0; i < WISHES; i++) waits += asked[i] != 0;
+  }
+}
+
+int32_t vui_os_less_motion(void) {
+  if (!looked) ask();
+  // The common name knows best where there is one.
+  if (less[0] >= 0) return less[0];
+  return less[1] == 1 || less[2] == 1;
+}
+int vui_portal_fd(void) {
+  int fd = -1;
+  if (bus) x_dbus_connection_get_unix_fd(bus, &fd);
+  return fd;
+}
+void vui_portal_read(void) {
+  take_all(0);
+  vui_told_less_motion();
+}
