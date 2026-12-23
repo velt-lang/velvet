@@ -727,5 +727,5 @@ const linux_system vui_wayland = {
                 .limits = limits, .place = place, .full = full, .drag = drag, .cursor = point, .frame = frame,
                 .lock = lock, .surface = surface, .has_bar = has_bar, .parts = parts,
                 .text = vui_wayland_text, .set_clipboard = vui_wayland_clip_set,
-                .ask_clipboard = vui_wayland_clip_ask},
+                .ask_clipboard = vui_wayland_clip_ask, .clipboard_over = vui_clip_over},
     .start = start, .fd = file, .prepare = prepare, .read = take, .minimise = minimise, .maximise = maximise};

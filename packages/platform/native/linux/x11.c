@@ -351,7 +351,13 @@ static void on_event(XEvent *e) {
 
 static int file(void) { return ConnectionNumber(display); }
 static void prepare(void) {
+  double until = vui_now() + 0.01;
   while (x_XPending(display)) { // sends what waits, too
+    if (vui_now() > until) {
+      // Somebody sends as fast as we read: the loop comes back for the rest, and does other things between.
+      vui_wake(NULL);
+      break;
+    }
     XEvent e;
     x_XNextEvent(display, &e);
     if (!vui_x11_text_takes(&e, window_of(e.xany.window))) on_event(&e);
@@ -546,5 +552,6 @@ const linux_system vui_x11 = {
     .windows = {.open = open, .close = close_window, .show = show, .focus = take_keyboard, .title = title, .size = size,
                 .limits = limits, .place = place, .full = full, .drag = drag, .cursor = cursor, .frame = frame,
                 .lock = lock, .surface = surface, .has_bar = has_bar, .parts = parts,
-                .text = vui_x11_text, .set_clipboard = vui_x11_clip_set, .ask_clipboard = vui_x11_clip_ask},
+                .text = vui_x11_text, .set_clipboard = vui_x11_clip_set, .ask_clipboard = vui_x11_clip_ask,
+                .clipboard_over = vui_x11_clip_over},
     .start = start, .fd = file, .prepare = prepare, .read = take, .minimise = minimise, .maximise = maximise};
