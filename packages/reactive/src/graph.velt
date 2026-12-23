@@ -83,6 +83,7 @@ class Graph {
   nextReader: i32[] = [];
   prevReader: i32[] = [];
   nextSource: i32[] = [];
+  prevSource: i32[] = [];
   /** How often a source ended while something read it. */
   dropped: i64 = 0;
   freeEdges: i32[] = [];
@@ -278,6 +279,7 @@ export function track(id: i32): bool {
     g.nextReader[e] = newest;
     g.prevReader[e] = NONE;
     g.nextSource[e] = NONE;
+    g.prevSource[e] = g.lastSource[reader];
   } else {
     e = g.source.length as i32;
     g.source.push(id);
@@ -285,6 +287,7 @@ export function track(id: i32): bool {
     g.nextReader.push(newest);
     g.prevReader.push(NONE);
     g.nextSource.push(NONE);
+    g.prevSource.push(g.lastSource[reader]);
   }
   if (newest !== NONE) {
     g.prevReader[newest] = e;
@@ -608,18 +611,30 @@ function settleSources(id: i32): void {
 }
 
 function forgetSources(id: i32): void {
-  let e = g.firstSource[id];
-  g.firstSource[id] = NONE;
-  g.lastSource[id] = NONE;
-  while (e !== NONE) {
-    const next = g.nextSource[e];
+  // One at a time: the end of one may end others of them.
+  for (let e = g.firstSource[id]; e !== NONE; e = g.firstSource[id]) {
     const s = g.source[e];
+    unlinkSource(e);
     unlinkReader(e);
     g.freeEdges.push(e);
     if (!g.kept[s] && g.firstReader[s] === NONE) {
       drop(s);
     }
-    e = next;
+  }
+}
+
+/** Out of the list of what its reader reads. */
+function unlinkSource(e: i32): void {
+  const [reader, before, after] = [g.reader[e], g.prevSource[e], g.nextSource[e]];
+  if (before !== NONE) {
+    g.nextSource[before] = after;
+  } else {
+    g.firstSource[reader] = after;
+  }
+  if (after !== NONE) {
+    g.prevSource[after] = before;
+  } else {
+    g.lastSource[reader] = before;
   }
 }
 
@@ -640,14 +655,8 @@ function unlinkReader(e: i32): void {
  * of a cleanup is given back: it waits until everything has ended.
  */
 function disposeOwned(id: i32): Error | null {
-  let broken: Error | null = null;
-  // One at a time: a cleanup may end others of them.
-  for (let child = g.firstOwned[id]; child !== NONE; child = g.firstOwned[id]) {
-    unlinkOwned(child);
-    const failed = free(child);
-    broken = broken ?? failed;
-  }
   const cleanups = g.cleanups[id];
+  let broken = freeOwned(id, cleanups !== null);
   if (cleanups !== null) {
     g.cleanups[id] = null;
     untrack(() => {
@@ -659,8 +668,33 @@ function disposeOwned(id: i32): Error | null {
         }
       }
     });
+    const failed = freeOwned(id, false);
+    broken = broken ?? failed;
   }
   return broken;
+}
+
+/** Ends what `id` owns; with `keeps` not the computed values, which its cleanups may read. */
+function freeOwned(id: i32, keeps: bool): Error | null {
+  let broken: Error | null = null;
+  let kept: i32 = NONE;
+  while (true) {
+    // One at a time: a cleanup may end others of them, or all.
+    if (kept !== NONE && (g.kind[kept] !== COMPUTED || g.owner[kept] !== id)) {
+      kept = NONE;
+    }
+    const child = kept === NONE ? g.firstOwned[id] : g.nextOwned[kept];
+    if (child === NONE) {
+      return broken;
+    }
+    if (keeps && g.kind[child] === COMPUTED) {
+      kept = child;
+    } else {
+      unlinkOwned(child);
+      const failed = free(child);
+      broken = broken ?? failed;
+    }
+  }
 }
 
 function unlinkOwned(id: i32): void {
@@ -720,7 +754,8 @@ function free(id: i32): Error | null {
   let e = g.firstReader[id];
   while (e !== NONE) {
     const next = g.nextReader[e];
-    dropSource(g.reader[e], e);
+    g.dropped += 1;
+    unlinkSource(e);
     g.freeEdges.push(e);
     e = next;
   }
@@ -731,25 +766,6 @@ function free(id: i32): Error | null {
   }
   g.live -= 1;
   return broken;
-}
-
-function dropSource(reader: i32, edge: i32): void {
-  g.dropped += 1;
-  let before: i32 = NONE;
-  for (let e = g.firstSource[reader]; e !== NONE; e = g.nextSource[e]) {
-    if (e === edge) {
-      if (before === NONE) {
-        g.firstSource[reader] = g.nextSource[e];
-      } else {
-        g.nextSource[before] = g.nextSource[e];
-      }
-      if (g.lastSource[reader] === e) {
-        g.lastSource[reader] = before;
-      }
-      return;
-    }
-    before = e;
-  }
 }
 
 /** Runs `fn` with new nodes owned by `id`, and nothing it reads recorded. */
