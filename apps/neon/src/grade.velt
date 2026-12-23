@@ -1,0 +1,129 @@
+// saltlight (internal): `Grade`, the last step of a picture, as a film is graded: darker towards its corners, its
+// shadows a little cooler and its lights a little warmer, its colours parted by a hair at the edges as by a lens,
+// and grain. The engine has no place for a step of one's own, so the city is drawn into a texture first; that may be
+// smaller than the picture, and is enlarged here, which saves the engine's own pass for it.
+
+import {
+  Bindings,
+  Blend,
+  Buffer,
+  BufferUse,
+  Pass,
+  Pipeline,
+  PipelineOptions,
+  Sampler,
+  submit,
+  Texture,
+  TextureUse,
+} from "velvet-gpu";
+
+const SHADER = `
+struct How { much: vec4f }  // seconds, the picture's width and height, how much sharper to make what is enlarged
+@group(0) @binding(0) var<uniform> how: How;
+@group(0) @binding(1) var taken: texture_2d<f32>;
+@group(0) @binding(2) var smoothly: sampler;
+@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+  return vec4f(vec2f(f32((i << 1u) & 2u), f32(i & 2u)) * 2.0 - 1.0, 0.0, 1.0);
+}
+@fragment fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
+  let uv = pos.xy / how.much.yz;
+  let off = uv - 0.5;
+  let r = dot(off, off);
+  let part = off * r * 0.0042;
+  var c = vec3f(textureSampleLevel(taken, smoothly, uv + part, 0.0).r, textureSampleLevel(taken, smoothly, uv, 0.0).g,
+    textureSampleLevel(taken, smoothly, uv - part, 0.0).b);
+  if (how.much.w > 0.0) {
+    let step = 1.0 / vec2f(textureDimensions(taken));
+    let round = textureSampleLevel(taken, smoothly, uv + step * vec2f(0.7, 0.7), 0.0).rgb
+      + textureSampleLevel(taken, smoothly, uv + step * vec2f(-0.7, 0.7), 0.0).rgb
+      + textureSampleLevel(taken, smoothly, uv + step * vec2f(0.7, -0.7), 0.0).rgb
+      + textureSampleLevel(taken, smoothly, uv - step * vec2f(0.7, 0.7), 0.0).rgb;
+    c = max(c + clamp((c - round * 0.25) * how.much.w, vec3f(-0.08), vec3f(0.08)), vec3f(0.0));
+  }
+  let light = dot(c, vec3f(0.25, 0.6, 0.15));
+  // Black is never quite black where there is air.
+  c = c * mix(vec3f(0.93, 1.0, 1.07), vec3f(1.04, 1.0, 0.95), light) + vec3f(0.006, 0.011, 0.017) * (1.0 - light);
+  c *= 1.0 - 0.95 * r * r - 0.28 * r;
+  let grain = fract(sin(dot(floor(pos.xy), vec2f(12.9898, 78.233)) + how.much.x) * 43758.547) - 0.5;
+  c += grain * 0.022 * (1.0 - 0.6 * light);
+  return vec4f(clamp(c, vec3f(0.0), vec3f(1.0)), 1.0);
+}`;
+
+function optionsFor(format: i32): PipelineOptions {
+  return { format, blend: Blend.None, name: "saltlight/grade" };
+}
+
+export class Grade {
+  readonly #numbers: Buffer = new Buffer(16, BufferUse.Uniform);
+  readonly #data: f32[] = [0.0, 0.0, 0.0, 0.0];
+  readonly #smoothly: Sampler = new Sampler();
+  #taken: Texture | null = null;
+  #pipeline: Pipeline | null = null;
+  #bindings: Bindings | null = null;
+  #pass: Pass | null = null;
+
+  /** Makes its shader without keeping the thread. */
+  async prepare(format: i32): Promise<void> {
+    const _ = await Pipeline.renderAsync(SHADER, optionsFor(format));
+  }
+
+  /** What to draw into in place of `target`: `scale` times as wide and as high. */
+  taken(target: Texture, scale: f64): Texture {
+    const width = Math.max(Math.round((target.width as f64) * scale), 1.0) as i32;
+    const height = Math.max(Math.round((target.height as f64) * scale), 1.0) as i32;
+    const have = this.#taken;
+    if (
+      have !== null &&
+      have.width === width &&
+      have.height === height &&
+      have.format === target.format
+    ) {
+      return have;
+    }
+    this.#bindings?.dispose();
+    have?.dispose();
+    const { format } = target;
+    const made = Texture.create(width, height, format, TextureUse.Target | TextureUse.Sampled);
+    const p = Pipeline.render(SHADER, optionsFor(format));
+    this.#taken = made;
+    this.#pipeline = p;
+    this.#bindings = p.bind(0, [this.#numbers, made, this.#smoothly]);
+    return made;
+  }
+
+  dispose(): void {
+    this.#bindings?.dispose();
+    this.#taken?.dispose();
+    this.#bindings = null;
+    this.#taken = null;
+    this.#smoothly.dispose();
+    this.#numbers.dispose();
+  }
+
+  /** Puts what was drawn there into `target`. */
+  draw(target: Texture, time: f64): void {
+    const [p, b] = [this.#pipeline, this.#bindings];
+    if (p === null || b === null) {
+      return;
+    }
+    this.#data[0] = (time % 10.0) as f32;
+    this.#data[1] = target.width as f32;
+    this.#data[2] = target.height as f32;
+    this.#data[3] = this.#taken?.width === target.width ? 0.0 : 0.6;
+    this.#numbers.write(this.#data);
+    const options = {
+      name: "saltlight/grade",
+      color: target,
+      clear: { r: 0.0, g: 0.0, b: 0.0, a: 1.0 },
+    };
+    const have = this.#pass;
+    have?.again(options);
+    const pass = have ?? new Pass(options);
+    this.#pass = pass;
+    pass.pipeline(p);
+    pass.bind(0, b);
+    pass.draw(3);
+    pass.end();
+    submit();
+  }
+}
