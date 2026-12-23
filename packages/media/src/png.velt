@@ -1,0 +1,382 @@
+// media (internal): `decodePng`, a PNG's pixels, for the systems whose own decoder isn't used. All kinds of colour, 1
+// to 16 bits, transparency, interlaced or not. It is given files from anywhere: nothing here trusts a number in them.
+
+import { CompressError, InflateDecoder } from "velt/compress";
+import { four } from "./bytes";
+import { Decoded } from "./decoded";
+import { checkSize } from "./size";
+import { damaged } from "./why";
+
+// This runs beside the window's thread for as long as it takes. A task that reads a list, or anything else that isn't a
+// plain number, from a module's top level keeps all other tasks from such things until its next `await`: so there are
+// plain numbers only up here (docs/velt-gaps.md).
+
+/** Names of a file's parts, as numbers: IHDR, PLTE, tRNS, IDAT, IEND. */
+const HEAD: i64 = 0x49484452;
+const PALETTE: i64 = 0x504c5445;
+const CLEAR: i64 = 0x74524e53;
+const PIXELS: i64 = 0x49444154;
+const END: i64 = 0x49454e44;
+
+/** Kinds of colour. */
+const GREY: i64 = 0;
+const RGB: i64 = 2;
+const INDEX: i64 = 3;
+const GREY_ALPHA: i64 = 4;
+const RGBA: i64 = 6;
+
+/** What a file says of itself before its pixels. */
+class Head {
+  width: i64 = 0;
+  height: i64 = 0;
+  bits: i64 = 8;
+  kind: i64 = 0;
+  interlaced: bool = false;
+  /** Red, green, blue and alpha of 256 colours; those that the file doesn't name are black. */
+  colors: u8[] = [];
+  /** The one colour that is transparent, a part each as the file has it; -1: none is. */
+  clear: i64[] = [-1, -1, -1];
+
+  /** The numbers a pixel has. */
+  get parts(): i64 {
+    const n: i64[] = [1, 0, 3, 1, 2, 0, 4];
+    return n[this.kind];
+  }
+}
+
+/** The pixels of a PNG, whose first eight bytes were looked at. Throws "media: …" when it is damaged or too large. */
+export function decodePng(file: readonly u8[]): Decoded {
+  const head = new Head();
+  // Joined first: the decoder copies all it still holds with each part it is fed.
+  const joined: u8[] = [];
+  const n = file.length as i64;
+  let [at, seen, ended]: [i64, i64, bool] = [8, 0, false];
+  while (!ended) {
+    if (at + 12 > n) {
+      throw damaged();
+    }
+    const [long, name] = [four(file, at), four(file, at + 4)];
+    const from = at + 8;
+    if (long > n - from - 4 || (at === 8) !== (name === HEAD)) {
+      throw damaged();
+    }
+    if (name === PIXELS) {
+      if (head.kind === INDEX && head.colors.length === 0) {
+        throw damaged();
+      }
+      // (Their sum isn't looked at: what is packed in them has one of its own.)
+      joined.push(...file.slice(from, from + long));
+      seen += 1;
+    } else if (name === HEAD || name === PALETTE || name === CLEAR) {
+      if (seen > 0 || sum(file, at + 4, from + long) !== four(file, from + long)) {
+        throw damaged();
+      }
+      if (name === HEAD) {
+        readHead(head, file, from, long);
+      } else if (name === PALETTE) {
+        readPalette(head, file, from, long);
+      } else {
+        readClear(head, file, from, long);
+      }
+    } else if (name === END) {
+      ended = true;
+    } else if ((name & 0x20000000) === 0) {
+      // A capital first: without knowing it nobody can show the picture.
+      throw damaged();
+    }
+    at = from + long + 4;
+  }
+  const packed = new InflateDecoder("zlib");
+  packed.feed(joined);
+  packed.finish();
+  try {
+    return { width: head.width, height: head.height, pixels: unpack(head, packed) };
+  } catch (e) {
+    if (e instanceof CompressError) {
+      throw damaged();
+    }
+    throw e;
+  }
+}
+
+function readHead(h: Head, file: readonly u8[], at: i64, long: i64): void {
+  if (long !== 13) {
+    throw damaged();
+  }
+  [h.width, h.height] = [four(file, at), four(file, at + 4)];
+  [h.bits, h.kind] = [file[at + 8] as i64, file[at + 9] as i64];
+  h.interlaced = file[at + 12] === 1;
+  const whole = h.bits === 8 || h.bits === 16;
+  const small = h.bits === 1 || h.bits === 2 || h.bits === 4;
+  const known =
+    h.kind === GREY
+      ? whole || small
+      : h.kind === INDEX
+        ? small || h.bits === 8
+        : whole && (h.kind === RGB || h.kind === GREY_ALPHA || h.kind === RGBA);
+  if (!known || file[at + 10] !== 0 || file[at + 11] !== 0 || file[at + 12] > 1) {
+    throw damaged();
+  }
+  checkSize(h.width, h.height, file.length as i64);
+}
+
+function readPalette(h: Head, file: readonly u8[], at: i64, long: i64): void {
+  // A picture that needs none may have one, as advice.
+  if (h.kind !== INDEX) {
+    return;
+  }
+  if (long % 3 !== 0 || long === 0 || long > 3 * (1 << h.bits) || h.colors.length > 0) {
+    throw damaged();
+  }
+  h.colors = new Array<u8>(1024).fill(0);
+  for (let i: i64 = 0; i < 256; i++) {
+    for (let k: i64 = 0; k < 3; k++) {
+      h.colors[i * 4 + k] = i * 3 < long ? file[at + i * 3 + k] : 0;
+    }
+    h.colors[i * 4 + 3] = 255;
+  }
+}
+
+function readClear(h: Head, file: readonly u8[], at: i64, long: i64): void {
+  if (h.kind === INDEX) {
+    if (h.colors.length === 0 || long > 256) {
+      throw damaged();
+    }
+    for (let i: i64 = 0; i < long; i++) {
+      h.colors[i * 4 + 3] = file[at + i];
+    }
+  } else if (h.kind === GREY || h.kind === RGB) {
+    if (long !== h.parts * 2) {
+      throw damaged();
+    }
+    for (let k: i64 = 0; k < h.parts; k++) {
+      h.clear[k] = (file[at + k * 2] as i64) << 8 | (file[at + k * 2 + 1] as i64);
+    }
+  }
+}
+
+/** The CRC-32 of `file` from `at` to `end`: of short parts only. */
+function sum(file: readonly u8[], at: i64, end: i64): i64 {
+  let c: u32 = 0xffffffff;
+  for (let i = at; i < end; i++) {
+    c = c ^ (file[i] as u32);
+    for (let k = 0; k < 8; k++) {
+      c = (c & 1) !== 0 ? (c >> 1) ^ 0xedb88320 : c >> 1;
+    }
+  }
+  return (c ^ 0xffffffff) as i64;
+}
+
+/** The rows as they come out of the packing, which gives no more than is asked for. */
+class Rows {
+  #packed: InflateDecoder;
+  #piece: u8[] = [];
+  #at: i64 = 0;
+
+  constructor(packed: InflateDecoder) {
+    this.#packed = packed;
+  }
+
+  /** Fills `row` from its place 0 on, and gives the byte before it: the row's filter. */
+  next(row: u8[], long: i64): u8 {
+    const filter = this.#byte();
+    let to: i64 = 0;
+    while (to < long) {
+      if (this.#at === (this.#piece.length as i64)) {
+        this.#more();
+      }
+      const piece = this.#piece;
+      const from = this.#at;
+      const n = Math.min((long - to) as f64, (piece.length as i64 - from) as f64) as i64;
+      for (let i: i64 = 0; i < n; i++) {
+        row[to + i] = piece[from + i];
+      }
+      to += n;
+      this.#at = from + n;
+    }
+    return filter;
+  }
+
+  #byte(): u8 {
+    if (this.#at === (this.#piece.length as i64)) {
+      this.#more();
+    }
+    this.#at += 1;
+    return this.#piece[this.#at - 1];
+  }
+
+  #more(): void {
+    this.#piece = this.#packed.read(65536);
+    this.#at = 0;
+    if (this.#piece.length === 0) {
+      throw damaged();
+    }
+  }
+
+  /** After the last row: reads on to the end, where the sum of all is looked at. More than that is let be. */
+  end(): void {
+    if (this.#at === (this.#piece.length as i64)) {
+      this.#packed.read(1);
+    }
+  }
+}
+
+function unpack(h: Head, packed: InflateDecoder): u8[] {
+  const out = new Array<u8>(h.width * h.height * 4).fill(255);
+  const rows = new Rows(packed);
+  if (!h.interlaced) {
+    picture(h, rows, out, 0, 0, 1, 1);
+  } else {
+    // Seven pictures: where each begins, and how far apart its pixels are.
+    const passes: [i64, i64, i64, i64][] = [
+      [0, 0, 8, 8],
+      [4, 0, 8, 8],
+      [0, 4, 4, 8],
+      [2, 0, 4, 4],
+      [0, 2, 2, 4],
+      [1, 0, 2, 2],
+      [0, 1, 1, 2],
+    ];
+    for (const [x, y, across, down] of passes) {
+      picture(h, rows, out, x, y, across, down);
+    }
+  }
+  rows.end();
+  return out;
+}
+
+/** One picture: the whole, or every `across`-th pixel of every `down`-th row, from `x`, `y` on. */
+function picture(h: Head, rows: Rows, out: u8[], x: i64, y: i64, across: i64, down: i64): void {
+  const width = (h.width - x + across - 1) / across;
+  if (width <= 0) {
+    return;
+  }
+  const long = (width * h.parts * h.bits + 7) / 8;
+  const step = Math.max(1.0, (h.parts * h.bits / 8) as f64) as i64;
+  let [row, above] = [new Array<u8>(long).fill(0), new Array<u8>(long).fill(0)];
+  for (let to = y; to < h.height; to += down) {
+    const filter = rows.next(row, long);
+    unfilter(filter, row, above, long, step);
+    put(h, row, width, out, (to * h.width + x) * 4, across * 4);
+    const free = above;
+    above = row;
+    row = free;
+  }
+}
+
+/** Makes a row's bytes of what they differ by from those `step` before them, and from the row above. */
+function unfilter(filter: u8, row: u8[], above: u8[], long: i64, step: i64): void {
+  if (filter === 0) {
+    return;
+  }
+  if (filter === 1) {
+    for (let i = step; i < long; i++) {
+      row[i] = ((row[i] as i32) + (row[i - step] as i32)) as u8;
+    }
+  } else if (filter === 2) {
+    for (let i: i64 = 0; i < long; i++) {
+      row[i] = ((row[i] as i32) + (above[i] as i32)) as u8;
+    }
+  } else if (filter === 3) {
+    for (let i: i64 = 0; i < long; i++) {
+      const left = i >= step ? row[i - step] as i32 : 0;
+      row[i] = ((row[i] as i32) + ((left + (above[i] as i32)) >> 1)) as u8;
+    }
+  } else if (filter === 4) {
+    for (let i: i64 = 0; i < step && i < long; i++) {
+      row[i] = ((row[i] as i32) + (above[i] as i32)) as u8;
+    }
+    for (let i = step; i < long; i++) {
+      // Paeth's: whichever of the three is nearest to left + up - corner.
+      const left = row[i - step] as i32;
+      const up = above[i] as i32;
+      const corner = above[i - step] as i32;
+      const p = up - corner;
+      const q = left - corner;
+      const s = p + q;
+      const byLeft = p < 0 ? -p : p;
+      const byUp = q < 0 ? -q : q;
+      const byCorner = s < 0 ? -s : s;
+      const near = byLeft <= byUp && byLeft <= byCorner ? left : byUp <= byCorner ? up : corner;
+      row[i] = ((row[i] as i32) + near) as u8;
+    }
+  } else {
+    throw damaged();
+  }
+}
+
+/** Puts a row's pixels into `out`, from `at` on, `step` bytes apart. The alpha there is 255 already. */
+function put(h: Head, row: u8[], width: i64, out: u8[], at: i64, step: i64): void {
+  const wide: i64 = h.bits === 16 ? 2 : 1;
+  const [red, green, blue] = [h.clear[0], h.clear[1], h.clear[2]];
+  let to = at;
+  if (h.kind === RGBA) {
+    for (let i: i64 = 0; i < width * 4 * wide; i += 4 * wide) {
+      out[to] = row[i];
+      out[to + 1] = row[i + wide];
+      out[to + 2] = row[i + 2 * wide];
+      out[to + 3] = row[i + 3 * wide];
+      to += step;
+    }
+  } else if (h.kind === RGB) {
+    for (let i: i64 = 0; i < width * 3 * wide; i += 3 * wide) {
+      out[to] = row[i];
+      out[to + 1] = row[i + wide];
+      out[to + 2] = row[i + 2 * wide];
+      if (
+        red >= 0 &&
+        part(row, i, wide) === red &&
+        part(row, i + wide, wide) === green &&
+        part(row, i + 2 * wide, wide) === blue
+      ) {
+        out[to + 3] = 0;
+      }
+      to += step;
+    }
+  } else if (h.kind === GREY_ALPHA) {
+    for (let i: i64 = 0; i < width * 2 * wide; i += 2 * wide) {
+      grey(out, to, row[i]);
+      out[to + 3] = row[i + wide];
+      to += step;
+    }
+  } else if (h.bits >= 8) {
+    for (let i: i64 = 0; i < width * wide; i += wide) {
+      if (h.kind === INDEX) {
+        color(h, out, to, row[i] as i64);
+      } else {
+        grey(out, to, row[i]);
+        out[to + 3] = part(row, i, wide) === red ? 0 : 255;
+      }
+      to += step;
+    }
+  } else {
+    const most = (1 << h.bits) - 1;
+    for (let x: i64 = 0; x < width; x++) {
+      const bit = x * h.bits;
+      const v = ((row[bit / 8] as i64) >> (8 - h.bits - bit % 8)) & most;
+      if (h.kind === INDEX) {
+        color(h, out, to, v);
+      } else {
+        grey(out, to, (v * 255 / most) as u8);
+        out[to + 3] = v === red ? 0 : 255;
+      }
+      to += step;
+    }
+  }
+}
+
+function part(row: u8[], i: i64, wide: i64): i64 {
+  return wide === 1 ? row[i] as i64 : (row[i] as i64) << 8 | (row[i + 1] as i64);
+}
+
+function grey(out: u8[], at: i64, v: u8): void {
+  out[at] = v;
+  out[at + 1] = v;
+  out[at + 2] = v;
+}
+
+function color(h: Head, out: u8[], at: i64, v: i64): void {
+  for (let k: i64 = 0; k < 4; k++) {
+    out[at + k] = h.colors[v * 4 + k];
+  }
+}
