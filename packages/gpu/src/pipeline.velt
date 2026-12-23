@@ -1,71 +1,219 @@
 // gpu (internal): `Pipeline` and `Bindings`.
 
-import { byteLength, CString, Ptr } from "velt/ffi";
+import { byteLength, CString, Ptr, readCString } from "velt/ffi";
 import * as c from "./native";
 import { Buffer } from "./buffer";
-import { lastError, openGpu } from "./device";
+import { DeviceLostError, failure, gpuGeneration, gpuLost, openGpu } from "./device";
+import { Source } from "./shader";
 import { Sampler, Texture } from "./texture";
-import { Blend, Compare, Cull, Format, PipelineOptions } from "./types";
+import { name } from "./timing";
+import { Blend, Compare, Cull, Format, PipelineOptions, Stencil, StencilOp } from "./types";
 
 /** What a shader's `@binding` is given. */
 export type Resource = Buffer | Texture | Sampler;
 
-function shader(wgsl: string): Ptr<c.vgpu_shader> {
-  openGpu();
-  // SAFETY: the device is open; the length is the string's own.
-  const s = unsafe { c.vgpu_shader_new(wgsl, byteLength(wgsl) as u64) };
-  if (s === null) {
-    throw new Error(`gpu: the shader does not compile: ${lastError()}`);
+/**
+ * A pipeline asked for. `key`: all that makes it what it is. `draw` is null for one that computes, with the
+ * function `vertex`. (Data, not a function that starts the job: with one here Velt no longer lets core's
+ * `run` change its stage in an async function.)
+ */
+type Order = {
+  source: Source;
+  name: string | undefined;
+  key: string;
+  vertex: string;
+  draw: Drawing | null;
+};
+type Drawing = { fragment: string; desc: c.vgpu_pipeline_desc; targets: c.vgpu_target[] };
+
+/** Every pipeline made so far with this device, by its order's key. */
+const pipelines: Map<string, Pipeline> = new Map<string, Pipeline>();
+let device: i32 = 0;
+
+/** The same pipeline, made before. */
+function made(o: Order): Pipeline | null {
+  if (device !== gpuGeneration()) {
+    device = gpuGeneration();
+    pipelines.clear();
   }
-  return s;
+  return gpuLost() ? null : (pipelines.get(o.key) ?? null);
 }
 
-/** A shader (WGSL) and how it draws, or computes. */
+/** What `vgpu_job_run` gives when the shader is what is wrong. */
+const BAD_SHADER: i32 = 1;
+const DEVICE_WENT: i32 = 3;
+
+function face(s: Stencil | undefined): c.vgpu_stencil {
+  return {
+    compare: s?.compare ?? Compare.Always,
+    fail: s?.fail ?? StencilOp.Keep,
+    depth_fail: s?.depthFail ?? StencilOp.Keep,
+    pass: s?.pass ?? StencilOp.Keep,
+  };
+}
+
+function faceKey(f: c.vgpu_stencil): string {
+  return `${f.compare} ${f.fail} ${f.depth_fail} ${f.pass}`;
+}
+
+function renderOrder(wgsl: string, options: PipelineOptions): Order {
+  const source = new Source(wgsl, options.name ?? "shader");
+  const [vertex, fragment] = [options.vertex ?? "vs", options.fragment ?? "fs"];
+  const targets: c.vgpu_target[] = [];
+  for (const t of options.targets ?? []) {
+    const write: i32 = t.write ?? true ? 1 : 0;
+    targets.push({ format: t.format, blend: t.blend ?? Blend.Over, write });
+  }
+  const d: c.vgpu_pipeline_desc = {
+    // Of no meaning beside `targets`: then they must not make it another pipeline either.
+    color_format: targets.length > 0 ? Format.None : (options.format ?? Format.Bgra8),
+    blend: targets.length > 0 ? Blend.None : (options.blend ?? Blend.Over),
+    depth_format: options.depthFormat ?? Format.None,
+    depth_compare: options.depthCompare ?? Compare.Always,
+    depth_write: options.depthWrite ?? false ? 1 : 0,
+    cull: options.cull ?? Cull.None,
+    strip: options.strip ?? false ? 1 : 0,
+    samples: options.samples ?? 1,
+    front: face(options.stencil),
+    back: face(options.stencilBack ?? options.stencil),
+    stencil_read: (options.stencilRead ?? 255) as u32,
+    stencil_write: (options.stencilWrite ?? 255) as u32,
+    depth_bias: options.depthBias ?? 0,
+    depth_bias_slope: (options.depthBiasSlope ?? 0.0) as f32,
+  };
+  const key = [
+    `${vertex} ${fragment}`,
+    `${d.color_format} ${d.blend}`,
+    targets.map((t) => `${t.format} ${t.blend} ${t.write}`).join("+"),
+    `${d.depth_format} ${d.depth_compare} ${d.depth_write} ${d.depth_bias} ${d.depth_bias_slope}`,
+    `${faceKey(d.front)} ${faceKey(d.back)} ${d.stencil_read} ${d.stencil_write}`,
+    `${d.cull} ${d.strip} ${d.samples}`,
+    source.text,
+  ].join("\n");
+  return { source, name: options.name, key, vertex, draw: { fragment, desc: d, targets } };
+}
+
+function computeOrder(wgsl: string, entry: string, name: string): Order {
+  const source = new Source(wgsl, name);
+  return { source, name, key: `compute ${entry}\n${source.text}`, vertex: entry, draw: null };
+}
+
+/** The job that makes it. */
+function begin(o: Order): Ptr<c.vgpu_job> {
+  openGpu();
+  const [text, first, draw] = [o.source.text, new CString(o.vertex), o.draw];
+  const length = byteLength(text) as u64;
+  let job: Ptr<c.vgpu_job> | null = null;
+  name(o.name);
+  if (draw === null) {
+    // SAFETY: the length is the text's own; the job copies everything (so in the other).
+    job = unsafe { c.vgpu_job_compute(text, length, first) };
+  } else {
+    const [fs, targets, count] = [
+      new CString(draw.fragment),
+      draw.targets,
+      draw.targets.length as i32,
+    ];
+    // SAFETY: as above.
+    job = unsafe { c.vgpu_job_render(text, length, first, fs, draw.desc, targets, count) };
+  }
+  if (job === null) {
+    throw failure("no pipeline");
+  }
+  return job;
+}
+
+/** The pipeline of a job that ran and gave `state`. */
+function end(o: Order, job: Ptr<c.vgpu_job>, state: i32): Pipeline {
+  // SAFETY: a job that ran; its text is copied before the job goes.
+  const why = unsafe { readCString(c.vgpu_job_error(job)) };
+  // SAFETY: the same job, not used after this.
+  const p = unsafe { c.vgpu_job_take(job) };
+  if (p === null) {
+    if (state === 0 || state === DEVICE_WENT) {
+      throw new DeviceLostError(`gpu: no pipeline: the device went while it was made: ${why}`);
+    }
+    if (state === BAD_SHADER) {
+      throw o.source.error(why);
+    }
+    throw new Error(`gpu: no pipeline: ${why}`);
+  }
+  // Another may have been made while this one was.
+  const twin = made(o);
+  if (twin !== null) {
+    // SAFETY: made just now, used by nothing.
+    unsafe {
+      c.vgpu_pipeline_free(p);
+    }
+    return twin;
+  }
+  const fresh = new Pipeline(p, o.draw !== null);
+  pipelines.set(o.key, fresh);
+  return fresh;
+}
+
+function make(o: Order): Pipeline {
+  const have = made(o);
+  if (have !== null) {
+    return have;
+  }
+  const job = begin(o);
+  // SAFETY: a job nothing else runs.
+  const state = unsafe { c.vgpu_job_run(job) };
+  return end(o, job, state);
+}
+
+async function makeAside(o: Order): Promise<Pipeline> {
+  const have = made(o);
+  if (have !== null) {
+    return have;
+  }
+  const job = begin(o);
+  // SAFETY: a job nothing else uses until this is done; wgpu's device may be used from any thread.
+  const state = await unsafe { c.vgpu_job_run$aside(job) };
+  return end(o, job, state);
+}
+
+/**
+ * A shader (WGSL) and how it draws, or computes. The same shader with the same options is the same
+ * pipeline, made once: asking again is cheap. They last as long as the program.
+ */
 export class Pipeline {
   #ptr: Ptr<c.vgpu_pipeline>;
+  /** For a `Pass`; else for a `ComputePass`. */
+  readonly draws: bool;
 
-  private constructor(ptr: Ptr<c.vgpu_pipeline>) {
+  /** This package only: `render` and `compute` make them. */
+  constructor(ptr: Ptr<c.vgpu_pipeline>, draws: bool) {
     this.#ptr = ptr;
+    this.draws = draws;
   }
 
   /** Draws with `wgsl`'s vertex and fragment functions (`vs` and `fs` unless named). */
   static render(wgsl: string, options: PipelineOptions = {}): Pipeline {
-    const s = shader(wgsl);
-    const desc: c.vgpu_pipeline_desc = {
-      color_format: options.format ?? Format.Bgra8,
-      blend: options.blend ?? Blend.Over,
-      depth_format: options.depthFormat ?? Format.None,
-      depth_compare: options.depthCompare ?? Compare.Always,
-      depth_write: options.depthWrite ?? false ? 1 : 0,
-      cull: options.cull ?? Cull.None,
-      strip: options.strip ?? false ? 1 : 0,
-      samples: options.samples ?? 1,
-    };
-    const vertex = new CString(options.vertex ?? "vs");
-    const fragment = new CString(options.fragment ?? "fs");
-    // SAFETY: a live shader and NUL-terminated names; the pipeline keeps what it needs of them.
-    const p = unsafe { c.vgpu_pipeline_new(s, vertex, fragment, desc) };
-    return Pipeline.made(s, p);
+    return make(renderOrder(wgsl, options));
   }
 
-  /** Computes with `wgsl`'s function `entry`. */
-  static compute(wgsl: string, entry: string = "main"): Pipeline {
-    const s = shader(wgsl);
-    // SAFETY: as in `render`.
-    const p = unsafe { c.vgpu_compute_new(s, new CString(entry)) };
-    return Pipeline.made(s, p);
+  /**
+   * `render` without keeping the thread while the shader compiles, which can take longer than a frame.
+   * What is wrong with it rejects the promise.
+   */
+  static async renderAsync(wgsl: string, options: PipelineOptions = {}): Promise<Pipeline> {
+    return await makeAside(renderOrder(wgsl, options));
   }
 
-  private static made(s: Ptr<c.vgpu_shader>, p: Ptr<c.vgpu_pipeline> | null): Pipeline {
-    const why = p === null ? lastError() : "";
-    // SAFETY: made above, used by nothing else.
-    unsafe {
-      c.vgpu_shader_free(s);
-    }
-    if (p === null) {
-      throw new Error(`gpu: no pipeline: ${why}`);
-    }
-    return new Pipeline(p);
+  /** Computes with `wgsl`'s function `entry`. `name`: what errors call the shader. */
+  static compute(wgsl: string, entry: string = "main", name: string = "shader"): Pipeline {
+    return make(computeOrder(wgsl, entry, name));
+  }
+
+  /** `compute` without keeping the thread. */
+  static async computeAsync(
+    wgsl: string,
+    entry: string = "main",
+    name: string = "shader",
+  ): Promise<Pipeline> {
+    return await makeAside(computeOrder(wgsl, entry, name));
   }
 
   /** The resources of the shader's `@group(group)`: `resources[i]` is `@binding(i)`. */
@@ -91,7 +239,7 @@ export class Pipeline {
     // SAFETY: a live pipeline and resources, each of the kind it says.
     const b = unsafe { c.vgpu_bindings_new(this.#ptr, group, entries, entries.length as i32) };
     if (b === null) {
-      throw new Error(`gpu: the bindings don't fit the shader: ${lastError()}`);
+      throw failure("the bindings don't fit the shader");
     }
     return new Bindings(b);
   }

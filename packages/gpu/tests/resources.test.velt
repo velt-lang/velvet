@@ -1,0 +1,512 @@
+// gpu: textures of every kind, writing parts, reading back, freeing. Everything is proved by what comes
+// back from the GPU.
+import {
+  Blend,
+  Buffer,
+  BufferUse,
+  ComputePass,
+  errorCount,
+  Format,
+  generateMips,
+  gpuMemory,
+  Pass,
+  Pipeline,
+  Sampler,
+  Shape,
+  submit,
+  Texture,
+  TextureOptions,
+  TextureUse,
+  waitForGpu,
+} from "../src/lib";
+import { describe, expect, it } from "velt/test";
+import {
+  BLACK,
+  checkUndrawn,
+  drawn,
+  drawnAsync,
+  look,
+  near,
+  pixel,
+  pixelOf,
+  solid,
+} from "./helpers";
+
+const RED: u8[] = [255, 0, 0, 255];
+const GREEN: u8[] = [0, 255, 0, 255];
+const BLUE: u8[] = [0, 0, 255, 255];
+const WHITE: u8[] = [255, 255, 255, 255];
+const COPY = TextureUse.Sampled | TextureUse.Read;
+
+/** Half a target: the triangle under its diagonal, white. */
+const TRIANGLE = `
+@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+  return vec4f(f32(i & 1u) * 2.0 - 1.0, f32(i >> 1u) * 2.0 - 1.0, 0.0, 1.0);
+}
+@fragment fn fs() -> @location(0) vec4f { return vec4f(1.0); }`;
+
+describe("textures", () => {
+  drawn("mipmaps: each level is the mean of the one above, and a shader picks between them", () => {
+    const before = errorCount();
+    const t = Texture.make({
+      width: 4,
+      height: 4,
+      format: Format.Rgba8,
+      use: COPY | TextureUse.Target,
+      mips: 0,
+    });
+    expect(t.mips).toBe(3);
+    t.write(0, 0, 2, 2, solid(2, 2, RED));
+    t.write(2, 0, 2, 2, solid(2, 2, GREEN));
+    t.write(0, 2, 2, 2, solid(2, 2, BLUE));
+    t.write(2, 2, 2, 2, solid(2, 2, WHITE));
+    generateMips(t);
+    const second = t.view({ mip: 1 });
+    expect(`${second.width}x${second.height}`).toBe("2x2");
+    expect(pixel(second, 0, 0)).toBe("255,0,0,255");
+    expect(pixel(second, 1, 0)).toBe("0,255,0,255");
+    expect(pixel(second, 0, 1)).toBe("0,0,255,255");
+    expect(pixel(second, 1, 1)).toBe("255,255,255,255");
+    expect(pixel(t.view({ mip: 2 }), 0, 0)).toBe("128,128,128,255");
+    const seen = look(
+      "@group(0) @binding(1) var t: texture_2d<f32>;",
+      "out[0] = vec4f(f32(textureNumLevels(t)), textureLoad(t, vec2u(1, 0), 1).xyz);",
+      [t],
+      4,
+    );
+    expect(near(seen)).toBe("3,0,1,0");
+    expect(errorCount()).toBe(before);
+  });
+
+  drawn("a sampler: mirrored, between levels, and sharp along a slant", () => {
+    const [red, linear] = [Format.R8, false];
+    // Two pixels, 0 and 1.
+    const pair = Texture.create(2, 1, red, COPY);
+    pair.write(0, 0, 2, 1, [0, 255]);
+    const at = (s: Sampler, t: Texture, sample: string): f32[] => look(
+      `@group(0) @binding(1) var t: texture_2d<f32>;
+@group(0) @binding(2) var s: sampler;`,
+      `out[0] = vec4f(${sample});`,
+      [t, s],
+      1,
+    );
+    const beyond = "textureSampleLevel(t, s, vec2f(1.25, 0.5), 0.0).x";
+    expect(near(at(new Sampler({ linear }), pair, beyond))).toBe("1");
+    expect(near(at(new Sampler({ linear, repeat: true }), pair, beyond))).toBe("0");
+    expect(near(at(new Sampler({ linear, mirror: true }), pair, beyond))).toBe("1");
+    const farther = beyond.replace("1.25", "1.75");
+    expect(near(at(new Sampler({ linear, repeat: true }), pair, farther))).toBe("1");
+    expect(near(at(new Sampler({ linear, mirror: true }), pair, farther))).toBe("0");
+
+    // White, and black in every level below the first.
+    const deep = Texture.make({ width: 16, height: 16, format: red, use: COPY, mips: 0 });
+    deep.write(0, 0, 16, 16, new Array<u8>(256).fill(255));
+    for (let mip: i32 = 1; mip < deep.mips; mip++) {
+      const v = deep.view({ mip });
+      v.write(0, 0, v.width, v.height, new Array<u8>((v.width as i64) * (v.width as i64)).fill(0));
+    }
+    const between = "textureSampleLevel(t, s, vec2f(0.5), 0.25).x";
+    expect(near(at(new Sampler(), deep, between))).toBe("1");
+    expect(near(at(new Sampler({ smoothMips: true }), deep, between))).toBe("0.75");
+    // Eight pixels along x for one along y: the first level only if it looks along x more than once.
+    const slant = "textureSampleGrad(t, s, vec2f(0.5), vec2f(0.5, 0.0), vec2f(0.0, 0.0625)).x";
+    expect(near(at(new Sampler({ smoothMips: true }), deep, slant))).toBe("0");
+    const sharp = at(new Sampler({ smoothMips: true, anisotropy: 16 }), deep, slant);
+    expect(sharp[0] > 0.5).toBe(true);
+  });
+
+  drawn("an array: each layer is written, drawn into and sampled alone", () => {
+    const before = errorCount();
+    const t = Texture.make({
+      width: 4,
+      height: 4,
+      format: Format.Rgba8,
+      use: COPY | TextureUse.Target,
+      layers: 3,
+    });
+    t.view({ layer: 0 }).write(0, 0, 4, 4, solid(4, 4, RED));
+    t.view({ layer: 1 }).write(0, 0, 4, 4, solid(4, 4, GREEN));
+    const pass = new Pass({
+      color: t.view({ layer: 2 }),
+      clear: { r: 0.0, g: 0.0, b: 1.0, a: 1.0 },
+    });
+    pass.end();
+    const seen = look(
+      "@group(0) @binding(1) var t: texture_2d_array<f32>;",
+      "for (var i = 0u; i < 3u; i++) { out[i] = textureLoad(t, vec2u(3, 3), i, 0); }",
+      [t],
+      12,
+    );
+    expect(near(seen)).toBe("1,0,0,1,0,1,0,1,0,0,1,1");
+    expect(pixel(t.view({ layer: 1 }), 2, 2)).toBe("0,255,0,255");
+    expect(errorCount()).toBe(before);
+  });
+
+  drawn("a cube: a direction finds its face, also in a cube with levels", () => {
+    const before = errorCount();
+    const t = Texture.make({
+      width: 2,
+      height: 2,
+      format: Format.Rgba8,
+      use: COPY | TextureUse.Target,
+      shape: Shape.Cube,
+      mips: 2,
+    });
+    expect(t.layers).toBe(6);
+    for (let i: i32 = 0; i < 6; i++) {
+      t.view({ layer: i }).write(0, 0, 2, 2, solid(2, 2, [(i * 51) as u8, 0, 0, 255]));
+    }
+    generateMips(t);
+    const seen = look(
+      "@group(0) @binding(1) var t: texture_cube<f32>; @group(0) @binding(2) var s: sampler;",
+      `let to = array(vec3f(1, 0, 0), vec3f(-1, 0, 0), vec3f(0, 1, 0), vec3f(0, -1, 0), vec3f(0, 0, 1), vec3f(0, 0, -1));
+       for (var i = 0; i < 6; i++) { out[i / 2][i % 2] = textureSampleLevel(t, s, to[i], 0.0).r;
+                                     out[i / 2][i % 2 + 2] = textureSampleLevel(t, s, to[i], 1.0).r; }`,
+      [t, new Sampler()],
+      12,
+    );
+    expect(near(seen)).toBe("0,0.2,0,0.2,0.4,0.6,0.4,0.6,0.8,1,0.8,1");
+    expect(errorCount()).toBe(before);
+  });
+
+  drawn("four samples, resolved: an edge is neither inside nor outside", () => {
+    const before = errorCount();
+    const use = TextureUse.Target | TextureUse.Read;
+    const flat = Texture.create(8, 8, Format.Rgba8, use);
+    const smooth = Texture.create(8, 8, Format.Rgba8, use);
+    const many = Texture.create(8, 8, Format.Rgba8, TextureUse.Target, 4);
+    const one = Pipeline.render(TRIANGLE, { format: Format.Rgba8 });
+    const four = Pipeline.render(TRIANGLE, { format: Format.Rgba8, samples: 4 });
+    let pass = new Pass({ color: flat, clear: BLACK });
+    pass.pipeline(one);
+    pass.draw(3);
+    pass.end();
+    pass = new Pass({ color: many, resolve: smooth, clear: BLACK });
+    pass.pipeline(four);
+    pass.draw(3);
+    pass.end();
+    submit();
+    expect(pixel(smooth, 1, 6)).toBe("255,255,255,255");
+    expect(pixel(smooth, 6, 1)).toBe("0,0,0,255");
+    const edge = smooth.read()[(3 * 8 + 3) * 4] as f64;
+    expect(edge > 60.0 && edge < 200.0).toBe(true);
+    const hard = flat.read()[(3 * 8 + 3) * 4] as f64;
+    expect(hard === 0.0 || hard === 255.0).toBe(true);
+    expect(errorCount()).toBe(before);
+  });
+
+  drawnAsync("floats, half and whole, keep what bytes can't", async () => {
+    const before = errorCount();
+    const formats: [i32, i64][] = [
+      [Format.R16f, 1],
+      [Format.Rg16f, 2],
+      [Format.Rgba16f, 4],
+      [Format.R32f, 1],
+      [Format.Rg32f, 2],
+      [Format.Rgba32f, 4],
+    ];
+    for (const [format, channels] of formats) {
+      const t = Texture.create(2, 1, format, COPY | TextureUse.Target);
+      const values: f32[] = [];
+      for (let i: i64 = 0; i < channels * 2; i++) {
+        values.push((i as f32) * 20.25 - 50.0);
+      }
+      t.writeFloats(0, 0, 2, 1, values);
+      expect(near(await t.readFloatsAsync())).toBe(near(values));
+    }
+    // Drawn, too: a colour brighter than white stays so.
+    const t = Texture.create(1, 1, Format.Rgba16f, TextureUse.Target | TextureUse.Read);
+    new Pass({ color: t, clear: { r: 8.0, g: -1.5, b: 0.0, a: 1.0 } }).end();
+    expect(near(await t.readFloatsAsync())).toBe("8,-1.5,0,1");
+    expect(errorCount()).toBe(before);
+  });
+
+  it("what makes no sense is refused with the reason", () => {
+    const t = Texture.create(4, 4, Format.Rgba8, COPY);
+    expect(() => t.view({ mip: 1 })).toThrow("1 levels from 1 of 1");
+    expect(() => t.view({ layer: 3 })).toThrow("1 layers from 3 of 1");
+    expect(() => t.write(2, 2, 4, 4, solid(4, 4, RED))).toThrow("4x4 at 2,2 of 4x4");
+    expect(() => t.writeFloats(0, 0, 1, 1, [1.0])).toThrow("not floats");
+    expect(() => Texture.create(0, 4, Format.Rgba8, COPY)).toThrow("no texture of 0x4");
+    const d = Texture.create(4, 4, Format.Depth24Stencil8, TextureUse.Target | TextureUse.Read);
+    expect(() => d.read()).toThrow("can't be read back");
+  });
+});
+
+describe("buffers", () => {
+  drawnAsync("takes parts of a list, and gives parts back", async () => {
+    const b = new Buffer(32, BufferUse.Storage | BufferUse.Read);
+    b.write([0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0]);
+    const changed: f32[] = [10.0, 11.0, 12.0, 13.0, 14.0, 15.0, 16.0, 17.0];
+    b.writePart(changed, 2, 3);
+    b.writePart(changed, 6, 1, 0);
+    expect(b.read(8).join(",")).toBe("16,1,12,13,14,5,6,7");
+    expect((await b.readAsync(2, 12)).join(",")).toBe("13,14");
+    b.writeU32([7, 4000000000], 8);
+    expect((await b.readU32Async(2, 8)).join(",")).toBe("7,4000000000");
+    b.writeBytes([0, 0, 128, 63], 4);
+    expect((await b.readAsync(1, 4)).join(",")).toBe("1");
+  });
+
+  it("refuses what is outside or not on four bytes", () => {
+    const b = new Buffer(16, BufferUse.Storage | BufferUse.Read);
+    const before = errorCount();
+    expect(() => b.write([1.0, 2.0], 12)).toThrow("8 bytes at 12 of a buffer of 16");
+    expect(() => b.writePart([1.0, 2.0], 1, 2)).toThrow("2 numbers from index 1 of 2");
+    expect(() => b.writePart([1.0, 2.0], -1, 1)).toThrow("index -1");
+    expect(() => b.write([1.0], 2)).toThrow("multiples of 4");
+    expect(() => b.writeBytes([1, 2, 3])).toThrow("multiples of 4");
+    expect(errorCount()).toBe(before);
+    expect(() => new Buffer(16, BufferUse.Storage).read(4)).toThrow("cannot read back");
+  });
+});
+
+/** Work that keeps the GPU for some milliseconds, which ends by writing `value` to `into`. */
+function slow(into: Buffer, value: string): void {
+  const p = Pipeline.compute(`
+@group(0) @binding(0) var<storage, read_write> v: array<f32>;
+@compute @workgroup_size(64) fn main(@builtin(global_invocation_id) id: vec3u) {
+  var x = f32(id.x) * 0.001;
+  for (var i = 0; i < 20000; i++) { x = sin(x) + cos(x * 1.1); }
+  // Never so, which the compiler can't know: without it there is nothing to compute.
+  if (x > 1000.0) { v[1] = x; }
+  if (id.x == 0u) { v[0] = ${value}; }
+}`);
+  const pass = new ComputePass();
+  pass.run(p, [p.bind(0, [into])], 256);
+  pass.end();
+}
+
+describe("reading back without waiting", () => {
+  drawnAsync(
+    "leaves the thread free, and gives the values of the moment it was asked",
+    async () => {
+      const b = new Buffer(16, BufferUse.Storage | BufferUse.Read);
+      slow(b, "1.0");
+      const start = performance.now();
+      const first = b.readAsync(1);
+      const asked = performance.now() - start;
+      b.write([2.0]);
+      const second = b.readAsync(1);
+      let turns = 0;
+      let done = false;
+      const other = (async () => {
+        while (!done) {
+          turns += 1;
+          await sleep(0);
+        }
+      })();
+      const got = await first;
+      const waited = performance.now() - start;
+      done = true;
+      await other;
+      expect(got.join(",")).toBe("1");
+      expect((await second).join(",")).toBe("2");
+      expect(turns > 1).toBe(true);
+      // It returned long before the GPU was done.
+      expect(asked < waited / 2.0).toBe(true);
+    },
+  );
+
+  drawnAsync("many at once, a texture among them", async () => {
+    const t = Texture.create(3, 2, Format.Rgba8, COPY);
+    const reads: Promise<u8[]>[] = [];
+    for (let i: i32 = 0; i < 8; i++) {
+      t.write(0, 0, 3, 2, solid(3, 2, [i as u8, 0, 0, 255]));
+      reads.push(t.readAsync());
+    }
+    const all = await Promise.all(reads);
+    expect(all.map((p) => pixelOf(p, 3, 2, 1)).join(" ")).toBe(
+      "0,0,0,255 1,0,0,255 2,0,0,255 3,0,0,255 4,0,0,255 5,0,0,255 6,0,0,255 7,0,0,255",
+    );
+  });
+
+  drawn("an open pass is an error, not a crash", () => {
+    const t = Texture.create(2, 2, Format.Rgba8, TextureUse.Target | TextureUse.Read);
+    const pass = new Pass({ color: t, clear: BLACK });
+    expect(() => submit()).toThrow("a pass is open");
+    expect(() => t.read()).toThrow("a pass is open");
+    pass.end();
+    expect(pixel(t, 0, 0)).toBe("0,0,0,255");
+  });
+
+  drawn("a pass on a disposed target throws, and the next one draws", () => {
+    const t = Texture.create(2, 2, Format.Rgba8, TextureUse.Target | TextureUse.Read);
+    const gone = Texture.create(2, 2, Format.Rgba8, TextureUse.Target);
+    gone.dispose();
+    expect(() => new Pass({ color: gone })).toThrow("disposed");
+    expect(() => new Pass({ color: t, resolve: gone })).toThrow("disposed");
+    expect(() => new Pass({ color: t, depth: gone })).toThrow("disposed");
+    expect(() => new Pass({ targets: [{ texture: t }, { texture: gone }] })).toThrow("disposed");
+    new Pass({ color: t, clear: BLACK }).end();
+    expect(pixel(t, 0, 0)).toBe("0,0,0,255");
+  });
+
+  drawn("what can't be read says so, and drops nothing that was recorded before", () => {
+    const before = errorCount();
+    const t = Texture.create(2, 2, Format.Rgba8, TextureUse.Target | TextureUse.Read);
+    const deaf = Texture.create(2, 2, Format.Rgba8, TextureUse.Target);
+    const many = Texture.create(2, 2, Format.Rgba8, TextureUse.Target | TextureUse.Read, 4);
+    new Pass({ color: t, clear: { r: 0.0, g: 0.0, b: 1.0, a: 1.0 } }).end();
+    expect(() => new Buffer(16, BufferUse.Storage).read(1)).toThrow("not for BufferUse.Read");
+    expect(() => deaf.read()).toThrow("not for TextureUse.Read");
+    expect(() => many.read()).toThrow("several samples");
+    expect(errorCount()).toBe(before);
+    expect(pixel(t, 0, 0)).toBe("0,0,255,255");
+  });
+
+  drawn("a pass that was never ended costs one error, not every pass after it", () => {
+    const t = Texture.create(2, 2, Format.Rgba8, TextureUse.Target | TextureUse.Read);
+    const gone = new Buffer(4, BufferUse.Index);
+    gone.dispose();
+    // As when drawing throws half way, and the app catches it a frame later.
+    const left = new Pass({ color: t });
+    expect(() => left.indices(gone)).toThrow("disposed");
+    expect(() => new Pass({ color: t })).toThrow("already open");
+    const next = new Pass({ color: t, clear: BLACK });
+    // The late `end` of the one left is not this one's.
+    left.end();
+    expect(() => submit()).toThrow("a pass is open");
+    next.end();
+    expect(pixel(t, 0, 0)).toBe("0,0,0,255");
+    new ComputePass();
+    expect(() => new ComputePass()).toThrow("already open");
+    new ComputePass().end();
+    new Pass({ color: t, clear: { r: 1.0, g: 0.0, b: 0.0, a: 1.0 } }).end();
+    expect(pixel(t, 0, 0)).toBe("255,0,0,255");
+  });
+
+  drawn(
+    "a pass that is not valid is dropped, and what comes after it is drawn",
+    () => {
+      const t = Texture.create(2, 2, Format.Rgba8, TextureUse.Target | TextureUse.Read);
+      const before = errorCount();
+      const pass = new Pass({ color: t, clear: { r: 1.0, g: 1.0, b: 1.0, a: 1.0 } });
+      pass.scissor(0, 0, 50, 50);
+      pass.end();
+      submit();
+      expect(errorCount()).toBe(before + 1);
+      new Pass({ color: t, clear: { r: 0.0, g: 1.0, b: 0.0, a: 1.0 } }).end();
+      submit();
+      expect(pixel(t, 1, 1)).toBe("0,255,0,255");
+    },
+    1,
+  );
+});
+
+describe("freeing", () => {
+  drawnAsync("before and while the GPU uses it, changes nothing it draws", async () => {
+    const before = errorCount();
+    const from = new Buffer(16, BufferUse.Storage);
+    from.write([0.25, 0.5, 0.75, 1.0]);
+    const picture = Texture.create(1, 1, Format.Rgba8, TextureUse.Sampled);
+    picture.write(0, 0, 1, 1, GREEN);
+    const out = new Buffer(32, BufferUse.Storage | BufferUse.Read);
+    const busy = new Buffer(16, BufferUse.Storage);
+    const p = Pipeline.compute(`
+@group(0) @binding(0) var<storage, read> given: array<vec4f>;
+@group(0) @binding(1) var t: texture_2d<f32>;
+@group(0) @binding(2) var<storage, read_write> out: array<vec4f>;
+@compute @workgroup_size(1) fn main() { out[0] = given[0]; out[1] = textureLoad(t, vec2u(0), 0); }`);
+    slow(busy, "0.0");
+    const pass = new ComputePass();
+    const b = p.bind(0, [from, picture, out]);
+    pass.run(p, [b], 1);
+    pass.end();
+    // Recorded, not submitted.
+    from.dispose();
+    b.dispose();
+    const read = out.readAsync(8);
+    // Submitted, and not begun: the slow one is before it.
+    picture.dispose();
+    busy.dispose();
+    expect(near(await read)).toBe("0.25,0.5,0.75,1,0,1,0,1");
+    expect(errorCount()).toBe(before);
+  });
+
+  it("gives the memory back", () => {
+    waitForGpu();
+    const start = gpuMemory();
+    let most: i64 = 0;
+    for (let i = 0; i < 20; i++) {
+      const t = Texture.create(1024, 1024, Format.Rgba8, TextureUse.Target);
+      new Pass({ color: t, clear: BLACK }).end();
+      submit();
+      most = Math.max(most as f64, (gpuMemory() - start) as f64) as i64;
+      t.dispose();
+      waitForGpu();
+    }
+    waitForGpu();
+    expect(most >= 4194304).toBe(true);
+    // All twenty would be 80 MB.
+    expect(most < 40000000).toBe(true);
+    expect(gpuMemory() - start < 8000000).toBe(true);
+  });
+
+  it("gives back buffers, views, writes, and what mipmaps were made with", () => {
+    const { Target, Sampled } = TextureUse;
+    const format = Format.Rgba8;
+    const cube: TextureOptions = {
+      width: 512,
+      height: 512,
+      format,
+      use: Target | Sampled,
+      shape: Shape.Cube,
+    };
+    const all: [string, () => void][] = [
+      ["buffers", () => new Buffer(8388608, BufferUse.Storage).dispose()],
+      [
+        "views",
+        () => {
+          const t = Texture.make(cube);
+          const v = t.view({ layer: 2 });
+          t.dispose();
+          v.dispose();
+        },
+      ],
+      [
+        "mipmaps",
+        () => {
+          const t = Texture.make({ width: 1024, height: 1024, format, use: cube.use, mips: 0 });
+          generateMips(t);
+          submit();
+          t.dispose();
+        },
+      ],
+      [
+        "writes",
+        () => {
+          const b = new Buffer(8388608, BufferUse.Storage);
+          b.write(new Array<f32>(2097152).fill(1.0));
+          b.dispose();
+        },
+      ],
+    ];
+    for (const [name, round] of all) {
+      waitForGpu();
+      const start = gpuMemory();
+      for (let i = 0; i < 16; i++) {
+        round();
+        waitForGpu();
+      }
+      // Each of the sixteen has 5 MB or more.
+      const stays = (gpuMemory() - start) / 1048576;
+      expect(`${name}: ${stays < 20 ? "freed" : `${stays} MB stay`}`).toBe(`${name}: freed`);
+    }
+  });
+
+  drawn("twice is once, and a use after it says so", () => {
+    const t = Texture.create(1, 1, Format.Rgba8, COPY);
+    const v = t.view({});
+    t.dispose();
+    t.dispose();
+    expect(() => t.read()).toThrow("the texture is disposed");
+    v.write(0, 0, 1, 1, BLUE);
+    expect(pixel(v, 0, 0)).toBe("0,0,255,255");
+    const s = new Sampler();
+    s.dispose();
+    s.dispose();
+  });
+});
+
+checkUndrawn();
