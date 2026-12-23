@@ -7,7 +7,7 @@
 | File | What it asks of the graphics card |
 |---|---|
 | `particles.velt` | seven arrays, whole numbers that wrap, a helper that returns early |
-| `wave.velt` | reads two arrays and writes a third, indices with a sign, division and remainder |
+| `wave.velt` | reads two arrays and writes a third, a helper that takes an array and is called with two different ones, indices with a sign, division and remainder |
 | `counting.velt` | `break`, `continue`, `return` out of a loop, a table, whole numbers only |
 | `refused.velt` | nothing: each function in it must be an error, at the line marked `ERROR` |
 
