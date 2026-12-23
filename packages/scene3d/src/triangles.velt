@@ -1,0 +1,202 @@
+// scene3d (internal): `Triangles`, a geometry's triangles as a tree of boxes: a ray looks at few of them.
+
+import { Vec3, vec3 } from "velvet-math";
+
+/** Triangles a box holds before it is parted. */
+const LEAF: i64 = 4;
+
+/**
+ * Each box is parted at the middle one of its triangles, so the tree is as low as it can be whatever they are
+ * like. The first half's box stands right after its parent's.
+ */
+export class Triangles {
+  readonly #p: readonly f32[];
+  readonly #i: readonly u32[];
+  /** The triangles, those of a box side by side. */
+  readonly #order: i32[] = [];
+  /** By box: six numbers, from and to. */
+  readonly #sides: f64[] = [];
+  /** By box: where its triangles begin and how many there are; or its second half's box and 0. */
+  readonly #first: i32[] = [];
+  readonly #count: i32[] = [];
+  readonly #stack: i32[] = [];
+  /** Which one `hit` found. */
+  found: i64 = -1;
+
+  constructor(positions: readonly f32[], indices: readonly u32[]) {
+    this.#p = positions;
+    this.#i = indices;
+    const n = (indices.length as i64) / 3;
+    const middles: f32[] = [];
+    for (let t: i64 = 0; t < n; t++) {
+      this.#order.push(t as i32);
+      const m = (this.#corner(t, 0) + this.#corner(t, 1) + this.#corner(t, 2)) * (1.0 / 3.0);
+      middles.push(m.x as f32, m.y as f32, m.z as f32);
+    }
+    if (n > 0) {
+      this.#part(0, n, middles);
+    }
+  }
+
+  #corner(t: i64, k: i64): Vec3 {
+    const c = (this.#i[t * 3 + k] as i64) * 3;
+    return vec3(this.#p[c] as f64, this.#p[c + 1] as f64, this.#p[c + 2] as f64);
+  }
+
+  #part(from: i64, to: i64, middles: readonly f32[]): void {
+    const box = this.#first.length as i64;
+    let [min, max] = [
+      this.#corner(this.#order[from] as i64, 0),
+      this.#corner(this.#order[from] as i64, 0),
+    ];
+    let [low, high] = [vec3(Infinity, Infinity, Infinity), vec3(-Infinity, -Infinity, -Infinity)];
+    for (let i = from; i < to; i++) {
+      const t = this.#order[i] as i64;
+      for (let k: i64 = 0; k < 3; k++) {
+        const c = this.#corner(t, k);
+        [min, max] = [min.min(c), max.max(c)];
+      }
+      const m = vec3(middles[t * 3] as f64, middles[t * 3 + 1] as f64, middles[t * 3 + 2] as f64);
+      [low, high] = [low.min(m), high.max(m)];
+    }
+    this.#sides.push(min.x, min.y, min.z, max.x, max.y, max.z);
+    const few = to - from <= LEAF;
+    this.#first.push(from as i32);
+    this.#count.push(few ? (to - from) as i32 : 0);
+    if (few) {
+      return;
+    }
+    const wide = high - low;
+    const axis: i64 = wide.x >= wide.y && wide.x >= wide.z ? 0 : wide.y >= wide.z ? 1 : 2;
+    const half = (from + to) / 2;
+    middle(this.#order, from, to - 1, half, middles, axis);
+    this.#part(from, half, middles);
+    this.#first[box] = this.#first.length as i32;
+    this.#part(half, to, middles);
+  }
+
+  /**
+   * How far along `d` from `o` the first triangle is, and which is in `found`: Infinity when there is none before
+   * `far`. Those seen from behind count only when `both`.
+   */
+  hit(o: Vec3, d: Vec3, far: f64, both: bool): f64 {
+    this.found = -1;
+    if (this.#first.length === 0) {
+      return Infinity;
+    }
+    let best = far;
+    const by = vec3(1.0 / d.x, 1.0 / d.y, 1.0 / d.z);
+    const stack = this.#stack;
+    stack.length = 0;
+    stack.push(0);
+    while (stack.length > 0) {
+      const box = (stack.pop() ?? 0) as i64;
+      if (this.#enters(box, o, by, best) === Infinity) {
+        continue;
+      }
+      const [first, count] = [this.#first[box] as i64, this.#count[box] as i64];
+      if (count === 0) {
+        // The nearer half first: what it has may spare the other.
+        const [a, b] = [this.#enters(box + 1, o, by, best), this.#enters(first, o, by, best)];
+        if (b < Infinity && a <= b) {
+          stack.push(first as i32);
+        }
+        if (a < Infinity) {
+          stack.push((box + 1) as i32);
+        }
+        if (b < a) {
+          stack.push(first as i32);
+        }
+        continue;
+      }
+      for (let i = first; i < first + count; i++) {
+        const t = this.#order[i] as i64;
+        const at = meets(o, d, this.#corner(t, 0), this.#corner(t, 1), this.#corner(t, 2), both);
+        if (at < best) {
+          [best, this.found] = [at, t];
+        }
+      }
+    }
+    return this.found < 0 ? Infinity : best;
+  }
+
+  /** Where a ray enters a box; Infinity when it misses it or `most` comes first. `by`: 1 by its direction. */
+  #enters(box: i64, o: Vec3, by: Vec3, most: f64): f64 {
+    const [s, k] = [this.#sides, box * 6];
+    // A ray in the plane of a side gives 0 times Infinity there, which is no number: it is in the box, and
+    // every comparison with it is false.
+    let [near, far] = [0.0, most];
+    const [ax, bx] = [(s[k] - o.x) * by.x, (s[k + 3] - o.x) * by.x];
+    [near, far] = [later(near, ax, bx), sooner(far, ax, bx)];
+    const [ay, ay2] = [(s[k + 1] - o.y) * by.y, (s[k + 4] - o.y) * by.y];
+    [near, far] = [later(near, ay, ay2), sooner(far, ay, ay2)];
+    const [az, bz] = [(s[k + 2] - o.z) * by.z, (s[k + 5] - o.z) * by.z];
+    [near, far] = [later(near, az, bz), sooner(far, az, bz)];
+    // (A little more than what rounding may take from a box as flat as its triangles.)
+    return near <= far * (1.0 + 1e-12) ? near : Infinity;
+  }
+}
+
+/** The later of `near` and where a ray gets between two sides, `a` and `b` in either order. */
+function later(near: f64, a: f64, b: f64): f64 {
+  return a > near && b > near ? (a < b ? a : b) : near;
+}
+
+function sooner(far: f64, a: f64, b: f64): f64 {
+  return a < far && b < far ? (a > b ? a : b) : far;
+}
+
+/** How far along `d` the triangle is, whose front has `a`, `b`, `c` against the clock; Infinity: it isn't met. */
+export function meets(o: Vec3, d: Vec3, a: Vec3, b: Vec3, c: Vec3, both: bool): f64 {
+  // Möller and Trumbore.
+  const [e, f] = [b - a, c - a];
+  const p = d.cross(f);
+  const area = e.dot(p);
+  if (!(both ? area !== 0.0 : area > 0.0)) {
+    return Infinity;
+  }
+  const k = 1.0 / area;
+  const s = o - a;
+  const u = s.dot(p) * k;
+  const q = s.cross(e);
+  const v = d.dot(q) * k;
+  const t = f.dot(q) * k;
+  return u >= 0.0 && v >= 0.0 && u + v <= 1.0 && t >= 0.0 ? t : Infinity;
+}
+
+/** Puts the triangles from `low` to `high` so that those before `at` come first along an axis (Hoare's select). */
+function middle(
+  order: i32[],
+  low: i64,
+  high: i64,
+  at: i64,
+  middles: readonly f32[],
+  axis: i64,
+): void {
+  const key = (i: i64): f32 => middles[(order[i] as i64) * 3 + axis];
+  let [l, h] = [low, high];
+  while (l < h) {
+    const by = key((l + h) / 2);
+    let [i, j] = [l, h];
+    while (i <= j) {
+      while (key(i) < by) {
+        i++;
+      }
+      while (by < key(j)) {
+        j--;
+      }
+      if (i <= j) {
+        [order[i], order[j]] = [order[j], order[i]];
+        i++;
+        j--;
+      }
+    }
+    if (at <= j) {
+      h = j;
+    } else if (at >= i) {
+      l = i;
+    } else {
+      return;
+    }
+  }
+}

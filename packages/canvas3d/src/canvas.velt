@@ -1,7 +1,7 @@
 // canvas3d (internal): `Canvas3D`, what a `<canvas3d>` does: it has a world and a camera, draws them into a
 // texture of its size when something in them is another, and is painted as that.
 
-import { Custom, Owner, owner, Painting, Place } from "velvet-core";
+import { Custom, Handler, Owner, owner, Painting, Place, UiEvent } from "velvet-core";
 import { Format, gpuGeneration, Texture, TextureUse } from "velvet-gpu";
 import { reporter } from "velvet-reactive";
 import {
@@ -9,6 +9,9 @@ import {
   Color,
   degrees,
   Fog,
+  Hit,
+  Object3D,
+  Ray,
   Renderer,
   rgb,
   Sky,
@@ -17,6 +20,8 @@ import {
   World,
 } from "velvet-scene3d";
 import { Bindings } from "./bind";
+import { CONTROLLED, Controls } from "./controls";
+import { Element3D } from "./element";
 
 /** What `onFrame` and `useFrame` are given. */
 export class Frame {
@@ -104,6 +109,15 @@ export class Canvas3D extends Custom {
   #resolution: f64 = 1.0;
   #onFrame: Beat | null = null;
   #beats: Beat[] = [];
+  readonly #controls: Controls[] = [];
+  /** The tag's own handlers of what controls hear of too. */
+  readonly #handlers: Map<string, Handler> = new Map<string, Handler>();
+  /** By an object's index: the element that has it. */
+  readonly #elements: (Element3D | null)[] = [];
+  /** How many of them want to hear of the pointer: without any nothing is looked for under it. */
+  #listeners: i64 = 0;
+  /** What `hit` found last, and where. */
+  #met: { x: f64; y: f64; hit: Hit | null } = { x: NaN, y: NaN, hit: null };
   /** How many pictures it drew (tests, tools). */
   drawn: i64 = 0;
 
@@ -140,6 +154,111 @@ export class Canvas3D extends Custom {
     }
   }
 
+  addElement(element: Element3D): void {
+    const at = element.object.index as i64;
+    while ((this.#elements.length as i64) <= at) {
+      this.#elements.push(null);
+    }
+    this.#elements[at] = element;
+  }
+
+  dropElement(object: Object3D, element: Element3D): void {
+    const at = object.index as i64;
+    if (this.#elements[at] === element) {
+      this.#elements[at] = null;
+    }
+  }
+
+  /** One more element wants to hear of the pointer (1), or one less (-1). */
+  listen(by: i64): void {
+    this.#listeners += by;
+  }
+
+  /** The element that `object` belongs to: its own, or the one it is in. */
+  elementOf(object: Object3D): Element3D | null {
+    const world = this.world;
+    for (let o: Object3D | null = object; o !== null; o = world.parent(o)) {
+      const e: Element3D | null =
+        (o.index as i64) < (this.#elements.length as i64) ? this.#elements[o.index] : null;
+      if (e !== null && e.object === o) {
+        return e;
+      }
+    }
+    return null;
+  }
+
+  /** What can be seen at a place in the canvas's box, in points: from the camera, into the world. */
+  ray(x: f64, y: f64): Ray {
+    const { world, camera } = this;
+    const { width, height } = this.#frameNow();
+    const [w, h] = [Math.max(width, 1e-6), Math.max(height, 1e-6)];
+    return camera.ray(x / w * 2.0 - 1.0, 1.0 - y / h * 2.0, w / h, world);
+  }
+
+  /** What is seen at a place in the canvas's box, whoever it belongs to. What isn't `pickable` is looked through. */
+  pick(x: f64, y: f64): Hit | null {
+    const world = this.world;
+    const accepts = (o: Object3D): bool => this.elementOf(o)?.pickable ?? true;
+    return world.pick(this.ray(x, y), { accepts });
+  }
+
+  /** What an event at a place in the canvas's box is about. */
+  metAt(x: f64, y: f64): Hit | null {
+    const { x: atX, y: atY, hit } = this.#met;
+    // (A handler before this one may have removed it.)
+    const there = hit === null || this.world.has(hit.object);
+    return atX === x && atY === y && there ? hit : this.pick(x, y);
+  }
+
+  override hit(x: f64, y: f64): i32 {
+    if (this.#listeners === 0) {
+      return this.place.id;
+    }
+    const hit = this.pick(x, y);
+    this.#met = { x, y, hit };
+    const element = hit === null ? null : this.elementOf(hit.object);
+    return element === null ? this.place.id : element.place.id;
+  }
+
+  /** Its height in points, when it was painted last. */
+  get height(): f64 {
+    return this.#frameNow().height;
+  }
+
+  /** `controls` move the camera from now on. */
+  addControls(controls: Controls): void {
+    this.#controls.push(controls);
+    this.#listenFor();
+  }
+
+  dropControls(controls: Controls): void {
+    const at = this.#controls.indexOf(controls) as i64;
+    if (at >= 0) {
+      this.#controls.splice(at, 1);
+      this.#listenFor();
+    }
+  }
+
+  #listenFor(): void {
+    for (const name of CONTROLLED) {
+      const own = this.#handlers.get(name) ?? null;
+      const heard: Handler = (e) => {
+        const done = own === null ? undefined : own(e);
+        this.#control(name, e);
+        return done;
+      };
+      this.attribute(name, this.#controls.length === 0 ? own : heard);
+    }
+  }
+
+  #control(name: string, e: UiEvent): void {
+    for (const c of this.#controls.slice()) {
+      if (!e.stopped) {
+        c.heard(name, e, this);
+      }
+    }
+  }
+
   addBeat(beat: Beat): void {
     this.#beats.push(beat);
   }
@@ -150,6 +269,15 @@ export class Canvas3D extends Custom {
 
   override set(name: string, value: any): bool {
     const b = this.#bindings;
+    if (CONTROLLED.includes(name)) {
+      if (value === undefined || value === null) {
+        this.#handlers.delete(name);
+      } else {
+        this.#handlers.set(name, value as Handler);
+      }
+      this.#listenFor();
+      return true;
+    }
     switch (name) {
       case "world":
         this.#setWorld(value === undefined ? null : value as World);
@@ -257,7 +385,9 @@ export class Canvas3D extends Custom {
   }
 
   override ticks(): bool {
-    return this.#onFrame !== null || this.#beats.length > 0;
+    return this.#onFrame !== null ||
+      this.#beats.length > 0 ||
+      this.#controls.some((c) => c.ticks());
   }
 
   override tick(now: f64, passed: f64): void {
@@ -266,6 +396,11 @@ export class Canvas3D extends Custom {
     this.#onFrame?.run(frame, passed);
     for (const b of this.#beats) {
       b.run(frame, passed);
+    }
+    for (const c of this.#controls.slice()) {
+      if (c.ticks()) {
+        c.tick(this, passed);
+      }
     }
   }
 

@@ -1,0 +1,276 @@
+// scene3d: `World.pick`: what a ray meets is what a camera sees there, and what looking at every triangle finds.
+
+import { describe, expect, it } from "velt/test";
+import {
+  Camera,
+  Color,
+  Geometry,
+  Hit,
+  Mat4,
+  Material,
+  Object3D,
+  Quat,
+  Ray,
+  rgb,
+  Skin,
+  ToneMap,
+  Vec3,
+  vec3,
+  World,
+} from "../src/lib";
+import { meets, Triangles } from "../src/triangles";
+import { Canvas, pixel } from "./canvas";
+import { Random, show } from "./random";
+import { tube } from "./tube";
+
+const DOWN = vec3(0.0, -1.0, 0.0);
+
+/** The nearest of all triangles of `g` as `m` puts them, one by one. */
+function plain(g: Geometry, m: Mat4, ray: Ray, both: bool): f64 {
+  const over = m.determinant3() < 0.0;
+  let best = Infinity;
+  for (let i: i64 = 0; i < (g.indices.length as i64); i += 3) {
+    const c = [0, 1, 2].map((k) => {
+      const at = (g.indices[i + (k as i64)] as i64) * 3;
+      const [p, q] = [g.positions, at];
+      return m.transformPoint(vec3(p[q] as f64, p[q + 1] as f64, p[q + 2] as f64));
+    });
+    const at = meets(ray.origin, ray.direction, c[0], c[over ? 2 : 1], c[over ? 1 : 2], both);
+    best = Math.min(best, at);
+  }
+  return best;
+}
+
+/** Triangles anywhere, some of them flat, some the same. */
+function heap(random: Random, count: i64): Geometry {
+  const positions: f32[] = [];
+  for (let i: i64 = 0; i < count; i++) {
+    const at = random.vector(3.0);
+    const same = random.index(5) === 0;
+    for (let k = 0; k < 3; k++) {
+      const p = at + random.vector(same ? 0.0 : 0.8);
+      positions.push(p.x as f32, p.y as f32, p.z as f32);
+    }
+  }
+  return new Geometry({ positions });
+}
+
+describe("a geometry's triangles", () => {
+  it("are met where looking at each of them says", () => {
+    const random = new Random(11);
+    const shapes = [
+      Geometry.box(2.0, 1.0, 3.0),
+      Geometry.sphere(1.5, 24),
+      Geometry.torus(1.5, 0.5, 24),
+      Geometry.plane(3.0, 2.0),
+      heap(random, 1),
+      heap(random, 5),
+      heap(random, 300),
+    ];
+    let hits = 0;
+    for (const [n, g] of shapes.entries()) {
+      const tree = new Triangles(g.positions, g.indices);
+      for (let i = 0; i < 300; i++) {
+        const origin = random.vector(5.0);
+        // Some along an axis, in the planes of the boxes' sides too.
+        const direction =
+          i % 5 === 0
+            ? vec3(0.0, i % 2 === 0 ? 1.0 : -1.0, 0.0)
+            : (random.vector(1.5) - origin) * random.number(0.1, 2.0);
+        const { min, max } = g.boundingBox;
+        const [x, z] = [i % 2 === 0 ? min.x : max.x, i % 4 < 2 ? min.z : max.z];
+        const from = i % 25 === 0 ? vec3(x, origin.y, z) : origin;
+        for (const both of [false, true]) {
+          const should = plain(g, Mat4.identity, { origin: from, direction }, both);
+          const is = tree.hit(from, direction, Infinity, both);
+          expect(is === should ? "" : `${n} ${i} ${both}: ${is}, not ${should}`).toBe("");
+          hits += should < Infinity ? 1 : 0;
+          // No further than it may.
+          expect(tree.hit(from, direction, should, both)).toBe(Infinity);
+        }
+      }
+    }
+    expect(hits > 800 ? "" : `${hits} hits`).toBe("");
+    expect(new Triangles([], []).hit(vec3(0.0, 0.0, 0.0), DOWN, Infinity, true)).toBe(Infinity);
+  });
+});
+
+/** Is it, and all it is in, visible? */
+function shown(world: World, o: Object3D): bool {
+  const parent = world.parent(o);
+  return world.visible(o) && (parent === null || shown(world, parent));
+}
+
+describe("World.pick", () => {
+  it("finds the nearest of many, turned, grown, mirrored and in each other", () => {
+    const random = new Random(3);
+    const shapes = [Geometry.box(), Geometry.sphere(0.6, 12), Geometry.torus(0.5, 0.2, 12)];
+    const materials = [new Material(), new Material({ doubleSided: true })];
+    let hits = 0;
+    for (let round = 0; round < 30; round++) {
+      const world = new World();
+      const all: Object3D[] = [];
+      for (let i: i64 = 0; i < 40; i++) {
+        const grown = () => random.number(0.3, 2.0) * (random.index(4) === 0 ? -1.0 : 1.0);
+        const parent = i > 0 && random.index(3) === 0 ? all[random.index(i)] : undefined;
+        all.push(
+          world.add({
+            geometry: shapes[random.index(3)],
+            material: materials[random.index(2)],
+            position: random.vector(4.0),
+            rotation: random.turn(),
+            scale: vec3(grown(), grown(), grown()),
+            parent,
+            visible: random.index(8) !== 0,
+          }),
+        );
+      }
+      for (let i = 0; i < 20; i++) {
+        const origin = random.vector(9.0);
+        const direction = (random.vector(3.0) - origin).normalized();
+        let [should, first]: [f64, Object3D | null] = [Infinity, null];
+        for (const o of all) {
+          const g = world.geometry(o);
+          if (g !== null && shown(world, o)) {
+            const both = world.material(o) === materials[1];
+            const at = plain(g, world.matrix(o), { origin, direction }, both);
+            if (at < should) {
+              [should, first] = [at, o];
+            }
+          }
+        }
+        // As long as it may be: the distance is in metres all the same.
+        const hit = world.pick({ origin, direction: direction * 7.0 });
+        const is = hit?.distance ?? Infinity;
+        const same = is === should || Math.abs(is - should) < 1e-5;
+        expect(same && hit?.object === first ? "" : `${round} ${i}: ${is}, not ${should}`).toBe("");
+        if (hit !== null) {
+          hits += 1;
+          expect(hit.point.distanceTo(origin + direction * is) < 1e-9).toBe(true);
+          expect(
+            hit.normal.dot(direction) <= 0.0 && Math.abs(hit.normal.length() - 1.0) < 1e-9,
+          ).toBe(true);
+        }
+      }
+    }
+    expect(hits > 200 ? "" : `${hits} hits`).toBe("");
+  });
+
+  it("finds what the picture shows, bones and all", () => {
+    const world = new World();
+    const [shows, colors]: [Object3D[], Color[]] = [[], []];
+    const paint = (doubleSided: bool = false): Material => {
+      const color = rgb(0x202020 + 0x301810 * (colors.length as i64));
+      colors.push(color);
+      return new Material({ color, unlit: true, doubleSided });
+    };
+    shows.push(
+      world.add({
+        geometry: Geometry.ground(9.0, 9.0),
+        material: paint(),
+        position: vec3(0.0, -1.4, 0.0),
+      }),
+    );
+    shows.push(
+      world.add({
+        geometry: Geometry.torus(0.9, 0.3, 32),
+        material: paint(),
+        position: vec3(-1.2, 0.0, 0.0),
+      }),
+    );
+    const leaf = world.add({
+      geometry: Geometry.plane(1.2, 1.2),
+      material: paint(true),
+      position: vec3(-1.0, 1.3, 1.0),
+    });
+    world.setRotation(leaf, Quat.fromAxisAngle(vec3(0.0, 1.0, 0.0), 2.5));
+    shows.push(leaf);
+    // Two arms of four bones, each bone turned; the second one's are mirrored.
+    for (const side of [1.0, -1.0]) {
+      let parent = world.add({
+        position: vec3(1.4 - 0.2 * side, -1.3, side),
+        scale: vec3(side, 0.8, 0.8),
+      });
+      const [bones, back]: [Object3D[], Mat4[]] = [[], []];
+      for (let b = 0; b < 4; b++) {
+        parent = world.add({ parent, position: vec3(0.0, b === 0 ? 0.0 : 1.0, 0.0) });
+        world.setRotation(parent, Quat.fromAxisAngle(vec3(0.3, 0.0, 1.0), 0.35));
+        bones.push(parent);
+        back.push(Mat4.compose(vec3(0.0, -(b as f64), 0.0), Quat.none, vec3(1.0, 1.0, 1.0)));
+      }
+      // Its own place means nothing.
+      const place = vec3(9.0, 9.0, 9.0);
+      const geometry = new Geometry(tube(4));
+      shows.push(
+        world.add({ geometry, material: paint(), skin: new Skin(bones, back), position: place }),
+      );
+    }
+    const camera = new Camera({
+      position: vec3(0.5, 1.2, 6.0),
+      lookAt: vec3(0.0, 0.2, 0.0),
+      toneMap: ToneMap.None,
+    });
+    const [w, h]: [i64, i64] = [120, 90];
+    const p = new Canvas(w as i32, h as i32, 1).picture(world, camera);
+    const seen = new Array<i64>(shows.length as i64).fill(0);
+    let wrong = 0;
+    for (let y: i64 = 0; y < h; y++) {
+      for (let x: i64 = 0; x < w; x++) {
+        const [u, v] = [((x as f64) + 0.5) / 60.0 - 1.0, 1.0 - ((y as f64) + 0.5) / 45.0];
+        const hit = world.pick(camera.ray(u, v, 120.0 / 90.0, world));
+        const n: i64 = shows.findIndex((o) => o === hit?.object);
+        const c = n < 0 ? null : colors[n];
+        const byte = (a: f64): f64 => Math.round(a * 255.0);
+        const should = c === null ? "0,0,0,0" : `${byte(c.r)},${byte(c.g)},${byte(c.b)},255`;
+        wrong += pixel(p, x, y) === should ? 0 : 1;
+        if (n >= 0) {
+          seen[n] += 1;
+        }
+      }
+    }
+    // At an edge the two may round differently.
+    expect(wrong <= 10 ? "" : `${wrong} wrong of ${w * h}`).toBe("");
+    expect(seen.every((n) => n > 100) ? "" : seen.join()).toBe("");
+  });
+
+  it("goes as far as it may, and through what isn't accepted", () => {
+    const world = new World();
+    const [ball, box] = [Geometry.sphere(1.0, 64), Geometry.box(2.0, 2.0, 2.0)];
+    const near = world.add({ geometry: ball, position: vec3(0.0, 0.0, 5.0) });
+    const far = world.add({ geometry: box });
+    const ray: Ray = { origin: vec3(0.0, 0.0, 10.0), direction: vec3(0.0, 0.0, -2.0) };
+    const what = (hit: Hit | null): string => {
+      const name = hit === null ? "" : hit.object === near ? "near" : "far";
+      return hit === null
+        ? "nothing"
+        : `${name} ${show(hit.point)} ${show(hit.normal)} ${hit.distance}`;
+    };
+    expect(world.pick(ray)?.object === near).toBe(true);
+    expect(what(world.pick(ray, { accepts: (o) => o !== near }))).toBe("far 0 0 1 0 0 1 9");
+    expect(what(world.pick(ray, { accepts: (o) => o !== near, far: 8.9 }))).toBe("nothing");
+    // From inside, only backs are met.
+    expect(what(world.pick({ origin: vec3(0.0, 0.0, 0.0), direction: DOWN }))).toBe("nothing");
+    // It follows what moves, and forgets what is gone or shrunk to nothing.
+    world.setPosition(near, vec3(9.0, 0.0, 5.0));
+    expect(what(world.pick(ray))).toBe("far 0 0 1 0 0 1 9");
+    world.setScale(far, vec3(1.0, 0.0, 1.0));
+    expect(what(world.pick(ray))).toBe("nothing");
+    world.setScale(far, vec3(1.0, 1.0, 1.0));
+    world.remove(far);
+    expect(what(world.pick(ray))).toBe("nothing");
+  });
+
+  it("meets nothing along no direction, or from nowhere", () => {
+    const world = new World();
+    const _ = world.add({
+      geometry: Geometry.box(),
+      material: new Material({ doubleSided: true }),
+    });
+    const zero = vec3(0.0, 0.0, 0.0);
+    for (const v of [zero, vec3(NaN, 0.0, 0.0), vec3(Infinity, 0.0, 1.0)]) {
+      expect(world.pick({ origin: zero, direction: v })).toBe(null);
+    }
+    expect(world.pick({ origin: vec3(0.0, NaN, 0.0), direction: DOWN })).toBe(null);
+    expect(world.pick({ origin: vec3(0.0, Infinity, 0.0), direction: DOWN })).toBe(null);
+  });
+});
