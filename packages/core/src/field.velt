@@ -1,0 +1,1133 @@
+// core (internal): `Field`, an `Editor` as one sees and uses it: its lines, the caret and the selection, what
+// keys and the pointer do there, and what an input method composes. `Input` (input.velt) is its component.
+//
+// Each paragraph is a layout of its own, made when it is first seen: a key costs one of them, however long the
+// text. The heights of those never seen are guessed (`Sums`), and what is seen stays in place as they are found.
+
+import { NONE } from "velvet-layout";
+import { EditCommand, TextRange } from "velvet-platform";
+import { Clip as Reach, Color, fade, rgb, Scene } from "velvet-scene";
+import { layoutSpans, Span, TextLayout, TextLine } from "velvet-text";
+import { Editor, Kind } from "./editor";
+import { call } from "./dispatch";
+import { elements, INPUT, Place } from "./element";
+import { UiEvent } from "./event";
+import { Later } from "./later";
+import { Letters } from "./letters";
+import { Box } from "./ref";
+import { placed, Scroller } from "./scroller";
+import { Style } from "./style";
+import { Sums, UNKNOWN } from "./sums";
+
+/** So long (s) the caret is there, and then away. */
+const BLINK: f64 = 0.53;
+/** How wide it is, and what the lines leave free for it at their end. */
+const CARET: f64 = 2.0;
+/** So many paragraphs are laid out at once, though nobody sees them: their height is right from the start. */
+const FEW: i64 = 64;
+/** What an input method is told of the text around the caret, to each side; and of the selection at most. */
+const AROUND: i64 = 1000;
+const TOLD: i64 = 20000;
+/** How often a selection that is drawn out of the box goes on, and by how much of the way out. */
+const STEP: f64 = 1.0 / 60.0;
+const PULL: f64 = 0.15;
+const SELECTED: Color = rgb(0x3b82f6, 0.35);
+const SELECTED_AWAY: Color = rgb(0x808080, 0.3);
+const HINT: f64 = 0.45;
+/** How wide it is when nothing says. */
+const WIDE: f64 = 160.0;
+
+/** What is being composed, in the caret's place; places count from its start. */
+type Composing = {
+  readonly text: string;
+  readonly from: i64;
+  readonly to: i64;
+  readonly clause: [i64, i64] | null;
+};
+
+/** A place in the text; `upstream`: at the end of a wrapped line, not at the start of the next. */
+struct Found {
+  readonly index: i64;
+  readonly upstream: bool;
+}
+
+/** The caret in the element that shows the text. */
+struct Caret {
+  readonly x: f64;
+  readonly y: f64;
+  readonly height: f64;
+  readonly row: i64;
+  /** Of the paragraph's lines, and where that is. */
+  readonly line: i64;
+  readonly top: f64;
+  readonly high: f64;
+}
+
+/** What the input method is told (`Window.setTextInput`). */
+export type TextInput = {
+  readonly rect: Box;
+  readonly context?: { text: string; start: i64; selection: { start: i64; end: i64 } };
+};
+
+/** What fields copy to and paste from. */
+export type Clip = {
+  set: (text: string) => void;
+  /** Its text, null when it has none; `undefined`: the answer comes later (`Stage.pasted`). */
+  ask: () => string | null | undefined;
+};
+
+/** What a key that deletes to an end took away last, in whichever field. */
+let killed = "";
+
+/** Is it the second half of a letter that has two? (The first ones are 0x400 less.) */
+function low(c: f64): bool {
+  return c >= 0xdc00 && c < 0xe000;
+}
+
+let fields: i64 = 0;
+
+export class Field {
+  /** No other field has or had it. */
+  readonly id: i64;
+  readonly editor: Editor;
+  readonly #many: bool;
+  readonly #later: Later;
+  /** The element with the focus and the scroller, and the one in it that shows the text. */
+  box: Place | null = null;
+  inside: Place | null = null;
+  placeholder: string = "";
+  readOnly: bool = false;
+  caretColor: Color | undefined = undefined;
+  selectionColor: Color | undefined = undefined;
+  placeholderColor: Color | undefined = undefined;
+  /** The program's side of the text: what is typed goes there. */
+  write: ((text: string) => void) | null = null;
+  read: (() => string) | null = null;
+  /** The program wasn't asked for the text since it was told of what was typed. */
+  #told: bool = false;
+
+  /** How many layouts of a paragraph were made (tests, tools). */
+  made: i64 = 0;
+  /** The layout of each paragraph, once one was needed, and their heights. */
+  #laid: (TextLayout | null)[] = [null];
+  #heights: Sums = new Sums([UNKNOWN], 20.0);
+  #enough: i64 = 1;
+  /** The width they are for; -1: there is none yet. */
+  #width: f64 = -1.0;
+  #widest: f64 = 0.0;
+  /** The widest line, as the scroller was told. */
+  #wide: f64 = -1.0;
+  /** A height isn't what it was taken for. */
+  #grew: bool = false;
+  /** All of them, as the layout was told. */
+  #total: f64 = 0.0;
+  #letters: Letters | null = null;
+  #hint: { text: string; layout: TextLayout } | null = null;
+
+  /** Where it is scrolled to since `arrange`, and what is seen first there: a paragraph, and how much is before. */
+  #at: f64 = 0.0;
+  #top: i64 = 0;
+  #into: f64 = 0.0;
+  /** The caret is to be seen. */
+  #reveal: bool = false;
+
+  #on: bool = false;
+  #active: bool = true;
+  #lit: bool = true;
+  #blinks: i64 = 0;
+  /** The caret is at the end of a wrapped line, not at the start of the next. */
+  upstream: bool = false;
+  /** Where up and down go to, from the left. */
+  #goal: f64 | null = null;
+  #composing: Composing | null = null;
+  /** `editor.version` of each time the clipboard was asked and hasn't answered. */
+  #asks: i64[] = [];
+
+  /** The pointer selects: by letters, words or paragraphs, from what was under it first. */
+  #unit: i64 = 0;
+  #first: [i64, i64] = [0, 0];
+  #pointer: [f64, f64] = [0.0, 0.0];
+  #pulls: i64 = 0;
+
+  constructor(many: bool, later: Later) {
+    fields += 1;
+    this.id = fields;
+    this.#many = many;
+    this.editor = new Editor(many);
+    this.#later = later;
+  }
+
+  /** `inside`: the element that shows the text; what it is in is the box. */
+  attach(inside: Place | null): void {
+    if (inside === null) {
+      return;
+    }
+    const t = elements.tree;
+    const box = elements.named(t.parent[inside.id]);
+    [this.inside, this.box] = [inside, box];
+    elements.fields.set(inside.id, this);
+    const s = elements.scroller(box.id);
+    if (s !== null) {
+      s.bars = this.#many;
+      s.arrange = (s, _focused, _held) => this.arrange(s);
+    }
+    t.touch(inside.id);
+    elements.dirty = true;
+  }
+
+  colours(s: Style): void {
+    this.caretColor = s.caretColor;
+    this.selectionColor = s.selectionColor;
+    this.placeholderColor = s.placeholderColor;
+    elements.dirty = true;
+  }
+
+  /** The program says what the text is. */
+  put(text: string): void {
+    const echo = this.#told;
+    this.#told = false;
+    const e = this.editor;
+    const was = e.version;
+    if (text !== e.text) {
+      e.put(text, echo);
+    }
+    // (A newline in one line is none here, each time.)
+    if (e.version !== was) {
+      this.#changed();
+    }
+  }
+
+  /** The component ends. */
+  end(): void {
+    this.#still();
+    this.#on = false;
+    this.write = null;
+    this.read = null;
+  }
+
+  #still(): void {
+    this.#later.cancel(this.#blinks);
+    this.#later.cancel(this.#pulls);
+    this.#blinks = 0;
+    this.#pulls = 0;
+  }
+
+  // — Its lines —
+
+  /** The letters look different now. */
+  reshape(): void {
+    this.#letters = null;
+    this.#forget();
+  }
+
+  #forget(): void {
+    this.#laid = this.#laid.map((_): TextLayout | null => null);
+    this.#heights = new Sums(this.#laid.map((_) => UNKNOWN), this.#heights.guess);
+    this.#enough = 1;
+    this.#widest = 0.0;
+    this.#hint = null;
+  }
+
+  #look(): Letters {
+    const look = this.#letters ?? elements.lettersOf(this.inside?.id ?? NONE);
+    this.#letters = look;
+    return look;
+  }
+
+  /** Takes in what the editor did to its paragraphs. */
+  #follow(): void {
+    const all = this.editor.changes;
+    if (all.length === 0) {
+      return;
+    }
+    this.editor.changes = [];
+    for (const { row, gone, came } of all) {
+      if (gone === 1 && came === 1) {
+        this.#laid[row] = null;
+        continue;
+      }
+      const old = this.#laid;
+      const none = new Array<TextLayout | null>(came).fill(null);
+      this.#laid = [...old.slice(0, row), ...none, ...old.slice(row + gone)];
+      this.#heights = this.#heights.replaced(row, row + gone, new Array<f64>(came).fill(UNKNOWN));
+      if (row + gone <= this.#top) {
+        this.#top += came - gone;
+      }
+    }
+    if (this.#width >= 0.0) {
+      for (const { row, came } of all) {
+        for (let i = row; i < row + came && i < row + FEW && i < this.#laid.length; i++) {
+          const _ = this.#layout(i);
+        }
+      }
+    }
+  }
+
+  /** Paragraph `row` in lines, with what is being composed in it. */
+  #layout(row: i64): TextLayout {
+    const have = this.#laid[row];
+    if (have !== null) {
+      return have;
+    }
+    const look = this.#look();
+    const text = this.editor.row(row);
+    const spans: Span[] = [];
+    const c = this.#composing;
+    const caret = this.editor.spot(this.editor.head);
+    if (c !== null && caret.row === row) {
+      const marked: Letters = this.#marked();
+      spans.push(
+        look.span(text.slice(0, caret.at)),
+        marked.span(c.text),
+        look.span(text.slice(caret.at)),
+      );
+    } else {
+      spans.push(look.span(text));
+    }
+    const l = layoutSpans(spans, look.options(this.#width, 0));
+    this.#laid[row] = l;
+    this.made += 1;
+    this.#widest = Math.max(this.#widest, l.width);
+    if (!this.#heights.isKnown(row) || this.#heights.size(row) !== l.height) {
+      this.#grew = true;
+      this.#heights.set(row, l.height);
+      const [mean, known] = this.#heights.mean();
+      if (known >= this.#enough) {
+        this.#heights.guess = mean;
+        this.#enough = known * 2;
+      }
+    }
+    return l;
+  }
+
+  #marked(): Letters {
+    const marked = elements.lettersOf(this.inside?.id ?? NONE);
+    marked.underline = true;
+    return marked;
+  }
+
+  get #wraps(): bool {
+    return this.#many && this.#look().wrap !== "nowrap";
+  }
+
+  /** The lines are for `width` from now on. */
+  #fit(width: f64): void {
+    const to = this.#wraps ? Math.max(1.0, width - CARET) : Infinity;
+    if (to !== this.#width) {
+      this.#width = to;
+      this.#forget();
+    }
+  }
+
+  /**
+   * How large it is in `width`; no width: how narrow it can be. How wide it would like to be has nothing to do
+   * with its text: else everything around it would move with each letter.
+   */
+  measure(width: f64): [f64, f64] {
+    this.#follow();
+    const wide = Math.min(width, WIDE);
+    if (this.#width < 0.0 || !this.#wraps) {
+      this.#fit(wide);
+    } else if (width > 0.0 && width < Infinity) {
+      this.#fit(width);
+    }
+    const all: i64 = this.#laid.length;
+    const few: i64 = all <= FEW ? all : 1;
+    for (let i: i64 = 0; i < few; i++) {
+      const _ = this.#layout(i);
+    }
+    this.#total = this.#heights.total;
+    return [Math.max(CARET, wide), this.#total];
+  }
+
+  get textWidth(): f64 {
+    return this.#widest + CARET;
+  }
+
+  get baseline(): f64 {
+    return this.#layout(0).baseline;
+  }
+
+  /** What is before the lines of `l` when there is only one, which the box leaves room beside. */
+  #shift(l: TextLayout): f64 {
+    const id = this.inside?.id ?? NONE;
+    if (this.#many || id === NONE) {
+      return 0.0;
+    }
+    const align = this.#look().align ?? "start";
+    const rtl = l.rows[0].rtl;
+    const room = Math.max(0.0, elements.tree.width[id] - l.width - CARET);
+    return align === "center"
+      ? room / 2.0
+      : align === "right" || (align === "end" && !rtl) || (align === "start" && rtl) ? room : 0.0;
+  }
+
+  // — Places —
+
+  /** The caret, null before the first layout. */
+  #caret(): Caret | null {
+    return this.#caretAt(this.editor.head, this.upstream);
+  }
+
+  #caretAt(index: i64, upstream: bool): Caret | null {
+    this.#follow();
+    if (this.#width < 0.0) {
+      return null;
+    }
+    const { row, at } = this.editor.spot(index);
+    const l = this.#layout(row);
+    const c = this.#composing;
+    const i = c !== null && index === this.editor.head ? at + c.to : at;
+    const { x, y, height, line } = l.caret(i as i32, upstream);
+    const start = this.#heights.start(row);
+    const { top, height: high } = l.rows[line];
+    return {
+      x: x + this.#shift(l),
+      y: start + y,
+      height,
+      row,
+      line: line as i64,
+      top: start + top,
+      high,
+    };
+  }
+
+  /** The place nearest to a point of the element that shows the text. */
+  #find(x: f64, y: f64): Found {
+    this.#follow();
+    if (this.#many && y < 0.0) {
+      return { index: 0, upstream: false };
+    }
+    if (this.#many && y >= this.#heights.total) {
+      return { index: this.editor.length, upstream: false };
+    }
+    const row = this.#heights.find(y);
+    return this.#findIn(row, x, y - this.#heights.start(row));
+  }
+
+  #findIn(row: i64, x: f64, y: f64): Found {
+    const l = this.#layout(row);
+    const { index, upstream } = l.indexAt(x - this.#shift(l), y);
+    let at: i64 = index as i64;
+    const c = this.#composing;
+    const caret = this.editor.spot(this.editor.head);
+    if (c !== null && caret.row === row && at > caret.at) {
+      const long = c.text.length as i64;
+      at = at > caret.at + long ? at - long : caret.at;
+    }
+    return { index: this.editor.startOf(row) + at, upstream };
+  }
+
+  // — After a layout —
+
+  /** Lays out the paragraphs that are seen, and puts the scroller where they are. True: lay out again. */
+  arrange(s: Scroller): bool {
+    const p = this.inside;
+    if (p === null || !elements.alive(p) || this.#width < 0.0) {
+      return false;
+    }
+    this.#follow();
+    const t = elements.tree;
+    if (this.#wraps && Math.max(1.0, t.width[p.id] - CARET) !== this.#width) {
+      // It was only asked how wide it would like to be, and got that or something else.
+      this.#fit(t.width[p.id]);
+      t.touch(p.id);
+      return true;
+    }
+    let [left, head]: [f64, f64] = [0.0, 0.0];
+    for (let n = p.id; n !== s.place.id && n !== NONE; n = t.parent[n]) {
+      left += t.x[n];
+      head += t.y[n];
+    }
+    if (this.#wide !== this.#widest) {
+      // The element is as wide as before, but there is more in it.
+      this.#wide = this.#widest;
+      elements.forgetReach(p.id);
+      s.measure();
+    }
+    if (s.y.at !== this.#at) {
+      // Somebody scrolled.
+      this.#hold(s.y.at, head);
+    }
+    let at = this.#target(s, head);
+    for (;;) {
+      this.#grew = false;
+      this.#show(at - head, s.y.view);
+      if (!this.#grew) {
+        break;
+      }
+      at = this.#target(s, head);
+    }
+    this.#hold(at, head);
+    if (this.#total !== this.#heights.total) {
+      s.y.at = at;
+      this.#at = at;
+      t.touch(p.id);
+      return true;
+    }
+    s.y.go(at);
+    if (s.y.at !== at) {
+      this.#hold(s.y.at, head);
+    }
+    this.#at = s.y.at;
+    s.x.go(s.x.at);
+    if (this.#reveal) {
+      this.#reveal = false;
+      const c = this.#caret();
+      if (c !== null) {
+        s.x.go(placed(s.x.at, s.x.view, c.x + left - 1.0, CARET + 2.0, "nearest"));
+        // What the field is in may scroll too.
+        const part: Reach = { left: c.x, top: c.top, right: c.x + CARET, bottom: c.top + c.high };
+        elements.asked.push({ place: p, view: "nearest", part });
+      }
+    }
+    return false;
+  }
+
+  /** What is seen first when it is scrolled to `at`. */
+  #hold(at: f64, head: f64): void {
+    this.#top = this.#heights.find(at - head);
+    this.#into = at - head - this.#heights.start(this.#top);
+  }
+
+  #target(s: Scroller, head: f64): f64 {
+    const top = this.#top < this.#laid.length ? this.#top : this.#laid.length - 1;
+    const at = this.#heights.start(top) + this.#into + head;
+    const c = this.#reveal && s.y.on ? this.#caret() : null;
+    // (With what is above the first line and below the last one.)
+    return c === null ? at : placed(at, s.y.view, c.top, c.high + 2.0 * head, "nearest");
+  }
+
+  #show(from: f64, high: f64): void {
+    if (!this.#many) {
+      const _ = this.#layout(0);
+      return;
+    }
+    let row = this.#heights.find(from);
+    let y = this.#heights.start(row);
+    while (row < this.#laid.length && y < from + high) {
+      const _ = this.#layout(row);
+      y += this.#heights.size(row);
+      row += 1;
+    }
+  }
+
+  /** `left`, `top`: where the element that shows it is painted; `color`: its text's. */
+  paint(s: Scene, left: f64, top: f64, color: Color): void {
+    const { from, to, empty, length } = this.editor;
+    const c = this.#composing;
+    if (length === 0 && c === null && this.placeholder !== "") {
+      const l = this.#hintLayout();
+      s.text(l, left + this.#shift(l), top, this.placeholderColor ?? fade(color, HINT));
+    }
+    const view = s.view;
+    let row = this.#heights.find(view.top - top);
+    let y = top + this.#heights.start(row);
+    const chosen = this.#active ? this.selectionColor ?? SELECTED : SELECTED_AWAY;
+    while (row < this.#laid.length && y < view.bottom) {
+      const l = this.#layout(row);
+      const x = left + this.#shift(l);
+      const start = this.editor.startOf(row);
+      const end = start + (this.editor.row(row).length as i64);
+      if (this.#on && !empty && c === null && from <= end && to >= start) {
+        const a: i64 = from < start ? 0 : from - start;
+        const b: i64 = (to < end ? to : end) - start;
+        for (const r of l.rects(a as i32, b as i32)) {
+          s.rect(x + r.x, y + r.y, r.width, r.height, chosen);
+        }
+        if (to > end) {
+          // The newline is selected too.
+          const e = l.caret((end - start) as i32);
+          const last = l.rows[l.rows.length - 1];
+          s.rect(x + e.x, y + last.top, last.height * 0.3, last.height, chosen);
+        }
+      }
+      s.text(l, x, y, color);
+      const clause = c?.clause ?? null;
+      if (clause !== null) {
+        const caret = this.editor.spot(this.editor.head);
+        if (caret.row === row) {
+          for (const r of l.rects((caret.at + clause[0]) as i32, (caret.at + clause[1]) as i32)) {
+            s.rect(x + r.x, y + r.y + r.height - 2.0, r.width, 2.0, color);
+          }
+        }
+      }
+      y += this.#heights.size(row);
+      row += 1;
+    }
+    if (this.#on && this.#active && this.#lit && !this.readOnly && (empty || c !== null)) {
+      const at = this.#caret();
+      if (at !== null) {
+        s.rect(left + at.x, top + at.y, CARET, at.height, this.caretColor ?? color);
+      }
+    }
+  }
+
+  #hintLayout(): TextLayout {
+    const have = this.#hint;
+    if (have !== null && have.text === this.placeholder) {
+      return have.layout;
+    }
+    const look = this.#look();
+    const layout = layoutSpans([look.span(this.placeholder)], look.options(this.#width, 0));
+    this.#hint = { text: this.placeholder, layout };
+    return layout;
+  }
+
+  /** For the input method: where the caret is in the window, and the text around it. */
+  get input(): TextInput | null {
+    const c = this.#caret();
+    const p = this.inside;
+    if (!this.#on || c === null || p === null || !elements.alive(p)) {
+      return null;
+    }
+    const m = elements.placeOf(p.id);
+    const rect: Box = {
+      x: m.a * c.x + m.c * c.y + m.x,
+      y: m.b * c.x + m.d * c.y + m.y,
+      width: CARET,
+      height: c.height,
+    };
+    const e = this.editor;
+    const [from, to] = [e.from, e.to];
+    if (to - from > TOLD) {
+      return { rect };
+    }
+    let start: i64 = from > AROUND ? from - AROUND : 0;
+    let text = e.slice(start, to + AROUND < e.length ? to + AROUND : e.length);
+    // No halves of letters at its ends.
+    if (start > 0 && low(text.charCodeAt(0))) {
+      text = text.slice(1);
+      start += 1;
+    }
+    if (low(text.charCodeAt((text.length as i64) - 1) + 0x400)) {
+      text = text.slice(0, -1);
+    }
+    return { rect, context: { text, start, selection: { start: from, end: to } } };
+  }
+
+  // — What is done to it —
+
+  /** It got the focus; `byKeys`: by Tab. */
+  focus(byKeys: bool): void {
+    this.#on = true;
+    this.#active = true;
+    if (byKeys && !this.#many) {
+      this.editor.select(0, this.editor.length);
+    }
+    // (A click is where one looks.)
+    this.#moved(this.#unit === 0);
+  }
+
+  blur(): void {
+    this.finish();
+    this.#on = false;
+    this.#unit = 0;
+    this.#asks = [];
+    this.#still();
+    elements.dirty = true;
+  }
+
+  /** The window has the keyboard, or not. */
+  set active(on: bool) {
+    if (on !== this.#active) {
+      this.#active = on;
+      this.#steady();
+      elements.dirty = true;
+    }
+  }
+
+  /** The caret is there, and blinks from now on. */
+  #steady(): void {
+    this.#later.cancel(this.#blinks);
+    this.#blinks = 0;
+    this.#lit = true;
+    if (this.#on && this.#active && !this.readOnly && this.editor.empty) {
+      const later = this.#later;
+      this.#blinks = later.after(BLINK, () => {
+        this.#blink();
+      });
+    }
+  }
+
+  #blink(): void {
+    this.#lit = !this.#lit;
+    elements.dirty = true;
+    const later = this.#later;
+    this.#blinks = later.after(BLINK, () => {
+      this.#blink();
+    });
+  }
+
+  /** The caret or the selection is elsewhere. */
+  #moved(reveal: bool = true): void {
+    this.#reveal = this.#reveal || reveal;
+    this.#steady();
+    elements.dirty = true;
+  }
+
+  /** The text is another one, or looks different. */
+  #changed(): void {
+    if (this.inside !== null && elements.alive(this.inside)) {
+      elements.tree.touch(this.inside.id);
+    }
+    this.#goal = null;
+    this.upstream = false;
+    this.#moved(this.#on);
+  }
+
+  /** What was typed is there: the program hears of it, and may make another text of it. */
+  #tell(): void {
+    this.#changed();
+    const [write, read] = [this.write, this.read];
+    const text = this.editor.text;
+    this.#told = true;
+    if (write !== null && read !== null) {
+      write(text);
+      const now = read();
+      if (now !== text) {
+        this.put(now);
+      }
+    }
+    const box = this.box;
+    if (box !== null) {
+      const e = new UiEvent();
+      e.text = this.editor.text;
+      const _ = call(box, INPUT, e);
+    }
+  }
+
+  #insert(text: string, kind: Kind = "other"): void {
+    if (!this.readOnly && (text !== "" || !this.editor.empty)) {
+      this.editor.insert(text, kind);
+      this.#tell();
+    }
+  }
+
+  /** `replace`: in place of that part, not of the selection. */
+  type(text: string, replace: TextRange | null = null): void {
+    if (this.readOnly) {
+      return;
+    }
+    if (this.#composing !== null) {
+      // This is what became of it.
+      this.#compose(null);
+    }
+    if (replace !== null) {
+      this.editor.select(replace.start, replace.end);
+    }
+    this.#insert(text, replace === null ? "type" : "other");
+  }
+
+  /** The input method composes `text`, whole each time; empty: no more. */
+  compose(
+    text: string,
+    selection: TextRange,
+    clause: TextRange | null,
+    replace: TextRange | null,
+  ): void {
+    if (this.readOnly) {
+      return;
+    }
+    const c: Composing | null =
+      text === ""
+        ? null
+        : {
+          text,
+          from: selection.start,
+          to: selection.end,
+          clause: clause === null ? null : [clause.start, clause.end],
+        };
+    if (replace !== null) {
+      this.editor.select(replace.start, replace.end);
+    }
+    if (c !== null && !this.editor.empty) {
+      // It takes the selection's place.
+      this.#insert("");
+    }
+    this.#compose(c);
+  }
+
+  #compose(c: Composing | null): void {
+    this.#composing = c;
+    this.#follow();
+    this.#laid[this.editor.spot(this.editor.head).row] = null;
+    this.#changed();
+  }
+
+  /** What is being composed stays as it is. */
+  finish(): void {
+    const c = this.#composing;
+    if (c !== null) {
+      this.#compose(null);
+      this.#insert(c.text, "type");
+    }
+  }
+
+  /** The clipboard's answer. */
+  paste(text: string | null): void {
+    const asked = this.#asks.shift();
+    if (text === null || !this.#on || asked !== this.editor.version) {
+      return;
+    }
+    this.#insert(text);
+    // Those asked right after the last one are for right after it.
+    this.#asks = this.#asks.map((v) => v === asked ? this.editor.version : v);
+  }
+
+  /** What a key means here. */
+  edit(command: EditCommand, clip: Clip): void {
+    this.finish();
+    const e = this.editor;
+    switch (command) {
+      case "copy":
+      case "cut":
+        if (!e.empty) {
+          clip.set(e.selected);
+          if (command === "cut") {
+            this.#insert("");
+          }
+        }
+        return;
+      case "paste": {
+        this.#asks.push(e.version);
+        const text = clip.ask();
+        if (text !== undefined) {
+          this.paste(text);
+        }
+        return;
+      }
+      case "selectAll":
+        e.select(0, e.length);
+        this.#goal = null;
+        this.#moved(false);
+        return;
+      case "tab":
+      case "backTab":
+      case "cancel":
+        return;
+      case "newline":
+        if (this.#many) {
+          this.#insert("\n", "type");
+        }
+        return;
+      case "undo":
+      case "redo":
+        if (!this.readOnly && (command === "undo" ? e.undo() : e.redo())) {
+          this.#tell();
+        }
+        return;
+      case "yank":
+        this.#insert(killed);
+        return;
+      case "transpose":
+        if (!this.readOnly) {
+          const was = e.version;
+          e.transpose();
+          if (e.version !== was) {
+            this.#tell();
+          }
+        }
+        return;
+    }
+    if (command.startsWith("delete")) {
+      this.#delete(command);
+    } else if (command.startsWith("select")) {
+      this.#go(`${command.slice(6, 7).toLowerCase()}${command.slice(7)}`, true);
+    } else {
+      this.#go(command, false);
+    }
+  }
+
+  #delete(command: EditCommand): void {
+    if (this.readOnly) {
+      return;
+    }
+    const e = this.editor;
+    if (!e.empty) {
+      this.#insert("");
+      return;
+    }
+    const at = e.head;
+    let [to, kind]: [i64, Kind] = [at, "other"];
+    let far = false;
+    switch (command) {
+      case "deleteBack":
+        to = e.back(at);
+        kind = "back";
+        break;
+      case "deleteForward":
+        to = e.forward(at);
+        kind = "forward";
+        break;
+      case "deleteWordBack":
+        to = e.wordBack(at);
+        break;
+      case "deleteWordForward":
+        to = e.wordForward(at);
+        break;
+      default: {
+        far = true;
+        const where = command.slice(8);
+        to = this.#to(`${where.slice(0, 1).toLowerCase()}${where.slice(1)}`)?.index ?? at;
+        if (to === at) {
+          // At that end already: the newline there.
+          to = command.endsWith("Start") ? e.back(at) : e.forward(at);
+        }
+        break;
+      }
+    }
+    if (to === at) {
+      return;
+    }
+    const [a, b]: i64[] = to < at ? [to, at] : [at, to];
+    if (far) {
+      killed = e.slice(a, b);
+    }
+    e.replace(a, b, "", kind);
+    this.#tell();
+  }
+
+  #go(move: string, select: bool): void {
+    const e = this.editor;
+    const vertical = move === "up" || move === "down" || move === "pageUp" || move === "pageDown";
+    const goal = this.#goal;
+    if (!select && !e.empty) {
+      // The selection's end that way, and not a letter further.
+      const near = move === "back" || move === "forward" || move === "left" || move === "right";
+      const onward = this.#reads(move) === "forward";
+      if (near || vertical) {
+        const up = move === "up" || move === "pageUp";
+        this.upstream = false;
+        e.go(near ? (onward ? e.to : e.from) : up ? e.from : e.to);
+        if (near) {
+          this.#goal = null;
+          this.#moved();
+          return;
+        }
+      }
+    }
+    if (vertical && goal === null) {
+      this.#goal = this.#caret()?.x ?? 0.0;
+    }
+    const to = this.#to(move);
+    if (to === null) {
+      return;
+    }
+    e.go(to.index, select);
+    this.upstream = to.upstream;
+    if (!vertical) {
+      this.#goal = null;
+    }
+    this.#moved();
+  }
+
+  /** "left" and "right" as they are read here. */
+  #reads(move: string): string {
+    const side =
+      move === "left" || move === "wordLeft"
+        ? "back"
+        : move === "right" || move === "wordRight" ? "forward" : "";
+    if (side === "") {
+      return move;
+    }
+    const c = this.#caret();
+    const rtl = c !== null && this.#layout(c.row).rows[c.line].rtl;
+    const way = rtl ? (side === "back" ? "forward" : "back") : side;
+    return move.startsWith("word") ? (way === "back" ? "wordBack" : "wordForward") : way;
+  }
+
+  /** Where `move` goes from the caret. */
+  #to(move: string): Found | null {
+    const e = this.editor;
+    const at = e.head;
+    const there = (index: i64): Found => ({ index, upstream: false });
+    const way = this.#reads(move);
+    switch (way) {
+      case "back":
+        return there(e.back(at));
+      case "forward":
+        return there(e.forward(at));
+      case "wordBack":
+        return there(e.wordBack(at));
+      case "wordForward":
+        return there(e.wordForward(at));
+      case "documentStart":
+        return there(0);
+      case "documentEnd":
+        return there(e.length);
+    }
+    const { row, at: from } = e.spot(at);
+    const start = at - from;
+    if (way === "paragraphStart") {
+      return there(start);
+    }
+    if (way === "paragraphEnd") {
+      return there(start + (e.row(row).length as i64));
+    }
+    const c = this.#caret();
+    if (c === null) {
+      return null;
+    }
+    const lines = this.#layout(row).rows;
+    const line = lines[c.line];
+    const x = this.#goal ?? c.x;
+    switch (way) {
+      case "lineStart":
+        return there(start + (line.start as i64));
+      case "lineEnd":
+        return {
+          index: start + (line.end as i64),
+          upstream: line.end === line.next && c.line + 1 < lines.length,
+        };
+      case "up":
+        if (c.line > 0) {
+          return this.#findIn(row, x, middle(lines[c.line - 1]));
+        }
+        if (row === 0) {
+          return there(0);
+        }
+        const above = this.#layout(row - 1).rows;
+        return this.#findIn(row - 1, x, middle(above[above.length - 1]));
+      case "down":
+        if (c.line + 1 < lines.length) {
+          return this.#findIn(row, x, middle(lines[c.line + 1]));
+        }
+        if (row + 1 === e.rows) {
+          return there(e.length);
+        }
+        const below = this.#layout(row + 1).rows;
+        return this.#findIn(row + 1, x, middle(below[0]));
+      case "pageUp":
+        return this.#find(x, c.y + c.height / 2.0 - this.#page(line.height));
+      case "pageDown":
+        return this.#find(x, c.y + c.height / 2.0 + this.#page(line.height));
+    }
+    return null;
+  }
+
+  /** What is seen of it, but for one line. */
+  #page(line: f64): f64 {
+    const s = this.box === null ? null : elements.scroller(this.box.id);
+    return Math.max(line, (s?.y.view ?? 0.0) - line);
+  }
+
+  // — The pointer —
+
+  /** The main button went down at a point of the window. `clicks`: 2 selects a word, 3 a paragraph. */
+  down(x: f64, y: f64, clicks: i64, extend: bool): void {
+    this.finish();
+    this.#unit = extend ? 1 : clicks > 3 ? 3 : clicks < 1 ? 1 : clicks;
+    this.#pointer = [x, y];
+    this.#goal = null;
+    if (extend) {
+      this.#first = [this.editor.anchor, this.editor.anchor];
+      this.#draw();
+      return;
+    }
+    const p = this.#under(this.#unit > 1);
+    this.#first = this.#whole(p.index);
+    this.editor.select(this.#first[0], this.#first[1]);
+    this.upstream = this.#unit === 1 && p.upstream;
+    this.#moved(false);
+  }
+
+  /** It moved with the button down. */
+  drag(x: f64, y: f64): void {
+    if (this.#unit === 0) {
+      return;
+    }
+    this.#pointer = [x, y];
+    this.#draw();
+    if (this.#pulls === 0) {
+      this.#pull();
+    }
+  }
+
+  up(): void {
+    this.#unit = 0;
+    this.#later.cancel(this.#pulls);
+    this.#pulls = 0;
+  }
+
+  #whole(index: i64): [i64, i64] {
+    return this.#unit === 2
+      ? this.editor.wordAt(index)
+      : this.#unit === 3 ? this.editor.paragraphAt(index) : [index, index];
+  }
+
+  /** The place under the pointer, or the nearest to it that is seen; `letter`: before the letter under it. */
+  #under(letter: bool): Found {
+    const [p, b] = [this.inside, this.box];
+    if (p === null || b === null || !elements.alive(p) || !elements.alive(b)) {
+      return { index: 0, upstream: false };
+    }
+    const t = elements.tree;
+    const [bx, by] = elements.within(b.id, this.#pointer[0], this.#pointer[1]);
+    const [ix, iy] = elements.within(p.id, this.#pointer[0], this.#pointer[1]);
+    // (In the box, a hair from its edges.)
+    const inside = (at: f64, most: f64): f64 => Math.max(0.0, Math.min(at, most - 0.01));
+    const x = ix + inside(bx, t.width[b.id]) - bx;
+    const y = iy + inside(by, t.height[b.id]) - by;
+    const found = this.#find(x, y);
+    if (!letter || found.index === 0) {
+      return found;
+    }
+    const c = this.#caretAt(found.index, found.upstream);
+    if (c === null) {
+      return found;
+    }
+    const rtl = this.#layout(c.row).rows[c.line].rtl;
+    const before = this.editor.back(found.index);
+    const same = this.editor.spot(before).row === c.row;
+    return same && (rtl ? c.x < x : c.x > x) ? { index: before, upstream: false } : found;
+  }
+
+  /** Selects from what was under the pointer first to what is there now. */
+  #draw(): void {
+    const p = this.#under(this.#unit > 1);
+    const [from, to] = this.#whole(p.index);
+    const [a, b] = this.#first;
+    if (from < a) {
+      this.editor.select(b, from);
+    } else {
+      this.editor.select(a, to > b ? to : b);
+    }
+    this.upstream = this.#unit === 1 && p.upstream;
+    this.#moved(false);
+  }
+
+  /** While the pointer is out of the box, it scrolls that way. */
+  #pull(): void {
+    this.#pulls = 0;
+    const b = this.box;
+    const s = b === null || !elements.alive(b) ? null : elements.scroller(b.id);
+    if (b === null || s === null || this.#unit === 0) {
+      return;
+    }
+    const [x, y] = elements.within(b.id, this.#pointer[0], this.#pointer[1]);
+    const out = (at: f64, most: f64): f64 => at < 0.0 ? at : Math.max(0.0, at - most);
+    const [dx, dy] = [out(x, s.x.view), out(y, s.y.view)];
+    const [ax, ay] = [s.x.at, s.y.at];
+    if (s.x.on) {
+      s.x.go(ax + dx * PULL);
+    }
+    if (s.y.on) {
+      s.y.go(ay + dy * PULL);
+    }
+    if (s.x.at !== ax || s.y.at !== ay) {
+      this.#draw();
+    }
+    // (There may be more to go to once what is seen now is laid out.)
+    if ((s.x.on && dx !== 0.0) || (s.y.on && dy !== 0.0)) {
+      const later = this.#later;
+      this.#pulls = later.after(STEP, () => {
+        this.#pull();
+      });
+    }
+  }
+}
+
+function middle(line: TextLine): f64 {
+  return line.top + line.height / 2.0;
+}

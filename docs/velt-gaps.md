@@ -92,6 +92,12 @@ Where names are needed, `Object.keys(p as Record<string, any>)` is allowed.
 - An element's `ref` takes a `ref()` only, a component's a function too. SignalX takes both on both. Attribute
   values are one union, and that can hold one function type (`Fn`): `(element: UiElement | null) => void` beside it
   is refused ("not assignable to `JSX.AttrValue`").
+- `<input model={props.model}>`, a component's own passed on, doesn't compile: write `model={() => props.model.value}`.
+  Were `Model<string>` in that union too, taking the `Style` out of it would be "a cast that makes a view of another
+  object", and with one of those anywhere in a program, `{ ...style }` is refused everywhere in it.
+- A `WeakRef` to an object that a closure of its captures an `X | null`, `X` a class, can end the compiler ("VIR
+  verification failed: … invalid projection Field(1) on Ptr"). So core's tests with a `WeakRef` (`leaks.velt`) are a
+  part of the small test program, not of the big one.
 
 **Wish: a typed array that is a `Proxy`, and `{ ...todo }` of a typed one** (velt #823). In SignalX all objects and
 arrays in the state are proxies. Here only the object that `signal({ … })` gives is one; what is in it, or in any
