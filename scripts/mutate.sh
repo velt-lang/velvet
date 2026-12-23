@@ -2,9 +2,9 @@
 # scripts/mutate.sh [folder …]: proves the tests can fail. Each line of a package's mutations.txt is
 #   file | text | its replacement        (a text may hold | but not " | ")
 # made in a throwaway copy of the repo, where the package's tests must then fail. All packages when no
-# folder (packages/scene) is named. What is another OS's (native/<os>/) is left out. A package whose tests
-# already fail proves nothing and is refused. $JOBS (3) at once, each for at most $LIMIT (90) seconds: more
-# on a loaded machine.
+# folder (packages/scene) is named. What is another OS's is left out: files in native/<os>/, and lines that begin
+# with "@mac " and the like. A package whose tests already fail proves nothing and is refused. $JOBS (3) at
+# once, each for at most $LIMIT (90) seconds: more on a loaded machine.
 set -uo pipefail
 cd "$(dirname "$0")/.."; source scripts/env.sh
 export ROOT=$PWD LIMIT=${LIMIT:-90} WORK; WORK=$(mktemp -d); trap 'rm -rf "$WORK"' EXIT
@@ -37,6 +37,6 @@ for d in "$@"; do
     why="its tests fail"; grep -q 'limit: killed' <<< "$out" && why="its tests take more than $LIMIT s"
     echo "BROKEN $name: $why before any change" >&2; touch "$WORK/bad"; continue
   fi
-  grep -v '^#' "$d/mutations.txt" | grep -vE "^[^|]*/native/($others)/" | grep . | sed "s#^#$name|#"
+  grep -v '^#' "$d/mutations.txt" | grep -vE "^[^|]*/native/($others)/|^@($others) " | sed -E 's/^@[a-z]+ //' | grep . | sed "s#^#$name|#"
 done | cat -n | sed 's/^ *\([0-9]*\)	/\1|/' | tr '\n' '\0' | xargs -0 -P "${JOBS:-3}" -I{} bash -c 'one "$1"' _ {}
 [ ! -e "$WORK/bad" ]

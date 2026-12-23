@@ -1,0 +1,140 @@
+// media: our own JPEG decoder, on every system: its pixels are libjpeg-turbo's (2.1.5), to the last number.
+
+import { describe, expect, it } from "velt/test";
+import { readFileBytesSync } from "velt/fs";
+import { decodeJpeg } from "../src/jpeg/jpeg";
+
+function read(name: string): u8[] {
+  return readFileBytesSync(`tests/jpeg/${name}.jpg`);
+}
+
+/** Size and a sum (FNV-1a) of all the bytes; or what was wrong. */
+function sum(file: readonly u8[]): string {
+  try {
+    const { width, height, pixels } = decodeJpeg(file);
+    let a: u64 = 2166136261;
+    for (const b of pixels) {
+      a = ((a ^ (b as u64)) * 16777619) & 0xffffffff;
+    }
+    return `${width}x${height} ${a}`;
+  } catch (e) {
+    return (e as Error).message;
+  }
+}
+
+const DAMAGED = "media: the image is damaged or cut short";
+
+/** Made by cjpeg from one picture, and what djpeg's library makes of each. "coarse": progressive. */
+const kinds: [string, string][] = [
+  ["full", "35x27 1803906425"],
+  ["half", "35x27 2178420507"],
+  ["wide", "35x27 1097309337"],
+  ["tall", "35x27 2167111648"],
+  ["quarter", "35x27 1864148677"],
+  ["mixed", "35x27 2578560656"],
+  ["marks", "35x27 2178420507"],
+  ["grey", "35x27 2631247624"],
+  ["rgb", "35x27 357871417"],
+  ["coarse", "35x27 2178420507"],
+  ["coarse-marks", "35x27 1803906425"],
+  ["bands", "35x27 2178420507"],
+  ["coarse-grey", "35x27 2631247624"],
+];
+
+/** Where the parts of `file` with this mark begin, after its two bytes. */
+function parts(file: u8[], mark: u8): i64[] {
+  const out: i64[] = [];
+  for (let i: i64 = 0; i + 1 < (file.length as i64); i++) {
+    if (file[i] === 255 && file[i + 1] === mark) {
+      out.push(i + 2);
+    }
+  }
+  return out;
+}
+
+describe("a JPEG by our own decoder", () => {
+  it("is what libjpeg-turbo makes of it, however its colours are kept", () => {
+    for (const [name, should] of kinds) {
+      expect(`${name} ${sum(read(name))}`).toBe(`${name} ${should}`);
+    }
+  });
+
+  it("is shown when only its end mark is missing, and not when a part of it is", () => {
+    for (const [name, should] of kinds) {
+      const file = read(name);
+      const n = file.length as i64;
+      expect(`${name} ${sum(file.slice(0, n - 2))}`).toBe(`${name} ${should}`);
+      expect(`${name} ${sum(file.slice(0, n - 40))}`).toBe(`${name} ${DAMAGED}`);
+    }
+    // Cut between two scans: all that is there is whole, but it isn't all.
+    for (const [name, many] of [
+      ["coarse", 10],
+      ["bands", 4],
+    ] as [string, i64][]) {
+      const file = read(name);
+      const scans = parts(file, 0xda);
+      expect(scans.length as i64).toBe(many);
+      for (let i: i64 = 1; i < many; i++) {
+        expect(`${name} ${i} ${sum(file.slice(0, scans[i] - 2))}`).toBe(`${name} ${i} ${DAMAGED}`);
+      }
+    }
+  });
+
+  it("says what it doesn't read", () => {
+    expect(sum(read("print"))).toContain("CMYK");
+    const file = read("half");
+    const frame = parts(file, 0xc0)[0];
+    const twelve = file.slice();
+    twelve[frame + 2] = 12;
+    expect(sum(twelve)).toContain("12 bits");
+    const lossless = file.slice();
+    lossless[frame - 1] = 0xc3;
+    expect(sum(lossless)).toContain("nobody writes");
+  });
+
+  it("refuses what makes no sense, before it asks for memory", () => {
+    const file = read("half");
+    const frame = parts(file, 0xc0)[0];
+    const scan = parts(file, 0xda)[0];
+    const changes: [string, i64, u8][] = [
+      ["a height that so few bytes can't have", frame + 3, 60],
+      ["no such table of steps", frame + 10, 7],
+      ["a colour that has no pixels", frame + 9, 0x02],
+      ["a scan of a colour that isn't there", scan + 3, 77],
+      ["the same colour twice", scan + 5, file[scan + 3]],
+      ["a table of codes that didn't come", scan + 4, 0x33],
+    ];
+    for (const [what, at, to] of changes) {
+      const other = file.slice();
+      other[at] = to;
+      expect(`${what}: ${sum(other)}`).toBe(`${what}: ${DAMAGED}`);
+    }
+    // Its last scan again: what is there doesn't come twice.
+    const bands = read("bands");
+    const last = parts(bands, 0xda)[3] - 2;
+    const n = bands.length as i64;
+    expect(sum([...bands.slice(0, n - 2), ...bands.slice(last, n)])).toBe(DAMAGED);
+  });
+
+  it("gives an error or a picture, never more, wherever it is changed", () => {
+    let state: u64 = 11;
+    const random = (end: i64): i64 => {
+      state = state * (6364136223846793005 as u64) + (1442695040888963407 as u64);
+      return ((state >> 33) as i64) % end;
+    };
+    const files = kinds.map(([name, _]) => read(name));
+    let [fine, broken] = [0, 0];
+    for (let i = 0; i < 3000; i++) {
+      const file = files[random(files.length as i64)].slice();
+      for (let k: i64 = 0; k <= random(4); k++) {
+        file[random(file.length as i64)] = (random(3) === 0 ? 255 : random(256)) as u8;
+      }
+      if (sum(file).startsWith("media: ")) {
+        broken += 1;
+      } else {
+        fine += 1;
+      }
+    }
+    expect(fine > 300 && broken > 300 ? "" : `${fine} fine, ${broken} broken`).toBe("");
+  });
+});

@@ -1,0 +1,141 @@
+// media (internal): `Plane`, one of a JPEG's colours (lightness, how blue, how red), which may have fewer pixels than
+// the picture, and `colors`, all of them as the picture's pixels.
+
+import { byte } from "./transform";
+
+export class Plane {
+  readonly id: u8;
+  /** How many blocks it has across and down in a unit of all colours, 1 to 4. */
+  readonly across: i64;
+  readonly down: i64;
+  /** Its table of steps, 0 to 3. */
+  readonly steps: i64;
+  /** Its size in pixels, and in blocks, without and with those that only fill up the last units. */
+  width: i64 = 0;
+  height: i64 = 0;
+  wide: i64 = 0;
+  high: i64 = 0;
+  stride: i64 = 0;
+  rows: i64 = 0;
+  pixels: u8[] = [];
+  /** Of a file with several scans: its blocks' numbers, 64 each, in the file's order. */
+  numbers: i16[] = [];
+  /** By number of a block: the lowest bit that is known of it; -1: it hasn't come. */
+  known: i32[] = new Array<i32>(64).fill(-1);
+  /** While a scan is read. */
+  before: i32 = 0;
+  dc: i64 = 0;
+  ac: i64 = 0;
+
+  constructor(id: u8, across: i64, down: i64, steps: i64) {
+    this.id = id;
+    this.across = across;
+    this.down = down;
+    this.steps = steps;
+  }
+}
+
+function least(a: i64, b: i64): i64 {
+  return a < b ? a : b;
+}
+
+/** One row of `p` as wide as the picture: as libjpeg makes it, smooth where it has half as many pixels. */
+function stretch(p: Plane, y: i64, most: i64, tall: i64, width: i64, into: i32[]): void {
+  const from = p.pixels;
+  if (p.across === most && p.down === tall) {
+    const row = y * p.stride;
+    for (let x: i64 = 0; x < width; x++) {
+      into[x] = from[row + x] as i32;
+    }
+    return;
+  }
+  const twice = p.across * 2 === most && p.width > 2;
+  const double = p.down * 2 === tall;
+  if (p.down === tall && twice) {
+    const row = y * p.stride;
+    const last = p.width - 1;
+    for (let x: i64 = 0; x <= last; x++) {
+      const v = (from[row + x] as i32) * 3;
+      into[2 * x] = x === 0 ? from[row] as i32 : (v + (from[row + x - 1] as i32) + 1) >> 2;
+      into[2 * x + 1] =
+        x === last ? from[row + x] as i32 : (v + (from[row + x + 1] as i32) + 2) >> 2;
+    }
+    return;
+  }
+  if (double && (twice || p.across === most)) {
+    // Three parts of the nearer row, one of the other.
+    const near = y / 2;
+    const other = y % 2 === 0 ? (near > 0 ? near - 1 : 0) : least(near + 1, p.height - 1);
+    const a = near * p.stride;
+    const b = other * p.stride;
+    if (!twice) {
+      const more = y % 2 === 0 ? 1 as i32 : 2 as i32;
+      for (let x: i64 = 0; x < width; x++) {
+        into[x] = ((from[a + x] as i32) * 3 + (from[b + x] as i32) + more) >> 2;
+      }
+      return;
+    }
+    let now = (from[a] as i32) * 3 + (from[b] as i32);
+    let before = now;
+    for (let x: i64 = 0; x < p.width; x++) {
+      const next = x + 1 < p.width ? (from[a + x + 1] as i32) * 3 + (from[b + x + 1] as i32) : now;
+      into[2 * x] = (now * 3 + before + 8) >> 4;
+      into[2 * x + 1] = (now * 3 + next + 7) >> 4;
+      before = now;
+      now = next;
+    }
+    return;
+  }
+  const row = y * p.down / tall * p.stride;
+  for (let x: i64 = 0; x < width; x++) {
+    into[x] = from[row + x * p.across / most] as i32;
+  }
+}
+
+/** `plain`: the three are red, green and blue themselves. */
+export function colors(planes: Plane[], width: i64, height: i64, plain: bool): u8[] {
+  const out = new Array<u8>(width * height * 4).fill(255);
+  let most: i64 = 1;
+  let tall: i64 = 1;
+  for (const p of planes) {
+    most = p.across > most ? p.across : most;
+    tall = p.down > tall ? p.down : tall;
+  }
+  // Two more than the picture is wide: a row that is made twice as wide may be one longer.
+  const rows = planes.map((_) => new Array<i32>(width + 2).fill(0));
+  for (let y: i64 = 0; y < height; y++) {
+    for (let i: i64 = 0; i < (planes.length as i64); i++) {
+      stretch(planes[i], y, most, tall, width, rows[i]);
+    }
+    let to = y * width * 4;
+    const first = rows[0];
+    if (planes.length === 1) {
+      for (let x: i64 = 0; x < width; x++) {
+        const v = first[x] as u8;
+        out[to] = v;
+        out[to + 1] = v;
+        out[to + 2] = v;
+        to += 4;
+      }
+      continue;
+    }
+    const second = rows[1];
+    const third = rows[2];
+    for (let x: i64 = 0; x < width; x++) {
+      const l = first[x];
+      if (plain) {
+        out[to] = l as u8;
+        out[to + 1] = second[x] as u8;
+        out[to + 2] = third[x] as u8;
+      } else {
+        const blue = second[x] - 128;
+        const red = third[x] - 128;
+        out[to] = byte(l + ((red * 91881 + 32768) >> 16));
+        out[to + 1] = byte(l + ((-blue * 22554 - red * 46802 + 32768) >> 16));
+        out[to + 2] = byte(l + ((blue * 116130 + 32768) >> 16));
+      }
+      to += 4;
+    }
+  }
+  return out;
+}
