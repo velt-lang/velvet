@@ -1,0 +1,118 @@
+// scene: what is disposed gives back all it took of the graphics card. Without one (VELVET_GPU=none), where each buffer
+// and texture is counted to the byte; that takes a program of its own.
+
+import { Format, gpuMemory, loseGpuForTest, reopenGpu, Texture, TextureUse } from "velvet-gpu";
+import { font, shape } from "velvet-text";
+import { setEnv } from "velt/process";
+import { beforeAll, describe, expect, it } from "velt/test";
+import { Atlas } from "../src/atlas";
+import { BLACK, Image, Renderer, rgb, Scene, WHITE } from "../src/lib";
+
+beforeAll(() => {
+  setEnv("VELVET_GPU", "none");
+});
+
+function target(): Texture {
+  return Texture.create(200, 200, Format.Bgra8, TextureUse.Target);
+}
+
+/** Letters, a small image, a layer, a blur, glass, and many items, for which the buffers grow. */
+function paint(s: Scene, small: Image): void {
+  s.begin(100.0, 100.0, 2.0);
+  for (let i = 0; i < 1500; i++) {
+    s.rect(i as f64 / 15.0, 0.0, 5.0, 50.0, rgb(0x336699));
+  }
+  s.text(shape("Letters", font()), 0.0, 0.0, BLACK);
+  s.image(small, 0.0, 20.0, 16.0, 16.0);
+  for (const blur of [0.0, 3.0]) {
+    const _ = s.pushGroup({ opacity: 0.5, blur });
+    s.rect(10.0, 10.0, 40.0, 40.0, BLACK);
+    s.rect(30.0, 30.0, 40.0, 40.0, WHITE);
+    s.popGroup();
+  }
+  const _ = s.pushGroup({ behind: { x: 0.0, y: 0.0, width: 50.0, height: 50.0, blur: 4.0 } });
+  s.popGroup();
+}
+
+describe("dispose", () => {
+  it(
+    "gives back what a scene and a renderer took, once or twice, and again after they went on",
+    () => {
+      const small = new Image(16, 16, new Array<u8>(1024).fill(200));
+      const to = target();
+      const start = gpuMemory();
+      const [s, r] = [new Scene(), new Renderer()];
+      for (let round = 0; round < 3; round++) {
+        for (let i = 0; i < 3; i++) {
+          paint(s, small);
+          r.render(s, to, WHITE);
+        }
+        expect(r.canvases > 0 && s.atlas.pages === 2).toBe(true);
+        // Whichever goes first: what the one is bound to of the other goes too.
+        const both =
+          round === 1
+            ? [() => r.dispose(), () => s.dispose()]
+            : [() => s.dispose(), () => r.dispose()];
+        for (const dispose of both) {
+          dispose();
+          dispose();
+        }
+        expect(`${round}: ${gpuMemory() - start}`).toBe(`${round}: 0`);
+      }
+    },
+  );
+
+  it("leaves an atlas that several scenes share to whoever made it", () => {
+    const small = new Image(16, 16, new Array<u8>(1024).fill(200));
+    const to = target();
+    const start = gpuMemory();
+    const r = new Renderer();
+    const atlas = new Atlas();
+    const [one, two] = [new Scene(atlas), new Scene(atlas)];
+    paint(one, small);
+    paint(two, small);
+    one.dispose();
+    expect(`${one.count} ${atlas.pages}`).toBe("0 2");
+    const added = atlas.added;
+    r.render(two, to, WHITE);
+    paint(two, small);
+    expect(atlas.added).toBe(added);
+    two.dispose();
+    atlas.dispose();
+    expect(atlas.pages).toBe(0);
+    // Of a scene that was painted with it nothing is left to draw.
+    paint(two, small);
+    atlas.dispose();
+    r.render(two, to, WHITE);
+    two.dispose();
+    r.dispose();
+    expect(gpuMemory() - start).toBe(0);
+  });
+
+  it("is possible after the GPU was lost, before and after there is another", () => {
+    const small = new Image(16, 16, new Array<u8>(1024).fill(200));
+    for (const again of [false, true]) {
+      const [s, r, to] = [new Scene(), new Renderer(), target()];
+      paint(s, small);
+      r.render(s, to, WHITE);
+      loseGpuForTest();
+      if (again) {
+        reopenGpu();
+      }
+      s.dispose();
+      r.dispose();
+      to.dispose();
+      if (!again) {
+        reopenGpu();
+      }
+      const start = gpuMemory();
+      const next = target();
+      paint(s, small);
+      r.render(s, next, WHITE);
+      s.dispose();
+      r.dispose();
+      next.dispose();
+      expect(gpuMemory() - start).toBe(0);
+    }
+  });
+});
