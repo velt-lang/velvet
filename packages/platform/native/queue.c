@@ -144,3 +144,8 @@ int64_t vui_dropped(void) {
   dropped = 0;
   return n;
 }
+
+void vui_test_event(vui_window *w, int32_t kind, int32_t a, int32_t b) {
+  vui_push((vui_event){.kind = kind, .a = a, .b = b, .window = w});
+  vui_wake(NULL);
+}

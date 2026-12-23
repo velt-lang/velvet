@@ -1,0 +1,189 @@
+// core (internal): `Path`, one number on its way to another: by a spring, or by a curve in a given time. Where it
+// is follows from the time alone, never from how many frames there were, and it can be turned towards another place
+// at any moment without a jump in place or speed.
+
+/** How something gets from one value to another. A spring unless `duration` or `curve` is there. */
+export type Motion = {
+  /** A spring: about so long (s) it takes to get there. 0.35 when not said. */
+  response?: f64;
+  /** A spring: 1 comes to rest as fast as it can without going too far; less than that swings, 0.6 a lot. */
+  damping?: f64;
+  /** A curve: exactly so long (s). 0.25 when only `curve` is there. */
+  duration?: f64;
+  curve?: Curve;
+  /** What rests waits so long (s) first; what moves already doesn't. */
+  delay?: f64;
+};
+
+/** CSS's names, or the four numbers of `cubic-bezier()`. */
+export type Curve = "linear" | "ease" | "ease-in" | "ease-out" | "ease-in-out" | f64[];
+
+export const RESPONSE: f64 = 0.35;
+const DURATION: f64 = 0.25;
+/** A spring that would hardly ever come to rest is stopped after so many of its responses. */
+const LONGEST: f64 = 40.0;
+
+export class Path {
+  readonly to: f64;
+  /** From here it went, at this time, so fast. */
+  readonly from: f64;
+  readonly speed: f64;
+  begin: f64;
+  /** Closer than this it is there. */
+  readonly near: f64;
+  /** A spring's: how fast it swings, and how much of that is taken from it. 0: it is a curve. */
+  #pull: f64 = 0.0;
+  #damping: f64 = 1.0;
+  /** A curve's. */
+  #duration: f64 = 0.0;
+  #curve: f64[] = LINEAR;
+
+  constructor(from: f64, to: f64, speed: f64, now: f64, how: Motion, near: f64) {
+    this.from = from;
+    this.to = to;
+    this.speed = speed;
+    this.near = near;
+    // What moves already goes on moving.
+    this.begin = now + (speed === 0.0 ? Math.max(0.0, how.delay ?? 0.0) : 0.0);
+    if (how.duration !== undefined || how.curve !== undefined) {
+      this.#duration = Math.max(0.0, how.duration ?? DURATION);
+      this.#curve = numbersOf(how.curve ?? "ease");
+    } else {
+      this.#pull = 2.0 * Math.PI / Math.max(0.001, how.response ?? RESPONSE);
+      this.#damping = Math.max(0.0, how.damping ?? 1.0);
+    }
+  }
+
+  /** It begins so much later (s) than it was to. */
+  putOff(by: f64): void {
+    this.begin += by;
+  }
+
+  /** Where it is at `now`, and how fast it goes. */
+  at(now: f64): [f64, f64] {
+    const t = now - this.begin;
+    if (t <= 0.0) {
+      return [this.from, this.speed];
+    }
+    return this.#pull > 0.0 ? this.#spring(t) : this.#onCurve(t);
+  }
+
+  #spring(t: f64): [f64, f64] {
+    const [w, z] = [this.#pull, this.#damping];
+    const [a, v] = [this.from - this.to, this.speed];
+    if (z === 1.0) {
+      const b = v + w * a;
+      const e = Math.exp(-w * t);
+      return [this.to + (a + b * t) * e, (b - w * (a + b * t)) * e];
+    }
+    if (z < 1.0) {
+      const d = w * Math.sqrt(1.0 - z * z);
+      const b = (v + z * w * a) / d;
+      const [e, c, s] = [Math.exp(-z * w * t), Math.cos(d * t), Math.sin(d * t)];
+      return [
+        this.to + e * (a * c + b * s),
+        e * ((b * d - z * w * a) * c - (a * d + z * w * b) * s),
+      ];
+    }
+    // Two ways to come to rest, a slow and a fast one.
+    const root = Math.sqrt(z * z - 1.0);
+    const [slow, fast] = [-w * (z - root), -w * (z + root)];
+    const b = (v - slow * a) / (fast - slow);
+    const [p, q] = [(a - b) * Math.exp(slow * t), b * Math.exp(fast * t)];
+    return [this.to + p + q, slow * p + fast * q];
+  }
+
+  #onCurve(t: f64): [f64, f64] {
+    const whole = this.#duration;
+    if (t >= whole) {
+      return [this.to, 0.0];
+    }
+    const [x, by] = [t / whole, this.to - this.from];
+    const [y, slope] = curveAt(this.#curve, x);
+    let [value, speed] = [this.from + by * y, by * slope / whole];
+    if (this.speed !== 0.0) {
+      // It begins with the speed it had, of which nothing is left at the end.
+      const [, first] = curveAt(this.#curve, 0.0);
+      const more = this.speed - by * first / whole;
+      const left = 1.0 - x;
+      value += more * t * left * left;
+      speed += more * left * (1.0 - 3.0 * x);
+    }
+    return [value, speed];
+  }
+
+  /** It is there, or so near and slow that nobody can tell. */
+  done(now: f64): bool {
+    const t = now - this.begin;
+    if (this.#pull === 0.0) {
+      return t >= this.#duration;
+    }
+    if (t <= 0.0) {
+      return false;
+    }
+    const [value, speed] = this.#spring(t);
+    const near = Math.abs(value - this.to) <= this.near;
+    return (
+      (near && Math.abs(speed) <= this.near * this.#pull) ||
+      t * this.#pull > LONGEST * 2.0 * Math.PI
+    );
+  }
+}
+
+const LINEAR: f64[] = [0.0, 0.0, 1.0, 1.0];
+
+function numbersOf(c: Curve): f64[] {
+  if (typeof c !== "string") {
+    if (c.length !== 4 || c[0] < 0.0 || c[0] > 1.0 || c[2] < 0.0 || c[2] > 1.0) {
+      throw new Error(`style: a curve is four numbers, the 1st and 3rd from 0 to 1, not ${c}`);
+    }
+    return c;
+  }
+  switch (c) {
+    case "linear":
+      return LINEAR;
+    case "ease-in":
+      return [0.42, 0.0, 1.0, 1.0];
+    case "ease-out":
+      return [0.0, 0.0, 0.58, 1.0];
+    case "ease-in-out":
+      return [0.42, 0.0, 0.58, 1.0];
+    default:
+      return [0.25, 0.1, 0.25, 1.0];
+  }
+}
+
+/** One coordinate of the curve from 0 to 1 pulled by `a` and `b`, and its slope, at `s`. */
+function bezier(a: f64, b: f64, s: f64): [f64, f64] {
+  const r = 1.0 - s;
+  return [
+    3.0 * r * r * s * a + 3.0 * r * s * s * b + s * s * s,
+    3.0 * r * r * a + 6.0 * r * s * (b - a) + 3.0 * s * s * (1.0 - b),
+  ];
+}
+
+/** How far a curve has got at the part `x` of its time, and how steep it is there. */
+function curveAt(c: f64[], x: f64): [f64, f64] {
+  if (c === LINEAR) {
+    return [x, 1.0];
+  }
+  let [low, high, s] = [0.0, 1.0, x];
+  for (let i = 0; i < 30; i++) {
+    const [at, slope] = bezier(c[0], c[2], s);
+    const off = at - x;
+    if (Math.abs(off) < 1e-9) {
+      break;
+    }
+    if (off > 0.0) {
+      high = s;
+    } else {
+      low = s;
+    }
+    const next = slope > 1e-6 ? s - off / slope : -1.0;
+    s = next > low && next < high ? next : (low + high) / 2.0;
+  }
+  const [, dx] = bezier(c[0], c[2], s);
+  const [y, dy] = bezier(c[1], c[3], s);
+  // (Where it goes straight up it has no slope: a steep one.)
+  return [y, dy / Math.max(dx, 1e-3)];
+}

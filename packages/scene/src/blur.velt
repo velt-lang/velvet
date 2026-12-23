@@ -1,0 +1,234 @@
+// scene (internal): blur. A wide one is made on a small copy: halved until the blur left to do is a few pixels
+// wide, blurred there across and down, and enlarged smoothly by the shader that shows it. So it costs about the
+// same whatever its width, and each step's own blur is counted, so that it comes out as wide as asked for.
+
+import {
+  Bindings,
+  Blend,
+  Buffer,
+  BufferUse,
+  Format,
+  Pass,
+  Pipeline,
+  Sampler,
+  Texture,
+} from "velvet-gpu";
+import { both, Clip } from "./clip";
+import { Canvas, Pool } from "./pool";
+
+/** What remains to be blurred on the small copy is at most so wide (standard deviation, its pixels). */
+const FINE: f64 = 3.0;
+
+/** How a part of the window is blurred. */
+export type BlurPlan = {
+  /** It is halved so many times. */
+  readonly halves: i64;
+  /** What of the window the small copy shows: its corner lies on the same grid wherever the part is. */
+  readonly area: Clip;
+  /** Its size in its own pixels. */
+  readonly width: f64;
+  readonly height: f64;
+  /** The blur that is left to do there. */
+  readonly sigma: f64;
+};
+
+/** `part`, in the window's whole pixels, blurred by `sigma` of them. */
+export function planBlur(part: Clip, sigma: f64): BlurPlan {
+  let halves: i64 = 0;
+  let step = 1.0;
+  while (sigma / step > FINE) {
+    halves += 1;
+    step *= 2.0;
+  }
+  const area: Clip = {
+    left: Math.floor(part.left / step) * step,
+    top: Math.floor(part.top / step) * step,
+    right: Math.ceil(part.right / step) * step,
+    bottom: Math.ceil(part.bottom / step) * step,
+  };
+  // Halving with 1 3 3 1 blurs by 3/4 of a pixel squared each time, the enlarging by a third.
+  const done = halves === 0 ? 0.0 : 0.25 * (1.0 - 1.0 / (step * step)) + 1.0 / 3.0;
+  return {
+    halves,
+    area,
+    width: (area.right - area.left) / step,
+    height: (area.bottom - area.top) / step,
+    sigma: Math.sqrt(Math.max(0.0, sigma * sigma / (step * step) - done)),
+  };
+}
+
+const BLUR_SHADER = `
+struct How {
+  // The source's pixel under the target's corner, and how many of them a pixel of the target takes.
+  start: vec4f,
+  // The middles of the source's outermost pixels.
+  edges: vec4f,
+  // One pixel along the blur, and its width.
+  along: vec4f,
+  // How much of the target is drawn, and its size.
+  room: vec4f,
+}
+@group(0) @binding(0) var<uniform> how: How;
+@group(0) @binding(1) var image: texture_2d<f32>;
+@group(0) @binding(2) var filtering: sampler;
+struct V { @builtin(position) pos: vec4f, @location(0) at: vec2f }
+@vertex fn vs(@builtin(vertex_index) v: u32) -> V {
+  let p = vec2f(f32(v & 1u), f32(v >> 1u)) * how.room.xy;
+  let q = p / how.room.zw;
+  return V(vec4f(q.x * 2.0 - 1.0, 1.0 - q.y * 2.0, 0.0, 1.0), how.start.xy + p * how.start.z);
+}
+fn look(at: vec2f) -> vec4f {
+  let q = clamp(at, how.edges.xy, how.edges.zw) / vec2f(textureDimensions(image));
+  return textureSampleLevel(image, filtering, q, 0.0);
+}
+@fragment fn halve(in: V) -> @location(0) vec4f {
+  let d = 0.75;
+  return 0.25 * (look(in.at + vec2f(-d, -d)) + look(in.at + vec2f(d, -d)) + look(in.at + vec2f(-d, d)) + look(in.at + vec2f(d, d)));
+}
+@fragment fn copy(in: V) -> @location(0) vec4f { return look(in.at); }
+@fragment fn blur(in: V) -> @location(0) vec4f {
+  let sigma = how.along.z;
+  if (sigma < 0.05) {
+    return look(in.at);
+  }
+  let by = -0.5 / (sigma * sigma);
+  let far = ceil(sigma * 3.0);
+  var sum = look(in.at);
+  var all = 1.0;
+  // Two pixels at a look, by looking between them.
+  for (var i = 1.0; i <= far; i += 2.0) {
+    let a = exp(by * i * i);
+    let b = exp(by * (i + 1.0) * (i + 1.0));
+    let at = how.along.xy * (i + b / (a + b));
+    sum += (a + b) * (look(in.at + at) + look(in.at - at));
+    all += 2.0 * (a + b);
+  }
+  return sum / all;
+}
+`;
+
+/** Small enough to be precise, and wide enough for the colours of a slow gradient. */
+const FORMAT: i32 = Format.Rgba16f;
+
+export class Blurs {
+  readonly #halve: Pipeline;
+  readonly #blur: Pipeline;
+  readonly #copy: Pipeline;
+  readonly #sampler: Sampler;
+  readonly #pool: Pool;
+  /** One for each pass of a frame. */
+  #how: Buffer[] = [];
+  #bound: Bindings[] = [];
+  #used: i64 = 0;
+
+  /** `format`: that of what `copy` draws into. */
+  constructor(pool: Pool, sampler: Sampler, format: i32) {
+    this.#pool = pool;
+    this.#sampler = sampler;
+    const options = { format: FORMAT, strip: true, blend: Blend.None, name: "blur" };
+    this.#halve = Pipeline.render(BLUR_SHADER, { ...options, fragment: "halve" });
+    this.#blur = Pipeline.render(BLUR_SHADER, { ...options, fragment: "blur" });
+    this.#copy = Pipeline.render(BLUR_SHADER, { ...options, format, fragment: "copy" });
+  }
+
+  /**
+   * Blurs `source`, whose pixel `x`, `y` is the window's 0, 0, and which shows `there` of the window. No pass is
+   * open.
+   */
+  run(plan: BlurPlan, source: Texture, x: f64, y: f64, there: Clip): Canvas {
+    const seen = both(plan.area, there);
+    let from: Canvas | null = null;
+    let [w, h] = [plan.area.right - plan.area.left, plan.area.bottom - plan.area.top];
+    let edges: Clip = {
+      left: seen.left + x,
+      top: seen.top + y,
+      right: seen.right + x,
+      bottom: seen.bottom + y,
+    };
+    let [ox, oy] = [plan.area.left + x, plan.area.top + y];
+    const next = (p: Pipeline, step: f64, ax: f64, ay: f64): void => {
+      const image = from?.texture ?? source;
+      [w, h] = [w / step, h / step];
+      const to = this.#pool.take(w, h, FORMAT);
+      this.#pass(p, image, to, [
+        ox,
+        oy,
+        step,
+        0.0,
+        edges.left + 0.5,
+        edges.top + 0.5,
+        edges.right - 0.5,
+        edges.bottom - 0.5,
+        ax,
+        ay,
+        plan.sigma,
+        0.0,
+        w,
+        h,
+        to.texture.width as f64,
+        to.texture.height as f64,
+      ]);
+      if (from !== null) {
+        this.#pool.give(from);
+      }
+      from = to;
+      [ox, oy] = [0.0, 0.0];
+      edges = { left: 0.0, top: 0.0, right: w, bottom: h };
+    };
+    for (let i: i64 = 0; i < plan.halves; i++) {
+      next(this.#halve, 2.0, 0.0, 0.0);
+    }
+    next(this.#blur, 1.0, 1.0, 0.0);
+    next(this.#blur, 1.0, 0.0, 1.0);
+    const done: Canvas | null = from;
+    if (done === null) {
+      throw new Error("scene: nothing blurred");
+    }
+    return done;
+  }
+
+  /** Copies a part of `source`, whose corner is at `x`, `y` there, to the corner of `to`. */
+  copy(source: Texture, x: f64, y: f64, width: f64, height: f64, to: Canvas): void {
+    const [right, bottom] = [x + width - 0.5, y + height - 0.5];
+    const size = [width, height, to.texture.width as f64, to.texture.height as f64];
+    const how = [x, y, 1.0, 0.0, x + 0.5, y + 0.5, right, bottom, 0.0, 0.0, 0.0, 0.0, ...size];
+    const copy = this.#copy;
+    this.#pass(copy, source, to, how);
+  }
+
+  #pass(p: Pipeline, source: Texture, to: Canvas, how: f64[]): void {
+    if (this.#used === this.#how.length) {
+      this.#how.push(new Buffer(64, BufferUse.Uniform));
+    }
+    const data = this.#how[this.#used];
+    this.#used += 1;
+    data.write(how.map((n) => n as f32));
+    const bindings = p.bind(0, [data, source, this.#sampler]);
+    this.#bound.push(bindings);
+    const color = to.texture;
+    const pass = new Pass({ name: "blur", color, clear: { r: 0.0, g: 0.0, b: 0.0, a: 0.0 } });
+    pass.pipeline(p);
+    pass.bind(0, bindings);
+    pass.draw(4);
+    pass.end();
+  }
+
+  /** After a frame: how many passes there were in it. */
+  end(): i64 {
+    const passes = this.#used;
+    for (const b of this.#bound) {
+      b.dispose();
+    }
+    this.#bound = [];
+    this.#used = 0;
+    return passes;
+  }
+
+  dispose(): void {
+    const _ = this.end();
+    for (const b of this.#how) {
+      b.dispose();
+    }
+    this.#how = [];
+  }
+}

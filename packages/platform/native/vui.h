@@ -16,8 +16,9 @@ enum {
   VUI_NONE = 0,
   VUI_KEY = 1,          // a: key (GLFW's codes), b: 0 up, 1 down, 2 repeat, c: mods, d: OS key code
   VUI_TEXT = 2,         // a: a code point typed
-  VUI_MOUSE_MOVE = 3,   // x, y; c: mods
-  VUI_MOUSE_BUTTON = 4, // a: button, b: 0 up, 1 down, c: mods, d: click count; x, y: where
+  VUI_MOUSE_MOVE = 3,   // x, y; c: mods; z: when, as `vui_now`
+  // a: button, b: 0 up, 1 down, c: mods, d: click count; x, y: where; z: when, as `vui_now`
+  VUI_MOUSE_BUTTON = 4,
   // x, y: the offsets in points; z: when, in seconds; a: 1 when precise (a trackpad); b: a VUI_PHASE;
   // c: mods; at_x, at_y: where the pointer is.
   VUI_SCROLL = 5,
@@ -30,16 +31,24 @@ enum {
   // it is being converted, c to d of the program's text gives way to it (-1: no such part).
   VUI_COMPOSE = 11,
   VUI_COMMIT = 12,      // text: typed as one; c to d of the program's text gives way (-1: none)
-  VUI_MOVE = 13,        // x, y: the window's top left corner, from the main display's
+  VUI_MOVE = 13,        // x, y: as `vui_window_x` and `_y`; none where the system doesn't tell
   VUI_FULL_SCREEN = 14, // a: 1 it is now, 0 no longer
   VUI_POINTER_LOCK = 15, // a: 1 the pointer is locked now, 0 no longer
   // The mouse moved while the pointer is locked. x, y: how far, as the pointer would have; z, w: as the
-  // device measured it, without the OS's acceleration; c: mods
+  // device measured it, without the OS's acceleration (the same where the OS has one only); c: mods. The
+  // jump that locking itself makes is no movement.
   VUI_MOUSE_DELTA = 16,
   VUI_PAD = 17,        // a: the pad, b: 1 it was connected, 0 it is gone
   VUI_PAD_BUTTON = 18, // a: the pad, b: the button, c: 1 down, 0 up; x: how far, 0 to 1
-  VUI_PAD_AXIS = 19    // a: the pad, b: the axis; x: -1 (left, up) to 1 (right, down)
+  VUI_PAD_AXIS = 19,   // a: the pad, b: the axis; x: -1 (left, up) to 1 (right, down)
+  VUI_LESS_MOTION = 20, // a: 1 the user wants less motion now, 0 no longer
+  // For a title bar that the program draws (`vui_window_set_title_parts`): the mouse over its buttons is the
+  // OS's, and makes no VUI_MOUSE_*. a: the button it is over (a VUI_BUTTON), b: 1 while that is pressed
+  VUI_TITLE_PART = 21,
+  VUI_MAXIMISED = 22 // a: 1 it is now, 0 no longer: its maximise button then shows "restore"
 };
+// The buttons of a title bar.
+enum { VUI_BUTTON_NONE = 0, VUI_BUTTON_MINIMISE = 1, VUI_BUTTON_MAXIMISE = 2, VUI_BUTTON_CLOSE = 3 };
 
 // Where in a gesture a VUI_SCROLL is. A wheel with steps has none.
 enum {
@@ -81,9 +90,21 @@ void vui_stop(void);
 // Makes the loop call `turn` soon: safe on any thread (ForeignLoopWake.callback's shape).
 void vui_wake(void *context);
 void *vui_wake_fn(void);
+// The clock of a frame's time and of input: seconds, from any moment.
+double vui_now(void);
+// 1 when the user has asked the OS for less motion. Each open window is told of a change (VUI_LESS_MOTION).
+int32_t vui_less_motion(void);
+// The modifier of an app's own shortcuts, as a bit of mods: Command on macOS, Control elsewhere.
+int32_t vui_main_modifier(void);
+// Whether the OS draws the buttons of `title_bar` 1. 0: the program draws them, and says where they are with
+// `vui_window_set_title_parts`; until it did, the window has the OS's ordinary bar.
+int32_t vui_draws_title_buttons(void);
 
 // A window, not shown yet, with its top left corner at x, y from the main display's (NAN: centred).
 // `title_bar`: 0 the OS's, 1 its buttons over the content, 2 none.
+// Sizes are true points everywhere. Positions are of the frame that is seen (no invisible borders), and good for
+// giving back to the same system only: with displays of several scales they aren't points of one plane. A system
+// may neither tell them (0 then) nor take them (Wayland).
 vui_window *vui_window_open(const char *title, double x, double y, double width, double height,
                             int32_t title_bar);
 void vui_window_close(vui_window *w);
@@ -97,16 +118,25 @@ void vui_window_set_position(vui_window *w, double x, double y);
 // Shows it in front of the app's others, without the keyboard, or hides it.
 void vui_window_set_visible(vui_window *w, int32_t visible);
 int32_t vui_window_visible(vui_window *w);
-// Shows it, gives it the keyboard and brings the app forward.
+// Shows it, gives it the keyboard and brings the app forward; where an app may only ask for that, asks.
 void vui_window_focus(vui_window *w);
 // A hidden window goes there once it shows.
 void vui_window_set_full_screen(vui_window *w, int32_t on);
 // The window follows the pointer until the left button, which is down, is up.
 void vui_window_drag(vui_window *w);
-// The pointer's shape over the content, by CSS's name for it; one the OS lacks is its arrow.
+// The pointer's shape over the content, by CSS's name for it; one the OS lacks is its nearest, or its arrow.
 void vui_window_set_cursor(vui_window *w, const char *name);
 // How much of the content's top the title bar's buttons lie over.
+// Where the OS doesn't draw them: how high its own bar would be, as advice for the program's.
 double vui_window_title_bar_height(vui_window *w);
+// Whether the window has a bar, or its buttons, from the OS now. 0 for a `title_bar` of 0: the system gives none, the program draws it.
+int32_t vui_window_has_title_bar(vui_window *w);
+// What the program drew as its title bar, each part as x, y, width, height in points from the content's top left
+// corner. `buttons`: three, minimise, maximise and close (a width of 0: no such button); `captions`: `count` of them.
+// The OS side then moves the window by the captions, and does what the buttons are for (close gives VUI_CLOSE). A
+// button wins where it lies over a caption; the mouse reaches the program nowhere in either, so a search field in
+// the bar is a gap between two captions. Copied. No effect where the OS draws the buttons.
+void vui_window_set_title_parts(vui_window *w, const double *buttons, const double *captions, int32_t count);
 double vui_window_width(vui_window *w);
 double vui_window_height(vui_window *w);
 double vui_window_scale(vui_window *w);
@@ -176,6 +206,10 @@ void vui_test_pad_set(int32_t pad, int32_t which, double value);
 void vui_test_pad_leave(int32_t pad);
 void vui_test_close(vui_window *w);
 void vui_test_quit(void);
+// Tests: as if the user had asked for less motion (1), or not (0), or as it really is (-1).
+void vui_test_less_motion(int32_t on);
+// Tests: an event that only some systems make.
+void vui_test_event(vui_window *w, int32_t kind, int32_t a, int32_t b);
 // Tests: windows opened from now on are ghosts: nobody sees them, they never activate the app, and they
 // only play having the keyboard, full screen, dragging and the pointer lock. Off again when an app begins.
 void vui_test_ghosts(int32_t on);

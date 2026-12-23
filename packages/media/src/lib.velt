@@ -2,6 +2,7 @@
 
 import { Ptr } from "velt/ffi";
 import * as c from "./native";
+import { why } from "./why";
 
 /** Pixels in rows from the top: red, green, blue and alpha, a byte each, the alpha not multiplied in. */
 export type Decoded = { width: i64; height: i64; pixels: u8[] };
@@ -53,6 +54,59 @@ function isWhole(png: readonly u8[]): bool {
   return false;
 }
 
+/** Of a JPEG's parts those that say its size: each way to pack one has its own. */
+function saysSize(kind: i64): bool {
+  return kind >= 0xc0 && kind <= 0xcf && kind !== 0xc4 && kind !== 0xc8 && kind !== 0xcc;
+}
+
+/**
+ * How large a PNG or JPEG file says its image is: the first bytes of it are looked at, nothing is decoded, and it
+ * may not be true (`decode` throws then). Throws when it is something else, or ends before it says so.
+ */
+export function sizeOf(file: readonly u8[]): { width: i64; height: i64 } {
+  const n = file.length as i64;
+  let [width, height]: [i64, i64] = [0, 0];
+  if (starts(file, PNG)) {
+    if (n >= 24) {
+      [width, height] = [four(file, 16), four(file, 20)];
+    }
+  } else if (starts(file, JPEG)) {
+    let at: i64 = 2;
+    while (at + 1 < n) {
+      // What stands between two parts is passed over, as decoders do.
+      const kind = file[at] === 255 ? file[at + 1] as i64 : 255;
+      if (kind === 255 || kind === 0) {
+        at += 1;
+        continue;
+      }
+      if (kind === 0x01 || (kind >= 0xd0 && kind <= 0xd8)) {
+        at += 2;
+        continue;
+      }
+      // Its pixels, or its end: too late.
+      if (kind === 0xd9 || kind === 0xda || at + 4 > n) {
+        break;
+      }
+      const long = (file[at + 2] as i64) << 8 | (file[at + 3] as i64);
+      if (saysSize(kind) && long >= 8 && at + 9 <= n) {
+        height = (file[at + 5] as i64) << 8 | (file[at + 6] as i64);
+        width = (file[at + 7] as i64) << 8 | (file[at + 8] as i64);
+        break;
+      }
+      if (saysSize(kind) || long < 2) {
+        break;
+      }
+      at += 2 + long;
+    }
+  } else {
+    throw new TypeError("media: this is neither a PNG nor a JPEG file");
+  }
+  if (width <= 0 || height <= 0) {
+    throw new Error("media: the image is damaged or cut short");
+  }
+  return { width, height };
+}
+
 /** A copy of the file for the decoder, or what is wrong with it already. */
 function begin(file: readonly u8[]): Ptr<c.vmedia_job> {
   if (!starts(file, PNG) && !starts(file, JPEG)) {
@@ -84,11 +138,7 @@ function end(job: Ptr<c.vmedia_job>): Decoded {
     c.vmedia_end(job, pixels);
   }
   if (!fine) {
-    throw new Error(
-      state === c.TOO_LARGE
-        ? "media: the image is larger than 16384 pixels along a side, or 67 million in all"
-        : "media: the image is damaged or cut short",
-    );
+    throw new Error(why(state));
   }
   return { width: width as i64, height: height as i64, pixels };
 }
