@@ -15,6 +15,7 @@ A GPU platform for apps and games in Velt, written in TSX, on macOS, Windows and
 - One task, one worktree (`../branches/<task>`), one epic's folder. Another epic's files and everything in `docs/contracts/README.md` change only through the integrator.
 - OS code lives in `packages/*/native/<os>/` only. Velt code never asks which OS it is on.
 - The machines are shared: run builds, tests and benchmarks through `scripts/dev.sh` or `scripts/limit.pl <seconds> …` only. They wait for one of 3 places all worktrees share, so give the tool call a timeout well above the limit, kill only processes you started, delete a finished worktree's `target` folders.
+- Shell commands are short and serve one purpose, so that none stops at a permission prompt in front of the owner. Delete only what you made, by full, written-out paths, in a command that does nothing else: no `*`, no `cd` before it, no variables in the path. Write files and scripts with the editing tools, not inside shell commands, and let a background task report when it ends instead of waiting for it in a loop.
 - A test that can't fail is no test: break the code, see it fail, and add the break to the package's `mutations.txt`.
 - No waits of a fixed length for something to have happened: wait for the condition, with a deadline.
 
