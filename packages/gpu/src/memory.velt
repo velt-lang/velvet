@@ -1,12 +1,23 @@
-// gpu (internal): `GpuMemory`, what a `GpuArray` is whatever its numbers are: a buffer, and how much of it is in use.
+// gpu (internal): `GpuMemory`, what a `GpuArray` is whatever its numbers are: a buffer on the graphics card, an array on
+// the processor, or both, how much of it is in use, and where the newest numbers are.
 
 import * as c from "./native";
 import { Buffer } from "./buffer";
 import { DeviceLostError, gpuGeneration, submit } from "./device";
+import { Read } from "./read";
+import { BufferUse } from "./types";
 
 /** Of an array's memory at one time: `now` is false once its buffer or its length is another. */
 export class Stamp {
   now: bool = true;
+}
+
+export const USE = BufferUse.Storage | BufferUse.Read;
+/** Numbers there is room for at least: growing from one to two makes no new buffer. */
+const LEAST: i64 = 16;
+
+export function roomFor(length: i64): i64 {
+  return length > LEAST ? length : LEAST;
 }
 
 /** Submits so far. */
@@ -15,20 +26,41 @@ export function submits(): i64 {
   return unsafe { c.vgpu_submits() };
 }
 
+/** How often the processor had to wait for numbers that were on the graphics card only (tests). */
+export let waits: i64 = 0;
+
 export class GpuMemory {
   #buffer: Buffer | null;
   #length: i64;
-  #device: i32 = gpuGeneration();
+  /** The device `#buffer` is of. */
+  #device: i32;
   #stamp: Stamp = new Stamp();
-  /** `submits()` when something recorded used it last. */
+  /** `submits()` when something recorded used the buffer last. */
   #used: i64 = -1;
+  #gone: bool = false;
+  /** Where its newest numbers are: here, on the graphics card, or the same in both. */
+  #isHere: bool;
+  #isThere: bool;
+  /** What the buffer hasn't got of the numbers here: from, and up to. */
+  #from: i64 = 0;
+  #to: i64 = 0;
+  /** Those here: an `f32[]`, `i32[]` or `u32[]`, by `kind`. Of no meaning while they are there only. */
+  #numbers: any;
+  /** How many `#numbers` has; -1 without them. */
+  #room: i64;
   /** What messages call its numbers: "f32", "i32" or "u32". */
   readonly kind: string;
 
-  constructor(kind: string, buffer: Buffer, length: i64) {
+  /** Its numbers are in `buffer`; or without one in `numbers`, which is its own from now on. */
+  constructor(kind: string, buffer: Buffer | null, length: i64, numbers: any = null) {
     this.kind = kind;
     this.#buffer = buffer;
+    this.#device = buffer === null ? -1 : gpuGeneration();
     this.#length = length;
+    this.#numbers = numbers;
+    this.#room = buffer === null ? length : -1;
+    this.#isThere = buffer !== null;
+    this.#isHere = buffer === null;
   }
 
   /** How many numbers it has. */
@@ -43,7 +75,12 @@ export class GpuMemory {
 
   /** Its numbers went with the GPU that had them. */
   get lost(): bool {
-    return this.#device !== gpuGeneration();
+    return !this.#gone && !this.#isHere && this.#device !== gpuGeneration();
+  }
+
+  /** The newest numbers are here (and may be on the graphics card too). */
+  get isHere(): bool {
+    return this.#isHere;
   }
 
   /** The buffer, whether or not its numbers are there. */
@@ -55,14 +92,61 @@ export class GpuMemory {
     return b;
   }
 
-  /** The buffer, for something that is recorded now. */
+  /** The buffer, for something that is recorded now, with the newest numbers in it. */
   use(): Buffer {
-    const b = this.buffer;
-    if (this.lost) {
+    this.#alive();
+    if (this.#isHere) {
+      if (!this.#isThere || this.#device !== gpuGeneration()) {
+        this.#up();
+      }
+    } else if (this.lost) {
       throw new DeviceLostError("gpu: the GpuArray's numbers went with the GPU: `set` them again");
     }
     this.#used = submits();
-    return b;
+    return this.buffer;
+  }
+
+  /**
+   * The newest numbers, for something that runs on the processor now: an array of `kind`, which it may write to if it
+   * says so (`changedHere`). When they are on the graphics card only, this sends what is recorded and waits for it.
+   */
+  here(): any {
+    this.#alive();
+    if (!this.#isHere) {
+      if (this.lost) {
+        throw new DeviceLostError(
+          "gpu: the GpuArray's numbers went with the GPU: `set` them again",
+        );
+      }
+      this.#down();
+    }
+    return this.#numbers;
+  }
+
+  /** The processor wrote to those from index `from` up to `to`: what is on the graphics card of them is old. */
+  changedHere(from: i64 = 0, to: i64 = this.#length): void {
+    const more = !this.#isThere;
+    this.#from = more && this.#from < from ? this.#from : from;
+    this.#to = more && this.#to > to ? this.#to : to;
+    this.#isThere = false;
+  }
+
+  /** What was recorded last writes to them: what is here is old. */
+  changedThere(): void {
+    this.#isHere = false;
+  }
+
+  /** From now on it is `numbers`, which are its own; those from index `from` on are others than before. */
+  becomeHere(numbers: any, length: i64, from: i64): void {
+    this.#alive();
+    if (length !== this.#length) {
+      this.#renew();
+      this.#length = length;
+    }
+    this.#numbers = numbers;
+    this.#room = length;
+    this.#isHere = true;
+    this.changedHere(from, length);
   }
 
   /**
@@ -81,8 +165,7 @@ export class GpuMemory {
     if (had === buffer && length === this.#length) {
       return;
     }
-    this.#stamp.now = false;
-    this.#stamp = new Stamp();
+    this.#renew();
     this.#buffer = buffer;
     this.#length = length;
     this.#device = gpuGeneration();
@@ -91,11 +174,108 @@ export class GpuMemory {
     }
   }
 
+  /** Puts the first `count` of `numbers`, an array of `kind`, into `buffer` from index `at` on. */
+  write(buffer: Buffer, numbers: any, count: i64, at: i64): void {
+    this.writePart(buffer, numbers, 0, count, at);
+  }
+
+  /** `write`, those from index `from` on. */
+  writePart(buffer: Buffer, numbers: any, from: i64, count: i64, at: i64): void {
+    if (count === 0) {
+      return;
+    }
+    if (this.kind === "f32") {
+      buffer.writePart(numbers as f32[], from, count, at * 4);
+    } else if (this.kind === "i32") {
+      buffer.writeI32Part(numbers as i32[], from, count, at * 4);
+    } else {
+      buffer.writeU32Part(numbers as u32[], from, count, at * 4);
+    }
+  }
+
   /** Frees its memory, once the GPU is done with it. Again does nothing. */
   dispose(): void {
+    this.#gone = true;
     this.#stamp.now = false;
     this.#buffer?.dispose();
     this.#buffer = null;
+    this.#numbers = null;
+    this.#room = -1;
     this.#length = 0;
   }
+
+  #alive(): void {
+    if (this.#gone) {
+      throw new Error("gpu: the GpuArray is disposed");
+    }
+  }
+
+  #renew(): void {
+    this.#stamp.now = false;
+    this.#stamp = new Stamp();
+  }
+
+  /**
+   * Its numbers go to the graphics card, those that changed; or all, into another buffer, when something that isn't
+   * submitted uses this one: that is to see what was in it, and nothing can be submitted while a pass is open.
+   */
+  #up(): void {
+    const [had, busy] = [this.#buffer, this.#used === submits()];
+    let b = had;
+    if (b === null || this.#device !== gpuGeneration() || b.size / 4 < this.#length || busy) {
+      b = new Buffer(roomFor(this.#length) * 4, USE);
+      this.#renew();
+      this.#buffer = b;
+      this.#device = gpuGeneration();
+      had?.dispose();
+      [this.#from, this.#to] = [0, this.#length];
+    }
+    // (It may be shorter by now.)
+    const end = this.#to < this.#length ? this.#to : this.#length;
+    if (end > this.#from) {
+      this.writePart(b, this.#numbers, this.#from, end - this.#from, this.#from);
+    }
+    this.#isThere = true;
+  }
+
+  #down(): void {
+    const n = this.#length;
+    // What was here before is room for it, if it is as long.
+    const [had, fits] = [this.#numbers, this.#room === n];
+    if (n === 0) {
+      this.#numbers = none(this.kind);
+    } else {
+      waits += 1;
+      using r = this.buffer.start(n);
+      r.wait();
+      if (this.kind === "f32") {
+        const all = fits ? had as f32[] : new Array<f32>(n).fill(0.0);
+        r.intoFloats(all);
+        this.#numbers = all;
+      } else if (this.kind === "i32") {
+        const all = fits ? had as i32[] : new Array<i32>(n).fill(0);
+        r.intoSigned(all);
+        this.#numbers = all;
+      } else {
+        const all = fits ? had as u32[] : new Array<u32>(n).fill(0);
+        r.intoIntegers(all);
+        this.#numbers = all;
+      }
+    }
+    this.#room = n;
+    this.#isHere = true;
+  }
+}
+
+function none(kind: string): any {
+  if (kind === "f32") {
+    const all: f32[] = [];
+    return all;
+  }
+  if (kind === "i32") {
+    const all: i32[] = [];
+    return all;
+  }
+  const all: u32[] = [];
+  return all;
 }

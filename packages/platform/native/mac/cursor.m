@@ -28,6 +28,7 @@ NSCursor *vui_cursor_of(const char *name) {
   return NSCursor.arrowCursor;
 }
 
+int32_t vui_test_solid(vui_window *w, double x, double y) { return vui_solid_at(w, x, y); }
 const char *vui_test_cursor(vui_window *w) {
   @autoreleasepool {
     NSCursor *c = w->view->cursor;
