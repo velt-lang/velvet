@@ -1,4 +1,4 @@
-// The GPU API's C side: WebGPU's shape, narrowed to what veltui uses, with no WebGPU type in it, so
+// The GPU API's C side: WebGPU's shape, narrowed to what velvet uses, with no WebGPU type in it, so
 // another backend (Dawn, Metal itself) can take wgpu-native's place behind it. Vertex data is read
 // from storage buffers, so a pipeline declares no vertex layout.
 //
