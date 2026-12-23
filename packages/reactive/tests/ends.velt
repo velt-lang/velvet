@@ -1,0 +1,367 @@
+// What ends, and in which order: owners before what they own, everything once, and whatever fails on
+// the way, the rest goes on.
+import {
+  computed,
+  effect,
+  flush,
+  liveNodes,
+  onCleanup,
+  onError,
+  onSchedule,
+  scope,
+  signal,
+} from "../src/lib";
+import { describe, expect, it } from "velt/test";
+
+describe("order", () => {
+  it("an effect that would end another runs first, however deep and however it hears of it", () => {
+    const s = scope();
+    const log: string[] = [];
+    s.run(() => {
+      const user = signal<string | null>("ada");
+      const some = computed(() => user.value !== null);
+      effect(() => {
+        if (some.value) {
+          // Follows `user` itself, while its owners hear of it through `some`.
+          scope().run(() => {
+            effect(() => {
+              effect(() => {
+                log.push(`inner ${user.value ?? "NULL"}`);
+              });
+            });
+          });
+        }
+      });
+      user.value = null;
+      flush();
+      user.value = "bob";
+      flush();
+    });
+    s.dispose();
+    expect(log.join()).toBe("inner ada,inner bob");
+  });
+
+  it("a computed value isn't worked out while its owner waits, whoever reads it", () => {
+    const s = scope();
+    const log: string[] = [];
+    s.run(() => {
+      const user = signal<string | null>("ada");
+      let name = computed(() => "nobody");
+      effect(() => {
+        if (user.value !== null) {
+          name = computed(() => {
+            log.push(`name of ${user.value ?? "NULL"}`);
+            return user.value ?? "NULL";
+          });
+          const _ = name.value;
+        }
+      });
+      const old = name;
+      user.value = null;
+      // Outside a flush too: its last value, now that it ended.
+      expect(old.value).toBe("ada");
+      flush();
+    });
+    s.dispose();
+    expect(log.join()).toBe("name of ada");
+  });
+
+  it("sources are asked in the order they were read, so a guard keeps guarding", () => {
+    const s = scope();
+    const log: string[] = [];
+    s.run(() => {
+      const user = signal<string | null>("ada");
+      const some = computed(() => user.value !== null);
+      const name = computed(() => {
+        log.push(`name of ${user.value ?? "NULL"}`);
+        return user.value ?? "NULL";
+      });
+      effect(() => {
+        if (some.value) {
+          const _ = name.value;
+        }
+      });
+      user.value = null;
+      flush();
+    });
+    s.dispose();
+    expect(log.join()).toBe("name of ada");
+  });
+
+  it("an effect that made the computed value it reads runs again only when that changed", () => {
+    const s = scope();
+    const log: string[] = [];
+    s.run(() => {
+      const n = signal<i64>(1);
+      effect(() => {
+        const odd = computed(() => n.value % 2 === 1);
+        log.push(`${odd.value}`);
+      });
+      n.value = 3;
+      flush();
+      n.value = 4;
+      flush();
+    });
+    s.dispose();
+    expect(log.join()).toBe("true,false");
+  });
+});
+
+describe("ending", () => {
+  it("a cleanup that ends a sibling scope: freed once, and no place is given out twice", () => {
+    const before = liveNodes();
+    const s = scope();
+    s.run(() => {
+      const inner = scope();
+      effect(() => {
+        onCleanup(() => {
+          inner.dispose();
+        });
+      });
+    });
+    s.dispose();
+    expect(liveNodes()).toBe(before);
+    const log: string[] = [];
+    const t = scope();
+    t.run(() => {
+      const all = [1, 2, 3, 4].map(() => signal<i64>(0));
+      for (const x of all) {
+        effect(() => {
+          log.push(`${x.value}`);
+        });
+      }
+      log.splice(0);
+      all[0].value = 1;
+      flush();
+      all[1].value = 2;
+      flush();
+      all[2].value = 3;
+      flush();
+    });
+    t.dispose();
+    expect(log.join()).toBe("1,2,3");
+  });
+
+  it("a cleanup that ends its own scope, or the one around it", () => {
+    const before = liveNodes();
+    const outer = scope();
+    let ended: i64 = 0;
+    outer.run(() => {
+      const inner = scope();
+      const n = signal<i64>(0);
+      inner.run(() => {
+        effect(() => {
+          const _ = n.value;
+          onCleanup(() => {
+            ended += 1;
+            inner.dispose();
+            outer.dispose();
+          });
+        });
+      });
+      n.value = 1;
+      flush();
+    });
+    expect(outer.active).toBe(false);
+    expect(ended).toBe(1);
+    expect(liveNodes()).toBe(before);
+  });
+
+  it(
+    "an effect that ends its own scope: what it makes and reads after that ends with its run",
+    () => {
+      const before = liveNodes();
+      const outer = scope();
+      const log: string[] = [];
+      outer.run(() => {
+        const go = signal(false);
+        const other = signal<i64>(0);
+        const s = scope();
+        s.run(() => {
+          effect(() => {
+            if (go.value) {
+              s.dispose();
+              const made = signal<i64>(1);
+              onCleanup(() => {
+                log.push("cleaned");
+              });
+              log.push(`${other.value} ${made.value}`);
+            }
+          });
+        });
+        go.value = true;
+        flush();
+        other.value = 1;
+        expect(flush()).toBe(0);
+        log.push(`${liveNodes() - before} left`);
+      });
+      outer.dispose();
+      expect(liveNodes()).toBe(before);
+      expect(log.join()).toBe("0 1,cleaned,1 left");
+    },
+  );
+
+  it("a scope that ended is not a later one in its place", () => {
+    const old = scope();
+    const x = old.run(() => signal<i64>(1));
+    old.dispose();
+    // Takes the places of both.
+    const s = scope();
+    let runs: i64 = 0;
+    s.run(() => {
+      const y = signal<i64>(1);
+      effect(() => {
+        runs += 1;
+        const _ = y.value;
+      });
+    });
+    expect(old.active).toBe(false);
+    old.dispose();
+    x.value = 2;
+    expect(flush()).toBe(0);
+    expect(runs).toBe(1);
+    expect(s.active).toBe(true);
+    s.dispose();
+  });
+});
+
+describe("after an error", () => {
+  it("effects that went in a circle, and those beside them, go on once something changes", () => {
+    const s = scope();
+    const log: string[] = [];
+    s.run(() => {
+      const stop = signal(false);
+      const [a, b] = [signal(0), signal(0)];
+      const twice = computed(() => a.value * 2);
+      effect(() => {
+        log.push(`${twice.value}`);
+      });
+      effect(() => {
+        if (!stop.value) {
+          a.value = b.value + 1;
+        }
+      });
+      effect(() => {
+        if (!stop.value) {
+          b.value = a.value + 1;
+        }
+      });
+      expect(() => flush()).toThrow("keep changing");
+      // Not again by itself.
+      expect(flush()).toBe(0);
+      stop.value = true;
+      flush();
+      expect(log.at(-1) ?? "").toBe(`${a.peek() * 2.0}`);
+      log.splice(0);
+      a.value = -1;
+      flush();
+      a.value = -2;
+      flush();
+    });
+    s.dispose();
+    expect(log.join()).toBe("-2,-4");
+  });
+
+  it("a handler that throws: the other effects still run, now and later", () => {
+    const s = scope();
+    const log: string[] = [];
+    s.run(() => {
+      const n = signal<i64>(0);
+      effect(() => {
+        log.push(`${n.value}`);
+      });
+      scope().run(() => {
+        onError((_) => {
+          throw new Error("handler");
+        });
+        effect(() => {
+          if (n.value === 1) {
+            throw new Error("x");
+          }
+        });
+      });
+      n.value = 1;
+      expect(() => flush()).toThrow("handler");
+      n.value = 2;
+      flush();
+    });
+    s.dispose();
+    expect(log.join()).toBe("0,1,2");
+  });
+
+  it("a computed value whose cleanup throws: its readers go on", () => {
+    const s = scope();
+    const log: string[] = [];
+    s.run(() => {
+      const n = signal<i64>(0);
+      const c = computed(() => {
+        const v = n.value;
+        onCleanup(() => {
+          if (v === 0) {
+            throw new Error("cleanup");
+          }
+        });
+        return v;
+      });
+      effect(() => {
+        log.push(`${c.value}`);
+      });
+      n.value = 1;
+      expect(() => flush()).toThrow("cleanup");
+      n.value = 2;
+      flush();
+    });
+    s.dispose();
+    expect(log.join()).toBe("0,1,2");
+  });
+
+  it(
+    "a scope ended in an effect tells of a failed cleanup at the flush, and the effect goes on",
+    () => {
+      const s = scope();
+      const log: string[] = [];
+      s.run(() => {
+        const go = signal(false);
+        const inner = scope();
+        inner.run(() => {
+          onCleanup(() => {
+            throw new Error("cleanup");
+          });
+        });
+        effect(() => {
+          if (go.value) {
+            inner.dispose();
+            log.push("went on");
+          }
+        });
+        go.value = true;
+        expect(() => flush()).toThrow("cleanup");
+        expect(flush()).toBe(0);
+      });
+      s.dispose();
+      expect(log.join()).toBe("went on");
+    },
+  );
+
+  it("a flush can be asked for again after each one", () => {
+    let asked: i64 = 0;
+    const s = scope();
+    s.run(() => {
+      const n = signal<i64>(0);
+      effect(() => {
+        const _ = n.value;
+      });
+      onSchedule(() => {
+        asked += 1;
+      });
+      n.value = 1;
+      n.value = 2;
+      flush();
+      n.value = 3;
+      flush();
+      onSchedule(null);
+    });
+    s.dispose();
+    expect(asked).toBe(2);
+  });
+});

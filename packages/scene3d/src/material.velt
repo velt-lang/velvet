@@ -1,0 +1,201 @@
+// scene3d (internal): `Material`, how a surface takes light.
+
+import { gpuGeneration, Texture } from "veltui-gpu";
+import { changed } from "./changes";
+import { BLACK, Color, linear, WHITE, within } from "./color";
+
+/** Numbers a material takes in the GPU's memory (shader.velt `Material`). */
+export const MATERIAL: i64 = 16;
+
+/** What kind of pipeline draws it (bits), besides the side that is seen. */
+export const Look = {
+  /** Lets through what is behind it. */
+  Blend: 1 as i64,
+  /** Has holes where its alpha is low. */
+  Holes: 2 as i64,
+  BothSides: 4 as i64,
+  /** Has images. */
+  Maps: 8 as i64,
+  /** An object with a mirroring scale: its triangles turn the other way. */
+  Mirrored: 16 as i64,
+  /** Only adds light (with `Blend`). */
+  Adds: 32 as i64,
+};
+
+/** glTF's metal/rough material. An image is multiplied with the number or colour beside it. */
+export type MaterialOptions = {
+  /** Of the surface; its alpha is how much it covers what is behind, if it is `transparent`. */
+  color?: Color;
+  /** 0 plastic, wood, stone…, 1 bare metal. */
+  metalness?: f64;
+  /** 0 a mirror, 1 chalk. */
+  roughness?: f64;
+  /** Light of its own, times `emissiveIntensity`. */
+  emissive?: Color;
+  emissiveIntensity?: f64;
+  /** Without it: when `color` isn't opaque. */
+  transparent?: bool;
+  /** Adds its light to what is behind it and hides nothing of it, as glows, sparks and beams do. */
+  additive?: bool;
+  /** Leaves out what has less alpha than this: leaves, fences. With `transparent` the rest is seen through. */
+  alphaTest?: f64;
+  /** Seen from behind too. */
+  doubleSided?: bool;
+  /** Shows its colour as it is, whatever the light. */
+  unlit?: bool;
+  /** Whether it is in the world's fog (true without it). */
+  fog?: bool;
+  /** The colour (`Format.Rgba8Srgb`), with mipmaps when it is seen from afar. */
+  map?: Texture;
+  /** Bumps, from a surface's tangents (`Format.Rgba8`). */
+  normalMap?: Texture;
+  /** How much of the bumps. */
+  normalScale?: f64;
+  /** Green: roughness, blue: metalness (`Format.Rgba8`). */
+  metalRoughMap?: Texture;
+  /** Red: how much of the surroundings' light gets there (`Format.Rgba8`). */
+  occlusionMap?: Texture;
+  emissiveMap?: Texture;
+};
+
+function hasImages(o: MaterialOptions): bool {
+  return (o.map ?? o.normalMap ?? o.metalRoughMap ?? o.occlusionMap ?? o.emissiveMap) !== undefined;
+}
+
+/** How a surface looks. Give it to as many objects as you like: a change shows in all of them. */
+export class Material {
+  #o: MaterialOptions;
+  #version: i64 = changed();
+  #imagesVersion: i64 = 0;
+  /** The device its images were given on. */
+  #device: i32 = -1;
+
+  constructor(options: MaterialOptions = {}) {
+    this.#o = { ...options };
+    if (hasImages(options)) {
+      this.#device = gpuGeneration();
+    }
+  }
+
+  /** Changes what `options` names and leaves the rest. */
+  set(options: MaterialOptions): void {
+    let before = this.#o;
+    if (hasImages(options)) {
+      if (this.imagesLost) {
+        const none: MaterialOptions = {
+          map: undefined,
+          normalMap: undefined,
+          metalRoughMap: undefined,
+          occlusionMap: undefined,
+          emissiveMap: undefined,
+        };
+        before = { ...before, ...none };
+      }
+      this.#device = gpuGeneration();
+    }
+    this.#o = { ...before, ...options };
+    this.#version = changed();
+    this.#imagesVersion = this.#version;
+  }
+
+  /** What it was made with and `set` since. */
+  get options(): MaterialOptions {
+    return { ...this.#o };
+  }
+
+  /**
+   * Its images went with a lost GPU, and it is drawn without them: make them again and `set` them, all at
+   * once. All else in a world comes back by itself.
+   */
+  get imagesLost(): bool {
+    return hasImages(this.#o) && this.#device !== gpuGeneration();
+  }
+
+  get color(): Color {
+    return this.#o.color ?? WHITE;
+  }
+
+  set color(color: Color) {
+    this.#o.color = color;
+    this.#version = changed();
+  }
+
+  get metalness(): f64 {
+    return this.#o.metalness ?? 0.0;
+  }
+
+  set metalness(metalness: f64) {
+    this.#o.metalness = metalness;
+    this.#version = changed();
+  }
+
+  get roughness(): f64 {
+    return this.#o.roughness ?? 0.5;
+  }
+
+  set roughness(roughness: f64) {
+    this.#o.roughness = roughness;
+    this.#version = changed();
+  }
+
+  get emissive(): Color {
+    return this.#o.emissive ?? BLACK;
+  }
+
+  set emissive(emissive: Color) {
+    this.#o.emissive = emissive;
+    this.#version = changed();
+  }
+
+  get emissiveIntensity(): f64 {
+    return this.#o.emissiveIntensity ?? 1.0;
+  }
+
+  set emissiveIntensity(emissiveIntensity: f64) {
+    this.#o.emissiveIntensity = emissiveIntensity;
+    this.#version = changed();
+  }
+
+  /** Another number after every change (this package only, so all below). */
+  get version(): i64 {
+    return this.#version;
+  }
+
+  /** Another number when its images may be others. */
+  get imagesVersion(): i64 {
+    return this.#imagesVersion;
+  }
+
+  get look(): i64 {
+    const o = this.#o;
+    const additive = o.additive ?? false;
+    const transparent = additive || (o.transparent ?? this.color.a < 1.0);
+    return (transparent ? Look.Blend : 0) |
+      (additive ? Look.Adds : 0) |
+      ((o.alphaTest ?? 0.0) > 0.0 ? Look.Holes : 0) |
+      (o.doubleSided ?? false ? Look.BothSides : 0) |
+      (hasImages(o) ? Look.Maps : 0);
+  }
+
+  /** Its numbers for the shader, into `out` from `at` on. */
+  write(out: f32[], at: i64): void {
+    const [o, c, e] = [this.#o, this.color, this.emissive];
+    const glow = within(this.emissiveIntensity, 0.0, 1e6);
+    const opaque = (this.look & Look.Blend) === 0;
+    out[at] = linear(c.r) as f32;
+    out[at + 1] = linear(c.g) as f32;
+    out[at + 2] = linear(c.b) as f32;
+    out[at + 3] = within(c.a, 0.0, 1.0) as f32;
+    out[at + 4] = (linear(e.r) * glow) as f32;
+    out[at + 5] = (linear(e.g) * glow) as f32;
+    out[at + 6] = (linear(e.b) * glow) as f32;
+    out[at + 7] = within(o.alphaTest ?? 0.0, 0.0, 1.0) as f32;
+    out[at + 8] = within(this.metalness, 0.0, 1.0) as f32;
+    out[at + 9] = within(this.roughness, 0.0, 1.0) as f32;
+    out[at + 10] = within(o.normalScale ?? 1.0, -100.0, 100.0) as f32;
+    out[at + 11] = o.unlit ?? false ? 1.0 : 0.0;
+    out[at + 12] = opaque ? 1.0 : 0.0;
+    out[at + 13] = o.normalMap !== undefined ? 1.0 : 0.0;
+    out[at + 14] = o.fog ?? true ? 0.0 : 1.0;
+  }
+}

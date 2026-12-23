@@ -1,0 +1,340 @@
+// game: input as named actions. Events are made here as the window gives them; no window is opened.
+import { Event, Key, PadAxis, PadButton } from "veltui-platform";
+import {
+  arrows,
+  Binding,
+  dpad,
+  Input,
+  key,
+  mouseButton,
+  mouseMove,
+  padAxis,
+  padButton,
+  stick,
+  wasd,
+  wheel,
+} from "../src/lib";
+import { describe, expect, it } from "velt/test";
+
+const STEP: f64 = 0.5;
+
+function press(key: i32, pressed: bool = true, repeat: bool = false): Event {
+  return { kind: "key", key, pressed, repeat, mods: 0, scancode: 0 };
+}
+
+function click(button: i32, pressed: bool): Event {
+  return { kind: "mouseButton", button, pressed, mods: 0, clicks: 1, x: 0.0, y: 0.0 };
+}
+
+function push(pad: i32, button: i32, value: f64): Event {
+  return { kind: "gamepadButton", pad, button, pressed: value > 0.3, value };
+}
+
+function tilt(pad: i32, axis: i32, value: f64): Event {
+  return { kind: "gamepadAxis", pad, axis, value };
+}
+
+function mouse(dx: f64, dy: f64): Event {
+  return { kind: "mouseDelta", dx, dy, rawX: dx / 2.0, rawY: dy / 2.0, mods: 0 };
+}
+
+function roll(dy: f64): Event {
+  return { kind: "scroll", dx: 0.0, dy, precise: false, mods: 0 };
+}
+
+/** `name` after a step that `events` came before. */
+function after(input: Input, name: string, events: Event[]): string {
+  for (const e of events) {
+    input.feed(e);
+  }
+  input.step(STEP);
+  const a = input.action(name);
+  const words = [a.pressed ? "pressed" : "", a.held ? "held" : "", a.released ? "released" : ""];
+  return words.filter((w) => w !== "").join(" ");
+}
+
+/** The direction `name` has after a step that `events` came before. */
+function way(input: Input, name: string, events: Event[]): string {
+  after(input, name, events);
+  const { x, y } = input.vector(name);
+  return `${x.toFixed(3)},${y.toFixed(3)}`;
+}
+
+describe("an action", () => {
+  it("is pressed in one step, held until it is let go, and released in one", () => {
+    const input = new Input();
+    input.map("jump", [key(Key.Space)]);
+    expect(after(input, "jump", [])).toBe("");
+    expect(after(input, "jump", [press(Key.Space)])).toBe("pressed held");
+    // The OS's repeats are no presses.
+    expect(after(input, "jump", [press(Key.Space, true, true)])).toBe("held");
+    expect(input.value("jump")).toBe(1.0);
+    expect(after(input, "jump", [press(Key.Space, false)])).toBe("released");
+    expect(input.value("jump")).toBe(0.0);
+    expect(after(input, "jump", [press(Key.A)])).toBe("");
+  });
+
+  it("misses no press shorter than a step, and stays the same within one", () => {
+    const input = new Input();
+    const jump = input.map("jump", [key(Key.Space)]);
+    const tap = [press(Key.Space), press(Key.Space, false)];
+    expect(after(input, "jump", [...tap, ...tap])).toBe("pressed released");
+    expect(jump.presses).toBe(2);
+    input.feed(press(Key.Space));
+    expect(input.held("jump")).toBe(false);
+    expect(input.pressed("jump") && input.released("jump")).toBe(true);
+    // Let go and pressed again within a step.
+    input.step(STEP);
+    expect(after(input, "jump", [press(Key.Space, false), press(Key.Space)])).toBe(
+      "pressed held released",
+    );
+  });
+
+  it("is one, whatever it is played with", () => {
+    const input = new Input();
+    input.map("fire", [mouseButton(0), padButton(PadButton.RightTrigger)]);
+    expect(after(input, "fire", [click(0, true)])).toBe("pressed held");
+    // Held already: the trigger adds no press, nor is it over when the button goes up.
+    expect(after(input, "fire", [push(0, PadButton.RightTrigger, 0.6)])).toBe("held");
+    expect(after(input, "fire", [click(0, false)])).toBe("held");
+    expect(input.value("fire")).toBe(0.6);
+    expect(after(input, "fire", [push(0, PadButton.RightTrigger, 0.0)])).toBe("released");
+  });
+
+  it("is let go when the window loses the keyboard", () => {
+    const input = new Input();
+    input.map("run", [key(Key.LeftShift), padButton(PadButton.South), mouseButton(1)]);
+    input.map("move", [stick("left")]);
+    const down = [press(Key.LeftShift), push(1, PadButton.South, 1.0), click(1, true)];
+    after(input, "run", [...down, tilt(0, PadAxis.LeftX, 1.0)]);
+    expect(after(input, "run", [{ kind: "focus", focused: false }])).toBe("released");
+    expect(input.held("move")).toBe(false);
+  });
+
+  it("that nobody mapped is an error that names those there are", () => {
+    const input = new Input();
+    input.map("jump", []);
+    expect(() => {
+      input.pressed("jmup");
+    }).toThrow("jump");
+  });
+});
+
+describe("a direction", () => {
+  it("comes from four keys, slantwise no faster", () => {
+    const input = new Input();
+    input.map("move", [wasd(), arrows()]);
+    expect(way(input, "move", [press(Key.W)])).toBe("0.000,-1.000");
+    expect(way(input, "move", [press(Key.D)])).toBe("0.707,-0.707");
+    // Both sets at once are no faster either.
+    expect(way(input, "move", [press(Key.Right), press(Key.Up)])).toBe("0.707,-0.707");
+    // Against each other: none.
+    const against = [Key.Right, Key.Up, Key.D].map((k) => press(k, false));
+    expect(way(input, "move", [...against, press(Key.S)])).toBe("0.000,0.000");
+    expect(input.held("move")).toBe(false);
+  });
+
+  it("from a stick begins at the dead zone's edge, is round and never too long", () => {
+    const input = new Input();
+    input.map("move", [stick("left", { deadZone: 0.2 }), dpad()]);
+    expect(way(input, "move", [tilt(0, PadAxis.LeftX, 0.19)])).toBe("0.000,0.000");
+    expect(input.held("move")).toBe(false);
+    expect(way(input, "move", [tilt(0, PadAxis.LeftX, 0.6)])).toBe("0.500,0.000");
+    expect(input.value("move").toFixed(3)).toBe("0.500");
+    // Each axis alone is inside the zone, both together aren't.
+    const slant = [tilt(0, PadAxis.LeftX, 0.18), tilt(0, PadAxis.LeftY, 0.18)];
+    expect(way(input, "move", slant)).toBe("0.048,0.048");
+    const corner = [tilt(0, PadAxis.LeftX, 1.0), tilt(0, PadAxis.LeftY, -1.0)];
+    expect(way(input, "move", corner)).toBe("0.707,-0.707");
+    const rest = [tilt(0, PadAxis.LeftX, 0.0), tilt(0, PadAxis.LeftY, 0.0)];
+    expect(way(input, "move", [...rest, push(0, PadButton.Left, 1.0)])).toBe("-1.000,0.000");
+    expect(() => {
+      stick("left", { deadZone: 1.0 });
+    }).toThrow("dead zone");
+  });
+
+  it("from the mouse is all of its way since the last step, from a stick a speed", () => {
+    const input = new Input();
+    input.map("look", [mouseMove(0.1), stick("right", { deadZone: 0.0, perSecond: 90.0 })]);
+    input.map("raw", [mouseMove(1.0, true)]);
+    input.feed(mouse(300.0, -20.0));
+    expect(way(input, "look", [mouse(200.0, 0.0)])).toBe("50.000,-2.000");
+    expect(input.vector("raw").x).toBe(250.0);
+    expect(way(input, "look", [])).toBe("0.000,0.000");
+    // Half a second at 90 a second.
+    expect(way(input, "look", [tilt(0, PadAxis.RightY, 1.0)])).toBe("0.000,45.000");
+  });
+});
+
+describe("an action played with a half of something", () => {
+  it("a stick pushed one way is one press, though it trembles at the edge", () => {
+    const input = new Input();
+    input.map("down", [padAxis(PadAxis.LeftY, "+")]);
+    expect(after(input, "down", [tilt(0, PadAxis.LeftY, -1.0)])).toBe("");
+    expect(after(input, "down", [tilt(0, PadAxis.LeftY, 0.55)])).toBe("pressed held");
+    const tremble = [0.45, 0.55, 0.45].map((v) => tilt(0, PadAxis.LeftY, v));
+    expect(after(input, "down", tremble)).toBe("held");
+    expect(input.value("down")).toBe(0.45);
+    expect(after(input, "down", [tilt(0, PadAxis.LeftY, 0.3)])).toBe("released");
+  });
+
+  it("each notch of the wheel is a press, and small scrolling adds up to one", () => {
+    const input = new Input();
+    const next = input.map("next", [wheel("down")]);
+    const last = input.map("last", [wheel("up")]);
+    expect(after(input, "next", [roll(-32.0)])).toBe("pressed released");
+    expect(`${next.presses} ${last.presses}`).toBe("2 0");
+    expect(after(input, "last", [roll(6.0), roll(6.0)])).toBe("");
+    expect(after(input, "last", [roll(6.0)])).toBe("pressed released");
+    // Turned round, what was left of the other way doesn't count.
+    expect(after(input, "next", [roll(10.0), roll(-16.0)])).toBe("pressed released");
+    // Another event presses nothing again.
+    expect(after(input, "last", [press(Key.A)])).toBe("");
+    expect(after(input, "next", [press(Key.A)])).toBe("");
+  });
+});
+
+describe("the player's own choice", () => {
+  it("takes the place of what it was, while the game runs", () => {
+    const input = new Input();
+    const jump = input.map("jump", [key(Key.Space)]);
+    after(input, "jump", [press(Key.Space)]);
+    expect(input.map("jump", [key(Key.J)])).toBe(jump);
+    expect(after(input, "jump", [])).toBe("released");
+    expect(after(input, "jump", [press(Key.Space, false), press(Key.J)])).toBe("pressed held");
+    // Down already when it is chosen: held, but no press.
+    input.map("duck", [key(Key.J)]);
+    expect(after(input, "duck", [])).toBe("held");
+    expect(input.actions.map((a) => a.name).join(" ")).toBe("jump duck");
+  });
+
+  it("is what they press next, which does nothing else", () => {
+    const input = new Input();
+    input.map("jump", [key(Key.Space)]);
+    const choose = (e: Event) => {
+      input.listen();
+      expect(input.heard()).toBe(null);
+      input.feed(e);
+      const b = input.heard();
+      expect(input.heard()).toBe(null);
+      return b === null ? "nothing" : JSON.stringify(b);
+    };
+    expect(choose(press(Key.Space))).toBe(JSON.stringify(key(Key.Space)));
+    expect(after(input, "jump", [press(Key.Space, false)])).toBe("");
+    expect(choose(press(Key.Space, false))).toBe("nothing");
+    expect(choose(click(1, true))).toBe(JSON.stringify(mouseButton(1)));
+    expect(choose(push(0, PadButton.West, 1.0))).toBe(JSON.stringify(padButton(PadButton.West)));
+    expect(choose(tilt(0, PadAxis.LeftX, 0.4))).toBe("nothing");
+    expect(choose(tilt(0, PadAxis.LeftX, -0.9))).toBe(JSON.stringify(padAxis(PadAxis.LeftX, "-")));
+  });
+
+  it("does nothing else until it is let go, and then what it is for", () => {
+    const input = new Input();
+    const listen = (e: Event, b: Binding) => {
+      input.listen();
+      input.feed(e);
+      expect(JSON.stringify(input.heard())).toBe(JSON.stringify(b));
+    };
+    input.map("jump", [key(Key.Space)]);
+    listen(press(Key.Space), key(Key.Space));
+    expect(after(input, "jump", [press(Key.Space, true, true)])).toBe("");
+    // Chosen for something else meanwhile, it is still the press that chose it.
+    input.map("duck", [key(Key.Space)]);
+    expect(after(input, "duck", [])).toBe("");
+    expect(after(input, "duck", [press(Key.Space, false)])).toBe("");
+    expect(after(input, "duck", [press(Key.Space)])).toBe("pressed held");
+
+    const trigger = padButton(PadButton.RightTrigger);
+    input.map("fire", [trigger]);
+    listen(push(0, PadButton.RightTrigger, 0.4), trigger);
+    expect(after(input, "fire", [push(0, PadButton.RightTrigger, 0.8)])).toBe("");
+    expect(input.value("fire")).toBe(0.0);
+    // Not pressed any more, but not let go either.
+    expect(after(input, "fire", [push(0, PadButton.RightTrigger, 0.2)])).toBe("");
+    expect(after(input, "fire", [push(0, PadButton.RightTrigger, 0.8)])).toBe("");
+    // The same trigger of another pad is another.
+    expect(after(input, "fire", [push(1, PadButton.RightTrigger, 0.8)])).toBe("pressed held");
+    after(input, "fire", [push(1, PadButton.RightTrigger, 0.0)]);
+    const again = [push(0, PadButton.RightTrigger, 0.0), push(0, PadButton.RightTrigger, 0.5)];
+    expect(after(input, "fire", again)).toBe("pressed held");
+
+    // Held when we begin to listen, it is no answer.
+    input.listen();
+    input.feed(push(0, PadButton.RightTrigger, 0.9));
+    expect(input.heard()).toBe(null);
+    input.map("aim", [mouseButton(1)]);
+    listen(click(1, true), mouseButton(1));
+    expect(after(input, "aim", [press(Key.A)])).toBe("");
+    expect(after(input, "aim", [click(1, false), click(1, true)])).toBe("pressed held");
+  });
+
+  it("made with a stick moves nothing, neither on its way nor aslant", () => {
+    const input = new Input();
+    input.map("move", [stick("left")]);
+    input.map("left", [padAxis(PadAxis.LeftX, "-")]);
+    input.map("look", [stick("right")]);
+    input.listen();
+    const pushed = [-0.3, -0.6, -0.9].map((v) => tilt(0, PadAxis.LeftX, v));
+    expect(after(input, "left", pushed)).toBe("");
+    expect(JSON.stringify(input.heard())).toBe(JSON.stringify(padAxis(PadAxis.LeftX, "-")));
+    expect(way(input, "move", [tilt(0, PadAxis.LeftY, 0.8)])).toBe("0.000,0.000");
+    expect(way(input, "look", [tilt(0, PadAxis.RightX, 1.0)])).toBe("1.000,0.000");
+    // One axis back in the middle isn't all of it.
+    expect(way(input, "move", [tilt(0, PadAxis.LeftX, 0.0)])).toBe("0.000,0.000");
+    expect(way(input, "move", [tilt(0, PadAxis.LeftY, 0.05)])).toBe("0.000,0.000");
+    expect(after(input, "left", [tilt(0, PadAxis.LeftX, -0.9)])).toBe("pressed held");
+    // What is down when we begin to listen is no answer, though it moves; all the way out is one.
+    input.listen();
+    input.feed(tilt(0, PadAxis.LeftX, -1.0));
+    expect(input.heard()).toBe(null);
+    input.feed(press(Key.Unknown));
+    expect(input.heard()).toBe(null);
+    input.feed(tilt(1, PadAxis.LeftX, 0.65));
+    expect(input.heard()).toBe(null);
+    input.feed(tilt(1, PadAxis.LeftX, 0.75));
+    expect(JSON.stringify(input.heard())).toBe(JSON.stringify(padAxis(PadAxis.LeftX, "+")));
+    // The window lost the keyboard: everything is let go.
+    after(input, "left", [{ kind: "focus", focused: false }]);
+    expect(after(input, "left", [tilt(1, PadAxis.LeftX, -0.9)])).toBe("pressed held");
+  });
+
+  it("that makes no sense, as from a file, is never pressed", () => {
+    const input = new Input();
+    const wrong: Binding[] = [
+      ...[key(-1), key(9999), mouseButton(-1), mouseButton(99)],
+      ...[padButton(17), padButton(-1), padAxis(4, "+"), padAxis(-1, "+")],
+      { kind: "stick", x: 7, deadZone: 2.0, perSecond: 0.0 },
+      { kind: "stick", x: 1, deadZone: 0.0, perSecond: 0.0 },
+      { kind: "keys", up: -5, left: 1000, down: 400, right: 360 },
+    ];
+    input.map("none", wrong);
+    // The next pad's, were they counted on.
+    const next = [push(1, 0, 1.0), push(0, 16, 1.0), tilt(1, 0, 1.0), tilt(0, 2, 1.0)];
+    expect(after(input, "none", next)).toBe("");
+    expect(`${input.value("none")} ${way(input, "none", [])}`).toBe("0 0.000,0.000");
+  });
+
+  it("can be kept as JSON", () => {
+    const all = [key(Key.W), wasd(), stick("right", { perSecond: 2.0 }), dpad(), wheel("up")];
+    const back = JSON.parse<Binding[]>(JSON.stringify(all));
+    expect(JSON.stringify(back)).toBe(JSON.stringify(all));
+    const input = new Input();
+    input.map("move", back);
+    expect(way(input, "move", [press(Key.A)])).toBe("-1.000,0.000");
+  });
+});
+
+describe("several players", () => {
+  it("have a gamepad each, or one player all of them", () => {
+    const [one, two, any] = [new Input({ pad: 0 }), new Input({ pad: 1 }), new Input()];
+    const seen: string[] = [];
+    for (const input of [one, two, any]) {
+      input.map("jump", [padButton(PadButton.South)]);
+      input.map("move", [stick("left", { deadZone: 0.0 })]);
+      input.map("left", [padAxis(PadAxis.LeftX, "-")]);
+      const what = after(input, "jump", [push(1, 0, 1.0), tilt(1, PadAxis.LeftX, -1.0)]);
+      seen.push(`${what} ${input.vector("move").x} ${input.held("left")} ${input.value("jump")}`);
+    }
+    expect(seen.join("; ")).toBe(" 0 false 0; pressed held -1 true 1; pressed held -1 true 1");
+  });
+});

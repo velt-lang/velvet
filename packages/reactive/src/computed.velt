@@ -1,7 +1,20 @@
 // reactive (internal): `Computed`.
 
+import { lookFor } from "./contents";
+import {
+  COMPUTED,
+  alive,
+  generationOf,
+  loose,
+  mayChange,
+  node,
+  owning,
+  track,
+  unheld,
+  update,
+} from "./graph";
+import { hand, kept } from "./object";
 import { unseen, wanted } from "./place";
-import { COMPUTED, alive, generationOf, node, track, update } from "./graph";
 
 /** The result, apart from `Computed`: the graph's function holds it, and nothing holds the graph. */
 class Cell<T> {
@@ -11,18 +24,38 @@ class Cell<T> {
   error: Error | null = null;
 }
 
+/** Held by a `Computed` without an owner: tells the graph when that goes. */
+class Hold {
+  readonly #id: i32;
+  readonly #generation: i32;
+
+  constructor(id: i32) {
+    this.#id = id;
+    this.#generation = generationOf(id);
+  }
+
+  /** Called when nothing holds it any more. */
+  [Symbol.dispose](): void {
+    unheld(this.#id, this.#generation);
+  }
+}
+
 /** A value made from others: worked out when read, and again only after one of them changed. */
 export class Computed<T> {
   #cell: Cell<T>;
   #id: i32;
   #generation: i32;
+  /** Made in a handler or a render: it lasts as long as something holds or reads it. */
+  readonly #hold: Hold | null;
 
   constructor(fn: () => T) {
     const cell = new Cell<T>();
     this.#cell = cell;
-    this.#id = node(COMPUTED, () => {
+    const before = kept();
+    const run = (): bool => {
       let next: T | undefined = undefined;
       try {
+        before?.follow();
         next = fn();
       } catch (e) {
         cell.error = e;
@@ -34,13 +67,20 @@ export class Computed<T> {
       cell.value = next;
       cell.ready = true;
       return differs;
-    });
+    };
+    const owned = owning();
+    this.#id = owned ? node(COMPUTED, run) : loose(COMPUTED, run);
     this.#generation = generationOf(this.#id);
+    this.#hold = owned ? null : new Hold(this.#id);
   }
 
   /** The value, up to date. Reading it in an effect or computed value makes that follow it. */
   get value(): T {
     if (alive(this.#id, this.#generation)) {
+      if (this.#cell.ready && mayChange()) {
+        // A handler may have changed what it is worked out from, and no flush looked since.
+        lookFor(this.#id);
+      }
       if (wanted()) {
         unseen(() => update(this.#id, !this.#cell.ready));
       } else {
@@ -58,7 +98,9 @@ export class Computed<T> {
     if (error !== null) {
       throw error;
     }
-    return this.#cell.value as T;
+    const value = this.#cell.value as T;
+    hand(value);
+    return value;
   }
 }
 

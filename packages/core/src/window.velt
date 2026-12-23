@@ -1,7 +1,7 @@
 // core (internal): `run`, an app in a window.
 
 import { App, Cursor, Window } from "veltui-platform";
-import { onSchedule } from "veltui-reactive";
+import { appRan, onSchedule, tellsRuns } from "veltui-reactive";
 import { DeviceLostError, reopenGpu, Surface } from "veltui-gpu";
 import { Color, Renderer, WHITE } from "veltui-scene";
 import { Render } from "./component";
@@ -49,26 +49,58 @@ export async function run(options: RunOptions, app: Render): Promise<void> {
         win.requestFrame();
       }
     });
-    const ready = options.onReady?.(win, stage);
-    await events(win, stage, () => {
-      try {
-        draw(win, surface, stage, renderer, options.background ?? WHITE);
-      } catch (e) {
-        if (!(e instanceof DeviceLostError)) {
-          throw e;
-        }
-        // The renderer and the scene make theirs again by themselves. No new GPU ends the app.
-        reopenGpu();
-        elements.dirty = true;
-        win.requestFrame();
-      }
+    // Objects in the state are changed without telling, in a timer too: whatever ran, the turn's end
+    // looks. So a flush need not, but after a handler.
+    const late = new Late();
+    tellsRuns(true);
+    host.onTurn(() => {
+      turned(win, stage, late);
     });
-    onSchedule(null);
+    const ready = options.onReady?.(win, stage);
+    try {
+      await events(win, stage, late, () => {
+        try {
+          draw(win, surface, stage, renderer, options.background ?? WHITE);
+        } catch (e) {
+          if (!(e instanceof DeviceLostError)) {
+            throw e;
+          }
+          // The renderer and the scene make theirs again by themselves. No new GPU ends the app.
+          reopenGpu();
+          elements.dirty = true;
+          win.requestFrame();
+        }
+      });
+    } finally {
+      host.onTurn(null);
+      tellsRuns(false);
+      onSchedule(null);
+    }
     await ready;
     stage.dispose();
     surface.dispose();
     win.close();
   });
+}
+
+/** What failed at the end of a turn, where nobody can catch it: thrown at the window's next event. */
+class Late {
+  error: Error | null = null;
+}
+
+function turned(win: Window, stage: Stage, late: Late): void {
+  if (!win.open || late.error !== null) {
+    return;
+  }
+  appRan();
+  try {
+    if (stage.update()) {
+      win.requestFrame();
+    }
+  } catch (e) {
+    late.error = e;
+    win.requestFrame();
+  }
 }
 
 function draw(win: Window, surface: Surface, stage: Stage, r: Renderer, background: Color): void {
@@ -128,11 +160,11 @@ class Alarm {
   }
 }
 
-async function events(win: Window, stage: Stage, draw: () => void): Promise<void> {
+async function events(win: Window, stage: Stage, late: Late, draw: () => void): Promise<void> {
   const alarm = new Alarm(win);
   let shape: Cursor = "default";
   try {
-    await each(win, stage, draw, () => {
+    await each(win, stage, late, draw, () => {
       alarm.set(stage);
       if (stage.cursor !== shape) {
         shape = stage.cursor;
@@ -145,9 +177,18 @@ async function events(win: Window, stage: Stage, draw: () => void): Promise<void
 }
 
 /** Gives the stage the window's events; `after` each of them, as long as the window is open. */
-async function each(win: Window, stage: Stage, draw: () => void, after: () => void): Promise<void> {
+async function each(
+  win: Window,
+  stage: Stage,
+  late: Late,
+  draw: () => void,
+  after: () => void,
+): Promise<void> {
   for (;;) {
     const e = await win.next();
+    if (late.error !== null) {
+      throw late.error;
+    }
     if (e === null || e.kind === "close") {
       return;
     }

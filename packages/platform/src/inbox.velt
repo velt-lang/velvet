@@ -1,0 +1,253 @@
+// platform (internal): `Inbox`, the events of a window that its program hasn't read yet.
+
+import { Channel, channel } from "velt/sync";
+import { Event } from "./event";
+
+/**
+ * How many of a window's events wait to be read before more are dropped (counted in `App.dropped`). What
+ * ends something, or says how things are now, is never dropped: a game would run on for ever.
+ */
+export const WINDOW_QUEUE: i64 = 1024;
+
+/**
+ * One end of it: the window has one, the loop another (`share`). On the first thread only; the lock is
+ * there because the loop's callback may run on any as far as its type says.
+ */
+export class Inbox {
+  #queue: shared<Mutex<Queue>>;
+  /** Rings for those who wait for an event; closed with the window. */
+  #bell: Channel<bool>;
+
+  constructor(queue: shared<Mutex<Queue>>, bell: Channel<bool>) {
+    this.#queue = queue;
+    this.#bell = bell;
+  }
+
+  static create(): Inbox {
+    return new Inbox(shared(new Mutex<Queue>(new Queue())), channel<bool>());
+  }
+
+  share(): Inbox {
+    return new Inbox(this.#queue.clone(), this.#bell);
+  }
+
+  /** Takes in `e`. False: there was no room for it. */
+  put(e: Event): bool {
+    const rings = this.#bell.length;
+    const [kept, ring] = this.#queue.with((q) => [q.put(e), q.waiting > rings]);
+    if (ring) {
+      this.#bell.trySend(true);
+    }
+    return kept;
+  }
+
+  /** The next event, or null while there is none. */
+  take(): Event | null {
+    return this.#queue.with((q) => q.take());
+  }
+
+  /** The next event; waits for one. Null: the window is closed, and nothing is left. */
+  async next(): Promise<Event | null> {
+    for (;;) {
+      const e = this.take();
+      if (e !== null) {
+        return e;
+      }
+      this.#queue.with((q) => {
+        q.waiting++;
+      });
+      const rung = await this.#bell.receive();
+      this.#queue.with((q) => {
+        q.waiting--;
+      });
+      if (rung === null) {
+        return this.take();
+      }
+    }
+  }
+
+  /** Does to the events here what the queue does to its own (`vui_forget_text`). */
+  forgetText(): void {
+    this.#queue.with((q) => q.forgetText());
+  }
+
+  /** No event comes any more. */
+  close(): void {
+    this.#bell.close();
+  }
+}
+
+class Queue {
+  /** From `#head` on; what is before was read. */
+  #events: (Event | null)[] = [];
+  #head: i64 = 0;
+  /** What the program was told is pressed (`idOf`): only that is let go. */
+  #told: Set<i64> = new Set<i64>();
+  /** How many wait in `Inbox.next`. */
+  waiting: i64 = 0;
+
+  put(e: Event): bool {
+    if (this.#merge(e)) {
+      return true;
+    }
+    const id = idOf(e);
+    const full = this.#events.length - this.#head >= WINDOW_QUEUE;
+    if (id >= 0 && isPress(e)) {
+      if (full) {
+        // How far a trigger is pressed is worth telling, a new press isn't: its end would have to follow.
+        return this.#told.has(id) && this.#renew(e);
+      }
+      this.#told.add(id);
+    } else if (id >= 0) {
+      const told = this.#told.delete(id);
+      if (!told && e.kind !== "gamepadButton") {
+        return false; // its press wasn't told
+      }
+      if (full && !told && this.#renew(e)) {
+        return true;
+      }
+    } else if (full) {
+      if (e.kind === "text" || isScrolling(e) || (e.kind === "compose" && e.text !== "")) {
+        return false;
+      }
+      if (this.#renew(e)) {
+        return true;
+      }
+    }
+    this.#events.push(e);
+    return true;
+  }
+
+  /** The newest place of the pointer or of an axis is enough, and the mouse's ways add up. */
+  #merge(e: Event): bool {
+    if (e.kind !== "mouseMove" && e.kind !== "mouseDelta" && e.kind !== "gamepadAxis") {
+      return false;
+    }
+    for (let i = this.#events.length - 1; i >= this.#head; i--) {
+      const old = this.#events[i];
+      if (old === null || old.kind !== e.kind) {
+        return false;
+      }
+      if (sameThing(old, e)) {
+        this.#events[i] = sum(old, e);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** In a full queue: `e` in place of the last one that told of the same thing, if one waits. */
+  #renew(e: Event): bool {
+    for (let i = this.#events.length - 1; i >= this.#head; i--) {
+      const old = this.#events[i];
+      if (old !== null && sameThing(old, e)) {
+        this.#events.splice(i, 1);
+        this.#events.push(sum(old, e));
+        return true;
+      }
+    }
+    return false;
+  }
+
+  take(): Event | null {
+    if (this.#head === this.#events.length) {
+      return null;
+    }
+    const e = this.#events[this.#head];
+    this.#events[this.#head] = null;
+    this.#head++;
+    if (this.#head === this.#events.length) {
+      this.#events.length = 0;
+      this.#head = 0;
+    } else if (this.#head >= WINDOW_QUEUE) {
+      this.#events.splice(0, this.#head);
+      this.#head = 0;
+    }
+    return e;
+  }
+
+  forgetText(): void {
+    const kept: (Event | null)[] = [];
+    for (let i = this.#head; i < this.#events.length; i++) {
+      const e = this.#events[i];
+      if (e === null || e.kind === "compose") {
+        continue;
+      }
+      kept.push(e.kind === "text" ? { kind: "text", text: e.text } : e);
+    }
+    this.#events = kept;
+    this.#head = 0;
+  }
+}
+
+/** What `e` presses or lets go, as a number of its own; -1 when it is about something else. */
+function idOf(e: Event): i64 {
+  switch (e.kind) {
+    case "key":
+      return e.scancode as i64;
+    case "mouseButton":
+      return 0x10000 + (e.button as i64);
+    case "gamepadButton":
+      return 0x20000 + (e.pad as i64) * 256 + (e.button as i64);
+    default:
+      return -1;
+  }
+}
+
+function isPress(e: Event): bool {
+  switch (e.kind) {
+    case "key":
+      return e.pressed;
+    case "mouseButton":
+      return e.pressed;
+    case "gamepadButton":
+      return e.pressed;
+    default:
+      return false;
+  }
+}
+
+/** A scroll, but not the end of a gesture or of its glide: a list would hang pulled beyond its edge. */
+function isScrolling(e: Event): bool {
+  return e.kind === "scroll" && e.phase !== "end" && e.phase !== "stop";
+}
+
+/** Whether `b`, the later one, says all that `a` still has to say. */
+function sameThing(a: Event, b: Event): bool {
+  switch (b.kind) {
+    case "gamepadAxis":
+      return a.kind === "gamepadAxis" && a.pad === b.pad && a.axis === b.axis;
+    case "gamepadButton":
+      return (
+        a.kind === "gamepadButton" &&
+        a.pad === b.pad &&
+        a.button === b.button &&
+        a.pressed === b.pressed
+      );
+    case "mouseMove":
+    case "mouseDelta":
+    case "mouseLeave":
+    case "resize":
+    case "move":
+    case "fullScreen":
+    case "frame":
+      return a.kind === b.kind;
+    default:
+      return false;
+  }
+}
+
+/** `b` in place of both. */
+function sum(a: Event, b: Event): Event {
+  if (a.kind === "mouseDelta" && b.kind === "mouseDelta") {
+    return {
+      kind: "mouseDelta",
+      dx: a.dx + b.dx,
+      dy: a.dy + b.dy,
+      rawX: a.rawX + b.rawX,
+      rawY: a.rawY + b.rawY,
+      mods: b.mods,
+    };
+  }
+  return b;
+}
