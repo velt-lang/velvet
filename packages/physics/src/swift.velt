@@ -1,38 +1,79 @@
 // physics (internal): `Swift`, stops what is so fast that it would pass through things within a step.
 
 import { Box3 } from "./box3";
-import { Cast } from "./cast";
+import { Cast, NOWHERE, Touch, TOUCHING } from "./cast";
 import { meets } from "./contacts";
-import { BULLET, DYNAMIC, Store } from "./store";
+import { BULLET, DYNAMIC, FIXED, Store } from "./store";
+import { Vec3 } from "./vec3";
 
 /** How much of the largest ball that fits into a body may never enter another one. */
 const CORE: f64 = 0.8;
 
+/** How often it may slide along something it meets; in a narrower corner it stops. */
+const SLIDES: i64 = 4;
+
 export class Swift {
   readonly cast: Cast = new Cast();
   #near: i32[] = [];
+  /** The body that `#first` found. */
+  #who: i32 = 0;
 
   /**
-   * Moves body `b` back on its way through the last step to where its core first met something: fixed and
+   * Leads body `b` through the last step once more, now with its core sliding along what it meets: fixed and
    * kinematic bodies, for a bullet all. It keeps its speed: the next step finds the contact and lets it
    * bounce or slide.
    */
   run(s: Store, b: i32): void {
-    const [from, way] = [s.placeBefore[b], s.place[b] - s.placeBefore[b]];
-    const [length, inner] = [way.length(), s.inner[b]];
+    const from = s.placeBefore[b];
+    const way = s.place[b] - from;
+    const inner = s.inner[b];
     const bullet = (s.flags[b] & BULLET) !== 0;
-    if (length <= inner * (bullet ? 0.1 : 0.4) || inner === 0.0) {
+    // Slower than its skin is thick: the contacts see it in time.
+    const skin = inner * (1.0 - CORE);
+    if (way.dot(way) <= skin * skin || inner === 0.0) {
       return;
     }
-    const d = way * (1.0 / length);
-    const r = inner * CORE;
+    let [at, left] = [from, way];
+    let met = false;
+    for (let i: i64 = 0; i < SLIDES; i++) {
+      const length = left.length();
+      if (length < 1.0e-9) {
+        break;
+      }
+      const d = left * (1.0 / length);
+      const hit = this.#first(s, b, bullet, at, inner * CORE, d, length);
+      if (hit.distance >= length) {
+        at = at + left;
+        break;
+      }
+      met = true;
+      const into = s.velocity[b].dot(hit.normal);
+      if (i === 0 && hit.distance <= TOUCHING && into < 0.0 && s.kind[this.#who] === FIXED) {
+        // The contacts had a whole step to stop it, but it whirls too fast for them.
+        s.velocity[b] = s.velocity[b] - hit.normal * into;
+      }
+      at = at + d * hit.distance;
+      left = d * (length - hit.distance);
+      left = left - hit.normal * left.dot(hit.normal);
+      // Back where it came from: a corner.
+      if (left.dot(way) <= 0.0) {
+        break;
+      }
+    }
+    if (met) {
+      s.place[b] = at;
+    }
+  }
+
+  /** What the core, a ball of radius `r`, meets first from `o` along `d`. */
+  #first(s: Store, b: i32, bullet: bool, o: Vec3, r: f64, d: Vec3, length: f64): Touch {
     // Its own collider: whom it meets hangs on the layers.
     const own = s.collider[b];
-    let least = length;
-    const box: Box3 = { min: from, max: from };
+    let best = NOWHERE;
+    const box: Box3 = { min: o, max: o };
     for (let round = 0; round < 2; round++) {
       const tree = round === 0 ? s.standing : s.moving;
-      tree.near(box.grown(r).swept(way), this.#near);
+      tree.near(box.grown(r).swept(d * length), this.#near);
       for (let i: i64 = 0; i < (this.#near.length as i64); i++) {
         const c = this.#near[i];
         const other = s.body[c];
@@ -43,15 +84,13 @@ export class Swift {
         if (s.kind[other] === DYNAMIC && !bullet) {
           continue;
         }
-        const hit = this.cast.ball(from, r, d, least, shape, s.frame[c]);
-        // There from the start: held only if it goes further in, not when it slides along.
-        if (hit.distance < least && (hit.distance > 0.0 || hit.normal.dot(d) < -0.3)) {
-          least = hit.distance;
+        const hit = this.cast.ball(o, r, d, Math.min(length, best.distance), shape, s.frame[c]);
+        if (hit.distance < best.distance) {
+          best = hit;
+          this.#who = other;
         }
       }
     }
-    if (least < length) {
-      s.place[b] = from + d * least;
-    }
+    return best;
   }
 }
