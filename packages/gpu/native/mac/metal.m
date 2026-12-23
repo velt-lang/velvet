@@ -40,6 +40,10 @@ int32_t vgpu_os_visible(void *layer) {
   return 1;
 }
 int32_t vgpu_os_one_surface(void) { return 0; }
+int32_t vgpu_os_second_surface(const char *driver) {
+  (void)driver;
+  return 1;
+}
 int32_t vgpu_os_presentable(void *layer, char *why, size_t size) {
   (void)layer, (void)why, (void)size;
   return 1;
