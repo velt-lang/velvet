@@ -79,10 +79,14 @@ reached and used by keyboard, and motion never stutters.
 - It isn't seen while its anchor is scrolled out of sight, and closes when that is gone or hidden.
 - **Closing** goes from the inside out. One Escape closes one layer. A press outside closes all it is outside of,
   and is a press there too; beside a modal dialog it closes only what is open in the dialog, or else the dialog.
+- When the window loses the keyboard, menus close (`Layer.fleeting`); popovers and dialogs stay.
 - **The focus** goes to the first element in it (a tooltip never takes it), and back to where it was if it was
-  still in there. The highlight of a menu's item is the focus, for keys and pointer alike.
+  still in there. When what has it is disabled or goes away, the popup itself has it. A popup that is scrolled out
+  of sight with its anchor gets no key but Escape. The highlight of a menu's item is the focus, for keys and pointer
+  alike.
 - Not there: arrows on popups (they want transforms, task 8), typing to find an item, choosing from a menu with
-  the button held down, and a safe triangle on the way to a menu in a menu: that one closes after 0.3 s instead.
+  the button held down, and a safe triangle on the way to a menu in a menu: that one closes 0.3 s after the pointer
+  came to another item.
 
 ## Text input: what was decided (task 2)
 
