@@ -21,3 +21,14 @@ Start with 1 and 2 and report as soon as a window shows a rectangle and a text d
 shared design holds, and what bends it is the most useful thing to know early.
 
 Machines with a person at them: no windows in front without need, no system-wide input, nothing audible, no settings changed.
+
+## For somebody at a Windows PC to try
+
+Tests play these by Windows' messages, to windows that are never shown. No hand has tried them yet:
+
+- a precision touchpad: two fingers apart and together zoom, and the zoom ends shortly after they are lifted;
+- a touch screen: fingers in the content, one on a title bar that the app draws, one while a menu is open;
+- an input method (Japanese, Chinese), with its list of words beside the caret; converting once more;
+- a gamepad that comes and goes; sound, and another device chosen while it plays;
+- a window dragged between displays of different scale, maximised, snapped, and from Windows 11's menu on the maximise button;
+- light and dark, and another accent, chosen in Windows' settings while the app runs.

@@ -46,6 +46,26 @@ reached and used by keyboard, and motion never stutters.
 - `items` may be another array or the same one changed: the list keeps a copy. For 100,000 items that costs
   nothing that can be measured beside the change itself.
 
+## Fingers: what was decided
+
+- **A finger does what the mouse does**, by the same handlers: apps need nothing new. `e.pointerType` is `"mouse"`, `"touch"`
+  or `"pen"`, as in the DOM; a pen counts as a mouse for now.
+- **Lifted within 8 points** it is a press; two within 0.3 s and 40 points are a double one. **Held for 0.5 s** it is
+  `onLongPress`, or `onContextMenu` where nobody hears that; lifting it then presses nothing. These numbers are in
+  `touch-limits.velt`, as desktops have settings for some.
+- **Beyond 8 points** the first from the inside out that takes it has it to the end: what has `onDrag…`, or what scrolls that
+  way. So a row that is dragged keeps the finger, and a list of such rows needs a handle in them. What it was on hears
+  `onPointerUp` with `cancelled`. What calls `e.capture()`, also in `onLongPress`, has the finger alone.
+- The focus moves with a press, not when a finger comes down: scrolling a page doesn't take it from a field. Where something
+  may scroll, what is under the finger looks pressed only after 0.1 s; a shorter press is seen for a moment after it.
+- **The glide** is made here, as no system makes one of a finger: the speed of the last 0.1 s, of which 0.998 is left after
+  each thousandth. A finger that stops it presses nothing. `onWheel` isn't told of a finger.
+- Two fingers scroll by their mean. A finger hovers over nothing. It and the mouse don't mix: the first has the stage.
+- **In a text field** a tap puts the caret, a second one selects the word, and one on what is selected keeps that. Moving
+  scrolls the field, then what is around it. Held, it selects the word, and more words as it moves on.
+- For later: `onPinch` for two fingers and trackpads; an element that says which way it is dragged, so that a slider in a list
+  lets the other way scroll; handles at a selection's ends, a magnifier, and a menu for fingers to copy and paste.
+
 ## Layers: what was decided (task 7)
 
 - **`<view layer={…}>`** is all core has for them: such an element stays where it is written (its styles, providers
@@ -59,10 +79,14 @@ reached and used by keyboard, and motion never stutters.
 - It isn't seen while its anchor is scrolled out of sight, and closes when that is gone or hidden.
 - **Closing** goes from the inside out. One Escape closes one layer. A press outside closes all it is outside of,
   and is a press there too; beside a modal dialog it closes only what is open in the dialog, or else the dialog.
+- When the window loses the keyboard, menus close (`Layer.fleeting`); popovers and dialogs stay.
 - **The focus** goes to the first element in it (a tooltip never takes it), and back to where it was if it was
-  still in there. The highlight of a menu's item is the focus, for keys and pointer alike.
+  still in there. When what has it is disabled or goes away, the popup itself has it. A popup that is scrolled out
+  of sight with its anchor gets no key but Escape. The highlight of a menu's item is the focus, for keys and pointer
+  alike.
 - Not there: arrows on popups (they want transforms, task 8), typing to find an item, choosing from a menu with
-  the button held down, and a safe triangle on the way to a menu in a menu: that one closes after 0.3 s instead.
+  the button held down, and a safe triangle on the way to a menu in a menu: that one closes 0.3 s after the pointer
+  came to another item.
 
 ## Text input: what was decided (task 2)
 
