@@ -1,0 +1,616 @@
+// core: `errorScope` and `useData`: throwing at every place, trying again, answers in the wrong order.
+import {
+  AsyncState,
+  Child,
+  component,
+  Define,
+  effect,
+  Element,
+  errorScope,
+  signal,
+  Stage,
+  useData,
+} from "../src/lib";
+import { describe, expect, it } from "velt/test";
+import { leavesNothing, press } from "./help";
+
+const heard: string[] = [];
+
+function took(): string {
+  return heard.splice(0).join();
+}
+
+/** Shows what is between its tags; what fails in there is told and shown as `[message]`. */
+const again: (() => void)[] = [];
+const Safe = component<{ name: string }>(({ props, slots }) => {
+  errorScope({
+    fallback: (e, retry) => {
+      again.splice(0);
+      again.push(retry);
+      return <text>[{e.message}]</text>;
+    },
+    onError: (e) => {
+      heard.push(`${props.name}:${e.message}`);
+    },
+  });
+  return () => <view>{slots.default?.()}</view>;
+});
+
+/** The place that throws, once `on` says so. */
+type Where =
+  | "setup"
+  | "created"
+  | "render"
+  | "effect"
+  | "mounted"
+  | "updated"
+  | "unmounted"
+  | "press"
+  | "later"
+  | "slot"
+  | "ref"
+  | "prop"
+  | "data"
+  | "nothing";
+
+const PLACES: Where[] = [
+  "setup",
+  "created",
+  "render",
+  "effect",
+  "mounted",
+  "updated",
+  "unmounted",
+  "press",
+  "later",
+  "slot",
+  "ref",
+  "prop",
+  "data",
+];
+
+const on = signal(false);
+
+function fail(where: Where, here: Where): void {
+  if (where === here && on.value) {
+    throw new Error(here);
+  }
+}
+
+/** What fails, with a neighbour of its own that must end too. */
+let alive: i64 = 0;
+const Alive = component(({ onUnmounted }) => {
+  alive += 1;
+  onUnmounted(() => {
+    alive -= 1;
+  });
+  return () => <text>alive</text>;
+});
+
+const Slotted = component<Define.Slot<"part"> & Define.Expose<string>>(({ slots, expose }) => {
+  expose("slotted");
+  return () => <view>{slots.part?.()}</view>;
+});
+
+const Picked = component<{ onPick: (n: i64) => void }>(({ props }) => {
+  return () => (
+    <view
+      label="pick"
+      style={{ height: 10.0, shrink: 0.0 }}
+      onPress={() => {
+        props.onPick(1);
+      }}
+    />
+  );
+});
+
+const Fails = component<{ where: Where }>((
+  { props, onCreated, onMounted, onUnmounted, onUpdated },
+) => {
+  const where = props.where;
+  const tick = signal<i64>(0);
+  onCreated(() => fail(where, "created"));
+  onMounted(() => fail(where, "mounted"));
+  onUpdated(() => fail(where, "updated"));
+  onUnmounted(() => fail(where, "unmounted"));
+  effect(() => {
+    fail(where, "effect");
+  });
+  const data = useData(
+    () => where === "data" && on.value ? "key" : null,
+    async (key) => {
+      if (key === "key") {
+        throw new Error("data");
+      }
+      return key;
+    },
+  );
+  fail(where, "setup");
+  return () => {
+    fail(where, "render");
+    return (
+      <view
+        label={`fails ${where}`}
+        style={{ height: 10.0 }}
+        onPress={() => {
+          fail(where, "press");
+          tick.value += 1;
+        }}
+      >
+        <Alive />
+        {tick.value} {on.value}
+        <Picked
+          onPick={() => {
+            fail(where, "prop");
+          }}
+        />
+        <Slotted
+          ref={(api) => {
+            if (api !== null) {
+              fail(where, "ref");
+            }
+          }}
+          slots={{
+            part: () => {
+              fail(where, "slot");
+              return <text>slot</text>;
+            },
+          }}
+        />
+        {data.match({ ready: (v) => <text>{v}</text> })}
+        <view
+          label={`later ${where}`}
+          style={{ height: 10.0, shrink: 0.0 }}
+          onPress={async () => {
+            await sleep(0);
+            fail(where, "later");
+          }}
+        />
+      </view>
+    );
+  };
+});
+
+async function until(what: string, done: () => bool): Promise<void> {
+  const start = performance.now();
+  while (!done()) {
+    if (performance.now() - start > 5000.0) {
+      throw new Error(`${what} never came`);
+    }
+    await sleep(1);
+  }
+}
+
+function stage(app: () => Child): Stage {
+  return new Stage(300.0, 100.0, 1.0, app);
+}
+
+describe("errorScope", () => {
+  it("throwing at every place: what failed ends, the rest stays, a new try works", async () => {
+    for (const where of PLACES) {
+      on.value = false;
+      const shown = signal(true);
+      const s = stage(() => (
+        <view>
+          <Safe name="s">{shown.value && <Fails where={where} />}</Safe>
+          <text>rest</text>
+        </view>
+      ));
+      s.frame();
+      const fine = s.dump();
+      expect(took()).toBe("");
+      expect(alive).toBe(1);
+      on.value = true;
+      // Those that come only with a new component, or its end.
+      const first = where === "setup" || where === "created" || where === "mounted";
+      if (first) {
+        shown.value = false;
+        s.update();
+        expect(took()).toBe("");
+        shown.value = true;
+      }
+      if (where === "unmounted") {
+        shown.value = false;
+      }
+      s.update();
+      s.frame();
+      if (where === "press" || where === "later" || where === "prop") {
+        press(s, where === "press" ? "fails press" : where === "prop" ? "pick" : "later later");
+      }
+      await until(where, () => {
+        s.update();
+        return heard.length > 0;
+      });
+      s.frame();
+      expect(took()).toBe(`s:${where}`);
+      expect(s.dump()).toBe(`view[text([${where}]) text(rest)]`);
+      expect(alive).toBe(0);
+      // It fails again as long as the reason is there, except where it takes more than being made.
+      on.value = false;
+      shown.value = true;
+      again[0]();
+      s.update();
+      s.frame();
+      expect(took()).toBe("");
+      expect(s.dump()).toBe(fine);
+      expect(alive).toBe(1);
+      s.dispose();
+      expect(alive).toBe(0);
+    }
+  });
+
+  it("leaves nothing of any of it, whenever the stage goes", () => {
+    for (const where of PLACES) {
+      on.value = false;
+      leavesNothing(() => {
+        const s = stage(() => (
+          <Safe name="s">
+            <Fails where={where} />
+          </Safe>
+        ));
+        s.frame();
+        if (where !== "unmounted") {
+          on.value = true;
+        }
+        s.update();
+        s.frame();
+        s.dispose();
+      });
+      on.value = false;
+      took();
+    }
+  });
+
+  it("the nearest one takes it; what a fallback throws goes to the next", () => {
+    const Bad = component(() => {
+      errorScope({
+        fallback: (e) => {
+          throw new Error(`fallback of ${e.message}`);
+        },
+      });
+      return () => <Fails where="render" />;
+    });
+    on.value = true;
+    const s = stage(() => (
+      <Safe name="outer">
+        <Safe name="inner">
+          <Fails where="render" />
+        </Safe>
+        <text>beside</text>
+      </Safe>
+    ));
+    expect(took()).toBe("inner:render");
+    expect(s.dump()).toBe(
+      "view[view[text([render])] text(beside)]".replace("view[text([render])]", "text([render])"),
+    );
+    s.dispose();
+    const t = stage(() => (
+      <Safe name="outer">
+        <Bad />
+      </Safe>
+    ));
+    expect(took()).toBe("outer:fallback of render");
+    expect(t.dump()).toBe("text([fallback of render])");
+    t.dispose();
+    on.value = false;
+  });
+
+  it("two that fail at once are one failure, and both are heard", () => {
+    on.value = true;
+    const s = stage(() => (
+      <Safe name="outer">
+        <Safe name="s">
+          <Fails where="render" />
+          <Fails where="setup" />
+        </Safe>
+      </Safe>
+    ));
+    expect(took()).toBe("s:render,s:setup");
+    expect(s.dump()).toBe("view[text([render])]");
+    s.dispose();
+    on.value = false;
+  });
+
+  it("its own render too; its own setup is for the one around it", () => {
+    const n = signal<i64>(0);
+    const Own = component<{ early: bool }>(({ props }) => {
+      errorScope({ fallback: (e) => <text>own {e.message}</text> });
+      if (props.early) {
+        throw new Error("early");
+      }
+      return () => {
+        if (n.value === 1) {
+          throw new Error("render");
+        }
+        return <text>{n.value}</text>;
+      };
+    });
+    const s = stage(() => <Own early={false} />);
+    expect(s.dump()).toBe("text(0)");
+    n.value = 1;
+    s.update();
+    expect(s.dump()).toBe("text(own render)");
+    s.dispose();
+    n.value = 0;
+    const t = stage(() => (
+      <Safe name="outer">
+        <Own early />
+      </Safe>
+    ));
+    expect(took()).toBe("outer:early");
+    t.dispose();
+  });
+
+  it("what an earlier try left behind never ends the newer one", async () => {
+    const waiting: (() => void)[] = [];
+    let made: i64 = 0;
+    const Late = component(() => {
+      made += 1;
+      const mine = made;
+      return () => (
+        <view>
+          <view
+            label={`late ${mine}`}
+            style={{ height: 10.0 }}
+            onPress={async () => {
+              await new Promise<void>((done) => {
+                waiting.push(() => {
+                  done();
+                });
+              });
+              throw new Error(`late ${mine}`);
+            }}
+          />
+          <view
+            label={`now ${mine}`}
+            style={{ height: 10.0 }}
+            onPress={() => {
+              throw new Error(`now ${mine}`);
+            }}
+          />
+          <text>{mine}</text>
+        </view>
+      );
+    });
+    const s = stage(() => (
+      <Safe name="s">
+        <Late />
+      </Safe>
+    ));
+    s.frame();
+    press(s, "late 1");
+    press(s, "now 1");
+    expect(took()).toBe("s:now 1");
+    s.update();
+    again[0]();
+    s.update();
+    s.frame();
+    press(s, "late 2");
+    waiting[0]();
+    waiting[1]();
+    await until("late 2", () => heard.length > 0);
+    // The first one failed before it, and reached nobody.
+    expect(took()).toBe("s:late 2");
+    s.dispose();
+  });
+
+  it("without a fallback nothing is shown, and a throwing onError changes nothing", () => {
+    const C = component(() => {
+      errorScope({
+        onError: () => {
+          throw new Error("observer");
+        },
+      });
+      return () => <Fails where="render" />;
+    });
+    on.value = true;
+    const s = stage(() => (
+      <view>
+        <C />
+      </view>
+    ));
+    expect(s.dump()).toBe("view[]");
+    s.dispose();
+    on.value = false;
+  });
+});
+
+/** Loads that are answered by hand, in any order. */
+class Answers {
+  readonly #keys: string[] = [];
+  readonly #signals: AbortSignal[] = [];
+  readonly #yes: Map<string, (value: string) => void> = new Map<string, (value: string) => void>();
+  readonly #no: Map<string, (error: Error) => void> = new Map<string, (error: Error) => void>();
+
+  get asked(): string {
+    return this.#keys.join();
+  }
+
+  get aborted(): string {
+    return this.#keys.filter((_, i) => this.#signals[i].aborted).join();
+  }
+
+  load(key: string, signal: AbortSignal): Promise<string, Error> {
+    this.#keys.push(key);
+    this.#signals.push(signal);
+    return new Promise<string, Error>((yes, no) => {
+      this.#yes.set(key, yes);
+      this.#no.set(key, no);
+    });
+  }
+
+  yes(key: string, value: string): void {
+    const fn = this.#yes.get(key);
+    fn?.(value);
+  }
+
+  no(key: string, message: string): void {
+    const fn = this.#no.get(key);
+    fn?.(new Error(message));
+  }
+}
+
+function show(d: AsyncState<string>): Element {
+  return d.match({
+    idle: () => "idle",
+    pending: () => "pending",
+    error: (e, _, stale) => `error ${e.message} ${stale ?? "-"}`,
+    ready: (v) => `${d.state} ${v}`,
+  });
+}
+
+describe("useData", () => {
+  it("shows the newest key's answer, in whatever order they come", async () => {
+    const answers = new Answers();
+    const key = signal<string | null>(null);
+    const got: AsyncState<string>[] = [];
+    const C = component(() => {
+      const d = useData(() => key.value, (k, { signal }) => answers.load(k, signal));
+      got.push(d);
+      return () => <text>{show(d)}</text>;
+    });
+    const s = stage(() => <C />);
+    const shows = async (text: string) => {
+      await until(text, () => {
+        s.update();
+        return s.dump() === `text(${text})`;
+      });
+    };
+    await shows("idle");
+    key.value = "a";
+    await shows("pending");
+    key.value = "b";
+    s.update();
+    key.value = "c";
+    s.update();
+    expect(answers.asked).toBe("a,b,c");
+    expect(answers.aborted).toBe("a,b");
+    answers.yes("c", "C");
+    await shows("ready C");
+    answers.yes("a", "A");
+    answers.no("b", "B");
+    // Loading again keeps the value; once that is answered the others were too.
+    const again = got[0].refresh();
+    await shows("refreshing C");
+    answers.yes("c", "C2");
+    await again;
+    await shows("ready C2");
+    // A failure is shown with the last value, and another key starts with nothing.
+    const failing = got[0].refresh();
+    answers.no("c", "gone");
+    await failing;
+    await shows("error gone C2");
+    key.value = "d";
+    await shows("pending");
+    expect(got[0].value === null && got[0].error === null && got[0].loading).toBe(true);
+    key.value = null;
+    await shows("idle");
+    s.dispose();
+  });
+
+  it("the same key again loads nothing, and what the load reads is not followed", () => {
+    const answers = new Answers();
+    const [id, other, on] = [signal<i64>(1), signal<i64>(0), signal(true)];
+    const C = component(() => {
+      const d = useData(
+        () => on.value && `item ${id.value / 10}`,
+        (k, { signal }) => {
+          const _ = other.value;
+          return answers.load(k, signal);
+        },
+      );
+      const fixed = useData("fixed", (k, { signal }) => answers.load(k, signal));
+      return () => (
+        <text>
+          {show(d)}, {show(fixed)}
+        </text>
+      );
+    });
+    const s = stage(() => <C />);
+    id.value = 2;
+    other.value = 1;
+    s.update();
+    expect(answers.asked).toBe("item 0,fixed");
+    id.value = 12;
+    s.update();
+    expect(answers.asked).toBe("item 0,fixed,item 1");
+    on.value = false;
+    s.update();
+    expect(s.dump()).toBe("text(idle, pending)");
+    s.dispose();
+  });
+
+  it("two that want the same key share one load", async () => {
+    const answers = new Answers();
+    const [first, second] = [signal(true), signal(true)];
+    const got: AsyncState<string>[] = [];
+    const C = component(() => {
+      const d = useData("k", (k, { signal }) => answers.load(k, signal));
+      got.push(d);
+      return () => <text>{show(d)}</text>;
+    });
+    const s = stage(() => (
+      <view>
+        {first.value && <C />}
+        {second.value && <C />}
+      </view>
+    ));
+    const shows = async (text: string) => {
+      await until(text, () => {
+        s.update();
+        return s.dump() === text;
+      });
+    };
+    expect(answers.asked).toBe("k");
+    // One ends: the other still wants it.
+    first.value = false;
+    s.update();
+    expect(answers.aborted).toBe("");
+    first.value = true;
+    s.update();
+    expect(answers.asked).toBe("k");
+    answers.yes("k", "K");
+    await shows("view[text(ready K) text(ready K)]");
+    // Answered: one that comes now loads for itself.
+    first.value = false;
+    s.update();
+    first.value = true;
+    s.update();
+    expect(answers.asked).toBe("k,k");
+    await shows("view[text(pending) text(ready K)]");
+    // `refresh` is a load of its own, and the older one keeps its answer.
+    const again = got[1].refresh();
+    expect(answers.asked).toBe("k,k,k");
+    expect(answers.aborted).toBe("");
+    answers.no("k", "gone");
+    await again;
+    await shows("view[text(pending) text(error gone K)]");
+    // The last who wants it ends: aborted, and the next one starts anew.
+    const _ = got[1].refresh();
+    second.value = false;
+    s.update();
+    expect(answers.aborted).toBe("k");
+    second.value = true;
+    s.update();
+    expect(answers.asked).toBe("k,k,k,k,k");
+    s.dispose();
+    expect(answers.aborted).toBe("k,k,k");
+  });
+
+  it("an answer for a component that ended does nothing, and the load is aborted", async () => {
+    const answers = new Answers();
+    const settled: Promise<void>[] = [];
+    leavesNothing(() => {
+      const C = component(() => {
+        const d = useData(() => "k", (k, { signal }) => answers.load(k, signal));
+        settled.push(d.refresh());
+        return () => <text>{show(d)}</text>;
+      });
+      const s = stage(() => <C />);
+      s.dispose();
+      expect(answers.aborted).toBe("k,k");
+    });
+    answers.yes("k", "late");
+    await settled[0];
+  });
+});

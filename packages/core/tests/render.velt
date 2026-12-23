@@ -1,0 +1,819 @@
+// The component model: setup once and render again, who is the same, props, errors.
+import {
+  Child,
+  component,
+  computed,
+  effect,
+  Element,
+  elements,
+  renderer,
+  rgb,
+  scope,
+  signal,
+  Shadow,
+  Stage,
+  Style,
+} from "../src/lib";
+import { liveNodes, onError } from "veltui-reactive";
+import { sameStyle } from "../src/style";
+import { describe, expect, it } from "velt/test";
+import { leavesNothing, press, whole } from "./help";
+
+type Item = { id: i64; title: string };
+
+/** Says when it is set up, rendered and ended; its `state` is its own. */
+const log: string[] = [];
+const Row = component<{ item: Item; onDone?: (id: i64) => void }>((
+  { props, signal, onUnmounted },
+) => {
+  const id = props.item.id;
+  const state = signal<i64>(0);
+  log.push(`+${id}`);
+  onUnmounted(() => {
+    log.push(`-${id}`);
+  });
+  return () => {
+    log.push(`r${id}`);
+    return (
+      <view
+        label={`row ${id}`}
+        style={{ height: 10.0 }}
+        onPress={() => {
+          state.value += 1;
+          props.onDone?.(props.item.id);
+        }}
+      >
+        {props.item.title} {state.value}
+      </view>
+    );
+  };
+});
+
+function took(): string {
+  const all = log.join(" ");
+  log.splice(0);
+  return all;
+}
+
+describe("rendering", () => {
+  it("only the component that read what changed renders, the outer one first, once", () => {
+    const [name, count] = [signal("a"), signal<i64>(0)];
+    const order: string[] = [];
+    const Inner = component<{ of: string }>(({ props }) => {
+      order.push("setup");
+      return () => {
+        order.push("inner");
+        return (
+          <text>
+            {props.of}
+            {count.value}
+          </text>
+        );
+      };
+    });
+    const Outer = component(
+      () => () => {
+        order.push("outer");
+        return <Inner of={name.value} />;
+      },
+    );
+    leavesNothing(() => {
+      const s = new Stage(300.0, 100.0, 1.0, () => <Outer />);
+      expect(order.splice(0).join()).toBe("outer,setup,inner");
+      count.value = 1;
+      s.update();
+      expect(order.splice(0).join()).toBe("inner");
+      // The inner one hears of it first, and still renders once, after the outer one.
+      count.value = 2;
+      name.value = "b";
+      s.update();
+      expect(order.splice(0).join()).toBe("outer,inner");
+      expect(s.dump()).toBe("text(b2)");
+      s.dispose();
+    });
+  });
+
+  it("effects run before the render, which shows what they changed", () => {
+    const count = signal<i64>(1);
+    let renders: i64 = 0;
+    const C = component(({ signal }) => {
+      const twice = signal<i64>(0);
+      effect(() => {
+        twice.value = count.value * 2;
+      });
+      return () => {
+        renders += 1;
+        return (
+          <text>
+            {count.value} {twice.value}
+          </text>
+        );
+      };
+    });
+    const s = new Stage(300.0, 100.0, 1.0, () => <C />);
+    count.value = 2;
+    s.update();
+    expect(s.dump()).toBe("text(2 4)");
+    expect(renders).toBe(2);
+    s.dispose();
+  });
+
+  it("what is gone never renders or runs an effect with what made it go", () => {
+    const user = signal<string | null>("ada");
+    const items = signal<string[]>(["a", "b"]);
+    const seen: string[] = [];
+    const Name = component(() => {
+      effect(() => {
+        seen.push(user.value ?? "NULL");
+      });
+      return () => <text>{user.value!.toUpperCase()}</text>;
+    });
+    const At = component<{ index: i64 }>(
+      ({ props }) => () => {
+        return <text>{items.value[props.index]}</text>;
+      },
+    );
+    const s = new Stage(300.0, 100.0, 1.0, () => (
+      <view>
+        {user.value !== null && <Name />}
+        {items.value.map((_, i) => (
+          <At key={i} index={i as i64} />
+        ))}
+      </view>
+    ));
+    expect(s.dump()).toBe("view[text(ADA) text(a) text(b)]");
+    user.value = null;
+    items.value = ["c"];
+    s.update();
+    expect(s.dump()).toBe("view[text(c)]");
+    expect(seen.join()).toBe("ada");
+    s.dispose();
+  });
+
+  it("a render that changes nothing touches no element", () => {
+    const tick = signal<i64>(0);
+    const items: Item[] = [
+      { id: 1, title: "one" },
+      { id: 2, title: "two" },
+    ];
+    const s = new Stage(300.0, 100.0, 1.0, () => {
+      const _ = tick.value;
+      return (
+        <view style={{ width: 20.0, shadow: { color: rgb(0x010203), blur: 2.0 } }} role="list">
+          {items.map((item) => (
+            <Row key={item.id} item={item} onDone={(_) => {}} />
+          ))}
+          <>a{1}</>
+        </view>
+      );
+    });
+    took();
+    s.frame();
+    const [touched, renders] = [elements.touched, renderer.renders];
+    tick.value = 1;
+    expect(s.update()).toBe(false);
+    expect(elements.touched).toBe(touched);
+    expect(renderer.renders - renders).toBe(1);
+    expect(took()).toBe("");
+    s.dispose();
+    took();
+  });
+});
+
+describe("who is the same", () => {
+  it("rows with a key keep their state in the new order, and only what moved is moved", () => {
+    const items = signal<Item[]>([]);
+    const of = (ids: i64[]): Item[] => ids.map((id) => ({ id, title: `t${id}` }));
+    leavesNothing(() => {
+      const s = new Stage(300.0, 600.0, 1.0, () => (
+        <view>
+          top
+          {items.value.map((item) => (
+            <Row key={item.id} item={item} />
+          ))}
+          <text>end</text>
+        </view>
+      ));
+      items.value = of([1, 2, 3, 4]);
+      s.frame();
+      press(s, "row 3");
+      s.update();
+      took();
+      const moves = elements.moves;
+      items.value = of([4, 1, 5, 3]);
+      s.update();
+      expect(took()).toBe("-2 +5 r5 r4 r1 r3");
+      expect(elements.moves - moves).toBe(1);
+      expect(s.dump()).toBe(
+        "view[text(top) view[text(t4 0)] view[text(t1 0)] view[text(t5 0)] view[text(t3 1)] text(end)]",
+      );
+      s.dispose();
+    });
+    took();
+  });
+
+  it("without a key it is the place that counts, and nothing shown takes a place too", () => {
+    const [open, more] = [signal(false), signal(false)];
+    const item: Item = { id: 1, title: "x" };
+    const s = new Stage(300.0, 100.0, 1.0, () => (
+      <view>
+        {open.value && <text>open</text>}
+        {more.value ? <text>more</text> : null}
+        <Row item={item} />
+        {open.value ? <Row item={item} /> : <text>closed</text>}
+      </view>
+    ));
+    s.frame();
+    press(s, "row 1");
+    s.update();
+    took();
+    open.value = true;
+    more.value = true;
+    s.update();
+    expect(s.dump()).toBe("view[text(open) text(more) view[text(x 1)] view[text(x 0)]]");
+    expect(took()).toBe("+1 r1");
+    open.value = false;
+    s.update();
+    expect(s.dump()).toBe("view[text(more) view[text(x 1)] text(closed)]");
+    expect(took()).toBe("-1");
+    s.dispose();
+    took();
+  });
+
+  it("one component at another place, without a key, is another one", () => {
+    const first = signal(true);
+    log.splice(0);
+    const s = new Stage(300.0, 100.0, 1.0, () => (
+      <view>
+        {first.value && <Row item={{ id: 1, title: "a" }} />}
+        {!first.value && <Row item={{ id: 2, title: "b" }} />}
+      </view>
+    ));
+    expect(took()).toBe("+1 r1");
+    first.value = false;
+    s.update();
+    expect(took().split(" ").sort().join(" ")).toBe("+2 -1 r2");
+    first.value = true;
+    s.update();
+    expect(took().split(" ").sort().join(" ")).toBe("+1 -2 r1");
+    s.dispose();
+    log.splice(0);
+  });
+
+  it("another key, tag or component at the same place is another one", () => {
+    const step = signal<i64>(0);
+    const item: Item = { id: 1, title: "x" };
+    const Other = component<{ item: Item }>(({ props }) => () => <text>{props.item.title}</text>);
+    const shows = (): Child => {
+      switch (step.value) {
+        case 0:
+          return <Row key="a" item={item} />;
+        case 1:
+          return <Row key="b" item={item} />;
+        case 2:
+          return <Row item={item} />;
+        case 3:
+          return <Other item={item} />;
+      }
+      return <view>x</view>;
+    };
+    const s = new Stage(300.0, 100.0, 1.0, () => shows());
+    expect(took()).toBe("+1 r1");
+    const seen: string[] = [];
+    for (let i: i64 = 1; i < 5; i++) {
+      step.value = i;
+      s.update();
+      seen.push(took());
+    }
+    expect(seen.join("|")).toBe("-1 +1 r1|-1 +1 r1|-1|");
+    expect(s.dump()).toBe("view[text(x)]");
+    s.dispose();
+  });
+
+  it("two with one key: a warning, and every one is shown and ended", () => {
+    const ids = signal<i64[]>([1, 1, 2]);
+    leavesNothing(() => {
+      const s = new Stage(300.0, 100.0, 1.0, () => ids.value.map((n) => <text key={n}>{n}</text>));
+      expect(s.dump()).toBe("text(1) text(1) text(2)");
+      ids.value = [2, 1, 1, 1];
+      s.update();
+      expect(s.dump()).toBe("text(2) text(1) text(1) text(1)");
+      ids.value = [1, 3];
+      s.update();
+      expect(s.dump()).toBe("text(1) text(3)");
+      s.dispose();
+    });
+  });
+
+  it("an attribute that is gone is as if it had never been there", () => {
+    const on = signal(true);
+    const s = new Stage(300.0, 100.0, 1.0, () => on.value ? (
+      <view label="a" role="b" hidden focusable style={{ width: 3.0 }} onPress={() => {}} />
+    ) : (
+      <view role="c" />
+    ));
+    expect(whole(s.root)).toBe("<view ><view b a hidden focusable w3 press></></>");
+    on.value = false;
+    s.update();
+    expect(whole(s.root)).toBe("<view ><view c></></>");
+    s.dispose();
+  });
+});
+
+describe("props", () => {
+  it("are one object: a new value is there for the render, for effects and computed values", () => {
+    const n = signal<i64>(1);
+    const seen: string[] = [];
+    type P = { n: i64; other?: string; onX?: () => string };
+    const C = component<P>(({ props }) => {
+      const twice = computed(() => props.n * 2);
+      effect(() => {
+        seen.push(`e${props.n}`);
+      });
+      effect(() => {
+        seen.push(`o${props.other ?? "-"}`);
+      });
+      return () => {
+        seen.push("r");
+        return (
+          <text>
+            {props.n} {twice.value} {props.other ?? "-"} {props.onX?.() ?? "-"}
+          </text>
+        );
+      };
+    });
+    const s = new Stage(300.0, 100.0, 1.0, () => n.value > 2 ? (
+      <C n={2} />
+    ) : (
+      <C n={n.value} other="o" onX={() => `x${n.peek()}`} />
+    ));
+    expect(s.dump()).toBe("text(1 2 o x1)");
+    expect(seen.splice(0).join()).toBe("e1,oo,r");
+    n.value = 2;
+    s.update();
+    expect(s.dump()).toBe("text(2 4 o x2)");
+    expect(seen.splice(0).join()).toBe("e2,r");
+    n.value = 3;
+    s.update();
+    expect(s.dump()).toBe("text(2 4 - -)");
+    expect(seen.splice(0).join()).toBe("o-,r");
+    s.dispose();
+  });
+
+  it("cost no signal when only the render reads them", () => {
+    const nodesFor = (render: () => Element): i64 => {
+      const before = liveNodes();
+      const s = new Stage(300.0, 100.0, 1.0, render);
+      const made = liveNodes() - before;
+      s.dispose();
+      return made;
+    };
+    const Reads = component<{ a: i64; b: string }>(
+      ({ props }) => () => (
+        <text>
+          {props.a} {props.b}
+        </text>
+      ),
+    );
+    const Not = component<{ a: i64; b: string }>(() => () => <text>1 x</text>);
+    expect(nodesFor(() => <Reads a={1} b="x" />)).toBe(nodesFor(() => <Not a={1} b="x" />));
+  });
+
+  it("a new handler is no reason to render, and is the one that is called", () => {
+    const n = signal<i64>(1);
+    const done: string[] = [];
+    const item: Item = { id: 1, title: "x" };
+    const s = new Stage(300.0, 100.0, 1.0, () => {
+      const now = n.value;
+      return (
+        <Row
+          item={item}
+          onDone={(id) => {
+            done.push(`${id} at ${now}`);
+          }}
+        />
+      );
+    });
+    took();
+    n.value = 2;
+    s.frame();
+    expect(took()).toBe("");
+    press(s, "row 1");
+    expect(done.join()).toBe("1 at 2");
+    s.dispose();
+    took();
+  });
+
+  it("a wider object, or an untyped style, can be given where a narrower one is asked for", () => {
+    const box = { width: 3.0 };
+    const wide = { title: "wide", done: true, id: 7 as i64 };
+    const C = component<{ look: Style; item: { id: i64; title: string } }>(
+      ({ props }) => () => <view style={props.look}>{props.item.title}</view>,
+    );
+    const s = new Stage(300.0, 100.0, 1.0, () => (
+      <view style={box}>
+        <C look={box} item={wide} />
+      </view>
+    ));
+    expect(whole(s.root)).toBe("<view ><view w3><view w3><text >wide</></></></>");
+    s.dispose();
+  });
+});
+
+describe("children", () => {
+  const Card = component<{ title?: string }>(
+    ({ props, slots }) => () => {
+      log.push("card");
+      return (
+        <view>
+          {props.title}
+          {slots.default?.() ?? "empty"}
+        </view>
+      );
+    },
+  );
+
+  it("are made where they are shown: nowhere, once or twice, each with its own state", () => {
+    const times = signal<i64>(0);
+    const Times = component(
+      ({ slots }) => () => (
+        <>
+          {times.value > 0 && slots.default?.()}
+          {times.value > 1 && slots.default?.()}
+        </>
+      ),
+    );
+    const item: Item = { id: 1, title: "x" };
+    leavesNothing(() => {
+      const s = new Stage(300.0, 100.0, 1.0, () => (
+        <Times>
+          <Row item={item} />
+        </Times>
+      ));
+      expect(took()).toBe("");
+      times.value = 2;
+      s.update();
+      expect(took()).toBe("+1 r1 +1 r1");
+      times.value = 1;
+      s.update();
+      expect(took()).toBe("-1");
+      s.dispose();
+      expect(took()).toBe("-1");
+    });
+  });
+
+  it("that say the same don't make the component render, and it can still show them later", () => {
+    const [tick, own, title] = [signal<i64>(0), signal<i64>(0), signal("a")];
+    const Outer = component(
+      ({ slots }) => () => {
+        log.push(`outer${own.value}`);
+        return <Card title={own.value > 0 ? "later" : "first"}>{slots.default?.()}</Card>;
+      },
+    );
+    leavesNothing(() => {
+      const s = new Stage(300.0, 100.0, 1.0, () => {
+        const _ = tick.value;
+        return (
+          <Outer>
+            <text role="x">{title.value}</text>
+            <text>b</text>
+          </Outer>
+        );
+      });
+      expect(took()).toBe("outer0 card");
+      for (let i: i64 = 1; i < 4; i++) {
+        tick.value = i;
+        s.update();
+      }
+      expect(took()).toBe("");
+      own.value = 1;
+      s.update();
+      expect(took()).toBe("outer1 card");
+      expect(s.dump()).toBe("view[text(later) text(a) text(b)]");
+      title.value = "c";
+      s.update();
+      expect(took()).toBe("outer1 card");
+      expect(s.dump()).toBe("view[text(later) text(c) text(b)]");
+      s.dispose();
+    });
+  });
+
+  it("come and go", () => {
+    const on = signal(false);
+    const s = new Stage(300.0, 100.0, 1.0, () => (on.value ? <Card>in</Card> : <Card />));
+    expect(s.dump()).toBe("view[text(empty)]");
+    on.value = true;
+    s.update();
+    expect(s.dump()).toBe("view[text(in)]");
+    on.value = false;
+    s.update();
+    expect(s.dump()).toBe("view[text(empty)]");
+    s.dispose();
+    took();
+  });
+
+  it("JSX made in a setup or a computed value lasts as long as that", () => {
+    const [tick, name] = [signal<i64>(0), signal("a")];
+    const C = component(() => {
+      const fixed = <text>fixed</text>;
+      const badge = computed(() => <text>{name.value}</text>);
+      return () => (
+        <view>
+          {tick.value}
+          {fixed}
+          {badge.value}
+        </view>
+      );
+    });
+    leavesNothing(() => {
+      const s = new Stage(300.0, 100.0, 1.0, () => <C />);
+      for (let i: i64 = 1; i < 4; i++) {
+        tick.value = i;
+        s.update();
+      }
+      name.value = "b";
+      s.update();
+      expect(s.dump()).toBe("view[text(3) text(fixed) text(b)]");
+      s.dispose();
+    });
+  });
+});
+
+describe("errors", () => {
+  const Bad = component<{ in: string; when: i64 }>(({ props, signal, onUnmounted }) => {
+    const n = signal<i64>(1);
+    onUnmounted(() => {
+      if (props.in === "cleanup") {
+        throw new Error("bad cleanup");
+      }
+    });
+    if (props.in === "setup") {
+      throw new Error("bad setup");
+    }
+    return () => {
+      const half = <text>half {n.value}</text>;
+      if (props.in === "render" && props.when > 0) {
+        throw new Error("bad render");
+      }
+      return half;
+    };
+  });
+
+  it("of a setup or render: the rest is shown, and nothing of it is left", () => {
+    const [kind, when] = [signal("none"), signal<i64>(0)];
+    const heard: string[] = [];
+    leavesNothing(() => {
+      const Safe = component(() => {
+        onError((e) => {
+          heard.push(e.message);
+        });
+        return () => (
+          <view>
+            a
+            <Bad key={kind.value} in={kind.value} when={when.value} />
+            <text>b</text>
+          </view>
+        );
+      });
+      const s = new Stage(300.0, 100.0, 1.0, () => <Safe />);
+      kind.value = "setup";
+      s.update();
+      expect(s.dump()).toBe("view[text(a) text(b)]");
+      kind.value = "render";
+      s.update();
+      expect(s.dump()).toBe("view[text(a) text(half 1) text(b)]");
+      // It keeps what it showed, and shows the next good render.
+      when.value = 1;
+      s.update();
+      expect(s.dump()).toBe("view[text(a) text(half 1) text(b)]");
+      when.value = 0;
+      kind.value = "cleanup";
+      s.update();
+      kind.value = "none";
+      s.update();
+      expect(s.dump()).toBe("view[text(a) text(half 1) text(b)]");
+      expect(heard.join()).toBe("bad setup,bad render,bad cleanup");
+      s.dispose();
+    });
+  });
+
+  it("a setup that throws ends what it began at once, and both errors are heard", () => {
+    const heard: string[] = [];
+    const Bad = component(({ onUnmounted }) => {
+      onUnmounted(() => {
+        heard.push("ended");
+        throw new Error("cleanup");
+      });
+      throw new Error("setup");
+    });
+    const Safe = component(() => {
+      onError((e) => {
+        heard.push(e.message);
+      });
+      return () => <Bad />;
+    });
+    const s = new Stage(300.0, 100.0, 1.0, () => <Safe />);
+    expect(heard.join()).toBe("ended,setup,cleanup");
+    s.dispose();
+  });
+
+  it("that nobody hears come out of the stage; one that fails at first leaves nothing", () => {
+    leavesNothing(() => {
+      expect(() => new Stage(300.0, 100.0, 1.0, () => <Bad in="setup" when={0} />)).toThrow(
+        "bad setup",
+      );
+    });
+    leavesNothing(() => {
+      const own = scope();
+      const when = own.run(() => signal<i64>(0));
+      const s = new Stage(300.0, 100.0, 1.0, () => <Bad in="render" when={when.value} />);
+      when.value = 1;
+      expect(() => s.update()).toThrow("bad render");
+      when.value = 0;
+      s.update();
+      expect(s.dump()).toBe("text(half 1)");
+      s.dispose();
+      own.dispose();
+    });
+  });
+
+  it("of handlers, later ones too, go to who listens around the component", async () => {
+    const heard: string[] = [];
+    const show = signal(true);
+    const C = component(
+      () => () => (
+        <view>
+          <view
+            label="now"
+            style={{ height: 10.0 }}
+            onPress={() => {
+              throw new Error("now");
+            }}
+          />
+          <view
+            label="later"
+            style={{ height: 10.0 }}
+            onPress={async () => {
+              await sleep(1);
+              throw new Error("later");
+            }}
+          />
+        </view>
+      ),
+    );
+    const Safe = component(() => {
+      onError((e) => {
+        heard.push(e.message);
+      });
+      return () => show.value && <C />;
+    });
+    const s = new Stage(300.0, 100.0, 1.0, () => <Safe />);
+    s.frame();
+    press(s, "now");
+    press(s, "later");
+    expect(heard.join()).toBe("now");
+    const start = performance.now();
+    while (heard.length < 2 && performance.now() - start < 5000.0) {
+      await sleep(1);
+    }
+    expect(heard.join()).toBe("now,later");
+    s.dispose();
+  });
+
+  it("of a handler whose component has ended since reach nobody", async () => {
+    const heard: string[] = [];
+    const show = signal(true);
+    // The first to be pressed fails first.
+    let fail: (() => void)[] = [];
+    const Late = component<{ name: string }>(
+      ({ props }) => () => (
+        <view
+          label={props.name}
+          style={{ height: 10.0 }}
+          onPress={async () => {
+            await new Promise<void>((done) => {
+              fail.push(() => {
+                done();
+              });
+            });
+            throw new Error(props.name);
+          }}
+        />
+      ),
+    );
+    const Safe = component(() => {
+      onError((e) => {
+        heard.push(e.message);
+      });
+      return () => (
+        <view>
+          {show.value && <Late name="gone" />}
+          <Late name="there" />
+        </view>
+      );
+    });
+    const s = new Stage(300.0, 100.0, 1.0, () => <Safe />);
+    s.frame();
+    press(s, "gone");
+    press(s, "there");
+    show.value = false;
+    s.update();
+    for (const f of fail) {
+      f();
+    }
+    const start = performance.now();
+    while (heard.length === 0 && performance.now() - start < 5000.0) {
+      await sleep(1);
+    }
+    expect(heard.join()).toBe("there");
+    s.update();
+    s.dispose();
+  });
+
+  it("an element in a text, and JSX kept from an old render, are errors that say so", () => {
+    expect(() => new Stage(9.0, 9.0, 1.0, () => <text>a{<view />}</text>)).toThrow("text only");
+    const tick = signal<i64>(0);
+    const kept: Element[] = [];
+    const s = new Stage(300.0, 100.0, 1.0, () => {
+      if (tick.value === 0) {
+        kept.push(<text>old</text>);
+      }
+      return kept[0];
+    });
+    tick.value = 1;
+    s.update();
+    tick.value = 2;
+    expect(() => s.update()).toThrow("rendered again");
+    s.dispose();
+  });
+});
+
+/**
+ * Each field of `Style` and `Shadow` with a style that has only that. A field added there must be added
+ * here, or this file doesn't compile; and then `sameStyle` must know it, or the test fails.
+ */
+const color = rgb(0xff0000);
+const fields = (): Record<keyof Style, Style> => ({
+  direction: { direction: "row" },
+  justify: { justify: "center" },
+  align: { align: "center" },
+  alignSelf: { alignSelf: "center" },
+  gap: { gap: 1.0 },
+  grow: { grow: 1.0 },
+  shrink: { shrink: 1.0 },
+  width: { width: 1.0 },
+  height: { height: 1.0 },
+  minWidth: { minWidth: 1.0 },
+  minHeight: { minHeight: 1.0 },
+  maxWidth: { maxWidth: 1.0 },
+  maxHeight: { maxHeight: 1.0 },
+  padding: { padding: 1.0 },
+  paddingX: { paddingX: 1.0 },
+  paddingY: { paddingY: 1.0 },
+  margin: { margin: 1.0 },
+  marginX: { marginX: 1.0 },
+  marginY: { marginY: 1.0 },
+  position: { position: "absolute" },
+  left: { left: 1.0 },
+  top: { top: 1.0 },
+  right: { right: 1.0 },
+  bottom: { bottom: 1.0 },
+  clip: { clip: true },
+  background: { background: color },
+  radius: { radius: 1.0 },
+  borderWidth: { borderWidth: 1.0 },
+  borderColor: { borderColor: color },
+  shadow: { shadow: { color, blur: 1.0 } },
+  color: { color },
+  fontSize: { fontSize: 1.0 },
+  fontWeight: { fontWeight: 1 },
+  fontFamily: { fontFamily: "a" },
+});
+/** Each differs from the shadow above in that field. */
+const shadows = (): Record<keyof Shadow, Style> => ({
+  color: { shadow: { color: rgb(0x112233), blur: 1.0 } },
+  blur: { shadow: { color, blur: 2.0 } },
+  x: { shadow: { color, blur: 1.0, x: 1.0 } },
+  y: { shadow: { color, blur: 1.0, y: 1.0 } },
+});
+
+describe("sameStyle", () => {
+  it("knows every field of a style", () => {
+    // Twice, so that the same object is never compared with itself.
+    const all = (): Style[] => [
+      {},
+      ...Object.values(fields()),
+      ...Object.values(shadows()),
+      { width: "1%" },
+    ];
+    const [styles, others] = [all(), all()];
+    expect(styles.length).toBeGreaterThan(38);
+    for (let i: i64 = 0; i < styles.length; i++) {
+      for (let j: i64 = 0; j < others.length; j++) {
+        if (sameStyle(styles[i], others[j]) !== (i === j)) {
+          throw new Error(`styles ${i} and ${j}`);
+        }
+      }
+    }
+  });
+});

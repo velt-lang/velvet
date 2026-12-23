@@ -1,33 +1,49 @@
 // core (internal): `Stage`, one tree of elements shown somewhere: laid out, painted into a scene, and
 // given the pointer's and keys' events. A window has one (window.velt), and so do tests.
 
-import { flush, scope, Scope } from "veltui-reactive";
+import { flush, provide, scope, Scope } from "veltui-reactive";
 import { layout, NONE } from "veltui-layout";
 import { CLEAR, Scene } from "veltui-scene";
-import { Element, elements, HOVER, KEY, PRESS } from "./element";
+import { elements, HOVER, KEY, Place, PRESS } from "./element";
 import { UiEvent } from "./event";
+import { Mounts, MOUNTS } from "./mount";
+import { Render } from "./component";
+import { renderer } from "./render";
 
 export class Stage {
   readonly scene: Scene = new Scene();
   readonly root: i32;
+  #app: i32 = NONE;
   #scope: Scope;
+  #mounts: Mounts = new Mounts();
   #width: f64;
   #height: f64;
   #scale: f64;
   /** What the button went down on, and what the pointer is over. */
-  #pressed: i32 = NONE;
-  #over: i32[] = [];
+  #pressed: Place | null = null;
+  #over: Place[] = [];
   #focus: i32 = NONE;
 
-  constructor(width: f64, height: f64, scale: f64, app: () => Element) {
+  /** `app` renders what the stage shows: `() => <App />`. What fails in it at first is thrown here. */
+  constructor(width: f64, height: f64, scale: f64, app: Render) {
     this.#width = width;
     this.#height = height;
     this.#scale = scale;
-    const s = scope();
-    this.#scope = s;
+    this.#scope = scope();
     this.root = elements.create(false);
     elements.setStyle(this.root, {});
-    elements.tree.insert(this.root, s.run(app).id);
+    const mounts = this.#mounts;
+    this.#app = this.#scope.run(() => {
+      provide(MOUNTS, mounts);
+      return renderer.root(app);
+    });
+    elements.place(this.root, this.#app);
+    try {
+      flush();
+    } catch (e) {
+      this.dispose();
+      throw e;
+    }
   }
 
   resize(width: f64, height: f64, scale: f64): void {
@@ -48,18 +64,28 @@ export class Stage {
   /** Lays the elements out and fills `scene` with what they show. */
   frame(): void {
     flush();
+    this.#layout();
+    // What a component does once it has its place may change the layout, or show further ones.
+    while (this.#mounts.run()) {
+      if (elements.dirty) {
+        this.#layout();
+      }
+    }
+    this.scene.begin(this.#width, this.#height, this.#scale);
+    this.#paint(this.root, 0.0, 0.0);
+  }
+
+  #layout(): void {
     elements.dirty = false;
     layout(elements.tree, this.root, this.#width, this.#height, (id, width) => {
       // 0 asks how narrow it can be.
       const t = elements.shaped(id, width > 0.0 ? width : elements.narrowest(id));
       return [Math.ceil(t.width), t.height];
     });
-    this.scene.begin(this.#width, this.#height, this.#scale);
-    this.#paint(this.root, 0.0, 0.0);
   }
 
   #paint(id: i32, x: f64, y: f64): void {
-    if (elements.hidden[id]) {
+    if (elements.unseen(id)) {
       return;
     }
     const t = elements.tree;
@@ -102,7 +128,7 @@ export class Stage {
   }
 
   #hit(id: i32, x: f64, y: f64): i32 {
-    if (elements.hidden[id]) {
+    if (elements.unseen(id)) {
       return NONE;
     }
     const t = elements.tree;
@@ -120,76 +146,80 @@ export class Stage {
     return inside && !t.contents[id] ? id : NONE;
   }
 
+  /** `id` and the elements it is in: a handler may end some, and others take their places. */
+  #around(id: i32): Place[] {
+    const around: Place[] = [];
+    for (let n = id; n !== NONE; n = elements.tree.parent[n]) {
+      around.push(elements.named(n));
+    }
+    return around;
+  }
+
+  /** Calls `p`'s handler `which`, if it is still there and has one. */
+  #call(p: Place, which: i64, e: UiEvent): bool {
+    const fn = elements.alive(p) ? elements.handler(p.id, which) : null;
+    if (fn === null) {
+      return false;
+    }
+    // An async handler goes on by itself; the window doesn't wait for it.
+    renderer.call(p.id, fn, e);
+    return true;
+  }
+
   /** Calls `which` on `id` and the elements it is in, until one stops the event. */
   #bubble(id: i32, which: i64, e: UiEvent): bool {
     let called = false;
-    let n = id;
-    while (n !== NONE && !e.stopped) {
-      const up = elements.tree.parent[n];
-      const fn = elements.handler(n, which);
-      if (fn !== null) {
-        called = true;
-        // An async handler goes on by itself; the window doesn't wait for it.
-        fn(e);
+    for (const p of this.#around(id)) {
+      if (e.stopped) {
+        break;
       }
-      n = up;
+      called = this.#call(p, which, e) || called;
     }
     return called;
   }
 
   pointerMoved(x: f64, y: f64, mods: i32): void {
-    const now: i32[] = [];
-    for (let n = this.hit(x, y); n !== NONE; n = elements.tree.parent[n]) {
-      now.push(n);
-    }
-    this.#hover(now, x, y, mods);
+    this.#hover(this.#around(this.hit(x, y)), x, y, mods);
   }
 
   pointerLeft(): void {
     this.#hover([], 0.0, 0.0, 0);
   }
 
-  #hover(now: i32[], x: f64, y: f64, mods: i32): void {
+  #hover(now: Place[], x: f64, y: f64, mods: i32): void {
     const before = this.#over;
     this.#over = now;
-    const tell = (id: i32, inside: bool) => {
-      const fn = elements.handler(id, HOVER);
-      if (fn !== null) {
-        const e = new UiEvent();
-        e.x = x;
-        e.y = y;
-        e.mods = mods;
-        e.inside = inside;
-        fn(e);
-      }
+    const tell = (p: Place, inside: bool) => {
+      const e = new UiEvent();
+      e.x = x;
+      e.y = y;
+      e.mods = mods;
+      e.inside = inside;
+      this.#call(p, HOVER, e);
     };
-    for (const id of before) {
-      if (!now.includes(id)) {
-        tell(id, false);
+    for (const p of before) {
+      if (!now.includes(p)) {
+        tell(p, false);
       }
     }
-    for (const id of now) {
-      if (!before.includes(id)) {
-        tell(id, true);
+    for (const p of now) {
+      if (!before.includes(p)) {
+        tell(p, true);
       }
     }
   }
 
   /** The main button. A press is down and up on the same pressable element. */
   pointerButton(down: bool, x: f64, y: f64, mods: i32): void {
-    const at = this.#pressable(this.hit(x, y));
-    if (down) {
-      this.#pressed = at;
-      return;
-    }
+    const id = this.#pressable(this.hit(x, y));
     const pressed = this.#pressed;
-    this.#pressed = NONE;
-    if (pressed !== NONE && pressed === at) {
+    this.#pressed = down && id !== NONE ? elements.named(id) : null;
+    if (!down && id !== NONE && pressed !== null && pressed === elements.named(id)) {
       const e = new UiEvent();
       e.x = x;
       e.y = y;
       e.mods = mods;
-      this.#bubble(at, PRESS, e);
+      this.#bubble(id, PRESS, e);
     }
   }
 
@@ -207,7 +237,12 @@ export class Stage {
     e.key = key;
     e.repeat = repeat;
     e.mods = mods;
-    const first = elements.tree.first[this.root];
+    // The app's own first element: components have none of their own.
+    const t = elements.tree;
+    let first = this.#app;
+    while (first !== NONE && t.contents[first]) {
+      first = t.first[first];
+    }
     this.#bubble(this.#focus !== NONE ? this.#focus : first, KEY, e);
   }
 
@@ -215,9 +250,16 @@ export class Stage {
     return elements.dump(elements.tree.first[this.root]);
   }
 
-  /** Ends the tree: its effects, its elements. */
+  /** Ends the tree: its components and their effects, its elements. */
   dispose(): void {
-    this.#scope.dispose();
+    if (!this.#scope.active) {
+      return;
+    }
+    const failed = renderer.drop(this.#app);
     elements.free(this.root);
+    this.#scope.dispose();
+    if (failed !== null) {
+      throw failed;
+    }
   }
 }

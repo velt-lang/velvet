@@ -4,12 +4,15 @@
 import { NONE, Tree } from "veltui-layout";
 import { font, Font, minWidth, shape, TextLayout } from "veltui-text";
 import { BLACK, Color } from "veltui-scene";
-import { layoutOf, NO_STYLE, PLAIN, Style } from "./style";
+import { awayOf, layoutOf, NO_STYLE, PLAIN, Style } from "./style";
 import { Fn } from "./event";
+import { AttrValue } from "./jsx-runtime";
+import { Ref } from "./ref";
 
-/** What JSX evaluates to: an element of the table. */
-export struct Element {
+/** An element for later: its index may be another one's by then (`alive`). */
+export struct Place {
   readonly id: i32;
+  readonly generation: i32;
 }
 
 /** The handlers an element may have, by their place in the table. */
@@ -23,23 +26,33 @@ export class Elements {
   readonly style: Style[] = [];
   readonly isText: bool[] = [];
   readonly hidden: bool[] = [];
+  /** `use:show` is false: not painted, and no room for it either. */
+  readonly away: bool[] = [];
   readonly role: string[] = [];
   readonly label: string[] = [];
   readonly focusable: bool[] = [];
+  /** How many elements were in this place of the table before. */
+  #generation: i32[] = [];
   #text: string[] = [];
   #shaped: (TextLayout | null)[] = [];
   #handlers: (Fn | null)[] = [];
   /** Something changed since the last frame. */
   dirty: bool = true;
+  /** How often an element was moved to another place (tests, tools). */
+  moves: i64 = 0;
+  /** How often one was made, moved, changed or ended (tests, tools). */
+  touched: i64 = 0;
 
   create(isText: bool): i32 {
     const id = this.tree.create();
     if ((id as f64) < this.style.length) {
       this.isText[id] = isText;
     } else {
+      this.#generation.push(0);
       this.style.push(NO_STYLE);
       this.isText.push(isText);
       this.hidden.push(false);
+      this.away.push(false);
       this.role.push("");
       this.label.push("");
       this.focusable.push(false);
@@ -50,17 +63,37 @@ export class Elements {
       }
     }
     this.tree.measured[id] = isText;
+    // No layout yet, whatever had this index before.
+    this.tree.width[id] = -1.0;
     // Our defaults, not layout's own.
     this.tree.setStyle(id, PLAIN);
-    this.dirty = true;
+    this.#touch();
     return id;
   }
 
-  /** Frees `id` and all in it. */
-  free(id: i32): void {
-    for (const n of this.tree.free(id)) {
+  #touch(): void {
+    this.touched += 1;
+    this.dirty = true;
+  }
+
+  /** `id`, to be asked for later. */
+  named(id: i32): Place {
+    return { id, generation: this.#generation[id] };
+  }
+
+  /** Is it still the element it was? */
+  alive(p: Place): bool {
+    return this.#generation[p.id] === p.generation;
+  }
+
+  /** Frees `id` and all in it, and gives their indices. */
+  free(id: i32): i32[] {
+    const freed = this.tree.free(id);
+    for (const n of freed) {
+      this.#generation[n] += 1;
       this.style[n] = NO_STYLE;
       this.hidden[n] = false;
+      this.away[n] = false;
       this.role[n] = "";
       this.label[n] = "";
       this.focusable[n] = false;
@@ -69,8 +102,56 @@ export class Elements {
       for (let i: i64 = 0; i < HANDLERS; i++) {
         this.#handlers[(n as i64) * HANDLERS + i] = null;
       }
+      this.#touch();
     }
+    return freed;
+  }
+
+  /** Puts `id` in `parent` before `before` (NONE: at the end). */
+  place(parent: i32, id: i32, before: i32 = NONE): void {
+    if (this.tree.parent[id] !== NONE) {
+      this.moves += 1;
+      this.#touch();
+    }
+    this.tree.insert(parent, id, before);
     this.dirty = true;
+  }
+
+  /** An attribute as JSX gives it; `undefined` and `null` are none. */
+  setAttribute(id: i32, name: string, v: AttrValue): void {
+    switch (name) {
+      case "onPress":
+        this.setHandler(id, PRESS, typeof v === "function" ? v : null);
+        return;
+      case "onHover":
+        this.setHandler(id, HOVER, typeof v === "function" ? v : null);
+        return;
+      case "onKey":
+        this.setHandler(id, KEY, typeof v === "function" ? v : null);
+        return;
+      case "style":
+        this.setStyle(
+          id,
+          typeof v === "object" && v !== null && !(v instanceof Ref) ? v : NO_STYLE,
+        );
+        return;
+      case "hidden":
+        this.setHidden(id, v === true);
+        return;
+      case "use:show":
+        this.#show(id, v !== false);
+        return;
+      case "role":
+        this.role[id] = typeof v === "string" ? v : "";
+        break;
+      case "label":
+        this.label[id] = typeof v === "string" ? v : "";
+        break;
+      case "focusable":
+        this.focusable[id] = v === true;
+        break;
+    }
+    this.#touch();
   }
 
   handler(id: i32, which: i64): Fn | null {
@@ -84,7 +165,7 @@ export class Elements {
   setStyle(id: i32, style: Style): void {
     const old = this.style[id];
     this.style[id] = style;
-    this.tree.setStyle(id, layoutOf(style));
+    this.tree.setStyle(id, this.away[id] ? awayOf(style) : layoutOf(style));
     if (
       old.fontSize !== style.fontSize ||
       old.fontWeight !== style.fontWeight ||
@@ -92,7 +173,7 @@ export class Elements {
     ) {
       this.#reshape(id);
     }
-    this.dirty = true;
+    this.#touch();
   }
 
   /** The text in `id` is in another font now. */
@@ -106,9 +187,24 @@ export class Elements {
     }
   }
 
+  /** Neither painted nor hit, with all in it. */
+  unseen(id: i32): bool {
+    return this.hidden[id] || this.away[id];
+  }
+
+  #show(id: i32, shown: bool): void {
+    if (this.away[id] === !shown) {
+      return;
+    }
+    this.away[id] = !shown;
+    const style = this.style[id];
+    this.tree.setStyle(id, shown ? layoutOf(style) : awayOf(style));
+    this.#touch();
+  }
+
   setHidden(id: i32, hidden: bool): void {
     this.hidden[id] = hidden;
-    this.dirty = true;
+    this.#touch();
   }
 
   text(id: i32): string {
@@ -122,7 +218,7 @@ export class Elements {
     this.#text[id] = text;
     this.#shaped[id] = null;
     this.tree.touch(id);
-    this.dirty = true;
+    this.#touch();
   }
 
   /** A text's glyphs in lines at most `width` wide. */
@@ -183,5 +279,5 @@ export class Elements {
   }
 }
 
-/** The process's elements: JSX makes them before they are in any window. */
+/** The process's elements, of all its windows. */
 export const elements = new Elements();

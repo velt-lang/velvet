@@ -1,109 +1,149 @@
-// core (internal): `component`, and the two that show elements by a value: `For` and `Show`.
+// core (internal): `component`, and what its setup is given.
 
-import { effect, scope, Scope } from "veltui-reactive";
-import { NONE } from "veltui-layout";
-import { Element, elements } from "./element";
-import { group } from "./jsx-runtime";
+import { onCleanup, signal } from "veltui-reactive";
+import { Child, Children, Element } from "./jsx-runtime";
+import { expose, onCreated, onUpdated } from "./life";
+import { Hook } from "./hook";
+import { onMounted } from "./mount";
+import { COMPONENTS, nodes } from "./node";
+import { live, Props } from "./props";
+import { Bound, Model as BoundModel } from "./model";
+import { refer, Ref, Told } from "./ref";
+import { given, Inside } from "./slots";
 
-/** What a component's setup is given. */
-export type Context<P> = { props: P };
-
-/** A component: `setup` runs once per use, and gives the elements to show. */
-export function component<P>(setup: (ctx: Context<P>) => Element): (props: P) => Element {
-  return (props: P) => setup({ props });
+/**
+ * What a component takes beside its props:
+ *
+ * ```tsx
+ * type ListProps = { items: i64[] } & Define.Slot<"row", i64> & Define.Slot<"head"> & Define.Expose<Api>;
+ * ```
+ */
+export namespace Define {
+  /** `slots={{ row: (n) => <text>{n}</text> }}`, or `() => …` for one without a value. It gives
+   * one element: several go in a `<>…</>`. */
+  export type Slot<N extends string, V = void> = {
+    __slots?: { [K in N]?: V extends void ? () => Element : (value: V) => Element };
+  };
+  /** What the component `expose`s, and a `ref` on it gives. */
+  export type Expose<T> = { __exposed?: { __type: T }; __ref?: Ref<T> | Told<T> };
+  /**
+   * A value the component shows and changes, and its parent keeps: `Define.Model<string>` is
+   * `props.model.value` here and `model={() => state.name}` on the tag, `Define.Model<"title", string>`
+   * is `props.title.value` and `model:title={…}`.
+   */
+  export type Model<N, V = void> = V extends void ? {
+    __bound?: Bound<N>;
+    __model?: BoundModel<N>;
+  } : N extends string ? { [K in N as `model:${K}`]?: Bound<V> } & { [K in N]?: BoundModel<V> } : never;
 }
 
-class Row {
-  readonly scope: Scope;
-  readonly id: i32;
+type SlotsOf<P> = P extends { __slots?: infer S } ? NonNullable<S> : {};
+type ExposedOf<P> = P extends { __exposed?: { __type: infer T } } ? T : never;
+type OwnOf<P> = { [K in keyof P as K extends "__slots" | "__exposed" | "__ref" | "__bound" | "__model" ? never : K extends `model:${string}` ? never : K]: P[K] };
+type PropsOf<P> = OwnOf<P> & { [K in keyof P as K extends "__model" ? "model" : never]: P[K] };
 
-  constructor(scope: Scope, id: i32) {
-    this.scope = scope;
-    this.id = id;
-  }
+/**
+ * `slots` and `ref`, for a component that declares them. Renamed by a mapped type: `infer` in what a
+ * generic function takes stops the compiler (docs/velt-gaps.md).
+ */
+type TagOf<P> = { [K in keyof P as K extends "__slots" ? "slots" : never]?: P[K] } & { [K in keyof P as K extends "__ref" ? "ref" : never]?: P[K] } & { [K in keyof P as K extends "__bound" ? "model" : K extends `model:${string}` ? K : never]?: P[K] };
 
-  end(): void {
-    this.scope.dispose();
-    elements.free(this.id);
+/** What may be written on a component's tag. */
+export type Given<P> = OwnOf<P> & TagOf<P> & { children?: Children };
+
+/** `default` is what stands between the component's tags. One that isn't given is `undefined`. */
+export type Slots<P> = { default?: () => Children } & SlotsOf<P>;
+
+/** What a component's setup is given. The functions may be imported too. */
+export type Context<P> = {
+  /** One object, always up to date: keep it, and read a prop where it is used. */
+  props: PropsOf<P>;
+  /** `{slots.default?.()}`, `{slots.row?.(n)}`: in the render, where they are up to date. */
+  slots: Slots<P>;
+  signal: typeof signal;
+  /** Runs `fn` after the setup, before the first render. */
+  onCreated: (fn: Hook) => void;
+  /** Runs `fn` once, after the first layout, when sizes are known, and before the frame shows. */
+  onMounted: (fn: Hook) => void;
+  /** Runs `fn` after each render but the first, once the component's own elements are changed. */
+  onUpdated: (fn: Hook) => void;
+  /** Runs `fn` when the component ends. */
+  onUnmounted: (fn: () => void) => void;
+  /** Gives `api` to the `ref` on the component. */
+  expose: (api: ExposedOf<P>) => void;
+};
+
+/** What a component shows: called again when a signal or prop it read changed. */
+export type Render = () => Child;
+
+/** A component without the type of its props. */
+export class Definition {
+  readonly type: i32;
+  readonly name: string;
+  readonly setup: (props: Props, first: any, inside: Inside) => Render;
+  /** Tells the `ref` in such props what it exposes, or null. */
+  readonly refer: (props: any, api: any) => void;
+  /** The props it reads (`Props`). */
+  readonly used: string[] = [];
+
+  constructor(
+    name: string,
+    setup: (props: Props, first: any, inside: Inside) => Render,
+    refer: (props: any, api: any) => void,
+  ) {
+    this.type = next;
+    next += 1;
+    this.name = name;
+    this.setup = setup;
+    this.refer = refer;
   }
 }
 
-/** Runs `make` in a scope of its own, owned by `owner`. */
-function row(owner: Scope, make: () => Element): Row {
-  return owner.run(() => {
-    const s = scope();
-    return new Row(s, s.run(make).id);
-  });
+let next: i32 = COMPONENTS;
+
+/**
+ * What stands between the tags. Read in `component` itself, it crashes a component that uses itself
+ * (velt #5570, fixed in 0.7.0: then `props.children` there will do).
+ */
+function childrenOf<P>(props: Given<P>): Children {
+  return props.children;
 }
 
 /**
- * `<For each={() => todos.value} by={(t) => t.id}>{(t) => <text>{t.title}</text>}</For>`: an
- * element per item. When the items change, an item whose key was there keeps its element and all its
- * state, whatever its place; a new key gets a new one, and a key that is gone loses its own.
+ * A component. `setup` runs once for each use, and gives the function that renders it:
+ *
+ * ```tsx
+ * const Counter = component<{ start: i64 }>(({ props, signal }) => {
+ *   const count = signal(props.start);
+ *   return () => <text>{count.value}</text>;
+ * });
+ * ```
+ *
+ * Read signals and props in the render function: what is read in the setup stays as it was then.
  */
-export function For<T>(
-  props: { each: () => T[]; by: (item: T) => string | i64; children: (item: T) => Element },
-): Element {
-  const box = group([]);
-  const owner = scope();
-  let rows = new Map<string, Row>();
-  effect(() => {
-    const items = props.each();
-    const next = new Map<string, Row>();
-    const order: Row[] = [];
-    for (const item of items) {
-      const key = `${props.by(item)}`;
-      if (next.has(key)) {
-        throw new Error(`For: two items have the key ${key}`);
-      }
-      const r = rows.get(key) ?? row(owner, () => props.children(item));
-      next.set(key, r);
-      order.push(r);
-    }
-    for (const [key, r] of rows) {
-      if (!next.has(key)) {
-        r.end();
-      }
-    }
-    rows = next;
-    // From the end, so each row has its next one in place: only rows that moved are touched.
-    let before: i32 = NONE;
-    const tree = elements.tree;
-    for (let i = order.length - 1; i >= 0; i--) {
-      const id = order[i].id;
-      if (tree.parent[id] !== box.id || tree.next[id] !== before) {
-        tree.insert(box.id, id, before);
-        elements.dirty = true;
-      }
-      before = id;
-    }
-  });
-  return box;
-}
-
-/** `<Show when={() => open.value}>{() => <Panel />}</Show>`: made when `when` turns true, and ended when it turns false. */
-export function Show(
-  props: { when: () => bool; children: () => Element; otherwise?: () => Element },
-): Element {
-  const box = group([]);
-  const owner = scope();
-  let shown: Row | null = null;
-  let was: bool | null = null;
-  effect(() => {
-    const now = props.when();
-    if (now === was) {
-      return;
-    }
-    was = now;
-    shown?.end();
-    shown = null;
-    const make = now ? props.children : props.otherwise;
-    if (make !== undefined) {
-      const r = row(owner, make);
-      elements.tree.insert(box.id, r.id);
-      shown = r;
-    }
-    elements.dirty = true;
-  });
-  return box;
+export function component<P>(
+  setup: (ctx: Context<P>) => Render,
+  options: { name?: string } = {},
+): (props: Given<P>) => Element {
+  const definition = new Definition(
+    options.name ?? "component",
+    (props, first, inside) => setup({
+      props: live<PropsOf<P>>(props, first),
+      slots: given<Slots<P>>(inside),
+      signal,
+      onCreated,
+      onMounted,
+      onUpdated,
+      onUnmounted: onCleanup,
+      expose,
+    }),
+    (props, api) => {
+      refer<ExposedOf<P>>(props.ref, api);
+    },
+  );
+  return (props: Given<P>) => {
+    const tag: any = props;
+    const more = tag.slots !== undefined || tag.ref !== undefined;
+    return nodes.component(definition, props, childrenOf<P>(props), more);
+  };
 }

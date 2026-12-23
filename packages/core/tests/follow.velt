@@ -1,0 +1,299 @@
+// core: objects and arrays in the state, changed in the ways apps do it, wherever they were read.
+
+import { describe, expect, it } from "velt/test";
+import { inject, injectable, provide } from "veltui-reactive";
+import {
+  component,
+  computed,
+  Define,
+  effect,
+  errorScope,
+  signal,
+  Stage,
+  useData,
+} from "../src/lib";
+import { renderer } from "../src/render";
+import { press } from "./help";
+
+type Todo = { id: i64; title: string; done: bool; size: i64 };
+type State = {
+  all: bool;
+  tags: string[];
+  todos: Todo[];
+  user: { name: string; home: { town: string } };
+  other: i64;
+};
+
+function fresh(): State {
+  return {
+    all: true,
+    tags: ["a"],
+    todos: [
+      { id: 1, title: "x", done: false, size: 1 },
+      { id: 2, title: "x", done: false, size: 1 },
+    ],
+    user: { name: "ada", home: { town: "London" } },
+    other: 0,
+  };
+}
+
+const small = { height: 10.0, width: 10.0, shrink: 0.0 };
+
+const Tags = component<{ tags: string[] }>(
+  ({ props }) => () => (
+    <view>
+      <view
+        label="child"
+        style={small}
+        onPress={() => {
+          props.tags.push("child");
+        }}
+      />
+      <text>{props.tags.join()}</text>
+    </view>
+  ),
+);
+
+/** Shows its model, and changes it when it is pressed. */
+const Field = component<Define.Model<string> & { label: string }>(
+  ({ props }) => () => (
+    <view
+      label={props.label}
+      style={small}
+      onPress={() => {
+        const model = props.model;
+        if (model !== undefined) {
+          model.value += "!";
+        }
+      }}
+    >
+      <text>{props.model?.value ?? "none"}</text>
+    </view>
+  ),
+);
+
+const Check = component<Define.Model<bool> & { label: string }>(
+  ({ props }) => () => (
+    <view
+      label={props.label}
+      style={small}
+      onPress={() => {
+        const model = props.model;
+        if (model !== undefined) {
+          model.value = !model.value;
+        }
+      }}
+    >
+      <text>{props.model?.value === true ? "on" : "off"}</text>
+    </view>
+  ),
+);
+
+function text(s: Stage): string {
+  return s.dump().replaceAll(/view|text|[\[\]]/g, "").replaceAll(/ +/g, " ").trim();
+}
+
+function show(app: () => JSX.Element): Stage {
+  const s = new Stage(300.0, 300.0, 1.0, app);
+  s.frame();
+  return s;
+}
+
+describe("a change is shown", () => {
+  it("of an array that is only passed on, made by the parent and by the child", () => {
+    const state = signal(fresh());
+    const s = show(() => <Tags tags={state.tags} />);
+    state.tags.push("parent");
+    s.update();
+    expect(text(s)).toBe("(a,parent)");
+    press(s, "child");
+    s.update();
+    expect(text(s)).toBe("(a,parent,child)");
+    s.dispose();
+  });
+
+  it("of an array that a computed value gives", () => {
+    const state = signal(fresh());
+    const App = component(() => {
+      const shown = computed(() => state.all ? state.tags : []);
+      return () => <text>{shown.value.join()}</text>;
+    });
+    const s = show(() => <App />);
+    state.tags.push("b");
+    s.update();
+    expect(text(s)).toBe("(a,b)");
+    s.dispose();
+  });
+
+  it("of what a setup kept in a variable, also when nothing of ours called the code", async () => {
+    const state = signal(fresh());
+    let seen = "";
+    const App = component(() => {
+      const [tags, user] = [state.tags, state.user];
+      const long = computed(() => `${user.name} of ${user.home.town}`);
+      effect(() => {
+        seen = user.name;
+      });
+      const later = async (): Promise<void> => {
+        await sleep(1);
+        user.home.town = "Paris";
+        user.name = "bo";
+      };
+      const _ = later();
+      return () => (
+        <view
+          label="b"
+          style={small}
+          onPress={() => {
+            tags.push("b");
+          }}
+        >
+          <text>{tags.join()}</text>
+          <text>{long.value}</text>
+        </view>
+      );
+    });
+    const s = show(() => <App />);
+    press(s, "b");
+    s.update();
+    expect(text(s)).toBe("(a,b) (ada of London)");
+    const start = performance.now();
+    while (!text(s).includes("bo") && performance.now() - start < 5000.0) {
+      await sleep(1);
+      s.update();
+    }
+    expect(text(s)).toBe("(a,b) (bo of Paris)");
+    expect(seen).toBe("bo");
+    s.dispose();
+  });
+
+  it("of an object that a component was provided with", () => {
+    const state = signal(fresh());
+    const USER = injectable<{ name: string }>("user");
+    const Name = component(() => {
+      const user = inject(USER);
+      return () => <text>{user.name}</text>;
+    });
+    const App = component(() => {
+      provide(USER, state.user);
+      return () => <Name />;
+    });
+    const s = show(() => <App />);
+    state.user.name = "bo";
+    s.update();
+    expect(text(s)).toBe("(bo)");
+    s.dispose();
+  });
+
+  it("of what was loaded", async () => {
+    let user: { name: string } | null = null;
+    const App = component(() => {
+      const data = useData("follow test", async () => {
+        const made = { name: "ada" };
+        user = made;
+        return made;
+      });
+      return () => (
+        <view>
+          <text>{data.value?.name ?? "-"}</text>
+          {data.match({ ready: (u) => <text>{u.name}</text> })}
+        </view>
+      );
+    });
+    const s = show(() => <App />);
+    const start = performance.now();
+    while (text(s) !== "(ada) (ada)" && performance.now() - start < 5000.0) {
+      await sleep(1);
+      s.update();
+    }
+    if (user !== null) {
+      user.name = "bo";
+    }
+    s.update();
+    expect(text(s)).toBe("(bo) (bo)");
+    s.dispose();
+  });
+
+  it("of todos replaced by changed copies: the others don't render", () => {
+    const state = signal(fresh());
+    const Row = component<{ todo: Todo }>(
+      ({ props }) => () => <text>{props.todo.done ? "x" : "-"}</text>,
+    );
+    const s = show(() => (
+      <view>
+        {state.todos.map((t) => (
+          <Row key={t.id} todo={t} />
+        ))}
+      </view>
+    ));
+    const before = renderer.renders;
+    state.todos = state.todos.map((t) => t.id === 2 ? { ...t, done: true } : t);
+    s.update();
+    expect(text(s)).toBe("(-) (x)");
+    // What shows the list, and one row.
+    expect(renderer.renders - before).toBe(2);
+    s.dispose();
+  });
+});
+
+describe("a render that changes what it shows", () => {
+  it("is an error that names the component; a copy is fine", () => {
+    const state = signal({ list: [3, 1, 2], n: 0 });
+    const failed: string[] = [];
+    const Sorted = component(() => () => <text>{state.list.sort((a, b) => a - b).join()}</text>, {
+      name: "Sorted",
+    });
+    const Copy = component(() => () => <text>{[...state.list].sort((a, b) => a - b).join()}</text>);
+    const Safe = component(({ slots }) => {
+      errorScope({
+        fallback: () => null,
+        onError: (e) => {
+          failed.push(e.message);
+        },
+      });
+      return () => <view>{slots.default?.()}</view>;
+    });
+    const s = show(() => <Copy />);
+    expect(text(s)).toBe("(1,2,3)");
+    const two = show(() => (
+      <Safe>
+        <Sorted />
+      </Safe>
+    ));
+    expect(failed.length).toBe(1);
+    expect(failed[0].startsWith("Sorted: its render changed the state that it shows")).toBe(true);
+    two.dispose();
+    s.dispose();
+  });
+});
+
+describe("a model on what is further in", () => {
+  it("is found among others with the same value, and only that is changed", () => {
+    const state = signal(fresh());
+    const s = show(() => (
+      <view>
+        {state.todos.map((t) => (
+          <view key={t.id}>
+            <Field label={`title ${t.id}`} model={() => t.title} />
+            <Check label={`done ${t.id}`} model={() => t.done} />
+          </view>
+        ))}
+        <Field label="town" model={() => state.user.home.town} />
+        <Field label="last" model={() => state.todos[state.todos.length - 1].title} />
+      </view>
+    ));
+    press(s, "title 2");
+    press(s, "done 1");
+    press(s, "town");
+    s.update();
+    expect(text(s)).toBe("(x) (on) (x!) (off) (London!) (x!)");
+    expect(JSON.stringify(state.todos)).toBe(
+      '[{"id":1,"title":"x","done":true,"size":1},{"id":2,"title":"x!","done":false,"size":1}]',
+    );
+    press(s, "last");
+    press(s, "title 1");
+    s.update();
+    expect(state.todos.map((t) => t.title).join()).toBe("x!,x!!");
+    s.dispose();
+  });
+});

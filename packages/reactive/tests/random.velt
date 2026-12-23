@@ -1,0 +1,181 @@
+// Graphs made at random (the same ones every run), against the plain way of working them out.
+import {
+  Computed,
+  computed,
+  effect,
+  flush,
+  liveNodes,
+  Scope,
+  scope,
+  Signal,
+  signal,
+} from "../src/lib";
+import { describe, expect, it } from "velt/test";
+
+class Random {
+  #state: i64;
+
+  constructor(seed: i64) {
+    this.#state = seed;
+  }
+
+  below(n: i64): i64 {
+    this.#state = (this.#state * 1103515245 + 12345) % 2147483648;
+    return (this.#state / 65536) % n;
+  }
+}
+
+/** Layers of computed values over signals, and effects that note what they saw; scopes come and go. */
+function layers(seed: i64): string {
+  const r = new Random(seed);
+  const before = liveNodes();
+  const s = scope();
+  let bad = "";
+  s.run(() => {
+    const sources: Signal<i64>[] = [];
+    for (let i: i64 = 0; i < 6; i++) {
+      sources.push(signal<i64>(i));
+    }
+    const live: Computed<i64>[] = [];
+    const plain: (() => i64)[] = [];
+    for (let i: i64 = 0; i < 10; i++) {
+      const [x, y] = [sources[r.below(6)], sources[r.below(6)]];
+      const [m, adds] = [2 + r.below(3), r.below(3) === 0];
+      const c = i > 0 ? r.below(i) : 0;
+      const [below, belowPlain] = [i > 0 ? live[c] : null, i > 0 ? plain[c] : null];
+      live.push(
+        computed(() => {
+          const base = below?.value ?? 0;
+          return adds ? (x.value + base) % m : x.value % 2 === 0 ? y.value + base : base / m;
+        }),
+      );
+      plain.push(() => {
+        const base = belowPlain === null ? 0 : belowPlain();
+        return adds ? (x.peek() + base) % m : x.peek() % 2 === 0 ? y.peek() + base : base / m;
+      });
+    }
+    const [seen, runs, first, second]: [i64[], i64[], i64[], i64[]] = [[], [], [], []];
+    const scopes: Scope[] = [];
+    const add = () => {
+      const [k, a, b] = [seen.length, r.below(10), r.below(10)];
+      seen.push(-1);
+      runs.push(0);
+      first.push(a);
+      second.push(b);
+      const o = scope();
+      scopes.push(o);
+      o.run(() => {
+        effect(() => {
+          runs[k] += 1;
+          const x = live[a].value;
+          seen[k] = x % 3 === 0 ? x * 1000 + live[b].value : x;
+        });
+      });
+    };
+    for (let i = 0; i < 8; i++) {
+      add();
+    }
+    for (let round = 0; round < 60 && bad === ""; round++) {
+      for (let i = r.below(3); i >= 0; i--) {
+        sources[r.below(6)].value = r.below(7);
+        if (r.below(4) === 0) {
+          const _ = live[r.below(10)].value;
+        }
+      }
+      if (r.below(5) === 0) {
+        scopes[r.below(scopes.length as i64)].dispose();
+        add();
+      }
+      const old = runs.slice();
+      flush();
+      for (let k = 0; k < seen.length; k++) {
+        const x = plain[first[k]]();
+        const want = x % 3 === 0 ? x * 1000 + plain[second[k]]() : x;
+        if (runs[k] > old[k] + 1 || (scopes[k].active && seen[k] !== want)) {
+          bad = `round ${round}, effect ${k}: ${seen[k]} not ${want}, ${runs[k] - old[k]} runs`;
+        }
+      }
+    }
+  });
+  s.dispose();
+  return liveNodes() === before ? bad : `${bad} leak`;
+}
+
+/** Effects in effects, each there only while the ones above allow it: none may ever see otherwise. */
+function guards(seed: i64): string {
+  const r = new Random(seed);
+  const before = liveNodes();
+  const s = scope();
+  let [bad, shown]: [string, i64] = ["", 0];
+  s.run(() => {
+    const on: Signal<bool>[] = [];
+    const through: Computed<bool>[] = [];
+    for (let i = 0; i < 7; i++) {
+      const own = signal(true);
+      on.push(own);
+      through.push(computed(() => own.value));
+    }
+    const tick = signal<i64>(0);
+    const grow = (at: i64) => {
+      const above = (at - 1) / 2;
+      const kind = r.below(3);
+      effect(() => {
+        const open = kind === 0 ? on[at].value : through[at].value;
+        if (at > 0 && !on[above].peek()) {
+          bad = `${at} ran without ${above}`;
+        }
+        if (open && at < 3) {
+          grow(at * 2 + 1);
+          grow(at * 2 + 2);
+        } else if (open) {
+          const own = computed(() => {
+            bad = on[above].value ? bad : `${at}'s own value was worked out without ${above}`;
+            return tick.value;
+          });
+          effect(() => {
+            const _ = own.value + tick.value;
+            bad = on[at].value && on[above].value ? bad : `inside ${at}, without it`;
+            shown += 1;
+          });
+        }
+      });
+    };
+    grow(0);
+    for (let round = 0; round < 80 && bad === ""; round++) {
+      for (let i = r.below(4); i >= 0; i--) {
+        const at = r.below(7);
+        on[at].value = r.below(3) > 0;
+        tick.value += r.below(2);
+      }
+      flush();
+      const count = shown;
+      tick.value += 1;
+      flush();
+      let want: i64 = 0;
+      for (let at: i64 = 3; at < 7; at++) {
+        if (on[at].peek() && on[(at - 1) / 2].peek() && on[0].peek()) {
+          want += 1;
+        }
+      }
+      if (shown - count !== want) {
+        bad = `round ${round}: ${shown - count} inside, not ${want}`;
+      }
+    }
+  });
+  s.dispose();
+  return liveNodes() === before ? bad : `${bad} leak`;
+}
+
+describe("random graphs", () => {
+  it("effects see what the plain way gives, once a flush, and leave nothing", () => {
+    for (let seed: i64 = 1; seed <= 40; seed++) {
+      expect(`seed ${seed}: ${layers(seed)}`).toBe(`seed ${seed}: `);
+    }
+  });
+
+  it("what is inside others never runs without them", () => {
+    for (let seed: i64 = 1; seed <= 40; seed++) {
+      expect(`seed ${seed}: ${guards(seed)}`).toBe(`seed ${seed}: `);
+    }
+  });
+});
