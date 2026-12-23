@@ -3,7 +3,7 @@
 
 import { flush, provide, scope, Scope } from "velvet-reactive";
 import { layout, NONE } from "velvet-layout";
-import { Clip, Corners, Glass, GroupOptions, reachOf, Scene } from "velvet-scene";
+import { CLEAR, Clip, Corners, Glass, GroupOptions, reachOf, Scene } from "velvet-scene";
 import { Cursor, Key, Mods } from "velvet-platform";
 import { around, bubble, call } from "./dispatch";
 import { BLUR, elements, FOCUS, KEY, Place, PRESS, WHEEL } from "./element";
@@ -50,6 +50,8 @@ export class Stage {
   #restless: Place[] = [];
   /** What changed since the last frame. */
   #moved: Place[] = [];
+  /** The item of each box whose motion was going on in the last painting: its colours may be all that changes. */
+  #boxes: Map<i32, i64> = new Map<i32, i64>();
   /** Frames so far; what the layout of this one follows from beside motions: something the app or the window did. */
   #frames: i64 = 0;
   #asked: bool = false;
@@ -102,7 +104,8 @@ export class Stage {
     motions.tell(now);
     return elements.dirty ||
       motions.active ||
-      elements.turned.length > 0 ||
+      this.#any(elements.turned) ||
+      this.#any(elements.recoloured) ||
       now >= this.#dueAt(now);
   }
 
@@ -141,10 +144,16 @@ export class Stage {
     }
     this.#pointer.refresh();
     this.#again();
+    if (motions.open()) {
+      // Those that enter have no room yet.
+      this.#place();
+    }
     motions.settle(!this.#asked || this.#resized);
     this.#resized = false;
     const _ = this.#stir(now);
     this.painted = 0;
+    this.#boxes.clear();
+    elements.recoloured = elements.recoloured.filter((p) => elements.alive(p) && !this.#has(p.id));
     this.paintings += 1;
     this.scene.begin(this.#width, this.#height, this.#scale);
     this.#paint(this.root, 0.0, 0.0, now);
@@ -195,7 +204,7 @@ export class Stage {
   #patch(now: f64): bool {
     if (
       elements.dirty ||
-      elements.turned.length === 0 ||
+      (!this.#any(elements.turned) && !this.#any(elements.recoloured)) ||
       elements.wanted !== null ||
       elements.asked.length > 0 ||
       this.paintings === 0 ||
@@ -215,8 +224,50 @@ export class Stage {
         return false;
       }
     }
+    if (!this.#recolor()) {
+      return false;
+    }
     this.painted = 0;
     this.patches += 1;
+    return true;
+  }
+
+  /** One of them is this stage's: what is another's waits for that one's frame. */
+  #any(places: Place[]): bool {
+    return places.some((p) => elements.alive(p) && this.#has(p.id));
+  }
+
+  /** Boxes that only have other colours, in the scene painted last. False: that takes a new painting. */
+  #recolor(): bool {
+    const all = elements.recoloured;
+    if (all.length === 0) {
+      return true;
+    }
+    elements.recoloured = [];
+    for (const p of all) {
+      if (!elements.alive(p)) {
+        continue;
+      }
+      if (!this.#has(p.id)) {
+        elements.recoloured.push(p);
+        continue;
+      }
+      // (One that isn't there wasn't come by: it can't be seen.)
+      const item = this.#boxes.get(p.id);
+      if (item === undefined) {
+        continue;
+      }
+      const s = elements.style[p.id];
+      const line = s.borderColor;
+      // (Another colour on each side takes a painting.)
+      const border = line === undefined ? undefined : "r" in line ? line : null;
+      if (border === null) {
+        return false;
+      }
+      if (!this.scene.recolor(item, s.background ?? CLEAR, border)) {
+        return false;
+      }
+    }
     return true;
   }
 
@@ -372,7 +423,10 @@ export class Stage {
     const s = this.scene;
     const style = elements.style[id];
     if (!t.contents[id] && hasBox(style)) {
-      paintBox(s, style, left, top, w, h);
+      const item = paintBox(s, style, left, top, w, h);
+      if (motions.active && motions.has(id)) {
+        this.#boxes.set(id, item);
+      }
     }
     if (elements.isText[id]) {
       const l = t.style[id];

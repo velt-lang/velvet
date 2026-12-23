@@ -57,7 +57,7 @@ reached and used by keyboard, and motion never stutters.
   0.1 s after the last change it is painted once more, at rest.
 - Hits, the pointer's place in an element, focus rings, `box()`, bars and `scrollIntoView` go by where a thing is
   shown. `clip` with a `radius` cuts round corners, in the picture and for the pointer.
-- Known: where two turned edges touch, a thin light seam can be seen, as each is smoothed by itself.
+- For later: where two turned edges touch, a thin light seam can be seen, as each is smoothed by itself.
 
 ## Motion: what was decided (task 5)
 
@@ -85,5 +85,9 @@ const x = spring(0);                       // in a component's setup
 - Less motion (the OS's setting, `app.lessMotion`, event `lessMotion`): things are where they go at once; only
   opacity and colours fade, in 0.15 s. No app has to ask.
 - Frames are for the time the display says it will show them. Nothing in motion: no frame.
-- Not there: a `Spring` in a field that takes a layout, gradients and font sizes on their way, room that opens
-  smoothly for what enters without `glide`, `enter` and `leave` for `use:show`.
+- What enters makes room bit by bit, by a margin that begins below zero. Not when it is absolute, beside `glide`, or
+  in something that is new itself: a panel would slide in its dialog. The rows of a `List` neither enter nor leave.
+- A frame costs what changes in it: a place or a fade a number in the scene; a box's one colour (`background`,
+  `borderColor`) that colour in what was painted; all else a painting, and lengths a layout.
+- Not there: a `Spring` in a field that takes a layout, gradients and font sizes on their way, `enter` and `leave`
+  for `use:show`.
