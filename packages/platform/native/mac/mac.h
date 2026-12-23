@@ -74,11 +74,17 @@ struct vui_window {
   double x, y;
   // Full screen: is it, should it be, is it on its way; `hide`: off the screen once it is out.
   int full, want_full, changing, hide;
+  int flags; // VUI_WINDOW_…, as they hold
+  // `vui_window_set_solid`: parts of x, y, width, height; `solids` below 0: all of it.
+  double *solid;
+  int32_t solids;
   // Tests: it is a ghost, and how often it was dragged, sent to full screen or back, and asked to take
   // the keyboard; it plays being in a space that isn't shown.
   int ghost, dragged, changes, asked, elsewhere;
 };
 
+// Whether the window takes a press there (`vui_window_set_solid`).
+int vui_solid_at(vui_window *w, double x, double y);
 // `text`, UTF-8, as it is; empty when it isn't UTF-8. Autoreleased.
 NSString *vui_string(const char *text);
 // `s` as UTF-8 from malloc, which the queue frees. A lone surrogate becomes a question mark.

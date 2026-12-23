@@ -32,6 +32,10 @@ typedef struct vui_system {
   // What the program drew as its bar changed: `w->parts`. The system moves the window by the captions and does what
   // the buttons are for.
   void (*parts)(vui_window *w);
+  // Keeps it above other programs' windows, or no longer; gives whether it is now. NULL: no program may.
+  int (*top)(vui_window *w, int on);
+  // `w->solid` changed, of a window that is VUI_WINDOW_CLEAR. NULL: the system asks `vui_solid_at` instead.
+  void (*solid)(vui_window *w);
   // Its text input changed: on or off, `caret`, or the text around it (ime.c). Off: what was composed is over.
   void (*text)(vui_window *w);
   // The clipboard. Asked for it, it tells what is there by `vui_told_clipboard`, now or later; asked again before
@@ -50,6 +54,7 @@ struct vui_window {
   const char *cursor;
   double x, y, width, height, scale, min_width, min_height;
   int title_bar, visible, minimised;
+  int wanted, flags; // VUI_WINDOW_…: as asked for when it was opened, and what holds: `open` and `top` say so
   int resizing; // the system sets it: the user drags its edge
   // Full screen: is it, should it be, is it on its way; `hide`: off the screen once it is out.
   int full, want_full, changing, hide;
@@ -63,6 +68,9 @@ struct vui_window {
   // `vui_window_set_title_parts`: three buttons, then captions, each x, y, width, height; NULL: never told.
   double *parts;
   int32_t captions;
+  // `vui_window_set_solid`; `solids` below 0: all of it.
+  double *solid;
+  int32_t solids;
   int64_t number; // no other window ever has it, though one may get its address
   double pointer_x, pointer_y; // over the content
   vui_ime *ime;                // ime.c's; NULL: it never had a text input
@@ -113,6 +121,8 @@ void vui_told_maximised(vui_window *w, int on);
 // Which of the title bar's parts is at x, y: a VUI_BUTTON_…, VUI_CAPTION, or VUI_BUTTON_NONE for the content.
 enum { VUI_CAPTION = -1 };
 int32_t vui_part_at(vui_window *w, double x, double y);
+int vui_solid_at(vui_window *w, double x, double y); // whether the window takes a press there
+void vui_told_flags(vui_window *w, int32_t flags); // what holds now, without the program's doing
 
 // --- wishes.c
 

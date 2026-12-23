@@ -30,6 +30,7 @@ void vui_test_scroll(vui_window *w, double x, double y, double dx, double dy, in
 void vui_test_pinch(vui_window *w, double x, double y, double by, int32_t phase, int32_t mods) {
   vui_told_pinch(w, (vui_event){.x = by, .b = phase, .c = mods, .z = vui_now(), .at_x = x, .at_y = y});
 }
+int32_t vui_test_solid(vui_window *w, double x, double y) { return vui_solid_at(w, x, y); }
 const char *vui_test_cursor(vui_window *w) { return w->cursor; }
 void vui_test_mouse_move(vui_window *w, double x, double y) { vui_told_pointer(w, x, y, 0, 1); }
 void vui_test_mouse_delta(vui_window *w, double x, double y, double raw_x, double raw_y) {

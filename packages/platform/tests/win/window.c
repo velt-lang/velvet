@@ -153,7 +153,7 @@ static void the_locked_mouse(void) {
 
 // The program closes a window while that one's menu is open: the others have the keyboard again.
 static void the_menu(void) {
-  vui_window *other = vui_window_open("", 0, 0, 100, 100, 1);
+  vui_window *other = vui_window_open("", 0, 0, 100, 100, 1, 0);
   HWND its = vui_window_surface(other);
   SendMessageW(its, WM_SETFOCUS, 0, 0);
   HOLDS(vui_keyed() == other);
@@ -504,7 +504,7 @@ static void too_long(vui_window *x, int32_t n) {
 
 int main(void) {
   HOLDS(vui_begin() == 0);
-  w = vui_window_open("caf\xc3\xa9", 40, 50, 300, 200, 1);
+  w = vui_window_open("caf\xc3\xa9", 40, 50, 300, 200, 1, 0);
   if (!w) return printf("no window\n"), 1;
   hwnd = vui_window_surface(w);
   HOLDS(IsWindow(hwnd) && !IsWindowVisible(hwnd));
