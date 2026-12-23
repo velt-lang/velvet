@@ -475,10 +475,6 @@ void vgpu_texture_free(vgpu_texture *t) {
   free(t);
 }
 
-static void nap(void) {
-  struct timespec t = {0, 100000};
-  nanosleep(&t, NULL);
-}
 static void forget(vgpu_read *r) {
   w.BufferRelease(r->staging);
   free(r);
@@ -589,7 +585,7 @@ int32_t vgpu_read_done(vgpu_read *r) {
 // gave up on it waits for ever.
 int32_t vgpu_read_wait(vgpu_read *r) {
   int32_t done;
-  while (!(done = vgpu_read_done(r))) nap();
+  while (!(done = vgpu_read_done(r))) vgpu_os_nap();
   return done;
 }
 int32_t vgpu_read_take(vgpu_read *r, void *into, uint64_t size) {
@@ -1262,7 +1258,7 @@ static void idle_now(void) {
   for (int32_t i = 0; !*idle && !lost; i++) {
     w.DevicePoll(device, 0, NULL);
     if (*idle) break;
-    nap();
+    vgpu_os_nap();
     impatient(i);
   }
   if (*idle) free(idle); // else wgpu may still write to it

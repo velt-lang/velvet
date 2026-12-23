@@ -1,0 +1,274 @@
+// media (internal): `Scan`, one pass over a JPEG's blocks. A baseline file has all of a block in one; a progressive one
+// has the picture coarse first, and each later scan adds numbers or bits to those that are there.
+
+import { damaged } from "../why";
+import { Bits, Codes } from "./bits";
+import { Plane } from "./plane";
+import { transform } from "./transform";
+
+/** The widest numbers that 8-bit pictures have: for more, the arithmetic after has no room. */
+const DC_BITS: i32 = 11;
+const AC_BITS: i32 = 10;
+/** No picture has a larger one; a broken file may. */
+const MOST: i32 = 32767;
+
+export class Scan {
+  readonly bits: Bits;
+  /** The tables of codes: four for a block's first number, then four for the others. */
+  readonly codes: (Codes | null)[];
+  /** The steps of the numbers, four tables, in rows. */
+  readonly steps: i32[][];
+  /** For a number in the file's order, its place in the block's rows. */
+  readonly order: i64[];
+  /** Units between two restart marks; 0: there are none. */
+  readonly restart: i64;
+  /** Which numbers of a block it has, and which bits of them. */
+  first: i64 = 0;
+  last: i64 = 63;
+  high: i32 = 0;
+  low: i32 = 0;
+  /** The blocks after this one that have nothing more. */
+  #empty: i32 = 0;
+  #block: i32[] = new Array<i32>(64).fill(0);
+
+  constructor(bits: Bits, codes: (Codes | null)[], steps: i32[][], order: i64[], restart: i64) {
+    this.bits = bits;
+    this.codes = codes;
+    this.steps = steps;
+    this.order = order;
+    this.restart = restart;
+  }
+
+  /** `whole`: each block is all there, and becomes pixels at once; else its numbers are kept. */
+  run(planes: Plane[], units: [i64, i64], whole: bool): void {
+    let left = this.restart;
+    const several = planes.length > 1;
+    const only = planes[0];
+    const [across, down] = several ? units : [(only.width + 7) / 8, (only.height + 7) / 8];
+    for (const p of planes) {
+      p.before = 0;
+    }
+    for (let y: i64 = 0; y < down; y++) {
+      for (let x: i64 = 0; x < across; x++) {
+        if (this.restart > 0) {
+          if (left === 0) {
+            this.#again(planes);
+            left = this.restart;
+          }
+          left -= 1;
+        }
+        if (!several) {
+          this.#one(only, x, y, whole);
+          continue;
+        }
+        for (const p of planes) {
+          for (let v: i64 = 0; v < p.down; v++) {
+            for (let h: i64 = 0; h < p.across; h++) {
+              this.#one(p, x * p.across + h, y * p.down + v, whole);
+            }
+          }
+        }
+      }
+      this.bits.check();
+    }
+  }
+
+  /** At a restart mark everything begins anew. */
+  #again(planes: Plane[]): void {
+    this.bits.check();
+    const mark = this.bits.marker();
+    if (mark < 0xd0 || mark > 0xd7) {
+      throw damaged();
+    }
+    this.bits.at += 2;
+    this.#empty = 0;
+    for (const p of planes) {
+      p.before = 0;
+    }
+  }
+
+  #one(p: Plane, x: i64, y: i64, whole: bool): void {
+    if (whole) {
+      this.#all(p);
+      transform(this.#block, p.pixels, y * 8 * p.stride + x * 8, p.stride);
+      return;
+    }
+    const at = (y * p.wide + x) * 64;
+    if (this.first === 0) {
+      this.#start(p, at);
+    } else if (this.high === 0) {
+      this.#more(p, at);
+    } else {
+      this.#finer(p, at);
+    }
+  }
+
+  #table(at: i64): Codes {
+    const c = this.codes[at];
+    if (c === null) {
+      throw damaged();
+    }
+    return c;
+  }
+
+  /** The difference of a block's first number from that of the block before. */
+  #dc(p: Plane): i32 {
+    const n = this.bits.symbol(this.#table(p.dc));
+    if (n > DC_BITS) {
+      throw damaged();
+    }
+    // (As 16 bits: a broken file could add them up without end.)
+    p.before = ((p.before + (n === 0 ? 0 : this.bits.number(n))) as i16) as i32;
+    return p.before;
+  }
+
+  /** A block of a baseline file, in rows, times its steps. */
+  #all(p: Plane): void {
+    const d = this.#block;
+    for (let i: i64 = 0; i < 64; i++) {
+      d[i] = 0;
+    }
+    const bits = this.bits;
+    const steps = this.steps[p.steps];
+    const order = this.order;
+    const codes = this.#table(4 + p.ac);
+    d[0] = clamp(this.#dc(p) * steps[0]);
+    let k: i64 = 1;
+    while (k < 64) {
+      const s = bits.symbol(codes);
+      const n = s & 15;
+      if (n === 0) {
+        if (s !== 0xf0) {
+          return;
+        }
+        k += 16;
+        continue;
+      }
+      k += (s >> 4) as i64;
+      if (k > 63 || n > AC_BITS) {
+        throw damaged();
+      }
+      const to = order[k];
+      d[to] = clamp(bits.number(n) * steps[to]);
+      k += 1;
+    }
+  }
+
+  #start(p: Plane, at: i64): void {
+    if (this.high === 0) {
+      p.numbers[at] = (this.#dc(p) << this.low) as i16;
+    } else if (this.bits.bits(1) !== 0) {
+      p.numbers[at] = ((p.numbers[at] as i32) | (1 << this.low)) as i16;
+    }
+  }
+
+  #more(p: Plane, at: i64): void {
+    if (this.#empty > 0) {
+      this.#empty -= 1;
+      return;
+    }
+    const bits = this.bits;
+    const codes = this.#table(4 + p.ac);
+    let k = this.first;
+    while (k <= this.last) {
+      const s = bits.symbol(codes);
+      const r = s >> 4;
+      const n = s & 15;
+      if (n === 0) {
+        if (r < 15) {
+          this.#empty = (1 << r) - 1 + (r > 0 ? bits.bits(r) : 0);
+          return;
+        }
+        k += 16;
+        continue;
+      }
+      k += r as i64;
+      if (k > this.last || n > AC_BITS) {
+        throw damaged();
+      }
+      p.numbers[at + k] = (bits.number(n) << this.low) as i16;
+      k += 1;
+    }
+  }
+
+  /** One bit more for each number that isn't 0 yet, and some new ones. */
+  #finer(p: Plane, at: i64): void {
+    const bits = this.bits;
+    const numbers = p.numbers;
+    const bit = 1 << this.low;
+    let k = this.first;
+    if (this.#empty === 0) {
+      const codes = this.#table(4 + p.ac);
+      while (k <= this.last) {
+        const s = bits.symbol(codes);
+        let r = s >> 4;
+        let fresh: i32 = 0;
+        if ((s & 15) === 0) {
+          if (r < 15) {
+            // This block too, but for the bits of its numbers.
+            this.#empty = (1 << r) + (r > 0 ? bits.bits(r) : 0);
+            break;
+          }
+        } else {
+          fresh = bits.bits(1) !== 0 ? bit : -bit;
+        }
+        // Past `r` zeros, giving the others their bit on the way.
+        while (k <= this.last) {
+          if (numbers[at + k] !== 0) {
+            this.#refine(numbers, at + k, bit);
+          } else {
+            if (r === 0) {
+              break;
+            }
+            r -= 1;
+          }
+          k += 1;
+        }
+        if (fresh !== 0) {
+          if (k > this.last) {
+            throw damaged();
+          }
+          numbers[at + k] = fresh as i16;
+        }
+        k += 1;
+      }
+    }
+    if (this.#empty > 0) {
+      for (; k <= this.last; k++) {
+        if (numbers[at + k] !== 0) {
+          this.#refine(numbers, at + k, bit);
+        }
+      }
+      this.#empty -= 1;
+    }
+  }
+
+  #refine(numbers: i16[], at: i64, bit: i32): void {
+    if (this.bits.bits(1) !== 0) {
+      const v = numbers[at] as i32;
+      if ((v & bit) === 0) {
+        numbers[at] = (v >= 0 ? v + bit : v - bit) as i16;
+      }
+    }
+  }
+
+  /** After the last scan: the pixels of all the blocks whose numbers were kept. */
+  finish(p: Plane): void {
+    const d = this.#block;
+    const steps = this.steps[p.steps];
+    for (let y: i64 = 0; y < p.high; y++) {
+      for (let x: i64 = 0; x < p.wide; x++) {
+        const at = (y * p.wide + x) * 64;
+        for (let k: i64 = 0; k < 64; k++) {
+          const to = this.order[k];
+          d[to] = clamp((p.numbers[at + k] as i32) * steps[to]);
+        }
+        transform(d, p.pixels, y * 8 * p.stride + x * 8, p.stride);
+      }
+    }
+  }
+}
+
+function clamp(v: i32): i32 {
+  return v > MOST ? MOST : v < -MOST ? -MOST : v;
+}

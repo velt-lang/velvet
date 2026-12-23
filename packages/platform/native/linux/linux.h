@@ -30,6 +30,44 @@ typedef struct {
 } linux_system;
 extern const linux_system vui_wayland, vui_x11;
 
+// pads.c: what the loop waits on for the gamepads (-1: nobody uses them), and what it calls when there is something.
+int vui_pads_fd(void);
+void vui_pads_read(void);
+
+// wayland_text.c
+struct wl_registry;
+struct wl_seat;
+struct wl_surface;
+vui_window *vui_wayland_window(struct wl_surface *s); // wayland.c's; NULL: it is no window's, or no more
+void vui_wayland_text_start(struct wl_registry *r, uint32_t name); // the compositor has a text-input-v3
+void vui_wayland_text_seat(struct wl_seat *seat);                  // and a seat, after it
+void vui_wayland_text(vui_window *w);
+void vui_wayland_text_closed(vui_window *w);
+
+// clip.c: the clipboard's text while it is this program's (NULL: it isn't), and the pipes that carry it on Wayland.
+const char *vui_clip_mine(void);
+void vui_clip_keep(const char *text);
+int vui_clip_answer_mine(vui_window *w);              // 1: it is ours, and `w` was told
+void vui_clip_give(int fd);                           // writes ours to it, and closes it
+void vui_clip_take(int fd, const vui_system *on);     // tells what comes from it, and closes it
+int vui_clip_fd(void);                                // what the loop waits on; -1: nothing
+void vui_clip_read(void);
+// wayland_pinch.c
+struct wl_pointer;
+int32_t vui_wayland_mods(void); // wayland.c's
+void vui_wayland_pinch_start(struct wl_registry *r, uint32_t name);
+void vui_wayland_pinch(struct wl_pointer *pointer); // the seat's; NULL: it has none any more
+// wayland_clip.c
+void vui_wayland_clip_start(struct wl_registry *r, uint32_t name, uint32_t version);
+void vui_wayland_clip_seat(struct wl_seat *seat);
+void vui_wayland_clip_input(uint32_t serial); // of a key or button pressed
+void vui_wayland_clip_set(const char *text);
+void vui_wayland_clip_ask(vui_window *w);
+
+// portal.c: the desktop's settings, as the loop needs them.
+int vui_portal_fd(void);
+void vui_portal_read(void);
+
 // bar.c: the mouse over the title bar that the program drew. 1: the event was the bar's, and the program isn't told.
 int vui_bar_pointer(vui_window *w, double x, double y);
 int vui_bar_button(vui_window *w, int32_t button, int down, double x, double y, int32_t clicks);

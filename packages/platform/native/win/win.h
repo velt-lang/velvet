@@ -1,0 +1,86 @@
+// The Windows layer's own declarations. native/common has all of a window that isn't Windows'. All of it runs on the
+// first thread but `vui_wake`, the frames' clock (frames.c), the look at the gamepads (pads.c)
+// and the asking for the clipboard (clip.c).
+#ifndef VUI_WIN_H
+#define VUI_WIN_H
+
+#ifndef UNICODE
+#define UNICODE
+#endif
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <windowsx.h>
+
+#include "../common/common.h"
+
+// Keys by their place: the scan code, with VUI_EXTENDED for those that come with E0.
+enum { VUI_EXTENDED = 0x100, VUI_CODES = 0x200 };
+enum { VUI_MOUSE_BUTTONS = 5 };
+
+// What the hidden window that belongs to the loop is told (app.c).
+enum {
+  VUI_WAKE = WM_APP,       // a turn
+  VUI_TICK = WM_APP + 1,   // the display is ready for a frame
+  VUI_PADS_NEW = WM_APP + 2, // a gamepad came, went or changed
+  VUI_CLIP = WM_APP + 3      // what is on the clipboard
+};
+
+// Windows' part of a window (`own`).
+typedef struct {
+  HWND hwnd;
+  int bare;       // the program draws its title bar: Windows' is gone
+  int over, down; // the title bar's button the pointer is on, and whether it is pressed
+  // The last press, to count clicks.
+  int click, clicks, click_x, click_y;
+  DWORD click_at;
+  int inside, last_x, last_y; // the pointer; WM_MOUSELEAVE is on its way
+  POINT pointer;              // where it was locked
+  int asking, due;            // for a frame; it gets one of this tick
+  WINDOWPLACEMENT before;     // full screen
+  uint16_t high;              // the first half of a character typed in two
+  int composes;               // the input method is on
+  vui_span again;             // what the input method converts once more; from -1: nothing
+} win_window;
+
+// app.c
+extern HWND vui_hub;
+extern int vui_ours; // Windows' messages come of what we do ourselves: no turn inside them
+void vui_windows_loop(int on); // Windows runs a loop of its own (a dragged edge, a menu), or is done with it
+// window.c
+extern const vui_system vui_win;
+win_window *vui_win_of(vui_window *w); // NULL: a ghost's
+vui_window *vui_win_from(HWND hwnd);   // NULL: closed, or never one of ours
+double vui_main_scale(void);
+wchar_t *vui_wide(const char *text);          // from malloc
+char *vui_narrow(const wchar_t *text, int n); // from malloc
+// frames.c
+void vui_frame_ask(vui_window *w);
+void vui_tick(double time, double interval);
+// place.c
+RECT vui_outer(vui_window *w, double width, double height); // the window's size around such a content
+void vui_place(vui_window *w, double x, double y);
+void vui_moved(vui_window *w);
+void vui_full(vui_window *w, int on);
+// title.c
+int vui_no_bar(vui_window *w); // the content goes up to the window's top
+void vui_parts(vui_window *w);
+int vui_title_message(vui_window *w, UINT m, WPARAM wp, LPARAM lp, LRESULT *result);
+// input.c
+int32_t vui_mods_now(vui_window *w);
+void vui_let_go(vui_window *w); // tells of the buttons that went up where we weren't told
+void vui_lock(vui_window *w, int on);
+int vui_input_message(vui_window *w, UINT m, WPARAM wp, LPARAM lp, LRESULT *result);
+// text.c
+void vui_text(vui_window *w);
+int vui_text_message(vui_window *w, UINT m, WPARAM wp, LPARAM lp, LRESULT *result);
+// cursor.c
+HCURSOR vui_cursor_of(const char *name);
+void vui_cursor(vui_window *w);
+// pads.c
+void vui_pads_look(void);
+// clip.c
+void vui_clip_set(const char *text);
+void vui_clip_ask(vui_window *w);
+void vui_clip_told(char *text); // from malloc, or NULL; it frees it
+
+#endif

@@ -120,6 +120,38 @@ void vui_test_scroll(vui_window *w, double x, double y, double dx, double dy, in
   }
 }
 
+// AppKit makes such events itself and lets nobody else: this one says what a trackpad's would.
+@interface VuiTestPinch : NSEvent {
+ @public
+  NSPoint at;
+  double by;
+  NSEventPhase part;
+  NSEventModifierFlags held;
+}
+@end
+@implementation VuiTestPinch
+- (NSEventType)type { return NSEventTypeMagnify; }
+- (NSPoint)locationInWindow { return at; }
+- (CGFloat)magnification { return by; }
+- (NSEventPhase)phase { return part; }
+- (NSEventModifierFlags)modifierFlags { return held; }
+- (NSTimeInterval)timestamp { return NSProcessInfo.processInfo.systemUptime; }
+@end
+
+void vui_test_pinch(vui_window *w, double x, double y, double by, int32_t phase, int32_t mods) {
+  @autoreleasepool {
+    VuiTestPinch *e = [[[VuiTestPinch alloc] init] autorelease];
+    e->at = [w->view convertPoint:NSMakePoint(x, y) toView:nil];
+    e->by = by;
+    e->part = phase == VUI_PHASE_BEGIN ? NSEventPhaseBegan
+              : phase == VUI_PHASE_END ? NSEventPhaseEnded
+              : phase == VUI_PHASE_STOP ? NSEventPhaseCancelled
+                                       : NSEventPhaseChanged;
+    e->held = flags_of(mods);
+    [w->view magnifyWithEvent:e];
+  }
+}
+
 void vui_test_mouse_move(vui_window *w, double x, double y) {
   @autoreleasepool {
     NSEvent *e = [NSEvent mouseEventWithType:NSEventTypeMouseMoved
@@ -255,6 +287,9 @@ void vui_test_ghosts(int32_t on) {
     method_setImplementation(hide, real[0]);
     method_setImplementation(unhide, real[1]);
   }
+  if (!on != !ghosts) {
+    vui_play_clipboard(on);
+  }
   ghosts = on;
 }
 
@@ -340,15 +375,15 @@ const char *vui_test_resize_times(void) { return times ? times.UTF8String : ""; 
 // source: at a key it makes the calls it was given.
 @interface VuiTestInput : NSTextInputContext {
  @public
-  NSMutableArray<void (^)(id<NSTextInputClient>)> *calls;
+  NSMutableArray<void (^)(id<NSTextInputClient>, NSEvent *)> *calls;
 }
 @end
 @implementation VuiTestInput
 - (BOOL)handleEvent:(NSEvent *)e {
   NSArray *now = [[calls copy] autorelease];
   [calls removeAllObjects];
-  for (void (^call)(id<NSTextInputClient>) in now) {
-    call(self.client);
+  for (void (^call)(id<NSTextInputClient>, NSEvent *) in now) {
+    call(self.client, e);
   }
   return YES;
 }
@@ -389,7 +424,7 @@ void vui_test_ime(vui_window *w, int32_t call, const char *text, int64_t from, i
                      range:range_of(clause_from, clause_to)];
     }
     NSRange replace = range_of(replace_from, replace_to);
-    [ime->calls addObject:[[^(id<NSTextInputClient> client) {
+    [ime->calls addObject:[[^(id<NSTextInputClient> client, NSEvent *e) {
       switch (call) {
         case 0:
           [client setMarkedText:clause_from < 0 ? (id)s : styled
@@ -402,8 +437,12 @@ void vui_test_ime(vui_window *w, int32_t call, const char *text, int64_t from, i
         case 2:
           [client unmarkText];
           break;
-        default:
-          [client doCommandBySelector:@selector(insertNewline:)];
+        default: {
+          // None named: what AppKit makes of the key. Of those that come here so it is Return or Escape (53).
+          BOOL escape = e.type == NSEventTypeKeyDown && e.keyCode == 53;
+          SEL own = escape ? @selector(cancelOperation:) : @selector(insertNewline:);
+          [client doCommandBySelector:s.length ? NSSelectorFromString(s) : own];
+        }
       }
     } copy] autorelease]];
   }

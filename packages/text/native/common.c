@@ -1,4 +1,4 @@
-// What every platform's text code needs of a text: its UTF-16 units, and what kind each is.
+// What a text is made of, whatever the OS: its UTF-16 units, what kind each is, its runs, paragraphs and graphemes.
 #include "common.h"
 
 #include <stdlib.h>
@@ -44,4 +44,42 @@ bool vtext_is_control(uint16_t c) {
   return c < 0x20 || (c >= 0x7F && c < 0xA0) || c == 0xAD || c == 0x61C || c == 0x180E || c == 0x200B ||
          c == 0x200E || c == 0x200F || (c >= 0x2028 && c <= 0x202E) || (c >= 0x2060 && c <= 0x206F) ||
          c == 0xFEFF;
+}
+
+int32_t vtext_run_at(const vtext_source *s, int32_t at) {
+  int32_t low = 0, high = s->run_count - 1;
+  while (low < high) {
+    int32_t middle = (low + high + 1) / 2;
+    if (s->run_starts[middle] <= at) low = middle;
+    else high = middle - 1;
+  }
+  return low;
+}
+
+const vtext_paragraph *vtext_paragraph_at(const vtext_source *s, int32_t at) {
+  int32_t low = 0, high = s->paragraph_count - 1;
+  while (low < high) {
+    int32_t middle = (low + high + 1) / 2;
+    if (s->paragraphs[middle].start <= at) low = middle;
+    else high = middle - 1;
+  }
+  return &s->paragraphs[low];
+}
+
+// Thai's and Lao's AM, which some systems part from its letter.
+static bool is_am(uint16_t c) { return c == 0xE33 || c == 0xEB3; }
+
+uint8_t *vtext_marked(const uint16_t *u, int32_t length, int32_t which) {
+  uint8_t *marks = calloc((size_t)length + 1, 1);
+  if (length) vtext_marks(u, length, "", which, marks);
+  for (int32_t i = 1; i < length; i++) {
+    bool alone = vtext_is_control(u[i]) || vtext_is_control(u[i - 1]);
+    if (u[i - 1] == '\r' && u[i] == '\n') marks[i] &= (uint8_t)~VTEXT_GRAPHEME;
+    else if (alone) marks[i] |= VTEXT_GRAPHEME;
+    else if (is_am(u[i])) marks[i] &= (uint8_t)~VTEXT_GRAPHEME;
+  }
+  // The text's two ends.
+  marks[0] |= which & (VTEXT_GRAPHEME | VTEXT_SEGMENT);
+  marks[length] |= which & (VTEXT_GRAPHEME | VTEXT_SEGMENT);
+  return marks;
 }

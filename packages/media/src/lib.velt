@@ -1,11 +1,19 @@
 // velvet-media: image files as pixels. Sound and video files are others' (E17, and this package later).
 
 import { Ptr } from "velt/ffi";
+import { four } from "./bytes";
+import { Decoded } from "./decoded";
 import * as c from "./native";
-import { why } from "./why";
+import { decodeJpeg } from "./jpeg/jpeg";
+import { decodePng } from "./png";
+import { damaged, why } from "./why";
+import { currentWorker, workerCount } from "velt/task";
 
-/** Pixels in rows from the top: red, green, blue and alpha, a byte each, the alpha not multiplied in. */
-export type Decoded = { width: i64; height: i64; pixels: u8[] };
+const turns = shared(new Atomic<i64>(0));
+/** Of `systemDecodes`: 0: not yet, 1: no, 2: yes. Another thread may ask too, and hears the same. */
+let asked: i32 = 0;
+
+export { Decoded } from "./decoded";
 
 /** Bytes that a PNG and a JPEG start with. */
 const PNG: u8[] = [137, 80, 78, 71, 13, 10, 26, 10];
@@ -13,14 +21,6 @@ const JPEG: u8[] = [255, 216, 255];
 
 function starts(file: readonly u8[], signature: readonly u8[]): bool {
   return file.length >= signature.length && signature.every((b, i) => file[i] === b);
-}
-
-/** The whole number in four bytes, the highest first. */
-function four(bytes: readonly u8[], at: i64): i64 {
-  return (bytes[at] as i64) << 24 |
-    (bytes[at + 1] as i64) << 16 |
-    (bytes[at + 2] as i64) << 8 |
-    (bytes[at + 3] as i64);
 }
 
 /** "IDAT" and "IEND". */
@@ -120,18 +120,52 @@ export function sizeOf(file: readonly u8[]): { width: i64; height: i64 } {
     throw new TypeError("media: this is neither a PNG nor a JPEG file");
   }
   if (width <= 0 || height <= 0) {
-    throw new Error("media: the image is damaged or cut short");
+    throw damaged();
   }
   return { width, height };
 }
 
-/** A copy of the file for the decoder, or what is wrong with it already. */
-function begin(file: readonly u8[]): Ptr<c.vmedia_job> {
+/** Throws for what is wrong with a file at first sight. */
+function look(file: readonly u8[]): void {
   if (!starts(file, PNG) && !starts(file, JPEG)) {
     throw new TypeError("media: this is neither a PNG nor a JPEG file");
   }
-  if (starts(file, PNG) ? !isWhole(file) : !hasEnd(file)) {
-    throw new Error("media: the image is damaged or cut short");
+  if (starts(file, PNG) && !isWhole(file)) {
+    throw damaged();
+  }
+}
+
+/** Whether the system decodes pictures: it is asked once, with a file of nothing. */
+function systemDecodes(): bool {
+  if (asked === 0) {
+    const job = begin([]);
+    // SAFETY: a job nothing else uses.
+    unsafe {
+      c.vmedia_run(job);
+    }
+    asked = stateOf(job) === c.NO_DECODER ? 1 : 2;
+    // SAFETY: it isn't used after this, and there are no pixels to copy.
+    unsafe {
+      c.vmedia_end(job, []);
+    }
+  }
+  return asked === 2;
+}
+
+function stateOf(job: Ptr<c.vmedia_job>): i32 {
+  const info: c.vmedia_info[] = [{ width: 0, height: 0, state: 0 }];
+  // SAFETY: a live job; there is room for one `info`.
+  unsafe {
+    c.vmedia_look(job, info);
+  }
+  return info[0].state;
+}
+
+/** A copy of the file for the system's decoder. */
+function begin(file: readonly u8[]): Ptr<c.vmedia_job> {
+  // (Our own decoder sees by itself what is missing, and shows a file that lacks the mark only.)
+  if (starts(file, JPEG) && !hasEnd(file)) {
+    throw damaged();
   }
   // SAFETY: the length is the file's own.
   const job = unsafe { c.vmedia_begin(file, file.length as u64) };
@@ -161,13 +195,26 @@ function end(job: Ptr<c.vmedia_job>): Decoded {
   return { width: width as i64, height: height as i64, pixels };
 }
 
+/** Our own decoders, in Velt, for a file that `look` let through. */
+function ours(file: readonly u8[]): Decoded {
+  // (Not by the lists above: see png.velt.)
+  return file[0] === 137 ? decodePng(file) : decodeJpeg(file);
+}
+
 /**
  * The pixels of a PNG or JPEG file: the numbers in it, whatever colour profile it names, and lying as they are in
  * there: a photograph that says it was taken with the camera turned (EXIF) isn't turned back. Throws, saying why, when
  * it is something else, damaged, or larger than 16384 pixels along a side or 67 million in all.
  * A JPEG without its end mark throws too: it can't be told from one that is cut in its pixels.
+ *
+ * A picture as large as a 4k screen takes some 0.3 s, and more than half a second in a debug build: `decodeAside`
+ * keeps that off the window's thread.
  */
 export function decode(file: readonly u8[]): Decoded {
+  look(file);
+  if (!systemDecodes()) {
+    return ours(file);
+  }
   const job = begin(file);
   // SAFETY: a job nothing else uses.
   unsafe {
@@ -176,8 +223,27 @@ export function decode(file: readonly u8[]): Decoded {
   return end(job);
 }
 
+/** A worker that isn't the one we are on, which may be the window's; another each time. */
+function another(): i64 {
+  const n = workerCount();
+  if (n < 2) {
+    return 0;
+  }
+  const next = turns.add(1) % (n - 1);
+  return (currentWorker() + 1 + next) % n;
+}
+
+async function onIts(file: u8[]): Promise<Decoded> {
+  return ours(file);
+}
+
 /** `decode` on another thread: a large image takes longer than a frame. */
 export async function decodeAside(file: readonly u8[]): Promise<Decoded> {
+  look(file);
+  if (!systemDecodes()) {
+    const copy = file.slice();
+    return await spawn(onIts(copy), { worker: another() });
+  }
   const job = begin(file);
   // SAFETY: a job nothing else uses until this is done; it has its own copy of the file.
   await unsafe { c.vmedia_run$aside(job) };

@@ -1,40 +1,59 @@
 // sound (internal): `Reader`, a file of sound read piece by piece: WAV by us, other formats by the OS.
 
 import { CString, NativeHandle } from "velt/ffi";
-import { closeSync, openSync, readSync, statSync } from "velt/fs";
+import { Lower, PIECE } from "./lower";
 import * as c from "./native";
 import { isRate, isWave, least, parseWave, WaveLayout } from "./wave";
 
-/** An open file. `close` it. Each piece read is 1 or 2 channels (`channels`) of floats. */
+/**
+ * An open file. `close` it. Each piece read is 1 or 2 channels (`channels`) of floats, at most 48000 a
+ * second: what has more is brought down to that.
+ */
 export class Reader {
   readonly path: string;
   readonly channels: i32 = 0;
-  readonly rate: f64 = 0.0;
-  /** How long it is; the OS may only guess it for some formats. */
-  readonly frames: i64 = 0;
-  #fd: f64 = -1.0;
+  rate: f64 = 0.0;
+  /** How long it is; when not `exact` the OS may only guess it, or say -1: it doesn't know. */
+  frames: i64 = 0;
+  readonly exact: bool = false;
+  #data: NativeHandle<c.vsnd_bytes> | null = null;
   #layout: WaveLayout | null = null;
   #file: NativeHandle<c.vsnd_file> | null = null;
   #at: i64 = 0;
   #bytes: u8[] = [];
+  #lower: Lower | null = null;
 
   /** Throws when there is no such file, or nobody can read it as sound. */
   constructor(path: string) {
     this.path = path;
-    this.#fd = openSync(path);
+    // SAFETY: a path that ends with its NUL.
+    const opened = unsafe { c.vsnd_bytes_open(new CString(path)) };
+    if (opened === null) {
+      throw new Error(`${path}: not a file that can be opened`);
+    }
+    const data = new NativeHandle<c.vsnd_bytes>(opened, (b) => {
+      // SAFETY: `opened` came from `vsnd_bytes_open`; the handle closes it once.
+      unsafe {
+        c.vsnd_bytes_close(b);
+      }
+    });
+    this.#data = data;
     try {
-      const fd = this.#fd;
       const read = (at: i64, count: i64) => {
         const b = new Array<u8>(count).fill(0);
-        b.length = readSync(fd, b, 0, count as f64, at as f64);
+        const got = bytesFrom(data, at, b, count);
+        b.length = got as f64;
         return b;
       };
       if (isWave(read(0, 12))) {
-        const l = parseWave(read, statSync(path).size as i64);
+        // SAFETY: an open file.
+        const l = parseWave(read, unsafe { c.vsnd_bytes_size(data) });
         this.#layout = l;
         this.channels = l.channels > 2 ? 2 : l.channels;
         this.rate = l.rate;
         this.frames = l.frames;
+        this.exact = true;
+        this.#lowerRate();
         return;
       }
     } catch (e) {
@@ -45,7 +64,9 @@ export class Reader {
     // SAFETY: a path that ends with its NUL.
     const file = unsafe { c.vsnd_file_open(new CString(path)) };
     if (file === null) {
-      throw new Error(`${path}: not a sound file that can be read`);
+      throw new Error(
+        `${path}: not a sound file that can be read: WAV, FLAC and MP3 can on every system`,
+      );
     }
     this.#file = new NativeHandle<c.vsnd_file>(file, (f) => {
       // SAFETY: `file` came from `vsnd_file_open`; the handle closes it once.
@@ -63,12 +84,30 @@ export class Reader {
       this.close();
       throw new Error(`${path}: ${this.rate} samples a second`);
     }
+    this.#lowerRate();
+  }
+
+  #lowerRate(): void {
+    if (this.rate > 48000.0) {
+      const lower = new Lower(this.channels, this.rate);
+      this.rate = 48000.0;
+      this.frames = this.frames < 0 ? this.frames : lower.count(this.frames);
+      this.#lower = lower;
+    }
   }
 
   /** Reads the next `frames` into `into`, which has room for them: how many there were, fewer at the end. */
   read(into: f32[], frames: i64): i64 {
-    const l = this.#layout;
-    if (l !== null) {
+    const lower = this.#lower;
+    return lower === null
+      ? this.#read(into, frames)
+      : lower.read(into, frames, (piece) => this.#read(piece, PIECE));
+  }
+
+  /** The same of the file as it is. */
+  #read(into: f32[], frames: i64): i64 {
+    const [l, data] = [this.#layout, this.#data];
+    if (l !== null && data !== null) {
       const n = least(frames, l.frames - this.#at);
       if (n <= 0) {
         return 0;
@@ -76,14 +115,8 @@ export class Reader {
       if (this.#bytes.length < n * l.bytes) {
         this.#bytes = new Array<u8>(n * l.bytes).fill(0);
       }
-      const got = readSync(
-        this.#fd,
-        this.#bytes,
-        0,
-        (n * l.bytes) as f64,
-        (l.at + this.#at * l.bytes) as f64,
-      );
-      const whole = got as i64 / l.bytes;
+      const at = l.at + this.#at * l.bytes;
+      const whole = bytesFrom(data, at, this.#bytes, n * l.bytes) / l.bytes;
       if (whole > 0) {
         // SAFETY: `whole` frames of the layout's kind were read; `into` has room for as many.
         unsafe {
@@ -105,24 +138,32 @@ export class Reader {
     return n;
   }
 
-  /** Reads on from `frame`. */
-  seek(frame: i64): void {
+  /** Reads on from frame `to`; beyond the end there is nothing. Throws when the OS can't go there. */
+  seek(to: i64): void {
+    const frame = this.#lower?.seek(to) ?? to;
     this.#at = frame;
     const f = this.#file;
-    if (f !== null) {
-      // SAFETY: an open file.
-      unsafe {
-        c.vsnd_file_seek(f, frame);
-      }
+    // SAFETY: an open file.
+    if (f !== null && unsafe { c.vsnd_file_seek(f, frame) } === 0) {
+      // Left alone it would read on from anywhere, as if that were `frame`.
+      throw new Error(`${this.path}: can't be read from frame ${frame} on`);
     }
   }
 
   close(): void {
-    if (this.#fd >= 0.0) {
-      closeSync(this.#fd);
-      this.#fd = -1.0;
-    }
+    this.#data?.dispose();
+    this.#data = null;
     this.#file?.dispose();
     this.#file = null;
   }
+}
+
+/** Reads `count` bytes of the file from `at` on into `into`, which has room for them: how many there were. */
+function bytesFrom(data: NativeHandle<c.vsnd_bytes>, at: i64, into: u8[], count: i64): i64 {
+  // SAFETY: an open file, and the room is there.
+  const n = unsafe { c.vsnd_bytes_read(data, at, into, count) };
+  if (n < 0) {
+    throw new Error("can't be read");
+  }
+  return n;
 }
