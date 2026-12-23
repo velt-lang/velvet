@@ -1,0 +1,347 @@
+// physics (internal): shapes: hulls, how heavy they are, how far apart, triangles and rays.
+
+import { Distance } from "../src/distance";
+import { Frame } from "../src/frame";
+import { Hull } from "../src/hull";
+import { Box3, Quat, Shape, Vec3, vec3 } from "../src/lib";
+import { Triangle } from "../src/surface";
+import { ZERO } from "../src/vec3";
+import { Faults, gapBetween, near, Random } from "./help";
+import { describe, expect, it } from "velt/test";
+
+describe("maths", () => {
+  it("turns as a matrix and as a quaternion alike", () => {
+    const [r, bad] = [new Random(1), new Faults()];
+    for (let i = 0; i < 1000; i++) {
+      const [q, v, o] = [r.turn(), r.vector(), r.vector(5.0)];
+      const f = Frame.of(o, q);
+      bad.check(f.turn(v).distanceTo(q.rotate(v)) < 1.0e-12, () => `${q} ${v}`);
+      bad.check(f.placeBack(f.place(v)).distanceTo(v) < 1.0e-12, () => `back ${q} ${v}`);
+      const g = r.frame(3.0);
+      bad.check(f.holding(f.seen(g)).place(v).distanceTo(g.place(v)) < 1.0e-12, () => `seen ${v}`);
+      const turn = r.vector(1.5);
+      bad.check(Quat.fromTurn(turn).turn().distanceTo(turn) < 1.0e-12, () => `turn ${turn}`);
+      bad.check(
+        Quat.fromTurn(turn)
+          .rotate(v)
+          .distanceTo(Quat.fromAxisAngle(turn, turn.length()).rotate(v)) <
+          1.0e-12,
+        () => `fromTurn ${turn}`,
+      );
+      const small = turn * 0.0009;
+      bad.check(
+        Quat.fromTurn(small)
+          .rotate(v)
+          .distanceTo(Quat.fromAxisAngle(small, small.length()).rotate(v)) <
+          1.0e-12,
+        () => `small fromTurn ${small}`,
+      );
+      const s = Shape.box(1.0 + r.number(), 2.0, 3.0).solid.inertia.turned(f);
+      bad.check(s.inverse().times(s.times(v)).distanceTo(v) < 1.0e-9, () => `inverse ${s}`);
+      // Turned with the box: I(R v) = R (I v).
+      const own = Shape.box(1.0, 2.0, 3.0).solid.inertia;
+      bad.check(
+        own.turned(f).times(f.turn(v)).distanceTo(f.turn(own.times(v))) < 1.0e-9,
+        () => `turned ${v}`,
+      );
+    }
+    expect(bad.text).toBe("");
+  });
+});
+
+describe("a hull", () => {
+  it("of a box's corners is the box, whatever lies in it or on it", () => {
+    const points: Vec3[] = [];
+    for (let i = 0; i < 125; i++) {
+      points.push(
+        vec3((i % 5) as f64 - 2.0, (Math.floor(i / 5.0) % 5.0) - 2.0, Math.floor(i / 25.0) - 2.0),
+      );
+    }
+    const s = Shape.hull(points);
+    const h = s.facets as Hull;
+    expect(h.points.length).toBe(8);
+    expect(h.faces).toBe(6);
+    expect(h.edgeAlong.length).toBe(12);
+    expect(near(s.solid.volume, 64.0)).toBe(true);
+    const box = Shape.box(4.0, 4.0, 4.0).solid;
+    expect(near(s.solid.inertia.xx, box.inertia.xx, 1.0e-6)).toBe(true);
+    expect(near(s.inner, 2.0)).toBe(true);
+  });
+
+  it("holds all its points, with all its corners in use", () => {
+    const [r, bad] = [new Random(2), new Faults()];
+    for (let round: i64 = 0; round < 300; round++) {
+      const points: Vec3[] = [];
+      const n = 4 + r.index(60);
+      for (let i: i64 = 0; i < n; i++) {
+        // Some on a ball, so that all are corners, some on a grid, so that many share a plane.
+        const v =
+          round % 2 === 0
+            ? r.direction()
+            : vec3(r.index(4) as f64, r.index(4) as f64, r.index(4) as f64);
+        points.push(v);
+      }
+      const h = Hull.around(points);
+      if (h === null) {
+        bad.check(round % 2 === 1, () => `round ${round} has no volume`);
+        continue;
+      }
+      for (let f: i64 = 0; f < h.faces; f++) {
+        for (const p of points) {
+          bad.check(
+            p.dot(h.normals[f]) - h.offsets[f] < 2.0e-4,
+            () => `round ${round}: ${p} is outside`,
+          );
+        }
+      }
+      // Euler: corners - edges + faces = 2.
+      const euler = (h.points.length as i64) - (h.edgeAlong.length as i64) + h.faces;
+      bad.check(euler === 2, () => `round ${round}: ${euler}`);
+    }
+    expect(bad.text).toBe("");
+  });
+
+  it("weighs what its shape does", () => {
+    const r = new Random(3);
+    // A hull moved and turned: the middle goes along, the inertia is the turned one.
+    const own = Shape.box(1.0, 2.0, 0.5);
+    const f = r.frame(3.0);
+    const moved = Shape.hull(own.points.map((p) => f.place(p))).solid;
+    expect(near(moved.volume, 1.0)).toBe(true);
+    expect(moved.center.distanceTo(f.o) < 1.0e-9).toBe(true);
+    const i = own.solid.inertia.turned(f);
+    expect(
+      near(moved.inertia.xx, i.xx) && near(moved.inertia.xz, i.xz) && near(moved.inertia.yz, i.yz),
+    ).toBe(true);
+    // A box: m (h² + d²) / 12.
+    expect(near(own.solid.inertia.xx, (4.0 + 0.25) / 12.0)).toBe(true);
+    // Many sides come near to a round one.
+    const c = Shape.cylinder(1.0, 2.0, 32).solid;
+    expect(near(c.volume, 2.0 * Math.PI, 0.05)).toBe(true);
+    expect(near(c.inertia.yy, Math.PI, 0.05)).toBe(true);
+  });
+
+  it("is refused without a volume", () => {
+    const flat = [
+      vec3(0.0, 0.0, 0.0),
+      vec3(1.0, 0.0, 0.0),
+      vec3(0.0, 1.0, 0.0),
+      vec3(1.0, 1.0, 0.0),
+    ];
+    expect(() => Shape.hull(flat)).toThrow();
+    expect(() => Shape.hull([])).toThrow();
+    expect(() => Shape.hull([vec3(0.0 / 0.0, 0.0, 0.0), ...flat])).toThrow();
+    expect(() => Shape.sphere(0.0)).toThrow();
+    expect(() => Shape.sphere(0.0 / 0.0)).toThrow();
+    expect(() => Shape.box(1.0, -1.0, 1.0)).toThrow();
+    expect(() => Shape.capsule(Infinity, 1.0)).toThrow();
+  });
+});
+
+it("a capsule weighs as many thin slices of it do", () => {
+  const [r, h] = [0.4, 0.75];
+  const s = Shape.capsule(r, h * 2.0).solid;
+  let [volume, around, across] = [0.0, 0.0, 0.0];
+  const slices = 100000;
+  const step = 2.0 * (h + r) / slices;
+  for (let i = 0; i < slices; i++) {
+    const y = -(h + r) + (i + 0.5) * step;
+    const over = Math.max(Math.abs(y) - h, 0.0);
+    const square = r * r - over * over;
+    const m = Math.PI * square * step;
+    volume += m;
+    around += m * square / 2.0;
+    across += m * (square / 4.0 + y * y);
+  }
+  expect(near(s.volume, volume, 1.0e-6)).toBe(true);
+  expect(near(s.inertia.yy, around, 1.0e-6)).toBe(true);
+  expect(near(s.inertia.xx, across, 1.0e-6)).toBe(true);
+});
+
+describe("the distance", () => {
+  it("is one the points show and no direction gives more than", () => {
+    const [r, bad, d] = [new Random(4), new Faults(), new Distance()];
+    let apart = 0;
+    for (let i: i64 = 0; i < 4000; i++) {
+      const [a, b] = [r.shape(i % 4), r.shape((i / 4) % 4)];
+      const f = r.frame(1.2);
+      const points = b.points.map((p) => f.place(p));
+      d.run(a.points, points, ZERO);
+      if (d.distance === 0.0) {
+        continue;
+      }
+      apart += 1;
+      const n = d.normal;
+      bad.check(
+        near((d.onB - d.onA).dot(n), d.distance, 1.0e-9),
+        () => `${i}: the points are elsewhere`,
+      );
+      // The planes through both points hold each hull on its side: then nothing can be nearer.
+      const most = Math.max(...a.points.map((p) => p.dot(n)));
+      const least = Math.min(...points.map((p) => p.dot(n)));
+      bad.check(
+        near(least - most, d.distance, 1.0e-7),
+        () => `${i}: ${least - most} is not ${d.distance}`,
+      );
+    }
+    expect(bad.text).toBe("");
+    expect(apart > 1000).toBe(true);
+  });
+
+  it("is none just when they overlap", () => {
+    const [r, bad, d] = [new Random(5), new Faults(), new Distance()];
+    let both = 0;
+    for (let i: i64 = 0; i < 400; i++) {
+      const [a, b] = [r.shape(2 + i % 2), r.shape(2 + (i / 2) % 2)];
+      const f = r.frame(0.8);
+      d.run(a.points, b.points.map((p) => f.place(p)), ZERO);
+      const gap = gapBetween(a, Frame.none, b, f, r, 300, false);
+      if (Math.abs(gap) > 0.01) {
+        both += gap < 0.0 ? 1 : 0;
+        bad.check(
+          d.distance > 0.0 === gap > 0.0,
+          () => `${i}: ${d.distance}, but the gap is ${gap}`,
+        );
+      }
+    }
+    expect(bad.text).toBe("");
+    expect(both > 100).toBe(true);
+  });
+});
+
+/** Hills on a grid. */
+export function hills(n: i64, size: f64, high: f64): Shape {
+  const heights: f32[] = [];
+  for (let j: i64 = 0; j < n; j++) {
+    for (let i: i64 = 0; i < n; i++) {
+      heights.push((Math.sin((i as f64) * 0.7) * Math.cos((j as f64) * 0.9) * high) as f32);
+    }
+  }
+  return Shape.heightField({ columns: n, rows: n, heights, width: size, depth: size });
+}
+
+describe("a surface", () => {
+  it("finds the same triangles as looking at all of them", () => {
+    const [r, bad] = [new Random(6), new Faults()];
+    const n: i64 = 21;
+    const ground = hills(n, 40.0, 2.0).surface;
+    if (ground === null) {
+      return;
+    }
+    // The same ground as a mesh.
+    const [positions, indices]: [f32[], u32[]] = [[], []];
+    const all: Triangle[] = [];
+    for (let t: i32 = 0; (t as i64) < (n - 1) * (n - 1) * 2; t++) {
+      const tri = ground.triangle(t);
+      all.push(tri);
+      for (const p of [tri.a, tri.b, tri.c]) {
+        indices.push((positions.length / 3) as u32);
+        positions.push(p.x as f32, p.y as f32, p.z as f32);
+      }
+    }
+    const mesh = Shape.mesh(positions, indices).surface;
+    if (mesh === null) {
+      return;
+    }
+    const near: i32[] = [];
+    let hits = 0;
+    for (let i = 0; i < 2000; i++) {
+      const [o, d] = [r.vector(1.0), r.direction()];
+      const from = vec3(o.x * 25.0, o.y * 5.0, o.z * 25.0);
+      let first = Infinity;
+      for (const t of all) {
+        const k = d.dot(t.normal);
+        const at = (t.a - from).dot(t.normal) / k;
+        const p = from + d * at;
+        const inside =
+          (t.b - t.a).cross(p - t.a).dot(t.normal) >= 0.0 &&
+          (t.c - t.b).cross(p - t.b).dot(t.normal) >= 0.0 &&
+          (t.a - t.c).cross(p - t.c).dot(t.normal) >= 0.0;
+        if (k < 0.0 && at >= 0.0 && inside) {
+          first = Math.min(first, at);
+        }
+      }
+      for (const s of [ground, mesh]) {
+        const hit = s.ray(from, d, 100.0, false);
+        const at = hit.triangle < 0 ? Infinity : hit.distance;
+        bad.check(
+          first === at || Math.abs(first - at) < 1.0e-4,
+          () => `ray ${from} ${d}: ${at}, not ${first}`,
+        );
+      }
+      hits += first < 100.0 ? 1 : 0;
+      const box: Box3 = { min: from - vec3(1.0, 1.0, 1.0), max: from + vec3(1.0, 2.0, 1.0) };
+      mesh.near(box, near);
+      const count = near.length;
+      bad.check(new Set(near).size === count, () => `box ${from}: one twice`);
+      let should = 0;
+      for (const t of all) {
+        const [low, high] = [t.a.min(t.b).min(t.c), t.a.max(t.b).max(t.c)];
+        should +=
+          low.x <= box.max.x &&
+            low.y <= box.max.y &&
+            low.z <= box.max.z &&
+            high.x >= box.min.x &&
+            high.y >= box.min.y &&
+            high.z >= box.min.z
+            ? 1
+            : 0;
+      }
+      bad.check(Math.abs(count - should) <= 1.0, () => `box ${from}: ${count}, not ${should}`);
+      ground.near(box, near);
+      bad.check(near.length >= should, () => `ground's box ${from}: ${near.length}, not ${should}`);
+    }
+    expect(bad.text).toBe("");
+    expect(hits > 300).toBe(true);
+  });
+
+  it("knows the edges things can catch on", () => {
+    // Two squares side by side, then the second one bent down, then up.
+    const corner = (y: f64): f32[] => [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0,
+      1.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      1.0,
+      2.0,
+      y as f32,
+      0.0,
+      2.0,
+      y as f32,
+      1.0,
+    ];
+    const real = (y: f64): i64 => {
+      const s = Shape.mesh(corner(y), [0, 1, 2, 2, 1, 3, 2, 3, 4, 4, 3, 5]).surface;
+      let n: i64 = 0;
+      for (let t: i32 = 0; t < 4 && s !== null; t++) {
+        const e = s.triangle(t).edges;
+        n += ((e & 1) + ((e >> 1) & 1) + ((e >> 2) & 1)) as i64;
+      }
+      return n;
+    };
+    // The six outer ones; the bend counts from both sides.
+    expect(real(0.0)).toBe(6);
+    expect(real(-0.5)).toBe(8);
+    expect(real(0.5)).toBe(6);
+  });
+
+  it("is refused when its numbers make no triangles", () => {
+    expect(() => Shape.mesh([], [])).toThrow();
+    expect(() => Shape.mesh([0.0, 0.0, 0.0], [0, 0, 0])).toThrow();
+    expect(() => Shape.mesh([0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0], [0, 1, 3])).toThrow();
+    expect(
+      () => Shape.heightField({ columns: 1, rows: 2, heights: [0.0, 0.0], width: 1.0, depth: 1.0 }),
+    ).toThrow();
+    const bad: f32[] = [0.0, 0.0, 0.0, (0.0 / 0.0) as f32];
+    expect(
+      () => Shape.heightField({ columns: 2, rows: 2, heights: bad, width: 1.0, depth: 1.0 }),
+    ).toThrow();
+  });
+});
