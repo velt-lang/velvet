@@ -1,0 +1,482 @@
+// core (internal): `Solid`, which parts of a window of its own shape take the pointer: what one sees or can press. All
+// else of it isn't there for the pointer, and a click goes to the desktop. It is looked for after each picture, so it
+// passes by what lies inside a part that it has, and keeps its two lists: a window at rest takes no memory.
+
+import { leftOf, NONE, topOf } from "velvet-layout";
+import { Clip, Corners, Gradient, IDENTITY, Matrix, reachOf, times } from "velvet-scene";
+import { inner, linesOf } from "./border";
+import { elements, PRESSABLE } from "./element";
+import { BLOCK, Edges, lastOf } from "./extent";
+import { takesPointer } from "./hit";
+import { Layers } from "./layers";
+import { Look } from "./look";
+import { cutsOff, Style } from "./style";
+
+/** Round corners become steps so high, in points. */
+const STEP: f64 = 4.0;
+/** What sums may be off by. */
+const HAIR: f64 = 0.01;
+
+/** A box and the radii of its corners. */
+struct Shape {
+  readonly left: f64;
+  readonly top: f64;
+  readonly right: f64;
+  readonly bottom: f64;
+  readonly topLeft: f64;
+  readonly topRight: f64;
+  readonly bottomRight: f64;
+  readonly bottomLeft: f64;
+}
+
+const NOTHING: Shape = sharp({ left: 0.0, top: 0.0, right: 0.0, bottom: 0.0 });
+
+export class Solid {
+  /** Of each part `x`, `y`, `width`, `height`, one after the other: as last told, and as they are. */
+  #told: f64[] = [];
+  #now: f64[] = [];
+  /** Nobody was told anything yet, or it is to be told anew. */
+  #new: bool = true;
+
+  /** The parts of what `root` and the open layers show in a window `w` by `h`; null: the same as at the last call. */
+  look(root: i32, layers: Layers, w: f64, h: f64): f64[] | null {
+    this.#now.length = 0;
+    const all: Clip = { left: 0.0, top: 0.0, right: w, bottom: h };
+    this.#walk(root, 0.0, 0.0, IDENTITY, IDENTITY, NOTHING, all, NOTHING, true);
+    for (let i: i64 = 0; i < layers.count; i++) {
+      const id = layers.shownAt(i);
+      if (id === NONE) {
+        continue;
+      }
+      const layer = elements.layers.get(id) ?? null;
+      if (layer !== null && layer.modal && layer.backdrop.a > 0.0) {
+        this.#push(all.left, all.top, all.right, all.bottom);
+      }
+      this.#walk(id, 0.0, 0.0, IDENTITY, IDENTITY, NOTHING, all, NOTHING, true);
+    }
+    if (!this.#new && same(this.#now, this.#told)) {
+      return null;
+    }
+    const old = this.#told;
+    this.#told = this.#now;
+    this.#now = old;
+    this.#new = false;
+    return this.#told;
+  }
+
+  /** Whoever was told has forgotten it. */
+  forget(): void {
+    this.#new = true;
+  }
+
+  /**
+   * `id`, whose parent begins at `x`, `y`, and what is in it. `space` takes what is laid out there to the window, and
+   * `within` to where `cover` is: a part that is had already. `clip` is what can be seen of the window, but for the
+   * corners of `round` when it has any. `around`: whether what `id` is in takes the pointer.
+   */
+  #walk(
+    id: i32,
+    x: f64,
+    y: f64,
+    space: Matrix,
+    within: Matrix,
+    cover: Shape,
+    clip: Clip,
+    round: Shape,
+    around: bool,
+  ): void {
+    if (
+      elements.untouchable(id) || !meets(elements.extents.around(elements, id), x, y, space, clip)
+    ) {
+      return;
+    }
+    const t = elements.tree;
+    const [left, top, w, h] = [x + t.x[id], y + t.y[id], t.width[id], t.height[id]];
+    const look = elements.look[id];
+    let at = space;
+    let near = within;
+    if (look !== null) {
+      if (look.opacity <= 0.0) {
+        return;
+      }
+      if (look.turns) {
+        const m = look.matrix(left, top, w, h);
+        at = times(space, m);
+        near = times(within, m);
+      }
+    }
+    const style = elements.style[id];
+    const takes = takesPointer(style, around);
+    const own = shapeOf(style.radius, left, top, w, h);
+    let had = cover;
+    let hides = holds(cover, near, own);
+    if (!hides && takes && !t.contents[id] && counts(id, style, look)) {
+      if (elements.isText[id] && !paints(style)) {
+        const letters = lettersOf(id, own);
+        if (!holds(cover, near, letters)) {
+          this.#add(at, letters, clip, round);
+        }
+        return;
+      }
+      this.#add(at, own, clip, round);
+      had = own;
+      near = IDENTITY;
+      hides = true;
+    }
+    if (elements.isText[id] || t.first[id] === NONE) {
+      return;
+    }
+    if (!cutsOff(style)) {
+      const e = elements.extents.inside(elements, id);
+      if (e.left > e.right || holds(had, near, sharp(moved(e, left, top)))) {
+        return;
+      }
+      this.#walkIn(id, left, top, at, near, had, clip, round, takes);
+      return;
+    }
+    if (hides) {
+      return;
+    }
+    // Only what is inside its border can be seen of what is in it.
+    const l = linesOf(style);
+    const box = shapeOf(
+      inner(style.radius ?? 0.0, l),
+      left + l.left,
+      top + l.top,
+      w - l.left - l.right,
+      h - l.top - l.bottom,
+    );
+    const shown = shownBy(at, box);
+    const seen = both(clip, boxOf(shown));
+    if (seen.left >= seen.right || seen.top >= seen.bottom) {
+      return;
+    }
+    const s = elements.scroller(id);
+    // (Not as a pair that `?:` chooses: that takes memory.)
+    const cx = s === null ? left : left - s.x.shown;
+    const cy = s === null ? top : top - s.y.shown;
+    this.#walkIn(id, cx, cy, at, near, had, seen, isRound(shown) ? shown : round, takes);
+  }
+
+  /** The children of `id`, which begins at `x`, `y`: of many only those near what is seen. */
+  #walkIn(
+    id: i32,
+    x: f64,
+    y: f64,
+    space: Matrix,
+    within: Matrix,
+    cover: Shape,
+    clip: Clip,
+    round: Shape,
+    takes: bool,
+  ): void {
+    const t = elements.tree;
+    const _ = elements.extents.inside(elements, id);
+    const blocks = elements.extents.blocks(id);
+    if (blocks === null) {
+      for (let c = t.first[id]; c !== NONE; c = t.next[c]) {
+        if (!t.lifted[c]) {
+          this.#walk(c, x, y, space, within, cover, clip, round, takes);
+        }
+      }
+      return;
+    }
+    const all = blocks.children;
+    for (let b: i64 = 0; b < blocks.edges.length; b++) {
+      if (!meets(blocks.edges[b], x, y, space, clip)) {
+        continue;
+      }
+      for (let i = b * BLOCK; i < lastOf(blocks, b); i++) {
+        if (!t.lifted[all[i]]) {
+          this.#walk(all[i], x, y, space, within, cover, clip, round, takes);
+        }
+      }
+    }
+  }
+
+  /** `s`, as `m` shows it, as far as it is in `clip` and in `round`. */
+  #add(m: Matrix, s: Shape, clip: Clip, round: Shape): void {
+    const shown = shownBy(m, s);
+    const c = both(clip, boxOf(shown));
+    if (!isRound(shown) && !isRound(round)) {
+      this.#push(c.left, c.top, c.right, c.bottom);
+      return;
+    }
+    // Rows that are as wide as the one before are one part with it.
+    let [from, left, right] = [Math.floor(c.top + HAIR), 0.0, 0.0];
+    for (let y = from; y < c.bottom - HAIR; y += STEP) {
+      const middle = (y + Math.min(y + STEP, c.bottom)) / 2.0;
+      const l = Math.floor(
+        Math.max(c.left, Math.max(startOf(shown, middle), startOf(round, middle))) + HAIR,
+      );
+      const r = Math.ceil(
+        Math.min(c.right, Math.min(endOf(shown, middle), endOf(round, middle))) - HAIR,
+      );
+      if (l !== left || r !== right) {
+        this.#push(left, from, right, y);
+        from = y;
+        left = l;
+        right = r;
+      }
+    }
+    this.#push(left, from, right, c.bottom);
+  }
+
+  /** By whole points, outwards: what turns on the spot is off by a hair in each picture, and that is no news. */
+  #push(left: f64, top: f64, right: f64, bottom: f64): void {
+    const [l, t] = [Math.floor(left + HAIR), Math.floor(top + HAIR)];
+    const [w, h] = [Math.ceil(right - HAIR) - l, Math.ceil(bottom - HAIR) - t];
+    if (w > 0.0 && h > 0.0) {
+      this.#now.push(l);
+      this.#now.push(t);
+      this.#now.push(w);
+      this.#now.push(h);
+    }
+  }
+}
+
+/** Whether one sees it, or can press it. */
+function counts(id: i32, s: Style, look: Look | null): bool {
+  if (elements.handles(id, PRESSABLE) || paints(s) || elements.custom[id] !== null) {
+    return true;
+  }
+  if (elements.isText[id]) {
+    return elements.text(id) !== "" || elements.field(id) !== null;
+  }
+  return look !== null && look.glass;
+}
+
+/** Where a text's letters are: its box is often as wide as what it is in, and nobody sees that. */
+function lettersOf(id: i32, box: Shape): Shape {
+  const text = elements.lastShaped(id);
+  if (text === null || elements.field(id) !== null) {
+    return box;
+  }
+  const l = elements.tree.style[id];
+  let from = Infinity;
+  let to = -Infinity;
+  for (const row of text.rows) {
+    from = Math.min(from, row.x);
+    to = Math.max(to, row.x + row.width);
+  }
+  if (from >= to) {
+    return NOTHING;
+  }
+  const [x, y] = [box.left + leftOf(l), box.top + topOf(l)];
+  return sharp({ left: x + from, top: y, right: x + to, bottom: y + text.height });
+}
+
+/** Whether its box shows something. Shadows are beside the box, and nobody aims at one. */
+function paints(s: Style): bool {
+  if ((s.background !== undefined && s.background.a > 0.0) || s.image !== undefined) {
+    return true;
+  }
+  const [gradient, line] = [s.gradient, s.borderColor];
+  if (gradient !== undefined && colours(gradient)) {
+    return true;
+  }
+  if (s.borderWidth === undefined || line === undefined) {
+    return false;
+  }
+  return "r" in line
+    ? line.a > 0.0
+    : (line.top?.a ?? 0.0) +
+      (line.right?.a ?? 0.0) +
+      (line.bottom?.a ?? 0.0) +
+      (line.left?.a ?? 0.0) >
+      0.0;
+}
+
+function colours(g: Gradient): bool {
+  for (const stop of g.stops) {
+    if (stop.color.a > 0.0) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function same(a: f64[], b: f64[]): bool {
+  if (a.length !== b.length) {
+    return false;
+  }
+  for (let i: i64 = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function sharp(c: Clip): Shape {
+  const { left, top, right, bottom } = c;
+  return {
+    left,
+    top,
+    right,
+    bottom,
+    topLeft: 0.0,
+    topRight: 0.0,
+    bottomRight: 0.0,
+    bottomLeft: 0.0,
+  };
+}
+
+function boxOf(s: Shape): Clip {
+  return { left: s.left, top: s.top, right: s.right, bottom: s.bottom };
+}
+
+function isRound(s: Shape): bool {
+  return s.topLeft > 0.0 || s.topRight > 0.0 || s.bottomRight > 0.0 || s.bottomLeft > 0.0;
+}
+
+function moved(e: Edges, x: f64, y: f64): Clip {
+  return { left: e.left + x, top: e.top + y, right: e.right + x, bottom: e.bottom + y };
+}
+
+function both(a: Clip, b: Clip): Clip {
+  return {
+    left: Math.max(a.left, b.left),
+    top: Math.max(a.top, b.top),
+    right: Math.min(a.right, b.right),
+    bottom: Math.min(a.bottom, b.bottom),
+  };
+}
+
+/** Whether something of `e`, counted from `x`, `y`, may be seen in `clip`. */
+function meets(e: Edges, x: f64, y: f64, space: Matrix, clip: Clip): bool {
+  if (e.left > e.right) {
+    return false;
+  }
+  const r = reachOf(space, moved(e, x, y));
+  return r.left < clip.right && r.right > clip.left && r.top < clip.bottom && r.bottom > clip.top;
+}
+
+/** The radii made smaller where two don't fit on a side, as they are drawn. */
+function shapeOf(radius: f64 | Corners | undefined, left: f64, top: f64, w: f64, h: f64): Shape {
+  const [right, bottom] = [left + w, top + h];
+  if (radius === undefined) {
+    return sharp({ left, top, right, bottom });
+  }
+  if (typeof radius === "number") {
+    const r = Math.max(0.0, Math.min(radius, Math.min(w, h) / 2.0));
+    return { left, top, right, bottom, topLeft: r, topRight: r, bottomRight: r, bottomLeft: r };
+  }
+  const [a, b] = [radius.topLeft ?? 0.0, radius.topRight ?? 0.0];
+  const [c, d] = [radius.bottomRight ?? 0.0, radius.bottomLeft ?? 0.0];
+  const most = Math.max(1.0, Math.max(Math.max(a + b, c + d) / w, Math.max(b + c, d + a) / h));
+  return {
+    left,
+    top,
+    right,
+    bottom,
+    topLeft: a / most,
+    topRight: b / most,
+    bottomRight: c / most,
+    bottomLeft: d / most,
+  };
+}
+
+/** Where `m` shows `s`. Turned it is the box around it, but a disc stays one, and turning on the spot changes nothing. */
+function shownBy(m: Matrix, s: Shape): Shape {
+  const box = reachOf(m, boxOf(s));
+  if (!isRound(s)) {
+    return sharp(box);
+  }
+  if (m.b === 0.0 && m.c === 0.0 && m.a > 0.0 && m.d > 0.0) {
+    const k = Math.min(m.a, m.d);
+    const { left, top, right, bottom } = box;
+    return {
+      left,
+      top,
+      right,
+      bottom,
+      topLeft: s.topLeft * k,
+      topRight: s.topRight * k,
+      bottomRight: s.bottomRight * k,
+      bottomLeft: s.bottomLeft * k,
+    };
+  }
+  const [w, r] = [s.right - s.left, (s.right - s.left) / 2.0 - HAIR];
+  const disc =
+    Math.abs(w - (s.bottom - s.top)) < HAIR &&
+    s.topLeft >= r &&
+    s.topRight >= r &&
+    s.bottomRight >= r &&
+    s.bottomLeft >= r;
+  const [across, down] = [Math.hypot(m.a, m.b), Math.hypot(m.c, m.d)];
+  if (
+    !disc ||
+    Math.abs(across - down) > HAIR * across ||
+    Math.abs(m.a * m.c + m.b * m.d) > HAIR * across * down
+  ) {
+    return sharp(box);
+  }
+  const [mx, my] = [(s.left + s.right) / 2.0, (s.top + s.bottom) / 2.0];
+  const [cx, cy, far] = [m.a * mx + m.c * my + m.x, m.b * mx + m.d * my + m.y, (across * w) / 2.0];
+  return {
+    left: cx - far,
+    top: cy - far,
+    right: cx + far,
+    bottom: cy + far,
+    topLeft: far,
+    topRight: far,
+    bottomRight: far,
+    bottomLeft: far,
+  };
+}
+
+/** Whether `s`, as `m` takes it to where `cover` is, lies in that: it does when the circles of its corners do. */
+function holds(cover: Shape, m: Matrix, s: Shape): bool {
+  if (cover.left >= cover.right || cover.top >= cover.bottom) {
+    return false;
+  }
+  const by = Math.max(Math.hypot(m.a, m.b), Math.hypot(m.c, m.d));
+  const { topLeft: a, topRight: b, bottomRight: c, bottomLeft: d } = s;
+  return circleIn(cover, m, s.left + a, s.top + a, a * by) &&
+    circleIn(cover, m, s.right - b, s.top + b, b * by) &&
+    circleIn(cover, m, s.right - c, s.bottom - c, c * by) &&
+    circleIn(cover, m, s.left + d, s.bottom - d, d * by);
+}
+
+function circleIn(cover: Shape, m: Matrix, atX: f64, atY: f64, r: f64): bool {
+  const [x, y] = [m.a * atX + m.c * atY + m.x, m.b * atX + m.d * atY + m.y];
+  const [left, top] = [x - cover.left, y - cover.top];
+  const [right, bottom] = [cover.right - x, cover.bottom - y];
+  return left > r - HAIR &&
+    top > r - HAIR &&
+    right > r - HAIR &&
+    bottom > r - HAIR &&
+    cornerHolds(cover.topLeft, left, top, r) &&
+    cornerHolds(cover.topRight, right, top, r) &&
+    cornerHolds(cover.bottomRight, right, bottom, r) &&
+    cornerHolds(cover.bottomLeft, left, bottom, r);
+}
+
+/** Of a circle whose middle is so far from both sides of a corner that is round by `radius`. */
+function cornerHolds(radius: f64, x: f64, y: f64, r: f64): bool {
+  return x >= radius ||
+    y >= radius ||
+    r > radius ||
+    Math.hypot(radius - x, radius - y) <= radius - r + HAIR;
+}
+
+/** Where `s` begins from the left at the height `y`; one without a size: nowhere in particular. */
+function startOf(s: Shape, y: f64): f64 {
+  if (s.left >= s.right) {
+    return -Infinity;
+  }
+  return s.left + Math.max(cutAt(s.topLeft, y - s.top), cutAt(s.bottomLeft, s.bottom - y));
+}
+
+function endOf(s: Shape, y: f64): f64 {
+  if (s.left >= s.right) {
+    return Infinity;
+  }
+  return s.right - Math.max(cutAt(s.topRight, y - s.top), cutAt(s.bottomRight, s.bottom - y));
+}
+
+/** How much a corner round by `r` takes from a side, `down` from its end. */
+function cutAt(r: f64, down: f64): f64 {
+  return down >= r ? 0.0 : r - Math.sqrt(Math.max(0.0, r * r - (r - down) * (r - down)));
+}
