@@ -17,6 +17,7 @@ import {
   Format,
   gpuGeneration,
   Pass,
+  PassOptions,
   Pipeline,
   Resource,
   Sampler,
@@ -97,6 +98,17 @@ export class Renderer {
   /** By group too, of the last frame until `#still`, then of this one. */
   #kept: (Kept | null)[] = [];
   #copies: Bindings[] = [];
+  /** The batches of the window's own, and the textures of the one that is drawn: used again, as all of a picture is. */
+  readonly #main: i64[] = [];
+  readonly #textures: Texture[] = [];
+  /** The pass that `#draw` is in, whether it is still to have its first, and what is not needed once it has ended. */
+  #open: Pass | null = null;
+  #first: bool = false;
+  readonly #spent: Canvas[] = [];
+  /** The one that is begun again and again. */
+  #pass: Pass | null = null;
+  /** What `#view` holds. */
+  readonly #size: f32[] = [0.0, 0.0, 0.0, 0.0];
   /**
    * Of the last frame: its passes, blurs and all, and how many layers it had from the frame before. And how often
    * all items were written to the GPU so far, and how many by themselves (tests, tools).
@@ -136,6 +148,7 @@ export class Renderer {
     this.#items = Pipeline.render(SHADER, { format, strip: true });
     this.#sampler = new Sampler();
     this.#view = new Buffer(16, BufferUse.Uniform);
+    this.#size[0] = 0.0;
     this.#data = new Buffer(1024 * INSTANCE * 4, BufferUse.Storage);
     this.#more = new Buffer(4096, BufferUse.Storage);
     this.#none = Texture.create(1, 1, Format.Rgba8, TextureUse.Sampled);
@@ -166,7 +179,8 @@ export class Renderer {
       for (const batch of scene.batches) {
         const _ = batch.texture?.ptr;
       }
-      const all = this.#plan(scene);
+      this.#plan(scene);
+      const all = this.#main;
       this.#upload(scene, target);
       if (scene.groups.length > 0 || this.#kept.length > 0) {
         this.#sheets(scene);
@@ -199,6 +213,8 @@ export class Renderer {
     } finally {
       if (!done) {
         this.#kept = [];
+        this.#open = null;
+        this.#spent.length = 0;
       }
       this.#end();
     }
@@ -206,11 +222,15 @@ export class Renderer {
 
   #end(): void {
     this.passes += this.#blurs?.end() ?? 0;
-    for (const c of this.#copies) {
-      c.dispose();
+    if (this.#copies.length > 0) {
+      for (const c of this.#copies) {
+        c.dispose();
+      }
+      this.#copies = [];
     }
-    this.#copies = [];
-    this.#drop((b) => b.frame !== this.#frame);
+    if (this.#stale()) {
+      this.#drop((b) => b.frame !== this.#frame);
+    }
     const gone = this.#pool.end(performance.now());
     if (gone.length > 0) {
       // What is bound to them went above: it wasn't needed for as long.
@@ -240,14 +260,17 @@ export class Renderer {
     ).unref();
   }
 
-  /** Sorts the batches by what they are drawn into, gives those of the window, and says how layers are blurred. */
-  #plan(scene: Scene): i64[] {
+  /** Sorts the batches by what they are drawn into, and says how layers are blurred. */
+  #plan(scene: Scene): void {
     const groups = scene.groups;
-    const main: i64[] = [];
-    this.#batches = groups.map(() => []);
-    this.#pictures = groups.map(() => null);
-    this.#behinds = groups.map(() => null);
-    this.#plans = groups.map(() => null);
+    const main = this.#main;
+    main.length = 0;
+    if (groups.length > 0 || this.#batches.length > 0) {
+      this.#batches = groups.map(() => []);
+      this.#pictures = groups.map(() => null);
+      this.#behinds = groups.map(() => null);
+      this.#plans = groups.map(() => null);
+    }
     for (let i: i64 = 0; i < scene.batches.length; i++) {
       const b = scene.batches[i];
       if (b.count > 0) {
@@ -292,7 +315,6 @@ export class Renderer {
         put(scene.more, at + 8, 0.5, 0.5, plan.width - 0.5, plan.height - 0.5);
       }
     }
-    return main;
   }
 
   /** The pass must end before `b`. */
@@ -456,22 +478,8 @@ export class Renderer {
 
   /** Draws `batches` into `on`, in as many passes as it takes. */
   #draw(scene: Scene, on: Target, clear: Clear | undefined, batches: readonly i64[]): void {
-    let pass: Pass | null = null;
-    let first = true;
-    // What is drawn and not needed again once the pass has ended.
-    let spent: Canvas[] = [];
-    const end = (): void => {
-      if (first) {
-        this.#begin(on, clear).end();
-        first = false;
-      }
-      pass?.end();
-      pass = null;
-      for (const c of spent) {
-        this.#pool.give(c);
-      }
-      spent = [];
-    };
+    // Where this begins within another (`#late`), that one's pass has ended.
+    this.#first = true;
     for (const n of batches) {
       const b = scene.batches[n];
       const [glass, picture] = [b.glass, b.picture];
@@ -480,18 +488,18 @@ export class Renderer {
         const g = scene.groups[glass];
         // A layered one's is made before its layer (below), from what is around it.
         if (!g.layered && !isEmpty(g.behind?.region ?? EVERYWHERE)) {
-          end();
+          this.#close(on, clear);
           this.#behind(g, glass, this.#sourceOf(scene, b, on));
         }
         const c = this.#behinds[glass];
         if (c !== null) {
           own = c.texture;
-          spent.push(c);
+          this.#spent.push(c);
         }
       } else if (picture !== 0) {
         const g = scene.groups[picture];
         if (g.late && !isEmpty(g.region)) {
-          end();
+          this.#close(on, clear);
           const around = this.#sourceOf(scene, b, on);
           this.#behind(g, picture, around);
           this.#late(scene, g, picture, around);
@@ -500,25 +508,48 @@ export class Renderer {
         if (c !== null) {
           own = c.texture;
           if (g.late) {
-            spent.push(c);
+            this.#spent.push(c);
           }
         }
       }
-      const pages = scene.atlas.textures(b.masks, b.colors, this.#none);
-      const bindings = this.#bindings([...pages, own ?? this.#none], on.view);
-      const p: Pass = pass ?? this.#begin(on, first ? clear : undefined);
-      pass = p;
-      first = false;
+      const textures = this.#textures;
+      scene.atlas.textures(b.masks, b.colors, this.#none, own ?? this.#none, textures);
+      const bindings = this.#bindings(textures, on.view);
+      const p: Pass = this.#open ?? this.#begin(on, this.#first ? clear : undefined);
+      this.#open = p;
+      this.#first = false;
       p.pipeline(this.#items);
       p.bind(0, bindings);
       p.draw(4, b.count as i32, 0, b.first as i32);
     }
-    end();
+    this.#close(on, clear);
+  }
+
+  /** Ends the pass, if one is open; one that had none yet is made for its `clear`. */
+  #close(on: Target, clear: Clear | undefined): void {
+    if (this.#first) {
+      this.#begin(on, clear).end();
+      this.#first = false;
+    }
+    this.#open?.end();
+    this.#open = null;
+    for (const c of this.#spent) {
+      this.#pool.give(c);
+    }
+    this.#spent.length = 0;
   }
 
   #begin(on: Target, clear: Clear | undefined): Pass {
     this.passes += 1;
-    return new Pass({ name: on.name, color: on.texture, clear });
+    const options: PassOptions = { name: on.name, color: on.texture, clear };
+    const have = this.#pass;
+    if (have !== null) {
+      have.again(options);
+      return have;
+    }
+    const made = new Pass(options);
+    this.#pass = made;
+    return made;
   }
 
   /** `on` as `b`'s target: in a sheet each layer has a place of its own. */
@@ -563,17 +594,28 @@ export class Renderer {
     pass.end();
   }
 
-  #bindings(textures: Texture[], view: Buffer): Bindings {
+  /** (`textures` is used again: what is kept of it is a copy.) */
+  #bindings(textures: readonly Texture[], view: Buffer): Bindings {
     for (const b of this.#bound) {
-      if (b.view === view && b.textures.every((t, i) => t === textures[i])) {
+      if (b.view === view && alike(b.textures, textures)) {
         b.frame = this.#frame;
         return b.bindings;
       }
     }
     const first: Resource[] = [this.#data, this.#more, view, this.#sampler];
     const bindings = this.#items.bind(0, [...first, ...textures]);
-    this.#bound.push({ textures, view, bindings, frame: this.#frame });
+    this.#bound.push({ textures: textures.slice(), view, bindings, frame: this.#frame });
     return bindings;
+  }
+
+  /** Something is bound that this frame didn't need. */
+  #stale(): bool {
+    for (const b of this.#bound) {
+      if (b.frame !== this.#frame) {
+        return true;
+      }
+    }
+    return false;
   }
 
   #drop(which: (b: Bound) => bool): void {
@@ -591,7 +633,11 @@ export class Renderer {
   #upload(scene: Scene, target: Texture): void {
     const data = this.#roomFor(scene.data, this.#data);
     this.#more = this.#roomFor(scene.more, this.#more);
-    this.#view.write([target.width as f32, target.height as f32, 0.0, 0.0]);
+    const [width, height, size] = [target.width as f32, target.height as f32, this.#size];
+    if (size[0] !== width || size[1] !== height) {
+      [size[0], size[1]] = [width, height];
+      this.#view.write(size);
+    }
     const { changed, version } = scene;
     // What only moved has its items as they were, but for the pictures of layers.
     if (data !== this.#data || this.#holds !== scene || this.#version !== version) {
@@ -660,6 +706,15 @@ export class Renderer {
 /** Pixels of the small copy to one of the window's. */
 function scaleOf(p: BlurPlan): f64 {
   return p.width / (p.area.right - p.area.left);
+}
+
+function alike(a: readonly Texture[], b: readonly Texture[]): bool {
+  for (let i: i64 = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) {
+      return false;
+    }
+  }
+  return true;
 }
 
 /** `a` is what `b` has from `from` to `to`. */
