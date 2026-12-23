@@ -4,14 +4,16 @@
 import { flush, provide, scope, Scope } from "veltui-reactive";
 import { layout, NONE } from "veltui-layout";
 import { Scene } from "veltui-scene";
-import { Key, Mods } from "veltui-platform";
-import { BLUR, elements, FOCUS, HOVER, KEY, Place, PRESS } from "./element";
-import { UiEvent } from "./event";
+import { Cursor, Key, Mods } from "veltui-platform";
+import { around, bubble, call } from "./dispatch";
+import { BLUR, elements, FOCUS, KEY, PRESS } from "./element";
+import { PointerButton, UiEvent } from "./event";
 import { Focus } from "./focus";
+import { hit } from "./hit";
 import { Mounts, MOUNTS } from "./mount";
 import { Render } from "./component";
 import { hasBox, paintBox } from "./paint";
-import { DISABLED, HOVERED, PRESSED } from "./style";
+import { Pointer } from "./pointer";
 import { renderer } from "./render";
 
 /** The keys that press what has the focus. */
@@ -26,14 +28,10 @@ export class Stage {
   #width: f64;
   #height: f64;
   #scale: f64;
-  /** What the button went down on, and what the pointer is over. */
-  #pressed: Place | null = null;
-  /** What the button is down on, with all it is in. */
-  #down: Place[] = [];
-  #over: Place[] = [];
-  /** Where the pointer is, when it is in the window. */
-  #at: { x: f64; y: f64; mods: i32 } | null = null;
   #focus: Focus;
+  #pointer: Pointer;
+  /** The time in seconds, from anywhere (tests have their own). */
+  clock: () => f64 = () => performance.now() / 1000.0;
 
   /** `app` renders what the stage shows: `() => <App />`. What fails in it at first is thrown here. */
   constructor(width: f64, height: f64, scale: f64, app: Render) {
@@ -44,8 +42,9 @@ export class Stage {
     this.root = elements.create(false);
     elements.setStyle(this.root, {});
     this.#focus = new Focus(this.root, (p, inside) => {
-      this.#call(p, inside ? FOCUS : BLUR, new UiEvent());
+      call(p, inside ? FOCUS : BLUR, new UiEvent());
     });
+    this.#pointer = new Pointer(this.root, this.#focus);
     const mounts = this.#mounts;
     this.#app = this.#scope.run(() => {
       provide(MOUNTS, mounts);
@@ -72,11 +71,12 @@ export class Stage {
   /** Brings the elements up to date; true when a frame is due. */
   update(): bool {
     flush();
-    return elements.dirty;
+    return elements.dirty || this.clock() >= this.due;
   }
 
   /** Lays the elements out and fills `scene` with what they show. */
   frame(): void {
+    this.#pointer.tick(this.clock());
     flush();
     this.#layout();
     // What a component does once it has its place may change the layout, or show further ones.
@@ -93,12 +93,8 @@ export class Stage {
         this.#again();
       }
     }
-    // What is under a pointer at rest may be another now.
-    const at = this.#at;
-    if (at !== null) {
-      this.#hover(this.#around(this.hit(at.x, at.y)), at.x, at.y, at.mods);
-      this.#again();
-    }
+    this.#pointer.refresh();
+    this.#again();
     this.scene.begin(this.#width, this.#height, this.#scale);
     this.#paint(this.root, 0.0, 0.0);
   }
@@ -155,149 +151,50 @@ export class Stage {
 
   /** The front-most element at a place, NONE when there is none. */
   hit(x: f64, y: f64): i32 {
-    return this.#hit(this.root, x, y);
+    return hit(this.root, x, y);
   }
 
-  #hit(id: i32, x: f64, y: f64): i32 {
-    if (elements.unseen(id)) {
-      return NONE;
-    }
-    const t = elements.tree;
-    const [px, py] = [x - t.x[id], y - t.y[id]];
-    const inside = px >= 0.0 && py >= 0.0 && px < t.width[id] && py < t.height[id];
-    if (!inside && elements.style[id].clip === true) {
-      return NONE;
-    }
-    for (let c = t.last[id]; c !== NONE; c = t.prev[c]) {
-      const found = this.#hit(c, px, py);
-      if (found !== NONE) {
-        return found;
-      }
-    }
-    return inside && !t.contents[id] ? id : NONE;
+  /** The pointer's shape now. */
+  get cursor(): Cursor {
+    return this.#pointer.cursor;
   }
 
-  /** `id` and the elements it is in: a handler may end some, and others take their places. */
-  #around(id: i32): Place[] {
-    const around: Place[] = [];
-    for (let n = id; n !== NONE; n = elements.tree.parent[n]) {
-      around.push(elements.named(n));
-    }
-    return around;
-  }
-
-  /** Calls `p`'s handler `which`, if it is still there and has one. */
-  #call(p: Place, which: i64, e: UiEvent): bool {
-    const fn = elements.alive(p) ? elements.handler(p.id, which) : null;
-    if (fn === null || this.#off(p.id)) {
-      return false;
-    }
-    // An async handler goes on by itself; the window doesn't wait for it.
-    renderer.call(p.id, fn, e);
-    return true;
-  }
-
-  /** Is it disabled, or something it is in? */
-  #off(id: i32): bool {
-    for (let n = id; n !== NONE; n = elements.tree.parent[n]) {
-      if (elements.inState(n, DISABLED)) {
-        return true;
-      }
-    }
-    return false;
-  }
-
-  /** Calls `which` on `id` and the elements it is in, until one stops the event. */
-  #bubble(id: i32, which: i64, e: UiEvent): bool {
-    let called = false;
-    for (const p of this.#around(id)) {
-      if (e.stopped) {
-        break;
-      }
-      called = this.#call(p, which, e) || called;
-    }
-    return called;
+  /**
+   * When the stage has something to do though nothing happens, in `clock`'s seconds (Infinity: never):
+   * `update` is true from then on, until `frame`.
+   */
+  get due(): f64 {
+    return this.#pointer.due;
   }
 
   pointerMoved(x: f64, y: f64, mods: i32): void {
-    this.#at = { x, y, mods };
-    this.#hover(this.#around(this.hit(x, y)), x, y, mods);
+    this.#pointer.moved(x, y, mods);
   }
 
   pointerLeft(): void {
-    this.#at = null;
-    this.#hover([], 0.0, 0.0, 0);
+    this.#pointer.left();
   }
 
-  #hover(now: Place[], x: f64, y: f64, mods: i32): void {
-    const before = this.#over;
-    this.#over = now;
-    const tell = (p: Place, inside: bool) => {
-      const e = new UiEvent();
-      e.x = x;
-      e.y = y;
-      e.mods = mods;
-      e.inside = inside;
-      if (elements.alive(p)) {
-        elements.setState(p.id, HOVERED, inside);
-      }
-      this.#call(p, HOVER, e);
-    };
-    for (const p of before) {
-      if (!now.includes(p)) {
-        tell(p, false);
-      }
-    }
-    for (const p of now) {
-      if (!before.includes(p)) {
-        tell(p, true);
-      }
-    }
-  }
-
-  /** The main button. A press is down and up on the same pressable element. */
-  pointerButton(down: bool, x: f64, y: f64, mods: i32): void {
-    const on = this.hit(x, y);
-    for (const p of this.#down) {
-      if (elements.alive(p)) {
-        elements.setState(p.id, PRESSED, false);
-      }
-    }
-    this.#down = down ? this.#around(on) : [];
-    if (down) {
-      this.#focus.click(on);
-    }
-    for (const p of this.#down) {
-      elements.setState(p.id, PRESSED, true);
-    }
-    const id = this.#pressable(on);
-    const pressed = this.#pressed;
-    this.#pressed = down && id !== NONE ? elements.named(id) : null;
-    if (!down && id !== NONE && pressed !== null && pressed === elements.named(id)) {
-      const e = new UiEvent();
-      e.x = x;
-      e.y = y;
-      e.mods = mods;
-      this.#bubble(id, PRESS, e);
-    }
-  }
-
-  #pressable(id: i32): i32 {
-    if (this.#off(id)) {
-      return NONE;
-    }
-    let n = id;
-    while (n !== NONE && elements.handler(n, PRESS) === null) {
-      n = elements.tree.parent[n];
-    }
-    return n;
+  /** `clicks`: 2 for the second of a double click, as the OS counts. */
+  pointerButton(
+    down: bool,
+    x: f64,
+    y: f64,
+    mods: i32,
+    button: i32 = PointerButton.Main,
+    clicks: i32 = 1,
+  ): void {
+    this.#pointer.button(down, x, y, mods, button, clicks, this.clock());
   }
 
   /**
    * A key went down: to the focused element and those around it, or to the app's first. If none stops it,
-   * Tab moves the focus, and Enter and Space press what has it.
+   * Tab moves the focus, and Enter and Space press what has it. Escape first of all ends a drag.
    */
   keyDown(key: i32, repeat: bool, mods: i32): void {
+    if (key === Key.Escape && this.#pointer.cancel()) {
+      return;
+    }
     const e = new UiEvent();
     e.key = key;
     e.repeat = repeat;
@@ -309,7 +206,7 @@ export class Stage {
       first = t.first[first];
     }
     const focused = this.#focus.id;
-    this.#bubble(focused !== NONE ? focused : first, KEY, e);
+    bubble(around(focused !== NONE ? focused : first), KEY, e);
     if (e.stopped) {
       return;
     }
@@ -318,7 +215,7 @@ export class Stage {
     } else if (!repeat && focused !== NONE && PRESSING.includes(key)) {
       const press = new UiEvent();
       press.mods = mods;
-      this.#bubble(this.#pressable(focused), PRESS, press);
+      bubble(around(focused), PRESS, press);
     }
   }
 

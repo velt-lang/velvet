@@ -1,0 +1,325 @@
+// core (internal): `Pointer`, what the pointer does to a stage's elements: which are hovered and pressed,
+// which one is dragged, and who hears of it.
+//
+// A press is down and up on the same pressable element. It is none any more once it became a drag, a long
+// press or a scroll. What has the pointer (`captor`: a drag, or by `e.capture()`) has it alone: nothing else
+// is hovered, and it hears of the pointer outside the window too.
+
+import { NONE } from "veltui-layout";
+import { Cursor } from "veltui-platform";
+import { around, bubble, call, isOff } from "./dispatch";
+import {
+  CONTEXT_MENU,
+  DRAG,
+  DRAG_END,
+  DRAG_START,
+  elements,
+  HOVER,
+  LONG_PRESS,
+  Place,
+  POINTER_DOWN,
+  POINTER_ENTER,
+  POINTER_LEAVE,
+  POINTER_MOVE,
+  POINTER_UP,
+  PRESS,
+} from "./element";
+import { PointerButton, UiEvent } from "./event";
+import { Focus } from "./focus";
+import { hit } from "./hit";
+import { HOVERED, PRESSED } from "./style";
+
+/** So far (points) the pointer may go with the button down before that is a drag. */
+const SLACK: f64 = 4.0;
+/** So long (s) the button is held for a long press. */
+const LONG: f64 = 0.5;
+
+/** The main button, while it is down. */
+class Down {
+  readonly x: f64;
+  readonly y: f64;
+  /** What it went down on, from the inside out. */
+  readonly on: Place[];
+  /** What is pressed if it goes up there. */
+  press: Place | null;
+  /** What is dragged once the pointer has moved; and whether it is now. */
+  readonly drag: Place | null;
+  dragging: bool = false;
+  /** The pointer has hardly moved yet. */
+  still: bool = true;
+  /** When it is a long press. */
+  long: f64;
+
+  constructor(x: f64, y: f64, on: Place[], time: f64) {
+    this.x = x;
+    this.y = y;
+    this.on = on;
+    this.press = nearest(on, PRESS);
+    const drags = [DRAG_START, DRAG, DRAG_END].map((which) => nearest(on, which));
+    this.drag = on.find((p) => drags.includes(p)) ?? null;
+    this.long = nearest(on, LONG_PRESS) === null ? Infinity : time + LONG;
+  }
+}
+
+/** The innermost of `on` that has the handler `which`; none when that can't be used. */
+function nearest(on: Place[], which: i32): Place | null {
+  const p = on.find((p) => elements.alive(p) && elements.handler(p.id, which) !== null) ?? null;
+  return p === null || on.length === 0 || isOff(on[0].id) ? null : p;
+}
+
+export class Pointer {
+  readonly #root: i32;
+  readonly #focus: Focus;
+  /** Where it is, when it is in the window or has a captor. */
+  #at: { x: f64; y: f64; mods: i32 } | null = null;
+  /** What it is over, from the inside out. */
+  #over: Place[] = [];
+  #down: Down | null = null;
+  /** What has the pointer alone until `#button` is up. */
+  #captor: Place | null = null;
+  #button: i32 = 0;
+
+  constructor(root: i32, focus: Focus) {
+    this.#root = root;
+    this.#focus = focus;
+  }
+
+  /** When `tick` has something to do: Infinity for never. */
+  get due(): f64 {
+    return this.#down?.long ?? Infinity;
+  }
+
+  /** Its shape: what the innermost element under it says. */
+  get cursor(): Cursor {
+    for (const p of this.#over) {
+      const c = elements.alive(p) ? elements.style[p.id].cursor : undefined;
+      if (c !== undefined) {
+        return c;
+      }
+    }
+    return "default";
+  }
+
+  /** What is under it, from the inside out; nothing when it isn't in the window. */
+  get over(): Place[] {
+    return this.#over;
+  }
+
+  /** What an event of now says. */
+  #event(): UiEvent {
+    const e = new UiEvent();
+    const at = this.#at;
+    if (at !== null) {
+      e.x = at.x;
+      e.y = at.y;
+      e.mods = at.mods;
+    }
+    const d = this.#down;
+    if (d !== null) {
+      e.deltaX = e.x - d.x;
+      e.deltaY = e.y - d.y;
+    }
+    return e;
+  }
+
+  /** Who hears of the pointer now: its captor, or what is under it. */
+  #hearers(): Place[] {
+    const c = this.#captor;
+    if (c !== null) {
+      if (elements.alive(c)) {
+        return around(c.id);
+      }
+      this.#captor = null;
+    }
+    const at = this.#at;
+    return at === null ? [] : around(hit(this.#root, at.x, at.y));
+  }
+
+  /** What is under a pointer at rest may be another now. */
+  refresh(): void {
+    if (this.#at !== null || this.#over.length > 0) {
+      this.#hover(this.#hearers());
+    }
+  }
+
+  moved(x: f64, y: f64, mods: i32): void {
+    const old = this.#at;
+    this.#at = { x, y, mods };
+    const d = this.#down;
+    if (d !== null && d.still && Math.hypot(x - d.x, y - d.y) >= SLACK) {
+      d.still = false;
+      d.long = Infinity;
+      if (d.drag !== null) {
+        this.#startDrag(d, d.drag);
+      }
+    }
+    const on = this.#hearers();
+    this.#hover(on);
+    if (old === null || old.x !== x || old.y !== y) {
+      bubble(on, POINTER_MOVE, this.#event());
+      if (d !== null && d.dragging && d.drag !== null) {
+        call(d.drag, DRAG, this.#event());
+      }
+    }
+  }
+
+  #startDrag(d: Down, drag: Place): void {
+    d.press = null;
+    d.dragging = true;
+    this.#captor = drag;
+    this.#button = PointerButton.Main;
+    // What is in the dragged element isn't pressed any more; the element itself is held.
+    for (const p of d.on) {
+      if (p === drag) {
+        break;
+      }
+      look(p, PRESSED, false);
+    }
+    call(drag, DRAG_START, this.#event());
+  }
+
+  /** It left the window: with a button down it is still followed. */
+  left(): void {
+    if (this.#down === null && this.#captor === null) {
+      this.#hover([]);
+      this.#at = null;
+    }
+  }
+
+  #hover(now: Place[]): void {
+    const before = this.#over;
+    this.#over = now;
+    const tell = (p: Place, inside: bool) => {
+      look(p, HOVERED, inside);
+      const e = this.#event();
+      e.inside = inside;
+      call(p, HOVER, e);
+      call(p, inside ? POINTER_ENTER : POINTER_LEAVE, this.#event());
+    };
+    for (const p of before) {
+      if (!now.includes(p)) {
+        tell(p, false);
+      }
+    }
+    // From the outside in, as the DOM has it.
+    for (const p of now.toReversed()) {
+      if (!before.includes(p)) {
+        tell(p, true);
+      }
+    }
+  }
+
+  button(down: bool, x: f64, y: f64, mods: i32, button: i32, clicks: i32, time: f64): void {
+    this.#at = { x, y, mods };
+    if (down) {
+      this.#pressed(button, clicks, time);
+    } else {
+      this.#released(button, clicks, false);
+    }
+  }
+
+  #pressed(button: i32, clicks: i32, time: f64): void {
+    const main = button === PointerButton.Main;
+    const on = this.#hearers();
+    if (main) {
+      this.#letGo();
+      const [x, y] = [this.#at?.x ?? 0.0, this.#at?.y ?? 0.0];
+      this.#down = new Down(x, y, on, time);
+      for (const p of on) {
+        look(p, PRESSED, true);
+      }
+    }
+    const e = this.#event();
+    e.button = button;
+    e.clicks = clicks;
+    bubble(on, POINTER_DOWN, e);
+    if (e.captor !== null) {
+      this.#captor = e.captor;
+      this.#button = button;
+    }
+    if (main && !e.stopped) {
+      this.#focus.click(on.find((p) => elements.alive(p))?.id ?? NONE);
+    }
+    if (button === PointerButton.Right) {
+      bubble(on, CONTEXT_MENU, this.#event());
+    }
+  }
+
+  #released(button: i32, clicks: i32, cancelled: bool): void {
+    const main = button === PointerButton.Main;
+    const d = main ? this.#down : null;
+    const on = this.#hearers();
+    const at = this.#at;
+    // A button that had captured the pointer isn't pressed by its release elsewhere.
+    const under = this.#captor === null || at === null ? on : around(hit(this.#root, at.x, at.y));
+    const e = this.#event();
+    e.button = button;
+    e.clicks = clicks;
+    e.cancelled = cancelled;
+    const press = this.#event();
+    press.clicks = clicks;
+    if (main) {
+      this.#letGo();
+    }
+    if (this.#button === button) {
+      this.#captor = null;
+    }
+    bubble(on, POINTER_UP, e);
+    if (d !== null && d.dragging && d.drag !== null) {
+      const end = this.#event();
+      [end.deltaX, end.deltaY, end.cancelled] = [e.deltaX, e.deltaY, cancelled];
+      call(d.drag, DRAG_END, end);
+    } else if (d !== null && d.press !== null && !cancelled && nearest(under, PRESS) === d.press) {
+      bubble(under.slice(under.indexOf(d.press)), PRESS, press);
+    }
+    const t = elements.tree;
+    const [w, h] = [t.width[this.#root], t.height[this.#root]];
+    if (at !== null && (at.x < 0.0 || at.y < 0.0 || at.x >= w || at.y >= h)) {
+      this.left();
+    }
+  }
+
+  /** The main button isn't down any more. */
+  #letGo(): void {
+    for (const p of this.#down?.on ?? []) {
+      look(p, PRESSED, false);
+    }
+    this.#down = null;
+  }
+
+  /** Escape: ends a drag, and what the captor does. False when there is neither. */
+  cancel(): bool {
+    const dragging = this.#down?.dragging ?? false;
+    if (!dragging && this.#captor === null) {
+      return false;
+    }
+    this.#released(dragging ? PointerButton.Main : this.#button, 0, true);
+    return true;
+  }
+
+  /** What was pressed is scrolled now: it is no press. */
+  scrolled(): void {
+    const d = this.#down;
+    if (d !== null && !d.dragging) {
+      d.press = null;
+      d.long = Infinity;
+    }
+  }
+
+  tick(time: f64): void {
+    const d = this.#down;
+    if (d === null || time < d.long) {
+      return;
+    }
+    d.long = Infinity;
+    if (bubble(d.on, LONG_PRESS, this.#event())) {
+      d.press = null;
+    }
+  }
+}
+
+function look(p: Place, state: i32, on: bool): void {
+  if (elements.alive(p)) {
+    elements.setState(p.id, state, on);
+  }
+}
