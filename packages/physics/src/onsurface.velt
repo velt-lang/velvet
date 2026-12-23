@@ -1,0 +1,209 @@
+// physics (internal): `OnSurface`, how a solid touches a mesh or a height field.
+
+import { Clip } from "./clip";
+import { Distance } from "./distance";
+import { Found } from "./found";
+import { Frame, Vec3 } from "veltui-math";
+import { hulls, Sides } from "./hulls";
+import { Hull } from "./hull";
+import { Posed } from "./posed";
+import { hullRound } from "./rounds";
+import { Shape } from "./shape";
+import { Surface } from "./surface";
+
+/** Points on a surface have no names: they are known again by where on the solid they are. */
+export const NAMELESS: i32 = -1;
+
+/** Patches at most: a solid on rough ground is held as well by these. */
+const PATCHES: i64 = 12;
+
+/** How nearly the same two normals are that make one patch (the angle's cosine). */
+const SAME: f64 = 0.9998;
+
+/** How much deeper than another a triangle must be to be asked whether it pushes at all. */
+const DEEPER: f64 = 0.01;
+
+export class OnSurface {
+  #near: i32[] = [];
+  #posed: Posed = new Posed();
+  #triangle: Hull = Hull.triangle();
+  #core: Vec3[] = [];
+  #round: bool = false;
+  #radius: f64 = 0.0;
+  #one: Found = new Found();
+  /** The triangles that push: along what, how deep, and up to where their points are in `#places`. */
+  #pushing: i32[] = [];
+  #along: Vec3[] = [];
+  #deepest: f64[] = [];
+  #ends: i32[] = [];
+  #places: Vec3[] = [];
+  #gaps: f64[] = [];
+  /** The patches they make together, and which one each point is in (-1: none). */
+  #normals: Vec3[] = [];
+  #patch: i32[] = [];
+
+  /**
+   * `fs` and `fb`: where they are. `held` is where the surface pushed the solid last time (in the world, no
+   * length: it didn't): a front it already lies against holds it even when its middle is behind.
+   */
+  run(
+    surface: Surface,
+    fs: Frame,
+    shape: Shape,
+    fb: Frame,
+    margin: f64,
+    held: Vec3,
+    clip: Clip,
+    distance: Distance,
+    out: Found,
+  ): void {
+    const f = fs.seen(fb);
+    surface.near(shape.bounds(f).grown(margin), this.#near);
+    if (this.#near.length === 0) {
+      return;
+    }
+    const hull = shape.facets;
+    this.#round = hull === null;
+    this.#radius = shape.radius;
+    if (hull !== null) {
+      this.#posed.set(hull, f);
+    } else {
+      this.#core.length = 0;
+      for (const p of shape.points) {
+        this.#core.push(f.place(p));
+      }
+    }
+    const middle = f.place(shape.solid.center);
+    const last = fs.turnBack(held);
+    const ground = surface.isGround();
+    this.#pushing.length = 0;
+    this.#along.length = 0;
+    this.#deepest.length = 0;
+    this.#ends.length = 0;
+    this.#places.length = 0;
+    this.#gaps.length = 0;
+    const [one, tri] = [this.#one, this.#triangle];
+    for (let i: i64 = 0; i < (this.#near.length as i64); i++) {
+      const t = this.#near[i];
+      const { a, b, c, normal, edges } = surface.triangle(t);
+      const front = (middle - a).dot(normal);
+      if (front < 0.0 && !ground && !(front > -shape.outer && last.dot(normal) > 0.5)) {
+        continue;
+      }
+      tri.setTriangle(a, b, c, normal);
+      const below = front < 0.0 && ground;
+      const sides: Sides = { edges, triangle: true, front: below };
+      one.clear();
+      if (hull !== null) {
+        hulls(tri, this.#posed.hull, fs, margin, sides, clip, one);
+      } else if (below) {
+        under(tri, this.#core, shape.radius, fs, one);
+      } else {
+        hullRound(tri, this.#core, shape.radius, fs, margin, sides, distance, one);
+      }
+      if (one.patches > 0) {
+        this.#keep(t, one, fs);
+      }
+    }
+    this.#join(surface);
+    for (let k: i64 = 0; k < (this.#normals.length as i64); k++) {
+      for (let i: i64 = 0; i < (this.#places.length as i64); i++) {
+        if ((this.#patch[i] as i64) === k) {
+          out.point(this.#places[i], this.#gaps[i], NAMELESS);
+        }
+      }
+      out.patch(fs.turn(this.#normals[k]));
+    }
+  }
+
+  #keep(t: i32, one: Found, fs: Frame): void {
+    let deepest = Infinity;
+    for (let i: i64 = 0; i < (one.places.length as i64); i++) {
+      this.#places.push(one.places[i]);
+      this.#gaps.push(one.gaps[i]);
+      deepest = Math.min(deepest, one.gaps[i]);
+    }
+    this.#pushing.push(t);
+    this.#along.push(fs.turnBack(one.normals[0]));
+    this.#deepest.push(deepest);
+    this.#ends.push(this.#places.length as i32);
+  }
+
+  /** Makes patches of the points: triangles that push the same way share one. */
+  #join(surface: Surface): void {
+    this.#normals.length = 0;
+    this.#patch.length = 0;
+    const count = this.#pushing.length as i64;
+    let least = -Infinity;
+    for (let i: i64 = 0; i < count; i++) {
+      least = Math.max(least, this.#deepest[i]);
+    }
+    for (let i: i64 = 0; i < count; i++) {
+      let patch: i64 = -1;
+      if (this.#deepest[i] > least - DEEPER || !this.#leaves(surface, i)) {
+        const n = this.#along[i];
+        let most = -2.0;
+        for (let k: i64 = 0; k < (this.#normals.length as i64); k++) {
+          const d = this.#normals[k].dot(n);
+          if (d > most) {
+            most = d;
+            patch = k;
+          }
+        }
+        if (most < SAME && (this.#normals.length as i64) < PATCHES) {
+          patch = this.#normals.length as i64;
+          this.#normals.push(n);
+        }
+      }
+      while ((this.#patch.length as i64) < (this.#ends[i] as i64)) {
+        this.#patch.push(patch as i32);
+      }
+    }
+  }
+
+  /** How far the solid reaches against `n`. */
+  #least(n: Vec3): f64 {
+    let d = Infinity;
+    for (const p of this.#round ? this.#core : this.#posed.hull.points) {
+      d = Math.min(d, p.dot(n));
+    }
+    return d - this.#radius;
+  }
+
+  /**
+   * Whether triangle `i` lets go as soon as another one that is much less deep does, since all of it is
+   * behind that one. A box a hair into a table near its corner is as deep behind the table's side as it
+   * lies over the table, but that is no reason to push it off.
+   */
+  #leaves(surface: Surface, i: i64): bool {
+    const { a, b, c } = surface.triangle(this.#pushing[i]);
+    for (let j: i64 = 0; j < (this.#pushing.length as i64); j++) {
+      if (this.#deepest[j] > this.#deepest[i] + DEEPER) {
+        const n = this.#along[j];
+        const o = surface.triangle(this.#pushing[j]);
+        const front = Math.max(o.a.dot(n), o.b.dot(n), o.c.dot(n)) + 1.0e-6;
+        const free = this.#least(n) - front > this.#deepest[i] + DEEPER;
+        if (free && a.dot(n) <= front && b.dot(n) <= front && c.dot(n) <= front) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+}
+
+/** Ground pushes up a ball or capsule that is below triangle `t`, however far. */
+function under(t: Hull, core: readonly Vec3[], r: f64, world: Frame, out: Found): void {
+  const n = t.normals[0];
+  for (const c of core) {
+    let over = true;
+    for (let e: i64 = 0; e < 3; e++) {
+      over = over && (c - t.points[t.edgeFrom[e]]).dot(t.edgeOutA[e]) <= 1.0e-9;
+    }
+    const gap = c.dot(n) - t.offsets[0] - r;
+    if (over && gap < 0.0) {
+      out.point(world.place(c - n * (r + gap * 0.5)), gap, 0);
+    }
+  }
+  out.patch(world.turn(n));
+}
