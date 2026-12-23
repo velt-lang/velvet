@@ -47,7 +47,7 @@ void vui_wayland_text_closed(vui_window *w);
 // clip.c: the clipboard's text while it is this program's (NULL: it isn't), and the pipes that carry it on Wayland.
 const char *vui_clip_mine(void);
 void vui_clip_keep(const char *text);
-int vui_clip_answer_mine(vui_window *w);              // 1: it is ours, and `w` is told soon
+int vui_clip_answer_mine(vui_window *w);              // 1: it is ours, and `w` was told
 void vui_clip_give(int fd);                           // writes ours to it, and closes it
 void vui_clip_take(int fd, const vui_system *on);     // tells what comes from it, and closes it
 int vui_clip_fd(void);                                // what the loop waits on; -1: nothing
