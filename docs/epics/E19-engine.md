@@ -64,6 +64,9 @@ they were added. `Loop` stays as it is, for who wants to do all of it alone.
 - **End:** `remove` takes a part out and disposes it, once the stage that runs is through. When the game ends it disposes all of
   them, the last one first, as later ones may stand on earlier ones. A test counts bodies, objects and GPU memory before
   and after.
+- **Events:** `event(e)` gets every event of the window before the input does, the last part first, also while the game is
+  paused; true: it was for this part. For menus, consoles and tools. What the physics feels goes through the `Input`, in
+  steps (rule 5).
 - **By itself:** a part that is through, such as an explosion, sets `done` and is taken out after the stage. `game.dispose()`
   ends `run` too, and the window stays open: a menu may follow.
 - **Later, in a package that knows `velvet-scene3d`:** a ready-made `picture` for a window, a camera and a renderer, which also
