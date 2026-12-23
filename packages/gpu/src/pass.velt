@@ -2,12 +2,16 @@
 
 import * as c from "./native";
 import { Buffer } from "./buffer";
+import { gpuGeneration, openGpu } from "./device";
 import { Bindings, Pipeline } from "./pipeline";
-import { Texture } from "./texture";
+import { Frame, Texture } from "./texture";
+import { name } from "./timing";
 import { Clear } from "./types";
 
 /** Where a pass draws. Without `clear` it draws over what is there. */
 export type PassOptions = {
+  /** What captures and `takeGpuTimes` call it. */
+  name?: string;
   color?: Texture;
   /** Where a multisampled `color` is resolved to. */
   resolve?: Texture;
@@ -25,6 +29,13 @@ export type PassOptions = {
  * that a later pass can draw on; without it they are gone, which is faster.
  */
 export type ColorTarget = { texture: Texture; resolve?: Texture; clear?: Clear; keep?: bool };
+
+function drawn(t: Texture | undefined, recording: i32): void {
+  const frame = t?.frame ?? null;
+  if (frame !== null) {
+    frame.recorded = recording;
+  }
+}
 
 function target(
   texture: Texture,
@@ -44,17 +55,26 @@ function target(
   };
 }
 
+/** As many colour targets as WebGPU lets a pass have. */
+const MOST_TARGETS = 8;
+
 /** The number of the open pass, or 0; and how many there were. */
 let open: i64 = 0;
 let passes: i64 = 0;
+/** The device it is on. */
+let device: i32 = 0;
 
 /**
  * Throws when a pass is open. That one is ended too: if what drew in it threw, nobody else will, and one
  * mistake must not stop every pass after it.
  */
 function ready(): void {
+  openGpu();
   if (open !== 0) {
     close();
+    if (device !== gpuGeneration()) {
+      return; // it went with its device
+    }
     throw new Error("gpu: a pass is already open: end it first");
   }
 }
@@ -63,7 +83,33 @@ function ready(): void {
 function begun(): i64 {
   passes += 1;
   open = passes;
+  device = gpuGeneration();
   return open;
+}
+
+/** Throws unless pass `id` is the open one: what it does would be the next one's. */
+function inside(id: i64): void {
+  if (open !== id) {
+    throw new Error("gpu: the pass has ended");
+  }
+}
+
+/** For what a GPU takes for four thousand million. `call`: how it was called. */
+function negative(call: string, all: i32[]): RangeError {
+  return new RangeError(`gpu: ${call}(${all.join(", ")}): less than 0`);
+}
+
+/** Whether what was drawn into `frame` still waits for `submit()`, or for the pass to end. */
+export function unsent(frame: Frame): bool {
+  // SAFETY: reads a number.
+  return frame.recorded !== 0 && frame.recorded === unsafe { c.vgpu_recording() };
+}
+
+/** Ends the open pass, if there is one, and whoever has it is told so when it goes on. */
+export function endOpenPass(): void {
+  if (open !== 0) {
+    close();
+  }
 }
 
 function close(): void {
@@ -92,6 +138,9 @@ export class Pass {
     if (color !== undefined && targets.length === 0) {
       targets.push(target(color, options.resolve, options.clear));
     }
+    if (targets.length > MOST_TARGETS) {
+      throw new RangeError(`gpu: ${targets.length} colour targets: at most ${MOST_TARGETS}`);
+    }
     const desc: c.vgpu_pass_desc = {
       color: null,
       resolve: null,
@@ -106,14 +155,30 @@ export class Pass {
       clear_stencil: options.clearStencil !== undefined ? 1 : 0,
       stencil_value: (options.clearStencil ?? 0) as u32,
     };
+    name(options.name);
     // SAFETY: live textures; C copies the description.
     unsafe {
       c.vgpu_pass_begin_targets(desc, targets, targets.length as i32);
     }
     this.#id = begun();
+    // SAFETY: reads a number.
+    const now = unsafe { c.vgpu_recording() };
+    const several = options.targets ?? [];
+    for (const t of several) {
+      drawn(t.texture, now);
+      drawn(t.resolve, now);
+    }
+    if (several.length === 0) {
+      drawn(color, now);
+      drawn(options.resolve, now);
+    }
   }
 
   pipeline(p: Pipeline): void {
+    inside(this.#id);
+    if (!p.draws) {
+      throw new TypeError("gpu: the pipeline computes: a Pass takes one that draws");
+    }
     // SAFETY: a live pipeline, in the open pass (so in every method below).
     unsafe {
       c.vgpu_pass_pipeline(p.ptr);
@@ -121,6 +186,7 @@ export class Pass {
   }
 
   bind(group: i32, b: Bindings): void {
+    inside(this.#id);
     const p = b.ptr;
     // SAFETY: live bindings.
     unsafe {
@@ -130,6 +196,7 @@ export class Pass {
 
   /** Draws only inside this rectangle of pixels, which must be inside the target. */
   scissor(x: i32, y: i32, w: i32, h: i32): void {
+    inside(this.#id);
     // SAFETY: plain numbers; one outside the target is a validation error.
     unsafe {
       c.vgpu_pass_scissor(x, y, w, h);
@@ -138,6 +205,7 @@ export class Pass {
 
   /** Draws the whole picture into this rectangle of pixels, depths between `near` and `far`. */
   viewport(x: f64, y: f64, w: f64, h: f64, near: f64 = 0.0, far: f64 = 1.0): void {
+    inside(this.#id);
     // SAFETY: plain numbers; a wrong one is a validation error.
     unsafe {
       c.vgpu_pass_viewport(x, y, w, h, near, far);
@@ -146,6 +214,7 @@ export class Pass {
 
   /** The value the stencil tests that follow compare with, and `Replace` writes (0 at first). */
   stencil(reference: i32): void {
+    inside(this.#id);
     // SAFETY: a plain number.
     unsafe {
       c.vgpu_pass_stencil(reference as u32);
@@ -153,6 +222,10 @@ export class Pass {
   }
 
   draw(vertices: i32, instances: i32 = 1, firstVertex: i32 = 0, firstInstance: i32 = 0): void {
+    inside(this.#id);
+    if (vertices < 0 || instances < 0 || firstVertex < 0 || firstInstance < 0) {
+      throw negative("draw", [vertices, instances, firstVertex, firstInstance]);
+    }
     // SAFETY: a range outside the buffers reads zeros: WebGPU checks it.
     unsafe {
       c.vgpu_pass_draw(vertices, instances, firstVertex, firstInstance);
@@ -161,6 +234,7 @@ export class Pass {
 
   /** The indices of the `drawIndexed` calls that follow, 32 bits each. */
   indices(b: Buffer): void {
+    inside(this.#id);
     const p = b.ptr;
     // SAFETY: a live buffer.
     unsafe {
@@ -175,6 +249,10 @@ export class Pass {
     baseVertex: i32 = 0,
     firstInstance: i32 = 0,
   ): void {
+    inside(this.#id);
+    if (count < 0 || instances < 0 || first < 0 || firstInstance < 0) {
+      throw negative("drawIndexed", [count, instances, first, baseVertex, firstInstance]);
+    }
     // SAFETY: as `draw`.
     unsafe {
       c.vgpu_pass_draw_indexed(count, instances, first, baseVertex, firstInstance);
@@ -193,8 +271,10 @@ export class Pass {
 export class ComputePass {
   #id: i64;
 
-  constructor() {
+  /** `called`: what captures and `takeGpuTimes` call it. */
+  constructor(called?: string) {
     ready();
+    name(called);
     // SAFETY: no pass is open.
     unsafe {
       c.vgpu_compute_begin();
@@ -204,6 +284,13 @@ export class ComputePass {
 
   /** Runs `p` over `x * y * z` workgroups. */
   run(p: Pipeline, bindings: Bindings[], x: i32, y: i32 = 1, z: i32 = 1): void {
+    inside(this.#id);
+    if (p.draws) {
+      throw new TypeError("gpu: the pipeline draws: a ComputePass takes one that computes");
+    }
+    if (x < 0 || y < 0 || z < 0) {
+      throw negative("run", [x, y, z]);
+    }
     // SAFETY: a live pipeline and bindings, in the open pass.
     unsafe {
       c.vgpu_compute_pipeline(p.ptr);

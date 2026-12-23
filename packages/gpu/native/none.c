@@ -62,8 +62,19 @@ struct WGPURenderPipelineImpl {
 };
 struct WGPUComputePipelineImpl { head h; slots *slots; };
 struct WGPUBindGroupLayoutImpl { head h; slots *slots; int32_t group; };
-struct WGPUBindGroupImpl { head h; slots *slots; int32_t group; };
-struct WGPUCommandEncoderImpl { head h; text calls; char error[512]; };
+struct WGPUBindGroupImpl {
+  head h;
+  slots *slots;
+  int32_t group, count;
+  struct { WGPUBuffer buffer; WGPUTextureView view; } holds[16]; // as wgpu does, until it is released
+};
+struct WGPUCommandEncoderImpl {
+  head h;
+  text calls;
+  char error[512];
+  WGPUTextureView *draws; // what its passes draw into, which it holds
+  int32_t count, room;
+};
 struct WGPUCommandBufferImpl { head h; text calls; };
 struct WGPURenderPassEncoderImpl {
   head h;
@@ -131,6 +142,14 @@ const char *vgpu_none_calls(void) {
 }
 int64_t vgpu_none_memory(void) { return live; }
 
+// " name" of what has one, else nothing.
+typedef struct { char text[70]; } named;
+static named name_of(WGPUStringView label) {
+  named n = {""};
+  size_t length = !label.data ? 0 : label.length == WGPU_STRLEN ? strlen(label.data) : label.length;
+  if (length) snprintf(n.text, sizeof n.text, " %.*s", (int)length, label.data);
+  return n;
+}
 static WGPUStringView view(const char *s) { return (WGPUStringView){s, strlen(s)}; }
 static void report(WGPUDevice d, const char *message) {
   d->on_error.callback(&d, WGPUErrorType_Validation, view(message), d->on_error.userdata1, d->on_error.userdata2);
@@ -253,7 +272,7 @@ static WGPUBuffer none_DeviceCreateBuffer(WGPUDevice d, const WGPUBufferDescript
   b->size = p->size;
   b->usage = p->usage;
   live += (int64_t)b->size;
-  if (!(p->usage & WGPUBufferUsage_MapRead)) say(NULL, "buffer %llu", (unsigned long long)p->size);
+  if (!(p->usage & WGPUBufferUsage_MapRead)) say(NULL, "buffer %llu%s", (unsigned long long)p->size, name_of(p->label).text);
   return b;
 }
 static int fits(WGPUBuffer b, uint64_t offset, uint64_t size) { return offset <= b->size && size <= b->size - offset; }
@@ -293,7 +312,8 @@ static const void *none_BufferGetConstMappedRange(WGPUBuffer b, size_t offset, s
   return NULL; // never mapped
 }
 static void none_BufferUnmap(WGPUBuffer b) {
-  if (b->on_map.callback) answer(b, WGPUMapAsyncStatus_Aborted, "called off");
+  // A lost device answers only when it is asked again.
+  if (b->on_map.callback && !b->h.device->destroyed) answer(b, WGPUMapAsyncStatus_Aborted, "called off");
 }
 static void none_BufferRelease(WGPUBuffer b) {
   if (!last(b)) return;
@@ -333,7 +353,7 @@ static WGPUTexture none_DeviceCreateTexture(WGPUDevice d, const WGPUTextureDescr
     t->bytes += (int64_t)at_level(s.width, i) * at_level(s.height, i) * n * t->samples * FORMAT(p->format).bytes;
   }
   live += t->bytes;
-  say(NULL, "texture %ux%u %s", s.width, s.height, FORMAT(p->format).name);
+  say(NULL, "texture %ux%u %s%s", s.width, s.height, FORMAT(p->format).name, name_of(p->label).text);
   return t;
 }
 static void none_TextureAddRef(WGPUTexture t) { keep(t); }
@@ -485,7 +505,7 @@ static WGPURenderPipeline none_DeviceCreateRenderPipeline(WGPUDevice d, const WG
     free(r);
     return NULL;
   }
-  say(NULL, "pipeline %s", p->vertex.entryPoint.data);
+  say(NULL, "pipeline %s%s", p->vertex.entryPoint.data, name_of(p->label).text);
   return r;
 }
 static void none_RenderPipelineRelease(WGPURenderPipeline p) {
@@ -502,7 +522,7 @@ static WGPUComputePipeline none_DeviceCreateComputePipeline(WGPUDevice d, const 
   }
   WGPUComputePipeline c = object(sizeof *c, d);
   c->slots = s;
-  say(NULL, "pipeline %s", p->compute.entryPoint.data);
+  say(NULL, "pipeline %s%s", p->compute.entryPoint.data, name_of(p->label).text);
   return c;
 }
 static void none_ComputePipelineRelease(WGPUComputePipeline p) {
@@ -590,11 +610,20 @@ static WGPUBindGroup none_DeviceCreateBindGroup(WGPUDevice d, const WGPUBindGrou
   WGPUBindGroup g = object(sizeof *g, d);
   g->slots = keep(s);
   g->group = group;
+  for (size_t k = 0; k < p->entryCount; k++) { // 16 at most: wgpu.c
+    const WGPUBindGroupEntry *e = &p->entries[k];
+    g->holds[g->count].buffer = e->buffer ? keep(e->buffer) : NULL;
+    g->holds[g->count++].view = e->textureView ? keep(e->textureView) : NULL;
+  }
   return g;
 }
 static void none_BindGroupRelease(WGPUBindGroup g) {
   if (!last(g)) return;
   slots_release(g->slots);
+  for (int32_t i = 0; i < g->count; i++) {
+    if (g->holds[i].buffer) none_BufferRelease(g->holds[i].buffer);
+    if (g->holds[i].view) none_TextureViewRelease(g->holds[i].view);
+  }
   free(g);
 }
 
@@ -607,6 +636,8 @@ static WGPUCommandEncoder none_DeviceCreateCommandEncoder(WGPUDevice d, const WG
 }
 static void none_CommandEncoderRelease(WGPUCommandEncoder e) {
   if (!last(e)) return;
+  for (int32_t i = 0; i < e->count; i++) none_TextureViewRelease(e->draws[i]);
+  free(e->draws);
   free(e->calls.at);
   free(e);
 }
@@ -628,7 +659,7 @@ static void none_CommandBufferRelease(WGPUCommandBuffer c) {
   free(c);
 }
 static void none_QueueSubmit(WGPUQueue q, size_t count, const WGPUCommandBuffer *all) {
-  if (!alive(q->h.device)) return;
+  if (!alive(q->h.device) || !count) return;
   for (size_t i = 0; i < count; i++) if (all[i]->calls.length) record(all[i]->calls.at, all[i]->calls.length);
   say(NULL, "submit");
 }
@@ -660,6 +691,11 @@ static void none_CommandEncoderCopyTextureToTexture(WGPUCommandEncoder e, const 
 static void attach(WGPURenderPassEncoder p, WGPUTextureView v, int32_t depth) {
   WGPUCommandEncoder e = p->encoder;
   if (!v || v->h.device != e->h.device) { spoil(e, "a pass on another device's texture"); return; }
+  if (e->count == e->room) {
+    e->room = e->room ? e->room * 2 : 16;
+    e->draws = realloc(e->draws, (size_t)e->room * sizeof *e->draws);
+  }
+  e->draws[e->count++] = keep(v);
   WGPUTexture t = v->texture;
   uint32_t w = at_level(t->width, v->mip), h = at_level(t->height, v->mip);
   if (!(t->usage & WGPUTextureUsage_RenderAttachment)) spoil(e, "a pass on a texture that is not for TextureUse.Target");
@@ -692,7 +728,7 @@ static WGPURenderPassEncoder none_CommandEncoderBeginRenderPass(WGPUCommandEncod
     if (d->depthStencilAttachment->view) p->depth = d->depthStencilAttachment->view->texture->format;
   }
   if (!p->colors && !d->depthStencilAttachment) spoil(e, "a pass that draws into nothing");
-  say(e, "pass %ux%u", p->width, p->height);
+  say(e, "pass %ux%u%s", p->width, p->height, name_of(d->label).text);
   return p;
 }
 static void none_RenderPassEncoderSetPipeline(WGPURenderPassEncoder p, WGPURenderPipeline pipeline) {
@@ -770,10 +806,9 @@ static void none_RenderPassEncoderRelease(WGPURenderPassEncoder p) {
   free(p);
 }
 static WGPUComputePassEncoder none_CommandEncoderBeginComputePass(WGPUCommandEncoder e, const WGPUComputePassDescriptor *d) {
-  (void)d;
   WGPUComputePassEncoder p = object(sizeof *p, e->h.device);
   p->encoder = keep(e);
-  say(e, "compute");
+  say(e, "compute%s", name_of(d->label).text);
   return p;
 }
 static void none_ComputePassEncoderSetPipeline(WGPUComputePassEncoder p, WGPUComputePipeline pipeline) {
@@ -835,10 +870,20 @@ static void none_SurfaceRelease(WGPUSurface s) {
   free(s);
 }
 
+// No clock: `AdapterHasFeature` says so, and nobody asks for the time.
+
+static WGPUQuerySet none_DeviceCreateQuerySet(WGPUDevice d, const WGPUQuerySetDescriptor *p) { (void)d; (void)p; return NULL; }
+static void none_QuerySetRelease(WGPUQuerySet s) { (void)s; }
+static void none_CommandEncoderResolveQuerySet(WGPUCommandEncoder e, WGPUQuerySet s, uint32_t first, uint32_t n, WGPUBuffer b, uint64_t at) {
+  (void)e; (void)s; (void)first; (void)n; (void)b; (void)at;
+}
+static float none_QueueGetTimestampPeriod(WGPUQueue q) { (void)q; return 1; }
+
 void vgpu_none(vgpu_functions *w) {
 #define FILL(name) w->name = none_##name;
   FUNCTIONS(FILL)
 #undef FILL
   w->DevicePoll = none_DevicePoll;
+  w->QueueGetTimestampPeriod = none_QueueGetTimestampPeriod;
   w->DeviceGetNativeMetalDevice = NULL;
 }

@@ -26,12 +26,14 @@
   X(ComputePassEncoderDispatchWorkgroups) X(ComputePassEncoderEnd) X(ComputePassEncoderRelease) \
   X(TextureAddRef) X(RenderPassEncoderSetViewport) X(RenderPassEncoderSetStencilReference) \
   X(AdapterHasFeature) X(AdapterRelease) X(DeviceGetLimits) \
-  X(DeviceDestroy) X(QueueOnSubmittedWorkDone)
+  X(DeviceDestroy) X(QueueOnSubmittedWorkDone) X(DeviceCreateQuerySet) X(QuerySetRelease) \
+  X(CommandEncoderResolveQuerySet)
 
 typedef struct vgpu_functions {
 #define FIELD(name) WGPUProc##name name;
   FUNCTIONS(FIELD)
 #undef FIELD
+  float (*QueueGetTimestampPeriod)(WGPUQueue); // as the next, wgpu's own
   WGPUBool (*DevicePoll)(WGPUDevice, WGPUBool, const WGPUSubmissionIndex *);
   void *(*DeviceGetNativeMetalDevice)(WGPUDevice); // NULL: there is none
 } vgpu_functions;

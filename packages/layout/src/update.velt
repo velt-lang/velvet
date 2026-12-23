@@ -1,0 +1,167 @@
+// layout (internal): `layout`, and how little of a tree a change lays out again. What a node's parent
+// asked it is in its memo: the widths its content can have, its height at a width, its baseline. A
+// changed node is asked the same again. If it answers the same, its box can't change, and only what is
+// in it is placed anew; if not, its parent counts as changed too, and so on up.
+
+import { heightAt, place } from "./flex";
+import { size } from "./sane";
+import { boxParent, contentWidth, down, fitWidth, Measure } from "./size";
+import { NONE, Tree } from "./tree";
+
+/**
+ * With more changes at once than this it is quicker to go through the tree from its root. And no more
+ * than this are kept for other trees.
+ */
+const FEW: f64 = 64.0;
+
+/**
+ * Places `root`, `wide` by `high`, and everything in it. Does nothing when nothing changed. It calls
+ * itself for each level of the tree, which takes under 2 kB of the stack: a main thread's 8 MB are enough
+ * for 4,000 levels, and more than 4,500 end the program.
+ */
+export function layout(t: Tree, root: i32, wide: f64, high: f64, measure: Measure): void {
+  const [width, height] = [size(wide), size(high)];
+  if (!t.dirty[root] && t.width[root] === width && t.height[root] === height) {
+    return;
+  }
+  t.visits = 0;
+  t.before = t.runs;
+  t.x[root] = 0.0;
+  t.y[root] = 0.0;
+  const found = changesIn(t, root);
+  const m = t.memo[root];
+  const outer = t.parent[root];
+  if (outer === NONE && found.length <= FEW && m.width === width && m.height === height) {
+    update(t, root, found, measure);
+  } else {
+    placeRoot(t, root, width, height, measure);
+  }
+  if (outer !== NONE) {
+    // The box it had in there is gone.
+    t.touch(outer);
+  }
+}
+
+/** Takes the changed nodes in `root` out of `t.changes`. */
+function changesIn(t: Tree, root: i32): i32[] {
+  const later: i32[] = [];
+  const found: i32[] = [];
+  for (const n of t.changes) {
+    if (!t.changed[n]) {
+      continue;
+    }
+    if (depth(t, root, n) < 0) {
+      later.push(n);
+    } else {
+      t.changed[n] = false;
+      found.push(n);
+    }
+  }
+  t.changes = later;
+  if (later.length > FEW) {
+    // Not to be gone through in every layout of this tree: theirs will start from their roots, as
+    // nothing is remembered from there down to them.
+    for (const n of later) {
+      t.changed[n] = false;
+      for (let p = n; p !== NONE; p = t.parent[p]) {
+        t.memo[p].reset();
+      }
+    }
+    t.changes = [];
+  }
+  return found;
+}
+
+function placeRoot(t: Tree, root: i32, width: f64, height: f64, measure: Measure): void {
+  place(t, root, width, height, Math.max(0.0, height - down(t.style[root])), true, measure);
+}
+
+/** Lays out what the changes in `root` can change, the deepest first. */
+function update(t: Tree, root: i32, found: i32[], measure: Measure): void {
+  const nodes: i32[] = [];
+  const depths: i32[] = [];
+  const add = (n: i32) => {
+    const b = t.contents[n] ? boxParent(t, n) : n;
+    if (!nodes.includes(b)) {
+      nodes.push(b);
+      depths.push(depth(t, root, b));
+    }
+  };
+  for (const n of found) {
+    // What is remembered of the nodes around it holds, until this finds that it doesn't.
+    // (Of a new node there is nothing, and `memo` shall find it so.)
+    for (let p = n; p !== NONE && t.dirty[p]; p = t.parent[p]) {
+      t.dirty[p] = t.changed[p];
+    }
+    add(n);
+  }
+  while (nodes.length > 0) {
+    let at = 0;
+    for (let i = 1; i < nodes.length; i++) {
+      at = depths[i] > depths[at] ? i : at;
+    }
+    const n = nodes[at];
+    nodes[at] = nodes[nodes.length - 1];
+    depths[at] = depths[depths.length - 1];
+    nodes.pop();
+    depths.pop();
+    if (n === root) {
+      const m = t.memo[n];
+      const [w, h] = [t.width[n], t.height[n]];
+      m.reset();
+      placeRoot(t, n, w, h, measure);
+      continue;
+    }
+    const p = boxParent(t, n);
+    if (nodes.includes(p)) {
+      t.memo[n].reset();
+    } else if (!settle(t, n, p, measure)) {
+      add(p);
+    }
+  }
+}
+
+/** How many nodes `n` is below `root`; -1 when it isn't in it. */
+function depth(t: Tree, root: i32, n: i32): i32 {
+  let d: i32 = 0;
+  for (let p = n; p !== root; p = t.parent[p]) {
+    if (p === NONE) {
+      return -1;
+    }
+    d += 1;
+  }
+  return d;
+}
+
+/** Lays out the changed `id` in the box it has. False: it may not keep it, `parent` must see to it. */
+function settle(t: Tree, id: i32, parent: i32, measure: Measure): bool {
+  const m = t.memo[id];
+  const { width, height, whole, base, least, most, leansHeight, room, fitted } = m;
+  const { autoWidth, autoMin, autoMax, autoContent, autoHeight } = m;
+  const [s, up, p] = [t.style[id], t.memo[parent], t.style[parent]];
+  // A wrapping column asks its children for more than their memos can tell.
+  const columns = !p.row && (p.wrap || p.wrapReverse);
+  const answers = m.past === null && up.past === null && !up.lost && !m.leans && !columns;
+  const known = answers && s.aspect <= 0.0 && width >= 0.0;
+  m.reset();
+  if (!known) {
+    return false;
+  }
+  if (most >= 0.0 && contentWidth(t, id, true, -1.0, measure) !== most) {
+    return false;
+  }
+  if (least >= 0.0 && contentWidth(t, id, false, -1.0, measure) !== least) {
+    return false;
+  }
+  if (room >= 0.0 && fitWidth(t, id, room, -1.0, -1.0, measure) !== fitted) {
+    return false;
+  }
+  if (autoWidth >= 0.0) {
+    heightAt(t, id, autoWidth, autoMin, autoMax, measure);
+    if (m.autoContent !== autoContent || m.autoHeight !== autoHeight) {
+      return false;
+    }
+  }
+  place(t, id, width, height, whole, true, measure);
+  return !m.leans && m.base === base && m.leansHeight === leansHeight;
+}

@@ -108,6 +108,16 @@ int64_t vgpu_error_count(void);      // validation errors so far: 0 in a correct
 const char *vgpu_adapter_name(void);
 int64_t vgpu_memory(void);           // bytes of GPU memory this process holds now, 0 when not known
 
+// What the next buffer, texture, pass or pipeline that is made is called: in Metal's captures and in errors.
+void vgpu_name(const char *name);
+
+// How long passes take. `vgpu_time(1)` begins to measure those that follow, `vgpu_time(0)` ends it; it gives
+// 1 when the GPU has no clock. `vgpu_timed`: 1, and when the next pass that is done began and ended, in ms
+// by the GPU's clock, in the order they were submitted; or 0.
+int32_t vgpu_time(int32_t on);
+int32_t vgpu_timed(double *into);
+const char *vgpu_timed_name(void); // of the pass `vgpu_timed` gave last
+
 vgpu_buffer *vgpu_buffer_new(uint64_t size, int32_t usage);
 void vgpu_buffer_write(vgpu_buffer *b, uint64_t offset, const void *data, uint64_t size);
 // The same for the bytes of `data` from `skip` on. `offset` and `size` are multiples of 4.
@@ -123,6 +133,7 @@ typedef struct vgpu_texture_desc {
 } vgpu_texture_desc;
 vgpu_texture *vgpu_texture_new(const vgpu_texture_desc *d);
 // Some levels and layers of `t` as a texture of its own, of the size of level `mip`. It keeps `t`'s memory.
+// A view of a surface's frame is good for as long as the frame is, and freed at any time.
 vgpu_texture *vgpu_texture_view(vgpu_texture *t, int32_t shape, int32_t mip, int32_t mips, int32_t layer,
                                 int32_t layers);
 // Writes to the first level and layer.
@@ -176,7 +187,7 @@ void vgpu_bindings_free(vgpu_bindings *b);
 vgpu_surface *vgpu_surface_new(void *handle);
 int32_t vgpu_surface_configure(vgpu_surface *s, int32_t width, int32_t height, int32_t format, int32_t vsync,
                                int32_t latency);
-// The frame's texture, freed by `vgpu_surface_present`; NULL: skip this frame (configure again).
+// The frame's texture, never by `vgpu_texture_free` but by `vgpu_surface_present`; NULL: skip this frame (configure again).
 // Again before it was presented: the same one.
 vgpu_texture *vgpu_surface_acquire(vgpu_surface *s);
 void vgpu_surface_present(vgpu_surface *s);
@@ -204,7 +215,9 @@ void vgpu_compute_end(void);
 void vgpu_copy_texture(vgpu_texture *from, vgpu_texture *to);
 // 0, or 1: what was recorded is not valid, and was dropped; 2: a pass is open, nothing was done.
 int32_t vgpu_submit(void);
-void vgpu_wait(void); // until the GPU has done everything submitted
+// Submits, and waits until the GPU has done everything. As `vgpu_submit`: 1 also when the device was lost.
+int32_t vgpu_wait(void);
+int32_t vgpu_recording(void); // a number of what is recorded and not submitted yet; 0: nothing is
 
 // Test support: a layer of no window, and whether a layer stops waiting for a drawable at some time.
 void *vgpu_test_layer(void);
