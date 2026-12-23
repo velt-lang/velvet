@@ -1,0 +1,249 @@
+// scene3d (internal): the numbers in a glTF file's buffers. Whatever the file says, nothing is read beyond them.
+
+import { AccessorDoc, Doc } from "./format";
+
+/** One of the kinds of number (`componentType`): its bytes, and what a whole one is divided by to be a part. */
+struct Kind {
+  readonly bytes: i64;
+  readonly most: f64;
+  readonly signed: bool;
+}
+
+const FLOAT: i64 = 5126;
+
+function kindOf(type: i64, where: string): Kind {
+  switch (type) {
+    case 5120:
+      return { bytes: 1, most: 127.0, signed: true };
+    case 5121:
+      return { bytes: 1, most: 255.0, signed: false };
+    case 5122:
+      return { bytes: 2, most: 32767.0, signed: true };
+    case 5123:
+      return { bytes: 2, most: 65535.0, signed: false };
+    case 5125:
+      return { bytes: 4, most: 4294967295.0, signed: false };
+    case FLOAT:
+      return { bytes: 4, most: 1.0, signed: true };
+  }
+  throw new Error(`gltf: ${where}: there is no componentType ${type}`);
+}
+
+/** How many numbers a `type` has. */
+function numbersIn(type: string, where: string): i64 {
+  const i = ["SCALAR", "VEC2", "VEC3", "VEC4", "MAT4"].indexOf(type) as i64;
+  if (i < 0) {
+    throw new Error(`gltf: ${where}: "${type}" isn't a type that is used here`);
+  }
+  return i === 4 ? 16 : i + 1;
+}
+
+/** Without a buffer all are 0, however many a small file asks for: up to here. */
+const MOST_ZEROS: i64 = 16777216;
+/** All that is read of one file: a small one may name the same numbers again and again. Half a gigabyte. */
+const MOST: i64 = 1 << 27;
+
+/** The `i`th of `list`; else says which doesn't exist, and where it is asked for. */
+export function pick<T>(list: (readonly T[]) | undefined, i: i64, where: string, what: string): T {
+  const n = list === undefined ? 0 : (list.length as i64);
+  if (list === undefined || i < 0 || i >= n) {
+    throw new Error(`gltf: ${where}: there is no ${what} ${i}, only ${n}`);
+  }
+  return list[i];
+}
+
+/** A part of a file: `length` bytes of `bytes` from `start` on, which are there. */
+export type Piece = { bytes: readonly u8[]; start: i64; length: i64; stride: i64 };
+
+/** The files a glTF file names, by their `uri` as it is written there. */
+export type Beside = Map<string, readonly u8[]>;
+
+export class Numbers {
+  readonly #doc: Doc;
+  /** The .glb file's own buffer. */
+  readonly #own: Piece | null;
+  readonly #beside: Beside;
+  /** Numbers read so far. */
+  #taken: i64 = 0;
+
+  constructor(doc: Doc, own: Piece | null, beside: Beside) {
+    this.#doc = doc;
+    this.#own = own;
+    this.#beside = beside;
+  }
+
+  /** What a `uri` says or names. */
+  file(uri: string, where: string): readonly u8[] {
+    const have = this.#beside.get(uri);
+    if (have === undefined) {
+      throw new Error(`gltf: ${where}: there is no file "${uri.slice(0, 100)}"`);
+    }
+    return have;
+  }
+
+  #buffer(i: i64, where: string): Piece {
+    const b = pick(this.#doc.buffers, i, where, "buffer");
+    const at = `buffers[${i}]`;
+    let piece: Piece;
+    if (b.uri !== undefined) {
+      const bytes = this.file(b.uri, at);
+      piece = { bytes, start: 0, length: bytes.length as i64, stride: 0 };
+    } else {
+      const own = i === 0 ? this.#own : null;
+      if (own === null) {
+        throw new Error(`gltf: ${at} has no uri, and the file no buffer of its own`);
+      }
+      piece = own;
+    }
+    if (b.byteLength < 0 || b.byteLength > piece.length) {
+      throw new Error(`gltf: ${at} has ${piece.length} bytes, not ${b.byteLength}`);
+    }
+    return piece;
+  }
+
+  /** A `bufferView`. */
+  piece(i: i64, where: string): Piece {
+    const v = pick(this.#doc.bufferViews, i, where, "bufferView");
+    const [at, start] = [`bufferViews[${i}]`, v.byteOffset ?? 0];
+    const b = this.#buffer(v.buffer, at);
+    if (start < 0 || v.byteLength < 0 || start > b.length || v.byteLength > b.length - start) {
+      const what = `${v.byteLength} bytes from ${start}`;
+      throw new Error(`gltf: ${at}: ${what} are not in its buffer of ${b.length}`);
+    }
+    const stride = v.byteStride ?? 0;
+    return { bytes: b.bytes, start: b.start + start, length: v.byteLength, stride };
+  }
+
+  /** The numbers of accessor `i`, which must be of one of `types`. */
+  floats(i: i64, where: string, types: readonly string[]): f32[] {
+    const a = this.#accessor(i, where, types);
+    const kind = kindOf(a.componentType, `accessors[${i}]`);
+    const by = (a.normalized ?? false) ? 1.0 / kind.most : 1.0;
+    const float = a.componentType === FLOAT;
+    const out: f32[] = this.#read(a, i, kind, 0.0 as f32, (bytes: readonly u8[], o: i64) => {
+      if (float) {
+        return f32.fromBits(whole(bytes, o, 4) as u32);
+      }
+      const n = whole(bytes, o, kind.bytes);
+      const high = (1 as i64) << (kind.bytes * 8 - 1);
+      const v = (kind.signed && n >= high ? n - 2 * high : n) as f64;
+      return Math.max(v * by, by < 1.0 ? -1.0 : v) as f32;
+    });
+    for (const x of out) {
+      if (!Number.isFinite(x as f64)) {
+        throw new Error(`gltf: accessors[${i}] has a number that is none`);
+      }
+    }
+    return out;
+  }
+
+  /** The whole numbers of accessor `i`. */
+  wholes(i: i64, where: string, type: string): u32[] {
+    const a = this.#accessor(i, where, [type]);
+    const kind = kindOf(a.componentType, `accessors[${i}]`);
+    if (kind.signed) {
+      throw new Error(`gltf: ${where}: accessor ${i} has numbers that count nothing`);
+    }
+    return this.#read(a, i, kind, 0 as u32, (bytes: readonly u8[], o: i64) => {
+      return whole(bytes, o, kind.bytes) as u32;
+    });
+  }
+
+  #accessor(i: i64, where: string, types: readonly string[]): AccessorDoc {
+    const a = pick(this.#doc.accessors, i, where, "accessor");
+    if (!types.includes(a.type)) {
+      throw new Error(`gltf: ${where}: accessor ${i} is ${a.type}, not ${types.join(" or ")}`);
+    }
+    return a;
+  }
+
+  #read<T>(
+    a: AccessorDoc,
+    i: i64,
+    kind: Kind,
+    zero: T,
+    one: (bytes: readonly u8[], o: i64) => T,
+  ): T[] {
+    const at = `accessors[${i}]`;
+    const each = numbersIn(a.type, at);
+    const { count, sparse } = a;
+    // (A count that is no count is told below.)
+    this.#taken += count > 0 && count < MOST ? count * each : 0;
+    if (this.#taken > MOST) {
+      throw new Error(`gltf: ${at}: with it the file asks for more than ${MOST} numbers`);
+    }
+    let out: T[] = [];
+    if (a.bufferView === undefined) {
+      if (count < 0 || count * each > MOST_ZEROS || count > MOST_ZEROS) {
+        throw new Error(`gltf: ${at} has no bufferView for its ${count} values`);
+      }
+      out = new Array<T>(count * each).fill(zero);
+    } else {
+      const from = this.piece(a.bufferView, at);
+      this.#values(out, from, a.byteOffset ?? 0, count, each, kind, at, one);
+    }
+    if (sparse !== undefined) {
+      const { count: some, indices, values } = sparse;
+      if (some > count) {
+        throw new Error(`gltf: ${at}: ${some} sparse values for ${count}`);
+      }
+      const which = kindOf(indices.componentType, at);
+      const [places, news]: [i64[], T[]] = [[], []];
+      const from = this.piece(indices.bufferView, at);
+      const start = indices.byteOffset ?? 0;
+      this.#values(places, from, start, some, 1, which, at, (bytes: readonly u8[], o: i64) => {
+        return whole(bytes, o, which.bytes);
+      });
+      const more = this.piece(values.bufferView, at);
+      this.#values(news, more, values.byteOffset ?? 0, some, each, kind, at, one);
+      for (let k: i64 = 0; k < some; k++) {
+        const p = places[k];
+        if (p < 0 || p >= count) {
+          throw new Error(`gltf: ${at}: its sparse value ${k} is for ${p} of ${count}`);
+        }
+        for (let j: i64 = 0; j < each; j++) {
+          out[p * each + j] = news[k * each + j];
+        }
+      }
+    }
+    return out;
+  }
+
+  /** `count` times `each` numbers of `from`, into `out`. */
+  #values<T>(
+    out: T[],
+    from: Piece,
+    start: i64,
+    count: i64,
+    each: i64,
+    kind: Kind,
+    at: string,
+    one: (bytes: readonly u8[], o: i64) => T,
+  ): void {
+    const size = each * kind.bytes;
+    const stride = from.stride === 0 ? size : from.stride;
+    if (stride < size || stride > 1024) {
+      throw new Error(`gltf: ${at}: values of ${size} bytes don't come every ${stride}`);
+    }
+    // (By division: a product of what a file says may be too large for any number.)
+    const room = from.length - start - size;
+    if (count < 0 || start < 0 || (count > 0 && (room < 0 || count - 1 > room / stride))) {
+      throw new Error(`gltf: ${at}: ${count} values from ${start} are not in its bufferView`);
+    }
+    for (let i: i64 = 0; i < count; i++) {
+      const o = from.start + start + i * stride;
+      for (let k: i64 = 0; k < each; k++) {
+        out.push(one(from.bytes, o + k * kind.bytes));
+      }
+    }
+  }
+}
+
+/** The whole number in some bytes, the lowest first. */
+export function whole(bytes: readonly u8[], o: i64, size: i64): i64 {
+  let n = bytes[o] as i64;
+  for (let k: i64 = 1; k < size; k++) {
+    n = n | ((bytes[o + k] as i64) << (k * 8));
+  }
+  return n;
+}
