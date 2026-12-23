@@ -24,3 +24,20 @@ reached and used by keyboard, and motion never stutters.
 | 200 elements in motion, CPU a frame | 1 ms |
 | A hover, from event to scene | 0.1 ms |
 | Nothing moves | no frame |
+
+## Pointer, scrolling, lists: what was decided (tasks 3, 4, 6)
+
+- A press is none any more once the pointer has moved 4 points with something to drag there, after a long press
+  (0.5 s) that somebody heard, or when what is pressed scrolls.
+- **`scroll: "x" | "y" | "both"`** is a style. Unlike in CSS nothing in it shrinks along that axis: here every
+  view is a flex column whose children shrink, so rows with a height would collapse to fit, and never scroll.
+  How far it goes counts absolute elements and what reaches out of what is in it, up to where that is cut off.
+- Speed and glide are the OS's events. Made here is only what happens beyond an end: a twentieth of the pull,
+  and the swing back, with WebKit's numbers. Bars are the overlay kind, whatever the system's setting is.
+- Keys, `scrollTo` and `scrollToIndex` go there at once. Motion on the way is task 5's.
+- What is seen stays in place when something before it changes (CSS's scroll anchoring), except at the very start.
+- **`List`** has the names of SignalX's own list for phones (`items`, `renderItem`, `keyExtractor`,
+  `estimatedItemSize`, `onEndReached`, `slots.header`, `footer`, `empty`), and `stickToBottom` for chats and logs.
+  A row's height is known once it was seen; until then it counts as the mean of the others. Which rows exist is
+  worked out after each layout and laid out again in the same frame, so there are no blank rows. The rows a few
+  beyond those seen are made ahead; after a jump they wait for the next frame.

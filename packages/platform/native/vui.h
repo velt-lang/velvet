@@ -18,7 +18,9 @@ enum {
   VUI_TEXT = 2,         // a: a code point typed
   VUI_MOUSE_MOVE = 3,   // x, y; c: mods
   VUI_MOUSE_BUTTON = 4, // a: button, b: 0 up, 1 down, c: mods, d: click count; x, y: where
-  VUI_SCROLL = 5,       // x, y: the offsets in points; a: 1 when precise (a trackpad); c: mods
+  // x, y: the offsets in points; z: when, in seconds; a: 1 when precise (a trackpad); b: a VUI_PHASE;
+  // c: mods; at_x, at_y: where the pointer is.
+  VUI_SCROLL = 5,
   VUI_RESIZE = 6,       // x, y: the new size; z: the scale (pixels per point)
   VUI_FOCUS = 7,        // a: 1 gained, 0 lost
   VUI_CLOSE = 8,        // the close button: the program decides
@@ -39,6 +41,17 @@ enum {
   VUI_PAD_AXIS = 19    // a: the pad, b: the axis; x: -1 (left, up) to 1 (right, down)
 };
 
+// Where in a gesture a VUI_SCROLL is. A wheel with steps has none.
+enum {
+  VUI_PHASE_NONE = 0,
+  VUI_PHASE_REST = 1,  // fingers lie on the pad: what glides stops
+  VUI_PHASE_BEGIN = 2,
+  VUI_PHASE_MOVE = 3,
+  VUI_PHASE_END = 4,   // they are lifted (or were never moved)
+  VUI_PHASE_GLIDE = 5, // the OS goes on by itself, slower and slower
+  VUI_PHASE_STOP = 6   // that is over
+};
+
 typedef struct vui_event {
   int32_t kind;
   int32_t a;
@@ -48,6 +61,8 @@ typedef struct vui_event {
   double x;
   double y;
   double z;
+  double at_x;
+  double at_y;
   double w;
   vui_window *window;
   // UTF-8 from malloc, or NULL. The queue's from `vui_push` on; what `vui_next_event` gave lives
@@ -88,6 +103,8 @@ void vui_window_focus(vui_window *w);
 void vui_window_set_full_screen(vui_window *w, int32_t on);
 // The window follows the pointer until the left button, which is down, is up.
 void vui_window_drag(vui_window *w);
+// The pointer's shape over the content, by CSS's name for it; one the OS lacks is its arrow.
+void vui_window_set_cursor(vui_window *w, const char *name);
 // How much of the content's top the title bar's buttons lie over.
 double vui_window_title_bar_height(vui_window *w);
 double vui_window_width(vui_window *w);
@@ -141,6 +158,13 @@ void vui_test_key(vui_window *w, int32_t os_key, const char *text, int32_t down,
 // A modifier key: `mods` are those down once it changed.
 void vui_test_modifier(vui_window *w, int32_t os_key, int32_t mods);
 void vui_test_mouse(vui_window *w, int32_t button, int32_t down, double x, double y);
+// Tests: with modifier keys, as the so many-th click at that place.
+void vui_test_click(vui_window *w, int32_t button, int32_t down, double x, double y, int32_t mods,
+                    int32_t clicks);
+// Tests: a scroll with the pointer at x, y. `phase` as above.
+void vui_test_scroll(vui_window *w, double x, double y, double dx, double dy, int32_t phase);
+// Tests: the shape the pointer would have over the content, by CSS's name.
+const char *vui_test_cursor(vui_window *w);
 // Tests: the mouse moved to there; or by so much, with `raw_x`, `raw_y` as the device measured it.
 void vui_test_mouse_move(vui_window *w, double x, double y);
 void vui_test_mouse_delta(vui_window *w, double x, double y, double raw_x, double raw_y);
@@ -157,6 +181,7 @@ void vui_test_ghosts(int32_t on);
 // Tests: minimises a ghost, or brings it back: off the screen, with AppKit's notification.
 void vui_test_minimise(vui_window *w, int32_t on);
 // `w` or the app loses the user's input to a menu (0), a sheet over `w` (1) or another space (2).
+// 3: AppKit says that `w` loses the keyboard, or gets it, as when the user goes to another app.
 void vui_test_interrupt(vui_window *w, int32_t which, int32_t on);
 // Tests: what the OS holds of the window, in words that live until the next call.
 const char *vui_test_state(vui_window *w);
