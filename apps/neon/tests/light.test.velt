@@ -1,0 +1,107 @@
+// saltlight: people from files can be seen at night: a picture of some who stand in the light near the eye, and how light
+// their faces and coats are in it against what is behind them. Without the files (tools/fetch-people.sh) there is nothing
+// to test, and `loadFolk` says so.
+
+import { Vec3, vec3 } from "velvet-math";
+import { Format, hasGpu, Texture, TextureUse } from "velvet-gpu";
+import { golden, Picture } from "velvet-golden";
+import { Camera, Renderer } from "velvet-scene3d";
+import { expect, it } from "velt/test";
+import { City, SEED } from "../src/city";
+import { Eye, lens } from "../src/eye";
+import { loadFolk } from "../src/files";
+import { disposeFolk } from "../src/folk";
+
+const WIDTH: i64 = 960;
+const HEIGHT: i64 = 600;
+const DT = 1.0 / 60.0;
+/** When some of them are together in the light, and from where one sees them. */
+const WHEN = 20.5;
+const FROM = vec3(2.0, 1.6, -18.2);
+const TO = vec3(4.6, 1.2, -14.2);
+const FOV = 40.0;
+/** Whose face and coat are measured: of each the nearest there is. */
+const SEEN: readonly string[] = ["Male_Adult_17", "Female_Adult_15", "Male_Adult_18"];
+
+/** The mean lightness, 0 to 255, of what a ball of `radius` metres around `at` covers in the picture. */
+function lightness(pixels: readonly u8[], camera: Camera, at: Vec3, radius: f64): f64 {
+  const aspect = (WIDTH as f64) / (HEIGHT as f64);
+  const toView = camera.view();
+  const seen = camera.projection(aspect).transformPoint(toView.transformPoint(at));
+  const [x, y] = [(seen.x * 0.5 + 0.5) * (WIDTH as f64), (0.5 - seen.y * 0.5) * (HEIGHT as f64)];
+  const away = -toView.transformPoint(at).z;
+  const r = radius / away / Math.tan(camera.fov / 2.0) * (HEIGHT as f64) / 2.0;
+  let [sum, n] = [0.0, 0.0];
+  for (let v = Math.ceil(y - r); v <= y + r; v++) {
+    for (let u = Math.ceil(x - r); u <= x + r; u++) {
+      const inside = u >= 0.0 && v >= 0.0 && u < (WIDTH as f64) && v < (HEIGHT as f64);
+      if (inside && Math.hypot(u - x, v - y) <= r) {
+        const i = ((v as i64) * WIDTH + (u as i64)) * 4;
+        const [red, green, blue] = [pixels[i] as f64, pixels[i + 1] as f64, pixels[i + 2] as f64];
+        sum += red * 0.2126 + green * 0.7152 + blue * 0.0722;
+        n += 1.0;
+      }
+    }
+  }
+  if (n < 20.0) {
+    throw new Error(`only ${n} pixels at ${x.toFixed(0)},${y.toFixed(0)}: nobody is there`);
+  }
+  return sum / n;
+}
+
+it("shows people's faces and coats at night", async () => {
+  const folk = await loadFolk();
+  if (folk.length === 0 || !hasGpu()) {
+    return;
+  }
+  const use = TextureUse.Target | TextureUse.Read;
+  const target = Texture.create(WIDTH as i32, HEIGHT as i32, Format.Rgba8, use);
+  const city = new City(SEED, 44, folk);
+  const eye = new Eye(city, new Renderer({ format: Format.Rgba8 }));
+  let time = 0.0;
+  while (time < WHEN) {
+    time += DT;
+    city.live(FROM, time);
+  }
+  const camera = lens(FROM, TO, FOV);
+  eye.draw(camera, target, time);
+  const pixels = target.read();
+  // The same without anybody: what is behind them.
+  for (const p of city.life.people) {
+    city.world.setVisible(p.shown.root, false);
+  }
+  eye.draw(camera, target, time);
+  const empty = target.read();
+  const picture: Picture = { width: WIDTH, height: HEIGHT, pixels };
+  const wrong = await golden("tests/golden/people.png", picture);
+  let [darkFace, darkCoat, them, behind] = [255.0, 255.0, 0.0, 0.0];
+  for (const n of SEEN) {
+    const all = city.life.people.filter((p) => p.cast.name.includes(n));
+    const p = all.toSorted((a, b) => a.at.distanceTo(FROM) - b.at.distanceTo(FROM))[0];
+    const [head, chest] = [p.shown.find("Head"), p.shown.find("Spine2")];
+    if (head === null || chest === null) {
+      throw new Error("somebody without a head");
+    }
+    // The bone is where the neck ends; the middle of the face is a hand higher.
+    const face = city.world.worldPosition(head) + vec3(0.0, 0.09, 0.0);
+    const coat = city.world.worldPosition(chest);
+    const a = lightness(pixels, camera, face, 0.06);
+    const b = lightness(pixels, camera, coat, 0.10);
+    const c = lightness(empty, camera, face, 0.06);
+    const d = lightness(empty, camera, coat, 0.10);
+    console.log(
+      `${n}: face ${a.toFixed(1)} before ${c.toFixed(1)}, coat ${b.toFixed(1)} before ${d.toFixed(1)}`,
+    );
+    [darkFace, darkCoat] = [Math.min(darkFace, a), Math.min(darkCoat, b)];
+    [them, behind] = [them + a + b, behind + c + d];
+  }
+  target.dispose();
+  city.dispose();
+  disposeFolk(folk);
+  // They were 47, 42 and 0.69. Without the light that the city gives to people alone (`FILL`) 40, 31 and 0.59: whoever
+  // stands against a bright window is a shadow then.
+  expect(darkFace > 43.0).toBe(true);
+  expect(darkCoat > 36.0).toBe(true);
+  expect(them / behind > 0.64).toBe(true);
+  expect(wrong).toBe("");
+});
