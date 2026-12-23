@@ -275,12 +275,12 @@ describe("buffers", () => {
 });
 
 /** Work that keeps the GPU for some milliseconds, which ends by writing `value` to `into`. */
-function slow(into: Buffer, value: string): void {
+function slow(into: Buffer, value: string, rounds: i64 = 20000): void {
   const p = Pipeline.compute(`
 @group(0) @binding(0) var<storage, read_write> v: array<f32>;
 @compute @workgroup_size(64) fn main(@builtin(global_invocation_id) id: vec3u) {
   var x = f32(id.x) * 0.001;
-  for (var i = 0; i < 20000; i++) { x = sin(x) + cos(x * 1.1); }
+  for (var i = 0; i < ${rounds}; i++) { x = sin(x) + cos(x * 1.1); }
   // Never so, which the compiler can't know: without it there is nothing to compute.
   if (x > 1000.0) { v[1] = x; }
   if (id.x == 0u) { v[0] = ${value}; }
@@ -294,31 +294,37 @@ describe("reading back without waiting", () => {
   drawnAsync(
     "leaves the thread free, and gives the values of the moment it was asked",
     async () => {
-      const b = new Buffer(16, BufferUse.Storage | BufferUse.Read);
-      slow(b, "1.0");
-      const start = performance.now();
-      const first = b.readAsync(1);
-      const asked = performance.now() - start;
-      b.write([2.0]);
-      const second = b.readAsync(1);
-      let turns = 0;
-      let done = false;
-      const other = (async () => {
-        while (!done) {
-          turns += 1;
-          await sleep(0);
+      for (let rounds: i64 = 20000;; rounds *= 4) {
+        const b = new Buffer(16, BufferUse.Storage | BufferUse.Read);
+        slow(b, "1.0", rounds);
+        const start = performance.now();
+        const first = b.readAsync(1);
+        const asked = performance.now() - start;
+        b.write([2.0]);
+        const second = b.readAsync(1);
+        let turns = 0;
+        let done = false;
+        const other = (async () => {
+          while (!done) {
+            turns += 1;
+            await sleep(0);
+          }
+        })();
+        const got = await first;
+        const waited = performance.now() - start;
+        done = true;
+        await other;
+        expect(got.join(",")).toBe("1");
+        expect((await second).join(",")).toBe("2");
+        if (waited < 20.0 && rounds < 5000000) {
+          continue; // too fast a GPU to tell
         }
-      })();
-      const got = await first;
-      const waited = performance.now() - start;
-      done = true;
-      await other;
-      expect(got.join(",")).toBe("1");
-      expect((await second).join(",")).toBe("2");
-      // Mesa's lavapipe draws on the CPU, and there wgpu's poll that shouldn't wait does until all is done.
-      expect(turns > 1 || adapterName().startsWith("llvmpipe")).toBe(true);
-      // It returned long before the GPU was done.
-      expect(asked < waited / 2.0).toBe(true);
+        // Mesa's lavapipe draws on the CPU, and there wgpu's poll that shouldn't wait does until all is done.
+        expect(turns > 1 || adapterName().startsWith("llvmpipe")).toBe(true);
+        // It returned long before the GPU was done.
+        expect(asked < waited / 2.0).toBe(true);
+        return;
+      }
     },
   );
 

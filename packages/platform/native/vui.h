@@ -48,8 +48,8 @@ enum {
   // OS's, and makes no VUI_MOUSE_*. a: the button it is over (a VUI_BUTTON), b: 1 while that is pressed
   VUI_TITLE_PART = 21,
   VUI_MAXIMISED = 22, // a: 1 it is now, 0 no longer: its maximise button then shows "restore"
-  // What a key means to whoever edits text. a: a VUI_EDIT_…; right after its VUI_KEY and before any text, only
-  // while text input is on. One key may make several (a binding of the user's own). Those the system knows but
+  // What a key means to whoever edits text, or an item of the Mac's menu Edit (whose shortcut makes no VUI_KEY then).
+  // a: a VUI_EDIT_…; right after its VUI_KEY and before any text, only while text input is on. One key may make several (a binding of the user's own). Those the system knows but
   // that aren't here make none.
   VUI_EDIT = 23,
   // The answer to `vui_window_ask_clipboard`. a: 1 `text` is what is there, 0 there is none, or nobody gave it.

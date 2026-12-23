@@ -549,23 +549,25 @@ static void add_cut_line(breaker *b, int32_t start, int32_t most, int32_t stop, 
   int32_t before = b->layout->glyphs.count, cut = most;
   bool limited = b->width < UNLIMITED;
   if (limited) {
-    // More than fits; then less until it does. The "…" is of the font where it stands: the narrowest there is up to there.
+    // More than fits; then less until it does. The "…" is of the font where it stands.
     cut = least_of(most, guess(b, start, stop, after, b->width + SLACK, true));
-    double mark = INFINITY;
-    for (int32_t at = start; at <= cut && at < b->length;) {
-      mark = fmin(mark, dots_width(b, at));
-      int32_t next_run = vtext_run_at(b->source, at) + 1;
-      at = next_run < b->source->run_count ? b->source->run_starts[next_run] : b->length;
+    for (int32_t from = b->length;;) {
+      int32_t like = least_of(cut, least_of(from, b->length) - 1);
+      double mark = dots_width(b, like);
+      cut = least_of(cut, guess(b, start, stop, after, fmax(0, b->width + SLACK - mark / 2), true));
+      from = b->source->run_starts[vtext_run_at(b->source, like)];
+      if (cut >= from || from <= start) break;
+      cut = from; // a font before it may have a narrower one, with room for more
     }
-    if (mark < INFINITY) cut = least_of(cut, guess(b, start, stop, after, fmax(0, b->width + SLACK - mark / 2), true));
     // A ligature's first letter has the width of all of it: its others may fit where it doesn't as a whole.
     int32_t past = cut < most ? grapheme_end(b, cut) : most, letter = past;
-    while (past < most && past - cut < LIGATURE && measured(b, past) && wide_at(b, past) == 0) past++;
-    while (past < most && !begins(b, past)) past++;
-    if (past > letter) cut = past;
+    while (past < most && past - cut < LIGATURE && measured(b, past) && wide_at(b, past) == 0) {
+      past = grapheme_end(b, past);
+    }
+    if (past > letter) cut = least_of(past, most);
   }
   for (;;) {
-    while (cut > start && vtext_is_space(b->u[cut - 1])) cut--;
+    while (cut > start && vtext_is_space(b->u[cut - 1]) && begins(b, cut - 1)) cut--;
     // (Not inside a ligature, all of whose width counts for its first letter.)
     bool known = !anew && limited && cut > start && cut < most && measured(b, cut) && wide_at(b, cut) > 0;
     if (!known || !too_wide(b, start, cut, dots_width(b, cut), KERNING)) {
