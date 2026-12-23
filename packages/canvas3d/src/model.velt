@@ -2,8 +2,14 @@
 
 import { Place, Ref, signal, Signal } from "velvet-core";
 import { reporter } from "velvet-reactive";
-import { Animator, loadGltf, Model, ModelInstance, Playing } from "velvet-scene3d";
-import { casts } from "./bind";
+import {
+  Animator,
+  loadInto,
+  Model,
+  ModelFile,
+  ModelInstance,
+  Playing,
+} from "velvet-scene3d";
 import { Canvas3D } from "./canvas";
 import { Moving } from "./controls";
 import { Element3D } from "./element";
@@ -13,34 +19,42 @@ type Read = { path: string; model: Model | null; error: Error | null };
 
 /** A file that is read, and by how many. */
 class Shared {
-  readonly model: Promise<Read>;
+  readonly file: ModelFile;
+  error: Error | null = null;
+  /** When it is read, or can't be. It brings nothing: `loadInto` says why. */
+  done: Promise<void> | null = null;
   users: i64 = 1;
 
   constructor(path: string) {
-    this.model = read(path);
+    this.file = new ModelFile(path);
+  }
+
+  get read(): Read {
+    return { path: this.file.path, model: this.file.model, error: this.error };
   }
 }
 
 /** Those in use, by their paths: a model that stands in ten places is read once, and forgotten with the last. */
 const files: Map<string, Shared> = new Map<string, Shared>();
 
-async function read(path: string): Promise<Read> {
+async function read(shared: Shared): Promise<void> {
   try {
-    return { path, model: await loadGltf(path), error: null };
+    await loadInto(shared.file);
   } catch (e) {
-    return { path, model: null, error: e instanceof Error ? e as Error : new Error(`${e}`) };
+    shared.error = e instanceof Error ? e as Error : new Error(`${e}`);
   }
 }
 
-function take(path: string): Promise<Read> {
+function take(path: string): Shared {
   const have = files.get(path);
   if (have !== undefined) {
     have.users += 1;
-    return have.model;
+    return have;
   }
   const made = new Shared(path);
   files.set(path, made);
-  return made.model;
+  made.done = read(made);
+  return made;
 }
 
 function giveBack(path: string): void {
@@ -115,16 +129,15 @@ export class ModelElement extends Element3D {
     const b = this.bindings;
     switch (name) {
       case "src":
-        b.either<string, Model | null>(
-          name,
-          value,
-          (path) => this.#from(path, null),
-          (model) => this.#from(null, model),
-          () => this.#from(null, null),
-        );
+        if (value === undefined || value === null || value instanceof Model) {
+          b.drop(name);
+          this.#from(null, value instanceof Model ? value as Model : null);
+        } else {
+          b.set<string>(name, value, "", (to) => this.#from(to, null));
+        }
         return true;
       case "ref":
-        this.#name(value);
+        this.#name(value === undefined || value === null ? null : value as Ref<ModelElement>);
         return true;
       case "clip":
         b.set<string | null>(name, value, null, (to) => {
@@ -191,7 +204,9 @@ export class ModelElement extends Element3D {
   }
 
   async #load(path: string): Promise<void> {
-    this.#read.value = await take(path);
+    const shared = take(path);
+    await shared.done;
+    this.#read.value = shared.read;
   }
 
   #arrived(read: Read | null): void {
@@ -241,20 +256,15 @@ export class ModelElement extends Element3D {
     }
   }
 
-  /** A `Ref<ModelElement>`, or a `Ref<Element3D>` as for the others. */
-  #name(ref: any): void {
+  #name(to: Ref<ModelElement> | null): void {
     const old = this.#ref;
+    // (Another element may have it by now.)
     if (old !== null && old.current === this) {
       old.current = null;
     }
-    this.#ref = null;
-    if (ref instanceof Ref && casts(() => ref as Ref<ModelElement>)) {
-      const own = ref as Ref<ModelElement>;
-      own.current = this;
-      this.#ref = own;
-      const _ = super.set("ref", null);
-    } else {
-      const _ = super.set("ref", ref);
+    this.#ref = to;
+    if (to !== null) {
+      to.current = this;
     }
   }
 
