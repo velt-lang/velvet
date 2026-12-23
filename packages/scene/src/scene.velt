@@ -18,20 +18,23 @@ import {
 } from "./box";
 import { Color, CLEAR, fade, WHITE } from "./color";
 import { pushColor, pushGeometry, pushStops } from "./gradient";
-import { around, both, Clip, EVERYWHERE, isEmpty } from "./clip";
+import { around, both, Clip, EVERYWHERE, grown, isEmpty, NOWHERE } from "./clip";
 import {
   arrange,
+  asOne,
   Backdrop,
   Blob,
   Group,
   GroupOptions,
+  least,
   note,
   overlaps,
+  REACH,
   regions,
   Sheet,
 } from "./group";
 import { Image, ImageOptions, placeOf } from "./image";
-import { inverse, Matrix, reachOf, sizeOf } from "./matrix";
+import { inverse, longerOf, Matrix, reachOf, soundOf } from "./matrix";
 import { Spaces } from "./space";
 
 /** Numbers an item takes in the buffer (shader.velt `Item`). */
@@ -60,6 +63,8 @@ export type Batch = {
   readonly masks: i64;
   readonly colors: i64;
   readonly texture: Texture | null;
+  /** What is in `texture` may be another picture in each frame. */
+  readonly live: bool;
   readonly picture: i64;
   readonly glass: i64;
   /** The group into whose layer it is drawn; 0: the window. */
@@ -114,8 +119,10 @@ export class Scene {
   readonly more: f32[] = [];
   readonly batches: Batch[] = [];
   readonly atlas: Atlas;
-  /** Goes up when `data` changes: what the GPU has of it is old then. */
+  /** Goes up when `data` is painted anew: what the GPU has of it is old then. */
   version: i64 = 0;
+  /** The items that changed since, one after the other. */
+  readonly changed: i64[] = [];
   /** The groups from number 1 on, and the textures their layers are in: after `finish`. */
   groups: Group[] = [];
   sheets: Sheet[] = [];
@@ -123,6 +130,7 @@ export class Scene {
   #first: i64 = 0;
   /** What the items since `#first` need: a texture, sets of the atlas's pages. */
   #texture: Texture | null = null;
+  #live: bool = false;
   #picture: i64 = 0;
   #glass: i64 = 0;
   #masks: i64 = 0;
@@ -143,7 +151,8 @@ export class Scene {
   /** The groups not ended yet. */
   #open: i64[] = [];
   #blobs: Blob[] = [];
-  /** What is painted now counts as one thing with what was painted before it. */
+  /** A text's glyphs are painted now: they count as one thing; and one of them was noted already. */
+  #writing: bool = false;
   #joined: bool = false;
   /** Something moved since `finish`. */
   #stirred: bool = false;
@@ -176,6 +185,7 @@ export class Scene {
     this.data.length = 0;
     this.more.length = 0;
     this.batches.length = 0;
+    this.changed.length = 0;
     this.version += 1;
     this.#count = 0;
     this.#first = 0;
@@ -267,11 +277,13 @@ export class Scene {
         // One that can't be seen is far away: other items are drawn with it.
         const now: f64[] =
           isEmpty(r) ? [-1e6, -1e6, 0.0, 0.0] : [r.left, r.top, r.right - r.left, r.bottom - r.top];
+        let other = false;
         for (let k: i64 = 0; k < 4; k++) {
-          if (d[at + k] !== now[k] as f32) {
-            d[at + k] = now[k] as f32;
-            this.version += 1;
-          }
+          other = other || d[at + k] !== now[k] as f32;
+          d[at + k] = now[k] as f32;
+        }
+        if (other) {
+          this.changed.push(g.item);
         }
         // The rest (where it is in its texture) is the renderer's.
         m[g.params * 4 + 4] = g.opacity as f32;
@@ -284,9 +296,11 @@ export class Scene {
     const [first, count] = [this.#first, this.#count - this.#first];
     const [masks, colors, texture] = [this.#masks, this.#colors, this.#texture];
     const [picture, glass] = [this.#picture, this.#glass];
-    this.batches.push({ first, count, masks, colors, texture, picture, glass, target: -1 });
+    const live = this.#live;
+    this.batches.push({ first, count, masks, colors, texture, live, picture, glass, target: -1 });
     this.#first = this.#count;
     this.#texture = null;
+    this.#live = false;
     this.#picture = 0;
     this.#glass = 0;
   }
@@ -297,7 +311,7 @@ export class Scene {
    */
   pushClip(x: f64, y: f64, width: f64, height: f64, radius: f64 | Corners = 0.0): void {
     this.#save();
-    const [s, c] = [this.#s, this.#clip];
+    const [s, c, of] = [this.#s, this.#clip, this.#space];
     // On whole pixels, as rectangles are: or a rectangle would lack a row its clip should show.
     const [l, t, w, h] = this.#pixels(x, y, width, height);
     const rect: Clip = { left: l, top: t, right: l + w, bottom: t + h };
@@ -306,13 +320,14 @@ export class Scene {
       if (
         w > 0.0 && h > 0.0 && (radii.a > 0.0 || radii.b > 0.0 || radii.c > 0.0 || radii.d > 0.0)
       ) {
-        const of = this.#space;
         this.#enter(this.#spaces.add(this.more, of));
         this.#spaces.cut(this.more, this.#space, of, rect, radii);
       }
     }
-    this.#clip = both(rect, c);
-    this.#cull = both(this.#clip, this.#cull);
+    // Between pixels its edge must count once: round corners have cut it off already.
+    const round = this.#space !== of && this.#spaces.at(of).turned;
+    this.#clip = both(round ? grown(rect, 1.0) : rect, c);
+    this.#cull = both(rect, this.#cull);
   }
 
   popClip(): void {
@@ -335,14 +350,15 @@ export class Scene {
   }
 
   /**
-   * What follows is moved, turned and scaled by `m`, which takes points to points, until `popSpace`. The result
+   * What follows is moved, turned and scaled by `matrix`, which takes points to points, until `popSpace`. The result
    * is its number for `turn`; 0 when it needs none, as it stays as it is. `reach`: the edges, in points, of all
    * that is painted in it, if that is known.
    */
-  pushSpace(m: Matrix, options: SpaceOptions = {}, reach?: Clip): i64 {
+  pushSpace(matrix: Matrix, options: SpaceOptions = {}, reach?: Clip): i64 {
     this.#save();
+    const m = soundOf(matrix);
     const [s, moving] = [this.#s, options.moving ?? false];
-    const size = sizeOf(m);
+    const size = longerOf(m);
     if (!moving && m.b === 0.0 && m.c === 0.0 && m.a === m.d && m.a > 0.0 && s * size <= FINEST) {
       // As if it were painted there: sharp, and nothing for the shader to do.
       this.#ox = Math.round(m.x * s + this.#ox);
@@ -395,7 +411,7 @@ export class Scene {
     if (s.partial) {
       return false;
     }
-    s.turn(m);
+    s.turn(soundOf(m));
     this.#stirred = true;
     return true;
   }
@@ -434,15 +450,23 @@ export class Scene {
     }
     const space = this.#spaces.add(this.more, outside);
     const s = this.#spaces.at(space);
-    s.brightness = Math.max(0.0, options.brightness ?? 1.0);
-    s.saturate = Math.max(0.0, options.saturate ?? 1.0);
+    s.brightness = least(options.brightness, 1.0);
+    s.saturate = least(options.saturate, 1.0);
     this.#enter(space);
+    const blur = least(options.blur, 0.0) * this.#s;
+    if (blur > 0.0) {
+      // What is cut off around it still shows in its blur.
+      s.blurred = true;
+      s.chain = 0;
+      this.#clip = EVERYWHERE;
+      this.#cull = both(grown(this.#cull, blur * REACH), EVERYWHERE);
+    }
     const group = new Group(
       space,
       outer,
       clip,
       clamp(options.opacity ?? 1.0),
-      Math.max(0.0, options.blur ?? 0.0) * this.#s,
+      blur,
       backdrop,
       this.#count,
       this.batches.length,
@@ -486,18 +510,24 @@ export class Scene {
     this.#restore("popGroup");
     const g = this.groups[number];
     g.endBlob = this.#blobs.length;
-    const fades = g.opacity < 1.0 || g.moving;
     const s = this.#spaces;
-    if (!(g.blur > 0.0 || (fades && overlaps(this.#blobs, g.firstBlob, g.endBlob, s)))) {
-      s.at(g.space).fade = g.opacity;
+    const own = s.at(g.space);
+    // Darker or greyer comes to the same done to each thing; brighter doesn't, as nothing is brighter than white.
+    const shines = own.brightness > 1.0 || own.saturate > 1.0;
+    const one = g.opacity < 1.0 || g.moving || shines;
+    if (!(g.blur > 0.0 || (one && overlaps(this.#blobs, g.firstBlob, g.endBlob, s)))) {
+      own.fade = g.opacity;
       return;
     }
     if (g.endBlob === g.firstBlob) {
+      // All of it is cut off, by what its items don't know of.
+      [own.blurred, own.outer] = [false, NOWHERE];
       return;
     }
     g.layered = true;
-    s.at(g.space).alone = true;
-    this.#part(g);
+    own.alone = true;
+    asOne(this.#blobs, g.firstBlob, g.endBlob, number, g.blur * REACH);
+    this.#part(g, number);
     for (let i = g.firstBatch; i < this.batches.length; i++) {
       const b = this.batches[i];
       if (b.target === -1) {
@@ -521,7 +551,12 @@ export class Scene {
     g.params = (this.more.length as i64) / 4;
     g.item = this.#count;
     this.more.push(0.0, 0.0, 0.0, 0.0);
-    this.more.push(g.opacity as f32, 1.0, 1.0, 0.0);
+    if (shines && !g.through) {
+      this.more.push(g.opacity as f32, own.brightness as f32, own.saturate as f32, 0.0);
+      [own.brightness, own.saturate] = [1.0, 1.0];
+    } else {
+      this.more.push(g.opacity as f32, 1.0, 1.0, 0.0);
+    }
     this.more.push(0.0, 0.0, 0.0, 0.0);
     this.more.push(0.0, 0.0, 0.0, 0.0);
     this.#picture = number;
@@ -538,8 +573,13 @@ export class Scene {
     this.#restore("popGroup");
   }
 
-  /** The items of `g` are in batches of their own from its `firstBatch` on. */
-  #part(g: Group): void {
+  /** Where in `more` the numbers of space `n` begin (the renderer's). */
+  space(n: i64): i64 {
+    return this.#spaces.at(n).place * 4;
+  }
+
+  /** The items of `g`, group `number`, are in batches of their own from its `firstBatch` on. */
+  #part(g: Group, number: i64): void {
     if (this.#count > this.#first) {
       this.#cut();
     }
@@ -561,12 +601,10 @@ export class Scene {
     b.count = before;
     this.batches.splice(at + 1, 0, rest);
     g.firstBatch = at + 1;
-    // Those that began later are one further.
-    for (let i: i64 = 1; i < this.groups.length; i++) {
+    // Those in it that began at a later item are one further.
+    for (let i = number + 1; i < this.groups.length; i++) {
       const other = this.groups[i];
-      if (other !== g && other.firstItem > g.firstItem) {
-        other.firstBatch += 1;
-      }
+      other.firstBatch += other.firstItem > g.firstItem ? 1 : 0;
     }
   }
 
@@ -606,7 +644,7 @@ export class Scene {
     d[at + 11] = fill.a as f32;
     [d[at + 12], d[at + 13], d[at + 14]] = [line.r as f32, line.g as f32, line.b as f32];
     d[at + 15] = line.a as f32;
-    this.version += 1;
+    this.changed.push(item);
     return true;
   }
 
@@ -765,6 +803,7 @@ export class Scene {
     this.#lines(layout, x, y, color, colors, false);
     const [s, ox, oy] = [this.#s, this.#ox, this.#oy];
     const [glyphs, spans, many] = [layout.glyphs, layout.glyphSpans, colors.length > 0];
+    this.#writing = true;
     // Of a long text only the lines that may show: the others' glyphs aren't even looked up.
     const seen = this.#cull;
     const [first, past] = layout.glyphsBetween((seen.top - oy) / s - y, (seen.bottom - oy) / s - y);
@@ -787,9 +826,8 @@ export class Scene {
       const [l, t] = [whole + slot.left, py + slot.top];
       const c = many ? colors[spans[i]] : color;
       this.#item(l, t, slot.width, slot.height, c, CLEAR, kind, page, 0.0, 0.0, slot.x, slot.y);
-      this.#joined = true;
     }
-    this.#joined = false;
+    [this.#writing, this.#joined] = [false, false];
     this.#lines(layout, x, y, color, colors, true);
   }
 
@@ -826,7 +864,7 @@ export class Scene {
     }
     const s = this.#s;
     const [l, t, w, h] = [x * s + this.#ox, y * s + this.#oy, width * s, height * s];
-    this.#own(texture);
+    this.#own(texture, true);
     this.#item(l, t, w, h, fade(WHITE, opacity), CLEAR, LAYER, radius * s, 0.0, 0.0, 0.0, 0.0);
   }
 
@@ -846,7 +884,7 @@ export class Scene {
     if (slot !== null) {
       page = this.#pageOf(slot);
     } else {
-      this.#own(image.texture);
+      this.#own(image.texture, false);
     }
     const place = placeOf(options.fit ?? "fill", iw, ih, s / image.density, w, h);
     const m = this.more;
@@ -878,12 +916,13 @@ export class Scene {
   }
 
   /** The items from here on may need `texture`: a draw call has one. */
-  #own(texture: Texture): void {
+  #own(texture: Texture, live: bool): void {
     const have = this.#texture;
     if ((have !== null && have !== texture) || this.#picture !== 0 || this.#glass !== 0) {
       this.#cut();
     }
     this.#texture = texture;
+    this.#live = this.#live || live;
   }
 
   #item(
@@ -917,22 +956,31 @@ export class Scene {
   /** In a group: remembers where something was painted. */
   #note(x: f64, y: f64, w: f64, h: f64, more: f64): void {
     const all: Clip = { left: x - more, top: y - more, right: x + w + more, bottom: y + h + more };
-    const edges = both(all, this.#clip);
+    // (What is seen is never more than the clip leaves.)
+    const edges = both(all, this.#cull);
     if (isEmpty(edges)) {
       return;
     }
     const [blobs, space] = [this.#blobs, this.#space];
-    if (this.#joined && blobs.length > 0) {
+    if (this.#joined) {
       const last = blobs[blobs.length - 1];
-      blobs[blobs.length - 1] = { space, edges: around(last.edges, edges) };
+      blobs[blobs.length - 1] = { ...last, space, edges: around(last.edges, edges) };
       return;
     }
-    note(blobs, this.groups[this.#open[this.#open.length - 1]].firstBlob, { space, edges });
+    // Not before: what comes first may be cut off, and then the last thing noted is another one.
+    this.#joined = this.#writing;
+    note(blobs, this.groups[this.#open[this.#open.length - 1]].firstBlob, {
+      space,
+      edges,
+      of: 0,
+      reach: 0.0,
+    });
   }
 }
 
+/** Between 0 and 1; 1 when it is no number. */
 function clamp(opacity: f64): f64 {
-  return Math.max(0.0, Math.min(1.0, opacity));
+  return Math.min(1.0, least(opacity, 1.0));
 }
 
 /** `least`, or as many steps more as `size` takes: so that text isn't made anew at each size it goes through. */
