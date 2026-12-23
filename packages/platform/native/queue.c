@@ -22,6 +22,7 @@ static int matters(const vui_event *e) {
     case VUI_PAD_BUTTON:
       return !e->c;
     case VUI_SCROLL:
+    case VUI_PINCH:
       return e->b == VUI_PHASE_END || e->b == VUI_PHASE_STOP;
     case VUI_TEXT:
     case VUI_COMMIT:

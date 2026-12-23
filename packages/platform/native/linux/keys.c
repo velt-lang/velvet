@@ -19,5 +19,5 @@ static const short keys[128] = {
 int32_t vui_key_of(int32_t code) { return code >= 0 && code < 128 && keys[code] ? keys[code] : -1; }
 int32_t vui_code_of(int32_t key) {
   for (int32_t i = 0; i < 128; i++) if (keys[i] == key) return i;
-  return 0; // KEY_RESERVED: none
+  return -1;
 }

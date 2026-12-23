@@ -8,8 +8,6 @@
 static CTFontRef *fonts;
 static int32_t font_count, font_room;
 
-CTFontRef vtext_font_at(int32_t font) { return fonts[font]; }
-
 int32_t vtext_number_of(CTFontRef font) {
   for (int32_t i = font_count - 1; i >= 0; i--) {
     if (CFEqual(fonts[i], font)) return i;
@@ -48,8 +46,13 @@ int32_t vtext_font(const char *family, double size, int32_t weight, int32_t ital
   }
 }
 
+CTFontRef vtext_font_at(int32_t font) {
+  if (font < 0 || font >= font_count) font = vtext_font("", 14, 400, 0);
+  return fonts[font];
+}
+
 vtext_metrics vtext_font_metrics(int32_t font) {
-  CTFontRef f = fonts[font];
+  CTFontRef f = vtext_font_at(font);
   UniChar blank = ' ';
   CGGlyph space = 0;
   CTFontGetGlyphsForCharacters(f, &blank, &space, 1);
@@ -65,21 +68,27 @@ vtext_metrics vtext_font_metrics(int32_t font) {
 
 static uint8_t *pixels;
 static size_t pixels_room, pixels_size;
+// More than this isn't kept for the next glyph.
+enum { KEPT = 1 << 20 };
 
-vtext_image vtext_raster(int32_t font, int32_t glyph, double scale, int32_t quarter) {
+vtext_image vtext_raster(int32_t font, int32_t glyph, double scale, int32_t quarter, int32_t most) {
   vtext_image out = {0};
-  CTFontRef f = fonts[font];
+  pixels_size = 0;
+  if (!isfinite(scale) || scale <= 0) return out;
+  CTFontRef f = vtext_font_at(font);
   CGGlyph g = (CGGlyph)glyph;
   CGRect box = CTFontGetBoundingRectsForGlyphs(f, kCTFontOrientationHorizontal, &g, NULL, 1);
-  out.color = (CTFontGetSymbolicTraits(f) & kCTFontTraitColorGlyphs) ? 1 : 0;
-  pixels_size = 0;
   if (CGRectIsEmpty(box)) return out;
   double shift = quarter * 0.25;
   // A pixel around it for the antialiasing.
-  int32_t x0 = (int32_t)floor(box.origin.x * scale + shift) - 1;
-  int32_t x1 = (int32_t)ceil((box.origin.x + box.size.width) * scale + shift) + 1;
-  int32_t y0 = (int32_t)floor(box.origin.y * scale) - 1;
-  int32_t y1 = (int32_t)ceil((box.origin.y + box.size.height) * scale) + 1;
+  double left = floor(box.origin.x * scale + shift) - 1;
+  double right = ceil((box.origin.x + box.size.width) * scale + shift) + 1;
+  double low = floor(box.origin.y * scale) - 1;
+  double high = ceil((box.origin.y + box.size.height) * scale) + 1;
+  // (What isn't true of a NaN either.)
+  if (!(right - left <= most && high - low <= most && fabs(left) < 1e9 && fabs(low) < 1e9)) return out;
+  int32_t x0 = (int32_t)left, x1 = (int32_t)right, y0 = (int32_t)low, y1 = (int32_t)high;
+  out.color = (CTFontGetSymbolicTraits(f) & kCTFontTraitColorGlyphs) ? 1 : 0;
   out.width = x1 - x0;
   out.height = y1 - y0;
   out.left = x0;
@@ -87,8 +96,13 @@ vtext_image vtext_raster(int32_t font, int32_t glyph, double scale, int32_t quar
   size_t row = (size_t)out.width * (out.color ? 4 : 1);
   pixels_size = row * (size_t)out.height;
   if (pixels_size > pixels_room) {
-    pixels_room = pixels_size * 2;
-    pixels = realloc(pixels, pixels_room);
+    free(pixels);
+    pixels_room = pixels_size < KEPT / 2 ? pixels_size * 2 : pixels_size;
+    pixels = malloc(pixels_room);
+    if (!pixels) {
+      pixels_room = pixels_size = 0;
+      return (vtext_image){0};
+    }
   }
   memset(pixels, 0, pixels_size);
   CGColorSpaceRef space = out.color ? CGColorSpaceCreateWithName(kCGColorSpaceSRGB) : NULL;
@@ -112,6 +126,11 @@ vtext_image vtext_raster(int32_t font, int32_t glyph, double scale, int32_t quar
   CGContextRelease(c);
   return out;
 }
+
 void vtext_raster_copy(uint8_t *into, int64_t bytes) {
-  memcpy(into, pixels, (size_t)bytes < pixels_size ? (size_t)bytes : pixels_size);
+  if (pixels_size) memcpy(into, pixels, (size_t)bytes < pixels_size ? (size_t)bytes : pixels_size);
+  if (pixels_room <= KEPT) return;
+  free(pixels);
+  pixels = NULL;
+  pixels_room = pixels_size = 0;
 }

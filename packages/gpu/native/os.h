@@ -16,11 +16,15 @@ const char *vgpu_os_why(void);
 WGPUInstanceBackend vgpu_os_backends(void);
 // A surface for a window's handle (the platform package's `vui_window_surface`); NULL: that is no window here.
 WGPUSurface vgpu_os_surface(const vgpu_functions *w, WGPUInstance instance, void *handle);
+// Whether the window is where it can be drawn to now; 0: a frame of it is none, and nothing is asked of wgpu.
+int32_t vgpu_os_visible(void *handle);
 // Whether a window can have one surface only: after a lost device the old one is let go of before the new is made.
 // Where it needn't be it is kept: a surface that has a lost device's frame can end the process as it goes.
 int32_t vgpu_os_one_surface(void);
 // Whether a surface of this window can be sized now; 0: no, and the reason in `why`. (wgpu ends the process.)
 int32_t vgpu_os_presentable(void *handle, char *why, size_t size);
+// Waits about 0.1 ms, never much less: how often a wait looks is what its patience is counted in.
+void vgpu_os_nap(void);
 // After wgpu has sized it: what wgpu leaves in a way we don't want.
 void vgpu_os_configured(void *handle);
 // The bytes of GPU memory the process holds; 0: the OS doesn't say. `metal`: the device's, NULL where it isn't Metal's.
