@@ -1,0 +1,184 @@
+// devtools: `SceneTools`, which shows what a game's engine sees, as lines over its picture.
+
+import { Inspector, Lines, Part } from "velvet-game";
+import { gpuGeneration, submit, Texture } from "velvet-gpu";
+import { Mat4, ONE, ZERO } from "velvet-math";
+import * as physics from "velvet-physics";
+import { Event, Key } from "velvet-platform";
+import { Camera, World } from "velvet-scene3d";
+import { BodyLines } from "./bodies";
+import { BoneLines } from "./bones";
+import { Pen } from "./pen";
+import { Strokes } from "./strokes";
+
+export type SceneToolsOptions = {
+  /** What the camera sees: its bones are shown. */
+  scene: World;
+  camera: Camera;
+  /** Its bodies and joints are shown. */
+  bodies?: physics.World;
+  shown?: bool;
+  /** The key that shows and hides it. Default: F4. */
+  toggle?: i32;
+  /** So many metres around the camera things are shown. Default: 50. */
+  reach?: f64;
+  /** A joint is past its limit from so many radians on, as joints give a little under load. Default: a degree. */
+  tolerance?: f64;
+};
+
+/** Takes the lines of a part; its numbers are for the panel, which isn't there yet. */
+class Seen extends Inspector {
+  readonly draw: ((into: Lines) => void)[] = [];
+
+  override lines(draw: (into: Lines) => void): void {
+    this.draw.push(draw);
+  }
+}
+
+/** What is there of one that shows. */
+class Shown {
+  readonly strokes: Strokes = new Strokes();
+  readonly bones: BoneLines;
+  readonly bodies: BodyLines | null;
+  pen: Pen | null = null;
+
+  constructor(options: SceneToolsOptions) {
+    const { bodies } = options;
+    this.bones = new BoneLines(options.scene);
+    this.bodies = bodies === undefined ? null : new BodyLines(bodies);
+  }
+}
+
+/**
+ * Bodies, joints with their limits, and bones, as lines over a game's picture:
+ *
+ *     const tools = new SceneTools({ scene, camera, bodies });
+ *     const game = new Game({
+ *       physics: (dt) => bodies.step(dt),
+ *       picture: () => {
+ *         renderer.render(scene, camera, target);
+ *         tools.paint(target, win.scale);
+ *         return true;
+ *       },
+ *     });
+ *     game.use(tools);
+ *
+ * F4 shows and hides it, or `tools.shown = true`. Bodies: green awake, grey asleep, blue moved by hand, white fixed, dashed a trigger. Joints: yellow the way they have,
+ * red when they are past it, with by how many degrees. Lines are seen through whatever is in front of them.
+ *
+ * While it doesn't show it does nothing and has nothing, neither here nor on the graphics card.
+ */
+export class SceneTools extends Part {
+  readonly #options: SceneToolsOptions;
+  #shown: Shown | null = null;
+  /** The parts that are looked at, and what they show. */
+  readonly #parts: Part[] = [];
+  readonly #seen: Seen[] = [];
+  #t: f64 = 1.0;
+
+  constructor(options: SceneToolsOptions) {
+    super();
+    this.#options = options;
+    this.shown = options.shown ?? false;
+  }
+
+  get shown(): bool {
+    return this.#shown !== null;
+  }
+
+  set shown(on: bool) {
+    if (on !== this.shown) {
+      this.#shown?.pen?.dispose();
+      this.#shown = on ? new Shown(this.#options) : null;
+    }
+  }
+
+  /** How many lines the last picture had. */
+  get lines(): i64 {
+    return this.#shown?.strokes.count ?? 0;
+  }
+
+  /** How many joints were past their limits in the last picture, and by how many radians the worst of them. */
+  get past(): i64 {
+    return this.#shown?.bodies?.past ?? 0;
+  }
+
+  get worst(): f64 {
+    return this.#shown?.bodies?.worst ?? 0.0;
+  }
+
+  /** Shows what `part` says of itself (`Part.inspect`), too. Again does nothing. */
+  look(part: Part): void {
+    if (!this.#parts.includes(part)) {
+      const seen = new Seen();
+      part.inspect(seen);
+      this.#parts.push(part);
+      this.#seen.push(seen);
+    }
+  }
+
+  /** Looks at `part` no longer. One that is `done`, as each is that left its game, goes by itself. */
+  leave(part: Part): void {
+    const i = this.#parts.indexOf(part);
+    if (i >= 0) {
+      this.#parts.splice(i, 1);
+      this.#seen.splice(i, 1);
+    }
+  }
+
+  override event(e: Event): bool {
+    if (e.kind !== "key" || e.key !== (this.#options.toggle ?? Key.F4)) {
+      return false;
+    }
+    if (e.pressed && !e.repeat) {
+      this.shown = !this.shown;
+    }
+    return true;
+  }
+
+  override draw(t: f64, _seconds: f64): void {
+    this.#t = t;
+  }
+
+  /** The lines over the picture in `target`, once that is there; submits them. `scale`: the window's, pixels a point. */
+  paint(target: Texture, scale: f64 = 1.0): void {
+    const shown = this.#shown;
+    if (shown === null) {
+      return;
+    }
+    const { scene, camera } = this.#options;
+    const { position, rotation } = camera.placeIn(scene);
+    const into = shown.strokes;
+    const reach = this.#options.reach ?? 50.0;
+    into.begin(position);
+    shown.bodies?.write(into, this.#t, position, reach, this.#options.tolerance ?? Math.PI / 180.0);
+    shown.bones.write(into, position, reach);
+    for (let i: i64 = this.#parts.length - 1; i >= 0; i--) {
+      if (this.#parts[i].done) {
+        // What it said may not hold any more: its bodies are gone.
+        this.leave(this.#parts[i]);
+        continue;
+      }
+      for (const f of this.#seen[i].draw) {
+        into.plain();
+        f(into);
+      }
+    }
+    let pen = shown.pen;
+    if (pen === null || pen.device !== gpuGeneration()) {
+      pen?.dispose();
+      pen = new Pen();
+      shown.pen = pen;
+    }
+    const aspect = (target.width as f64) / (target.height as f64);
+    const matrix = camera.projection(aspect) * Mat4.compose(ZERO, rotation.inverse(), ONE);
+    pen.draw(into, matrix, target, scale);
+    submit();
+  }
+
+  override dispose(): void {
+    this.shown = false;
+    this.#parts.length = 0;
+    this.#seen.length = 0;
+  }
+}
