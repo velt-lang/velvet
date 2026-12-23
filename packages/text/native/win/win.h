@@ -10,7 +10,7 @@
 
 // --- fonts.c. Any number may come as a face: the system's font stands for one that was never given out.
 
-IDWriteFactory5 *vtext_factory(void);
+IDWriteFactory6 *vtext_factory(void);
 IDWriteFontFace5 *vtext_font_at(int32_t face);
 // The glyphs of `count` characters, 0 for one that the face lacks.
 void vtext_glyphs_of(int32_t face, const uint32_t *characters, int32_t count, uint16_t *glyphs);

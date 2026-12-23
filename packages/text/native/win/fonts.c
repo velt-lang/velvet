@@ -24,16 +24,19 @@ static int32_t face_count, face_room;
 static answer *answers;
 static int32_t answer_count, answer_room;
 
-static IDWriteFactory5 *factory;
-static IDWriteFontCollection *installed;
+static IDWriteFactory6 *factory;
+// The system's fonts by the names of whole families, as "Segoe UI Variable"; and of families without axes of their own but
+// weight, width and slope, as "Segoe UI Variable Text".
+static IDWriteFontCollection2 *installed, *older;
 static IDWriteFontFallback *others;
 
-IDWriteFactory5 *vtext_factory(void) {
+IDWriteFactory6 *vtext_factory(void) {
   if (factory) return factory;
   // (Every Windows since 10, 1803, has all of it. Without it there is no text at all, and nothing to go on with.)
-  if (FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, &IID_IDWriteFactory5, (IUnknown **)&factory)) ||
-      FAILED(IDWriteFactory5_GetSystemFontFallback(factory, &others)) ||
-      FAILED(IDWriteFactory_GetSystemFontCollection((IDWriteFactory *)factory, &installed, FALSE)))
+  if (FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, &IID_IDWriteFactory6, (IUnknown **)&factory)) ||
+      FAILED(IDWriteFactory6_GetSystemFontFallback(factory, &others)) ||
+      FAILED(IDWriteFactory6_GetSystemFontCollection(factory, FALSE, DWRITE_FONT_FAMILY_MODEL_TYPOGRAPHIC, &installed)) ||
+      FAILED(IDWriteFactory6_GetSystemFontCollection(factory, FALSE, DWRITE_FONT_FAMILY_MODEL_WEIGHT_STRETCH_STYLE, &older)))
     abort();
   return factory;
 }
@@ -128,12 +131,19 @@ static int32_t number_of(IDWriteFontFace5 *font, int32_t weight, int32_t italic)
   return face_count++;
 }
 
-static IDWriteFontFamily *family_named(const WCHAR *name) {
-  UINT32 index = 0;
-  BOOL there = FALSE;
+static IDWriteFontFamily *member(IDWriteFontCollection2 *all, UINT32 index) {
   IDWriteFontFamily *f = NULL;
-  if (FAILED(IDWriteFontCollection_FindFamilyName(installed, name, &index, &there)) || !there) return NULL;
-  return SUCCEEDED(IDWriteFontCollection_GetFontFamily(installed, index, &f)) ? f : NULL;
+  return SUCCEEDED(IDWriteFontCollection_GetFontFamily((IDWriteFontCollection *)all, index, &f)) ? f : NULL;
+}
+static IDWriteFontFamily *family_named(const WCHAR *name) {
+  IDWriteFontCollection2 *places[] = {installed, older};
+  for (int i = 0; i < 2; i++) {
+    UINT32 index = 0;
+    BOOL there = FALSE;
+    if (SUCCEEDED(IDWriteFontCollection2_FindFamilyName(places[i], name, &index, &there)) && there)
+      return member(places[i], index);
+  }
+  return NULL;
 }
 // NULL when there is no such family.
 static IDWriteFontFamily *family_of(const char *name) {
@@ -146,8 +156,7 @@ static IDWriteFontFamily *family_of(const char *name) {
     if (_stricmp(name, kinds[i].kind)) continue;
     IDWriteFontFamily *f = family_named(kinds[i].name);
     // A Windows whose own font was taken away: any font is better than none.
-    if (!f) IDWriteFontCollection_GetFontFamily(installed, 0, &f);
-    return f;
+    return f ? f : member(installed, 0);
   }
   WCHAR wide[256];
   return MultiByteToWideChar(CP_UTF8, 0, name, -1, wide, 256) ? family_named(wide) : NULL;

@@ -1,0 +1,139 @@
+// sound: what tests/linux.test.velt runs beside a sound service of its own (service.sh): plays to it, does to it what
+// befalls one, and prints a line for each thing that was as it should be, or how it wasn't.
+import { readFileBytesSync } from "velt/fs";
+import { envAll, exit } from "velt/process";
+import { exec, spawn as run } from "velt/process/child";
+import * as c from "../../src/native";
+import { Mixer, Sound } from "../../src/lib";
+
+const folder = envAll()["D"] ?? "";
+const pipewire = envAll()["KIND"] === "pipewire";
+
+/** Runs `line` in the shell with service.sh's functions: whether it went well. */
+async function sh(line: string): Promise<bool> {
+  return (await exec("bash", ["-c", line])).ok;
+}
+
+async function until(done: () => Promise<bool>, seconds: f64 = 8.0): Promise<bool> {
+  const end = performance.now() + seconds * 1000.0;
+  while (!(await done())) {
+    if (performance.now() > end) {
+      return false;
+    }
+    await sleep(10);
+  }
+  return true;
+}
+
+function say(what: string, ok: bool, how: string = ""): void {
+  console.log(ok ? what : `${what}: NO ${how}`);
+}
+
+/** The step from each frame to the next: small enough that a float holds each of them exactly. */
+const STEP: f64 = 1.0 / 1048576.0;
+
+/** Each frame is one step more than the one before, on the left, and the same below 0 on the right. */
+function ramp(): Sound {
+  const samples = new Array<f32>(960000).fill(0.0);
+  for (let i: i64 = 0; i < 480000; i++) {
+    samples[i * 2] = ((i + 1) as f64 * STEP) as f32;
+    samples[i * 2 + 1] = -samples[i * 2];
+  }
+  return new Sound(samples, { channels: 2 });
+}
+
+/** How many frames of the ramp the file has, each after the other from where it is up; -1: one is missing or changed. */
+function whole(path: string): i64 {
+  const bytes = readFileBytesSync(path);
+  const size: i64 = bytes.length;
+  const frames = size / 8;
+  const heard = new Array<f32>(frames * 2).fill(0.0);
+  // SAFETY: that many frames of 2 floats, and room for them.
+  unsafe {
+    c.vsnd_unpack(bytes, c.VSND_F32, 2, frames, heard);
+  }
+  let at: i64 = 0;
+  while (at < frames && heard[at * 2] === 0.0) {
+    at++;
+  }
+  at += 600; // it comes up in 256
+  const first = at;
+  for (at++; at < frames; at++) {
+    const [now, before] = [heard[at * 2] as f64, heard[at * 2 - 2] as f64];
+    if (now - before !== STEP || heard[at * 2 + 1] as f64 !== -now) {
+      return -1;
+    }
+  }
+  return at - first;
+}
+
+async function main(): Promise<void> {
+  if (folder === "") {
+    // Else it would be heard.
+    console.log("not beside a service of its own");
+    exit(1);
+  }
+  const mixer = new Mixer();
+  const heard = async () => mixer.heard;
+  const unheard = async () => !mixer.heard;
+  const file = `${folder}/heard.raw`;
+  const record = run("bash", ["-c", `record ${file}`], { stdout: "ignore", stderr: "ignore" });
+  const listens =
+    pipewire
+      ? "used | grep -q . || pw-link -l | grep -q pw-record"
+      : "pactl list short source-outputs | grep -q .";
+  say("is listened to", await until(async () => await sh(listens)));
+  mixer.play(ramp());
+  mixer.start();
+  say("plays", await until(heard));
+  const [from, start] = [mixer.time, performance.now()];
+  let stays = true;
+  while (performance.now() < start + 3000.0) {
+    stays = stays && mixer.heard;
+    await sleep(10);
+  }
+  const rate = (mixer.time - from) / ((performance.now() - start) / 1000.0);
+  say("goes on without being opened anew", stays);
+  say("takes 48000 a second", rate > 0.97 && rate < 1.03, rate.toFixed(4));
+  record.kill("SIGINT");
+  await record.wait();
+  const frames = whole(file);
+  say("hears every frame as it was sent", frames > 96000, `${frames}`);
+  mixer.play(ramp(), { loop: true });
+  if (pipewire) {
+    // PipeWire's own thread. Some machines give nobody real-time priority: then there is nothing to see.
+    const late =
+      await sh("chrt -f 1 true") &&
+      !(await sh(
+        `for t in /proc/${process.pid}/task/*; do chrt -p \${t##*/}; done | grep -q SCHED_FIFO`,
+      ));
+    say("is called with real-time priority", !late);
+    await sh("choose two");
+    say("goes along to another device", await until(async () => await sh("used | grep -qx two")));
+    await sh("pull two");
+    say(
+      "goes on when that is pulled out",
+      await until(async () => await sh("used | grep -qx one")) && mixer.heard,
+    );
+    await sh("pull one");
+    const none = await until(unheard);
+    const at = mixer.time;
+    say("goes on unheard with none", none && await until(async () => mixer.time > at + 0.3));
+    await sh("plug one");
+    say("is heard when one comes", await until(heard));
+  } else {
+    say("knows how late it is", mixer.latency > 0.02 && mixer.latency < 0.2, `${mixer.latency}`);
+  }
+  await sh("down");
+  const gone = await until(unheard);
+  const at = mixer.time;
+  say(
+    "goes on unheard without the service",
+    gone && await until(async () => mixer.time > at + 0.3),
+  );
+  await sh("up");
+  say("is heard when the service is back", await until(heard));
+  mixer.close();
+}
+
+await main();

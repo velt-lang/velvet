@@ -153,8 +153,32 @@ static bool shows_nothing(uint32_t c) {
   return c == ZWNJ || c == ZWJ || (c >= 0xFE00 && c <= 0xFE0F) || (c >= 0xE0000 && c <= 0xE0FFF);
 }
 
+// The emoji's face when the grapheme [`from`, `to`) is one that is asked for as a picture, and is there; else -1.
+static int32_t picture_of(const paragraph *p, int32_t from, int32_t to, const vtext_run *run) {
+  uint32_t characters[16];
+  uint16_t glyphs[16];
+  int32_t n = 0;
+  bool asked = false;
+  for (int32_t i = from; i < to; i++) {
+    uint32_t c = vtext_character(p->units, to, i);
+    i += c > 0xFFFF;
+    asked = asked || (c == 0xFE0F && n > 0 && vtext_is_emoji(characters[n - 1]));
+    if (shows_nothing(c)) continue;
+    if (n == 16) return -1;
+    characters[n++] = c;
+  }
+  if (!asked) return -1;
+  int32_t face = vtext_find("emoji", 400, 0);
+  if (face == run->face) return -1;
+  vtext_glyphs_of(face, characters, n, glyphs);
+  for (int32_t i = 0; i < n; i++) {
+    if (!glyphs[i]) return -1;
+  }
+  return face;
+}
+
 // Adds [`from`, `to`), at most MOST long and alike but for the fonts, as pieces of one font each.
-static void add_fonts(paragraph *p, talk *k, const uint8_t *marks, int32_t from, int32_t to, piece like, float size) {
+static void add_fonts(paragraph *p, talk *k, const uint8_t *marks, int32_t from, int32_t to, piece like, const vtext_run *run) {
   uint32_t characters[MOST];
   uint16_t glyphs[MOST];
   bool lacks[MOST] = {false};  // by the unit a grapheme starts at
@@ -168,10 +192,7 @@ static void add_fonts(paragraph *p, talk *k, const uint8_t *marks, int32_t from,
   for (int32_t i = from, start = from, c = 0; i < to; i += characters[c++] > 0xFFFF ? 2 : 1) {
     if (marks[i] & VTEXT_GRAPHEME) start = i;
     bool missing = !glyphs[c] && !shows_nothing(characters[c]);
-    // An emoji that is asked for as a picture.
-    bool picture = characters[c] == 0xFE0F && c > 0 && vtext_is_emoji(characters[c - 1]) &&
-                   !IDWriteFontFace5_IsColorFont(vtext_font_at(own));
-    if (missing || picture) any = lacks[start - from] = true;
+    if (missing || characters[c] == 0xFE0F) any = lacks[start - from] = true;
   }
   if (!any) {
     like.start = from, like.end = to;
@@ -182,15 +203,21 @@ static void add_fonts(paragraph *p, talk *k, const uint8_t *marks, int32_t from,
     bool lacking = lacks[at - from];
     for (end = at + 1; end < to && (!(marks[end] & VTEXT_GRAPHEME) || lacks[end - from] == lacking);) end++;
     like.face = own;
-    like.size = size;
-    if (lacking) {
+    like.size = run->size;
+    int32_t one = at + 1;
+    while (one < to && !(marks[one] & VTEXT_GRAPHEME)) one++;
+    int32_t picture = lacking ? picture_of(p, at, one, run) : -1;
+    if (picture >= 0) {
+      end = one;
+      like.face = picture;
+    } else if (lacking) {
       int32_t length = end - at;
       float scale = 1;
       int32_t other = vtext_fallback(&k->asked, at, &length, own, &scale);
       // Whole graphemes only.
       for (length = max(length, 1); at + length < end && !(marks[at + length] & VTEXT_GRAPHEME);) length++;
       end = at + length;
-      if (other >= 0) like.face = other, like.size = size * scale;
+      if (other >= 0) like.face = other, like.size = run->size * scale;
     }
     like.start = at, like.end = end;
     add_piece(p, like);
@@ -239,7 +266,7 @@ static void cut(const vtext_text *t, paragraph *p) {
     if (p->run < 0 && run + 1 < s->run_count) most = min(most, s->run_starts[run + 1] - p->start);
     while (end < most && end - at <= MOST && p->levels[end] == p->levels[at] && in_letters(p->units[end])) end++;
     if (end - at > MOST) end = part_at(p, marks, at);
-    add_fonts(p, &k, marks, at, end, like, r->size);
+    add_fonts(p, &k, marks, at, end, like, r);
   }
   free(k.scripts);
   free(marks);
