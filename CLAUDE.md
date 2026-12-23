@@ -1,11 +1,11 @@
-# veltui
+# velvet
 
 A GPU UI platform in Velt, written in TSX. macOS now; Windows and Linux later. The plan: `docs/epics/README.md`.
 
 ## Commands
-- `source scripts/env.sh` first, in every shell: it selects the pinned compiler (`VELT_TOOLCHAIN=veltui`). The installed default `velt` can't read our manifests.
+- `source scripts/env.sh` first, in every shell: it selects the pinned compiler (`VELT_TOOLCHAIN=velvet`). The installed default `velt` can't read our manifests.
 - `scripts/check.sh` before every merge (about 15 s). `--full` also proves the tests can fail.
-- `scripts/dev.sh test|build|check [package …]` for some packages; `VELTUI_GOLDEN=write velt test` in a package keeps new golden images. Open and look at each one before committing it.
+- `scripts/dev.sh test|build|check [package …]` for some packages; `VELVET_GOLDEN=write velt test` in a package keeps new golden images. Open and look at each one before committing it.
 - A new checkout: `scripts/fetch-native.sh`, then `velt install`.
 - Work in debug. For speed figures use `velt build --release --backend cranelift` (seconds); LLVM release builds are for shipping (docs/spikes/RESULTS.md, S4).
 
