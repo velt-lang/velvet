@@ -4,18 +4,27 @@
 import { flush, provide, scope, Scope, unseen } from "velvet-reactive";
 import { layout, NONE } from "velvet-layout";
 import { Scene } from "velvet-scene";
-import { Key, Mods } from "velvet-platform";
-import { BLUR, elements, FOCUS, HOVER, KEY, Place, PRESS } from "./element";
-import { UiEvent } from "./event";
+import { Cursor, Key, Mods } from "velvet-platform";
+import { around, bubble, call } from "./dispatch";
+import { BLUR, elements, FOCUS, KEY, PRESS, WHEEL } from "./element";
+import { PointerButton, UiEvent } from "./event";
 import { Focus } from "./focus";
+import { hit } from "./hit";
 import { Mounts, MOUNTS } from "./mount";
 import { Render } from "./component";
+import { BLOCK, Edges, lastOf } from "./extent";
 import { hasBox, paintBox } from "./paint";
-import { DISABLED, HOVERED, PRESSED } from "./style";
+import { Pointer } from "./pointer";
 import { renderer } from "./render";
+import { Scrolling, Wheel } from "./scroll";
+import { Axis } from "./scroller";
+import { cutsOff } from "./style";
 
 /** The keys that press what has the focus. */
 const PRESSING: i32[] = [Key.Enter, Key.Space];
+
+/** What scrolls may ask for so many further layouts in a frame before it is painted as it is. */
+const MOST_ROUNDS: i64 = 50;
 
 export class Stage {
   readonly scene: Scene = new Scene();
@@ -26,14 +35,14 @@ export class Stage {
   #width: f64;
   #height: f64;
   #scale: f64;
-  /** What the button went down on, and what the pointer is over. */
-  #pressed: Place | null = null;
-  /** What the button is down on, with all it is in. */
-  #down: Place[] = [];
-  #over: Place[] = [];
-  /** Where the pointer is, when it is in the window. */
-  #at: { x: f64; y: f64; mods: i32 } | null = null;
   #focus: Focus;
+  #pointer: Pointer;
+  #scrolling: Scrolling;
+  /** How many elements the last frame painted, and (counted on) how many it looked at for that (tests, tools). */
+  painted: i64 = 0;
+  looked: i64 = 0;
+  /** The time in seconds, from anywhere (tests have their own). */
+  clock: () => f64 = () => performance.now() / 1000.0;
 
   /** `app` renders what the stage shows: `() => <App />`. What fails in it at first is thrown here. */
   constructor(width: f64, height: f64, scale: f64, app: Render) {
@@ -44,8 +53,10 @@ export class Stage {
     this.root = elements.create(false);
     elements.setStyle(this.root, {});
     this.#focus = new Focus(this.root, (p, inside) => {
-      this.#call(p, inside ? FOCUS : BLUR, new UiEvent());
+      call(p, inside ? FOCUS : BLUR, new UiEvent());
     });
+    this.#pointer = new Pointer(this.root, this.#focus);
+    this.#scrolling = new Scrolling(this.root);
     const mounts = this.#mounts;
     this.#app = this.#scope.run(() => {
       provide(MOUNTS, mounts);
@@ -75,47 +86,73 @@ export class Stage {
    */
   update(whole: bool = true): bool {
     flush(whole);
-    return elements.dirty || unseen();
+    // The clock is read once: "now" is the past at the second look.
+    const now = this.clock();
+    return elements.dirty || unseen() || now >= this.#dueAt(now);
   }
 
   /** Lays the elements out and fills `scene` with what they show. */
   frame(): void {
+    const now = this.clock();
+    this.#pointer.tick(now);
+    this.#scrolling.swing(now);
     flush();
-    this.#layout();
+    this.#place();
     // What a component does once it has its place may change the layout, or show further ones.
     while (this.#mounts.run()) {
-      if (elements.dirty) {
-        this.#layout();
-      }
+      this.#again();
     }
     const wanted = elements.wanted;
     if (wanted !== null && (!elements.alive(wanted) || this.#focus.has(wanted.id))) {
       elements.wanted = null;
       if (elements.alive(wanted)) {
         this.#focus.set(wanted.id);
+        this.#reveal();
         this.#again();
       }
     }
-    // What is under a pointer at rest may be another now.
-    const at = this.#at;
-    if (at !== null) {
-      this.#hover(this.#around(this.hit(at.x, at.y)), at.x, at.y, at.mods);
+    if (this.#scrolling.tell()) {
       this.#again();
     }
+    this.#pointer.refresh();
+    this.#again();
+    this.painted = 0;
     this.scene.begin(this.#width, this.#height, this.#scale);
-    this.#paint(this.root, 0.0, 0.0);
+    this.#paint(this.root, 0.0, 0.0, now);
+    this.#scrolling.keep();
   }
 
   /** What a handler changed shows in this frame. */
   #again(): void {
     flush();
     if (elements.dirty) {
+      this.#place();
+    }
+  }
+
+  /** Every element to its place, scrolled as it is. */
+  #place(): void {
+    for (let i = 0; i < MOST_ROUNDS; i++) {
       this.#layout();
+      const again = this.#scrolling.settle(this.clock(), this.#focus.id);
+      elements.dirty = false;
+      if (!again) {
+        return;
+      }
+      flush();
+    }
+  }
+
+  /** What has the focus comes into view. */
+  #reveal(): void {
+    const id = this.#focus.id;
+    if (id !== NONE) {
+      elements.asked.push({ place: elements.named(id), view: "nearest" });
+      elements.dirty = true;
     }
   }
 
   #layout(): void {
-    elements.dirty = false;
     layout(elements.tree, this.root, this.#width, this.#height, (id, width) => {
       // 0 asks how narrow it can be.
       const t = elements.shaped(id, width > 0.0 ? width : elements.narrowest(id));
@@ -124,10 +161,11 @@ export class Stage {
     });
   }
 
-  #paint(id: i32, x: f64, y: f64): void {
-    if (elements.unseen(id)) {
+  #paint(id: i32, x: f64, y: f64, now: f64): void {
+    if (elements.unseen(id) || !this.#seen(elements.extents.around(elements, id), x, y)) {
       return;
     }
+    this.painted += 1;
     const t = elements.tree;
     const [left, top, w, h] = [x + t.x[id], y + t.y[id], t.width[id], t.height[id]];
     const s = this.scene;
@@ -136,171 +174,144 @@ export class Stage {
       paintBox(s, style, left, top, w, h);
     }
     if (elements.isText[id]) {
-      if (!s.hidden(left, top, w, h)) {
-        const l = t.style[id];
-        const text = elements.shaped(id, w - l.paddingLeft - l.paddingRight);
-        const [x, y] = [left + l.paddingLeft, top + l.paddingTop];
-        s.text(text, x, y, elements.color(id), elements.colors(id));
+      const l = t.style[id];
+      const text = elements.shaped(id, w - l.paddingLeft - l.paddingRight);
+      const [x, y] = [left + l.paddingLeft, top + l.paddingTop];
+      s.text(text, x, y, elements.color(id), elements.colors(id));
+      return;
+    }
+    if (!cutsOff(style)) {
+      this.#paintIn(id, left, top, now);
+      return;
+    }
+    s.pushClip(left, top, w, h);
+    const scroller = elements.scroller(id);
+    if (scroller === null) {
+      this.#paintIn(id, left, top, now);
+    } else {
+      // By whole pixels: or what is in it would shake as each thing is rounded by itself.
+      const by = (axis: Axis): f64 => Math.round(axis.shown * this.#scale) / this.#scale;
+      this.#paintIn(id, left - by(scroller.x), top - by(scroller.y), now);
+      this.#scrolling.paint(s, scroller, left, top, now);
+    }
+    s.popClip();
+  }
+
+  /** The children of `id`, which begins at `x`, `y`: of many only those near what is seen are looked at. */
+  #paintIn(id: i32, x: f64, y: f64, now: f64): void {
+    const t = elements.tree;
+    const _ = elements.extents.inside(elements, id);
+    const blocks = elements.extents.blocks(id);
+    if (blocks === null) {
+      for (let c = t.first[id]; c !== NONE; c = t.next[c]) {
+        this.#paint(c, x, y, now);
       }
       return;
     }
-    const clip = style.clip === true;
-    if (clip) {
-      s.pushClip(left, top, w, h);
+    const all = blocks.children;
+    for (let b: i64 = 0; b < blocks.edges.length; b++) {
+      if (this.#seen(blocks.edges[b], x, y)) {
+        for (let i = b * BLOCK; i < lastOf(blocks, b); i++) {
+          this.#paint(all[i], x, y, now);
+        }
+      }
     }
-    for (let c = t.first[id]; c !== NONE; c = t.next[c]) {
-      this.#paint(c, left, top);
-    }
-    if (clip) {
-      s.popClip();
-    }
+  }
+
+  /** Whether something of `e`, counted from `x`, `y`, may show where the scene paints now. */
+  #seen(e: Edges, x: f64, y: f64): bool {
+    this.looked += 1;
+    const g = e.glow;
+    const [w, h] = [e.right - e.left + 2.0 * g, e.bottom - e.top + 2.0 * g];
+    return e.left <= e.right && !this.scene.hidden(x + e.left - g, y + e.top - g, w, h);
   }
 
   /** The front-most element at a place, NONE when there is none. */
   hit(x: f64, y: f64): i32 {
-    return this.#hit(this.root, x, y);
+    return hit(this.root, x, y);
   }
 
-  #hit(id: i32, x: f64, y: f64): i32 {
-    if (elements.unseen(id)) {
-      return NONE;
-    }
-    const t = elements.tree;
-    const [px, py] = [x - t.x[id], y - t.y[id]];
-    const inside = px >= 0.0 && py >= 0.0 && px < t.width[id] && py < t.height[id];
-    if (!inside && elements.style[id].clip === true) {
-      return NONE;
-    }
-    for (let c = t.last[id]; c !== NONE; c = t.prev[c]) {
-      const found = this.#hit(c, px, py);
-      if (found !== NONE) {
-        return found;
-      }
-    }
-    return inside && !t.contents[id] ? id : NONE;
+  /** The pointer's shape now. */
+  get cursor(): Cursor {
+    return this.#pointer.cursor;
   }
 
-  /** `id` and the elements it is in: a handler may end some, and others take their places. */
-  #around(id: i32): Place[] {
-    const around: Place[] = [];
-    for (let n = id; n !== NONE; n = elements.tree.parent[n]) {
-      around.push(elements.named(n));
-    }
-    return around;
+  /**
+   * When the stage has something to do though nothing happens, in `clock`'s seconds (Infinity: never):
+   * `update` is true from then on, until `frame`.
+   */
+  get due(): f64 {
+    return this.#dueAt(this.clock());
   }
 
-  /** Calls `p`'s handler `which`, if it is still there and has one. */
-  #call(p: Place, which: i64, e: UiEvent): bool {
-    const fn = elements.alive(p) ? elements.handler(p.id, which) : null;
-    if (fn === null || this.#off(p.id)) {
-      return false;
-    }
-    // An async handler goes on by itself; the window doesn't wait for it.
-    renderer.call(p.id, fn, e);
-    return true;
-  }
-
-  /** Is it disabled, or something it is in? */
-  #off(id: i32): bool {
-    for (let n = id; n !== NONE; n = elements.tree.parent[n]) {
-      if (elements.inState(n, DISABLED)) {
-        return true;
-      }
-    }
-    return false;
-  }
-
-  /** Calls `which` on `id` and the elements it is in, until one stops the event. */
-  #bubble(id: i32, which: i64, e: UiEvent): bool {
-    let called = false;
-    for (const p of this.#around(id)) {
-      if (e.stopped) {
-        break;
-      }
-      called = this.#call(p, which, e) || called;
-    }
-    return called;
+  #dueAt(now: f64): f64 {
+    return Math.min(this.#pointer.due, this.#scrolling.due(now));
   }
 
   pointerMoved(x: f64, y: f64, mods: i32): void {
-    this.#at = { x, y, mods };
-    this.#hover(this.#around(this.hit(x, y)), x, y, mods);
+    if (this.#scrolling.moved(this.#pointer.at(x, y), x, y, this.clock())) {
+      return;
+    }
+    this.#pointer.moved(x, y, mods);
   }
 
   pointerLeft(): void {
-    this.#at = null;
-    this.#hover([], 0.0, 0.0, 0);
+    this.#scrolling.left(this.clock());
+    this.#pointer.left();
   }
 
-  #hover(now: Place[], x: f64, y: f64, mods: i32): void {
-    const before = this.#over;
-    this.#over = now;
-    const tell = (p: Place, inside: bool) => {
-      const e = new UiEvent();
-      e.x = x;
-      e.y = y;
-      e.mods = mods;
-      e.inside = inside;
-      if (elements.alive(p)) {
-        elements.setState(p.id, HOVERED, inside);
-      }
-      this.#call(p, HOVER, e);
-    };
-    for (const p of before) {
-      if (!now.includes(p)) {
-        tell(p, false);
+  /** The wheel or the trackpad: `onWheel` hears of it, then something scrolls. */
+  scrolled(e: Wheel): void {
+    if (e.phase === "begin" || e.phase === "wheel") {
+      // The window may have come up under a pointer that never moved in it.
+      this.#pointer.moved(e.x, e.y, e.mods);
+    }
+    const on = this.#pointer.at(e.x, e.y);
+    if (e.dx !== 0.0 || e.dy !== 0.0) {
+      const w = new UiEvent();
+      [w.x, w.y, w.mods, w.precise] = [e.x, e.y, e.mods, e.precise];
+      [w.deltaX, w.deltaY] = [-e.dx, -e.dy];
+      const _ = bubble(on, WHEEL, w);
+      if (w.stopped) {
+        return;
       }
     }
-    for (const p of now) {
-      if (!before.includes(p)) {
-        tell(p, true);
-      }
+    if (this.#scrolling.wheel(on, e, this.clock())) {
+      this.#pointer.scrolled();
     }
   }
 
-  /** The main button. A press is down and up on the same pressable element. */
-  pointerButton(down: bool, x: f64, y: f64, mods: i32): void {
-    const on = this.hit(x, y);
-    for (const p of this.#down) {
-      if (elements.alive(p)) {
-        elements.setState(p.id, PRESSED, false);
+  /** `clicks`: 2 for the second of a double click, as the OS counts. */
+  pointerButton(
+    down: bool,
+    x: f64,
+    y: f64,
+    mods: i32,
+    button: i32 = PointerButton.Main,
+    clicks: i32 = 1,
+  ): void {
+    const now = this.clock();
+    if (button === PointerButton.Main) {
+      const on = this.#pointer.at(x, y);
+      if (this.#scrolling.button(down, on, x, y, mods, now)) {
+        return;
+      }
+      if (down) {
+        this.#scrolling.clicked(on);
       }
     }
-    this.#down = down ? this.#around(on) : [];
-    if (down) {
-      this.#focus.click(on);
-    }
-    for (const p of this.#down) {
-      elements.setState(p.id, PRESSED, true);
-    }
-    const id = this.#pressable(on);
-    const pressed = this.#pressed;
-    this.#pressed = down && id !== NONE ? elements.named(id) : null;
-    if (!down && id !== NONE && pressed !== null && pressed === elements.named(id)) {
-      const e = new UiEvent();
-      e.x = x;
-      e.y = y;
-      e.mods = mods;
-      this.#bubble(id, PRESS, e);
-    }
-  }
-
-  #pressable(id: i32): i32 {
-    if (this.#off(id)) {
-      return NONE;
-    }
-    let n = id;
-    while (n !== NONE && elements.handler(n, PRESS) === null) {
-      n = elements.tree.parent[n];
-    }
-    return n;
+    this.#pointer.button(down, x, y, mods, button, clicks, now);
   }
 
   /**
    * A key went down: to the focused element and those around it, or to the app's first. If none stops it,
-   * Tab moves the focus, and Enter and Space press what has it.
+   * Tab moves the focus, Enter and Space press what has it, and arrows, Page Up and Down, Home and End
+   * scroll. Escape first of all ends a drag.
    */
   keyDown(key: i32, repeat: bool, mods: i32): void {
+    if (key === Key.Escape && this.#pointer.cancel()) {
+      return;
+    }
     const e = new UiEvent();
     e.key = key;
     e.repeat = repeat;
@@ -312,16 +323,19 @@ export class Stage {
       first = t.first[first];
     }
     const focused = this.#focus.id;
-    this.#bubble(focused !== NONE ? focused : first, KEY, e);
+    bubble(around(focused !== NONE ? focused : first), KEY, e);
     if (e.stopped) {
       return;
     }
     if (key === Key.Tab) {
       this.#focus.move((mods & Mods.Shift) !== 0);
+      this.#reveal();
     } else if (!repeat && focused !== NONE && PRESSING.includes(key)) {
       const press = new UiEvent();
       press.mods = mods;
-      this.#bubble(this.#pressable(focused), PRESS, press);
+      bubble(around(focused), PRESS, press);
+    } else {
+      const _ = this.#scrolling.key(focused, key, mods, this.clock());
     }
   }
 

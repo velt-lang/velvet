@@ -1,0 +1,575 @@
+// core (internal): `Scrolling`, what scrolls a stage's elements: wheel and trackpad, keys, the bars, and
+// the program (`scrollTo`). A scroll moves what is painted: nothing is rendered or laid out for it.
+//
+// A gesture of the trackpad belongs to one scroller from its first movement until the glide after it is
+// over: the innermost under the pointer that can go that way, or when none can the outermost, which then
+// gives a little. How fast it goes and glides is the OS's; only what happens beyond an end is made here.
+
+import { NONE } from "velvet-layout";
+import { Key, Mods, ScrollPhase } from "velvet-platform";
+import { Color, fade, mix, rgb, Scene } from "velvet-scene";
+import { call } from "./dispatch";
+import { Asked, elements, Place, SCROLL, ScrollBlock } from "./element";
+import { UiEvent } from "./event";
+import { Axis, placed, Scroller } from "./scroller";
+
+/** A wheel's or trackpad's event, as the window gives it (velvet-platform's `scroll`). */
+export type Wheel = {
+  x: f64;
+  y: f64;
+  dx: f64;
+  dy: f64;
+  precise: bool;
+  phase: ScrollPhase;
+  mods: i32;
+  time: f64;
+};
+
+/** Steps of a wheel closer to each other than this (s) are for the same scroller. */
+const TOGETHER: f64 = 0.4;
+/** What an arrow key scrolls, in points. */
+const LINE: f64 = 40.0;
+
+/** The bars stay for so long (s) after the last use, and are gone so much later. */
+const STAY: f64 = 0.8;
+const FADE: f64 = 0.25;
+/** How wide a bar's place is, and its thumb, at rest and under the pointer; its distance from the edges. */
+const PLACE: f64 = 14.0;
+const THIN: f64 = 6.0;
+const WIDE: f64 = 9.0;
+const GAP: f64 = 3.0;
+const SHORTEST: f64 = 26.0;
+const DARK_INK = rgb(0x000000);
+const LIGHT_INK = rgb(0xffffff);
+
+/** The bar of one axis of a scroller. */
+type Bar = { readonly place: Place; readonly down: bool };
+
+/** Where a bar is in the window: along its axis its track begins, how long it and the thumb are. */
+struct Track {
+  /** Across the axis, the bar's place begins. */
+  readonly side: f64;
+  readonly from: f64;
+  readonly length: f64;
+  readonly thumb: f64;
+  /** Where the thumb begins, from `from`. */
+  readonly at: f64;
+}
+
+/** Both of these are one's: by what they say. */
+function sameBar(a: Bar | null, b: Bar | null): bool {
+  return a === null || b === null
+    ? a === null && b === null
+    : a.place === b.place && a.down === b.down;
+}
+
+export class Scrolling {
+  readonly #root: i32;
+  /** Whose gesture it is, once it has moved. */
+  #owner: Place | null = null;
+  #chosen: bool = false;
+  /** Its glide hit an end: the rest of it counts for nothing. */
+  #deaf: bool = false;
+  /** When the last event was. */
+  #last: f64 = 0.0;
+  /** What was scrolled or clicked last: it gets the keys when nothing has the focus. */
+  #used: Place | null = null;
+  /** The bar under the pointer, and the one held, with the place it is held at from the thumb's start. */
+  #hot: Bar | null = null;
+  #held: Bar | null = null;
+  #grip: f64 = 0.0;
+  /** The button went down on a bar and isn't up yet. */
+  #busy: bool = false;
+
+  constructor(root: i32) {
+    this.#root = root;
+  }
+
+  /** The scrollers of this stage. */
+  #mine(): Scroller[] {
+    const mine: Scroller[] = [];
+    for (const s of elements.scrollers.values()) {
+      let n = s.place.id;
+      while (n !== NONE && n !== this.#root) {
+        n = elements.tree.parent[n];
+      }
+      if (n !== NONE) {
+        mine.push(s);
+      }
+    }
+    return mine;
+  }
+
+  /** `on` is what is under the pointer, from the inside out. True when something scrolled. */
+  wheel(on: Place[], e: Wheel, now: f64): bool {
+    const [dx, dy] = [-e.dx, -e.dy];
+    const fingers = e.phase === "begin" || e.phase === "move";
+    const since = e.time - this.#last;
+    this.#last = e.time;
+    if (e.phase === "rest" || e.phase === "begin") {
+      this.#owner = null;
+      this.#chosen = false;
+      this.#deaf = false;
+    } else if (e.phase === "wheel" && (since > TOGETHER || !this.#under(on))) {
+      this.#owner = null;
+      this.#chosen = false;
+    }
+    if (e.phase === "rest") {
+      this.#showBars(on, now);
+      return false;
+    }
+    if (!this.#chosen && (dx !== 0.0 || dy !== 0.0)) {
+      this.#owner = choose(on, dx, dy, fingers);
+      // A wheel that found nothing to scroll looks again at its next step.
+      this.#chosen = e.phase !== "wheel" || this.#owner !== null;
+    }
+    const s = this.#scrollerOf(this.#owner);
+    if (e.phase === "end") {
+      this.#deaf = s !== null && (s.x.pull !== 0.0 || s.y.pull !== 0.0);
+      s?.x.release(0.0, now);
+      s?.y.release(0.0, now);
+      elements.dirty = elements.dirty || this.#deaf;
+      return false;
+    }
+    if (s === null || e.phase === "stop") {
+      return false;
+    }
+    const [x, y] = [s.x.shown, s.y.shown];
+    if (fingers) {
+      drag(s.x, dx);
+      drag(s.y, dy);
+    } else if (e.phase === "wheel") {
+      s.x.go(s.x.at + dx);
+      s.y.go(s.y.at + dy);
+    } else if (!this.#deaf) {
+      // (Events that came together say nothing of their speed.)
+      const t = Math.max(since, 0.004);
+      const endX = s.x.on && s.x.glide(dx, dx / t, now);
+      const endY = s.y.on && s.y.glide(dy, dy / t, now);
+      this.#deaf = endX || endY;
+    }
+    if (s.x.shown === x && s.y.shown === y && !s.x.swinging && !s.y.swinging) {
+      return false;
+    }
+    this.#use(s, now);
+    return true;
+  }
+
+  #under(on: Place[]): bool {
+    const o = this.#owner;
+    return o !== null && on.includes(o);
+  }
+
+  #scrollerOf(p: Place | null): Scroller | null {
+    return p !== null && elements.alive(p) ? elements.scroller(p.id) : null;
+  }
+
+  /** `s` was scrolled: its bars show, and the frame is due. */
+  #use(s: Scroller, now: f64): void {
+    s.used = now;
+    this.#used = s.place;
+    elements.dirty = true;
+  }
+
+  #showBars(on: Place[], now: f64): void {
+    for (const p of on) {
+      const s = this.#scrollerOf(p);
+      if (s !== null && (s.x.most > 0.0 || s.y.most > 0.0)) {
+        s.used = now;
+        elements.dirty = true;
+        return;
+      }
+    }
+  }
+
+  /** The main button went down on these: from now on the keys are for what scrolls there. */
+  clicked(on: Place[]): void {
+    this.#used = on.find((p) => this.#scrollerOf(p) !== null) ?? null;
+  }
+
+  /** A key nobody stopped, with the focus on `focused` (or NONE). True when it scrolled something. */
+  key(focused: i32, key: i32, mods: i32, now: f64): bool {
+    if ((mods & (Mods.Control | Mods.Alt | Mods.Super)) !== 0) {
+      return false;
+    }
+    const used = this.#used;
+    let n = focused !== NONE ? focused : used !== null && elements.alive(used) ? used.id : NONE;
+    for (; n !== NONE; n = elements.tree.parent[n]) {
+      const s = elements.scroller(n);
+      const own = s?.key ?? null;
+      if (own !== null && own(focused, key)) {
+        return true;
+      }
+      if (s !== null) {
+        const axis = axisOf(s, key);
+        const by = stepOf(axis, key);
+        if (by !== 0.0 && axis.can(by)) {
+          axis.go(axis.at + by);
+          this.#use(s, now);
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  /** After a layout: all stay where they were seen, then go where they are asked to. True: lay out again. */
+  settle(now: f64, focused: i32): bool {
+    const mine = this.#mine();
+    let again = false;
+    for (const s of mine) {
+      const arrange = s.arrange;
+      if (arrange !== null) {
+        s.measure();
+        again = arrange(s, focused) || again;
+      } else {
+        s.settle();
+      }
+    }
+    if (again) {
+      return true;
+    }
+    const asked = elements.asked;
+    if (asked.length === 0) {
+      return false;
+    }
+    elements.asked = [];
+    for (const a of asked) {
+      if (!elements.alive(a.place)) {
+        continue;
+      }
+      let top = a.place.id;
+      while (elements.tree.parent[top] !== NONE) {
+        top = elements.tree.parent[top];
+      }
+      if (top !== this.#root) {
+        // Another window's.
+        elements.asked.push(a);
+      } else if (this.#go(a, now)) {
+        again = true;
+      }
+    }
+    // What a list has where it is now may not be there yet.
+    return again && mine.some((s) => s.arrange !== null);
+  }
+
+  #go(a: Asked, now: f64): bool {
+    const view = a.view;
+    if (view !== undefined) {
+      return this.#show(a.place.id, view, now);
+    }
+    const s = elements.scroller(a.place.id);
+    if (s === null) {
+      return false;
+    }
+    const [x, y] = [s.x.at, s.y.at];
+    s.x.go(a.left ?? x);
+    s.y.go(a.top ?? y);
+    if (s.x.at === x && s.y.at === y) {
+      return false;
+    }
+    this.#use(s, now);
+    return true;
+  }
+
+  /** Scrolls all `id` is in, from the inside out, until it is seen. */
+  #show(id: i32, block: ScrollBlock, now: f64): bool {
+    const t = elements.tree;
+    let [x, y, scrolled] = [0.0, 0.0, false];
+    // `id`'s box from the corner of each it is in.
+    for (let n = id; n !== NONE; n = t.parent[n]) {
+      const s = n === id ? null : elements.scroller(n);
+      if (s !== null) {
+        const [left, top] = [s.x.at, s.y.at];
+        s.x.go(placed(s.x.at, s.x.view, x, t.width[id], "nearest"));
+        s.y.go(placed(s.y.at, s.y.view, y, t.height[id], block));
+        if (!s.y.on) {
+          s.x.go(placed(s.x.at, s.x.view, x, t.width[id], block));
+        }
+        if (s.x.at !== left || s.y.at !== top) {
+          this.#use(s, now);
+          scrolled = true;
+        }
+        x -= s.x.at;
+        y -= s.y.at;
+      }
+      x += t.x[n];
+      y += t.y[n];
+    }
+    return scrolled;
+  }
+
+  /** Tells `onScroll` of what scrolled since it was told last; false when nobody was. */
+  tell(): bool {
+    let told = false;
+    for (const s of this.#mine()) {
+      if (s.x.told !== s.x.at || s.y.told !== s.y.at) {
+        s.x.told = s.x.at;
+        s.y.told = s.y.at;
+        const e = new UiEvent();
+        e.scrollLeft = s.x.at;
+        e.scrollTop = s.y.at;
+        told = call(s.place, SCROLL, e) || told;
+      }
+    }
+    return told;
+  }
+
+  /** What swings back goes on to where it is at `now`. */
+  swing(now: f64): void {
+    for (const s of this.#mine()) {
+      s.x.swing(now);
+      s.y.swing(now);
+      s.strength = 0.0;
+    }
+  }
+
+  /** The frame is painted: remembers what is seen, for the next layout. */
+  keep(): void {
+    for (const s of this.#mine()) {
+      s.keep();
+    }
+  }
+
+  /** When there is something to paint though nothing happens: now, while something swings or a bar fades. */
+  due(now: f64): f64 {
+    let due = Infinity;
+    for (const s of this.#mine()) {
+      if (s.x.swinging || s.y.swinging || s.unfinished) {
+        return now;
+      }
+      if (s.strength > 0.0 && !this.#inUse(s)) {
+        due = Math.min(due, Math.max(now, s.used + STAY));
+      }
+    }
+    return due;
+  }
+
+  /** The pointer is on one of its bars, so they stay. */
+  #inUse(s: Scroller): bool {
+    return s.place === this.#hot?.place || s.place === this.#held?.place;
+  }
+
+  #strength(s: Scroller, now: f64): f64 {
+    return this.#inUse(s) ? 1.0 : Math.max(0.0, Math.min(1.0, (s.used + STAY + FADE - now) / FADE));
+  }
+
+  /** Paints the bars of `s`, whose box is at `x`, `y`. */
+  paint(scene: Scene, s: Scroller, x: f64, y: f64, now: f64): void {
+    const strength = this.#strength(s, now);
+    s.strength = s.x.most > 0.0 || s.y.most > 0.0 ? strength : 0.0;
+    if (s.strength <= 0.0) {
+      return;
+    }
+    // As the text on it: dark on light, light on dark.
+    const c = elements.color(s.place.id);
+    const ink = 0.3 * c.r + 0.6 * c.g + 0.1 * c.b > 0.5 ? LIGHT_INK : DARK_INK;
+    for (const down of [true, false]) {
+      const axis = down ? s.y : s.x;
+      if (axis.most > 0.0) {
+        const t = trackOf(s, down, x, y);
+        const bar: Bar = { place: s.place, down };
+        const wide = sameBar(bar, this.#held) || (this.#held === null && sameBar(bar, this.#hot));
+        const thumb = fade(ink, (wide ? 0.6 : 0.45) * strength);
+        const thick = wide ? WIDE : THIN;
+        const side = t.side + PLACE - GAP - thick;
+        if (wide) {
+          const [from, long] = [t.from - GAP, t.length + 2.0 * GAP];
+          bar4(scene, down, t.side, from, PLACE, long, fade(ink, 0.08), 0.0);
+        }
+        bar4(scene, down, side, t.from + t.at, thick, t.thumb, thumb, thick / 2.0);
+      }
+    }
+  }
+
+  /** The pointer is over `on` at `x`, `y`. True while it holds a bar: then nothing else hears of it. */
+  moved(on: Place[], x: f64, y: f64, now: f64): bool {
+    const held = this.#held;
+    if (held !== null) {
+      const s = this.#scrollerOf(held.place);
+      if (s !== null) {
+        const [left, top] = elements.origin(s.place.id);
+        const t = trackOf(s, held.down, left, top);
+        const axis = held.down ? s.y : s.x;
+        const at = (held.down ? y : x) - this.#grip - t.from;
+        axis.go(at / Math.max(1.0, t.length - t.thumb) * axis.most);
+        this.#use(s, now);
+      }
+      return true;
+    }
+    if (this.#busy) {
+      return true;
+    }
+    const hot = this.#barAt(on, x, y, now);
+    if (!sameBar(hot, this.#hot)) {
+      const old = this.#scrollerOf(this.#hot?.place ?? null);
+      if (old !== null) {
+        old.used = now;
+      }
+      this.#hot = hot;
+      elements.dirty = true;
+    }
+    return false;
+  }
+
+  /** The pointer left the window. A bar it holds stays where it is until it moves again. */
+  left(now: f64): void {
+    if (!this.#busy) {
+      const _ = this.moved([], -1.0, -1.0, now);
+    }
+  }
+
+  /** The main button. True when it is a bar's. */
+  button(down: bool, on: Place[], x: f64, y: f64, mods: i32, now: f64): bool {
+    if (!down) {
+      const s = this.#scrollerOf(this.#held?.place ?? null);
+      if (s !== null) {
+        this.#use(s, now);
+      }
+      this.#held = null;
+      const was = this.#busy;
+      this.#busy = false;
+      return was;
+    }
+    this.#busy = false;
+    this.#held = null;
+    const bar = this.#barAt(on, x, y, now);
+    const s = this.#scrollerOf(bar?.place ?? null);
+    if (bar === null || s === null) {
+      return false;
+    }
+    const [left, top] = elements.origin(s.place.id);
+    const t = trackOf(s, bar.down, left, top);
+    const axis = bar.down ? s.y : s.x;
+    const at = (bar.down ? y : x) - t.from - t.at;
+    this.#busy = true;
+    this.#held = bar;
+    if (at >= 0.0 && at < t.thumb) {
+      this.#grip = at;
+    } else if ((mods & Mods.Alt) !== 0) {
+      // To the very spot, and on from there.
+      this.#grip = t.thumb / 2.0;
+      const _ = this.moved(on, x, y, now);
+    } else {
+      // A page towards it. (Then nothing is held: the thumb isn't under the pointer.)
+      this.#held = null;
+      this.#hot = bar;
+      axis.go(axis.at + (at < 0.0 ? -1.0 : 1.0) * pageOf(axis));
+      this.#use(s, now);
+    }
+    return true;
+  }
+
+  /** The bar that shows there. The outermost one is on top of the others. */
+  #barAt(on: Place[], x: f64, y: f64, now: f64): Bar | null {
+    for (const p of on.toReversed()) {
+      const s = this.#scrollerOf(p);
+      if (s === null || this.#strength(s, now) <= 0.0) {
+        continue;
+      }
+      const [left, top] = elements.origin(p.id);
+      for (const down of [true, false]) {
+        const axis = down ? s.y : s.x;
+        const t = trackOf(s, down, left, top);
+        const [along, across] = down ? [y, x] : [x, y];
+        if (
+          axis.most > 0.0 &&
+          across >= t.side &&
+          across < t.side + PLACE &&
+          along >= t.from - GAP &&
+          along < t.from + t.length + GAP
+        ) {
+          return { place: p, down };
+        }
+      }
+    }
+    return null;
+  }
+}
+
+function drag(axis: Axis, by: f64): void {
+  // One that has nothing to scroll doesn't give either.
+  if (axis.on && by !== 0.0 && (axis.most > 0.0 || axis.pull !== 0.0)) {
+    axis.drag(by);
+  }
+}
+
+/** Who a gesture that begins like this belongs to. */
+function choose(on: Place[], dx: f64, dy: f64, fingers: bool): Place | null {
+  const across = Math.abs(dx) > Math.abs(dy);
+  let last: Place | null = null;
+  for (const p of on) {
+    const s = elements.alive(p) ? elements.scroller(p.id) : null;
+    if (s !== null) {
+      const axis = across ? s.x : s.y;
+      if (axis.can(across ? dx : dy)) {
+        return p;
+      }
+      last = axis.most > 0.0 ? p : last;
+    }
+  }
+  return fingers ? last : null;
+}
+
+/** A page is what is seen, less a line to go on from. */
+function pageOf(axis: Axis): f64 {
+  return Math.max(axis.view - LINE, axis.view / 2.0);
+}
+
+/** The axis of `s` that a key is for. */
+function axisOf(s: Scroller, key: i32): Axis {
+  if (key === Key.Up || key === Key.Down) {
+    return s.y;
+  }
+  return key === Key.Left || key === Key.Right || !s.y.on ? s.x : s.y;
+}
+
+/** How far a key scrolls; 0: it doesn't. */
+function stepOf(axis: Axis, key: i32): f64 {
+  switch (key) {
+    case Key.Up:
+    case Key.Left:
+      return -LINE;
+    case Key.Down:
+    case Key.Right:
+      return LINE;
+    case Key.PageUp:
+      return -pageOf(axis);
+    case Key.PageDown:
+      return pageOf(axis);
+    case Key.Home:
+      return -Infinity;
+    case Key.End:
+      return Infinity;
+  }
+  return 0.0;
+}
+
+function trackOf(s: Scroller, down: bool, x: f64, y: f64): Track {
+  const [axis, other] = down ? [s.y, s.x] : [s.x, s.y];
+  const from = (down ? y : x) + GAP;
+  const length = axis.view - 2.0 * GAP - (other.most > 0.0 ? PLACE - GAP : 0.0);
+  const share = length * axis.view / (axis.view + axis.most);
+  // Beyond an end it is pressed against it.
+  const thumb = Math.max(THIN, Math.min(length, Math.max(SHORTEST, share)) - Math.abs(axis.pull));
+  const at = axis.most > 0.0 ? (length - thumb) * axis.at / axis.most : 0.0;
+  return { side: (down ? x : y) + other.view - PLACE, from, length, thumb, at };
+}
+
+/** A rectangle by its places across and along an axis. */
+function bar4(
+  scene: Scene,
+  down: bool,
+  across: f64,
+  along: f64,
+  thick: f64,
+  long: f64,
+  color: Color,
+  radius: f64,
+): void {
+  if (down) {
+    scene.rect(across, along, thick, long, color, radius);
+  } else {
+    scene.rect(along, across, long, thick, color, radius);
+  }
+}
