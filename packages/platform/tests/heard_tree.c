@@ -331,6 +331,23 @@ static void renames(void) {
   free(name);
   heard_close(t, NULL, NULL);
 }
+// A switch in a tab, both called what the text in them says: that it is on is no new name. A text of its own is one.
+static void switches(void) {
+  heard_tree *t = heard_open();
+  static bytes b;
+  for (int round = 0; round < 3; round++) {
+    begin(&b);
+    if (!round) one(&b, 3, HEARD_ROLE_text, 0, "Dark", NULL, 0);
+    one(&b, 2, HEARD_ROLE_switch, (round ? 2u : 1u) << HEARD_CHECKED, round == 2 ? "er" : NULL, (int64_t[]){3}, 1);
+    if (!round) one(&b, 1, HEARD_ROLE_tab, 0, NULL, (int64_t[]){2}, 1);
+    finish(&b, round ? 1 : 3, 1, 0);
+    memset(of, 0, sizeof of);
+    check(heard_take(t, b.all, b.length, changed, NULL, NULL), "a switch is taken", 0);
+    if (round == 1) check(of[2] == HEARD_NEW_VALUE && !of[1], "a switch keeps its name", 0);
+    if (round == 2) check(of[2] == HEARD_NEW_NAME, "its own text is its name", 0);
+  }
+  heard_close(t, NULL, NULL);
+}
 // A combobox that shows the text in it; from round 2 on what its value is said as, whatever that text is.
 static void shows(void) {
   heard_tree *t = heard_open();
@@ -436,5 +453,6 @@ int main(void) {
   renames();
   reads();
   shows();
+  switches();
   speaks();
 }

@@ -314,10 +314,19 @@ static int any_differs(const heard_node *a, const heard_node *b, uint32_t parts)
   }
   return 0;
 }
+static int is_field(const heard_node *n) {
+  return n->role == HEARD_ROLE_textbox || n->role == HEARD_ROLE_searchbox || n->role == HEARD_ROLE_combobox;
+}
+// Whether its text is its value. Whatever else has a text is called that.
+static int is_words(const heard_node *n) {
+  return n->role == HEARD_ROLE_text || n->role == HEARD_ROLE_paragraph || is_field(n);
+}
 static uint32_t changes_of(const heard_node *a, const heard_node *b) {
   uint32_t c = 0;
-  if (any_differs(a, b, HEARD_LABEL | HEARD_LABELLED_BY | HEARD_DESCRIPTION | HEARD_DESCRIBED_BY)) c |= HEARD_NEW_NAME;
-  if (any_differs(a, b, HEARD_VALUE | HEARD_VALUE_TEXT | HEARD_TEXT) || HEARD_STATE(a, CHECKED) != HEARD_STATE(b, CHECKED)) c |= HEARD_NEW_VALUE;
+  const uint32_t name = is_words(b) ? 0 : HEARD_TEXT;
+  if (any_differs(a, b, HEARD_LABEL | HEARD_LABELLED_BY | HEARD_DESCRIPTION | HEARD_DESCRIBED_BY | name)) c |= HEARD_NEW_NAME;
+  if (any_differs(a, b, HEARD_VALUE | HEARD_VALUE_TEXT | (HEARD_TEXT & ~name)) ||
+      HEARD_STATE(a, CHECKED) != HEARD_STATE(b, CHECKED)) c |= HEARD_NEW_VALUE;
   if (HEARD_STATE(a, EXPANDED) != HEARD_STATE(b, EXPANDED)) c |= HEARD_NEW_EXPANDED;
   if (HEARD_STATE(a, SELECTED) != HEARD_STATE(b, SELECTED)) c |= HEARD_NEW_SELECTED;
   if (part_differs(a, b, HEARD_CHILDREN)) c |= HEARD_NEW_CHILDREN;
@@ -401,9 +410,6 @@ static int fits(const heard_update *u, size_t length) {
 
 // Those that are called what the text in them says have a new name when that changed, and a field a new value. They are added to `ids` when the
 // update hasn't them; there is room for as many again. Gives how many there are then.
-static int is_field(const heard_node *n) {
-  return n->role == HEARD_ROLE_textbox || n->role == HEARD_ROLE_searchbox || n->role == HEARD_ROLE_combobox;
-}
 // The one whose value `p` is, or is a part of: a field's paragraph, the text that a combobox shows. NULL: nobody.
 static place *valued(heard_tree *t, place *p) {
   if (is_field(p->node)) return p;
@@ -415,7 +421,9 @@ static uint32_t add_named(heard_tree *t, int64_t *ids, uint32_t many) {
   uint32_t all = many;
   for (uint32_t i = 0; i < many; i++) {
     place *p = find(t, ids[i]);
-    if (!p || !(p->changes & (HEARD_IS_NEW | HEARD_NEW_NAME | HEARD_NEW_VALUE | HEARD_NEW_CHILDREN))) continue;
+    // Of values only words are what something is called, not how far a slider is, nor that a switch is on.
+    const uint32_t value = p && is_words(p->node) ? HEARD_NEW_VALUE : 0;
+    if (!p || !(p->changes & (HEARD_IS_NEW | HEARD_NEW_NAME | HEARD_NEW_CHILDREN | value))) continue;
     int64_t id = ids[i];
     place *field = valued(t, p);
     if (field) {
