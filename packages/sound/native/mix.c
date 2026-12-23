@@ -375,6 +375,7 @@ static void mix(vsnd_mixer *m, float *out, int64_t frames) {
     }
     int64_t n = frames - done < m->left ? frames - done : m->left;
     memcpy(out + done * 2, m->out + (VSND_BLOCK - m->left) * 2, sizeof *out * 2 * n);
+    keep(m, out + done * 2, n);
     done += n;
     m->left -= n;
   }

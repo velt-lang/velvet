@@ -2,45 +2,45 @@
 
 import { Place, Ref, signal, Signal } from "velvet-core";
 import { reporter } from "velvet-reactive";
-import { Animator, loadGltf, Model, ModelInstance, Playing } from "velvet-scene3d";
-import { casts } from "./bind";
+import { Animator, loadInto, Model, ModelFile, ModelInstance, Playing } from "velvet-scene3d";
 import { Canvas3D } from "./canvas";
 import { Moving } from "./controls";
 import { Element3D } from "./element";
 
-/** What came of reading a file. */
-type Read = { path: string; model: Model | null; error: Error | null };
-
 /** A file that is read, and by how many. */
 class Shared {
-  readonly model: Promise<Read>;
+  readonly file: ModelFile;
+  error: Error | null = null;
+  /** When it is read, or can't be. It brings nothing: `loadInto` says why. */
+  done: Promise<void> | null = null;
   users: i64 = 1;
 
   constructor(path: string) {
-    this.model = read(path);
+    this.file = new ModelFile(path);
   }
 }
 
 /** Those in use, by their paths: a model that stands in ten places is read once, and forgotten with the last. */
 const files: Map<string, Shared> = new Map<string, Shared>();
 
-async function read(path: string): Promise<Read> {
+async function read(shared: Shared): Promise<void> {
   try {
-    return { path, model: await loadGltf(path), error: null };
+    await loadInto(shared.file);
   } catch (e) {
-    return { path, model: null, error: e instanceof Error ? e as Error : new Error(`${e}`) };
+    shared.error = e instanceof Error ? e as Error : new Error(`${e}`);
   }
 }
 
-function take(path: string): Promise<Read> {
+function take(path: string): Shared {
   const have = files.get(path);
   if (have !== undefined) {
     have.users += 1;
-    return have.model;
+    return have;
   }
   const made = new Shared(path);
   files.set(path, made);
-  return made.model;
+  made.done = read(made);
+  return made;
 }
 
 function giveBack(path: string): void {
@@ -87,8 +87,9 @@ export class ModelElement extends Element3D {
   readonly #fail: (error: Error) => void = reporter();
   /** The file that is read or shown. */
   #path: string | null = null;
-  /** A signal, so that a window that sleeps wakes when the file is there. */
-  readonly #read: Signal<Read | null> = signal<Read | null>(null);
+  /** The file that was read last, and how many were: a signal, so that a window that sleeps wakes when one is there. */
+  #read: Shared | null = null;
+  readonly #reads: Signal<i64> = signal<i64>(0);
   #ref: Ref<ModelElement> | null = null;
   #clip: string | null = null;
   #speed: f64 = 1.0;
@@ -103,7 +104,7 @@ export class ModelElement extends Element3D {
     super(place);
     this.canvas.addMoving(this.#dance);
     const b = this.bindings;
-    b.set<Read | null>("(file)", this.#read, null, (to) => this.#arrived(to));
+    b.set<i64>("(file)", this.#reads, 0, (_) => this.#arrived());
   }
 
   /** Plays its clips; null until it is read. */
@@ -115,16 +116,15 @@ export class ModelElement extends Element3D {
     const b = this.bindings;
     switch (name) {
       case "src":
-        b.either<string, Model | null>(
-          name,
-          value,
-          (path) => this.#from(path, null),
-          (model) => this.#from(null, model),
-          () => this.#from(null, null),
-        );
+        if (value === undefined || value === null || value instanceof Model) {
+          b.drop(name);
+          this.#from(null, value instanceof Model ? value as Model : null);
+        } else {
+          b.set<string>(name, value, "", (to) => this.#from(to, null));
+        }
         return true;
       case "ref":
-        this.#name(value);
+        this.#name(value === undefined || value === null ? null : value as Ref<ModelElement>);
         return true;
       case "clip":
         b.set<string | null>(name, value, null, (to) => {
@@ -191,15 +191,19 @@ export class ModelElement extends Element3D {
   }
 
   async #load(path: string): Promise<void> {
-    this.#read.value = await take(path);
+    const shared = take(path);
+    await shared.done;
+    this.#read = shared;
+    this.#reads.value += 1;
   }
 
-  #arrived(read: Read | null): void {
+  #arrived(): void {
+    const read = this.#read;
     // It may be for something else by now, or gone.
-    if (read === null || this.#ended || read.path !== this.#path) {
+    if (read === null || this.#ended || read.file.path !== this.#path) {
       return;
     }
-    const { model, error } = read;
+    const [model, error] = [read.file.model, read.error];
     if (model !== null) {
       this.#show(model);
       const _ = this.#onLoad?.(this);
@@ -241,20 +245,15 @@ export class ModelElement extends Element3D {
     }
   }
 
-  /** A `Ref<ModelElement>`, or a `Ref<Element3D>` as for the others. */
-  #name(ref: any): void {
+  #name(to: Ref<ModelElement> | null): void {
     const old = this.#ref;
+    // (Another element may have it by now.)
     if (old !== null && old.current === this) {
       old.current = null;
     }
-    this.#ref = null;
-    if (ref instanceof Ref && casts(() => ref as Ref<ModelElement>)) {
-      const own = ref as Ref<ModelElement>;
-      own.current = this;
-      this.#ref = own;
-      const _ = super.set("ref", null);
-    } else {
-      const _ = super.set("ref", ref);
+    this.#ref = to;
+    if (to !== null) {
+      to.current = this;
     }
   }
 
