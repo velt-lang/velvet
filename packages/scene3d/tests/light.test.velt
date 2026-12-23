@@ -5,8 +5,10 @@ import { Buffer, BufferUse, ComputePass, Pipeline, Texture } from "veltui-gpu";
 import {
   Camera,
   Geometry,
+  GeometryData,
   Light,
   Material,
+  MaterialOptions,
   Quat,
   rgb,
   Sky,
@@ -30,12 +32,12 @@ function lightAt(canvas: Canvas, world: World, camera: Camera, x: i64, y: i64): 
 }
 
 /** The light from the middle of a white, matt, lying square metre with `light` over it. */
-function under(light: Light, from: Vec3, at: Vec3 = HERE): f64 {
+function under(light: Light, from: Vec3, at: Vec3 = HERE, height: f64 = 0.02): f64 {
   const [world, canvas] = [new World(), new Canvas(8)];
   const material = new Material({ color: WHITE, roughness: 1.0 });
   world.add({ geometry: Geometry.ground(9.0, 9.0), material });
   world.add({ light, position: from, lookAt: HERE });
-  const camera = new Camera({ height: 0.02, toneMap: ToneMap.None });
+  const camera = new Camera({ height, toneMap: ToneMap.None });
   camera.position = at + vec3(0.0, 4.0, 0.0);
   camera.lookAt(at);
   return lightAt(canvas, world, camera, 4, 4);
@@ -159,6 +161,92 @@ describe("a surface", () => {
     const edge = at(22.0) / middle;
     expect(edge > 0.05 && edge < 0.8).toBe(true);
     expect(at(29.5)).toBe(0.0);
+  });
+
+  it("is as bright in the middle of a spot, however narrow", () => {
+    for (const softness of [0.0, 0.2, 1.0]) {
+      for (const angle of [0.5, 0.05, 0.01, 0.003]) {
+        const spot = Light.spot({ intensity: Math.PI * 0.5, angle, softness });
+        const at = (part: f64): f64 => {
+          const place = vec3(Math.tan(angle * part), 0.0, 0.0);
+          const fall = Math.cos(angle * part) ** 3.0;
+          return under(spot, vec3(0.0, 1.0, 0.0), place, angle * 0.1) / fall;
+        };
+        const name = `${softness} ${angle}: `;
+        expect(name + near(at(0.0), 0.5, 0.04)).toBe(name);
+        expect(`${name}${at(1.05)}`).toBe(`${name}0`);
+        // All soft, it is at a fourth of its light where half of the cone's height is left.
+        const [edge, part] = [at(0.7071) / at(0.0), softness === 1.0 ? 0.25 : 1.0];
+        expect(name + near(edge, part, 0.1)).toBe(name);
+      }
+    }
+  });
+
+  it("bumps the same way from behind, mirrored, and by as much as it should", () => {
+    const [x, y, z] = [190.0 / 127.5 - 1.0, 170.0 / 127.5 - 1.0, 220.0 / 127.5 - 1.0];
+    const normalMap = solid(190, 170, 220);
+    const to = vec3(1.0, 0.7, 1.0);
+    const { positions, indices } = Geometry.plane(2.0, 2.0);
+    const uvs: f32[] = [0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 0.0];
+    const along: f32[] = [1.0, 0.0, 0.0, 1.0];
+    const given: f32[] = [...along, ...along, ...along, ...along];
+    const back = Quat.fromAxisAngle(vec3(0.0, 1.0, 0.0), Math.PI);
+    // Of a back all of the bumped normal is turned round (glTF): -(T x + B y + N z).
+    for (const [name, scale, rotation, normalScale, n] of [
+      ["front", vec3(1.0, 1.0, 1.0), Quat.none, 1.0, vec3(x, y, z)],
+      ["half", vec3(1.0, 1.0, 1.0), Quat.none, 0.5, vec3(x * 0.5, y * 0.5, z)],
+      ["none", vec3(1.0, 1.0, 1.0), Quat.none, 0.0, vec3(0.0, 0.0, z)],
+      ["back", vec3(1.0, 1.0, 1.0), back, 1.0, vec3(x, -y, z)],
+      ["x", vec3(-1.0, 1.0, 1.0), Quat.none, 1.0, vec3(-x, y, z)],
+      ["y", vec3(1.0, -1.0, 1.0), Quat.none, 1.0, vec3(x, -y, z)],
+      ["z", vec3(1.0, 1.0, -1.0), Quat.none, 1.0, vec3(-x, -y, z)],
+      ["x back", vec3(-1.0, 1.0, 1.0), back, 1.0, vec3(-x, -y, z)],
+    ] as [string, Vec3, Quat, f64, Vec3][]) {
+      for (const tangents of [undefined, given] as (f32[] | undefined)[]) {
+        const data: GeometryData = {
+          positions: [...positions],
+          indices: [...indices],
+          uvs,
+          tangents,
+        };
+        const [world, canvas] = [new World(), new Canvas(8)];
+        const material = new Material({
+          roughness: 1.0,
+          doubleSided: true,
+          normalMap,
+          normalScale,
+        });
+        world.add({ geometry: new Geometry(data), material, scale, rotation });
+        const light = Light.sun({ intensity: Math.PI * 0.5 });
+        world.add({ light, position: to, lookAt: HERE });
+        const camera = new Camera({ height: 1.0, position: FRONT, toneMap: ToneMap.None });
+        const should = Math.max(n.normalized().dot(to.normalized()), 0.0) * 0.5;
+        const is = lightAt(canvas, world, camera, 4, 4);
+        expect(Math.abs(is - should) < 0.02 ? "" : `${name}: ${is}, not ${should}`).toBe("");
+      }
+    }
+  });
+
+  it("takes the surroundings' light through its occlusion map, and its own through another", () => {
+    const lit = (more: MaterialOptions, sun: bool = false): f64 => {
+      const [world, canvas] = [new World(), new Canvas(8)];
+      const material = new Material({ roughness: 1.0, ...more });
+      world.add({ geometry: Geometry.plane(2.0, 2.0), material });
+      if (sun) {
+        world.add({ light: Light.sun({ intensity: 1.0 }), position: FRONT, lookAt: HERE });
+      } else if (more.emissive === undefined) {
+        world.sky = Sky.even(WHITE);
+      }
+      const camera = new Camera({ height: 1.0, position: FRONT, toneMap: ToneMap.None });
+      return lightAt(canvas, world, camera, 4, 4);
+    };
+    // Red only counts.
+    const occlusionMap = solid(64, 255, 255);
+    expect(near(lit({ occlusionMap }), lit({}) * 0.251)).toBe("");
+    expect(near(lit({ occlusionMap }, true), lit({}, true))).toBe("");
+    const emissive = rgb(0xffffff);
+    expect(near(lit({ emissive }), 1.0)).toBe("");
+    expect(near(lit({ emissive, emissiveMap: solid(64, 255, 255) }), 0.251)).toBe("");
   });
 
   it("bumps where its normal map says, with and without tangents", () => {
