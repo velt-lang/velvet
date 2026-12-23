@@ -50,7 +50,7 @@ typedef struct {
   vui_handle handle;
   Window window;
   Cursor cursor;
-  int mapped, wants_keyboard;
+  int mapped, wants_keyboard, placed;
   int turning; // 1 + the full screen that is so, and told once its size has come
   int left, right, top, bottom;              // the frame around it, in pixels
   int32_t wide, high;                        // in pixels, as last told
@@ -355,7 +355,8 @@ static int32_t pixels(double points) { return (int32_t)fmax(1, round(points * sc
 static void limits(vui_window *w) {
   XSizeHints h = {.flags = PMinSize | PWinGravity, .min_width = pixels(w->min_width), .min_height = pixels(w->min_height),
                   .win_gravity = NorthWestGravity};
-  if (w->x || w->y) h.flags |= PPosition;
+  // Without it a window manager may put the window where it likes, which is fine when nobody asked.
+  if (of(w)->placed) h.flags |= USPosition;
   x_XSetWMNormalHints(display, of(w)->window, &h);
 }
 static void title(vui_window *w) {
@@ -375,14 +376,10 @@ static void *surface(vui_window *w) { return &of(w)->handle; }
 
 static int open(vui_window *w) {
   int32_t wide = pixels(w->width), high = pixels(w->height);
+  int placed = !isnan(w->x) || !isnan(w->y);
+  if (isnan(w->x)) w->x = (DisplayWidth(display, screen) - wide) / 2 / scale;
+  if (isnan(w->y)) w->y = (DisplayHeight(display, screen) - high) / 2 / scale;
   int x = (int)round(w->x * scale), y = (int)round(w->y * scale);
-  int placed = w->x != 0 || w->y != 0;
-  if (!placed) {
-    x = (DisplayWidth(display, screen) - wide) / 2;
-    y = (DisplayHeight(display, screen) - high) / 2;
-    w->x = x / scale;
-    w->y = y / scale;
-  }
   XSetWindowAttributes a = {.event_mask = KeyPressMask | KeyReleaseMask | ButtonPressMask | ButtonReleaseMask |
                                           PointerMotionMask | EnterWindowMask | LeaveWindowMask | FocusChangeMask |
                                           StructureNotifyMask | PropertyChangeMask,
@@ -392,6 +389,7 @@ static int open(vui_window *w) {
   if (!made) return 0;
   land *l = w->own = calloc(1, sizeof *l);
   l->window = made;
+  l->placed = placed;
   l->wide = wide;
   l->high = high;
   l->handle = (vui_handle){.kind = VUI_HANDLE_X11, .display = display, .window = made};

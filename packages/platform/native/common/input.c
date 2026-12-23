@@ -75,6 +75,19 @@ void vui_input_closed(vui_window *w) {
   vui_pads_silent();
 }
 
+// Control characters are left out.
+void vui_told_text(vui_window *w, const char *text) {
+  for (const uint8_t *s = (const uint8_t *)text; s && *s;) {
+    int more = *s < 0x80 ? 0 : *s < 0xE0 ? 1 : *s < 0xF0 ? 2 : 3;
+    int32_t c = more ? *s & (0x3F >> more) : *s;
+    for (s++; more && *s; more--) c = c << 6 | (*s++ & 0x3F);
+    if (c < 0x20 || c == 0x7F) continue;
+    vui_event e = vui_event_of(w, VUI_TEXT);
+    e.a = c;
+    vui_push(e);
+  }
+  vui_wake(NULL);
+}
 void vui_told_key(vui_window *w, int32_t code, int32_t action, int32_t mods, const char *text) {
   if (code < 0 || code >= VUI_KEYS || (!action && !w->keys[code])) return; // told up already
   w->keys[code] = action != 0;
@@ -85,16 +98,7 @@ void vui_told_key(vui_window *w, int32_t code, int32_t action, int32_t mods, con
     mods = action || (other >= 0 && w->keys[other]) ? mods | 1 << kind : mods & ~(1 << kind);
   }
   push_key(w, code, action, mods);
-  // Shortcuts type nothing, nor do control characters.
-  for (const uint8_t *s = (const uint8_t *)text; action && s && *s && !(mods & (2 | 8));) {
-    int more = *s < 0x80 ? 0 : *s < 0xE0 ? 1 : *s < 0xF0 ? 2 : 3;
-    int32_t c = more ? *s & (0x3F >> more) : *s;
-    for (s++; more && *s; more--) c = c << 6 | (*s++ & 0x3F);
-    if (c < 0x20 || c == 0x7F) continue;
-    vui_event e = vui_event_of(w, VUI_TEXT);
-    e.a = c;
-    vui_push(e);
-  }
+  if (action && !(mods & (2 | 8))) vui_told_text(w, text); // shortcuts type nothing
   vui_wake(NULL);
 }
 
@@ -160,11 +164,4 @@ int32_t vui_window_lock_pointer(vui_window *w, int32_t on) {
   vui_push(e);
   vui_wake(NULL);
   return w->locked;
-}
-
-// Input methods, not yet (epic E14, task 4): every key types what it types by itself.
-void vui_window_set_text_input(vui_window *w, int32_t on, double x, double y, double width, double height,
-                               const char *text, int64_t start, int64_t from, int64_t to) {
-  (void)w; (void)on; (void)x; (void)y; (void)width; (void)height;
-  (void)text; (void)start; (void)from; (void)to;
 }

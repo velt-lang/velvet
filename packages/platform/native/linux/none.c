@@ -10,3 +10,10 @@ int32_t vui_os_pad_rumble(int32_t pad, double strong, double weak, double second
   (void)pad; (void)strong; (void)weak; (void)seconds;
   return 0;
 }
+
+// Input methods, not yet (epic E14, task 4): every key types what it types by itself.
+void vui_window_set_text_input(vui_window *w, int32_t on, double x, double y, double width, double height,
+                               const char *text, int64_t start, int64_t from, int64_t to) {
+  (void)w; (void)on; (void)x; (void)y; (void)width; (void)height;
+  (void)text; (void)start; (void)from; (void)to;
+}

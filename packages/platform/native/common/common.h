@@ -9,7 +9,8 @@
 
 // A window system. What it is told to do it may do later, or not at all: only what it reports counts.
 typedef struct vui_system {
-  // `w` is as asked for, and not shown. It may set `own`, and the place, size and scale if it knows better. 0: refused.
+  // `w` is as asked for, and not shown. It may set `own`, and the place, size and scale if it
+  // knows better. `x`, `y` are NAN where none was asked for: centred. What it leaves so becomes 0. 0: refused.
   int (*open)(vui_window *w);
   void (*close)(vui_window *w);
   void (*show)(vui_window *w, int visible);
@@ -58,7 +59,8 @@ struct vui_window {
 };
 extern vui_window *vui_windows; // the one shown in front first
 
-// --- What the OS brings, beside `vui_run`, `vui_stop`, `vui_wake` and `vui_wake_fn` of vui.h.
+// --- What the OS brings, beside `vui_run`, `vui_stop`, `vui_wake`, `vui_wake_fn`, `vui_now` and
+// `vui_window_set_text_input` of vui.h.
 
 void vui_os_begin(void);                     // an app begins; more than one may, one after another
 const vui_system *vui_os_system(void);       // what windows are opened on; NULL: there is none
@@ -105,8 +107,10 @@ void vui_told_less_motion(void); // it may have changed
 // --- input.c. Codes are the OS's, buttons vui.h's.
 
 void vui_told_keyboard(vui_window *w, int has);
-// `text`: what it types by itself, in UTF-8, or NULL. Shortcuts' and control characters are left out here.
+// `text`: what it types by itself, in UTF-8, or NULL. It is left out with Control or Super in `mods`, as a shortcut's:
+// where AltGr comes as Control and Alt, the OS side takes those two out of `mods` first.
 void vui_told_key(vui_window *w, int32_t code, int32_t action, int32_t mods, const char *text);
+void vui_told_text(vui_window *w, const char *text); // that no key of ours typed: an emoji panel's
 void vui_told_button(vui_window *w, int32_t button, int32_t down, double x, double y, int32_t mods, int32_t clicks);
 // `none_down`: no button is, as the system knows. While the pointer is locked it tells nothing.
 void vui_told_pointer(vui_window *w, double x, double y, int32_t mods, int none_down);

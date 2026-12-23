@@ -926,7 +926,7 @@ int32_t vgpu_surface_configure(vgpu_surface *s, int32_t width, int32_t height, i
     return 1;
   }
   char why[256] = "";
-  if (!vgpu_os_presentable(s->handle, why, sizeof why)) {
+  if (!no_gpu && !vgpu_os_presentable(s->handle, why, sizeof why)) {
     fail_text("nothing can be shown in this window", why);
     return 1;
   }
