@@ -18,6 +18,7 @@ typedef int32_t UErrorCode; // above 0: it failed
 #define FUNCTIONS(X) \
   X(int32_t, u_charDirection, (int32_t c)) \
   X(int8_t, u_hasBinaryProperty, (int32_t c, int32_t which)) \
+  X(int32_t, u_getIntPropertyValue, (int32_t c, int32_t which)) \
   X(UBiDi *, ubidi_open, (void)) \
   X(void, ubidi_setPara, (UBiDi *, const uint16_t *text, int32_t length, uint8_t level, uint8_t *levels, UErrorCode *)) \
   X(const uint8_t *, ubidi_getLevels, (UBiDi *, UErrorCode *)) \
@@ -89,6 +90,31 @@ bool vtext_is_letter(uint16_t c) { return is_letter(c) || (c >= 0x300 && is_mark
 bool vt_is_emoji(uint32_t c) {
   if (c < 0x231A) return false;
   return icu() ? x_u_hasBinaryProperty((int32_t)c, EMOJI) : c >= 0x1F300 && c < 0x1FB00;
+}
+
+enum { JOINING_TYPE = 0x1007 }; // a property, and its values
+enum { JOIN_CAUSING = 1, DUAL = 2, LEFT_JOINING = 3, RIGHT_JOINING = 4, TRANSPARENT_JOINING = 5 };
+static int32_t joining_of(uint32_t c) {
+  if (icu()) return x_u_getIntPropertyValue((int32_t)c, JOINING_TYPE);
+  // Without ICU all letters of these scripts join: rather no space than one inside a word.
+  if (is_mark(c)) return TRANSPARENT_JOINING;
+  hb_script_t s = c == 0x200D || c == 0x640 ? HB_SCRIPT_ARABIC : hb_unicode_script(hb_unicode_funcs_get_default(), c);
+  bool joined = s == HB_SCRIPT_ARABIC || s == HB_SCRIPT_SYRIAC || s == HB_SCRIPT_MONGOLIAN || s == HB_SCRIPT_NKO ||
+                s == HB_SCRIPT_MANDAIC || s == HB_SCRIPT_MANICHAEAN || s == HB_SCRIPT_PHAGS_PA || s == HB_SCRIPT_ADLAM ||
+                s == HB_SCRIPT_PSALTER_PAHLAVI || s == HB_SCRIPT_HANIFI_ROHINGYA || s == HB_SCRIPT_SOGDIAN;
+  return joined && (is_letter(c) || c == 0x200D) ? DUAL : 0;
+}
+bool vt_joins(const uint16_t *u, int32_t length, int32_t i) {
+  if (i <= 0 || i >= length || u[i] < 0x300 || u[i - 1] < 0x300) return false;
+  int32_t type = TRANSPARENT_JOINING;
+  for (int32_t k = i, next; type == TRANSPARENT_JOINING && k > 0;) {
+    k -= k > 1 && u[k - 1] >= 0xDC00 && u[k - 1] < 0xE000 && u[k - 2] >= 0xD800 && u[k - 2] < 0xDC00 ? 2 : 1;
+    type = joining_of(vt_character(u, length, k, &next));
+  }
+  if (type != JOIN_CAUSING && type != DUAL && type != LEFT_JOINING) return false;
+  type = TRANSPARENT_JOINING;
+  for (int32_t k = i; type == TRANSPARENT_JOINING && k < length;) type = joining_of(vt_character(u, length, k, &k));
+  return type == JOIN_CAUSING || type == DUAL || type == RIGHT_JOINING;
 }
 
 // --- Directions.
@@ -222,10 +248,13 @@ static void simple_marks(const uint16_t *u, int32_t length, int32_t which, uint8
 
 typedef struct HyphenDict HyphenDict;
 static HyphenDict *(*x_hnj_hyphen_load)(const char *file);
+static void (*x_hnj_hyphen_free)(HyphenDict *);
 static int (*x_hnj_hyphen_hyphenate2)(HyphenDict *, const char *word, int size, char *hyphens, char *joined, char ***rep,
                                       int **pos, int **cut);
 
-static const char FOLDER[] = "/usr/share/hyphen";
+#ifndef VT_HYPHENS // (a test has its own)
+#define VT_HYPHENS "/usr/share/hyphen"
+#endif
 // The file for a language, "" when there is none: of its country, of the country that has its name, or any.
 static void file_for(const char *language, char into[512]) {
   into[0] = 0;
@@ -234,7 +263,7 @@ static void file_for(const char *language, char into[512]) {
   size_t n = strlen(first);
   if (n < 2) return;
   int best = 0;
-  DIR *d = opendir(FOLDER);
+  DIR *d = opendir(VT_HYPHENS);
   for (struct dirent *f; d && (f = readdir(d));) {
     const char *name = f->d_name;
     size_t whole = strlen(name);
@@ -248,43 +277,67 @@ static void file_for(const char *language, char into[512]) {
     int good = same ? 4 : !more || home ? 3 : american ? 2 : 1;
     if (good <= best) continue;
     best = good;
-    snprintf(into, 512, "%s/%s", FOLDER, name);
+    snprintf(into, 512, "%s/%s", VT_HYPHENS, name);
   }
   if (d) closedir(d);
 }
 
-static struct {
-  char language[64];
-  HyphenDict *rules;
+// The rules of a file; some take seconds to load, so those of a few files stay.
+enum { FILES = 8, LANGUAGES = 32 };
+typedef struct rules {
+  char file[512]; // "": a free place
+  HyphenDict *words; // NULL: the file is no good
   iconv_t to; // the letters as the dictionary has them
-} hyphens;
+} rules;
+static rules kept_rules[FILES];
 
-static bool rules_for(const char *language) {
+static rules *load_rules(const char *file) {
+  static int oldest;
+  for (int i = 0; i < FILES; i++) if (!strcmp(kept_rules[i].file, file)) return &kept_rules[i];
+  rules *r = &kept_rules[oldest];
+  oldest = (oldest + 1) % FILES;
+  if (r->words) x_hnj_hyphen_free(r->words);
+  if (r->file[0] && r->to != (iconv_t)-1) iconv_close(r->to);
+  *r = (rules){.to = (iconv_t)-1};
+  strcpy(r->file, file);
+  char letters[32] = "";
+  FILE *f = fopen(file, "r");
+  if (!f) return r;
+  if (fscanf(f, "%31s", letters) != 1) letters[0] = 0;
+  fclose(f);
+  r->to = iconv_open(letters, "UTF-16LE");
+  if (r->to != (iconv_t)-1) r->words = x_hnj_hyphen_load(file);
+  return r;
+}
+
+// The rules for a language; NULL when there are none.
+static const rules *rules_for(const char *language) {
   static int there = -1;
   if (there < 0) {
     void *lib = dlopen("libhyphen.so.0", RTLD_NOW | RTLD_LOCAL);
     there = lib && (*(void **)&x_hnj_hyphen_load = dlsym(lib, "hnj_hyphen_load")) &&
+            (*(void **)&x_hnj_hyphen_free = dlsym(lib, "hnj_hyphen_free")) &&
             (*(void **)&x_hnj_hyphen_hyphenate2 = dlsym(lib, "hnj_hyphen_hyphenate2"));
   }
-  if (!there || !language[0] || strlen(language) >= sizeof hyphens.language) return false;
-  if (!strcmp(hyphens.language, language)) return hyphens.rules;
-  // (Those of the language before stay in memory: a program has few.)
-  strcpy(hyphens.language, language);
-  hyphens.rules = NULL;
-  char file[512], letters[32] = "";
-  file_for(language, file);
-  FILE *f = file[0] ? fopen(file, "r") : NULL;
-  if (!f) return false;
-  if (fscanf(f, "%31s", letters) != 1) letters[0] = 0;
-  fclose(f);
-  hyphens.to = iconv_open(letters, "UTF-16LE");
-  if (hyphens.to != (iconv_t)-1) hyphens.rules = x_hnj_hyphen_load(file);
-  return hyphens.rules;
+  // Which file a language has: the folder is read once for each.
+  static struct { char language[64], file[512]; } known[LANGUAGES];
+  static int next;
+  if (!there || !language[0] || strlen(language) >= sizeof known[0].language) return NULL;
+  int at = 0;
+  while (at < LANGUAGES && strcmp(known[at].language, language)) at++;
+  if (at == LANGUAGES) {
+    at = next;
+    next = (next + 1) % LANGUAGES;
+    strcpy(known[at].language, language);
+    file_for(language, known[at].file);
+  }
+  const rules *r = known[at].file[0] ? load_rules(known[at].file) : NULL;
+  return r && r->words ? r : NULL;
 }
 
-int32_t vtext_hyphenates(const char *language) { return rules_for(language); }
+int32_t vtext_hyphenates(const char *language) { return rules_for(language) != NULL; }
 
-static void hyphenate(const uint16_t *u, int32_t length, uint8_t *into) {
+static void hyphenate(const rules *r, const uint16_t *u, int32_t length, uint8_t *into) {
   // Letter by letter: the answer counts them as the dictionary writes them.
   enum { MOST = 256 };
   char word[MOST * 4], marks[MOST * 4 + 8];
@@ -296,8 +349,8 @@ static void hyphenate(const uint16_t *u, int32_t length, uint8_t *into) {
     if (next - i == 1) small[0] = (uint16_t)(c < 0x80 ? c | 0x20 : (c >= 0xC0 && c < 0xDF) || (c >= 0x410 && c < 0x430) ? c + 0x20 : c);
     char *from = (char *)small, *to = word + n;
     size_t left = (size_t)(next - i) * 2, room = 4;
-    if (iconv(hyphens.to, &from, &left, &to, &room) == (size_t)-1) {
-      iconv(hyphens.to, NULL, NULL, NULL, NULL);
+    if (iconv(r->to, &from, &left, &to, &room) == (size_t)-1) {
+      iconv(r->to, NULL, NULL, NULL, NULL);
       return; // a letter that the language doesn't have
     }
     for (int32_t past = (int32_t)(to - word); n < past; n++) unit_after[n] = next;
@@ -306,7 +359,7 @@ static void hyphenate(const uint16_t *u, int32_t length, uint8_t *into) {
   int *pos = NULL, *cut = NULL;
   memset(marks, 0, sizeof marks);
   // (With `rep`, a word would be written otherwise when it is parted, "Schiff-fahrt": those places are left out.)
-  if (n < 2 || x_hnj_hyphen_hyphenate2(hyphens.rules, word, n, marks, NULL, &rep, &pos, &cut)) return;
+  if (n < 2 || x_hnj_hyphen_hyphenate2(r->words, word, n, marks, NULL, &rep, &pos, &cut)) return;
   int32_t letter = 0;
   for (int32_t i = 0; i < n; i++) {
     // One mark for each letter, however many bytes it has.
@@ -338,7 +391,8 @@ void vtext_marks(const uint16_t *u, int32_t length, const char *language, int32_
     x_ubrk_first(it);
     for (int32_t i; (i = x_ubrk_next(it)) >= 0;) into[i] |= VTEXT_BREAK;
   }
-  if ((which & VTEXT_HYPHEN) && rules_for(language)) hyphenate(u, length, into);
+  const rules *r = which & VTEXT_HYPHEN ? rules_for(language) : NULL;
+  if (r) hyphenate(r, u, length, into);
   left &= ~VTEXT_HYPHEN;
   if (left) simple_marks(u, length, left, into);
 }
