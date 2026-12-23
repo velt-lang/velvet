@@ -58,6 +58,7 @@ struct vgpu_surface {
 static vgpu_surface *surfaces; // all there are
 static void frame_end(vgpu_surface *s, int release);
 static int current(vgpu_surface *s);
+static void idle_now(void);
 
 static WGPUInstance instance;
 static WGPUAdapter adapter;
@@ -254,6 +255,8 @@ int32_t vgpu_generation(void) { return generation; }
 void vgpu_lose(void) {
   if (lost) return;
   // While wgpu still takes them back. A frame kept is a swap chain kept, and Windows gives a window no second one.
+  // What was drawn into one keeps it too, until somebody sees that the GPU is done.
+  if (surfaces) idle_now();
   for (vgpu_surface *s = surfaces; s; s = s->after) frame_end(s, current(s));
   w.DeviceDestroy(device);
   lose("it was given up");
