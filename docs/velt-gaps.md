@@ -74,21 +74,41 @@ wherever such a copy is made of an object still in use. That is every program wi
 keeps `props` one object by writing its fields. So `props` is a typed `Proxy` whose `get` reads the newest object
 the parent gave: nothing is written through `any`, and a typed `Proxy` in the program makes such copies views.
 Where names are needed, `Object.keys(p as Record<string, any>)` is allowed.
-- **For authors of apps: throw `Error`, or plain classes of it, never a string or an object,** until velt #5681 is
-  mended. One such function can keep `errorScope`, or a `try` of yours, from catching errors elsewhere in the program.
-- An error thrown by a function called through `any` can end the program ("Uncaught Error") although a `try` stands
-  right around the call (velt #5681). Whether it does is decided for the whole program: when any code in it can't take an `any`
-  as an error, the compiler starts over with such calls as calls that never throw (`VELT_SEMA_TIMINGS=1` prints
-  "any_calls started over without the flag"). So core never calls an app's function through `any`: it casts it
-  back to the very type it was given as, by one alias (`Told` in `ref.velt`); the same type written out a second
-  time is another type here.
-  An error can't leave a proxy's `get` or `set` at all: a wrong `model` tells the component's `errorScope` itself.
-  Such code is a function, an arrow function or a generator that calls through `any` and whose `throws` names a
-  string, an object or a generic class; or a `switch` on what a `catch` caught. One in the program is enough, called
-  or not. There is none in our packages.
-  **Without a test because of it:** a new function given as `model` that throws when it is first asked. `Binding`
-  (`model.velt`) catches that and tells the `errorScope` around its component, not the parent whose render gave it;
-  in core's test program the error ends the program. The test belongs in `tests/model.velt`, once Velt has mended it.
+- **An error of a function called through `any` can end the program ("Uncaught Error") although a `try` stands right
+  around the call** (velt #5681). Whether it does is decided for the whole program: in some programs the compiler
+  takes such calls as calls that never throw. One piece of code sets it off, called or not:
+  - a function, an arrow function or a generator that calls through `any` and whose `throws` names a string, an
+    object or a generic class;
+  - a `switch` on what a `catch` caught;
+  - a function value that comes back to the function that calls it in a `try`, with a call through `any` on the way.
+
+  **For authors of apps**, until Velt has mended it: throw `Error`, or plain classes of it, never a string or an
+  object; and where functions call each other round through a function type, write what it throws into the type:
+  `const go: (n: i64) => void throws any = …`. Else one such function can keep `errorScope`, or a `try` of yours,
+  from catching errors elsewhere in the program.
+
+  To call a function that you hold as `any` so that its error can be caught in such a program too, give it and cast it
+  back by one and the same alias. The type written out again, or the alias of another type, doesn't do:
+
+  ```ts
+  type Get<T> = () => T;
+  const typed: Get<string> = () => { throw new Error("no"); };
+  const held: any = typed;
+  (held as Get<string>)();      // its error can be caught
+  (held as () => string)();     // ends the program
+  ```
+
+  In core it concerns a function given as `model`: its type is lost on the way through a component's props, while handlers
+  (`Fn`) and functions as `ref` (`Told`) are called by the alias they were given as. **So today an error thrown in a
+  `model` ends the program.** One thrown in a setup, an effect, a handler, a `ref` function or a load reaches the
+  `errorScope`. What sets it off is in `run` (`window.velt`), so it is in every app; we don't know what it is. Two more
+  places did, and look a little odd since: `refer` (`ref.velt`) gives an error back instead of throwing it, and a
+  stage's app begins outside of `Scope.run`.
+
+  Tests that throw at each place, in core (`tests/async.velt`) and in an app (`apps/hello/tests/errors.test.velt`), show
+  what is caught. `VELT_SEMA_TIMINGS=1 velt check` prints "any_calls started over without the flag" for such a
+  program, but not for every one.
+- An error can't leave a proxy's `get` or `set` at all: a wrong `model` tells the component's `errorScope` itself.
 - An element's `ref` takes a `ref()` only, a component's a function too. SignalX takes both on both. Attribute
   values are one union, and that can hold one function type (`Fn`): `(element: UiElement | null) => void` beside it
   is refused ("not assignable to `JSX.AttrValue`").
