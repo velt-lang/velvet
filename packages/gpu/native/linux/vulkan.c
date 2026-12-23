@@ -36,11 +36,10 @@ WGPUSurface vgpu_os_surface(const vgpu_functions *w, WGPUInstance instance, void
 // A Wayland surface that is drawn to before it has its place on the screen ends the connection. A ghost never has.
 int32_t vgpu_os_visible(void *handle) { return ((linux_handle *)handle)->shown; }
 
-// Vulkan may refuse a window a second swapchain (VK_ERROR_NATIVE_WINDOW_IN_USE_KHR); Mesa 25.2 doesn't, on X11
-// nor on Wayland (weston), and other drivers are untried. Letting
-// go of the first is no way out: with a lost device's frame wgpu ends the process ("SwapchainAcquireSemaphore
-// that is still in use").
-int32_t vgpu_os_one_surface(void) { return 0; }
+// NVIDIA's driver refuses a window a second swapchain while the first is there, and wgpu ends the process for that ("Invalid
+// surface"), on X11 and on Wayland. Mesa allows it, so no test on Mesa alone sees the difference: tests/linux/lost.c counts
+// the surfaces instead.
+int32_t vgpu_os_one_surface(void) { return 1; }
 int32_t vgpu_os_presentable(void *handle, char *why, size_t size) {
   (void)handle; (void)why; (void)size;
   return 1;

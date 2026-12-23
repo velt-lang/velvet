@@ -68,6 +68,7 @@ struct vgpu_surface {
 static vgpu_surface *surfaces; // all there are
 static void frame_end(vgpu_surface *s, int release);
 static int current(vgpu_surface *s);
+static void surface_release(vgpu_surface *s);
 static void idle_now(void);
 
 static held holding = {&holding, &holding, NULL};
@@ -349,10 +350,11 @@ int32_t vgpu_reopen(void) {
   // Of a device that Windows took away nothing may be left, or there is no new one.
   let_go_of_all();
   for (vgpu_surface *s = surfaces; s; s = s->after) {
+    frame_end(s, 0); // one that was held when the device was lost
     if (s->ghost) w.TextureRelease(s->ghost);
     s->ghost = NULL;
     if (!s->surface || !vgpu_os_one_surface()) continue;
-    w.SurfaceRelease(s->surface);
+    surface_release(s);
     s->surface = NULL;
   }
   if (queue) w.QueueRelease(queue); // it keeps its device
@@ -1127,6 +1129,10 @@ static void frame_end(vgpu_surface *s, int release) {
   if (release && !s->shown) w.TextureRelease(s->frame.texture);
   s->frame.texture = NULL;
 }
+// With a lost device's frame in it, it stays for good: Vulkan's ends the process when it goes before the frame does.
+static void surface_release(vgpu_surface *s) {
+  if (!s->stuck) w.SurfaceRelease(s->surface);
+}
 // A ghost has one texture in place of a swap chain. So it is no proof of what only that does: wait for the display, take
 // turns between images, go out of date when the window changes, refuse a window a second one, or need the window's
 // thread. Tests of these need a real window.
@@ -1150,7 +1156,7 @@ static int32_t size_window(vgpu_surface *s, int32_t width, int32_t height, int32
   if (!s->surface || (s->generation && s->generation != generation)) {
     // It still has the lost device, and perhaps a frame of it.
     if (s->surface && vgpu_os_one_surface()) {
-      w.SurfaceRelease(s->surface);
+      surface_release(s);
       s->surface = NULL;
     }
     WGPUSurface fresh = surface_of(s->handle);
@@ -1243,7 +1249,7 @@ void vgpu_surface_free(vgpu_surface *s) {
   if (s->before) s->before->after = s->after;
   else surfaces = s->after;
   if (s->after) s->after->before = s->before;
-  if (s->surface) w.SurfaceRelease(s->surface);
+  if (s->surface) surface_release(s);
   if (s->ghost) w.TextureRelease(s->ghost);
   free(s);
 }
