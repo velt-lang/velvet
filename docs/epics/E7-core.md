@@ -70,8 +70,8 @@ reached and used by keyboard, and motion never stutters.
   middle), `opacity`, `blur`, `brightness`, `saturate`, and `backdropBlur`, `backdropBrightness`, `backdropSaturate`
   for what is behind the box. None of them takes a layout, and none changes how far something scrolls.
 - **Where a layer begins.** A layer is a texture of its own. A part that is faded gets one only when things in it
-  overlap (or while its opacity is in motion); else the fade is in the colours. `blur`, `brightness` and `saturate`
-  always take one. Layers of one height share one texture and one pass. Glass ends the pass, copies what is behind,
+  overlap (or while its opacity is in motion); else the fade is in the colours. `blur` always takes one, `brightness`
+  and `saturate` only above 1 and only when things overlap: else they too are in the colours. Layers of one height share one texture and one pass. Glass ends the pass, copies what is behind,
   and goes on. Textures are reused, and let go when no frame has asked for them for a while.
 - **At rest and in motion.** What rests and isn't turned is painted where it is shown, on whole pixels, so its text
   is as sharp as any. What changes twice within 0.1 s is in motion: it is painted once into a space of its own, and
