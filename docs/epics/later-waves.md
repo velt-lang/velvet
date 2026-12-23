@@ -12,3 +12,8 @@ Briefs with task lists are written when a wave starts, from what the wave before
 - **E13 Windows, E14 Linux:** wait for a git remote and machines.
 - **E15 Packaging:** `.app` with the GPU library inside, signing; later MSI and AppImage.
 - **E16 Media:** image decoding, SVG, video as a texture.
+- **E18 Effects and simulation:** packages of their own, so that only who uses one pays for it. In this order, as each
+  stands on the one before: materials in WGSL and compute (E8, task 8); particles on the GPU (rain, smoke, sparks, with
+  soft edges, hitting the ground); cloth (cloaks, flags, awnings) that meets the shapes of velvet-physics; hair as
+  strands, moved like cloth and drawn with smooth edges; soft bodies and water last. *Done when each has a scene in the
+  neon city or a page in the showcase, a budget that is measured, and the same picture at 30 and at 120 a second.*

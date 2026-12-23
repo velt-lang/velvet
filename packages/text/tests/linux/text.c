@@ -11,6 +11,7 @@
 static bool without;
 static void *open_library(const char *file, int how) { return without && strstr(file, "libicu") ? NULL : dlopen(file, how); }
 #define dlopen open_library
+#include "../../native/linux/desktop.h"
 #include "../../native/linux/marks.c"
 #undef dlopen
 
@@ -118,6 +119,14 @@ int main(int count, char **words) {
   check("x אב גד", "0 1 2 3 4 5 6 ", NULL);
   width = 0;
   check_joined();
+  static const char *const said[][2] = {{"Cantarell 11", "Cantarell"}, {"Noto Sans Semi-Bold Italic 10.5", "Noto Sans"},
+                                        {"Noto Sans,10,-1,5,50,0,0,0,0,0", "Noto Sans"}, {"Source Sans 3 11", "Source Sans 3"},
+                                        {"Bold", "Bold"}, {"Gothic720", "Gothic720"}, {"", ""}};
+  for (size_t i = 0; i < sizeof said / sizeof *said; i++) {
+    char family[64];
+    vt_family_in(said[i][0], family, sizeof family);
+    if (strcmp(family, said[i][1])) wrong = 1, printf("\"%s\" is the font %s\n", said[i][0], family);
+  }
   if (icu() == without) wrong = 1, puts("ICU: this machine has none, or it was found all the same");
   static const double sizes[] = {0.7, 9, 16, 300};
   for (int i = 0; i < 4; i++) {
