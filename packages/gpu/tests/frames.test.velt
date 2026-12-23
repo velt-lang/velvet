@@ -1,6 +1,19 @@
 // gpu: a frame of a window's surface, used at the wrong time: it gets an error that names the mistake, or does
 // no harm, and the surface goes on. (What else Velt code does wrong: misuse.test.velt.)
-import { errorCount, hasGpu, Pass, Pipeline, Sampler, submit, Surface, Texture } from "../src/lib";
+import {
+  errorCount,
+  Format,
+  gpuTiming,
+  hasGpu,
+  Pass,
+  Pipeline,
+  Sampler,
+  submit,
+  Surface,
+  Texture,
+  TextureUse,
+} from "../src/lib";
+import { vgpu_unsent } from "../src/native";
 import { describe, expect } from "velt/test";
 import { BLACK, next, onSurface, pixel, target, windowsLayer } from "./helpers";
 import { said } from "./mistakes";
@@ -10,6 +23,14 @@ const SAMPLES = `
 @group(0) @binding(1) var s: sampler;
 @vertex fn vs() -> @builtin(position) vec4f { return vec4f(0.0); }
 @fragment fn fs() -> @location(0) vec4f { return textureSample(t, s, vec2f(0.5)); }`;
+
+/** All of the target as the texture's corner is. */
+const LOADED = `
+@group(0) @binding(0) var image: texture_2d<f32>;
+@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+  return vec4f(f32(i & 1u) * 4.0 - 1.0, f32(i >> 1u) * 4.0 - 1.0, 0.0, 1.0);
+}
+@fragment fn fs() -> @location(0) vec4f { return textureLoad(image, vec2u(0), 0); }`;
 
 /** The test: `wrong` gives an error with `why` in it, and the frame after it is drawn. */
 function refused(name: string, why: string, wrong: () => string): void {
@@ -154,6 +175,50 @@ describe("a frame", () => {
     other.dispose();
     expect(errorCount()).toBe(before);
     expect(next()).toBe("drawn");
+  });
+
+  onSurface("while much is loaded, which is sent off before it is shown", () => {
+    const [mega, errors]: i64[] = [1048576, errorCount()];
+    const s = shown();
+    // What the first frame shows can be read here.
+    const same = Texture.create(8, 8, Format.Bgra8, TextureUse.Target | TextureUse.Read);
+    const p = Pipeline.render(LOADED, { format: Format.Bgra8 });
+    const pixels: u8[] = new Array<u8>(4 * mega).fill(255);
+    const load = (): Texture => {
+      let last = Texture.create(1024, 1024, Format.Bgra8, TextureUse.Sampled);
+      for (let i = 0; i < 9; i++) {
+        last.dispose();
+        last = Texture.create(1024, 1024, Format.Bgra8, TextureUse.Sampled);
+        last.write(0, 0, 1024, 1024, pixels);
+      }
+      return last;
+    };
+    const f = frame(s);
+    const before = gpuTiming().submits;
+    clear(f);
+    clear(same);
+    const loaded = load();
+    // SAFETY: reads a number.
+    const waiting = unsafe { vgpu_unsent() };
+    expect(waiting > 0 && waiting <= 64 * mega).toBe(true);
+    for (const color of [f, same]) {
+      const pass = new Pass({ color });
+      pass.pipeline(p);
+      pass.bind(0, p.bind(0, [loaded]));
+      // In the middle of a pass too.
+      load().dispose();
+      pass.draw(3);
+      pass.end();
+    }
+    // Nothing that was recorded went with it.
+    expect(gpuTiming().submits - before).toBe(0);
+    submit();
+    expect(gpuTiming().submits - before).toBe(1);
+    s.present();
+    expect(hasGpu() ? pixel(same, 4, 4) : "255,255,255,255").toBe("255,255,255,255");
+    s.configure(16, 16);
+    goesOn(s);
+    expect(errorCount()).toBe(errors);
   });
 
   refused("of a surface that is disposed", "the surface is disposed", () => {

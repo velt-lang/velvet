@@ -19,17 +19,27 @@ void vui_wayland_clip_input(uint32_t s) { serial = s; }
 // The best first. All of them are UTF-8 between programs of today.
 static const char *const kinds[] = {"text/plain;charset=utf-8", "UTF8_STRING", "text/plain", "TEXT", "STRING"};
 enum { KINDS = sizeof kinds / sizeof *kinds };
-// An offer's own data: 1 + the best kind it has; 0: no text.
-static int best_of(struct wl_data_offer *o) { return (int)(intptr_t)wl_data_offer_get_user_data(o); }
+// An offer's own data (linux.h says what is in it), and its 1 + the best kind of text; 0: none.
+static int about(struct wl_data_offer *o) { return (int)(intptr_t)wl_data_offer_get_user_data(o); }
+static int best_of(struct wl_data_offer *o) { return about(o) & VUI_OFFER_TEXT; }
+static void note(struct wl_data_offer *o, int about_it) { wl_data_offer_set_user_data(o, (void *)(intptr_t)about_it); }
 
 static void has_kind(void *data, struct wl_data_offer *o, const char *kind) {
   (void)data;
+  vui_wayland_offers(o, kind);
   for (int i = 0; i < KINDS; i++) {
-    if (!strcmp(kind, kinds[i]) && (!best_of(o) || i + 1 < best_of(o))) wl_data_offer_set_user_data(o, (void *)(intptr_t)(i + 1));
+    if (!strcmp(kind, kinds[i]) && (!best_of(o) || i + 1 < best_of(o))) note(o, (about(o) & ~VUI_OFFER_TEXT) | (i + 1));
   }
 }
-static void actions(void *data, struct wl_data_offer *o, uint32_t a) { (void)data; (void)o; (void)a; }
-static const struct wl_data_offer_listener on_offer = {.offer = has_kind, .source_actions = actions, .action = actions};
+static void actions(void *data, struct wl_data_offer *o, uint32_t a) {
+  (void)data;
+  vui_wayland_offer_may(o, a);
+}
+static void agreed(void *data, struct wl_data_offer *o, uint32_t a) {
+  (void)data;
+  vui_wayland_offer_agreed(o, a);
+}
+static const struct wl_data_offer_listener on_offer = {.offer = has_kind, .source_actions = actions, .action = agreed};
 
 static void offered(void *data, struct wl_data_device *d, struct wl_data_offer *o) {
   (void)data; (void)d;
@@ -40,18 +50,25 @@ static void selected(void *data, struct wl_data_device *d, struct wl_data_offer 
   if (offer) wl_data_offer_destroy(offer);
   offer = o;
 }
-// Something is dragged over a window, which takes nothing yet.
 static void dragged_in(void *data, struct wl_data_device *d, uint32_t s, struct wl_surface *f, wl_fixed_t x, wl_fixed_t y,
                        struct wl_data_offer *o) {
-  (void)data; (void)d; (void)s; (void)f; (void)x; (void)y;
-  if (o) wl_data_offer_destroy(o);
+  (void)data; (void)d;
+  vui_wayland_drag_in(s, f, wl_fixed_to_double(x), wl_fixed_to_double(y), o);
 }
-static void dragged_out(void *data, struct wl_data_device *d) { (void)data; (void)d; }
+static void dragged_out(void *data, struct wl_data_device *d) {
+  (void)data; (void)d;
+  vui_wayland_drag_out();
+}
 static void dragged(void *data, struct wl_data_device *d, uint32_t t, wl_fixed_t x, wl_fixed_t y) {
-  (void)data; (void)d; (void)t; (void)x; (void)y;
+  (void)data; (void)d; (void)t;
+  vui_wayland_drag(wl_fixed_to_double(x), wl_fixed_to_double(y));
+}
+static void let_go(void *data, struct wl_data_device *d) {
+  (void)data; (void)d;
+  vui_wayland_dropped();
 }
 static const struct wl_data_device_listener on_device = {.data_offer = offered, .enter = dragged_in, .leave = dragged_out,
-                                                         .motion = dragged, .drop = dragged_out, .selection = selected};
+                                                         .motion = dragged, .drop = let_go, .selection = selected};
 
 static void wanted(void *data, struct wl_data_source *s, const char *kind) { (void)data; (void)s; (void)kind; }
 static void send_it(void *data, struct wl_data_source *s, const char *kind, int32_t fd) {

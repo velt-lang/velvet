@@ -60,7 +60,7 @@ struct vgpu_surface {
   WGPUTexture ghost;
   vgpu_texture frame; // `texture` is NULL when none is acquired
   void *handle;
-  int32_t generation, format, vsync, latency; // of `vgpu_surface_configure`; generation 0: not yet
+  int32_t generation, format, vsync, latency, clear; // of `vgpu_surface_configure`; generation 0: not yet
   int32_t stuck; // a frame of a lost device is left in it
   vgpu_surface *before, *after; // in `surfaces`
 };
@@ -112,6 +112,7 @@ static int32_t spoilt;
 static void clocks_forget(void);
 static const WGPUPassTimestampWrites *clocked(WGPUPassTimestampWrites *into, const char *name);
 static uint32_t largest; // side of a texture
+static uint64_t unsent_bytes; // written or made since the last submit (`unsent`)
 static int32_t most_buffers; // storage buffers of a shader
 static char lost_why[1024]; // under `losing`
 static pthread_mutex_t losing = PTHREAD_MUTEX_INITIALIZER;
@@ -208,6 +209,9 @@ static void on_device(WGPURequestDeviceStatus status, WGPUDevice got, WGPUString
 }
 
 static int32_t device_new(void) {
+  // It is kept for as long as its device, as surfaces are asked by it what they can. It goes before the next is asked
+  // for: Windows gives no new device while something of a removed one is held.
+  if (adapter) w.AdapterRelease(adapter);
   adapter = NULL;
   fresh = NULL;
   WGPURequestAdapterOptions ao = {.powerPreference = WGPUPowerPreference_HighPerformance};
@@ -239,7 +243,6 @@ static int32_t device_new(void) {
   w.AdapterRequestDevice(adapter, &dd,
                          (WGPURequestDeviceCallbackInfo){.mode = WGPUCallbackMode_AllowSpontaneous,
                                                          .callback = on_device});
-  w.AdapterRelease(adapter);
   if (!fresh) return 1;
   queue = w.DeviceGetQueue(fresh);
   WGPULimits limits = {0};
@@ -347,6 +350,7 @@ int32_t vgpu_reopen(void) {
   compute = NULL;
   encoder = NULL;
   spoilt = 0;
+  unsent_bytes = 0; // what waited goes with its device
   // Of a device that Windows took away nothing may be left, or there is no new one.
   let_go_of_all();
   for (vgpu_surface *s = surfaces; s; s = s->after) {
@@ -442,6 +446,26 @@ static int in_pass(void) {
   return 1;
 }
 
+// What is written waits for the next submit, with a copy of it and the whole buffer or texture it goes to, though that
+// was freed: a program that paints and never draws would fill the memory. So once this much waits it is sent off, and
+// what the GPU is done with is let go. No order changes by it, not in the middle of a pass either: what is being
+// recorded is submitted later in any case, and all that was written until then comes before it.
+// Nothing that was recorded goes with it, as it submits no commands: so it may fall inside a frame or a pass.
+// (What is made counts though nothing may be written to it: an empty submit costs next to nothing.)
+// 1: the device was lost meanwhile, and nothing is to be made or written.
+enum { MOST_UNSENT = 64 << 20 };
+static int unsent(uint64_t bytes) {
+  if (unsent_bytes && unsent_bytes + bytes > MOST_UNSENT) {
+    if (taken()) return 1;
+    w.QueueSubmit(queue, 0, NULL);
+    w.DevicePoll(device, 0, NULL);
+    unsent_bytes = 0;
+  }
+  unsent_bytes += bytes;
+  return 0;
+}
+int64_t vgpu_unsent(void) { return (int64_t)unsent_bytes; }
+
 int32_t vgpu_most_buffers(void) { return most_buffers; }
 static void buffer_let_go(void *whole) {
   vgpu_buffer *b = whole;
@@ -457,7 +481,7 @@ vgpu_buffer *vgpu_buffer_new(uint64_t size, int32_t usage) {
   if (usage & VGPU_BUFFER_INDIRECT) u |= WGPUBufferUsage_Indirect;
   size = (size + 3) & ~3ull;
   WGPUBufferDescriptor d = {.label = named(), .usage = u, .size = size ? size : 4}; // with none, wgpu ends the process where it is used
-  if (taken()) return NULL;
+  if (taken() || unsent(size)) return NULL;
   catcher c;
   catch_errors(&c);
   WGPUBuffer b = w.DeviceCreateBuffer(device, &d);
@@ -473,6 +497,7 @@ vgpu_buffer *vgpu_buffer_new(uint64_t size, int32_t usage) {
 int32_t vgpu_buffer_write_from(vgpu_buffer *b, uint64_t offset, const void *data, uint64_t skip, uint64_t size) {
   if (!size) return 0;
   if (gone() || of_before(b->buffer)) return 1;
+  if (unsent(size)) return 1; // a copy of `data`
   catcher c;
   catch_errors(&c);
   w.QueueWriteBuffer(queue, b->buffer, offset, (const char *)data + skip, size);
@@ -515,6 +540,14 @@ static vgpu_texture *wrap(vgpu_texture t, int32_t width, int32_t height, int32_t
   }
   return out;
 }
+// About so many, for `unsent`; 0 for sizes that are refused.
+static uint64_t bytes_of(const vgpu_texture_desc *p) {
+  if (p->width < 1 || p->height < 1 || p->layers < 1 || p->samples < 1) return 0;
+  if ((uint32_t)p->width > largest || (uint32_t)p->height > largest) return 0;
+  uint32_t pixel = formats[p->format].bytes ? formats[p->format].bytes : 4;
+  uint64_t one = (uint64_t)p->width * (uint64_t)p->height * (uint64_t)p->layers * (uint64_t)p->samples * pixel;
+  return p->mips > 1 ? one + one / 3 : one;
+}
 vgpu_texture *vgpu_texture_new(const vgpu_texture_desc *p) {
   WGPUStringView name = named(); // also of what isn't made: it is not the next one's
   if (unknown(p->format, FORMATS, "Format") || unknown(p->shape, SHAPES, "Shape")) return NULL;
@@ -531,7 +564,7 @@ vgpu_texture *vgpu_texture_new(const vgpu_texture_desc *p) {
                              .size = {(uint32_t)p->width, (uint32_t)p->height, (uint32_t)p->layers},
                              .format = format_of(p->format), .mipLevelCount = (uint32_t)p->mips,
                              .sampleCount = (uint32_t)p->samples};
-  if (taken()) return NULL;
+  if (taken() || unsent(bytes_of(p))) return NULL;
   catcher c;
   catch_errors(&c);
   WGPUTexture t = w.DeviceCreateTexture(device, &d);
@@ -575,6 +608,7 @@ int32_t vgpu_texture_write(vgpu_texture *t, int32_t x, int32_t y, int32_t width,
     return 1;
   }
   if (gone() || of_before(t->view)) return 1;
+  if (unsent((uint64_t)bytes_per_row * (uint64_t)height)) return 1;
   WGPUTexelCopyTextureInfo to = first_of(t, x, y);
   WGPUTexelCopyBufferLayout layout = {.bytesPerRow = (uint32_t)bytes_per_row, .rowsPerImage = (uint32_t)height};
   WGPUExtent3D size = {(uint32_t)width, (uint32_t)height, 1};
@@ -1151,8 +1185,16 @@ static int32_t size_ghost(vgpu_surface *s, int32_t width, int32_t height, int32_
   s->ghost = t;
   return 0;
 }
+static int offers(WGPUSurface s, WGPUCompositeAlphaMode mode) {
+  WGPUSurfaceCapabilities can = {0};
+  if (w.SurfaceGetCapabilities(s, adapter, &can) != WGPUStatus_Success) return 0;
+  int found = 0;
+  for (size_t i = 0; i < can.alphaModeCount; i++) found |= can.alphaModes[i] == mode;
+  w.SurfaceCapabilitiesFreeMembers(can);
+  return found;
+}
 static int32_t size_window(vgpu_surface *s, int32_t width, int32_t height, int32_t format, int32_t vsync,
-                           int32_t latency) {
+                           int32_t latency, int32_t clear) {
   if (!s->surface || (s->generation && s->generation != generation)) {
     // It still has the lost device, and perhaps a frame of it.
     if (s->surface && vgpu_os_one_surface()) {
@@ -1163,12 +1205,24 @@ static int32_t size_window(vgpu_surface *s, int32_t width, int32_t height, int32
     if (!fresh) return 1;
     s->surface = fresh;
   }
+  WGPUCompositeAlphaMode alpha = clear ? vgpu_os_clear() : WGPUCompositeAlphaMode_Auto;
+  if (clear && !offers(s->surface, alpha)) {
+    fail_text("nothing behind this window can show through it", NULL);
+    return 1;
+  }
+  if (s->generation == generation && s->clear != clear) {
+    // Its images were made with an alpha, or without: on Windows wgpu only sizes the ones there are.
+    surface_release(s);
+    s->generation = 0; // until all of this went well
+    s->surface = surface_of(s->handle);
+    if (!s->surface) return 1;
+  }
   WGPUSurfaceConfigurationExtras extras = {
       .chain = {.sType = (WGPUSType)WGPUSType_SurfaceConfigurationExtras},
       .desiredMaximumFrameLatency = (uint32_t)latency};
   WGPUSurfaceConfiguration c = {.nextInChain = &extras.chain, .device = device, .format = format_of(format),
                                 .usage = WGPUTextureUsage_RenderAttachment, .width = (uint32_t)width,
-                                .height = (uint32_t)height, .alphaMode = WGPUCompositeAlphaMode_Auto,
+                                .height = (uint32_t)height, .alphaMode = alpha,
                                 .presentMode = vsync ? WGPUPresentMode_Fifo : WGPUPresentMode_Immediate};
   catcher e;
   catch_errors(&e);
@@ -1178,7 +1232,7 @@ static int32_t size_window(vgpu_surface *s, int32_t width, int32_t height, int32
   return 0;
 }
 int32_t vgpu_surface_configure(vgpu_surface *s, int32_t width, int32_t height, int32_t format, int32_t vsync,
-                               int32_t latency) {
+                               int32_t latency, int32_t clear) {
   if (taken()) return 1;
   if (s->stuck && vgpu_os_one_surface()) {
     fail_text("the window keeps the last frame of the GPU that went away: open another", NULL);
@@ -1199,7 +1253,7 @@ int32_t vgpu_surface_configure(vgpu_surface *s, int32_t width, int32_t height, i
     }
   }
   frame_end(s, current(s));
-  if (s->shown ? size_ghost(s, width, height, format) : size_window(s, width, height, format, vsync, latency)) return 1;
+  if (s->shown ? size_ghost(s, width, height, format) : size_window(s, width, height, format, vsync, latency, clear)) return 1;
   s->generation = generation;
   s->frame.width = width;
   s->frame.height = height;
@@ -1207,6 +1261,7 @@ int32_t vgpu_surface_configure(vgpu_surface *s, int32_t width, int32_t height, i
   s->frame.generation = generation;
   s->vsync = vsync;
   s->latency = latency;
+  s->clear = clear;
   return 0;
 }
 vgpu_texture *vgpu_surface_acquire(vgpu_surface *s) {
@@ -1235,7 +1290,7 @@ vgpu_texture *vgpu_surface_acquire(vgpu_surface *s) {
     if (t.texture) w.TextureRelease(t.texture);
     // The window changed under it: sized again it is as good as new.
     if (t.status != WGPUSurfaceGetCurrentTextureStatus_Outdated && t.status != WGPUSurfaceGetCurrentTextureStatus_Lost) break;
-    if (vgpu_surface_configure(s, s->frame.width, s->frame.height, s->format, s->vsync, s->latency)) break;
+    if (vgpu_surface_configure(s, s->frame.width, s->frame.height, s->format, s->vsync, s->latency, s->clear)) break;
   }
   return NULL;
 }
@@ -1436,12 +1491,13 @@ void vgpu_pass_begin_targets(const vgpu_pass_desc *p, const vgpu_pass_target *ta
         .resolveTarget = t->resolve ? t->resolve->target : NULL, .loadOp = t->clear ? WGPULoadOp_Clear : WGPULoadOp_Load,
         .storeOp = t->resolve && !t->keep ? WGPUStoreOp_Discard : WGPUStoreOp_Store, .clearValue = {t->r, t->g, t->b, t->a}};
   }
+  WGPUStoreOp after = p->drop_depth ? WGPUStoreOp_Discard : WGPUStoreOp_Store;
   WGPURenderPassDepthStencilAttachment depth = {
       .view = p->depth ? p->depth->target : NULL, .depthLoadOp = p->clear_depth ? WGPULoadOp_Clear : WGPULoadOp_Load,
-      .depthStoreOp = WGPUStoreOp_Store, .depthClearValue = (float)p->depth_value};
+      .depthStoreOp = after, .depthClearValue = (float)p->depth_value};
   if (p->depth && p->depth->format == VGPU_FORMAT_DEPTH24_STENCIL8) {
     depth.stencilLoadOp = p->clear_stencil ? WGPULoadOp_Clear : WGPULoadOp_Load;
-    depth.stencilStoreOp = WGPUStoreOp_Store;
+    depth.stencilStoreOp = after;
     depth.stencilClearValue = p->stencil_value;
   }
   WGPUStringView name = named();
@@ -1545,7 +1601,7 @@ int32_t vgpu_submit(void) {
   int bad = caught(&e);
   if (!bad) {
     w.QueueSubmit(queue, 1, &c);
-    submits++;
+    submits++, unsent_bytes = 0;
   }
   w.CommandBufferRelease(c);
   clocks_sent(bad);
@@ -1567,6 +1623,7 @@ int32_t vgpu_wait(void) {
   vgpu_submit();
   if (taken()) return 1;
   w.QueueSubmit(queue, 0, NULL); // what was only written waits for a submit too
+  unsent_bytes = 0; // the wait sent it
   idle_now();
   if (clocks_copy()) idle_now();
   return gone();

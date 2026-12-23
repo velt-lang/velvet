@@ -80,6 +80,102 @@ describe("no GPU", () => {
     expect(errorCount()).toBe(0);
   });
 
+  it(
+    "sends off what was only written once more than 64 MB of it wait, and counts anew after each submit",
+    () => {
+      const mega: i64 = 1048576;
+      waitForGpu();
+      const same = new Buffer(mega, BufferUse.Storage);
+      const numbers: f32[] = new Array<f32>(mega / 4).fill(1.0);
+      /** Writes so many megabytes: how often that sent something off. */
+      const sent = (megabytes: i64): i64 => {
+        takeGpuCalls();
+        for (let i: i64 = 0; i < megabytes; i++) {
+          same.write(numbers);
+        }
+        return takeGpuCalls().filter((c) => c === "send").length;
+      };
+      const color = Texture.create(8, 4, Format.Rgba8, TextureUse.Target);
+      const frame = () => {
+        new Pass({ color, clear: BLACK }).end();
+        submit();
+      };
+      frame();
+      // 63 MB wait, or 64: nothing. One more, and they go; that one waits then.
+      const seen = [sent(63), sent(1), sent(1), sent(63), sent(1)];
+      // After a frame's own submit, and after a wait, it begins anew.
+      for (const begin of [frame, () => waitForGpu()]) {
+        const _ = sent(40);
+        begin();
+        seen.push(sent(63), sent(2));
+        begin();
+      }
+      expect(seen.join()).toBe("0,0,1,0,1,0,1,0,1");
+      // What is made counts as what is written does: its memory waits too. In the middle of a pass as well.
+      const pass = new Pass({ color, clear: BLACK });
+      takeGpuCalls();
+      for (let i = 0; i < 17; i++) {
+        Texture.create(1024, 1024, Format.Rgba8, TextureUse.Sampled).dispose();
+      }
+      expect(takeGpuCalls().filter((c) => c === "send").length).toBe(1);
+      pass.end();
+      submit();
+      expect(takeGpuCalls().join("; ")).toBe("pass 8x4; end; submit");
+      // And what is written to a texture.
+      const image = Texture.create(512, 512, Format.Rgba8, TextureUse.Sampled);
+      const pixels: u8[] = new Array<u8>(mega).fill(1);
+      takeGpuCalls();
+      for (let i = 0; i < 65; i++) {
+        image.write(0, 0, 512, 512, pixels);
+      }
+      expect(takeGpuCalls().filter((c) => c === "send").length).toBe(1);
+      expect(errorCount()).toBe(0);
+    },
+  );
+
+  it("sends nothing to a lost device, and counts anew with the next", () => {
+    const mega: i64 = 1048576;
+    const numbers: f32[] = new Array<f32>(mega / 4).fill(1.0);
+    const write = (b: Buffer, megabytes: i64): string => {
+      takeGpuCalls();
+      const why = said(() => {
+        for (let i: i64 = 0; i < megabytes; i++) {
+          b.write(numbers);
+        }
+      });
+      const n = takeGpuCalls().filter((c) => c === "send").length;
+      return `${why === "nothing" ? "written" : "refused"} ${n}`;
+    };
+    waitForGpu();
+    const old = new Buffer(mega, BufferUse.Storage);
+    const seen = [write(old, 60)];
+    // Its write waits still, and goes with the device.
+    new Buffer(mega, BufferUse.Storage).dispose();
+    loseGpuForTest();
+    seen.push(write(old, 60));
+    reopenGpu();
+    seen.push(write(old, 60));
+    const fresh = new Buffer(mega, BufferUse.Storage);
+    seen.push(write(fresh, 62), write(fresh, 2));
+    old.dispose();
+    expect(seen.join()).toBe("written 0,refused 0,refused 0,written 0,written 1");
+  });
+
+  it("says which passes drop their depth", () => {
+    for (const format of [Format.Depth32f, Format.Depth24Stencil8]) {
+      const depth = Texture.create(8, 4, format, TextureUse.Target);
+      const clearStencil: i32 | undefined = format === Format.Depth32f ? undefined : 0;
+      const _ = takeGpuCalls();
+      for (const dropDepth of [undefined, false, true] as (bool | undefined)[]) {
+        new Pass({ depth, clearDepth: 1.0, clearStencil, dropDepth }).end();
+      }
+      submit();
+      const passes = takeGpuCalls().filter((c) => c.startsWith("pass"));
+      expect(passes.join("; ")).toBe("pass 8x4; pass 8x4; pass 8x4, depth dropped");
+    }
+    expect(errorCount()).toBe(0);
+  });
+
   it("writes down names, and has no clock", () => {
     expect(timeGpu(true)).toBe(false);
     takeGpuCalls();
@@ -144,6 +240,19 @@ describe("no GPU", () => {
     more[1].dispose();
     s.dispose();
     expect(errorCount()).toBe(before);
+  });
+
+  it("sizes a surface again when only what shows behind it changes", () => {
+    // SAFETY: makes an object or a window, which the test keeps for good.
+    const layer = unsafe { vgpu_test_layer() };
+    const s = new Surface(layer === null ? 8 : Ptr.addressOf(layer));
+    takeGpuCalls();
+    s.configure(8, 8);
+    s.configure(8, 8, { transparent: true });
+    s.configure(8, 8, { transparent: true });
+    s.configure(8, 8);
+    s.dispose();
+    expect(takeGpuCalls().join("; ")).toBe("surface 8x8; surface 8x8, see-through; surface 8x8");
   });
 
   it("finds the place where a shader is not whole", () => {
