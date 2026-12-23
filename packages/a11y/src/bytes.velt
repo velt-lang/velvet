@@ -1,0 +1,304 @@
+// a11y (internal): the format in which nodes go to the adapters, which read it in C. Numbers are little-endian, there are
+// no pointers, and each struct and each part begins at a multiple of 8 from the start, so C lays its structs over it:
+//
+//   struct update { uint32_t version, nodes, gone, zero; int64_t root, focus; };   // focus 0: nothing has it
+//   struct node   { uint32_t size, role; int64_t id; uint32_t states, parts; int32_t can; uint32_t zero;
+//                   float x, y, width, height; };
+//
+// After the update come its nodes, whole ones, new or changed: the next is `size` bytes on. Then the ids of those gone,
+// int64_t each. `role` is a place in `ROLES`. After a node come its parts, those whose bit is set in `parts`, in the order
+// of the bits, each filled up with zeros to a multiple of 8:
+//
+//   a text:  uint32_t bytes; char utf8[bytes]; and at least one zero, which `bytes` doesn't count.
+//   a list:  uint32_t many, zero; then its items without gaps.
+//
+// An id that is in no list of children is the root or is gone; one that is gone is in no list any more. Each child is in
+// one list, once.
+
+import { utf8ByteAt, utf8Length } from "velt/encoding";
+import { Heard, Live, Popup, Sorted, Turned } from "./heard";
+import { numberOf } from "./role";
+
+/** Up by one whenever the bytes mean something else. */
+export const VERSION: i64 = 1;
+
+/** Parts of a node, by their bits. */
+export const SCROLL: i64 = 1; // four f32: x, y, most x, most y
+export const LABEL: i64 = 2; // text, as the next three
+export const DESCRIPTION: i64 = 4;
+export const PLACEHOLDER: i64 = 8;
+export const VALUE_TEXT: i64 = 16;
+export const VALUE: i64 = 32; // f64, as the next three
+export const MIN: i64 = 64;
+export const MAX: i64 = 128;
+export const STEP: i64 = 256;
+export const LEVEL: i64 = 512; // i32 and four zeros, as the next two
+export const COUNT: i64 = 1024;
+export const INDEX: i64 = 2048;
+export const ACTIONS: i64 = 4096; // list of texts
+export const CHILDREN: i64 = 8192; // list of i64, as the next two
+export const LABELLED_BY: i64 = 16384;
+export const DESCRIBED_BY: i64 = 32768;
+export const ACTIVE: i64 = 65536; // i64
+export const SELECTION: i64 =
+  131072; // i64 anchor, i64 caret, i32 anchor's place, i32 caret's place
+export const TEXT: i64 = 262144; // text
+export const LETTERS: i64 = 524288; // list of i32, as the next two
+export const WORDS: i64 = 1048576;
+export const LINES: i64 = 2097152;
+export const TOPS: i64 = 4194304; // list of f32, as the next: top and height of each line
+export const PLACES: i64 = 8388608; // left edge and width of each letter
+
+/** States, by the place of their first bit. The first three: 0 says nothing, 1 no, 2 yes, 3 mixed. */
+export const CHECKED: i64 = 0;
+export const EXPANDED: i64 = 2;
+export const SELECTED: i64 = 4;
+export const BUSY: i64 = 6;
+export const DISABLED: i64 = 7;
+export const INVALID: i64 = 8;
+export const REQUIRED: i64 = 9;
+export const READ_ONLY: i64 = 10;
+export const MODAL: i64 = 11;
+export const MULTIPLE: i64 = 12;
+export const MULTILINE: i64 = 13;
+export const SECRET: i64 = 14;
+export const LIVE: i64 = 15; // two bits: its place in `LIVES`
+export const POPUP: i64 = 17; // three bits: 0 none, else 1 + its place in `POPUPS`
+export const SORTED: i64 = 20; // two bits: 0 none, 1 up, 2 down
+export const TURNED: i64 = 22; // two bits: 0 not said, 1 horizontal, 2 vertical
+
+export const LIVES: readonly Live[] = ["off", "polite", "assertive"];
+export const POPUPS: readonly Popup[] = ["menu", "listbox", "dialog", "tree", "grid"];
+export const SORTS: readonly Sorted[] = ["ascending", "descending"];
+export const TURNS: readonly Turned[] = ["horizontal", "vertical"];
+
+/** The size of `struct update`. */
+export const HEAD: i64 = 32;
+
+/** Numbers and texts, one after the other. */
+export class Bytes {
+  readonly all: u8[] = [];
+
+  get length(): i64 {
+    return this.all.length;
+  }
+
+  cut(length: i64): void {
+    this.all.length = length as f64;
+  }
+
+  /** The lowest four bytes of `v`. */
+  u32(v: i64): void {
+    this.all.push((v & 255) as u8);
+    this.all.push(((v >> 8) & 255) as u8);
+    this.all.push(((v >> 16) & 255) as u8);
+    this.all.push(((v >> 24) & 255) as u8);
+  }
+
+  i64(v: i64): void {
+    this.u32(v);
+    this.u32(v >> 32);
+  }
+
+  f32(v: f64): void {
+    this.u32((v as f32).toBits() as i64);
+  }
+
+  f64(v: f64): void {
+    this.i64(v.toBits() as i64);
+  }
+
+  /** Writes over the four bytes at `at`. */
+  put(at: i64, v: i64): void {
+    this.all[at] = (v & 255) as u8;
+    this.all[at + 1] = ((v >> 8) & 255) as u8;
+    this.all[at + 2] = ((v >> 16) & 255) as u8;
+    this.all[at + 3] = ((v >> 24) & 255) as u8;
+  }
+
+  /** Zeros up to a multiple of 8. */
+  fill(): void {
+    while (this.all.length % 8 !== 0) {
+      this.all.push(0);
+    }
+  }
+
+  text(s: string): void {
+    const count = utf8Length(s) as i64;
+    this.u32(count);
+    for (let i: i64 = 0; i < count; i++) {
+      const b = utf8ByteAt(s, i as usize);
+      if (b === 0xed && utf8ByteAt(s, (i + 1) as usize) >= 0xa0) {
+        // Half of a pair alone, which is no UTF-8: C's readers would refuse all of the text. U+FFFD is as long.
+        this.all.push(0xef);
+        this.all.push(0xbf);
+        this.all.push(0xbd);
+        i += 2;
+      } else {
+        this.all.push(b);
+      }
+    }
+    this.all.push(0);
+    this.fill();
+  }
+
+  /** What a list begins with. */
+  many(count: i64): void {
+    this.u32(count);
+    this.u32(0);
+  }
+}
+
+function yesNo(v: bool | null): i64 {
+  return v === null ? 0 : v ? 2 : 1;
+}
+
+function statesOf(h: Heard): i64 {
+  const popup = h.popup;
+  const sorted = h.sorted;
+  const turned = h.turned;
+  let s: i64 = h.checked === "mixed" ? 3 : yesNo(h.checked === null ? null : h.checked === true);
+  s |= yesNo(h.expanded) << EXPANDED;
+  s |= yesNo(h.selected) << SELECTED;
+  s |= (h.busy ? 1 : 0) << BUSY;
+  s |= (h.disabled ? 1 : 0) << DISABLED;
+  s |= (h.invalid ? 1 : 0) << INVALID;
+  s |= (h.required ? 1 : 0) << REQUIRED;
+  s |= (h.readOnly ? 1 : 0) << READ_ONLY;
+  s |= (h.modal ? 1 : 0) << MODAL;
+  s |= (h.multiple ? 1 : 0) << MULTIPLE;
+  s |= (h.multiline ? 1 : 0) << MULTILINE;
+  s |= (h.secret ? 1 : 0) << SECRET;
+  s |= (LIVES.indexOf(h.live) as i64) << LIVE;
+  s |= (popup === null ? 0 : (POPUPS.indexOf(popup) as i64) + 1) << POPUP;
+  s |= (sorted === null ? 0 : sorted === "ascending" ? 1 : 2) << SORTED;
+  s |= (turned === null ? 0 : turned === "horizontal" ? 1 : 2) << TURNED;
+  return s;
+}
+
+/** Appends the node `id`, which says `h`. The same `h` gives the same bytes: so two nodes are compared by them. */
+export function writeNode(to: Bytes, id: i64, h: Heard): void {
+  const start = to.length;
+  to.u32(0);
+  to.u32(numberOf(h.role));
+  to.i64(id);
+  to.u32(statesOf(h));
+  const partsAt = to.length;
+  to.u32(0);
+  to.u32(h.can as i64);
+  to.u32(0);
+  to.f32(h.x);
+  to.f32(h.y);
+  to.f32(h.width);
+  to.f32(h.height);
+  let parts: i64 = 0;
+  if (h.scrollX !== 0.0 || h.scrollY !== 0.0 || h.mostX !== 0.0 || h.mostY !== 0.0) {
+    parts |= SCROLL;
+    to.f32(h.scrollX);
+    to.f32(h.scrollY);
+    to.f32(h.mostX);
+    to.f32(h.mostY);
+  }
+  parts |= text(to, h.label, LABEL);
+  parts |= text(to, h.description, DESCRIPTION);
+  parts |= text(to, h.placeholder, PLACEHOLDER);
+  parts |= text(to, h.valueText, VALUE_TEXT);
+  parts |= number(to, h.value, VALUE);
+  parts |= number(to, h.min, MIN);
+  parts |= number(to, h.max, MAX);
+  parts |= number(to, h.step, STEP);
+  parts |= whole(to, h.level, LEVEL);
+  parts |= whole(to, h.count, COUNT);
+  parts |= whole(to, h.index, INDEX);
+  if (h.actions.length > 0) {
+    parts |= ACTIONS;
+    to.many(h.actions.length);
+    for (const name of h.actions) {
+      to.text(name);
+    }
+  }
+  parts |= ids(to, h.children, CHILDREN);
+  parts |= ids(to, h.labelledBy, LABELLED_BY);
+  parts |= ids(to, h.describedBy, DESCRIBED_BY);
+  if (h.active !== 0) {
+    parts |= ACTIVE;
+    to.i64(h.active);
+  }
+  if (h.caret !== 0) {
+    parts |= SELECTION;
+    to.i64(h.anchor);
+    to.i64(h.caret);
+    to.u32(h.anchorAt as i64);
+    to.u32(h.caretAt as i64);
+  }
+  parts |= text(to, h.text, TEXT);
+  parts |= wholes(to, h.letters, LETTERS);
+  parts |= wholes(to, h.words, WORDS);
+  parts |= wholes(to, h.lines, LINES);
+  parts |= numbers(to, h.tops, TOPS);
+  parts |= numbers(to, h.places, PLACES);
+  to.put(partsAt, parts);
+  to.put(start, to.length - start);
+}
+
+// Each appends a part, and gives its bit; 0 and nothing when there is none.
+
+function text(to: Bytes, s: string, part: i64): i64 {
+  if (s === "") {
+    return 0;
+  }
+  to.text(s);
+  return part;
+}
+
+function number(to: Bytes, v: f64 | null, part: i64): i64 {
+  if (v === null) {
+    return 0;
+  }
+  to.f64(v);
+  return part;
+}
+
+function whole(to: Bytes, v: i32 | null, part: i64): i64 {
+  if (v === null) {
+    return 0;
+  }
+  to.u32(v as i64);
+  to.u32(0);
+  return part;
+}
+
+function ids(to: Bytes, all: readonly i64[], part: i64): i64 {
+  if (all.length === 0) {
+    return 0;
+  }
+  to.many(all.length);
+  for (const id of all) {
+    to.i64(id);
+  }
+  return part;
+}
+
+function wholes(to: Bytes, all: readonly i32[], part: i64): i64 {
+  if (all.length === 0) {
+    return 0;
+  }
+  to.many(all.length);
+  for (const v of all) {
+    to.u32(v as i64);
+  }
+  to.fill();
+  return part;
+}
+
+function numbers(to: Bytes, all: readonly f64[], part: i64): i64 {
+  if (all.length === 0) {
+    return 0;
+  }
+  to.many(all.length);
+  for (const v of all) {
+    to.f32(v);
+  }
+  to.fill();
+  return part;
+}
