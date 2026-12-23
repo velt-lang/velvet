@@ -63,6 +63,8 @@ export type Batch = {
   readonly masks: i64;
   readonly colors: i64;
   readonly texture: Texture | null;
+  /** What is in `texture` may be another picture in each frame. */
+  readonly live: bool;
   readonly picture: i64;
   readonly glass: i64;
   /** The group into whose layer it is drawn; 0: the window. */
@@ -117,8 +119,10 @@ export class Scene {
   readonly more: f32[] = [];
   readonly batches: Batch[] = [];
   readonly atlas: Atlas;
-  /** Goes up when `data` changes: what the GPU has of it is old then. */
+  /** Goes up when `data` is painted anew: what the GPU has of it is old then. */
   version: i64 = 0;
+  /** The items that changed since, one after the other. */
+  readonly changed: i64[] = [];
   /** The groups from number 1 on, and the textures their layers are in: after `finish`. */
   groups: Group[] = [];
   sheets: Sheet[] = [];
@@ -126,6 +130,7 @@ export class Scene {
   #first: i64 = 0;
   /** What the items since `#first` need: a texture, sets of the atlas's pages. */
   #texture: Texture | null = null;
+  #live: bool = false;
   #picture: i64 = 0;
   #glass: i64 = 0;
   #masks: i64 = 0;
@@ -180,6 +185,7 @@ export class Scene {
     this.data.length = 0;
     this.more.length = 0;
     this.batches.length = 0;
+    this.changed.length = 0;
     this.version += 1;
     this.#count = 0;
     this.#first = 0;
@@ -271,11 +277,13 @@ export class Scene {
         // One that can't be seen is far away: other items are drawn with it.
         const now: f64[] =
           isEmpty(r) ? [-1e6, -1e6, 0.0, 0.0] : [r.left, r.top, r.right - r.left, r.bottom - r.top];
+        let other = false;
         for (let k: i64 = 0; k < 4; k++) {
-          if (d[at + k] !== now[k] as f32) {
-            d[at + k] = now[k] as f32;
-            this.version += 1;
-          }
+          other = other || d[at + k] !== now[k] as f32;
+          d[at + k] = now[k] as f32;
+        }
+        if (other) {
+          this.changed.push(g.item);
         }
         // The rest (where it is in its texture) is the renderer's.
         m[g.params * 4 + 4] = g.opacity as f32;
@@ -288,9 +296,11 @@ export class Scene {
     const [first, count] = [this.#first, this.#count - this.#first];
     const [masks, colors, texture] = [this.#masks, this.#colors, this.#texture];
     const [picture, glass] = [this.#picture, this.#glass];
-    this.batches.push({ first, count, masks, colors, texture, picture, glass, target: -1 });
+    const live = this.#live;
+    this.batches.push({ first, count, masks, colors, texture, live, picture, glass, target: -1 });
     this.#first = this.#count;
     this.#texture = null;
+    this.#live = false;
     this.#picture = 0;
     this.#glass = 0;
   }
@@ -517,7 +527,7 @@ export class Scene {
     g.layered = true;
     own.alone = true;
     asOne(this.#blobs, g.firstBlob, g.endBlob, number, g.blur * REACH);
-    this.#part(g);
+    this.#part(g, number);
     for (let i = g.firstBatch; i < this.batches.length; i++) {
       const b = this.batches[i];
       if (b.target === -1) {
@@ -563,8 +573,13 @@ export class Scene {
     this.#restore("popGroup");
   }
 
-  /** The items of `g` are in batches of their own from its `firstBatch` on. */
-  #part(g: Group): void {
+  /** Where in `more` the numbers of space `n` begin (the renderer's). */
+  space(n: i64): i64 {
+    return this.#spaces.at(n).place * 4;
+  }
+
+  /** The items of `g`, group `number`, are in batches of their own from its `firstBatch` on. */
+  #part(g: Group, number: i64): void {
     if (this.#count > this.#first) {
       this.#cut();
     }
@@ -586,12 +601,10 @@ export class Scene {
     b.count = before;
     this.batches.splice(at + 1, 0, rest);
     g.firstBatch = at + 1;
-    // Those that began later are one further.
-    for (let i: i64 = 1; i < this.groups.length; i++) {
+    // Those in it that began at a later item are one further.
+    for (let i = number + 1; i < this.groups.length; i++) {
       const other = this.groups[i];
-      if (other !== g && other.firstItem > g.firstItem) {
-        other.firstBatch += 1;
-      }
+      other.firstBatch += other.firstItem > g.firstItem ? 1 : 0;
     }
   }
 
@@ -631,7 +644,7 @@ export class Scene {
     d[at + 11] = fill.a as f32;
     [d[at + 12], d[at + 13], d[at + 14]] = [line.r as f32, line.g as f32, line.b as f32];
     d[at + 15] = line.a as f32;
-    this.version += 1;
+    this.changed.push(item);
     return true;
   }
 
@@ -851,7 +864,7 @@ export class Scene {
     }
     const s = this.#s;
     const [l, t, w, h] = [x * s + this.#ox, y * s + this.#oy, width * s, height * s];
-    this.#own(texture);
+    this.#own(texture, true);
     this.#item(l, t, w, h, fade(WHITE, opacity), CLEAR, LAYER, radius * s, 0.0, 0.0, 0.0, 0.0);
   }
 
@@ -871,7 +884,7 @@ export class Scene {
     if (slot !== null) {
       page = this.#pageOf(slot);
     } else {
-      this.#own(image.texture);
+      this.#own(image.texture, false);
     }
     const place = placeOf(options.fit ?? "fill", iw, ih, s / image.density, w, h);
     const m = this.more;
@@ -903,12 +916,13 @@ export class Scene {
   }
 
   /** The items from here on may need `texture`: a draw call has one. */
-  #own(texture: Texture): void {
+  #own(texture: Texture, live: bool): void {
     const have = this.#texture;
     if ((have !== null && have !== texture) || this.#picture !== 0 || this.#glass !== 0) {
       this.#cut();
     }
     this.#texture = texture;
+    this.#live = this.#live || live;
   }
 
   #item(

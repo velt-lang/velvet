@@ -4,6 +4,9 @@
 // first: all layers of one height in one pass, side by side. What is behind glass must have been drawn when the
 // glass is: there the pass ends, what is behind is blurred, and another pass goes on. As a window's own texture
 // can't be read, the frame is then drawn into one of ours, which is copied at the end.
+//
+// A layer in which nothing changed keeps its picture from the frame before, so to fade it or to have it stand
+// there blurred costs no more than an image does.
 
 import {
   Bindings,
@@ -21,10 +24,11 @@ import {
   Texture,
   TextureUse,
 } from "velvet-gpu";
+import { Atlas } from "./atlas";
 import { BlurPlan, Blurs, planBlur } from "./blur";
 import { Clip, EVERYWHERE, grown, isEmpty } from "./clip";
 import { Color } from "./color";
-import { Group, REACH } from "./group";
+import { Group, REACH, Sheet } from "./group";
 import { Canvas, Pool, REST } from "./pool";
 import { Batch, INSTANCE, Scene } from "./scene";
 import { COPY_SHADER, SHADER } from "./shader";
@@ -34,6 +38,24 @@ type Bound = { textures: Texture[]; view: Buffer; bindings: Bindings; frame: i64
 
 /** Something to draw into: how it is bound, and where the window's 0, 0 is in it. */
 type Target = { texture: Texture; view: Buffer; x: f64; y: f64; shows: Clip };
+
+/** The picture of a group's layer, blurred if it is to be, and all it was drawn from. */
+type Kept = {
+  readonly picture: Canvas;
+  readonly items: readonly f32[];
+  readonly more: readonly f32[];
+  readonly textures: readonly (Texture | null)[];
+  /** Where its glyphs and small images were, and that its places show what they did. */
+  readonly atlas: Atlas;
+  readonly left: i64;
+  readonly region: Clip;
+  readonly sigma: f64;
+  readonly x: f64;
+  readonly y: f64;
+};
+
+/** More changed items than so many go to the GPU at once, with all between them. */
+const SINGLY: i64 = 32;
 
 const NOTHING: Clear = { r: 0.0, g: 0.0, b: 0.0, a: 0.0 };
 
@@ -52,23 +74,30 @@ export class Renderer {
   #none: Texture = Texture.create(1, 1, Format.Rgba8, TextureUse.Sampled);
   #bound: Bound[] = [];
   #frame: i64 = 0;
-  /** What `#data` holds: which scene's items, as of which version. */
+  /** What `#data` holds: which scene's items, as of which version, with so many of its changes. */
   #holds: Scene | null = null;
   #version: i64 = -1;
+  #changes: i64 = 0;
   readonly #pool: Pool;
   /** Something looks after the pool when no frame does. */
   #watched: bool = false;
   #blurs: Blurs | null = null;
   /** Of this frame, by group: the batches in its layer, its texture, what is behind its glass. */
   #batches: i64[][] = [];
-  #layers: (Texture | null)[] = [];
   #plans: (BlurPlan | null)[] = [];
-  #pictures: (Texture | null)[] = [];
-  #behinds: (Texture | null)[] = [];
+  #pictures: (Canvas | null)[] = [];
+  #behinds: (Canvas | null)[] = [];
+  /** By group too, of the last frame until `#still`, then of this one. */
+  #kept: (Kept | null)[] = [];
   #copies: Bindings[] = [];
-  /** Passes of the last frame, blurs and all; items' numbers written to the GPU so far (tests, tools). */
+  /**
+   * Of the last frame: its passes, blurs and all, and how many layers it had from the frame before. And how often
+   * all items were written to the GPU so far, and how many by themselves (tests, tools).
+   */
   passes: i64 = 0;
+  kept: i64 = 0;
   uploads: i64 = 0;
+  patches: i64 = 0;
 
   /** Textures for layers and blurs are kept for `rest` milliseconds in which nothing is drawn. */
   constructor(format: i32 = Format.Bgra8, rest: f64 = REST) {
@@ -104,6 +133,7 @@ export class Renderer {
     this.#blurs?.dispose();
     this.#blurs = null;
     this.#copy = null;
+    this.#kept = [];
     this.#pool.clear();
     const format = this.#format;
     this.#items = Pipeline.render(SHADER, { format, strip: true });
@@ -124,6 +154,8 @@ export class Renderer {
     this.#renew();
     this.#frame += 1;
     this.passes = 0;
+    this.kept = 0;
+    let done = false;
     scene.finish();
     const { r, g, b, a } = background;
     const clear: Clear = { r: r * a, g: g * a, b: b * a, a };
@@ -140,7 +172,7 @@ export class Renderer {
       }
       const all = this.#plan(scene);
       this.#upload(scene, target);
-      if (scene.groups.length > 0) {
+      if (scene.groups.length > 0 || this.#kept.length > 0) {
         this.#sheets(scene);
       }
       if (scene.batches.some((b) => this.#breaks(scene, b))) {
@@ -153,7 +185,12 @@ export class Renderer {
         this.#draw(scene, main, clear, all);
       }
       submit();
+      done = true;
     } finally {
+      if (!done) {
+        this.#kept = [];
+        this.#pool.drop();
+      }
       this.#end();
     }
   }
@@ -187,9 +224,7 @@ export class Renderer {
         if (left > 0.0) {
           this.#watch(left);
         } else {
-          // What is bound to them goes first.
-          this.#drop((_) => true);
-          this.#pool.clear();
+          this.#rest();
         }
       },
       Math.ceil(ms) as i64,
@@ -201,7 +236,6 @@ export class Renderer {
     const groups = scene.groups;
     const main: i64[] = [];
     this.#batches = groups.map(() => []);
-    this.#layers = groups.map(() => null);
     this.#pictures = groups.map(() => null);
     this.#behinds = groups.map(() => null);
     this.#plans = groups.map(() => null);
@@ -267,30 +301,127 @@ export class Renderer {
     return g.late && !isEmpty(g.region);
   }
 
-  /** Draws all layers but the late ones, the innermost first. */
+  /** Draws all layers but the late ones, the innermost first; not those in which nothing changed. */
   #sheets(scene: Scene): void {
-    for (const s of scene.sheets) {
-      const c = this.#pool.take(s.width, s.tall, this.#format);
-      const batches: i64[] = [];
+    const had = this.#kept;
+    this.#kept = scene.groups.map((g, i) => this.#still(scene, g, i < had.length ? had[i] : null));
+    this.#pool.drop();
+    // Those without a blur have their pictures in one texture: it stays when all of them do.
+    const same = scene.sheets.map((s) => s.groups.every((i) => this.#kept[i] !== null));
+    scene.sheets.forEach((s, n) => {
       for (const i of s.groups) {
-        batches.push(...this.#batches[i]);
-        this.#layers[i] = c.texture;
+        const k = this.#kept[i];
+        if (k !== null && (same[n] || k.sigma > 0.0)) {
+          this.#pool.hold(k.picture);
+          this.#pictures[i] = k.picture;
+          this.kept += 1;
+        }
       }
-      const all: Target = { texture: c.texture, view: c.view, x: 0.0, y: 0.0, shows: EVERYWHERE };
-      this.#draw(scene, all, NOTHING, batches);
-      for (const i of s.groups) {
-        this.#finish(scene.groups[i], i, c.texture);
+    });
+    scene.sheets.forEach((s, n) => {
+      if (!same[n]) {
+        this.#sheet(scene, s);
       }
+    });
+  }
+
+  #sheet(scene: Scene, s: Sheet): void {
+    const c = this.#pool.take(s.width, s.tall, this.#format);
+    const fresh = s.groups.filter((i) => this.#pictures[i] === null);
+    const batches: i64[] = [];
+    for (const i of fresh) {
+      batches.push(...this.#batches[i]);
+    }
+    const all: Target = { texture: c.texture, view: c.view, x: 0.0, y: 0.0, shows: EVERYWHERE };
+    this.#draw(scene, all, NOTHING, batches);
+    let shown = false;
+    for (const i of fresh) {
+      const picture = this.#finish(scene.groups[i], i, c);
+      shown = shown || picture === c;
+      this.#keep(scene, i, picture);
+    }
+    if (!shown) {
+      this.#pool.give(c);
     }
   }
 
-  /** `g`'s layer is drawn: blurs it, if it is to be. */
-  #finish(g: Group, i: i64, layer: Texture): void {
+  /** `kept`, if the layer of `g` would be the same again. */
+  #still(scene: Scene, g: Group, kept: Kept | null): Kept | null {
+    if (kept === null || !g.layered || g.late || isEmpty(g.region)) {
+      return null;
+    }
+    const [r, q] = [kept.region, g.region];
+    const [from, to] = [scene.space(g.space), g.params * 4];
+    if (
+      kept.atlas !== scene.atlas ||
+      kept.left !== scene.atlas.left ||
+      kept.sigma !== g.sigma ||
+      kept.x !== g.x ||
+      kept.y !== g.y ||
+      r.left !== q.left ||
+      r.top !== q.top ||
+      r.right !== q.right ||
+      r.bottom !== q.bottom ||
+      !sameAs(kept.items, scene.data, g.firstItem * INSTANCE, g.item * INSTANCE) ||
+      !sameAs(kept.more, scene.more, from, to)
+    ) {
+      return null;
+    }
+    let n: i64 = 0;
+    for (let i = g.firstBatch; i < scene.batches.length; i++) {
+      const b = scene.batches[i];
+      if (b.first >= g.item) {
+        break;
+      }
+      if (n === kept.textures.length || b.texture !== kept.textures[n]) {
+        return null;
+      }
+      n += 1;
+    }
+    return n === kept.textures.length ? kept : null;
+  }
+
+  /** Remembers what the layer of group `i` was drawn from, if the next frame's can be told from it. */
+  #keep(scene: Scene, i: i64, picture: Canvas): void {
+    const g = scene.groups[i];
+    const textures: (Texture | null)[] = [];
+    this.#kept[i] = null;
+    for (let n = g.firstBatch; n < scene.batches.length; n++) {
+      const b = scene.batches[n];
+      if (b.first >= g.item) {
+        break;
+      }
+      // (Its items say where in a set of pages they are, not in which.)
+      if (b.live || b.masks !== 0 || b.colors !== 0) {
+        return;
+      }
+      textures.push(b.texture);
+    }
+    this.#kept[i] = {
+      picture,
+      items: scene.data.slice(g.firstItem * INSTANCE, g.item * INSTANCE),
+      more: scene.more.slice(scene.space(g.space), g.params * 4),
+      textures,
+      atlas: scene.atlas,
+      left: scene.atlas.left,
+      region: g.region,
+      sigma: g.sigma,
+      x: g.x,
+      y: g.y,
+    };
+    this.#pool.hold(picture);
+  }
+
+  /** `g`'s layer is drawn: what it looks like when it is blurred, if it is to be. */
+  #finish(g: Group, i: i64, layer: Canvas): Canvas {
     const plan = this.#plans[i];
-    this.#pictures[i] =
-      plan === null
-        ? layer
-        : this.#blur().run(plan, layer, g.x - g.region.left, g.y - g.region.top, g.region).texture;
+    let picture = layer;
+    if (plan !== null) {
+      const [x, y] = [g.x - g.region.left, g.y - g.region.top];
+      picture = this.#blur().run(plan, layer.texture, x, y, g.region);
+    }
+    this.#pictures[i] = picture;
+    return picture;
   }
 
   #blur(): Blurs {
@@ -304,7 +435,7 @@ export class Renderer {
     const b = g.behind;
     if (b !== null && this.#behinds[i] === null && !isEmpty(b.region)) {
       const plan = planBlur(grown(b.region, Math.ceil(b.sigma * REACH)), b.sigma);
-      this.#behinds[i] = this.#blur().run(plan, on.texture, on.x, on.y, on.shows).texture;
+      this.#behinds[i] = this.#blur().run(plan, on.texture, on.x, on.y, on.shows);
     }
   }
 
@@ -312,6 +443,20 @@ export class Renderer {
   #draw(scene: Scene, on: Target, clear: Clear | undefined, batches: readonly i64[]): void {
     let pass: Pass | null = null;
     let first = true;
+    // What is drawn and not needed again once the pass has ended.
+    let spent: Canvas[] = [];
+    const end = (): void => {
+      if (first) {
+        this.#begin(on, clear).end();
+        first = false;
+      }
+      pass?.end();
+      pass = null;
+      for (const c of spent) {
+        this.#pool.give(c);
+      }
+      spent = [];
+    };
     for (const n of batches) {
       const b = scene.batches[n];
       const [glass, picture] = [b.glass, b.picture];
@@ -320,29 +465,29 @@ export class Renderer {
         const g = scene.groups[glass];
         // A layered one's is made before its layer (below), from what is around it.
         if (!g.layered && !isEmpty(g.behind?.region ?? EVERYWHERE)) {
-          if (first) {
-            this.#begin(on, clear).end();
-            first = false;
-          }
-          pass?.end();
-          pass = null;
+          end();
           this.#behind(g, glass, this.#sourceOf(scene, b, on));
         }
-        own = this.#behinds[glass];
+        const c = this.#behinds[glass];
+        if (c !== null) {
+          own = c.texture;
+          spent.push(c);
+        }
       } else if (picture !== 0) {
         const g = scene.groups[picture];
         if (g.late && !isEmpty(g.region)) {
-          if (first) {
-            this.#begin(on, clear).end();
-            first = false;
-          }
-          pass?.end();
-          pass = null;
+          end();
           const around = this.#sourceOf(scene, b, on);
           this.#behind(g, picture, around);
           this.#late(scene, g, picture, around);
         }
-        own = this.#pictures[picture];
+        const c = this.#pictures[picture];
+        if (c !== null) {
+          own = c.texture;
+          if (g.late) {
+            spent.push(c);
+          }
+        }
       }
       const pages = scene.atlas.textures(b.masks, b.colors, this.#none);
       const bindings = this.#bindings([...pages, own ?? this.#none], on.view);
@@ -353,10 +498,7 @@ export class Renderer {
       p.bind(0, bindings);
       p.draw(4, b.count as i32, 0, b.first as i32);
     }
-    if (first) {
-      this.#begin(on, clear).end();
-    }
-    pass?.end();
+    end();
   }
 
   #begin(on: Target, clear: Clear | undefined): Pass {
@@ -378,7 +520,6 @@ export class Renderer {
   #late(scene: Scene, g: Group, i: i64, around: Target): void {
     const [w, h] = [g.region.right - g.region.left, g.region.bottom - g.region.top];
     const c = this.#pool.take(w, h, this.#format);
-    this.#layers[i] = c.texture;
     const [x, y] = [g.x - g.region.left, g.y - g.region.top];
     const on: Target = { texture: c.texture, view: c.view, x, y, shows: g.region };
     const batches = this.#batches[i].slice();
@@ -387,7 +528,9 @@ export class Renderer {
       this.#blur().copy(around.texture, ax, ay, w, h, c);
     }
     this.#draw(scene, on, g.through ? undefined : NOTHING, batches);
-    this.#finish(g, i, c.texture);
+    if (this.#finish(g, i, c) !== c) {
+      this.#pool.give(c);
+    }
   }
 
   #copyTo(target: Texture, from: Canvas): void {
@@ -434,11 +577,26 @@ export class Renderer {
     const data = this.#roomFor(scene.data, this.#data);
     this.#more = this.#roomFor(scene.more, this.#more);
     this.#view.write([target.width as f32, target.height as f32, 0.0, 0.0]);
-    // What only moved has its items as they were.
-    if (data !== this.#data || this.#holds !== scene || this.#version !== scene.version) {
+    const { changed, version } = scene;
+    // What only moved has its items as they were, but for the pictures of layers.
+    if (data !== this.#data || this.#holds !== scene || this.#version !== version) {
       data.write(scene.data);
       this.uploads += 1;
+    } else if (changed.length - this.#changes > SINGLY) {
+      let [low, high] = [scene.count, 0 as i64];
+      for (let i = this.#changes; i < changed.length; i++) {
+        low = changed[i] < low ? changed[i] : low;
+        high = changed[i] > high ? changed[i] : high;
+      }
+      data.writePart(scene.data, low * INSTANCE, (high - low + 1) * INSTANCE);
+      this.patches += high - low + 1;
+    } else {
+      for (let i = this.#changes; i < changed.length; i++) {
+        data.writePart(scene.data, changed[i] * INSTANCE, INSTANCE);
+        this.patches += 1;
+      }
     }
+    this.#changes = changed.length;
     this.#data = data;
     this.#holds = scene;
     this.#version = scene.version;
@@ -455,11 +613,33 @@ export class Renderer {
     this.#drop((_) => true);
     return new Buffer(bytes * 2, BufferUse.Storage);
   }
+
+  /** Lets go of all textures but the scene's. */
+  #rest(): void {
+    // What is bound to them goes first.
+    this.#drop((_) => true);
+    this.#kept = [];
+    this.#pool.clear();
+  }
 }
 
 /** Pixels of the small copy to one of the window's. */
 function scaleOf(p: BlurPlan): f64 {
   return p.width / (p.area.right - p.area.left);
+}
+
+/** `a` is what `b` has from `from` to `to`. */
+function sameAs(a: readonly f32[], b: readonly f32[], from: i64, to: i64): bool {
+  const n: i64 = a.length;
+  if (n !== to - from) {
+    return false;
+  }
+  for (let i: i64 = 0; i < n; i++) {
+    if (a[i] !== b[from + i]) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function put(m: f32[], at: i64, a: f64, b: f64, c: f64, d: f64): void {
