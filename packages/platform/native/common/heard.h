@@ -44,6 +44,11 @@ _Static_assert(sizeof(heard_node) == 48 && offsetof(heard_node, id) == 8 && offs
 enum { HEARD_ROLES(HEARD_ROLE) HEARD_ROLE_COUNT };
 #undef HEARD_ROLE
 
+// Those that without a label are called what the text in them says. Not a combobox: that is what is chosen.
+#define HEARD_NAMED_BY_TEXT(X) \
+  X(button) X(cell) X(checkbox) X(columnheader) X(gridcell) X(heading) X(link) X(menuitem) X(menuitemcheckbox) \
+  X(menuitemradio) X(option) X(radio) X(rowheader) X(switch) X(tab) X(tooltip) X(treeitem)
+
 // The bits of `parts`, and what each part is. They follow the node in this order.
 enum {
   HEARD_SCROLL = 1 << 0,       // float[4]: x, y, the most x, the most y
