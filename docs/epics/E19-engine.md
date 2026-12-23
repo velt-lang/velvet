@@ -45,16 +45,22 @@ class Wind extends Part {
   override before(dt: f64): void { … }
 }
 
-const game = new Game({ scene, bodies });
+const game = new Game({
+  input,
+  physics: (dt) => bodies.step(dt),          // between `before` and `after`
+  picture: (t, seconds) => show(t, seconds), // after the parts' `draw`
+});
 const wind = game.use(new Wind(bodies, { speed: 6.0 }));
 const crowd = game.use(new Figures(scene, bodies));
-await game.run(win, input);
+await game.run(win);
 ```
 
 `Part` is a class and no interface because Velt's interfaces have no methods that may be left out (tried, 2026-12-23).
 `use` gives the part back with its own type, so `crowd.add(…)` is checked. Inside a stage parts run in the order in which
 they were added. `Loop` stays as it is, for who wants to do all of it alone.
 
+- **No engine behind it:** the physics and the picture are functions, so a game in 2D, or with another physics, pays for
+  neither, and `velvet-game` depends on nothing new.
 - **End:** `remove` takes a part out and disposes it, once the stage that runs is through. When the game ends it disposes all of
   them, the last one first, as later ones may stand on earlier ones. A test counts bodies, objects and GPU memory before
   and after.
