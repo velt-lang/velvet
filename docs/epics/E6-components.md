@@ -57,6 +57,10 @@ export const Todos = component(({ signal }) => {
    values. Lists are `map` with `key`, choices are `?:` and `&&`.
 8. **Errors** in setup, render, effects and handlers go to the nearest `errorScope`; what a failed render had
    begun leaves nothing behind.
+9. **Later than in SignalX:** there, effects and renders run before `count.value++` returns (at the end of a
+   `batch`); here once after the handler, before the next event or frame, because objects change without
+   telling and a row must not render before the list that drops it. What a handler needs at once is a
+   `computed`, always up to date when read, or a function it calls itself, as the effect does.
 
 ## Steps, one commit or more each
 
