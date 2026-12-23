@@ -148,13 +148,26 @@ static bool parts_words(uint16_t c) { return vtext_is_space(c) && c != 0xA0 && c
 
 static bool is_ideograph(uint16_t c) { return c >= 0x3000 && c < 0xA000; }
 
-// A line that ends or begins at `i` has the letters there that the whole text has: none of them joins the one across.
+// No letter before `i` joins the one there.
+static bool parts_letters(const uint16_t *u, int32_t i) {
+  return parts_words(u[i - 1]) || (is_ideograph(u[i - 1]) && is_ideograph(u[i]));
+}
+
+// Lines can be cut out of the text from `start` to `end`, wherever they are to end. Without that it isn't worth shaping
+// whole; and a system may take long over a row of thousands that belong together (CoreText: flags).
+static bool has_places(const uint16_t *u, int32_t start, int32_t end) {
+  for (int32_t i = start + 1, last = start; i < end; i++) {
+    if (parts_letters(u, i)) last = i;
+    else if (i - last > STRETCH) return false;
+  }
+  return true;
+}
+
+// A line that ends or begins at `i` has the letters there that the whole text has.
 static bool is_apart(const breaker *b, int32_t i) {
-  const uint16_t *u = b->u;
   if (i == b->line || i == b->after) return true;
   // (Without a glyph of its own it may be the rest of a ligature.)
-  if (!begins(b, i) || b->at[i] < 0) return false;
-  return parts_words(u[i - 1]) || (is_ideograph(u[i - 1]) && is_ideograph(u[i]));
+  return begins(b, i) && b->at[i] >= 0 && parts_letters(b->u, i);
 }
 
 // Adds the glyphs of the text from `start` to `end` out of `whole`, if they are the same in a line of their own.
@@ -285,7 +298,8 @@ static int32_t hung(const breaker *b, int32_t end, int32_t stop, int32_t after) 
 // Measures `least` units from `start` or more, if there are as many up to `after`: all, unless that may be in vain. Their
 // glyphs are added; gives their width.
 static double measure(breaker *b, int32_t start, int32_t after, int32_t least) {
-  bool all = !anew && start == b->line && (after - start <= LITTLE || !b->sparing);
+  bool all = !anew && start == b->line &&
+             (after - start <= LITTLE || (!b->sparing && has_places(b->u, start, after)));
   int32_t size = all ? after - start : most_of(b->stretch, least);
   if (!all) b->stretch = least_of(b->stretch * 2, STRETCH);
   int32_t to = after - start > size ? start + size : after, before = b->layout->glyphs.count;

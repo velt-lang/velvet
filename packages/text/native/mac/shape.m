@@ -129,8 +129,10 @@ static void widen(vtext_text *t, int32_t start, int32_t end) {
   int32_t size = WINDOW;
   while (size - MARGIN < end - start && size < s->length) size *= 2;
   if (t->setter) CFRelease(t->setter);
-  t->asked = start;
-  t->from = context_of(s, start);
+  // A short paragraph from its start: which font CoreText takes for what the run's lacks may depend on all before it.
+  bool all = p->end - p->start <= WINDOW;
+  t->from = all ? p->start : context_of(s, start);
+  t->asked = all ? p->start : start;
   t->to = s->length - start > size ? start + size : s->length;
   // It begins at the paragraph's start then: once whole costs less than a longer window for each few lines.
   if (p->marked && t->to < p->end) t->to = p->end;
