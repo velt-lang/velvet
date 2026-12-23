@@ -66,7 +66,13 @@ static DBusMessage *call(const char *to, const char *path, const char *interface
 }
 static uint32_t append(DBusMessage *m, int type, ...) { return (void)m, (void)type, 1; }
 static uint32_t send_(DBusConnection *c, DBusMessage *m, uint32_t *serial) { return (void)c, (void)m, *serial = (uint32_t)++sent + 4; }
-static void flush(DBusConnection *c) { (void)c; }
+static int unsent = 1, waiting; // a message that the bus doesn't take, and answers that are here
+static uint32_t has_unsent(DBusConnection *c) { return (void)c, unsent; }
+static uint32_t read_write(DBusConnection *c, int milliseconds) { return (void)c, (void)milliseconds, 1; }
+static DBusMessage *pop(DBusConnection *c) {
+  static DBusMessage m = {RETURN, DARK + 5, {{.type = 'v'}, {.type = 'v'}, {.type = 'u', .number = 1}}};
+  return (void)c, waiting-- > 0 ? &m : NULL;
+}
 static void unref(DBusMessage *m) { (void)m; }
 static uint32_t descriptor(DBusConnection *c, int *fd) { return (void)c, *fd = 77, 1; }
 
@@ -85,6 +91,7 @@ static void deaf_bus(void) {
 static void no_bus(void) { unlink(at.sun_path), rmdir(folder); }
 
 int main(void) {
+  alarm(20);
   looked = 1;
   x_dbus_message_iter_init = init;
   x_dbus_message_iter_next = next;
@@ -144,21 +151,26 @@ int main(void) {
   x_dbus_message_new_method_call = call;
   x_dbus_message_append_args = append;
   x_dbus_connection_send = send_;
-  x_dbus_connection_flush = flush;
+  x_dbus_connection_has_messages_to_send = has_unsent;
+  x_dbus_connection_read_write = read_write;
+  x_dbus_connection_pop_message = pop;
   x_dbus_message_unref = unref;
   x_dbus_connection_get_unix_fd = descriptor;
   opening = 1;
   HOLDS(vui_portal_fd() == -1 && opening && !sent);
+  double began = vui_now();
+  waiting = 1;
   opened.bus = (DBusConnection *)&opened;
   opened.over = 1;
   HOLDS(vui_portal_fd() == 77 && vui_portal_fd() == 77 && sent == WISHES && !opening);
-  answer(DARK, NUMBER(1));
-  HOLDS(vui_os_dark() == 1);
+  // An answer that came with the asking is told at once; and asking took no longer than it may.
+  HOLDS(vui_os_dark() == 1 && told == 1);
+  HOLDS(vui_now() - began < 1);
+  told = 0;
   // One that never answers holds nobody up.
   bus = opened.bus = NULL;
   opened.over = looked = dark = 0;
   deaf_bus();
-  alarm(20);
   HOLDS(vui_os_dark() == 0 && vui_portal_fd() == -1);
   no_bus();
   return wrong || told;
