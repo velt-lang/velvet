@@ -34,6 +34,16 @@ extern const linux_system vui_wayland, vui_x11;
 int vui_pads_fd(void);
 void vui_pads_read(void);
 
+// wayland_text.c
+struct wl_registry;
+struct wl_seat;
+struct wl_surface;
+vui_window *vui_wayland_window(struct wl_surface *s); // wayland.c's; NULL: it is no window's, or no more
+void vui_wayland_text_start(struct wl_registry *r, uint32_t name); // the compositor has a text-input-v3
+void vui_wayland_text_seat(struct wl_seat *seat);                  // and a seat, after it
+void vui_wayland_text(vui_window *w);
+void vui_wayland_text_closed(vui_window *w);
+
 // bar.c: the mouse over the title bar that the program drew. 1: the event was the bar's, and the program isn't told.
 int vui_bar_pointer(vui_window *w, double x, double y);
 int vui_bar_button(vui_window *w, int32_t button, int down, double x, double y, int32_t clicks);

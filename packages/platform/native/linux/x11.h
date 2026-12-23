@@ -1,0 +1,28 @@
+// What x11.c and x11_text.c share.
+#ifndef VUI_LINUX_X11_H
+#define VUI_LINUX_X11_H
+
+#include <X11/Xlib.h>
+
+#include "linux.h"
+
+// A window's part in text input; zero but for `window`.
+struct vui_x11_text {
+  Window window;
+  XIC context;
+  int on;    // it has the input method's ear
+  XPoint at; // where the caret was told to be
+};
+struct vui_x11_text *vui_x11_text_of(vui_window *w); // x11.c's; NULL for a window of another system
+void vui_utf8(uint32_t c, char *into);               // one character, and the end
+
+void vui_x11_text_start(Display *d, double scale);
+void vui_x11_text(vui_window *w); // its text input changed
+void vui_x11_text_focus(vui_window *w, int has);
+void vui_x11_text_closed(vui_window *w);
+int vui_x11_text_takes(XEvent *e, vui_window *w); // 1: the event was the input method's. Every event goes by it.
+// What a key types with a text input; 0: there is none, 2: no key, and the text was told.
+int vui_x11_text_typed(vui_window *w, XKeyEvent *e, char *text, int room);
+void vui_x11_text_tell(void); // once no event waits: what is composed now
+
+#endif

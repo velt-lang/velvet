@@ -46,7 +46,7 @@ static void lock(vui_window *w, int on) {
 const vui_system vui_ghosts = {.open = open, .close = close, .show = show, .focus = focus, .title = nothing,
                                .size = size, .limits = nothing, .place = place, .full = full, .drag = nothing,
                                .cursor = nothing, .frame = frame, .lock = lock, .surface = surface,
-                               .has_bar = has_bar, .parts = nothing};
+                               .has_bar = has_bar, .parts = nothing, .text = nothing};
 
 static int ghosts;
 void vui_test_ghosts(int32_t on) {
