@@ -22,16 +22,20 @@ import {
 import { Glare, levelsOf, prepareBloom } from "./bloom";
 import { Camera } from "./camera";
 import { linear, within } from "./color";
+import { Chain, Effect } from "./effect";
 import { Kept } from "./kept";
 import { DRAW, DrawList } from "./list";
-import { Look } from "./material";
+import { Look, shaderIn } from "./material";
+import { shaderAt } from "./own";
 import { Memory } from "./memory";
 import { Pipelines, Recipe } from "./pipelines";
 import {
   casterShader,
   ENLARGE_SHADER,
   finishShader,
+  ownGroupOf,
   plainShader,
+  resolveShader,
   shaderParts,
   SKY_SHADER,
   SPLIT_SHADER,
@@ -69,6 +73,11 @@ export type RendererOptions = {
   unready?: i32;
   /** `Renderer.scale`: 1 without it. */
   scale?: f64;
+  /**
+   * Gives light as it is, for a mirror or an app that goes on with it: no tone curve, no bloom, no `Camera.after`,
+   * nothing cut at white, times its alpha. Its `format` is `Rgba16f` then.
+   */
+  linear?: bool;
 };
 
 /** What the last `render` did. */
@@ -114,6 +123,7 @@ class Stage {
   readonly bindings: Bindings;
   #glare: Glare | null = null;
   #small: Small | null = null;
+  #chain: Chain | null = null;
 
   constructor(width: i32, height: i32, samples: i32, finish: Pipeline) {
     const use = TextureUse.Target;
@@ -130,6 +140,22 @@ class Stage {
     }
     const made = new Glare(this.light, this.uniforms.buffer, samples, finishOptions(format));
     this.#glare = made;
+    return made;
+  }
+
+  /** What the app's `effects` run in, for a finish with `options`; null without any. */
+  chain(effects: readonly Effect[], samples: i32, options: PipelineOptions): Chain | null {
+    const have = this.#chain;
+    if (have !== null && have.is(effects)) {
+      return have;
+    }
+    have?.dispose();
+    this.#chain = null;
+    if (effects.length === 0) {
+      return null;
+    }
+    const made = new Chain(effects, this.light, samples, this.uniforms, options);
+    this.#chain = made;
     return made;
   }
 
@@ -161,6 +187,8 @@ class Stage {
     this.#glare = null;
     this.#small?.dispose();
     this.#small = null;
+    this.#chain?.dispose();
+    this.#chain = null;
     this.bindings.dispose();
     this.uniforms.dispose();
     this.light.dispose();
@@ -181,7 +209,7 @@ class Kit {
   readonly views: Kept<View> = new Kept<View>((v: View) => v.dispose());
   readonly stages: Kept<Stage> = new Kept<Stage>((s: Stage) => s.dispose());
 
-  constructor(format: i32, samples: i32) {
+  constructor(format: i32, samples: i32, linear: bool) {
     shaderParts();
     const use = TextureUse.Sampled | TextureUse.Storage;
     this.split = Texture.create(SPLIT, SPLIT, Format.Rgba16f, use);
@@ -191,7 +219,7 @@ class Kit {
     pass.run(p, [bindings], SPLIT / 8, SPLIT / 8);
     pass.end();
     bindings.dispose();
-    this.finish = Pipeline.render(finishShader(samples, false), finishOptions(format));
+    this.finish = Pipeline.render(lastShader(samples, linear), finishOptions(format));
     this.sky = Pipeline.render(SKY_SHADER, skyOptions(samples));
     this.surfaces = new Pipelines((look: i64) => {
       return { shader: surfaceShader(look, samples), options: surfaceOptions(look, samples) };
@@ -208,6 +236,11 @@ class Kit {
     this.split.dispose();
     this.smoothly.dispose();
   }
+}
+
+/** Light to a picture, or as it is. */
+function lastShader(samples: i32, linear: bool): string {
+  return linear ? resolveShader(samples, false) : finishShader(samples, false);
 }
 
 function finishOptions(format: i32): PipelineOptions {
@@ -246,7 +279,11 @@ function surfaceOptions(look: i64, samples: i32): PipelineOptions {
 
 /** What draws a shadow map: the same for all kinds of materials but those with holes. Bones bend shadows too. */
 function casterLook(look: i64): i64 {
-  return look & ((look & Look.Holes) !== 0 ? Look.Holes | Look.Maps | Look.Bones : Look.Bones);
+  const holes = (look & Look.Holes) !== 0;
+  const shader = shaderAt(shaderIn(look));
+  // One of the app's counts when it moves the corners, or says where the holes are.
+  const own = shader !== null && (shader.moves || (holes && shader.cuts)) ? ~255 | Look.Own : 0;
+  return look & (own | (holes ? Look.Holes | Look.Maps | Look.Bones : Look.Bones));
 }
 
 function casterOf(look: i64): Recipe {
@@ -260,7 +297,7 @@ function casterOf(look: i64): Recipe {
     name: "scene3d/shadow",
   };
   return {
-    shader: casterShader(holes, (look & Look.Maps) !== 0, (look & Look.Bones) !== 0),
+    shader: casterShader(look),
     options,
   };
 }
@@ -280,6 +317,9 @@ type Step = {
   page: Page;
   corners: Bindings;
   images: Bindings | null;
+  /** What a shader of the app's reads, and the group it is in; or null. */
+  own: Bindings | null;
+  ownGroup: i32;
   indices: i32;
   index: i32;
   corner: i32;
@@ -318,6 +358,7 @@ export class Renderer {
   stagesMade: i64 = 0;
   #format: i32;
   #samples: i32;
+  #linear: bool;
   #unready: i32;
   #kit: Kit | null = null;
   #frame: i64 = 0;
@@ -327,12 +368,16 @@ export class Renderer {
   #steps: Step[] = [];
 
   constructor(options: RendererOptions = {}) {
-    this.#format = options.format ?? Format.Bgra8;
+    this.#linear = options.linear ?? false;
+    this.#format = options.format ?? (this.#linear ? Format.Rgba16f : Format.Bgra8);
     this.#samples = options.samples ?? 4;
     this.#unready = options.unready ?? Unready.Wait;
     this.scale = options.scale ?? 1.0;
     if (this.#samples !== 1 && this.#samples !== 4) {
       throw new RangeError(`scene3d: ${this.#samples} samples a pixel: there can be 1 or 4`);
+    }
+    if (this.#linear && this.#format !== Format.Rgba16f) {
+      throw new TypeError("scene3d: a `linear` renderer draws into `Format.Rgba16f`");
     }
   }
 
@@ -364,7 +409,11 @@ export class Renderer {
     const sky = world.background === null ? around : null;
     const stage = this.#stage(kit, target);
     view.prepare(target, stage.light, memory, sky);
-    const glare = this.#finish(stage, world, camera);
+    const chain = this.#linear
+      ? null
+      : stage.chain(camera.after, this.#samples, finishOptions(this.#format));
+    const more = chain?.send(world.time) ?? 0;
+    const glare = this.#finish(stage, chain, world, camera);
     this.stats.shadows = 0;
     this.stats.waiting = 0;
     for (const map of view.shadows.maps) {
@@ -376,8 +425,8 @@ export class Renderer {
     this.stats.draws = plan.steps;
     this.stats.triangles = plan.triangles;
     this.stats.objects = view.list.count;
-    this.#draw(kit, stage, glare, view, sky !== null, target, plan);
-    this.stats.sent = memory.sent + view.sent - sent;
+    this.#draw(kit, stage, chain, glare, view, sky !== null, target, plan);
+    this.stats.sent = memory.sent + view.sent - sent + more;
     this.stats.searched = view.filled !== filled;
     memory.sweep(world);
     if (this.#frame % SWEEP === 0) {
@@ -410,7 +459,7 @@ export class Renderer {
     // A pipeline is made once for the program: these are what a kit then finds.
     const bloom = (camera?.bloom ?? null) !== null;
     await Promise.all([
-      Pipeline.renderAsync(finishShader(samples, false), finishOptions(format)),
+      Pipeline.renderAsync(lastShader(samples, this.#linear), finishOptions(format)),
       Pipeline.renderAsync(SKY_SHADER, skyOptions(samples)),
       Pipeline.computeAsync(SPLIT_SHADER, "main", "scene3d/split"),
       ...(this.scale < 1.0 ? [Pipeline.renderAsync(ENLARGE_SHADER, enlargeOptions(format))] : []),
@@ -435,7 +484,7 @@ export class Renderer {
       return have;
     }
     have?.dispose();
-    const made = new Kit(this.#format, this.#samples);
+    const made = new Kit(this.#format, this.#samples, this.#linear);
     this.#kit = made;
     return made;
   }
@@ -465,11 +514,13 @@ export class Renderer {
   }
 
   /** Says how the light becomes a picture; what bloom takes, if there is some. */
-  #finish(stage: Stage, world: World, camera: Camera): Glare | null {
+  #finish(stage: Stage, chain: Chain | null, world: World, camera: Camera): Glare | null {
     const [d, back] = [stage.uniforms.data, world.background];
     const a = back === null ? 0.0 : within(back.a, 0.0, 1.0);
     // Such a target makes sRGB of what it gets by itself.
-    const encodes = this.#format === Format.Bgra8Srgb || this.#format === Format.Rgba8Srgb;
+    // (Effects on the picture get it as it is without; the last of them makes light of it for such a target.)
+    const srgb = this.#format === Format.Bgra8Srgb || this.#format === Format.Rgba8Srgb;
+    const encodes = srgb && (chain?.picture ?? null) === null;
     for (let i = 0; i < 3; i++) {
       const part = back === null ? 0.0 : i === 0 ? back.r : i === 1 ? back.g : back.b;
       const x = within(part, 0.0, 1.0);
@@ -482,9 +533,13 @@ export class Renderer {
     const bloom = camera.bloom;
     bloom?.write(d, 8, levelsOf(stage.light));
     stage.uniforms.send();
-    if (bloom === null || d[8] <= 0.0) {
+    if (bloom === null || d[8] <= 0.0 || this.#linear) {
       stage.plain();
       return null;
+    }
+    if (chain !== null) {
+      stage.plain();
+      return chain.glare();
     }
     return stage.glare(this.#samples, this.#format);
   }
@@ -535,7 +590,11 @@ export class Renderer {
       const spot = geometry.spot(kit.device);
       const m = batches.images[b];
       const [holes, bent] = [(look & Look.Holes) !== 0, (look & Look.Bones) !== 0];
-      const material = m < 0 || plain || (caster && !holes) ? null : world.materials.items[m];
+      const material = m < 0 || plain ? null : world.materials.items[m];
+      const drawn = caster ? casterLook(look) : look;
+      const mapped = (drawn & Look.Maps) !== 0;
+      const shader = plain ? null : shaderAt(shaderIn(drawn));
+      const ownGroup = ownGroupOf(drawn);
       const frame =
         seenBy instanceof ShadowMap
           ? seenBy.bindings(pipeline, memory, holes, bent)
@@ -543,7 +602,12 @@ export class Renderer {
             ? seenBy.plainly(pipeline, memory, bent)
             : seenBy.bindings(pipeline, memory, kit.split, kit.smoothly, bent);
       const corners = spot.page.bindings(pipeline, bent);
-      const images = material === null ? null : memory.images(material, pipeline, caster);
+      const images =
+        material === null || !mapped ? null : memory.images(material, pipeline, caster);
+      const own =
+        shader === null
+          ? null
+          : memory.own((look & Look.Own) !== 0 ? material : null, shader, ownGroup, pipeline);
       const [page, indices, index, corner] = [
         spot.page,
         spot.indices as i32,
@@ -557,6 +621,8 @@ export class Renderer {
           page,
           corners,
           images,
+          own,
+          ownGroup,
           indices,
           index,
           corner,
@@ -570,6 +636,8 @@ export class Renderer {
         s.page = page;
         s.corners = corners;
         s.images = images;
+        s.own = own;
+        s.ownGroup = ownGroup;
         s.indices = indices;
         s.index = index;
         s.corner = corner;
@@ -586,6 +654,7 @@ export class Renderer {
   #draw(
     kit: Kit,
     stage: Stage,
+    chain: Chain | null,
     glare: Glare | null,
     view: View,
     sky: bool,
@@ -610,18 +679,22 @@ export class Renderer {
     }
     this.#run(pass, steps, plan.solid, plan.steps);
     pass.end();
+    const begin = (o: PassOptions): Pass => this.#begin(o);
+    chain?.runLight(begin);
     glare?.run();
     const same = stage.light.width === target.width && stage.light.height === target.height;
     const small = same ? null : stage.small(this.#format);
+    const into = small?.texture ?? target;
     const last = this.#begin({
       name: "scene3d/finish",
-      color: small?.texture ?? target,
+      color: chain?.picture ?? into,
       clear: { r: 0.0, g: 0.0, b: 0.0, a: 0.0 },
     });
-    last.pipeline(glare?.finish ?? kit.finish);
-    last.bind(0, glare?.bindings ?? stage.bindings);
+    last.pipeline(glare?.finish ?? chain?.finish ?? kit.finish);
+    last.bind(0, glare?.bindings ?? chain?.bindings ?? stage.bindings);
     last.draw(3);
     last.end();
+    chain?.runPicture(begin, into);
     if (small !== null) {
       const enlarge = this.#begin({
         name: "scene3d/enlarge",
@@ -663,6 +736,10 @@ export class Renderer {
       const images = s.images;
       if (images !== null && (other || before?.images !== images)) {
         pass.bind(2, images);
+      }
+      const own = s.own;
+      if (own !== null && (other || before?.own !== own)) {
+        pass.bind(s.ownGroup, own);
       }
       pass.drawIndexed(s.indices, s.count, s.index, s.corner, s.first);
     }

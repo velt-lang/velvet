@@ -9,6 +9,7 @@ import { Fog } from "./fog";
 import { Geometry } from "./geometry";
 import { Light, LIGHT, SUN } from "./light";
 import { Look, Material, MATERIAL } from "./material";
+import { VALUES } from "./own";
 import { Memory } from "./memory";
 import { Hit, pick, PickOptions } from "./pick";
 import { Shared } from "./shared";
@@ -116,6 +117,17 @@ export class World {
   readonly materialData: f32[] = [];
   readonly skins: Skins = new Skins();
   readonly lightData: f32[] = [];
+  /** What the materials' own shaders have, `VALUES` for each, once one of them has such a shader. */
+  readonly ownData: f32[] = [];
+  /** Which materials' rows in there changed since they were sent: from the first to before the second. */
+  ownFrom: i64 = 0;
+  ownEnd: i64 = 0;
+  /** Another number after every change of those. */
+  ownVersion: i64 = 0;
+  /**
+   * Seconds, for shaders that name the `time`: say them before each picture. Nothing else is worked out from them.
+   */
+  time: f64 = 0.0;
   /** Another number after every change of what is drawn, of the materials, of the lights. */
   version: i64 = 0;
   materialVersion: i64 = 0;
@@ -166,6 +178,9 @@ export class World {
   #newestLight: i64 = 0;
   /** The spheres around the geometries, four numbers each. */
   #spheres: f32[] = [];
+  #valuesVersions: i64[] = [];
+  /** How far the materials' own shaders move corners. */
+  #reaches: f32[] = [];
   #versions: i64[] = [];
   #looks: i64[] = [];
   #seenChange: i64 = -1;
@@ -242,6 +257,22 @@ export class World {
     const s = this.#slot(object);
     this.#put(s, to);
     this.#move(s);
+  }
+
+  /** Two numbers of the object's own for shaders of the app's (`Pixel.object`): what tells it from others beside it. */
+  setCustom(object: Object3D, a: f64, b: f64 = 0.0): void {
+    const s = this.#slot(object);
+    this.#putCustom(s, a, b);
+    this.changedAt[s] = this.version + 1;
+    this.version += 1;
+  }
+
+  #putCustom(s: i32, a: f64, b: f64): void {
+    const k = (s as i64) * OBJECT + 14;
+    this.objects[k] = a as f32;
+    this.objects[k + 1] = b as f32;
+    this.dirty[(s as i64) / BLOCK] = 1;
+    this.anyDirty = true;
   }
 
   rotation(object: Object3D): Quat {
@@ -565,6 +596,8 @@ export class World {
     this.#stamp[s] = 0;
     this.#state[s] = 0;
     this.#first[s] = -1;
+    this.objects[(s as i64) * OBJECT + 14] = 0.0;
+    this.objects[(s as i64) * OBJECT + 15] = 0.0;
     this.#undress(s);
     this.#bend(s, null);
     this.#shineFrom(s, null);
@@ -821,6 +854,8 @@ export class World {
   #fresh(n: i32): void {
     while ((this.#versions.length as i64) <= (n as i64)) {
       this.#versions.push(0);
+      this.#valuesVersions.push(0);
+      this.#reaches.push(0.0);
       this.#looks.push(0);
       for (let i: i64 = 0; i < MATERIAL; i++) {
         this.materialData.push(0.0);
@@ -836,8 +871,26 @@ export class World {
       m.write(this.materialData, (n as i64) * MATERIAL);
       this.#versions[n] = m.version;
       this.#looks[n] = m.look;
+      this.#reaches[n] = m.reach as f32;
       this.materialVersion += 1;
+      this.#readValues(n, m);
     }
+  }
+
+  #readValues(n: i32, m: Material): void {
+    this.#valuesVersions[n] = m.valuesVersion;
+    if (m.valuesVersion === 0) {
+      return;
+    }
+    const [data, row] = [this.ownData, (n as i64) * VALUES];
+    while ((data.length as i64) < row + VALUES) {
+      data.push(0.0);
+    }
+    m.writeValues(data, row);
+    const none = this.ownFrom === this.ownEnd;
+    this.ownFrom = none || (n as i64) < this.ownFrom ? n as i64 : this.ownFrom;
+    this.ownEnd = none || (n as i64) + 1 > this.ownEnd ? (n as i64) + 1 : this.ownEnd;
+    this.ownVersion += 1;
   }
 
   /** Puts an object into the batch it belongs to now. */
@@ -874,10 +927,15 @@ export class World {
     let turned = false;
     for (let n: i32 = 0; n < (this.materials.items.length as i32); n++) {
       const m = this.materials.items[n];
-      if (m !== null && m.version !== this.#versions[n]) {
+      if (m === null) {
+        continue;
+      }
+      if (m.version !== this.#versions[n]) {
         const look = this.#looks[n];
         this.#read(n);
         turned = turned || look !== this.#looks[n];
+      } else if (m.valuesVersion !== this.#valuesVersions[n]) {
+        this.#readValues(n, m);
       }
     }
     if (turned) {
@@ -889,6 +947,8 @@ export class World {
           b >= 0 && (look[b] & ~(Look.Mirrored | Look.Bones)) !== this.#looks[this.#material[s]]
         ) {
           this.#sort(s);
+          // (A shader may reach farther than the one before.)
+          this.#move(s);
         }
       }
     }
@@ -991,7 +1051,7 @@ export class World {
     this.sphereX[s] = m[o] * cx + m[o + 1] * cy + m[o + 2] * cz + m[o + 3];
     this.sphereY[s] = m[o + 4] * cx + m[o + 5] * cy + m[o + 6] * cz + m[o + 7];
     this.sphereZ[s] = m[o + 8] * cx + m[o + 9] * cy + m[o + 10] * cz + m[o + 11];
-    this.sphereR[s] = shown ? c[i + 3] * stretch : -Infinity as f32;
+    this.sphereR[s] = shown ? c[i + 3] * stretch + this.#reaches[this.#material[s]] : -Infinity as f32;
     this.dirty[(s as i64) / BLOCK] = 1;
     this.anyDirty = true;
     if (((state ^ was) & Is.Mirrored) !== 0) {
