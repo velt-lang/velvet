@@ -2,6 +2,7 @@
 #include <dlfcn.h>
 #include <stddef.h>
 #include <stdlib.h>
+#include <string.h>
 #include <time.h>
 
 #include "../gpu.h"
@@ -42,6 +43,10 @@ WGPUCompositeAlphaMode vgpu_os_clear(void) { return WGPUCompositeAlphaMode_Premu
 // surface"), on X11 and on Wayland. Mesa allows it, so no test on Mesa alone sees the difference: tests/linux/lost.c counts
 // the surfaces instead.
 int32_t vgpu_os_one_surface(void) { return 1; }
+// So with Mesa a window outlives also the common loss, that of a submit, when its frame is drawn. Mesa's own driver for
+// NVIDIA's cards has another name (NVK). Untried: AMD's own closed driver, which gets a second
+// one too. Should it refuse, as NVIDIA's does, its name belongs here.
+int32_t vgpu_os_second_surface(const char *driver) { return driver[0] && strcmp(driver, "NVIDIA"); }
 int32_t vgpu_os_presentable(void *handle, char *why, size_t size) {
   (void)handle; (void)why; (void)size;
   return 1;

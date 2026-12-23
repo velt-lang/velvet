@@ -101,7 +101,7 @@ static WGPUCommandEncoder encoder;
 static WGPURenderPassEncoder pass;
 static WGPUComputePassEncoder compute;
 static _Thread_local char error[4096]; // of this thread's last failure
-static char adapter_name[256];
+static char adapter_name[256], driver_name[256];
 static _Atomic int64_t errors;
 static _Atomic int lost;
 static int32_t generation;
@@ -222,6 +222,7 @@ static int32_t device_new(void) {
   WGPUAdapterInfo info = {0};
   if (w.AdapterGetInfo(adapter, &info) == WGPUStatus_Success) {
     snprintf(adapter_name, sizeof adapter_name, "%.*s", (int)info.device.length, info.device.data);
+    snprintf(driver_name, sizeof driver_name, "%.*s", (int)info.vendor.length, info.vendor.data);
     w.AdapterInfoFreeMembers(info);
   }
   // Not every GPU can filter 32-bit floats; without it such a texture is read with textureLoad.
@@ -1204,6 +1205,7 @@ static int32_t size_window(vgpu_surface *s, int32_t width, int32_t height, int32
     WGPUSurface fresh = surface_of(s->handle);
     if (!fresh) return 1;
     s->surface = fresh;
+    s->stuck = 0; // the other one has the frame, and stays as it is
   }
   WGPUCompositeAlphaMode alpha = clear ? vgpu_os_clear() : WGPUCompositeAlphaMode_Auto;
   if (clear && !offers(s->surface, alpha)) {
@@ -1235,7 +1237,7 @@ static int32_t size_window(vgpu_surface *s, int32_t width, int32_t height, int32
 int32_t vgpu_surface_configure(vgpu_surface *s, int32_t width, int32_t height, int32_t format, int32_t vsync,
                                int32_t latency, int32_t clear) {
   if (taken()) return 1;
-  if (s->stuck && vgpu_os_one_surface()) {
+  if (s->stuck && !vgpu_os_second_surface(driver_name)) {
     fail_text("the window keeps the last frame of the GPU that went away: open another", NULL);
     return 1;
   }

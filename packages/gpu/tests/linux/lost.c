@@ -66,15 +66,32 @@ int main(int count, char **words) {
   lose("the system took it");
   HOLDS(vgpu_lost());
   HOLDS(!vgpu_reopen());
-  // A frame that can't be given back holds the window: it gets no other surface, and says so.
-  int kept = moment == OUT || moment == DRAWN;
-  HOLDS(configure(s) == kept);
-  if (kept) HOLDS(strstr(vgpu_error(), "open another"));
-  if (!kept) {
-    HOLDS(vgpu_surface_acquire(s));
-    vgpu_surface_present(s);
+  // A frame that can't be given back holds the window. With NVIDIA's driver it gets no other surface then, and says so;
+  // nor with one that has no name. With Mesa's it goes on.
+  int kept = moment == OUT || moment == DRAWN, goes_on = !kept;
+  char real[sizeof driver_name];
+  memcpy(real, driver_name, sizeof real);
+  HOLDS(!gpu || real[0]);
+  if (kept) {
+    static const char *const refused[] = {"NVIDIA", ""};
+    for (int i = 0; i < 2; i++) {
+      strcpy(driver_name, refused[i]);
+      HOLDS(configure(s) && strstr(vgpu_error(), "open another"));
+    }
+    HOLDS(!two);
+    strcpy(driver_name, gpu ? real : "llvmpipe");
+    goes_on = strcmp(driver_name, "NVIDIA") != 0;
   }
-  HOLDS(!two);
+  if (goes_on) {
+    HOLDS(!configure(s));
+    // More than once round its images.
+    for (int i = 0; i < 6; i++) {
+      HOLDS(vgpu_surface_acquire(s));
+      vgpu_surface_present(s);
+    }
+    HOLDS(!vgpu_lost());
+  }
+  HOLDS(two == (kept && goes_on));
   vgpu_surface_free(s);
   HOLDS(there == kept);
   fflush(stdout);

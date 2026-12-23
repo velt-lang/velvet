@@ -24,6 +24,9 @@ int32_t vgpu_os_visible(void *handle);
 // Whether a window can have one surface only: after a lost device the old one is let go of before the new is made.
 // Where it needn't be it is kept: a surface that has a lost device's frame can end the process as it goes.
 int32_t vgpu_os_one_surface(void);
+// Whether a window whose surface must stay, as a lost device's frame is in it, can have another one all the same. `driver`:
+// the GPU's, by its own name; "": not known. (Where it can't, wgpu ends the process.)
+int32_t vgpu_os_second_surface(const char *driver);
 // Whether a surface of this window can be sized now; 0: no, and the reason in `why`. (wgpu ends the process.)
 int32_t vgpu_os_presentable(void *handle, char *why, size_t size);
 // From now on the GPU of this name is the one that is looked at; NULL: none, and nothing of it is kept.
