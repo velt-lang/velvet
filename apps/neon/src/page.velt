@@ -1,0 +1,168 @@
+// saltlight (internal): `Page`, the one image that holds all painted signs, screens and posters of the city. Signs
+// ask for room and paint into it as houses are made; the image is made when all have.
+
+import { Texture } from "velvet-gpu";
+import { shapes } from "./brush";
+import { Chance } from "./chance";
+import { emblem, Glyph, Stroke } from "./glyphs";
+import { Tint } from "./hues";
+import { Span } from "./mould";
+
+const WIDTH: f64 = 4096.0;
+const HEIGHT: f64 = 4096.0;
+/** Free pixels around each, for the smaller images of it. */
+const GAP: f64 = 10.0;
+
+/** A part of the page to paint on, in pixels from its upper left. */
+export class Sheet {
+  readonly x: f64;
+  readonly y: f64;
+  readonly wide: f64;
+  readonly high: f64;
+  readonly #marks: f32[];
+
+  constructor(marks: f32[], x: f64, y: f64, wide: f64, high: f64) {
+    this.#marks = marks;
+    this.x = x;
+    this.y = y;
+    this.wide = wide;
+    this.high = high;
+  }
+
+  get span(): Span {
+    return {
+      u0: this.x / WIDTH,
+      v0: this.y / HEIGHT,
+      u1: (this.x + this.wide) / WIDTH,
+      v1: (this.y + this.high) / HEIGHT,
+    };
+  }
+
+  #mark(x0: f64, y0: f64, x1: f64, y1: f64, radius: f64, kind: f64, soft: f64, c: Tint): void {
+    const m = this.#marks;
+    m.push((this.x + x0) as f32, (this.y + y0) as f32, (this.x + x1) as f32, (this.y + y1) as f32);
+    m.push(radius as f32, kind as f32, soft as f32, 0.0);
+    m.push(c.r as f32, c.g as f32, c.b as f32, c.a as f32);
+  }
+
+  box(x0: f64, y0: f64, x1: f64, y1: f64, c: Tint, round: f64 = 0.0, soft: f64 = 1.0): void {
+    this.#mark(x0, y0, x1, y1, round, 1.0, soft, c);
+  }
+
+  line(x0: f64, y0: f64, x1: f64, y1: f64, radius: f64, c: Tint, soft: f64 = 1.0): void {
+    this.#mark(x0, y0, x1, y1, radius, 0.0, soft, c);
+  }
+
+  /** Strokes of a unit square, put into a box. */
+  strokes(
+    all: readonly Stroke[],
+    x: f64,
+    y: f64,
+    wide: f64,
+    high: f64,
+    radius: f64,
+    c: Tint,
+    soft: f64 = 1.0,
+  ): void {
+    for (const s of all) {
+      for (let i: i64 = 0; i + 1 < (s.length as i64); i++) {
+        const [a, b] = [s[i], s[i + 1]];
+        this.line(x + a.x * wide, y + a.y * high, x + b.x * wide, y + b.y * high, radius, c, soft);
+      }
+    }
+  }
+
+  /** Signs beside each other, or below each other, as large as fits. */
+  text(
+    all: readonly Glyph[],
+    x: f64,
+    y: f64,
+    wide: f64,
+    high: f64,
+    bold: f64,
+    c: Tint,
+    down: bool = false,
+    soft: f64 = 1.0,
+  ): void {
+    const n = all.length as f64;
+    const gap = 0.24;
+    if (down) {
+      const size = Math.min(wide, high / (n + (n - 1.0) * gap));
+      let at = y + (high - size * (n + (n - 1.0) * gap)) * 0.5;
+      for (const g of all) {
+        this.strokes(
+          g.strokes,
+          x + (wide - size * g.wide) * 0.5,
+          at,
+          g.wide > 0.9 ? size : size,
+          size,
+          size * bold,
+          c,
+          soft,
+        );
+        at += size * (1.0 + gap);
+      }
+      return;
+    }
+    let sum = 0.0;
+    for (const g of all) {
+      sum += g.wide + gap;
+    }
+    const size = Math.min(high, wide / (sum - gap));
+    let at = x + (wide - size * (sum - gap)) * 0.5;
+    for (const g of all) {
+      this.strokes(g.strokes, at, y + (high - size) * 0.5, size, size, size * bold, c, soft);
+      at += size * (g.wide + gap);
+    }
+  }
+
+  emblem(which: i64, x: f64, y: f64, size: f64, bold: f64, c: Tint, soft: f64 = 1.0): void {
+    this.strokes(emblem(which), x, y, size, size, size * bold, c, soft);
+  }
+}
+
+export class Page {
+  readonly #marks: f32[] = [];
+  readonly chance: Chance;
+  #x: f64 = 0.0;
+  #y: f64 = 0.0;
+  #high: f64 = 0.0;
+  /** What was painted when there was no room left goes over these again. */
+  readonly #sheets: Sheet[] = [];
+
+  constructor(seed: i64) {
+    this.chance = new Chance(seed + 7000);
+  }
+
+  /** Room for `wide` by `high` pixels. A full page gives one of about that shape that is painted already: `fresh` false. */
+  sheet(wide: f64, high: f64): { sheet: Sheet; fresh: bool } {
+    const [w, h] = [Math.ceil(wide), Math.ceil(high)];
+    if (this.#x + w + GAP > WIDTH) {
+      this.#x = 0.0;
+      this.#y += this.#high + GAP;
+      this.#high = 0.0;
+    }
+    if (this.#y + h + GAP > HEIGHT) {
+      let best = this.#sheets[0];
+      for (const s of this.#sheets) {
+        const off = (t: Sheet): f64 => Math.abs(Math.log(t.wide / t.high * h / w));
+        if (
+          off(s) < off(best) - 0.02 ||
+          (Math.abs(off(s) - off(best)) < 0.02 && this.chance.happens(0.4))
+        ) {
+          best = s;
+        }
+      }
+      return { sheet: best, fresh: false };
+    }
+    const made = new Sheet(this.#marks, this.#x + GAP * 0.5, this.#y + GAP * 0.5, w, h);
+    this.#x += w + GAP;
+    this.#high = Math.max(this.#high, h);
+    this.#sheets.push(made);
+    return { sheet: made, fresh: true };
+  }
+
+  paint(): Texture {
+    return shapes("signs", WIDTH as i32, HEIGHT as i32, this.#marks);
+  }
+}
