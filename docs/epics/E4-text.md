@@ -11,3 +11,7 @@ Japanese and emoji match, and an editor could be built on it.
 | 4 (c) Fonts | Fonts from files, families listed, variable axes, features (ligatures, tabular numbers). | A font of ours |
 | 5 (c) Speed | A cache of layouts by text, font and width; a long text laid out by paragraphs. Target: 1,000 short texts in 5 ms cold. | A benchmark |
 | 6 (d) Looks | Gamma and weight of glyphs beside CoreText's own at 11 to 16 points, light on dark and dark on light. | Pictures side by side |
+
+Later:
+- Hyphenation patterns of our own in common code, one language at a time, each with its licence: Windows has none, and
+  the other systems not the same ones.

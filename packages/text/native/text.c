@@ -99,6 +99,13 @@ int32_t vtext_add_font(const char *path) {
   return added;
 }
 
+int32_t vtext_can_hyphenate(const char *language) {
+  vtext_lock();
+  int32_t can = language[0] && vtext_hyphenates(language);
+  vtext_unlock();
+  return can;
+}
+
 double vtext_sane(double size) { return !isfinite(size) ? 14 : size < 0.01 ? 0.01 : size > 1e6 ? 1e6 : size; }
 
 vtext_metrics vtext_metrics_of(int32_t face, double size) {
