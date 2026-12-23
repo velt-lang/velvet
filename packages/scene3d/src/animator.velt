@@ -64,7 +64,7 @@ const AT: readonly i64[] = [0, 3, 7];
 /** What an Animator with layers, or one that goes on in steps, has beside its clips. */
 class Steps {
   readonly pose: Pose;
-  /** What the clips wanted after the last step but one, and after the last: places as `write` of pose.velt has them. */
+  /** What the clips want where a window begins, and where it ends: places as `write` of pose.velt has them. */
   before: f64[];
   now: f64[];
   /** By node: a clip moved it then. */
@@ -72,13 +72,24 @@ class Steps {
   movedNow: bool[];
   /** By node: it is in the world as a clip or a layer wants it. */
   readonly put: bool[];
-  /** There was one: `now` holds a pose. */
-  begun: bool = false;
-  /**
-   * While it is above 0, `before` is nothing to come from, and a picture shows `now` alone: 2 at the start and after `snap`,
-   * one less with each step.
-   */
-  alone: i64 = 2;
+  /** There is nothing to come from: at the start, and after `snap`. */
+  fresh: bool = true;
+  /** A window is so many steps, and the last was this one of it, from 0 on. */
+  window: i64 = 1;
+  at: i64 = 0;
+  /** So many seconds is `now` further than the steps are. */
+  ahead: f64 = 0.0;
+  /** This window's one picture was drawn, where it has only one. */
+  shown: bool = false;
+  /** Where the model stood after the last step but one, and after the last; it is there because `moveTo` said so. */
+  stands: bool = false;
+  given: bool = false;
+  from: Vec3 = vec3(0.0, 0.0, 0.0);
+  to: Vec3 = vec3(0.0, 0.0, 0.0);
+  next: Vec3 = vec3(0.0, 0.0, 0.0);
+  turnFrom: Quat = Quat.none;
+  turnTo: Quat = Quat.none;
+  turnNext: Quat = Quat.none;
 
   constructor(pose: Pose) {
     const n = pose.length;
@@ -104,6 +115,18 @@ export class Animator {
   readonly playing: readonly Playing[] = [];
   /** What changes the clips' pose before it is seen, the first one first: see `add`. */
   readonly layers: readonly PoseLayer[] = [];
+  /**
+   * Only every so many-th step is worked out in full, clips and layers: 1 all of them; 2 or 4 for somebody far away, who then
+   * costs a half or a quarter. Everything is called as ever, `advance` in each step and `show` in each picture. The pose is
+   * worked out ahead, to the end of those steps, so nobody is late; a clip that begins or a layer that sees something new
+   * may be, by so many steps less one. Change it whenever you like: it counts from the next full step on, without a jump.
+   */
+  every: i64 = 1;
+  /**
+   * False: the bones stay as they are until the next full step, instead of moving in each picture; only the model as a whole
+   * does. For somebody so far away that nobody sees it, together with `every`.
+   */
+  smooth: bool = true;
   #layers: PoseLayer[] = [];
   /** null while there was no layer and no step: then the clips go straight into the world. */
   #steps: Steps | null = null;
@@ -184,7 +207,7 @@ export class Animator {
 
   /** Goes on by so many seconds, and puts the model's objects there: a step and its picture in one. */
   update(seconds: f64): void {
-    if (this.#steps !== null || this.#layers.length > 0) {
+    if (this.#steps !== null || this.#layers.length > 0 || this.every > 1) {
       this.advance(seconds);
       this.show(1.0);
       return;
@@ -205,56 +228,76 @@ export class Animator {
   }
 
   /**
-   * A step of so many seconds: clips and layers go on, and the world stays as it is until `show`. A `Playing` with speed 0
-   * stays at the `time` that the program gave it. The same steps give the same movement, so make them all equally long; for
-   * somebody far away it may be every fourth, with the seconds of all four.
+   * Where the model stands from the next `advance` on: its `root`, against its parent. Call it before that, in each step in
+   * which it moves. `show` puts the root between the last two steps then, together with the pose, so that no foot slides and
+   * nobody has to keep those places. Without it the root is the program's, and `advance` and `show` leave it alone.
    */
-  advance(seconds: f64): void {
+  moveTo(position: Vec3, rotation: Quat): void {
     const s = this.#stepping();
-    this.#mix(seconds);
-    [s.before, s.now] = [s.now, s.before];
-    [s.movedBefore, s.movedNow] = [s.movedNow, s.movedBefore];
-    const { nodes } = this.instance.model;
-    for (let n: i64 = 0; n < s.pose.length; n++) {
-      const { position, rotation, scale } = nodes[n];
-      write(s.now, n, { position, rotation, scale });
-      s.movedNow[n] = false;
-    }
-    const moved = this.#moved;
-    for (const n of moved) {
-      this.#note(n, s.now);
-      s.movedNow[n] = true;
-    }
-    s.begun = true;
-    s.alone = s.alone > 0 ? s.alone - 1 : 0;
-    if (this.#world.has(this.instance.root)) {
-      s.pose.blend(s.now, s.now, 1.0);
-      for (const layer of this.#layers) {
-        layer.advance(s.pose, seconds);
-      }
-    }
+    s.next = position;
+    s.turnNext = rotation;
+    s.given = true;
   }
 
   /**
-   * Puts the model's objects `t` of the way from the pose of the last step but one (0) to that of the last (1), as the layers
-   * show it: between two poses, whatever the clips did, so one that begins without a fade doesn't jump either. Nothing goes
-   * on by it, however often it is called. Before the first `advance` it does nothing.
-   *
-   * It leaves the instance's `root` alone. If that moves in steps, too, put it at the same `t` before this, or a foot that
-   * stands slides, and what looks at a place looks beside it:
-   *
-   *     world.setPlace(instance.root, before.lerp(now, t), from.nlerp(to, t));
-   *     animator.show(t);
-   *
-   * With an `advance` in every fourth step only, `t` counts from the last `advance` but one, over all four.
+   * A step of so many seconds: clips and layers go on, and the world waits for `show`, but for the root: that is where
+   * `moveTo` said, for layers and physics. A `Playing` with speed 0 stays at the `time` that the program gave it. The same
+   * steps give the same movement, so make them all equally long.
    */
-  show(t: f64): void {
-    const s = this.#steps;
-    if (s === null || !s.begun || !this.#world.has(this.instance.root)) {
+  advance(seconds: f64): void {
+    const s = this.#stepping();
+    this.#stand(s);
+    s.ahead -= seconds;
+    if (!s.fresh && s.at + 1 < s.window) {
+      s.at += 1;
       return;
     }
+    if (s.fresh) {
+      // Where it comes from: all of it as it is now, before the step.
+      this.#take(s, 0.0);
+      s.ahead = -seconds;
+      s.fresh = false;
+    }
+    s.window = this.every < 1 ? 1 : this.every;
+    s.at = 0;
+    s.shown = false;
+    // To where the window ends. (Not back, should the steps have become shorter.)
+    const by = Math.max((s.window - 1) as f64 * seconds - s.ahead, 0.0);
+    [s.before, s.now] = [s.now, s.before];
+    [s.movedBefore, s.movedNow] = [s.movedNow, s.movedBefore];
+    this.#take(s, by);
+    s.ahead += by;
+  }
+
+  /**
+   * Puts the model's objects `t` of the way from where they were after the last step but one (0) to after the last (1), as
+   * the layers show it: between two poses, whatever the clips did, so one that begins without a fade doesn't jump either.
+   * Nothing goes on by it, however often it is called. Before the first `advance`, and after a `snap` until the next, there
+   * is one pose only: the clips as they are now.
+   *
+   * It leaves the instance's `root` alone, unless `moveTo` said where that is. If you move it yourself in steps, put it at the
+   * same `t` before this, or a foot that stands slides, and what looks at a place looks beside it.
+   */
+  show(t: f64): void {
+    const root = this.instance.root;
+    if (!this.#world.has(root)) {
+      return;
+    }
+    const s = this.#stepping();
+    if (s.stands) {
+      const k = s.fresh ? 1.0 : t;
+      this.#world.setPlace(root, s.from.lerp(s.to, k), s.turnFrom.nlerp(s.turnTo, k));
+    }
+    if (s.fresh) {
+      this.#take(s, 0.0);
+    } else if (!this.smooth && s.shown) {
+      return;
+    }
+    s.shown = !s.fresh;
     const { pose, put } = s;
-    const part = s.alone > 0 ? 1.0 : t;
+    // One picture for a whole window is best its middle.
+    const inside = this.smooth ? ((s.at as f64) + t) / (s.window as f64) : 0.5;
+    const part = s.fresh ? 1.0 : inside;
     pose.blend(s.before, s.now, part);
     for (const layer of this.#layers) {
       layer.show(pose, part);
@@ -271,13 +314,53 @@ export class Animator {
   }
 
   /**
-   * Goes to the newest pose at once, for a model that is put somewhere else: a door, a new life. Call it in that step, before
-   * its `advance` or after. Until the second `advance` from then `show` puts the newest pose, whatever `t` is, and hands the
-   * layers a 1; then it goes between two steps again. Clips go on: `stop` or `play` without a `fade` ends them at once.
+   * For a model that is put somewhere else at once: a door, a new life. The next picture is there, and in the clips as they
+   * are now, not on the way. Call it in that step, with `moveTo`. Clips go on: `stop` or `play` without a `fade` ends them at
+   * once. Layers get an `advance` of 0 seconds there, as at the start.
    */
   snap(): void {
     if (this.#steps !== null) {
-      this.#steps.alone = 2;
+      this.#steps.fresh = true;
+    }
+  }
+
+  /** The root is where `moveTo` said last, and was where it was a step ago. */
+  #stand(s: Steps): void {
+    if (!s.given && !s.stands) {
+      return;
+    }
+    const comes = s.stands && !s.fresh;
+    s.from = comes ? s.to : s.next;
+    s.turnFrom = comes ? s.turnTo : s.turnNext;
+    // (Without a new place it is the last one's.)
+    s.to = s.next;
+    s.turnTo = s.turnNext;
+    s.stands = true;
+    s.given = false;
+    if (this.#world.has(this.instance.root)) {
+      this.#world.setPlace(this.instance.root, s.to, s.turnTo);
+    }
+  }
+
+  /** Clips and layers go on by so many seconds, and `s.now` is what the clips want then. */
+  #take(s: Steps, seconds: f64): void {
+    this.#mix(seconds);
+    const { nodes } = this.instance.model;
+    for (let n: i64 = 0; n < s.pose.length; n++) {
+      const { position, rotation, scale } = nodes[n];
+      write(s.now, n, { position, rotation, scale });
+      s.movedNow[n] = false;
+    }
+    const moved = this.#moved;
+    for (const n of moved) {
+      this.#note(n, s.now);
+      s.movedNow[n] = true;
+    }
+    if (this.#world.has(this.instance.root)) {
+      s.pose.blend(s.now, s.now, 1.0);
+      for (const layer of this.#layers) {
+        layer.advance(s.pose, seconds);
+      }
     }
   }
 
