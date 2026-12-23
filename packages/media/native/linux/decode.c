@@ -1,11 +1,11 @@
-// media.h on Linux, not yet (epic E14, task 5): no image decodes.
+// media.h on Linux, not yet (epic E14, task 5): there is no decoder.
 #include <stddef.h>
 
 #include "../media.h"
 
 vmedia_image *vmedia_open(const uint8_t *bytes, uint64_t length, vmedia_info *info) {
   (void)bytes; (void)length;
-  *info = (vmedia_info){.state = VMEDIA_BROKEN};
+  *info = (vmedia_info){.state = VMEDIA_NO_DECODER};
   return NULL;
 }
 int32_t vmedia_pixels(vmedia_image *image, uint8_t *into) {
