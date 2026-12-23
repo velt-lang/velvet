@@ -1,8 +1,8 @@
 # E6: the component model is SignalX's
 
-**Decided by the user, 2026-12-22:** `<text>{count.value}</text>` updates, as in SignalX. We follow SignalX's
+**Decided 2026-12-22:** `<text>{count.value}</text>` updates, as in SignalX. We follow SignalX's
 component model and its names; where this file and SignalX differ in the way something is written, ask.
-SignalX's source is in `~/dev/sigx/core` (read only): `README.md`, `examples/`, `packages/runtime-core/src`
+SignalX's source is at https://github.com/signalxjs/core: `README.md`, `examples/`, `packages/runtime-core/src`
 (`component-types.ts`, `component-lifecycle.ts`, `renderer.ts`, `scheduler.ts`, `error-scope.ts`,
 `use-data.ts`, `di/`, `utils/slots.ts`).
 
