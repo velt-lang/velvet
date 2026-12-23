@@ -1,0 +1,190 @@
+// hearth: the fire: the same steps give the same one, it follows the music, looks as it did, and costs nothing at rest.
+
+import { rgb, signal, Stage } from "velvet-core";
+import { Format, hasGpu, Texture, TextureUse } from "velvet-gpu";
+import { golden } from "velvet-golden";
+import { describe, expect, it } from "velt/test";
+import { Blaze } from "../src/blaze";
+import { Cost, Fire } from "../src/fire";
+import { Music } from "../src/music";
+import { HEIGHT, outline, ROOM, TOP, WIDTH } from "../src/shape";
+
+const DT = 1.0 / 60.0;
+const [WIDE, HIGH] = [WIDTH as i64, HEIGHT as i64];
+
+type Mood = { low: f64; loud: f64; open: f64 };
+const PAUSED: Mood = { low: 0.0, loud: 0.1, open: 0.45 };
+const QUIET: Mood = { low: 0.12, loud: 0.3, open: 0.8 };
+const LOUD: Mood = { low: 0.9, loud: 0.95, open: 1.0 };
+
+/** Its picture after so many steps, at a pixel a point. */
+function burnt(steps: i64, mood: Mood): u8[] {
+  const fire = new Blaze({ width: WIDTH, height: HEIGHT, room: ROOM, body: outline(0.0) });
+  [fire.low, fire.loud, fire.open] = [mood.low, mood.loud, mood.open];
+  for (let i: i64 = 0; i < steps; i++) {
+    fire.step();
+  }
+  const use = TextureUse.Target | TextureUse.Read;
+  const target = Texture.create(WIDE as i32, HIGH as i32, Format.Rgba8, use);
+  fire.draw(target, 1.0);
+  const seen = target.read();
+  target.dispose();
+  fire.dispose();
+  return seen;
+}
+
+/** How much there is to see above the player's top, and how high it goes, in points. */
+function above(seen: u8[]): [f64, f64] {
+  let [sum, top] = [0.0, TOP];
+  for (let y: i64 = 0; y < (TOP as i64) - 4; y++) {
+    for (let x: i64 = 0; x < WIDE; x++) {
+      const alpha = (seen[(y * WIDE + x) * 4 + 3] as f64) / 255.0;
+      sum += alpha;
+      top = alpha > 0.3 ? Math.min(top, y as f64) : top;
+    }
+  }
+  return [sum, TOP - top];
+}
+
+describe("the fire", () => {
+  it("is the same after the same steps", () => {
+    if (!hasGpu()) {
+      return;
+    }
+    const [a, b, other] = [burnt(60, LOUD), burnt(60, LOUD), burnt(61, LOUD)];
+    expect(a.every((v, i) => v === b[i])).toBe(true);
+    expect(a.every((v, i) => v === other[i])).toBe(false);
+  });
+
+  it("is higher with low notes, small when paused, and stays inside its picture", () => {
+    if (!hasGpu()) {
+      return;
+    }
+    const [paused, quiet, loud] = [PAUSED, QUIET, LOUD].map((m) => above(burnt(200, m)));
+    expect(quiet[0] > paused[0] * 1.5).toBe(true);
+    expect(loud[0] > quiet[0] * 1.5).toBe(true);
+    expect(paused[1] < 45.0).toBe(true);
+    expect(loud[1] > 60.0 && loud[1] < TOP).toBe(true);
+  });
+
+  it("is clear where nothing burns, and the body is not", () => {
+    if (!hasGpu()) {
+      return;
+    }
+    const seen = burnt(120, QUIET);
+    const last = (HIGH * WIDE - 1) * 4;
+    expect([seen[3], seen[last + 3]].map((v) => v as f64)).toEqual([0.0, 0.0]);
+    const middle = (((TOP + 78.0) as i64) * WIDE + (WIDE / 2)) * 4;
+    expect(seen[middle + 3] as f64).toBe(255.0);
+  });
+
+  it("looks as it did", async () => {
+    if (!hasGpu()) {
+      return;
+    }
+    const wrong: string[] = [];
+    for (const [name, mood] of [
+      ["quiet", QUIET],
+      ["loud", LOUD],
+      ["paused", PAUSED],
+    ] as [string, Mood][]) {
+      const all = burnt(150, mood);
+      // Over grey: what is clear and what is light are both seen in it.
+      for (let i: i64 = 0; i < (all.length as i64); i += 4) {
+        const left = (255.0 - (all[i + 3] as f64)) * 0.35;
+        for (const c of [i, i + 1, i + 2]) {
+          all[c] = Math.min((all[c] as f64) + left, 255.0) as u8;
+        }
+        all[i + 3] = 255;
+      }
+      const said = await golden(`tests/golden/${name}.png`, {
+        width: WIDE,
+        height: HIGH,
+        pixels: all,
+      });
+      if (said !== "") {
+        wrong.push(said);
+      }
+    }
+    expect(wrong.join("\n")).toBe("");
+  });
+});
+
+describe("the fire in a window", () => {
+  it("burns down when the music ends, then costs nothing, and burns again", () => {
+    if (!hasGpu()) {
+      return;
+    }
+    const [playing, cost, music] = [signal(true), new Cost(), new Music()];
+    [music.low, music.loud] = [0.6, 0.7];
+    const s = new Stage(WIDTH, HEIGHT, 1.0, () => (
+      <view style={{ background: rgb(0x000000) }}>
+        <Fire
+          music={music}
+          playing={playing.value}
+          out={0.0}
+          burnt={0}
+          cost={cost}
+          style={{ width: WIDTH, height: HEIGHT }}
+        />
+      </view>
+    ));
+    let now = 1.0;
+    s.clock = () => now;
+    /** Seconds as a window has them: a frame only when one is due. How many there were. */
+    const wait = (seconds: f64): i64 => {
+      let frames: i64 = 0;
+      for (let i = 0.0; i < seconds * 60.0; i++) {
+        now += DT;
+        if (s.update()) {
+          s.frame();
+          frames += 1;
+        }
+      }
+      return frames;
+    };
+    s.frame();
+    expect(wait(2.0) > 110).toBe(true);
+    expect(cost.steps > 110 && cost.pictures > 110).toBe(true);
+    playing.value = false;
+    [music.low, music.loud, music.open] = [0.0, 0.1, 0.45];
+    const before = cost.steps;
+    wait(5.0);
+    // It didn't just stop.
+    expect(cost.steps - before > 200).toBe(true);
+    const [steps, pictures] = [cost.steps, cost.pictures];
+    expect(wait(60.0)).toBe(0);
+    expect(cost.steps - steps).toBe(0);
+    expect(cost.pictures - pictures).toBe(0);
+    playing.value = true;
+    wait(1.0);
+    expect(cost.steps - steps > 50).toBe(true);
+    s.dispose();
+  });
+
+  it("makes no more pictures than steps on a quicker display", () => {
+    if (!hasGpu()) {
+      return;
+    }
+    const cost = new Cost();
+    const s = new Stage(WIDTH, HEIGHT, 1.0, () => (
+      <Fire
+        music={new Music()}
+        playing
+        out={0.0}
+        burnt={0}
+        cost={cost}
+        style={{ width: WIDTH, height: HEIGHT }}
+      />
+    ));
+    let now = 1.0;
+    s.clock = () => now;
+    for (let i = 0; i < 144 * 2; i++) {
+      now += 1.0 / 144.0;
+      s.frame();
+    }
+    expect(cost.steps > 115 && cost.steps < 122).toBe(true);
+    expect(cost.pictures <= cost.steps + 1).toBe(true);
+    s.dispose();
+  });
+});

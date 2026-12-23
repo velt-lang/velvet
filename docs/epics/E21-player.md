@@ -41,17 +41,21 @@ A step (60 a second, whatever the display does) runs on the graphics card in one
 
 1. The air (cells of 3 points) carries itself on, and is lifted where it is hot. The air beside a flame rises with it.
 2. Its small swirls are kept up, then ten rounds even out the pressure, so that it flows round things.
-3. The body is an obstacle: a function gives the distance to its outline, the same that draws it. So the fire goes round
-   any shape made of round boxes, also while the list folds out.
-4. Heat (cells of 1 point) is carried by the air and cools. New heat comes out of the upper edge, in tongues that come and go.
-5. Light spreads from the heat through a coarse grid: the glow around the flames and on the iron.
+3. The body is an obstacle: the distance to its outline, worked out once for each outline, is also what draws it. So the fire
+   goes round any shape made of round boxes, also while the list folds out.
+4. Heat (cells of 1 point) is carried by the air and cools. New gas comes out of the upper edge, in tongues that come and go,
+   and is known as fresh for a moment.
+5. Light spreads from the heat through the air's cells: the glow around the flames and on the iron.
 
 **The picture:** the colour follows from the heat, from dark red to nearly white. Where the heat changes fast a sheet is seen
-from its side and brighter. Alpha is the flame's own, so it can be seen over white too, where light alone would be nothing.
+from its side and brighter. Fresh gas is bluish and nearly clear, so a flame is brightest a little above its foot. Alpha is the flame's own, so it can be seen over white too, where light alone would be nothing.
 
 **The music:** low notes let the heat last longer and rise faster, so the flames are higher; loudness makes them brighter; a
-beat gives a push. Each goes up at once and down slowly. **Paused** the fire burns down to a few small flames, then stands
-still, and no more steps or pictures are made.
+beat gives a push. Each goes up at once and down slowly. **Paused** the fire burns down to a few small flames in two seconds,
+then its time goes slower and slower, and after four and a half it stands still. From then on no step and no picture is made.
+
+**Why 60 steps:** with 30 the flames get a stripe across for each step, as what burns goes some five points in one. Half the
+pictures of 60 steps would be the way to save power, should it matter: a picture costs more than a step.
 
 **Checked by** a tool that draws it at a fixed time and fixed music (quiet, a drum, loud, paused) over black, white and a
 landscape. The same steps give the same fire, so there are golden pictures.
@@ -79,3 +83,10 @@ Found while making this; it grows with the work.
 - **Room outside its box,** as shadows have: the fire is above what it belongs to, and layout shouldn't have to know.
 - **Its shape for the pointer:** where it is clear a press should go through. A function in the program, as the box is too much.
 - **What is behind it,** as a texture: heat makes the air shimmer.
+- **Steps before the picture,** as a list: a shader's entry, over how many cells, how often. Between them buffers that change
+  places (what one step wrote the next one reads): by hand that is a set of bindings for each entry and each place.
+- **Buffers and numbers by name.** WebGPU's bindings belong to one pipeline, so every entry here has to pretend to use all
+  buffers. Of what the shader declares the element could find out itself which entry uses what.
+- **Something worked out once** and again only when a number changes: here the body's outline.
+- **A step of its own length,** independent of the display, and a pace: slower and slower to a standstill.
+- **What it costs,** counted: steps and pictures so far, so that a test can say that it rests.

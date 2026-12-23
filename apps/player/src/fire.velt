@@ -1,4 +1,5 @@
-// hearth (internal): `Fire`, the element that shows the fire and the body it burns on.
+// hearth (internal): `Fire`, the element that shows the fire and the body it burns on. While nothing plays it burns down,
+// goes slower and slower, and stands still: from then on it costs nothing.
 
 import { Custom, customElement, Element, Painting, Place, Style, Tag } from "velvet-core";
 import { Format, gpuGeneration, Texture, TextureUse } from "velvet-gpu";
@@ -8,10 +9,23 @@ import { outline, ROOM } from "./shape";
 
 /** After a rest the fire doesn't catch up. */
 const MOST_STEPS = 3;
+/** Seconds after the music in which it burns down, and then those in which it comes to rest. */
+const BURNS_DOWN = 2.0;
+const SLOWS = 2.5;
+
+/** What it has cost so far: steps of the fire, and pictures of it. */
+export class Cost {
+  steps: i64 = 0;
+  pictures: i64 = 0;
+}
 
 export class FireElement extends Custom {
-  #music: Music | null = null;
+  #cost: Cost = new Cost();
+  #music: Music = new Music();
   #out: f64 = 0.0;
+  #playing: bool = true;
+  /** Seconds since the music ended. */
+  #quiet: f64 = 0.0;
   /** Steps it has burnt already when it is first seen. */
   #burnt: i64 = 90;
   #blaze: Blaze | null = null;
@@ -31,7 +45,15 @@ export class FireElement extends Custom {
         return true;
       case "out":
         this.#out = value as f64;
+        this.#blaze?.reshape(outline(this.#out));
         this.#stale = true;
+        return true;
+      case "playing":
+        this.#playing = value as bool;
+        this.#quiet = 0.0;
+        return true;
+      case "cost":
+        this.#cost = (value ?? new Cost()) as Cost;
         return true;
       case "burnt":
         this.#burnt = value as i64;
@@ -44,26 +66,29 @@ export class FireElement extends Custom {
     return this.#stale;
   }
 
-  override paint(on: Painting): void {
-    const side = (points: f64): i32 => Math.max(1.0, Math.round(points * on.scale)) as i32;
-    const [width, height] = [side(on.width), side(on.height)];
+  /** Made anew after the graphics card was lost, too: it begins to burn again. */
+  #made(width: f64, height: f64): Blaze {
     if (this.#device !== gpuGeneration()) {
       this.#free();
       this.#device = gpuGeneration();
     }
-    let [blaze, texture] = [this.#blaze, this.#texture];
-    if (blaze === null) {
-      blaze = new Blaze({
-        width: on.width,
-        height: on.height,
-        room: ROOM,
-        body: outline(this.#out),
-      });
-      this.#blaze = blaze;
-      for (let i: i64 = 0; i < this.#burnt; i++) {
-        this.#step(blaze);
-      }
+    const have = this.#blaze;
+    if (have !== null) {
+      return have;
     }
+    const blaze = new Blaze({ width, height, room: ROOM, body: outline(this.#out) });
+    this.#blaze = blaze;
+    for (let i: i64 = 0; i < this.#burnt; i++) {
+      this.#step(blaze, STEP);
+    }
+    return blaze;
+  }
+
+  override paint(on: Painting): void {
+    const side = (points: f64): i32 => Math.max(1.0, Math.round(points * on.scale)) as i32;
+    const [width, height] = [side(on.width), side(on.height)];
+    const blaze = this.#made(on.width, on.height);
+    let texture = this.#texture;
     if (texture === null || texture.width !== width || texture.height !== height) {
       texture?.dispose();
       texture = Texture.create(width, height, Format.Bgra8, TextureUse.Target | TextureUse.Sampled);
@@ -71,8 +96,7 @@ export class FireElement extends Custom {
       this.#stale = true;
     }
     if (this.#stale) {
-      blaze.draw(texture, on.scale);
-      this.#stale = false;
+      this.#draw(blaze, texture, on.scale);
     }
     on.scene.layer(texture, on.x, on.y, on.width, on.height);
   }
@@ -82,13 +106,24 @@ export class FireElement extends Custom {
     if (blaze === null || texture === null || this.#device !== gpuGeneration()) {
       return false;
     }
-    blaze.draw(texture, (texture.width as f64) / blaze.width);
-    this.#stale = false;
+    this.#draw(blaze, texture, (texture.width as f64) / blaze.width);
     return true;
   }
 
+  #draw(blaze: Blaze, texture: Texture, scale: f64): void {
+    blaze.draw(texture, scale);
+    this.#cost.pictures += 1;
+    this.#stale = false;
+  }
+
+  /** How fast its time goes, 1 to 0. */
+  get #pace(): f64 {
+    const gone = Math.min(Math.max((this.#quiet - BURNS_DOWN) / SLOWS, 0.0), 1.0);
+    return this.#playing ? 1.0 : (1.0 - gone) * (1.0 - gone);
+  }
+
   override ticks(): bool {
-    return true;
+    return this.#pace > 0.0;
   }
 
   override tick(now: f64, passed: f64): void {
@@ -99,18 +134,23 @@ export class FireElement extends Custom {
     this.#due = Math.min(this.#due + passed, STEP * MOST_STEPS);
     while (this.#due >= STEP) {
       this.#due -= STEP;
-      this.#step(blaze);
+      if (!this.#playing) {
+        this.#quiet += STEP;
+      }
+      this.#step(blaze, STEP * this.#pace);
       this.#stale = true;
     }
   }
 
-  #step(blaze: Blaze): void {
-    const m = this.#music;
-    if (m !== null) {
-      [blaze.low, blaze.loud, blaze.high] = [m.low, m.loud, m.high];
-      [blaze.beat, blaze.open] = [m.beat, m.open];
+  #step(blaze: Blaze, seconds: f64): void {
+    if (seconds <= 0.0) {
+      return;
     }
-    blaze.step();
+    const m = this.#music;
+    [blaze.low, blaze.loud, blaze.high] = [m.low, m.loud, m.high];
+    [blaze.beat, blaze.open] = [m.beat, m.open];
+    blaze.step(seconds);
+    this.#cost.steps += 1;
   }
 
   #free(): void {
@@ -125,16 +165,23 @@ export class FireElement extends Custom {
   }
 }
 
+export type FireProps = {
+  music: Music;
+  /** Without music it burns down and comes to rest. */
+  playing: bool;
+  /** How far the list is out, 0 to 1. */
+  out: f64;
+  /** Steps it has burnt before it is first seen. */
+  burnt?: i64;
+  /** Is told what it does. */
+  cost?: Cost;
+  style: Style;
+};
+
 const FIRE = new Tag("hearth-fire", (p: Place) => new FireElement(p));
 
-/** `out`: how far the list is. `burnt`: steps it has burnt before it is first seen. */
-export function Fire(props: { music: Music; out: f64; burnt?: i64; style: Style }): Element {
-  const names = ["music", "out", "burnt", "style"];
-  return customElement(
-    FIRE,
-    names,
-    [props.music, props.out, props.burnt ?? 90, props.style],
-    [],
-    null,
-  );
+export function Fire(props: FireProps): Element {
+  const { music, playing, out, burnt, cost, style } = props;
+  const names = ["music", "playing", "out", "burnt", "cost", "style"];
+  return customElement(FIRE, names, [music, playing, out, burnt ?? 90, cost, style], [], null);
 }
