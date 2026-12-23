@@ -1,0 +1,102 @@
+// scene3d (internal): `LookAt`, a layer that turns a bone towards a point.
+
+import { Pose, PoseLayer } from "./pose";
+import { Quat, Vec3, vec3 } from "velvet-math";
+
+export type LookAtOptions = {
+  /** How far it turns from where the clips have it, in radians. Without this 1.2, some 70 degrees; at most a right angle. */
+  limit?: f64;
+  /** How fast it turns, in radians a second. Without this 4. */
+  speed?: f64;
+  /** Where the bone looks in the model's own pose, in the model's space. Without this along z, as glTF's models do. */
+  front?: Vec3;
+};
+
+/**
+ * Turns a bone, on top of what the clips do with it, so that it looks at a place in the world: a head, an eye, a gun.
+ *
+ *     const looks = new LookAt(animator.node("head"), () => player.position);
+ *     animator.layers.push(looks);
+ *
+ * What is further round than `limit` it follows as far as it goes. While `target` gives null it goes back to the clips.
+ */
+export class LookAt extends PoseLayer {
+  readonly node: i64;
+  /** Asked once a step. */
+  target: () => Vec3 | null;
+  limit: f64;
+  speed: f64;
+  readonly #front: Vec3;
+  /** The same direction as the bone has it. */
+  #along: Vec3 | null = null;
+  /** On top of the clips, in the model's space: after the last step but one, and after the last. */
+  #before: Quat = Quat.none;
+  #now: Quat = Quat.none;
+
+  constructor(node: i64, target: () => Vec3 | null, options: LookAtOptions = {}) {
+    super();
+    this.node = node;
+    this.target = target;
+    this.limit = options.limit ?? 1.2;
+    this.speed = options.speed ?? 4.0;
+    this.#front = options.front ?? vec3(0.0, 0.0, 1.0);
+  }
+
+  /** How far it is turned from where the clips have it, in radians. */
+  get angle(): f64 {
+    return this.#now.turn().length();
+  }
+
+  override advance(pose: Pose, dt: f64): void {
+    const target = this.target;
+    const point = target();
+    const wanted = point === null ? Quat.none : this.#towards(pose, pose.fromWorld(point));
+    this.#before = this.#now;
+    const left = (wanted * this.#now.inverse()).turn().length();
+    const most = this.speed * dt;
+    // On the way between two turns within the limit it can be a little beyond it.
+    this.#now = this.#held(left > most ? this.#now.slerp(wanted, most / left) : wanted);
+    this.#turn(pose, this.#now);
+  }
+
+  override show(pose: Pose, t: f64): void {
+    this.#turn(pose, this.#before.slerp(this.#now, t));
+  }
+
+  /** From where the bone looks now to `point`, both in the model's space, no further than the limit. */
+  #towards(pose: Pose, point: Vec3): Quat {
+    const { position, rotation } = pose.modelPlace(this.node);
+    const way = point - position;
+    if (way.length() < 1e-6) {
+      return this.#now;
+    }
+    const front = rotation.rotate(this.#ahead(pose));
+    return this.#held(Quat.between(front, way));
+  }
+
+  #held(q: Quat): Quat {
+    const turn = q.turn();
+    const [angle, limit] = [turn.length(), Math.min(Math.max(this.limit, 0.0), Math.PI / 2.0)];
+    return angle > limit ? Quat.fromTurn(turn * (limit / angle)) : q;
+  }
+
+  #turn(pose: Pose, by: Quat): void {
+    const { position, rotation } = pose.modelPlace(this.node);
+    pose.setModelPlace(this.node, position, by * rotation);
+  }
+
+  #ahead(pose: Pose): Vec3 {
+    const known = this.#along;
+    if (known !== null) {
+      return known;
+    }
+    const { nodes } = pose.model;
+    let own = Quat.none;
+    for (let n = this.node; n >= 0; n = nodes[n].parent) {
+      own = nodes[n].rotation * own;
+    }
+    const along = own.normalized().inverse().rotate(this.#front);
+    this.#along = along;
+    return along;
+  }
+}

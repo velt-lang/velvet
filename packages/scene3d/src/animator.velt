@@ -2,7 +2,8 @@
 
 import { Between, Clip, Moves, Track } from "./clip";
 import { ModelInstance } from "./model";
-import { Quat, Vec3, vec3 } from "velvet-math";
+import { PLACED, Pose, PoseLayer, read, write } from "./pose";
+import { Placement, Quat, Vec3, vec3 } from "velvet-math";
 import { World } from "./world";
 
 export type PlayOptions = {
@@ -60,14 +61,45 @@ const NODE: i64 = 13;
 /** Where each of `Moves` begins in them. */
 const AT: readonly i64[] = [0, 3, 7];
 
+/** What an Animator with layers, or one that goes on in steps, has beside its clips. */
+class Steps {
+  readonly pose: Pose;
+  /** What the clips wanted after the last step but one, and after the last: places as `write` of pose.velt has them. */
+  before: f64[];
+  now: f64[];
+  /** By node: a clip moved it then. */
+  movedBefore: bool[];
+  movedNow: bool[];
+  /** By node: it is in the world as a clip or a layer wants it. */
+  readonly put: bool[];
+  begun: bool = false;
+
+  constructor(pose: Pose) {
+    const n = pose.length;
+    this.pose = pose;
+    this.before = new Array<f64>(n * PLACED).fill(0.0);
+    this.now = new Array<f64>(n * PLACED).fill(0.0);
+    this.movedBefore = new Array<bool>(n).fill(false);
+    this.movedNow = new Array<bool>(n).fill(false);
+    this.put = new Array<bool>(n).fill(false);
+  }
+}
+
 /**
- * Plays clips on one model in a world: `update` it once a frame. What no clip moves stays where the program
- * puts it; what one did move goes back to its place in the model when that clip is over.
+ * Plays clips on one model in a world: `update` it once a frame. What neither a clip nor a layer moves stays where the
+ * program puts it; what one did move goes back to its place in the model when that is over.
+ *
+ * With physics it goes on in steps instead: `advance` in each, before the bodies move, and `show` for each picture. Then the
+ * same steps give the same pose, however many pictures there are.
  */
 export class Animator {
   readonly instance: ModelInstance;
   /** What is playing: the last is the newest, the others make room for it. */
   readonly playing: readonly Playing[] = [];
+  /** What changes the clips' pose before it is seen, the first one first. Push, take out and change their order as you like. */
+  readonly layers: PoseLayer[] = [];
+  /** null while there was no layer and no step: then the clips go straight into the world. */
+  #steps: Steps | null = null;
   readonly #world: World;
   #now: Playing[] = [];
   #sums: f64[];
@@ -119,8 +151,116 @@ export class Animator {
     }
   }
 
-  /** Goes on by so many seconds, and puts the model's objects there. */
+  /** The number of the first node with a name from the file, for a layer. Throws if there is none. */
+  node(name: string): i64 {
+    const { nodes } = this.instance.model;
+    const i = nodes.findIndex((n) => n.name === name);
+    if (i < 0) {
+      const names = nodes.map((n) => `"${n.name}"`).join(", ");
+      throw new Error(`scene3d: the model has no node "${name}", only ${names}`);
+    }
+    return i as i64;
+  }
+
+  /** Goes on by so many seconds, and puts the model's objects there: a step and its picture in one. */
   update(seconds: f64): void {
+    if (this.#steps !== null || this.layers.length > 0) {
+      this.advance(seconds);
+      this.show(1.0);
+      return;
+    }
+    this.#mix(seconds);
+    const moved = this.#moved;
+    for (const n of moved) {
+      this.#put(n);
+    }
+    // What was moved before and isn't now goes home.
+    for (const n of this.#before) {
+      if (this.#stamps[n] !== this.#updates && this.#world.has(this.instance.objects[n])) {
+        const { position, rotation, scale } = this.instance.model.nodes[n];
+        this.#world.setPlace(this.instance.objects[n], position, rotation, scale);
+      }
+    }
+    [this.#before, this.#moved] = [moved, this.#before];
+  }
+
+  /**
+   * A step of so many seconds: clips and layers go on, and the world stays as it is until `show`. For the same movement
+   * everywhere all steps have to be as long as each other.
+   */
+  advance(seconds: f64): void {
+    const s = this.#stepping();
+    this.#mix(seconds);
+    [s.before, s.now] = [s.now, s.before];
+    [s.movedBefore, s.movedNow] = [s.movedNow, s.movedBefore];
+    const { nodes } = this.instance.model;
+    for (let n: i64 = 0; n < s.pose.length; n++) {
+      const { position, rotation, scale } = nodes[n];
+      write(s.now, n, { position, rotation, scale });
+      s.movedNow[n] = false;
+    }
+    for (const n of this.#moved) {
+      const { position, rotation, scale } = this.#placeOf(n);
+      write(s.now, n, { position, rotation: rotation.normalized(), scale });
+      s.movedNow[n] = true;
+    }
+    if (!s.begun) {
+      // Nothing to come from: the first picture is this step's.
+      s.begun = true;
+      for (let n: i64 = 0; n < s.pose.length; n++) {
+        write(s.before, n, read(s.now, n));
+      }
+    }
+    if (this.#world.has(this.instance.root)) {
+      s.pose.blend(s.now, s.now, 1.0);
+      for (const layer of this.layers) {
+        layer.advance(s.pose, seconds);
+      }
+    }
+  }
+
+  /**
+   * Puts the model's objects `t` of the way from the last step but one (0) to the last (1), as the layers show it. Nothing
+   * goes on by it, however often it is called. Before the first `advance` it does nothing.
+   */
+  show(t: f64): void {
+    const s = this.#steps;
+    if (s === null || !s.begun || !this.#world.has(this.instance.root)) {
+      return;
+    }
+    const { pose, put } = s;
+    pose.blend(s.before, s.now, t);
+    for (const layer of this.layers) {
+      layer.show(pose, t);
+    }
+    for (let n: i64 = 0; n < pose.length; n++) {
+      const moves = s.movedBefore[n] || s.movedNow[n] || pose.written(n);
+      if ((moves || put[n]) && this.#world.has(this.instance.objects[n])) {
+        // What nobody moves any more goes home, once.
+        const { position, rotation, scale } = pose.place(n);
+        this.#world.setPlace(this.instance.objects[n], position, rotation, scale);
+      }
+      put[n] = moves;
+    }
+  }
+
+  #stepping(): Steps {
+    const have = this.#steps;
+    if (have !== null) {
+      return have;
+    }
+    const { model, root } = this.instance;
+    const made = new Steps(new Pose(model, this.#world, root));
+    // What `update` moved until now is in the world by a clip.
+    for (const n of this.#before) {
+      made.put[n] = true;
+    }
+    this.#steps = made;
+    return made;
+  }
+
+  /** All that is playing goes on by so many seconds, and `#moved` and `#sums` have what it wants. */
+  #mix(seconds: f64): void {
     const now = this.#now;
     this.#updates += 1;
     let kept = 0;
@@ -147,17 +287,6 @@ export class Animator {
         }
       }
     }
-    for (const n of moved) {
-      this.#put(n);
-    }
-    // What was moved before and isn't now goes home.
-    for (const n of this.#before) {
-      if (this.#stamps[n] !== this.#updates && this.#world.has(this.instance.objects[n])) {
-        const { position, rotation, scale } = this.instance.model.nodes[n];
-        this.#world.setPlace(this.instance.objects[n], position, rotation, scale);
-      }
-    }
-    [this.#before, this.#moved] = [moved, this.#before];
   }
 
   /** Adds `weight` of what `track` says at `time`. */
@@ -187,13 +316,19 @@ export class Animator {
     sums[start + 10 + (track.moves as i64)] += weight;
   }
 
-  /** Puts a node where the sums say; what is missing to 1 is the model's own pose. */
+  /** Puts a node where the sums say. */
   #put(n: i64): void {
-    const [s, at, node] = [this.#sums, n * NODE, this.instance.model.nodes[n]];
     const object = this.instance.objects[n];
     if (!this.#world.has(object)) {
       return;
     }
+    const { position, rotation, scale } = this.#placeOf(n);
+    this.#world.setPlace(object, position, rotation, scale);
+  }
+
+  /** Where the sums say that a node is; what is missing to 1 is the model's own pose. */
+  #placeOf(n: i64): Placement {
+    const [s, at, node] = [this.#sums, n * NODE, this.instance.model.nodes[n]];
     const [p, r, z] = [1.0 - s[at + 10], 1.0 - s[at + 11], 1.0 - s[at + 12]];
     const position = vec3(s[at], s[at + 1], s[at + 2]) + node.position * p;
     const scale: Vec3 = vec3(s[at + 7], s[at + 8], s[at + 9]) + node.scale * z;
@@ -206,7 +341,8 @@ export class Animator {
       z: sum.z + own.z * k,
       w: sum.w + own.w * k,
     };
-    this.#world.setPlace(object, position, rotation, scale);
+    // (Its length isn't 1 yet: the world sees to that, and so does `advance`.)
+    return { position, rotation, scale };
   }
 }
 
