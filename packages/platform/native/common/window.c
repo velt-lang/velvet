@@ -251,8 +251,9 @@ void vui_window_set_title_parts(vui_window *w, const double *buttons, const doub
 }
 int32_t vui_window_flags(vui_window *w) { return w->flags; }
 void vui_told_flags(vui_window *w, int32_t flags) {
-  if (w->flags == flags) return;
+  int32_t changed = w->flags ^ flags;
   w->flags = flags;
+  if (!(changed & VUI_WINDOW_CLEAR)) return;
   vui_event e = vui_event_of(w, VUI_WINDOW_FLAGS);
   e.a = flags;
   vui_push(e);

@@ -65,7 +65,7 @@ enum {
   // c: mods; x, y: where; z: when, as `vui_now`; w: how wide it lies there, in points, 0: not told. It stays the window's
   // that it began in, also outside of it, and the system makes no mouse of it. (A pen is no finger: it is a mouse.)
   VUI_TOUCH = 28,
-  VUI_WINDOW_FLAGS = 29 // a: `vui_window_flags` now, which the program didn't change itself
+  VUI_WINDOW_FLAGS = 29 // a: `vui_window_flags` now: the system took VUI_WINDOW_CLEAR away, or gave it back
 };
 // Every BEGIN is followed by one END, or by one CANCEL: the system took the finger, or the window lost the user's input
 // (it was hidden or minimised, or a menu opened), and what the finger began is to be undone. None begins while a menu is
@@ -168,7 +168,7 @@ enum {
 vui_window *vui_window_open(const char *title, double x, double y, double width, double height,
                             int32_t title_bar, int32_t flags);
 // Which of the flags hold now. CLEAR is lost while X11 has no compositor: what isn't drawn is black then, so the program
-// draws a background. VUI_WINDOW_FLAGS tells of such a change.
+// draws a background. VUI_WINDOW_FLAGS tells of that; the others are only to be asked for.
 int32_t vui_window_flags(vui_window *w);
 // Gives whether it is so now: 0 where the system lets no program do it (Wayland).
 int32_t vui_window_set_on_top(vui_window *w, int32_t on);
