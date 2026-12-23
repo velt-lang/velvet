@@ -10,6 +10,7 @@ import { Sym3 } from "./sym3";
 import { Body, Joint } from "./handles";
 import { Soft, Solver } from "./solver";
 import { NONE, Store } from "./store";
+import { Pair, Trees } from "./trees";
 
 export type JointKind = "fixed" | "ball" | "hinge" | "slider" | "spring";
 
@@ -99,6 +100,22 @@ export type DriveOptions = {
 /** How fast a joint that was pulled apart comes back at most, in metres or radians a second. */
 const HOME: f64 = 10.0;
 
+/** How many times stiffer against speed what mustn't give is than what it holds. */
+const FIRM: f64 = 1.0e4;
+
+/**
+ * How much of what is wrong a tree takes back in one small step: `QUICK` of what goes beyond `LITTLE`, in radians
+ * or metres, and `GENTLE` of the rest. What is solved exactly doesn't give way: a leg between the floor and
+ * a limit, a tenth of a degree too far, would be pushed ever harder until it jumps, and never come to rest.
+ */
+const QUICK: f64 = 0.5;
+const GENTLE: f64 = 0.1;
+const LITTLE_TURN: f64 = 0.0087;
+const LITTLE_WAY: f64 = 0.005;
+
+/** So many times a tree is solved at most, to find which limits push. */
+const ROUNDS: i64 = 8;
+
 /** A drive that turns its body slower than this has got where it can: it may sleep. Radians a second. */
 const CREEPS: f64 = 0.01;
 
@@ -114,6 +131,64 @@ struct Now {
   /** The joint's axes as `a` and as `b` has them. */
   readonly own: Frame;
   readonly other: Frame;
+}
+
+/** What a joint of a tree wants in this small step, and what its bodies did before. */
+struct Pulls {
+  /** How fast the anchors are to part, and how much more push that takes for each metre a second. */
+  readonly goal: Vec3;
+  readonly at: Sym3;
+  /** How stiff what mustn't give is, and how fast it is to turn across its axis. */
+  readonly firm: f64;
+  readonly across: Vec3;
+  /** Whether its motor or drive works in this pass. */
+  readonly acts: bool;
+  /** How stiff that is, and is when that doesn't take more than it has; and how fast it is to turn. */
+  readonly full: f64;
+  readonly drive: f64;
+  readonly pull: Vec3;
+  /** Of a ball, around what it leans; and around what a ball or a hinge turns. */
+  readonly n: Vec3;
+  readonly m: Vec3;
+  /** Which limits push, and the least speeds away from them. */
+  readonly low: bool;
+  readonly lowTo: f64;
+  readonly up: bool;
+  readonly upTo: f64;
+  readonly cone: bool;
+  readonly coneTo: f64;
+  /** What the bodies do, and what they were given for that. */
+  readonly parting: Vec3;
+  readonly spin: Vec3;
+  readonly given: Vec3;
+  readonly held: Vec3;
+  readonly toA: Vec3;
+  readonly toB: Vec3;
+
+  static readonly none: Pulls = {
+    goal: ZERO,
+    at: Sym3.none,
+    firm: 0.0,
+    across: ZERO,
+    acts: false,
+    full: 0.0,
+    drive: 0.0,
+    pull: ZERO,
+    n: ZERO,
+    m: ZERO,
+    low: false,
+    lowTo: 0.0,
+    up: false,
+    upTo: 0.0,
+    cone: false,
+    coneTo: 0.0,
+    parting: ZERO,
+    spin: ZERO,
+    given: ZERO,
+    held: ZERO,
+    toA: ZERO,
+    toB: ZERO,
+  };
 }
 
 /** A turn of 1 around `n`, with the push that keeps the anchors together. */
@@ -178,6 +253,12 @@ export class Joints {
   #springs: Soft[] = [];
   /** Of a ball's drive: how hard to turn what it moves is, in this step; less than 0: not looked at yet. */
   #weighs: f64[] = [];
+  /** Those that hang together like trees are solved at once: which they are, and what pulls at each link. */
+  readonly trees: Trees = new Trees();
+  #treed: bool[] = [];
+  #pulls: Pulls[] = [];
+  solved: f64 = 0.0;
+  asked: f64 = 0.0;
   /** How much of the step is left, in seconds. */
   #left: f64 = 0.0;
   /** All that they pushed and turned in this step. */
@@ -497,6 +578,278 @@ export class Joints {
         this.#springs.push(own ? Soft.swinging(this.frequency[j], this.damping[j], h) : this.#soft);
       }
     }
+    this.#plant(s, solver);
+  }
+
+  /** Finds the trees among them. What closes a ring, sliders and springs stay with those solved in turn. */
+  #plant(s: Store, solver: Solver): void {
+    const trees = this.trees;
+    this.#treed.length = 0;
+    this.#pulls.length = 0;
+    const count = this.#active.length as i64;
+    trees.begin(count > 0 ? solver.light.length as i64 : 0);
+    for (let i: i64 = 0; i < count; i++) {
+      const kind = this.kind[this.#active[i]];
+      this.#treed.push(false);
+      if (kind === BALL || kind === HINGE || kind === FIXED) {
+        const [a, b] = [this.#rowA[i], this.#rowB[i]];
+        trees.link(i, a, b, solver.light[a] === 0.0, solver.light[b] === 0.0);
+      }
+    }
+    trees.order();
+    for (let seat: i64 = 0; seat < (trees.rows.length as i64); seat++) {
+      const row = trees.rows[seat];
+      trees.body(solver.light[row], solver.easy[row], s.place[s.awake[row - 1]]);
+    }
+    trees.weigh();
+    for (let k: i64 = 0; k < (trees.links.length as i64); k++) {
+      const i = trees.links[k].joint;
+      const j = this.#active[i];
+      this.#treed[i] = true;
+      this.#pulls.push(Pulls.none);
+      if (this.driveMost[j] > 0.0) {
+        const start = this.#start[i];
+        const axis = this.kind[j] === HINGE ? start.own.x : ZERO;
+        this.#weighs[i] = trees.load(k, s.place[this.b[j]] + start.toB, axis);
+      }
+    }
+  }
+
+  /** Solves each tree exactly. */
+  whole(solver: Solver, h: f64, spring: bool): void {
+    const trees = this.trees;
+    for (let at: i64 = 0; at < (trees.all.length as i64); at++) {
+      const t = trees.all[at];
+      for (let k = t.from; k < t.to; k++) {
+        this.#ask(solver, k, h, spring);
+        this.#tell(k);
+      }
+      // Which limits push and which drives are at their most isn't known before: what turns out otherwise is
+      // changed, and all is solved again. To cut only what is wrong would leave the pushes that went with it.
+      this.asked += 1.0;
+      for (let round = 0; round < ROUNDS; round++) {
+        trees.solve(t);
+        this.solved += 1.0;
+        let changed = false;
+        for (let k = t.from; k < t.to; k++) {
+          if (this.#check(k, h, round < ROUNDS / 2)) {
+            this.#tell(k);
+            changed = true;
+          }
+        }
+        if (!changed) {
+          break;
+        }
+      }
+      for (let k = t.from; k < t.to; k++) {
+        this.#take(solver, k, h);
+      }
+    }
+  }
+
+  /** Works out what the joint of link `k` wants, and guesses which of its limits push. */
+  #ask(solver: Solver, k: i64, h: f64, spring: bool): void {
+    const i = this.trees.links[k].joint;
+    const j = this.#active[i];
+    const now = this.#now(i, solver.moved);
+    const kind = this.kind[j];
+    // How many times a second.
+    const rate = spring ? 1.0 / h : 0.0;
+    const easy = this.#easy(solver, i);
+    const spin = this.#turning(solver, i);
+    const at = this.#pinned(solver, i, now) * FIRM;
+    const goal = home(now.apart * (rate * back(now.apart.length(), LITTLE_WAY))) * -1.0;
+    const parting = this.#parting(solver, i, now.toA, now.toB);
+    const firm = FIRM * 3.0 / Math.max(easy.xx + easy.yy + easy.zz, 1.0e-300);
+    // A drive's own softness is what it is: only a brake is gone through again without the spring.
+    const drives = this.driveMost[j] > 0.0 && (spring || this.driveFrequency[j] === 0.0);
+    const acts = drives || this.motorForce[j] > 0.0;
+    const own = this.#springs[i];
+    let given = this.#bend[j];
+    let across = ZERO;
+    let [full, pull, n, m] = [0.0, ZERO, now.own.x, now.own.x];
+    let [lowTo, upTo, coneTo] = [-Infinity, -Infinity, -Infinity];
+    let [lowWas, upWas, coneWas] = [0.0, 0.0, 0.0];
+    if (kind === FIXED) {
+      const off = askew(now);
+      across = home(off * (rate * back(off.length(), LITTLE_TURN))) * -1.0;
+    } else if (kind === HINGE) {
+      const off = n.cross(now.other.x);
+      across = home(off * (rate * back(off.length(), LITTLE_TURN))) * -1.0;
+      given = given + n * ((acts ? this.#motor[j] : 0.0) + this.#low[j] - this.#high[j]);
+      const angle = Math.atan2(now.other.y.dot(now.own.z), now.other.y.dot(now.own.y));
+      if (drives) {
+        let far = this.targetAngle[j] - angle;
+        if (!this.#limited(j)) {
+          far = far > Math.PI ? far - 2.0 * Math.PI : far < -Math.PI ? far + 2.0 * Math.PI : far;
+        }
+        const to = this.targetSpeed[j];
+        full = this.#weighs[i] * stiff(own);
+        pull = n * ((far - to * this.#left) * own.rate + to);
+      } else if (acts) {
+        full = firm;
+        pull = n * this.motorSpeed[j];
+      }
+      lowTo = least(angle - this.min[j], rate, h);
+      upTo = least(this.max[j] - angle, rate, h);
+      lowWas = this.#low[j];
+      upWas = this.#high[j];
+    } else {
+      if (drives) {
+        const [x, y] = [this.#rowA[i], this.#rowB[i]];
+        if (this.driveFrequency[j] > 0.0) {
+          const turnA = Quat.fromTurn(solver.moved[x * 2 + 1]) * this.#turnA[i];
+          const turnB = Quat.fromTurn(solver.moved[y * 2 + 1]) * this.#turnB[i];
+          const to = turnA.rotate(this.targetSpin[j]);
+          const far = (turnA * this.target[j] * turnB.inverse()).turn() - to * this.#left;
+          pull = far * own.rate + to;
+        }
+        full = this.#weighs[i] * stiff(own);
+      }
+      n = lean(now);
+      m = along(now);
+      const cos = Math.min(Math.max(now.own.x.dot(now.other.x), -1.0), 1.0);
+      if (this.max[j] < Infinity) {
+        coneTo = least(this.max[j] - Math.acos(cos), rate, h);
+      }
+      if (cos > AWAY - 1.0) {
+        const at = twisted(now);
+        lowTo = least(at - this.twistMin[j], rate, h);
+        upTo = least(this.twistMax[j] - at, rate, h);
+      }
+      coneWas = this.#high[j];
+      lowWas = this.#twistLow[j];
+      upWas = this.#twistHigh[j];
+      given = given + (acts ? this.#pull[j] : ZERO) - n * coneWas + m * (lowWas - upWas);
+    }
+    const speed = spin.dot(m);
+    this.#pulls[k] = {
+      goal,
+      at,
+      firm,
+      across,
+      acts,
+      full,
+      drive: this.#eased(j, full, kind === HINGE ? pull - n * speed : pull - spin, h),
+      pull,
+      n,
+      m,
+      low: lowTo > -Infinity && (lowWas > 0.0 || speed < lowTo),
+      lowTo,
+      up: upTo > -Infinity && (upWas > 0.0 || -speed < upTo),
+      upTo,
+      cone: coneTo > -Infinity && (coneWas > 0.0 || -spin.dot(n) < coneTo),
+      coneTo,
+      parting,
+      spin,
+      given,
+      held: this.#hold[j],
+      toA: now.toA,
+      toB: now.toB,
+    };
+  }
+
+  /** How stiff a drive is that would be `full`, so that it gives no more than its most for what it lacks. */
+  #eased(j: i32, full: f64, lacks: Vec3, h: f64): f64 {
+    const most = (this.driveMost[j] > 0.0 ? this.driveMost[j] : this.motorForce[j]) * h;
+    const much = lacks.length() * full;
+    return much > most ? full * (most / much) : full;
+  }
+
+  /** Tells the tree what the joint of link `k` does, as far as it is known. */
+  #tell(k: i64): void {
+    const p = this.#pulls[k];
+    const kind = this.kind[this.#active[this.trees.links[k].joint]];
+    let around = Sym3.none;
+    let turn = ZERO;
+    if (kind === FIXED) {
+      around = Sym3.diagonal(p.firm, p.firm, p.firm);
+      turn = (p.across - p.spin) * p.firm;
+    } else if (kind === HINGE) {
+      const off = p.across - p.spin;
+      const speed = p.spin.dot(p.m);
+      around = Sym3.diagonal(p.firm, p.firm, p.firm) + only(p.m) * (p.drive - p.firm);
+      turn = (off - p.m * off.dot(p.m)) * p.firm + p.m * ((p.pull.dot(p.m) - speed) * p.drive);
+    } else {
+      around = Sym3.diagonal(p.drive, p.drive, p.drive);
+      turn = (p.pull - p.spin) * p.drive;
+      if (p.cone) {
+        around = around + only(p.n) * p.firm;
+        turn = turn - p.n * ((p.coneTo + p.spin.dot(p.n)) * p.firm);
+      }
+    }
+    if (p.low) {
+      around = around + only(p.m) * p.firm;
+      turn = turn + p.m * ((p.lowTo - p.spin.dot(p.m)) * p.firm);
+    }
+    if (p.up) {
+      around = around + only(p.m) * p.firm;
+      turn = turn - p.m * ((p.upTo + p.spin.dot(p.m)) * p.firm);
+    }
+    const push: Pair = { at: p.at.times(p.goal - p.parting) - p.held, around: turn - p.given };
+    this.trees.hold(k, p.toA, p.toB, p.at, around, push);
+  }
+
+  /** Whether the joint of link `k` did other than was guessed; `more`: limits may join in, too, not only let go. */
+  #check(k: i64, h: f64, more: bool): bool {
+    const j = this.#active[this.trees.links[k].joint];
+    const p = this.#pulls[k];
+    const spin = p.spin + this.trees.parts[k].around;
+    const speed = spin.dot(p.m);
+    const slack = 1.0e-6;
+    const low = p.low ? speed < p.lowTo : more && speed < p.lowTo - slack;
+    const up = p.up ? -speed < p.upTo : more && -speed < p.upTo - slack;
+    const leans = -spin.dot(p.n);
+    const cone = p.cone ? leans < p.coneTo : more && leans < p.coneTo - slack;
+    const lacks = this.kind[j] === HINGE ? p.pull - p.m * speed : p.pull - spin;
+    const drive = p.full > 0.0 ? this.#eased(j, p.full, lacks, h) : 0.0;
+    const eased = drive < p.drive * 0.9 || more && drive > p.drive * 1.1;
+    if (low === p.low && up === p.up && cone === p.cone && !eased) {
+      return false;
+    }
+    this.#pulls[k] = { ...p, low, up, cone, drive: eased ? drive : p.drive };
+    return true;
+  }
+
+  /** Gives what the tree found for link `k`, as far as a joint can: limits only push, and drives have a most. */
+  #take(solver: Solver, k: i64, h: f64): void {
+    const i = this.trees.links[k].joint;
+    const j = this.#active[i];
+    const p = this.#pulls[k];
+    const c = this.trees.parts[k];
+    const [spin, kind] = [p.spin + c.around, this.kind[j]];
+    const speed = spin.dot(p.m);
+    const hold = p.at.times(p.goal - p.parting - c.at);
+    const low = p.low ? Math.max((p.lowTo - speed) * p.firm, 0.0) : 0.0;
+    const up = p.up ? Math.max((p.upTo + speed) * p.firm, 0.0) : 0.0;
+    this.#hold[j] = hold;
+    let around = ZERO;
+    if (kind === FIXED) {
+      around = (p.across - spin) * p.firm;
+      this.#bend[j] = around;
+    } else if (kind === HINGE) {
+      const off = p.across - spin;
+      const bend = (off - p.m * off.dot(p.m)) * p.firm;
+      const most = (this.driveMost[j] > 0.0 ? this.driveMost[j] : this.motorForce[j]) * h;
+      const motor = Math.max(-most, Math.min(most, (p.pull.dot(p.m) - speed) * p.drive));
+      this.#bend[j] = bend;
+      this.#motor[j] = p.acts ? motor : this.#motor[j];
+      this.#low[j] = low;
+      this.#high[j] = up;
+      around = bend + p.m * (motor + low - up);
+    } else {
+      const most = this.driveMost[j] * h;
+      const all = (p.pull - spin) * p.drive;
+      const much = all.length();
+      const pull = much > most ? all * (most / much) : all;
+      const cone = p.cone ? Math.max((p.coneTo + spin.dot(p.n)) * p.firm, 0.0) : 0.0;
+      this.#pull[j] = p.acts ? pull : this.#pull[j];
+      this.#high[j] = cone;
+      this.#twistLow[j] = low;
+      this.#twistHigh[j] = up;
+      around = pull - p.n * cone + p.m * (low - up);
+    }
+    this.#give(solver, i, hold - p.held, p.toA, p.toB, around - p.given);
   }
 
   /** Where joint `i` of the active ones is after what its bodies moved in this step. */
@@ -554,6 +907,9 @@ export class Joints {
 
   solve(solver: Solver, h: f64, spring: bool): void {
     for (let i: i64 = 0; i < (this.#active.length as i64); i++) {
+      if (this.#treed[i]) {
+        continue;
+      }
       const j = this.#active[i];
       const now = this.#now(i, solver.moved);
       const kind = this.kind[j];
@@ -986,6 +1342,33 @@ export class Joints {
     }
     return this.kind[j] === SLIDER ? (other.o - own.o).dot(own.x) : other.o.distanceTo(own.o);
   }
+}
+
+/** How stiff a spring is against speed, as a part of what it moves. */
+function stiff(soft: Soft): f64 {
+  return Math.min(soft.mass / Math.max(soft.push, 1.0e-30), FIRM);
+}
+
+/** The least speed away from a limit that is `room` away: none that would pass it, or back to it. */
+function least(room: f64, rate: f64, h: f64): f64 {
+  return room > 0.0 ? -room / h : Math.min(-room * rate * back(-room, LITTLE_TURN), HOME);
+}
+
+/** Which part of `far` a tree takes back in one small step. */
+function back(far: f64, little: f64): f64 {
+  return far > little ? QUICK - (QUICK - GENTLE) * little / far : GENTLE;
+}
+
+/** What makes of a vector its part along `n`. */
+function only(n: Vec3): Sym3 {
+  return {
+    xx: n.x * n.x,
+    yy: n.y * n.y,
+    zz: n.z * n.z,
+    xy: n.x * n.y,
+    xz: n.x * n.z,
+    yz: n.y * n.z,
+  };
 }
 
 function home(v: Vec3): Vec3 {
