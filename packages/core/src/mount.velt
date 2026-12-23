@@ -2,38 +2,53 @@
 
 import { flush, inject, injectable, Owner, owner, reporter } from "velvet-reactive";
 import { callHook, Hook } from "./hook";
+import { askingName } from "./life";
+
+/** So often in a frame may an `onMounted` show further components that have one, before that is an error. */
+const MOST_ROUNDS: i64 = 100;
+/** So many such errors in a frame, and it is given up: what shows the error begins again itself. */
+const MOST_ERRORS: i64 = 3;
 
 class Mount {
   readonly owner: Owner;
   readonly fn: Hook;
   readonly fail: (error: Error) => void;
+  /** The component's. */
+  readonly name: string;
 
   constructor(fn: Hook) {
     this.owner = owner();
     this.fn = fn;
     this.fail = reporter();
+    this.name = askingName();
   }
 }
 
 /** What waits for one stage to lay out. */
 export class Mounts {
   #waiting: Mount[] = [];
+  /** Whose ran in the round before. */
+  #before: string[] = [];
 
   /** Called in a setup. */
   add(fn: Hook): void {
     this.#waiting.push(new Mount(fn));
   }
 
-  /** Runs those that wait, and the effects of what they changed; false when there were none. */
-  run(): bool {
+  /**
+   * Runs those that wait, and the effects of what they changed; false when there were none. `round`: how often
+   * that was in this frame.
+   */
+  run(round: i64): bool {
     const now = this.#waiting;
     if (now.length === 0) {
       return false;
     }
     this.#waiting = [];
+    const endless = this.#endless(now, round);
     for (const m of now) {
       // What ended before it was ever laid out was never there.
-      if (m.owner.active) {
+      if (m.owner.active && !endless.includes(m)) {
         try {
           m.owner.run(() => callHook(m.fn));
         } catch (e) {
@@ -43,6 +58,27 @@ export class Mounts {
     }
     flush();
     return true;
+  }
+
+  /** Those of `now` that lead to others like them again and again: they are told so, and aren't run. */
+  #endless(now: Mount[], round: i64): Mount[] {
+    const over = round > 0 && round % MOST_ROUNDS === 0;
+    const before = this.#before;
+    this.#before = (round + 1) % MOST_ROUNDS === 0 ? now.map((m) => m.name) : [];
+    if (!over) {
+      return [];
+    }
+    // Others may have come just now, for once.
+    const again = now.filter((m) => before.includes(m.name));
+    const endless = again.length > 0 ? again : now;
+    for (const m of endless) {
+      const error = new Error(`${m.name}: its onMounted shows new components without end`);
+      if (round >= MOST_ROUNDS * MOST_ERRORS) {
+        throw error;
+      }
+      m.fail(error);
+    }
+    return endless;
   }
 }
 

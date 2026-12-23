@@ -47,6 +47,10 @@
 @end
 
 @interface VuiView (Text) <NSTextInputClient>
+- (void)edit:(int32_t)what into:(NSMutableData *)events;
+@end
+
+@interface VuiView (Edits) <NSMenuItemValidation>
 @end
 
 enum { VUI_BUTTONS = 32 };
@@ -79,10 +83,11 @@ struct vui_window {
 NSString *vui_string(const char *text);
 // `s` as UTF-8 from malloc, which the queue frees. A lone surrogate becomes a question mark.
 char *vui_copy_of(NSString *s);
-// edit.m: what a command means for an editor, one VUI_EDIT_… or two; gives how many. The shortcut that `e`
-// is, 0 for none. The ghosts' clipboard in place of the user's.
+// edit.m: what a command means for an editor, one VUI_EDIT_… or two; gives how many. The ghosts'
+// clipboard in place of the user's.
 int32_t vui_edits_of(SEL selector, int32_t edits[2]);
-int32_t vui_shortcut_of(NSEvent *e);
+// The item in `menu`, or in one in it, that is for an editor and whose shortcut `e` is; nil: none.
+NSMenuItem *vui_edit_item(NSMenu *menu, NSEvent *e);
 void vui_play_clipboard(int on);
 // Runs a turn now, from inside an OS callback (a live resize must draw before it returns).
 // Does nothing while a turn runs: what it queued is read by that turn or the next.
