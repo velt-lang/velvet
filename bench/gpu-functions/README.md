@@ -1,6 +1,6 @@
 # Programs for `@gpu`
 
-`@gpu` is a proposal for Velt: a marked function becomes code for the graphics card and stays an ordinary one. These are programs for its first step: numbers, `if`, loops, arrays and calls. Until it exists they run on the processor, and a comment says where the mark goes. Each file stands by itself:
+A function marked `@gpu` (`velt/gpu`) becomes code for the graphics card and stays an ordinary one. These are programs for its first step: numbers, `if`, loops, arrays and calls. Here they run on the processor; packages/gpu's tests run the same on the card. Each file stands by itself, and `refused.velt` is for `velt check`, which has to refuse it:
 
     velt run particles.velt
 
