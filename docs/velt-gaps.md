@@ -17,7 +17,41 @@ workaround when its issue is closed and the pinned compiler has the fix.
 | `{ ...x }` of a typed proxy, as every object of a signal is, ends the program. | E6 has the way round; being worked on. | velt #823, #4711 |
 | `keyof` of a struct isn't supported, so a generic type can't ask what fields it has. | E6. | velt #5165 |
 | An optional field read through `P & { x?: T }` in a generic function reads the wrong memory and crashes. | `P extends { x?: T }`. | velt #5570 |
+| `{ ...props }` of a typed `Proxy` panics: "not supported yet (#823)". | Components name the props they pass on. | velt #823 |
+| A `string[]` isn't converted to an array of a union in a module-level constant, not even inside an arrow there. | The JSX types take one array type, `Element[]`; map to JSX, not to strings. | velt #480 (comment) |
+| `infer` in the parameter type of a function that a generic function returns crashes the compiler ("no impl of interface"). | A mapped type renames `__slots` to `slots` and `__exposed` to `ref` (core's `component.velt`). | velt #5588 |
+| A local component used inside its own slot: "cannot move … already borrowed by this call". | Declare components in a module, not in a function. | velt #5589 |
+| Reading `props.children` in `component` itself crashes a component that uses itself. | A generic function of its own reads it (`childrenOf` in core's `component.velt`). | velt #5570, fixed in 0.7.0 |
+| A field of a literal type (`filter: "all" \| "done"`) can't be written through `any`: the program ends. | An object signal keeps its fields in a map (reactive's `object.velt`), and the object it was made from is only its start. | velt #924 |
+| `raw[key as keyof T] = value as T[keyof T]` crashes (exit 139) when `T` is a `Record`, and in a program with a `Proxy` for the first field of a `T` whose fields all have one type. | Not used, for the same map. | velt #5654 |
+| The same in an object further in, and it ends the program before anything is thrown. | `model={() => row.kind}` can't set it: `attempt.velt` asks first, with `catchPanic` and the value that is there, and the component's `errorScope` gets an error with the field's name (Velt prints the panic too). Give the value and a handler, `onPick={(kind) => { row.kind = kind; }}`. | velt #924 |
+| A function that gives a literal type or an enum can't be called through `any`. | `Define.Model<"a" \| "b">` tells the `errorScope` so. `Define.Model<string>` takes `() => state.kind`, and what the type doesn't allow is refused. | velt #924 |
+| A write through a cast of an object's type to `Record<string, any>` stores garbage in number fields. | Never done; we only read that way. | velt #5655, fixed in 0.7.0 |
+| An enum field can't be read through `any`: the program ends; through `as Record<string, any>` it is `undefined`. | `contents.velt` reads that way where a field is empty or an enum. An array of enums can't be read at all: keep those out of the state. | velt #5653 |
+| Setting an enum field in place, in an object of a type that a signal holds or a `Proxy` has, crashes the compiler ("ICE: expected a struct/class definition"); reading one from a `Proxy` ends the program. | `lamps.value[0] = { ...lamp, mode: Mode.On }`, or a literal type, `"on" \| "off"`. No enums in props or as a field of `signal({ … })`. | velt #5653 |
+| A function that can't throw, read back through `any` or a `Proxy` as one that can, panics ("the value is not a () => Element (it is a function)"). | Our JSX functions can throw (`MOST` in core's `node.velt`). | to be filed |
+| `keyof` of a struct or class is refused, and no type says "struct". | `[Readonly<T>] extends [T]` holds for object types only (`SignalOf` in reactive's `signal.velt`). | velt #5165 |
+| `JSON.stringify(state)` of an object signal is refused: its type has `$set`, a function, which JS leaves out. | `const plain: State = state;` first. | to be filed |
 | A package can't ship a prebuilt library. | wgpu is opened with `dlopen`. | velt #2473 |
+
+**Wrong memory in safe code, velt #5596** (a regression, to be fixed before 0.7.0): a closure whose result is a
+union, converted to one with a wider union, loses what it captured. A debug build crashes when it is called; a
+release build may go on with empty values. Our types can neither prevent nor refuse it, since the conversion is
+made where the closure is passed, in the app's own code:
+
+```tsx
+const head = (): string | null => names[0];               // wrong: converted where it is passed
+<Card slots={{ head }} />
+const head = (): Element => names[0];                     // right: the wide type on the closure itself
+<Card slots={{ head: () => names[0] }} />                 // right: written where the wide type is expected
+```
+
+A generic function that infers its type from the closure converts it too, which nobody would see in the app's
+code; there even `() => string[]` for `() => K | null` crashes. So nothing of ours infers a type from a closure
+that is kept, and `useData` differs from SignalX until this is fixed. To put back then, in core's `data.velt`:
+- A key is text only. SignalX's may be a tuple too, `useData(() => ["user", id], ([, id]) => …)`, with the key's
+  type inferred: `useData<T, K>(key: () => K | Falsy, fetch: (key: K, …) => …)`.
+- `match` gives an `Element`; in SignalX it gives what its arms give, `match<R>(arms: MatchArms<T, R>): R | undefined`.
 
 Not filed, because no small program shows it yet:
 
@@ -25,7 +59,40 @@ Not filed, because no small program shows it yet:
   packages grows in step with its size. We keep pages to tens of components.
 - Our JSX runtime failed to tell function types in a union apart; a small program does it fine. Worth
   another try, since it would replace the one wide type `Fn` (E6).
+- `{ ...style }` of a `Style` constant doesn't compile in some programs that also pass an untyped object as a
+  `Style` ("which a cast in this program makes a view of another object"). Constants say `: Style`.
 
-By design, not gaps: `declare c` functions aren't generic (a declaration per type with a `$suffix`), there
-is no cycle collector (tables of indices, owned scopes, leak tests), and a hot swap doesn't run a
-component's setup again (E11 mounts it again).
+By design, and met with a `Proxy`: an object passed as a narrower or an all-optional type (`{ width: 3.0 }` as
+a `Style`) is a copy, so a program that also writes a field through `any`, or lists an `any`'s keys, is refused
+wherever such a copy is made of an object still in use. That is every program with a constant style, and SignalX
+keeps `props` one object by writing its fields. So `props` is a typed `Proxy` whose `get` reads the newest object
+the parent gave: nothing is written through `any`, and a typed `Proxy` in the program makes such copies views.
+Where names are needed, `Object.keys(p as Record<string, any>)` is allowed.
+- An error thrown by a function called through `any` can end the program ("Uncaught Error") although a `try` stands
+  right around the call. Whether it does is decided for the whole program: when any code in it can't take an `any`
+  as an error, the compiler starts over with such calls as calls that never throw (`VELT_SEMA_TIMINGS=1` prints
+  "any_calls started over without the flag"). So core never calls an app's function through `any`: it casts it
+  back to the very type it was given as, by one alias (`Told` in `ref.velt`); the same type written out a second
+  time is another type here.
+  An error can't leave a proxy's `get` or `set` at all: a wrong `model` tells the component's `errorScope` itself.
+- An element's `ref` takes a `ref()` only, a component's a function too. SignalX takes both on both. Attribute
+  values are one union, and that can hold one function type (`Fn`): `(element: UiElement | null) => void` beside it
+  is refused ("not assignable to `JSX.AttrValue`").
+
+**Wish: a typed array that is a `Proxy`, and `{ ...todo }` of a typed one** (velt #823). In SignalX all objects and
+arrays in the state are proxies. Here only the object that `signal({ … })` gives is one; what is in it, or in any
+other signal, is the app's own, followed as a whole and compared with what it held (reactive's `object.velt` and
+`contents.velt`). That is done at the start of a flush, after what ran in it, at the end of each turn of the window's
+loop in which anything ran, and when a handler reads a computed value. So a change is shown whoever made it, and
+apps are written as with SignalX. It costs a look at everything that is followed, 1.7 ms for 10,000 objects of three
+fields, and nothing in an idle window. What differs:
+- Who reads `state.user.name` hears of `state.user.age` too, and who shows a list renders when a field of a row changes.
+- After `const user = state.user` in a setup, the render, and the effects and computed values made after it, hear of any
+  change in `user`, whether they use it or not.
+- `{ ...state }` of the object that `signal` itself gave ends the program ("not supported yet (#823)"); of anything in it,
+  it works. `state.$set({ … })` sets all of it.
+- `signal([1, 2])` has a `.value`.
+- `const user = state.user` outside a setup, in a module say, and read by a render through that variable alone: nobody
+  knows that it is read. Read `state.user` in the setup or the render.
+
+With such proxies `contents.velt` would go, most of `object.velt`, `App.onTurn`, and the search in `model`.

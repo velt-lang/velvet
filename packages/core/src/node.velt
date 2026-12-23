@@ -1,0 +1,239 @@
+// core (internal): the nodes JSX makes. A node only says what to show: the renderer (render.velt)
+// makes the elements. Nodes are rows of one table, used again from render to render.
+
+import { View } from "veltui-reactive";
+import { Definition } from "./component";
+import { AttrValue, Child, Children, Many } from "./jsx-runtime";
+
+/** Frees a node when nothing holds it any more. */
+class Keeper {
+  readonly #id: i32;
+
+  constructor(id: i32) {
+    this.#id = id;
+  }
+
+  [Symbol.dispose](): void {
+    nodes.release(this.#id);
+  }
+}
+
+/**
+ * What a tag or a component in JSX gives. Made in a render it lasts until its component has rendered
+ * again, or as long as a component inside has it as its children (`hold`). Made anywhere else, in a
+ * setup, a handler, a module, it lasts as long as something holds it.
+ */
+export struct Node {
+  readonly id: i32;
+  /** Tells it from a later node in the same row. */
+  readonly turn: i32;
+  /** Of those not made in a render. */
+  readonly keeper: Keeper | null;
+}
+
+/** What a node or an element is; from `COMPONENTS` on, each component has a number of its own. */
+export const VIEW: i32 = 0;
+export const TEXT: i32 = 1;
+/** A fragment, or an array. */
+export const GROUP: i32 = 2;
+export const COMPONENTS: i32 = 3;
+
+const NONE: i32 = -1;
+/** What an `i32` can count. */
+const MOST: i64 = 2147483647;
+
+export class Nodes {
+  // Of components, which have it all in `props` and `inside`.
+  readonly #noNames: string[] = [];
+  readonly #noValues: AttrValue[] = [];
+  readonly #noChildren: Child[] = [];
+  type: i32[] = [];
+  key: (string | null)[] = [];
+  names: string[][] = [];
+  values: AttrValue[][] = [];
+  children: Child[][] = [];
+  /** What stands between a component's tags; `undefined` when nothing does. */
+  inside: Children[] = [];
+  /** A component's tag has `slots` or a `ref`: most have neither. */
+  more: bool[] = [];
+  definition: (Definition | null)[] = [];
+  props: any[] = [];
+  turn: i32[] = [];
+  /** So many components have it among their children. */
+  #held: i32[] = [];
+  /** What made it has rendered again: it goes when nobody holds it. */
+  #left: bool[] = [];
+  #next: i32[] = [];
+  #free: i32[] = [];
+  /** What renders now, and the nodes it made so far. */
+  #view: View | null = null;
+  #made: i32 = NONE;
+  /** In use: back to what it was once a stage is gone (tests). */
+  live: i64 = 0;
+
+  element(
+    type: i32,
+    names: string[],
+    values: AttrValue[],
+    children: Child[],
+    key: string | null,
+  ): Node {
+    return this.#add(type, names, values, children, null, null, key);
+  }
+
+  component(definition: Definition, props: any, inside: Children, more: bool): Node {
+    const type = definition.type;
+    const node = this.#add(
+      type,
+      this.#noNames,
+      this.#noValues,
+      this.#noChildren,
+      definition,
+      props,
+      null,
+    );
+    this.inside[node.id] = inside;
+    this.more[node.id] = more;
+    return node;
+  }
+
+  #add(
+    type: i32,
+    names: string[],
+    values: AttrValue[],
+    children: Child[],
+    definition: Definition | null,
+    props: any,
+    key: string | null,
+  ): Node {
+    let id: i32 = 0;
+    const reused = this.#free.pop();
+    if (reused !== undefined) {
+      id = reused;
+      this.type[id] = type;
+      this.key[id] = key;
+      this.names[id] = names;
+      this.values[id] = values;
+      this.children[id] = children;
+      this.definition[id] = definition;
+      this.props[id] = props;
+      this.#next[id] = NONE;
+    } else {
+      // That JSX may throw matters: Velt takes a function that can't for another type than one that can,
+      // and finds out when a slot is read (docs/velt-gaps.md).
+      if (this.type.length >= MOST) {
+        throw new Error("JSX: too many elements at once");
+      }
+      id = this.type.length as i32;
+      this.type.push(type);
+      this.key.push(key);
+      this.names.push(names);
+      this.values.push(values);
+      this.children.push(children);
+      this.inside.push(undefined);
+      this.more.push(false);
+      this.definition.push(definition);
+      this.props.push(props);
+      this.turn.push(0);
+      this.#held.push(0);
+      this.#left.push(false);
+      this.#next.push(NONE);
+    }
+    this.live += 1;
+    const view = this.#view;
+    if (view !== null && view.running) {
+      this.#next[id] = this.#made;
+      this.#made = id;
+      return { id, turn: this.turn[id], keeper: null };
+    }
+    return { id, turn: this.turn[id], keeper: new Keeper(id) };
+  }
+
+  /** Runs `render`, `view`'s, and gives the nodes it made: the first of a list for `free`. */
+  make(view: View, render: () => void): i32 {
+    const [outer, before] = [this.#view, this.#made];
+    this.#view = view;
+    this.#made = NONE;
+    try {
+      render();
+      return this.#made;
+    } catch (e) {
+      this.free(this.#made);
+      throw e;
+    } finally {
+      this.#view = outer;
+      this.#made = before;
+    }
+  }
+
+  /** Frees the list `first`, what a render made; those still held go when nobody holds them. */
+  free(first: i32): void {
+    let n = first;
+    while (n !== NONE) {
+      const next = this.#next[n];
+      if (this.#held[n] > 0) {
+        this.#left[n] = true;
+      } else {
+        this.release(n);
+      }
+      n = next;
+    }
+  }
+
+  /** `children` are a component's: they and all in them stay until `letGo(held)`. */
+  hold(children: Child, held: i32[]): void {
+    if (Array.isArray(children)) {
+      this.#holdAll(children, held);
+    } else if (typeof children === "object" && children !== null) {
+      // One with a `Keeper` is held by who has it.
+      if (children.keeper === null && this.alive(children)) {
+        const [id, inside, inner] = [
+          children.id,
+          this.inside[children.id],
+          this.children[children.id],
+        ];
+        this.#held[id] += 1;
+        held.push(id);
+        this.hold(inside, held);
+        this.#holdAll(inner, held);
+      }
+    }
+  }
+
+  #holdAll(list: Many, held: i32[]): void {
+    for (let i: i64 = 0; i < list.length; i++) {
+      this.hold(list[i], held);
+    }
+  }
+
+  letGo(held: i32[]): void {
+    for (const id of held) {
+      this.#held[id] -= 1;
+      if (this.#held[id] === 0 && this.#left[id]) {
+        this.release(id);
+      }
+    }
+  }
+
+  release(id: i32): void {
+    this.turn[id] += 1;
+    this.#held[id] = 0;
+    this.#left[id] = false;
+    this.key[id] = null;
+    this.names[id] = this.#noNames;
+    this.values[id] = this.#noValues;
+    this.children[id] = this.#noChildren;
+    this.inside[id] = undefined;
+    this.definition[id] = null;
+    this.props[id] = null;
+    this.#free.push(id);
+    this.live -= 1;
+  }
+
+  alive(e: Node): bool {
+    return this.turn[e.id] === e.turn;
+  }
+}
+
+/** The process's nodes. */
+export const nodes = new Nodes();

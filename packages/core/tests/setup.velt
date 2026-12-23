@@ -1,0 +1,378 @@
+// What a setup may ask for: slots, the hooks, `ref` and `expose`, `defineInjectable` and `defineProvide`.
+import {
+  Child,
+  component,
+  defineInjectable,
+  defineProvide,
+  Define,
+  elements,
+  expose,
+  onCreated,
+  onMounted,
+  onUpdated,
+  ref,
+  signal,
+  Signal,
+  Stage,
+  UiElement,
+} from "../src/lib";
+import { onError } from "veltui-reactive";
+import { describe, expect, it } from "velt/test";
+import { find, leavesNothing, press } from "./help";
+
+type CardProps = { title: string } & Define.Slot<"head"> & Define.Slot<"row", i64>;
+
+const two: i64[] = [1, 2];
+let cards: i64 = 0;
+const Card = component<CardProps>(
+  ({ props, slots }) => () => {
+    cards += 1;
+    return (
+      <view>
+        <text>{props.title}</text>
+        {slots.head?.() ?? <text>no head</text>}
+        {slots.row === undefined ? "no row" : two.map((n) => slots.row?.(n))}
+        {slots.default?.()}
+      </view>
+    );
+  },
+);
+
+function stage(app: () => Child): Stage {
+  return new Stage(300.0, 100.0, 1.0, app);
+}
+
+describe("slots", () => {
+  it("named ones, ones with a value, what is between the tags; absent ones are undefined", () => {
+    leavesNothing(() => {
+      const all = stage(() => (
+        <Card title="a" slots={{ head: () => <text>head</text>, row: (n) => <text>{n * 2}</text> }}>
+          <text>in</text>
+        </Card>
+      ));
+      expect(all.dump()).toBe("view[text(a) text(head) text(2) text(4) text(in)]");
+      all.dispose();
+      const none = stage(() => <Card title="b" />);
+      expect(none.dump()).toBe("view[text(b) text(no head) text(no row)]");
+      none.dispose();
+    });
+  });
+
+  it("follow what they read, and come and go", () => {
+    const [n, on] = [signal<i64>(1), signal(true)];
+    leavesNothing(() => {
+      let outer: i64 = 0;
+      const App = component(
+        () => () => {
+          outer += 1;
+          return on.value ? (
+            <Card title="t" slots={{ head: () => <text>{n.value}</text> }} />
+          ) : (
+            <Card title="t" />
+          );
+        },
+      );
+      const s = stage(() => <App />);
+      expect(s.dump()).toBe("view[text(t) text(1) text(no row)]");
+      n.value = 2;
+      s.update();
+      // Read in the card's render: the one that gave the slot had nothing to do.
+      expect(s.dump()).toBe("view[text(t) text(2) text(no row)]");
+      expect(outer).toBe(1);
+      on.value = false;
+      s.update();
+      expect(s.dump()).toBe("view[text(t) text(no head) text(no row)]");
+      on.value = true;
+      s.update();
+      expect(s.dump()).toBe("view[text(t) text(2) text(no row)]");
+      s.dispose();
+    });
+  });
+
+  it("the same slots again are no reason to render", () => {
+    const n = signal<i64>(0);
+    const slots = { head: () => <text>h</text> };
+    const App = component(
+      () => () => (
+        <view>
+          {n.value}
+          <Card title="t" slots={slots} />
+        </view>
+      ),
+    );
+    const s = stage(() => <App />);
+    cards = 0;
+    n.value = 1;
+    s.update();
+    expect(cards).toBe(0);
+    s.dispose();
+  });
+});
+
+describe("hooks", () => {
+  it("setup, created, render, mounted; then render, updated for each change; unmounted", () => {
+    const n = signal<i64>(0);
+    leavesNothing(() => {
+      const log: string[] = [];
+      const C = component(({ onUnmounted }) => {
+        onUpdated(() => {
+          log.push(`updated ${elements.tree.live > 0} ${n.peek()}`);
+        });
+        onMounted(() => {
+          log.push("mounted");
+        });
+        onCreated(() => {
+          log.push("created");
+        });
+        onUnmounted(() => {
+          log.push("unmounted");
+        });
+        log.push("setup");
+        return () => {
+          log.push(`render ${n.value}`);
+          return <text>{n.value}</text>;
+        };
+      });
+      const s = stage(() => <C />);
+      s.frame();
+      expect(log.splice(0).join()).toBe("setup,created,render 0,mounted");
+      n.value = 1;
+      s.update();
+      s.frame();
+      expect(log.splice(0).join()).toBe("render 1,updated true 1");
+      s.dispose();
+      expect(log.join()).toBe("unmounted");
+    });
+  });
+
+  it("onUpdated sees the elements as they are now, and is not followed", () => {
+    const [n, other] = [signal<i64>(1), signal<i64>(0)];
+    const seen: string[] = [];
+    let s: Stage | null = null;
+    const C = component(({ onUpdated }) => {
+      onUpdated(() => {
+        seen.push(`${s?.dump() ?? ""} ${other.value}`);
+      });
+      return () => <text>{n.value}</text>;
+    });
+    const made = stage(() => <C />);
+    s = made;
+    n.value = 2;
+    made.update();
+    other.value = 1;
+    made.update();
+    expect(seen.join()).toBe("text(2) 0");
+    s = null;
+    made.dispose();
+  });
+
+  it("outside a setup are errors that say so, and one that throws is heard", () => {
+    expect(() => {
+      onUpdated(() => {});
+    }).toThrow("onUpdated: call it in a component's setup");
+    expect(() => {
+      onCreated(() => {});
+    }).toThrow("onCreated: call it");
+    const heard: string[] = [];
+    const n = signal<i64>(0);
+    const C = component(({ onUpdated }) => {
+      onUpdated(() => {
+        throw new Error("updated");
+      });
+      return () => <text>{n.value}</text>;
+    });
+    const Safe = component(() => {
+      onError((e) => {
+        heard.push(e.message);
+      });
+      return () => <C />;
+    });
+    const s = stage(() => <Safe />);
+    n.value = 1;
+    s.update();
+    expect(s.dump()).toBe("text(1)");
+    expect(heard.join()).toBe("updated");
+    s.dispose();
+  });
+});
+
+type Counter = { add: (n: i64) => void };
+const Counting = component<{ start: i64 } & Define.Expose<Counter>>(({ props, signal, expose }) => {
+  const n = signal(props.start);
+  expose({
+    add: (by) => {
+      n.value += by;
+    },
+  });
+  return () => <text>{n.value}</text>;
+});
+
+describe("ref", () => {
+  it("on a component gives what it exposes, while it is there", () => {
+    const [api, show] = [ref<Counter>(), signal(true)];
+    leavesNothing(() => {
+      const s = stage(() => show.value && <Counting start={5} ref={api} />);
+      api.current?.add(2);
+      s.update();
+      expect(s.dump()).toBe("text(7)");
+      show.value = false;
+      s.update();
+      expect(api.current === null).toBe(true);
+      s.dispose();
+    });
+  });
+
+  it("may be a function, and may change: the old one is told null", () => {
+    const log: string[] = [];
+    const first = signal(true);
+    const one = (api: Counter | null) => {
+      log.push(`one ${api !== null}`);
+    };
+    const two = (api: Counter | null) => {
+      log.push(`two ${api !== null}`);
+    };
+    const s = stage(() => <Counting start={0} ref={first.value ? one : two} />);
+    first.value = false;
+    s.update();
+    s.dispose();
+    expect(log.join()).toBe("one true,one false,two true,two false");
+  });
+
+  it("on an element gives its box after the first layout, in the window's points", () => {
+    const [box, wide] = [ref<UiElement>(), signal(20.0)];
+    leavesNothing(() => {
+      const log: string[] = [];
+      const C = component(({ onMounted }) => {
+        const at = () => {
+          const b = box.current?.box() ?? null;
+          log.push(b === null ? "none" : `${b.x} ${b.y} ${b.width} ${b.height}`);
+        };
+        onMounted(at);
+        return () => {
+          at();
+          return (
+            <view style={{ padding: 5.0 }}>
+              <view style={{ padding: 10.0 }}>
+                <view ref={box} style={{ width: wide.value, height: 4.0 }} />
+              </view>
+            </view>
+          );
+        };
+      });
+      const s = stage(() => <C />);
+      // Made, but not laid out.
+      expect(box.current !== null).toBe(true);
+      expect(box.current?.box() === null).toBe(true);
+      s.frame();
+      expect(log.join()).toBe("none,15 15 20 4");
+      const kept = box.current;
+      s.dispose();
+      expect(box.current === null).toBe(true);
+      expect(kept?.box() === null).toBe(true);
+    });
+  });
+
+  it("goes from an element to the one that takes it, and to none", () => {
+    const [box, at] = [ref<UiElement>(), signal<i64>(0)];
+    const s = stage(() => (
+      <view>
+        <view label="c" ref={at.value === 2 ? box : undefined} style={{ height: 3.0 }} />
+        {at.value === 0 && <view label="a" ref={box} style={{ height: 1.0 }} />}
+        {at.value === 1 && <view label="b" ref={box} style={{ height: 2.0 }} />}
+      </view>
+    ));
+    const heights: f64[] = [];
+    for (let i: i64 = 0; i < 4; i++) {
+      at.value = i;
+      s.update();
+      s.frame();
+      heights.push(box.current?.box()?.height ?? 0.0);
+    }
+    expect(heights.join()).toBe("1,2,3,0");
+    s.dispose();
+  });
+});
+
+class Clock {
+  static ended: i64 = 0;
+  readonly name: string;
+  readonly ticks: Signal<i64> = signal<i64>(0);
+
+  constructor(name: string) {
+    this.name = name;
+  }
+
+  dispose(): void {
+    Clock.ended += 1;
+  }
+}
+
+const useClock = defineInjectable(() => new Clock("everyone's"));
+const useName = defineInjectable<string>("Name");
+
+const Tells = component(() => {
+  const clock = useClock();
+  return () => (
+    <text>
+      {clock.name} {clock.ticks.value}
+    </text>
+  );
+});
+
+describe("defineInjectable", () => {
+  it("the nearest provider's, not that of a sibling; without one the program's own", () => {
+    // Made here first, by a component that ends: it must outlive that.
+    const first = stage(() => <Tells />);
+    first.dispose();
+    const show = signal(true);
+    leavesNothing(() => {
+      const Gives = component<{ name: string }>(({ props, slots }) => {
+        const clock = defineProvide(useClock, () => new Clock(props.name));
+        clock.ticks.value = 7;
+        return () => slots.default?.();
+      });
+      const s = stage(() => (
+        <view>
+          {show.value && (
+            <Gives name="outer">
+              <Tells />
+              <Gives name="inner">
+                <Tells />
+              </Gives>
+            </Gives>
+          )}
+          <Tells />
+        </view>
+      ));
+      expect(s.dump()).toBe("view[text(outer 7) text(inner 7) text(everyone's 0)]");
+      const before = Clock.ended;
+      show.value = false;
+      s.update();
+      expect(Clock.ended - before).toBe(2);
+      useClock().ticks.value = 1;
+      s.update();
+      expect(s.dump()).toBe("view[text(everyone's 1)]");
+      useClock().ticks.value = 0;
+      s.dispose();
+    });
+  });
+
+  it("one with a name only has to be provided", () => {
+    const Asks = component(() => {
+      const name = useName();
+      return () => <text>{name}</text>;
+    });
+    const Gives = component(({ slots }) => {
+      defineProvide(useName, () => "ada");
+      return () => slots.default?.();
+    });
+    const s = stage(() => (
+      <Gives>
+        <Asks />
+      </Gives>
+    ));
+    expect(s.dump()).toBe("text(ada)");
+    s.dispose();
+    expect(() => stage(() => <Asks />)).toThrow("Name: no component around this one provides it");
+  });
+});

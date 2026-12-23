@@ -1,0 +1,154 @@
+// What a throw in an effect, computed value or cleanup leaves behind, and who hears of it.
+import {
+  computed,
+  effect,
+  flush,
+  liveNodes,
+  onCleanup,
+  onError,
+  reporter,
+  scope,
+  signal,
+} from "../src/lib";
+import { describe, expect, it } from "velt/test";
+
+class Odd extends Error {}
+
+describe("errors", () => {
+  it("an effect's error goes to the nearest handler around it; the other effects run", () => {
+    const before = liveNodes();
+    const s = scope();
+    const log: string[] = [];
+    s.run(() => {
+      const n = signal<i64>(0);
+      onError((e) => {
+        log.push(`outer ${e.message}`);
+      });
+      const inner = scope();
+      inner.run(() => {
+        onError((e) => {
+          log.push(`inner ${e.message} ${e instanceof Odd}`);
+        });
+        effect(() => {
+          if (n.value % 2 === 1) {
+            throw new Odd(`odd ${n.value}`);
+          }
+        });
+      });
+      effect(() => {
+        if (n.value > 1) {
+          throw new Error("big");
+        }
+      });
+      effect(() => {
+        log.push(`n ${n.value}`);
+      });
+      n.value = 1;
+      flush();
+      // It threw, and still follows what it read.
+      n.value = 3;
+      flush();
+    });
+    s.dispose();
+    expect(log.slice(0, 1).join()).toBe("n 0");
+    expect(log.slice(1).sort().join(", ")).toBe(
+      "inner odd 1 true, inner odd 3 true, n 1, n 3, outer big",
+    );
+    expect(liveNodes()).toBe(before);
+  });
+
+  it("without a handler flush throws the first error, after every effect ran", () => {
+    const s = scope();
+    let ran: i64 = 0;
+    s.run(() => {
+      const n = signal<i64>(0);
+      const add = (bad: bool) => {
+        effect(() => {
+          ran += 1;
+          if (bad && n.value > 0) {
+            throw new Error("bad");
+          }
+        });
+      };
+      add(true);
+      effect(() => {
+        const _ = n.value;
+        ran += 1;
+      });
+      n.value = 1;
+      expect(() => flush()).toThrow("bad");
+      expect(ran).toBe(4);
+      expect(flush()).toBe(0);
+    });
+    s.dispose();
+  });
+
+  it("a computed value throws where it is read, and is tried again when its sources change", () => {
+    const s = scope();
+    const log: string[] = [];
+    s.run(() => {
+      const n = signal<i64>(0);
+      let tries: i64 = 0;
+      const half = computed(() => {
+        tries += 1;
+        if (n.value % 2 === 1) {
+          throw new Error(`${n.value} is odd`);
+        }
+        return n.value / 2;
+      });
+      effect(() => {
+        try {
+          log.push(`${half.value}`);
+        } catch (e) {
+          log.push(e.message);
+        }
+      });
+      n.value = 1;
+      flush();
+      expect(() => half.value).toThrow("1 is odd");
+      expect(tries).toBe(2);
+      n.value = 4;
+      flush();
+    });
+    s.dispose();
+    expect(log.join(", ")).toBe("0, 1 is odd, 2");
+  });
+
+  it("a cleanup that throws doesn't keep the others from running, nor anything alive", () => {
+    const before = liveNodes();
+    const s = scope();
+    const log: string[] = [];
+    s.run(() => {
+      for (const name of ["a", "b", "c"]) {
+        const inner = scope();
+        inner.run(() => {
+          const _ = signal(0);
+          onCleanup(() => {
+            log.push(name);
+            if (name !== "c") {
+              throw new Error(name);
+            }
+          });
+        });
+      }
+    });
+    expect(() => s.dispose()).toThrow("b");
+    expect(log.join()).toBe("c,b,a");
+    expect(liveNodes()).toBe(before);
+  });
+
+  it("a reporter gives errors that happen later to the handler of where it was made", () => {
+    const s = scope();
+    const log: string[] = [];
+    const report = s.run(() => {
+      onError((e) => {
+        log.push(e.message);
+      });
+      return reporter();
+    });
+    report(new Error("later"));
+    s.dispose();
+    expect(log.join()).toBe("later");
+    expect(() => reporter()(new Error("nobody"))).toThrow("nobody");
+  });
+});

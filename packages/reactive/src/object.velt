@@ -1,0 +1,246 @@
+// reactive (internal): objects whose fields are signals, and what is in those: objects, arrays, maps.
+//
+// In SignalX every object and array in the state is a proxy, however deep, so each read and write is seen
+// where it is made. Velt has no typed proxy of an array, and refuses `{ ...todo }` of a proxy (velt
+// #823). So only the object that `signal({ … })` gives is a proxy here. What is in it, and in any other
+// signal, is the app's own plain object or array: free to be spread, sorted, copied and compared. Whoever
+// is given one follows it with all in it, and changes are found by comparing it with what it held
+// (contents.velt): at the start of a flush, after the effects and views in it that ran, and when a handler
+// reads a computed value.
+//
+// An app is written as with SignalX, and what it sees is the same but for this: who reads
+// `state.user.name` hears of `state.user.age` too. Once Velt can make such proxies, this file and
+// contents.velt are what changes, and no app. The rest of the package knows only what is exported here.
+
+import { changes, follow, forget, isContent, look, OURS, put, spotOf } from "./contents";
+import { Dep } from "./dep";
+import { onLook, reading, untrack } from "./graph";
+import { found, Place, wanted } from "./place";
+import { Compared } from "./typed";
+
+onLook(look, forget);
+
+/** Not a field: which names there are. */
+const NAMES = "__names";
+
+/** An object literal or a record, that isn't followed already. */
+export function isPlainObject(v: any): bool {
+  return typeof v === "object" && v !== null && (v[OURS] === true || v.constructor === Object);
+}
+
+/**
+ * What a component's setup was given: `const user = state.user` there is no read of a render that uses
+ * `user`, so the render, and the effects and computed values made after it, follow all of these.
+ */
+export class Kept {
+  #all: any[] = [];
+
+  get size(): i64 {
+    return this.#all.length;
+  }
+
+  add(v: any): void {
+    if (isContent(v) && !this.#all.includes(v)) {
+      this.#all.push(v);
+    }
+  }
+
+  /** What runs now follows the first `n`. */
+  follow(n: i64 = this.#all.length): void {
+    for (let i: i64 = 0; i < n; i++) {
+      follow(this.#all[i]);
+    }
+  }
+}
+
+/** Those that `kept` had when this was made. */
+class Before {
+  readonly #kept: Kept;
+  readonly #size: i64;
+
+  constructor(kept: Kept) {
+    this.#kept = kept;
+    this.#size = kept.size;
+  }
+
+  follow(): void {
+    this.#kept.follow(this.#size);
+  }
+}
+
+let now: Kept | null = null;
+
+/** Runs `fn`, a setup: `kept` has what it was given. */
+export function keeping<T>(kept: Kept, fn: () => T): T {
+  const outer = now;
+  now = kept;
+  try {
+    return fn();
+  } finally {
+    now = outer;
+  }
+}
+
+/** What the setup under way was given up to now, if anything. */
+export function kept(): Before | null {
+  return now !== null && now.size > 0 ? new Before(now) : null;
+}
+
+/** Someone is given `v`, from a signal, a prop or a computed value: whoever reads follows what is in it.
+ * `typed` compares a list whose type is known. */
+export function hand(v: any, typed: (() => Compared) | null = null): void {
+  if (typeof v !== "object" || v === null) {
+    return;
+  }
+  if (reading()) {
+    follow(v, typed);
+  } else {
+    now?.add(v);
+  }
+}
+
+/** Runs `fn`, the render of `name`, which must not change what it shows. */
+export function steady(name: string, kept: Kept, fn: () => void): void {
+  const changed = changes(() => {
+    kept.follow();
+    fn();
+  });
+  if (changed) {
+    throw new Error(
+      `${name}: its render changed the state that it shows; change a copy, as in [...list].sort()`,
+    );
+  }
+}
+
+/**
+ * Sets the field that `read` gives, one in an object that something follows: `() => todo.title`. An error
+ * when there is no telling which that is, or it can't hold `value`.
+ */
+export function setWhere(read: () => any, value: any): void {
+  const spot = untrack(() => spotOf(read, read()));
+  if (spot === null) {
+    throw new Error("give a function that reads one field or signal, () => state.name");
+  }
+  if (!put(spot, value)) {
+    throw new Error(
+      `can't set "${spot.name}": in an object further in, Velt can't write a literal type or an enum yet; give the value and a handler that sets it`,
+    );
+  }
+}
+
+/**
+ * The object signal of the plain object `raw`. The fields live in a map: Velt can't write one of a literal
+ * type by its name, neither through `any` (velt #924) nor typed (that crashes), and so nothing is written
+ * to `raw`, which is only what it starts with.
+ */
+export function live(raw: any): any {
+  if (raw[OURS] === true) {
+    return raw;
+  }
+  const values = new Map<string, any>();
+  const start = raw as Record<string, any>;
+  for (const k of Object.keys(raw as object)) {
+    const v = start[k];
+    if (v === undefined && JSON.stringify(raw, [k]) !== "{}") {
+      throw new Error(
+        `signal: "${k}" is an enum, which Velt can't read here yet; use a literal type, "on" | "off"`,
+      );
+    }
+    values.set(k, v);
+  }
+  const deps = new Map<string, Dep>();
+  const track = (key: string): void => {
+    if (!reading()) {
+      return;
+    }
+    let dep = deps.get(key);
+    if (dep === undefined) {
+      dep = new Dep();
+      deps.set(key, dep);
+    }
+    dep.track();
+  };
+  const nothing: any = {};
+  return new Proxy(nothing, {
+    get(t: any, k: string | symbol, self: any): any {
+      if (typeof k !== "string") {
+        return Reflect.get(t, k);
+      }
+      if (k === OURS) {
+        return true;
+      }
+      if (k === "$set") {
+        return (next: any): void => replace(self, next);
+      }
+      if (!values.has(k)) {
+        track(k);
+        return Reflect.get(t, k);
+      }
+      const v: any = values.get(k);
+      if (wanted()) {
+        const set = (next: any): void => {
+          Reflect.set(self, k, next);
+        };
+        found(new Place(self, k, v, set));
+      }
+      track(k);
+      hand(v);
+      return v;
+    },
+    set(t: any, k: string | symbol, v: any): bool {
+      if (typeof k !== "string") {
+        return Reflect.set(t, k, v);
+      }
+      const isNew = !values.has(k);
+      if (isNew || !Object.is(values.get(k), v)) {
+        values.set(k, v);
+        deps.get(k)?.changed();
+      }
+      if (isNew) {
+        deps.get(NAMES)?.changed();
+      }
+      return true;
+    },
+    has(t: any, k: string | symbol): bool {
+      if (typeof k !== "string") {
+        return Reflect.has(t, k);
+      }
+      track(k);
+      return values.has(k);
+    },
+    ownKeys(t: any): (string | symbol)[] {
+      track(NAMES);
+      const names: (string | symbol)[] = [];
+      for (const k of values.keys()) {
+        names.push(k);
+      }
+      return names;
+    },
+    getOwnPropertyDescriptor(t: any, k: string | symbol): PropertyDescriptor | undefined {
+      if (typeof k !== "string" || !values.has(k)) {
+        return undefined;
+      }
+      return { value: values.get(k), writable: true, enumerable: true, configurable: true };
+    },
+    deleteProperty(t: any, k: string | symbol): bool {
+      if (typeof k === "string" && values.delete(k)) {
+        deps.get(k)?.changed();
+        deps.get(NAMES)?.changed();
+      }
+      return true;
+    },
+  });
+}
+
+/** `$set`: every field as in `next`, and none that isn't there. */
+function replace(self: any, next: any): void {
+  const names = Object.keys(next as object);
+  for (const key of Object.keys(self as object)) {
+    if (!names.includes(key)) {
+      Reflect.deleteProperty(self, key);
+    }
+  }
+  for (const key of names) {
+    Reflect.set(self, key, Reflect.get(next, key));
+  }
+}
