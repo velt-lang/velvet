@@ -1,0 +1,236 @@
+// scene3d (internal): `Ray`, `Box3`, `Sphere`, `Plane` and `Frustum`.
+
+import { Mat4 } from "./mat4";
+import { Vec3, Vec4 } from "./vec3";
+
+/** A half line. Distances along it are in lengths of `direction`. */
+export struct Ray {
+  readonly origin: Vec3;
+  readonly direction: Vec3;
+
+  at(distance: f64): Vec3 {
+    return this.origin + this.direction * distance;
+  }
+
+  /** The distance to the first point of `s`, 0 from inside it; null when it misses. */
+  hitSphere(s: Sphere): f64 | null {
+    const [d, m] = [this.direction, this.origin - s.center];
+    const [a, b, c] = [d.dot(d), m.dot(d), m.dot(m) - s.radius * s.radius];
+    if (c <= 0.0) {
+      return 0.0;
+    }
+    const root = b * b - a * c;
+    // Written so that NaN misses (so in all of these).
+    if (!(root >= 0.0) || !(b < 0.0)) {
+      return null;
+    }
+    return (-b - Math.sqrt(root)) / a;
+  }
+
+  /** The distance to the first point of `b`, 0 from inside it; null when it misses. */
+  hitBox(b: Box3): f64 | null {
+    const [o, d] = [this.origin, this.direction];
+    const x = between(o.x, d.x, b.min.x, b.max.x);
+    const y = between(o.y, d.y, b.min.y, b.max.y);
+    const z = between(o.z, d.z, b.min.z, b.max.z);
+    const near = Math.max(0.0, x.near, y.near, z.near);
+    return near <= Math.min(x.far, y.far, z.far) ? near : null;
+  }
+
+  /** The distance to `p`, from either side; null when it misses or runs along it. */
+  hitPlane(p: Plane): f64 | null {
+    const t = -p.distanceTo(this.origin) / p.normal.dot(this.direction);
+    return t >= 0.0 && t < Infinity ? t : null;
+  }
+
+  /** The distance to the triangle `a b c`, from either side; null when it misses. */
+  hitTriangle(a: Vec3, b: Vec3, c: Vec3): f64 | null {
+    // Möller and Trumbore.
+    const [e, f] = [b - a, c - a];
+    const p = this.direction.cross(f);
+    const k = 1.0 / e.dot(p);
+    const s = this.origin - a;
+    const u = s.dot(p) * k;
+    const q = s.cross(e);
+    const v = this.direction.dot(q) * k;
+    const t = f.dot(q) * k;
+    return u >= 0.0 && v >= 0.0 && u + v <= 1.0 && t >= 0.0 && t < Infinity ? t : null;
+  }
+}
+
+/** From where to where a ray is between two planes at right angles to an axis. */
+struct Span {
+  readonly near: f64;
+  readonly far: f64;
+}
+
+function between(from: f64, along: f64, low: f64, high: f64): Span {
+  if (along === 0.0) {
+    const far = from >= low && from <= high ? Infinity : -Infinity;
+    return { near: -Infinity, far };
+  }
+  const [t, u] = [(low - from) / along, (high - from) / along];
+  return { near: Math.min(t, u), far: Math.max(t, u) };
+}
+
+export struct Sphere {
+  readonly center: Vec3;
+  readonly radius: f64;
+}
+
+/** A box along the axes. One whose `min` is over its `max` holds nothing. */
+export struct Box3 {
+  readonly min: Vec3;
+  readonly max: Vec3;
+
+  static readonly empty: Box3 = {
+    min: { x: Infinity, y: Infinity, z: Infinity },
+    max: { x: -Infinity, y: -Infinity, z: -Infinity },
+  };
+
+  isEmpty(): bool {
+    const [a, b] = [this.min, this.max];
+    return !(a.x <= b.x && a.y <= b.y && a.z <= b.z);
+  }
+
+  /** The smallest that holds this one and `p`. */
+  with(p: Vec3): Box3 {
+    return { min: this.min.min(p), max: this.max.max(p) };
+  }
+
+  /** The smallest that holds this one and `o`. */
+  union(o: Box3): Box3 {
+    return { min: this.min.min(o.min), max: this.max.max(o.max) };
+  }
+
+  contains(p: Vec3): bool {
+    const [a, b] = [this.min, this.max];
+    return p.x >= a.x && p.x <= b.x && p.y >= a.y && p.y <= b.y && p.z >= a.z && p.z <= b.z;
+  }
+
+  touches(o: Box3): bool {
+    const [a, b] = [this.min, this.max];
+    return o.max.x >= a.x &&
+      o.min.x <= b.x &&
+      o.max.y >= a.y &&
+      o.min.y <= b.y &&
+      o.max.z >= a.z &&
+      o.min.z <= b.z;
+  }
+
+  center(): Vec3 {
+    return this.isEmpty() ? { x: 0.0, y: 0.0, z: 0.0 } : (this.min + this.max) * 0.5;
+  }
+
+  size(): Vec3 {
+    return this.isEmpty() ? { x: 0.0, y: 0.0, z: 0.0 } : this.max - this.min;
+  }
+
+  /** The smallest box around this one once `m`, a matrix that places, has moved it. */
+  transformed(m: Mat4): Box3 {
+    if (this.isEmpty()) {
+      return this;
+    }
+    const [c, h] = [m.transformPoint(this.center()), this.size() * 0.5];
+    const reach: Vec3 = {
+      x: Math.abs(m.x.x) * h.x + Math.abs(m.y.x) * h.y + Math.abs(m.z.x) * h.z,
+      y: Math.abs(m.x.y) * h.x + Math.abs(m.y.y) * h.y + Math.abs(m.z.y) * h.z,
+      z: Math.abs(m.x.z) * h.x + Math.abs(m.y.z) * h.y + Math.abs(m.z.z) * h.z,
+    };
+    return { min: c - reach, max: c + reach };
+  }
+}
+
+/** The points where `normal · p + offset` is 0; `normal` has length 1 and points to the plane's front. */
+export struct Plane {
+  readonly normal: Vec3;
+  readonly offset: f64;
+
+  /** Through `point`, facing `normal`. */
+  static through(point: Vec3, normal: Vec3): Plane {
+    const n = normal.normalized();
+    return { normal: n, offset: -n.dot(point) };
+  }
+
+  /** From the plane to `p`, less than 0 behind it. */
+  distanceTo(p: Vec3): f64 {
+    return this.normal.dot(p) + this.offset;
+  }
+}
+
+/** What a camera sees: the space in front of six planes. */
+export struct Frustum {
+  readonly left: Plane;
+  readonly right: Plane;
+  readonly bottom: Plane;
+  readonly top: Plane;
+  readonly near: Plane;
+  readonly far: Plane;
+
+  /** Of a projection times a view matrix, with depth 1 near and 0 far. */
+  static of(m: Mat4): Frustum {
+    const [x, y, z, w] = [row(m, 0), row(m, 1), row(m, 2), row(m, 3)];
+    return {
+      left: plane(w + x),
+      right: plane(w + x * -1.0),
+      bottom: plane(w + y),
+      top: plane(w + y * -1.0),
+      near: plane(w + z * -1.0),
+      far: plane(z),
+    };
+  }
+
+  /** False when `s` is surely out of sight; near a corner it may say true without being seen. */
+  touchesSphere(s: Sphere): bool {
+    const [c, r] = [s.center, -s.radius];
+    return this.left.distanceTo(c) >= r &&
+      this.right.distanceTo(c) >= r &&
+      this.bottom.distanceTo(c) >= r &&
+      this.top.distanceTo(c) >= r &&
+      this.near.distanceTo(c) >= r &&
+      this.far.distanceTo(c) >= r;
+  }
+
+  /** As `touchesSphere`, for a box. */
+  touchesBox(b: Box3): bool {
+    return !b.isEmpty() &&
+      reaches(this.left, b) &&
+      reaches(this.right, b) &&
+      reaches(this.bottom, b) &&
+      reaches(this.top, b) &&
+      reaches(this.near, b) &&
+      reaches(this.far, b);
+  }
+}
+
+/** Whether `b`'s corner farthest to the front of `p` is in front of it. */
+function reaches(p: Plane, b: Box3): bool {
+  const n = p.normal;
+  return p.distanceTo({
+    x: n.x > 0.0 ? b.max.x : b.min.x,
+    y: n.y > 0.0 ? b.max.y : b.min.y,
+    z: n.z > 0.0 ? b.max.z : b.min.z,
+  }) >=
+    0.0;
+}
+
+function row(m: Mat4, i: i32): Vec4 {
+  switch (i) {
+    case 0:
+      return { x: m.x.x, y: m.y.x, z: m.z.x, w: m.w.x };
+    case 1:
+      return { x: m.x.y, y: m.y.y, z: m.z.y, w: m.w.y };
+    case 2:
+      return { x: m.x.z, y: m.y.z, z: m.z.z, w: m.w.z };
+    default:
+      return { x: m.x.w, y: m.y.w, z: m.z.w, w: m.w.w };
+  }
+}
+
+/** The far plane of a camera without one has no direction: all is in front of it. */
+function plane(v: Vec4): Plane {
+  const n = v.xyz().length();
+  return n > 0.0
+    ? { normal: v.xyz() * (1.0 / n), offset: v.w / n }
+    : { normal: { x: 0.0, y: 0.0, z: 0.0 }, offset: v.w };
+}
