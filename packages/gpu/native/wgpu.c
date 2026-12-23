@@ -52,7 +52,12 @@ struct vgpu_surface {
   vgpu_texture frame; // `texture` is NULL when none is acquired
   void *handle;
   int32_t generation, format, vsync, latency; // of `vgpu_surface_configure`; generation 0: not yet
+  vgpu_surface *before, *after; // in `surfaces`
 };
+
+static vgpu_surface *surfaces; // all there are
+static void frame_end(vgpu_surface *s, int release);
+static int current(vgpu_surface *s);
 
 static WGPUInstance instance;
 static WGPUAdapter adapter;
@@ -248,6 +253,8 @@ int32_t vgpu_lost(void) { return gone(); }
 int32_t vgpu_generation(void) { return generation; }
 void vgpu_lose(void) {
   if (lost) return;
+  // While wgpu still takes them back. A frame kept is a swap chain kept, and Windows gives a window no second one.
+  for (vgpu_surface *s = surfaces; s; s = s->after) frame_end(s, current(s));
   w.DeviceDestroy(device);
   lose("it was given up");
 }
@@ -940,6 +947,9 @@ vgpu_surface *vgpu_surface_new(void *handle) {
   out->surface = s;
   out->shown = shown;
   out->handle = handle;
+  out->after = surfaces;
+  if (surfaces) surfaces->before = out;
+  surfaces = out;
   return out;
 }
 static int current(vgpu_surface *s) { return !lost && s->generation == generation; }
@@ -1064,6 +1074,9 @@ void vgpu_surface_present(vgpu_surface *s) {
 }
 void vgpu_surface_free(vgpu_surface *s) {
   frame_end(s, current(s));
+  if (s->before) s->before->after = s->after;
+  else surfaces = s->after;
+  if (s->after) s->after->before = s->before;
   if (s->surface) w.SurfaceRelease(s->surface);
   if (s->ghost) w.TextureRelease(s->ghost);
   free(s);
