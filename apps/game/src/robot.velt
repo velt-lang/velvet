@@ -1,0 +1,284 @@
+// lamplight (internal): `Robot`, what the player looks like: a few round shapes, and the code that leans,
+// squashes, steps, looks and blinks them. Nothing here changes the game.
+
+import {
+  Geometry,
+  Light,
+  Material,
+  Object3D,
+  Quat,
+  rgb,
+  Vec3,
+  vec3,
+  WHITE,
+  World,
+} from "veltui-scene3d";
+import { Clay } from "./clay";
+import { Hue, paint } from "./colors";
+import { Feel } from "./feel";
+import { Player } from "./player";
+import { Chance, clamp, easing, facing, X, Y, Z } from "./space";
+import { Stage } from "./stage";
+
+/** Something that swings back to 0: pushed, it goes on for a while. */
+class Spring {
+  at: f64 = 0.0;
+  speed: f64 = 0.0;
+  readonly #stiff: f64;
+  readonly #loss: f64;
+
+  constructor(swings: f64, damping: f64) {
+    const w = swings * 2.0 * Math.PI;
+    this.#stiff = w * w;
+    this.#loss = 2.0 * damping * w;
+  }
+
+  /** `seconds` go by while it is drawn to `to`. */
+  go(to: f64, seconds: f64): void {
+    // Small steps: a slow picture must not throw it out.
+    const n = Math.max(Math.ceil(seconds / 0.008), 1.0);
+    const h = seconds / n;
+    for (let i = 0; i < n; i++) {
+      this.speed += ((to - this.at) * this.#stiff - this.speed * this.#loss) * h;
+      this.at += this.speed * h;
+    }
+  }
+}
+
+const EYE: Vec3 = { x: 0.105, y: 0.62, z: -0.372 };
+
+export class Robot {
+  readonly #world: World;
+  readonly #stage: Stage;
+  readonly #root: Object3D;
+  readonly #trunk: Object3D;
+  readonly #eyes: Object3D[] = [];
+  readonly #hands: Object3D[] = [];
+  readonly #feet: Object3D[] = [];
+  readonly #antenna: Object3D;
+  readonly #tip: Material;
+  readonly #lamp: Light;
+  readonly #shadow: Object3D;
+  readonly #squash: Spring = new Spring(Feel.squash, Feel.squashDamping);
+  readonly #leanAhead: Spring = new Spring(2.6, 0.55);
+  readonly #leanSide: Spring = new Spring(2.6, 0.6);
+  readonly #sway: Spring = new Spring(3.1, 0.16);
+  readonly #swayAhead: Spring = new Spring(3.1, 0.16);
+  readonly #chance: Chance = new Chance(5);
+  #air: f64 = 0.0;
+  #time: f64 = 0.0;
+  #blink: f64 = 1.0;
+  #gaze: Vec3 = vec3(0.0, 0.0, 0.0);
+  /** How many lights it carries, softly. */
+  #bright: f64 = 0.0;
+
+  constructor(stage: Stage) {
+    const world = stage.world;
+    this.#world = world;
+    this.#stage = stage;
+    const shell = new Material({ color: rgb(Hue.shell), roughness: 0.32 });
+    const belt = new Material({ color: rgb(Hue.belt), roughness: 0.45 });
+    const visor = new Material({ color: rgb(Hue.visor), roughness: 0.12 });
+    const dark = new Material({ color: rgb(Hue.metal), roughness: 0.4, metalness: 0.6 });
+    const eye = new Material({
+      color: rgb(0x000000),
+      emissive: rgb(Hue.eye),
+      emissiveIntensity: 2.6,
+    });
+    this.#tip = new Material({ color: rgb(Hue.gold), emissive: rgb(Hue.gold) });
+    const ball = Geometry.sphere(1.0, 32);
+    this.#root = world.add();
+    this.#trunk = world.add({ parent: this.#root });
+    const on = (
+      geometry: Geometry,
+      material: Material,
+      position: Vec3,
+      scale: Vec3,
+      rotation: Quat = Quat.none,
+    ): Object3D => world.add({
+      geometry,
+      material,
+      position,
+      scale,
+      rotation,
+      parent: this.#trunk,
+    });
+    on(ball, shell, vec3(0.0, 0.56, 0.0), vec3(0.37, 0.355, 0.36));
+    on(ball, visor, vec3(0.0, 0.62, -0.185), vec3(0.285, 0.185, 0.2));
+    const lying = Quat.fromAxisAngle(X, Math.PI * 0.5);
+    on(Geometry.torus(0.345, 0.034, 40), belt, vec3(0.0, 0.43, 0.0), vec3(1.0, 1.0, 1.25), lying);
+    const across = Quat.fromAxisAngle(Z, Math.PI * 0.5);
+    const ear = Geometry.cylinder(0.095, 0.07, 20, 0.08);
+    on(ear, belt, vec3(0.37, 0.62, 0.02), vec3(1.0, 1.0, 1.0), across.inverse());
+    on(ear, belt, vec3(-0.37, 0.62, 0.02), vec3(1.0, 1.0, 1.0), across);
+    // A small pack on its back, so that one sees from behind which way it goes.
+    on(Geometry.capsule(0.12, 0.16, 20), belt, vec3(0.0, 0.56, 0.33), vec3(1.25, 1.0, 0.7));
+    on(ball, dark, vec3(0.0, 0.22, 0.0), vec3(0.2, 0.1, 0.2));
+    for (const side of [-1.0, 1.0]) {
+      const at = vec3(EYE.x * side, EYE.y, EYE.z);
+      this.#eyes.push(on(ball, eye, at, vec3(0.034, 0.06, 0.02)));
+      this.#hands.push(on(ball, shell, vec3(0.45 * side, 0.45, 0.0), vec3(0.085, 0.085, 0.095)));
+      this.#feet.push(
+        world.add({
+          geometry: ball,
+          material: dark,
+          position: vec3(0.15 * side, 0.08, 0.0),
+          scale: vec3(0.115, 0.085, 0.165),
+          parent: this.#root,
+        }),
+      );
+    }
+    this.#antenna = world.add({ position: vec3(0.0, 0.89, 0.04), parent: this.#trunk });
+    world.add({
+      geometry: Geometry.cylinder(0.013, 0.24, 8),
+      material: dark,
+      position: vec3(0.0, 0.12, 0.0),
+      parent: this.#antenna,
+    });
+    const tip = world.add({
+      geometry: Geometry.sphere(0.05, 16),
+      material: this.#tip,
+      position: vec3(0.0, 0.26, 0.0),
+      parent: this.#antenna,
+    });
+    this.#lamp = Light.point({ color: rgb(Hue.goldPale), intensity: 0.8, range: 5.0 });
+    world.add({ light: this.#lamp, position: vec3(0.0, 0.25, -0.2), parent: tip });
+    const disc = new Clay();
+    disc.spot(vec3(0.0, 0.0, 0.0), 1.0, paint(0x0a0820, 1.0), (_, _z) => 0.0);
+    this.#shadow = world.add({
+      geometry: disc.geometry(),
+      material: new Material({ color: WHITE, transparent: true, unlit: true }),
+    });
+  }
+
+  /** After a step: what happened to it, for its springs. */
+  felt(p: Player): void {
+    if (p.jumped) {
+      this.#squash.speed += Feel.jumpStretch * 14.0;
+    }
+    if (p.landed > 0.0) {
+      this.#squash.speed -= Math.min(p.landed, 16.0) * Feel.landSquash * 14.0;
+    }
+  }
+
+  /** `look`: what it is curious about; `carried`: how many lights are with it. */
+  draw(p: Player, t: f64, seconds: f64, look: Vec3 | null, carried: i64, seen: bool): void {
+    this.#time += seconds;
+    const w = this.#world;
+    w.setVisible(this.#trunk, seen);
+
+    const at = p.place.drawn(t);
+    const yaw = p.drawnYaw(t);
+    w.setPlace(this.#root, at, Quat.fromAxisAngle(Y, yaw));
+
+    const speed = p.speed.length() / Feel.run;
+    this.#air += ((p.onGround ? 0.0 : 1.0) - this.#air) * easing(18.0, seconds);
+    const run = clamp(speed, 0.0, 1.0) * (1.0 - this.#air);
+    const phase = (p.strides - (1.0 - t) * p.speed.length() / 60.0 / Feel.stride) * Math.PI;
+
+    const most = Feel.leanMost;
+    this.#leanAhead.go(clamp(p.push.z * Feel.lean + speed * 0.1, -most, most), seconds);
+    this.#leanSide.go(clamp(p.spin * Feel.bank * speed - p.push.x * 0.002, -most, most), seconds);
+    this.#squash.go(this.#air * clamp(Math.abs(p.rise) * 0.006, 0.0, 0.1), seconds);
+    const s = clamp(this.#squash.at, -0.42, 0.35);
+    const breath = Math.sin(this.#time * 2.1) * 0.012 * (1.0 - run);
+    const bob = Math.abs(Math.sin(phase)) * 0.075 * run;
+    const lean =
+      Quat.fromAxisAngle(X, -this.#leanAhead.at) *
+      Quat.fromAxisAngle(Z, this.#leanSide.at + Math.sin(phase) * 0.05 * run);
+    w.setPlace(this.#trunk, vec3(0.0, bob, 0.0), lean);
+    const wide = 1.0 / Math.sqrt(1.0 + s + breath);
+    w.setScale(this.#trunk, vec3(wide, 1.0 + s + breath, wide));
+
+    for (let i: i64 = 0; i < 2; i++) {
+      const side = i === 0 ? -1.0 : 1.0;
+      const swing = Math.sin(phase + (i === 0 ? 0.0 : Math.PI));
+      const lift = Math.max(Math.cos(phase + (i === 0 ? 0.0 : Math.PI)), 0.0);
+      const tuck = this.#air * (p.rise > 0.0 ? 0.13 : 0.03);
+      w.setPlace(
+        this.#feet[i],
+        vec3(
+          0.15 * side,
+          0.08 + lift * 0.15 * run + tuck,
+          swing * -0.24 * run + this.#air * 0.06 * side,
+        ),
+        Quat.fromAxisAngle(X, swing * 0.5 * run - this.#air * 0.35),
+      );
+      const up = this.#air * clamp(0.18 - p.rise * 0.03, 0.05, 0.42);
+      const idle = Math.sin(this.#time * 2.1 + side) * 0.012;
+      w.setPosition(
+        this.#hands[i],
+        vec3(
+          (0.45 + up * 0.25) * side,
+          0.45 + up + idle + Math.abs(swing) * 0.05 * run,
+          swing * 0.2 * run - 0.02,
+        ),
+      );
+    }
+
+    // The antenna is thrown back by what the body does.
+    this.#swayAhead.go(clamp(p.push.z * 0.009 + p.rise * 0.012, -0.8, 0.8), seconds);
+    this.#sway.go(clamp(p.push.x * 0.009 + p.spin * 0.03, -0.8, 0.8), seconds);
+    w.setRotation(
+      this.#antenna,
+      Quat.fromAxisAngle(X, this.#swayAhead.at) * Quat.fromAxisAngle(Z, this.#sway.at),
+    );
+    this.#eyesNow(at, yaw, seconds, look);
+
+    this.#bright += ((carried as f64) - this.#bright) * easing(4.0, seconds);
+    const flicker = 1.0 + Math.sin(this.#time * 5.3) * 0.04;
+    const glow = 1.3 + Math.min(this.#bright, 4.0) * 0.5;
+    if (Math.abs(this.#tip.emissiveIntensity - glow * flicker) > 0.02) {
+      this.#tip.emissiveIntensity = glow * flicker;
+    }
+    this.#shade(at);
+  }
+
+  #eyesNow(at: Vec3, yaw: f64, seconds: f64, look: Vec3 | null): void {
+    const w = this.#world;
+    this.#blink -= seconds;
+    if (this.#blink < -0.13) {
+      // Now and then twice.
+      this.#blink = this.#chance.number() < 0.2 ? 0.12 : this.#chance.number(1.6, 5.0);
+    }
+    const open = this.#blink > 0.0 ? 1.0 : Math.abs(this.#blink + 0.065) / 0.065;
+    let goal = vec3(0.0, 0.0, 0.0);
+    if (look !== null) {
+      const to = (look - at - vec3(0.0, 0.6, 0.0)).normalized();
+      const ahead = facing(yaw);
+      if (to.dot(ahead) > -0.2) {
+        goal = vec3(
+          to.dot(vec3(-ahead.z, 0.0, ahead.x)) * 0.06,
+          clamp(to.y, -0.6, 0.6) * 0.05,
+          0.0,
+        );
+      }
+    }
+    this.#gaze = this.#gaze.lerp(goal, easing(9.0, seconds));
+    for (let i: i64 = 0; i < 2; i++) {
+      const side = i === 0 ? -1.0 : 1.0;
+      const x = EYE.x * side + this.#gaze.x;
+      const y = this.#gaze.y;
+      // On the visor's curve.
+      const deep = Math.sqrt(Math.max(1.0 - (x / 0.285) ** 2.0 - (y / 0.185) ** 2.0, 0.05));
+      w.setPosition(this.#eyes[i], vec3(x, EYE.y + y, -0.185 - 0.2 * deep));
+      w.setScale(this.#eyes[i], vec3(0.036, 0.062 * Math.max(open, 0.08), 0.016));
+    }
+  }
+
+  /** A dark spot under it: it says where it will land, whatever the light. */
+  #shade(at: Vec3): void {
+    const w = this.#world;
+    const from = at + vec3(0.0, 0.3, 0.0);
+    const hit = this.#stage.bodies.raycast(from, { x: 0.0, y: -1.0, z: 0.0 }, 14.0, { mask: 3 });
+    w.setVisible(this.#shadow, hit !== null);
+    if (hit !== null) {
+      const high = clamp((hit.distance - 0.3) / 5.0, 0.0, 1.0);
+      const { x, y, z } = hit.point;
+      const n = vec3(hit.normal.x, hit.normal.y, hit.normal.z);
+      w.setPlace(this.#shadow, vec3(x, y + 0.03, z) + n * 0.01, Quat.between(Y, n));
+      const size = 0.62 + high * 0.3;
+      w.setScale(this.#shadow, vec3(size, 1.0, size));
+    }
+  }
+}

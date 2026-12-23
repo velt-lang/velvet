@@ -1,0 +1,271 @@
+// lamplight (internal): `Play`, one run through the level, from the first step to the last light. It knows
+// neither the screen nor the keys nor the loudspeaker: it is told what the player wants, and says what happened.
+
+import { Camera, Quat, Vec3, vec3 } from "veltui-scene3d";
+import { Dust } from "./dust";
+import { Feel } from "./feel";
+import { Follow } from "./follow";
+import { Heaven } from "./heaven";
+import { Level } from "./level";
+import { Wisp } from "./lights";
+import { Player, Wish } from "./player";
+import { Robot } from "./robot";
+import { Stage } from "./stage";
+
+/** Something that happened, for the ears: what, where, and how much of it (1: as usual). */
+export type CueKind =
+  | "step"
+  | "jump"
+  | "land"
+  | "crumb"
+  | "light"
+  | "arrive"
+  | "beacon"
+  | "lost"
+  | "back"
+  | "plate"
+  | "bump"
+  | "won";
+
+export struct Cue {
+  readonly kind: CueKind;
+  readonly at: Vec3;
+  readonly much: f64;
+}
+
+export class Play {
+  readonly stage: Stage = new Stage();
+  readonly level: Level;
+  readonly player: Player;
+  readonly follow: Follow;
+  /** What happened in the last step. */
+  readonly cues: Cue[] = [];
+  /** Seconds of this run; it stands still once it is won. */
+  time: f64 = 0.0;
+  /** Lights found, wherever they are now. */
+  found: i64 = 0;
+  won: bool = false;
+  /** How often it fell. */
+  falls: i64 = 0;
+  readonly #robot: Robot;
+  readonly #dust: Dust;
+  readonly #heaven: Heaven;
+  /** Those it carries, the first one next to it. */
+  readonly #carried: Wisp[] = [];
+  /** To which beacon each light flies, by the light's number; -1: to none. */
+  readonly #goals: i64[] = [];
+  #sinceGive: f64 = 0.0;
+  #curious: Vec3 | null = null;
+
+  constructor() {
+    this.level = new Level(this.stage);
+    const start = this.level.start;
+    const y = this.stage.ground(start.x, start.z, start.y + 5.0);
+    this.player = new Player(this.stage, vec3(start.x, y + 0.02, start.z), this.level.yaw);
+    this.follow = new Follow(this.stage, this.player);
+    this.#robot = new Robot(this.stage);
+    this.#dust = new Dust(this.stage.world);
+    this.#heaven = new Heaven(this.stage.world);
+    for (const _ of this.level.wisps) {
+      this.#goals.push(-1);
+    }
+  }
+
+  get camera(): Camera {
+    return this.follow.camera;
+  }
+
+  /** How many it carries now. */
+  get carried(): i64 {
+    return this.#carried.length;
+  }
+
+  get beacons(): i64 {
+    let n: i64 = 0;
+    for (const b of this.level.beacons) {
+      n += b.lit ? 1 : 0;
+    }
+    return n;
+  }
+
+  #cue(kind: CueKind, at: Vec3, much: f64 = 1.0): void {
+    this.cues.push({ kind, at, much });
+  }
+
+  step(wish: Wish, dt: f64): void {
+    this.cues.length = 0;
+    this.time += this.won ? 0.0 : dt;
+    // First what may carry the robot, then the robot, then everything else.
+    this.level.step(dt);
+    this.player.step(wish, dt);
+    this.stage.bodies.step(dt);
+    this.#tell();
+    this.#lights(dt);
+    this.#things();
+    this.#fallen();
+  }
+
+  /** What the robot did. */
+  #tell(): void {
+    const p = this.player;
+    this.#robot.felt(p);
+    if (p.jumped) {
+      this.#cue("jump", p.feet);
+      this.#dust.ring(p.feet, 5, 0.9, 0.07);
+    }
+    if (p.landed > 2.5) {
+      const much = Math.min(p.landed / 12.0, 1.6);
+      this.#cue("land", p.feet, much);
+      this.follow.landed(p.landed);
+      this.#dust.ring(p.feet, 6 + (much * 5.0) as i64, 1.4 + much * 1.7, 0.07 + much * 0.045);
+    }
+    if (p.stepped) {
+      this.#cue("step", p.feet, p.speed.length() / Feel.run);
+      this.#dust.puff(p.feet, p.speed * -0.12);
+    }
+  }
+
+  #lights(dt: f64): void {
+    const heart = this.player.feet + vec3(0.0, 0.55, 0.0);
+    const { wisps, beacons } = this.level;
+    const n = this.level.crumbs.step(heart, dt);
+    if (n > 0) {
+      this.#cue("crumb", heart, n as f64);
+      this.#dust.burst(heart, 3, 1.6);
+    }
+    this.#sinceGive += dt;
+    let nearest = 9.0;
+    this.#curious = null;
+    let leader = this.player.feet + vec3(0.0, 1.05, 0.0);
+    for (const w of this.#carried) {
+      w.step(dt, leader, leader);
+      leader = w.place.now;
+    }
+    for (let i: i64 = 0; i < wisps.length; i++) {
+      const w = wisps[i];
+      if (w.state === "lost") {
+        w.step(dt, heart, heart);
+        const far = w.place.now.distanceTo(heart);
+        if (far < Feel.found) {
+          w.find();
+          this.found += 1;
+          this.#carried.push(w);
+          this.#cue("light", heart);
+          this.#dust.burst(w.place.now, 16, 3.2);
+        } else if (far < nearest) {
+          nearest = far;
+          this.#curious = w.place.now;
+        }
+      } else if (w.state === "flying") {
+        const b = beacons[this.#goals[i]];
+        if (w.step(dt, heart, b.heart)) {
+          this.#arrived(this.#goals[i]);
+        }
+      }
+    }
+    this.#give(heart);
+  }
+
+  /** One after the other, what it carries flies to a beacon that wants it. */
+  #give(heart: Vec3): void {
+    if (this.#carried.length === 0 || this.#sinceGive < Feel.giveEach) {
+      return;
+    }
+    for (let k: i64 = 0; k < this.level.beacons.length; k++) {
+      const b = this.level.beacons[k];
+      if (b.coming < b.wants && b.heart.distanceTo(heart) < Feel.giveNear) {
+        const w = this.#carried[0];
+        this.#carried.splice(0, 1);
+        for (let i: i64 = 0; i < this.level.wisps.length; i++) {
+          if (this.level.wisps[i] === w) {
+            this.#goals[i] = k;
+          }
+        }
+        b.coming += 1;
+        w.give();
+        this.#sinceGive = 0.0;
+        return;
+      }
+    }
+  }
+
+  #arrived(k: i64): void {
+    const b = this.level.beacons[k];
+    const lit = b.take();
+    this.#cue("arrive", b.heart, (b.given as f64) / (b.wants as f64));
+    this.#dust.burst(b.heart, 10, 2.6);
+    if (lit) {
+      this.#cue("beacon", b.heart);
+      this.#dust.burst(b.heart, 40, 6.0);
+      this.level.wake(k);
+      if (k === this.level.beacons.length - 1) {
+        this.won = true;
+        this.#cue("won", b.heart);
+      }
+    }
+  }
+
+  #things(): void {
+    const { crates, plates, plated } = this.level;
+    const feet = this.player.onGround ? this.player.feet : null;
+    for (let i: i64 = 0; i < plates.length; i++) {
+      if (plates[i].step(feet, crates)) {
+        plated[i].power(plates[i].pressed);
+        this.#cue("plate", plates[i].at, plates[i].pressed ? 1.0 : 0.5);
+      }
+    }
+    for (let i: i64 = 0; i < crates.length; i++) {
+      const c = crates[i];
+      const hit = c.bumped();
+      if (hit > 0.0) {
+        this.#cue("bump", this.stage.position(c.body), Math.min(hit / 5.0, 1.5) * c.size);
+      }
+      c.back(this.level.floor);
+    }
+  }
+
+  /** Who falls is back at once where it last stood safely, with all it had. */
+  #fallen(): void {
+    const p = this.player;
+    if (p.feet.y > p.safe.y - Feel.lost) {
+      return;
+    }
+    this.falls += 1;
+    this.#cue("lost", p.feet);
+    p.put(p.safe + vec3(0.0, 0.9, 0.0));
+    this.#cue("back", p.feet);
+    this.#dust.burst(p.feet + vec3(0.0, 0.5, 0.0), 14, 2.4);
+  }
+
+  /** The player looks around, in radians. */
+  look(x: f64, y: f64): void {
+    this.follow.look(x, y);
+  }
+
+  /** Puts all in its place for a picture `t` of the way through the last step. */
+  draw(t: f64, seconds: f64): void {
+    this.stage.draw(t);
+    this.follow.around = this.level.climbed(this.player.feet);
+    this.follow.draw(this.player, t, seconds);
+    const [eye, turn]: [Vec3, Quat] = [this.camera.position, this.camera.rotation];
+    // With the camera in its head one would see it from inside.
+    const seen = this.follow.far > Feel.hidden;
+    this.#robot.draw(this.player, t, seconds, this.#curious, this.#carried.length, seen);
+    for (const b of this.level.bridges) {
+      b.draw(t);
+    }
+    for (const p of this.level.plates) {
+      p.draw(seconds);
+    }
+    for (const w of this.level.wisps) {
+      w.draw(t, seconds, eye, turn);
+    }
+    for (const b of this.level.beacons) {
+      b.draw(seconds, eye, turn);
+    }
+    this.level.crumbs.draw(this.player.place.drawn(t) + vec3(0.0, 0.6, 0.0));
+    this.#dust.draw(seconds);
+    const late = (this.beacons as f64) / (this.level.beacons.length as f64);
+    this.#heaven.draw(eye, turn, late, this.won, seconds);
+  }
+}
