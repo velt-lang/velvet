@@ -37,6 +37,8 @@ export class Part {
   after(dt: f64): void {}
   /** For a picture, `t` of the way from the last step but one to the last. */
   draw(t: f64, seconds: f64): void {}
+  /** Taken out, or the game ends: give back its bodies, its objects and what it has on the graphics card. */
+  dispose(): void {}
 }
 
 class Wind extends Part {
@@ -51,7 +53,15 @@ await game.run(win, input);
 
 `Part` is a class and no interface because Velt's interfaces have no methods that may be left out (tried, 2026-12-23).
 `use` gives the part back with its own type, so `crowd.add(…)` is checked. Inside a stage parts run in the order in which
-they were added. `remove` takes one out. `Loop` stays as it is, for who wants to do all of it alone.
+they were added. `Loop` stays as it is, for who wants to do all of it alone.
+
+- **End:** `remove` takes a part out and disposes it, once the stage that runs is through. When the game ends it disposes all of
+  them, the last one first, as later ones may stand on earlier ones. A test counts bodies, objects and GPU memory before
+  and after.
+- **Pause and slow motion:** both are the `Loop`'s, `paused` and `speed`. No steps while it is paused, but `draw` goes on
+  when a picture is asked for, so that a camera and a menu still move. `seconds` in `draw` is real time, `dt` the game's.
+- **Errors:** when a part throws, the game ends, disposes its parts and says which part and which stage it was. It never
+  goes on after half a step.
 
 ## 2. Poses with layers (`velvet-scene3d`)
 
@@ -145,7 +155,7 @@ hardest part, and nothing before it waits for it.
 | Task | What | Test |
 |---|---|---|
 | 1 Contract | The interfaces above as code with fakes; a part written outside this repository against the public names only | It builds there |
-| 2 (a) `Game`, `Part` | Stages, order, `use`, `remove` | Order, removal in the middle of a step, nothing allocated |
+| 2 (a) `Game`, `Part` | Stages, order, `use`, `remove`, end, pause, errors | Order, removal in the middle of a step, all given back, a part that throws is named, nothing allocated |
 | 3 (b) `Pose` and layers | `Animator` through a `Pose`; `advance`, `show`; `LookAt` as the first layer | Same goldens as before; cost without layers within 2 % |
 | 4 (c) Joints | Rest, twist limits, drives, groups | A joint stays in its limits under load; a drive reaches its target; same steps, same result |
 | 5 Ragdoll (needs 3, 4) | Plan, limp, drive, hit | Falls from 200 random poses: no joint more than 3 degrees past its limits (the worst is printed), no part through the floor, all asleep within 10 s |
@@ -158,3 +168,17 @@ Tasks 2, 3 and 4 touch different packages and can go side by side.
 **Budget, to be measured in task 5 (release, quiet Mac):** 20 falling dolls in under 2 ms a step, a sleeping one free.
 
 Particles (E8, task 8), cloth and hair (E18) become parts as well: they use `Part`, and cloth and hair read the same `Pose`.
+
+## What a full engine still lacks after this
+
+Not planned in detail yet; the owner orders it. Each would be a part, or a package that parts use.
+
+| What | Why a game needs it |
+|---|---|
+| Tools to look into a running scene | See bodies, joints and bones, stop, go on by one step, change a number while it runs. Makes all the others quicker to build. |
+| Finding ways (navigation) | People and enemies that walk around things to where they want to be |
+| Levels loaded and let go in the background | Worlds larger than the memory, no waiting at a door |
+| Levels of detail, and leaving out what is hidden | Large scenes at full rate |
+| Saving and loading a game | Every part says what of it has to be kept |
+| Ground, water, plants | Landscapes |
+| Several players over the network | Stands on rule 5, the same input gives the same game |
