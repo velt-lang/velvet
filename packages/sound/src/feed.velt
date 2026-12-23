@@ -1,0 +1,283 @@
+// sound (internal): `Supply`, which keeps a track that plays supplied: `Feed` reads its file into the ring
+// that the voice plays, on a thread of its own as far as the game is concerned.
+
+import { NativeHandle } from "velt/ffi";
+import { currentWorker, workerCount } from "velt/task";
+import { PIECE } from "./lower";
+import * as c from "./native";
+import { Reader } from "./reader";
+import { least } from "./wave";
+
+/** A loop's end that is the file's, wherever that turns out to be. */
+export const END: i64 = 0x7fffffffffffffff;
+
+/**
+ * What is read: the file, as it was when the track was made; where it begins, and between which frames it
+ * goes round (`to` 0: it doesn't).
+ */
+export type Course = { path: string; channels: i32; rate: f64; at: i64; from: i64; to: i64 };
+
+/** What became of a `Feed.step`: a piece was read; there is no room for one; there is no more to do. */
+const READ = 0;
+const FULL = 1;
+const OVER = 2;
+
+/** Reads a track into its ring, a piece at a time. */
+class Feed {
+  #course: Course;
+  /** The feed's own hold of the ring; null once it is done. */
+  #stream: NativeHandle<c.vsnd_stream> | null;
+  #reader: Reader | null = null;
+  #piece: f32[] = [];
+  /** The next frame of the file. */
+  #at: i64;
+  /**
+   * The loop as read since it last began, while that is short; and once a short one has gone round,
+   * `#rounds` frames of it, over and over: the file isn't asked for it again.
+   */
+  #short: f32[] | null = null;
+  #rounds: i64 = 0;
+
+  constructor(course: Course, stream: NativeHandle<c.vsnd_stream>) {
+    this.#course = course;
+    this.#stream = stream;
+    this.#at = course.at;
+  }
+
+  /** Reads the next piece, if there is room for it. */
+  step(): i32 {
+    const s = this.#stream;
+    if (s === null) {
+      return OVER;
+    }
+    // SAFETY: the feed holds the stream.
+    const room = unsafe { c.vsnd_stream_room(s) };
+    if (room < 0) {
+      this.close();
+      return OVER;
+    }
+    if (room < PIECE) {
+      return FULL;
+    }
+    if (!this.#read(s)) {
+      // SAFETY: as above.
+      unsafe {
+        c.vsnd_stream_end(s);
+      }
+      this.close();
+      return OVER;
+    }
+    return READ;
+  }
+
+  /** False: that was all. */
+  #read(s: NativeHandle<c.vsnd_stream>): bool {
+    const short = this.#short;
+    if (short !== null && this.#rounds > 0) {
+      // SAFETY: as many frames as were put there, no more than a piece.
+      unsafe {
+        c.vsnd_stream_write(s, short, this.#rounds);
+      }
+      return true;
+    }
+    const { from, to } = this.#course;
+    try {
+      const r = this.#reader ?? this.#open();
+      // Begun beyond its loop it has none to read, and goes to the loop's beginning.
+      const most = to > 0 ? least(PIECE, to - this.#at) : PIECE;
+      const n = most > 0 ? r.read(this.#piece, most) : 0;
+      if (n > 0) {
+        // SAFETY: the piece has `n` frames, and the ring room for them.
+        unsafe {
+          c.vsnd_stream_write(s, this.#piece, n);
+        }
+      }
+      this.#at += n;
+      this.#remember(n);
+      if (to > 0 && (n === 0 || this.#at >= to) && this.#at > from) {
+        this.#turnBack(r);
+        return true;
+      }
+      return n > 0;
+    } catch (e) {
+      // The file went while it played: that ends the track, not the program.
+      return false;
+    }
+  }
+
+  #open(): Reader {
+    const at = this.#course;
+    const r = new Reader(at.path);
+    if (r.channels !== at.channels || r.rate !== at.rate) {
+      // The ring is made for the file that was there.
+      r.close();
+      throw new Error(`${at.path}: another file by now`);
+    }
+    this.#reader = r;
+    this.#piece = new Array<f32>(PIECE * (r.channels as i64)).fill(0.0);
+    r.seek(at.at);
+    return r;
+  }
+
+  /** The loop's end is reached: on from its beginning. */
+  #turnBack(r: Reader): void {
+    const channels = this.#course.channels as i64;
+    const short = this.#short;
+    if (short !== null && short.length > 0) {
+      const length = short.length;
+      while (short.length + length <= PIECE * channels) {
+        for (let i: i64 = 0; i < length; i++) {
+          short.push(short[i]);
+        }
+      }
+      this.#rounds = short.length / channels;
+      r.close();
+      this.#reader = null;
+      return;
+    }
+    this.#short = [];
+    this.#at = this.#course.from;
+    r.seek(this.#at);
+  }
+
+  /** Keeps the `n` frames just read, while the loop may still be a short one. */
+  #remember(n: i64): void {
+    const short = this.#short;
+    if (short === null) {
+      return;
+    }
+    const count = n * (this.#course.channels as i64);
+    if (short.length + count > PIECE * (this.#course.channels as i64) / 2) {
+      this.#short = null;
+      return;
+    }
+    for (let i: i64 = 0; i < count; i++) {
+      short.push(this.#piece[i]);
+    }
+  }
+
+  /** Closes the file and lets go of the ring. */
+  close(): void {
+    this.#reader?.close();
+    this.#reader = null;
+    this.#stream?.dispose();
+    this.#stream = null;
+    this.#piece = [];
+    this.#short = null;
+  }
+}
+
+/** The feed while nobody reads: who does takes it out, so nobody holds a lock while a disk is slow. */
+class Place {
+  #feed: Feed | null;
+
+  constructor(feed: Feed) {
+    this.#feed = feed;
+  }
+
+  take(): Feed | null {
+    const feed = this.#feed;
+    this.#feed = null;
+    return feed;
+  }
+
+  put(feed: Feed): void {
+    this.#feed = feed;
+  }
+}
+
+/** What the feed's tasks and its mixer see of each other. */
+class Watch {
+  /** Only the task that was given this number goes on. */
+  turn: Atomic<i64> = new Atomic<i64>(0);
+  over: Atomic<bool> = new Atomic<bool>(false);
+}
+
+/**
+ * Keeps one track that plays supplied. While a device plays (`begin` to `rest`) a task on another thread
+ * reads it: the game may be busy for as long as it likes, and no reading falls between two pictures.
+ * Otherwise `pump` does.
+ */
+export class Supply {
+  #place: shared<Mutex<Place>>;
+  #watch: shared<Watch> = shared(new Watch());
+
+  constructor(course: Course, stream: NativeHandle<c.vsnd_stream>) {
+    this.#place = shared(new Mutex<Place>(new Place(new Feed(course, stream))));
+  }
+
+  /** Whether all is read, or nobody hears it any more. */
+  get over(): bool {
+    return this.#watch.over.load();
+  }
+
+  begin(): void {
+    const turn = this.#watch.turn.add(1) + 1;
+    spawn(supply(this.#place.clone(), this.#watch.clone(), turn), { worker: elsewhere() });
+  }
+
+  rest(): void {
+    this.#watch.turn.add(1);
+  }
+
+  /** Fills the ring, on this thread. */
+  pump(): void {
+    while (!this.over && step(this.#place, this.#watch) === READ) {}
+  }
+
+  /** For one that rests. */
+  close(): void {
+    this.rest();
+    this.#watch.over.store(true);
+    taken(this.#place).close();
+  }
+}
+
+/** The feed, for the caller alone. A task that was just told to stop may still be at its last piece. */
+function taken(place: shared<Mutex<Place>>): Feed {
+  for (;;) {
+    const feed = place.with((p) => p.take());
+    if (feed !== null) {
+      return feed;
+    }
+    Atomic.spinHint();
+  }
+}
+
+function step(place: shared<Mutex<Place>>, watch: shared<Watch>): i32 {
+  const feed = taken(place);
+  const did = feed.step();
+  if (did === OVER) {
+    watch.over.store(true);
+  }
+  place.with((p) => p.put(feed));
+  return did;
+}
+
+async function supply(place: shared<Mutex<Place>>, watch: shared<Watch>, turn: i64): Promise<void> {
+  while (watch.turn.load() === turn) {
+    const did = step(place, watch);
+    if (did === OVER) {
+      return;
+    }
+    if (did === FULL) {
+      // The ring lasts for a second or more, and at the highest pitch for a sixteenth of that.
+      await quietly(30);
+    } else {
+      await yieldNow();
+    }
+  }
+}
+
+/** A worker that isn't this one, if there is another: the last, as the first has the window. */
+function elsewhere(): i64 {
+  const [here, last] = [currentWorker(), workerCount() - 1];
+  return here !== last || last === 0 ? last : last - 1;
+}
+
+/** Waits so many milliseconds, but keeps no program from ending: as far as sound goes, it is done. */
+function quietly(ms: i64): Promise<void> {
+  return new Promise<void>((resolve) => {
+    setTimeout(async () => resolve(), ms).unref();
+  });
+}

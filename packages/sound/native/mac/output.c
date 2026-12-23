@@ -28,6 +28,8 @@ struct vsnd_output {
   int silent;
   atomic_int taken; // counts the device's calls
   atomic_int heard;
+  atomic_int quiet; // the device was given silence, as the mixer's turn is another's now
+  float seam[VSND_SEAM]; // the audio thread's, or nobody's while there is no unit
   // The queue's own.
   dispatch_queue_t queue;
   dispatch_source_t timer;
@@ -46,8 +48,9 @@ static OSStatus take(void *context, AudioUnitRenderActionFlags *flags, const Aud
   (void)time, (void)bus;
   vsnd_output *o = context;
   AudioBuffer *b = &into->mBuffers[0];
-  int32_t mixed = vsnd_mix_live(o->mixer, o->turn, b->mData, frames);
-  if (o->silent || !mixed) {
+  int32_t sounds = vsnd_mix_out(o->mixer, o->turn, o->seam, b->mData, frames);
+  atomic_store_explicit(&o->quiet, !sounds, memory_order_relaxed);
+  if (o->silent || !sounds) {
     memset(b->mData, 0, b->mDataByteSize);
     *flags |= kAudioUnitRenderAction_OutputIsSilence;
   }
@@ -92,6 +95,7 @@ static void open_unit(vsnd_output *o) {
     o->unit = NULL;
     return;
   }
+  memset(o->seam, 0, sizeof o->seam);
   // The unit turns our rate into the device's, whichever device comes.
   AudioStreamBasicDescription format = {
       .mSampleRate = VSND_RATE,
@@ -119,6 +123,7 @@ static void open_unit(vsnd_output *o) {
 
 static void look(void *context) {
   vsnd_output *o = context;
+  vsnd_mixer_tidy(o->mixer);
   uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
   int taken = atomic_load(&o->taken);
   if (taken != o->seen) {
@@ -156,6 +161,10 @@ static void look(void *context) {
 // The last of the queue's.
 static void finish(void *context) {
   vsnd_output *o = context;
+  // The device gets the end of the wave first; one that asks for no more is not waited for long.
+  for (int ms = 0; ms < 100 && atomic_load(&o->heard) && !atomic_load(&o->quiet); ms++) {
+    usleep(1000);
+  }
   shut(o);
   vsnd_mixer_drop(o->mixer);
   dispatch_release(o->timer);

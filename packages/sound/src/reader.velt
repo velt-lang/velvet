@@ -2,25 +2,35 @@
 
 import { CString, NativeHandle } from "velt/ffi";
 import { closeSync, openSync, readSync, statSync } from "velt/fs";
+import { Lower, PIECE } from "./lower";
 import * as c from "./native";
 import { isRate, isWave, least, parseWave, WaveLayout } from "./wave";
 
-/** An open file. `close` it. Each piece read is 1 or 2 channels (`channels`) of floats. */
+/**
+ * An open file. `close` it. Each piece read is 1 or 2 channels (`channels`) of floats, at most 48000 a
+ * second: what has more is brought down to that.
+ */
 export class Reader {
   readonly path: string;
   readonly channels: i32 = 0;
-  readonly rate: f64 = 0.0;
-  /** How long it is; the OS may only guess it for some formats. */
-  readonly frames: i64 = 0;
+  rate: f64 = 0.0;
+  /** How long it is; when not `exact` the OS may only guess it. */
+  frames: i64 = 0;
+  readonly exact: bool = false;
   #fd: f64 = -1.0;
   #layout: WaveLayout | null = null;
   #file: NativeHandle<c.vsnd_file> | null = null;
   #at: i64 = 0;
   #bytes: u8[] = [];
+  #lower: Lower | null = null;
 
   /** Throws when there is no such file, or nobody can read it as sound. */
   constructor(path: string) {
     this.path = path;
+    // Opening a pipe would wait until somebody writes to it.
+    if (!statSync(path).isFile()) {
+      throw new Error(`${path}: not a file`);
+    }
     this.#fd = openSync(path);
     try {
       const fd = this.#fd;
@@ -35,6 +45,8 @@ export class Reader {
         this.channels = l.channels > 2 ? 2 : l.channels;
         this.rate = l.rate;
         this.frames = l.frames;
+        this.exact = true;
+        this.#lowerRate();
         return;
       }
     } catch (e) {
@@ -63,10 +75,28 @@ export class Reader {
       this.close();
       throw new Error(`${path}: ${this.rate} samples a second`);
     }
+    this.#lowerRate();
+  }
+
+  #lowerRate(): void {
+    if (this.rate > 48000.0) {
+      const lower = new Lower(this.channels, this.rate);
+      this.rate = 48000.0;
+      this.frames = lower.count(this.frames);
+      this.#lower = lower;
+    }
   }
 
   /** Reads the next `frames` into `into`, which has room for them: how many there were, fewer at the end. */
   read(into: f32[], frames: i64): i64 {
+    const lower = this.#lower;
+    return lower === null
+      ? this.#read(into, frames)
+      : lower.read(into, frames, (piece) => this.#read(piece, PIECE));
+  }
+
+  /** The same of the file as it is. */
+  #read(into: f32[], frames: i64): i64 {
     const l = this.#layout;
     if (l !== null) {
       const n = least(frames, l.frames - this.#at);
@@ -105,15 +135,15 @@ export class Reader {
     return n;
   }
 
-  /** Reads on from `frame`. */
-  seek(frame: i64): void {
+  /** Reads on from frame `to`; beyond the end there is nothing. Throws when the OS can't go there. */
+  seek(to: i64): void {
+    const frame = this.#lower?.seek(to) ?? to;
     this.#at = frame;
     const f = this.#file;
-    if (f !== null) {
-      // SAFETY: an open file.
-      unsafe {
-        c.vsnd_file_seek(f, frame);
-      }
+    // SAFETY: an open file.
+    if (f !== null && unsafe { c.vsnd_file_seek(f, frame) } === 0) {
+      // Left alone it would read on from anywhere, as if that were `frame`.
+      throw new Error(`${this.path}: can't be read from frame ${frame} on`);
     }
   }
 

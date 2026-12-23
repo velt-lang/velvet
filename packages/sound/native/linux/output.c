@@ -28,6 +28,7 @@ static void *go_on(void *context) {
   int64_t last = now_ns();
   while (!atomic_load(&o->over)) {
     nanosleep(&(struct timespec){.tv_nsec = 100000000}, NULL);
+    vsnd_mixer_tidy(o->mixer);
     int64_t now = now_ns(), gone = now - last < 1000000000 ? now - last : 1000000000;
     last = now;
     for (int64_t left = gone * VSND_RATE / 1000000000; left > 0 && !atomic_load(&o->over); left -= PIECE) {
