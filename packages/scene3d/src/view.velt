@@ -1,0 +1,247 @@
+// scene3d (internal): `View`, a world seen by a camera.
+
+import { Bindings, Pipeline, Resource, Sampler, Texture } from "veltui-gpu";
+import { Frustum } from "./bounds";
+import { Camera } from "./camera";
+import { within } from "./color";
+import { FOG } from "./fog";
+import { COLUMNS, Lamps, ROWS, Sight } from "./lamps";
+import { DrawList } from "./list";
+import { Mat4 } from "./mat4";
+import { Quat } from "./quat";
+import { Memory } from "./memory";
+import { Bound, Seen } from "./seen";
+import { Shadows } from "./shadows";
+import { Sky, SKY } from "./sky";
+import { Uniforms } from "./uniforms";
+import { ONE, vec3, Vec3, Vec4, ZERO } from "./vec3";
+import { World } from "./world";
+
+/** Where the shader's `View` has what (in numbers). */
+const EYE = 32;
+const LIGHTS = 36;
+const AHEAD = 40;
+const GRID = 44;
+const AIR = 48;
+const VIEW: i64 = 48 + FOG;
+
+/** Kept from frame to frame: when neither the world nor the camera changed, its list is still right. */
+export class View {
+  readonly world: World;
+  readonly camera: Camera;
+  readonly list: DrawList = new DrawList();
+  /** How often its list was made. */
+  filled: i64 = 0;
+  #version: i64 = -1;
+  /** What `#far` was worked out for. */
+  #farVersion: i64 = -1;
+  #farEye: Vec3 = ZERO;
+  #farAhead: Vec3 = ZERO;
+  #end: f64 = 0.0;
+  #view: Uniforms = new Uniforms(VIEW);
+  #lamps: Lamps = new Lamps();
+  #lightVersion: i64 = -1;
+  readonly shadows: Shadows = new Shadows();
+  #sky: Uniforms = new Uniforms(SKY + 20);
+  #seen: Seen = new Seen();
+  #bound: Bound = new Bound();
+  #plainBound: Bound = new Bound();
+  /** Another number when the lamps' buffer is another. */
+  #lampsEpoch: i64 = 0;
+  #behindBound: Bindings | null = null;
+
+  constructor(world: World, camera: Camera) {
+    this.world = world;
+    this.camera = camera;
+  }
+
+  /** Bytes sent so far. */
+  get sent(): i64 {
+    return this.#seen.sent +
+      this.#view.sent +
+      this.#sky.sent +
+      this.#lamps.sent +
+      this.shadows.sent;
+  }
+
+  /** Finds out what is seen, and sends what changed. */
+  prepare(target: Texture, memory: Memory, sky: Sky | null): void {
+    const [camera, world] = [this.camera, this.world];
+    const [width, height] = [target.width as f64, target.height as f64];
+    const { position, rotation: turn } = camera.placeIn(world);
+    const forward = turn.rotate(vec3(0.0, 0.0, -1.0));
+    const endless = camera.height !== null && camera.far === Infinity;
+    const end = endless ? this.#reach(position, forward, camera.near) : 0.0;
+    const back = turn.inverse();
+    const lens = camera.lens(width / height, end);
+    const toClip = lens * Mat4.compose(back.rotate(-position), back, ONE);
+    const d = this.#view.data;
+    column(d, 0, toClip.x);
+    column(d, 4, toClip.y);
+    column(d, 8, toClip.z);
+    column(d, 12, toClip.w);
+    const perspective = camera.height === null;
+    const eye = perspective ? position : -forward;
+    column(d, EYE, { x: eye.x, y: eye.y, z: eye.z, w: perspective ? 1.0 : 0.0 });
+    const start = -forward.dot(position);
+    column(d, AHEAD, { x: forward.x, y: forward.y, z: forward.z, w: start });
+    d[GRID] = ((COLUMNS as f64) / width) as f32;
+    d[GRID + 1] = ((ROWS as f64) / height) as f32;
+    d[LIGHTS + 1] = memory.surroundings.levels as f32;
+    d[LIGHTS + 2] = within(camera.exposure, 0.0, 1e6) as f32;
+    const fog = world.fog;
+    if (fog !== null) {
+      fog.write(d, AIR, sky !== null);
+    } else {
+      d[AIR + 7] = 0.0;
+    }
+    const changed = this.#view.changed;
+    const others = this.#lightVersion !== world.lightVersion;
+    const near = perspective ? within(camera.near, 1e-4, 1e6) : within(camera.near, -1e9, 1e9);
+    const [wide, high] = [lens.x.x, lens.y.y];
+    const sight: Sight = { eye: position, turn, wide, high, near, perspective };
+    if (changed || others) {
+      this.#lightVersion = world.lightVersion;
+      this.#sort(sight);
+    }
+    this.#view.send();
+    // (With a light in the world, `others` is so after a change to a material too: its holes are in the maps.)
+    if (changed || others || this.#version !== world.version) {
+      this.shadows.prepare(world, sight, within(camera.far, near, Infinity));
+    }
+    if (changed || this.#version !== world.version) {
+      this.#version = world.version;
+      this.filled += 1;
+      this.list.fill(world, Frustum.of(toClip), position, forward);
+      this.#seen.send(this.list.seen, this.list.count);
+    }
+    if (sky !== null) {
+      this.#sendSky(lens, turn, sky);
+    }
+  }
+
+  /** How far there is something from a camera, in steps, so that not each move of it is another end. */
+  #reach(eye: Vec3, ahead: Vec3, near: f64): f64 {
+    const world = this.world;
+    const [was, before] = [this.#farEye, this.#farAhead];
+    const same =
+      eye.x === was.x &&
+      eye.y === was.y &&
+      eye.z === was.z &&
+      ahead.x === before.x &&
+      ahead.y === before.y &&
+      ahead.z === before.z;
+    if (!same || this.#farVersion !== world.version) {
+      [this.#farEye, this.#farAhead, this.#farVersion] = [eye, ahead, world.version];
+      const [xs, ys, zs, rs] = [world.sphereX, world.sphereY, world.sphereZ, world.sphereR];
+      const [x, y, z] = [ahead.x as f32, ahead.y as f32, ahead.z as f32];
+      let most = -Infinity as f32;
+      for (let i: i64 = 0; i < (rs.length as i64); i++) {
+        const far = xs[i] * x + ys[i] * y + zs[i] * z + rs[i];
+        most = far > most ? far : most;
+      }
+      this.#end = (most as f64) - eye.dot(ahead);
+    }
+    const long = within(this.#end - near, 1.0, 1e9);
+    return near + 2.0 ** Math.ceil(Math.log2(long * 1.001));
+  }
+
+  /** Finds out which lights reach what. */
+  #sort(sight: Sight): void {
+    const [lamps, d] = [this.#lamps, this.#view.data];
+    if (lamps.fill(this.world.lightData, sight)) {
+      this.#lampsEpoch += 1;
+    }
+    d[LIGHTS] = lamps.common as f32;
+    d[LIGHTS + 3] = lamps.some ? 1.0 : 0.0;
+    d[GRID + 2] = lamps.slope as f32;
+    d[GRID + 3] = lamps.start as f32;
+  }
+
+  /** What the sky's shader needs: directions only, so where the camera is doesn't count. */
+  #sendSky(lens: Mat4, turn: Quat, sky: Sky): void {
+    const back = Mat4.compose(ZERO, turn, ONE) * (lens.inverse() ?? Mat4.identity);
+    const d = this.#sky.data;
+    column(d, 0, back.x);
+    column(d, 4, back.y);
+    column(d, 8, back.z);
+    column(d, 12, back.w);
+    const ahead = turn.rotate(vec3(0.0, 0.0, -1.0));
+    column(d, 16, { x: ahead.x, y: ahead.y, z: ahead.z, w: this.#view.data[LIGHTS + 2] as f64 });
+    for (let i: i64 = 0; i < SKY; i++) {
+      d[20 + i] = sky.data[i];
+    }
+    this.#sky.send();
+  }
+
+  /** What every surface's shader reads, for the group 0 of `p`. */
+  bindings(p: Pipeline, memory: Memory, split: Texture, smoothly: Sampler): Bindings {
+    // Each only grows, so no two sets of buffers have one sum.
+    const epoch = memory.epoch + this.#seen.epoch + this.#lampsEpoch + this.shadows.epoch;
+    const have = this.#bound.get(p, epoch);
+    if (have !== null) {
+      return have;
+    }
+    const { mirrored, scattered } = memory.surroundings;
+    const made = p.bind(0, [
+      this.#view.buffer,
+      memory.objects,
+      this.#seen.buffer,
+      memory.materials,
+      memory.lights,
+      mirrored,
+      scattered,
+      split,
+      smoothly,
+      this.#lamps.buffer,
+      this.shadows.table.buffer,
+      this.shadows.sunMaps,
+      this.shadows.spotMaps,
+      this.shadows.nearer,
+    ]);
+    return this.#bound.keep(p, made);
+  }
+
+  /** What `PLAIN_SHADER` reads, for the group 0 of `p`. */
+  plainly(p: Pipeline, memory: Memory): Bindings {
+    const have = this.#plainBound.get(p, memory.epoch + this.#seen.epoch);
+    if (have !== null) {
+      return have;
+    }
+    const all: Resource[] = [
+      this.#view.buffer,
+      memory.objects,
+      this.#seen.buffer,
+      memory.materials,
+    ];
+    return this.#plainBound.keep(p, p.bind(0, all));
+  }
+
+  behind(p: Pipeline): Bindings {
+    const have = this.#behindBound;
+    if (have !== null) {
+      return have;
+    }
+    const made = p.bind(0, [this.#sky.buffer]);
+    this.#behindBound = made;
+    return made;
+  }
+
+  dispose(): void {
+    this.#bound.dispose();
+    this.#plainBound.dispose();
+    this.shadows.dispose();
+    this.#behindBound?.dispose();
+    this.#view.dispose();
+    this.#sky.dispose();
+    this.#lamps.dispose();
+    this.#seen.dispose();
+  }
+}
+
+function column(d: f32[], at: i64, v: Vec4): void {
+  d[at] = v.x as f32;
+  d[at + 1] = v.y as f32;
+  d[at + 2] = v.z as f32;
+  d[at + 3] = v.w as f32;
+}
