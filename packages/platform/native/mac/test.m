@@ -437,8 +437,13 @@ void vui_test_ime(vui_window *w, int32_t call, const char *text, int64_t from, i
         case 2:
           [client unmarkText];
           break;
-        default:
-          [client doCommandBySelector:s.length ? NSSelectorFromString(s) : @selector(insertNewline:)];
+        default: {
+          // None named: what AppKit makes of the key. Of those that come here so it is Return or Escape (53).
+          NSEvent *e = NSApp.currentEvent;
+          BOOL escape = e.type == NSEventTypeKeyDown && e.keyCode == 53;
+          SEL own = escape ? @selector(cancelOperation:) : @selector(insertNewline:);
+          [client doCommandBySelector:s.length ? NSSelectorFromString(s) : own];
+        }
       }
     } copy] autorelease]];
   }
