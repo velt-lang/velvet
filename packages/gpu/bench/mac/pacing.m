@@ -2,7 +2,7 @@
 // moving frame per tick in a small window that never takes the keyboard, in several ways, in turns inside
 // one run, so that whatever else the Mac does meets them all alike, and prints the parts of a frame.
 // Usage: pacing [rounds] [load] [way …]; rounds: turns of every way; load: 0 a clear, else that many
-// thousand quads. PACING_FRAMES=1 also prints every frame's refreshes. The `wgpu` ways need VELTUI_WGPU_LIB.
+// thousand quads. PACING_FRAMES=1 also prints every frame's refreshes. The `wgpu` ways need VELVET_WGPU_LIB.
 // bench/run.sh builds and runs it.
 #import <Cocoa/Cocoa.h>
 #import <Metal/Metal.h>
@@ -17,7 +17,7 @@ typedef struct {
   int wgpu, drawables, no_sync, at_time, metal_link, latency, late, drain, ramp, pause, transaction, idle;
 } Way;
 static const Way ways[] = {
-    {"wgpu-2", .wgpu = 1, .drawables = 3},               // what veltui does: 2 frames in flight
+    {"wgpu-2", .wgpu = 1, .drawables = 3},               // what velvet does: 2 frames in flight
     {"wgpu-1", .wgpu = 1, .drawables = 2},
     {"wgpu-drain", .wgpu = 1, .drawables = 3, .drain = 1},
     {"metal-3", .drawables = 3},
@@ -332,7 +332,7 @@ int main(int argc, char **argv) {
   d.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
   b->state = [b->device newRenderPipelineStateWithDescriptor:d error:&e];
   if (!b->state) { NSLog(@"%@", e); return 1; }
-  const char *lib_path = getenv("VELTUI_WGPU_LIB");
+  const char *lib_path = getenv("VELVET_WGPU_LIB");
   if (vgpu_open(lib_path ? lib_path : "")) { printf("%s\n", vgpu_error()); return 1; }
   b->time = vgpu_buffer_new(16, VGPU_BUFFER_UNIFORM);
   vgpu_shader *s = vgpu_shader_new(wgsl, strlen(wgsl));
