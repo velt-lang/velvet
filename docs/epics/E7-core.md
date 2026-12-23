@@ -196,6 +196,110 @@ is dragged where, the selection is never empty and the other end stays.
 - Not in it: a magnifier (the page painted twice), selecting in a `<text>` (core has no such selection yet), and what a
   pen does, which counts as a mouse for now. On a Mac nothing of it is seen: it has no touch screen.
 
+## A window of its own shape, and files dropped on it (a plan, nothing of it is built)
+
+A small player that stands freely on the desktop: no frame, what is behind it seen around it, moved by its body, songs
+dropped on it. All an app writes:
+
+```tsx
+import { component, rgb, run, signal, useWindow } from "velvet";
+
+const Player = component(() => {
+  const win = useWindow();
+  const [song, plays] = [signal("Drop a song here"), signal(false)];
+  return () => (
+    <view
+      dragsWindow
+      onDrop={(e) => (song.value = e.paths[0])}
+      style={{ width: 240.0, height: 240.0, radius: 120.0, background: INK, drop: { background: BLUE } }}
+    >
+      <view style={{ ...glow, pointerEvents: "none" }} />
+      <text>{song.value}</text>
+      <view onPress={() => (plays.value = !plays.value)}>
+        <text>{plays.value ? "Pause" : "Play"}</text>
+      </view>
+      <view label="Close" onPress={() => win.close()} style={cross} />
+    </view>
+  );
+});
+
+await run({ width: 300.0, height: 300.0, transparent: true, alwaysOnTop: true }, () => <Player />);
+```
+
+**The names, and where they are from.** SignalX has the browser's here (`onDrop`, `onDragEnter`, `onDragLeave` in its DOM
+types) and nothing for windows. Electron has a style, `app-region: drag`, Tauri an attribute, `data-tauri-drag-region`.
+
+| | Name | From |
+|---|---|---|
+| Options of `run` | `transparent`, `titleBar`, `alwaysOnTop`, also `minWidth`, `minHeight`, `x`, `y` | platform's `WindowOptions` |
+| The window, in a setup | `useWindow()` | as `useLater()` |
+| Lets the pointer through | `style={{ pointerEvents: "none" }}` | CSS |
+| Moves the window | `dragsWindow` | Tauri's idea, a word that says it |
+| Files let go on it | `onDrop`, `e.paths` | the browser; Tauri's `paths` |
+| Files over it | `drop: { … }` in the style, `onDragEnter`, `onDragLeave` | as `hover`; the browser |
+
+**The window**
+
+- `transparent: true` alone is enough: it takes `titleBar: "none"` with it. Nothing is painted behind the elements then,
+  unless `background` says so. Where the system can't show what is behind (Linux without a compositor; it may change while
+  the app runs), `background` is painted, or white: else it would be black.
+- `useWindow()` gives a small object of core's, not platform's `Window`: `close()`, `minimise()`, `title`, `alwaysOnTop`,
+  `transparent`. A window without a frame has no button of the system's, so an app must be able to close it. A stage
+  without a window has one too, which only notes what it was told: so a component that uses it can be tested and
+  photographed.
+
+**What takes the pointer.** An app never lists it. The rule: *what one sees or can press.* An element counts if
+
+- it paints something: a background or a gradient that isn't wholly clear, a border, an image, a text, a field, an element
+  of the app's own (`customElement`); or
+- it can be pressed: `onPress`, `onPointerDown`, `onLongPress`, `onContextMenu`, `onDrag…`, `dragsWindow`.
+
+Other handlers don't count: `onKey`, `onDrop`, `onHover`, `onPointerMove` and `onWheel` often stand on the outermost
+element, and one of them would make the whole window solid without a word. Shadows don't count, nor what is hidden or has
+no opacity.
+
+- It counts by its box, cut off by what it is in, in steps of 4 points along round corners: a disc is a disc, and the desktop
+  beside it can be clicked. One that is turned counts by the box around it, but a disc stays one, so a turning record is
+  no news. The open layers count too, and all of the window under a modal one's `backdrop`.
+- `pointerEvents: "none"` takes an element and all in it out, as in CSS, and `"auto"` in there takes one back in. It is a
+  rule of `hit`, so it also works in an ordinary window: a glow over a button no longer keeps presses from it.
+- What lies in one that counts adds nothing, so a player is a handful of parts. They are gathered after a painting, only
+  in a transparent window, into an array that is kept; the window is told when they differ. A frame that changes none of
+  them allocates nothing.
+
+**What moves the window.** `dragsWindow` on an element: pressed on it or on something in it that doesn't take the press,
+the window follows the pointer once that has gone 4 points (a finger: 8). So the element may have an `onPress` of its own.
+What takes the press, from the inside out: `onPress`, `onPointerDown` with `capture()` or `stop()`, `onDrag…`, a field, what
+has the focus by a click. From then on the press is the system's: core forgets it, and nobody hears a press.
+
+**Files.** The innermost element with an `onDrop` under the pointer gets them, then what it is in, until `e.stop()`. While
+they are over it, its style has `drop` (it wins over `hover`), and it hears `onDragEnter` and `onDragLeave` once each.
+What the files are isn't known before they are let go. Any drop there is also a leave. The window takes files while there is an
+element with `onDrop` that isn't disabled, and no longer: the system shows the pointer's sign for that. In a transparent
+window they can be dropped only where it is solid.
+
+**What platform lacks**
+
+1. *On the Mac the solid parts don't decide about presses.* `vui_solid_at` is asked for dropped files and by the tests, not
+   for the mouse, though `vui.h` says that a press beside them goes to what is behind. What the system does by itself, at
+   clear places and at a glow painted there, isn't known: nobody has tried it on a real window. To be sure, the window
+   would ignore the mouse while the pointer is over a hole (`ignoresMouseEvents`), as it is done on Windows.
+2. *Nothing minimises a window.* Linux has the function for its own bar; it takes `vui_window_minimise` in `vui.h`,
+   macOS and Windows, and `Window.minimise()`.
+3. Moving the window is there on all three, by a finger on Windows and Linux too.
+
+**Order,** a commit each: `run`'s options and `useWindow`; `pointerEvents`; the solid parts; `dragsWindow`; dropping.
+Tests: the parts against asking `hit` and the elements at each point, for random trees, turned, cut off and scrolled;
+`solidAtForTest`, `sendDropForTest` and the count of drags on ghosts; no window is shown.
+
+**To decide first**
+
+- Handlers count only when they are for pressing. The other way, every handler counts, is simpler to say, but an `onKey`
+  on the outermost element would then take the desktop's clicks around the player.
+- `useWindow()` as core's own object. Platform's `Window` would be less to write, but then such a component has no test.
+- A double click on `dragsWindow` does nothing. On an ordinary window's own bar it would have to zoom or minimise, as the user
+  set it; that is for a title bar, later.
+
 ## Transforms and effects: what was decided (task 8)
 
 - Fields of a style: `translate`, `scale`, `rotate`, `origin` (as in CSS: scaled, then turned, then moved, around the

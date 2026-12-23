@@ -38,6 +38,10 @@ static void show(vui_window *w, int visible) {
   (void)visible; // it may be minimised as well
   ((seen *)w->own)->shown = vui_window_visible(w);
 }
+static void minimise(vui_window *w) {
+  vui_told_minimised(w, 1);
+  show(w, w->visible);
+}
 static void close(vui_window *w) {
   w->key = 0;
   ((seen *)w->own)->shown = 0;
@@ -75,7 +79,8 @@ static void set_clipboard(const char *text) {
 }
 static void ask_clipboard(vui_window *w) { vui_told_clipboard(w->on, clip); }
 
-const vui_system vui_ghosts = {.open = open, .close = close, .show = show, .focus = focus, .title = nothing,
+const vui_system vui_ghosts = {.open = open, .close = close, .show = show, .focus = focus,
+                               .minimise = minimise, .title = nothing,
                                .size = size, .limits = nothing, .place = place, .full = full, .drag = nothing,
                                .cursor = nothing, .frame = frame, .lock = lock, .surface = surface,
                                .has_bar = has_bar, .parts = nothing, .top = top, .text = nothing,

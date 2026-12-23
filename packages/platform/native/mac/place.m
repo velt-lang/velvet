@@ -68,6 +68,9 @@ void vui_window_set_visible(vui_window *w, int32_t visible) {
   @autoreleasepool {
     w->hide = !visible;
     if (visible) {
+      if (w->window.miniaturized) {
+        [w->window deminiaturize:nil];
+      }
       [w->window orderFront:nil];
     } else if (w->full || w->changing) {
       // A window hidden in full screen would leave its empty space behind.
@@ -76,6 +79,15 @@ void vui_window_set_visible(vui_window *w, int32_t visible) {
       [w->window orderOut:nil];
     }
     vui_settle(w);
+  }
+}
+
+// `performMiniaturize` would ask the title bar's button, which a window without a bar has hidden.
+void vui_window_minimise(vui_window *w) {
+  @autoreleasepool {
+    if (w->window.visible && !w->full && !w->changing) {
+      [w->window miniaturize:nil];
+    }
   }
 }
 
