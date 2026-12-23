@@ -28,7 +28,7 @@
   X(hb_shape) X(hb_language_from_string) X(hb_language_get_default) X(hb_unicode_funcs_get_default) X(hb_unicode_script) \
   X(hb_unicode_general_category) X(hb_script_get_horizontal_direction) X(hb_font_get_h_extents) X(hb_font_get_face)
 #define FONTCONFIG_FUNCTIONS(X) \
-  X(FcInit) X(FcPatternCreate) X(FcPatternDestroy) X(FcPatternAddString) X(FcPatternAddDouble) X(FcPatternAddInteger) \
+  X(FcInit) X(FcConfigCreate) X(FcConfigAppFontAddFile) X(FcPatternCreate) X(FcPatternDestroy) X(FcPatternAddString) X(FcPatternAddDouble) X(FcPatternAddInteger) \
   X(FcPatternAddBool) X(FcPatternGetString) X(FcPatternGetInteger) X(FcPatternGetBool) X(FcPatternGetDouble) \
   X(FcPatternGetCharSet) X(FcConfigSubstitute) X(FcDefaultSubstitute) X(FcFontMatch) X(FcFontSort) \
   X(FcFontRenderPrepare) X(FcFontSetDestroy) X(FcCharSetHasChar) X(FcStrCmpIgnoreCase) X(FcWeightFromOpenTypeDouble) \
@@ -94,6 +94,8 @@ bool vt_libraries(void);
 #define hb_font_get_h_extents vt_hb_font_get_h_extents
 #define hb_font_get_face vt_hb_font_get_face
 #define FcInit vt_FcInit
+#define FcConfigCreate vt_FcConfigCreate
+#define FcConfigAppFontAddFile vt_FcConfigAppFontAddFile
 #define FcPatternCreate vt_FcPatternCreate
 #define FcPatternDestroy vt_FcPatternDestroy
 #define FcPatternAddString vt_FcPatternAddString
