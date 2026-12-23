@@ -125,9 +125,10 @@ tools.look(wind);                                    // and tools.leave(wind)
   nothing is looked up by them.
 - **What it costs when nobody looks: nothing.** `inspect` isn't called, so not even a label is built. While somebody looks it
   was called once, and only its functions run. That is why it takes functions and no values: with values each picture would build
-  labels and closures anew.
-- **No circle:** the tools hold a part's functions, and no part holds the tools. A part that is taken out must be left first
-  (`tools.leave`); see the open questions.
+  labels and closures anew. Lines are asked for each picture and allocate nothing; numbers, flags and texts are asked for only
+  while the panel shows them, four times a second, as a `text` builds a string each time.
+- **No circle:** the tools hold a part's functions, and no part holds the tools. Who takes a part out of the game calls
+  `tools.leave` for it first.
 
 **How a joint's limits become lines.** Not through `velvet-game`, which knows no physics. The tools are ours and know our engine:
 one viewer for `velvet-physics`, one for the bones of `velvet-scene3d`. Each only reads its world and writes into the same `Lines`
@@ -140,7 +141,7 @@ Nothing here is changed by this epic; each is a wish to its owner.
 
 | Package | What | Until then |
 |---|---|---|
-| `velvet-physics` | `eachBody`, `eachJoint`, `eachContact` with a function, so that nothing is allocated; `shape(collider)`, `place(collider, t)`; `joint(j)`, a struct with its kind, bodies, both frames and all limits, the new twist too; readers for what can only be set today: friction, restitution, damping, gravity scale, layers | One file of the tools reads the physics' tables, which can be reached but are its own. It goes when these are there. |
+| `velvet-physics` | `eachBody`, `eachJoint`, `eachContact` with a function, so that nothing is allocated; `shape(collider)`, `place(collider, t)`; `joint(j)`, a struct with its kind, bodies, both frames and all limits, the new twist too; readers for what can only be set today: friction, restitution, damping, gravity scale, layers | One file of the tools reads the physics' tables, which can be reached but are its own; it writes nothing there, and a test fails plainly when they change. It goes when these are there. |
 | `velvet-scene3d` | `RendererOptions.keepDepth`, and `renderer.depth`, the depth of the last picture. Off it costs nothing; on, the depth is kept for the pass after it. | Lines are never fainter |
 | `velvet-game` | `inspect`, `Inspector`, `Lines`; task 1 brings them | |
 
@@ -169,9 +170,7 @@ quiet Mac).
 - **Views of the picture itself** (normals, overdraw, shadow maps): they belong into `velvet-scene3d`'s shaders.
 - **From another machine.** Nothing here prevents it: a panel in another process would use the same functions.
 
-## Open questions
+## Open question
 
-1. A part that is taken out of the game while the tools look at it: today the app has to call `tools.leave`. `Game` could tell its
-   parts who goes; is that worth a stage?
-2. `Part` is also the name of what a frame's time is split into (`velvet`, exported by `velvet-devtools`). The new entry doesn't
-   export it, so nobody gets both from one import; renaming the older one would be cleaner.
+`Part` is also the name of what a frame's time is split into (`velvet`, exported by `velvet-devtools`). The new entry doesn't
+export it, so nobody gets both from one import; renaming the older one would be cleaner.
