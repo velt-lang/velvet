@@ -1,0 +1,192 @@
+// core: `meter`, a stopwatch for the parts of a frame, for tools (velvet-devtools). One part runs at a time, and what
+// begins one says so with `enter`. While nobody listens that is a look at one field, about twenty times a frame: no
+// clock is read, no memory taken.
+
+/** What a frame's time goes to. */
+export const Part = {
+  /** Between the turns. */
+  None: 0 as i32,
+  /** Handlers, and renders with what they change in the elements. */
+  App: 1 as i32,
+  Layout: 2 as i32,
+  /** The elements to a scene, or what moved in the last one. */
+  Paint: 3 as i32,
+  /** 3D. */
+  World: 4 as i32,
+  /** The scene to the GPU's commands, submitted and shown. */
+  HandOver: 5 as i32,
+  /** What else a stage does in its frame. */
+  Other: 6 as i32,
+  /** For the texture that the window shows next. */
+  Wait: 7 as i32,
+  /** What the tool does itself. */
+  Tool: 8 as i32,
+};
+const PARTS = 9;
+
+/** What a tool is told of. None of it may throw. */
+export type MeterListener = {
+  /**
+   * A frame begins, before renders are brought up to date for it. `at`: when it will be seen, in seconds of any
+   * clock; `interval`: the display's, in seconds, 0 when this frame isn't one of the display's.
+   */
+  begin: (at: f64, interval: f64) => void;
+  /** It is over. False: nothing was shown, as nothing had to be or the window can't be seen. */
+  end: (shown: bool) => void;
+  /** Another frame was asked for. `tool`: by what the tool did. */
+  ask: (tool: bool) => void;
+};
+
+/** What drew 3D in the frame that is being made, all of it together. */
+export type WorldCounts = { worlds: i64; objects: i64; draws: i64; triangles: i64; waiting: i64 };
+
+/** A key that went down: true keeps it from the app. */
+export type MeterKeys = (key: i32, repeat: bool, mods: i32) => bool;
+
+class Meter {
+  /** In milliseconds (tests have their own). */
+  clock: () => f64 = () => performance.now();
+  /** How long each `Part` ran, in milliseconds, since `clear`. */
+  readonly times: f64[] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+  readonly world: WorldCounts = { worlds: 0, objects: 0, draws: 0, triangles: 0, waiting: 0 };
+  #listener: MeterListener | null = null;
+  #keys: MeterKeys[] = [];
+  #part: i32 = 0;
+  #since: f64 = 0.0;
+  /** Between `begin` and `end`. */
+  #open: bool = false;
+  /** One was asked for that hasn't come. */
+  #asked: bool = false;
+  /** What runs now says that it is some part, but is the tool's. */
+  #held: bool = false;
+
+  /** Somebody listens. */
+  get on(): bool {
+    return this.#listener !== null;
+  }
+
+  /** `fn` hears of keys before the app does, the last one added first, until what this gives is called. */
+  onKey(fn: MeterKeys): () => void {
+    this.#keys.push(fn);
+    return () => {
+      this.#keys = this.#keys.filter((one) => one !== fn);
+    };
+  }
+
+  /** A key went down: true when it was a tool's. (A stage tells nobody of releases.) */
+  key(key: i32, repeat: bool, mods: i32): bool {
+    if (this.#keys.length === 0) {
+      return false;
+    }
+    return this.#keys.toReversed().some((fn) => fn(key, repeat, mods));
+  }
+
+  /** Measures for `listener` from now on; null: for nobody. There is one: a second takes the first one's place. */
+  listen(listener: MeterListener | null): void {
+    this.#listener = listener;
+    this.#part = Part.None;
+    this.#open = false;
+    this.#asked = false;
+    if (listener !== null) {
+      this.#since = this.clock();
+      this.clear();
+    }
+  }
+
+  clear(): void {
+    for (let i = 0; i < PARTS; i++) {
+      this.times[i] = 0.0;
+    }
+    const w = this.world;
+    w.worlds = 0;
+    w.objects = 0;
+    w.draws = 0;
+    w.triangles = 0;
+    w.waiting = 0;
+  }
+
+  /** `part` runs from now on. What ran until now, to `enter` again after it. */
+  enter(part: i32): i32 {
+    if (this.#listener === null || this.#held) {
+      return this.#part;
+    }
+    const [was, now] = [this.#part, this.clock()];
+    this.times[was] += now - this.#since;
+    this.#since = now;
+    this.#part = part;
+    return was;
+  }
+
+  /** `enter`, when it doesn't matter what ran until now, or to go back to that. */
+  to(part: i32): void {
+    const _ = this.enter(part);
+  }
+
+  /** Runs `fn` as the tool's own work, whatever parts it goes through: a stage of the tool's. */
+  own(fn: () => void): void {
+    const was = this.enter(Part.Tool);
+    const outer = this.#held;
+    this.#held = true;
+    try {
+      fn();
+    } finally {
+      this.#held = outer;
+    }
+    this.to(was);
+  }
+
+  /** A turn is over. When no frame comes of it what ran in it is no frame's. `due`: one will be asked for. */
+  rest(due: bool): void {
+    if (this.#listener !== null) {
+      this.to(Part.None);
+      if (!due && !this.#asked) {
+        this.clear();
+      }
+    }
+  }
+
+  begin(at: f64, interval: f64): void {
+    const l = this.#listener;
+    if (l !== null) {
+      this.#open = true;
+      this.#asked = false;
+      const was = this.enter(Part.Tool);
+      l.begin(at, interval);
+      this.to(was);
+    }
+  }
+
+  /** Again does nothing, until the next `begin`. */
+  end(shown: bool): void {
+    const l = this.#listener;
+    if (l !== null && this.#open) {
+      this.#open = false;
+      const was = this.enter(Part.Tool);
+      l.end(shown);
+      this.to(was);
+    }
+  }
+
+  /** A frame was asked for. */
+  ask(): void {
+    const l = this.#listener;
+    if (l !== null) {
+      this.#asked = true;
+      l.ask(this.#part === Part.Tool);
+    }
+  }
+
+  /** A world was drawn in this frame, as one renderer's `stats` say: they are added up. */
+  drew(objects: i64, draws: i64, triangles: i64, waiting: i64): void {
+    if (this.#listener !== null) {
+      const w = this.world;
+      w.worlds += 1;
+      w.objects += objects;
+      w.draws += draws;
+      w.triangles += triangles;
+      w.waiting += waiting;
+    }
+  }
+}
+
+export const meter: Meter = new Meter();

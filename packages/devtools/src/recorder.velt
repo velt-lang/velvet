@@ -1,0 +1,485 @@
+// devtools (internal): `Recorder`, which hears of each frame from core's `meter`, and works the figures out.
+
+import { meter, Part } from "velvet";
+import { gpuMemory, GpuTiming, gpuTiming, PassTime, takeGpuTimes, timeGpu } from "velvet-gpu";
+import { CpuFigures, FrameFigures, FrameTimes, noFigures, spreadOf } from "./figures";
+import { Passes } from "./passes";
+
+/** Frames kept: two seconds of the fastest screens there are. */
+const KEPT: i64 = 600;
+/** In milliseconds: how far back figures look, how often an overlay changes at most, when frames that ended are a rest. */
+export const WINDOW: f64 = 2000.0;
+export const CHANGE: f64 = 250.0;
+export const REST: f64 = 500.0;
+/** So long a frame that was asked for is waited for: a window that can't be seen gets none. */
+const GONE: f64 = 2000.0;
+/** The screen's interval as long as nobody told it, in milliseconds. */
+const USUAL: f64 = 1000.0 / 60.0;
+
+/** What the recorder asks: tests have their own. */
+export type Sources = {
+  timeGpu: (on: bool) => bool;
+  takeGpuTimes: () => PassTime[];
+  gpuTiming: () => GpuTiming;
+  gpuMemory: () => i64;
+  processMemory: () => i64;
+  /** Calls `fn` once, after so many milliseconds. */
+  later: (ms: f64, fn: () => void) => void;
+};
+
+export const REAL: Sources = {
+  timeGpu,
+  takeGpuTimes,
+  gpuTiming,
+  gpuMemory,
+  processMemory: () => process.memoryUsage().rss as i64,
+  later: (ms, fn) => {
+    const _ = setTimeout(fn, ms as i64);
+  },
+};
+
+/** So much of an interval is only the clock's: the frame came with the screen's. */
+const EVEN: f64 = 0.25;
+/**
+ * The GPU's times are taken of the first frame after a rest, and then of one in so many, in turns, so that what an app
+ * does in every fourth frame isn't always met, or never. Reading them back costs more than all else here.
+ */
+const GAPS: i64[] = [3, 5, 4];
+
+/** One frame. */
+class Sample {
+  /** When it was done, in milliseconds. */
+  done: f64 = 0.0;
+  /** Since the one before it; -1 after a rest. */
+  ms: f64 = -1.0;
+  missed: i64 = 0;
+  changed: bool = false;
+  cpu: f64 = 0.0;
+  readonly times: f64[] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+}
+
+/** Something that shows the figures, or writes them. Called as the tool's own work. */
+export type Display = {
+  /** In a frame that comes anyway, a few times a second at most. True: it changed what is shown. */
+  change: () => bool;
+  /** The frames ended. */
+  rest: () => void;
+};
+
+export class Recorder {
+  /** (Tests change them.) */
+  sources: Sources;
+  /** A ring: the same objects again and again, so that a frame takes no memory. */
+  #samples: Sample[] = [];
+  #count: i64 = 0;
+  #passes: Passes | null = null;
+  #users: i64 = 0;
+  #displays: Display[] = [];
+  #watchers: ((f: FrameTimes) => void)[] = [];
+  /** Milliseconds; 0: not known. */
+  #interval: f64 = 0.0;
+  /** Of the frame that is being made. */
+  #at: f64 = 0.0;
+  #follows: bool = false;
+  #own: bool = false;
+  #changed: bool = false;
+  /** Of the last one. */
+  #lastAt: f64 = 0.0;
+  #ended: f64 = -Infinity;
+  /** When the next one was asked for by the app, else -1; or only by an overlay. */
+  #asked: f64 = -1.0;
+  #askedOwn: bool = false;
+  #ownTurn: bool = false;
+  #running: bool = false;
+  #changedAt: f64 = -Infinity;
+  /** A frame without a change came since the last change. */
+  #clean: bool = false;
+  #waits: bool = false;
+  /** Of an interval, what the missed frames so far left over. */
+  #rest: f64 = 0.0;
+  /** The GPU's times are taken of this frame; frames until the next such one; which of `GAPS` is next. */
+  #timed: bool = false;
+  #gap: i64 = 0;
+  #turn: i64 = 0;
+  #world: { worlds: i64; objects: i64; draws: i64; triangles: i64; waiting: i64 } = {
+    worlds: 0,
+    objects: 0,
+    draws: 0,
+    triangles: 0,
+    waiting: 0,
+  };
+  readonly #told: FrameTimes = {
+    at: 0.0,
+    ms: null,
+    interval: null,
+    missed: 0,
+    cpu: 0.0,
+    app: 0.0,
+    layout: 0.0,
+    paint: 0.0,
+    world: 0.0,
+    handOver: 0.0,
+    other: 0.0,
+    wait: 0.0,
+    changed: false,
+  };
+
+  constructor(sources: Sources = REAL) {
+    this.sources = sources;
+  }
+
+  get on(): bool {
+    return this.#users > 0;
+  }
+
+  /** Frames follow each other. */
+  get running(): bool {
+    return this.#running;
+  }
+
+  /** Somebody wants the figures: the first one begins the measuring. */
+  hold(): void {
+    this.#users += 1;
+    if (this.#users > 1) {
+      return;
+    }
+    while (this.#samples.length < KEPT) {
+      this.#samples.push(new Sample());
+    }
+    this.#count = 0;
+    [this.#interval, this.#lastAt] = [0.0, 0.0];
+    [this.#asked, this.#ended, this.#changedAt] = [-1.0, -Infinity, -Infinity];
+    [this.#askedOwn, this.#ownTurn, this.#running] = [false, false, false];
+    [this.#clean, this.#changed, this.#own, this.#follows] = [false, false, false, false];
+    this.#world.worlds = 0;
+    const timed = this.sources.timeGpu(true);
+    this.#timed = timed;
+    this.#gap = 0;
+    this.#turn = 0;
+    this.#rest = 0.0;
+    this.#passes = timed ? new Passes(this.sources.gpuTiming()) : null;
+    meter.listen({
+      begin: (at, interval) => {
+        this.#begin(at, interval);
+      },
+      end: (shown) => {
+        this.#end(shown);
+      },
+      ask: (tool) => {
+        this.#ask(tool);
+      },
+    });
+  }
+
+  /** And no longer: the last one ends it. */
+  release(): void {
+    this.#users -= 1;
+    if (this.#users === 0) {
+      // (What `listen` was given refers to this one: it has to be let go.)
+      meter.listen(null);
+      if (this.#passes !== null) {
+        const _ = this.sources.timeGpu(false);
+        this.#passes = null;
+      }
+      this.#samples = [];
+      this.#count = 0;
+    }
+  }
+
+  add(d: Display): void {
+    this.#displays.push(d);
+  }
+
+  remove(d: Display): void {
+    this.#displays = this.#displays.filter((one) => one !== d);
+  }
+
+  /** `fn` hears of each frame, until what this gives is called. */
+  watch(fn: (f: FrameTimes) => void): () => void {
+    this.hold();
+    this.#watchers.push(fn);
+    let on = true;
+    return () => {
+      if (on) {
+        on = false;
+        this.#watchers = this.#watchers.filter((one) => one !== fn);
+        this.release();
+      }
+    };
+  }
+
+  /** The frame that is being made, or the next one, has something of the overlay in it that changed. */
+  touch(): void {
+    this.#changed = true;
+  }
+
+  /** Runs `fn`, whose submits are the tool's own. */
+  own(fn: () => void): void {
+    const passes = this.#passes;
+    if (passes === null) {
+      meter.own(fn);
+      return;
+    }
+    const before = this.sources.gpuTiming();
+    meter.own(fn);
+    passes.skip(before, this.sources.gpuTiming());
+  }
+
+  #ask(tool: bool): void {
+    if (tool) {
+      this.#askedOwn = true;
+      this.#ownTurn = true;
+    } else if (this.#ownTurn) {
+      // The same turn's end says it once more.
+      this.#ownTurn = false;
+    } else if (this.#asked < 0.0) {
+      this.#asked = meter.clock();
+    }
+  }
+
+  #take(): void {
+    this.#passes?.take(this.sources.takeGpuTimes(), this.sources.gpuTiming(), meter.clock());
+  }
+
+  /** Says whether this frame's passes are timed. */
+  #time(): void {
+    if (this.#passes === null) {
+      return;
+    }
+    const timed = !this.#follows || this.#gap <= 0;
+    if (timed) {
+      this.#gap = GAPS[this.#turn];
+      this.#turn = (this.#turn + 1) % GAPS.length;
+    }
+    this.#gap -= 1;
+    if (timed !== this.#timed) {
+      this.#timed = timed;
+      const _ = this.sources.timeGpu(timed);
+    }
+  }
+
+  #begin(at: f64, interval: f64): void {
+    if (interval > 0.0) {
+      this.#interval = interval * 1000.0;
+    }
+    const usual = this.#interval > 0.0 ? this.#interval : USUAL;
+    this.#at = at;
+    this.#own = this.#askedOwn && this.#asked < 0.0;
+    this.#follows = this.#asked >= 0.0 && this.#asked - this.#ended <= usual;
+    this.#take();
+    this.#time();
+    const now = meter.clock();
+    if (!this.#own && this.#clean && now - this.#changedAt >= CHANGE) {
+      this.#change(now);
+    }
+    // (After it: what a change asks for is this frame.)
+    [this.#asked, this.#askedOwn, this.#ownTurn] = [-1.0, false, false];
+  }
+
+  #change(now: f64): void {
+    for (const d of this.#displays) {
+      if (d.change()) {
+        this.#changed = true;
+      }
+    }
+    this.#changedAt = now;
+  }
+
+  #end(shown: bool): void {
+    if (!shown) {
+      meter.clear();
+      // (What had to be redrawn still has.)
+      this.#follows = false;
+      return;
+    }
+    const now = meter.clock();
+    this.#passes?.shown(this.sources.gpuTiming(), this.#timed);
+    if (!this.#own) {
+      this.#sample(now);
+    }
+    this.#clean = !this.#changed;
+    [this.#changed, this.#own] = [false, false];
+    [this.#lastAt, this.#ended] = [this.#at, now];
+    meter.clear();
+    if (!this.#waits) {
+      this.#wait();
+    }
+  }
+
+  #sample(now: f64): void {
+    const s = this.#samples[this.#count % KEPT];
+    this.#count += 1;
+    const t = meter.times;
+    for (let i: i64 = 0; i < s.times.length; i++) {
+      s.times[i] = t[i];
+    }
+    s.cpu =
+      t[Part.App] +
+      t[Part.Layout] +
+      t[Part.Paint] +
+      t[Part.World] +
+      t[Part.HandOver] +
+      t[Part.Other];
+    s.done = now;
+    s.changed = this.#changed;
+    s.ms = this.#follows ? Math.max((this.#at - this.#lastAt) * 1000.0, 0.0) : -1.0;
+    s.missed = s.ms >= 0.0 && this.#interval > 0.0 ? this.#missed(s.ms / this.#interval - 1.0) : 0;
+    this.#running = this.#follows;
+    const [w, m] = [this.#world, meter.world];
+    [w.worlds, w.objects, w.draws] = [m.worlds, m.objects, m.draws];
+    [w.triangles, w.waiting] = [m.triangles, m.waiting];
+    if (this.#watchers.length > 0) {
+      this.#tell(s);
+    }
+  }
+
+  /** `late`: so many intervals more than one. Frames that come between two of the screen's leave a rest for the next. */
+  #missed(late: f64): i64 {
+    const whole = Math.round(late);
+    if (Math.abs(late - whole) < EVEN) {
+      this.#rest = 0.0;
+      return Math.max(whole, 0.0) as i64;
+    }
+    const all = late + this.#rest;
+    const missed = Math.max(Math.round(all), 0.0);
+    this.#rest = Math.min(all - missed, 0.5);
+    return missed as i64;
+  }
+
+  #tell(s: Sample): void {
+    const f = this.#told;
+    f.at = this.#at;
+    f.ms = s.ms < 0.0 ? null : s.ms;
+    f.interval = this.#interval > 0.0 ? this.#interval : null;
+    f.missed = s.missed;
+    f.cpu = s.cpu;
+    f.app = s.times[Part.App];
+    f.layout = s.times[Part.Layout];
+    f.paint = s.times[Part.Paint];
+    f.world = s.times[Part.World];
+    f.handOver = s.times[Part.HandOver];
+    f.other = s.times[Part.Other];
+    f.wait = s.times[Part.Wait];
+    f.changed = s.changed;
+    for (const fn of this.#watchers) {
+      fn(f);
+    }
+  }
+
+  /** Looks after a while whether the frames ended. Not asked anew by each frame: that would cost each one a timer. */
+  #wait(): void {
+    this.#waits = true;
+    this.sources.later(REST, () => {
+      this.#look();
+    });
+  }
+
+  #look(): void {
+    this.#waits = false;
+    if (this.#users === 0) {
+      return;
+    }
+    const now = meter.clock();
+    const comes = this.#asked >= 0.0 && now - this.#asked < GONE;
+    if (comes || now - this.#ended < REST) {
+      this.#wait();
+      return;
+    }
+    const was = meter.enter(Part.Tool);
+    // While they are still those of the last frames.
+    this.#take();
+    this.#running = false;
+    for (const d of this.#displays) {
+      d.rest();
+    }
+    meter.to(was);
+  }
+
+  /** Those of the last `n` frames that followed another, the newest last; -1 where one began anew. */
+  graph(n: i64): f64[] {
+    const all: f64[] = [];
+    const most = n < KEPT ? n : KEPT;
+    const have = this.#count < most ? this.#count : most;
+    for (let i = this.#count - have; i < this.#count; i++) {
+      all.push(this.#samples[i % KEPT].ms);
+    }
+    return all;
+  }
+
+  /** Of the frames that were done since `from`, in milliseconds: of two seconds up to the last one without it. */
+  figures(from: f64 = this.#ended - WINDOW): FrameFigures {
+    const all = noFigures();
+    if (this.#users === 0) {
+      return all;
+    }
+    const [between, clean, changed]: [f64[], f64[], f64[]] = [[], [], []];
+    const sums: f64[] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+    let [span, tool] = [0.0, 0.0];
+    for (let i = this.#count - 1; i >= 0 && i >= this.#count - KEPT; i--) {
+      const s = this.#samples[i % KEPT];
+      if (s.done < from) {
+        break;
+      }
+      all.frames += 1;
+      all.missed += s.missed;
+      tool += s.times[Part.Tool];
+      if (s.ms >= 0.0) {
+        between.push(s.ms);
+        span += s.ms;
+      }
+      if (s.changed) {
+        changed.push(s.cpu);
+      } else {
+        clean.push(s.cpu);
+        for (let k: i64 = 0; k < sums.length; k++) {
+          sums[k] += s.times[k];
+        }
+      }
+    }
+    all.state = this.#running ? "running" : "idle";
+    if (this.#running && span > 0.0) {
+      all.fps = (between.length as f64) * 1000.0 / span;
+    }
+    all.hz = this.#interval > 0.0 ? 1000.0 / this.#interval : null;
+    all.frame = spreadOf(between);
+    all.cpu = cpuOf(clean, sums);
+    all.gpu = this.#passes?.figures(from) ?? null;
+    const w = this.#world;
+    if (w.worlds > 0) {
+      [all.objects, all.draws, all.triangles] = [w.objects, w.draws, w.triangles];
+      all.waiting = w.waiting;
+    }
+    const [gpu, whole] = [this.sources.gpuMemory(), this.sources.processMemory()];
+    all.memory = { gpu: gpu > 0 ? gpu : null, process: whole > 0 ? whole : null };
+    all.own = {
+      ms: all.frames > 0 ? tool / (all.frames as f64) : 0.0,
+      frames: changed.length as i64,
+      changed: spreadOf(changed)?.median ?? null,
+    };
+    return all;
+  }
+}
+
+/** `sums`: by `Part`, of the frames in `whole`. */
+function cpuOf(whole: f64[], sums: f64[]): CpuFigures | null {
+  const spread = spreadOf(whole);
+  if (spread === null) {
+    return null;
+  }
+  const mean = (part: i32): f64 => sums[part] / (whole.length as f64);
+  return {
+    median: spread.median,
+    p95: spread.p95,
+    worst: spread.worst,
+    app: mean(Part.App),
+    layout: mean(Part.Layout),
+    paint: mean(Part.Paint),
+    world: mean(Part.World),
+    handOver: mean(Part.HandOver),
+    other: mean(Part.Other),
+    wait: mean(Part.Wait),
+  };
+}
+
+/** The program's. */
+export const recorder: Recorder = new Recorder();

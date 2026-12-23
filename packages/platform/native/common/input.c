@@ -32,9 +32,10 @@ static void buttons_up(vui_window *w) {
   for (int32_t i = 0; i < VUI_BUTTONS; i++) if (w->buttons[i]) button_up(w, i);
 }
 
+int vui_has_input(const vui_window *w) { return !w->covered && !w->away && !menus; }
 void vui_keyboard(vui_window *w) {
-  if (w->covered || w->away || menus) vui_touch_cancel(w);
-  int has = w->key && !w->covered && !w->away && !menus;
+  if (!vui_has_input(w)) vui_touch_cancel(w);
+  int has = w->key && vui_has_input(w);
   if (has == w->focused) return;
   w->focused = has;
   if (has) {

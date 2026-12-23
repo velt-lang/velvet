@@ -654,7 +654,7 @@ static void close_window(vui_window *w) {
   hide(w);
   vui_wayland_text_closed(w);
   vui_wayland_touch_closed(w);
-  vui_bar_left(w);
+  vui_bar_closed(w);
   if (over == w) over = NULL;
   if (typing == w) typing = NULL;
   if (l->frame) wl_callback_destroy(l->frame);
