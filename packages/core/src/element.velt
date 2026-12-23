@@ -2,8 +2,9 @@
 // refers to another element by reference, so dropping one never leaves a cycle behind.
 
 import { NONE, Tree } from "veltui-layout";
-import { font, Font, minWidth, shape, TextLayout } from "veltui-text";
+import { layoutSpans, minWidth, Span, TextLayout } from "veltui-text";
 import { BLACK, Color } from "veltui-scene";
+import { Letters, Run, sameLetters, sameRuns } from "./letters";
 import { awayOf, layoutOf, NO_STYLE, PLAIN, Style } from "./style";
 import { Fn } from "./event";
 import { AttrValue } from "./jsx-runtime";
@@ -21,6 +22,9 @@ export const HOVER: i64 = 1;
 export const KEY: i64 = 2;
 const HANDLERS: i64 = 3;
 
+const NO_STYLES: Style[] = [];
+const NO_COLORS: Color[] = [];
+
 export class Elements {
   readonly tree: Tree = new Tree();
   readonly style: Style[] = [];
@@ -34,7 +38,12 @@ export class Elements {
   /** How many elements were in this place of the table before. */
   #generation: i32[] = [];
   #text: string[] = [];
+  /** The text's parts, when some of it looks different. */
+  #runs: (Run[] | null)[] = [];
   #shaped: (TextLayout | null)[] = [];
+  /** `#shaped` is the same at every width from the one to the other. */
+  #least: f64[] = [];
+  #most: f64[] = [];
   #handlers: (Fn | null)[] = [];
   /** Something changed since the last frame. */
   dirty: bool = true;
@@ -57,7 +66,10 @@ export class Elements {
       this.label.push("");
       this.focusable.push(false);
       this.#text.push("");
+      this.#runs.push(null);
       this.#shaped.push(null);
+      this.#least.push(0.0);
+      this.#most.push(0.0);
       for (let i: i64 = 0; i < HANDLERS; i++) {
         this.#handlers.push(null);
       }
@@ -98,6 +110,7 @@ export class Elements {
       this.label[n] = "";
       this.focusable[n] = false;
       this.#text[n] = "";
+      this.#runs[n] = null;
       this.#shaped[n] = null;
       for (let i: i64 = 0; i < HANDLERS; i++) {
         this.#handlers[(n as i64) * HANDLERS + i] = null;
@@ -166,17 +179,13 @@ export class Elements {
     const old = this.style[id];
     this.style[id] = style;
     this.tree.setStyle(id, this.away[id] ? awayOf(style) : layoutOf(style));
-    if (
-      old.fontSize !== style.fontSize ||
-      old.fontWeight !== style.fontWeight ||
-      old.fontFamily !== style.fontFamily
-    ) {
+    if (!sameLetters(old, style)) {
       this.#reshape(id);
     }
     this.#touch();
   }
 
-  /** The text in `id` is in another font now. */
+  /** The text in `id` has other letters or lines now. */
   #reshape(id: i32): void {
     if (this.isText[id]) {
       this.#shaped[id] = null;
@@ -211,45 +220,69 @@ export class Elements {
     return this.#text[id];
   }
 
-  setText(id: i32, text: string): void {
-    if (this.#text[id] === text) {
+  /** `runs`: the parts of `text`, when some of it looks different. */
+  setText(id: i32, text: string, runs: Run[] | null = null): void {
+    const old = this.#runs[id];
+    const same = this.#text[id] === text;
+    if (same && sameRuns(old, runs)) {
       return;
     }
     this.#text[id] = text;
-    this.#shaped[id] = null;
-    this.tree.touch(id);
+    this.#runs[id] = runs;
+    if (!same || !sameRuns(old, runs, sameLetters)) {
+      this.#shaped[id] = null;
+      this.tree.touch(id);
+    }
     this.#touch();
   }
 
   /** A text's glyphs in lines at most `width` wide. */
   shaped(id: i32, width: f64): TextLayout {
     const have = this.#shaped[id];
-    // One line that fits is the same at every width it fits.
-    if (have !== null && (have.lines === 1 ? have.width <= width : have.width === width)) {
+    if (have !== null && width >= this.#least[id] && width <= this.#most[id]) {
       return have;
     }
-    const t = shape(this.#text[id], this.#font(id), width);
+    const look = this.#letters(id);
+    const t = layoutSpans(this.#spans(id), look.options(width, this.#lines(id)), false);
+    // Lines break in the same places at every width from the widest one's to this one. But where they lie
+    // in it differs, unless they start at its left edge.
+    const align = look.align ?? "start";
+    const left = align === "left" || (align === "start" && !t.rows.some((r) => r.rtl));
     this.#shaped[id] = t;
+    this.#least[id] = left ? Math.min(t.width, width) : width;
+    this.#most[id] = width;
     return t;
   }
 
   /** The least width `id`'s text can have with no word broken. */
   narrowest(id: i32): f64 {
-    return Math.ceil(minWidth([{ text: this.#text[id], font: this.#font(id) }]));
+    return Math.ceil(
+      minWidth(this.#spans(id), this.#letters(id).options(Infinity, this.#lines(id))),
+    );
   }
 
-  /** The font `id`'s text is in: each part from the nearest element that says. */
-  #font(id: i32): Font {
-    let size: f64 | null = null;
-    let weight: i32 | null = null;
-    let family: string | null = null;
-    for (let n = id; n !== NONE; n = this.tree.parent[n]) {
-      const s = this.style[n];
-      size = size ?? s.fontSize ?? null;
-      weight = weight ?? s.fontWeight ?? null;
-      family = family ?? s.fontFamily ?? null;
+  /** The most lines it may have; 0: any number. */
+  #lines(id: i32): i32 {
+    return this.style[id].maxLines ?? 0;
+  }
+
+  /** How `id`'s text looks, or the part of it in `styles`: from the nearest element that says. */
+  #letters(id: i32, styles: Style[] = NO_STYLES): Letters {
+    const l = new Letters();
+    for (const s of styles) {
+      l.add(s);
     }
-    return font({ size: size ?? 14.0, weight: weight ?? 400, family: family ?? "" });
+    for (let n = id; n !== NONE; n = this.tree.parent[n]) {
+      l.add(this.style[n]);
+    }
+    return l;
+  }
+
+  #spans(id: i32): Span[] {
+    const runs = this.#runs[id];
+    return runs === null
+      ? [this.#letters(id).span(this.#text[id])]
+      : runs.map((r) => this.#letters(id, r.styles).span(r.text));
   }
 
   /** The colour of `id`'s text, from the nearest element that says. */
@@ -261,6 +294,16 @@ export class Elements {
       }
     }
     return BLACK;
+  }
+
+  /** The colour of each part of `id`'s text; none when it is all in `color(id)`. */
+  colors(id: i32): Color[] {
+    const runs = this.#runs[id];
+    if (runs === null) {
+      return NO_COLORS;
+    }
+    const all = this.color(id);
+    return runs.map((r) => r.styles.find((s) => s.color !== undefined)?.color ?? all);
   }
 
   /** `view[text(Count: 1) view[text(Add)]]`: the tree as text, for tests. */
