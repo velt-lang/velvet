@@ -1,0 +1,911 @@
+// scene3d (internal): `World`, the objects.
+
+import { f32x4 } from "velt/simd";
+import { Batches } from "./batches";
+import { Box3 } from "./bounds";
+import { lastChange } from "./changes";
+import { Color } from "./color";
+import { Fog } from "./fog";
+import { Geometry } from "./geometry";
+import { Light, SUN } from "./light";
+import { Mat4 } from "./mat4";
+import { Look, Material, MATERIAL } from "./material";
+import { Memory } from "./memory";
+import { Quat } from "./quat";
+import { Shared } from "./shared";
+import { Sky } from "./sky";
+import { ONE, UP, Vec3, Vec4, ZERO } from "./vec3";
+
+/** Numbers an object takes in the GPU's memory (shader.velt `Object`): three rows of its matrix, then more. */
+export const OBJECT: i64 = 16;
+/** Numbers a light takes there (`Light`). */
+export const LIGHT: i64 = 16;
+/** Objects are sent to the GPU by blocks of this many. */
+export const BLOCK: i64 = 16;
+/** Shadows are numbered from 1, a sun's, to below this. */
+export const SHADOWS: i64 = 18;
+/** The most objects a world can hold: more don't fit into one buffer of a GPU (memory.velt `MOST`). */
+const OBJECTS: i64 = 1 << 21;
+let mostObjects: i64 = OBJECTS;
+
+/** Has worlds hold no more than `n` objects (tests); null: what they can. */
+export function limitObjectsForTest(n: i64 | null): void {
+  mostObjects = n ?? OBJECTS;
+}
+
+/** Where a place, a turn and a size are kept. */
+const PLACE: i64 = 12;
+
+/** What an object is (bits of `#state`). */
+const Is = {
+  Visible: 1 as i32,
+  /** Visible, and so is all above it. */
+  Shown: 2 as i32,
+  /** To be worked out again. */
+  Moved: 4 as i32,
+  /** Its matrix turns left into right. */
+  Mirrored: 8 as i32,
+  /** It has a light. */
+  Lit: 16 as i32,
+  /** It throws a shadow, if its material isn't seen through. */
+  Casts: 32 as i32,
+};
+
+/**
+ * An object of a world. It is a number and a stamp no other object ever has, so once the object is removed,
+ * or in another world, using it throws instead of reaching something else.
+ */
+export struct Object3D {
+  readonly index: i32;
+  readonly stamp: i64;
+}
+
+let stamps: i64 = 0;
+
+export type ObjectOptions = {
+  /** What it is drawn with; without one it only holds others. */
+  geometry?: Geometry;
+  /** Without one: white, neither rough nor smooth. */
+  material?: Material;
+  light?: Light;
+  position?: Vec3;
+  rotation?: Quat;
+  scale?: Vec3;
+  /** Turns its -z to this place in the world, also when it has a `parent`; instead of `rotation`. */
+  lookAt?: Vec3;
+  /** It moves, turns, grows and hides with this one. */
+  parent?: Object3D;
+  visible?: bool;
+  /** Whether it throws a shadow in lights with `shadows` (true without it). What is seen through never does. */
+  castsShadow?: bool;
+};
+
+/**
+ * Objects in tables of numbers. Their places are relative to their parents'; what that means in the world is
+ * worked out once a frame, for what moved.
+ */
+export class World {
+  /** The light from all around, seen behind everything if there is no `background`. */
+  sky: Sky | null = null;
+  /** The air between the camera and things; null: none. */
+  fog: Fog | null = null;
+  /** Behind everything, as it is, whatever the light. Without it and without a sky: nothing, not even black. */
+  background: Color | null = null;
+  /** Each object's numbers for the GPU (this package only, so all without a comment of their own). */
+  readonly objects: f32[] = [];
+  /** The spheres around what is drawn, by part; a radius of -Infinity: nothing is. */
+  readonly sphereX: f32[] = [];
+  readonly sphereY: f32[] = [];
+  readonly sphereZ: f32[] = [];
+  readonly sphereR: f32[] = [];
+  /** `sphereR` of what throws shadows, -Infinity for the rest. */
+  readonly castR: f32[] = [];
+  /** The `version` that the object's last change brought. */
+  readonly changedAt: i64[] = [];
+  /** Each object's batch, or -1. */
+  readonly batch: i32[] = [];
+  readonly batches: Batches = new Batches();
+  readonly geometries: Shared<Geometry> = new Shared<Geometry>();
+  readonly materials: Shared<Material> = new Shared<Material>();
+  readonly materialData: f32[] = [];
+  readonly lightData: f32[] = [];
+  /** Another number after every change of what is drawn, of the materials, of the lights. */
+  version: i64 = 0;
+  materialVersion: i64 = 0;
+  lightVersion: i64 = 0;
+  /** The blocks of `objects` that changed since the renderer took them: 1. */
+  readonly dirty: u8[] = [];
+  anyDirty: bool = false;
+  /** Its tables on the GPU, once it was drawn. */
+  memory: Memory | null = null;
+
+  #place: f32[] = [];
+  #state: i32[] = [];
+  #stamp: i64[] = [];
+  #parent: i32[] = [];
+  #first: i32[] = [];
+  #next: i32[] = [];
+  #previous: i32[] = [];
+  #geometry: i32[] = [];
+  #material: i32[] = [];
+  #light: (Light | null)[] = [];
+  #free: i32[] = [];
+  #count: i64 = 0;
+
+  #moved: i32[] = [];
+  /** Twice the number of the last update that looked above an object, one more if it found something moved. */
+  #known: i64[] = [];
+  #updates: i64 = 0;
+  #worked: i64 = 0;
+  #climbed: i64 = 0;
+
+  /** Objects that have a light, in the order they got it; -1 where one was, until the next update. */
+  #lit: i32[] = [];
+  /** Where an object is in there, or -1. */
+  #litAt: i32[] = [];
+  #litGone: bool = false;
+  #lightsMoved: bool = false;
+  /** The spheres around the geometries, four numbers each. */
+  #spheres: f32[] = [];
+  #versions: i64[] = [];
+  #looks: i64[] = [];
+  #seenChange: i64 = -1;
+
+  add(options: ObjectOptions = {}): Object3D {
+    const parent = options.parent === undefined ? -1 : this.#slot(options.parent);
+    const s = this.#room();
+    stamps += 1;
+    this.#stamp[s] = stamps;
+    this.#state[s] =
+      (options.visible ?? true ? Is.Visible : 0) | (options.castsShadow ?? true ? Is.Casts : 0);
+    this.#count += 1;
+    this.#link(s, parent);
+    const object: Object3D = { index: s, stamp: stamps };
+    const position = options.position ?? ZERO;
+    this.#put(s, position);
+    const target = options.lookAt;
+    const aim = target === undefined ? Quat.none : this.#aim(parent, position, target, UP);
+    this.#turn(s, options.rotation ?? aim);
+    this.#size(s, options.scale ?? ONE);
+    this.#wear(s, options.geometry ?? null, options.material ?? null);
+    this.#shineFrom(s, options.light ?? null);
+    return object;
+  }
+
+  /** Takes `object` and all below it out of the world. */
+  remove(object: Object3D): void {
+    const top = this.#slot(object);
+    this.#unlink(top);
+    let s = top;
+    for (;;) {
+      // First what is below: an object goes once nothing hangs from it.
+      while (this.#first[s] >= 0) {
+        s = this.#first[s];
+      }
+      const [next, parent] = [this.#next[s], this.#parent[s]];
+      this.#free.push(s);
+      this.#clear(s);
+      if (s === top) {
+        break;
+      }
+      if (next >= 0) {
+        s = next;
+      } else {
+        this.#first[parent] = -1;
+        s = parent;
+      }
+    }
+    this.version += 1;
+  }
+
+  /** Whether `object` is in this world still. */
+  has(object: Object3D): bool {
+    const i = object.index as i64;
+    // The stamp of a free place is 0.
+    return i >= 0 &&
+      i < (this.#stamp.length as i64) &&
+      this.#stamp[i] === object.stamp &&
+      object.stamp !== 0;
+  }
+
+  /** How many objects there are. */
+  get count(): i64 {
+    return this.#count;
+  }
+
+  position(object: Object3D): Vec3 {
+    return this.#three(this.#slot(object), 0);
+  }
+
+  setPosition(object: Object3D, to: Vec3): void {
+    const s = this.#slot(object);
+    this.#put(s, to);
+    this.#move(s);
+  }
+
+  rotation(object: Object3D): Quat {
+    const [k, p] = [(this.#slot(object) as i64) * PLACE + 4, this.#place];
+    return { x: p[k] as f64, y: p[k + 1] as f64, z: p[k + 2] as f64, w: p[k + 3] as f64 };
+  }
+
+  setRotation(object: Object3D, to: Quat): void {
+    const s = this.#slot(object);
+    this.#turn(s, to);
+    this.#move(s);
+  }
+
+  scale(object: Object3D): Vec3 {
+    return this.#three(this.#slot(object), 8);
+  }
+
+  setScale(object: Object3D, to: Vec3): void {
+    const s = this.#slot(object);
+    this.#size(s, to);
+    this.#move(s);
+  }
+
+  /** Place and turn in one: what a physics engine gives. */
+  setPlace(object: Object3D, position: Vec3, rotation: Quat): void {
+    const s = this.#slot(object);
+    this.#put(s, position);
+    this.#turn(s, rotation);
+    this.#move(s);
+  }
+
+  /** Turns its -z to `target`, a place in the world whatever it hangs on; `up` goes as nearly up as can be. */
+  lookAt(object: Object3D, target: Vec3, up: Vec3 = UP): void {
+    const s = this.#slot(object);
+    this.#turn(s, this.#aim(this.#parent[s], this.#three(s, 0), target, up));
+    this.#move(s);
+  }
+
+  /** Where it is in the world, whatever it hangs on. */
+  worldPosition(object: Object3D): Vec3 {
+    return this.matrix(object).w.xyz();
+  }
+
+  /** How it is turned in the world. */
+  worldRotation(object: Object3D): Quat {
+    return this.matrix(object).decompose().rotation;
+  }
+
+  /** Its own switch: it can still be hidden by one above it. */
+  visible(object: Object3D): bool {
+    return (this.#state[this.#slot(object)] & Is.Visible) !== 0;
+  }
+
+  setVisible(object: Object3D, to: bool): void {
+    const s = this.#slot(object);
+    const is = (this.#state[s] & Is.Visible) !== 0;
+    if (is !== to) {
+      this.#state[s] = this.#state[s] ^ Is.Visible;
+      this.#move(s);
+    }
+  }
+
+  castsShadow(object: Object3D): bool {
+    return (this.#state[this.#slot(object)] & Is.Casts) !== 0;
+  }
+
+  setCastsShadow(object: Object3D, to: bool): void {
+    const s = this.#slot(object);
+    const state = this.#state[s];
+    this.#state[s] = to ? state | Is.Casts : state & ~Is.Casts;
+    this.#move(s);
+  }
+
+  parent(object: Object3D): Object3D | null {
+    return this.#object(this.#parent[this.#slot(object)]);
+  }
+
+  /**
+   * Hangs `object` on `to` (null: on nothing), with the same place relative to it as it had before. With
+   * `keep` it stays where it is in the world, as nearly as a place, a turn and a size can say: a turned
+   * thing on one that is stretched along one side can't. Throws when `to` has no size.
+   */
+  setParent(object: Object3D, to: Object3D | null, options: { keep?: bool } = {}): void {
+    const [s, parent] = [this.#slot(object), to === null ? -1 : this.#slot(to)];
+    for (let above = parent; above >= 0; above = this.#parent[above]) {
+      if (above === s) {
+        throw new Error("scene3d: an object can't hang on itself or on one below it");
+      }
+    }
+    if (options.keep ?? false) {
+      const back = this.#whole(parent).inverse();
+      if (back === null) {
+        throw new Error("scene3d: nothing can keep its place on an object without a size");
+      }
+      const own = (back * this.#whole(s)).decompose();
+      this.#put(s, own.position);
+      this.#turn(s, own.rotation);
+      this.#size(s, own.scale);
+    }
+    this.#unlink(s);
+    this.#link(s, parent);
+    this.#move(s);
+  }
+
+  /** Those right below it, the last one added first. */
+  children(object: Object3D): Object3D[] {
+    const out: Object3D[] = [];
+    for (let s = this.#first[this.#slot(object)]; s >= 0; s = this.#next[s]) {
+      out.push({ index: s, stamp: this.#stamp[s] });
+    }
+    return out;
+  }
+
+  geometry(object: Object3D): Geometry | null {
+    const g = this.#geometry[this.#slot(object)];
+    return g < 0 ? null : this.geometries.items[g];
+  }
+
+  setGeometry(object: Object3D, to: Geometry | null): void {
+    this.#wear(this.#slot(object), to, this.material(object));
+  }
+
+  /** What it was given; null for one that was given none, though it is drawn with something. */
+  material(object: Object3D): Material | null {
+    const m = this.#material[this.#slot(object)];
+    const material = m < 0 ? null : this.materials.items[m];
+    return material === plain() ? null : material;
+  }
+
+  /** An object without a geometry keeps it for when it gets one. */
+  setMaterial(object: Object3D, to: Material | null): void {
+    this.#wear(this.#slot(object), this.geometry(object), to);
+  }
+
+  light(object: Object3D): Light | null {
+    return this.#light[this.#slot(object)];
+  }
+
+  /** Gives it another light, or takes it away. */
+  setLight(object: Object3D, to: Light | null): void {
+    this.#shineFrom(this.#slot(object), to);
+  }
+
+  /** Where it is in the world. */
+  matrix(object: Object3D): Mat4 {
+    const s = this.#slot(object) as i64;
+    this.update();
+    const [m, k] = [this.objects, s * OBJECT];
+    const column = (i: i64, w: f64): Vec4 => {
+      return { x: m[k + i] as f64, y: m[k + 4 + i] as f64, z: m[k + 8 + i] as f64, w };
+    };
+    return { x: column(0, 0.0), y: column(1, 0.0), z: column(2, 0.0), w: column(3, 1.0) };
+  }
+
+  /** The box in the world around what is drawn for it (not for those below it): empty for nothing. */
+  box(object: Object3D): Box3 {
+    const g = this.geometry(object);
+    return g === null ? Box3.empty : g.boundingBox.transformed(this.matrix(object));
+  }
+
+  /** Whether one of its lights has shadows, whatever hides it (this package only). */
+  get hasShadows(): bool {
+    return this.#light.some((l) => l !== null && l.shadows);
+  }
+
+  /** The length of the list of lights: after an `update`, as many as there are (tests). */
+  get lamps(): i64 {
+    return this.#lit.length as i64;
+  }
+
+  /** How many objects the last `update` worked out: those that moved, and all below them. */
+  get worked(): i64 {
+    return this.#worked;
+  }
+
+  /** How many steps up the last `update` took to find what moved above others (tests). */
+  get climbed(): i64 {
+    return this.#climbed;
+  }
+
+  /** Works out where everything is that moved. The renderer does it; again costs nothing. */
+  update(): void {
+    this.#look();
+    const moved = this.#moved;
+    this.#worked = 0;
+    this.#climbed = 0;
+    if (moved.length > 0) {
+      this.#updates += 1;
+      for (const s of moved) {
+        // Not twice, and not before what is above it.
+        if ((this.#state[s] & Is.Moved) !== 0 && !this.#movedAbove(s)) {
+          this.#workTree(s);
+        }
+      }
+      moved.length = 0;
+      this.version += 1;
+    }
+    if (this.#lightsMoved) {
+      this.#lightsMoved = false;
+      this.#shine();
+    }
+  }
+
+  /** Frees its memory on the GPU, as the last use of it does; drawn again, it gets new. */
+  [Symbol.dispose](): void {
+    const memory = this.memory;
+    this.memory = null;
+    memory?.dispose();
+  }
+
+  /** The slot of `object`; throws when it isn't here. */
+  #slot(object: Object3D): i32 {
+    if (!this.has(object)) {
+      throw new Error("scene3d: this object is not in this world: it was removed, or is another's");
+    }
+    return object.index;
+  }
+
+  #object(s: i32): Object3D | null {
+    return s < 0 ? null : { index: s, stamp: this.#stamp[s] };
+  }
+
+  /** A free slot, in new tables' ends when there is none. */
+  #room(): i32 {
+    const have = this.#free.pop();
+    if (have !== undefined) {
+      return have;
+    }
+    const s = this.#stamp.length as i32;
+    if ((s as i64) >= mostObjects) {
+      throw new RangeError(`scene3d: a world can't hold more than ${mostObjects} objects`);
+    }
+    for (let i: i64 = 0; i < OBJECT; i++) {
+      this.objects.push(0.0);
+    }
+    for (let i: i64 = 0; i < PLACE; i++) {
+      this.#place.push(0.0);
+    }
+    this.sphereX.push(0.0);
+    this.sphereY.push(0.0);
+    this.sphereZ.push(0.0);
+    this.sphereR.push(-Infinity as f32);
+    this.castR.push(-Infinity as f32);
+    this.changedAt.push(0);
+    this.batch.push(-1);
+    this.#state.push(0);
+    this.#stamp.push(0);
+    this.#parent.push(-1);
+    this.#first.push(-1);
+    this.#next.push(-1);
+    this.#previous.push(-1);
+    this.#geometry.push(-1);
+    this.#material.push(-1);
+    this.#light.push(null);
+    this.#litAt.push(-1);
+    this.#known.push(0);
+    if ((s as i64) % BLOCK === 0) {
+      this.dirty.push(0);
+    }
+    return s;
+  }
+
+  /** Makes a slot as `#room` found it. */
+  #clear(s: i32): void {
+    this.#stamp[s] = 0;
+    this.#state[s] = 0;
+    this.#first[s] = -1;
+    this.#undress(s);
+    this.#shineFrom(s, null);
+    this.#count -= 1;
+  }
+
+  #link(s: i32, parent: i32): void {
+    const next = parent < 0 ? -1 : this.#first[parent];
+    this.#parent[s] = parent;
+    this.#previous[s] = -1;
+    this.#next[s] = next;
+    if (parent >= 0) {
+      this.#first[parent] = s;
+    }
+    if (next >= 0) {
+      this.#previous[next] = s;
+    }
+  }
+
+  #unlink(s: i32): void {
+    const [parent, before, after] = [this.#parent[s], this.#previous[s], this.#next[s]];
+    if (before >= 0) {
+      this.#next[before] = after;
+    } else if (parent >= 0) {
+      this.#first[parent] = after;
+    }
+    if (after >= 0) {
+      this.#previous[after] = before;
+    }
+    this.#next[s] = -1;
+    this.#previous[s] = -1;
+  }
+
+  #three(s: i32, from: i64): Vec3 {
+    const [k, p] = [(s as i64) * PLACE + from, this.#place];
+    return { x: p[k] as f64, y: p[k + 1] as f64, z: p[k + 2] as f64 };
+  }
+
+  #put(s: i32, v: Vec3): void {
+    const [k, p] = [(s as i64) * PLACE, this.#place];
+    p[k] = v.x as f32;
+    p[k + 1] = v.y as f32;
+    p[k + 2] = v.z as f32;
+  }
+
+  #turn(s: i32, to: Quat): void {
+    const [k, p, q] = [(s as i64) * PLACE + 4, this.#place, to.normalized()];
+    p[k] = q.x as f32;
+    p[k + 1] = q.y as f32;
+    p[k + 2] = q.z as f32;
+    p[k + 3] = q.w as f32;
+  }
+
+  #size(s: i32, v: Vec3): void {
+    const [k, p] = [(s as i64) * PLACE + 8, this.#place];
+    p[k] = v.x as f32;
+    p[k + 1] = v.y as f32;
+    p[k + 2] = v.z as f32;
+  }
+
+  /** A slot's own matrix, below what it hangs on. */
+  #own(s: i32): Mat4 {
+    const [k, p] = [(s as i64) * PLACE + 4, this.#place];
+    const turn =
+      { x: p[k] as f64, y: p[k + 1] as f64, z: p[k + 2] as f64, w: p[k + 3] as f64 } as Quat;
+    return Mat4.compose(this.#three(s, 0), turn, this.#three(s, 8));
+  }
+
+  /** Its matrix in the world as things are set now, without an update; -1: the world's. */
+  #whole(s: i32): Mat4 {
+    let m = Mat4.identity;
+    for (let at = s; at >= 0; at = this.#parent[at]) {
+      m = this.#own(at) * m;
+    }
+    return m;
+  }
+
+  /** The turn of something at `position` in `parent` that has its -z point to a place in the world. */
+  #aim(parent: i32, position: Vec3, target: Vec3, up: Vec3): Quat {
+    const back = parent < 0 ? null : this.#whole(parent).inverse();
+    if (back === null) {
+      return Quat.lookAlong(target - position, up);
+    }
+    return Quat.lookAlong(back.transformPoint(target) - position, back.transformDirection(up));
+  }
+
+  /** Gives a slot its light. */
+  #shineFrom(s: i32, light: Light | null): void {
+    const had = this.#light[s] !== null;
+    this.#light[s] = light;
+    if (light !== null && !had) {
+      this.#state[s] = this.#state[s] | Is.Lit;
+      this.#litAt[s] = this.#lit.length as i32;
+      this.#lit.push(s);
+    } else if (light === null && had) {
+      this.#state[s] = this.#state[s] & ~Is.Lit;
+      this.#lit[this.#litAt[s]] = -1;
+      this.#litAt[s] = -1;
+      this.#litGone = true;
+    }
+    this.#lightsMoved = this.#lightsMoved || light !== null || had;
+  }
+
+  #move(s: i32): void {
+    const state = this.#state[s];
+    if ((state & Is.Moved) === 0) {
+      this.#state[s] = state | Is.Moved;
+      this.#moved.push(s);
+    }
+  }
+
+  /** Gives an object its geometry and material, both of which it may lack. */
+  #wear(s: i32, geometry: Geometry | null, material: Material | null): void {
+    // The new ones first: what stays the same must not go in between.
+    let [g, m]: [i32, i32] = [-1, -1];
+    if (geometry !== null) {
+      g = this.geometries.use(geometry);
+      if (this.geometries.fresh) {
+        this.#sphere(g, geometry);
+      }
+    }
+    const painted = material ?? (geometry === null ? null : plain());
+    if (painted !== null) {
+      m = this.materials.use(painted);
+      if (this.materials.fresh) {
+        this.#fresh(m);
+      }
+    }
+    this.#undress(s);
+    this.#geometry[s] = g;
+    this.#material[s] = m;
+    if (g >= 0) {
+      this.objects[(s as i64) * OBJECT + 12] = m as f32;
+      this.#sort(s);
+    }
+    this.#move(s);
+  }
+
+  #undress(s: i32): void {
+    const [g, m] = [this.#geometry[s], this.#material[s]];
+    if (m >= 0) {
+      this.materials.drop(m);
+      this.#material[s] = -1;
+    }
+    if (g >= 0) {
+      this.geometries.drop(g);
+      this.#geometry[s] = -1;
+      this.batches.drop(this.batch[s]);
+      this.batch[s] = -1;
+      this.sphereR[s] = -Infinity as f32;
+      this.castR[s] = -Infinity as f32;
+    }
+  }
+
+  #sphere(n: i32, geometry: Geometry): void {
+    const [k, sphere] = [(n as i64) * 4, geometry.boundingSphere];
+    while ((this.#spheres.length as i64) < k + 4) {
+      this.#spheres.push(0.0);
+    }
+    this.#spheres[k] = sphere.center.x as f32;
+    this.#spheres[k + 1] = sphere.center.y as f32;
+    this.#spheres[k + 2] = sphere.center.z as f32;
+    // Rounded up, or a corner could stand out. Nothing to draw: nothing to see.
+    this.#spheres[k + 3] = (geometry.triangles === 0 ? -Infinity : sphere.radius * 1.00001) as f32;
+  }
+
+  #fresh(n: i32): void {
+    while ((this.#versions.length as i64) <= (n as i64)) {
+      this.#versions.push(0);
+      this.#looks.push(0);
+      for (let i: i64 = 0; i < MATERIAL; i++) {
+        this.materialData.push(0.0);
+      }
+    }
+    this.#read(n);
+  }
+
+  /** Takes a material's numbers over. */
+  #read(n: i32): void {
+    const m = this.materials.items[n];
+    if (m !== null) {
+      m.write(this.materialData, (n as i64) * MATERIAL);
+      this.#versions[n] = m.version;
+      this.#looks[n] = m.look;
+      this.materialVersion += 1;
+    }
+  }
+
+  /** Puts an object into the batch it belongs to now. */
+  #sort(s: i32): void {
+    const m = this.#material[s];
+    const mirrored = (this.#state[s] & Is.Mirrored) !== 0 ? Look.Mirrored : 0;
+    const now = this.batches.use(this.#geometry[s], this.#looks[m] | mirrored, m);
+    if (this.batch[s] >= 0) {
+      this.batches.drop(this.batch[s]);
+    }
+    this.batch[s] = now;
+    this.#cast(s);
+  }
+
+  /** Notes that an object changed, and whether it throws a shadow now. */
+  #cast(s: i32): void {
+    const casts =
+      (this.#state[s] & Is.Casts) !== 0 && (this.batches.look[this.batch[s]] & Look.Blend) === 0;
+    this.castR[s] = casts ? this.sphereR[s] : -Infinity as f32;
+    this.changedAt[s] = this.version + 1;
+  }
+
+  /** Looks for materials and lights that were changed. */
+  #look(): void {
+    if (this.#seenChange === lastChange()) {
+      return;
+    }
+    this.#seenChange = lastChange();
+    let turned = false;
+    for (let n: i32 = 0; n < (this.materials.items.length as i32); n++) {
+      const m = this.materials.items[n];
+      if (m !== null && m.version !== this.#versions[n]) {
+        const look = this.#looks[n];
+        this.#read(n);
+        turned = turned || look !== this.#looks[n];
+      }
+    }
+    if (turned) {
+      this.version += 1;
+      const { look } = this.batches;
+      for (let s: i32 = 0; s < (this.batch.length as i32); s++) {
+        const b = this.batch[s];
+        if (b >= 0 && (look[b] & ~Look.Mirrored) !== this.#looks[this.#material[s]]) {
+          this.#sort(s);
+        }
+      }
+    }
+    // A light has no table of versions: there are few, and looking at each is no work.
+    this.#lightsMoved = this.#lightsMoved || this.#lit.length > 0;
+  }
+
+  /** Whether something above `s` waits to be worked out, and `s` with it. */
+  #movedAbove(s: i32): bool {
+    const [state, known, parent, now] = [this.#state, this.#known, this.#parent, this.#updates * 2];
+    let [end, moved] = [parent[s], false];
+    for (; end >= 0; end = parent[end]) {
+      moved = (state[end] & Is.Moved) !== 0;
+      if (moved || known[end] >= now) {
+        moved = moved || known[end] > now;
+        break;
+      }
+      this.#climbed += 1;
+    }
+    // Told to all on the way, so that many below one long chain don't each climb it.
+    for (let above = parent[s]; above !== end; above = parent[above]) {
+      known[above] = moved ? now + 1 : now;
+    }
+    return moved;
+  }
+
+  /** Works out `top` and all below it. */
+  #workTree(top: i32): void {
+    let s = top;
+    for (;;) {
+      this.#work(s);
+      if (this.#first[s] >= 0) {
+        s = this.#first[s];
+        continue;
+      }
+      while (s !== top && this.#next[s] < 0) {
+        s = this.#parent[s];
+      }
+      if (s === top) {
+        return;
+      }
+      s = this.#next[s];
+    }
+  }
+
+  /** Works out one object from its place and its parent's matrix. */
+  #work(s: i32): void {
+    this.#worked += 1;
+    const [p, m, parent] = [this.#place, this.objects, this.#parent[s]];
+    const [k, o] = [(s as i64) * PLACE, (s as i64) * OBJECT];
+    const [x, y, z, w] = [p[k + 4], p[k + 5], p[k + 6], p[k + 7]];
+    const [sx, sy, sz] = [p[k + 8], p[k + 9], p[k + 10]];
+    const [x2, y2, z2] = [x + x, y + y, z + z];
+    const [xx, yy, zz] = [x * x2, y * y2, z * z2];
+    const [xy, xz, yz] = [x * y2, x * z2, y * z2];
+    const [wx, wy, wz] = [w * x2, w * y2, w * z2];
+    const one: f32 = 1.0;
+    m[o] = (one - (yy + zz)) * sx;
+    m[o + 1] = (xy - wz) * sy;
+    m[o + 2] = (xz + wy) * sz;
+    m[o + 3] = p[k];
+    m[o + 4] = (xy + wz) * sx;
+    m[o + 5] = (one - (xx + zz)) * sy;
+    m[o + 6] = (yz - wx) * sz;
+    m[o + 7] = p[k + 1];
+    m[o + 8] = (xz - wy) * sx;
+    m[o + 9] = (yz + wx) * sy;
+    m[o + 10] = (one - (xx + yy)) * sz;
+    m[o + 11] = p[k + 2];
+    // The axes are at right angles as long as nothing is above.
+    let stretch = larger(larger(sx, sy), sz);
+    let mirrored = (sx * sy * sz < 0.0) as bool;
+    const was = this.#state[s];
+    let state = was & ~(Is.Moved | Is.Shown | Is.Mirrored);
+    let shown = (state & Is.Visible) !== 0;
+    if (parent >= 0) {
+      const above = this.#state[parent];
+      shown = shown && (above & Is.Shown) !== 0;
+      mirrored = mirrored !== ((above & Is.Mirrored) !== 0);
+      this.#combine((parent as i64) * OBJECT, o);
+      stretch = stretchOf(m, o);
+    }
+    state = state | (shown ? Is.Shown : 0) | (mirrored ? Is.Mirrored : 0);
+    this.#state[s] = state;
+    this.#lightsMoved = this.#lightsMoved || (state & Is.Lit) !== 0;
+    const g = this.#geometry[s];
+    if (g < 0) {
+      return;
+    }
+    const [c, i] = [this.#spheres, (g as i64) * 4];
+    const [cx, cy, cz] = [c[i], c[i + 1], c[i + 2]];
+    this.sphereX[s] = m[o] * cx + m[o + 1] * cy + m[o + 2] * cz + m[o + 3];
+    this.sphereY[s] = m[o + 4] * cx + m[o + 5] * cy + m[o + 6] * cz + m[o + 7];
+    this.sphereZ[s] = m[o + 8] * cx + m[o + 9] * cy + m[o + 10] * cz + m[o + 11];
+    this.sphereR[s] = shown ? c[i + 3] * stretch : -Infinity as f32;
+    this.dirty[(s as i64) / BLOCK] = 1;
+    this.anyDirty = true;
+    if (((state ^ was) & Is.Mirrored) !== 0) {
+      this.#sort(s);
+    }
+    this.#cast(s);
+  }
+
+  /** The matrix at `child` becomes the one at `parent` times it. */
+  #combine(parent: i64, child: i64): void {
+    const m = this.objects;
+    const a = f32x4.load(m, child as usize);
+    const b = f32x4.load(m, (child + 4) as usize);
+    const c = f32x4.load(m, (child + 8) as usize);
+    for (let row: i64 = 0; row < 12; row += 4) {
+      const [k, o] = [parent + row, child + row];
+      (a * m[k] + b * m[k + 1] + c * m[k + 2]).store(m, o as usize);
+      m[o + 3] = m[o + 3] + m[k + 3];
+    }
+  }
+
+  /** The lights' numbers for the GPU. */
+  #shine(): void {
+    const [out, m] = [this.lightData, this.objects];
+    out.length = 0;
+    if (this.#litGone) {
+      this.#litGone = false;
+      let n: i64 = 0;
+      for (const s of this.#lit) {
+        if (s >= 0) {
+          this.#lit[n] = s;
+          this.#litAt[s] = n as i32;
+          n += 1;
+        }
+      }
+      this.#lit.length = n as f64;
+    }
+    // A sun's shadow is number 1, whether there is one or not.
+    let [sun, spots]: [i64, i64] = [1, 2];
+    for (const s of this.#lit) {
+      const light = this.#light[s];
+      if (light === null || (this.#state[s] & Is.Shown) === 0) {
+        continue;
+      }
+      const o = (s as i64) * OBJECT;
+      // It shines along its -z.
+      const z: Vec3 = { x: m[o + 2] as f64, y: m[o + 6] as f64, z: m[o + 10] as f64 };
+      const back = z.normalized();
+      const at: Vec3 = { x: m[o + 3] as f64, y: m[o + 7] as f64, z: m[o + 11] as f64 };
+      if (at.isFinite() && back.isFinite()) {
+        let shadow: i64 = 0;
+        if (light.shadows && light.kind === SUN) {
+          shadow = sun;
+          sun = 0;
+        } else if (light.shadows && spots < SHADOWS) {
+          spots += 1;
+          shadow = spots - 1;
+        }
+        light.write(out, at, back, shadow);
+      }
+    }
+    this.lightVersion += 1;
+  }
+}
+
+/** The larger of two sizes, whatever their signs; NaN if the second is. */
+function larger(a: f32, b: f32): f32 {
+  const [x, y] = [a < 0.0 ? -a : a, b < 0.0 ? -b : b];
+  return x > y ? x : y;
+}
+
+/** The most a matrix can stretch anything: exact when its axes are at right angles, else a little more. */
+function stretchOf(m: readonly f32[], o: i64): f32 {
+  const [ax, ay, az] = [m[o], m[o + 4], m[o + 8]];
+  const [bx, by, bz] = [m[o + 1], m[o + 5], m[o + 9]];
+  const [cx, cy, cz] = [m[o + 2], m[o + 6], m[o + 10]];
+  const ab = Math.abs((ax * bx + ay * by + az * bz) as f64);
+  const ac = Math.abs((ax * cx + ay * cy + az * cz) as f64);
+  const bc = Math.abs((bx * cx + by * cy + bz * cz) as f64);
+  const a = (ax * ax + ay * ay + az * az) as f64 + ab + ac;
+  const b = (bx * bx + by * by + bz * bz) as f64 + ab + bc;
+  const c = (cx * cx + cy * cy + cz * cz) as f64 + ac + bc;
+  return Math.sqrt(Math.max(a, b, c)) as f32;
+}
+
+let plainOne: Material | null = null;
+
+/** What an object without a material has: shared by all worlds, so nobody gets hold of it. */
+function plain(): Material {
+  const have = plainOne;
+  if (have !== null) {
+    return have;
+  }
+  const made = new Material();
+  plainOne = made;
+  return made;
+}
