@@ -52,6 +52,11 @@ void vui_clip_give(int fd);                           // writes ours to it, and 
 void vui_clip_take(int fd, const vui_system *on);     // tells what comes from it, and closes it
 int vui_clip_fd(void);                                // what the loop waits on; -1: nothing
 void vui_clip_read(void);
+// wayland_pinch.c
+struct wl_pointer;
+int32_t vui_wayland_mods(void); // wayland.c's
+void vui_wayland_pinch_start(struct wl_registry *r, uint32_t name);
+void vui_wayland_pinch(struct wl_pointer *pointer); // the seat's; NULL: it has none any more
 // wayland_clip.c
 void vui_wayland_clip_start(struct wl_registry *r, uint32_t name, uint32_t version);
 void vui_wayland_clip_seat(struct wl_seat *seat);

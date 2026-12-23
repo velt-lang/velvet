@@ -124,14 +124,13 @@ static void point(vui_window *w) {
   wl_surface_commit(cursor_surface);
 }
 
-static int32_t mods_now(void);
 vui_window *vui_wayland_window(struct wl_surface *s) {
   // The surface may be one that we just gave up, or the cursor's.
   for (vui_window *w = vui_windows; s && w; w = w->next) if (w->on == &vui_wayland.windows && of(w)->surface == s) return w;
   return NULL;
 }
 static void pointed(void) {
-  if (!vui_bar_pointer(over, at_x, at_y)) vui_told_pointer(over, at_x, at_y, mods_now(), !down);
+  if (!vui_bar_pointer(over, at_x, at_y)) vui_told_pointer(over, at_x, at_y, vui_wayland_mods(), !down);
 }
 static void pointer_enter(void *data, struct wl_pointer *p, uint32_t serial, struct wl_surface *s, wl_fixed_t x,
                           wl_fixed_t y) {
@@ -177,7 +176,7 @@ static void pointer_button(void *data, struct wl_pointer *p, uint32_t serial, ui
     pressed_serial = serial;
     vui_wayland_clip_input(serial);
   }
-  if (!vui_bar_button(over, n, on, at_x, at_y, press.count)) vui_told_button(over, n, on, at_x, at_y, mods_now(), press.count);
+  if (!vui_bar_button(over, n, on, at_x, at_y, press.count)) vui_told_button(over, n, on, at_x, at_y, vui_wayland_mods(), press.count);
 }
 static void pointer_axis(void *data, struct wl_pointer *p, uint32_t time, uint32_t axis, wl_fixed_t value) {
   (void)data; (void)p;
@@ -189,7 +188,7 @@ static void pointer_frame(void *data, struct wl_pointer *p) {
   (void)data; (void)p;
   int wheel = scroll.source == WL_POINTER_AXIS_SOURCE_WHEEL || scroll.source == WL_POINTER_AXIS_SOURCE_WHEEL_TILT;
   if (over && (scroll.any || (scroll.stopped && gliding))) {
-    vui_event e = {.a = !wheel, .c = mods_now(), .at_x = at_x, .at_y = at_y, .x = scroll.x, .y = scroll.y,
+    vui_event e = {.a = !wheel, .c = vui_wayland_mods(), .at_x = at_x, .at_y = at_y, .x = scroll.x, .y = scroll.y,
                    .z = vui_now()};
     if (wheel) {
       // As on the other systems: 16 points a line, a step is three of them.
@@ -231,7 +230,7 @@ static void moved(void *data, struct zwp_relative_pointer_v1 *p, uint32_t high, 
   (void)data; (void)p; (void)high; (void)low;
   if (!over) return;
   vui_told_delta(over, wl_fixed_to_double(x), wl_fixed_to_double(y), wl_fixed_to_double(raw_x),
-                 wl_fixed_to_double(raw_y), mods_now());
+                 wl_fixed_to_double(raw_y), vui_wayland_mods());
 }
 static const struct zwp_relative_pointer_v1_listener on_relative = {.relative_motion = moved};
 
@@ -245,7 +244,7 @@ static vui_window *typing;
 static int32_t repeat_rate = 25, repeat_delay = 400, repeating; // `repeating`: which start of it this is
 static uint32_t repeated;
 
-static int32_t mods_now(void) {
+int32_t vui_wayland_mods(void) {
   static const char *const names[] = {XKB_MOD_NAME_SHIFT, XKB_MOD_NAME_CTRL, XKB_MOD_NAME_ALT,
                                       XKB_MOD_NAME_LOGO, XKB_MOD_NAME_CAPS, XKB_MOD_NAME_NUM};
   int32_t mods = 0;
@@ -257,7 +256,7 @@ static int32_t mods_now(void) {
 static void tell_key(uint32_t code, int32_t action) {
   char text[64] = "";
   if (keys && action) xkb_state_key_get_utf8(keys, code + 8, text, sizeof text);
-  if (typing) vui_told_key(typing, (int32_t)code, action, mods_now(), text);
+  if (typing) vui_told_key(typing, (int32_t)code, action, vui_wayland_mods(), text);
 }
 static void repeat(vui_window *w, int32_t n) {
   (void)w;
@@ -325,11 +324,13 @@ static void seat_can(void *data, struct wl_seat *s, uint32_t can) {
   if ((can & WL_SEAT_CAPABILITY_POINTER) && !pointer) {
     pointer = wl_seat_get_pointer(s);
     wl_pointer_add_listener(pointer, &on_pointer, NULL);
+    vui_wayland_pinch(pointer);
     if (relatives) {
       relative = zwp_relative_pointer_manager_v1_get_relative_pointer(relatives, pointer);
       zwp_relative_pointer_v1_add_listener(relative, &on_relative, NULL);
     }
   } else if (!(can & WL_SEAT_CAPABILITY_POINTER) && pointer) {
+    vui_wayland_pinch(NULL);
     if (relative) zwp_relative_pointer_v1_destroy(relative);
     wl_pointer_destroy(pointer);
     relative = NULL;
@@ -403,6 +404,7 @@ static void there_is(void *data, struct wl_registry *r, uint32_t name, const cha
   else if (IS(wp_viewporter)) viewporter = BIND(wp_viewporter, 1);
   else if (IS(wp_fractional_scale_manager_v1)) fractions = BIND(wp_fractional_scale_manager_v1, 1);
   else if (IS(zwp_relative_pointer_manager_v1)) relatives = BIND(zwp_relative_pointer_manager_v1, 1);
+  else if (!strcmp(kind, "zwp_pointer_gestures_v1")) vui_wayland_pinch_start(r, name);
   else if (IS(wl_data_device_manager)) vui_wayland_clip_start(r, name, version);
   else if (IS(zwp_text_input_manager_v3)) vui_wayland_text_start(r, name);
   else if (IS(zwp_pointer_constraints_v1)) constraints = BIND(zwp_pointer_constraints_v1, 1);
