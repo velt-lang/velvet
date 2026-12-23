@@ -8,6 +8,7 @@ import {
   BoxOptions,
   BoxShadow,
   colorsOf,
+  Corners,
   Four,
   innerRadii,
   NONE,
@@ -17,7 +18,21 @@ import {
 } from "./box";
 import { Color, CLEAR, fade, WHITE } from "./color";
 import { pushColor, pushGeometry, pushStops } from "./gradient";
+import { around, both, Clip, EVERYWHERE, isEmpty } from "./clip";
+import {
+  arrange,
+  Backdrop,
+  Blob,
+  Group,
+  GroupOptions,
+  note,
+  overlaps,
+  regions,
+  Sheet,
+} from "./group";
 import { Image, ImageOptions, placeOf } from "./image";
+import { inverse, Matrix, reachOf, sizeOf } from "./matrix";
+import { Spaces } from "./space";
 
 /** Numbers an item takes in the buffer (shader.velt `Item`). */
 export const INSTANCE: i64 = 24;
@@ -29,38 +44,62 @@ const IMAGE: f64 = 3.0;
 const BOX: f64 = 4.0;
 const BOX_SHADOW: f64 = 5.0;
 const PICTURE: f64 = 6.0;
+const LAYER: f64 = 7.0;
+const GROUP: f64 = 8.0;
 
 /**
- * One draw call: items `first` to `first + count`, with the one `texture` of a large image they may
- * need, and the atlas's pages of these sets. Then `layer` over them if there is one.
+ * One draw call: items `first` to `first + count`, with the atlas's pages of these sets and one more texture
+ * they may need: `texture`, that of a large image or a layer of the app's, or the picture of the group
+ * `picture`, or what is behind the glass of the group `glass` (0: none).
  */
 export type Batch = {
-  first: i64;
+  readonly first: i64;
   count: i64;
-  masks: i64;
-  colors: i64;
-  texture: Texture | null;
-  layer: Layer | null;
+  readonly masks: i64;
+  readonly colors: i64;
+  readonly texture: Texture | null;
+  readonly picture: i64;
+  readonly glass: i64;
+  /** The group into whose layer it is drawn; 0: the window. */
+  target: i64;
 };
 
-export type Layer = {
-  texture: Texture;
-  x: f64;
-  y: f64;
-  width: f64;
-  height: f64;
-  radius: f64;
-  opacity: f64;
-  clip: Clip;
-};
-
-/** Edges in pixels. */
-export struct Clip {
-  readonly left: f64;
-  readonly top: f64;
-  readonly right: f64;
-  readonly bottom: f64;
+/** How points become pixels, and where, from a push to its pop. */
+struct Place {
+  readonly scale: f64;
+  /** Whole pixels. */
+  readonly ox: f64;
+  readonly oy: f64;
+  /** Of the space's pixels, what is shown; and what of that can be seen at all, as far as is known. */
+  readonly clip: Clip;
+  readonly cull: Clip;
+  readonly space: i64;
 }
+
+const NO_PLACE: Place = {
+  scale: 1.0,
+  ox: 0.0,
+  oy: 0.0,
+  clip: EVERYWHERE,
+  cull: EVERYWHERE,
+  space: 0,
+};
+
+export type SpaceOptions = {
+  /**
+   * It may be moved until the next painting (`Scene.turn`). At rest what is only moved or scaled lies on whole
+   * pixels, and text is as sharp as ever; moving, it glides between them.
+   */
+  moving?: bool;
+  /** Text and lines are made for this scale, if it is more than that of now: that of where it goes. */
+  detail?: f64;
+};
+
+/** A moving part this many times larger than the window isn't painted whole: only what is seen of it. */
+const LARGE: f64 = 2.0;
+
+/** Pixels to a point beyond which text isn't made any finer: it is enlarged. */
+const FINEST: f64 = 32.0;
 
 /** One colour for all of a text. */
 const ONE: readonly Color[] = [];
@@ -73,15 +112,39 @@ export class Scene {
   readonly more: f32[] = [];
   readonly batches: Batch[] = [];
   readonly atlas: Atlas;
+  /** Goes up when `data` changes: what the GPU has of it is old then. */
+  version: i64 = 0;
+  /** The groups from number 1 on, and the textures their layers are in: after `finish`. */
+  groups: Group[] = [];
+  sheets: Sheet[] = [];
   #count: i64 = 0;
   #first: i64 = 0;
-  /** What the items since `#first` need: a large image's texture, sets of the atlas's pages. */
+  /** What the items since `#first` need: a texture, sets of the atlas's pages. */
   #texture: Texture | null = null;
+  #picture: i64 = 0;
+  #glass: i64 = 0;
   #masks: i64 = 0;
   #colors: i64 = 0;
   #scale: f64 = 1.0;
-  #clip: Clip = { left: 0.0, top: 0.0, right: 0.0, bottom: 0.0 };
-  #clips: Clip[] = [];
+  #window: Clip = EVERYWHERE;
+  // `Place`, one by one.
+  #s: f64 = 1.0;
+  #ox: f64 = 0.0;
+  #oy: f64 = 0.0;
+  #clip: Clip = EVERYWHERE;
+  #cull: Clip = EVERYWHERE;
+  #space: i64 = 0;
+  /** That space's place in `more` and 1, as the items have it. */
+  #home: f64 = 0.0;
+  #places: Place[] = [];
+  readonly #spaces: Spaces = new Spaces();
+  /** The groups not ended yet. */
+  #open: i64[] = [];
+  #blobs: Blob[] = [];
+  /** What is painted now counts as one thing with what was painted before it. */
+  #joined: bool = false;
+  /** Something moved since `finish`. */
+  #stirred: bool = false;
 
   constructor(atlas: Atlas = new Atlas()) {
     this.atlas = atlas;
@@ -92,9 +155,18 @@ export class Scene {
     return this.#count;
   }
 
-  /** Pixels per point. */
+  /** Pixels per point of the window. */
   get scale(): f64 {
     return this.#scale;
+  }
+
+  /** How many layers the frame has: textures' parts that something is drawn into first. */
+  get layers(): i64 {
+    let n: i64 = 0;
+    for (const g of this.groups) {
+      n += g.layered ? 1 : 0;
+    }
+    return n;
   }
 
   /** Starts a new frame of this size in points. */
@@ -102,64 +174,432 @@ export class Scene {
     this.data.length = 0;
     this.more.length = 0;
     this.batches.length = 0;
+    this.version += 1;
     this.#count = 0;
     this.#first = 0;
     this.#texture = null;
+    this.#picture = 0;
+    this.#glass = 0;
     this.#masks = 0;
     this.#colors = 0;
     this.#scale = scale;
     const [right, bottom] = [Math.round(width * scale), Math.round(height * scale)];
-    this.#clip = { left: 0.0, top: 0.0, right, bottom };
-    this.#clips = [];
+    this.#window = { left: 0.0, top: 0.0, right, bottom };
+    this.#places = [];
+    this.#set({ ...NO_PLACE, scale, clip: this.#window, cull: this.#window });
+    this.#spaces.begin();
+    if (this.groups.length > 0) {
+      this.groups = [];
+      this.sheets = [];
+      this.#open = [];
+      this.#blobs = [];
+    }
     this.atlas.begin();
   }
 
-  /** Ends the frame's list (the renderer calls it). */
+  #set(p: Place): void {
+    this.#s = p.scale;
+    this.#ox = p.ox;
+    this.#oy = p.oy;
+    this.#clip = p.clip;
+    this.#cull = p.cull;
+    this.#space = p.space;
+    this.#home = p.space === 0 ? 0.0 : (this.#spaces.at(p.space).place + 1) as f64;
+  }
+
+  #save(): void {
+    this.#places.push({
+      scale: this.#s,
+      ox: this.#ox,
+      oy: this.#oy,
+      clip: this.#clip,
+      cull: this.#cull,
+      space: this.#space,
+    });
+  }
+
+  #restore(what: string): void {
+    const p = this.#places.pop();
+    if (p === undefined) {
+      throw new Error(`Scene.${what}: nothing to end`);
+    }
+    this.#set(p);
+  }
+
+  /** Ends the frame's list, and works out where all that moves is now (the renderer calls it). */
   finish(): void {
     if (this.#count > this.#first) {
-      this.#cut(null);
+      this.#cut();
+    }
+    if (this.#spaces.count === 1) {
+      return;
+    }
+    const spaces = this.#spaces;
+    spaces.settle(this.#window);
+    const groups = this.groups;
+    if (groups.length > 0) {
+      regions(groups, this.#blobs, spaces);
+      this.sheets = arrange(groups, this.#window.right);
+      this.#pictures();
+    }
+    spaces.write(this.more, (target) => {
+      const g = groups[target];
+      return { x: g.x - g.region.left, y: g.y - g.region.top, region: g.region };
+    });
+    this.#stirred = false;
+  }
+
+  /** Something was moved or faded after the frame was painted: it is to be rendered again. */
+  get stirred(): bool {
+    return this.#stirred;
+  }
+
+  /** Writes where the groups' pictures and glasses are, and how they look. */
+  #pictures(): void {
+    const [d, m] = [this.data, this.more];
+    for (let i: i64 = 1; i < this.groups.length; i++) {
+      const g = this.groups[i];
+      if (g.layered) {
+        const r = g.region;
+        const at = g.item * INSTANCE;
+        // One that can't be seen is far away: other items are drawn with it.
+        const now: f64[] =
+          isEmpty(r) ? [-1e6, -1e6, 0.0, 0.0] : [r.left, r.top, r.right - r.left, r.bottom - r.top];
+        for (let k: i64 = 0; k < 4; k++) {
+          if (d[at + k] !== now[k] as f32) {
+            d[at + k] = now[k] as f32;
+            this.version += 1;
+          }
+        }
+        // The rest (where it is in its texture) is the renderer's.
+        m[g.params * 4 + 4] = g.opacity as f32;
+      }
     }
   }
 
   /** Ends a batch: what follows is another draw call. */
-  #cut(layer: Layer | null): void {
+  #cut(): void {
     const [first, count] = [this.#first, this.#count - this.#first];
     const [masks, colors, texture] = [this.#masks, this.#colors, this.#texture];
-    this.batches.push({ first, count, masks, colors, texture, layer });
+    const [picture, glass] = [this.#picture, this.#glass];
+    this.batches.push({ first, count, masks, colors, texture, picture, glass, target: -1 });
     this.#first = this.#count;
     this.#texture = null;
+    this.#picture = 0;
+    this.#glass = 0;
   }
 
-  /** What follows shows only inside this rectangle too, until `popClip`. */
-  pushClip(x: f64, y: f64, width: f64, height: f64): void {
-    const [s, c] = [this.#scale, this.#clip];
-    this.#clips.push(c);
+  /**
+   * What follows shows only inside this rectangle too, until `popClip`; with a `radius` also only inside its
+   * round corners.
+   */
+  pushClip(x: f64, y: f64, width: f64, height: f64, radius: f64 | Corners = 0.0): void {
+    this.#save();
+    const [s, c] = [this.#s, this.#clip];
     // On whole pixels, as rectangles are: or a rectangle would lack a row its clip should show.
-    const left = Math.max(c.left, Math.round(x * s));
-    const top = Math.max(c.top, Math.round(y * s));
-    this.#clip = {
-      left,
-      top,
-      right: Math.max(left, Math.min(c.right, Math.round((x + width) * s))),
-      bottom: Math.max(top, Math.min(c.bottom, Math.round((y + height) * s))),
-    };
+    const [l, t, w, h] = this.#pixels(x, y, width, height);
+    const rect: Clip = { left: l, top: t, right: l + w, bottom: t + h };
+    if (typeof radius !== "number" || radius > 0.0) {
+      const radii = radiiOf(radius, w, h, s);
+      if (
+        w > 0.0 && h > 0.0 && (radii.a > 0.0 || radii.b > 0.0 || radii.c > 0.0 || radii.d > 0.0)
+      ) {
+        const of = this.#space;
+        this.#enter(this.#spaces.add(this.more, of));
+        this.#spaces.cut(this.more, this.#space, of, rect, radii);
+      }
+    }
+    this.#clip = both(rect, c);
+    this.#cull = both(this.#clip, this.#cull);
   }
 
   popClip(): void {
-    const c = this.#clips.pop();
-    if (c === undefined) {
-      throw new Error("Scene.popClip: no clip to end");
+    this.#restore("popClip");
+  }
+
+  #enter(space: i64): void {
+    this.#space = space;
+    this.#home = (this.#spaces.at(space).place + 1) as f64;
+  }
+
+  /** What was cut off so far counts in `space` too, which was just made in the space of now. */
+  #cutBy(space: i64): void {
+    const [c, s] = [this.#clip, this.#spaces.at(space)];
+    if (!s.turned) {
+      s.outer = c;
+    } else if (c !== EVERYWHERE) {
+      this.#spaces.cut(this.more, space, this.#space, c, NONE);
     }
-    this.#clip = c;
+  }
+
+  /**
+   * What follows is moved, turned and scaled by `m`, which takes points to points, until `popSpace`. The result
+   * is its number for `turn`; 0 when it needs none, as it stays as it is. `reach`: the edges, in points, of all
+   * that is painted in it, if that is known.
+   */
+  pushSpace(m: Matrix, options: SpaceOptions = {}, reach?: Clip): i64 {
+    this.#save();
+    const [s, moving] = [this.#s, options.moving ?? false];
+    const size = sizeOf(m);
+    if (!moving && m.b === 0.0 && m.c === 0.0 && m.a === m.d && m.a > 0.0 && s * size <= FINEST) {
+      // As if it were painted there: sharp, and nothing for the shader to do.
+      this.#ox = Math.round(m.x * s + this.#ox);
+      this.#oy = Math.round(m.y * s + this.#oy);
+      this.#s = s * m.a;
+      return 0;
+    }
+    const [outside, seen] = [this.#space, this.#cull];
+    const n = this.#spaces.add(this.more, outside);
+    const space = this.#spaces.at(n);
+    this.#cutBy(n);
+    space.moves = true;
+    space.turned = true;
+    space.scale = s;
+    space.ox = this.#ox;
+    space.oy = this.#oy;
+    space.detail = moving ? stepOf(Math.max(1.0, options.detail ?? 1.0), size) : size;
+    space.detail = Math.min(space.detail, Math.max(1.0, FINEST / s));
+    if (!(space.detail > 0.001)) {
+      space.detail = 1.0;
+    }
+    space.turn(m);
+    this.#enter(n);
+    this.#s = s * space.detail;
+    this.#clip = EVERYWHERE;
+    // What of it can be seen, unless it may move and is small enough to be painted whole.
+    this.#cull = EVERYWHERE;
+    const [w, h] = [this.#window.right * LARGE, this.#window.bottom * LARGE];
+    const small =
+      reach === undefined ||
+      ((reach.right - reach.left) * s <= w && (reach.bottom - reach.top) * s <= h);
+    if (!moving || !small) {
+      const back = inverse(space.local);
+      this.#cull = back === null || seen === EVERYWHERE ? EVERYWHERE : reachOf(back, seen);
+      space.partial = moving;
+    }
+    return n;
+  }
+
+  popSpace(): void {
+    this.#restore("popSpace");
+  }
+
+  /**
+   * Moves what is painted already: `space` is what `pushSpace` gave for something `moving`. False when that isn't
+   * enough, as not all of it was painted: then it takes a new frame.
+   */
+  turn(space: i64, m: Matrix): bool {
+    const s = this.#spaces.at(space);
+    if (s.partial) {
+      return false;
+    }
+    s.turn(m);
+    this.#stirred = true;
+    return true;
+  }
+
+  /**
+   * What follows, until `popGroup`, fades and is blurred as one: things lying over each other don't shine through.
+   * The result is its number, for `fade`.
+   */
+  pushGroup(options: GroupOptions): i64 {
+    if (this.groups.length === 0) {
+      // Numbers start at 1.
+      this.groups.push(new Group(0, 0, EVERYWHERE, 1.0, 0.0, null, 0, 0, 0));
+    }
+    this.#save();
+    const outside = this.#space;
+    let outer: i64 = 0;
+    if (outside !== 0) {
+      outer = this.#spaces.add(this.more, outside);
+      this.#cutBy(outer);
+      this.#spaces.at(outer).window = true;
+    }
+    const clip = this.#clip;
+    const number: i64 = this.groups.length;
+    let backdrop: Backdrop | null = null;
+    const b = options.behind;
+    if (b !== undefined) {
+      const [l, t, w, h] = this.#pixels(b.x, b.y, b.width, b.height);
+      const edges: Clip = { left: l, top: t, right: l + w, bottom: t + h };
+      if (w > 0.0 && h > 0.0) {
+        backdrop = new Backdrop(0, edges, (this.more.length as i64) / 4, b, this.#s);
+        this.more.push(0.0, 0.0, 0.0, 0.0);
+        this.more.push(1.0, backdrop.brightness as f32, backdrop.saturate as f32, 0.0);
+        this.more.push(0.0, 0.0, 0.0, 0.0);
+        this.#four(radiiOf(b.radius, w, h, this.#s));
+      }
+    }
+    const space = this.#spaces.add(this.more, outside);
+    const s = this.#spaces.at(space);
+    s.brightness = Math.max(0.0, options.brightness ?? 1.0);
+    s.saturate = Math.max(0.0, options.saturate ?? 1.0);
+    this.#enter(space);
+    const group = new Group(
+      space,
+      outer,
+      clip,
+      clamp(options.opacity ?? 1.0),
+      Math.max(0.0, options.blur ?? 0.0) * this.#s,
+      backdrop,
+      this.#count,
+      this.batches.length,
+      this.#blobs.length,
+    );
+    group.moving = options.moving ?? false;
+    this.groups.push(group);
+    this.#open.push(number);
+    if (backdrop !== null) {
+      backdrop.space = space;
+      // A draw call of its own: what is behind it must have been drawn.
+      if (this.#count > this.#first) {
+        this.#cut();
+      }
+      const e = backdrop.edges;
+      const at = backdrop.params as f64;
+      this.#glass = number;
+      this.#item(
+        e.left,
+        e.top,
+        e.right - e.left,
+        e.bottom - e.top,
+        WHITE,
+        CLEAR,
+        GROUP,
+        0.0,
+        0.0,
+        0.0,
+        at,
+        0.0,
+      );
+    }
+    return number;
+  }
+
+  popGroup(): void {
+    const number = this.#open.pop();
+    if (number === undefined) {
+      throw new Error("Scene.popGroup: nothing to end");
+    }
+    this.#restore("popGroup");
+    const g = this.groups[number];
+    g.endBlob = this.#blobs.length;
+    const fades = g.opacity < 1.0 || g.moving;
+    const s = this.#spaces;
+    if (!(g.blur > 0.0 || (fades && overlaps(this.#blobs, g.firstBlob, g.endBlob, s)))) {
+      s.at(g.space).fade = g.opacity;
+      return;
+    }
+    if (g.endBlob === g.firstBlob) {
+      return;
+    }
+    g.layered = true;
+    s.at(g.space).alone = true;
+    this.#part(g);
+    for (let i = g.firstBatch; i < this.batches.length; i++) {
+      const b = this.batches[i];
+      if (b.target === -1) {
+        b.target = number;
+      }
+    }
+    for (let i = number + 1; i < this.groups.length; i++) {
+      const inner = this.groups[i];
+      g.through = g.through || (g.blur === 0.0 && inner.behind !== null);
+      if (inner.layered && inner.target === 0) {
+        inner.target = number;
+        g.height = Math.max(g.height as f64, (inner.height + 1) as f64) as i64;
+      }
+    }
+    for (let i = g.space; i < s.count; i++) {
+      if (s.at(i).target === -1) {
+        s.at(i).target = number;
+      }
+    }
+    // Its picture, whose place is known when the frame is finished.
+    g.params = (this.more.length as i64) / 4;
+    g.item = this.#count;
+    this.more.push(0.0, 0.0, 0.0, 0.0);
+    this.more.push(g.opacity as f32, 1.0, 1.0, 0.0);
+    this.more.push(0.0, 0.0, 0.0, 0.0);
+    this.more.push(0.0, 0.0, 0.0, 0.0);
+    this.#picture = number;
+    this.#save();
+    if (g.outer !== 0) {
+      this.#enter(g.outer);
+      this.#clip = EVERYWHERE;
+    }
+    // (It is no thing of its own among those the groups around it compare.)
+    const open = this.#open;
+    this.#open = [];
+    this.#item(0.0, 0.0, 0.0, 0.0, WHITE, CLEAR, GROUP, 0.0, 0.0, 0.0, g.params as f64, 0.0);
+    this.#open = open;
+    this.#restore("popGroup");
+  }
+
+  /** The items of `g` are in batches of their own from its `firstBatch` on. */
+  #part(g: Group): void {
+    if (this.#count > this.#first) {
+      this.#cut();
+    }
+    let at = g.firstBatch;
+    while (
+      at < this.batches.length && this.batches[at].first + this.batches[at].count <= g.firstItem
+    ) {
+      at += 1;
+    }
+    g.firstBatch = at;
+    if (at === this.batches.length || this.batches[at].first >= g.firstItem) {
+      return;
+    }
+    const b = this.batches[at];
+    const before = g.firstItem - b.first;
+    const count = b.count - before;
+    // (A picture or a glass is the first of its batch.)
+    const rest: Batch = { ...b, first: g.firstItem, count, picture: 0, glass: 0 };
+    b.count = before;
+    this.batches.splice(at + 1, 0, rest);
+    g.firstBatch = at + 1;
+    // Those that began later are one further.
+    for (let i: i64 = 1; i < this.groups.length; i++) {
+      const other = this.groups[i];
+      if (other !== g && other.firstItem > g.firstItem) {
+        other.firstBatch += 1;
+      }
+    }
+  }
+
+  /** The opacity of a group painted already as `moving`; it takes no new frame. */
+  fade(group: i64, opacity: f64): void {
+    const g = this.groups[group];
+    g.opacity = clamp(opacity);
+    if (!g.layered) {
+      this.#spaces.at(g.space).fade = g.opacity;
+    }
+    this.#stirred = true;
+  }
+
+  /** What can be seen where things are painted now, in points. */
+  get view(): Clip {
+    const [s, c] = [this.#s, this.#cull];
+    return {
+      left: (c.left - this.#ox) / s,
+      top: (c.top - this.#oy) / s,
+      right: (c.right - this.#ox) / s,
+      bottom: (c.bottom - this.#oy) / s,
+    };
   }
 
   /** Nothing of this rectangle would show. */
   hidden(x: f64, y: f64, width: f64, height: f64): bool {
-    const [s, c] = [this.#scale, this.#clip];
-    return x * s >= c.right ||
-      y * s >= c.bottom ||
-      (x + width) * s <= c.left ||
-      (y + height) * s <= c.top;
+    const [s, c] = [this.#s, this.#cull];
+    const [l, t] = [x * s + this.#ox, y * s + this.#oy];
+    return l >= c.right || t >= c.bottom || l + width * s <= c.left || t + height * s <= c.top;
+  }
+
+  /** The same, by its edges in pixels. */
+  #outside(l: f64, t: f64, r: f64, b: f64): bool {
+    const c = this.#cull;
+    return l >= c.right || t >= c.bottom || r <= c.left || b <= c.top;
   }
 
   /** A rectangle, its corners rounded by `radius`, with a border inside its edge. */
@@ -173,12 +613,13 @@ export class Scene {
     borderWidth: f64 = 0.0,
     border: Color = CLEAR,
   ): void {
-    const s = this.#scale;
+    const s = this.#s;
     // Edges on whole pixels are sharp.
     const [l, t] = [Math.round(x * s), Math.round(y * s)];
     const [w, h] = [Math.round((x + width) * s) - l, Math.round((y + height) * s) - t];
     const r = Math.min(radius * s, Math.min(w, h) / 2.0);
-    this.#item(l, t, w, h, color, border, RECT, r, borderWidth * s, 0.0, 0.0, 0.0);
+    const [left, top] = [l + this.#ox, t + this.#oy];
+    this.#item(left, top, w, h, color, border, RECT, r, borderWidth * s, 0.0, 0.0, 0.0);
   }
 
   /**
@@ -189,7 +630,7 @@ export class Scene {
     if (this.hidden(x, y, width, height)) {
       return;
     }
-    const s = this.#scale;
+    const s = this.#s;
     const [l, t, w, h] = this.#pixels(x, y, width, height);
     if (w <= 0.0 || h <= 0.0) {
       return;
@@ -234,7 +675,7 @@ export class Scene {
     shadow: BoxShadow,
     options: BoxOptions = {},
   ): void {
-    const s = this.#scale;
+    const s = this.#s;
     const [l, t, w, h] = this.#pixels(x, y, width, height);
     const inset = shadow.inset ?? false;
     const radii = radiiOf(options.radius, w, h, s);
@@ -251,11 +692,10 @@ export class Scene {
     const some = sw > 0.0 && sh > 0.0;
     // How far past its edges it can be seen; a pixel more for the soft edge of one without a blur.
     const grow = sigma * 3.0 + 1.0;
-    const out = grow / s;
     if (
       inset
         ? this.hidden(x, y, width, height)
-        : !some || this.hidden(sx / s - out, sy / s - out, sw / s + 2.0 * out, sh / s + 2.0 * out)
+        : !some || this.#outside(sx - grow, sy - grow, sx + sw + grow, sy + sh + grow)
     ) {
       return;
     }
@@ -277,9 +717,10 @@ export class Scene {
 
   /** The rectangle in whole pixels, whose edges are sharp: left, top, width, height. */
   #pixels(x: f64, y: f64, width: f64, height: f64): [f64, f64, f64, f64] {
-    const s = this.#scale;
+    const s = this.#s;
     const [l, t] = [Math.round(x * s), Math.round(y * s)];
-    return [l, t, Math.round((x + width) * s) - l, Math.round((y + height) * s) - t];
+    const [w, h] = [Math.round((x + width) * s) - l, Math.round((y + height) * s) - t];
+    return [l + this.#ox, t + this.#oy, w, h];
   }
 
   #four(f: Four): void {
@@ -288,10 +729,11 @@ export class Scene {
 
   /** The blurred shadow of such a rectangle: `blur` as in CSS. */
   shadow(x: f64, y: f64, width: f64, height: f64, color: Color, radius: f64, blur: f64): void {
-    const s = this.#scale;
+    const s = this.#s;
     const r = Math.min(radius, Math.min(width, height) / 2.0) * s;
     const [w, h] = [width * s, height * s];
-    this.#item(x * s, y * s, w, h, color, CLEAR, SHADOW, r, 0.0, blur * s / 2.0, 0.0, 0.0);
+    const [l, t] = [x * s + this.#ox, y * s + this.#oy];
+    this.#item(l, t, w, h, color, CLEAR, SHADOW, r, 0.0, blur * s / 2.0, 0.0, 0.0);
   }
 
   /**
@@ -300,12 +742,12 @@ export class Scene {
    */
   text(layout: TextLayout, x: f64, y: f64, color: Color, colors: readonly Color[] = ONE): void {
     this.#lines(layout, x, y, color, colors, false);
-    const s = this.#scale;
+    const [s, ox, oy] = [this.#s, this.#ox, this.#oy];
     const [glyphs, spans, many] = [layout.glyphs, layout.glyphSpans, colors.length > 0];
     for (let i: i64 = 0; i < glyphs.length; i++) {
       const g = glyphs[i];
-      const px = (x + (g.x as f64)) * s;
-      const py = Math.round((y + (g.y as f64)) * s);
+      const px = (x + (g.x as f64)) * s + ox;
+      const py = Math.round((y + (g.y as f64)) * s) + oy;
       let whole = Math.floor(px);
       let quarter = Math.round((px - whole) * 4.0) as i32;
       if (quarter === 4) {
@@ -321,13 +763,15 @@ export class Scene {
       const [l, t] = [whole + slot.left, py + slot.top];
       const c = many ? colors[spans[i]] : color;
       this.#item(l, t, slot.width, slot.height, c, CLEAR, kind, page, 0.0, 0.0, slot.x, slot.y);
+      this.#joined = true;
     }
+    this.#joined = false;
     this.#lines(layout, x, y, color, colors, true);
   }
 
   /** A text's decorations, those over its glyphs or those before them: at least a pixel thick. */
   #lines(t: TextLayout, x: f64, y: f64, color: Color, colors: readonly Color[], over: bool): void {
-    const s = this.#scale;
+    const s = this.#s;
     for (const d of t.decorations) {
       if (d.over === over) {
         const [left, top] = [Math.round((x + d.x) * s), Math.round((y + d.y) * s)];
@@ -336,7 +780,8 @@ export class Scene {
           Math.max(1.0, Math.round(d.height * s)),
         ];
         const c = colors.length > 0 ? colors[d.span] : color;
-        this.#item(left, top, w, h, c, CLEAR, RECT, 0.0, 0.0, 0.0, 0.0, 0.0);
+        const [l, t] = [left + this.#ox, top + this.#oy];
+        this.#item(l, t, w, h, c, CLEAR, RECT, 0.0, 0.0, 0.0, 0.0, 0.0);
       }
     }
   }
@@ -351,17 +796,13 @@ export class Scene {
     radius: f64 = 0.0,
     opacity: f64 = 1.0,
   ): void {
-    const s = this.#scale;
-    this.#cut({
-      texture,
-      x: x * s,
-      y: y * s,
-      width: width * s,
-      height: height * s,
-      radius: radius * s,
-      opacity,
-      clip: this.#clip,
-    });
+    if (this.hidden(x, y, width, height)) {
+      return;
+    }
+    const s = this.#s;
+    const [l, t, w, h] = [x * s + this.#ox, y * s + this.#oy, width * s, height * s];
+    this.#own(texture);
+    this.#item(l, t, w, h, fade(WHITE, opacity), CLEAR, LAYER, radius * s, 0.0, 0.0, 0.0, 0.0);
   }
 
   /** An image in a box, by default stretched to fill it. */
@@ -369,7 +810,7 @@ export class Scene {
     if (this.hidden(x, y, width, height)) {
       return;
     }
-    const s = this.#scale;
+    const s = this.#s;
     const [l, t, w, h] = this.#pixels(x, y, width, height);
     if (w <= 0.0 || h <= 0.0) {
       return;
@@ -400,7 +841,7 @@ export class Scene {
     const set = slot.page / size;
     if (set !== have) {
       if (this.#count > this.#first) {
-        this.#cut(null);
+        this.#cut();
       }
       if (slot.color) {
         this.#colors = set;
@@ -414,8 +855,8 @@ export class Scene {
   /** The items from here on may need `texture`: a draw call has one. */
   #own(texture: Texture): void {
     const have = this.#texture;
-    if (have !== null && have !== texture) {
-      this.#cut(null);
+    if ((have !== null && have !== texture) || this.#picture !== 0 || this.#glass !== 0) {
+      this.#cut();
     }
     this.#texture = texture;
   }
@@ -441,7 +882,35 @@ export class Scene {
     d.push(color.r as f32, color.g as f32, color.b as f32, color.a as f32);
     d.push(border.r as f32, border.g as f32, border.b as f32, border.a as f32);
     d.push(kind as f32, radius as f32, line as f32, blur as f32);
-    d.push(u as f32, v as f32, 0.0, 0.0);
+    d.push(u as f32, v as f32, this.#home as f32, 0.0);
     this.#count += 1;
+    if (this.#open.length > 0) {
+      this.#note(x, y, w, h, blur * 3.0);
+    }
   }
+
+  /** In a group: remembers where something was painted. */
+  #note(x: f64, y: f64, w: f64, h: f64, more: f64): void {
+    const all: Clip = { left: x - more, top: y - more, right: x + w + more, bottom: y + h + more };
+    const edges = both(all, this.#clip);
+    if (isEmpty(edges)) {
+      return;
+    }
+    const [blobs, space] = [this.#blobs, this.#space];
+    if (this.#joined && blobs.length > 0) {
+      const last = blobs[blobs.length - 1];
+      blobs[blobs.length - 1] = { space, edges: around(last.edges, edges) };
+      return;
+    }
+    note(blobs, this.groups[this.#open[this.#open.length - 1]].firstBlob, { space, edges });
+  }
+}
+
+function clamp(opacity: f64): f64 {
+  return Math.max(0.0, Math.min(1.0, opacity));
+}
+
+/** `least`, or as many steps more as `size` takes: so that text isn't made anew at each size it goes through. */
+function stepOf(least: f64, size: f64): f64 {
+  return size <= least ? least : least * 2.0 ** (Math.ceil(Math.log2(size / least) * 2.0) / 2.0);
 }

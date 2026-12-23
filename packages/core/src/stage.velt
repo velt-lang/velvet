@@ -3,16 +3,18 @@
 
 import { flush, provide, scope, Scope } from "velvet-reactive";
 import { layout, NONE } from "velvet-layout";
-import { Scene } from "velvet-scene";
+import { Clip, Corners, Glass, GroupOptions, reachOf, Scene } from "velvet-scene";
 import { Cursor, Key, Mods } from "velvet-platform";
 import { around, bubble, call } from "./dispatch";
-import { BLUR, elements, FOCUS, KEY, PRESS, WHEEL } from "./element";
+import { BLUR, elements, FOCUS, KEY, Place, PRESS, WHEEL } from "./element";
 import { PointerButton, UiEvent } from "./event";
 import { Focus } from "./focus";
 import { hit } from "./hit";
 import { Mounts, MOUNTS } from "./mount";
 import { Render } from "./component";
-import { BLOCK, Edges, lastOf } from "./extent";
+import { BLOCK, clipOf, Edges, lastOf } from "./extent";
+import { CALM, Look } from "./look";
+import { motions } from "./motions";
 import { hasBox, paintBox } from "./paint";
 import { Pointer } from "./pointer";
 import { renderer } from "./render";
@@ -41,6 +43,17 @@ export class Stage {
   /** How many elements the last frame painted, and (counted on) how many it looked at for that (tests, tools). */
   painted: i64 = 0;
   looked: i64 = 0;
+  /** How often all was painted, and how often it was enough to say where things are now (tests, tools). */
+  paintings: i64 = 0;
+  patches: i64 = 0;
+  /** What moves though no motion of ours moves it: it changed twice in a short time. */
+  #restless: Place[] = [];
+  /** What changed since the last frame. */
+  #moved: Place[] = [];
+  /** Frames so far; what the layout of this one follows from beside motions: something the app or the window did. */
+  #frames: i64 = 0;
+  #asked: bool = false;
+  #resized: bool = false;
   /** The time in seconds, from anywhere (tests have their own). */
   clock: () => f64 = () => performance.now() / 1000.0;
 
@@ -77,6 +90,7 @@ export class Stage {
       this.#height = height;
       this.#scale = scale;
       elements.dirty = true;
+      this.#resized = true;
     }
   }
 
@@ -85,15 +99,29 @@ export class Stage {
     flush();
     // The clock is read once: "now" is the past at the second look.
     const now = this.clock();
-    return elements.dirty || now >= this.#dueAt(now);
+    motions.tell(now);
+    return elements.dirty ||
+      motions.active ||
+      elements.turned.length > 0 ||
+      now >= this.#dueAt(now);
   }
 
-  /** Lays the elements out and fills `scene` with what they show. */
-  frame(): void {
+  /**
+   * Lays the elements out and fills `scene` with what they show. `at`: when that will be seen, in `clock`'s
+   * seconds: where motions are by then.
+   */
+  frame(at: f64 = this.clock()): void {
     const now = this.clock();
+    this.#frames += 1;
     this.#pointer.tick(now);
     this.#scrolling.swing(now);
     flush();
+    this.#asked = elements.dirty;
+    motions.step(at);
+    flush();
+    if (this.#patch(now)) {
+      return;
+    }
     this.#place();
     // What a component does once it has its place may change the layout, or show further ones.
     while (this.#mounts.run()) {
@@ -113,7 +141,11 @@ export class Stage {
     }
     this.#pointer.refresh();
     this.#again();
+    motions.settle(!this.#asked || this.#resized);
+    this.#resized = false;
+    const _ = this.#stir(now);
     this.painted = 0;
+    this.paintings += 1;
     this.scene.begin(this.#width, this.#height, this.#scale);
     this.#paint(this.root, 0.0, 0.0, now);
     this.#scrolling.keep();
@@ -123,6 +155,7 @@ export class Stage {
   #again(): void {
     flush();
     if (elements.dirty) {
+      this.#asked = true;
       this.#place();
     }
   }
@@ -158,13 +191,184 @@ export class Stage {
     });
   }
 
+  /** What was only moved, turned or faded since the last frame: true when no new painting is needed. */
+  #patch(now: f64): bool {
+    if (
+      elements.dirty ||
+      elements.turned.length === 0 ||
+      elements.wanted !== null ||
+      elements.asked.length > 0 ||
+      this.paintings === 0 ||
+      now >= this.#dueAt(now)
+    ) {
+      return false;
+    }
+    this.#pointer.refresh();
+    flush();
+    if (elements.dirty || this.#stir(now)) {
+      return false;
+    }
+    const moved = this.#moved;
+    for (const p of moved) {
+      const look = elements.alive(p) ? elements.look[p.id] : null;
+      if (look !== null && !this.#turn(look)) {
+        return false;
+      }
+    }
+    this.painted = 0;
+    this.patches += 1;
+    return true;
+  }
+
+  /** `look` as it is now, in the scene painted last. False: that takes a new painting. */
+  #turn(look: Look): bool {
+    if (!look.moving) {
+      return false;
+    }
+    if (look.painting !== this.paintings) {
+      // It wasn't come by: what it is in can't be seen.
+      return true;
+    }
+    const m = look.matrix(look.left, look.top, look.width, look.height);
+    if (look.missed) {
+      const r = reachOf(m, look.reach);
+      const v = look.view;
+      return r.left >= v.right || r.top >= v.bottom || r.right <= v.left || r.bottom <= v.top;
+    }
+    if (look.space === 0 || !this.scene.turn(look.space, m)) {
+      return false;
+    }
+    if (look.group !== 0) {
+      this.scene.fade(look.group, look.opacity);
+    }
+    return look.group !== 0 || look.opacity === 1.0;
+  }
+
+  /**
+   * Looks at what changed since the last frame. What does so again and again is painted to be moved, and as
+   * something at rest once it stopped. True when that takes a new painting.
+   */
+  #stir(now: f64): bool {
+    let anew = false;
+    this.#moved = [];
+    if (elements.turned.length > 0) {
+      const all = elements.turned;
+      elements.turned = [];
+      for (const p of all) {
+        const look = elements.alive(p) ? elements.look[p.id] : null;
+        if (look === null || look.noted === this.#frames) {
+          continue;
+        }
+        if (!this.#has(p.id)) {
+          elements.turned.push(p);
+          continue;
+        }
+        if (!look.moving && (look.goes || now - look.changed < CALM)) {
+          look.moving = true;
+          this.#restless.push(p);
+          elements.forgetReach(p.id);
+          anew = true;
+        }
+        [look.changed, look.noted] = [now, this.#frames];
+        this.#moved.push(p);
+      }
+    }
+    if (this.#restless.length > 0) {
+      this.#restless = this.#restless.filter((p) => {
+        const look = elements.alive(p) ? elements.look[p.id] : null;
+        if (look === null || look.goes || (!look.rests && now - look.changed < CALM)) {
+          return look !== null;
+        }
+        [look.moving, look.rests, look.detail] = [false, false, 1.0];
+        elements.forgetReach(p.id);
+        anew = true;
+        return false;
+      });
+    }
+    return anew;
+  }
+
+  /** Is `id` in this stage's tree? */
+  #has(id: i32): bool {
+    let n = id;
+    while (elements.tree.parent[n] !== NONE) {
+      n = elements.tree.parent[n];
+    }
+    return n === this.root;
+  }
+
   #paint(id: i32, x: f64, y: f64, now: f64): void {
     if (elements.unseen(id) || !this.#seen(elements.extents.around(elements, id), x, y)) {
       return;
     }
-    this.painted += 1;
     const t = elements.tree;
     const [left, top, w, h] = [x + t.x[id], y + t.y[id], t.width[id], t.height[id]];
+    const look = elements.look[id];
+    if (look === null) {
+      this.#paintBox(id, left, top, w, h, now);
+      return;
+    }
+    // Shown elsewhere, or faded, or both: around what it and all in it would be.
+    const s = this.scene;
+    const m = look.matrix(left, top, w, h);
+    [look.left, look.top, look.width, look.height] = [left, top, w, h];
+    [look.space, look.group, look.painting] = [0, 0, this.paintings];
+    const all = elements.extents.laid(elements, id);
+    const g = all.glow + 3.0 * look.blur;
+    const reach: Clip = {
+      left: x + all.left - g,
+      top: y + all.top - g,
+      right: x + all.right + g,
+      bottom: y + all.bottom + g,
+    };
+    look.missed = false;
+    if (look.moving) {
+      const r = reachOf(m, reach);
+      if (s.hidden(r.left, r.top, r.right - r.left, r.bottom - r.top)) {
+        [look.missed, look.reach, look.view] = [true, reach, s.view];
+        return;
+      }
+    } else if (look.opacity <= 0.0 || look.scaleX === 0.0 || look.scaleY === 0.0) {
+      return;
+    }
+    const [turns, groups] = [look.moving || look.turns, look.groups];
+    if (turns) {
+      look.space = s.pushSpace(m, { moving: look.moving, detail: look.detail }, reach);
+    }
+    if (groups) {
+      look.group = s.pushGroup(this.#groupOf(look, elements.style[id].radius));
+    }
+    this.#paintBox(id, left, top, w, h, now);
+    if (groups) {
+      s.popGroup();
+    }
+    if (turns) {
+      s.popSpace();
+    }
+  }
+
+  #groupOf(l: Look, radius: f64 | Corners | undefined): GroupOptions {
+    const { opacity, blur, brightness, saturate, moving } = l;
+    const behind: Glass | undefined =
+      l.glass
+        ? {
+          x: l.left,
+          y: l.top,
+          width: l.width,
+          height: l.height,
+          radius,
+          blur: l.behindBlur,
+          brightness: l.behindBrightness,
+          saturate: l.behindSaturate,
+        }
+        : undefined;
+    return { opacity, blur, brightness, saturate, moving, behind };
+  }
+
+  /** `id` where it is laid out, with all in it. */
+  #paintBox(id: i32, left: f64, top: f64, w: f64, h: f64, now: f64): void {
+    this.painted += 1;
+    const t = elements.tree;
     const s = this.scene;
     const style = elements.style[id];
     if (!t.contents[id] && hasBox(style)) {
@@ -181,7 +385,7 @@ export class Stage {
       this.#paintIn(id, left, top, now);
       return;
     }
-    s.pushClip(left, top, w, h);
+    s.pushClip(left, top, w, h, style.radius);
     const scroller = elements.scroller(id);
     if (scroller === null) {
       this.#paintIn(id, left, top, now);
@@ -238,14 +442,21 @@ export class Stage {
    * `update` is true from then on, until `frame`.
    */
   get due(): f64 {
-    return this.#dueAt(this.clock());
+    const now = this.clock();
+    return motions.active ? now : this.#dueAt(now);
   }
 
   #dueAt(now: f64): f64 {
-    return Math.min(this.#pointer.due, this.#scrolling.due(now));
+    let due = Math.min(this.#pointer.due, this.#scrolling.due(now));
+    for (const p of this.#restless) {
+      due = Math.min(due, elements.alive(p) ? (elements.look[p.id]?.changed ?? 0.0) + CALM : now);
+    }
+    return due;
   }
 
-  pointerMoved(x: f64, y: f64, mods: i32): void {
+  /** `time`: when it was there, in `clock`'s seconds. */
+  pointerMoved(x: f64, y: f64, mods: i32, time: f64 = this.clock()): void {
+    motions.tell(time);
     if (this.#scrolling.moved(this.#pointer.at(x, y), x, y, this.clock())) {
       return;
     }
@@ -259,6 +470,7 @@ export class Stage {
 
   /** The wheel or the trackpad: `onWheel` hears of it, then something scrolls. */
   scrolled(e: Wheel): void {
+    motions.tell(this.clock());
     if (e.phase === "begin" || e.phase === "wheel") {
       // The window may have come up under a pointer that never moved in it.
       this.#pointer.moved(e.x, e.y, e.mods);
@@ -286,7 +498,9 @@ export class Stage {
     mods: i32,
     button: i32 = PointerButton.Main,
     clicks: i32 = 1,
+    time: f64 = this.clock(),
   ): void {
+    motions.tell(time);
     const now = this.clock();
     if (button === PointerButton.Main) {
       const on = this.#pointer.at(x, y);
@@ -306,6 +520,7 @@ export class Stage {
    * scroll. Escape first of all ends a drag.
    */
   keyDown(key: i32, repeat: bool, mods: i32): void {
+    motions.tell(this.clock());
     if (key === Key.Escape && this.#pointer.cancel()) {
       return;
     }
