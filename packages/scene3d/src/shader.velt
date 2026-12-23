@@ -317,6 +317,7 @@ struct V {
   @location(3) uv: vec2f,
   @location(4) color: vec4f,
   @location(5) @interpolate(flat) material: u32,
+  @location(6) @interpolate(flat) side: f32,  // -1: mirrored
 }
 
 @vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> V {
@@ -335,7 +336,7 @@ struct V {
     hand = select(-side, side, (c.tangent & 1u) == 1u);
   }
   return V(view.to_clip * vec4f(at, 1.0), at, direction(unfold(c.normal) * across, vec3f(0.0)), vec4f(tangent, hand),
-    vec2f(c.u, c.v), unpack4x8unorm(c.color), u32(o.material));
+    vec2f(c.u, c.v), unpack4x8unorm(c.color), u32(o.material), side);
 }
 
 // What the light \`i\` sends at a surface's place, thrown back to the eye. \`n\`: its way up without bumps.
@@ -351,7 +352,9 @@ fn lit_by(i: u32, s: Surface, at: vec3f, n: vec3f) -> vec3f {
     let left = clamp(1.0 - past * past, 0.0, 1.0);
     reach = left * left / max(far, 1e-4);
     if (lamp.kind == 2.0) {
-      let cone = clamp(dot(to, lamp.back.xyz) * lamp.slope + lamp.start, 0.0, 1.0);
+      // Half of its square is 1 - the cosine, and exact in a narrow cone, where the cosine is nearly 1.
+      let off = to - lamp.back.xyz;
+      let cone = clamp(lamp.start - 0.5 * dot(off, off) * lamp.slope, 0.0, 1.0);
       reach *= cone * cone;
     }
   }
@@ -392,7 +395,7 @@ MAPS
   // Where the surface bends within a pixel, its highlight is spread, or it would sparkle.
   let bend = max(abs(dpdx(flat_n)), abs(dpdy(flat_n)));
   let roughness = min(max(l.roughness, 0.045) + max(max(bend.x, bend.y), bend.z), 1.0);
-  let n = bent(m, flat_n, l.bump, in);
+  let n = bent(m, flat_n, l.bump, in, select(-in.side, in.side, front));
   let nov = clamp(dot(n, v), 0.0, 1.0);
   let s = surface_of(n, v, l.color.rgb, l.metal, roughness, textureSampleLevel(split, smoothly, vec2f(nov, roughness), 0.0).xy);
 
@@ -420,7 +423,7 @@ const PLAIN = `
 fn looks(m: Material, in: V) -> Looks {
   return Looks(m.color * in.color, m.metal, m.roughness, 1.0, m.glow, vec3f(0.0, 0.0, 1.0));
 }
-fn bent(m: Material, n: vec3f, bump: vec3f, in: V) -> vec3f {
+fn bent(m: Material, n: vec3f, bump: vec3f, in: V, facing: f32) -> vec3f {
   return n;
 }`;
 
@@ -438,18 +441,19 @@ fn looks(m: Material, in: V) -> Looks {
     textureSample(occlusion_map, again, in.uv).r, m.glow * textureSample(glow_map, again, in.uv).rgb,
     vec3f(bump.xy * m.bumps, bump.z));
 }
-// A bump's direction in the world. Without tangents they come from how the image lies on the surface.
-fn bent(m: Material, n: vec3f, bump: vec3f, in: V) -> vec3f {
+// A bump's direction in the world. Without tangents they come from how the image lies on the surface. Seen from
+// behind (\`facing\` -1) all of it is turned round, not only \`n\`: a hill is a hollow there.
+fn bent(m: Material, n: vec3f, bump: vec3f, in: V, facing: f32) -> vec3f {
   let px = cross(dpdy(in.at), n);
   let py = cross(n, dpdx(in.at));
   let dx = dpdx(in.uv);
   let dy = dpdy(in.uv);
   // Rows of pixels go down, so this is against where the image goes right, and where it goes up.
-  var t = -(px * dx.x + py * dy.x);
-  var b = px * dx.y + py * dy.y;
+  var t = -(px * dx.x + py * dy.x) * facing;
+  var b = (px * dx.y + py * dy.y) * facing;
   if (in.tangent.w != 0.0) {
-    t = in.tangent.xyz;
-    b = cross(n, t) * in.tangent.w;
+    t = in.tangent.xyz * facing;
+    b = cross(n, in.tangent.xyz) * in.tangent.w;
   }
   let none = vec3f(0.0);
   let bumped = direction(direction(t, none) * bump.x + direction(b, none) * bump.y + n * bump.z, n);
