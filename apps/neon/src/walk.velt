@@ -1,0 +1,145 @@
+// saltlight (internal): `Walk`, the eye in the city: on foot with keys, mouse or gamepad, and by itself on a slow
+// flight when nobody has touched anything for a while.
+
+import { Input, key, mouseMove, padButton, stick, wasd, arrows } from "velvet-game";
+import { Quat, Vec3, vec3 } from "velvet-math";
+import { Key, PadButton } from "velvet-platform";
+import { Camera } from "velvet-scene3d";
+import { clamp } from "./chance";
+import { KERB } from "./street";
+
+/** So long nobody touches it before it flies. */
+const PATIENCE = 6.0;
+/** Seconds from one place of the flight to the next. */
+const LEG = 8.0;
+const TALL = 1.62;
+/** How near to a wall one may go. */
+const ROOM = 0.45;
+
+/** The flight: where, and what it looks at. In low under the lanterns, up behind the bridges, back above the street. */
+const FLIGHT: readonly [Vec3, Vec3][] = [
+  [vec3(-1.4, 1.5, 8.0), vec3(0.5, 5.5, -20.0)],
+  [vec3(-1.2, 3.0, -1.0), vec3(0.6, 4.6, -24.0)],
+  [vec3(-0.4, 3.3, -13.0), vec3(1.2, 4.6, -34.0)],
+  [vec3(0.6, 3.5, -26.0), vec3(-0.6, 6.0, -50.0)],
+  [vec3(0.0, 4.2, -40.0), vec3(0.4, 14.0, -70.0)],
+  [vec3(-0.3, 6.5, -53.0), vec3(0.9, 28.0, -98.0)],
+  [vec3(0.0, 11.0, -66.0), vec3(0.9, 42.0, -110.0)],
+  [vec3(0.6, 21.0, -66.0), vec3(0.6, 38.0, -110.0)],
+  [vec3(0.6, 25.0, -46.0), vec3(0.0, 24.0, -98.0)],
+  [vec3(-0.4, 24.0, -24.0), vec3(0.2, 14.0, -64.0)],
+  [vec3(0.0, 21.0, -2.0), vec3(-0.2, 9.0, -34.0)],
+  [vec3(1.6, 16.0, 15.0), vec3(-0.6, 8.0, -20.0)],
+  [vec3(0.4, 5.0, 14.0), vec3(0.0, 5.0, -20.0)],
+];
+
+/** A smooth way through `which` of the places at `t`, which counts them and goes round. */
+function along(t: f64, which: (q: [Vec3, Vec3]) => Vec3): Vec3 {
+  const n = FLIGHT.length as i64;
+  const i = Math.floor(t) as i64;
+  const f = t - Math.floor(t);
+  const at = (k: i64): Vec3 => which(FLIGHT[(i + k + n) % n]);
+  const [a, b, c, d] = [at(-1), at(0), at(1), at(2)];
+  return (
+    b * 2.0 +
+    (c - a) * f +
+    (a * 2.0 - b * 5.0 + c * 4.0 - d) * (f * f) +
+    (b * 3.0 - a - c * 3.0 + d) * (f * f * f)
+  ) *
+    0.5;
+}
+
+/** Whether one can stand there: in the lane, or in the street across. */
+function open(x: f64, z: f64): bool {
+  const lane = Math.abs(x) < 5.6 - ROOM && z > -82.0 && z < 23.0;
+  const across = Math.abs(z) < 6.0 - ROOM && Math.abs(x) < 38.0;
+  return lane || across;
+}
+
+function ground(x: f64, z: f64): f64 {
+  return Math.abs(x) < 3.2 || Math.abs(z) < 3.5 ? 0.0 : KERB;
+}
+
+export class Walk {
+  readonly input: Input = new Input();
+  position: Vec3 = FLIGHT[0][0];
+  yaw: f64 = 0.0;
+  pitch: f64 = 0.08;
+  /** Whether it goes by itself. */
+  flying: bool = true;
+  #idle: f64 = 0.0;
+  #leg: f64 = 0.0;
+
+  constructor() {
+    this.input.map("walk", [wasd(), arrows(), stick("left")]);
+    this.input.map("look", [mouseMove(0.0022), stick("right", { perSecond: 2.4 })]);
+    this.input.map("run", [key(Key.LeftShift), padButton(PadButton.LeftStick)]);
+  }
+
+  /** `seconds` go by. */
+  step(seconds: f64): void {
+    const input = this.input;
+    input.step(seconds);
+    const [go, look] = [input.vector("walk"), input.vector("look")];
+    const touched = go.x !== 0.0 || go.y !== 0.0 || look.x !== 0.0 || look.y !== 0.0;
+    this.#idle = touched ? 0.0 : this.#idle + seconds;
+    if (touched) {
+      this.flying = false;
+    } else if (!this.flying && this.#idle > PATIENCE) {
+      this.flying = true;
+      this.#leg = this.#nearest();
+    }
+    if (this.flying) {
+      this.#fly(seconds);
+    } else {
+      this.yaw -= look.x;
+      this.pitch = clamp(this.pitch - look.y, -1.45, 1.45);
+      this.#go(go.x, go.y, seconds * (input.held("run") ? 6.0 : 2.6));
+      const p = this.position;
+      const stand = ground(p.x, p.z) + TALL;
+      this.position = vec3(p.x, p.y + (stand - p.y) * (1.0 - Math.exp(-seconds * 5.0)), p.z);
+    }
+  }
+
+  /** Puts `camera` where the eye is. */
+  aim(camera: Camera): void {
+    camera.position = this.position;
+    const [up, side] = [vec3(0.0, 1.0, 0.0), vec3(1.0, 0.0, 0.0)];
+    camera.rotation = Quat.fromAxisAngle(up, this.yaw) * Quat.fromAxisAngle(side, this.pitch);
+  }
+
+  #go(right: f64, down: f64, far: f64): void {
+    const [s, c] = [Math.sin(this.yaw), Math.cos(this.yaw)];
+    const [dx, dz] = [(c * right + s * down) * far, (c * down - s * right) * far];
+    const p = this.position;
+    // Each way by itself, so that one slides along a wall.
+    const x = open(p.x + dx, p.z) || !open(p.x, p.z) ? p.x + dx : p.x;
+    const z = open(x, p.z + dz) || !open(x, p.z) ? p.z + dz : p.z;
+    this.position = vec3(x, p.y, z);
+  }
+
+  #fly(seconds: f64): void {
+    this.#leg = (this.#leg + seconds / LEG) % (FLIGHT.length as f64);
+    const [to, seen] = [along(this.#leg, (q) => q[0]), along(this.#leg, (q) => q[1])];
+    // It follows the way as if on a rubber band: so it also gets there softly from wherever one stood.
+    const k = 1.0 - Math.exp(-seconds * 1.3);
+    this.position = this.position + (to - this.position) * k;
+    const d = seen - this.position;
+    const [yaw, pitch] = [Math.atan2(-d.x, -d.z), Math.atan2(d.y, Math.hypot(d.x, d.z))];
+    const turn = yaw - this.yaw;
+    this.yaw += (turn - Math.round(turn / (Math.PI * 2.0)) * Math.PI * 2.0) * k;
+    this.pitch += (pitch - this.pitch) * k;
+  }
+
+  #nearest(): f64 {
+    let [best, far] = [0.0, 1e9];
+    for (let t = 0.0; t < (FLIGHT.length as f64); t += 0.1) {
+      const d = (along(t, (q) => q[0]) - this.position).length();
+      if (d < far) {
+        best = t;
+        far = d;
+      }
+    }
+    return best;
+  }
+}

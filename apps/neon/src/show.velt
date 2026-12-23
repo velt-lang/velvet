@@ -1,0 +1,95 @@
+// saltlight: `show`, the city in a window.
+
+import { DeviceLostError, Format, reopenGpu, Surface, Texture, TextureUse } from "velvet-gpu";
+import { Loop } from "velvet-game";
+import { App, Key, Window } from "velvet-platform";
+import { Camera, Renderer, vec3 } from "velvet-scene3d";
+import { City } from "./city";
+import { Eye, lens } from "./eye";
+import { Walk } from "./walk";
+
+export type ShowOptions = {
+  visible?: bool;
+  /** Draws into a texture and not into the window, which may then be hidden: for tests. */
+  offscreen?: bool;
+  /** After each picture. */
+  shown?: (win: Window, walk: Walk) => void;
+};
+
+/** Opens a window with the city in it, until it is closed. */
+export async function show(app: App, options: ShowOptions = {}): Promise<void> {
+  const win = app.openWindow({
+    title: "Saltlight",
+    width: 1440.0,
+    height: 900.0,
+    minWidth: 480.0,
+    minHeight: 300.0,
+    visible: options.visible ?? true,
+  });
+  app.useGamepads();
+  const offscreen = options.offscreen === true;
+  const surface: Surface | null = offscreen ? null : new Surface(win.surfaceHandle);
+  let own: Texture | null = null;
+  let eye = new Eye(new City(), new Renderer());
+  const walk = new Walk();
+  const camera: Camera = lens(walk.position, vec3(0.5, 5.5, -20.0), 58.0);
+  const shown = options.shown ?? ((_, _w) => {});
+  let [time, since, pictures] = [0.0, 0.0, 0.0];
+
+  const loop = new Loop({
+    step: (_dt, _loop) => {},
+    draw: (_t, seconds) => {
+      const pixels = (points: f64): i32 => Math.max(Math.round(points * win.scale), 1.0) as i32;
+      try {
+        const [width, height] = [pixels(win.width), pixels(win.height)];
+        surface?.configure(width, height);
+        if (surface === null && own === null) {
+          own = Texture.create(width, height, Format.Bgra8, TextureUse.Target);
+        }
+        const target = surface === null ? own : surface.acquire();
+        if (target === null) {
+          return false;
+        }
+        time += seconds;
+        walk.step(seconds);
+        walk.aim(camera);
+        eye.draw(camera, target, time);
+        surface?.present();
+        since += seconds;
+        pictures += 1.0;
+        if (since >= 1.0) {
+          win.setTitle(`Saltlight: ${(pictures / since).toFixed(0)} pictures a second`);
+          since = 0.0;
+          pictures = 0.0;
+        }
+        shown(win, walk);
+        return true;
+      } catch (e) {
+        if (!(e instanceof DeviceLostError)) {
+          throw e;
+        }
+        // The images were painted by the GPU that is gone: all of it again.
+        reopenGpu();
+        own = null;
+        eye = new Eye(new City(), new Renderer());
+        return false;
+      }
+    },
+  });
+
+  await loop.run(win, (e) => {
+    walk.input.feed(e);
+    // A click gives the mouse to the city, Escape takes it back.
+    if (e.kind === "mouseButton" && e.pressed && !win.pointerLocked && win.focused) {
+      win.lockPointer(true);
+    } else if (e.kind === "key" && e.pressed && !e.repeat) {
+      if (e.key === Key.Escape) {
+        win.lockPointer(false);
+      } else if (e.key === Key.F) {
+        win.setFullScreen(!win.fullScreen);
+      }
+    }
+  });
+  surface?.dispose();
+  win.close();
+}
