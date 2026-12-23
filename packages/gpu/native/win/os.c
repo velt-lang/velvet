@@ -5,16 +5,18 @@
 #include <windows.h>
 #include <dxgi1_4.h>
 #include <stdio.h>
+#include <string.h>
 #include <wchar.h>
 
 #include "../gpu.h"
 #include "../os.h"
+#include "dlfcn.h"
 
 enum { ROOM = 32768 }; // the longest path there is
 
 static char why[512];
 
-const char *vgpu_os_why(void) { return why; }
+char *dlerror(void) { return why; }
 static void say_why(DWORD code) {
   wchar_t text[256];
   DWORD n = FormatMessageW(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, NULL, code, 0, text, 256, NULL);
@@ -24,9 +26,13 @@ static void say_why(DWORD code) {
   if (!m) snprintf(why, sizeof why, "error %lu", code);
 }
 
-void *vgpu_os_library(const char *path) {
+// Beside the program: `dlopen` below looks there for a bare name.
+const char *const vgpu_os_libraries[] = {"wgpu_native.dll", NULL};
+
+void *dlopen(const char *path, int flags) {
+  (void)flags;
   static wchar_t given[ROOM], full[ROOM]; // `vgpu_open` is called on one thread
-  if (path[0]) {
+  if (strpbrk(path, "/\\")) {
     // Whole, so that what the library itself needs is looked for beside it.
     if (!MultiByteToWideChar(CP_UTF8, 0, path, -1, given, ROOM) || !GetFullPathNameW(given, ROOM, full, NULL)) {
       say_why(GetLastError());
@@ -42,23 +48,21 @@ void *vgpu_os_library(const char *path) {
   if (!lib) say_why(GetLastError());
   return lib;
 }
-void *vgpu_os_function(void *library, const char *name) { return (void *)GetProcAddress(library, name); }
-
-// Not `Primary`, which has Vulkan too, and wgpu then takes that.
-WGPUInstanceBackend vgpu_os_backends(void) { return WGPUInstanceBackend_DX12; }
+void *dlsym(void *library, const char *name) { return (void *)GetProcAddress(library, name); }
 
 WGPUSurface vgpu_os_surface(const vgpu_functions *w, WGPUInstance instance, void *handle) {
+  if (!IsWindow(handle)) return NULL;
   WGPUSurfaceSourceWindowsHWND src = {.chain = {.sType = WGPUSType_SurfaceSourceWindowsHWND},
                                       .hinstance = GetModuleHandleW(NULL), .hwnd = handle};
   WGPUSurfaceDescriptor d = {.nextInChain = &src.chain};
   return w->InstanceCreateSurface(instance, &d);
 }
 // Nothing to do: wgpu itself waits at most a second for a swap chain.
-void vgpu_os_surface_ready(void *handle) { (void)handle; }
+void vgpu_os_configured(void *handle) { (void)handle; }
 
 // DXGI counts per process and adapter, and the process uses one, so the sum is that one's.
-int64_t vgpu_os_memory(const vgpu_functions *w, WGPUDevice device) {
-  (void)w; (void)device;
+int64_t vgpu_os_memory(void *metal) {
+  (void)metal;
   static IDXGIFactory1 *factory;
   if (!factory && FAILED(CreateDXGIFactory1(&IID_IDXGIFactory1, (void **)&factory))) return 0;
   int64_t sum = 0;
@@ -87,7 +91,7 @@ void *vgpu_test_layer(void) {
   RegisterClassExW(&c); // again: it is there already
   return CreateWindowExW(0, c.lpszClassName, L"", WS_POPUP, 0, 0, 64, 64, NULL, NULL, us, NULL);
 }
-// Always: see `vgpu_os_surface_ready`.
+// Always: see `vgpu_os_configured`.
 int32_t vgpu_test_gives_up(void *layer) {
   (void)layer;
   return 1;

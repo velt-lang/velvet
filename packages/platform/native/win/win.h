@@ -84,7 +84,6 @@ void vui_buttons_up(vui_window *w, unsigned still);
 int32_t vui_mods_now(vui_window *w);
 int vui_input_message(vui_window *w, UINT m, WPARAM wp, LPARAM lp, LRESULT *result);
 void vui_mouse_delta(vui_window *w, double x, double y, double raw_x, double raw_y);
-void vui_menu_loop(int on);
 extern int32_t vui_test_mods; // tests: held instead of the keyboard's own; -1: no
 extern int vui_test_clicks;   // tests: this many-th click; 0: count
 // The one pointer there is; tests play with one of their own.

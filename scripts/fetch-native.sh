@@ -12,7 +12,11 @@ case "$(uname -s)-$(uname -m)" in
     asset=wgpu-windows-x86_64-msvc-release.zip
     sum=7e67d7445c42aeb85e30f88930fd8d7d83ee769e3390aeb1ada75ebf3cf78132
     lib=wgpu_native.dll ;;
-  *) echo "fetch-native: no pinned wgpu-native for $(uname -s)-$(uname -m) yet (epic E14)" >&2; exit 1 ;;
+  Linux-x86_64)
+    asset=wgpu-linux-x86_64-release.zip
+    sum=95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a
+    lib=libwgpu_native.so ;;
+  *) echo "fetch-native: no pinned wgpu-native for $(uname -s)-$(uname -m) yet" >&2; exit 1 ;;
 esac
 out="$root/third_party/bin"
 if [ -f "$out/$lib" ] && [ "$(cat "$out/VERSION" 2>/dev/null)" = "$version" ]; then exit 0; fi

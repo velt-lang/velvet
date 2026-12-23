@@ -10,13 +10,8 @@
 #include <time.h>
 
 #include "functions.h"
+#include "os.h"
 #include "wgsl.h"
-
-#ifdef __APPLE__
-// mac/metal.m
-int64_t vgpu_metal_memory(void *device);
-void vgpu_metal_layer(void *layer);
-#endif
 
 static vgpu_functions w;
 
@@ -217,12 +212,7 @@ int32_t vgpu_open(const char *library) {
   if (library[0]) {
     lib = dlopen(library, RTLD_NOW | RTLD_LOCAL);
   } else {
-    // Beside the program, or in its bundle.
-    static const char *const places[] = {"@executable_path/libwgpu_native.dylib",
-                                         "@executable_path/../Frameworks/libwgpu_native.dylib"};
-    for (size_t i = 0; !lib && i < sizeof places / sizeof *places; i++) {
-      lib = dlopen(places[i], RTLD_NOW | RTLD_LOCAL);
-    }
+    for (const char *const *at = vgpu_os_libraries; !lib && *at; at++) lib = dlopen(*at, RTLD_NOW | RTLD_LOCAL);
   }
   if (!lib) {
     fail_text("cannot load wgpu-native", dlerror());
@@ -290,11 +280,7 @@ const char *vgpu_adapter_name(void) { return adapter_name; }
 int64_t vgpu_memory(void) {
   look_back();
   if (!w.DeviceGetNativeMetalDevice) return vgpu_none_memory();
-#ifdef __APPLE__
-  return vgpu_metal_memory(w.DeviceGetNativeMetalDevice(device));
-#else
-  return 0; // epics E13 and E14
-#endif
+  return vgpu_os_memory(w.DeviceGetNativeMetalDevice(device));
 }
 
 static const struct { WGPUTextureFormat format; uint32_t bytes; } formats[] = {
@@ -909,13 +895,9 @@ void vgpu_bindings_free(vgpu_bindings *b) {
 }
 
 static WGPUSurface surface_of(void *handle) {
-#ifdef __APPLE__
-  WGPUSurfaceSourceMetalLayer src = {.chain = {.sType = WGPUSType_SurfaceSourceMetalLayer}, .layer = handle};
-#else
-#error "epics E13 and E14: this platform's surface source"
-#endif
-  WGPUSurfaceDescriptor d = {.nextInChain = &src.chain};
-  return w.InstanceCreateSurface(instance, &d);
+  WGPUSurface s = vgpu_os_surface(&w, instance, handle);
+  if (!s) fail_text("no surface for this window", NULL);
+  return s;
 }
 vgpu_surface *vgpu_surface_new(void *handle) {
   WGPUSurface s = surface_of(handle);
@@ -964,9 +946,7 @@ int32_t vgpu_surface_configure(vgpu_surface *s, int32_t width, int32_t height, i
   catch_errors(&e);
   w.SurfaceConfigure(s->surface, &c);
   if (caught(&e)) return 1;
-#ifdef __APPLE__
-  vgpu_metal_layer(s->handle);
-#endif
+  vgpu_os_configured(s->handle);
   s->generation = generation;
   s->frame.width = width;
   s->frame.height = height;
