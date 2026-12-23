@@ -18,9 +18,9 @@ vmedia_image *vmedia_open(const uint8_t *bytes, uint64_t length, vmedia_info *in
     CFRelease(data);
     if (!source) return NULL;
     CGImageRef image = NULL;
-    // A file that is cut short decodes too, with a grey rest: its state tells.
-    if (CGImageSourceGetCount(source) > 0 &&
-        CGImageSourceGetStatusAtIndex(source, 0) == kCGImageStatusComplete) {
+    // A file that is cut short decodes too, with a grey rest, and its state is "complete" all the same: that it
+    // goes on to its end is looked at in lib.velt.
+    if (CGImageSourceGetCount(source) > 0) {
       // The size first, so that a small file that says it is huge takes no memory.
       NSDictionary *about = [(NSDictionary *)CGImageSourceCopyPropertiesAtIndex(source, 0, NULL) autorelease];
       long long width = [about[(NSString *)kCGImagePropertyPixelWidth] longLongValue];

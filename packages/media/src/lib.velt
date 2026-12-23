@@ -59,6 +59,46 @@ function saysSize(kind: i64): bool {
   return kind >= 0xc0 && kind <= 0xcf && kind !== 0xc4 && kind !== 0xc8 && kind !== 0xcc;
 }
 
+/** Where a JPEG's first part of a kind begins, up to the one with its pixels, or -1. */
+function findPart(jpeg: readonly u8[], wanted: (kind: i64) => bool): i64 {
+  const n = jpeg.length as i64;
+  let at: i64 = 2;
+  while (at + 4 <= n) {
+    // What stands between two parts is passed over, as decoders do.
+    const kind = jpeg[at] === 255 ? jpeg[at + 1] as i64 : 255;
+    if (kind === 255 || kind === 0) {
+      at += 1;
+      continue;
+    }
+    if (kind === 0x01 || (kind >= 0xd0 && kind <= 0xd8)) {
+      at += 2;
+      continue;
+    }
+    if (wanted(kind)) {
+      return at;
+    }
+    const long = (jpeg[at + 2] as i64) << 8 | (jpeg[at + 3] as i64);
+    // Its pixels, or its end: too late.
+    if (kind === 0xd9 || kind === 0xda || long < 2) {
+      return -1;
+    }
+    at += 2 + long;
+  }
+  return -1;
+}
+
+/** Whether a JPEG goes on to its end: the OS's decoder makes the rest of one that is cut short grey, and says nothing. */
+function hasEnd(jpeg: readonly u8[]): bool {
+  const start = findPart(jpeg, (kind) => kind === 0xda);
+  // From behind, as it is the last thing there but for what some cameras add. In the pixels it can't stand.
+  for (let i = jpeg.length as i64 - 2; start >= 0 && i > start; i--) {
+    if (jpeg[i] === 255 && jpeg[i + 1] === 0xd9) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * How large a PNG or JPEG file says its image is: the first bytes of it are looked at, nothing is decoded, and it
  * may not be true (`decode` throws then). Throws when it is something else, or ends before it says so.
@@ -71,32 +111,10 @@ export function sizeOf(file: readonly u8[]): { width: i64; height: i64 } {
       [width, height] = [four(file, 16), four(file, 20)];
     }
   } else if (starts(file, JPEG)) {
-    let at: i64 = 2;
-    while (at + 1 < n) {
-      // What stands between two parts is passed over, as decoders do.
-      const kind = file[at] === 255 ? file[at + 1] as i64 : 255;
-      if (kind === 255 || kind === 0) {
-        at += 1;
-        continue;
-      }
-      if (kind === 0x01 || (kind >= 0xd0 && kind <= 0xd8)) {
-        at += 2;
-        continue;
-      }
-      // Its pixels, or its end: too late.
-      if (kind === 0xd9 || kind === 0xda || at + 4 > n) {
-        break;
-      }
-      const long = (file[at + 2] as i64) << 8 | (file[at + 3] as i64);
-      if (saysSize(kind) && long >= 8 && at + 9 <= n) {
-        height = (file[at + 5] as i64) << 8 | (file[at + 6] as i64);
-        width = (file[at + 7] as i64) << 8 | (file[at + 8] as i64);
-        break;
-      }
-      if (saysSize(kind) || long < 2) {
-        break;
-      }
-      at += 2 + long;
+    const at = findPart(file, saysSize);
+    if (at >= 0 && at + 9 <= n && (file[at + 2] > 0 || file[at + 3] >= 8)) {
+      height = (file[at + 5] as i64) << 8 | (file[at + 6] as i64);
+      width = (file[at + 7] as i64) << 8 | (file[at + 8] as i64);
     }
   } else {
     throw new TypeError("media: this is neither a PNG nor a JPEG file");
@@ -112,7 +130,7 @@ function begin(file: readonly u8[]): Ptr<c.vmedia_job> {
   if (!starts(file, PNG) && !starts(file, JPEG)) {
     throw new TypeError("media: this is neither a PNG nor a JPEG file");
   }
-  if (starts(file, PNG) && !isWhole(file)) {
+  if (starts(file, PNG) ? !isWhole(file) : !hasEnd(file)) {
     throw new Error("media: the image is damaged or cut short");
   }
   // SAFETY: the length is the file's own.
@@ -144,7 +162,8 @@ function end(job: Ptr<c.vmedia_job>): Decoded {
 }
 
 /**
- * The pixels of a PNG or JPEG file: the numbers in it, whatever colour profile it names. Throws, saying why, when
+ * The pixels of a PNG or JPEG file: the numbers in it, whatever colour profile it names, and lying as they are in
+ * there: a photograph that says it was taken with the camera turned (EXIF) isn't turned back. Throws, saying why, when
  * it is something else, damaged, or larger than 16384 pixels along a side or 67 million in all.
  */
 export function decode(file: readonly u8[]): Decoded {
