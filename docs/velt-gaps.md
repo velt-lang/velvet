@@ -58,6 +58,7 @@ Where names are needed, `Object.keys(p as Record<string, any>)` is allowed.
   "any_calls started over without the flag"). So core never calls an app's function through `any`: it casts it
   back to the very type it was given as, by one alias (`Told` in `ref.velt`); the same type written out a second
   time is another type here.
+  An error can't leave a proxy's `get` or `set` at all: a wrong `model` tells the component's `errorScope` itself.
 - An element's `ref` takes a `ref()` only, a component's a function too. SignalX takes both on both. Attribute
   values are one union, and that can hold one function type (`Fn`): `(element: UiElement | null) => void` beside it
   is refused ("not assignable to `JSX.AttrValue`").
