@@ -1,0 +1,161 @@
+// core: random parts in parts, moved, turned, scaled and cut off. What is hit is what is seen: the picture is
+// drawn, and the colour of a pixel says whose it is. And however it got there, the picture at rest is that of a
+// tree made as it is now. VELTUI_SEEDS=1000 for a long run.
+
+import { elements, rgb, Signal, signal, Stage, Style, WHITE } from "../src/lib";
+import { Format, Texture, TextureUse } from "veltui-gpu";
+import { Renderer } from "veltui-scene";
+import { NONE } from "veltui-layout";
+import { describe, expect, it } from "velt/test";
+import { Random } from "./help";
+
+const SIDE: i64 = 160;
+
+class Part {
+  readonly id: i64;
+  style: Style;
+  parts: Part[] = [];
+
+  constructor(id: i64, style: Style) {
+    this.id = id;
+    this.style = style;
+  }
+}
+
+function styleOf(r: Random, id: i64): Style {
+  const some = (n: i64): bool => r.below(n) === 0;
+  const size = (from: i64, n: i64): f64 => (from + r.below(n)) as f64;
+  const absolute = some(3);
+  return {
+    // So far apart that no two are mixed up.
+    background: rgb((id * 0x2f1b3d) % 0x1000000),
+    width: size(20, 100),
+    height: size(20, 60),
+    shrink: 0.0,
+    position: absolute ? "absolute" : undefined,
+    left: absolute ? size(-10, 60) : undefined,
+    top: absolute ? size(-10, 60) : undefined,
+    clip: some(3) ? true : undefined,
+    radius: some(4) ? size(1, 20) : undefined,
+    translate: some(3) ? { x: size(-20, 40), y: `${r.below(100) - 50}%` } : undefined,
+    rotate: some(3) ? size(-90, 180) : undefined,
+    scale: some(4) ? 0.5 + size(0, 100) / 80.0 : some(8) ? { x: 0.5, y: 1.5 } : undefined,
+    origin: some(5) ? { x: 0.0, y: "100%" } : undefined,
+  };
+}
+
+function make(r: Random, all: Part[], depth: i64): Part {
+  const p = new Part(all.length + 1, {});
+  p.style = styleOf(r, p.id);
+  all.push(p);
+  for (let n = depth === 0 ? 0 : r.below(4); n > 0; n--) {
+    p.parts.push(make(r, all, depth - 1));
+  }
+  return p;
+}
+
+function show(p: Part) {
+  return (
+    <view key={p.id} label={`${p.id}`} style={p.style}>
+      {p.parts.map((c) => show(c))}
+    </view>
+  );
+}
+
+function shot(s: Stage, renderer: Renderer, target: Texture): u8[] {
+  renderer.render(s.scene, target, WHITE);
+  return target.read();
+}
+
+describe("what is moved and turned", () => {
+  it("is hit where it is seen, and looks as if it had always been there", () => {
+    const seeds = Number(process.env.VELTUI_SEEDS ?? "30") as i64;
+    const side = SIDE as i32;
+    const renderer = new Renderer(Format.Rgba8);
+    const target = Texture.create(side, side, Format.Rgba8, TextureUse.Target | TextureUse.Read);
+    let [checked, patched]: i64[] = [0, 0];
+    for (let seed: i64 = 1; seed <= seeds; seed++) {
+      const r = new Random(seed * 104729);
+      const all: Part[] = [];
+      const tree = make(r, all, 3);
+      const version = signal<i64>(0);
+      const app = () => {
+        const _ = version.value;
+        return show(tree);
+      };
+      const s = new Stage(SIDE as f64, SIDE as f64, 1.0, app);
+      let now = 1.0;
+      s.clock = () => now;
+      s.frame();
+      for (let step = 0; step < 6; step++) {
+        const pixels = shot(s, renderer, target);
+        const same = (x: i64, y: i64, at: i64): bool => {
+          const i = (y * SIDE + x) * 4;
+          return (
+            pixels[i] === pixels[at] &&
+            pixels[i + 1] === pixels[at + 1] &&
+            pixels[i + 2] === pixels[at + 2]
+          );
+        };
+        for (let i = 0; i < 40; i++) {
+          const [x, y] = [r.below(SIDE - 2) + 1, r.below(SIDE - 2) + 1];
+          const at = (y * SIDE + x) * 4;
+          // Not on an edge.
+          if (
+            !same(x - 1, y, at) || !same(x + 1, y, at) || !same(x, y - 1, at) || !same(x, y + 1, at)
+          ) {
+            continue;
+          }
+          const id = s.hit(x as f64 + 0.5, y as f64 + 0.5);
+          const c = id === NONE ? undefined : elements.style[id].background;
+          const want = c ?? WHITE;
+          const [r8, g8, b8] = [want.r * 255.0, want.g * 255.0, want.b * 255.0];
+          const seen = `${pixels[at]},${pixels[at + 1]},${pixels[at + 2]}`;
+          const hit = `${Math.round(r8)},${Math.round(g8)},${Math.round(b8)}`;
+          expect(`${seed}/${step} ${x},${y} ${hit}`).toBe(`${seed}/${step} ${x},${y} ${seen}`);
+          checked += id === NONE ? 0 : 1;
+        }
+        // One or more jump, or go on moving.
+        const p = all[r.below(all.length)];
+        const old = p.style;
+        const next = styleOf(r, p.id);
+        p.style = r.below(2) === 0 ? next : moved(old, next);
+        now += r.below(2) === 0 ? 0.016 : 1.0;
+        version.value += 1;
+        s.frame();
+      }
+      now += 1.0;
+      if (s.update()) {
+        s.frame();
+      }
+      const there = shot(s, renderer, target);
+      patched += s.patches;
+      const fresh = new Stage(SIDE as f64, SIDE as f64, 1.0, app);
+      fresh.frame();
+      const new_ = shot(fresh, renderer, target);
+      expect(there.every((v, i) => v === new_[i]) ? "same" : `${seed} differs`).toBe("same");
+      fresh.dispose();
+      s.dispose();
+    }
+    expect(checked > seeds * 50 && patched >= seeds / 30).toBe(true);
+  });
+});
+
+/** `a`, but shown as `b` is. */
+function moved(a: Style, b: Style): Style {
+  return {
+    background: a.background,
+    width: a.width,
+    height: a.height,
+    shrink: a.shrink,
+    position: a.position,
+    left: a.left,
+    top: a.top,
+    clip: a.clip,
+    radius: a.radius,
+    translate: b.translate,
+    rotate: b.rotate,
+    scale: b.scale,
+    origin: b.origin,
+  };
+}

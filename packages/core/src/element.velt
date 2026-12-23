@@ -3,15 +3,17 @@
 
 import { NONE, Tree } from "veltui-layout";
 import { layoutSpans, minWidth, Span, TextLayout } from "veltui-text";
-import { BLACK, Color } from "veltui-scene";
+import { BLACK, Color, IDENTITY, inverse, Matrix, times } from "veltui-scene";
 import { Letters, Run, sameLetters, sameRuns } from "./letters";
 import {
   awayOf,
   DISABLED,
   cutsOff,
+  hasLook,
   layoutOf,
   NO_STYLE,
   PLAIN,
+  sameButLook,
   sameStyle,
   statesOf,
   Style,
@@ -19,7 +21,11 @@ import {
 } from "./style";
 import { Fn } from "./event";
 import { Extents } from "./extent";
+import { Look } from "./look";
+import { motions } from "./motions";
+import { LAYS_OUT, PAINTS } from "./property";
 import { Scroller } from "./scroller";
+import { Spring } from "./spring";
 import { sameShadows } from "./same";
 import { AttrValue } from "./jsx-runtime";
 import { Ref } from "./ref";
@@ -89,12 +95,18 @@ export class Elements {
   readonly tree: Tree = new Tree();
   /** What each looks like now: what it was given, in the states it is in. */
   readonly style: Style[] = [];
+  /** How it is shown beside where it is laid out; null for most. */
+  readonly look: (Look | null)[] = [];
+  /** Those of which only that changed since the stage last looked: they may do without a new painting. */
+  turned: Place[] = [];
   #given: Style[] = [];
   #states: i32[] = [];
   readonly isText: bool[] = [];
   readonly hidden: bool[] = [];
   /** `use:show` is false: not painted, and no room for it either. */
   readonly away: bool[] = [];
+  /** It is at an end, and only still seen going: nobody can press it or give it the focus. */
+  readonly leaving: bool[] = [];
   readonly role: string[] = [];
   readonly label: string[] = [];
   /** Whether it takes the focus; null when it doesn't say. */
@@ -135,11 +147,13 @@ export class Elements {
     } else {
       this.#generation.push(0);
       this.style.push(NO_STYLE);
+      this.look.push(null);
       this.#given.push(NO_STYLE);
       this.#states.push(0);
       this.isText.push(isText);
       this.hidden.push(false);
       this.away.push(false);
+      this.leaving.push(false);
       this.role.push("");
       this.label.push("");
       this.focusable.push(null);
@@ -181,10 +195,13 @@ export class Elements {
     for (const n of freed) {
       this.#generation[n] += 1;
       this.style[n] = NO_STYLE;
+      this.look[n] = null;
       this.#given[n] = NO_STYLE;
       this.#states[n] = 0;
       this.hidden[n] = false;
       this.away[n] = false;
+      this.leaving[n] = false;
+      motions.forget(n);
       this.role[n] = "";
       this.label[n] = "";
       this.focusable[n] = null;
@@ -279,18 +296,43 @@ export class Elements {
 
   /** Where `id`'s top left corner is in the window. */
   origin(id: i32): [f64, f64] {
+    const m = this.placeOf(id);
+    return [m.x, m.y];
+  }
+
+  /** Takes points in `id`'s box, counted from its corner, to where they are shown in the window. */
+  placeOf(id: i32): Matrix {
     const t = this.tree;
-    let [x, y] = [0.0, 0.0];
+    let m = IDENTITY;
+    // Most are only laid out somewhere: that is a sum.
+    let [x, y, plain] = [0.0, 0.0, true];
     for (let n = id; n !== NONE; n = t.parent[n]) {
-      x += t.x[n];
-      y += t.y[n];
       const s = n === id ? null : this.scroller(n);
       if (s !== null) {
         x -= s.x.shown;
         y -= s.y.shown;
       }
+      const look = this.look[n];
+      if (look !== null && look.turns) {
+        const so: Matrix = plain ? { ...IDENTITY, x, y } : { ...m, x: m.x + x, y: m.y + y };
+        m = times(look.matrix(0.0, 0.0, t.width[n], t.height[n]), so);
+        [x, y, plain] = [0.0, 0.0, false];
+      }
+      x += t.x[n];
+      y += t.y[n];
     }
-    return [x, y];
+    return plain ? { ...IDENTITY, x, y } : { ...m, x: m.x + x, y: m.y + y };
+  }
+
+  /** The window's point `x`, `y`, counted from `id`'s corner as it is laid out. */
+  within(id: i32, x: f64, y: f64): [f64, f64] {
+    const m = this.placeOf(id);
+    if (m.a === 1.0 && m.b === 0.0 && m.c === 0.0 && m.d === 1.0) {
+      return [x - m.x, y - m.y];
+    }
+    // What is shrunk to nothing has no such point.
+    const i = inverse(m) ?? IDENTITY;
+    return [i.a * x + i.c * y + i.x, i.b * x + i.d * y + i.y];
   }
 
   setStyle(id: i32, style: Style): void {
@@ -309,17 +351,46 @@ export class Elements {
     }
     this.#states[id] ^= state;
     const given = this.#given[id];
-    if (statesOf(given) !== 0) {
+    if (statesOf(given) !== 0 && !this.leaving[id]) {
       const style = styleIn(given, this.#states[id]);
-      if (!sameStyle(style, this.style[id])) {
+      if (!sameStyle(style, motions.target(id))) {
         this.#wear(id, style);
       }
     }
   }
 
-  #wear(id: i32, style: Style): void {
+  /** `id` is to look like `next`: at once, or in time. */
+  #wear(id: i32, next: Style): void {
+    const old = this.style[id];
+    if ((next.glide ?? false) !== (old.glide ?? false)) {
+      motions.glides(id, next.glide !== undefined && next.glide !== false);
+    }
+    const there = this.tree.width[id] >= 0.0;
+    const enters = !there && next.enter !== undefined && this.#joins(id);
+    if (enters || (there && (next.transition !== undefined || motions.has(id)))) {
+      this.#put(id, motions.turn(id, old, this.look[id], next, enters));
+    } else {
+      this.#put(id, next);
+    }
+  }
+
+  /** Is it put among elements that were seen already? */
+  #joins(id: i32): bool {
+    let n = id;
+    while (this.tree.parent[n] !== NONE) {
+      n = this.tree.parent[n];
+    }
+    return n !== id && this.tree.width[n] >= 0.0;
+  }
+
+  /** `id` looks like `style` now. */
+  #put(id: i32, style: Style): void {
     const old = this.style[id];
     this.style[id] = style;
+    if (this.#look(id, style) && this.tree.width[id] >= 0.0 && sameButLook(old, style)) {
+      this.touched += 1;
+      return;
+    }
     this.tree.setStyle(id, this.away[id] ? awayOf(style) : layoutOf(style));
     if (!sameLetters(old, style)) {
       this.#reshape(id);
@@ -329,10 +400,213 @@ export class Elements {
     }
     // How far things reach follows from these beside the layout.
     if (!sameShadows(old.shadow, style.shadow) || cutsOff(old) !== cutsOff(style)) {
-      this.tree.forget(id);
-      this.tree.forget(this.tree.parent[id]);
+      this.forgetReach(id);
     }
     this.#touch();
+  }
+
+  /** `id`'s `Look` for `style` and for where it is on its way. True when that may do without a painting. */
+  #look(id: i32, style: Style): bool {
+    const had = this.look[id];
+    const goes = motions.has(id);
+    if (had === null && !goes && !hasLook(style)) {
+      return false;
+    }
+    const look = had ?? new Look();
+    const painted = look.painted;
+    look.read(style);
+    motions.show(id, look);
+    for (const s of look.springs) {
+      s.watch(this.named(id));
+    }
+    if (look.goes && !goes) {
+      // Turned to where it is already: its motion is over without a last step.
+      [look.goes, look.rests] = [false, true];
+    }
+    if (!look.moving) {
+      this.forgetReach(id);
+    }
+    if (!goes && !hasLook(style)) {
+      // As most again.
+      this.look[id] = null;
+      return false;
+    }
+    this.look[id] = look;
+    this.turned.push(this.named(id));
+    return look.painted === painted;
+  }
+
+  /** (`Motions`.) `id` is on its way: it looks like `style` now, which `takes` that much of a frame. */
+  go(id: i32, style: Style, takes: i32, over: bool): void {
+    const had = this.look[id];
+    if (takes >= LAYS_OUT) {
+      this.#put(id, style);
+      this.dirty = true;
+    } else if (had !== null && !over && takes < PAINTS && style === this.style[id]) {
+      // Most frames of most motions: only the numbers on their way are others.
+      const painted = had.painted;
+      motions.show(id, had);
+      this.turned.push(this.named(id));
+      if (had.painted !== painted) {
+        this.dirty = true;
+      }
+    } else {
+      const old = this.style[id];
+      this.style[id] = style;
+      if (takes >= PAINTS && !sameShadows(old.shadow, style.shadow)) {
+        this.forgetReach(id);
+      }
+      if (!this.#look(id, style) || takes >= PAINTS) {
+        this.dirty = true;
+      }
+    }
+    const look = this.look[id];
+    if (look !== null) {
+      [look.goes, look.rests] = [!over, over];
+    }
+  }
+
+  /** (`Spring`.) It has another value: `p` is shown elsewhere. False when `p` has nothing to do with it any more. */
+  follow(p: Place, spring: Spring): bool {
+    const look = this.alive(p) ? this.look[p.id] : null;
+    if (look === null || !look.springs.includes(spring)) {
+      return false;
+    }
+    if (!this.#look(p.id, this.style[p.id])) {
+      this.dirty = true;
+    }
+    return true;
+  }
+
+  /**
+   * `id` is to end, but it or what it stands for has a `leave`: then it stays until that is over, out of anybody's
+   * reach, and these are the elements that count as ended. Null: nothing keeps it.
+   */
+  leave(id: i32): i32[] | null {
+    const t = this.tree;
+    const boxes: i32[] = [];
+    this.#boxesOf(id, boxes);
+    // (Most have none.)
+    if (!boxes.some((n) => this.style[n].leave !== undefined) || !this.#joins(id)) {
+      return null;
+    }
+    const stay = boxes.filter(
+      (n) =>
+        this.style[n].leave !== undefined &&
+        t.width[n] >= 0.0 &&
+        !this.unseen(n) &&
+        motions.leave(n),
+    );
+    if (stay.length === 0) {
+      return null;
+    }
+    const all: i32[] = [id];
+    for (let i = 0; i < all.length; i++) {
+      for (let c = t.first[all[i]]; c !== NONE; c = t.next[c]) {
+        all.push(c);
+      }
+    }
+    for (const n of all) {
+      for (let i: i32 = 0; this.#handles[n] !== 0; i++) {
+        this.setHandler(n, i, null);
+      }
+      this.trap[n] = false;
+    }
+    this.leaving[id] = true;
+    for (const n of stay) {
+      this.leaving[n] = true;
+    }
+    for (const n of boxes) {
+      if (!stay.includes(n)) {
+        const _ = this.free(n);
+      }
+    }
+    this.#touch();
+    return all;
+  }
+
+  /** The elements with a box that `id` stands for: itself, or those in it. */
+  #boxesOf(id: i32, into: i32[]): void {
+    const t = this.tree;
+    if (!t.contents[id]) {
+      into.push(id);
+      return;
+    }
+    for (let c = t.first[id]; c !== NONE; c = t.next[c]) {
+      this.#boxesOf(c, into);
+    }
+  }
+
+  /** (`Motions`.) `id` has left: it ends, with what stood for it if that is empty now. */
+  gone(id: i32): void {
+    let n = id;
+    while (true) {
+      const parent = this.tree.parent[n];
+      const _ = this.free(n);
+      if (parent === NONE || !this.leaving[parent] || this.tree.first[parent] !== NONE) {
+        return;
+      }
+      n = parent;
+    }
+  }
+
+  /** The first in `parent` that isn't leaving, and the next one beside `id`: those its owner knows of. */
+  firstIn(parent: i32): i32 {
+    return this.#staying(this.tree.first[parent]);
+  }
+
+  after(id: i32): i32 {
+    return this.#staying(this.tree.next[id]);
+  }
+
+  #staying(from: i32): i32 {
+    let n = from;
+    while (n !== NONE && this.leaving[n]) {
+      n = this.tree.next[n];
+    }
+    return n;
+  }
+
+  /** The box `id` is laid out in. */
+  #around(id: i32): i32 {
+    let n = this.tree.parent[id];
+    while (n !== NONE && this.tree.contents[n]) {
+      n = this.tree.parent[n];
+    }
+    return n;
+  }
+
+  #beside(id: i32): i32[] {
+    const all: i32[] = [];
+    const parent = this.#around(id);
+    for (
+      let c = parent === NONE ? NONE : this.tree.first[parent]; c !== NONE; c = this.tree.next[c]
+    ) {
+      this.#boxesOf(c, all);
+    }
+    return all.filter((n) => n !== id && !this.away[n]);
+  }
+
+  /** Those beside `id` go to their places by themselves. */
+  glidesBeside(id: i32): bool {
+    return this.#beside(id).some((n) => (this.style[n].glide ?? false) !== false);
+  }
+
+  /** Along which axis `id` takes room from those beside it, and how much is between them. */
+  roomOf(id: i32): { down: bool; gap: f64 } {
+    const parent = this.#around(id);
+    const s = parent === NONE ? NO_STYLE : this.style[parent];
+    const down =
+      s.direction === undefined || s.direction === "column" || s.direction === "column-reverse";
+    const gap = (down ? s.rowGap : s.columnGap) ?? s.gap ?? 0.0;
+    const alone = !this.#beside(id).some((n) => this.style[n].position !== "absolute");
+    return { down, gap: alone ? 0.0 : gap };
+  }
+
+  /** `id` reaches from here to there no more. */
+  forgetReach(id: i32): void {
+    this.tree.forget(id);
+    this.tree.forget(this.tree.parent[id]);
   }
 
   /** What of `id` is outside of its box isn't seen. */
@@ -367,9 +641,14 @@ export class Elements {
     }
   }
 
-  /** Neither painted nor hit, with all in it. */
+  /** Not painted, with all in it. */
   unseen(id: i32): bool {
     return this.hidden[id] || this.away[id];
+  }
+
+  /** Nobody can press it, or what is in it, or give it the focus. */
+  untouchable(id: i32): bool {
+    return this.unseen(id) || this.leaving[id];
   }
 
   #show(id: i32, shown: bool): void {
@@ -487,6 +766,9 @@ export class Elements {
 
   /** `view[text(Count: 1) view[text(Add)]]`: the tree as text, for tests. */
   dump(id: i32): string {
+    if (this.leaving[id]) {
+      return "";
+    }
     if (this.isText[id]) {
       return `text(${this.#text[id]})`;
     }
