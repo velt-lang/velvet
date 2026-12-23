@@ -87,11 +87,13 @@ package, never file by file):
 
 - **A `[f64, f64]` that a function returns is on the heap** in a program that writes to one somewhere, or casts an `any`
   to a type with one in it, as core does with props (velt #5970). Code that runs in each picture returns a `struct`.
-- **A list that is taken apart at once is made on the heap in two forms**, one allocation each, in any program (counted
-  with heapcount, debug and Cranelift; LLVM takes both away): when it is of `f64` numbers written out only, set again
-  later or not, `let [cos, sin] = [1.0, 0.0]`, and when `?:` chooses it, `const [x, y] = down ? [a, b] : [b, a]`, of any
-  type. One variable in it, `[x, 1.0]`, or `i64` numbers, `[0 as i64, 1 as i64]`, take nothing, set again or not. In code
-  that runs in each picture or with each move of the pointer: a line for each.
+- **A list that is taken apart at once is made on the heap in two forms**: when it is of `f64` numbers written out only,
+  set again later or not, `let [cos, sin] = [1.0, 0.0]`, and when `?:` chooses it, `const [x, y] = down ? [a, b] : [b, a]`,
+  of any type. Counted with heapcount: 100 in 100 calls in a program of its own, debug and Cranelift, 0 by LLVM; the first
+  form 200 in a program with core, debug. One variable in it, `[x, 1.0]`, or `i64` numbers, `[0 as i64, 1 as i64]`: 0. In
+  code that runs in each picture or with each move of the pointer: a line for each.
+- **`Math.hypot(x, y)`**: 100 in 100 calls in a program with core, debug, and 0 in one of its own. Cause open. core has
+  `lengthOf(x, y)`; elsewhere `Math.sqrt(x * x + y * y)`.
 - The functions made for a `type` have its whole text in their names, up to where macOS' linker gives up ("Assertion
   failed: (name.size() <= maxLength)", velt #5969). A type that has functions of large types in it is a `struct`.
 - With a timer or a task in the program each lookup of a module's variables costs about 15 ns by Cranelift, 1 to 2 ns by
