@@ -1,0 +1,240 @@
+// canvas3d: what is drawn when, and what a canvas and what is in it do as they come, change and go.
+
+import { describe, expect, it } from "velt/test";
+import { component, ref, signal, Signal, Stage } from "velvet-core";
+import { Camera, Geometry, Material, rgb, vec3, World } from "velvet-scene3d";
+import { Canvas3D, Element3D, useCanvas, useFrame } from "../src/lib";
+
+const BOX = Geometry.box(1.0, 1.0, 1.0);
+const box = { width: 100.0, height: 80.0 };
+
+/** Gives a test the canvas it is in. */
+const Spy = component<{ tell: (c: Canvas3D) => void }>(({ props }) => {
+  props.tell(useCanvas());
+  return () => null;
+});
+
+/** Runs frames of a sixtieth of a second while one is due, no more than `most`: how many there were. */
+function frames(s: Stage, most: i64): i64 {
+  let now = s.clock();
+  for (let i: i64 = 0; i < most; i++) {
+    if (!s.update()) {
+      return i;
+    }
+    now += 1.0 / 60.0;
+    const at = now;
+    s.clock = () => at;
+    s.frame();
+  }
+  return most;
+}
+
+/** A stage whose time stands. */
+function stage(app: () => JSX.Element): Stage {
+  const s = new Stage(300.0, 200.0, 1.0, app);
+  s.clock = () => 1.0;
+  s.frame();
+  return s;
+}
+
+describe("a <canvas3d>", () => {
+  it("is drawn again only when something in it is another", () => {
+    const [x, material] = [signal(0.0), new Material({ color: rgb(0xe5484d) })];
+    let canvas: Canvas3D | null = null;
+    let renders = 0;
+    const Page = component(() => () => {
+      renders += 1;
+      return (
+        <canvas3d style={box}>
+          <Spy tell={(c) => {
+            canvas = c;
+          }} />
+          <directionalLight position={vec3(1.0, 2.0, 3.0)} />
+          <mesh geometry={BOX} material={material} position-x={x} />
+        </canvas3d>
+      );
+    });
+    const s = stage(() => <Page />);
+    const said = () => `${renders} renders, ${s.paintings} paintings, ${canvas?.drawn} drawn`;
+    expect(said()).toBe("1 renders, 1 paintings, 1 drawn");
+    expect(frames(s, 5)).toBe(0);
+    // A signal moves a mesh: no component renders, and the page isn't painted.
+    x.value = 0.5;
+    expect(frames(s, 5)).toBe(1);
+    expect(said()).toBe("1 renders, 1 paintings, 2 drawn");
+    material.color = rgb(0x30a46c);
+    expect(frames(s, 5)).toBe(1);
+    expect(said()).toBe("1 renders, 1 paintings, 3 drawn");
+    // The same again is nothing new.
+    x.value = 0.5;
+    expect(frames(s, 5)).toBe(0);
+    s.dispose();
+  });
+
+  it("goes on by itself while something in it does, and is seen", () => {
+    const [turns, top] = [signal(true), signal(0.0)];
+    const mesh = ref<Element3D>();
+    let passed = 0.0;
+    const Turning = component(() => {
+      useFrame((_, dt) => {
+        passed += dt;
+        mesh.current?.turn(0.0, dt, 0.0);
+      });
+      return () => <mesh ref={mesh} geometry={BOX} />;
+    });
+    const s = stage(() => (
+      <view style={{ height: 200.0, clip: true }}>
+        <canvas3d style={{ ...box, position: "absolute", top: top.value, left: 0.0 }}>
+          {turns.value && <Turning />}
+        </canvas3d>
+      </view>
+    ));
+    expect(frames(s, 30)).toBe(30);
+    // The first only begins.
+    expect(Math.abs(passed - 29.0 / 60.0) < 1e-9 ? "" : `${passed}`).toBe("");
+    expect(s.paintings).toBe(1);
+    const q = mesh.current?.rotation;
+    expect(Math.abs((q?.y ?? 0.0) - Math.sin(passed / 2.0)) < 1e-6).toBe(true);
+    // Out of sight nothing moves, and no frame is due.
+    top.value = 500.0;
+    expect(frames(s, 30)).toBe(1);
+    const before = passed;
+    top.value = 0.0;
+    expect(frames(s, 3)).toBe(3);
+    // It goes on where it was.
+    expect(Math.abs(passed - before - 1.0 / 60.0) < 1e-9 ? "" : `${passed - before}`).toBe("");
+    turns.value = false;
+    expect(frames(s, 30)).toBe(1);
+    expect(mesh.current).toBe(null);
+    s.dispose();
+  });
+
+  it("keeps its elements' objects by their keys, in what they are in", () => {
+    const [items, up] = [signal<i64[]>([1, 2, 3]), signal(vec3(0.0, 1.0, 0.0))];
+    const seen: Map<i64, Element3D> = new Map<i64, Element3D>();
+    let world: World | null = null;
+    const Item = component<{ n: i64 }>(({ props, onMounted }) => {
+      const mine = ref<Element3D>();
+      onMounted(() => {
+        const e = mine.current;
+        if (e !== null) {
+          seen.set(props.n, e);
+        }
+      });
+      return () => <mesh ref={mine} geometry={BOX} position-x={props.n as f64} />;
+    });
+    const s = stage(() => (
+      <canvas3d style={box}>
+        <Spy tell={(c) => {
+          world = c.world;
+        }} />
+        <group position={up}>{items.value.map((n) => <Item key={n} n={n} />)}</group>
+      </canvas3d>
+    ));
+    expect(world?.count).toBe(4);
+    const at = (n: i64): string => {
+      const e = seen.get(n);
+      const p = e === undefined ? undefined : e.world.matrix(e.object).w;
+      return `${p?.x} ${p?.y} ${p?.z}`;
+    };
+    expect(at(2)).toBe("2 1 0");
+    const second = seen.get(2)?.object;
+    items.value = [3, 4, 2];
+    s.frame();
+    expect(world?.count).toBe(4);
+    expect(seen.get(2)?.object === second).toBe(true);
+    // What is in a group goes with it.
+    up.value = vec3(0.0, 5.0, 0.0);
+    s.update();
+    expect(at(4)).toBe("4 5 0");
+    s.dispose();
+    expect(world?.count).toBe(0);
+  });
+
+  it("shows a world and a camera of the program's own, and leaves them be", () => {
+    const [world, camera] = [new World(), new Camera({ position: vec3(0.0, 0.0, 9.0) })];
+    const o = world.add({ geometry: BOX });
+    const there = signal(true);
+    let canvas: Canvas3D | null = null;
+    const s = stage(() => (
+      <view>
+        {there.value && (
+          <canvas3d style={box} world={world} camera={camera}>
+            <Spy tell={(c) => {
+              canvas = c;
+            }} />
+            <mesh geometry={BOX} />
+          </canvas3d>
+        )}
+      </view>
+    ));
+    expect(canvas?.world === world && canvas?.camera === camera).toBe(true);
+    expect(world.count).toBe(2);
+    world.setPosition(o, vec3(1.0, 0.0, 0.0));
+    expect(frames(s, 5)).toBe(1);
+    camera.position = vec3(0.0, 0.0, 8.0);
+    expect(frames(s, 5)).toBe(1);
+    expect(canvas?.drawn).toBe(3);
+    there.value = false;
+    s.frame();
+    // Only what the elements had is gone.
+    expect(world.count).toBe(1);
+    expect(world.has(o)).toBe(true);
+    s.dispose();
+  });
+
+  it("looks through its last <camera>, and its own when there is none", () => {
+    const [near, on] = [signal(0.1), signal(true)];
+    let canvas: Canvas3D | null = null;
+    const s = stage(() => (
+      <canvas3d style={box}>
+        <Spy tell={(c) => {
+          canvas = c;
+        }} />
+        {on.value && <camera near={near} position={vec3(0.0, 3.0, 0.0)} />}
+      </canvas3d>
+    ));
+    const eye = (): string => {
+      const p = canvas?.camera.placeIn(canvas?.world).position;
+      return `${canvas?.camera.near} ${p?.x} ${p?.y} ${p?.z}`;
+    };
+    expect(eye()).toBe("0.1 0 3 0");
+    near.value = 0.5;
+    expect(frames(s, 5)).toBe(1);
+    expect(eye()).toBe("0.5 0 3 0");
+    on.value = false;
+    s.frame();
+    expect(eye()).toBe("0.1 0 0 5");
+    s.dispose();
+  });
+
+  it("is drawn in its size, whatever that becomes", () => {
+    const wide: Signal<f64> = signal(100.0);
+    let canvas: Canvas3D | null = null;
+    const s = stage(() => (
+      <canvas3d style={{ width: wide.value, height: 50.0 }}>
+        <Spy tell={(c) => {
+          canvas = c;
+        }} />
+        <mesh geometry={BOX} />
+      </canvas3d>
+    ));
+    for (const [w, scale, drawn] of [[120.0, 1.0, 2], [0.0, 1.0, 2], [80.0, 2.0, 3]] as [f64, f64, i64][]) {
+      wide.value = w;
+      s.resize(300.0, 200.0, scale);
+      s.update();
+      s.frame();
+      expect(`${w} ${canvas?.drawn}`).toBe(`${w} ${drawn}`);
+    }
+    s.dispose();
+  });
+
+  it("says what is where it can't be", () => {
+    expect(() => stage(() => <view><mesh geometry={BOX} /></view>)).toThrow("in a <canvas3d>");
+    const Lost = component(() => {
+      useFrame(() => {});
+      return () => null;
+    });
+    expect(() => stage(() => <view><Lost /></view>)).toThrow("in a <canvas3d>");
+  });
+});
