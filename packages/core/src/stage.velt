@@ -7,6 +7,7 @@ import { CLEAR, Clip, Corners, fade, Glass, GroupOptions, reachOf, Scene } from 
 import { Cursor, EditCommand, Key, Mods, TextRange, TouchPhase } from "velvet-platform";
 import { drawn, inner, linesOf } from "./border";
 import { around, aroundIn, bubble, call } from "./dispatch";
+import { Customs } from "./customs";
 import {
   BLUR,
   elements,
@@ -62,12 +63,16 @@ export class Stage {
   #layers: Layers;
   #pointer: Pointer;
   #scrolling: Scrolling;
+  readonly #customs: Customs;
   #touches: Touches;
   #later: Later = new Later();
   /** How many elements the last frame painted, and (counted on) how many it looked at for that (tests, tools). */
   painted: i64 = 0;
   looked: i64 = 0;
-  /** How often all was painted, and how often it was enough to say where things are now (tests, tools). */
+  /**
+   * How often all was painted, and how often it was enough to say where things are now, or to draw what custom
+   * elements show (tests, tools).
+   */
   paintings: i64 = 0;
   patches: i64 = 0;
   /** What moves though no motion of ours moves it: it changed twice in a short time. */
@@ -87,7 +92,13 @@ export class Stage {
   #active: bool = true;
   readonly #editing: Editing = new Editing(inMemory());
   /** The time in seconds, from anywhere (tests have their own). */
-  clock: () => f64 = () => performance.now() / 1000.0;
+  get clock(): () => f64 {
+    return this.#later.clock;
+  }
+
+  set clock(clock: () => f64) {
+    this.#later.clock = clock;
+  }
 
   /** `app` renders what the stage shows: `() => <App />`. What fails in it at first is thrown here. */
   constructor(width: f64, height: f64, scale: f64, app: Render) {
@@ -115,6 +126,7 @@ export class Stage {
     this.#layers = new Layers(this.root, this.#focus);
     this.#pointer = new Pointer(this.root, this.#focus, this.#layers);
     this.#scrolling = new Scrolling(this.root);
+    this.#customs = new Customs(this.root);
     this.#touches = new Touches(this.#pointer, this.#scrolling, this.#layers);
     const [mounts, later, editing] = [this.#mounts, this.#later, this.#editing];
     editing.high = height;
@@ -171,12 +183,11 @@ export class Stage {
       motions.active ||
       this.#any(elements.turned) ||
       this.#any(elements.recoloured) ||
-      now >= this.#dueAt(now);
+      now >= this.#dueAt(now) ||
+      this.#customs.changed(this.paintings);
   }
 
-  /** The time, for what handlers do later too. */
   #now(): f64 {
-    this.#later.now = this.clock();
     return this.#later.now;
   }
 
@@ -212,8 +223,19 @@ export class Stage {
     this.#touches.step(now);
     this.#rest();
     this.#scrolling.swing(now);
+    this.#customs.tick(now, this.paintings);
     this.#flush();
     this.#asked = elements.dirty;
+    if (this.#asked && this.paintings > 0 && motions.watches && motions.laysOut) {
+      // What glides does so for what was changed, not for what a motion moves in the same frame: one after the other.
+      this.#place();
+      if (motions.open()) {
+        this.#place();
+      }
+      motions.settle(this.#resized);
+      this.#asked = false;
+      elements.dirty = true;
+    }
     motions.step(at);
     this.#flush();
     const outer = meter.enter(Part.Paint);
@@ -320,15 +342,22 @@ export class Stage {
     return this.#layers.lay(this.#width, this.#height, this.#scale, measure);
   }
 
-  /** What was only moved, turned or faded since the last frame: true when no new painting is needed. */
+  /**
+   * What was only moved, turned or faded since the last frame, or changed in a custom element that can show it
+   * where it is: true when no new painting is needed.
+   */
   #patch(now: f64): bool {
     if (
       elements.dirty ||
-      (!this.#any(elements.turned) && !this.#any(elements.recoloured)) ||
+      (
+        !this.#any(elements.turned) &&
+        !this.#any(elements.recoloured) &&
+        !this.#customs.live(this.paintings)
+      ) ||
       elements.wanted !== null ||
       elements.asked.length > 0 ||
       this.paintings === 0 ||
-      now >= this.#dueAt(now)
+      now >= this.#dueWithout(now)
     ) {
       return false;
     }
@@ -347,7 +376,7 @@ export class Stage {
         return false;
       }
     }
-    if (!this.#recolor()) {
+    if (!this.#recolor() || !this.#customs.redraw(this.paintings)) {
       return false;
     }
     this.painted = 0;
@@ -551,6 +580,12 @@ export class Stage {
         this.#boxes.set(id, item);
       }
     }
+    const custom = elements.custom[id];
+    if (custom !== null && !t.contents[id]) {
+      custom.painting = this.paintings;
+      const [scale, radius] = [this.#scale, style.radius];
+      custom.paint({ scene: s, x: left, y: top, width: w, height: h, scale, radius });
+    }
     if (elements.isText[id]) {
       const field = elements.field(id);
       if (field !== null) {
@@ -646,10 +681,19 @@ export class Stage {
   }
 
   #dueAt(now: f64): f64 {
+    return this.#customs.ticks(this.paintings) ? now : this.#dueWithout(now);
+  }
+
+  /** The same without the custom elements that move by themselves. */
+  #dueWithout(now: f64): f64 {
     if (this.#touches.gliding) {
       return now;
     }
     let due = Math.min(this.#later.due, Math.min(this.#pointer.due, this.#scrolling.due(now)));
+    if (motions.due < Infinity) {
+      // Nobody sees the window: what moves in it at each look needn't be painted sharp in between.
+      return Math.min(due, motions.due);
+    }
     for (const p of this.#restless) {
       due = Math.min(due, elements.alive(p) ? (elements.look[p.id]?.changed ?? 0.0) + CALM : now);
     }

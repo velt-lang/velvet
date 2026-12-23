@@ -1,0 +1,331 @@
+// saltlight (internal): `Wet`, what the wet ground mirrors. The engine has no such thing, so it is made around it:
+//
+// 1. The world is drawn once more, smaller, by a camera that is as far below the ground as the eye is above it and
+//    looks up as much as that looks down. What it sees is, upside down, what a mirror in the ground would show.
+// 2. A shader of our own goes over the picture: where a pixel's ray meets the ground, it finds out how wet it is
+//    there, bends the way back by stones and rings of rain, and takes the light from that image, blurred as rough
+//    ground blurs.
+// 3. The result is a sheet behind everything, as wide as the picture. The ground itself only adds the light that
+//    lamps give it, so that the sheet is seen through it, and everything that stands hides it.
+
+import {
+  Bindings,
+  Buffer,
+  BufferUse,
+  ComputePass,
+  Format,
+  Pipeline,
+  Sampler,
+  Texture,
+  TextureUse,
+} from "velvet-gpu";
+import { Camera, Fog, linear, Quat, Renderer, ToneMap, Vec3, vec3, World } from "velvet-scene3d";
+import { puddles } from "./skins";
+
+/** The brightest light the mirror's picture can hold: it is drawn so many times darker, as it ends at 1. */
+const RANGE = 24.0;
+/** Images of it, each half as large. */
+const LEVELS: i32 = 6;
+const NUMBERS: i64 = 32;
+
+const DECODE = `
+@group(0) @binding(0) var taken: texture_2d<f32>;
+@group(0) @binding(1) var into: texture_storage_2d<rgba16float, write>;
+@compute @workgroup_size(8, 8) fn main(@builtin(global_invocation_id) id: vec3u) {
+  let c = max(textureLoad(taken, id.xy, 0).rgb, vec3f(0.0));
+  let light = select(pow((c + 0.055) / 1.055, vec3f(2.4)), c / 12.92, c <= vec3f(0.04045));
+  textureStore(into, id.xy, vec4f(light * ${RANGE.toFixed(1)}, 1.0));
+}`;
+
+const HALVE = `
+@group(0) @binding(0) var larger: texture_2d<f32>;
+@group(0) @binding(1) var smoothly: sampler;
+@group(0) @binding(2) var into: texture_storage_2d<rgba16float, write>;
+@compute @workgroup_size(8, 8) fn main(@builtin(global_invocation_id) id: vec3u) {
+  let uv = (vec2f(id.xy) + 0.5) / vec2f(textureDimensions(into));
+  let d = 0.75 / vec2f(textureDimensions(larger));
+  let sum = textureSampleLevel(larger, smoothly, uv + vec2f(-d.x, -d.y), 0.0) + textureSampleLevel(larger, smoothly, uv + vec2f(d.x, -d.y), 0.0) +
+    textureSampleLevel(larger, smoothly, uv + vec2f(-d.x, d.y), 0.0) + textureSampleLevel(larger, smoothly, uv + d, 0.0);
+  textureStore(into, id.xy, sum * 0.25);
+}`;
+
+const WET = `
+struct How {
+  eye: vec4f,      // w: seconds
+  right: vec4f,    // times half the picture's width a metre away; w: how hard it rains
+  up: vec4f,       // the same; w: how wet it is
+  ahead: vec4f,    // w: how large a pixel is a metre away
+  air: vec4f,      // the fog: how thick, 1 over its height, its base
+  fog: vec4f,
+}
+@group(0) @binding(0) var<uniform> how: How;
+@group(0) @binding(1) var mirrored: texture_2d<f32>;
+@group(0) @binding(2) var smoothly: sampler;
+@group(0) @binding(3) var puddles: texture_2d<f32>;
+@group(0) @binding(4) var again: sampler;
+@group(0) @binding(5) var into: texture_storage_2d<rgba16float, write>;
+
+// smoothstep, but it may also go down: there that is for each GPU to decide.
+fn ramp(a: f32, b: f32, x: f32) -> f32 {
+  let t = clamp((x - a) / (b - a), 0.0, 1.0);
+  return t * t * (3.0 - 2.0 * t);
+}
+fn mixed(a: u32) -> u32 {
+  var x = a;
+  x = (x ^ (x >> 16u)) * 0x45d9f3bu;
+  x = (x ^ (x >> 16u)) * 0x45d9f3bu;
+  return x ^ (x >> 16u);
+}
+fn chance(p: vec2i, seed: u32) -> f32 {
+  return f32(mixed(u32(p.x) + mixed(u32(p.y) + mixed(seed))) >> 8u) / 16777216.0;
+}
+// How the surface leans where drops have just fallen: rings that grow and fade.
+fn rings(p: vec2f, seed: u32, size: f32) -> vec2f {
+  let q = p / size;
+  let cell = vec2i(floor(q));
+  var lean = vec2f(0.0);
+  let speed = 1.1 + 0.6 * chance(cell, seed + 9u);
+  let time = how.eye.w * speed + chance(cell, seed);
+  let turn = i32(floor(time));
+  let t = fract(time);
+  let at = vec2f(chance(cell + turn * 7, seed + 1u), chance(cell + turn * 13, seed + 2u)) * 0.5 + 0.25;
+  let to = (fract(q) - at) * size;
+  let r = length(to);
+  let front = t * size * 0.42;
+  let off = (r - front) / (size * 0.045);
+  let much = exp(-off * off) * sin(off * 2.6) * (1.0 - t) * (1.0 - t) * step(chance(cell + turn, seed + 3u), how.right.w);
+  return to / max(r, 1e-4) * much;
+}
+fn seen(q: vec3f) -> vec2f {
+  // Where the eye sees \`q\` turned over in the ground is, upside down, where the mirror's camera sees it.
+  let v = vec3f(q.x, -q.y, q.z) - how.eye.xyz;
+  let far = max(dot(v, how.ahead.xyz), 0.05);
+  let x = dot(v, how.right.xyz) / dot(how.right.xyz, how.right.xyz) / far;
+  let y = dot(v, how.up.xyz) / dot(how.up.xyz, how.up.xyz) / far;
+  return vec2f(x, y) * 0.5 + 0.5;
+}
+@compute @workgroup_size(8, 8) fn main(@builtin(global_invocation_id) id: vec3u) {
+  let size = vec2f(textureDimensions(into));
+  let at = (vec2f(id.xy) + 0.5) / size * vec2f(2.0, -2.0) + vec2f(-1.0, 1.0);
+  let d = normalize(how.ahead.xyz + how.right.xyz * at.x + how.up.xyz * at.y);
+  if (d.y > -1e-4 || how.eye.y <= 0.0) {
+    textureStore(into, id.xy, vec4f(0.0));
+    return;
+  }
+  let far = -how.eye.y / d.y;
+  let p = how.eye.xyz + d * far;
+  // How much of the ground a pixel covers, along the view.
+  let pixel = how.ahead.w * far;
+  let lod = log2(max(pixel / 18.0 * 1024.0 / sqrt(max(-d.y, 0.05)), 1.0));
+  let map = textureSampleLevel(puddles, again, p.xz / 18.0, lod);
+  let deep = ramp(0.40, 0.47, map.r + (how.up.w - 0.5) * 0.4);
+  let damp = ramp(0.10, 0.45, map.r + (how.up.w - 0.5) * 0.4);
+  let near = ramp(0.05, 0.012, pixel);
+  // The stones of the asphalt lean this way and that; water covers them.
+  let fine = textureSampleLevel(puddles, again, p.xz / 1.7, max(lod - 2.0, 0.0)).g - textureSampleLevel(puddles, again, p.xz / 1.7 + vec2f(0.004, 0.0), max(lod - 2.0, 0.0)).g;
+  let fine_z = textureSampleLevel(puddles, again, p.xz / 1.7, max(lod - 2.0, 0.0)).g - textureSampleLevel(puddles, again, p.xz / 1.7 + vec2f(0.0, 0.004), max(lod - 2.0, 0.0)).g;
+  var lean = vec2f(fine, fine_z) * 1.3 * (1.0 - deep);
+  let wind = vec2f(sin(p.x * 7.0 + p.z * 3.0 + how.eye.w * 1.7), sin(p.z * 8.0 - p.x * 2.0 + how.eye.w * 2.1));
+  lean += wind * 0.0016 * deep;
+  lean += (rings(p.xz, 3u, 0.34) + rings(p.xz + 0.17, 5u, 0.23)) * near * mix(0.02, 0.11, deep);
+  let rough = mix(mix(0.115, 0.060, damp), 0.0035, deep);
+  let turn = fract(52.9829189 * fract(dot(vec2f(id.xy), vec2f(0.06711056, 0.00583715)))) * 6.2831853;
+  let many = 9;
+  // How far the things are that it mirrors: as far as houses here.
+  let reach = 13.0;
+  let spread = rough * 2.0 * reach / (far + reach) / how.ahead.w * 0.5;
+  let level = clamp(log2(max(spread, 1.0) * 0.55), 0.0, ${LEVELS - 1}.0);
+  var sum = vec3f(0.0);
+  for (var i = 0; i < many; i++) {
+    let r = sqrt(-2.0 * log(1.0 - (f32(i) + 0.5) / f32(many) * 0.985));
+    let a = f32(i) * 2.3999632 + turn;
+    let n = normalize(vec3f(lean.x + cos(a) * r * rough, 1.0, lean.y + sin(a) * r * rough));
+    var back = reflect(d, n);
+    back.y = abs(back.y);
+    let c = textureSampleLevel(mirrored, smoothly, seen(p + back * reach), level).rgb;
+    // One very bright spot would be a grain.
+    sum += min(c, vec3f(9.0));
+  }
+  sum /= f32(many);
+  let straight = 1.0 - max(-d.y, 0.0);
+  let whole = 0.05 + 0.95 * pow(straight, 3.7);
+  let much = whole * mix(mix(0.62, 0.95, damp), 1.0, deep);
+  // The fog on the way there, as the engine has it.
+  let climb = d.y * far * how.air.y;
+  let even = select((1.0 - exp(-climb)) / climb, 1.0, abs(climb) < 1e-3);
+  let left = exp(-how.air.x * far * even * exp(-(how.eye.y - how.air.z) * how.air.y));
+  let air = how.fog.rgb * (1.0 - left);
+  textureStore(into, id.xy, vec4f(air * (1.0 - much) + sum * much * mix(left, 1.0, 0.5), 1.0));
+}`;
+
+/** All it has for a picture of one size. */
+class Sheets {
+  readonly width: i32;
+  readonly height: i32;
+  readonly drawn: Texture;
+  readonly light: Texture;
+  readonly out: Texture;
+  readonly steps: { pipeline: Pipeline; bindings: Bindings[]; x: i32; y: i32 }[] = [];
+  readonly #views: Texture[] = [];
+
+  constructor(
+    width: i32,
+    height: i32,
+    numbers: Buffer,
+    wet: Texture,
+    smoothly: Sampler,
+    again: Sampler,
+  ) {
+    this.width = width;
+    this.height = height;
+    const half = (n: i32, by: i32): i32 => Math.max(n / by, 1) as i32;
+    const format = Format.Rgba16f;
+    const [w, h] = [half(width, 2), half(height, 2)];
+    this.drawn = Texture.create(w, h, format, TextureUse.Target | TextureUse.Sampled);
+    const use = TextureUse.Sampled | TextureUse.Storage;
+    this.light = Texture.make({ width: w, height: h, format, use, mips: LEVELS });
+    this.out = Texture.create(w, h, format, use);
+    for (let i: i32 = 0; i < LEVELS; i++) {
+      this.#views.push(this.light.view({ mip: i }));
+    }
+    const name = "saltlight/wet";
+    const add = (pipeline: Pipeline, bindings: Bindings, into: Texture): void => {
+      this.steps.push({
+        pipeline,
+        bindings: [bindings],
+        x: (into.width + 7) / 8,
+        y: (into.height + 7) / 8,
+      });
+    };
+    const decode = Pipeline.compute(DECODE, "main", name);
+    add(decode, decode.bind(0, [this.drawn, this.#views[0]]), this.#views[0]);
+    const halve = Pipeline.compute(HALVE, "main", name);
+    for (let i: i64 = 1; i < (LEVELS as i64); i++) {
+      add(halve, halve.bind(0, [this.#views[i - 1], smoothly, this.#views[i]]), this.#views[i]);
+    }
+    const last = Pipeline.compute(WET, "main", name);
+    add(last, last.bind(0, [numbers, this.light, smoothly, wet, again, this.out]), this.out);
+  }
+
+  dispose(): void {
+    for (const s of this.steps) {
+      s.bindings[0].dispose();
+    }
+    for (const v of this.#views) {
+      v.dispose();
+    }
+    this.drawn.dispose();
+    this.light.dispose();
+    this.out.dispose();
+  }
+}
+
+export class Wet {
+  /** How hard it rains and how much water there is, 0 to 1. */
+  rain: f64 = 0.7;
+  water: f64 = 0.6;
+  readonly renderer: Renderer = new Renderer({ format: Format.Rgba16f, samples: 1 });
+  readonly #camera: Camera = new Camera({ exposure: 1.0 / RANGE, toneMap: ToneMap.None });
+  readonly #numbers: Buffer = new Buffer(NUMBERS * 4, BufferUse.Uniform);
+  readonly #data: f32[] = new Array<f32>(NUMBERS).fill(0.0);
+  readonly #puddles: Texture = puddles();
+  readonly #smoothly: Sampler = new Sampler({ smoothMips: true });
+  readonly #again: Sampler = new Sampler({ repeat: true, smoothMips: true });
+  #sheets: Sheets | null = null;
+  #pass: ComputePass | null = null;
+
+  /** What the ground mirrors for a picture of `width` by `height`: the same texture again while that stays. */
+  sheet(width: i32, height: i32): Texture {
+    const have = this.#sheets;
+    if (have !== null && have.width === width && have.height === height) {
+      return have.out;
+    }
+    have?.dispose();
+    const made = new Sheets(
+      width,
+      height,
+      this.#numbers,
+      this.#puddles,
+      this.#smoothly,
+      this.#again,
+    );
+    this.#sheets = made;
+    return made.out;
+  }
+
+  dispose(): void {
+    this.renderer.dispose();
+    this.#sheets?.dispose();
+    this.#sheets = null;
+    this.#again.dispose();
+    this.#smoothly.dispose();
+    this.#puddles.dispose();
+    this.#numbers.dispose();
+  }
+
+  /** Makes the shaders for `world`, without keeping the thread. */
+  async prepare(world: World): Promise<void> {
+    const name = "saltlight/wet";
+    const own = [DECODE, HALVE, WET].map((code) => Pipeline.computeAsync(code, "main", name));
+    await Promise.all(own);
+    await this.renderer.prepare(world);
+  }
+
+  /** Works out what the ground shows of `world` for `camera`, which must not lean to a side. */
+  draw(world: World, camera: Camera, time: f64): void {
+    const sheets = this.#sheets;
+    if (sheets === null) {
+      return;
+    }
+    const [eye, turn] = [camera.position, camera.rotation];
+    const ahead = turn.rotate(vec3(0.0, 0.0, -1.0));
+    const m = this.#camera;
+    m.position = vec3(eye.x, -eye.y, eye.z);
+    m.rotation = Quat.lookAlong(vec3(ahead.x, -ahead.y, ahead.z));
+    m.fov = camera.fov;
+    m.near = camera.near;
+    m.far = camera.far;
+    this.renderer.render(world, m, sheets.drawn);
+    this.#send(camera, eye, turn, ahead, time, world.fog, sheets);
+    const have = this.#pass;
+    have?.again("saltlight/wet");
+    const pass = have ?? new ComputePass("saltlight/wet");
+    this.#pass = pass;
+    for (const s of sheets.steps) {
+      pass.run(s.pipeline, s.bindings, s.x, s.y);
+    }
+    pass.end();
+  }
+
+  #send(
+    camera: Camera,
+    eye: Vec3,
+    turn: Quat,
+    ahead: Vec3,
+    time: f64,
+    fog: Fog | null,
+    s: Sheets,
+  ): void {
+    const d = this.#data;
+    const high = Math.tan(camera.fov * 0.5);
+    const wide = high * (s.width as f64) / (s.height as f64);
+    const put = (at: i64, v: Vec3, w: f64): void => {
+      d[at] = v.x as f32;
+      d[at + 1] = v.y as f32;
+      d[at + 2] = v.z as f32;
+      d[at + 3] = w as f32;
+    };
+    put(0, eye, time);
+    put(4, turn.rotate(vec3(wide, 0.0, 0.0)), this.rain);
+    put(8, turn.rotate(vec3(0.0, high, 0.0)), this.water);
+    put(12, ahead, 2.0 * high / (s.out.height as f64));
+    const c = fog?.color ?? null;
+    put(
+      16,
+      vec3(3.0 / (fog?.visibility ?? 1e9), 1.0 / (fog?.height ?? 1e9), fog?.base ?? 0.0),
+      0.0,
+    );
+    put(20, vec3(linear(c?.r ?? 0.0), linear(c?.g ?? 0.0), linear(c?.b ?? 0.0)), 0.0);
+    this.#numbers.write(d);
+  }
+}

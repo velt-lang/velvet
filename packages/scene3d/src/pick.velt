@@ -1,0 +1,130 @@
+// scene3d (internal): `World.pick`: what a ray meets first in a world.
+
+import { Ray, Vec3 } from "velvet-math";
+import { Geometry } from "./geometry";
+import { Look } from "./material";
+import { meets } from "./triangles";
+import { Object3D, World } from "./world";
+
+/** What a ray met. */
+export type Hit = {
+  readonly object: Object3D;
+  /** Where, in the world. */
+  readonly point: Vec3;
+  /** Away from the triangle that was met, to the side the ray came from. */
+  readonly normal: Vec3;
+  /** From where the ray begins, in metres. */
+  readonly distance: f64;
+};
+
+export type PickOptions = {
+  /** No further than this, in metres. */
+  far?: f64;
+  /** False: the ray goes through it. */
+  accepts?: (object: Object3D) => bool;
+};
+
+/** Where the corners of a shape with bones are. */
+const corners: f64[] = [];
+
+export function pick(world: World, ray: Ray, options: PickOptions): Hit | null {
+  world.update();
+  const [o, d] = [ray.origin, ray.direction.normalized()];
+  // (Nothing is met along no direction, or from nowhere.)
+  if (!(d.dot(d) > 0.5) || !o.isFinite()) {
+    return null;
+  }
+  const accepts = options.accepts;
+  let far = options.far ?? Infinity;
+  let best: Hit | null = null;
+  const [x, y, z, r] = [world.sphereX, world.sphereY, world.sphereZ, world.sphereR];
+  for (let s: i64 = 0; s < (r.length as i64); s++) {
+    const radius = r[s] as f64;
+    // What isn't shown, or nothing, has less than none.
+    if (!(radius >= 0.0)) {
+      continue;
+    }
+    const [mx, my, mz] = [(x[s] as f64) - o.x, (y[s] as f64) - o.y, (z[s] as f64) - o.z];
+    const along = mx * d.x + my * d.y + mz * d.z;
+    const wide = radius * 1.0001 + 1e-6 * (1.0 + Math.abs(along));
+    const beside = mx * mx + my * my + mz * mz - along * along;
+    if (beside > wide * wide || along + wide < 0.0 || along - wide > far) {
+      continue;
+    }
+    const object = world.objectAt(s as i32);
+    const geometry = world.geometry(object);
+    if (geometry === null) {
+      continue;
+    }
+    const hit = meet(world, object, geometry, o, d, far);
+    if (hit !== null && (accepts === undefined || accepts(object))) {
+      [best, far] = [hit, hit.distance];
+    }
+  }
+  return best;
+}
+
+function meet(world: World, object: Object3D, g: Geometry, o: Vec3, d: Vec3, far: f64): Hit | null {
+  const both = ((world.material(object)?.look ?? 0) & Look.BothSides) !== 0;
+  const skin = world.skin(object);
+  if (skin !== null && g.bones > 0) {
+    return meetBent(world, object, g, o, d, far, both);
+  }
+  const m = world.matrix(object);
+  const back = m.inverse();
+  if (back === null) {
+    // Shrunk to nothing along an axis: it has no such way.
+    return null;
+  }
+  // The direction isn't made as long as 1 there, so distances stay the world's.
+  const tree = g.tree();
+  const at = tree.hit(back.transformPoint(o), back.transformDirection(d), far, both);
+  if (at === Infinity) {
+    return null;
+  }
+  const [p, t] = [g.positions, tree.found * 3];
+  const corner = (k: i64): Vec3 => {
+    const c = (g.indices[t + k] as i64) * 3;
+    return m.transformPoint({ x: p[c] as f64, y: p[c + 1] as f64, z: p[c + 2] as f64 });
+  };
+  return met(object, corner(0), corner(1), corner(2), o, d, at);
+}
+
+/** One that bones bend is somewhere else each time: its corners are worked out, and each triangle is looked at. */
+function meetBent(
+  world: World,
+  object: Object3D,
+  g: Geometry,
+  o: Vec3,
+  d: Vec3,
+  far: f64,
+  both: bool,
+): Hit | null {
+  const ray: Ray = { origin: o, direction: d };
+  if (ray.hitBox(world.box(object)) === null) {
+    return null;
+  }
+  const over = world.bendCorners(object, g, corners);
+  const corner = (i: i64): Vec3 => {
+    const c = (g.indices[i] as i64) * 3;
+    return { x: corners[c], y: corners[c + 1], z: corners[c + 2] };
+  };
+  let [best, found]: [f64, i64] = [far, -1];
+  for (let i: i64 = 0; i < (g.indices.length as i64); i += 3) {
+    // Mirrored, its fronts are its backs.
+    const [a, b, c] = [corner(i), corner(over ? i + 2 : i + 1), corner(over ? i + 1 : i + 2)];
+    const at = meets(o, d, a, b, c, both);
+    if (at < best) {
+      [best, found] = [at, i];
+    }
+  }
+  if (found < 0) {
+    return null;
+  }
+  return met(object, corner(found), corner(found + 1), corner(found + 2), o, d, best);
+}
+
+function met(object: Object3D, a: Vec3, b: Vec3, c: Vec3, o: Vec3, d: Vec3, distance: f64): Hit {
+  const n = (b - a).cross(c - a).normalized();
+  return { object, point: o + d * distance, normal: n.dot(d) > 0.0 ? -n : n, distance };
+}
