@@ -3,6 +3,7 @@
 #include "gpu.h"
 
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -67,6 +68,7 @@ struct vgpu_surface {
 static vgpu_surface *surfaces; // all there are
 static void frame_end(vgpu_surface *s, int release);
 static int current(vgpu_surface *s);
+static void idle_now(void);
 
 static held holding = {&holding, &holding, NULL};
 static void hold(void *whole, void (*let_go)(void *)) {
@@ -104,6 +106,8 @@ static _Atomic int lost;
 static int32_t generation;
 static int32_t encoders; // so far
 static int32_t has_clock; // whether passes can be timed
+// What is recorded with something of the device before is dropped, and `vgpu_submit` says so.
+static int32_t spoilt;
 static void clocks_forget(void);
 static const WGPUPassTimestampWrites *clocked(WGPUPassTimestampWrites *into, const char *name);
 static uint32_t largest; // side of a texture
@@ -293,10 +297,13 @@ int32_t vgpu_open(const char *library) {
 }
 const char *vgpu_error(void) { return error; }
 int64_t vgpu_error_count(void) { return errors; }
-int32_t vgpu_lost(void) { return gone(); }
+int32_t vgpu_lost(void) { return taken(); }
 int32_t vgpu_generation(void) { return generation; }
 void vgpu_lose(void) {
-  if (!lost) give_up("it was given up");
+  if (lost) return;
+  // What was drawn into a frame keeps it, until somebody sees that the GPU is done.
+  if (surfaces) idle_now();
+  give_up("it was given up");
 }
 // Lost devices whose work isn't done: it keeps the memory it uses until someone looks whether it is. Only then
 // are they released: that waits for the work, for ever if the GPU doesn't answer. Shaders and jobs have a
@@ -322,7 +329,7 @@ static void leave(WGPUDevice d) {
   }
 }
 int32_t vgpu_reopen(void) {
-  if (!lost) return 0;
+  if (!taken()) return 0;
   if (device) w.DeviceDestroy(device);
   clocks_forget();
   // What was recorded keeps all it uses.
@@ -332,8 +339,12 @@ int32_t vgpu_reopen(void) {
   pass = NULL;
   compute = NULL;
   encoder = NULL;
+  spoilt = 0;
   // Of a device that Windows took away nothing may be left, or there is no new one.
-  for (held *h = holding.after; h != &holding; h = h->after) h->let_go(h);
+  for (held *h = holding.after, *after; h != &holding; h = after) {
+    after = h->after; // a read may be gone then
+    h->let_go(h);
+  }
   for (vgpu_surface *s = surfaces; s; s = s->after) {
     if (s->ghost) w.TextureRelease(s->ghost);
     s->ghost = NULL;
@@ -399,8 +410,6 @@ static WGPUStringView named(void) {
   return view(now);
 }
 
-// What is recorded with something of the device before is dropped, and `vgpu_submit` says so.
-static int32_t spoilt;
 static int of_before(const void *it) {
   if (it) return 0;
   fail_text("it was the device's before this one", NULL);
@@ -514,6 +523,7 @@ vgpu_texture *vgpu_texture_new(const vgpu_texture_desc *p) {
                              .size = {(uint32_t)p->width, (uint32_t)p->height, (uint32_t)p->layers},
                              .format = format_of(p->format), .mipLevelCount = (uint32_t)p->mips,
                              .sampleCount = (uint32_t)p->samples};
+  if (taken()) return NULL;
   catcher c;
   catch_errors(&c);
   WGPUTexture t = w.DeviceCreateTexture(device, &d);
@@ -1504,8 +1514,8 @@ void vgpu_copy_texture(vgpu_texture *from, vgpu_texture *to) {
 int32_t vgpu_submit(void) {
   look_back();
   if (in_pass()) return 2;
-  taken();
-  if (spoilt) {
+  // Not finished either on a lost device: wgpu then keeps it for good, and the device with it.
+  if (taken() || spoilt) {
     if (encoder) w.CommandEncoderRelease(encoder);
     encoder = NULL;
     spoilt = 0;

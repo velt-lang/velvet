@@ -28,8 +28,6 @@ void vgpu_os_watch(const char *adapter);
 // Whether the system took that GPU's device away, and why, where it can be asked: wgpu ends the process for what is
 // submitted after that. Where it says no, the loss is known by the first call that fails.
 int32_t vgpu_os_removed(char *why, size_t size);
-// Takes it away, for the tests; 0: that can't be done here.
-int32_t vgpu_test_remove(void);
 // Waits about 0.1 ms, never much less: how often a wait looks is what its patience is counted in.
 void vgpu_os_nap(void);
 // After wgpu has sized it: what wgpu leaves in a way we don't want.
