@@ -17,10 +17,16 @@
 
 // The device, each OS's own (native/<os>): what `vsnd_start_output` and the others do.
 typedef struct vsnd_output vsnd_output;
-vsnd_output *vsnd_output_open(vsnd_mixer *m, int32_t silent);
+// It mixes by `vsnd_mix_live` with `turn`, holds the mixer until it lets go of it (`vsnd_mixer_drop`), and
+// closes without keeping anybody waiting: a device can take seconds to open. `opening`: tests, how many.
+vsnd_output *vsnd_output_open(vsnd_mixer *m, int32_t turn, int32_t silent, double opening);
 void vsnd_output_close(vsnd_output *o);
 int32_t vsnd_output_heard(vsnd_output *o);
-void vsnd_output_break(vsnd_output *o, int32_t refusals);
+void vsnd_output_break(vsnd_output *o, int32_t refusals, int32_t deaf);
+// Lets another thread go first.
+void vsnd_yield(void);
+
+void vsnd_mixer_drop(vsnd_mixer *m);
 
 struct vsnd_data {
   atomic_int users;
@@ -74,11 +80,12 @@ typedef struct {
   int32_t channels, group, placed;
   float rate, near, far, rise;
   // The audio thread's. `place`: the frame, with 32 bits of a part, a stream's counted from frame `base`
-  // on, so that it never grows too large; `run`: 0 silent (paused, stopped) to
-  // 1; `way`: from the sound's channels to left and right; `gain`: what the last block ended with.
-  int64_t place, base;
+  // on, so that it never grows too large; `step`: how far it goes in a frame of the mix; `come`: how much
+  // of its beginning's fade is done, 0 to 1; `run`: 0 silent (paused, stopped) to 1; `way`: from the
+  // sound's channels to left and right; `gain`: what the last block ended with.
+  int64_t place, base, step;
   int32_t begun, looped;
-  float run, way[4], gain[4];
+  float come, run, way[4], gain[4];
 } voice;
 
 typedef struct {
@@ -88,12 +95,15 @@ typedef struct {
 } group;
 
 struct vsnd_mixer {
+  // The game's hold, and each output's.
+  atomic_int users;
   // The game's side only: one of its threads at a time.
   atomic_flag gate;
   vsnd_output *output;
   int32_t next;
-  // Somebody mixes.
+  // Somebody mixes. Only an output with the newest `turn` may: one that closes has an old one.
   atomic_flag busy;
+  atomic_int turn;
   _Atomic float ear[9]; // place, ahead, right
   _Atomic int64_t time, starved;
   group groups[VSND_GROUPS];

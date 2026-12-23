@@ -61,20 +61,9 @@ double vsnd_file_rate(vsnd_file *f) { return f->rate; }
 int64_t vsnd_file_frames(vsnd_file *f) { return f->frames; }
 
 int64_t vsnd_file_read(vsnd_file *f, float *samples, int64_t frames) {
-  int64_t done = 0;
-  while (done < frames) {
-    UInt32 n = (UInt32)(frames - done < 1 << 20 ? frames - done : 1 << 20);
-    AudioBufferList into = {1, {{(UInt32)f->channels, n * 4 * (UInt32)f->channels,
-                                 samples + done * f->channels}}};
-    if (ExtAudioFileRead(f->file, &n, &into) != noErr) {
-      return -1;
-    }
-    if (n == 0) {
-      break;
-    }
-    done += n;
-  }
-  return done;
+  UInt32 n = (UInt32)(frames < 1 << 20 ? frames : 1 << 20);
+  AudioBufferList into = {1, {{(UInt32)f->channels, n * 4 * (UInt32)f->channels, samples}}};
+  return ExtAudioFileRead(f->file, &n, &into) == noErr ? n : -1;
 }
 
 int32_t vsnd_file_seek(vsnd_file *f, int64_t frame) {

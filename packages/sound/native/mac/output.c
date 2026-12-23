@@ -5,10 +5,12 @@
 #include <AudioToolbox/AudioToolbox.h>
 #include <CoreAudio/CoreAudio.h>
 #include <dispatch/dispatch.h>
+#include <sched.h>
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 
 #include "../mixer.h"
 
@@ -22,16 +24,19 @@
 
 struct vsnd_output {
   vsnd_mixer *mixer;
+  int32_t turn;
   int silent;
   atomic_int taken; // counts the device's calls
   atomic_int heard;
   // The queue's own.
   dispatch_queue_t queue;
   dispatch_source_t timer;
-  dispatch_semaphore_t over;
   AudioUnit unit;
   int seen, idle, failed, refusals;
   int fresh; // the unit was opened, and has taken nothing yet
+  // Tests: seconds that it takes to open a unit, and ticks before the unit takes anything.
+  double opening;
+  int deaf;
   uint64_t last; // when the mixer's time was last known to go on, ns
 };
 
@@ -41,7 +46,7 @@ static OSStatus take(void *context, AudioUnitRenderActionFlags *flags, const Aud
   (void)time, (void)bus;
   vsnd_output *o = context;
   AudioBuffer *b = &into->mBuffers[0];
-  int32_t mixed = vsnd_mix_live(o->mixer, b->mData, frames);
+  int32_t mixed = vsnd_mix_live(o->mixer, o->turn, b->mData, frames);
   if (o->silent || !mixed) {
     memset(b->mData, 0, b->mDataByteSize);
     *flags |= kAudioUnitRenderAction_OutputIsSilence;
@@ -73,6 +78,9 @@ static void shut(vsnd_output *o) {
 }
 
 static void open_unit(vsnd_output *o) {
+  if (o->opening > 0) {
+    usleep((useconds_t)(o->opening * 1e6));
+  }
   if (o->refusals > 0) {
     o->refusals--;
     return;
@@ -102,7 +110,8 @@ static void open_unit(vsnd_output *o) {
                            &from, sizeof from) != noErr ||
       (o->silent && AudioUnitSetParameter(o->unit, kHALOutputParam_Volume, kAudioUnitScope_Global, 0, 0,
                                           0) != noErr) ||
-      AudioUnitInitialize(o->unit) != noErr || AudioOutputUnitStart(o->unit) != noErr) {
+      AudioUnitInitialize(o->unit) != noErr ||
+      (!o->deaf && AudioOutputUnitStart(o->unit) != noErr)) {
     shut(o);
   }
   o->fresh = 1;
@@ -121,6 +130,9 @@ static void look(void *context) {
   }
   atomic_store(&o->heard, 0);
   o->idle++;
+  if (o->unit && o->fresh && o->idle == o->deaf) {
+    AudioOutputUnitStart(o->unit);
+  }
   o->failed |= o->idle >= PATIENCE;
   if (o->idle >= (o->unit && o->fresh ? PATIENCE_NEW : PATIENCE)) {
     o->idle = 0;
@@ -137,14 +149,18 @@ static void look(void *context) {
   o->last = now;
   for (int64_t left = (int64_t)(gone * VSND_RATE / NSEC_PER_SEC); left > 0; left -= PIECE) {
     float unheard[PIECE * 2];
-    vsnd_mix_live(o->mixer, unheard, left < PIECE ? left : PIECE);
+    vsnd_mix_live(o->mixer, o->turn, unheard, left < PIECE ? left : PIECE);
   }
 }
 
+// The last of the queue's.
 static void finish(void *context) {
   vsnd_output *o = context;
   shut(o);
-  dispatch_semaphore_signal(o->over);
+  vsnd_mixer_drop(o->mixer);
+  dispatch_release(o->timer);
+  dispatch_release(o->queue);
+  free(o);
 }
 
 static void begin(void *context) {
@@ -153,14 +169,15 @@ static void begin(void *context) {
   open_unit(o);
 }
 
-vsnd_output *vsnd_output_open(vsnd_mixer *m, int32_t silent) {
+vsnd_output *vsnd_output_open(vsnd_mixer *m, int32_t turn, int32_t silent, double opening) {
   vsnd_output *o = calloc(1, sizeof *o);
   if (!o) {
     return NULL;
   }
   o->mixer = m;
+  o->turn = turn;
   o->silent = silent;
-  o->over = dispatch_semaphore_create(0);
+  o->opening = opening;
   o->queue = dispatch_queue_create("sound output", DISPATCH_QUEUE_SERIAL);
   // Opening a device can take long (headphones that wake up): not on the caller's thread.
   dispatch_async_f(o->queue, o, begin);
@@ -174,14 +191,8 @@ vsnd_output *vsnd_output_open(vsnd_mixer *m, int32_t silent) {
   return o;
 }
 
-void vsnd_output_close(vsnd_output *o) {
-  dispatch_source_cancel(o->timer);
-  dispatch_semaphore_wait(o->over, DISPATCH_TIME_FOREVER);
-  dispatch_release(o->timer);
-  dispatch_release(o->queue);
-  dispatch_release(o->over);
-  free(o);
-}
+// The queue may be waiting for a device: it is not waited for, and does the rest when it can.
+void vsnd_output_close(vsnd_output *o) { dispatch_source_cancel(o->timer); }
 
 int32_t vsnd_output_heard(vsnd_output *o) { return atomic_load(&o->heard); }
 
@@ -191,9 +202,13 @@ static void stop_unit(void *context) {
     AudioOutputUnitStop(o->unit);
   }
 }
-void vsnd_output_break(vsnd_output *o, int32_t refusals) {
+void vsnd_output_break(vsnd_output *o, int32_t refusals, int32_t deaf) {
   dispatch_suspend(o->timer);
   dispatch_sync_f(o->queue, o, stop_unit);
-  o->refusals = refusals; // nothing of the queue's runs now
+  // Nothing of the queue's runs now.
+  o->refusals = refusals;
+  o->deaf = deaf;
   dispatch_resume(o->timer);
 }
+
+void vsnd_yield(void) { sched_yield(); }
