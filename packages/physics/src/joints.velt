@@ -1,0 +1,596 @@
+// physics (internal): `Joints`, what holds bodies together.
+//
+// Each joint works on what it must take away: three directions in which its anchors may not part, up to
+// three around which the bodies may not turn, and at most one along or around its axis with a motor and
+// limits. All of it is worked out again in every small step, from where the bodies are by then, so that
+// fast swinging things keep their length.
+
+import { Frame, Sym3 } from "./frame";
+import { Body, Joint } from "./handles";
+import { Quat } from "./quat";
+import { Soft, Solver } from "./solver";
+import { NONE, Store } from "./store";
+import { sideways, UP, Vec3, ZERO } from "./vec3";
+
+export type JointKind = "fixed" | "ball" | "hinge" | "slider" | "spring";
+
+const FIXED: i32 = 0;
+const BALL: i32 = 1;
+const HINGE: i32 = 2;
+const SLIDER: i32 = 3;
+const SPRING: i32 = 4;
+
+export type JointOptions = {
+  /**
+   * `fixed`: the two move as one. `ball`: they turn freely around a point. `hinge`: they turn around an axis.
+   * `slider`: one moves along an axis of the other. `spring`: two points are drawn to a distance.
+   */
+  kind: JointKind;
+  a: Body;
+  /** Without it the world holds `a`; what is said of `b` below is `a` then. */
+  b?: Body;
+  /** Where they are joined, in the world as it is now. Default: `a`'s position. */
+  anchor?: Vec3;
+  /** `spring`: where it holds `b`. Default: `b`'s position, or `anchor` for the world. */
+  anchorB?: Vec3;
+  /** `hinge`, `slider`: along what, in the world as it is now. `ball`: the middle of the cone. Default: up. */
+  axis?: Vec3;
+  /**
+   * `hinge`: from where to where `b` may turn, in radians against the clock seen from the axis' tip, 0 as it
+   * is now; within half a turn each way. `slider`: from where to where `b` may move, in metres.
+   */
+  min?: f64;
+  /** Also for `ball`: how far the axis may lean, in radians. */
+  max?: f64;
+  /** `hinge`, `slider`: how fast a motor turns or moves `b`, and the most torque or force it has. */
+  motorSpeed?: f64;
+  motorForce?: f64;
+  /** `spring`: the distance it draws to; default: the one now. */
+  length?: f64;
+  /** `spring`: how many times a second it swings (0: a rod), and how much it is damped (1: doesn't swing). */
+  frequency?: f64;
+  damping?: f64;
+  /** Whether the two still push each other. Default: no. */
+  collide?: bool;
+};
+
+/** How fast a joint that was pulled apart comes back at most, in metres or radians a second. */
+const HOME: f64 = 10.0;
+
+/** What a joint is in the world in this small step. */
+struct Now {
+  /** From the bodies' middles to the anchors, and from `a`'s anchor to `b`'s. */
+  readonly toA: Vec3;
+  readonly toB: Vec3;
+  readonly apart: Vec3;
+  /** The joint's axes as `a` and as `b` has them. */
+  readonly own: Frame;
+  readonly other: Frame;
+}
+
+export class Joints {
+  readonly stamp: i64[] = [];
+  readonly kind: i32[] = [];
+  readonly a: i32[] = [];
+  readonly b: i32[] = [];
+  /** Where the joint is on each body, seen from the body's origin; x is its axis. */
+  readonly onA: Frame[] = [];
+  readonly onB: Frame[] = [];
+  readonly min: f64[] = [];
+  readonly max: f64[] = [];
+  readonly motorSpeed: f64[] = [];
+  readonly motorForce: f64[] = [];
+  readonly length: f64[] = [];
+  readonly frequency: f64[] = [];
+  readonly damping: f64[] = [];
+  /** The pushes of the last small step: at the anchor, around the axes, of the motor, limits and spring. */
+  #hold: Vec3[] = [];
+  #bend: Vec3[] = [];
+  #motor: f64[] = [];
+  #low: f64[] = [];
+  #high: f64[] = [];
+  #free: i32[] = [];
+
+  /** Those with a body that is awake: which, the solver's rows of its bodies, and where all is at the start. */
+  #active: i32[] = [];
+  #rowA: i32[] = [];
+  #rowB: i32[] = [];
+  #start: Now[] = [];
+  #soft: Soft = Soft.stiff;
+  #springs: Soft[] = [];
+
+  /** Joins `b` to `a`, at `anchor` on `a` and `anchorB` on `b`. */
+  add(s: Store, o: JointOptions, a: i32, b: i32, anchor: Vec3, anchorB: Vec3): Joint {
+    const kind =
+      o.kind === "fixed"
+        ? FIXED
+        : o.kind === "ball"
+          ? BALL
+          : o.kind === "hinge" ? HINGE : o.kind === "slider" ? SLIDER : SPRING;
+    const axis = o.axis ?? UP;
+    const direction = axis.normalized();
+    if (
+      !anchor.isFinite() || !anchorB.isFinite() || !(Math.abs(direction.length() - 1.0) < 1.0e-6)
+    ) {
+      throw new RangeError("addJoint: the anchor or the axis is no place or direction");
+    }
+    const loose = o.min === undefined && o.max === undefined;
+    const min = kind === BALL ? -Infinity : o.min ?? -Infinity;
+    const max = o.max ?? Infinity;
+    const [speed, force] = [o.motorSpeed ?? 0.0, o.motorForce ?? 0.0];
+    const [length, frequency] = [o.length ?? anchor.distanceTo(anchorB), o.frequency ?? 2.0];
+    const damping = o.damping ?? 0.5;
+    if (!loose && !(min <= max) || kind === BALL && max < 0.0) {
+      throw new RangeError("addJoint: max is less than min, or one is not a number");
+    }
+    if (!(length >= 0.0 && frequency >= 0.0 && damping >= 0.0 && force >= 0.0) || speed !== speed) {
+      throw new RangeError(
+        "addJoint: length, frequency, damping and motorForce can't be less than 0",
+      );
+    }
+    const j = this.#row();
+    s.stamps += 1;
+    this.stamp[j] = s.stamps;
+    this.kind[j] = kind;
+    this.a[j] = a;
+    this.b[j] = b;
+    const side = sideways(direction);
+    const f: Frame = { o: anchor, x: direction, y: side, z: direction.cross(side) };
+    const [fa, fb] = [Frame.of(s.origin(a), s.turn[a]), Frame.of(s.origin(b), s.turn[b])];
+    this.onA[j] = fa.seen(f);
+    this.onB[j] = fb.seen({ o: anchorB, x: f.x, y: f.y, z: f.z });
+    this.min[j] = min;
+    this.max[j] = max;
+    this.motorSpeed[j] = speed;
+    this.motorForce[j] = force;
+    this.length[j] = length;
+    this.frequency[j] = frequency;
+    this.damping[j] = damping;
+    this.#hold[j] = ZERO;
+    this.#bend[j] = ZERO;
+    this.#motor[j] = 0.0;
+    this.#low[j] = 0.0;
+    this.#high[j] = 0.0;
+    while ((s.jointMeets.length as i64) <= (j as i64)) {
+      s.jointMeets.push(false);
+      s.jointNext.push(NONE, NONE);
+      s.jointOther.push(NONE, NONE);
+    }
+    s.jointMeets[j] = o.collide ?? false;
+    s.jointOther[j * 2] = b;
+    s.jointOther[j * 2 + 1] = a;
+    s.jointNext[j * 2] = s.joint[a];
+    s.joint[a] = j * 2;
+    s.jointNext[j * 2 + 1] = s.joint[b];
+    s.joint[b] = j * 2 + 1;
+    return { index: j, stamp: s.stamps };
+  }
+
+  #row(): i32 {
+    const reused = this.#free.pop();
+    if (reused !== undefined) {
+      return reused;
+    }
+    this.stamp.push(0);
+    this.kind.push(FIXED);
+    this.a.push(NONE);
+    this.b.push(NONE);
+    this.onA.push(Frame.none);
+    this.onB.push(Frame.none);
+    this.min.push(0.0);
+    this.max.push(0.0);
+    this.motorSpeed.push(0.0);
+    this.motorForce.push(0.0);
+    this.length.push(0.0);
+    this.frequency.push(0.0);
+    this.damping.push(0.0);
+    this.#hold.push(ZERO);
+    this.#bend.push(ZERO);
+    this.#motor.push(0.0);
+    this.#low.push(0.0);
+    this.#high.push(0.0);
+    return (this.stamp.length - 1) as i32;
+  }
+
+  remove(s: Store, j: i32): void {
+    this.#unlink(s, this.a[j], j * 2);
+    this.#unlink(s, this.b[j], j * 2 + 1);
+    this.stamp[j] = 0;
+    this.#free.push(j);
+  }
+
+  #unlink(s: Store, body: i32, e: i32): void {
+    if (s.joint[body] === e) {
+      s.joint[body] = s.jointNext[e];
+      return;
+    }
+    let before = s.joint[body];
+    while (s.jointNext[before] !== e) {
+      before = s.jointNext[before];
+    }
+    s.jointNext[before] = s.jointNext[e];
+  }
+
+  /** Finds the joints of awake bodies. Each is there once: from its first body that is awake. */
+  prepare(s: Store, solver: Solver, h: f64): void {
+    this.#active.length = 0;
+    this.#rowA.length = 0;
+    this.#rowB.length = 0;
+    this.#start.length = 0;
+    this.#springs.length = 0;
+    this.#soft = Soft.of(Math.min(60.0, 0.25 / h), 5.0, h);
+    for (const b of s.awake) {
+      for (let e = s.joint[b]; e !== NONE; e = s.jointNext[e]) {
+        const j = e >> 1;
+        const [x, y] = [this.a[j], this.b[j]];
+        if ((e & 1) === 1 && s.slot[x] !== NONE) {
+          continue;
+        }
+        const [rowA, rowB] = [s.slot[x] + 1, s.slot[y] + 1];
+        if (solver.light[rowA] + solver.light[rowB] === 0.0) {
+          continue;
+        }
+        const [fa, fb] = [Frame.of(ZERO, s.turn[x]), Frame.of(ZERO, s.turn[y])];
+        const [onA, onB] = [this.onA[j], this.onB[j]];
+        const toA = fa.turn(onA.o - s.middle[x]);
+        const toB = fb.turn(onB.o - s.middle[y]);
+        // Nothing is left of a motor or limits that were taken away.
+        if (!(this.motorForce[j] > 0.0)) {
+          this.#motor[j] = 0.0;
+        }
+        if (!this.#limited(j)) {
+          this.#low[j] = 0.0;
+          this.#high[j] = 0.0;
+        }
+        this.#active.push(j);
+        this.#rowA.push(rowA);
+        this.#rowB.push(rowB);
+        this.#start.push({
+          toA,
+          toB,
+          apart: s.place[y] - s.place[x],
+          own: { o: ZERO, x: fa.turn(onA.x), y: fa.turn(onA.y), z: fa.turn(onA.z) },
+          other: { o: ZERO, x: fb.turn(onB.x), y: fb.turn(onB.y), z: fb.turn(onB.z) },
+        });
+        const own = this.kind[j] === SPRING && this.frequency[j] > 0.0;
+        this.#springs.push(own ? Soft.of(this.frequency[j], this.damping[j], h) : this.#soft);
+      }
+    }
+  }
+
+  /** Where joint `i` of the active ones is after what its bodies moved in this step. */
+  #now(i: i64, moved: readonly Vec3[]): Now {
+    const s = this.#start[i];
+    const [a, b] = [this.#rowA[i] * 2, this.#rowB[i] * 2];
+    const fa = Frame.of(ZERO, Quat.fromTurn(moved[a + 1]));
+    const fb = Frame.of(ZERO, Quat.fromTurn(moved[b + 1]));
+    const [toA, toB] = [fa.turn(s.toA), fb.turn(s.toB)];
+    return {
+      toA,
+      toB,
+      apart: s.apart + moved[b] - moved[a] + toB - toA,
+      own: fa.holding(s.own),
+      other: fb.holding(s.other),
+    };
+  }
+
+  /** Gives the pushes of the small step before again. */
+  warm(solver: Solver): void {
+    for (let i: i64 = 0; i < (this.#active.length as i64); i++) {
+      const j = this.#active[i];
+      const now = this.#now(i, solver.moved);
+      const kind = this.kind[j];
+      const axis = now.own.x;
+      const line = this.#motor[j] + this.#low[j] - this.#high[j];
+      let push = this.#hold[j];
+      let around = this.#bend[j];
+      let arm = now.toA;
+      if (kind === HINGE) {
+        around = around + axis * line;
+      } else if (kind === SLIDER) {
+        push = push + axis * line;
+        arm = arm + now.apart;
+      } else if (kind === BALL) {
+        around = around - lean(now) * this.#high[j];
+      }
+      this.#give(solver, i, push, arm, now.toB, around);
+    }
+  }
+
+  /** `push` at the anchors and `around` the middles: to `b`, and against it to `a`. */
+  #give(solver: Solver, i: i64, push: Vec3, toA: Vec3, toB: Vec3, around: Vec3): void {
+    const [x, y] = [this.#rowA[i], this.#rowB[i]];
+    const speed = solver.speed;
+    speed[x * 2] = speed[x * 2] - push * solver.light[x];
+    speed[y * 2] = speed[y * 2] + push * solver.light[y];
+    speed[x * 2 + 1] = speed[x * 2 + 1] - solver.easy[x].times(toA.cross(push) + around);
+    speed[y * 2 + 1] = speed[y * 2 + 1] + solver.easy[y].times(toB.cross(push) + around);
+  }
+
+  solve(solver: Solver, h: f64, spring: bool): void {
+    for (let i: i64 = 0; i < (this.#active.length as i64); i++) {
+      const j = this.#active[i];
+      const now = this.#now(i, solver.moved);
+      const kind = this.kind[j];
+      const soft = spring ? this.#soft : Soft.stiff;
+      if (kind === SPRING) {
+        this.#spring(solver, i, j, now, spring);
+        continue;
+      }
+      if (kind === HINGE) {
+        this.#hinge(solver, i, j, now, soft, h);
+      } else if (kind === BALL) {
+        this.#cone(solver, i, j, now, soft, h);
+      } else {
+        this.#straight(solver, i, j, now, soft);
+      }
+      if (kind === SLIDER) {
+        this.#slide(solver, i, j, now, soft, h);
+      } else {
+        this.#pin(solver, i, j, now, soft);
+      }
+    }
+  }
+
+  #turning(solver: Solver, i: i64): Vec3 {
+    return solver.speed[this.#rowB[i] * 2 + 1] - solver.speed[this.#rowA[i] * 2 + 1];
+  }
+
+  #easy(solver: Solver, i: i64): Sym3 {
+    return solver.easy[this.#rowA[i]] + solver.easy[this.#rowB[i]];
+  }
+
+  /** How fast the point `toB` of `b` moves, seen from the point `toA` of `a`. */
+  #parting(solver: Solver, i: i64, toA: Vec3, toB: Vec3): Vec3 {
+    const [a, b, speed] = [this.#rowA[i] * 2, this.#rowB[i] * 2, solver.speed];
+    return speed[b] + speed[b + 1].cross(toB) - speed[a] - speed[a + 1].cross(toA);
+  }
+
+  /** The push at the anchors that changes how fast they part by 1. */
+  #pinned(solver: Solver, i: i64, now: Now): Sym3 {
+    const [x, y] = [this.#rowA[i], this.#rowB[i]];
+    const light = solver.light[x] + solver.light[y];
+    const k =
+      Sym3.diagonal(light, light, light) +
+      arms(solver.easy[x], now.toA) +
+      arms(solver.easy[y], now.toB);
+    return k.inverse();
+  }
+
+  /** Keeps the anchors at one place. */
+  #pin(solver: Solver, i: i64, j: i32, now: Now, soft: Soft): void {
+    const k = this.#pinned(solver, i, now);
+    const speed = this.#parting(solver, i, now.toA, now.toB) + home(now.apart * soft.rate);
+    const old = this.#hold[j];
+    const more = k.times(speed) * -soft.mass - old * soft.push;
+    this.#hold[j] = old + more;
+    this.#give(solver, i, more, now.toA, now.toB, ZERO);
+  }
+
+  /** Keeps `b` from turning against `a` at all. */
+  #straight(solver: Solver, i: i64, j: i32, now: Now, soft: Soft): void {
+    // Half the sum of these is the turn between them, for small ones.
+    const [f, g] = [now.own, now.other];
+    const off = (f.x.cross(g.x) + f.y.cross(g.y) + f.z.cross(g.z)) * 0.5;
+    const speed = this.#turning(solver, i) + home(off * soft.rate);
+    const old = this.#bend[j];
+    const more = this.#easy(solver, i).inverse().times(speed) * -soft.mass - old * soft.push;
+    this.#bend[j] = old + more;
+    this.#give(solver, i, ZERO, now.toA, now.toB, more);
+  }
+
+  /** Lets `b` turn only around the axis, as far and as fast as it may. */
+  #hinge(solver: Solver, i: i64, j: i32, now: Now, soft: Soft, h: f64): void {
+    const axis = now.own.x;
+    const easy = this.#easy(solver, i);
+    const [motor, limited] = [this.motorForce[j] > 0.0, this.#limited(j)];
+    if (motor || limited) {
+      // A turn alone would pull the anchors apart, and holding them would undo it: what `push` holds them
+      // with is given along with each turn, so that motor and limits get what they ask for at once.
+      const [x, y] = [this.#rowA[i], this.#rowB[i]];
+      const parts =
+        solver.easy[y].times(axis).cross(now.toB) + solver.easy[x].times(axis).cross(now.toA);
+      const push = -this.#pinned(solver, i, now).times(parts);
+      // Where the hold is soft, so is this way through it: counting on more would build up without end.
+      const give = soft.push / soft.mass;
+      const mass =
+        1.0 / Math.max(axis.dot(easy.times(axis)) + parts.dot(push) * (1.0 - give), 1.0e-300);
+      const turn = (more: f64): void => {
+        this.#hold[j] = this.#hold[j] + push * more;
+        this.#give(solver, i, push * more, now.toA, now.toB, axis * more);
+      };
+      const speed = (): f64 => this.#turning(solver, i).dot(axis) - parts.dot(this.#hold[j]) * give;
+      if (motor) {
+        turn(this.#drive(j, speed(), mass, h));
+      }
+      if (limited) {
+        const angle = Math.atan2(now.other.y.dot(now.own.z), now.other.y.dot(now.own.y));
+        turn(this.#least(j, angle, speed(), mass, soft, h));
+        turn(this.#most(j, angle, speed(), mass, soft, h));
+      }
+    }
+    // Around the two directions across: as one.
+    const off = axis.cross(now.other.x);
+    const [u, v] = [now.own.y, now.own.z];
+    const speed = this.#turning(solver, i) + home(off * soft.rate);
+    const old = this.#bend[j];
+    const [su, sv] = [speed.dot(u) * soft.mass, speed.dot(v) * soft.mass];
+    const [eu, ev] = [easy.times(u), easy.times(v)];
+    const [uu, uv, vv] = [u.dot(eu), v.dot(eu), v.dot(ev)];
+    const det = 1.0 / Math.max(uu * vv - uv * uv, 1.0e-300);
+    const pu = -(vv * su - uv * sv) * det - old.dot(u) * soft.push;
+    const pv = -(uu * sv - uv * su) * det - old.dot(v) * soft.push;
+    const more = u * pu + v * pv;
+    // Turned with the axis: what lay along it is gone.
+    const kept = old - axis * old.dot(axis);
+    this.#bend[j] = kept + more;
+    this.#give(solver, i, ZERO, now.toA, now.toB, more);
+  }
+
+  #limited(j: i32): bool {
+    return this.min[j] > -Infinity || this.max[j] < Infinity;
+  }
+
+  /** What the motor pushes more than before, to get to its speed. */
+  #drive(j: i32, speed: f64, mass: f64, h: f64): f64 {
+    const most = this.motorForce[j] * h;
+    const old = this.#motor[j];
+    const push = Math.max(-most, Math.min(most, old - mass * (speed - this.motorSpeed[j])));
+    this.#motor[j] = push;
+    return push - old;
+  }
+
+  /** What the lower and the upper limit push more than before, when the joint is at `at`. */
+  #least(j: i32, at: f64, speed: f64, mass: f64, soft: Soft, h: f64): f64 {
+    const old = this.#low[j];
+    this.#low[j] = this.#limit(old, at - this.min[j], speed, mass, soft, h);
+    return this.#low[j] - old;
+  }
+
+  #most(j: i32, at: f64, speed: f64, mass: f64, soft: Soft, h: f64): f64 {
+    const old = this.#high[j];
+    this.#high[j] = this.#limit(old, this.max[j] - at, -speed, mass, soft, h);
+    return old - this.#high[j];
+  }
+
+  /** The push that keeps `room` over 0, of which `speed` is what is added a second. */
+  #limit(old: f64, room: f64, speed: f64, mass: f64, soft: Soft, h: f64): f64 {
+    if (room > 0.0) {
+      return Math.max(old - mass * (speed + room / h), 0.0);
+    }
+    const back = Math.max(soft.rate * room, -HOME);
+    return Math.max(old - mass * soft.mass * (speed + back) - old * soft.push, 0.0);
+  }
+
+  /** Keeps `b`'s axis within a cone around `a`'s. */
+  #cone(solver: Solver, i: i64, j: i32, now: Now, soft: Soft, h: f64): void {
+    if (this.max[j] === Infinity) {
+      return;
+    }
+    const n = lean(now);
+    const cos = Math.min(Math.max(now.own.x.dot(now.other.x), -1.0), 1.0);
+    const mass = 1.0 / Math.max(n.dot(this.#easy(solver, i).times(n)), 1.0e-300);
+    const speed = -this.#turning(solver, i).dot(n);
+    const push = this.#limit(this.#high[j], this.max[j] - Math.acos(cos), speed, mass, soft, h);
+    this.#give(solver, i, ZERO, now.toA, now.toB, n * (this.#high[j] - push));
+    this.#high[j] = push;
+  }
+
+  /** Lets `b`'s anchor move only along the axis of `a`, as far and as fast as it may. */
+  #slide(solver: Solver, i: i64, j: i32, now: Now, soft: Soft, h: f64): void {
+    const axis = now.own.x;
+    const arm = now.toA + now.apart;
+    const [motor, limited] = [this.motorForce[j] > 0.0, this.#limited(j)];
+    if (motor || limited) {
+      // Like at the hinge: with what keeps it from turning.
+      const [x, y] = [this.#rowA[i], this.#rowB[i]];
+      const turns =
+        solver.easy[y].times(now.toB.cross(axis)) + solver.easy[x].times(arm.cross(axis));
+      const around = -this.#easy(solver, i).inverse().times(turns);
+      const whole = 1.0 / this.#massAlong(solver, i, arm, now.toB, axis);
+      const give = soft.push / soft.mass;
+      const mass = 1.0 / Math.max(whole + turns.dot(around) * (1.0 - give), 1.0e-300);
+      const push = (more: f64): void => {
+        this.#bend[j] = this.#bend[j] + around * more;
+        this.#give(solver, i, axis * more, arm, now.toB, around * more);
+      };
+      const speed = (): f64 =>
+        this.#parting(solver, i, arm, now.toB).dot(axis) - turns.dot(this.#bend[j]) * give;
+      if (motor) {
+        push(this.#drive(j, speed(), mass, h));
+      }
+      if (limited) {
+        const at = now.apart.dot(axis);
+        push(this.#least(j, at, speed(), mass, soft, h));
+        push(this.#most(j, at, speed(), mass, soft, h));
+      }
+    }
+    const old = this.#hold[j];
+    let kept = ZERO;
+    for (const d of [now.own.y, now.own.z]) {
+      const across = this.#massAlong(solver, i, arm, now.toB, d);
+      const speed = this.#parting(solver, i, arm, now.toB).dot(d) + now.apart.dot(d) * soft.rate;
+      const was = old.dot(d);
+      const more = -across * soft.mass * speed - was * soft.push;
+      kept = kept + d * (was + more);
+      this.#give(solver, i, d * more, arm, now.toB, ZERO);
+    }
+    this.#hold[j] = kept;
+  }
+
+  #massAlong(solver: Solver, i: i64, toA: Vec3, toB: Vec3, d: Vec3): f64 {
+    const [x, y] = [this.#rowA[i], this.#rowB[i]];
+    const [p, q] = [toA.cross(d), toB.cross(d)];
+    return 1.0 /
+      Math.max(
+        solver.light[x] +
+          solver.light[y] +
+          p.dot(solver.easy[x].times(p)) +
+          q.dot(solver.easy[y].times(q)),
+        1.0e-300,
+      );
+  }
+
+  /** Draws the anchors to a distance. */
+  #spring(solver: Solver, i: i64, j: i32, now: Now, spring: bool): void {
+    // Its own softness is what it is: only a rod is gone through again without one.
+    if (!spring && this.frequency[j] > 0.0) {
+      return;
+    }
+    const far = now.apart.length();
+    const n = far > 1.0e-9 ? now.apart * (1.0 / far) : UP;
+    const soft = spring ? this.#springs[i] : Soft.stiff;
+    const mass = this.#massAlong(solver, i, now.toA, now.toB, n);
+    const speed =
+      this.#parting(solver, i, now.toA, now.toB).dot(n) + (far - this.length[j]) * soft.rate;
+    const old = this.#hold[j].dot(n);
+    const more = -mass * soft.mass * speed - old * soft.push;
+    this.#hold[j] = n * (old + more);
+    this.#give(solver, i, n * more, now.toA, now.toB, ZERO);
+  }
+
+  /** After a step: nothing is kept that isn't a number. */
+  finish(): void {
+    for (const j of this.#active) {
+      const all = this.#motor[j] + this.#low[j] + this.#high[j];
+      if (!this.#hold[j].isFinite() || !this.#bend[j].isFinite() || !(Math.abs(all) < Infinity)) {
+        this.#hold[j] = ZERO;
+        this.#bend[j] = ZERO;
+        this.#motor[j] = 0.0;
+        this.#low[j] = 0.0;
+        this.#high[j] = 0.0;
+      }
+    }
+  }
+
+  /** How far `b` is turned (hinge) or moved (slider) against `a`. */
+  at(s: Store, j: i32): f64 {
+    const [x, y] = [this.a[j], this.b[j]];
+    const own = Frame.of(s.origin(x), s.turn[x]).holding(this.onA[j]);
+    const other = Frame.of(s.origin(y), s.turn[y]).holding(this.onB[j]);
+    if (this.kind[j] === HINGE) {
+      return Math.atan2(other.y.dot(own.z), other.y.dot(own.y));
+    }
+    return this.kind[j] === SLIDER ? (other.o - own.o).dot(own.x) : other.o.distanceTo(own.o);
+  }
+}
+
+function home(v: Vec3): Vec3 {
+  const square = v.dot(v);
+  return square > HOME * HOME ? v * (HOME / Math.sqrt(square)) : v;
+}
+
+/** The direction around which `b`'s axis leans away from `a`'s. */
+function lean(now: Now): Vec3 {
+  const n = now.own.x.cross(now.other.x);
+  const far = n.length();
+  return far > 1.0e-9 ? n * (1.0 / far) : now.own.y;
+}
+
+/** What a push at `arm` moves the point there, by turning alone. */
+function arms(easy: Sym3, arm: Vec3): Sym3 {
+  const x = easy.times({ x: 0.0, y: arm.z, z: -arm.y }).cross(arm);
+  const y = easy.times({ x: -arm.z, y: 0.0, z: arm.x }).cross(arm);
+  const z = easy.times({ x: arm.y, y: -arm.x, z: 0.0 }).cross(arm);
+  return { xx: x.x, yy: y.y, zz: z.z, xy: x.y, xz: x.z, yz: y.z };
+}

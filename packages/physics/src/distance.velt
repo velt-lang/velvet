@@ -1,0 +1,251 @@
+// physics (internal): `Distance`, how far two solids without dents are apart (Gilbert, Johnson, Keerthi).
+
+import { Vec3, ZERO } from "./vec3";
+
+/** Rounds until the best answer so far is taken. */
+const ROUNDS: i32 = 32;
+
+/**
+ * Looks for the point nearest to the origin in all differences between a point of `b` and one of `a`: first
+ * at one difference, then at the line, triangle or tetrahedron between those that lie farthest that way.
+ */
+export class Distance {
+  /** 0 when they overlap; then nothing else here says anything. */
+  distance: f64 = 0.0;
+  /** The nearest points. */
+  onA: Vec3 = ZERO;
+  onB: Vec3 = ZERO;
+  /** From `a` to `b`, of length 1. */
+  normal: Vec3 = ZERO;
+
+  /** The differences between which the nearest point lies, the corners they come from, how much of each. */
+  #w: Vec3[] = [ZERO, ZERO, ZERO, ZERO];
+  #a: i64[] = [0, 0, 0, 0];
+  #b: i64[] = [0, 0, 0, 0];
+  #part: f64[] = [1.0, 0.0, 0.0, 0.0];
+  #count: i64 = 0;
+  #near: Vec3 = ZERO;
+
+  /** Between the hulls of `a` and `b`, whose points are moved by `shift`. */
+  run(a: readonly Vec3[], b: readonly Vec3[], shift: Vec3): void {
+    const [na, nb] = [a.length as i64, b.length as i64];
+    this.#w[0] = b[0] + shift - a[0];
+    this.#a[0] = 0;
+    this.#b[0] = 0;
+    this.#part[0] = 1.0;
+    this.#count = 1;
+    let near = this.#w[0];
+    let square = near.dot(near);
+    for (let round = 0; round < ROUNDS; round++) {
+      let i: i64 = 0;
+      let most: f64 = a[0].dot(near);
+      for (let k: i64 = 1; k < na; k++) {
+        const d = a[k].dot(near);
+        if (d > most) {
+          most = d;
+          i = k;
+        }
+      }
+      let j: i64 = 0;
+      let least: f64 = b[0].dot(near);
+      for (let k: i64 = 1; k < nb; k++) {
+        const d = b[k].dot(near);
+        if (d < least) {
+          least = d;
+          j = k;
+        }
+      }
+      const w = b[j] + shift - a[i];
+      // Nothing lies nearer that way.
+      if (square - w.dot(near) <= square * 1.0e-12 || this.#has(i, j)) {
+        break;
+      }
+      const n = this.#count;
+      this.#w[n] = w;
+      this.#a[n] = i;
+      this.#b[n] = j;
+      this.#count = n + 1;
+      if (n === 1) {
+        this.#line();
+      } else if (n === 2) {
+        this.#triangle(0, 1, 2);
+      } else if (this.#inside()) {
+        this.distance = 0.0;
+        return;
+      }
+      near = this.#sum();
+      const now = near.dot(near);
+      if (now <= 1.0e-20) {
+        this.distance = 0.0;
+        return;
+      }
+      if (now >= square) {
+        // No better than before: this is as exact as the numbers are.
+        square = now;
+        break;
+      }
+      square = now;
+    }
+    let onA = ZERO;
+    let onB = ZERO;
+    for (let k: i64 = 0; k < this.#count; k++) {
+      onA = onA + a[this.#a[k]] * this.#part[k];
+      onB = onB + b[this.#b[k]] * this.#part[k];
+    }
+    this.distance = Math.sqrt(square);
+    this.normal = near * (1.0 / this.distance);
+    this.onA = onA;
+    this.onB = onB + shift;
+  }
+
+  #has(i: i64, j: i64): bool {
+    for (let k: i64 = 0; k < this.#count; k++) {
+      if (this.#a[k] === i && this.#b[k] === j) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  #sum(): Vec3 {
+    let v = ZERO;
+    for (let k: i64 = 0; k < this.#count; k++) {
+      v = v + this.#w[k] * this.#part[k];
+    }
+    return v;
+  }
+
+  /** Makes `to` what `from` is. */
+  #move(from: i64, to: i64): void {
+    if (from !== to) {
+      this.#w[to] = this.#w[from];
+      this.#a[to] = this.#a[from];
+      this.#b[to] = this.#b[from];
+    }
+  }
+
+  /** The nearest point is corner `i`. */
+  #one(i: i64): void {
+    this.#move(i, 0);
+    this.#part[0] = 1.0;
+    this.#count = 1;
+  }
+
+  /** It lies between corners `i` and `j`, i < j, `t` of the way. */
+  #two(i: i64, j: i64, t: f64): void {
+    this.#move(i, 0);
+    this.#move(j, 1);
+    this.#part[0] = 1.0 - t;
+    this.#part[1] = t;
+    this.#count = 2;
+  }
+
+  #line(): void {
+    const [p, q] = [this.#w[0], this.#w[1]];
+    const d = q - p;
+    const t = -p.dot(d) / d.dot(d);
+    if (!(t > 0.0)) {
+      this.#one(0);
+    } else if (t >= 1.0) {
+      this.#one(1);
+    } else {
+      this.#two(0, 1, t);
+    }
+  }
+
+  /** Of the triangle between corners `i` < `j` < `k`; by the regions around it (Ericson). */
+  #triangle(i: i64, j: i64, k: i64): void {
+    const [a, b, c] = [this.#w[i], this.#w[j], this.#w[k]];
+    const [ab, ac] = [b - a, c - a];
+    const [d1, d2] = [-ab.dot(a), -ac.dot(a)];
+    if (d1 <= 0.0 && d2 <= 0.0) {
+      return this.#one(i);
+    }
+    const [d3, d4] = [-ab.dot(b), -ac.dot(b)];
+    if (d3 >= 0.0 && d4 <= d3) {
+      return this.#one(j);
+    }
+    const vc = d1 * d4 - d3 * d2;
+    if (vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0) {
+      return this.#two(i, j, d1 / (d1 - d3));
+    }
+    const [d5, d6] = [-ab.dot(c), -ac.dot(c)];
+    if (d6 >= 0.0 && d5 <= d6) {
+      return this.#one(k);
+    }
+    const vb = d5 * d2 - d1 * d6;
+    if (vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0) {
+      return this.#two(i, k, d2 / (d2 - d6));
+    }
+    const va = d3 * d6 - d5 * d4;
+    if (va <= 0.0 && d4 - d3 >= 0.0 && d5 - d6 >= 0.0) {
+      return this.#two(j, k, (d4 - d3) / (d4 - d3 + (d5 - d6)));
+    }
+    const sum = 1.0 / (va + vb + vc);
+    this.#move(i, 0);
+    this.#move(j, 1);
+    this.#move(k, 2);
+    this.#part[0] = va * sum;
+    this.#part[1] = vb * sum;
+    this.#part[2] = vc * sum;
+    this.#count = 3;
+  }
+
+  /** Whether the origin is in the tetrahedron; otherwise keeps the side nearest to it. */
+  #inside(): bool {
+    const [a, b, c, d] = [this.#w[0], this.#w[1], this.#w[2], this.#w[3]];
+    const [ia, ib, ic, id] = [this.#a[0], this.#a[1], this.#a[2], this.#a[3]];
+    const [ja, jb, jc, jd] = [this.#b[0], this.#b[1], this.#b[2], this.#b[3]];
+    let best: f64 = Infinity;
+    let side: i32 = -1;
+    for (let s: i32 = 0; s < 4; s++) {
+      const out =
+        s === 0
+          ? beyond(a, b, c, d)
+          : s === 1 ? beyond(a, b, d, c) : s === 2 ? beyond(a, c, d, b) : beyond(b, c, d, a);
+      if (!out) {
+        continue;
+      }
+      this.#side(s);
+      const near = this.#sum();
+      if (near.dot(near) < best) {
+        best = near.dot(near);
+        side = s;
+      }
+      // Trying a side moved the corners.
+      this.#set(0, a, ia, ja);
+      this.#set(1, b, ib, jb);
+      this.#set(2, c, ic, jc);
+      this.#set(3, d, id, jd);
+    }
+    if (side < 0) {
+      return true;
+    }
+    this.#side(side);
+    return false;
+  }
+
+  #set(k: i64, w: Vec3, a: i64, b: i64): void {
+    this.#w[k] = w;
+    this.#a[k] = a;
+    this.#b[k] = b;
+  }
+
+  #side(s: i32): void {
+    if (s === 0) {
+      this.#triangle(0, 1, 2);
+    } else if (s === 1) {
+      this.#triangle(0, 1, 3);
+    } else if (s === 2) {
+      this.#triangle(0, 2, 3);
+    } else {
+      this.#triangle(1, 2, 3);
+    }
+  }
+}
+
+/** Whether the origin is not on the side of the plane `a b c` where `d` is. Both when the four are flat. */
+function beyond(a: Vec3, b: Vec3, c: Vec3, d: Vec3): bool {
+  const n = (b - a).cross(c - a);
+  return -a.dot(n) * (d - a).dot(n) <= 0.0;
+}
