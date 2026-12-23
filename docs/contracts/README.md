@@ -25,7 +25,9 @@ A 3D canvas, a video or a chart is an element of its own package, not of core. T
 
 1. **A class for each kind, `extends Custom`.** Core makes one with each element and calls it: `set` for each
    attribute that is another now (false: core takes it, as for a `<view>`: `style`, `onPress`, `ref` …), `applied`
-   after them, `end` when the element goes. It keeps its `place`, not the element.
+   after them, `end` when the element goes. It keeps its `place`, not the element. Free in `end` what it has on
+   the GPU: a `ref` or a handler may keep the object longer. A value comes as an `any`, and a cast is exact: a
+   `Signal<f64>` is no `Signal<Vec3 | f64>`, so an attribute that takes both asks which it is.
 2. **A tag:** `const VIDEO = new Tag("video", (place) => new Video(place))`. It is laid out, painted, hit, focused
    and scrolled as a `<view>`; children lie over it. With `{ box: false }` it has no box and is there for the
    custom element it is in (a mesh in its canvas), which its constructor finds with `customsAround(place.id)`.
