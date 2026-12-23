@@ -192,7 +192,8 @@ void vgpu_bindings_free(vgpu_bindings *b);
 // An odd handle is a ghost's, a window that only tests have: the address of an int32_t, plus 1, that isn't 0 while the
 // ghost is shown and is never given back, so the surface may outlive the ghost. It is drawn into a texture.
 // `latency`: frames in flight, 1 to 3. `clear`: what is behind the window shows where a frame isn't opaque (its colours are
-// premultiplied); an error where this window can't. A ghost takes both.
+// premultiplied); an error where this window can't. A ghost takes both. (On X11 a window that has an
+// alpha shows it without `clear` too.)
 vgpu_surface *vgpu_surface_new(void *handle);
 int32_t vgpu_surface_configure(vgpu_surface *s, int32_t width, int32_t height, int32_t format, int32_t vsync,
                                int32_t latency, int32_t clear);
