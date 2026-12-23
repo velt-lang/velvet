@@ -11,6 +11,7 @@
 
 #include "../gpu.h"
 #include "../os.h"
+#include "win.h"
 
 enum { ROOM = 32768 }; // the longest path there is
 
@@ -65,6 +66,15 @@ WGPUInstanceBackend vgpu_os_backends(void) { return WGPUInstanceBackend_DX12; }
 
 WGPUSurface vgpu_os_surface(const vgpu_functions *w, WGPUInstance instance, void *handle) {
   if (!IsWindow(handle)) return NULL;
+  if (vgpu_win_clear(handle)) {
+    void *panel = vgpu_win_panel(handle);
+    if (!panel) return NULL;
+    WGPUSurfaceSourceSwapChainPanel of = {.chain = {.sType = (WGPUSType)WGPUSType_SurfaceSourceSwapChainPanel},
+                                          .panelNative = panel};
+    WGPUSurface s = w->InstanceCreateSurface(instance, &(WGPUSurfaceDescriptor){.nextInChain = &of.chain});
+    vgpu_win_panel_release(panel); // the surface holds it
+    return s;
+  }
   WGPUSurfaceSourceWindowsHWND src = {.chain = {.sType = WGPUSType_SurfaceSourceWindowsHWND},
                                       .hinstance = GetModuleHandleW(NULL), .hwnd = handle};
   WGPUSurfaceDescriptor d = {.nextInChain = &src.chain};

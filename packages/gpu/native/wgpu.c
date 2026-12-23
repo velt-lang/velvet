@@ -1178,6 +1178,13 @@ static int32_t size_window(vgpu_surface *s, int32_t width, int32_t height, int32
     fail_text("nothing behind this window can show through it", NULL);
     return 1;
   }
+  if (s->generation == generation && s->clear != clear) {
+    // Its images were made with an alpha, or without: on Windows wgpu only sizes the ones there are.
+    surface_release(s);
+    s->generation = 0; // until all of this went well
+    s->surface = surface_of(s->handle);
+    if (!s->surface) return 1;
+  }
   WGPUSurfaceConfigurationExtras extras = {
       .chain = {.sType = (WGPUSType)WGPUSType_SurfaceConfigurationExtras},
       .desiredMaximumFrameLatency = (uint32_t)latency};
