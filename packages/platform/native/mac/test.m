@@ -20,6 +20,19 @@ static NSEventModifierFlags flags_of(int32_t mods) {
          ((mods & 4) ? NSEventModifierFlagOption : 0) | ((mods & 8) ? NSEventModifierFlagCommand : 0);
 }
 
+// What NSApplication does with a shortcut before the window hears of a key: it asks the views, then the menus. No
+// ghost has the keyboard, so this does it for the ghost's view.
+static BOOL taken(NSEvent *e, VuiView *v) {
+  if ([v performKeyEquivalent:e]) {
+    return YES;
+  }
+  NSMenuItem *item = vui_edit_item(NSApp.mainMenu, e);
+  if (item && [v validateMenuItem:item]) {
+    [v tryToPerform:item.action with:item];
+  }
+  return item != nil;
+}
+
 void vui_test_key(vui_window *w, int32_t key, const char *text, int32_t down, int32_t mods) {
   @autoreleasepool {
     NSString *s = [NSString stringWithUTF8String:text] ?: @"";
@@ -36,6 +49,9 @@ void vui_test_key(vui_window *w, int32_t key, const char *text, int32_t down, in
     if (!down && (mods & 8)) {
       // The way that a release takes, which stops at NSApplication while Command is down.
       [NSApp sendEvent:e];
+      return;
+    }
+    if (down && (mods & 8) && taken(e, w->view)) {
       return;
     }
     // To the window itself: NSApplication drops keys while no window of ours is the key window.

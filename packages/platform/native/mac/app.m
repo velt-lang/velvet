@@ -66,7 +66,30 @@ static void make_menu(void) {
   NSString *quit = [@"Quit " stringByAppendingString:NSProcessInfo.processInfo.processName];
   [menu addItemWithTitle:quit action:@selector(terminate:) keyEquivalent:@"q"];
   item.submenu = menu;
+  // For the first responder: our view (edit.m), or the text fields in a panel of the system's.
+  static const struct {
+    NSString *title, *key;
+    const char *action;
+  } edits[] = {{@"Undo", @"z", "undo:"}, {@"Redo", @"Z", "redo:"},   {nil, nil, NULL},
+               {@"Cut", @"x", "cut:"},   {@"Copy", @"c", "copy:"},   {@"Paste", @"v", "paste:"},
+               {nil, nil, NULL},         {@"Select All", @"a", "selectAll:"}};
+  NSMenuItem *edit_item = [[NSMenuItem alloc] init];
+  [bar addItem:edit_item];
+  // AppKit knows it by this title, and adds dictation and the emoji to it.
+  NSMenu *edit = [[NSMenu alloc] initWithTitle:@"Edit"];
+  for (size_t i = 0; i < sizeof edits / sizeof *edits; i++) {
+    if (edits[i].title) {
+      [edit addItemWithTitle:edits[i].title
+                      action:sel_registerName(edits[i].action)
+               keyEquivalent:edits[i].key];
+    } else {
+      [edit addItem:[NSMenuItem separatorItem]];
+    }
+  }
+  edit_item.submenu = edit;
   NSApp.mainMenu = bar;
+  [edit release];
+  [edit_item release];
   [menu release];
   [item release];
   [bar release];
