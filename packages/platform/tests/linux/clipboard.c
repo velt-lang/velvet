@@ -51,7 +51,7 @@ static void too_late(vui_window *none, int32_t n) {
 int main(void) {
   vui_begin();
   vui_test_ghosts(1);
-  w = vui_window_open("", 0, 0, 100, 100, 0);
+  w = vui_window_open("", 0, 0, 100, 100, 0, 0);
   vui_clipboard_set("a\r\nb\r\rc \xff.");
   vui_window_ask_clipboard(w);
   HOLDS(is("clipboard a\nb\n\nc \xef\xbf\xbd.; "));

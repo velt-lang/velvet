@@ -23,6 +23,9 @@ and printed at build time. The compiler's part is Velt's (velt #5800, with `Math
 functions and describes their parameters; ours is all that knows a graphics card:
 
 - `run(move, bodies, dt)`: buffers, groups and bindings by the description, the pipeline kept.
+- One function, two sides: `run` computes on the graphics card, or on the processor where there is none or when it is told to
+  (`on: "processor"`). A `GpuArray` knows where its newest numbers are, so both sides and what draws see each other's in the
+  order they were asked for. On the processor on one thread: Velt copies an array for another one.
 - Structs of the app laid out for the graphics card, and read back.
 - Vertex and pixel stages, and materials of scene3d (`new Shader`), from such functions.
 - Programs that Velt can test against: particles, a wave, the wet street.

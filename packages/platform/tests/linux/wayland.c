@@ -73,7 +73,7 @@ int main(void) {
   alarm(30);
   start_weston();
   vui_begin();
-  vui_window *w = vui_window_open("one", 0, 0, 200, 100, 0), *other = vui_window_open("two", 0, 0, 200, 100, 0);
+  vui_window *w = vui_window_open("one", 0, 0, 200, 100, 0, 0), *other = vui_window_open("two", 0, 0, 200, 100, 0, 0);
   if (!w || !other) return puts("no window"), 1;
   vui_window_set_visible(w, 1);
   vui_window_set_visible(other, 1);
@@ -128,7 +128,7 @@ int main(void) {
   vui_never(NULL);
 
   // The compositor stands still: a window that shows waits for it a moment only, and is drawn once it answers.
-  vui_window *late_one = vui_window_open("late", 0, 0, 200, 100, 0);
+  vui_window *late_one = vui_window_open("late", 0, 0, 200, 100, 0, 0);
   kill(server, SIGSTOP);
   began = vui_now();
   vui_window_set_visible(late_one, 1);
