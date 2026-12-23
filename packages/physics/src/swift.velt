@@ -1,0 +1,112 @@
+// physics (internal): `Swift`, stops what is so fast that it would pass through things within a step.
+
+import { Box3, Vec3 } from "veltui-math";
+import { Cast, NOWHERE, Touch, TOUCHING } from "./cast";
+import { Contacts, meets } from "./contacts";
+import { BULLET, FIXED, KINEMATIC, NONE, Store } from "./store";
+
+/** How much of the largest ball that fits into a body may never enter another one. */
+const CORE: f64 = 0.8;
+
+/** How often it may slide along something it meets; in a narrower corner it stops. */
+const SLIDES: i64 = 4;
+
+export class Swift {
+  readonly cast: Cast = new Cast();
+  #near: i32[] = [];
+  #more: i32[] = [];
+  /** The body that `#first` found. */
+  #who: i32 = 0;
+
+  /**
+   * Leads body `b` through the last step once more, now with its core sliding along what it meets: fixed and
+   * kinematic bodies, for a bullet all. It keeps its speed: the next step finds the contact and lets it
+   * bounce or slide.
+   */
+  run(s: Store, contacts: Contacts, b: i32): void {
+    const from = s.placeBefore[b];
+    const way = s.place[b] - from;
+    const inner = s.inner[b];
+    const bullet = (s.flags[b] & BULLET) !== 0;
+    // Slower than its skin is thick: the contacts see it in time.
+    const skin = inner * (1.0 - CORE);
+    if (way.dot(way) <= skin * skin || inner === 0.0) {
+      return;
+    }
+    let at = from;
+    let left = way;
+    let met = false;
+    for (let i: i64 = 0; i < SLIDES; i++) {
+      const length = left.length();
+      if (length < 1.0e-9) {
+        break;
+      }
+      const d = left * (1.0 / length);
+      const hit = this.#first(s, contacts, b, bullet, at, inner * CORE, d, length);
+      if (hit.distance >= length) {
+        at = at + left;
+        break;
+      }
+      met = true;
+      const into = s.velocity[b].dot(hit.normal);
+      if (i === 0 && hit.distance <= TOUCHING && into < 0.0 && s.kind[this.#who] === FIXED) {
+        // The contacts had a whole step to stop it, but it whirls too fast for them.
+        s.velocity[b] = s.velocity[b] - hit.normal * into;
+      }
+      at = at + d * hit.distance;
+      left = d * (length - hit.distance);
+      left = left - hit.normal * left.dot(hit.normal);
+      // Back where it came from: a corner.
+      if (left.dot(way) <= 0.0) {
+        break;
+      }
+    }
+    if (met) {
+      s.place[b] = at;
+    }
+  }
+
+  /** What the core, a ball of radius `r`, meets first from `o` along `d`. */
+  #first(
+    s: Store,
+    contacts: Contacts,
+    b: i32,
+    bullet: bool,
+    o: Vec3,
+    r: f64,
+    d: Vec3,
+    length: f64,
+  ): Touch {
+    // Its own collider: whom it meets hangs on the layers.
+    const own = s.collider[b];
+    let best = NOWHERE;
+    const box: Box3 = { min: o, max: o };
+    s.standing.near(box.grown(r).swept(d * length), this.#near);
+    if (bullet) {
+      s.moving.near(box.grown(r).swept(d * length), this.#more);
+      this.#near.push(...this.#more);
+    } else {
+      // Of what moves only what is moved by hand counts, and that is among its contacts if it is near.
+      for (let e = s.contact[b]; e !== NONE; e = contacts.next[e]) {
+        const c = (e & 1) === 0 ? contacts.b[e >> 1] : contacts.a[e >> 1];
+        if (s.kind[s.body[c]] === KINEMATIC) {
+          this.#near.push(c);
+        }
+      }
+    }
+    for (let i: i64 = 0; i < (this.#near.length as i64); i++) {
+      const c = this.#near[i];
+      const other = s.body[c];
+      const shape = s.shape[c];
+      if (other === b || shape === null || s.trigger[c] || !meets(s, own, c)) {
+        continue;
+      }
+      const hit = this.cast.ball(o, r, d, Math.min(length, best.distance), shape, s.frame[c]);
+      if (hit.distance < best.distance) {
+        best = hit;
+        this.#who = other;
+      }
+    }
+    return best;
+  }
+}

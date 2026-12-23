@@ -1,0 +1,626 @@
+// physics (internal): `Character`, a figure that walks where it is told to.
+//
+// Nothing pushes it like a body: it looks ahead with its capsule, slides along what is in the way, climbs
+// steps, and keeps to the ground. In the world there is a kinematic body in its place, so that others bump
+// into it. It keeps a thin skin between itself and everything, so that it never starts from inside
+// something, and what it does alone can't bring it through a wall: every way it goes is looked along first.
+
+import { degrees, Frame, Quat, UP, Vec3, ZERO } from "veltui-math";
+import { Body } from "./handles";
+import { Met, towards, Who } from "./query";
+import { Shape } from "./shape";
+import { DYNAMIC, FIXED, NONE, TARGET } from "./store";
+import { World } from "./world";
+
+/** What it keeps free around itself, in metres. */
+const SKIN: f64 = 0.015;
+
+/** How many things it slides along in one move. */
+const SLIDES: i64 = 5;
+
+/** How often it steps out of what it is in, in one move. */
+const WAYS_OUT: i64 = 6;
+
+/** A direction with this much up in it isn't a wall. */
+const LEVEL: f64 = 1.0e-3;
+
+export type CharacterOptions = {
+  /** Where its feet are. */
+  position?: Vec3;
+  /** Default: 0.3 and 1.8, all in all. */
+  radius?: f64;
+  height?: f64;
+  /** What it can stand on and walk up, in radians. Default: 50°. */
+  maxSlope?: f64;
+  /** The highest step it climbs. Default: 0.35. */
+  stepHeight?: f64;
+  /** How hard it can push what is in its way, in newtons, and what it weighs on it. Default: 500, 80 kg. */
+  strength?: f64;
+  mass?: f64;
+  /** How fast it changes its speed in the air, in m/s². Default: 20. */
+  airControl?: f64;
+  /** As for bodies. */
+  layers?: i32;
+  mask?: i32;
+};
+
+export class Character {
+  /** What others bump into; `ignore` it in questions asked for the character. */
+  readonly body: Body;
+  readonly maxSlope: f64;
+  readonly stepHeight: f64;
+  strength: f64;
+  mass: f64;
+  airControl: f64;
+  #world: World;
+  #shape: Shape;
+  #radius: f64;
+  /** From its feet to the middle of the capsule. */
+  #half: f64;
+  #who: Who;
+  /** The least upwards part of the normal of ground. */
+  #flat: f64;
+  /** The middle of the capsule. */
+  #at: Vec3;
+  /** In the air: how fast it flies. */
+  #flight: Vec3 = ZERO;
+  #velocity: Vec3 = ZERO;
+  #leaps: f64 = 0.0;
+  #grounded: bool = false;
+  #normal: Vec3 = UP;
+  /** What it stands on, where on it, as it sees it, and where that is to be after the step. */
+  #ground: Body | null = null;
+  #spot: Vec3 = ZERO;
+  #expected: Vec3 = ZERO;
+  #facing: Quat = Quat.none;
+  #turned: f64 = 0.0;
+  /** What it slid along in this move. */
+  #walls: Vec3[] = [];
+  #near: i32[] = [];
+
+  constructor(world: World, options: CharacterOptions = {}) {
+    const radius = options.radius ?? 0.3;
+    const height = options.height ?? 1.8;
+    if (!(radius > SKIN * 2.0 && height > radius * 2.0 && height < 1.0e4)) {
+      throw new RangeError(`a character ${height} high can't be ${radius * 2.0} wide`);
+    }
+    const slope = options.maxSlope ?? degrees(50.0);
+    const step = options.stepHeight ?? 0.35;
+    if (!(slope >= 0.0 && slope < degrees(89.0) && step >= 0.0 && step < height)) {
+      throw new RangeError("a character's maxSlope is under 89°, its stepHeight under its height");
+    }
+    const feet = options.position ?? ZERO;
+    this.maxSlope = slope;
+    this.stepHeight = step;
+    this.strength = options.strength ?? 500.0;
+    this.mass = options.mass ?? 80.0;
+    this.airControl = options.airControl ?? 20.0;
+    this.#flat = Math.cos(slope) - 1.0e-6;
+    this.#world = world;
+    this.#radius = radius;
+    this.#half = height * 0.5;
+    this.#shape = Shape.capsule(radius, height - radius * 2.0);
+    this.#at = feet + UP * this.#half;
+    const [layers, mask] = [options.layers ?? 1, options.mask ?? -1];
+    this.body = world.add({
+      type: "kinematic",
+      shape: this.#shape,
+      position: this.#at,
+      layers,
+      mask,
+      friction: 0.0,
+    });
+    this.#who = { mask, but: this.body.index, nor: NONE, triggers: false, layers };
+  }
+
+  /** Where its feet are. Setting it takes it there at once. */
+  get position(): Vec3 {
+    return this.#at - UP * this.#half;
+  }
+
+  set position(to: Vec3) {
+    this.#world.setPosition(this.body, to + UP * this.#half);
+    this.#at = to + UP * this.#half;
+    this.#flight = ZERO;
+    this.#velocity = ZERO;
+    this.#leaps = 0.0;
+    this.#leave();
+  }
+
+  /** Where to draw its feet between two steps, like `World.between`. */
+  between(t: f64): Vec3 {
+    return this.#world.between(this.body, t).position - UP * this.#half;
+  }
+
+  /** How it moved in the last move, in metres a second, without what carried it. */
+  get velocity(): Vec3 {
+    return this.#velocity;
+  }
+
+  /** Throws it: up, off the ground; along it, only until it lands. */
+  set velocity(to: Vec3) {
+    if (!to.isFinite()) {
+      throw new RangeError(`velocity is ${to}, which is no speed`);
+    }
+    this.#velocity = to;
+    this.#flight = to;
+    this.#leave();
+  }
+
+  get onGround(): bool {
+    return this.#grounded;
+  }
+
+  /** Of the ground it stands on; up in the air. */
+  get groundNormal(): Vec3 {
+    return this.#normal;
+  }
+
+  /** What it stands on, or null. */
+  get ground(): Body | null {
+    return this.#ground;
+  }
+
+  /** How far what it stands on turned it in the last move, around y: turn the figure and the camera along. */
+  get turned(): f64 {
+    return this.#turned;
+  }
+
+  /** Jumps off with `speed` in the next move; false when it stands on nothing. */
+  jump(speed: f64): bool {
+    if (!this.#grounded || !(speed > 0.0)) {
+      return false;
+    }
+    this.#leaps = Math.min(speed, 1.0e4);
+    return true;
+  }
+
+  /** Makes it lower or higher, its feet staying where they are; false when there is no room. */
+  resize(height: f64): bool {
+    if (!(height > this.#radius * 2.0 && height < 1.0e4)) {
+      return false;
+    }
+    const shape = Shape.capsule(this.#radius, height - this.#radius * 2.0);
+    const at = this.position + UP * (height * 0.5);
+    const s = this.#world.store;
+    this.#world.query.overlaps(s, shape, Frame.of(at, Quat.none), 0.0, this.#who, this.#near);
+    if (height > this.#half * 2.0 && this.#near.length > 0) {
+      return false;
+    }
+    const b = this.#world.row(this.body);
+    const c = s.collider[b];
+    this.#world.removeCollider({ index: c, stamp: s.colliderStamp[c] });
+    const { mask, layers } = this.#who;
+    this.#world.addCollider(this.body, { shape, layers, mask, friction: 0.0 });
+    this.#shape = shape;
+    this.#half = height * 0.5;
+    this.#at = at;
+    this.#world.setPosition(this.body, at);
+    return true;
+  }
+
+  /** Takes it out of the world. */
+  remove(): bool {
+    return this.#world.remove(this.body);
+  }
+
+  /**
+   * Walks for `dt` seconds with the speed `walk`, of which what goes up or down is left out; falls when there
+   * is no ground. Call it before each step of the world, after `moveTo` of what may carry it.
+   */
+  move(walk: Vec3, dt: f64): void {
+    const s = this.#world.store;
+    this.#world.row(this.body);
+    this.#turned = 0.0;
+    if (!(dt > 0.0) || !walk.isFinite()) {
+      return;
+    }
+    const time = Math.min(dt, 0.1);
+    this.#catchUp();
+    this.#getOut();
+    const start = this.#at;
+    const flat: Vec3 = { x: walk.x, y: 0.0, z: walk.z };
+    let carried = ZERO;
+    if (this.#leaps > 0.0) {
+      // It keeps the speed of what it jumps off.
+      carried = this.#groundSpeed(time);
+      this.#flight = { x: flat.x, y: this.#leaps, z: flat.z };
+      this.#flight = this.#flight + (carried.y > 0.0 ? carried : { ...carried, y: 0.0 });
+      this.#leaps = 0.0;
+      this.#leave();
+      carried = ZERO;
+    }
+    if (this.#grounded) {
+      this.#walk(flat, time);
+      this.#flight = (this.#at - start) * (1.0 / time);
+      this.#flight = { x: this.#flight.x, y: 0.0, z: this.#flight.z };
+    } else {
+      this.#fly(flat, time);
+    }
+    this.#velocity = (this.#at - start) * (1.0 / time);
+    const ground = this.#ground;
+    if (ground !== null) {
+      const b = ground.index;
+      if (s.kind[b] === DYNAMIC) {
+        this.#world.applyForce(ground, this.#world.gravity * this.mass, this.#under());
+      }
+      this.#ride(b, time);
+    }
+    if (this.#at.distanceTo(s.place[this.body.index]) > 0.0 || s.slot[this.body.index] !== NONE) {
+      this.#world.moveTo(this.body, this.#at);
+    }
+  }
+
+  /** The lowest point of its capsule. */
+  #under(): Vec3 {
+    return this.#at - this.#normal * this.#radius - UP * (this.#half - this.#radius);
+  }
+
+  #leave(): void {
+    this.#grounded = false;
+    this.#ground = null;
+    this.#normal = UP;
+  }
+
+  /** What it stood on may not have gone where it was to go. */
+  #catchUp(): void {
+    const ground = this.#ground;
+    if (ground === null) {
+      return;
+    }
+    if (!this.#world.has(ground)) {
+      this.#leave();
+      return;
+    }
+    const s = this.#world.store;
+    const [at, turn] = [s.place[ground.index], s.turn[ground.index]];
+    const off = at + turn.rotate(this.#spot) - this.#expected;
+    if (off.dot(off) > 1.0e-18) {
+      this.#carry(off, ground.index);
+    }
+    this.#turned += around(turn * this.#facing.inverse());
+    this.#facing = turn;
+  }
+
+  /** Goes along with body `b`, which is what it stands on, to where the next step takes that. */
+  #ride(b: i32, dt: f64): void {
+    const s = this.#world.store;
+    const spot = s.turn[b].inverse().rotate(this.#at - s.place[b]);
+    let place = s.place[b];
+    let turn = s.turn[b];
+    if ((s.flags[b] & TARGET) !== 0) {
+      [place, turn] = [s.target[b], s.targetTurn[b]];
+    } else if (s.slot[b] !== NONE && s.kind[b] === DYNAMIC) {
+      place = place + s.velocity[b] * dt;
+      turn = Quat.fromTurn(s.spin[b] * dt) * turn;
+    }
+    this.#spot = spot;
+    this.#expected = place + turn.rotate(spot);
+    this.#turned += around(turn * this.#facing.inverse());
+    this.#facing = turn;
+    const way = this.#expected - this.#at;
+    if (way.dot(way) > 1.0e-18) {
+      this.#carry(way, b);
+    }
+  }
+
+  /** How fast the ground moves where it stands. */
+  #groundSpeed(dt: f64): Vec3 {
+    const ground = this.#ground;
+    if (ground === null) {
+      return ZERO;
+    }
+    const [s, b] = [this.#world.store, ground.index];
+    if ((s.flags[b] & TARGET) !== 0) {
+      const spot = s.turn[b].inverse().rotate(this.#at - s.place[b]);
+      return (s.target[b] + s.targetTurn[b].rotate(spot) - this.#at) * (1.0 / dt);
+    }
+    return s.velocity[b] + s.spin[b].cross(this.#at - s.place[b]);
+  }
+
+  /** Is moved by `way`, as far as nothing but body `by` is in it. */
+  #carry(way: Vec3, by: i32): void {
+    const length = way.length();
+    const d = way * (1.0 / length);
+    const [s, f] = [this.#world.store, this.#frame()];
+    // The one that carries is on its way itself.
+    const who: Who = { ...this.#who, nor: by };
+    const met = this.#world.query.shape(s, this.#shape, f, d, length + SKIN * 6.0, who);
+    this.#at = this.#at + d * this.#free(met, d, length);
+  }
+
+  #frame(): Frame {
+    return Frame.of(this.#at, Quat.none);
+  }
+
+  /** What it meets first within `length` along `d`, or within its skin after that. */
+  #look(d: Vec3, length: f64): Met {
+    const [s, f] = [this.#world.store, this.#frame()];
+    // The flatter it comes, the sooner its skin is there; from 80° on it is let in a little.
+    return this.#world.query.shape(s, this.#shape, f, d, length + SKIN * 6.0, this.#who);
+  }
+
+  /** How far along `d` it can go until only its skin is between it and what it met. */
+  #free(met: Met, d: Vec3, length: f64): f64 {
+    if (met.collider === NONE) {
+      return length;
+    }
+    const into = Math.max(-met.touch.normal.dot(d), 1.0 / 6.0);
+    return Math.min(length, Math.max(met.touch.distance - SKIN / into, 0.0));
+  }
+
+  /** Out of what moved into it, or was put there. What stands still wins: it is looked at last. */
+  #getOut(): void {
+    const [s, q] = [this.#world.store, this.#world.query];
+    for (let round: i64 = 0; round < WAYS_OUT * 2; round++) {
+      const last = round >= WAYS_OUT;
+      const f = this.#frame();
+      q.near(s, this.#shape.bounds(f).grown(SKIN), this.#who, this.#near);
+      let least = SKIN * 0.4;
+      let way = ZERO;
+      for (const c of this.#near) {
+        const kind = s.kind[s.body[c]];
+        // Light things are pushed away by its body.
+        if (last ? kind !== FIXED : kind === DYNAMIC && s.light[s.body[c]] * this.mass > 1.0) {
+          continue;
+        }
+        const found = q.touches(s, this.#shape, f, SKIN, c);
+        for (let p: i64 = 0; p < found.patches; p++) {
+          for (let i = found.starts[p] as i64; i < (found.starts[p + 1] as i64); i++) {
+            if (found.gaps[i] < least) {
+              least = found.gaps[i];
+              way = found.normals[p] * towards(s, this.#shape, c);
+            }
+          }
+        }
+      }
+      if (way.dot(way) === 0.0) {
+        if (last) {
+          return;
+        }
+        continue;
+      }
+      this.#at = this.#at + way * (SKIN * 0.7 - least);
+    }
+  }
+
+  /** Whether it can stand on what it met: flat enough, or the edge of something that is. */
+  #stands(met: Met): bool {
+    const { normal, point } = met.touch;
+    if (normal.y >= this.#flat) {
+      return true;
+    }
+    if (normal.y < 0.02) {
+      return false;
+    }
+    // The round end of the capsule on an edge gives a normal that is neither side's: look at the ground
+    // right behind the edge.
+    const out: Vec3 = { x: normal.x, y: 0.0, z: normal.z };
+    const from = point - out.normalized() * 0.01 + UP * 0.05;
+    const below = this.#world.query.ray(this.#world.store, from, -UP, 0.1, this.#who);
+    return below.collider !== NONE &&
+      below.touch.distance > 0.0 &&
+      below.touch.normal.y >= this.#flat;
+  }
+
+  #land(met: Met): void {
+    const s = this.#world.store;
+    const b = s.body[met.collider];
+    const body = this.#world.bodyAt(b);
+    const before = this.#ground;
+    if (before === null || !(before === body)) {
+      this.#facing = s.turn[b];
+    }
+    this.#grounded = true;
+    this.#ground = body;
+    this.#normal = met.touch.normal;
+  }
+
+  /** On the ground: along it, up steps, and down again as it goes down. */
+  #walk(walk: Vec3, dt: f64): void {
+    const speed = walk.length();
+    const height = this.#at.y;
+    if (speed > 0.0) {
+      // As fast uphill as on the flat.
+      const n = this.#normal.y >= this.#flat ? this.#normal : UP;
+      const along = (walk - n * walk.dot(n)).normalized();
+      this.#slide(along * (speed * dt), n, dt);
+    }
+    // How far it can go down in this time on the steepest ground.
+    const down =
+      Math.max(this.stepHeight, speed * dt * Math.tan(this.maxSlope)) +
+      Math.max(this.#at.y - height, 0.0) +
+      SKIN;
+    const met = this.#look(-UP, down);
+    if (met.collider === NONE || met.touch.distance > down + SKIN || !this.#stands(met)) {
+      this.#leave();
+      // It has begun to fall already.
+      return;
+    }
+    this.#at = this.#at - UP * Math.max(met.touch.distance - SKIN, 0.0);
+    this.#land(met);
+  }
+
+  /** In the air: first across, then up or down. */
+  #fly(walk: Vec3, dt: f64): void {
+    const now: Vec3 = { x: this.#flight.x, y: 0.0, z: this.#flight.z };
+    const wish = walk - now;
+    const most = this.airControl * dt;
+    // Told nothing, it flies on.
+    const change =
+      walk.dot(walk) === 0.0 ? ZERO : wish.length() > most ? wish * (most / wish.length()) : wish;
+    const across = now + change;
+    const from = this.#at;
+    if (across.dot(across) > 0.0) {
+      this.#slide(across * dt, null, dt);
+    }
+    const went = (this.#at - from) * (1.0 / dt);
+    const gravity = this.#world.gravity.y;
+    const rise = this.#flight.y;
+    // The mean speed of this time: it jumps as high as the formula says at any `dt`.
+    const way = (rise + gravity * dt * 0.5) * dt;
+    this.#flight = { x: went.x, y: Math.max(rise + gravity * dt, -200.0), z: went.z };
+    if (way === 0.0) {
+      return;
+    }
+    const begin = this.#at;
+    let left: Vec3 = { x: 0.0, y: way, z: 0.0 };
+    this.#walls.length = 0;
+    for (let i: i64 = 0; i < SLIDES; i++) {
+      const length = left.length();
+      if (length < 1.0e-7) {
+        break;
+      }
+      const d = left * (1.0 / length);
+      const met = this.#look(d, length);
+      const free = this.#free(met, d, length);
+      this.#at = this.#at + d * free;
+      if (met.collider === NONE || free >= length) {
+        break;
+      }
+      if (way < 0.0 && this.#stands(met)) {
+        this.#land(met);
+        return;
+      }
+      if (way > 0.0 && met.touch.normal.y < -0.1) {
+        // Its head.
+        this.#flight = { ...this.#flight, y: 0.0 };
+      }
+      left = this.#along(d * (length - free), met.touch.normal);
+      if (left.y * way <= 0.0) {
+        break;
+      }
+    }
+    if (way < 0.0 && this.#at.y - begin.y > way * 0.1) {
+      // Between things too steep to stand on, and yet it can't fall: it may jump out.
+      const fell = this.#at.y - begin.y;
+      this.#flight = { ...this.#flight, y: fell / dt };
+      if (way < gravity * dt * dt && fell > way * 0.05) {
+        this.#grounded = true;
+        this.#ground = null;
+        this.#normal = UP;
+      }
+    }
+  }
+
+  /** Goes `way`, sliding along what is in it. `ground`: the normal of what it walks on; null in the air. */
+  #slide(way: Vec3, ground: Vec3 | null, dt: f64): void {
+    let left = way;
+    this.#walls.length = 0;
+    if (ground !== null) {
+      this.#walls.push(ground);
+    }
+    for (let i: i64 = 0; i < SLIDES; i++) {
+      const length = left.length();
+      if (length < 1.0e-7) {
+        return;
+      }
+      const d = left * (1.0 / length);
+      const met = this.#look(d, length);
+      const free = this.#free(met, d, length);
+      this.#at = this.#at + d * free;
+      if (met.collider === NONE || free >= length) {
+        return;
+      }
+      left = d * (length - free);
+      const n = met.touch.normal;
+      if (ground !== null && n.y >= this.#flat) {
+        // Uphill from here.
+        left = this.#along(left, n).normalized() * left.length();
+        this.#walls.length = 0;
+        this.#walls.push(n);
+        continue;
+      }
+      this.#push(met, left * (1.0 / dt), dt);
+      if (ground !== null && n.y > -LEVEL && this.#climb(left)) {
+        return;
+      }
+      // What is too steep to walk up is a wall.
+      const wall: Vec3 = { x: n.x, y: 0.0, z: n.z };
+      left = this.#along(left, wall.length() > LEVEL ? wall.normalized() : n);
+      if (left.dot(way) <= 0.0) {
+        return;
+      }
+    }
+  }
+
+  /** What is left of `way` along a wall with normal `n` that doesn't lead into an earlier one. */
+  #along(way: Vec3, n: Vec3): Vec3 {
+    let left = way - n * Math.min(way.dot(n), 0.0);
+    for (const w of this.#walls) {
+      if (left.dot(w) < -1.0e-9) {
+        // In the corner of the two there is one way left.
+        const edge = w.cross(n).normalized();
+        left = edge * way.dot(edge);
+        for (const other of this.#walls) {
+          if (left.dot(other) < -1.0e-6 * way.length()) {
+            left = ZERO;
+          }
+        }
+        break;
+      }
+    }
+    this.#walls.push(n);
+    return left;
+  }
+
+  /** Up, over and down again: true when it stands higher now and has got further. */
+  #climb(way: Vec3): bool {
+    if (this.stepHeight <= 0.0) {
+      return false;
+    }
+    const start = this.#at;
+    const flat: Vec3 = { x: way.x, y: 0.0, z: way.z };
+    const length = flat.length();
+    if (length < 1.0e-7) {
+      return false;
+    }
+    const up = this.#look(UP, this.stepHeight + SKIN);
+    const height = this.#free(up, UP, this.stepHeight + SKIN);
+    this.#at = this.#at + UP * height;
+    const d = flat * (1.0 / length);
+    // Far enough for its round end to find the edge, however slowly it walks.
+    const reach = Math.max(length, SKIN * 2.0);
+    const ahead = this.#look(d, reach);
+    const over = this.#free(ahead, d, reach);
+    this.#at = this.#at + d * over;
+    const met = this.#look(-UP, height);
+    const down = met.touch.distance - SKIN;
+    // Its round end could lift it onto an edge that is higher than a step may be.
+    const edge = met.touch.point.y - (start.y - this.#half) <= this.stepHeight + SKIN;
+    const ok =
+      over > SKIN && met.collider !== NONE && down < height - 1.0e-4 && edge && this.#stands(met);
+    if (!ok) {
+      this.#at = start;
+      return false;
+    }
+    this.#at = this.#at - UP * Math.max(down, 0.0);
+    return true;
+  }
+
+  /** Pushes what it met, if it can be moved, up to the speed `walk` it comes with. */
+  #push(met: Met, walk: Vec3, dt: f64): void {
+    const [s, b] = [this.#world.store, this.#world.store.body[met.collider]];
+    if (s.kind[b] !== DYNAMIC) {
+      return;
+    }
+    const { normal, point } = met.touch;
+    const n: Vec3 = { x: -normal.x, y: 0.0, z: -normal.z };
+    if (n.length() < LEVEL) {
+      return;
+    }
+    const d = n.normalized();
+    const arm = (point - s.place[b]).cross(d);
+    const easy = s.light[b] + arm.dot(s.easyWorld[b].times(arm));
+    const speed = (s.velocity[b] + s.spin[b].cross(point - s.place[b])).dot(d);
+    const push = Math.min((walk.dot(d) - speed) / easy, this.strength * dt);
+    if (push > 0.0) {
+      this.#world.applyImpulse(this.#world.bodyAt(b), d * push, point);
+    }
+  }
+}
+
+/** How much of a turn is around y. */
+function around(q: Quat): f64 {
+  return q.w < 0.0 ? 2.0 * Math.atan2(-q.y, -q.w) : 2.0 * Math.atan2(q.y, q.w);
+}

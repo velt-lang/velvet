@@ -1,0 +1,570 @@
+// physics (internal): what a world tells and promises: events, layers, sleep, questions, the same result.
+
+import {
+  Body,
+  BodyOptions,
+  ContactEvent,
+  degrees,
+  Quat,
+  Shape,
+  Vec3,
+  vec3,
+  World,
+} from "../src/lib";
+import { deepest, DT, energy, Faults, floor, near, Random, run } from "./help";
+import { hills } from "./ground";
+import { Frame } from "veltui-math";
+import { describe, expect, it } from "velt/test";
+
+const NAN: f64 = 0.0 / 0.0;
+
+function told(events: readonly ContactEvent[], w: World, a: Body): string {
+  return events
+    .map(
+      (
+        e,
+      ) => `${e.begin ? "begin" : "end"}${e.trigger ? " trigger" : ""}${e.a === a || e.b === a ? "" : " other"}`,
+    )
+    .join(",");
+}
+
+describe("events", () => {
+  it("tell when bodies begin and stop to touch, once each", () => {
+    const w = new World();
+    const ground = floor(w);
+    const b = w.add({ shape: Shape.sphere(0.5), position: vec3(0.0, 2.0, 0.0), restitution: 0.6 });
+    const all: string[] = [];
+    let speed = 0.0;
+    run(w, 1.3, () => {
+      if (w.events.length > 0) {
+        all.push(told(w.events, w, b));
+        speed = Math.max(speed, w.events[0].speed);
+        const e = w.events[0];
+        // From a to b, whichever is which.
+        expect(
+          !e.begin || near(Math.abs(e.normal.y), 1.0) && e.normal.y > 0.0 === (e.a === ground),
+        ).toBe(true);
+      }
+    });
+    // It bounced twice (after 0.55 s, and 0.66 s later) and is in the air again.
+    expect(all.join(" ")).toBe("begin end begin end");
+    expect(near(speed, Math.sqrt(2.0 * 9.81 * 1.5), 0.3)).toBe(true);
+    run(w, 8.0);
+    expect(w.awake).toBe(0);
+    // Lying still, nothing is told; taken away, the end is.
+    w.remove(b);
+    w.step(DT);
+    expect(w.events.length).toBe(1);
+    expect(w.events[0].begin).toBe(false);
+    expect(w.has(w.events[0].a) && w.has(w.events[0].b)).toBe(false);
+  });
+
+  it("tell of triggers, which push nothing", () => {
+    const w = new World({ gravity: vec3(0.0, 0.0, 0.0) });
+    w.add({ type: "fixed", shape: Shape.box(1.0, 5.0, 5.0), trigger: true });
+    const kinds: BodyOptions[] = [{ type: "dynamic" }, { type: "kinematic" }];
+    for (const { type } of kinds) {
+      const b = w.add({
+        type,
+        shape: Shape.sphere(0.5),
+        position: vec3(-3.0, 0.0, 0.0),
+        velocity: vec3(6.0, 0.0, 0.0),
+      });
+      const all: string[] = [];
+      let inside = 0.0;
+      run(w, 1.0, () => {
+        if (w.events.length > 0) {
+          all.push(told(w.events, w, b));
+          inside = w.position(b).x;
+        }
+      });
+      expect(all.join(" ")).toBe("begin trigger end trigger");
+      expect(near(inside, 1.0, 0.2)).toBe(true);
+      expect(near(w.position(b).x, 3.0, 1.0e-6)).toBe(true);
+      w.remove(b);
+    }
+  });
+});
+
+describe("layers", () => {
+  it("decide who meets whom, and can change", () => {
+    const w = new World();
+    // The floor is in layer 1; the first ball meets only layer 2.
+    floor(w);
+    const a = w.add({
+      shape: Shape.sphere(0.5),
+      position: vec3(0.0, 1.0, 0.0),
+      layers: 4,
+      mask: 2,
+    });
+    const b = w.add({ shape: Shape.sphere(0.5), position: vec3(3.0, 1.0, 0.0), layers: 2 });
+    run(w, 1.0);
+    expect(w.position(a).y < -2.0).toBe(true);
+    expect(near(w.position(b).y, 0.5, 0.01)).toBe(true);
+    run(w, 2.0);
+    expect(w.isAwake(b)).toBe(false);
+    w.setLayers(b, 4, 2);
+    run(w, 1.0);
+    expect(w.position(b).y < -2.0).toBe(true);
+  });
+});
+
+describe("kinematic bodies", () => {
+  it("push what is in their way and carry what is on them", () => {
+    const w = new World();
+    floor(w);
+    const lift = w.add({
+      type: "kinematic",
+      shape: Shape.box(4.0, 0.5, 4.0),
+      position: vec3(0.0, 0.25, 0.0),
+    });
+    const box = w.add({ shape: Shape.box(1.0, 1.0, 1.0), position: vec3(0.0, 1.0, 0.0) });
+    run(w, 1.0);
+    expect(w.awake).toBe(0);
+    let t = 0.0;
+    const start = w.position(box);
+    const bad = new Faults();
+    for (let i = 0; i < 240; i++) {
+      t += DT;
+      // Up and to the side, slower at both ends.
+      const s = 0.5 - 0.5 * Math.cos(t / 4.0 * Math.PI);
+      const to = vec3(s * 6.0, 0.25 + s * 3.0, 0.0);
+      w.moveTo(lift, to);
+      w.step(DT);
+      bad.check(w.position(lift).distanceTo(to) < 1.0e-9, () => `the lift isn't where it was sent`);
+      const off = (w.position(box) - w.position(lift)).distanceTo(start - vec3(0.0, 0.25, 0.0));
+      bad.check(off < 0.03, () => `after ${t} s the box is ${off} off`);
+    }
+    expect(bad.text).toBe("");
+    expect(w.isAwake(box)).toBe(true);
+    // Not sent on, it stops, and so does what is on it.
+    run(w, 1.5);
+    expect(w.velocity(lift).length()).toBe(0.0);
+    expect(w.awake).toBe(0);
+    // A plough.
+    const plough = w.add({
+      type: "kinematic",
+      shape: Shape.box(0.5, 1.0, 4.0),
+      position: vec3(-8.0, 0.6, 0.0),
+      velocity: vec3(2.0, 0.0, 0.0),
+    });
+    const crate = w.add({ shape: Shape.box(1.0, 1.0, 1.0), position: vec3(-6.0, 0.5, 0.0) });
+    run(w, 3.0);
+    expect(near(w.position(crate).x, w.position(plough).x + 0.75, 0.05)).toBe(true);
+  });
+});
+
+describe("what is fast", () => {
+  it("doesn't pass through walls, meshes or ground", () => {
+    const [r, bad] = [new Random(41), new Faults()];
+    for (let i: i64 = 0; i < 120; i++) {
+      const w = new World();
+      const kind = i % 3;
+      // All stand at x = 0, thin.
+      if (kind === 0) {
+        w.add({
+          type: i % 2 === 0 ? "fixed" : "kinematic",
+          shape: Shape.box(0.05, 400.0, 400.0),
+          position: vec3(0.025, 0.0, 0.0),
+        });
+      } else if (kind === 1) {
+        const p: f32[] = [0.0, -500.0, -500.0, 0.0, 500.0, 0.0, 0.0, -500.0, 500.0];
+        w.add({ type: "fixed", shape: Shape.mesh(p, [0, 2, 1]) });
+      } else {
+        const heights: f32[] = [0.0, 0.0, 0.0, 0.0];
+        const shape = Shape.heightField({
+          columns: 2,
+          rows: 2,
+          heights,
+          width: 400.0,
+          depth: 400.0,
+        });
+        w.add({
+          type: "fixed",
+          shape,
+          rotation: Quat.fromAxisAngle(vec3(0.0, 0.0, 1.0), Math.PI / 2.0),
+        });
+      }
+      const speed = r.number(20.0, 900.0);
+      const s = r.shape((i / 3) % 4);
+      const b = w.add({
+        shape: s,
+        position: vec3(-r.number(2.0, 9.0), 0.0, 0.0),
+        rotation: r.turn(),
+        velocity: vec3(speed, 0.0, 0.0),
+        angularVelocity: r.vector(3.0),
+        gravityScale: 0.0,
+      });
+      let most = -Infinity;
+      run(w, 0.75, () => {
+        most = Math.max(most, w.centerOfMass(b).x);
+      });
+      bad.check(most < 0.0, () => `${i}: at ${speed} m/s the middle came to ${most}`);
+      bad.check(w.position(b).x < 0.1, () => `${i}: it is at ${w.position(b)}`);
+    }
+    expect(bad.text).toBe("");
+  });
+
+  it("hits other moving bodies when it is a bullet", () => {
+    for (const continuous of [false, true]) {
+      const w = new World({ gravity: vec3(0.0, 0.0, 0.0) });
+      const plate = w.add({ shape: Shape.box(0.05, 2.0, 2.0), mass: 1.0 });
+      w.add({
+        shape: Shape.sphere(0.02),
+        position: vec3(-3.1, 0.0, 0.0),
+        velocity: vec3(300.0, 0.0, 0.0),
+        mass: 0.01,
+        continuous,
+      });
+      run(w, 0.1);
+      expect(w.velocity(plate).x > 1.0).toBe(continuous);
+    }
+  });
+});
+
+describe("sleep", () => {
+  it("costs nothing, and ends when something comes, for all that touch", () => {
+    const w = new World();
+    const ground = floor(w);
+    const all: Body[] = [];
+    for (let i = 0; i < 6; i++) {
+      all.push(
+        w.add({
+          shape: Shape.box(1.0, 1.0, 1.0),
+          position: vec3((i % 3) * 1.0, 0.5 + Math.floor(i / 3.0), 0.0),
+        }),
+      );
+    }
+    const far = w.add({ shape: Shape.box(1.0, 1.0, 1.0), position: vec3(20.0, 0.5, 0.0) });
+    run(w, 2.0);
+    expect(w.awake).toBe(0);
+    let moved = 0;
+    w.eachMoved((_) => {
+      moved += 1;
+    });
+    expect(moved).toBe(0);
+    const ball = w.add({
+      shape: Shape.sphere(0.3),
+      position: vec3(-3.0, 0.4, 0.0),
+      velocity: vec3(8.0, 0.0, 0.0),
+    });
+    run(w, 0.5);
+    expect(all.every((b) => w.isAwake(b))).toBe(true);
+    expect(w.isAwake(far)).toBe(false);
+    run(w, 6.0);
+    expect(w.awake).toBe(0);
+    // Pushing one wakes its neighbours; taking the floor away wakes all.
+    w.applyImpulse(all[0], vec3(1.0, 0.0, 0.0));
+    expect(w.isAwake(all[3])).toBe(true);
+    run(w, 3.0);
+    expect(w.awake).toBe(0);
+    w.remove(ground);
+    expect(w.awake).toBe(8);
+    run(w, 1.0);
+    expect(w.position(far).y < -3.0).toBe(true);
+    expect(w.has(ball)).toBe(true);
+  });
+});
+
+describe("between two steps", () => {
+  it("a body is drawn on its way", () => {
+    const w = new World({ gravity: vec3(0.0, 0.0, 0.0) });
+    // Its middle isn't its origin.
+    const shape = Shape.box(1.0, 1.0, 1.0);
+    const b = w.add({
+      colliders: [{ shape, position: vec3(1.0, 0.0, 0.0) }],
+      velocity: vec3(6.0, 0.0, 0.0),
+      angularVelocity: vec3(0.0, 6.0, 0.0),
+      angularDamping: 0.0,
+    });
+    expect(w.centerOfMass(b).distanceTo(vec3(1.0, 0.0, 0.0)) < 1.0e-12).toBe(true);
+    const [p0, q0] = [w.position(b), w.rotation(b)];
+    w.step(DT);
+    const [p1, q1] = [w.position(b), w.rotation(b)];
+    expect(near(w.centerOfMass(b).x, 1.1)).toBe(true);
+    expect(near(q1.turn().y, 0.1)).toBe(true);
+    expect(w.previousPosition(b).distanceTo(p0) < 1.0e-12).toBe(true);
+    expect(near(Math.abs(w.previousRotation(b).dot(q0)), 1.0)).toBe(true);
+    const [start, middle, end] = [w.between(b, 0.0), w.between(b, 0.5), w.between(b, 1.0)];
+    expect(start.position.distanceTo(p0) < 1.0e-12 && end.position.distanceTo(p1) < 1.0e-12).toBe(
+      true,
+    );
+    expect(near(middle.rotation.turn().y, 0.05, 1.0e-6)).toBe(true);
+    // Put somewhere else it is there at once.
+    w.setPosition(b, vec3(50.0, 0.0, 0.0));
+    expect(near(w.between(b, 0.0).position.x, 50.0)).toBe(true);
+  });
+});
+
+describe("questions", () => {
+  it("find what looking at every body finds", () => {
+    const [w, r, bad] = [new World(), new Random(51), new Faults()];
+    const bodies: Body[] = [];
+    const shapes: Shape[] = [];
+    for (let i: i64 = 0; i < 120; i++) {
+      const s = r.shape(i % 4);
+      shapes.push(s);
+      const fixed = i % 3 === 0;
+      bodies.push(
+        w.add({
+          type: fixed ? "fixed" : "dynamic",
+          shape: s,
+          position: r.vector(8.0),
+          rotation: r.turn(),
+          layers: 1 << (i % 2) as i32,
+        }),
+      );
+    }
+    const at = (i: i64) => Frame.of(w.position(bodies[i]), w.rotation(bodies[i]));
+    let hits = 0;
+    for (let round: i64 = 0; round < 300; round++) {
+      const from = r.vector(12.0);
+      const d = (r.vector(6.0) - from).normalized();
+      const hit = w.raycast(from, d, 15.0);
+      // A thin ball moved along the way must come to the same; it asks the shapes in another way.
+      let [best, who] = [Infinity, -1 as i64];
+      const thin = Shape.sphere(0.0001);
+      for (let i: i64 = 0; i < 120; i++) {
+        const t = w.query.cast.run(thin, Frame.of(from, Quat.none), d, 15.0, shapes[i], at(i));
+        if (t.distance < best) {
+          best = t.distance;
+          who = i;
+        }
+      }
+      if (hit === null) {
+        bad.check(best > 14.99, () => `${round}: the ray met nothing, but there is one at ${best}`);
+      } else {
+        hits += 1;
+        const grazes = Math.abs(hit.normal.dot(d)) < 0.05;
+        bad.check(
+          grazes || near(hit.distance, best, 0.003),
+          () => `${round}: ${hit.distance}, not ${best}`,
+        );
+        bad.check(grazes || hit.body === bodies[who], () => `${round}: another body`);
+        bad.check(
+          hit.point.distanceTo(from + d * hit.distance) < 1.0e-9,
+          () => `${round}: the point`,
+        );
+        bad.check(near(hit.normal.length(), 1.0), () => `${round}: the normal`);
+      }
+      const shape = r.shape(round % 4);
+      const q = r.turn();
+      const cast = w.castShape(shape, from, d, 15.0, q, { mask: 1 });
+      best = Infinity;
+      for (let i: i64 = 0; i < 120; i += 2) {
+        best = Math.min(
+          best,
+          w.query.cast.run(shape, Frame.of(from, q), d, 15.0, shapes[i], at(i)).distance,
+        );
+      }
+      const found = cast?.distance ?? Infinity;
+      // Another order gives other limits, and so another last bit.
+      const same = found === best || Math.abs(found - best) < 1.0e-6;
+      bad.check(same, () => `${round}: cast ${found}, not ${best}`);
+      if (cast !== null && cast.distance > 0.0) {
+        // There it touches: a little before, nothing; a little after (not more: it may graze a corner), something.
+        const o = from + d * cast.distance;
+        const near = -cast.normal.dot(d) > 0.3;
+        const before = w.overlap(shape, o - d * 0.01, q, { mask: 1 });
+        bad.check(before.length === 0, () => `${round}: it overlaps before it touches`);
+        const after = w.overlap(shape, o + d * 0.004, q, { mask: 1 });
+        bad.check(!near || after.includes(cast.body), () => `${round}: it doesn't overlap behind`);
+      }
+    }
+    expect(bad.text).toBe("");
+    expect(`${hits > 60 ? "" : hits}`).toBe("");
+  });
+
+  it("find a mesh with a ray straight down on its rim", () => {
+    const w = new World();
+    const corners: f32[] = [-1.0, 0.0, -1.0, 1.0, 0.0, -1.0, 1.0, 0.0, 1.0, -1.0, 0.0, 1.0];
+    w.add({ type: "fixed", shape: Shape.mesh(corners, [0, 2, 1, 0, 3, 2]) });
+    for (const x of [-1.0, 0.0, 1.0]) {
+      for (const z of [-1.0, 0.0, 1.0]) {
+        expect(w.raycast(vec3(x, 5.0, z), vec3(0.0, -1.0, 0.0))?.distance).toBe(5.0);
+      }
+    }
+  });
+
+  it("can leave out a body, and see triggers", () => {
+    const w = new World();
+    const a = w.add({ type: "fixed", shape: Shape.box(1.0, 1.0, 1.0) });
+    const b = w.add({
+      type: "fixed",
+      shape: Shape.box(1.0, 1.0, 1.0),
+      position: vec3(3.0, 0.0, 0.0),
+      trigger: true,
+    });
+    const from = vec3(-5.0, 0.0, 0.0);
+    const x = vec3(1.0, 0.0, 0.0);
+    expect(w.raycast(from, x)?.body === a).toBe(true);
+    expect(w.raycast(from, x, 4.0) === null).toBe(true);
+    expect(w.raycast(from, x, 100.0, { ignore: a }) === null).toBe(true);
+    expect(w.raycast(from, x, 100.0, { ignore: a, triggers: true })?.body === b).toBe(true);
+    expect(w.overlap(Shape.sphere(0.6), vec3(1.0, 0.0, 0.0)).length).toBe(1);
+    // From inside, at once.
+    expect(w.raycast(vec3(0.1, 0.0, 0.0), x)?.distance).toBe(0.0);
+    expect(w.raycast(from, vec3(0.0, 0.0, 0.0)) === null).toBe(true);
+    expect(w.raycast(vec3(NAN, 0.0, 0.0), x) === null).toBe(true);
+  });
+});
+
+/** A scene of anything on hills; `steps` later, all its numbers added up in order. */
+function scene(seed: i64, steps: i64): string {
+  const [w, r] = [new World(), new Random(seed)];
+  w.add({ type: "fixed", shape: hills(20, 30.0, 1.0) });
+  const lift = w.add({
+    type: "kinematic",
+    shape: Shape.box(3.0, 0.4, 3.0),
+    position: vec3(0.0, 1.0, 0.0),
+  });
+  const all: Body[] = [];
+  for (let i: i64 = 0; i < 60; i++) {
+    all.push(
+      w.add({
+        shape: r.shape(i % 4),
+        position: r.vector(5.0) + vec3(0.0, 8.0, 0.0),
+        rotation: r.turn(),
+      }),
+    );
+  }
+  w.addJoint({ kind: "ball", a: all[0], b: all[1], anchor: w.position(all[0]) });
+  for (let i: i64 = 0; i < steps; i++) {
+    w.moveTo(lift, vec3(Math.sin((i as f64) * 0.05) * 3.0, 1.0, 0.0));
+    if (i % 20 === 10) {
+      w.remove(all[i / 20]);
+      all.push(w.add({ shape: r.shape(i % 4), position: r.vector(3.0) + vec3(0.0, 9.0, 0.0) }));
+    }
+    w.step(DT);
+  }
+  let text = "";
+  for (const b of all) {
+    text += w.has(b) ? `${w.position(b)} ${w.rotation(b)} ${w.velocity(b)};` : "gone;";
+  }
+  return text;
+}
+
+it("the same calls give the same world, to the last bit", () => {
+  const first = scene(61, 200);
+  expect(first.length > 5000).toBe(true);
+  expect(scene(61, 200) === first).toBe(true);
+  expect(scene(62, 200) === first).toBe(false);
+});
+
+it("ten thousand random scenes keep every number, and every body over the floor", () => {
+  const [r, bad] = [new Random(71), new Faults()];
+  const grounds = [Shape.box(30.0, 1.0, 30.0), hills(6, 30.0, 0.5)];
+  for (let round: i64 = 0; round < 10000; round++) {
+    const w = new World({ substeps: 1 + round % 4 });
+    const flat = round % 2 === 0;
+    w.add({
+      type: "fixed",
+      shape: grounds[round % 2],
+      position: vec3(0.0, flat ? -0.5 : 0.0, 0.0),
+      friction: r.number(),
+    });
+    const all: Body[] = [];
+    for (let i: i64 = 0; i < 2; i++) {
+      const far = round % 10 === 0 ? 0.3 : 1.5;
+      all.push(
+        w.add({
+          shape: r.shape(r.index(4)),
+          position: r.vector(far) + vec3(0.0, 2.6, 0.0),
+          rotation: r.turn(),
+          velocity: r.vector(round % 7 === 0 ? 200.0 : 10.0),
+          angularVelocity: r.vector(round % 5 === 0 ? 100.0 : 5.0),
+          restitution: r.number(),
+          mass: 10.0 ** r.number(-2.0, 3.0),
+        }),
+      );
+    }
+    const steps = 25;
+    for (let i = 0; i < steps; i++) {
+      w.step(round % 3 === 0 ? r.number(0.0, 0.05) : DT);
+    }
+    for (const b of all) {
+      const p = w.centerOfMass(b);
+      const ok = p.isFinite() && w.rotation(b).isFinite() && w.velocity(b).isFinite();
+      bad.check(ok, () => `${round}: a number is gone`);
+      const over = Math.abs(p.x) > 14.9 || Math.abs(p.z) > 14.9 || p.y > (flat ? 0.0 : -0.6);
+      bad.check(over, () => `${round}: one is at ${p}`);
+    }
+  }
+  expect(bad.text).toBe("");
+});
+
+describe("nonsense", () => {
+  it("is refused, and leaves the world as it was", () => {
+    const w = new World();
+    const ball = Shape.sphere(0.5);
+    const b = w.add({ shape: ball });
+    expect(() => w.add({ shape: ball, position: vec3(NAN, 0.0, 0.0) })).toThrow();
+    expect(() => w.add({ shape: ball, mass: 0.0 })).toThrow();
+    expect(() => w.add({ shape: ball, mass: NAN })).toThrow();
+    expect(() => w.add({ shape: ball, mass: Infinity })).toThrow();
+    expect(() => w.add({ shape: ball, density: -1.0 })).toThrow();
+    expect(() => w.add({ shape: ball, friction: NAN })).toThrow();
+    expect(() => w.add({ shape: ball, rotation: { x: 0.0, y: 0.0, z: 0.0, w: 0.0 } })).toThrow();
+    expect(() => w.add({ shape: hills(3, 1.0, 1.0) })).toThrow();
+    expect(() => w.setVelocity(b, vec3(NAN, 0.0, 0.0))).toThrow();
+    expect(() => w.setPosition(b, vec3(0.0, Infinity, 0.0))).toThrow();
+    expect(() => new World({ gravity: vec3(NAN, 0.0, 0.0) })).toThrow();
+    expect(w.count).toBe(1);
+    w.applyForce(b, vec3(NAN, 0.0, 0.0));
+    w.step(NAN);
+    w.step(-1.0);
+    w.step(0.0);
+    expect(w.position(b).length()).toBe(0.0);
+    w.step(1000.0);
+    expect(near(w.velocity(b).y, -0.981)).toBe(true);
+    // A body with no shape falls, too.
+    const none = w.add();
+    w.step(DT);
+    expect(w.velocity(none).y < 0.0 && w.mass(none) === 1.0).toBe(true);
+  });
+
+  it("of handles does no harm", () => {
+    const w = new World();
+    const a = w.add({ shape: Shape.sphere(0.5) });
+    expect(w.remove(a)).toBe(true);
+    expect(w.remove(a)).toBe(false);
+    const b = w.add({ shape: Shape.sphere(0.5), position: vec3(7.0, 0.0, 0.0) });
+    expect(b.index === a.index && w.has(b) && !w.has(a)).toBe(true);
+    expect(() => w.setPosition(a, vec3(1.0, 0.0, 0.0))).toThrow();
+    expect(() => w.position(a)).toThrow();
+    expect(w.position(b).x).toBe(7.0);
+    expect(w.has({ index: 99, stamp: 1 }) || w.has({ index: -1, stamp: 0 })).toBe(false);
+    // Taken out with a joint and contacts in the middle of it all.
+    const c = w.add({ shape: Shape.sphere(0.5), position: vec3(7.5, 0.0, 0.0) });
+    const joint = w.addJoint({ kind: "ball", a: b, b: c });
+    w.step(DT);
+    w.remove(b);
+    expect(w.hasJoint(joint)).toBe(false);
+    expect(w.removeJoint(joint)).toBe(false);
+    expect(() => w.setMotor(joint, 1.0, 1.0)).toThrow();
+    run(w, 0.5);
+    expect(w.count).toBe(1);
+  });
+
+  it("of weights comes to rest: 100 kilograms stand on one, a ton sinks in", () => {
+    for (const [mass, deep] of [
+      [100.0, 0.06],
+      [1000.0, 0.3],
+    ]) {
+      const w = new World();
+      floor(w);
+      const small = w.add({
+        shape: Shape.box(1.0, 0.3, 1.0),
+        position: vec3(0.0, 0.15, 0.0),
+        mass: 1.0,
+      });
+      const big = w.add({ shape: Shape.box(1.0, 1.0, 1.0), position: vec3(0.0, 0.8, 0.0), mass });
+      const start = energy(w);
+      run(w, 5.0);
+      expect(w.position(small).y > 0.05 && w.position(big).y > 0.49).toBe(true);
+      expect(w.velocity(big).length() < 0.01).toBe(true);
+      expect(deepest(w) < deep).toBe(true);
+      expect(energy(w) < start).toBe(true);
+    }
+  });
+});
