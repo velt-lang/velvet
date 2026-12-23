@@ -106,6 +106,7 @@ void vgpu_lose(void);                // gives the device up, as if it were lost 
 const char *vgpu_error(void);        // the last failure, "" when none; valid until the next call
 int64_t vgpu_error_count(void);      // validation errors so far: 0 in a correct program
 const char *vgpu_adapter_name(void);
+int32_t vgpu_most_buffers(void);     // storage buffers that one shader may have: 8 to 16
 int64_t vgpu_memory(void);           // bytes of GPU memory this process holds now, 0 when not known
 
 // What the next buffer, texture, pass or pipeline that is made is called: in Metal's captures and in errors.

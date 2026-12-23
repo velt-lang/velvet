@@ -39,14 +39,26 @@ void vui_ime_closed(vui_window *w) {
 
 // --- UTF-8 and UTF-16.
 
+// How many bytes follow the first one of a character; -1: none begins with it.
+static int following(uint8_t first) {
+  return first < 0x80 ? 0 : first < 0xC2 || first > 0xF4 ? -1 : first < 0xE0 ? 1 : first < 0xF0 ? 2 : 3;
+}
+// Whether `second` may follow `first`: else it is a longer way to write a character, half of a pair, or beyond the last one.
+static int follows(uint8_t first, uint8_t second) {
+  uint8_t low = first == 0xE0 ? 0xA0 : first == 0xF0 ? 0x90 : 0x80, high = first == 0xED ? 0x9F : first == 0xF4 ? 0x8F : 0xBF;
+  return second >= low && second <= high;
+}
+// What is no UTF-8 becomes U+FFFD, one for as much as a character could have begun with, as Unicode advises.
 static units units_of(const char *text) {
   const uint8_t *s = (const uint8_t *)text;
   units u = {malloc(2 * strlen(text) + 2), 0}; // never more units than bytes
   while (*s) {
-    int more = *s < 0x80 ? 0 : *s < 0xE0 ? 1 : *s < 0xF0 ? 2 : 3;
-    uint32_t c = more ? *s & (0x3Fu >> more) : *s;
-    for (s++; more && (*s & 0xC0) == 0x80; more--) c = c << 6 | (*s++ & 0x3F);
-    if (more || c > 0x10FFFF) c = 0xFFFD;
+    uint8_t first = *s++;
+    int more = following(first);
+    uint32_t c = more > 0 ? first & (0x3Fu >> more) : first;
+    if (more > 0 && !follows(first, *s)) more = -1;
+    for (; more > 0 && (*s & 0xC0) == 0x80; more--) c = c << 6 | (*s++ & 0x3F);
+    if (more) c = 0xFFFD;
     if (c > 0xFFFF) u.at[u.n++] = (uint16_t)(0xD800 + ((c - 0x10000) >> 10));
     u.at[u.n++] = (uint16_t)(c > 0xFFFF ? 0xDC00 + (c & 0x3FF) : c);
   }
@@ -92,10 +104,11 @@ static units with(units u, int64_t from, int64_t to, units s) {
 
 // --- What the program is told. While a key's events are held they wait here.
 
-static vui_event held[64];
-static int holding, holds;
+static vui_event *held;
+static int holding, holds, held_room;
 static void emit(vui_event e) {
-  if (holding && holds < 64) held[holds++] = e;
+  if (holding && holds == held_room) held = realloc(held, sizeof *held * (size_t)(held_room = 2 * held_room + 16));
+  if (holding) held[holds++] = e;
   else vui_push(e);
   vui_wake(NULL);
 }
@@ -220,12 +233,14 @@ void vui_told_unmark(vui_window *w) {
 char *vui_ime_around(vui_window *w, int64_t room, vui_span *selected) {
   const vui_ime *m = of(w);
   if (!m->knows) return NULL;
-  // No more than three bytes a unit. What is cut off is as far from the caret as may be.
-  int64_t n = least(m->context.n, room / 3), caret = m->selection.to - m->start;
+  // No more than three bytes a unit, with room for the other halves of two pairs. What is cut off is as far from the caret
+  // as may be.
+  int64_t n = least(m->context.n, most(room / 3 - 2, 0)), caret = m->selection.to - m->start;
   int64_t from = most(least(caret - n / 2, m->context.n - n), 0);
   if (m->selection.to - m->selection.from > n / 2) return NULL;
   const uint16_t *u = m->context.at;
-  if (from > 0 && u[from] >= 0xDC00 && u[from] < 0xE000) from++, n--;
+  if (from > 0 && u[from] >= 0xDC00 && u[from] < 0xE000) from--, n++;
+  if (n && from + n < m->context.n && u[from + n - 1] >= 0xD800 && u[from + n - 1] < 0xDC00) n++;
   int64_t places[2] = {m->selection.from, m->selection.to};
   for (int i = 0; i < 2; i++) {
     char *before = text_of(u + from, places[i] - m->start - from);
