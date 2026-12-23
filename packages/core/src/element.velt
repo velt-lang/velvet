@@ -107,6 +107,7 @@ const KINDS: i64 = 32;
 
 const NO_STYLES: Style[] = [];
 const NO_COLORS: Color[] = [];
+const NO_SPRINGS: Spring[] = [];
 
 /** A list's row: it comes and goes as one scrolls, so nothing enters with it. */
 export const ROW: Style = {};
@@ -171,6 +172,8 @@ export class Elements {
   asked: Asked[] = [];
   /** Something changed since the last frame. */
   dirty: bool = true;
+  /** In this box nothing glides, as it was found last; NONE: that is to be looked for. */
+  #still: i32 = NONE;
   /** How often an element was moved to another place (tests, tools). */
   moves: i64 = 0;
   /** How often one was made, moved, changed or ended (tests, tools). */
@@ -232,6 +235,9 @@ export class Elements {
     for (const n of freed) {
       this.#generation[n] += 1;
       this.style[n] = NO_STYLE;
+      for (const s of this.look[n]?.springs ?? NO_SPRINGS) {
+        s.forget(n);
+      }
       this.look[n] = null;
       this.#given[n] = NO_STYLE;
       this.#states[n] = 0;
@@ -272,6 +278,7 @@ export class Elements {
       this.#touch();
     }
     this.tree.insert(parent, id, before);
+    this.#still = NONE;
     this.dirty = true;
   }
 
@@ -427,6 +434,7 @@ export class Elements {
     const old = this.style[id];
     if ((next.glide ?? false) !== (old.glide ?? false)) {
       motions.glides(id, next.glide !== undefined && next.glide !== false);
+      this.#still = NONE;
     }
     const there = this.tree.width[id] >= 0.0;
     const enters = !there && next.enter !== undefined && this.#joins(id);
@@ -436,6 +444,8 @@ export class Elements {
     if (enters || (there && (next.transition !== undefined || motions.has(id)))) {
       this.#put(id, motions.turn(id, old, this.look[id], next, enters));
     } else {
+      // (It was to enter, and was given another style before anybody saw it.)
+      motions.drop(id);
       this.#put(id, next);
     }
   }
@@ -489,10 +499,13 @@ export class Elements {
     }
     const look = had ?? new Look();
     const painted = look.painted;
+    const had_ = look.springs;
     look.read(style);
     motions.show(id, look);
     for (const s of look.springs) {
-      s.watch(this.named(id));
+      if (!had_.includes(s)) {
+        s.watch(this.named(id));
+      }
     }
     if (look.goes && !goes) {
       // Turned to where it is already: its motion is over without a last step.
@@ -546,8 +559,9 @@ export class Elements {
     }
     const look = this.look[id];
     if (look !== null) {
-      look.rests = look.rests || (over && look.goes);
-      look.goes = !over && motions.shows(id);
+      const goes = !over && motions.shows(id);
+      look.rests = look.rests || (look.goes && !goes);
+      look.goes = goes;
     }
   }
 
@@ -686,20 +700,29 @@ export class Elements {
     return n;
   }
 
-  #beside(id: i32): i32[] {
-    const all: i32[] = [];
-    const parent = this.#around(id);
-    for (
-      let c = parent === NONE ? NONE : this.tree.first[parent]; c !== NONE; c = this.tree.next[c]
-    ) {
-      this.#boxesOf(c, all);
+  /** One of the boxes in `parent`, but not `id`, is as `what` says. (A list cleared asks for each of its rows.) */
+  #beside(parent: i32, id: i32, what: (n: i32) => bool): bool {
+    const t = this.tree;
+    for (let c = parent === NONE ? NONE : t.first[parent]; c !== NONE; c = t.next[c]) {
+      if (t.contents[c] ? this.#beside(c, id, what) : c !== id && !this.away[c] && what(c)) {
+        return true;
+      }
     }
-    return all.filter((n) => n !== id && !this.away[n]);
+    return false;
   }
 
   /** Those beside `id` go to their places by themselves. */
   glidesBeside(id: i32): bool {
-    return this.#beside(id).some((n) => (this.style[n].glide ?? false) !== false);
+    const parent = this.#around(id);
+    const glides = (n: i32): bool => (this.style[n].glide ?? false) !== false;
+    if (parent === NONE || parent === this.#still) {
+      return false;
+    }
+    const some = this.#beside(parent, id, glides);
+    if (!some && !glides(id)) {
+      this.#still = parent;
+    }
+    return some;
   }
 
   /** Along which axis `id` takes room from those beside it, and how much is between them. */
@@ -709,7 +732,7 @@ export class Elements {
     const down =
       s.direction === undefined || s.direction === "column" || s.direction === "column-reverse";
     const gap = (down ? s.rowGap : s.columnGap) ?? s.gap ?? 0.0;
-    const alone = !this.#beside(id).some((n) => this.style[n].position !== "absolute");
+    const alone = !this.#beside(parent, id, (n) => this.style[n].position !== "absolute");
     return { down, gap: alone ? 0.0 : gap };
   }
 
@@ -790,7 +813,7 @@ export class Elements {
     if (this.away[id] === !shown) {
       return;
     }
-    this.away[id] = !shown;
+    [this.away[id], this.#still] = [!shown, NONE];
     const style = this.style[id];
     this.tree.setStyle(id, shown ? layoutOf(style) : awayOf(style));
     // (The layout of an absolute one stays the same.)
