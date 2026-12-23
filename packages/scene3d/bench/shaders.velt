@@ -1,0 +1,126 @@
+// bench/shaders: what own shaders cost: `new Shader`, the first picture with it, and each one after.
+//   scripts/limit.pl 90 velt run --release --backend cranelift packages/scene3d/bench/shaders.velt
+// Each run has shader texts of its own, or the system would have the last run's pipelines still.
+
+import { Format, takeGpuTimes, Texture, TextureUse, timeGpu, waitForGpu } from "velvet-gpu";
+import { Camera, Geometry, Light, Material, Renderer, rgb, Shader, vec3, World } from "../src/lib";
+
+const target = Texture.create(2880, 1800, Format.Bgra8, TextureUse.Target);
+const RUN = Math.floor(performance.timeOrigin + performance.now());
+const GRID = Geometry.ground(1.0, 1.0, 16);
+
+function middle(times: f64[]): string {
+  return times.toSorted((a, b) => a - b)[Math.floor(times.length / 2.0)].toFixed(3);
+}
+
+function ms(run: () => void): f64 {
+  const start = performance.now();
+  run();
+  return performance.now() - start;
+}
+
+function waves(n: i64): Shader {
+  return new Shader({
+    name: `waves ${n}`,
+    values: { height: 0.1, tint: rgb(0x2a7f8c) },
+    reach: 0.5,
+    vertex: `
+fn vertex(v: Vertex, my: Values) -> Vertex {
+  var to = v;
+  to.position.y += sin(v.position.x * 3.0 + time + ${RUN % 100000}.0 + ${n}.0) * my.height;
+  return to;
+}`,
+    surface: `
+fn surface(s: Surface, p: Pixel, my: Values) -> Surface {
+  var out = s;
+  out.color = my.tint;
+  out.roughness = 0.2 + 0.1 * sin(p.uv.x * ${n + 3}.0);
+  return out;
+}`,
+  });
+}
+
+/** A hundred sheets, each with a material of its own. */
+function field(shader: Shader | undefined): [World, Material[]] {
+  const [world, all]: [World, Material[]] = [new World(), []];
+  world.add({
+    light: Light.sun({ intensity: 2.0, shadows: true }),
+    position: vec3(3.0, 6.0, 2.0),
+    lookAt: vec3(0.0, 0.0, 0.0),
+  });
+  for (let i: i64 = 0; i < 100; i++) {
+    const material = new Material({ shader, roughness: 0.3 });
+    const position = vec3((i % 10) as f64 - 4.5, 0.0, (i / 10) as f64 - 4.5);
+    world.add({ geometry: GRID, material, position });
+    all.push(material);
+  }
+  return [world, all];
+}
+
+const camera = new Camera({ position: vec3(0.0, 7.0, 7.0), lookAt: vec3(0.0, 0.0, 0.0) });
+
+async function first(n: i64, prepared: bool): Promise<void> {
+  const renderer = new Renderer();
+  // All that isn't the shader's is there before.
+  renderer.render(field(undefined)[0], camera, target);
+  waitForGpu();
+  let shader: Shader | null = null;
+  const made = ms(() => {
+    shader = waves(n);
+  });
+  const [world] = field(shader ?? undefined);
+  const start = performance.now();
+  if (prepared) {
+    await renderer.prepare(world, camera);
+  }
+  const aside = performance.now() - start;
+  const picture = ms(() => {
+    renderer.render(world, camera, target);
+  });
+  waitForGpu();
+  const next = ms(() => {
+    renderer.render(world, camera, target);
+  });
+  console.log(
+    `new Shader ${made.toFixed(2)}  prepare ${aside.toFixed(2)}  first picture ${picture.toFixed(2)}  the next ${next.toFixed(2)} ms`,
+  );
+}
+
+function each(name: string, shader: Shader | undefined, change: (m: Material, t: f64) => void): void {
+  const [world, all] = field(shader);
+  const renderer = new Renderer();
+  const [cpu, gpu]: [f64[], f64[]] = [[], []];
+  timeGpu(true);
+  for (let i: i64 = 0; i < 80; i++) {
+    cpu.push(
+      ms(() => {
+        for (const m of all) {
+          change(m, i as f64);
+        }
+        renderer.render(world, camera, target);
+      }),
+    );
+    waitForGpu();
+    for (const t of takeGpuTimes()) {
+      if (t.name === "scene3d/world") {
+        gpu.push(t.ms);
+      }
+    }
+  }
+  timeGpu(false);
+  const { draws, sent } = renderer.stats;
+  console.log(
+    `${name.padEnd(28)} CPU ${middle(cpu)}  GPU, world ${middle(gpu)} ms  ${draws} draws, ${sent} bytes`,
+  );
+}
+
+async function main(): Promise<void> {
+  for (let i: i64 = 0; i < 3; i++) {
+    await first(i * 2, false);
+    await first(i * 2 + 1, true);
+  }
+  const shader = waves(99);
+  each("100 of ours", undefined, () => {});
+  each("100 of a shader", shader, () => {});
+  each("the same, a value of each", shader, (m, t) => m.setValue("height", 0.1 + t * 0.001));
+}
