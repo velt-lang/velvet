@@ -17,6 +17,7 @@ extern char **environ;
 static DBusConnection *client;
 static int held = -1; // the bus lives while this end of a pipe is open: so it goes with the process, however that ends
 static char *spoken;
+static char address[256]; // the bus's
 typedef DBusMessageIter iter;
 
 static void add(char **to, const char *text) {
@@ -375,9 +376,9 @@ int32_t vui_test_ask(vui_window *w, int64_t id, int32_t what, int32_t which, dou
 }
 
 // A bus of the test's own. The shell ends it when our end of the pipe closes, however this process ends.
-static char *start_bus(void) {
+static int start_bus(void) {
   int stays[2], says[2];
-  if (pipe2(stays, O_CLOEXEC) || pipe2(says, O_CLOEXEC)) return NULL;
+  if (pipe2(stays, O_CLOEXEC) || pipe2(says, O_CLOEXEC)) return 0;
   posix_spawn_file_actions_t files;
   posix_spawn_file_actions_init(&files);
   posix_spawn_file_actions_adddup2(&files, stays[0], 0);
@@ -391,7 +392,6 @@ static char *start_bus(void) {
   close(stays[0]);
   close(says[1]);
   held = stays[1];
-  static char address[256];
   size_t length = 0;
   while (!failed && length < sizeof address - 1 && read(says[0], address + length, 1) == 1) {
     if (address[length] == '\n') break;
@@ -399,7 +399,7 @@ static char *start_bus(void) {
   }
   address[length] = 0;
   close(says[0]);
-  return length ? address : NULL;
+  return length > 0;
 }
 static DBusConnection *join(const char *address) {
   DBusConnection *c = bus_dbus_connection_open_private(address, NULL);
@@ -409,8 +409,7 @@ static DBusConnection *join(const char *address) {
 void vui_test_reader(vui_window *w, int32_t on) {
   atspi_only_tests();
   if (!client && on && bus_load()) {
-    const char *address = start_bus();
-    client = address ? join(address) : NULL;
+    client = start_bus() ? join(address) : NULL;
     DBusConnection *ours = client ? join(address) : NULL;
     if (!ours) {
       fprintf(stderr, "velvet: no bus for a test's reader: dbus-daemon has to be there\n");

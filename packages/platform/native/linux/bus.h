@@ -48,6 +48,7 @@ typedef struct { void *room[16]; } DBusMessageIter; // the library's has 14 of t
   X(uint32_t, dbus_message_iter_append_basic, (DBusMessageIter *, int type, const void *)) \
   X(uint32_t, dbus_message_iter_open_container, (DBusMessageIter *, int type, const char *in, DBusMessageIter *)) \
   X(uint32_t, dbus_message_iter_close_container, (DBusMessageIter *, DBusMessageIter *)) \
+  X(uint32_t, dbus_validate_utf8, (const char *text, void *error)) \
   X(void, dbus_message_unref, (DBusMessage *))
 #define BUS_DECLARE(gives, name, takes) extern gives(*bus_##name) takes;
 BUS_FUNCTIONS(BUS_DECLARE)

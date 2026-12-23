@@ -54,7 +54,12 @@ static char *copy(const char *text) {
 
 typedef DBusMessageIter iter;
 static void put(iter *to, int type, const void *value) { bus_dbus_message_iter_append_basic(to, type, value); }
-static void put_text(iter *to, const char *text) { put(to, 's', &text); }
+// libdbus ends the program for a text that isn't UTF-8, which a program's name or a window's title may be.
+static void put_text(iter *to, const char *text) {
+  char *valid = bus_dbus_validate_utf8(text, NULL) ? NULL : vui_valid(text);
+  put(to, 's', valid ? &valid : (char **)&text);
+  free(valid);
+}
 static void put_int(iter *to, int32_t v) { put(to, 'i', &v); }
 static void put_uint(iter *to, uint32_t v) { put(to, 'u', &v); }
 static void put_bool(iter *to, int v) { put(to, 'b', &(uint32_t){v != 0}); }
@@ -314,7 +319,7 @@ static void tell_window(vui_window *w, const char *name) {
   if (!bus || !counts(w)) return;
   object o = node_of(w, heard_root(h->tree));
   char *title = name_of(&o);
-  DBusMessage *m = event(path_of(at, w, o.id), SPI "Event.Window", name, title, 0, 0, &to);
+  DBusMessage *m = event(path_of(at, w, o.id), SPI "Event.Window", name, "", 0, 0, &to);
   if (m) {
     open(&to, 'v', "s", &in);
     put_text(&in, title);
@@ -461,7 +466,9 @@ static void told(void *context, int64_t id, uint32_t changes, void **keeps) {
   }
   // A text is the name of those around it, which didn't change themselves.
   if (!h->whole || !(changes & (HEARD_IS_NEW | HEARD_NEW_NAME | HEARD_NEW_VALUE | HEARD_NEW_CHILDREN))) return;
-  for (int64_t up = heard_parent(h->tree, id); up; up = heard_parent(h->tree, up)) {
+  // (No more often than there are nodes: a tree with a loop in it would have no end.)
+  size_t left = heard_size(h->tree);
+  for (int64_t up = heard_parent(h->tree, id); up && left--; up = heard_parent(h->tree, up)) {
     void **theirs = heard_skin(h->tree, up);
     object p = node_of(w, up);
     if (!theirs || !*theirs || !p.n) return;
@@ -543,10 +550,12 @@ void vui_window_heard(vui_window *w, const void *bytes, int64_t length) {
   path at;
   if (!h || length <= 0) return;
   int64_t had = heard_root(h->tree);
+  object before = node_of(w, had);
+  int32_t place = had ? index_of(&before) : 0;
   if (!heard_take(h->tree, bytes, (size_t)length, told, spoken, w)) return;
   int64_t has_now = heard_root(h->tree);
   if (h->whole && had == has_now) return;
-  if (h->whole && had) tell(NULL, 0, "ChildrenChanged", "remove", 0, 0, 'o', path_of(at, w, had));
+  if (h->whole && had) tell(NULL, 0, "ChildrenChanged", "remove", place, 0, 'o', path_of(at, w, had));
   if (!has_now) return;
   // The first one, or another than before: a reader asks for all of it once it knows of the window.
   h->whole = 1;
@@ -842,11 +851,11 @@ static void put_all(iter *to) {
     if (!counts(w)) continue;
     heard *h = w->heard;
     // In the order in which they are read, without calling oneself: a list of those still to come.
-    size_t many = 1, room = 64;
+    size_t many = 1, room = 64, left = heard_size(h->tree);
     int64_t *next = malloc(room * sizeof *next);
     if (!next) abort();
     next[0] = heard_root(h->tree);
-    while (many) {
+    while (many && left--) {
       object o = node_of(w, next[--many]);
       uint32_t more;
       if (!o.n) continue;
