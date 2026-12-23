@@ -354,7 +354,8 @@ static const char *word_for(const char *name, const char *detail, int32_t on) {
       {"StateChanged", "indeterminate", "value"},
       {"PropertyChange", "accessible-name", "name"}, {"PropertyChange", "accessible-value", "value"},
       {"TextChanged", "insert", "value"}, {"TextChanged", "delete", "value"}, {"TextCaretMoved", "", "selection"},
-      {"TextSelectionChanged", "", "selection"}, {"ChildrenChanged", "add", "children"}, {"ChildrenChanged", "remove", "children"}};
+      {"TextSelectionChanged", "", "selection"}, {"ChildrenChanged", "add", "children"},
+      {"ChildrenChanged", "remove", "children"}};
   if (!strcmp(name, "StateChanged") && on && (!strcmp(detail, "focused") || !strcmp(detail, "selected"))) {
     return detail[0] == 'f' ? "focus" : "selected";
   }
