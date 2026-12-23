@@ -931,7 +931,7 @@ FT_BEGIN_HEADER
    * present in FreeType between versions 2.4.6 and 2.7.1, inclusive).
    *
    * ```
-   *   2011-07-16  Steven Chu  <steven.f.chu@gmail.com>
+   *   2011-07-16  Steven Chu
    *
    *     [truetype] Fix metrics on size request for scalable fonts.
    * ```
