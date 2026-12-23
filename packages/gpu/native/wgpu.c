@@ -2,7 +2,6 @@
 // library, so nothing is linked at build time.
 #include "gpu.h"
 
-#include <dlfcn.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -10,13 +9,8 @@
 #include <time.h>
 
 #include "functions.h"
+#include "os.h"
 #include "wgsl.h"
-
-#ifdef __APPLE__
-// mac/metal.m
-int64_t vgpu_metal_memory(void *device);
-void vgpu_metal_layer(void *layer);
-#endif
 
 static vgpu_functions w;
 
@@ -196,7 +190,7 @@ static int32_t device_new(void) {
 // With the functions there: the instance and the first device.
 static int32_t start(void) {
   WGPUInstanceExtras extras = {.chain = {.sType = (WGPUSType)WGPUSType_InstanceExtras},
-                               .backends = WGPUInstanceBackend_Primary};
+                               .backends = vgpu_os_backends()};
   WGPUInstanceDescriptor id = {.nextInChain = &extras.chain};
   instance = w.CreateInstance(&id);
   if (!instance) {
@@ -213,32 +207,22 @@ int32_t vgpu_open_none(void) {
 const char *vgpu_calls(void) { return vgpu_none_calls(); }
 int32_t vgpu_open(const char *library) {
   if (device) return 0;
-  void *lib = NULL;
-  if (library[0]) {
-    lib = dlopen(library, RTLD_NOW | RTLD_LOCAL);
-  } else {
-    // Beside the program, or in its bundle.
-    static const char *const places[] = {"@executable_path/libwgpu_native.dylib",
-                                         "@executable_path/../Frameworks/libwgpu_native.dylib"};
-    for (size_t i = 0; !lib && i < sizeof places / sizeof *places; i++) {
-      lib = dlopen(places[i], RTLD_NOW | RTLD_LOCAL);
-    }
-  }
+  void *lib = vgpu_os_open(library);
   if (!lib) {
-    fail_text("cannot load wgpu-native", dlerror());
+    fail_text("cannot load wgpu-native", vgpu_os_why());
     return 1;
   }
-#define LOAD(name)                                          \
-  if (!(w.name = (WGPUProc##name)dlsym(lib, "wgpu" #name))) { \
-    fail_text("wgpu-native has no function", "wgpu" #name);   \
-    return 1;                                               \
+#define LOAD(name)                                                     \
+  if (!(w.name = (WGPUProc##name)vgpu_os_find(lib, "wgpu" #name))) { \
+    fail_text("wgpu-native has no function", "wgpu" #name);            \
+    return 1;                                                          \
   }
   FUNCTIONS(LOAD)
 #undef LOAD
   // wgpu.h's own have no type for a pointer to them.
-  *(void **)&w.DevicePoll = dlsym(lib, "wgpuDevicePoll");
-  *(void **)&w.DeviceGetNativeMetalDevice = dlsym(lib, "wgpuDeviceGetNativeMetalDevice");
-  *(void **)&w.QueueGetTimestampPeriod = dlsym(lib, "wgpuQueueGetTimestampPeriod");
+  *(void **)&w.DevicePoll = vgpu_os_find(lib, "wgpuDevicePoll");
+  *(void **)&w.DeviceGetNativeMetalDevice = vgpu_os_find(lib, "wgpuDeviceGetNativeMetalDevice");
+  *(void **)&w.QueueGetTimestampPeriod = vgpu_os_find(lib, "wgpuQueueGetTimestampPeriod");
   if (!w.DevicePoll || !w.DeviceGetNativeMetalDevice || !w.QueueGetTimestampPeriod) {
     fail_text("wgpu-native has no function", "wgpuDevicePoll, …GetNativeMetalDevice or …GetTimestampPeriod");
     return 1;
@@ -290,11 +274,7 @@ const char *vgpu_adapter_name(void) { return adapter_name; }
 int64_t vgpu_memory(void) {
   look_back();
   if (!w.DeviceGetNativeMetalDevice) return vgpu_none_memory();
-#ifdef __APPLE__
-  return vgpu_metal_memory(w.DeviceGetNativeMetalDevice(device));
-#else
-  return 0; // epics E13 and E14
-#endif
+  return vgpu_os_memory(w.DeviceGetNativeMetalDevice(device));
 }
 
 static const struct { WGPUTextureFormat format; uint32_t bytes; } formats[] = {
@@ -909,13 +889,9 @@ void vgpu_bindings_free(vgpu_bindings *b) {
 }
 
 static WGPUSurface surface_of(void *handle) {
-#ifdef __APPLE__
-  WGPUSurfaceSourceMetalLayer src = {.chain = {.sType = WGPUSType_SurfaceSourceMetalLayer}, .layer = handle};
-#else
-#error "epics E13 and E14: this platform's surface source"
-#endif
-  WGPUSurfaceDescriptor d = {.nextInChain = &src.chain};
-  return w.InstanceCreateSurface(instance, &d);
+  WGPUSurface s = vgpu_os_surface(&w, instance, handle);
+  if (!s) fail_text("no surface for this window", NULL);
+  return s;
 }
 vgpu_surface *vgpu_surface_new(void *handle) {
   WGPUSurface s = surface_of(handle);
@@ -946,9 +922,18 @@ int32_t vgpu_surface_configure(vgpu_surface *s, int32_t width, int32_t height, i
     fail_text("no surface of this size", size);
     return 1;
   }
+  char why[256] = "";
+  if (!vgpu_os_presentable(s->handle, why, sizeof why)) {
+    fail_text("nothing can be shown in this window", why);
+    return 1;
+  }
   frame_end(s, current(s));
-  if (s->generation && s->generation != generation) {
+  if (!s->surface || (s->generation && s->generation != generation)) {
     // It still has the lost device, and perhaps a frame of it.
+    if (s->surface && vgpu_os_one_surface()) {
+      w.SurfaceRelease(s->surface);
+      s->surface = NULL;
+    }
     WGPUSurface fresh = surface_of(s->handle);
     if (!fresh) return 1;
     s->surface = fresh;
@@ -964,9 +949,7 @@ int32_t vgpu_surface_configure(vgpu_surface *s, int32_t width, int32_t height, i
   catch_errors(&e);
   w.SurfaceConfigure(s->surface, &c);
   if (caught(&e)) return 1;
-#ifdef __APPLE__
-  vgpu_metal_layer(s->handle);
-#endif
+  vgpu_os_configured(s->handle);
   s->generation = generation;
   s->frame.width = width;
   s->frame.height = height;
@@ -1005,7 +988,7 @@ void vgpu_surface_present(vgpu_surface *s) {
 }
 void vgpu_surface_free(vgpu_surface *s) {
   frame_end(s, current(s));
-  w.SurfaceRelease(s->surface);
+  if (s->surface) w.SurfaceRelease(s->surface);
   free(s);
 }
 
