@@ -1,0 +1,167 @@
+// game (internal): `FirstPerson`, a camera in somebody's head.
+
+import { Vec3, vec3, ZERO } from "velvet-math";
+import { chase, clamp, headTurn, left, Pose, span } from "./pose";
+
+export type FirstPersonOptions = {
+  /** Where it looks at first, as `yaw` and `pitch`: along -z, straight ahead. */
+  yaw?: f64;
+  pitch?: f64;
+  /** How far it can look down and up, in radians from straight ahead: -1.5 and 1.5, nearly all the way. */
+  minPitch?: f64;
+  maxPitch?: f64;
+  /** Metres from the feet to the eyes: 1.7. */
+  eyeHeight?: f64;
+  /** Metres a second: 1.6. */
+  walk?: f64;
+  /** And with `run`: 4.5. */
+  run?: f64;
+  /** Metres a second, gained in each second, also when it turns round: 12. More: it starts sooner, and feels lighter. */
+  acceleration?: f64;
+  /** The same for stopping, when no way is given: 16. More: it stands sooner; less: it slides on. */
+  deceleration?: f64;
+  /**
+   * How quickly the eyes follow the feet up and down, on stairs: 12. More: harder steps; less: softer, and
+   * further behind. `Infinity`: with the feet.
+   */
+  verticalStiffness?: f64;
+};
+
+/** The eyes are never further from where they belong than this, up or down: 0.5 m. */
+const SLACK: f64 = 0.5;
+
+/**
+ * Looks out of somebody's eyes and walks. It knows nothing of the ground: `step` says which way it goes, and
+ * the app moves the feet by it, through its physics or not. All of it is the same at any rate of pictures.
+ *
+ *     const me = new FirstPerson({ run: 6.0 });
+ *     let [before, feet] = [vec3(0.0, 0.0, 5.0), vec3(0.0, 0.0, 5.0)];
+ *     input.map("move", [wasd(), stick("left")]);
+ *     input.map("run", [key(Key.LeftShift)]);
+ *     input.map("look", [mouseMove(0.002)], "picture");
+ *     const loop = new Loop({
+ *       step: (dt) => {
+ *         input.step(dt);
+ *         before = feet;
+ *         feet = feet + me.step(input.vector("move"), dt, input.held("run"));
+ *       },
+ *       draw: (t, seconds) => {
+ *         input.step(seconds, "picture");
+ *         const by = input.vector("look");
+ *         me.look(by.x, by.y);
+ *         const pose = me.draw(before.lerp(feet, t), seconds);
+ *         camera.position = pose.position;
+ *         camera.rotation = pose.rotation;
+ *         return draw();
+ *       },
+ *     });
+ */
+export class FirstPerson {
+  /** Radians around y, to the left: 0 looks along -z, half of pi along -x. Set it at any time. */
+  yaw: f64;
+  #pitch: f64;
+  walk: f64;
+  run: f64;
+  eyeHeight: f64;
+  readonly #minPitch: f64;
+  readonly #maxPitch: f64;
+  readonly #acceleration: f64;
+  readonly #deceleration: f64;
+  readonly #stiffness: f64;
+  #speed: Vec3 = ZERO;
+  /** The feet's height at the last picture; null: there was none. */
+  #feet: f64 | null = null;
+  /** How much higher the eyes are than they belong. */
+  #off: f64 = 0.0;
+
+  constructor(options: FirstPersonOptions = {}) {
+    this.#minPitch = options.minPitch ?? -1.5;
+    this.#maxPitch = options.maxPitch ?? 1.5;
+    this.yaw = options.yaw ?? 0.0;
+    this.#pitch = clamp(options.pitch ?? 0.0, this.#minPitch, this.#maxPitch);
+    this.walk = options.walk ?? 1.6;
+    this.run = options.run ?? 4.5;
+    this.eyeHeight = options.eyeHeight ?? 1.7;
+    this.#acceleration = options.acceleration ?? 12.0;
+    this.#deceleration = options.deceleration ?? 16.0;
+    this.#stiffness = options.verticalStiffness ?? 12.0;
+  }
+
+  /** Radians upwards from straight ahead, within `minPitch` and `maxPitch`. */
+  get pitch(): f64 {
+    return this.#pitch;
+  }
+  set pitch(angle: f64) {
+    this.#pitch = clamp(angle, this.#minPitch, this.#maxPitch);
+  }
+
+  /** How fast it walks and where to, in metres a second; level. */
+  get speed(): Vec3 {
+    return this.#speed;
+  }
+
+  /**
+   * Looks around by so many radians: `x` to the right, `y` down, as the mouse and a stick count. At once, never
+   * smoothed. For players who want the mouse turned over: `look(x, -y)`. `Follow.look` has the same signs.
+   */
+  look(x: f64, y: f64): void {
+    this.yaw -= x;
+    this.pitch = this.#pitch - y;
+  }
+
+  /**
+   * Walks for so many seconds, and gives the way that it went, level: add it to the feet, or have the physics'
+   * figure go so far. `way`: `x` to its right and `y` back, as `wasd()` and `stick("left")` give it, at most 1
+   * long; less is slower. It gathers speed and slows down evenly.
+   */
+  step(way: { x: f64; y: f64 }, seconds: f64, run: bool = false): Vec3 {
+    const t = span(seconds);
+    const long = Math.hypot(way.x, way.y);
+    const full = (run ? this.run : this.walk) / Math.max(long, 1.0);
+    const [sin, cos] = [Math.sin(this.yaw), Math.cos(this.yaw)];
+    const wish = vec3(way.x * cos + way.y * sin, 0.0, way.y * cos - way.x * sin) * full;
+    const change = wish - this.#speed;
+    const by = change.length();
+    const rate = long > 0.0 ? this.#acceleration : this.#deceleration;
+    const needs = rate > 0.0 ? by / rate : 0.0;
+    if (needs <= t) {
+      // The way while its speed changes, and then the rest at the new one.
+      const gone = (this.#speed + wish) * (needs * 0.5) + wish * (t - needs);
+      this.#speed = wish;
+      return gone;
+    }
+    const next = this.#speed + change * (t / needs);
+    const gone = (this.#speed + next) * (t * 0.5);
+    this.#speed = next;
+    return gone;
+  }
+
+  /** Something stopped it: it stands, or goes on so fast. */
+  stop(speed: Vec3 = ZERO): void {
+    this.#speed = vec3(speed.x, 0.0, speed.z);
+  }
+
+  /**
+   * What it sees with its feet there, `seconds` after the picture before. Sideways the eyes are exactly over
+   * them; steps up and down they take softly. `airborne`: whoever it is jumps or falls, and the eyes go with it.
+   */
+  draw(feet: Vec3, seconds: f64, how: { airborne?: bool } = {}): Pose {
+    const [t, before] = [span(seconds), this.#feet ?? feet.y];
+    this.#off =
+      (how.airborne ?? false)
+        ? this.#off * left(this.#stiffness, t)
+        : chase(before + this.#off, before, feet.y, this.#stiffness, t) - feet.y;
+    this.#off = clamp(this.#off, -SLACK, SLACK);
+    this.#feet = feet.y;
+    return {
+      position: vec3(feet.x, feet.y + this.eyeHeight + this.#off, feet.z),
+      rotation: headTurn(this.yaw, this.#pitch),
+    };
+  }
+
+  /** It was put elsewhere: the next picture is from there, not on the way. */
+  snap(): void {
+    this.#feet = null;
+    this.#off = 0.0;
+  }
+}

@@ -15,19 +15,11 @@ static const struct {
     {"context-menu", IDC_ARROW},
 };
 
-static unsigned at(const char *name) {
-  for (unsigned i = 0; i < sizeof names / sizeof *names; i++) {
-    if (!strcmp(name, names[i].name)) return i;
-  }
-  return 0;
+HCURSOR vui_cursor_of(const char *name) {
+  unsigned i = sizeof names / sizeof *names - 1;
+  while (i && strcmp(name, names[i].name)) i--;
+  return LoadCursorW(NULL, names[i].cursor);
 }
-
-HCURSOR vui_cursor_of(const char *name) { return LoadCursorW(NULL, names[at(name)].cursor); }
-
-void vui_window_set_cursor(vui_window *w, const char *name) {
-  w->cursor = names[at(name)].name;
-  if (w->inside && !w->locked) {
-    SetCursor(vui_cursor_of(name));
-  }
+void vui_cursor(vui_window *w) {
+  if (vui_win_of(w)->inside && !w->locked) SetCursor(vui_cursor_of(w->cursor));
 }
-const char *vui_test_cursor(vui_window *w) { return w->cursor; }
