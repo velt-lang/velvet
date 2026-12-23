@@ -272,6 +272,34 @@ void vui_window_set_solid(vui_window *w, const double *parts, int32_t count) {
   w->solids = count < 0 ? -1 : count;
   if (w->on->solid) w->on->solid(w);
 }
+static void drop(vui_window *w, int32_t what, double x, double y, char *paths) {
+  vui_event e = vui_event_of(w, VUI_DROP);
+  e.b = what;
+  e.x = w->drop_x = x;
+  e.y = w->drop_y = y;
+  e.text = paths;
+  w->dropping = what == VUI_DROP_OVER;
+  vui_push(e);
+  vui_wake(NULL);
+}
+void vui_window_take_files(vui_window *w, int32_t on) {
+  if (w->takes_files == !!on) return;
+  w->takes_files = !!on;
+  if (!on && w->dropping) drop(w, VUI_DROP_LEAVE, w->drop_x, w->drop_y, NULL);
+  if (w->on->files) w->on->files(w);
+}
+int vui_told_drop(vui_window *w, int32_t what, double x, double y, const char *paths) {
+  int takes = w->takes_files && what != VUI_DROP_LEAVE && vui_solid_at(w, x, y);
+  if (takes && what == VUI_DROP_FILES && paths && *paths) {
+    drop(w, what, x, y, copy(paths));
+  } else if (takes && what == VUI_DROP_OVER) {
+    if (!w->dropping || x != w->drop_x || y != w->drop_y) drop(w, what, x, y, NULL);
+  } else {
+    takes = 0;
+    if (w->dropping) drop(w, VUI_DROP_LEAVE, w->drop_x, w->drop_y, NULL);
+  }
+  return takes;
+}
 int vui_solid_at(vui_window *w, double x, double y) {
   for (int32_t i = 0; i < w->solids; i++) {
     const double *p = w->solid + 4 * i;

@@ -40,6 +40,9 @@
   // During a key: the events it made so far, and whether the input method gave the key back.
   NSMutableData *held;
   BOOL given_back;
+  // Files are over it, as the program was told, and where (drop.m).
+  BOOL dropping;
+  NSPoint drop;
   // Tests: in place of the view's own input context.
   NSTextInputContext *stand_in;
 }

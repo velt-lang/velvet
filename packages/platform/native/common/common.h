@@ -36,6 +36,7 @@ typedef struct vui_system {
   int (*top)(vui_window *w, int on);
   // `w->solid` changed, of a window that is VUI_WINDOW_CLEAR. NULL: the system asks `vui_solid_at` instead.
   void (*solid)(vui_window *w);
+  void (*files)(vui_window *w); // `w->takes_files` changed; it reports by `vui_told_drop`. NULL: it can't
   // Its text input changed: on or off, `caret`, or the text around it (ime.c). Off: what was composed is over.
   void (*text)(vui_window *w);
   // The clipboard. Asked for it, it tells what is there by `vui_told_clipboard`, now or later; asked again before
@@ -71,6 +72,8 @@ struct vui_window {
   // `vui_window_set_solid`; `solids` below 0: all of it.
   double *solid;
   int32_t solids;
+  int takes_files, dropping; // `vui_window_take_files`; the program was told that some are over it
+  double drop_x, drop_y;
   int64_t number; // no other window ever has it, though one may get its address
   double pointer_x, pointer_y; // over the content
   vui_ime *ime;                // ime.c's; NULL: it never had a text input
@@ -122,6 +125,9 @@ void vui_told_maximised(vui_window *w, int on);
 enum { VUI_CAPTION = -1 };
 int32_t vui_part_at(vui_window *w, double x, double y);
 int vui_solid_at(vui_window *w, double x, double y); // whether the window takes a press there
+// `what`: a VUI_DROP_…, `paths` as its text says (FILES only). Gives whether the window takes them there, for the system to
+// show: ask it with OVER as often as they move.
+int vui_told_drop(vui_window *w, int32_t what, double x, double y, const char *paths);
 void vui_told_flags(vui_window *w, int32_t flags); // what holds now, without the program's doing
 
 // --- wishes.c

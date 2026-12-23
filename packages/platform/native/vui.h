@@ -65,8 +65,15 @@ enum {
   // c: mods; x, y: where; z: when, as `vui_now`; w: how wide it lies there, in points, 0: not told. It stays the window's
   // that it began in, also outside of it, and the system makes no mouse of it. (A pen is no finger: it is a mouse.)
   VUI_TOUCH = 28,
-  VUI_WINDOW_FLAGS = 29 // a: `vui_window_flags` now: the system took VUI_WINDOW_CLEAR away, or gave it back
+  VUI_WINDOW_FLAGS = 29, // a: `vui_window_flags` now: the system took VUI_WINDOW_CLEAR away, or gave it back
+  // Files that somebody drags from another program, over a window that takes them (`vui_window_take_files`). b: a VUI_DROP_…;
+  // x, y: where. What is dragged from a browser or a mail and is no file yet makes none.
+  VUI_DROP = 30
 };
+// OVER: they are over the window, or were moved there. Then LEAVE: they are over it no longer; or FILES: they were let go
+// here, and `text` is their paths, each followed by \n, in the order given. One with a \n in it is left out; when none is
+// left it is a LEAVE. The files stay whose they were: they are to be read, not moved.
+enum { VUI_DROP_OVER = 1, VUI_DROP_LEAVE = 2, VUI_DROP_FILES = 3 };
 // Every BEGIN is followed by one END, or by one CANCEL: the system took the finger, or the window lost the user's input
 // (it was hidden or minimised, or a menu opened), and what the finger began is to be undone. None begins while a menu is
 // open, a sheet covers the window or its space isn't shown.
@@ -178,6 +185,9 @@ int32_t vui_window_set_on_top(vui_window *w, int32_t on);
 // up. `count` below 0: all of it, as at first; 0: none, and then only the program itself can bring the window back to the
 // user. Copied. They stay where they are when the size changes: say them anew. No effect on a window that isn't CLEAR.
 void vui_window_set_solid(vui_window *w, const double *parts, int32_t count);
+// Whether files may be let go over the window; not at first, and the system shows that. Beside the solid parts of a CLEAR
+// window it takes none.
+void vui_window_take_files(vui_window *w, int32_t on);
 void vui_window_close(vui_window *w);
 void vui_window_set_title(vui_window *w, const char *title);
 void vui_window_set_size(vui_window *w, double width, double height);
@@ -287,6 +297,8 @@ void vui_test_touch(vui_window *w, int32_t id, int32_t what, double x, double y)
 const char *vui_test_cursor(vui_window *w);
 // Whether the window takes a press at x, y in the content, as `vui_window_set_solid` was told.
 int32_t vui_test_solid(vui_window *w, double x, double y);
+// Files are dragged over the window, away from it, or let go there (`what`: a VUI_DROP_…); `paths` as VUI_DROP's text.
+void vui_test_drop(vui_window *w, int32_t what, double x, double y, const char *paths);
 // Tests: the mouse moved to there; or by so much, with `raw_x`, `raw_y` as the device measured it.
 void vui_test_mouse_move(vui_window *w, double x, double y);
 void vui_test_mouse_delta(vui_window *w, double x, double y, double raw_x, double raw_y);
