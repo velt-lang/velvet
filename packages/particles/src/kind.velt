@@ -1,0 +1,147 @@
+// particles (internal): what an app says of its particles, and the numbers the GPU has of it.
+
+import { Vec3, vec3, ZERO } from "velvet-math";
+import { Color, linear } from "velvet-scene3d";
+import { KIND, SHAPES } from "./step";
+
+/** The same for all, or any from the first to the second. */
+export type Span = f64 | [f64, f64];
+
+/** Where they are born, around the object's place and turned with it; without any: at that place. */
+export type Emitter = {
+  /** Anywhere in a box this large. */
+  box?: Vec3;
+  /** Anywhere in a ball with this radius. */
+  sphere?: f64;
+  /** Anywhere on a flat round with this radius. */
+  disc?: f64;
+};
+
+/** Something solid, where it is in the world. It stands still. */
+export type Solid =
+  | { ground: f64 }
+  | { min: Vec3; max: Vec3 }
+  | { center: Vec3; radius: f64 };
+
+/** What becomes of one that hits something. */
+export type Then = "die" | "bounce" | "stay";
+
+/** All that says how they are born and move. */
+export type Ways = {
+  life: Span;
+  emitter: Emitter;
+  direction: Vec3;
+  speed: Span;
+  spread: f64;
+  gravity: f64;
+  drag: f64;
+  wind: Vec3;
+  turbulence: { strength: f64; size: f64 };
+  shapes: readonly Solid[];
+  then: Then;
+  bounce: f64;
+  /** How many of the other kind are born where one hits. */
+  emits: i64;
+  wrap: bool;
+  seed: i64;
+  capacity: i64;
+};
+
+export function least(s: Span): f64 {
+  return typeof s === "number" ? s : Math.min((s as [f64, f64])[0], (s as [f64, f64])[1]);
+}
+
+export function most(s: Span): f64 {
+  return typeof s === "number" ? s : Math.max((s as [f64, f64])[0], (s as [f64, f64])[1]);
+}
+
+/** Half the room the emitter fills, to each side. */
+export function roomOf(e: Emitter): Vec3 {
+  const { box, sphere, disc } = e;
+  if (box !== undefined) {
+    return box * 0.5;
+  }
+  const r = sphere ?? disc ?? 0.0;
+  return vec3(r, sphere === undefined ? 0.0 : r, r);
+}
+
+/** `Kind` in step.velt. `center`: of the room that they come round in. */
+export function writeKind(out: f32[], w: Ways, center: Vec3): void {
+  let k: i64 = 0;
+  const put = (...all: f64[]): void => {
+    for (const x of all) {
+      out[k] = x as f32;
+      k += 1;
+    }
+  };
+  const room = roomOf(w.emitter);
+  const way = w.direction.length > 0.0 ? w.direction.normalized : vec3(0.0, 1.0, 0.0);
+  put(least(w.life), most(w.life), least(w.speed), most(w.speed));
+  put(way.x, way.y, way.z, 1.0 - Math.cos(Math.min(Math.max(w.spread, 0.0), Math.PI)));
+  const shape = w.emitter.box !== undefined ? 0.0 : w.emitter.sphere !== undefined ? 1.0 : 2.0;
+  put(room.x, room.y, room.z, shape);
+  put(0.0, -w.gravity, 0.0, Math.max(w.drag, 0.0));
+  const solids = w.shapes.slice(0, SHAPES as f64);
+  put(w.wind.x, w.wind.y, w.wind.z, solids.length);
+  const then = w.then === "die" ? 0.0 : w.then === "bounce" ? 1.0 : 2.0;
+  put(w.turbulence.strength, w.turbulence.size, then, w.bounce);
+  const half = w.wrap ? room : ZERO;
+  // (One without a height wouldn't come round in it.)
+  put(half.x, Math.max(half.y, w.wrap ? 0.5 : 0.0), half.z, w.emits as f64);
+  put(center.x, center.y, center.z, w.capacity as f64);
+  put((w.seed % 16777216) as f64, 0.0, 0.0, 0.0);
+  for (const s of solids) {
+    if ("ground" in s) {
+      put(0.0, 0.0, s.ground, 0.0, 0.0, 0.0, 0.0, 0.0);
+    } else if ("radius" in s) {
+      put(1.0, s.center.x, s.center.y, s.center.z, s.radius, 0.0, 0.0, 0.0);
+    } else {
+      const [at, size] = [(s.min + s.max) * 0.5, (s.max - s.min) * 0.5];
+      put(2.0, at.x, at.y, at.z, Math.abs(size.x), Math.abs(size.y), Math.abs(size.z), 0.0);
+    }
+  }
+  while (k < KIND) {
+    out[k] = 0.0;
+    k += 1;
+  }
+}
+
+/**
+ * How far from its emitter one can get, in metres: no more than this, often less. (Wind and whirls carry it all its
+ * life, gravity pulls it all its life.)
+ */
+export function farthest(w: Ways): f64 {
+  if (w.wrap) {
+    return roomOf(w.emitter).length * 2.0;
+  }
+  const life = most(w.life);
+  const own = most(w.speed) + 0.5 * Math.abs(w.gravity) * life;
+  return roomOf(w.emitter).length + (own + w.wind.length + w.turbulence.strength * 2.6) * life;
+}
+
+/** Four stops, evenly over a life, of as many as were said: colours as light, their alpha in the fourth. */
+export function writeColors(out: f32[], at: i64, stops: readonly Color[]): void {
+  for (let i: i64 = 0; i < 4; i++) {
+    const [a, b, t] = around(i, stops.length as i64);
+    const [x, y] = [stops[a], stops[b]];
+    const mix = (p: f64, q: f64): f32 => (p + (q - p) * t) as f32;
+    out[at + i * 4] = mix(linear(x.r), linear(y.r));
+    out[at + i * 4 + 1] = mix(linear(x.g), linear(y.g));
+    out[at + i * 4 + 2] = mix(linear(x.b), linear(y.b));
+    out[at + i * 4 + 3] = mix(x.a, y.a);
+  }
+}
+
+export function writeStops(out: f32[], at: i64, stops: readonly f64[]): void {
+  for (let i: i64 = 0; i < 4; i++) {
+    const [a, b, t] = around(i, stops.length as i64);
+    out[at + i] = (stops[a] + (stops[b] - stops[a]) * t) as f32;
+  }
+}
+
+/** Which two of `n` stops the one at `i` of 4 is between, and how far. */
+function around(i: i64, n: i64): [i64, i64, f64] {
+  const x = (i as f64) / 3.0 * ((n - 1) as f64);
+  const a = Math.floor(x + 1e-9) as i64;
+  return [a, a + 1 < n ? a + 1 : a, Math.max(x - (a as f64), 0.0)];
+}

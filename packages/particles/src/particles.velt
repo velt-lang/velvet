@@ -1,0 +1,483 @@
+// particles: `Particles`, many small things of one kind that are born, fly and go, for `ObjectOptions.drawn`.
+
+import {
+  Bindings,
+  Blend,
+  Buffer,
+  BufferUse,
+  Compare,
+  ComputePass,
+  Format,
+  gpuGeneration,
+  Pass,
+  Pipeline,
+  Resource,
+  Sampler,
+  Texture,
+} from "velvet-gpu";
+import { Mat4, vec3, Vec3, ZERO } from "velvet-math";
+import { Color, Drawn, Sight, WHITE } from "velvet-scene3d";
+import { Clock, grown, pieces, Range, Ring, WARM } from "./clock";
+import {
+  Emitter,
+  farthest,
+  most,
+  Solid,
+  Span,
+  Then,
+  Ways,
+  writeColors,
+  writeKind,
+  writeStops,
+} from "./kind";
+import { DRESS, pictureShader } from "./picture";
+import { GRAIN, GROUP, KIND, SHAPES, STEP, stepShader } from "./step";
+
+/** Little pictures in one texture, row by row. */
+export type Film = {
+  texture: Texture;
+  columns?: i64;
+  rows?: i64;
+  /** "life": one after the other while it lives; "chance" (without it): each has one of them. */
+  over?: "life" | "chance";
+};
+
+/** What there is to hit, and what then. */
+export type OnHit = {
+  shapes: readonly Solid[];
+  /** "die" without it. */
+  then?: Then;
+  /** What "bounce" leaves of its speed: 0.5 without it. */
+  bounce?: f64;
+  /** Others that are born there, along the way out of the shape. They are in no world themselves. */
+  emit?: Particles;
+  /** How many of them for each hit: 1 without it. */
+  count?: i64;
+};
+
+export type ParticlesOptions = {
+  /** Room for so many at once, made when they are first drawn. */
+  capacity: i64;
+  /** Seconds. */
+  life: Span;
+  /** So many a second. */
+  rate?: f64;
+  emitter?: Emitter;
+  /** Where they fly, turned with the object: up without it. */
+  direction?: Vec3;
+  /** Metres a second. */
+  speed?: Span;
+  /** How far from `direction`, in radians: `Math.PI` is to all sides. */
+  spread?: f64;
+  /** Downwards, in metres a second, each second: 9.8 is the earth's; less than 0 rises. */
+  gravity?: f64;
+  /** How much of its speed through the air it loses: 1 is about two thirds in a second. */
+  drag?: f64;
+  /** The air's own speed: it carries them all. */
+  wind?: Vec3;
+  /** Whirls in the air: metres a second, and how large they are. */
+  turbulence?: { strength: f64; size: f64 };
+  /** Metres across; with several: over its life. */
+  size?: f64 | f64[];
+  /** With several: over its life. Over white it glows, for bloom. */
+  color?: Color | Color[];
+  /** Seconds of its way that it shows as a streak. */
+  stretch?: f64;
+  /** Radians a second that it turns. */
+  turn?: Span;
+  image?: Film;
+  /** It adds its light to what is behind it: sparks, rain, dust in a beam. Without it, it covers. */
+  additive?: bool;
+  /** The world's lights shine on it, all but their shadows. */
+  lit?: bool;
+  /** Metres before something solid in which it fades, so that no edge shows. */
+  soft?: f64;
+  onHit?: OnHit;
+  /** Around the camera, from the object's place as seen from there. */
+  follow?: bool;
+  /** What leaves the emitter's box comes in again on the other side. */
+  wrap?: bool;
+  /** Seconds that have gone by when it is first seen: 10 at most. */
+  prewarm?: f64;
+  /** Another seed, others of the same kind. */
+  seed?: i64;
+  /** How far they get, in metres, if you know better. */
+  bounds?: f64;
+  /** Goes on when it can't be seen. */
+  always?: bool;
+};
+
+/** What they have on the GPU. */
+class Store {
+  readonly device: i32 = gpuGeneration();
+  readonly grains: Buffer;
+  readonly kind: Buffer = new Buffer(KIND * 4, BufferUse.Uniform);
+  readonly dress: Buffer = new Buffer(DRESS * 4, BufferUse.Uniform);
+  /** How many were born by hits. */
+  readonly born: Buffer = new Buffer(16, BufferUse.Storage);
+  readonly pieces: Buffer[] = [
+    new Buffer(16, BufferUse.Uniform),
+    new Buffer(16, BufferUse.Uniform),
+  ];
+  readonly #table: Buffer;
+  readonly step: Pipeline;
+  readonly #main: Bindings;
+  readonly #pieces: Bindings[];
+  #picture: { pipeline: Pipeline; bindings: Bindings } | null = null;
+  #pass: ComputePass | null = null;
+
+  constructor(capacity: i64, other: Store | null) {
+    this.grains = new Buffer(capacity * GRAIN * 4, BufferUse.Storage, "particles");
+    this.#table = new Buffer((WARM + 1) * STEP * 4, BufferUse.Storage);
+    this.step = Pipeline.compute(stepShader(other !== null), "main", "particles/step");
+    const all: Resource[] = [this.kind, this.grains, this.#table];
+    if (other !== null) {
+      all.push(other.kind, other.grains, other.born);
+    }
+    this.#main = this.step.bind(0, all);
+    this.#pieces = this.pieces.map((p) => this.step.bind(1, [p]));
+  }
+
+  /** Lets those of `range` make `steps` steps, whose rows are in `table`. */
+  run(range: Range, capacity: i64, table: readonly f32[], steps: i64): void {
+    this.#table.write(table, 0, (steps + 1) * STEP);
+    const some = pieces(range, capacity);
+    for (const [i, { first, count }] of some.entries()) {
+      this.pieces[i].writeU32([first as u32, count as u32, steps as u32, 0]);
+    }
+    const pass = this.#pass ?? new ComputePass("particles/step");
+    if (this.#pass !== null) {
+      pass.again("particles/step");
+    }
+    this.#pass = pass;
+    for (const [i, { count }] of some.entries()) {
+      pass.run(this.step, [this.#main, this.#pieces[i]], ((count + GROUP - 1) / GROUP) as i32);
+    }
+    pass.end();
+  }
+
+  /** What draws them, with what it reads in its group 1. */
+  picture(pipeline: Pipeline, film: Resource[]): Bindings {
+    const have = this.#picture;
+    if (have !== null && have.pipeline === pipeline) {
+      return have.bindings;
+    }
+    have?.bindings.dispose();
+    const bindings = pipeline.bind(1, [this.kind, this.grains, this.dress, ...film]);
+    this.#picture = { pipeline, bindings };
+    return bindings;
+  }
+
+  dispose(): void {
+    this.#picture?.bindings.dispose();
+    this.#picture = null;
+    this.#main.dispose();
+    for (const b of this.#pieces) {
+      b.dispose();
+    }
+    for (const b of [this.grains, this.kind, this.dress, this.born, this.#table, ...this.pieces]) {
+      b.dispose();
+    }
+  }
+}
+
+/** Another number after every change of any. */
+let changes: i64 = 0;
+
+/**
+ * Rain, sparks, steam, dust: give it to one object of a world (`world.add({ drawn: rain, position })`) and say
+ * `world.time` before each picture. All of `ParticlesOptions` can be changed with `set`, but for the capacity.
+ */
+export class Particles extends Drawn {
+  readonly capacity: i64;
+  #o: ParticlesOptions;
+  #version: i64 = 0;
+  #burst: i64 = 0;
+  readonly #clock: Clock = new Clock();
+  readonly #ring: Ring;
+  #store: Store | null = null;
+  readonly #sampler: Sampler = new Sampler({ smoothMips: true });
+  /** Where the emitter was after the last step: a matrix's rows. */
+  #place: f64[] = [];
+  readonly #table: f32[] = new Array<f32>((WARM + 1) * STEP).fill(0.0);
+  readonly #numbers: f32[] = new Array<f32>(KIND).fill(0.0);
+  readonly #dress: f32[] = new Array<f32>(DRESS).fill(0.0);
+  /** Those that others' hits let be born: nobody here knows how many. */
+  #emitted: bool = false;
+
+  constructor(options: ParticlesOptions) {
+    super();
+    const { capacity } = options;
+    if (!(capacity >= 1 && capacity <= 4000000)) {
+      throw new RangeError(`particles: a capacity of ${capacity}: there can be 1 to 4 million`);
+    }
+    this.capacity = capacity;
+    this.#o = { ...options };
+    this.#ring = new Ring(capacity);
+    this.#check();
+  }
+
+  /** What it was made with and `set` since. */
+  get options(): ParticlesOptions {
+    return this.#o;
+  }
+
+  /** Changes what `options` names, for those born from now on; colours, sizes and the air for all. */
+  set(options: Partial<ParticlesOptions>): void {
+    if (options.capacity !== undefined && options.capacity !== this.capacity) {
+      throw new TypeError("particles: the capacity can't be changed: make others");
+    }
+    const other = this.#o.onHit?.emit;
+    this.#o = { ...this.#o, ...options };
+    this.#check();
+    if (this.#o.onHit?.emit !== other) {
+      this.#store?.dispose();
+      this.#store = null;
+    }
+    this.#changed();
+  }
+
+  get rate(): f64 {
+    return this.#o.rate ?? 0.0;
+  }
+
+  /** How many are born in a second, from now on. */
+  set rate(to: f64) {
+    this.#o = { ...this.#o, rate: to };
+    this.#changed();
+  }
+
+  /** Lets `count` be born at once, with the next step. */
+  burst(count: i64): void {
+    this.#burst += count > 0 ? count : 0;
+    this.#changed();
+  }
+
+  #changed(): void {
+    changes += 1;
+    this.#version = changes;
+  }
+
+  #check(): void {
+    const { life, onHit } = this.#o;
+    const long = most(life);
+    if (!(long > 0.0 && long <= 600.0)) {
+      throw new RangeError(`particles: a life of ${long} seconds: it can be up to 600`);
+    }
+    this.#ring.lasts(long);
+    if (onHit !== undefined && onHit.shapes.length > SHAPES) {
+      throw new RangeError(`particles: they can hit ${SHAPES} shapes, not ${onHit.shapes.length}`);
+    }
+    const other = onHit?.emit;
+    if (other !== undefined) {
+      if (other === this || other.#o.onHit?.emit !== undefined) {
+        throw new TypeError("particles: those that a hit emits can't emit others themselves");
+      }
+      other.#emitted = true;
+    }
+  }
+
+  override get version(): i64 {
+    const other = this.#o.onHit?.emit;
+    return this.#version + (other?.version ?? 0);
+  }
+
+  override get moves(): bool {
+    return true;
+  }
+
+  override get soft(): bool {
+    return (this.#o.soft ?? 0.0) > 0.0;
+  }
+
+  override get reach(): f64 {
+    const { always, follow, bounds, onHit } = this.#o;
+    if ((always ?? false) || (follow ?? false)) {
+      return Infinity;
+    }
+    const other = onHit?.emit;
+    return bounds ?? farthest(this.#ways()) + (other === undefined ? 0.0 : other.reach);
+  }
+
+  #ways(): Ways {
+    const o = this.#o;
+    return {
+      life: o.life,
+      emitter: o.emitter ?? {},
+      direction: o.direction ?? vec3(0.0, 1.0, 0.0),
+      speed: o.speed ?? 0.0,
+      spread: o.spread ?? 0.0,
+      gravity: o.gravity ?? 0.0,
+      drag: o.drag ?? 0.0,
+      wind: o.wind ?? ZERO,
+      turbulence: o.turbulence ?? { strength: 0.0, size: 1.0 },
+      shapes: o.onHit?.shapes ?? [],
+      then: o.onHit?.then ?? "die",
+      bounce: o.onHit?.bounce ?? 0.5,
+      emits: o.onHit?.emit === undefined ? 0 : o.onHit?.count ?? 1,
+      wrap: o.wrap ?? false,
+      seed: o.seed ?? 0,
+      capacity: this.capacity,
+    };
+  }
+
+  #storeNow(): Store {
+    const have = this.#store;
+    if (have !== null && have.device === gpuGeneration()) {
+      return have;
+    }
+    have?.dispose();
+    const made = new Store(this.capacity, this.#o.onHit?.emit?.#storeNow() ?? null);
+    this.#store = made;
+    return made;
+  }
+
+  override prepare(sight: Sight): void {
+    const store = this.#storeNow();
+    const place = this.#o.follow ?? false ? beside(sight) : rowsOf(sight.place);
+    const steps = this.#clock.due(sight.world.time, this.#o.prewarm ?? 0.0);
+    const center = vec3(place[3], place[7], place[11]);
+    writeKind(this.#numbers, this.#ways(), center);
+    store.kind.write(this.#numbers);
+    this.#o.onHit?.emit?.#ready(center);
+    if (steps > 0) {
+      this.#go(store, steps, place);
+    }
+    this.#wear(store, sight, this.#clock.between);
+  }
+
+  /** For those that a hit lets be born: their kind has to be there before the others make their steps. */
+  #ready(center: Vec3): void {
+    writeKind(this.#numbers, this.#ways(), center);
+    this.#storeNow().kind.write(this.#numbers);
+  }
+
+  #go(store: Store, steps: i64, place: f64[]): void {
+    const before = this.#place.length === 0 ? place : this.#place;
+    const [table, ring] = [this.#table, this.#ring];
+    const alive = ring.alive;
+    let born: i64 = 0;
+    for (let i: i64 = 0; i <= steps; i++) {
+      const [k, t] = [i * STEP, (i as f64) / (steps as f64)];
+      for (let j: i64 = 0; j < 12; j++) {
+        table[k + j] = (before[j] + (place[j] - before[j]) * t) as f32;
+      }
+      if (i > 0) {
+        const { first, count } = ring.step(this.rate, i === 1 ? this.#burst : 0);
+        born += count;
+        table[k + 12] = first as f32;
+        table[k + 13] = count as f32;
+        // (An `f32` has whole numbers up to there.)
+        table[k + 15] = ((this.#clock.steps - steps + i) % 16777216) as f32;
+      }
+    }
+    this.#burst = 0;
+    this.#place = place;
+    const all: Range = { first: 0, count: this.capacity };
+    const range = this.#emitted ? all : grown(alive, born, this.capacity);
+    if (range.count > 0) {
+      store.run(range, this.capacity, table, steps);
+    }
+    const other = this.#o.onHit?.emit;
+    if (other !== undefined) {
+      // They are born with the others' steps, never by themselves.
+      for (let i: i64 = 1; i <= steps; i++) {
+        table[i * STEP + 13] = 0.0;
+      }
+      other.#storeNow().run({ first: 0, count: other.capacity }, other.capacity, table, steps);
+    }
+  }
+
+  /** What says how they look. `between`: how far the picture is from the step before to the last. */
+  #wear(store: Store, sight: Sight, between: f64): void {
+    const [o, d] = [this.#o, this.#dress];
+    const color = o.color ?? WHITE;
+    writeColors(d, 0, Array.isArray(color) ? color as Color[] : [color as Color]);
+    const size = o.size ?? 0.05;
+    writeStops(d, 16, typeof size === "number" ? [size] : size as f64[]);
+    const [right, up] = [
+      sight.turn.rotate(vec3(1.0, 0.0, 0.0)),
+      sight.turn.rotate(vec3(0.0, 1.0, 0.0)),
+    ];
+    const turn = o.turn ?? 0.0;
+    const [slow, fast] = typeof turn === "number" ? [turn, turn] : turn as [f64, f64];
+    const film = o.image;
+    const numbers = [
+      right.x,
+      right.y,
+      right.z,
+      Math.max(o.stretch ?? 0.0, 0.0),
+      up.x,
+      up.y,
+      up.z,
+      between,
+      slow,
+      fast,
+      o.soft ?? 0.0,
+      o.lit ?? false ? 1.0 : 0.0,
+      Math.max((film?.columns ?? 1) as f64, 1.0),
+      Math.max((film?.rows ?? 1) as f64, 1.0),
+      film?.over === "life" ? 1.0 : 0.0,
+      0.0,
+    ];
+    for (const [i, x] of numbers.entries()) {
+      d[20 + i] = x as f32;
+    }
+    store.dress.write(d);
+    this.#o.onHit?.emit?.#wearAs(sight, between);
+  }
+
+  #wearAs(sight: Sight, between: f64): void {
+    this.#wear(this.#storeNow(), sight, between);
+  }
+
+  override draw(pass: Pass, sight: Sight): void {
+    this.#show(pass, sight, this.soft);
+    this.#o.onHit?.emit?.#show(pass, sight, this.soft);
+  }
+
+  #show(pass: Pass, sight: Sight, soft: bool): void {
+    const store = this.#store;
+    if (store === null) {
+      return;
+    }
+    const adds = this.#o.additive ?? false;
+    const film = this.#o.image?.texture;
+    const wgsl = pictureShader({ part: sight.part, adds, soft, image: film !== undefined });
+    const pipeline = Pipeline.render(wgsl, {
+      format: Format.Rgba16f,
+      blend: adds ? Blend.Add : Blend.Over,
+      samples: sight.samples,
+      name: "particles",
+      ...(soft ? {} : { depthFormat: Format.Depth32f, depthCompare: Compare.Greater }),
+    });
+    pass.pipeline(pipeline);
+    pass.bind(0, sight.bind(pipeline));
+    pass.bind(1, store.picture(pipeline, film === undefined ? [] : [film, this.#sampler]));
+    const all: Range = { first: 0, count: this.capacity };
+    for (const { first, count } of pieces(this.#emitted ? all : this.#ring.alive, this.capacity)) {
+      pass.draw(6, count as i32, 0, first as i32);
+    }
+  }
+
+  /** Frees its memory on the GPU, as the last use of it does; drawn again, it begins anew. */
+  dispose(): void {
+    this.#store?.dispose();
+    this.#store = null;
+  }
+
+  [Symbol.dispose](): void {
+    this.dispose();
+  }
+}
+
+function rowsOf(m: Mat4): f64[] {
+  const { x, y, z, w } = m;
+  return [x.x, y.x, z.x, w.x, x.y, y.y, z.y, w.y, x.z, y.z, z.z, w.z];
+}
+
+/** The camera's place, and the object's from there; not turned. */
+function beside(sight: Sight): f64[] {
+  const [{ x, y, z }, at] = [sight.eye, sight.place.w];
+  return [1.0, 0.0, 0.0, x + at.x, 0.0, 1.0, 0.0, y + at.y, 0.0, 0.0, 1.0, z + at.z];
+}

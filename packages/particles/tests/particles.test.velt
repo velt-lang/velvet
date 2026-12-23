@@ -1,0 +1,186 @@
+// particles: on the GPU: where they are born, fly and end, at any pace of the pictures.
+
+import { describe, expect, it } from "velt/test";
+import { Geometry, Light, Material, Quat, rgb, vec3, Watch, World } from "velvet-scene3d";
+import { Particles, ParticlesOptions } from "../src/lib";
+import { Canvas, flat, night, where } from "./canvas";
+
+const canvas = new Canvas(200);
+
+/** One of a tenth of a metre that flies up at two metres a second, or as `more` says. */
+function one(more: Partial<ParticlesOptions> = {}): Particles {
+  const p = new Particles({
+    capacity: 100,
+    life: 2.0,
+    speed: 2.0,
+    size: 0.4,
+    additive: true,
+    ...more,
+  });
+  p.burst(1);
+  return p;
+}
+
+/** Shows `world` at each step until `seconds` have gone by. */
+function run(world: World, seconds: f64, pace: f64 = 60.0): void {
+  const start = world.time;
+  const n = Math.round(seconds * pace) as i64;
+  for (let i: i64 = 1; i <= n; i++) {
+    world.time = start + (i as f64) / pace;
+    canvas.renderer.render(world, flat(), canvas.target);
+  }
+}
+
+function near(is: f64, should: f64, by: f64 = 0.06): string {
+  return Math.abs(is - should) <= by ? "" : `${is} and not ${should}`;
+}
+
+describe("particles", () => {
+  it("fly by time gone by, as fast at any pace", () => {
+    for (const pace of [30.0, 60.0, 90.0]) {
+      const world = night();
+      world.add({ drawn: one(), position: vec3(1.0, -3.0, 0.0) });
+      run(world, 1.0, pace);
+      const { x, y } = where(canvas.picture(world, flat()));
+      expect(near(x, 1.0) + near(y, -1.0, 0.08)).toBe("");
+      // They end with their life.
+      run(world, 1.2, pace);
+      expect(where(canvas.picture(world, flat())).pixels).toBe(0);
+    }
+  });
+
+  it("are shown between two steps", () => {
+    const at = (time: f64): f64 => {
+      const world = night();
+      world.add({ drawn: one({ speed: 60.0, life: 1.0 }), position: vec3(0.0, -4.0, 0.0) });
+      run(world, 4.0 / 60.0);
+      world.time += time;
+      return where(canvas.picture(world, flat())).y;
+    };
+    expect(near(at(0.5 / 60.0) - at(0.0), 0.5, 0.08)).toBe("");
+  });
+
+  it("fall, are slowed and carried", () => {
+    const at = (more: Partial<ParticlesOptions>): { x: f64; y: f64 } => {
+      const world = night();
+      world.add({ drawn: one(more) });
+      run(world, 1.0);
+      const { x, y } = where(canvas.picture(world, flat()));
+      return { x, y };
+    };
+    expect(near(at({ speed: 0.0, gravity: 6.0 }).y, -3.0, 0.12)).toBe("");
+    expect(near(at({ drag: 1.0 }).y, 2.0 * (1.0 - Math.exp(-1.0)), 0.08)).toBe("");
+    const carried = at({ wind: vec3(3.0, 0.0, 0.0) });
+    expect(near(carried.x, 3.0) + near(carried.y, 2.0)).toBe("");
+    const whirled = at({ speed: 0.0, turbulence: { strength: 2.0, size: 1.0 } });
+    expect(Math.hypot(whirled.x, whirled.y) > 0.1).toBe(true);
+  });
+
+  it("go where their object points, and are left behind when that moves", () => {
+    const world = night();
+    const p = one({ rate: 60.0, speed: 0.0, size: 0.2, life: 3.0 });
+    const object = world.add({ drawn: one({ speed: 3.0 }), rotation: Quat.axisAngle(vec3(0.0, 0.0, 1.0), Math.PI / 2.0) });
+    run(world, 1.0);
+    const turned = where(canvas.picture(world, flat()));
+    expect(near(turned.x, -3.0, 0.08) + near(turned.y, 0.0)).toBe("");
+    world.setDrawn(object, p);
+    // Up in one second, so fast that a picture's births are a line, not a dot in each.
+    for (let i: i64 = 1; i <= 6; i++) {
+      world.setPosition(object, vec3(0.0, (i as f64) * 0.8, 0.0));
+      p.burst(12);
+      run(world, 1.0 / 60.0);
+    }
+    const trail = canvas.picture(world, flat());
+    const { x, top, bottom } = where(trail);
+    expect(near(x, 0.0) + near(top, 4.8, 0.3)).toBe("");
+    let gaps = 0;
+    for (let row: i64 = 10; row < 80; row++) {
+      gaps += trail.pixels[(row * 200 + 100) * 4] < 8 ? 1 : 0;
+    }
+    expect(gaps < 12).toBe(true);
+    expect(bottom < 0.2).toBe(true);
+  });
+
+  it("hit things: there they end, bounce or stay, and let others be born", () => {
+    const after = (onHit: ParticlesOptions["onHit"], seconds: f64): { y: f64; pixels: i64 } => {
+      const world = night();
+      const p = one({ direction: vec3(0.0, -1.0, 0.0), speed: 4.0, onHit });
+      world.add({ drawn: p, position: vec3(0.0, 2.0, 0.0) });
+      run(world, seconds);
+      const { y, pixels } = where(canvas.picture(world, flat()));
+      return { y, pixels };
+    };
+    const ground = [{ ground: 0.0 }];
+    expect(after({ shapes: ground }, 0.4).pixels > 0).toBe(true);
+    expect(after({ shapes: ground }, 0.7).pixels).toBe(0);
+    expect(near(after({ shapes: ground, then: "stay" }, 1.5).y, 0.0)).toBe("");
+    expect(near(after({ shapes: ground, then: "bounce", bounce: 0.5 }, 1.0).y, 1.0, 0.1)).toBe("");
+    const ball = [{ center: vec3(0.0, 0.0, 0.0), radius: 1.0 }];
+    expect(near(after({ shapes: ball, then: "stay" }, 1.5).y, 1.0)).toBe("");
+    const box = [{ min: vec3(-1.0, -1.0, -1.0), max: vec3(1.0, 0.5, 1.0) }];
+    expect(near(after({ shapes: box, then: "stay" }, 1.5).y, 0.5)).toBe("");
+    const emit = new Particles({ capacity: 50, life: 1.0, speed: 2.0, size: 0.4, additive: true });
+    const sparks = after({ shapes: ground, emit, count: 5 }, 1.0);
+    expect(near(sparks.y, 1.0, 0.12)).toBe("");
+    expect(sparks.pixels > 0).toBe(true);
+  });
+
+  it("are behind what is before them, and fade before it if they are soft", () => {
+    const bright = (z: f64, soft: f64): i64 => {
+      const world = night();
+      const wall = new Material({ color: rgb(0x000000), unlit: true });
+      world.add({ geometry: Geometry.plane(10.0, 10.0), material: wall });
+      world.add({ drawn: one({ speed: 0.0, size: 2.0, soft }), position: vec3(0.0, 0.0, z) });
+      run(world, 2.0 / 60.0);
+      return canvas.picture(world, flat()).pixels[(100 * 200 + 100) * 4] as i64;
+    };
+    expect(`${bright(-0.5, 0.0)} ${bright(-0.5, 1.0)}`).toBe("0 0");
+    expect(bright(0.5, 0.0) > 250).toBe(true);
+    const half = bright(0.5, 1.0);
+    expect(half > 170 && half < 200).toBe(true);
+  });
+
+  it("take the light of lamps near them", () => {
+    const world = night();
+    world.add({ light: Light.point({ color: rgb(0xff0000), intensity: 40.0, range: 4.0 }), position: vec3(2.0, 0.0, 1.0) });
+    world.add({ drawn: one({ speed: 0.0, size: 1.0, lit: true, additive: false }), position: vec3(2.0, 0.0, 0.0) });
+    world.add({ drawn: one({ speed: 0.0, size: 1.0, lit: true, additive: false }), position: vec3(-3.0, 0.0, 0.0) });
+    run(world, 2.0 / 60.0);
+    const p = canvas.picture(world, flat()).pixels;
+    const [by, far] = [(100 * 200 + 140) * 4, (100 * 200 + 40) * 4];
+    expect(`${p[by] > 60} ${p[by + 1]} ${p[far]}`).toBe("true 0 0");
+  });
+
+  it("stay as they are while time or nobody goes on, and tell a Watch", () => {
+    const world = night();
+    const p = one({ rate: 300.0, spread: 3.0, life: 1.0 });
+    const object = world.add({ drawn: p });
+    run(world, 0.5);
+    const [a, b] = [canvas.picture(world, flat()), canvas.picture(world, flat())];
+    expect(a.pixels.every((x, i) => x === b.pixels[i])).toBe(true);
+    const watch = new Watch();
+    const changed = (): bool => {
+      const now = watch.changed(world, flat());
+      watch.drawn(world, flat());
+      return now;
+    };
+    expect(`${changed()} ${changed()}`).toBe("true false");
+    world.time += 0.1;
+    expect(changed()).toBe(true);
+    p.rate = 10.0;
+    expect(changed()).toBe(true);
+    world.setVisible(object, false);
+    const _ = changed();
+    world.time += 0.1;
+    expect(changed()).toBe(false);
+  });
+
+  it("say what they can't do", () => {
+    expect(() => new Particles({ capacity: 0, life: 1.0 })).toThrow("a capacity of 0");
+    expect(() => new Particles({ capacity: 1, life: 0.0 })).toThrow("a life of 0");
+    const [a, b] = [one(), one()];
+    a.set({ onHit: { shapes: [], emit: b } });
+    expect(() => one({ onHit: { shapes: [], emit: a } })).toThrow("can't emit others");
+    expect(() => a.set({ capacity: 7 })).toThrow("the capacity can't be changed");
+  });
+});

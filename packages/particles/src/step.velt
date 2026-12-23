@@ -1,0 +1,231 @@
+// particles (internal): the WGSL that lets particles be born, moves them, and finds out what they hit.
+
+/** `f32`s that one takes in the GPU's memory. */
+export const GRAIN: i64 = 12;
+/** And one step in the table of a picture's steps, whose row 0 is where the emitter was before the first. */
+export const STEP: i64 = 16;
+/** And one kind of particles (`Kind` below). */
+export const KIND: i64 = 36 + 8 * 8;
+/** Shapes that one kind can hit. */
+export const SHAPES: i64 = 8;
+/** Particles that one workgroup moves. */
+export const GROUP: i64 = 64;
+
+/** What both the steps and the pictures read. */
+export const TYPES = `
+// \`at\` and \`before\`: after the last step and the one before. Dead when \`age\` isn't less than \`life\`.
+struct Grain { at: vec3f, age: f32, before: vec3f, life: f32, speed: vec3f, luck: u32 }
+struct Shape { kind_at: vec4f, size: vec4f }
+struct Kind {
+  life: vec2f,       // least, most
+  speed: vec2f,
+  way: vec3f,        // of the emitter, before it is turned
+  spread: f32,       // 1 - the cosine of the widest angle to \`way\`
+  room: vec3f,       // of the emitter: half a box, or a radius in x
+  shape: f32,        // 0 box, 1 ball, 2 disc
+  gravity: vec3f,
+  drag: f32,
+  wind: vec3f,
+  shapes: f32,       // how many it can hit
+  swirl: vec2f,      // turbulence: metres a second, metres
+  then: f32,         // 0 dies, 1 bounces, 2 stays
+  bounce: f32,
+  wrap: vec3f,       // half the room it comes round in; 0: it doesn't
+  emits: f32,        // of the other kind for each hit
+  center: vec3f,     // of that room
+  capacity: f32,
+  seed: f32, spare_a: f32, spare_b: f32, spare_c: f32,
+  hits: array<Shape, ${SHAPES}>,
+}
+// A number from 0 to 1 for each \`luck\` and \`n\`: the same on every GPU (PCG).
+fn mixed(x: u32) -> u32 {
+  let s = x * 747796405u + 2891336453u;
+  let w = ((s >> ((s >> 28u) + 4u)) ^ s) * 277803737u;
+  return (w >> 22u) ^ w;
+}
+fn chance(luck: u32, n: u32) -> f32 {
+  return f32(mixed(luck + n * 2654435769u) >> 8u) / 16777216.0;
+}
+`;
+
+/** Two bindings more when a hit lets others be born: their kind, their places, and how many there were so far. */
+const OTHERS = `
+@group(0) @binding(3) var<uniform> other: Kind;
+@group(0) @binding(4) var<storage, read_write> others: array<Grain>;
+@group(0) @binding(5) var<storage, read_write> born: atomic<u32>;
+fn emit(at: vec3f, up: vec3f, luck: u32, s: u32) {
+  let n = u32(kind.emits);
+  let first = atomicAdd(&born, n);
+  let q = turn_to(up);
+  for (var i = 0u; i < n; i++) {
+    var g = newborn(other, mixed(luck ^ (u32(steps[s].number) * 7919u + i)), at, q, vec3f(0.0));
+    // Its own steps of this picture come after this: it lets as many pass as there were before it was born.
+    g.age = -f32(s) * DT;
+    others[(first + i) % u32(other.capacity)] = g;
+  }
+}`;
+const NO_OTHERS = "fn emit(at: vec3f, up: vec3f, luck: u32, s: u32) {}";
+
+export const STEP_SHADER = `
+${TYPES}
+struct Step { x: vec4f, y: vec4f, z: vec4f, first: f32, count: f32, spare: f32, number: f32 }
+@group(0) @binding(0) var<uniform> kind: Kind;
+@group(0) @binding(1) var<storage, read_write> grains: array<Grain>;
+@group(0) @binding(2) var<storage, read> steps: array<Step>;
+OTHERS
+struct Piece { first: u32, count: u32, steps: u32, spare: u32 }
+@group(1) @binding(0) var<uniform> piece: Piece;
+
+const DT = 1.0 / 60.0;
+const TURN = 6.2831853;
+// The speed of one that stays where it hit something.
+const STUCK = 1e20;
+
+// The turn that takes +y to \`up\`.
+fn turn_to(up: vec3f) -> mat3x3f {
+  let s = select(-1.0, 1.0, up.z >= 0.0);
+  let a = -1.0 / (s + up.z);
+  let b = up.x * up.y * a;
+  return mat3x3f(vec3f(1.0 + s * up.x * up.x * a, s * b, -s * up.x), up, vec3f(b, s + up.y * up.y * a, -up.y));
+}
+// One of the kind \`k\` at \`at\`, for an emitter turned by \`q\` that moves with \`carried\`.
+fn newborn(k: Kind, luck: u32, at: vec3f, q: mat3x3f, carried: vec3f) -> Grain {
+  let round = chance(luck, 1u) * TURN;
+  let c = 1.0 - chance(luck, 2u) * k.spread;
+  let r = sqrt(max(1.0 - c * c, 0.0));
+  let way = turn_to(k.way) * vec3f(cos(round) * r, c, sin(round) * r);
+  var p = vec3f(chance(luck, 3u), chance(luck, 4u), chance(luck, 5u)) * 2.0 - 1.0;
+  if (k.shape == 1.0) {
+    let up = p.y;
+    let flat = sqrt(max(1.0 - up * up, 0.0));
+    p = vec3f(cos(p.x * 3.14159265) * flat, up, sin(p.x * 3.14159265) * flat) * pow(chance(luck, 5u), 1.0 / 3.0);
+    p *= k.room.x;
+  } else if (k.shape == 2.0) {
+    p = vec3f(cos(p.x * 3.14159265), 0.0, sin(p.x * 3.14159265)) * sqrt(chance(luck, 5u)) * k.room.x;
+  } else {
+    p *= k.room;
+  }
+  let place = at + q * p;
+  let speed = q * way * mix(k.speed.x, k.speed.y, chance(luck, 6u)) + carried;
+  return Grain(place, 0.0, place, mix(k.life.x, k.life.y, chance(luck, 7u)), speed, luck);
+}
+// Air that whirls: no more flows into a place than out of it.
+fn whirl(p: vec3f, t: f32) -> vec3f {
+  let q = p / max(kind.swirl.y, 1e-3) * TURN;
+  return (vec3f(sin(q.y + t), sin(q.z + t * 1.3), sin(q.x + t * 0.7)) +
+    0.5 * vec3f(sin(q.z * 2.1 - t * 1.7), sin(q.x * 2.1 + t), sin(q.y * 2.1 - t * 1.1))) * kind.swirl.x;
+}
+
+struct Hit { share: f32, up: vec3f }
+// Where on the way from \`a\` to \`b\` it gets into a shape, 0 to 1, or more than 1; and the way out of that there.
+fn met(s: Shape, a: vec3f, b: vec3f) -> Hit {
+  let none = Hit(2.0, vec3f(0.0, 1.0, 0.0));
+  let at = s.kind_at.yzw;
+  let d = b - a;
+  if (s.kind_at.x == 0.0) {
+    if (b.y >= at.y) {
+      return none;
+    }
+    return Hit(clamp((a.y - at.y) / max(a.y - b.y, 1e-9), 0.0, 1.0), none.up);
+  }
+  if (s.kind_at.x == 1.0) {
+    let from = a - at;
+    let half = dot(from, d);
+    let long = max(dot(d, d), 1e-12);
+    let c = dot(from, from) - s.size.x * s.size.x;
+    let root = half * half - long * c;
+    if (root < 0.0 || (c > 0.0 && half >= 0.0)) {
+      return none;
+    }
+    let share = max((-half - sqrt(root)) / long, 0.0);
+    return Hit(select(share, 0.0, c <= 0.0), normalize(from + d * share + vec3f(0.0, 1e-9, 0.0)));
+  }
+  let safe = select(d, vec3f(1e-9), abs(d) < vec3f(1e-9));
+  let one = (at - s.size.xyz - a) / safe;
+  let two = (at + s.size.xyz - a) / safe;
+  let into = min(one, two);
+  let out = max(one, two);
+  let first = max(into.x, max(into.y, into.z));
+  if (first > min(out.x, min(out.y, out.z)) || min(out.x, min(out.y, out.z)) < 0.0) {
+    return none;
+  }
+  let side = select(vec3f(0.0), -sign(safe), into == vec3f(first));
+  return Hit(max(first, 0.0), normalize(side + vec3f(0.0, 1e-9, 0.0)));
+}
+
+@compute @workgroup_size(${GROUP}) fn main(@builtin(global_invocation_id) id: vec3u) {
+  if (id.x >= piece.count) {
+    return;
+  }
+  let slot = piece.first + id.x;
+  let capacity = u32(kind.capacity);
+  var g = grains[slot];
+  for (var s = 1u; s <= piece.steps; s++) {
+    // How far on in this step it is born: they are spread along the emitter's way.
+    var passed = DT;
+    let nth = (slot + capacity - u32(steps[s].first)) % capacity;
+    if (nth < u32(steps[s].count)) {
+      let luck = mixed(slot ^ mixed(u32(steps[s].number) ^ mixed(u32(kind.seed))));
+      let share = (f32(nth) + chance(luck, 0u)) / steps[s].count;
+      let from = vec3f(steps[s - 1u].x.w, steps[s - 1u].y.w, steps[s - 1u].z.w);
+      let to = vec3f(steps[s].x.w, steps[s].y.w, steps[s].z.w);
+      let q = transpose(mat3x3f(steps[s].x.xyz, steps[s].y.xyz, steps[s].z.xyz));
+      g = newborn(kind, luck, mix(from, to, share), q, vec3f(0.0));
+      passed = (1.0 - share) * DT;
+    }
+    if (g.age >= g.life) {
+      continue;
+    }
+    if (g.age < -0.5 * DT) {
+      g.age += DT;
+      continue;
+    }
+    let start = g.at;
+    g.age += passed;
+    if (g.speed.x > STUCK) {
+      g.before = start;
+      continue;
+    }
+    // Its speed is that through the air, which itself moves.
+    let slowed = exp(-kind.drag * passed);
+    g.speed = g.speed * slowed + kind.gravity * passed;
+    var air = kind.wind;
+    if (kind.swirl.x > 0.0) {
+      air += whirl(start, f32(u32(steps[s].number) % 36000u) * DT);
+    }
+    var next = start + (g.speed + air) * passed;
+    var nearest = Hit(2.0, vec3f(0.0, 1.0, 0.0));
+    for (var i = 0u; i < u32(kind.shapes); i++) {
+      let h = met(kind.hits[i], start, next);
+      if (h.share < nearest.share) {
+        nearest = h;
+      }
+    }
+    if (nearest.share <= 1.0) {
+      next = mix(start, next, nearest.share) + nearest.up * 1e-3;
+      emit(next, nearest.up, g.luck, s);
+      if (kind.then == 0.0) {
+        g.age = g.life;
+      } else if (kind.then == 1.0) {
+        let whole = g.speed + air;
+        g.speed = reflect(whole, nearest.up) * kind.bounce - air;
+      } else {
+        g.speed.x = STUCK * 2.0;
+      }
+    }
+    var back = vec3f(0.0);
+    if (kind.wrap.x > 0.0) {
+      // The same step to both places: it hasn't flown across the room.
+      let size = kind.wrap * 2.0;
+      back = -floor((next - kind.center) / size + 0.5) * size;
+    }
+    g.before = start + back;
+    g.at = next + back;
+  }
+  grains[slot] = g;
+}
+`;
+
+export function stepShader(emits: bool): string {
+  return STEP_SHADER.replace("OTHERS", emits ? OTHERS : NO_OTHERS);
+}
