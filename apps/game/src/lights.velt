@@ -1,0 +1,358 @@
+// lamplight (internal): the lost lights, the beacons they bring back to life, and the crumbs that show the way.
+
+import {
+  BLACK,
+  Geometry,
+  Light,
+  Material,
+  Object3D,
+  Quat,
+  rgb,
+  Vec3,
+  vec3,
+  WHITE,
+  World,
+} from "veltui-scene3d";
+import { Clay } from "./clay";
+import { Hue, paint } from "./colors";
+import { Feel } from "./feel";
+import { clamp, easing, Going, smooth } from "./space";
+import { Stage } from "./stage";
+
+/** What lights share: shapes and materials, made once. */
+export class LightKit {
+  readonly halo: Geometry;
+  readonly core: Geometry = Geometry.sphere(0.13, 20);
+  readonly crumb: Geometry = Geometry.sphere(0.075, 12);
+  readonly gem: Geometry = Geometry.sphere(0.09, 14);
+  /** Light in the air: it hides nothing of what is behind it. */
+  readonly soft: Material = new Material({ color: WHITE, additive: true, unlit: true, fog: false });
+  readonly gold: Material = glowing(Hue.gold, 5.0);
+  readonly crumbs: Material = glowing(Hue.gold, 2.4);
+  readonly asleep: Material = new Material({
+    color: rgb(0x2a3158),
+    roughness: 0.25,
+    emissive: rgb(Hue.asleep),
+    emissiveIntensity: 0.35,
+  });
+
+  constructor() {
+    const disc = new Clay();
+    disc.turn = Quat.fromAxisAngle(vec3(1.0, 0.0, 0.0), Math.PI * 0.5);
+    disc.spot(vec3(0.0, 0.0, 0.0), 1.0, paint(Hue.gold, 0.3), (_, _z) => 0.0);
+    this.halo = disc.geometry();
+  }
+}
+
+function glowing(hex: i64, much: f64): Material {
+  return new Material({ color: BLACK, emissive: rgb(hex), emissiveIntensity: much });
+}
+
+/** A halo right before the camera would be a fog over the whole picture: how large it still is. */
+function fromNear(at: Vec3, eye: Vec3): f64 {
+  return smooth((at.distanceTo(eye) - 1.0) / 4.5);
+}
+
+type State = "lost" | "carried" | "flying" | "given";
+
+/** A lost light. */
+export class Wisp {
+  state: State = "lost";
+  place: Going;
+  readonly #home: Vec3;
+  readonly #world: World;
+  readonly #core: Object3D;
+  readonly #halo: Object3D;
+  readonly #light: Light;
+  readonly #seed: f64;
+  #time: f64 = 0.0;
+  #from: Vec3;
+  #flight: f64 = 0.0;
+  /** How it popped when it was found. */
+  #pop: f64 = 0.0;
+
+  constructor(stage: Stage, kit: LightKit, at: Vec3, seed: f64) {
+    this.#world = stage.world;
+    this.#home = at;
+    this.#from = at;
+    this.#seed = seed;
+    this.place = Going.at(at);
+    this.#light = Light.point({ color: rgb(Hue.gold), intensity: 5.0, range: 8.5 });
+    this.#core = this.#world.add({
+      geometry: kit.core,
+      material: kit.gold,
+      light: this.#light,
+      position: at,
+      castsShadow: false,
+    });
+    this.#halo = this.#world.add({ geometry: kit.halo, material: kit.soft, position: at });
+  }
+
+  find(): void {
+    this.state = "carried";
+    this.#pop = 1.0;
+  }
+
+  /** Off to a beacon. */
+  give(): void {
+    this.state = "flying";
+    this.#from = this.place.now;
+    this.#flight = 0.0;
+  }
+
+  /** `leader`: what it follows when it is carried; `goal`: where it flies. True when it arrives there. */
+  step(dt: f64, leader: Vec3, goal: Vec3): bool {
+    this.#time += dt;
+    const bob = Math.sin(this.#time * 2.3 + this.#seed * 1.7);
+    if (this.state === "lost") {
+      const round =
+        vec3(Math.cos(this.#time * 0.9 + this.#seed), 0.0, Math.sin(this.#time * 0.9)) * 0.12;
+      this.place = this.place.to(this.#home + round + vec3(0.0, bob * 0.12, 0.0));
+    } else if (this.state === "carried") {
+      const now = this.place.now;
+      const off = now - leader;
+      const length = off.length();
+      const want = length > Feel.behind ? leader + off * (Feel.behind / length) : now;
+      const at = now.lerp(vec3(want.x, leader.y + bob * 0.1, want.z), easing(11.0, dt));
+      this.place = this.place.to(at);
+    } else if (this.state === "flying") {
+      this.#flight += dt / 0.75;
+      const t = smooth(this.#flight);
+      const over = vec3(0.0, Math.sin(t * Math.PI) * 1.5, 0.0);
+      this.place = this.place.to(this.#from.lerp(goal, t) + over);
+      if (this.#flight >= 1.0) {
+        this.state = "given";
+        this.#world.setVisible(this.#core, false);
+        this.#world.setVisible(this.#halo, false);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  draw(t: f64, seconds: f64, eye: Vec3, turn: Quat): void {
+    if (this.state === "given") {
+      return;
+    }
+    const at = this.place.drawn(t);
+    const beat = 1.0 + Math.sin(this.#time * 3.1 + this.#seed) * 0.08;
+    this.#pop = Math.max(this.#pop - seconds * 2.6, 0.0);
+    const size = beat + smooth(this.#pop) * 1.3;
+    this.#world.setPosition(this.#core, at);
+    this.#world.setScale(this.#core, vec3(size, size, size));
+    this.#world.setPlace(this.#halo, at, turn);
+    const wide = size * 0.72 * fromNear(at, eye);
+    this.#world.setScale(this.#halo, vec3(wide, wide, wide));
+  }
+}
+
+export type BeaconOptions = {
+  at: Vec3;
+  /** How many lights it wants. */
+  wants: i64;
+  size?: f64;
+  range?: f64;
+  intensity?: f64;
+  /** Where its crystal is over its foot. */
+  height?: f64;
+  /** It has no post of its own: the tower's. */
+  bare?: bool;
+};
+
+/** A dark lantern, which wants some lights. */
+export class Beacon {
+  readonly at: Vec3;
+  readonly wants: i64;
+  /** Lights on their way to it, and those that are there. */
+  coming: i64 = 0;
+  given: i64 = 0;
+  readonly #world: World;
+  readonly #kit: LightKit;
+  readonly #crystal: Object3D;
+  readonly #matter: Material;
+  readonly #halo: Object3D;
+  readonly #light: Light;
+  readonly #gems: Object3D[] = [];
+  readonly #size: f64;
+  readonly #height: f64;
+  readonly #strong: f64;
+  /** 0 dark, 1 lit; and the flash as it comes back to life. */
+  #glow: f64 = 0.0;
+  #flash: f64 = 0.0;
+  #time: f64 = 0.0;
+
+  constructor(stage: Stage, kit: LightKit, material: Material, o: BeaconOptions) {
+    this.at = o.at;
+    this.wants = o.wants;
+    this.#kit = kit;
+    this.#world = stage.world;
+    const size = o.size ?? 1.0;
+    const height = o.height ?? 1.75;
+    this.#size = size;
+    this.#height = height;
+    this.#strong = o.intensity ?? 16.0;
+    if (!(o.bare ?? false)) {
+      const clay = new Clay();
+      const [stone, dark, metal] = [paint(Hue.stone), paint(Hue.stoneDark), paint(Hue.metal)];
+      clay.pillar(vec3(0.0, -0.5, 0.0), 0.78, 0.7, 0.68, 8, dark, stone);
+      clay.pillar(vec3(0.0, 0.18, 0.0), 0.5, 0.42, 0.2, 8, stone);
+      clay.pillar(vec3(0.0, 0.38, 0.0), 0.2, 0.16, height - 0.86, 8, stone);
+      clay.pillar(vec3(0.0, height - 0.5, 0.0), 0.2, 0.42, 0.16, 8, metal);
+      for (let i: i64 = 0; i < 4; i++) {
+        const a = (i as f64) * Math.PI * 0.5 + Math.PI * 0.25;
+        const foot = vec3(Math.sin(a) * 0.35, height - 0.34, Math.cos(a) * 0.35);
+        clay.pillar(foot, 0.03, 0.03, 0.74, 5, metal);
+      }
+      clay.pillar(vec3(0.0, height + 0.38, 0.0), 0.5, 0.1, 0.3, 8, metal);
+      stage.world.add({ geometry: clay.geometry(), material, position: o.at });
+      stage.fixed(clay.shape(), o.at);
+    }
+    this.#matter = new Material({
+      color: rgb(0x2a3158),
+      roughness: 0.2,
+      emissive: rgb(Hue.asleep),
+      emissiveIntensity: 0.5,
+    });
+    const middle = o.at + vec3(0.0, height, 0.0);
+    const crystal = new Clay();
+    const clear = paint(0xffffff);
+    crystal.pillar(vec3(0.0, 0.0, 0.0), 0.2, 0.0, 0.3, 6, clear);
+    crystal.pillar(vec3(0.0, -0.3, 0.0), 0.0, 0.2, 0.3, 6, clear);
+    this.#light = Light.point({ color: rgb(Hue.gold), intensity: 0.0, range: o.range ?? 17.0 });
+    this.#crystal = this.#world.add({
+      geometry: crystal.geometry(),
+      material: this.#matter,
+      light: this.#light,
+      position: middle,
+      scale: vec3(size, size, size),
+      visible: true,
+    });
+    this.#halo = this.#world.add({
+      geometry: kit.halo,
+      material: kit.soft,
+      position: middle,
+      visible: false,
+    });
+    for (let i: i64 = 0; i < o.wants; i++) {
+      // One place for each light that it wants, around its foot: that says how many.
+      const a = (i as f64) / (o.wants as f64) * Math.PI * 2.0;
+      const far = (o.bare ?? false) ? 1.0 : 0.56;
+      const foot = vec3(Math.sin(a) * far, 0.28, Math.cos(a) * far);
+      this.#gems.push(
+        this.#world.add({
+          geometry: kit.gem,
+          material: kit.asleep,
+          position: o.at + foot,
+          castsShadow: false,
+        }),
+      );
+    }
+  }
+
+  get lit(): bool {
+    return this.given >= this.wants;
+  }
+
+  /** Where its lights go. */
+  get heart(): Vec3 {
+    return this.at + vec3(0.0, this.#height, 0.0);
+  }
+
+  /** A light arrived; true when it was the last it wanted. */
+  take(): bool {
+    this.#world.setMaterial(this.#gems[this.given], this.#kit.gold);
+    this.given += 1;
+    this.#flash = Math.max(this.#flash, 0.35);
+    if (this.lit) {
+      this.#flash = 1.0;
+      this.#matter.set({ color: BLACK, emissive: rgb(Hue.gold) });
+    }
+    return this.lit;
+  }
+
+  draw(seconds: f64, eye: Vec3, facing: Quat): void {
+    this.#time += seconds;
+    const goal = this.lit ? 1.0 : (this.given as f64) / (this.wants as f64) * 0.25;
+    const w = this.#world;
+    const turn = Quat.fromAxisAngle(vec3(0.0, 1.0, 0.0), this.#time * (0.25 + this.#glow));
+    if (goal === 0.0 && this.#flash === 0.0) {
+      return;
+    }
+    this.#glow += (goal - this.#glow) * easing(1.8, seconds);
+    this.#flash = Math.max(this.#flash - seconds * 1.1, 0.0);
+    const flicker = 1.0 + Math.sin(this.#time * 2.7) * 0.03 + Math.sin(this.#time * 4.3) * 0.02;
+    const much = this.#glow * flicker + smooth(this.#flash) * 1.6;
+    this.#light.intensity = this.#strong * much;
+    this.#matter.emissiveIntensity = 0.5 + 6.0 * much;
+    const heart = this.heart;
+    w.setPlace(this.#crystal, heart, turn);
+    const size = this.#size * (1.0 + smooth(this.#flash) * 0.5);
+    w.setScale(this.#crystal, vec3(size, size, size));
+    w.setVisible(this.#halo, much > 0.02);
+    w.setPlace(this.#halo, heart, facing);
+    const wide = this.#size * 1.5 * Math.min(much, 2.0) * fromNear(heart, eye);
+    w.setScale(this.#halo, vec3(wide, wide, wide));
+  }
+}
+
+/** Crumbs of light along the way: they show where to go, and sound like a tune. */
+export class Crumbs {
+  readonly places: Vec3[] = [];
+  readonly #objects: Object3D[] = [];
+  readonly #world: World;
+  readonly #kit: LightKit;
+  /** When each was taken; Infinity while it is there. */
+  readonly #taken: f64[] = [];
+  #time: f64 = 0.0;
+  found: i64 = 0;
+
+  constructor(stage: Stage, kit: LightKit) {
+    this.#world = stage.world;
+    this.#kit = kit;
+  }
+
+  add(at: Vec3): void {
+    this.places.push(at);
+    this.#taken.push(Infinity);
+    this.#objects.push(
+      this.#world.add({
+        geometry: this.#kit.crumb,
+        material: this.#kit.crumbs,
+        position: at,
+        castsShadow: false,
+      }),
+    );
+  }
+
+  /** Those within reach of `at` are taken; how many. */
+  step(at: Vec3, dt: f64): i64 {
+    this.#time += dt;
+    let n: i64 = 0;
+    for (let i: i64 = 0; i < this.places.length; i++) {
+      if (this.#taken[i] === Infinity) {
+        const d = this.places[i] - at;
+        if (d.dot(d) < 0.85) {
+          this.#taken[i] = this.#time;
+          n += 1;
+        }
+      }
+    }
+    this.found += n;
+    return n;
+  }
+
+  draw(to: Vec3): void {
+    this.#kit.crumbs.emissiveIntensity = 2.6 + Math.sin(this.#time * 2.6) * 0.7;
+    for (let i: i64 = 0; i < this.places.length; i++) {
+      const since = this.#time - this.#taken[i];
+      if (since >= 0.0 && since < 0.3) {
+        // It is drawn in.
+        const t = clamp(since / 0.22, 0.0, 1.0);
+        this.#world.setPosition(this.#objects[i], this.places[i].lerp(to, t * t));
+        const size = 1.0 + t * (1.0 - t) * 3.0 - t * 0.8;
+        this.#world.setScale(this.#objects[i], vec3(size, size, size));
+        this.#world.setVisible(this.#objects[i], t < 1.0);
+      }
+    }
+  }
+}

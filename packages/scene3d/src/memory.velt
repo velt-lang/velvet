@@ -1,0 +1,234 @@
+// scene3d (internal): `Memory`, a world's tables on the GPU.
+
+import {
+  Bindings,
+  Buffer,
+  BufferUse,
+  Format,
+  gpuGeneration,
+  Pipeline,
+  Sampler,
+  Texture,
+  TextureUse,
+} from "veltui-gpu";
+import { Material, MaterialOptions } from "./material";
+import { BONE, Skins } from "./skins";
+import { Sky } from "./sky";
+import { Surroundings } from "./surroundings";
+import { BLOCK, OBJECT, World } from "./world";
+
+/** Changed blocks with fewer unchanged ones between them are sent in one piece. */
+const GAP: i64 = 4;
+
+/** The largest buffer that every GPU lets a shader read, in bytes. */
+const MOST: i64 = 1 << 27;
+
+/** Pictures between two looks for images that are no longer used. */
+const SWEEP: i64 = 16;
+
+/** A material's images, bound for a pipeline. */
+type Images = { version: i64; pipeline: Pipeline; bindings: Bindings };
+
+let epochs: i64 = 0;
+
+/** What was bound to a memory of another epoch no longer fits. */
+function nextEpoch(): i64 {
+  epochs += 1;
+  return epochs;
+}
+
+/** One a world, whoever draws it, so that what changed goes to the GPU once. */
+export class Memory {
+  readonly device: i32 = gpuGeneration();
+  objects: Buffer = new Buffer(1024 * OBJECT * 4, BufferUse.Storage);
+  materials: Buffer = new Buffer(4096, BufferUse.Storage);
+  lights: Buffer = new Buffer(4096, BufferUse.Storage);
+  /** Bones' matrices. */
+  bones: Buffer = new Buffer(4096, BufferUse.Storage);
+  readonly surroundings: Surroundings = new Surroundings();
+  /** Another number, which no other memory has had, when one of the buffers is another. */
+  epoch: i64 = nextEpoch();
+  /** Bytes sent so far. */
+  sent: i64 = 0;
+  #materialVersion: i64 = -1;
+  #lightVersion: i64 = -1;
+  /** By material, as there may be hundreds; each is drawn by one or two pipelines. */
+  #drawn: i64 = 0;
+  #images: Map<Material, Images[]> = new Map<Material, Images[]>();
+  #white: Texture = pixel([255, 255, 255, 255]);
+  #flat: Texture = pixel([128, 128, 255, 255]);
+  #again: Sampler = new Sampler({ repeat: true, smoothMips: true, anisotropy: 8 });
+
+  constructor(world: World) {
+    // What the world noted was for the memory before this one.
+    world.dirty.fill(1);
+    world.anyDirty = world.dirty.length > 0;
+    world.skins.sendAll();
+  }
+
+  /** Sends what changed. */
+  sync(world: World, sky: Sky | null): void {
+    this.#syncObjects(world);
+    if (this.#materialVersion !== world.materialVersion) {
+      this.#materialVersion = world.materialVersion;
+      this.materials = this.#all(world.materialData, this.materials);
+    }
+    if (this.#lightVersion !== world.lightVersion) {
+      this.#lightVersion = world.lightVersion;
+      this.lights = this.#all(world.lightData, this.lights);
+    }
+    this.#syncBones(world.skins);
+    this.surroundings.show(sky);
+  }
+
+  #syncBones(skins: Skins): void {
+    const length = skins.data.length as i64;
+    if (length * 4 > this.bones.size) {
+      const small = this.bones;
+      this.bones = this.#larger(small, length);
+      skins.sendAll();
+    }
+    const [from, count] = [skins.from * BONE, (skins.end - skins.from) * BONE];
+    if (count > 0) {
+      this.bones.writePart(skins.data, from, count);
+      this.sent += count * 4;
+      skins.sent();
+    }
+  }
+
+  #syncObjects(world: World): void {
+    if (!world.anyDirty) {
+      return;
+    }
+    world.anyDirty = false;
+    const [data, dirty] = [world.objects, world.dirty];
+    const length = data.length as i64;
+    if (length * 4 > this.objects.size) {
+      const small = this.objects;
+      this.objects = this.#larger(small, length);
+      dirty.fill(1);
+    }
+    const [blocks, numbers] = [dirty.length as i64, BLOCK * OBJECT];
+    let block: i64 = 0;
+    while (block < blocks) {
+      if (dirty[block] === 0) {
+        block += 1;
+        continue;
+      }
+      const from = block;
+      let end = block + 1;
+      dirty[block] = 0;
+      for (block += 1; block < blocks && block - end < GAP; block++) {
+        if (dirty[block] !== 0) {
+          dirty[block] = 0;
+          end = block + 1;
+        }
+      }
+      const last = end * numbers < length ? end * numbers : length;
+      this.objects.writePart(data, from * numbers, last - from * numbers);
+      this.sent += (last - from * numbers) * 4;
+    }
+  }
+
+  /** Sends all of a short table, in a larger buffer if it needs one. */
+  #all(data: readonly f32[], buffer: Buffer): Buffer {
+    const length = data.length as i64;
+    const into = length * 4 > buffer.size ? this.#larger(buffer, length) : buffer;
+    into.write(data);
+    this.sent += length * 4;
+    return into;
+  }
+
+  #larger(buffer: Buffer, numbers: i64): Buffer {
+    buffer.dispose();
+    this.epoch = nextEpoch();
+    // Twice as much as it needs now, if there is as much.
+    const bytes = numbers * 8;
+    return new Buffer(bytes < MOST ? bytes : MOST, BufferUse.Storage);
+  }
+
+  /**
+   * `material`'s images for the group 2 of `pipeline`; `alone`: only the colour's, for a shadow. Throws
+   * when one is disposed.
+   */
+  images(material: Material, pipeline: Pipeline, alone: bool = false): Bindings {
+    const have = this.#images.get(material) ?? [];
+    for (const i of have) {
+      if (i.pipeline === pipeline) {
+        if (i.version !== material.imagesVersion) {
+          const fresh = this.#bind(material, pipeline, alone);
+          i.bindings.dispose();
+          i.bindings = fresh;
+          i.version = material.imagesVersion;
+        }
+        return i.bindings;
+      }
+    }
+    const bindings = this.#bind(material, pipeline, alone);
+    const made: Images = { version: material.imagesVersion, pipeline, bindings };
+    this.#images.set(material, [...have, made]);
+    return bindings;
+  }
+
+  /**
+   * Now and then, when called after each picture: lets go of the images of materials no longer in `world`.
+   * It counts by itself, as a renderer that draws two worlds in turn may always sweep at the same one.
+   */
+  sweep(world: World): void {
+    this.#drawn += 1;
+    if (this.#drawn % SWEEP !== 0) {
+      return;
+    }
+    const gone: Material[] = [];
+    for (const m of this.#images.keys()) {
+      if (!world.materials.has(m)) {
+        gone.push(m);
+      }
+    }
+    for (const m of gone) {
+      for (const i of this.#images.get(m) ?? []) {
+        i.bindings.dispose();
+      }
+      this.#images.delete(m);
+    }
+  }
+
+  #bind(material: Material, pipeline: Pipeline, alone: bool): Bindings {
+    const none: MaterialOptions = {};
+    const o = material.imagesLost ? none : material.options;
+    if (alone) {
+      return pipeline.bind(2, [o.map ?? this.#white, this.#again]);
+    }
+    return pipeline.bind(2, [
+      o.map ?? this.#white,
+      o.normalMap ?? this.#flat,
+      o.metalRoughMap ?? this.#white,
+      o.occlusionMap ?? this.#white,
+      o.emissiveMap ?? this.#white,
+      this.#again,
+    ]);
+  }
+
+  dispose(): void {
+    for (const images of this.#images.values()) {
+      for (const i of images) {
+        i.bindings.dispose();
+      }
+    }
+    this.#images.clear();
+    this.objects.dispose();
+    this.materials.dispose();
+    this.lights.dispose();
+    this.bones.dispose();
+    this.surroundings.dispose();
+    this.#white.dispose();
+    this.#flat.dispose();
+    this.#again.dispose();
+  }
+}
+
+function pixel(rgba: u8[]): Texture {
+  const t = Texture.create(1, 1, Format.Rgba8, TextureUse.Sampled);
+  t.write(0, 0, 1, 1, rgba);
+  return t;
+}

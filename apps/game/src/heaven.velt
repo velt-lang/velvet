@@ -1,0 +1,260 @@
+// lamplight (internal): `Heaven`, the sky at dusk, the sun behind the tower, stars, clouds below, islands far away.
+
+import {
+  Fog,
+  Geometry,
+  Light,
+  Material,
+  Object3D,
+  Quat,
+  rgb,
+  Sky,
+  Vec3,
+  vec3,
+  WHITE,
+  World,
+} from "veltui-scene3d";
+import { Clay } from "./clay";
+import { Hue, mixed, Paint, paint } from "./colors";
+import { island } from "./scenery";
+import { Chance, clamp, easing, smooth } from "./space";
+
+/** Where the sun went down: behind the tower as one begins, a little to the left. */
+const SUN: Vec3 = { x: -0.42, y: 0.085, z: -1.0 };
+
+/** The sky at one time of the evening. */
+type Hour = {
+  zenith: i64;
+  horizon: i64;
+  below: i64;
+  glow: i64;
+  /** How bright all of it is, and the air around the sun. */
+  all: f64;
+  air: f64;
+  /** The suns: the last of the day, the night's blue, and what the clouds throw back from below. */
+  day: f64;
+  night: f64;
+  under: f64;
+  stars: f64;
+  /** What clouds and far islands are dimmed by. */
+  far: f64;
+};
+
+/** As it begins, and when all beacons burn: the lights have the evening to themselves then. */
+const EARLY: Hour = {
+  zenith: Hue.zenith,
+  horizon: Hue.horizon,
+  below: Hue.below,
+  glow: Hue.sun,
+  all: 0.95,
+  air: 1.2,
+  day: 1.9,
+  night: 1.0,
+  under: 0.5,
+  stars: 0.3,
+  far: 1.0,
+};
+const LATE: Hour = {
+  zenith: 0x0b1036,
+  horizon: 0x6a4a86,
+  below: 0x1c1b48,
+  glow: 0xd0607a,
+  all: 0.55,
+  air: 0.75,
+  day: 0.55,
+  night: 0.8,
+  under: 0.24,
+  stars: 1.0,
+  far: 0.42,
+};
+
+/** The far islands: where, and how large. */
+const FAR: [f64, f64, f64, f64][] = [
+  [140.0, 4.0, 160.0, 28.0],
+  [-130.0, 10.0, 170.0, 24.0],
+  [215.0, 18.0, -60.0, 20.0],
+  [-220.0, -6.0, -80.0, 24.0],
+  [170.0, -10.0, -210.0, 30.0],
+  [-150.0, 6.0, -230.0, 26.0],
+  [70.0, 14.0, -290.0, 22.0],
+  [-60.0, -18.0, -300.0, 34.0],
+];
+
+/** The hour changes in so many parts: a new sky has its price, and nobody sees the difference. */
+const PARTS: f64 = 40.0;
+
+export class Heaven {
+  readonly #world: World;
+  readonly #stars: Object3D;
+  readonly #sunlight: Light;
+  readonly #moonlight: Light;
+  readonly #underlight: Light;
+  readonly #starry: Material = new Material({
+    color: WHITE,
+    unlit: true,
+    additive: true,
+    fog: false,
+  });
+  readonly #cloudy: Material = new Material({ color: WHITE, unlit: true, transparent: true });
+  readonly #distant: Material = new Material({ color: WHITE, unlit: true });
+  /** How late it is, 0 to 1, and up to which part the sky shows it. */
+  #late: f64 = 0.0;
+  #shown: f64 = -1.0;
+
+  /** Lamps on the far islands: when all is won, they answer. */
+  readonly #answers: Object3D[] = [];
+  #won: f64 = 0.0;
+
+  constructor(world: World) {
+    this.#world = world;
+    // What is far goes over into the sky, and the more so the lower it is.
+    world.fog = new Fog({ visibility: 520.0, height: 60.0, base: -20.0, start: 25.0 });
+    const middle = vec3(0.0, 0.0, 0.0);
+    // The last of the sun from behind, and from the front the blue of the night that comes.
+    this.#sunlight = Light.sun({ color: rgb(0xffa070), shadows: true, shadowDistance: 46.0 });
+    world.add({ light: this.#sunlight, position: vec3(-0.42, 0.42, -1.0), lookAt: middle });
+    this.#moonlight = Light.sun({ color: rgb(0x9ab8ff) });
+    world.add({ light: this.#moonlight, position: vec3(0.6, 0.9, 0.8), lookAt: middle });
+    // The clouds are still bright: without them all that hangs over one would be black.
+    this.#underlight = Light.sun({ color: rgb(0xd08ab8) });
+    world.add({ light: this.#underlight, position: vec3(0.25, -1.0, 0.5), lookAt: middle });
+    this.#stars = world.add({ geometry: stars(), material: this.#starry });
+    world.add({ geometry: clouds(), material: this.#cloudy });
+    world.add({ geometry: far(), material: this.#distant, castsShadow: false });
+    const lamp = new Clay();
+    lamp.turn = Quat.fromAxisAngle(vec3(1.0, 0.0, 0.0), Math.PI * 0.5);
+    const none = (_: f64, _z: f64): f64 => 0.0;
+    lamp.spot(vec3(0.0, 0.0, 0.0), 9.0, paint(Hue.gold, 0.5), none);
+    lamp.spot(vec3(0.0, 0.0, 0.01), 2.2, paint(Hue.goldPale, 1.0), none);
+    const geometry = lamp.geometry();
+    const material = new Material({ color: WHITE, unlit: true, additive: true, fog: false });
+    for (const [x, y, z, r] of FAR) {
+      const position = vec3(x * (1.0 - r / 250.0), y + r * 0.25, z * (1.0 - r / 250.0));
+      this.#answers.push(world.add({ geometry, material, position, visible: false }));
+    }
+    this.#show(0.0);
+  }
+
+  /** `late`: 0 as it begins, 1 at the end; it gets there slowly. `turn` is the camera's. */
+  draw(eye: Vec3, turn: Quat, late: f64, won: bool, seconds: f64): void {
+    if (won) {
+      // One after the other, the nearest first.
+      this.#won += seconds;
+      for (let i: i64 = 0; i < this.#answers.length; i++) {
+        const t = smooth((this.#won - 2.5 - (i as f64) * 0.55) / 0.9);
+        this.#world.setVisible(this.#answers[i], t > 0.0);
+        this.#world.setRotation(this.#answers[i], turn);
+        this.#world.setScale(this.#answers[i], vec3(t, t, t));
+      }
+    }
+    // The stars are as far as can be, wherever one is.
+    this.#world.setPosition(this.#stars, eye);
+    this.#late += (late - this.#late) * easing(0.45, seconds);
+    const part = Math.round(this.#late * PARTS) / PARTS;
+    if (part !== this.#shown) {
+      this.#show(part);
+    }
+  }
+
+  #show(t: f64): void {
+    this.#shown = t;
+    const [a, b] = [EARLY, LATE];
+    const at = (from: f64, to: f64): f64 => from + (to - from) * t;
+    this.#world.sky = new Sky({
+      zenith: mixed(a.zenith, b.zenith, t),
+      horizon: mixed(a.horizon, b.horizon, t),
+      ground: mixed(a.below, b.below, t),
+      intensity: at(a.all, b.all),
+      sun: SUN,
+      glow: mixed(a.glow, b.glow, t),
+      glowIntensity: at(a.air, b.air),
+      // More a place where the haze is brightest than a disc.
+      glowSize: 0.17,
+      sunSize: 0.08,
+      sunSoftness: 1.0,
+      sunIntensity: at(1.2, 0.0),
+    });
+    this.#sunlight.intensity = at(a.day, b.day);
+    this.#moonlight.intensity = at(a.night, b.night);
+    this.#underlight.intensity = at(a.under, b.under);
+    this.#starry.set({ color: { ...WHITE, a: at(a.stars, b.stars) } });
+    const dim = at(a.far, b.far) ** 0.45;
+    // At night they turn blue, not grey.
+    this.#cloudy.set({ color: { r: dim, g: dim, b: Math.min(dim * 1.15, 1.0), a: 1.0 } });
+    this.#distant.set({ color: { r: dim * dim, g: dim * dim, b: dim, a: 1.0 } });
+  }
+}
+
+function stars(): Geometry {
+  const [clay, chance] = [new Clay(), new Chance(3)];
+  for (let i: i64 = 0; i < 900; i++) {
+    const a = chance.number(0.0, Math.PI * 2.0);
+    const up = chance.number(0.03, 1.0) ** 1.3;
+    const flat = Math.sqrt(1.0 - up * up);
+    const d = vec3(Math.sin(a) * flat, up, Math.cos(a) * flat);
+    const side = vec3(d.z, 0.0, -d.x).normalized();
+    const over = d.cross(side);
+    // Few are bright, and near the horizon the light of dusk covers them.
+    const bright = chance.number() ** 2.6;
+    const size = 0.75 + bright * 1.5;
+    const c = paint(Hue.star).mix(paint(Hue.goldPale), chance.number(0.0, 0.7));
+    const dim = c.alpha((0.15 + bright * 0.85) * clamp((up + 0.02) * 2.4, 0.0, 1.0));
+    const at = d * 700.0;
+    const [p, q] = [side * size, over * size];
+    clay.quad(at - p, at + q, at + p, at - q, dim);
+  }
+  return clay.geometry();
+}
+
+/** A sea of flat clouds far below, thin at their edges. */
+function clouds(): Geometry {
+  const [clay, chance] = [new Clay(), new Chance(12)];
+  const [warm, cool] = [paint(0xe69a9f), paint(0x6a5c96)];
+  const all: [Vec3, f64, f64][] = [];
+  for (let i: i64 = 0; i < 70; i++) {
+    const a = chance.number(0.0, Math.PI * 2.0);
+    const r = 30.0 + 260.0 * chance.number() ** 0.8;
+    const at = vec3(Math.sin(a) * r, chance.number(-46.0, -30.0), Math.cos(a) * r - 40.0);
+    all.push([at, chance.number(20.0, 52.0), chance.number(0.25, 0.7)]);
+  }
+  // From below upwards, as they lie over each other.
+  for (const [at, radius, thick] of all.toSorted((a, b) => a[0].y - b[0].y)) {
+    const near = Math.min(at.z / -260.0 + 0.45, 1.0);
+    const c = cool.mix(warm, Math.max(near, 0.0));
+    const y = at.y;
+    clay.spot(at, radius, c.alpha(thick), (_, _z) => y);
+  }
+  return clay.geometry();
+}
+
+/**
+ * Other islands, so far away that they are only shapes in the haze: the farther, the more they have its colour,
+ * and the more so the lower one looks. The side to the sun has a little of its light.
+ */
+function far(): Geometry {
+  const chance = new Chance(31);
+  const clay = new Clay();
+  const [haze, low] = [paint(0xc07486), paint(0x7a5486)];
+  const [land, rock, lit] = [paint(0x46657e), paint(0x4a3a72), paint(0xf0a08a)];
+  const sun = SUN.normalized();
+  for (let i: i64 = 0; i < FAR.length; i++) {
+    const [x, y, z, r] = FAR[i];
+    const shape = new Clay();
+    island(shape, vec3(x, y, z), { radius: r, depth: r * 1.3, seed: 200 + i, hilly: 1.6 });
+    const away = clamp((Math.hypot(x, z) - 160.0) / 260.0, 0.0, 1.0);
+    const [p, n] = [shape.positions, shape.normals];
+    for (let k: i64 = 0; k < p.length; k += 9) {
+      const at = (j: i64): Vec3 => vec3(p[k + j] as f64, p[k + j + 1] as f64, p[k + j + 2] as f64);
+      const up = vec3(n[k] as f64, n[k + 1] as f64, n[k + 2] as f64);
+      const own = (up.y > 0.3 ? land : rock).lighter(chance.number(0.97, 1.03));
+      const face = own.mix(lit, clamp(up.dot(sun), 0.0, 1.0) * 0.3);
+      const paintOf = (v: Vec3): Paint => {
+        const down = smooth((y - v.y) / (r * 1.3));
+        return face.mix(haze.mix(low, down), 0.2 + away * 0.1 + down * 0.3);
+      };
+      const [a, b, c] = [at(0), at(3), at(6)];
+      clay.shaded(a, b, c, paintOf(a), paintOf(b), paintOf(c));
+    }
+  }
+  return clay.geometry();
+}

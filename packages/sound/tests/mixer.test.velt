@@ -1,0 +1,479 @@
+// sound: the mix, computed into arrays: nothing here opens a device.
+import { Mixer, Sound, Voice } from "../src/lib";
+import { jump, left, off, peak, right, sine, steady, wave } from "./hear";
+import { describe, expect, it } from "velt/test";
+
+const HALF: f64 = 0.7071067811865476;
+/** Frames after which any change is through: two blocks of 128 and 10 ms. */
+const SETTLED: i64 = 2048;
+
+/** The last frame of the next `frames`, as `left,right`. */
+function level(mixer: Mixer, frames: i64 = SETTLED): string {
+  const m = mixer.mix(frames);
+  return `${(m[m.length - 2] as f64).toFixed(3)},${(m[m.length - 1] as f64).toFixed(3)}`;
+}
+
+describe("a sound", () => {
+  it("is mixed as it is, from the first frame to its last", () => {
+    const mixer = new Mixer();
+    const voice = mixer.play(sine(440.0, 0.1));
+    expect(voice.playing).toBe(true);
+    const out = mixer.mix(6000);
+    expect(out.length).toBe(12000);
+    const want = (i: i64) => i < 4800 ? wave(440.0, i as f64 / 48000.0) as f64 * HALF : 0.0;
+    expect(off(left(out), want) < 1e-6).toBe(true);
+    expect(off(right(out), want) < 1e-6).toBe(true);
+    expect(voice.playing).toBe(false);
+    expect(voice.time).toBe(-1.0);
+    expect(mixer.playing).toBe(0);
+    expect(mixer.time).toBe(0.125);
+  });
+
+  it("gives the same mix in pieces of any size", () => {
+    const run = (pieces: i64[]) => {
+      const mixer = new Mixer();
+      mixer.play(sine(440.0, 0.1), { pitch: 1.3, loop: true, fade: 0.05 });
+      return pieces.flatMap((n) => mixer.mix(n));
+    };
+    const whole = run([4000]);
+    expect(run([1, 127, 128, 129, 1000, 2615])).toEqual(whole);
+    expect(peak(whole) > 0.3).toBe(true);
+  });
+
+  it("with two channels stays as it is in the middle, and goes to one side as a whole", () => {
+    const samples: f32[] = [];
+    for (let i = 0; i < 9600; i++) {
+      samples.push(i % 2 === 0 ? 0.5 : 0.25);
+    }
+    const two = new Sound(samples, { channels: 2 });
+    const heard = (pan: f64) => {
+      const mixer = new Mixer();
+      mixer.play(two, { pan });
+      return level(mixer);
+    };
+    expect(heard(0.0)).toBe("0.500,0.250");
+    expect(heard(-1.0)).toBe("0.750,0.000");
+    expect(heard(1.0)).toBe("0.000,0.750");
+    const mixer = new Mixer();
+    mixer.play(sine(1.0, 1.0), { pan: 1.0 });
+    expect(peak(left(mixer.mix(20000))) < 1e-6).toBe(true);
+  });
+
+  it("begins at its time to the sample, and in its middle", () => {
+    const mixer = new Mixer();
+    const late = mixer.play(steady(0.01), { at: 0.0205 });
+    expect(late.playing).toBe(true);
+    const out = left(mixer.mix(4800));
+    expect(out.indexOf(1.0)).toBe(984);
+    expect(out.lastIndexOf(1.0)).toBe(984 + 479);
+    const middle = mixer.play(sine(440.0, 1.0), { from: 0.5 });
+    mixer.mix(0);
+    expect(middle.time).toBe(0.5);
+    const then = left(mixer.mix(4800));
+    // What is played waits for the block after next, and comes up from silence in a moment.
+    const start = 256 - 4800 % 128;
+    const want = (i: i64) => wave(440.0, 0.5 + ((i - start) as f64) / 48000.0) as f64 * HALF;
+    expect(off(then, want, start + 256) < 1e-6).toBe(true);
+    expect(jump(then) < 0.05).toBe(true);
+  });
+
+  it("outlives its owner while it plays", () => {
+    const mixer = new Mixer();
+    const play = () => {
+      mixer.play(steady(0.1));
+    };
+    play();
+    // Others take the memory it would have left.
+    for (let i = 0; i < 20; i++) {
+      new Sound(new Array<f32>(9600).fill(0.0));
+    }
+    expect(off(mixer.mix(4800), () => 1.0) < 1e-6).toBe(true);
+  });
+
+  it("with samples that are no numbers has silence there", () => {
+    const mixer = new Mixer();
+    mixer.play(new Sound([NaN as f32, Infinity as f32, 0.5, 0.5], { channels: 2 }));
+    expect(mixer.mix(3)).toEqual([0.0, 0.0, 0.5, 0.5, 0.0, 0.0]);
+    expect(() => {
+      new Sound([]);
+    }).toThrow("too few");
+  });
+});
+
+describe("pitch", () => {
+  it("and the sound's own rate change how fast it goes", () => {
+    for (const [rate, pitch] of [
+      [48000.0, 2.0],
+      [24000.0, 1.0],
+      [44100.0, 0.73],
+    ]) {
+      const mixer = new Mixer();
+      mixer.play(sine(300.0, 1.0, rate), { pitch });
+      const out = left(mixer.mix(12000));
+      const want = (i: i64) => wave(300.0 * pitch, i as f64 / 48000.0) as f64 * HALF;
+      expect(off(out, want, 2) < 2e-4).toBe(true);
+    }
+  });
+
+  it("changes in the middle without a click", () => {
+    const mixer = new Mixer();
+    const voice = mixer.play(sine(300.0, 2.0));
+    const out = mixer.mix(3000);
+    voice.pitch = 1.5;
+    out.push(...mixer.mix(3000));
+    voice.pitch = 0.5;
+    out.push(...mixer.mix(3000));
+    // The largest step of a sine at 450 a second.
+    expect(jump(out) < 2.0 * Math.PI * 450.0 / 48000.0 * 0.5 * HALF * 1.01).toBe(true);
+    expect(Math.abs(voice.time - (3000.0 + 4500.0 + 1500.0) / 48000.0) < 0.01).toBe(true);
+  });
+});
+
+describe("a loop", () => {
+  it("has no seam, at any pitch", () => {
+    // 50 waves in 0.1 s: round and round they are one long sine.
+    for (const pitch of [1.0, 1.37, 3.0]) {
+      const mixer = new Mixer();
+      const voice = mixer.play(sine(500.0, 0.1), { pitch, loop: true });
+      const out = left(mixer.mix(48000));
+      const want = (i: i64) => wave(500.0 * pitch, i as f64 / 48000.0) as f64 * HALF;
+      expect(off(out, want, 2) < 5e-4).toBe(true);
+      expect(voice.playing).toBe(true);
+      expect(voice.time < 0.1).toBe(true);
+    }
+  });
+
+  it("may be a part, which comes after what is before it", () => {
+    const steps = Sound.make(0.3, (t) => t < 0.1 ? 0.1 : t < 0.2 ? 0.2 : 0.3);
+    const mixer = new Mixer();
+    mixer.play(steps, { loop: { from: 0.1, to: 0.2 } });
+    const out = left(mixer.mix(24000));
+    expect(off(out.slice(0, 4790), () => 0.1 * HALF) < 1e-6).toBe(true);
+    expect(off(out.slice(4810), () => 0.2 * HALF) < 1e-6).toBe(true);
+    for (const loop of [
+      { from: 0.2, to: 0.1 },
+      { from: 0.0, to: 0.4 },
+      { from: -1.0, to: 0.1 },
+    ]) {
+      expect(() => {
+        mixer.play(steps, { loop });
+      }).toThrow("loop");
+    }
+  });
+
+  it("may be shorter than a block", () => {
+    const mixer = new Mixer();
+    mixer.play(sine(4800.0, 10.0 / 48000.0), { loop: true, pitch: 0.5 });
+    const out = left(mixer.mix(4800));
+    expect(off(out, (i) => wave(2400.0, i as f64 / 48000.0) as f64 * HALF, 2) < 0.02).toBe(true);
+  });
+});
+
+describe("no click", () => {
+  it("comes from a change of volume, a side, a pause, an end", () => {
+    const mixer = new Mixer();
+    // At one side both its channels add up to 1.
+    const voice = mixer.play(steady(10.0), { volume: 0.5 });
+    mixer.mix(1000);
+    const acts: (() => void)[] = [
+      () => {
+        voice.volume = 0.05;
+      },
+      () => {
+        voice.volume = 0.5;
+      },
+      () => {
+        voice.pan = -1.0;
+      },
+      () => {
+        voice.pan = 1.0;
+      },
+      () => voice.pause(),
+      () => voice.resume(),
+      () => {
+        mixer.all.volume = 0.0;
+      },
+      () => {
+        mixer.all.volume = 1.0;
+      },
+      () => voice.stop(),
+    ];
+    for (const act of acts) {
+      act();
+      const out = mixer.mix(SETTLED);
+      // All the way takes more steps than a block has.
+      expect(jump(out) > 0.0 && jump(out) < 0.005).toBe(true);
+    }
+    expect(voice.playing).toBe(false);
+  });
+
+  it("a fade goes in a straight line, for as long as it was told", () => {
+    const mixer = new Mixer();
+    const voice = mixer.play(steady(10.0), { fade: 0.5 });
+    const at = (out: f32[], seconds: f64) => out[Math.round(seconds * 48000.0) as i64] as f64;
+    const rise = left(mixer.mix(48000));
+    expect(rise[0] < 0.001).toBe(true);
+    expect(Math.abs(at(rise, 0.25) - 0.5) < 0.01).toBe(true);
+    expect(at(rise, 0.6)).toBe(1.0);
+    voice.fadeTo(0.2, 0.8);
+    const fall = left(mixer.mix(48000));
+    expect(Math.abs(at(fall, 0.4) - 0.6) < 0.01).toBe(true);
+    expect(Math.abs(at(fall, 0.9) - 0.2) < 1e-6).toBe(true);
+    voice.stop(0.4);
+    const end = left(mixer.mix(24000));
+    expect(Math.abs(at(end, 0.2) - 0.1) < 0.005).toBe(true);
+    expect(at(end, 0.45)).toBe(0.0);
+    expect(voice.playing).toBe(false);
+  });
+});
+
+describe("pausing", () => {
+  it("in the middle of coming up goes on from there", () => {
+    const mixer = new Mixer();
+    const voice = mixer.play(steady(10.0), { fade: 2.0 });
+    mixer.mix(48000);
+    voice.pause();
+    expect(level(mixer)).toBe("0.000,0.000");
+    voice.resume();
+    const out = left(mixer.mix(60000));
+    expect(Math.abs(out[1500] as f64 - 0.52) < 0.02).toBe(true);
+    expect(Math.abs(out[24000] as f64 - 0.75) < 0.02 && out[55000] === 1.0).toBe(true);
+    expect(jump(out) < 0.005).toBe(true);
+  });
+
+  it("stands still, and goes on where it was", () => {
+    const mixer = new Mixer();
+    const voice = mixer.play(sine(300.0, 1.0));
+    mixer.mix(4800);
+    voice.pause();
+    mixer.mix(SETTLED);
+    const at = voice.time;
+    expect(peak(mixer.mix(48000))).toBe(0.0);
+    expect(voice.time).toBe(at);
+    expect(voice.playing).toBe(true);
+    voice.resume();
+    mixer.mix(4800);
+    expect(voice.time > at + 0.09 && voice.time < at + 0.1).toBe(true);
+    const still = mixer.play(steady(1.0), { paused: true });
+    voice.stop();
+    mixer.mix(SETTLED);
+    expect(peak(mixer.mix(4800))).toBe(0.0);
+    still.resume();
+    expect(level(mixer)).toBe("1.000,1.000");
+    // One that waits for its time and one that is paused end at once.
+    const late = mixer.play(steady(1.0), { at: 100.0 });
+    still.pause();
+    mixer.mix(SETTLED);
+    late.stop();
+    still.stop(10.0);
+    mixer.mix(SETTLED);
+    expect(mixer.playing).toBe(0);
+  });
+});
+
+describe("groups", () => {
+  it("have a volume and a pause of their own, and all have one", () => {
+    const mixer = new Mixer();
+    const [music, effects] = [mixer.group("music"), mixer.group("effects")];
+    expect(mixer.group("music")).toBe(music);
+    const song = mixer.play(steady(9.0), { group: music, volume: 0.5, pan: -1.0 });
+    const loud = mixer.play(steady(9.0), { group: effects, volume: 0.25, pan: 1.0 });
+    // Each sound is on one side, with both its channels.
+    expect(level(mixer)).toBe("1.000,0.500");
+    song.volume = 0.25;
+    expect(level(mixer)).toBe("0.500,0.500");
+    music.volume = 0.5;
+    expect(level(mixer)).toBe("0.250,0.500");
+    mixer.all.volume = 0.5;
+    expect(level(mixer)).toBe("0.125,0.250");
+    effects.paused = true;
+    expect(level(mixer)).toBe("0.125,0.000");
+    const [a, b] = [song.time, loud.time];
+    mixer.mix(4800);
+    expect(song.time > a && loud.time === b).toBe(true);
+    // One that begins in a group that is still waits, and begins at its beginning.
+    const waits = mixer.play(steady(9.0), { group: effects, pan: 1.0 });
+    mixer.mix(4800);
+    expect(waits.time).toBe(0.0);
+    loud.stop();
+    mixer.all.paused = true;
+    effects.paused = false;
+    expect(level(mixer)).toBe("0.000,0.000");
+    mixer.all.paused = false;
+    mixer.all.volume = 0.25;
+    expect(level(mixer)).toBe("0.063,0.500");
+    expect(() => {
+      for (let i = 0; i < 20; i++) {
+        mixer.group(`group ${i}`);
+      }
+    }).toThrow("15");
+  });
+});
+
+describe("places", () => {
+  const at = (x: f64, y: f64, z: f64) => ({ x, y, z });
+  const one = Sound.make(9.0, () => 0.5);
+
+  it("say how loud a sound is and from which side", () => {
+    const heard = (x: f64, y: f64, z: f64) => {
+      const mixer = new Mixer();
+      mixer.play(one, { place: at(x, y, z), near: 2.0, far: 1000.0 });
+      const m = mixer.mix(SETTLED);
+      return [m[m.length - 2] as f64, m[m.length - 1] as f64];
+    };
+    const [l, r] = heard(0.0, 0.0, -2.0);
+    expect(Math.abs(l - r) < 1e-6 && Math.abs(l - 0.5 * HALF) < 1e-4).toBe(true);
+    const [l4] = heard(0.0, 0.0, -4.0);
+    expect(Math.abs(l4 / l - 0.5) < 1e-4).toBe(true);
+    const [hl, hr] = heard(0.0, 0.0, 0.0);
+    expect(Math.abs(hl - l) < 1e-4 && Math.abs(hr - r) < 1e-4).toBe(true);
+    const [al, ar] = heard(-3.0, 0.0, 0.0);
+    const [bl, br] = heard(3.0, 0.0, 0.0);
+    expect(al > ar * 4.0 && ar > 0.0).toBe(true);
+    expect(Math.abs(al - br) < 1e-6 && Math.abs(ar - bl) < 1e-6).toBe(true);
+    // As far away behind: a little less.
+    const [back] = heard(0.0, 0.0, 4.0);
+    expect(back < l4 * 0.9 && back > l4 * 0.6).toBe(true);
+  });
+
+  it("take both channels of a sound as one, as loud as either", () => {
+    const heard = (sound: Sound) => {
+      const mixer = new Mixer();
+      mixer.play(sound, { place: at(0.0, 0.0, -1.0) });
+      return level(mixer);
+    };
+    expect(heard(steady(1.0))).toBe(heard(Sound.make(1.0, () => 1.0)));
+  });
+
+  it("are the listener's to walk and turn among", () => {
+    const mixer = new Mixer();
+    mixer.play(one, { place: at(10.0, 0.0, 0.0), near: 5.0 });
+    const sides = () => {
+      const m = mixer.mix(9600);
+      return [m[m.length - 2] as f64, m[m.length - 1] as f64];
+    };
+    const [l, r] = sides();
+    expect(r > l * 4.0).toBe(true);
+    // Looks at it, then away along +z: it is on the left.
+    mixer.listen(at(0.0, 0.0, 0.0), at(5.0, 0.0, 0.0));
+    const [fl, fr] = sides();
+    expect(Math.abs(fl - fr) < 1e-3).toBe(true);
+    mixer.listen(at(0.0, 0.0, 0.0), at(0.0, 0.0, 1.0));
+    const [tl, tr] = sides();
+    expect(tl > tr * 4.0).toBe(true);
+    mixer.listen(at(20.0, 0.0, 0.0), at(0.0, 0.0, -1.0));
+    const [wl, wr] = sides();
+    expect(wl > wr * 4.0).toBe(true);
+    expect(() => {
+      mixer.listen(at(0.0, 0.0, 0.0), at(0.0, 2.0, 0.0));
+    }).toThrow("directions");
+  });
+
+  it("too far away are silent, but their time goes on", () => {
+    const mixer = new Mixer();
+    const voice = mixer.play(sine(300.0, 0.5), {
+      place: at(60.0, 0.0, 0.0),
+      far: 50.0,
+      loop: true,
+    });
+    expect(peak(mixer.mix(60000))).toBe(0.0);
+    expect(Math.abs(voice.time - 0.25) < 0.006).toBe(true);
+    voice.moveTo(1.0, 0.0, 0.0);
+    const out = mixer.mix(9600);
+    expect(peak(out) > 0.4).toBe(true);
+    expect(jump(out) < 0.03).toBe(true);
+    const short = mixer.play(sine(300.0, 0.1), { place: at(60.0, 0.0, 0.0), far: 50.0 });
+    mixer.mix(6000);
+    expect(short.playing).toBe(false);
+  });
+});
+
+describe("a loud mix", () => {
+  it("of samples beyond all measure is still a sound", () => {
+    const mixer = new Mixer();
+    const [up, down] = [3e38 as f32, -3e38 as f32];
+    for (const s of [
+      [up, up, up, down],
+      [down, up, down, down],
+    ] as f32[][]) {
+      mixer.play(new Sound([...s, ...s, ...s]), { volume: 1000.0, pitch: 0.01 });
+    }
+    const out = mixer.mix(4800);
+    expect(out.every((s) => Math.abs(s as f64) <= 1.0)).toBe(true);
+    mixer.play(steady(9.0));
+    mixer.mix(96000);
+    expect(level(mixer)).toBe("1.000,1.000");
+  });
+
+  it("is turned down in time, never cut off, and comes back", () => {
+    const mixer = new Mixer();
+    const quiet = mixer.play(sine(200.0, 9.0), { loop: true });
+    const before = mixer.mix(4800);
+    expect(peak(before) < 0.36).toBe(true);
+    const loud = sine(120.0, 0.5);
+    for (let i = 0; i < 40; i++) {
+      mixer.play(loud);
+    }
+    const out = mixer.mix(24000);
+    expect(peak(out) > 0.9 && peak(out) <= 1.0).toBe(true);
+    // Cut off, the wave would stand still at its top.
+    let flat = 0;
+    for (let i: i64 = 2; i < out.length; i++) {
+      flat += Math.abs(out[i] as f64) > 0.5 && out[i] === out[i - 2] ? 1 : 0;
+    }
+    expect(flat < 20).toBe(true);
+    mixer.mix(96000);
+    quiet.stop();
+    mixer.mix(SETTLED);
+    mixer.play(steady(1.0), { volume: 0.9 });
+    expect(level(mixer)).toBe("0.900,0.900");
+  });
+});
+
+describe("many voices", () => {
+  it("play at once, up to the number asked for, and make room again", () => {
+    const mixer = new Mixer({ voices: 100 });
+    const tick = steady(0.01);
+    for (let round = 0; round < 3; round++) {
+      const voices: Voice[] = [];
+      for (let i = 0; i < 101; i++) {
+        voices.push(mixer.play(tick, { volume: 0.005 }));
+      }
+      expect(voices.filter((v) => v.playing).length).toBe(100);
+      expect(voices[100].playing).toBe(false);
+      // One too many does nothing, whatever it is told.
+      voices[100].volume = 3.0;
+      voices[100].stop();
+      const out = mixer.mix(400);
+      expect(Math.abs(out[790] as f64 - 0.5) < 1e-4).toBe(true);
+      mixer.mix(SETTLED);
+      expect(mixer.playing).toBe(0);
+    }
+  });
+
+  it("an old voice has no say in the one that took its place", () => {
+    const mixer = new Mixer({ voices: 1 });
+    const old = mixer.play(steady(0.01));
+    mixer.mix(SETTLED);
+    const now = mixer.play(steady(1.0));
+    old.stop();
+    old.volume = 0.0;
+    expect(level(mixer)).toBe("1.000,1.000");
+    expect(`${old.playing} ${now.playing}`).toBe("false true");
+  });
+
+  it("do nothing once the mixer is closed", () => {
+    const mixer = new Mixer();
+    const voice = mixer.play(steady(1.0));
+    const music = mixer.group("music");
+    mixer.close();
+    voice.stop();
+    voice.pitch = 2.0;
+    music.volume = 0.5;
+    mixer.all.paused = true;
+    expect(`${voice.playing} ${voice.time}`).toBe("false -1");
+    expect(() => {
+      mixer.mix(1);
+    }).toThrow();
+  });
+});

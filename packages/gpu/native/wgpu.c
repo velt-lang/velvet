@@ -759,7 +759,7 @@ static vgpu_pipeline *render_pipeline(vgpu_shader *s, const char *vertex, const 
                                                              : WGPUCullMode_None},
       .depthStencil = p->depth_format ? &ds : NULL,
       .multisample = {.count = (uint32_t)p->samples, .mask = 0xffffffff},
-      .fragment = count ? &fs : NULL};
+      .fragment = count || fragment[0] ? &fs : NULL};
   catcher c;
   catch_errors(&c);
   WGPURenderPipeline r = w.DeviceCreateRenderPipeline(s->device, &d);

@@ -1,0 +1,436 @@
+// platform: what a game takes from the OS: the locked pointer, keys and buttons that are always let go,
+// gamepads. The windows are ghosts and the pads made up: no real pointer is hidden or moved.
+import { App, Event, Gamepad, Key, PadAxis, PadButton, Window, WindowOptions } from "../src/lib";
+import { describe, expect, it } from "velt/test";
+
+function show(e: Event): string {
+  switch (e.kind) {
+    case "key":
+      return `${e.pressed ? "+" : "-"}${e.key}`;
+    case "mouseButton":
+      return `${e.pressed ? "+" : "-"}mouse${e.button}`;
+    case "mouseMove":
+      return `at ${e.x},${e.y}`;
+    case "mouseDelta":
+      return `by ${e.dx},${e.dy} raw ${e.rawX},${e.rawY}`;
+    case "focus":
+      return `focus ${e.focused}`;
+    case "pointerLock":
+      return `lock ${e.locked}`;
+    case "gamepad":
+      return `pad ${e.pad} ${e.connected}`;
+    case "gamepadButton":
+      return `pad ${e.pad} ${e.pressed ? "+" : "-"}${e.button} ${e.value.toFixed(2)}`;
+    case "gamepadAxis":
+      return `pad ${e.pad} axis ${e.axis} ${e.value.toFixed(2)}`;
+    default:
+      return e.kind;
+  }
+}
+
+/** What `win` has been given so far and nobody read, once the turn that hands it over is done. */
+async function waiting(win: Window): Promise<string> {
+  await sleep(1);
+  const seen: string[] = [];
+  for (;;) {
+    const e = win.poll();
+    if (e === null) {
+      return seen.join("; ");
+    }
+    if (e.kind !== "resize" && e.kind !== "text" && e.kind !== "move") {
+      seen.push(show(e));
+    }
+  }
+}
+
+const small: WindowOptions = { width: 200.0, height: 100.0 };
+/** The OS's codes of W, Shift (left, right) and Command, and `mods` as they are while down. */
+const [W, SHIFT, SHIFT2, COMMAND]: [i32, i32, i32, i32] = [13, 56, 60, 55];
+
+/** `body` with two ghosts, the first with the keyboard, and all they were told so far read. */
+async function two(body: (a: Window, b: Window, app: App) => Promise<void>): Promise<void> {
+  await App.run(async (app) => {
+    app.ghostsForTest();
+    const b = app.openWindow(small);
+    const a = app.openWindow(small);
+    await waiting(b);
+    expect(await waiting(a)).toBe("focus true");
+    await body(a, b, app);
+  });
+}
+
+describe("the pointer lock", () => {
+  it("gives how far the mouse went, all of it, instead of where", async () => {
+    await two(async (a) => {
+      a.sendMouseMoveForTest(20.0, 30.0);
+      expect(await waiting(a)).toBe("at 20,30");
+      expect(a.lockPointer(true)).toBe(true);
+      expect(a.pointerLocked).toBe(false);
+      // The first holds the way that the lock itself took the pointer.
+      a.sendMouseDeltaForTest(500.0, 500.0);
+      a.sendMouseDeltaForTest(3.0, -2.0, 2.0, -1.0);
+      a.sendMouseDeltaForTest(4000.0, 1.0, 2000.0, 0.0);
+      expect(await waiting(a)).toBe("lock true; by 4003,-1 raw 2002,-1");
+      expect(a.pointerLocked).toBe(true);
+      // Hidden, parted from the mouse, and in the middle of the content: a click stays in the window.
+      const at = a.stateForTest().split(" at ")[1].split(";")[0].split(",");
+      const [right, down] = [Number(at[0]) - a.x, Number(at[1]) - a.y];
+      expect(right === 100.0 && down > 50.0 && down < 100.0).toBe(true);
+      expect(a.stateForTest()).toContain("pointer hidden, parted, at ");
+      expect(a.stateForTest()).not.toContain(" at 7,9");
+      // No measure of the device's own: the OS's stands in.
+      a.sendMouseDeltaForTest(5.0, 0.0);
+      expect(a.lockPointer(true)).toBe(true);
+      expect(a.lockPointer(false)).toBe(false);
+      a.sendMouseMoveForTest(21.0, 30.0);
+      expect(await waiting(a)).toBe("by 5,0 raw 5,0; lock false; at 21,30");
+      // As it was, and where it was.
+      expect(a.stateForTest()).toContain("pointer shown, with the mouse, at 7,9;");
+    });
+  });
+
+  it("ends when the keyboard goes elsewhere, and only the program takes it again", async () => {
+    await two(async (a, b) => {
+      expect(b.lockPointer(true)).toBe(false);
+      a.lockPointer(true);
+      await waiting(a);
+      b.focus();
+      expect(await waiting(a)).toBe("lock false; focus false");
+      expect(a.stateForTest()).toContain("pointer shown, with the mouse, at 7,9;");
+      expect(a.lockPointer(true)).toBe(false);
+      a.focus();
+      expect(await waiting(a)).toBe("focus true");
+      expect(await waiting(b)).toBe("focus true; focus false");
+      expect(a.pointerLocked).toBe(false);
+      expect(a.lockPointer(true)).toBe(true);
+      // Closed while it has it: the next window can have it.
+      a.close();
+      expect(b.stateForTest()).toContain("pointer shown, with the mouse, at 7,9;");
+      b.focus();
+      expect(b.lockPointer(true)).toBe(true);
+      expect(await waiting(b)).toBe("focus true; lock true");
+    });
+  });
+});
+
+describe("a menu, a sheet and another space", () => {
+  it("take the keyboard and give it back, though the OS says nothing of it", async () => {
+    await two(async (a, b) => {
+      for (const by of ["menu", "sheet", "space"] as ("menu" | "sheet" | "space")[]) {
+        a.lockPointer(true);
+        a.sendKeyForTest(W, "w", true);
+        a.sendMouseForTest(0, true, 5.0, 5.0);
+        await waiting(a);
+        a.interruptForTest(by, true);
+        expect(await waiting(a)).toBe(`lock false; -${Key.W}; -mouse0; focus false`);
+        expect(a.stateForTest()).toContain("pointer shown, with the mouse, at 7,9;");
+        expect(a.lockPointer(true)).toBe(false);
+        a.interruptForTest(by, false);
+        expect(await waiting(a)).toBe("focus true");
+      }
+      // Two at once, and the keyboard goes elsewhere meanwhile.
+      a.interruptForTest("menu", true);
+      a.interruptForTest("sheet", true);
+      a.interruptForTest("menu", false);
+      expect(await waiting(a)).toBe("focus false");
+      b.focus();
+      a.interruptForTest("sheet", false);
+      expect(await waiting(a)).toBe("");
+      expect(await waiting(b)).toBe("focus true");
+      a.interruptForTest("menu", true);
+    });
+    // Nor does a menu that was open at the app's end keep the next one's windows from it (`two` sees).
+    await two(async (a) => {
+      expect(a.focused).toBe(true);
+    });
+  });
+});
+
+describe("the user of the Mac", () => {
+  it(
+    "goes to another app and back, and the ghosts' keyboard stays where the test put it",
+    async () => {
+      await two(async (a, b) => {
+        a.sendKeyForTest(W, "w", true);
+        a.interruptForTest("app", true);
+        b.interruptForTest("app", false);
+        expect(await waiting(a)).toBe(`+${Key.W}`);
+        expect(await waiting(b)).toBe("");
+        expect(`${a.focused} ${b.focused}`).toBe("true false");
+      });
+    },
+  );
+});
+
+describe("what is held", () => {
+  it("is let go before the window loses the keyboard, once", async () => {
+    await two(async (a, b, app) => {
+      a.sendKeyForTest(W, "w", true);
+      a.sendMouseForTest(1, true, 5.0, 5.0);
+      expect(await waiting(a)).toBe(`+${Key.W}; +mouse1`);
+      expect(a.held(Key.W)).toBe(true);
+      expect(a.held(Key.S)).toBe(false);
+      b.focus();
+      expect(await waiting(a)).toBe(`-${Key.W}; -mouse1; focus false`);
+      expect(a.held(Key.W)).toBe(false);
+      // The real releases, should they come after all.
+      a.sendKeyForTest(W, "w", false);
+      a.sendMouseForTest(1, false, 5.0, 5.0);
+      expect(await waiting(a)).toBe("");
+      // Nor are they events that the program missed.
+      expect(app.dropped).toBe(0);
+    });
+  });
+
+  it("hears of a key let go while Command is down", async () => {
+    await two(async (a) => {
+      a.sendModifierForTest(COMMAND, 8);
+      a.sendKeyForTest(W, "w", true, 8);
+      a.sendKeyForTest(W, "w", false, 8);
+      a.sendModifierForTest(COMMAND, 0);
+      expect(await waiting(a)).toBe(`+${Key.LeftSuper}; +${Key.W}; -${Key.W}; -${Key.LeftSuper}`);
+    });
+  });
+
+  it("knows a modifier that went down elsewhere", async () => {
+    await two(async (a, b) => {
+      b.focus();
+      b.sendModifierForTest(SHIFT, 1);
+      a.focus();
+      await waiting(a);
+      a.sendModifierForTest(SHIFT2, 1);
+      a.sendModifierForTest(SHIFT, 1);
+      a.sendModifierForTest(SHIFT2, 0);
+      expect(await waiting(a)).toBe(`+${Key.RightShift}; -${Key.RightShift}`);
+    });
+  });
+
+  it("are the keys of the number pad too, each its own; what is no key isn't held", async () => {
+    await two(async (a) => {
+      // 0 to 9, then the decimal point, /, *, - and +.
+      const codes: i32[] = [82, 83, 84, 85, 86, 87, 88, 89, 91, 92, 65, 75, 67, 78, 69];
+      for (let i: i64 = 0; i < codes.length; i++) {
+        a.sendKeyForTest(codes[i], "", true);
+        expect(await waiting(a)).toBe(`+${Key.Pad0 + (i as i32)}`);
+        expect(a.held(Key.Pad0 + (i as i32))).toBe(true);
+      }
+      expect(`${a.held(-1)} ${a.held(360)} ${a.held(100000)}`).toBe("false false false");
+    });
+  });
+
+  it("is a mouse's other button too, as far as there can be any", async () => {
+    await two(async (a) => {
+      a.sendMouseForTest(2, true, 5.0, 5.0);
+      a.sendMouseForTest(2, false, 5.0, 5.0);
+      a.sendMouseForTest(31, true, 5.0, 5.0);
+      a.sendMouseForTest(32, true, 5.0, 5.0);
+      a.sendMouseForTest(200, true, 5.0, 5.0);
+      expect(await waiting(a)).toBe("+mouse2; -mouse2; +mouse31");
+    });
+  });
+
+  it("tells the two keys of a modifier apart", async () => {
+    await two(async (a) => {
+      a.sendModifierForTest(SHIFT, 1);
+      a.sendModifierForTest(SHIFT2, 1);
+      a.sendModifierForTest(SHIFT, 1);
+      expect(await waiting(a)).toBe(`+${Key.LeftShift}; +${Key.RightShift}; -${Key.LeftShift}`);
+      expect(`${a.held(Key.LeftShift)} ${a.held(Key.RightShift)}`).toBe("false true");
+      a.sendModifierForTest(SHIFT2, 0);
+      expect(await waiting(a)).toBe(`-${Key.RightShift}`);
+    });
+  });
+
+  it("a movement without a button lets go one whose release went elsewhere", async () => {
+    await two(async (a) => {
+      a.sendMouseForTest(0, true, 5.0, 5.0);
+      a.sendMouseMoveForTest(6.0, 5.0);
+      expect(await waiting(a)).toBe("+mouse0; -mouse0; at 6,5");
+    });
+  });
+});
+
+describe("a program that reads too slowly", () => {
+  it("gets all of the mouse's way, and the end of whatever began", async () => {
+    await two(async (a, b, app) => {
+      a.lockPointer(true);
+      a.sendMouseDeltaForTest(9.0, 9.0);
+      a.sendKeyForTest(W, "w", true);
+      for (let i = 0; i < 1100; i++) {
+        a.sendMouseDeltaForTest(1.0, 2.0, 3.0, 4.0);
+        // A turn of the loop: the queue is emptied into the window's.
+        await sleep(0);
+      }
+      a.sendKeyForTest(W, "w", false);
+      b.focus();
+      const all = await waiting(a);
+      expect(all).toContain(
+        `lock true; +${Key.W}; by 1100,2200 raw 3300,4400; -${Key.W}; lock false`,
+      );
+      expect(all.endsWith("lock false; focus false")).toBe(true);
+      expect(app.dropped).toBe(0);
+    });
+  });
+
+  it("whose queue is full still hears of every end", async () => {
+    // More than the window's queue holds, and than the OS's side does in one turn.
+    for (const many of [1500, 5000]) {
+      await two(async (a, b, app) => {
+        const pad = app.connectGamepadForTest();
+        a.lockPointer(true);
+        a.sendKeyForTest(W, "w", true);
+        a.sendMouseForTest(0, true, 5.0, 5.0);
+        pad.sendForTest("button", PadButton.South, 1.0);
+        pad.sendForTest("axis", PadAxis.LeftX, 1.0);
+        await sleep(1);
+        for (let i = 0; i < many; i++) {
+          a.sendKeyForTest(1, "s", i % 2 === 0);
+        }
+        a.sendMouseDeltaForTest(1.0, 0.0);
+        a.sendMouseDeltaForTest(7.0, 0.0);
+        a.setSize(210.0, 110.0);
+        // Begun too late to be told: then its end isn't either.
+        a.sendKeyForTest(2, "d", true);
+        b.focus();
+        const all = await waiting(a);
+        // (The axis is told of once, as it is in the end.)
+        expect(all).toContain(`+${Key.W}; +mouse0; pad 0 +0 1.00; +${Key.S}`);
+        const end = all.slice(all.lastIndexOf(`${Key.S}`));
+        expect(end).toContain(`-${Key.W}`);
+        expect(end).toContain("-mouse0");
+        expect(end).toContain("pad 0 -0 0.00; pad 0 axis 0 0.00");
+        expect(end.endsWith("focus false")).toBe(true);
+        expect(all).toContain("lock false");
+        expect(all.split(`${Key.D}`).length).toBe(1);
+        expect(`${a.held(Key.W)} ${a.held(Key.S)} ${a.pointerLocked} ${a.focused}`).toBe(
+          "false false false false",
+        );
+        expect(`${a.width} ${app.dropped > 0}`).toBe("210 true");
+        // Read empty it is as good as new.
+        a.focus();
+        a.sendKeyForTest(W, "w", true);
+        expect(await waiting(a)).toBe(`focus true; pad 0 +0 1.00; pad 0 axis 0 1.00; +${Key.W}`);
+      });
+    }
+  });
+});
+
+describe("gamepads", () => {
+  it("are told to each window, and to one that opens later", async () => {
+    await two(async (a, b, app) => {
+      const pad = app.connectGamepadForTest();
+      const other = app.connectGamepadForTest();
+      app.useGamepads();
+      expect(`${pad.index} ${pad.connected} ${other.index} ${app.gamepad(2).connected}`).toBe(
+        "0 true 1 false",
+      );
+      pad.disconnectForTest();
+      expect(await waiting(a)).toBe("pad 0 true; pad 1 true; pad 0 false");
+      expect(await waiting(b)).toBe("pad 0 true; pad 1 true; pad 0 false");
+      expect(await waiting(app.openWindow({ ...small, focused: false }))).toBe("pad 1 true");
+      // The lowest place that is free.
+      expect(app.connectGamepadForTest().index).toBe(0);
+      expect(() => {
+        app.gamepad(8);
+      }).toThrow("8");
+    });
+    await two(async (a, b, app) => {
+      expect(app.gamepad(0).connected || app.gamepad(1).connected).toBe(false);
+    });
+  });
+
+  it("real ones may be there or not: listening to them starts and ends", async () => {
+    for (let i = 0; i < 2; i++) {
+      await two(async (a, b, app) => {
+        app.useGamepads();
+        app.useGamepads();
+        await waiting(a);
+        const pad = app.gamepad(0);
+        expect(pad.connected || pad.name === "").toBe(true);
+      });
+    }
+  });
+
+  it("have every part where the standard has it", async () => {
+    await two(async (a, b, app) => {
+      const pad = app.connectGamepadForTest();
+      await waiting(a);
+      for (let i: i32 = 0; i < PadButton.Home; i++) {
+        pad.sendForTest("button", i, 1.0);
+        expect(await waiting(a)).toBe(`pad 0 +${i} 1.00`);
+        expect(`${pad.pressed(i)} ${pad.value(i)}`).toBe("true 1");
+        pad.sendForTest("button", i, 0.0);
+        expect(await waiting(a)).toBe(`pad 0 -${i} 0.00`);
+      }
+      for (const axis of [PadAxis.LeftX, PadAxis.LeftY, PadAxis.RightX, PadAxis.RightY]) {
+        pad.sendForTest("axis", axis, -0.5);
+        expect(await waiting(a)).toBe(`pad 0 axis ${axis} -0.50`);
+        expect(pad.axis(axis)).toBe(-0.5);
+        pad.sendForTest("axis", axis, 0.0);
+        await waiting(a);
+      }
+      expect(() => {
+        pad.pressed(17);
+      }).toThrow("17");
+    });
+  });
+
+  it(
+    "the newest place of a stick counts, a tremble doesn't; keys and buttons keep their order",
+    async () => {
+      await two(async (a, b, app) => {
+        const pad = app.connectGamepadForTest();
+        await waiting(a);
+        for (let i = 1; i <= 10; i++) {
+          pad.sendForTest("axis", PadAxis.LeftX, i as f64 / 20.0);
+          pad.sendForTest("axis", PadAxis.LeftY, i as f64 / -20.0);
+        }
+        a.sendKeyForTest(W, "", true);
+        pad.sendForTest("axis", PadAxis.LeftX, 0.7);
+        pad.sendForTest("axis", PadAxis.LeftX, 0.709);
+        pad.sendForTest("button", PadButton.RightTrigger, 0.75);
+        expect(await waiting(a)).toBe(
+          `pad 0 axis 0 0.50; pad 0 axis 1 -0.50; +${Key.W}; pad 0 axis 0 0.70; pad 0 +7 0.75`,
+        );
+        // Another pad's axis is another; and all the way is all the way, however small the step to it.
+        const other = app.connectGamepadForTest();
+        await waiting(a);
+        pad.sendForTest("axis", PadAxis.LeftX, 0.995);
+        other.sendForTest("axis", PadAxis.LeftX, 0.25);
+        pad.sendForTest("axis", PadAxis.LeftX, 1.0);
+        expect(await waiting(a)).toBe("pad 0 axis 0 1.00; pad 1 axis 0 0.25");
+        expect(pad.axis(PadAxis.LeftX)).toBe(1.0);
+      });
+    },
+  );
+
+  it(
+    "come to rest for a window that loses the keyboard, and go on for the one that has it",
+    async () => {
+      await two(async (a, b, app) => {
+        const pad = app.connectGamepadForTest();
+        pad.sendForTest("button", PadButton.South, 1.0);
+        pad.sendForTest("axis", PadAxis.RightY, 1.0);
+        await waiting(a);
+        await waiting(b);
+        b.focus();
+        expect(await waiting(a)).toBe("pad 0 -0 0.00; pad 0 axis 3 0.00; focus false");
+        expect(await waiting(b)).toBe("focus true; pad 0 +0 1.00; pad 0 axis 3 1.00");
+        pad.disconnectForTest();
+        expect(await waiting(b)).toBe("pad 0 -0 0.00; pad 0 axis 3 0.00; pad 0 false");
+        expect(await waiting(a)).toBe("pad 0 false");
+        const last: Gamepad = app.connectGamepadForTest();
+        last.sendForTest("button", PadButton.South, 1.0);
+        expect(last.pressed(PadButton.South)).toBe(true);
+        b.close();
+        expect(`${last.pressed(PadButton.South)} ${last.value(PadButton.South)}`).toBe("false 0");
+        expect(last.rumble(1.0, 1.0, 0.1)).toBe(false);
+        // Let go while no window of ours had the keyboard: the system tells us nothing of it.
+        last.sendForTest("button", PadButton.South, 0.0);
+        a.focus();
+        expect(last.pressed(PadButton.South)).toBe(false);
+        expect(await waiting(a)).toBe("pad 0 true; focus true");
+      });
+    },
+  );
+});

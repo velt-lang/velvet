@@ -1,0 +1,390 @@
+// physics (internal): joints, by what they promise to hold and to let free.
+
+import { Body, degrees, Joint, Quat, Shape, Vec3, vec3, World } from "../src/lib";
+import { DT, energy, Faults, floor, momentum, near, Random, run } from "./help";
+import { describe, expect, it } from "velt/test";
+
+const NONE = vec3(0.0, 0.0, 0.0);
+const X = vec3(1.0, 0.0, 0.0);
+const Y = vec3(0.0, 1.0, 0.0);
+const Z = vec3(0.0, 0.0, 1.0);
+
+/** The point `p` of a body, given as it sees it, in the world. */
+function on(w: World, b: Body, p: Vec3): Vec3 {
+  return w.position(b) + w.rotation(b).rotate(p);
+}
+
+describe("a ball joint", () => {
+  it("makes a pendulum that swings as long as the formula says, and gains no energy", () => {
+    const w = new World();
+    const [length, r] = [2.0, 0.2];
+    const a = degrees(5.0);
+    const at = vec3(Math.sin(a) * length, -Math.cos(a) * length, 0.0);
+    const b = w.add({ shape: Shape.sphere(r), position: at, angularDamping: 0.0 });
+    w.addJoint({ kind: "ball", a: b, anchor: NONE });
+    const should = 2.0 * Math.PI * Math.sqrt((length * length + 0.4 * r * r) / (9.81 * length));
+    const [start, bad] = [energy(w), new Faults()];
+    let [t, last, first, second] = [0.0, at.x, 0.0, 0.0];
+    run(w, 12.0, () => {
+      t += DT;
+      const x = w.position(b).x;
+      if (last > 0.0 && x <= 0.0) {
+        // Between the two steps.
+        const now = t - DT * x / (x - last);
+        first = first === 0.0 ? now : first;
+        second = now;
+      }
+      last = x;
+      const l = w.position(b).length();
+      bad.check(near(l, length, 0.001), () => `after ${t} s it is ${l} long`);
+      bad.check(energy(w) < start + 0.001 * Math.abs(start), () => `after ${t} s it gained energy`);
+    });
+    expect(bad.text).toBe("");
+    const period = (second - first) / Math.round((second - first) / should);
+    expect(second - first > 5.0).toBe(true);
+    expect(`${near(period, should, 0.01) ? should : period}`).toBe(`${should}`);
+  });
+
+  it("holds a chain of twenty with a weight at its end", () => {
+    const w = new World();
+    const link = Shape.capsule(0.05, 0.3);
+    let before: Body | null = null;
+    const joints: Joint[] = [];
+    const flat = Quat.fromAxisAngle(Z, Math.PI / 2.0);
+    for (let i = 0; i < 20; i++) {
+      const b = w.add({ shape: link, position: vec3(0.2 + i * 0.4, 0.0, 0.0), rotation: flat });
+      const anchor = vec3(i * 0.4, 0.0, 0.0);
+      joints.push(
+        before === null
+          ? w.addJoint({ kind: "ball", a: b, anchor })
+          : w.addJoint({ kind: "ball", a: before, b, anchor }),
+      );
+      before = b;
+    }
+    const heavy = 20.0 * w.mass(before!);
+    const weight = w.add({ shape: Shape.sphere(0.3), position: vec3(8.0, 0.0, 0.0), mass: heavy });
+    joints.push(w.addJoint({ kind: "ball", a: before!, b: weight }));
+    const bad = new Faults();
+    const start = energy(w);
+    // What the weight gets from falling as far as it can.
+    const all = heavy * 9.81 * 8.0;
+    let most = 0.0;
+    run(w, 6.0, () => {
+      for (const j of joints) {
+        most = Math.max(most, w.jointPosition(j));
+      }
+      // The joints give a little and keep some of it for a while.
+      bad.check(energy(w) < start + 0.001 * all, () => `${start} J became ${energy(w)}`);
+    });
+    expect(energy(w) < start - 0.05 * all).toBe(true);
+    expect(bad.text).toBe("");
+    expect(`${most < 0.06 ? "" : most}`).toBe("");
+    expect(w.position(weight).length() < 8.3).toBe(true);
+    expect(w.position(weight).length() > 5.0).toBe(true);
+  });
+
+  it("leans no further than its cone, and turns freely around its axis", () => {
+    const w = new World();
+    const b = w.add({
+      shape: Shape.box(0.2, 1.0, 0.2),
+      position: vec3(0.0, 0.5, 0.0),
+      angularVelocity: vec3(0.3, 5.0, 0.2),
+      angularDamping: 0.0,
+    });
+    w.addJoint({ kind: "ball", a: b, anchor: NONE, axis: Y, max: degrees(30.0) });
+    let [most, turned] = [0.0, 0.0];
+    run(w, 4.0, () => {
+      const up = w.rotation(b).rotate(Y);
+      most = Math.max(most, Math.acos(up.y));
+      turned = Math.max(turned, Math.abs(w.angularVelocity(b).dot(up)));
+    });
+    // It fell to the edge of the cone, a degree over it at most.
+    expect(near(most, degrees(30.0), degrees(1.0))).toBe(true);
+    expect(turned > 4.0).toBe(true);
+  });
+});
+
+describe("a hinge", () => {
+  it("turns around its axis only, and between its limits", () => {
+    const [w, bad] = [new World(), new Faults()];
+    const door = w.add({ shape: Shape.box(1.0, 2.0, 0.1), position: vec3(0.5, 0.0, 0.0) });
+    const joint = w.addJoint({
+      kind: "hinge",
+      a: door,
+      anchor: NONE,
+      axis: Y,
+      min: -0.5,
+      max: degrees(100.0),
+    });
+    w.setAngularVelocity(door, vec3(0.0, 3.0, 0.0));
+    let [low, high] = [0.0, 0.0];
+    run(w, 6.0, () => {
+      // Pushed against its axis, too.
+      const angle = w.jointPosition(joint);
+      low = Math.min(low, angle);
+      high = Math.max(high, angle);
+      const [up, hung] = [w.rotation(door).rotate(Y), on(w, door, vec3(-0.5, 0.0, 0.0))];
+      bad.check(up.y > 0.9999, () => `its axis leans: ${up}`);
+      bad.check(hung.length() < 0.005, () => `it hangs at ${hung}`);
+      bad.check(
+        near(w.rotation(door).turn().y, angle, 0.001),
+        () => `${angle}, not ${w.rotation(door).turn()}`,
+      );
+    });
+    expect(bad.text).toBe("");
+    expect(near(high, degrees(100.0), 0.02)).toBe(true);
+    expect(low >= -0.52).toBe(true);
+    w.applyAngularImpulse(door, vec3(0.0, -400.0, 0.0));
+    run(w, 3.0);
+    expect(near(w.jointPosition(joint), -0.5, 0.02)).toBe(true);
+  });
+
+  it("is turned by a motor as fast as asked, with no more torque than it has", () => {
+    const w = new World({ gravity: NONE });
+    const wheel = w.add({ shape: Shape.cylinder(0.5, 0.2, 16), angularDamping: 0.0 });
+    const joint = w.addJoint({
+      kind: "hinge",
+      a: wheel,
+      axis: Y,
+      motorSpeed: 10.0,
+      motorForce: 20.0,
+    });
+    // Its inertia, from what a small push does.
+    w.applyAngularImpulse(wheel, vec3(0.0, 1.0, 0.0));
+    const inertia = 1.0 / w.angularVelocity(wheel).y;
+    w.setAngularVelocity(wheel, NONE);
+    run(w, 0.5);
+    expect(near(w.angularVelocity(wheel).y, 0.5 * 20.0 / inertia, 0.01)).toBe(true);
+    run(w, 10.0);
+    expect(near(w.angularVelocity(wheel).y, 10.0, 0.001)).toBe(true);
+    w.setMotor(joint, -2.0, 1000.0);
+    run(w, 1.0);
+    expect(near(w.angularVelocity(wheel).y, -2.0, 0.001)).toBe(true);
+  });
+});
+
+describe("a slider", () => {
+  it("moves along its axis only, by a motor and between its limits", () => {
+    const w = new World();
+    const rail = w.add({
+      type: "fixed",
+      shape: Shape.box(10.0, 0.2, 0.2),
+      position: vec3(0.0, 5.0, 0.0),
+    });
+    const b = w.add({ shape: Shape.box(1.0, 1.0, 1.0), position: vec3(0.0, 4.6, 0.3) });
+    const joint = w.addJoint({
+      kind: "slider",
+      a: rail,
+      b,
+      axis: X,
+      min: -1.0,
+      max: 3.0,
+      motorSpeed: 2.0,
+      motorForce: 1.0e5,
+    });
+    const bad = new Faults();
+    const hold = () => {
+      const p = w.position(b);
+      bad.check(near(p.y, 4.6, 0.003) && near(p.z, 0.3, 0.003), () => `it is at ${p}`);
+      bad.check(w.rotation(b).turn().length() < 0.003, () => `it turned`);
+    };
+    run(w, 1.0, hold);
+    expect(near(w.jointPosition(joint), 2.0, 0.05)).toBe(true);
+    run(w, 1.0, hold);
+    // The motor is far stronger than a stop is stiff in one step, and yet:
+    expect(near(w.position(b).x, 3.0, 0.02)).toBe(true);
+    w.setMotor(joint, 0.0, 0.0);
+    w.setVelocity(b, vec3(-3.0, 0.0, 0.0));
+    run(w, 3.0, hold);
+    expect(near(w.jointPosition(joint), -1.0, 0.02)).toBe(true);
+    expect(bad.text).toBe("");
+    w.setLimits(joint, 0.0, 1.0);
+    run(w, 2.0, hold);
+    expect(near(w.jointPosition(joint), 0.0, 0.02)).toBe(true);
+  });
+});
+
+describe("a spring", () => {
+  it("hangs and swings as the formula says, and comes to rest when damped", () => {
+    const w = new World();
+    const ball = Shape.sphere(0.2);
+    const hertz = 1.5;
+    const omega = 2.0 * Math.PI * hertz;
+    const b = w.add({ shape: ball, position: vec3(0.0, -1.0, 0.0), canSleep: false });
+    w.addJoint({
+      kind: "spring",
+      a: b,
+      anchorB: NONE,
+      length: 1.0,
+      frequency: hertz,
+      damping: 0.3,
+    });
+    run(w, 8.0);
+    const should = -1.0 - 9.81 / (omega * omega);
+    expect(`${near(w.position(b).y, should, 0.001) ? should : w.position(b).y}`).toBe(`${should}`);
+    expect(w.velocity(b).length() < 0.001).toBe(true);
+    // Undamped it goes on.
+    const c = w.add({ shape: ball, position: vec3(5.0, -1.0, 0.0) });
+    w.addJoint({
+      kind: "spring",
+      a: c,
+      anchorB: vec3(5.0, 0.0, 0.0),
+      length: 1.0,
+      frequency: 0.5,
+      damping: 0.0,
+    });
+    let [crossed, last] = [0, 0.0];
+    run(w, 10.0, () => {
+      const v = w.velocity(c).y;
+      crossed += last < 0.0 && v >= 0.0 ? 1 : 0;
+      last = v;
+    });
+    expect(crossed).toBe(5);
+  });
+
+  it("without damping swings on and on", () => {
+    for (const hertz of [0.5, 1.0, 5.0]) {
+      const w = new World({ gravity: NONE });
+      const a = w.add({ shape: Shape.sphere(0.2), position: vec3(1.5, 0.0, 0.0) });
+      w.addJoint({ kind: "spring", a, anchorB: NONE, length: 1.0, frequency: hertz, damping: 0.0 });
+      let [far, crossed, last] = [0.0, 0, 0.5];
+      for (let i = 0; i < 1200; i++) {
+        w.step(DT);
+        const x = w.position(a).x - 1.0;
+        crossed += last > 0.0 && x <= 0.0 ? 1 : 0;
+        last = x;
+        far = i >= 1080 ? Math.max(far, x) : far;
+      }
+      expect(near(far, 0.5, 0.03)).toBe(true);
+      expect(near(crossed, hertz * 20.0, 1.0)).toBe(true);
+    }
+  });
+
+  it("of frequency 0 is a rod", () => {
+    const [w, bad] = [new World(), new Faults()];
+    const ball = Shape.sphere(0.2);
+    const a = w.add({ shape: ball, velocity: vec3(0.0, 3.0, 2.0) });
+    const b = w.add({ shape: ball, position: vec3(2.0, 0.0, 0.0), velocity: vec3(1.0, -2.0, 0.0) });
+    const joint = w.addJoint({ kind: "spring", a, b, frequency: 0.0 });
+    run(w, 3.0, () => {
+      const l = w.jointPosition(joint);
+      bad.check(near(l, 2.0, 0.01), () => `it is ${l} long`);
+    });
+    expect(bad.text).toBe("");
+  });
+});
+
+describe("a fixed joint", () => {
+  it("makes one body of two, and keeps their momentum", () => {
+    const [w, bad] = [new World({ gravity: NONE }), new Faults()];
+    const a = w.add({
+      shape: Shape.box(1.0, 0.3, 0.3),
+      velocity: vec3(1.0, 0.0, 0.0),
+      angularVelocity: vec3(1.0, 3.0, 2.0),
+      angularDamping: 0.0,
+    });
+    const b = w.add({
+      shape: Shape.sphere(0.4),
+      position: vec3(1.0, 0.0, 0.0),
+      rotation: Quat.fromAxisAngle(X, 1.0),
+      angularDamping: 0.0,
+    });
+    w.addJoint({ kind: "fixed", a, b, anchor: vec3(0.6, 0.0, 0.0) });
+    const between = w.rotation(a).inverse() * w.rotation(b);
+    const [p, l] = momentum(w);
+    run(w, 5.0, () => {
+      const off = on(w, a, vec3(1.0, 0.0, 0.0)).distanceTo(w.position(b));
+      bad.check(off < 0.005, () => `they are ${off} apart`);
+      const turned = w.rotation(a).inverse() * w.rotation(b);
+      bad.check(Math.abs(turned.dot(between)) > 0.99999, () => "one turned against the other");
+    });
+    expect(bad.text).toBe("");
+    const [q, m] = momentum(w);
+    expect(p.distanceTo(q) < 1.0e-6 * p.length()).toBe(true);
+    expect(l.distanceTo(m) < 0.1 * l.length()).toBe(true);
+  });
+
+  it("holds a beam out from a wall", () => {
+    const w = new World();
+    let before = w.add({ type: "fixed", shape: Shape.box(1.0, 1.0, 1.0) });
+    for (let i = 0; i < 4; i++) {
+      const b = w.add({
+        shape: Shape.box(0.5, 0.2, 0.2),
+        position: vec3(0.75 + i * 0.5, 0.0, 0.0),
+      });
+      w.addJoint({ kind: "fixed", a: before, b, anchor: vec3(0.5 + i * 0.5, 0.0, 0.0) });
+      before = b;
+    }
+    run(w, 5.0);
+    expect(w.position(before).y > -0.05).toBe(true);
+    expect(w.awake).toBe(0);
+  });
+});
+
+it("what is joined doesn't push each other unless asked, and sleeps and wakes as one", () => {
+  for (const collide of [false, true]) {
+    const w = new World({ gravity: NONE });
+    const a = w.add({ shape: Shape.sphere(0.5) });
+    const b = w.add({ shape: Shape.sphere(0.5), position: vec3(0.5, 0.0, 0.0) });
+    const joint = w.addJoint({ kind: "slider", a, b, axis: X, collide });
+    run(w, 1.0);
+    expect(w.position(a).distanceTo(w.position(b)) > 0.9).toBe(collide);
+    expect(w.awake).toBe(0);
+    w.applyImpulse(a, vec3(0.0, 0.001, 0.0));
+    expect(w.awake).toBe(2);
+    w.removeJoint(joint);
+    run(w, 1.0);
+    // Free of it they do push.
+    expect(w.position(a).distanceTo(w.position(b)) > 0.9).toBe(true);
+  }
+});
+
+it("random heaps of joints keep every number", () => {
+  const [r, bad] = [new Random(81), new Faults()];
+  let flew = 0;
+  const kinds = ["fixed", "ball", "hinge", "slider", "spring"] as const;
+  for (let round: i64 = 0; round < 300; round++) {
+    const w = new World();
+    const motors = round % 2 === 0;
+    floor(w);
+    const all: Body[] = [];
+    for (let i: i64 = 0; i < 6; i++) {
+      all.push(
+        w.add({
+          shape: r.shape(i % 4),
+          position: r.vector(1.0) + vec3(0.0, 2.0, 0.0),
+          rotation: r.turn(),
+          mass: 10.0 ** r.number(-1.0, 1.0),
+        }),
+      );
+      if (i > 0) {
+        const limited = r.number() < 0.5;
+        w.addJoint({
+          kind: kinds[r.index(5)],
+          a: all[r.index(i)],
+          b: all[i],
+          axis: r.direction(),
+          anchor: r.vector(1.0) + vec3(0.0, 2.0, 0.0),
+          min: limited ? -r.number() : -1000.0,
+          max: limited ? r.number() : 1000.0,
+          motorSpeed: r.number(-5.0, 5.0),
+          motorForce: r.number() < 0.3 && motors ? 50.0 : 0.0,
+          collide: r.number() < 0.3,
+        });
+      }
+    }
+    run(w, 1.5);
+    let fast = 0.0;
+    for (const b of all) {
+      const p = w.position(b);
+      bad.check(p.isFinite() && w.velocity(b).isFinite(), () => `${round}: a number is gone`);
+      bad.check(motors || p.y > -0.5, () => `${round}: one is at ${p}`);
+      fast = Math.max(fast, w.velocity(b).length());
+    }
+    bad.check(motors || fast < 30.0, () => `${round}: one flies at ${fast} m/s`);
+    flew += fast > 60.0 ? 1 : 0;
+  }
+  // Motors on levers of metres, one on another, can work each other up: about one such heap in a hundred.
+  expect(flew <= 4).toBe(true);
+  expect(bad.text).toBe("");
+});

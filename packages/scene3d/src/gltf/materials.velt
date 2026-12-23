@@ -1,0 +1,223 @@
+// scene3d (internal): a glTF file's materials and images.
+
+import { Format, generateMips, submit, Texture, TextureUse } from "veltui-gpu";
+import { decode, decodeAside, Decoded } from "veltui-media";
+import { Color, within } from "../color";
+import { Material } from "../material";
+import { Doc, MaterialDoc, TextureDoc, TransformDoc } from "./format";
+import { Numbers, pick } from "./numbers";
+
+/** Where a material's images lie on a shape: which of its places (`TEXCOORD_…`), and moved how. */
+export type Laid = { readonly set: i64; readonly by: TransformDoc | null; readonly key: string };
+
+export type Paint = { readonly material: Material; readonly laid: Laid };
+
+const AS_IT_IS: Laid = { set: 0, by: null, key: "0" };
+
+export class Paints {
+  readonly #doc: Doc;
+  readonly #numbers: Numbers;
+  readonly #leftOut: (what: string) => void;
+  #made: Map<i64, Paint> = new Map<i64, Paint>();
+  /** By image: those that were decoded already, and the others when they are needed. */
+  #pixels: Map<i64, Decoded>;
+  /** By image, and whether it is a colour. */
+  #textures: Map<string, Texture> = new Map<string, Texture>();
+
+  constructor(
+    doc: Doc,
+    numbers: Numbers,
+    pixels: Map<i64, Decoded>,
+    leftOut: (what: string) => void,
+  ) {
+    this.#pixels = pixels;
+    this.#doc = doc;
+    this.#numbers = numbers;
+    this.#leftOut = leftOut;
+  }
+
+  /** Material `i`; without one, glTF's own. */
+  get(i: i64 | undefined, where: string): Paint {
+    const key = i ?? -1;
+    const have = this.#made.get(key);
+    if (have !== undefined) {
+      return have;
+    }
+    const made: Paint =
+      i === undefined
+        ? { material: new Material({ metalness: 1.0, roughness: 1.0 }), laid: AS_IT_IS }
+        : this.#make(i, where);
+    this.#made.set(key, made);
+    return made;
+  }
+
+  #make(i: i64, where: string): Paint {
+    const m = pick(this.#doc.materials, i, where, "material");
+    const at = `materials[${i}]`;
+    const metal = m.pbrMetallicRoughness;
+    const base = metal?.baseColorFactor ?? [1.0, 1.0, 1.0, 1.0];
+    const glow = m.emissiveFactor ?? [0.0, 0.0, 0.0];
+    if (base.length !== 4 || glow.length !== 3) {
+      throw new Error(`gltf: ${at}: a colour has 4 numbers, the light it gives off 3`);
+    }
+    const mode = m.alphaMode ?? "OPAQUE";
+    if (mode !== "OPAQUE" && mode !== "MASK" && mode !== "BLEND") {
+      throw new Error(`gltf: ${at}: there is no alphaMode "${mode}"`);
+    }
+    const all = imagesOf(m);
+    let laid: Laid | null = null;
+    for (const t of all) {
+      if (t !== undefined) {
+        const here = laidBy(t);
+        if (laid !== null && laid.key !== here.key) {
+          this.#leftOut(`${at}: its images lie in different ways: all lie as the first`);
+          break;
+        }
+        laid = here;
+      }
+    }
+    const e = m.extensions;
+    const material = new Material({
+      color: color(base),
+      metalness: metal?.metallicFactor ?? 1.0,
+      roughness: metal?.roughnessFactor ?? 1.0,
+      emissive: color([...glow, 1.0]),
+      emissiveIntensity: e?.KHR_materials_emissive_strength?.emissiveStrength ?? 1.0,
+      transparent: mode === "BLEND",
+      alphaTest: mode === "MASK" ? m.alphaCutoff ?? 0.5 : 0.0,
+      doubleSided: m.doubleSided ?? false,
+      unlit: e?.KHR_materials_unlit !== undefined,
+      map: this.#texture(all[0], true, `${at}.pbrMetallicRoughness.baseColorTexture`),
+      normalMap: this.#texture(all[1], false, `${at}.normalTexture`),
+      normalScale: m.normalTexture?.scale ?? 1.0,
+      metalRoughMap: this.#texture(
+        all[2],
+        false,
+        `${at}.pbrMetallicRoughness.metallicRoughnessTexture`,
+      ),
+      occlusionMap: this.#texture(all[3], false, `${at}.occlusionTexture`),
+      emissiveMap: this.#texture(all[4], true, `${at}.emissiveTexture`),
+    });
+    return { material, laid: laid ?? AS_IT_IS };
+  }
+
+  #texture(t: TextureDoc | undefined, isColor: bool, where: string): Texture | undefined {
+    if (t === undefined) {
+      return undefined;
+    }
+    const { source } = pick(this.#doc.textures, t.index, where, "texture");
+    if (source === undefined) {
+      this.#leftOut(`textures[${t.index}]: its image is of a kind that isn't known`);
+      return undefined;
+    }
+    const key = `${source} ${isColor}`;
+    const have = this.#textures.get(key);
+    if (have !== undefined) {
+      return have;
+    }
+    const { width, height, pixels } = this.#image(source, `textures[${t.index}]`);
+    const made = Texture.make({
+      width: width as i32,
+      height: height as i32,
+      format: isColor ? Format.Rgba8Srgb : Format.Rgba8,
+      use: TextureUse.Sampled | TextureUse.Target,
+      mips: 0,
+    });
+    made.write(0, 0, width as i32, height as i32, pixels);
+    generateMips(made);
+    submit();
+    this.#textures.set(key, made);
+    return made;
+  }
+
+  #image(i: i64, where: string): Decoded {
+    const have = this.#pixels.get(i);
+    if (have !== undefined) {
+      return have;
+    }
+    try {
+      const made = decode(imageFile(this.#doc, this.#numbers, i, where));
+      this.#pixels.set(i, made);
+      return made;
+    } catch (e) {
+      throw named(e as Error, i);
+    }
+  }
+}
+
+/** A material's images: colour, bumps, metal and roughness, occlusion, its own light. */
+function imagesOf(m: MaterialDoc): (TextureDoc | undefined)[] {
+  const metal = m.pbrMetallicRoughness;
+  return [
+    metal?.baseColorTexture,
+    m.normalTexture,
+    metal?.metallicRoughnessTexture,
+    m.occlusionTexture,
+    m.emissiveTexture,
+  ];
+}
+
+function named(e: Error, i: i64): Error {
+  return e.message.startsWith("gltf: ") ? e : new Error(`gltf: images[${i}]: ${e.message}`);
+}
+
+/** The bytes of image `i`, a PNG or JPEG file. */
+function imageFile(doc: Doc, numbers: Numbers, i: i64, where: string): readonly u8[] {
+  const { uri, bufferView } = pick(doc.images, i, where, "image");
+  const at = `images[${i}]`;
+  if (uri !== undefined) {
+    return numbers.file(uri, at);
+  }
+  if (bufferView === undefined) {
+    throw new Error(`gltf: ${at} has neither a uri nor a bufferView`);
+  }
+  const { bytes, start, length } = numbers.piece(bufferView, at);
+  return bytes.slice(start, start + length);
+}
+
+/** Decodes all images that materials use, beside the thread and each other. */
+export async function decodeImages(doc: Doc, numbers: Numbers): Promise<Map<i64, Decoded>> {
+  const used = new Set<i64>();
+  for (const m of doc.materials ?? []) {
+    for (const t of imagesOf(m)) {
+      const source = t === undefined ? undefined : doc.textures?.at(t.index as f64)?.source;
+      if (source !== undefined) {
+        used.add(source);
+      }
+    }
+  }
+  const all = [...used];
+  const pixels = await Promise.all(all.map((i) => decodeOne(doc, numbers, i)));
+  return new Map<i64, Decoded>(all.map((i, k) => [i, pixels[k]] as [i64, Decoded]));
+}
+
+async function decodeOne(doc: Doc, numbers: Numbers, i: i64): Promise<Decoded> {
+  try {
+    return await decodeAside(imageFile(doc, numbers, i, "a texture"));
+  } catch (e) {
+    throw named(e as Error, i);
+  }
+}
+
+function laidBy(t: TextureDoc): Laid {
+  const by = t.extensions?.KHR_texture_transform ?? null;
+  const set = by?.texCoord ?? t.texCoord ?? 0;
+  if (by === null) {
+    return { set, by, key: `${set}` };
+  }
+  return { set, by, key: `${set} ${by.offset} ${by.rotation} ${by.scale}` };
+}
+
+/** From linear light, as glTF has it. */
+export function color(parts: readonly f64[]): Color {
+  const [r, g, b] = [encoded(parts[0]), encoded(parts[1]), encoded(parts[2])];
+  return { r, g, b, a: within(parts[3], 0.0, 1.0) };
+}
+
+function encoded(light: f64): f64 {
+  const x = within(light, 0.0, 1.0);
+  if (x === 1.0) {
+    return 1.0;
+  }
+  return x <= 0.0031308 ? x * 12.92 : 1.055 * x ** (1.0 / 2.4) - 0.055;
+}

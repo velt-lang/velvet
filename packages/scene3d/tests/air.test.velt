@@ -1,0 +1,331 @@
+// scene3d: fog, what only adds light, and the sun in the sky.
+
+import { describe, expect, it } from "velt/test";
+import { golden, Picture } from "veltui-golden";
+import {
+  BLACK,
+  Camera,
+  Color,
+  degrees,
+  Fog,
+  Geometry,
+  Light,
+  linear,
+  Material,
+  MaterialOptions,
+  Object3D,
+  Quat,
+  rgb,
+  Sky,
+  ToneMap,
+  vec3,
+  Vec3,
+  WHITE,
+  World,
+} from "../src/lib";
+import { Canvas, pixel } from "./canvas";
+import { Random } from "./random";
+
+const plain = { toneMap: ToneMap.None };
+const flat = () => new Camera({ height: 2.0, position: vec3(0.0, 0.0, 5.0), ...plain });
+
+/** The light in the middle's red. */
+function middle(p: Picture): f64 {
+  return linear((p.pixels[(p.height / 2 * p.width + p.width / 2) * 4] as f64) / 255.0);
+}
+
+function unlit(hex: i64, more: MaterialOptions = {}, alpha: f64 = 1.0): Material {
+  return new Material({ color: rgb(hex, alpha), unlit: true, ...more });
+}
+
+function card(world: World, material: Material, z: f64 = 0.0): Object3D {
+  return world.add({ geometry: Geometry.plane(4.0, 4.0), material, position: vec3(0.0, 0.0, z) });
+}
+
+describe("fog", () => {
+  it("leaves as much of a thing as there is little of it on the way", () => {
+    const [random, canvas] = [new Random(6), new Canvas(8)];
+    for (let i = 0; i < 40; i++) {
+      const [eye, at] = [random.vector(9.0), random.vector(9.0)];
+      const fog = new Fog({
+        visibility: random.number(5.0, 60.0),
+        height: i % 3 === 0 ? undefined : random.number(0.5, 20.0),
+        base: random.number(-5.0, 5.0),
+        start: i % 2 === 0 ? 0.0 : random.number(0.0, 5.0),
+        color: BLACK,
+      });
+      const world = new World();
+      world.fog = fog;
+      const camera = new Camera({ position: eye, lookAt: at, fov: 0.02, ...plain });
+      camera.height = i % 5 === 4 ? 0.01 : null;
+      const [geometry, material] = [Geometry.plane(4.0, 4.0), unlit(0xffffff)];
+      world.add({ geometry, material, position: at, lookAt: eye * 2.0 - at });
+      const o = world.add({ geometry, material, position: at });
+      world.setRotation(o, camera.rotation);
+      // The sum along the way, in small steps.
+      const [long, steps] = [eye.distanceTo(at), 2000];
+      let sum = 0.0;
+      for (let k = 0; k < steps; k++) {
+        const y = eye.y + (at.y - eye.y) * ((k as f64) + 0.5) / (steps as f64);
+        sum += Math.exp(-(y - fog.base) / fog.height) / (steps as f64);
+      }
+      const should = Math.exp(-3.0 / fog.visibility * Math.max(long - fog.start, 0.0) * sum);
+      const is = middle(canvas.picture(world, camera));
+      expect(Math.abs(is - should) < 0.01 ? "" : `${i}: ${is}, not ${should}`).toBe("");
+    }
+  });
+
+  it("has things go over into the sky behind them", () => {
+    const camera = new Camera({ position: vec3(0.0, 3.0, 0.0), fov: 1.2, ...plain });
+    const pictures = [true, false].map((some) => {
+      const world = new World();
+      world.sky = new Sky({ sun: vec3(0.6, 0.4, -1.0), sunSize: 0.0 });
+      world.fog = new Fog({ visibility: 20.0 });
+      if (some) {
+        world.add({ geometry: Geometry.box(90.0, 30.0, 1.0), position: vec3(0.0, 0.0, -60.0) });
+      }
+      return new Canvas(90, 60, 1).picture(world, camera);
+    });
+    let most = 0.0;
+    pictures[0].pixels.forEach((v, i) => {
+      most = Math.max(most, Math.abs((v as f64) - (pictures[1].pixels[i] as f64)));
+    });
+    expect(most <= 3.0 ? "" : `${most}`).toBe("");
+  });
+
+  it("has things go over into a background, or into nothing, and some not at all", () => {
+    const [world, canvas] = [new World(), new Canvas(16)];
+    const camera = flat();
+    const material = unlit(0xffffff);
+    card(world, material);
+    // Half of it is left.
+    world.fog = new Fog({ visibility: 15.0 / Math.LN2 });
+    expect(pixel(canvas.picture(world, camera), 8, 8)).toBe("128,128,128,128");
+    world.background = rgb(0xff0000);
+    expect(pixel(canvas.picture(world, camera), 8, 8)).toBe("255,188,188,255");
+    world.fog.color = rgb(0x0000ff);
+    expect(pixel(canvas.picture(world, camera), 8, 8)).toBe("188,188,255,255");
+    material.set({ fog: false });
+    expect(pixel(canvas.picture(world, camera), 8, 8)).toBe("255,255,255,255");
+    material.set({ fog: true });
+    world.fog = null;
+    expect(pixel(canvas.picture(world, camera), 8, 8)).toBe("255,255,255,255");
+  });
+});
+
+describe("what adds light", () => {
+  it("hides nothing, in whatever order, and shows before nothing too", () => {
+    const canvas = new Canvas(16);
+    const take = (...all: [Material, f64][]): string => {
+      const world = new World();
+      for (const [m, z] of all) {
+        card(world, m, z);
+      }
+      return pixel(canvas.picture(world, flat()), 8, 8);
+    };
+    const wall = unlit(0xbc0000);
+    const [green, red] = [unlit(0x00bc00, { additive: true }), unlit(0xbc0000, { additive: true })];
+    expect(take([wall, 0.0], [green, 1.0])).toBe("188,188,0,255");
+    expect(take([wall, 0.0], [green, 1.0], [red, 2.0])).toBe("255,188,0,255");
+    expect(take([wall, 0.0], [green, 2.0], [red, 1.0])).toBe("255,188,0,255");
+    // Behind the wall it isn't seen.
+    expect(take([wall, 0.0], [green, -1.0])).toBe("188,0,0,255");
+    // Half of all light, so half there: over something light it is that much lighter.
+    expect(take([green, 1.0])).toBe("0,128,0,128");
+    const black = unlit(0x000000, { additive: true });
+    expect(take([black, 1.0])).toBe("0,0,0,0");
+    // Its alpha is how much of it there is.
+    expect(take([wall, 0.0], [unlit(0x00ff00, { additive: true }, 0.5), 1.0])).toBe(
+      "188,188,0,255",
+    );
+  });
+
+  it("gets less in fog, and throws no shadow", () => {
+    const [world, canvas] = [new World(), new Canvas(16)];
+    card(world, unlit(0x000000, { fog: false }));
+    const spark = card(world, unlit(0xffffff, { additive: true }), 1.0);
+    world.fog = new Fog({ visibility: 12.0 / Math.LN2, color: rgb(0xff0000) });
+    expect(pixel(canvas.picture(world, flat()), 8, 8)).toBe("188,188,188,255");
+    world.update();
+    expect(world.castR[spark.index] as f64).toBe(-Infinity);
+  });
+});
+
+/** Where a picture is brighter than half of all: how wide, how high, and how many pixels. */
+function bright(p: Picture): [i64, i64, i64] {
+  let [left, right, top, bottom, many]: [i64, i64, i64, i64, i64] = [p.width, 0, p.height, 0, 0];
+  for (let y: i64 = 0; y < p.height; y++) {
+    for (let x: i64 = 0; x < p.width; x++) {
+      if (p.pixels[(y * p.width + x) * 4] > 187) {
+        [left, right] = [x < left ? x : left, x > right ? x : right];
+        [top, bottom] = [y < top ? y : top, y > bottom ? y : bottom];
+        many += 1;
+      }
+    }
+  }
+  return [right - left + 1, bottom - top + 1, many];
+}
+
+describe("the sun in the sky", () => {
+  const night: Color = BLACK;
+  const sky = (more: { sunSize?: f64; sunSoftness?: f64; sunIntensity?: f64 }): Sky => {
+    const sun = vec3(0.0, 0.0, -1.0);
+    const dark = { zenith: night, horizon: night, ground: night, sun: sun + vec3(0.0, 1e-3, 0.0) };
+    return new Sky({ ...dark, glow: WHITE, glowIntensity: 0.01, sunIntensity: 100.0, ...more });
+  };
+
+  it("is round and as large wherever it is in the picture", () => {
+    const canvas = new Canvas(300, 200);
+    for (const [around, up] of [
+      [0.0, 0.0],
+      [0.75, 0.3],
+      [-0.6, 0.45],
+      [0.8, 0.0],
+    ] as [f64, f64][]) {
+      const world = new World();
+      const to = vec3(Math.sin(around), Math.tan(up) + 0.02, -Math.cos(around));
+      const more = { sun: to, sunSize: 0.1, sunSoftness: 0.0, sunIntensity: 100.0 };
+      world.sky = new Sky({
+        ...{ zenith: night, horizon: night, ground: night, glow: WHITE, glowIntensity: 0.01 },
+        ...more,
+      });
+      // It looks a little up, so that all of the sun is over the horizon.
+      const camera = new Camera({ lookAt: vec3(0.0, 0.3, -1.0), fov: 1.2, ...plain });
+      const [wide, high, many] = bright(canvas.picture(world, camera));
+      const side = 2.0 * Math.tan(0.1) / Math.tan(0.6) * 100.0;
+      if (up > 0.2) {
+        expect(Math.abs((wide as f64) - side) <= 1.5 && Math.abs((high as f64) - side) <= 1.5).toBe(
+          true,
+        );
+        expect(Math.abs((many as f64) / (side * side * Math.PI * 0.25) - 1.0) < 0.06).toBe(true);
+      }
+    }
+  });
+
+  it("isn't seen behind the camera, nor without a size", () => {
+    const canvas = new Canvas(60, 40);
+    const world = new World();
+    world.sky = sky({ sunSize: 0.2 });
+    const camera = new Camera({ lookAt: vec3(0.0, 0.3, -1.0), ...plain });
+    expect(bright(canvas.picture(world, camera))[2] > 10).toBe(true);
+    camera.lookAt(vec3(0.0, 0.3, 1.0));
+    expect(bright(canvas.picture(world, camera))[2]).toBe(0);
+    world.sky = sky({ sunSize: 0.0 });
+    camera.lookAt(vec3(0.0, 0.3, -1.0));
+    expect(bright(canvas.picture(world, camera))[2]).toBe(0);
+  });
+
+  it("has an edge as soft and a light as strong as it is told", () => {
+    const canvas = new Canvas(200, 200);
+    const camera = new Camera({ lookAt: vec3(0.0, 0.2, -1.0), fov: 0.6, ...plain });
+    const at = (more: { sunSoftness?: f64; sunIntensity?: f64 }, part: f64): f64 => {
+      const world = new World();
+      const to = vec3(0.0, 0.2, -1.0).normalized();
+      world.sky = new Sky({
+        ...{ zenith: night, horizon: night, ground: night, glow: WHITE, glowIntensity: 0.02 },
+        ...{ sun: to, sunSize: 0.1, sunIntensity: 50.0 },
+        ...more,
+      });
+      const p = canvas.picture(world, camera);
+      const x = 100 + Math.round(part * Math.tan(0.1) / Math.tan(0.3) * 100.0) as i64;
+      return linear((p.pixels[(100 * 200 + x) * 4] as f64) / 255.0);
+    };
+    // The glow, 0.02, is there too.
+    expect(Math.abs(at({ sunIntensity: 20.0, sunSoftness: 0.0 }, 0.0) - 0.42) < 0.02).toBe(true);
+    expect(at({ sunSoftness: 0.0 }, 0.94) > 0.95 && at({ sunSoftness: 0.0 }, 1.06) < 0.1).toBe(
+      true,
+    );
+    const half = at({ sunSoftness: 1.0, sunIntensity: 25.0 }, 0.5);
+    expect(Math.abs(half - 0.27) < 0.03 ? "" : `${half}`).toBe("");
+  });
+});
+
+describe("a picture of the air", () => {
+  it("of islands in the evening, with fog between them and lamps that glow", async () => {
+    const [random, world] = [new Random(21), new World()];
+    const sun: Vec3 = vec3(-0.55, 0.16, -1.0);
+    world.sky = new Sky({
+      zenith: rgb(0x5a3a78),
+      horizon: rgb(0xe88a78),
+      ground: rgb(0x4a2f6a),
+      sun,
+      glow: rgb(0xffb070),
+      glowIntensity: 1.2,
+      glowSize: 0.2,
+      sunSize: 0.05,
+      sunSoftness: 0.25,
+      sunIntensity: 3.0,
+    });
+    world.fog = new Fog({ visibility: 90.0, height: 14.0, base: -8.0, start: 6.0 });
+    const light = Light.sun({ color: rgb(0xffc090), intensity: 3.0, shadows: true });
+    world.add({ light, position: sun, lookAt: vec3(0.0, 0.0, 0.0) });
+    const [grass, rock] = [
+      new Material({ color: rgb(0x4f8a5a), roughness: 0.9 }),
+      new Material({ color: rgb(0x6a4a80), roughness: 0.9 }),
+    ];
+    const leaf = new Material({ color: rgb(0x2f6a70), roughness: 0.9 });
+    const lamp = new Material({ color: rgb(0xfff0c0), unlit: true });
+    // A soft round: bright in its middle, nothing at its edge.
+    const [positions, colors]: [f32[], f32[]] = [
+      [0.0, 0.0, 0.0],
+      [1.0, 1.0, 1.0, 1.0],
+    ];
+    const indices: u32[] = [];
+    for (let ring: i64 = 1; ring <= 8; ring++) {
+      for (let k: i64 = 0; k < 24; k++) {
+        const [r, a] = [(ring as f64) / 8.0, (k as f64) / 12.0 * Math.PI];
+        positions.push((Math.cos(a) * r) as f32, (Math.sin(a) * r) as f32, 0.0);
+        const left = ((1.0 - r) ** 2.5) as f32;
+        colors.push(1.0, 1.0, 1.0, left);
+        const [n, m] = [(ring - 1) * 24 + k + 1, (ring - 1) * 24 + (k + 1) % 24 + 1];
+        if (ring === 1) {
+          indices.push(0, n as u32, m as u32);
+        } else {
+          const [i, j] = [n - 24, m - 24];
+          indices.push(i as u32, n as u32, m as u32, i as u32, m as u32, j as u32);
+        }
+      }
+    }
+    const round = new Geometry({ positions, colors, indices });
+    const glow = new Material({ color: rgb(0xffb860, 0.8), unlit: true, additive: true });
+    for (let i: i64 = 0; i < 16; i++) {
+      const far = (i as f64) * 7.0;
+      const side = i % 2 === 0 ? -1.0 : 1.0;
+      const at = vec3(
+        side * (3.0 + random.number(0.0, 7.0) + far * 0.2),
+        random.number(-3.0, 1.0),
+        -4.0 - far,
+      );
+      const size = random.number(2.0, 4.0);
+      const island = world.add({ position: at });
+      const top = Geometry.cylinder(size, 0.5, 14);
+      world.add({ geometry: top, material: grass, parent: island });
+      world.add({
+        geometry: Geometry.cone(size, size * 1.6, 9),
+        material: rock,
+        parent: island,
+        position: vec3(0.0, -0.25 - size * 0.8, 0.0),
+        rotation: Quat.fromAxisAngle(vec3(1.0, 0.0, 0.0), Math.PI),
+      });
+      const tree = vec3(size * 0.4, 1.4, size * -0.2);
+      world.add({
+        geometry: Geometry.cone(0.8, 2.4, 8),
+        material: leaf,
+        parent: island,
+        position: tree,
+      });
+      const over = vec3(size * -0.4, 0.9, size * 0.3);
+      world.add({
+        geometry: Geometry.sphere(0.12, 16),
+        material: lamp,
+        parent: island,
+        position: over,
+      });
+      world.add({ geometry: round, material: glow, parent: island, position: over });
+    }
+    const camera = new Camera({ position: vec3(0.0, 2.6, 6.0), lookAt: vec3(-0.6, 0.8, -10.0) });
+    camera.fov = degrees(62.0);
+    const p = new Canvas(640, 400).picture(world, camera);
+    expect(await golden("tests/golden/evening.png", p)).toBe("");
+  });
+});

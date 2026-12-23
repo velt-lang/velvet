@@ -1,0 +1,1033 @@
+// scene3d (internal): the shaders. Parts first, by the names other shaders `#include` them with.
+
+import { shaderPart } from "veltui-gpu";
+import { CELLS, COLUMNS, ROWS, SLICES } from "./lamps";
+import { Look } from "./material";
+import { CASCADES } from "./shadows";
+import { SHADOWS } from "./world";
+
+/** How surfaces throw light back: glTF's metal/rough model. Nothing here needs a binding. */
+const BRDF = `
+const PI = 3.14159265;
+
+// How many of a rough surface's tiny mirrors face \`h\`; \`a\` is the roughness squared.
+fn mirrors(a: f32, noh: f32) -> f32 {
+  let k = a / (1.0 - noh * noh + noh * noh * a * a);
+  return k * k / PI;
+}
+// What of the light gets past the mirrors' neighbours, there and back (Smith), over 4 nol nov.
+fn unhidden(a: f32, nov: f32, nol: f32) -> f32 {
+  let there = nol * sqrt(nov * nov * (1.0 - a * a) + a * a);
+  let back = nov * sqrt(nol * nol * (1.0 - a * a) + a * a);
+  return 0.5 / max(there + back, 1e-6);
+}
+fn fifth(x: f32) -> f32 {
+  let y = x * x;
+  return y * y * x;
+}
+fn squared(roughness: f32) -> f32 {
+  let r = max(roughness, 0.045);
+  return r * r;
+}
+
+// A surface seen from one side. \`share\` of the light goes back at once, off the mirrors; what does not
+// goes in, and comes out again as \`inside\`, its colour, if it isn't metal. So never more than came in.
+struct Surface {
+  normal: vec3f,
+  toward: vec3f,   // to the eye
+  nov: f32,
+  a: f32,
+  f0: vec3f,       // what a mirror of it throws back straight on
+  many: vec3f,     // makes up for light that bounces between the mirrors, which \`mirrors\` leaves out
+  share: vec3f,
+  inside: vec3f,
+}
+
+// \`split\`: the two sums of \`split_at\` for this angle and roughness.
+fn surface_of(n: vec3f, v: vec3f, color: vec3f, metal: f32, roughness: f32, split: vec2f) -> Surface {
+  let f0 = mix(vec3f(0.04), color, metal);
+  let many = 1.0 + f0 * (1.0 / max(split.x + split.y, 1e-3) - 1.0);
+  let share = min((f0 * split.x + split.y) * many, vec3f(1.0));
+  let inside = color * (1.0 - metal) * (1.0 - share);
+  return Surface(n, v, max(dot(n, v), 1e-4), squared(roughness), f0, many, share, inside);
+}
+
+// What of light from \`l\` goes to the eye, for each unit that falls on the surface there.
+fn thrown(s: Surface, l: vec3f) -> vec3f {
+  let nol = dot(s.normal, l);
+  if (nol <= 0.0) {
+    return vec3f(0.0);
+  }
+  let h = normalize(l + s.toward);
+  let f = s.f0 + (1.0 - s.f0) * fifth(1.0 - clamp(dot(s.toward, h), 0.0, 1.0));
+  let mirror = f * mirrors(s.a, clamp(dot(s.normal, h), 0.0, 1.0)) * unhidden(s.a, s.nov, nol) * s.many;
+  return (s.inside / PI + mirror) * nol;
+}
+`;
+
+/** Sums over directions, and the directions of a cube's pixels. */
+const SAMPLING = `
+// Evenly spread points in a square (Hammersley).
+fn spread(i: u32, n: u32) -> vec2f {
+  return vec2f((f32(i) + 0.5) / f32(n), f32(reverseBits(i)) * 2.3283064365386963e-10);
+}
+// A mirror's direction around z, more often where there are more of them.
+fn mirror_at(p: vec2f, a: f32) -> vec3f {
+  let c = sqrt((1.0 - p.y) / (1.0 + (a * a - 1.0) * p.y));
+  let s = sqrt(max(1.0 - c * c, 0.0));
+  return vec3f(cos(2.0 * PI * p.x) * s, sin(2.0 * PI * p.x) * s, c);
+}
+fn around(n: vec3f, v: vec3f) -> vec3f {
+  let up = select(vec3f(0.0, 1.0, 0.0), vec3f(1.0, 0.0, 0.0), abs(n.y) > 0.9);
+  let x = normalize(cross(up, n));
+  return x * v.x + cross(n, x) * v.y + n * v.z;
+}
+// How much light comes back off the mirrors when the same comes from everywhere, for f0 1 (x + y) and 0 (y).
+fn split_at(nov: f32, roughness: f32) -> vec2f {
+  let a = squared(roughness);
+  let v = vec3f(sqrt(max(1.0 - nov * nov, 0.0)), 0.0, nov);
+  var sum = vec2f(0.0);
+  for (var i = 0u; i < 1024u; i++) {
+    let h = mirror_at(spread(i, 1024u), a);
+    let voh = max(dot(v, h), 0.0);
+    let nol = 2.0 * voh * h.z - v.z;
+    if (nol > 0.0) {
+      let g = unhidden(a, nov, nol) * nol * voh * 4.0 / max(h.z, 1e-6);
+      let f = fifth(1.0 - voh);
+      sum += vec2f(1.0 - f, f) * g;
+    }
+  }
+  return sum / 1024.0;
+}
+fn cube_direction(face: u32, uv: vec2f) -> vec3f {
+  let p = uv * 2.0 - 1.0;
+  switch face {
+    case 0u: { return normalize(vec3f(1.0, -p.y, -p.x)); }
+    case 1u: { return normalize(vec3f(-1.0, -p.y, p.x)); }
+    case 2u: { return normalize(vec3f(p.x, 1.0, p.y)); }
+    case 3u: { return normalize(vec3f(p.x, -1.0, -p.y)); }
+    case 4u: { return normalize(vec3f(p.x, -p.y, 1.0)); }
+    default: { return normalize(vec3f(-p.x, -p.y, -1.0)); }
+  }
+}
+`;
+
+const SKY = `
+struct Sky {
+  zenith: vec4f,   // linear light, so all three
+  horizon: vec4f,  // w: how fast the glow around the sun ends, as a power
+  ground: vec4f,   // w: how much of the sun is soft edge
+  sun: vec4f,      // where it is; w: the tangent of its size
+  glow: vec4f,     // around the sun; w: how many times brighter the sun itself is
+}
+// How much there is of each of its colours in a direction: zenith, horizon, ground, glow.
+fn parts_at(sky: Sky, d: vec3f) -> vec4f {
+  let up = (1.0 - exp(-3.5 * max(d.y, 0.0))) / 0.9698;
+  let down = 1.0 - exp(-9.0 * max(-d.y, 0.0));
+  let near = max(dot(d, sky.sun.xyz), 0.0);
+  let glow = 0.25 * pow(near, sky.horizon.w * 0.125) + 0.75 * pow(near, sky.horizon.w);
+  return vec4f(vec3f(up, 1.0 - up, 0.0) * (1.0 - down) + vec3f(0.0, 0.0, down), glow * (1.0 - down));
+}
+fn sky_at(sky: Sky, d: vec3f) -> vec3f {
+  let much = parts_at(sky, d);
+  return sky.zenith.rgb * much.x + sky.horizon.rgb * much.y + sky.ground.rgb * much.z + sky.glow.rgb * much.w;
+}
+// The sun itself, which is only looked at: as a light it is one of the world's. It is round in the picture, also at
+// its edge, where a ball would look like an egg: so it is measured there, a metre \`ahead\` of the eye.
+fn sun_at(sky: Sky, d: vec3f, ahead: vec3f) -> vec3f {
+  let deep = dot(sky.sun.xyz, ahead);
+  let off = length(d / max(dot(d, ahead), 1e-4) - sky.sun.xyz / max(deep, 1e-4));
+  let size = sky.sun.w;
+  let edge = max(size * sky.ground.w, max(fwidth(off), 1e-7));
+  // The soft edge is inside, one of a pixel half and half.
+  let inside = clamp((size - off + 0.5 * max(edge - size * sky.ground.w, 0.0)) / edge, 0.0, 1.0);
+  let there = step(1e-7, size) * step(0.0, d.y);
+  return sky.glow.rgb * sky.glow.w * inside * inside * (3.0 - 2.0 * inside) * there;
+}
+`;
+
+/** What the tables of a world hold. */
+const TABLES = `
+struct View {
+  to_clip: mat4x4f,
+  from_clip: mat4x4f,
+  eye: vec4f,      // where it is, w 1; without perspective the direction to it, w 0
+  lights: f32,     // how many are for every pixel
+  levels: f32,     // of the surroundings' mirror image, less one
+  exposure: f32,
+  lamps: f32,      // 1: the cells have some
+  ahead: vec4f,    // where it looks; with w it gives a place's depth
+  cells: vec4f,    // columns and rows for a pixel, then a slice from the depth: a slope and a start
+  air: vec4f,      // how thick the fog is at its base, 1 over the metres to a third of it, its base, its start
+  fog: vec4f,      // its colour; w: 0 there is none, 1 that colour, 2 the sky's, 3 none, things get see-through
+  tints: mat4x4f,  // the sky's zenith, horizon, ground and glow: \`mirrored\` and \`scattered\` hold how much of each
+}
+struct Object {
+  x: vec4f,        // the matrix's rows
+  y: vec4f,
+  z: vec4f,
+  material: f32,
+  bones: f32,      // where its skin's bones begin
+  spare_z: f32,
+  spare_w: f32,
+}
+struct Vertex { x: f32, y: f32, z: f32, normal: u32, u: f32, v: f32, tangent: u32, color: u32 }
+struct Material {
+  color: vec4f,
+  glow: vec3f,
+  hole: f32,       // less alpha than this is a hole
+  metal: f32,
+  roughness: f32,
+  bumps: f32,
+  spare_x: f32,
+  opaque: f32,
+  bumpy: f32,      // 1: it has a normal map
+  clear: f32,      // 1: it isn't in the fog
+  spare: f32,
+}
+struct Light {
+  at: vec3f,
+  kind: f32,       // 0 sun, 1 point, 2 spot
+  color: vec3f,
+  end: f32,        // 1 over its range
+  back: vec4f,     // against where it shines
+  slope: f32,
+  start: f32,
+  shadow: f32,     // the number of its shadow, from 1, or 0
+  spare: f32,
+}
+// Of a sun: the ways right, up and towards it; then for each map its middle (2), 1 over half its side, how
+// large a pixel is; the lowest place in it and 1 over its depth. Of a spot: rows of the matrix to its map,
+// then how large a pixel is a metre away.
+struct Shadow { x: vec4f, y: vec4f, z: vec4f, w: vec4f, parts: array<vec4f, 8> }
+
+fn unfold(n: u32) -> vec3f {
+  let p = vec2f(f32(n & 65535u), f32(n >> 16u)) / 32767.0 - 32768.0 / 32767.0;
+  let z = 1.0 - abs(p.x) - abs(p.y);
+  let t = max(-z, 0.0);
+  return normalize(vec3f(p.x - select(-t, t, p.x >= 0.0), p.y - select(-t, t, p.y >= 0.0), z));
+}
+`;
+
+/** What every shader that draws a world can read. */
+const FRAME = `
+#include "scene3d/tables"
+@group(0) @binding(0) var<uniform> view: View;
+@group(0) @binding(1) var<storage, read> objects: array<Object>;
+@group(0) @binding(2) var<storage, read> seen: array<f32>;
+@group(0) @binding(3) var<storage, read> materials: array<Material>;
+@group(0) @binding(4) var<storage, read> lights: array<Light>;
+@group(0) @binding(5) var mirrored: texture_cube<f32>;
+@group(0) @binding(6) var scattered: texture_cube<f32>;
+@group(0) @binding(7) var split: texture_2d<f32>;
+@group(0) @binding(8) var smoothly: sampler;
+@group(0) @binding(9) var<storage, read> cells: array<u32>;
+@group(0) @binding(10) var<uniform> shadows: array<Shadow, ${SHADOWS - 1}>;
+@group(0) @binding(11) var sun_maps: texture_depth_2d_array;
+@group(0) @binding(12) var spot_maps: texture_depth_2d_array;
+@group(0) @binding(13) var nearer: sampler_comparison;
+@group(1) @binding(0) var<storage, read> vertices: array<Vertex>;
+`;
+
+/** How much of a light gets to a place. */
+const SHADE = `
+// How much of what a map says around a place is nothing nearer to the light: over 5 by 5 pixels, those in the
+// middle counting most, in 9 looks (as Ignacio Castano did it for The Witness). \`slope\`: how the surface's
+// own depth changes with uv, so that a leaning one isn't in its own shadow.
+fn soft(map: texture_depth_2d_array, uv: vec2f, layer: i32, depth: f32, slope: vec2f) -> f32 {
+  let size = f32(textureDimensions(map).x);
+  let whole = floor(uv * size + 0.5);
+  let s = uv * size + 0.5 - whole;
+  let base = (whole - 0.5) / size;
+  let u0 = 4.0 - 3.0 * s;
+  let u2 = 1.0 + 3.0 * s;
+  let a = base + ((3.0 - 2.0 * s) / u0 - 2.0) / size;
+  let b = base + (3.0 + s) / (7.0 * size);
+  let c = base + (s / u2 + 2.0) / size;
+  // One by one: a loop over arrays takes twice as long.
+  let top = u0.x * look(map, vec2f(a.x, a.y), layer, uv, depth, slope) +
+    7.0 * look(map, vec2f(b.x, a.y), layer, uv, depth, slope) +
+    u2.x * look(map, vec2f(c.x, a.y), layer, uv, depth, slope);
+  let middle = u0.x * look(map, vec2f(a.x, b.y), layer, uv, depth, slope) +
+    7.0 * look(map, vec2f(b.x, b.y), layer, uv, depth, slope) +
+    u2.x * look(map, vec2f(c.x, b.y), layer, uv, depth, slope);
+  let bottom = u0.x * look(map, vec2f(a.x, c.y), layer, uv, depth, slope) +
+    7.0 * look(map, vec2f(b.x, c.y), layer, uv, depth, slope) +
+    u2.x * look(map, vec2f(c.x, c.y), layer, uv, depth, slope);
+  return (u0.y * top + 7.0 * middle + u2.y * bottom) / 144.0;
+}
+fn look(map: texture_depth_2d_array, at: vec2f, layer: i32, uv: vec2f, depth: f32, slope: vec2f) -> f32 {
+  // Under all there is nothing.
+  return textureSampleCompareLevel(map, nearer, at, layer, clamp(depth + dot(at - uv, slope), 0.0, 1.0));
+}
+// Each look takes in the pixels around it, over which \`slope\` can't help: a place is looked up from so many
+// pixels off its surface, by as much as that leans.
+const REACH = 1.6;
+
+// What map \`i\` of the sun knows of a place, as the maps have it: added to \`sum\`'s x, and taken from its y, what
+// is still to know. \`out\` and \`lean\`: the surface's, for a pixel of a metre.
+fn from_map(sum: vec2f, i: i32, place: vec3f, out: vec3f, lean: vec2f) -> vec2f {
+  let map = shadows[0].parts[2 * i];
+  let deep = shadows[0].parts[2 * i + 1];
+  let p = place + out * map.w;
+  let q = (p.xy - map.xy) * map.z;
+  let edge = max(abs(q.x), abs(q.y));
+  if (sum.y <= 0.0 || edge >= 0.995 || p.z < deep.x) {
+    return sum;
+  }
+  // Near its edge each goes over into the next, and the last into light.
+  let part = min(sum.y, clamp((0.995 - edge) * 12.0, 0.0, 1.0));
+  let slope = lean * vec2f(-2.0, 2.0) / map.z * deep.y;
+  let lit = soft(sun_maps, q * vec2f(0.5, -0.5) + 0.5, i, (p.z - deep.x) * deep.y, slope);
+  return sum + vec2f(part * lit, -part);
+}
+// \`n\`: the surface's own way up, without bumps.
+fn sun_reaches(at: vec3f, n: vec3f) -> f32 {
+  let place = vec3f(dot(shadows[0].x.xyz, at), dot(shadows[0].y.xyz, at), dot(shadows[0].z.xyz, at));
+  let up = vec3f(dot(shadows[0].x.xyz, n), dot(shadows[0].y.xyz, n), dot(shadows[0].z.xyz, n));
+  let out = up * REACH * length(up.xy);
+  let lean = up.xy / max(up.z, 1e-3);
+  // One by one too: this and \`soft\` as loops cost 3.5 ms more than no shadows, like this about one.
+  var sum = vec2f(0.0, 1.0);
+  ${Array.from({ length: CASCADES }, (_, i) => `sum = from_map(sum, ${i}, place, out, lean);`).join(" ")}
+  return sum.x + sum.y;
+}
+fn across(n: vec3f) -> vec3f {
+  return normalize(cross(n, select(vec3f(0.0, 1.0, 0.0), vec3f(1.0, 0.0, 0.0), abs(n.y) > 0.7)));
+}
+fn on_map(number: u32, at: vec3f) -> vec3f {
+  let shadow = &shadows[number - 1u];
+  let p = vec4f(at, 1.0);
+  return vec3f(dot((*shadow).x, p), dot((*shadow).y, p), dot((*shadow).z, p)) / dot((*shadow).w, p);
+}
+// \`to\`: the way to the lamp.
+fn spot_reaches(number: u32, at: vec3f, n: vec3f, to: vec3f) -> f32 {
+  let shadow = &shadows[number - 1u];
+  let pixel = (*shadow).parts[0].x * dot((*shadow).w, vec4f(at, 1.0));
+  let c = dot(n, to);
+  let p = vec4f(at + n * REACH * pixel * sqrt(max(1.0 - c * c, 0.0)), 1.0);
+  let w = dot((*shadow).w, p);
+  let q = vec2f(dot((*shadow).x, p), dot((*shadow).y, p)) / w;
+  if (w <= 0.0 || max(abs(q.x), abs(q.y)) >= 0.995) {
+    return 1.0;
+  }
+  let depth = dot((*shadow).z, p) / w;
+  // Two places a little farther on the surface tell its slope: in the map a plane is a plane.
+  let a = across(n) * pixel;
+  let b = cross(n, a);
+  let u = on_map(number, p.xyz + a) - vec3f(q, depth);
+  let v = on_map(number, p.xyz + b) - vec3f(q, depth);
+  let k = u.x * v.y - u.y * v.x;
+  let slope = select(vec2f(0.0), vec2f(u.z * v.y - v.z * u.y, v.z * u.x - u.z * v.x) / k, abs(k) > 1e-20);
+  return soft(spot_maps, q * vec2f(0.5, -0.5) + 0.5, i32(number) - 2, depth * 1.0002, slope * vec2f(2.0, -2.0));
+}
+`;
+
+/** A lit surface; \`MAPS\`, \`PIXEL\` and \`RESULT\` are put in by `surfaceShader`. */
+const SURFACE = `
+#include "scene3d/brdf"
+#include "scene3d/frame"
+#include "scene3d/shade"
+struct V {
+  @builtin(position) pos: vec4f,
+  @location(0) at: vec3f,
+  // Taken inside the triangle: at its edge a pixel's middle may be outside, where they mean nothing. A place
+  // is still in its plane there, and the bumps need how it changes, which is only right between middles.
+  @location(1) @interpolate(perspective, centroid) normal: vec3f,
+  @location(2) @interpolate(perspective, centroid) tangent: vec4f,
+  @location(3) uv: vec2f,
+  @location(4) color: vec4f,
+  @location(5) @interpolate(flat) material: u32,
+  @location(6) @interpolate(flat) side: f32,  // -1: mirrored
+}
+
+@vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> V {
+  let o = object_of(v, i);
+  let c = vertices[v];
+  let p = vec4f(c.x, c.y, c.z, 1.0);
+  let at = vec3f(dot(o.x, p), dot(o.y, p), dot(o.z, p));
+  // The matrix for normals, right for uneven scales too: its rows but for their length. A mirroring one
+  // turns them inside out, and its triangles' fronts to the back: \`fs\` takes both back at once.
+  let across = mat3x3f(cross(o.y.xyz, o.z.xyz), cross(o.z.xyz, o.x.xyz), cross(o.x.xyz, o.y.xyz));
+  let side = select(1.0, -1.0, dot(o.x.xyz, across[0]) < 0.0);
+  let t = unfold(c.tangent);
+  let tangent = vec3f(dot(o.x.xyz, t), dot(o.y.xyz, t), dot(o.z.xyz, t));
+  var hand = 0.0;
+  if (c.tangent != 0u) {
+    hand = select(-side, side, (c.tangent & 1u) == 1u);
+  }
+  return V(view.to_clip * vec4f(at, 1.0), at, direction(unfold(c.normal) * across, vec3f(0.0)), vec4f(tangent, hand),
+    vec2f(c.u, c.v), unpack4x8unorm(c.color), u32(o.material), side);
+}
+
+// What the light \`i\` sends at a surface's place, thrown back to the eye. \`n\`: its way up without bumps.
+fn lit_by(i: u32, s: Surface, at: vec3f, n: vec3f) -> vec3f {
+  let lamp = lights[i];
+  var to = lamp.back.xyz;
+  var reach = 1.0;
+  if (lamp.kind != 0.0) {
+    let d = lamp.at - at;
+    let far = dot(d, d);
+    to = d * inverseSqrt(max(far, 1e-12));
+    let past = far * lamp.end * lamp.end;
+    let left = clamp(1.0 - past * past, 0.0, 1.0);
+    reach = left * left / max(far, 1e-4);
+    if (lamp.kind == 2.0) {
+      // Half of its square is 1 - the cosine, and exact in a narrow cone, where the cosine is nearly 1.
+      let off = to - lamp.back.xyz;
+      let cone = clamp(lamp.start - 0.5 * dot(off, off) * lamp.slope, 0.0, 1.0);
+      reach *= cone * cone;
+    }
+  }
+  if (reach <= 0.0 || dot(s.normal, to) <= 0.0) {
+    return vec3f(0.0);
+  }
+  if (lamp.shadow == 1.0) {
+    reach *= sun_reaches(at, n);
+  } else if (lamp.shadow > 1.0) {
+    reach *= spot_reaches(u32(lamp.shadow), at, n, to);
+  }
+  return thrown(s, to) * lamp.color * reach;
+}
+// The number of the cell that a pixel's place is in (lamps.velt).
+fn cell_of(pixel: vec2f, at: vec3f) -> u32 {
+  let depth = dot(view.ahead.xyz, at) + view.ahead.w;
+  let along = select(depth, log2(max(depth, 1e-30)), view.eye.w == 1.0);
+  let slice = u32(clamp(along * view.cells.z + view.cells.w, 0.0, ${SLICES - 1}.0));
+  let tile = min(vec2u(pixel * view.cells.xy), vec2u(${COLUMNS - 1}u, ${ROWS - 1}u));
+  return (slice * ${ROWS}u + tile.y) * ${COLUMNS}u + tile.x;
+}
+
+// What fog leaves of a place's light: it is as thick as e to the height says, so along a line it has a sum.
+fn seen_through(at: vec3f) -> f32 {
+  let depth = dot(view.ahead.xyz, at) + view.ahead.w;
+  let way = select(view.ahead.xyz * depth, at - view.eye.xyz, view.eye.w == 1.0);
+  let from_height = at.y - way.y - view.air.z;
+  let far = max(length(way) - view.air.w, 0.0);
+  let up = way.y * view.air.y;
+  let even = select((1.0 - exp(-clamp(up, -60.0, 60.0))) / up, 1.0 - 0.5 * up, abs(up) < 1e-3);
+  return exp(-view.air.x * far * even * exp(min(-from_height * view.air.y, 60.0)));
+}
+// \`c\`, already times its \`a\`, with the fog before it; \`adds\`: it only adds light, so there is only less of it.
+fn fogged(c: vec4f, at: vec3f, v: vec3f, adds: bool) -> vec4f {
+  let left = seen_through(at);
+  if (adds) {
+    return vec4f(c.rgb * left, c.a);
+  }
+  if (view.fog.w == 3.0) {
+    return c * left;
+  }
+  let own = view.fog.rgb;
+  let air = select(own, (view.tints * textureSampleLevel(mirrored, smoothly, -v, 0.0)).rgb, view.fog.w == 2.0);
+  return vec4f(mix(air * c.a, c.rgb, left), c.a);
+}
+
+fn direction(v: vec3f, other: vec3f) -> vec3f {
+  let n = dot(v, v);
+  return select(other, v * inverseSqrt(n), n > 1e-30);
+}
+
+OBJECT
+PIXEL
+struct Looks { color: vec4f, metal: f32, roughness: f32, open: f32, glow: vec3f, bump: vec3f }
+MAPS
+
+@fragment fn fs(in: V, @builtin(front_facing) front: bool) -> P {
+  let m = materials[in.material];
+  let l = looks(m, in);
+  let sharp = fwidth(l.color.a);
+  let v = direction(view.eye.xyz - in.at * view.eye.w, vec3f(0.0, 0.0, 1.0));
+  let a = max(l.color.a, m.opaque);
+  var c = vec4f(l.color.rgb * a, a);
+  if (!UNLIT) {
+    c = vec4f(light_from(m, l, in, v, front) * a, a);
+  }
+  if (view.fog.w > m.clear * 4.0) {
+    c = fogged(c, in.at, v, ADDS);
+  }
+  let bright = min(max(c.rgb * view.exposure, vec3f(0.0)), vec3f(6e4));
+  // What adds light covers nothing, but where there is nothing it must show: as much as it is bright.
+  let done = vec4f(bright, select(c.a, min(max(max(bright.r, bright.g), bright.b), 1.0), ADDS));
+  RESULT
+}
+
+// All that comes from a surface towards the eye.
+fn light_from(m: Material, l: Looks, in: V, v: vec3f, front: bool) -> vec3f {
+  let flat_n = direction(in.normal, v) * select(-1.0, 1.0, front);
+  // Where the surface bends within a pixel, its highlight is spread, or it would sparkle.
+  let bend = max(abs(dpdx(flat_n)), abs(dpdy(flat_n)));
+  let roughness = min(max(l.roughness, 0.045) + max(max(bend.x, bend.y), bend.z), 1.0);
+  let n = bent(m, flat_n, l.bump, in, select(-in.side, in.side, front));
+  let nov = clamp(dot(n, v), 0.0, 1.0);
+  let s = surface_of(n, v, l.color.rgb, l.metal, roughness, textureSampleLevel(split, smoothly, vec2f(nov, roughness), 0.0).xy);
+
+  let around = (view.tints * textureSampleLevel(scattered, smoothly, n, 0.0)).rgb;
+  let back = (view.tints * textureSampleLevel(mirrored, smoothly, reflect(-v, n), roughness * view.levels)).rgb;
+  var light = (s.inside * around + s.share * back) * l.open + l.glow;
+  for (var i = 0u; i < u32(view.lights); i++) {
+    light += lit_by(cells[${CELLS + 1}u + i], s, in.at, flat_n);
+  }
+  if (view.lamps == 1.0) {
+    let cell = cell_of(in.pos.xy, in.at);
+    let end = cells[cell + 1u];
+    for (var i = cells[cell]; i < end; i++) {
+      light += lit_by(cells[i], s, in.at, flat_n);
+    }
+  }
+  return light;
+}
+`;
+
+const PLAIN = `
+fn looks(m: Material, in: V) -> Looks {
+  return Looks(m.color * in.color, m.metal, m.roughness, 1.0, m.glow, vec3f(0.0, 0.0, 1.0));
+}
+fn bent(m: Material, n: vec3f, bump: vec3f, in: V, facing: f32) -> vec3f {
+  return n;
+}`;
+
+const MAPPED = `
+@group(2) @binding(0) var color_map: texture_2d<f32>;
+@group(2) @binding(1) var normal_map: texture_2d<f32>;
+@group(2) @binding(2) var metal_rough_map: texture_2d<f32>;
+@group(2) @binding(3) var occlusion_map: texture_2d<f32>;
+@group(2) @binding(4) var glow_map: texture_2d<f32>;
+@group(2) @binding(5) var again: sampler;
+fn looks(m: Material, in: V) -> Looks {
+  let mr = textureSample(metal_rough_map, again, in.uv);
+  let bump = textureSample(normal_map, again, in.uv).xyz * 2.0 - 1.0;
+  return Looks(m.color * in.color * textureSample(color_map, again, in.uv), m.metal * mr.b, m.roughness * mr.g,
+    textureSample(occlusion_map, again, in.uv).r, m.glow * textureSample(glow_map, again, in.uv).rgb,
+    vec3f(bump.xy * m.bumps, bump.z));
+}
+// A bump's direction in the world. Without tangents they come from how the image lies on the surface. Seen from
+// behind (\`facing\` -1) all of it is turned round, not only \`n\`: a hill is a hollow there.
+fn bent(m: Material, n: vec3f, bump: vec3f, in: V, facing: f32) -> vec3f {
+  let px = cross(dpdy(in.at), n);
+  let py = cross(n, dpdx(in.at));
+  let dx = dpdx(in.uv);
+  let dy = dpdy(in.uv);
+  // Rows of pixels go down, so this is against where the image goes right, and where it goes up.
+  var t = -(px * dx.x + py * dy.x) * facing;
+  var b = (px * dx.y + py * dy.y) * facing;
+  if (in.tangent.w != 0.0) {
+    t = in.tangent.xyz * facing;
+    b = cross(n, in.tangent.xyz) * in.tangent.w;
+  }
+  let none = vec3f(0.0);
+  let bumped = direction(direction(t, none) * bump.x + direction(b, none) * bump.y + n * bump.z, n);
+  return select(n, bumped, m.bumpy == 1.0);
+}`;
+
+// At a hole's edge only some of the pixel's samples are covered, as at a triangle's.
+const HOLED = `
+struct P { @location(0) color: vec4f, @builtin(sample_mask) samples: u32 }`;
+const HOLED_RESULT = `
+  let inside = clamp((l.color.a - m.hole) / max(sharp, 1e-3) + 0.5, 0.0, 1.0);
+  return P(done, (1u << u32(round(inside * f32(SAMPLES)))) - 1u);`;
+const WHOLE = `
+struct P { @location(0) color: vec4f }`;
+
+/** The shader of a surface with this `Look`. */
+export function surfaceShader(look: i64, samples: i32): string {
+  const holes = (look & Look.Holes) !== 0;
+  const result = holes ? HOLED_RESULT.replace("SAMPLES", `${samples}`) : "return P(done);";
+  return SURFACE.replace("MAPS", (look & Look.Maps) !== 0 ? MAPPED : PLAIN)
+    .replace("PIXEL", holes ? HOLED : WHOLE)
+    .replace("OBJECT", objectOf((look & Look.Bones) !== 0, 14))
+    .replace("UNLIT", (look & Look.Unlit) !== 0 ? "true" : "false")
+    .replaceAll("ADDS", (look & Look.Adds) !== 0 ? "true" : "false")
+    .replace("RESULT", result);
+}
+
+/**
+ * How a shader gets the object of a corner: as it is, or with the matrix that its bones make for this corner, from
+ * a `binding` of group 0. All that is worked out from the matrix is right for both.
+ */
+function objectOf(bent: bool, binding: i64): string {
+  if (!bent) {
+    return "fn object_of(v: u32, i: u32) -> Object { return objects[u32(seen[i])]; }";
+  }
+  return `
+struct Bone { x: vec4f, y: vec4f, z: vec4f }
+@group(0) @binding(${binding}) var<storage, read> bones: array<Bone>;
+@group(1) @binding(1) var<storage, read> bends: array<vec4u>;
+fn object_of(v: u32, i: u32) -> Object {
+  var o = objects[u32(seen[i])];
+  let b = bends[v];
+  let first = u32(o.bones);
+  let which = vec4u(b.x & 65535u, b.x >> 16u, b.y & 65535u, b.y >> 16u);
+  // They make up one, but for what rounding took.
+  var much = vec4f(unpack2x16unorm(b.z), unpack2x16unorm(b.w));
+  much /= dot(much, vec4f(1.0));
+  o.x = vec4f(0.0);
+  o.y = vec4f(0.0);
+  o.z = vec4f(0.0);
+  for (var k = 0; k < 4; k++) {
+    let bone = bones[first + which[k]];
+    o.x += bone.x * much[k];
+    o.y += bone.y * much[k];
+    o.z += bone.z * much[k];
+  }
+  return o;
+}`;
+}
+
+/** A surface in its colour alone, a little darker below: quickly made, for as long as its own shader isn't. */
+export function plainShader(bent: bool): string {
+  return PLAIN_SHADER.replace("OBJECT", objectOf(bent, 4));
+}
+
+const PLAIN_SHADER = `
+#include "scene3d/tables"
+@group(0) @binding(0) var<uniform> view: View;
+@group(0) @binding(1) var<storage, read> objects: array<Object>;
+@group(0) @binding(2) var<storage, read> seen: array<f32>;
+@group(0) @binding(3) var<storage, read> materials: array<Material>;
+@group(1) @binding(0) var<storage, read> vertices: array<Vertex>;
+OBJECT
+struct V { @builtin(position) pos: vec4f, @location(0) color: vec3f }
+@vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> V {
+  let o = object_of(v, i);
+  let c = vertices[v];
+  let p = vec4f(c.x, c.y, c.z, 1.0);
+  let up = dot(o.y.xyz, unfold(c.normal)) / max(length(o.y.xyz), 1e-6);
+  let color = materials[u32(o.material)].color.rgb * unpack4x8unorm(c.color).rgb;
+  let at = vec4f(dot(o.x, p), dot(o.y, p), dot(o.z, p), 1.0);
+  return V(view.to_clip * at, color * (0.7 + 0.3 * up) * view.exposure);
+}
+@fragment fn fs(in: V) -> @location(0) vec4f {
+  return vec4f(clamp(in.color, vec3f(0.0), vec3f(6e4)), 1.0);
+}
+`;
+
+/** What a light sees of a surface: how far away it is, and if it \`holes\`, where it isn't. */
+export function casterShader(holes: bool, mapped: bool, bent: bool): string {
+  const p = "@builtin(position) vec4f";
+  return `
+#include "scene3d/tables"
+struct Lens { to_clip: mat4x4f }
+@group(0) @binding(0) var<uniform> lens: Lens;
+@group(0) @binding(1) var<storage, read> objects: array<Object>;
+@group(0) @binding(2) var<storage, read> seen: array<f32>;
+@group(1) @binding(0) var<storage, read> vertices: array<Vertex>;
+${objectOf(bent, holes ? 4 : 3)}
+fn place(v: u32, i: u32) -> vec4f {
+  let o = object_of(v, i);
+  let p = vec4f(vertices[v].x, vertices[v].y, vertices[v].z, 1.0);
+  return lens.to_clip * vec4f(dot(o.x, p), dot(o.y, p), dot(o.z, p), 1.0);
+}
+${holes ? CASTER_HOLES.replace("ALPHA", mapped ? CASTER_MAP : "1.0") : `
+@vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> ${p} { return place(v, i); }`}
+${mapped ? CASTER_IMAGES : ""}`;
+}
+
+const CASTER_HOLES = `
+@group(0) @binding(3) var<storage, read> materials: array<Material>;
+struct V {
+  @builtin(position) pos: vec4f,
+  @location(0) uv: vec2f,
+  @location(1) alpha: f32,
+  @location(2) @interpolate(flat) hole: f32,
+}
+@vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> V {
+  let m = materials[u32(objects[u32(seen[i])].material)];
+  let c = vertices[v];
+  return V(place(v, i), vec2f(c.u, c.v), m.color.a * unpack4x8unorm(c.color).a, m.hole);
+}
+@fragment fn fs(in: V) {
+  if (in.alpha * ALPHA < in.hole) {
+    discard;
+  }
+}`;
+const CASTER_MAP = "textureSample(color_map, again, in.uv).a";
+const CASTER_IMAGES = `
+@group(2) @binding(0) var color_map: texture_2d<f32>;
+@group(2) @binding(1) var again: sampler;`;
+
+/** The sky behind everything: a triangle over the picture, as far away as can be. */
+export const SKY_SHADER = `
+#include "scene3d/sky"
+struct Behind { from_clip: mat4x4f, ahead: vec4f, sky: Sky }  // ahead: where it looks; w: the exposure
+@group(0) @binding(0) var<uniform> behind: Behind;
+struct V { @builtin(position) pos: vec4f, @location(0) at: vec2f }
+@vertex fn vs(@builtin(vertex_index) i: u32) -> V {
+  let p = vec2f(f32((i << 1u) & 2u), f32(i & 2u)) * 2.0 - 1.0;
+  return V(vec4f(p, 0.0, 1.0), p);
+}
+@fragment fn fs(in: V) -> @location(0) vec4f {
+  let near = behind.from_clip * vec4f(in.at, 1.0, 1.0);
+  let far = behind.from_clip * vec4f(in.at, 0.5, 1.0);
+  let d = normalize(far.xyz / far.w - near.xyz / near.w);
+  let c = (sky_at(behind.sky, d) + sun_at(behind.sky, d, behind.ahead.xyz)) * behind.ahead.w;
+  return vec4f(min(c, vec3f(6e4)), 1.0);
+}
+`;
+
+/** The surroundings as light, but not yet its colours (`parts_at`): \`mirror\` for one roughness, \`scatter\` for what isn't a mirror at all. */
+export const SURROUNDINGS_SHADER = `
+#include "scene3d/brdf"
+#include "scene3d/sampling"
+#include "scene3d/sky"
+struct Job { how: vec4f, sky: Sky }  // how: the roughness
+@group(0) @binding(0) var<uniform> job: Job;
+@group(0) @binding(1) var into: texture_storage_2d_array<rgba16float, write>;
+
+fn towards(id: vec3u) -> vec3f {
+  return cube_direction(id.z, (vec2f(id.xy) + 0.5) / vec2f(textureDimensions(into)));
+}
+@compute @workgroup_size(8, 8) fn mirror(@builtin(global_invocation_id) id: vec3u) {
+  let n = towards(id);
+  if (job.how.x == 0.0) {
+    textureStore(into, id.xy, id.z, parts_at(job.sky, n));
+    return;
+  }
+  let a = squared(job.how.x);
+  var sum = vec4f(0.0);
+  var all = 0.0;
+  for (var i = 0u; i < 256u; i++) {
+    let h = around(n, mirror_at(spread(i, 256u), a));
+    let l = reflect(-n, h);
+    let nol = dot(n, l);
+    if (nol > 0.0) {
+      sum += parts_at(job.sky, l) * nol;
+      all += nol;
+    }
+  }
+  textureStore(into, id.xy, id.z, sum / max(all, 1e-6));
+}
+@compute @workgroup_size(8, 8) fn scatter(@builtin(global_invocation_id) id: vec3u) {
+  let n = towards(id);
+  var sum = vec4f(0.0);
+  for (var i = 0u; i < 1024u; i++) {
+    let p = spread(i, 1024u);
+    let r = sqrt(p.y);
+    let l = vec3f(cos(2.0 * PI * p.x) * r, sin(2.0 * PI * p.x) * r, sqrt(1.0 - p.y));
+    sum += parts_at(job.sky, around(n, l));
+  }
+  textureStore(into, id.xy, id.z, sum / 1024.0);
+}
+`;
+
+/** \`split_at\` for every angle (across) and roughness (down). */
+export const SPLIT_SHADER = `
+#include "scene3d/brdf"
+#include "scene3d/sampling"
+@group(0) @binding(0) var into: texture_storage_2d<rgba16float, write>;
+@compute @workgroup_size(8, 8) fn main(@builtin(global_invocation_id) id: vec3u) {
+  let p = (vec2f(id.xy) + 0.5) / vec2f(textureDimensions(into));
+  textureStore(into, id.xy, vec4f(split_at(p.x, p.y), 0.0, 1.0));
+}
+`;
+
+/** How the picture is finished: `Renderer` writes it. */
+const FINISH = `
+struct Finish {
+  back: vec4f,   // as the target takes it, times its alpha
+  how: vec4f,    // the tone curve, whether the target takes linear light
+  bloom: vec4f,  // how much of it, how wide, from what light on
+  light: vec4f,  // the background as light
+}
+@group(0) @binding(0) var<uniform> finish: Finish;`;
+
+/** The mean around a place of a smaller image, so soft that its pixels aren't seen. */
+const TENT = `
+fn tent(image: texture_2d<f32>, uv: vec2f) -> vec3f {
+  // Four places between its pixels: the sampler reads four pixels at each.
+  let d = 0.5 / vec2f(textureDimensions(image));
+  let sum = textureSampleLevel(image, smoothly, uv - d, 0.0) + textureSampleLevel(image, smoothly, uv + d, 0.0) +
+    textureSampleLevel(image, smoothly, uv + vec2f(d.x, -d.y), 0.0) +
+    textureSampleLevel(image, smoothly, uv + vec2f(-d.x, d.y), 0.0);
+  return sum.rgb * 0.25;
+}`;
+
+/** Light spread around: the finish's part of it, and what is there without. */
+const BLOOM_LAST = `
+@group(0) @binding(2) var near: texture_2d<f32>;
+@group(0) @binding(3) var wide: texture_2d<f32>;
+@group(0) @binding(4) var smoothly: sampler;
+fn around(at: vec2f) -> vec3f {
+  // The last step up, from a quarter of the size, is made here: an image of half the size for it costs more.
+  let uv = at / vec2f(textureDimensions(taken));
+  let a = textureSampleLevel(near, smoothly, uv, 0.0).rgb;
+  let b = textureSampleLevel(wide, smoothly, uv, 0.0).rgb;
+  return mix(a, b, finish.bloom.y) * finish.bloom.x;
+}`;
+const NO_BLOOM = "fn around(at: vec2f) -> vec3f { return vec3f(0.0); }";
+
+/** The light over the threshold, at half the size. */
+const BLOOM_FIRST = `
+${FINISH}
+@group(0) @binding(1) var taken: TEXTURE;
+@group(0) @binding(2) var into: texture_storage_2d<rgba16float, write>;
+@compute @workgroup_size(8, 8) fn main(@builtin(global_invocation_id) id: vec3u) {
+  let size = textureDimensions(into);
+  if (id.x >= size.x || id.y >= size.y) {
+    return;
+  }
+  let last = textureDimensions(taken) - 1u;
+  var sum = vec3f(0.0);
+  for (var k = 0u; k < 4u; k++) {
+    let at = min(id.xy * 2u + vec2u(k & 1u, k >> 1u), last);
+    // Of each pixel another of its samples: as good here as all, in a quarter of the time.
+    let c = clamp(textureLoad(taken, at, i32(k) % SAMPLES).rgb, vec3f(0.0), vec3f(6e4));
+    let peak = max(c.r, max(c.g, c.b));
+    // One very bright spot would come and go with every pixel it moves: there is an end to it.
+    sum += c * (max(min(peak, 64.0) - finish.bloom.z, 0.0) / max(peak, 1e-4));
+  }
+  textureStore(into, id.xy, vec4f(sum * 0.25, 1.0));
+}`;
+
+/** Half the size again. Jimenez's 13 places, so that what moves doesn't flicker. */
+export const BLOOM_DOWN = `
+@group(0) @binding(0) var larger: texture_2d<f32>;
+@group(0) @binding(1) var smoothly: sampler;
+@group(0) @binding(2) var into: texture_storage_2d<rgba16float, write>;
+@compute @workgroup_size(8, 8) fn main(@builtin(global_invocation_id) id: vec3u) {
+  let size = textureDimensions(into);
+  if (id.x >= size.x || id.y >= size.y) {
+    return;
+  }
+  let uv = (vec2f(id.xy) + 0.5) / vec2f(size);
+  let d = 1.0 / vec2f(textureDimensions(larger));
+  var sum = vec3f(0.0);
+  for (var y = -2; y <= 2; y++) {
+    for (var x = -2; x <= 2; x++) {
+      if (((x + y) & 1) != 0) {
+        continue;
+      }
+      // The inner four are half of it. Of the rest a corner is in one square of four, a side in two, the middle in
+      // all. (Whole numbers: half of 1 is 0.)
+      let weight = 0.03125 * f32((2 - abs(x) / 2) * (2 - abs(y) / 2));
+      sum += textureSampleLevel(larger, smoothly, uv + vec2f(f32(x), f32(y)) * d, 0.0).rgb * weight;
+    }
+  }
+  textureStore(into, id.xy, vec4f(sum, 1.0));
+}`;
+
+/** Twice the size: what is there mixed with what is wider. */
+export const BLOOM_UP = `
+${FINISH}
+@group(0) @binding(1) var near: texture_2d<f32>;
+@group(0) @binding(2) var wide: texture_2d<f32>;
+@group(0) @binding(3) var smoothly: sampler;
+@group(0) @binding(4) var into: texture_storage_2d<rgba16float, write>;
+${TENT}
+@compute @workgroup_size(8, 8) fn main(@builtin(global_invocation_id) id: vec3u) {
+  let size = textureDimensions(into);
+  if (id.x >= size.x || id.y >= size.y) {
+    return;
+  }
+  let uv = (vec2f(id.xy) + 0.5) / vec2f(size);
+  let c = mix(textureLoad(near, id.xy, 0).rgb, tent(wide, uv), finish.bloom.y);
+  textureStore(into, id.xy, vec4f(c, 1.0));
+}`;
+
+export function bloomFirst(samples: i32): string {
+  return ofSamples(BLOOM_FIRST, samples);
+}
+
+const MEAN_OF_ONE = `
+fn mean(at: vec2i, more: vec3f) -> vec4f {
+  return curved(textureLoad(taken, at, 0), more);
+}`;
+/** Only at edges do the samples differ; the curve is the dear part, so elsewhere it is worked out once. */
+const MEAN_OF_FOUR = `
+fn mean(at: vec2i, more: vec3f) -> vec4f {
+  let a = textureLoad(taken, at, 0);
+  let b = textureLoad(taken, at, 1);
+  let c = textureLoad(taken, at, 2);
+  let d = textureLoad(taken, at, 3);
+  let first = curved(a, more);
+  if (all(a == b) && all(a == c) && all(a == d)) {
+    return first;
+  }
+  return (first + curved(b, more) + curved(c, more) + curved(d, more)) * 0.25;
+}`;
+
+/**
+ * Light to picture: each sample by itself, so that an edge against something very bright is smooth too. The
+ * colours that come out are premultiplied and in sRGB, as the UI's are.
+ */
+const FINISH_SHADER = `
+${FINISH}
+@group(0) @binding(1) var taken: TEXTURE;
+AROUND
+@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+  return vec4f(vec2f(f32((i << 1u) & 2u), f32(i & 2u)) * 2.0 - 1.0, 0.0, 1.0);
+}
+
+// Khronos's PBR Neutral: colours stay what they are, only what is very bright is held back.
+fn neutral(light: vec3f) -> vec3f {
+  let least = min(light.r, min(light.g, light.b));
+  let c = light - select(0.04, least - 6.25 * least * least, least < 0.08);
+  let peak = max(c.r, max(c.g, c.b));
+  let start = 0.76;
+  if (peak < start) {
+    return c;
+  }
+  let d = 1.0 - start;
+  let now = 1.0 - d * d / (peak + d - start);
+  let pale = 1.0 - 1.0 / (0.15 * (peak - now) + 1.0);
+  return mix(c * now / peak, vec3f(now), pale);
+}
+// ACES, as Stephen Hill fitted it: a film's strong contrast. Brightened, so that grey stays about as it is.
+fn film(light: vec3f) -> vec3f {
+  let into = mat3x3f(0.59719, 0.07600, 0.02840, 0.35458, 0.90834, 0.13383, 0.04823, 0.01566, 0.83777);
+  let out = mat3x3f(1.60475, -0.10208, -0.00327, -0.53108, 1.10813, -0.07276, -0.07367, -0.00605, 1.07602);
+  let v = into * light / 0.6;
+  return out * ((v * (v + 0.0245786) - 0.000090537) / (v * (0.983729 * v + 0.4329510) + 0.238081));
+}
+fn curve(c: vec3f) -> vec3f {
+  var t = c;
+  if (finish.how.x == 1.0) {
+    t = neutral(c);
+  } else if (finish.how.x == 2.0) {
+    t = film(c);
+  }
+  return clamp(t, vec3f(0.0), vec3f(1.0));
+}
+fn encoded(c: vec3f) -> vec3f {
+  return select(1.055 * pow(c, vec3f(1.0 / 2.4)) - 0.055, c * 12.92, c <= vec3f(0.0031308));
+}
+
+fn shown(c: vec3f) -> vec3f {
+  return select(encoded(c), c, finish.how.y == 1.0);
+}
+
+fn curved(s: vec4f, more: vec3f) -> vec4f {
+  // (What adds light adds to this too, though there is nothing beyond all.)
+  let a = min(s.a, 1.0);
+  return vec4f(curve(s.rgb / max(a, 1e-4) + more) * a, a);
+}
+MEAN
+@fragment fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
+  let more = around(pos.xy);
+  let sum = mean(vec2i(pos.xy), more);
+  let empty = 1.0 - sum.a;
+  let glow = curve(more);
+  let back = finish.back;
+  if (empty >= 1.0 && !any(more > vec3f(0.0))) {
+    return back;
+  }
+  // Half a step of noise, or a soft sky would show its steps.
+  let noise = (fract(52.9829189 * fract(dot(pos.xy, vec2f(0.06711056, 0.00583715)))) - 0.5) / 255.0;
+  let grain = select(noise, 0.0, finish.how.y == 1.0);
+  if (back.a >= 1.0) {
+    // A whole background is a part of the picture: they mix as light does.
+    let c = sum.rgb + empty * min(finish.light.rgb + glow, vec3f(1.0));
+    return vec4f(clamp(shown(c) + grain, vec3f(0.0), vec3f(1.0)), 1.0);
+  }
+  // Else what the UI has there comes through, and it mixes colours. Light in the air covers as much as it shows.
+  let air = shown(glow);
+  let shows = max(air.r, max(air.g, air.b));
+  let under = vec4f(air, shows) + back * (1.0 - shows);
+  let c = clamp(shown(sum.rgb / max(sum.a, 1e-4)) + grain, vec3f(0.0), vec3f(1.0));
+  return vec4f(c, 1.0) * sum.a + under * empty;
+}
+`;
+
+/**
+ * A picture made larger. Each pixel is a mean of the 12 around its place, as Lanczos weighs them, but drawn out
+ * along the edge that goes through there, so that it is smooth and not a staircase; and never brighter or darker
+ * than the 4 next to it, or edges would have a rim.
+ */
+export const ENLARGE_SHADER = `
+@group(0) @binding(0) var small: texture_2d<f32>;
+struct V { @builtin(position) pos: vec4f, @location(0) uv: vec2f }
+fn squared(x: f32) -> f32 {
+  return x * x;
+}
+@vertex fn vs(@builtin(vertex_index) i: u32) -> V {
+  let p = vec2f(f32((i << 1u) & 2u), f32(i & 2u));
+  return V(vec4f(p * 2.0 - 1.0, 0.0, 1.0), vec2f(p.x, 1.0 - p.y));
+}
+// How bright, and how much of it there is: an edge of either counts.
+fn weight(c: vec4f) -> f32 {
+  return dot(c, vec4f(0.3, 0.5, 0.2, 0.5));
+}
+// An edge's direction, whichever side is the brighter one: twice its angle, and how strong it is.
+fn edge(x: f32, y: f32) -> vec3f {
+  return vec3f(x * x - y * y, 2.0 * x * y, x * x + y * y);
+}
+// What a pixel \`to\` away counts for, in \`all\`. (Written out and without arrays: those cost a GPU ten times as much.)
+fn add(c: vec4f, to: vec2f, across: vec2f, long: f32, all: ptr<function, f32>) -> vec4f {
+  let a = dot(to, across);
+  let b = dot(to, vec2f(-across.y, across.x)) * long;
+  let r = min(a * a + b * b, 4.0);
+  // Close to sinc(x) * sinc(x / 2).
+  let s = squared(1.0 - 0.25 * r);
+  let w = (1.0 - r) * s * s;
+  *all += w;
+  return c * w;
+}
+@fragment fn fs(in: V) -> @location(0) vec4f {
+  let last = vec2i(textureDimensions(small)) - 1;
+  let at = in.uv * vec2f(last + 1) - 0.5;
+  let base = vec2i(floor(at));
+  let f = at - floor(at);
+  // The columns and rows, inside the picture; then the pixels, by row and column: the corners aren't needed.
+  let x = clamp(vec4i(-1, 0, 1, 2) + base.x, vec4i(0), vec4i(last.x));
+  let y = clamp(vec4i(-1, 0, 1, 2) + base.y, vec4i(0), vec4i(last.y));
+  let c11 = textureLoad(small, vec2i(x.y, y.y), 0);
+  let c12 = textureLoad(small, vec2i(x.z, y.y), 0);
+  let c21 = textureLoad(small, vec2i(x.y, y.z), 0);
+  let c22 = textureLoad(small, vec2i(x.z, y.z), 0);
+  let low = min(min(c11, c12), min(c21, c22));
+  let high = max(max(c11, c12), max(c21, c22));
+  if (all(high - low < vec4f(0.012))) {
+    // Three steps of 255: no edge that anyone sees. Most of a picture is so, and done in a third of the time.
+    return mix(mix(c11, c12, f.x), mix(c21, c22, f.x), f.y);
+  }
+  let c01 = textureLoad(small, vec2i(x.y, y.x), 0);
+  let c02 = textureLoad(small, vec2i(x.z, y.x), 0);
+  let c10 = textureLoad(small, vec2i(x.x, y.y), 0);
+  let c13 = textureLoad(small, vec2i(x.w, y.y), 0);
+  let c20 = textureLoad(small, vec2i(x.x, y.z), 0);
+  let c23 = textureLoad(small, vec2i(x.w, y.z), 0);
+  let c31 = textureLoad(small, vec2i(x.y, y.w), 0);
+  let c32 = textureLoad(small, vec2i(x.z, y.w), 0);
+  let e = mix(mix(edge(weight(c12 - c10), weight(c21 - c01)), edge(weight(c13 - c11), weight(c22 - c02)), f.x),
+    mix(edge(weight(c22 - c20), weight(c31 - c11)), edge(weight(c23 - c21), weight(c32 - c12)), f.x), f.y);
+  let strong = length(e.xy);
+  // Half the angle; an edge that lies has none to halve.
+  let half = vec2f(strong + e.x, e.y);
+  let across = select(vec2f(0.0, 1.0), normalize(half), dot(half, half) > 1e-12);
+  // How much all around agrees that there is one edge, and not a corner or noise.
+  let long = 1.0 - 0.5 * select(0.0, strong / e.z, e.z > 1e-5);
+  var all = 0.0;
+  let sum = add(c01, vec2f(0.0, -1.0) - f, across, long, &all) + add(c02, vec2f(1.0, -1.0) - f, across, long, &all) +
+    add(c10, vec2f(-1.0, 0.0) - f, across, long, &all) + add(c11, vec2f(0.0, 0.0) - f, across, long, &all) +
+    add(c12, vec2f(1.0, 0.0) - f, across, long, &all) + add(c13, vec2f(2.0, 0.0) - f, across, long, &all) +
+    add(c20, vec2f(-1.0, 1.0) - f, across, long, &all) + add(c21, vec2f(0.0, 1.0) - f, across, long, &all) +
+    add(c22, vec2f(1.0, 1.0) - f, across, long, &all) + add(c23, vec2f(2.0, 1.0) - f, across, long, &all) +
+    add(c31, vec2f(0.0, 2.0) - f, across, long, &all) + add(c32, vec2f(1.0, 2.0) - f, across, long, &all);
+  return clamp(sum / all, low, high);
+}
+`;
+
+let given = false;
+
+/** Gives the parts their names, once. */
+export function shaderParts(): void {
+  if (!given) {
+    given = true;
+    shaderPart("scene3d/brdf", BRDF);
+    shaderPart("scene3d/sampling", SAMPLING);
+    shaderPart("scene3d/sky", SKY);
+    shaderPart("scene3d/tables", TABLES);
+    shaderPart("scene3d/frame", FRAME);
+    shaderPart("scene3d/shade", SHADE);
+  }
+}
+
+export function finishShader(samples: i32, bloom: bool): string {
+  const shader = FINISH_SHADER.replace("AROUND", bloom ? BLOOM_LAST : NO_BLOOM);
+  return ofSamples(shader.replace("MEAN", samples > 1 ? MEAN_OF_FOUR : MEAN_OF_ONE), samples);
+}
+
+/** A shader that reads the light of a picture as it was drawn. */
+function ofSamples(shader: string, samples: i32): string {
+  const texture = samples > 1 ? "texture_multisampled_2d<f32>" : "texture_2d<f32>";
+  return shader.replace("TEXTURE", texture).replaceAll("SAMPLES", `${samples}`);
+}
