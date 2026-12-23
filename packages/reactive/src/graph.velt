@@ -1,4 +1,4 @@
-// reactive (internal): the graph. A node is a signal, a computed value, an effect or a scope, named
+// reactive (internal): the graph. A node is a signal that something reads, a computed value, an effect or a scope, named
 // by its index. Its edges (who reads whom) are entries of a table of their own, in two linked lists:
 // the readers of a source, and the sources of a reader. Its owner is the scope, effect or computed
 // value it was made in, and is disposed with it.
@@ -11,14 +11,15 @@
 // Nothing runs while an owner above it waits to run: that run may end it (`settle`).
 
 export const FREE: u8 = 0;
-export const SIGNAL: u8 = 1;
 export const COMPUTED: u8 = 2;
 export const EFFECT: u8 = 3;
 export const SCOPE: u8 = 4;
 /** An effect that runs after the others, and whose nodes stay when it runs again (view.velt). */
 export const VIEW: u8 = 5;
-/** A source nobody owns, there only while something reads it (object.velt). */
+/** A source nobody owns, there only while something reads it (dep.velt). */
 export const KEY: u8 = 6;
+/** One of an object or array (contents.velt), whose place there is its `tag`. */
+export const CONTENT: u8 = 7;
 
 const CLEAN: u8 = 0;
 const CHECK: u8 = 1;
@@ -27,8 +28,10 @@ const DIRTY: u8 = 2;
 /** No node, no edge. */
 export const NONE: i32 = -1;
 
-/** How often effects may run each other again in one flush before it stops as an endless loop. */
-const MAX_ROUNDS: i64 = 100;
+/** How often one effect or view may run in one flush before that stops as an endless loop. */
+const MAX_RUNS: i64 = 100;
+/** The same for what is made anew each time: how often there may be something more to run. */
+const MAX_ROUNDS: i64 = 100000;
 
 type Run = () => bool;
 
@@ -66,6 +69,12 @@ class Graph {
   readIn: i64[] = [];
   /** Its sources are being asked whether they changed. */
   asking: bool[] = [];
+  /** It stays although nothing reads it: it has an owner, or something holds it. */
+  kept: bool[] = [];
+  /** How often it ran in the flush `lastFlush`. */
+  times: i64[] = [];
+  lastFlush: i64[] = [];
+  tag: i32[] = [];
   freeNodes: i32[] = [];
   live: i64 = 0;
   // Edges.
@@ -93,10 +102,26 @@ class Graph {
   flushing: bool = false;
   scheduled: bool = false;
   schedule: (() => void) | null = null;
-  /** Finds what changed without telling (object.velt), when `toLook`. */
+  /** Finds what changed without telling (contents.velt). */
   look: (() => void) | null = null;
+  /** Forgets all that `look` looks at: nothing follows any of it. */
+  forget: (() => void) | null = null;
+  /** The nodes of kind `CONTENT`. */
+  contents: i64 = 0;
+  /** Code of the app ran since the last look. */
   toLook: bool = false;
+  /** What runs now looked itself, at all there is. */
+  looked: bool = false;
+  /** Who runs the app says when its code ran (`appRan`): else each flush looks. */
+  told: bool = false;
+  /** It isn't told what changes. */
+  deaf: i32 = NONE;
+  /** How often a running effect was not told of a change, through a computed value maybe. */
+  untold: i64 = 0;
   ran: i64 = 0;
+  flushes: i64 = 0;
+  /** Something ran too often in this one. */
+  endless: bool = false;
   /** The first error no handler took: the flush throws it, when all is done. */
   failed: Error | null = null;
 }
@@ -120,6 +145,8 @@ export function node(kind: u8, run: Run | null): i32 {
     g.state[id] = CLEAN;
     g.run[id] = run;
     g.readIn[id] = 0;
+    g.kept[id] = kind < KEY;
+    g.tag[id] = NONE;
   } else {
     id = g.kind.length as i32;
     g.kind.push(kind);
@@ -135,11 +162,18 @@ export function node(kind: u8, run: Run | null): i32 {
     g.held.push(0);
     g.asking.push(false);
     g.readIn.push(0);
+    g.kept.push(kind < KEY);
+    g.times.push(0);
+    g.lastFlush.push(0);
+    g.tag.push(NONE);
     g.run.push(run);
     g.cleanups.push(null);
     g.offer.push(null);
   }
   g.live += 1;
+  if (kind === CONTENT) {
+    g.contents += 1;
+  }
   const owner = g.parent;
   g.owner[id] = owner;
   g.prevOwned[id] = NONE;
@@ -157,12 +191,35 @@ export function node(kind: u8, run: Run | null): i32 {
 }
 
 /** A node of `kind` that belongs to nothing. */
-export function loose(kind: u8): i32 {
+export function loose(kind: u8, run: Run | null): i32 {
   const parent = g.parent;
   g.parent = NONE;
-  const id = node(kind, null);
+  const id = node(kind, run);
   g.parent = parent;
   return id;
+}
+
+/** Nobody holds `id`, a `loose` one, any more: it ends once nothing reads it. */
+export function unheld(id: i32, generation: i32): void {
+  if (!alive(id, generation)) {
+    return;
+  }
+  g.kept[id] = false;
+  if (g.firstReader[id] === NONE) {
+    drop(id);
+  }
+}
+
+function drop(id: i32): void {
+  const broken = free(id);
+  if (broken !== null) {
+    report(NONE, broken);
+  }
+}
+
+/** What is made here is made in a setup, an effect or a scope: it ends with that, or its next run. */
+export function owning(): bool {
+  return g.parent !== NONE && g.kind[g.parent] !== VIEW;
 }
 
 /** Tells a node from a later one with the same index. */
@@ -174,20 +231,42 @@ export function alive(id: i32, generation: i32): bool {
   return g.generation[id] === generation && g.kind[id] !== FREE;
 }
 
-/** Records that what runs now read `id`. */
-export function track(id: i32): void {
+export function setTag(id: i32, tag: i32): void {
+  g.tag[id] = tag;
+}
+
+/** The tags of what `id`, a computed value, is worked out from, by others too. */
+export function contentsOf(id: i32): i32[] {
+  const tags: i32[] = [];
+  addContents(id, tags);
+  return tags;
+}
+
+function addContents(id: i32, tags: i32[]): void {
+  for (let e = g.firstSource[id]; e !== NONE; e = g.nextSource[e]) {
+    const s = g.source[e];
+    if (g.kind[s] === CONTENT) {
+      tags.push(g.tag[s]);
+    } else if (g.kind[s] === COMPUTED) {
+      addContents(s, tags);
+    }
+  }
+}
+
+/** Records that what runs now read `id`; false when this run had read it before. */
+export function track(id: i32): bool {
   const reader = g.current;
   if (reader === NONE || !g.tracking || g.kind[reader] === FREE) {
-    return;
+    return false;
   }
   // The usual repeats: the source just read, by its latest reader.
   const newest = g.firstReader[id];
   if (newest !== NONE && g.reader[newest] === reader) {
-    return;
+    return false;
   }
   // Or read by this run before (one in between may hide it: then it is there twice, which does no harm).
   if (g.readIn[id] === g.serial) {
-    return;
+    return false;
   }
   g.readIn[id] = g.serial;
   const reused = g.freeEdges.pop();
@@ -218,6 +297,7 @@ export function track(id: i32): void {
     g.firstSource[reader] = e;
   }
   g.lastSource[reader] = e;
+  return true;
 }
 
 /** `id`, a source, changed: marks what depends on it, and asks for a flush. */
@@ -257,7 +337,7 @@ function unpark(): void {
 }
 
 function waits(): bool {
-  return g.queue.length > 0 || g.views.length > 0 || g.toLook;
+  return g.queue.length > 0 || g.views.length > 0;
 }
 
 function ask(): void {
@@ -271,9 +351,32 @@ function ask(): void {
   }
 }
 
+/**
+ * What an effect changes itself while it runs is no reason to run it again, as in SignalX: it would go
+ * round for ever.
+ */
+function deafTo(id: i32): bool {
+  return (g.kind[id] === EFFECT && g.held[id] > 0) || id === g.deaf;
+}
+
+/** Runs `fn`; what it finds changed isn't told to what runs now. */
+export function deafen(fn: () => void): void {
+  const outer = g.deaf;
+  g.deaf = g.current;
+  try {
+    fn();
+  } finally {
+    g.deaf = outer;
+  }
+}
+
 function mark(id: i32, state: u8): void {
   for (let e = g.firstReader[id]; e !== NONE; e = g.nextReader[e]) {
     const r = g.reader[e];
+    if (deafTo(r)) {
+      g.untold += 1;
+      continue;
+    }
     const was = g.state[r];
     if (was >= state) {
       continue;
@@ -342,6 +445,9 @@ function runEffect(id: i32): void {
     return;
   }
   g.ran += 1;
+  g.times[id] = g.lastFlush[id] === g.flushes ? g.times[id] + 1 : 1;
+  g.lastFlush[id] = g.flushes;
+  g.endless = g.endless || g.times[id] > MAX_RUNS;
   const generation = g.generation[id];
   try {
     refresh(id);
@@ -453,7 +559,7 @@ export function execute(id: i32): void {
   forgetSources(id);
   g.state[id] = CLEAN;
   const [current, tracking, parent] = [g.current, g.tracking, g.parent];
-  const serial = g.serial;
+  const [serial, untold] = [g.serial, g.untold];
   g.runs += 1;
   g.serial = g.runs;
   g.current = id;
@@ -461,8 +567,16 @@ export function execute(id: i32): void {
   enter(id);
   let differs = false;
   try {
+    g.looked = false;
     differs = run();
   } finally {
+    if (g.untold !== untold && g.kind[id] === EFFECT) {
+      settleSources(id);
+    }
+    if (g.kind[id] !== COMPUTED && !g.looked) {
+      g.toLook = true;
+    }
+    g.looked = false;
     g.serial = serial;
     g.current = current;
     g.tracking = tracking;
@@ -470,7 +584,25 @@ export function execute(id: i32): void {
   }
   if (differs && g.generation[id] === generation) {
     for (let e = g.firstReader[id]; e !== NONE; e = g.nextReader[e]) {
-      g.state[g.reader[e]] = DIRTY;
+      if (!deafTo(g.reader[e])) {
+        g.state[g.reader[e]] = DIRTY;
+      }
+    }
+  }
+}
+
+/**
+ * The computed values that `id`, an effect at its end, read are worked out again if it changed what they
+ * read: one that waits already would not tell it of the next change.
+ */
+function settleSources(id: i32): void {
+  const dropped = g.dropped;
+  let e = g.firstSource[id];
+  while (e !== NONE && g.dropped === dropped) {
+    const s = g.source[e];
+    e = g.nextSource[e];
+    if (g.kind[s] === COMPUTED) {
+      update(s, false);
     }
   }
 }
@@ -484,8 +616,8 @@ function forgetSources(id: i32): void {
     const s = g.source[e];
     unlinkReader(e);
     g.freeEdges.push(e);
-    if (g.kind[s] === KEY && g.firstReader[s] === NONE) {
-      free(s);
+    if (!g.kept[s] && g.firstReader[s] === NONE) {
+      drop(s);
     }
     e = next;
   }
@@ -546,7 +678,18 @@ function unlinkOwned(id: i32): void {
 /** Ends a node and everything it owns, to the last of it; the first error of a cleanup in it. */
 export function dispose(id: i32): Error | null {
   unlinkOwned(id);
-  return free(id);
+  const broken = free(id);
+  if (!g.flushing && g.current === NONE) {
+    tidy();
+  }
+  return broken;
+}
+
+/** Not whenever the last node goes: one that runs again follows the same in a moment. */
+function tidy(): void {
+  if (g.contents === 0) {
+    g.forget?.();
+  }
 }
 
 /** `error` is what `dispose` gave: for the handler around it, the flush under way, or the caller. */
@@ -565,6 +708,9 @@ export function ownerOf(id: i32): i32 {
 function free(id: i32): Error | null {
   // First of all it is over: whatever runs below finds nothing to end again, or to run.
   g.generation[id] += 1;
+  if (g.kind[id] === CONTENT) {
+    g.contents -= 1;
+  }
   g.kind[id] = FREE;
   g.state[id] = CLEAN;
   g.run[id] = null;
@@ -652,22 +798,36 @@ export function reading(): bool {
   return g.current !== NONE && g.tracking && g.kind[g.current] !== FREE;
 }
 
-/** What runs now may well change what it reads: all but renders and computed values. */
+/** What runs now may well change objects and arrays: all but renders and computed values. */
 export function mayChange(): bool {
   return !reading() || g.kind[g.current] === EFFECT;
 }
 
-/** `look` is called in the next flush, before it runs what waits. */
-export function onLook(look: () => void): void {
+/** `look` is called by a flush, before it runs what waits and after each lot that ran. */
+export function onLook(look: () => void, forget: () => void): void {
   g.look = look;
+  g.forget = forget;
 }
 
-/** There is something to look at: a flush is wanted. */
-export function asked(): void {
+/** `told`: from now on `appRan` says when code of the app ran, and a flush after none looks at nothing. */
+export function tellsRuns(told: bool): void {
+  g.told = told;
+}
+
+/** Code of the app ran, so objects and arrays may have changed: the next flush looks. */
+export function appRan(): void {
   g.toLook = true;
-  if (g.depth === 0 && !g.flushing) {
-    ask();
-  }
+}
+
+/** Code of the app may have run since all was looked at, other than what runs now. */
+export function unlooked(): bool {
+  return g.toLook || !g.flushing;
+}
+
+/** All was just looked at, by what runs now. */
+export function looked(): void {
+  g.toLook = false;
+  g.looked = true;
 }
 
 function lookNow(): void {
@@ -766,18 +926,22 @@ export function flush(): i64 {
   g.flushing = true;
   g.scheduled = false;
   g.ran = 0;
+  g.flushes += 1;
+  g.endless = false;
   // Times all views that waited had their turn, and times effects made effects run since a view did.
   let [rounds, waves]: [i64, i64] = [0, 0];
   let views: i32[] = [];
   let at: i64 = 0;
   // Effects in a view that waits: it may end them.
   let held: i32[] = [];
-  lookNow();
+  if (g.toLook || !g.told) {
+    lookNow();
+  }
   for (;;) {
     if (g.toLook && g.queue.length === 0) {
       lookNow();
     }
-    while (g.queue.length > 0 && waves <= MAX_ROUNDS) {
+    while (g.queue.length > 0 && !g.endless && waves <= MAX_ROUNDS) {
       waves += 1;
       const now = g.queue;
       g.queue = [];
@@ -786,7 +950,7 @@ export function flush(): i64 {
         if (g.kind[id] !== EFFECT || g.state[id] === CLEAN) {
           continue;
         }
-        if (inWaitingView(id)) {
+        if (waitingAbove(id) !== NONE) {
           held.push(id);
         } else {
           runEffect(id);
@@ -799,7 +963,7 @@ export function flush(): i64 {
       g.views = [];
       at = 0;
     }
-    if (g.queue.length > 0 || rounds > MAX_ROUNDS) {
+    if (g.queue.length > 0 || g.endless || rounds > MAX_ROUNDS) {
       // They still wait, and follow what they read; but each flush going round again helps nobody.
       g.parked = g.queue.concat(held);
       g.parkedViews = views.slice(at).concat(g.views);
@@ -810,15 +974,21 @@ export function flush(): i64 {
     }
     if (at === views.length) {
       if (g.toLook) {
-        // The last of them was given an array that it may have changed.
+        // The last of them, or a setup in it, may have changed an object.
         continue;
       }
       break;
     }
     const id = views[at];
-    at += 1;
-    if (g.kind[id] === VIEW && g.state[id] !== CLEAN) {
-      runEffect(id);
+    const above = waitingAbove(id);
+    if (above !== NONE) {
+      // That one alone, then the effects that waited for it: they come before `id`.
+      runEffect(above);
+    } else {
+      at += 1;
+      if (g.kind[id] === VIEW && g.state[id] !== CLEAN) {
+        runEffect(id);
+      }
     }
     waves = 0;
     if (held.length > 0) {
@@ -827,6 +997,7 @@ export function flush(): i64 {
     }
   }
   g.flushing = false;
+  tidy();
   const failed = g.failed;
   if (failed !== null) {
     g.failed = null;
@@ -841,14 +1012,17 @@ export function onSchedule(fn: (() => void) | null): void {
   g.scheduled = false;
 }
 
-/** A view around `id` has to run first. */
-function inWaitingView(id: i32): bool {
-  for (let n = g.owner[id]; n !== NONE; n = g.owner[n]) {
-    if (g.kind[n] === VIEW && g.state[n] !== CLEAN) {
-      return true;
+/** The outermost view around `id` that waits: it has to run first. */
+function waitingAbove(id: i32): i32 {
+  let above: i32 = NONE;
+  if (g.kind[id] !== FREE) {
+    for (let n = g.owner[id]; n !== NONE; n = g.owner[n]) {
+      if (g.kind[n] === VIEW && g.state[n] !== CLEAN) {
+        above = n;
+      }
     }
   }
-  return false;
+  return above;
 }
 
 /** Nodes in use: back to what it was once a scope is disposed, or something leaks (tests). */

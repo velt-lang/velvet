@@ -1,0 +1,146 @@
+// platform (internal): gamepads: the names of a pad's parts, and `Gamepad`, one of the places for pads.
+
+import { readCString } from "velt/ffi";
+import * as c from "./native";
+import { onFirst } from "./first";
+
+/** How many gamepads there can be at once: they are told apart by numbers from 0 up to this. */
+export const GAMEPADS: i32 = 8;
+
+/**
+ * A gamepad's buttons, by where they are, never by what is printed on them: `South` is the lowest of the
+ * four on the right (A on an Xbox pad, the cross on a PlayStation's). The triggers and, on some pads,
+ * others say how far they are pressed.
+ */
+export const PadButton = {
+  South: 0 as i32,
+  East: 1 as i32,
+  West: 2 as i32,
+  North: 3 as i32,
+  LeftShoulder: 4 as i32,
+  RightShoulder: 5 as i32,
+  LeftTrigger: 6 as i32,
+  RightTrigger: 7 as i32,
+  /** The small one on the left of the middle (View, Create, Minus). */
+  Back: 8 as i32,
+  /** The small one on the right of the middle (Menu, Options, Plus): pauses a game. */
+  Start: 9 as i32,
+  /** A stick pushed in. */
+  LeftStick: 10 as i32,
+  RightStick: 11 as i32,
+  Up: 12 as i32,
+  Down: 13 as i32,
+  Left: 14 as i32,
+  Right: 15 as i32,
+  /** The one with the maker's sign. The OS often keeps it. */
+  Home: 16 as i32,
+};
+
+/** A gamepad's sticks: from -1 (left, up) to 1 (right, down), as the screen and the mouse count. */
+export const PadAxis = { LeftX: 0 as i32, LeftY: 1 as i32, RightX: 2 as i32, RightY: 3 as i32 };
+
+/**
+ * One of the places for gamepads (`app.gamepad(0)`), whether or not a pad is there. A pad keeps its place
+ * while it is connected; the next to come takes the lowest that is free. What is read is the pad as it is
+ * now, which may be ahead of the events not read yet, and costs no memory. All is at rest while none of
+ * the app's windows has the keyboard. On the first thread only.
+ */
+export class Gamepad {
+  readonly index: i32;
+
+  constructor(index: i32) {
+    this.index = index;
+  }
+
+  /** Whether a pad is there. */
+  get connected(): bool {
+    onFirst("Gamepad.connected");
+    // SAFETY: on the first thread; the place is one of them (`App.gamepad`).
+    return unsafe { c.vui_pad_connected(this.index) } !== 0;
+  }
+
+  /** What the pad calls itself, for the player to see; empty when none is there. */
+  get name(): string {
+    onFirst("Gamepad.name");
+    // SAFETY: as above; the words are copied at once.
+    return unsafe { readCString(c.vui_pad_name(this.index)) };
+  }
+
+  /** Whether the button (`PadButton.South`) is down; a trigger counts as down from a part of its way on. */
+  pressed(button: i32): bool {
+    onFirst("Gamepad.pressed");
+    checkPart("Gamepad.pressed", button, c.VUI_PAD_BUTTONS);
+    // SAFETY: on the first thread; the place and the button are among those there are.
+    return unsafe { c.vui_pad_down(this.index, button) } !== 0;
+  }
+
+  /** How far the button is pressed, 0 to 1. */
+  value(button: i32): f64 {
+    onFirst("Gamepad.value");
+    checkPart("Gamepad.value", button, c.VUI_PAD_BUTTONS);
+    // SAFETY: as above.
+    return unsafe { c.vui_pad_value(this.index, button) };
+  }
+
+  /** Where the stick is (`PadAxis.LeftX`), -1 to 1. A stick at rest is seldom at 0: leave a dead zone. */
+  axis(axis: i32): f64 {
+    onFirst("Gamepad.axis");
+    checkPart("Gamepad.axis", axis, c.VUI_PAD_ALL - c.VUI_PAD_BUTTONS);
+    // SAFETY: as above, the axes come after the buttons.
+    return unsafe { c.vui_pad_value(this.index, c.VUI_PAD_BUTTONS + axis) };
+  }
+
+  /**
+   * Shakes the pad for so many seconds: its heavy motor and its light one, each 0 to 1 strong, in place of
+   * what they did; 0 ends it. False when there is no pad that can.
+   */
+  rumble(strong: f64, weak: f64, seconds: f64): bool {
+    onFirst("Gamepad.rumble");
+    if (
+      !(
+        strong >= 0.0 &&
+        strong <= 1.0 &&
+        weak >= 0.0 &&
+        weak <= 1.0 &&
+        seconds >= 0.0 &&
+        seconds <= 60.0
+      )
+    ) {
+      throw new RangeError(
+        `Gamepad.rumble: ${strong} and ${weak} for ${seconds} s: strengths are 0 to 1, at most 60 s`,
+      );
+    }
+    // SAFETY: on the first thread; the place is one of them, the numbers are in range.
+    return unsafe { c.vui_pad_rumble(this.index, strong, weak, seconds) } !== 0;
+  }
+
+  /** Test support: a button or an axis of a pad from `App.connectGamepadForTest` as its player moves it. */
+  sendForTest(part: "button" | "axis", which: i32, value: f64): void {
+    onFirst("Gamepad.sendForTest");
+    const button = part === "button";
+    // The home button can't be played: GameController lets nobody set it.
+    checkPart("Gamepad.sendForTest", which, button ? PadButton.Home : 4);
+    if (!this.connected) {
+      throw new Error("Gamepad.sendForTest: no pad is there");
+    }
+    // SAFETY: on the first thread; a pad is there, and the part is one of its.
+    unsafe {
+      c.vui_test_pad_set(this.index, button ? which : c.VUI_PAD_BUTTONS + which, value);
+    }
+  }
+
+  /** Test support: the pad is taken away. */
+  disconnectForTest(): void {
+    onFirst("Gamepad.disconnectForTest");
+    // SAFETY: on the first thread; nothing happens when no pad is there.
+    unsafe {
+      c.vui_test_pad_leave(this.index);
+    }
+  }
+}
+
+function checkPart(what: string, part: i32, count: i32): void {
+  if (part < 0 || part >= count) {
+    throw new RangeError(`${what}: no part ${part}: they count from 0 up to ${count}`);
+  }
+}

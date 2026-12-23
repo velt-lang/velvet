@@ -51,7 +51,6 @@ NSString *vui_string(const char *text) {
 - (void)keyDown:(NSEvent *)e {
   int action = e.isARepeat ? 2 : 1;
   if (!input) {
-    taken[e.keyCode & 255] = NO;
     [self key:e action:action];
     [self type:e];
     return;
@@ -71,7 +70,6 @@ NSString *vui_string(const char *text) {
   BOOL silent = !given_back && !events.length;
   BOOL shortcut = (e.modifierFlags & NSEventModifierFlagCommand) != 0;
   BOOL ours = silent ? shortcut : composing ? given_back : marked == nil;
-  taken[e.keyCode & 255] = !ours;
   if (ours && !composing) {
     [self key:e action:action];
   }
@@ -102,12 +100,8 @@ NSString *vui_string(const char *text) {
   }
 }
 
-- (void)keyUp:(NSEvent *)e {
-  if (!taken[e.keyCode & 255]) {
-    [self key:e action:0];
-  }
-  taken[e.keyCode & 255] = NO;
-}
+// Of a key that went down for the input method the program is not told (`key:action:`).
+- (void)keyUp:(NSEvent *)e { [self key:e action:0]; }
 
 - (void)emit:(vui_event)e {
   if (held) {
