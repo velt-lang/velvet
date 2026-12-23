@@ -1,0 +1,263 @@
+// scene3d (internal): `Animator`, which moves a model by its clips.
+
+import { Between, Clip, Moves, Track } from "./clip";
+import { ModelInstance } from "./model";
+import { Quat } from "./quat";
+import { vec3, Vec3 } from "./vec3";
+import { World } from "./world";
+
+export type PlayOptions = {
+  /** Seconds in which it takes over from what is playing. */
+  fade?: f64;
+  /** 2: twice as fast; below 0: backwards. */
+  speed?: f64;
+  /** Whether it begins again after its end (true without it); else it stays there. */
+  loop?: bool;
+  /** Where in it to begin, in seconds. */
+  from?: f64;
+};
+
+/** A clip that is playing. Change its speed or time as you like. */
+export class Playing {
+  readonly clip: Clip;
+  readonly loop: bool;
+  speed: f64;
+  time: f64;
+  /** How much of it is seen, 0 to 1, and how much that grows or shrinks in a second. */
+  weight: f64;
+  growth: f64;
+
+  constructor(clip: Clip, options: PlayOptions) {
+    const fade = options.fade ?? 0.0;
+    this.clip = clip;
+    this.loop = options.loop ?? true;
+    this.speed = options.speed ?? 1.0;
+    this.time = options.from ?? ((options.speed ?? 1.0) < 0.0 ? clip.duration : 0.0);
+    this.weight = fade > 0.0 ? 0.0 : 1.0;
+    this.growth = fade > 0.0 ? 1.0 / fade : 0.0;
+  }
+
+  /** Whether it has come to its end, where it stays; one that loops never does. */
+  get ended(): bool {
+    const { time, speed, clip } = this;
+    return !this.loop && (speed < 0.0 ? time <= 0.0 : time >= clip.duration);
+  }
+
+  advance(seconds: f64): void {
+    const end = this.clip.duration;
+    const now = this.time + seconds * this.speed;
+    if (this.loop && end > 0.0) {
+      const over = now % end;
+      this.time = over < 0.0 ? over + end : over;
+    } else {
+      this.time = Math.min(Math.max(now, 0.0), end);
+    }
+    this.weight = Math.min(Math.max(this.weight + this.growth * seconds, 0.0), 1.0);
+  }
+}
+
+/** Numbers of a node here: its place, its turn, its size, then how much of each is given so far. */
+const NODE: i64 = 13;
+/** Where each of `Moves` begins in them. */
+const AT: readonly i64[] = [0, 3, 7];
+
+/**
+ * Plays clips on one model in a world: `update` it once a frame. What no clip moves stays where the program
+ * puts it; what one did move goes back to its place in the model when that clip is over.
+ */
+export class Animator {
+  readonly instance: ModelInstance;
+  /** What is playing: the last is the newest, the others make room for it. */
+  readonly playing: readonly Playing[] = [];
+  readonly #world: World;
+  #now: Playing[] = [];
+  #sums: f64[];
+  /** The nodes that clips moved in the last update, and in this. */
+  #before: i64[] = [];
+  #moved: i64[] = [];
+  /** By node: the number of the update that moved it last. */
+  #stamps: i64[];
+  #updates: i64 = 0;
+  /** What `sample` gives: three numbers or four. */
+  readonly #value: f64[] = [0.0, 0.0, 0.0, 0.0];
+
+  constructor(world: World, instance: ModelInstance) {
+    this.#world = world;
+    this.instance = instance;
+    const n = instance.objects.length as i64;
+    this.#sums = new Array<f64>(n * NODE).fill(0.0);
+    this.#stamps = new Array<i64>(n).fill(0);
+    this.playing = this.#now;
+  }
+
+  /** Plays a clip, by its name or itself; what is playing fades away in the same time. */
+  play(which: string | Clip, options: PlayOptions = {}): Playing {
+    const { clips } = this.instance.model;
+    const clip = typeof which === "string" ? clips.find((c) => c.name === which) : which;
+    if (clip === undefined) {
+      const names = clips.map((c) => `"${c.name}"`).join(", ");
+      throw new Error(`scene3d: the model has no clip of this name, only ${names}`);
+    }
+    this.stop(options.fade ?? 0.0);
+    const made = new Playing(clip, options);
+    this.#now.push(made);
+    return made;
+  }
+
+  /** Lets all that is playing fade away, back to the model's own pose. */
+  stop(fade: f64 = 0.0): void {
+    for (const p of this.#now) {
+      // Each is gone at the same time, whatever there is of it: so together with a new one they stay one.
+      p.growth = fade > 0.0 ? -p.weight / fade : 0.0;
+      p.weight = fade > 0.0 ? p.weight : 0.0;
+    }
+  }
+
+  /** Goes on by so many seconds, and puts the model's objects there. */
+  update(seconds: f64): void {
+    const now = this.#now;
+    this.#updates += 1;
+    let kept = 0;
+    for (const p of now) {
+      p.advance(seconds);
+      if (p.weight > 0.0 || p.growth > 0.0) {
+        now[kept] = p;
+        kept += 1;
+      }
+    }
+    now.length = kept;
+    const moved = this.#moved;
+    moved.length = 0;
+    let sum = 0.0;
+    for (const { weight } of now) {
+      sum += weight;
+    }
+    // No more than all; if it is less, the rest is the model's own pose.
+    const by = sum > 1.0 ? 1.0 / sum : 1.0;
+    for (const { clip, time, weight } of now) {
+      if (weight > 0.0) {
+        for (const track of clip.tracks) {
+          this.#add(track, time, weight * by);
+        }
+      }
+    }
+    for (const n of moved) {
+      this.#put(n);
+    }
+    // What was moved before and isn't now goes home.
+    for (const n of this.#before) {
+      if (this.#stamps[n] !== this.#updates && this.#world.has(this.instance.objects[n])) {
+        const { position, rotation, scale } = this.instance.model.nodes[n];
+        this.#world.setPlace(this.instance.objects[n], position, rotation, scale);
+      }
+    }
+    [this.#before, this.#moved] = [moved, this.#before];
+  }
+
+  /** Adds `weight` of what `track` says at `time`. */
+  #add(track: Track, time: f64, weight: f64): void {
+    const [n, sums, v] = [track.node, this.#sums, this.#value];
+    const start = n * NODE;
+    if (this.#stamps[n] !== this.#updates) {
+      this.#stamps[n] = this.#updates;
+      this.#moved.push(n);
+      for (let i = start; i < start + NODE; i++) {
+        sums[i] = 0.0;
+      }
+    }
+    sample(track, time, v);
+    const at = start + AT[track.moves];
+    let w = weight;
+    if (track.moves === Moves.Rotation) {
+      // A turn and its opposite are the same turn: the one nearer to what is there.
+      const near =
+        sums[at] * v[0] + sums[at + 1] * v[1] + sums[at + 2] * v[2] + sums[at + 3] * v[3];
+      w = near < 0.0 ? -weight : weight;
+      sums[at + 3] += v[3] * w;
+    }
+    sums[at] += v[0] * w;
+    sums[at + 1] += v[1] * w;
+    sums[at + 2] += v[2] * w;
+    sums[start + 10 + (track.moves as i64)] += weight;
+  }
+
+  /** Puts a node where the sums say; what is missing to 1 is the model's own pose. */
+  #put(n: i64): void {
+    const [s, at, node] = [this.#sums, n * NODE, this.instance.model.nodes[n]];
+    const object = this.instance.objects[n];
+    if (!this.#world.has(object)) {
+      return;
+    }
+    const [p, r, z] = [1.0 - s[at + 10], 1.0 - s[at + 11], 1.0 - s[at + 12]];
+    const position = vec3(s[at], s[at + 1], s[at + 2]) + node.position * p;
+    const scale: Vec3 = vec3(s[at + 7], s[at + 8], s[at + 9]) + node.scale * z;
+    const own = node.rotation;
+    const sum: Quat = { x: s[at + 3], y: s[at + 4], z: s[at + 5], w: s[at + 6] };
+    const k = sum.dot(own) < 0.0 ? -r : r;
+    const rotation: Quat = {
+      x: sum.x + own.x * k,
+      y: sum.y + own.y * k,
+      z: sum.z + own.z * k,
+      w: sum.w + own.w * k,
+    };
+    this.#world.setPlace(object, position, rotation, scale);
+  }
+}
+
+/** What a track says at a time, into `out`: before its first key that, after its last the last. */
+export function sample(track: Track, time: f64, out: f64[]): void {
+  const { times, values, between } = track;
+  const each: i64 = track.moves === Moves.Rotation ? 4 : 3;
+  const smooth = between === Between.Smooth;
+  const [stride, middle] = [smooth ? each * 3 : each, smooth ? each : 0];
+  // The last key that isn't after `time`.
+  let [low, high]: [i64, i64] = [0, times.length as i64];
+  while (high - low > 1) {
+    const half = (low + high) / 2;
+    if ((times[half] as f64) <= time) {
+      low = half;
+    } else {
+      high = half;
+    }
+  }
+  const [a, b] = [low * stride + middle, (low + 1) * stride + middle];
+  const last = low + 1 >= (times.length as i64);
+  const from = times[low] as f64;
+  const long = last ? 0.0 : (times[low + 1] as f64) - from;
+  if (last || time <= from || long <= 0.0 || between === Between.Step) {
+    for (let k: i64 = 0; k < each; k++) {
+      out[k] = values[a + k] as f64;
+    }
+    return;
+  }
+  const t = (time - from) / long;
+  if (smooth) {
+    const [t2, t3] = [t * t, t * t * t];
+    const [p, q] = [2.0 * t3 - 3.0 * t2 + 1.0, (t3 - 2.0 * t2 + t) * long];
+    const [r, s] = [3.0 * t2 - 2.0 * t3, (t3 - t2) * long];
+    for (let k: i64 = 0; k < each; k++) {
+      // The slope after this key, and that before the next.
+      const [out0, in1] = [values[a + each + k] as f64, values[b - each + k] as f64];
+      out[k] = p * (values[a + k] as f64) + q * out0 + r * (values[b + k] as f64) + s * in1;
+    }
+  } else if (each === 4) {
+    const turn = quat(values, a).slerp(quat(values, b), t);
+    [out[0], out[1], out[2], out[3]] = [turn.x, turn.y, turn.z, turn.w];
+  } else {
+    for (let k: i64 = 0; k < each; k++) {
+      const [v, w] = [values[a + k] as f64, values[b + k] as f64];
+      out[k] = v + (w - v) * t;
+    }
+  }
+  if (smooth && each === 4) {
+    const turn: Quat = { x: out[0], y: out[1], z: out[2], w: out[3] };
+    const { x, y, z, w } = turn.normalized();
+    [out[0], out[1], out[2], out[3]] = [x, y, z, w];
+  }
+}
+
+function quat(v: readonly f32[], at: i64): Quat {
+  const [x, y, z, w] = [v[at] as f64, v[at + 1] as f64, v[at + 2] as f64, v[at + 3] as f64];
+  const q: Quat = { x, y, z, w };
+  return q.normalized();
+}

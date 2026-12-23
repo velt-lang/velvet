@@ -1,5 +1,6 @@
 // veltui-media: image files as pixels. Sound and video files are others' (E17, and this package later).
 
+import { Ptr } from "velt/ffi";
 import * as c from "./native";
 
 /** Pixels in rows from the top: red, green, blue and alpha, a byte each, the alpha not multiplied in. */
@@ -13,54 +14,102 @@ function starts(file: readonly u8[], signature: readonly u8[]): bool {
   return file.length >= signature.length && signature.every((b, i) => file[i] === b);
 }
 
-/** Whether a PNG's parts are all there, to the last: the OS's decoder may leave the rest of one empty. */
+/** The whole number in four bytes, the highest first. */
+function four(bytes: readonly u8[], at: i64): i64 {
+  return (bytes[at] as i64) << 24 |
+    (bytes[at + 1] as i64) << 16 |
+    (bytes[at + 2] as i64) << 8 |
+    (bytes[at + 3] as i64);
+}
+
+/** "IDAT" and "IEND". */
+const PIXELS: i64 = 0x49444154;
+const END: i64 = 0x49454e44;
+
+/**
+ * Whether a PNG's parts are all there, to the last, and hold as much as its size asks for: the OS's decoder may
+ * leave the rest of a picture empty, however large the file says it is.
+ */
 function isWhole(png: readonly u8[]): bool {
   const end = png.length as i64;
-  let at: i64 = 8;
+  if (end < 33) {
+    return false;
+  }
+  // The first part: width, height, bits, and by the kind of colour how many numbers a pixel has.
+  const [width, height, bits] = [four(png, 16), four(png, 20), png[24] as i64];
+  const kinds: i64[] = [1, 0, 3, 1, 2, 0, 4];
+  const numbers = png[25] < 7 ? kinds[png[25] as i64] : 0;
+  const row = width < 1 << 24 ? 1 + (width * bits * numbers + 7) / 8 : 1 << 40;
+  let [at, packed]: [i64, i64] = [8, 0];
   while (at + 12 <= end) {
-    const [a, b, c, d] = [png[at], png[at + 1], png[at + 2], png[at + 3]];
-    const long = (a as i64) << 24 | (b as i64) << 16 | (c as i64) << 8 | (d as i64);
-    // "IEND"
-    if (png[at + 4] === 73 && png[at + 5] === 69 && png[at + 6] === 78 && png[at + 7] === 68) {
-      return true;
+    const [long, kind] = [four(png, at), four(png, at + 4)];
+    if (kind === END) {
+      // Deflate makes no more than 1032 bytes of one.
+      return height > 0 && row <= (packed * 1032 + 1032) / height;
     }
+    packed += kind === PIXELS ? long : 0;
     at += long + 12;
   }
   return false;
 }
 
-/**
- * The pixels of a PNG or JPEG file: the numbers in it, whatever colour profile it names. Throws, saying why, when
- * it is something else, damaged, or larger than 16384 pixels along a side.
- */
-export function decode(file: readonly u8[]): Decoded {
+/** A copy of the file for the decoder, or what is wrong with it already. */
+function begin(file: readonly u8[]): Ptr<c.vmedia_job> {
   if (!starts(file, PNG) && !starts(file, JPEG)) {
     throw new TypeError("media: this is neither a PNG nor a JPEG file");
   }
   if (starts(file, PNG) && !isWhole(file)) {
     throw new Error("media: the image is damaged or cut short");
   }
+  // SAFETY: the length is the file's own.
+  const job = unsafe { c.vmedia_begin(file, file.length as u64) };
+  if (job === null) {
+    throw new Error("media: there is no memory for the image");
+  }
+  return job;
+}
+
+function end(job: Ptr<c.vmedia_job>): Decoded {
   const none: c.vmedia_info = { width: 0, height: 0, state: 0 };
   const info: c.vmedia_info[] = [none];
-  // SAFETY: the length is the file's own, and there is room for one `info`.
-  const image = unsafe { c.vmedia_open(file, file.length as u64, info) };
+  // SAFETY: a live job that has run; there is room for one `info`.
+  unsafe {
+    c.vmedia_look(job, info);
+  }
   const [{ width, height, state }] = info;
-  if (image === null) {
+  const fine = state === c.FINE;
+  const pixels = new Array<u8>(fine ? (width as i64) * (height as i64) * 4 : 0).fill(0);
+  // SAFETY: it isn't used after this; when it is fine, `pixels` has room for all, else nothing is written.
+  unsafe {
+    c.vmedia_end(job, pixels);
+  }
+  if (!fine) {
     throw new Error(
       state === c.TOO_LARGE
-        ? "media: the image is larger than 16384 pixels along a side"
+        ? "media: the image is larger than 16384 pixels along a side, or 67 million in all"
         : "media: the image is damaged or cut short",
     );
   }
-  const pixels = new Array<u8>((width as i64) * (height as i64) * 4).fill(0);
-  // SAFETY: open since a moment, and `pixels` has room for all of it.
-  const fine = unsafe { c.vmedia_pixels(image, pixels) };
-  // SAFETY: not used after this.
-  unsafe {
-    c.vmedia_close(image);
-  }
-  if (fine === 0) {
-    throw new Error("media: the image is of a kind that can't be read");
-  }
   return { width: width as i64, height: height as i64, pixels };
+}
+
+/**
+ * The pixels of a PNG or JPEG file: the numbers in it, whatever colour profile it names. Throws, saying why, when
+ * it is something else, damaged, or larger than 16384 pixels along a side or 67 million in all.
+ */
+export function decode(file: readonly u8[]): Decoded {
+  const job = begin(file);
+  // SAFETY: a job nothing else uses.
+  unsafe {
+    c.vmedia_run(job);
+  }
+  return end(job);
+}
+
+/** `decode` on another thread: a large image takes longer than a frame. */
+export async function decodeAside(file: readonly u8[]): Promise<Decoded> {
+  const job = begin(file);
+  // SAFETY: a job nothing else uses until this is done; it has its own copy of the file.
+  await unsafe { c.vmedia_run$aside(job) };
+  return end(job);
 }
