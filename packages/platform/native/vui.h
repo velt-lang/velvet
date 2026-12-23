@@ -64,7 +64,7 @@ enum {
   // A finger on a touch screen. a: which: the lowest number that is free, its own until it is lifted; b: a VUI_TOUCH_…;
   // c: mods; x, y: where; z: when, as `vui_now`; w: how wide it lies there, in points, 0: not told. It stays the window's
   // that it began in, also outside of it, and the system makes no mouse of it. (A pen is no finger: it is a mouse.)
-  // On X11 and Windows a finger comes as the mouse the system makes of it, until core reads these.
+  // On Windows a finger still comes as the mouse the system makes of it.
   VUI_TOUCH = 28
 };
 // Every BEGIN is followed by one END, or by one CANCEL: the system took the finger, or the window lost the user's input
