@@ -86,6 +86,7 @@ typedef struct vtext_image {
 // system's font.
 int32_t vtext_font(const char *family, double size, int32_t weight, int32_t italic);
 
+// Here and below any `font` may come: a number that was never given out is the system's font.
 vtext_metrics vtext_font_metrics(int32_t font);
 
 enum { VTEXT_AUTO, VTEXT_LEFT_TO_RIGHT, VTEXT_RIGHT_TO_LEFT };
@@ -158,8 +159,9 @@ enum {
 void vtext_breaks(const char *text, int64_t bytes, uint8_t *into);
 
 // Draws a glyph `scale` pixels a point, `quarter` quarters of a pixel to the right of its origin;
-// `vtext_raster_copy` then gives its pixels, rows without padding.
-vtext_image vtext_raster(int32_t font, int32_t glyph, double scale, int32_t quarter);
+// `vtext_raster_copy` then gives its pixels, rows without padding. All 0, before any memory is asked for: a
+// glyph that draws nothing, one of more than `most` pixels a side, and a `scale` that is none.
+vtext_image vtext_raster(int32_t font, int32_t glyph, double scale, int32_t quarter, int32_t most);
 void vtext_raster_copy(uint8_t *into, int64_t bytes);
 
 #endif
