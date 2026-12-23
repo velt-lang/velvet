@@ -969,6 +969,7 @@ vgpu_texture *vgpu_surface_acquire(vgpu_surface *s) {
     return NULL;
   }
   if (s->frame.texture) return &s->frame;
+  if (!no_gpu && !vgpu_os_visible(s->handle)) return NULL;
   for (int again = 0; again < 2; again++) {
     WGPUSurfaceTexture t = {0};
     w.SurfaceGetCurrentTexture(s->surface, &t);

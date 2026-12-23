@@ -32,6 +32,9 @@ WGPUSurface vgpu_os_surface(const vgpu_functions *w, WGPUInstance instance, void
   return w->InstanceCreateSurface(instance, &d);
 }
 
+// A Wayland surface that is drawn to before it has its place on the screen ends the connection. A ghost never has.
+int32_t vgpu_os_visible(void *handle) { return ((linux_handle *)handle)->shown; }
+
 // Vulkan may refuse a window a second swapchain (VK_ERROR_NATIVE_WINDOW_IN_USE_KHR); Mesa on X11 doesn't. Letting
 // go of the first is no way out: with a lost device's frame wgpu ends the process ("SwapchainAcquireSemaphore
 // that is still in use").
@@ -68,6 +71,7 @@ void *vgpu_test_layer(void) {
   if (!display) return NULL;
   linux_handle *h = calloc(1, sizeof *h);
   h->kind = HANDLE_X11;
+  h->shown = 1;
   h->display = display;
   h->window = window(display, root(display), 0, 0, 8, 8, 0, 0, 0);
   sync(display, 0);

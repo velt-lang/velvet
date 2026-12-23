@@ -1,8 +1,5 @@
-// What isn't there yet (epic E14): Wayland and X11, and gamepads by evdev.
+// What isn't there yet (epic E14): the desktop's settings, and gamepads by evdev.
 #include "linux.h"
-
-static int no(void) { return 0; }
-const linux_system vui_wayland = {.start = no}, vui_x11 = {.start = no};
 
 // The desktop's settings (the portal's) aren't asked yet.
 int32_t vui_os_less_motion(void) { return 0; }
