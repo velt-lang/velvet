@@ -18,6 +18,7 @@ import {
   Texture,
   TextureUse,
 } from "veltui-gpu";
+import { Glare, levelsOf, prepareBloom } from "./bloom";
 import { Camera } from "./camera";
 import { linear, within } from "./color";
 import { Kept } from "./kept";
@@ -28,7 +29,7 @@ import { Pipelines, Recipe } from "./pipelines";
 import {
   casterShader,
   finishShader,
-  PLAIN_SHADER,
+  plainShader,
   shaderParts,
   SKY_SHADER,
   SPLIT_SHADER,
@@ -44,6 +45,8 @@ import { World } from "./world";
 const SPLIT: i32 = 64;
 /** Pictures between two looks for what is no longer used. */
 const SWEEP: i64 = 16;
+/** Pictures without bloom until its textures go. */
+const IDLE: i64 = 60;
 
 /** What to do with an object whose shader isn't there yet: making one can take longer than a picture. */
 export const Unready = {
@@ -84,8 +87,9 @@ export type Stats = {
 class Stage {
   readonly light: Texture;
   readonly depth: Texture;
-  readonly uniforms: Uniforms = new Uniforms(8);
+  readonly uniforms: Uniforms = new Uniforms(16);
   readonly bindings: Bindings;
+  #glare: Glare | null = null;
 
   constructor(width: i32, height: i32, samples: i32, finish: Pipeline) {
     const use = TextureUse.Target;
@@ -94,7 +98,32 @@ class Stage {
     this.bindings = finish.bind(0, [this.uniforms.buffer, this.light]);
   }
 
+  /** What bloom takes, made when it is first asked for. */
+  glare(samples: i32, format: i32): Glare {
+    const have = this.#glare;
+    if (have !== null) {
+      return have;
+    }
+    const made = new Glare(this.light, this.uniforms.buffer, samples, finishOptions(format));
+    this.#glare = made;
+    return made;
+  }
+
+  /** A picture without bloom. */
+  plain(): void {
+    const g = this.#glare;
+    if (g !== null) {
+      g.idle += 1;
+      if (g.idle > IDLE) {
+        g.dispose();
+        this.#glare = null;
+      }
+    }
+  }
+
   dispose(): void {
+    this.#glare?.dispose();
+    this.#glare = null;
     this.bindings.dispose();
     this.uniforms.dispose();
     this.light.dispose();
@@ -125,13 +154,14 @@ class Kit {
     pass.run(p, [bindings], SPLIT / 8, SPLIT / 8);
     pass.end();
     bindings.dispose();
-    this.finish = Pipeline.render(finishShader(samples), finishOptions(format));
+    this.finish = Pipeline.render(finishShader(samples, false), finishOptions(format));
     this.sky = Pipeline.render(SKY_SHADER, skyOptions(samples));
     this.surfaces = new Pipelines((look: i64) => {
       return { shader: surfaceShader(look, samples), options: surfaceOptions(look, samples) };
     });
-    this.plain = new Pipelines((_: i64) => {
-      return { shader: PLAIN_SHADER, options: { ...surfaceOptions(Look.BothSides, samples) } };
+    this.plain = new Pipelines((look: i64) => {
+      const shader = plainShader((look & Look.Bones) !== 0);
+      return { shader, options: surfaceOptions(Look.BothSides, samples) };
     });
   }
 
@@ -163,7 +193,7 @@ function surfaceOptions(look: i64, samples: i32): PipelineOptions {
   const mirrored = (look & Look.Mirrored) !== 0;
   return {
     format: Format.Rgba16f,
-    blend: through ? Blend.Over : Blend.None,
+    blend: (look & Look.Adds) !== 0 ? Blend.Add : through ? Blend.Over : Blend.None,
     depthFormat: Format.Depth32f,
     depthCompare: Compare.Greater,
     depthWrite: !through,
@@ -173,9 +203,9 @@ function surfaceOptions(look: i64, samples: i32): PipelineOptions {
   };
 }
 
-/** What draws a shadow map: the same for all kinds of materials but those with holes. */
+/** What draws a shadow map: the same for all kinds of materials but those with holes. Bones bend shadows too. */
 function casterLook(look: i64): i64 {
-  return (look & Look.Holes) !== 0 ? look & (Look.Holes | Look.Maps) : 0;
+  return look & ((look & Look.Holes) !== 0 ? Look.Holes | Look.Maps | Look.Bones : Look.Bones);
 }
 
 function casterOf(look: i64): Recipe {
@@ -188,7 +218,10 @@ function casterOf(look: i64): Recipe {
     depthWrite: true,
     name: "scene3d/shadow",
   };
-  return { shader: casterShader(holes, (look & Look.Maps) !== 0), options };
+  return {
+    shader: casterShader(holes, (look & Look.Maps) !== 0, (look & Look.Bones) !== 0),
+    options,
+  };
 }
 
 /** What `#plan` got ready. */
@@ -280,7 +313,7 @@ export class Renderer {
     const sky = world.background === null ? around : null;
     view.prepare(target, memory, sky);
     const stage = this.#stage(kit, target);
-    this.#finish(stage, world, camera);
+    const glare = this.#finish(stage, world, camera);
     this.stats.shadows = 0;
     this.stats.waiting = 0;
     for (const map of view.shadows.maps) {
@@ -292,7 +325,7 @@ export class Renderer {
     this.stats.draws = plan.steps;
     this.stats.triangles = plan.triangles;
     this.stats.objects = view.list.count;
-    this.#draw(kit, stage, view, sky !== null, target, plan);
+    this.#draw(kit, stage, glare, view, sky !== null, target, plan);
     this.stats.sent = memory.sent + view.sent - sent;
     this.stats.searched = view.filled !== filled;
     memory.sweep(world);
@@ -305,8 +338,9 @@ export class Renderer {
   /**
    * Makes the shaders that `world`, as it is now, is drawn with, without keeping the thread: after it the
    * first picture is not late. It is no use to a world whose materials come later: then call it again.
+   * `camera`: one that has bloom.
    */
-  async prepare(world: World): Promise<void> {
+  async prepare(world: World, camera?: Camera): Promise<void> {
     openGpu();
     if (gpuLost()) {
       return;
@@ -323,10 +357,12 @@ export class Renderer {
       }
     }
     // A pipeline is made once for the program: these are what a kit then finds.
+    const bloom = (camera?.bloom ?? null) !== null;
     await Promise.all([
-      Pipeline.renderAsync(finishShader(samples), finishOptions(format)),
+      Pipeline.renderAsync(finishShader(samples, false), finishOptions(format)),
       Pipeline.renderAsync(SKY_SHADER, skyOptions(samples)),
       Pipeline.computeAsync(SPLIT_SHADER, "main", "scene3d/split"),
+      ...(bloom ? prepareBloom(samples, finishOptions(format)) : []),
     ]);
     if (gpuLost()) {
       return;
@@ -335,7 +371,8 @@ export class Renderer {
     const all = [...looks].map((l) => kit.surfaces.prepare(l));
     all.push(...[...casters].map((l) => kit.casters.prepare(l)));
     if (this.#unready === Unready.Plain) {
-      all.push(kit.plain.prepare(0));
+      const plain = new Set<i64>([...looks].map((l) => l & Look.Bones));
+      all.push(...[...plain].map((l) => kit.plain.prepare(l)));
     }
     await Promise.all(all);
   }
@@ -372,19 +409,29 @@ export class Renderer {
     return kit.stages.add(new Stage(target.width, target.height, this.#samples, kit.finish));
   }
 
-  #finish(stage: Stage, world: World, camera: Camera): void {
+  /** Says how the light becomes a picture; what bloom takes, if there is some. */
+  #finish(stage: Stage, world: World, camera: Camera): Glare | null {
     const [d, back] = [stage.uniforms.data, world.background];
     const a = back === null ? 0.0 : within(back.a, 0.0, 1.0);
     // Such a target makes sRGB of what it gets by itself.
     const encodes = this.#format === Format.Bgra8Srgb || this.#format === Format.Rgba8Srgb;
-    const part = (x: f64) => (encodes ? linear(x) : within(x, 0.0, 1.0)) * a;
-    d[0] = part(back?.r ?? 0.0) as f32;
-    d[1] = part(back?.g ?? 0.0) as f32;
-    d[2] = part(back?.b ?? 0.0) as f32;
+    const parts = [back?.r ?? 0.0, back?.g ?? 0.0, back?.b ?? 0.0];
+    for (let i = 0; i < 3; i++) {
+      const x = within(parts[i], 0.0, 1.0);
+      d[i] = ((encodes ? linear(x) : x) * a) as f32;
+      d[12 + i] = linear(x) as f32;
+    }
     d[3] = a as f32;
     d[4] = camera.toneMap as f32;
     d[5] = encodes ? 1.0 : 0.0;
+    const bloom = camera.bloom;
+    bloom?.write(d, 8, levelsOf(stage.light));
     stage.uniforms.send();
+    if (bloom === null || d[8] <= 0.0) {
+      stage.plain();
+      return null;
+    }
+    return stage.glare(this.#samples, this.#format);
   }
 
   /** Draws what a light sees. */
@@ -425,22 +472,22 @@ export class Renderer {
       if (pipeline === null) {
         this.stats.waiting += 1;
         plain = !caster && this.#unready === Unready.Plain && (look & Look.Blend) === 0;
-        pipeline = plain ? kit.plain.get(0, true) : null;
+        pipeline = plain ? kit.plain.get(look & Look.Bones, true) : null;
         if (pipeline === null) {
           continue;
         }
       }
       const spot = geometry.spot(kit.device);
       const m = batches.images[b];
-      const holes = (look & Look.Holes) !== 0;
+      const [holes, bent] = [(look & Look.Holes) !== 0, (look & Look.Bones) !== 0];
       const material = m < 0 || plain || (caster && !holes) ? null : world.materials.items[m];
       const frame =
         seenBy instanceof ShadowMap
-          ? seenBy.bindings(pipeline, memory, holes)
+          ? seenBy.bindings(pipeline, memory, holes, bent)
           : plain
-            ? seenBy.plainly(pipeline, memory)
-            : seenBy.bindings(pipeline, memory, kit.split, kit.smoothly);
-      const corners = spot.page.bindings(pipeline);
+            ? seenBy.plainly(pipeline, memory, bent)
+            : seenBy.bindings(pipeline, memory, kit.split, kit.smoothly, bent);
+      const corners = spot.page.bindings(pipeline, bent);
       const images = material === null ? null : memory.images(material, pipeline, caster);
       const [page, indices, index, corner] = [
         spot.page,
@@ -481,7 +528,15 @@ export class Renderer {
     return { steps: n, solid, triangles };
   }
 
-  #draw(kit: Kit, stage: Stage, view: View, sky: bool, target: Texture, plan: Plan): void {
+  #draw(
+    kit: Kit,
+    stage: Stage,
+    glare: Glare | null,
+    view: View,
+    sky: bool,
+    target: Texture,
+    plan: Plan,
+  ): void {
     const behind = sky ? view.behind(kit.sky) : null;
     const pass = new Pass({
       name: "scene3d/world",
@@ -500,13 +555,14 @@ export class Renderer {
     }
     this.#run(pass, steps, plan.solid, plan.steps);
     pass.end();
+    glare?.run();
     const last = new Pass({
       name: "scene3d/finish",
       color: target,
       clear: { r: 0.0, g: 0.0, b: 0.0, a: 0.0 },
     });
-    last.pipeline(kit.finish);
-    last.bind(0, stage.bindings);
+    last.pipeline(glare?.finish ?? kit.finish);
+    last.bind(0, glare?.bindings ?? stage.bindings);
     last.draw(3);
     last.end();
     submit();
