@@ -44,7 +44,14 @@ void *vgpu_os_open(const char *path) {
     wcscpy(full + n, L"wgpu_native.dll");
   }
   HMODULE lib = LoadLibraryExW(full, NULL, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
-  if (!lib) say_why(GetLastError());
+  if (!lib) {
+    char only[sizeof why];
+    say_why(GetLastError());
+    strcpy(only, why);
+    // Windows doesn't say which file it was; one with a very long path stays unsaid.
+    const char *file = path[0] ? path : "wgpu_native.dll";
+    if (strlen(file) + strlen(only) + 3 <= sizeof why) snprintf(why, sizeof why, "%s: %s", file, only);
+  }
   return lib;
 }
 void *vgpu_os_find(void *library, const char *name) {
