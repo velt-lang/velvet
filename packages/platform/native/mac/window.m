@@ -113,7 +113,8 @@ static const double LATE = 0.25;
 }
 
 - (void)mouse:(NSEvent *)e button:(int)button down:(int)down {
-  if (button >= VUI_BUTTONS || (!down && !w->buttons[button])) {
+  // (A number may come out of the OS negative.)
+  if (button < 0 || button >= VUI_BUTTONS || (!down && !w->buttons[button])) {
     return; // told up already
   }
   w->buttons[button] = down;
@@ -193,15 +194,25 @@ static const double LATE = 0.25;
   vui_wake(NULL);
 }
 - (void)flagsChanged:(NSEvent *)e {
-  static const struct { unsigned short code; NSEventModifierFlags flag; } keys[] = {
-      {56, NSEventModifierFlagShift},   {60, NSEventModifierFlagShift},
-      {59, NSEventModifierFlagControl}, {62, NSEventModifierFlagControl},
-      {58, NSEventModifierFlagOption},  {61, NSEventModifierFlagOption},
-      {55, NSEventModifierFlagCommand}, {54, NSEventModifierFlagCommand}};
+  // `own`: the bit of that key alone (IOLLEvent.h); `both`: of the two of a kind.
+  static const struct {
+    unsigned short code;
+    NSEventModifierFlags flag;
+    NSUInteger own, both;
+  } keys[] = {{56, NSEventModifierFlagShift, 0x2, 0x6},
+              {60, NSEventModifierFlagShift, 0x4, 0x6},
+              {59, NSEventModifierFlagControl, 0x1, 0x2001},
+              {62, NSEventModifierFlagControl, 0x2000, 0x2001},
+              {58, NSEventModifierFlagOption, 0x20, 0x60},
+              {61, NSEventModifierFlagOption, 0x40, 0x60},
+              {55, NSEventModifierFlagCommand, 0x8, 0x18},
+              {54, NSEventModifierFlagCommand, 0x10, 0x18}};
   for (unsigned i = 0; i < sizeof keys / sizeof *keys; i++) {
     if (keys[i].code == e.keyCode) {
-      // The flag stays while the other key of the two is down.
-      [self key:e action:(e.modifierFlags & keys[i].flag) && !w->keys[e.keyCode]];
+      NSUInteger f = e.modifierFlags;
+      // A program that sends keys may leave out whose the flag is: then it changes with each event.
+      BOOL down = (f & keys[i].both) ? (f & keys[i].own) != 0 : !w->keys[e.keyCode];
+      [self key:e action:(f & keys[i].flag) && down];
     }
   }
 }
@@ -226,8 +237,22 @@ static const double LATE = 0.25;
   push_size(w);
   vui_wake(NULL);
 }
-- (void)windowDidBecomeKey:(NSNotification *)n { vui_keyboard(w, 1); }
-- (void)windowDidResignKey:(NSNotification *)n { vui_keyboard(w, 0); }
+- (void)windowDidBecomeKey:(NSNotification *)n {
+  w->key = 1;
+  vui_keyboard(w);
+}
+- (void)windowDidResignKey:(NSNotification *)n {
+  w->key = 0;
+  vui_keyboard(w);
+}
+- (void)windowWillBeginSheet:(NSNotification *)n {
+  w->covered = 1;
+  vui_keyboard(w);
+}
+- (void)windowDidEndSheet:(NSNotification *)n {
+  w->covered = 0;
+  vui_keyboard(w);
+}
 - (void)windowDidMove:(NSNotification *)n { vui_moved(w); }
 // Its top or left edge dragged.
 - (void)windowDidResize:(NSNotification *)n { vui_moved(w); }

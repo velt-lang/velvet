@@ -33,8 +33,16 @@ void vui_buttons_up(vui_window *w, NSUInteger still) {
   }
 }
 
-void vui_keyboard(vui_window *w, int gained) {
-  if (gained) {
+// How many menus are open. A menu takes all input for itself, and the window stays the key window.
+static int menus;
+
+void vui_keyboard(vui_window *w) {
+  int has = w->key && !w->covered && !w->away && !menus;
+  if (has == w->focused) {
+    return;
+  }
+  w->focused = has;
+  if (has) {
     keyed = w;
   } else {
     // Whatever goes up from now on, another app may be told of it and not we.
@@ -44,18 +52,18 @@ void vui_keyboard(vui_window *w, int gained) {
         key_up(w, i, 0);
       }
     }
-    // A button that is really down stays the window's until it is up, wherever the pointer goes. A
-    // ghost's never is.
-    vui_buttons_up(w, w->ghost ? 0 : NSEvent.pressedMouseButtons);
+    // A button that is really down stays the window's until it is up, wherever the pointer goes; but not
+    // to a menu, which keeps the release. A ghost's never is.
+    vui_buttons_up(w, w->ghost || w->key ? 0 : NSEvent.pressedMouseButtons);
     if (keyed == w) {
       vui_pads_silent();
       keyed = nil;
     }
   }
   vui_event e = vui_event_of(w, VUI_FOCUS);
-  e.a = gained;
+  e.a = has;
   vui_push(e);
-  if (gained) {
+  if (has) {
     vui_pads_tell();
   }
   vui_wake(NULL);
@@ -67,6 +75,45 @@ void vui_input_closed(vui_window *w) {
     keyed = nil;
     vui_pads_silent();
   }
+}
+
+void vui_look_again(void) {
+  for (NSWindow *window in NSApp.windows) {
+    if ([window.delegate isKindOfClass:[VuiWindowDelegate class]]) {
+      vui_window *w = ((VuiWindowDelegate *)window.delegate)->w;
+      // On its way to full screen it is between two spaces.
+      w->away = !w->changing && !window.onActiveSpace;
+      vui_keyboard(w);
+    }
+  }
+}
+
+void vui_no_menu(void) { menus = 0; }
+
+void vui_watch_interruptions(void) {
+  NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+  // Told of a menu as a whole, not of each one that opens out of it.
+  [center addObserverForName:NSMenuDidBeginTrackingNotification
+                      object:nil
+                       queue:nil
+                  usingBlock:^(NSNotification *n) {
+                    menus++;
+                    vui_look_again();
+                  }];
+  [center addObserverForName:NSMenuDidEndTrackingNotification
+                      object:nil
+                       queue:nil
+                  usingBlock:^(NSNotification *n) {
+                    menus = MAX(menus - 1, 0);
+                    vui_look_again();
+                  }];
+  [NSWorkspace.sharedWorkspace.notificationCenter
+      addObserverForName:NSWorkspaceActiveSpaceDidChangeNotification
+                  object:nil
+                   queue:nil
+              usingBlock:^(NSNotification *n) {
+                vui_look_again();
+              }];
 }
 
 // NSApplication keeps the release of a key to itself while Command is down.
@@ -90,30 +137,37 @@ void vui_watch_releases(void) {
 // The lock is two states the window server keeps for this process while it is the active app: the
 // pointer parted from the mouse, and hidden. It drops both when another app becomes active and when the
 // process ends, however it ends; nothing is written anywhere that could outlive us.
+static CGPoint where(void) {
+  CGEventRef now = CGEventCreate(NULL);
+  CGPoint p = CGEventGetLocation(now);
+  CFRelease(now);
+  return p;
+}
+const vui_pointer vui_real_pointer = {where, CGWarpMouseCursorPosition,
+                                      CGAssociateMouseAndMouseCursorPosition};
+vui_pointer vui_the_pointer = {where, CGWarpMouseCursorPosition,
+                               CGAssociateMouseAndMouseCursorPosition};
+
 int32_t vui_window_lock_pointer(vui_window *w, int32_t on) {
   @autoreleasepool {
     if (w->locked == !!on || (on && keyed != w)) {
       return w->locked;
     }
     w->locked = !!on;
-    if (w->ghost) {
-      w->locks += on ? 1 : -1;
-    } else if (on) {
-      CGEventRef now = CGEventCreate(NULL);
-      w->pointer = CGEventGetLocation(now);
-      CFRelease(now);
+    if (on) {
+      w->pointer = vui_the_pointer.where();
       // In the middle: a click must not land in another app's window, nor on the title bar.
       NSRect r = [w->view convertRect:w->view.bounds toView:nil];
       r = [w->window convertRectToScreen:r];
       double top = NSMaxY(NSScreen.screens.firstObject.frame);
-      CGWarpMouseCursorPosition(CGPointMake(NSMidX(r), top - NSMidY(r)));
-      CGAssociateMouseAndMouseCursorPosition(false);
+      vui_the_pointer.warp(CGPointMake(NSMidX(r), top - NSMidY(r)));
+      vui_the_pointer.associate(false);
       [NSCursor hide];
       w->warped = 1;
     } else {
-      CGWarpMouseCursorPosition(w->pointer);
+      vui_the_pointer.warp(w->pointer);
       // After the warp: this also ends the quarter of a second in which a warp mutes the mouse.
-      CGAssociateMouseAndMouseCursorPosition(true);
+      vui_the_pointer.associate(true);
       [NSCursor unhide];
     }
     vui_event e = vui_event_of(w, VUI_POINTER_LOCK);
