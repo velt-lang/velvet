@@ -1,11 +1,14 @@
 // The font that the user chose for their desktop, from its portal (org.freedesktop.portal.Settings) over D-Bus, by GNOME's
 // name for it and by KDE's. Asked once: a program keeps the letters it began with.
 #include <dlfcn.h>
+#include <pthread.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "desktop.h"
@@ -15,6 +18,7 @@ typedef struct DBusConnection DBusConnection;
 typedef struct DBusMessage DBusMessage;
 typedef struct { void *room[16]; } DBusMessageIter; // the library's has 14 of them or fewer
 #define FUNCTIONS(X) \
+  X(uint32_t, dbus_threads_init_default, (void)) \
   X(DBusConnection *, dbus_bus_get_private, (int bus, void *error)) \
   X(void, dbus_connection_set_exit_on_disconnect, (DBusConnection *, uint32_t)) \
   X(DBusMessage *, dbus_connection_send_with_reply_and_block, (DBusConnection *, DBusMessage *, int wait, void *error)) \
@@ -92,7 +96,7 @@ static void a_space(const char *name, DBusMessageIter *at, const char *space, ch
   read_map(at, name, a_value, into);
 }
 
-// One question for all, and one wait: this is before the first text.
+// One question for all.
 static void ask(DBusConnection *bus, char *into) {
   DBusMessage *m = x_dbus_message_new_method_call("org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop",
                                                   "org.freedesktop.portal.Settings", "ReadAll");
@@ -107,6 +111,36 @@ static void ask(DBusConnection *bus, char *into) {
   x_dbus_message_unref(answer);
 }
 
+// This is before the first text, and connecting to a bus has no limit: so another thread does it. It shares only this with
+// the one that waits, and may come back after that has gone on, or never.
+static struct {
+  pthread_mutex_t one;
+  pthread_cond_t done;
+  bool over;
+  char family[VT_FAMILY];
+} answer = {.one = PTHREAD_MUTEX_INITIALIZER};
+
+static void *ask_bus(void *none) {
+  char family[VT_FAMILY] = "";
+  void *lib = dlopen("libdbus-1.so.3", RTLD_NOW | RTLD_LOCAL);
+  bool ok = lib;
+#define FIND(gives, name, takes) ok = ok && (*(void **)&x_##name = dlsym(lib, #name));
+  FUNCTIONS(FIND)
+  DBusConnection *bus = ok && x_dbus_threads_init_default() ? x_dbus_bus_get_private(0, NULL) : NULL;
+  if (bus) {
+    x_dbus_connection_set_exit_on_disconnect(bus, 0);
+    ask(bus, family);
+    x_dbus_connection_close(bus);
+    x_dbus_connection_unref(bus);
+  }
+  pthread_mutex_lock(&answer.one);
+  strcpy(answer.family, family);
+  answer.over = true;
+  pthread_cond_signal(&answer.done);
+  pthread_mutex_unlock(&answer.one);
+  return none;
+}
+
 const char *vt_desktop_font(void) {
   static char family[VT_FAMILY];
   static bool asked;
@@ -118,15 +152,28 @@ const char *vt_desktop_font(void) {
   if (!address || !address[0]) {
     if (!run || snprintf(socket, sizeof socket, "%s/bus", run) >= (int)sizeof socket || access(socket, F_OK)) return family;
   }
-  void *lib = dlopen("libdbus-1.so.3", RTLD_NOW | RTLD_LOCAL);
-  bool ok = lib;
-#define FIND(gives, name, takes) ok = ok && (*(void **)&x_##name = dlsym(lib, #name));
-  FUNCTIONS(FIND)
-  DBusConnection *bus = ok ? x_dbus_bus_get_private(0, NULL) : NULL;
-  if (!bus) return family;
-  x_dbus_connection_set_exit_on_disconnect(bus, 0);
-  ask(bus, family);
-  x_dbus_connection_close(bus);
-  x_dbus_connection_unref(bus);
+  pthread_condattr_t clock;
+  pthread_condattr_init(&clock);
+  pthread_condattr_setclock(&clock, CLOCK_MONOTONIC);
+  pthread_cond_init(&answer.done, &clock);
+  pthread_condattr_destroy(&clock);
+  struct timespec until;
+  clock_gettime(CLOCK_MONOTONIC, &until);
+  until.tv_nsec += 100000000;
+  if (until.tv_nsec >= 1000000000) until.tv_sec++, until.tv_nsec -= 1000000000;
+  // The program's signals are not for this thread.
+  sigset_t all, before;
+  sigfillset(&all);
+  pthread_sigmask(SIG_SETMASK, &all, &before);
+  pthread_t thread;
+  bool begun = !pthread_create(&thread, NULL, ask_bus, NULL);
+  pthread_sigmask(SIG_SETMASK, &before, NULL);
+  if (!begun) return family;
+  pthread_detach(thread);
+  pthread_mutex_lock(&answer.one);
+  while (!answer.over && !pthread_cond_timedwait(&answer.done, &answer.one, &until)) {
+  }
+  if (answer.over) strcpy(family, answer.family);
+  pthread_mutex_unlock(&answer.one);
   return family;
 }

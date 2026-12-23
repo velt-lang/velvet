@@ -1,0 +1,345 @@
+// gpu tests (internal): the programs of bench/gpu-functions, as Velt and as `gpuCode` will give them (`GpuCode`). The
+// latter is written by hand, by the rules of Velt's design, until it does. Also what bench/particles runs.
+
+import { GpuCode, GpuItem, GpuParam, GpuType } from "../src/lib";
+
+export function typeNamed(name: string): GpuType {
+  const stored = name === "bool" ? "u32" : name;
+  return { name, stored, size: 4, align: 4, stride: 4, sameInMemory: name !== "bool", fields: [] };
+}
+
+export function buffer(of: string, name: string, kind: string, written: bool): GpuParam {
+  return { name, symbol: `${of}_${name}`, kind: "buffer", written, type: typeNamed(kind) };
+}
+
+export function value(name: string, kind: string): GpuParam {
+  return { name, symbol: name, kind: "value", written: false, type: typeNamed(kind) };
+}
+
+/** Each line of `text` stands in `file` at `line` and those after it. */
+export function item(name: string, file: string, line: u32, text: string): GpuItem {
+  return {
+    name,
+    text: `${text}\n`,
+    file,
+    lines: text.split("\n").map((_, i) => line + (i as u32)),
+  };
+}
+
+// ---- Particles
+
+const DT: f32 = 0.015625; // 1 / 64, which f32 holds exactly
+const GRAVITY: f32 = -9.8125;
+const DRAG: f32 = 0.9921875; // what a step leaves of a speed
+const BOUNCE: f32 = 0.625;
+
+/**
+ * A number that looks random, by an index and a step. Whole numbers wrap: `*` on `u32` keeps the lower 32 bits in Velt, and
+ * so it does in WGSL and MSL. No floats: both sides must give the same to the last bit, or a particle begins elsewhere.
+ */
+function random(i: u32, step: u32): u32 {
+  let h: u32 = i * 0x9e3779b1 + step * 0x85ebca77;
+  h = (h ^ (h >> 15)) * 0x2c1b3c6d;
+  h = (h ^ (h >> 12)) * 0x297a2d39;
+  return h ^ (h >> 15);
+}
+
+/** -1 to 1 by ten bits of `h`, from `from` on. Exact: so small a number fits into f32, and it is divided by a power of two. */
+function part(h: u32, from: u32): f32 {
+  return ((h >> from) & 1023) as f32 * 0.001953125 - 1.0;
+}
+
+/** How many steps the particle lives that begins with `h`: 64 to 191. */
+function life(h: u32): u32 {
+  return 64 + (h >> 25);
+}
+
+export function move(
+  x: f32[],
+  y: f32[],
+  z: f32[],
+  vx: f32[],
+  vy: f32[],
+  vz: f32[],
+  left: u32[], // steps it still lives: a whole number, so that none ends a step sooner on one side by a rounding
+  step: u32,
+  i: u32,
+): void {
+  if (left[i] === 0) {
+    const h = random(i, step);
+    x[i] = part(h, 0) * 0.25;
+    y[i] = 1.0;
+    z[i] = part(h, 10) * 0.25;
+    vx[i] = part(h, 5) * 2.0;
+    vy[i] = 4.0 + part(h, 15);
+    vz[i] = part(h, 20) * 2.0;
+    left[i] = life(random(step, i));
+    return;
+  }
+  let speed: f32 = (vy[i] + GRAVITY * DT) * DRAG;
+  let high: f32 = y[i] + speed * DT;
+  if (high < 0.0) {
+    high = -high * BOUNCE;
+    speed = -speed * BOUNCE;
+  }
+  vx[i] = vx[i] * DRAG;
+  vz[i] = vz[i] * DRAG;
+  x[i] = x[i] + vx[i] * DT;
+  z[i] = z[i] + vz[i] * DT;
+  y[i] = high;
+  vy[i] = speed;
+  left[i] = left[i] - 1;
+}
+
+const RANDOM = item(
+  "random_a1b2c3",
+  "particles.velt",
+  16,
+  `fn random_a1b2c3(i: u32, step: u32) -> u32 {
+  var h: u32 = i * 2654435761u + step * 2246822519u;
+  h = (h ^ (h >> 15u)) * 739982445u;
+  h = (h ^ (h >> 12u)) * 695872825u;
+  return h ^ (h >> 15u);
+}`,
+);
+const PART = item("part_d4e5f6", "particles.velt", 24, `fn part_d4e5f6(h: u32, from_: u32) -> f32 {
+  return f32((h >> from_) & 1023u) * 0.001953125f - 1.0f;
+}`);
+const LIFE = item("life_g7h8j9", "particles.velt", 29, `fn life_g7h8j9(h: u32) -> u32 {
+  return 64u + (h >> 25u);
+}`);
+const M = "move_p4r7c1";
+export const MOVE: GpuCode<typeof move> = {
+  target: "wgsl",
+  name: M,
+  params: [
+    ...["x", "y", "z", "vx", "vy", "vz"].map((n) => buffer(M, n, "f32", true)),
+    buffer(M, "left", "u32", true),
+    value("step", "u32"),
+    value("i", "u32"),
+  ],
+  result: null,
+  items: [
+    RANDOM,
+    PART,
+    LIFE,
+    item("DT_k1l2m3", "particles.velt", 7, "const DT_k1l2m3: f32 = 0.015625f;"),
+    item("GRAVITY_n4", "particles.velt", 8, "const GRAVITY_n4: f32 = -9.8125f;"),
+    item("DRAG_p5q6r7", "particles.velt", 9, "const DRAG_p5q6r7: f32 = 0.9921875f;"),
+    item("BOUNCE_s8t9", "particles.velt", 10, "const BOUNCE_s8t9: f32 = 0.625f;"),
+    item(M, "particles.velt", 34, `fn ${M}(step: u32, i: u32) {
+  if (${M}_left[i] == 0u) {
+    let h: u32 = random_a1b2c3(i, step);
+    ${M}_x[i] = part_d4e5f6(h, 0u) * 0.25f;
+    ${M}_y[i] = 1.0f;
+    ${M}_z[i] = part_d4e5f6(h, 10u) * 0.25f;
+    ${M}_vx[i] = part_d4e5f6(h, 5u) * 2.0f;
+    ${M}_vy[i] = 4.0f + part_d4e5f6(h, 15u);
+    ${M}_vz[i] = part_d4e5f6(h, 20u) * 2.0f;
+    ${M}_left[i] = life_g7h8j9(random_a1b2c3(step, i));
+    return;
+  }
+  var speed: f32 = (${M}_vy[i] + GRAVITY_n4 * DT_k1l2m3) * DRAG_p5q6r7;
+  var high: f32 = ${M}_y[i] + speed * DT_k1l2m3;
+  if (high < 0.0f) {
+    high = -high * BOUNCE_s8t9;
+    speed = -speed * BOUNCE_s8t9;
+  }
+  ${M}_vx[i] = ${M}_vx[i] * DRAG_p5q6r7;
+  ${M}_vz[i] = ${M}_vz[i] * DRAG_p5q6r7;
+  ${M}_x[i] = ${M}_x[i] + ${M}_vx[i] * DT_k1l2m3;
+  ${M}_z[i] = ${M}_z[i] + ${M}_vz[i] * DT_k1l2m3;
+  ${M}_y[i] = high;
+  ${M}_vy[i] = speed;
+  ${M}_left[i] = ${M}_left[i] - 1u;
+}`),
+  ],
+};
+
+// ---- A wave
+
+const PACE: f32 = 0.25; // the square of how far it goes in a step; above 0.5 it blows up
+const KEPT: f32 = 0.998046875; // what a step leaves of it: 1 - 1 / 512
+
+/** The place at `x`, `y`; beyond an edge the one at the edge. (`x` and `y` are whole numbers with a sign: -1 comes up.) */
+function at(h: readonly f32[], wide: i32, high: i32, x: i32, y: i32): f32 {
+  const cx = x < 0 ? 0 : x >= wide ? wide - 1 : x;
+  const cy = y < 0 ? 0 : y >= high ? high - 1 : y;
+  return h[cy * wide + cx];
+}
+
+export function spread(
+  next: f32[],
+  now: readonly f32[],
+  last: readonly f32[],
+  wide: i32,
+  high: i32,
+  i: u32,
+): void {
+  const x = (i as i32) % wide;
+  const y = (i as i32) / wide;
+  const own = now[i];
+  const beside = at(now, wide, high, x - 1, y) + at(now, wide, high, x + 1, y);
+  const above = at(now, wide, high, x, y - 1) + at(now, wide, high, x, y + 1);
+  const pull: f32 = (beside + above - own * 4.0) * PACE;
+  next[i] = own + (own - last[i]) * KEPT + pull;
+}
+
+const S = "spread_w2v3e4";
+export const SPREAD: GpuCode<typeof spread> = {
+  target: "wgsl",
+  name: S,
+  params: [
+    buffer(S, "next", "f32", true),
+    buffer(S, "now", "f32", false),
+    buffer(S, "last", "f32", false),
+    value("wide", "i32"),
+    value("high", "i32"),
+    value("i", "u32"),
+  ],
+  result: null,
+  items: [
+    item("at_h5g6f7", "wave.velt", 11, `fn at_h5g6f7(wide: i32, high: i32, x: i32, y: i32) -> f32 {
+  let cx: i32 = select(select(x, wide - 1i, x >= wide), 0i, x < 0i);
+  let cy: i32 = select(select(y, high - 1i, y >= high), 0i, y < 0i);
+  return ${S}_now[cy * wide + cx];
+}`),
+    item("PACE_a1", "wave.velt", 7, "const PACE_a1: f32 = 0.25f;"),
+    item("KEPT_b2", "wave.velt", 8, "const KEPT_b2: f32 = 0.998046875f;"),
+    item(S, "wave.velt", 18, `fn ${S}(wide: i32, high: i32, i: u32) {
+  let x: i32 = i32(i) % wide;
+  let y: i32 = i32(i) / wide;
+  let own: f32 = ${S}_now[i];
+  let beside: f32 = at_h5g6f7(wide, high, x - 1i, y) + at_h5g6f7(wide, high, x + 1i, y);
+  let above: f32 = at_h5g6f7(wide, high, x, y - 1i) + at_h5g6f7(wide, high, x, y + 1i);
+  let pull: f32 = (beside + above - own * 4.0f) * PACE_a1;
+  ${S}_next[i] = own + (own - ${S}_last[i]) * KEPT_b2 + pull;
+}`),
+  ],
+};
+
+// ---- Counting
+
+/**
+ * The primes below 64. A table in a module constant; where step (a) has none yet, it becomes a parameter,
+ * `primes: readonly u32[]`, of `different` and `count`.
+ */
+const PRIMES: readonly u32[] = [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61];
+
+/** How many different primes divide `n`, which is below 67 * 67. */
+function different(n: u32): u32 {
+  let rest = n;
+  let found: u32 = 0;
+  for (let k: u32 = 0; k < 18; k++) {
+    const p = PRIMES[k];
+    if (p * p > rest) {
+      break;
+    }
+    if (rest % p !== 0) {
+      continue;
+    }
+    found += 1;
+    while (rest % p === 0) {
+      rest = rest / p;
+    }
+  }
+  return rest > 1 ? found + 1 : found;
+}
+
+/** The steps from `n` down to 1, halving what is even and taking 3 n + 1 of what is odd; 0 if it takes more than `most`. */
+function steps(n: u32, most: u32): u32 {
+  let at = n;
+  for (let k: u32 = 0; k <= most; k++) {
+    if (at === 1) {
+      return k; // out of the middle of a loop
+    }
+    at = (at & 1) === 0 ? at >> 1 : at * 3 + 1;
+  }
+  return 0;
+}
+
+/** The bits of `n` that are set. */
+function bits(n: u32): u32 {
+  let rest = n;
+  let count: u32 = 0;
+  while (rest !== 0) {
+    rest = rest & (rest - 1);
+    count += 1;
+  }
+  return count;
+}
+
+export function count(primes: u32[], falls: u32[], mixed: i32[], i: u32): void {
+  const n = i + 1;
+  primes[i] = different(n);
+  falls[i] = steps(n, 200);
+  // With a sign: division goes towards 0, and what is left has the sign of the first number.
+  const signed = (bits(n * 0x9e3779b1) as i32) - 16;
+  mixed[i] = signed * 1000 / 7 + signed % 5;
+}
+
+const C = "count_c7o8u9";
+export const COUNT: GpuCode<typeof count> = {
+  target: "wgsl",
+  name: C,
+  params: [
+    buffer(C, "primes", "u32", true),
+    buffer(C, "falls", "u32", true),
+    buffer(C, "mixed", "i32", true),
+    value("i", "u32"),
+  ],
+  result: null,
+  items: [
+    item(
+      "PRIMES_t1",
+      "counting.velt",
+      8,
+      "const PRIMES_t1: array<u32, 18> = array<u32, 18>(2u, 3u, 5u, 7u, 11u, 13u, 17u, 19u, 23u, 29u, 31u, 37u, 41u, 43u, 47u, 53u, 59u, 61u);",
+    ),
+    item("different_x1", "counting.velt", 11, `fn different_x1(n: u32) -> u32 {
+  var primes: array<u32, 18> = PRIMES_t1;
+  var rest: u32 = n;
+  var found: u32 = 0u;
+  for (var k: u32 = 0u; k < 18u; k += 1u) {
+    let p: u32 = primes[k];
+    if (p * p > rest) {
+      break;
+    }
+    if (rest % p != 0u) {
+      continue;
+    }
+    found += 1u;
+    while (rest % p == 0u) {
+      rest = rest / p;
+    }
+  }
+  return select(found, found + 1u, rest > 1u);
+}`),
+    item("steps_x2", "counting.velt", 32, `fn steps_x2(n: u32, most: u32) -> u32 {
+  var at: u32 = n;
+  for (var k: u32 = 0u; k <= most; k += 1u) {
+    if (at == 1u) {
+      return k;
+    }
+    at = select(at * 3u + 1u, at >> 1u, (at & 1u) == 0u);
+  }
+  return 0u;
+}`),
+    item("bits_x3", "counting.velt", 44, `fn bits_x3(n: u32) -> u32 {
+  var rest: u32 = n;
+  var count: u32 = 0u;
+  while (rest != 0u) {
+    rest = rest & (rest - 1u);
+    count += 1u;
+  }
+  return count;
+}`),
+    item(C, "counting.velt", 55, `fn ${C}(i: u32) {
+  let n: u32 = i + 1u;
+  ${C}_primes[i] = different_x1(n);
+  ${C}_falls[i] = steps_x2(n, 200u);
+  let signed: i32 = i32(bits_x3(n * 2654435761u)) - 16i;
+  ${C}_mixed[i] = signed * 1000i / 7i + signed % 5i;
+}`),
+  ],
+};

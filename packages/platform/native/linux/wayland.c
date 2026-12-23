@@ -336,12 +336,20 @@ static void seat_can(void *data, struct wl_seat *s, uint32_t can) {
       zwp_relative_pointer_v1_add_listener(relative, &on_relative, NULL);
     }
   } else if (!(can & WL_SEAT_CAPABILITY_POINTER) && pointer) {
+    // The mouse was pulled out, and nobody tells of what it held.
+    for (vui_window *w = vui_windows; w; w = w->next) {
+      if (w->on != &vui_wayland.windows) continue;
+      vui_window_lock_pointer(w, 0);
+      for (int32_t i = 0; i < VUI_BUTTONS; i++) {
+        if (w->buttons[i]) vui_told_button(w, i, 0, w->pointer_x, w->pointer_y, vui_wayland_mods(), 0);
+      }
+    }
+    pointer_leave(NULL, pointer, 0, NULL);
     vui_wayland_pinch(NULL);
     if (relative) zwp_relative_pointer_v1_destroy(relative);
     wl_pointer_destroy(pointer);
     relative = NULL;
     pointer = NULL;
-    over = NULL;
     down = 0;
   }
   vui_wayland_touch(can & WL_SEAT_CAPABILITY_TOUCH ? s : NULL);
@@ -367,6 +375,14 @@ static void output_mode(void *data, struct wl_output *o, uint32_t flags, int32_t
   (void)o; (void)w; (void)h;
   if (flags & WL_OUTPUT_MODE_CURRENT) ((output *)data)->refresh = refresh;
 }
+// Another scale, but no other size in points. The program draws it with the next turn and not in one of its own: who tells
+// of a scale goes through all windows, and a turn may close any of them.
+static void scaled(vui_window *w, double scale) {
+  int resizing = w->resizing;
+  w->resizing = 0;
+  vui_told_size(w, w->width, w->height, scale);
+  w->resizing = resizing;
+}
 // Without fractional scales: that of the display it shows on, the largest of several. None: as it was.
 static void look_at_scale(vui_window *w) {
   land *l = of(w);
@@ -375,7 +391,7 @@ static void look_at_scale(vui_window *w) {
   if (l->fraction || !scale || scale == w->scale) return;
   // A viewport does it better: the one drawn before the change needs no size that `scale` divides.
   if (!l->viewport) wl_surface_set_buffer_scale(l->surface, scale);
-  vui_told_size(w, w->width, w->height, scale);
+  scaled(w, scale);
 }
 static void output_done(void *data, struct wl_output *o) {
   (void)o;
@@ -406,8 +422,7 @@ static const struct wl_surface_listener on_surface = {.enter = surface_enter, .l
 
 static void fraction(void *data, struct wp_fractional_scale_v1 *f, uint32_t scale) {
   (void)f;
-  vui_window *w = data;
-  vui_told_size(w, w->width, w->height, scale / 120.0);
+  scaled(data, scale / 120.0);
 }
 static const struct wp_fractional_scale_v1_listener on_fraction = {.preferred_scale = fraction};
 
@@ -546,13 +561,20 @@ static void top_close(void *data, struct xdg_toplevel *t) {
 }
 static const struct xdg_toplevel_listener on_top = {.configure = top_configure, .close = top_close};
 
+static int is_open(const vui_window *was, int64_t number) {
+  for (vui_window *w = vui_windows; w; w = w->next) if (w == was && w->number == number) return 1;
+  return 0;
+}
 static void configure(void *data, struct xdg_surface *s, uint32_t serial) {
   vui_window *w = data;
+  int64_t number = w->number;
   land *l = of(w);
   xdg_surface_ack_configure(s, serial);
   w->resizing = l->asks_resize;
   if (!l->full && !w->full && l->wide <= 0) sized(w, w->width, w->height);
   else sized(w, l->wide > 0 ? l->wide : l->own_width, l->high > 0 ? l->high : l->own_height);
+  // The program drew the new size in a turn if the user drags an edge, and may have closed the window in it.
+  if (!is_open(w, number)) return;
   if (!l->full && !w->full && !l->maximised) {
     l->own_width = w->width;
     l->own_height = w->height;
@@ -624,7 +646,36 @@ static void limits(vui_window *w) {
   if (!of(w)->top) return;
   xdg_toplevel_set_min_size(of(w)->top, (int32_t)ceil(w->min_width), (int32_t)ceil(w->min_height));
 }
-static void title(vui_window *w) { if (of(w)->top) xdg_toplevel_set_title(of(w)->top, w->title); }
+// A message holds 4096 bytes, and one that is longer ends the connection. Nobody shows as many letters as these.
+static void title(vui_window *w) {
+  char some[1024];
+  if (!of(w)->top) return;
+  size_t n = strlen(w->title);
+  if (n >= sizeof some) {
+    n = sizeof some - 1;
+    while (n && ((uint8_t)w->title[n] & 0xC0) == 0x80) n--; // no part of a character
+  }
+  memcpy(some, w->title, n);
+  some[n] = 0;
+  xdg_toplevel_set_title(of(w)->top, some);
+}
+// Tells of what comes until `is` holds, for so many seconds at most.
+static void wait_for(const int *is, double seconds) {
+  double until = vui_now() + seconds;
+  while (!*is && !failed()) {
+    if (wl_display_prepare_read(display)) {
+      wl_display_dispatch_pending(display);
+      continue;
+    }
+    wl_display_flush(display);
+    double left = until - vui_now();
+    struct pollfd fd = {.fd = wl_display_get_fd(display), .events = POLLIN};
+    if (left > 0 && poll(&fd, 1, (int)ceil(left * 1000)) > 0) wl_display_read_events(display);
+    else wl_display_cancel_read(display);
+    wl_display_dispatch_pending(display);
+    if (left <= 0) return;
+  }
+}
 static void show(vui_window *w, int visible) {
   land *l = of(w);
   if (!visible) {
@@ -645,9 +696,9 @@ static void show(vui_window *w, int visible) {
   title(w);
   limits(w);
   wl_surface_commit(l->surface);
-  // Until the compositor has answered, what is drawn would end the connection.
-  while (!l->configured && wl_display_roundtrip(display) >= 0) {
-  }
+  // Until the compositor has answered, what is drawn would end the connection. One that is slow or stands still answers
+  // later, and the window is drawn then.
+  wait_for(&l->configured, 1);
 }
 static void close_window(vui_window *w) {
   land *l = of(w);
@@ -727,5 +778,5 @@ const linux_system vui_wayland = {
                 .limits = limits, .place = place, .full = full, .drag = drag, .cursor = point, .frame = frame,
                 .lock = lock, .surface = surface, .has_bar = has_bar, .parts = parts,
                 .text = vui_wayland_text, .set_clipboard = vui_wayland_clip_set,
-                .ask_clipboard = vui_wayland_clip_ask},
+                .ask_clipboard = vui_wayland_clip_ask, .clipboard_over = vui_clip_over},
     .start = start, .fd = file, .prepare = prepare, .read = take, .minimise = minimise, .maximise = maximise};

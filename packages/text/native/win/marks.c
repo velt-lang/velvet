@@ -2,7 +2,6 @@
 // looked up at run time, as no import library names it. Windows has no rules to hyphenate by.
 #include "win.h"
 
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -123,9 +122,10 @@ enum { CHARACTERS = 0, WORDS = 1, LINES = 2 }; // UBreakIteratorType
 // Kept, as making one takes longer than laying out a short text; of the language asked for last.
 static UBreakIterator *over(int kind, const char *language, const uint16_t *u, int32_t length) {
   static UBreakIterator *kept[3];
-  static char of[3][64];
+  static char of[3][160];  // longer than any that ICU knows
   start();
   int error = 0;
+  if (strlen(language) >= sizeof of[kind]) language = "";
   if (kept[kind] && strcmp(of[kind], language)) {
     icu.ubrk_close(kept[kind]);
     kept[kind] = NULL;
@@ -133,7 +133,7 @@ static UBreakIterator *over(int kind, const char *language, const uint16_t *u, i
   if (!kept[kind]) {
     kept[kind] = icu.ubrk_open(kind, language, NULL, 0, &error);
     if (error > 0 || !kept[kind]) abort();
-    snprintf(of[kind], sizeof of[kind], "%s", strlen(language) < sizeof of[kind] ? language : "");
+    strcpy(of[kind], language);
   }
   icu.ubrk_setText(kept[kind], u, length, &error);
   return kept[kind];
