@@ -22,7 +22,9 @@ All of it, in order of weight and with what is no gap, is in the tracking issue 
 | A `string[]` isn't converted to an array of a union in a module-level constant, not even inside an arrow there. | The JSX types take one array type, `Element[]`; map to JSX, not to strings. | velt #480 (comment) |
 | `infer` in the parameter type of a function that a generic function returns crashes the compiler ("no impl of interface"). | A mapped type renames `__slots` to `slots` and `__exposed` to `ref` (core's `component.velt`). | velt #5588 |
 | A local component used inside its own slot: "cannot move … already borrowed by this call". | Declare components in a module, not in a function. | velt #5589 |
-| Giving an object without a type (`const box = { width: 3.0 }`) as a prop of an object type `T` stops every `{ ...t }` of a `T` in the program from compiling. | Our packages never spread a type an app can pass. Apps write the type: `const box: Style`. | velt #4730 |
+| An object without a type (`const box = { width: 3.0 }`) is taken as a `Style`, though its field is narrower, `f64` for `f64 \| string`, once the program has a `new Proxy(…) as T`, which every app of ours has. It then stops every `{ ...t }` of a `Style` in the program from compiling; without a `Proxy` it is refused where it is given. | Our packages never spread a type an app can pass. Apps write the type: `const box: Style`. | velt #4730, #5679 |
+| `velt test --filter` passes a file by that doesn't import `it` itself. | A program of many test files imports it, unused (`tests/all.test.velt`). | velt #5666 |
+| A turn of the event loop doesn't tell how many tasks it polled. | Each turn looks at the objects and arrays in the state, also one with only a mouse move (core's `turn.velt`): 0.1 ms for 1,000 objects. | velt #5668 |
 | Reading `props.children` in `component` itself crashes a component that uses itself. | A generic function of its own reads it (`childrenOf` in core's `component.velt`). | velt #5570, fixed in 0.7.0 |
 | A field of a literal type (`filter: "all" \| "done"`) can't be written through `any`: the program ends. | An object signal keeps its fields in a map (reactive's `object.velt`), and the object it was made from is only its start. | velt #924 |
 | `raw[key as keyof T] = value as T[keyof T]` crashes (exit 139) when `T` is a `Record`, and in a program with a `Proxy` for the first field of a `T` whose fields all have one type. | Not used, for the same map. | velt #5654 |
@@ -61,8 +63,6 @@ Not filed, because no small program shows it yet:
   packages grows in step with its size. We keep pages to tens of components.
 - Our JSX runtime failed to tell function types in a union apart; a small program does it fine. Worth
   another try, since it would replace the one wide type `Fn` (E6).
-- `{ ...style }` of a `Style` constant doesn't compile in some programs that also pass an untyped object as a
-  `Style` ("which a cast in this program makes a view of another object"). Constants say `: Style`.
 
 By design, and met with a `Proxy`: an object passed as a narrower or an all-optional type (`{ width: 3.0 }` as
 a `Style`) is a copy, so a program that also writes a field through `any`, or lists an `any`'s keys, is refused
