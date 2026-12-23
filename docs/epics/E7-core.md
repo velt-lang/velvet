@@ -77,7 +77,10 @@ reached and used by keyboard, and motion never stutters.
 - `Popover`, `Dialog`, `Tooltip` and `Menu` are made of that, with the parts and props of SignalX's headless
   library (`Root`, `Trigger`, `Popup`, `placement`, `onOpenChange`, …). They have no looks of their own.
 - `anchorWidth="exact"` makes a popup as wide as what it is beside, as a select's list is; `"least"` lets it be wider
-  when what is in it asks for that. Both stop at the window's edges.
+  when what is in it asks for that. Both stop at the window's edges. A `minWidth` or `maxWidth` of its style still holds
+  with "exact", as in CSS; with "least" a `minWidth` in points is the least when it is more, and one in percent is dropped.
+- `Layer.follow` gives a place that moves: `() => field.current?.caret() ?? null` is where the caret is, and null hides
+  the layer. It is asked after each layout and scroll and when something moved, never while the window is at rest.
 - **The place** is worked out after every layout and scroll, without a render. A popup that doesn't fit goes to
   the side with more room, then along its anchor into the window, and is never larger than the room there is.
   With less than 48 points on both sides it goes over its anchor.
@@ -181,11 +184,12 @@ the popover or dialog that the field is in. They are round, 20 points wide, in `
 of its own. Tests send fingers to a `Stage` and compare with the same selection made by the mouse; at random too: whatever
 is dragged where, the selection is never empty and the other end stays.
 
-**To decide first**
+**Decided**
 
-- Does the right button of the mouse open the same menu, at the pointer? The parts are the same, and today it does
-  nothing in a field. Proposed: yes, as the last step.
-- A handle at the caret alone, to move it: phones differ. Proposed: no, a tap puts it anywhere already.
+- The right button of the mouse opens the same menu at the pointer, on every system: the last step. A press on what is
+  selected keeps the selection, one elsewhere puts the caret there first. An app's own handler for that button goes
+  first, and without an `EditMenu` a field does nothing with it, as today.
+- No handle at the caret alone: a tap puts it anywhere already.
 - Not in it: a magnifier (the page painted twice), selecting in a `<text>` (core has no such selection yet), and what a
   pen does, which counts as a mouse for now. On a Mac nothing of it is seen: it has no touch screen.
 
