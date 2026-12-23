@@ -2,6 +2,7 @@
 
 What we met in Velt (main at `3187572aa8`), what we do instead, and where it is filed. Remove a
 workaround when its issue is closed and the pinned compiler has the fix.
+All of it, in order of weight and with what is no gap, is in the tracking issue velt #5676, kept by the integrator.
 
 | Gap | What we do | Filed |
 |---|---|---|
@@ -32,7 +33,7 @@ workaround when its issue is closed and the pinned compiler has the fix.
 | Setting an enum field in place, in an object of a type that a signal holds or a `Proxy` has, crashes the compiler ("ICE: expected a struct/class definition"); reading one from a `Proxy` ends the program. | `lamps.value[0] = { ...lamp, mode: Mode.On }`, or a literal type, `"on" \| "off"`. No enums in props or as a field of `signal({ … })`. | velt #5653 |
 | A function that can't throw, read back through `any` or a `Proxy` as one that can, panics ("the value is not a () => Element (it is a function)"). | Our JSX functions can throw (`MOST` in core's `node.velt`). | to be filed |
 | `keyof` of a struct or class is refused, and no type says "struct". | `[Readonly<T>] extends [T]` holds for object types only (`SignalOf` in reactive's `signal.velt`). | velt #5165 |
-| `JSON.stringify(state)` of an object signal is refused: its type has `$set`, a function, which JS leaves out. | `const plain: State = state;` first. | to be filed |
+| `JSON.stringify(state)` of an object signal is refused: its type has `$set`, a function, which JS leaves out. | `const plain: State = state;` first. | velt #5558 (comment) |
 | A package can't ship a prebuilt library. | wgpu is opened with `dlopen`. | velt #2473 |
 
 **Wrong memory in safe code, velt #5596** (a regression, to be fixed before 0.7.0): a closure whose result is a
