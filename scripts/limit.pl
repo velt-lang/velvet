@@ -14,7 +14,11 @@ my $most = $ENV{VELVET_MEMORY} // 1.5;
 my $s = shift; my $helper = $windows && helper(); my $slot = slot();
 pipe my $wait, my $go or die;
 my $pid = fork // die;
-if (!$pid) { setpgrp; close $go; <$wait>; close $wait; exec @ARGV or die "limit: $ARGV[0]: $!" }
+if (!$pid) {
+  setpgrp; close $go; defined <$wait> or exit 130; # nobody is there to watch it
+  $SIG{PIPE} = 'DEFAULT'; # what is ignored stays so in what is started
+  close $wait; exec @ARGV or die "limit: $ARGV[0]: $!";
+}
 close $wait; watch() if $helper; syswrite $go, "\n"; close $go; # all that it starts is watched
 $SIG{ALRM} = sub { print STDERR "limit: killed after ${s}s: @ARGV\n"; end(); waitpid $pid, 0; exit 124 };
 $SIG{INT} = $SIG{TERM} = sub { end(); exit 130 };

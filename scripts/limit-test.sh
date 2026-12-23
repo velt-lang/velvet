@@ -17,6 +17,7 @@ is "a program that takes too much is ended" 125 'too large: [23][0-9]+ MB \(.*pe
 is "one below the limit isn't" 0 'has them' perl "$limit" 40 sh -c "$takes" 50 4
 is "a command's exit code comes through" 7 '' perl "$limit" 40 sh -c 'exit 7'
 is "also to a caller that ignores its children's ends" 7 '' perl -e '$SIG{CHLD} = "IGNORE"; exec @ARGV' perl "$limit" 5 sh -c 'exit 7'
+is "a command hears that nobody reads it" 0 '^pipe: (DEFAULT)?$' perl "$limit" 9 perl -e 'print "pipe: ", $SIG{PIPE} // "", "\n"'
 # On Windows a child of a program that isn't Git Bash's own is the one that would stay.
 case "$(uname -s)" in
   MINGW*|MSYS*)
