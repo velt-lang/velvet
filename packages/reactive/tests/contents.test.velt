@@ -1,0 +1,254 @@
+// Nested objects and arrays changed at random, as apps do it: whoever follows some of it has seen it as
+// it is after each flush. The same is done to a plain twin, which must end up the same.
+
+import {
+  Computed,
+  computed,
+  effect,
+  flush,
+  keeping,
+  Kept,
+  liveNodes,
+  Scope,
+  scope,
+  signal,
+} from "../src/lib";
+import { remembered } from "../src/contents";
+import { Random, seeds } from "./help";
+import { expect, it } from "velt/test";
+
+type Leaf = {
+  id: i64;
+  title: string;
+  done: bool;
+  kind: "a" | "b";
+  note?: string;
+  tags: string[];
+  sub: Leaf[];
+};
+type State = {
+  count: i64;
+  list: Leaf[];
+  chosen: Leaf | null;
+  names: Record<string, Leaf>;
+  deep: { a: { b: { n: i64; leaf: Leaf } } };
+  grid: i64[][];
+};
+
+function leaf(id: i64): Leaf {
+  return { id, title: `t${id}`, done: false, kind: "a", tags: [], sub: [] };
+}
+
+function fresh(): State {
+  return {
+    count: 0,
+    list: [leaf(1), leaf(2)],
+    chosen: null,
+    names: { x: leaf(3) },
+    deep: { a: { b: { n: 0, leaf: leaf(4) } } },
+    grid: [[1], [2, 3]],
+  };
+}
+
+/** Some leaf of it, a shared one now and then. */
+function some(s: State, r: Random): Leaf {
+  const at = r.below(8);
+  if (at === 0 && s.chosen !== null) {
+    return s.chosen;
+  }
+  if (at === 1) {
+    return s.deep.a.b.leaf;
+  }
+  if (at === 2) {
+    const named = s.names["x"];
+    if (named !== undefined) {
+      return named;
+    }
+  }
+  if (s.list.length === 0) {
+    return s.deep.a.b.leaf;
+  }
+  const l = s.list[r.below(s.list.length)];
+  return l.sub.length > 0 && r.below(2) === 0 ? l.sub[r.below(l.sub.length)] : l;
+}
+
+/** One change. The same numbers do the same to a twin. */
+function change(s: State, r: Random): void {
+  const l = some(s, r);
+  const n = r.below(1000);
+  switch (r.below(24)) {
+    case 0:
+      s.count += 1;
+      break;
+    case 1:
+      l.done = !l.done;
+      break;
+    case 2:
+      l.title = `t${n}`;
+      break;
+    case 3:
+      l.kind = l.kind === "a" ? "b" : "a";
+      break;
+    case 4:
+      l.note = l.note === undefined ? `n${n}` : undefined;
+      break;
+    case 5:
+      l.tags.push(`${n}`);
+      break;
+    case 6:
+      l.tags = l.tags.slice(1);
+      break;
+    case 7:
+      if (l.sub.length < 3) {
+        l.sub.push(leaf(n));
+      } else {
+        l.sub.pop();
+      }
+      break;
+    case 8:
+      if (s.list.length < 8) {
+        s.list.push(leaf(n));
+      }
+      break;
+    case 9:
+      s.list.splice(r.below(s.list.length + 1), 1);
+      break;
+    case 10:
+      s.list.sort((a, b) => a.id - b.id);
+      break;
+    case 11:
+      s.list.reverse();
+      break;
+    case 12:
+      s.list = s.list.map((x) => x.id === l.id ? { ...x, done: !x.done } : x);
+      break;
+    case 13:
+      s.list = s.list.filter((x) => x.id % 7 !== n % 7);
+      break;
+    case 14:
+      s.list = JSON.parse<Leaf[]>(JSON.stringify(s.list));
+      break;
+    case 15:
+      s.chosen = r.below(4) === 0 ? null : l;
+      break;
+    case 16:
+      // One object in two places.
+      if (s.list.length < 8 && !s.list.includes(l)) {
+        s.list.push(l);
+      }
+      break;
+    case 17:
+      s.names["x"] = l;
+      break;
+    case 18:
+      if ("y" in s.names) {
+        delete s.names["y"];
+      } else {
+        s.names["y"] = leaf(n);
+      }
+      break;
+    case 19:
+      s.deep.a.b.n += 1;
+      break;
+    case 20:
+      s.deep.a = { b: { n, leaf: { ...l, tags: [...l.tags], sub: [] } } };
+      break;
+    case 21:
+      s.grid[r.below(s.grid.length)][0] = n;
+      break;
+    case 22:
+      if (s.grid.length < 5) {
+        s.grid.push([n]);
+      } else {
+        s.grid = [[n], s.grid[1]];
+      }
+      break;
+    default:
+      if (n < 100) {
+        s.list = [];
+      }
+      break;
+  }
+}
+
+/** What the effects show, each by itself. */
+function reads(s: State, first: Computed<Leaf[]>, deep: { b: { n: i64 } }): (() => string)[] {
+  return [
+    () => `${s.count}`,
+    () => JSON.stringify(s.list),
+    () => s.list.map((l) => `${l.id}${l.done}${l.kind}`).join(),
+    () => JSON.stringify(s.chosen),
+    () => `${s.chosen?.title}${s.chosen?.tags.length}`,
+    () => JSON.stringify(s.names),
+    () => Object.keys(s.names).join(),
+    () => `${s.deep.a.b.n}${s.deep.a.b.leaf.title}`,
+    () => s.grid.map((g) => g.join("+")).join(),
+    () => `${s.list.length > 0 ? s.list[0].note ?? "-" : "none"}`,
+    () => first.value.map((l) => l.title).join(),
+    () => `${deep.b.n}`,
+  ];
+}
+
+function run(seed: i64, changes: i64): string {
+  const [r, choose, same] = [new Random(seed), new Random(seed * 7), new Random(seed)];
+  const before = liveNodes();
+  const own = scope();
+  const twin = fresh();
+  let bad = "";
+  own.run(() => {
+    const s: State = signal<State>(fresh());
+    const kept = new Kept();
+    const seen: string[] = [];
+    const scopes: Scope[] = [];
+    let all: (() => string)[] = [];
+    keeping(kept, () => {
+      const deep = s.deep.a;
+      all = reads(s, computed(() => s.list.filter((l) => !l.done)), deep);
+      all.forEach((read, k) => {
+        seen.push("");
+        const o = scope();
+        scopes.push(o);
+        o.run(() => {
+          effect(() => {
+            seen[k] = read();
+          });
+        });
+      });
+    });
+    let done: i64 = 0;
+    while (done < changes && bad === "") {
+      for (let i = choose.below(5); i >= 0; i--) {
+        change(s, r);
+        change(twin, same);
+        done += 1;
+      }
+      if (choose.below(6) === 0) {
+        // Read at once, as a handler does.
+        const now = all[10]();
+        const want = s.list.filter((l) => !l.done).map((l) => l.title).join();
+        bad = now === want ? bad : `after ${done}: at once ${now}, not ${want}`;
+      }
+      flush();
+      for (let k: i64 = 0; k < all.length; k++) {
+        const want = all[k]();
+        if (seen[k] !== want) {
+          bad = `after ${done}, effect ${k}: ${seen[k]}, not ${want}`;
+        }
+      }
+      if (JSON.stringify(s) !== JSON.stringify(twin)) {
+        bad = `after ${done}: ${JSON.stringify(s)}, not ${JSON.stringify(twin)}`;
+      }
+    }
+  });
+  own.dispose();
+  flush();
+  const left = `${liveNodes() - before} ${remembered()}`;
+  return left === "0 0" ? bad : `${bad} left: ${left}`;
+}
+
+it("whoever follows some of the state has seen it as it is, after each flush", () => {
+  const n = seeds(4);
+  for (let seed: i64 = 1; seed <= n; seed++) {
+    expect(`seed ${seed}: ${run(seed, 1000)}`).toBe(`seed ${seed}: `);
+  }
+});
