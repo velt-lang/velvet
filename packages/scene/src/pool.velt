@@ -1,17 +1,22 @@
 // scene (internal): `Pool`, textures to draw into, used again from frame to frame.
 
-import { Buffer, BufferUse, Texture, TextureUse } from "velvet-gpu";
+import { Buffer, BufferUse, Format, Texture, TextureUse } from "velvet-gpu";
 
 /** Sides go up to a multiple of so many pixels, so that a layer that grows doesn't need a new one each frame. */
 const STEP: i32 = 128;
-/** Frames one that nobody needs is kept. */
+/** Frames one that nobody needs is kept, and milliseconds, whichever ends first. */
 const PATIENCE: i64 = 60;
+export const REST: f64 = 2000.0;
+/** Bytes that those a frame didn't need may take together. */
+const SPARE: i64 = 64 << 20;
 
 /** A texture of the pool, with what the shader is told of its size. */
 export class Canvas {
   readonly texture: Texture;
   readonly view: Buffer;
+  /** The frame that needed it last, and when that was. */
   used: i64 = 0;
+  at: f64 = 0.0;
   free: bool = false;
 
   constructor(width: i32, height: i32, format: i32) {
@@ -29,8 +34,17 @@ export class Canvas {
 export class Pool {
   #all: Canvas[] = [];
   #frame: i64 = 0;
+  /** Those made in this frame, and when the last one ended. */
+  #fresh: Canvas[] = [];
+  #last: f64 = 0.0;
+  readonly #rest: f64;
   /** Made so far. */
   made: i64 = 0;
+
+  /** They stay for `rest` milliseconds without a frame. */
+  constructor(rest: f64 = REST) {
+    this.#rest = rest;
+  }
 
   /** Those there are now. */
   get size(): i64 {
@@ -54,6 +68,7 @@ export class Pool {
       best = new Canvas(w, h, format);
       this.made += 1;
       this.#all.push(best);
+      this.#fresh.push(best);
     }
     best.free = false;
     best.used = this.#frame;
@@ -65,20 +80,47 @@ export class Pool {
     c.free = true;
   }
 
-  /** After a frame: all are free, and those not needed for long go. Gives back the ones that went. */
-  end(): Canvas[] {
-    this.#frame += 1;
+  /**
+   * After a frame, at `now` in milliseconds: all are free, and those not needed for long go; at once those that
+   * one made in this frame is there for, and the oldest when they take much memory. Gives back the ones that went.
+   */
+  end(now: f64): Canvas[] {
+    this.#last = now;
     let gone: Canvas[] = [];
+    const idle: Canvas[] = [];
     for (const c of this.#all) {
       c.free = true;
-      if (this.#frame - c.used > PATIENCE) {
+      if (c.used === this.#frame) {
+        c.at = now;
+      } else if (
+        this.#frame - c.used >= PATIENCE ||
+        now - c.at > this.#rest ||
+        this.#fresh.some((f) => holds(f, c))
+      ) {
+        gone.push(c);
+      } else {
+        idle.push(c);
+      }
+    }
+    idle.sort((a, b) => (b.used - a.used) as f64);
+    let bytes: i64 = 0;
+    for (const c of idle) {
+      bytes += bytesOf(c.texture);
+      if (bytes > SPARE) {
         gone.push(c);
       }
     }
     if (gone.length > 0) {
       this.#all = this.#all.filter((c) => !gone.includes(c));
     }
+    this.#fresh = [];
+    this.#frame += 1;
     return gone;
+  }
+
+  /** Milliseconds from `now` until they have rested long enough to go, all of them: 0 when they have. */
+  wait(now: f64): f64 {
+    return Math.max(0.0, this.#last + this.#rest - now);
   }
 
   /** All of them are gone, with their GPU. */
@@ -87,7 +129,18 @@ export class Pool {
       c.dispose();
     }
     this.#all = [];
+    this.#fresh = [];
   }
+}
+
+/** `a` could be taken wherever `b` is. */
+function holds(a: Canvas, b: Canvas): bool {
+  const [t, o] = [a.texture, b.texture];
+  return t.format === o.format && t.width >= o.width && t.height >= o.height;
+}
+
+function bytesOf(t: Texture): i64 {
+  return areaOf(t) * (t.format === Format.Rgba16f ? 8 : 4);
 }
 
 function sideOf(length: f64): i32 {

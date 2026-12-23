@@ -25,7 +25,7 @@ import { BlurPlan, Blurs, planBlur } from "./blur";
 import { Clip, EVERYWHERE, grown, isEmpty } from "./clip";
 import { Color } from "./color";
 import { Group, REACH } from "./group";
-import { Canvas, Pool } from "./pool";
+import { Canvas, Pool, REST } from "./pool";
 import { Batch, INSTANCE, Scene } from "./scene";
 import { COPY_SHADER, SHADER } from "./shader";
 
@@ -55,7 +55,9 @@ export class Renderer {
   /** What `#data` holds: which scene's items, as of which version. */
   #holds: Scene | null = null;
   #version: i64 = -1;
-  #pool: Pool = new Pool();
+  readonly #pool: Pool;
+  /** Something looks after the pool when no frame does. */
+  #watched: bool = false;
   #blurs: Blurs | null = null;
   /** Of this frame, by group: the batches in its layer, its texture, what is behind its glass. */
   #batches: i64[][] = [];
@@ -68,8 +70,10 @@ export class Renderer {
   passes: i64 = 0;
   uploads: i64 = 0;
 
-  constructor(format: i32 = Format.Bgra8) {
+  /** Textures for layers and blurs are kept for `rest` milliseconds in which nothing is drawn. */
+  constructor(format: i32 = Format.Bgra8, rest: f64 = REST) {
     this.#format = format;
+    this.#pool = new Pool(rest);
     this.#device = gpuGeneration();
     this.#items = Pipeline.render(SHADER, { format, strip: true });
     this.#data = new Buffer(1024 * INSTANCE * 4, BufferUse.Storage);
@@ -161,13 +165,35 @@ export class Renderer {
     }
     this.#copies = [];
     this.#drop((b) => b.frame !== this.#frame);
-    const gone = this.#pool.end();
+    const gone = this.#pool.end(performance.now());
     if (gone.length > 0) {
       // What is bound to them went above: it wasn't needed for as long.
       for (const c of gone) {
         c.dispose();
       }
     }
+    if (!this.#watched && this.#pool.size > 0) {
+      this.#watch(this.#pool.wait(performance.now()));
+    }
+  }
+
+  /** A window at rest draws no frames: so a timer lets go of the pool's textures, if it is so for long. */
+  #watch(ms: f64): void {
+    this.#watched = true;
+    setTimeout(
+      () => {
+        const left = this.#pool.wait(performance.now());
+        this.#watched = left > 0.0;
+        if (left > 0.0) {
+          this.#watch(left);
+        } else {
+          // What is bound to them goes first.
+          this.#drop((_) => true);
+          this.#pool.clear();
+        }
+      },
+      Math.ceil(ms) as i64,
+    ).unref();
   }
 
   /** Sorts the batches by what they are drawn into, gives those of the window, and says how layers are blurred. */
