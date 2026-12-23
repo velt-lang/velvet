@@ -1,6 +1,6 @@
 # Velvet
 
-A GPU UI platform in Velt, written in TSX. macOS now; Windows and Linux later. The plan: `docs/epics/README.md`.
+A GPU platform for apps and games in Velt, written in TSX, on macOS, Windows and Linux. The plan: `docs/epics/README.md`.
 
 ## Commands
 - `source scripts/env.sh` first, in every shell: it selects the pinned compiler (`VELT_TOOLCHAIN=velvet`). The installed default `velt` can't read our manifests.
