@@ -122,6 +122,12 @@ static int32_t context_of(const vtext_source *s, int32_t start) {
   return i;
 }
 
+// Without the option CoreText leaves the kerning out of texts of some 10,000 units or more, and says nothing.
+static CTTypesetterRef typeset(NSAttributedString *a) {
+  NSDictionary *options = @{(id)kCTTypesetterOptionAllowUnboundedLayout : @YES};
+  return CTTypesetterCreateWithAttributedStringAndOptions((CFAttributedStringRef)a, (CFDictionaryRef)options);
+}
+
 // Typesets the text around the line from `start` to `end`.
 static void widen(vtext_text *t, int32_t start, int32_t end) {
   const vtext_source *s = t->source;
@@ -129,12 +135,14 @@ static void widen(vtext_text *t, int32_t start, int32_t end) {
   int32_t size = WINDOW;
   while (size - MARGIN < end - start && size < s->length) size *= 2;
   if (t->setter) CFRelease(t->setter);
-  t->asked = start;
-  t->from = context_of(s, start);
+  // A short paragraph from its start: which font CoreText takes for what the run's lacks may depend on all before it.
+  bool all = p->end - p->start <= WINDOW;
+  t->from = all ? p->start : context_of(s, start);
+  t->asked = all ? p->start : start;
   t->to = s->length - start > size ? start + size : s->length;
   // It begins at the paragraph's start then: once whole costs less than a longer window for each few lines.
   if (p->marked && t->to < p->end) t->to = p->end;
-  t->setter = CTTypesetterCreateWithAttributedString((CFAttributedStringRef)text_of(t, t->from, t->to));
+  t->setter = typeset(text_of(t, t->from, t->to));
 }
 
 // What is typeset tells how the line from `start` to `end` looks.
@@ -211,7 +219,7 @@ void vtext_shape(vtext_text *t, int32_t start, int32_t end, uint16_t mark, int32
       NSMutableAttributedString *a = text_of(t, from, end);
       NSString *m = [NSString stringWithCharacters:&mark length:1];
       [a appendAttributedString:[[[NSAttributedString alloc] initWithString:m attributes:look_at(t, like)] autorelease]];
-      CTTypesetterRef setter = CTTypesetterCreateWithAttributedString((CFAttributedStringRef)a);
+      CTTypesetterRef setter = typeset(a);
       line = CTTypesetterCreateLine(setter, CFRangeMake(start - from, (CFIndex)a.length - (start - from)));
       CFRelease(setter);
     } else {
