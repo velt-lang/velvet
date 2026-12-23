@@ -4,13 +4,18 @@
 import { flush, provide, scope, Scope } from "veltui-reactive";
 import { layout, NONE } from "veltui-layout";
 import { Scene } from "veltui-scene";
-import { elements, HOVER, KEY, Place, PRESS } from "./element";
+import { Key, Mods } from "veltui-platform";
+import { BLUR, elements, FOCUS, HOVER, KEY, Place, PRESS } from "./element";
 import { UiEvent } from "./event";
+import { Focus } from "./focus";
 import { Mounts, MOUNTS } from "./mount";
 import { Render } from "./component";
 import { hasBox, paintBox } from "./paint";
 import { DISABLED, HOVERED, PRESSED } from "./style";
 import { renderer } from "./render";
+
+/** The keys that press what has the focus. */
+const PRESSING: i32[] = [Key.Enter, Key.Space];
 
 export class Stage {
   readonly scene: Scene = new Scene();
@@ -28,7 +33,7 @@ export class Stage {
   #over: Place[] = [];
   /** Where the pointer is, when it is in the window. */
   #at: { x: f64; y: f64; mods: i32 } | null = null;
-  #focus: i32 = NONE;
+  #focus: Focus;
 
   /** `app` renders what the stage shows: `() => <App />`. What fails in it at first is thrown here. */
   constructor(width: f64, height: f64, scale: f64, app: Render) {
@@ -38,6 +43,9 @@ export class Stage {
     this.#scope = scope();
     this.root = elements.create(false);
     elements.setStyle(this.root, {});
+    this.#focus = new Focus(this.root, (p, inside) => {
+      this.#call(p, inside ? FOCUS : BLUR, new UiEvent());
+    });
     const mounts = this.#mounts;
     this.#app = this.#scope.run(() => {
       provide(MOUNTS, mounts);
@@ -77,17 +85,30 @@ export class Stage {
         this.#layout();
       }
     }
+    const wanted = elements.wanted;
+    if (wanted !== null && (!elements.alive(wanted) || this.#focus.has(wanted.id))) {
+      elements.wanted = null;
+      if (elements.alive(wanted)) {
+        this.#focus.set(wanted.id);
+        this.#again();
+      }
+    }
     // What is under a pointer at rest may be another now.
     const at = this.#at;
     if (at !== null) {
       this.#hover(this.#around(this.hit(at.x, at.y)), at.x, at.y, at.mods);
-      flush();
-      if (elements.dirty) {
-        this.#layout();
-      }
+      this.#again();
     }
     this.scene.begin(this.#width, this.#height, this.#scale);
     this.#paint(this.root, 0.0, 0.0);
+  }
+
+  /** What a handler changed shows in this frame. */
+  #again(): void {
+    flush();
+    if (elements.dirty) {
+      this.#layout();
+    }
   }
 
   #layout(): void {
@@ -243,6 +264,9 @@ export class Stage {
       }
     }
     this.#down = down ? this.#around(on) : [];
+    if (down) {
+      this.#focus.click(on);
+    }
     for (const p of this.#down) {
       elements.setState(p.id, PRESSED, true);
     }
@@ -269,7 +293,10 @@ export class Stage {
     return n;
   }
 
-  /** A key went down: to the focused element, or the root's own handler. */
+  /**
+   * A key went down: to the focused element and those around it, or to the app's first. If none stops it,
+   * Tab moves the focus, and Enter and Space press what has it.
+   */
   keyDown(key: i32, repeat: bool, mods: i32): void {
     const e = new UiEvent();
     e.key = key;
@@ -281,7 +308,18 @@ export class Stage {
     while (first !== NONE && t.contents[first]) {
       first = t.first[first];
     }
-    this.#bubble(this.#focus !== NONE ? this.#focus : first, KEY, e);
+    const focused = this.#focus.id;
+    this.#bubble(focused !== NONE ? focused : first, KEY, e);
+    if (e.stopped) {
+      return;
+    }
+    if (key === Key.Tab) {
+      this.#focus.move((mods & Mods.Shift) !== 0);
+    } else if (!repeat && focused !== NONE && PRESSING.includes(key)) {
+      const press = new UiEvent();
+      press.mods = mods;
+      this.#bubble(this.#pressable(focused), PRESS, press);
+    }
   }
 
   dump(): string {
