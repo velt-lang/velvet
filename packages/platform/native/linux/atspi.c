@@ -300,7 +300,7 @@ static void send_event(DBusMessage *m, iter *to) {
 static const char *word_for(const char *name, const char *detail, int32_t on) {
   static const char *const words[][3] = {
       {"StateChanged", "expanded", "expanded"}, {"StateChanged", "collapsed", "expanded"},
-      {"StateChanged", "checked", "value"}, {"StateChanged", "pressed", "value"}, 
+      {"StateChanged", "checked", "value"}, {"StateChanged", "pressed", "value"},
       {"StateChanged", "indeterminate", "value"},
       {"PropertyChange", "accessible-name", "name"}, {"PropertyChange", "accessible-value", "value"},
       {"ChildrenChanged", "add", "children"}, {"ChildrenChanged", "remove", "children"}};
