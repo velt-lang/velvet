@@ -23,8 +23,8 @@ one() {
   if grep -q 'limit: killed' "$d/log"; then
     # A break may make a test wait for ever, but so may a loaded machine: it proves nothing by itself.
     echo "SLOW  $pkg: \"$from\" -> \"$to\": no answer in $LIMIT s; give the test a deadline of its own, or this a longer LIMIT"; touch "$WORK/bad"
-  elif grep -q '^FAILED ' "$d/log"; then echo "ok    $pkg: \"$from\" -> \"$to\" is noticed"
   elif grep -q 'build failed' "$d/log"; then echo "STALE $pkg: \"$to\" does not compile"; touch "$WORK/bad"
+  elif grep -q '^FAILED ' "$d/log"; then echo "ok    $pkg: \"$from\" -> \"$to\" is noticed"
   else echo "MISSED $pkg: \"$from\" -> \"$to\""; touch "$WORK/bad"; fi
 }
 export -f one
