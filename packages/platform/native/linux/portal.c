@@ -24,7 +24,7 @@ typedef struct { void *room[16]; } DBusMessageIter; // the library's has 14 of t
   X(uint32_t, dbus_connection_read_write, (DBusConnection *, int milliseconds)) \
   X(DBusMessage *, dbus_connection_pop_message, (DBusConnection *)) \
   X(uint32_t, dbus_connection_send, (DBusConnection *, DBusMessage *, uint32_t *serial)) \
-  X(void, dbus_connection_flush, (DBusConnection *)) \
+  X(uint32_t, dbus_connection_has_messages_to_send, (DBusConnection *)) \
   X(void, dbus_connection_close, (DBusConnection *)) \
   X(void, dbus_connection_unref, (DBusConnection *)) \
   X(void, dbus_bus_add_match, (DBusConnection *, const char *rule, void *error)) \
@@ -174,7 +174,10 @@ static void take_bus(const struct timespec *until) {
     x_dbus_connection_send(bus, m, &asked[i]);
     x_dbus_message_unref(m);
   }
-  x_dbus_connection_flush(bus);
+  // (dbus_connection_flush would wait for a bus that takes nothing for as long as it likes.)
+  double end = vui_now() + 0.1;
+  do x_dbus_connection_read_write(bus, 10);
+  while (x_dbus_connection_has_messages_to_send(bus) && vui_now() < end);
 }
 
 static void ask(void) {
@@ -204,10 +207,11 @@ static void ask(void) {
   if (!opening) return;
   pthread_detach(thread);
   take_bus(&(struct timespec){.tv_sec = (time_t)until, .tv_nsec = (long)((until - (double)(time_t)until) * 1e9)});
-  for (int waits = bus != NULL; bus && waits && vui_now() < until;) {
-    take_all(1 + (int)((until - vui_now()) * 1000));
+  if (bus) take_all(0); // what came while it was asked
+  for (int waits = 1; bus && waits && vui_now() < until;) {
     waits = 0;
     for (int i = 0; i < WISHES; i++) waits += asked[i] != 0;
+    if (waits) take_all(1 + (int)((until - vui_now()) * 1000));
   }
 }
 
@@ -227,7 +231,11 @@ int32_t vui_os_accent(void) {
 }
 int vui_portal_fd(void) {
   int fd = -1;
-  if (opening) take_bus(NULL);
+  if (opening) {
+    take_bus(NULL);
+    // Answers may have come while it was asked: the loop waits for new ones only.
+    if (bus) vui_portal_read();
+  }
   if (bus) x_dbus_connection_get_unix_fd(bus, &fd);
   return fd;
 }

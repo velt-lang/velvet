@@ -18,9 +18,12 @@ FUNCTIONS(DEFINE)
 static Display *display;
 static Window courier;
 static Time now; // of the last input: who copied last wins by it
-enum { CLIPBOARD, TARGETS, UTF8, PLAIN, PLAIN_UTF8, TEXT, INCR, PLACE, TIMESTAMP, ATOMS };
+enum { CLIPBOARD, TARGETS, UTF8, PLAIN, PLAIN_UTF8, TEXT, INCR, TIMESTAMP, ATOMS };
 static Atom atoms[ATOMS];
 static Time since; // we have it
+// Where a text is put for us: another place each time, as one that was given up may still come.
+enum { PLACES = 4 };
+static Atom places[PLACES], place;
 
 void vui_x11_clip_start(Display *d, Window root) {
   void *lib = dlopen("libX11.so.6", RTLD_NOW | RTLD_LOCAL);
@@ -32,8 +35,10 @@ void vui_x11_clip_start(Display *d, Window root) {
   courier = x_XCreateSimpleWindow(display, root, -9, -9, 1, 1, 0, 0, 0);
   x_XSelectInput(display, courier, PropertyChangeMask);
   static const char *const names[ATOMS] = {"CLIPBOARD", "TARGETS", "UTF8_STRING", "text/plain", "text/plain;charset=utf-8",
-                                           "TEXT", "INCR", "VELVET_CLIPBOARD", "TIMESTAMP"};
+                                           "TEXT", "INCR", "TIMESTAMP"};
   for (int i = 0; i < ATOMS; i++) atoms[i] = x_XInternAtom(display, names[i], False);
+  static const char *const at[PLACES] = {"VELVET_CLIPBOARD", "VELVET_CLIPBOARD_1", "VELVET_CLIPBOARD_2", "VELVET_CLIPBOARD_3"};
+  for (int i = 0; i < PLACES; i++) places[i] = x_XInternAtom(display, at[i], False);
 }
 void vui_x11_clip_input(Time t) { now = t; }
 void vui_x11_clip_set(const char *text) {
@@ -70,7 +75,7 @@ static void give(const XSelectionRequestEvent *r) {
 
 static char *got;
 static size_t length, room;
-static int in_pieces, taking;
+static int in_pieces, taking, turn;
 static Time asked_at;
 static void forget(void) {
   free(got);
@@ -82,7 +87,7 @@ static void end(const char *text) {
   if (taking) vui_told_clipboard(&vui_x11.windows, text);
   forget();
 }
-// Reads the property and takes it away. -1: there is none; else how many bytes it had.
+// Reads the property and takes it away. -1: there is none, or too much; else how many bytes it had.
 static long take_piece(void) {
   Atom type;
   int format;
@@ -90,9 +95,18 @@ static long take_piece(void) {
   unsigned char *data = NULL;
   long at = 0, all = -1;
   do {
-    if (x_XGetWindowProperty(display, courier, atoms[PLACE], at / 4, 1 << 18, False, AnyPropertyType, &type, &format, &n,
+    if (x_XGetWindowProperty(display, courier, place, at / 4, 1 << 18, False, AnyPropertyType, &type, &format, &n,
                              &rest, &data)) return -1;
     if (type == None) return -1;
+    // As much again for what isn't there yet.
+    size_t needed = length + 2 * (n + rest) + 1;
+    char *larger = needed > room && length + n + rest <= VUI_PASTE_MOST ? realloc(got, 2 * needed) : got;
+    if (length + n + rest > VUI_PASTE_MOST || !larger) {
+      x_XFree(data);
+      return -1;
+    }
+    got = larger;
+    if (needed > room) room = 2 * needed;
     if (type == atoms[INCR]) {
       in_pieces = 1;
       n = rest = 0;
@@ -100,7 +114,6 @@ static long take_piece(void) {
     all = at += (long)n;
     if (format == 8 && n) {
       // Latin 1, from a program older than UTF-8, becomes two bytes at most.
-      if (length + 2 * n + 1 > room) got = realloc(got, room = 2 * room + 2 * n + 1);
       for (unsigned long i = 0; i < n; i++) {
         if (type == XA_STRING && data[i] >= 0x80) got[length++] = (char)(0xC0 | data[i] >> 6), data[i] &= 0xBF;
         got[length++] = (char)data[i];
@@ -109,8 +122,8 @@ static long take_piece(void) {
     x_XFree(data);
     data = NULL;
   } while (rest);
-  x_XDeleteProperty(display, courier, atoms[PLACE]);
-  if (got) got[length] = 0;
+  x_XDeleteProperty(display, courier, place);
+  got[length] = 0;
   return all;
 }
 void vui_x11_clip_ask(vui_window *w) {
@@ -122,10 +135,13 @@ void vui_x11_clip_ask(vui_window *w) {
   forget(); // one that nobody finished
   taking = 1;
   asked_at = now;
-  x_XDeleteProperty(display, courier, atoms[PLACE]);
-  x_XConvertSelection(display, atoms[CLIPBOARD], atoms[UTF8], atoms[PLACE], courier, now);
+  place = places[turn = (turn + 1) % PLACES];
+  x_XDeleteProperty(display, courier, place);
+  x_XConvertSelection(display, atoms[CLIPBOARD], atoms[UTF8], place, courier, now);
   x_XFlush(display);
 }
+
+void vui_x11_clip_over(void) { forget(); }
 
 int vui_x11_clip_event(XEvent *e) {
   if (!courier || e->xany.window != courier) return 0;
@@ -136,15 +152,17 @@ int vui_x11_clip_event(XEvent *e) {
       if (!taking || e->xselection.time != asked_at) break;
       if (e->xselection.property == None) {
         if (e->xselection.target == XA_STRING) end(NULL);
-        else x_XConvertSelection(display, atoms[CLIPBOARD], XA_STRING, atoms[PLACE], courier, asked_at);
+        else x_XConvertSelection(display, atoms[CLIPBOARD], XA_STRING, place, courier, asked_at);
         break;
       }
       if (take_piece() < 0) end(NULL);
-      else if (!in_pieces) end(got ? got : "");
+      else if (!in_pieces) end(got);
       break;
     case PropertyNotify:
-      if (!in_pieces || e->xproperty.atom != atoms[PLACE] || e->xproperty.state != PropertyNewValue) break;
-      if (take_piece() <= 0) end(got ? got : ""); // an empty piece is the last
+      if (!in_pieces || e->xproperty.atom != place || e->xproperty.state != PropertyNewValue) break;
+      long bytes = take_piece();
+      if (bytes < 0) end(NULL);
+      if (bytes == 0) end(got); // an empty piece is the last
       break;
     default: break;
   }

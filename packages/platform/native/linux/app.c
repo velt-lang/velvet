@@ -51,7 +51,8 @@ void vui_run(vui_turn turn, void *context) {
   vui_turn_now();
   while (!stopped) {
     if (here) here->prepare();
-    double due = vui_due();
+    // (Telling of events may have run a turn, which ended it: the window system is still given its turn to read.)
+    double due = stopped ? 0 : vui_due();
     int wait = due < 0 ? -1 : (int)ceil(fmin(due, 1000) * 1000);
     struct pollfd fds[5] = {{.fd = wake_fd, .events = POLLIN},
                             {.fd = here ? here->fd() : -1, .events = POLLIN},

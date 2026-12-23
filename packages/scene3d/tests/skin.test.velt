@@ -6,6 +6,7 @@ import { Picture } from "velvet-golden";
 import {
   Camera,
   Geometry,
+  GeometryData,
   Light,
   Mat4,
   Material,
@@ -37,9 +38,28 @@ function chain(world: World, count: i64 = BONES, parent?: Object3D): Object3D[] 
   return out;
 }
 
-/** Where the bones put the corners, and which way they face there. `over`: the bones mirror them. */
-function bent(world: World, bones: readonly Object3D[], over: bool = false): Geometry {
-  const { positions: p, normals, joints, weights, indices } = tube(BONES);
+/** An arm whose every corner hangs on all four bones, on none as much as on another. */
+function hung(): GeometryData {
+  const data = tube(BONES);
+  const [joints, weights]: [u32[], f32[]] = [[], []];
+  for (let i: i64 = 0; i < data.positions.length / 3; i++) {
+    // The one that counts most is in another place for each corner.
+    for (let k: i64 = 0; k < 4; k++) {
+      joints.push(((i + k) % BONES) as u32);
+      weights.push(([0.1, 0.2, 0.3, 0.4][k]) as f32);
+    }
+  }
+  return { ...data, joints, weights };
+}
+
+/** Where the bones put the corners of `data`, and which way they face there. `over`: the bones mirror them. */
+function bent(
+  world: World,
+  bones: readonly Object3D[],
+  over: bool = false,
+  data: GeometryData = tube(BONES),
+): Geometry {
+  const { positions: p, normals, joints, weights, indices } = data;
   const all = inverses(BONES).map((back, i) => world.matrix(bones[i]) * back);
   const [places, ways]: [f32[], f32[]] = [[], []];
   for (let i = 0; i < p.length / 3.0; i++) {
@@ -109,6 +129,25 @@ describe("a shape with bones", () => {
       // And it isn't an empty picture that is the same.
       const empty = canvas.picture(lit(), camera());
       expect(apart(is, empty)).not.toBe("");
+    }
+  });
+
+  it("hangs on up to four bones a corner, on each as much as it is told", () => {
+    const canvas = new Canvas(200, 160);
+    const paint = new Material({ color: rgb(0xd06040), roughness: 0.6 });
+    const world = lit();
+    const bones = chain(world);
+    const skin = new Skin(bones, inverses(BONES));
+    world.add({ geometry: new Geometry(hung()), material: paint, skin });
+    // One after another, so that each of a corner's four has its turn.
+    for (let i: i64 = 0; i < BONES; i++) {
+      const turn = Quat.fromAxisAngle(vec3(0.0, 0.3, 1.0), 0.5 + 0.2 * (i as f64));
+      world.setRotation(bones[i], turn);
+      const should = lit();
+      should.add({ geometry: bent(world, bones, false, hung()), material: paint });
+      const is = canvas.picture(world, camera());
+      expect(`${i} ${apart(is, canvas.picture(should, camera()))}`).toBe(`${i} `);
+      world.setRotation(bones[i], Quat.none);
     }
   });
 
@@ -197,7 +236,7 @@ describe("a shape with bones", () => {
     canvas.draw(world, view);
     const { sent, shadows } = canvas.renderer.stats;
     // Its own bones only, 48 bytes each; the bones as objects aren't drawn, so they aren't sent.
-    expect(sent >= BONES * 48 && sent < BONES * 48 + 600 ? "" : `${sent}`).toBe("");
+    expect(sent >= BONES * 48 && sent < 2 * BONES * 48 ? "" : `${sent}`).toBe("");
     expect(shadows > 0).toBe(true);
     expect(draw()).toBe("0 false 2");
   });
@@ -233,6 +272,61 @@ describe("a shape with bones", () => {
       }
     }
     expect(world.skins.data.length / 48.0 <= 4.0).toBe(true);
+  });
+
+  it(
+    "keeps a removed bone where it was, whatever takes its place and however the others move",
+    () => {
+      const [canvas, view] = [new Canvas(64), camera()];
+      const arm = (world: World): Object3D[] => {
+        // None hangs on another: what hangs on a bone goes with it.
+        const bones = [0.0, 1.0, 2.0, 3.0].map((y) => world.add({ position: vec3(0.0, y, 0.0) }));
+        world.add({ geometry: new Geometry(tube(BONES)), skin: new Skin(bones, inverses(BONES)) });
+        return bones;
+      };
+      const [world, whole] = [lit(), lit()];
+      const [bones, all] = [arm(world), arm(whole)];
+      const before = canvas.picture(world, view);
+      const { index } = bones[3];
+      world.remove(bones[3]);
+      const other = world.add({ position: vec3(4.0, 1.0, 0.0) });
+      expect(other.index).toBe(index);
+      const turn = Quat.fromAxisAngle(vec3(0.0, 0.0, 1.0), 1.0);
+      world.setRotation(bones[1], turn);
+      whole.setRotation(all[1], turn);
+      const now = canvas.picture(world, view);
+      expect(apart(now, before)).not.toBe("");
+      expect(apart(now, canvas.picture(whole, view))).toBe("");
+    },
+  );
+
+  it("is bent at once by bones that stand still, in the place of a skin that went", () => {
+    const [world, canvas, view] = [lit(), new Canvas(64), camera()];
+    const geometry = new Geometry(tube(BONES));
+    const [still, others] = [chain(world), chain(world)];
+    world.setRotation(still[1], Quat.fromAxisAngle(vec3(0.0, 0.0, 1.0), 1.2));
+    const first = world.add({ geometry, skin: new Skin(still, inverses(BONES)) });
+    const crooked = canvas.picture(world, view);
+    world.remove(first);
+    // Its place and its row go to a straight one, and on to one with the bones that haven't moved since.
+    const second = world.add({ geometry, skin: new Skin(others, inverses(BONES)) });
+    expect(apart(canvas.picture(world, view), crooked)).not.toBe("");
+    world.remove(second);
+    canvas.draw(world, view);
+    world.add({ geometry, skin: new Skin(still, inverses(BONES)) });
+    expect(apart(canvas.picture(world, view), crooked)).toBe("");
+    expect(world.skins.data.length as i64).toBe(BONES * 12);
+  });
+
+  it("is bent as it was when the GPU's memory of its world is new", () => {
+    const [world, canvas, view] = [lit(), new Canvas(64), camera()];
+    const bones = chain(world);
+    world.setRotation(bones[1], Quat.fromAxisAngle(vec3(0.0, 0.0, 1.0), 1.2));
+    world.add({ geometry: new Geometry(tube(BONES)), skin: new Skin(bones, inverses(BONES)) });
+    const before = canvas.picture(world, view);
+    // As after a lost GPU. The bones stand still, so nothing else says that they have to be sent.
+    world[Symbol.dispose]();
+    expect(apart(canvas.picture(world, view), before)).toBe("");
   });
 
   it("is told what doesn't fit", () => {

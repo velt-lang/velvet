@@ -11,7 +11,7 @@
 #include "wgsl.h"
 
 // WebGPU's default limits, which wgpu.c asks for on every GPU.
-enum { MOST_SIDE = 8192, MOST_LAYERS = 256, MOST_BUFFER = 268435456, MOST_GROUPS = 4, MOST_COLORS = 8 };
+enum { MOST_SIDE = 8192, MOST_LAYERS = 256, MOST_BUFFER = 268435456, MOST_GROUPS = 4, MOST_COLORS = 8, MOST_STORAGE = 8 };
 enum { MOST_CALLS = 1 << 20 }; // bytes of calls kept for who asks
 
 typedef struct { _Atomic int32_t refs; WGPUDevice device; } head; // every object's first member
@@ -237,6 +237,11 @@ static WGPUBool none_AdapterHasFeature(WGPUAdapter a, WGPUFeatureName f) {
   (void)a;
   return f == WGPUFeatureName_Float32Filterable;
 }
+static WGPUStatus none_AdapterGetLimits(WGPUAdapter a, WGPULimits *l) {
+  (void)a;
+  l->maxStorageBuffersPerShaderStage = MOST_STORAGE;
+  return WGPUStatus_Success;
+}
 static void none_AdapterRelease(WGPUAdapter a) { if (last(a)) free(a); }
 static WGPUFuture none_AdapterRequestDevice(WGPUAdapter a, const WGPUDeviceDescriptor *p, WGPURequestDeviceCallbackInfo c) {
   (void)a;
@@ -251,6 +256,7 @@ static WGPUQueue none_DeviceGetQueue(WGPUDevice d) { return d->queue; }
 static WGPUStatus none_DeviceGetLimits(WGPUDevice d, WGPULimits *l) {
   (void)d;
   l->maxTextureDimension2D = MOST_SIDE;
+  l->maxStorageBuffersPerShaderStage = MOST_STORAGE;
   return WGPUStatus_Success;
 }
 static void none_DeviceDestroy(WGPUDevice d) { d->destroyed = 1; }
