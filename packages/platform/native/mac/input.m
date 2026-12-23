@@ -26,6 +26,9 @@ static void button_up(vui_window *w, int button) {
 }
 
 void vui_buttons_up(vui_window *w, NSUInteger still) {
+  if ((still & 1) && w->view->press && w->view->secondary) {
+    still |= 2; // the left one, told as the right one (Control-click)
+  }
   for (int i = 0; i < VUI_BUTTONS; i++) {
     if (w->buttons[i] && !(still >> i & 1)) {
       button_up(w, i);

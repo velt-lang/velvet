@@ -1,0 +1,219 @@
+// core: `List`, any number of rows of which only those that are seen exist.
+
+import { reporter } from "velvet-reactive";
+import { component, Define } from "./component";
+import { ScrollBlock } from "./element";
+import { Handler } from "./event";
+import { Element } from "./jsx-runtime";
+import { Ref, ref, Told, UiElement } from "./ref";
+import { Rows, Source } from "./rows";
+import { scrolling, Style } from "./style";
+
+const PLAIN_LIST: Style = {};
+
+/** What a `ref` on a `List` gives. */
+export class ListHandle {
+  readonly #rows: Rows;
+
+  constructor(rows: Rows) {
+    this.#rows = rows;
+  }
+
+  /** Scrolls to a row, whether it exists or not, in the next frame. `align`: "start" when not said. */
+  scrollToIndex(index: i64, options: { align?: ScrollBlock } = {}): void {
+    this.#rows.goTo(index, options.align ?? "start");
+  }
+
+  scrollToEnd(): void {
+    this.#rows.goToEnd();
+  }
+}
+
+export type ListSlots = {
+  /** Scrolls with the rows, before and after them. */
+  header?: () => Element;
+  footer?: () => Element;
+  /** When there are no items. */
+  empty?: () => Element;
+};
+
+export type ListProps<T> = {
+  items: T[];
+  /** Called for the rows that come into view, and for those there are when the list renders again. */
+  renderItem: (item: T, index: i64) => Element;
+  /**
+   * What tells one item from the others, for items that are made anew when they change, or move among each
+   * other. Without it a row goes with its item as long as that is the same one.
+   */
+  keyExtractor?: (item: T, index: i64) => string;
+  /** About how high a row is. The list finds out by itself: this makes the bar right from the start. */
+  estimatedItemSize?: f64;
+  /** `onEndReachedThreshold` rows (0) or fewer are left below what is seen: once for each number of items. */
+  onEndReached?: () => void;
+  onEndReachedThreshold?: i64;
+  /** For a chat or a log: it starts at the end, and stays there when items come, unless one scrolled up. */
+  stickToBottom?: bool;
+  onScroll?: Handler;
+  /** The list's box. It needs a height: its own, or by `grow` or its parent. */
+  style?: Style;
+  label?: string;
+  slots?: ListSlots;
+  ref?: Ref<ListHandle> | Told<ListHandle>;
+};
+
+/**
+ * Rows of any height, of which only those seen exist, with a few more:
+ *
+ * ```tsx
+ * <List
+ *   items={people.value}
+ *   keyExtractor={(p) => p.id}
+ *   renderItem={(p) => <Person person={p} />}
+ *   style={{ grow: 1.0 }}
+ * />
+ * ```
+ *
+ * A row's component keeps its state until it is scrolled away; the one with the focus stays. What is seen
+ * stays in place when rows above it come, go or change their height.
+ */
+export function List<T>(p: ListProps<T>): Element {
+  const [items, renderItem, keyOf] = [p.items, p.renderItem, p.keyExtractor];
+  const count: i64 = items.length;
+  const source = new Source(
+    count,
+    items,
+    (row) => renderItem(items[row], row),
+    keyOf === undefined ? null : (row) => keyOf(items[row], row),
+    (old) => sameFront(itemsOf<T>(old), old.count, items, count),
+    (old, front) => sameBack(itemsOf<T>(old), old.count, items, count, front),
+  );
+  return (
+    <Listed
+      source={source}
+      estimate={p.estimatedItemSize ?? 40.0}
+      ended={p.onEndReached}
+      threshold={p.onEndReachedThreshold ?? 0}
+      sticky={p.stickToBottom ?? false}
+      onScroll={p.onScroll}
+      style={p.style ?? PLAIN_LIST}
+      label={p.label}
+      slots={p.slots}
+      ref={p.ref}
+    />
+  );
+}
+
+/** The items of another list that stood here, or none when they were of another type. */
+function itemsOf<T>(old: Source): T[] {
+  if (old.count === 0) {
+    return [];
+  }
+  try {
+    return old.items as T[];
+  } catch (e) {
+    return [];
+  }
+}
+
+/** An array changed in place has the same items as far as both reach. */
+function sameFront<T>(old: T[], had: i64, now: T[], count: i64): i64 {
+  const most = Math.min(had as f64, Math.min(count as f64, old.length as f64)) as i64;
+  if (old === now) {
+    return most;
+  }
+  let i: i64 = 0;
+  while (i < most && old[i] === now[i]) {
+    i += 1;
+  }
+  return i;
+}
+
+function sameBack<T>(old: T[], had: i64, now: T[], count: i64, front: i64): i64 {
+  if (old === now || old.length !== had) {
+    return 0;
+  }
+  let i: i64 = 0;
+  while (had - i > front && count - i > front && old[had - i - 1] === now[count - i - 1]) {
+    i += 1;
+  }
+  return i;
+}
+
+const Listed = component<{
+  source: Source;
+  estimate: f64;
+  ended: (() => void) | undefined;
+  threshold: i64;
+  sticky: bool;
+  onScroll: Handler | undefined;
+  style: Style;
+  label: string | undefined;
+} & Define.Slot<"header"> & Define.Slot<"footer"> & Define.Slot<"empty"> & Define.Expose<ListHandle>>(
+  ({ props, slots, onMounted, onUnmounted, expose }) => {
+    const rows = new Rows();
+    const [box, body] = [ref<UiElement>(), ref<UiElement>()];
+    const fail = reporter();
+    rows.estimate = props.estimate;
+    expose(new ListHandle(rows));
+    onMounted(() => {
+      rows.attach(box.current?.place ?? null, body.current?.place ?? null);
+    });
+    onUnmounted(() => {
+      rows.end();
+    });
+    return () => {
+      const ended = props.ended;
+      rows.sticky = props.sticky;
+      rows.threshold = props.threshold;
+      rows.ended = () => {
+        try {
+          ended?.();
+        } catch (e) {
+          fail(e);
+        }
+      };
+      return (
+        <view
+          ref={box}
+          label={props.label}
+          style={scrolling(props.style)}
+          onScroll={props.onScroll}
+        >
+          {slots.header?.()}
+          <Body rows={rows} source={props.source} place={body} />
+          {props.source.count === 0 ? slots.empty?.() : null}
+          {slots.footer?.()}
+        </view>
+      );
+    };
+  },
+);
+
+/** The rows there are, and the room of the others. Renders again when those are others: no row does. */
+const Body = component<{ rows: Rows; source: Source; place: Ref<UiElement> }>(
+  ({ props }) => () => {
+    const rows = props.rows;
+    const _ = rows.version.value;
+    rows.take(props.source);
+    let rooms: i64 = 0;
+    return (
+      <view ref={props.place}>
+        {rows.parts.map((p) => {
+          if (p.row < 0) {
+            rooms += 1;
+            return <view key={`\u0000${rooms}`} style={{ height: p.room }} />;
+          }
+          return (
+            <view key={rows.keyOf(p.row)}>
+              <Row source={rows.source} index={p.row} />
+            </view>
+          );
+        })}
+      </view>
+    );
+  },
+);
+
+const Row = component<{ source: Source; index: i64 }>(
+  ({ props }) => () => props.source.render(props.index),
+);

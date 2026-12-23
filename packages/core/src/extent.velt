@@ -1,0 +1,171 @@
+// core (internal): `Extents`, how far what is in each element reaches, so that painting and hit tests pass
+// by all that is elsewhere, and a scroller knows how far it goes. Worked out when it is asked for, and kept
+// until a layout places something in the element anew (`Tree.still`).
+
+import { NONE } from "velvet-layout";
+import { Elements } from "./element";
+import { cutsOff, Style } from "./style";
+
+/** As many children in a row have one rectangle together. */
+export const BLOCK: i64 = 64;
+
+/** Edges, in points from some element's top left corner; `left` is more than `right` when there is nothing. */
+export struct Edges {
+  readonly left: f64;
+  readonly top: f64;
+  readonly right: f64;
+  readonly bottom: f64;
+  /** So far beyond them shadows can be seen. */
+  readonly glow: f64;
+}
+
+export const NOWHERE: Edges = {
+  left: Infinity,
+  top: Infinity,
+  right: -Infinity,
+  bottom: -Infinity,
+  glow: 0.0,
+};
+
+export function union(a: Edges, b: Edges): Edges {
+  return {
+    left: Math.min(a.left, b.left),
+    top: Math.min(a.top, b.top),
+    right: Math.max(a.right, b.right),
+    bottom: Math.max(a.bottom, b.bottom),
+    glow: Math.max(a.glow, b.glow),
+  };
+}
+
+/** The children of an element that has many, in their order, `BLOCK` at a time. */
+export class Blocks {
+  readonly children: i32[] = [];
+  readonly edges: Edges[] = [];
+
+  /** The first child of the first block that ends after `line`, down or to the right; NONE: all are before. */
+  firstPast(line: f64, down: bool): i32 {
+    for (let b: i64 = 0; b < this.edges.length; b++) {
+      if ((down ? this.edges[b].bottom : this.edges[b].right) > line) {
+        return this.children[b * BLOCK];
+      }
+    }
+    return NONE;
+  }
+}
+
+/** Where the block `b` ends among the children. */
+export function lastOf(blocks: Blocks, b: i64): i64 {
+  const [end, all]: i64[] = [(b + 1) * BLOCK, blocks.children.length];
+  return end < all ? end : all;
+}
+
+export class Extents {
+  /** By element: what is in it. */
+  readonly #inside: Edges[] = [];
+  /** Of the elements that have many children. */
+  readonly #blocks: Map<i32, Blocks> = new Map<i32, Blocks>();
+  /** How many elements were gone through (tests). */
+  looked: i64 = 0;
+
+  /** All that is in `id`, whether it is cut off or not. */
+  inside(e: Elements, id: i32): Edges {
+    if (!e.tree.still[id]) {
+      this.#look(e, id);
+    }
+    return this.#inside[id];
+  }
+
+  /** `id`'s children by blocks, null when it has few. After `inside`. */
+  blocks(id: i32): Blocks | null {
+    return this.#blocks.size === 0 ? null : this.#blocks.get(id) ?? null;
+  }
+
+  /** `id` itself with what can be seen of what is in it, from where its parent starts. */
+  around(e: Elements, id: i32): Edges {
+    const t = e.tree;
+    const [x, y, style] = [t.x[id], t.y[id], e.style[id]];
+    const wide = Math.max(t.width[id], e.isText[id] ? e.textWidth(id) : 0.0);
+    const own: Edges =
+      t.contents[id]
+        ? NOWHERE
+        : { left: x, top: y, right: x + wide, bottom: y + t.height[id], glow: glowOf(style) };
+    if (cutsOff(style) || t.first[id] === NONE) {
+      return own;
+    }
+    const i = this.inside(e, id);
+    return union(own, {
+      left: i.left + x,
+      top: i.top + y,
+      right: i.right + x,
+      bottom: i.bottom + y,
+      glow: i.glow,
+    });
+  }
+
+  forget(id: i32): void {
+    if (this.#blocks.size > 0) {
+      this.#blocks.delete(id);
+    }
+  }
+
+  #look(e: Elements, id: i32): void {
+    const t = e.tree;
+    while (this.#inside.length <= (id as f64)) {
+      this.#inside.push(NOWHERE);
+    }
+    this.forget(id);
+    this.looked += 1;
+    let blocks: Blocks | null = null;
+    let all = NOWHERE;
+    let block = NOWHERE;
+    let count: i64 = 0;
+    for (let c = t.first[id]; c !== NONE; c = t.next[c]) {
+      const edges = e.away[c] ? NOWHERE : this.around(e, c);
+      if (blocks === null) {
+        // Of one block or less nothing is kept.
+        count += 1;
+        if (count <= BLOCK) {
+          all = union(all, edges);
+          continue;
+        }
+        blocks = new Blocks();
+        for (let b = t.first[id]; b !== c; b = t.next[b]) {
+          blocks.children.push(b);
+        }
+        blocks.edges.push(all);
+      }
+      all = union(all, edges);
+      blocks.children.push(c);
+      block = union(block, edges);
+      if ((blocks.children.length as i64) % BLOCK === 0) {
+        blocks.edges.push(block);
+        block = NOWHERE;
+      }
+    }
+    if (blocks !== null) {
+      if ((blocks.children.length as i64) % BLOCK !== 0) {
+        blocks.edges.push(block);
+      }
+      this.#blocks.set(id, blocks);
+    }
+    this.#inside[id] = all;
+    t.still[id] = true;
+  }
+}
+
+/** How far a box's shadows are seen outside of it. */
+function glowOf(s: Style): f64 {
+  const shadow = s.shadow;
+  if (shadow === undefined) {
+    return 0.0;
+  }
+  let far = 0.0;
+  for (const one of Array.isArray(shadow) ? shadow : [shadow]) {
+    if (one.inset !== true) {
+      const by = Math.max(Math.abs(one.x ?? 0.0), Math.abs(one.y ?? 0.0));
+      // (As `Scene.boxShadow` draws it.)
+      far = Math.max(far, by + (one.spread ?? 0.0) + 1.5 * (one.blur ?? 0.0) + 1.0);
+    }
+  }
+  return far;
+}
