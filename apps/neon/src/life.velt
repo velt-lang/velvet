@@ -7,6 +7,8 @@ import {
   Color,
   Geometry,
   Light,
+  LookAt,
+  LookAtOptions,
   Material,
   Model,
   ModelInstance,
@@ -79,6 +81,9 @@ const THINGS: readonly [f64, f64, f64][] = [
 const NEAR = 15.0;
 const TALL = 1.74;
 
+/** How heads turn: all models look along -z. */
+const LOOKS: LookAtOptions = { limit: 1.1, speed: 2.4, front: vec3(0.0, 0.0, -1.0) };
+
 /** How much light of the place is all over somebody, and how bright the lamp is that draws their edge. */
 const FILL = 0.13;
 const EDGE = 1.1;
@@ -86,7 +91,12 @@ const EDGE = 1.1;
 /** One of the city's own figures. */
 function own(model: Model, clips: [string, string]): Cast {
   const head = Bone.Head as i64;
-  return { name: "", model, clips, pace: PACE, bones: 14, head, under: [], start: null, stops: [] };
+  return { name: "", model, clips, pace: PACE, bones: 14, head, start: null, stops: [] };
+}
+
+/** Whom somebody looks at, in the world. An object of its own: a `LookAt` that asked the person would keep them for ever. */
+class Gaze {
+  at: Vec3 | null = null;
 }
 
 export class Person {
@@ -111,9 +121,16 @@ export class Person {
   walks: bool = false;
   /** Those from files go step by step. */
   steps: Steps | null = null;
-  /** Where the head is turned to, against the body: to a side, up. */
-  look: [f64, f64] = [0.0, 0.0];
+  readonly gaze: Gaze = new Gaze();
+  /** Where the body was, and how it was turned, when it was moved last but one, and last: pictures are in between. */
+  before: Vec3;
+  after: Vec3;
+  turnedBefore: f64;
+  turnedAfter: f64;
+  /** Seconds and steps since then, and after how many steps it is moved again: seldom, far away. */
   due: f64 = 0.0;
+  since: i64 = 0;
+  each: i64 = 1;
   inMirror: bool = true;
   /** Materials that nobody else wears: they take the colour of the place. */
   readonly worn: readonly Material[];
@@ -146,6 +163,10 @@ export class Person {
     this.shown = model.addTo(world, { position: at, rotation, scale, castsShadow: false });
     this.mirrored = model.addTo(mirror, { position: at, rotation, scale, castsShadow: false });
     this.animator = new Animator(world, this.shown);
+    const gaze = this.gaze;
+    this.animator.layers.push(new LookAt(cast.head, () => gaze.at, LOOKS));
+    [this.before, this.after] = [at, at];
+    [this.turnedBefore, this.turnedAfter] = [yaw, yaw];
     this.at = at;
     this.yaw = yaw;
     this.size = size;
@@ -162,6 +183,7 @@ export class Life {
   readonly #mirror: World;
   readonly #chance: Chance;
   readonly #shine: Shine;
+  #steps: i64 = 0;
   #picture: i64 = 0;
 
   constructor(
@@ -293,6 +315,10 @@ export class Life {
     waits(3, vec3(5.0, KERB, -13.6), Math.PI * 0.5, 1.02, false);
     waits(6, vec3(4.0, KERB, -23.6), -Math.PI * 0.5, 0.94, false);
     waits(2, vec3(-4.2, KERB, -17.6), Math.PI * 0.5, 1.0, false);
+    // Before its first step an `Animator` shows nothing, and everybody would stand there as in their file.
+    for (const p of this.people) {
+      p.animator.advance(0.0);
+    }
   }
 
   #add(
@@ -334,7 +360,7 @@ export class Life {
   }
 
   /** The colour of the place on them: a little all over, and more along one edge. */
-  #lighten(i: i64, seconds: f64, eye: Vec3, far: f64): void {
+  #lighten(i: i64, at: Vec3, seconds: f64, eye: Vec3, far: f64): void {
     const p = this.people[i];
     const near = clamp((24.0 - far) / 6.0, 0.0, 1.0);
     if (near <= 0.0) {
@@ -344,7 +370,7 @@ export class Life {
       }
       return;
     }
-    const chest = p.at + vec3(0.0, 1.25, 0.0);
+    const chest = at + vec3(0.0, 1.25, 0.0);
     const first = p.goal === null;
     const goal =
       p.goal === null || (this.#picture + p.number) % 6 === 0 ? this.#shine.reach(chest) : p.goal;
@@ -384,14 +410,22 @@ export class Life {
     this.#mirror.add({ geometry, material, parent: p.mirrored.objects[on], castsShadow: false });
   }
 
-  /** `seconds` go by; `eye`: where one sees it from, whom people walk round. */
+  /** A step of `seconds`: `eye`: where one sees it from, whom people walk round. The worlds stay until `show`. */
   step(seconds: f64, eye: Vec3, car: Drive | null = null): void {
-    this.#picture += 1;
+    this.#steps += 1;
     for (let i: i64 = 0; i < (this.people.length as i64); i++) {
       if (this.people[i].cruise > 0.0) {
         this.#walk(i, seconds, eye, car);
       }
-      this.#move(i, seconds, eye);
+      this.#move(i, seconds, eye, car);
+    }
+  }
+
+  /** Puts all into the worlds, `t` of the way from the last step but one to the last, `seconds` after the last picture. */
+  show(t: f64, seconds: f64, eye: Vec3): void {
+    this.#picture += 1;
+    for (let i: i64 = 0; i < (this.people.length as i64); i++) {
+      this.#show(i, t, seconds, eye);
     }
   }
 
@@ -572,33 +606,46 @@ export class Life {
     return room;
   }
 
-  #move(i: i64, seconds: f64, eye: Vec3): void {
+  #move(i: i64, seconds: f64, eye: Vec3, car: Drive | null): void {
+    const p = this.people[i];
+    p.due += seconds;
+    p.since += 1;
+    if (p.since < p.each) {
+      return;
+    }
+    const far = (p.at - eye).length();
+    // Far away nobody sees that a leg is moved 30 or 15 times a second; and not all of them in the same step.
+    const each: i64 = far < NEAR ? 1 : far < 35.0 ? 2 : 4;
+    p.each = each - (this.#steps + p.number) % each;
+    [p.before, p.after] = [p.after, p.at];
+    [p.turnedBefore, p.turnedAfter] = [p.turnedAfter, p.yaw];
+    p.gaze.at = this.#seen(p, eye, car);
+    // Whoever looks at something does so from where they are now, not from where the last picture had them.
+    this.#world.setPlace(p.shown.root, p.at, facing(p.yaw), vec3(p.size, p.size, p.size));
+    p.animator.advance(p.due);
+    p.due = 0.0;
+    p.since = 0;
+  }
+
+  #show(i: i64, t: f64, seconds: f64, eye: Vec3): void {
     const p = this.people[i];
     const [w, m] = [this.#world, this.#mirror];
-    const turn = Quat.fromAxisAngle(vec3(0.0, 1.0, 0.0), p.yaw);
+    const k = ((p.since as f64) + t) / (p.each as f64);
+    const at = p.before.lerp(p.after, k);
+    const turn = facing(turned(p.turnedBefore, p.turnedAfter, k));
     const size = vec3(p.size, p.size, p.size);
-    const far = (p.at - eye).length();
-    if (p.cruise > 0.0) {
-      w.setPlace(p.shown.root, p.at, turn, size);
-    }
-    p.due += seconds;
-    this.#lighten(i, seconds, eye, far);
-    // Far away nobody sees that a leg moves 30 or 15 times a second; and not all of them in the same picture.
-    const each: i64 = far < NEAR ? 1 : far < 35.0 ? 2 : 4;
+    w.setPlace(p.shown.root, at, turn, size);
+    p.animator.show(k);
+    const far = (at - eye).length();
+    this.#lighten(i, at, seconds, eye, far);
     const near = far < NEAR;
     if (near !== p.inMirror) {
       p.inMirror = near;
       m.setVisible(p.mirrored.root, near);
     }
-    if ((this.#picture + p.number) % each !== 0) {
-      return;
-    }
-    p.animator.update(p.due);
-    this.#turnHead(i, p.due, eye);
-    p.due = 0.0;
     if (near) {
       // What the wet ground shows is the same moment.
-      m.setPlace(p.mirrored.root, p.at, turn, size);
+      m.setPlace(p.mirrored.root, at, turn, size);
       for (let n: i64 = 0; n < p.cast.bones; n++) {
         const o = p.shown.objects[n];
         m.setPlace(p.mirrored.objects[n], w.position(o), w.rotation(o));
@@ -606,17 +653,15 @@ export class Life {
     }
   }
 
-  /** Looks at whoever comes near, most of all at the eye. */
-  #turnHead(i: i64, seconds: f64, eye: Vec3): void {
-    const p = this.people[i];
+  /** Whom or what they look at: whoever comes near, most of all the eye; and a car that drives by. */
+  #seen(p: Person, eye: Vec3, car: Drive | null): Vec3 | null {
     let [best, seen]: [f64, Vec3 | null] = [4.5, null];
     const face = p.at + vec3(0.0, 1.58 * p.size, 0.0);
     const look = (at: Vec3, far: f64): void => {
       const d = at - face;
-      const side = angle(Math.atan2(-d.x, -d.z) - p.yaw);
-      if (far < best && Math.abs(side) < 1.5) {
+      if (far < best && Math.abs(angle(Math.atan2(-d.x, -d.z) - p.yaw)) < 1.5) {
         best = far;
-        seen = d;
+        seen = at;
       }
     };
     look(eye, (eye - face).length() * 0.7);
@@ -625,27 +670,11 @@ export class Life {
         look(q.at + vec3(0.0, 1.5, 0.0), (q.at - p.at).length());
       }
     }
-    let [side, up] = [0.0, 0.0];
-    if (seen !== null) {
-      side = clamp(angle(Math.atan2(-seen.x, -seen.z) - p.yaw), -1.1, 1.1);
-      up = clamp(Math.atan2(seen.y, Math.hypot(seen.x, seen.z)), -0.5, 0.6);
+    if (car !== null && car.speed > 1.0) {
+      const at = car.at + vec3(0.0, 0.9, 0.0);
+      look(at, (at - face).length() * 0.4);
     }
-    const k = 1.0 - Math.exp(-seconds * 4.0);
-    p.look = [p.look[0] + (side - p.look[0]) * k, p.look[1] + (up - p.look[1]) * k];
-    const turn = Quat.fromAxisAngle(vec3(0.0, 1.0, 0.0), p.look[0]);
-    const nod = Quat.fromAxisAngle(vec3(1.0, 0.0, 0.0), p.look[1]);
-    const { head, under } = p.cast;
-    const [w, o] = [this.#world, p.shown.objects];
-    if ((under.length as i64) === 0) {
-      w.setRotation(o[head], turn * nod);
-      return;
-    }
-    // Over what the walk does with the head, and as seen from the whole body, whichever way the neck is just bent.
-    let neck = Quat.none;
-    for (const i of under) {
-      neck = neck * w.rotation(o[i]);
-    }
-    w.setRotation(o[head], neck.inverse() * turn * nod * neck * w.rotation(o[head]));
+    return seen;
   }
 }
 
@@ -662,6 +691,10 @@ function passes(way: i64, at: Vec3): bool {
 
 function twins(p: Person, q: Person): bool {
   return p.cast.name !== "" && p.cast.name === q.cast.name;
+}
+
+function facing(yaw: f64): Quat {
+  return Quat.fromAxisAngle(vec3(0.0, 1.0, 0.0), yaw);
 }
 
 function angle(a: f64): f64 {
