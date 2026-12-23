@@ -38,6 +38,7 @@ typedef struct vui_system {
   // that, once is enough.
   void (*set_clipboard)(const char *text);
   void (*ask_clipboard)(vui_window *w);
+  void (*clipboard_over)(void); // nobody waits for it any more: what still comes is let be. NULL: nothing would
 } vui_system;
 
 enum { VUI_KEYS = 768, VUI_BUTTONS = 32 };
@@ -170,6 +171,7 @@ void vui_ime_closed(vui_window *w);
 
 // What a key means to an editor: a VUI_EDIT_…, or 0. `text`: what it types, as for `vui_told_key`.
 int32_t vui_edit_of(int32_t key, int32_t mods, const char *text);
+void vui_clipboard_closed(vui_window *w);
 void vui_told_clipboard(const vui_system *on, const char *text); // UTF-8; NULL: there is no text on it
 
 // --- pads.c
