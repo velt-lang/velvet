@@ -274,6 +274,8 @@ void vui_test_pad_set(int32_t pad, int32_t which, double value);
 void vui_test_pad_leave(int32_t pad);
 void vui_test_close(vui_window *w);
 void vui_test_quit(void);
+// Tests: how many windows there are, opened and not yet destroyed.
+int32_t vui_test_windows(void);
 // Tests: as if the user had asked for less motion (1), or not (0), or as it really is (-1).
 void vui_test_less_motion(int32_t on);
 // Tests: the same for dark colours; and a colour for `vui_accent` (-1: none, -2: as it really is).

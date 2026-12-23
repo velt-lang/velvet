@@ -40,6 +40,11 @@ void vui_test_close(vui_window *w) { vui_told_close(w); }
 void vui_test_quit(void) {
   for (vui_window *w = vui_windows; w; w = w->next) vui_told_close(w);
 }
+int32_t vui_test_windows(void) {
+  int32_t n = 0;
+  for (vui_window *w = vui_windows; w; w = w->next) n++;
+  return n;
+}
 void vui_test_minimise(vui_window *w, int32_t on) {
   vui_told_minimised(w, on);
   if (w->on == &vui_ghosts) vui_ghosts.show(w, w->visible);
