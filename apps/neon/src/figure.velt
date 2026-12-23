@@ -1,0 +1,468 @@
+// saltlight (internal): `figures`, people that move: a body of one piece on 14 bones, and clips worked out by code: a
+// walk whose feet stay where they are put, standing, cooking, sitting; the first two also with an arm for an umbrella.
+
+import { Mat4, Quat, Vec3, vec3 } from "velvet-math";
+import { Between, Clip, Geometry, Material, Model, ModelNode, Moves, Track } from "velvet-scene3d";
+import { clamp, smooth } from "./chance";
+import { grey, Tint, tint } from "./hues";
+import { Mould } from "./mould";
+import { face, hair, scarf } from "./people";
+
+/** The bones, by number. Left is -x: they look towards -z. */
+export const Bone = {
+  Hips: 0 as i64,
+  Spine: 1 as i64,
+  Chest: 2 as i64,
+  Head: 3 as i64,
+  ArmL: 4 as i64,
+  ForeL: 5 as i64,
+  ArmR: 6 as i64,
+  ForeR: 7 as i64,
+  ThighL: 8 as i64,
+  ShinL: 9 as i64,
+  FootL: 10 as i64,
+  ThighR: 11 as i64,
+  ShinR: 12 as i64,
+  FootR: 13 as i64,
+};
+
+const NAMES = "hips spine chest head armL foreL armR foreR thighL shinL footL thighR shinR footR";
+/** Which bone each hangs on, and where it is in one who stands, 1.74 m tall. */
+const JOINTS: readonly [i64, Vec3][] = [
+  [-1, vec3(0.0, 0.90, 0.0)],
+  [0, vec3(0.0, 1.02, 0.0)],
+  [1, vec3(0.0, 1.22, 0.0)],
+  [2, vec3(0.0, 1.50, -0.01)],
+  [2, vec3(-0.195, 1.38, 0.0)],
+  [4, vec3(-0.225, 1.11, 0.01)],
+  [2, vec3(0.195, 1.38, 0.0)],
+  [6, vec3(0.225, 1.11, 0.01)],
+  [0, vec3(-0.088, 0.88, 0.0)],
+  [8, vec3(-0.088, 0.475, 0.0)],
+  [9, vec3(-0.088, 0.075, 0.0)],
+  [0, vec3(0.088, 0.88, 0.0)],
+  [11, vec3(0.088, 0.475, 0.0)],
+  [12, vec3(0.088, 0.075, 0.0)],
+];
+const [THIGH, SHIN, ANKLE] = [0.405, 0.40, 0.075];
+
+/** Half a step, how long two of them take, and for how much of that a foot is on the ground. */
+const [STEP, CYCLE, DOWN] = [0.30, 0.96, 0.6];
+/** Metres a second at which the feet of the walk stay where they are, for one of 1.74 m. */
+export const PACE: f64 = 2.0 * STEP / (DOWN * CYCLE);
+
+const X = vec3(1.0, 0.0, 0.0);
+const Y = vec3(0.0, 1.0, 0.0);
+const Z = vec3(0.0, 0.0, 1.0);
+
+function about(axis: Vec3, degrees: f64): Quat {
+  return Quat.fromAxisAngle(axis, degrees * Math.PI / 180.0);
+}
+
+/** 0 at `a` and before, 1 at `b` and after, softly between; `a` may be the larger. */
+function ramp(a: f64, b: f64, x: f64): f64 {
+  return smooth((x - a) / (b - a));
+}
+
+/** One moment of a clip: every bone's turn, and where the hips are. */
+class Pose {
+  readonly turns: Quat[] = new Array<Quat>(14).fill(Quat.none);
+  hips: Vec3 = JOINTS[0][1];
+
+  /**
+   * Puts a foot there, `side` -1 the left: its ankle's height and how far behind the middle, its sole tilted. The hips
+   * must be where they are to be, and turned: the foot stays where it is whatever they do.
+   */
+  leg(side: f64, high: f64, behind: f64, tilt: f64): void {
+    const back = this.turns[Bone.Hips].inverse();
+    const joint = vec3(side * 0.088, -0.02, 0.0);
+    const d = back.rotate(vec3(side * 0.088, high, behind) - this.hips) - joint;
+    const down = Math.hypot(d.x, d.y);
+    const far = clamp(Math.hypot(down, d.z), 0.2, THIGH + SHIN - 1e-4);
+    const way = Math.atan2(-d.z, down);
+    const over = Math.acos((THIGH * THIGH + far * far - SHIN * SHIN) / (2.0 * THIGH * far));
+    const knee = Math.acos((THIGH * THIGH + SHIN * SHIN - far * far) / (2.0 * THIGH * SHIN));
+    const lean = Quat.fromAxisAngle(Z, Math.atan2(d.x, -d.y));
+    const [upper, lower] = [way + over, knee - Math.PI];
+    const first = side < 0.0 ? Bone.ThighL : Bone.ThighR;
+    this.turns[first] = lean * Quat.fromAxisAngle(X, upper);
+    this.turns[first + 1] = Quat.fromAxisAngle(X, lower);
+    const sole = Quat.fromAxisAngle(X, tilt);
+    this.turns[first + 2] = Quat.fromAxisAngle(X, -upper - lower) * lean.inverse() * back * sole;
+  }
+
+  /** An arm: how far it is lifted to the front, to its side, and its elbow bent, in degrees. */
+  arm(side: f64, front: f64, out: f64, elbow: f64): void {
+    const first = side < 0.0 ? Bone.ArmL : Bone.ArmR;
+    this.turns[first] = about(Z, side * out) * about(X, front);
+    this.turns[first + 1] = about(X, elbow);
+  }
+
+  /** The arm that holds an umbrella. */
+  hold(): void {
+    this.arm(1.0, 34.0, 2.0, 96.0);
+  }
+}
+
+/** Where a foot is at `u` of the walk, 0 to 1 from where it comes down: behind the hips, above the ground, its tilt. */
+function step(u: f64): [f64, f64, f64] {
+  // While it is down it goes back as fast as the walker goes on; in the end it turns over its toes.
+  const roll = (e: f64): [f64, f64, f64] => [-0.027 * e * e, 0.078 * e * e, -0.61 * e * e];
+  if (u < DOWN) {
+    const [z, y, tilt] = roll(clamp((u - 0.40) / (DOWN - 0.40), 0.0, 1.0));
+    return [
+      -STEP + 2.0 * STEP * u / DOWN + z,
+      ANKLE + y,
+      tilt + 0.24 * clamp(1.0 - u / 0.08, 0.0, 1.0),
+    ];
+  }
+  const w = (u - DOWN) / (1.0 - DOWN);
+  const [z, y, tilt] = roll(1.0);
+  const from = STEP + z;
+  const high = ANKLE + y * (1.0 - w) * (1.0 - w) + 0.055 * Math.sin(Math.PI * w);
+  return [
+    from + (-STEP - from) * ramp(0.0, 1.0, w),
+    high,
+    tilt + (0.24 - tilt) * ramp(0.0, 0.75, w),
+  ];
+}
+
+function walking(u: f64, holds: bool): Pose {
+  const p = new Pose();
+  const turn = Math.PI * 2.0;
+  const wave = Math.cos(turn * u);
+  p.hips = vec3(
+    -0.016 * Math.cos(turn * (u - 0.3)),
+    0.845 + 0.014 * Math.cos(turn * 2.0 * (u - 0.3)),
+    0.0,
+  );
+  // The hips go with the leg, the shoulders against it.
+  p.turns[Bone.Hips] = about(Y, -4.0 * wave);
+  for (const [side, at] of [
+    [-1.0, u],
+    [1.0, (u + 0.5) % 1.0],
+  ] as [f64, f64][]) {
+    const [z, y, tilt] = step(at);
+    p.leg(side, y, z, tilt);
+  }
+  p.turns[Bone.Spine] = about(Y, 6.0 * wave) * about(X, -3.0);
+  p.turns[Bone.Chest] = about(Y, holds ? -2.0 * wave : 2.0 * wave);
+  p.arm(-1.0, -20.0 * wave, 2.0, 16.0 - 8.0 * wave);
+  p.arm(1.0, 20.0 * wave, 2.0, 16.0 + 8.0 * wave);
+  if (holds) {
+    p.hold();
+  }
+  return p;
+}
+
+/** `t`: seconds, of 8: the weight goes from one leg to the other, the chest breathes. */
+function standing(t: f64, holds: bool): Pose {
+  const p = new Pose();
+  const turn = Math.PI * 2.0;
+  const weight = Math.tanh(1.8 * Math.sin(turn * t / 8.0));
+  const breath = Math.sin(turn * t / 4.0);
+  p.hips = vec3(0.024 * weight, 0.884 - 0.004 * weight * weight, 0.0);
+  p.leg(-1.0, ANKLE, -0.02, 0.0);
+  p.leg(1.0, ANKLE, 0.03, 0.0);
+  p.turns[Bone.Spine] = about(Z, 1.8 * weight) * about(X, -1.5);
+  p.turns[Bone.Chest] = about(X, 1.0 * breath) * about(Y, 2.5 * weight);
+  p.arm(-1.0, 3.0 + breath, 3.0, 14.0);
+  p.arm(1.0, 2.0 - breath, 3.0, 18.0);
+  if (holds) {
+    p.hold();
+  }
+  return p;
+}
+
+/** `t` of 9.6 seconds: stirs a pot, then reaches for something beside it. */
+function cooking(t: f64): Pose {
+  const p = standing(t * 8.0 / 9.6, false);
+  const turn = Math.PI * 2.0;
+  const reach = ramp(6.2, 7.0, t) * (1.0 - ramp(8.4, 9.4, t));
+  const round = turn * t / 1.2;
+  p.turns[Bone.Spine] = about(Y, 34.0 * reach) * about(X, -9.0 - 3.0 * reach);
+  p.arm(-1.0, 34.0 + 26.0 * reach, 6.0 + 10.0 * reach, 62.0 - 34.0 * reach);
+  const stir = 1.0 - reach;
+  p.arm(
+    1.0,
+    38.0 + 7.0 * Math.cos(round) * stir,
+    -4.0 + 9.0 * Math.sin(round) * stir,
+    66.0 - 9.0 * Math.cos(round) * stir,
+  );
+  return p;
+}
+
+/** `t` of 7 seconds: on a high stool at a counter; now and then a hand goes to the mouth. */
+function sitting(t: f64): Pose {
+  const p = new Pose();
+  const turn = Math.PI * 2.0;
+  const breath = Math.sin(turn * t / 3.5);
+  const eats = ramp(1.0, 1.8, t) * (1.0 - ramp(2.6, 3.4, t));
+  p.hips = vec3(0.0, SEAT + 0.10, 0.0);
+  for (const [first, more] of [
+    [Bone.ThighL, 0.0],
+    [Bone.ThighR, 5.0],
+  ] as [i64, f64][]) {
+    p.turns[first] = about(X, 64.0 + more);
+    p.turns[first + 1] = about(X, -70.0 - more);
+    p.turns[first + 2] = about(X, -10.0);
+  }
+  p.turns[Bone.Spine] = about(X, -9.0 + 4.0 * eats);
+  p.turns[Bone.Chest] = about(X, -5.0 + breath);
+  p.arm(-1.0, 36.0, 8.0, 58.0);
+  p.arm(1.0, 34.0 + 18.0 * eats, 6.0 - 12.0 * eats, 58.0 + 68.0 * eats);
+  return p;
+}
+
+/** How high the seat of a stool is. */
+export const SEAT = 0.74;
+
+/** Keys at even times: the last is the first again. No track moves the head, which looks where it wants. */
+function clip(name: string, seconds: f64, keys: i64, pose: (t: f64) => Pose): Clip {
+  const times: f32[] = [];
+  const all: Pose[] = [];
+  for (let i: i64 = 0; i <= keys; i++) {
+    const t = seconds * (i as f64) / (keys as f64);
+    times.push(t as f32);
+    all.push(pose(i === keys ? 0.0 : t));
+  }
+  const tracks: Track[] = [];
+  const between = Between.Straight;
+  const places = all.flatMap((p) => [p.hips.x as f32, p.hips.y as f32, p.hips.z as f32]);
+  tracks.push({ node: Bone.Hips, moves: Moves.Position, between, times, values: places });
+  for (let n: i64 = 0; n < (JOINTS.length as i64); n++) {
+    if (n !== Bone.Head) {
+      const values = all.flatMap((p) => {
+        const q = p.turns[n];
+        return [q.x as f32, q.y as f32, q.z as f32, q.w as f32];
+      });
+      tracks.push({ node: n, moves: Moves.Rotation, between, times, values });
+    }
+  }
+  return new Clip(name, tracks);
+}
+
+function clips(): Clip[] {
+  return [
+    clip("walk", CYCLE, 32, (t) => walking(t / CYCLE, false)),
+    clip("walk, umbrella", CYCLE, 32, (t) => walking(t / CYCLE, true)),
+    clip("stand", 8.0, 32, (t) => standing(t, false)),
+    clip("stand, umbrella", 8.0, 32, (t) => standing(t, true)),
+    clip("cook", 9.6, 96, cooking),
+    clip("sit", 7.0, 42, sitting),
+  ];
+}
+
+/** How a figure looks: the same body otherwise. */
+export type Looks = {
+  coat: Tint;
+  skin: Tint;
+  hair: Tint;
+  style: i64;
+  hood?: bool;
+  bag?: bool;
+  apron?: bool;
+};
+
+/** Corners and what they hang on. */
+class Body {
+  readonly mould: Mould = new Mould();
+  readonly #joints: u32[] = [];
+  readonly #weights: f32[] = [];
+
+  /** Hangs the corners made since the last call: `by` gives up to four bones for a place, and how much of each. */
+  hang(by: (p: Vec3) => [i64, f64][]): void {
+    const at = this.mould.positions;
+    for (let i = this.#joints.length as i64 / 4 * 3; i < (at.length as i64); i += 3) {
+      const all = by(vec3(at[i] as f64, at[i + 1] as f64, at[i + 2] as f64));
+      for (let k: i64 = 0; k < 4; k++) {
+        const has = k < (all.length as i64);
+        this.#joints.push((has ? all[k][0] : 0) as u32);
+        this.#weights.push((has ? all[k][1] : 0.0) as f32);
+      }
+    }
+  }
+
+  geometry(): Geometry {
+    const { positions, normals, uvs, colors, indices } = this.mould;
+    return new Geometry({
+      positions,
+      normals,
+      uvs,
+      colors,
+      indices,
+      joints: this.#joints,
+      weights: this.#weights,
+    });
+  }
+}
+
+/** Shared between a bone above `y` and one below, softly over `soft` metres. */
+function shared2(y: f64, middle: f64, soft: f64, above: i64, below: i64): [i64, f64][] {
+  const t = ramp(middle - soft, middle + soft, y);
+  return [
+    [above, t],
+    [below, 1.0 - t],
+  ];
+}
+
+function body(o: Looks): Geometry {
+  const b = new Body();
+  const m = b.mould;
+  for (const s of [-1.0, 1.0]) {
+    const x = s * 0.088;
+    const first = s < 0.0 ? Bone.ThighL : Bone.ThighR;
+    m.tint = grey(0.012);
+    m.tube(
+      [0.90, 0.72, 0.56, 0.50, 0.475, 0.45, 0.38, 0.24, 0.08].map((y) => vec3(x, y, 0.0)),
+      0.056,
+      8,
+    );
+    b.hang((p) => shared2(p.y, 0.475, 0.05, first, first + 1));
+    // A shoe with a round toe.
+    m.tint = grey(0.02);
+    m.box(vec3(x - 0.047, 0.0, -0.10), vec3(x + 0.047, 0.085, 0.075), true);
+    m.box(vec3(x - 0.040, 0.0, -0.175), vec3(x + 0.040, 0.055, -0.10), true);
+    b.hang((_) => [[first + 2, 1.0]]);
+  }
+  // The coat: its skirt goes with both legs.
+  m.tint = o.coat;
+  m.turned(
+    vec3(0.0, 0.0, 0.0),
+    [
+      [0.250, 0.56],
+      [0.238, 0.64],
+      [0.222, 0.74],
+      [0.200, 0.86],
+      [0.180, 0.98],
+      [0.182, 1.08],
+      [0.190, 1.18],
+      [0.206, 1.27],
+      [0.214, 1.33],
+      [0.200, 1.405],
+      [0.125, 1.465],
+      [0.062, 1.50],
+    ],
+    16,
+    0.64,
+    [0.5, 0.6, 0.72, 0.85, 0.95, 1.0, 1.0, 1.0, 1.0, 1.0, 0.9, 0.8].map((t) => o.coat.times(t)),
+  );
+  b.hang((p) => {
+    if (p.y > 1.10) {
+      return shared2(p.y, 1.20, 0.09, Bone.Chest, Bone.Spine);
+    }
+    if (p.y > 0.93) {
+      return shared2(p.y, 1.02, 0.08, Bone.Spine, Bone.Hips);
+    }
+    const legs = clamp((0.93 - p.y) / 0.34, 0.0, 1.0) * 0.8;
+    const left = ramp(0.10, -0.10, p.x);
+    return [
+      [Bone.Hips, 1.0 - legs],
+      [Bone.ThighL, legs * left],
+      [Bone.ThighR, legs * (1.0 - left)],
+    ];
+  });
+  if (o.apron === true) {
+    m.tint = tint(0xd8d0c0, 0.5);
+    m.quad(
+      vec3(0.13, 0.62, -0.17),
+      vec3(-0.13, 0.62, -0.17),
+      vec3(-0.10, 1.28, -0.145),
+      vec3(0.10, 1.28, -0.145),
+      { u0: 0.0, v0: 0.0, u1: 1.0, v1: 1.0 },
+    );
+    b.hang((p) => (p.y > 1.0 ? [[Bone.Chest, 1.0]] : [[Bone.Hips, 1.0]]));
+  }
+  for (const s of [-1.0, 1.0]) {
+    const first = s < 0.0 ? Bone.ArmL : Bone.ArmR;
+    m.tint = o.coat.times(0.95);
+    m.tube(
+      [
+        [0.175, 1.405],
+        [0.198, 1.34],
+        [0.215, 1.22],
+        [0.224, 1.15],
+        [0.226, 1.11],
+        [0.227, 1.07],
+        [0.226, 0.98],
+        [0.224, 0.90],
+      ].map(([x, y]) => vec3(s * x, y, 0.005)),
+      0.052,
+      9,
+    );
+    m.tint = o.skin;
+    m.turned(
+      vec3(s * 0.224, 0.815, 0.0),
+      [
+        [0.0, 0.0],
+        [0.030, 0.02],
+        [0.034, 0.06],
+        [0.026, 0.10],
+      ],
+      8,
+      1.3,
+    );
+    b.hang((p) => shared2(p.y, 1.11, 0.045, first, first + 1));
+  }
+  // The head by itself: nothing of it bends.
+  const head = vec3(0.0, 1.50, -0.02);
+  face(m, head, 1.0, o.skin);
+  hair(m, head, 1.0, o.hair, o.style, o.hood === true ? o.coat.times(0.9) : null);
+  b.hang((_) => [[Bone.Head, 1.0]]);
+  scarf(m, 1.0, o.style);
+  if (o.bag === true) {
+    m.tint = tint(0x3a3a34, 0.5);
+    m.turned(
+      vec3(0.0, 0.92, 0.19),
+      [
+        [0.0, 0.0],
+        [0.135, 0.02],
+        [0.150, 0.20],
+        [0.130, 0.42],
+        [0.0, 0.47],
+      ],
+      10,
+      0.62,
+    );
+  }
+  b.hang((_) => [[Bone.Chest, 1.0]]);
+  return b.geometry();
+}
+
+/** A model for each of `looks`: as many of each as one likes are drawn at once. */
+export function figures(looks: readonly Looks[], felt: Material): Model[] {
+  const all = clips();
+  const names = NAMES.split(" ");
+  const bones = JOINTS.map(
+    ([parent, at], i): ModelNode => ({
+      name: names[i as i64],
+      parent,
+      position: parent < 0 ? at : at - JOINTS[parent][1],
+      rotation: Quat.none,
+      scale: vec3(1.0, 1.0, 1.0),
+      parts: [],
+      light: null,
+      skin: -1,
+    }),
+  );
+  const joints = JOINTS.map((_, i) => i as i64);
+  const one = vec3(1.0, 1.0, 1.0);
+  const inverse = JOINTS.map(([_, at]) => Mat4.compose(at * -1.0, Quat.none, one));
+  return looks.map((o) => {
+    const worn: ModelNode = {
+      name: "body",
+      parent: -1,
+      position: vec3(0.0, 0.0, 0.0),
+      rotation: Quat.none,
+      scale: one,
+      parts: [{ geometry: body(o), material: felt }],
+      light: null,
+      skin: 0,
+    };
+    return new Model([...bones, worn], all, [{ joints, inverse }]);
+  });
+}
+
+/** Where a hand that holds an umbrella is, and the umbrella's peak, from the chest's bone. */
+export const HAND = vec3(0.205, 1.30, -0.325) - JOINTS[2][1];
+export const PEAK = vec3(0.07, 2.14, -0.10) - JOINTS[2][1];
