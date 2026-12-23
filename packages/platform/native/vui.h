@@ -214,6 +214,9 @@ void vui_window_set_position(vui_window *w, double x, double y);
 // Shows it in front of the app's others, without the keyboard, or hides it.
 void vui_window_set_visible(vui_window *w, int32_t visible);
 int32_t vui_window_visible(vui_window *w);
+// To the Dock or the task bar, as by its own button; showing it brings it back. Nothing happens while it is hidden, nor
+// where the system has no such place or keeps a window in full screen where it is (macOS).
+void vui_window_minimise(vui_window *w);
 // Shows it, gives it the keyboard and brings the app forward; where an app may only ask for that, asks.
 void vui_window_focus(vui_window *w);
 // A hidden window goes there once it shows.
