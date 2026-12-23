@@ -49,6 +49,12 @@ export type JointOptions = {
   /** `spring`: how many times a second it swings (0: a rod), and how much it is damped (1: doesn't swing). */
   frequency?: f64;
   damping?: f64;
+  /**
+   * More force than this at the anchors, in newtons, or more torque, in newton metres, breaks it: `World.broken`
+   * tells. What counts is the mean of a step. Default: nothing does.
+   */
+  breakForce?: f64;
+  breakTorque?: f64;
   /** Whether the two still push each other. Default: no. */
   collide?: bool;
 };
@@ -82,6 +88,10 @@ export class Joints {
   readonly length: f64[] = [];
   readonly frequency: f64[] = [];
   readonly damping: f64[] = [];
+  readonly breakForce: f64[] = [];
+  readonly breakTorque: f64[] = [];
+  /** Those that the last step broke. */
+  readonly broken: i32[] = [];
   /** The pushes of the last small step: at the anchor, around the axes, of the motor, limits and spring. */
   #hold: Vec3[] = [];
   #bend: Vec3[] = [];
@@ -97,6 +107,9 @@ export class Joints {
   #start: Now[] = [];
   #soft: Soft = Soft.stiff;
   #springs: Soft[] = [];
+  /** All that they pushed and turned in this step. */
+  #pushed: Vec3[] = [];
+  #turned: Vec3[] = [];
 
   /** Joins `b` to `a`, at `anchor` on `a` and `anchorB` on `b`. */
   add(s: Store, o: JointOptions, a: i32, b: i32, anchor: Vec3, anchorB: Vec3): Joint {
@@ -127,6 +140,10 @@ export class Joints {
         "addJoint: length, frequency, damping and motorForce can't be less than 0",
       );
     }
+    const [breaks, twists] = [o.breakForce ?? Infinity, o.breakTorque ?? Infinity];
+    if (!(breaks > 0.0 && twists > 0.0)) {
+      throw new RangeError("addJoint: breakForce and breakTorque are more than 0");
+    }
     const j = this.#row();
     s.stamps += 1;
     this.stamp[j] = s.stamps;
@@ -145,6 +162,8 @@ export class Joints {
     this.length[j] = length;
     this.frequency[j] = frequency;
     this.damping[j] = damping;
+    this.breakForce[j] = breaks;
+    this.breakTorque[j] = twists;
     this.#hold[j] = ZERO;
     this.#bend[j] = ZERO;
     this.#motor[j] = 0.0;
@@ -183,6 +202,8 @@ export class Joints {
     this.length.push(0.0);
     this.frequency.push(0.0);
     this.damping.push(0.0);
+    this.breakForce.push(Infinity);
+    this.breakTorque.push(Infinity);
     this.#hold.push(ZERO);
     this.#bend.push(ZERO);
     this.#motor.push(0.0);
@@ -210,13 +231,33 @@ export class Joints {
     s.jointNext[before] = s.jointNext[e];
   }
 
+  /** Whether its motor moves it at all: not when it stands at a limit or is too weak. */
+  runs(s: Store, j: i32): bool {
+    const goal = this.motorSpeed[j];
+    if (goal === 0.0 || !(this.motorForce[j] > 0.0)) {
+      return false;
+    }
+    const [a, b] = [this.a[j], this.b[j]];
+    const now = this.kind[j] === SLIDER ? s.velocity[b] - s.velocity[a] : s.spin[b] - s.spin[a];
+    return now.dot(now) > goal * goal * 0.01;
+  }
+
+  /** Tells the solver which bodies hang together. */
+  join(solver: Solver): void {
+    for (let i: i64 = 0; i < (this.#rowA.length as i64); i++) {
+      solver.join(this.#rowA[i], this.#rowB[i]);
+    }
+  }
+
   /** Finds the joints of awake bodies. Each is there once: from its first body that is awake. */
-  prepare(s: Store, solver: Solver, h: f64): void {
+  prepare(s: Store, solver: Solver, h: f64, scale: f64): void {
     this.#active.length = 0;
     this.#rowA.length = 0;
     this.#rowB.length = 0;
     this.#start.length = 0;
     this.#springs.length = 0;
+    this.#pushed.length = 0;
+    this.#turned.length = 0;
     this.#soft = Soft.of(Math.min(60.0, 0.25 / h), 5.0, h);
     for (const b of s.awake) {
       for (let e = s.joint[b]; e !== NONE; e = s.jointNext[e]) {
@@ -233,6 +274,11 @@ export class Joints {
         const [onA, onB] = [this.onA[j], this.onB[j]];
         const toA = fa.turn(onA.o - s.middle[x]);
         const toB = fb.turn(onB.o - s.middle[y]);
+        this.#hold[j] = this.#hold[j] * scale;
+        this.#bend[j] = this.#bend[j] * scale;
+        this.#motor[j] = this.#motor[j] * scale;
+        this.#low[j] = this.#low[j] * scale;
+        this.#high[j] = this.#high[j] * scale;
         // Nothing is left of a motor or limits that were taken away.
         if (!(this.motorForce[j] > 0.0)) {
           this.#motor[j] = 0.0;
@@ -242,6 +288,8 @@ export class Joints {
           this.#high[j] = 0.0;
         }
         this.#active.push(j);
+        this.#pushed.push(ZERO);
+        this.#turned.push(ZERO);
         this.#rowA.push(rowA);
         this.#rowB.push(rowB);
         this.#start.push({
@@ -252,7 +300,7 @@ export class Joints {
           other: { o: ZERO, x: fb.turn(onB.x), y: fb.turn(onB.y), z: fb.turn(onB.z) },
         });
         const own = this.kind[j] === SPRING && this.frequency[j] > 0.0;
-        this.#springs.push(own ? Soft.of(this.frequency[j], this.damping[j], h) : this.#soft);
+        this.#springs.push(own ? Soft.swinging(this.frequency[j], this.damping[j], h) : this.#soft);
       }
     }
   }
@@ -368,10 +416,7 @@ export class Joints {
 
   /** Keeps `b` from turning against `a` at all. */
   #straight(solver: Solver, i: i64, j: i32, now: Now, soft: Soft): void {
-    // Half the sum of these is the turn between them, for small ones.
-    const [f, g] = [now.own, now.other];
-    const off = (f.x.cross(g.x) + f.y.cross(g.y) + f.z.cross(g.z)) * 0.5;
-    const speed = this.#turning(solver, i) + home(off * soft.rate);
+    const speed = this.#turning(solver, i) + home(askew(now) * soft.rate);
     const old = this.#bend[j];
     const more = this.#easy(solver, i).inverse().times(speed) * -soft.mass - old * soft.push;
     this.#bend[j] = old + more;
@@ -390,15 +435,19 @@ export class Joints {
       const parts =
         solver.easy[y].times(axis).cross(now.toB) + solver.easy[x].times(axis).cross(now.toA);
       const push = -this.#pinned(solver, i, now).times(parts);
-      // Where the hold is soft, so is this way through it: counting on more would build up without end.
-      const give = soft.push / soft.mass;
+      // What `#pin` still does after this counts, too: else each would undo the other's work in the next round,
+      // and in a chain ever more of it.
       const mass =
-        1.0 / Math.max(axis.dot(easy.times(axis)) + parts.dot(push) * (1.0 - give), 1.0e-300);
+        1.0 / Math.max(axis.dot(easy.times(axis)) + parts.dot(push) * (1.0 - soft.push), 1.0e-300);
+      const back = home(now.apart * soft.rate);
       const turn = (more: f64): void => {
         this.#hold[j] = this.#hold[j] + push * more;
         this.#give(solver, i, push * more, now.toA, now.toB, axis * more);
       };
-      const speed = (): f64 => this.#turning(solver, i).dot(axis) - parts.dot(this.#hold[j]) * give;
+      const speed = (): f64 =>
+        this.#turning(solver, i).dot(axis) +
+        push.dot(this.#parting(solver, i, now.toA, now.toB) + back) * soft.mass -
+        parts.dot(this.#hold[j]) * soft.push;
       if (motor) {
         turn(this.#drive(j, speed(), mass, h));
       }
@@ -487,14 +536,16 @@ export class Joints {
         solver.easy[y].times(now.toB.cross(axis)) + solver.easy[x].times(arm.cross(axis));
       const around = -this.#easy(solver, i).inverse().times(turns);
       const whole = 1.0 / this.#massAlong(solver, i, arm, now.toB, axis);
-      const give = soft.push / soft.mass;
-      const mass = 1.0 / Math.max(whole + turns.dot(around) * (1.0 - give), 1.0e-300);
+      const mass = 1.0 / Math.max(whole + turns.dot(around) * (1.0 - soft.push), 1.0e-300);
+      const back = home(askew(now) * soft.rate);
       const push = (more: f64): void => {
         this.#bend[j] = this.#bend[j] + around * more;
         this.#give(solver, i, axis * more, arm, now.toB, around * more);
       };
       const speed = (): f64 =>
-        this.#parting(solver, i, arm, now.toB).dot(axis) - turns.dot(this.#bend[j]) * give;
+        this.#parting(solver, i, arm, now.toB).dot(axis) +
+        around.dot(this.#turning(solver, i) + back) * soft.mass -
+        turns.dot(this.#bend[j]) * soft.push;
       if (motor) {
         push(this.#drive(j, speed(), mass, h));
       }
@@ -540,17 +591,35 @@ export class Joints {
     const n = far > 1.0e-9 ? now.apart * (1.0 / far) : UP;
     const soft = spring ? this.#springs[i] : Soft.stiff;
     const mass = this.#massAlong(solver, i, now.toA, now.toB, n);
-    const speed =
-      this.#parting(solver, i, now.toA, now.toB).dot(n) + (far - this.length[j]) * soft.rate;
+    const speed = this.#parting(solver, i, now.toA, now.toB).dot(n);
     const old = this.#hold[j].dot(n);
-    const more = -mass * soft.mass * speed - old * soft.push;
+    const more = -mass * (soft.mass * speed + soft.pull * (far - this.length[j])) - old * soft.push;
     this.#hold[j] = n * (old + more);
     this.#give(solver, i, n * more, now.toA, now.toB, ZERO);
   }
 
-  /** After a step: nothing is kept that isn't a number. */
-  finish(): void {
-    for (const j of this.#active) {
+  /** After a small step: how hard they held in it. */
+  note(): void {
+    for (let i: i64 = 0; i < (this.#active.length as i64); i++) {
+      const j = this.#active[i];
+      const axis = this.#start[i].own.x;
+      const line = this.#motor[j] + this.#low[j] - this.#high[j];
+      const slides = this.kind[j] === SLIDER;
+      const [push, around] = [this.#hold[j], this.#bend[j]];
+      this.#pushed[i] = this.#pushed[i] + (slides ? push + axis * line : push);
+      this.#turned[i] = this.#turned[i] + (slides ? around : around + axis * line);
+    }
+  }
+
+  /** After a step of `dt`: which broke. And nothing is kept that isn't a number. */
+  finish(dt: f64): void {
+    this.broken.length = 0;
+    for (let i: i64 = 0; i < (this.#active.length as i64); i++) {
+      const j = this.#active[i];
+      const [push, around] = [this.#pushed[i].length() / dt, this.#turned[i].length() / dt];
+      if (push > this.breakForce[j] || around > this.breakTorque[j]) {
+        this.broken.push(j);
+      }
       const all = this.#motor[j] + this.#low[j] + this.#high[j];
       if (!this.#hold[j].isFinite() || !this.#bend[j].isFinite() || !(Math.abs(all) < Infinity)) {
         this.#hold[j] = ZERO;
@@ -577,6 +646,12 @@ export class Joints {
 function home(v: Vec3): Vec3 {
   const square = v.dot(v);
   return square > HOME * HOME ? v * (HOME / Math.sqrt(square)) : v;
+}
+
+/** How `b` is turned against `a`, where it shouldn't be at all: half the sum of these, for small turns. */
+function askew(now: Now): Vec3 {
+  const [f, g] = [now.own, now.other];
+  return (f.x.cross(g.x) + f.y.cross(g.y) + f.z.cross(g.z)) * 0.5;
 }
 
 /** The direction around which `b`'s axis leans away from `a`'s. */
