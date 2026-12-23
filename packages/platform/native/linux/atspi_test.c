@@ -10,6 +10,7 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "field.h"
 #include "words.h"
 
 #define SPI "org.a11y.atspi."
@@ -120,6 +121,32 @@ static char *text_of(const char *path, const char *of, const char *name) {
   if (m) bus_dbus_message_unref(m);
   return to;
 }
+// A field's text, from malloc, and its selection in characters, the caret at `to`, -1: none. NULL: it has no text.
+static char *field_at(const char *path, long *from, long *to) {
+  iter value, at;
+  int32_t caret = -1, some = 0, two[2] = {0, 0};
+  DBusMessage *m = property(path, SPI "Text", "CaretOffset", &value);
+  if (!m) return NULL;
+  bus_dbus_message_iter_get_basic(&value, &caret);
+  bus_dbus_message_unref(m);
+  if (!(m = question(path, SPI "Text", "GetText", "ii", (given){.number = {0, -1}}))) return NULL;
+  bus_dbus_message_iter_init(m, &at);
+  const char *text = text_at(&at);
+  char *kept = strcpy(malloc(strlen(text) + 1), text);
+  bus_dbus_message_unref(m);
+  if ((m = ask(path, SPI "Text", "GetNSelections", &at))) {
+    bus_dbus_message_iter_get_basic(&at, &some);
+    bus_dbus_message_unref(m);
+  }
+  *from = *to = caret;
+  if (some && (m = question(path, SPI "Text", "GetSelection", "i", (given){.number = {0}}))) {
+    bus_dbus_message_iter_init(m, &at);
+    for (int i = 0; i < 2; i++, bus_dbus_message_iter_next(&at)) bus_dbus_message_iter_get_basic(&at, &two[i]);
+    *from = two[0] == caret ? two[1] : two[0];
+    bus_dbus_message_unref(m);
+  }
+  return kept;
+}
 static int number_of(const char *path, const char *name, double *to) {
   iter value;
   DBusMessage *m = property(path, SPI "Value", name, &value);
@@ -132,7 +159,7 @@ static int number_of(const char *path, const char *name, double *to) {
 // The node at `path` in the words of packages/a11y.
 typedef struct {
   heard_said said;
-  char *name, *description, *active, *kept[8];
+  char *name, *description, *active, *text, *kept[8];
   char *acts[32];
   states is;
 } node;
@@ -193,6 +220,12 @@ static void look(node *n, const char *path) {
   s->turned = HAS(HORIZONTAL) ? "horizontal" : HAS(VERTICAL) ? "vertical" : NULL;
   s->name = n->name = text_of(path, SPI "Accessible", "Name");
   s->description = n->description = text_of(path, SPI "Accessible", "Description");
+  long from, to;
+  s->text = n->text = field_at(path, &from, &to);
+  s->has_selection = n->text && to >= 0;
+  if (s->has_selection) s->from = field_to_units(n->text, from), s->to = field_to_units(n->text, to);
+  // One that is empty and has no caret is as one of which no text was told.
+  if (!s->has_selection && n->text && !*n->text) s->text = NULL;
   s->has_value = number_of(path, "CurrentValue", &s->value);
   if (s->has_value) {
     number_of(path, "MinimumValue", &s->min);
@@ -231,6 +264,7 @@ static void forget(node *n) {
   free(n->name);
   free(n->description);
   free(n->active);
+  free(n->text);
   for (int i = 0; i < 8; i++) free(n->kept[i]);
   for (int i = 0; i < 32; i++) free(n->acts[i]);
 }
@@ -350,7 +384,6 @@ static int yes(DBusMessage *m) {
 int32_t vui_test_ask(vui_window *w, int64_t id, int32_t what, int32_t which, double x, double y, const char *text) {
   char path[96];
   iter at, in, one;
-  (void)y, (void)text;
   if (!client) return 0;
   snprintf(path, sizeof path, "/org/a11y/atspi/accessible/%lld/%lld", (long long)w->number, (long long)id);
   if (what == VUI_ASK_FOCUS) return yes(question(path, SPI "Component", "GrabFocus", "", (given){0}));
@@ -360,6 +393,18 @@ int32_t vui_test_ask(vui_window *w, int64_t id, int32_t what, int32_t which, dou
                               (given){.text = {SPI "Value", "CurrentValue"}, .value = x});
     if (m) bus_dbus_message_unref(m);
     return m != NULL;
+  }
+  if (what == VUI_ASK_SET_TEXT) {
+    return yes(question(path, SPI "EditableText", "SetTextContents", "s", (given){.text = {text ? text : ""}}));
+  }
+  if (what == VUI_ASK_SELECT) {
+    long from, to;
+    char *all = field_at(path, &from, &to);
+    if (!all) return 0;
+    int32_t a = (int32_t)field_from_units(all, (long)x), b = (int32_t)field_from_units(all, (long)y);
+    free(all);
+    return a == b ? yes(question(path, SPI "Text", "SetCaretOffset", "i", (given){.number = {a}}))
+                  : yes(question(path, SPI "Text", "SetSelection", "iii", (given){.number = {0, a, b}}));
   }
   // By its name, as a person chooses it; of the app's own by which of them it is.
   const char *name = atspi_act_name(what, which);

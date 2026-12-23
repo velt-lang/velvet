@@ -166,6 +166,7 @@ states words_states(const heard_node *n) {
   if (HEARD_STATE(n, TURNED) == 2) ADD(VERTICAL);
   if (n->can & HEARD_CAN_FOCUS) ADD(FOCUSABLE);
   if (n->can & HEARD_CAN_SET_TEXT) ADD(EDITABLE);
+  if (n->can & HEARD_CAN_SELECT) ADD(SELECTABLE_TEXT);
   if (n->role == HEARD_ROLE_textbox || n->role == HEARD_ROLE_searchbox) {
     if (HEARD_STATE(n, MULTILINE)) ADD(MULTI_LINE);
     else ADD(SINGLE_LINE);
@@ -184,6 +185,7 @@ const char *words_state_name(int state) {
       [STATE_SELECTED] = "selected", [STATE_SENSITIVE] = "sensitive", [STATE_SHOWING] = "showing",
       [STATE_SINGLE_LINE] = "single-line", [STATE_VERTICAL] = "vertical", [STATE_VISIBLE] = "visible",
       [STATE_INDETERMINATE] = "indeterminate", [STATE_REQUIRED] = "required", [STATE_INVALID_ENTRY] = "invalid-entry",
+      [STATE_SELECTABLE_TEXT] = "selectable-text",
       [STATE_CHECKABLE] = "checkable", [STATE_HAS_POPUP] = "has-popup", [STATE_READ_ONLY] = "read-only"};
   return state >= 0 && state < STATES ? names[state] : NULL;
 }

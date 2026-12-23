@@ -4,7 +4,7 @@
 //
 // An application is one object, `ROOT`, its windows are in it, and each node is ACCESSIBLE/<the window's number>/<its
 // id>. A reader takes all of a window at once from the cache (`GetItems`), and then hears what changes. The interfaces
-// are those of at-spi2-core's xml folder. Not here yet: Text and EditableText of fields, Selection, Table, TableCell.
+// are those of at-spi2-core's xml folder. Not here yet: Selection, Table, TableCell.
 #define _GNU_SOURCE // the program's name
 #include "atspi.h"
 
@@ -14,6 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "field.h"
 #include "words.h"
 
 #define ACCESSIBLE "/org/a11y/atspi/accessible"
@@ -31,12 +32,19 @@ typedef struct {
   int64_t *in; // those in it that a reader comes to
   uint32_t many;
   double value;
+  char *text;       // a field's, else NULL
+  long from, caret; // its selection in characters; -1: it has none
 } skin;
 // A window that somebody listens to: `w->heard`.
 typedef struct {
   heard_tree *tree;
   int64_t focus;
   int whole; // its first tree is there, and it is in the application
+  // The text that was asked for last, and of which field: whoever puts in letter after letter doesn't wait for the
+  // program, so the next one goes into this and not into what the tree has still.
+  int64_t asked;
+  char *wanted;
+  double asked_at;
 } heard;
 
 static DBusConnection *bus;
@@ -127,6 +135,30 @@ static char *name_of(const object *o) {
   if (name[0] || !is_window(o) || !o->w->title) return name;
   free(name);
   return copy(o->w->title);
+}
+
+// Whether it has the interface Text. A combobox has it when one can write in it.
+static int is_field(const object *o) {
+  if (o->root || !o->n) return 0;
+  if (o->n->role == HEARD_ROLE_textbox || o->n->role == HEARD_ROLE_searchbox) return 1;
+  char *text = o->n->role == HEARD_ROLE_combobox ? heard_field(o->h->tree, o->id) : NULL;
+  free(text);
+  return text != NULL;
+}
+static int is_editable(const object *o) {
+  return is_field(o) && o->n->can & HEARD_CAN_SET_TEXT && !HEARD_STATE(o->n, DISABLED);
+}
+// From malloc.
+static char *field_of(const object *o) {
+  char *text = heard_field(o->h->tree, o->id);
+  return text ? text : copy("");
+}
+// The selection in characters of `text`, the caret at `to`; -1: there is none.
+static void selection_of(const object *o, const char *text, long *from, long *to) {
+  *from = *to = -1;
+  if (!heard_selected(o->h->tree, o->id, from, to)) return;
+  *from = field_from_units(text, *from);
+  *to = field_from_units(text, *to);
 }
 static states states_of(const object *o) {
   states s = words_states(o->n);
@@ -228,7 +260,7 @@ static act act_at(const heard_node *n, int32_t which) {
   return (act){VUI_ASK_NAMED, which - many, at + 4};
 }
 // Puts it into the queue. 0: it can't be asked for now.
-static int ask(const object *o, int32_t what, int32_t which, double x) {
+static int ask_with(const object *o, int32_t what, int32_t which, double x, double y, const char *text) {
   if (o->root || HEARD_STATE(o->n, DISABLED) || !heard_may(o->h->tree, o->id, what, which)) return 0;
   vui_event e = vui_event_of(o->w, VUI_ASK);
   e.a = what;
@@ -236,10 +268,13 @@ static int ask(const object *o, int32_t what, int32_t which, double x) {
   e.c = (int32_t)(uint32_t)o->id;
   e.d = (int32_t)(uint32_t)((uint64_t)o->id >> 32);
   e.x = x;
+  e.y = y;
+  e.text = text ? copy(text) : NULL;
   vui_push(e);
   vui_wake(NULL);
   return 1;
 }
+static int ask(const object *o, int32_t what, int32_t which, double x) { return ask_with(o, what, which, x, 0, NULL); }
 
 // --- Where it is. On X11 a reader counts the screen's pixels. A Wayland window doesn't know where it is on the screen: it
 // answers as if it were in the corner, in points, as GTK 4 does.
@@ -257,17 +292,22 @@ static void corner(const object *o, uint32_t of, double *x, double *y) {
   *x = around[0];
   *y = around[1];
 }
-static void box_of(const object *o, uint32_t of, int32_t to[4]) {
-  double box[4] = {0}, x = 0, y = 0;
-  memset(to, 0, 4 * sizeof *to);
-  if (o->root) return;
-  heard_box(o->h->tree, o->id, box);
+// A box in points of the window, as a reader has it.
+static void box_for(const object *o, uint32_t of, const double box[4], int32_t to[4]) {
+  double x, y;
   corner(o, of, &x, &y);
   double scale = scale_of(o->w);
   to[0] = (int32_t)lround((box[0] - x) * scale);
   to[1] = (int32_t)lround((box[1] - y) * scale);
   to[2] = (int32_t)lround(box[2] * scale);
   to[3] = (int32_t)lround(box[3] * scale);
+}
+static void box_of(const object *o, uint32_t of, int32_t to[4]) {
+  double box[4] = {0};
+  memset(to, 0, 4 * sizeof *to);
+  if (o->root) return;
+  heard_box(o->h->tree, o->id, box);
+  box_for(o, of, box, to);
 }
 // A place as a reader has it, in points of the window.
 static void place_of(const object *o, uint32_t of, int32_t px, int32_t py, double *x, double *y) {
@@ -339,6 +379,8 @@ static void interfaces(iter *to, const object *o) {
     put_text(&in, SPI "Component");
     if (many_acts(o->n)) put_text(&in, SPI "Action");
     if (heard_part(o->n, HEARD_VALUE)) put_text(&in, SPI "Value");
+    if (is_field(o)) put_text(&in, SPI "Text");
+    if (is_editable(o)) put_text(&in, SPI "EditableText");
   }
   shut(to, &in);
 }
@@ -392,6 +434,9 @@ static skin *skin_of(const object *o) {
   s->description = heard_description(o->h->tree, o->id);
   s->in = heard_shown(o->h->tree, o->id, &s->many);
   s->value = value ? *(const double *)(const void *)value : 0;
+  s->text = is_field(o) ? field_of(o) : NULL;
+  s->from = s->caret = -1;
+  if (s->text) selection_of(o, s->text, &s->from, &s->caret);
   return s;
 }
 static void free_skin(skin *s) {
@@ -399,6 +444,7 @@ static void free_skin(skin *s) {
   free(s->name);
   free(s->description);
   free(s->in);
+  free(s->text);
   free(s);
 }
 static int has(const int64_t *all, uint32_t many, int64_t id) {
@@ -419,6 +465,27 @@ static void children_changed(vui_window *w, int64_t id, const skin *was, const s
     }
   }
 }
+static void tell_part(const object *o, const char *detail, long at, long many, const char *of) {
+  char *part = field_part(of, at, at + many);
+  tell(o->w, o->id, "TextChanged", detail, (int32_t)at, (int32_t)many, 's', part);
+  free(part);
+}
+// What was written, taken away and selected. A password's text is dots in the tree already, so here too.
+static void text_changed(const object *o, const skin *was, const skin *is) {
+  if (!was->text || !is->text) return;
+  if (strcmp(was->text, is->text)) {
+    field_change c = field_changed(was->text, is->text, is->caret);
+    if (c.removed) tell_part(o, "delete", c.at, c.removed, was->text);
+    if (c.added) tell_part(o, "insert", c.at, c.added, is->text);
+  }
+  if (is->caret >= 0 && was->caret != is->caret) {
+    tell(o->w, o->id, "TextCaretMoved", "", (int32_t)is->caret, 0, 'i', &(int32_t){0});
+  }
+  int some = was->from != was->caret || is->from != is->caret;
+  if (some && (was->from != is->from || was->caret != is->caret)) {
+    tell(o->w, o->id, "TextSelectionChanged", "", 0, 0, 'i', &(int32_t){0});
+  }
+}
 // Tells what is another now than what `*keeps` says, and keeps that.
 static void compare(const object *o, void **keeps) {
   skin *was = *keeps, *is = skin_of(o);
@@ -432,14 +499,19 @@ static void compare(const object *o, void **keeps) {
   }
   if (was->value != is->value) tell(o->w, o->id, "PropertyChange", "accessible-value", 0, 0, 'd', &is->value);
   children_changed(o->w, o->id, was, is);
+  text_changed(o, was, is);
   free_skin(was);
   *keeps = is;
+}
+static void forget_wanted(heard *h) {
+  free(h->wanted);
+  h->wanted = NULL;
 }
 static void told(void *context, int64_t id, uint32_t changes, void **keeps) {
   vui_window *w = context;
   heard *h = w->heard;
   if (changes & HEARD_IS_GONE) {
-    if (h->whole) cached(w, id, 0);
+    if (h->whole && *keeps) cached(w, id, 0);
     free_skin(*keeps);
     *keeps = NULL;
     return;
@@ -450,7 +522,10 @@ static void told(void *context, int64_t id, uint32_t changes, void **keeps) {
     h->focus = id;
     return;
   }
-  object o = node_of(w, id);
+  object o = node_of(w, id), around = node_of(w, heard_parent(h->tree, id));
+  // A field's paragraphs are its text and no nodes of their own: the field is told of too.
+  if (o.n->role == HEARD_ROLE_paragraph && is_field(&around)) return;
+  if (changes & HEARD_NEW_VALUE && id == h->asked) forget_wanted(h);
   if (changes & HEARD_IS_NEW) {
     *keeps = skin_of(&o);
     if (h->whole) cached(w, id, 1);
@@ -515,6 +590,7 @@ static void ignore(vui_window *w, int say) {
   if (!h) return;
   if (bus) window_left(w);
   heard_close(h->tree, drop_skin, w);
+  forget_wanted(h);
   free(h);
   w->heard = NULL;
   if (!say) return;
@@ -740,6 +816,162 @@ static int action(question *q, const char *what) {
   return 1;
 }
 
+// --- A field's text, in characters. An end below 0 is the text's.
+
+static void put_piece(question *q, heard_range r, const char *all) {
+  char *piece = heard_text_in(q->o->h->tree, q->o->id, r);
+  put_text(&q->to, piece);
+  put_int(&q->to, (int32_t)field_from_units(all, r.from));
+  put_int(&q->to, (int32_t)field_from_units(all, r.to));
+  free(piece);
+}
+static void put_no_attributes(question *q) {
+  iter in;
+  open(&q->to, 'a', "{ss}", &in);
+  shut(&q->to, &in);
+}
+static void put_range_box(question *q, const char *all, long from, long to, uint32_t of) {
+  uint32_t many;
+  heard_range r = {field_to_units(all, from), field_to_units(all, to)};
+  double *boxes = heard_range_boxes(q->o->h->tree, q->o->id, r, &many), box[4] = {0};
+  int32_t is[4] = {0};
+  for (uint32_t i = 0; i < many; i++) {
+    const double *b = boxes + 4 * i;
+    double right = i ? fmax(box[0] + box[2], b[0] + b[2]) : b[0] + b[2];
+    double bottom = i ? fmax(box[1] + box[3], b[1] + b[3]) : b[1] + b[3];
+    box[0] = i ? fmin(box[0], b[0]) : b[0];
+    box[1] = i ? fmin(box[1], b[1]) : b[1];
+    box[2] = right - box[0];
+    box[3] = bottom - box[1];
+  }
+  if (many) box_for(q->o, of, box, is);
+  for (int i = 0; i < 4; i++) put_int(&q->to, is[i]);
+  free(boxes);
+}
+static int select_text(const object *o, const char *all, long from, long to) {
+  return ask_with(o, VUI_ASK_SELECT, 0, (double)field_to_units(all, from), (double)field_to_units(all, to), NULL);
+}
+// By letters, words or lines. (Where a sentence ends nobody told us: it is the paragraph.) An emoji of several characters
+// is one letter.
+static void piece_at(question *q, const char *what, const char *all, long at) {
+  static const int granularities[] = {HEARD_LETTER, HEARD_WORD, HEARD_PARAGRAPH, HEARD_LINE, HEARD_PARAGRAPH};
+  // The older questions name where a piece begins or ends; ours are all from one beginning to the next.
+  static const int boundaries[] = {HEARD_LETTER, HEARD_WORD, HEARD_WORD, HEARD_PARAGRAPH, HEARD_PARAGRAPH, HEARD_LINE,
+                                   HEARD_LINE};
+  int newer = !strcmp(what, "GetStringAtOffset");
+  uint32_t by = (uint32_t)number_in(q);
+  if (by >= (newer ? 5 : 7)) q->refused = 1;
+  if (q->refused) return;
+  int unit = newer ? granularities[by] : boundaries[by];
+  const heard_tree *t = q->o->h->tree;
+  long end = heard_length(t, q->o->id);
+  heard_range r = heard_unit_at(t, q->o->id, field_to_units(all, at), unit);
+  if (!strcmp(what, "GetTextBeforeOffset")) r = r.from ? heard_unit_at(t, q->o->id, r.from - 1, unit) : (heard_range){0, 0};
+  if (!strcmp(what, "GetTextAfterOffset")) r = r.to < end ? heard_unit_at(t, q->o->id, r.to, unit)
+                                                        : (heard_range){end, end};
+  put_piece(q, r, all);
+}
+static int text_with(question *q, const char *what, const char *all) {
+  const object *o = q->o;
+  long count = field_count(all), from, caret;
+  selection_of(o, all, &from, &caret);
+  int some = from != caret;
+  if (!strcmp(what, "GetNSelections")) return put_int(&q->to, some), 1;
+  if (!strcmp(what, "GetDefaultAttributes") || !strcmp(what, "GetDefaultAttributeSet")) return put_no_attributes(q), 1;
+  if (!strcmp(what, "GetOffsetAtPoint")) {
+    int32_t px = (int32_t)number_in(q), py = (int32_t)number_in(q);
+    double x, y, box[4];
+    place_of(o, (uint32_t)number_in(q), px, py, &x, &y);
+    heard_box(o->h->tree, o->id, box);
+    int in = x >= box[0] && y >= box[1] && x < box[0] + box[2] && y < box[1] + box[3];
+    return put_int(&q->to, in ? (int32_t)field_from_units(all, heard_letter_at(o->h->tree, o->id, x, y)) : -1), 1;
+  }
+  // The others begin with a place, or with which selection.
+  static const char *const known[] = {
+      "GetText", "SetCaretOffset", "GetStringAtOffset", "GetTextBeforeOffset", "GetTextAtOffset", "GetTextAfterOffset",
+      "GetCharacterAtOffset", "GetAttributeValue", "GetAttributes", "GetAttributeRun", "GetCharacterExtents",
+      "GetRangeExtents", "GetSelection", "AddSelection", "SetSelection", "RemoveSelection", "ScrollSubstringTo", NULL};
+  int i = 0;
+  while (known[i] && strcmp(known[i], what)) i++;
+  if (!known[i]) return 0;
+  long at = (long)number_in(q);
+  if (!strcmp(what, "GetText")) {
+    long to = (long)number_in(q);
+    char *part = field_part(all, at, to < 0 ? count : to);
+    put_text(&q->to, part);
+    free(part);
+  } else if (!strcmp(what, "SetCaretOffset")) {
+    put_bool(&q->to, !q->refused && select_text(o, all, at < 0 ? count : at, at < 0 ? count : at));
+  } else if (!strcmp(what, "GetCharacterAtOffset")) {
+    put_int(&q->to, field_character(all, at));
+  } else if (!strcmp(what, "GetAttributeValue")) {
+    put_text(&q->to, "");
+  } else if (!strcmp(what, "GetAttributes") || !strcmp(what, "GetAttributeRun")) {
+    put_no_attributes(q);
+    put_int(&q->to, 0);
+    put_int(&q->to, (int32_t)count);
+  } else if (!strcmp(what, "GetCharacterExtents")) {
+    put_range_box(q, all, at, at + 1, (uint32_t)number_in(q));
+  } else if (!strcmp(what, "GetRangeExtents")) {
+    long to = (long)number_in(q);
+    put_range_box(q, all, at, to < 0 ? count : to, (uint32_t)number_in(q));
+  } else if (!strcmp(what, "GetSelection")) {
+    int is = some && at == 0;
+    put_int(&q->to, is ? (int32_t)(from < caret ? from : caret) : 0);
+    put_int(&q->to, is ? (int32_t)(from < caret ? caret : from) : 0);
+  } else if (!strcmp(what, "AddSelection")) { // there is one at most
+    long to = (long)number_in(q);
+    put_bool(&q->to, !q->refused && !some && select_text(o, all, at, to < 0 ? count : to));
+  } else if (!strcmp(what, "SetSelection")) {
+    long begin = (long)number_in(q), to = (long)number_in(q);
+    put_bool(&q->to, !q->refused && at == 0 && select_text(o, all, begin, to < 0 ? count : to));
+  } else if (!strcmp(what, "RemoveSelection")) {
+    put_bool(&q->to, !q->refused && at == 0 && some && select_text(o, all, caret, caret));
+  } else if (!strcmp(what, "ScrollSubstringTo")) {
+    put_bool(&q->to, ask(o, VUI_ASK_SHOW, 0, 0));
+  } else {
+    piece_at(q, what, all, at);
+  }
+  return 1;
+}
+static int text(question *q, const char *what) {
+  char *all = field_of(q->o);
+  int known = text_with(q, what, all);
+  free(all);
+  return known;
+}
+// The whole text goes to the program, whatever of it is new. Of a password only the whole can be set: what it is now we
+// don't know. Not here: CopyText, CutText and PasteText, for which there is the clipboard.
+static int editable(question *q, const char *what) {
+  const object *o = q->o;
+  int secret = (int)HEARD_STATE(o->n, SECRET), all = !strcmp(what, "SetTextContents"), into = !strcmp(what, "InsertText");
+  if (!all && !into && strcmp(what, "DeleteText")) return 0;
+  heard *h = o->h;
+  int waits = h->wanted && h->asked == o->id && vui_now() - h->asked_at < 1;
+  char *was = waits ? copy(h->wanted) : field_of(o), *is;
+  if (all) {
+    is = copy(text_in(q));
+  } else if (into) {
+    long at = (long)number_in(q);
+    const char *given = text_in(q);
+    char *part = field_part(given, 0, (long)number_in(q)); // so many characters; who counts bytes gives no fewer
+    is = field_replaced(was, at, at, part);
+    free(part);
+  } else {
+    long at = (long)number_in(q), to = (long)number_in(q);
+    is = field_replaced(was, at, to < 0 ? field_count(was) : to, "");
+  }
+  int done = !q->refused && (all || !secret) && ask_with(o, VUI_ASK_SET_TEXT, 0, 0, 0, is);
+  put_bool(&q->to, done);
+  free(was);
+  if (!done) return free(is), 1;
+  forget_wanted(h);
+  h->asked = o->id;
+  h->wanted = is;
+  h->asked_at = vui_now();
+  return 1;
+}
+
 static void variant(iter *to, int type, const void *value) {
   iter in;
   open(to, 'v', (char[]){(char)type, 0}, &in);
@@ -757,13 +989,16 @@ static const char *const props[] = {SPI "Accessible", "Name", "Description", "Pa
                                     NULL,
                                     SPI "Action", "NActions", NULL,
                                     SPI "Value", "MinimumValue", "MaximumValue", "MinimumIncrement", "CurrentValue", "Text",
-                                    NULL, NULL};
+                                    NULL,
+                                    SPI "Text", "CharacterCount", "CaretOffset", NULL, NULL};
 static int has_interface(const object *o, const char *name) {
   if (!strcmp(name, SPI "Accessible")) return 1;
   if (!strcmp(name, SPI "Application")) return o->root;
   if (o->root) return 0;
   if (!strcmp(name, SPI "Component")) return 1;
   if (!strcmp(name, SPI "Action")) return many_acts(o->n) > 0;
+  if (!strcmp(name, SPI "Text")) return is_field(o);
+  if (!strcmp(name, SPI "EditableText")) return is_editable(o);
   return !strcmp(name, SPI "Value") && heard_part(o->n, HEARD_VALUE);
 }
 // Its value as a variant. 0: there is no such property.
@@ -806,6 +1041,12 @@ static int property(iter *to, const object *o, const char *of, const char *name)
     uint32_t bytes;
     const char *text = heard_text(o->n, HEARD_VALUE_TEXT, &bytes);
     variant(to, 's', text ? text : "");
+  } else if (IS("Text", "CharacterCount") || IS("Text", "CaretOffset")) {
+    char *text = field_of(o);
+    long from, caret;
+    selection_of(o, text, &from, &caret);
+    variant(to, 'i', &(int32_t){(int32_t)(name[1] == 'h' ? field_count(text) : caret)});
+    free(text);
   } else {
     return 0;
   }
@@ -888,6 +1129,8 @@ static int answer(question *q, const char *at, const char *of, const char *what)
   if (!strcmp(of, "Accessible")) return accessible(q, what);
   if (!strcmp(of, "Component")) return component(q, what);
   if (!strcmp(of, "Action")) return action(q, what);
+  if (!strcmp(of, "Text")) return text(q, what);
+  if (!strcmp(of, "EditableText")) return editable(q, what);
   if (strcmp(of, "Application") || strcmp(what, "GetLocale")) return 0;
   put_text(&q->to, "");
   return 1;

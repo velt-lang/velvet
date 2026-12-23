@@ -129,14 +129,16 @@ static const char *queue(void) {
     if (e.kind == VUI_HEARD) snprintf(to, room, "%sheard %d", all[0] ? "; " : "", e.a);
     if (e.kind != VUI_ASK) continue;
     long long id = (long long)((uint64_t)(uint32_t)e.d << 32 | (uint32_t)e.c);
-    snprintf(to, room, "%s%d %d of %lld %g", all[0] ? "; " : "", e.a, e.b, id, e.x);
+    int n = snprintf(to, room, "%s%d %d of %lld %g", all[0] ? "; " : "", e.a, e.b, id, e.x);
+    if (e.a == VUI_ASK_SELECT) snprintf(to + n, room - (size_t)n, " to %g", e.y);
+    if (e.a == VUI_ASK_SET_TEXT) snprintf(to + n, room - (size_t)n, " \"%s\"", e.text);
   }
   return all;
 }
 
 // A window with a button "Go on", a slider, and a list of two that scrolls. The list's id needs more than 32 bits.
 enum { WINDOW = 1, BUTTON, WORD, SLIDER, PEAR, PLUM, FIG };
-static const int64_t LIST = 7ll << 32 | 9;
+static const int64_t FRUIT = 7ll << 32 | 9;
 static void button(const char *word, uint32_t is) {
   add_node(BUTTON, HEARD_ROLE_button, is, HEARD_CAN_PRESS | HEARD_CAN_FOCUS | HEARD_CAN_MENU);
   IDS(HEARD_CHILDREN, WORD);
@@ -149,7 +151,7 @@ static void slider(double v) {
   add_number(HEARD_VALUE, v);
 }
 static void list_head(void) {
-  add_node(LIST, HEARD_ROLE_listbox, 0, HEARD_CAN_SCROLL);
+  add_node(FRUIT, HEARD_ROLE_listbox, 0, HEARD_CAN_SCROLL);
   put((float[]){0, 5, 0, 500}, 16);
   part(HEARD_SCROLL);
 }
@@ -160,7 +162,7 @@ static void item(int64_t id, const char *label, uint32_t is) {
 static void first_tree(void) {
   begin(WINDOW, BUTTON);
   add_node(WINDOW, HEARD_ROLE_window, 0, 0);
-  IDS(HEARD_CHILDREN, BUTTON, SLIDER, LIST);
+  IDS(HEARD_CHILDREN, BUTTON, SLIDER, FRUIT);
   button("Go on", 0);
   slider(1);
   list_head();
@@ -171,6 +173,274 @@ static void first_tree(void) {
   put((uint32_t[]){2}, 4), put("up", 3), put("\0", 1);
   put((uint32_t[]){4}, 4), put("down", 5), put("\0\0\0\0\0\0", 7);
   part(HEARD_ACTIONS);
+}
+
+// --- Fields
+
+// What is answered: its texts and numbers one after the other; "refused".
+static const char *said(vui_window *w, int64_t id, const char *of, const char *what, const char *types, given g) {
+  static char all[512];
+  char path[96], full[64];
+  iter at;
+  snprintf(path, sizeof path, "/org/a11y/atspi/accessible/%lld/%lld", (long long)w->number, (long long)id);
+  snprintf(full, sizeof full, SPI "%s", of);
+  DBusMessage *m = question(path, full, what, types, g);
+  all[0] = 0;
+  if (!m) return "refused";
+  bus_dbus_message_iter_init(m, &at);
+  for (int type; (type = bus_dbus_message_iter_get_arg_type(&at));) {
+    char *to = all + strlen(all);
+    size_t room = sizeof all - strlen(all);
+    const char *space = all[0] ? " " : "";
+    int32_t v = 0;
+    if (type == 's') {
+      snprintf(to, room, "%s\"%s\"", space, text_at(&at));
+      continue;
+    }
+    if (type == 'i' || type == 'b') bus_dbus_message_iter_get_basic(&at, &v), snprintf(to, room, "%s%d", space, v);
+    else snprintf(to, room, "%s%c", space, type);
+    bus_dbus_message_iter_next(&at);
+  }
+  bus_dbus_message_unref(m);
+  return all;
+}
+#define TEXT(what, types, ...) said(w, LETTER, "Text", what, types, (given){__VA_ARGS__})
+#define EDIT(what, types, ...) said(w, LETTER, "EditableText", what, types, (given){__VA_ARGS__})
+
+enum { LETTER = 20, FIRST, SECOND, SECRET, DOTS, FIND, CHOICE };
+#define FAMILY "\U0001F468\u200D\U0001F469\u200D\U0001F467" // one letter: 5 characters, 8 units
+static void add_list(uint32_t bit, const int32_t *all, uint32_t many) {
+  put((uint32_t[]){many, 0}, 8);
+  put(all, 4 * (size_t)many);
+  part(bit);
+}
+#define LIST(...) (int32_t[]){__VA_ARGS__}, sizeof((int32_t[]){__VA_ARGS__}) / 4
+// One in lines 20 high, each letter 10 wide.
+static void paragraph(int64_t id, float y, const char *text, const int32_t *letters, uint32_t many, const int32_t *words,
+                      uint32_t word_count, const int32_t *lines, uint32_t line_count) {
+  float tops[8], places[64];
+  uint32_t line = 0, first = 0;
+  add_node(id, HEARD_ROLE_paragraph, 0, 0);
+  now()->x = 0, now()->y = y, now()->width = 200, now()->height = 20 * (float)line_count;
+  add_text(HEARD_TEXT, text);
+  add_list(HEARD_LETTERS, letters, many);
+  add_list(HEARD_WORDS, words, word_count);
+  add_list(HEARD_LINES, lines, line_count);
+  for (uint32_t i = 0; i < line_count; i++) tops[2 * i] = 20 * (float)i, tops[2 * i + 1] = 20;
+  for (uint32_t i = 0; i < many; i++) {
+    if (line + 1 < line_count && letters[i] >= lines[line + 1]) line++, first = i;
+    places[2 * i] = 10 * (float)(i - first), places[2 * i + 1] = 10;
+  }
+  put((uint32_t[]){2 * line_count, 0}, 8), put(tops, 8 * line_count), part(HEARD_TOPS);
+  put((uint32_t[]){2 * many, 0}, 8), put(places, 8 * many), part(HEARD_PLACES);
+}
+static void select_in(int64_t anchor, int32_t anchor_at, int64_t caret, int32_t caret_at) {
+  put(&(heard_selection){anchor, caret, anchor_at, caret_at}, sizeof(heard_selection));
+  part(HEARD_SELECTION);
+}
+static const uint32_t MULTI = 1u << HEARD_MULTILINE, HIDDEN = 1u << HEARD_SECRET;
+static const int32_t WRITES = HEARD_CAN_FOCUS | HEARD_CAN_SET_TEXT | HEARD_CAN_SELECT;
+static void letter(uint32_t is, int32_t can, int64_t anchor, int32_t anchor_at, int64_t caret, int32_t caret_at) {
+  add_node(LETTER, HEARD_ROLE_textbox, MULTI | is, can);
+  add_text(HEARD_LABEL, "Letter");
+  IDS(HEARD_CHILDREN, FIRST, SECOND);
+  select_in(anchor, anchor_at, caret, caret_at);
+}
+static void first_line(void) {
+  paragraph(FIRST, 0, "Hi " FAMILY " you", LIST(0, 1, 2, 3, 11, 12, 13, 14), LIST(0, 3, 12), LIST(0, 12));
+}
+// One line of plain letters.
+static void plain(int64_t id, const char *text) {
+  int32_t letters[32], many = (int32_t)strlen(text);
+  for (int32_t i = 0; i < many; i++) letters[i] = i;
+  paragraph(id, 40, text, letters, (uint32_t)many, LIST(0), LIST(0));
+}
+static void secret(const char *dots, int32_t many) {
+  add_node(SECRET, HEARD_ROLE_textbox, HIDDEN, WRITES);
+  IDS(HEARD_CHILDREN, DOTS);
+  select_in(DOTS, many, DOTS, many);
+  add_node(DOTS, HEARD_ROLE_paragraph, 0, 0);
+  add_text(HEARD_TEXT, dots);
+}
+// "Hi F you\na😀b": 12 characters, the \n, 3 more; in UTF-16 15, 1 and 4.
+static void fields_tree(void) {
+  begin(WINDOW, LETTER);
+  add_node(WINDOW, HEARD_ROLE_window, 0, 0);
+  IDS(HEARD_CHILDREN, LETTER, SECRET, FIND, CHOICE);
+  letter(0, WRITES, FIRST, 12, SECOND, 3);
+  first_line();
+  paragraph(SECOND, 40, "a\U0001F600b", LIST(0, 1, 3), LIST(0), LIST(0));
+  secret("\u2022\u2022", 2);
+  add_node(FIND, HEARD_ROLE_searchbox, 0, WRITES);
+  add_node(CHOICE, HEARD_ROLE_combobox, 0, HEARD_CAN_OPEN);
+}
+
+static void changes_of_a_text(void) {
+  // Which "l" it was is known by the caret only.
+  const struct { const char *was, *is; long caret; field_change c; } all[] = {
+      {"helo", "hello", 3, {2, 0, 1}}, {"helo", "hello", 4, {3, 0, 1}}, {"helo", "hello", -1, {3, 0, 1}},
+      {"hello", "helo", 2, {2, 1, 0}}, {"hello", "helo", 0, {3, 1, 0}}, {"", "ab", 2, {0, 0, 2}}, {"ab", "", 0, {0, 2, 0}},
+      {"one two", "one 2", 5, {4, 3, 1}}, {"aa", "aaaa", 2, {0, 0, 2}}, {"abab", "ababab", 4, {2, 0, 2}},
+      {"\U0001F600", "\U0001F601", 1, {0, 1, 1}}, {"aa", "aaa", 9, {2, 0, 1}}, {"aaa", "aab", 1, {2, 1, 1}}};
+  for (size_t i = 0; i < sizeof all / sizeof *all; i++) {
+    field_change c = field_changed(all[i].was, all[i].is, all[i].caret);
+    if (!memcmp(&c, &all[i].c, sizeof c)) continue;
+    wrong = 1;
+    printf("change %zu: at %ld, %ld went and %ld came\n", i, c.at, c.removed, c.added);
+  }
+}
+static void fields(void) {
+  vui_window *w = vui_window_open("Fields", 30, 40, 400, 300, 1, 0);
+  vui_window_set_visible(w, 1);
+  vui_test_reader(w, 1);
+  fields_tree();
+  give(w);
+  const char *all = vui_test_hears(w);
+  HOLDS(strstr(all, "textbox \"Letter\" text \"Hi " FAMILY " you\\na\U0001F600b\" selected 12 to 19 multiline focused\n"));
+  HOLDS(strstr(all, "textbox text \"\u2022\u2022\" caret 2 secret\n"));
+  HOLDS(strstr(all, "searchbox\n") && !strstr(all, "paragraph"));
+  IS(said(w, FIND, "Text", "GetText", "ii", (given){.number = {0, -1}}), "\"\"");
+  IS(said(w, CHOICE, "Text", "GetText", "ii", (given){.number = {0, -1}}), "refused");
+
+  // Its parts. An emoji is one letter, of several characters.
+  IS(TEXT("GetText", "ii", .number = {9, 14}), "\"you\na\"");
+  IS(TEXT("GetText", "ii", .number = {14, 15}), "\"\U0001F600\"");
+  IS(TEXT("GetText", "ii", .number = {12, 99}), "\"\na\U0001F600b\"");
+  IS(TEXT("GetText", "ii", .number = {5, 2}), "\"\"");
+  IS(TEXT("GetCharacterAtOffset", "i", .number = {14}), "128512");
+  IS(TEXT("GetCharacterAtOffset", "i", .number = {16}), "0");
+  IS(TEXT("GetStringAtOffset", "iu", .number = {5, 0}), "\"" FAMILY "\" 3 8");
+  IS(TEXT("GetStringAtOffset", "iu", .number = {14, 0}), "\"\U0001F600\" 14 15");
+  IS(TEXT("GetStringAtOffset", "iu", .number = {16, 0}), "\"\" 16 16");
+  IS(TEXT("GetStringAtOffset", "iu", .number = {4, 1}), "\"" FAMILY " \" 3 9");
+  IS(TEXT("GetStringAtOffset", "iu", .number = {4, 3}), "\"Hi " FAMILY " \" 0 9");
+  IS(TEXT("GetStringAtOffset", "iu", .number = {10, 3}), "\"you\n\" 9 13");
+  IS(TEXT("GetStringAtOffset", "iu", .number = {10, 4}), "\"Hi " FAMILY " you\n\" 0 13");
+  IS(TEXT("GetStringAtOffset", "iu", .number = {16, 3}), "\"a\U0001F600b\" 13 16");
+  IS(TEXT("GetStringAtOffset", "iu", .number = {4, 5}), "refused");
+  IS(TEXT("GetTextAtOffset", "iu", .number = {10, 5}), "\"you\n\" 9 13");
+  IS(TEXT("GetTextBeforeOffset", "iu", .number = {10, 5}), "\"Hi " FAMILY " \" 0 9");
+  IS(TEXT("GetTextBeforeOffset", "iu", .number = {1, 1}), "\"\" 0 0");
+  IS(TEXT("GetTextAfterOffset", "iu", .number = {10, 6}), "\"a\U0001F600b\" 13 16");
+  IS(TEXT("GetTextAfterOffset", "iu", .number = {14, 6}), "\"\" 16 16");
+  IS(TEXT("GetAttributes", "i", .number = {4}), "a 0 16");
+  IS(TEXT("GetAttributeRun", "i", .number = {4}), "a 0 16");
+  IS(TEXT("GetBoundedRanges", ""), "refused");
+
+  // Where they are: the field is at 20, 40 in the window; another line, and two lines at once.
+  IS(TEXT("GetCharacterExtents", "iu", .number = {1, 1}), "30 40 10 20");
+  IS(TEXT("GetCharacterExtents", "iu", .number = {10, 1}), "30 60 10 20");
+  IS(TEXT("GetCharacterExtents", "iu", .number = {10, 2}), "20 40 10 20");
+  IS(TEXT("GetRangeExtents", "iiu", .number = {8, 11, 1}), "20 40 50 40");
+  IS(TEXT("GetOffsetAtPoint", "iiu", .number = {45, 85, 1}), "15");
+  IS(TEXT("GetOffsetAtPoint", "iiu", .number = {5, 85, 1}), "-1");
+
+  // The selection, and asking for another: in UTF-16, as the program counts.
+  IS(TEXT("GetNSelections", ""), "1");
+  IS(TEXT("GetSelection", "i", .number = {0}), "9 15");
+  IS(TEXT("GetSelection", "i", .number = {1}), "0 0");
+  queue();
+  IS(TEXT("SetCaretOffset", "i", .number = {15}), "1");
+  IS(TEXT("SetCaretOffset", "i", .number = {-1}), "1");
+  IS(TEXT("SetSelection", "iii", .number = {0, 8, 14}), "1");
+  IS(TEXT("SetSelection", "iii", .number = {1, 8, 14}), "0");
+  IS(TEXT("AddSelection", "ii", .number = {0, 1}), "0"); // there is one
+  IS(TEXT("RemoveSelection", "i", .number = {0}), "1");
+  IS(queue(), "32 0 of 20 19 to 19; 32 0 of 20 20 to 20; 32 0 of 20 11 to 17; 32 0 of 20 19 to 19");
+  IS(TEXT("SetCaretOffset", ""), "refused");
+  IS(TEXT("ScrollSubstringTo", "iiu", .number = {0, 1, 0}), "0"); // it can't be shown
+  HOLDS(vui_test_ask(w, LETTER, VUI_ASK_SELECT, 0, 19, 12, NULL) && vui_test_ask(w, LETTER, VUI_ASK_SELECT, 0, 3, 3, NULL));
+  HOLDS(vui_test_ask(w, LETTER, VUI_ASK_SET_TEXT, 0, 0, 0, "New"));
+  IS(queue(), "32 0 of 20 19 to 12; 32 0 of 20 3 to 3; 16 0 of 20 0 \"New\"");
+
+  // Its notices: the text first, then the caret and the selection. Nobody hears of a paragraph.
+  notices();
+  begin(WINDOW, LETTER);
+  letter(0, WRITES, SECOND, 4, SECOND, 4);
+  paragraph(SECOND, 40, "a\U0001F600cb", LIST(0, 1, 3, 4), LIST(0), LIST(0));
+  give(w);
+  IS(notices(), "TextChanged insert 15 of 20 \"c\"; TextCaretMoved 16 of 20; TextSelectionChanged 0 of 20");
+  begin(WINDOW, LETTER);
+  paragraph(SECOND, 40, "a\U0001F600", LIST(0, 1), LIST(0), LIST(0));
+  give(w); // without the field itself, whose caret is beyond the end now
+  IS(notices(), "TextChanged delete 15 of 20 \"cb\"; TextCaretMoved 15 of 20");
+  begin(WINDOW, LETTER);
+  letter(0, WRITES, FIRST, 0, FIRST, 2);
+  give(w);
+  IS(notices(), "TextCaretMoved 2 of 20; TextSelectionChanged 0 of 20");
+  begin(WINDOW, LETTER);
+  letter(0, WRITES, FIRST, 0, FIRST, 2);
+  first_line();
+  give(w);
+  IS(notices(), "");
+  // A paragraph more is a \n more, and no node for a reader.
+  begin(WINDOW, LETTER);
+  add_node(LETTER, HEARD_ROLE_textbox, MULTI, WRITES);
+  add_text(HEARD_LABEL, "Letter");
+  IDS(HEARD_CHILDREN, FIRST, SECOND, PEAR);
+  select_in(FIRST, 0, FIRST, 2);
+  plain(PEAR, "end");
+  give(w);
+  IS(notices(), "TextChanged insert 15 of 20 \"\nend\"");
+  begin(WINDOW, LETTER);
+  letter(0, WRITES, FIRST, 0, FIRST, 2);
+  gone(PEAR);
+  give(w);
+  IS(notices(), "TextChanged delete 15 of 20 \"\nend\"");
+
+  // A password: how many letters, never which. Nothing can be put into what we don't know, only another be set.
+  begin(WINDOW, LETTER);
+  secret("\u2022\u2022\u2022", 3);
+  give(w);
+  IS(notices(), "TextChanged insert 2 of 23 \"\u2022\"; TextCaretMoved 3 of 23");
+  IS(said(w, SECRET, "Text", "GetText", "ii", (given){.number = {0, -1}}), "\"\u2022\u2022\u2022\"");
+  queue();
+  IS(said(w, SECRET, "EditableText", "InsertText", "isi", (given){.text = {"a"}, .number = {0, 1}}), "0");
+  IS(said(w, SECRET, "EditableText", "DeleteText", "ii", (given){.number = {0, 1}}), "0");
+  IS(queue(), "");
+  IS(said(w, SECRET, "EditableText", "SetTextContents", "s", (given){.text = {"new"}}), "1");
+  IS(queue(), "16 0 of 23 0 \"new\"");
+
+  // What is put in goes to the program as the whole text; the next goes into that, also before the program's answer.
+  begin(WINDOW, LETTER);
+  add_node(LETTER, HEARD_ROLE_textbox, 0, WRITES);
+  IDS(HEARD_CHILDREN, SECOND);
+  plain(SECOND, "bd");
+  gone(FIRST);
+  give(w);
+  IS(EDIT("InsertText", "isi", .text = {"\U0001F600xyz"}, .number = {1, 1}), "1");
+  IS(EDIT("InsertText", "isi", .text = {"a"}, .number = {0, 1}), "1");
+  IS(EDIT("DeleteText", "ii", .number = {1, 3}), "1");
+  IS(EDIT("DeleteText", "ii", .number = {1, -1}), "1");
+  IS(queue(), "16 0 of 20 0 \"b\U0001F600d\"; 16 0 of 20 0 \"ab\U0001F600d\"; 16 0 of 20 0 \"ad\"; 16 0 of 20 0 \"a\"");
+  begin(WINDOW, LETTER);
+  plain(SECOND, "other");
+  give(w); // it made something else of it
+  IS(EDIT("InsertText", "isi", .text = {"!"}, .number = {99, 1}), "1");
+  IS(queue(), "16 0 of 20 0 \"other!\"");
+  IS(EDIT("DeleteText", "ii", .number = {3, 1}), "1");
+  IS(queue(), "16 0 of 20 0 \"other!\""); // nothing went
+  IS(EDIT("InsertText", "s", .text = {"!"}), "refused");
+  IS(EDIT("PasteText", "i", .number = {0}), "refused");
+  IS(queue(), "");
+
+  // One that can't be written in, and one that is disabled.
+  begin(WINDOW, LETTER);
+  add_node(LETTER, HEARD_ROLE_textbox, 1u << HEARD_READ_ONLY, HEARD_CAN_SELECT);
+  IDS(HEARD_CHILDREN, SECOND);
+  give(w);
+  HOLDS(!vui_test_ask(w, LETTER, VUI_ASK_SET_TEXT, 0, 0, 0, "x") && vui_test_ask(w, LETTER, VUI_ASK_SELECT, 0, 1, 2, NULL));
+  IS(EDIT("SetTextContents", "s", .text = {"x"}), "refused"); // it isn't there to be asked
+  begin(WINDOW, LETTER);
+  add_node(LETTER, HEARD_ROLE_textbox, 1u << HEARD_DISABLED, WRITES);
+  IDS(HEARD_CHILDREN, SECOND);
+  give(w);
+  HOLDS(!vui_test_ask(w, LETTER, VUI_ASK_SET_TEXT, 0, 0, 0, "x") &&
+        !vui_test_ask(w, LETTER, VUI_ASK_SELECT, 0, 1, 2, NULL));
+  IS(TEXT("GetText", "ii", .number = {0, -1}), "\"other\"");
+  IS(queue(), "32 0 of 20 1 to 2");
+  vui_window_close(w);
+  notices();
 }
 
 int main(void) {
@@ -254,9 +524,9 @@ int main(void) {
   HOLDS(vui_test_ask(w, SLIDER, VUI_ASK_STEP, 1, 0, 0, NULL) && vui_test_ask(w, SLIDER, VUI_ASK_STEP, -1, 0, 0, NULL));
   HOLDS(vui_test_ask(w, SLIDER, VUI_ASK_SET_NUMBER, 0, 0.5, 0, NULL));
   IS(queue(), "4 1 of 4 0; 4 -1 of 4 0; 8 0 of 4 0.5");
-  HOLDS(vui_test_ask(w, LIST, VUI_ASK_SCROLL, VUI_EDIT_PAGE_DOWN, 0, 0, NULL));
+  HOLDS(vui_test_ask(w, FRUIT, VUI_ASK_SCROLL, VUI_EDIT_PAGE_DOWN, 0, 0, NULL));
   HOLDS(vui_test_ask(w, PEAR, VUI_ASK_SHOW, 0, 0, 0, NULL));
-  HOLDS(!vui_test_ask(w, LIST, VUI_ASK_SCROLL, VUI_EDIT_RIGHT, 0, 0, NULL)); // there is nothing more that way
+  HOLDS(!vui_test_ask(w, FRUIT, VUI_ASK_SCROLL, VUI_EDIT_RIGHT, 0, 0, NULL)); // there is nothing more that way
   IS(queue(), "2048 12 of 30064771081 0; 256 0 of 5 0");
   HOLDS(!vui_test_ask(w, PLUM, VUI_ASK_PRESS, 0, 0, 0, NULL) && !vui_test_ask(w, PLUM, VUI_ASK_SHOW, 0, 0, 0, NULL));
   HOLDS(!vui_test_ask(w, PEAR, VUI_ASK_FOCUS, 0, 0, 0, NULL));
@@ -341,7 +611,7 @@ int main(void) {
   IS(notices(), "");
   head()->version--;
   static const int64_t all[] = {WINDOW, BUTTON, SLIDER, 0, PEAR};
-  for (int i = 0; i < 5; i++) gone(all[i] ? all[i] : LIST);
+  for (int i = 0; i < 5; i++) gone(all[i] ? all[i] : FRUIT);
   give(w);
   const char *told = notices();
   HOLDS(strstr(told, "ChildrenChanged remove 0 of root node 1") && strstr(told, "ChildrenChanged add 0 of root node 7"));
@@ -386,5 +656,8 @@ int main(void) {
   HOLDS(m);
   if (m) bus_dbus_message_unref(m);
   vui_window_close(w);
+
+  changes_of_a_text();
+  fields();
   return wrong;
 }
