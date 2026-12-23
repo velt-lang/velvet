@@ -18,7 +18,9 @@ class Open {
   readonly place: Place;
   readonly layer: Layer;
   /** What had the focus before. */
-  readonly before: Place | null;
+  before: Place | null = null;
+  /** The focus went into it, as it was there to be seen; it may be in a part of the page that is hidden. */
+  entered: bool = false;
   /** It may be painted and hit. */
   shown: bool = false;
   /** It was told that what it is beside is gone. */
@@ -33,10 +35,9 @@ class Open {
   /** It may only have so much on the side where it is. */
   room: f64 = Infinity;
 
-  constructor(place: Place, layer: Layer, before: Place | null) {
+  constructor(place: Place, layer: Layer) {
     this.place = place;
     this.layer = layer;
-    this.before = before;
   }
 }
 
@@ -103,12 +104,23 @@ export class Layers {
       }
     }
     for (const n of news) {
-      const now = this.#focus.id;
-      const o = new Open(elements.named(n.id), n.layer, now === NONE ? null : elements.named(now));
+      const o = new Open(elements.named(n.id), n.layer);
       // On top, but below those in it, whichever was there first.
       const above = this.#open.findIndex((p) => around(p.place.id).includes(o.place));
       this.#open.splice(above < 0 ? this.#open.length : above, 0, o);
-      told = this.#enter(o) || told;
+    }
+    for (const o of this.#open.slice()) {
+      if (o.left || !elements.alive(o.place) || o.entered === !hiddenIn(o.place.id)) {
+        continue;
+      }
+      o.entered = !o.entered;
+      if (o.entered) {
+        const now = this.#focus.id;
+        o.before = now === NONE ? o.before : elements.named(now);
+        told = this.#enter(o) || told;
+      } else if (this.#focus.idle) {
+        told = this.#giveBack(o.before) || told;
+      }
     }
     return this.#keep() || told;
   }
@@ -162,7 +174,10 @@ export class Layers {
     return this.#open.some((o) => {
       const anchor = o.layer.anchor?.current?.place ?? null;
       const on = anchor === null || !elements.alive(anchor) ? [] : around(anchor.id);
-      return moved.some((p) => on.includes(p) || (o.layer.modal && p === o.place));
+      const outer = around(o.place.id).slice(1);
+      return moved.some(
+        (p) => on.includes(p) || (o.layer.modal && p === o.place) || outer.includes(p),
+      );
     });
   }
 
@@ -225,10 +240,29 @@ export class Layers {
     return false;
   }
 
+  /** The window lost the keyboard: menus close. */
+  away(): void {
+    for (const o of this.#open.toReversed()) {
+      if (o.layer.fleeting && !o.left && elements.alive(o.place)) {
+        const _ = ask(o, "outside", new UiEvent());
+      }
+    }
+  }
+
+  /** Is `id` in a layer that nobody sees now? */
+  hides(id: i32): bool {
+    return id !== NONE &&
+      around(id).some(
+        (p) => elements.tree.lifted[p.id] && (elements.layers.get(p.id)?.unseen ?? false),
+      );
+  }
+
   /** Escape: closes the topmost that Escape closes. False when it is for something else. */
   escape(e: UiEvent): bool {
     for (const o of this.#open.toReversed()) {
-      if (there(o) && (ask(o, "escape", e) || o.layer.modal)) {
+      // (Also one that isn't shown yet, or is scrolled away with its anchor.)
+      const open = !o.left && elements.alive(o.place) && !hiddenIn(o.place.id);
+      if (open && (ask(o, "escape", e) || o.layer.modal)) {
         return true;
       }
     }
@@ -245,9 +279,14 @@ function ask(o: Open, why: Leaving, e: UiEvent): bool {
 /** Lays `o` out when that has to be, and puts it to its place. True: something was laid out. */
 function layOne(o: Open, wide: f64, high: f64, scale: f64, measure: Measure): bool {
   const [t, id, layer] = [elements.tree, o.place.id, o.layer];
+  if (o.left) {
+    // Only its picture is still there, and stays where it was: its anchor may be gone, or the layer open elsewhere.
+    return false;
+  }
   const beside = layer.anchor === null ? layer.at : boxOf(layer.anchor.current?.place ?? null);
   if (beside === null && layer.anchor !== null) {
     o.shown = false;
+    layer.unseen = true;
     return false;
   }
   o.shown =
@@ -256,6 +295,7 @@ function layOne(o: Open, wide: f64, high: f64, scale: f64, measure: Measure): bo
       layer.anchor === null ||
       (beside !== null && inView(layer.anchor.current?.place ?? null, wide, high))
     );
+  layer.unseen = !o.shown;
   const padding = beside === null ? 0.0 : layer.beside.padding;
   const [w, h] = [Math.max(0.0, wide - 2.0 * padding), Math.max(0.0, high - 2.0 * padding)];
   let laid = false;
@@ -327,6 +367,8 @@ function inView(p: Place | null, wide: f64, high: f64): bool {
   }
   const t = elements.tree;
   let r: Clip = { left: 0.0, top: 0.0, right: t.width[p.id], bottom: t.height[p.id] };
+  // (One without a width is seen where it is, a mark in a text say.)
+  const [thin, flat] = [r.right <= 0.0, r.bottom <= 0.0];
   for (let n = p.id;; n = t.parent[n]) {
     const s = n === p.id ? null : elements.scroller(n);
     if (s !== null) {
@@ -339,7 +381,8 @@ function inView(p: Place | null, wide: f64, high: f64): bool {
         right: Math.min(r.right, t.width[n]),
         bottom: Math.min(r.bottom, t.height[n]),
       };
-      if (r.left >= r.right || r.top >= r.bottom) {
+      const cut = thin ? r.left > r.right : r.left >= r.right;
+      if (cut || (flat ? r.top > r.bottom : r.top >= r.bottom)) {
         return false;
       }
     }
@@ -349,7 +392,8 @@ function inView(p: Place | null, wide: f64, high: f64): bool {
     }
     r = moved(r, t.x[n], t.y[n]);
     if (t.parent[n] === NONE || t.lifted[n]) {
-      return r.left < wide && r.right > 0.0 && r.top < high && r.bottom > 0.0;
+      const across = r.left < wide && (thin ? r.right >= 0.0 : r.right > 0.0);
+      return across && r.top < high && (flat ? r.bottom >= 0.0 : r.bottom > 0.0);
     }
   }
 }

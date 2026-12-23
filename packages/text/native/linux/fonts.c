@@ -83,13 +83,18 @@ static int32_t face_of(FcPattern *found, int32_t weight, int32_t italic, const c
   FcChar8 *file;
   int index = 0, slant = FC_SLANT_ROMAN;
   double is = FC_WEIGHT_REGULAR;
-  FcBool outlines = FcFalse, colored = FcFalse;
+  FcBool outlines = FcFalse, colored = FcFalse, thin = FcFalse;
+  FcMatrix *turned = NULL;
   if (!vt_freetype() || FcPatternGetString(found, FC_FILE, 0, &file) != FcResultMatch) return -1;
   FcPatternGetInteger(found, FC_INDEX, 0, &index);
   FcPatternGetInteger(found, FC_SLANT, 0, &slant);
   FcPatternGetDouble(found, FC_WEIGHT, 0, &is);
   FcPatternGetBool(found, FC_SCALABLE, 0, &outlines);
   FcPatternGetBool(found, FC_COLOR, 0, &colored);
+  // fontconfig's usual rules say what is still to be done to it, and call it bold and slanted already.
+  FcPatternGetBool(found, FC_EMBOLDEN, 0, &thin);
+  FcPatternGetMatrix(found, FC_MATRIX, 0, &turned);
+  bool upright = slant == FC_SLANT_ROMAN || (turned && turned->xy != 0);
   if (!outlines && !colored) return -1; // pictures of a few sizes, in black
 
   FT_Face f;
@@ -97,8 +102,8 @@ static int32_t face_of(FcPattern *found, int32_t weight, int32_t italic, const c
   FT_Fixed at[AXES];
   bool weighs, slants;
   int32_t axes = set_axes(f, found, weight, italic, at, &weighs, &slants);
-  bool bold = !colored && !weighs && weight >= 600 && FcWeightToOpenTypeDouble(is) < 550;
-  bool slanted = !colored && !slants && italic && slant == FC_SLANT_ROMAN;
+  bool bold = !colored && !weighs && weight >= 600 && (thin || FcWeightToOpenTypeDouble(is) < 550);
+  bool slanted = !colored && !slants && italic && upright;
 
   char key[1024];
   int n = snprintf(key, sizeof key, "%s:%d:%d%d", (const char *)file, index & 0xFFFF, bold, slanted);
