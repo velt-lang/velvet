@@ -684,7 +684,11 @@ static void none_CommandBufferRelease(WGPUCommandBuffer c) {
   free(c);
 }
 static void none_QueueSubmit(WGPUQueue q, size_t count, const WGPUCommandBuffer *all) {
-  if (!alive(q->h.device) || !count) return;
+  if (!alive(q->h.device)) return;
+  if (!count) { // of what was only written
+    say(NULL, "send");
+    return;
+  }
   for (size_t i = 0; i < count; i++) if (all[i]->calls.length) record(all[i]->calls.at, all[i]->calls.length);
   say(NULL, "submit");
 }
@@ -753,7 +757,10 @@ static WGPURenderPassEncoder none_CommandEncoderBeginRenderPass(WGPUCommandEncod
     if (d->depthStencilAttachment->view) p->depth = d->depthStencilAttachment->view->texture->format;
   }
   if (!p->colors && !d->depthStencilAttachment) spoil(e, "a pass that draws into nothing");
-  say(e, "pass %ux%u%s", p->width, p->height, name_of(d->label).text);
+  const WGPURenderPassDepthStencilAttachment *z = d->depthStencilAttachment;
+  int stencil = z && z->view && FORMAT(z->view->texture->format).stencil;
+  int dropped = z && z->depthStoreOp == WGPUStoreOp_Discard && (!stencil || z->stencilStoreOp == WGPUStoreOp_Discard);
+  say(e, "pass %ux%u%s%s", p->width, p->height, name_of(d->label).text, dropped ? ", depth dropped" : "");
   return p;
 }
 static void none_RenderPassEncoderSetPipeline(WGPURenderPassEncoder p, WGPURenderPipeline pipeline) {

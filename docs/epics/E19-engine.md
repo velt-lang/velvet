@@ -1,0 +1,160 @@
+# E19: the engine, and what plugs into it
+
+**Goal:** Velvet is a full game engine whose features are parts: a game adds the ones it wants, pays for no other, and
+anybody can write one outside this repository with the same means as we do. Ragdolls are the first part built this
+way, because they need everything at once: skeleton, animation, physics and the change between them.
+
+**Status:** a proposal. Names may change until task 1 is merged; then they go into `docs/contracts/README.md`.
+
+## What is there, and what is missing
+
+| There | Missing |
+|---|---|
+| `velvet-scene3d`: objects, skins, clips, an `Animator` that fades between clips | The `Animator` writes straight into the world. Nothing can come between the clip and the picture. |
+| `velvet-physics`: bodies, `ball` joints with a cone, `hinge` joints with limits and a motor, a `Character` that walks | No limit on twist around a `ball` joint's own axis, and no motor that turns one towards a pose |
+| `velvet-game`: `Loop`, `Input`, cameras | Each game calls its systems by hand and in an order of its own |
+
+## Rules for the API
+
+1. **Simple things take one line, and every step below that is public.** Who wants a person that falls writes
+   `figure.fall()`. Who wants other bones, limits or muscles uses the same classes that `Figure` uses.
+2. **A part gets what it needs in its constructor.** No names in strings, no global registry, no looking up at run time:
+   a missing part is an error of the compiler.
+3. **Parts don't know the game.** It holds them; a way back would be a circle, and circles leak in Velt.
+4. **What happened is a list that is read after the step,** as `World.events` in the physics. No callbacks that keep
+   objects alive or change the world in the middle of a step.
+5. **The same input gives the same game.** Whatever the physics feels moves in steps, never in pictures.
+6. **Nothing is allocated in a step or a picture** once a scene has settled. Each part has a test that counts.
+
+## 1. `Game` and `Part` (`velvet-game`)
+
+```ts
+/** Does nothing: a part overrides the stages it needs. */
+export class Part {
+  /** Before the physics: decide, push, set motors. */
+  before(dt: f64): void {}
+  /** After it: read where things are now, and what touched. */
+  after(dt: f64): void {}
+  /** For a picture, `t` of the way from the last step but one to the last. */
+  draw(t: f64, seconds: f64): void {}
+}
+
+class Wind extends Part {
+  override before(dt: f64): void { … }
+}
+
+const game = new Game({ scene, bodies });
+const wind = game.use(new Wind(bodies, { speed: 6.0 }));
+const crowd = game.use(new Figures(scene, bodies));
+await game.run(win, input);
+```
+
+`Part` is a class and no interface because Velt's interfaces have no methods that may be left out (tried, 2026-12-23).
+`use` gives the part back with its own type, so `crowd.add(…)` is checked. Inside a stage parts run in the order in which
+they were added. `remove` takes one out. `Loop` stays as it is, for who wants to do all of it alone.
+
+## 2. Poses with layers (`velvet-scene3d`)
+
+A `Pose` holds a place for each node of a model. The `Animator` fills it from the clips, then each layer may change it, and
+only then it goes into the world:
+
+```ts
+/** Does nothing: a layer overrides what it needs. */
+export class PoseLayer {
+  /** In a step, before the physics: what the clips and the layers before this one want. */
+  advance(pose: Pose, dt: f64): void {}
+  /** For a picture, `t` of the way between the last two steps. */
+  show(pose: Pose, t: f64): void {}
+}
+
+animator.layers.push(new LookAt(head, () => player.position));
+```
+
+- The order of layers has a meaning: what comes before a ragdoll is what its muscles want, what comes after it changes the
+  picture only.
+- `Pose` gives and takes places both against the parent and in the model's space.
+- Without layers an `Animator` costs what it does today. That is measured, not assumed.
+- The `Animator` has the same two: `advance(dt)` in a step, `show(t)` in a picture. `update(seconds)` does both, as now.
+  Without this split muscles would pull towards a pose that depends on the display's rate, against rule 5.
+
+The same layers later carry feet that find the ground, hands that hold something, and looking at somebody.
+
+## 3. Joints for bodies (`velvet-physics`)
+
+- **Rest:** `rest` in `JointOptions` is `b`'s turn seen from `a` that counts as 0; default: how they stand now. A doll begins
+  in the middle of a run, and its bent knee must not become the straight one.
+- **Twist:** `ball` gets `twistMin` and `twistMax`: how far it turns around its own axis.
+- **Drive:** `ball` and `hinge` are pulled towards a turn like by a damped spring, with at most so much torque: a muscle.
+  - `setDrive(joint, { frequency, damping, most })` says how strongly, and is called seldom. `frequency: 0` with a `most`
+    above 0 is a brake: a limp doll has a weak one, or it dangles for long and never sleeps.
+  - `setTarget(joint, turn, spin)` says where to, in each step: `b`'s turn seen from `a`, and how fast that turns itself, so
+    that limbs don't lag behind the clip. `setTargetAngle(joint, angle)` for a hinge. Bodies wake only if it changed.
+  - `frequency` counts for the joint's two bodies, not for what hangs on them: choose it for the weight of the whole limb.
+  - A hinge has a drive or a motor, whichever was set last.
+- **Group:** bodies with the same `group`, other than 0, never push each other: the two thighs of a doll, or a `Character`
+  and its own doll.
+
+All of it is useful without people: doors that close, cranes, suspension, robots.
+
+## 4. Ragdolls (`packages/ragdoll`, new)
+
+```ts
+const plan = RagdollPlan.humanoid(model);           // once for each model, shared by all who wear it
+const doll = new Ragdoll(bodies, instance, plan);
+
+doll.limp();                                        // falls
+doll.drive(1.0);                                    // muscles hold the animation's pose
+doll.follow(plan.hips);                             // this part goes where the clip says, whatever pushes it
+doll.free(plan.leftArm);                            // and this one has its muscles only
+doll.setStrength(plan.leftArm, 0.2);                // weak ones: it hangs
+doll.hit(hit.body, hit.point, impulse);             // pushes the part that was hit
+```
+
+- A **plan** says which bones get a body, its shape and weight, and how far each joint goes. `humanoid` finds the bones by
+  their names and the shapes by the skin; each entry can be changed, and a plan can be written by hand for a dog or a
+  crane. If it can't find a bone it says which, and which names it saw.
+  Limbs are handles of the plan: `plan.leftArm`, or `plan.limb("tail")` once for one written by hand, which throws if
+  there is none.
+- A `Ragdoll` is a pose layer: in a step it reads the pose that the clips want, for a picture it writes the one that the
+  bodies have. Bones without a body (fingers, face) keep moving by the clip.
+- It writes turns only, and a place for the root alone: joints give a little under load, and that would stretch the skin.
+- Muscles work between parts, so nothing holds up the hips. A figure that stands or walks has parts that `follow` the clip,
+  and a shot hits the arm and not a capsule around the whole person.
+- When it begins, each body gets the speed that its bone had. Somebody who runs falls forwards.
+- A plan is in the model's units; a doll makes its shapes for the scale of its instance, which must be the same in all
+  directions. Its weight is an option.
+- The parts of one doll don't push each other. Dolls at rest sleep.
+
+## 5. People (`packages/figure`, new)
+
+A `Figure` is a model with an `Animator`, a `Character` and a `Ragdoll`, and changes between them:
+
+| State | Who moves the body | Goes on when |
+|---|---|---|
+| walking | `Character`, clips | a hit |
+| staggering | clips, with weak muscles where the hit was | the muscles are back, or the hit was too strong |
+| falling | physics alone | it has been still for a moment |
+| getting up | a clip for lying on the back or the front, faded in from how it lies | the clip ends |
+
+`figure.walk(way)`, `figure.hit(…)`, `figure.fall()`, `figure.rise()`, `figure.state`. The thresholds are options.
+An **active** ragdoll, which steps to keep its balance and puts its hands out, is a later layer on the same drive. It is the
+hardest part, and nothing before it waits for it.
+
+## Tasks
+
+| Task | What | Test |
+|---|---|---|
+| 1 Contract | The interfaces above as code with fakes; a part written outside this repository against the public names only | It builds there |
+| 2 (a) `Game`, `Part` | Stages, order, `use`, `remove` | Order, removal in the middle of a step, nothing allocated |
+| 3 (b) `Pose` and layers | `Animator` through a `Pose`; `advance`, `show`; `LookAt` as the first layer | Same goldens as before; cost without layers within 2 % |
+| 4 (c) Joints | Rest, twist limits, drives, groups | A joint stays in its limits under load; a drive reaches its target; same steps, same result |
+| 5 Ragdoll (needs 3, 4) | Plan, limp, drive, hit | Falls from 200 random poses: no joint more than 3 degrees past its limits (the worst is printed), no part through the floor, all asleep within 10 s |
+| 6 Figure (needs 2, 5) | The states above | Pushed at every phase of a step: stands again, feet on the ground, no jump of a bone between two pictures |
+| 7 City | People stumble when bumped into, fall when a car catches them, and get up | The owner plays it |
+| 8 Active | Balance, steps, hands | Stays up under pushes that task 6 falls from |
+
+Tasks 2, 3 and 4 touch different packages and can go side by side.
+
+**Budget, to be measured in task 5 (release, quiet Mac):** 20 falling dolls in under 2 ms a step, a sleeping one free.
+
+Particles (E8, task 8), cloth and hair (E18) become parts as well: they use `Part`, and cloth and hair read the same `Pose`.
