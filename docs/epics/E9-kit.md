@@ -73,14 +73,171 @@ written on it, pressed 16 %, so its text never gets harder to read; disabled is 
 
 Today's dark theme has white on `accent` with a contrast of 3.7 and on `danger` with 3.9: both get darker fills.
 
-## Steps
+## Components, in order
 
-| Step | What | Test |
-|---|---|---|
-| 1a | Theme, `ThemeProvider`, `looks`; `Button`, `Checkbox`, `Switch`; the gallery with their pages | The rules above, each by a test |
-| 1b | `RadioGroup`, `Slider`, `Progress`, `Spinner`, `Tabs`, `Divider`, `Badge`, `Card` | Arrows, Home, End, PageUp; dragging; one Tab stop a group |
-| 1c | The looks of `Menu`, `Dialog`, `Popover`, `Tooltip`; in core typing to find an item, and a safe way to a menu in a menu | Core's own tests of layers stay as they are |
-| 2 | `Select`, `Combobox`, `TextField`, `TextArea`, `Table` and `Tree` on `List`, `Toast`, split panes, date and number fields | Needs text input |
+Each as an app writes it. "From core" is what isn't there yet. What stands in `looks` after a part is its name there.
+
+Where it stands: of 1a the tests and pictures have run, the breaks of its tests not yet, nor its last changes (a check mark
+that draws itself). 1b and 1c are written and pass `velt check`; no test of theirs has run, nor has the gallery been
+built with them. Nothing of step 2 is begun.
+
+### 1a: `Button`, `Checkbox`, `Switch`
+
+```tsx
+<Button color="error" variant="soft" onPress={remove}>Delete</Button>
+<Checkbox model={() => state.agreed} indeterminate={some}>Accept the terms</Checkbox>
+<Switch model={() => state.wifi} onCheckedChange={(on) => connect(on)}>Wi-Fi</Switch>
+```
+
+From core: nothing. Looks: `button`; `checkbox`, `checkboxControl`; `switch`, `switchControl`, `switchThumb`.
+
+### 1b: `RadioGroup`, `Tabs`, `Slider`, `Progress`, `Spinner`, `Card`, `Badge`, `Divider`
+
+```tsx
+<RadioGroup.Root model={() => state.plan} label="Plan">
+  <RadioGroup.Item value="free">Free</RadioGroup.Item>
+  <RadioGroup.Item value="pro">Pro</RadioGroup.Item>
+</RadioGroup.Root>
+
+<Tabs.Root model={() => state.page}>
+  <Tabs.List label="Settings">
+    <Tabs.Tab value="general">General</Tabs.Tab>
+    <Tabs.Tab value="sound">Sound</Tabs.Tab>
+  </Tabs.List>
+  <Tabs.Panel value="general">…</Tabs.Panel>
+  <Tabs.Panel value="sound">…</Tabs.Panel>
+</Tabs.Root>
+
+<Slider label="Volume" max={11.0} step={0.5} model={() => state.volume} onValueCommit={(v) => save(v)} />
+<Progress label="Files" value={done.value} max={all.value} />
+<Spinner label="Loads" />
+
+<Card.Root>
+  <Card.Title>Backup</Card.Title>
+  <Card.Description>Every night at three.</Card.Description>
+  <Card.Footer><Button size="sm">Change</Button></Card.Footer>
+</Card.Root>
+<Badge color="success" variant="soft">New</Badge>
+<Divider>or</Divider>
+```
+
+From core: nothing; `Choice` (one of several) and `Slide` (a number by pointer and keys) came with this step. Looks: `radio`,
+`radioControl`; `tab`, `tabIndicator`; `slider`, `sliderTrack`, `sliderThumb`; `progress`, `progressRange`; `card`; `badge`.
+
+### 1c: the looks of `Menu`, `Dialog`, `Popover`, `Tooltip`
+
+```tsx
+<Menu.Root onSelect={(what) => act(what)}>
+  <Menu.Trigger>Actions</Menu.Trigger>
+  <Menu.Popup>
+    <Menu.Item value="copy">Copy<Menu.Shortcut>⌘C</Menu.Shortcut></Menu.Item>
+    <Menu.Separator />
+    <Menu.Item value="delete" color="error">Delete</Menu.Item>
+  </Menu.Popup>
+</Menu.Root>
+
+<Dialog.Root model={() => state.asks} onClose={(why, value) => { if (value === "yes") remove(); }}>
+  <Dialog.Popup label="Delete the file?">
+    <Dialog.Title>Delete the file?</Dialog.Title>
+    <Dialog.Footer>
+      <Dialog.Close>Keep it</Dialog.Close>
+      <Dialog.Close value="yes" color="error" variant="solid">Delete</Dialog.Close>
+    </Dialog.Footer>
+  </Dialog.Popup>
+</Dialog.Root>
+
+<Popover.Root placement="bottom-start">
+  <Popover.Trigger>Filters</Popover.Trigger>
+  <Popover.Popup>…</Popover.Popup>
+</Popover.Root>
+
+<Tooltip.Root>
+  <Tooltip.Trigger><Button iconOnly label="Save"><SaveIcon /></Button></Tooltip.Trigger>
+  <Tooltip.Popup>Save the file</Tooltip.Popup>
+</Tooltip.Root>
+```
+
+From core: typing finds an item, and a safe way across the corner to a menu in a menu. Looks: `menu`, `menuItem`,
+`dialog`, `popover`, `tooltip`; what opens or closes is a `button`.
+
+### 2a: `Input`, `Textarea`, `NumberInput`, `Field`
+
+```tsx
+<Field.Root invalid={state.problem !== null}>
+  <Field.Label>Email</Field.Label>
+  <Input model={() => state.email} placeholder="you@example.com" slots={{ start: () => <MailIcon /> }} />
+  <Field.Description>We write once a month.</Field.Description>
+  {state.problem !== null && <Field.Error>{state.problem}</Field.Error>}
+</Field.Root>
+<Textarea label="About you" model={() => state.about} minRows={2} maxRows={8} />
+<NumberInput label="Quantity" min={0.0} max={99.0} model={() => state.quantity} />
+```
+
+`zero` has `Input.Root`, `.Control`, `.Adornment` for what are the two slots `start` and `end` here. A number is written to the
+model when the focus leaves or by Enter, not while `-` or `1e` stands there.
+From core: a hidden text for passwords and a greatest length in `<input>`; in `Says`: invalid, required, and which element
+describes or names another. Looks: `input` (its box, for all three), `inputText`, `fieldLabel`, `fieldDescription`,
+`fieldError`.
+
+### 2b: `Select`, `Combobox`
+
+```tsx
+<Select items={countries} itemKey={(c) => c.code} itemLabel={(c) => c.name}
+  model={() => state.country} placeholder="Pick a country" />
+<Combobox items={countries} itemKey={(c) => c.code} itemLabel={(c) => c.name}
+  model={() => state.country} emptyText="No match" slots={{ item: (c) => <Flag of={c} /> }} />
+```
+
+The model holds the item, as in `zero`; `itemValue` says otherwise. The popup is a `List`, so 10,000 items are no matter.
+Parts by hand (`Select.Trigger`, `.Popup`, `.Item`) when an app needs them.
+From core: a popup as wide as what it is beside; typing to find, as for menus; an item that is shown as the one in question
+while the focus stays in the field. To try first in a small program: a component for any type of item, whose `model`
+holds one. Looks: `select`, `listbox`, `listboxItem`.
+
+### 2c: `Toast`
+
+```tsx
+const toast = useToaster();
+toast.create({ title: "Saved", color: "success" });
+toast.create({ title: "Deleted", action: { label: "Undo", onPress: undo } });
+```
+
+`Toast.Viewport placement="bottom-end"` stands once near the app's root. In `zero` one calls `toast()` from anywhere; here it
+is asked for in a setup, as all that is provided.
+From core: `Later`, its clock, for components outside of it. Looks: `toast`.
+
+### 2d: `Table`, `TreeView`
+
+```tsx
+<Table items={orders.value} itemKey={(o) => o.id} model:sort={() => state.sort}
+  columns={[
+    { key: "name", title: "Name", grow: 1.0, cell: (o) => o.name },
+    { key: "sum", title: "Sum", width: 90.0, align: "end", sortable: true, cell: (o) => o.sum.toFixed(2) },
+  ]} />
+<TreeView items={files.value} itemKey={(f) => f.path} itemLabel={(f) => f.name} itemChildren={(f) => f.inside}
+  model={() => state.open} model:expandedValues={() => state.expanded} />
+```
+
+Both are data here, where `zero` has them written out in parts: that is what lets a `List` make only the rows one sees, and
+100,000 of them cost no more than 50. A `Table` written out (`Table.Row`, `Table.Cell`) is for later, if somebody asks.
+From core: scrolling sideways together with a head that stays; in `Says`: the level, the place among how many, sorted.
+Looks: `table`, `tableHead`, `tableRow`, `treeRow`.
+
+### Later
+
+`Accordion`, `ToggleGroup`, `Breadcrumbs`, `Pagination`, `Alert`, `Avatar`, `Skeleton`, `Kbd`: small, made of what is there.
+Split panes and date fields: `zero` has none, so their names are ours to choose.
+
+## Slots, props and models
+
+As in SignalX's `zero`, checked in its source:
+
+- What stands between the tags is `slots.default`; a slot with a name gets its value: `slots={{ item: (c) => … }}`.
+- `model` is the one thing a control is about; a second one has a name (`model:open`, `model:expandedValues`). Without a
+  `model` it keeps the value itself, from `defaultValue`, `defaultChecked` or `defaultOpen` on.
+- `onValueChange`, `onCheckedChange`, `onOpenChange` tell of each change; `onValueCommit` of the end of a drag.
+- The parts of a component find each other by `defineInjectable`, never by their order or depth: an app may put its own
+  between them.
 
 `apps/gallery` has a page a group, light and dark, all sizes and states; `scripts/dev.sh` isn't needed to see it:
 `velt run` in its folder.
@@ -97,8 +254,8 @@ Today's dark theme has white on `accent` with a contrast of 3.7 and on `danger` 
 
 ## Wanted from others
 
-- **Core, for E10:** what a control says of itself beside its role and name: checked (or mixed), expanded, selected,
-  busy, its value and between what. Until then the kit keeps these in one place, to hand over.
-- **Core, motion:** something that goes round without an end (a spinner). Until then: a very long curve.
+- **Core, for step 1c:** typing to find an item, the safe way to a menu in a menu. **For step 2:** what stands there at each
+  component; a hidden text and `Says` are first.
+- **E10:** invalid, required, level, place among how many, sorted, and who names or describes whom.
 - **Platform:** `dark` and the user's own colour (`vui_dark`, `vui_accent`) up to the app, for `theme={null}`.
 - **E16:** icons from SVG paths. Until then marks are drawn with borders and turned.
