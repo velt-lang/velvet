@@ -1,6 +1,6 @@
 // core (internal): `run`, an app in a window.
 
-import { App, Window } from "veltui-platform";
+import { App, Cursor, Window } from "veltui-platform";
 import { onSchedule } from "veltui-reactive";
 import { DeviceLostError, reopenGpu, Surface } from "veltui-gpu";
 import { Color, Renderer, WHITE } from "veltui-scene";
@@ -16,6 +16,8 @@ export type RunOptions = {
   background?: Color;
   /** Called once the window is open, beside its events (tests drive the window from here). */
   onReady?: (window: Window, stage: Stage) => Promise<void>;
+  /** Tests: nobody sees the window, and it takes the keyboard from no other app. */
+  ghost?: bool;
 };
 
 /**
@@ -34,6 +36,9 @@ export async function run(options: RunOptions, app: Render): Promise<void> {
       throw new Error("run: another app is starting");
     }
     const { title, width, height } = options;
+    if (options.ghost === true) {
+      host.ghostsForTest();
+    }
     const win = host.openWindow({ title, width, height });
     const surface = new Surface(win.surfaceHandle);
     const stage = new Stage(win.width, win.height, win.scale, show);
@@ -81,7 +86,64 @@ function draw(win: Window, surface: Surface, stage: Stage, r: Renderer, backgrou
   surface.present();
 }
 
+/** Asks for a frame when the stage has something to do then, though no event comes. */
+class Alarm {
+  readonly #win: Window;
+  #at: f64 = Infinity;
+  #timer: Timer | null = null;
+
+  constructor(win: Window) {
+    this.#win = win;
+  }
+
+  set(stage: Stage): void {
+    const due = stage.due;
+    if (due === this.#at) {
+      return;
+    }
+    this.clear();
+    this.#at = due;
+    if (due < Infinity) {
+      const win = this.#win;
+      const left = Math.ceil(Math.max(0.0, (due - stage.clock()) * 1000.0)) as i64;
+      this.#timer = setTimeout(
+        () => {
+          if (win.open) {
+            win.requestFrame();
+          }
+        },
+        left,
+      );
+    }
+  }
+
+  clear(): void {
+    if (this.#timer !== null) {
+      clearTimeout(this.#timer);
+      this.#timer = null;
+    }
+    this.#at = Infinity;
+  }
+}
+
 async function events(win: Window, stage: Stage, draw: () => void): Promise<void> {
+  const alarm = new Alarm(win);
+  let shape: Cursor = "default";
+  try {
+    await each(win, stage, draw, () => {
+      alarm.set(stage);
+      if (stage.cursor !== shape) {
+        shape = stage.cursor;
+        win.setCursor(shape);
+      }
+    });
+  } finally {
+    alarm.clear();
+  }
+}
+
+/** Gives the stage the window's events; `after` each of them, as long as the window is open. */
+async function each(win: Window, stage: Stage, draw: () => void, after: () => void): Promise<void> {
   for (;;) {
     const e = await win.next();
     if (e === null || e.kind === "close") {
@@ -108,9 +170,7 @@ async function events(win: Window, stage: Stage, draw: () => void): Promise<void
         stage.pointerLeft();
         break;
       case "mouseButton":
-        if (e.button === 0) {
-          stage.pointerButton(e.pressed, e.x, e.y, e.mods);
-        }
+        stage.pointerButton(e.pressed, e.x, e.y, e.mods, e.button, e.clicks);
         break;
       case "key":
         if (e.pressed) {
@@ -120,8 +180,11 @@ async function events(win: Window, stage: Stage, draw: () => void): Promise<void
       default:
         break;
     }
-    if (win.open && stage.update()) {
-      win.requestFrame();
+    if (win.open) {
+      if (stage.update()) {
+        win.requestFrame();
+      }
+      after();
     }
   }
 }
