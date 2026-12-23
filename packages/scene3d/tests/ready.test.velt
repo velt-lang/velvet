@@ -1,0 +1,123 @@
+// scene3d: shaders that are made before they are needed, or while something is drawn without them.
+
+import { describe, expect, it } from "velt/test";
+import { Format, loseGpuForTest, reopenGpu, Texture, TextureUse } from "veltui-gpu";
+import {
+  Camera,
+  Geometry,
+  Light,
+  Material,
+  Renderer,
+  rgb,
+  Sky,
+  ToneMap,
+  Unready,
+  vec3,
+  WHITE,
+  World,
+} from "../src/lib";
+import { pixel, solid } from "./canvas";
+
+const target = (): Texture => {
+  return Texture.create(16, 16, Format.Rgba8, TextureUse.Target | TextureUse.Read);
+};
+
+function middle(t: Texture): string {
+  return pixel({ width: 16, height: 16, pixels: t.read() }, 8, 8);
+}
+
+/** A red card before a white one that is seen through, and a black wall behind both. */
+function scene(): World {
+  const world = new World();
+  const geometry = Geometry.plane(4.0, 4.0);
+  const red = new Material({ map: solid(255, 0, 0), unlit: true, color: rgb(0xffffff) });
+  world.add({ geometry, material: red, position: vec3(0.0, 0.0, 0.0) });
+  const glass = new Material({ color: rgb(0xffffff, 0.5), unlit: true });
+  world.add({ geometry, material: glass, position: vec3(0.0, 0.0, 1.0) });
+  return world;
+}
+
+const flat = () => {
+  return new Camera({ height: 2.0, position: vec3(0.0, 0.0, 5.0), toneMap: ToneMap.None });
+};
+
+const WHOLE = "255,188,188,255";
+
+describe("a shader that isn't ready", () => {
+  it("is waited for, if nothing else is said", () => {
+    const [renderer, t] = [new Renderer({ format: Format.Rgba8 }), target()];
+    renderer.render(scene(), flat(), t);
+    expect(middle(t)).toBe(WHOLE);
+    expect(`${renderer.stats.waiting} ${renderer.held}`).toBe("0 2");
+  });
+
+  it("leaves out its objects, or has them drawn plainly, until it is", async () => {
+    for (const [unready, first, draws] of [
+      [Unready.LeaveOut, "0,0,0,0", 0],
+      // White: without its image.
+      [Unready.Plain, "218,218,218,255", 1],
+    ] as [i32, string, i64][]) {
+      const [world, camera, t] = [scene(), flat(), target()];
+      const renderer = new Renderer({ format: Format.Rgba8, unready });
+      renderer.render(world, camera, t);
+      expect(middle(t)).toBe(first);
+      expect(`${renderer.stats.waiting} ${renderer.stats.draws}`).toBe(`2 ${draws}`);
+      const end = performance.now() + 20000.0;
+      while (renderer.stats.waiting > 0 && performance.now() < end) {
+        await new Promise<void>((done) => setTimeout(done, 1));
+        renderer.render(world, camera, t);
+      }
+      expect(middle(t)).toBe(WHOLE);
+      expect(renderer.held).toBe(0);
+    }
+  });
+
+  it("is made by prepare, with those of shadows, and no picture waits", async () => {
+    const world = scene();
+    world.sky = new Sky();
+    world.add({ light: Light.sun({ shadows: true }), position: vec3(1.0, 1.0, 1.0) });
+    const holes = new Material({ map: solid(0, 255, 0), alphaTest: 0.5, unlit: true });
+    world.add({ geometry: Geometry.box(), material: holes, position: vec3(0.0, 0.0, 3.0) });
+    for (const unready of [Unready.Wait, Unready.LeaveOut, Unready.Plain]) {
+      const [renderer, t] = [new Renderer({ format: Format.Rgba8, unready }), target()];
+      await renderer.prepare(world);
+      renderer.render(world, flat(), t);
+      expect(middle(t)).toBe("0,255,0,255");
+      expect(renderer.stats.shadows).toBe(4);
+      expect(`${renderer.stats.waiting} ${renderer.held}`).toBe("0 0");
+    }
+  });
+
+  it("comes into a shadow map later too", async () => {
+    const world = new World();
+    world.add({ geometry: Geometry.ground(50.0, 50.0), material: new Material({ color: WHITE }) });
+    world.add({ geometry: Geometry.box(2.0, 0.2, 2.0), position: vec3(0.0, 3.0, 0.0) });
+    const light = Light.sun({ shadows: true });
+    world.add({ light, position: vec3(1.0, 3.0, 0.0), lookAt: vec3(0.0, 0.0, 0.0) });
+    // Sees the middle of the shadow, from beside the box.
+    const camera = new Camera({ position: vec3(-6.0, 3.0, 0.0), lookAt: vec3(-1.0, 0.0, 0.0) });
+    const [renderer, t] = [
+      new Renderer({ format: Format.Rgba8, unready: Unready.LeaveOut }),
+      target(),
+    ];
+    const end = performance.now() + 20000.0;
+    do {
+      renderer.render(world, camera, t);
+      await new Promise<void>((done) => setTimeout(done, 1));
+    } while (renderer.stats.waiting > 0 && performance.now() < end);
+    expect(middle(t)).toBe("0,0,0,255");
+  });
+
+  it("can go with a lost GPU while it is made", async () => {
+    const [world, renderer] = [scene(), new Renderer({ format: Format.Rgba8 })];
+    const made = renderer.prepare(world).catch((_) => {});
+    loseGpuForTest();
+    await made;
+    await renderer.prepare(world);
+    reopenGpu();
+    world.add({ geometry: Geometry.plane() });
+    await renderer.prepare(world);
+    renderer.render(world, flat(), target());
+    expect(renderer.held).toBe(0);
+  });
+});

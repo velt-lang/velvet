@@ -12,17 +12,29 @@ import {
   openGpu,
   Pass,
   Pipeline,
+  PipelineOptions,
   Sampler,
   submit,
   Texture,
   TextureUse,
 } from "veltui-gpu";
 import { Camera } from "./camera";
-import { within } from "./color";
-import { DRAW } from "./list";
+import { linear, within } from "./color";
+import { Kept } from "./kept";
+import { DRAW, DrawList } from "./list";
 import { Look } from "./material";
 import { Memory } from "./memory";
-import { finishShader, shaderParts, SKY_SHADER, SPLIT_SHADER, surfaceShader } from "./shader";
+import { Pipelines, Recipe } from "./pipelines";
+import {
+  casterShader,
+  finishShader,
+  PLAIN_SHADER,
+  shaderParts,
+  SKY_SHADER,
+  SPLIT_SHADER,
+  surfaceShader,
+} from "./shader";
+import { ShadowMap } from "./shadows";
 import { Page } from "./store";
 import { Uniforms } from "./uniforms";
 import { View } from "./view";
@@ -30,14 +42,26 @@ import { World } from "./world";
 
 /** The side of the table of `split_at`. */
 const SPLIT: i32 = 64;
-/** What was not drawn for this many pictures is let go. */
-const PATIENCE: i64 = 16;
+/** Pictures between two looks for what is no longer used. */
+const SWEEP: i64 = 16;
+
+/** What to do with an object whose shader isn't there yet: making one can take longer than a picture. */
+export const Unready = {
+  /** Wait for it: every picture is whole, and the first with something new is late. */
+  Wait: 0 as i32,
+  /** Leave it out until it is ready. */
+  LeaveOut: 1 as i32,
+  /** Draw it in its colour alone until it is; what is seen through is left out. */
+  Plain: 2 as i32,
+};
 
 export type RendererOptions = {
-  /** The pixels of what it draws into. */
+  /** `Format` of what it draws into: `Bgra8` without it. */
   format?: i32;
   /** Smooth edges: 4 samples a pixel; 1 without. */
   samples?: i32;
+  /** `Unready`: `Wait` without it. `Renderer.prepare` makes shaders ready before they are needed. */
+  unready?: i32;
 };
 
 /** What the last `render` did. */
@@ -50,6 +74,10 @@ export type Stats = {
   sent: i64;
   /** Whether it had to find out what is seen. */
   searched: bool;
+  /** The shadow maps drawn: of the sun and the spots, those in which something moved. */
+  shadows: i64;
+  /** Draw calls left out or drawn plainly, as their shaders weren't ready: draw again soon. */
+  waiting: i64;
 };
 
 /** What a picture of one size is made in. */
@@ -58,7 +86,6 @@ class Stage {
   readonly depth: Texture;
   readonly uniforms: Uniforms = new Uniforms(8);
   readonly bindings: Bindings;
-  used: i64 = 0;
 
   constructor(width: i32, height: i32, samples: i32, finish: Pipeline) {
     const use = TextureUse.Target;
@@ -82,9 +109,11 @@ class Kit {
   readonly smoothly: Sampler = new Sampler({ smoothMips: true });
   readonly finish: Pipeline;
   readonly sky: Pipeline;
-  readonly surfaces: Map<i64, Pipeline> = new Map<i64, Pipeline>();
-  views: View[] = [];
-  stages: Stage[] = [];
+  readonly surfaces: Pipelines;
+  readonly casters: Pipelines = new Pipelines(casterOf);
+  readonly plain: Pipelines;
+  readonly views: Kept<View> = new Kept<View>((v: View) => v.dispose());
+  readonly stages: Kept<Stage> = new Kept<Stage>((s: Stage) => s.dispose());
 
   constructor(format: i32, samples: i32) {
     shaderParts();
@@ -96,31 +125,78 @@ class Kit {
     pass.run(p, [bindings], SPLIT / 8, SPLIT / 8);
     pass.end();
     bindings.dispose();
-    this.finish = Pipeline.render(finishShader(samples), {
-      format,
-      blend: Blend.None,
-      name: "scene3d/finish",
+    this.finish = Pipeline.render(finishShader(samples), finishOptions(format));
+    this.sky = Pipeline.render(SKY_SHADER, skyOptions(samples));
+    this.surfaces = new Pipelines((look: i64) => {
+      return { shader: surfaceShader(look, samples), options: surfaceOptions(look, samples) };
     });
-    this.sky = Pipeline.render(SKY_SHADER, {
-      format: Format.Rgba16f,
-      blend: Blend.None,
-      depthFormat: Format.Depth32f,
-      depthCompare: Compare.GreaterEqual,
-      samples,
-      name: "scene3d/sky",
+    this.plain = new Pipelines((_: i64) => {
+      return { shader: PLAIN_SHADER, options: { ...surfaceOptions(Look.BothSides, samples) } };
     });
   }
 
   dispose(): void {
-    for (const v of this.views) {
-      v.dispose();
-    }
-    for (const s of this.stages) {
-      s.dispose();
-    }
+    this.views.dispose();
+    this.stages.dispose();
     this.split.dispose();
     this.smoothly.dispose();
   }
+}
+
+function finishOptions(format: i32): PipelineOptions {
+  return { format, blend: Blend.None, name: "scene3d/finish" };
+}
+
+function skyOptions(samples: i32): PipelineOptions {
+  return {
+    format: Format.Rgba16f,
+    blend: Blend.None,
+    depthFormat: Format.Depth32f,
+    depthCompare: Compare.GreaterEqual,
+    samples,
+    name: "scene3d/sky",
+  };
+}
+
+function surfaceOptions(look: i64, samples: i32): PipelineOptions {
+  const through = (look & Look.Blend) !== 0;
+  const mirrored = (look & Look.Mirrored) !== 0;
+  return {
+    format: Format.Rgba16f,
+    blend: through ? Blend.Over : Blend.None,
+    depthFormat: Format.Depth32f,
+    depthCompare: Compare.Greater,
+    depthWrite: !through,
+    cull: (look & Look.BothSides) !== 0 ? Cull.None : mirrored ? Cull.Front : Cull.Back,
+    samples,
+    name: "scene3d/surface",
+  };
+}
+
+/** What draws a shadow map: the same for all kinds of materials but those with holes. */
+function casterLook(look: i64): i64 {
+  return (look & Look.Holes) !== 0 ? look & (Look.Holes | Look.Maps) : 0;
+}
+
+function casterOf(look: i64): Recipe {
+  const holes = (look & Look.Holes) !== 0;
+  const options: PipelineOptions = {
+    format: Format.None,
+    fragment: holes ? "fs" : undefined,
+    depthFormat: Format.Depth32f,
+    depthCompare: Compare.Greater,
+    depthWrite: true,
+    name: "scene3d/shadow",
+  };
+  return { shader: casterShader(holes, (look & Look.Maps) !== 0), options };
+}
+
+/** What `#plan` got ready. */
+struct Plan {
+  /** How many of `#steps`, and how many of these come before the sky. */
+  readonly steps: i64;
+  readonly solid: i64;
+  readonly triangles: i64;
 }
 
 /** A draw call that is ready: all that could go wrong with it has been done. */
@@ -142,9 +218,26 @@ type Step = {
  * so use one for all of them.
  */
 export class Renderer {
-  readonly stats: Stats = { objects: 0, draws: 0, triangles: 0, sent: 0, searched: false };
+  readonly stats: Stats = {
+    objects: 0,
+    draws: 0,
+    triangles: 0,
+    sent: 0,
+    searched: false,
+    shadows: 0,
+    waiting: 0,
+  };
+  /** Shaders for whose making `render` kept the thread since it has this device (tests). */
+  get held(): i64 {
+    const kit = this.#kit;
+    return kit === null ? 0 : kit.surfaces.held + kit.casters.held;
+  }
+
+  /** How often it needed textures of another size (tests). */
+  stagesMade: i64 = 0;
   #format: i32;
   #samples: i32;
+  #unready: i32;
   #kit: Kit | null = null;
   #frame: i64 = 0;
   /** The first `stats.draws` of them are this picture's; the others wait, so that no picture makes any. */
@@ -153,14 +246,25 @@ export class Renderer {
   constructor(options: RendererOptions = {}) {
     this.#format = options.format ?? Format.Bgra8;
     this.#samples = options.samples ?? 4;
+    this.#unready = options.unready ?? Unready.Wait;
+    if (this.#samples !== 1 && this.#samples !== 4) {
+      throw new RangeError(`scene3d: ${this.#samples} samples a pixel: there can be 1 or 4`);
+    }
   }
 
   /**
    * Draws `world` as `camera` sees it into all of `target`, and submits it. Throws when it needs a texture
-   * that is disposed; nothing is drawn then. A lost GPU draws nothing either: after `reopenGpu` all is
-   * made again but the images of materials (`Material.imagesLost`).
+   * that is disposed, or `target` has another format than the renderer; nothing is drawn then. A lost GPU
+   * draws nothing either: after `reopenGpu` all is made again but the images of materials
+   * (`Material.imagesLost`).
    */
   render(world: World, camera: Camera, target: Texture): void {
+    if (target.format !== this.#format) {
+      const [is, own] = [nameOf(target.format), nameOf(this.#format)];
+      throw new TypeError(
+        `scene3d: a renderer for ${own} can't draw into ${is}: say its \`format\``,
+      );
+    }
     openGpu();
     if (gpuLost()) {
       return;
@@ -177,14 +281,63 @@ export class Renderer {
     view.prepare(target, memory, sky);
     const stage = this.#stage(kit, target);
     this.#finish(stage, world, camera);
-    this.#plan(kit, view, memory);
-    this.#draw(kit, stage, view, sky !== null, target);
+    this.stats.shadows = 0;
+    this.stats.waiting = 0;
+    for (const map of view.shadows.maps) {
+      if (map.used && map.due) {
+        this.#shade(kit, map, world, memory);
+      }
+    }
+    const plan = this.#plan(kit, world, view.list, memory, view);
+    this.stats.draws = plan.steps;
+    this.stats.triangles = plan.triangles;
+    this.stats.objects = view.list.count;
+    this.#draw(kit, stage, view, sky !== null, target, plan);
     this.stats.sent = memory.sent + view.sent - sent;
     this.stats.searched = view.filled !== filled;
-    if (this.#frame % PATIENCE === 0) {
-      this.#sweep(kit);
-      memory.sweep(world);
+    memory.sweep(world);
+    if (this.#frame % SWEEP === 0) {
+      kit.views.sweep();
+      kit.stages.sweep();
     }
+  }
+
+  /**
+   * Makes the shaders that `world`, as it is now, is drawn with, without keeping the thread: after it the
+   * first picture is not late. It is no use to a world whose materials come later: then call it again.
+   */
+  async prepare(world: World): Promise<void> {
+    openGpu();
+    if (gpuLost()) {
+      return;
+    }
+    shaderParts();
+    world.update();
+    const [format, samples] = [this.#format, this.#samples];
+    const [looks, casters] = [new Set<i64>(), new Set<i64>()];
+    for (const b of world.batches.order) {
+      const look = world.batches.look[b];
+      looks.add(look);
+      if (world.hasShadows && (look & Look.Blend) === 0) {
+        casters.add(casterLook(look));
+      }
+    }
+    // A pipeline is made once for the program: these are what a kit then finds.
+    await Promise.all([
+      Pipeline.renderAsync(finishShader(samples), finishOptions(format)),
+      Pipeline.renderAsync(SKY_SHADER, skyOptions(samples)),
+      Pipeline.computeAsync(SPLIT_SHADER, "main", "scene3d/split"),
+    ]);
+    if (gpuLost()) {
+      return;
+    }
+    const kit = this.#ready();
+    const all = [...looks].map((l) => kit.surfaces.prepare(l));
+    all.push(...[...casters].map((l) => kit.casters.prepare(l)));
+    if (this.#unready === Unready.Plain) {
+      all.push(kit.plain.prepare(0));
+    }
+    await Promise.all(all);
   }
 
   #ready(): Kit {
@@ -199,48 +352,65 @@ export class Renderer {
   }
 
   #view(kit: Kit, world: World, camera: Camera): View {
-    for (const v of kit.views) {
+    for (let i: i64 = 0; i < kit.views.length; i++) {
+      const v = kit.views.at(i);
       if (v.world === world && v.camera === camera) {
-        v.used = this.#frame;
-        return v;
+        return kit.views.use(i);
       }
     }
-    const made = new View(world, camera);
-    made.used = this.#frame;
-    kit.views.push(made);
-    return made;
+    return kit.views.add(new View(world, camera));
   }
 
   #stage(kit: Kit, target: Texture): Stage {
-    for (const s of kit.stages) {
-      if (s.light.width === target.width && s.light.height === target.height) {
-        s.used = this.#frame;
-        return s;
+    for (let i: i64 = 0; i < kit.stages.length; i++) {
+      const { light } = kit.stages.at(i);
+      if (light.width === target.width && light.height === target.height) {
+        return kit.stages.use(i);
       }
     }
-    const made = new Stage(target.width, target.height, this.#samples, kit.finish);
-    made.used = this.#frame;
-    kit.stages.push(made);
-    return made;
+    this.stagesMade += 1;
+    return kit.stages.add(new Stage(target.width, target.height, this.#samples, kit.finish));
   }
 
   #finish(stage: Stage, world: World, camera: Camera): void {
     const [d, back] = [stage.uniforms.data, world.background];
     const a = back === null ? 0.0 : within(back.a, 0.0, 1.0);
-    d[0] = (within(back?.r ?? 0.0, 0.0, 1.0) * a) as f32;
-    d[1] = (within(back?.g ?? 0.0, 0.0, 1.0) * a) as f32;
-    d[2] = (within(back?.b ?? 0.0, 0.0, 1.0) * a) as f32;
+    // Such a target makes sRGB of what it gets by itself.
+    const encodes = this.#format === Format.Bgra8Srgb || this.#format === Format.Rgba8Srgb;
+    const part = (x: f64) => (encodes ? linear(x) : within(x, 0.0, 1.0)) * a;
+    d[0] = part(back?.r ?? 0.0) as f32;
+    d[1] = part(back?.g ?? 0.0) as f32;
+    d[2] = part(back?.b ?? 0.0) as f32;
     d[3] = a as f32;
     d[4] = camera.toneMap as f32;
-    d[5] = this.#format === Format.Bgra8Srgb || this.#format === Format.Rgba8Srgb ? 1.0 : 0.0;
+    d[5] = encodes ? 1.0 : 0.0;
     stage.uniforms.send();
   }
 
-  /** Gets all the draw calls need, before the pass is open. */
-  #plan(kit: Kit, view: View, memory: Memory): void {
-    const [world, list, steps] = [view.world, view.list, this.#steps];
+  /** Draws what a light sees. */
+  #shade(kit: Kit, map: ShadowMap, world: World, memory: Memory): void {
+    const depth = map.target;
+    if (depth === null) {
+      return;
+    }
+    const waiting = this.stats.waiting;
+    const { steps } = this.#plan(kit, world, map.list, memory, map);
+    const pass = new Pass({ name: "scene3d/shadow", depth, clearDepth: 0.0 });
+    this.#run(pass, this.#steps, 0, steps);
+    pass.end();
+    // Something isn't in it yet: again next time.
+    map.due = this.stats.waiting !== waiting;
+    this.stats.shadows += 1;
+  }
+
+  /**
+   * Gets all that `list`'s draw calls need, before the pass is open: into the first of `#steps`.
+   */
+  #plan(kit: Kit, world: World, list: DrawList, memory: Memory, seenBy: View | ShadowMap): Plan {
+    const steps = this.#steps;
     const [batches, draws] = [world.batches, list.draws];
-    let [n, triangles]: [i64, i64] = [0, 0];
+    let [n, solid, triangles]: [i64, i64, i64] = [0, 0, 0];
+    const wait = this.#unready === Unready.Wait;
     for (let i: i64 = 0; i < (draws.length as i64); i += DRAW) {
       const [b, first, count] = [draws[i], draws[i + 1], draws[i + 2]];
       const geometry = world.geometries.items[batches.geometry[b]];
@@ -248,15 +418,30 @@ export class Renderer {
         continue;
       }
       const look = batches.look[b];
-      const pipeline = this.#surface(kit, look);
+      const caster = seenBy instanceof ShadowMap;
+      let pipeline =
+        caster ? kit.casters.get(casterLook(look), wait) : kit.surfaces.get(look, wait);
+      let plain = false;
+      if (pipeline === null) {
+        this.stats.waiting += 1;
+        plain = !caster && this.#unready === Unready.Plain && (look & Look.Blend) === 0;
+        pipeline = plain ? kit.plain.get(0, true) : null;
+        if (pipeline === null) {
+          continue;
+        }
+      }
       const spot = geometry.spot(kit.device);
       const m = batches.images[b];
-      const material = m < 0 ? null : world.materials.items[m];
-      const [frame, corners] = [
-        view.bindings(pipeline, memory, kit.split, kit.smoothly),
-        spot.page.bindings(pipeline),
-      ];
-      const images = material === null ? null : memory.images(material, pipeline);
+      const holes = (look & Look.Holes) !== 0;
+      const material = m < 0 || plain || (caster && !holes) ? null : world.materials.items[m];
+      const frame =
+        seenBy instanceof ShadowMap
+          ? seenBy.bindings(pipeline, memory, holes)
+          : plain
+            ? seenBy.plainly(pipeline, memory)
+            : seenBy.bindings(pipeline, memory, kit.split, kit.smoothly);
+      const corners = spot.page.bindings(pipeline);
+      const images = material === null ? null : memory.images(material, pipeline, caster);
       const [page, indices, index, corner] = [
         spot.page,
         spot.indices as i32,
@@ -290,35 +475,13 @@ export class Renderer {
         s.count = count;
       }
       n += 1;
+      solid += i < list.solid * DRAW ? 1 : 0;
       triangles += geometry.triangles * (count as i64);
     }
-    this.stats.objects = list.count;
-    this.stats.draws = n;
-    this.stats.triangles = triangles;
+    return { steps: n, solid, triangles };
   }
 
-  #surface(kit: Kit, look: i64): Pipeline {
-    const have = kit.surfaces.get(look);
-    if (have !== undefined) {
-      return have;
-    }
-    const through = (look & Look.Blend) !== 0;
-    const mirrored = (look & Look.Mirrored) !== 0;
-    const made = Pipeline.render(surfaceShader(look, this.#samples), {
-      format: Format.Rgba16f,
-      blend: through ? Blend.Over : Blend.None,
-      depthFormat: Format.Depth32f,
-      depthCompare: Compare.Greater,
-      depthWrite: !through,
-      cull: (look & Look.BothSides) !== 0 ? Cull.None : mirrored ? Cull.Front : Cull.Back,
-      samples: this.#samples,
-      name: "scene3d/surface",
-    });
-    kit.surfaces.set(look, made);
-    return made;
-  }
-
-  #draw(kit: Kit, stage: Stage, view: View, sky: bool, target: Texture): void {
+  #draw(kit: Kit, stage: Stage, view: View, sky: bool, target: Texture, plan: Plan): void {
     const behind = sky ? view.behind(kit.sky) : null;
     const pass = new Pass({
       name: "scene3d/world",
@@ -328,14 +491,14 @@ export class Renderer {
       clearDepth: 0.0,
     });
     const steps = this.#steps;
-    this.#run(pass, steps, 0, view.list.solid);
+    this.#run(pass, steps, 0, plan.solid);
     if (behind !== null) {
       // After what hides it, before what it is seen through.
       pass.pipeline(kit.sky);
       pass.bind(0, behind);
       pass.draw(3);
     }
-    this.#run(pass, steps, view.list.solid, this.stats.draws);
+    this.#run(pass, steps, plan.solid, plan.steps);
     pass.end();
     const last = new Pass({
       name: "scene3d/finish",
@@ -370,28 +533,32 @@ export class Renderer {
     }
   }
 
-  #sweep(kit: Kit): void {
-    const old = this.#frame - PATIENCE;
-    for (const v of kit.views) {
-      if (v.used < old) {
-        v.dispose();
-      }
-    }
-    for (const s of kit.stages) {
-      if (s.used < old) {
-        s.dispose();
-      }
-    }
-    kit.views = kit.views.filter((v) => v.used >= old);
-    kit.stages = kit.stages.filter((s) => s.used >= old);
-  }
-
-  /** Frees its memory; the next `render` makes it again. */
+  /** Frees its memory now, not when nothing uses it any more; the next `render` makes it again. */
   dispose(): void {
     this.#kit?.dispose();
     this.#kit = null;
     this.#steps.length = 0;
   }
+
+  [Symbol.dispose](): void {
+    this.dispose();
+  }
+}
+
+/** A format as it is written. */
+function nameOf(format: i32): string {
+  for (const [name, f] of [
+    ["Bgra8", Format.Bgra8],
+    ["Rgba8", Format.Rgba8],
+    ["Bgra8Srgb", Format.Bgra8Srgb],
+    ["Rgba8Srgb", Format.Rgba8Srgb],
+    ["Rgba16f", Format.Rgba16f],
+  ] as [string, i32][]) {
+    if (f === format) {
+      return `Format.${name}`;
+    }
+  }
+  return `format ${format}`;
 }
 
 function memoryOf(world: World): Memory {

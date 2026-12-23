@@ -17,6 +17,8 @@ export class DrawList {
   solid: i64 = 0;
   /** How many objects are seen. */
   count: i64 = 0;
+  /** Whether some of them have holes. */
+  holes: bool = false;
   #found: i32[] = [];
   /** By batch: how many are seen, then where the next one goes. */
   #next: i64[] = [];
@@ -27,22 +29,29 @@ export class DrawList {
 
   /** Finds what of `world` is in `frustum`; `eye` and `forward` say what is far. */
   fill(world: World, frustum: Frustum, eye: Vec3, forward: Vec3): void {
-    this.count = this.#find(world, frustum);
+    this.count = this.#find(world, frustum, world.sphereR, -Infinity);
     const solid = this.#solid(world);
     this.solid = (this.draws.length as i64) / DRAW;
     this.#through(world, solid, eye, forward);
   }
 
-  /** Lists what is in sight in `#found`, and gives how many. */
-  #find(world: World, f: Frustum): i64 {
-    const [xs, ys, zs, rs] = [world.sphereX, world.sphereY, world.sphereZ, world.sphereR];
+  /** Finds what in `frustum` throws a shadow, but for what has a radius below `least`. */
+  cast(world: World, frustum: Frustum, least: f64): void {
+    this.count = this.#find(world, frustum, world.castR, least);
+    this.#solid(world);
+    this.solid = (this.draws.length as i64) / DRAW;
+  }
+
+  /** Lists what is in sight in `#found`, and gives how many. `rs`: the spheres' radii. */
+  #find(world: World, f: Frustum, rs: f32[], least: f64): i64 {
+    const [xs, ys, zs] = [world.sphereX, world.sphereY, world.sphereZ];
     const end = xs.length as i64;
     room(this.#found, end, 0);
     const found = this.#found;
     const [a, b] = [four(f.left), four(f.right)];
     const [c, d] = [four(f.bottom), four(f.top)];
     const [e, g] = [four(f.near), four(f.far)];
-    const zero = f32x4.splat(0.0);
+    const [zero, small] = [f32x4.splat(0.0), f32x4.splat(least as f32)];
     let n: i64 = 0;
     for (let i: i64 = 0; i < end; i += 4) {
       const at = i as usize;
@@ -52,7 +61,8 @@ export class DrawList {
       const across = a.over(x, y, z).min(b.over(x, y, z));
       const upright = c.over(x, y, z).min(d.over(x, y, z));
       const along = e.over(x, y, z).min(g.over(x, y, z));
-      let bits = (across.min(upright).min(along) + r).ge(zero).bitmask();
+      const seen = (across.min(upright).min(along) + r).ge(zero).bitmask();
+      let bits = seen & r.ge(small).bitmask();
       while (bits !== 0) {
         const k = i + (bits.trailingZeros() as i64);
         bits = bits & (bits - 1);
@@ -75,6 +85,7 @@ export class DrawList {
       next[batch[found[i]]] += 1;
     }
     this.draws.length = 0;
+    this.holes = false;
     let first: i64 = 0;
     for (const b of batches.order) {
       const n = next[b];
@@ -85,6 +96,7 @@ export class DrawList {
         next[b] = -1;
         continue;
       }
+      this.holes = this.holes || (batches.look[b] & Look.Holes) !== 0;
       this.draws.push(b, first as i32, n as i32);
       next[b] = first;
       first += n;
@@ -126,8 +138,10 @@ export class DrawList {
       const s = found[i];
       const depth = xs[s] * fx + ys[s] * fy + zs[s] * fz + start;
       clear[i] = s;
-      // The bits of numbers from 0 up are in the numbers' order; turned over, the farthest is first.
-      keys[i] = depth > 0.0 ? 0xffffffff ^ f32x4.splat(depth).asU32x4().lane(0) : 0xffffffff;
+      // The bits of numbers from 0 up are in the numbers' order: turned over, the farthest is first. Those
+      // below 0, behind the eye, have the highest bit and are in the other order already.
+      const bits = f32x4.splat(depth).asU32x4().lane(0);
+      keys[i] = depth < 0.0 ? bits : 0x7fffffff ^ (bits & 0x7fffffff);
     }
     this.#sort(n);
     let last: i32 = -1;

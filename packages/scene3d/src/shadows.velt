@@ -1,0 +1,383 @@
+// scene3d (internal): `Shadows`, what the sun and the spots of a world see: what they don't is in shadow.
+//
+// - A sun has four maps, each of a sphere around a part of what the camera sees, larger ones farther away. The
+//   sphere's size doesn't change when the camera turns, and its middle moves in steps of whole pixels of the
+//   map, so that no edge swims. The steps are long, an eighth of the map: between two of them it stays right.
+// - A map is drawn again only when it moved or something in it did. Working that out is a look at what is in
+//   it, and none when neither the world nor the camera changed.
+// - The shader (`soft`) follows the slope of the surface in its sum over neighbouring pixels, and looks from a
+//   little in front of it (`REACH`): on a plane that is enough, however low the light.
+
+import {
+  Bindings,
+  Compare,
+  Format,
+  Pipeline,
+  Resource,
+  Sampler,
+  Shape,
+  Texture,
+  TextureUse,
+} from "veltui-gpu";
+import { Frustum, Mat4, ONE, Plane, Quat, Vec3, vec3, Vec4 } from "veltui-math";
+import { Sight } from "./lamps";
+import { SUN } from "./light";
+import { DrawList } from "./list";
+import { Memory } from "./memory";
+import { Bound, Seen } from "./seen";
+import { Uniforms } from "./uniforms";
+import { LIGHT, SHADOWS, World } from "./world";
+
+/** A sun's maps, and the pixels along their sides. */
+export const CASCADES: i64 = 4;
+const SUN_SIDE: i32 = 2048;
+const SPOT_SIDE: i32 = 1024;
+/** Numbers a shadow takes in the GPU's memory (shader.velt `Shadow`). */
+const SHADOW: i64 = 48;
+/** How many pixels a map moves at once, of `SUN_SIDE`. */
+const STEP = 256.0;
+/** How much of a map's half is sure to be of use: the rest is half a step, and what the sum reaches. */
+const SURE = 0.86;
+
+/** All that a map shows: another one of it is another map. */
+struct Place {
+  readonly eye: Vec3;
+  readonly turn: Quat;
+  readonly size: f64;
+  readonly far: f64;
+
+  equals(o: Place): bool {
+    return this.eye.x === o.eye.x &&
+      this.eye.y === o.eye.y &&
+      this.eye.z === o.eye.z &&
+      this.turn.x === o.turn.x &&
+      this.turn.y === o.turn.y &&
+      this.turn.z === o.turn.z &&
+      this.turn.w === o.turn.w &&
+      this.size === o.size &&
+      this.far === o.far;
+  }
+}
+
+const NOWHERE: Place = { eye: vec3(0.0, 0.0, 0.0), turn: Quat.none, size: -1.0, far: 0.0 };
+
+/** One map, and what is drawn into it. */
+export class ShadowMap {
+  readonly list: DrawList = new DrawList();
+  /** To be drawn, by whoever sets it back: it moved, or what is in it did. */
+  due: bool = false;
+  /** Some light has it now; `list` is right only then. */
+  used: bool = false;
+  /** The layer it is drawn into. */
+  target: Texture | null = null;
+  /** From the world to the map. */
+  toClip: Mat4 = Mat4.identity;
+  #lens: Uniforms = new Uniforms(16);
+  #seen: Seen = new Seen();
+  #bound: Bound = new Bound();
+  #place: Place = NOWHERE;
+  #version: i64 = -1;
+  #materials: i64 = -1;
+
+  get sent(): i64 {
+    return this.#lens.sent + this.#seen.sent;
+  }
+
+  /** It shows nothing any more: its texture is another. */
+  forget(target: Texture): void {
+    this.target?.dispose();
+    this.target = target;
+    this.#place = NOWHERE;
+    // Perhaps its light was looked at already for this picture: what it lists is right then.
+    this.due = true;
+  }
+
+  /** For a sun: `place.eye` is the middle of a sphere of `place.size`, seen from the sun's side. */
+  sun(world: World, place: Place): void {
+    this.used = true;
+    if (this.#fresh(world, place)) {
+      return;
+    }
+    const [x, y, z] = axes(place.turn);
+    const [c, r] = [place.eye, place.size];
+    const frustum: Frustum = {
+      left: Plane.through(c - x * r, x),
+      right: Plane.through(c + x * r, -x),
+      bottom: Plane.through(c - y * r, y),
+      top: Plane.through(c + y * r, -y),
+      far: Plane.through(c - z * r, z),
+      // Whatever is nearer to the sun throws its shadow too.
+      near: { normal: vec3(0.0, 0.0, 0.0), offset: 1.0 },
+    };
+    // What is smaller than a pixel would only flicker.
+    this.list.cast(world, frustum, r / (SUN_SIDE as f64));
+    // As deep as what is in it, so that nothing is cut off.
+    let top = c.dot(z) + r;
+    const [list, n] = [this.list.seen, this.list.count];
+    const [xs, ys, zs, rs] = [world.sphereX, world.sphereY, world.sphereZ, world.castR];
+    const [zx, zy, zz] = [z.x as f32, z.y as f32, z.z as f32];
+    let most = top as f32;
+    for (let i: i64 = 0; i < n; i++) {
+      const s = list[i] as i32;
+      const high = xs[s] * zx + ys[s] * zy + zs[s] * zz + rs[s];
+      most = high > most ? high : most;
+    }
+    top = Math.max(top, (most as f64) + r * 1e-3);
+    const depth = top - (c.dot(z) - r);
+    const view = turned(place.turn, c + z * (top - c.dot(z)));
+    this.toClip = Mat4.orthographic(2.0 * r, 2.0 * r, 0.0, depth) * view;
+    this.#compare(world);
+  }
+
+  /** For a spot at `place.eye`: `place.size` is the tangent of its angle. */
+  spot(world: World, place: Place): void {
+    this.used = true;
+    if (this.#fresh(world, place)) {
+      return;
+    }
+    const near = Math.min(0.02, place.far * 0.01);
+    const lens = Mat4.perspective(2.0 * Math.atan(place.size), 1.0, near, place.far);
+    this.toClip = lens * turned(place.turn, place.eye);
+    this.list.cast(world, Frustum.of(this.toClip), 0.0);
+    this.#compare(world);
+  }
+
+  /** Whether nothing at all changed since the last time. */
+  #fresh(world: World, place: Place): bool {
+    const same = this.#version === world.version && this.#place.equals(place);
+    if (same && this.#materials === world.materialVersion) {
+      return true;
+    }
+    if (!this.#place.equals(place)) {
+      this.#version = -1;
+    }
+    this.#place = place;
+    return false;
+  }
+
+  /** Finds out whether what is seen now looks other than what was drawn. */
+  #compare(world: World): void {
+    const d = this.#lens.data;
+    column(d, 0, this.toClip.x);
+    column(d, 4, this.toClip.y);
+    column(d, 8, this.toClip.z);
+    column(d, 12, this.toClip.w);
+    const [list, n, changedAt] = [this.list.seen, this.list.count, world.changedAt];
+    // Holes are in the materials.
+    let due = this.#version < 0 || (this.list.holes && this.#materials !== world.materialVersion);
+    for (let i: i64 = 0; i < n && !due; i++) {
+      due = changedAt[list[i] as i32] > this.#version;
+    }
+    const [moved, others] = [this.#lens.send(), this.#seen.send(list, n)];
+    this.due = this.due || due || moved || others;
+    this.#version = world.version;
+    this.#materials = world.materialVersion;
+  }
+
+  /** The group 0 of `p`. `holes`: its shader reads the materials. */
+  bindings(p: Pipeline, memory: Memory, holes: bool): Bindings {
+    // Both only grow, so no two pairs have one sum.
+    const have = this.#bound.get(p, memory.epoch + this.#seen.epoch);
+    if (have !== null) {
+      return have;
+    }
+    const all: Resource[] = [this.#lens.buffer, memory.objects, this.#seen.buffer];
+    return this.#bound.keep(p, p.bind(0, holes ? [...all, memory.materials] : all));
+  }
+
+  dispose(): void {
+    this.#bound.dispose();
+    this.#lens.dispose();
+    this.#seen.dispose();
+    this.target?.dispose();
+  }
+}
+
+/** The shadows of a world's lights, for one view of it. */
+export class Shadows {
+  /** Those of the sun, then those of spots. */
+  readonly maps: ShadowMap[] = [];
+  sunMaps: Texture = layers(1, 1);
+  spotMaps: Texture = layers(1, 1);
+  readonly nearer: Sampler = new Sampler({ compare: Compare.GreaterEqual });
+  /** Another number when one of the textures is another. */
+  epoch: i64 = 0;
+  #table: Uniforms = new Uniforms(SHADOW * (SHADOWS - 1));
+
+  /** What the shader knows of them. */
+  get table(): Uniforms {
+    return this.#table;
+  }
+
+  get sent(): i64 {
+    let sum = this.#table.sent;
+    for (const m of this.maps) {
+      sum += m.sent;
+    }
+    return sum;
+  }
+
+  /** Finds out what the lights with shadows see, and which maps are to be drawn. */
+  prepare(world: World, sight: Sight, far: f64): void {
+    for (const m of this.maps) {
+      m.used = false;
+    }
+    const lights = world.lightData;
+    for (let k: i64 = 0; k < (lights.length as i64); k += LIGHT) {
+      const shadow = lights[k + 14] as i64;
+      if (shadow === 0) {
+        continue;
+      }
+      const at = vec3(lights[k] as f64, lights[k + 1] as f64, lights[k + 2] as f64);
+      const back = vec3(lights[k + 8] as f64, lights[k + 9] as f64, lights[k + 10] as f64);
+      const turn = Quat.lookAlong(-back);
+      const more = lights[k + 15] as f64;
+      if ((lights[k + 3] as i32) === SUN) {
+        this.#sun(world, sight, turn, Math.min(far, sight.near + more));
+      } else {
+        const end = lights[k + 7] as f64;
+        this.#spot(world, shadow, { eye: at, turn, size: more, far: 1.0 / end });
+      }
+    }
+    this.#table.send();
+  }
+
+  #sun(world: World, sight: Sight, turn: Quat, far: f64): void {
+    if (this.sunMaps.width !== SUN_SIDE) {
+      this.sunMaps.dispose();
+      const all = layers(SUN_SIDE, CASCADES);
+      this.sunMaps = all;
+      this.epoch += 1;
+      this.#share(0, CASCADES, all);
+    }
+    const [x, y, z] = axes(turn);
+    const d = this.#table.data;
+    column(d, 0, { x: x.x, y: x.y, z: x.z, w: 0.0 });
+    column(d, 4, { x: y.x, y: y.y, z: y.z, w: 0.0 });
+    column(d, 8, { x: z.x, y: z.y, z: z.z, w: 0.0 });
+    const ahead = sight.turn.rotate(vec3(0.0, 0.0, -1.0));
+    let from = sight.near;
+    for (let i: i64 = 0; i < CASCADES; i++) {
+      const to = split(sight, far, ((i + 1) as f64) / (CASCADES as f64));
+      const [middle, radius] = around(sight, from, to);
+      from = to;
+      const size = radius / SURE;
+      const c = sight.eye + ahead * middle;
+      const step = 2.0 * size / (SUN_SIDE as f64) * STEP;
+      const snap = (a: f64) => Math.round(a / step) * step;
+      const eye = x * snap(c.dot(x)) + y * snap(c.dot(y)) + z * snap(c.dot(z));
+      const map = this.maps[i];
+      map.sun(world, { eye, turn, size, far: 0.0 });
+      // The shader has the way to a map in parts, as the first is the same for all.
+      const [k, m] = [16 + i * 8, map.toClip];
+      const deep = Math.sqrt(m.x.z * m.x.z + m.y.z * m.y.z + m.z.z * m.z.z);
+      const [ex, ey] = [snap(c.dot(x)), snap(c.dot(y))];
+      column(d, k, { x: ex, y: ey, z: 1.0 / size, w: 2.0 * size / (SUN_SIDE as f64) });
+      column(d, k + 4, { x: -m.w.z / deep, y: deep, z: 0.0, w: 0.0 });
+    }
+  }
+
+  #spot(world: World, shadow: i64, place: Place): void {
+    const n = shadow - 2;
+    if (n >= (this.spotMaps.layers as i64) || this.spotMaps.width !== SPOT_SIDE) {
+      let room: i64 = 1;
+      while (room <= n) {
+        room *= 2;
+      }
+      this.spotMaps.dispose();
+      const all = layers(SPOT_SIDE, room);
+      this.spotMaps = all;
+      this.epoch += 1;
+      this.#share(CASCADES, room, all);
+    }
+    // Wider than the light by what the sum reaches; a light as wide as half the world has no map that is.
+    const wide = Math.min(Math.tan(Math.min(place.size, 1.4)) * 1.02, 6.0);
+    const map = this.maps[CASCADES + n];
+    map.spot(world, { eye: place.eye, turn: place.turn, size: wide, far: place.far });
+    const [d, k, m] = [this.#table.data, (shadow - 1) * SHADOW, map.toClip];
+    column(d, k, { x: m.x.x, y: m.y.x, z: m.z.x, w: m.w.x });
+    column(d, k + 4, { x: m.x.y, y: m.y.y, z: m.z.y, w: m.w.y });
+    column(d, k + 8, { x: m.x.z, y: m.y.z, z: m.z.z, w: m.w.z });
+    column(d, k + 12, { x: m.x.w, y: m.y.w, z: m.z.w, w: m.w.w });
+    d[k + 16] = (2.0 * wide / (SPOT_SIDE as f64)) as f32;
+  }
+
+  /** Gives each map from `first` on a layer of `all`. */
+  #share(first: i64, count: i64, all: Texture): void {
+    while ((this.maps.length as i64) < first + count) {
+      const m = new ShadowMap();
+      this.maps.push(m);
+    }
+    for (let i: i64 = 0; i < count; i++) {
+      this.maps[first + i].forget(all.view({ layer: i as i32 }));
+    }
+  }
+
+  dispose(): void {
+    for (const m of this.maps) {
+      m.dispose();
+    }
+    this.sunMaps.dispose();
+    this.spotMaps.dispose();
+    this.nearer.dispose();
+    this.#table.dispose();
+  }
+}
+
+function layers(side: i32, count: i64): Texture {
+  return Texture.make({
+    width: side,
+    height: side,
+    format: Format.Depth32f,
+    use: TextureUse.Target | TextureUse.Sampled,
+    shape: Shape.Array,
+    layers: count as i32,
+    name: "scene3d/shadows",
+  });
+}
+
+/** Where a turned thing's right, up and back are. */
+function axes(turn: Quat): [Vec3, Vec3, Vec3] {
+  return [
+    turn.rotate(vec3(1.0, 0.0, 0.0)),
+    turn.rotate(vec3(0.0, 1.0, 0.0)),
+    turn.rotate(vec3(0.0, 0.0, 1.0)),
+  ];
+}
+
+/** From the world to what is in front of something at `eye`, turned by `turn`. */
+function turned(turn: Quat, eye: Vec3): Mat4 {
+  const back = turn.inverse();
+  return Mat4.compose(back.rotate(-eye), back, ONE);
+}
+
+/** Where a part of what is seen ends: between equal lengths and equal ratios, which look alike. */
+function split(sight: Sight, far: f64, part: f64): f64 {
+  const near = sight.near;
+  const even = near + (far - near) * part;
+  if (!sight.perspective || !(far > near)) {
+    return even;
+  }
+  const first = Math.max(near, far / 200.0);
+  return even * 0.2 + first * (far / first) ** part * 0.8;
+}
+
+/** The sphere around what is seen between two depths: how far away its middle is, and its radius. */
+function around(sight: Sight, near: f64, far: f64): [f64, f64] {
+  const [x, y] = [1.0 / sight.wide, 1.0 / sight.high];
+  const corner = x * x + y * y;
+  if (!sight.perspective) {
+    const half = (far - near) * 0.5;
+    return [near + half, Math.max(Math.sqrt(half * half + corner), 1e-3)];
+  }
+  const middle = Math.min((near + far) * 0.5 * (1.0 + corner), far);
+  const beyond = far - middle;
+  return [middle, Math.max(Math.sqrt(beyond * beyond + corner * far * far), 1e-3)];
+}
+
+function column(d: f32[], at: i64, v: Vec4): void {
+  d[at] = v.x as f32;
+  d[at + 1] = v.y as f32;
+  d[at + 2] = v.z as f32;
+  d[at + 3] = v.w as f32;
+}
