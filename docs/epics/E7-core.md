@@ -41,6 +41,10 @@ reached and used by keyboard, and motion never stutters.
   A row's height is known once it was seen; until then it counts as the mean of the others. Which rows exist is
   worked out after each layout and laid out again in the same frame, so there are no blank rows. The rows a few
   beyond those seen are made ahead; after a jump they wait for the next frame.
+- What a list holds in place is a row; in a header or footer with no row in sight, that. When the row is gone the
+  nearest one left stands in for it, the next before the last. With none left it is at the start again.
+- `items` may be another array or the same one changed: the list keeps a copy. For 100,000 items that costs
+  nothing that can be measured beside the change itself.
 
 ## Layers: what was decided (task 7)
 
