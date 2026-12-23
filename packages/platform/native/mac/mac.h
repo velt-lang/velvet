@@ -20,6 +20,10 @@
   NSTrackingArea *tracking;
   // The left button's press, while it is down.
   NSEvent *press;
+  // That press was the right button's by its Control key, so its release is too.
+  BOOL secondary;
+  // The pointer's shape over the content; nil: the arrow.
+  NSCursor *cursor;
   // Text input is on (`vui_window_set_text_input`); all below is meant only then.
   BOOL input;
   NSRect caret;
@@ -70,6 +74,8 @@ void vui_turn_now(void);
 // What a window is made of: NSWindow, or the tests' ghost of it.
 Class vui_window_class(void);
 vui_event vui_event_of(vui_window *w, int32_t kind);
+// cursor.m: the OS's cursor for CSS's name.
+NSCursor *vui_cursor_of(const char *name);
 // place.m: the window's frame may have changed; full screen begins or ends; what is left to do of it.
 void vui_moved(vui_window *w);
 void vui_full_screen_starts(vui_window *w, int on);
