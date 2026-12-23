@@ -183,7 +183,10 @@ vgpu_pipeline *vgpu_job_take(vgpu_job *j);  // what was made or NULL; the job is
 vgpu_bindings *vgpu_bindings_new(vgpu_pipeline *p, int32_t group, const vgpu_binding *entries, int32_t count);
 void vgpu_bindings_free(vgpu_bindings *b);
 
-// A window's surface: `handle` is the CAMetalLayer on macOS. `latency`: frames in flight, 1 to 3.
+// A window's surface: `handle` is what the platform package's `vui_window_surface` gives, the CAMetalLayer on macOS.
+// An odd handle is a ghost's, a window that only tests have: the address of an int32_t, plus 1, that isn't 0 while the
+// ghost is shown and is never given back, so the surface may outlive the ghost. It is drawn into a texture.
+// `latency`: frames in flight, 1 to 3.
 vgpu_surface *vgpu_surface_new(void *handle);
 int32_t vgpu_surface_configure(vgpu_surface *s, int32_t width, int32_t height, int32_t format, int32_t vsync,
                                int32_t latency);
@@ -222,5 +225,8 @@ int32_t vgpu_recording(void); // a number of what is recorded and not submitted 
 // Test support: a layer of no window, and whether a layer stops waiting for a drawable at some time (-1: not known).
 void *vgpu_test_layer(void);
 int32_t vgpu_test_gives_up(void *layer);
+// Test support: a ghost's handle, or with one that number of it; and what was drawn into its surface last (NULL: nothing).
+void *vgpu_test_ghost(void *handle, int32_t shown);
+vgpu_read *vgpu_test_ghost_read(vgpu_surface *s);
 
 #endif

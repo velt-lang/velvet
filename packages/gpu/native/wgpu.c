@@ -45,7 +45,9 @@ struct vgpu_shader { WGPUShaderModule module; WGPUDevice device; };
 struct vgpu_pipeline { WGPURenderPipeline render; WGPUComputePipeline compute; };
 struct vgpu_bindings { WGPUBindGroup group; };
 struct vgpu_surface {
-  WGPUSurface surface;
+  WGPUSurface surface;       // or else, a ghost's:
+  const int32_t *shown;      // NULL: a real window's
+  WGPUTexture ghost;
   vgpu_texture frame; // `texture` is NULL when none is acquired
   void *handle;
   int32_t generation, format, vsync, latency; // of `vgpu_surface_configure`; generation 0: not yet
@@ -901,12 +903,18 @@ static WGPUSurface surface_of(void *handle) {
   if (!s) fail_text("no surface for this window", NULL);
   return s;
 }
+// The number of a ghost's handle (gpu.h; ghost.c of the platform package makes them), or NULL: a real window's.
+static int32_t *ghost_of(void *handle) {
+  return (uintptr_t)handle & 1 ? (int32_t *)(void *)((char *)handle - 1) : NULL;
+}
 vgpu_surface *vgpu_surface_new(void *handle) {
-  WGPUSurface s = surface_of(handle);
-  if (!s) return NULL;
+  const int32_t *shown = no_gpu ? NULL : ghost_of(handle);
+  WGPUSurface s = shown ? NULL : surface_of(handle);
+  if (!s && !shown) return NULL;
   vgpu_surface *out = calloc(1, sizeof *out);
   out->frame.borrowed = 1;
   out->surface = s;
+  out->shown = shown;
   out->handle = handle;
   return out;
 }
@@ -916,26 +924,30 @@ static int current(vgpu_surface *s) { return !lost && s->generation == generatio
 static void frame_end(vgpu_surface *s, int release) {
   if (!s->frame.texture) return;
   w.TextureViewRelease(s->frame.view);
-  if (release) w.TextureRelease(s->frame.texture);
+  if (release && !s->shown) w.TextureRelease(s->frame.texture);
   s->frame.view = s->frame.target = NULL;
   s->frame.texture = NULL;
 }
-int32_t vgpu_surface_configure(vgpu_surface *s, int32_t width, int32_t height, int32_t format, int32_t vsync,
-                               int32_t latency) {
-  if (gone()) return 1;
-  // wgpu ends the process for these.
-  if (width < 1 || height < 1 || (uint32_t)width > largest || (uint32_t)height > largest) {
-    char size[64];
-    snprintf(size, sizeof size, "%dx%d, at most %u a side", width, height, largest);
-    fail_text("no surface of this size", size);
+// A ghost has one texture in place of a swap chain. So it is no proof of what only that does: wait for the display, take
+// turns between images, go out of date when the window changes, refuse a window a second one, or need the window's
+// thread. Tests of these need a real window.
+static int32_t size_ghost(vgpu_surface *s, int32_t width, int32_t height, int32_t format) {
+  WGPUTextureDescriptor d = {.usage = WGPUTextureUsage_RenderAttachment | WGPUTextureUsage_CopySrc,
+                             .dimension = WGPUTextureDimension_2D, .size = {(uint32_t)width, (uint32_t)height, 1},
+                             .format = format_of(format), .mipLevelCount = 1, .sampleCount = 1};
+  catcher c;
+  catch_errors(&c);
+  WGPUTexture t = w.DeviceCreateTexture(device, &d);
+  if (caught(&c)) {
+    if (t) w.TextureRelease(t);
     return 1;
   }
-  char why[256] = "";
-  if (!no_gpu && !vgpu_os_presentable(s->handle, why, sizeof why)) {
-    fail_text("nothing can be shown in this window", why);
-    return 1;
-  }
-  frame_end(s, current(s));
+  if (s->ghost) w.TextureRelease(s->ghost);
+  s->ghost = t;
+  return 0;
+}
+static int32_t size_window(vgpu_surface *s, int32_t width, int32_t height, int32_t format, int32_t vsync,
+                           int32_t latency) {
   if (!s->surface || (s->generation && s->generation != generation)) {
     // It still has the lost device, and perhaps a frame of it.
     if (s->surface && vgpu_os_one_surface()) {
@@ -958,6 +970,27 @@ int32_t vgpu_surface_configure(vgpu_surface *s, int32_t width, int32_t height, i
   w.SurfaceConfigure(s->surface, &c);
   if (caught(&e)) return 1;
   vgpu_os_configured(s->handle);
+  return 0;
+}
+int32_t vgpu_surface_configure(vgpu_surface *s, int32_t width, int32_t height, int32_t format, int32_t vsync,
+                               int32_t latency) {
+  if (gone()) return 1;
+  // wgpu ends the process for these.
+  if (width < 1 || height < 1 || (uint32_t)width > largest || (uint32_t)height > largest) {
+    char size[64];
+    snprintf(size, sizeof size, "%dx%d, at most %u a side", width, height, largest);
+    fail_text("no surface of this size", size);
+    return 1;
+  }
+  if (!s->shown && !no_gpu) {
+    char why[256] = "";
+    if (!vgpu_os_presentable(s->handle, why, sizeof why)) {
+      fail_text("nothing can be shown in this window", why);
+      return 1;
+    }
+  }
+  frame_end(s, current(s));
+  if (s->shown ? size_ghost(s, width, height, format) : size_window(s, width, height, format, vsync, latency)) return 1;
   s->generation = generation;
   s->frame.width = width;
   s->frame.height = height;
@@ -974,6 +1007,12 @@ vgpu_texture *vgpu_surface_acquire(vgpu_surface *s) {
     return NULL;
   }
   if (s->frame.texture) return &s->frame;
+  if (s->shown) {
+    if (!*s->shown) return NULL;
+    s->frame.texture = s->ghost;
+    s->frame.view = s->frame.target = w.TextureCreateView(s->ghost, NULL);
+    return &s->frame;
+  }
   if (!no_gpu && !vgpu_os_visible(s->handle)) return NULL;
   for (int again = 0; again < 2; again++) {
     WGPUSurfaceTexture t = {0};
@@ -993,12 +1032,25 @@ vgpu_texture *vgpu_surface_acquire(vgpu_surface *s) {
 }
 void vgpu_surface_present(vgpu_surface *s) {
   if (!s->frame.texture) return;
-  frame_end(s, current(s) && w.SurfacePresent(s->surface) == WGPUStatus_Success);
+  frame_end(s, !s->shown && current(s) && w.SurfacePresent(s->surface) == WGPUStatus_Success);
 }
 void vgpu_surface_free(vgpu_surface *s) {
   frame_end(s, current(s));
   if (s->surface) w.SurfaceRelease(s->surface);
+  if (s->ghost) w.TextureRelease(s->ghost);
   free(s);
+}
+void *vgpu_test_ghost(void *handle, int32_t shown) {
+  int32_t *number = handle ? ghost_of(handle) : malloc(sizeof *number);
+  *number = shown;
+  return (char *)number + 1;
+}
+vgpu_read *vgpu_test_ghost_read(vgpu_surface *s) {
+  if (!s->ghost) return NULL;
+  vgpu_texture t = s->frame;
+  t.texture = s->ghost;
+  t.usage = VGPU_TEXTURE_READ;
+  return vgpu_texture_read_start(&t);
 }
 
 // The times of passes. Those of one submit write two each into a query set of its own. Only when the GPU has
