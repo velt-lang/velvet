@@ -77,7 +77,7 @@ static Cursor unseen;
 
 enum { WM_PROTOCOLS, WM_DELETE_WINDOW, WM_STATE, NET_WM_PING, NET_WM_PID, NET_WM_NAME, UTF8_STRING, NET_WM_STATE, FULLSCREEN,
        MAX_VERT, MAX_HORZ, HIDDEN, NET_SUPPORTED, NET_ACTIVE_WINDOW, NET_WM_MOVERESIZE, NET_FRAME_EXTENTS,
-       NET_SUPPORTING_WM_CHECK, MOTIF_WM_HINTS, ATOMS };
+       NET_SUPPORTING_WM_CHECK, MOTIF_WM_HINTS, ABOVE, ATOMS };
 static Atom atoms[ATOMS];
 
 static vui_window *window_of(Window x) {
@@ -154,7 +154,7 @@ static int start(void) {
       "WM_PROTOCOLS", "WM_DELETE_WINDOW", "WM_STATE", "_NET_WM_PING", "_NET_WM_PID", "_NET_WM_NAME", "UTF8_STRING",
       "_NET_WM_STATE", "_NET_WM_STATE_FULLSCREEN", "_NET_WM_STATE_MAXIMIZED_VERT", "_NET_WM_STATE_MAXIMIZED_HORZ",
       "_NET_WM_STATE_HIDDEN", "_NET_SUPPORTED", "_NET_ACTIVE_WINDOW", "_NET_WM_MOVERESIZE", "_NET_FRAME_EXTENTS",
-      "_NET_SUPPORTING_WM_CHECK", "_MOTIF_WM_HINTS"};
+      "_NET_SUPPORTING_WM_CHECK", "_MOTIF_WM_HINTS", "_NET_WM_STATE_ABOVE"};
   for (int i = 0; i < ATOMS; i++) atoms[i] = x_XInternAtom(display, names[i], False);
   // The desktop's scale is the letters' dots an inch: 96 is one pixel a point.
   char *resources = x_XResourceManagerString(display);
@@ -179,6 +179,8 @@ static int start(void) {
   vui_x11_text_start(display, scale);
   vui_x11_clip_start(display, root);
   vui_x11_screens_start(display, root);
+  vui_x11_drop_start(display, root, scale);
+  vui_x11_see_start(display, root, screen);
   return 1;
 }
 
@@ -307,16 +309,19 @@ static void turned(vui_window *w, int32_t n) {
 }
 static void look_at_state(vui_window *w) {
   unsigned long n;
-  int is_full = 0, tall = 0, broad = 0, hidden = 0;
+  int is_full = 0, tall = 0, broad = 0, hidden = 0, above = 0;
   unsigned long *all = longs(of(w)->window, atoms[NET_WM_STATE], XA_ATOM, &n);
   for (unsigned long i = 0; i < n; i++) {
     is_full |= all[i] == atoms[FULLSCREEN];
     tall |= all[i] == atoms[MAX_VERT];
     broad |= all[i] == atoms[MAX_HORZ];
     hidden |= all[i] == atoms[HIDDEN];
+    above |= all[i] == atoms[ABOVE];
   }
   if (all) x_XFree(all);
   vui_told_maximised(w, tall && broad);
+  // (A window that hides loses its states: this one comes back with it.) The user may have asked the window manager.
+  if (of(w)->mapped && of(w)->handle.shown) vui_told_flags(w, above ? w->flags | VUI_WINDOW_ON_TOP : w->flags & ~VUI_WINDOW_ON_TOP);
   if (hidden != w->minimised) vui_told_minimised(w, hidden);
   if (is_full == w->full || (w->changing && is_full != w->want_full)) return;
   // The state is told first and the size after it; ours comes after the resizes. (It may have the size already.)
@@ -345,6 +350,8 @@ static void take_keyboard(vui_window *w) {
   else x_XSetInputFocus(display, of(w)->window, RevertToPointerRoot, CurrentTime);
 }
 
+static void solid(vui_window *w) { vui_x11_solid(w, of(w)->window, scale); }
+
 static void on_event(XEvent *e) {
   if (e->type == GenericEvent) {
     if (raw_events && e->xcookie.extension == raw_events && x_XGetEventData(display, &e->xcookie)) {
@@ -359,11 +366,11 @@ static void on_event(XEvent *e) {
     }
     return;
   }
-  if (vui_x11_clip_event(e) || vui_x11_screens_event(e)) return;
+  if (vui_x11_clip_event(e) || vui_x11_screens_event(e) || vui_x11_see_event(e)) return;
   if (e->type == KeyPress || e->type == KeyRelease) vui_x11_clip_input(e->xkey.time);
   if (e->type == ButtonPress || e->type == ButtonRelease) vui_x11_clip_input(e->xbutton.time);
   vui_window *w = window_of(e->xany.window);
-  if (!w) return;
+  if (vui_x11_drop_event(w, e) || !w) return;
   int changed;
   switch (e->type) {
     case KeyPress:
@@ -389,6 +396,8 @@ static void on_event(XEvent *e) {
     case MapNotify:
       of(w)->mapped = 1;
       look_at_place(w);
+      // A window manager may hear of the parts for its frame around the window only from now on (Openbox).
+      if (w->solids >= 0) solid(w);
       if (of(w)->wants_keyboard) take_keyboard(w);
       break;
     case UnmapNotify: of(w)->mapped = 0; break;
@@ -462,6 +471,19 @@ static void parts(vui_window *w) {
 }
 static void *surface(vui_window *w) { return &of(w)->handle; }
 
+// Before it shows, a window's states are written on it; after that the window manager is asked.
+static void write_top(vui_window *w, int on) {
+  x_XChangeProperty(display, of(w)->window, atoms[NET_WM_STATE], XA_ATOM, 32, PropModeReplace,
+                    (const unsigned char *)&atoms[ABOVE], on);
+}
+static int top(vui_window *w, int on) {
+  if (gone || !supports(ABOVE)) return 0;
+  if (of(w)->handle.shown) ask(w, NET_WM_STATE, on, (long)atoms[ABOVE], 0, 1, 0);
+  else write_top(w, on);
+  return on;
+}
+static void files(vui_window *w) { vui_x11_drop_changed(w, of(w)->window); }
+
 static int open(vui_window *w) {
   if (gone) return 0;
   int32_t wide = pixels(w->width), high = pixels(w->height);
@@ -473,8 +495,12 @@ static int open(vui_window *w) {
                                           PointerMotionMask | EnterWindowMask | LeaveWindowMask | FocusChangeMask |
                                           StructureNotifyMask | PropertyChangeMask,
                             .bit_gravity = NorthWestGravity}; // the old picture stays put while a new one is drawn
-  Window made = x_XCreateWindow(display, root, x, y, (unsigned)wide, (unsigned)high, 0, CopyFromParent, InputOutput,
-                                CopyFromParent, CWEventMask | CWBitGravity, &a);
+  // A kind of its own for a clear one, for its whole life: the compositor may still come. It can't have its parent's
+  // colours and border then.
+  XVisualInfo kind = {.visual = CopyFromParent, .depth = CopyFromParent};
+  int clear = w->wanted & VUI_WINDOW_CLEAR && vui_x11_see_kind(&kind, &a.colormap);
+  Window made = x_XCreateWindow(display, root, x, y, (unsigned)wide, (unsigned)high, 0, kind.depth, InputOutput, kind.visual,
+                                CWEventMask | CWBitGravity | (clear ? CWColormap | CWBorderPixel | CWBackPixel : 0), &a);
   if (!made) return 0;
   land *l = w->own = calloc(1, sizeof *l);
   l->window = l->text.window = made;
@@ -490,12 +516,15 @@ static int open(vui_window *w) {
   title(w);
   limits(w);
   parts(w);
+  if (clear && vui_x11_sees()) w->flags |= VUI_WINDOW_CLEAR;
+  if (w->wanted & VUI_WINDOW_ON_TOP && top(w, 1)) w->flags |= VUI_WINDOW_ON_TOP;
   return 1;
 }
 static void close_window(vui_window *w) {
   vui_x11_touch_closed(w);
   vui_bar_closed(w);
   vui_x11_text_closed(w);
+  vui_x11_drop_closed(w);
   if (of(w)->cursor) x_XFreeCursor(display, of(w)->cursor);
   x_XDestroyWindow(display, of(w)->window);
   x_XFlush(display);
@@ -503,6 +532,7 @@ static void close_window(vui_window *w) {
 }
 static void show(vui_window *w, int visible) {
   land *l = of(w);
+  if (visible && !l->handle.shown) write_top(w, w->flags & VUI_WINDOW_ON_TOP ? 1 : 0);
   l->handle.shown = visible && !gone;
   if (visible) {
     x_XMapRaised(display, l->window);
@@ -626,7 +656,8 @@ static void frame(vui_window *w) {
 const linux_system vui_x11 = {
     .windows = {.open = open, .close = close_window, .show = show, .focus = take_keyboard, .title = title, .size = size,
                 .limits = limits, .place = place, .full = full, .drag = drag, .cursor = cursor, .frame = frame,
-                .lock = lock, .surface = surface, .has_bar = has_bar, .parts = parts,
+                .lock = lock, .surface = surface, .has_bar = has_bar, .parts = parts, .top = top,
+                .solid = solid, .files = files,
                 .text = vui_x11_text, .set_clipboard = vui_x11_clip_set, .ask_clipboard = vui_x11_clip_ask,
                 .clipboard_over = vui_x11_clip_over},
     .start = start, .fd = file, .prepare = prepare, .read = take, .minimise = minimise, .maximise = maximise};

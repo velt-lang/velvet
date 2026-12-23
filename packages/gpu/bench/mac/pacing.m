@@ -101,7 +101,7 @@ static const char *const wgsl =
   CGSize size = [view convertSizeToBacking:view.bounds.size];
   if (way->wgpu) {
     surface = vgpu_surface_new((__bridge void *)layer);
-    vgpu_surface_configure(surface, (int)size.width, (int)size.height, VGPU_FORMAT_BGRA8, 1, way->drawables - 1);
+    vgpu_surface_configure(surface, (int)size.width, (int)size.height, VGPU_FORMAT_BGRA8, 1, way->drawables - 1, 0);
   } else {
     layer.device = device;
     layer.pixelFormat = MTLPixelFormatBGRA8Unorm;

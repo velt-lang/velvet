@@ -28,6 +28,9 @@ case "$(uname -s)" in
     grep -q 127.0.0.1 "$work/out" || { echo "FAIL the child never ran"; cat "$work/out"; bad=1; }
     end() { MSYS_NO_PATHCONV=1 taskkill /F /IM "$name" > /dev/null 2>&1; } ;;
   *)
+    # ps puts brackets round the name of a program that is ending; a compiler's may be large then too.
+    ln -s "$(command -v perl)" "$work/(veltc)"
+    is "a compiler that is ending is known as one" 0 'has them' perl "$limit" 40 "$work/(veltc)" -e '$x = q(x) x (300 * 1048576); print qq(has them\n); sleep 4'
     is "the time's end ends all" 124 'killed after 3s' perl "$limit" 3 sh -c 'sleep 40 & echo $! > "$0"; wait' "$work/pid"
     left() { kill -0 "$(cat "$work/pid")" 2> /dev/null; }
     end() { kill "$(cat "$work/pid")"; } ;;

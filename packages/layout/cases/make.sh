@@ -12,5 +12,5 @@ tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 "$here/../../../scripts/limit.pl" "${LIMIT:-60}" "$BROWSER" --headless=new --user-data-dir="$tmp/profile" --no-first-run \
   --disable-gpu --dump-dom "file://$here/cases.html${1:+#$1}" > "$tmp/page" 2> "$tmp/log" || { tail -5 "$tmp/log" >&2; exit 1; }
 sed -n '/<pre id="out">/,/<\/pre>/p' "$tmp/page" | sed 's/.*<pre id="out">//; s/<\/pre>.*//' | sed '/^$/d' > "$tmp/boxes"
-[ -s "$tmp/boxes" ] || { echo "cases: the page gave no boxes" >&2; exit 1; }
+grep -q "^#" "$tmp/boxes" || { echo "cases: the page gave no boxes" >&2; exit 1; }
 if [ $# = 0 ]; then mv "$tmp/boxes" "$keep"; grep -c '^#' "$keep"; else cat "$tmp/boxes"; fi

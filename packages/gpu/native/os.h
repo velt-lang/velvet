@@ -16,6 +16,9 @@ const char *vgpu_os_why(void);
 WGPUInstanceBackend vgpu_os_backends(void);
 // A surface for a window's handle (the platform package's `vui_window_surface`); NULL: that is no window here.
 WGPUSurface vgpu_os_surface(const vgpu_functions *w, WGPUInstance instance, void *handle);
+// The mode in which this system shows premultiplied colours over what is behind a window. Whether a window has it is asked
+// of its surface: wgpu ends the process for a mode that it hasn't got.
+WGPUCompositeAlphaMode vgpu_os_clear(void);
 // Whether the window is where it can be drawn to now; 0: a frame of it is none, and nothing is asked of wgpu.
 int32_t vgpu_os_visible(void *handle);
 // Whether a window can have one surface only: after a lost device the old one is let go of before the new is made.
@@ -23,6 +26,11 @@ int32_t vgpu_os_visible(void *handle);
 int32_t vgpu_os_one_surface(void);
 // Whether a surface of this window can be sized now; 0: no, and the reason in `why`. (wgpu ends the process.)
 int32_t vgpu_os_presentable(void *handle, char *why, size_t size);
+// From now on the GPU of this name is the one that is looked at; NULL: none, and nothing of it is kept.
+void vgpu_os_watch(const char *adapter);
+// Whether the system took that GPU's device away, and why, where it can be asked: wgpu ends the process for what is
+// submitted after that. Where it says no, the loss is known by the first call that fails.
+int32_t vgpu_os_removed(char *why, size_t size);
 // Waits about 0.1 ms, never much less: how often a wait looks is what its patience is counted in.
 void vgpu_os_nap(void);
 // After wgpu has sized it: what wgpu leaves in a way we don't want.
