@@ -1,0 +1,264 @@
+// gpu: a function with an ordinary loop: on the processor it is called once, on the graphics card each turn is a run, and
+// both come to the same. Without a graphics card (`VELVET_GPU=none`) all of it runs on the processor.
+
+import {
+  gpu,
+  GpuArray,
+  GpuCode,
+  gpuCode,
+  GpuFunction,
+  GpuFunctionOptions,
+  index,
+} from "../src/lib";
+import { describe, expect, it } from "velt/test";
+import { onlyGpuAsync } from "./helpers";
+import { said } from "./mistakes";
+import { MOVE, MOVE_ALL, move, moveAll } from "./programs";
+
+/** Every kind of value, the turn's number in it, and one that is left out. */
+@gpu
+function mix(x: f32[], by: f32, on: bool, more: i32): void {
+  for (let i = 0; i < x.length; i++) {
+    if (i === 3) {
+      continue;
+    }
+    x[i] = x[i] * by + (on ? 1.0 : 0.0) + (more as f32) + (i as f32);
+  }
+}
+
+/** Counted by another array than the one it writes. */
+@gpu
+function wide(to: u32[], from: readonly u32[]): void {
+  for (let i: u32 = 0; i < from.length; i++) {
+    to[i] = from[i] * 3 + i;
+  }
+}
+
+@gpu
+function first(x: u32[], n: u32): void {
+  for (let i: u32 = 0; i < n; i++) {
+    x[i] = i + 1;
+  }
+}
+
+@gpu
+function signed(x: i32[], n: i32): void {
+  for (let i: i32 = 0; i < n; i++) {
+    x[i] = 7 - i;
+  }
+}
+
+/** A table, in any order, and one place for each. */
+@gpu
+function look(to: u32[], at: readonly u32[], table: readonly u32[]): void {
+  for (let i = 0; i < to.length; i++) {
+    to[i] = table[at[i] % (table.length as u32)] + 1;
+  }
+}
+
+/** One, two and four numbers a turn. */
+@gpu
+function lengths(to: f32[], one: readonly f32[], two: readonly f32[], four: readonly f32[]): void {
+  for (let i: u32 = 0; i < to.length; i++) {
+    const k = i * 4;
+    const four4: f32 = four[k] + four[k + 1] + four[k + 2] + four[k + 3];
+    to[i] = one[i] + two[i * 2] * two[i * 2 + 1] + four4;
+  }
+}
+
+/** With an index it may write more than one number a run. */
+@gpu
+function pairs(to: u32[], one: readonly u32[], @index i: u32): void {
+  to[i * 2] = one[i];
+  to[i * 2 + 1] = one[i] + 100;
+}
+
+const MIX: GpuCode<typeof mix> = gpuCode(mix);
+const WIDE: GpuCode<typeof wide> = gpuCode(wide);
+const FIRST: GpuCode<typeof first> = gpuCode(first);
+const SIGNED: GpuCode<typeof signed> = gpuCode(signed);
+const LOOK: GpuCode<typeof look> = gpuCode(look);
+const LENGTHS: GpuCode<typeof lengths> = gpuCode(lengths);
+const PAIRS: GpuCode<typeof pairs> = gpuCode(pairs);
+
+const HERE: GpuFunctionOptions = { on: "processor" };
+const SIDES: GpuFunctionOptions[] = [HERE, {}];
+
+async function onBoth(run: (side: GpuFunctionOptions) => Promise<string>): Promise<string> {
+  const [here, there] = [await run(SIDES[0]), await run(SIDES[1])];
+  return here === there ? here : `processor: ${here}; graphics card: ${there}`;
+}
+
+describe("a loop", () => {
+  it("does what calling the function does", async () => {
+    const all = new Array<f32>(200).fill(0.0).map((_, i): f32 => (i as f32) * 0.5);
+    const wanted = all.slice();
+    mix(wanted, 2.0, true, -10);
+    const got = await onBoth(async (side) => {
+      const x = new GpuArray<f32>(all);
+      new GpuFunction(MIX, side).runLoop([x, 2.0, true, -10]);
+      return (await x.read()).join();
+    });
+    expect(got).toBe(wanted.join());
+  });
+
+  it("moves particles as the same function with an index does", async () => {
+    const n: i64 = 1000;
+    const zeros = (): f32[] => new Array<f32>(n).fill(0.0);
+    const [x, y, z, vx, vy, vz] = [zeros(), zeros(), zeros(), zeros(), zeros(), zeros()];
+    const left = new Array<u32>(n).fill(0).map((_, i) => (i as u32) % 64);
+    const [px, py, pz] = [x.slice(), y.slice(), z.slice()];
+    const [pu, pv, pw, lives] = [vx.slice(), vy.slice(), vz.slice(), left.slice()];
+    for (let k: u32 = 0; k < 100; k++) {
+      moveAll(x, y, z, vx, vy, vz, left, k);
+      for (let i: u32 = 0; i < (n as u32); i++) {
+        move(px, py, pz, pu, pv, pw, lives, k, i);
+      }
+    }
+    expect(`${y.join()} ${left.join()}`).toBe(`${py.join()} ${lives.join()}`);
+    // (Between the processor and the graphics card an f32 may differ; between the two forms on one side nothing does.)
+    for (const side of SIDES) {
+      const got: string[] = [];
+      for (const loop of [true, false]) {
+        const a = [0, 1, 2, 3, 4, 5].map((_) => new GpuArray<f32>(n));
+        const l = new GpuArray<u32>(new Array<u32>(n).fill(0).map((_, i) => (i as u32) % 64));
+        const [all, one] = [new GpuFunction(MOVE_ALL, side), new GpuFunction(MOVE, side)];
+        for (let k: u32 = 0; k < 100; k++) {
+          if (loop) {
+            all.runLoop([a[0], a[1], a[2], a[3], a[4], a[5], l, k]);
+          } else {
+            one.run(n, [a[0], a[1], a[2], a[3], a[4], a[5], l, k]);
+          }
+        }
+        expect((await l.read()).join()).toBe(left.join());
+        got.push(`${(await a[1].read()).join()} ${(await a[3].read()).join()}`);
+      }
+      expect(got[0] === got[1] ? "the same" : "other numbers").toBe("the same");
+      if (side.on === "processor") {
+        expect(got[0]).toBe(`${y.join()} ${vx.join()}`);
+      }
+    }
+  });
+
+  it("is counted by the array it says, not by the one it writes", async () => {
+    const got = await onBoth(async (side) => {
+      const to = new GpuArray<u32>([9, 9, 9, 9]);
+      new GpuFunction(WIDE, side).runLoop([to, new GpuArray<u32>([1, 2, 3])]);
+      return (await to.read()).join();
+    });
+    expect(got).toBe("3,7,11,9");
+  });
+
+  it("is counted by a number, and has no turn for 0 or less", async () => {
+    const got = await onBoth(async (side) => {
+      const [x, y] = [new GpuArray<u32>(5), new GpuArray<i32>(5)];
+      const [f, g] = [new GpuFunction(FIRST, side), new GpuFunction(SIGNED, side)];
+      f.runLoop([x, 3]);
+      f.runLoop([x, 0]);
+      g.runLoop([y, 2]);
+      g.runLoop([y, 0]);
+      g.runLoop([y, -1]);
+      g.runLoop([y, -2147483648]);
+      return `${(await x.read()).join()} ${(await y.read()).join()}`;
+    });
+    expect(got).toBe("1,2,3,0,0 7,6,0,0,0");
+  });
+
+  it("has nothing to do with an empty array", async () => {
+    const got = await onBoth(async (side) => {
+      const x = new GpuArray<f32>(0);
+      new GpuFunction(MIX, side).runLoop([x, 2.0, true, 1]);
+      return `${(await x.read()).length}`;
+    });
+    expect(got).toBe("0");
+  });
+
+  it("may have more turns than 65,535 workgroups", async () => {
+    const n: i64 = 65535 * 64 + 1000;
+    const got = await onBoth(async (side) => {
+      const x = new GpuArray<u32>(n);
+      new GpuFunction(FIRST, side).runLoop([x, n as u32]);
+      const all = await x.read();
+      let wrong: i64 = -1;
+      for (let i: i64 = 0; i < n && wrong < 0; i++) {
+        wrong = all[i] === (i as u32) + 1 ? -1 : i;
+      }
+      return `${wrong}`;
+    });
+    expect(got).toBe("-1");
+  });
+
+  it("says which array is too short for its turns, and takes a table of any length", async () => {
+    for (const side of SIDES) {
+      const [three, two] = [new GpuArray<u32>(3), new GpuArray<u32>(2)];
+      expect(said(() => new GpuFunction(WIDE, side).runLoop([two, three]))).toBe(
+        "RangeError: gpu: wide: to has 2 numbers for 3 runs: resize it, or run fewer",
+      );
+      expect(said(() => new GpuFunction(FIRST, side).runLoop([two, 3]))).toContain(
+        "x has 2 numbers for 3 runs",
+      );
+      expect(said(() => new GpuFunction(FIRST, side).runLoop([new GpuArray<u32>(0), 3]))).toContain(
+        "x has 0 numbers for 3 runs",
+      );
+    }
+    const got = await onBoth(async (side) => {
+      const to = new GpuArray<u32>(5);
+      const at = new GpuArray<u32>([4, 3, 2, 1, 0]);
+      new GpuFunction(LOOK, side).runLoop([to, at, new GpuArray<u32>([10, 20])]);
+      return (await to.read()).join();
+    });
+    expect(got).toBe("11,21,11,21,11");
+  });
+
+  it("reads one, two and four numbers a turn", async () => {
+    const some = (n: i64): f32[] => new Array<f32>(n).fill(0.0).map((_, i): f32 => i as f32);
+    const wanted = some(4);
+    lengths(wanted, some(4), some(8), some(16));
+    const got = await onBoth(async (side) => {
+      const to = new GpuArray<f32>(4);
+      const [one, two, four] = [4, 8, 16].map((n) => new GpuArray<f32>(some(n as i64)));
+      new GpuFunction(LENGTHS, side).runLoop([to, one, two, four]);
+      return (await to.read()).join();
+    });
+    expect(got).toBe(wanted.join());
+  });
+
+  it("is told apart from a function that is given its index", async () => {
+    const [x, y] = [new GpuArray<u32>(4), new GpuArray<u32>([1, 2])];
+    const [f, g] = [new GpuFunction(FIRST, HERE), new GpuFunction(PAIRS, HERE)];
+    expect(said(() => f.run(2, [x]))).toContain("first has a loop, which says itself how often");
+    // (The types take it: nothing in them says which of its numbers is the index.)
+    expect(said(() => g.runLoop([x, y, 1]))).toContain("pairs has no loop, but an @index");
+    const got = await onBoth(async (side) => {
+      new GpuFunction(PAIRS, side).run(2, [x, y]);
+      return (await x.read()).join();
+    });
+    expect(got).toBe("1,101,2,102");
+  });
+
+  onlyGpuAsync("goes from side to side, each after the other", async () => {
+    const x = new GpuArray<f32>([1.0, 2.0]);
+    for (const side of [HERE, {}, {}, HERE, {}] as GpuFunctionOptions[]) {
+      new GpuFunction(MIX, side).runLoop([x, 2.0, false, 1]);
+    }
+    const wanted: f32[] = [1.0, 2.0];
+    for (let k = 0; k < 5; k++) {
+      mix(wanted, 2.0, false, 1);
+    }
+    expect((await x.read()).join()).toBe(wanted.join());
+  });
+
+  it("knows which arrays need a number for each turn", () => {
+    const of = <F>(c: GpuCode<F>): string => {
+      return c.params
+        .filter((p) => p.kind === "buffer")
+        .map((p) => `${p.name} ${p.perRun}`)
+        .join();
+    };
+    expect(of(WIDE)).toBe("to true,from true");
+    expect(of(LOOK)).toBe("to true,at true,table false");
+    // Only the first is known to be long enough: two and four numbers a turn count as a table.
+    expect(of(LENGTHS)).toBe("to true,one true,two false,four false");
+    expect(of(PAIRS)).toBe("to false,one true");
+  });
+});

@@ -7,10 +7,13 @@ import {
   ComputePass,
   errorCount,
   Format,
+  gpu,
   GpuArray,
   GpuCode,
+  gpuCode,
   GpuFunction,
   GpuParam,
+  index,
   loseGpuForTest,
   Pass,
   Pipeline,
@@ -33,48 +36,26 @@ function zeros(n: i64): f32[] {
 }
 
 /** `x[i] = x[i] * by + (on ? 1 : 0) + more`, with every kind of value there is. */
-function change(x: f32[], by: f32, on: bool, more: i32, i: u32): void {
+@gpu
+function change(x: f32[], by: f32, on: bool, more: i32, @index i: u32): void {
   x[i] = x[i] * by + (on ? 1.0 : 0.0) + (more as f32);
 }
 
-const N = "change_c1h2g3";
-const CHANGE: GpuCode<typeof change> = {
-  target: "wgsl",
-  call: change,
-  name: "change",
-  symbol: N,
-  params: [
-    buffer(N, "x", "f32", true),
-    value("by", "f32"),
-    value("on", "bool"),
-    value("more", "i32"),
-    indexed("i"),
-  ],
-  result: null,
-  items: [item(N, "change.velt", 3, `fn ${N}(by: f32, on: bool, more: i32, i: u32) {
-  ${N}_x[i] = ${N}_x[i] * by + select(0.0f, 1.0f, on) + f32(more);
-}`)],
-};
+const CHANGE: GpuCode<typeof change> = gpuCode(change);
 
 /** `to[i] = from[i]` */
-function copy(to: f32[], from: readonly f32[], i: u32): void {
+@gpu
+function copy(to: f32[], from: readonly f32[], @index i: u32): void {
   to[i] = from[i];
 }
 
-const K = "copy_k4l5m6";
-const COPY: GpuCode<typeof copy> = {
-  target: "wgsl",
-  call: copy,
-  name: "copy",
-  symbol: K,
-  params: [buffer(K, "to", "f32", true), buffer(K, "from", "f32", false), indexed("i")],
-  result: null,
-  items: [item(K, "copy.velt", 9, `fn ${K}(i: u32) {\n  ${K}_to[i] = ${K}_from[i];\n}`)],
-};
+const COPY: GpuCode<typeof copy> = gpuCode(copy);
+const K = COPY.symbol;
 
 type Reads = readonly f32[];
 
 /** `to[i]` = the sum of the others at `i`. */
+@gpu
 function sum(
   to: f32[],
   a: Reads,
@@ -85,7 +66,7 @@ function sum(
   f: Reads,
   g: Reads,
   h: Reads,
-  i: u32,
+  @index i: u32,
 ): void {
   to[i] = a[i] + b[i] + c[i] + d[i] + e[i] + f[i] + g[i] + h[i];
 }
@@ -170,20 +151,8 @@ describe("a function on the graphics card", () => {
 
   it("may have more than the eight arrays that every device takes", async () => {
     // All graphics cards of desktops have more, if they are asked for when the device opens.
-    const name = "sum_s1u2m3";
-    const names = new Array<i64>(9).fill(0).map((_, i) => `a${i}`);
-    const all = names.slice(1).map((n) => `${name}_${n}[i]`).join(" + ");
-    const nine: GpuCode<typeof sum> = {
-      target: "wgsl",
-      call: sum,
-      name: "sum",
-      symbol: name,
-      params: [...names.map((n) => buffer(name, n, "f32", n === "a0")), indexed("i")],
-      result: null,
-      items: [item(name, "sum.velt", 1, `fn ${name}(i: u32) {\n  ${name}_a0[i] = ${all};\n}`)],
-    };
     const [to, one] = [new GpuArray<f32>(2), new GpuArray<f32>([1.0, 2.0])];
-    new GpuFunction(nine).run(2, [to, one, one, one, one, one, one, one, one]);
+    new GpuFunction(gpuCode(sum)).run(2, [to, one, one, one, one, one, one, one, one]);
     expect((await to.read()).join()).toBe("8,16");
   });
 
@@ -345,28 +314,23 @@ describe("a wrong argument", () => {
   it("is said, with what to do", () => {
     const [a, b] = [new GpuArray<f32>(4), new GpuArray<f32>(2)];
     expect(said(() => f.run(4, [a, b]))).toBe(
-      "RangeError: gpu: copy: from has 2 numbers for 4 runs: resize it, run fewer, or, if it isn't one number an index, name it in `tables`",
+      "RangeError: gpu: copy: from has 2 numbers for 4 runs: resize it, or run fewer",
     );
     expect(said(() => f.run(2, [a, a]))).toBe(
       "TypeError: gpu: copy: to and from are the same GpuArray, and to is written: give one a copy",
     );
     expect(said(() => f.run(-1, [a, b]))).toContain("-1 runs: there can be 0 to 4294967295");
-    expect(said(() => new GpuFunction(COPY, { tables: ["form"] }))).toContain(
-      'copy has no array parameter "form"',
-    );
     f.run(4, [a, new GpuArray<f32>(0)]);
-    // (It doesn't keep to the table's length, which stops the program on the processor.)
-    new GpuFunction(COPY, { tables: ["from"], on: "card" }).run(4, [a, b]);
     waitForGpu();
   });
 
   it("is said of a function that can't run", () => {
     const none: GpuCode<typeof copy> = { ...COPY, params: COPY.params.slice(0, 2) };
     expect(said(() => new GpuFunction(none))).toBe(
-      "TypeError: gpu: copy has to have one index, the number of the run, and has none: mark a u32 parameter with @index",
+      "TypeError: gpu: copy has to have one index, the number of the run, and has none: write a loop over an array in it, or mark a u32 parameter with @index",
     );
     const two: GpuCode<typeof copy> = { ...COPY, params: [...COPY.params, indexed("k")] };
-    expect(said(() => new GpuFunction(two))).toContain("and has 2: mark");
+    expect(said(() => new GpuFunction(two))).toContain("and has 2: write");
     const early: GpuCode<typeof copy> = { ...COPY, params: COPY.params.toReversed() };
     expect(said(() => new GpuFunction(early))).toContain(
       "its index, i, has to be its last parameter",
@@ -391,7 +355,11 @@ describe("a wrong argument", () => {
     expect(run([to, value("by", "f32")])).toContain("by is a f32, not a GpuArray");
     const wrong: GpuCode<typeof change> = {
       ...CHANGE,
-      params: [CHANGE.params[0], buffer(N, "by", "f32", false), ...CHANGE.params.slice(2)],
+      params: [
+        CHANGE.params[0],
+        buffer(CHANGE.symbol, "by", "f32", false),
+        ...CHANGE.params.slice(2),
+      ],
     };
     expect(said(() => new GpuFunction(wrong).run(4, [a, 1.0, true, 1]))).toContain(
       "by is an array: give it a GpuArray<f32>, not a number",
