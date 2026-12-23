@@ -32,6 +32,9 @@ reached and used by keyboard, and motion never stutters.
 - **`scroll: "x" | "y" | "both"`** is a style. Unlike in CSS nothing in it shrinks along that axis: here every
   view is a flex column whose children shrink, so rows with a height would collapse to fit, and never scroll.
   How far it goes counts absolute elements and what reaches out of what is in it, up to where that is cut off.
+- **What is in a box that scrolls or cuts off is seen inside its border**, and its round corners there: painted, pressed,
+  scrolled to, and where the bars are. The border itself is the box's. It takes no room in the layout, so such a box
+  wants a padding at least as wide: without one its content's ends stay under the border.
 - Speed and glide are the OS's events. Made here is only what happens beyond an end: a twentieth of the pull,
   and the swing back, with WebKit's numbers. Bars are the overlay kind, whatever the system's setting is.
 - Keys, `scrollTo` and `scrollToIndex` go there at once. Motion on the way is task 5's.
