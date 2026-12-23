@@ -210,4 +210,4 @@ const vui_system vui_win = {.open = win_open, .close = win_close, .show = win_sh
                             .title = win_title, .size = win_size, .limits = win_limits, .place = vui_place,
                             .full = vui_full, .drag = win_drag, .cursor = vui_cursor, .frame = vui_frame_ask,
                             .lock = vui_lock, .surface = win_surface, .has_bar = win_has_bar, .parts = vui_parts,
-                            .text = vui_text};
+                            .text = vui_text, .set_clipboard = vui_clip_set, .ask_clipboard = vui_clip_ask};

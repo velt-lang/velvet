@@ -30,6 +30,9 @@ static LRESULT CALLBACK hub(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
     case VUI_PADS_NEW:
       vui_pads_look();
       return 0;
+    case VUI_CLIP:
+      vui_clip_told((char *)lp);
+      return 0;
     case WM_TIMER:
       vui_run_due();
       return 0;

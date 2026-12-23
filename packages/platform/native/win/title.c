@@ -83,11 +83,10 @@ int vui_title_message(vui_window *w, UINT m, WPARAM wp, LPARAM lp, LRESULT *resu
       if (!button) return 0;
       int pressed = o->down && o->over == button;
       tell(w, button, 0);
-      WPARAM does = button == VUI_BUTTON_MINIMISE ? SC_MINIMIZE
-                    : button == VUI_BUTTON_CLOSE  ? SC_CLOSE
-                    : IsZoomed(o->hwnd)           ? SC_RESTORE
-                                                  : SC_MAXIMIZE;
-      if (pressed) PostMessageW(o->hwnd, WM_SYSCOMMAND, does, 0);
+      if (!pressed) return 1;
+      if (button == VUI_BUTTON_CLOSE) PostMessageW(o->hwnd, WM_CLOSE, 0, 0); // SC_CLOSE is nothing to a hidden window
+      WPARAM does = button == VUI_BUTTON_MINIMISE ? SC_MINIMIZE : IsZoomed(o->hwnd) ? SC_RESTORE : SC_MAXIMIZE;
+      if (button != VUI_BUTTON_CLOSE) PostMessageW(o->hwnd, WM_SYSCOMMAND, does, 0);
       return 1;
     }
   }

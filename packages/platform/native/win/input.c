@@ -36,8 +36,10 @@ static void key(vui_window *w, WPARAM vk, LPARAM lp, int down) {
     if (code == 0x36 || !(mods & 1)) vui_told_key(w, 0x36, 0, mods, NULL);
     return;
   }
-  // What it types comes as messages of its own.
-  vui_told_key(w, code, !down ? 0 : lp & (1 << 30) ? 2 : 1, mods, NULL);
+  // What it types comes as messages of its own. With Control: the letter it has in the user's layout.
+  UINT letter = mods & 2 ? MapVirtualKeyW((UINT)vk, MAPVK_VK_TO_CHAR) : 0;
+  char text[2] = {letter > ' ' && letter < 0x7F ? (char)letter : 0, 0};
+  vui_told_key(w, code, !down ? 0 : lp & (1 << 30) ? 2 : 1, mods, text[0] ? text : NULL);
 }
 
 // A UTF-16 unit that a key typed.

@@ -1,5 +1,6 @@
 // The Windows layer's own declarations. native/common has all of a window that isn't Windows'. All of it runs on the
-// first thread but `vui_wake`, the frames' clock (frames.c) and the look at the gamepads (pads.c).
+// first thread but `vui_wake`, the frames' clock (frames.c), the look at the gamepads (pads.c)
+// and the asking for the clipboard (clip.c).
 #ifndef VUI_WIN_H
 #define VUI_WIN_H
 
@@ -20,7 +21,8 @@ enum { VUI_MOUSE_BUTTONS = 5 };
 enum {
   VUI_WAKE = WM_APP,       // a turn
   VUI_TICK = WM_APP + 1,   // the display is ready for a frame
-  VUI_PADS_NEW = WM_APP + 2 // a gamepad came, went or changed
+  VUI_PADS_NEW = WM_APP + 2, // a gamepad came, went or changed
+  VUI_CLIP = WM_APP + 3      // what is on the clipboard
 };
 
 // Windows' part of a window (`own`).
@@ -76,5 +78,9 @@ HCURSOR vui_cursor_of(const char *name);
 void vui_cursor(vui_window *w);
 // pads.c
 void vui_pads_look(void);
+// clip.c
+void vui_clip_set(const char *text);
+void vui_clip_ask(vui_window *w);
+void vui_clip_told(char *text); // from malloc, or NULL; it frees it
 
 #endif
