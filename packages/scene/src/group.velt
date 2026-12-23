@@ -26,8 +26,16 @@ export type GroupOptions = Effects & {
 
 export type Glass = Effects & { x: f64; y: f64; width: f64; height: f64; radius?: f64 | Corners };
 
-/** Something painted: its edges in the pixels of a space. */
-export type Blob = { readonly space: i64; readonly edges: Clip };
+/**
+ * Something painted: its edges in the pixels of a space. What is in a layer is one with all else in that layer,
+ * `of`, to what is around; and it reaches further by the blurs it is in. 0: it is in none.
+ */
+export type Blob = {
+  readonly space: i64;
+  readonly edges: Clip;
+  readonly of: i64;
+  readonly reach: f64;
+};
 
 /** More than so many things in a group aren't compared with each other: it gets a layer. */
 const MOST: i64 = 48;
@@ -142,10 +150,13 @@ export function least(n: f64 | undefined, usual: f64): f64 {
   return n === undefined || n !== n ? usual : Math.max(0.0, n);
 }
 
-/** How wide a blur is where a pixel is `size` of the window's, if what is blurred is seen in all of `seen`. */
+/**
+ * How wide a blur is where a pixel is `size` of the window's, if what is blurred is seen in all of `seen`: so that
+ * the layer fits in a texture, with a little room for what glass in it takes from around it.
+ */
 function softness(blur: f64, size: f64, seen: Clip): f64 {
   const longest = Math.max(seen.right - seen.left, seen.bottom - seen.top);
-  const room = Math.max(0.0, (HIGHEST - 2.0 - longest) / (2.0 * REACH));
+  const room = Math.max(0.0, (HIGHEST - 64.0 - longest) / (2.0 * REACH));
   const sigma = blur * size;
   return sigma > 0.0 ? Math.min(sigma, SOFTEST, room) : 0.0;
 }
@@ -157,13 +168,25 @@ export function overlaps(blobs: readonly Blob[], from: i64, to: i64, spaces: Spa
   }
   for (let i = from + 1; i < to; i++) {
     const [a, home] = [blobs[i], homeOf(spaces, blobs[i].space)];
+    const edges = grown(a.edges, a.reach);
     for (let k = from; k < i; k++) {
-      if (homeOf(spaces, blobs[k].space) !== home || overlap(a.edges, blobs[k].edges)) {
+      const b = blobs[k];
+      if (a.of !== 0 && a.of === b.of) {
+        continue;
+      }
+      if (homeOf(spaces, b.space) !== home || overlap(edges, grown(b.edges, b.reach))) {
         return true;
       }
     }
   }
   return false;
+}
+
+/** Those are in the layer `of` now, whose blur reaches so far. */
+export function asOne(blobs: Blob[], from: i64, to: i64, of: i64, reach: f64): void {
+  for (let i = from; i < to; i++) {
+    blobs[i] = { ...blobs[i], of, reach: blobs[i].reach + reach };
+  }
 }
 
 /** The space around `n` whose pixels its own are. */
@@ -178,8 +201,8 @@ function homeOf(spaces: Spaces, n: i64): i64 {
 /** Notes something painted; much of it only by its edges. */
 export function note(blobs: Blob[], from: i64, b: Blob): void {
   const n: i64 = blobs.length;
-  if (n - from > MANY && blobs[n - 1].space === b.space) {
-    blobs[n - 1] = { space: b.space, edges: around(blobs[n - 1].edges, b.edges) };
+  if (n - from > MANY && blobs[n - 1].space === b.space && blobs[n - 1].of === b.of) {
+    blobs[n - 1] = { ...b, edges: around(blobs[n - 1].edges, b.edges) };
   } else {
     blobs.push(b);
   }
@@ -227,21 +250,22 @@ export function regions(groups: readonly Group[], blobs: readonly Blob[], spaces
   // What of that can be seen, from the outside in.
   for (let g: i64 = 1; g < groups.length; g++) {
     const one = groups[g];
-    const seen = seenOf(one, spaces);
+    // What there is of what it is drawn into: the window, or a layer, which may be larger for its blur.
+    const into = one.layered ? one.target : spaces.at(one.space).target;
+    const room = into > 0 ? groups[into].region : spaces.at(0).bounds;
+    const seen = both(seenOf(one, spaces), room);
     if (one.layered) {
-      const most = one.through ? spaces.at(0).bounds : whole(grown(seen, one.sigma * REACH));
-      let part = both(whole(one.region), most);
-      if (one.target > 0) {
-        part = both(part, groups[one.target].region);
-      }
-      one.region = part;
+      one.sigma = softness(one.blur, sizeOf(spaces.at(one.space).whole), room);
+      one.region = both(
+        whole(one.region),
+        one.through ? room : whole(grown(seen, one.sigma * REACH)),
+      );
     }
     const b = one.behind;
     if (b !== null) {
       const w = spaces.at(b.space).whole;
-      b.sigma = softness(b.blur, sizeOf(w), spaces.at(0).bounds);
-      // (The target it is taken from cuts it off further.)
-      b.region = both(whole(reachOf(w, b.edges)), whole(seen));
+      b.sigma = softness(b.blur, sizeOf(w), room);
+      b.region = both(whole(reachOf(w, b.edges)), one.layered ? one.region : whole(seen));
     }
   }
 }

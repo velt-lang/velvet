@@ -18,21 +18,23 @@ import {
 } from "./box";
 import { Color, CLEAR, fade, WHITE } from "./color";
 import { pushColor, pushGeometry, pushStops } from "./gradient";
-import { around, both, Clip, EVERYWHERE, isEmpty } from "./clip";
+import { around, both, Clip, EVERYWHERE, grown, isEmpty } from "./clip";
 import {
   arrange,
+  asOne,
   Backdrop,
   Blob,
   Group,
   GroupOptions,
+  least,
   note,
   overlaps,
+  REACH,
   regions,
   Sheet,
-  least,
 } from "./group";
 import { Image, ImageOptions, placeOf } from "./image";
-import { inverse, Matrix, reachOf, sizeOf, soundOf } from "./matrix";
+import { inverse, longerOf, Matrix, reachOf, soundOf } from "./matrix";
 import { Spaces } from "./space";
 
 /** Numbers an item takes in the buffer (shader.velt `Item`). */
@@ -299,7 +301,7 @@ export class Scene {
    */
   pushClip(x: f64, y: f64, width: f64, height: f64, radius: f64 | Corners = 0.0): void {
     this.#save();
-    const [s, c] = [this.#s, this.#clip];
+    const [s, c, of] = [this.#s, this.#clip, this.#space];
     // On whole pixels, as rectangles are: or a rectangle would lack a row its clip should show.
     const [l, t, w, h] = this.#pixels(x, y, width, height);
     const rect: Clip = { left: l, top: t, right: l + w, bottom: t + h };
@@ -308,13 +310,14 @@ export class Scene {
       if (
         w > 0.0 && h > 0.0 && (radii.a > 0.0 || radii.b > 0.0 || radii.c > 0.0 || radii.d > 0.0)
       ) {
-        const of = this.#space;
         this.#enter(this.#spaces.add(this.more, of));
         this.#spaces.cut(this.more, this.#space, of, rect, radii);
       }
     }
-    this.#clip = both(rect, c);
-    this.#cull = both(this.#clip, this.#cull);
+    // Between pixels its edge must count once: round corners have cut it off already.
+    const round = this.#space !== of && this.#spaces.at(of).turned;
+    this.#clip = both(round ? grown(rect, 1.0) : rect, c);
+    this.#cull = both(rect, this.#cull);
   }
 
   popClip(): void {
@@ -345,7 +348,7 @@ export class Scene {
     this.#save();
     const m = soundOf(matrix);
     const [s, moving] = [this.#s, options.moving ?? false];
-    const size = sizeOf(m);
+    const size = longerOf(m);
     if (!moving && m.b === 0.0 && m.c === 0.0 && m.a === m.d && m.a > 0.0 && s * size <= FINEST) {
       // As if it were painted there: sharp, and nothing for the shader to do.
       this.#ox = Math.round(m.x * s + this.#ox);
@@ -440,12 +443,20 @@ export class Scene {
     s.brightness = least(options.brightness, 1.0);
     s.saturate = least(options.saturate, 1.0);
     this.#enter(space);
+    const blur = least(options.blur, 0.0) * this.#s;
+    if (blur > 0.0) {
+      // What is cut off around it still shows in its blur.
+      s.blurred = true;
+      s.chain = 0;
+      this.#clip = EVERYWHERE;
+      this.#cull = both(grown(this.#cull, blur * REACH), EVERYWHERE);
+    }
     const group = new Group(
       space,
       outer,
       clip,
       clamp(options.opacity ?? 1.0),
-      least(options.blur, 0.0) * this.#s,
+      blur,
       backdrop,
       this.#count,
       this.batches.length,
@@ -489,17 +500,21 @@ export class Scene {
     this.#restore("popGroup");
     const g = this.groups[number];
     g.endBlob = this.#blobs.length;
-    const fades = g.opacity < 1.0 || g.moving;
     const s = this.#spaces;
-    if (!(g.blur > 0.0 || (fades && overlaps(this.#blobs, g.firstBlob, g.endBlob, s)))) {
-      s.at(g.space).fade = g.opacity;
+    const own = s.at(g.space);
+    // Darker or greyer comes to the same done to each thing; brighter doesn't, as nothing is brighter than white.
+    const shines = own.brightness > 1.0 || own.saturate > 1.0;
+    const one = g.opacity < 1.0 || g.moving || shines;
+    if (!(g.blur > 0.0 || (one && overlaps(this.#blobs, g.firstBlob, g.endBlob, s)))) {
+      own.fade = g.opacity;
       return;
     }
     if (g.endBlob === g.firstBlob) {
       return;
     }
     g.layered = true;
-    s.at(g.space).alone = true;
+    own.alone = true;
+    asOne(this.#blobs, g.firstBlob, g.endBlob, number, g.blur * REACH);
     this.#part(g);
     for (let i = g.firstBatch; i < this.batches.length; i++) {
       const b = this.batches[i];
@@ -524,7 +539,12 @@ export class Scene {
     g.params = (this.more.length as i64) / 4;
     g.item = this.#count;
     this.more.push(0.0, 0.0, 0.0, 0.0);
-    this.more.push(g.opacity as f32, 1.0, 1.0, 0.0);
+    if (shines && !g.through) {
+      this.more.push(g.opacity as f32, own.brightness as f32, own.saturate as f32, 0.0);
+      [own.brightness, own.saturate] = [1.0, 1.0];
+    } else {
+      this.more.push(g.opacity as f32, 1.0, 1.0, 0.0);
+    }
     this.more.push(0.0, 0.0, 0.0, 0.0);
     this.more.push(0.0, 0.0, 0.0, 0.0);
     this.#picture = number;
@@ -916,19 +936,25 @@ export class Scene {
   /** In a group: remembers where something was painted. */
   #note(x: f64, y: f64, w: f64, h: f64, more: f64): void {
     const all: Clip = { left: x - more, top: y - more, right: x + w + more, bottom: y + h + more };
-    const edges = both(all, this.#clip);
+    // (What is seen is never more than the clip leaves.)
+    const edges = both(all, this.#cull);
     if (isEmpty(edges)) {
       return;
     }
     const [blobs, space] = [this.#blobs, this.#space];
     if (this.#joined) {
       const last = blobs[blobs.length - 1];
-      blobs[blobs.length - 1] = { space, edges: around(last.edges, edges) };
+      blobs[blobs.length - 1] = { ...last, space, edges: around(last.edges, edges) };
       return;
     }
     // Not before: what comes first may be cut off, and then the last thing noted is another one.
     this.#joined = this.#writing;
-    note(blobs, this.groups[this.#open[this.#open.length - 1]].firstBlob, { space, edges });
+    note(blobs, this.groups[this.#open[this.#open.length - 1]].firstBlob, {
+      space,
+      edges,
+      of: 0,
+      reach: 0.0,
+    });
   }
 }
 
