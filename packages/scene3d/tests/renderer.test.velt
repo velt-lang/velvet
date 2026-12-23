@@ -1,0 +1,603 @@
+// scene3d: how much is drawn and sent, and pixels whose colour is known.
+
+import { describe, expect, it } from "velt/test";
+import {
+  errorCount,
+  Format,
+  gpuMemory,
+  loseGpuForTest,
+  reopenGpu,
+  Texture,
+  TextureUse,
+  waitForGpu,
+} from "veltui-gpu";
+import {
+  BLACK,
+  Camera,
+  Geometry,
+  Light,
+  Material,
+  Object3D,
+  Quat,
+  Renderer,
+  rgb,
+  Sky,
+  ToneMap,
+  vec3,
+  WHITE,
+  World,
+} from "../src/lib";
+import { pageCount } from "../src/store";
+import { Picture } from "veltui-golden";
+import { Canvas, pixel, solid } from "./canvas";
+
+/** Colours come out as materials say. */
+const plain = { toneMap: ToneMap.None };
+/** Sees 2 by 2 metres, from z 5. */
+const flat = () => new Camera({ height: 2.0, position: vec3(0.0, 0.0, 5.0), ...plain });
+
+function unlit(hex: i64, alpha: f64 = 1.0): Material {
+  return new Material({ color: rgb(hex, alpha), unlit: true });
+}
+
+/** The most that two pictures differ anywhere. */
+function most(a: Picture, b: Picture): i64 {
+  let most: i64 = 0;
+  for (let i = 0; i < a.pixels.length; i++) {
+    const d = Math.abs((a.pixels[i] as f64) - (b.pixels[i] as f64)) as i64;
+    most = d > most ? d : most;
+  }
+  return most;
+}
+
+/** A square metre at (`x`, 0, `z`) that faces the camera. */
+function card(world: World, material: Material, x: f64 = 0.0, z: f64 = 0.0): Object3D {
+  return world.add({ geometry: Geometry.plane(), material, position: vec3(x, 0.0, z) });
+}
+
+describe("what is drawn and sent", () => {
+  it("is one draw call for a geometry, and only what changed", () => {
+    const [world, canvas, camera] = [new World(), new Canvas(32), new Camera({ ...plain })];
+    camera.position = vec3(0.0, 0.0, 60.0);
+    const [box, ball] = [Geometry.box(), Geometry.sphere(0.5, 8)];
+    const paint = [unlit(0xff0000), new Material(), new Material({ roughness: 0.1 })];
+    const all: Object3D[] = [];
+    for (let i: i64 = 0; i < 1000; i++) {
+      const position = vec3((i % 40) as f64 - 20.0, (i / 40) as f64 - 12.0, 0.0);
+      all.push(world.add({ geometry: i % 2 === 0 ? box : ball, material: paint[i % 3], position }));
+    }
+    const stats = canvas.renderer.stats;
+    canvas.draw(world, camera);
+    expect(`${stats.objects} objects, ${stats.draws} draws`).toBe("1000 objects, 2 draws");
+    expect(stats.triangles).toBe(500 * 12 + 500 * ball.triangles);
+    canvas.draw(world, camera);
+    expect(`${stats.sent} bytes, searched ${stats.searched}`).toBe("0 bytes, searched false");
+    // 16 objects of 64 bytes are the least that is sent.
+    world.setRotation(all[500], Quat.fromAxisAngle(vec3(0.0, 1.0, 0.0), 1.0));
+    canvas.draw(world, camera);
+    expect(stats.sent).toBe(1024);
+    world.setScale(all[0], vec3(2.0, 2.0, 2.0));
+    world.setScale(all[999], vec3(2.0, 2.0, 2.0));
+    canvas.draw(world, camera);
+    expect(stats.sent).toBe(1024 + 8 * 64);
+    paint[1].roughness = 0.9;
+    canvas.draw(world, camera);
+    expect(`${stats.sent} bytes, searched ${stats.searched}`).toBe("192 bytes, searched false");
+    // Out of sight: neither drawn nor counted.
+    camera.position = vec3(500.0, 0.0, 60.0);
+    canvas.draw(world, camera);
+    expect(`${stats.objects} objects, ${stats.draws} draws`).toBe("0 objects, 0 draws");
+  });
+
+  it("holds geometries larger than a page of memory, and more than fit into one", () => {
+    const [world, canvas] = [new World(), new Canvas(48)];
+    const before = pageCount();
+    const large = Geometry.sphere(0.3, 600);
+    const colors: i64[] = [0xff0000, 0x00ff00, 0x0000ff];
+    for (let i: i64 = 0; i < 3; i++) {
+      const position = vec3((i as f64 - 1.0) * 0.65, 0.5, 0.0);
+      world.add({ geometry: large, material: unlit(colors[i]), position });
+      // 41,000 corners each: the second doesn't go beside the first.
+      const geometry = Geometry.sphere(0.3, 288);
+      const under = vec3(position.x, -0.5, 0.0);
+      world.add({ geometry, material: unlit(colors[2 - i]), position: under });
+    }
+    const p = canvas.picture(world, flat());
+    expect(canvas.renderer.stats.draws).toBe(4);
+    expect(pageCount() - before).toBe(4);
+    for (const [y, row] of [
+      [12, colors],
+      [36, colors.toReversed()],
+    ] as [i64, i64[]][]) {
+      for (let i: i64 = 0; i < 3; i++) {
+        const c = row[i];
+        const should = `${c >> 16},${(c >> 8) & 255},${c & 255},255`;
+        expect(pixel(p, 8 + i * 16, y)).toBe(should);
+      }
+    }
+  });
+
+  it("is kept for each camera and world of a renderer", () => {
+    const [canvas, one, two] = [new Canvas(16), new World(), new World()];
+    card(one, unlit(0xff0000));
+    card(two, unlit(0x00ff00));
+    const [near, away] = [flat(), flat()];
+    away.position = vec3(9.0, 0.0, 5.0);
+    for (let round = 0; round < 3; round++) {
+      expect(pixel(canvas.picture(one, near), 8, 8)).toBe("255,0,0,255");
+      expect(canvas.renderer.stats.searched).toBe(round === 0);
+      expect(pixel(canvas.picture(two, near), 8, 8)).toBe("0,255,0,255");
+      expect(pixel(canvas.picture(one, away), 8, 8)).toBe("0,0,0,0");
+      expect(canvas.renderer.stats.searched).toBe(round === 0);
+    }
+  });
+
+  it("comes with new places, also when the world outgrows its memory", () => {
+    const [world, canvas] = [new World(), new Canvas(16)];
+    const o = card(world, unlit(0xff0000), 9.0);
+    expect(pixel(canvas.picture(world, flat()), 8, 8)).toBe("0,0,0,0");
+    for (let i = 0; i < 5000; i++) {
+      world.add();
+    }
+    const last = card(world, unlit(0x0000ff), 9.0);
+    world.setPosition(o, vec3(0.0, 0.0, 0.0));
+    const camera = flat();
+    expect(pixel(canvas.picture(world, camera), 8, 8)).toBe("255,0,0,255");
+    world.setPosition(last, vec3(0.0, 0.0, 1.0));
+    expect(pixel(canvas.picture(world, camera), 8, 8)).toBe("0,0,255,255");
+    // More of them than fit into what was there for the ones seen.
+    for (let i = 0; i < 3000; i++) {
+      card(world, unlit(0x00ff00), 0.0, 2.0);
+    }
+    expect(pixel(canvas.picture(world, camera), 8, 8)).toBe("0,255,0,255");
+  });
+});
+
+describe("pixels", () => {
+  it("hide what is behind them, whichever came first", () => {
+    for (const [first, second] of [
+      [0.0, 1.0],
+      [1.0, 0.0],
+    ] as [f64, f64][]) {
+      const world = new World();
+      card(world, unlit(first > second ? 0xff0000 : 0x0000ff), 0.0, first);
+      card(world, unlit(second > first ? 0xff0000 : 0x0000ff), 0.0, second);
+      expect(pixel(new Canvas(16).picture(world, flat()), 8, 8)).toBe("255,0,0,255");
+    }
+  });
+
+  it("have what is seen through over what is behind, mixed as light", () => {
+    const [world, canvas] = [new World(), new Canvas(16)];
+    card(world, unlit(0xffffff, 0.5), 0.0, 2.0);
+    // Nothing behind it: half of white for the UI to put over something.
+    expect(pixel(canvas.picture(world, flat()), 8, 8)).toBe("128,128,128,128");
+    card(world, unlit(0x000000));
+    expect(pixel(canvas.picture(world, flat()), 8, 8)).toBe("188,188,188,255");
+    const red = card(world, unlit(0xff0000, 0.5), 0.0, 3.0);
+    expect(pixel(canvas.picture(world, flat()), 8, 8)).toBe("225,137,137,255");
+    world.setPosition(red, vec3(0.0, 0.0, 1.0));
+    expect(pixel(canvas.picture(world, flat()), 8, 8)).toBe("225,188,188,255");
+  });
+
+  it("mix where two that are seen through cross, on both sides", () => {
+    const [world, canvas] = [new World(), new Canvas(16)];
+    for (const angle of [0.7, -0.7]) {
+      const o = card(
+        world,
+        new Material({ color: rgb(0xffffff, 0.5), unlit: true, doubleSided: true }),
+      );
+      world.setRotation(o, Quat.fromAxisAngle(vec3(0.0, 1.0, 0.0), angle));
+    }
+    const p = canvas.picture(world, flat());
+    expect(pixel(p, 6, 8) + " " + pixel(p, 10, 8)).toBe("191,191,191,191 191,191,191,191");
+  });
+
+  it("take the tone curve before what is seen through is thinned", () => {
+    const [canvas, camera] = [new Canvas(16), flat()];
+    camera.toneMap = ToneMap.Film;
+    const red = (alpha: f64) => {
+      const world = new World();
+      card(world, unlit(0xcc6644, alpha));
+      return canvas.picture(world, camera).pixels[(8 * 16 + 8) * 4] as f64;
+    };
+    expect(Math.abs(red(1.0) * 0.5 - red(0.5)) <= 1.0).toBe(true);
+  });
+
+  it("have the background as it is said, whatever the light", () => {
+    const [world, canvas, camera] = [new World(), new Canvas(16), flat()];
+    camera.toneMap = ToneMap.Film;
+    camera.exposure = 3.0;
+    world.sky = new Sky();
+    world.background = rgb(0x336699);
+    expect(pixel(canvas.picture(world, camera), 1, 1)).toBe("51,102,153,255");
+    world.background = rgb(0xffffff, 0.5);
+    expect(pixel(canvas.picture(world, camera), 1, 1)).toBe("128,128,128,128");
+    world.background = null;
+    expect(pixel(canvas.picture(world, camera), 1, 1).endsWith(",255")).toBe(true);
+    world.sky = null;
+    expect(pixel(canvas.picture(world, camera), 1, 1)).toBe("0,0,0,0");
+  });
+
+  it("are the same in a target that encodes them itself", () => {
+    const read = (format: i32): string => {
+      const world = new World();
+      world.background = rgb(0x336699);
+      card(world, unlit(0x996633), -0.5);
+      card(world, unlit(0xffffff, 0.5), -0.5, 1.0);
+      const use = TextureUse.Target | TextureUse.Read;
+      const target = Texture.create(8, 8, format, use);
+      new Renderer({ format }).render(world, flat(), target);
+      const p: Picture = { width: 8, height: 8, pixels: target.read() };
+      return `${pixel(p, 1, 4)} ${pixel(p, 6, 4)}`;
+    };
+    expect(read(Format.Rgba8).endsWith("51,102,153,255")).toBe(true);
+    expect(read(Format.Rgba8Srgb)).toBe(read(Format.Rgba8));
+  });
+
+  it("are as bright as the camera's exposure says, up and down", () => {
+    const [world, canvas, camera] = [new World(), new Canvas(16), flat()];
+    card(world, unlit(0xbcbcbc));
+    const at = (exposure: f64): string => {
+      camera.exposure = exposure;
+      return pixel(canvas.picture(world, camera), 8, 8);
+    };
+    // Half of white; twice that, and half.
+    expect(`${at(1.0)} ${at(2.0)} ${at(0.5)}`).toBe(
+      "188,188,188,255 255,255,255,255 138,138,138,255",
+    );
+  });
+
+  it("have glass in order, behind the eye of a camera without perspective too", () => {
+    for (const z of [0.0, 20.0, 4.0]) {
+      const [world, canvas] = [new World(), new Canvas(16)];
+      card(world, unlit(0xff0000, 0.5), 0.0, z + 2.0);
+      card(world, unlit(0x0000ff, 0.5), 0.0, z);
+      const camera = flat();
+      camera.near = -100.0;
+      expect(`${z}: ${pixel(canvas.picture(world, camera), 8, 8)}`).toBe(`${z}: 160,0,117,191`);
+    }
+  });
+
+  it("know the nearer of two that are close, however far a camera sees", () => {
+    const wrong = (camera: Camera, at: f64, apart: f64): i64 => {
+      const canvas = new Canvas(4, 4, 1);
+      let wrong: i64 = 0;
+      for (let i = 0; i < 30; i++) {
+        const [world, z] = [new World(), at - (i as f64) * 0.013];
+        const [red, blue] = [z, z - apart];
+        // Drawn in both orders.
+        for (const [hex, z] of (
+          i % 2 === 0
+            ? [
+              [0xff0000, red],
+              [0x0000ff, blue],
+            ]
+            : [
+              [0x0000ff, blue],
+              [0xff0000, red],
+            ]
+        ) as [i64, f64][]) {
+          const geometry = Geometry.plane(4.0, 4.0);
+          world.add({ geometry, material: unlit(hex), position: vec3(0.0, 0.0, z) });
+        }
+        const p = canvas.picture(world, camera);
+        wrong += pixel(p, 2, 2) === "255,0,0,255" ? 0 : 1;
+      }
+      return wrong;
+    };
+    const flatFar = new Camera({ height: 0.5, far: Infinity, ...plain });
+    expect(wrong(flatFar, -3.0, 0.01)).toBe(0);
+    expect(wrong(flatFar, -900.0, 0.05)).toBe(0);
+    expect(wrong(new Camera({ far: Infinity, ...plain }), -9.0, 0.01)).toBe(0);
+    // And it does see so far, with an end or without.
+    for (const far of [1e5, Infinity]) {
+      const [world, canvas] = [new World(), new Canvas(4)];
+      const geometry = Geometry.plane(1e5, 1e5);
+      world.add({ geometry, material: unlit(0xff0000), position: vec3(0.0, 0.0, -2e4) });
+      for (const height of [undefined, 1.0] as (f64 | undefined)[]) {
+        const camera = new Camera({ height, far, ...plain });
+        expect(pixel(canvas.picture(world, camera), 2, 2)).toBe("255,0,0,255");
+      }
+    }
+  });
+
+  it("are covered in part at an edge", () => {
+    const [world, canvas] = [new World(), new Canvas(16)];
+    // Its left edge goes through the middle of a pixel.
+    card(world, unlit(0xffffff), 0.5 + 1.0 / 16.0);
+    expect(pixel(canvas.picture(world, flat()), 8, 8)).toBe("128,128,128,128");
+    world.background = BLACK;
+    expect(pixel(canvas.picture(world, flat()), 8, 8)).toBe("188,188,188,255");
+    const rough = new Canvas(16, 16, 1);
+    expect(pixel(rough.picture(world, flat()), 9, 8)).toBe("255,255,255,255");
+  });
+
+  it("show a mirrored object's outside, lit like any other", () => {
+    const pictures = [1.0, -1.0].map((x) => {
+      const world = new World();
+      world.sky = new Sky();
+      world.add({ light: Light.sun(), lookAt: vec3(0.0, -1.0, -1.0) });
+      const scale = vec3(x, 1.0, 1.0);
+      world.add({ geometry: Geometry.torus(0.6, 0.3), material: new Material(), scale });
+      const both = new Material({ doubleSided: true });
+      world.add({ geometry: Geometry.box(0.4, 0.4, 0.4), material: both, scale });
+      // One sample, or their places in a pixel, which aren't even, would show.
+      return new Canvas(48, 48, 1).picture(world, flat());
+    });
+    expect(most(pictures[0], pictures[1]) <= 2).toBe(true);
+    expect(pixel(pictures[0], 24, 24) !== "0,0,0,0").toBe(true);
+  });
+
+  it("show an unevenly scaled object as if it was made in that shape", () => {
+    const [ball, size] = [Geometry.sphere(1.0, 32), vec3(0.9, 0.3, 0.6)];
+    const [positions, normals]: [f32[], f32[]] = [[], []];
+    for (let i: i64 = 0; i < (ball.positions.length as i64); i += 3) {
+      const p = vec3(
+        ball.positions[i] as f64,
+        ball.positions[i + 1] as f64,
+        ball.positions[i + 2] as f64,
+      );
+      positions.push((p.x * size.x) as f32, (p.y * size.y) as f32, (p.z * size.z) as f32);
+      // A unit ball's normals are its positions.
+      const n = vec3(p.x / size.x, p.y / size.y, p.z / size.z).normalized();
+      normals.push(n.x as f32, n.y as f32, n.z as f32);
+    }
+    const made = new Geometry({ positions, normals, indices: [...ball.indices] });
+    const rotation = Quat.fromEuler(0.5, 0.4, 0.9);
+    const pictures = [true, false].map((scaled) => {
+      const world = new World();
+      world.add({ light: Light.sun(), lookAt: vec3(-1.0, -1.0, -1.0) });
+      const [geometry, scale] = [scaled ? ball : made, scaled ? size : undefined];
+      world.add({ geometry, scale, rotation });
+      // One sample, or their places in a pixel, which aren't even, would show.
+      return new Canvas(48, 48, 1).picture(world, flat());
+    });
+    expect(most(pictures[0], pictures[1]) <= 2).toBe(true);
+    expect(pixel(pictures[0], 24, 24) !== "0,0,0,0").toBe(true);
+  });
+
+  it("show a surface's back only if it has one", () => {
+    const [world, canvas] = [new World(), new Canvas(16)];
+    const material = unlit(0xff0000);
+    const o = card(world, material);
+    world.setRotation(o, Quat.fromAxisAngle(vec3(0.0, 1.0, 0.0), Math.PI));
+    expect(pixel(canvas.picture(world, flat()), 8, 8)).toBe("0,0,0,0");
+    material.set({ doubleSided: true });
+    expect(pixel(canvas.picture(world, flat()), 8, 8)).toBe("255,0,0,255");
+  });
+
+  it("have holes where there is too little alpha", () => {
+    const [world, canvas] = [new World(), new Canvas(16)];
+    const holes = new Material({ color: WHITE, unlit: true, alphaTest: 0.5 });
+    const colors: f32[] = [];
+    // Its alpha goes from 0 on the left to 1.
+    for (const a of [0.0, 0.0, 1.0, 1.0]) {
+      colors.push(1.0, 1.0, 1.0, a as f32);
+    }
+    const positions: f32[] = [-1.0, 1.0, 0.0, -1.0, -1.0, 0.0, 1.0, -1.0, 0.0, 1.0, 1.0, 0.0];
+    const geometry = new Geometry({ positions, colors, indices: [0, 1, 2, 0, 2, 3] });
+    world.add({ geometry, material: holes });
+    const p = canvas.picture(world, flat());
+    expect(pixel(p, 3, 8) + " " + pixel(p, 12, 8)).toBe("0,0,0,0 255,255,255,255");
+    // Now the edge goes through the middle of a pixel, and half of its samples.
+    holes.set({ alphaTest: 0.53125 });
+    expect(pixel(canvas.picture(world, flat()), 8, 8)).toBe("128,128,128,128");
+  });
+
+  it("have holes in what is seen through too", () => {
+    const [world, canvas] = [new World(), new Canvas(16)];
+    const map = Texture.create(4, 1, Format.Rgba8Srgb, TextureUse.Sampled);
+    const [thin, thick]: [u8[], u8[]] = [
+      [255, 255, 255, 60],
+      [255, 255, 255, 128],
+    ];
+    map.write(0, 0, 4, 1, [...thin, ...thin, ...thick, ...thick]);
+    const material = new Material({ map, unlit: true, transparent: true, alphaTest: 0.4 });
+    world.add({ geometry: Geometry.plane(2.0, 2.0), material });
+    const p = canvas.picture(world, flat());
+    expect(pixel(p, 4, 8) + " " + pixel(p, 11, 8)).toBe("0,0,0,0 128,128,128,128");
+  });
+
+  it("are seen by a camera that hangs on an object", () => {
+    const [world, canvas] = [new World(), new Canvas(16)];
+    const away = vec3(100.0, 0.0, 0.0);
+    const car = world.add({ position: away });
+    const o = card(world, unlit(0xff0000), 100.5);
+    const [camera, free] = [flat(), flat()];
+    camera.parent = car;
+    free.position = free.position + away;
+    world.sky = new Sky();
+    const same = () => most(canvas.picture(world, camera), canvas.picture(world, free));
+    expect(same()).toBe(0);
+    expect(pixel(canvas.picture(world, camera), 12, 8)).toBe("255,0,0,255");
+    world.setPosition(o, vec3(0.5, 0.0, 0.0));
+    world.setPosition(car, vec3(0.0, 0.0, 0.0));
+    expect(pixel(canvas.picture(world, camera), 12, 8)).toBe("255,0,0,255");
+    world.remove(car);
+    expect(() => canvas.draw(world, camera)).toThrow("not in this world");
+  });
+
+  it("show a material's images", () => {
+    const [world, canvas] = [new World(), new Canvas(16)];
+    // Four quarters of a colour each.
+    const map = Texture.create(4, 4, Format.Rgba8Srgb, TextureUse.Sampled);
+    const quarters: [i32, i32, u8[]][] = [
+      [0, 0, [255, 0, 0, 255]],
+      [2, 0, [0, 255, 0, 255]],
+      [0, 2, [0, 0, 255, 255]],
+      [2, 2, [90, 90, 90, 255]],
+    ];
+    for (const [x, y, c] of quarters) {
+      map.write(x, y, 2, 2, [...c, ...c, ...c, ...c]);
+    }
+    const material = new Material({ map, unlit: true });
+    world.add({ geometry: Geometry.plane(2.0, 2.0), material });
+    const p = canvas.picture(world, flat());
+    expect(`${pixel(p, 3, 3)} ${pixel(p, 11, 3)}`).toBe("255,0,0,255 0,255,0,255");
+    expect(`${pixel(p, 3, 11)} ${pixel(p, 11, 11)}`).toBe("0,0,255,255 90,90,90,255");
+    // Tinted; then another image, and none.
+    material.color = rgb(0x00ff00);
+    expect(pixel(canvas.picture(world, flat()), 11, 3)).toBe("0,255,0,255");
+    expect(pixel(canvas.picture(world, flat()), 3, 3)).toBe("0,0,0,255");
+    const other = Texture.create(1, 1, Format.Rgba8Srgb, TextureUse.Sampled);
+    other.write(0, 0, 1, 1, [255, 255, 0, 255]);
+    material.set({ map: other, color: WHITE });
+    expect(pixel(canvas.picture(world, flat()), 3, 3)).toBe("255,255,0,255");
+    map.dispose();
+    other.dispose();
+    canvas.draw(world, flat());
+    material.set({ map: other });
+    expect(() => canvas.draw(world, flat())).toThrow("the texture is disposed");
+    material.set({ map: undefined });
+    expect(pixel(canvas.picture(world, flat()), 3, 3)).toBe("255,255,255,255");
+  });
+
+  it("show each material's own images, one after another", () => {
+    const [world, canvas] = [new World(), new Canvas(16)];
+    const geometry = Geometry.plane(0.5, 1.0);
+    const colors: [i64, i64, i64][] = [
+      [255, 0, 0],
+      [0, 255, 0],
+      [0, 0, 255],
+      [255, 255, 0],
+    ];
+    colors.forEach(([r, g, b], i) => {
+      const material = new Material({ map: solid(r, g, b), unlit: true });
+      world.add({ geometry, material, position: vec3((i as f64) * 0.5 - 0.75, 0.0, 0.0) });
+    });
+    const p = canvas.picture(world, flat());
+    colors.forEach(([r, g, b], i) => {
+      expect(pixel(p, 2 + (i as i64) * 4, 8)).toBe(`${r},${g},${b},255`);
+    });
+  });
+
+  it("show one material's images on objects of different kinds of pipeline", () => {
+    const [world, canvas] = [new World(), new Canvas(16)];
+    const material = new Material({ map: solid(255, 0, 0), unlit: true });
+    const geometry = Geometry.plane(0.8, 0.8);
+    world.add({ geometry, material, position: vec3(-0.5, 0.0, 0.0) });
+    world.add({ geometry, material, position: vec3(0.5, 0.0, 0.0), scale: vec3(-1.0, 1.0, 1.0) });
+    const p = canvas.picture(world, flat());
+    expect(canvas.renderer.stats.draws).toBe(2);
+    expect(`${pixel(p, 4, 8)} ${pixel(p, 12, 8)}`).toBe("255,0,0,255 255,0,0,255");
+  });
+});
+
+describe("misuse", () => {
+  it("draws what it can, without a word from the GPU", () => {
+    const canvas = new Canvas(16);
+    const world = new World();
+    canvas.draw(world, new Camera());
+    world.add({ geometry: new Geometry({ positions: [] }) });
+    world.add({ geometry: Geometry.box(), scale: vec3(0.0, 0.0, 0.0) });
+    world.add({ geometry: Geometry.box(), scale: vec3(0.0, 1.0, 1.0) });
+    world.add({ geometry: Geometry.box(), scale: vec3(1e30, 1e30, 1e30) });
+    world.add({ geometry: Geometry.box(), position: vec3(NaN, Infinity, 0.0) });
+    world.add({ light: Light.point({ intensity: NaN, range: 0.0 }) });
+    world.add({ light: Light.spot({ angle: -1.0, softness: 7.0, intensity: Infinity }) });
+    const odd = new Material({ roughness: NaN, metalness: 9.0, color: rgb(0xffffff, NaN) });
+    const inside = world.add({ geometry: Geometry.sphere(3.0), material: odd });
+    world.sky = new Sky({ intensity: NaN, sun: vec3(0.0, 0.0, 0.0), sunSize: -1.0 });
+    const cameras = [
+      new Camera(),
+      new Camera({ position: vec3(NaN, 0.0, 0.0) }),
+      new Camera({ fov: 3.14, near: -3.0, far: NaN, exposure: NaN }),
+      new Camera({ height: 0.0, near: 5.0, far: 5.0, exposure: Infinity }),
+      new Camera({ rotation: { x: 0.0, y: 0.0, z: 0.0, w: 0.0 }, far: Infinity }),
+    ];
+    for (const camera of cameras) {
+      canvas.draw(world, camera);
+    }
+    world.remove(inside);
+    canvas.draw(world, cameras[0]);
+    const tiny = new Canvas(1);
+    tiny.draw(world, cameras[0]);
+  });
+
+  it("says what a renderer can't draw into", () => {
+    const [world, renderer] = [new World(), new Renderer()];
+    const target = Texture.create(8, 8, Format.Rgba8, TextureUse.Target);
+    const before = errorCount();
+    expect(() => renderer.render(world, flat(), target)).toThrow(
+      "a renderer for Format.Bgra8 can't draw into Format.Rgba8",
+    );
+    expect(() => new Renderer({ samples: 2 })).toThrow("2 samples");
+    expect(errorCount()).toBe(before);
+  });
+
+  it("goes on after the GPU was lost, with everything as it was", () => {
+    const [world, camera] = [new World(), flat()];
+    world.sky = new Sky();
+    card(world, unlit(0xff0000), -0.5);
+    world.add({ geometry: Geometry.sphere(0.4), position: vec3(0.5, 0.0, 0.0) });
+    const renderer = new Renderer({ format: Format.Rgba8 });
+    const take = () => {
+      const use = TextureUse.Target | TextureUse.Read;
+      const target = Texture.create(32, 32, Format.Rgba8, use);
+      renderer.render(world, camera, target);
+      return target.read();
+    };
+    const before = take();
+    const target = Texture.create(32, 32, Format.Rgba8, TextureUse.Target);
+    loseGpuForTest();
+    renderer.render(world, camera, target);
+    reopenGpu();
+    expect(take().join(",")).toBe(before.join(","));
+  });
+
+  it("draws a material without the images that a lost GPU took, until it gets others", () => {
+    const [world, canvas, camera] = [new World(), new Canvas(16), flat()];
+    const material = new Material({
+      map: solid(255, 0, 0),
+      emissiveMap: solid(0, 0, 0),
+      color: rgb(0xffff00),
+      unlit: true,
+    });
+    card(world, material);
+    const middle = (c: Canvas) => pixel(c.picture(world, camera), 8, 8);
+    expect(middle(canvas)).toBe("255,0,0,255");
+    expect(material.imagesLost).toBe(false);
+    loseGpuForTest();
+    reopenGpu();
+    const after = new Canvas(16);
+    expect(`${middle(after)} ${material.imagesLost}`).toBe("255,255,0,255 true");
+    material.set({ roughness: 1.0 });
+    expect(material.imagesLost).toBe(true);
+    material.set({ map: solid(0, 255, 0) });
+    expect(`${middle(after)} ${material.imagesLost}`).toBe("0,255,0,255 false");
+  });
+
+  it("draws a world again whose memory was freed", () => {
+    const [world, canvas, camera] = [new World(), new Canvas(16), flat()];
+    const o = card(world, unlit(0xff0000));
+    canvas.draw(world, camera);
+    world[Symbol.dispose]();
+    world.setPosition(o, vec3(0.75, 0.0, 0.0));
+    const p = canvas.picture(world, camera);
+    expect(pixel(p, 8, 8) + " " + pixel(p, 13, 8)).toBe("0,0,0,0 255,0,0,255");
+  });
+
+  it("gives the GPU's memory back when nothing uses a geometry or a world", () => {
+    const canvas = new Canvas(16);
+    const camera = flat();
+    const rounds = (n: i64) => {
+      for (let i: i64 = 0; i < n; i++) {
+        const world = new World();
+        world.sky = new Sky();
+        world.add({ geometry: Geometry.sphere(1.0, 64) });
+        canvas.draw(world, camera);
+      }
+      // What a picture still in the making uses isn't free yet.
+      waitForGpu();
+    };
+    rounds(48);
+    const [memory, pages] = [gpuMemory(), pageCount()];
+    rounds(96);
+    // Worlds not drawn any more are let go every 16 frames, so this compares like with like.
+    expect(pageCount()).toBe(pages);
+    expect(gpuMemory() - memory < 1000000).toBe(true);
+    canvas.renderer.dispose();
+    expect(pageCount()).toBe(0);
+    expect(errorCount()).toBe(0);
+  });
+});

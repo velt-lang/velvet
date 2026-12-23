@@ -1,0 +1,152 @@
+// scene3d (internal): `Camera`.
+
+import { Bloom } from "./bloom";
+import { Ray } from "./bounds";
+import { within } from "./color";
+import { Mat4, Placement } from "./mat4";
+import { Quat } from "./quat";
+import { ONE, UP, vec3, Vec3, ZERO } from "./vec3";
+import { Object3D, World } from "./world";
+
+/** How light becomes a colour on the screen, which can't be brighter than white. */
+export const ToneMap = {
+  /** As it is, cut off at white. */
+  None: 0 as i32,
+  /** Colours stay what materials say; only what is very bright is held back (Khronos's PBR Neutral). */
+  Neutral: 1 as i32,
+  /** Deep shadows, bright lights that pale: as on film (ACES). */
+  Film: 2 as i32,
+};
+
+export type CameraOptions = {
+  position?: Vec3;
+  rotation?: Quat;
+  /** Looks at this place, instead of `rotation`. */
+  lookAt?: Vec3;
+  /** Hangs on this object of the world that is drawn: `position` and the rest are then next to it. */
+  parent?: Object3D;
+  /** The angle it sees from bottom to top (`degrees(50.0)`). */
+  fov?: f64;
+  /** Without perspective: how many metres it sees from bottom to top, instead of `fov`. */
+  height?: f64;
+  /** It sees nothing nearer than this, */
+  near?: f64;
+  /** or farther than this, which may be `Infinity`. */
+  far?: f64;
+  exposure?: f64;
+  /** `ToneMap`: `Neutral` without it. */
+  toneMap?: i32;
+  /** Light that spreads around what is bright. */
+  bloom?: Bloom;
+};
+
+/** How far a camera without perspective and without an end sees, if nobody says how far there is something. */
+const FAR = 1e6;
+
+/** Where a picture of a world is taken from. It looks along its -z. Change it as you like. */
+export class Camera {
+  position: Vec3;
+  rotation: Quat;
+  /** The object it hangs on, moves and turns with, but not its size. The renderer throws when it is gone. */
+  parent: Object3D | null;
+  #fov: f64 = 0.0;
+  height: f64 | null;
+  near: f64;
+  far: f64;
+  /** How much light the picture takes in: 2 makes everything twice as bright. */
+  exposure: f64;
+  toneMap: i32;
+  bloom: Bloom | null;
+
+  constructor(options: CameraOptions = {}) {
+    this.position = options.position ?? ZERO;
+    this.rotation = options.rotation ?? Quat.none;
+    this.parent = options.parent ?? null;
+    this.fov = options.fov ?? 0.9;
+    this.height = options.height ?? null;
+    this.near = options.near ?? 0.1;
+    this.far = options.far ?? 1000.0;
+    this.exposure = options.exposure ?? 1.0;
+    this.toneMap = options.toneMap ?? ToneMap.Neutral;
+    this.bloom = options.bloom ?? null;
+    const target = options.lookAt;
+    if (target !== undefined) {
+      this.lookAt(target);
+    }
+  }
+
+  get fov(): f64 {
+    return this.#fov;
+  }
+
+  set fov(angle: f64) {
+    if (angle > Math.PI) {
+      throw new RangeError(
+        `scene3d: a camera that sees ${angle} radians: if they are degrees, write degrees(${angle})`,
+      );
+    }
+    this.#fov = angle;
+  }
+
+  /** Turns it to `target`, with `up` as near to upwards as can be; both next to its `parent`, if it has one. */
+  lookAt(target: Vec3, up: Vec3 = UP): void {
+    this.rotation = Quat.lookAlong(target - this.position, up);
+  }
+
+  /** Where it is in `world`, which it must be told if it has a `parent`. */
+  placeIn(world: World | null = null): Placement {
+    const parent = this.parent;
+    if (parent === null) {
+      return { position: this.position, rotation: this.rotation.normalized(), scale: ONE };
+    }
+    if (world === null) {
+      throw new Error("scene3d: this camera hangs on an object: say in which world");
+    }
+    const m = world.matrix(parent);
+    const rotation = (m.decompose().rotation * this.rotation).normalized();
+    return { position: m.transformPoint(this.position), rotation, scale: ONE };
+  }
+
+  /** From the world to what is in front of the camera. `world`: as for `placeIn`. */
+  view(world: World | null = null): Mat4 {
+    const { position, rotation } = this.placeIn(world);
+    const turn = rotation.inverse();
+    return Mat4.compose(turn.rotate(-position), turn, ONE);
+  }
+
+  /** From there to the picture, which is `aspect` times as wide as high. Senseless values are put right. */
+  projection(aspect: f64): Mat4 {
+    return this.lens(aspect, this.near + FAR);
+  }
+
+  /**
+   * As `projection`; `end`: where a camera without perspective stops that has no `far`, as its depth is as
+   * coarse as it is long (this package only).
+   */
+  lens(aspect: f64, end: f64): Mat4 {
+    const wide = within(aspect, 1e-3, 1e3);
+    const height = this.height;
+    if (height !== null) {
+      const [near, high] = [within(this.near, -1e9, 1e9), within(height, 1e-6, 1e9)];
+      const far = within(this.far === Infinity ? end : this.far, near + 1e-3, near + 1e9);
+      return Mat4.orthographic(high * wide, high, near, far);
+    }
+    const near = within(this.near, 1e-4, 1e6);
+    const far = within(this.far, near * 1.001, Infinity);
+    return Mat4.perspective(within(this.fov, 1e-3, 3.1), wide, near, far);
+  }
+
+  /**
+   * What is seen at a place of the picture: from (-1, -1), its lower left, to (1, 1). `world`: as for
+   * `placeIn`.
+   */
+  ray(x: f64, y: f64, aspect: f64, world: World | null = null): Ray {
+    const back = (this.projection(aspect) * this.view(world)).inverse();
+    if (back === null) {
+      return { origin: this.placeIn(world).position, direction: ZERO };
+    }
+    const origin = back.transformPoint(vec3(x, y, 1.0));
+    const through = back.transformPoint(vec3(x, y, 0.5));
+    return { origin, direction: (through - origin).normalized() };
+  }
+}
