@@ -1,0 +1,201 @@
+// text (internal): tests of `Paragraph`, and that lines cut out of a text shaped whole are those shaped one by one.
+import {
+  Font,
+  font,
+  Glyph,
+  LayoutOptions,
+  layoutSpans,
+  minWidth,
+  Paragraph,
+  shape,
+  Span,
+  TextLayout,
+} from "../src/lib";
+import { vtext_shape_anew } from "../src/native";
+import { rubik } from "./rubik";
+import { describe, expect, it } from "velt/test";
+
+const F = font({ size: 16.0 });
+const JOINED = rubik(16.0);
+const FONTS: Font[] = [F, JOINED, rubik(22.0, 700), font({ size: 13.0, family: "serif" })];
+
+/** What texts are made of: words, ideographs, letters that join, two directions, marks, and signs that are no letters. */
+const PIECES = [
+  "The office ",
+  "AVATAR. To ",
+  "wonderful ",
+  "affiliates ",
+  "incomprehensibilities ",
+  "soft\u00adhyphen\u00adated ",
+  "well-known/unknown ",
+  "no\u00a0break ",
+  "a\u0308o\u0301 ",
+  "12,345.6 ",
+  "(To) ",
+  "\t",
+  "   ",
+  "\n",
+  "日本語の文章は、",
+  "「単語」の間。",
+  "ภาษาไทย ",
+  "مرحبا بالعالم، ",
+  "لا ",
+  "مع English في ",
+  "שלום ",
+  "🎉",
+  "👨‍👩‍👧 ",
+  "\u2066abc\u2069 ",
+];
+
+/** Not among the others: beside ideographs CoreText's choice of a font for these depends on how much text it is shown. */
+const KOREAN = ["한국어 ", "문장은 ", "띄어쓰기가 ", "있습니다. ", "The office ", "\n"];
+
+/** Numbers from 0 to 1 in an order that a test can have again. */
+class Chance {
+  #at: f64;
+
+  constructor(seed: f64) {
+    this.#at = seed;
+  }
+
+  next(): f64 {
+    this.#at = (this.#at * 16807.0) % 2147483647.0;
+    return this.#at / 2147483647.0;
+  }
+
+  below(n: i64): i64 {
+    return Math.floor(this.next() * (n as f64)) as i64;
+  }
+}
+
+/** A text of `count` pieces, of all kinds or, more often, of a few beside each other in the list. */
+function textOf(c: Chance, count: i64): string {
+  const [first, kinds]: i64[] = [c.below(PIECES.length), 1 + c.below(6)];
+  const [all, korean] = [c.below(4) === 0, c.below(12) === 0];
+  let text = "";
+  for (let i: i64 = 0; i < count; i++) {
+    text += korean
+      ? KOREAN[c.below(KOREAN.length)]
+      : PIECES[all ? c.below(PIECES.length) : (first + c.below(kinds)) % PIECES.length];
+  }
+  return text;
+}
+
+/** What a layout shows otherwise than another; "" when nothing. */
+function other(a: TextLayout, b: TextLayout): string {
+  const rows = (t: TextLayout): string =>
+    t.rows.map((r) => `${r.start}-${r.end}-${r.next}-${r.cut}-${r.rtl}`).join(" ");
+  if (rows(a) !== rows(b)) {
+    return `lines ${rows(a)} and ${rows(b)}`;
+  }
+  const all = Math.min(a.glyphs.length, b.glyphs.length) as i64;
+  for (let i: i64 = 0; i < all; i++) {
+    const [g, h] = [a.glyphs[i], b.glyphs[i]];
+    const same = g.glyph === h.glyph && g.face === h.face && g.cluster === h.cluster;
+    if (!same || Math.abs(g.x + (g.dx as f64) - h.x - (h.dx as f64)) > 0.01 || g.dy !== h.dy) {
+      const said = (o: Glyph): string => `${o.glyph} of ${o.face} at ${o.x} for ${o.cluster}`;
+      return `glyph ${i}: ${said(g)} and ${said(h)}, in ${rows(a)}`;
+    }
+  }
+  return a.glyphs.length === b.glyphs.length ? "" : "one has more glyphs";
+}
+
+/** `work` with every line shaped by itself. */
+function anew<T>(work: () => T): T {
+  // SAFETY: a switch.
+  unsafe { vtext_shape_anew(1) };
+  const result = work();
+  // SAFETY: a switch.
+  unsafe { vtext_shape_anew(0) };
+  return result;
+}
+
+const HYPHENS: ("none" | "soft" | "auto")[] = ["none", "soft", "auto"];
+
+/** What is wrong with `rounds` random texts of up to `most` pieces, asked for a few widths each. */
+function tried(seed: f64, rounds: i64, most: i64): string {
+  const c = new Chance(seed);
+  for (let round: i64 = 0; round < rounds; round++) {
+    const spans: Span[] = [];
+    for (let i = c.below(3); i >= 0; i--) {
+      const pieces = 1 + c.below(most);
+      const text = textOf(c, pieces);
+      // (In Arabic CoreText gives the spacing now to the letter, now to a blank glyph after it.)
+      const letterSpacing = c.below(5) === 0 && !/[\u0600-\u06ff]/.test(text) ? 1.5 : 0.0;
+      const f = FONTS[c.below(FONTS.length)];
+      spans.push({ text, font: f, letterSpacing });
+    }
+    const options: LayoutOptions = {
+      wrap: c.below(6) !== 0,
+      maxLines: c.below(3) === 0 ? ((1 + c.below(3)) as i32) : 0,
+      hyphens: HYPHENS[c.below(3)],
+      language: "en",
+    };
+    const p = new Paragraph(spans, options);
+    const text = spans.map((s) => s.text).join("|");
+    for (let i: i64 = 0; i < 4; i++) {
+      const width = i === 1 ? Infinity : 20.0 + c.next() * 400.0;
+      const asked: LayoutOptions = { ...options, width };
+      const right = anew(() => layoutSpans(spans, asked));
+      const wrong = other(p.lines(width), right) || other(layoutSpans(spans, asked), right);
+      if (wrong !== "") {
+        return `round ${round} at ${width}, ${JSON.stringify(options)}, ${JSON.stringify(text)}: ${wrong}`;
+      }
+    }
+    const least = anew(() => minWidth(spans, options));
+    if (Math.abs(p.narrowest - least) > 0.01 || Math.abs(minWidth(spans, options) - least) > 0.01) {
+      return `round ${round}, ${JSON.stringify(text)}: narrowest ${p.narrowest}, not ${least}`;
+    }
+  }
+  return "";
+}
+
+describe("a paragraph", () => {
+  it("gives the lines that are shaped one by one, for short texts", () => {
+    expect(tried(7.0, 250, 6)).toBe("");
+  });
+
+  it("and for long ones", () => {
+    expect(tried(11.0, 40, 90)).toBe("");
+  });
+
+  it("answers any width at any time, and again", () => {
+    const text = "The office is wonderful. ".repeat(12);
+    const p = new Paragraph([{ text, font: JOINED }]);
+    const wide = p.widest;
+    expect(wide).toBe(shape(text, JOINED).width);
+    for (const width of [300.0, 80.0, 1000.0, 300.0]) {
+      expect(other(p.lines(width), shape(text, JOINED, width))).toBe("");
+    }
+    expect(p.widest).toBe(wide);
+    expect(p.narrowest).toBe(minWidth([{ text, font: JOINED }]));
+  });
+
+  it("holds an empty text, too", () => {
+    const p = new Paragraph([]);
+    expect(p.lines(100.0).lines).toBe(1);
+    expect(p.widest).toBe(0.0);
+    expect(p.narrowest).toBe(0.0);
+  });
+
+  it("takes about 40 bytes a letter once it was asked", () => {
+    const text = "The office is wonderful. ".repeat(100);
+    const p = new Paragraph([{ text, font: F }]);
+    p.lines(200.0);
+    const each = (p.bytes as f64) / text.length;
+    expect(each > 30.0 && each < 45.0).toBe(true);
+  });
+});
+
+describe("a line that ends in …", () => {
+  it("is the same whether its end is shaped alone or with the rest", () => {
+    for (const f of FONTS) {
+      for (let width = 20.0; width < 330.0; width += 1.7) {
+        const spans: Span[] = [{ text: "To. We AVATAR officious affiliates, wonderful V", font: f }];
+        const options: LayoutOptions = { width, maxLines: 1, wrap: false };
+        const right = anew(() => layoutSpans(spans, options));
+        expect(other(layoutSpans(spans, options), right)).toBe("");
+      }
+    }
+  });
+});
