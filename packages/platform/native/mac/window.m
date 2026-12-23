@@ -113,6 +113,11 @@ static const double LATE = 0.25;
 }
 
 - (void)mouse:(NSEvent *)e button:(int)button down:(int)down {
+  // (A number may come out of the OS negative.)
+  if (button < 0 || button >= VUI_BUTTONS || (!down && !w->buttons[button])) {
+    return; // told up already
+  }
+  w->buttons[button] = down;
   NSPoint p = [self convertPoint:e.locationInWindow fromView:nil];
   vui_event ev = vui_event_of(w, VUI_MOUSE_BUTTON);
   ev.a = button;
@@ -125,6 +130,14 @@ static const double LATE = 0.25;
   vui_wake(NULL);
 }
 - (void)moved:(NSEvent *)e {
+  if (e.type == NSEventTypeMouseMoved) {
+    // Not a drag, so none is down: a release went elsewhere (the window was dragged by it).
+    vui_buttons_up(w, 0);
+  }
+  if (w->locked) {
+    vui_mouse_delta(w, e);
+    return;
+  }
   NSPoint p = [self convertPoint:e.locationInWindow fromView:nil];
   vui_event ev = vui_event_of(w, VUI_MOUSE_MOVE);
   ev.c = vui_mods(e.modifierFlags);
@@ -167,6 +180,11 @@ static const double LATE = 0.25;
 }
 
 - (void)key:(NSEvent *)e action:(int)action {
+  uint8_t *down = &w->keys[e.keyCode & 255];
+  if (!action && !*down) {
+    return; // told up already, or its press was not for us
+  }
+  *down = action != 0;
   vui_event ev = vui_event_of(w, VUI_KEY);
   ev.a = vui_key_of(e.keyCode);
   ev.b = action;
@@ -176,14 +194,25 @@ static const double LATE = 0.25;
   vui_wake(NULL);
 }
 - (void)flagsChanged:(NSEvent *)e {
-  static const struct { unsigned short code; NSEventModifierFlags flag; } keys[] = {
-      {56, NSEventModifierFlagShift},   {60, NSEventModifierFlagShift},
-      {59, NSEventModifierFlagControl}, {62, NSEventModifierFlagControl},
-      {58, NSEventModifierFlagOption},  {61, NSEventModifierFlagOption},
-      {55, NSEventModifierFlagCommand}, {54, NSEventModifierFlagCommand}};
+  // `own`: the bit of that key alone (IOLLEvent.h); `both`: of the two of a kind.
+  static const struct {
+    unsigned short code;
+    NSEventModifierFlags flag;
+    NSUInteger own, both;
+  } keys[] = {{56, NSEventModifierFlagShift, 0x2, 0x6},
+              {60, NSEventModifierFlagShift, 0x4, 0x6},
+              {59, NSEventModifierFlagControl, 0x1, 0x2001},
+              {62, NSEventModifierFlagControl, 0x2000, 0x2001},
+              {58, NSEventModifierFlagOption, 0x20, 0x60},
+              {61, NSEventModifierFlagOption, 0x40, 0x60},
+              {55, NSEventModifierFlagCommand, 0x8, 0x18},
+              {54, NSEventModifierFlagCommand, 0x10, 0x18}};
   for (unsigned i = 0; i < sizeof keys / sizeof *keys; i++) {
     if (keys[i].code == e.keyCode) {
-      [self key:e action:(e.modifierFlags & keys[i].flag) ? 1 : 0];
+      NSUInteger f = e.modifierFlags;
+      // A program that sends keys may leave out whose the flag is: then it changes with each event.
+      BOOL down = (f & keys[i].both) ? (f & keys[i].own) != 0 : !w->keys[e.keyCode];
+      [self key:e action:(f & keys[i].flag) && down];
     }
   }
 }
@@ -208,14 +237,22 @@ static const double LATE = 0.25;
   push_size(w);
   vui_wake(NULL);
 }
-- (void)focus:(int)gained {
-  vui_event e = vui_event_of(w, VUI_FOCUS);
-  e.a = gained;
-  vui_push(e);
-  vui_wake(NULL);
+- (void)windowDidBecomeKey:(NSNotification *)n {
+  w->key = 1;
+  vui_keyboard(w);
 }
-- (void)windowDidBecomeKey:(NSNotification *)n { [self focus:1]; }
-- (void)windowDidResignKey:(NSNotification *)n { [self focus:0]; }
+- (void)windowDidResignKey:(NSNotification *)n {
+  w->key = 0;
+  vui_keyboard(w);
+}
+- (void)windowWillBeginSheet:(NSNotification *)n {
+  w->covered = 1;
+  vui_keyboard(w);
+}
+- (void)windowDidEndSheet:(NSNotification *)n {
+  w->covered = 0;
+  vui_keyboard(w);
+}
 - (void)windowDidMove:(NSNotification *)n { vui_moved(w); }
 // Its top or left edge dragged.
 - (void)windowDidResize:(NSNotification *)n { vui_moved(w); }
@@ -279,6 +316,7 @@ vui_window *vui_window_open(const char *title, double x, double y, double width,
     w->window = window;
     w->ghost = [window class] != [NSWindow class];
     push_size(w);
+    vui_pads_greet(w);
     [window center];
     vui_window_set_position(w, isnan(x) ? vui_window_x(w) : x, isnan(y) ? vui_window_y(w) : y);
     w->x = vui_window_x(w);
@@ -291,6 +329,7 @@ vui_window *vui_window_open(const char *title, double x, double y, double width,
 
 void vui_window_close(vui_window *w) {
   @autoreleasepool {
+    vui_input_closed(w);
     [w->link invalidate];
     [w->link release];
     w->window.delegate = nil;

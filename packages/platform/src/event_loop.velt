@@ -1,23 +1,22 @@
 // platform (internal): the loop that owns the first thread while an `App` runs
 // (`ForeignLoop.run`'s loop). The OS's own loop runs, and calls the turn whenever there is input
 // or the executor has work: also from inside a live resize or an open menu, where the OS keeps
-// the thread. A turn hands input to the windows' channels, then runs the program's tasks.
+// the thread. A turn hands input to the windows' inboxes, then runs the program's tasks.
 
 import { NativeCallback, Ptr } from "velt/ffi";
-import { Channel } from "velt/sync";
 import { ForeignLoop } from "velt/task";
 import * as c from "./native";
-import { Event } from "./event";
 import { toEvent } from "./convert";
-import { Hosted, WINDOW_QUEUE } from "./route";
+import { Inbox } from "./inbox";
+import { Hosted } from "./route";
 
-type Routes = Map<u64, Channel<Event>>;
+type Routes = Map<u64, Inbox>;
 
-/** Runs until `state.quit`; every window is then destroyed and its channel closed. */
+/** Runs until `state.quit`; every window is then destroyed and its inbox closed. */
 export function eventLoop(state: shared<Hosted>): void {
   // A mutex because the callback's closure may be called from any thread as far as its type
   // says; only the first thread calls it, so nothing ever waits for it.
-  const routes = shared(new Mutex(new Map<u64, Channel<Event>>()));
+  const routes = shared(new Mutex(new Map<u64, Inbox>()));
   using turn = new NativeCallback<c.Turn>(() => {
     step(state, routes);
   });
@@ -50,7 +49,7 @@ function step(state: shared<Hosted>, routes: shared<Mutex<Routes>>): void {
   }
 }
 
-/** The app's end: every window still open is destroyed, and its channel closed. */
+/** The app's end: every window still open is destroyed, and its inbox closed. */
 function end(state: shared<Hosted>, routes: Routes): void {
   state.ended.store(true);
   for (const [window, events] of routes) {
@@ -80,7 +79,7 @@ function take(state: shared<Hosted>, routes: Routes): void {
   }
 }
 
-/** The events the OS queued since the last turn, each to its window's channel. */
+/** The events the OS queued since the last turn, each to its window's inbox. */
 function deliver(state: shared<Hosted>, routes: Routes): void {
   for (;;) {
     // SAFETY: on the first thread, which the queue belongs to.
@@ -97,11 +96,8 @@ function deliver(state: shared<Hosted>, routes: Routes): void {
     if (events === undefined || ev === null) {
       continue;
     }
-    // Unbounded, so a close always fits: other events past the limit are dropped.
-    if (events.length >= WINDOW_QUEUE && ev.kind !== "close") {
+    if (!events.put(ev)) {
       state.dropped.add(1);
-    } else {
-      events.trySend(ev);
     }
   }
   // SAFETY: on the first thread.
