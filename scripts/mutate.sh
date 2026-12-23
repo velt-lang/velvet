@@ -6,11 +6,12 @@
 # what is another OS's: native/<os>/, files of native/common that this one doesn't build, and lines that begin
 # with "@mac ", "@linux " or "@win " (code of all that only this one's tests reach). Tests that
 # fail with nothing changed prove nothing either: they are listed first (KNOWN). A package none of whose
-# tests pass is refused. $JOBS (3) at once; $LIMIT gives each run another time than 60 s unchanged and
-# 90 s with a break.
+# tests pass is refused. $JOBS (3) at once, each in a copy of its own, which the next break uses again: what is built
+# of everything else stays. A break begins in a copy that is, byte for byte, as the repo (scripts/copies.sh). $LIMIT
+# gives each run another time than 60 s unchanged and 90 s with a break.
 set -uo pipefail
 cd "$(dirname "$0")/.."; source scripts/env.sh
-export ROOT=$PWD WORK; WORK=$(mktemp -d); trap 'rm -rf "$WORK"' EXIT
+export ROOT=$PWD; source scripts/copies.sh; work || exit 1; trap 'remove "$WORK"' EXIT
 # A log of `velt test` with its files named from the repo's folder on, and with /, as they are in every copy.
 short() { perl -pe 's{^(running|FAILED) (?:/|[A-Za-z]:).*[/\\]((?:packages|apps)[/\\]\S+\.velt)}{my ($w, $f) = ($1, $2); $f =~ tr|\\|/|; "$w $f"}e' "$1"; }
 # What failed in a log of `velt test`, sorted: "<file>: <test>", or the file alone where it ended before its tests or left
@@ -21,22 +22,23 @@ failed() {
     print $_ eq $f ? "$f\n" : "$f: $_\n"' | sort -u
 }
 one() {
-  local rest=$1
+  local rest=$1 c
   n=${rest%%|*}; rest=${rest#*|}; pkg=${rest%%|*}; rest=${rest#*|}
   file=${rest%% | *}; rest=${rest#* | }; from=${rest%% | *}; to=${rest#* | }
   [ "$to" = "$rest" ] && to=''   # nothing after the last separator
   from=${from% |}
-  d=$WORK/$n; mkdir -p "$d"
-  rsync -a --exclude target --exclude .git --exclude third_party "$ROOT/" "$d/"; ln -s "$ROOT/third_party" "$d/third_party"
-  FROM=$from TO=$to perl -0pi -e 'BEGIN{$f=$ENV{FROM};$t=$ENV{TO}} $n=s/\Q$f\E/$t/; END{exit($n?0:9)}' "$d/$file" || { echo "STALE $pkg: no \"$from\" in $file"; touch "$WORK/bad"; return; }
-  cd "$d" && "$ROOT/scripts/limit.pl" "${LIMIT:-90}" velt test -p "$pkg" > "$d/log" 2>&1
-  if grep -q 'limit: killed, too large' "$d/log"; then
+  c=$(take) && [ -n "$c" ] || { echo "BROKEN $pkg: no copy of the repo can be made"; touch "$WORK/bad"; return; }
+  d=$c/repo; log=$WORK/$n.log
+  FROM=$from TO=$to perl -0pi -e 'BEGIN{$f=$ENV{FROM};$t=$ENV{TO}} $n=s/\Q$f\E/$t/; END{exit($n?0:9)}' "$d/$file" || { give "$c" "$file"; echo "STALE $pkg: no \"$from\" in $file"; touch "$WORK/bad"; return; }
+  (cd "$d" && "$ROOT/scripts/limit.pl" "${LIMIT:-90}" velt test -p "$pkg" > "$log" 2>&1)
+  give "$c" "$file"
+  if grep -q 'limit: killed, too large' "$log"; then
     echo "LARGE $pkg: \"$from\" -> \"$to\": a test took all the memory it could get; have it stop by itself"; touch "$WORK/bad"
-  elif grep -q 'limit: killed' "$d/log"; then
+  elif grep -q 'limit: killed' "$log"; then
     # A break may make a test wait for ever, but so may a loaded machine: it proves nothing by itself.
     echo "SLOW  $pkg: \"$from\" -> \"$to\": no answer in ${LIMIT:-90} s; give the test a deadline of its own, or this a longer LIMIT"; touch "$WORK/bad"
-  elif failed "$d/log" | comm -23 - "$WORK/$pkg.known" | grep -q .; then echo "ok    $pkg: \"$from\" -> \"$to\" is noticed"
-  elif ! grep -q '^test result: ' "$d/log" || short "$d/log" | grep ' (build failed)$' | grep -qvxFf "$WORK/$pkg.unbuilt"; then echo "STALE $pkg: \"$to\" does not compile"; touch "$WORK/bad"
+  elif failed "$log" | comm -23 - "$WORK/$pkg.known" | grep -q .; then echo "ok    $pkg: \"$from\" -> \"$to\" is noticed"
+  elif ! grep -q '^test result: ' "$log" || short "$log" | grep ' (build failed)$' | grep -qvxFf "$WORK/$pkg.unbuilt"; then echo "STALE $pkg: \"$to\" does not compile"; touch "$WORK/bad"
   else echo "MISSED $pkg: \"$from\" -> \"$to\""; touch "$WORK/bad"; fi
 }
 export -f one failed short

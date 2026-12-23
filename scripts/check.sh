@@ -29,6 +29,7 @@ step "Windows code in its place" windows
 step "Linux code in its place" linux
 step "breaks match the code" breaks
 step limits scripts/limit-test.sh
+step copies scripts/copies-test.sh
 step tests scripts/dev.sh test
 step builds scripts/dev.sh build hello bench
 [ "${1:-}" = --full ] && step mutations scripts/mutate.sh
