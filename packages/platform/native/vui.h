@@ -79,7 +79,7 @@ typedef struct vui_event {
   char *text;
 } vui_event;
 
-// The app: `vui_begin` gives 1 when one already runs (one per process).
+// The app: `vui_begin` gives 1 when one already runs (one per process), 2 when the OS can't (it is out of files, say).
 int32_t vui_begin(void);
 void vui_end(void);
 // Runs the OS's loop until `vui_stop`. `turn(context)` is called whenever there is input or
@@ -142,7 +142,7 @@ double vui_window_height(vui_window *w);
 double vui_window_scale(vui_window *w);
 // Asks for one VUI_FRAME event at the display's next refresh; asking again before it does nothing.
 void vui_window_request_frame(vui_window *w);
-// What a GPU surface is made from: the CAMetalLayer on macOS.
+// What a GPU surface is made from: the CAMetalLayer on macOS, a struct of its own on Linux (native/linux/linux.h).
 void *vui_window_surface(vui_window *w);
 // Hides the pointer and keeps it in place while the mouse gives VUI_MOUSE_DELTA, or gives it back. Only
 // for the window that has the keyboard, and only while it has it. Gives 1 when it is locked now. Each
