@@ -13,9 +13,6 @@ static void acknowledge(struct xdg_surface *s, uint32_t serial) { if (serial) xd
 #define zwp_pointer_constraints_v1_lock_pointer(...) NULL
 #include "../../native/linux/wayland.c"
 
-#define open open_file
-#include <fcntl.h>
-#undef open
 #include <sys/stat.h>
 
 #include "server.h"
