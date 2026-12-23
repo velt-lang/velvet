@@ -4,7 +4,10 @@
 `role` and `label` to what they draw themselves. *Done when the showcase can be used with VoiceOver*, and Narrator, NVDA
 and Orca read the same tree.
 
-**Status:** a proposal, no code yet. Looked up on 2026-12-23; the sources are at the end. **To decide: section 2.**
+**Status:** decided 2026-12-23: the names of section 1 with `role` as a union, the contracts of section 7, our own adapter
+on the Mac and one format of ours before all adapters. **AccessKit on Windows and Linux is recommended and waits for the
+owner,** as it is a new library from outside; tasks 1 to 4 don't hang on it. Looked up on the same day; the sources are at
+the end.
 
 ## 1. What the tree says
 
@@ -18,7 +21,7 @@ are kept, without the `aria-`. Where ARIA wants an `id`, a `ref` stands: Velvet 
 
 | Name | ARIA | Note |
 |---|---|---|
-| `invalid`, `required`, `readOnly` | the same | `readOnly` is on fields already |
+| `invalid`, `required`, `readOnly` | the same | `readOnly` is on fields already; its spelling is below |
 | `description` | `aria-description` | more than the name: a hint |
 | `labelledBy`, `describedBy` | the same | a `ref`, or several |
 | `level` | `aria-level` | headings from 1, rows of a tree |
@@ -28,6 +31,11 @@ are kept, without the `aria-`. Where ARIA wants an `id`, a `ref` stands: Velvet 
 | `activeItem` | `aria-activedescendant` | a `ref`: the item in question while the focus stays in the field |
 | `live` | `aria-live` | "polite", "assertive"; the roles `status`, `log` and `alert` bring it along |
 | `silent` | `aria-hidden` | it and all in it are for the eye only |
+
+**One spelling: `readOnly`,** in core and in the kit. SignalX has both: `readOnly` on its tags, `readonly` on its kit's
+controls, beside `maxlength`. Ours are written `maxLength`, `autoFocus`, `iconOnly`, so `readOnly` is the one that fits, and
+`readonly` is a word of the language in the very types that declare it. To change: core's `SlideProps` and `ToggleProps`,
+the kit's `RadioGroup`, and who uses them. The old spelling is then an error of the compiler.
 
 ```tsx
 // The kit does this by itself:
@@ -98,7 +106,11 @@ changes. AccessKit's library is opened at run time and only when somebody asks, 
 | Linux | `IsEnabled` of `org.a11y.Status` is true on the session's bus; it tells when that changes |
 
 The first question on the Mac is answered with an empty window: Velt can't be called in the middle of it. The tree follows
-in the same turn, with a notice that the content is another. When the reader goes, the tree goes too, on Linux and the Mac.
+in the same turn, with a notice that the content is another. On Windows the question comes in the middle of a turn too, so
+the same is needed there. When the reader goes, the tree goes too, on Linux and the Mac.
+
+**More ask than screen readers,** on Windows above all: probably the touch keyboard and password managers as well. So more
+people pay for the tree than those who hear it, and the goals below matter for all of them.
 
 **Somebody listens: what changed.** An element that is made, changed, moved or ended is noted. After the picture core makes
 those nodes anew, compares each with what it sent last, and sends the ones that differ in one call. Boxes count from the
@@ -213,7 +225,16 @@ What no test shows is how it sounds. That is tried by hand with the owner: the g
 | 8 | **3D and custom elements** | core's `custom`, `packages/canvas3d` | 3 | 7 |
 | 9 | **By hand** with VoiceOver, Narrator, NVDA and Orca | – | all | – |
 
-Tasks 4 to 6 don't wait for core: a tree written by hand in the new format is enough to begin with.
+Tasks 4 to 6 don't wait for core: a tree written by hand in the new format is enough to begin with. Tasks 5 and 6 wait for
+the owner's word on AccessKit.
+
+**To check in task 5:**
+- AccessKit has two adapters for Windows. The one that subclasses the window has to be made before the window shows, which
+  rules out opening the library only when somebody asks. The other is fed from our own `WM_GETOBJECT`: is it enough?
+- What it answers to the first question, before there is a tree, and that the tree is noticed when it comes.
+- Who asks on a normal Windows without a screen reader, and how often.
+- Whether UI Automation sees a hidden window (section 6). This is tried first.
+- Its licence texts go with every app that ships it: E15 has to know.
 
 **Contracts, changed by the integrator only:**
 - **`vui.h` (E1), task 2:** `vui_window_heard(w, bytes, length)` for changed nodes and `vui_window_announce(w, text, urgent)`;
@@ -224,7 +245,8 @@ Tasks 4 to 6 don't wait for core: a tree written by hand in the new format is en
 - **`Custom` (E7), task 8:** the one new method.
 - **`docs/contracts/README.md`:** "Roles" moves from "agreed here" to the contracts.
 
-**For the owner:** section 2's choice, and whether we write AccessKit's holes on Linux and Windows to them as issues.
+**For the owner:** AccessKit on Windows and Linux, and whether we write its holes there to them as issues. Nothing is sent
+until then.
 
 ## Sources
 
