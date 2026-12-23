@@ -270,6 +270,35 @@ describe("the two sides", () => {
     expect(`${(await to.read()).join()} ${(await more.read()).join()}`).toBe("3,4 3,4");
   });
 
+  onlyGpuAsync("send only what changed", async () => {
+    const [from, to] = [new GpuArray<u32>(100), new GpuArray<u32>(100)];
+    const [here, there] = [new GpuFunction(PICK, HERE), new GpuFunction(PICK)];
+    here.run(100, [from, new GpuArray<u32>(new Array<u32>(100).fill(1)), 100]);
+    const now = async () => {
+      there.run(from.length, [to, from, from.length as u32]);
+      return (await to.read()).slice(0, from.length).join("");
+    };
+    const all = new Array<string>(100).fill("1");
+    const wanted = () => all.join("");
+    expect(await now()).toBe(wanted());
+    // Two parts before it is used: from the first to the last.
+    from.setPart(90, [2, 2]);
+    from.setPart(10, [3]);
+    [all[90], all[91], all[10]] = ["2", "2", "3"];
+    expect(await now()).toBe(wanted());
+    from.setPart(50, [4]);
+    all[50] = "4";
+    expect(await now()).toBe(wanted());
+    // Shorter, longer again with zeros, and one more behind them.
+    from.setPart(99, [9]);
+    from.resize(60);
+    from.resize(62);
+    from.push(7);
+    all.length = 60;
+    all.push("0", "0", "7");
+    expect(await now()).toBe(wanted());
+  });
+
   /** The first number as a colour's red. */
   const SHOW = `
 @group(0) @binding(0) var<storage, read> x: array<f32>;
@@ -338,15 +367,29 @@ describe("the two sides", () => {
     const [here, there] = [new GpuFunction(CHANGE, HERE), new GpuFunction(CHANGE)];
     here.run(1, [x, 1.0, 1.0]);
     there.run(1, [y, 1.0, 1.0]);
-    // On both sides, by a reader there.
-    const p = Pipeline.render(SHOW, { format: Format.Rgba8 });
-    const _ = p.bind(0, [x]);
+    // On both sides, and here only with an old buffer there; both sent long ago.
+    const [both, old] = [new GpuArray<u32>([1]), new GpuArray<u32>([2])];
+    const [pick, to] = [new GpuFunction(PICK), new GpuArray<u32>(1)];
+    new GpuFunction(PICK, HERE).run(1, [both, new GpuArray<u32>([5]), 1]);
+    pick.run(1, [to, both, 1]);
+    pick.run(1, [to, old, 1]);
+    submit();
+    new GpuFunction(PICK, HERE).run(1, [old, new GpuArray<u32>([6]), 1]);
+    submit();
     loseGpuForTest();
     reopenGpu();
     expect(said(() => here.run(1, [y, 1.0, 1.0]))).toContain("`set` them again");
     here.run(1, [x, 1.0, 1.0]);
     there.run(1, [x, 10.0, 0.0]);
     expect((await x.read()).join()).toBe("30");
+    for (const [from, n] of [
+      [both, 5],
+      [old, 6],
+    ] as [GpuArray<u32>, u32][]) {
+      const into = new GpuArray<u32>(1);
+      pick.run(1, [into, from, 1]);
+      expect(await into.read()).toEqual([n]);
+    }
   });
 
   it("are chosen by whether there is a graphics card", () => {
