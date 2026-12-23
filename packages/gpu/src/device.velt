@@ -5,12 +5,24 @@ import * as c from "./native";
 
 let opened = false;
 
+/** What `vgpu_submit` gives when a pass is open. */
+const PASS_OPEN: i32 = 2;
+
 /**
  * Opens the GPU, once per process; again does nothing. The library is `VELTUI_WGPU_LIB`, else the
- * one beside the program or in its bundle. Throws when there is no library or no GPU.
+ * one beside the program or in its bundle. Throws when there is no library or no GPU. With
+ * `VELTUI_GPU=none` neither is needed: see `hasGpu`.
  */
 export function openGpu(): void {
   if (opened) {
+    return;
+  }
+  if (!hasGpu()) {
+    // SAFETY: called on one thread.
+    if (unsafe { c.vgpu_open_none() } !== 0) {
+      throw new Error(`gpu: ${lastError()}`);
+    }
+    opened = true;
     return;
   }
   const library = new CString(process.env.VELTUI_WGPU_LIB ?? "");
@@ -19,6 +31,76 @@ export function openGpu(): void {
     throw new Error(`gpu: ${lastError()}`);
   }
   opened = true;
+}
+
+/**
+ * False with `VELTUI_GPU=none`: then everything here works without a GPU, a display or wgpu-native, but
+ * nothing is drawn. What is asked for is checked as a GPU would (shaders only for their functions and
+ * resources) and written down for `takeGpuCalls`; reading anything back throws. For tests and CI.
+ */
+export function hasGpu(): bool {
+  const wanted = process.env.VELTUI_GPU ?? "";
+  if (wanted !== "" && wanted !== "none") {
+    throw new Error(`gpu: VELTUI_GPU=${wanted}: only "none" means something`);
+  }
+  return wanted === "";
+}
+
+/**
+ * What the GPU was told since this was last called, in order ("texture 8x8 rgba8", "pass 8x8",
+ * "draw 4 2 0 0", "submit"): what was dropped as not valid isn't there. Only with `VELTUI_GPU=none`.
+ */
+export function takeGpuCalls(): string[] {
+  if (hasGpu()) {
+    throw new Error("gpu: calls are written down only with VELTUI_GPU=none");
+  }
+  openGpu();
+  // SAFETY: a NUL-terminated text, copied before the next call.
+  const all = unsafe { readCString(c.vgpu_calls()) };
+  return all.split("\n").filter((line) => line !== "");
+}
+
+/**
+ * The GPU went away: taken out, reset, or it doesn't answer. Everything made with it is dead (its
+ * `dispose` still works). Call `reopenGpu()` and make it again; a `Surface` needs only `configure`.
+ */
+export class DeviceLostError extends Error {}
+
+/** Whether the GPU went away, and `reopenGpu` wasn't called yet. What draws does nothing then. */
+export function gpuLost(): bool {
+  // SAFETY: reads a flag.
+  return opened && unsafe { c.vgpu_lost() } !== 0;
+}
+
+/** Opens a new device when the last one is lost, else does nothing. Throws when there is none. */
+export function reopenGpu(): void {
+  openGpu();
+  // SAFETY: on the UI's thread.
+  if (unsafe { c.vgpu_reopen() } !== 0) {
+    throw new DeviceLostError(`gpu: no new device: ${lastError()}`);
+  }
+}
+
+/** Counts the devices: it changes when `reopenGpu` made a new one. */
+export function gpuGeneration(): i32 {
+  openGpu();
+  // SAFETY: reads a counter.
+  return unsafe { c.vgpu_generation() };
+}
+
+/** Test support: gives the device up, as if it were lost. */
+export function loseGpuForTest(): void {
+  openGpu();
+  // SAFETY: on the UI's thread.
+  unsafe {
+    c.vgpu_lose();
+  }
+}
+
+/** What to throw when C says no (this package only): "gpu: `what`: its reason". */
+export function failure(what: string): Error {
+  const why = `gpu: ${what}: ${lastError()}`;
+  return gpuLost() ? new DeviceLostError(why) : new Error(why);
 }
 
 /** The GPU's name. */
@@ -40,18 +122,32 @@ export function errorCount(): i64 {
   return unsafe { c.vgpu_error_count() };
 }
 
-/** Sends what was recorded to the GPU. */
+/**
+ * Sends what was recorded to the GPU. What is not valid is dropped, counted by `errorCount` and told by
+ * `lastError`; an open pass is an error, and so is a lost device.
+ */
 export function submit(): void {
-  // SAFETY: no pass is open: `Pass` and `ComputePass` end before this is called.
-  unsafe {
-    c.vgpu_submit();
+  // SAFETY: C looks for an open pass itself.
+  const state = unsafe { c.vgpu_submit() };
+  if (state === PASS_OPEN || (state !== 0 && gpuLost())) {
+    throw failure("cannot submit");
   }
 }
 
-/** Submits, and waits until the GPU has done everything (tests, measurements). */
+/** The bytes of GPU memory the process holds now; 0 where the OS doesn't say. */
+export function gpuMemory(): i64 {
+  openGpu();
+  // SAFETY: the device is open.
+  return unsafe { c.vgpu_memory() };
+}
+
+/**
+ * Submits, and waits until the GPU has done everything (tests, measurements). An open pass is an error.
+ */
 export function waitForGpu(): void {
+  openGpu();
   // SAFETY: as `submit`.
-  unsafe {
-    c.vgpu_wait();
+  if (unsafe { c.vgpu_wait() } !== 0) {
+    throw failure("cannot wait");
   }
 }
