@@ -1,0 +1,135 @@
+// lamplight (a tool): how far the anchors of the bridge's joints part while the pilot plays, without a picture.
+//   velt build --release --backend cranelift apps/game/tools/bridge.velt -o <file> && scripts/limit.pl 60 <file>
+// With LAND=no the planks pass through the land, and only hang.
+// After each step: the distance in the world between the two anchors of each ball that ties a plank, in millimetres.
+
+import { Vec3 } from "velvet-scene3d";
+import { Pilot } from "../src/pilot";
+import { Play } from "../src/play";
+import { Layer } from "../src/stage";
+
+const DT: f64 = 1.0 / 60.0;
+/** Millimetres that count as torn. */
+const MUCH: f64 = 50.0;
+
+/** What was seen in a time that belongs together. */
+class Span {
+  readonly name: string;
+  most: f64 = 0.0;
+  at: f64 = 0.0;
+  joint: i32 = -1;
+  sum: f64 = 0.0;
+  count: f64 = 0.0;
+  /** Steps in which some joint was over `MUCH`, and the longest row of them. */
+  over: f64 = 0.0;
+  row: f64 = 0.0;
+  longest: f64 = 0.0;
+
+  constructor(name: string) {
+    this.name = name;
+  }
+
+  text(): string {
+    const mean = this.count > 0.0 ? this.sum / this.count : 0.0;
+    return `${this.name.padEnd(26)} most ${this.most.toFixed(1).padStart(6)} mm at ${this.at.toFixed(2)} s, joint ${this.joint}; mean ${mean.toFixed(1)}; over ${MUCH} mm for ${(this.over * DT).toFixed(2)} s, at once ${(this.longest * DT).toFixed(2)} s`;
+  }
+}
+
+function main(): void {
+  const [play, pilot] = [new Play(), new Pilot()];
+  const physics = play.stage.bodies;
+  const [joints, store] = [physics.joints, physics.store];
+  const planks = play.level.bridges[0].planks;
+  const mine: i32[] = [];
+  for (let j: i32 = 0; j < (joints.kind.length as i32); j++) {
+    if (planks.some((p) => p.index === joints.a[j] || p.index === joints.b[j])) {
+      mine.push(j);
+    }
+  }
+  console.log(`${planks.length} planks, ${mine.length} joints, the first ${mine[0]}`);
+  if (process.env.LAND === "no") {
+    for (const p of planks) {
+      physics.setLayers(p, Layer.Loose, ~Layer.Solid);
+    }
+  }
+  /** What touches each plank and is no plank: how many things. */
+  const touch: f64[] = planks.map((_) => 0.0);
+  const spans: Span[] = [new Span("first 5 s, nobody there")];
+  let last = "";
+  let steps = 0.0;
+  while (!pilot.done && play.time < 24.0) {
+    const wish = pilot.step(play, DT);
+    play.step(wish, DT);
+    play.follow.turn(pilot.look(play, DT));
+    play.draw(1.0, DT);
+    steps += 1.0;
+    for (const e of physics.events) {
+      const [i, k] = [
+        planks.findIndex((p) => p.index === e.a.index),
+        planks.findIndex((p) => p.index === e.b.index),
+      ];
+      const one = i >= 0 && k < 0 ? i : k >= 0 && i < 0 ? k : -1;
+      if (one >= 0) {
+        touch[one] += e.begin ? 1.0 : -1.0;
+      }
+    }
+    if (steps === 900.0) {
+      const gaps = mine.map((j) => {
+        const [a, b] = [joints.a[j], joints.b[j]];
+        const one: Vec3 = store.origin(a) + store.turn[a].rotate(joints.onA[j].o);
+        const two: Vec3 = store.origin(b) + store.turn[b].rotate(joints.onB[j].o);
+        return (one.distanceTo(two) * 1000.0).toFixed(0);
+      });
+      console.log(`at 15 s, mm by joint: ${gaps.join(" ")}`);
+      console.log(`at 15 s, what touches each plank: ${touch.join(" ")}`);
+      console.log(
+        `at 15 s, height of each plank: ${planks.map((p) => play.stage.position(p).y.toFixed(2)).join(" ")}`,
+      );
+    }
+    const now =
+      steps <= 300.0
+        ? spans[0].name
+        : pilot.doing === "across it"
+          ? "the pilot is on it"
+          : play.time < 19.0 ? "at rest" : "after it";
+    if (now !== last && now !== spans[0].name) {
+      spans.push(new Span(now));
+    }
+    last = now;
+    const s = spans[spans.length - 1];
+    let [worst, which] = [0.0, -1 as i32];
+    for (const j of mine) {
+      const [a, b] = [joints.a[j], joints.b[j]];
+      const one: Vec3 = store.origin(a) + store.turn[a].rotate(joints.onA[j].o);
+      const two: Vec3 = store.origin(b) + store.turn[b].rotate(joints.onB[j].o);
+      const gap = one.distanceTo(two) * 1000.0;
+      s.sum += gap;
+      s.count += 1.0;
+      if (gap > worst) {
+        [worst, which] = [gap, j];
+      }
+    }
+    if (worst > s.most) {
+      s.most = worst;
+      s.at = play.time;
+      s.joint = which;
+    }
+    s.over += worst > MUCH ? 1.0 : 0.0;
+    s.row = worst > MUCH ? s.row + 1.0 : 0.0;
+    s.longest = Math.max(s.longest, s.row);
+    if (
+      steps < 200.0 && steps % 10.0 === 0.0 || now === "the pilot is on it" && steps % 3.0 === 0.0
+    ) {
+      const feet = play.player.feet;
+      const middle = play.stage.position(planks[Math.trunc(planks.length / 2.0)]).y;
+      console.log(
+        `  ${play.time.toFixed(2)} s: worst ${worst.toFixed(1)} mm, joint ${which}; middle plank ${middle.toFixed(2)}, feet ${feet.y.toFixed(2)}`,
+      );
+    }
+  }
+  for (const s of spans) {
+    console.log(s.text());
+  }
+}
+
+main();
