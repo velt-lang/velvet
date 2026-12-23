@@ -95,21 +95,23 @@ static void push_size(vui_window *w) {
 // The display's link is silent while the window is hidden or the display is off. A program that keeps
 // itself up to date by frames would stand still, so one that is this late (s) comes without it.
 static const double LATE = 0.25;
+// A test's window that plays being shown has no display either: it gets frames as one on a display would.
+static double late(vui_window *w) { return w->ghost && vui_window_visible(w) ? 1 / 60.0 : LATE; }
 - (void)watch {
   w->watched = 1;
-  double left = w->asked_at + LATE - CACurrentMediaTime();
+  double left = w->asked_at + late(w) - CACurrentMediaTime();
   // The block keeps the view; a closed window has left it by then.
   dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(fmax(left, 0.001) * NSEC_PER_SEC)),
                  dispatch_get_main_queue(), ^{
                    if (!self->w) return;
                    self->w->watched = 0;
                    if (self->w->link.paused) return;
-                   if (CACurrentMediaTime() - self->w->asked_at < LATE) {
+                   if (CACurrentMediaTime() - self->w->asked_at < late(self->w)) {
                      [self watch];
                      return;
                    }
                    self->w->link.paused = YES;
-                   [self frameAt:CACurrentMediaTime() every:LATE];
+                   [self frameAt:CACurrentMediaTime() every:late(self->w)];
                  });
 }
 
