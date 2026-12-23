@@ -78,6 +78,21 @@ static void check_fonts(void) {
   check(fabs(m.ascent - 1079.1) < 0.1 && fabs(m.descent - 251) < 0.1, "metrics aren't the font's");
 }
 
+int32_t vtext_add(const char *path);
+
+static void check_files(void) {
+  check(vtext_find("Rubik", 400, 0) == -1, "this machine has Rubik itself: the checks of files say nothing");
+  check(!vtext_add("tests/fonts/none.ttf") && !vtext_add("tests/fonts/ORIGIN.md"), "what is no font is taken for one");
+  check(vtext_add("tests/fonts/Rubik.ttf") == 1, "a font's file isn't taken");
+  int32_t a = vtext_find("Rubik", 400, 0), b = vtext_find("rubik", 455, 0), c = vtext_find("Rubik", 456, 0);
+  check(a >= 0 && b >= 0 && c >= 0 && a != b && b != c, "a file's font isn't there at every weight");
+  check(vtext_find("Rubik Light", 400, 0) == -1, "a file's member is a family");
+  check(vtext_add("tests\\fonts/../fonts/Rubik.ttf") == 1 && vtext_find("Rubik", 400, 0) == a, "a file twice is two fonts");
+  check(shape("xffi", (look){.family = "Rubik"}).glyph[0].face == a, "a file's font isn't used");
+  double thin = shape("mmmm", (look){.family = "Rubik"}).width;
+  check(vtext_face_metrics(c, 16).ascent == vtext_face_metrics(a, 16).ascent && thin > 20, "a file's font has no metrics");
+}
+
 static void check_joined(void) {
   const char *word = "مرحبا", *four = "بببب";
   shaped whole = shape(word, (look){0}), apart = shape(word, (look){.width = 1});
@@ -191,6 +206,7 @@ int main(void) {
   check(vtext_picture(vtext_face("", 400, 0), 20000, shape("—", (look){0}).glyph[0].glyph, 1, 0).width == 0,
         "a picture is wider than there may be");
   check_fonts();
+  check_files();
   check_joined();
   check_ligatures();
   check_fallback();

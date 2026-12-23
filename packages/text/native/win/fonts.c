@@ -28,6 +28,8 @@ static IDWriteFactory6 *factory;
 // The system's fonts by the names of whole families, as "Segoe UI Variable"; and of families without axes of their own but
 // weight, width and slope, as "Segoe UI Variable Text".
 static IDWriteFontCollection2 *installed, *older;
+// Those of files that `vtext_add` was given; NULL without any.
+static IDWriteFontCollection2 *added;
 static IDWriteFontFallback *others;
 
 IDWriteFactory6 *vtext_factory(void) {
@@ -136,8 +138,9 @@ static IDWriteFontFamily *member(IDWriteFontCollection2 *all, UINT32 index) {
   return SUCCEEDED(IDWriteFontCollection_GetFontFamily((IDWriteFontCollection *)all, index, &f)) ? f : NULL;
 }
 static IDWriteFontFamily *family_named(const WCHAR *name) {
-  IDWriteFontCollection2 *places[] = {installed, older};
-  for (int i = 0; i < 2; i++) {
+  IDWriteFontCollection2 *places[] = {added, installed, older};
+  for (int i = 0; i < 3; i++) {
+    if (!places[i]) continue;
     UINT32 index = 0;
     BOOL there = FALSE;
     if (SUCCEEDED(IDWriteFontCollection2_FindFamilyName(places[i], name, &index, &there)) && there)
@@ -189,6 +192,44 @@ int32_t vtext_find(const char *family, int32_t weight, int32_t italic) {
   }
   answers[answer_count++] = (answer){.family = _strdup(family), .weight = weight, .italic = italic, .face = found};
   return found;
+}
+
+// The set of all that the files hold, which grows by one.
+static bool add_file(const WCHAR *path) {
+  static IDWriteFontSetBuilder1 *files;
+  IDWriteFontFile *file = NULL;
+  IDWriteFontSet *all = NULL;
+  IDWriteFontCollection2 *found = NULL;
+  if (!files && FAILED(IDWriteFactory5_CreateFontSetBuilder((IDWriteFactory5 *)vtext_factory(), &files))) return false;
+  if (FAILED(IDWriteFactory_CreateFontFileReference((IDWriteFactory *)vtext_factory(), path, NULL, &file))) return false;
+  bool good = SUCCEEDED(IDWriteFontSetBuilder1_AddFontFile(files, file)) &&
+              SUCCEEDED(IDWriteFontSetBuilder1_CreateFontSet(files, &all)) &&
+              SUCCEEDED(IDWriteFactory6_CreateFontCollectionFromFontSet(vtext_factory(), all,
+                                                                       DWRITE_FONT_FAMILY_MODEL_TYPOGRAPHIC, &found));
+  IDWriteFontFile_Release(file);
+  if (all) IDWriteFontSet_Release(all);
+  if (!good) return false;
+  if (added) IDWriteFontCollection2_Release(added);
+  added = found;
+  return true;
+}
+int32_t vtext_add(const char *path) {
+  static WCHAR **known;
+  static int32_t count;
+  WCHAR wide[1024], full[1024];
+  if (!MultiByteToWideChar(CP_UTF8, 0, path, -1, wide, 1024)) return 0;
+  DWORD length = GetFullPathNameW(wide, 1024, full, NULL);
+  if (!length || length >= 1024) return 0;
+  for (int32_t i = 0; i < count; i++) {
+    if (!_wcsicmp(known[i], full)) return 1;
+  }
+  if (!add_file(full)) return 0;
+  known = realloc(known, (size_t)(count + 1) * sizeof *known);
+  known[count++] = _wcsdup(full);
+  // A family that was the system's may be the file's now.
+  for (int32_t i = 0; i < answer_count; i++) free(answers[i].family);
+  answer_count = 0;
+  return 1;
 }
 
 static const face *face_at(int32_t number) {

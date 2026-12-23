@@ -12,6 +12,9 @@
 
 IDWriteFactory6 *vtext_factory(void);
 IDWriteFontFace5 *vtext_font_at(int32_t face);
+// Makes the fonts of a file known to `vtext_find`, before the system's of the same name; 0 when it is no font. (system.h
+// is to have it.)
+int32_t vtext_add(const char *path);
 // The glyphs of `count` characters, 0 for one that the face lacks.
 void vtext_glyphs_of(int32_t face, const uint32_t *characters, int32_t count, uint16_t *glyphs);
 // A face for the start of the text `from` in `source`, `length` long, that looks like `like`; `*length` becomes how far it
