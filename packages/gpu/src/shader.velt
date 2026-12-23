@@ -1,0 +1,168 @@
+// gpu (internal): WGSL put together from parts, and its errors put back to where they were written.
+
+/**
+ * Names a piece of WGSL. A line `#include "name"` in a shader, or in another part, is replaced by it, once
+ * in a shader however often it is asked for. Giving a name again replaces it for shaders made later.
+ */
+export function shaderPart(name: string, wgsl: string): void {
+  parts.set(name, wgsl);
+}
+
+const parts: Map<string, string> = new Map<string, string>();
+
+/** A shader that does not compile: where, as `file:line:column`, and why. */
+export class ShaderError extends Error {
+  /** The shader's `name`, or the part's. */
+  readonly file: string;
+  /** From 1; 0 when the error has no place. */
+  readonly line: i32;
+  readonly column: i32;
+
+  constructor(why: string, file: string, line: i32, column: i32, text: string) {
+    const at = line > 0 ? `${file}:${line}:${column}` : file;
+    super(`gpu: the shader does not compile: ${at}: ${why}${shown(text, column)}`);
+    this.file = file;
+    this.line = line;
+    this.column = column;
+  }
+}
+
+/** The line an error is in, and a mark under its column. */
+function shown(text: string, column: i32): string {
+  return text === "" ? "" : `\n    ${text}\n    ${" ".repeat(Math.max(column - 1, 0))}^`;
+}
+
+/** Where a line of the whole shader was written. */
+struct Origin {
+  readonly file: string;
+  readonly line: i32;
+}
+
+/** A shader with its parts in it. */
+export class Source {
+  readonly text: string;
+  #origins: Origin[];
+
+  constructor(wgsl: string, name: string) {
+    const lines: string[] = [];
+    const origins: Origin[] = [];
+    put(wgsl, name, lines, origins, []);
+    this.text = lines.join("\n");
+    this.#origins = origins;
+  }
+
+  /** The compiler's report as an error at the place it means. */
+  error(report: string): ShaderError {
+    const why = reason(report);
+    const place = /┌─ [^:\n]*:(\d+):(\d+)/.exec(report);
+    if (place === null) {
+      return new ShaderError(why, this.#origins[0].file, 0, 0, "");
+    }
+    let [row, column] = [parseInt(place[1]) as i32, parseInt(place[2]) as i32];
+    const mark = marked(report, this.text.split("\n"));
+    if (mark !== null) {
+      [row, column] = mark;
+    }
+    // An error at the very end is on the line after the last.
+    const i = Math.min(row, this.#origins.length) - 1;
+    const o = this.#origins[i];
+    return new ShaderError(
+      why,
+      o.file,
+      o.line,
+      column,
+      this.text.split("\n")[i].replaceAll("\t", " "),
+    );
+  }
+}
+
+function put(wgsl: string, name: string, lines: string[], origins: Origin[], had: string[]): void {
+  let line: i32 = 0;
+  for (const text of wgsl.split("\n")) {
+    line += 1;
+    const include = /^(\s*)#include\s+"([^"]*)"\s*(?:\/\/.*)?$/.exec(text);
+    if (include === null) {
+      lines.push(text);
+      origins.push({ file: name, line });
+      continue;
+    }
+    const wanted = include[2];
+    if (had.includes(wanted)) {
+      continue;
+    }
+    had.push(wanted);
+    const part = parts.get(wanted);
+    if (part === undefined) {
+      const column = (include[1].length + 1) as i32;
+      throw new ShaderError(
+        `no shader part "${wanted}": shaderPart() gives one`,
+        name,
+        line,
+        column,
+        text,
+      );
+    }
+    put(part, wanted, lines, origins, had);
+  }
+}
+
+/**
+ * The line and column of the first part that naga marks inside a function, or null. Of what its validator
+ * finds, the report's own place is only where the function begins:
+ *
+ *     ┌─ :1:1
+ *   1 │ ╭ fn a() {
+ *   2 │ │   let x = 1u + 2.5f;
+ *     │ │           ^^^^^^^^^ naga::ir::Expression [2]
+ *   3 │ │ }
+ *     │ ╰─^ naga::ir::Function [0]
+ */
+function marked(report: string, lines: string[]): [i32, i32] | null {
+  if (!report.includes("│ ╭")) {
+    return null;
+  }
+  let row: i32 = 0;
+  let start: i64 = -1; // where the shader's line begins in the report's
+  for (const line of report.split("\n")) {
+    const numbered = /^\s*(\d+) │/.exec(line);
+    if (numbered !== null) {
+      row = parseInt(numbered[1]) as i32;
+      if (row <= lines.length) {
+        start = line.lastIndexOf(lines[row - 1].replaceAll("\t", TAB)) as i64;
+      }
+      continue;
+    }
+    const mark = /^[\s│]*\^/.exec(line);
+    if (mark === null || start < 0) {
+      continue;
+    }
+    // Back to characters: naga writes a tab as four.
+    let left: i64 = mark[0].length - 1 - start;
+    let column: i32 = 1;
+    while (left > 0) {
+      left -= lines[row - 1].charAt((column as f64) - 1.0) === "\t" ? 4 : 1;
+      column += 1;
+    }
+    return [row, column];
+  }
+  return null;
+}
+
+const TAB = "    ";
+
+/**
+ * What is wrong, out of naga's report: "Shader '' parsing error: what", the place ("┌─ wgsl:2:27", or
+ * ":2:27" from its validator), the line with a mark and what is there, and perhaps lines of "= why", each closer.
+ */
+function reason(report: string): string {
+  const what = /(?:parsing|validation) error: ([^\n]*)/.exec(report);
+  if (what === null) {
+    return report;
+  }
+  const why = [...report.matchAll(/\n\s*= ([^\n]+)/g)].map((m) => m[1]);
+  if (why.length > 0) {
+    return `${what[1]}: ${why.join(": ")}`;
+  }
+  const label = /\^+ ([^\n]+)/.exec(report);
+  return label === null ? what[1] : `${what[1]} (${label[1]})`;
+}

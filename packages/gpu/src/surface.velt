@@ -2,23 +2,31 @@
 
 import { Ptr } from "velt/ffi";
 import * as c from "./native";
-import { lastError, openGpu } from "./device";
-import { Texture } from "./texture";
+import { failure, gpuGeneration, gpuLost, openGpu, submit } from "./device";
+import { endOpenPass, unsent } from "./pass";
+import { Frame, Texture } from "./texture";
 import { Format } from "./types";
 
 /** What a window shows: `configure` it to the window's size in pixels, then draw frames. */
 export class Surface {
-  #ptr: Ptr<c.vgpu_surface>;
+  #ptr: Ptr<c.vgpu_surface> | null;
   #width: i32 = 0;
   #height: i32 = 0;
+  /** The device it was sized for. */
+  #device: i32 = 0;
+  /** The one that is acquired. */
+  #frame: Frame | null = null;
 
   /** `handle`: the platform's `window.surfaceHandle`. */
   constructor(handle: usize) {
+    if (handle === 0) {
+      throw new Error("gpu: no surface: the window's handle is 0");
+    }
     openGpu();
     // SAFETY: the window's layer, which lives as long as the window; the surface keeps it too.
     const s = unsafe { c.vgpu_surface_new(Ptr.at<void>(handle)) };
     if (s === null) {
-      throw new Error(`gpu: no surface: ${lastError()}`);
+      throw failure("no surface");
     }
     this.#ptr = s;
   }
@@ -32,44 +40,102 @@ export class Surface {
   }
 
   /**
-   * Sizes the surface, in pixels; does nothing when it has that size. Two frames in flight: with
-   * one the CPU waits for the display every frame (docs/spikes/RESULTS.md, S2).
+   * Sizes the surface, in pixels; does nothing when it has that size (and its device wasn't lost). The frame
+   * that is acquired is over then; what was drawn into it is submitted, not shown. Two frames in flight:
+   * with one the CPU waits for the display every frame (docs/spikes/RESULTS.md, S2).
    */
   configure(width: i32, height: i32): void {
-    if (width === this.#width && height === this.#height) {
+    const p = this.#live();
+    const device = gpuGeneration();
+    if (width === this.#width && height === this.#height && device === this.#device) {
       return;
     }
-    // SAFETY: a live surface.
-    if (unsafe { c.vgpu_surface_configure(this.#ptr, width, height, Format.Bgra8, 1, 2) } !== 0) {
-      throw new Error(`gpu: cannot size the surface: ${lastError()}`);
+    this.#settle();
+    // SAFETY: a live surface, whose frame nothing recorded uses.
+    const failed = unsafe { c.vgpu_surface_configure(p, width, height, Format.Bgra8, 1, 2) };
+    this.#over();
+    if (failed !== 0) {
+      throw failure("cannot size the surface");
     }
     this.#width = width;
     this.#height = height;
+    this.#device = device;
   }
 
   /**
-   * The texture to draw the next frame into; `present()` shows it. Null when there is nothing to
-   * draw to: the window is hidden or covered. Then draw at the next frame event after it shows.
+   * The texture to draw the next frame into; `present()` shows it, and it is over then. Null when there is
+   * nothing to draw to: the window is hidden, minimised or covered, or the display sleeps (known after a
+   * second at most). Then draw at the next frame event after it shows. Asked again before `present()`, it
+   * is the same.
    */
   acquire(): Texture | null {
-    // SAFETY: a configured surface.
-    const t = unsafe { c.vgpu_surface_acquire(this.#ptr) };
-    return t === null ? null : Texture.frame(t, this.#width, this.#height, Format.Bgra8);
+    const p = this.#live();
+    // SAFETY: a live surface.
+    const t = unsafe { c.vgpu_surface_acquire(p) };
+    if (t === null) {
+      if (gpuLost() || this.#device !== gpuGeneration()) {
+        throw failure("no frame");
+      }
+      return null;
+    }
+    const frame = this.#frame ?? new Frame();
+    this.#frame = frame;
+    return Texture.frame(t, this.#width, this.#height, Format.Bgra8, frame);
   }
 
-  /** Shows the frame, after `submit()`. */
+  /** Shows the frame, after `submit()`: before it, it throws, and the frame goes on. */
   present(): void {
-    // SAFETY: after an `acquire` that gave a texture.
+    const p = this.#live();
+    const frame = this.#frame;
+    if (frame !== null && !gpuLost() && unsent(frame)) {
+      throw new Error("gpu: cannot show the frame: submit() what is drawn into it first");
+    }
+    // SAFETY: a live surface; nothing recorded uses its frame, or it can't be submitted any more.
     unsafe {
-      c.vgpu_surface_present(this.#ptr);
+      c.vgpu_surface_present(p);
+    }
+    this.#over();
+  }
+
+  /** Frees it: before its window closes. Again does nothing. */
+  dispose(): void {
+    const p = this.#ptr;
+    if (p === null) {
+      return;
+    }
+    this.#settle();
+    this.#ptr = null;
+    this.#over();
+    // SAFETY: live until now, and forgotten; nothing recorded uses its frame.
+    unsafe {
+      c.vgpu_surface_free(p);
     }
   }
 
-  /** Frees it: before its window closes. */
-  dispose(): void {
-    // SAFETY: the surface is not used after this.
-    unsafe {
-      c.vgpu_surface_free(this.#ptr);
+  #live(): Ptr<c.vgpu_surface> {
+    const p = this.#ptr;
+    if (p === null) {
+      throw new Error("gpu: the surface is disposed");
+    }
+    return p;
+  }
+
+  /**
+   * Before the frame is given back: submits what was drawn into it, as a frame can't be used after that and
+   * what was recorded with it must not be lost. A pass still open on it is ended.
+   */
+  #settle(): void {
+    const frame = this.#frame;
+    if (frame !== null && !gpuLost() && unsent(frame)) {
+      endOpenPass();
+      submit();
+    }
+  }
+
+  #over(): void {
+    if (this.#frame !== null) {
+      this.#frame.over = true;
+      this.#frame = null;
     }
   }
 }
