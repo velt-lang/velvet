@@ -41,7 +41,7 @@ struct WGPUTextureImpl {
   WGPUTextureFormat format;
   WGPUTextureUsage usage;
   int64_t bytes;
-  WGPUSurface surface; // whose frame it is, or NULL
+  WGPUSurface surface; // whose frame it is, which it holds, or NULL
 };
 struct WGPUTextureViewImpl {
   head h;
@@ -92,7 +92,13 @@ struct WGPUComputePassEncoderImpl {
   WGPUComputePipeline pipeline;
   WGPUBindGroup group[MOST_GROUPS];
 };
-struct WGPUSurfaceImpl { head h; uint32_t width, height; WGPUTextureFormat format; WGPUTexture frame; };
+struct WGPUSurfaceImpl {
+  head h;
+  uint32_t width, height;
+  WGPUTextureFormat format;
+  WGPUTexture frame;
+  int32_t frames; // there are of it, also shown ones that something still holds
+};
 
 static _Atomic int64_t live; // bytes of buffers and textures
 static text calls;           // under `writing`: pipelines are made on any thread
@@ -338,6 +344,7 @@ static uint32_t most_mips(uint32_t width, uint32_t height) {
   for (uint32_t side = width > height ? width : height; side > 1; side >>= 1) n++;
   return n;
 }
+static void none_SurfaceRelease(WGPUSurface s) { if (last(s)) free(s); }
 static WGPUTexture none_DeviceCreateTexture(WGPUDevice d, const WGPUTextureDescriptor *p) {
   if (!alive(d)) return NULL;
   WGPUExtent3D s = p->size;
@@ -370,7 +377,11 @@ static void none_TextureAddRef(WGPUTexture t) { keep(t); }
 static void none_TextureRelease(WGPUTexture t) {
   if (!last(t)) return;
   live -= t->bytes;
-  if (t->surface && t->surface->frame == t) t->surface->frame = NULL;
+  if (t->surface) {
+    if (t->surface->frame == t) t->surface->frame = NULL;
+    t->surface->frames--;
+    none_SurfaceRelease(t->surface);
+  }
   free(t);
 }
 static WGPUTextureView none_TextureCreateView(WGPUTexture t, const WGPUTextureViewDescriptor *p) {
@@ -858,6 +869,11 @@ static WGPUSurface none_InstanceCreateSurface(WGPUInstance i, const WGPUSurfaceD
 }
 static void none_SurfaceConfigure(WGPUSurface s, const WGPUSurfaceConfiguration *c) {
   if (!alive(c->device)) return;
+  // As Direct3D does, where wgpu ends the process for it.
+  if (s->frames) {
+    refuse(c->device, "a surface is sized while something holds a frame of it");
+    return;
+  }
   s->h.device = c->device;
   s->width = c->width;
   s->height = c->height;
@@ -867,8 +883,9 @@ static void none_SurfaceConfigure(WGPUSurface s, const WGPUSurfaceConfiguration 
 static void none_SurfaceGetCurrentTexture(WGPUSurface s, WGPUSurfaceTexture *out) {
   WGPUTexture t = object(sizeof *t, s->h.device);
   *t = (struct WGPUTextureImpl){.h = {1, s->h.device}, .width = s->width, .height = s->height, .layers = 1, .mips = 1,
-                                .samples = 1, .format = s->format, .usage = WGPUTextureUsage_RenderAttachment, .surface = s};
+                                .samples = 1, .format = s->format, .usage = WGPUTextureUsage_RenderAttachment, .surface = keep(s)};
   s->frame = t;
+  s->frames++;
   out->texture = t;
   out->status = WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal;
 }
@@ -877,11 +894,6 @@ static WGPUStatus none_SurfacePresent(WGPUSurface s) {
   s->frame = NULL;
   say(NULL, "present");
   return WGPUStatus_Success;
-}
-static void none_SurfaceRelease(WGPUSurface s) {
-  if (!last(s)) return;
-  if (s->frame) s->frame->surface = NULL;
-  free(s);
 }
 
 // No clock: `AdapterHasFeature` says so, and nobody asks for the time.

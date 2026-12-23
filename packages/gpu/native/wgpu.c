@@ -30,6 +30,7 @@ struct vgpu_texture {
   int32_t width, height, format, mip, layer;
   int32_t borrowed; // a surface's frame, or a view of one: `texture` is the surface's to release
   int32_t usage, samples, generation;
+  vgpu_texture *before, *after; // a frame's: the frame itself, then every view made of it
 };
 struct vgpu_read {
   WGPUBuffer staging;
@@ -51,7 +52,13 @@ struct vgpu_surface {
   vgpu_texture frame; // `texture` is NULL when none is acquired
   void *handle;
   int32_t generation, format, vsync, latency; // of `vgpu_surface_configure`; generation 0: not yet
+  vgpu_surface *before, *after; // in `surfaces`
 };
+
+static vgpu_surface *surfaces; // all there are
+static void frame_end(vgpu_surface *s, int release);
+static int current(vgpu_surface *s);
+static void idle_now(void);
 
 static WGPUInstance instance;
 static WGPUAdapter adapter;
@@ -249,6 +256,10 @@ int32_t vgpu_lost(void) { return gone(); }
 int32_t vgpu_generation(void) { return generation; }
 void vgpu_lose(void) {
   if (lost) return;
+  // While wgpu still takes them back. A frame kept is a swap chain kept, and Windows gives a window no second one.
+  // What was drawn into one keeps it too, until somebody sees that the GPU is done.
+  if (surfaces) idle_now();
+  for (vgpu_surface *s = surfaces; s; s = s->after) frame_end(s, current(s));
   w.DeviceDestroy(device);
   lose("it was given up");
 }
@@ -474,10 +485,17 @@ vgpu_texture *vgpu_texture_view(vgpu_texture *t, int32_t shape, int32_t mip, int
   vgpu_texture part = *t;
   part.mip += mip;
   part.layer += layer;
+  part.before = part.after = NULL;
   vgpu_texture *v = wrap(part, t->width << t->mip, t->height << t->mip, shape, mips, layers);
   if (v) {
     v->width = t->width >> mip > 1 ? t->width >> mip : 1;
     v->height = t->height >> mip > 1 ? t->height >> mip : 1;
+    if (t->borrowed) {
+      v->before = t;
+      v->after = t->after;
+      if (v->after) v->after->before = v;
+      t->after = v;
+    }
   }
   return v;
 }
@@ -509,9 +527,15 @@ int32_t vgpu_texture_write_halves(vgpu_texture *t, int32_t x, int32_t y, int32_t
   free(half);
   return failed;
 }
-void vgpu_texture_free(vgpu_texture *t) {
+static void views_free(vgpu_texture *t) {
   if (t->target != t->view) w.TextureViewRelease(t->target);
-  w.TextureViewRelease(t->view);
+  if (t->view) w.TextureViewRelease(t->view);
+  t->view = t->target = NULL;
+}
+void vgpu_texture_free(vgpu_texture *t) {
+  if (t->before) t->before->after = t->after;
+  if (t->after) t->after->before = t->before;
+  views_free(t);
   if (!t->borrowed) w.TextureRelease(t->texture);
   free(t);
 }
@@ -956,16 +980,23 @@ vgpu_surface *vgpu_surface_new(void *handle) {
   out->surface = s;
   out->shown = shown;
   out->handle = handle;
+  out->after = surfaces;
+  if (surfaces) surfaces->before = out;
+  surfaces = out;
   return out;
 }
 static int current(vgpu_surface *s) { return !lost && s->generation == generation; }
 // Forgets the frame that was acquired. `release`: if it wasn't shown, wgpu gives it back undrawn then, and
-// ends the process if it can't: a frame of a lost device is left alone.
+// ends the process if it can't: a frame of a lost device is left alone. Views of the frame go with it, whoever still
+// has them: Direct3D sizes a window's images only when nothing refers to one, and wgpu ends the process otherwise.
 static void frame_end(vgpu_surface *s, int release) {
   if (!s->frame.texture) return;
-  w.TextureViewRelease(s->frame.view);
+  for (vgpu_texture *t = &s->frame, *after; t; t = after) {
+    after = t->after;
+    views_free(t);
+    t->before = t->after = NULL;
+  }
   if (release && !s->shown) w.TextureRelease(s->frame.texture);
-  s->frame.view = s->frame.target = NULL;
   s->frame.texture = NULL;
 }
 // A ghost has one texture in place of a swap chain. So it is no proof of what only that does: wait for the display, take
@@ -1076,6 +1107,9 @@ void vgpu_surface_present(vgpu_surface *s) {
 }
 void vgpu_surface_free(vgpu_surface *s) {
   frame_end(s, current(s));
+  if (s->before) s->before->after = s->after;
+  else surfaces = s->after;
+  if (s->after) s->after->before = s->before;
   if (s->surface) w.SurfaceRelease(s->surface);
   if (s->ghost) w.TextureRelease(s->ghost);
   free(s);
