@@ -51,6 +51,7 @@ typedef struct {
   Window window;
   Cursor cursor;
   int mapped, wants_keyboard;
+  int turning; // 1 + the full screen that is so, and told once its size has come
   int left, right, top, bottom;              // the frame around it, in pixels
   int32_t wide, high;                        // in pixels, as last told
   double back_x, back_y, back_wide, back_high; // without a window manager: before full screen
@@ -226,6 +227,13 @@ static void look_at_place(vui_window *w) {
   else return;
   vui_told_place(w, (x - of(w)->left) / scale, (y - of(w)->top) / scale);
 }
+static void turned(vui_window *w, int32_t n) {
+  (void)n;
+  if (!of(w)->turning) return;
+  int is_full = of(w)->turning - 1;
+  of(w)->turning = 0;
+  vui_told_full(w, is_full);
+}
 static void look_at_state(vui_window *w) {
   unsigned long n;
   int is_full = 0, tall = 0, broad = 0, hidden = 0;
@@ -239,7 +247,10 @@ static void look_at_state(vui_window *w) {
   if (all) x_XFree(all);
   vui_told_maximised(w, tall && broad);
   if (hidden != w->minimised) vui_told_minimised(w, hidden);
-  if (is_full != w->full && (!w->changing || is_full == w->want_full)) vui_told_full(w, is_full);
+  if (is_full == w->full || (w->changing && is_full != w->want_full)) return;
+  // The state is told first and the size after it; ours comes after the resizes. (It may have the size already.)
+  of(w)->turning = 1 + is_full;
+  vui_after(0.1, w, turned, 0);
 }
 static void look_at_frame(vui_window *w) {
   unsigned long n;
@@ -273,6 +284,7 @@ static void on_event(XEvent *e) {
   }
   vui_window *w = window_of(e->xany.window);
   if (!w) return;
+  int changed;
   switch (e->type) {
     case KeyPress:
     case KeyRelease: on_key(w, &e->xkey); break;
@@ -300,10 +312,12 @@ static void on_event(XEvent *e) {
       break;
     case UnmapNotify: of(w)->mapped = 0; break;
     case ConfigureNotify:
+      changed = of(w)->wide != e->xconfigure.width || of(w)->high != e->xconfigure.height;
       of(w)->wide = e->xconfigure.width;
       of(w)->high = e->xconfigure.height;
       vui_told_size(w, e->xconfigure.width / scale, e->xconfigure.height / scale, scale);
       look_at_place(w);
+      if (changed) turned(w, 0);
       break;
     case PropertyNotify:
       if (e->xproperty.atom == atoms[NET_WM_STATE]) look_at_state(w);
@@ -423,7 +437,7 @@ static void place(vui_window *w, double x, double y) {
 }
 
 static void not_full(vui_window *w, int32_t on) {
-  if (w->changing && w->want_full == on) vui_told_full(w, w->full);
+  if (w->changing && w->want_full == on && !of(w)->turning) vui_told_full(w, w->full);
 }
 static void full(vui_window *w, int on) {
   land *l = of(w);

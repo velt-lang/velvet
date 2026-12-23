@@ -1,11 +1,13 @@
 // The title bar that the program drew (`vui_window_set_title_parts`): its captions move the window, its buttons do what
 // they are for.
+#include <math.h>
 #include <stddef.h>
 
 #include "linux.h"
 
-static vui_window *held_in; // the button of the bar that is held down, in this window
+static vui_window *held_in; // the part of the bar that is held down, in this window
 static int32_t held;
+static double held_x, held_y;
 static int32_t last_over, last_down;
 static vui_window *last_in;
 
@@ -33,6 +35,13 @@ int vui_bar_pointer(vui_window *w, double x, double y) {
   if (!w->parts || w->locked) return 0;
   for (int i = 0; i < VUI_BUTTONS; i++) if (w->buttons[i]) return 0; // the program's own drag goes where it likes
   int32_t at = vui_part_at(w, x, y);
+  if (held_in == w && held == VUI_CAPTION) {
+    // Not at the press: the window manager takes the mouse then, and there would be no double click.
+    if (fabs(x - held_x) + fabs(y - held_y) < 3) return 1;
+    held_in = NULL;
+    w->on->drag(w);
+    return 1;
+  }
   if (held_in == w) {
     say(w, at == held ? at : VUI_BUTTON_NONE, at == held);
     return 1;
@@ -55,13 +64,11 @@ int vui_bar_button(vui_window *w, int32_t button, int down, double x, double y, 
   if (!down) return !w->buttons[button & (VUI_BUTTONS - 1)]; // the end of what the program was told of is told
   if (at == VUI_BUTTON_NONE) return 0;
   if (button != 0) return 1;
-  if (at == VUI_CAPTION) {
-    if (clicks == 2) of(w)->maximise(w, !w->maximised);
-    else w->on->drag(w);
-    return 1;
-  }
   held_in = w;
   held = at;
-  say(w, at, 1);
+  held_x = x;
+  held_y = y;
+  if (at != VUI_CAPTION) say(w, at, 1);
+  else if (clicks == 2) of(w)->maximise(w, !w->maximised);
   return 1;
 }
