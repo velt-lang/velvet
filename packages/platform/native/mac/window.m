@@ -321,7 +321,7 @@ static int32_t phase_of(NSEvent *e) {
 @end
 
 vui_window *vui_window_open(const char *title, double x, double y, double width, double height,
-                            int32_t title_bar) {
+                            int32_t title_bar, int32_t flags) {
   @autoreleasepool {
     vui_window *w = calloc(1, sizeof *w);
     if (!w) {
@@ -353,8 +353,16 @@ vui_window *vui_window_open(const char *title, double x, double y, double width,
       [window standardWindowButton:NSWindowMiniaturizeButton].hidden = YES;
       [window standardWindowButton:NSWindowZoomButton].hidden = YES;
     }
+    w->solids = -1;
     VuiView *view = [[VuiView alloc] initWithFrame:NSMakeRect(0, 0, width, height)];
     view.wantsLayer = YES;
+    if (title_bar == 2 && (flags & VUI_WINDOW_CLEAR)) {
+      w->flags = VUI_WINDOW_CLEAR;
+      window.opaque = NO;
+      window.backgroundColor = NSColor.clearColor;
+      window.hasShadow = NO;
+      view.layer.opaque = NO;
+    }
     view.layerContentsRedrawPolicy = NSViewLayerContentsRedrawDuringViewResize;
     VuiWindowDelegate *delegate = [[VuiWindowDelegate alloc] init];
     view->w = w;
@@ -369,6 +377,7 @@ vui_window *vui_window_open(const char *title, double x, double y, double width,
     [w->link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
     w->window = window;
     w->ghost = [window class] != [NSWindow class];
+    vui_window_set_on_top(w, (flags & VUI_WINDOW_ON_TOP) != 0);
     push_size(w);
     vui_pads_greet(w);
     [window center];
@@ -394,8 +403,34 @@ void vui_window_close(vui_window *w) {
     [w->view release];
     [w->delegate release];
     [w->window release];
+    free(w->solid);
     free(w);
   }
+}
+
+int32_t vui_window_flags(vui_window *w) { return w->flags; }
+int32_t vui_window_set_on_top(vui_window *w, int32_t on) {
+  w->window.level = on ? NSFloatingWindowLevel : NSNormalWindowLevel;
+  w->flags = on ? w->flags | VUI_WINDOW_ON_TOP : w->flags & ~VUI_WINDOW_ON_TOP;
+  return on != 0;
+}
+void vui_window_set_solid(vui_window *w, const double *parts, int32_t count) {
+  if (!(w->flags & VUI_WINDOW_CLEAR)) {
+    return;
+  }
+  size_t size = count > 0 ? 4 * (size_t)count * sizeof *parts : 0;
+  free(w->solid);
+  w->solid = size ? memcpy(malloc(size), parts, size) : NULL;
+  w->solids = count < 0 ? -1 : count;
+}
+int vui_solid_at(vui_window *w, double x, double y) {
+  for (int32_t i = 0; i < w->solids; i++) {
+    const double *p = w->solid + 4 * i;
+    if (x >= p[0] && y >= p[1] && x < p[0] + p[2] && y < p[1] + p[3]) {
+      return 1;
+    }
+  }
+  return w->solids < 0;
 }
 
 void vui_window_set_title(vui_window *w, const char *title) {

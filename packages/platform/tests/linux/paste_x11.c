@@ -127,7 +127,7 @@ int main(void) {
     return 1;
   }
   vui_begin();
-  vui_window *w = vui_window_open("", 0, 0, 100, 100, 0);
+  vui_window *w = vui_window_open("", 0, 0, 100, 100, 0, 0);
   HOLDS(w->on != &vui_ghosts);
   // After each that goes wrong a good one, which has nothing of it.
 #define GIVES(what, bytes) do { shared->does = (what); paste(w); HOLDS(came == (bytes)); } while (0)

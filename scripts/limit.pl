@@ -60,6 +60,7 @@ sub watch {
 sub too_large {
   for (`ps -axo pgid=,rss=,comm= 2>/dev/null`) {
     my ($group, $kb, $name) = /^\s*(\d+)\s+(\d+)\s+(.*\S)/ or next;
+    $name =~ s{(^|/)\(([^/]*)\)$}{$1$2}; # so ps writes one that is just ending
     next if $group != $pid || $kb < ($name =~ m{(?:^|/)(?:$compilers)$} ? 8 : $most) * 1048576;
     say_large(int($kb / 1024), $name); end(); waitpid $pid, 0; exit 125;
   }
