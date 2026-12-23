@@ -67,10 +67,14 @@ Where names are needed, `Object.keys(p as Record<string, any>)` is allowed.
 of `new Proxy([1, 2] as any, {})` panics ("the value is not a number[] (it is an object)"), `any[]` too. So an array in
 an object signal is a real one, and what is done to it is found by comparing (reactive's `object.velt`). That costs a
 copy and a comparison of each array that a handler or effect was given, per flush (0.2 ms for 10,000 items), and
-leaves these cases, in which nobody is told:
-- an array kept in a variable and changed after an `await`, outside of a handler (in one it is found);
-- one changed inside a render, `state.list.sort()` say: use `toSorted()`;
-- a plain object kept in a variable after it was put in the state, and changed through that: read it from the state.
+leaves two cases in which nobody is told:
+- an array read before an `await` and changed after it, in an async function that nothing of ours called: in
+  handlers, `onCreated`, `onMounted`, `onUpdated` and the loads of `useData` it is found, however long they take;
+- one changed inside a render: `state.list.sort()` there needs a copy first, `[...state.list].sort()`. To find it,
+  every render would have to compare what it reads.
+
+(A plain object kept in a variable after it was put in the state, and changed through that variable, tells nobody
+either. That is no gap: SignalX's proxy doesn't see it, too. Read it from the state.)
 
 With typed array proxies all of `Shot`, `Watch` and `look` there would go, and `signal([1, 2])` could be the array
 itself, as in SignalX; here it is `.value`.
