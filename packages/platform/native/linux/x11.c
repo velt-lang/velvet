@@ -6,7 +6,6 @@
 #include <X11/Xlib.h>
 #include <X11/Xresource.h>
 #include <X11/Xutil.h>
-#include <X11/extensions/XInput2.h>
 #include <dlfcn.h>
 #include <math.h>
 #include <stdio.h>
@@ -171,10 +170,12 @@ static int start(void) {
     x_XrmDestroyDatabase(db);
   }
   x_XkbSetDetectableAutoRepeat(display, True, NULL);
-  int event, error, major = 2, minor = 0;
+  int event, error, major = 2, minor = 2; // it answers with what it has, up to this
   if (x_XISelectEvents && x_XIQueryVersion && x_XQueryExtension(display, "XInputExtension", &raw_events, &event, &error) &&
       x_XIQueryVersion(display, &major, &minor) != Success) raw_events = 0;
   if (!x_XISelectEvents || !x_XIQueryVersion || !x_XIQueryDevice || !x_XIFreeDeviceInfo) raw_events = 0;
+  int touches = raw_events && (major > 2 || (major == 2 && minor >= 2));
+  vui_x11_touch_start(scale, touches ? x_XISelectEvents : NULL);
   vui_x11_text_start(display, scale);
   vui_x11_clip_start(display, root);
   vui_x11_screens_start(display, root);
@@ -348,6 +349,12 @@ static void on_event(XEvent *e) {
   if (e->type == GenericEvent) {
     if (raw_events && e->xcookie.extension == raw_events && x_XGetEventData(display, &e->xcookie)) {
       if (e->xcookie.evtype == XI_RawMotion) on_raw(e->xcookie.data);
+      if (e->xcookie.evtype >= XI_TouchBegin && e->xcookie.evtype <= XI_TouchEnd) {
+        const XIDeviceEvent *touch = e->xcookie.data;
+        vui_window *in = window_of(touch->event);
+        if (touch->evtype != XI_TouchUpdate) vui_x11_clip_input(touch->time);
+        if (in) vui_x11_touch(in, touch, mods_of((unsigned)touch->mods.effective));
+      }
       x_XFreeEventData(display, &e->xcookie);
     }
     return;
@@ -479,12 +486,14 @@ static int open(vui_window *w) {
   x_XSetWMProtocols(display, made, (Atom[]){atoms[WM_DELETE_WINDOW], atoms[NET_WM_PING]}, 2);
   long pid = getpid();
   x_XChangeProperty(display, made, atoms[NET_WM_PID], XA_CARDINAL, 32, PropModeReplace, (unsigned char *)&pid, 1);
+  vui_x11_touch_opened(display, made);
   title(w);
   limits(w);
   parts(w);
   return 1;
 }
 static void close_window(vui_window *w) {
+  vui_x11_touch_closed(w);
   vui_bar_closed(w);
   vui_x11_text_closed(w);
   if (of(w)->cursor) x_XFreeCursor(display, of(w)->cursor);
@@ -547,7 +556,8 @@ static void drag(vui_window *w) {
   Window over_root, child;
   int x, y, in_x, in_y;
   unsigned mask;
-  if (!x_XQueryPointer(display, root, &over_root, &child, &x, &y, &in_x, &in_y, &mask)) return;
+  if (!vui_x11_touch_at(w, &x, &y) &&
+      !x_XQueryPointer(display, root, &over_root, &child, &x, &y, &in_x, &in_y, &mask)) return;
   x_XUngrabPointer(display, CurrentTime); // the press's own grab, which the window manager needs
   ask(w, NET_WM_MOVERESIZE, x, y, 8 /* move */, Button1, 1);
 }
