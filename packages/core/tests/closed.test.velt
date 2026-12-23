@@ -1,0 +1,201 @@
+// core: a window or a stage that is closed leaves nothing on the graphics card. Without one (VELVET_GPU=none), where
+// each buffer and texture is counted to the byte, so it is the same on every system; that takes a program of its own.
+
+import { elements, Image, rgb, run, signal, Stage, WHITE } from "../src/lib";
+import { Format, gpuMemory, Surface, Texture, TextureUse } from "velvet-gpu";
+import { App } from "velvet-platform";
+import { Renderer } from "velvet-scene";
+import { setEnv } from "velt/process";
+import { beforeAll, describe, expect, it } from "velt/test";
+import { find } from "./help";
+
+beforeAll(() => {
+  setEnv("VELVET_GPU", "none");
+});
+
+/** Of `side` by `side` pixels: up to 256 they go in the window's atlas, larger ones have a texture of their own. */
+function picture(side: i32): Image {
+  return new Image(side, side, new Array<u8>((side as i64) * (side as i64) * 4).fill(200));
+}
+
+/** Letters, an emoji, an image, a shadow, and what takes layers and blurs. */
+function all(small: Image) {
+  return (
+    <view style={{ background: rgb(0xffffff), width: 100.0, height: 100.0 }}>
+      <text>Letters 🎉</text>
+      <view style={{ width: 20.0, height: 20.0, image: small }} />
+      <view style={{ opacity: 0.5, blur: 2.0 }}>
+        <view style={{ width: 20.0, height: 20.0, background: rgb(0xff0000) }} />
+        <text>in a layer</text>
+      </view>
+      <view
+        style={{
+          width: 50.0,
+          height: 20.0,
+          backdropBlur: 4.0,
+          shadow: { blur: 5.0, color: rgb(0x000000) },
+        }}
+      />
+    </view>
+  );
+}
+
+describe("what is closed", () => {
+  it("leaves nothing on the graphics card: 200 stages, drawn or not", () => {
+    const start = gpuMemory();
+    const small = picture(16);
+    const target = Texture.create(200, 200, Format.Bgra8, TextureUse.Target);
+    const own = gpuMemory();
+    for (let i = 0; i < 200; i++) {
+      const s = new Stage(100.0, 100.0, 2.0, () => all(small));
+      s.frame();
+      // Letters have a page of 4 MB.
+      expect(gpuMemory() - own > 4000000).toBe(true);
+      if (i % 2 === 0) {
+        const r = new Renderer();
+        r.render(s.scene, target, WHITE);
+        r.render(s.scene, target, WHITE);
+        s.dispose();
+        r.dispose();
+      } else {
+        s.dispose();
+      }
+      expect(`${i}: ${gpuMemory() - own}`).toBe(`${i}: 0`);
+    }
+    small.dispose();
+    target.dispose();
+    expect(gpuMemory() - start).toBe(0);
+  });
+
+  it("can be closed twice, and shows nothing any more", () => {
+    const target = Texture.create(200, 200, Format.Bgra8, TextureUse.Target);
+    const [start, small] = [gpuMemory(), picture(16)];
+    const wide = signal(10.0);
+    const s = new Stage(100.0, 100.0, 2.0, () => (
+      <view label="wide" style={{ width: wide.value }}>
+        {all(small)}
+      </view>
+    ));
+    const r = new Renderer();
+    s.frame();
+    r.render(s.scene, target, WHITE);
+    s.dispose();
+    s.dispose();
+    wide.value = 20.0;
+    expect(s.update()).toBe(false);
+    s.frame();
+    expect(s.scene.count).toBe(0);
+    r.render(s.scene, target, WHITE);
+    expect(r.passes).toBe(1);
+    r.dispose();
+    r.dispose();
+    expect(gpuMemory() - start).toBe(0);
+  });
+
+  it("can be closed after a frame that failed halfway, painted or drawn", () => {
+    const target = Texture.create(100, 200, Format.Bgra8, TextureUse.Target);
+    // The first is gone when it is painted, the second when it is drawn.
+    for (const side of [16, 300]) {
+      const [start, small, gone] = [gpuMemory(), picture(16), picture(side as i32)];
+      const s = new Stage(100.0, 200.0, 1.0, () => (
+        <view>
+          {all(small)}
+          <view style={{ width: 10.0, height: 10.0, image: gone }} />
+        </view>
+      ));
+      const r = new Renderer();
+      if (side === 16) {
+        gone.dispose();
+        expect(() => s.frame()).toThrow("the image is disposed");
+      } else {
+        s.frame();
+        gone.dispose();
+        expect(() => r.render(s.scene, target, WHITE)).toThrow("disposed");
+      }
+      expect(gpuMemory() - start > 4000000).toBe(true);
+      s.dispose();
+      r.dispose();
+      expect(gpuMemory() - start).toBe(0);
+    }
+    target.dispose();
+  });
+
+  it("is so for windows: closed by the user, or because the app failed", async () => {
+    const small = picture(16);
+    const start = gpuMemory();
+    for (const how of ["closed", "closed", "a press fails", "the first render fails"]) {
+      const told = shared(new Mutex<string[]>([]));
+      let failed = "closed";
+      try {
+        await run(
+          {
+            ghost: true,
+            width: 100.0,
+            height: 100.0,
+            onReady: async (win, stage) => {
+              const end = performance.now() + 5000.0;
+              while (stage.scene.count === 0 && performance.now() < end) {
+                await sleep(5);
+              }
+              const what = gpuMemory() > start + 4000000 ? "shown" : "not shown";
+              told.with((t) => {
+                t.push(what);
+              });
+              if (how === "closed") {
+                win.sendCloseForTest();
+              } else {
+                win.sendMouseForTest(0, true, 5.0, 5.0);
+                win.sendMouseForTest(0, false, 5.0, 5.0);
+              }
+            },
+          },
+          () => {
+            if (how === "the first render fails") {
+              throw new Error(how);
+            }
+            return (
+              <view
+                onPress={() => {
+                  throw new Error(how);
+                }}
+              >
+                {all(small)}
+              </view>
+            );
+          },
+        );
+      } catch (e) {
+        failed = e instanceof Error ? e.message : "?";
+      }
+      const shown = how === "the first render fails" ? "" : "shown";
+      expect(`${failed}, ${told.with((t) => t.join())}, ${gpuMemory() - start}`).toBe(
+        `${how}, ${shown}, 0`,
+      );
+    }
+  });
+
+  it("may be freed after the app's end has closed its window", async () => {
+    const start = gpuMemory();
+    await App.run(async (app) => {
+      app.ghostsForTest();
+      const win = app.openWindow({ width: 100.0, height: 100.0 });
+      const [surface, small] = [new Surface(win.surfaceHandle), picture(16)];
+      const [s, r] = [new Stage(100.0, 100.0, win.scale, () => all(small)), new Renderer()];
+      s.frame();
+      surface.configure(100, 100);
+      const frame = surface.acquire();
+      if (frame !== null) {
+        r.render(s.scene, frame, WHITE);
+      }
+      app.quit();
+      while ((await win.next()) !== null) {}
+      // As `run` does it, with a frame that was never shown.
+      s.dispose();
+      r.dispose();
+      surface.dispose();
+      win.close();
+      small.dispose();
+    });
+    expect(gpuMemory() - start).toBe(0);
+  });
+});
