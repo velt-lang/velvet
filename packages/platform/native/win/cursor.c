@@ -1,4 +1,5 @@
-// The pointer's shapes, by CSS's names. Windows has none for grab, grabbing, copy and context-menu.
+// The pointer's shapes, by CSS's names. Windows has none for the last four, which get
+// the nearest it has.
 #include "win.h"
 
 #include <string.h>
@@ -10,6 +11,8 @@ static const struct {
     {"default", IDC_ARROW},       {"pointer", IDC_HAND},          {"text", IDC_IBEAM},
     {"crosshair", IDC_CROSS},     {"ew-resize", IDC_SIZEWE},      {"ns-resize", IDC_SIZENS},
     {"nwse-resize", IDC_SIZENWSE}, {"nesw-resize", IDC_SIZENESW}, {"not-allowed", IDC_NO},
+    {"grab", IDC_HAND},           {"grabbing", IDC_SIZEALL},       {"copy", IDC_ARROW},
+    {"context-menu", IDC_ARROW},
 };
 
 static unsigned at(const char *name) {
