@@ -140,6 +140,10 @@ void vtext_close(vtext_text *t);
 // - What the run's face lacks comes from a face that has it, chosen by the system with the text's language in mind, a
 //   whole grapheme from one face; its number is given out like that of any other. What no font has is glyph 0 of the
 //   run's own face, or what else the system shows for that. Chinese and Japanese have the shapes of the text's language.
+// - Emoji are no exception: the run's face shows all it has, a picture too, in its own way. Only the signs that ask for a
+//   way change that. After U+FE0F the system's emoji font comes first, and the run's face when that lacks the character
+//   ("a" with one stays as it was). After U+FE0E the shape is to be a plain one: from the run's face, or else from any
+//   other before the emoji font, which shows it only when no other has it.
 // - The work is in step with the length of the line, and with that of the text once for all its lines; not with that of
 //   the paragraph for each line. (A `marked` one is excused.)
 void vtext_shape(vtext_text *t, int32_t start, int32_t end, uint16_t mark, int32_t like, vtext_glyphs *into);
@@ -204,6 +208,8 @@ vtext_image vtext_glyph_box(int32_t face, double size, int32_t glyph, double sca
 //   smoothing. The renderer sees to weight and contrast, for all systems alike.
 // - Colour is sRGB with premultiplied alpha, the bytes in the order R, G, B, A. A picture that a font has in some sizes
 //   only is scaled to `size * scale`. A layer that asks for the text's colour is black.
+// - A system may lack a kind of colour glyph: Windows shows neither PNG pictures nor COLR version 1 yet. Such a glyph is
+//   drawn as the plain outline the font has for it, or not at all; it is then no glyph in colour.
 int32_t vtext_draw(int32_t face, double size, int32_t glyph, double scale, int32_t quarter, vtext_image image,
                    uint8_t *into, int64_t row);
 
