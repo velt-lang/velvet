@@ -21,7 +21,7 @@ static void uncounted(WGPUSurface s) {
   release(s);
 }
 
-static int configure(vgpu_surface *s) { return vgpu_surface_configure(s, 8, 8, VGPU_FORMAT_BGRA8, 1, 2); }
+static int configure(vgpu_surface *s) { return vgpu_surface_configure(s, 8, 8, VGPU_FORMAT_BGRA8, 1, 2, 0); }
 
 int main(int count, char **words) {
   int moment = count > 1 ? atoi(words[1]) : NONE, gpu = count > 2 && !strcmp(words[2], "gpu");

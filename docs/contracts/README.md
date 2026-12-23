@@ -8,7 +8,7 @@ goes through the integrator, who changes every user of it in the same commit.
 | Contract | Where | Promises | Owner |
 |---|---|---|---|
 | Platform | `packages/platform/src/lib.velt` | One thread. Events come in order from `win.next()`. `frame` comes only after `requestFrame()`, once. A `resize` runs a turn inside the OS's own resize, so a frame can be drawn before the new size shows. An event is delivered at once even when the program itself caused it. | E1 |
-| GPU | `packages/gpu/src/lib.velt` | WGSL. Vertex data comes from storage buffers. `Surface.acquire()` is null when hidden: skip the frame. Colours in targets are premultiplied. | E2 |
+| GPU | `packages/gpu/src/lib.velt` | WGSL. Vertex data comes from storage buffers. `Surface.acquire()` is null when hidden: skip the frame. Colours in targets are premultiplied. A pass with `dropDepth` doesn't store its depth: it needs a depth texture that nobody reads. | E2 |
 | Scene | `packages/scene/src/lib.velt` | Lengths in points, painting order is call order, clips nest, `layer(texture, …)` puts a texture of ours between items. Colours given are not premultiplied. | E3 |
 | Text | `packages/text/src/lib.velt` | `shape()` gives glyphs by (`font`, `glyph`), places in points from the top left, `cluster` as UTF-16 index. `rasterize()` gives coverage or premultiplied RGBA. No OS type leaks. | E4 |
 | Layout | `packages/layout/src/lib.velt` | `Tree` of indices, `LayoutStyle` in, `x y width height` out (relative to the parent). `contents` nodes have no box. `measure(id, width)` asks for a text's size. Nothing shrinks along an axis that its parent scrolls: rows keep their heights and go beyond its end. | E5 |
