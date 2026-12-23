@@ -18,7 +18,8 @@ import {
   TextureUse,
 } from "veltui-gpu";
 import { Camera } from "./camera";
-import { within } from "./color";
+import { linear, within } from "./color";
+import { Kept } from "./kept";
 import { DRAW, DrawList } from "./list";
 import { Look } from "./material";
 import { Memory } from "./memory";
@@ -38,11 +39,11 @@ import { World } from "./world";
 
 /** The side of the table of `split_at`. */
 const SPLIT: i32 = 64;
-/** What was not drawn for this many pictures is let go. */
-const PATIENCE: i64 = 16;
+/** Pictures between two looks for what is no longer used. */
+const SWEEP: i64 = 16;
 
 export type RendererOptions = {
-  /** The pixels of what it draws into. */
+  /** `Format` of what it draws into: `Bgra8` without it. */
   format?: i32;
   /** Smooth edges: 4 samples a pixel; 1 without. */
   samples?: i32;
@@ -68,7 +69,6 @@ class Stage {
   readonly depth: Texture;
   readonly uniforms: Uniforms = new Uniforms(8);
   readonly bindings: Bindings;
-  used: i64 = 0;
 
   constructor(width: i32, height: i32, samples: i32, finish: Pipeline) {
     const use = TextureUse.Target;
@@ -94,8 +94,8 @@ class Kit {
   readonly sky: Pipeline;
   readonly surfaces: Map<i64, Pipeline> = new Map<i64, Pipeline>();
   readonly casters: Map<i64, Pipeline> = new Map<i64, Pipeline>();
-  views: View[] = [];
-  stages: Stage[] = [];
+  readonly views: Kept<View> = new Kept<View>((v: View) => v.dispose());
+  readonly stages: Kept<Stage> = new Kept<Stage>((s: Stage) => s.dispose());
 
   constructor(format: i32, samples: i32) {
     shaderParts();
@@ -123,12 +123,8 @@ class Kit {
   }
 
   dispose(): void {
-    for (const v of this.views) {
-      v.dispose();
-    }
-    for (const s of this.stages) {
-      s.dispose();
-    }
+    this.views.dispose();
+    this.stages.dispose();
     this.split.dispose();
     this.smoothly.dispose();
   }
@@ -161,6 +157,8 @@ export class Renderer {
     searched: false,
     shadows: 0,
   };
+  /** How often it needed textures of another size (tests). */
+  stagesMade: i64 = 0;
   #format: i32;
   #samples: i32;
   #kit: Kit | null = null;
@@ -171,14 +169,24 @@ export class Renderer {
   constructor(options: RendererOptions = {}) {
     this.#format = options.format ?? Format.Bgra8;
     this.#samples = options.samples ?? 4;
+    if (this.#samples !== 1 && this.#samples !== 4) {
+      throw new RangeError(`scene3d: ${this.#samples} samples a pixel: there can be 1 or 4`);
+    }
   }
 
   /**
    * Draws `world` as `camera` sees it into all of `target`, and submits it. Throws when it needs a texture
-   * that is disposed; nothing is drawn then. A lost GPU draws nothing either: after `reopenGpu` all is
-   * made again but the images of materials (`Material.imagesLost`).
+   * that is disposed, or `target` has another format than the renderer; nothing is drawn then. A lost GPU
+   * draws nothing either: after `reopenGpu` all is made again but the images of materials
+   * (`Material.imagesLost`).
    */
   render(world: World, camera: Camera, target: Texture): void {
+    if (target.format !== this.#format) {
+      const [is, own] = [nameOf(target.format), nameOf(this.#format)];
+      throw new TypeError(
+        `scene3d: a renderer for ${own} can't draw into ${is}: say its \`format\``,
+      );
+    }
     openGpu();
     if (gpuLost()) {
       return;
@@ -206,9 +214,10 @@ export class Renderer {
     this.#draw(kit, stage, view, sky !== null, target);
     this.stats.sent = memory.sent + view.sent - sent;
     this.stats.searched = view.filled !== filled;
-    if (this.#frame % PATIENCE === 0) {
-      this.#sweep(kit);
-      memory.sweep(world);
+    memory.sweep(world);
+    if (this.#frame % SWEEP === 0) {
+      kit.views.sweep();
+      kit.stages.sweep();
     }
   }
 
@@ -224,40 +233,38 @@ export class Renderer {
   }
 
   #view(kit: Kit, world: World, camera: Camera): View {
-    for (const v of kit.views) {
+    for (let i: i64 = 0; i < kit.views.length; i++) {
+      const v = kit.views.at(i);
       if (v.world === world && v.camera === camera) {
-        v.used = this.#frame;
-        return v;
+        return kit.views.use(i);
       }
     }
-    const made = new View(world, camera);
-    made.used = this.#frame;
-    kit.views.push(made);
-    return made;
+    return kit.views.add(new View(world, camera));
   }
 
   #stage(kit: Kit, target: Texture): Stage {
-    for (const s of kit.stages) {
-      if (s.light.width === target.width && s.light.height === target.height) {
-        s.used = this.#frame;
-        return s;
+    for (let i: i64 = 0; i < kit.stages.length; i++) {
+      const { light } = kit.stages.at(i);
+      if (light.width === target.width && light.height === target.height) {
+        return kit.stages.use(i);
       }
     }
-    const made = new Stage(target.width, target.height, this.#samples, kit.finish);
-    made.used = this.#frame;
-    kit.stages.push(made);
-    return made;
+    this.stagesMade += 1;
+    return kit.stages.add(new Stage(target.width, target.height, this.#samples, kit.finish));
   }
 
   #finish(stage: Stage, world: World, camera: Camera): void {
     const [d, back] = [stage.uniforms.data, world.background];
     const a = back === null ? 0.0 : within(back.a, 0.0, 1.0);
-    d[0] = (within(back?.r ?? 0.0, 0.0, 1.0) * a) as f32;
-    d[1] = (within(back?.g ?? 0.0, 0.0, 1.0) * a) as f32;
-    d[2] = (within(back?.b ?? 0.0, 0.0, 1.0) * a) as f32;
+    // Such a target makes sRGB of what it gets by itself.
+    const encodes = this.#format === Format.Bgra8Srgb || this.#format === Format.Rgba8Srgb;
+    const part = (x: f64) => (encodes ? linear(x) : within(x, 0.0, 1.0)) * a;
+    d[0] = part(back?.r ?? 0.0) as f32;
+    d[1] = part(back?.g ?? 0.0) as f32;
+    d[2] = part(back?.b ?? 0.0) as f32;
     d[3] = a as f32;
     d[4] = camera.toneMap as f32;
-    d[5] = this.#format === Format.Bgra8Srgb || this.#format === Format.Rgba8Srgb ? 1.0 : 0.0;
+    d[5] = encodes ? 1.0 : 0.0;
     stage.uniforms.send();
   }
 
@@ -439,28 +446,32 @@ export class Renderer {
     }
   }
 
-  #sweep(kit: Kit): void {
-    const old = this.#frame - PATIENCE;
-    for (const v of kit.views) {
-      if (v.used < old) {
-        v.dispose();
-      }
-    }
-    for (const s of kit.stages) {
-      if (s.used < old) {
-        s.dispose();
-      }
-    }
-    kit.views = kit.views.filter((v) => v.used >= old);
-    kit.stages = kit.stages.filter((s) => s.used >= old);
-  }
-
-  /** Frees its memory; the next `render` makes it again. */
+  /** Frees its memory now, not when nothing uses it any more; the next `render` makes it again. */
   dispose(): void {
     this.#kit?.dispose();
     this.#kit = null;
     this.#steps.length = 0;
   }
+
+  [Symbol.dispose](): void {
+    this.dispose();
+  }
+}
+
+/** A format as it is written. */
+function nameOf(format: i32): string {
+  for (const [name, f] of [
+    ["Bgra8", Format.Bgra8],
+    ["Rgba8", Format.Rgba8],
+    ["Bgra8Srgb", Format.Bgra8Srgb],
+    ["Rgba8Srgb", Format.Rgba8Srgb],
+    ["Rgba16f", Format.Rgba16f],
+  ] as [string, i32][]) {
+    if (f === format) {
+      return `Format.${name}`;
+    }
+  }
+  return `format ${format}`;
 }
 
 function memoryOf(world: World): Memory {

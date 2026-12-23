@@ -4,6 +4,7 @@ import { describe, expect, it } from "velt/test";
 import {
   Box3,
   Camera,
+  degrees,
   Geometry,
   Light,
   Mat4,
@@ -15,6 +16,7 @@ import {
   Vec3,
   World,
 } from "../src/lib";
+import { limitObjectsForTest } from "../src/world";
 import { apart, Random, show } from "./random";
 
 /** What a world should be, kept the simple way. */
@@ -195,6 +197,26 @@ describe("World", () => {
     expect(world.count).toBe(0);
   });
 
+  it("climbs a long way once, also when something at its top moved", () => {
+    const world = new World();
+    let end = world.add();
+    const [top, moved]: [Object3D, Object3D[]] = [end, []];
+    for (let i = 0; i < 2000; i++) {
+      const still = world.add({ parent: end });
+      moved.push(world.add({ parent: still }));
+      end = world.add({ parent: still });
+    }
+    world.update();
+    // The deepest first, and what is above them all last.
+    for (const o of [...moved.toReversed(), top]) {
+      world.setPosition(o, vec3(1.0, 0.0, 0.0));
+    }
+    world.update();
+    expect(world.climbed <= world.count ? "" : `${world.climbed} steps`).toBe("");
+    expect(world.worked).toBe(world.count);
+    expect(show(world.matrix(moved[1999]).w.xyz())).toBe("2 0 0");
+  });
+
   it("knows an object that is gone from the one in its place", () => {
     const [world, other] = [new World(), new World()];
     const old = world.add({ position: vec3(1.0, 0.0, 0.0) });
@@ -204,6 +226,10 @@ describe("World", () => {
     expect(fresh.index).toBe(old.index);
     expect(world.has(old) || world.has(stranger)).toBe(false);
     expect(world.has({ index: -1, stamp: 0 }) || world.has({ index: 99, stamp: 0 })).toBe(false);
+    // Nor is a free place an object.
+    const last = world.add();
+    world.remove(last);
+    expect(world.has({ index: last.index, stamp: 0 })).toBe(false);
     for (const o of [old, stranger]) {
       expect(() => world.setPosition(o, vec3(9.0, 9.0, 9.0))).toThrow("not in this world");
       expect(() => world.remove(o)).toThrow("not in this world");
@@ -226,6 +252,15 @@ describe("World", () => {
     expect(world.lightData.length).toBe(0);
   });
 
+  it("is another version once something is gone", () => {
+    const world = new World();
+    const o = world.add({ geometry: Geometry.box() });
+    world.update();
+    const version = world.version;
+    world.remove(o);
+    expect(world.version > version).toBe(true);
+  });
+
   it("goes on with numbers that are none", () => {
     const world = new World();
     const o = world.add({ geometry: Geometry.box(), position: vec3(NaN, 0.0, 0.0) });
@@ -246,6 +281,96 @@ describe("World", () => {
     const o = world.add({ geometry: new Geometry({ positions: [] }) });
     world.update();
     expect(world.sphereR[o.index] as f64).toBe(-Infinity);
+  });
+
+  it("has places in the world, and keeps them when it is told to", () => {
+    const r = new Random(12);
+    const world = new World();
+    const all: Object3D[] = [world.add()];
+    const near = (a: Vec3, b: Vec3) => a.distanceTo(b) < 1e-3 ? "" : `${show(a)}, not ${show(b)}`;
+    for (let i = 0; i < 40; i++) {
+      // One size for all sides: else a turned one below it is slanted, which no turn and size can say.
+      const k = r.number(0.5, 1.5);
+      const parent = r.number() < 0.8 ? all[r.index(all.length as i64)] : undefined;
+      const [position, rotation] = [r.vector(3.0), r.turn()];
+      all.push(world.add({ position, rotation, scale: vec3(k, k, k), parent }));
+    }
+    const ahead = (o: Object3D) => world.worldRotation(o).rotate(vec3(0.3, -0.5, 1.0));
+    for (let i = 0; i < 200; i++) {
+      const [o, to] = [all[r.index(41)], r.number() < 0.2 ? null : all[r.index(41)]];
+      const [at, turned] = [world.worldPosition(o), ahead(o)];
+      expect(near(at, world.matrix(o).w.xyz())).toBe("");
+      let above = to;
+      while (above !== null && above !== o) {
+        above = world.parent(above);
+      }
+      if (above === null) {
+        world.setParent(o, to, { keep: true });
+        expect(near(world.worldPosition(o), at) + near(ahead(o), turned)).toBe("");
+      }
+    }
+    const flat = world.add({ scale: vec3(1.0, 0.0, 1.0) });
+    expect(() => world.setParent(all[3], flat, { keep: true })).toThrow("without a size");
+    world.setPosition(all[3], vec3(1.0, 2.0, 3.0));
+    world.setParent(all[3], flat);
+    expect(show(world.worldPosition(all[3]))).toBe("1 0 3");
+  });
+
+  it("aims at a place in the world, whatever it hangs on", () => {
+    const [r, world] = [new Random(3), new World()];
+    let parent: Object3D | undefined = undefined;
+    for (let i = 0; i < 6; i++) {
+      const scale = vec3(r.number(0.5, 2.0), r.number(0.5, 2.0), i === 2 ? -1.0 : 1.0);
+      const [target, position] = [r.vector(9.0), r.vector(3.0)];
+      const o: Object3D = world.add({ parent, position, lookAt: target });
+      const off = (): f64 => {
+        const m = world.matrix(o);
+        const is = m.transformDirection(vec3(0.0, 0.0, -1.0)).normalized();
+        return is.distanceTo((target - m.w.xyz()).normalized());
+      };
+      expect(off() < 1e-3).toBe(true);
+      world.setRotation(o, r.turn());
+      expect(off() < 1e-3).toBe(false);
+      world.lookAt(o, target);
+      expect(off() < 1e-3).toBe(true);
+      parent = world.add({ parent, position: r.vector(2.0), rotation: r.turn(), scale });
+    }
+  });
+
+  it("keeps a material it has no use for yet, and tells of none it wasn't given", () => {
+    const world = new World();
+    const red = new Material({ color: rgb(0xff0000) });
+    const o = world.add({ material: red });
+    expect(world.material(o) === red && world.geometry(o) === null).toBe(true);
+    world.setGeometry(o, Geometry.box());
+    expect(world.material(o) === red).toBe(true);
+    world.setGeometry(o, null);
+    world.update();
+    expect(world.sphereR[o.index] as f64).toBe(-Infinity);
+    expect(world.batches.order.length).toBe(0);
+    world.setMaterial(o, null);
+    expect(world.materials.size).toBe(0);
+    // One for all worlds is behind it, which nobody can change.
+    const plain = world.add({ geometry: Geometry.box() });
+    expect(world.material(plain)).toBe(null);
+    world.setMaterial(plain, red);
+    world.setMaterial(plain, world.material(o));
+    expect(world.material(plain)).toBe(null);
+  });
+
+  it("holds no more objects than the GPU can read", () => {
+    limitObjectsForTest(3);
+    const world = new World();
+    const o = world.add();
+    world.add();
+    world.add();
+    expect(() => world.add()).toThrow("a world can't hold more than 3 objects");
+    expect(world.count).toBe(3);
+    world.remove(o);
+    world.add();
+    limitObjectsForTest(null);
+    world.add();
+    expect(world.count).toBe(4);
   });
 
   it("aims at a place", () => {
@@ -293,6 +418,65 @@ describe("batches", () => {
 });
 
 describe("Light", () => {
+  it("is in the world once, also in the place of another, and as many as there are", () => {
+    const world = new World();
+    const lamps: Object3D[] = [];
+    const add = () => lamps.push(world.add({ light: Light.point({ range: 1.0 }) }));
+    for (let i = 0; i < 1000; i++) {
+      add();
+    }
+    world.update();
+    expect(world.lightData.length).toBe(16000);
+    for (let round = 0; round < 3; round++) {
+      for (const o of lamps.splice(0, 400)) {
+        world.remove(o);
+        add();
+      }
+      world.update();
+      expect(world.lightData.length).toBe(16000);
+      expect(world.lamps).toBe(1000);
+    }
+  });
+
+  it("can be given to an object, changed and taken away", () => {
+    const world = new World();
+    const o = world.add({ position: vec3(1.0, 0.0, 0.0) });
+    const kinds = () => {
+      world.update();
+      const out: string[] = [];
+      for (let i = 0; i < world.lightData.length; i += 16) {
+        out.push(`${world.lightData[i + 3]} at ${world.lightData[i]}`);
+      }
+      return out.join(", ");
+    };
+    expect(kinds()).toBe("");
+    const lamp = Light.point();
+    world.setLight(o, lamp);
+    expect(kinds()).toBe("1 at 1");
+    expect(world.light(o) === lamp).toBe(true);
+    world.setPosition(o, vec3(2.0, 0.0, 0.0));
+    expect(kinds()).toBe("1 at 2");
+    world.setLight(o, Light.sun());
+    expect(kinds()).toBe("0 at 2");
+    world.setLight(o, null);
+    expect(kinds()).toBe("");
+    world.setLight(o, null);
+    world.setLight(o, lamp);
+    world.setLight(o, null);
+    world.setLight(o, lamp);
+    expect(kinds()).toBe("1 at 2");
+  });
+
+  it("is told when degrees are given for radians", () => {
+    const spot = Light.spot({ angle: degrees(30.0) });
+    expect(() => {
+      spot.angle = 30.0;
+    }).toThrow("write degrees(30)");
+    expect(() => Light.spot({ angle: 45.0 })).toThrow("write degrees(45)");
+    expect(() => new Camera({ fov: 60.0 })).toThrow("write degrees(60)");
+    expect(spot.angle).toBe(degrees(30.0));
+  });
+
   it("gives the world's lights to the shader, moved and changed", () => {
     const world = new World();
     const lamp = Light.point({ intensity: 2.0, range: 4.0 });
@@ -333,6 +517,27 @@ describe("Camera", () => {
       expect(apart(vec3(at.x, at.y, 0.0), vec3(0.4, -0.7, 0.0), 1e-6)).toBe("");
       expect(ray.direction.dot(vec3(-3.0, -3.0, -5.0)) > 0.0).toBe(true);
     }
+  });
+
+  it("hangs on an object, and goes where that goes", () => {
+    const world = new World();
+    const car = world.add({
+      position: vec3(5.0, 0.0, 0.0),
+      rotation: Quat.fromAxisAngle(vec3(0.0, 1.0, 0.0), Math.PI * 0.5),
+      scale: vec3(2.0, 2.0, 2.0),
+    });
+    const camera = new Camera({ parent: car, position: vec3(0.0, 1.0, 2.0) });
+    // Behind the car, which drives to -x.
+    const { position, rotation } = camera.placeIn(world);
+    expect(show(position)).toBe("9 2 0");
+    expect(show(rotation.rotate(vec3(0.0, 0.0, -1.0)))).toBe("-1 0 0");
+    expect(show(camera.view(world).transformPoint(vec3(4.0, 2.0, 0.0)))).toBe("0 0 -5");
+    expect(show(camera.ray(0.0, 0.0, 1.0, world).direction)).toBe("-1 0 0");
+    expect(() => camera.view()).toThrow("say in which world");
+    world.remove(car);
+    expect(() => camera.view(world)).toThrow("not in this world");
+    camera.parent = null;
+    expect(show(camera.placeIn().position)).toBe("0 1 2");
   });
 
   it("puts senseless values right", () => {

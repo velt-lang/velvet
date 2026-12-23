@@ -218,6 +218,89 @@ describe("pixels", () => {
     expect(pixel(canvas.picture(world, camera), 1, 1)).toBe("0,0,0,0");
   });
 
+  it("are the same in a target that encodes them itself", () => {
+    const read = (format: i32): string => {
+      const world = new World();
+      world.background = rgb(0x336699);
+      card(world, unlit(0x996633), -0.5);
+      card(world, unlit(0xffffff, 0.5), -0.5, 1.0);
+      const use = TextureUse.Target | TextureUse.Read;
+      const target = Texture.create(8, 8, format, use);
+      new Renderer({ format }).render(world, flat(), target);
+      const p: Picture = { width: 8, height: 8, pixels: target.read() };
+      return `${pixel(p, 1, 4)} ${pixel(p, 6, 4)}`;
+    };
+    expect(read(Format.Rgba8).endsWith("51,102,153,255")).toBe(true);
+    expect(read(Format.Rgba8Srgb)).toBe(read(Format.Rgba8));
+  });
+
+  it("are as bright as the camera's exposure says, up and down", () => {
+    const [world, canvas, camera] = [new World(), new Canvas(16), flat()];
+    card(world, unlit(0xbcbcbc));
+    const at = (exposure: f64): string => {
+      camera.exposure = exposure;
+      return pixel(canvas.picture(world, camera), 8, 8);
+    };
+    // Half of white; twice that, and half.
+    expect(`${at(1.0)} ${at(2.0)} ${at(0.5)}`).toBe(
+      "188,188,188,255 255,255,255,255 138,138,138,255",
+    );
+  });
+
+  it("have glass in order, behind the eye of a camera without perspective too", () => {
+    for (const z of [0.0, 20.0, 4.0]) {
+      const [world, canvas] = [new World(), new Canvas(16)];
+      card(world, unlit(0xff0000, 0.5), 0.0, z + 2.0);
+      card(world, unlit(0x0000ff, 0.5), 0.0, z);
+      const camera = flat();
+      camera.near = -100.0;
+      expect(`${z}: ${pixel(canvas.picture(world, camera), 8, 8)}`).toBe(`${z}: 160,0,117,191`);
+    }
+  });
+
+  it("know the nearer of two that are close, however far a camera sees", () => {
+    const wrong = (camera: Camera, at: f64, apart: f64): i64 => {
+      const canvas = new Canvas(4, 4, 1);
+      let wrong: i64 = 0;
+      for (let i = 0; i < 30; i++) {
+        const [world, z] = [new World(), at - (i as f64) * 0.013];
+        const [red, blue] = [z, z - apart];
+        // Drawn in both orders.
+        for (const [hex, z] of (
+          i % 2 === 0
+            ? [
+              [0xff0000, red],
+              [0x0000ff, blue],
+            ]
+            : [
+              [0x0000ff, blue],
+              [0xff0000, red],
+            ]
+        ) as [i64, f64][]) {
+          const geometry = Geometry.plane(4.0, 4.0);
+          world.add({ geometry, material: unlit(hex), position: vec3(0.0, 0.0, z) });
+        }
+        const p = canvas.picture(world, camera);
+        wrong += pixel(p, 2, 2) === "255,0,0,255" ? 0 : 1;
+      }
+      return wrong;
+    };
+    const flatFar = new Camera({ height: 0.5, far: Infinity, ...plain });
+    expect(wrong(flatFar, -3.0, 0.01)).toBe(0);
+    expect(wrong(flatFar, -900.0, 0.05)).toBe(0);
+    expect(wrong(new Camera({ far: Infinity, ...plain }), -9.0, 0.01)).toBe(0);
+    // And it does see so far, with an end or without.
+    for (const far of [1e5, Infinity]) {
+      const [world, canvas] = [new World(), new Canvas(4)];
+      const geometry = Geometry.plane(1e5, 1e5);
+      world.add({ geometry, material: unlit(0xff0000), position: vec3(0.0, 0.0, -2e4) });
+      for (const height of [undefined, 1.0] as (f64 | undefined)[]) {
+        const camera = new Camera({ height, far, ...plain });
+        expect(pixel(canvas.picture(world, camera), 2, 2)).toBe("255,0,0,255");
+      }
+    }
+  });
+
   it("are covered in part at an edge", () => {
     const [world, canvas] = [new World(), new Canvas(16)];
     // Its left edge goes through the middle of a pixel.
@@ -301,6 +384,39 @@ describe("pixels", () => {
     expect(pixel(canvas.picture(world, flat()), 8, 8)).toBe("128,128,128,128");
   });
 
+  it("have holes in what is seen through too", () => {
+    const [world, canvas] = [new World(), new Canvas(16)];
+    const map = Texture.create(4, 1, Format.Rgba8Srgb, TextureUse.Sampled);
+    const [thin, thick]: [u8[], u8[]] = [
+      [255, 255, 255, 60],
+      [255, 255, 255, 128],
+    ];
+    map.write(0, 0, 4, 1, [...thin, ...thin, ...thick, ...thick]);
+    const material = new Material({ map, unlit: true, transparent: true, alphaTest: 0.4 });
+    world.add({ geometry: Geometry.plane(2.0, 2.0), material });
+    const p = canvas.picture(world, flat());
+    expect(pixel(p, 4, 8) + " " + pixel(p, 11, 8)).toBe("0,0,0,0 128,128,128,128");
+  });
+
+  it("are seen by a camera that hangs on an object", () => {
+    const [world, canvas] = [new World(), new Canvas(16)];
+    const away = vec3(100.0, 0.0, 0.0);
+    const car = world.add({ position: away });
+    const o = card(world, unlit(0xff0000), 100.5);
+    const [camera, free] = [flat(), flat()];
+    camera.parent = car;
+    free.position = free.position + away;
+    world.sky = new Sky();
+    const same = () => most(canvas.picture(world, camera), canvas.picture(world, free));
+    expect(same()).toBe(0);
+    expect(pixel(canvas.picture(world, camera), 12, 8)).toBe("255,0,0,255");
+    world.setPosition(o, vec3(0.5, 0.0, 0.0));
+    world.setPosition(car, vec3(0.0, 0.0, 0.0));
+    expect(pixel(canvas.picture(world, camera), 12, 8)).toBe("255,0,0,255");
+    world.remove(car);
+    expect(() => canvas.draw(world, camera)).toThrow("not in this world");
+  });
+
   it("show a material's images", () => {
     const [world, canvas] = [new World(), new Canvas(16)];
     // Four quarters of a colour each.
@@ -336,6 +452,25 @@ describe("pixels", () => {
     expect(pixel(canvas.picture(world, flat()), 3, 3)).toBe("255,255,255,255");
   });
 
+  it("show each material's own images, one after another", () => {
+    const [world, canvas] = [new World(), new Canvas(16)];
+    const geometry = Geometry.plane(0.5, 1.0);
+    const colors: [i64, i64, i64][] = [
+      [255, 0, 0],
+      [0, 255, 0],
+      [0, 0, 255],
+      [255, 255, 0],
+    ];
+    colors.forEach(([r, g, b], i) => {
+      const material = new Material({ map: solid(r, g, b), unlit: true });
+      world.add({ geometry, material, position: vec3((i as f64) * 0.5 - 0.75, 0.0, 0.0) });
+    });
+    const p = canvas.picture(world, flat());
+    colors.forEach(([r, g, b], i) => {
+      expect(pixel(p, 2 + (i as i64) * 4, 8)).toBe(`${r},${g},${b},255`);
+    });
+  });
+
   it("show one material's images on objects of different kinds of pipeline", () => {
     const [world, canvas] = [new World(), new Canvas(16)];
     const material = new Material({ map: solid(255, 0, 0), unlit: true });
@@ -366,7 +501,7 @@ describe("misuse", () => {
     const cameras = [
       new Camera(),
       new Camera({ position: vec3(NaN, 0.0, 0.0) }),
-      new Camera({ fov: 99.0, near: -3.0, far: NaN, exposure: NaN }),
+      new Camera({ fov: 3.14, near: -3.0, far: NaN, exposure: NaN }),
       new Camera({ height: 0.0, near: 5.0, far: 5.0, exposure: Infinity }),
       new Camera({ rotation: { x: 0.0, y: 0.0, z: 0.0, w: 0.0 }, far: Infinity }),
     ];
@@ -377,6 +512,17 @@ describe("misuse", () => {
     canvas.draw(world, cameras[0]);
     const tiny = new Canvas(1);
     tiny.draw(world, cameras[0]);
+  });
+
+  it("says what a renderer can't draw into", () => {
+    const [world, renderer] = [new World(), new Renderer()];
+    const target = Texture.create(8, 8, Format.Rgba8, TextureUse.Target);
+    const before = errorCount();
+    expect(() => renderer.render(world, flat(), target)).toThrow(
+      "a renderer for Format.Bgra8 can't draw into Format.Rgba8",
+    );
+    expect(() => new Renderer({ samples: 2 })).toThrow("2 samples");
+    expect(errorCount()).toBe(before);
   });
 
   it("goes on after the GPU was lost, with everything as it was", () => {
