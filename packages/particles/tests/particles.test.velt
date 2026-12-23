@@ -1,7 +1,19 @@
 // particles: on the GPU: where they are born, fly and end, at any pace of the pictures.
 
 import { describe, expect, it } from "velt/test";
-import { Geometry, Light, Material, Quat, rgb, vec3, Watch, World } from "velvet-scene3d";
+import { Format, Texture, TextureUse } from "velvet-gpu";
+import {
+  Camera,
+  Geometry,
+  Light,
+  Material,
+  Quat,
+  rgb,
+  ToneMap,
+  vec3,
+  Watch,
+  World,
+} from "velvet-scene3d";
 import { Particles, ParticlesOptions } from "../src/lib";
 import { Canvas, flat, night, where } from "./canvas";
 
@@ -21,9 +33,10 @@ function one(more: Partial<ParticlesOptions> = {}): Particles {
   return p;
 }
 
-/** Shows `world` at each step until `seconds` have gone by. */
+/** Shows `world` as it is, where all begins the first time, and then at each step until `seconds` have gone by. */
 function run(world: World, seconds: f64, pace: f64 = 60.0): void {
   const start = world.time;
+  canvas.renderer.render(world, flat(), canvas.target);
   const n = Math.round(seconds * pace) as i64;
   for (let i: i64 = 1; i <= n; i++) {
     world.time = start + (i as f64) / pace;
@@ -46,6 +59,31 @@ describe("particles", () => {
       // They end with their life.
       run(world, 1.2, pace);
       expect(where(canvas.picture(world, flat())).pixels).toBe(0);
+    }
+  });
+
+  it("are at the same places whether 30, 60 or 120 pictures a second are made", () => {
+    const at = (pace: f64): u8[] => {
+      const world = night();
+      const p = new Particles({
+        capacity: 200,
+        rate: 90.0,
+        life: [0.5, 1.5],
+        speed: [1.0, 3.0],
+        spread: 0.6,
+        gravity: 3.0,
+        turbulence: { strength: 1.0, size: 2.0 },
+        size: 0.2,
+      });
+      world.add({ drawn: p });
+      run(world, 1.0, pace);
+      return canvas.picture(world, flat()).pixels;
+    };
+    const should = at(60.0);
+    expect(should.some((x) => x > 200)).toBe(true);
+    for (const pace of [30.0, 120.0]) {
+      const is = at(pace);
+      expect(`${pace}: ${is.findIndex((x, i) => x !== should[i])}`).toBe(`${pace}: -1`);
     }
   });
 
@@ -79,17 +117,23 @@ describe("particles", () => {
   it("go where their object points, and are left behind when that moves", () => {
     const world = night();
     const p = one({ rate: 60.0, speed: 0.0, size: 0.2, life: 3.0 });
-    const object = world.add({ drawn: one({ speed: 3.0 }), rotation: Quat.axisAngle(vec3(0.0, 0.0, 1.0), Math.PI / 2.0) });
+    const object = world.add({
+      drawn: one({ speed: 3.0 }),
+      rotation: Quat.fromAxisAngle(vec3(0.0, 0.0, 1.0), Math.PI / 2.0),
+    });
     run(world, 1.0);
     const turned = where(canvas.picture(world, flat()));
     expect(near(turned.x, -3.0, 0.08) + near(turned.y, 0.0)).toBe("");
     world.setDrawn(object, p);
+    run(world, 0.0);
     // Up in one second, so fast that a picture's births are a line, not a dot in each.
     for (let i: i64 = 1; i <= 6; i++) {
       world.setPosition(object, vec3(0.0, (i as f64) * 0.8, 0.0));
       p.burst(12);
       run(world, 1.0 / 60.0);
     }
+    // (What a step did is on its way for as long as it takes to the next.)
+    run(world, 1.0 / 60.0);
     const trail = canvas.picture(world, flat());
     const { x, top, bottom } = where(trail);
     expect(near(x, 0.0) + near(top, 4.8, 0.3)).toBe("");
@@ -142,9 +186,18 @@ describe("particles", () => {
 
   it("take the light of lamps near them", () => {
     const world = night();
-    world.add({ light: Light.point({ color: rgb(0xff0000), intensity: 40.0, range: 4.0 }), position: vec3(2.0, 0.0, 1.0) });
-    world.add({ drawn: one({ speed: 0.0, size: 1.0, lit: true, additive: false }), position: vec3(2.0, 0.0, 0.0) });
-    world.add({ drawn: one({ speed: 0.0, size: 1.0, lit: true, additive: false }), position: vec3(-3.0, 0.0, 0.0) });
+    world.add({
+      light: Light.point({ color: rgb(0xff0000), intensity: 40.0, range: 4.0 }),
+      position: vec3(2.0, 0.0, 1.0),
+    });
+    world.add({
+      drawn: one({ speed: 0.0, size: 1.0, lit: true, additive: false }),
+      position: vec3(2.0, 0.0, 0.0),
+    });
+    world.add({
+      drawn: one({ speed: 0.0, size: 1.0, lit: true, additive: false }),
+      position: vec3(-3.0, 0.0, 0.0),
+    });
     run(world, 2.0 / 60.0);
     const p = canvas.picture(world, flat()).pixels;
     const [by, far] = [(100 * 200 + 140) * 4, (100 * 200 + 40) * 4];
@@ -173,6 +226,122 @@ describe("particles", () => {
     const _ = changed();
     world.time += 0.1;
     expect(changed()).toBe(false);
+  });
+
+  it("are there from the first picture on with `prewarm`, as if they had been before", () => {
+    const at = (warm: f64, before: f64): { y: f64; pixels: i64 } => {
+      const world = night();
+      const p = new Particles({
+        capacity: 200,
+        rate: 60.0,
+        life: 1.0,
+        speed: 2.0,
+        size: 0.3,
+        additive: true,
+        prewarm: warm,
+      });
+      world.add({ drawn: p });
+      if (before > 0.0) {
+        run(world, before);
+      }
+      const { y, pixels } = where(canvas.picture(world, flat()));
+      return { y, pixels };
+    };
+    expect(at(0.0, 0.0).pixels).toBe(0);
+    const [warm, ran] = [at(1.5, 0.0), at(0.0, 1.5)];
+    expect(near(warm.y, 1.0, 0.1) + near(ran.y, warm.y, 0.05)).toBe("");
+    expect(near(warm.pixels as f64, ran.pixels as f64, 60.0)).toBe("");
+  });
+
+  it("take the places of the oldest when there are too many", () => {
+    const world = night();
+    const p = one({ capacity: 1, life: 10.0 });
+    const object = world.add({ drawn: p, position: vec3(-3.0, 0.0, 0.0) });
+    run(world, 0.5);
+    expect(near(where(canvas.picture(world, flat())).x, -3.0)).toBe("");
+    world.setPosition(object, vec3(3.0, 0.0, 0.0));
+    run(world, 2.0 / 60.0);
+    p.burst(1);
+    run(world, 2.0 / 60.0);
+    const { x, pixels } = where(canvas.picture(world, flat()));
+    expect(near(x, 3.0) + (pixels > 0 ? "" : "none")).toBe("");
+  });
+
+  it("cover each other as they are far, whoever was born first", () => {
+    for (const nearer of [true, false]) {
+      // Two that fly towards the eye or away: the second is always behind the first on its way.
+      const world = night();
+      const p = one({
+        additive: false,
+        speed: 4.0,
+        direction: vec3(0.0, 0.0, nearer ? 1.0 : -1.0),
+        size: 2.0,
+        life: 1.0,
+        color: [rgb(0xff0000), rgb(0x00ff00)],
+      });
+      world.add({ drawn: p });
+      run(world, 0.7);
+      p.burst(1);
+      run(world, 0.1);
+      const { pixels } = canvas.picture(world, flat());
+      const [red, green] = [pixels[(100 * 200 + 100) * 4], pixels[(100 * 200 + 100) * 4 + 1]];
+      // The old one is greener.
+      expect(nearer ? green > red : red > green).toBe(true);
+    }
+  });
+
+  it("are right in two views of one picture, also when one of them covers", () => {
+    const side = new Camera({
+      position: vec3(20.0, 0.0, 0.0),
+      lookAt: vec3(0.0, 0.0, 0.0),
+      height: 10.0,
+      toneMap: ToneMap.None,
+    });
+    const other = new Canvas(200);
+    const scene = (): World => {
+      const world = night();
+      const p = one({
+        rate: 60.0,
+        spread: 1.0,
+        additive: false,
+        size: 1.0,
+        color: [rgb(0xff0000), rgb(0x0000ff)],
+      });
+      world.add({ drawn: p });
+      run(world, 0.8);
+      return world;
+    };
+    // Each by itself, and then one right after the other, looked at when both are made.
+    const [front, beside] = [
+      canvas.picture(scene(), flat()).pixels,
+      canvas.picture(scene(), side).pixels,
+    ];
+    const world = scene();
+    canvas.renderer.render(world, flat(), canvas.target);
+    other.renderer.render(world, side, other.target);
+    const [a, b] = [canvas.target.read(), other.target.read()];
+    expect(front.findIndex((x, i) => x !== a[i])).toBe(-1);
+    expect(beside.findIndex((x, i) => x !== b[i])).toBe(-1);
+    expect(front.some((x, i) => x !== beside[i])).toBe(true);
+  });
+
+  it("show another image when they are given one", () => {
+    const [red, green] = [0, 1].map((k): Texture => {
+      const t = Texture.create(1, 1, Format.Rgba8, TextureUse.Sampled);
+      t.write(0, 0, 1, 1, k === 0 ? [255, 0, 0, 255] : [0, 255, 0, 255]);
+      return t;
+    });
+    const world = night();
+    const p = one({ speed: 0.0, size: 2.0, image: { texture: red } });
+    world.add({ drawn: p });
+    run(world, 0.1);
+    const at = (): string => {
+      const { pixels } = canvas.picture(world, flat());
+      return [0, 1, 2].map((c) => pixels[(100 * 200 + 100) * 4 + c]).join();
+    };
+    expect(at()).toBe("255,0,0");
+    p.set({ image: { texture: green } });
+    expect(at()).toBe("0,255,0");
   });
 
   it("say what they can't do", () => {

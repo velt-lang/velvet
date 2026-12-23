@@ -1,0 +1,97 @@
+// particles: what the GPU is told of them, without one: nothing for those that nobody sees, and one or two draw calls.
+
+import { setEnv } from "velt/process";
+import { beforeAll, describe, expect, it } from "velt/test";
+import { Format, takeGpuCalls, Texture, TextureUse } from "velvet-gpu";
+import { Object3D, Renderer, vec3, World } from "velvet-scene3d";
+import { Particles, ParticlesOptions } from "../src/lib";
+import { flat, night } from "./canvas";
+
+beforeAll(() => {
+  setEnv("VELVET_GPU", "none");
+});
+
+function some(more: Partial<ParticlesOptions> = {}): Particles {
+  return new Particles({
+    capacity: 100,
+    rate: 120.0,
+    life: 0.5,
+    speed: 1.0,
+    additive: true,
+    bounds: 1.0,
+    ...more,
+  });
+}
+
+class Stage {
+  readonly world: World = night();
+  readonly object: Object3D;
+  readonly #renderer: Renderer = new Renderer();
+  readonly #target: Texture = Texture.create(64, 64, Format.Bgra8, TextureUse.Target);
+
+  constructor(p: Particles) {
+    this.object = this.world.add({ drawn: p });
+  }
+
+  /** So many steps, one picture each; what the last was told of particles: its passes, and its calls for them. */
+  after(pictures: i64): string {
+    for (let i: i64 = 0; i < pictures; i++) {
+      this.world.time += 1.0 / 60.0;
+      takeGpuCalls();
+      this.#renderer.render(this.world, flat(), this.#target);
+    }
+    const all: string[] = [];
+    let ours = false;
+    for (const call of takeGpuCalls()) {
+      if (call.startsWith("pass ") || call.startsWith("compute ")) {
+        ours = call.includes("particles/") || call.includes("scene3d/drawn");
+        if (ours) {
+          all.push(call.slice(call.lastIndexOf(" ") + 1));
+        }
+      } else if (ours && call.startsWith("draw")) {
+        all.push(call);
+      }
+    }
+    return all.join(", ");
+  }
+}
+
+describe("particles that nobody sees", () => {
+  it("cost no step and no draw call: hidden, or out of the picture", () => {
+    const stage = new Stage(some());
+    expect(stage.after(5)).toContain("particles/step, scene3d/drawn, draw 6");
+    stage.world.setVisible(stage.object, false);
+    expect(stage.after(5)).toBe("");
+    stage.world.setVisible(stage.object, true);
+    expect(stage.after(1)).toContain("particles/step");
+    stage.world.setPosition(stage.object, vec3(50.0, 0.0, 0.0));
+    expect(stage.after(5)).toBe("");
+  });
+
+  it("go on with `always`", () => {
+    const stage = new Stage(some({ always: true }));
+    stage.world.setPosition(stage.object, vec3(50.0, 0.0, 0.0));
+    expect(stage.after(5)).toContain("particles/step");
+  });
+
+  it("make no step while time stands still, but are drawn", () => {
+    const stage = new Stage(some());
+    const _ = stage.after(5);
+    stage.world.time -= 1.0 / 60.0;
+    expect(stage.after(1)).toBe("scene3d/drawn, draw 6 10 0 0");
+  });
+
+  it("aren't drawn when there are none", () => {
+    expect(new Stage(some({ rate: 0.0 })).after(3)).toBe("scene3d/drawn");
+  });
+});
+
+describe("the calls for particles", () => {
+  it("are one or two for all of them, and only those that cover are sorted", () => {
+    // 2 a step, 30 steps long, in a ring of 100: it goes past its end after the fiftieth.
+    expect(new Stage(some()).after(60).split("draw 6").length).toBe(3);
+    expect(new Stage(some({ additive: false })).after(60)).toMatch(
+      /^particles\/step, particles\/sort, scene3d\/drawn, draw 6 \d+ 0 0$/,
+    );
+  });
+});

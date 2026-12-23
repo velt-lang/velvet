@@ -17,20 +17,22 @@ import {
 } from "velvet-gpu";
 import { Mat4, vec3, Vec3, ZERO } from "velvet-math";
 import { Color, Drawn, Sight, WHITE } from "velvet-scene3d";
-import { Clock, grown, pieces, Range, Ring, WARM } from "./clock";
+import { Clock, grown, piece, Range, Ring, WARM } from "./clock";
 import {
   Emitter,
   farthest,
+  least,
   most,
   Solid,
   Span,
   Then,
   Ways,
+  writeCenter,
   writeColors,
   writeKind,
   writeStops,
 } from "./kind";
-import { DRESS, pictureShader } from "./picture";
+import { DRESS, Picture, pictureShader } from "./picture";
 import { Sorter } from "./sort";
 import { GRAIN, GROUP, KIND, SHAPES, STEP, stepShader } from "./step";
 
@@ -108,6 +110,17 @@ export type ParticlesOptions = {
   always?: bool;
 };
 
+/** A way of drawing them that is ready. */
+type Shown = {
+  readonly part: string;
+  readonly adds: bool;
+  readonly soft: bool;
+  readonly samples: i32;
+  readonly texture: Texture | null;
+  readonly pipeline: Pipeline;
+  readonly bindings: Bindings;
+};
+
 /** What they have on the GPU. */
 class Store {
   readonly device: i32 = gpuGeneration();
@@ -122,9 +135,10 @@ class Store {
   ];
   readonly #table: Buffer;
   readonly step: Pipeline;
-  readonly #main: Bindings;
-  readonly #pieces: Bindings[];
-  #picture: { pipeline: Pipeline; bindings: Bindings } | null = null;
+  /** What the steps of the first and the second piece of the ring read. */
+  readonly #runs: Bindings[][];
+  readonly #mark: u32[] = [0, 0, 0, 0];
+  readonly #pictures: Shown[] = [];
   #pass: ComputePass | null = null;
   #sorter: Sorter | null = null;
 
@@ -136,24 +150,32 @@ class Store {
     if (other !== null) {
       all.push(other.kind, other.grains, other.born);
     }
-    this.#main = this.step.bind(0, all);
-    this.#pieces = this.pieces.map((p) => this.step.bind(1, [p]));
+    const main = this.step.bind(0, all);
+    this.#runs = this.pieces.map((p) => [main, this.step.bind(1, [p])]);
   }
 
   /** Lets those of `range` make `steps` steps, whose rows are in `table`. */
   run(range: Range, capacity: i64, table: readonly f32[], steps: i64): void {
     this.#table.write(table, 0, (steps + 1) * STEP);
-    const some = pieces(range, capacity);
-    for (const [i, { first, count }] of some.entries()) {
-      this.pieces[i].writeU32([first as u32, count as u32, steps as u32, 0]);
+    const mark = this.#mark;
+    mark[2] = steps as u32;
+    for (let i: i64 = 0; i < 2; i++) {
+      const { first, count } = piece(range, capacity, i === 1);
+      if (count > 0) {
+        [mark[0], mark[1]] = [first as u32, count as u32];
+        this.pieces[i].writeU32(mark);
+      }
     }
     const pass = this.#pass ?? new ComputePass("particles/step");
     if (this.#pass !== null) {
       pass.again("particles/step");
     }
     this.#pass = pass;
-    for (const [i, { count }] of some.entries()) {
-      pass.run(this.step, [this.#main, this.#pieces[i]], ((count + GROUP - 1) / GROUP) as i32);
+    for (let i: i64 = 0; i < 2; i++) {
+      const { count } = piece(range, capacity, i === 1);
+      if (count > 0) {
+        pass.run(this.step, this.#runs[i], ((count + GROUP - 1) / GROUP) as i32);
+      }
     }
     pass.end();
   }
@@ -170,26 +192,68 @@ class Store {
     return have;
   }
 
-  /** What draws them, with what it reads in its group 1. */
-  picture(pipeline: Pipeline, film: Resource[]): Bindings {
-    const have = this.#picture;
-    if (have !== null && have.pipeline === pipeline) {
-      return have.bindings;
+  /**
+   * The pipeline that draws them so, with what it reads in its group 1. It keeps a few: a mirror sees them by another
+   * than the picture does.
+   */
+  picture(
+    how: Picture,
+    samples: i32,
+    film: Film | undefined,
+    sampler: Sampler,
+    capacity: i64,
+  ): Shown {
+    const all = this.#pictures;
+    const texture = film?.texture ?? null;
+    for (let i: i64 = 0; i < (all.length as i64); i++) {
+      const p = all[i];
+      const same = p.part === how.part && p.adds === how.adds && p.soft === how.soft;
+      if (same && p.samples === samples && p.texture === texture) {
+        return p;
+      }
     }
-    have?.bindings.dispose();
-    const bindings = pipeline.bind(1, [this.kind, this.grains, this.dress, ...film]);
-    this.#picture = { pipeline, bindings };
-    return bindings;
+    if (all.length >= 8) {
+      all.shift()?.bindings.dispose();
+    }
+    const pipeline = Pipeline.render(pictureShader(how), {
+      format: Format.Rgba16f,
+      blend: how.adds ? Blend.Add : Blend.Over,
+      samples,
+      name: "particles",
+      ...(how.soft ? {} : { depthFormat: Format.Depth32f, depthCompare: Compare.Greater }),
+    });
+    const reads: Resource[] = [this.kind, this.grains, this.dress];
+    if (texture !== null) {
+      reads.push(texture, sampler);
+    }
+    if (!how.adds) {
+      reads.push(this.sorter(capacity).order);
+    }
+    const { part, adds, soft } = how;
+    const made = {
+      part,
+      adds,
+      soft,
+      samples,
+      texture,
+      pipeline,
+      bindings: pipeline.bind(1, reads),
+    };
+    all.push(made);
+    return made;
   }
 
   dispose(): void {
-    this.#picture?.bindings.dispose();
-    this.#picture = null;
+    for (const p of this.#pictures) {
+      p.bindings.dispose();
+    }
+    this.#pictures.length = 0;
     this.#sorter?.dispose();
     this.#sorter = null;
-    this.#main.dispose();
-    for (const b of this.#pieces) {
-      b.dispose();
+    for (const run of this.#runs) {
+      for (const b of run) {
+        b.dispose();
+      }
     }
     for (const b of [this.grains, this.kind, this.dress, this.born, this.#table, ...this.pieces]) {
       b.dispose();
@@ -213,8 +277,12 @@ export class Particles extends Drawn {
   readonly #ring: Ring;
   #store: Store | null = null;
   readonly #sampler: Sampler = new Sampler({ smoothMips: true });
-  /** Where the emitter was after the last step: a matrix's rows. */
-  #place: f64[] = [];
+  /** Where the emitter is, and was after the last step: a matrix's rows. */
+  #place: f64[] = new Array<f64>(12).fill(0.0);
+  #before: f64[] = new Array<f64>(12).fill(0.0);
+  #placed: bool = false;
+  /** How far they get. */
+  #far: f64 = 0.0;
   readonly #table: f32[] = new Array<f32>((WARM + 1) * STEP).fill(0.0);
   readonly #numbers: f32[] = new Array<f32>(KIND).fill(0.0);
   readonly #dress: f32[] = new Array<f32>(DRESS).fill(0.0);
@@ -231,6 +299,7 @@ export class Particles extends Drawn {
     this.#o = { ...options };
     this.#ring = new Ring(capacity);
     this.#check();
+    this.#write();
   }
 
   /** What it was made with and `set` since. */
@@ -246,6 +315,7 @@ export class Particles extends Drawn {
     const other = this.#o.onHit?.emit;
     this.#o = { ...this.#o, ...options };
     this.#check();
+    this.#write();
     if (this.#o.onHit?.emit !== other) {
       this.#store?.dispose();
       this.#store = null;
@@ -259,7 +329,7 @@ export class Particles extends Drawn {
 
   /** How many are born in a second, from now on. */
   set rate(to: f64) {
-    this.#o = { ...this.#o, rate: to };
+    this.#o.rate = to;
     this.#changed();
   }
 
@@ -312,7 +382,7 @@ export class Particles extends Drawn {
       return Infinity;
     }
     const other = onHit?.emit;
-    return bounds ?? farthest(this.#ways()) + (other === undefined ? 0.0 : other.reach);
+    return bounds ?? this.#far + (other === undefined ? 0.0 : other.reach);
   }
 
   #ways(): Ways {
@@ -343,21 +413,50 @@ export class Particles extends Drawn {
       return have;
     }
     have?.dispose();
-    const made = new Store(this.capacity, this.#o.onHit?.emit?.#storeNow() ?? null);
+    const other = this.#o.onHit?.emit;
+    const made = new Store(this.capacity, other === undefined ? null : other.#storeNow());
     this.#store = made;
     return made;
   }
 
+  /** Writes what only changes with the options, so that a picture takes no memory. */
+  #write(): void {
+    const [o, d, ways] = [this.#o, this.#dress, this.#ways()];
+    this.#far = farthest(ways);
+    writeKind(this.#numbers, ways);
+    const color = o.color ?? WHITE;
+    writeColors(d, 0, Array.isArray(color) ? color as Color[] : [color as Color]);
+    const size = o.size ?? 0.05;
+    writeStops(d, 16, typeof size === "number" ? [size] : size as f64[]);
+    const [turn, film] = [o.turn ?? 0.0, o.image];
+    d[23] = Math.max(o.stretch ?? 0.0, 0.0) as f32;
+    d[28] = least(turn) as f32;
+    d[29] = most(turn) as f32;
+    d[30] = (o.soft ?? 0.0) as f32;
+    d[31] = o.lit ?? false ? 1.0 : 0.0;
+    d[32] = Math.max((film?.columns ?? 1) as f64, 1.0) as f32;
+    d[33] = Math.max((film?.rows ?? 1) as f64, 1.0) as f32;
+    d[34] = film?.over === "life" ? 1.0 : 0.0;
+  }
+
   override prepare(sight: Sight): void {
     const store = this.#storeNow();
-    const place = this.#o.follow ?? false ? beside(sight) : rowsOf(sight.place);
+    const place = this.#place;
+    if (this.#o.follow ?? false) {
+      beside(place, sight);
+    } else {
+      rowsOf(place, sight.place);
+    }
     const steps = this.#clock.due(sight.world.time, this.#o.prewarm ?? 0.0);
     const center = vec3(place[3], place[7], place[11]);
-    writeKind(this.#numbers, this.#ways(), center);
+    writeCenter(this.#numbers, center, this.capacity);
     store.kind.write(this.#numbers);
-    this.#o.onHit?.emit?.#ready(center);
+    const other = this.#o.onHit?.emit;
+    if (other !== undefined) {
+      other.#ready(center);
+    }
     if (steps > 0) {
-      this.#go(store, steps, place);
+      this.#go(store, steps);
     }
     this.#wear(store, sight, this.#clock.between);
   }
@@ -369,12 +468,13 @@ export class Particles extends Drawn {
 
   /** For those that a hit lets be born: their kind has to be there before the others make their steps. */
   #ready(center: Vec3): void {
-    writeKind(this.#numbers, this.#ways(), center);
+    writeCenter(this.#numbers, center, this.capacity);
     this.#storeNow().kind.write(this.#numbers);
   }
 
-  #go(store: Store, steps: i64, place: f64[]): void {
-    const before = this.#place.length === 0 ? place : this.#place;
+  #go(store: Store, steps: i64): void {
+    const place = this.#place;
+    const before = this.#placed ? this.#before : place;
     const [table, ring] = [this.#table, this.#ring];
     const alive = ring.alive;
     let born: i64 = 0;
@@ -393,7 +493,7 @@ export class Particles extends Drawn {
       }
     }
     this.#burst = 0;
-    this.#place = place;
+    [this.#place, this.#before, this.#placed] = [this.#before, place, true];
     const all: Range = { first: 0, count: this.capacity };
     const range = this.#emitted ? all : grown(alive, born, this.capacity);
     if (range.count > 0) {
@@ -412,52 +512,27 @@ export class Particles extends Drawn {
   /** What says how they look. `between`: how far the picture is from the step before to the last. */
   #wear(store: Store, sight: Sight, between: f64): void {
     const [o, d] = [this.#o, this.#dress];
-    const color = o.color ?? WHITE;
-    writeColors(d, 0, Array.isArray(color) ? color as Color[] : [color as Color]);
-    const size = o.size ?? 0.05;
-    writeStops(d, 16, typeof size === "number" ? [size] : size as f64[]);
-    const [right, up] = [
-      sight.turn.rotate(vec3(1.0, 0.0, 0.0)),
-      sight.turn.rotate(vec3(0.0, 1.0, 0.0)),
-    ];
-    const turn = o.turn ?? 0.0;
-    const [slow, fast] = typeof turn === "number" ? [turn, turn] : turn as [f64, f64];
-    const film = o.image;
-    const numbers = [
-      right.x,
-      right.y,
-      right.z,
-      Math.max(o.stretch ?? 0.0, 0.0),
-      up.x,
-      up.y,
-      up.z,
-      between,
-      slow,
-      fast,
-      o.soft ?? 0.0,
-      o.lit ?? false ? 1.0 : 0.0,
-      Math.max((film?.columns ?? 1) as f64, 1.0),
-      Math.max((film?.rows ?? 1) as f64, 1.0),
-      film?.over === "life" ? 1.0 : 0.0,
-      0.0,
-    ];
-    for (const [i, x] of numbers.entries()) {
-      d[20 + i] = x as f32;
-    }
+    const right = sight.turn.rotate(vec3(1.0, 0.0, 0.0));
+    const up = sight.turn.rotate(vec3(0.0, 1.0, 0.0));
+    [d[20], d[21], d[22]] = [right.x as f32, right.y as f32, right.z as f32];
+    [d[24], d[25], d[26], d[27]] = [up.x as f32, up.y as f32, up.z as f32, between as f32];
     store.dress.write(d);
     if (!(o.additive ?? false)) {
       store.sort(this.#there(), this.capacity, sight, between);
     }
-    this.#o.onHit?.emit?.#wearAs(sight, between);
-  }
-
-  #wearAs(sight: Sight, between: f64): void {
-    this.#wear(this.#storeNow(), sight, between);
+    const other = o.onHit?.emit;
+    if (other !== undefined) {
+      const its = other.#storeNow();
+      other.#wear(its, sight, between);
+    }
   }
 
   override draw(pass: Pass, sight: Sight): void {
     this.#show(pass, sight, this.soft);
-    this.#o.onHit?.emit?.#show(pass, sight, this.soft);
+    const other = this.#o.onHit?.emit;
+    if (other !== undefined) {
+      other.#show(pass, sight, this.soft);
+    }
   }
 
   #show(pass: Pass, sight: Sight, soft: bool): void {
@@ -465,28 +540,26 @@ export class Particles extends Drawn {
     if (store === null) {
       return;
     }
-    const adds = this.#o.additive ?? false;
-    const film = this.#o.image?.texture;
-    const wgsl = pictureShader({ part: sight.part, adds, soft, image: film !== undefined });
-    const pipeline = Pipeline.render(wgsl, {
-      format: Format.Rgba16f,
-      blend: adds ? Blend.Add : Blend.Over,
-      samples: sight.samples,
-      name: "particles",
-      ...(soft ? {} : { depthFormat: Format.Depth32f, depthCompare: Compare.Greater }),
-    });
-    pass.pipeline(pipeline);
-    pass.bind(0, sight.bind(pipeline));
-    const more: Resource[] = film === undefined ? [] : [film, this.#sampler];
-    if (!adds) {
-      more.push(store.sorter(this.capacity).order);
-    }
-    pass.bind(1, store.picture(pipeline, more));
     const there = this.#there();
-    // (In order they are the first ones, wherever in the ring they are.)
-    const some = adds ? pieces(there, this.capacity) : [{ first: 0 as i64, count: there.count }];
-    for (const { first, count } of some) {
-      pass.draw(6, count as i32, 0, first as i32);
+    if (there.count === 0) {
+      return;
+    }
+    const [adds, film] = [this.#o.additive ?? false, this.#o.image];
+    const how: Picture = { part: sight.part, adds, soft, image: film !== undefined };
+    const shown = store.picture(how, sight.samples, film, this.#sampler, this.capacity);
+    pass.pipeline(shown.pipeline);
+    pass.bind(0, sight.bind(shown.pipeline));
+    pass.bind(1, shown.bindings);
+    if (!adds) {
+      // In order they are the first ones, wherever in the ring they are.
+      pass.draw(6, there.count as i32);
+      return;
+    }
+    for (let i: i64 = 0; i < 2; i++) {
+      const { first, count } = piece(there, this.capacity, i === 1);
+      if (count > 0) {
+        pass.draw(6, count as i32, 0, first as i32);
+      }
     }
   }
 
@@ -501,13 +574,17 @@ export class Particles extends Drawn {
   }
 }
 
-function rowsOf(m: Mat4): f64[] {
+function rowsOf(out: f64[], m: Mat4): void {
   const { x, y, z, w } = m;
-  return [x.x, y.x, z.x, w.x, x.y, y.y, z.y, w.y, x.z, y.z, z.z, w.z];
+  [out[0], out[1], out[2], out[3]] = [x.x, y.x, z.x, w.x];
+  [out[4], out[5], out[6], out[7]] = [x.y, y.y, z.y, w.y];
+  [out[8], out[9], out[10], out[11]] = [x.z, y.z, z.z, w.z];
 }
 
 /** The camera's place, and the object's from there; not turned. */
-function beside(sight: Sight): f64[] {
+function beside(out: f64[], sight: Sight): void {
   const [{ x, y, z }, at] = [sight.eye, sight.place.w];
-  return [1.0, 0.0, 0.0, x + at.x, 0.0, 1.0, 0.0, y + at.y, 0.0, 0.0, 1.0, z + at.z];
+  [out[0], out[1], out[2], out[3]] = [1.0, 0.0, 0.0, x + at.x];
+  [out[4], out[5], out[6], out[7]] = [0.0, 1.0, 0.0, y + at.y];
+  [out[8], out[9], out[10], out[11]] = [0.0, 0.0, 1.0, z + at.z];
 }

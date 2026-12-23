@@ -43,6 +43,11 @@ ${ROUND}
 var<workgroup> tally: array<atomic<u32>, ${DIGITS}>;
 @compute @workgroup_size(${BLOCK})
 fn main(@builtin(workgroup_id) block: vec3u, @builtin(local_invocation_index) k: u32) {
+  // (WGSL says it begins as zeros; a software Vulkan has the last block's numbers in it.)
+  if (k < ${DIGITS}u) {
+    atomicStore(&tally[k], 0u);
+  }
+  workgroupBarrier();
   let i = block.x * ${BLOCK}u + k;
   if (i < now.count) {
     atomicAdd(&tally[(all[i].x >> now.shift) & 15u], 1u);
@@ -115,9 +120,11 @@ export class Sorter {
   readonly #count: Pipeline = Pipeline.compute(COUNT, "main", "particles/sort");
   readonly #add: Pipeline = Pipeline.compute(ADD, "main", "particles/sort");
   readonly #put: Pipeline = Pipeline.compute(PUT, "main", "particles/sort");
-  readonly #from: Bindings;
-  /** Of each round: for counting, adding and putting. */
+  readonly #from: Bindings[];
+  /** Of each round, one after the other: for counting, adding and putting. (Lists, as `run` takes them.) */
   readonly #steps: Bindings[][] = [];
+  readonly #eye: f32[] = new Array<f32>(12).fill(0.0);
+  readonly #now: u32[] = [0, 0, 0, 0];
   #pass: ComputePass | null = null;
 
   constructor(grains: Buffer, capacity: i64) {
@@ -125,17 +132,15 @@ export class Sorter {
     this.order = new Buffer(capacity * 8, BufferUse.Storage | BufferUse.Read, "particles");
     this.#other = new Buffer(capacity * 8, BufferUse.Storage, "particles");
     this.#counts = new Buffer(blocks * DIGITS * 4, BufferUse.Storage, "particles");
-    this.#from = this.#keys.bind(0, [this.#look, grains, this.order]);
+    this.#from = [this.#keys.bind(0, [this.#look, grains, this.order])];
     for (let r: i64 = 0; r < ROUNDS; r++) {
       const now = new Buffer(16, BufferUse.Uniform);
       this.#rounds.push(now);
       // Four rounds, there and back twice: they end where they began.
       const [all, to] = r % 2 === 0 ? [this.order, this.#other] : [this.#other, this.order];
-      this.#steps.push([
-        this.#count.bind(0, [now, all, this.#counts]),
-        this.#add.bind(0, [now, this.#counts]),
-        this.#put.bind(0, [now, all, this.#counts, to]),
-      ]);
+      this.#steps.push([this.#count.bind(0, [now, all, this.#counts])]);
+      this.#steps.push([this.#add.bind(0, [now, this.#counts])]);
+      this.#steps.push([this.#put.bind(0, [now, all, this.#counts, to])]);
     }
   }
 
@@ -145,41 +150,34 @@ export class Sorter {
     if (count === 0) {
       return;
     }
-    this.#look.write([
-      eye.x as f32,
-      eye.y as f32,
-      eye.z as f32,
-      first as f32,
-      ahead.x as f32,
-      ahead.y as f32,
-      ahead.z as f32,
-      count as f32,
-      capacity as f32,
-      between as f32,
-      0.0,
-      0.0,
-    ]);
+    const d = this.#eye;
+    [d[0], d[1], d[2], d[3]] = [eye.x as f32, eye.y as f32, eye.z as f32, first as f32];
+    [d[4], d[5], d[6], d[7]] = [ahead.x as f32, ahead.y as f32, ahead.z as f32, count as f32];
+    [d[8], d[9]] = [capacity as f32, between as f32];
+    this.#look.write(d);
     const blocks = blocksOf(count);
-    for (const [r, b] of this.#rounds.entries()) {
-      b.writeU32([(r * 4) as u32, count as u32, blocks as u32, 0]);
+    const now = this.#now;
+    [now[1], now[2]] = [count as u32, blocks as u32];
+    for (let r: i64 = 0; r < ROUNDS; r++) {
+      now[0] = (r * 4) as u32;
+      this.#rounds[r].writeU32(now);
     }
     const pass = this.#pass ?? new ComputePass("particles/sort");
     if (this.#pass !== null) {
       pass.again("particles/sort");
     }
     this.#pass = pass;
-    pass.run(this.#keys, [this.#from], blocks as i32);
-    for (const b of this.#steps) {
-      pass.run(this.#count, [b[0]], blocks as i32);
-      pass.run(this.#add, [b[1]], 1);
-      pass.run(this.#put, [b[2]], blocks as i32);
+    pass.run(this.#keys, this.#from, blocks as i32);
+    for (let r: i64 = 0; r < ROUNDS * 3; r += 3) {
+      pass.run(this.#count, this.#steps[r], blocks as i32);
+      pass.run(this.#add, this.#steps[r + 1], 1);
+      pass.run(this.#put, this.#steps[r + 2], blocks as i32);
     }
     pass.end();
   }
 
   dispose(): void {
-    this.#from.dispose();
-    for (const some of this.#steps) {
+    for (const some of [this.#from, ...this.#steps]) {
       for (const b of some) {
         b.dispose();
       }
