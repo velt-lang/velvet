@@ -29,6 +29,7 @@ enum {
   WORD = 128,      // the longest word looked at whole, in units, on each side of a letter
   LITTLE = 192,    // so much is measured at first, for the lines in it: a text may be cut after two
   STRETCH = 768,   // and so much later
+  LIGATURE = 8,    // the longest whose letters are looked at one by one, in units
   CHUNK = 1024,    // so much is looked through at once for places to break
   MARGIN = 160,    // and this much on each side, which may change what is found there
 };
@@ -392,11 +393,20 @@ static void add_cut_line(breaker *b, int32_t start, int32_t most, int32_t stop, 
                          int32_t next) {
   int32_t before = b->layout->glyphs.count, cut = most;
   if (b->width < UNLIMITED) {
-    // More than fits; then less until it does.
-    int32_t like = least_of(most, b->length - 1);
-    double mark = put(b, like, like, DOTS, like, like + 1);
-    drop(b->layout, before);
-    cut = least_of(most, guess(b, start, stop, after, fmax(0, b->width + SLACK - mark / 2), true));
+    // More than fits; then less until it does. The "…" is of the font where it stands: the narrowest there is up to there.
+    cut = least_of(most, guess(b, start, stop, after, b->width + SLACK, true));
+    double mark = INFINITY;
+    for (int32_t at = start; at <= cut && at < b->length;) {
+      mark = fmin(mark, put(b, at, at, DOTS, at, at + 1));
+      drop(b->layout, before);
+      int32_t next_run = vtext_run_at(b->source, at) + 1;
+      at = next_run < b->source->run_count ? b->source->run_starts[next_run] : b->length;
+    }
+    if (mark < INFINITY) cut = least_of(cut, guess(b, start, stop, after, fmax(0, b->width + SLACK - mark / 2), true));
+    // A ligature's first letter has the width of all of it: its others may fit where it doesn't as a whole.
+    int32_t past = cut < most ? grapheme_end(b, cut) : most, letter = past;
+    while (past < most && past - cut < LIGATURE && measured(b, past) && b->wide[past - b->from] == 0) past++;
+    if (past > letter) cut = past;
   }
   for (;;) {
     while (cut > start && vtext_is_space(b->u[cut - 1])) cut--;
