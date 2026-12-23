@@ -5,7 +5,7 @@ import * as physics from "veltui-physics";
 import { Camera, Quat, ToneMap, Vec3, vec3 } from "veltui-scene3d";
 import { Feel } from "./feel";
 import { Player } from "./player";
-import { clamp, easing, level, smooth, X, Y } from "./space";
+import { clamp, easing, level, smooth, turnTo, yawOf, X, Y } from "./space";
 import { Layer, Stage } from "./stage";
 
 const PROBE: physics.Shape = physics.Shape.sphere(Feel.room);
@@ -23,6 +23,11 @@ export class Follow {
   pitch: f64 = Feel.pitch;
   /** How far away it wants to be: a place may ask for more. */
   distance: f64 = Feel.distance;
+  /**
+   * What the robot climbs around, seen from above; null: nothing. The camera then goes round with it on the
+   * outside, where there is room, unless the player looks elsewhere.
+   */
+  around: Vec3 | null = null;
   readonly #stage: Stage;
   #focus: Vec3;
   #ahead: Vec3 = vec3(0.0, 0.0, 0.0);
@@ -86,7 +91,11 @@ export class Follow {
     }
 
     this.#still += seconds;
-    if (this.#still > Feel.driftAfter) {
+    const middle = this.around;
+    if (this.#still > Feel.driftAfter && middle !== null) {
+      const off = turnTo(this.yaw, yawOf(level(middle - feet)));
+      this.yaw += clamp(off * Feel.goRound, -Feel.goMost, Feel.goMost) * seconds;
+    } else if (this.#still > Feel.driftAfter) {
       const right = vec3(Math.cos(this.yaw), 0.0, -Math.sin(this.yaw));
       this.yaw -= player.speed.dot(right) / Feel.run * Feel.drift * seconds;
     }
@@ -97,8 +106,11 @@ export class Follow {
     this.#lift += (lift - this.#lift) * easing(lift > this.#lift ? Feel.rise : Feel.sink, seconds);
     const turn = this.#turn(this.#lift);
     const back = turn.rotate(vec3(0.0, 0.0, 1.0));
-    const room = this.#reach(focus, back, this.distance);
-    this.#far = Math.min(room, this.#far + (room - this.#far) * easing(Feel.back, seconds));
+    const room = this.#room(focus, back, this.distance);
+    this.#far = this.#drawnIn(focus, back, room, seconds);
+    if (!this.#fits(focus + back * this.#far)) {
+      this.#far = this.#reach(focus, back, this.#far);
+    }
     this.camera.rotation = turn;
     this.camera.position = focus + back * this.#far + this.#trembling(seconds);
   }
@@ -113,11 +125,38 @@ export class Follow {
     const least = Math.min(Feel.nearest, this.distance);
     for (let lift = 0.0; lift < 0.75; lift += 0.15) {
       const back = this.#turn(lift).rotate(vec3(0.0, 0.0, 1.0));
-      if (this.#reach(focus, back, least) >= least) {
+      if (this.#room(focus, back, least) >= least) {
         return lift;
       }
     }
     return 0.0;
+  }
+
+  /**
+   * The new distance, when there is `room` for so much. Outwards it goes slowly. Inwards it must be quick, but
+   * no jump, if it can be helped: beyond a wall that came in between it is as free as before it, and flies in.
+   */
+  #drawnIn(focus: Vec3, back: Vec3, room: f64, seconds: f64): f64 {
+    if (room >= this.#far) {
+      return this.#far + (room - this.#far) * easing(Feel.back, seconds);
+    }
+    const next = room + (this.#far - room) * (1.0 - easing(Feel.fly, seconds));
+    if (next - room < 0.1) {
+      return room;
+    }
+    const at = focus + back * next;
+    const bodies = this.#stage.bodies;
+    // Whoever is inside the land sees no surface towards the robot: those are met from the front only.
+    const wall = bodies.castShape(PROBE, at, back * -1.0, next - room, Quat.none, {
+      mask: Layer.Solid,
+    });
+    return wall !== null && this.#fits(at) ? next : room;
+  }
+
+  /** Whether there is room for it at `at`. */
+  #fits(at: Vec3): bool {
+    const options: physics.QueryOptions = { mask: Layer.Solid };
+    return this.#stage.bodies.overlap(PROBE, at, Quat.none, options).length === 0;
   }
 
   #free(from: Vec3, to: Vec3): Vec3 {
@@ -128,6 +167,16 @@ export class Follow {
     }
     const d = way * (1.0 / length);
     return from + d * (this.#reach(from, d, length));
+  }
+
+  /** How far away it can see `focus` from: what only comes near the line between them is not in the way. */
+  #room(focus: Vec3, back: Vec3, most: f64): f64 {
+    const room = this.#reach(focus, back, most);
+    if (room >= most) {
+      return most;
+    }
+    const seen = this.#stage.bodies.raycast(focus, back, most, { mask: Layer.Solid }) === null;
+    return seen && this.#fits(focus + back * most) ? most : room;
   }
 
   /** How far a ball the size of the camera gets from `from` along `d`, at most `most`. */
