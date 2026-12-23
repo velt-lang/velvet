@@ -36,7 +36,10 @@ The names are those of SignalX's `zero`, which splits things as we do: behaviour
 |---|---|---|
 | `color`, `variant` (`solid`, `outline`, `soft`, `ghost`), `size` (`xs` … `xl`), `loading`, `disabled` | the same | |
 | `model`, `defaultChecked`, `onCheckedChange`; `defaultValue`, `onValueChange`, `onValueCommit` | the same | |
-| `<Button.Root>`, `<Checkbox.Root>` | `<Button>`; `Tabs.Root`, `Tabs.List` … where there are parts to place | One part needs no name. `Button.Root` works too |
+| `<Button.Root>`, `<Checkbox.Root>`, `<Slider.Root>` with its track and thumb, `<Progress.Root>` | `<Button>`, `<Slider>`, `<Progress>`; `RadioGroup.Root` and `.Item`, `Tabs.Root`, `.List`, `.Tab`, `.Panel`, `Card.Root` … where there are parts to place | One part needs no name |
+| `<Slider>` with several values | one value | Until somebody needs a range |
+| `Tabs.Indicator` | each `Tabs.Tab` brings it | It goes from tab to tab by itself |
+| `Badge.Dot`, `Divider.Label` | what stands between the tags | |
 | `Divider` | the same, not `Separator` | |
 | `onClick` | `onPress` | Core's name: a key does it too |
 | `asChild`, `class`, `name`, `form` | not there | They are about HTML |
