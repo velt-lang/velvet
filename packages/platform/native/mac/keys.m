@@ -104,3 +104,9 @@ static const short keys[128] = {
 int32_t vui_key_of(unsigned short code) {
   return code < 128 && keys[code] ? keys[code] : -1;
 }
+unsigned short vui_code_of(int32_t key) {
+  for (unsigned short i = 0; i < 128; i++) {
+    if (keys[i] == key) return i;
+  }
+  return 0xFFFF;
+}

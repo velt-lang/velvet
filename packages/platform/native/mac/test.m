@@ -20,7 +20,7 @@ static NSEventModifierFlags flags_of(int32_t mods) {
          ((mods & 4) ? NSEventModifierFlagOption : 0) | ((mods & 8) ? NSEventModifierFlagCommand : 0);
 }
 
-void vui_test_key(vui_window *w, int32_t os_key, const char *text, int32_t down, int32_t mods) {
+void vui_test_key(vui_window *w, int32_t key, const char *text, int32_t down, int32_t mods) {
   @autoreleasepool {
     NSString *s = [NSString stringWithUTF8String:text] ?: @"";
     NSEvent *e = [NSEvent keyEventWithType:down ? NSEventTypeKeyDown : NSEventTypeKeyUp
@@ -32,7 +32,7 @@ void vui_test_key(vui_window *w, int32_t os_key, const char *text, int32_t down,
                                 characters:s
                charactersIgnoringModifiers:s
                                  isARepeat:NO
-                                   keyCode:(unsigned short)os_key];
+                                   keyCode:vui_code_of(key)];
     if (!down && (mods & 8)) {
       // The way that a release takes, which stops at NSApplication while Command is down.
       [NSApp sendEvent:e];
@@ -42,12 +42,13 @@ void vui_test_key(vui_window *w, int32_t os_key, const char *text, int32_t down,
     [w->window sendEvent:e];
   }
 }
-void vui_test_modifier(vui_window *w, int32_t os_key, int32_t mods) {
+void vui_test_modifier(vui_window *w, int32_t key, int32_t mods) {
+  unsigned short code = vui_code_of(key);
   @autoreleasepool {
     NSUInteger own = 0;
     for (int i = 0; i < 4; i++) {
       for (int k = 0; k < 2; k++) {
-        down_now[i][k] = (mods & pairs[i].mod) && down_now[i][k] != (pairs[i].key[k] == os_key);
+        down_now[i][k] = (mods & pairs[i].mod) && down_now[i][k] != (pairs[i].key[k] == code);
         own |= down_now[i][k] ? pairs[i].bit[k] : 0;
       }
     }
@@ -60,7 +61,7 @@ void vui_test_modifier(vui_window *w, int32_t os_key, int32_t mods) {
                                 characters:@""
                charactersIgnoringModifiers:@""
                                  isARepeat:NO
-                                   keyCode:(unsigned short)os_key];
+                                   keyCode:code];
     [w->window sendEvent:e];
   }
 }
