@@ -1,0 +1,155 @@
+// devtools (internal): `Passes`, what the GPU's passes take a frame. Their times come one to four frames late; the
+// number of the submit says which frame each was of, so that no frame is counted before all of it is known.
+
+import { GpuTiming, PassTime } from "velvet-gpu";
+import { GpuFigures, PassFigure } from "./figures";
+
+/** Frames are added up in lots of so many milliseconds, of which the last few are looked at. */
+const LOT: f64 = 500.0;
+const LOTS: i64 = 4;
+/** A program that makes up names as it goes has them together in one after so many. */
+const MOST_NAMES: i64 = 100;
+const SHOWN: i64 = 3;
+
+class Lot {
+  since: f64;
+  frames: i64 = 0;
+  /** By the number of the name. */
+  sums: f64[] = [];
+
+  constructor(since: f64) {
+    this.since = since;
+  }
+}
+
+/** Submits from here on, up to `to`. */
+type Submits = { from: i64; to: i64; good: bool };
+
+export class Passes {
+  #names: string[] = [];
+  #numbers: Map<string, i64> = new Map<string, i64>();
+  #lots: Lot[] = [];
+  /** Frames whose times aren't all there, the oldest first. */
+  #frames: Submits[] = [];
+  /** Submits of the tool's own. */
+  #own: Submits[] = [];
+  /** What is known of the first of them. */
+  #sums: f64[] = [];
+  #last: i64;
+  #untimed: i64;
+
+  constructor(now: GpuTiming) {
+    this.#last = now.submits;
+    this.#untimed = now.untimed;
+  }
+
+  /** A frame was shown; all submits since the last one are its. `timed`: their passes are, all of them. */
+  shown(now: GpuTiming, timed: bool): void {
+    this.#frames.push({ from: this.#last + 1, to: now.submits, good: timed });
+    this.#last = now.submits;
+  }
+
+  /** The submits after `before` and up to `now` count for no frame. */
+  skip(before: GpuTiming, now: GpuTiming): void {
+    if (now.submits > before.submits) {
+      this.#own.push({ from: before.submits + 1, to: now.submits, good: false });
+    }
+  }
+
+  /** What `takeGpuTimes` gave, and how far that is; `at`: the time, in milliseconds. */
+  take(times: PassTime[], now: GpuTiming, at: f64): void {
+    if (now.untimed !== this.#untimed) {
+      // Nobody says of which frame: none that is on its way can be trusted.
+      this.#untimed = now.untimed;
+      for (const f of this.#frames) {
+        f.good = false;
+      }
+    }
+    for (const t of times) {
+      this.#close(t.submit - 1, at);
+      if (!this.#own.some((o) => t.submit >= o.from && t.submit <= o.to)) {
+        const n = this.#number(t.name);
+        while (this.#sums.length <= n) {
+          this.#sums.push(0.0);
+        }
+        this.#sums[n] += t.ms;
+      }
+    }
+    this.#close(now.answered, at);
+  }
+
+  /** All is known of the frames up to submit `answered`. */
+  #close(answered: i64, at: f64): void {
+    while (this.#frames.length > 0 && this.#frames[0].to <= answered) {
+      const f = this.#frames.shift();
+      if (f !== undefined && f.good) {
+        const lot = this.#lot(at);
+        lot.frames += 1;
+        for (let i: i64 = 0; i < this.#sums.length; i++) {
+          if (lot.sums.length <= i) {
+            lot.sums.push(0.0);
+          }
+          lot.sums[i] += this.#sums[i];
+        }
+      }
+      this.#sums.fill(0.0);
+    }
+    while (this.#own.length > 0 && this.#own[0].to <= answered) {
+      const _ = this.#own.shift();
+    }
+  }
+
+  #lot(at: f64): Lot {
+    const last = this.#lots.at(-1);
+    if (last !== undefined && at - last.since < LOT) {
+      return last;
+    }
+    const lot = new Lot(at);
+    this.#lots.push(lot);
+    if (this.#lots.length > LOTS) {
+      const _ = this.#lots.shift();
+    }
+    return lot;
+  }
+
+  #number(name: string): i64 {
+    const have = this.#numbers.get(name);
+    if (have !== undefined) {
+      return have;
+    }
+    if (this.#names.length >= MOST_NAMES) {
+      return MOST_NAMES - 1;
+    }
+    const n = this.#names.length as i64;
+    this.#names.push(n === MOST_NAMES - 1 ? "others" : name === "" ? "(no name)" : name);
+    this.#numbers.set(name, n);
+    return n;
+  }
+
+  /** Of the frames that were told of since `from`, in milliseconds; null: of none. */
+  figures(from: f64): GpuFigures | null {
+    let frames: i64 = 0;
+    const all: PassFigure[] = this.#names.map((name) => ({ name, ms: 0.0 }));
+    for (const lot of this.#lots) {
+      if (lot.since + LOT > from) {
+        frames += lot.frames;
+        for (let i: i64 = 0; i < lot.sums.length; i++) {
+          all[i].ms += lot.sums[i];
+        }
+      }
+    }
+    if (frames === 0) {
+      return null;
+    }
+    let ms = 0.0;
+    for (const p of all) {
+      p.ms /= frames as f64;
+      ms += p.ms;
+    }
+    const passes = all
+      .filter((p) => p.ms > 0.0)
+      .toSorted((a, b) => b.ms - a.ms)
+      .slice(0, SHOWN);
+    return { ms, passes };
+  }
+}

@@ -35,6 +35,8 @@ typedef struct {
   DWORD click_at;
   int inside, last_x, last_y; // the pointer; WM_MOUSELEAVE is on its way
   POINT pointer;              // where it was locked
+  int pinching;               // two fingers on a touchpad, and where
+  double pinch_x, pinch_y;
   int asking, due;            // for a frame; it gets one of this tick
   WINDOWPLACEMENT before;     // full screen
   uint16_t high;              // the first half of a character typed in two

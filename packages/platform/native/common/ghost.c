@@ -9,18 +9,34 @@ vui_played vui_ghost_pointer = {.x = 7, .y = 9};
 static const double BAR = 28; // the height of the title bar it plays having
 static vui_played before;
 
+// The number behind a ghost's handle (vui.h). A surface may still look at it when the ghost is gone, so none is given
+// back, and all are kept in a list for those who look for lost memory.
+typedef struct seen {
+  int32_t shown;
+  struct seen *next;
+} seen;
+static seen *all_seen;
+
 static int open(vui_window *w) {
-  (void)w;
+  seen *s = calloc(1, sizeof *s);
+  if (!s) return 0;
+  s->next = all_seen;
+  all_seen = s;
+  w->own = s;
   return 1;
 }
-static void *surface(vui_window *w) {
-  (void)w;
-  return vui_os_no_surface();
-}
+// The gpu package's `ghost_of` takes it apart.
+static void *surface(vui_window *w) { return (char *)&((seen *)w->own)->shown + 1; }
 static void nothing(vui_window *w) { (void)w; }
 static int has_bar(vui_window *w) { return !w->parts; }
-static void show(vui_window *w, int visible) { (void)w; (void)visible; }
-static void close(vui_window *w) { w->key = 0; }
+static void show(vui_window *w, int visible) {
+  (void)visible; // it may be minimised as well
+  ((seen *)w->own)->shown = vui_window_visible(w);
+}
+static void close(vui_window *w) {
+  w->key = 0;
+  ((seen *)w->own)->shown = 0;
+}
 static void focus(vui_window *w) {
   if (w->key) return;
   for (vui_window *o = vui_windows; o; o = o->next) if (o->key && o->on == &vui_ghosts) vui_told_keyboard(o, 0);
