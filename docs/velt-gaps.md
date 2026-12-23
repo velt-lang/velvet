@@ -81,6 +81,11 @@ Where names are needed, `Object.keys(p as Record<string, any>)` is allowed.
   back to the very type it was given as, by one alias (`Told` in `ref.velt`); the same type written out a second
   time is another type here.
   An error can't leave a proxy's `get` or `set` at all: a wrong `model` tells the component's `errorScope` itself.
+  Such code is a function that `throws string`, or anything else that isn't a class, and calls through `any`: one in
+  the program is enough, called or not.
+  **Without a test because of it:** a new function given as `model` that throws when it is first asked. `Binding`
+  (`model.velt`) catches that and tells the `errorScope` around its component, not the parent whose render gave it;
+  in core's test program the error ends the program. The test belongs in `tests/model.velt`, once Velt has mended it.
 - An element's `ref` takes a `ref()` only, a component's a function too. SignalX takes both on both. Attribute
   values are one union, and that can hold one function type (`Fn`): `(element: UiElement | null) => void` beside it
   is refused ("not assignable to `JSX.AttrValue`").
