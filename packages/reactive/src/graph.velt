@@ -28,8 +28,10 @@ const DIRTY: u8 = 2;
 /** No node, no edge. */
 export const NONE: i32 = -1;
 
-/** How often effects may run each other again in one flush before it stops as an endless loop. */
-const MAX_ROUNDS: i64 = 100;
+/** How often one effect or view may run in one flush before that stops as an endless loop. */
+const MAX_RUNS: i64 = 100;
+/** The same for what is made anew each time: how often there may be something more to run. */
+const MAX_ROUNDS: i64 = 100000;
 
 type Run = () => bool;
 
@@ -69,6 +71,9 @@ class Graph {
   asking: bool[] = [];
   /** It stays although nothing reads it: it has an owner, or something holds it. */
   kept: bool[] = [];
+  /** How often it ran in the flush `lastFlush`. */
+  times: i64[] = [];
+  lastFlush: i64[] = [];
   tag: i32[] = [];
   freeNodes: i32[] = [];
   live: i64 = 0;
@@ -114,6 +119,9 @@ class Graph {
   /** How often a running effect was not told of a change, through a computed value maybe. */
   untold: i64 = 0;
   ran: i64 = 0;
+  flushes: i64 = 0;
+  /** Something ran too often in this one. */
+  endless: bool = false;
   /** The first error no handler took: the flush throws it, when all is done. */
   failed: Error | null = null;
 }
@@ -155,6 +163,8 @@ export function node(kind: u8, run: Run | null): i32 {
     g.asking.push(false);
     g.readIn.push(0);
     g.kept.push(kind < KEY);
+    g.times.push(0);
+    g.lastFlush.push(0);
     g.tag.push(NONE);
     g.run.push(run);
     g.cleanups.push(null);
@@ -435,6 +445,9 @@ function runEffect(id: i32): void {
     return;
   }
   g.ran += 1;
+  g.times[id] = g.lastFlush[id] === g.flushes ? g.times[id] + 1 : 1;
+  g.lastFlush[id] = g.flushes;
+  g.endless = g.endless || g.times[id] > MAX_RUNS;
   const generation = g.generation[id];
   try {
     refresh(id);
@@ -913,6 +926,8 @@ export function flush(): i64 {
   g.flushing = true;
   g.scheduled = false;
   g.ran = 0;
+  g.flushes += 1;
+  g.endless = false;
   // Times all views that waited had their turn, and times effects made effects run since a view did.
   let [rounds, waves]: [i64, i64] = [0, 0];
   let views: i32[] = [];
@@ -926,7 +941,7 @@ export function flush(): i64 {
     if (g.toLook && g.queue.length === 0) {
       lookNow();
     }
-    while (g.queue.length > 0 && waves <= MAX_ROUNDS) {
+    while (g.queue.length > 0 && !g.endless && waves <= MAX_ROUNDS) {
       waves += 1;
       const now = g.queue;
       g.queue = [];
@@ -948,7 +963,7 @@ export function flush(): i64 {
       g.views = [];
       at = 0;
     }
-    if (g.queue.length > 0 || rounds > MAX_ROUNDS) {
+    if (g.queue.length > 0 || g.endless || rounds > MAX_ROUNDS) {
       // They still wait, and follow what they read; but each flush going round again helps nobody.
       g.parked = g.queue.concat(held);
       g.parkedViews = views.slice(at).concat(g.views);
