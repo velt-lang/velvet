@@ -27,3 +27,7 @@ rest at scale 1 are a wish for later.
 - Nothing is drawn above 60,000 pixels an em, however small the glyph itself is.
 - A drawing in colour takes 16 bytes a pixel for each group in it: 1 GB at the largest size.
 - A face keeps the weight it was first asked for where its family has no other, so what it lacks comes in that weight.
+
+Later:
+- Hyphenation patterns of our own in common code, one language at a time, each with its licence: Windows has none, and
+  the other systems not the same ones.
