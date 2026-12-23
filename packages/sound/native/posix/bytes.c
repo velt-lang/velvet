@@ -1,4 +1,4 @@
-// A file's bytes on macOS (sound.h, `vsnd_bytes_…`).
+// A file's bytes on macOS and Linux (sound.h, `vsnd_bytes_…`).
 #include <errno.h>
 #include <fcntl.h>
 #include <stdlib.h>
