@@ -3,16 +3,24 @@
 #import <Metal/Metal.h>
 #import <QuartzCore/QuartzCore.h>
 
-int64_t vgpu_metal_memory(void *device);
-int64_t vgpu_metal_memory(void *device) { return (int64_t)((id<MTLDevice>)device).currentAllocatedSize; }
+#include "../gpu.h"
+#include "../os.h"
+
+const char *const vgpu_os_libraries[] = {"@executable_path/libwgpu_native.dylib",
+                                         "@executable_path/../Frameworks/libwgpu_native.dylib", NULL};
+
+WGPUSurface vgpu_os_surface(const vgpu_functions *w, WGPUInstance instance, void *handle) {
+  WGPUSurfaceSourceMetalLayer src = {.chain = {.sType = WGPUSType_SurfaceSourceMetalLayer}, .layer = handle};
+  WGPUSurfaceDescriptor d = {.nextInChain = &src.chain};
+  return w->InstanceCreateSurface(instance, &d);
+}
+
+int64_t vgpu_os_memory(void *metal) { return (int64_t)((id<MTLDevice>)metal).currentAllocatedSize; }
 
 // wgpu makes asking for a drawable wait for as long as it takes. With all of them stuck (the display asleep,
 // a window just covered) that is for ever; now it gives up after a second, which `vgpu_surface_acquire`
 // gives as NULL.
-void vgpu_metal_layer(void *layer);
-void vgpu_metal_layer(void *layer) { ((CAMetalLayer *)layer).allowsNextDrawableTimeout = YES; }
+void vgpu_os_configured(void *layer) { ((CAMetalLayer *)layer).allowsNextDrawableTimeout = YES; }
 
-void *vgpu_test_layer(void);
 void *vgpu_test_layer(void) { return [[CAMetalLayer alloc] init]; }
-int32_t vgpu_test_gives_up(void *layer);
 int32_t vgpu_test_gives_up(void *layer) { return ((CAMetalLayer *)layer).allowsNextDrawableTimeout; }
