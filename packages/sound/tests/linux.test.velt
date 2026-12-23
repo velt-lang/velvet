@@ -1,0 +1,91 @@
+// sound: files on Linux that are damaged, cut or lie (native/linux/file.c): an error, never a crash. What
+// another OS's own decoder makes of them is its affair, so this asks where it is.
+import { readFileBytesSync, rmSync } from "velt/fs";
+import { platform } from "velt/os";
+import { Mixer, Sound, Track } from "../src/lib";
+import { flac, save } from "./write";
+import { peak, steady } from "./hear";
+import { describe, expect, it } from "velt/test";
+
+function onLinux(name: string, run: () => Promise<void>): void {
+  if (platform() === "linux") {
+    it(name, run);
+  }
+}
+
+/** The bytes of a FLAC or an MP3 file that is whole. */
+function whole(kind: string): u8[] {
+  return kind === "flac"
+    ? flac(2, 48000, new Array<i64>(12000).fill(8192))
+    : readFileBytesSync("tests/files/sine.mp3");
+}
+
+describe("a compressed file", () => {
+  onLinux("that is cut or damaged is an error, and as a track it ends", async () => {
+    for (const kind of ["flac", "mp3"]) {
+      const good = whole(kind);
+      const half = good.length / 2;
+      const hurt = good.map((b, i) => i >= half && i < half + 40 ? 0x55 : b);
+      for (const data of kind === "flac" ? [good.slice(0, half), hurt] : [good.slice(0, half)]) {
+        const path = save(`hurt.${kind}`, data);
+        await expect(Sound.load(path)).rejects.toThrow("broken");
+        const mixer = new Mixer();
+        const voice = mixer.play(new Track(path), { loop: true });
+        const other = mixer.play(steady(9.0), { volume: 0.5 });
+        expect(peak(mixer.mix(2000)) > 0.1).toBe(true);
+        mixer.mix(48000);
+        expect(`${voice.playing} ${other.playing}`).toBe("false true");
+        rmSync(path);
+      }
+    }
+  });
+
+  onLinux("that says it has more than it has is an error, not a call for memory", async () => {
+    const path = save("lies.flac", flac(1, 48000, new Array<i64>(640).fill(8192), 0xfffffffff));
+    expect(new Track(path).duration > 1e6).toBe(true);
+    await expect(Sound.load(path)).rejects.toThrow("broken");
+    rmSync(path);
+  });
+
+  onLinux(
+    "that is only a beginning, or no MP3 though something in it looks like one, is refused",
+    async () => {
+      const noise = new Array<u8>(3000).fill(0x20);
+      const wrong: u8[][] = [
+        ...["flac", "mp3"].map((kind) => whole(kind).slice(0, 3)),
+        whole("flac").slice(0, 30),
+        [...noise, ...whole("mp3")],
+        [0x49, 0x44, 0x33, 4, 0, 0, 0x7f, 0x7f, 0x7f, 0x7f, ...noise],
+      ];
+      for (const data of wrong) {
+        const path = save("wrong.mp3", data);
+        expect(() => {
+          new Track(path);
+        }).toThrow("wrong.mp3: not a sound file");
+        rmSync(path);
+      }
+    },
+  );
+
+  onLinux(
+    "of unknown length plays to its end; one that changes its channels is broken",
+    async () => {
+      // Frames of silence, 24 ms each, with nothing before them that says how many there are.
+      const silence = (kind: u8, frames: i64) => {
+        const all: u8[] = [];
+        for (let i: i64 = 0; i < frames; i++) {
+          all.push(0xff, 0xfb, 0x94, kind, ...new Array<u8>(380).fill(0));
+        }
+        return all;
+      };
+      const [two, one]: [u8, u8] = [0x00, 0xc0];
+      const path = save("silence.mp3", silence(two, 20));
+      expect(new Track(path).duration).toBe(-1.0);
+      const sound = await Sound.load(path);
+      expect(`${sound.channels} ${sound.rate} ${sound.frames}`).toBe("2 48000 23040");
+      save("silence.mp3", [...silence(two, 20), ...silence(one, 20)]);
+      await expect(Sound.load(path)).rejects.toThrow("broken");
+      rmSync(path);
+    },
+  );
+});

@@ -1,11 +1,11 @@
 // sound: files: WAV of every kind, what the OS decodes, and tracks read while they play.
-import { tmpdir } from "velt/os";
+import { platform, tmpdir } from "velt/os";
 import { closeSync, openSync, rmSync } from "velt/fs";
 import { exec } from "velt/process/child";
 import { Mixer, Sound, Track } from "../src/lib";
 import * as c from "../src/native";
 import { jump, left, off, peak, steady, wave } from "./hear";
-import { bytes, file, keep, save, word } from "./write";
+import { bytes, file, flac, keep, save, word } from "./write";
 import { describe, expect, it } from "velt/test";
 
 const HALF: f64 = 0.7071067811865476;
@@ -104,12 +104,13 @@ describe("a file", () => {
   });
 
   it("whose rate makes no sense is an error", () => {
-    const good = save("good.caf", caf(0x40e7700000000000, 1, new Array<u8>(200).fill(16)));
+    const some = new Array<i64>(200).fill(4096);
+    const good = save("good.flac", flac(1, 48000, some));
     expect(new Track(good).rate).toBe(48000.0);
-    const bad = save("bad.caf", caf(0, 1, new Array<u8>(200).fill(16)));
+    const bad = save("bad.flac", flac(1, 1000000, some));
     expect(() => {
       new Track(bad);
-    }).toThrow("bad.caf");
+    }).toThrow("bad.flac");
     rmSync(good);
     rmSync(bad);
   });
@@ -164,19 +165,8 @@ describe("a file", () => {
   });
 });
 
-/** Apple's own format, with the highest bytes first; its rate as a double's bits; 16 bits. */
-function caf(rate: i64, channels: i64, data: u8[]): u8[] {
-  const big = (n: i64, count: i64) => bytes(n, count).toReversed();
-  return [
-    ...[...word("caff"), ...big(1, 2), ...big(0, 2)],
-    ...[...word("desc"), ...big(32, 8), ...big(rate, 8), ...word("lpcm"), ...big(0, 4)],
-    ...[...big(channels * 2, 4), ...big(1, 4), ...big(channels, 4), ...big(16, 4)],
-    ...[...word("data"), ...big(data.length + 4, 8), ...big(0, 4), ...data],
-  ];
-}
-
 describe("a file the OS decodes", () => {
-  // Both are 0.25 s of a sine of 300, half as loud as can be, at 24000 samples a second.
+  // Each is 0.25 s of a sine of 300, half as loud as can be, at 24000 samples a second.
   it("sounds as it did, exactly or nearly", async () => {
     const flac = await Sound.load("tests/files/sine.flac");
     expect(`${flac.channels} ${flac.frames} ${flac.rate}`).toBe("1 6000 24000");
@@ -184,15 +174,53 @@ describe("a file the OS decodes", () => {
     mixer.play(flac);
     const want = (i: i64) => wave(300.0, i as f64 / 48000.0) as f64 * HALF;
     expect(off(left(mixer.mix(11900)), want, 2) < 3e-4).toBe(true);
-    const aac = await Sound.load("tests/files/sine.m4a");
-    expect(Math.abs(aac.duration - 0.25) < 0.05).toBe(true);
+    // What the encoder put before and after it is gone; it made it a twentieth quieter, too.
+    const mp3 = await Sound.load("tests/files/sine.mp3");
+    expect(`${mp3.channels} ${mp3.frames} ${mp3.rate}`).toBe("1 6000 24000");
     const other = new Mixer();
-    other.play(aac);
-    expect(Math.abs(peak(other.mix(9600)) - 0.5 * HALF) < 0.05).toBe(true);
+    other.play(mp3);
+    expect(off(left(other.mix(11000)), want, 1000) < 0.02).toBe(true);
+  });
+
+  if (platform() === "darwin") {
+    it("may be AAC on a Mac", async () => {
+      const aac = await Sound.load("tests/files/sine.m4a");
+      expect(Math.abs(aac.duration - 0.25) < 0.05).toBe(true);
+      const other = new Mixer();
+      other.play(aac);
+      expect(Math.abs(peak(other.mix(9600)) - 0.5 * HALF) < 0.05).toBe(true);
+    });
+  }
+
+  it("is read from any place on", async () => {
+    for (const name of ["sine.flac", "sine.mp3"]) {
+      const path = `tests/files/${name}`;
+      const whole = new Mixer();
+      whole.play(await Sound.load(path));
+      const all = left(whole.mix(12000));
+      const mixer = new Mixer();
+      mixer.play(new Track(path), { from: 0.1, loop: true });
+      const out = left(mixer.mix(30000));
+      // From 0.1 s on to its end, and then the whole of it over and over.
+      const want = (i: i64) => all[(i + 4800) % 12000] as f64;
+      const seams = [7200, 19200] as i64[];
+      let worst = 0.0;
+      for (let i: i64 = 200; i < out.length; i++) {
+        if (seams.every((s) => Math.abs((i - s) as f64) > 4.0)) {
+          worst = Math.max(worst, Math.abs(out[i] as f64 - want(i)));
+        }
+      }
+      expect(worst < 1e-3).toBe(true);
+    }
   });
 
   it("with more than two channels follows the same rule as a WAV file", async () => {
-    const path = save("three.caf", caf(0x40e7700000000000, 3, [0x40, 0, 0, 0, 0x20, 0]));
+    // One frame is less than a FLAC block may have.
+    const frame = [0x4000, 0, 0x2000] as i64[];
+    const path = save(
+      "three.flac",
+      flac(3, 48000, new Array<i64>(192).fill(0).map((_, i) => frame[i % 3])),
+    );
     const sound = await Sound.load(path);
     expect(`${sound.channels} ${heard(sound, 1)}`).toBe("2 0.6250 0.1250");
     rmSync(path);
