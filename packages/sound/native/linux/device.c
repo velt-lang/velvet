@@ -1,29 +1,77 @@
-// The device on Linux, not yet (epic E14, task 5): there is none, so the mixer's time goes on unheard. The
-// threads and the clock are done.
+// The device on Linux: PipeWire's, or ALSA's where no PipeWire is or it has nothing to play on. And the thread,
+// the clock and the bell.
 #include <pthread.h>
 #include <sched.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <time.h>
 
-#include "../device.h"
+#include "linux.h"
+
+#define SECOND ((int64_t)1000000000)
+// PipeWire that goes is as a rule only started anew. Meanwhile ALSA would take the card for itself, and
+// PipeWire not get it back: so long there is rather no device.
+#define PIPEWIRE_BACK (10 * SECOND)
+// While ALSA plays: how often it is asked whether PipeWire runs by now.
+#define ASK (5 * SECOND)
+
+struct vsnd_device {
+  vsnd_output *output;
+  vsnd_pipewire *pipewire; // or else
+  vsnd_alsa *alsa;
+  int64_t asked;
+  int32_t better; // PipeWire is there by now
+};
+static _Atomic int64_t last_seen; // when a PipeWire of ours last ran; 0: never
 
 vsnd_device *vsnd_device_open(vsnd_output *o) {
-  (void)o;
-  return NULL;
+  vsnd_device *d = calloc(1, sizeof *d);
+  if (!d) {
+    return NULL;
+  }
+  d->output = o;
+  d->pipewire = vsnd_pipewire_open(o);
+  const int64_t seen = atomic_load(&last_seen);
+  if (!d->pipewire && (!seen || vsnd_now() - seen > PIPEWIRE_BACK)) {
+    d->alsa = vsnd_alsa_open(o);
+  }
+  if (!d->pipewire && !d->alsa) {
+    free(d);
+    return NULL;
+  }
+  d->asked = vsnd_now();
+  return d;
 }
 int32_t vsnd_device_start(vsnd_device *d) {
-  (void)d;
-  return 0;
+  return d->pipewire ? vsnd_pipewire_start(d->pipewire) : vsnd_alsa_start(d->alsa);
 }
 int32_t vsnd_device_gone(vsnd_device *d) {
-  (void)d;
-  return 0;
+  const int64_t now = vsnd_now();
+  if (d->pipewire) {
+    atomic_store(&last_seen, now);
+    return vsnd_pipewire_gone(d->pipewire);
+  }
+  if (now - d->asked > ASK) {
+    vsnd_pipewire *p = vsnd_pipewire_open(d->output);
+    d->asked = vsnd_now();
+    if (p) {
+      vsnd_pipewire_close(p);
+      d->better = 1;
+    }
+  }
+  return d->better || vsnd_alsa_gone(d->alsa);
 }
 double vsnd_device_latency(vsnd_device *d) {
-  (void)d;
-  return 0;
+  return d->pipewire ? vsnd_pipewire_latency(d->pipewire) : vsnd_alsa_latency(d->alsa);
 }
-void vsnd_device_close(vsnd_device *d) { (void)d; }
+void vsnd_device_close(vsnd_device *d) {
+  if (d->pipewire) {
+    vsnd_pipewire_close(d->pipewire);
+  } else {
+    vsnd_alsa_close(d->alsa);
+  }
+  free(d);
+}
 
 typedef struct {
   void (*run)(void *);
