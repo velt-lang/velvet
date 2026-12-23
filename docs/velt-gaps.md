@@ -16,6 +16,7 @@ workaround when its issue is closed and the pinned compiler has the fix.
 | A `string[]` isn't converted to an array of a union in a module-level constant, not even inside an arrow there. | The JSX types take one array type, `Element[]`; map to JSX, not to strings. | velt #480 (comment) |
 | `infer` in the parameter type of a function that a generic function returns crashes the compiler ("no impl of interface"). | A mapped type renames `__slots` to `slots` and `__exposed` to `ref` (core's `component.velt`). | velt #5588 |
 | A local component used inside its own slot: "cannot move … already borrowed by this call". | Declare components in a module, not in a function. | velt #5589 |
+| Giving an object without a type (`const box = { width: 3.0 }`) as a prop of an object type `T` stops every `{ ...t }` of a `T` in the program from compiling. | Our packages never spread a type an app can pass. Apps write the type: `const box: Style`. | velt #4730 |
 | A package can't ship a prebuilt library. | wgpu is opened with `dlopen`. | velt #2473 |
 
 **Wrong memory in safe code, velt #5596** (a regression, to be fixed before 0.7.0): a closure whose result is a
