@@ -75,9 +75,10 @@ with it, from 168 to 2,685 lines. With a list in its place all is as before. By 
 keeping the value itself out of `any` and `object` changed nothing. heapcount's `frames.test.velt` hears of it: a warm
 picture takes memory then.
 
-Costly, from velt #5728 on: `list.length = 0` gives the list's memory back where the last use of an element may run a
-`[Symbol.dispose]`, and in every `any[]`, so filling it again takes memory anew. `pop()` keeps it: gpu's `function.velt`
-empties its lists that way, which run in every picture. Lists of numbers and of plain objects keep theirs either way.
+Costly, from velt #5728 on: `list.length = 0` gives the list's memory back, so filling it again takes memory anew, when its
+elements are or hold objects of a class, or `any`, and the program has a `[Symbol.dispose]` or a generator anywhere, on
+whatever class. `pop()` keeps it: gpu's `function.velt` empties its lists that way, as they run in every picture. Lists of
+numbers, strings and plain values keep theirs either way.
 
 By design, and met with a `Proxy`: an object passed as a narrower or an all-optional type (`{ width: 3.0 }` as
 a `Style`) is a copy, so a program that also writes a field through `any`, or lists an `any`'s keys, is refused
