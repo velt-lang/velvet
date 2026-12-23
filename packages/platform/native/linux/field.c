@@ -77,14 +77,3 @@ field_change field_changed(const char *was, const char *is, long caret) {
   free(now);
   return c;
 }
-char *field_replaced(const char *text, long from, long to, const char *with) {
-  size_t a = byte_of(text, from), b = byte_of(text, to), more = strlen(with), rest;
-  if (b < a) b = a;
-  rest = strlen(text + b) + 1;
-  char *all = malloc(a + more + rest);
-  if (!all) abort();
-  memcpy(all, text, a);
-  memcpy(all + a, with, more);
-  memcpy(all + a + more, text + b, rest);
-  return all;
-}

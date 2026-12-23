@@ -21,6 +21,7 @@ struct heard_tree {
   place *places;
   size_t room, count;
   int64_t root, focus;
+  int32_t number;
 };
 
 static size_t start_of(const heard_tree *t, int64_t id) {
@@ -88,6 +89,7 @@ void heard_close(heard_tree *t, heard_told told, void *context) {
 
 int64_t heard_root(const heard_tree *t) { return t->root; }
 int64_t heard_focus(const heard_tree *t) { return t->focus; }
+int32_t heard_number(const heard_tree *t) { return t->number; }
 size_t heard_size(const heard_tree *t) { return t->count; }
 const heard_node *heard_get(const heard_tree *t, int64_t id) {
   place *p = find(t, id);
@@ -195,6 +197,18 @@ char *heard_description(const heard_tree *t, int64_t id) {
   if (n) names(t, n, HEARD_DESCRIBED_BY, &out);
   return given(&out);
 }
+const char *heard_shows(const heard_tree *t, int64_t id) {
+  const heard_node *n = heard_get(t, id);
+  if (!n || n->role != HEARD_ROLE_combobox) return NULL;
+  uint32_t many, bytes;
+  const char *text = heard_text(n, HEARD_VALUE_TEXT, &bytes);
+  const int64_t *in = heard_list(n, HEARD_CHILDREN, &many);
+  for (uint32_t i = 0; i < many && !text; i++) {
+    const heard_node *c = heard_get(t, in[i]);
+    if (c && c->role == HEARD_ROLE_text) text = heard_text(c, HEARD_TEXT, &bytes);
+  }
+  return text;
+}
 char *heard_field(const heard_tree *t, int64_t id) {
   heard_words out = {0};
   const heard_node *n = heard_get(t, id);
@@ -271,7 +285,8 @@ int64_t heard_at(const heard_tree *t, double x, double y) { return at(t, t->root
 
 int heard_may(const heard_tree *t, int64_t id, int32_t ask, int32_t which) {
   const heard_node *n = heard_get(t, id);
-  if (!n) return 0;
+  if (!n || (HEARD_STATE(n, DISABLED) && ask != HEARD_CAN_SHOW)) return 0;
+  if (ask == HEARD_REPLACE) return n->can & HEARD_CAN_SET_TEXT && !HEARD_STATE(n, READ_ONLY);
   if (n->can & ask) return 1;
   uint32_t many;
   heard_list(n, HEARD_ACTIONS, &many);
@@ -299,10 +314,19 @@ static int any_differs(const heard_node *a, const heard_node *b, uint32_t parts)
   }
   return 0;
 }
+static int is_field(const heard_node *n) {
+  return n->role == HEARD_ROLE_textbox || n->role == HEARD_ROLE_searchbox || n->role == HEARD_ROLE_combobox;
+}
+// Whether its text is its value. Whatever else has a text is called that.
+static int is_words(const heard_node *n) {
+  return n->role == HEARD_ROLE_text || n->role == HEARD_ROLE_paragraph || is_field(n);
+}
 static uint32_t changes_of(const heard_node *a, const heard_node *b) {
   uint32_t c = 0;
-  if (any_differs(a, b, HEARD_LABEL | HEARD_LABELLED_BY | HEARD_DESCRIPTION | HEARD_DESCRIBED_BY)) c |= HEARD_NEW_NAME;
-  if (any_differs(a, b, HEARD_VALUE | HEARD_VALUE_TEXT | HEARD_TEXT) || HEARD_STATE(a, CHECKED) != HEARD_STATE(b, CHECKED)) c |= HEARD_NEW_VALUE;
+  const uint32_t name = is_words(b) ? 0 : HEARD_TEXT;
+  if (any_differs(a, b, HEARD_LABEL | HEARD_LABELLED_BY | HEARD_DESCRIPTION | HEARD_DESCRIBED_BY | name)) c |= HEARD_NEW_NAME;
+  if (any_differs(a, b, HEARD_VALUE | HEARD_VALUE_TEXT | (HEARD_TEXT & ~name)) ||
+      HEARD_STATE(a, CHECKED) != HEARD_STATE(b, CHECKED)) c |= HEARD_NEW_VALUE;
   if (HEARD_STATE(a, EXPANDED) != HEARD_STATE(b, EXPANDED)) c |= HEARD_NEW_EXPANDED;
   if (HEARD_STATE(a, SELECTED) != HEARD_STATE(b, SELECTED)) c |= HEARD_NEW_SELECTED;
   if (part_differs(a, b, HEARD_CHILDREN)) c |= HEARD_NEW_CHILDREN;
@@ -386,16 +410,22 @@ static int fits(const heard_update *u, size_t length) {
 
 // Those that are called what the text in them says have a new name when that changed, and a field a new value. They are added to `ids` when the
 // update hasn't them; there is room for as many again. Gives how many there are then.
-static int is_field(const heard_node *n) {
-  return n->role == HEARD_ROLE_textbox || n->role == HEARD_ROLE_searchbox || n->role == HEARD_ROLE_combobox;
+// The one whose value `p` is, or is a part of: a field's paragraph, the text that a combobox shows. NULL: nobody.
+static place *valued(heard_tree *t, place *p) {
+  if (is_field(p->node)) return p;
+  place *in = p->node->role == HEARD_ROLE_paragraph || p->node->role == HEARD_ROLE_text ? find(t, p->parent) : NULL;
+  if (!in || p->node->role == HEARD_ROLE_paragraph) return in;
+  return in->node->role == HEARD_ROLE_combobox && !(in->node->parts & HEARD_VALUE_TEXT) ? in : NULL;
 }
 static uint32_t add_named(heard_tree *t, int64_t *ids, uint32_t many) {
   uint32_t all = many;
   for (uint32_t i = 0; i < many; i++) {
-    const place *p = find(t, ids[i]);
-    if (!p || !(p->changes & (HEARD_IS_NEW | HEARD_NEW_NAME | HEARD_NEW_VALUE | HEARD_NEW_CHILDREN))) continue;
+    place *p = find(t, ids[i]);
+    // Of values only words are what something is called, not how far a slider is, nor that a switch is on.
+    const uint32_t value = p && is_words(p->node) ? HEARD_NEW_VALUE : 0;
+    if (!p || !(p->changes & (HEARD_IS_NEW | HEARD_NEW_NAME | HEARD_NEW_CHILDREN | value))) continue;
     int64_t id = ids[i];
-    place *field = p->node->role == HEARD_ROLE_paragraph ? find(t, p->parent) : is_field(p->node) ? find(t, id) : NULL;
+    place *field = valued(t, p);
     if (field) {
       if (field->changes & HEARD_IS_NEW || (field->id == id && !(p->changes & HEARD_NEW_CHILDREN))) continue;
       if (!field->changes) ids[all++] = field->id;
@@ -428,6 +458,7 @@ int heard_take(heard_tree *t, const void *bytes, size_t length, heard_told told,
   const heard_update *u = bytes;
   if (!fits(u, length)) return 0;
   int first = !t->count;
+  t->number = (int32_t)u->number;
   int64_t *ids = malloc((2 * (size_t)u->nodes + 1) * sizeof *ids);
   if (!ids) abort();
   const char *from = (const char *)(u + 1);

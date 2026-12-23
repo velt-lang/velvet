@@ -135,6 +135,19 @@ static size_t byte_of(const char *text, size_t bytes, long at) {
   }
   return bytes;
 }
+// Whether `at` is between the halves of a letter of two units.
+static int cuts(const heard_tree *t, int64_t id, long at) {
+  para p;
+  uint32_t bytes;
+  if (!para_at(t, id, at, &p)) return 0;
+  const char *text = heard_text(p.n, HEARD_TEXT, &bytes);
+  return text && (long)heard_units(text, byte_of(text, bytes, at - p.start)) != at - p.start;
+}
+int heard_may_replace(const heard_tree *t, int64_t id, long from, long to) {
+  if (!heard_may(t, id, HEARD_REPLACE, 0)) return 0;
+  if (from < 0 || from > to || to > heard_length(t, id)) return 0;
+  return !cuts(t, id, from) && !cuts(t, id, to);
+}
 char *heard_text_in(const heard_tree *t, int64_t id, heard_range r) {
   heard_words out = {0};
   heard_write(&out, "");
@@ -196,7 +209,6 @@ double *heard_range_boxes(const heard_tree *t, int64_t id, heard_range r, uint32
       boxes = realloc(boxes, (count + 1) * 4 * sizeof *boxes);
       if (!boxes) abort();
       memcpy(boxes + 4 * count++, box, sizeof box);
-      if (from == to) break;
     }
   }
   *many = count;

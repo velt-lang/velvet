@@ -15,7 +15,5 @@ typedef struct {
 } field_change;
 // `caret`: where it is now, or -1. It tells which of several equal letters came or went.
 field_change field_changed(const char *was, const char *is, long caret);
-// `text` with `with` in place of `from` to `to`, from malloc.
-char *field_replaced(const char *text, long from, long to, const char *with);
 
 #endif

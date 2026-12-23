@@ -50,10 +50,15 @@ static void serve(DBusMessage *m) {
     bus_dbus_connection_send(client, to, NULL);
     bus_dbus_message_unref(to);
   } else if (bus_dbus_message_is_signal(m, SPI "Event.Object", "Announcement") && bus_dbus_message_iter_init(m, &at)) {
-    for (int i = 0; i < 3; i++) bus_dbus_message_iter_next(&at);
+    int32_t urgent = 0;
+    bus_dbus_message_iter_next(&at);
+    bus_dbus_message_iter_get_basic(&at, &urgent);
+    for (int i = 0; i < 2; i++) bus_dbus_message_iter_next(&at);
     if (!next_is(&at, 'v')) return;
     bus_dbus_message_iter_recurse(&at, &in);
-    add(&spoken, text_at(&in));
+    char *line = NULL;
+    if (asprintf(&line, "%s%s", urgent == 2 ? "! " : "", text_at(&in)) > 0) add(&spoken, line);
+    free(line);
   }
 }
 // Sends `m`, and waits for what comes back. NULL: it was refused, or nothing came for 5 s.
@@ -162,6 +167,7 @@ typedef struct {
   char *name, *description, *active, *text, *kept[8];
   char *acts[32];
   states is;
+  int32_t place; // among those around it
 } node;
 static void learn(node *n, const char *name, const char *value) {
   static const char *const names[] = {"xml-roles", "placeholder-text", "valuetext", "haspopup", "sort", "live"};
@@ -189,6 +195,10 @@ static void look(node *n, const char *path) {
     bus_dbus_message_unref(m);
   }
   uint32_t two[2] = {0, 0}, role = 0;
+  if ((m = ask(path, SPI "Accessible", "GetIndexInParent", &at))) {
+    bus_dbus_message_iter_get_basic(&at, &n->place);
+    bus_dbus_message_unref(m);
+  }
   if ((m = ask(path, SPI "Accessible", "GetState", &at))) {
     bus_dbus_message_iter_recurse(&at, &in);
     for (int i = 0; i < 2 && next_is(&in, 'u'); i++, bus_dbus_message_iter_next(&in)) {
@@ -282,7 +292,11 @@ static void check(heard_words *out, const char *path, const node *n) {
     bus_dbus_message_iter_recurse(&of, &object);
     text_at(&object);
     if (strcmp(text_at(&object), path)) continue;
-    for (int i = 0; i < 6; i++) bus_dbus_message_iter_next(&of); // to its name
+    int32_t place = -1;
+    for (int i = 0; i < 3; i++) bus_dbus_message_iter_next(&of);
+    bus_dbus_message_iter_get_basic(&of, &place);
+    if (place != n->place) heard_write(out, " BUT ANOTHER PLACE IN THE CACHE");
+    for (int i = 0; i < 3; i++) bus_dbus_message_iter_next(&of); // to its name
     const char *name = text_at(&of);
     uint32_t role, two[2] = {0, 0};
     bus_dbus_message_iter_get_basic(&of, &role);
@@ -360,8 +374,16 @@ static const char *all_of(vui_window *w, int boxes) {
   cache = NULL;
   return out.text ? out.text : "";
 }
-const char *vui_test_hears(vui_window *w) { return all_of(w, 0); }
-const char *vui_test_hears_boxes(vui_window *w) { return all_of(w, 1); }
+static int has_reader(void);
+const char *vui_test_hears(vui_window *w) { return has_reader() ? all_of(w, 0) : NULL; }
+const char *vui_test_hears_boxes(vui_window *w) { return has_reader() ? all_of(w, 1) : NULL; }
+const char *vui_test_notices(vui_window *w) {
+  static char *last;
+  (void)w;
+  if (!has_reader()) return NULL;
+  free(last);
+  return last = atspi_notices();
+}
 const char *vui_test_announced(vui_window *w) {
   static char *last;
   iter at;
@@ -399,12 +421,20 @@ int32_t vui_test_ask(vui_window *w, int64_t id, int32_t what, int32_t which, dou
   if (what == VUI_ASK_SET_TEXT) {
     return yes(question(path, SPI "EditableText", "SetTextContents", "s", (given){.text = {text ? text : ""}}));
   }
-  if (what == VUI_ASK_SELECT) {
+  if (what == VUI_ASK_SELECT || what == VUI_ASK_REPLACE) {
     long from, to;
     char *all = field_at(path, &from, &to);
     if (!all) return 0;
     int32_t a = (int32_t)field_from_units(all, (long)x), b = (int32_t)field_from_units(all, (long)y);
+    int exact = field_to_units(all, a) == (long)x && field_to_units(all, b) == (long)y;
     free(all);
+    if (what == VUI_ASK_REPLACE) {
+      // It has a word for putting in and one for taking out, none for both in one. Places are whole characters.
+      if (!exact || a > b || (a != b && text && *text)) return 0;
+      if (a != b) return yes(question(path, SPI "EditableText", "DeleteText", "ii", (given){.number = {a, b}}));
+      given g = {.text = {text ? text : ""}, .number = {a, (int32_t)field_count(text ? text : "")}};
+      return yes(question(path, SPI "EditableText", "InsertText", "isi", g));
+    }
     return a == b ? yes(question(path, SPI "Text", "SetCaretOffset", "i", (given){.number = {a}}))
                   : yes(question(path, SPI "Text", "SetSelection", "iii", (given){.number = {0, a, b}}));
   }
@@ -453,15 +483,16 @@ static DBusConnection *join(const char *address) {
   if (c) bus_dbus_connection_set_exit_on_disconnect(c, 0);
   return c && bus_dbus_bus_register(c, NULL) ? c : NULL;
 }
-void vui_test_reader(vui_window *w, int32_t on) {
+// 0: this machine has none for tests, which it says.
+static int has_reader(void) {
   atspi_only_tests();
-  if (!client && on && bus_load()) {
+  if (!client && bus_load()) {
     client = start_bus() ? join(address) : NULL;
     DBusConnection *ours = client ? join(address) : NULL;
     if (!ours) {
       fprintf(stderr, "velvet: no bus for a test's reader: dbus-daemon has to be there\n");
       client = NULL;
-      return;
+      return 0;
     }
     // The registry, which each application tells that it is there.
     const char *name = SPI "Registry";
@@ -478,5 +509,11 @@ void vui_test_reader(vui_window *w, int32_t on) {
     bus_dbus_bus_add_match(client, "type='signal'", NULL);
     bus_test(ours);
   }
-  if (client) atspi_listen(w, on);
+  return client != NULL;
+}
+void vui_test_reader(vui_window *w, int32_t on) {
+  if (!has_reader()) return;
+  // Nothing is left over from a window before.
+  if (on) vui_test_announced(w), vui_test_notices(w);
+  atspi_listen(w, on);
 }

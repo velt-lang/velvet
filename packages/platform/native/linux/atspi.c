@@ -41,19 +41,19 @@ typedef struct {
   heard_tree *tree;
   int64_t focus;
   int whole; // its first tree is there, and it is in the application
-  // The text that was asked for last, and of which field: whoever puts in letter after letter doesn't wait for the
-  // program, so the next one goes into this and not into what the tree has still.
-  int64_t asked;
-  char *wanted;
-  double asked_at;
   // Those in which an update selected something else: each is told of once, when all of it is there.
   int64_t chosen[8];
   int many_chosen;
+  // Whether a reader comes to the texts in this node, as asked last in this update: it is the same for all of them.
+  int64_t texts_of;
+  int texts;
 } heard;
 
 static DBusConnection *bus;
 static int32_t application; // the number that the registry gives us
 static int only_tests;      // `vui_test_reader` was called: no real reader is looked for
+static heard_words lines;   // for tests: what was told, in the words of heard_tree.h's `heard_notice`
+static size_t update;       // where in it what this update brought begins
 
 static char *copy(const char *text) {
   size_t n = strlen(text) + 1;
@@ -141,18 +141,6 @@ static char *name_of(const object *o) {
   return copy(o->w->title);
 }
 
-// What a combobox shows that one can't write in: what its value is said as, or the text in it. Orca reads it as its Text.
-static const char *shown_in(const object *o) {
-  uint32_t bytes, many;
-  const char *text = heard_text(o->n, HEARD_VALUE_TEXT, &bytes);
-  if (o->n->role != HEARD_ROLE_combobox || text) return text;
-  const int64_t *in = heard_list(o->n, HEARD_CHILDREN, &many);
-  for (uint32_t i = 0; i < many && !text; i++) {
-    const heard_node *n = heard_get(o->h->tree, in[i]);
-    if (n && n->role == HEARD_ROLE_text) text = heard_text(n, HEARD_TEXT, &bytes);
-  }
-  return text;
-}
 // Its text is in paragraphs, which say where its letters are.
 static int is_laid_out(const object *o) {
   char *text = heard_field(o->h->tree, o->id);
@@ -163,10 +151,10 @@ static int is_laid_out(const object *o) {
 static int is_field(const object *o) {
   if (o->root || !o->n) return 0;
   if (o->n->role == HEARD_ROLE_textbox || o->n->role == HEARD_ROLE_searchbox) return 1;
-  return o->n->role == HEARD_ROLE_combobox && (shown_in(o) || is_laid_out(o));
+  return o->n->role == HEARD_ROLE_combobox && (heard_shows(o->h->tree, o->id) || is_laid_out(o));
 }
 static int is_editable(const object *o) {
-  return is_field(o) && o->n->can & HEARD_CAN_SET_TEXT && !HEARD_STATE(o->n, DISABLED);
+  return is_field(o) && heard_may(o->h->tree, o->id, HEARD_REPLACE, 0);
 }
 static int is_cell(const object *o) {
   return !o->root && o->n && table_is_cell(o->n) && table_around(o->h->tree, o->id);
@@ -174,7 +162,7 @@ static int is_cell(const object *o) {
 // From malloc.
 static char *field_of(const object *o) {
   char *text = heard_field(o->h->tree, o->id);
-  const char *shown = text || o->n->role != HEARD_ROLE_combobox ? NULL : shown_in(o);
+  const char *shown = heard_shows(o->h->tree, o->id);
   return text ? text : copy(shown ? shown : "");
 }
 // The selection in characters of `text`, the caret at `to`; -1: there is none.
@@ -285,7 +273,7 @@ static act act_at(const heard_node *n, int32_t which) {
 }
 // Puts it into the queue. 0: it can't be asked for now.
 static int ask_with(const object *o, int32_t what, int32_t which, double x, double y, const char *text) {
-  if (o->root || HEARD_STATE(o->n, DISABLED) || !heard_may(o->h->tree, o->id, what, which)) return 0;
+  if (o->root || !heard_may(o->h->tree, o->id, what, which)) return 0;
   vui_event e = vui_event_of(o->w, VUI_ASK);
   e.a = what;
   e.b = which;
@@ -358,6 +346,45 @@ static void send_event(DBusMessage *m, iter *to) {
   shut(to, &none);
   send(m);
 }
+// The word that all systems' tests share for a notice; NULL: they have none.
+static const char *word_for(const char *name, const char *detail, int32_t on) {
+  static const char *const words[][3] = {
+      {"StateChanged", "expanded", "expanded"}, {"StateChanged", "collapsed", "expanded"},
+      {"StateChanged", "checked", "value"}, {"StateChanged", "pressed", "value"},
+      {"StateChanged", "indeterminate", "value"},
+      {"PropertyChange", "accessible-name", "name"}, {"PropertyChange", "accessible-value", "value"},
+      {"TextChanged", "insert", "value"}, {"TextChanged", "delete", "value"}, {"TextCaretMoved", "", "selection"},
+      {"TextSelectionChanged", "", "selection"}, {"ChildrenChanged", "add", "children"}, {"ChildrenChanged", "remove", "children"}};
+  if (!strcmp(name, "StateChanged") && on && (!strcmp(detail, "focused") || !strcmp(detail, "selected"))) {
+    return detail[0] == 'f' ? "focus" : "selected";
+  }
+  for (size_t i = 0; i < sizeof words / sizeof *words; i++) {
+    if (!strcmp(words[i][0], name) && !strcmp(words[i][1], detail)) return words[i][2];
+  }
+  return NULL;
+}
+// AT-SPI has two notices for what is one thing to the others: it is written once for each update.
+static void write_down(const vui_window *w, int64_t id, const char *word) {
+  heard_words line = {0};
+  if (!only_tests || !w || !word) return;
+  heard_notice(&line, ((heard *)w->heard)->tree, word, id);
+  size_t length = strlen(line.text);
+  int there = 0;
+  for (const char *at = lines.text ? lines.text + update : NULL; at && *at && !there;) {
+    const char *end = strchrnul(at, '\n');
+    there = (size_t)(end - at) == length && !memcmp(at, line.text, length);
+    at = *end ? end + 1 : end;
+  }
+  if (!there && lines.length) heard_write(&lines, "\n");
+  if (!there) heard_write(&lines, line.text);
+  free(line.text);
+}
+char *atspi_notices(void) {
+  char *all = lines.text ? lines.text : copy("");
+  lines = (heard_words){0};
+  update = 0;
+  return all;
+}
 // With a value of `type`: a text, a double, an int or another object's path.
 static void tell(vui_window *w, int64_t id, const char *name, const char *detail, int32_t a, int32_t b, int type,
                  const void *value) {
@@ -366,6 +393,8 @@ static void tell(vui_window *w, int64_t id, const char *name, const char *detail
   if (!bus) return;
   DBusMessage *m = event(path_of(at, w, id), SPI "Event.Object", name, detail, a, b, &to);
   if (!m) return;
+  write_down(w, id, word_for(name, detail, a));
+  if (only_tests && !strcmp(name, "Announcement")) heard_announced(&lines, value, a == 2);
   open(&to, 'v', type == 'o' ? "(so)" : (char[]){(char)type, 0}, &in);
   if (type == 'o') put_object(&in, value);
   else if (type == 's') put_text(&in, value);
@@ -419,14 +448,15 @@ static void put_states(iter *to, const object *o) {
   put_uint(&in, (uint32_t)(s >> 32));
   shut(to, &in);
 }
-static void put_item(iter *to, const object *o) {
+// `at_index`: which of those around it it is.
+static void put_item(iter *to, const object *o, int32_t at_index) {
   iter in;
   path at;
   open(to, 'r', NULL, &in);
   put_object(&in, path_of(at, o->w, o->id));
   put_object(&in, ROOT);
   put_object(&in, parent_of(at, o));
-  put_int(&in, index_of(o));
+  put_int(&in, at_index);
   put_int(&in, children_of(o));
   interfaces(&in, o);
   char *name = o->root ? copy("") : name_of(o), *description = o->root ? copy("") : heard_description(o->h->tree, o->id);
@@ -445,7 +475,7 @@ static void cached(vui_window *w, int64_t id, int there) {
   if (!m) return;
   bus_dbus_message_iter_init_append(m, &to);
   object o = node_of(w, id);
-  if (there) put_item(&to, &o);
+  if (there) put_item(&to, &o, index_of(&o));
   else put_object(&to, path_of(at, w, id));
   send(m);
 }
@@ -478,19 +508,33 @@ static int has(const int64_t *all, uint32_t many, int64_t id) {
   for (uint32_t i = 0; i < many; i++) if (all[i] == id) return 1;
   return 0;
 }
+// A reader comes to it now, or no more: a text that is only a button's name is nothing by itself.
+static void met(vui_window *w, int64_t id, int is) {
+  void **keeps = heard_skin(((heard *)w->heard)->tree, id);
+  if (!keeps || (*keeps != NULL) == is) return;
+  object o = node_of(w, id);
+  cached(w, id, is);
+  free_skin(*keeps);
+  *keeps = is ? skin_of(&o) : NULL;
+}
 static void children_changed(vui_window *w, int64_t id, const skin *was, const skin *is) {
   path at;
   // Each place is that at the moment of the notice: so what left is told from the last on.
   for (uint32_t i = was->many; i-- > 0;) {
     if (!has(is->in, is->many, was->in[i])) {
       tell(w, id, "ChildrenChanged", "remove", (int32_t)i, 0, 'o', path_of(at, w, was->in[i]));
+      met(w, was->in[i], 0);
     }
   }
   for (uint32_t i = 0; i < is->many; i++) {
     if (!has(was->in, was->many, is->in[i])) {
       tell(w, id, "ChildrenChanged", "add", (int32_t)i, 0, 'o', path_of(at, w, is->in[i]));
+      met(w, is->in[i], 1);
     }
   }
+}
+static void announce(vui_window *w, const char *text, int urgent) {
+  tell(w, heard_root(((heard *)w->heard)->tree), "Announcement", "", urgent ? 2 : 1, 0, 's', text);
 }
 static void tell_part(const object *o, const char *detail, long at, long many, const char *of) {
   char *part = field_part(of, at, at + many);
@@ -504,6 +548,10 @@ static void text_changed(const object *o, const skin *was, const skin *is) {
     field_change c = field_changed(was->text, is->text, is->caret);
     if (c.removed) tell_part(o, "delete", c.at, c.removed, was->text);
     if (c.added) tell_part(o, "insert", c.at, c.added, is->text);
+    // Of a combobox that stays shut while its value changes Orca says nothing by itself, but for the options in it, which
+    // aren't there. In an open one it says the active item.
+    int shut = o->n->role == HEARD_ROLE_combobox && HEARD_STATE(o->n, EXPANDED) != 2 && !is_laid_out(o);
+    if (shut && o->id == heard_focus(o->h->tree)) announce(o->w, is->text, 0);
   }
   if (is->caret >= 0 && was->caret != is->caret) {
     tell(o->w, o->id, "TextCaretMoved", "", (int32_t)is->caret, 0, 'i', &(int32_t){0});
@@ -544,10 +592,6 @@ static void chosen_in(vui_window *w, int64_t id) {
   if (h->many_chosen == 8) tell_chosen(w);
   h->chosen[h->many_chosen++] = in;
 }
-static void forget_wanted(heard *h) {
-  free(h->wanted);
-  h->wanted = NULL;
-}
 static void told(void *context, int64_t id, uint32_t changes, void **keeps) {
   vui_window *w = context;
   heard *h = w->heard;
@@ -563,11 +607,16 @@ static void told(void *context, int64_t id, uint32_t changes, void **keeps) {
     h->focus = id;
     return;
   }
-  object o = node_of(w, id), around = node_of(w, heard_parent(h->tree, id));
-  // A field's paragraphs are its text and no nodes of their own: the field is told of too.
-  if (o.n->role == HEARD_ROLE_paragraph && is_field(&around)) return;
-  if (changes & HEARD_NEW_VALUE && id == h->asked) forget_wanted(h);
+  object o = node_of(w, id);
+  int comes_to = o.n->role != HEARD_ROLE_paragraph;
+  if (o.n->role == HEARD_ROLE_text && !is_window(&o)) {
+    int64_t in = heard_parent(h->tree, id);
+    if (!in || in != h->texts_of) h->texts = index_of(&o) >= 0;
+    h->texts_of = in;
+    comes_to = h->texts;
+  }
   if (changes & HEARD_IS_NEW) {
+    if (*keeps || !comes_to) return;
     *keeps = skin_of(&o);
     if (h->whole) cached(w, id, 1);
   } else if (*keeps) {
@@ -589,16 +638,12 @@ static void told(void *context, int64_t id, uint32_t changes, void **keeps) {
     void **theirs = heard_skin(h->tree, up);
     object p = node_of(w, up);
     if (!theirs || !*theirs || !p.n) return;
-    if (p.n->role == HEARD_ROLE_combobox) compare(&p, theirs); // the text in it is what it shows
     char *name = name_of(&p);
     int same = !strcmp(name, ((skin *)*theirs)->name);
     if (!same) tell(w, up, "PropertyChange", "accessible-name", 0, 0, 's', name);
     if (!same) free(((skin *)*theirs)->name), ((skin *)*theirs)->name = name;
     else free(name);
   }
-}
-static void announce(vui_window *w, const char *text, int urgent) {
-  tell(w, heard_root(((heard *)w->heard)->tree), "Announcement", "", urgent ? 2 : 1, 0, 's', text);
 }
 static void spoken(void *context, const char *text, int urgent) { announce(context, text, urgent); }
 
@@ -633,7 +678,6 @@ static void ignore(vui_window *w, int say) {
   if (!h) return;
   if (bus) window_left(w);
   heard_close(h->tree, drop_skin, w);
-  forget_wanted(h);
   free(h);
   w->heard = NULL;
   if (!say) return;
@@ -671,6 +715,8 @@ void vui_window_heard(vui_window *w, const void *bytes, int64_t length) {
   int64_t had = heard_root(h->tree);
   object before = node_of(w, had);
   int32_t place = had ? index_of(&before) : 0;
+  update = lines.length;
+  h->texts_of = 0;
   if (!heard_take(h->tree, bytes, (size_t)length, told, spoken, w)) return;
   tell_chosen(w);
   int64_t has_now = heard_root(h->tree);
@@ -706,6 +752,9 @@ static double number_in(question *q) {
   q->more = (int)bus_dbus_message_iter_next(&q->in);
   return type == 'i' ? v.i : type == 'u' ? v.u : v.d;
 }
+// A whole one. Any program on the bus may send any number: what an int can't hold is the nearest that it can.
+static int32_t whole(double v) { return v != v ? 0 : v >= INT32_MAX ? INT32_MAX : v <= INT32_MIN ? INT32_MIN : (int32_t)v; }
+static int32_t int_in(question *q) { return whole(number_in(q)); }
 static const char *text_in(question *q) {
   const char *text = "";
   if (!q->more || bus_dbus_message_iter_get_arg_type(&q->in) != 's') return q->refused = 1, text;
@@ -717,9 +766,15 @@ static const char *text_in(question *q) {
 static void put_children(question *q) {
   iter in;
   path at;
-  int32_t many = children_of(q->o);
+  const object *o = q->o;
+  uint32_t many = 0;
   open(&q->to, 'a', "(so)", &in);
-  for (int32_t i = 0; i < many; i++) put_object(&in, child_of(at, q->o, i));
+  int64_t *all = o->root ? NULL : heard_shown(o->h->tree, o->id, &many);
+  for (uint32_t i = 0; i < many; i++) put_object(&in, path_of(at, o->w, all[i]));
+  free(all);
+  for (vui_window *w = o->root ? vui_windows : NULL; w; w = w->next) {
+    if (counts(w)) put_object(&in, path_of(at, w, heard_root(((heard *)w->heard)->tree)));
+  }
   shut(&q->to, &in);
 }
 static void put_attribute(void *context, const char *name, const char *value) {
@@ -779,7 +834,7 @@ static uint32_t role_of(const object *o) { return o->root ? ROLE_APPLICATION : w
 // Gives 0 for what it doesn't have.
 static int accessible(question *q, const char *what) {
   path at;
-  if (!strcmp(what, "GetChildAtIndex")) put_object(&q->to, child_of(at, q->o, (int32_t)number_in(q)));
+  if (!strcmp(what, "GetChildAtIndex")) put_object(&q->to, child_of(at, q->o, int_in(q)));
   else if (!strcmp(what, "GetChildren")) put_children(q);
   else if (!strcmp(what, "GetIndexInParent")) put_int(&q->to, index_of(q->o));
   else if (!strcmp(what, "GetRelationSet")) put_relations(q);
@@ -800,12 +855,12 @@ static int component(question *q, const char *what) {
   path at;
   if (!strcmp(what, "GetExtents")) {
     iter in;
-    box_of(o, (uint32_t)number_in(q), box);
+    box_of(o, (uint32_t)int_in(q), box);
     open(&q->to, 'r', NULL, &in);
     for (int i = 0; i < 4; i++) put_int(&in, box[i]);
     shut(&q->to, &in);
   } else if (!strcmp(what, "GetPosition")) {
-    box_of(o, (uint32_t)number_in(q), box);
+    box_of(o, (uint32_t)int_in(q), box);
     put_int(&q->to, box[0]);
     put_int(&q->to, box[1]);
   } else if (!strcmp(what, "GetSize")) {
@@ -813,12 +868,12 @@ static int component(question *q, const char *what) {
     put_int(&q->to, box[2]);
     put_int(&q->to, box[3]);
   } else if (!strcmp(what, "Contains")) {
-    int32_t px = (int32_t)number_in(q), py = (int32_t)number_in(q);
-    box_of(o, (uint32_t)number_in(q), box);
+    int32_t px = int_in(q), py = int_in(q);
+    box_of(o, (uint32_t)int_in(q), box);
     put_bool(&q->to, px >= box[0] && py >= box[1] && px < box[0] + box[2] && py < box[1] + box[3]);
   } else if (!strcmp(what, "GetAccessibleAtPoint")) {
-    int32_t px = (int32_t)number_in(q), py = (int32_t)number_in(q);
-    place_of(o, (uint32_t)number_in(q), px, py, &x, &y);
+    int32_t px = int_in(q), py = int_in(q);
+    place_of(o, (uint32_t)int_in(q), px, py, &x, &y);
     int64_t found = heard_at(o->h->tree, x, y);
     put_object(&q->to, found ? path_of(at, o->w, found) : NOBODY);
   } else if (!strcmp(what, "GetLayer")) {
@@ -857,7 +912,7 @@ static int action(question *q, const char *what) {
   }
   int name = !strcmp(what, "GetName") || !strcmp(what, "GetLocalizedName");
   if (!name && strcmp(what, "GetDescription") && strcmp(what, "GetKeyBinding") && strcmp(what, "DoAction")) return 0;
-  act a = act_at(o->n, (int32_t)number_in(q));
+  act a = act_at(o->n, int_in(q));
   if (!strcmp(what, "DoAction")) put_bool(&q->to, !q->refused && a.ask && ask(o, a.ask, a.which, 0));
   else put_text(&q->to, name ? a.name : "");
   return 1;
@@ -907,7 +962,7 @@ static void piece_at(question *q, const char *what, const char *all, long at) {
   static const int boundaries[] = {HEARD_LETTER, HEARD_WORD, HEARD_WORD, HEARD_PARAGRAPH, HEARD_PARAGRAPH, HEARD_LINE,
                                    HEARD_LINE};
   int newer = !strcmp(what, "GetStringAtOffset");
-  uint32_t by = (uint32_t)number_in(q);
+  uint32_t by = (uint32_t)int_in(q);
   if (by >= (newer ? 5 : 7)) q->refused = 1;
   if (q->refused) return;
   int unit = newer ? granularities[by] : boundaries[by];
@@ -934,9 +989,9 @@ static int text_with(question *q, const char *what, const char *all) {
   if (!strcmp(what, "GetNSelections")) return put_int(&q->to, some), 1;
   if (!strcmp(what, "GetDefaultAttributes") || !strcmp(what, "GetDefaultAttributeSet")) return put_no_attributes(q), 1;
   if (!strcmp(what, "GetOffsetAtPoint")) {
-    int32_t px = (int32_t)number_in(q), py = (int32_t)number_in(q);
+    int32_t px = int_in(q), py = int_in(q);
     double x, y, box[4];
-    place_of(o, (uint32_t)number_in(q), px, py, &x, &y);
+    place_of(o, (uint32_t)int_in(q), px, py, &x, &y);
     heard_box(o->h->tree, o->id, box);
     int in = x >= box[0] && y >= box[1] && x < box[0] + box[2] && y < box[1] + box[3];
     return put_int(&q->to, in ? (int32_t)field_from_units(all, heard_letter_at(o->h->tree, o->id, x, y)) : -1), 1;
@@ -949,9 +1004,9 @@ static int text_with(question *q, const char *what, const char *all) {
   int i = 0;
   while (known[i] && strcmp(known[i], what)) i++;
   if (!known[i]) return 0;
-  long at = (long)number_in(q);
+  long at = int_in(q);
   if (!strcmp(what, "GetText")) {
-    long to = (long)number_in(q);
+    long to = int_in(q);
     char *part = field_part(all, at, to < 0 ? count : to);
     put_text(&q->to, part);
     free(part);
@@ -966,19 +1021,19 @@ static int text_with(question *q, const char *what, const char *all) {
     put_int(&q->to, 0);
     put_int(&q->to, (int32_t)count);
   } else if (!strcmp(what, "GetCharacterExtents")) {
-    put_range_box(q, all, at, at + 1, (uint32_t)number_in(q));
+    put_range_box(q, all, at, at + 1, (uint32_t)int_in(q));
   } else if (!strcmp(what, "GetRangeExtents")) {
-    long to = (long)number_in(q);
-    put_range_box(q, all, at, to < 0 ? count : to, (uint32_t)number_in(q));
+    long to = int_in(q);
+    put_range_box(q, all, at, to < 0 ? count : to, (uint32_t)int_in(q));
   } else if (!strcmp(what, "GetSelection")) {
     int is = some && at == 0;
     put_int(&q->to, is ? (int32_t)(from < caret ? from : caret) : 0);
     put_int(&q->to, is ? (int32_t)(from < caret ? caret : from) : 0);
   } else if (!strcmp(what, "AddSelection")) { // there is one at most
-    long to = (long)number_in(q);
+    long to = int_in(q);
     put_bool(&q->to, !q->refused && !some && select_text(o, all, at, to < 0 ? count : to));
   } else if (!strcmp(what, "SetSelection")) {
-    long begin = (long)number_in(q), to = (long)number_in(q);
+    long begin = int_in(q), to = int_in(q);
     put_bool(&q->to, !q->refused && at == 0 && select_text(o, all, begin, to < 0 ? count : to));
   } else if (!strcmp(what, "RemoveSelection")) {
     put_bool(&q->to, !q->refused && at == 0 && some && select_text(o, all, caret, caret));
@@ -995,35 +1050,34 @@ static int text(question *q, const char *what) {
   free(all);
   return known;
 }
-// The whole text goes to the program, whatever of it is new. Of a password only the whole can be set: what it is now we
-// don't know. Not here: CopyText, CutText and PasteText, for which there is the clipboard.
+// What is from `from` to `to` becomes `text`, places in characters. Which text they are of is told with it: the program
+// refuses when it has another by now, so nothing that the user types meanwhile is lost.
+static int replace(const object *o, long from, long to, const char *text) {
+  char *all = field_of(o);
+  long a = field_to_units(all, from), b = field_to_units(all, to);
+  free(all);
+  const heard_tree *t = o->h->tree;
+  return heard_may_replace(t, o->id, a, b) && ask_with(o, VUI_ASK_REPLACE, heard_number(t), (double)a, (double)b, text);
+}
+// Not here: CopyText, CutText and PasteText, for which there is the clipboard.
 static int editable(question *q, const char *what) {
-  const object *o = q->o;
-  int secret = (int)HEARD_STATE(o->n, SECRET), all = !strcmp(what, "SetTextContents"), into = !strcmp(what, "InsertText");
-  if (!all && !into && strcmp(what, "DeleteText")) return 0;
-  heard *h = o->h;
-  int waits = h->wanted && h->asked == o->id && vui_now() - h->asked_at < 1;
-  char *was = waits ? copy(h->wanted) : field_of(o), *is;
-  if (all) {
-    is = copy(text_in(q));
-  } else if (into) {
-    long at = (long)number_in(q);
+  int done = 0;
+  if (!strcmp(what, "SetTextContents")) {
+    const char *text = text_in(q);
+    done = !q->refused && ask_with(q->o, VUI_ASK_SET_TEXT, 0, 0, 0, text);
+  } else if (!strcmp(what, "InsertText")) {
+    long at = int_in(q);
     const char *given = text_in(q);
-    char *part = field_part(given, 0, (long)number_in(q)); // so many characters; who counts bytes gives no fewer
-    is = field_replaced(was, at, at, part);
-    free(part);
+    char *text = field_part(given, 0, int_in(q)); // so many characters; who counts bytes gives no fewer
+    done = !q->refused && replace(q->o, at, at, text);
+    free(text);
+  } else if (!strcmp(what, "DeleteText")) {
+    long at = int_in(q), to = int_in(q);
+    done = !q->refused && replace(q->o, at, to < 0 ? INT32_MAX : to, "");
   } else {
-    long at = (long)number_in(q), to = (long)number_in(q);
-    is = field_replaced(was, at, to < 0 ? field_count(was) : to, "");
+    return 0;
   }
-  int done = !q->refused && (all || !secret) && ask_with(o, VUI_ASK_SET_TEXT, 0, 0, 0, is);
   put_bool(&q->to, done);
-  free(was);
-  if (!done) return free(is), 1;
-  forget_wanted(h);
-  h->asked = o->id;
-  h->wanted = is;
-  h->asked_at = vui_now();
   return 1;
 }
 
@@ -1041,7 +1095,7 @@ static int selection(question *q, const char *what) {
   int one = !strcmp(what, "GetSelectedChild"), is = !strcmp(what, "IsChildSelected"), pick = !strcmp(what, "SelectChild");
   if (!one && !is && !pick && strcmp(what, "DeselectChild") && strcmp(what, "DeselectSelectedChild")) return 0;
   uint32_t many;
-  int32_t which = (int32_t)number_in(q);
+  int32_t which = int_in(q);
   if (q->refused) return 1;
   int64_t *in = one ? table_selected(t, o->id, &many) : heard_shown(t, o->id, &many);
   object c = node_of(o->w, which >= 0 && (uint32_t)which < many ? in[which] : 0);
@@ -1097,7 +1151,7 @@ static int table_with(question *q, const char *what, const table_grid *g) {
   int of_row = ASKED("GetRowHeader") || ASKED("GetRowDescription");
   int of_column = ASKED("GetColumnHeader") || ASKED("GetColumnDescription");
   if (!selects && !two && !by_index && !of_row && !of_column && !ASKED("IsRowSelected")) return 0;
-  int32_t row = (int32_t)number_in(q), column = two ? (int32_t)number_in(q) : 0;
+  int32_t row = int_in(q), column = two ? int_in(q) : 0;
   if (q->refused) return 1;
   if (selects) return put_bool(&q->to, 0), 1;
   if (of_row || of_column) {
@@ -1115,7 +1169,7 @@ static int table_with(question *q, const char *what, const table_grid *g) {
   const table_cell *c = table_at(g, row, column);
   int inside = row >= 0 && column >= 0 && row < g->rows && column < g->columns;
   if (ASKED("GetAccessibleAt")) put_node(q, c ? c->id : 0);
-  else if (ASKED("GetIndexAt")) put_int(&q->to, inside ? row * g->columns + column : -1);
+  else if (ASKED("GetIndexAt")) put_int(&q->to, inside ? whole((double)row * g->columns + column) : -1);
   else if (ASKED("GetRowExtentAt") || ASKED("GetColumnExtentAt")) put_int(&q->to, inside);
   else if (ASKED("IsSelected")) put_bool(&q->to, cell_selected(o, c));
   else if (ASKED("GetRowAtIndex")) put_int(&q->to, row);
@@ -1324,34 +1378,37 @@ static int properties(question *q, const char *what) {
   bus_dbus_message_iter_recurse(&value, &q->in);
   double v = number_in(q);
   if (q->refused) return 1;
-  if (q->o->root && !strcmp(name, "Id")) application = (int32_t)v;
-  else if (q->o->root || strcmp(name, "CurrentValue") || !ask(q->o, VUI_ASK_SET_NUMBER, 0, v)) q->refused = 1;
+  if (q->o->root && !strcmp(name, "Id")) application = whole(v);
+  else if (q->o->root || strcmp(name, "CurrentValue") || !isfinite(v) ||
+           !ask(q->o, VUI_ASK_SET_NUMBER, 0, v)) q->refused = 1;
   return 1;
 }
 static void put_all(iter *to) {
   iter in;
   object root = {.root = 1};
   open(to, 'a', ITEM, &in);
-  put_item(&in, &root);
+  put_item(&in, &root, -1);
   for (vui_window *w = vui_windows; w; w = w->next) {
     if (!counts(w)) continue;
     heard *h = w->heard;
     // In the order in which they are read, without calling oneself: a list of those still to come.
     size_t many = 1, room = 64, left = heard_size(h->tree);
-    int64_t *next = malloc(room * sizeof *next);
+    struct to_come { int64_t id; int32_t at; } *next = malloc(room * sizeof *next);
     if (!next) abort();
-    next[0] = heard_root(h->tree);
+    object window = node_of(w, heard_root(h->tree));
+    next[0] = (struct to_come){window.id, index_of(&window)};
     while (many && left--) {
-      object o = node_of(w, next[--many]);
+      int32_t place = next[--many].at;
+      object o = node_of(w, next[many].id);
       uint32_t more;
       if (!o.n) continue;
-      put_item(&in, &o);
+      put_item(&in, &o, place);
       int64_t *shown = heard_shown(h->tree, o.id, &more);
       if (many + more > room) {
         next = realloc(next, (room = (many + more) * 2) * sizeof *next);
         if (!next) abort();
       }
-      for (uint32_t i = more; i-- > 0;) next[many++] = shown[i];
+      for (uint32_t i = more; i-- > 0;) next[many++] = (struct to_come){shown[i], (int32_t)i};
       free(shown);
     }
     free(next);

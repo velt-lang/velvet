@@ -14,7 +14,8 @@ enum {
   HEARD_IS_GONE = 1 << 1,     // it is there for this call yet, and then no more
   // Its label or description, or the text in it that names it. Whom that labels besides (`labelledBy`) isn't told.
   HEARD_NEW_NAME = 1 << 2,
-  HEARD_NEW_VALUE = 1 << 3,   // also whether it is checked, a text's text, and a field's, which its paragraphs have
+  HEARD_NEW_VALUE = 1 << 3,   // also whether it is checked, a text's text, a field's, which its paragraphs have, and what
+                              // a combobox shows (heard_shows)
   HEARD_NEW_EXPANDED = 1 << 4,
   HEARD_NEW_SELECTED = 1 << 5,
   HEARD_NEW_CHILDREN = 1 << 6,
@@ -38,6 +39,8 @@ void heard_close(heard_tree *t, heard_told told, void *context);
 int heard_take(heard_tree *t, const void *bytes, size_t length, heard_told told, heard_speak speak, void *context);
 
 int64_t heard_root(const heard_tree *t);
+// That of the update taken last (heard.h); 0: none was. It goes into `b` of each VUI_ASK_REPLACE.
+int32_t heard_number(const heard_tree *t);
 int64_t heard_focus(const heard_tree *t);
 size_t heard_size(const heard_tree *t);
 // NULL: there is no such node. Good until the next update.
@@ -80,14 +83,23 @@ double *heard_range_boxes(const heard_tree *t, int64_t id, heard_range r, uint32
 // The letter nearest to there: where it begins.
 long heard_letter_at(const heard_tree *t, int64_t id, double x, double y);
 
+// What a combobox shows that one can't write in: what its value is said as, or else the text in it. NULL: nothing, or it is no
+// combobox. It lives until the next update. (One that can be written in has its text as a field: `heard_field`.)
+const char *heard_shows(const heard_tree *t, int64_t id);
+
 // Where it is, x, y, width and height in points from the window's corner.
 void heard_box(const heard_tree *t, int64_t id, double box[4]);
 // The innermost node at x, y that a reader comes to; 0: none.
 int64_t heard_at(const heard_tree *t, double x, double y);
 // Whether `ask`, a VUI_ASK_… of vui.h, may be asked of it: there is such a node, and it `can`. For NAMED `which` says which
-// of its actions. An adapter asks this before each VUI_ASK that it queues.
-enum { HEARD_NAMED = 4096 };
+// of its actions. An adapter asks this before each VUI_ASK that it queues. Nothing may be asked of what is disabled but to
+// show it: that changes nothing in the program, and who can't see it has to find it as others do.
+enum { HEARD_NAMED = 4096, HEARD_REPLACE = 8192 };
 int heard_may(const heard_tree *t, int64_t id, int32_t ask, int32_t which);
+// For REPLACE that says only whether to offer it. Before it is queued this one is asked, which looks at the places too: `from`
+// isn't after `to`, both are in the text (`heard_length`), and neither is between the halves of a letter of two units. Of
+// a secret field the last can't be known here, as there are dots: the program looks again anyway.
+int heard_may_replace(const heard_tree *t, int64_t id, long from, long to);
 
 // The name of a role, as JSX has it.
 const char *heard_role_name(uint32_t role);

@@ -5,6 +5,7 @@
 #include "../../native/linux/atspi_test.c"
 
 #include <errno.h> // the program's name
+#include <math.h>
 
 static int wrong;
 #define HOLDS(what) ((what) ? (void)0 : (void)(wrong = 1, printf("line %d: not %s\n", __LINE__, #what)))
@@ -25,7 +26,7 @@ static heard_node *now(void) { return (heard_node *)(void *)(out.all + out.node)
 static heard_update *head(void) { return (heard_update *)(void *)out.all; }
 static void begin(int64_t root, int64_t focus) {
   memset(&out, 0, sizeof out);
-  put(&(heard_update){.version = HEARD_VERSION, .root = root, .focus = focus}, sizeof(heard_update));
+  put(&(heard_update){.version = HEARD_VERSION, .number = 7, .root = root, .focus = focus}, sizeof(heard_update));
 }
 static void add_node(int64_t id, uint32_t role, uint32_t is, int32_t can) {
   out.node = out.length;
@@ -131,6 +132,7 @@ static const char *queue(void) {
     long long id = (long long)((uint64_t)(uint32_t)e.d << 32 | (uint32_t)e.c);
     int n = snprintf(to, room, "%s%d %d of %lld %g", all[0] ? "; " : "", e.a, e.b, id, e.x);
     if (e.a == VUI_ASK_SELECT) snprintf(to + n, room - (size_t)n, " to %g", e.y);
+    if (e.a == VUI_ASK_REPLACE) snprintf(to + n, room - (size_t)n, " to %g \"%s\"", e.y, e.text);
     if (e.a == VUI_ASK_SET_TEXT) snprintf(to + n, room - (size_t)n, " \"%s\"", e.text);
   }
   return all;
@@ -465,38 +467,34 @@ static void fields(void) {
   give(w);
   IS(notices(), "TextChanged delete 15 of 20 \"\nend\"");
 
-  // A password: how many letters, never which. Nothing can be put into what we don't know, only another be set.
+  // A password: how many letters, never which. What is put in goes to the program, and is told of as a dot.
   begin(WINDOW, LETTER);
   secret("\u2022\u2022\u2022", 3);
   give(w);
   IS(notices(), "TextChanged insert 2 of 23 \"\u2022\"; TextCaretMoved 3 of 23");
   IS(said(w, SECRET, "Text", "GetText", "ii", (given){.number = {0, -1}}), "\"\u2022\u2022\u2022\"");
   queue();
-  IS(said(w, SECRET, "EditableText", "InsertText", "isi", (given){.text = {"a"}, .number = {0, 1}}), "0");
-  IS(said(w, SECRET, "EditableText", "DeleteText", "ii", (given){.number = {0, 1}}), "0");
-  IS(queue(), "");
+  IS(said(w, SECRET, "EditableText", "InsertText", "isi", (given){.text = {"a"}, .number = {0, 1}}), "1");
+  IS(said(w, SECRET, "EditableText", "DeleteText", "ii", (given){.number = {0, 1}}), "1");
+  IS(queue(), "8192 7 of 23 0 to 0 \"a\"; 8192 7 of 23 0 to 1 \"\"");
   IS(said(w, SECRET, "EditableText", "SetTextContents", "s", (given){.text = {"new"}}), "1");
   IS(queue(), "16 0 of 23 0 \"new\"");
 
-  // What is put in goes to the program as the whole text; the next goes into that, also before the program's answer.
+  // What is put in or taken out goes to the program with its place in UTF-16, and which update that is a place of.
   begin(WINDOW, LETTER);
   add_node(LETTER, HEARD_ROLE_textbox, 0, WRITES);
   IDS(HEARD_CHILDREN, SECOND);
-  plain(SECOND, "bd");
+  paragraph(SECOND, 40, "a\U0001F600b", LIST(0, 1, 3), LIST(0), LIST(0));
   gone(FIRST);
   give(w);
-  IS(EDIT("InsertText", "isi", .text = {"\U0001F600xyz"}, .number = {1, 1}), "1");
-  IS(EDIT("InsertText", "isi", .text = {"a"}, .number = {0, 1}), "1");
-  IS(EDIT("DeleteText", "ii", .number = {1, 3}), "1");
+  IS(EDIT("InsertText", "isi", .text = {"\U0001F601xyz"}, .number = {2, 1}), "1");
+  IS(EDIT("InsertText", "isi", .text = {"!"}, .number = {99, 9}), "1");
+  IS(EDIT("DeleteText", "ii", .number = {1, 2}), "1");
   IS(EDIT("DeleteText", "ii", .number = {1, -1}), "1");
-  IS(queue(), "16 0 of 20 0 \"b\U0001F600d\"; 16 0 of 20 0 \"ab\U0001F600d\"; 16 0 of 20 0 \"ad\"; 16 0 of 20 0 \"a\"");
-  begin(WINDOW, LETTER);
-  plain(SECOND, "other");
-  give(w); // it made something else of it
-  IS(EDIT("InsertText", "isi", .text = {"!"}, .number = {99, 1}), "1");
-  IS(queue(), "16 0 of 20 0 \"other!\"");
-  IS(EDIT("DeleteText", "ii", .number = {3, 1}), "1");
-  IS(queue(), "16 0 of 20 0 \"other!\""); // nothing went
+  IS(EDIT("DeleteText", "ii", .number = {2, 1}), "0");
+  IS(queue(), "8192 7 of 20 3 to 3 \"\U0001F601\"; 8192 7 of 20 4 to 4 \"!\"; 8192 7 of 20 1 to 3 \"\"; "
+              "8192 7 of 20 1 to 4 \"\"");
+  HOLDS(!vui_test_ask(w, LETTER, VUI_ASK_REPLACE, 0, 2, 2, "x") && !vui_test_ask(w, LETTER, VUI_ASK_REPLACE, 0, 0, 1, "x"));
   IS(EDIT("InsertText", "s", .text = {"!"}), "refused");
   IS(EDIT("PasteText", "i", .number = {0}), "refused");
   IS(queue(), "");
@@ -528,6 +526,25 @@ static void fields(void) {
   IS(has_property(w, CHOICE, "Text", "CaretOffset"), "-1");
   IS(said(w, CHOICE, "EditableText", "SetTextContents", "s", (given){.text = {"x"}}), "refused");
   HOLDS(strstr(vui_test_hears(w), "combobox said \"Fig\""));
+  // The one with the focus has its new value said while it is shut; an open one says its items.
+  vui_test_announced(w);
+  const char *const values[] = {"Fig", "Kiwi", "Lime"};
+  for (int i = 0; i < 3; i++) {
+    begin(WINDOW, CHOICE);
+    add_node(CHOICE, HEARD_ROLE_combobox, i == 2 ? 2u << HEARD_EXPANDED : 1u << HEARD_EXPANDED, HEARD_CAN_OPEN);
+    add_text(HEARD_VALUE_TEXT, values[i]);
+    give(w);
+    IS(vui_test_announced(w), i == 1 ? "Kiwi" : "");
+  }
+  begin(WINDOW, LETTER);
+  add_node(CHOICE, HEARD_ROLE_combobox, 1u << HEARD_EXPANDED, HEARD_CAN_OPEN);
+  add_text(HEARD_VALUE_TEXT, "Lime");
+  give(w);
+  begin(WINDOW, LETTER);
+  add_node(CHOICE, HEARD_ROLE_combobox, 1u << HEARD_EXPANDED, HEARD_CAN_OPEN);
+  add_text(HEARD_VALUE_TEXT, "Fig");
+  give(w);
+  IS(vui_test_announced(w), "");
   queue();
 
   // One that can't be written in, and one that is disabled.
@@ -535,7 +552,7 @@ static void fields(void) {
   add_node(LETTER, HEARD_ROLE_textbox, 1u << HEARD_READ_ONLY, HEARD_CAN_SELECT);
   IDS(HEARD_CHILDREN, SECOND);
   give(w);
-  HOLDS(!vui_test_ask(w, LETTER, VUI_ASK_SET_TEXT, 0, 0, 0, "x") && vui_test_ask(w, LETTER, VUI_ASK_SELECT, 0, 1, 2, NULL));
+  HOLDS(!vui_test_ask(w, LETTER, VUI_ASK_SET_TEXT, 0, 0, 0, "x") && vui_test_ask(w, LETTER, VUI_ASK_SELECT, 0, 1, 3, NULL));
   IS(EDIT("SetTextContents", "s", .text = {"x"}), "refused"); // it isn't there to be asked
   begin(WINDOW, LETTER);
   add_node(LETTER, HEARD_ROLE_textbox, 1u << HEARD_DISABLED, WRITES);
@@ -543,8 +560,8 @@ static void fields(void) {
   give(w);
   HOLDS(!vui_test_ask(w, LETTER, VUI_ASK_SET_TEXT, 0, 0, 0, "x") &&
         !vui_test_ask(w, LETTER, VUI_ASK_SELECT, 0, 1, 2, NULL));
-  IS(TEXT("GetText", "ii", .number = {0, -1}), "\"other\"");
-  IS(queue(), "32 0 of 20 1 to 2");
+  IS(TEXT("GetText", "ii", .number = {0, -1}), "\"a\U0001F600b\"");
+  IS(queue(), "32 0 of 20 1 to 3");
   vui_window_close(w);
   notices();
 }
@@ -760,14 +777,31 @@ int main(void) {
   slider(2);
   give(w);
   IS(notices(), "StateChanged busy 1 of 2; StateChanged pressed 1 of 2; PropertyChange accessible-name 0 of 2 \"Stop\"; "
-                "PropertyChange accessible-name 0 of 3 \"Stop\"; PropertyChange accessible-value 0 of 4 2; "
+                "PropertyChange accessible-value 0 of 4 2; "
                 "StateChanged focused 0 of 2; StateChanged focused 1 of 4");
   // Also when the button itself wasn't sent. One that isn't pressed is still one that can be.
   begin(WINDOW, SLIDER);
   add_node(WORD, HEARD_ROLE_text, 0, 0);
   add_text(HEARD_TEXT, "Wait");
   give(w);
-  IS(notices(), "PropertyChange accessible-name 0 of 3 \"Wait\"; PropertyChange accessible-name 0 of 2 \"Wait\"");
+  IS(notices(), "PropertyChange accessible-name 0 of 2 \"Wait\"");
+  // With a name of its own the button is a node with a text in it, which is told of from then on; and then no more.
+  begin(WINDOW, SLIDER);
+  add_node(BUTTON, HEARD_ROLE_button, 2u << HEARD_CHECKED | 1u << HEARD_BUSY,
+           HEARD_CAN_PRESS | HEARD_CAN_FOCUS | HEARD_CAN_MENU);
+  add_text(HEARD_LABEL, "Now");
+  IDS(HEARD_CHILDREN, WORD);
+  give(w);
+  IS(notices(), "PropertyChange accessible-name 0 of 2 \"Now\"; ChildrenChanged add 0 of 2 node 3; AddAccessible 3");
+  begin(WINDOW, SLIDER);
+  add_node(WORD, HEARD_ROLE_text, 0, 0);
+  add_text(HEARD_TEXT, "Soon");
+  give(w);
+  IS(notices(), "PropertyChange accessible-name 0 of 3 \"Soon\"");
+  begin(WINDOW, SLIDER);
+  button("Soon", 2u << HEARD_CHECKED | 1u << HEARD_BUSY);
+  give(w);
+  IS(notices(), "PropertyChange accessible-name 0 of 2 \"Soon\"; ChildrenChanged remove 0 of 2 node 3; RemoveAccessible 3");
   begin(WINDOW, SLIDER);
   button("Stop", 1u << HEARD_CHECKED);
   give(w);
@@ -790,6 +824,39 @@ int main(void) {
                 "ChildrenChanged add 0 of 30064771081 node 7; AddAccessible 7; StateChanged selected 0 of 5; "
                 "SelectionChanged 0 of 30064771081");
 
+  // A child that comes before the one it is in is told of once too.
+  begin(WINDOW, SLIDER);
+  item(PLUM, "Plum", 0);
+  list_head();
+  IDS(HEARD_CHILDREN, PLUM, FIG, PEAR);
+  give(w);
+  IS(notices(), "AddAccessible 6; ChildrenChanged add 0 of 30064771081 node 6");
+  begin(WINDOW, SLIDER);
+  list_head();
+  IDS(HEARD_CHILDREN, FIG, PEAR);
+  gone(PLUM);
+  give(w);
+  notices();
+  // Two texts come, one of them only a button's name.
+  begin(WINDOW, SLIDER);
+  add_node(31, HEARD_ROLE_text, 0, 0);
+  add_text(HEARD_TEXT, "A word");
+  add_node(33, HEARD_ROLE_text, 0, 0);
+  add_text(HEARD_TEXT, "Its name");
+  add_node(32, HEARD_ROLE_button, 0, 0);
+  IDS(HEARD_CHILDREN, 33);
+  list_head();
+  IDS(HEARD_CHILDREN, FIG, PEAR, 31, 32);
+  give(w);
+  const char *came = notices();
+  HOLDS(strstr(came, "AddAccessible 31") && strstr(came, "AddAccessible 32") && !strstr(came, "AddAccessible 33"));
+  begin(WINDOW, SLIDER);
+  list_head();
+  IDS(HEARD_CHILDREN, FIG, PEAR);
+  gone(31), gone(32), gone(33);
+  give(w);
+  notices();
+
   // What may be asked comes into the queue; which is gone, disabled or can't do it refuses.
   HOLDS(vui_test_ask(w, BUTTON, VUI_ASK_PRESS, 0, 0, 0, NULL) && vui_test_ask(w, BUTTON, VUI_ASK_FOCUS, 0, 0, 0, NULL));
   HOLDS(vui_test_ask(w, BUTTON, VUI_ASK_MENU, 0, 0, 0, NULL));
@@ -810,10 +877,15 @@ int main(void) {
   add_node(BUTTON, HEARD_ROLE_menuitem, 1u << HEARD_DISABLED | 1u << HEARD_EXPANDED, 0xFFF);
   put((uint32_t[]){1, 0, 2}, 12), put("up", 3);
   part(HEARD_ACTIONS);
+  notices();
   gone(WORD);
   give(w);
-  for (int32_t bit = 1; bit <= VUI_ASK_NAMED; bit <<= 1) HOLDS(!vui_test_ask(w, BUTTON, bit, 0, 0, 0, NULL));
-  IS(queue(), "");
+  HOLDS(!strstr(notices(), "RemoveAccessible")); // nobody knew of it
+  // Only to be shown may be asked of it.
+  for (int32_t bit = 1; bit <= VUI_ASK_REPLACE; bit <<= 1) {
+    HOLDS(vui_test_ask(w, BUTTON, bit, 0, 0, 0, NULL) == (bit == VUI_ASK_SHOW));
+  }
+  IS(queue(), "256 0 of 2 0");
   begin(WINDOW, SLIDER);
   add_node(BUTTON, HEARD_ROLE_menuitem, 1u << HEARD_EXPANDED, 0xFFF);
   put((uint32_t[]){2, 0, 2}, 12), put("up", 3), put("\0", 1);
@@ -836,10 +908,34 @@ int main(void) {
   IS(strrchr(text_at(&in), '/'), "/5");
   bus_dbus_message_unref(m);
 
+  // Any program may send any number: more than an int holds, or none at all.
+  static const double numbers[] = {4e9, -4e9, NAN, INFINITY, 7};
+  static const int32_t kept[] = {INT32_MAX, INT32_MIN, 0, INT32_MAX, 7};
+  for (int i = 0; i < 5; i++) {
+    int32_t is = 1;
+    const char *root = "/org/a11y/atspi/accessible/root";
+    m = question(root, "org.freedesktop.DBus.Properties", "Set", "ssv",
+                 (given){.text = {SPI "Application", "Id"}, .value = numbers[i]});
+    HOLDS(m);
+    if (m) bus_dbus_message_unref(m);
+    m = property(root, SPI "Application", "Id", &at);
+    bus_dbus_message_iter_get_basic(&at, &is);
+    bus_dbus_message_unref(m);
+    HOLDS(is == kept[i]);
+  }
+  HOLDS(!vui_test_ask(w, SLIDER, VUI_ASK_SET_NUMBER, 0, NAN, 0, NULL));
+  IS(queue(), "");
+  m = question(path, SPI "Accessible", "GetChildAtIndex", "u", (given){.number = {-294967296}}); // 4,000,000,000
+  HOLDS(m && bus_dbus_message_iter_init(m, &at));
+  bus_dbus_message_iter_recurse(&at, &in);
+  text_at(&in);
+  IS(text_at(&in), "/org/a11y/atspi/null");
+  bus_dbus_message_unref(m);
+
   // Announced, and what is live and changes.
   vui_window_announce(w, "Link copied", 0);
   vui_window_announce(w, "Fire", 1);
-  IS(vui_test_announced(w), "Link copied\nFire");
+  IS(vui_test_announced(w), "Link copied\n! Fire");
   IS(vui_test_announced(w), "");
   notices();
   vui_window_announce(w, "Link copied", 0);

@@ -237,6 +237,32 @@ static void reads(void) {
   box_is(t, 9, 9, 1, (double[]){5, 40, 0, 20}, "a caret on an empty line");
   check(heard_letter_at(t, 1, 36, 5) == 3 && heard_letter_at(t, 1, 14, 25) == 6, "the letter at a place", 0);
   check(heard_letter_at(t, 1, 900, 45) == 9 && heard_letter_at(t, 1, 900, 900) == 11, "the nearest one", 0);
+  // What may be put in there: "ab" 0 to 2, the emoji 3 to 5, the end 12.
+  check(!heard_may_replace(t, 1, 0, 2), "nothing in a field that can't be set", 0);
+  for (int round = 0; round < 3; round++) {
+    size_t at = b.length;
+    one(&b, 1, HEARD_ROLE_textbox, round == 1 ? 1u << HEARD_READ_ONLY : round == 2 ? 1u << HEARD_DISABLED : 0, NULL, (int64_t[]){2, 3, 4}, 3);
+    ((heard_node *)(b.all + at))->can = HEARD_CAN_SET_TEXT;
+    send(t, &b, 1, "", "it can be set");
+    check(heard_may(t, 1, HEARD_REPLACE, 0) == !round, "to offer it", 0);
+    check(heard_may_replace(t, 1, 0, 2) == !round, "not in one that is read-only or disabled", 0);
+  }
+  size_t at = b.length;
+  one(&b, 1, HEARD_ROLE_textbox, 0, NULL, (int64_t[]){2, 3, 4}, 3);
+  ((heard_node *)(b.all + at))->can = HEARD_CAN_SET_TEXT;
+  send(t, &b, 1, "", "again");
+  check(heard_may_replace(t, 1, 0, 12) && heard_may_replace(t, 1, 12, 12) && heard_may_replace(t, 1, 3, 5), "all, the end, the emoji", 0);
+  check(heard_may_replace(t, 1, 8, 10), "over a paragraph's end", 0);
+  check(!heard_may_replace(t, 1, 2, 1), "not the wrong way round", 0);
+  check(!heard_may_replace(t, 1, 11, 13) && !heard_may_replace(t, 1, -1, 2), "not past the end, nor before the text", 0);
+  check(!heard_may_replace(t, 1, 4, 7) && !heard_may_replace(t, 1, 2, 4), "not in the middle of a letter", 0);
+  check(!heard_may_replace(t, 99, 0, 0), "not in what isn't there", 0);
+  heard_tree *bare = heard_open();
+  one(&b, 1, HEARD_ROLE_searchbox, 0, NULL, NULL, 0);
+  ((heard_node *)(b.all + sizeof(heard_update)))->can = HEARD_CAN_SET_TEXT;
+  send(bare, &b, 1, "", "a field without a text");
+  check(heard_may_replace(bare, 1, 0, 0) && !heard_may_replace(bare, 1, -1, 0) && !heard_may_replace(bare, 1, 0, 1), "only at its beginning", 0);
+  heard_close(bare, NULL, NULL);
   heard_close(t, NULL, NULL);
 }
 // Whom a changed text names: a button without a label, though the update hasn't it; not one with a label.
@@ -271,15 +297,23 @@ static void renames(void) {
     memset(of, 0, sizeof of);
     check(heard_take(t, b.all, b.length, changed, NULL, NULL), "two buttons are taken", 0);
   }
-  // And a field whose second paragraph changed, or goes.
+  // And a field whose second paragraph changed, or goes; last its label alone.
   static bytes f;
-  for (int round = 0; round < 3; round++) {
+  for (int round = 0; round < 4; round++) {
     begin(&f);
     one(&f, 7, HEARD_ROLE_paragraph, 0, round ? "yours" : "mine", NULL, 0);
     if (!round) one(&f, 8, HEARD_ROLE_paragraph, 0, "", NULL, 0);
-    if (round != 1) one(&f, 6, HEARD_ROLE_textbox, 0, NULL, (int64_t[]){7, 8}, round ? 1 : 2);
+    if (round == 3) {
+      size_t start = f.length;
+      heard_node n = {.id = 6, .role = HEARD_ROLE_textbox, .parts = HEARD_LABEL | HEARD_CHILDREN};
+      put(&f, &n, sizeof n);
+      put_text(&f, "Note");
+      put(&f, (uint32_t[]){1, 0}, 8), put(&f, (int64_t[]){7}, 8);
+      n.size = (uint32_t)(f.length - start);
+      memcpy(f.all + start, &n, sizeof n);
+    } else if (round != 1) one(&f, 6, HEARD_ROLE_textbox, 0, NULL, (int64_t[]){7, 8}, round ? 1 : 2);
     if (!round) one(&f, 1, HEARD_ROLE_group, 0, NULL, (int64_t[]){2, 4, 6}, 3);
-    finish(&f, round ? 1 + (round == 2) : 4, 1, 0);
+    finish(&f, round ? 1 + (round >= 2) : 4, 1, 0);
     uint32_t had[10];
     memcpy(had, of, sizeof of);
     memset(of, 0, sizeof of);
@@ -287,6 +321,7 @@ static void renames(void) {
     if (round == 0) check(of[6] == HEARD_IS_NEW, "a new field", 0);
     if (round == 1) check(of[7] == HEARD_NEW_VALUE && of[6] == HEARD_NEW_VALUE, "what is typed is the field's value", 0);
     if (round == 2) check(of[6] == (HEARD_NEW_VALUE | HEARD_NEW_CHILDREN) && !of[7], "so is a paragraph less", 0);
+    if (round == 3) check(of[6] == HEARD_NEW_NAME, "a label is no value", 0);
     memcpy(of, had, sizeof of);
   }
   check(of[2] == HEARD_NEW_NAME && of[3] == HEARD_NEW_VALUE, "a button's text is its name", 0);
@@ -294,6 +329,52 @@ static void renames(void) {
   char *name = heard_name(t, 2);
   check(!strcmp(name, "Pause"), "the new name", 0);
   free(name);
+  heard_close(t, NULL, NULL);
+}
+// A switch in a tab, both called what the text in them says: that it is on is no new name. A text of its own is one.
+static void switches(void) {
+  heard_tree *t = heard_open();
+  static bytes b;
+  for (int round = 0; round < 3; round++) {
+    begin(&b);
+    if (!round) one(&b, 3, HEARD_ROLE_text, 0, "Dark", NULL, 0);
+    one(&b, 2, HEARD_ROLE_switch, (round ? 2u : 1u) << HEARD_CHECKED, round == 2 ? "er" : NULL, (int64_t[]){3}, 1);
+    if (!round) one(&b, 1, HEARD_ROLE_tab, 0, NULL, (int64_t[]){2}, 1);
+    finish(&b, round ? 1 : 3, 1, 0);
+    memset(of, 0, sizeof of);
+    check(heard_take(t, b.all, b.length, changed, NULL, NULL), "a switch is taken", 0);
+    if (round == 1) check(of[2] == HEARD_NEW_VALUE && !of[1], "a switch keeps its name", 0);
+    if (round == 2) check(of[2] == HEARD_NEW_NAME, "its own text is its name", 0);
+  }
+  heard_close(t, NULL, NULL);
+}
+// A combobox that shows the text in it; from round 2 on what its value is said as, whatever that text is.
+static void shows(void) {
+  heard_tree *t = heard_open();
+  static bytes b;
+  for (int round = 0; round < 4; round++) {
+    begin(&b);
+    one(&b, 3, HEARD_ROLE_text, 0, round == 0 ? "Plum" : round == 3 ? "Fig" : "Pear", NULL, 0);
+    if (round == 0) one(&b, 2, HEARD_ROLE_combobox, 0, NULL, (int64_t[]){3}, 1);
+    if (round == 0) one(&b, 1, HEARD_ROLE_group, 0, NULL, (int64_t[]){2}, 1);
+    if (round == 2) {
+      size_t start = b.length;
+      heard_node n = {.id = 2, .role = HEARD_ROLE_combobox, .parts = HEARD_VALUE_TEXT | HEARD_CHILDREN};
+      put(&b, &n, sizeof n);
+      put_text(&b, "a pear");
+      put(&b, (uint32_t[]){1, 0}, 8), put(&b, (int64_t[]){3}, 8);
+      n.size = (uint32_t)(b.length - start);
+      memcpy(b.all + start, &n, sizeof n);
+    }
+    finish(&b, round == 0 ? 3 : round == 2 ? 2 : 1, 1, 0);
+    memset(of, 0, sizeof of);
+    check(heard_take(t, b.all, b.length, changed, NULL, NULL), "a combobox is taken", 0);
+    const char *now = heard_shows(t, 2);
+    check(now && !strcmp(now, round == 0 ? "Plum" : round == 1 ? "Pear" : "a pear"), "what a combobox shows", 0);
+    if (round == 1) check(of[2] == HEARD_NEW_VALUE && of[3] == HEARD_NEW_VALUE, "its text is its value", 0);
+    if (round == 3) check(!of[2] && of[3] == HEARD_NEW_VALUE, "not when the value has words of its own", 0);
+  }
+  check(!heard_shows(t, 3) && !heard_shows(t, 1) && !heard_shows(t, 9), "nothing else shows anything", 0);
   heard_close(t, NULL, NULL);
 }
 // A window with a log, a notice and one that is busy.
@@ -337,8 +418,12 @@ int main(void) {
   u.nodes = 1;
   check(!heard_take(t, &u, sizeof u, NULL, NULL, NULL), "a node that isn't there is refused", 0);
   u.nodes = 0;
+  u.number = 7;
+  check(heard_number(t) == 0 && heard_take(t, &u, sizeof u, NULL, NULL, NULL) && heard_number(t) == 7, "the number of the update", 0);
+  u.number = 8;
   u.gone = 1;
   check(!heard_take(t, &u, sizeof u, NULL, NULL, NULL), "one that is gone and isn't there is refused", 0);
+  check(heard_number(t) == 7, "and its number isn't taken", 0);
   static bytes b;
   b.length = sizeof u;
   one(&b, 1, HEARD_ROLE_button, 0, NULL, NULL, 0);
@@ -350,13 +435,24 @@ int main(void) {
   put_text(&b, "Up");
   put_text(&b, "Down");
   n->size = (uint32_t)(b.length - sizeof u);
+  bytes *again = malloc(sizeof *again);
+  *again = b;
   send(t, &b, 1, "", "a button is taken");
   check(heard_may(t, 1, HEARD_CAN_PRESS, 0) && !heard_may(t, 1, HEARD_CAN_FOCUS, 0), "what it can may be asked", 0);
   check(heard_may(t, 1, HEARD_NAMED, 1) && !heard_may(t, 1, HEARD_NAMED, 2), "an action that it has, by its place", 0);
   check(!heard_may(t, 1, HEARD_NAMED, -1) && !heard_may(t, 2, HEARD_CAN_PRESS, 0), "nothing of nobody", 0);
+  b = *again;
+  free(again);
+  n->states = 1u << HEARD_DISABLED;
+  n->can = 0xFFF; // each there is but NAMED, for which it has two, and REPLACE, which SET_TEXT brings
+  send(t, &b, 1, "", "it is disabled");
+  for (int32_t ask = 1; ask <= HEARD_REPLACE; ask <<= 1) check(ask == HEARD_CAN_SHOW || !heard_may(t, 1, ask, 0), "nothing of what is disabled", 0);
+  check(heard_may(t, 1, HEARD_CAN_SHOW, 0), "but to show it", 0);
   heard_close(t, NULL, NULL);
   selects();
   renames();
   reads();
+  shows();
+  switches();
   speaks();
 }
