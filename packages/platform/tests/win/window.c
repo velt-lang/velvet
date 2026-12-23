@@ -33,6 +33,7 @@ static const char *all(void) {
       case VUI_MOUSE_MOVE: add("move %g,%g; ", e.x, e.y); break;
       case VUI_MOUSE_BUTTON: add("button %d %d x%d at %g,%g; ", e.a, e.b, e.d, e.x, e.y); break;
       case VUI_SCROLL: add("scroll %d,%d; ", e.x > 0 ? 1 : e.x < 0 ? -1 : 0, e.y > 0 ? 1 : e.y < 0 ? -1 : 0); break;
+      case VUI_PINCH: add("pinch %d %.3f at %g,%g; ", e.b, e.x, e.at_x, e.at_y); break;
       case VUI_RESIZE: add("size %gx%g; ", e.x, e.y); break;
       case VUI_FULL_SCREEN: add("full %d; ", e.a); break;
       case VUI_TITLE_PART: add("part %d %d; ", e.a, e.b); break;
@@ -112,13 +113,41 @@ static void the_mouse(void) {
   HOLDS(is("scroll 0,1; scroll -1,0; scroll 0,1; ")); // Shift is asked of the keyboard, where it is up
 }
 
+static void run_posted(void) {
+  for (MSG m; PeekMessageW(&m, hwnd, 0, 0, PM_REMOVE);) DispatchMessageW(&m);
+}
+// A touchpad's pinch is a wheel with a Control that nobody holds.
+static void the_pinch(void) {
+  POINT p = {(LONG)(20 * w->scale), (LONG)(10 * w->scale)};
+  ClientToScreen(hwnd, &p);
+  LPARAM at = MAKELPARAM(p.x, p.y);
+  WPARAM larger = MAKEWPARAM(MK_CONTROL, WHEEL_DELTA), smaller = MAKEWPARAM(MK_CONTROL, -WHEEL_DELTA);
+  SendMessageW(hwnd, WM_MOUSEWHEEL, larger, at);
+  SendMessageW(hwnd, WM_MOUSEWHEEL, smaller, at);
+  HOLDS(is("pinch 2 0.000 at 20,10; pinch 3 0.100 at 20,10; pinch 3 -0.091 at 20,10; "));
+  // Nothing more comes: it is over, once.
+  double since = vui_now();
+  while (vui_win_of(w)->pinching && vui_now() - since < 5) {
+    MsgWaitForMultipleObjects(0, NULL, FALSE, 100, QS_ALLINPUT);
+    run_posted();
+  }
+  HOLDS(is("pinch 4 0.000 at 20,10; "));
+  // Something else comes: it is over before that.
+  SendMessageW(hwnd, WM_MOUSEWHEEL, larger, at);
+  all();
+  SendMessageW(hwnd, WM_MOUSEWHEEL, MAKEWPARAM(0, WHEEL_DELTA), at);
+  HOLDS(is("pinch 4 0.000 at 20,10; scroll 0,1; "));
+  // With the key held it is a wheel.
+  hold(VK_LCONTROL, 1);
+  SendMessageW(hwnd, WM_MOUSEWHEEL, larger, at);
+  hold(VK_LCONTROL, 0);
+  HOLDS(is("scroll 0,1; "));
+}
+
 static LRESULT part_under(double x, double y) {
   POINT p = {(LONG)(x * w->scale), (LONG)(y * w->scale)};
   ClientToScreen(hwnd, &p);
   return SendMessageW(hwnd, WM_NCHITTEST, 0, MAKELPARAM(p.x, p.y));
-}
-static void run_posted(void) {
-  for (MSG m; PeekMessageW(&m, hwnd, 0, 0, PM_REMOVE);) DispatchMessageW(&m);
 }
 static void the_title_bar(void) {
   HOLDS(vui_window_has_title_bar(w));
@@ -302,6 +331,7 @@ int main(void) {
   HOLDS(vui_window_x(w) == 40 && vui_window_y(w) == 50);
   the_keys();
   the_mouse();
+  the_pinch();
   the_size();
   the_title_bar();
   the_text();

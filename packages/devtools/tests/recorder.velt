@@ -1,0 +1,445 @@
+// devtools: the figures, from frames whose times the test sets.
+
+import { meter, Part } from "velvet";
+import { describe, expect, it } from "velt/test";
+import { FrameTimes } from "../src/figures";
+import { PassTime } from "velvet-gpu";
+import { Passes } from "../src/passes";
+import { frame, is, measured, World } from "./help";
+
+describe("frames", () => {
+  it("are counted by when they are seen, and those the screen went without", () => {
+    measured((w, r) => {
+      // Ten milliseconds apart, but for one that takes thirty.
+      for (const at of [6000.0, 6010.0, 6020.0, 6050.0, 6060.0]) {
+        frame(w, at);
+      }
+      const f = r.figures();
+      expect(f.state).toBe("running");
+      is(f.hz, 100.0);
+      is(f.fps, 4000.0 / 60.0);
+      expect(`${f.frames} ${f.missed}`).toBe("5 2");
+      is(f.frame?.median, 10.0);
+      is(f.frame?.p95, 30.0);
+      is(f.frame?.worst, 30.0);
+    });
+  });
+
+  it("between two of the screen's are missed as often as the time says", () => {
+    measured((w, r) => {
+      // One and a half intervals each: 41 frames in the time of 61.
+      for (let i = 0; i <= 40; i++) {
+        frame(w, 6000.0 + i * 15.0);
+      }
+      expect(r.figures().missed).toBe(20);
+      // A clock that shakes a little misses none.
+      frame(w, 9000.0, {}, false);
+      let at = 12000.0;
+      for (let i = 0; i < 40; i++) {
+        at += i % 3 === 0 ? 12.0 : 9.5;
+        frame(w, at);
+      }
+      expect(r.figures(11000.0).missed).toBe(0);
+    });
+  });
+
+  it("have a middle one and one that 95 of 100 stay below", () => {
+    measured((w, r) => {
+      let at = 6000.0;
+      frame(w, at);
+      for (let i = 1; i <= 100; i++) {
+        at += i < 95 ? 10.0 : i < 100 ? 12.0 : 15.0;
+        frame(w, at);
+      }
+      const f = r.figures().frame;
+      is(f?.median, 10.0);
+      is(f?.p95, 12.0);
+      is(f?.worst, 15.0);
+    });
+  });
+
+  it("are only those of the last two seconds", () => {
+    measured((w, r) => {
+      frame(w, 6000.0);
+      frame(w, 6040.0);
+      for (let at = 6050.0; at <= 8055.0; at += 10.0) {
+        frame(w, at);
+      }
+      const f = r.figures();
+      expect(f.frames).toBe(201);
+      expect(f.missed).toBe(0);
+      is(f.frame?.worst, 10.0);
+    });
+  });
+
+  it("after a rest begin anew: it is no slow frame", () => {
+    measured((w, r) => {
+      frame(w, 6000.0);
+      frame(w, 6010.0, {}, false);
+      // Something happens, and a frame is asked for.
+      w.pass(290.0);
+      meter.ask();
+      frame(w, 6310.0);
+      let f = r.figures();
+      // Nothing follows it yet.
+      expect(`${f.state} ${f.fps} ${f.frames} ${f.missed}`).toBe("idle null 3 0");
+      frame(w, 6320.0);
+      f = r.figures();
+      expect(f.state).toBe("running");
+      is(f.fps, 100.0);
+      is(f.frame?.worst, 10.0);
+      expect(r.graph(120).map((x) => Math.round(x)).join(" ")).toBe("-1 10 -1 10");
+      expect(r.graph(2).length).toBe(2);
+    });
+  });
+
+  it("that a slow handler holds up are slow", () => {
+    measured((w, r) => {
+      frame(w, 6000.0);
+      frame(w, 6010.0);
+      frame(w, 6210.0);
+      is(r.figures().frame?.worst, 200.0);
+      expect(r.figures().missed).toBe(19);
+    });
+  });
+
+  it("that end leave nothing running, and no figure of 0", () => {
+    measured((w, r) => {
+      let rests = 0;
+      r.add({
+        change: () => false,
+        rest: () => {
+          rests += 1;
+        },
+      });
+      frame(w, 6000.0);
+      frame(w, 6010.0, {}, false);
+      w.pass(480.0);
+      expect(`${r.running} ${rests}`).toBe("true 0");
+      w.pass(600.0);
+      expect(`${r.running} ${rests}`).toBe("false 1");
+      expect(r.figures().fps).toBe(null);
+      expect(r.figures().state).toBe("idle");
+      // Nobody looks again and again.
+      expect(w.waits.length).toBe(0);
+    });
+  });
+
+  it("that a hidden window never gets are not waited for", () => {
+    measured((w, r) => {
+      frame(w, 6000.0);
+      frame(w, 6010.0);
+      w.pass(1000.0);
+      expect(r.running).toBe(true);
+      w.pass(2000.0);
+      expect(`${r.running} ${w.waits.length}`).toBe("false 0");
+    });
+  });
+
+  it("that nobody could see are none", () => {
+    measured((w, r) => {
+      frame(w, 6000.0);
+      meter.to(Part.App);
+      meter.begin(6.01, 0.01);
+      w.pass(5.0);
+      meter.end(false);
+      meter.rest(false);
+      expect(r.figures().frames).toBe(1);
+      frame(w, 6020.0, { app: 1.0 });
+      is(r.figures().cpu?.worst, 1.0);
+    });
+  });
+});
+
+describe("the CPU", () => {
+  it("has its parts, which add up, and what it waits for is none", () => {
+    measured((w, r) => {
+      const work = { app: 1.0, layout: 2.0, paint: 0.5, world: 3.0, handOver: 0.25, wait: 4.0 };
+      frame(w, 6000.0, work);
+      frame(w, 6020.0, { ...work, layout: 4.0 });
+      const c = r.figures().cpu;
+      is(c?.app, 1.0);
+      is(c?.layout, 3.0);
+      is(c?.paint, 0.5);
+      is(c?.world, 3.0);
+      is(c?.handOver, 0.25);
+      is(c?.wait, 4.0);
+      is(c?.median, 6.75);
+      is(c?.worst, 8.75);
+    });
+  });
+
+  it("counts handlers for the frame they lead to, and those that lead to none for no frame", () => {
+    measured((w, r) => {
+      const handler = (ms: f64, due: bool): void => {
+        meter.to(Part.App);
+        w.pass(ms);
+        if (due) {
+          meter.ask();
+        }
+        meter.rest(due);
+      };
+      frame(w, 6000.0, {}, false);
+      handler(7.0, false);
+      handler(2.0, true);
+      w.pass(3.0);
+      frame(w, 6100.0, { app: 1.0 }, false);
+      is(r.figures().cpu?.worst, 3.0);
+    });
+  });
+
+  it("isn't blamed for the display's own work", () => {
+    measured((w, r) => {
+      r.add({
+        change: () => {
+          w.pass(1.5);
+          return true;
+        },
+        rest: () => {},
+      });
+      for (let i = 0; i < 60; i++) {
+        const at = 6000.0 + i * 10.0;
+        w.pass(at - w.time);
+        meter.to(Part.App);
+        meter.begin(at / 1000.0, 0.01);
+        // A frame that it changes takes the app longer too: its layout is in there.
+        w.pass(w.time > at + 1.0 ? 5.0 : 2.0);
+        meter.end(true);
+        meter.ask();
+        meter.rest(true);
+      }
+      const f = r.figures();
+      // Four a second at most.
+      expect(f.own.frames).toBe(3);
+      is(f.own.ms, 4.5 / 60.0);
+      is(f.own.changed, 5.0);
+      is(f.cpu?.worst, 2.0);
+      is(f.cpu?.app, 2.0);
+    });
+  });
+});
+
+describe("a display", () => {
+  it("changes in frames that come, never in two after another", () => {
+    measured((w, r) => {
+      const changes: f64[] = [];
+      r.add({
+        change: () => {
+          changes.push(w.time);
+          return true;
+        },
+        rest: () => {},
+      });
+      // Slower than it may change.
+      for (let i = 0; i < 8; i++) {
+        frame(w, 6000.0 + i * 300.0);
+      }
+      expect(changes.join(" ")).toBe("6300 6900 7500 8100");
+      w.pass(10000.0);
+      expect(changes.length).toBe(4);
+    });
+  });
+
+  it("has a frame of its own at rest, which counts for nothing", () => {
+    measured((w, r) => {
+      r.add({
+        change: () => false,
+        rest: () => {
+          // As a signal does that is written here, and the end of that turn.
+          meter.ask();
+        },
+      });
+      frame(w, 6000.0);
+      frame(w, 6010.0, {}, false);
+      w.pass(1000.0);
+      meter.ask();
+      meter.rest(true);
+      frame(w, 7010.0, { layout: 9.0 }, false);
+      const f = r.figures();
+      expect(`${f.frames} ${f.state}`).toBe("2 idle");
+      is(f.cpu?.worst, 0.0);
+      // The app's next one is one again.
+      meter.ask();
+      frame(w, 7100.0, { layout: 1.0 }, false);
+      is(r.figures().cpu?.worst, 1.0);
+    });
+  });
+});
+
+describe("the GPU", () => {
+  it("has the passes of each frame, once all of it is known", () => {
+    measured((w, r) => {
+      for (let i = 0; i < 6; i++) {
+        meter.to(Part.App);
+        w.pass(10.0);
+        // Each is told of two frames later.
+        w.gpu.answered = w.gpu.submits < 4 ? 0 : w.gpu.submits - 4;
+        meter.begin(w.time / 1000.0, 0.01);
+        w.submit("shadows", 1.0);
+        w.submit("light", i === 5 ? 90.0 : 3.0);
+        meter.end(true);
+        meter.ask();
+        if (i < 2) {
+          expect(r.figures().gpu).toBe(null);
+        }
+      }
+      const g = r.figures().gpu;
+      is(g?.ms, 4.0);
+      expect(g?.passes.map((p) => `${p.name} ${p.ms.toFixed(1)}`).join(", ")).toBe(
+        "light 3.0, shadows 1.0",
+      );
+    });
+  });
+
+  it("is timed after a rest and in every fourth frame or so, and those alone count", () => {
+    measured((w, r) => {
+      let timed = "";
+      for (let i = 0; i < 26; i++) {
+        w.gpu.answered = w.gpu.submits;
+        if (i === 25) {
+          // Nothing asked for it: a rest was before it.
+          meter.rest(false);
+          w.pass(400.0);
+        }
+        meter.begin(w.time / 1000.0, 0.01);
+        timed += w.timed ? "x" : ".";
+        w.submit("light", 3.0);
+        w.pass(10.0);
+        meter.end(true);
+        if (i < 24) {
+          meter.ask();
+        }
+      }
+      expect(timed).toBe("x..x....x...x..x....x...xx");
+      is(r.figures().gpu?.ms, 3.0);
+    });
+  });
+
+  it("has each pass with its own frame, when several are told of at once", () => {
+    const p = new Passes({ submits: 0, answered: 0, untimed: 0 });
+    // One that isn't timed before one that is.
+    p.shown({ submits: 1, answered: 0, untimed: 0 }, false);
+    p.shown({ submits: 2, answered: 0, untimed: 0 }, true);
+    const light: PassTime = { name: "light", ms: 3.0, begin: 0.0, end: 3.0, submit: 2 };
+    p.take([light], { submits: 2, answered: 2, untimed: 0 }, 100.0);
+    is(p.figures(0.0)?.ms, 3.0);
+  });
+
+  it("shows the three dearest, those of one name together", () => {
+    measured((w, r) => {
+      for (const [name, ms] of [
+        ["a", 1.0],
+        ["blur", 2.0],
+        ["b", 3.0],
+        ["blur", 2.0],
+        ["c", 0.5],
+      ] as [string, f64][]) {
+        w.submit(name, ms);
+      }
+      frame(w, 6000.0);
+      w.gpu.answered = w.gpu.submits;
+      frame(w, 6010.0);
+      const g = r.figures().gpu;
+      is(g?.ms, 8.5);
+      expect(g?.passes.map((p) => p.name).join(" ")).toBe("blur b a");
+    });
+  });
+
+  it("isn't told of where the times of passes are missing", () => {
+    measured((w, r) => {
+      w.submit("light", 1.0);
+      frame(w, 6000.0);
+      w.gpu.answered = 1;
+      w.gpu.untimed = 5;
+      frame(w, 6010.0);
+      expect(r.figures().gpu).toBe(null);
+    });
+  });
+
+  it("isn't blamed for the display's passes", () => {
+    measured((w, r) => {
+      w.submit("light", 1.0);
+      r.own(() => {
+        w.submit("panel", 5.0);
+      });
+      frame(w, 6000.0);
+      w.gpu.answered = 2;
+      w.submit("light", 1.0);
+      frame(w, 6010.0);
+      is(r.figures().gpu?.ms, 1.0);
+      w.gpu.answered = 3;
+      frame(w, 6020.0);
+      is(r.figures().gpu?.ms, 1.0);
+    });
+  });
+
+  it("isn't known where the system doesn't tell, nor its memory", () => {
+    const w = new World();
+    w.hasClock = false;
+    measured(
+      (w, r) => {
+        frame(w, 6000.0);
+        frame(w, 6010.0);
+        expect(r.figures().gpu).toBe(null);
+        expect(r.figures().memory.gpu).toBe(null);
+        w.memory = 4096;
+        expect(r.figures().memory.gpu).toBe(4096);
+      },
+      w,
+    );
+  });
+});
+
+describe("worlds in 3D", () => {
+  it("are added up, of the last frame", () => {
+    measured((w, r) => {
+      frame(w, 6000.0);
+      expect(r.figures().draws).toBe(null);
+      meter.drew(5, 3, 1000, 1);
+      meter.drew(2, 1, 500, 0);
+      frame(w, 6010.0);
+      const f = r.figures();
+      expect(`${f.objects} ${f.draws} ${f.triangles} ${f.waiting}`).toBe("7 4 1500 1");
+      frame(w, 6020.0);
+      expect(r.figures().draws).toBe(null);
+    });
+  });
+});
+
+describe("whoever watches", () => {
+  it("is told of each frame, until it doesn't want to be", () => {
+    measured((w, r) => {
+      const told: string[] = [];
+      const stop = r.watch((f: FrameTimes) => {
+        told.push(`${f.ms === null ? "-" : f.ms.toFixed(0)} ${f.cpu.toFixed(0)} ${f.missed}`);
+      });
+      frame(w, 6000.0, { app: 2.0 });
+      frame(w, 6020.0, { layout: 3.0 });
+      stop();
+      stop();
+      frame(w, 6030.0);
+      expect(told.join(", ")).toBe("- 2 0, 20 3 1");
+      expect(r.on).toBe(true);
+    });
+  });
+});
+
+describe("off", () => {
+  it("nobody reads a clock, times the GPU or takes the figures for true", () => {
+    const w = new World();
+    measured(
+      (w, r) => {
+        r.release();
+        expect(w.timed).toBe(false);
+        const reads = w.reads;
+        frame(w, 6000.0, { app: 1.0 });
+        expect(w.reads).toBe(reads);
+        expect(`${r.figures().state} ${r.figures().fps}`).toBe("off null");
+        r.hold();
+        expect(w.timed).toBe(true);
+        expect(r.figures().frames).toBe(0);
+      },
+      w,
+    );
+  });
+});

@@ -2,6 +2,7 @@
 // the keyboard goes elsewhere, is native/common's.
 #include "win.h"
 
+#include <math.h>
 #include <stdlib.h>
 
 static int held(int vk) { return GetKeyState(vk) < 0; }
@@ -83,12 +84,36 @@ void vui_let_go(vui_window *w) {
   buttons_up(w, still);
 }
 
+// Two fingers on a precision touchpad: Windows makes a wheel of them, with a Control that nobody holds. It doesn't say when
+// they are lifted: the pinch is over when nothing more comes for a while, or something else does.
+enum { PINCH_TIMER = 1, PINCH_OVER = 200 }; // milliseconds
+static void pinch(vui_window *w, int32_t phase, double larger) {
+  win_window *o = vui_win_of(w);
+  o->pinching = phase != VUI_PHASE_END;
+  if (o->pinching) SetTimer(o->hwnd, PINCH_TIMER, PINCH_OVER, NULL);
+  else KillTimer(o->hwnd, PINCH_TIMER);
+  vui_told_pinch(w, (vui_event){.x = larger, .b = phase, .c = vui_mods_now(w), .z = vui_now(), .at_x = o->pinch_x,
+                                .at_y = o->pinch_y});
+}
+static void end_pinch(vui_window *w) {
+  if (vui_win_of(w)->pinching) pinch(w, VUI_PHASE_END, 0);
+}
+static void pinched(vui_window *w, double steps, POINT at) {
+  win_window *o = vui_win_of(w);
+  o->pinch_x = at.x / w->scale;
+  o->pinch_y = at.y / w->scale;
+  if (!o->pinching) pinch(w, VUI_PHASE_BEGIN, 0);
+  // As programs zoom by a wheel: a tenth for each of its steps, and as much back.
+  pinch(w, VUI_PHASE_MOVE, pow(1.1, steps) - 1);
+}
+
 static void button(vui_window *w, int n, int down, LPARAM lp) {
   win_window *o = vui_win_of(w);
   int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
   o->last_x = x;
   o->last_y = y;
   if (down) {
+    end_pinch(w);
     DWORD at = (DWORD)GetMessageTime();
     int close = abs(x - o->click_x) <= GetSystemMetrics(SM_CXDOUBLECLK) / 2 &&
                 abs(y - o->click_y) <= GetSystemMetrics(SM_CYDOUBLECLK) / 2;
@@ -124,11 +149,16 @@ static void moved(vui_window *w, WPARAM wp, LPARAM lp) {
 
 static void wheel(vui_window *w, WPARAM wp, LPARAM lp, int across) {
   double steps = GET_WHEEL_DELTA_WPARAM(wp) / (double)WHEEL_DELTA;
+  POINT at = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)}; // of the screen
+  ScreenToClient(vui_win_of(w)->hwnd, &at);
+  if (!across && (GET_KEYSTATE_WPARAM(wp) & MK_CONTROL) && !held(VK_CONTROL)) {
+    pinched(w, steps, at);
+    return;
+  }
+  end_pinch(w);
   UINT lines = 3;
   SystemParametersInfoW(across ? SPI_GETWHEELSCROLLCHARS : SPI_GETWHEELSCROLLLINES, 0, &lines, 0);
   double by = steps * (lines == WHEEL_PAGESCROLL ? w->height : lines * 16.0);
-  POINT at = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)}; // of the screen
-  ScreenToClient(vui_win_of(w)->hwnd, &at);
   vui_event e = {.c = vui_mods_now(w), .z = vui_now(), .at_x = at.x / w->scale, .at_y = at.y / w->scale};
   // The content moves the other way than the wheel tilts; with Shift a wheel goes across.
   if (across) e.x = -by;
@@ -217,6 +247,10 @@ int vui_input_message(vui_window *w, UINT m, WPARAM wp, LPARAM lp, LRESULT *resu
     case WM_MOUSEWHEEL:
     case WM_MOUSEHWHEEL:
       wheel(w, wp, lp, m == WM_MOUSEHWHEEL);
+      return 1;
+    case WM_TIMER:
+      if (wp != PINCH_TIMER) return 0;
+      end_pinch(w);
       return 1;
     case WM_CAPTURECHANGED:
       if ((HWND)lp != o->hwnd) buttons_up(w, 0);

@@ -1,0 +1,612 @@
+// game: the cameras, without a picture: where they are and how they are turned.
+import { Event, Key } from "velvet-platform";
+import {
+  Blend,
+  FirstPerson,
+  Follow,
+  Input,
+  Loop,
+  mouseMove,
+  key,
+  Path,
+  Pose,
+  Quat,
+  Shake,
+  stick,
+  vec3,
+  Vec3,
+  wasd,
+} from "../src/lib";
+import { describe, expect, it } from "velt/test";
+
+const AHEAD: Vec3 = { x: 0.0, y: 0.0, z: -1.0 };
+const UP: Vec3 = { x: 0.0, y: 1.0, z: 0.0 };
+const NONE: Vec3 = { x: 0.0, y: 0.0, z: 0.0 };
+
+/** Metres between two poses, and the length between where they look and where their tops are. */
+function apart(a: Pose, b: Pose): f64 {
+  return (
+    a.position.distanceTo(b.position) +
+    a.rotation.rotate(AHEAD).distanceTo(b.rotation.rotate(AHEAD)) +
+    a.rotation.rotate(UP).distanceTo(b.rotation.rotate(UP))
+  );
+}
+
+function near(a: Vec3, b: Vec3, by: f64 = 1e-9): bool {
+  return a.distanceTo(b) <= by;
+}
+
+function still(position: Vec3 = NONE): Pose {
+  return { position, rotation: Quat.none };
+}
+
+describe("a camera in somebody's head", () => {
+  it("looks to where the mouse goes at once, and no further than straight up and down", () => {
+    const [me, behind] = [new FirstPerson(), new Follow({ pitch: 0.0 })];
+    me.look(0.3, 0.2);
+    behind.look(0.3, 0.2);
+    const seen = me.draw(NONE, 0.0).rotation.rotate(AHEAD);
+    // To the right and down.
+    expect(
+      near(
+        seen,
+        vec3(Math.sin(0.3) * Math.cos(0.2), -Math.sin(0.2), -Math.cos(0.3) * Math.cos(0.2)),
+      ),
+    ).toBe(true);
+    // The other camera has the same signs.
+    expect(near(seen, behind.draw(NONE, 0.0).rotation.rotate(AHEAD))).toBe(true);
+    me.look(0.0, -9.0);
+    expect(me.pitch).toBe(1.5);
+    me.look(0.0, 9.0);
+    expect(me.pitch).toBe(-1.5);
+  });
+
+  it("walks to where it looks, no faster aslant, and faster when it runs", () => {
+    const me = new FirstPerson({ acceleration: 1e9 });
+    expect(near(me.step({ x: 0.0, y: -1.0 }, 1.0), vec3(0.0, 0.0, -1.6), 1e-6)).toBe(true);
+    expect(near(me.step({ x: 1.0, y: 0.0 }, 1.0), vec3(1.6, 0.0, 0.0), 1e-6)).toBe(true);
+    me.yaw = Math.PI / 2.0;
+    expect(near(me.step({ x: 0.0, y: -1.0 }, 1.0), vec3(-1.6, 0.0, 0.0), 1e-6)).toBe(true);
+    expect(me.step({ x: 1.0, y: 1.0 }, 1.0).length().toFixed(5)).toBe("1.60000");
+    expect(me.step({ x: 0.0, y: -0.5 }, 1.0).length().toFixed(5)).toBe("0.80000");
+    expect(me.step({ x: 0.0, y: -1.0 }, 1.0, true).length().toFixed(5)).toBe("4.50000");
+  });
+
+  it("gathers speed and slows down, by the same way at 30 and at 120 steps a second", () => {
+    const ways: f64[] = [];
+    for (const rate of [1.0, 30.0, 120.0]) {
+      const me = new FirstPerson({ walk: 3.0, acceleration: 6.0, deceleration: 4.0 });
+      let way = 0.0;
+      for (let i = 0; i < rate; i++) {
+        way += me.step({ x: 0.0, y: -1.0 }, 1.0 / rate).length();
+      }
+      ways.push(way);
+      for (let i = 0; i < rate; i++) {
+        way += me.step({ x: 0.0, y: 0.0 }, 1.0 / rate).length();
+      }
+      ways.push(way);
+      expect(me.speed.length()).toBe(0.0);
+    }
+    // Half a second to be at 3 m/s, three quarters to stand.
+    expect(ways.map((w) => w.toFixed(6)).join(" ")).toBe(
+      "2.250000 3.375000 2.250000 3.375000 2.250000 3.375000",
+    );
+  });
+
+  it("goes up and down softly on stairs, sideways exactly, and the same at any rate", () => {
+    const seen: Pose[] = [];
+    for (const rate of [2.0, 30.0, 120.0]) {
+      const me = new FirstPerson();
+      expect(me.draw(vec3(0.0, 9.0, 0.0), 0.02).position.y).toBe(10.7);
+      let pose = still();
+      for (let i = 1; i <= rate; i++) {
+        // Two metres up in a second.
+        pose = me.draw(vec3(i as f64, 9.0 + 2.0 * i / rate, 0.0), 1.0 / rate);
+        expect(pose.position.x).toBe(i as f64);
+      }
+      // Behind by its speed / 12.
+      expect((12.7 - pose.position.y).toFixed(4)).toBe("0.1667");
+      seen.push(pose);
+    }
+    // A step up isn't seen at once; one like a house isn't waited for.
+    const me = new FirstPerson();
+    me.draw(NONE, 0.01);
+    expect(me.draw(vec3(0.0, 0.2, 0.0), 1e-6).position.y < 1.71).toBe(true);
+    expect(me.draw(vec3(0.0, 9.0, 0.0), 1e-6).position.y.toFixed(4)).toBe("10.2000");
+    me.snap();
+    expect(me.draw(vec3(0.0, 5.0, 0.0), 0.01).position.y).toBe(6.7);
+    // In the air the eyes go with the feet.
+    expect(me.draw(vec3(0.0, 5.3, 0.0), 0.01, { airborne: true }).position.y.toFixed(6)).toBe(
+      "7.000000",
+    );
+  });
+});
+
+describe("a camera behind somebody", () => {
+  it("is where it is at 120 pictures a second also at 30, and after one long one", () => {
+    const seen: Pose[] = [];
+    const speed = vec3(6.0, 0.0, -2.0);
+    for (const rate of [1.0, 30.0, 120.0]) {
+      const behind = new Follow({ lookAhead: 0.0 });
+      behind.draw(NONE, 0.0);
+      let pose = still();
+      for (let i = 1; i <= rate; i++) {
+        const t = i / rate;
+        pose = behind.draw(speed * t + vec3(0.0, t, 0.0), 1.0 / rate, { speed });
+      }
+      seen.push(pose);
+    }
+    expect(apart(seen[2], seen[1]) < 1e-9).toBe(true);
+    expect(apart(seen[2], seen[0]) < 1e-9).toBe(true);
+    // Behind by the speed / 11, but for the little that e leaves.
+    const free = new Follow({ lookAhead: 0.0 }).draw(speed + UP, 0.0).position;
+    const lag = free - seen[2].position;
+    expect(Math.abs(lag.x - 6.0 / 11.0) < 1e-4).toBe(true);
+    expect(Math.abs(lag.y - 1.0 / 6.0) < 1e-3).toBe(true);
+  });
+
+  it("looks ahead of who it follows, nearly the same at 30 and at 120", () => {
+    const seen: f64[] = [];
+    for (const rate of [30.0, 120.0]) {
+      const behind = new Follow({ lookAhead: 0.5, stiffness: 1e6 });
+      behind.draw(NONE, 0.0);
+      let pose = still();
+      for (let i = 1; i <= rate * 0.5; i++) {
+        pose = behind.draw(NONE, 1.0 / rate, { speed: vec3(4.0, 0.0, 0.0) });
+      }
+      seen.push(pose.position.x);
+    }
+    expect(seen.map((x) => x.toFixed(3)).join(" ")).toBe("1.554 1.554");
+  });
+
+  it("turns at once when the player looks around, with the target where it was", () => {
+    const behind = new Follow({ pitch: 0.0, distance: 5.0, height: 1.0 });
+    expect(near(behind.draw(NONE, 0.01).position, vec3(0.0, 1.0, 5.0))).toBe(true);
+    behind.look(Math.PI / 2.0, 0.0);
+    expect(near(behind.draw(NONE, 0.001).position, vec3(-5.0, 1.0, 0.0))).toBe(true);
+  });
+
+  it("is never beyond what is free: nearer at once, and back softly", () => {
+    let wall = 6.0;
+    const behind = new Follow({ pitch: 0.0, free: (_, _d, most) => Math.min(wall, most) });
+    const far = (): f64 => {
+      behind.draw(NONE, 1.0 / 60.0);
+      return behind.far;
+    };
+    expect(far()).toBe(6.0);
+    wall = 0.4;
+    expect(far()).toBe(0.4);
+    wall = 6.0;
+    const first = far();
+    expect(first > 0.4 && first < 0.7).toBe(true);
+    for (let i = 0; i < 300; i++) {
+      wall = 3.0 + 2.5 * Math.sin(i * 0.3);
+      expect(far() <= wall).toBe(true);
+    }
+    // The way back is the same at another rate.
+    const backs: f64[] = [];
+    for (const rate of [1.0, 30.0, 120.0]) {
+      let room = 1.0;
+      const other = new Follow({ free: (_, _d, most) => Math.min(room, most) });
+      other.draw(NONE, 0.0);
+      room = 9.0;
+      for (let i = 0; i < rate; i++) {
+        other.draw(NONE, 1.0 / rate);
+      }
+      backs.push(other.far);
+    }
+    expect(backs.map((b) => b.toFixed(6)).join(" ")).toBe("5.546410 5.546410 5.546410");
+  });
+
+  it(
+    "goes softly to another distance, nearer as well as further, by the same way at any rate",
+    () => {
+      const seen: string[] = [];
+      for (const rate of [1.0, 30.0, 120.0]) {
+        const behind = new Follow({ distance: 8.0, free: (_, _d, most) => most });
+        behind.draw(NONE, 0.0);
+        for (const distance of [2.0, 8.0]) {
+          behind.distance = distance;
+          behind.draw(NONE, 0.0);
+          // Not at once.
+          seen.push(behind.far.toFixed(5));
+          for (let i = 0; i < rate; i++) {
+            behind.draw(NONE, 1.0 / rate);
+          }
+          seen.push(behind.far.toFixed(5));
+        }
+      }
+      const once = "8.00000 2.54431 2.54431 7.50507";
+      expect(seen.join(" ")).toBe(`${once} ${once} ${once}`);
+    },
+  );
+
+  it("doesn't look at a place behind a wall that is ahead", () => {
+    // A wall at x = 1; it runs towards it.
+    const behind = new Follow({
+      pitch: 0.0,
+      lookAhead: 1.0,
+      free: (from, d, most) => d.x > 1e-9 ? Math.min((1.0 - from.x) / d.x, most) : most,
+    });
+    for (let i = 0; i < 100; i++) {
+      const x = behind.draw(NONE, 0.02, { speed: vec3(5.0, 0.0, 0.0) }).position.x;
+      expect(x <= 1.0 + 1e-9).toBe(true);
+    }
+  });
+
+  it("goes in once and back once when a post passes by", () => {
+    // A post 3 m behind, a quarter of a metre thick, going from the left to the right.
+    let post = -1.0;
+    const behind = new Follow({
+      pitch: 0.0,
+      free: (from, d, most) =>
+        d.z > 0.5 && Math.abs(from.x + d.x * 3.0 - post) < 0.125 ? Math.min(2.8, most) : most,
+    });
+    behind.draw(NONE, 0.0);
+    let [ins, turns, before, way] = [0, 0, behind.far, 0.0];
+    for (let i = 0; i < 240; i++) {
+      post += 1.0 / 120.0;
+      behind.draw(NONE, 1.0 / 120.0);
+      const by = behind.far - before;
+      ins += by < -1e-9 ? 1 : 0;
+      if (Math.abs(by) > 1e-9 && by * way <= 0.0) {
+        turns += 1;
+        way = by;
+      }
+      before = behind.far;
+    }
+    expect(`${ins} in, ${turns} ways`).toBe("1 in, 2 ways");
+  });
+
+  it("hardly goes up with a jump, but is never far below", () => {
+    const [walks, jumps] = [new Follow({ pitch: 0.0 }), new Follow({ pitch: 0.0 })];
+    walks.draw(NONE, 0.0);
+    jumps.draw(NONE, 0.0);
+    const top = vec3(0.0, 1.0, 0.0);
+    const walked = walks.draw(top, 0.2).position.y;
+    const jumped = jumps.draw(top, 0.2, { airborne: true }).position.y;
+    expect(walked - 1.6 > 0.4 && jumped - 1.6 < 0.15).toBe(true);
+    expect(jumps.draw(vec3(0.0, 9.0, 0.0), 0.001, { airborne: true }).position.y.toFixed(3)).toBe(
+      "8.700",
+    );
+    jumps.snap();
+    expect(jumps.draw(NONE, 0.001).position.y).toBe(1.6);
+  });
+
+  it("turns along only when it is asked to, and not while the player looks around", () => {
+    const right = { speed: vec3(4.0, 0.0, 0.0) };
+    const turned = (drift: f64, rate: f64, seconds: f64): f64 => {
+      const behind = new Follow({ drift });
+      behind.look(0.0, 0.01);
+      for (let i = 0; i < Math.round(seconds * rate); i++) {
+        behind.draw(NONE, 1.0 / rate, right);
+      }
+      return behind.yaw;
+    };
+    expect(turned(0.0, 60.0, 3.0)).toBe(0.0);
+    expect(turned(0.05, 60.0, 1.0)).toBe(0.0);
+    const [slow, fast] = [turned(0.05, 30.0, 2.1), turned(0.05, 120.0, 2.1)];
+    expect(slow < -0.18 && slow > -0.21 && Math.abs(slow - fast) < 1e-3).toBe(true);
+  });
+});
+
+describe("a path", () => {
+  const corner: Vec3 = vec3(0.0, 1.0, 0.0);
+  const round = (): Path => new Path(
+    [
+      { position: vec3(10.0, 2.0, 0.0), target: corner },
+      { position: vec3(0.0, 5.0, 14.0), target: corner },
+      { position: vec3(-6.0, 2.0, 0.0), target: vec3(0.0, 3.0, 2.0) },
+      { position: vec3(0.0, 1.0, -9.0), target: corner },
+    ],
+    { round: true },
+  );
+
+  it("begins at the first stop, ends at the last and goes through those between", () => {
+    const path = new Path([
+      { position: vec3(0.0, 0.0, 0.0), target: vec3(0.0, 0.0, -9.0) },
+      { position: vec3(4.0, 0.0, 0.0), target: vec3(9.0, 0.0, 0.0) },
+      { position: vec3(4.0, 0.0, 3.0), target: vec3(4.0, 0.0, 9.0) },
+    ]);
+    expect(near(path.at(-5.0).position, NONE)).toBe(true);
+    expect(near(path.at(0.0).rotation.rotate(AHEAD), AHEAD)).toBe(true);
+    expect(near(path.at(1e9).position, vec3(4.0, 0.0, 3.0))).toBe(true);
+    expect(near(path.at(1e9).rotation.rotate(AHEAD), vec3(0.0, 0.0, 1.0), 1e-6)).toBe(true);
+    let nearest = 9.0;
+    for (let m = 0.0; m < path.length; m += 0.01) {
+      nearest = Math.min(nearest, path.at(m).position.distanceTo(vec3(4.0, 0.0, 0.0)));
+    }
+    expect(nearest < 0.006).toBe(true);
+    expect(near(path.at(0.0 / 0.0).position, NONE)).toBe(true);
+  });
+
+  it("is as long as its metres say, everywhere within one part in a thousand", () => {
+    const path = round();
+    const by = path.length / 10000.0;
+    let most = 0.0;
+    for (let i = 0; i < 10000; i++) {
+      const gone = path.at(i * by).position.distanceTo(path.at((i + 1) * by).position);
+      most = Math.max(most, Math.abs(gone / by - 1.0));
+    }
+    expect(most < 0.001).toBe(true);
+  });
+
+  it("begins as it ends when it goes round, also in the middle of turning over", () => {
+    // The first stop is just beyond what it looks down at.
+    const path = new Path(
+      [
+        { position: vec3(0.3, 5.0, 0.0), target: NONE },
+        { position: vec3(0.0, 5.0, 12.0), target: NONE },
+        { position: vec3(-8.0, 5.0, 0.0), target: NONE },
+      ],
+      { round: true },
+    );
+    expect(apart(path.at(0.0), path.at(path.length - 1e-9)) < 1e-6).toBe(true);
+  });
+
+  it("has no corner, also where it begins again", () => {
+    const path = round();
+    expect(apart(path.at(0.0), path.at(path.length)) < 1e-6).toBe(true);
+    expect(apart(path.at(3.0), path.at(3.0 + 2.0 * path.length)) < 1e-6).toBe(true);
+    // A bend is less the nearer one looks; a corner isn't.
+    const by = 0.01;
+    for (let m = 0.0; m < path.length + 1.0; m += by) {
+      const [a, b, c] = [path.at(m - by), path.at(m), path.at(m + by)];
+      const [came, goes] = [
+        (b.position - a.position) * (1.0 / by),
+        (c.position - b.position) * (1.0 / by),
+      ];
+      expect(came.distanceTo(goes) < 0.03).toBe(true);
+    }
+  });
+
+  it("looks at one target all the way when both stops do", () => {
+    const path = round();
+    const way = path.at(1.0);
+    expect(near(way.rotation.rotate(AHEAD), (corner - way.position).normalized(), 1e-3)).toBe(true);
+  });
+
+  it("doesn't turn over from one picture to the next, looking straight up, down or back", () => {
+    const paths = [
+      // Straight over what it looks at.
+      new Path([
+        { position: vec3(-5.0, 5.0, 0.0), target: NONE },
+        { position: vec3(5.0, 5.0, 0.0), target: NONE },
+      ]),
+      // From straight down to straight up.
+      new Path([
+        { position: NONE, target: vec3(0.0, -9.0, 0.0) },
+        { position: vec3(6.0, 0.0, 0.0), target: vec3(6.0, 9.0, 0.0) },
+      ]),
+      // From ahead to straight behind.
+      new Path([
+        { position: NONE, target: vec3(0.0, 0.0, -90.0) },
+        { position: vec3(0.0, 0.0, -6.0), target: vec3(0.0, 0.0, 90.0) },
+      ]),
+      // Round and round over it.
+      new Path(
+        [
+          { position: vec3(-5.0, 5.0, 0.0), target: NONE },
+          { position: vec3(5.0, 5.0, 0.0), target: NONE },
+          { position: vec3(0.0, 5.0, 8.0), target: NONE },
+        ],
+        { round: true },
+      ),
+    ];
+    for (const path of paths) {
+      let before = path.at(0.0);
+      const by = path.length / 600.0;
+      for (let i = 1; i <= 600; i++) {
+        const now = path.at(i * by);
+        // Half a turn in 600 pictures is 0.005 each; at once it would be 2.
+        expect(now.rotation.rotate(UP).distanceTo(before.rotation.rotate(UP)) < 0.1).toBe(true);
+        expect(now.rotation.rotate(AHEAD).distanceTo(before.rotation.rotate(AHEAD)) < 0.1).toBe(
+          true,
+        );
+        before = now;
+      }
+    }
+    // It begins as it goes on, and doesn't roll there first.
+    expect(
+      paths[1].at(0.0).rotation.rotate(UP).distanceTo(paths[1].at(0.5).rotation.rotate(UP)) < 0.1,
+    ).toBe(true);
+    // Beyond it, it is upright again.
+    expect(paths[0].at(paths[0].length).rotation.rotate(UP).y > 0.7).toBe(true);
+  });
+
+  it("refuses less than two stops, and two at one place", () => {
+    const stop = { position: NONE, target: AHEAD };
+    expect(() => new Path([stop])).toThrow("1 stops");
+    expect(() => new Path([stop, stop])).toThrow("0 and 1");
+  });
+});
+
+describe("a shake", () => {
+  it("begins where the picture is, stays within its size and is over in its time", () => {
+    const shake = new Shake({ size: 0.2, seconds: 0.5 });
+    const at = still(vec3(1.0, 2.0, 3.0));
+    expect(apart(shake.on(at, 0.1), at)).toBe(0.0);
+    shake.add();
+    expect(apart(shake.on(at, 1e-6), at) < 1e-3).toBe(true);
+    let most = 0.0;
+    for (let i = 0; i < 59; i++) {
+      most = Math.max(most, shake.on(at, 1.0 / 120.0).position.distanceTo(at.position));
+    }
+    expect(most > 0.04 && most < 0.2 * Math.sqrt(2.0)).toBe(true);
+    expect(shake.shaking).toBe(true);
+    expect(apart(shake.on(at, 0.02), at)).toBe(0.0);
+    expect(shake.shaking).toBe(false);
+  });
+
+  it("is the same after the same time at 30 and at 120 pictures a second", () => {
+    const [slow, fast] = [new Shake({ seed: 3 }), new Shake({ seed: 3 })];
+    slow.add();
+    fast.add();
+    for (let i = 0; i < 12; i++) {
+      const a = slow.on(still(), 1.0 / 30.0);
+      let b = still();
+      for (let j = 0; j < 4; j++) {
+        b = fast.on(still(), 1.0 / 120.0);
+      }
+      expect(apart(a, b) < 1e-9).toBe(true);
+      expect(a.position.length() > 1e-6).toBe(true);
+    }
+    const other = new Shake({ seed: 4 });
+    other.add();
+    const again = new Shake({ seed: 3 });
+    again.add();
+    expect(apart(other.on(still(), 0.1), again.on(still(), 0.1)) > 1e-3).toBe(true);
+  });
+
+  it("adds up to the hardest and no further, and isn't there without strength", () => {
+    const [once, often, calm] = [new Shake(), new Shake(), new Shake({ strength: 0.0 })];
+    once.add(1.0);
+    often.add(0.7);
+    often.add(0.7);
+    calm.add();
+    const [a, b] = [once.on(still(), 0.05), often.on(still(), 0.05)];
+    expect(apart(a, b)).toBe(0.0);
+    expect(apart(calm.on(still(), 0.05), still())).toBe(0.0);
+    expect(calm.shaking).toBe(false);
+    const half = new Shake({ strength: 0.5 });
+    half.add();
+    expect(half.on(still(), 0.05).position.length().toFixed(9)).toBe(
+      (a.position.length() * 0.5).toFixed(9),
+    );
+  });
+});
+
+describe("a change of cameras", () => {
+  const there: Pose = { position: vec3(10.0, 0.0, 0.0), rotation: Quat.fromAxisAngle(UP, 2.0) };
+
+  it("goes softly from what was seen to the new one, though that moves, at any rate", () => {
+    const seen: Pose[] = [];
+    for (const rate of [30.0, 120.0]) {
+      const blend = new Blend();
+      blend.on(still(), 0.1);
+      blend.to(1.0);
+      let [pose, most] = [still(), 0.0];
+      for (let i = 1; i <= rate; i++) {
+        const goal: Pose = { position: vec3(10.0, 2.0 * i / rate, 0.0), rotation: there.rotation };
+        const next = blend.on(goal, 1.0 / rate);
+        most = Math.max(most, apart(next, pose) * rate);
+        pose = next;
+        if (i === rate / 2.0) {
+          seen.push(pose);
+          expect(blend.changing).toBe(true);
+        }
+      }
+      // The times of the pictures don't add up to a second exactly.
+      const after: Pose = { position: vec3(10.0, 2.0, 0.0), rotation: there.rotation };
+      pose = blend.on(after, 1e-9);
+      // No jump: never faster than 30 a second, which would be 10 m in a third of the time.
+      expect(most < 30.0).toBe(true);
+      expect(apart(pose, { position: vec3(10.0, 2.0, 0.0), rotation: there.rotation }) < 1e-9).toBe(
+        true,
+      );
+      expect(blend.changing).toBe(false);
+    }
+    expect(Math.abs(seen[1].position.x - 5.0) < 1e-9).toBe(true);
+    expect(apart(seen[0], seen[1]) < 0.1).toBe(true);
+  });
+
+  it("begins at what is seen when it is interrupted", () => {
+    const blend = new Blend();
+    blend.on(still(), 0.1);
+    blend.to(1.0);
+    const half = blend.on(there, 0.5);
+    blend.to(1.0);
+    expect(apart(blend.on(still(), 1e-4), half) < 1e-6).toBe(true);
+    expect(apart(blend.on(still(), 1.0), still())).toBe(0.0);
+  });
+
+  it("cuts when no time is given, when nothing was seen yet, and without strength", () => {
+    const blend = new Blend();
+    blend.to(1.0);
+    expect(apart(blend.on(there, 0.01), there)).toBe(0.0);
+    expect(apart(blend.on(there, 0.01), there)).toBe(0.0);
+    blend.to(0.0);
+    expect(apart(blend.on(still(), 0.01), still())).toBe(0.0);
+    const calm = new Blend({ strength: 0.0 });
+    calm.on(still(), 0.01);
+    calm.to(1.0);
+    expect(calm.changing).toBe(false);
+    expect(apart(calm.on(there, 0.01), there)).toBe(0.0);
+  });
+});
+
+/** The place of a camera of a 3D scene, for the examples. */
+class Lens {
+  position: Vec3 = NONE;
+  rotation: Quat = Quat.none;
+}
+
+function press(key: i32): Event {
+  return { kind: "key", key, pressed: true, repeat: false, mods: 0, scancode: 0 };
+}
+
+describe("the examples in the docs", () => {
+  it("walk in first person", () => {
+    const [input, camera] = [new Input(), new Lens()];
+    const me = new FirstPerson({ run: 6.0 });
+    let [before, feet] = [vec3(0.0, 0.0, 5.0), vec3(0.0, 0.0, 5.0)];
+    input.map("move", [wasd(), stick("left")]);
+    input.map("run", [key(Key.LeftShift)]);
+    input.map("look", [mouseMove(0.002)], "picture");
+    const loop = new Loop({
+      step: (dt) => {
+        input.step(dt);
+        before = feet;
+        feet = feet + me.step(input.vector("move"), dt, input.held("run"));
+      },
+      draw: (t, seconds) => {
+        input.step(seconds, "picture");
+        const by = input.vector("look");
+        me.look(by.x, by.y);
+        const pose = me.draw(before.lerp(feet, t), seconds);
+        camera.position = pose.position;
+        camera.rotation = pose.rotation;
+        return true;
+      },
+    });
+    input.feed(press(Key.W));
+    for (let i = 0; i <= 60; i++) {
+      loop.frame(i / 60.0);
+    }
+    expect(camera.position.z < 3.7 && camera.position.z > 3.4).toBe(true);
+    expect(camera.position.y).toBe(1.7);
+  });
+
+  it("follow somebody", () => {
+    const [input, camera, shake] = [new Input(), new Lens(), new Shake()];
+    let [before, feet, speed] = [NONE, NONE, NONE];
+    const behind = new Follow({ distance: 7.0, free: (_, _d, most) => most });
+    input.map("move", [wasd(), stick("left")]);
+    input.map("look", [mouseMove(0.0026), stick("right", { perSecond: 2.7 })], "picture");
+    const loop = new Loop({
+      step: (dt) => {
+        input.step(dt);
+        const { x, y } = input.vector("move");
+        // As the camera looks.
+        speed = Quat.fromAxisAngle(UP, behind.yaw).rotate(vec3(x, 0.0, y)) * 5.0;
+        before = feet;
+        feet = feet + speed * dt;
+      },
+      draw: (t, seconds) => {
+        input.step(seconds, "picture");
+        const by = input.vector("look");
+        behind.look(by.x, by.y);
+        const pose = shake.on(behind.draw(before.lerp(feet, t), seconds, { speed }), seconds);
+        camera.position = pose.position;
+        camera.rotation = pose.rotation;
+        return true;
+      },
+    });
+    input.feed(press(Key.D));
+    for (let i = 0; i <= 60; i++) {
+      loop.frame(i / 60.0);
+    }
+    expect(camera.position.x > 4.0 && camera.position.x < 6.0).toBe(true);
+    expect(camera.position.distanceTo(vec3(camera.position.x, 1.6, 0.0)).toFixed(3)).toBe("7.000");
+  });
+});

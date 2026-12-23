@@ -405,7 +405,9 @@ static hb_paint_funcs_t *steps(void) {
 vtext_image vt_painted_box(const vt_face *f, int32_t glyph, double pixels) {
   hb_glyph_extents_t e;
   if (!steps() || !x_hb_ot_color_glyph_has_paint(hb_font_get_face(f->shapes), (hb_codepoint_t)glyph) ||
-      !hb_font_get_glyph_extents(f->shapes, (hb_codepoint_t)glyph, &e) || !e.width || !e.height) return (vtext_image){0};
+      !hb_font_get_glyph_extents(f->shapes, (hb_codepoint_t)glyph, &e)) return (vtext_image){0};
+  // Its height is below 0, as y goes up. A damaged font may have the edges the wrong way round.
+  if (e.width <= 0 || e.height >= 0) return (vtext_image){0};
   double by = f->unit * pixels;
   double left = floor(e.x_bearing * by) - 1, right = ceil(((double)e.x_bearing + e.width) * by) + 1;
   double top = floor(-e.y_bearing * by) - 1, low = ceil(-((double)e.y_bearing + e.height) * by) + 1;
@@ -415,6 +417,7 @@ vtext_image vt_painted_box(const vt_face *f, int32_t glyph, double pixels) {
 }
 
 bool vt_paint(const vt_face *f, int32_t glyph, double pixels, vtext_image i, uint8_t *into, int64_t row) {
+  if (i.width < 3 || i.height < 3) return false; // only an edge, which is clear
   painter *p = calloc(1, sizeof *p);
   if (!p) return false;
   double by = f->unit * pixels;

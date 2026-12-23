@@ -415,7 +415,7 @@ static int open(vui_window *w) {
   return 1;
 }
 static void close_window(vui_window *w) {
-  vui_bar_left(w);
+  vui_bar_closed(w);
   vui_x11_text_closed(w);
   if (of(w)->cursor) x_XFreeCursor(display, of(w)->cursor);
   x_XDestroyWindow(display, of(w)->window);

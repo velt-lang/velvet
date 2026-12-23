@@ -1,0 +1,113 @@
+// devtools (tool): what measuring costs. A page of 1,000 rows of which one changes in each frame, on a stage without a
+// window: frames with nothing measured, measured, and with the overlay on the page, in turns. From the root:
+//   velt build --release --backend cranelift packages/devtools/bench/cost.velt -o <file> && scripts/limit.pl 60 <file>
+
+import {
+  component,
+  endTurn,
+  handle,
+  inTurns,
+  meter,
+  Render,
+  scope,
+  signal,
+  Signal,
+  Stage,
+} from "velvet";
+import { Format, hasGpu, Texture, TextureUse } from "velvet-gpu";
+import { Renderer, WHITE } from "velvet-scene";
+import { FrameStats, frameStats, measureFrames } from "../src/lib";
+
+const FRAMES: i64 = 300;
+const ROUNDS: i64 = 5;
+
+const Row = component<{ n: i64; tick: Signal<i64> }>(
+  ({ props }) => () => (
+    <view style={{ direction: "row", gap: 8.0 }}>
+      <text>Row {props.n}</text>
+      <text>{props.n === 7 ? props.tick.value : 0}</text>
+    </view>
+  ),
+);
+
+/** The times of frames, turn and all, in milliseconds. */
+function run(app: Render, tick: Signal<i64>, target: Texture | null, into: f64[]): void {
+  const stage = new Stage(600.0, 800.0, 1.0, app);
+  const renderer = new Renderer(Format.Rgba8);
+  const _ = endTurn(stage);
+  for (let i: i64 = 0; i < FRAMES; i++) {
+    const at = performance.now();
+    tick.value += 1;
+    if (endTurn(stage)) {
+      meter.ask();
+    }
+    // Frames of a screen of 60 Hz, as far as the figures know.
+    const time = performance.now() / 1000.0;
+    if (handle({ kind: "frame", time, interval: 1.0 / 60.0 }, stage)) {
+      stage.frame();
+      if (target !== null) {
+        renderer.render(stage.scene, target, WHITE);
+      }
+      meter.end(true);
+    }
+    if (i > 20) {
+      into.push(performance.now() - at);
+    }
+    // The figures change by the clock: as many changes for so many frames as at 60 Hz would take their time.
+    const until = at + 4.0;
+    while (performance.now() < until) {}
+  }
+  stage.dispose();
+}
+
+function say(name: string, times: f64[]): void {
+  const t = times.toSorted((a, b) => a - b);
+  const at = (q: f64) => t[Math.floor((t.length - 1.0) * q)].toFixed(4);
+  const mean = times.reduce((a, b) => a + b, 0.0) / (times.length as f64);
+  console.log(`${name.padEnd(10)} best ${at(0.0)}, half ${at(0.5)}, mean ${mean.toFixed(4)} ms`);
+}
+
+function main() {
+  const own = scope();
+  const tick = own.run(() => signal<i64>(0));
+  const target = hasGpu() ? Texture.create(600, 800, Format.Rgba8, TextureUse.Target) : null;
+  const rows: i64[] = [];
+  for (let i: i64 = 0; i < 1000; i++) {
+    rows.push(i);
+  }
+  const app: Render = () => (
+    <view>
+      {rows.map((n) => (
+        <Row key={n} n={n} tick={tick} />
+      ))}
+    </view>
+  );
+  const [off, on, shown]: [f64[], f64[], f64[]] = [[], [], []];
+  inTurns(true);
+  for (let i: i64 = 0; i < ROUNDS; i++) {
+    run(app, tick, target, off);
+    measureFrames(true);
+    run(app, tick, target, on);
+    if (i === ROUNDS - 1) {
+      const f = frameStats();
+      console.log(`own work: ${f.own.ms.toFixed(4)} ms a frame, measured`);
+    }
+    measureFrames(false);
+    run(
+      () => (
+        <view>
+          {app()}
+          <FrameStats shown />
+        </view>
+      ),
+      tick,
+      target,
+      shown,
+    );
+  }
+  inTurns(false);
+  say("off", off);
+  say("measured", on);
+  say("shown", shown);
+  own.dispose();
+}
