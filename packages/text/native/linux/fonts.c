@@ -151,12 +151,42 @@ static int32_t none_at_all(void) {
   return 0;
 }
 
+// The fonts of files that the program brought, apart from the system's: fontconfig would give a system's font of the same
+// name before one of these.
+static FcConfig *brought;
+
+int32_t vtext_add(const char *path) {
+  static char **known;
+  static int32_t count;
+  if (!vt_freetype()) return 0;
+  for (int32_t i = 0; i < count; i++) if (!strcmp(known[i], path)) return 1;
+  // (fontconfig takes a file that is none as well: it would find no font in it.)
+  FT_Face f;
+  if (FT_New_Face(vt_freetype(), path, 0, &f)) return 0;
+  FT_Done_Face(f);
+  if (!brought) brought = FcConfigCreate();
+  if (!brought || !FcConfigAppFontAddFile(brought, (const FcChar8 *)path)) return 0;
+  known = realloc(known, (size_t)(count + 1) * sizeof *known);
+  known[count++] = strdup(path);
+  return 1;
+}
+
+static bool is_family(FcPattern *font, const char *family) {
+  FcChar8 *its;
+  for (int i = 0; FcPatternGetString(font, FC_FAMILY, i, &its) == FcResultMatch; i++)
+    if (!FcStrCmpIgnoreCase(its, (const FcChar8 *)family)) return true;
+  return false;
+}
+
 int32_t vtext_find(const char *family, int32_t weight, int32_t italic) {
   bool generic = is_generic(family);
   // The font of the user's desktop, if it is there.
-  if (!family[0] && vt_freetype() && vt_desktop_font()[0] && !is_generic(vt_desktop_font())) {
-    int32_t own = vtext_find(vt_desktop_font(), weight, italic);
-    if (own >= 0) return own;
+  char own[VT_FAMILY];
+  strcpy(own, !family[0] && vt_freetype() ? vt_desktop_font() : "");
+  while (own[0] && !is_generic(own)) {
+    int32_t face = vtext_find(own, weight, italic);
+    if (face >= 0) return face;
+    if (!vt_less_style(own)) break;
   }
   if (!vt_freetype()) return generic ? 0 : -1;
   const char *name = family[0] ? family : "system-ui";
@@ -165,13 +195,15 @@ int32_t vtext_find(const char *family, int32_t weight, int32_t italic) {
   if (generic) FcConfigSubstitute(NULL, p, FcMatchPattern);
   FcDefaultSubstitute(p);
   FcResult result;
-  FcPattern *found = FcFontMatch(NULL, p, &result);
+  FcPattern *found = !generic && brought ? FcFontMatch(brought, p, &result) : NULL;
+  if (found && !is_family(found, family)) {
+    FcPatternDestroy(found);
+    found = NULL;
+  }
+  if (!found) found = FcFontMatch(NULL, p, &result);
   FcPatternDestroy(p);
   if (!found) return generic ? none_at_all() : -1;
-  bool same = generic;
-  FcChar8 *its;
-  for (int i = 0; !same && FcPatternGetString(found, FC_FAMILY, i, &its) == FcResultMatch; i++)
-    same = !FcStrCmpIgnoreCase(its, (const FcChar8 *)family);
+  bool same = generic || is_family(found, family);
   int spacing = 0;
   FcPatternGetInteger(found, FC_SPACING, 0, &spacing);
   const char *kind = !strcasecmp(family, "monospace") || spacing == FC_MONO ? "monospace"

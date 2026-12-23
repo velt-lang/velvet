@@ -1,179 +1,268 @@
-// system.h on DirectWrite: faces, and glyphs as pixels. A point is DirectWrite's own unit, 1/96 inch.
-#define COBJMACROS
+// system.h on DirectWrite: faces. A point is DirectWrite's own unit, 1/96 inch.
 #define INITGUID
-#include <windows.h>
-#include <dwrite_2.h>
+#include "win.h"
 
 #include <stdlib.h>
 #include <string.h>
-
-#include "../system.h"
-#include "fonts.h"
 
 static SRWLOCK one = SRWLOCK_INIT;
 void vtext_lock(void) { AcquireSRWLockExclusive(&one); }
 void vtext_unlock(void) { ReleaseSRWLockExclusive(&one); }
 
-// Faces by number; kept for the process's life, as DirectWrite's factory is.
+// Faces by number, and what was asked for with the number it got; both are kept for the process's life.
+typedef struct {
+  IDWriteFontFace5 *font;
+  int32_t weight, italic;  // as asked for: a fallback font gets the same
+  vtext_metrics unit;      // at a size of 1
+} face;
 typedef struct {
   char *family;
-  int32_t weight, italic;
-  IDWriteFontFace *face;
-  DWRITE_FONT_METRICS metrics;
-} face;
+  int32_t weight, italic, face;
+} answer;
+static face *faces;
+static int32_t face_count, face_room;
+static answer *answers;
+static int32_t answer_count, answer_room;
 
-static face *fonts;
-static int32_t font_count, font_room;
-static IDWriteFactory2 *factory;
-static IDWriteFontCollection *installed;
+static IDWriteFactory6 *factory;
+// The system's fonts by the names of whole families, as "Segoe UI Variable"; and of families without axes of their own but
+// weight, width and slope, as "Segoe UI Variable Text".
+static IDWriteFontCollection2 *installed, *older;
+// Those of files that `vtext_add` was given; NULL without any.
+static IDWriteFontCollection2 *added;
+static IDWriteFontFallback *others;
 
-static void start(void) {
-  if (factory) return;
-  // (Every Windows since 8.1 has it. Without it there is no text at all, and nothing to go on with.)
-  if (FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, &IID_IDWriteFactory2, (IUnknown **)&factory)) ||
-      FAILED(IDWriteFactory2_GetSystemFontCollection(factory, &installed, FALSE))) {
+IDWriteFactory6 *vtext_factory(void) {
+  if (factory) return factory;
+  // (Every Windows since 10, 1803, has all of it. Without it there is no text at all, and nothing to go on with.)
+  if (FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, &IID_IDWriteFactory6, (IUnknown **)&factory)) ||
+      FAILED(IDWriteFactory6_GetSystemFontFallback(factory, &others)) ||
+      FAILED(IDWriteFactory6_GetSystemFontCollection(factory, FALSE, DWRITE_FONT_FAMILY_MODEL_TYPOGRAPHIC, &installed)) ||
+      FAILED(IDWriteFactory6_GetSystemFontCollection(factory, FALSE, DWRITE_FONT_FAMILY_MODEL_WEIGHT_STRETCH_STYLE, &older)))
     abort();
-  }
+  return factory;
 }
 
-static IDWriteFontFamily *family_named(const WCHAR *name) {
-  UINT32 index = 0;
+// --- What a font says of itself
+
+static int32_t be16(const uint8_t *t) { return (int16_t)(t[0] << 8 | t[1]); }
+
+// From `hhea`, or `OS/2`'s typo ones where it says so. DirectWrite's own come from other places in the font.
+static vtext_metrics metrics_of(IDWriteFontFace5 *font) {
+  DWRITE_FONT_METRICS m;
+  IDWriteFontFace_GetMetrics((IDWriteFontFace *)font, &m);
+  double up = m.ascent, down = m.descent, gap = m.lineGap, unit = 1.0 / m.designUnitsPerEm;
+  const uint8_t *t;
+  UINT32 size;
+  void *hold;
   BOOL there = FALSE;
-  IDWriteFontFamily *f = NULL;
-  if (FAILED(IDWriteFontCollection_FindFamilyName(installed, name, &index, &there)) || !there) return NULL;
-  return SUCCEEDED(IDWriteFontCollection_GetFontFamily(installed, index, &f)) ? f : NULL;
-}
-
-// NULL when there is no such family.
-static IDWriteFontFamily *family_of(const char *name) {
-  WCHAR wide[256];
-  IDWriteFontFamily *f = NULL;
-  if (!_stricmp(name, "monospace")) return family_named(L"Consolas");
-  if (!_stricmp(name, "serif")) return family_named(L"Times New Roman");
-  if (!_stricmp(name, "sans-serif")) return family_named(L"Segoe UI");
-  if (!_stricmp(name, "emoji")) return family_named(L"Segoe UI Emoji");
-  if (name[0]) return MultiByteToWideChar(CP_UTF8, 0, name, -1, wide, 256) ? family_named(wide) : NULL;
-  f = family_named(L"Segoe UI");
-  // A Windows whose own font was taken away: any font is better than none.
-  if (!f) IDWriteFontCollection_GetFontFamily(installed, 0, &f);
-  return f;
-}
-
-static IDWriteFontFace *face_of(const char *name, int32_t weight, int32_t italic) {
-  IDWriteFontFamily *family = family_of(name);
-  IDWriteFont *font = NULL;
-  IDWriteFontFace *out = NULL;
-  if (!family) return NULL;
-  IDWriteFontFamily_GetFirstMatchingFont(family, (DWRITE_FONT_WEIGHT)weight, DWRITE_FONT_STRETCH_NORMAL,
-                                         italic ? DWRITE_FONT_STYLE_ITALIC : DWRITE_FONT_STYLE_NORMAL, &font);
-  if (font) {
-    IDWriteFont_CreateFontFace(font, &out);
-    IDWriteFont_Release(font);
+  if (SUCCEEDED(IDWriteFontFace5_TryGetFontTable(font, DWRITE_MAKE_OPENTYPE_TAG('h', 'h', 'e', 'a'), (const void **)&t,
+                                                 &size, &hold, &there)) && there) {
+    if (size >= 10 && (be16(t + 4) || be16(t + 6))) up = be16(t + 4), down = -be16(t + 6), gap = be16(t + 8);
+    IDWriteFontFace5_ReleaseFontTable(font, hold);
   }
-  IDWriteFontFamily_Release(family);
+  there = FALSE;
+  if (SUCCEEDED(IDWriteFontFace5_TryGetFontTable(font, DWRITE_MAKE_OPENTYPE_TAG('O', 'S', '/', '2'), (const void **)&t,
+                                                 &size, &hold, &there)) && there) {
+    if (size >= 74 && (t[63] & 0x80)) up = be16(t + 68), down = -be16(t + 70), gap = be16(t + 72);
+    IDWriteFontFace5_ReleaseFontTable(font, hold);
+  }
+  UINT32 blank = ' ';
+  UINT16 glyph = 0;
+  DWRITE_GLYPH_METRICS space = {0};
+  IDWriteFontFace5_GetGlyphIndices(font, &blank, 1, &glyph);
+  IDWriteFontFace5_GetDesignGlyphMetrics(font, &glyph, 1, &space, FALSE);
+  return (vtext_metrics){.ascent = max(up, 0) * unit,
+                         .descent = max(down, 0) * unit,
+                         .leading = max(gap, 0) * unit,
+                         .underline = -m.underlinePosition * unit,
+                         .thickness = m.underlineThickness * unit,
+                         .x_height = (m.xHeight ? m.xHeight : max(up, 0) / 2) * unit,
+                         .space = space.advanceWidth * unit};
+}
+
+// --- Finding one
+
+// `font` as a face; one with an axis for the weight is brought to it exactly, where the family's list has only steps.
+static IDWriteFontFace5 *made_of(IDWriteFont *font, int32_t weight) {
+  enum { AXES = 32 };
+  IDWriteFontFace *plain = NULL;
+  IDWriteFontFace5 *out = NULL;
+  IDWriteFontResource *all = NULL;
+  if (FAILED(IDWriteFont_CreateFontFace(font, &plain))) return NULL;
+  IDWriteFontFace_QueryInterface(plain, &IID_IDWriteFontFace5, (void **)&out);
+  IDWriteFontFace_Release(plain);
+  if (!out || !IDWriteFontFace5_HasVariations(out) || FAILED(IDWriteFontFace5_GetFontResource(out, &all))) return out;
+  DWRITE_FONT_AXIS_VALUE at[AXES];
+  DWRITE_FONT_AXIS_RANGE range[AXES];
+  UINT32 n = IDWriteFontFace5_GetFontAxisValueCount(out), ranges = IDWriteFontResource_GetFontAxisCount(all);
+  bool weighs = false;
+  if (n <= AXES && ranges <= AXES && SUCCEEDED(IDWriteFontFace5_GetFontAxisValues(out, at, n)) &&
+      SUCCEEDED(IDWriteFontResource_GetFontAxisRanges(all, range, ranges))) {
+    for (UINT32 i = 0; i < n; i++) {
+      if (at[i].axisTag != DWRITE_FONT_AXIS_TAG_WEIGHT) continue;
+      for (UINT32 k = 0; k < ranges; k++) {
+        if (range[k].axisTag != at[i].axisTag || range[k].minValue >= range[k].maxValue) continue;
+        at[i].value = min(max((float)weight, range[k].minValue), range[k].maxValue);
+        weighs = true;
+      }
+    }
+  }
+  IDWriteFontFace5 *exact = NULL;
+  DWRITE_FONT_SIMULATIONS made_up = IDWriteFontFace5_GetSimulations(out) & ~DWRITE_FONT_SIMULATIONS_BOLD;
+  if (weighs && SUCCEEDED(IDWriteFontResource_CreateFontFace(all, made_up, at, n, &exact))) {
+    IDWriteFontFace5_Release(out);
+    out = exact;
+  }
+  IDWriteFontResource_Release(all);
   return out;
 }
 
+// The number of a face, which it takes over.
+static int32_t number_of(IDWriteFontFace5 *font, int32_t weight, int32_t italic) {
+  for (int32_t i = 0; i < face_count; i++) {
+    if (!IDWriteFontFace5_Equals(faces[i].font, (IDWriteFontFace *)font)) continue;
+    IDWriteFontFace5_Release(font);
+    return i;
+  }
+  if (face_count == face_room) {
+    face_room = face_room ? face_room * 2 : 16;
+    faces = realloc(faces, (size_t)face_room * sizeof *faces);
+  }
+  faces[face_count] = (face){.font = font, .weight = weight, .italic = italic, .unit = metrics_of(font)};
+  return face_count++;
+}
+
+static IDWriteFontFamily *member(IDWriteFontCollection2 *all, UINT32 index) {
+  IDWriteFontFamily *f = NULL;
+  return SUCCEEDED(IDWriteFontCollection_GetFontFamily((IDWriteFontCollection *)all, index, &f)) ? f : NULL;
+}
+static IDWriteFontFamily *family_named(const WCHAR *name) {
+  IDWriteFontCollection2 *places[] = {added, installed, older};
+  for (int i = 0; i < 3; i++) {
+    if (!places[i]) continue;
+    UINT32 index = 0;
+    BOOL there = FALSE;
+    if (SUCCEEDED(IDWriteFontCollection2_FindFamilyName(places[i], name, &index, &there)) && there)
+      return member(places[i], index);
+  }
+  return NULL;
+}
+// NULL when there is no such family.
+static IDWriteFontFamily *family_of(const char *name) {
+  static const struct {
+    const char *kind;
+    const WCHAR *name;
+  } kinds[] = {{"", L"Segoe UI"}, {"sans-serif", L"Segoe UI"}, {"serif", L"Times New Roman"},
+               {"monospace", L"Consolas"}, {"emoji", L"Segoe UI Emoji"}};
+  for (size_t i = 0; i < sizeof kinds / sizeof *kinds; i++) {
+    if (_stricmp(name, kinds[i].kind)) continue;
+    IDWriteFontFamily *f = family_named(kinds[i].name);
+    // A Windows whose own font was taken away: any font is better than none.
+    return f ? f : member(installed, 0);
+  }
+  WCHAR wide[256];
+  return MultiByteToWideChar(CP_UTF8, 0, name, -1, wide, 256) ? family_named(wide) : NULL;
+}
+
+static int32_t look_for(const char *name, int32_t weight, int32_t italic) {
+  vtext_factory();
+  IDWriteFontFamily *family = family_of(name);
+  IDWriteFont *font = NULL;
+  if (!family) return -1;
+  IDWriteFontFamily_GetFirstMatchingFont(family, (DWRITE_FONT_WEIGHT)weight, DWRITE_FONT_STRETCH_NORMAL,
+                                         italic ? DWRITE_FONT_STYLE_ITALIC : DWRITE_FONT_STYLE_NORMAL, &font);
+  IDWriteFontFamily_Release(family);
+  IDWriteFontFace5 *f = font ? made_of(font, weight) : NULL;
+  if (font) IDWriteFont_Release(font);
+  return f ? number_of(f, weight, italic) : -1;
+}
 int32_t vtext_find(const char *family, int32_t weight, int32_t italic) {
-  for (int32_t i = 0; i < font_count; i++) {
-    const face *f = &fonts[i];
-    if (f->weight == weight && f->italic == italic && !strcmp(f->family, family)) return i;
+  italic = italic != 0;
+  for (int32_t i = 0; i < answer_count; i++) {
+    const answer *a = &answers[i];
+    if (a->weight == weight && a->italic == italic && !_stricmp(a->family, family)) return a->face;
   }
-  start();
-  IDWriteFontFace *found = face_of(family, weight, italic);
-  if (!found && !family[0]) abort();
-  if (!found) return -1;
-  if (font_count == font_room) {
-    font_room = font_room ? font_room * 2 : 16;
-    fonts = realloc(fonts, (size_t)font_room * sizeof *fonts);
+  int32_t found = look_for(family, weight, italic);
+  if (found < 0 && !family[0]) abort(); // no font at all
+  if (found < 0) return -1;
+  if (answer_count == answer_room) {
+    answer_room = answer_room ? answer_room * 2 : 16;
+    answers = realloc(answers, (size_t)answer_room * sizeof *answers);
   }
-  face *f = &fonts[font_count];
-  *f = (face){.family = _strdup(family), .weight = weight, .italic = italic, .face = found};
-  IDWriteFontFace_GetMetrics(f->face, &f->metrics);
-  return font_count++;
+  answers[answer_count++] = (answer){.family = _strdup(family), .weight = weight, .italic = italic, .face = found};
+  return found;
 }
 
-// Any number may come: the system's font stands for one that was never given out.
-static const face *font_at(int32_t number) {
-  if (number < 0 || number >= font_count) number = vtext_find("", 400, 0);
-  return &fonts[number];
+// The set of all that the files hold, which grows by one.
+static bool add_file(const WCHAR *path) {
+  static IDWriteFontSetBuilder1 *files;
+  IDWriteFontFile *file = NULL;
+  IDWriteFontSet *all = NULL;
+  IDWriteFontCollection2 *found = NULL;
+  if (!files && FAILED(IDWriteFactory5_CreateFontSetBuilder((IDWriteFactory5 *)vtext_factory(), &files))) return false;
+  if (FAILED(IDWriteFactory_CreateFontFileReference((IDWriteFactory *)vtext_factory(), path, NULL, &file))) return false;
+  bool good = SUCCEEDED(IDWriteFontSetBuilder1_AddFontFile(files, file)) &&
+              SUCCEEDED(IDWriteFontSetBuilder1_CreateFontSet(files, &all)) &&
+              SUCCEEDED(IDWriteFactory6_CreateFontCollectionFromFontSet(vtext_factory(), all,
+                                                                       DWRITE_FONT_FAMILY_MODEL_TYPOGRAPHIC, &found));
+  IDWriteFontFile_Release(file);
+  if (all) IDWriteFontSet_Release(all);
+  if (!good) return false;
+  if (added) IDWriteFontCollection2_Release(added);
+  added = found;
+  return true;
+}
+int32_t vtext_add(const char *path) {
+  static WCHAR **known;
+  static int32_t count;
+  WCHAR wide[1024], full[1024];
+  if (!MultiByteToWideChar(CP_UTF8, 0, path, -1, wide, 1024)) return 0;
+  DWORD length = GetFullPathNameW(wide, 1024, full, NULL);
+  if (!length || length >= 1024) return 0;
+  for (int32_t i = 0; i < count; i++) {
+    if (!_wcsicmp(known[i], full)) return 1;
+  }
+  if (!add_file(full)) return 0;
+  known = realloc(known, (size_t)(count + 1) * sizeof *known);
+  known[count++] = _wcsdup(full);
+  // A family that was the system's may be the file's now.
+  for (int32_t i = 0; i < answer_count; i++) free(answers[i].family);
+  answer_count = 0;
+  return 1;
 }
 
-void vtext_face_glyphs(int32_t number, double size, const uint32_t *characters, int32_t count, uint16_t *glyphs,
-                       float *advances) {
-  const face *f = font_at(number);
-  double unit = size / f->metrics.designUnitsPerEm;
-  DWRITE_GLYPH_METRICS *m = calloc((size_t)count + 1, sizeof *m);
-  memset(glyphs, 0, (size_t)count * sizeof *glyphs);
-  IDWriteFontFace_GetGlyphIndices(f->face, characters, (UINT32)count, glyphs);
-  IDWriteFontFace_GetDesignGlyphMetrics(f->face, glyphs, (UINT32)count, m, FALSE);
-  for (int32_t i = 0; i < count; i++) advances[i] = (float)(m[i].advanceWidth * unit);
-  free(m);
+static const face *face_at(int32_t number) {
+  if (number < 0 || number >= face_count) number = vtext_find("", 400, 0);
+  return &faces[number];
 }
+IDWriteFontFace5 *vtext_font_at(int32_t number) { return face_at(number)->font; }
 
 vtext_metrics vtext_face_metrics(int32_t number, double size) {
-  const face *f = font_at(number);
-  const DWRITE_FONT_METRICS *m = &f->metrics;
-  double unit = size / m->designUnitsPerEm;
-  uint32_t blank = ' ';
-  uint16_t glyph;
-  float space;
-  vtext_face_glyphs(number, size, &blank, 1, &glyph, &space);
-  return (vtext_metrics){.ascent = m->ascent * unit,
-                         .descent = m->descent * unit,
-                         .leading = m->lineGap > 0 ? m->lineGap * unit : 0,
-                         .underline = -m->underlinePosition * unit,
-                         .thickness = m->underlineThickness * unit,
-                         .x_height = (m->xHeight ? m->xHeight : m->ascent / 2) * unit,
-                         .space = space};
+  vtext_metrics m = face_at(number)->unit;
+  return (vtext_metrics){.ascent = m.ascent * size, .descent = m.descent * size, .leading = m.leading * size,
+                         .underline = m.underline * size, .thickness = m.thickness * size,
+                         .x_height = m.x_height * size, .space = m.space * size};
 }
 
-// What draws a glyph, and the pixels it has: NULL when it draws nothing. `box` is a pixel larger on each side.
-static IDWriteGlyphRunAnalysis *analysis_of(int32_t number, double size, int32_t glyph, double scale, int32_t quarter,
-                                            RECT *box) {
-  UINT16 index = (UINT16)glyph;
-  FLOAT advance = 0;
-  DWRITE_GLYPH_RUN run = {.fontFace = font_at(number)->face, .fontEmSize = (FLOAT)(size * scale), .glyphCount = 1,
-                          .glyphIndices = &index, .glyphAdvances = &advance};
-  IDWriteGlyphRunAnalysis *a = NULL;
-  // No hinting: a glyph looks the same at each quarter of a pixel, and is as wide as the layout says.
-  if (FAILED(IDWriteFactory2_CreateGlyphRunAnalysis(factory, &run, NULL, DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC,
-                                                    DWRITE_MEASURING_MODE_NATURAL, DWRITE_GRID_FIT_MODE_DISABLED,
-                                                    DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE, (FLOAT)quarter * 0.25f, 0,
-                                                    &a))) {
-    return NULL;
-  }
-  // (With grey antialiasing this kind of texture has a byte of coverage a pixel.)
-  if (FAILED(IDWriteGlyphRunAnalysis_GetAlphaTextureBounds(a, DWRITE_TEXTURE_ALIASED_1x1, box)) ||
-      box->right <= box->left || box->bottom <= box->top) {
-    IDWriteGlyphRunAnalysis_Release(a);
-    return NULL;
-  }
-  InflateRect(box, 1, 1);
-  return a;
+void vtext_glyphs_of(int32_t number, const uint32_t *characters, int32_t count, uint16_t *glyphs) {
+  if (FAILED(IDWriteFontFace5_GetGlyphIndices(vtext_font_at(number), characters, (UINT32)count, glyphs)))
+    memset(glyphs, 0, (size_t)count * sizeof *glyphs);
 }
 
-vtext_image vtext_glyph_box(int32_t number, double size, int32_t glyph, double scale, int32_t quarter) {
-  RECT box = {0};
-  IDWriteGlyphRunAnalysis *a = analysis_of(number, size, glyph, scale, quarter, &box);
-  if (!a) return (vtext_image){0};
-  IDWriteGlyphRunAnalysis_Release(a);
-  int64_t width = (int64_t)box.right - box.left, height = (int64_t)box.bottom - box.top;
-  if (width > VTEXT_MOST || height > VTEXT_MOST) return (vtext_image){0};
-  return (vtext_image){.width = (int32_t)width, .height = (int32_t)height, .left = box.left, .top = box.top};
-}
-
-int32_t vtext_draw(int32_t number, double size, int32_t glyph, double scale, int32_t quarter, vtext_image image,
-                   uint8_t *into, int64_t row) {
-  RECT box = {0};
-  IDWriteGlyphRunAnalysis *a = analysis_of(number, size, glyph, scale, quarter, &box);
-  if (!a) return 0;
-  // DirectWrite writes rows without padding: they are as wide as `row` says.
-  bool plain = row == image.width;
-  size_t bytes = (size_t)image.width * (size_t)image.height;
-  HRESULT drawn = plain ? IDWriteGlyphRunAnalysis_CreateAlphaTexture(a, DWRITE_TEXTURE_ALIASED_1x1, &box, into,
-                                                                     (UINT32)bytes)
-                        : E_NOTIMPL;
-  IDWriteGlyphRunAnalysis_Release(a);
-  return SUCCEEDED(drawn);
+int32_t vtext_fallback(IDWriteTextAnalysisSource *source, int32_t from, int32_t *length, int32_t like, float *scale) {
+  const face *f = face_at(like);
+  int32_t weight = f->weight, italic = f->italic;
+  UINT32 mapped = 0;
+  IDWriteFont *font = NULL;
+  *scale = 1;
+  HRESULT done = IDWriteFontFallback_MapCharacters(others, source, (UINT32)from, (UINT32)*length, NULL, NULL,
+                                                   (DWRITE_FONT_WEIGHT)weight,
+                                                   italic ? DWRITE_FONT_STYLE_ITALIC : DWRITE_FONT_STYLE_NORMAL,
+                                                   DWRITE_FONT_STRETCH_NORMAL, &mapped, &font, scale);
+  if (SUCCEEDED(done) && mapped) *length = min(*length, (int32_t)mapped);
+  if (FAILED(done) || !font) return -1;
+  IDWriteFontFace5 *found = made_of(font, weight);
+  IDWriteFont_Release(font);
+  return found ? number_of(found, weight, italic) : -1;
 }
