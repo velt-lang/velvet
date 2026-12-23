@@ -1,0 +1,209 @@
+// physics (internal): `Tree`, boxes found by where they are.
+
+import { Box3 } from "veltui-math";
+
+/** No node. */
+const NONE: i32 = -1;
+
+/**
+ * A tree of boxes, each around the two below it; the leaves are what was put in. What moves should be put in
+ * with some room around it, so that it needs a new place only now and then. A new leaf goes where it makes
+ * the boxes above it grow least, and on the way up pairs change places when that makes a box smaller.
+ */
+export class Tree {
+  /** What the leaves are of. `left` is NONE in a leaf. */
+  readonly box: Box3[] = [];
+  readonly left: i32[] = [];
+  readonly right: i32[] = [];
+  readonly value: i32[] = [];
+  root: i32 = NONE;
+  #parent: i32[] = [];
+  #free: i32[] = [];
+  #stack: i32[] = [];
+
+  /** Puts `value` in, and gives the leaf it is in from now on. */
+  add(box: Box3, value: i32): i32 {
+    const leaf = this.#node(box, value);
+    this.#insert(leaf);
+    return leaf;
+  }
+
+  remove(leaf: i32): void {
+    this.#cut(leaf);
+    this.#free.push(leaf);
+  }
+
+  /** Gives a leaf another box. */
+  move(leaf: i32, box: Box3): void {
+    this.#cut(leaf);
+    this.box[leaf] = box;
+    this.#insert(leaf);
+  }
+
+  /** The values of the leaves that touch `box`, written over what is in `out`. */
+  near(box: Box3, out: i32[]): void {
+    out.length = 0;
+    if (this.root === NONE) {
+      return;
+    }
+    const [boxes, left, right, stack] = [this.box, this.left, this.right, this.#stack];
+    stack.length = 0;
+    stack.push(this.root);
+    while (stack.length > 0) {
+      const n = stack.pop() ?? NONE;
+      if (!boxes[n].touches(box)) {
+        continue;
+      }
+      if (left[n] === NONE) {
+        out.push(this.value[n]);
+      } else {
+        stack.push(right[n], left[n]);
+      }
+    }
+  }
+
+  #node(box: Box3, value: i32): i32 {
+    const reused = this.#free.pop();
+    if (reused !== undefined) {
+      this.box[reused] = box;
+      this.left[reused] = NONE;
+      this.right[reused] = NONE;
+      this.value[reused] = value;
+      this.#parent[reused] = NONE;
+      return reused;
+    }
+    this.box.push(box);
+    this.left.push(NONE);
+    this.right.push(NONE);
+    this.value.push(value);
+    this.#parent.push(NONE);
+    return (this.box.length - 1) as i32;
+  }
+
+  #insert(leaf: i32): void {
+    if (this.root === NONE) {
+      this.root = leaf;
+      this.#parent[leaf] = NONE;
+      return;
+    }
+    const box = this.box[leaf];
+    // Down to the best neighbour: `grown` is what the boxes passed so far grow by.
+    let n = this.root;
+    let area = this.box[n].union(box).halfArea();
+    let grown = 0.0;
+    let best = n;
+    let cost = area;
+    while (this.left[n] !== NONE) {
+      grown += area - this.box[n].halfArea();
+      const [l, r] = [this.left[n], this.right[n]];
+      const areaL = this.box[l].union(box).halfArea();
+      const areaR = this.box[r].union(box).halfArea();
+      const [costL, costR] = [grown + areaL, grown + areaR];
+      if (costL < cost) {
+        best = l;
+        cost = costL;
+      }
+      if (costR < cost) {
+        best = r;
+        cost = costR;
+      }
+      // Deeper in, at least this much is added.
+      const [leastL, leastR] = [
+        grown + areaL - this.box[l].halfArea() + box.halfArea(),
+        grown + areaR - this.box[r].halfArea() + box.halfArea(),
+      ];
+      if (cost <= leastL && cost <= leastR) {
+        break;
+      }
+      if (leastL < leastR || leastL === leastR && areaL <= areaR) {
+        n = l;
+        area = areaL;
+      } else {
+        n = r;
+        area = areaR;
+      }
+    }
+    const above = this.#parent[best];
+    const pair = this.#node(this.box[best].union(box), NONE);
+    this.left[pair] = best;
+    this.right[pair] = leaf;
+    this.#parent[pair] = above;
+    this.#parent[best] = pair;
+    this.#parent[leaf] = pair;
+    this.#replace(above, best, pair);
+    this.#refit(above);
+  }
+
+  /** Takes a leaf out; its neighbour takes their pair's place. */
+  #cut(leaf: i32): void {
+    const pair = this.#parent[leaf];
+    if (pair === NONE) {
+      this.root = NONE;
+      return;
+    }
+    const other = this.left[pair] === leaf ? this.right[pair] : this.left[pair];
+    const above = this.#parent[pair];
+    this.#parent[other] = above;
+    this.#replace(above, pair, other);
+    this.#free.push(pair);
+    this.#refit(above);
+  }
+
+  #replace(above: i32, old: i32, by: i32): void {
+    if (above === NONE) {
+      this.root = by;
+    } else if (this.left[above] === old) {
+      this.left[above] = by;
+    } else {
+      this.right[above] = by;
+    }
+  }
+
+  /** Makes the boxes from `n` up fit again. */
+  #refit(from: i32): void {
+    let n = from;
+    while (n !== NONE) {
+      const [l, r] = [this.left[n], this.right[n]];
+      const before = this.box[n];
+      this.box[n] = this.box[l].union(this.box[r]);
+      this.#rotate(l, r);
+      this.#rotate(r, l);
+      // What is above fits already.
+      if (this.box[n] === before) {
+        return;
+      }
+      n = this.#parent[n];
+    }
+  }
+
+  /** Swaps `a`, below the same node as `b`, with one of the two below `b`, if that makes `b` smaller. */
+  #rotate(a: i32, b: i32): void {
+    const [c, d] = [this.left[b], this.right[b]];
+    if (c === NONE) {
+      return;
+    }
+    const now = this.box[b].halfArea();
+    const withC = this.box[a].union(this.box[c]);
+    const withD = this.box[a].union(this.box[d]);
+    const [areaC, areaD] = [withC.halfArea(), withD.halfArea()];
+    if (areaC >= now && areaD >= now) {
+      return;
+    }
+    const n = this.#parent[b];
+    // The one that leaves `b` goes to where `a` was.
+    const [out, box]: [i32, Box3] = areaC < areaD ? [d, withC] : [c, withD];
+    if (this.left[n] === a) {
+      this.left[n] = out;
+    } else {
+      this.right[n] = out;
+    }
+    if (this.left[b] === out) {
+      this.left[b] = a;
+    } else {
+      this.right[b] = a;
+    }
+    this.#parent[out] = n;
+    this.#parent[a] = b;
+    this.box[b] = box;
+  }
+}

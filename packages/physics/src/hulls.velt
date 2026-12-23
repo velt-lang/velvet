@@ -1,0 +1,159 @@
+// physics (internal): `hulls`, how two solids with flat faces touch.
+
+import { between, EDGE_LEAST, EDGE_PART } from "./boxes";
+import { Clip } from "./clip";
+import { Found } from "./found";
+import { Frame, Vec3 } from "veltui-math";
+import { Hull } from "./hull";
+
+/** Along which directions a triangle of a surface may push: `edges` are the real ones (surface.velt). */
+export struct Sides {
+  readonly edges: i32;
+  readonly triangle: bool;
+  /** Only straight out of its front, however deep: ground, for what is below it. */
+  readonly front: bool;
+}
+
+export const ALL_SIDES: Sides = { edges: 7, triangle: false, front: false };
+
+/** How far a direction may lean over an edge that isn't real. */
+const LEAN: f64 = 0.001;
+
+/**
+ * As `boxes`, for any two hulls. Both are in one space, which is at `world`. When `a` is a triangle of a
+ * surface, only its front pushes, and it pushes sideways only from its real edges.
+ */
+export function hulls(
+  a: Hull,
+  b: Hull,
+  world: Frame,
+  margin: f64,
+  sides: Sides,
+  clip: Clip,
+  out: Found,
+): void {
+  let gapA: f64 = -Infinity;
+  let onA: i64 = -1;
+  if (sides.front) {
+    const n = a.normals[0];
+    clip.faces(a, 0, b, against(b, n), Frame.none, world, false, 0.0, false, out);
+    return;
+  }
+  const facesA: i64 = sides.triangle ? 1 : a.faces;
+  for (let i: i64 = 0; i < facesA; i++) {
+    const gap = least(b.points, a.normals[i]) - a.offsets[i];
+    if (gap > gapA) {
+      if (gap > margin) {
+        return;
+      }
+      gapA = gap;
+      onA = i;
+    }
+  }
+  let gapB: f64 = -Infinity;
+  let onB: i64 = -1;
+  for (let i: i64 = 0; i < b.faces; i++) {
+    const n = b.normals[i];
+    const gap = least(a.points, n) - b.offsets[i];
+    if (gap > gapB) {
+      if (gap > margin) {
+        return;
+      }
+      if (sides.triangle && !allowed(a, sides.edges, -n)) {
+        continue;
+      }
+      gapB = gap;
+      onB = i;
+    }
+  }
+  const face = Math.max(gapA, gapB);
+  let edge = face < 0.0 ? face * EDGE_PART + EDGE_LEAST : face + EDGE_LEAST;
+  let edgeA: i64 = -1;
+  let edgeB: i64 = -1;
+  let normal = a.normals[0];
+  const [na, nb] = [a.edgeAlong.length as i64, b.edgeAlong.length as i64];
+  for (let i: i64 = 0; i < na; i++) {
+    const [d, u, v] = [a.edgeAlong[i], a.edgeOutA[i], a.edgeOutB[i]];
+    const p = a.points[a.edgeFrom[i]];
+    for (let j: i64 = 0; j < nb; j++) {
+      let n = d.cross(b.edgeAlong[j]);
+      // The direction must be one in which edge i is A's farthest corner, and against it j is B's.
+      const [x, y] = [n.dot(u), n.dot(v)];
+      if (!(x * y >= 0.0)) {
+        continue;
+      }
+      const [z, w] = [n.dot(b.edgeOutA[j]), n.dot(b.edgeOutB[j])];
+      if (x + y > 0.0 ? z > 0.0 || w > 0.0 : z < 0.0 || w < 0.0) {
+        continue;
+      }
+      const square = n.dot(n);
+      if (square < 1.0e-4) {
+        continue;
+      }
+      n = n * ((x + y > 0.0 ? 1.0 : -1.0) / Math.sqrt(square));
+      const gap = (b.points[b.edgeFrom[j]] - p).dot(n);
+      if (gap > edge) {
+        if (gap > margin) {
+          return;
+        }
+        if (sides.triangle && !allowed(a, sides.edges, n)) {
+          continue;
+        }
+        edge = gap;
+        edgeA = i;
+        edgeB = j;
+        normal = n;
+      }
+    }
+  }
+  const always = face < 0.0 && !sides.triangle;
+  if (edgeA >= 0) {
+    const p = a.points[a.edgeFrom[edgeA]];
+    const q = b.points[b.edgeFrom[edgeB]];
+    const place = between(p, a.edgeAlong[edgeA], q, b.edgeAlong[edgeB]);
+    out.point(world.place(place), edge, 1 << 30 | (edgeA as i32) << 10 | edgeB as i32);
+    out.patch(world.turn(normal));
+  } else if (gapB > gapA + 0.001) {
+    const n = b.normals[onB];
+    const on = sides.triangle ? 0 : against(a, n);
+    clip.faces(b, onB, a, on, Frame.none, world, true, margin, always, out);
+  } else {
+    const n = a.normals[onA];
+    clip.faces(a, onA, b, against(b, n), Frame.none, world, false, margin, always, out);
+  }
+}
+
+/** Whether triangle `t` may push along `n`: from its front, and not leaning over an edge that isn't real. */
+export function allowed(t: Hull, edges: i32, n: Vec3): bool {
+  return n.dot(t.normals[0]) > 0.0 &&
+    ((edges & 1) !== 0 || n.dot(t.edgeOutA[0]) <= LEAN) &&
+    ((edges & 2) !== 0 || n.dot(t.edgeOutA[1]) <= LEAN) &&
+    ((edges & 4) !== 0 || n.dot(t.edgeOutA[2]) <= LEAN);
+}
+
+function least(points: readonly Vec3[], n: Vec3): f64 {
+  let d = Infinity;
+  for (const p of points) {
+    const e = p.dot(n);
+    d = e < d ? e : d;
+  }
+  return d;
+}
+
+/** Of the faces of `h` at its corner farthest against `n` the one that looks most against it. */
+export function against(h: Hull, n: Vec3): i64 {
+  let far = h.points[0];
+  for (const p of h.points) {
+    far = p.dot(n) < far.dot(n) ? p : far;
+  }
+  let best: f64 = Infinity;
+  let face: i64 = 0;
+  for (let i: i64 = 0; i < h.faces; i++) {
+    const d = h.normals[i].dot(n);
+    if (d < best && far.dot(h.normals[i]) > h.offsets[i] - 1.0e-6) {
+      best = d;
+      face = i;
+    }
+  }
+  return face;
+}

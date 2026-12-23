@@ -1,0 +1,167 @@
+// physics (internal): `Query`, what a ray, a moved shape or a shape that stands somewhere meets.
+
+import { Box3, enters, Frame, inverseOf, Vec3, ZERO } from "veltui-math";
+import { Cast, NOWHERE, rayShape, Touch } from "./cast";
+import { Collide } from "./collide";
+import { Found } from "./found";
+import { Shape, SURFACE } from "./shape";
+import { NONE, Store } from "./store";
+import { Tree } from "./tree";
+
+/** Whom a query looks at. */
+export struct Who {
+  /** Only colliders that are in one of these layers. */
+  readonly mask: i32;
+  /** Not this body. */
+  readonly but: i32;
+  /** Nor this one. */
+  readonly nor: i32;
+  readonly triggers: bool;
+  /** Only those that are in the way of others with these layers: 0: whatever they are in the way of. */
+  readonly layers: i32;
+}
+
+export struct Met {
+  readonly collider: i32;
+  readonly touch: Touch;
+}
+
+export class Query {
+  readonly cast: Cast = new Cast();
+  #collide: Collide = new Collide();
+  #found: Found = new Found();
+  #stack: i32[] = [];
+  #near: i32[] = [];
+
+  #wants(s: Store, c: i32, who: Who): bool {
+    return (s.layers[c] & who.mask) !== 0 &&
+      s.body[c] !== who.but &&
+      s.body[c] !== who.nor &&
+      (who.triggers || !s.trigger[c]) &&
+      (who.layers === 0 || (s.mask[c] & who.layers) !== 0);
+  }
+
+  /** The first thing the ray meets; the collider NONE: nothing. `d` has length 1. */
+  ray(s: Store, o: Vec3, d: Vec3, most: f64, who: Who): Met {
+    let best: Met = { collider: NONE, touch: NOWHERE };
+    best = this.#along(s, s.standing, null, Frame.none, o, ZERO, d, most, who, best);
+    return this.#along(s, s.moving, null, Frame.none, o, ZERO, d, most, who, best);
+  }
+
+  /** The first thing `shape`, moved along `d` from `f`, touches. */
+  shape(s: Store, shape: Shape, f: Frame, d: Vec3, most: f64, who: Who): Met {
+    const box = shape.bounds(f);
+    const [o, half] = [box.center(), (box.max - box.min) * 0.5];
+    let best: Met = { collider: NONE, touch: NOWHERE };
+    best = this.#along(s, s.standing, shape, f, o, half, d, most, who, best);
+    return this.#along(s, s.moving, shape, f, o, half, d, most, who, best);
+  }
+
+  /** Through a tree, the nearer boxes first. A box moved along a line is the line and boxes that much larger. */
+  #along(
+    s: Store,
+    tree: Tree,
+    shape: Shape | null,
+    f: Frame,
+    o: Vec3,
+    half: Vec3,
+    d: Vec3,
+    most: f64,
+    who: Who,
+    before: Met,
+  ): Met {
+    let best = before;
+    if (tree.root === NONE) {
+      return best;
+    }
+    const inverse = inverseOf(d);
+    const stack = this.#stack;
+    stack.length = 0;
+    stack.push(tree.root);
+    const at = (n: i32, limit: f64): f64 => {
+      const b = tree.box[n];
+      return enters({ min: b.min - half, max: b.max + half }, o, inverse, limit);
+    };
+    while (stack.length > 0) {
+      const n = stack.pop() ?? NONE;
+      const limit = Math.min(most, best.touch.distance);
+      if (at(n, limit) === Infinity) {
+        continue;
+      }
+      const left = tree.left[n];
+      if (left !== NONE) {
+        const right = tree.right[n];
+        if (at(left, limit) <= at(right, limit)) {
+          stack.push(right, left);
+        } else {
+          stack.push(left, right);
+        }
+        continue;
+      }
+      const c = tree.value[n];
+      const target = s.shape[c];
+      if (target === null || !this.#wants(s, c, who)) {
+        continue;
+      }
+      const touch =
+        shape === null
+          ? rayShape(o, d, limit, target, s.frame[c])
+          : this.cast.run(shape, f, d, limit, target, s.frame[c]);
+      if (touch.distance < best.touch.distance) {
+        best = { collider: c, touch };
+      }
+    }
+    return best;
+  }
+
+  /** The colliders that touch `shape` at `f`, or are no more than `margin` away, written into `out`. */
+  overlaps(s: Store, shape: Shape, f: Frame, margin: f64, who: Who, out: i32[]): void {
+    this.near(s, shape.bounds(f).grown(margin), who, out);
+    let n: i64 = 0;
+    for (let i: i64 = 0; i < (out.length as i64); i++) {
+      if (this.touches(s, shape, f, margin, out[i]).patches > 0) {
+        out[n] = out[i];
+        n += 1;
+      }
+    }
+    out.length = n as f64;
+  }
+
+  /** The colliders whose boxes touch `box`. */
+  near(s: Store, box: Box3, who: Who, out: i32[]): void {
+    out.length = 0;
+    for (let round = 0; round < 2; round++) {
+      const tree = round === 0 ? s.standing : s.moving;
+      tree.near(box, this.#near);
+      for (const c of this.#near) {
+        const shape = s.shape[c];
+        if (shape !== null && this.#wants(s, c, who) && shape.bounds(s.frame[c]).touches(box)) {
+          out.push(c);
+        }
+      }
+    }
+  }
+
+  /**
+   * Where `shape` at `f` touches collider `c`. The normals point to the shape, unless the collider's kind
+   * is before the shape's: `towards` tells.
+   */
+  touches(s: Store, shape: Shape, f: Frame, margin: f64, c: i32): Found {
+    const target = s.shape[c];
+    this.#found.clear();
+    if (target !== null && !(target.kind === SURFACE && shape.kind === SURFACE)) {
+      if (target.kind >= shape.kind) {
+        this.#collide.run(target, s.frame[c], shape, f, margin, ZERO, this.#found);
+      } else {
+        this.#collide.run(shape, f, target, s.frame[c], margin, ZERO, this.#found);
+      }
+    }
+    return this.#found;
+  }
+}
+
+/** 1 when `touches` gives normals that point to `shape`, else -1. */
+export function towards(s: Store, shape: Shape, c: i32): f64 {
+  const target = s.shape[c];
+  return target !== null && target.kind >= shape.kind ? 1.0 : -1.0;
+}
