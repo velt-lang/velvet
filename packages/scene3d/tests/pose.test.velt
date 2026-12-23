@@ -1,0 +1,522 @@
+// scene3d: a pose is read and written against the parent and in the model's space, layers change it one after the other, and
+// steps give the same whatever pictures there are between them.
+
+import { describe, expect, it } from "velt/test";
+import {
+  Animator,
+  Between,
+  Clip,
+  LookAt,
+  Model,
+  ModelInstance,
+  ModelNode,
+  Moves,
+  Object3D,
+  Pose,
+  PoseLayer,
+  Quat,
+  vec3,
+  Vec3,
+  World,
+} from "../src/lib";
+import { ONE } from "velvet-math";
+import { apart, Random, round, show } from "./random";
+
+const X = vec3(1.0, 0.0, 0.0);
+const Y = vec3(0.0, 1.0, 0.0);
+const Z = vec3(0.0, 0.0, 1.0);
+
+function node(name: string, parent: i64, position: Vec3, rotation: Quat = Quat.none): ModelNode {
+  return { name, parent, position, rotation, scale: ONE, parts: [], light: null, skin: -1 };
+}
+
+/** Hips, a neck a metre above, a head half a metre above that, and a hat beside them that nothing moves. */
+function person(neck: Quat = Quat.none): Model {
+  const times: f32[] = [0.0, 1.0];
+  const walk = new Clip("walk", [
+    {
+      node: 0,
+      moves: Moves.Position,
+      between: Between.Straight,
+      times,
+      values: [0.0, 1.0, 0.0, 1.0, 1.0, 0.0],
+    },
+  ]);
+  const q = Quat.fromAxisAngle(Y, 1.0);
+  const nod = new Clip("turn", [
+    {
+      node: 1,
+      moves: Moves.Rotation,
+      between: Between.Straight,
+      times,
+      values: [0.0, 0.0, 0.0, 1.0, q.x as f32, q.y as f32, q.z as f32, q.w as f32],
+    },
+  ]);
+  const nodes = [
+    node("hips", -1, vec3(0.0, 1.0, 0.0)),
+    node("neck", 0, vec3(0.0, 1.0, 0.0), neck),
+    node("head", 1, vec3(0.0, 0.5, 0.0)),
+    node("hat", 0, vec3(3.0, 0.0, 0.0)),
+  ];
+  return new Model(nodes, [walk, nod]);
+}
+
+type Stage = { world: World; instance: ModelInstance; animator: Animator };
+
+function stage(position: Vec3 = vec3(0.0, 0.0, 0.0), rotation: Quat = Quat.none): Stage {
+  const world = new World();
+  const instance = person().addTo(world, { position, rotation });
+  return { world, instance, animator: new Animator(world, instance) };
+}
+
+/** Where a node's front goes in the world, as an angle around y from z, in degrees. */
+function heading(world: World, object: Object3D): f64 {
+  const v = world.worldRotation(object).rotate(Z);
+  return Math.atan2(v.x, v.z) * 180.0 / Math.PI;
+}
+
+/** Moves a node up by so much, in steps and in pictures. */
+class Lift extends PoseLayer {
+  readonly node: i64;
+  readonly by: f64;
+  /** Where the node was when this came to it. */
+  found: string = "";
+  /** It touches nothing any more. */
+  lets: bool = false;
+
+  constructor(node: i64, by: f64) {
+    super();
+    this.node = node;
+    this.by = by;
+  }
+
+  override advance(pose: Pose, dt: f64): void {
+    this.show(pose, 1.0);
+  }
+
+  override show(pose: Pose, t: f64): void {
+    if (this.lets) {
+      return;
+    }
+    const { position, rotation } = pose.place(this.node);
+    this.found = show(position);
+    pose.setPlace(this.node, position + Y * this.by, rotation);
+  }
+}
+
+/** Writes down each `t` that it is given. */
+class Parts extends PoseLayer {
+  readonly all: f64[];
+
+  constructor(all: f64[]) {
+    super();
+    this.all = all;
+  }
+
+  override show(pose: Pose, t: f64): void {
+    this.all.push(t);
+  }
+}
+
+/** Only looks where a node is in the model's space. */
+class Seen extends PoseLayer {
+  readonly node: i64;
+  place: string = "";
+
+  constructor(node: i64) {
+    super();
+    this.node = node;
+  }
+
+  override advance(pose: Pose, dt: f64): void {
+    this.show(pose, 1.0);
+  }
+
+  override show(pose: Pose, t: f64): void {
+    this.place = show(pose.modelPlace(this.node).position);
+  }
+}
+
+describe("a pose", () => {
+  it("says the same against the parent and in the model's space, whichever is written", () => {
+    const random = new Random(7);
+    const nodes: ModelNode[] = [];
+    for (let i: i64 = 0; i < 12; i++) {
+      // (One size on all sides: with others no place can say it.)
+      const size = random.number(0.5, 2.0);
+      const parent = i === 0 ? -1 : random.index(i);
+      nodes.push({ ...node(`${i}`, parent, random.vector(), random.turn()), scale: ONE * size });
+    }
+    const world = new World();
+    const instance = new Model(nodes).addTo(world);
+    const pose = new Pose(instance.model, world, instance.root);
+    for (let round = 0; round < 40; round++) {
+      const n = random.index(12);
+      const [position, rotation] = [random.vector(), random.turn()];
+      if (round % 2 === 0) {
+        pose.setPlace(n, position, rotation);
+        expect(apart(pose.place(n).position, position)).toBe("");
+      } else {
+        const size = ONE * random.number(0.5, 2.0);
+        pose.setModelPlace(n, position, rotation, size);
+        const got = pose.modelPlace(n);
+        expect(apart(got.position, position) + apart(got.scale, size)).toBe("");
+        expect(Math.abs(got.rotation.dot(rotation)) > 1.0 - 1e-9).toBe(true);
+      }
+      // As the world has it, for every node.
+      for (const [i, o] of instance.objects.entries()) {
+        const { position: p, rotation: r, scale: s } = pose.place(i as i64);
+        world.setPlace(o, p, r, s);
+      }
+      for (const [i, o] of instance.objects.entries()) {
+        expect(apart(world.worldPosition(o), pose.modelPlace(i as i64).position, 1e-4)).toBe("");
+      }
+    }
+    expect(() => pose.place(12)).toThrow("12 nodes, and none with the number 12");
+    expect(() => pose.setPlace(-1, X, Quat.none)).toThrow("none with the number -1");
+  });
+
+  it("finds a point of the world from inside, whatever sizes there are around it", () => {
+    const world = new World();
+    const outer = world.add({
+      position: vec3(1.0, 2.0, 3.0),
+      rotation: Quat.fromAxisAngle(vec3(1.0, 1.0, 0.0), 0.7),
+      scale: vec3(2.0, 0.5, 3.0),
+    });
+    const where = {
+      parent: outer,
+      position: vec3(0.0, 1.0, 0.0),
+      rotation: Quat.fromAxisAngle(X, 0.4),
+    };
+    const instance = person().addTo(world, where);
+    const pose = new Pose(instance.model, world, instance.root);
+    const inside = vec3(0.3, -0.2, 0.5);
+    const point = world.matrix(instance.root).transformPoint(inside);
+    expect(apart(pose.fromWorld(point), inside, 1e-5)).toBe("");
+  });
+});
+
+describe("layers", () => {
+  it("see what the ones before them did, in steps and in pictures", () => {
+    const { world, instance, animator } = stage();
+    const [first, second] = [new Lift(2, 1.0), new Lift(2, 0.25)];
+    animator.add(first);
+    animator.add(second);
+    animator.advance(0.1);
+    expect(`${first.found}, ${second.found}`).toBe("0 0.5 0, 0 1.5 0");
+    animator.show(0.5);
+    expect(`${first.found}, ${second.found}`).toBe("0 0.5 0, 0 1.5 0");
+    expect(show(world.position(instance.objects[2]))).toBe("0 1.75 0");
+    // Again and again it is the same: nothing of the last picture stays in the next.
+    animator.show(0.5);
+    animator.update(0.1);
+    expect(show(world.position(instance.objects[2]))).toBe("0 1.75 0");
+  });
+
+  it(
+    "that are taken out leave the model's own pose, and what nobody moves is the program's",
+    () => {
+      const { world, instance, animator } = stage();
+      const hat = instance.objects[3];
+      world.setPosition(hat, vec3(7.0, 0.0, 0.0));
+      const lift = animator.add(new Lift(2, 1.0));
+      animator.update(0.1);
+      expect(show(world.position(instance.objects[2]))).toBe("0 1.5 0");
+      expect(animator.remove(lift)).toBe(true);
+      animator.update(0.1);
+      expect(show(world.position(instance.objects[2]))).toBe("0 0.5 0");
+      // Gone home once: from now on it is the program's again.
+      world.setPosition(instance.objects[2], vec3(0.0, 9.0, 0.0));
+      animator.update(0.1);
+      expect(show(world.position(instance.objects[2]))).toBe("0 9 0");
+      expect(show(world.position(hat))).toBe("7 0 0");
+    },
+  );
+
+  it("that let go of a node send it home, as a clip that is over does", () => {
+    const { world, instance, animator } = stage();
+    const lift = animator.add(new Lift(2, 1.0));
+    const head = (): string => show(world.position(instance.objects[2]));
+    animator.update(0.1);
+    expect(head()).toBe("0 1.5 0");
+    lift.lets = true;
+    animator.update(0.1);
+    expect(head()).toBe("0 0.5 0");
+    // And once only, though the layer is still there.
+    world.setPosition(instance.objects[2], vec3(0.0, 9.0, 0.0));
+    animator.update(0.1);
+    expect(head()).toBe("0 9 0");
+  });
+
+  it("are there once each, in the order in which they were added", () => {
+    const { animator } = stage();
+    const [first, second] = [new Lift(2, 1.0), new Lift(2, 0.25)];
+    expect(animator.remove(first)).toBe(false);
+    expect(animator.add(first) === first).toBe(true);
+    animator.add(second);
+    expect(() => animator.add(first)).toThrow("in the Animator already");
+    expect(animator.layers.map((l) => l === first ? "first" : "second").join()).toBe(
+      "first,second",
+    );
+    expect(animator.remove(first)).toBe(true);
+    expect(animator.layers.map((l) => l === first ? "first" : "second").join()).toBe("second");
+  });
+
+  it("change nothing of what the clips do, when they do nothing", () => {
+    const [a, b] = [stage(), stage()];
+    b.animator.add(new PoseLayer());
+    for (const s of [a, b]) {
+      s.animator.play("walk");
+      s.animator.update(0.3);
+      s.animator.play("turn", { fade: 0.5 });
+    }
+    for (let i = 0; i < 12; i++) {
+      a.animator.update(0.1);
+      b.animator.update(0.1);
+      for (const [n, o] of a.instance.objects.entries()) {
+        const other = b.instance.objects[n];
+        expect(apart(a.world.position(o), b.world.position(other), 1e-6)).toBe("");
+        const [q, r] = [a.world.rotation(o), b.world.rotation(other)];
+        expect(Math.abs(q.dot(r)) > 1.0 - 1e-6).toBe(true);
+      }
+    }
+  });
+
+  it("may come after clips that went straight into the world: what those moved goes home", () => {
+    const { world, instance, animator } = stage();
+    animator.play("walk");
+    animator.update(0.5);
+    animator.stop();
+    animator.add(new PoseLayer());
+    animator.update(0.1);
+    expect(show(world.position(instance.objects[0]))).toBe("0 1 0");
+  });
+
+  it("read the model's space as it is in this step and this picture", () => {
+    const { animator } = stage();
+    const seen = new Seen(2);
+    animator.add(seen);
+    animator.play("walk");
+    animator.advance(0.25);
+    animator.advance(0.25);
+    expect(seen.place).toBe("0.5 2.5 0");
+    animator.show(0.5);
+    expect(seen.place).toBe("0.375 2.5 0");
+  });
+
+  it("aren't asked once the model was removed", () => {
+    const { world, instance, animator } = stage();
+    const seen = new Seen(0);
+    animator.add(seen);
+    animator.update(0.1);
+    world.remove(instance.root);
+    seen.place = "";
+    animator.update(0.1);
+    expect(seen.place).toBe("");
+  });
+
+  it("do nothing for a model that was removed", () => {
+    const { world, instance, animator } = stage();
+    animator.add(new LookAt(2, () => X));
+    animator.update(0.1);
+    world.remove(instance.objects[2]);
+    animator.update(0.1);
+    world.remove(instance.root);
+    animator.update(0.1);
+    expect(`${world.count}`).toBe("0");
+  });
+
+  it("find their node by its name", () => {
+    const { instance } = stage();
+    expect(`${instance.indexOf("head")} ${instance.indexOf("Head")}`).toBe("2 null");
+    expect(instance.find("Head")).toBe(null);
+    expect(instance.find("head")).toEqual(instance.objects[2]);
+  });
+});
+
+describe("steps and pictures", () => {
+  it("are apart: a picture is between the last two steps, and nothing goes on by it", () => {
+    const { world, instance, animator } = stage();
+    const at = (t: f64): string => {
+      animator.show(t);
+      return show(world.position(instance.objects[0]));
+    };
+    animator.play("walk");
+    expect(at(1.0)).toBe("0 1 0");
+    animator.advance(0.25);
+    // The world waits for the picture; the first has nothing to come from.
+    expect(show(world.position(instance.objects[0]))).toBe("0 1 0");
+    expect(at(0.0)).toBe("0.25 1 0");
+    animator.advance(0.25);
+    expect([0.0, 0.5, 1.0, 0.5].map(at).join()).toBe("0.25 1 0,0.375 1 0,0.5 1 0,0.375 1 0");
+    // Over: on the way home in the pictures between, too.
+    animator.stop();
+    animator.advance(0.25);
+    expect([0.5, 1.0].map(at).join()).toBe("0.25 1 0,0 1 0");
+  });
+
+  it("show the newest pose alone after a snap, called before the step or after it", () => {
+    for (const early of [true, false]) {
+      const { world, instance, animator } = stage();
+      const parts: f64[] = [];
+      animator.add(new Parts(parts));
+      const at = (t: f64): string => {
+        animator.show(t);
+        return show(world.position(instance.objects[0]));
+      };
+      const stand = (from: f64): void => {
+        const _ = animator.play("walk", { speed: 0.0, from });
+      };
+      stand(0.8);
+      animator.advance(0.02);
+      animator.advance(0.02);
+      stand(0.2);
+      if (early) {
+        animator.snap();
+      }
+      animator.advance(0.02);
+      if (!early) {
+        expect(at(0.5)).toBe("0.5 1 0");
+        animator.snap();
+      }
+      expect([0.0, 0.5, 1.0].map(at).join()).toBe("0.2 1 0,0.2 1 0,0.2 1 0");
+      expect(parts.slice(-3).join()).toBe("1,1,1");
+      // Then it goes between two steps again.
+      animator.advance(0.02);
+      stand(0.6);
+      animator.advance(0.02);
+      expect([0.0, 0.5, 1.0].map(at).join()).toBe("0.2 1 0,0.4 1 0,0.6 1 0");
+      expect(parts.slice(-3).join()).toBe("0,0.5,1");
+    }
+  });
+
+  it("go between two poses, whatever the clips did between them", () => {
+    const { world, instance, animator } = stage();
+    const at = (t: f64): string => {
+      animator.show(t);
+      return show(world.position(instance.objects[0]));
+    };
+    // Stops at once and stands somewhere else, without a fade: no jump in the pictures between.
+    animator.play("walk", { speed: 0.0, from: 0.8 });
+    animator.advance(0.02);
+    animator.play("walk", { speed: 0.0, from: 0.2 });
+    animator.advance(0.02);
+    expect([0.0, 0.25, 1.0].map(at).join()).toBe("0.8 1 0,0.65 1 0,0.2 1 0");
+  });
+
+  it(
+    "leave a clip without a speed at the time the program gave it, and may be longer than others",
+    () => {
+      const { world, instance, animator } = stage();
+      const place = (): string => show(world.position(instance.objects[0]));
+      const walk = animator.play("walk", { speed: 0.0 });
+      walk.time = 0.3;
+      animator.advance(0.02);
+      walk.time = 0.4;
+      animator.advance(0.08);
+      animator.show(0.5);
+      expect(`${place()} ${walk.time}`).toBe("0.35 1 0 0.4");
+      walk.speed = 1.0;
+      animator.advance(0.08);
+      animator.show(1.0);
+      expect(place()).toBe("0.48 1 0");
+    },
+  );
+
+  it("give the same after the same steps, at 30 pictures a second and at 120", () => {
+    const run = (pictures: f64): string => {
+      const { world, instance, animator } = stage(vec3(2.0, 0.0, 1.0), Quat.fromAxisAngle(Y, 0.5));
+      let time = 0.0;
+      animator.add(new LookAt(2, () => vec3(5.0 * Math.sin(time), 2.0, 4.0), { speed: 1.5 }));
+      animator.play("walk");
+      animator.play("turn", { fade: 0.4 });
+      const step = 1.0 / 60.0;
+      let steps = 0;
+      const seen: string[] = [];
+      for (let picture = 1; picture <= 2.0 * pictures; picture++) {
+        const now = picture / pictures;
+        while ((steps + 1) * step <= now + 1e-9) {
+          steps += 1;
+          time = steps * step;
+          animator.advance(step);
+        }
+        animator.show(Math.min(Math.max(now / step - steps, 0.0), 1.0));
+        // Where both have a picture, on a step.
+        if (picture % (pictures / 30.0) === 0) {
+          animator.show(1.0);
+          seen.push(instance.objects.map((o) => `${world.rotation(o)}${world.position(o)}`).join());
+        }
+      }
+      return seen.join("\n");
+    };
+    expect(run(120.0) === run(30.0)).toBe(true);
+  });
+});
+
+describe("a LookAt", () => {
+  it("turns to a place in the world, as fast as it may, and back when there is none", () => {
+    // The person stands turned by a quarter: its front is the world's x.
+    const { world, instance, animator } = stage(
+      vec3(4.0, 0.0, 0.0),
+      Quat.fromAxisAngle(Y, Math.PI / 2.0),
+    );
+    const head = instance.objects[2];
+    let target: Vec3 | null = vec3(5.0, 2.5, 1.0);
+    const looks = new LookAt(2, () => target, { speed: 1.0 });
+    animator.add(looks);
+    const now = (): string => round(heading(world, head), 1.0);
+    animator.update(0.25);
+    // A quarter of a radian of the 45 degrees.
+    expect(now()).toBe("75.7");
+    animator.update(10.0);
+    expect(`${now()} ${round(looks.angle, 3.0)}`).toBe("45 0.785");
+    target = null;
+    animator.advance(0.25);
+    animator.show(0.5);
+    expect(now()).toBe("52.2");
+    animator.show(1.0);
+    expect(now()).toBe("59.3");
+    animator.update(10.0);
+    expect(`${now()} ${looks.angle}`).toBe("90 0");
+  });
+
+  it("stays within its limit, wherever the target goes", () => {
+    const { world, instance, animator } = stage();
+    const random = new Random(3);
+    let target = vec3(0.0, 0.0, 0.0);
+    const looks = new LookAt(2, () => target, { limit: 0.6, speed: 9.0 });
+    animator.add(looks);
+    let most = 0.0;
+    for (let i = 0; i < 2000; i++) {
+      target = random.vector(4.0);
+      animator.advance(0.03);
+      for (const t of [0.0, 0.3, 0.7, 1.0]) {
+        animator.show(t);
+        const front = world.rotation(instance.objects[2]).rotate(Z);
+        most = Math.max(most, Math.acos(Math.min(front.z, 1.0)));
+      }
+    }
+    // (The world's numbers are f32.)
+    expect(most <= 0.6 + 1e-3 && most > 0.59 ? "at its limit at most" : `${most}`).toBe(
+      "at its limit at most",
+    );
+    // Behind it: as far as it goes.
+    target = vec3(0.1, 2.5, -5.0);
+    animator.update(10.0);
+    expect(round(looks.angle, 3.0)).toBe("0.6");
+  });
+
+  it("is on top of the clip, and of a bone that is made turned", () => {
+    const world = new World();
+    // Its neck, and so its head, is turned over in the model's own pose: the head's front isn't its own z.
+    const instance = person(Quat.fromAxisAngle(X, 2.0)).addTo(world);
+    const animator = new Animator(world, instance);
+    const head = instance.objects[2];
+    const at = world.worldPosition(head);
+    const looks = new LookAt(2, () => at + vec3(3.0, 0.0, 3.0), { speed: 100.0 });
+    animator.add(looks);
+    animator.update(0.1);
+    const front = world.worldRotation(head).rotate(Quat.fromAxisAngle(X, 2.0).inverse().rotate(Z));
+    expect(apart(front, vec3(Math.SQRT1_2, 0.0, Math.SQRT1_2), 1e-4)).toBe("");
+  });
+});
