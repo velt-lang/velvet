@@ -76,6 +76,8 @@ reached and used by keyboard, and motion never stutters.
   everything and hit first. Pointer events stop at it; keys go on to what it is written in.
 - `Popover`, `Dialog`, `Tooltip` and `Menu` are made of that, with the parts and props of SignalX's headless
   library (`Root`, `Trigger`, `Popup`, `placement`, `onOpenChange`, …). They have no looks of their own.
+- `anchorWidth="exact"` makes a popup as wide as what it is beside, as a select's list is; `"least"` lets it be wider
+  when what is in it asks for that. Both stop at the window's edges.
 - **The place** is worked out after every layout and scroll, without a render. A popup that doesn't fit goes to
   the side with more room, then along its anchor into the window, and is never larger than the room there is.
   With less than 48 points on both sides it goes over its anchor.
@@ -117,7 +119,12 @@ reached and used by keyboard, and motion never stutters.
 - **Pasting asks and gets an answer later**; that is dropped when anything was typed or moved in between.
 - **`type="password"`** shows a dot for each letter. It can be selected and pasted into, not copied or cut, and what Control-K
   took there no other field can bring back. It is all one word, so that no jump tells where a space is. Input methods are
-  told where the caret is, and none of the text. The program shows it by `type="text"`.
+  told where the caret is, and none of the text. The program shows it by `type="text"`. Its
+  `Says.secret` is for what reads the screen aloud: how many letters there are may be told, never which.
+- **For later: a secure flag in `setTextInput`**, for such a field while it has the focus and no longer. Without it an
+  input method sees what is composed with it, may show that in its list and may learn it, and on a Mac other programs
+  can read the keys. On macOS `EnableSecureEventInput`, and its end when the focus goes; on Windows an input scope for
+  passwords; on Wayland the content purpose "password"; on X11 no input method for such a field.
 - **`maxLength`** counts letters as a person does. Too much is cut at the end of a letter, of a paste and of a word that
   was composed: that one is whole until it is done. A program's text may be longer; then one can only delete.
 - Not there: dragging a selection elsewhere, a context menu, checking the spelling,
