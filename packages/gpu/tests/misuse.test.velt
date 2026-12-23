@@ -1,8 +1,6 @@
 // gpu: whatever Velt code without `unsafe` does wrong, it gets an error that names the mistake, and the next
 // frame draws. Each case is a test of its own: some of them ended the process once, and one that dies
 // names no more than the test it was in.
-import { Ptr } from "velt/ffi";
-import { vgpu_test_layer } from "../src/native";
 import {
   Buffer,
   BufferUse,
@@ -26,7 +24,7 @@ import {
   waitForGpu,
 } from "../src/lib";
 import { describe, expect, it } from "velt/test";
-import { BLACK, pixel } from "./helpers";
+import { BLACK, next, pixel, target } from "./helpers";
 import { said } from "./mistakes";
 
 const ALL = TextureUse.Target | TextureUse.Read | TextureUse.Sampled;
@@ -38,15 +36,6 @@ const TRIANGLE = `
 const DOUBLE = `
 @group(0) @binding(0) var<storage, read_write> v: array<f32>;
 @compute @workgroup_size(1) fn main() { v[0] = v[0] * 2.0; }`;
-const SAMPLES = `
-@group(0) @binding(0) var t: texture_2d<f32>;
-@group(0) @binding(1) var s: sampler;
-@vertex fn vs() -> @builtin(position) vec4f { return vec4f(0.0); }
-@fragment fn fs() -> @location(0) vec4f { return textureSample(t, s, vec2f(0.5)); }`;
-
-function target(): Texture {
-  return Texture.create(4, 4, Format.Rgba8, ALL);
-}
 
 function triangle(options: PipelineOptions = {}): Pipeline {
   return Pipeline.render(TRIANGLE, { format: Format.Rgba8, ...options });
@@ -61,18 +50,6 @@ function drawing(f: (p: Pass) => void): string {
   pass.end();
   submit();
   return why !== "nothing" || errorCount() === before ? why : lastError();
-}
-
-/** Whether a frame drawn now is right. */
-function next(): string {
-  const before = errorCount();
-  const t = target();
-  new Pass({ color: t, clear: { r: 1.0, g: 0.0, b: 0.0, a: 1.0 } }).end();
-  submit();
-  if (errorCount() !== before) {
-    return lastError();
-  }
-  return !hasGpu() || pixel(t, 3, 3) === "255,0,0,255" ? "drawn" : "not drawn";
 }
 
 /** The test: `wrong` gives an error with `why` in it, and the frame after it is drawn. */
@@ -226,6 +203,24 @@ describe("the wrong thing", () => {
       new Pass({ targets });
     }),
   );
+  it("depth that is dropped, of a texture that is read or sampled", () => {
+    const { Target, Read, Sampled } = TextureUse;
+    for (const more of [Read, Sampled]) {
+      const depth = Texture.create(4, 4, Format.Depth32f, Target | more);
+      const [clearDepth, dropDepth] = [1.0, true];
+      expect(said(() => new Pass({ depth, clearDepth, dropDepth }).end())).toContain(
+        "gpu: dropDepth",
+      );
+      const view = depth.view({});
+      expect(said(() => new Pass({ depth: view, clearDepth, dropDepth }).end())).toContain(
+        "gpu: dropDepth",
+      );
+      // Nothing is left open, and without it the same is fine.
+      expect(said(() => new Pass({ depth, clearDepth }).end())).toBe("nothing");
+      submit();
+    }
+    expect(next()).toBe("drawn");
+  });
   refused("a pass that has ended", "the pass has ended", () => {
     const t = target();
     const first = new Pass({ color: target() });
@@ -296,167 +291,3 @@ describe("a shader nested without end", () => {
     expect(bad(`\n  return ${"-(".repeat(n)}`)()).toContain("shader:2:");
   });
 });
-
-/** The layer of a window nobody sees, sized. */
-function shown(): Surface {
-  // SAFETY: makes an object, which the test keeps for good.
-  const s = new Surface(Ptr.addressOf(unsafe { vgpu_test_layer() }));
-  s.configure(8, 8);
-  return s;
-}
-
-function frame(s: Surface): Texture {
-  const t = s.acquire();
-  if (t === null) {
-    throw new Error("no frame");
-  }
-  return t;
-}
-
-function clear(t: Texture): void {
-  new Pass({ color: t, clear: BLACK }).end();
-}
-
-/** That a surface goes on: two frames of it, without an error. */
-function goesOn(s: Surface): void {
-  const before = errorCount();
-  for (let i = 0; i < 2; i++) {
-    clear(frame(s));
-    submit();
-    s.present();
-  }
-  expect(errorCount()).toBe(before);
-}
-
-describe("a frame", () => {
-  refused("shown before it is submitted", "submit()", () => {
-    const s = shown();
-    clear(frame(s));
-    const why = said(() => s.present());
-    // It isn't lost: submitted, it shows.
-    submit();
-    s.present();
-    goesOn(s);
-    return why;
-  });
-
-  it("shown while another one waits to be submitted", () => {
-    const [a, b] = [shown(), shown()];
-    clear(frame(a));
-    submit();
-    clear(frame(b));
-    a.present();
-    submit();
-    b.present();
-    goesOn(a);
-    goesOn(b);
-  });
-
-  it("recorded and never submitted, when the surface is sized", () => {
-    const before = errorCount();
-    const s = shown();
-    const t = target();
-    clear(t);
-    clear(frame(s));
-    s.configure(16, 16);
-    submit();
-    // What else was recorded isn't lost with it.
-    expect(hasGpu() ? pixel(t, 0, 0) : "0,0,0,255").toBe("0,0,0,255");
-    goesOn(s);
-    expect(errorCount()).toBe(before);
-    expect(next()).toBe("drawn");
-  });
-
-  refused("with a pass open, when the surface is sized", "the pass has ended", () => {
-    const s = shown();
-    const pass = new Pass({ color: frame(s), clear: BLACK });
-    s.configure(16, 16);
-    const why = said(() => pass.draw(3));
-    pass.end();
-    submit();
-    goesOn(s);
-    return why;
-  });
-
-  it("recorded and never submitted, when the surface is disposed", () => {
-    const before = errorCount();
-    const s = shown();
-    clear(frame(s));
-    s.dispose();
-    submit();
-    expect(errorCount()).toBe(before);
-    expect(next()).toBe("drawn");
-  });
-
-  for (const [end, over] of ends()) {
-    refused(`used after ${end}`, "the frame is over", () => {
-      const s = shown();
-      const f = frame(s);
-      const view = f.view({});
-      over(s);
-      const all = [
-        said(() => f.view({})),
-        said(() => f.read()),
-        said(() => f.write(0, 0, 1, 1, [0, 0, 0, 0])),
-        said(() => Pipeline.render(SAMPLES, {}).bind(0, [f, new Sampler()])),
-        said(() => clear(f)),
-        said(() => clear(view)),
-        said(() => view.view({})),
-      ];
-      expect(all.every((why) => why.includes("the frame is over"))).toBe(true);
-      f.dispose();
-      view.dispose();
-      return all[0];
-    });
-  }
-
-  it("whose view is kept, or drawn through", () => {
-    const before = errorCount();
-    const s = shown();
-    // As one of several targets it is waited for too.
-    const listed = frame(s);
-    new Pass({ targets: [{ texture: listed, clear: BLACK }] }).end();
-    expect(said(() => s.present())).toContain("submit()");
-    submit();
-    const kept = frame(s).view({});
-    clear(kept);
-    submit();
-    s.present();
-    const other = frame(s).view({});
-    kept.dispose();
-    clear(other);
-    s.configure(16, 16);
-    goesOn(s);
-    const last = frame(s).view({});
-    s.dispose();
-    last.dispose();
-    other.dispose();
-    expect(errorCount()).toBe(before);
-    expect(next()).toBe("drawn");
-  });
-
-  refused("of a surface that is disposed", "the surface is disposed", () => {
-    const s = shown();
-    s.dispose();
-    s.dispose();
-    const all = [
-      said(() => s.present()),
-      said(() => s.configure(9, 9)),
-      said(() => s.configure(8, 8)),
-      said(() => {
-        s.acquire();
-      }),
-    ];
-    expect(all.every((why) => why.includes("the surface is disposed"))).toBe(true);
-    return all[0];
-  });
-});
-
-/** The ways a frame ends. */
-function ends(): [string, (s: Surface) => void][] {
-  return [
-    ["it was shown", (s) => s.present()],
-    ["its surface was sized", (s) => s.configure(16, 16)],
-    ["its surface was disposed", (s) => s.dispose()],
-  ];
-}

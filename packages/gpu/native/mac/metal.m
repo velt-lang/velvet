@@ -29,6 +29,9 @@ WGPUSurface vgpu_os_surface(const vgpu_functions *w, WGPUInstance instance, void
   return w->InstanceCreateSurface(instance, &d);
 }
 
+// wgpu's word for a layer that isn't opaque. macOS takes the colours in one as premultiplied all the same.
+WGPUCompositeAlphaMode vgpu_os_clear(void) { return WGPUCompositeAlphaMode_Unpremultiplied; }
+
 int64_t vgpu_os_memory(void *metal) { return (int64_t)((id<MTLDevice>)metal).currentAllocatedSize; }
 
 // A layer gives no drawable while its window is hidden, which wgpu tells.
@@ -48,9 +51,18 @@ int32_t vgpu_os_presentable(void *layer, char *why, size_t size) {
 void vgpu_os_configured(void *layer) { ((CAMetalLayer *)layer).allowsNextDrawableTimeout = YES; }
 
 void *vgpu_test_layer(void) { return [[CAMetalLayer alloc] init]; }
+int32_t vgpu_test_opaque(void *layer) { return ((CAMetalLayer *)layer).opaque; }
 int32_t vgpu_test_gives_up(void *layer) { return ((CAMetalLayer *)layer).allowsNextDrawableTimeout; }
 
 void vgpu_os_nap(void) {
   struct timespec t = {0, 100000};
   nanosleep(&t, NULL);
 }
+
+// Neither can be asked, nor done.
+void vgpu_os_watch(const char *adapter) { (void)adapter; }
+int32_t vgpu_os_removed(char *why, size_t size) {
+  (void)why; (void)size;
+  return 0;
+}
+int32_t vgpu_test_remove(void) { return 0; }

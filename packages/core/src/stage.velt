@@ -2,11 +2,23 @@
 // given the pointer's and keys' events. A window has one (window.velt), and so do tests.
 
 import { flush, provide, scope, Scope, signal, unseen, untrack } from "velvet-reactive";
-import { layout, NONE } from "velvet-layout";
+import { across, layout, leftOf, NONE, topOf } from "velvet-layout";
 import { CLEAR, Clip, Corners, fade, Glass, GroupOptions, reachOf, Scene } from "velvet-scene";
-import { Cursor, EditCommand, Key, Mods, TextRange } from "velvet-platform";
+import { Cursor, EditCommand, Key, Mods, TextRange, TouchPhase } from "velvet-platform";
+import { drawn, inner, linesOf } from "./border";
 import { around, aroundIn, bubble, call } from "./dispatch";
-import { BLUR, elements, FOCUS, FOCUS_IN, FOCUS_OUT, KEY, Place, PRESS, WHEEL } from "./element";
+import {
+  BLUR,
+  elements,
+  FOCUS,
+  FOCUS_IN,
+  FOCUS_OUT,
+  KEY,
+  Place,
+  PRESS,
+  TEXT,
+  WHEEL,
+} from "./element";
 import { PointerButton, UiEvent } from "./event";
 import { Clip as Clipboard, Field, TextInput } from "./field";
 import { Focus } from "./focus";
@@ -22,6 +34,7 @@ import { hasBox, paintBox } from "./paint";
 import { Pointer } from "./pointer";
 import { renderer } from "./render";
 import { Scrolling, Wheel } from "./scroll";
+import { Touches } from "./touch";
 import { Axis } from "./scroller";
 import { cutsOff } from "./style";
 
@@ -31,6 +44,10 @@ const PRESSING: i32[] = [Key.Enter, Key.Space];
 /** What scrolls may ask for so many further layouts in a frame before it is painted as it is. */
 const MOST_ROUNDS: i64 = 50;
 
+/**
+ * What an app shows, without a window (`run` makes one for its window): it takes events and time, and gives a `scene`.
+ * Whoever makes one disposes it, or its elements and effects stay, and megabytes on the graphics card with them.
+ */
 export class Stage {
   readonly scene: Scene = new Scene();
   readonly root: i32;
@@ -44,6 +61,7 @@ export class Stage {
   #layers: Layers;
   #pointer: Pointer;
   #scrolling: Scrolling;
+  #touches: Touches;
   #later: Later = new Later();
   /** How many elements the last frame painted, and (counted on) how many it looked at for that (tests, tools). */
   painted: i64 = 0;
@@ -97,12 +115,14 @@ export class Stage {
     this.#layers = new Layers(this.root, this.#focus);
     this.#pointer = new Pointer(this.root, this.#focus, this.#layers);
     this.#scrolling = new Scrolling(this.root);
+    this.#touches = new Touches(this.#pointer, this.#scrolling, this.#layers);
     const [mounts, later] = [this.#mounts, this.#later];
     this.#app = this.#scope.run(() => {
       provide(MOUNTS, mounts);
       provide(LATER, later);
       return renderer.root(app);
     });
+    renderer.begin(this.#app);
     elements.place(this.root, this.#app);
     try {
       flush();
@@ -127,6 +147,9 @@ export class Stage {
    * ran, and what they did to objects and arrays is looked at only then.
    */
   update(whole: bool = true): bool {
+    if (!this.#scope.active) {
+      return false;
+    }
     this.#flush(whole);
     // The clock is read once: "now" is the past at the second look.
     const now = this.#now();
@@ -157,9 +180,12 @@ export class Stage {
 
   /**
    * Lays the elements out and fills `scene` with what they show. `at`: when that will be seen, in `clock`'s
-   * seconds: where motions are by then.
+   * seconds: where motions are by then. Once it is disposed it shows nothing, and does nothing.
    */
   frame(at: f64 = this.clock()): void {
+    if (!this.#scope.active) {
+      return;
+    }
     const was = meter.enter(Part.Other);
     this.#frame(at);
     meter.to(was);
@@ -171,6 +197,7 @@ export class Stage {
     this.#unwait(now);
     this.#later.tick(now);
     this.#pointer.tick(now);
+    this.#touches.step(now);
     this.#scrolling.swing(now);
     this.#flush();
     this.#asked = elements.dirty;
@@ -216,12 +243,20 @@ export class Stage {
     this.scene.begin(this.#width, this.#height, this.#scale);
     this.#paint(this.root, 0.0, 0.0, now);
     for (const { id, layer } of this.#layers.shown) {
+      // One in another that fades fades with it, though it is painted by itself.
+      const opacity = fadedAround(id);
       if (layer.modal) {
         // It comes and goes as the layer does.
-        const color = fade(layer.backdrop, elements.look[id]?.opacity ?? 1.0);
+        const color = fade(layer.backdrop, (elements.look[id]?.opacity ?? 1.0) * opacity);
         this.scene.rect(0.0, 0.0, this.#width, this.#height, color);
       }
+      if (opacity < 1.0) {
+        const _ = this.scene.pushGroup({ opacity });
+      }
       this.#paint(id, 0.0, 0.0, now);
+      if (opacity < 1.0) {
+        this.scene.popGroup();
+      }
     }
     this.#scrolling.keep();
     meter.to(outer);
@@ -510,8 +545,8 @@ export class Stage {
         return;
       }
       const l = t.style[id];
-      const text = elements.shaped(id, w - l.paddingLeft - l.paddingRight);
-      const [x, y] = [left + l.paddingLeft, top + l.paddingTop];
+      const text = elements.shaped(id, w - across(l));
+      const [x, y] = [left + leftOf(l), top + topOf(l)];
       s.text(text, x, y, elements.color(id), elements.colors(id));
       return;
     }
@@ -519,7 +554,15 @@ export class Stage {
       this.#paintIn(id, left, top, now);
       return;
     }
-    s.pushClip(left, top, w, h, style.radius);
+    const l = drawn(linesOf(style), this.#scale);
+    const [wide, high] = [w - l.left - l.right, h - l.top - l.bottom];
+    s.pushClip(
+      left + l.left,
+      top + l.top,
+      Math.max(0.0, wide),
+      Math.max(0.0, high),
+      inner(style.radius ?? 0.0, l),
+    );
     const scroller = elements.scroller(id);
     if (scroller === null) {
       this.#paintIn(id, left, top, now);
@@ -590,6 +633,9 @@ export class Stage {
   }
 
   #dueAt(now: f64): f64 {
+    if (this.#touches.gliding) {
+      return now;
+    }
     let due = Math.min(this.#later.due, Math.min(this.#pointer.due, this.#scrolling.due(now)));
     for (const p of this.#restless) {
       due = Math.min(due, elements.alive(p) ? (elements.look[p.id]?.changed ?? 0.0) + CALM : now);
@@ -599,6 +645,9 @@ export class Stage {
 
   /** `time`: when it was there, in `clock`'s seconds. */
   pointerMoved(x: f64, y: f64, mods: i32, time: f64 = this.clock()): void {
+    if (this.#touches.busy) {
+      return;
+    }
     const now = this.#now();
     motions.tell(time);
     if (this.#scrolling.moved(this.#pointer.at(x, y), x, y, now)) {
@@ -608,6 +657,9 @@ export class Stage {
   }
 
   pointerLeft(): void {
+    if (this.#touches.busy) {
+      return;
+    }
     const now = this.#now();
     this.#scrolling.left(now);
     this.#pointer.left();
@@ -615,6 +667,10 @@ export class Stage {
 
   /** The wheel or the trackpad: `onWheel` hears of it, then something scrolls. */
   scrolled(e: Wheel): void {
+    if (this.#touches.busy) {
+      return;
+    }
+    const _ = this.#touches.halt();
     const now = this.#now();
     motions.tell(now);
     if (e.phase === "begin" || e.phase === "wheel") {
@@ -648,6 +704,12 @@ export class Stage {
     clicks: i32 = 1,
     time: f64 = this.clock(),
   ): void {
+    if (this.#touches.busy) {
+      return;
+    }
+    if (down) {
+      const _ = this.#touches.halt();
+    }
     const now = this.#now();
     motions.tell(time);
     if (down) {
@@ -670,6 +732,16 @@ export class Stage {
   }
 
   /**
+   * A finger on a touch screen. `finger`: which, while it is down; `time`: when it was there, in `clock`'s seconds.
+   * The mouse and fingers don't mix: whichever came first has the stage until it is up.
+   */
+  touch(finger: i32, phase: TouchPhase, x: f64, y: f64, mods: i32, time: f64 = this.clock()): void {
+    const now = this.#now();
+    motions.tell(time);
+    this.#touches.tell(finger, phase, x, y, mods, time, now);
+  }
+
+  /**
    * A key went down: to the focused element and those around it, or to the app's first. If none stops it,
    * Tab moves the focus, Enter and Space press what has it, and arrows, Page Up and Down, Home and End
    * scroll. Escape first of all ends a drag, and closes a layer when none stops it.
@@ -680,7 +752,9 @@ export class Stage {
     this.#unwait(now);
     this.#mute = false;
     this.#focus.keyed();
+    const _ = this.#touches.halt();
     if (key === Key.Escape && this.#pointer.cancel()) {
+      this.#touches.drop();
       this.#mute = true;
       return;
     }
@@ -689,7 +763,7 @@ export class Stage {
     e.repeat = repeat;
     e.mods = mods;
     // The app's own first element: components have none of their own.
-    const [focused, modal] = [this.#focus.id, this.#layers.modal];
+    const [focused, modal] = [this.#user, this.#layers.modal];
     const from = focused !== NONE ? focused : modal !== NONE ? modal : elements.firstBox(this.#app);
     bubble(around(from), KEY, e);
     if (e.stopped) {
@@ -697,6 +771,10 @@ export class Stage {
       return;
     }
     if (key === Key.Escape) {
+      if (repeat) {
+        // One closes one layer, however long it is held.
+        return;
+      }
       const leave = new UiEvent();
       [leave.key, leave.mods] = [key, mods];
       if (this.#layers.escape(leave)) {
@@ -704,7 +782,7 @@ export class Stage {
       }
     }
     if (key === Key.Tab) {
-      this.#focus.move((mods & Mods.Shift) !== 0);
+      this.#focus.move((mods & Mods.Shift) !== 0, modal);
       this.#reveal();
     } else if (elements.fieldIn(focused) !== null) {
       // What the key means to it comes next, if anything: else it may scroll.
@@ -717,6 +795,12 @@ export class Stage {
     } else {
       const _ = this.#scrolling.key(focused, key, mods, now);
     }
+  }
+
+  /** What has the focus and is there to be seen, or NONE: a popup may be scrolled away with its anchor. */
+  get #user(): i32 {
+    const id = this.#focus.id;
+    return this.#layers.hides(id) ? NONE : id;
   }
 
   /** A key was let go: what comes now isn't that one's. */
@@ -737,12 +821,19 @@ export class Stage {
   #typed(): Field | null {
     const _ = this.#now();
     this.#waiting = null;
-    return this.#mute ? null : elements.fieldIn(this.#focus.id);
+    return this.#mute ? null : elements.fieldIn(this.#user);
   }
 
   /** Text was typed. `replace`: in place of that part of the text. */
   text(text: string, replace: TextRange | null = null): void {
-    this.#typed()?.type(text, replace);
+    const field = this.#typed();
+    if (field !== null) {
+      field.type(text, replace);
+    } else if (!this.#mute && this.#user !== NONE) {
+      const e = new UiEvent();
+      e.text = text;
+      const _ = bubble(around(this.#user), TEXT, e);
+    }
   }
 
   /** An input method composes `text`, all of it each time; empty: it is done, or gave up. */
@@ -769,6 +860,9 @@ export class Stage {
   /** The window has the keyboard, or not. */
   set active(on: bool) {
     this.#active = on;
+    if (!on) {
+      this.#layers.away();
+    }
     const field = elements.fieldIn(this.#focus.id);
     if (field !== null) {
       field.active = on;
@@ -795,13 +889,30 @@ export class Stage {
     if (!this.#scope.active) {
       return;
     }
-    const failed = renderer.drop(this.#app);
-    elements.free(this.root);
-    this.#scope.dispose();
+    let failed: Error | null = null;
+    try {
+      failed = renderer.drop(this.#app);
+      elements.free(this.root);
+      this.#scope.dispose();
+    } finally {
+      this.scene.dispose();
+    }
     if (failed !== null) {
       throw failed;
     }
   }
+}
+
+/** How much is to be seen of the layers that the layer `id` is written in. */
+function fadedAround(id: i32): f64 {
+  const t = elements.tree;
+  let opacity = 1.0;
+  for (let n = t.parent[id]; n !== NONE; n = t.parent[n]) {
+    if (t.lifted[n]) {
+      opacity *= elements.look[n]?.opacity ?? 1.0;
+    }
+  }
+  return opacity;
 }
 
 function inMemory(): Clipboard {

@@ -1,6 +1,7 @@
 // core: `Menu`, a list of things to do beside what opens it or where the pointer is, with menus in it.
 
 import { inject } from "velvet-reactive";
+import { NONE } from "velvet-layout";
 import { Key } from "velvet-platform";
 import { component, Define } from "./component";
 import { elements, Place } from "./element";
@@ -21,6 +22,10 @@ import { Ref, ref, UiElement } from "./ref";
 
 /** So long (s) the pointer rests on an item before the menu in it opens, and is elsewhere before that closes. */
 const [OPENS, CLOSES]: [f64, f64] = [0.1, 0.3];
+/** So long (s) after a letter the next one goes on with the same word. */
+const WORD: f64 = 1.0;
+/** Points that the way to an open menu begins before where the pointer left its item: a hand isn't steady. */
+const SLACK: f64 = 4.0;
 
 /** A menu, or one in it. */
 class Level {
@@ -35,9 +40,16 @@ class Level {
   closeOnSelect: bool = true;
   /** Tells the app of what was chosen. */
   chose: ((value: string) => void) | null = null;
-  /** Closes the menu that is open in this one. */
-  closeSub: (() => void) | null = null;
+  /** The menus in this one, while they are there. */
+  subs: Level[] = [];
+  /** Where the pointer was last on the item that opens this one: its way to this begins there. */
+  from: { x: f64; y: f64 } | null = null;
   #waits: i64 = 0;
+  /** What waits is for the pointer to rest on its way. */
+  #resting: bool = false;
+  /** What was typed to find an item, in small letters, and when the last of it was. */
+  #word: string = "";
+  #typed: f64 = 0.0;
 
   constructor(opening: Opening, up: Level | null, later: Later) {
     this.opening = opening;
@@ -54,14 +66,80 @@ class Level {
   /** Does `fn` in a while, in place of what waits. */
   soon(seconds: f64, fn: () => void): void {
     this.settle();
-    this.#waits = this.#later.after(seconds, fn);
+    const later = this.#later;
+    this.#waits = later.after(seconds, () => {
+      this.#waits = 0;
+      fn();
+    });
+  }
+
+  /** One of the menus in this is open. */
+  get deeper(): bool {
+    return this.subs.some((s) => s.opening.open);
+  }
+
+  /** Closes the menus in this one, but for `kept`. */
+  closeSubs(kept: Level | null = null): void {
+    for (const s of this.subs) {
+      if (s !== kept) {
+        s.opening.open = false;
+      }
+    }
+  }
+
+  /** The pointer is on another item than the one that opened a menu in this: that closes, however it moves on. */
+  turnsAway(): void {
+    if (this.#waits === 0 && this.deeper) {
+      this.soon(CLOSES, () => {
+        this.closeSubs();
+      });
+    }
   }
 
   settle(): void {
+    this.#resting = false;
     if (this.#waits !== 0) {
       this.#later.cancel(this.#waits);
       this.#waits = 0;
     }
+  }
+
+  /**
+   * The pointer moved on an item, and `take` makes it the one with the focus. Not while it is on its way to an open
+   * menu beside this one, across the items between: then once it rests there. (`take` is told whether it did.)
+   */
+  moved(e: UiEvent, take: (rested: bool) => void): void {
+    if (this.subs.some((s) => s.#awaits(e.x, e.y))) {
+      this.soon(CLOSES, () => {
+        this.#resting = false;
+        take(true);
+      });
+      this.#resting = true;
+      return;
+    }
+    if (this.#resting) {
+      this.settle();
+    }
+    take(false);
+  }
+
+  /** Is this open, and `x`, `y` between where the pointer left its item and the side of it that is nearest? */
+  #awaits(x: f64, y: f64): bool {
+    const [from, box] = [this.from, this.opening.open ? this.popup.current?.box() ?? null : null];
+    if (from === null || box === null) {
+      return false;
+    }
+    const right = from.x <= box.x;
+    if (!right && from.x < box.x + box.width) {
+      return false;
+    }
+    const [tip, side] = right ? [from.x - SLACK, box.x] : [from.x + SLACK, box.x + box.width];
+    // How much of the way is done: so much wider it may stray up or down.
+    const done = (x - tip) / (side - tip);
+    return done >= 0.0 &&
+      done <= 1.0 &&
+      y >= from.y + (box.y - from.y) * done &&
+      y <= from.y + (box.y + box.height - from.y) * done;
   }
 
   /** The focus to its first item, or the last; when it is open. */
@@ -89,13 +167,21 @@ class Level {
     return box === undefined || !elements.alive(box) ? [] : tabStops(box.id);
   }
 
+  /** Which of `all` has the focus or is about to: -1 when none does. */
+  #at(all: i32[]): i64 {
+    // Two keys may come in one frame.
+    const wanted = elements.wanted;
+    const old = this.active;
+    // (What has ended told nobody, and its place in the table may be another's now.)
+    const active = old !== null && elements.alive(old) ? old : null;
+    const now = wanted !== null && all.includes(wanted.id) ? wanted : active;
+    return now === null ? -1 : all.indexOf(now.id);
+  }
+
   /** `by` items on. */
   #move(by: i64): void {
     const all = this.#items();
-    // Two keys may come in one frame.
-    const wanted = elements.wanted;
-    const now = wanted !== null && all.includes(wanted.id) ? wanted : this.active;
-    const [at, count]: i64[] = [now === null ? -1 : all.indexOf(now.id), all.length];
+    const [at, count]: i64[] = [this.#at(all), all.length];
     if (at < 0) {
       this.#go(by > 0 ? 0 : -1);
     } else if (this.loop || (at + by >= 0 && at + by < count)) {
@@ -103,8 +189,60 @@ class Level {
     }
   }
 
+  /** Letters are being typed: a space is one of them then, and chooses nothing. */
+  get #finding(): bool {
+    return this.#word !== "" && this.#later.now - this.#typed <= WORD;
+  }
+
+  /**
+   * `text` was typed: to the next item that begins with it, or, when it goes on with a word, with all of that; the
+   * one with the focus stays when it does. A letter alone goes on to the next each time it begins anew, and also when
+   * it is typed again and again and no item begins with so many of it.
+   */
+  find(text: string): void {
+    if (!this.#finding) {
+      this.#word = "";
+    }
+    const all = this.#items();
+    if (all.length === 0 || text === "" || (this.#word === "" && text.trim() === "")) {
+      return;
+    }
+    const first = this.#word === "";
+    this.#word += text.toLowerCase();
+    this.#typed = this.#later.now;
+    const here = this.#at(all);
+    if (this.#seek(all, this.#word, first ? here + 1 : here)) {
+      return;
+    }
+    const letter = text.toLowerCase();
+    if (this.#word === letter.repeat(this.#word.length / letter.length)) {
+      const _ = this.#seek(all, letter, here + 1);
+    }
+  }
+
+  /** To the first of `all`, from the one at `start` on and round, that begins with `word`. False: none does. */
+  #seek(all: i32[], word: string, start: i64): bool {
+    const count: i64 = all.length;
+    // (None may have the focus: it is -1 then.)
+    const from: i64 = start > 0 ? start : 0;
+    for (let i: i64 = 0; i < count; i++) {
+      const at = (from + i) % count;
+      if (nameOf(all[at]).toLowerCase().startsWith(word)) {
+        this.#go(at);
+        return true;
+      }
+    }
+    return false;
+  }
+
   key(e: UiEvent): void {
     switch (e.key) {
+      case Key.Space:
+        if (!this.#finding) {
+          return;
+        }
+        this.find(" ");
+        break;
       case Key.Down:
         this.#move(1);
         break;
@@ -155,9 +293,21 @@ class Level {
   end(): void {
     this.settle();
     this.chose = null;
-    this.closeSub = null;
+    this.subs = [];
     this.opening.end();
   }
+}
+
+/** What an item says: its name, or the text in it. */
+function nameOf(id: i32): string {
+  if (elements.label[id] !== "") {
+    return elements.label[id];
+  }
+  let all = elements.text(id);
+  for (let c = elements.tree.first[id]; c !== NONE; c = elements.tree.next[c]) {
+    all += nameOf(c);
+  }
+  return all.trimStart();
 }
 
 const useMenu = defineInjectable<Level>("Menu.Root");
@@ -185,6 +335,7 @@ const Root = component<MenuRootProps>(
     level.chose = (value) => {
       props.onSelect?.(value);
     };
+    o.layer.fleeting = true;
     o.layer.leave = (why, e) => o.leave(
       why,
       e,
@@ -235,7 +386,7 @@ const ContextTrigger = component<PartProps>(
       layer.at = { x: e.x, y: e.y, width: 0.0, height: 0.0 };
       layer.focus = "self";
       elements.dirty = true;
-      level.closeSub?.();
+      level.closeSubs();
       // It may be there still: the press that led to this closed it, and nothing was rendered since.
       level.popup.current?.focus();
       level.opening.open = true;
@@ -265,12 +416,17 @@ const Popup = component<PartProps>(
         onKey={(e) => {
           level.key(e);
         }}
+        onText={(e) => {
+          level.find(e.text);
+          e.stop();
+        }}
         onPointerEnter={() => {
           // It is where the pointer was heading.
           level.up?.settle();
+          level.from = null;
         }}
         onPointerLeave={() => {
-          if (level.closeSub === null) {
+          if (!level.deeper) {
             level.popup.current?.focus();
           }
         }}
@@ -309,13 +465,15 @@ const Item = component<MenuItemProps>(
         onBlur={() => {
           level.active = null;
         }}
-        onPointerMove={() => {
-          over(level, me);
-          if (level.closeSub !== null) {
-            level.soon(CLOSES, () => {
-              level.closeSub?.();
-            });
-          }
+        onPointerMove={(e) => {
+          level.moved(e, (rested) => {
+            over(level, me);
+            if (rested) {
+              level.closeSubs();
+            } else {
+              level.turnsAway();
+            }
+          });
         }}
         onPress={() => {
           level.choose(props.value, props.closeOnSelect ?? level.closeOnSelect);
@@ -342,31 +500,29 @@ function over(level: Level, me: Ref<UiElement>): void {
 const Sub = component<Define.Model<bool> & OpenProps & BesideProps>(
   ({ props, slots, onUnmounted }) => {
     const up = useMenu();
-    const close = () => {
-      level.opening.open = false;
-    };
     const o = new Opening(
       props.defaultOpen ?? false,
       () => props.model,
       (open) => {
         up.settle();
         if (open) {
-          up.closeSub?.();
-          up.closeSub = close;
-        } else {
-          up.closeSub = null;
+          up.closeSubs(level);
         }
         props.onOpenChange?.(open);
       },
     );
     const level = new Level(o, up, inject(LATER));
+    up.subs.push(level);
     defineProvide(useMenu, () => level);
+    o.layer.fleeting = true;
     o.layer.leave = (why, e) => o.leave(why, e, undefined);
     onUnmounted(() => {
       // It may have been about to open.
       level.up!.settle();
-      if (o.open) {
-        up.closeSub = null;
+      up.subs = up.subs.filter((s) => s !== level);
+      if (!up.opening.open) {
+        // It closes with the menu around it, and isn't to be open with that the next time.
+        o.open = false;
       }
       level.end();
     });
@@ -397,14 +553,20 @@ const SubTrigger = component<PartProps & { disabled?: bool }>(
         onBlur={() => {
           up.active = null;
         }}
-        onPointerMove={() => {
-          over(up, o.trigger);
+        onPointerMove={(e) => {
+          const at = { x: e.x, y: e.y };
           if (o.open) {
+            level.from = at;
+            over(up, o.trigger);
             up.settle();
           } else {
-            up.soon(OPENS, () => {
-              o.layer.focus = "none";
-              o.open = true;
+            up.moved(e, () => {
+              level.from = at;
+              over(up, o.trigger);
+              up.soon(OPENS, () => {
+                o.layer.focus = "none";
+                o.open = true;
+              });
             });
           }
         }}
@@ -448,8 +610,9 @@ const SubTrigger = component<PartProps & { disabled?: bool }>(
  * </Menu.Root>
  * ```
  *
- * With `Menu.ContextTrigger` around something, the right button opens it there. The arrows, Home and End move,
- * Enter and Space choose, Left and Escape go back a menu, a press outside and Tab close them all.
+ * With `Menu.ContextTrigger` around something, the right button opens it there. The arrows, Home and End move, letters
+ * find the item that begins with them, Enter and Space choose, Left and Escape go back a menu, a press outside and Tab
+ * close them all. On its way to a menu in a menu the pointer may cross the items between.
  */
 export const Menu = {
   Root,
