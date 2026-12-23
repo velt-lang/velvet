@@ -4,18 +4,21 @@ import { Bindings, Buffer, BufferUse, Pipeline, Sampler, Texture } from "veltui-
 import { Frustum } from "./bounds";
 import { Camera } from "./camera";
 import { within } from "./color";
+import { COLUMNS, Lamps, ROWS, Sight } from "./lamps";
 import { DrawList } from "./list";
 import { Mat4 } from "./mat4";
 import { Memory } from "./memory";
 import { Sky, SKY } from "./sky";
 import { Uniforms } from "./uniforms";
 import { ONE, vec3, Vec4, ZERO } from "./vec3";
-import { LIGHT, World } from "./world";
+import { World } from "./world";
 
 /** Where the shader's `View` has what (in numbers). */
 const EYE = 32;
 const LIGHTS = 36;
-const VIEW: i64 = 40;
+const AHEAD = 40;
+const GRID = 44;
+const VIEW: i64 = 48;
 
 /** Kept from frame to frame: when neither the world nor the camera changed, its list is still right. */
 export class View {
@@ -29,6 +32,8 @@ export class View {
   #version: i64 = -1;
   #sent: i64 = 0;
   #view: Uniforms = new Uniforms(VIEW);
+  #lamps: Lamps = new Lamps();
+  #lightVersion: i64 = -1;
   #sky: Uniforms = new Uniforms(SKY + 20);
   #seen: Buffer = new Buffer(4096, BufferUse.Storage);
   /** What `#seen` holds. */
@@ -44,26 +49,39 @@ export class View {
 
   /** Bytes sent so far. */
   get sent(): i64 {
-    return this.#sent + this.#view.sent + this.#sky.sent;
+    return this.#sent + this.#view.sent + this.#sky.sent + this.#lamps.sent;
   }
 
   /** Finds out what is seen, and sends what changed. */
-  prepare(aspect: f64, memory: Memory, sky: Sky | null): void {
+  prepare(target: Texture, memory: Memory, sky: Sky | null): void {
     const [camera, world] = [this.camera, this.world];
-    const [lens, view] = [camera.projection(aspect), camera.view()];
+    const [width, height] = [target.width as f64, target.height as f64];
+    const [lens, view] = [camera.projection(width / height), camera.view()];
     const toClip = lens * view;
-    const forward = camera.rotation.normalized().rotate(vec3(0.0, 0.0, -1.0));
+    const turn = camera.rotation.normalized();
+    const forward = turn.rotate(vec3(0.0, 0.0, -1.0));
     const d = this.#view.data;
     column(d, 0, toClip.x);
     column(d, 4, toClip.y);
     column(d, 8, toClip.z);
     column(d, 12, toClip.w);
-    const eye = camera.height === null ? camera.position : -forward;
-    column(d, EYE, { x: eye.x, y: eye.y, z: eye.z, w: camera.height === null ? 1.0 : 0.0 });
-    d[LIGHTS] = ((world.lightData.length as i64) / LIGHT) as f32;
+    const perspective = camera.height === null;
+    const eye = perspective ? camera.position : -forward;
+    column(d, EYE, { x: eye.x, y: eye.y, z: eye.z, w: perspective ? 1.0 : 0.0 });
+    const start = -forward.dot(camera.position);
+    column(d, AHEAD, { x: forward.x, y: forward.y, z: forward.z, w: start });
+    d[GRID] = ((COLUMNS as f64) / width) as f32;
+    d[GRID + 1] = ((ROWS as f64) / height) as f32;
     d[LIGHTS + 1] = memory.surroundings.levels as f32;
     d[LIGHTS + 2] = within(camera.exposure, 0.0, 1e6) as f32;
-    const changed = this.#view.send();
+    const changed = this.#view.changed;
+    if (changed || this.#lightVersion !== world.lightVersion) {
+      this.#lightVersion = world.lightVersion;
+      const near = perspective ? within(camera.near, 1e-4, 1e6) : within(camera.near, -1e9, 1e9);
+      const [wide, high] = [lens.x.x, lens.y.y];
+      this.#sort({ eye: camera.position, turn, wide, high, near, perspective });
+    }
+    this.#view.send();
     if (changed || this.#version !== world.version) {
       this.#version = world.version;
       this.filled += 1;
@@ -73,6 +91,18 @@ export class View {
     if (sky !== null) {
       this.#sendSky(lens, camera, sky);
     }
+  }
+
+  /** Finds out which lights reach what. */
+  #sort(sight: Sight): void {
+    const [lamps, d] = [this.#lamps, this.#view.data];
+    if (lamps.fill(this.world.lightData, sight)) {
+      this.#epoch = -1;
+    }
+    d[LIGHTS] = lamps.common as f32;
+    d[LIGHTS + 3] = lamps.some ? 1.0 : 0.0;
+    d[GRID + 2] = lamps.slope as f32;
+    d[GRID + 3] = lamps.start as f32;
   }
 
   #send(): void {
@@ -139,6 +169,7 @@ export class View {
       scattered,
       split,
       smoothly,
+      this.#lamps.buffer,
     ]);
     this.#bound.set(p, made);
     return made;
@@ -166,6 +197,7 @@ export class View {
     this.#behindBound?.dispose();
     this.#view.dispose();
     this.#sky.dispose();
+    this.#lamps.dispose();
     this.#seen.dispose();
   }
 }
