@@ -101,6 +101,8 @@ int32_t vgpu_os_presentable(void *handle, char *reason, size_t size) {
 }
 // Nothing to do: wgpu itself waits at most a second for a swap chain.
 void vgpu_os_configured(void *handle) { (void)handle; }
+// Nor here: DXGI stretches a frame of another size to the window.
+void vgpu_os_sizing(void *handle, int32_t width, int32_t height) { (void)handle; (void)width; (void)height; }
 
 // DXGI counts per process and adapter, and the process uses one, so the sum is that one's.
 int64_t vgpu_os_memory(void *metal) {

@@ -1194,6 +1194,7 @@ static int32_t size_window(vgpu_surface *s, int32_t width, int32_t height, int32
                                 .presentMode = vsync ? WGPUPresentMode_Fifo : WGPUPresentMode_Immediate};
   catcher e;
   catch_errors(&e);
+  if (!no_gpu) vgpu_os_sizing(s->handle, width, height);
   w.SurfaceConfigure(s->surface, &c);
   if (caught(&e)) return 1;
   vgpu_os_configured(s->handle);

@@ -3,6 +3,7 @@
 # the system shows no window (a service's session on Windows, Linux without a display); so run this once where
 # somebody is logged on. It opens one small window for a second or two, without a sound. Exit 1 if a test failed,
 # was left out, or wasn't there. One may be left out: Linux can't tell how long a surface waits for a frame.
+# gpu's need an X server on Linux, so with Wayland alone only hello's window is tried, and this ends with 1.
 set -uo pipefail
 cd "$(dirname "$0")/.."; source scripts/env.sh
 unset VELVET_GPU # without a GPU they pass, and prove little

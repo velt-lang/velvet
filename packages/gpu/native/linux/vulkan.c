@@ -64,28 +64,43 @@ int64_t vgpu_os_memory(void *metal) {
   return 0;
 }
 
-// An X11 window that is never shown. Xlib is asked for at run time: only tests need it here.
+// X11 windows that are never shown, which live as long as the process. Xlib is asked for at run time: only tests need it here.
+typedef struct test_window {
+  linux_handle handle;
+  struct test_window *before;
+} test_window;
+static test_window *test_windows;
+static int (*resize)(void *, unsigned long, unsigned, unsigned);
+static int (*sync)(void *, int);
 void *vgpu_test_layer(void) {
   void *x = dlopen("libX11.so.6", RTLD_NOW | RTLD_LOCAL);
   if (!x) return NULL;
   void *(*open)(const char *);
   unsigned long (*root)(void *);
   unsigned long (*window)(void *, unsigned long, int, int, unsigned, unsigned, unsigned, unsigned long, unsigned long);
-  int (*sync)(void *, int);
   *(void **)&open = dlsym(x, "XOpenDisplay");
   *(void **)&root = dlsym(x, "XDefaultRootWindow");
   *(void **)&window = dlsym(x, "XCreateSimpleWindow");
+  *(void **)&resize = dlsym(x, "XResizeWindow");
   *(void **)&sync = dlsym(x, "XSync");
   static void *display;
   if (!display) display = open(NULL);
   if (!display) return NULL;
-  linux_handle *h = calloc(1, sizeof *h);
-  h->kind = HANDLE_X11;
-  h->shown = 1;
-  h->display = display;
-  h->window = window(display, root(display), 0, 0, 8, 8, 0, 0, 0);
+  test_window *t = calloc(1, sizeof *t);
+  t->handle = (linux_handle){.kind = HANDLE_X11, .shown = 1, .display = display};
+  t->handle.window = window(display, root(display), 0, 0, 8, 8, 0, 0, 0);
+  t->before = test_windows;
+  test_windows = t;
   sync(display, 0);
-  return h;
+  return &t->handle;
+}
+// NVIDIA's driver has no frame for a surface of another size than its window's; Mesa gives one all the same.
+void vgpu_os_sizing(void *handle, int32_t width, int32_t height) {
+  for (test_window *t = test_windows; t; t = t->before) {
+    if (&t->handle != handle) continue;
+    resize(t->handle.display, t->handle.window, (unsigned)width, (unsigned)height);
+    sync(t->handle.display, 0);
+  }
 }
 
 void vgpu_os_nap(void) {
