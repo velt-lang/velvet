@@ -234,50 +234,58 @@ fn soft(map: texture_depth_2d_array, uv: vec2f, layer: i32, depth: f32, slope: v
   let whole = floor(uv * size + 0.5);
   let s = uv * size + 0.5 - whole;
   let base = (whole - 0.5) / size;
-  let u = array(vec2f(4.0) - 3.0 * s, vec2f(7.0), vec2f(1.0) + 3.0 * s);
-  let at = array((3.0 - 2.0 * s) / u[0] - 2.0, (3.0 + s) / 7.0, s / u[2] + 2.0);
-  var sum = 0.0;
-  for (var j = 0; j < 3; j++) {
-    for (var i = 0; i < 3; i++) {
-      let look = base + vec2f(at[i].x, at[j].y) / size;
-      // Under all there is nothing.
-      let d = clamp(depth + dot(look - uv, slope), 0.0, 1.0);
-      sum += u[i].x * u[j].y * textureSampleCompareLevel(map, nearer, look, layer, d);
-    }
-  }
-  return sum / 144.0;
+  let u0 = 4.0 - 3.0 * s;
+  let u2 = 1.0 + 3.0 * s;
+  let a = base + ((3.0 - 2.0 * s) / u0 - 2.0) / size;
+  let b = base + (3.0 + s) / (7.0 * size);
+  let c = base + (s / u2 + 2.0) / size;
+  // One by one: a loop over arrays takes twice as long.
+  let top = u0.x * look(map, vec2f(a.x, a.y), layer, uv, depth, slope) +
+    7.0 * look(map, vec2f(b.x, a.y), layer, uv, depth, slope) +
+    u2.x * look(map, vec2f(c.x, a.y), layer, uv, depth, slope);
+  let middle = u0.x * look(map, vec2f(a.x, b.y), layer, uv, depth, slope) +
+    7.0 * look(map, vec2f(b.x, b.y), layer, uv, depth, slope) +
+    u2.x * look(map, vec2f(c.x, b.y), layer, uv, depth, slope);
+  let bottom = u0.x * look(map, vec2f(a.x, c.y), layer, uv, depth, slope) +
+    7.0 * look(map, vec2f(b.x, c.y), layer, uv, depth, slope) +
+    u2.x * look(map, vec2f(c.x, c.y), layer, uv, depth, slope);
+  return (u0.y * top + 7.0 * middle + u2.y * bottom) / 144.0;
+}
+fn look(map: texture_depth_2d_array, at: vec2f, layer: i32, uv: vec2f, depth: f32, slope: vec2f) -> f32 {
+  // Under all there is nothing.
+  return textureSampleCompareLevel(map, nearer, at, layer, clamp(depth + dot(at - uv, slope), 0.0, 1.0));
 }
 // Each look takes in the pixels around it, over which \`slope\` can't help: a place is looked up from so many
 // pixels off its surface, by as much as that leans.
 const REACH = 1.6;
 
+// What map \`i\` of the sun knows of a place, as the maps have it: added to \`sum\`'s x, and taken from its y, what
+// is still to know. \`out\` and \`lean\`: the surface's, for a pixel of a metre.
+fn from_map(sum: vec2f, i: i32, place: vec3f, out: vec3f, lean: vec2f) -> vec2f {
+  let map = shadows[0].parts[2 * i];
+  let deep = shadows[0].parts[2 * i + 1];
+  let p = place + out * map.w;
+  let q = (p.xy - map.xy) * map.z;
+  let edge = max(abs(q.x), abs(q.y));
+  if (sum.y <= 0.0 || edge >= 0.995 || p.z < deep.x) {
+    return sum;
+  }
+  // Near its edge each goes over into the next, and the last into light.
+  let part = min(sum.y, clamp((0.995 - edge) * 12.0, 0.0, 1.0));
+  let slope = lean * vec2f(-2.0, 2.0) / map.z * deep.y;
+  let lit = soft(sun_maps, q * vec2f(0.5, -0.5) + 0.5, i, (p.z - deep.x) * deep.y, slope);
+  return sum + vec2f(part * lit, -part);
+}
 // \`n\`: the surface's own way up, without bumps.
 fn sun_reaches(at: vec3f, n: vec3f) -> f32 {
   let place = vec3f(dot(shadows[0].x.xyz, at), dot(shadows[0].y.xyz, at), dot(shadows[0].z.xyz, at));
   let up = vec3f(dot(shadows[0].x.xyz, n), dot(shadows[0].y.xyz, n), dot(shadows[0].z.xyz, n));
   let out = up * REACH * length(up.xy);
   let lean = up.xy / max(up.z, 1e-3);
-  var lit = 0.0;
-  var left = 1.0;
-  for (var i = 0; i < ${CASCADES}; i++) {
-    let map = shadows[0].parts[2 * i];
-    let deep = shadows[0].parts[2 * i + 1];
-    let p = place + out * map.w;
-    let q = (p.xy - map.xy) * map.z;
-    let edge = max(abs(q.x), abs(q.y));
-    if (edge >= 0.995 || p.z < deep.x) {
-      continue;
-    }
-    // Near its edge each goes over into the next, and the last into light.
-    let part = min(left, clamp((0.995 - edge) * 12.0, 0.0, 1.0));
-    let slope = lean * vec2f(-2.0, 2.0) / map.z * deep.y;
-    lit += part * soft(sun_maps, q * vec2f(0.5, -0.5) + 0.5, i, (p.z - deep.x) * deep.y, slope);
-    left -= part;
-    if (left <= 0.0) {
-      break;
-    }
-  }
-  return lit + left;
+  // One by one too: this and \`soft\` as loops cost 3.5 ms more than no shadows, like this about one.
+  var sum = vec2f(0.0, 1.0);
+  ${Array.from({ length: CASCADES }, (_, i) => `sum = from_map(sum, ${i}, place, out, lean);`).join(" ")}
+  return sum.x + sum.y;
 }
 fn across(n: vec3f) -> vec3f {
   return normalize(cross(n, select(vec3f(0.0, 1.0, 0.0), vec3f(1.0, 0.0, 0.0), abs(n.y) > 0.7)));

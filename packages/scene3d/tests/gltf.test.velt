@@ -5,6 +5,7 @@ import { base64Encode } from "velt/encoding";
 import { mkdir, openWrite, rm, writeFile } from "velt/fs";
 import { encodePng, golden, Picture } from "veltui-golden";
 import {
+  Animator,
   Between,
   Camera,
   Fog,
@@ -22,6 +23,7 @@ import {
   vec3,
   World,
 } from "../src/lib";
+import { whole } from "../src/gltf/numbers";
 import { Canvas, pixel } from "./canvas";
 import { floatBytes, glb, Making, text, wholeBytes } from "./making";
 import { arm, inverses, tube } from "./tube";
@@ -311,36 +313,40 @@ describe("a glTF file's nodes", () => {
   });
 });
 
-describe("a glTF file's bones", () => {
-  /** An arm of three bones that `rest` says more of. */
-  const file = (withNormals: bool, more: string = "", joints: string = "[1,2,3]"): u8[] => {
-    const { positions, normals, joints: on, weights, indices } = tube(3);
-    const m = new Making();
-    const wide = (v: (readonly f32[]) | undefined) => (v ?? []).map((x) => x as f64);
-    m.floats("VEC3", 3, wide(positions));
-    m.floats("VEC3", 3, wide(normals));
-    m.shorts((on ?? []).map((x) => x as i64), "VEC4", 4);
-    m.floats("VEC4", 4, wide(weights));
-    m.shorts((indices ?? []).map((x) => x as i64));
-    const back: f64[] = [];
-    for (const { x, y, z, w } of inverses(3)) {
-      for (const c of [x, y, z, w]) {
-        back.push(c.x, c.y, c.z, c.w);
-      }
+/** An arm of three bones, `more`: of its corners, and a clip that turns the second bone. */
+function armFile(withNormals: bool, more: string = "", joints: string = "[1,2,3]"): u8[] {
+  const { positions, normals, joints: on, weights, indices } = tube(3);
+  const m = new Making();
+  const wide = (v: (readonly f32[]) | undefined) => (v ?? []).map((x) => x as f64);
+  m.floats("VEC3", 3, wide(positions));
+  m.floats("VEC3", 3, wide(normals));
+  m.shorts((on ?? []).map((x) => x as i64), "VEC4", 4);
+  m.floats("VEC4", 4, wide(weights));
+  m.shorts((indices ?? []).map((x) => x as i64));
+  const back: f64[] = [];
+  for (const { x, y, z, w } of inverses(3)) {
+    for (const c of [x, y, z, w]) {
+      back.push(c.x, c.y, c.z, c.w);
     }
-    m.floats("MAT4", 16, back);
-    const normal = withNormals ? ',"NORMAL":1' : "";
-    const lists = `"attributes":{"POSITION":0${normal},"JOINTS_0":2,"WEIGHTS_0":3${more}},"indices":4`;
-    const all = joints === "[1,2,3]" ? ',"inverseBindMatrices":5' : "";
-    return m.glb(
+  }
+  m.floats("MAT4", 16, back);
+  m.floats("SCALAR", 1, [0.0, 1.0]);
+  m.floats("VEC4", 4, [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0]);
+  const normal = withNormals ? ',"NORMAL":1' : "";
+  const lists = `"attributes":{"POSITION":0${normal},"JOINTS_0":2,"WEIGHTS_0":3${more}},"indices":4`;
+  const all = joints === "[1,2,3]" ? ',"inverseBindMatrices":5' : "";
+  return m.glb(
+    '"animations":[{"channels":[{"sampler":0,"target":{"node":2,"path":"rotation"}}],' +
+      '"samplers":[{"input":6,"output":7}]}],' +
       `"meshes":[{"primitives":[{${lists}}]}],"skins":[{"joints":${joints}${all}}],` +
-        '"nodes":[{"mesh":0,"skin":0},{"children":[2]},{"translation":[0,1,0],"children":[3]},' +
-        '{"translation":[0,1,0]}]',
-    );
-  };
+      '"nodes":[{"mesh":0,"skin":0},{"children":[2]},{"translation":[0,1,0],"children":[3]},' +
+      '{"translation":[0,1,0]}]',
+  );
+}
 
+describe("a glTF file's bones", () => {
   it("bend its shapes, in each world place for itself", () => {
-    const model = parseGltf(file(true));
+    const model = parseGltf(armFile(true));
     expect(model.leftOut.length).toBe(0);
     const canvas = new Canvas(96, 64);
     const camera = new Camera({ height: 6.0, position: vec3(0.0, 1.0, 9.0) });
@@ -369,13 +375,13 @@ describe("a glTF file's bones", () => {
 
   it("hold corners that got flat sides too, and must be there", () => {
     const [smooth, flat] = [true, false].map((n) => {
-      return parseGltf(file(n)).nodes[0].parts[0].geometry;
+      return parseGltf(armFile(n)).nodes[0].parts[0].geometry;
     });
     expect(`${smooth.bones} ${flat.bones}`).toBe("3 3");
     expect(numbers(flat.reaches)).toBe(numbers(smooth.reaches));
-    const more = parseGltf(file(true, ',"JOINTS_1":2,"WEIGHTS_1":3'));
+    const more = parseGltf(armFile(true, ',"JOINTS_1":2,"WEIGHTS_1":3'));
     expect([...more.leftOut].join()).toBe("meshes[0].primitives[0]: more than four bones a corner");
-    expect(() => parseGltf(file(true, "", "[1,2]"))).toThrow(
+    expect(() => parseGltf(armFile(true, "", "[1,2]"))).toThrow(
       "gltf: nodes[0]: its mesh hangs on 3 joints, its skin has 2",
     );
   });
@@ -498,14 +504,17 @@ describe("a broken glTF file", () => {
     }
   });
 
-  it("gives an error or a model, wherever it is cut or changed", () => {
-    const m = village();
-    const file = m.file;
-    const random = new Random(77);
-    const canvas = new Canvas(16);
-    let [fine, broken] = [0, 0];
-    const json = file.length - m.binary;
-    for (let i: i64 = 0; i < 3000; i++) {
+  /** Cuts and changes a file again and again; `use` gets the models that come of it. */
+  const damage = (
+    file: u8[],
+    json: f64,
+    seed: i64,
+    times: i64,
+    use: (m: Model, n: i64) => void,
+  ) => {
+    const random = new Random(seed);
+    let [fine, broken]: [i64, i64] = [0, 0];
+    for (let i: i64 = 0; i < times; i++) {
       let bytes = file.slice();
       if (i % 7 === 0) {
         bytes = bytes.slice(0, random.index(file.length as i64) as f64);
@@ -519,19 +528,43 @@ describe("a broken glTF file", () => {
         bytes[at] = (isDigit ? 48 + random.index(10) : random.index(256)) as u8;
       }
       try {
-        const world = new World();
-        parseGltf(bytes).addTo(world);
+        use(parseGltf(bytes), fine);
         fine += 1;
-        if (fine % 16 === 0) {
-          canvas.draw(world, new Camera({ position: vec3(0.0, 2.0, 9.0) }));
-        }
       } catch (e) {
         const { message } = e as Error;
         expect(message.startsWith("gltf: ") ? "" : `${i}: ${message}`).toBe("");
         broken += 1;
       }
     }
-    expect(fine > 200 && broken > 800 ? "" : `${fine} fine, ${broken} broken`).toBe("");
+    const enough = fine > times / 15 && broken > times / 4;
+    expect(enough ? "" : `${fine} fine, ${broken} broken`).toBe("");
+  };
+
+  it("gives an error or a model, wherever it is cut or changed", () => {
+    const { file, binary } = village();
+    const canvas = new Canvas(16);
+    damage(file, file.length - binary, 77, 3000, (model, n) => {
+      const world = new World();
+      model.addTo(world);
+      if (n % 16 === 0) {
+        canvas.draw(world, new Camera({ position: vec3(0.0, 2.0, 9.0) }));
+      }
+    });
+  });
+
+  it("gives an error or bones that move, wherever it is cut or changed", () => {
+    const file = armFile(true);
+    const canvas = new Canvas(16);
+    const camera = new Camera({ position: vec3(0.0, 2.0, 9.0) });
+    damage(file, whole(file, 12, 4) as f64, 78, 1500, (model, _) => {
+      const world = new World();
+      const animator = new Animator(world, model.addTo(world));
+      for (const clip of model.clips) {
+        animator.play(clip, { fade: 0.5 });
+      }
+      animator.update(0.3);
+      canvas.draw(world, camera);
+    });
   });
 });
 
