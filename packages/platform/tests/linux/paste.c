@@ -47,7 +47,7 @@ int main(void) {
   signal(SIGPIPE, SIG_IGN);
   vui_begin();
   vui_test_ghosts(1);
-  vui_window *w = vui_window_open("", 0, 0, 100, 100, 0);
+  vui_window *w = vui_window_open("", 0, 0, 100, 100, 0, 0);
   piped = vui_ghosts;
   piped.ask_clipboard = ask;
   piped.clipboard_over = vui_clip_over;
@@ -72,7 +72,7 @@ int main(void) {
     HOLDS(refused);
   }
   // The same when the window is closed meanwhile; and the next one hears nothing of it.
-  vui_window *other = vui_window_open("", 0, 0, 100, 100, 0);
+  vui_window *other = vui_window_open("", 0, 0, 100, 100, 0, 0);
   other->on = &piped;
   kind = SLOW;
   vui_window_ask_clipboard(other);
@@ -80,7 +80,7 @@ int main(void) {
   pthread_join(thread, NULL);
   HOLDS(refused);
   // Two who ask: one that is closed takes nothing from the other.
-  other = vui_window_open("", 0, 0, 100, 100, 0);
+  other = vui_window_open("", 0, 0, 100, 100, 0, 0);
   other->on = &piped;
   kind = 3;
   other->clip_asked = 1;

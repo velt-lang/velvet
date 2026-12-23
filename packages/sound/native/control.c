@@ -243,6 +243,8 @@ void vsnd_stop_output(vsnd_mixer *m) {
     while (atomic_flag_test_and_set_explicit(&m->busy, memory_order_acquire)) {
       vsnd_yield();
     }
+    // Nothing is heard from now on.
+    keep(m, NULL, VSND_KEPT);
     atomic_flag_clear_explicit(&m->busy, memory_order_release);
     vsnd_output_close(m->output);
     m->output = NULL;
@@ -274,6 +276,20 @@ void vsnd_mix(vsnd_mixer *m, float *out, int64_t frames) {
     vsnd_yield();
   }
   vsnd_mixer_tidy(m);
+}
+void vsnd_recent(vsnd_mixer *m, float *out, int64_t frames, int64_t back) {
+  // So far from being written over that a device takes 40 ms to get there.
+  const int64_t most = VSND_KEPT - frames - 2048;
+  back = back < 0 ? 0 : back > most ? most : back;
+  int64_t from = 0;
+  do {
+    from = atomic_load_explicit(&m->kept, memory_order_acquire) - back - frames;
+    for (int64_t i = 0; i < frames * 2; i++) {
+      out[i] = get(&m->recent[(from * 2 + i) & (VSND_KEPT * 2 - 1)]);
+    }
+    atomic_thread_fence(memory_order_acquire);
+    // Overtaken: again, with what is newest now.
+  } while (atomic_load_explicit(&m->keeping, memory_order_relaxed) - from > VSND_KEPT);
 }
 int64_t vsnd_time(vsnd_mixer *m) { return atomic_load_explicit(&m->time, memory_order_relaxed); }
 int64_t vsnd_starved(vsnd_mixer *m) {
