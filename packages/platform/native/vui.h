@@ -63,6 +63,7 @@ enum {
   VUI_EDIT_PARAGRAPH_START = 9, VUI_EDIT_PARAGRAPH_END = 10,
   VUI_EDIT_PAGE_UP = 11, VUI_EDIT_PAGE_DOWN = 12,
   VUI_EDIT_DOCUMENT_START = 13, VUI_EDIT_DOCUMENT_END = 14,
+  VUI_EDIT_BACK = 15, VUI_EDIT_FORWARD = 16, // one letter, as read (macOS only)
   VUI_EDIT_SELECT = 32,
   // These take away the selection if there is one, or else from the caret to there.
   VUI_EDIT_DELETE_BACK = 64, VUI_EDIT_DELETE_FORWARD = 65,
@@ -71,6 +72,8 @@ enum {
   VUI_EDIT_DELETE_PARAGRAPH_START = 70, VUI_EDIT_DELETE_PARAGRAPH_END = 71,
   // Return, Tab, Shift and Tab, Escape. What a field makes of them is the program's: they come as no text.
   VUI_EDIT_NEWLINE = 80, VUI_EDIT_TAB = 81, VUI_EDIT_BACK_TAB = 82, VUI_EDIT_CANCEL = 83,
+  // macOS only: the letters around the caret change places; what was last deleted to an end comes back.
+  VUI_EDIT_TRANSPOSE = 84, VUI_EDIT_YANK = 85,
   VUI_EDIT_COPY = 96, VUI_EDIT_CUT = 97, VUI_EDIT_PASTE = 98, VUI_EDIT_UNDO = 99, VUI_EDIT_REDO = 100,
   VUI_EDIT_SELECT_ALL = 101
 };
@@ -243,6 +246,8 @@ void vui_test_quit(void);
 void vui_test_less_motion(int32_t on);
 // Tests: an event that only some systems make.
 void vui_test_event(vui_window *w, int32_t kind, int32_t a, int32_t b);
+// Tests: how often the user's own clipboard has changed, where the system counts it (else 0): ghosts leave it alone.
+int64_t vui_test_clipboard_changes(void);
 // Tests: windows opened from now on are ghosts: nobody sees them, they never activate the app, and they
 // only play having the keyboard, full screen, dragging and the pointer lock. Off again when an app begins.
 void vui_test_ghosts(int32_t on);
