@@ -32,6 +32,9 @@ reached and used by keyboard, and motion never stutters.
 - **`scroll: "x" | "y" | "both"`** is a style. Unlike in CSS nothing in it shrinks along that axis: here every
   view is a flex column whose children shrink, so rows with a height would collapse to fit, and never scroll.
   How far it goes counts absolute elements and what reaches out of what is in it, up to where that is cut off.
+- **What is in a box that scrolls or cuts off is seen inside its border**, and its round corners there: painted, pressed,
+  scrolled to, and where the bars are. The border itself is the box's. It takes room as in CSS: the box is as
+  large as its style says, and its padding, its content and what is absolute in it are inside of the border.
 - Speed and glide are the OS's events. Made here is only what happens beyond an end: a twentieth of the pull,
   and the swing back, with WebKit's numbers. Bars are the overlay kind, whatever the system's setting is.
 - Keys, `scrollTo` and `scrollToIndex` go there at once. Motion on the way is task 5's.
@@ -104,6 +107,8 @@ reached and used by keyboard, and motion never stutters.
 - **A field shows that it has the focus** (`focus` in its style) however it got it: the keys go there from now on.
 - **Each paragraph is a layout of its own**, made when it is seen. A key costs one of them, plus one copy of the
   text for the model. Heights not seen yet are guessed, as a list's rows are; up to 64 paragraphs are all known.
+- **The caret comes into view** with each key and edit. After a change by the program only when it was in view before:
+  who scrolled up in a log stays there while lines come.
 - **Undo** goes back by runs of typing or of deleting, which end where the caret is moved. What the program makes of
   the typing (a model that turns it into capitals) is part of that step. Any other change by the program can't be
   undone, and nothing before it: it isn't what the user knew.
@@ -159,6 +164,6 @@ const x = spring(0);                       // in a component's setup
 - What enters makes room bit by bit, by a margin that begins below zero. Not when it is absolute, beside `glide`, or
   in something that is new itself: a panel would slide in its dialog. The rows of a `List` neither enter nor leave.
 - A frame costs what changes in it: a place or a fade a number in the scene; a box's one colour (`background`,
-  `borderColor`) that colour in what was painted; all else a painting, and lengths a layout.
+  `borderColor`) that colour in what was painted; lengths, a border's width too, take a layout, and all else a painting.
 - Not there: a `Spring` in a field that takes a layout, gradients and font sizes on their way, `enter` and `leave`
   for `use:show`.

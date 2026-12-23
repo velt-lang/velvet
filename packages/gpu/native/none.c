@@ -301,6 +301,7 @@ static void none_QueueWriteBuffer(WGPUQueue q, WGPUBuffer b, uint64_t offset, co
   else if (!fits(b, offset, size)) refuse(d, "a write of %zu bytes at %llu of a buffer of %llu", size, (unsigned long long)offset, (unsigned long long)b->size);
   else say(NULL, "write buffer %llu+%zu", (unsigned long long)offset, size);
 }
+static void none_BufferRelease(WGPUBuffer b);
 // Tells who asked for the contents that there are none, or that it was called off.
 static void answer(WGPUBuffer b, WGPUMapAsyncStatus status, const char *why) {
   WGPUBufferMapCallbackInfo c = b->on_map;
@@ -309,11 +310,14 @@ static void answer(WGPUBuffer b, WGPUMapAsyncStatus status, const char *why) {
   }
   b->on_map = (WGPUBufferMapCallbackInfo){0};
   c.callback(status, view(why), c.userdata1, c.userdata2);
+  none_BufferRelease(b); // the list's
 }
 static WGPUFuture none_BufferMapAsync(WGPUBuffer b, WGPUMapMode mode, size_t offset, size_t size, WGPUBufferMapCallbackInfo c) {
   (void)mode; (void)offset; (void)size;
   if (!alive(b->h.device)) return (WGPUFuture){0};
   b->on_map = c;
+  // Who asked may let go of it before the answer, which a lost device gives late.
+  keep(b);
   b->next = b->h.device->mapping;
   b->h.device->mapping = b;
   return (WGPUFuture){0};
