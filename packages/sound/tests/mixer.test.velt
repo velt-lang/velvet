@@ -1,5 +1,6 @@
 // sound: the mix, computed into arrays: nothing here opens a device.
 import { Mixer, Sound, Voice } from "../src/lib";
+import * as c from "../src/native";
 import { jump, left, off, peak, right, sine, steady, wave } from "./hear";
 import { describe, expect, it } from "velt/test";
 
@@ -75,6 +76,31 @@ describe("a sound", () => {
     const want = (i: i64) => wave(440.0, 0.5 + ((i - start) as f64) / 48000.0) as f64 * HALF;
     expect(off(then, want, start + 256) < 1e-6).toBe(true);
     expect(jump(then) < 0.05).toBe(true);
+  });
+
+  it("begun beyond its end is over at once", () => {
+    const mixer = new Mixer();
+    const high = new Sound(new Array<f32>(7680).fill(0.5), { rate: 768000.0 });
+    const voice = mixer.play(high, { from: 3600.0 });
+    mixer.mix(SETTLED);
+    expect(voice.playing).toBe(false);
+  });
+
+  it("goes when it is over, not when its voice is needed again", () => {
+    // SAFETY: a count.
+    const living = () => unsafe { c.vsnd_test_living() };
+    const before = living();
+    const mixer = new Mixer();
+    const play = () => {
+      mixer.play(steady(0.01));
+    };
+    play();
+    expect(living()).toBe(before + 1);
+    mixer.mix(SETTLED);
+    expect(living()).toBe(before);
+    play();
+    mixer.close();
+    expect(living()).toBe(before);
   });
 
   it("outlives its owner while it plays", () => {
@@ -271,6 +297,93 @@ describe("pausing", () => {
   });
 });
 
+describe("a fade", () => {
+  it("out stands still in a pause, whoever makes it, and goes on after", () => {
+    const pauses: ((mixer: Mixer, voice: Voice, on: bool) => void)[] = [
+      (mixer, _, on) => {
+        mixer.all.paused = on;
+      },
+      (_, voice, on) => on ? voice.pause() : voice.resume(),
+    ];
+    for (const pause of pauses) {
+      const mixer = new Mixer();
+      const voice = mixer.play(steady(60.0));
+      mixer.mix(4800);
+      voice.stop(5.0);
+      mixer.mix(48000);
+      pause(mixer, voice, true);
+      expect(jump(mixer.mix(SETTLED)) < 0.005).toBe(true);
+      expect(peak(mixer.mix(480000))).toBe(0.0);
+      expect(voice.playing).toBe(true);
+      pause(mixer, voice, false);
+      const out = mixer.mix(4800);
+      expect(Math.abs(peak(out) - 0.8) < 0.02 && jump(out) < 0.005).toBe(true);
+      mixer.mix(192000);
+      expect(voice.playing).toBe(false);
+    }
+  });
+
+  it(
+    "out of a voice that is paused already, and a quick one with a pause, are an end at once",
+    () => {
+      const mixer = new Mixer();
+      const voice = mixer.play(steady(60.0));
+      mixer.mix(4800);
+      voice.stop(5.0);
+      mixer.mix(4800);
+      voice.pause();
+      mixer.mix(SETTLED);
+      voice.stop();
+      const other = mixer.play(steady(60.0));
+      mixer.mix(4800);
+      expect(`${voice.playing} ${other.playing}`).toBe("false true");
+      other.stop();
+      mixer.all.paused = true;
+      mixer.mix(SETTLED);
+      expect(other.playing).toBe(false);
+    },
+  );
+
+  it("may begin at another volume, of a voice and of a group", () => {
+    for (const grouped of [false, true]) {
+      const mixer = new Mixer();
+      const music = mixer.group("music");
+      const voice = mixer.play(steady(60.0), { group: music });
+      mixer.mix(SETTLED);
+      const fade = (to: f64, seconds: f64, from: f64) => {
+        if (grouped) {
+          music.fadeTo(to, seconds, from);
+        } else {
+          voice.fadeTo(to, seconds, from);
+        }
+      };
+      fade(1.0, 1.0, 0.0);
+      const out = left(mixer.mix(60000));
+      expect(jump(out) < 0.005).toBe(true);
+      expect(Math.abs(out[2400] as f64 - 0.035) < 0.01).toBe(true);
+      expect(Math.abs(out[24000] as f64 - 0.485) < 0.01 && out[55000] === 1.0).toBe(true);
+    }
+  });
+
+  it("from silence has nothing before it when nothing sounded yet", () => {
+    const mixer = new Mixer();
+    const music = mixer.group("music");
+    music.fadeTo(1.0, 1.0, 0.0);
+    mixer.play(steady(60.0), { group: music });
+    mixer.play(steady(60.0)).fadeTo(1.0, 1.0, 0.0);
+    expect(peak(mixer.mix(1200)) < 0.06).toBe(true);
+  });
+
+  it("that is refused changes nothing", () => {
+    const mixer = new Mixer();
+    const voice = mixer.play(steady(1.0));
+    for (const act of [() => voice.fadeTo(0.5, NaN), () => mixer.all.fadeTo(0.5, 1.0, NaN)]) {
+      expect(act).toThrow("it is 0");
+    }
+    expect(`${voice.volume} ${mixer.all.volume}`).toBe("1 1");
+  });
+});
+
 describe("groups", () => {
   it("have a volume and a pause of their own, and all have one", () => {
     const mixer = new Mixer();
@@ -381,6 +494,12 @@ describe("places", () => {
     expect(() => {
       mixer.listen(at(0.0, 0.0, 0.0), at(0.0, 2.0, 0.0));
     }).toThrow("directions");
+  });
+
+  it("may be as near as can be", () => {
+    const mixer = new Mixer();
+    mixer.play(one, { place: at(0.0, 0.0, 0.0), near: 1e-50 });
+    expect(level(mixer)).toBe("0.354,0.354");
   });
 
   it("too far away are silent, but their time goes on", () => {

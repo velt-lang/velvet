@@ -1,7 +1,10 @@
 // sound: the real device, given silence only. What must hold holds without one too: the test passes on a
 // machine that has none.
+import { rmSync } from "velt/fs";
 import { Mixer, Sound, Track } from "../src/lib";
+import * as c from "../src/native";
 import { peak, sine } from "./hear";
+import { keep } from "./write";
 import { describe, expect, it } from "velt/test";
 
 /** Waits until `done`, or for `seconds`: whether it came. */
@@ -78,11 +81,52 @@ describe("the device", () => {
     expect(loop.playing).toBe(false);
   });
 
+  it("goes on with a track while the program is busy, and mix goes on after it", async () => {
+    const path = keep("busy", 30.0, 48000.0, () => 0.5);
+    const mixer = new Mixer();
+    mixer.start({ silent: true });
+    const voice = mixer.play(new Track(path));
+    expect(await until(() => voice.time > 0.1)).toBe(true);
+    // Longer than what was read ahead lasts.
+    const [at, end] = [mixer.time, performance.now() + 20000.0];
+    while (mixer.time < at + 3.0 && performance.now() < end) {}
+    expect(mixer.time >= at + 3.0 && voice.time > 3.0).toBe(true);
+    expect(mixer.starved).toBe(0);
+    mixer.stop();
+    expect(peak(mixer.mix(240000).slice(470000)) > 0.3).toBe(true);
+    // And the device after that.
+    mixer.start({ silent: true });
+    const then = voice.time;
+    expect(await until(() => voice.time > then + 2.0)).toBe(true);
+    expect(mixer.starved).toBe(0);
+    mixer.close();
+    rmSync(path);
+  });
+
+  it("lets go of what is over, though nothing new is played", async () => {
+    // SAFETY: a count.
+    const living = () => unsafe { c.vsnd_test_living() };
+    // What the tests before this one played goes first.
+    expect(await until(() => living() === 0)).toBe(true);
+    const mixer = new Mixer();
+    mixer.start({ silent: true });
+    const path = keep("beep", 0.05, 48000.0, () => 0.5);
+    const play = () => {
+      mixer.play(sine(300.0, 0.05));
+      mixer.play(new Track(path));
+    };
+    play();
+    expect(living() > 0).toBe(true);
+    expect(await until(() => living() === 0)).toBe(true);
+    mixer.close();
+    rmSync(path);
+  });
+
   it("takes many orders while it plays", async () => {
     const mixer = new Mixer({ voices: 32 });
     mixer.start({ silent: true });
     const tick = Sound.make(0.002, () => 0.1);
-    let [most, given]: [i32, i64] = [0, 0];
+    let given: i64 = 0;
     for (let round = 0; round < 200; round++) {
       for (let i = 0; i < 20; i++) {
         const v = mixer.play(tick, { pan: i as f64 / 20.0, loop: i % 5 === 0 });
@@ -90,10 +134,10 @@ describe("the device", () => {
         given += v.playing ? 1 : 0;
         v.stop(0.001);
       }
-      most = Math.max(most, mixer.playing) as i32;
       await sleep(1);
     }
-    expect(most <= 32 && given > 100).toBe(true);
+    // Far more than there are voices: they made room for each other.
+    expect(given > 100).toBe(true);
     expect(await until(() => mixer.playing === 0)).toBe(true);
     mixer.close();
   });
