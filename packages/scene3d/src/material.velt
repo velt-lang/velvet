@@ -1,8 +1,9 @@
 // scene3d (internal): `Material`, how a surface takes light.
 
-import { gpuGeneration, Texture } from "velvet-gpu";
+import { Buffer, gpuGeneration, Texture } from "velvet-gpu";
 import { changed } from "./changes";
 import { BLACK, Color, linear, WHITE, within } from "./color";
+import { checkGiven, Shader, ShaderValue, VALUES } from "./own";
 
 /** Numbers a material takes in the GPU's memory (shader.velt `Material`). */
 export const MATERIAL: i64 = 16;
@@ -27,7 +28,20 @@ export const Look = {
   /** Has an image that says how open it is, or where it glows: without them two reads less in each pixel. */
   OpenMap: 256 as i64,
   GlowMap: 512 as i64,
+  /** Its shader has textures or buffers of the app's. The last of these: from here on all is the app's. */
+  Own: 1024 as i64,
 };
+/** The bits of `Look` above these are the number of the app's shader (own.velt). */
+const LOOKS: i64 = 11;
+
+export function lookOf(shader: i64): i64 {
+  return shader << LOOKS;
+}
+
+/** The number of the app's shader that something of this `Look` has, or 0. */
+export function shaderIn(look: i64): i64 {
+  return look >> LOOKS;
+}
 
 /** glTF's metal/rough material. An image is multiplied with the number or colour beside it. */
 export type MaterialOptions = {
@@ -66,10 +80,21 @@ export type MaterialOptions = {
   /** Red: how much of the surroundings' light gets there (`Format.Rgba8`). */
   occlusionMap?: Texture;
   emissiveMap?: Texture;
+  /** WGSL of the app's own for what it does and how it looks; all above goes on, and comes before it. */
+  shader?: Shader;
+  /** What the shader's values are, where they aren't what it begins with. */
+  values?: Record<string, ShaderValue>;
+  /** All that the shader names. */
+  textures?: Record<string, Texture>;
+  buffers?: Record<string, Buffer>;
 };
 
-function hasImages(o: MaterialOptions): bool {
+function hasMaps(o: MaterialOptions): bool {
   return (o.map ?? o.normalMap ?? o.metalRoughMap ?? o.occlusionMap ?? o.emissiveMap) !== undefined;
+}
+
+function hasImages(o: MaterialOptions): bool {
+  return hasMaps(o) || o.textures !== undefined || o.buffers !== undefined;
 }
 
 /** How a surface looks. Give it to as many objects as you like: a change shows in all of them. */
@@ -79,12 +104,16 @@ export class Material {
   #imagesVersion: i64 = 0;
   /** The device its images were given on. */
   #device: i32 = -1;
+  /** Its shader's numbers, all that were ever said over what it begins with. */
+  #values: f32[] = [];
+  #valuesVersion: i64 = 0;
 
   constructor(options: MaterialOptions = {}) {
     this.#o = { ...options };
     if (hasImages(options)) {
       this.#device = gpuGeneration();
     }
+    this.#takeValues(options);
   }
 
   /** Changes what `options` names and leaves the rest. */
@@ -98,6 +127,8 @@ export class Material {
           metalRoughMap: undefined,
           occlusionMap: undefined,
           emissiveMap: undefined,
+          textures: undefined,
+          buffers: undefined,
         };
         before = { ...before, ...none };
       }
@@ -106,6 +137,38 @@ export class Material {
     this.#o = { ...before, ...options };
     this.#version = changed();
     this.#imagesVersion = this.#version;
+    this.#takeValues(options);
+  }
+
+  #takeValues(options: MaterialOptions): void {
+    const shader = this.#o.shader;
+    if (shader === undefined) {
+      if (options.values !== undefined) {
+        throw new TypeError("scene3d: a material without a `shader` has no `values`");
+      }
+      return;
+    }
+    checkGiven(shader, this.#o.textures ?? {}, this.#o.buffers ?? {});
+    if (options.shader !== undefined) {
+      this.#values = shader.fields.start.slice();
+    }
+    for (const [name, value] of Object.entries(options.values ?? {})) {
+      shader.fields.write(this.#values, name, value);
+    }
+    this.#valuesVersion = changed();
+  }
+
+  /**
+   * Another value for its shader, by the name and with the type that it has there: cheap enough for each picture. No
+   * other material has it.
+   */
+  setValue(name: string, value: ShaderValue): void {
+    const shader = this.#o.shader;
+    if (shader === undefined) {
+      throw new TypeError("scene3d: a material without a `shader` has no values");
+    }
+    shader.fields.write(this.#values, name, value);
+    this.#valuesVersion = changed();
   }
 
   /** What it was made with and `set` since. */
@@ -176,12 +239,29 @@ export class Material {
     return this.#imagesVersion;
   }
 
+  /** How far its shader may move a corner. */
+  get reach(): f64 {
+    return this.#o.shader?.reach ?? 0.0;
+  }
+
+  /** Another number when its values may be others. */
+  get valuesVersion(): i64 {
+    return this.#valuesVersion;
+  }
+
+  /** Its shader's numbers, into the row that begins at `at`. */
+  writeValues(out: f32[], at: i64): void {
+    for (let i: i64 = 0; i < (this.#values.length as i64); i++) {
+      out[at + i] = this.#values[i];
+    }
+  }
+
   get look(): i64 {
     const o = this.#o;
     const additive = o.additive ?? false;
     const transparent = additive || (o.transparent ?? this.color.a < 1.0);
-    // An unlit one shows neither, and needs no shader more for them.
-    const lit = !(o.unlit ?? false);
+    // An unlit one shows neither, and needs no shader more for them; one of the app's may ask for both.
+    const lit = !(o.unlit ?? false) || o.shader !== undefined;
     return (lit && o.occlusionMap !== undefined ? Look.OpenMap : 0) |
       (lit && o.emissiveMap !== undefined ? Look.GlowMap : 0) |
       (transparent ? Look.Blend : 0) |
@@ -189,7 +269,9 @@ export class Material {
       ((o.alphaTest ?? 0.0) > 0.0 ? Look.Holes : 0) |
       (o.doubleSided ?? false ? Look.BothSides : 0) |
       (o.unlit ?? false ? Look.Unlit : 0) |
-      (hasImages(o) ? Look.Maps : 0);
+      (hasMaps(o) ? Look.Maps : 0) |
+      (o.textures !== undefined || o.buffers !== undefined ? Look.Own : 0) |
+      ((o.shader?.number ?? 0) << LOOKS);
   }
 
   /** Its numbers for the shader, into `out` from `at` on. */

@@ -1,0 +1,192 @@
+// canvas3d (internal): `<material>`, how the `<mesh>` around it looks, with the app's own shader if it says one.
+
+import { Custom, customsAround, Place, Ref, Signal } from "velvet-core";
+import { Buffer, Texture } from "velvet-gpu";
+import {
+  BLACK,
+  Color,
+  Material,
+  MaterialOptions,
+  Shader,
+  ShaderValue,
+  WHITE,
+} from "velvet-scene3d";
+import { Bindings, ValueBind } from "./bind";
+import { Mesh } from "./things";
+
+/** Images, by the attribute's name. */
+type Image = "map" | "normalMap" | "metalRoughMap" | "occlusionMap" | "emissiveMap";
+
+/** Named by a `ref` on the tag, it has the `Material` itself. */
+export class MaterialElement extends Custom {
+  readonly material: Material = new Material();
+  readonly #mesh: Mesh;
+  readonly #bindings: Bindings = new Bindings();
+  /** What a render says goes to the material at once: a shader and its textures belong together. */
+  #next: MaterialOptions = {};
+  #rendering: bool = false;
+  #values: [string, ShaderValue][] = [];
+  /** The names in `values` that it has heard of. */
+  #names: string[] = [];
+  #ref: Ref<MaterialElement> | null = null;
+
+  constructor(place: Place) {
+    super(place);
+    const all = customsAround(place.id);
+    const around: Custom | null = all.length === 0 ? null : all[0];
+    if (!(around instanceof Mesh)) {
+      throw new Error("canvas3d: a <material> has to be in a <mesh>");
+    }
+    this.#mesh = around as Mesh;
+    this.attribute("focusable", false);
+    this.#mesh.wear(this.material);
+  }
+
+  #take(options: MaterialOptions): void {
+    if (this.#rendering) {
+      this.#next = { ...this.#next, ...options };
+    } else {
+      this.material.set(options);
+    }
+  }
+
+  #image(name: Image, value: any): void {
+    const b = this.#bindings;
+    b.set<Texture | null>(name, value, null, (to) => {
+      const image = to ?? undefined;
+      this.#take(
+        name === "map"
+          ? { map: image }
+          : name === "normalMap"
+            ? { normalMap: image }
+            : name === "metalRoughMap"
+              ? { metalRoughMap: image }
+              : name === "occlusionMap"
+                ? { occlusionMap: image }
+                : { emissiveMap: image },
+      );
+    });
+  }
+
+  override set(name: string, value: any): bool {
+    const b = this.#bindings;
+    this.#rendering = true;
+    switch (name) {
+      case "color":
+        b.set<Color>(name, value, WHITE, (to) => this.#take({ color: to }));
+        return true;
+      case "metalness":
+        b.set<f64>(name, value, 0.0, (to) => this.#take({ metalness: to }));
+        return true;
+      case "roughness":
+        b.set<f64>(name, value, 0.5, (to) => this.#take({ roughness: to }));
+        return true;
+      case "emissive":
+        b.set<Color>(name, value, BLACK, (to) => this.#take({ emissive: to }));
+        return true;
+      case "emissiveIntensity":
+        b.set<f64>(name, value, 1.0, (to) => this.#take({ emissiveIntensity: to }));
+        return true;
+      case "transparent":
+        b.set<bool | null>(name, value, null, (to) => this.#take({ transparent: to ?? undefined }));
+        return true;
+      case "additive":
+        b.set<bool>(name, value, false, (to) => this.#take({ additive: to }));
+        return true;
+      case "alphaTest":
+        b.set<f64>(name, value, 0.0, (to) => this.#take({ alphaTest: to }));
+        return true;
+      case "doubleSided":
+        b.set<bool>(name, value, false, (to) => this.#take({ doubleSided: to }));
+        return true;
+      case "unlit":
+        b.set<bool>(name, value, false, (to) => this.#take({ unlit: to }));
+        return true;
+      case "fog":
+        b.set<bool>(name, value, true, (to) => this.#take({ fog: to }));
+        return true;
+      case "normalScale":
+        b.set<f64>(name, value, 1.0, (to) => this.#take({ normalScale: to }));
+        return true;
+      case "map":
+      case "normalMap":
+      case "metalRoughMap":
+      case "occlusionMap":
+      case "emissiveMap":
+        this.#image(name as Image, value);
+        return true;
+      case "shader":
+        // (`undefined` alone would leave the last one, as whatever isn't said to `Material.set`.)
+        this.#take({ shader: value === undefined ? undefined : value as Shader });
+        return true;
+      case "textures":
+        this.#take({ textures: value === undefined ? undefined : value as Record<string, Texture> });
+        return true;
+      case "buffers":
+        this.#take({ buffers: value === undefined ? undefined : value as Record<string, Buffer> });
+        return true;
+      case "values":
+        this.#say(value === undefined ? {} : value as Record<string, ValueBind>);
+        return true;
+      case "ref":
+        this.#refer(value === undefined || value === null ? null : value as Ref<MaterialElement>);
+        return true;
+    }
+    if (value === undefined) {
+      return true;
+    }
+    throw new Error(`canvas3d: a <material> has no attribute "${name}"`);
+  }
+
+  /** Each value by itself, as each may be a signal. */
+  #say(values: Record<string, ValueBind>): void {
+    const [names, b] = [Object.keys(values), this.#bindings];
+    for (const old of this.#names) {
+      if (!names.includes(old)) {
+        b.drop(`value ${old}`);
+      }
+    }
+    this.#names = names;
+    for (const name of names) {
+      const said = values[name];
+      const number = said instanceof Signal ? said as Signal<f64> : null;
+      // What holds `any` has to be of the type that is asked of it: a `Signal<f64>` gives no `ShaderValue` there.
+      const read: (() => ShaderValue) | null = number === null ? null : () => number.value;
+      b.set<ShaderValue>(`value ${name}`, read ?? said, 0.0, (to) => {
+        if (this.#rendering) {
+          this.#values.push([name, to]);
+        } else {
+          this.material.setValue(name, to);
+        }
+      });
+    }
+  }
+
+  override applied(): void {
+    this.#rendering = false;
+    const [next, values] = [this.#next, this.#values];
+    this.#next = {};
+    this.#values = [];
+    this.material.set(next);
+    for (const [name, to] of values) {
+      this.material.setValue(name, to);
+    }
+  }
+
+  #refer(to: Ref<MaterialElement> | null): void {
+    const old = this.#ref;
+    if (old !== null && old.current === this) {
+      old.current = null;
+    }
+    this.#ref = to;
+    if (to !== null) {
+      to.current = this;
+    }
+  }
+
+  override end(): void {
+    this.#bindings.dispose();
+    this.#refer(null);
+    this.#mesh.wear(null);
+  }
+}

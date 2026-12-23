@@ -19,19 +19,26 @@ import {
   Texture,
   TextureUse,
 } from "velvet-gpu";
+import { Mat4, Quat, Vec3 } from "velvet-math";
 import { Glare, levelsOf, prepareBloom } from "./bloom";
 import { Camera } from "./camera";
 import { linear, within } from "./color";
+import { Drawn, Sight } from "./drawn";
+import { Chain, Effect } from "./effect";
 import { Kept } from "./kept";
 import { DRAW, DrawList } from "./list";
-import { Look } from "./material";
+import { Look, shaderIn } from "./material";
+import { shaderAt } from "./own";
 import { Memory } from "./memory";
 import { Pipelines, Recipe } from "./pipelines";
 import {
   casterShader,
+  drawnPart,
   ENLARGE_SHADER,
   finishShader,
+  ownGroupOf,
   plainShader,
+  resolveShader,
   shaderParts,
   SKY_SHADER,
   SPLIT_SHADER,
@@ -42,7 +49,7 @@ import { Page } from "./store";
 import { prepareSurroundings } from "./surroundings";
 import { Uniforms } from "./uniforms";
 import { View } from "./view";
-import { World } from "./world";
+import { Object3D, World } from "./world";
 
 /** The side of the table of `split_at`. */
 const SPLIT: i32 = 64;
@@ -70,6 +77,13 @@ export type RendererOptions = {
   unready?: i32;
   /** `Renderer.scale`: 1 without it. */
   scale?: f64;
+  /**
+   * Gives light as it is, for a mirror or an app that goes on with it: no tone curve, no bloom, no `Camera.after`,
+   * nothing cut at white, times its alpha. Its `format` is `Rgba16f` then.
+   */
+  linear?: bool;
+  /** Keeps how far away everything is, for a pass of yours after the picture: `Renderer.depth`. Costs nothing if not. */
+  keepDepth?: bool;
 };
 
 /** What the last `render` did. */
@@ -107,19 +121,31 @@ class Small {
   }
 }
 
+/** Stages made in this program. */
+let stagesEver: i64 = 0;
+
 /** What a picture of one size is made in. */
 class Stage {
+  readonly read: bool;
+  /** Its own for good. */
+  readonly number: i64;
   readonly light: Texture;
   readonly depth: Texture;
   readonly uniforms: Uniforms = new Uniforms(16);
   readonly bindings: Bindings;
   #glare: Glare | null = null;
   #small: Small | null = null;
+  #chain: Chain | null = null;
 
-  constructor(width: i32, height: i32, samples: i32, finish: Pipeline) {
+  /** `read`: something reads its depth. */
+  constructor(width: i32, height: i32, samples: i32, finish: Pipeline, read: bool) {
     const use = TextureUse.Target;
+    this.read = read;
+    stagesEver += 1;
+    this.number = stagesEver;
     this.light = Texture.create(width, height, Format.Rgba16f, use | TextureUse.Sampled, samples);
-    this.depth = Texture.create(width, height, Format.Depth32f, use, samples);
+    const deep = read ? use | TextureUse.Sampled : use;
+    this.depth = Texture.create(width, height, Format.Depth32f, deep, samples);
     this.bindings = finish.bind(0, [this.uniforms.buffer, this.light]);
   }
 
@@ -131,6 +157,22 @@ class Stage {
     }
     const made = new Glare(this.light, this.uniforms.buffer, samples, finishOptions(format));
     this.#glare = made;
+    return made;
+  }
+
+  /** What the app's `effects` run in, for a target of `format`; null without any. */
+  chain(effects: readonly Effect[], samples: i32, format: i32): Chain | null {
+    const have = this.#chain;
+    if (have !== null && have.is(effects)) {
+      return have;
+    }
+    have?.dispose();
+    this.#chain = null;
+    if (effects.length === 0) {
+      return null;
+    }
+    const made = new Chain(effects, this.light, samples, this.uniforms, finishOptions(format));
+    this.#chain = made;
     return made;
   }
 
@@ -162,6 +204,8 @@ class Stage {
     this.#glare = null;
     this.#small?.dispose();
     this.#small = null;
+    this.#chain?.dispose();
+    this.#chain = null;
     this.bindings.dispose();
     this.uniforms.dispose();
     this.light.dispose();
@@ -182,7 +226,7 @@ class Kit {
   readonly views: Kept<View> = new Kept<View>((v: View) => v.dispose());
   readonly stages: Kept<Stage> = new Kept<Stage>((s: Stage) => s.dispose());
 
-  constructor(format: i32, samples: i32) {
+  constructor(format: i32, samples: i32, linear: bool) {
     shaderParts();
     const use = TextureUse.Sampled | TextureUse.Storage;
     this.split = Texture.create(SPLIT, SPLIT, Format.Rgba16f, use);
@@ -192,7 +236,7 @@ class Kit {
     pass.run(p, [bindings], SPLIT / 8, SPLIT / 8);
     pass.end();
     bindings.dispose();
-    this.finish = Pipeline.render(finishShader(samples, false), finishOptions(format));
+    this.finish = Pipeline.render(lastShader(samples, linear), finishOptions(format));
     this.sky = Pipeline.render(SKY_SHADER, skyOptions(samples));
     this.surfaces = new Pipelines((look: i64) => surfaceOf(look, samples));
     this.plain = new Pipelines((look: i64) => plainOf(look, samples));
@@ -204,6 +248,11 @@ class Kit {
     this.split.dispose();
     this.smoothly.dispose();
   }
+}
+
+/** Light to a picture, or as it is. */
+function lastShader(samples: i32, linear: bool): string {
+  return linear ? resolveShader(samples, false) : finishShader(samples, false);
 }
 
 function finishOptions(format: i32): PipelineOptions {
@@ -256,7 +305,11 @@ function aside(recipe: Recipe): Promise<Pipeline> {
 
 /** What draws a shadow map: the same for all kinds of materials but those with holes. Bones bend shadows too. */
 function casterLook(look: i64): i64 {
-  return look & ((look & Look.Holes) !== 0 ? Look.Holes | Look.Maps | Look.Bones : Look.Bones);
+  const holes = (look & Look.Holes) !== 0;
+  const shader = shaderAt(shaderIn(look));
+  // One of the app's counts when it moves the corners, or says where the holes are.
+  const own = shader !== null && (shader.moves || (holes && shader.cuts)) ? ~(Look.Own - 1) : 0;
+  return look & (own | (holes ? Look.Holes | Look.Maps | Look.Bones : Look.Bones));
 }
 
 function casterOf(look: i64): Recipe {
@@ -269,10 +322,7 @@ function casterOf(look: i64): Recipe {
     depthWrite: true,
     name: "scene3d/shadow",
   };
-  return {
-    shader: casterShader(holes, (look & Look.Maps) !== 0, (look & Look.Bones) !== 0),
-    options,
-  };
+  return { shader: casterShader(look), options };
 }
 
 /** What `#plan` got ready. */
@@ -290,12 +340,50 @@ type Step = {
   page: Page;
   corners: Bindings;
   images: Bindings | null;
+  /** What a shader of the app's reads, and the group it is in; or null. */
+  own: Bindings | null;
+  ownGroup: i32;
   indices: i32;
   index: i32;
   corner: i32;
   first: i32;
   count: i32;
 };
+
+/** What a thing that draws itself is told, with what it stands on. */
+class Seeing extends Sight {
+  view: View;
+  memory: Memory;
+  kit: Kit;
+  stage: Stage;
+  soft: bool = false;
+
+  constructor(
+    world: World,
+    eye: Vec3,
+    turn: Quat,
+    place: Mat4,
+    samples: i32,
+    part: string,
+    view: View,
+    memory: Memory,
+    kit: Kit,
+    stage: Stage,
+  ) {
+    super(world, eye, turn, place, samples, part);
+    this.view = view;
+    this.memory = memory;
+    this.kit = kit;
+    this.stage = stage;
+  }
+
+  override bind(p: Pipeline): Bindings {
+    const { memory, kit, stage } = this;
+    return this.view.drawn(p, memory, kit.smoothly, this.soft ? stage.depth : null, stage.number);
+  }
+}
+
+type Overlay = { drawn: Drawn; readonly sight: Seeing };
 
 /**
  * Draws worlds, with any camera, into textures of one format. It keeps what it needs from picture to picture,
@@ -328,6 +416,10 @@ export class Renderer {
   stagesMade: i64 = 0;
   #format: i32;
   #samples: i32;
+  #linear: bool;
+  #keepDepth: bool;
+  /** Of the last picture, if its depth is kept. */
+  #kept: Stage | null = null;
   #unready: i32;
   #kit: Kit | null = null;
   #frame: i64 = 0;
@@ -335,15 +427,33 @@ export class Renderer {
   #pass: Pass | null = null;
   /** The first `stats.draws` of them are this picture's; the others wait, so that no picture makes any. */
   #steps: Step[] = [];
+  /** The first `#drawnCount` of them are this picture's, as with `#steps`. */
+  #drawns: Overlay[] = [];
+  #drawnCount: i64 = 0;
 
   constructor(options: RendererOptions = {}) {
-    this.#format = options.format ?? Format.Bgra8;
+    this.#linear = options.linear ?? false;
+    this.#format = options.format ?? (this.#linear ? Format.Rgba16f : Format.Bgra8);
     this.#samples = options.samples ?? 4;
     this.#unready = options.unready ?? Unready.Wait;
+    this.#keepDepth = options.keepDepth ?? false;
     this.scale = options.scale ?? 1.0;
     if (this.#samples !== 1 && this.#samples !== 4) {
       throw new RangeError(`scene3d: ${this.#samples} samples a pixel: there can be 1 or 4`);
     }
+    if (this.#linear && this.#format !== Format.Rgba16f) {
+      throw new TypeError("scene3d: a `linear` renderer draws into `Format.Rgba16f`");
+    }
+  }
+
+  /**
+   * With `keepDepth`: how far away all is in the last picture, but for what is seen through; null before one, and
+   * after a lost GPU. `Format.Depth32f`, 1 near and 0 far, as `Camera.projection` says (one with a `height` needs a
+   * `far` for that); as many samples as the renderer has, and as large as the target times `scale`. Ask for it after
+   * each picture: a target of another size has another.
+   */
+  get depth(): Texture | null {
+    return this.#kit?.device === gpuGeneration() ? this.#kept?.depth ?? null : null;
   }
 
   /**
@@ -372,9 +482,17 @@ export class Renderer {
     const around = world.sky;
     memory.sync(world, around);
     const sky = world.background === null ? around : null;
-    const stage = this.#stage(kit, target);
+    let read = this.#keepDepth;
+    for (let i: i64 = 0; i < world.drawns; i++) {
+      read = read || (world.drawnAt(i)?.soft ?? false);
+    }
+    const stage = this.#stage(kit, target, read);
+    this.#kept = this.#keepDepth ? stage : null;
     view.prepare(target, stage.light, memory, sky);
-    const glare = this.#finish(stage, world, camera);
+    this.#gather(kit, world, view, memory, stage);
+    const chain = this.#linear ? null : stage.chain(camera.after, this.#samples, this.#format);
+    const more = chain?.send(world.time) ?? 0;
+    const glare = this.#finish(stage, chain, world, camera);
     this.stats.shadows = 0;
     this.stats.waiting = 0;
     for (const map of view.shadows.maps) {
@@ -386,8 +504,8 @@ export class Renderer {
     this.stats.draws = plan.steps;
     this.stats.triangles = plan.triangles;
     this.stats.objects = view.list.count;
-    this.#draw(kit, stage, glare, view, sky !== null, target, plan);
-    this.stats.sent = memory.sent + view.sent - sent;
+    this.#draw(kit, stage, chain, glare, view, sky !== null, target, plan);
+    this.stats.sent = memory.sent + view.sent - sent + more;
     this.stats.searched = view.filled !== filled;
     memory.sweep(world);
     if (this.#frame % SWEEP === 0) {
@@ -428,7 +546,7 @@ export class Renderer {
       ...[...casters].map((l) => aside(casterOf(l))),
       ...plain.map((l) => aside(plainOf(l, samples))),
       ...(world.sky === null ? [] : prepareSurroundings()),
-      Pipeline.renderAsync(finishShader(samples, false), finishOptions(format)),
+      Pipeline.renderAsync(lastShader(samples, this.#linear), finishOptions(format)),
       Pipeline.renderAsync(SKY_SHADER, skyOptions(samples)),
       Pipeline.computeAsync(SPLIT_SHADER, "main", "scene3d/split"),
       ...(this.scale < 1.0 ? [Pipeline.renderAsync(ENLARGE_SHADER, enlargeOptions(format))] : []),
@@ -451,7 +569,8 @@ export class Renderer {
       return have;
     }
     have?.dispose();
-    const made = new Kit(this.#format, this.#samples);
+    this.#kept = null;
+    const made = new Kit(this.#format, this.#samples, this.#linear);
     this.#kit = made;
     return made;
   }
@@ -466,26 +585,28 @@ export class Renderer {
     return kit.views.add(new View(world, camera));
   }
 
-  #stage(kit: Kit, target: Texture): Stage {
+  #stage(kit: Kit, target: Texture, read: bool): Stage {
     const scale = within(this.scale, 0.25, 1.0);
     const width = Math.max(1.0, Math.round((target.width as f64) * scale)) as i32;
     const height = Math.max(1.0, Math.round((target.height as f64) * scale)) as i32;
     for (let i: i64 = 0; i < kit.stages.length; i++) {
-      const { light } = kit.stages.at(i);
-      if (light.width === width && light.height === height) {
+      const have = kit.stages.at(i);
+      if (have.light.width === width && have.light.height === height && (have.read || !read)) {
         return kit.stages.use(i);
       }
     }
     this.stagesMade += 1;
-    return kit.stages.add(new Stage(width, height, this.#samples, kit.finish));
+    return kit.stages.add(new Stage(width, height, this.#samples, kit.finish, read));
   }
 
   /** Says how the light becomes a picture; what bloom takes, if there is some. */
-  #finish(stage: Stage, world: World, camera: Camera): Glare | null {
+  #finish(stage: Stage, chain: Chain | null, world: World, camera: Camera): Glare | null {
     const [d, back] = [stage.uniforms.data, world.background];
     const a = back === null ? 0.0 : within(back.a, 0.0, 1.0);
     // Such a target makes sRGB of what it gets by itself.
-    const encodes = this.#format === Format.Bgra8Srgb || this.#format === Format.Rgba8Srgb;
+    // (Effects on the picture get it as it is without; the last of them makes light of it for such a target.)
+    const srgb = this.#format === Format.Bgra8Srgb || this.#format === Format.Rgba8Srgb;
+    const encodes = srgb && (chain?.picture ?? null) === null;
     for (let i = 0; i < 3; i++) {
       const part = back === null ? 0.0 : i === 0 ? back.r : i === 1 ? back.g : back.b;
       const x = within(part, 0.0, 1.0);
@@ -498,11 +619,97 @@ export class Renderer {
     const bloom = camera.bloom;
     bloom?.write(d, 8, levelsOf(stage.light));
     stage.uniforms.send();
-    if (bloom === null || d[8] <= 0.0) {
+    if (bloom === null || d[8] <= 0.0 || this.#linear) {
       stage.plain();
       return null;
     }
+    if (chain !== null) {
+      stage.plain();
+      return chain.glare();
+    }
     return stage.glare(this.#samples, this.#format);
+  }
+
+  /** Finds the things that draw themselves and can be seen, and has them get ready. */
+  #gather(kit: Kit, world: World, view: View, memory: Memory, stage: Stage): void {
+    const all = this.#drawns;
+    this.#drawnCount = 0;
+    const { eye, turn, frustum } = view.sight;
+    for (let i: i64 = 0; i < world.drawns; i++) {
+      const drawn = world.drawnAt(i);
+      if (drawn === null) {
+        continue;
+      }
+      const place = world.matrix(world.drawer(i));
+      const { x, y, z } = place.w;
+      if (!frustum.touchesSphere({ center: { x, y, z }, radius: drawn.reach })) {
+        continue;
+      }
+      const { soft } = drawn;
+      const n = this.#drawnCount;
+      if (n === (all.length as i64)) {
+        const sight = new Seeing(
+          world,
+          eye,
+          turn,
+          place,
+          this.#samples,
+          "",
+          view,
+          memory,
+          kit,
+          stage,
+        );
+        all.push({ drawn, sight });
+      }
+      all[n].drawn = drawn;
+      const s = all[n].sight;
+      s.world = world;
+      s.eye = eye;
+      s.turn = turn;
+      s.place = place;
+      s.part = drawnPart(soft, this.#samples);
+      s.soft = soft;
+      s.view = view;
+      s.memory = memory;
+      s.kit = kit;
+      s.stage = stage;
+      this.#drawnCount = n + 1;
+    }
+    for (let i: i64 = 0; i < this.#drawnCount; i++) {
+      all[i].drawn.prepare(all[i].sight);
+    }
+  }
+
+  /** Draws those that are `soft`, or the others, over the picture. */
+  #overlay(stage: Stage, soft: bool): void {
+    const all = this.#drawns;
+    const n = this.#drawnCount;
+    let some = false;
+    for (let i: i64 = 0; i < n; i++) {
+      some = some || all[i].sight.soft === soft;
+    }
+    if (!some) {
+      return;
+    }
+    const pass = this.#begin(
+      soft
+        ? { name: "scene3d/drawn", color: stage.light }
+        : {
+          name: "scene3d/drawn",
+          color: stage.light,
+          depth: stage.depth,
+          dropDepth: !stage.read,
+        },
+    );
+    for (let i: i64 = 0; i < n; i++) {
+      const { drawn, sight } = all[i];
+      if (sight.soft === soft) {
+        drawn.draw(pass, sight);
+        this.stats.draws += 1;
+      }
+    }
+    pass.end();
   }
 
   /** Draws what a light sees. */
@@ -551,7 +758,11 @@ export class Renderer {
       const spot = geometry.spot(kit.device);
       const m = batches.images[b];
       const [holes, bent] = [(look & Look.Holes) !== 0, (look & Look.Bones) !== 0];
-      const material = m < 0 || plain || (caster && !holes) ? null : world.materials.items[m];
+      const material = m < 0 || plain ? null : world.materials.items[m];
+      const drawn = caster ? casterLook(look) : look;
+      const mapped = (drawn & Look.Maps) !== 0;
+      const shader = plain ? null : shaderAt(shaderIn(drawn));
+      const ownGroup = ownGroupOf(drawn);
       const frame =
         seenBy instanceof ShadowMap
           ? seenBy.bindings(pipeline, memory, holes, bent)
@@ -559,7 +770,12 @@ export class Renderer {
             ? seenBy.plainly(pipeline, memory, bent)
             : seenBy.bindings(pipeline, memory, kit.split, kit.smoothly, bent);
       const corners = spot.page.bindings(pipeline, bent);
-      const images = material === null ? null : memory.images(material, pipeline, caster);
+      const images =
+        material === null || !mapped ? null : memory.images(material, pipeline, caster);
+      const own =
+        shader === null
+          ? null
+          : memory.own((look & Look.Own) !== 0 ? material : null, shader, ownGroup, pipeline);
       const [page, indices, index, corner] = [
         spot.page,
         spot.indices as i32,
@@ -573,6 +789,8 @@ export class Renderer {
           page,
           corners,
           images,
+          own,
+          ownGroup,
           indices,
           index,
           corner,
@@ -586,6 +804,8 @@ export class Renderer {
         s.page = page;
         s.corners = corners;
         s.images = images;
+        s.own = own;
+        s.ownGroup = ownGroup;
         s.indices = indices;
         s.index = index;
         s.corner = corner;
@@ -602,6 +822,7 @@ export class Renderer {
   #draw(
     kit: Kit,
     stage: Stage,
+    chain: Chain | null,
     glare: Glare | null,
     view: View,
     sky: bool,
@@ -615,8 +836,9 @@ export class Renderer {
       depth: stage.depth,
       clear: { r: 0.0, g: 0.0, b: 0.0, a: 0.0 },
       clearDepth: 0.0,
-      // The sky and what is seen through are drawn in this pass too, and nothing after it looks at the depth.
-      dropDepth: true,
+      // The sky and what is seen through are drawn in this pass too: only things that draw themselves come after it,
+      // and who asked for the depth.
+      dropDepth: !stage.read && this.#drawnCount === 0,
     });
     const steps = this.#steps;
     this.#run(pass, steps, 0, plan.solid);
@@ -628,18 +850,23 @@ export class Renderer {
     }
     this.#run(pass, steps, plan.solid, plan.steps);
     pass.end();
+    this.#overlay(stage, false);
+    this.#overlay(stage, true);
+    chain?.runLight();
     glare?.run();
     const same = stage.light.width === target.width && stage.light.height === target.height;
     const small = same ? null : stage.small(this.#format);
+    const into = small?.texture ?? target;
     const last = this.#begin({
       name: "scene3d/finish",
-      color: small?.texture ?? target,
+      color: chain?.picture ?? into,
       clear: { r: 0.0, g: 0.0, b: 0.0, a: 0.0 },
     });
-    last.pipeline(glare?.finish ?? kit.finish);
-    last.bind(0, glare?.bindings ?? stage.bindings);
+    last.pipeline(glare?.finish ?? chain?.finish ?? kit.finish);
+    last.bind(0, glare?.bindings ?? chain?.bindings ?? stage.bindings);
     last.draw(3);
     last.end();
+    chain?.runPicture(into);
     if (small !== null) {
       const enlarge = this.#begin({
         name: "scene3d/enlarge",
@@ -682,6 +909,10 @@ export class Renderer {
       if (images !== null && (other || before?.images !== images)) {
         pass.bind(2, images);
       }
+      const own = s.own;
+      if (own !== null && (other || before?.own !== own)) {
+        pass.bind(s.ownGroup, own);
+      }
       pass.drawIndexed(s.indices, s.count, s.index, s.corner, s.first);
     }
   }
@@ -690,7 +921,10 @@ export class Renderer {
   dispose(): void {
     this.#kit?.dispose();
     this.#kit = null;
+    this.#kept = null;
     this.#steps.length = 0;
+    this.#drawns.length = 0;
+    this.#drawnCount = 0;
   }
 
   [Symbol.dispose](): void {
