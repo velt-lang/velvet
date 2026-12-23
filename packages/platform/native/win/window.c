@@ -35,7 +35,7 @@ static LRESULT CALLBACK proc(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
   if (!w) return DefWindowProcW(hwnd, m, wp, lp);
   LRESULT result = 0;
   if (vui_title_message(w, m, wp, lp, &result) || vui_text_message(w, m, wp, lp, &result) ||
-      vui_input_message(w, m, wp, lp, &result))
+      vui_input_message(w, m, wp, lp, &result) || vui_touch_message(w, m, wp))
     return result;
   switch (m) {
     case WM_CLOSE:

@@ -3,6 +3,7 @@
 // the keyboard goes elsewhere.
 #include <stddef.h>
 
+#include "../touch.h"
 #include "common.h"
 
 static vui_window *keyed;
@@ -32,6 +33,7 @@ static void buttons_up(vui_window *w) {
 }
 
 void vui_keyboard(vui_window *w) {
+  if (w->covered || w->away || menus) vui_touch_cancel(w);
   int has = w->key && !w->covered && !w->away && !menus;
   if (has == w->focused) return;
   w->focused = has;
@@ -70,6 +72,7 @@ void vui_menu(int on) {
 }
 void vui_input_closed(vui_window *w) {
   vui_window_lock_pointer(w, 0);
+  vui_touch_forget(w);
   if (keyed != w) return;
   keyed = NULL;
   vui_pads_silent();

@@ -52,6 +52,10 @@ void vui_clip_give(int fd);                           // writes ours to it, and 
 void vui_clip_take(int fd, const vui_system *on);     // tells what comes from it, and closes it
 int vui_clip_fd(void);                                // what the loop waits on; -1: nothing
 void vui_clip_read(void);
+// wayland_touch.c
+void vui_wayland_pressed(uint32_t serial); // wayland.c's: the user pressed something, which asks for what comes of it
+void vui_wayland_touch(struct wl_seat *seat); // a seat with a touch screen; NULL: without one
+void vui_wayland_touch_closed(vui_window *w);
 // wayland_pinch.c
 struct wl_pointer;
 int32_t vui_wayland_mods(void); // wayland.c's
@@ -72,5 +76,6 @@ void vui_portal_read(void);
 int vui_bar_pointer(vui_window *w, double x, double y);
 int vui_bar_button(vui_window *w, int32_t button, int down, double x, double y, int32_t clicks);
 void vui_bar_left(vui_window *w);
+int vui_bar_touch(vui_window *w, int32_t what, double x, double y); // the one finger that is on it
 
 #endif

@@ -1,0 +1,144 @@
+// platform: fingers on a touch screen. The windows are ghosts and the fingers made up.
+import { App, Event, Window } from "../src/lib";
+import { platform } from "velt/os";
+import { describe, expect, it } from "velt/test";
+
+function show(e: Event): string {
+  if (e.kind === "touch") {
+    return `${e.finger} ${e.phase} ${e.x},${e.y}`;
+  }
+  return e.kind === "focus" ? `focus ${e.focused}` : e.kind;
+}
+
+/** What `win` has been given so far and nobody read, once the turn that hands it over is done. */
+async function waiting(win: Window): Promise<string> {
+  await sleep(1);
+  const seen: string[] = [];
+  for (;;) {
+    const e = win.poll();
+    if (e === null) {
+      return seen.join("; ");
+    }
+    if (e.kind !== "resize" && e.kind !== "move") {
+      seen.push(show(e));
+    }
+  }
+}
+
+/** `body` with two ghosts that have told all they had to. */
+async function two(body: (a: Window, b: Window, app: App) => Promise<void>): Promise<void> {
+  await App.run(async (app) => {
+    app.ghostsForTest();
+    const b = app.openWindow({ width: 200.0, height: 100.0 });
+    const a = app.openWindow({ width: 200.0, height: 100.0 });
+    await waiting(b);
+    await waiting(a);
+    await body(a, b, app);
+  });
+}
+
+describe("a finger", () => {
+  it("has the lowest number that is free, until it is lifted", async () => {
+    await two(async (a, b) => {
+      a.sendTouchForTest(70, "begin", 1.0, 2.0);
+      a.sendTouchForTest(80, "begin", 3.0, 4.0);
+      b.sendTouchForTest(90, "begin", 5.0, 6.0);
+      a.sendTouchForTest(70, "end", 1.0, 2.0);
+      a.sendTouchForTest(91, "begin", 7.0, 8.0);
+      a.sendTouchForTest(80, "move", -30.0, 4.0);
+      a.sendTouchForTest(80, "end", -30.0, 4.0);
+      expect(await waiting(a)).toBe(
+        "0 begin 1,2; 1 begin 3,4; 0 end 1,2; 0 begin 7,8; 1 move -30,4; 1 end -30,4",
+      );
+      expect(await waiting(b)).toBe("2 begin 5,6");
+      // Nobody's: it is up, or never was down.
+      a.sendTouchForTest(80, "move", 1.0, 1.0);
+      a.sendTouchForTest(80, "end", 1.0, 1.0);
+      a.sendTouchForTest(5, "cancel", 1.0, 1.0);
+      expect(await waiting(a)).toBe("");
+      a.sendTouchForTest(91, "end", 7.0, 8.0);
+      b.sendTouchForTest(90, "end", 5.0, 6.0);
+    });
+  });
+
+  it("tells its newest place only, but its beginning's too", async () => {
+    await two(async (a) => {
+      a.sendTouchForTest(1, "begin", 0.0, 0.0);
+      a.sendTouchForTest(2, "begin", 50.0, 0.0);
+      for (let i = 1; i <= 5; i++) {
+        a.sendTouchForTest(1, "move", i as f64, 0.0);
+        a.sendTouchForTest(2, "move", 50.0, i as f64);
+      }
+      expect(await waiting(a)).toBe("0 begin 0,0; 1 begin 50,0; 0 move 5,0; 1 move 50,5");
+      // Each across the turns that hand it over.
+      a.sendTouchForTest(1, "move", 6.0, 0.0);
+      await sleep(1);
+      a.sendTouchForTest(1, "move", 7.0, 0.0);
+      a.sendTouchForTest(1, "end", 7.0, 0.0);
+      a.sendTouchForTest(1, "begin", 9.0, 0.0);
+      a.sendTouchForTest(1, "move", 10.0, 0.0);
+      a.sendTouchForTest(1, "end", 10.0, 0.0);
+      a.sendTouchForTest(2, "end", 50.0, 5.0);
+      expect(await waiting(a)).toBe(
+        "0 move 7,0; 0 end 7,0; 0 begin 9,0; 0 move 10,0; 0 end 10,0; 1 end 50,5",
+      );
+    });
+  });
+
+  it("ends even when nobody reads, and one that began too late isn't told at all", async () => {
+    // More than the window's queue holds, and than the OS's side does in one turn.
+    for (const many of [1500, 5000]) {
+      await two(async (a) => {
+        a.sendTouchForTest(1, "begin", 0.0, 0.0);
+        await sleep(1);
+        for (let i = 0; i < many; i++) {
+          a.sendMouseForTest(0, i % 2 === 0, 5.0, 5.0);
+        }
+        a.sendTouchForTest(2, "begin", 9.0, 9.0);
+        a.sendTouchForTest(2, "move", 8.0, 8.0);
+        a.sendTouchForTest(1, "end", 3.0, 0.0);
+        const seen = await waiting(a);
+        expect(seen.startsWith("0 begin 0,0; ")).toBe(true);
+        expect(seen).toContain("0 end 3,0");
+        expect(seen).not.toContain("1 ");
+        // Nor what it does once there is room again.
+        a.sendTouchForTest(2, "move", 7.0, 7.0);
+        a.sendTouchForTest(2, "end", 7.0, 7.0);
+        expect(await waiting(a)).toBe("");
+      });
+    }
+  });
+
+  if (platform() !== "darwin") {
+    // (A Mac has no touch screen: only tests make fingers there, and no window takes them away.)
+    it("is cancelled when the window loses the user's input, and only then", async () => {
+      await two(async (a, b) => {
+        const down = () => {
+          a.sendTouchForTest(1, "begin", 1.0, 1.0);
+        };
+        const lost: [string, () => void, () => void][] = [
+          [
+            "a menu",
+            () => a.interruptForTest("menu", true),
+            () => a.interruptForTest("menu", false),
+          ],
+          ["hidden", () => a.setVisible(false), () => a.setVisible(true)],
+          ["minimised", () => a.minimiseForTest(true), () => a.minimiseForTest(false)],
+        ];
+        for (const [name, take, give] of lost) {
+          down();
+          take();
+          a.sendTouchForTest(1, "end", 1.0, 1.0);
+          give();
+          const seen = (await waiting(a)).split("; ").filter((s) => s.startsWith("0 "));
+          expect(`${name}: ${seen.join("; ")}`).toBe(`${name}: 0 begin 1,1; 0 cancel 1,1`);
+        }
+        // The keyboard may be another window's.
+        down();
+        b.focus();
+        a.sendTouchForTest(1, "end", 1.0, 1.0);
+        expect(await waiting(a)).toContain("0 end 1,1");
+      });
+    });
+  }
+});
