@@ -1,0 +1,355 @@
+// scene3d: shadows, of the sun and of spots.
+
+import { describe, expect, it } from "velt/test";
+import { Format, Texture, TextureUse } from "veltui-gpu";
+import { golden, Picture } from "veltui-golden";
+import {
+  BLACK,
+  Camera,
+  degrees,
+  Geometry,
+  Light,
+  Material,
+  Object3D,
+  Quat,
+  rgb,
+  Sky,
+  ToneMap,
+  vec3,
+  Vec3,
+  WHITE,
+  World,
+} from "../src/lib";
+import { Canvas, pixel } from "./canvas";
+import { Random } from "./random";
+
+const HERE = vec3(0.0, 0.0, 0.0);
+
+/** The most two pictures differ anywhere, and in how many places by more than `by`. */
+function apart(a: Picture, b: Picture, by: i64 = 2): string {
+  let [most, many]: [i64, i64] = [0, 0];
+  for (let i = 0; i < a.pixels.length; i++) {
+    const d = Math.abs((a.pixels[i] as f64) - (b.pixels[i] as f64)) as i64;
+    most = d > most ? d : most;
+    many += d > by ? 1 : 0;
+  }
+  return many === 0 ? "" : `${many} differ, by up to ${most}`;
+}
+
+/** The way to a sun so high above the horizon, from so far around. */
+function sunAt(high: f64, around: f64): Vec3 {
+  const flat = Math.cos(high);
+  return vec3(Math.cos(around) * flat, Math.sin(high), Math.sin(around) * flat);
+}
+
+function sunny(world: World, to: Vec3, shadows: bool = true, shadowDistance: f64 = 60.0): Light {
+  const light = Light.sun({ intensity: 3.0, shadows, shadowDistance });
+  world.add({ light, position: to, lookAt: HERE });
+  return light;
+}
+
+/** A white floor seen from above: x to the right, z down, `side` metres in the picture. */
+function above(side: f64): Camera {
+  const camera = new Camera({ height: side, toneMap: ToneMap.None, far: 60.0 });
+  camera.position = vec3(0.0, 30.0, 0.0);
+  camera.lookAt(HERE, vec3(0.0, 0.0, -1.0));
+  return camera;
+}
+
+function floor(world: World, side: f64 = 400.0): void {
+  const material = new Material({ color: WHITE, roughness: 1.0 });
+  const o = world.add({ geometry: Geometry.ground(side, side), material });
+  world.setPosition(o, HERE);
+}
+
+function chalk(): Material {
+  return new Material({ color: WHITE, roughness: 1.0 });
+}
+
+describe("without anything in the way", () => {
+  it("a floor is as light as without shadows, however low the sun", () => {
+    const camera = new Camera({
+      position: vec3(0.0, 1.7, 5.0),
+      lookAt: vec3(0.0, 0.0, -10.0),
+      toneMap: ToneMap.None,
+      exposure: 4.0,
+    });
+    for (const high of [0.01, 0.05, 0.2, 0.7, 1.5]) {
+      for (const around of [0.0, 0.7, 2.0, 4.0]) {
+        const pictures = [true, false].map((shadows) => {
+          const world = new World();
+          floor(world);
+          sunny(world, sunAt(high, around), shadows);
+          return new Canvas(160, 100, 1).picture(world, camera);
+        });
+        expect(`${high} ${around} ${apart(pictures[0], pictures[1])}`).toBe(`${high} ${around} `);
+      }
+    }
+  });
+
+  it("leaning planes and balls are too, near and far, for a sun and a spot", () => {
+    const random = new Random(5);
+    const camera = new Camera({
+      position: vec3(0.0, 2.0, 8.0),
+      lookAt: vec3(0.0, 0.0, -6.0),
+      toneMap: ToneMap.None,
+    });
+    for (let round: i64 = 0; round < 12; round++) {
+      const turn = random.turn();
+      const to = sunAt(random.number(0.1, 1.4), random.number(0.0, 6.0));
+      const pictures = [true, false].map((shadows) => {
+        const world = new World();
+        const geometry = round % 2 === 0 ? Geometry.plane(9.0, 9.0) : Geometry.sphere(3.0, 128);
+        const material = new Material({ color: WHITE, roughness: 1.0, doubleSided: true });
+        const z = round % 3 === 0 ? -20.0 : -2.0;
+        world.add({ geometry, material, rotation: turn, position: vec3(0.0, 0.0, z) });
+        if (round % 4 < 2) {
+          sunny(world, to, shadows);
+        } else {
+          const light = Light.spot({ intensity: 300.0, angle: 0.5, range: 60.0, shadows });
+          const at = vec3(0.0, 0.0, z);
+          world.add({ light, position: at + to * 12.0, lookAt: at });
+        }
+        return new Canvas(160, 100, 1).picture(world, camera);
+      });
+      // A ball turns away from the light bit by bit: there it is dark anyway.
+      expect(`${round} ${apart(pictures[0], pictures[1], 5)}`).toBe(`${round} `);
+    }
+  });
+});
+
+describe("a shadow", () => {
+  it("begins where the thing stands and is as long as the sun is low", () => {
+    // A wall 1 high along z; the sun at 45 degrees from the left, then lower.
+    for (const [high, long] of [
+      [Math.PI / 4.0, 1.0],
+      [Math.atan(0.25), 4.0],
+    ] as [f64, f64][]) {
+      const [world, canvas] = [new World(), new Canvas(200, 200, 1)];
+      floor(world);
+      const wall = Geometry.box(0.2, 1.0, 20.0);
+      world.add({ geometry: wall, material: chalk(), position: vec3(0.0, 0.5, 0.0) });
+      sunny(world, sunAt(high, Math.PI));
+      // 20 pixels a metre.
+      const p = canvas.picture(world, above(10.0));
+      const lit = (x: f64) => p.pixels[(100 * 200 + Math.round(100.0 + x * 20.0)) * 4] as f64;
+      const full = lit(-4.0);
+      expect(full > 60.0).toBe(true);
+      // Dark from the foot on, without a gap, to just before its end; then light.
+      for (let x = 0.2; x < long * 0.95; x += 0.05) {
+        expect(`${high} at ${x}: ${lit(x)}`).toBe(`${high} at ${x}: 0`);
+      }
+      expect(Math.abs(lit(0.1 + long + 0.2) - full) <= 1.0).toBe(true);
+    }
+  });
+
+  it("is thrown by what is meant to, and has its holes", () => {
+    const of = (material: Material, castsShadow: bool = true): string => {
+      const [world, canvas] = [new World(), new Canvas(100, 100, 1)];
+      floor(world);
+      const geometry = Geometry.plane(2.0, 2.0);
+      const rotation = Quat.fromAxisAngle(vec3(1.0, 0.0, 0.0), Math.PI * -0.5);
+      // Over the floor and to the side: its shadow is in the middle.
+      const position = vec3(-3.0, 3.0, 0.0);
+      world.add({ geometry, material, rotation, position, castsShadow });
+      sunny(world, sunAt(Math.PI / 4.0, Math.PI));
+      const p = canvas.picture(world, above(5.0));
+      const at = (x: i64) => (p.pixels[(50 * 100 + x) * 4] as f64) > 60.0 ? "light" : "dark";
+      return `${at(35)} ${at(65)}`;
+    };
+    expect(of(chalk())).toBe("dark dark");
+    expect(of(chalk(), false)).toBe("light light");
+    expect(of(new Material({ color: rgb(0xffffff, 0.5) }))).toBe("light light");
+    const half = Texture.create(2, 1, Format.Rgba8Srgb, TextureUse.Sampled);
+    half.write(0, 0, 2, 1, [255, 255, 255, 0, 255, 255, 255, 255]);
+    expect(of(new Material({ map: half, alphaTest: 0.5, doubleSided: true }))).toBe("light dark");
+    // The alpha of the colour alone.
+    expect(
+      of(new Material({ color: rgb(0xffffff, 0.3), transparent: false, alphaTest: 0.5 })),
+    ).toBe("light light");
+  });
+
+  it("stays where it is while the camera moves", () => {
+    const world = new World();
+    floor(world);
+    const random = new Random(9);
+    for (let i: i64 = 0; i < 60; i++) {
+      const position = vec3(random.number(-6.0, 6.0), 1.0, random.number(-6.0, 6.0));
+      const rotation = random.turn();
+      world.add({ geometry: Geometry.box(0.3, 1.5, 0.3), material: chalk(), rotation, position });
+    }
+    sunny(world, sunAt(0.6, 0.4), true, 60.0);
+    // 20 pixels a metre: each move is by whole pixels, so the pictures are one another's parts.
+    const [canvas, camera] = [new Canvas(160, 160, 1), above(8.0)];
+    const first = canvas.picture(world, camera);
+    let drawn: i64 = 0;
+    for (const [x, y] of [
+      [1, 0],
+      [7, 3],
+      [20, -11],
+      [40, 38],
+    ] as [i64, i64][]) {
+      camera.position = vec3((x as f64) / 20.0, 30.0, (y as f64) / 20.0);
+      const p = canvas.picture(world, camera);
+      drawn += canvas.renderer.stats.shadows;
+      let many: i64 = 0;
+      for (let v: i64 = 40; v < 120; v++) {
+        for (let u: i64 = 40; u < 120; u++) {
+          const [a, b] = [
+            first.pixels[(v * 160 + u) * 4] as f64,
+            p.pixels[((v - y) * 160 + u - x) * 4] as f64,
+          ];
+          many += Math.abs(a - b) > 3.0 ? 1 : 0;
+        }
+      }
+      expect(`${x} ${y}: ${many}`).toBe(`${x} ${y}: 0`);
+    }
+    // Some of these moves are too short for a new map.
+    expect(drawn < 16 ? "" : `${drawn}`).toBe("");
+  });
+});
+
+describe("the maps", () => {
+  it("are drawn again only when something in them moved", () => {
+    const [world, canvas] = [new World(), new Canvas(64)];
+    floor(world, 20.0);
+    const boxes: Object3D[] = [];
+    for (let i: i64 = 0; i < 9; i++) {
+      const position = vec3(((i % 3) as f64 - 1.0) * 6.0, 0.5, ((i / 3) as f64) * -20.0);
+      boxes.push(world.add({ geometry: Geometry.box(), material: chalk(), position }));
+    }
+    const light = sunny(world, sunAt(0.8, 0.5));
+    const spot = Light.spot({ intensity: 50.0, angle: 0.3, shadows: true });
+    const lamp = world.add({ light: spot, position: vec3(0.0, 5.0, 0.0), lookAt: HERE });
+    const camera = new Camera({ position: vec3(0.0, 2.0, 6.0), lookAt: vec3(0.0, 0.0, -20.0) });
+    const maps = (): i64 => {
+      canvas.draw(world, camera);
+      return canvas.renderer.stats.shadows;
+    };
+    expect(maps()).toBe(5);
+    expect(maps()).toBe(0);
+    expect(canvas.renderer.stats.sent).toBe(0);
+    // A little: no map moves.
+    camera.position = camera.position + vec3(0.001, 0.0, 0.0);
+    expect(maps()).toBe(0);
+    // Far away: in the last map at most, and not in the lamp's.
+    world.setPosition(boxes[7], vec3(0.0, 0.6, -40.0));
+    const far = maps();
+    expect(far >= 1 && far <= 2).toBe(true);
+    // Under the lamp, and near.
+    world.setPosition(boxes[1], vec3(0.0, 0.6, 0.0));
+    expect(maps() >= 3).toBe(true);
+    // Only its colour changes: none.
+    const material = world.material(boxes[1]);
+    if (material !== null) {
+      material.color = rgb(0xff0000);
+    }
+    expect(maps()).toBe(0);
+    world.setPosition(lamp, vec3(0.0, 6.0, 0.0));
+    expect(maps()).toBe(1);
+    world.remove(boxes[1]);
+    expect(maps() >= 3).toBe(true);
+    light.shadows = false;
+    spot.shadows = false;
+    expect(maps()).toBe(0);
+    light.shadows = true;
+    spot.shadows = true;
+    world.setPosition(boxes[4], vec3(0.0, 9.0, 0.0));
+    expect(maps() >= 3).toBe(true);
+  });
+
+  it("take whatever comes", () => {
+    const [world, canvas] = [new World(), new Canvas(16)];
+    floor(world);
+    world.add({ geometry: Geometry.box(), scale: vec3(1e30, 1.0, 1.0) });
+    world.add({ geometry: Geometry.box(), position: vec3(1e20, 0.0, NaN) });
+    for (let i: i64 = 0; i < 20; i++) {
+      const angle = [0.0, 0.5, 9.0, NaN][i % 4];
+      const range = [Infinity, 1e-9, 5.0, NaN][(i / 4) % 4];
+      world.add({
+        light: Light.spot({ angle, range, shadows: true }),
+        position: vec3(0.0, 2.0, 0.0),
+      });
+    }
+    for (const shadowDistance of [NaN, 0.0, -5.0, Infinity, 30.0]) {
+      sunny(world, sunAt(0.5, 1.0), true, shadowDistance);
+    }
+    for (const camera of [
+      new Camera(),
+      new Camera({ height: 5.0, near: -10.0, far: Infinity }),
+      new Camera({ near: 50.0, far: 2.0 }),
+      new Camera({ position: vec3(1e18, 0.0, 0.0) }),
+      new Camera({ position: vec3(NaN, 0.0, 0.0) }),
+    ]) {
+      canvas.draw(world, camera);
+    }
+  });
+});
+
+async function looks(name: string, p: Picture): Promise<void> {
+  expect(await golden(`tests/golden/${name}.png`, p)).toBe("");
+}
+
+describe("pictures of shadows", () => {
+  it("of a yard under a low sun, from near to far away", async () => {
+    const world = new World();
+    const to = vec3(-0.7, 0.35, 0.45);
+    world.sky = new Sky({ sun: to });
+    sunny(world, to, true, 90.0);
+    const ground = new Material({ color: rgb(0xb9ad98), roughness: 0.95 });
+    world.add({ geometry: Geometry.ground(300.0, 300.0), material: ground });
+    const [stone, red] = [
+      new Material({ color: rgb(0xd8d2c6), roughness: 0.8 }),
+      new Material({ color: rgb(0xc0452f), roughness: 0.5 }),
+    ];
+    const pillar = Geometry.cylinder(0.3, 3.0, 32);
+    for (let i: i64 = 0; i < 14; i++) {
+      for (const x of [-2.5, 2.5]) {
+        const position = vec3(x, 1.5, (i as f64) * -4.0);
+        world.add({ geometry: pillar, material: stone, position });
+      }
+    }
+    world.add({ geometry: Geometry.sphere(0.6, 48), material: red, position: vec3(0.3, 0.6, 1.0) });
+    world.add({
+      geometry: Geometry.box(0.8, 0.8, 0.8),
+      material: red,
+      position: vec3(-1.0, 0.4, -2.0),
+      rotation: Quat.fromAxisAngle(vec3(0.0, 1.0, 0.0), 0.5),
+    });
+    world.add({
+      geometry: Geometry.torus(0.5, 0.12, 48),
+      material: stone,
+      position: vec3(1.4, 0.62, 2.2),
+    });
+    const camera = new Camera({ position: vec3(0.6, 2.2, 7.5), lookAt: vec3(0.0, 0.6, -4.0) });
+    camera.fov = degrees(50.0);
+    await looks("yard", new Canvas(640, 400).picture(world, camera));
+  });
+
+  it("of three spots on one ball", async () => {
+    const world = new World();
+    world.background = BLACK;
+    world.add({ geometry: Geometry.ground(30.0, 30.0), material: chalk() });
+    world.add({
+      geometry: Geometry.sphere(0.7, 48),
+      material: chalk(),
+      position: vec3(0.0, 1.0, 0.0),
+    });
+    const post = Geometry.cylinder(0.04, 1.0, 12);
+    for (let i: i64 = 0; i < 12; i++) {
+      const a = (i as f64) / 6.0 * Math.PI;
+      const position = vec3(Math.cos(a) * 1.8, 0.5, Math.sin(a) * 1.8);
+      world.add({ geometry: post, material: chalk(), position });
+    }
+    for (let i: i64 = 0; i < 3; i++) {
+      const a = (i as f64) / 1.5 * Math.PI + 0.5;
+      const color = [rgb(0xff4040), rgb(0x40ff40), rgb(0x5060ff)][i];
+      const light = Light.spot({ color, intensity: 70.0, angle: 0.5, shadows: true, range: 20.0 });
+      const position = vec3(Math.cos(a) * 3.5, 4.0, Math.sin(a) * 3.5);
+      world.add({ light, position, lookAt: vec3(0.0, 0.2, 0.0) });
+    }
+    const camera = new Camera({ position: vec3(0.0, 4.2, 6.5), lookAt: vec3(0.0, 0.3, 0.0) });
+    camera.fov = degrees(45.0);
+    await looks("spots", new Canvas(480, 320).picture(world, camera));
+  });
+});
