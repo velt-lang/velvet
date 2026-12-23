@@ -7,6 +7,7 @@ import {
   Between,
   Clip,
   LookAt,
+  LookAtOptions,
   Model,
   ModelInstance,
   ModelNode,
@@ -104,8 +105,8 @@ class Lift extends PoseLayer {
   }
 }
 
-/** Writes down each `t` that it is given. */
-class Parts extends PoseLayer {
+/** Writes down the seconds of each step that it is given. */
+class Seconds extends PoseLayer {
   readonly all: f64[];
 
   constructor(all: f64[]) {
@@ -113,8 +114,8 @@ class Parts extends PoseLayer {
     this.all = all;
   }
 
-  override show(pose: Pose, t: f64): void {
-    this.all.push(t);
+  override advance(pose: Pose, dt: f64): void {
+    this.all.push(dt);
   }
 }
 
@@ -317,7 +318,7 @@ describe("layers", () => {
 
   it("do nothing for a model that was removed", () => {
     const { world, instance, animator } = stage();
-    animator.add(new LookAt(2, () => X));
+    animator.add(new LookAt([1, 2])).at = X;
     animator.update(0.1);
     world.remove(instance.objects[2]);
     animator.update(0.1);
@@ -344,9 +345,9 @@ describe("steps and pictures", () => {
     animator.play("walk");
     expect(at(1.0)).toBe("0 1 0");
     animator.advance(0.25);
-    // The world waits for the picture; the first has nothing to come from.
+    // The world waits for the picture.
     expect(show(world.position(instance.objects[0]))).toBe("0 1 0");
-    expect(at(0.0)).toBe("0.25 1 0");
+    expect([0.0, 1.0].map(at).join()).toBe("0 1 0,0.25 1 0");
     animator.advance(0.25);
     expect([0.0, 0.5, 1.0, 0.5].map(at).join()).toBe("0.25 1 0,0.375 1 0,0.5 1 0,0.375 1 0");
     // Over: on the way home in the pictures between, too.
@@ -355,39 +356,132 @@ describe("steps and pictures", () => {
     expect([0.5, 1.0].map(at).join()).toBe("0.25 1 0,0 1 0");
   });
 
-  it("show the newest pose alone after a snap, called before the step or after it", () => {
+  it("begin with the clips at their beginning, before there was a step", () => {
+    const { world, instance, animator } = stage();
+    const lift = animator.add(new Lift(2, 1.0));
+    const walk = animator.play("walk", { from: 0.8 });
+    animator.show(0.3);
+    animator.show(0.6);
+    expect(show(world.position(instance.objects[0]))).toBe("0.8 1 0");
+    expect(`${lift.found} ${walk.time}`).toBe("0 0.5 0 0.8");
+  });
+
+  it("don't come from the old pose after a snap, called before the step or after it", () => {
     for (const early of [true, false]) {
       const { world, instance, animator } = stage();
-      const parts: f64[] = [];
-      animator.add(new Parts(parts));
       const at = (t: f64): string => {
         animator.show(t);
         return show(world.position(instance.objects[0]));
       };
-      const stand = (from: f64): void => {
-        const _ = animator.play("walk", { speed: 0.0, from });
-      };
-      stand(0.8);
+      const seconds: f64[] = [];
+      animator.add(new Seconds(seconds));
+      animator.play("walk", { speed: 0.0, from: 0.8 });
+      animator.moveTo(X, Quat.none);
       animator.advance(0.02);
       animator.advance(0.02);
-      stand(0.2);
+      expect(seconds.join()).toBe("0,0.02,0.02");
+      animator.play("walk", { from: 0.2 });
+      animator.moveTo(X * 9.0, Quat.none);
       if (early) {
         animator.snap();
       }
-      animator.advance(0.02);
+      animator.advance(0.1);
       if (!early) {
-        expect(at(0.5)).toBe("0.5 1 0");
+        expect(at(0.0)).toBe("0.8 1 0");
         animator.snap();
+        // Here one pose only: this one.
+        expect([0.0, 0.5].map(at).join()).toBe("0.3 1 0,0.3 1 0");
+        expect(show(world.position(instance.root))).toBe("9 0 0");
+        animator.advance(0.1);
       }
-      expect([0.0, 0.5, 1.0].map(at).join()).toBe("0.2 1 0,0.2 1 0,0.2 1 0");
-      expect(parts.slice(-3).join()).toBe("1,1,1");
-      // Then it goes between two steps again.
-      animator.advance(0.02);
-      stand(0.6);
-      animator.advance(0.02);
-      expect([0.0, 0.5, 1.0].map(at).join()).toBe("0.2 1 0,0.4 1 0,0.6 1 0");
-      expect(parts.slice(-3).join()).toBe("0,0.5,1");
+      const from = early ? "0.2 1 0,0.25 1 0,0.3 1 0" : "0.3 1 0,0.35 1 0,0.4 1 0";
+      expect([0.0, 0.5, 1.0].map(at).join()).toBe(from);
+      animator.show(0.0);
+      expect(show(world.position(instance.root))).toBe("9 0 0");
     }
+  });
+
+  it("take the model along, where moveTo says it stands", () => {
+    const { world, instance, animator } = stage(vec3(5.0, 0.0, 0.0));
+    const root = (t: f64): string => {
+      animator.show(t);
+      return `${show(world.position(instance.root))} ${round(heading(world, instance.root), 1.0)}`;
+    };
+    // It is the program's until then.
+    animator.advance(0.1);
+    expect(root(0.5)).toBe("5 0 0 0");
+    animator.moveTo(X, Quat.none);
+    animator.advance(0.1);
+    expect(root(0.0)).toBe("1 0 0 0");
+    animator.moveTo(X * 2.0, Quat.fromAxisAngle(Y, 1.0));
+    expect(root(1.0)).toBe("1 0 0 0");
+    animator.advance(0.1);
+    // Layers and physics find it where it stands now.
+    expect(show(world.position(instance.root))).toBe("2 0 0");
+    expect([0.0, 0.5, 1.0].map(root).join()).toBe("1 0 0 0,1.5 0 0 28.6,2 0 0 57.3");
+    // Nothing said: it stands still.
+    animator.advance(0.1);
+    expect([0.0, 0.5].map(root).join()).toBe("2 0 0 57.3,2 0 0 57.3");
+    world.remove(instance.root);
+    animator.moveTo(X, Quat.none);
+    animator.advance(0.1);
+    animator.show(0.5);
+    expect(`${world.count}`).toBe("0");
+  });
+
+  it("look the same when only every so many-th is worked out, whenever that changes", () => {
+    const run = (every: (step: i64) => i64): { seen: string; taken: i64 } => {
+      const { world, instance, animator } = stage();
+      const seconds: f64[] = [];
+      animator.add(new Seconds(seconds));
+      animator.play("walk");
+      animator.play("walk", { fade: 0.5 });
+      const seen: string[] = [];
+      for (let step: i64 = 0; step < 40; step++) {
+        animator.every = every(step);
+        animator.moveTo(X * (step as f64), Quat.none);
+        animator.advance(0.02);
+        for (const t of [0.0, 0.4, 0.8]) {
+          animator.show(t);
+          seen.push(show(world.worldPosition(instance.objects[0])));
+        }
+      }
+      return { seen: seen.join("\n"), taken: seconds.length as i64 };
+    };
+    const all = run((_) => 1);
+    const fourth = run((_) => 4);
+    const mixed = run((step) => step < 10 ? 4 : step < 17 ? 1 : step < 30 ? 8 : 2);
+    expect(fourth.seen).toBe(all.seen);
+    expect(mixed.seen).toBe(all.seen);
+    // (And one with 0 seconds, at the start.)
+    expect(`${all.taken} ${fourth.taken}`).toBe("41 11");
+  });
+
+  it("work out every so many-th without layers and steps, too", () => {
+    const { world, instance, animator } = stage();
+    animator.every = 2;
+    animator.play("walk");
+    const seen: string[] = [];
+    for (let i = 0; i < 4; i++) {
+      animator.update(0.1);
+      seen.push(show(world.position(instance.objects[0])));
+    }
+    expect(seen.join()).toBe("0.1 1 0,0.2 1 0,0.3 1 0,0.4 1 0");
+  });
+
+  it("leave the bones between two full ones, where nobody sees them, but not the model", () => {
+    const { world, instance, animator } = stage();
+    [animator.every, animator.smooth] = [4, false];
+    animator.play("walk");
+    const seen: string[] = [];
+    for (let step = 0; step < 6; step++) {
+      animator.moveTo(X * step, Quat.none);
+      animator.advance(0.1);
+      animator.show(0.5);
+      const [x, y] = [world.position(instance.root).x, world.position(instance.objects[0]).x];
+      seen.push(`${round(x, 2.0)} ${round(y, 2.0)}`);
+    }
+    expect(seen.join()).toBe("0 0.2,0.5 0.2,1.5 0.2,2.5 0.2,3.5 0.6,4.5 0.6");
   });
 
   it("go between two poses, whatever the clips did between them", () => {
@@ -427,7 +521,7 @@ describe("steps and pictures", () => {
     const run = (pictures: f64): string => {
       const { world, instance, animator } = stage(vec3(2.0, 0.0, 1.0), Quat.fromAxisAngle(Y, 0.5));
       let time = 0.0;
-      animator.add(new LookAt(2, () => vec3(5.0 * Math.sin(time), 2.0, 4.0), { speed: 1.5 }));
+      const looks = animator.add(new LookAt([1, 2], { speed: 1.5 }));
       animator.play("walk");
       animator.play("turn", { fade: 0.4 });
       const step = 1.0 / 60.0;
@@ -438,6 +532,8 @@ describe("steps and pictures", () => {
         while ((steps + 1) * step <= now + 1e-9) {
           steps += 1;
           time = steps * step;
+          looks.at = vec3(5.0 * Math.sin(time), 2.0, 4.0);
+          animator.moveTo(vec3(2.0, 0.0, 1.0 + time), Quat.fromAxisAngle(Y, 0.5));
           animator.advance(step);
         }
         animator.show(Math.min(Math.max(now / step - steps, 0.0), 1.0));
@@ -461,16 +557,15 @@ describe("a LookAt", () => {
       Quat.fromAxisAngle(Y, Math.PI / 2.0),
     );
     const head = instance.objects[2];
-    let target: Vec3 | null = vec3(5.0, 2.5, 1.0);
-    const looks = new LookAt(2, () => target, { speed: 1.0 });
-    animator.add(looks);
+    const looks = animator.add(new LookAt([2], { speed: 1.0, ease: 0.0 }));
+    looks.at = vec3(5.0, 2.5, 1.0);
     const now = (): string => round(heading(world, head), 1.0);
     animator.update(0.25);
     // A quarter of a radian of the 45 degrees.
     expect(now()).toBe("75.7");
     animator.update(10.0);
     expect(`${now()} ${round(looks.angle, 3.0)}`).toBe("45 0.785");
-    target = null;
+    looks.at = null;
     animator.advance(0.25);
     animator.show(0.5);
     expect(now()).toBe("52.2");
@@ -483,12 +578,10 @@ describe("a LookAt", () => {
   it("stays within its limit, wherever the target goes", () => {
     const { world, instance, animator } = stage();
     const random = new Random(3);
-    let target = vec3(0.0, 0.0, 0.0);
-    const looks = new LookAt(2, () => target, { limit: 0.6, speed: 9.0 });
-    animator.add(looks);
+    const looks = animator.add(new LookAt([2], { limit: 0.6, speed: 9.0 }));
     let most = 0.0;
     for (let i = 0; i < 2000; i++) {
-      target = random.vector(4.0);
+      looks.at = i % 10.0 === 0.0 ? random.vector(4.0) : looks.at;
       animator.advance(0.03);
       for (const t of [0.0, 0.3, 0.7, 1.0]) {
         animator.show(t);
@@ -501,9 +594,66 @@ describe("a LookAt", () => {
       "at its limit at most",
     );
     // Behind it: as far as it goes.
-    target = vec3(0.1, 2.5, -5.0);
+    looks.at = vec3(0.1, 2.5, -5.0);
     animator.update(10.0);
     expect(round(looks.angle, 3.0)).toBe("0.6");
+  });
+
+  it("starts and stops softly, no faster than it may, and not beyond", () => {
+    const { animator } = stage();
+    const looks = animator.add(new LookAt([2], { limit: 1.5 }));
+    looks.at = vec3(9.0, 2.5, 1.0);
+    const step = 1.0 / 60.0;
+    let [angle, speed, fastest, jolt, back]: [f64, f64, f64, f64, f64] = [0.0, 0.0, 0.0, 0.0, 0.0];
+    for (let i = 0; i < 120; i++) {
+      animator.advance(step);
+      const now = (looks.angle - angle) / step;
+      [fastest, jolt] = [Math.max(fastest, now), Math.max(jolt, Math.abs(now - speed))];
+      back = Math.min(back, now);
+      [angle, speed] = [looks.angle, now];
+    }
+    // At once it would be a jolt of 4.
+    expect(fastest > 3.0 && fastest <= 4.0 && jolt < 2.0 ? "soft" : `${fastest} ${jolt}`).toBe(
+      "soft",
+    );
+    expect(back > -1e-6 ? "" : `${back}`).toBe("");
+    expect(round(angle, 3.0)).toBe(round(Math.atan2(9.0, 1.0), 3.0));
+  });
+
+  it("takes neck and head, each with its share, and the head arrives", () => {
+    const each: LookAtOptions[] = [{}, { shares: [1.0, 1.0] }];
+    for (const options of each) {
+      const { world, instance, animator } = stage();
+      const looks = animator.add(new LookAt([1, 2], options));
+      looks.at = vec3(3.0, 2.5, 3.0);
+      animator.update(10.0);
+      const [a, b] = [1, 2].map((n) => round(heading(world, instance.objects[n]), 1.0));
+      expect(`${a} ${b}`).toBe(options.shares === undefined ? "18 45" : "22.5 45");
+      // Down to a cat's place: the neck takes the head forward, and it looks from there.
+      const cat = vec3(0.4, 1.6, 1.0);
+      looks.at = cat;
+      for (let i = 0; i < 20; i++) {
+        animator.update(1.0);
+      }
+      const head = instance.objects[2];
+      const way = (cat - world.worldPosition(head)).normalized();
+      expect(apart(world.worldRotation(head).rotate(Z), way, 1e-3)).toBe("");
+    }
+    expect(() => new LookAt([])).toThrow("one bone or more");
+    expect(() => new LookAt([1, 2], { shares: [1.0] })).toThrow("here are 2 and 1");
+    expect(() => new LookAt([1], { shares: [0.0] })).toThrow("must be more than 0");
+  });
+
+  it("leaves its bones to the program while it has nothing to look at", () => {
+    const { world, instance, animator } = stage();
+    const looks = animator.add(new LookAt([1, 2]));
+    const head = instance.objects[2];
+    world.setPosition(head, vec3(0.0, 9.0, 0.0));
+    animator.update(0.1);
+    expect(show(world.position(head))).toBe("0 9 0");
+    looks.at = vec3(3.0, 2.5, 3.0);
+    animator.update(0.1);
+    expect(show(world.position(head))).toBe("0 0.5 0");
   });
 
   it("is on top of the clip, and of a bone that is made turned", () => {
@@ -513,8 +663,7 @@ describe("a LookAt", () => {
     const animator = new Animator(world, instance);
     const head = instance.objects[2];
     const at = world.worldPosition(head);
-    const looks = new LookAt(2, () => at + vec3(3.0, 0.0, 3.0), { speed: 100.0 });
-    animator.add(looks);
+    animator.add(new LookAt([2], { speed: 100.0, ease: 0.0 })).at = at + vec3(3.0, 0.0, 3.0);
     animator.update(0.1);
     const front = world.worldRotation(head).rotate(Quat.fromAxisAngle(X, 2.0).inverse().rotate(Z));
     expect(apart(front, vec3(Math.SQRT1_2, 0.0, Math.SQRT1_2), 1e-4)).toBe("");
