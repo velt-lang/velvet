@@ -234,6 +234,24 @@ int main(void) {
   check(!heard_take(t, &u, sizeof u - 1, NULL, NULL, NULL), "too few bytes are refused", 0);
   u.nodes = 1;
   check(!heard_take(t, &u, sizeof u, NULL, NULL, NULL), "a node that isn't there is refused", 0);
+  u.nodes = 0;
+  u.gone = 1;
+  check(!heard_take(t, &u, sizeof u, NULL, NULL, NULL), "one that is gone and isn't there is refused", 0);
+  static bytes b;
+  b.length = sizeof u;
+  one(&b, 1, HEARD_ROLE_button, 0, NULL, NULL, 0);
+  heard_node *n = (heard_node *)(b.all + sizeof u);
+  n->can = HEARD_CAN_PRESS;
+  n->parts = HEARD_ACTIONS;
+  uint32_t two[2] = {2, 0};
+  put(&b, two, 8);
+  put_text(&b, "Up");
+  put_text(&b, "Down");
+  n->size = (uint32_t)(b.length - sizeof u);
+  send(t, &b, 1, "", "a button is taken");
+  check(heard_may(t, 1, HEARD_CAN_PRESS, 0) && !heard_may(t, 1, HEARD_CAN_FOCUS, 0), "what it can may be asked", 0);
+  check(heard_may(t, 1, HEARD_NAMED, 1) && !heard_may(t, 1, HEARD_NAMED, 2), "an action that it has, by its place", 0);
+  check(!heard_may(t, 1, HEARD_NAMED, -1) && !heard_may(t, 2, HEARD_CAN_PRESS, 0), "nothing of nobody", 0);
   heard_close(t, NULL, NULL);
   speaks();
 }
