@@ -60,6 +60,9 @@ void bus_watch(void);
 void bus_fds(struct pollfd fds[2]); // what the loop waits on; an fd of -1: nothing
 void bus_read(void);      // one of them had something, or `vui_wake` was called
 void bus_end(void);       // both are closed; nobody listens any more
+// Tests: this one is the bus for accessibility from now on, and no other is looked for.
+void bus_test(DBusConnection *c);
+const char *bus_name(void); // ours on the bus for accessibility; "": there is none
 
 // atspi.c's, called on the first thread. Somebody listens now, and asks on this bus; or nobody does, and it is closed after
 // this. Messages are the callee's to read only.

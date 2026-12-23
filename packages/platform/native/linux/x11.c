@@ -300,6 +300,10 @@ static void look_at_place(vui_window *w) {
   else return;
   vui_told_place(w, (x - of(w)->left) / scale, (y - of(w)->top) / scale);
 }
+void vui_x11_corner(vui_window *w, double *x, double *y) {
+  *x = w->x + of(w)->left / scale;
+  *y = w->y + of(w)->top / scale;
+}
 static void turned(vui_window *w, int32_t n) {
   (void)n;
   if (!of(w)->turning) return;

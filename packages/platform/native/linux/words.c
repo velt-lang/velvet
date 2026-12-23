@@ -68,11 +68,12 @@ static const uint8_t roles[HEARD_ROLE_COUNT] = {
     [HEARD_ROLE_treeitem] = 91, // tree item
     [HEARD_ROLE_window] = 23, // frame
 };
-enum { PASSWORD_TEXT = 40, PUSH_BUTTON = 43, PUSH_BUTTON_MENU = 129 };
 uint32_t words_role(const heard_node *n) {
   uint32_t role = roles[n->role];
-  if (n->role == HEARD_ROLE_textbox && HEARD_STATE(n, SECRET)) return PASSWORD_TEXT;
-  if (role == PUSH_BUTTON && HEARD_STATE(n, POPUP) == 1) return PUSH_BUTTON_MENU;
+  if (n->role == HEARD_ROLE_textbox && HEARD_STATE(n, SECRET)) return ROLE_PASSWORD_TEXT;
+  // One that is pressed or not, as ARIA's aria-pressed.
+  if (n->role == HEARD_ROLE_button && HEARD_STATE(n, CHECKED)) return ROLE_TOGGLE_BUTTON;
+  if (role == ROLE_PUSH_BUTTON && HEARD_STATE(n, POPUP) == 1) return ROLE_PUSH_BUTTON_MENU;
   return role;
 }
 const char *words_role_name(uint32_t role) {
@@ -142,8 +143,12 @@ states words_states(const heard_node *n) {
 #define ADD(name) (s |= 1ull << STATE_##name)
   if (!HEARD_STATE(n, DISABLED)) ADD(ENABLED), ADD(SENSITIVE);
   int checked = HEARD_STATE(n, CHECKED), expanded = HEARD_STATE(n, EXPANDED), selected = HEARD_STATE(n, SELECTED);
-  if (checked) ADD(CHECKABLE);
-  if (checked == 2) ADD(CHECKED);
+  if (n->role == HEARD_ROLE_button) {
+    if (checked == 2) ADD(PRESSED);
+  } else {
+    if (checked) ADD(CHECKABLE);
+    if (checked == 2) ADD(CHECKED);
+  }
   if (checked == 3) ADD(INDETERMINATE);
   if (expanded) ADD(EXPANDABLE);
   if (expanded == 1) ADD(COLLAPSED);
@@ -174,7 +179,8 @@ const char *words_state_name(int state) {
       [STATE_DEFUNCT] = "defunct", [STATE_EDITABLE] = "editable", [STATE_ENABLED] = "enabled",
       [STATE_EXPANDABLE] = "expandable", [STATE_EXPANDED] = "expanded", [STATE_FOCUSABLE] = "focusable",
       [STATE_FOCUSED] = "focused", [STATE_HORIZONTAL] = "horizontal", [STATE_MODAL] = "modal",
-      [STATE_MULTI_LINE] = "multi-line", [STATE_MULTISELECTABLE] = "multiselectable", [STATE_SELECTABLE] = "selectable",
+      [STATE_MULTI_LINE] = "multi-line", [STATE_MULTISELECTABLE] = "multiselectable", [STATE_PRESSED] = "pressed",
+      [STATE_SELECTABLE] = "selectable",
       [STATE_SELECTED] = "selected", [STATE_SENSITIVE] = "sensitive", [STATE_SHOWING] = "showing",
       [STATE_SINGLE_LINE] = "single-line", [STATE_VERTICAL] = "vertical", [STATE_VISIBLE] = "visible",
       [STATE_INDETERMINATE] = "indeterminate", [STATE_REQUIRED] = "required", [STATE_INVALID_ENTRY] = "invalid-entry",
@@ -208,6 +214,13 @@ void words_attributes(const heard_node *n, void (*tell)(void *context, const cha
   if (bytes) tell(context, "placeholder-text", text);
   static const char *const popups[] = {NULL, "menu", "listbox", "dialog", "tree", "grid"};
   static const char *const lives[] = {NULL, "polite", "assertive"}, *const sorts[] = {NULL, "ascending", "descending"};
+  // AT-SPI's Value gives 0 for a limit that isn't said.
+  static const struct { uint32_t part; const char *name; } limits[] = {{HEARD_MIN, "valuemin"}, {HEARD_MAX, "valuemax"}};
+  for (int i = 0; i < 2; i++) {
+    if (!(at = heard_part(n, limits[i].part))) continue;
+    snprintf(number, sizeof number, "%.15g", *(const double *)(const void *)at);
+    tell(context, limits[i].name, number);
+  }
   uint32_t popup = HEARD_STATE(n, POPUP), live = HEARD_STATE(n, LIVE), sorted = HEARD_STATE(n, SORTED);
   if (popup && popup < 6) tell(context, "haspopup", popups[popup]);
   if (live && live < 3) tell(context, "live", lives[live]);

@@ -245,3 +245,10 @@ void bus_end(void) {
   enabled = reader = listened = watching = again = 0;
   asked = 0;
 }
+void bus_test(DBusConnection *c) {
+  bus_end();
+  watching = 1;
+  bus = c;
+  atspi_begin(bus);
+}
+const char *bus_name(void) { return bus ? bus_dbus_bus_get_unique_name(bus) : ""; }
