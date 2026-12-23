@@ -170,6 +170,12 @@ int main(void) {
   check_order("مرحبا 12-34 3.5", 0, "12 13 14 11 9 10 8 6 7 5 4 3 2 1 0 ");
   // Lines of a letter and the space after it, which has the paragraph's direction.
   check_order("x אב גד", 1, "0 1 2 3 4 5 6 ");
+  // What an isolate holds doesn't say how a paragraph reads.
+  static const uint16_t isolated[] = {0x2066, 'a', 0x2069, 0x5D0}, open[] = {0x2069, 'a', 0x5D0};
+  check(vtext_reads_rtl(isolated, 4) && !vtext_reads_rtl(open, 3), "an isolate says how a paragraph reads");
+  // Low, but too wide.
+  check(vtext_picture(vtext_face("", 400, 0), 20000, shape("—", (look){0}).glyph[0].glyph, 1, 0).width == 0,
+        "a picture is wider than there may be");
   check_fonts();
   check_joined();
   check_ligatures();
