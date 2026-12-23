@@ -47,12 +47,16 @@ export const Todos = component(({ signal }) => {
 4. **Props stay one object.** Setup may take `props` once; a parent's new render writes the changed fields into
    that object (`any` access by key: 62 ns for a small one; `Object.assign` on a type parameter is velt
    #5419) and the component renders again only if a field differs. A new function in an `on…` prop is
-   written but is no reason to render.
+   written but is no reason to render: `onPress={() => props.onPress?.()}` calls the newest. Only a render
+   that passes it on, `onPress={props.onPress}`, runs again for it, as in SignalX.
 5. **Slots:** what stands between a component's tags is `slots.default?.()`; named ones and ones with a value
    are given with `slots={{ row: (n) => … }}`. An absent one is `undefined`.
 6. **Names are SignalX's:** `component(setup, { name })`, `signal` in the context and imported, `onMounted`,
    `onUnmounted`, `onCreated`, `onUpdated`, `ref`, `expose`, `defineInjectable`, `defineProvide`, `errorScope`,
-   `useData`. `onMounted` runs after the first layout, when sizes are known, and before the frame shows.
+   `useData`. `onMounted` runs after the first layout, when sizes are known, and before the frame shows; one
+   that shows new components of its own kind again and again is an error after 100 rounds. A `ref` that
+   another component took is that one's: the first doesn't clear it when it ends. A function as `ref` is told
+   null then, after it was told of the other.
 7. **Not in SignalX, so not here:** `For`, `Show`, `Switch`, `Boundary`, `resource`, function children as live
    values. Lists are `map` with `key`, choices are `?:` and `&&`.
 8. **Errors** in setup, render, effects and handlers go to the nearest `errorScope`; what a failed render had
