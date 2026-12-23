@@ -118,24 +118,32 @@ bool vtext_reads_rtl(const uint16_t *u, int32_t length) {
   return false;
 }
 
+static bool is_digit(uint16_t c) { return c >= '0' && c <= '9'; }
 // Letters by themselves, numbers as numbers, all else like what is on both sides of it, or like the paragraph.
 static void simple_levels(const uint16_t *u, int32_t length, bool rtl, uint8_t *into) {
   int before = rtl;
+  bool arabic = false;
   for (int32_t i = 0, next; i < length;) {
     int d = strong(vt_character(u, length, i, &next));
     if (d >= 0) {
       memset(into + i, d == RIGHT ? 1 : rtl ? 2 : 0, (size_t)(next - i));
       before = d;
+      arabic = d == RIGHT && u[i] >= 0x600 && u[i] < 0x900;
       i = next;
       continue;
     }
-    if (u[i] >= '0' && u[i] <= '9') {
-      into[i++] = before == RIGHT || rtl ? 2 : 0;
+    if (is_digit(u[i])) {
+      // With what parts it: "3.5" always, "12-34" but after Arabic, where each is a number.
+      int32_t past = i + 1;
+      while (past < length && (is_digit(u[past]) || (past + 1 < length && is_digit(u[past + 1]) &&
+                               strchr(arabic ? ".,:/" : ".,:/+-", u[past] < 0x80 ? u[past] : 'x')))) past++;
+      memset(into + i, before == RIGHT || rtl ? 2 : 0, (size_t)(past - i));
+      i = past;
       continue;
     }
     int32_t end = i;
     int after = rtl;
-    while (end < length && (d = strong(vt_character(u, length, end, &next))) < 0 && !(u[end] >= '0' && u[end] <= '9')) end = next;
+    while (end < length && (d = strong(vt_character(u, length, end, &next))) < 0 && !is_digit(u[end])) end = next;
     if (end < length) after = d >= 0 ? d : before;
     int is = before == after ? after : rtl;
     memset(into + i, is == RIGHT ? 1 : rtl ? 2 : 0, (size_t)(end - i));

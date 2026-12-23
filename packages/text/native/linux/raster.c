@@ -139,8 +139,10 @@ static double picture_of(const vt_face *f, int32_t glyph, double pixels) {
 
 static vtext_image picture_box(const vt_face *f, double by) {
   const FT_GlyphSlot g = f->draws->glyph;
-  double left = floor(g->bitmap_left * by) - 1, right = ceil((g->bitmap_left + (double)g->bitmap.width) * by) + 1;
-  double top = floor(-g->bitmap_top * by) - 1, low = ceil((-g->bitmap_top + (double)g->bitmap.rows) * by) + 1;
+  // Scaling carries its edge as far as a pixel of the larger of the two is wide.
+  double soft = fmax(by, 1) + 1;
+  double left = floor(g->bitmap_left * by - soft), right = ceil((g->bitmap_left + (double)g->bitmap.width) * by + soft);
+  double top = floor(-g->bitmap_top * by - soft), low = ceil((-g->bitmap_top + (double)g->bitmap.rows) * by + soft);
   if (!(right - left <= VTEXT_MOST && low - top <= VTEXT_MOST)) return (vtext_image){0};
   return (vtext_image){.width = (int32_t)(right - left), .height = (int32_t)(low - top), .left = (int32_t)left,
                        .top = (int32_t)top, .color = 1};

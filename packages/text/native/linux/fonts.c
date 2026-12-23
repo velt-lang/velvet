@@ -142,6 +142,14 @@ static bool is_generic(const char *family) {
   return !family[0];
 }
 
+// These are always there; where a system has no font, a number for nothing.
+static int32_t none_at_all(void) {
+  static bool said;
+  if (!face_count && !said) fputs("velvet: no text can be drawn: this system has no fonts\n", stderr);
+  said = true;
+  return 0;
+}
+
 int32_t vtext_find(const char *family, int32_t weight, int32_t italic) {
   bool generic = is_generic(family);
   if (!vt_freetype()) return generic ? 0 : -1;
@@ -153,7 +161,7 @@ int32_t vtext_find(const char *family, int32_t weight, int32_t italic) {
   FcResult result;
   FcPattern *found = FcFontMatch(NULL, p, &result);
   FcPatternDestroy(p);
-  if (!found) return -1;
+  if (!found) return generic ? none_at_all() : -1;
   bool same = generic;
   FcChar8 *its;
   for (int i = 0; !same && FcPatternGetString(found, FC_FAMILY, i, &its) == FcResultMatch; i++)
@@ -165,13 +173,14 @@ int32_t vtext_find(const char *family, int32_t weight, int32_t italic) {
                                                                             : "sans-serif";
   int32_t face = same ? face_of(found, weight, italic, kind) : -1;
   FcPatternDestroy(found);
+  if (face < 0 && generic) face = none_at_all();
   return face;
 }
 
 const vt_face *vt_face_at(int32_t number) {
   if (!vt_freetype()) return NULL;
   if (number < 0 || number >= face_count) number = vtext_find("", 400, 0);
-  return number < 0 ? NULL : &faces[number];
+  return number < 0 || number >= face_count ? NULL : &faces[number];
 }
 
 bool vt_has(const vt_face *f, uint32_t c) {
