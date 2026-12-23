@@ -1,0 +1,278 @@
+// scene3d (internal): `Lamps`, which lights reach which part of a picture.
+
+import { Buffer, BufferUse } from "veltui-gpu";
+import { SPOT, SUN } from "./light";
+import { Quat } from "./quat";
+import { vec3, Vec3 } from "./vec3";
+import { LIGHT } from "./world";
+
+/** What a camera sees is cut into cells: columns, rows (from the top) and slices, thicker farther away. */
+export const COLUMNS: i64 = 24;
+export const ROWS: i64 = 16;
+export const SLICES: i64 = 24;
+export const CELLS: i64 = COLUMNS * ROWS * SLICES;
+/** The first slice that is as thick as the others say ends this many times nearer than the last. */
+const DEEP = 1000.0;
+/** Cells are taken for a little larger, as the shader's numbers are shorter than these. */
+const SPARE = 1e-3;
+
+let everywhere = false;
+
+/** Test support: every light is looked at in every pixel, as if there were no cells. */
+export function lightEverywhereForTest(on: bool): void {
+  everywhere = on;
+}
+
+/** How a camera sees: from `eye`, and how much of the picture's half a metre takes, at one metre away. */
+export type Sight = { eye: Vec3; turn: Quat; wide: f64; high: f64; near: f64; perspective: bool };
+
+/** A sphere in front of a camera, `z` metres ahead of it, that holds all a light reaches. */
+type Ball = { x: f64; y: f64; z: f64; r: f64; light: u32 };
+
+/**
+ * A pixel looks only at the lights whose reach touches its cell, so a hundred small lamps cost it no more
+ * than the one or two next to it. Suns, lamps without an end, and those that touch most cells anyway are in
+ * a list of their own, for all.
+ */
+export class Lamps {
+  /**
+   * For the shader: where each cell's lights begin, and after the last cell where they end; then the lights
+   * for all, then the cells'. Those of a cell are in the order they have in the world.
+   */
+  readonly data: u32[] = new Array<u32>(CELLS + 1).fill(0);
+  /** How many are for all. */
+  common: i64 = 0;
+  /** Whether a cell has any. */
+  some: bool = false;
+  /** A place's slice is `slope` times its depth plus `start`; with perspective, times its log2. */
+  slope: f64 = 0.0;
+  start: f64 = 0.0;
+  /** Bytes sent so far. */
+  sent: i64 = 0;
+  buffer: Buffer = new Buffer((CELLS + 1025) * 4, BufferUse.Storage);
+  #balls: Ball[] = [];
+  #ballCount: i64 = 0;
+  /** Neighbours in a row that a light touches: the light, the first cell, how many. */
+  #runs: u32[] = [];
+  #edges: f64[] = new Array<f64>(SLICES + 1).fill(0.0);
+
+  /** Sorts `lights` (`World.lightData`) into cells. True when `buffer` is another one now. */
+  fill(lights: readonly f32[], sight: Sight): bool {
+    const [data, had] = [this.data, this.some];
+    data.length = (CELLS + 1) as f64;
+    const [low, high] = this.#look(lights, sight);
+    this.common = (data.length as i64) - CELLS - 1;
+    this.#runs.length = 0;
+    if (this.#ballCount > 0) {
+      this.#cut(sight, low, high);
+      for (let i: i64 = 0; i < this.#ballCount; i++) {
+        this.#touch(this.#balls[i], sight);
+      }
+    }
+    this.some = this.#runs.length > 0;
+    if (this.some) {
+      this.#sort();
+    }
+    // Without lamps the cells aren't looked at, so what they hold doesn't matter.
+    return this.#send(this.some || had ? 0 : CELLS + 1);
+  }
+
+  /** Lists the lights for all in `data`, the others in `#balls`; gives from where to where those reach. */
+  #look(lights: readonly f32[], sight: Sight): [f64, f64] {
+    const right = sight.turn.rotate(vec3(1.0, 0.0, 0.0));
+    const up = sight.turn.rotate(vec3(0.0, 1.0, 0.0));
+    const ahead = sight.turn.rotate(vec3(0.0, 0.0, -1.0));
+    let [low, high] = [Infinity, -Infinity];
+    this.#ballCount = 0;
+    for (let k: i64 = 0; k < (lights.length as i64); k += LIGHT) {
+      const [n, kind, end] = [(k / LIGHT) as u32, lights[k + 3] as i32, lights[k + 7] as f64];
+      if (kind === SUN || end === 0.0 || everywhere) {
+        this.data.push(n);
+        continue;
+      }
+      let at = vec3(lights[k] as f64, lights[k + 1] as f64, lights[k + 2] as f64);
+      let r = 1.00001 / end;
+      if (kind === SPOT) {
+        // The sphere around its cone, which is smaller than the one around the lamp.
+        const c = Math.max(-(lights[k + 13] as f64) / (lights[k + 12] as f64), 0.0);
+        const back = vec3(lights[k + 8] as f64, lights[k + 9] as f64, lights[k + 10] as f64);
+        const middle = c * c < 0.5 ? r * c : r / (2.0 * c);
+        r = (c * c < 0.5 ? r * Math.sqrt(1.0 - c * c) : middle) * 1.00001;
+        at = at - back * middle;
+      }
+      const from = at - sight.eye;
+      const [x, y, z] = [from.dot(right), from.dot(up), from.dot(ahead)];
+      if (r > 0.0 && z + r > sight.near) {
+        this.#ball(x, y, z, r, n);
+        low = Math.min(low, z - r);
+        high = Math.max(high, z + r);
+      }
+    }
+    return [Math.max(low, sight.near), high];
+  }
+
+  #ball(x: f64, y: f64, z: f64, r: f64, light: u32): void {
+    const i = this.#ballCount;
+    this.#ballCount += 1;
+    if (i === (this.#balls.length as i64)) {
+      this.#balls.push({ x, y, z, r, light });
+      return;
+    }
+    const b = this.#balls[i];
+    b.x = x;
+    b.y = y;
+    b.z = z;
+    b.r = r;
+    b.light = light;
+  }
+
+  /** Where the slices end. */
+  #cut(sight: Sight, low: f64, high: f64): void {
+    const edges = this.#edges;
+    edges[0] = low;
+    if (!sight.perspective) {
+      this.slope = (SLICES as f64) / Math.max(high - low, 1e-6);
+      this.start = -low * this.slope;
+      for (let i: i64 = 1; i <= SLICES; i++) {
+        edges[i] = low + (i as f64) / this.slope;
+      }
+      return;
+    }
+    // The first slice holds all that is nearer than `first`: it need not be thin.
+    const first = Math.max(low, high / DEEP);
+    const times = Math.max(Math.log2(high / first), 1e-3) / ((SLICES - 1) as f64);
+    this.slope = 1.0 / times;
+    this.start = 1.0 - Math.log2(first) * this.slope;
+    for (let i: i64 = 1; i <= SLICES; i++) {
+      edges[i] = first * 2.0 ** (((i - 1) as f64) * times);
+    }
+  }
+
+  /** The slice of a depth. */
+  #slice(z: f64, sight: Sight): i64 {
+    const at = sight.perspective ? Math.log2(Math.max(z, 1e-30)) : z;
+    return clamp(at * this.slope + this.start, SLICES);
+  }
+
+  /** Notes the cells that a light reaches: by slices, in them by rows. */
+  #touch(b: Ball, sight: Sight): void {
+    const [runs, edges] = [this.#runs, this.#edges];
+    const [before, square] = [runs.length, b.r * b.r];
+    let cells: i64 = 0;
+    const last = this.#slice((b.z + b.r) * (1.0 + SPARE), sight);
+    for (let s = this.#slice(b.z - b.r, sight); s <= last; s++) {
+      const thick = (edges[s + 1] - edges[s]) * SPARE;
+      const [near, far] = [Math.max(edges[s] - thick, sight.near), edges[s + 1] + thick];
+      const inSlice = square - outside(b.z, near, far) ** 2.0;
+      if (!(inSlice > 0.0)) {
+        continue;
+      }
+      // How much of the picture's half a metre takes at the slice's front and back.
+      const [k, l] = sight.perspective ? [1.0 / near, 1.0 / far] : [1.0, 1.0];
+      const r = Math.sqrt(inSlice);
+      const [low, high] = [most(-(b.y - r), k, l) * -sight.high, most(b.y + r, k, l) * sight.high];
+      if (low > 1.0 || high < -1.0) {
+        continue;
+      }
+      const bottom = clamp((0.5 - low * 0.5) * (ROWS as f64) + SPARE, ROWS);
+      for (
+        let row = clamp((0.5 - high * 0.5) * (ROWS as f64) - SPARE, ROWS); row <= bottom; row++
+      ) {
+        // The row's own top and bottom in this slice, in metres.
+        const [t, u] = [
+          (1.0 - ((row as f64) - SPARE) / (ROWS as f64) * 2.0) / sight.high,
+          (1.0 - ((row + 1) as f64 + SPARE) / (ROWS as f64) * 2.0) / sight.high,
+        ];
+        const [top, under] = [Math.max(t / k, t / l), Math.min(u / k, u / l)];
+        const inRow = inSlice - outside(b.y, under, top) ** 2.0;
+        if (!(inRow > 0.0)) {
+          continue;
+        }
+        const w = Math.sqrt(inRow);
+        const [left, right] = [
+          most(-(b.x - w), k, l) * -sight.wide,
+          most(b.x + w, k, l) * sight.wide,
+        ];
+        if (left > 1.0 || right < -1.0) {
+          continue;
+        }
+        const from = clamp((left * 0.5 + 0.5) * (COLUMNS as f64) - SPARE, COLUMNS);
+        const to = clamp((right * 0.5 + 0.5) * (COLUMNS as f64) + SPARE, COLUMNS);
+        runs.push(b.light, ((s * ROWS + row) * COLUMNS + from) as u32, (to - from + 1) as u32);
+        cells += to - from + 1;
+      }
+    }
+    if (cells > CELLS / 2) {
+      // In most cells: cheaper for all than noted in each.
+      runs.length = before;
+      this.data.push(b.light);
+      this.common += 1;
+    }
+  }
+
+  /** Puts the runs into the cells' lists. */
+  #sort(): void {
+    const [data, runs] = [this.data, this.#runs];
+    data.fill(0, 0, CELLS + 1);
+    for (let i = 0; i < runs.length; i += 3) {
+      const first = runs[i + 1];
+      for (let c = first; c < first + runs[i + 2]; c++) {
+        data[c] += 1;
+      }
+    }
+    let at = data.length as u32;
+    for (let c: i64 = 0; c <= CELLS; c++) {
+      const many = data[c];
+      data[c] = at;
+      at += many;
+    }
+    while (data.length < at) {
+      data.push(0);
+    }
+    for (let i = 0; i < runs.length; i += 3) {
+      const [light, first] = [runs[i], runs[i + 1]];
+      for (let c = first; c < first + runs[i + 2]; c++) {
+        data[data[c]] = light;
+        data[c] += 1;
+      }
+    }
+    // Each now says where the next one begins.
+    for (let c = CELLS; c > 0; c--) {
+      data[c] = data[c - 1];
+    }
+    data[0] = (CELLS + 1 + this.common) as u32;
+  }
+
+  #send(from: i64): bool {
+    const n = this.data.length as i64;
+    const large = n * 4 > this.buffer.size;
+    if (large) {
+      this.buffer.dispose();
+      this.buffer = new Buffer(n * 8, BufferUse.Storage);
+    }
+    if (n > from) {
+      this.buffer.writeU32Part(this.data, from, n - from);
+      this.sent += (n - from) * 4;
+    }
+    return large;
+  }
+
+  dispose(): void {
+    this.buffer.dispose();
+  }
+}
+
+/** How far `x` is outside `low` to `high`. */
+function outside(x: f64, low: f64, high: f64): f64 {
+  return x < low ? low - x : x > high ? x - high : 0.0;
+}
+
+/** The larger of `x * k` and `x * l`. */
+function most(x: f64, k: f64, l: f64): f64 {
+  return Math.max(x * k, x * l);
+}
+
+/** The whole number under `x`, from 0 to one less than `count`; 0 for one that is none. */
+function clamp(x: f64, count: i64): i64 {
+  return x >= (count as f64) ? count - 1 : x > 0.0 ? Math.floor(x) as i64 : 0;
+}
