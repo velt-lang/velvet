@@ -1,0 +1,234 @@
+// physics (internal): rays against shapes, and shapes moved until they touch.
+
+import { Box3, Frame, Vec3, ZERO } from "veltui-math";
+import { Distance } from "./distance";
+import { Hull } from "./hull";
+import { Shape, SPHERE } from "./shape";
+import { Surface, Triangle } from "./surface";
+
+/** Where a ray or a moved shape first touches: how far along its way, and the surface's normal there. */
+export struct Touch {
+  /** Infinity: nowhere. */
+  readonly distance: f64;
+  readonly normal: Vec3;
+  readonly point: Vec3;
+  /** The number of the triangle of a mesh or a height field, else -1. */
+  readonly triangle: i32;
+}
+
+export const NOWHERE: Touch = { distance: Infinity, normal: ZERO, point: ZERO, triangle: -1 };
+
+/** Nearer than this a moved shape touches. */
+export const TOUCHING: f64 = 1.0e-5;
+
+/** Rounds of coming nearer; a shape that grazes another takes the most. */
+const ROUNDS: i32 = 40;
+
+/**
+ * Where the ray from `o` along `d`, of length 1, enters `s` at `f`, at most `most` away. From inside it hits
+ * at 0, against its direction; a mesh has no inside, and is only hit from the front.
+ */
+export function rayShape(o: Vec3, d: Vec3, most: f64, s: Shape, f: Frame): Touch {
+  const [p, e] = [f.placeBack(o), f.turnBack(d)];
+  const [surface, facets] = [s.surface, s.facets];
+  let t: f64 = Infinity;
+  let n: Vec3 = ZERO;
+  let triangle: i32 = -1;
+  if (surface !== null) {
+    const hit = surface.ray(p, e, most, false);
+    if (hit.triangle < 0) {
+      return NOWHERE;
+    }
+    t = hit.distance;
+    n = surface.triangle(hit.triangle).normal;
+    triangle = hit.triangle;
+  } else if (facets !== null) {
+    let near = -Infinity;
+    let far = Infinity;
+    for (let i: i64 = 0; i < facets.faces; i++) {
+      const m = facets.normals[i];
+      const [over, along] = [p.dot(m) - facets.offsets[i], e.dot(m)];
+      if (along === 0.0) {
+        if (over > 0.0) {
+          return NOWHERE;
+        }
+      } else if (along < 0.0) {
+        const at = -over / along;
+        if (at > near) {
+          near = at;
+          n = m;
+        }
+      } else {
+        far = Math.min(far, -over / along);
+      }
+    }
+    if (!(near <= far) || far < 0.0) {
+      return NOWHERE;
+    }
+    t = near;
+  } else if (s.kind === SPHERE) {
+    t = rayBall(p, e, s.radius);
+    n = (p + e * t) * (1.0 / s.radius);
+  } else {
+    const [h, r] = [s.half.y, s.radius];
+    const off: Vec3 = { x: p.x, y: p.y - Math.min(Math.max(p.y, -h), h), z: p.z };
+    if (off.dot(off) <= r * r) {
+      return { distance: 0.0, normal: -d, point: o, triangle };
+    }
+    // The round side first: a circle, seen from above.
+    const [a, b, c] = [e.x * e.x + e.z * e.z, p.x * e.x + p.z * e.z, p.x * p.x + p.z * p.z - r * r];
+    const root = b * b - a * c;
+    const at = a > 1.0e-12 ? (-b - Math.sqrt(Math.max(root, 0.0))) / a : -Infinity;
+    const y = p.y + e.y * at;
+    if (a > 1.0e-12 && root < 0.0) {
+      return NOWHERE;
+    }
+    if (a > 1.0e-12 && Math.abs(y) <= h) {
+      t = at;
+      n = { x: (p.x + e.x * t) / r, y: 0.0, z: (p.z + e.z * t) / r };
+      t = t < 0.0 ? Infinity : t;
+    } else {
+      // An end: the one the ray comes to first.
+      for (const end of [-h, h]) {
+        const q: Vec3 = { x: p.x, y: p.y - end, z: p.z };
+        const u = rayBall(q, e, r);
+        if (u < t) {
+          t = u;
+          n = (q + e * u) * (1.0 / r);
+        }
+      }
+    }
+  }
+  if (!(t <= most)) {
+    return NOWHERE;
+  }
+  if (t < 0.0 || t === 0.0 && triangle < 0) {
+    return { distance: 0.0, normal: -d, point: o, triangle };
+  }
+  return { distance: t, normal: f.turn(n), point: o + d * t, triangle };
+}
+
+/** Where the ray enters a ball of radius `r` around the origin: less than 0 from inside, Infinity: never. */
+function rayBall(p: Vec3, d: Vec3, r: f64): f64 {
+  const [b, c] = [p.dot(d), p.dot(p) - r * r];
+  const root = b * b - c;
+  if (!(root >= 0.0) || c > 0.0 && b >= 0.0) {
+    return Infinity;
+  }
+  return -b - Math.sqrt(root);
+}
+
+/** Moves shapes until they touch. */
+export class Cast {
+  readonly distance: Distance = new Distance();
+  #points: Vec3[] = [];
+  #near: i32[] = [];
+  #triangle: Hull = Hull.triangle();
+
+  /**
+   * Where `s`, at `f`, touches `target`, at `ft`, first on its way along `d`, of length 1, of at most
+   * `most`. What it already touches counts only if the way leads into it.
+   */
+  run(s: Shape, f: Frame, d: Vec3, most: f64, target: Shape, ft: Frame): Touch {
+    // All in the target's space.
+    const g = ft.seen(f);
+    this.#points.length = 0;
+    for (const p of s.points) {
+      this.#points.push(g.place(p));
+    }
+    return this.#go(g.place(s.solid.center), s.radius, ft.turnBack(d), most, target, ft);
+  }
+
+  /** The same for a ball with its middle at `p`. */
+  ball(p: Vec3, r: f64, d: Vec3, most: f64, target: Shape, ft: Frame): Touch {
+    const q = ft.placeBack(p);
+    this.#points.length = 0;
+    this.#points.push(q);
+    return this.#go(q, r, ft.turnBack(d), most, target, ft);
+  }
+
+  #go(middle: Vec3, r: f64, e: Vec3, most: f64, target: Shape, ft: Frame): Touch {
+    const surface = target.surface;
+    if (surface === null) {
+      const t = this.#toward(target.points, target.radius, r, e, most);
+      return t.distance === Infinity ? t : world(t, ft, -1);
+    }
+    let best = NOWHERE;
+    let on: i32 = -1;
+    let box = Box3.empty;
+    for (const p of this.#points) {
+      box = box.with(p);
+    }
+    surface.near(box.grown(r + TOUCHING * 2.0).swept(e * most), this.#near);
+    for (let k: i64 = 0; k < (this.#near.length as i64); k++) {
+      const i = this.#near[k];
+      const t = surface.triangle(i);
+      // Only fronts stop it, and only a shape that isn't behind them already.
+      if (!(t.normal.dot(e) < 0.0) || (middle - t.a).dot(t.normal) < 0.0) {
+        continue;
+      }
+      const tri = this.#triangle;
+      tri.points[0] = t.a;
+      tri.points[1] = t.b;
+      tri.points[2] = t.c;
+      if (!this.#mayReach(t, r, e, Math.min(best.distance, most))) {
+        continue;
+      }
+      const hit = this.#toward(tri.points, 0.0, r, e, Math.min(best.distance, most));
+      if (hit.distance < best.distance) {
+        // In one another already: out of the front.
+        best =
+          hit.distance === 0.0 && hit.normal.dot(t.normal) <= 0.0
+            ? { ...hit, normal: t.normal }
+            : hit;
+        on = i;
+      }
+    }
+    return best.distance === Infinity ? best : world(best, ft, on);
+  }
+
+  /** Whether the points get to the triangle's plane at all. */
+  #mayReach(t: Triangle, r: f64, d: Vec3, most: f64): bool {
+    let least = Infinity;
+    for (const p of this.#points) {
+      least = Math.min(least, (p - t.a).dot(t.normal));
+    }
+    return least - r + d.dot(t.normal) * most <= TOUCHING;
+  }
+
+  /** `#points` with a skin of `r`, moved along `d` towards `a` with a skin of `ra`. */
+  #toward(a: readonly Vec3[], ra: f64, r: f64, d: Vec3, most: f64): Touch {
+    const g = this.distance;
+    let t = 0.0;
+    let normal = -d;
+    let point = this.#points[0];
+    for (let round = 0; round < ROUNDS; round++) {
+      g.run(a, this.#points, d * t);
+      const gap = g.distance - ra - r;
+      if (g.distance === 0.0) {
+        // In one another, by a hair or from the start: the round before knew the direction, if there was one.
+        return { distance: t, normal, point: round === 0 ? point + d * t : point, triangle: -1 };
+      }
+      normal = g.normal;
+      point = g.onA + g.normal * ra;
+      const speed = -g.normal.dot(d);
+      // No nearer from here: planes between two shapes without dents stay between them.
+      if (speed <= 1.0e-9) {
+        return NOWHERE;
+      }
+      if (gap <= TOUCHING) {
+        return { distance: t, normal, point, triangle: -1 };
+      }
+      // Not quite until they touch: from there no direction could be told.
+      t += (gap - TOUCHING * 0.5) / speed;
+      if (t > most) {
+        return NOWHERE;
+      }
+    }
+    return { distance: t, normal, point, triangle: -1 };
+  }
+}
+
+function world(t: Touch, f: Frame, triangle: i32): Touch {
+  return { distance: t.distance, normal: f.turn(t.normal), point: f.place(t.point), triangle };
+}

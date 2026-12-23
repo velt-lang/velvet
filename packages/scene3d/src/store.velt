@@ -1,0 +1,140 @@
+// scene3d (internal): where geometries are in the GPU's memory.
+
+import { Bindings, Buffer, BufferUse, Pipeline } from "veltui-gpu";
+import { Ranges } from "./ranges";
+
+/** Numbers a corner takes in the GPU's memory (shader.velt `Vertex`). */
+export const VERTEX: i64 = 8;
+/** And those that say what it hangs on (`bends`). */
+export const BEND: i64 = 4;
+
+/** A page's corners and indices, unless something larger is put into it. */
+const CORNERS: i64 = 65536;
+const INDICES: i64 = 262144;
+
+/**
+ * Two buffers that many geometries share, so that going from one to the next changes nothing on the GPU.
+ * Pages are never made larger or copied: a full world gets another one.
+ */
+export class Page {
+  readonly number: i64;
+  readonly vertices: Buffer;
+  readonly indices: Buffer;
+  readonly corners: Ranges;
+  readonly places: Ranges;
+  /** What the corners hang on, if it is a page for such. */
+  readonly bends: Buffer | null;
+  #bindings: Map<Pipeline, Bindings> = new Map<Pipeline, Bindings>();
+
+  constructor(number: i64, corners: i64, indices: i64, bent: bool) {
+    this.number = number;
+    this.vertices = new Buffer(corners * VERTEX * 4, BufferUse.Storage);
+    this.indices = new Buffer(indices * 4, BufferUse.Index);
+    this.bends = bent ? new Buffer(corners * BEND * 4, BufferUse.Storage) : null;
+    this.corners = new Ranges(corners);
+    this.places = new Ranges(indices);
+  }
+
+  /** Its corners for the `vertices` of a pipeline's shader, and if it is `bent` by bones, for its `bends`. */
+  bindings(p: Pipeline, bent: bool): Bindings {
+    const have = this.#bindings.get(p);
+    if (have !== undefined) {
+      return have;
+    }
+    const { bends } = this;
+    const made = p.bind(1, bent && bends !== null ? [this.vertices, bends] : [this.vertices]);
+    this.#bindings.set(p, made);
+    return made;
+  }
+
+  dispose(): void {
+    for (const b of this.#bindings.values()) {
+      b.dispose();
+    }
+    this.#bindings.clear();
+    this.vertices.dispose();
+    this.bends?.dispose();
+    this.indices.dispose();
+  }
+}
+
+/** Where one geometry is. */
+export type Spot = {
+  readonly page: Page;
+  readonly corner: i64;
+  readonly corners: i64;
+  readonly index: i64;
+  readonly indices: i64;
+  /** The device whose memory it is. */
+  readonly device: i32;
+};
+
+let pages: Page[] = [];
+let device: i32 = 0;
+let numbers: i64 = 0;
+
+/** Puts a geometry's numbers into the memory of the device `now`. */
+export function place(
+  packed: readonly u32[],
+  indices: readonly u32[],
+  now: i32,
+  bends: readonly u32[] = [],
+): Spot {
+  if (device !== now) {
+    // What the last device had is gone with it; the pages' own objects are still there to be freed.
+    for (const p of pages) {
+      p.dispose();
+    }
+    pages = [];
+    device = now;
+  }
+  const [corners, count] = [(packed.length as i64) / VERTEX, indices.length as i64];
+  let page: Page | null = null;
+  let [corner, index]: [i64, i64] = [-1, -1];
+  const bent = bends.length > 0;
+  for (const p of pages) {
+    if ((p.bends !== null) !== bent) {
+      continue;
+    }
+    corner = p.corners.take(corners);
+    if (corner >= 0) {
+      index = p.places.take(count);
+      if (index >= 0) {
+        page = p;
+        break;
+      }
+      p.corners.give(corner, corners);
+    }
+  }
+  if (page === null) {
+    numbers += 1;
+    const [c, i] = [corners > CORNERS ? corners : CORNERS, count > INDICES ? count : INDICES];
+    const fresh = new Page(numbers, c, i, bent);
+    pages.push(fresh);
+    corner = fresh.corners.take(corners);
+    index = fresh.places.take(count);
+    page = fresh;
+  }
+  page.vertices.writeU32(packed, corner * VERTEX * 4);
+  page.bends?.writeU32(bends, corner * BEND * 4);
+  page.indices.writeU32(indices, index * 4);
+  return { page, corner, corners, index, indices: count, device: now };
+}
+
+/** Gives a geometry's memory back, and a page's when nothing is in it. */
+export function giveBack(s: Spot): void {
+  if (s.device !== device) {
+    return;
+  }
+  s.page.corners.give(s.corner, s.corners);
+  s.page.places.give(s.index, s.indices);
+  if (s.page.corners.isWhole() && s.page.places.isWhole()) {
+    pages = pages.filter((p) => p !== s.page);
+    s.page.dispose();
+  }
+}
+
+/** Pages in use (tests). */
+export function pageCount(): i64 {
+  return pages.length as i64;
+}

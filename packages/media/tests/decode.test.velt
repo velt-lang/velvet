@@ -1,0 +1,174 @@
+// media: files become the pixels that are in them, and broken ones an error.
+
+import { describe, expect, it } from "velt/test";
+import { readFileBytes } from "velt/fs";
+import { decode, decodeAside } from "../src/lib";
+import { chunk, GREY, GREY_ALPHA, PALETTE, png, RGB, RGBA } from "./png";
+
+/** The pixels of a file, a pixel "r,g,b,a". */
+function pixels(file: readonly u8[]): string {
+  const p = decode(file);
+  const out: string[] = [];
+  for (let i: i64 = 0; i < p.width * p.height * 4; i += 4) {
+    out.push(p.pixels.slice(i, i + 4).join(","));
+  }
+  return `${p.width}x${p.height} ${out.join(" ")}`;
+}
+
+describe("a PNG file", () => {
+  it("gives the numbers in it, also under little alpha", () => {
+    const rows: u8[][] = [
+      [255, 0, 0, 255, 10, 20, 30, 0],
+      [200, 100, 50, 1, 7, 77, 177, 128],
+      [0, 0, 0, 0, 255, 255, 255, 3],
+    ];
+    expect(pixels(png(2, 3, 8, RGBA, rows))).toBe(
+      "2x3 255,0,0,255 10,20,30,0 200,100,50,1 7,77,177,128 0,0,0,0 255,255,255,3",
+    );
+  });
+
+  it("can have fewer or finer colours", () => {
+    expect(pixels(png(2, 1, 8, RGB, [[1, 2, 3, 250, 128, 0]]))).toBe("2x1 1,2,3,255 250,128,0,255");
+    expect(pixels(png(3, 1, 8, GREY, [[0, 100, 255]]))).toBe(
+      "3x1 0,0,0,255 100,100,100,255 255,255,255,255",
+    );
+    expect(pixels(png(2, 1, 8, GREY_ALPHA, [[100, 50, 200, 255]]))).toBe(
+      "2x1 100,100,100,50 200,200,200,255",
+    );
+    // 16 bits: the upper 8 of them, or the nearest.
+    expect(pixels(png(1, 1, 16, RGB, [[100, 100, 0, 0, 255, 255]]))).toBe("1x1 100,0,255,255");
+    const colors = chunk("PLTE", [255, 0, 0, 0, 200, 0, 0, 0, 100, 9, 9, 9]);
+    expect(pixels(png(4, 1, 2, PALETTE, [[0b00011011]], [colors]))).toBe(
+      "4x1 255,0,0,255 0,200,0,255 0,0,100,255 9,9,9,255",
+    );
+    const clear = chunk("tRNS", [255, 128]);
+    expect(pixels(png(4, 1, 2, PALETTE, [[0b00011011]], [colors, clear]))).toBe(
+      "4x1 255,0,0,255 0,200,0,128 0,0,100,255 9,9,9,255",
+    );
+  });
+
+  it("means the same whatever it says of its colours", () => {
+    const rows: u8[][] = [[128, 64, 200, 255]];
+    // A gamma of 1.0, and primaries that aren't sRGB's.
+    const gamma = chunk("gAMA", [0, 1, 134, 160]);
+    expect(pixels(png(1, 1, 8, RGBA, rows, [gamma]))).toBe("1x1 128,64,200,255");
+    expect(pixels(png(1, 1, 8, RGBA, rows, [chunk("sRGB", [0])]))).toBe("1x1 128,64,200,255");
+  });
+
+  it("can be large, but not endless", () => {
+    const row = new Array<u8>(5000).fill(77);
+    const p = decode(png(5000, 3, 8, GREY, [row, row, row]));
+    expect(`${p.width}x${p.height} ${p.pixels[59996]} ${p.pixels[59999]}`).toBe("5000x3 77 255");
+    // It says so; the pixels aren't even there.
+    expect(() => decode(png(16385, 1, 8, GREY, [new Array<u8>(16385).fill(1)]))).toThrow(
+      "larger than 16384",
+    );
+    expect(() => decode(png(2000000000, 2000000000, 8, RGBA, [[1, 2, 3, 4]]))).toThrow("media: ");
+  });
+});
+
+describe("a file decoded on another thread", () => {
+  it("is the same, also many at a time, and what is wrong with it comes back", async () => {
+    const files: u8[][] = [];
+    for (let i: i64 = 0; i < 12; i++) {
+      files.push(png(3, 1, 8, GREY, [[i as u8, (i * 2) as u8, 255]]));
+    }
+    const all = await Promise.all(files.map((f) => decodeAside(f)));
+    expect(all.map((p) => `${p.width}x${p.height} ${p.pixels[0]} ${p.pixels[4]}`).join()).toBe(
+      files.map((_, i) => `3x1 ${i} ${i * 2}`).join(),
+    );
+    for (const [file, message] of [
+      [files[0].slice(0, 40), "damaged"],
+      [[1, 2, 3], "neither"],
+    ] as [u8[], string][]) {
+      let said = "nothing";
+      try {
+        await decodeAside(file);
+      } catch (e) {
+        said = (e as Error).message;
+      }
+      expect(said).toContain(message);
+    }
+  });
+});
+
+describe("a JPEG file", () => {
+  it("gives its colours, nearly", async () => {
+    const file = [...(await readFileBytes("tests/halves.jpg"))];
+    const p = decode(file);
+    expect(`${p.width}x${p.height}`).toBe("32x16");
+    // Red on the left, blue on the right.
+    const at = (x: i64) => p.pixels.slice((8 * 32 + x) * 4, (8 * 32 + x) * 4 + 4);
+    for (const [x, should] of [
+      [4, [200, 30, 40, 255]],
+      [28, [20, 60, 220, 255]],
+    ] as [i64, u8[]][]) {
+      const is = at(x);
+      expect(is.every((v, i) => Math.abs((v as f64) - (should[i] as f64)) < 6.0)).toBe(true);
+    }
+  });
+});
+
+describe("a broken file", () => {
+  it("is told from others", () => {
+    for (const file of [[], [137, 80], [71, 73, 70, 56, 57, 97, 1, 0]] as u8[][]) {
+      expect(() => decode(file)).toThrow("neither a PNG nor a JPEG");
+    }
+    // The lower half of its pixels is missing.
+    const rows = new Array<u8[]>(64).fill([]).map((_, y) => {
+      return new Array<u8>(64).fill(0).map((_, x) => ((x * y * 31 + x * 7) % 256) as u8);
+    });
+    const whole = png(64, 64, 8, GREY, rows);
+    expect(() => decode(whole.slice(0, whole.length / 2.0))).toThrow("damaged");
+    const row: u8[] = [255, 216, 255, 224, 0];
+    expect(() => decode(row)).toThrow("damaged");
+  });
+
+  it("can't take more memory than what is in it", () => {
+    // It says 16000 by 4000 and has one row; the parts are all there.
+    const lie = png(16000, 4000, 8, RGBA, [new Array<u8>(64000).fill(0)]);
+    expect(() => decode(lie)).toThrow("damaged");
+    expect(() => decode(png(16000, 16000, 1, GREY, [new Array<u8>(2000).fill(0)]))).toThrow(
+      "media: ",
+    );
+    // All of it is there: 144 million pixels in some 20 kB.
+    const row = new Array<u8>(1500).fill(0);
+    expect(() => decode(png(12000, 12000, 1, GREY, new Array<u8[]>(12000).fill(row)))).toThrow(
+      "67 million in all",
+    );
+  });
+
+  it("gives an error or a picture, never more, wherever it is cut or changed", async () => {
+    let state: u64 = 5;
+    const random = (end: i64): i64 => {
+      state = state * (6364136223846793005 as u64) + (1442695040888963407 as u64);
+      return ((state >> 33) as i64) % end;
+    };
+    const row = new Array<u8>(64).fill(0).map((_, i) => ((i * 37) % 251) as u8);
+    const files: u8[][] = [
+      png(16, 4, 8, RGBA, [row, row, row, row]),
+      [...(await readFileBytes("tests/halves.jpg"))],
+    ];
+    let [fine, broken] = [0, 0];
+    for (const file of files) {
+      for (let i = 0; i < 1500; i++) {
+        let bytes = file.slice();
+        if (i % 2 === 0) {
+          bytes = bytes.slice(0, random(file.length as i64) as f64);
+        }
+        for (let k = 0; k < i % 4 && bytes.length > 0; k++) {
+          bytes[random(bytes.length as i64)] = random(256) as u8;
+        }
+        try {
+          const p = decode(bytes);
+          expect(p.pixels.length as i64).toBe(p.width * p.height * 4);
+          fine += 1;
+        } catch (e) {
+          expect(`${e}`.includes("media: ")).toBe(true);
+          broken += 1;
+        }
+      }
+    }
+    expect(fine > 80 && broken > 1200 ? "" : `${fine} fine, ${broken} broken`).toBe("");
+  });
+});

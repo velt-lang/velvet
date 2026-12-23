@@ -1,0 +1,104 @@
+// physics (internal): `Rest`, puts to sleep what has come to rest.
+
+import { Contacts, TOUCHING, TRIGGER } from "./contacts";
+import { Joints } from "./joints";
+import { DYNAMIC, KINEMATIC, NO_SLEEP, NONE, Store } from "./store";
+
+/** Slower than this for this long, all that touches each other falls asleep: metres a second, seconds. */
+const SLOW: f64 = 0.05;
+const LONG_ENOUGH: f64 = 0.5;
+
+/** Bodies that touch or are joined make a group, which sleeps and wakes as one. */
+export class Rest {
+  /** For each awake body one of its group, nearer to the one that stands for all. */
+  #group: i32[] = [];
+  #least: f64[] = [];
+  #sleepy: i32[] = [];
+
+  run(s: Store, contacts: Contacts, joints: Joints, dt: f64): void {
+    let any = false;
+    for (const b of s.awake) {
+      const [v, w, far] = [s.velocity[b], s.spin[b], s.outer[b]];
+      // What is moved by hand is to get there, however slowly.
+      const most = s.kind[b] === KINEMATIC ? 0.0 : SLOW * SLOW;
+      const fast = v.dot(v) + w.dot(w) * far * far > most || driven(s, joints, b);
+      const still = fast || (s.flags[b] & NO_SLEEP) !== 0 ? 0.0 : s.still[b] + dt;
+      s.still[b] = still;
+      any = any || still >= LONG_ENOUGH;
+    }
+    if (!any) {
+      return;
+    }
+    const [group, least] = [this.#group, this.#least];
+    group.length = 0;
+    least.length = 0;
+    for (let i: i64 = 0; i < (s.awake.length as i64); i++) {
+      group.push(i as i32);
+      least.push(s.still[s.awake[i]]);
+    }
+    for (const k of contacts.active) {
+      if ((contacts.state[k] & (TOUCHING | TRIGGER)) === TOUCHING) {
+        this.#join(s, s.body[contacts.a[k]], s.body[contacts.b[k]]);
+      }
+    }
+    for (const b of s.awake) {
+      for (let e = s.joint[b]; e !== NONE; e = s.jointNext[e]) {
+        if ((e & 1) === 0) {
+          this.#join(s, b, s.jointOther[e]);
+        }
+      }
+    }
+    for (let i: i64 = 0; i < (group.length as i64); i++) {
+      const top = this.#top(i as i32);
+      least[top] = Math.min(least[top], least[i]);
+    }
+    this.#sleepy.length = 0;
+    for (let i: i64 = 0; i < (group.length as i64); i++) {
+      if (least[this.#top(i as i32)] >= LONG_ENOUGH) {
+        this.#sleepy.push(s.awake[i]);
+      }
+    }
+    for (const b of this.#sleepy) {
+      contacts.sleep(s, b);
+    }
+  }
+
+  #join(s: Store, a: i32, b: i32): void {
+    const [x, y] = [s.slot[a], s.slot[b]];
+    const [k, l] = [s.kind[a], s.kind[b]];
+    if (k === DYNAMIC && l === DYNAMIC) {
+      if (x === NONE || y === NONE) {
+        return;
+      }
+      const [p, q] = [this.#top(x), this.#top(y)];
+      if (p !== q) {
+        // The lower one stands for both, so that it doesn't depend on the order they are met in.
+        this.#group[p > q ? p : q] = p > q ? q : p;
+      }
+    } else if (k === KINEMATIC && x !== NONE && y !== NONE && s.still[a] === 0.0) {
+      // What moves by itself keeps awake what it carries, but doesn't join it to what else it touches.
+      this.#least[y] = 0.0;
+    } else if (l === KINEMATIC && x !== NONE && y !== NONE && s.still[b] === 0.0) {
+      this.#least[x] = 0.0;
+    }
+  }
+
+  #top(i: i32): i32 {
+    let k = i;
+    while (this.#group[k] !== k) {
+      this.#group[k] = this.#group[this.#group[k]];
+      k = this.#group[k];
+    }
+    return k;
+  }
+}
+
+/** Whether a motor is moving the body: then slowly is how it is meant. */
+function driven(s: Store, joints: Joints, b: i32): bool {
+  for (let e = s.joint[b]; e !== NONE; e = s.jointNext[e]) {
+    if (joints.runs(s, e >> 1)) {
+      return true;
+    }
+  }
+  return false;
+}

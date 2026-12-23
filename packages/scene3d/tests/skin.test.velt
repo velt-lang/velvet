@@ -1,0 +1,234 @@
+// scene3d: bones bend a shape on the GPU as they do on paper.
+
+import { describe, expect, it } from "velt/test";
+import { Format, Texture, TextureUse } from "veltui-gpu";
+import { Picture } from "veltui-golden";
+import {
+  Camera,
+  Geometry,
+  Light,
+  Mat4,
+  Material,
+  Object3D,
+  Quat,
+  Renderer,
+  rgb,
+  Skin,
+  Sky,
+  Unready,
+  vec3,
+  Vec3,
+  World,
+} from "../src/lib";
+import { ONE, ZERO } from "veltui-math";
+import { Canvas, pixel } from "./canvas";
+import { Random } from "./random";
+import { inverses, tube } from "./tube";
+
+const BONES: i64 = 4;
+
+/** Bones, each a metre above the one before, which it hangs on. */
+function chain(world: World, count: i64 = BONES, parent?: Object3D): Object3D[] {
+  const out: Object3D[] = [];
+  for (let i: i64 = 0; i < count; i++) {
+    const position = vec3(0.0, i === 0 ? 0.0 : 1.0, 0.0);
+    out.push(world.add({ position, parent: i === 0 ? parent : out[i - 1] }));
+  }
+  return out;
+}
+
+/** Where the bones put the corners, and which way they face there. */
+function bent(world: World, bones: readonly Object3D[]): Geometry {
+  const { positions: p, normals, joints, weights, indices } = tube(BONES);
+  const all = inverses(BONES).map((back, i) => world.matrix(bones[i]) * back);
+  const [places, ways]: [f32[], f32[]] = [[], []];
+  for (let i = 0; i < p.length / 3.0; i++) {
+    const at = vec3(p[i * 3] as f64, p[i * 3 + 1] as f64, p[i * 3 + 2] as f64);
+    const n = normals ?? [];
+    const way = vec3(n[i * 3] as f64, n[i * 3 + 1] as f64, n[i * 3 + 2] as f64);
+    let [x, y, z, to]: Vec3[] = [ZERO, ZERO, ZERO, ZERO];
+    for (let k = 0; k < 4; k++) {
+      const m = all[(joints ?? [])[i * 4 + k] as i64];
+      const w = (weights ?? [])[i * 4 + k] as f64;
+      to = to + m.transformPoint(at) * w;
+      x = x + m.transformDirection(vec3(1.0, 0.0, 0.0)) * w;
+      y = y + m.transformDirection(vec3(0.0, 1.0, 0.0)) * w;
+      z = z + m.transformDirection(vec3(0.0, 0.0, 1.0)) * w;
+    }
+    const turned = (y.cross(z) * way.x + z.cross(x) * way.y + x.cross(y) * way.z).normalized();
+    places.push(to.x as f32, to.y as f32, to.z as f32);
+    ways.push(turned.x as f32, turned.y as f32, turned.z as f32);
+  }
+  return new Geometry({ positions: places, normals: ways, indices });
+}
+
+function apart(a: Picture, b: Picture): string {
+  let many = 0;
+  for (let i = 0; i < a.pixels.length; i++) {
+    many += Math.abs((a.pixels[i] as f64) - (b.pixels[i] as f64)) > 3.0 ? 1 : 0;
+  }
+  return many < 40 ? "" : `${many} differ`;
+}
+
+const camera = () => new Camera({ position: vec3(0.0, 3.0, 9.0), lookAt: vec3(0.0, 1.6, 0.0) });
+
+function lit(): World {
+  const world = new World();
+  const to = vec3(-1.0, 1.4, 1.2);
+  world.sky = new Sky({ sun: to });
+  world.add({ light: Light.sun({ shadows: true }), position: to, lookAt: vec3(0.0, 0.0, 0.0) });
+  world.add({ geometry: Geometry.ground(30.0, 30.0) });
+  return world;
+}
+
+describe("a shape with bones", () => {
+  it("looks, and throws its shadow, as one that was made like that", () => {
+    const [random, canvas] = [new Random(12), new Canvas(200, 160)];
+    const paint = new Material({ color: rgb(0xd06040), roughness: 0.6 });
+    const world = lit();
+    // Its own place means nothing; what its bones hang on does.
+    const top = world.add({ position: vec3(-0.5, 0.0, 0.0), scale: vec3(1.2, 0.8, 1.2) });
+    const bones = chain(world, BONES, top);
+    const skin = new Skin(bones, inverses(BONES));
+    const geometry = new Geometry(tube(BONES));
+    world.add({ geometry, material: paint, skin, position: vec3(50.0, 7.0, 0.0) });
+    for (let round = 0; round < 6; round++) {
+      for (const b of bones) {
+        world.setRotation(b, Quat.fromAxisAngle(random.vector(), random.number(-0.7, 0.7)));
+      }
+      const is = canvas.picture(world, camera());
+      const other = lit();
+      other.add({ geometry: bent(world, bones), material: paint });
+      const should = canvas.picture(other, camera());
+      expect(`${round} ${apart(is, should)}`).toBe(`${round} `);
+      // And it isn't an empty picture that is the same.
+      const empty = canvas.picture(lit(), camera());
+      expect(apart(is, empty)).not.toBe("");
+    }
+  });
+
+  it("is seen where its bones are, all of it", () => {
+    const random = new Random(4);
+    const world = new World();
+    const bones = chain(world);
+    const geometry = new Geometry(tube(BONES));
+    const o = world.add({ geometry, skin: new Skin(bones, inverses(BONES)) });
+    for (let round = 0; round < 50; round++) {
+      world.setPosition(bones[0], random.vector(90.0));
+      for (const b of bones) {
+        world.setRotation(b, random.turn());
+        world.setScale(b, vec3(random.number(0.5, 1.5), random.number(0.5, 1.5), 1.0));
+      }
+      world.update();
+      const s = o.index;
+      const middle = vec3(
+        world.sphereX[s] as f64,
+        world.sphereY[s] as f64,
+        world.sphereZ[s] as f64,
+      );
+      const r = world.sphereR[s] as f64;
+      const { positions: p } = bent(world, bones);
+      let far = 0.0;
+      for (let i = 0; i + 3 <= p.length; i += 3) {
+        far = Math.max(far, middle.distanceTo(vec3(p[i] as f64, p[i + 1] as f64, p[i + 2] as f64)));
+      }
+      expect(far <= r && far > r * 0.3 ? "" : `${round}: ${far} of ${r}`).toBe("");
+    }
+    world.setVisible(o, false);
+    world.update();
+    expect(world.sphereR[o.index] as f64).toBe(-Infinity);
+  });
+
+  it("costs nothing while its bones are still", () => {
+    const [world, canvas, view] = [lit(), new Canvas(64), camera()];
+    const geometry = new Geometry(tube(BONES));
+    const [one, two] = [chain(world), chain(world)];
+    world.add({ geometry, skin: new Skin(one, inverses(BONES)) });
+    world.add({ geometry, skin: new Skin(two, inverses(BONES)) });
+    const draw = (): string => {
+      canvas.draw(world, view);
+      const { sent, shadows, draws } = canvas.renderer.stats;
+      return `${sent} ${shadows > 0} ${draws}`;
+    };
+    draw();
+    // Both in one draw call, and the ground.
+    expect(draw()).toBe("0 false 2");
+    world.setRotation(two[2], Quat.fromAxisAngle(vec3(0.0, 0.0, 1.0), 0.5));
+    canvas.draw(world, view);
+    const { sent, shadows } = canvas.renderer.stats;
+    // Its own bones only, 48 bytes each; the bones as objects aren't drawn, so they aren't sent.
+    expect(sent >= BONES * 48 && sent < BONES * 48 + 600 ? "" : `${sent}`).toBe("");
+    expect(shadows > 0).toBe(true);
+    expect(draw()).toBe("0 false 2");
+  });
+
+  it("may come, go and lose its bones", () => {
+    const [world, canvas, view] = [lit(), new Canvas(64), camera()];
+    const geometry = new Geometry(tube(BONES));
+    const bones = chain(world);
+    const o = world.add({ geometry });
+    const straight = canvas.picture(world, view);
+    world.setRotation(bones[1], Quat.fromAxisAngle(vec3(0.0, 0.0, 1.0), 1.2));
+    world.setSkin(o, new Skin(bones, inverses(BONES)));
+    const crooked = canvas.picture(world, view);
+    expect(apart(straight, crooked)).not.toBe("");
+    // They stay as they were last.
+    world.remove(bones[0]);
+    expect(apart(canvas.picture(world, view), crooked)).toBe("");
+    expect(world.skin(o) !== null).toBe(true);
+    world.setSkin(o, null);
+    expect(world.skin(o) === null).toBe(true);
+    expect(apart(canvas.picture(world, view), straight)).toBe("");
+    // Many, one after another and beside each other, take the memory of as many as there are at once.
+    for (let i = 0; i < 30; i++) {
+      const [a, b] = [chain(world), chain(world)];
+      const [x, y] = [
+        world.add({ geometry, skin: new Skin(a, inverses(BONES)) }),
+        world.add({ geometry, skin: new Skin(b, inverses(BONES)) }),
+      ];
+      world.setSkin(x, new Skin(b, inverses(BONES)));
+      canvas.draw(world, view);
+      for (const gone of i % 2 === 0 ? [x, y, a[0], b[0]] : [b[0], y, a[0], x]) {
+        world.remove(gone);
+      }
+    }
+    expect(world.skins.data.length / 48.0 <= 4.0).toBe(true);
+  });
+
+  it("is told what doesn't fit", () => {
+    const [world, other] = [new World(), new World()];
+    const geometry = new Geometry(tube(BONES));
+    const short = new Skin(chain(world, 2), inverses(2));
+    expect(() => world.add({ geometry, skin: short })).toThrow("hangs on 4 bones, the skin has 2");
+    const o = world.add({ skin: short });
+    expect(() => world.setGeometry(o, geometry)).toThrow("hangs on 4 bones, the skin has 2");
+    expect(world.geometry(o) === null).toBe(true);
+    const foreign = new Skin(chain(other), inverses(BONES));
+    expect(() => world.setSkin(o, foreign)).toThrow("not in this world");
+    expect(() => new Skin(chain(world, 2), [Mat4.identity])).toThrow("2 bones and 1 matrices");
+    const { positions, joints, weights } = tube(1);
+    expect(() => new Geometry({ positions, joints })).toThrow("without each other");
+    expect(() => new Geometry({ positions, joints, weights: [1.0] })).toThrow(
+      "1 numbers of weights",
+    );
+    expect(() => new Geometry({ positions, joints: [1], weights })).toThrow("1 numbers of joints");
+  });
+
+  it("bends while its shader isn't ready too", () => {
+    const world = new World();
+    const bones = chain(world);
+    const geometry = new Geometry(tube(BONES));
+    // Lies down to the right.
+    world.setRotation(bones[0], Quat.fromAxisAngle(vec3(0.0, 0.0, 1.0), Math.PI * -0.5));
+    world.add({ geometry, skin: new Skin(bones, inverses(BONES)), scale: ONE });
+    const use = TextureUse.Target | TextureUse.Read;
+    const target = Texture.create(64, 64, Format.Rgba8, use);
+    const renderer = new Renderer({ format: Format.Rgba8, unready: Unready.Plain });
+    const view = new Camera({ height: 8.0, position: vec3(0.0, 0.0, 9.0) });
+    renderer.render(world, view, target);
+    expect(renderer.stats.waiting).toBe(1);
+    const p: Picture = { width: 64, height: 64, pixels: target.read() };
+    expect(pixel(p, 48, 32) !== "0,0,0,0").toBe(true);
+    expect(pixel(p, 32, 16)).toBe("0,0,0,0");
+  });
+});

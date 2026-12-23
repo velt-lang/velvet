@@ -1,0 +1,509 @@
+// reactive (internal): what the objects and arrays in signals held when they were last looked at. Only
+// object.velt uses it, and says why.
+//
+// A `Slot` is one object, array, `Map` or `Set` that something follows, or one inside such a one. They
+// refer to each other by index, so an object that contains itself is no cycle here and no endless walk.
+// `look` compares each once with what it held, and tells whoever follows it or one around it.
+
+import { attempt } from "./attempt";
+import { Dep } from "./dep";
+import { CONTENT, contentsOf, deafen, looked, NONE, unlooked } from "./graph";
+import { Compared } from "./typed";
+
+const LEAF: u8 = 0;
+const LIST: u8 = 1;
+const OBJECT: u8 = 2;
+const MAP: u8 = 3;
+const SET: u8 = 4;
+
+/** What a proxy of ours, and nothing else, has. */
+export const OURS = "__signal";
+
+class Slot {
+  readonly thing: any;
+  readonly kind: u8;
+  /** An object's names. */
+  names: string[] = [];
+  /** Its values, an array's items; of a `Map` each key and its value. */
+  values: any[] = [];
+  /** The slots of those of them that aren't leaves. */
+  inner: i32[] = [];
+  /** Who follows it, with all in it. Null: only what is around it is followed. */
+  dep: Dep | null = null;
+  /** The last walk that came by. */
+  walk: i64 = 0;
+  /** A list whose type is known. */
+  typed: Compared | null = null;
+  /**
+   * An object some field of which is, or may later be, an enum. Read through `any` that ends the program
+   * (velt #924), and through a record it is `undefined`. No harm: Velt can't set one in place here either.
+   */
+  #wary: bool = false;
+
+  constructor(thing: any, kind: u8) {
+    this.thing = thing;
+    this.kind = kind;
+  }
+
+  /** Takes over what is in it now, but for `inner`. */
+  read(): void {
+    const thing: any = this.thing;
+    const values: any[] = [];
+    switch (this.kind) {
+      case LIST: {
+        const typed = this.typed;
+        typed?.read();
+        if (typed?.flat ?? false) {
+          break;
+        }
+        const n: i64 = thing.length as i64;
+        for (let i: i64 = 0; i < n; i++) {
+          values.push(thing[i]);
+        }
+        break;
+      }
+      case OBJECT:
+        this.names = Object.keys(thing as object);
+        this.#wary = false;
+        const view = thing as Record<string, any>;
+        for (const name of this.names) {
+          const v = view[name];
+          values.push(v);
+          if (v === null || v === undefined) {
+            this.#wary = true;
+          }
+        }
+        break;
+      default:
+        entries(thing, this.kind, values);
+        break;
+    }
+    this.values = values;
+  }
+
+  /** Is something else in it than at the last `read`? What is in that is not looked at. */
+  differs(): bool {
+    const typed = this.typed;
+    if (typed !== null) {
+      compared += 1;
+      return typed.differs();
+    }
+    const [thing, values]: [any, any[]] = [this.thing, this.values];
+    const n: i64 = values.length;
+    compared += n;
+    if (this.kind === LIST) {
+      if ((thing.length as i64) !== n) {
+        return true;
+      }
+      for (let i: i64 = 0; i < n; i++) {
+        if (!same(thing[i], values[i])) {
+          return true;
+        }
+      }
+      return false;
+    }
+    if (this.kind === OBJECT) {
+      const names = Object.keys(thing as object);
+      if (names.length !== n) {
+        return true;
+      }
+      // Making this costs more than all the rest.
+      const view = this.#wary ? thing as Record<string, any> : null;
+      for (let i: i64 = 0; i < n; i++) {
+        const name = this.names[i];
+        // Another name in its place shows as `undefined`, unless that is what it held.
+        if (view !== null && name !== names[i]) {
+          return true;
+        }
+        if (!same(view === null ? thing[name] : view[name], values[i])) {
+          return true;
+        }
+      }
+      return false;
+    }
+    const now: any[] = [];
+    entries(thing, this.kind, now);
+    return now.length !== n || now.some((v, i) => !Object.is(v, values[i]));
+  }
+}
+
+/** `Object.is`, but quicker for what is the same, as nearly all is. */
+function same(a: any, b: any): bool {
+  return a === b || Object.is(a, b);
+}
+
+function entries(thing: any, kind: u8, into: any[]): void {
+  thing.forEach((value: any, key: any) => {
+    if (kind === MAP) {
+      into.push(key);
+    }
+    into.push(value);
+  });
+}
+
+let slots: (Slot | null)[] = [];
+let free: i32[] = [];
+/** The slot of each. A struct is found by its value, which does no harm: it can't change. */
+let places = new Map<any, i32>();
+/** The slots with a `dep`. */
+let followed: i32[] = [];
+let walks: i64 = 0;
+/** How many slots the last one came by. */
+let met: i64 = 0;
+/** How many values were compared so far (tests). */
+export let compared: i64 = 0;
+
+/** Those the effect or render that runs now follows, as far as it is known. */
+let mine: i32[] | null = null;
+/** It is a render: those look only at what is in the thing itself, not further in. */
+let shallow: bool = false;
+
+function kindOf(v: any): u8 {
+  if (typeof v !== "object" || v === null) {
+    return LEAF;
+  }
+  if (Array.isArray(v)) {
+    return LIST;
+  }
+  if (v[OURS] === true) {
+    // It tells by itself.
+    return LEAF;
+  }
+  if (v.constructor === Object) {
+    return OBJECT;
+  }
+  // Any other object of a class keeps its own state, a `Signal` too.
+  return v instanceof Map ? MAP : v instanceof Set ? SET : LEAF;
+}
+
+/** The slot of `v`, made if need be and then in `made`, still to be read; `NONE` for a leaf. */
+function slotOf(v: any, made: i32[]): i32 {
+  const kind = kindOf(v);
+  if (kind === LEAF) {
+    return NONE;
+  }
+  const had = places.get(v);
+  if (had !== undefined) {
+    return had;
+  }
+  const slot = new Slot(v, kind);
+  const reused = free.pop();
+  let id: i32 = 0;
+  if (reused !== undefined) {
+    id = reused;
+    slots[id] = slot;
+  } else {
+    id = slots.length as i32;
+    slots.push(slot);
+  }
+  places.set(v, id);
+  made.push(id);
+  return id;
+}
+
+/** Reads the slots `ids`, and those in them that are new. */
+function read(ids: i32[]): void {
+  const todo = ids.slice();
+  for (let id = todo.pop(); id !== undefined; id = todo.pop()) {
+    const slot = slots[id];
+    if (slot === null) {
+      continue;
+    }
+    slot.read();
+    const inner: i32[] = [];
+    for (const v of slot.values) {
+      const at = slotOf(v, todo);
+      if (at !== NONE) {
+        inner.push(at);
+      }
+    }
+    slot.inner = inner;
+  }
+}
+
+/** Is there anything to follow in `v`? */
+export function isContent(v: any): bool {
+  return kindOf(v) !== LEAF;
+}
+
+/** What runs now follows `v` with all in it, and is given it as it is now. `typed` is for a list. */
+export function follow(v: any, typed: (() => Compared) | null = null): void {
+  const made: i32[] = [];
+  const id = slotOf(v, made);
+  if (id === NONE) {
+    return;
+  }
+  const isNew = made.length > 0;
+  read(made);
+  const slot = slots[id];
+  if (slot === null) {
+    return;
+  }
+  if (typed !== null && slot.typed === null && !slot.differs()) {
+    slot.typed = typed();
+  }
+  let dep = slot.dep;
+  if (dep === null) {
+    dep = new Dep(CONTENT, id);
+    slot.dep = dep;
+    followed.push(id);
+  }
+  if (dep.track()) {
+    if (!isNew && mine !== null && unlooked() && (!shallow || slot.differs())) {
+      // What others did to it is told now: whatever else is found later, this run did.
+      lookAt([id]);
+    }
+    mine?.push(id);
+  }
+}
+
+/** Walks from `ids` to all in them, once each; those that differ are read again, and given back. */
+function walk(ids: i32[]): i32[] {
+  walks += 1;
+  met = 0;
+  const differ: i32[] = [];
+  const todo = ids.slice();
+  for (let id = todo.pop(); id !== undefined; id = todo.pop()) {
+    const slot = slots[id];
+    if (slot === null || slot.walk === walks) {
+      continue;
+    }
+    slot.walk = walks;
+    met += 1;
+    if (slot.differs()) {
+      differ.push(id);
+      read([id]);
+    }
+    for (const at of slot.inner) {
+      todo.push(at);
+    }
+  }
+  return differ;
+}
+
+/** Tells who follows one of `ids`, or something around it, however far out. */
+function tell(ids: i32[]): void {
+  // Who is around whom: seldom asked, so it is worked out then.
+  const first: i32[] = slots.map(() => NONE);
+  const [next, around]: [i32[], i32[]] = [[], []];
+  for (let id: i32 = 0; id < (slots.length as i32); id++) {
+    for (const at of slots[id]?.inner ?? []) {
+      next.push(first[at]);
+      around.push(id);
+      first[at] = next.length as i32 - 1;
+    }
+  }
+  const told: bool[] = slots.map(() => false);
+  const todo = ids.slice();
+  for (let id = todo.pop(); id !== undefined; id = todo.pop()) {
+    if (told[id]) {
+      continue;
+    }
+    told[id] = true;
+    slots[id]?.dep?.changed();
+    for (let e = first[id]; e !== NONE; e = next[e]) {
+      todo.push(around[e]);
+    }
+  }
+}
+
+/** Looks at `ids` and all in them. */
+function lookAt(ids: i32[]): void {
+  const differ = walk(ids);
+  if (differ.length > 0) {
+    tell(differ);
+  }
+}
+
+/** Looks at all that is followed, and forgets what no longer is. */
+export function look(): void {
+  if (places.size === 0) {
+    return;
+  }
+  const still: i32[] = [];
+  for (const id of followed) {
+    const slot = slots[id];
+    if (slot === null) {
+      continue;
+    }
+    if (slot.dep?.followed ?? false) {
+      still.push(id);
+    } else {
+      slot.dep = null;
+    }
+  }
+  const fewer = still.length < followed.length;
+  followed = still;
+  const differ = walk(still);
+  if (differ.length > 0) {
+    tell(differ);
+  }
+  if (fewer || differ.length > 0) {
+    sweep();
+  }
+}
+
+/** Forgets all: nothing is followed any more. */
+export function forget(): void {
+  if (places.size > 0) {
+    slots = [];
+    free = [];
+    places = new Map<any, i32>();
+    followed = [];
+  }
+}
+
+/** Forgets the slots the last walk didn't come by. */
+function sweep(): void {
+  for (let id: i32 = 0; id < (slots.length as i32); id++) {
+    const slot = slots[id];
+    if (slot !== null && slot.walk !== walks) {
+      places.delete(slot.thing);
+      slots[id] = null;
+      free.push(id);
+    }
+  }
+}
+
+/** Looks at what the computed value `node` is worked out from, however indirectly. */
+export function lookFor(node: i32): void {
+  if (places.size === 0) {
+    return;
+  }
+  const ids = contentsOf(node);
+  if (ids.length > 0) {
+    lookAt(ids);
+  }
+}
+
+/**
+ * Runs `fn`, an effect. What it does to what it follows is told to the others, not to itself: it would
+ * go round for ever.
+ */
+export function ownChanges(fn: () => void): void {
+  const [outer, far] = [mine, shallow];
+  const followed: i32[] = [];
+  mine = followed;
+  shallow = false;
+  try {
+    fn();
+  } finally {
+    mine = outer;
+    shallow = far;
+    if (followed.length > 0) {
+      lookAt(followed);
+      if (met === places.size) {
+        looked();
+      }
+    }
+  }
+}
+
+/** Runs `fn`, a render: did it change what it follows itself? The others are told, the render isn't. */
+export function changes(fn: () => void): bool {
+  const [outer, far] = [mine, shallow];
+  const followed: i32[] = [];
+  mine = followed;
+  shallow = true;
+  try {
+    fn();
+  } finally {
+    mine = outer;
+    shallow = far;
+  }
+  // Not what is in them: a list's rows look after themselves, and each would be looked at twice.
+  if (!followed.some((id) => slots[id]?.differs() ?? false)) {
+    return false;
+  }
+  deafen(() => {
+    lookAt(followed);
+  });
+  return true;
+}
+
+/** A field of an object. */
+export type Spot = { thing: any; name: string };
+
+/**
+ * Sets a field: false when its type doesn't allow `value`, or Velt can't write it by name, and then it
+ * is as it was. That is so for literal types and enums (velt #924): it panics before it writes.
+ */
+export function put(spot: Spot, value: any): bool {
+  const { thing, name } = spot;
+  const old: any = thing[name];
+  const set = attempt(() => {
+    thing[name] = value;
+  });
+  if (set && Object.is(thing[name], value)) {
+    return true;
+  }
+  if (!Object.is(thing[name], old)) {
+    thing[name] = old;
+  }
+  return false;
+}
+
+/** Something else that any type which `put` can write allows, or `v` when there is no telling. */
+function other(v: any): any {
+  if (typeof v === "string") {
+    return `${v}?`;
+  }
+  if (typeof v === "boolean") {
+    return !v;
+  }
+  return typeof v === "number" ? v === 0 ? 1 : 0 : v;
+}
+
+/**
+ * Which field of a followed object does `read` give, whose value is `shown`? Found by trying: a field
+ * holds something else for a moment, and `read` tells. Null: none, or there is no telling.
+ */
+export function spotOf(read: () => any, shown: any): Spot | null {
+  look();
+  // Those that couldn't hold something else: of a literal type, or objects.
+  const unsure: Spot[] = [];
+  let [first, more]: [Spot | null, bool] = [null, false];
+  const tell = (spot: Spot): bool => {
+    const old: any = spot.thing[spot.name];
+    const next: any = other(old);
+    // First what it holds: a literal type is found out by that, and never holds anything it can't.
+    if (Object.is(old, next) || !put(spot, old) || !put(spot, next)) {
+      unsure.push(spot);
+      return false;
+    }
+    try {
+      return Object.is(read(), next);
+    } finally {
+      const _ = put(spot, old);
+    }
+  };
+  for (const slot of slots) {
+    if (slot === null || slot.kind !== OBJECT) {
+      continue;
+    }
+    for (let i: i64 = 0; i < slot.names.length; i++) {
+      if (!Object.is(slot.values[i], shown)) {
+        continue;
+      }
+      const spot: Spot = { thing: slot.thing, name: slot.names[i] };
+      if (first === null) {
+        first = spot;
+        continue;
+      }
+      if (!more && tell(first)) {
+        return first;
+      }
+      more = true;
+      if (tell(spot)) {
+        return spot;
+      }
+    }
+  }
+  // The only one needs no trying.
+  return !more ? first : unsure.length === 1 ? unsure[0] : null;
+}
+
+/** How many are remembered: none, once nothing follows any (tests). */
+export function remembered(): i64 {
+  return places.size;
+}

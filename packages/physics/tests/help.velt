@@ -1,0 +1,222 @@
+// physics (tests): the same random numbers every time, and what several tests ask of shapes.
+
+import { Distance } from "../src/distance";
+import { Frame } from "veltui-math";
+import { Body, Quat, Shape, Vec3, vec3, World } from "../src/lib";
+
+export class Random {
+  #state: u64;
+
+  constructor(seed: i64) {
+    this.#state = (seed * 2 + 1) as u64;
+  }
+
+  /** From `low` up to, not including, `high`. */
+  number(low: f64 = 0.0, high: f64 = 1.0): f64 {
+    // PCG's multiplier; the upper bits are the good ones.
+    this.#state = this.#state * (6364136223846793005 as u64) + (1442695040888963407 as u64);
+    return low + ((this.#state >> 32) as f64) / 4294967296.0 * (high - low);
+  }
+
+  /** From 0 up to, not including, `end`. */
+  index(end: i64): i64 {
+    return this.number(0.0, end as f64) as i64;
+  }
+
+  vector(most: f64 = 1.0): Vec3 {
+    return vec3(this.number(-most, most), this.number(-most, most), this.number(-most, most));
+  }
+
+  /** Every direction as likely as the next. */
+  direction(): Vec3 {
+    for (;;) {
+      const v = this.vector();
+      const n = v.length();
+      if (n > 0.1 && n < 1.0) {
+        return v * (1.0 / n);
+      }
+    }
+  }
+
+  turn(): Quat {
+    return Quat.fromAxisAngle(this.direction(), this.number(-3.0, 3.0));
+  }
+
+  frame(most: f64): Frame {
+    return Frame.of(this.vector(most), this.turn());
+  }
+
+  /** `kind`: 0 a ball, 1 a capsule, 2 a box, 3 a hull. */
+  shape(kind: i64): Shape {
+    const size = () => this.number(0.2, 1.5);
+    if (kind === 0) {
+      return Shape.sphere(size() * 0.5);
+    }
+    if (kind === 1) {
+      return Shape.capsule(size() * 0.4, size());
+    }
+    if (kind === 2) {
+      return Shape.box(size(), size(), size());
+    }
+    const points: Vec3[] = [];
+    const n = 5 + this.index(20);
+    for (let i: i64 = 0; i < n; i++) {
+      points.push(this.vector(size() * 0.6));
+    }
+    return Shape.hull(points);
+  }
+}
+
+/** How far `s` at `f` reaches along `d`, of length 1. */
+export function reach(s: Shape, f: Frame, d: Vec3): f64 {
+  let most = -Infinity;
+  for (const p of s.points) {
+    most = Math.max(most, f.place(p).dot(d));
+  }
+  return most + s.radius;
+}
+
+/** The gap between two shapes along `d`, from `a` to `b`: no direction gives more than their distance. */
+export function gapAlong(a: Shape, fa: Frame, b: Shape, fb: Frame, d: Vec3): f64 {
+  return -reach(b, fb, -d) - reach(a, fa, d);
+}
+
+/**
+ * The gap between two shapes: their distance (shapes.test.velt proves that one), or when they overlap, what
+ * looking along many directions finds.
+ */
+export function gapBetween(
+  a: Shape,
+  fa: Frame,
+  b: Shape,
+  fb: Frame,
+  random: Random,
+  tries: i64,
+  exact: bool = true,
+): f64 {
+  const d = new Distance();
+  d.run(a.points.map((p) => fa.place(p)), b.points.map((p) => fb.place(p)), vec3(0.0, 0.0, 0.0));
+  if (exact && d.distance > 0.0) {
+    return d.distance - a.radius - b.radius;
+  }
+  let [best, at] = [-Infinity, vec3(0.0, 1.0, 0.0)];
+  const look = (d: Vec3) => {
+    const gap = gapAlong(a, fa, b, fb, d);
+    if (gap > best) {
+      best = gap;
+      at = d;
+    }
+  };
+  for (let i: i64 = 0; i < tries; i++) {
+    look(random.direction());
+  }
+  // Then ever nearer to the best so far.
+  for (let i: i64 = 0; i < tries; i++) {
+    look((at + random.vector(0.5 ** (1.0 + (i as f64) * 30.0 / (tries as f64)))).normalized());
+  }
+  return best;
+}
+
+/** Where `b`, coming from far along `d` with its middle above a point near `a`'s, turned as `g`, touches it. */
+export function approach(a: Shape, fa: Frame, b: Shape, g: Frame, d: Vec3): Frame {
+  const own = a.points.map((p) => fa.place(p));
+  const distance = new Distance();
+  let o = fa.o + g.o + d * 20.0;
+  for (let i = 0; i < 200; i++) {
+    const at: Frame = { o, x: g.x, y: g.y, z: g.z };
+    distance.run(own, b.points.map((p) => at.place(p)), vec3(0.0, 0.0, 0.0));
+    const gap = distance.distance - a.radius - b.radius;
+    if (gap < 1.0e-7) {
+      break;
+    }
+    o = o - d * gap;
+  }
+  return { o, x: g.x, y: g.y, z: g.z };
+}
+
+export function near(a: f64, b: f64, by: f64 = 1.0e-9): bool {
+  return Math.abs(a - b) <= by;
+}
+
+/** Notes what went wrong, so that a test over thousands of cases says so once. */
+export class Faults {
+  #count: i64 = 0;
+  #first: string = "";
+
+  check(good: bool, what: () => string): void {
+    if (!good) {
+      this.#count += 1;
+      if (this.#count === 1) {
+        this.#first = what();
+      }
+    }
+  }
+
+  get text(): string {
+    return this.#count === 0 ? "" : `${this.#count} times; first: ${this.#first}`;
+  }
+}
+
+/** Kinetic energy, and that of height, of all bodies that move. */
+export function energy(w: World): f64 {
+  const s = w.store;
+  let sum = 0.0;
+  for (let b: i64 = 0; b < (s.stamp.length as i64); b++) {
+    if (s.stamp[b] !== 0 && s.light[b] > 0.0) {
+      const [m, v, spin] = [1.0 / s.light[b], s.velocity[b], s.spin[b]];
+      const heavy = s.heavy[b].turned(Frame.of(vec3(0.0, 0.0, 0.0), s.turn[b]));
+      sum += 0.5 * m * v.dot(v) + 0.5 * spin.dot(heavy.times(spin)) - m * w.gravity.dot(s.place[b]);
+    }
+  }
+  return sum;
+}
+
+/** The momentum of all, and the angular one around the origin. */
+export function momentum(w: World): [Vec3, Vec3] {
+  const s = w.store;
+  let [p, l] = [vec3(0.0, 0.0, 0.0), vec3(0.0, 0.0, 0.0)];
+  for (let b: i64 = 0; b < (s.stamp.length as i64); b++) {
+    if (s.stamp[b] !== 0 && s.light[b] > 0.0) {
+      const m = 1.0 / s.light[b];
+      const heavy = s.heavy[b].turned(Frame.of(vec3(0.0, 0.0, 0.0), s.turn[b]));
+      p = p + s.velocity[b] * m;
+      l = l + s.place[b].cross(s.velocity[b]) * m + heavy.times(s.spin[b]);
+    }
+  }
+  return [p, l];
+}
+
+/** The deepest any two bodies are in each other. */
+export function deepest(w: World): f64 {
+  const c = w.contacts;
+  let deep = 0.0;
+  // As the last step found it, before it moved them.
+  for (let k: i64 = 0; k < (c.a.length as i64); k++) {
+    for (let p = c.patch[k]; p >= 0; p = c.nextPatch[p]) {
+      for (let i: i32 = 0; i < c.points[p]; i++) {
+        deep = Math.max(deep, -c.gap[p * 4 + i]);
+      }
+    }
+  }
+  return deep;
+}
+
+export const DT: f64 = 1.0 / 60.0;
+
+export function run(w: World, seconds: f64, each: () => void = () => {}): void {
+  const steps = Math.round(seconds / DT);
+  for (let i = 0; i < steps; i++) {
+    w.step(DT);
+    each();
+  }
+}
+
+export function floor(w: World, friction: f64 = 0.5, restitution: f64 = 0.0): Body {
+  return w.add({
+    type: "fixed",
+    shape: Shape.box(100.0, 2.0, 100.0),
+    position: vec3(0.0, -1.0, 0.0),
+    friction,
+    restitution,
+  });
+}

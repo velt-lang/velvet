@@ -1,0 +1,89 @@
+// scene3d (internal): `Surroundings`, a sky as the shader needs it to light things.
+
+import {
+  Buffer,
+  BufferUse,
+  ComputePass,
+  Format,
+  Pipeline,
+  Shape,
+  Texture,
+  TextureUse,
+} from "veltui-gpu";
+import { SURROUNDINGS_SHADER } from "./shader";
+import { SHAPE, Sky, SKY } from "./sky";
+
+/** The side of the sharpest image of the sky, and how many there are, each half as large and blurrier. */
+const SIDE: i32 = 128;
+const LEVELS: i32 = 6;
+const SOFT: i32 = 16;
+
+/** Two cubes around a world: what a mirror shows, by roughness, and what a matt surface gets. */
+export class Surroundings {
+  readonly mirrored: Texture;
+  readonly scattered: Texture;
+  /** How often its images were worked out (tests). */
+  made: i64 = 0;
+  /** The numbers at `SHAPE` of the sky they are of. */
+  #shown: f32[] = new Array<f32>(SHAPE.length).fill(NaN as f32);
+
+  constructor() {
+    const use = TextureUse.Sampled | TextureUse.Storage;
+    const [format, shape] = [Format.Rgba16f, Shape.Cube];
+    this.mirrored = Texture.make({ width: SIDE, height: SIDE, format, use, shape, mips: LEVELS });
+    this.scattered = Texture.make({ width: SOFT, height: SOFT, format, use, shape });
+  }
+
+  /** Of the roughest image, counted from 0. */
+  get levels(): i32 {
+    return LEVELS - 1;
+  }
+
+  /**
+   * Records what makes them `sky`'s, if they aren't. They hold how much there is of each of its colours, not the
+   * colours: so only another sun asks for new ones, a new `Sky` like the last doesn't. Without a sky the view has
+   * no colours for them.
+   */
+  show(sky: Sky | null): void {
+    if (sky === null) {
+      return;
+    }
+    const data = sky.data;
+    let other = false;
+    for (let i: i64 = 0; i < SHAPE.length; i++) {
+      const x = data[SHAPE[i]];
+      other = other || x !== this.#shown[i];
+      this.#shown[i] = x;
+    }
+    if (!other) {
+      return;
+    }
+    this.made += 1;
+    const mirror = Pipeline.compute(SURROUNDINGS_SHADER, "mirror", "scene3d/surroundings");
+    const scatter = Pipeline.compute(SURROUNDINGS_SHADER, "scatter", "scene3d/surroundings");
+    for (let level: i32 = 0; level < LEVELS; level++) {
+      const roughness = (level as f64) / ((LEVELS - 1) as f64);
+      compute(mirror, this.mirrored, level, roughness, data);
+    }
+    compute(scatter, this.scattered, 0, 0.0, data);
+  }
+
+  dispose(): void {
+    this.mirrored.dispose();
+    this.scattered.dispose();
+  }
+}
+
+function compute(p: Pipeline, cube: Texture, mip: i32, roughness: f64, sky: readonly f32[]): void {
+  const job = new Buffer((SKY + 4) * 4, BufferUse.Uniform);
+  job.write([roughness as f32, 0.0, 0.0, 0.0, ...sky]);
+  const into = cube.view({ mip, layers: 6, shape: Shape.Array });
+  const bindings = p.bind(0, [job, into]);
+  const pass = new ComputePass("scene3d/surroundings");
+  const groups = Math.ceil((into.width as f64) / 8.0) as i32;
+  pass.run(p, [bindings], groups, groups, 6);
+  pass.end();
+  bindings.dispose();
+  into.dispose();
+  job.dispose();
+}

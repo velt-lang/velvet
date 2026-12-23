@@ -1,10 +1,10 @@
 // platform (internal): `Window`, a desktop window and its events.
 
 import { CString, Ptr, readCString } from "velt/ffi";
-import { Channel, channel } from "velt/sync";
-import { isFirstThread } from "velt/task";
 import * as c from "./native";
 import { Cursor, Event, ScrollPhase } from "./event";
+import { onFirst } from "./first";
+import { Inbox } from "./inbox";
 import { Hosted } from "./route";
 import { ImeCallForTest, queueIme, Rect, setInput, TextContext } from "./text_input";
 
@@ -12,6 +12,8 @@ import { ImeCallForTest, queueIme, Rect, setInput, TextContext } from "./text_in
 const MAX_SIZE: f64 = 16384.0;
 /** The farthest place of a window, in points: AppKit ends the process some way beyond. */
 const MAX_PLACE: f64 = 1000000.0;
+/** More than the largest `Key`. */
+const KEYS: i32 = 360;
 
 /**
  * A window's title bar: the OS's (`standard`); its buttons alone, over the content, which then reaches
@@ -45,7 +47,7 @@ export type WindowOptions = {
  */
 export class Window {
   #handle: Ptr<c.vui_window> | null;
-  #events: Channel<Event>;
+  #events: Inbox;
   #state: shared<Hosted>;
   #title: string;
   #width: f64;
@@ -55,6 +57,9 @@ export class Window {
   #y: f64;
   #focused: bool = false;
   #fullScreen: bool = false;
+  #pointerLocked: bool = false;
+  /** By `Key`: down, as of the last event read. */
+  #held: u8[] = new Array<u8>(KEYS).fill(0);
 
   constructor(state: shared<Hosted>, options: WindowOptions) {
     onFirst("App.openWindow");
@@ -73,7 +78,7 @@ export class Window {
       throw new Error("App.openWindow: the OS refused the window");
     }
     this.#handle = handle;
-    this.#events = channel<Event>();
+    this.#events = Inbox.create();
     this.#state = state;
     this.#title = title;
     this.#width = width;
@@ -88,7 +93,7 @@ export class Window {
     unsafe {
       c.vui_window_set_min_size(handle, minWidth, minHeight);
     }
-    state.routes.trySend({ window: Ptr.addressOf(handle) as u64, events: this.#events });
+    state.routes.trySend({ window: Ptr.addressOf(handle) as u64, events: this.#events.share() });
     if (options.visible ?? true) {
       if (options.focused ?? true) {
         this.focus();
@@ -103,14 +108,14 @@ export class Window {
    * closed (`close()`, or the app ended).
    */
   async next(): Promise<Event | null> {
-    const e = await this.#events.receive();
+    const e = await this.#events.next();
     this.#note(e);
     return e;
   }
 
   /** The next event if one is waiting, else null (never waits). */
   poll(): Event | null {
-    const e = this.#events.tryReceive();
+    const e = this.#events.take();
     this.#note(e);
     return e;
   }
@@ -130,6 +135,12 @@ export class Window {
       this.#focused = e.focused;
     } else if (e.kind === "fullScreen") {
       this.#fullScreen = e.on;
+    } else if (e.kind === "key") {
+      if (e.key >= 0) {
+        this.#held[e.key] = e.pressed ? 1 : 0;
+      }
+    } else if (e.kind === "pointerLock") {
+      this.#pointerLocked = e.locked;
     }
   }
 
@@ -225,7 +236,7 @@ export class Window {
   /**
    * Lets the window follow the pointer until the left button is up: for the press on a place of the
    * program's own to drag it by. Nothing happens when the button is not down. The button's release may
-   * come as no event.
+   * come late, with the pointer's next movement.
    */
   drag(): void {
     const h = this.#live("Window.drag");
@@ -298,6 +309,35 @@ export class Window {
   }
 
   /**
+   * Whether the key (`Key.W`) is down, as of the last event read. While the window hasn't the keyboard no
+   * key is. A key the input method took (`setTextInput`) doesn't count.
+   */
+  held(key: i32): bool {
+    return key >= 0 && key < KEYS && this.#held[key] !== 0;
+  }
+
+  /**
+   * Locks the pointer, for looking around in a game: it is hidden and stays where it is, and the mouse
+   * gives `mouseDelta` events, which no edge of the screen limits, in place of `mouseMove`. False unlocks
+   * it: it shows again where it was.
+   *
+   * Only the window that has the keyboard can lock it: lock it at a click, or at the `focus` event. The
+   * lock ends when the window loses the keyboard (`Event`: also to a menu) or closes, and is not taken
+   * again by itself: call this again when the player goes on. Each change gives a `pointerLock` event. Returns whether it is locked
+   * now.
+   */
+  lockPointer(on: bool): bool {
+    const h = this.#live("Window.lockPointer");
+    // SAFETY: a live window, on the first thread.
+    return unsafe { c.vui_window_lock_pointer(h, on ? 1 : 0) } !== 0;
+  }
+
+  /** Whether the pointer is locked, as of the last event read. */
+  get pointerLocked(): bool {
+    return this.#pointerLocked;
+  }
+
+  /**
    * Asks for one `frame` event at the display's next refresh. Asking twice gives one. While the window
    * is hidden or the display is off it comes all the same, after a quarter of a second.
    */
@@ -328,22 +368,7 @@ export class Window {
   setTextInput(rect: Rect | null, context?: TextContext): void {
     setInput(this.#live("Window.setTextInput"), rect, context);
     if (rect === null) {
-      this.#forgetText();
-    }
-  }
-
-  /** Does to the events that wait for `next()` what the queue does to its own (`vui_forget_text`). */
-  #forgetText(): void {
-    for (let n = this.#events.length; n > 0; n--) {
-      const e = this.#events.tryReceive();
-      if (e === null) {
-        return;
-      }
-      if (e.kind === "text") {
-        this.#events.trySend({ kind: "text", text: e.text });
-      } else if (e.kind !== "compose") {
-        this.#events.trySend(e);
-      }
+      this.#events.forgetText();
     }
   }
 
@@ -398,7 +423,7 @@ export class Window {
     }
   }
 
-  /** Test support: a mouse button as the OS gives it. */
+  /** Test support: a mouse button as the OS gives it; those after the right one without a place. */
   sendMouseForTest(button: i32, press: bool, x: f64, y: f64, mods: i32 = 0, clicks: i32 = 1): void {
     const h = this.#live("Window.sendMouseForTest");
     // SAFETY: a live window, on the first thread.
@@ -423,6 +448,47 @@ export class Window {
     const h = this.#live("Window.cursorForTest");
     // SAFETY: a live window, on the first thread; the words are copied at once.
     return unsafe { readCString(c.vui_test_cursor(h)) };
+  }
+
+  /** Test support: the pointer moves there with no button down, as the OS gives it. */
+  sendMouseMoveForTest(x: f64, y: f64): void {
+    const h = this.#live("Window.sendMouseMoveForTest");
+    // SAFETY: a live window, on the first thread.
+    unsafe {
+      c.vui_test_mouse_move(h, x, y);
+    }
+  }
+
+  /** Test support: the mouse moves by so much, and by `rawX`, `rawY` before the OS's acceleration. */
+  sendMouseDeltaForTest(dx: f64, dy: f64, rawX: f64 = 0.0, rawY: f64 = 0.0): void {
+    const h = this.#live("Window.sendMouseDeltaForTest");
+    // SAFETY: a live window, on the first thread.
+    unsafe {
+      c.vui_test_mouse_delta(h, dx, dy, rawX, rawY);
+    }
+  }
+
+  /** Test support: a modifier key goes down or up, as the OS gives it: `mods` are those down after it. */
+  sendModifierForTest(osKey: i32, mods: i32): void {
+    const h = this.#live("Window.sendModifierForTest");
+    // SAFETY: a live window, on the first thread.
+    unsafe {
+      c.vui_test_modifier(h, osKey, mods);
+    }
+  }
+
+  /**
+   * Test support: something takes the user's input from the window, or gives it back, though the OS still
+   * calls it the one with the keyboard: a menu, a sheet over it, another space. Or the OS says that another
+   * app has it, or this window: a ghost (`App.ghostsForTest`) doesn't listen to that.
+   */
+  interruptForTest(by: "menu" | "sheet" | "space" | "app", on: bool): void {
+    const h = this.#live("Window.interruptForTest");
+    const which = ["menu", "sheet", "space", "app"].indexOf(by) as i32;
+    // SAFETY: a live window, on the first thread.
+    unsafe {
+      c.vui_test_interrupt(h, which, on ? 1 : 0);
+    }
   }
 
   /** Test support: a ghost (`App.ghostsForTest`) minimised to the Dock, or back from it, as far as the program can tell. */
@@ -529,14 +595,5 @@ function checkPlace(what: string, x: f64, y: f64): void {
 function checkMinimum(what: string, width: f64, height: f64): void {
   if (!(width >= 0.0 && width <= MAX_SIZE && height >= 0.0 && height <= MAX_SIZE)) {
     throw new RangeError(`${what}: a minimum of ${width}x${height}: each side is 0 to ${MAX_SIZE}`);
-  }
-}
-
-/** Stops the program unless on the first thread, where the OS's windows must be used. */
-export function onFirst(what: string): void {
-  if (!isFirstThread()) {
-    panic(
-      `${what}: not on the first thread: call it from App.run's body or a task spawned { on: firstThread }`,
-    );
   }
 }

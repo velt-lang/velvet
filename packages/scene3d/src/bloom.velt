@@ -1,0 +1,168 @@
+// scene3d (internal): `Bloom`, the light that spreads around what is bright, as in an eye or a lens.
+
+import {
+  Bindings,
+  Buffer,
+  ComputePass,
+  Format,
+  Pipeline,
+  PipelineOptions,
+  Sampler,
+  Texture,
+  TextureUse,
+} from "veltui-gpu";
+import { within } from "./color";
+import { BLOOM_DOWN, BLOOM_UP, bloomFirst, finishShader } from "./shader";
+
+export type BloomOptions = {
+  /** How much of the light spreads: 0 none, 1 as much again. */
+  strength?: f64;
+  /** Only what is brighter than this spreads, after `exposure`: 1 is white, 0 lets everything. */
+  threshold?: f64;
+  /** How wide: 0 stays close to the light, 1 goes over a good part of the picture. */
+  spread?: f64;
+};
+
+/** For `Camera.bloom`. Give what should glow an `emissive` or a colour over 1. Change it as you like. */
+export class Bloom {
+  strength: f64;
+  threshold: f64;
+  spread: f64;
+
+  constructor(options: BloomOptions = {}) {
+    this.strength = options.strength ?? 0.4;
+    this.threshold = options.threshold ?? 1.0;
+    this.spread = options.spread ?? 0.7;
+  }
+
+  /** Its numbers for the shader, into `out` from `at` on, for a picture of so many `levels` (this package only). */
+  write(out: f32[], at: i64, levels: i32): void {
+    // Each level gets `spread` of what is wider. A larger picture has more of them: it takes more each time, so
+    // that the widest gets as much as in one about 1000 pixels high.
+    const each = USUAL / ((levels > 1 ? levels - 1 : 1) as f64);
+    out[at] = within(this.strength, 0.0, 100.0) as f32;
+    out[at + 1] = (within(this.spread, 0.0, 1.0) ** each) as f32;
+    out[at + 2] = within(this.threshold, 0.0, 6e4) as f32;
+  }
+}
+
+/** The smallest image it makes has a side of 8 to 15, so that it is as wide in a small picture as in a large one. */
+const LEAST: i32 = 16;
+/** Steps from half the size to the smallest in a picture about 1000 pixels high. */
+const USUAL = 6.0;
+
+/** The images it makes for such a picture, each half as large as the one before. */
+export function levelsOf(light: Texture): i32 {
+  const [w, h] = [half(light.width), half(light.height)];
+  let levels: i32 = 1;
+  for (let s = w < h ? w : h; s >= LEAST; s = half(s)) {
+    levels += 1;
+  }
+  return levels;
+}
+
+type Step = { pipeline: Pipeline; bindings: Bindings[]; x: i32; y: i32 };
+
+const NAME = "scene3d/bloom";
+
+/**
+ * What it takes for a picture of one size: the bright light at half the size, a quarter and so on, then back up
+ * to a quarter, each mixed with the one that is wider. The finish adds the half and that.
+ */
+export class Glare {
+  readonly finish: Pipeline;
+  readonly bindings: Bindings;
+  /** Pictures since it was used. */
+  idle: i64 = 0;
+  #steps: Step[] = [];
+  #pass: ComputePass | null = null;
+  #views: Texture[] = [];
+  readonly #sampler: Sampler = new Sampler({ linear: true });
+  readonly #down: Texture;
+  readonly #up: Texture;
+
+  constructor(light: Texture, numbers: Buffer, samples: i32, options: PipelineOptions) {
+    const [w, h] = [half(light.width), half(light.height)];
+    const mips = levelsOf(light);
+    const [format, use] = [Format.Rgba16f, TextureUse.Sampled | TextureUse.Storage];
+    this.#down = Texture.make({ width: w, height: h, format, use, mips });
+    // The smallest has nothing wider to be mixed with, and the largest is the finish's.
+    const some = mips > 2 ? mips - 2 : 1;
+    this.#up = Texture.make({ width: half(w), height: half(h), format, use, mips: some });
+    const level = (t: Texture, mip: i32): Texture => {
+      const v = t.view({ mip });
+      this.#views.push(v);
+      return v;
+    };
+    const downs: Texture[] = [];
+    for (let i: i32 = 0; i < mips; i++) {
+      downs.push(level(this.#down, i));
+    }
+    const first = Pipeline.compute(bloomFirst(samples), "main", NAME);
+    this.#step(first, first.bind(0, [numbers, light, downs[0]]), downs[0]);
+    const down = Pipeline.compute(BLOOM_DOWN, "main", NAME);
+    for (let i: i32 = 1; i < mips; i++) {
+      this.#step(down, down.bind(0, [downs[i - 1], this.#sampler, downs[i]]), downs[i]);
+    }
+    const up = Pipeline.compute(BLOOM_UP, "main", NAME);
+    let wide = downs[mips - 1];
+    for (let i: i32 = mips - 2; i >= 1; i--) {
+      const into = level(this.#up, i - 1);
+      this.#step(up, up.bind(0, [numbers, downs[i], wide, this.#sampler, into]), into);
+      wide = into;
+    }
+    this.finish = Pipeline.render(finishShader(samples, true), options);
+    this.bindings = this.finish.bind(0, [numbers, light, downs[0], wide, this.#sampler]);
+  }
+
+  #step(pipeline: Pipeline, bindings: Bindings, into: Texture): void {
+    this.#steps.push({
+      pipeline,
+      bindings: [bindings],
+      x: (into.width + 7) / 8,
+      y: (into.height + 7) / 8,
+    });
+  }
+
+  /** Records the steps up to the last. */
+  run(): void {
+    this.idle = 0;
+    const have = this.#pass;
+    have?.again(NAME);
+    const pass = have ?? new ComputePass(NAME);
+    this.#pass = pass;
+    for (const s of this.#steps) {
+      pass.run(s.pipeline, s.bindings, s.x, s.y);
+    }
+    pass.end();
+  }
+
+  dispose(): void {
+    this.bindings.dispose();
+    for (const s of this.#steps) {
+      s.bindings[0].dispose();
+    }
+    for (const v of this.#views) {
+      v.dispose();
+    }
+    this.#steps = [];
+    this.#views = [];
+    this.#down.dispose();
+    this.#up.dispose();
+    this.#sampler.dispose();
+  }
+}
+
+function half(side: i32): i32 {
+  return side > 1 ? side / 2 : 1;
+}
+
+/** Makes its shaders without keeping the thread. */
+export function prepareBloom(samples: i32, options: PipelineOptions): Promise<Pipeline>[] {
+  return [
+    Pipeline.computeAsync(bloomFirst(samples), "main", NAME),
+    Pipeline.computeAsync(BLOOM_DOWN, "main", NAME),
+    Pipeline.computeAsync(BLOOM_UP, "main", NAME),
+    Pipeline.renderAsync(finishShader(samples, true), options),
+  ];
+}

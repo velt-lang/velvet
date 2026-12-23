@@ -33,7 +33,14 @@ enum {
   VUI_COMMIT = 12,      // text: typed as one; c to d of the program's text gives way (-1: none)
   VUI_MOVE = 13,        // x, y: the window's top left corner, from the main display's
   VUI_FULL_SCREEN = 14, // a: 1 it is now, 0 no longer
-  VUI_LESS_MOTION = 15  // a: 1 the user wants less motion now, 0 no longer
+  VUI_POINTER_LOCK = 15, // a: 1 the pointer is locked now, 0 no longer
+  // The mouse moved while the pointer is locked. x, y: how far, as the pointer would have; z, w: as the
+  // device measured it, without the OS's acceleration; c: mods
+  VUI_MOUSE_DELTA = 16,
+  VUI_PAD = 17,        // a: the pad, b: 1 it was connected, 0 it is gone
+  VUI_PAD_BUTTON = 18, // a: the pad, b: the button, c: 1 down, 0 up; x: how far, 0 to 1
+  VUI_PAD_AXIS = 19,   // a: the pad, b: the axis; x: -1 (left, up) to 1 (right, down)
+  VUI_LESS_MOTION = 20 // a: 1 the user wants less motion now, 0 no longer
 };
 
 // Where in a gesture a VUI_SCROLL is. A wheel with steps has none.
@@ -58,6 +65,7 @@ typedef struct vui_event {
   double z;
   double at_x;
   double at_y;
+  double w;
   vui_window *window;
   // UTF-8 from malloc, or NULL. The queue's from `vui_push` on; what `vui_next_event` gave lives
   // until the next call of it.
@@ -112,6 +120,10 @@ double vui_window_scale(vui_window *w);
 void vui_window_request_frame(vui_window *w);
 // What a GPU surface is made from: the CAMetalLayer on macOS.
 void *vui_window_surface(vui_window *w);
+// Hides the pointer and keeps it in place while the mouse gives VUI_MOUSE_DELTA, or gives it back. Only
+// for the window that has the keyboard, and only while it has it. Gives 1 when it is locked now. Each
+// change makes a VUI_POINTER_LOCK, also one the program didn't ask for.
+int32_t vui_window_lock_pointer(vui_window *w, int32_t on);
 // Turns text input on, with the caret's place in the content (candidate windows appear there), or
 // off. `text` is the program's text around the caret, which starts at `start` in the whole of it and
 // has `from` to `to` selected (UTF-16 units); a negative `start`: unknown.
@@ -120,6 +132,19 @@ void vui_window_set_text_input(vui_window *w, int32_t on, double x, double y, do
                                int64_t to);
 // 1 while the user drags the window's edge: frames must then reach the screen with the resize.
 int32_t vui_window_resizing(vui_window *w);
+
+// Gamepads: from `vui_pads_start` to `vui_end`. Buttons and axes count as in a browser's standard gamepad
+// (src/gamepad.velt); `which` is a button, or VUI_PAD_BUTTONS + an axis. What is read is the pad's state
+// now, all at rest while none of our windows has the keyboard.
+enum { VUI_PADS = 8, VUI_PAD_BUTTONS = 17, VUI_PAD_ALL = 21 };
+void vui_pads_start(void);
+int32_t vui_pad_connected(int32_t pad);
+const char *vui_pad_name(int32_t pad);
+double vui_pad_value(int32_t pad, int32_t which);
+int32_t vui_pad_down(int32_t pad, int32_t button);
+// Shakes its heavy and its light motor, each 0 to 1 strong, in place of what they do now. Gives 0 when
+// it can't.
+int32_t vui_pad_rumble(int32_t pad, double strong, double weak, double seconds);
 
 // The queue. The oldest event, taken off it (VUI_NONE: empty). A full queue drops new events
 // (counted), except a close.
@@ -136,6 +161,8 @@ int32_t vui_outdated(vui_event *e);
 
 // Tests: input given to the window as the OS gives it (an NSEvent sent to the window).
 void vui_test_key(vui_window *w, int32_t os_key, const char *text, int32_t down, int32_t mods);
+// A modifier key: `mods` are those down once it changed.
+void vui_test_modifier(vui_window *w, int32_t os_key, int32_t mods);
 void vui_test_mouse(vui_window *w, int32_t button, int32_t down, double x, double y);
 // Tests: with modifier keys, as the so many-th click at that place.
 void vui_test_click(vui_window *w, int32_t button, int32_t down, double x, double y, int32_t mods,
@@ -144,15 +171,26 @@ void vui_test_click(vui_window *w, int32_t button, int32_t down, double x, doubl
 void vui_test_scroll(vui_window *w, double x, double y, double dx, double dy, int32_t phase);
 // Tests: the shape the pointer would have over the content, by CSS's name.
 const char *vui_test_cursor(vui_window *w);
+// Tests: the mouse moved to there; or by so much, with `raw_x`, `raw_y` as the device measured it.
+void vui_test_mouse_move(vui_window *w, double x, double y);
+void vui_test_mouse_delta(vui_window *w, double x, double y, double raw_x, double raw_y);
+// Tests: a pad that is none is connected (gives its place), changed, taken away. No real one is looked
+// at from the first on, until the app ends.
+int32_t vui_test_pad(void);
+void vui_test_pad_set(int32_t pad, int32_t which, double value);
+void vui_test_pad_leave(int32_t pad);
 void vui_test_close(vui_window *w);
 void vui_test_quit(void);
 // Tests: as if the user had asked for less motion (1), or not (0), or as it really is (-1).
 void vui_test_less_motion(int32_t on);
 // Tests: windows opened from now on are ghosts: nobody sees them, they never activate the app, and they
-// only play having the keyboard, full screen and dragging. Off again when an app begins.
+// only play having the keyboard, full screen, dragging and the pointer lock. Off again when an app begins.
 void vui_test_ghosts(int32_t on);
 // Tests: minimises a ghost, or brings it back: off the screen, with AppKit's notification.
 void vui_test_minimise(vui_window *w, int32_t on);
+// `w` or the app loses the user's input to a menu (0), a sheet over `w` (1) or another space (2).
+// 3: AppKit says that `w` loses the keyboard, or gets it, as when the user goes to another app.
+void vui_test_interrupt(vui_window *w, int32_t which, int32_t on);
 // Tests: what the OS holds of the window, in words that live until the next call.
 const char *vui_test_state(vui_window *w);
 // Tests: a live resize to that size in so many steps, once the turn is over: `interval` seconds apart,
