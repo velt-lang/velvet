@@ -1,8 +1,23 @@
 // Random apps, changed at random: what is on the stage is what a new stage would show, every component
 // that stayed kept its state, none rendered more than once a flush, and nothing is left at the end.
-import { Child, component, Element, elements, scope, Signal, signal, Stage } from "../src/lib";
+import {
+  Child,
+  component,
+  Define,
+  Element,
+  elements,
+  ref,
+  Ref,
+  scope,
+  Signal,
+  signal,
+  Stage,
+} from "../src/lib";
+import { onError } from "velvet-reactive";
 import { describe, expect, it } from "velt/test";
 import { leavesNothing, Random, seeds, whole } from "./help";
+
+type Api = { name: () => string };
 
 /** A part of the app: what kind it is, and what it shows. */
 class Part {
@@ -11,6 +26,10 @@ class Part {
   readonly label: Signal<string>;
   readonly on: Signal<bool> = signal(true);
   readonly parts: Signal<Part[]> = signal<Part[]>([]);
+  /** Two that are swapped, and one that goes from one place to another (kind 6). */
+  readonly one: Ref<Api> = ref<Api>();
+  readonly two: Ref<Api> = ref<Api>();
+  readonly moves: Ref<Api> = ref<Api>();
 
   constructor(id: i64, kind: i64) {
     this.id = id;
@@ -19,7 +38,7 @@ class Part {
   }
 }
 
-const KINDS: i64 = 6;
+const KINDS: i64 = 8;
 
 /** What the live app counts; the one built to compare with counts too, but nobody looks then. */
 class Seen {
@@ -47,6 +66,25 @@ const Frame = component<{ title: string; onPress?: () => void }>(
     </view>
   ),
 );
+
+const Named = component<{ name: string } & Define.Expose<Api>>(({ props, expose }) => {
+  expose({ name: () => props.name });
+  return () => <text>{props.name}</text>;
+});
+
+/** Who is there of those that say so: changed in setups and ends, while others render. */
+const notes = signal<{ all: i64[] }>({ all: [] });
+const Notes = component(() => () => <text>{notes.all.length}</text>);
+const Adds = component<{ id: i64 }>(({ props, onUnmounted }) => {
+  const id = props.id;
+  if (seen.counts) {
+    notes.all.push(id);
+    onUnmounted(() => {
+      notes.all.splice(notes.all.indexOf(id), 1);
+    });
+  }
+  return () => <Notes />;
+});
 
 const Twice = component(
   ({ slots }) => () => (
@@ -109,6 +147,26 @@ const Shown = component<{ part: Part; label: string }>(({ props, onUnmounted }) 
               </>
             ) : p.on.value && <view key={p.id}>{p.label.value}</view>)}
             {on ? <text>a</text> : <view role="b" />}
+          </view>
+        );
+      case 6: {
+        const [one, two] = on ? [part.one, part.two] : [part.two, part.one];
+        return (
+          <view>
+            <view>{on && <Named name="left" ref={counted ? part.moves : undefined} />}</view>
+            <Named name="a" ref={counted ? one : undefined} />
+            <Named name="b" ref={counted ? two : undefined} />
+            {inside()}
+            <view>{!on && <Named name="right" ref={counted ? part.moves : undefined} />}</view>
+          </view>
+        );
+      }
+      case 7:
+        return (
+          <view>
+            <Notes />
+            {inside()}
+            {on ? <Adds id={part.id} /> : <Notes />}
           </view>
         );
     }
@@ -185,6 +243,11 @@ class App {
   }
 }
 
+/** What the refs of `p` (kind 6) name. */
+function named(p: Part): string {
+  return [p.one, p.two, p.moves].map((r) => r.current?.name() ?? "-").join();
+}
+
 function showing(app: App): Stage {
   return new Stage(300.0, 300.0, 1.0, () => <Shown part={app.root} label="app" />);
 }
@@ -231,6 +294,13 @@ describe("random apps", () => {
               throw new Error(`seed ${seed}, step ${step}: ${id} lost its state`);
             }
           }
+          for (const p of app.all()) {
+            const there = (seen.alive.get(p.id) ?? 0) === 1;
+            const right = !there ? "-,-,-" : p.on.peek() ? "a,b,left" : "b,a,right";
+            if (p.kind === 6 && named(p) !== right) {
+              throw new Error(`seed ${seed}, step ${step}: ${p.id} has ${named(p)}, not ${right}`);
+            }
+          }
           const touched = elements.touched;
           app.root.parts.value = app.root.parts.peek().slice();
           live.update();
@@ -243,5 +313,79 @@ describe("random apps", () => {
         own.dispose();
       });
     }
+  });
+});
+
+/** What is shown in steps: each has its own `twigs` only once it has its place. */
+type Twig = { id: i64; twigs: Twig[]; endless: bool };
+
+const Spins = component<{ turn: Signal<i64> }>(
+  ({ props, onMounted }) => {
+    onMounted(() => {
+      props.turn.value += 1;
+    });
+    return () => null;
+  },
+  { name: "Spins" },
+);
+
+let said: string[] = [];
+const Safe = component(({ slots }) => {
+  onError((e) => {
+    said.push(e.message);
+  });
+  return () => slots.default?.();
+});
+
+const Grows = component<{ twig: Twig }>(({ props, signal, onMounted }) => {
+  const [open, turn] = [signal(false), signal<i64>(0)];
+  onMounted(() => {
+    open.value = true;
+  });
+  return () => (
+    <view>
+      <text>{props.twig.id}</text>
+      {open.value && props.twig.twigs.map((t) => <Grows key={t.id} twig={t} />)}
+      {open.value &&
+      props.twig.endless && (
+        <Safe>
+          <Spins key={turn.value} turn={turn} />
+        </Safe>
+      )}
+    </view>
+  );
+});
+
+describe("random onMounted", () => {
+  it("are all done in one frame; those without an end are named, and keep nobody", () => {
+    let spinning = 0;
+    for (let seed: i64 = 1; seed <= seeds(10); seed++) {
+      const r = new Random(seed * 7919);
+      let [next, ends]: i64[] = [0, 0];
+      const twig = (deep: i64): Twig => {
+        const id = next;
+        next += 1;
+        const twigs: Twig[] = [];
+        for (let n = deep === 0 ? 0 : r.below(4); n > 0; n--) {
+          twigs.push(twig(deep - 1));
+        }
+        const endless = r.below(8) === 0;
+        ends += endless ? 1 : 0;
+        return { id, twigs, endless };
+      };
+      const root = twig(5);
+      said = [];
+      leavesNothing(() => {
+        const s = new Stage(300.0, 300.0, 1.0, () => <Grows twig={root} />);
+        s.frame();
+        const shown = s.dump().match(/text\(/g)?.length ?? 0;
+        expect(`${seed}: ${shown}`).toBe(`${seed}: ${next}`);
+        s.dispose();
+      });
+      expect(`${seed}: ${said.length}`).toBe(`${seed}: ${ends}`);
+      expect(said.every((m) => m.startsWith("Spins: "))).toBe(true);
+      spinning += ends;
+    }
+    expect(spinning > 3).toBe(true);
   });
 });
