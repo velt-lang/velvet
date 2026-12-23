@@ -35,12 +35,14 @@ static void start_server(void) {
     _exit(77);
   }
   close(number[1]);
-  // Its number, once it takes programs in. Nothing: it couldn't start, or isn't there.
-  ssize_t n = read(number[0], name + 1, sizeof name - 2);
+  // Its number, once it takes programs in, to the end of the line, which comes by itself. Nothing: it couldn't start, or
+  // isn't there.
+  size_t n = 1;
   int how = 0;
-  if (n < 2) waitpid(server, &how, 0), exit(WIFEXITED(how) && WEXITSTATUS(how) == 77 ? 77 : 1);
+  while (n < sizeof name - 1 && read(number[0], name + n, 1) == 1 && name[n] != '\n') n++;
+  if (n < 2 || name[n] != '\n') waitpid(server, &how, 0), exit(WIFEXITED(how) && WEXITSTATUS(how) == 77 ? 77 : 1);
   atexit(end_server);
-  name[n] = 0; // the end of the line
+  name[n] = 0;
   close(number[0]);
   setenv("DISPLAY", name, 1);
 }
