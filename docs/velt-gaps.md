@@ -62,6 +62,24 @@ Where names are needed, `Object.keys(p as Record<string, any>)` is allowed.
   values are one union, and that can hold one function type (`Fn`): `(element: UiElement | null) => void` beside it
   is refused ("not assignable to `JSX.AttrValue`").
 
+**Wish: a typed array that is a `Proxy`.** An object type's value may be one, an array type's may not: `p as number[]`
+of `new Proxy([1, 2] as any, {})` panics ("the value is not a number[] (it is an object)"), `any[]` too. So an array in
+an object signal is a real one, and what is done to it is found by comparing (reactive's `object.velt`). That costs a
+copy and a comparison of each array that a handler or effect was given, per flush (0.2 ms for 10,000 items), and
+leaves these cases, in which nobody is told:
+- an array kept in a variable and changed after an `await`, outside of a handler (in one it is found);
+- one changed inside a render, `state.list.sort()` say: use `toSorted()`;
+- a plain object kept in a variable after it was put in the state, and changed through that: read it from the state.
+
+With typed array proxies all of `Shot`, `Watch` and `look` there would go, and `signal([1, 2])` could be the array
+itself, as in SignalX; here it is `.value`.
+
+**Wish: JSX values without arrays.** Counted with a breakpoint on the heap's `heapAlloc`, for elements made again in a
+render: `<view />` 3 allocations (the arrays of names, values and children), with one attribute 5, with an inline style
+or handler 6, `<text>{n}</text>` 5; a component's tag 1, its props. Our nodes are in tables that are used again, so
+these are nearly all that a render allocates. What would do away with them: a provider that is called without arrays,
+`open(tag, key)`, `attribute(name, value)` for each and `close()`, or that is lent the arrays (it only reads them).
+
 By design, not gaps: `declare c` functions aren't generic (a declaration per type with a `$suffix`), there
 is no cycle collector (tables of indices, owned scopes, leak tests), and a hot swap doesn't run a
 component's setup again (E11 mounts it again).
