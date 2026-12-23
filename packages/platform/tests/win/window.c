@@ -378,7 +378,7 @@ static void turn(void *context) {
   } else if (step == 2 && strstr(told, "clipboard")) {
     HOLDS(!strcmp(told, "clipboard a\nb\n\xf0\x9f\x98\x80; "));
     // An answer from before something else was copied: it isn't given.
-    vui_window_ask_clipboard(w);
+    w->clip_asked = 1; // by itself, as one thread asks at a time
     vui_clip_told(_strdup("old"), (DWORD)changes);
     step = 4;
   } else if (step == 4 && strstr(told, "clipboard")) {
