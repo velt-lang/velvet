@@ -59,7 +59,7 @@ static float glide_on(glide *g, int silent) {
 // From the sound's channels to left and right: `way` 0 and 1 are the first's (or the only one's), 2 and 3
 // the second's.
 static void aim(const vsnd_mixer *m, const voice *v, float way[4]) {
-  const float HALF = (float)M_PI_2;
+  const float HALF = 1.57079632679489662f; // of pi
   float pan = get(&v->pan), loud = 1;
   int two = v->channels == 2;
   if (v->placed) {

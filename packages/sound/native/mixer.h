@@ -13,18 +13,17 @@
 #include <stdatomic.h>
 #include <string.h>
 
+#include "device.h"
 #include "sound.h"
 
-// The device, each OS's own (native/<os>): what `vsnd_start_output` and the others do.
-typedef struct vsnd_output vsnd_output;
+// Where the mix goes (output.c): what `vsnd_start_output` and the others do.
 // It mixes by `vsnd_mix_live` with `turn`, holds the mixer until it lets go of it (`vsnd_mixer_drop`), and
 // closes without keeping anybody waiting: a device can take seconds to open. `opening`: tests, how many.
-vsnd_output *vsnd_output_open(vsnd_mixer *m, int32_t turn, int32_t silent, double opening);
+vsnd_output *vsnd_output_open(vsnd_mixer *m, int32_t turn, int32_t how, double opening);
 void vsnd_output_close(vsnd_output *o);
 int32_t vsnd_output_heard(vsnd_output *o);
+double vsnd_output_latency(vsnd_output *o);
 void vsnd_output_break(vsnd_output *o, int32_t refusals, int32_t deaf);
-// Lets another thread go first.
-void vsnd_yield(void);
 
 void vsnd_mixer_drop(vsnd_mixer *m);
 // Lets go of what voices that are over played. An output calls it now and then, on any thread but the
