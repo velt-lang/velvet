@@ -1,0 +1,154 @@
+// saltlight (tool): what a picture costs at 2880 by 1800 with 4 samples: for each view, while the eye moves a little, so
+// that all is worked out again in each; then for one who walks down the street, looks down at the wet ground, and turns
+// quickly. A window that nobody sees gets four pictures a second, so there is none here. From the root:
+//   velt build --release --backend cranelift apps/neon/tools/speed.velt -o <file> && scripts/limit.pl 170 <file> [pictures] [people] [scale]
+// The machine is shared: the best of the pictures is what it can do, the middle one what one gets beside others.
+
+import {
+  Format,
+  gpuMemory,
+  takeGpuTimes,
+  Texture,
+  TextureUse,
+  timeGpu,
+  waitForGpu,
+} from "velvet-gpu";
+import { Key } from "velvet-platform";
+import { Camera, Renderer, vec3 } from "velvet-scene3d";
+import { City, SEED } from "../src/city";
+import { Eye, lens } from "../src/eye";
+import { loadFolk } from "../src/files";
+import { VIEWS } from "../src/views";
+import { Walk } from "../src/walk";
+
+function say(name: string, times: readonly f64[]): void {
+  const t = times.toSorted((a, b) => a - b);
+  const at = (part: f64): string => t[Math.floor((t.length as f64) * part) as i64]
+    .toFixed(2)
+    .padStart(7);
+  console.log(
+    `  ${name.padEnd(24)} best ${at(0.0)}  middle ${at(0.5)}  of a hundred the worst ${at(0.99)}`,
+  );
+}
+
+type Way = { name: string; x: f64; z: f64; pitch: f64; turn: f64 };
+
+/** `turn`: radians a second. */
+const WAYS: readonly Way[] = [
+  { name: "walking in the street", x: -0.6, z: 5.0, pitch: 0.1, turn: 0.0 },
+  { name: "looking down at the mirror", x: -0.6, z: -8.0, pitch: -0.65, turn: 0.0 },
+  { name: "turning quickly", x: -0.6, z: -8.0, pitch: 0.05, turn: 4.0 },
+];
+/** Seconds between two pictures, as far as the city knows. */
+const DT = 1.0 / 120.0;
+/** Pictures that don't count: images of a new place and the GPU's clock take a moment. */
+const EARLY: i64 = 10;
+
+/** Draws `count` pictures, each after `aim` has moved the camera, and says what they cost. */
+function measure(
+  name: string,
+  eye: Eye,
+  camera: Camera,
+  target: Texture,
+  count: i64,
+  aim: (i: i64) => void,
+): void {
+  const cpu: f64[] = [];
+  const gpu: f64[] = [];
+  const passes = new Map<string, f64[]>();
+  for (let i: i64 = 0; i < count + EARLY; i++) {
+    aim(i);
+    const start = performance.now();
+    eye.draw(camera, target, (i as f64) * DT);
+    const took = performance.now() - start;
+    waitForGpu();
+    const sums = new Map<string, f64>();
+    let all = 0.0;
+    for (const p of takeGpuTimes()) {
+      all += p.ms;
+      // The mirror's picture and the city's have the same names, in this order.
+      const name =
+        eye.mirrors && p.name === "scene3d/world" && !sums.has("scene3d/world, mirrored")
+          ? "scene3d/world, mirrored"
+          : p.name;
+      sums.set(name, (sums.get(name) ?? 0.0) + p.ms);
+    }
+    if (i >= EARLY) {
+      cpu.push(took);
+      gpu.push(all);
+      for (const [name, ms] of sums) {
+        const have = passes.get(name) ?? [];
+        have.push(ms);
+        passes.set(name, have);
+      }
+    }
+  }
+  const [s, m] = [eye.renderer.stats, eye.wet.renderer.stats];
+  console.log(
+    `${name}: ${s.objects} objects, ${s.draws} draws, ${s.triangles} triangles; in the ground ${m.objects}, ${m.draws}, ${m.triangles}`,
+  );
+  say("CPU", cpu);
+  say("GPU", gpu);
+  for (const [name, times] of passes) {
+    say(`  ${name}`, times);
+  }
+  // One after the other, two of them under way at a time, as in a window; without the clocks of the passes.
+  timeGpu(false);
+  const begun = performance.now();
+  for (let i: i64 = 0; i < count; i++) {
+    aim(i);
+    eye.draw(camera, target, (i as f64) * DT);
+    if (i % 2 === 1) {
+      waitForGpu();
+    }
+  }
+  waitForGpu();
+  const rate = (count as f64) * 1000.0 / (performance.now() - begun);
+  console.log(`  ${rate.toFixed(0)} pictures a second, if nothing waits for a screen`);
+  timeGpu(true);
+}
+
+async function main() {
+  const target = Texture.create(2880, 1800, Format.Bgra8, TextureUse.Target);
+  const begun = performance.now();
+  const people = parseFloat(process.argv[3] ?? "50") as i64;
+  const city = new City(SEED, people, await loadFolk());
+  const scale = parseFloat(process.argv[4] ?? "1");
+  const eye = new Eye(city, new Renderer());
+  eye.scale = scale;
+  const made = performance.now();
+  await eye.prepare(lens(VIEWS[0].from, VIEWS[0].to, VIEWS[0].fov), 2880, 1800);
+  console.log(
+    `city made in ${(made - begun).toFixed(0)} ms, shaders ${(performance.now() - made).toFixed(0)}; ${city.lamps} lamps`,
+  );
+  const count = parseFloat(process.argv[2] ?? "120") as i64;
+  timeGpu(true);
+  for (const v of VIEWS) {
+    const camera = lens(v.from, v.to, v.fov);
+    measure(v.name, eye, camera, target, count, (i) => {
+      const t = i as f64;
+      camera.position = v.from + vec3(Math.sin(t * 0.11) * 0.2, 0.0, Math.cos(t * 0.13) * 0.2);
+    });
+  }
+  for (const w of WAYS) {
+    const walk = new Walk();
+    walk.input.feed({
+      kind: "key",
+      key: Key.W,
+      pressed: true,
+      repeat: false,
+      mods: 0,
+      scancode: 0,
+    });
+    walk.stand(w.x, w.z, 0.0, w.pitch);
+    const camera = lens(walk.seen.position, VIEWS[0].to, 58.0);
+    measure(w.name, eye, camera, target, count, (_) => {
+      walk.me.yaw += w.turn * DT;
+      walk.step(DT);
+      const pose = walk.draw(1.0, DT);
+      camera.position = pose.position;
+      camera.rotation = pose.rotation;
+    });
+  }
+  console.log(`GPU memory ${((gpuMemory() as f64) / 1048576.0).toFixed(0)} MB`);
+}
