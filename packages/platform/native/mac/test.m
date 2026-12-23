@@ -66,6 +66,11 @@ void vui_test_modifier(vui_window *w, int32_t os_key, int32_t mods) {
 }
 
 void vui_test_mouse(vui_window *w, int32_t button, int32_t down, double x, double y) {
+  vui_test_click(w, button, down, x, y, 0, 1);
+}
+
+void vui_test_click(vui_window *w, int32_t button, int32_t down, double x, double y, int32_t mods,
+                    int32_t clicks) {
   @autoreleasepool {
     if (button > 1) {
       // Made and handed to the view, never posted.
@@ -82,12 +87,12 @@ void vui_test_mouse(vui_window *w, int32_t button, int32_t down, double x, doubl
     NSPoint p = [w->view convertPoint:NSMakePoint(x, y) toView:nil];
     NSEvent *e = [NSEvent mouseEventWithType:type
                                     location:p
-                               modifierFlags:0
+                               modifierFlags:flags_of(mods)
                                    timestamp:NSProcessInfo.processInfo.systemUptime
                                 windowNumber:w->window.windowNumber
                                      context:nil
                                  eventNumber:0
-                                  clickCount:1
+                                  clickCount:clicks
                                     pressure:down ? 1 : 0];
     // To the view itself: a window off the screen finds no view under the pointer.
     if (button == 1) {
@@ -95,6 +100,22 @@ void vui_test_mouse(vui_window *w, int32_t button, int32_t down, double x, doubl
     } else {
       down ? [w->view mouseDown:e] : [w->view mouseUp:e];
     }
+  }
+}
+
+void vui_test_scroll(vui_window *w, double x, double y, double dx, double dy, int32_t phase) {
+  @autoreleasepool {
+    // Made, not posted: nobody but this view gets it.
+    BOOL wheel = phase == VUI_PHASE_NONE;
+    CGEventRef made = CGEventCreateScrollWheelEvent2(
+        NULL, wheel ? kCGScrollEventUnitLine : kCGScrollEventUnitPixel, 2, (int32_t)dy, (int32_t)dx, 0);
+    static const int64_t phases[] = {0, 128, 1, 2, 4, 0, 0}, glides[] = {0, 0, 0, 0, 0, 2, 3};
+    CGEventSetIntegerValueField(made, kCGScrollWheelEventScrollPhase, phases[phase]);
+    CGEventSetIntegerValueField(made, kCGScrollWheelEventMomentumPhase, glides[phase]);
+    NSPoint p = [w->window convertPointToScreen:[w->view convertPoint:NSMakePoint(x, y) toView:nil]];
+    CGEventSetLocation(made, CGPointMake(p.x, NSMaxY(NSScreen.screens.firstObject.frame) - p.y));
+    [w->view scrollWheel:[NSEvent eventWithCGEvent:made]];
+    CFRelease(made);
   }
 }
 
@@ -151,6 +172,14 @@ static NSWindow *ghost_key;
   self.alphaValue = 0;
   self.ignoresMouseEvents = YES;
   return self;
+}
+// AppKit gives the keyboard and takes it as the user of the Mac goes from app to app: not here, where
+// only the test says who has it.
+- (BOOL)canBecomeKeyWindow { return NO; }
+- (BOOL)canBecomeMainWindow { return NO; }
+- (void)becomeKeyWindow {
+}
+- (void)resignKeyWindow {
 }
 // Whatever the user of the Mac does with its spaces meanwhile.
 - (BOOL)isOnActiveSpace {
@@ -239,6 +268,8 @@ void vui_test_interrupt(vui_window *w, int32_t which, int32_t on) {
       [center postNotificationName:on ? NSWindowWillBeginSheetNotification
                                       : NSWindowDidEndSheetNotification
                             object:w->window];
+    } else if (which == 3) {
+      on ? [w->window resignKeyWindow] : [w->window becomeKeyWindow];
     } else {
       w->elsewhere = on;
       [NSWorkspace.sharedWorkspace.notificationCenter

@@ -8,6 +8,7 @@ import { Letters, Run, sameLetters, sameRuns } from "./letters";
 import {
   awayOf,
   DISABLED,
+  cutsOff,
   layoutOf,
   NO_STYLE,
   PLAIN,
@@ -17,6 +18,9 @@ import {
   styleIn,
 } from "./style";
 import { Fn } from "./event";
+import { Extents } from "./extent";
+import { Scroller } from "./scroller";
+import { sameShadows } from "./same";
 import { AttrValue } from "./jsx-runtime";
 import { Ref } from "./ref";
 
@@ -26,13 +30,57 @@ export struct Place {
   readonly generation: i32;
 }
 
-/** The handlers an element may have, by their place in the table. */
-export const PRESS: i64 = 0;
-export const HOVER: i64 = 1;
-export const KEY: i64 = 2;
-export const FOCUS: i64 = 3;
-export const BLUR: i64 = 4;
-const HANDLERS: i64 = 5;
+/** Where an element is to be when it comes into view. "nearest": as little is scrolled as it takes. */
+export type ScrollBlock = "start" | "center" | "end" | "nearest";
+
+/** A scroll for the next frame, when the layout is right: to a place in a scroller, or until it is seen. */
+export type Asked = {
+  readonly place: Place;
+  readonly left?: f64;
+  readonly top?: f64;
+  readonly view?: ScrollBlock;
+};
+
+/** The handlers an element may have, by number. */
+export const PRESS: i32 = 0;
+export const HOVER: i32 = 1;
+export const KEY: i32 = 2;
+export const FOCUS: i32 = 3;
+export const BLUR: i32 = 4;
+export const POINTER_DOWN: i32 = 5;
+export const POINTER_MOVE: i32 = 6;
+export const POINTER_UP: i32 = 7;
+export const POINTER_ENTER: i32 = 8;
+export const POINTER_LEAVE: i32 = 9;
+export const DRAG_START: i32 = 10;
+export const DRAG: i32 = 11;
+export const DRAG_END: i32 = 12;
+export const LONG_PRESS: i32 = 13;
+export const CONTEXT_MENU: i32 = 14;
+export const WHEEL: i32 = 15;
+export const SCROLL: i32 = 16;
+
+const HANDLERS: Map<string, i32> = new Map<string, i32>([
+  ["onPress", PRESS],
+  ["onHover", HOVER],
+  ["onKey", KEY],
+  ["onFocus", FOCUS],
+  ["onBlur", BLUR],
+  ["onPointerDown", POINTER_DOWN],
+  ["onPointerMove", POINTER_MOVE],
+  ["onPointerUp", POINTER_UP],
+  ["onPointerEnter", POINTER_ENTER],
+  ["onPointerLeave", POINTER_LEAVE],
+  ["onDragStart", DRAG_START],
+  ["onDrag", DRAG],
+  ["onDragEnd", DRAG_END],
+  ["onLongPress", LONG_PRESS],
+  ["onContextMenu", CONTEXT_MENU],
+  ["onWheel", WHEEL],
+  ["onScroll", SCROLL],
+]);
+/** More than there are kinds. */
+const KINDS: i64 = 32;
 
 const NO_STYLES: Style[] = [];
 const NO_COLORS: Color[] = [];
@@ -64,7 +112,15 @@ export class Elements {
   /** `#shaped` is the same at every width from the one to the other. */
   #least: f64[] = [];
   #most: f64[] = [];
-  #handlers: (Fn | null)[] = [];
+  /** Which handlers each has, a bit for each kind: most have none. */
+  #handles: i32[] = [];
+  /** By the element's id times `KINDS`, and the kind. */
+  readonly #handlers: Map<i64, Fn> = new Map<i64, Fn>();
+  readonly extents: Extents = new Extents();
+  /** Those that scroll: few. */
+  readonly scrollers: Map<i32, Scroller> = new Map<i32, Scroller>();
+  /** Scrolls asked for since the stage last looked. */
+  asked: Asked[] = [];
   /** Something changed since the last frame. */
   dirty: bool = true;
   /** How often an element was moved to another place (tests, tools). */
@@ -93,9 +149,7 @@ export class Elements {
       this.#shaped.push(null);
       this.#least.push(0.0);
       this.#most.push(0.0);
-      for (let i: i64 = 0; i < HANDLERS; i++) {
-        this.#handlers.push(null);
-      }
+      this.#handles.push(0);
     }
     this.tree.measured[id] = isText;
     // No layout yet, whatever had this index before.
@@ -138,9 +192,13 @@ export class Elements {
       this.#text[n] = "";
       this.#runs[n] = null;
       this.#shaped[n] = null;
-      for (let i: i64 = 0; i < HANDLERS; i++) {
-        this.#handlers[(n as i64) * HANDLERS + i] = null;
+      for (let i: i32 = 0; this.#handles[n] !== 0; i++) {
+        this.setHandler(n, i, null);
       }
+      if (this.scrollers.size > 0) {
+        this.scrollers.delete(n);
+      }
+      this.extents.forget(n);
       this.#touch();
     }
     return freed;
@@ -158,22 +216,12 @@ export class Elements {
 
   /** An attribute as JSX gives it; `undefined` and `null` are none. */
   setAttribute(id: i32, name: string, v: AttrValue): void {
+    const which = name.startsWith("on") ? HANDLERS.get(name) : undefined;
+    if (which !== undefined) {
+      this.setHandler(id, which, typeof v === "function" ? v : null);
+      return;
+    }
     switch (name) {
-      case "onPress":
-        this.setHandler(id, PRESS, typeof v === "function" ? v : null);
-        return;
-      case "onHover":
-        this.setHandler(id, HOVER, typeof v === "function" ? v : null);
-        return;
-      case "onKey":
-        this.setHandler(id, KEY, typeof v === "function" ? v : null);
-        return;
-      case "onFocus":
-        this.setHandler(id, FOCUS, typeof v === "function" ? v : null);
-        return;
-      case "onBlur":
-        this.setHandler(id, BLUR, typeof v === "function" ? v : null);
-        return;
       case "focusTrap":
         this.trap[id] = v === true;
         return;
@@ -211,12 +259,38 @@ export class Elements {
     this.#touch();
   }
 
-  handler(id: i32, which: i64): Fn | null {
-    return this.#handlers[(id as i64) * HANDLERS + which];
+  handler(id: i32, which: i32): Fn | null {
+    const bit = (1 as i32) << which;
+    return (this.#handles[id] & bit) === 0
+      ? null
+      : this.#handlers.get((id as i64) * KINDS + (which as i64)) ?? null;
   }
 
-  setHandler(id: i32, which: i64, fn: Fn | null): void {
-    this.#handlers[(id as i64) * HANDLERS + which] = fn;
+  setHandler(id: i32, which: i32, fn: Fn | null): void {
+    const [bit, at] = [(1 as i32) << which, (id as i64) * KINDS + (which as i64)];
+    if (fn !== null) {
+      this.#handles[id] |= bit;
+      this.#handlers.set(at, fn);
+    } else if ((this.#handles[id] & bit) !== 0) {
+      this.#handles[id] ^= bit;
+      this.#handlers.delete(at);
+    }
+  }
+
+  /** Where `id`'s top left corner is in the window. */
+  origin(id: i32): [f64, f64] {
+    const t = this.tree;
+    let [x, y] = [0.0, 0.0];
+    for (let n = id; n !== NONE; n = t.parent[n]) {
+      x += t.x[n];
+      y += t.y[n];
+      const s = n === id ? null : this.scroller(n);
+      if (s !== null) {
+        x -= s.x.shown;
+        y -= s.y.shown;
+      }
+    }
+    return [x, y];
   }
 
   setStyle(id: i32, style: Style): void {
@@ -250,7 +324,36 @@ export class Elements {
     if (!sameLetters(old, style)) {
       this.#reshape(id);
     }
+    if (old.scroll !== style.scroll) {
+      this.#scrolls(id, style.scroll);
+    }
+    // How far things reach follows from these beside the layout.
+    if (!sameShadows(old.shadow, style.shadow) || cutsOff(old) !== cutsOff(style)) {
+      this.tree.forget(id);
+      this.tree.forget(this.tree.parent[id]);
+    }
     this.#touch();
+  }
+
+  /** What of `id` is outside of its box isn't seen. */
+  cuts(id: i32): bool {
+    return cutsOff(this.style[id]);
+  }
+
+  #scrolls(id: i32, how: "x" | "y" | "both" | undefined): void {
+    if (how === undefined) {
+      this.scrollers.delete(id);
+      return;
+    }
+    const s = this.scrollers.get(id) ?? new Scroller(this.named(id));
+    s.x.on = how !== "y";
+    s.y.on = how !== "x";
+    this.scrollers.set(id, s);
+  }
+
+  /** How `id` scrolls, null when it doesn't. */
+  scroller(id: i32): Scroller | null {
+    return this.style[id].scroll === undefined ? null : this.scrollers.get(id) ?? null;
   }
 
   /** The text in `id` has other letters or lines now. */
@@ -276,6 +379,8 @@ export class Elements {
     this.away[id] = !shown;
     const style = this.style[id];
     this.tree.setStyle(id, shown ? layoutOf(style) : awayOf(style));
+    // (The layout of an absolute one stays the same.)
+    this.tree.forget(this.tree.parent[id]);
     this.#touch();
   }
 
@@ -320,6 +425,12 @@ export class Elements {
     this.#least[id] = left ? Math.min(t.width, width) : width;
     this.#most[id] = width;
     return t;
+  }
+
+  /** How wide `id`'s text came out, with its padding: more than its box when it may not break. */
+  textWidth(id: i32): f64 {
+    const l = this.tree.style[id];
+    return (this.#shaped[id]?.width ?? 0.0) + l.paddingLeft + l.paddingRight;
   }
 
   /** The least width `id`'s text can have with no word broken. */
