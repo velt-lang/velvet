@@ -39,7 +39,8 @@ The names are those of SignalX's `zero`, which splits things as we do: behaviour
 | `<Button.Root>`, `<Checkbox.Root>`, `<Slider.Root>` with its track and thumb, `<Progress.Root>` | `<Button>`, `<Slider>`, `<Progress>`; `RadioGroup.Root` and `.Item`, `Tabs.Root`, `.List`, `.Tab`, `.Panel`, `Card.Root` … where there are parts to place | One part needs no name |
 | `<Slider>` with several values | one value | Until somebody needs a range |
 | `Tabs.Indicator` | each `Tabs.Tab` brings it | It goes from tab to tab by itself |
-| `Menu.CheckboxItem`, `Menu.RadioItem`, `Dialog.Cancel`, arrows of a popup | not there yet | |
+| `Menu.CheckboxItem`, `Menu.RadioItem`, arrows of a popup | not there yet | |
+| `Dialog.Cancel`, `role="alertdialog"` of `Dialog.Root` | the same | |
 | `Badge.Dot`, `Divider.Label` | what stands between the tags | |
 | `Divider` | the same, not `Separator` | |
 | `onClick` | `onPress` | Core's name: a key does it too |
@@ -136,11 +137,11 @@ From core: nothing; `Choice` (one of several) and `Slide` (a number by pointer a
   </Menu.Popup>
 </Menu.Root>
 
-<Dialog.Root model={() => state.asks} onClose={(why, value) => { if (value === "yes") remove(); }}>
+<Dialog.Root role="alertdialog" model={() => state.asks} onClose={(why, value) => { if (value === "yes") remove(); }}>
   <Dialog.Popup label="Delete the file?">
     <Dialog.Title>Delete the file?</Dialog.Title>
     <Dialog.Footer>
-      <Dialog.Close>Keep it</Dialog.Close>
+      <Dialog.Cancel>Keep it</Dialog.Cancel>
       <Dialog.Close value="yes" color="error" variant="solid">Delete</Dialog.Close>
     </Dialog.Footer>
   </Dialog.Popup>
@@ -156,6 +157,9 @@ From core: nothing; `Choice` (one of several) and `Slide` (a number by pointer a
   <Tooltip.Popup>Save the file</Tooltip.Popup>
 </Tooltip.Root>
 ```
+
+A dialog with `role="alertdialog"` interrupts, to ask before something is lost: a press beside it doesn't close it, and
+`Dialog.Cancel`, the answer that changes nothing, has the focus first, so that Enter does no harm. `onClose` is told "cancel".
 
 From core: typing finds an item, and a safe way across the corner to a menu in a menu. Looks: `menu`, `menuItem`,
 `dialog`, `popover`, `tooltip`; what opens or closes is a `button`.
@@ -234,7 +238,9 @@ wants none.
 | `autoHighlight` | always: Enter takes the first that fits | |
 | `virtual` | always | A `List` |
 | `multiple` | `MultiSelect`, `MultiCombobox` | The model is another type, and in JSX Velt passes by the overloads that `zero` tells them apart with |
-| `clearable`, `allowCustom`, `inlineComplete`, `loading`, `trigger` | later | |
+| `clearable`, with `Select.ClearTrigger`, `Combobox.ClearTrigger` and their `label` | `clearable`, `clearLabel` | One part needs no name |
+| Tab comes by the cross of a `Select` | Delete and Backspace on the closed one do the same | One stop for one control, as with the tags |
+| `allowCustom`, `inlineComplete`, `loading`, `trigger` | later | |
 | `model:open`, `model:inputValue` | `defaultOpen`, `onOpenChange`, `onInputValueChange` | later, if an app has to open it |
 
 **Several**: the model is an array, in the order they were chosen, and each change gives it a new one.
@@ -270,7 +276,7 @@ In a `MultiCombobox` each is a tag before the text, and the box grows by lines. 
 | `label` of `TagRemove` | `removeLabel` | "Remove", before the tag's text |
 
 From core: `Picker` (the list beside a field, without looks: open, the one in question, the keys) and `Finder` (typing finds
-by how a name begins, as in a menu). Looks: `listbox`, `listboxItem`, `tag`; the box is an `input`.
+by how a name begins, as in a menu). Looks: `listbox`, `listboxItem`, `tag`, `clear`; the box is an `input`.
 
 ### 2c: `Toast`
 
