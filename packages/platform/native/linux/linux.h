@@ -25,10 +25,12 @@ typedef struct {
   void (*prepare)(void);
   // After it waited: takes the events in. `ready`: the fd has some.
   void (*read)(int ready);
-  void (*minimise)(vui_window *w);
   void (*maximise)(vui_window *w, int on);
 } linux_system;
 extern const linux_system vui_wayland, vui_x11;
+
+// x11.c: where a window's content is on the screen, in points.
+void vui_x11_corner(vui_window *w, double *x, double *y);
 
 // pads.c: what the loop waits on for the gamepads (-1: nobody uses them), and what it calls when there is something.
 int vui_pads_fd(void);

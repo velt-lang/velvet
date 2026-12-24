@@ -59,6 +59,7 @@ void vui_keyboard(vui_window *w) {
   vui_event e = vui_event_of(w, VUI_FOCUS);
   e.a = has;
   vui_push(e);
+  vui_os_heard(w, VUI_HEARD_FOCUS);
   if (has) vui_pads_tell();
   vui_wake(NULL);
 }

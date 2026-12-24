@@ -1,0 +1,139 @@
+// saltlight: people from files can be seen at night: a picture of some who stand in the light near the eye, and how light
+// their faces and coats are in it against what is behind them. Without the files (tools/fetch-people.sh) there is nothing
+// to test, and `loadFolk` says so.
+
+import { Vec3, vec3 } from "velvet-math";
+import { Format, hasGpu, Texture, TextureUse } from "velvet-gpu";
+import { golden, Picture } from "velvet-golden";
+import { Camera, Renderer } from "velvet-scene3d";
+import { expect, it } from "velt/test";
+import { City, SEED } from "../src/city";
+import { Eye, lens } from "../src/eye";
+import { loadFolk } from "../src/files";
+import { disposeFolk } from "../src/folk";
+
+const WIDTH: i64 = 960;
+const HEIGHT: i64 = 600;
+const DT = 1.0 / 60.0;
+/** When some of them are together in the light, and from where one sees them. */
+const WHEN = 20.5;
+const FROM = vec3(2.0, 1.6, -18.2);
+const TO = vec3(4.6, 1.2, -14.2);
+const FOV = 40.0;
+/** Whose face and coat are measured: of each the nearest there is. */
+const SEEN: readonly string[] = ["Male_Adult_17", "Female_Adult_15", "Male_Adult_18"];
+
+/** Lighter than this it is a burnt place, not a lit one. */
+const BURNT = 180.0;
+
+/** Of somebody's pixels: how light on average, 0 to 255, which share is burnt, and how light it is behind them. */
+type Seen = { mean: f64; burnt: f64; behind: f64 };
+
+/** The lightness of a pixel, 0 to 255. */
+function light(pixels: readonly u8[], i: i64): f64 {
+  const [red, green, blue] = [pixels[i] as f64, pixels[i + 1] as f64, pixels[i + 2] as f64];
+  return red * 0.2126 + green * 0.7152 + blue * 0.0722;
+}
+
+/** What a ball of `radius` metres around `at` covers of somebody: what is another colour in `empty`, without them. */
+function look(
+  pixels: readonly u8[],
+  empty: readonly u8[],
+  camera: Camera,
+  at: Vec3,
+  radius: f64,
+): Seen {
+  const aspect = (WIDTH as f64) / (HEIGHT as f64);
+  const toView = camera.view();
+  const seen = camera.projection(aspect).transformPoint(toView.transformPoint(at));
+  const [x, y] = [(seen.x * 0.5 + 0.5) * (WIDTH as f64), (0.5 - seen.y * 0.5) * (HEIGHT as f64)];
+  const away = -toView.transformPoint(at).z;
+  const r = radius / away / Math.tan(camera.fov / 2.0) * (HEIGHT as f64) / 2.0;
+  let [sum, n, burnt, behind] = [0.0, 0.0, 0.0, 0.0];
+  for (let v = Math.ceil(y - r); v <= y + r; v++) {
+    for (let u = Math.ceil(x - r); u <= x + r; u++) {
+      const inside = u >= 0.0 && v >= 0.0 && u < (WIDTH as f64) && v < (HEIGHT as f64);
+      if (inside && Math.hypot(u - x, v - y) <= r) {
+        const i = ((v as i64) * WIDTH + (u as i64)) * 4;
+        let other = 0.0;
+        for (let k: i64 = 0; k < 3; k++) {
+          other += Math.abs((pixels[i + k] as f64) - (empty[i + k] as f64));
+        }
+        if (other > 12.0) {
+          const l = light(pixels, i);
+          sum += l;
+          burnt += l > BURNT ? 1.0 : 0.0;
+          behind += light(empty, i);
+          n += 1.0;
+        }
+      }
+    }
+  }
+  if (n < 20.0) {
+    throw new Error(`only ${n} pixels at ${x.toFixed(0)},${y.toFixed(0)}: nobody is there`);
+  }
+  return { mean: sum / n, burnt: burnt / n, behind: behind / n };
+}
+
+it("shows people's faces and coats at night", async () => {
+  const folk = await loadFolk();
+  if (folk.length === 0 || !hasGpu()) {
+    return;
+  }
+  const use = TextureUse.Target | TextureUse.Read;
+  const target = Texture.create(WIDTH as i32, HEIGHT as i32, Format.Rgba8, use);
+  const city = new City(SEED, 44, folk);
+  const eye = new Eye(city, new Renderer({ format: Format.Rgba8 }));
+  let time = 0.0;
+  while (time < WHEN) {
+    time += DT;
+    city.live(FROM, time);
+  }
+  const camera = lens(FROM, TO, FOV);
+  eye.draw(camera, target, time);
+  const pixels = target.read();
+  // The same without anybody: what is behind them.
+  for (const p of city.life.people) {
+    city.world.setVisible(p.shown.root, false);
+  }
+  eye.draw(camera, target, time);
+  const empty = target.read();
+  const picture: Picture = { width: WIDTH, height: HEIGHT, pixels };
+  const wrong = await golden("tests/golden/people.png", picture);
+  let [darkFace, darkCoat, them, behind] = [255.0, 255.0, 0.0, 0.0];
+  let glare = 0.0;
+  for (const n of SEEN) {
+    const all = city.life.people.filter((p) => p.cast.name.includes(n));
+    const p = all.toSorted((a, b) => a.at.distanceTo(FROM) - b.at.distanceTo(FROM))[0];
+    const [head, chest] = [p.shown.find("Head"), p.shown.find("Spine2")];
+    if (head === null || chest === null) {
+      throw new Error("somebody without a head");
+    }
+    // The bone is where the neck ends; the middle of the face is a hand higher.
+    const face = city.world.worldPosition(head) + vec3(0.0, 0.09, 0.0);
+    const coat = city.world.worldPosition(chest);
+    // From chin to hair, and the chest.
+    const a = look(pixels, empty, camera, face, 0.11);
+    const b = look(pixels, empty, camera, coat, 0.10);
+    console.log(
+      `${n}: head ${a.mean.toFixed(1)} before ${a.behind.toFixed(1)}, ${(a.burnt * 100.0).toFixed(1)} % burnt; coat ${b.mean.toFixed(1)} before ${b.behind.toFixed(1)}`,
+    );
+    [darkFace, darkCoat] = [Math.min(darkFace, a.mean), Math.min(darkCoat, b.mean)];
+    [them, behind] = [them + a.mean + b.mean, behind + a.behind + b.behind];
+    glare = Math.max(glare, a.burnt);
+  }
+  console.log(
+    `darkest head ${darkFace.toFixed(1)}, coat ${darkCoat.toFixed(1)}, all against what is behind ${(them / behind).toFixed(3)}, most burnt ${glare.toFixed(3)}`,
+  );
+  target.dispose();
+  city.dispose();
+  disposeFolk(folk);
+  // By how they look: at 32, 29 and 0.52 all three are people one would know again. At 23, 23 and 0.40, without the light
+  // that the city gives to people alone (`FILL`), eyes are holes and a face before a bright front is a mask.
+  expect(darkFace > 27.0).toBe(true);
+  expect(darkCoat > 26.0).toBe(true);
+  expect(them / behind > 0.45).toBe(true);
+  // Under 1 % looks right; at 5 % a neck glares, at 8 % somebody had a beard of light.
+  expect(glare < 0.03).toBe(true);
+  expect(wrong).toBe("");
+});

@@ -300,6 +300,10 @@ static void look_at_place(vui_window *w) {
   else return;
   vui_told_place(w, (x - of(w)->left) / scale, (y - of(w)->top) / scale);
 }
+void vui_x11_corner(vui_window *w, double *x, double *y) {
+  *x = w->x + of(w)->left / scale;
+  *y = w->y + of(w)->top / scale;
+}
 static void turned(vui_window *w, int32_t n) {
   (void)n;
   if (!of(w)->turning) return;
@@ -578,7 +582,11 @@ static void full(vui_window *w, int on) {
   prepare(); // the new size first
   vui_told_full(w, on);
 }
-static void minimise(vui_window *w) { x_XIconifyWindow(display, of(w)->window, screen); }
+// The window manager's to do, which says so by its state: `look_at_state`.
+static void minimise(vui_window *w) {
+  x_XIconifyWindow(display, of(w)->window, screen);
+  x_XFlush(display);
+}
 static void maximise(vui_window *w, int on) {
   ask(w, NET_WM_STATE, on, (long)atoms[MAX_VERT], (long)atoms[MAX_HORZ], 1, 0);
 }
@@ -654,10 +662,10 @@ static void frame(vui_window *w) {
 }
 
 const linux_system vui_x11 = {
-    .windows = {.open = open, .close = close_window, .show = show, .focus = take_keyboard, .title = title, .size = size,
+    .windows = {.open = open, .close = close_window, .show = show, .focus = take_keyboard, .minimise = minimise, .title = title, .size = size,
                 .limits = limits, .place = place, .full = full, .drag = drag, .cursor = cursor, .frame = frame,
                 .lock = lock, .surface = surface, .has_bar = has_bar, .parts = parts, .top = top,
                 .solid = solid, .files = files,
                 .text = vui_x11_text, .set_clipboard = vui_x11_clip_set, .ask_clipboard = vui_x11_clip_ask,
                 .clipboard_over = vui_x11_clip_over},
-    .start = start, .fd = file, .prepare = prepare, .read = take, .minimise = minimise, .maximise = maximise};
+    .start = start, .fd = file, .prepare = prepare, .read = take, .maximise = maximise};

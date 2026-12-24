@@ -78,6 +78,14 @@ int main(void) {
   take_told();
   told[0] = 0;
 
+  // Where the content is on the screen: the frame around it is counted in pixels, the window's place in points.
+  land was = *of(w);
+  double before = scale, x, y;
+  of(w)->left = 6, of(w)->top = 40, scale = 2;
+  vui_x11_corner(w, &x, &y);
+  HOLDS(x == w->x + 3 && y == w->y + 20);
+  *of(w) = was, scale = before;
+
   // The server goes: each window is told once, and the loop goes on.
   if (x_XSetIOErrorExitHandler) {
     kill(server, SIGKILL);
