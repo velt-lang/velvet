@@ -52,14 +52,17 @@ export type OnHit = {
   then?: Then;
   /** What "bounce" leaves of its speed: 0.5 without it. */
   bounce?: f64;
-  /** Others that are born there, along the way out of the shape. They are in no world themselves. */
+  /**
+   * Others that are born there, along the way out of the shape. They are in no world themselves, and no others emit
+   * them too: their steps are made with those of the ones that hit.
+   */
   emit?: Particles;
   /** How many of them for each hit: 1 without it. */
   count?: i64;
 };
 
 export type ParticlesOptions = {
-  /** Room for so many at once, made when they are first drawn. */
+  /** Room for so many at once, made when they are first drawn: up to 2.7 million. */
   capacity: i64;
   /** Seconds. */
   life: Span;
@@ -104,7 +107,7 @@ export type ParticlesOptions = {
   prewarm?: f64;
   /** Another seed, others of the same kind. */
   seed?: i64;
-  /** How far they get, in metres, if you know better. */
+  /** How far they get from the object, in metres, if you know better: what a moving one leaves behind can be farther. */
   bounds?: f64;
   /** Goes on when it can't be seen. */
   always?: bool;
@@ -135,6 +138,7 @@ class Store {
   ];
   readonly #table: Buffer;
   readonly step: Pipeline;
+  readonly #sampler: Sampler = new Sampler({ smoothMips: true });
   /** What the steps of the first and the second piece of the ring read. */
   readonly #runs: Bindings[][];
   readonly #mark: u32[] = [0, 0, 0, 0];
@@ -196,13 +200,7 @@ class Store {
    * The pipeline that draws them so, with what it reads in its group 1. It keeps a few: a mirror sees them by another
    * than the picture does.
    */
-  picture(
-    how: Picture,
-    samples: i32,
-    film: Film | undefined,
-    sampler: Sampler,
-    capacity: i64,
-  ): Shown {
+  picture(how: Picture, samples: i32, film: Film | undefined, capacity: i64): Shown {
     const all = this.#pictures;
     const texture = film?.texture ?? null;
     for (let i: i64 = 0; i < (all.length as i64); i++) {
@@ -224,7 +222,7 @@ class Store {
     });
     const reads: Resource[] = [this.kind, this.grains, this.dress];
     if (texture !== null) {
-      reads.push(texture, sampler);
+      reads.push(texture, this.#sampler);
     }
     if (!how.adds) {
       reads.push(this.sorter(capacity).order);
@@ -255,12 +253,17 @@ class Store {
         b.dispose();
       }
     }
+    this.#sampler.dispose();
     for (const b of [this.grains, this.kind, this.dress, this.born, this.#table, ...this.pieces]) {
       b.dispose();
     }
   }
 }
 
+/** As many as fit into the 128 MiB that every GPU lets a shader read at once. */
+const MOST: i64 = 128 * 1024 * 1024 / (GRAIN * 4);
+/** `Particles` made so far. */
+let made: i64 = 0;
 /** Another number after every change of any. */
 let changes: i64 = 0;
 
@@ -276,7 +279,11 @@ export class Particles extends Drawn {
   readonly #clock: Clock = new Clock();
   readonly #ring: Ring;
   #store: Store | null = null;
-  readonly #sampler: Sampler = new Sampler({ smoothMips: true });
+  /** The device its image was given on. */
+  #device: i32 = -1;
+  readonly #id: i64;
+  /** Whose hits let them be born: its `#id`, or 0. */
+  #by: i64 = 0;
   /** Where the emitter is, and was after the last step: a matrix's rows. */
   #place: f64[] = new Array<f64>(12).fill(0.0);
   #before: f64[] = new Array<f64>(12).fill(0.0);
@@ -292,11 +299,14 @@ export class Particles extends Drawn {
   constructor(options: ParticlesOptions) {
     super();
     const { capacity } = options;
-    if (!(capacity >= 1 && capacity <= 4000000)) {
-      throw new RangeError(`particles: a capacity of ${capacity}: there can be 1 to 4 million`);
+    if (!(capacity >= 1 && capacity <= MOST)) {
+      throw new RangeError(`particles: a capacity of ${capacity}: there can be 1 to ${MOST}`);
     }
     this.capacity = capacity;
+    made += 1;
+    this.#id = made;
     this.#o = { ...options };
+    this.#device = gpuGeneration();
     this.#ring = new Ring(capacity);
     this.#check();
     this.#write();
@@ -314,9 +324,13 @@ export class Particles extends Drawn {
     }
     const other = this.#o.onHit?.emit;
     this.#o = { ...this.#o, ...options };
+    if (options.image !== undefined) {
+      this.#device = gpuGeneration();
+    }
     this.#check();
     this.#write();
     if (this.#o.onHit?.emit !== other) {
+      this.#leave(other);
       this.#store?.dispose();
       this.#store = null;
     }
@@ -359,8 +373,30 @@ export class Particles extends Drawn {
       if (other === this || other.#o.onHit?.emit !== undefined) {
         throw new TypeError("particles: those that a hit emits can't emit others themselves");
       }
+      this.#claim(other);
       other.#emitted = true;
     }
+  }
+
+  /** `other` are born by the hits of these, and of no others: their steps would be made twice in a picture. */
+  #claim(other: Particles): void {
+    if (other.#by !== 0 && other.#by !== this.#id) {
+      throw new TypeError(
+        "particles: only one kind can emit these by its hits: make others for each, or dispose the first that did",
+      );
+    }
+    other.#by = this.#id;
+  }
+
+  #leave(other: Particles | undefined): void {
+    if (other !== undefined && other.#by === this.#id) {
+      other.#by = 0;
+    }
+  }
+
+  /** Its image went with a lost GPU, and they are drawn without one: make it again and `set` it. */
+  get imageLost(): bool {
+    return this.#o.image !== undefined && this.#device !== gpuGeneration();
   }
 
   override get version(): i64 {
@@ -414,9 +450,12 @@ export class Particles extends Drawn {
     }
     have?.dispose();
     const other = this.#o.onHit?.emit;
-    const made = new Store(this.capacity, other === undefined ? null : other.#storeNow());
-    this.#store = made;
-    return made;
+    if (other !== undefined) {
+      this.#claim(other);
+    }
+    const store = new Store(this.capacity, other === undefined ? null : other.#storeNow());
+    this.#store = store;
+    return store;
   }
 
   /** Writes what only changes with the options, so that a picture takes no memory. */
@@ -440,6 +479,11 @@ export class Particles extends Drawn {
   }
 
   override prepare(sight: Sight): void {
+    if (this.#by !== 0) {
+      throw new TypeError(
+        "particles: these are born by the hits of others, and drawn with them: they can't be in a world themselves",
+      );
+    }
     const store = this.#storeNow();
     const place = this.#place;
     if (this.#o.follow ?? false) {
@@ -543,9 +587,9 @@ export class Particles extends Drawn {
     if (there.count === 0) {
       return;
     }
-    const [adds, film] = [this.#o.additive ?? false, this.#o.image];
+    const [adds, film] = [this.#o.additive ?? false, this.imageLost ? undefined : this.#o.image];
     const how: Picture = { part: sight.part, adds, soft, image: film !== undefined };
-    const shown = store.picture(how, sight.samples, film, this.#sampler, this.capacity);
+    const shown = store.picture(how, sight.samples, film, this.capacity);
     pass.pipeline(shown.pipeline);
     pass.bind(0, sight.bind(shown.pipeline));
     pass.bind(1, shown.bindings);
@@ -566,6 +610,7 @@ export class Particles extends Drawn {
   dispose(): void {
     this.#store?.dispose();
     this.#store = null;
+    this.#leave(this.#o.onHit?.emit);
   }
 
   [Symbol.dispose](): void {

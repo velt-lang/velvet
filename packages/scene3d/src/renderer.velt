@@ -28,7 +28,7 @@ import { Chain, Effect } from "./effect";
 import { Kept } from "./kept";
 import { DRAW, DrawList } from "./list";
 import { Look, shaderIn } from "./material";
-import { shaderAt } from "./own";
+import { castsOwn, shaderAt } from "./own";
 import { Memory } from "./memory";
 import { Pipelines, Recipe } from "./pipelines";
 import {
@@ -129,13 +129,15 @@ class Stage {
   readonly read: bool;
   /** Its own for good. */
   readonly number: i64;
+  /** Of effects, made so far. */
+  chainsMade: i64 = 0;
   readonly light: Texture;
   readonly depth: Texture;
   readonly uniforms: Uniforms = new Uniforms(16);
   readonly bindings: Bindings;
   #glare: Glare | null = null;
   #small: Small | null = null;
-  #chain: Chain | null = null;
+  readonly #chains: Kept<Chain> = new Kept<Chain>((c) => c.dispose());
 
   /** `read`: something reads its depth. */
   constructor(width: i32, height: i32, samples: i32, finish: Pipeline, read: bool) {
@@ -162,18 +164,23 @@ class Stage {
 
   /** What the app's `effects` run in, for a target of `format`; null without any. */
   chain(effects: readonly Effect[], samples: i32, format: i32): Chain | null {
-    const have = this.#chain;
-    if (have !== null && have.is(effects)) {
-      return have;
-    }
-    have?.dispose();
-    this.#chain = null;
     if (effects.length === 0) {
       return null;
     }
-    const made = new Chain(effects, this.light, samples, this.uniforms, finishOptions(format));
-    this.#chain = made;
-    return made;
+    // (Cameras with one size of picture may each have others.)
+    const all = this.#chains;
+    for (let i: i64 = 0; i < all.length; i++) {
+      if (all.at(i).is(effects)) {
+        return all.use(i);
+      }
+    }
+    this.chainsMade += 1;
+    return all.add(new Chain(effects, this.light, samples, this.uniforms, finishOptions(format)));
+  }
+
+  /** Lets go of what was not used for long. */
+  sweep(): void {
+    this.#chains.sweep();
   }
 
   /** What the picture is before it is enlarged, made when it is first asked for. */
@@ -204,8 +211,7 @@ class Stage {
     this.#glare = null;
     this.#small?.dispose();
     this.#small = null;
-    this.#chain?.dispose();
-    this.#chain = null;
+    this.#chains.dispose();
     this.bindings.dispose();
     this.uniforms.dispose();
     this.light.dispose();
@@ -307,8 +313,7 @@ function aside(recipe: Recipe): Promise<Pipeline> {
 function casterLook(look: i64): i64 {
   const holes = (look & Look.Holes) !== 0;
   const shader = shaderAt(shaderIn(look));
-  // One of the app's counts when it moves the corners, or says where the holes are.
-  const own = shader !== null && (shader.moves || (holes && shader.cuts)) ? ~(Look.Own - 1) : 0;
+  const own = shader !== null && castsOwn(shader, holes) ? ~(Look.Own - 1) : 0;
   return look & (own | (holes ? Look.Holes | Look.Maps | Look.Bones : Look.Bones));
 }
 
@@ -323,6 +328,13 @@ function casterOf(look: i64): Recipe {
     name: "scene3d/shadow",
   };
   return { shader: casterShader(look), options };
+}
+
+/** How long the longest of the ways right, up and back is once `m` has made it another. */
+function longest(m: Mat4): f64 {
+  const { x, y, z } = m;
+  const most = Math.max(x.x * x.x + x.y * x.y + x.z * x.z, y.x * y.x + y.y * y.y + y.z * y.z);
+  return Math.sqrt(Math.max(most, z.x * z.x + z.y * z.y + z.z * z.z));
 }
 
 /** What `#plan` got ready. */
@@ -414,6 +426,8 @@ export class Renderer {
 
   /** How often it needed textures of another size (tests). */
   stagesMade: i64 = 0;
+  /** And of what effects run in. */
+  chainsMade: i64 = 0;
   #format: i32;
   #samples: i32;
   #linear: bool;
@@ -490,7 +504,9 @@ export class Renderer {
     this.#kept = this.#keepDepth ? stage : null;
     view.prepare(target, stage.light, memory, sky);
     this.#gather(kit, world, view, memory, stage);
+    const chains = stage.chainsMade;
     const chain = this.#linear ? null : stage.chain(camera.after, this.#samples, this.#format);
+    this.chainsMade += stage.chainsMade - chains;
     const more = chain?.send(world.time) ?? 0;
     const glare = this.#finish(stage, chain, world, camera);
     this.stats.shadows = 0;
@@ -511,6 +527,7 @@ export class Renderer {
     if (this.#frame % SWEEP === 0) {
       kit.views.sweep();
       kit.stages.sweep();
+      stage.sweep();
     }
   }
 
@@ -643,7 +660,9 @@ export class Renderer {
       }
       const place = world.matrix(world.drawer(i));
       const { x, y, z } = place.w;
-      if (!frustum.touchesSphere({ center: { x, y, z }, radius: drawn.reach })) {
+      // (Not less for a small one: what pulls at things, as weight and wind do, is as strong there.)
+      const larger = Math.max(1.0, longest(place));
+      if (!frustum.touchesSphere({ center: { x, y, z }, radius: drawn.reach * larger })) {
         continue;
       }
       const { soft } = drawn;
@@ -696,12 +715,7 @@ export class Renderer {
     const pass = this.#begin(
       soft
         ? { name: "scene3d/drawn", color: stage.light }
-        : {
-          name: "scene3d/drawn",
-          color: stage.light,
-          depth: stage.depth,
-          dropDepth: !stage.read,
-        },
+        : { name: "scene3d/drawn", color: stage.light, depth: stage.depth, dropDepth: !stage.read },
     );
     for (let i: i64 = 0; i < n; i++) {
       const { drawn, sight } = all[i];
