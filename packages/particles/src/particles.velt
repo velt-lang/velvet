@@ -17,8 +17,10 @@ import {
 } from "velvet-gpu";
 import { Mat4, vec3, Vec3, ZERO } from "velvet-math";
 import { Color, Drawn, Sight, WHITE } from "velvet-scene3d";
+import { Air } from "./air";
 import { Clock, grown, piece, Range, Ring, WARM } from "./clock";
 import {
+  carries,
   Emitter,
   farthest,
   least,
@@ -83,6 +85,8 @@ export type ParticlesOptions = {
   wind?: Vec3;
   /** Whirls in the air: metres a second, and how large they are. */
   turbulence?: { strength: f64; size: f64 };
+  /** What moves through the air and pushes it aside: one for as many kinds as you like. */
+  air?: Air;
   /** Metres across; with several: over its life. */
   size?: f64 | f64[];
   /** With several: over its life. Over white it glows, for bloom. */
@@ -98,6 +102,11 @@ export type ParticlesOptions = {
   lit?: bool;
   /** Metres before something solid in which it fades, so that no edge shows. */
   soft?: f64;
+  /**
+   * Nearer to the eye than so many metres it fades, and in the first quarter of that it isn't drawn at all: a cloud that
+   * somebody walks through. 0 without it.
+   */
+  near?: f64;
   onHit?: OnHit;
   /** Around the camera, from the object's place as seen from there. */
   follow?: bool;
@@ -118,6 +127,7 @@ type Shown = {
   readonly part: string;
   readonly adds: bool;
   readonly soft: bool;
+  readonly near: bool;
   readonly samples: i32;
   readonly texture: Texture | null;
   readonly pipeline: Pipeline;
@@ -137,30 +147,67 @@ class Store {
     new Buffer(16, BufferUse.Uniform),
   ];
   readonly #table: Buffer;
-  readonly step: Pipeline;
+  #step: Pipeline;
+  /** Whether its solids can go with the object. */
+  #carries: bool;
   readonly #sampler: Sampler = new Sampler({ smoothMips: true });
   /** What the steps of the first and the second piece of the ring read. */
-  readonly #runs: Bindings[][];
+  #runs: Bindings[][];
+  #air: Air | null;
+  readonly #emits: bool;
+  readonly #reads: Resource[];
   readonly #mark: u32[] = [0, 0, 0, 0];
   readonly #pictures: Shown[] = [];
   #pass: ComputePass | null = null;
   #sorter: Sorter | null = null;
 
-  constructor(capacity: i64, other: Store | null) {
+  constructor(capacity: i64, other: Store | null, carries: bool, air: Air | null) {
     this.grains = new Buffer(capacity * GRAIN * 4, BufferUse.Storage, "particles");
     this.#table = new Buffer((WARM + 1) * STEP * 4, BufferUse.Storage);
-    this.step = Pipeline.compute(stepShader(other !== null), "main", "particles/step");
     const all: Resource[] = [this.kind, this.grains, this.#table];
     if (other !== null) {
       all.push(other.kind, other.grains, other.born);
     }
-    const main = this.step.bind(0, all);
-    this.#runs = this.pieces.map((p) => [main, this.step.bind(1, [p])]);
+    this.#reads = all;
+    this.#emits = other !== null;
+    this.#carries = carries;
+    this.#air = air;
+    air?.enter();
+    this.#step = stepOf(this.#emits, carries, air !== null);
+    this.#runs = this.#bound(this.#step);
   }
 
-  /** Lets those of `range` make `steps` steps, whose rows are in `table`. */
-  run(range: Range, capacity: i64, table: readonly f32[], steps: i64): void {
-    this.#table.write(table, 0, (steps + 1) * STEP);
+  #bound(step: Pipeline): Bindings[][] {
+    const air = this.#air;
+    const main = step.bind(0, air === null ? this.#reads : [...this.#reads, air.sent()]);
+    return this.pieces.map((p) => [main, step.bind(1, [p])]);
+  }
+
+  /** Makes the steps those of particles whose solids go with the object or stand still, in this air; all that fly go on. */
+  carry(carries: bool, air: Air | null): void {
+    if (carries !== this.#carries || air !== this.#air) {
+      this.#carries = carries;
+      this.#unbind();
+      air?.enter();
+      this.#air?.leave();
+      this.#air = air;
+      this.#step = stepOf(this.#emits, carries, air !== null);
+      this.#runs = this.#bound(this.#step);
+    }
+  }
+
+  #unbind(): void {
+    for (const run of this.#runs) {
+      for (const b of run) {
+        b.dispose();
+      }
+    }
+    this.#runs = [];
+  }
+
+  /** Lets those of `range` make `steps` steps, whose rows are in `table`, and one more if the object `jumped`. */
+  run(range: Range, capacity: i64, table: readonly f32[], steps: i64, jumped: bool): void {
+    this.#table.write(table, 0, (steps + (jumped ? 2 : 1)) * STEP);
     const mark = this.#mark;
     mark[2] = steps as u32;
     for (let i: i64 = 0; i < 2; i++) {
@@ -178,7 +225,7 @@ class Store {
     for (let i: i64 = 0; i < 2; i++) {
       const { count } = piece(range, capacity, i === 1);
       if (count > 0) {
-        pass.run(this.step, this.#runs[i], ((count + GROUP - 1) / GROUP) as i32);
+        pass.run(this.#step, this.#runs[i], ((count + GROUP - 1) / GROUP) as i32);
       }
     }
     pass.end();
@@ -205,7 +252,8 @@ class Store {
     const texture = film?.texture ?? null;
     for (let i: i64 = 0; i < (all.length as i64); i++) {
       const p = all[i];
-      const same = p.part === how.part && p.adds === how.adds && p.soft === how.soft;
+      const same =
+        p.part === how.part && p.adds === how.adds && p.soft === how.soft && p.near === how.near;
       if (same && p.samples === samples && p.texture === texture) {
         return p;
       }
@@ -227,11 +275,12 @@ class Store {
     if (!how.adds) {
       reads.push(this.sorter(capacity).order);
     }
-    const { part, adds, soft } = how;
+    const { part, adds, soft, near } = how;
     const made = {
       part,
       adds,
       soft,
+      near,
       samples,
       texture,
       pipeline,
@@ -248,16 +297,18 @@ class Store {
     this.#pictures.length = 0;
     this.#sorter?.dispose();
     this.#sorter = null;
-    for (const run of this.#runs) {
-      for (const b of run) {
-        b.dispose();
-      }
-    }
+    this.#unbind();
+    this.#air?.leave();
+    this.#air = null;
     this.#sampler.dispose();
     for (const b of [this.grains, this.kind, this.dress, this.born, this.#table, ...this.pieces]) {
       b.dispose();
     }
   }
+}
+
+function stepOf(emits: bool, carries: bool, pushed: bool): Pipeline {
+  return Pipeline.compute(stepShader(emits, carries, pushed), "main", "particles/step");
 }
 
 /** As many as fit into the 128 MiB that every GPU lets a shader read at once. */
@@ -288,8 +339,12 @@ export class Particles extends Drawn {
   #place: f64[] = new Array<f64>(12).fill(0.0);
   #before: f64[] = new Array<f64>(12).fill(0.0);
   #placed: bool = false;
+  /** It didn't move from there to here: it was put here. */
+  #jumped: bool = false;
   /** How far they get. */
   #far: f64 = 0.0;
+  /** Some of what they hit goes with the object. */
+  #carries: bool = false;
   readonly #table: f32[] = new Array<f32>((WARM + 1) * STEP).fill(0.0);
   readonly #numbers: f32[] = new Array<f32>(KIND).fill(0.0);
   readonly #dress: f32[] = new Array<f32>(DRESS).fill(0.0);
@@ -306,7 +361,8 @@ export class Particles extends Drawn {
     made += 1;
     this.#id = made;
     this.#o = { ...options };
-    this.#device = gpuGeneration();
+    // (Without one no graphics card is opened before they are drawn.)
+    this.#device = options.image === undefined ? -1 : gpuGeneration();
     this.#ring = new Ring(capacity);
     this.#check();
     this.#write();
@@ -350,6 +406,16 @@ export class Particles extends Drawn {
   /** Lets `count` be born at once, with the next step. */
   burst(count: i64): void {
     this.#burst += count > 0 ? count : 0;
+    this.#changed();
+  }
+
+  /**
+   * Their object was put elsewhere and didn't move there, as at a respawn or through a door: say it before the next
+   * picture. Then nobody is born along the way, and solids that go with the object hit nothing on it; what stays on such a
+   * solid is put there with it. After a pause (unseen, or time stood still for long) it is so by itself.
+   */
+  jumped(): void {
+    this.#jumped = true;
     this.#changed();
   }
 
@@ -446,6 +512,7 @@ export class Particles extends Drawn {
   #storeNow(): Store {
     const have = this.#store;
     if (have !== null && have.device === gpuGeneration()) {
+      have.carry(this.#carries, this.#o.air ?? null);
       return have;
     }
     have?.dispose();
@@ -453,7 +520,12 @@ export class Particles extends Drawn {
     if (other !== undefined) {
       this.#claim(other);
     }
-    const store = new Store(this.capacity, other === undefined ? null : other.#storeNow());
+    const store = new Store(
+      this.capacity,
+      other === undefined ? null : other.#storeNow(),
+      this.#carries,
+      this.#o.air ?? null,
+    );
     this.#store = store;
     return store;
   }
@@ -462,6 +534,7 @@ export class Particles extends Drawn {
   #write(): void {
     const [o, d, ways] = [this.#o, this.#dress, this.#ways()];
     this.#far = farthest(ways);
+    this.#carries = carries(ways.shapes);
     writeKind(this.#numbers, ways);
     const color = o.color ?? WHITE;
     writeColors(d, 0, Array.isArray(color) ? color as Color[] : [color as Color]);
@@ -475,6 +548,7 @@ export class Particles extends Drawn {
     d[31] = o.lit ?? false ? 1.0 : 0.0;
     d[32] = Math.max((film?.columns ?? 1) as f64, 1.0) as f32;
     d[33] = Math.max((film?.rows ?? 1) as f64, 1.0) as f32;
+    d[35] = Math.max(o.near ?? 0.0, 0.0) as f32;
     d[34] = film?.over === "life" ? 1.0 : 0.0;
   }
 
@@ -492,6 +566,7 @@ export class Particles extends Drawn {
       rowsOf(place, sight.place);
     }
     const steps = this.#clock.due(sight.world.time, this.#o.prewarm ?? 0.0);
+    this.#jumped = this.#jumped || this.#clock.paused;
     const center = vec3(place[3], place[7], place[11]);
     writeCenter(this.#numbers, center, this.capacity);
     store.kind.write(this.#numbers);
@@ -517,9 +592,22 @@ export class Particles extends Drawn {
   }
 
   #go(store: Store, steps: i64): void {
+    // (Before the pass that reads it; the first of all that fly in it sends it.)
+    this.#o.air?.sent();
+    this.#o.onHit?.emit?.options.air?.sent();
     const place = this.#place;
-    const before = this.#placed ? this.#before : place;
+    const jumped = this.#jumped && this.#placed;
+    const before = this.#placed && !jumped ? this.#before : place;
+    this.#jumped = false;
     const [table, ring] = [this.#table, this.#ring];
+    // Then one row more says where it was, for what stays on it. (Only the very first picture has as many steps as there are
+    // rows, and before that it was nowhere.)
+    table[12] = jumped ? 1.0 : 0.0;
+    if (jumped) {
+      for (let j: i64 = 0; j < 12; j++) {
+        table[(steps + 1) * STEP + j] = this.#before[j] as f32;
+      }
+    }
     const alive = ring.alive;
     let born: i64 = 0;
     for (let i: i64 = 0; i <= steps; i++) {
@@ -540,7 +628,7 @@ export class Particles extends Drawn {
     [this.#place, this.#before, this.#placed] = [this.#before, place, true];
     const range = grown(alive, born, this.capacity);
     if (range.count > 0) {
-      store.run(range, this.capacity, table, steps);
+      store.run(range, this.capacity, table, steps, jumped);
     }
     const other = this.#o.onHit?.emit;
     if (other !== undefined) {
@@ -548,7 +636,9 @@ export class Particles extends Drawn {
       for (let i: i64 = 1; i <= steps; i++) {
         table[i * STEP + 13] = 0.0;
       }
-      other.#storeNow().run({ first: 0, count: other.capacity }, other.capacity, table, steps);
+      other
+        .#storeNow()
+        .run({ first: 0, count: other.capacity }, other.capacity, table, steps, jumped);
     }
   }
 
@@ -588,7 +678,8 @@ export class Particles extends Drawn {
       return;
     }
     const [adds, film] = [this.#o.additive ?? false, this.imageLost ? undefined : this.#o.image];
-    const how: Picture = { part: sight.part, adds, soft, image: film !== undefined };
+    const near = this.#dress[35] > 0.0;
+    const how: Picture = { part: sight.part, adds, soft, near, image: film !== undefined };
     const shown = store.picture(how, sight.samples, film, this.capacity);
     pass.pipeline(shown.pipeline);
     pass.bind(0, sight.bind(shown.pipeline));

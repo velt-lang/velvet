@@ -48,7 +48,9 @@ export const Todos = component(({ signal }) => {
    that object (`any` access by key: 62 ns for a small one; `Object.assign` on a type parameter is velt
    #5419) and the component renders again only if a field differs. A new function in an `on…` prop is
    written but is no reason to render: `onPress={() => props.onPress?.()}` calls the newest. Only a render
-   that passes it on, `onPress={props.onPress}`, runs again for it, as in SignalX.
+   that passes it on, `onPress={props.onPress}`, runs again for it, as in SignalX. `<Inner {...props} />` passes on
+   all that the component is given now, and hears when that is more or less. What stands between its tags isn't among
+   them, nor are its `slots` and `ref`: give those on by themselves, `<Inner {...props}>{slots.default?.()}</Inner>`.
 5. **Slots:** what stands between a component's tags is `slots.default?.()`; named ones and ones with a value
    are given with `slots={{ row: (n) => … }}`. An absent one is `undefined`.
 6. **Names are SignalX's:** `component(setup, { name })`, `signal` in the context and imported, `onMounted`,

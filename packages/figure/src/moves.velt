@@ -1,0 +1,531 @@
+// figure: `moves`, the movements a person needs, worked out for any model that a `RagdollPlan` knows: standing, walking,
+// getting up from the back and from the front. All of it is ours: numbers here, and no data of anybody else.
+
+import { Foot, Hand, Stance, Stances } from "./stance";
+import { RagdollPlan } from "velvet-ragdoll";
+import { Clip } from "velvet-scene3d";
+
+/** Of `moves`: what a clip is called. */
+export const STAND = "stand";
+export const WALK = "walk";
+export const RISE_BACK = "rise from the back";
+export const RISE_FRONT = "rise from the front";
+
+/** How far before the root the hips are where these two begin, in metres: `Figure` puts the root so that they are where it lies. */
+export const LIES_BACK: f64 = -0.50;
+export const LIES_FRONT: f64 = -0.30;
+
+/** Half a step, how long two of them take, and for how much of that a foot is on the ground. */
+const [STEP, CYCLE, DOWN]: [f64, f64, f64] = [0.32, 1.02, 0.6];
+/** How high the ankle is over the ground in one who stands, and how high the hips are. */
+export const ANKLE: f64 = 0.09;
+const HIPS: f64 = 0.935;
+
+type Triple = [f64, f64, f64];
+
+/** 0 at 0 and before, 1 at 1 and after, softly between. */
+function soft(x: f64): f64 {
+  const t = Math.min(Math.max(x, 0.0), 1.0);
+  return t * t * (3.0 - 2.0 * t);
+}
+
+function foot(at: Triple, toes: f64 = 0.0, knee: Triple = [0.08, 0.0, 1.0]): Foot {
+  return { at, toes, knee };
+}
+
+/** A hand that hangs: how far it is before the hips. */
+function hangs(side: f64, before: f64, high: f64 = 0.86): Hand {
+  const far = Math.abs(before);
+  return {
+    at: [side * 0.27, high + far * far * 0.35, before],
+    fingers: [0.05, -1.0, 0.18 + before * 0.6],
+    palm: [-1.0, 0.0, 0.1],
+    elbow: [0.35, 0.0, -1.0],
+  };
+}
+
+/** Where a foot is at `u` of the walk, 0 to 1 from where it comes down: before the hips, over the ground, its toes. */
+function step(u: f64): Triple {
+  if (u < DOWN) {
+    // It goes back as fast as the walker goes on, and turns over its toes in the end.
+    const rolls = Math.max((u - 0.38) / (DOWN - 0.38), 0.0) ** 2.0;
+    const comes = Math.max(1.0 - u / 0.09, 0.0);
+    return [
+      STEP - 2.0 * STEP * u / DOWN + 0.03 * rolls,
+      ANKLE + 0.075 * rolls,
+      34.0 * rolls - 15.0 * comes,
+    ];
+  }
+  const w = (u - DOWN) / (1.0 - DOWN);
+  const from = -STEP + 0.03;
+  const high = ANKLE + 0.075 * (1.0 - w) ** 2.0 + 0.05 * Math.sin(Math.PI * w);
+  return [from + (STEP - from) * soft(w), high, 34.0 - 49.0 * soft(w / 0.8)];
+}
+
+function walking(t: f64): Stance {
+  const u = t / CYCLE;
+  const round = Math.PI * 2.0;
+  const wave = Math.cos(round * u);
+  const [lz, ly, lt] = step(u);
+  const [rz, ry, rt] = step((u + 0.5) % 1.0);
+  return {
+    hips: [
+      -0.018 * Math.cos(round * (u - 0.3)),
+      HIPS - 0.04 + 0.014 * Math.cos(round * 2.0 * (u - 0.3)),
+      0.0,
+    ],
+    tilt: 2.0,
+    // The left hip goes with its leg, the shoulders against it.
+    turn: -5.0 * wave,
+    lean: 0.0,
+    back: 2.0,
+    twist: 11.0 * wave,
+    head: -3.0,
+    feet: [foot([-0.09, ly, lz], lt), foot([0.09, ry, rz], rt)],
+    hands: [hangs(-1.0, 0.04 - 0.20 * wave), hangs(1.0, 0.04 + 0.20 * wave)],
+  };
+}
+
+/** `t` of 8 seconds: the weight goes from one leg to the other, the chest breathes. */
+function standing(t: f64): Stance {
+  const round = Math.PI * 2.0;
+  const weight = Math.tanh(1.8 * Math.sin(round * t / 8.0));
+  const breath = Math.sin(round * t / 4.0);
+  return {
+    hips: [0.022 * weight, HIPS - 0.004 * weight * weight, 0.0],
+    tilt: 0.0,
+    turn: 0.0,
+    lean: 0.0,
+    back: 2.0 - breath,
+    twist: 2.0 * weight,
+    head: 0.0,
+    feet: [foot([-0.10, ANKLE, 0.02]), foot([0.10, ANKLE, -0.02])],
+    hands: [hangs(-1.0, 0.04), hangs(1.0, 0.04)],
+  };
+}
+
+/** A stance at a time of a movement. */
+type Key = { t: f64; s: Stance };
+
+/** What a stance is in numbers, to go from one to the next. */
+function flat(s: Stance): f64[] {
+  const out = [...s.hips, s.tilt, s.turn, s.lean, s.back, s.twist, s.head];
+  const add = ([x, y, z]: Triple) => {
+    out.push(x, y, z);
+  };
+  for (const { at, toes, knee } of s.feet) {
+    add(at);
+    out.push(toes);
+    add(knee);
+  }
+  for (const { at, fingers, palm, elbow } of s.hands) {
+    for (const each of [at, fingers, palm, elbow]) {
+      add(each);
+    }
+  }
+  return out;
+}
+
+function unflat(v: readonly f64[]): Stance {
+  const three = (i: i64): Triple => [v[i], v[i + 1], v[i + 2]];
+  const [f, h]: [(i: i64) => Foot, (i: i64) => Hand] = [
+    (i) => ({ at: three(i), toes: v[i + 3], knee: three(i + 4) }),
+    (i) => ({ at: three(i), fingers: three(i + 3), palm: three(i + 6), elbow: three(i + 9) }),
+  ];
+  return {
+    hips: three(0),
+    tilt: v[3],
+    turn: v[4],
+    lean: v[5],
+    back: v[6],
+    twist: v[7],
+    head: v[8],
+    feet: [f(9), f(16)],
+    hands: [h(23), h(35)],
+  };
+}
+
+/** Numbers of a hand's and a foot's heights in `flat`. */
+const HEIGHTS: readonly [i64, f64][] = [
+  [10, ANKLE],
+  [17, ANKLE],
+  [24, 0.025],
+  [36, 0.025],
+];
+
+/**
+ * From key to key with an even slope through each (Catmull and Rom's), but a number that is the same in two keys stays that
+ * between them: a hand on the ground doesn't slide.
+ */
+function between(keys: readonly Key[], t: f64): Stance {
+  let i = 0;
+  while (i < keys.length - 2 && keys[i + 1].t <= t) {
+    i += 1;
+  }
+  const [a, b] = [keys[i], keys[i + 1]];
+  const long = b.t - a.t;
+  const k = Math.min(Math.max((t - a.t) / long, 0.0), 1.0);
+  const [p, q] = [flat(a.s), flat(b.s)];
+  const before = i > 0 ? flat(keys[i - 1].s) : p;
+  const after = i < keys.length - 2 ? flat(keys[i + 2].s) : q;
+  const spanA = i > 0 ? b.t - keys[i - 1].t : long;
+  const spanB = i < keys.length - 2 ? keys[i + 2].t - a.t : long;
+  const slope = (x: f64, y: f64, z: f64, span: f64): f64 => {
+    // None at a turning point and beside a rest: it never goes beyond its keys.
+    if ((y - x) * (z - y) <= 0.0) {
+      return 0.0;
+    }
+    const mean = (z - x) / span * long;
+    const most = 3.0 * Math.min(Math.abs(y - x), Math.abs(z - y));
+    return Math.sign(mean) * Math.min(Math.abs(mean), most);
+  };
+  const [k2, k3] = [k * k, k * k * k];
+  const out = p.map((x, n) => {
+    const y = q[n];
+    const m = i > 0 ? slope(before[n], x, y, spanA) : 0.0;
+    const l = i < keys.length - 2 ? slope(x, y, after[n], spanB) : 0.0;
+    return (2.0 * k3 - 3.0 * k2 + 1.0) * x +
+      (k3 - 2.0 * k2 + k) * m +
+      (3.0 * k2 - 2.0 * k3) * y +
+      (k3 - k2) * l;
+  });
+  for (const [n, least] of HEIGHTS) {
+    out[n] = Math.max(out[n], least);
+  }
+  return unflat(out);
+}
+
+const FLAT: Triple = [0.0, -1.0, 0.0];
+
+/** A hand flat on the ground, its fingers to the front, or out and back. */
+function planted(
+  x: f64,
+  z: f64,
+  fingers: Triple = [0.15, 0.0, 1.0],
+  elbow: Triple = [1.0, 0.2, -0.6],
+): Hand {
+  return { at: [x, 0.035, z], fingers, palm: FLAT, elbow };
+}
+
+/** On its face, the head to the front: push up onto the knees, one foot under, and up. */
+function fromFront(): Key[] {
+  const end = standing(0.0);
+  const [toe, ground]: [f64, f64] = [60.0, 0.115];
+  return [
+    {
+      t: 0.0,
+      s: {
+        hips: [0.0, 0.12, LIES_FRONT],
+        tilt: 88.0,
+        turn: 0.0,
+        lean: 0.0,
+        back: 2.0,
+        twist: 0.0,
+        head: -12.0,
+        feet: [
+          foot([-0.11, 0.10, -1.13], 78.0, [0.15, -1.0, 0.0]),
+          foot([0.11, 0.10, -1.13], 78.0, [0.15, -1.0, 0.0]),
+        ],
+        hands: [planted(-0.34, 0.16), planted(0.34, 0.16)],
+      },
+    },
+    // The chest comes up on the arms.
+    {
+      t: 0.45,
+      s: {
+        hips: [0.0, 0.15, -0.30],
+        tilt: 80.0,
+        turn: 0.0,
+        lean: 0.0,
+        back: -24.0,
+        twist: 0.0,
+        head: -22.0,
+        feet: [
+          foot([-0.12, ground, -1.08], toe, [0.25, -1.0, 0.1]),
+          foot([0.12, ground, -1.10], toe, [0.2, -1.0, 0.1]),
+        ],
+        hands: [planted(-0.30, 0.16), planted(0.30, 0.16)],
+      },
+    },
+    // On hands and knees.
+    {
+      t: 1.0,
+      s: {
+        hips: [0.0, 0.47, -0.42],
+        tilt: 72.0,
+        turn: 0.0,
+        lean: 0.0,
+        back: -2.0,
+        twist: 0.0,
+        head: -20.0,
+        feet: [
+          foot([-0.12, ground, -0.80], toe, [0.15, -0.6, 1.0]),
+          foot([0.12, ground, -0.82], toe, [0.15, -0.6, 1.0]),
+        ],
+        hands: [planted(-0.25, 0.14), planted(0.25, 0.14)],
+      },
+    },
+    // One foot leaves the ground,
+    {
+      t: 1.25,
+      s: {
+        hips: [0.02, 0.51, -0.37],
+        tilt: 64.0,
+        turn: 0.0,
+        lean: 0.0,
+        back: 6.0,
+        twist: 4.0,
+        head: -24.0,
+        feet: [
+          foot([-0.12, ground, -0.71], toe, [0.15, -0.55, 1.0]),
+          foot([0.13, 0.20, -0.42], 34.0, [0.25, 0.0, 1.0]),
+        ],
+        hands: [planted(-0.25, 0.14), planted(0.25, 0.14)],
+      },
+    },
+    // and comes under; the other hand still carries.
+    {
+      t: 1.5,
+      s: {
+        hips: [0.03, 0.52, -0.32],
+        tilt: 52.0,
+        turn: 0.0,
+        lean: 0.0,
+        back: 14.0,
+        twist: 6.0,
+        head: -26.0,
+        feet: [
+          foot([-0.12, ground, -0.62], toe, [0.15, -0.5, 1.0]),
+          foot([0.12, ANKLE + 0.01, -0.02], 2.0, [0.25, 0.3, 1.0]),
+        ],
+        hands: [
+          planted(-0.25, 0.14),
+          {
+            at: [0.19, 0.50, 0.10],
+            fingers: [0.0, -0.5, 1.0],
+            palm: [0.0, -1.0, -0.4],
+            elbow: [1.0, 0.1, -0.5],
+          },
+        ],
+      },
+    },
+    // Up on it, the hand on the knee.
+    {
+      t: 1.95,
+      s: {
+        hips: [0.04, 0.64, -0.20],
+        tilt: 34.0,
+        turn: 0.0,
+        lean: 0.0,
+        back: 16.0,
+        twist: 2.0,
+        head: -20.0,
+        feet: [
+          foot([-0.12, ANKLE + 0.06, -0.42], 38.0, [0.1, 0.0, 1.0]),
+          foot([0.11, ANKLE, -0.02], 0.0, [0.2, 0.2, 1.0]),
+        ],
+        hands: [
+          {
+            at: [-0.27, 0.48, 0.12],
+            fingers: [0.0, -1.0, 0.3],
+            palm: [-1.0, 0.0, 0.0],
+            elbow: [0.6, 0.0, -1.0],
+          },
+          {
+            at: [0.18, 0.58, 0.14],
+            fingers: [0.0, -0.6, 1.0],
+            palm: [0.0, -1.0, -0.5],
+            elbow: [1.0, 0.1, -0.5],
+          },
+        ],
+      },
+    },
+    // The other foot comes beside it.
+    {
+      t: 2.4,
+      s: {
+        hips: [0.02, 0.84, -0.06],
+        tilt: 12.0,
+        turn: 0.0,
+        lean: 0.0,
+        back: 12.0,
+        twist: 0.0,
+        head: -8.0,
+        feet: [
+          foot([-0.10, ANKLE + 0.02, 0.0], 6.0),
+          foot([0.10, ANKLE, -0.02], 0.0, [0.1, 0.0, 1.0]),
+        ],
+        hands: [hangs(-1.0, 0.10, 0.76), hangs(1.0, 0.16, 0.76)],
+      },
+    },
+    { t: 2.8, s: end },
+  ];
+}
+
+/** On its back, the feet to the front: sit up, the feet under, the hands push off behind, and up over them. */
+function fromBack(): Key[] {
+  const end = standing(0.0);
+  const back: Triple = [0.5, 0.0, -1.0];
+  const behind: Triple = [0.5, 0.3, -1.0];
+  return [
+    {
+      t: 0.0,
+      s: {
+        hips: [0.0, 0.12, LIES_BACK],
+        tilt: -88.0,
+        turn: 0.0,
+        lean: 0.0,
+        back: 2.0,
+        twist: 0.0,
+        head: 6.0,
+        feet: [
+          foot([-0.13, 0.095, 0.31], -50.0, [0.3, 1.0, 0.0]),
+          foot([0.13, 0.095, 0.31], -50.0, [0.3, 1.0, 0.0]),
+        ],
+        hands: [
+          planted(-0.36, -0.52, [0.2, 0.0, 1.0], [1.0, 0.1, -0.3]),
+          planted(0.36, -0.52, [0.2, 0.0, 1.0], [1.0, 0.1, -0.3]),
+        ],
+      },
+    },
+    // Up on the elbows, one foot drawn in.
+    {
+      t: 0.5,
+      s: {
+        hips: [0.0, 0.12, -0.48],
+        tilt: -62.0,
+        turn: 0.0,
+        lean: 0.0,
+        back: 26.0,
+        twist: 0.0,
+        head: 22.0,
+        feet: [
+          foot([-0.13, ANKLE + 0.02, 0.10], -6.0, [0.15, 1.0, 0.3]),
+          foot([0.13, ANKLE + 0.01, 0.22], -20.0, [0.2, 1.0, 0.0]),
+        ],
+        hands: [planted(-0.34, -0.60, back, behind), planted(0.34, -0.60, back, behind)],
+      },
+    },
+    // Sits, both feet flat, the hands behind.
+    {
+      t: 1.0,
+      s: {
+        hips: [0.0, 0.125, -0.42],
+        tilt: -26.0,
+        turn: 0.0,
+        lean: 0.0,
+        back: 34.0,
+        twist: 0.0,
+        head: 4.0,
+        feet: [
+          foot([-0.12, ANKLE, 0.02], 0.0, [0.12, 1.0, 0.4]),
+          foot([0.12, ANKLE, -0.02], 0.0, [0.12, 1.0, 0.4]),
+        ],
+        hands: [planted(-0.30, -0.64, back, behind), planted(0.30, -0.64, back, behind)],
+      },
+    },
+    // The hips leave the ground and go over the feet.
+    {
+      t: 1.4,
+      s: {
+        hips: [0.0, 0.27, -0.30],
+        tilt: 22.0,
+        turn: 0.0,
+        lean: 0.0,
+        back: 40.0,
+        twist: 0.0,
+        head: -14.0,
+        feet: [
+          foot([-0.12, ANKLE, 0.02], 0.0, [0.14, 0.6, 1.0]),
+          foot([0.12, ANKLE, -0.02], 0.0, [0.14, 0.6, 1.0]),
+        ],
+        hands: [
+          {
+            at: [-0.32, 0.16, -0.34],
+            fingers: [0.2, -1.0, -0.3],
+            palm: [-0.4, -0.4, -1.0],
+            elbow: [0.6, 0.3, -1.0],
+          },
+          {
+            at: [0.32, 0.16, -0.34],
+            fingers: [0.2, -1.0, -0.3],
+            palm: [-0.4, -0.4, -1.0],
+            elbow: [0.6, 0.3, -1.0],
+          },
+        ],
+      },
+    },
+    // A crouch, the arms before it.
+    {
+      t: 1.8,
+      s: {
+        hips: [0.0, 0.46, -0.19],
+        tilt: 42.0,
+        turn: 0.0,
+        lean: 0.0,
+        back: 22.0,
+        twist: 0.0,
+        head: -26.0,
+        feet: [
+          foot([-0.12, ANKLE, 0.02], 0.0, [0.14, 0.3, 1.0]),
+          foot([0.12, ANKLE, -0.02], 0.0, [0.14, 0.3, 1.0]),
+        ],
+        hands: [
+          {
+            at: [-0.24, 0.44, 0.24],
+            fingers: [0.0, -0.5, 1.0],
+            palm: [-1.0, -0.4, 0.0],
+            elbow: [0.8, 0.0, -1.0],
+          },
+          {
+            at: [0.24, 0.44, 0.24],
+            fingers: [0.0, -0.5, 1.0],
+            palm: [-1.0, -0.4, 0.0],
+            elbow: [0.8, 0.0, -1.0],
+          },
+        ],
+      },
+    },
+    {
+      t: 2.3,
+      s: {
+        hips: [0.0, 0.81, -0.05],
+        tilt: 16.0,
+        turn: 0.0,
+        lean: 0.0,
+        back: 10.0,
+        twist: 0.0,
+        head: -10.0,
+        feet: [foot([-0.11, ANKLE, 0.02]), foot([0.11, ANKLE, -0.02])],
+        hands: [hangs(-1.0, 0.16, 0.76), hangs(1.0, 0.16, 0.76)],
+      },
+    },
+    { t: 2.75, s: end },
+  ];
+}
+
+/** The movements of a person, and what goes with them. */
+export type Movements = {
+  /** `STAND`, `WALK`, `RISE_BACK`, `RISE_FRONT`: hand them to `Animator.play` as they are. */
+  readonly clips: readonly Clip[];
+  /** How fast `WALK` goes over the ground, in the model's units a second: then no foot slides. */
+  readonly pace: f64;
+};
+
+/** For a plan of `RagdollPlan.humanoid`, or one whose parts have its names. */
+export function moves(plan: RagdollPlan): Movements {
+  const s = new Stances(plan);
+  const rise = (name: string, keys: Key[]): Clip => {
+    const end = keys[keys.length - 1].t;
+    return s.clip(name, end, Math.round(end * 30.0) as i64, (t) => between(keys, t));
+  };
+  return {
+    clips: [
+      s.clip(STAND, 8.0, 48, standing, true),
+      s.clip(WALK, CYCLE, 32, walking, true),
+      rise(RISE_BACK, fromBack()),
+      rise(RISE_FRONT, fromFront()),
+    ],
+    pace: 2.0 * STEP / (DOWN * CYCLE) * s.metre,
+  };
+}

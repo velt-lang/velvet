@@ -21,7 +21,7 @@ How the work is split. Contracts: `docs/contracts/README.md`. Rules for agents: 
 | E11 | Dev tools | `packages/devtools` | E6, E7 | 3 |
 | E13 | Windows | `native/win` folders | E3, a Windows machine | 4 |
 | E14 | Linux | `native/linux` folders, `parked/linux` | E3, a Linux machine | 4 |
-| E15 | Packaging | `scripts/package` | E12 | 4 |
+| E15 | Packaging | `scripts/package`, `apps/*/app.txt` | E12 | 4 |
 | E20 | Tools to look into a running scene | `packages/devtools` | E8, E17, E19's `Part` | 4 |
 
 The goal (2026-12-22): the best GUI framework for Velt, for UIs and 3D games, with best-class

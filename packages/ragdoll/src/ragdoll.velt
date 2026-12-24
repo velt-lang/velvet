@@ -1,0 +1,789 @@
+// ragdoll: `Ragdoll`, somebody whose bones are bodies while they fall.
+
+import { JointPlan, Limb, PartPlan, RagdollPlan } from "./plan";
+import { Quat, Vec3, vec3, ZERO } from "velvet-math";
+import { Body, Joint, Shape, World } from "velvet-physics";
+import { Pose, PoseLayer } from "velvet-scene3d";
+
+export type RagdollOptions = {
+  /** All of it, in kilograms. Without this 70. */
+  mass?: f64;
+  /** Whose bodies pass through it: its own `Character`, above all (`BodyOptions.group`). Without this a group of its own. */
+  group?: i32;
+  /** As for bodies; friction without this 0.4, as cloth on wood. */
+  friction?: f64;
+  layers?: i32;
+  mask?: i32;
+  /** How its joints are solved: `JointOptions.exact`. Without this no. */
+  exact?: bool;
+};
+
+/** What the plan's numbers of newton metres are meant for, in kilograms. */
+const USUAL: f64 = 70.0;
+/** No part gets faster by one hit than this, in m/s; what is left goes on to the part it hangs on. */
+const FLUNG: f64 = 9.0;
+/** Faster than this, in m/s, a doll doesn't begin. */
+const MOST: f64 = 100.0;
+/** The weakest and the strongest muscles, in swings a second (`DriveOptions.frequency`). */
+const [LAZY, FIRM] = [1.5, 12.0];
+
+/**
+ * So many radians before the plan's limits the joints begin to stop: all limits of the physics give way when a body lands on
+ * the end of a limb, and so the plan's are where a part really ends.
+ */
+const SPARE: f64 = 0.2;
+/** Who begins beyond that is brought there softly: so many radians a second. */
+const CLOSES: f64 = 1.0;
+
+/** A frame of the world: what stands where in the model, and how large the model is in it. */
+struct Stand {
+  readonly at: Vec3;
+  readonly turn: Quat;
+  readonly size: f64;
+}
+
+/** Of a part: a place in the world. */
+class Places {
+  readonly at: Vec3[] = [];
+  readonly turn: Quat[] = [];
+
+  constructor(count: i64) {
+    for (let i: i64 = 0; i < count; i++) {
+      this.at.push(ZERO);
+      this.turn.push(Quat.none);
+    }
+  }
+}
+
+/**
+ * A layer for an `Animator` that turns its model into bodies and back. It costs next to nothing while it is off: then the
+ * clips are seen, and the world has none of its bodies.
+ *
+ *     const doll = animator.add(new Ragdoll(bodies, plan));
+ *     doll.limp();                       // falls
+ *     doll.drive(1.0);                   // or: its muscles hold what the clips want
+ *     doll.follow(plan.limb("hips"));    // this goes where the clips say, whatever pushes it
+ *     doll.hit(part, point, impulse);
+ *     doll.stop(0.4);                    // back to the clips, softly
+ *
+ * All of these count from the next `Animator.advance` on. Call that in each step before the physics' `step`, and `show` with
+ * the same `t` as for bodies. What it begins from is where its parts were seen last, with the speed they had. While it is on
+ * `Animator.every` must be 1 (a `Figure` sees to that). Who puts the root somewhere else at once calls `Animator.snap`, as ever;
+ * without it a doll that begins there has no speed. The model may be larger or smaller in the world, but by the same in each direction.
+ *
+ * Bones without a body that lie between two with one, as the upper ones of a back, stay as they are when it begins; all
+ * others, fingers and faces, go on by the clips.
+ */
+export class Ragdoll extends PoseLayer {
+  readonly plan: RagdollPlan;
+  readonly group: i32;
+  readonly mass: f64;
+  readonly #world: World;
+  readonly #options: RagdollOptions;
+  readonly #count: i64;
+  /** By part; empty while it is off. `#joints[0]` is of the second part. */
+  readonly #bodies: Body[] = [];
+  readonly #joints: Joint[] = [];
+  /** How large the model is in the world, and was when `#shapes` were made. */
+  #size: f64 = 1.0;
+  #made: f64 = 0.0;
+  readonly #shapes: Shape[] = [];
+  /** By part: how strong its muscles are, 0 to 1, whether it goes where the clips say, and whether either is new. */
+  readonly #strength: f64[] = [];
+  readonly #follows: bool[] = [];
+  #changed: bool = false;
+  /** Some joints still have more room than the plan gives them, from how it began. */
+  #closing: bool = false;
+  /** To be on, or off, from the next step on. */
+  #wants: bool = false;
+  /** Seconds in which the clips take over after `stop`, and how much is left of the doll after the last step but one and the last. */
+  #fade: f64 = 0.0;
+  #leftBefore: f64 = 0.0;
+  #left: f64 = 0.0;
+  /** Where the parts were seen after the last step, where the clips want them, and where they were wanted before. */
+  readonly #seen: Places;
+  readonly #wanted: Places;
+  readonly #wantedBefore: Places;
+  /** Where the root was after the last step. */
+  #stood: Stand = { at: ZERO, turn: Quat.none, size: 1.0 };
+  /**
+   * How it lay when it was stopped, in the model's space: so it goes along with a root that walks on, or that stands on
+   * something that moves. And the turns of the nodes of `#between` and `#free` then.
+   */
+  readonly #lay: Places;
+  readonly #layHeld: Quat[] = [];
+  readonly #layLoose: Quat[] = [];
+  /** By part: its turn in the model's space as the clips have it, while `#blend` works. */
+  readonly #clips: Quat[] = [];
+  /**
+   * The same after the last step. A turn is two quaternions, q and -q, and which of them is nearer to how the part lay may
+   * change while the clip goes on: then the way between the two would be the other way round all at once. So it is chosen
+   * when the clips take over, and kept.
+   */
+  readonly #way: Quat[] = [];
+  #known: bool = false;
+  /** Nodes between two parts: which, how they were in the last step, and how they are held. */
+  readonly #between: i64[] = [];
+  readonly #held: Quat[] = [];
+  readonly #free: i64[] = [];
+  readonly #loose: Quat[] = [];
+  /** Hits to come, when it begins. */
+  readonly #hits: { part: i64; at: Vec3; impulse: Vec3 }[] = [];
+
+  constructor(world: World, plan: RagdollPlan, options: RagdollOptions = {}) {
+    super();
+    const n = plan.parts.length as i64;
+    this.plan = plan;
+    this.group = options.group ?? world.newGroup();
+    this.mass = options.mass ?? USUAL;
+    if (!(this.mass > 0.0 && this.mass < 1.0e9)) {
+      throw new RangeError(`ragdoll: it can't weigh ${this.mass} kg`);
+    }
+    this.#world = world;
+    this.#options = options;
+    this.#count = n;
+    this.#seen = new Places(n);
+    this.#wanted = new Places(n);
+    this.#wantedBefore = new Places(n);
+    this.#lay = new Places(n);
+    const own = plan.parts.map((p) => p.node);
+    for (const _ of own) {
+      this.#strength.push(0.0);
+      this.#follows.push(false);
+      this.#clips.push(Quat.none);
+      this.#way.push(Quat.none);
+    }
+    const { nodes } = plan.model;
+    for (let i: i64 = 0; i < (nodes.length as i64); i++) {
+      if (own.includes(i)) {
+        continue;
+      }
+      let [above, below] = [false, false];
+      for (let up = nodes[i].parent; up >= 0; up = nodes[up].parent) {
+        above = above || own.includes(up);
+      }
+      for (const o of own) {
+        for (let up = nodes[o].parent; up >= 0; up = nodes[up].parent) {
+          below = below || up === i;
+        }
+      }
+      if (above && below) {
+        this.#between.push(i);
+        this.#held.push(Quat.none);
+        this.#layHeld.push(Quat.none);
+      } else if (above) {
+        this.#free.push(i);
+        this.#loose.push(Quat.none);
+        this.#layLoose.push(Quat.none);
+      }
+    }
+  }
+
+  /** Whether it has bodies, or will have them from the next step on. */
+  get on(): bool {
+    return this.#wants;
+  }
+
+  /** Whether the clips are seen as they are: it is off, and nothing is left of it. */
+  get gone(): bool {
+    return !this.#wants && this.#bodies.length === 0 && this.#left === 0.0;
+  }
+
+  /** Falls: no muscles, and nothing follows the clips. */
+  limp(): void {
+    this.drive(0.0);
+  }
+
+  /** Muscles of a strength between 0 and 1 hold what the clips want, in all parts; nothing follows any more. */
+  drive(strength: f64): void {
+    const s = Math.min(Math.max(strength, 0.0), 1.0);
+    for (let i: i64 = 0; i < this.#count; i++) {
+      this.#strength[i] = s;
+      this.#follows[i] = false;
+    }
+    this.#changed = true;
+    this.#wants = true;
+  }
+
+  /** How strong the muscles are that hold these parts to what they hang on. */
+  setStrength(limb: Limb, strength: f64): void {
+    const s = Math.min(Math.max(strength, 0.0), 1.0);
+    for (const i of limb.parts) {
+      this.#changed = this.#changed || this.#strength[i] !== s;
+      this.#strength[i] = s;
+    }
+  }
+
+  /** These parts go exactly where the clips say, and push what is in the way. */
+  follow(limb: Limb): void {
+    this.#setFollows(limb, true);
+  }
+
+  /** These have their muscles only. */
+  free(limb: Limb): void {
+    this.#setFollows(limb, false);
+  }
+
+  #setFollows(limb: Limb, on: bool): void {
+    for (const i of limb.parts) {
+      this.#changed = this.#changed || this.#follows[i] !== on;
+      this.#follows[i] = on;
+    }
+  }
+
+  /**
+   * Back to the clips, which take over within `fade` seconds from how it lies; 0: at once. Its bodies are gone from the next
+   * step on. How it lies goes along with the model's root from then on. To go on elsewhere, as to get up, put the root there
+   * and call `Animator.snap` in the same step: that isn't seen.
+   */
+  stop(fade: f64 = 0.4): void {
+    if (this.#wants) {
+      this.#fade = Math.max(fade, 0.0);
+      this.#wants = false;
+      this.#hits.length = 0;
+    }
+  }
+
+  /** At once, bodies and all: for one who is taken out of the game. */
+  dispose(): void {
+    this.#wants = false;
+    this.#left = 0.0;
+    this.#leftBefore = 0.0;
+    this.#hits.length = 0;
+    this.#clear();
+  }
+
+  /** Pushes a part, by `impulse` in newton seconds, at a point of the world. Off, nothing happens: say `limp` or `drive` first. */
+  hit(part: i64, at: Vec3, impulse: Vec3): void {
+    if (part < 0 || part >= this.#count) {
+      throw new RangeError(`ragdoll: there is no part ${part}, of ${this.#count}`);
+    }
+    if (!at.isFinite() || !impulse.isFinite()) {
+      throw new RangeError(`ragdoll: a hit of ${impulse} at ${at} is none`);
+    }
+    if (this.#bodies.length === 0) {
+      if (this.#wants) {
+        this.#hits.push({ part, at, impulse });
+      }
+      return;
+    }
+    // A hand can't take what a lorry gives: the arm gets the rest, and then the body.
+    let [left, i, point] = [impulse, part, at];
+    for (;;) {
+      const [body, hard] = [this.#bodies[i], left.length()];
+      const most = this.#world.mass(body) * FLUNG;
+      const parent = this.plan.parts[i].parent;
+      if (this.#follows[i] || (hard > most && parent >= 0)) {
+        const takes = this.#follows[i] ? 0.0 : most / hard;
+        this.#world.applyImpulse(body, left * takes, point);
+        if (parent < 0) {
+          return;
+        }
+        left = left * (1.0 - takes);
+        i = parent;
+        point = this.#world.centerOfMass(this.#bodies[i]);
+        continue;
+      }
+      // Turned no faster than thrown: a hit on the end of a foot would make it a propeller.
+      this.#world.applyImpulse(
+        body,
+        left * Math.min(1.0, most * 2.0 / Math.max(hard, 1.0e-9)),
+        point,
+      );
+      return;
+    }
+  }
+
+  /** The number of the part that a body is, or -1: for what a ray met. */
+  partOf(body: Body): i64 {
+    for (let i: i64 = 0; i < (this.#bodies.length as i64); i++) {
+      if (this.#bodies[i].index === body.index && this.#bodies[i].stamp === body.stamp) {
+        return i;
+      }
+    }
+    return -1;
+  }
+
+  /** The part whose middle is nearest to a point of the world, on or off. */
+  nearest(point: Vec3): i64 {
+    let [best, far]: [i64, f64] = [0, Infinity];
+    for (let i: i64 = 0; i < this.#count; i++) {
+      const away = point.distanceTo(this.#middle(this.#seen, i));
+      if (away < far) {
+        [best, far] = [i, away];
+      }
+    }
+    return best;
+  }
+
+  /** The body of a part, or null while it is off. */
+  body(part: i64): Body | null {
+    return this.#bodies.length === 0 ? null : this.#bodies[part];
+  }
+
+  /** What holds a part to the one it hangs on, or null: for the first, and while it is off. */
+  joint(part: i64): Joint | null {
+    return part < 1 || this.#joints.length === 0 ? null : this.#joints[part - 1];
+  }
+
+  /**
+   * How far a part is turned past what the plan lets it, in radians, after the last step; 0: not at all, or it is off. What it
+   * began with counts as let.
+   */
+  beyond(part: i64): f64 {
+    const [joint, plan] = [this.joint(part), this.plan.parts[part].joint];
+    if (joint === null || plan === null) {
+      return 0.0;
+    }
+    const { a, b } = this.#world.jointFrames(joint, 1.0);
+    const { min, max, twistMin, twistMax } = this.#world.joint(joint);
+    const y = Quat.between(b.x, a.x).rotate(b.y);
+    const turned = Math.atan2(y.dot(a.z), y.dot(a.y));
+    if (plan.kind === "hinge") {
+      return Math.max(turned - Math.max(max, plan.max), Math.min(min, plan.min) - turned, 0.0);
+    }
+    const leans = Math.atan2(a.x.cross(b.x).length(), a.x.dot(b.x));
+    return Math.max(
+      leans - Math.max(max, plan.lean),
+      turned - Math.max(twistMax, plan.max),
+      Math.min(twistMin, plan.min) - turned,
+      0.0,
+    );
+  }
+
+  /** Where the bone of a part is after the last step, in the world. */
+  position(part: i64): Vec3 {
+    return this.#bodies.length === 0
+      ? this.#seen.at[part]
+      : this.#world.position(this.#bodies[part]);
+  }
+
+  rotation(part: i64): Quat {
+    return this.#bodies.length === 0
+      ? this.#seen.turn[part]
+      : this.#world.rotation(this.#bodies[part]);
+  }
+
+  /** How fast the fastest of its parts moves, in m/s; 0 while it is off. */
+  get speed(): f64 {
+    return this.speedOn(null);
+  }
+
+  /** The same seen from a body that carries it, as a lift; null: from the world. */
+  speedOn(carrier: Body | null): f64 {
+    let most = 0.0;
+    for (const b of this.#bodies) {
+      const own = this.#world.velocity(b);
+      const moves =
+        carrier === null ? ZERO : this.#world.velocityAt(carrier, this.#world.centerOfMass(b));
+      most = Math.max(most, own.distanceTo(moves));
+    }
+    return most;
+  }
+
+  /** All its bodies sleep. */
+  get asleep(): bool {
+    for (const b of this.#bodies) {
+      if (this.#world.isAwake(b)) {
+        return false;
+      }
+    }
+    return this.#bodies.length > 0;
+  }
+
+  override advance(pose: Pose, dt: f64): void {
+    const stand = standing(pose);
+    this.#size = stand.size;
+    if (dt > 0.0) {
+      this.#leftBefore = this.#left;
+      this.#turnOff();
+      if (this.#left > 0.0 && this.#bodies.length === 0) {
+        this.#left = this.#fade > dt ? Math.max(this.#left - dt / this.#fade, 0.0) : 0.0;
+        this.#left = this.#left < 1.0e-9 ? 0.0 : this.#left;
+      }
+    }
+    this.#stood = stand;
+    // What the clips want, before anything of the doll is in it.
+    for (let i: i64 = 0; i < this.#count; i++) {
+      const { position, rotation } = pose.modelPlace(this.plan.parts[i].node);
+      this.#wantedBefore.at[i] = this.#wanted.at[i];
+      this.#wantedBefore.turn[i] = this.#wanted.turn[i];
+      this.#wanted.at[i] = stand.at + stand.turn.rotate(position * stand.size);
+      this.#wanted.turn[i] = (stand.turn * rotation).normalized();
+    }
+    if (this.#wants && this.#bodies.length === 0 && dt > 0.0) {
+      this.#begin(pose, stand, dt);
+    }
+    if (this.#bodies.length > 0) {
+      this.#pull(dt);
+      this.#write(pose, stand, 1.0);
+      this.#keepLoose(pose);
+      return;
+    }
+    if (this.#left > 0.0) {
+      for (let i: i64 = 0; i < this.#count; i++) {
+        const { rotation } = pose.modelPlace(this.plan.parts[i].node);
+        this.#way[i] = beside(rotation, this.#way[i]);
+      }
+      this.#blend(pose, this.#left);
+    }
+    this.#remember(pose, stand);
+  }
+
+  override show(pose: Pose, t: f64): void {
+    if (this.#bodies.length > 0) {
+      this.#write(pose, standing(pose), t);
+      return;
+    }
+    const left = this.#leftBefore + (this.#left - this.#leftBefore) * t;
+    if (left > 0.0) {
+      this.#blend(pose, left);
+    }
+  }
+
+  /** After `stop`: the bodies are gone, and how they lay is kept. */
+  #turnOff(): void {
+    if (this.#wants || this.#bodies.length === 0) {
+      return;
+    }
+    const { at, turn, size } = this.#stood;
+    const back = turn.inverse();
+    for (let i: i64 = 0; i < this.#count; i++) {
+      this.#lay.at[i] = back.rotate(this.#world.position(this.#bodies[i]) - at) * (1.0 / size);
+      this.#lay.turn[i] = (back * this.#world.rotation(this.#bodies[i])).normalized();
+      this.#way[i] = this.#lay.turn[i];
+    }
+    for (let k: i64 = 0; k < (this.#between.length as i64); k++) {
+      this.#layHeld[k] = this.#held[k];
+    }
+    for (let k: i64 = 0; k < (this.#free.length as i64); k++) {
+      this.#layLoose[k] = this.#loose[k];
+    }
+    this.#clear();
+    // (Without a fade the clips are seen at once, and not on the way there.)
+    this.#left = this.#fade > 0.0 ? 1.0 : 0.0;
+    this.#leftBefore = this.#left;
+  }
+
+  /** Everything as it is seen after this step, for a beginning in the next one. */
+  #remember(pose: Pose, stand: Stand): void {
+    for (let i: i64 = 0; i < this.#count; i++) {
+      const { position, rotation } = pose.modelPlace(this.plan.parts[i].node);
+      this.#seen.at[i] = stand.at + stand.turn.rotate(position * stand.size);
+      this.#seen.turn[i] = (stand.turn * rotation).normalized();
+    }
+    for (let k: i64 = 0; k < (this.#between.length as i64); k++) {
+      this.#held[k] = pose.place(this.#between[k]).rotation;
+    }
+    this.#keepLoose(pose);
+    this.#known = true;
+  }
+
+  /** Fingers and the like, which go by the clips also while it is on. */
+  #keepLoose(pose: Pose): void {
+    for (let k: i64 = 0; k < (this.#free.length as i64); k++) {
+      this.#loose[k] = pose.place(this.#free[k]).rotation;
+    }
+  }
+
+  /** The middle of a part's shape. */
+  #middle(places: Places, i: i64): Vec3 {
+    const { position } = this.plan.parts[i].shape;
+    return places.at[i] + places.turn[i].rotate(position * this.#size);
+  }
+
+  /** Bodies where the parts were seen last, as fast as they are on their way to where they are wanted now. */
+  #begin(pose: Pose, stand: Stand, dt: f64): void {
+    const w = this.#world;
+    if (!this.#known) {
+      this.#remember(pose, stand);
+    }
+    if (Math.abs(stand.size - this.#made) > 1.0e-6 * stand.size) {
+      this.#made = stand.size;
+      this.#shapes.length = 0;
+      for (const { shape } of this.plan.parts) {
+        const size = shape.size * stand.size;
+        this.#shapes.push(
+          shape.kind === "box"
+            ? Shape.box(size.x, size.y, size.z)
+            : shape.kind === "sphere" ? Shape.sphere(size.x) : Shape.capsule(size.x, size.y),
+        );
+      }
+    }
+    // Where it fades out of the last fall it goes to neither place: from what is seen now to what would be seen next.
+    const blends = this.#left > 0.0;
+    if (blends) {
+      this.#blend(pose, this.#left);
+    }
+    let all = 0.0;
+    for (const p of this.plan.parts) {
+      all += p.weight;
+    }
+    const { friction, layers, mask } = this.#options;
+    // Nobody moves so fast: the root was put somewhere else.
+    const put = this.#wanted.at[0].distanceTo(this.#seen.at[0]) > MOST * dt;
+    const each = put ? 0.0 : 1.0 / dt;
+    for (let i: i64 = 0; i < this.#count; i++) {
+      const p = this.plan.parts[i];
+      const [at, turn] = [this.#seen.at[i], this.#seen.turn[i]];
+      let [to, next] = [this.#wanted.at[i], this.#wanted.turn[i]];
+      if (blends) {
+        const { position, rotation } = pose.modelPlace(p.node);
+        to = stand.at + stand.turn.rotate(position * stand.size);
+        next = (stand.turn * rotation).normalized();
+      }
+      const middle = p.shape.position * stand.size;
+      const moved = to + next.rotate(middle) - at - turn.rotate(middle);
+      this.#bodies.push(
+        w.add({
+          colliders: [
+            {
+              shape: this.#shapes[i],
+              position: middle,
+              rotation: p.shape.rotation,
+              friction: friction ?? 0.4,
+              layers,
+              mask,
+            },
+          ],
+          position: at,
+          rotation: turn,
+          mass: this.mass * p.weight / all,
+          inertiaScale: p.inertia,
+          velocity: moved * each,
+          angularVelocity: (next * turn.inverse()).turn() * each,
+          angularDamping: 0.4,
+          group: this.group,
+          tag: i,
+        }),
+      );
+      if (p.parent >= 0) {
+        this.#joints.push(this.#join(p, i));
+      }
+    }
+    this.#left = 0.0;
+    this.#leftBefore = 0.0;
+    this.#changed = true;
+    this.#closing = true;
+    for (let i = 0; i < this.#hits.length; i++) {
+      const { part, at, impulse } = this.#hits[i];
+      this.hit(part, at, impulse);
+    }
+    this.#hits.length = 0;
+  }
+
+  /**
+   * Part `i` to the one it hangs on. Where it stands further round than the plan lets it, the clips had it there: the joint
+   * gets that much more room, or it would be pulled back with a jerk. A hinge keeps what the clips turned beside its axis, as
+   * a forearm that shows its palm.
+   */
+  #join(p: PartPlan, i: i64): Joint {
+    const w = this.#world;
+    const plan = p.joint;
+    if (plan === null) {
+      throw new Error("ragdoll: a part without a joint");
+    }
+    const [a, b] = [this.#seen.turn[p.parent], this.#seen.turn[i]];
+    // From where the angles count to how it is, as the part it hangs on has it.
+    const off = (a.inverse() * b * plan.rest.inverse()).normalized();
+    const turned = around(off, plan.axis);
+    const { low, high } = stops(plan);
+    const [min, max] = [Math.min(low, turned), Math.max(high, turned)];
+    const own = { a: this.#bodies[p.parent], b: this.#bodies[i], anchor: this.#seen.at[i] };
+    const axis = a.rotate(plan.axis);
+    const exact = this.#options.exact ?? false;
+    if (plan.kind === "hinge") {
+      const beside = Quat.fromAxisAngle(plan.axis, -turned) * off;
+      const rest = (beside * plan.rest).normalized();
+      return w.addJoint({ kind: "hinge", ...own, axis, rest, min, max, exact });
+    }
+    const leans = off.rotate(plan.axis);
+    const lean = Math.atan2(plan.axis.cross(leans).length(), plan.axis.dot(leans));
+    return w.addJoint({
+      kind: "ball",
+      ...own,
+      axis,
+      rest: plan.rest,
+      max: Math.max(leanStop(plan), lean),
+      twistMin: min,
+      twistMax: max,
+      exact,
+    });
+  }
+
+  /** Muscles pull towards the clips' pose, and what follows them is sent there. */
+  #pull(dt: f64): void {
+    const w = this.#world;
+    if (this.#changed) {
+      this.#changed = false;
+      const heavy = this.mass / USUAL * this.#size * this.plan.metre;
+      for (let i: i64 = 0; i < this.#count; i++) {
+        w.setType(this.#bodies[i], this.#follows[i] ? "kinematic" : "dynamic");
+        const plan = this.plan.parts[i].joint;
+        if (plan !== null) {
+          const s = this.#strength[i];
+          w.setDrive(this.#joints[i - 1], {
+            frequency: s > 0.0 ? LAZY + (FIRM - LAZY) * s : 0.0,
+            most: (plan.brake + plan.muscle * s) * heavy,
+          });
+        }
+      }
+    }
+    if (!(dt > 0.0)) {
+      return;
+    }
+    if (this.#closing) {
+      this.#close(CLOSES * dt);
+    }
+    const [now, before] = [this.#wanted, this.#wantedBefore];
+    for (let i: i64 = 0; i < this.#count; i++) {
+      if (this.#follows[i]) {
+        w.moveTo(this.#bodies[i], now.at[i], now.turn[i]);
+      }
+      const on = this.plan.parts[i].parent;
+      if (on >= 0 && this.#strength[i] > 0.0) {
+        const to = now.turn[on].inverse() * now.turn[i];
+        const from = before.turn[on].inverse() * before.turn[i];
+        w.setTarget(this.#joints[i - 1], to, (to * from.inverse()).turn() * (1.0 / dt));
+      }
+    }
+  }
+
+  /** The room that joints were given for how it began goes, by at most `by` radians. */
+  #close(by: f64): void {
+    const w = this.#world;
+    this.#closing = false;
+    for (let i: i64 = 1; i < this.#count; i++) {
+      const [joint, plan] = [this.#joints[i - 1], this.plan.parts[i].joint];
+      if (plan === null) {
+        continue;
+      }
+      const { min, max, twistMin, twistMax } = w.joint(joint);
+      const { low, high } = stops(plan);
+      const hinge = plan.kind === "hinge";
+      const [a, b] = hinge ? [min, max] : [twistMin, twistMax];
+      const [toA, toB] = [Math.min(a + by, low), Math.max(b - by, high)];
+      if (toA !== a || toB !== b) {
+        this.#closing = true;
+        if (hinge) {
+          w.setLimits(joint, toA, toB);
+        } else {
+          w.setTwist(joint, toA, toB);
+        }
+      }
+      const lean = Math.max(max - by, leanStop(plan));
+      if (!hinge && lean !== max) {
+        this.#closing = true;
+        w.setLimits(joint, -Infinity, lean);
+      }
+    }
+  }
+
+  /** The bodies into the pose: turns, and a place for the first alone, as joints give a little and skin would stretch. */
+  #write(pose: Pose, stand: Stand, t: f64): void {
+    for (let k: i64 = 0; k < (this.#between.length as i64); k++) {
+      pose.setPlace(this.#between[k], pose.place(this.#between[k]).position, this.#held[k]);
+    }
+    const back = stand.turn.inverse();
+    for (let i: i64 = 0; i < this.#count; i++) {
+      const { node } = this.plan.parts[i];
+      const { position, rotation } = this.#world.between(this.#bodies[i], t);
+      const at =
+        i === 0
+          ? back.rotate(position - stand.at) * (1.0 / stand.size)
+          : pose.modelPlace(node).position;
+      pose.setModelPlace(node, at, back * rotation);
+    }
+  }
+
+  /** `left` of how it lay, the rest what the clips want. */
+  #blend(pose: Pose, left: f64): void {
+    // Slow at both ends.
+    const k = left * left * (3.0 - 2.0 * left);
+    // Before the first is written, as what hangs on it goes along.
+    for (let i: i64 = 0; i < this.#count; i++) {
+      const { rotation } = pose.modelPlace(this.plan.parts[i].node);
+      this.#clips[i] = beside(rotation, this.#way[i]);
+    }
+    for (let j: i64 = 0; j < (this.#free.length as i64); j++) {
+      const { position, rotation } = pose.place(this.#free[j]);
+      pose.setPlace(this.#free[j], position, rotation.slerp(this.#layLoose[j], k));
+    }
+    for (let j: i64 = 0; j < (this.#between.length as i64); j++) {
+      const { position, rotation } = pose.place(this.#between[j]);
+      pose.setPlace(this.#between[j], position, rotation.slerp(this.#layHeld[j], k));
+    }
+    for (let i: i64 = 0; i < this.#count; i++) {
+      const { node } = this.plan.parts[i];
+      const own = pose.modelPlace(node);
+      const place = i === 0 ? own.position.lerp(this.#lay.at[i], k) : own.position;
+      pose.setModelPlace(node, place, between(this.#clips[i], this.#lay.turn[i], k));
+    }
+  }
+
+  #clear(): void {
+    for (const b of this.#bodies) {
+      this.#world.remove(b);
+    }
+    this.#bodies.length = 0;
+    this.#joints.length = 0;
+  }
+}
+
+struct Stops {
+  readonly low: f64;
+  readonly high: f64;
+}
+
+/** From where to where the physics let a part turn around its axis. One that has next to no room keeps most of it. */
+function stops(plan: JointPlan): Stops {
+  const spare = Math.min(SPARE, (plan.max - plan.min) * 0.2);
+  return { low: plan.min + spare, high: plan.max - spare };
+}
+
+/** And how far they let a ball lean. */
+function leanStop(plan: JointPlan): f64 {
+  return plan.lean - Math.min(SPARE, plan.lean * 0.4);
+}
+
+/** The one of `q` and `-q` that is nearer to `to`: the same turn. */
+function beside(q: Quat, to: Quat): Quat {
+  return q.dot(to) < 0.0 ? { x: -q.x, y: -q.y, z: -q.z, w: -q.w } : q;
+}
+
+/** Part `t` of the way from `a` to `b`, as they are: not the shorter way, as `Quat.slerp` takes. */
+function between(a: Quat, b: Quat, t: f64): Quat {
+  const along = a.dot(b);
+  if (along < -0.99999) {
+    // The same turn, once round: there is no way that is better than another.
+    return a;
+  }
+  const angle = Math.acos(Math.min(along, 1.0));
+  const s = Math.sin(angle);
+  const [p, q] =
+    s < 1.0e-4 ? [1.0 - t, t] : [Math.sin((1.0 - t) * angle) / s, Math.sin(t * angle) / s];
+  const mixed: Quat = {
+    x: a.x * p + b.x * q,
+    y: a.y * p + b.y * q,
+    z: a.z * p + b.z * q,
+    w: a.w * p + b.w * q,
+  };
+  return mixed.normalized();
+}
+
+/** How far `q` turns around `axis`, apart from how it leans that. */
+function around(q: Quat, axis: Vec3): f64 {
+  const angle = 2.0 * Math.atan2(vec3(q.x, q.y, q.z).dot(axis), q.w);
+  return angle > Math.PI ? angle - 2.0 * Math.PI : angle < -Math.PI ? angle + 2.0 * Math.PI : angle;
+}
+
+/** Where the model stands in the world: what `Pose.fromWorld` does, the other way round. */
+function standing(pose: Pose): Stand {
+  const o = pose.fromWorld(ZERO);
+  const x = pose.fromWorld(vec3(1.0, 0.0, 0.0)) - o;
+  const y = pose.fromWorld(vec3(0.0, 1.0, 0.0)) - o;
+  const [ax, ay] = [x.normalized(), y.normalized()];
+  const turn = Quat.fromAxes(ax, ay, ax.cross(ay)).normalized().inverse();
+  const size = 1.0 / Math.max(x.length(), 1.0e-12);
+  return { at: turn.rotate(o) * -size, turn, size };
+}
