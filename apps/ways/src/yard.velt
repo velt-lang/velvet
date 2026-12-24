@@ -1,0 +1,290 @@
+// ways-app (internal): `Yard`, two halves with a wall between them: a door, a passage at its end, and a bridge over it; and the
+// people who go where they are sent.
+
+import { Crowd, Ground, Walker, Zone } from "velvet-crowd";
+import { Part } from "velvet-game";
+import { Box3, degrees, Quat, Ray, UP, Vec3, vec3, ZERO } from "velvet-math";
+import * as physics from "velvet-physics";
+import { Camera, Geometry, Light, Material, Object3D, rgb, Sky, World } from "velvet-scene3d";
+
+/** Half as wide and as deep as the yard. */
+const [WIDE, DEEP] = [12.0, 8.0];
+/** How high one walks on the bridge, and how high the wall is under it. */
+const HIGH = 2.2;
+const WALL = 1.95;
+/** The wall's x; the door and the passage in it, from one z to another. */
+const X = 1.5;
+const DOOR: [f64, f64] = [-2.2, -0.7];
+const PASSAGE: [f64, f64] = [5.8, 8.0];
+/** Steps of a stair, and how deep each is. */
+const STEPS = 11;
+const TREAD = 0.3;
+/** How many people there are. */
+export const MANY = 40;
+const COATS = [0xd1495b, 0xedae49, 0x00798c, 0x30638e, 0x5b8e7d, 0x8d6a9f, 0xe07a5f];
+
+type Person = { walker: Walker; body: Object3D; walked: f64 };
+
+function box(a: Vec3, b: Vec3): Box3 {
+  return { min: a, max: b };
+}
+
+export class Yard extends Part {
+  readonly scene: World = new World();
+  readonly bodies: physics.World = new physics.World();
+  readonly camera: Camera = new Camera({ fov: degrees(40.0) });
+  readonly ground: Ground = new Ground();
+  readonly crowd: Crowd;
+  readonly #people: Person[] = [];
+  readonly #zone: Zone;
+  readonly #slab: Object3D;
+  /** How far the door is open, for the eye: 0 shut, 1 open. */
+  #open: f64 = 1.0;
+  readonly #mark: Object3D;
+  /** The wall in the passage, while it is there. */
+  #put: { body: physics.Body; object: Object3D } | null = null;
+  readonly #stone: Material;
+  /** What was clicked and pressed since the last step. */
+  readonly #sent: Ray[] = [];
+  #doors: i64 = 0;
+  #walls: i64 = 0;
+  /** Where the camera looks from: around `middle`. */
+  yaw: f64 = 0.25;
+  pitch: f64 = 0.85;
+  away: f64 = 24.0;
+  middle: Vec3 = vec3(0.0, 0.0, 0.5);
+
+  constructor() {
+    super();
+    const { scene } = this;
+    scene.sky = new Sky({
+      zenith: rgb(0xb9c6d8),
+      horizon: rgb(0xe9e4da),
+      ground: rgb(0x9a8f82),
+      intensity: 0.75,
+      sunSize: 0.0,
+      glowIntensity: 0.0,
+    });
+    scene.add({
+      light: Light.sun({ intensity: 2.6, shadows: true, shadowDistance: 60.0 }),
+      position: vec3(6.0, 14.0, 5.0),
+      lookAt: ZERO,
+    });
+    const paint = (hex: i32): Material => new Material({ color: rgb(hex as i64), roughness: 0.9 });
+    this.#stone = paint(0xc98b6b);
+    this.#build(paint);
+    // (Grown by the body's width: nobody stands in a door that shuts.)
+    const door = box(vec3(X - 0.15, -0.1, DOOR[0]), vec3(X + 0.15, 2.0, DOOR[1]));
+    this.#zone = this.ground.zone(door, { open: true });
+    this.ground.read(this.bodies);
+    this.ground.build();
+    const wide = DOOR[1] - DOOR[0];
+    this.#slab = scene.add({ geometry: Geometry.box(0.16, WALL, wide), material: paint(0x7a4b2a) });
+    this.#mark = scene.add({
+      geometry: Geometry.torus(0.45, 0.05),
+      material: paint(0xfff3b0),
+      rotation: Quat.fromAxisAngle(vec3(1.0, 0.0, 0.0), Math.PI * 0.5),
+    });
+    scene.setVisible(this.#mark, false);
+    this.crowd = new Crowd(this.ground);
+    this.#fill(paint);
+    this.look();
+  }
+
+  #fixed(a: Vec3, b: Vec3, material: Material, yaw: f64 = 0.0): void {
+    const [size, position] = [b - a, (a + b) * 0.5];
+    const rotation = Quat.fromAxisAngle(UP, yaw);
+    const shape = physics.Shape.box(size.x, size.y, size.z);
+    this.bodies.add({ type: "fixed", shape, position, rotation });
+    const geometry = Geometry.box(size.x, size.y, size.z);
+    this.scene.add({ geometry, material, position, rotation });
+  }
+
+  #build(paint: (hex: i32) => Material): void {
+    const [floor, wall, wood] = [paint(0xb8aa96), paint(0xe3ddd2), paint(0x9c7a52)];
+    const steps = [paint(0x8f8578), paint(0xa39888)];
+    this.#fixed(vec3(-WIDE, -1.0, -DEEP), vec3(WIDE, 0.0, DEEP), floor);
+    // Around it, low.
+    this.#fixed(vec3(-WIDE - 0.2, -1.0, -DEEP - 0.2), vec3(WIDE + 0.2, 0.5, -DEEP), wall);
+    this.#fixed(vec3(-WIDE - 0.2, -1.0, DEEP), vec3(WIDE + 0.2, 0.5, DEEP + 0.2), wall);
+    this.#fixed(vec3(-WIDE - 0.2, -1.0, -DEEP), vec3(-WIDE, 0.5, DEEP), wall);
+    this.#fixed(vec3(WIDE, -1.0, -DEEP), vec3(WIDE + 0.2, 0.5, DEEP), wall);
+    // The wall between the halves, with its door and its passage.
+    this.#fixed(vec3(X - 0.15, 0.0, -DEEP), vec3(X + 0.15, WALL, DOOR[0]), wall);
+    this.#fixed(vec3(X - 0.15, 0.0, DOOR[1]), vec3(X + 0.15, WALL, PASSAGE[0]), wall);
+    // Over it: a landing on each side with stairs, and the bridge.
+    for (const [from, to] of [
+      [-7.0, -4.6],
+      [7.0, 9.4],
+    ] as [f64, f64][]) {
+      this.#fixed(vec3(from, 0.0, -DEEP), vec3(to, HIGH, -5.2), steps[0]);
+      for (let i = 0; i < STEPS; i++) {
+        const z = -5.2 + (STEPS - 1.0 - i) * TREAD;
+        const high = HIGH / STEPS * (i + 1.0);
+        this.#fixed(vec3(from + 0.3, 0.0, z), vec3(to - 0.3, high, z + TREAD), steps[i % 2]);
+      }
+    }
+    this.#fixed(vec3(-4.6, HIGH - 0.2, -7.6), vec3(7.0, HIGH, -5.8), wood);
+    // What stands about.
+    for (const [x, z, size, yaw] of [
+      [-8.5, 2.5, 1.4, 0.4],
+      [-4.0, 3.6, 1.8, 0.9],
+      [-1.8, 0.6, 1.1, 0.2],
+      [-7.2, 6.0, 1.0, 1.2],
+      [4.6, 2.6, 1.9, 0.6],
+      [8.2, 4.8, 1.3, 0.3],
+      [5.2, -2.2, 1.0, 1.0],
+      [10.4, 0.6, 1.0, 0.1],
+    ] as [f64, f64, f64, f64][]) {
+      const half = size * 0.5;
+      this.#fixed(vec3(x - half, 0.0, z - half), vec3(x + half, size * 0.7, z + half), wood, yaw);
+    }
+  }
+
+  #fill(paint: (hex: i32) => Material): void {
+    const { scene } = this;
+    const [coat, head] = [Geometry.cone(0.3, 1.35, 20), Geometry.sphere(0.19, 20)];
+    const nose = Geometry.sphere(0.05, 10);
+    const skin = [paint(0xe8b48c), paint(0xa8714a), paint(0xf1cba8)];
+    const coats = COATS.map((hex) => paint(hex as i32));
+    for (let i = 0; i < MANY; i++) {
+      const at = vec3(-11.0 + i % 8 * 0.95, 0.0, -1.2 + Math.floor(i / 8.0) * 0.85);
+      const place = this.ground.nearest(at, 3.0).at;
+      const walker = this.crowd.add({ at: place, speed: 1.5 + i * 7 % 10 * 0.06 });
+      const body = scene.add({ position: place });
+      const position = vec3(0.0, 0.675, 0.0);
+      scene.add({ geometry: coat, material: coats[i % coats.length], position, parent: body });
+      const top = vec3(0.0, 1.42, 0.0);
+      scene.add({ geometry: head, material: skin[i % 3], position: top, parent: body });
+      const front = top + vec3(0.0, 0.0, -0.19);
+      scene.add({ geometry: nose, material: skin[i % 3], position: front, parent: body });
+      this.#people.push({ walker, body, walked: 0.0 });
+    }
+  }
+
+  get people(): readonly Walker[] {
+    return this.#people.map((p) => p.walker);
+  }
+
+  get isOpen(): bool {
+    return this.#zone.open;
+  }
+
+  get isWalled(): bool {
+    return this.#put !== null;
+  }
+
+  /** A click: all go to what is met there. */
+  send(ray: Ray): void {
+    this.#sent.push(ray);
+  }
+
+  /** Opens the door, or shuts it. */
+  door(): void {
+    this.#doors += 1;
+  }
+
+  /** Puts a wall into the passage, or takes it away. */
+  wall(): void {
+    this.#walls += 1;
+  }
+
+  // What was asked for is done in a step, so that the same input gives the same yard.
+  override before(_dt: f64): void {
+    const changes = this.#doors + this.#walls > 0;
+    for (; this.#doors > 0; this.#doors--) {
+      this.#zone.open = !this.#zone.open;
+    }
+    for (; this.#walls > 0; this.#walls--) {
+      this.#turnWall();
+    }
+    let sent = false;
+    for (let i = 0; i < this.#sent.length; i++) {
+      const { origin, direction } = this.#sent[i];
+      const hit = this.bodies.raycast(origin, direction, 200.0);
+      if (hit !== null) {
+        this.#sendTo(hit.point);
+        sent = true;
+      }
+    }
+    this.#sent.length = 0;
+    if (changes && !sent) {
+      // Who could get no nearer may do so now.
+      for (const { walker } of this.#people) {
+        const short = walker.state === "arrived" && !walker.reached;
+        if (short || walker.state === "stuck") {
+          walker.goTo(this.#goal);
+        }
+      }
+    }
+  }
+
+  #goal: Vec3 = ZERO;
+
+  #sendTo(to: Vec3): void {
+    const place = this.ground.nearest(to, Infinity);
+    this.#goal = place.at;
+    this.scene.setPosition(this.#mark, place.at + UP * 0.06);
+    this.scene.setVisible(this.#mark, true);
+    for (const { walker } of this.#people) {
+      walker.goTo(place.at);
+    }
+  }
+
+  #turnWall(): void {
+    const [a, b] = [vec3(X - 0.15, 0.0, PASSAGE[0]), vec3(X + 0.15, WALL, PASSAGE[1])];
+    const put = this.#put;
+    if (put !== null) {
+      this.bodies.remove(put.body);
+      this.scene.remove(put.object);
+      this.#put = null;
+    } else {
+      const [size, position] = [b - a, (a + b) * 0.5];
+      const shape = physics.Shape.box(size.x, size.y, size.z);
+      const geometry = Geometry.box(size.x, size.y, size.z);
+      this.#put = {
+        body: this.bodies.add({ type: "fixed", shape, position }),
+        object: this.scene.add({ geometry, material: this.#stone, position }),
+      };
+    }
+    this.ground.changed(box(a, b));
+  }
+
+  override after(dt: f64): void {
+    // Who gave up behind the others tries again.
+    for (let i: i64 = 0; i < (this.crowd.events.length as i64); i++) {
+      const { walker, what } = this.crowd.events[i];
+      if (what === "stuck") {
+        walker.goTo(this.#goal);
+      }
+    }
+    for (const p of this.#people) {
+      p.walked += (p.walker.between(1.0) - p.walker.between(0.0)).length();
+    }
+    const to = this.#zone.open ? 1.0 : 0.0;
+    this.#open += Math.min(Math.max(to - this.#open, -dt * 3.0), dt * 3.0);
+  }
+
+  /** The camera where `yaw`, `pitch` and `away` say, around `middle`. */
+  look(): void {
+    const across = vec3(1.0, 0.0, 0.0);
+    const turn = Quat.fromAxisAngle(UP, this.yaw) * Quat.fromAxisAngle(across, -this.pitch);
+    this.camera.position = this.middle + turn.rotate(vec3(0.0, 0.0, this.away));
+    this.camera.rotation = turn;
+  }
+
+  override draw(t: f64, _seconds: f64): void {
+    this.look();
+    for (const { walker, body, walked } of this.#people) {
+      const { x, z } = walker.facing;
+      // They hop a little, as pegs do.
+      const hop = Math.abs(Math.sin(walked * 4.0)) * 0.05;
+      const turn = Quat.fromAxisAngle(UP, Math.atan2(-x, -z));
+      this.scene.setPlace(body, walker.between(t) + UP * hop, turn);
+    }
+    // The door slides into the ground.
+    const middle = (DOOR[0] + DOOR[1]) * 0.5;
+    const high = WALL * 0.5 - this.#open * (WALL + 0.02);
+    this.scene.setPosition(this.#slab, vec3(X, high, middle));
+  }
+}
