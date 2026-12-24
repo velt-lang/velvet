@@ -156,10 +156,11 @@ besides.
 
 | New | What for | Without anybody who uses it |
 |---|---|---|
-| `canvas.addOver(over)`, `dropOver`: `over.paint(target, scale)` after the world is drawn, into the same texture | The lines | An empty list is looked at after each picture that is drawn |
-| `canvas.pace`: 1 as a rule, 0 stands, 0.25 is slow; and `canvas.step(seconds)`: once `onFrame` and `useFrame`, then a picture | Stop, step, slow | A number is multiplied |
+| `Over`, a class with `paint(target, scale)`; `canvas.addOver(over)`, `dropOver`: it draws after the world, into the same texture. `canvas.again()` has a picture made though the world is as it was | The lines | An empty list is looked at after each picture that is drawn |
+| `canvas.speed`, as a `Loop` has it: 1 as a rule, 0 stands, 0.25 is slow; and `canvas.step(seconds)`: goes on by so much at once, then a picture | Stop, step, slow | A number is multiplied |
 
-`pace` is for `onFrame` and `useFrame` only: `<OrbitControls>` go on, so one can look around while the game stands. An app whose
+`speed` counts for `onFrame`, `useFrame`, the clips of models and all that is `Moving`, but not for controls: one can look around
+while the game stands. An app whose
 physics runs by something else (a `Loop`, a timer) can't be stopped so; it gives `loop={loop}`, and the tools steer that.
 
 **What it costs an app that doesn't use it: nothing.** `velvet-devtools/view` is an entry of its own, so nothing of it is
@@ -173,7 +174,7 @@ stops there and doesn't turn the camera. The same `Sheet` as in a game.
 | To mind | How |
 |---|---|
 | Two views in a window | Each has its tools and its panel. A key is for the one that the pointer was over last; without any, the first. |
-| Unmounted while it shows | `onUnmounted` drops the over, the key and the timer, frees the lines' buffer, and sets `pace` back to 1. When the canvas ends first it lets go of its overs. |
+| Unmounted while it shows | `onUnmounted` drops the over, the key and the timer, frees the lines' buffer, and sets `speed` back to 1. When the canvas ends first it lets go of its overs. |
 | F5 to F8 against the app | Taken only while tools show, before the app hears of them, also while a number is typed (`meter.onKey`, as F3 is). All other keys are the app's; those in a field are the field's. |
 | A view that draws only when something changes | Showing, hiding, choosing and changing a number ask for a picture. Beyond that none is asked for: the lines are those of the last picture. The numbers are asked for four times a second while it shows, by a timer of the page; only when one is another is the panel rendered, and the view drawn once. |
 | A click | On release, as in a game, and only when it was no drag. The canvas's own handlers hear of it too. |
@@ -181,9 +182,6 @@ stops there and doesn't turn the camera. The same `Sheet` as in a game.
 **Tests:** one line shows and hides it, by key and by signal; no picture in a second when nothing changes; `step` is one call of
 `onFrame`; two views, each its keys; unmounted while it shows, nothing left on the graphics card; an app without it doesn't have
 it in its program (the names in it are looked at); and no memory taken by an empty list of overs.
-
-Open: `pace` and `step` could be left out at first, with `loop` alone. But then the most common app, one that steps in `onFrame`,
-could not be stopped, which is what the tools are for.
 
 ## What other packages have to add
 
