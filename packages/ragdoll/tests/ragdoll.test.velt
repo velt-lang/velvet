@@ -1,0 +1,308 @@
+// ragdoll: how a doll begins, what its muscles do, what a hit does, and how the clips take over again.
+
+import { describe, expect, it } from "velt/test";
+import { Quat, UP, Vec3, vec3 } from "velvet-math";
+import { Model, ModelNode, Pose, PoseLayer } from "velvet-scene3d";
+import { dummy, RagdollPlan } from "../src/lib";
+import { Contorted, DT, past, Random, Scene } from "./help";
+
+const MODEL = dummy();
+const PLAN = RagdollPlan.humanoid(MODEL);
+
+/** Turns one arm up and down. */
+class Waves extends PoseLayer {
+  time: f64 = 0.0;
+  #before: f64 = 0.0;
+
+  override advance(pose: Pose, dt: f64): void {
+    this.#before = this.time;
+    this.time += dt;
+    this.#put(pose, this.time);
+  }
+
+  override show(pose: Pose, t: f64): void {
+    this.#put(pose, this.#before + (this.time - this.#before) * t);
+  }
+
+  #put(pose: Pose, time: f64): void {
+    const node = PLAN.parts[PLAN.part("left upper arm")].node;
+    const turn = Quat.fromAxisAngle(vec3(0.0, 0.0, 1.0), -0.9 + 0.5 * Math.sin(time * 5.0));
+    pose.setPlace(node, pose.place(node).position, turn);
+  }
+}
+
+/** How far the parts are from where the clips have them, in metres. */
+function away(s: Scene, still: Scene): f64 {
+  let most = 0.0;
+  for (let i: i64 = 0; i < (PLAN.parts.length as i64); i++) {
+    most = Math.max(most, s.doll.position(i).distanceTo(still.doll.position(i)));
+  }
+  return most;
+}
+
+describe("a doll that begins", () => {
+  it("has the place and the speed that its bones had, and nothing is seen to jump", () => {
+    const waves = new Waves();
+    const s = new Scene(MODEL, PLAN, {}, waves);
+    const way = vec3(3.0, 0.0, -1.0);
+    s.at = vec3(0.0, 2.0, 0.0);
+    s.turn = Quat.fromAxisAngle(UP, 0.7);
+    const run = () => {
+      s.at = s.at + way * DT;
+      s.step();
+    };
+    // (To where the arm is at its fastest.)
+    for (let i = 0; i < 36; i++) {
+      run();
+    }
+    const last = s.picture(1.0);
+    const before = s.picture(0.5);
+    s.doll.limp();
+    run();
+    const next = s.picture(0.0);
+    const later = s.picture(0.5);
+    for (const [i, { name }] of MODEL.nodes.entries()) {
+      if (name !== "body") {
+        expect(next[i].distanceTo(last[i])).toBeLessThan(1.0e-6);
+        // It goes on as it came, but for a step's fall.
+        const goes = later[i] - next[i];
+        const came = last[i] - before[i];
+        expect(goes.distanceTo(came)).toBeLessThan(0.006);
+      }
+    }
+    // Its hand has what the arm's turn gave it, and not only the way of all.
+    const hand = s.doll.body(PLAN.part("left hand"));
+    if (hand === null) {
+      throw new Error("no hand");
+    }
+    expect((s.bodies.velocity(hand) - way).length()).toBeGreaterThan(0.5);
+  });
+
+  it("costs the world no body before, and none after", () => {
+    const s = new Scene(MODEL, PLAN);
+    s.step();
+    expect(s.bodies.count).toBe(1);
+    expect(s.doll.gone).toBe(true);
+    s.doll.limp();
+    s.step();
+    expect(s.bodies.count).toBe(17);
+    expect(s.doll.on).toBe(true);
+    s.doll.stop(0.1);
+    s.step();
+    expect(s.bodies.count).toBe(1);
+    expect(s.doll.gone).toBe(false);
+    for (let i = 0; i < 8; i++) {
+      s.step();
+    }
+    expect(s.doll.gone).toBe(true);
+  });
+
+  it("weighs what it is told", () => {
+    const s = new Scene(MODEL, PLAN, { mass: 50.0 });
+    s.doll.limp();
+    s.step();
+    let sum = 0.0;
+    for (let i: i64 = 0; i < 16; i++) {
+      const body = s.doll.body(i);
+      sum += body === null ? 0.0 : s.bodies.mass(body);
+    }
+    expect(sum).toBeCloseTo(50.0, 6);
+  });
+
+  it("further round than its plan lets it is brought back softly", () => {
+    const r = new Random(4);
+    const s = new Scene(MODEL, PLAN, {}, new Contorted(PLAN, r, 1.3));
+    s.at = vec3(0.0, 30.0, 0.0);
+    s.step();
+    s.doll.limp();
+    s.step();
+    let fastest = 0.0;
+    for (let i = 0; i < 60; i++) {
+      s.step();
+      for (let k: i64 = 0; k < 16; k++) {
+        const body = s.doll.body(k);
+        fastest = Math.max(fastest, body === null ? 0.0 : s.bodies.angularVelocity(body).length());
+      }
+    }
+    expect(fastest).toBeLessThan(6.0);
+    expect(past(s, PLAN)[0]).toBeLessThan(0.5);
+  });
+});
+
+describe("a doll with muscles", () => {
+  it("holds what the clips want while its hips follow them, and hangs without", () => {
+    const [far, limp]: [f64[], f64[]] = [[], []];
+    for (const strong of [true, false]) {
+      const s = new Scene(MODEL, PLAN, {}, new Waves());
+      const still = new Scene(MODEL, PLAN, {}, new Waves());
+      s.at = vec3(0.0, 1.0, 0.0);
+      still.at = s.at;
+      s.step();
+      still.step();
+      s.doll.drive(strong ? 1.0 : 0.0);
+      s.doll.follow(PLAN.limb("hips"));
+      for (let i = 0; i < 180; i++) {
+        s.step();
+        still.step();
+        if (i > 60) {
+          (strong ? far : limp).push(away(s, still));
+        }
+      }
+      // The hips are where the clips say, to the hair.
+      expect(s.doll.position(0).distanceTo(still.doll.position(0))).toBeLessThan(1.0e-6);
+    }
+    expect(Math.max(...far)).toBeLessThan(0.08);
+    expect(Math.min(...limp)).toBeGreaterThan(0.3);
+  });
+
+  it("lets one arm hang and holds the other", () => {
+    const s = new Scene(MODEL, PLAN, {}, new Contorted(PLAN, new Random(8), 0.0));
+    s.at = vec3(0.0, 1.0, 0.0);
+    s.step();
+    const [left, right] = [PLAN.part("left hand"), PLAN.part("right hand")];
+    const [wasLeft, wasRight] = [s.doll.position(left), s.doll.position(right)];
+    s.doll.drive(1.0);
+    s.doll.follow(PLAN.limb("hips"));
+    s.doll.follow(PLAN.limb("trunk"));
+    s.doll.setStrength(PLAN.limb("left arm"), 0.0);
+    for (let i = 0; i < 120; i++) {
+      s.step();
+    }
+    expect(s.doll.position(left).distanceTo(wasLeft)).toBeGreaterThan(0.15);
+    expect(s.doll.position(right).distanceTo(wasRight)).toBeLessThan(0.08);
+    // And what no longer follows falls.
+    const chest = s.doll.position(2).y;
+    s.doll.free(PLAN.limb("hips"));
+    s.doll.free(PLAN.limb("trunk"));
+    for (let i = 0; i < 40; i++) {
+      s.step();
+    }
+    expect(chest - s.doll.position(2).y).toBeGreaterThan(0.4);
+  });
+});
+
+describe("a hit", () => {
+  function hit(part: string, impulse: Vec3): Scene {
+    const s = new Scene(MODEL, PLAN);
+    s.at = vec3(0.0, 20.0, 0.0);
+    s.step();
+    s.doll.limp();
+    const i = PLAN.part(part);
+    s.doll.hit(i, s.doll.position(i), impulse);
+    s.step();
+    return s;
+  }
+
+  function momentum(s: Scene): Vec3 {
+    let sum = vec3(0.0, 0.0, 0.0);
+    for (let i: i64 = 0; i < 16; i++) {
+      const body = s.doll.body(i);
+      if (body !== null) {
+        sum = sum + s.bodies.velocity(body) * s.bodies.mass(body);
+      }
+    }
+    return sum;
+  }
+
+  it("gives all of its push to the doll, also a hard one on a hand", () => {
+    for (const part of ["chest", "left hand", "head"]) {
+      const s = hit(part, vec3(150.0, 0.0, 0.0));
+      expect(Math.abs(momentum(s).x - 150.0)).toBeLessThan(2.0);
+      // And no part of it flies off.
+      expect(s.doll.speed).toBeLessThan(16.0);
+    }
+  });
+
+  it("moves the part that was hit the most", () => {
+    const s = hit("right foot", vec3(0.0, 0.0, 6.0));
+    const speed = (name: string): f64 => {
+      const body = s.doll.body(PLAN.part(name));
+      return body === null ? 0.0 : Math.abs(s.bodies.velocity(body).z);
+    };
+    expect(speed("right foot")).toBeGreaterThan(1.0);
+    expect(speed("right foot")).toBeGreaterThan(speed("right thigh") * 2.0);
+    expect(speed("left foot")).toBeLessThan(0.3);
+  });
+
+  it("finds whose body and which part it is", () => {
+    const s = hit("chest", vec3(0.0, 0.0, 1.0));
+    const body = s.doll.body(5);
+    if (body === null) {
+      throw new Error("no body");
+    }
+    expect(s.doll.partOf(body)).toBe(5);
+    const from = s.bodies.centerOfMass(body) + vec3(0.0, 0.0, 0.01);
+    expect(s.doll.nearest(from)).toBe(5);
+  });
+});
+
+describe("a doll that is stopped", () => {
+  it("goes over into the clips from how it lies, wherever the root is put, without a jump", () => {
+    const s = new Scene(MODEL, PLAN, {}, new Waves());
+    s.step();
+    s.doll.limp();
+    s.doll.hit(2, vec3(0.0, 1.3, 0.0), vec3(60.0, 0.0, 90.0));
+    for (let i = 0; i < 150; i++) {
+      s.step();
+    }
+    const lay = s.picture(1.0);
+    s.doll.stop(0.5);
+    s.at = vec3(1.0, 0.0, 1.0);
+    s.turn = Quat.fromAxisAngle(UP, 2.0);
+    s.animator.snap();
+    let [last, most] = [lay, 0.0];
+    for (let i = 0; i < 40; i++) {
+      s.step();
+      for (const t of [0.0, 0.5, 1.0]) {
+        const now = s.picture(t);
+        for (const [k, { name }] of MODEL.nodes.entries()) {
+          if (name !== "body") {
+            const moved = now[k].distanceTo(last[k]);
+            most = Math.max(most, moved);
+            if (i === 0 && t === 0.0) {
+              expect(moved).toBeLessThan(1.0e-5);
+            }
+          }
+        }
+        last = now;
+      }
+    }
+    // It has some two metres to go in half a second.
+    expect(most).toBeLessThan(0.12);
+    const still = new Scene(MODEL, PLAN);
+    [still.at, still.turn] = [s.at, s.turn];
+    still.step();
+    expect(s.doll.gone).toBe(true);
+    // (Hips: the arm waves.)
+    expect(s.doll.position(0).distanceTo(still.doll.position(0))).toBeLessThan(1.0e-6);
+  });
+});
+
+describe("a model of another size", () => {
+  /** The dummy in centimetres, as some programs write it. */
+  function hundredfold(): Model {
+    const nodes = MODEL.nodes.map(
+      (n): ModelNode => ({ ...n, position: n.position * 100.0, parts: [] }),
+    );
+    return new Model(nodes, [], MODEL.skins);
+  }
+
+  it("falls as the one in metres does", () => {
+    const model = hundredfold();
+    const plan = RagdollPlan.humanoid(model);
+    expect(plan.metre).toBeCloseTo(PLAN.metre * 100.0, 3);
+    const s = new Scene(model, plan, {}, null, 0.01);
+    s.step();
+    expect(s.doll.position(0).y).toBeCloseTo(0.95, 3);
+    s.doll.limp();
+    while (!s.doll.asleep && s.steps < 600) {
+      s.step();
+    }
+    expect(s.doll.asleep).toBe(true);
+    expect(s.doll.position(0).y).toBeLessThan(0.3);
+    expect(s.doll.position(0).y).toBeGreaterThan(0.03);
+    // Seen where its bodies are.
+    const at = s.picture(1.0)[0];
+    expect(at.distanceTo(s.doll.position(0))).toBeLessThan(1.0e-6);
+  });
+});

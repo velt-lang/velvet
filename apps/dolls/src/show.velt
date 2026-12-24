@@ -111,6 +111,60 @@ export class Play {
   }
 }
 
+/** Draws the room into the window, or into a texture in its place. */
+class Painter {
+  readonly #surface: Surface | null;
+  readonly #renderer: Renderer = new Renderer();
+  readonly #note: Note = new Note(KEYS);
+  #own: Texture | null = null;
+
+  constructor(surface: Surface | null) {
+    this.#surface = surface;
+  }
+
+  /** False: there was nothing to draw into. `width`, `height`: in points. */
+  draw(play: Play, width: f64, height: f64, scale: f64): bool {
+    const pixels = (points: f64): i32 => Math.max(Math.round(points * scale), 1.0) as i32;
+    try {
+      const target = this.#next(pixels(width), pixels(height));
+      if (target === null) {
+        return false;
+      }
+      const { room, tools } = play;
+      this.#renderer.render(room.scene, room.camera, target);
+      this.#note.paint(target, scale);
+      tools.paint(target, scale);
+      this.#surface?.present();
+      return true;
+    } catch (e) {
+      if (!(e instanceof DeviceLostError)) {
+        throw e;
+      }
+      // All that is drawn with makes itself again.
+      reopenGpu();
+      return false;
+    }
+  }
+
+  #next(width: i32, height: i32): Texture | null {
+    const surface = this.#surface;
+    if (surface !== null) {
+      surface.configure(width, height);
+      return surface.acquire();
+    }
+    const own = this.#own ?? Texture.create(width, height, Format.Bgra8, TextureUse.Target);
+    this.#own = own;
+    return own;
+  }
+
+  dispose(): void {
+    this.#note.dispose();
+    this.#renderer.dispose();
+    this.#own?.dispose();
+    this.#surface?.dispose();
+  }
+}
+
 /** Opens a window with the room in it, until it is closed. */
 export async function show(app: App, options: ShowOptions = {}): Promise<void> {
   const win = app.openWindow({
@@ -121,41 +175,18 @@ export async function show(app: App, options: ShowOptions = {}): Promise<void> {
     minHeight: 300.0,
     visible: options.visible ?? true,
   });
-  const surface = options.offscreen === true ? null : new Surface(win.surfaceHandle);
-  const [renderer, note] = [new Renderer(), new Note(KEYS)];
+  const painter = new Painter(options.offscreen === true ? null : new Surface(win.surfaceHandle));
   const shown = options.shown ?? ((_, _p) => {});
-  let own: Texture | null = null;
-  // (Its picture needs the play, which holds the game: so that comes after it, and is let go of at the end.)
+  // (Its picture needs the play, which is made with the game: so that comes after it, and is let go of at the end.)
   const kept: Play[] = [];
   const game = new Game({
     physics: (dt) => kept[0].room.bodies.step(dt),
     picture: () => {
-      const { room, tools } = kept[0];
-      const pixels = (points: f64): i32 => Math.max(Math.round(points * win.scale), 1.0) as i32;
-      try {
-        const [width, height] = [pixels(win.width), pixels(win.height)];
-        surface?.configure(width, height);
-        if (surface === null && own === null) {
-          own = Texture.create(width, height, Format.Bgra8, TextureUse.Target);
-        }
-        const target = surface === null ? own : surface.acquire();
-        if (target === null) {
-          return false;
-        }
-        renderer.render(room.scene, room.camera, target);
-        note.paint(target, win.scale);
-        tools.paint(target, win.scale);
-        surface?.present();
+      const drawn = painter.draw(kept[0], win.width, win.height, win.scale);
+      if (drawn) {
         shown(win, kept[0]);
-        return true;
-      } catch (e) {
-        if (!(e instanceof DeviceLostError)) {
-          throw e;
-        }
-        // All that is drawn with makes itself again.
-        reopenGpu();
-        return false;
       }
+      return drawn;
     },
   });
   const play = new Play(game, options.people === undefined ? [] : await options.people());
@@ -164,10 +195,7 @@ export async function show(app: App, options: ShowOptions = {}): Promise<void> {
     await game.run(win, (e) => play.event(game, e, win.width, win.height));
   } finally {
     kept.length = 0;
-    note.dispose();
-    renderer.dispose();
-    own?.dispose();
-    surface?.dispose();
+    painter.dispose();
     win.close();
   }
 }
