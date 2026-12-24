@@ -14,7 +14,7 @@ int32_t vui_mods(NSEventModifierFlags f) {
          ((f & NSEventModifierFlagCapsLock) ? 16 : 0);
 }
 
-static void push_size(vui_window *w) {
+void vui_push_size(vui_window *w) {
   NSSize s = w->view.bounds.size;
   double scale = w->window.backingScaleFactor;
   CAMetalLayer *layer = (CAMetalLayer *)w->view.layer;
@@ -23,6 +23,7 @@ static void push_size(vui_window *w) {
   e.x = s.width;
   e.y = s.height;
   e.z = scale;
+  e.a = vui_own(w);
   vui_push(e);
 }
 
@@ -68,7 +69,7 @@ static void push_size(vui_window *w) {
 - (void)setFrameSize:(NSSize)size {
   [super setFrameSize:size];
   if (w && w->window) {
-    push_size(w);
+    vui_push_size(w);
     // Inside a live resize AppKit shows the new size when this returns: draw it first.
     vui_turn_now();
   }
@@ -76,7 +77,7 @@ static void push_size(vui_window *w) {
 - (void)viewDidChangeBackingProperties {
   [super viewDidChangeBackingProperties];
   if (w && w->window) {
-    push_size(w);
+    vui_push_size(w);
     vui_wake(NULL);
   }
 }
@@ -288,7 +289,8 @@ static int32_t phase_of(NSEvent *e) {
 - (void)windowWillStartLiveResize:(NSNotification *)n { [self resizing:YES]; }
 - (void)windowDidEndLiveResize:(NSNotification *)n {
   [self resizing:NO];
-  push_size(w);
+  vui_look_zoomed(w, 1);
+  vui_push_size(w);
   vui_wake(NULL);
 }
 - (void)windowDidBecomeKey:(NSNotification *)n {
@@ -307,9 +309,25 @@ static int32_t phase_of(NSEvent *e) {
   w->covered = 0;
   vui_keyboard(w);
 }
-- (void)windowDidMove:(NSNotification *)n { vui_moved(w); }
+- (void)windowDidMove:(NSNotification *)n {
+  vui_look_zoomed(w, 0); // dragged away it is no longer
+  vui_moved(w);
+}
 // Its top or left edge dragged.
-- (void)windowDidResize:(NSNotification *)n { vui_moved(w); }
+- (void)windowDidResize:(NSNotification *)n {
+  vui_moved(w);
+  vui_look_zoomed(w, 0);
+}
+// As large as its screen, not as large as AppKit thinks its content needs.
+- (NSRect)windowWillUseStandardFrame:(NSWindow *)window defaultFrame:(NSRect)usual {
+  return window.screen ? window.screen.visibleFrame : usual;
+}
+// Before the first size on the way there, or back.
+- (BOOL)windowShouldZoom:(NSWindow *)window toFrame:(NSRect)to {
+  w->zooming = 1;
+  w->goal = to;
+  return YES;
+}
 // Full screen may have been asked for meanwhile.
 - (void)windowDidDeminiaturize:(NSNotification *)n { vui_settle(w); }
 - (void)windowWillEnterFullScreen:(NSNotification *)n { vui_full_screen_starts(w, 1); }
@@ -319,6 +337,11 @@ static int32_t phase_of(NSEvent *e) {
 - (void)windowDidFailToEnterFullScreen:(NSWindow *)window { vui_full_screen_ends(w, 0); }
 - (void)windowDidFailToExitFullScreen:(NSWindow *)window { vui_full_screen_ends(w, 1); }
 @end
+
+NSWindowStyleMask vui_style_of(int32_t title_bar) {
+  return NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable |
+         NSWindowStyleMaskResizable | (title_bar ? NSWindowStyleMaskFullSizeContentView : 0);
+}
 
 static int32_t windows; // there are now
 int32_t vui_test_windows(void) { return windows; }
@@ -330,13 +353,8 @@ vui_window *vui_window_open(const char *title, double x, double y, double width,
     if (!w) {
       return NULL;
     }
-    NSWindowStyleMask style = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
-                              NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable;
-    if (title_bar) {
-      style |= NSWindowStyleMaskFullSizeContentView;
-    }
     NSWindow *window = [[vui_window_class() alloc] initWithContentRect:NSMakeRect(0, 0, width, height)
-                                                   styleMask:style
+                                                   styleMask:vui_style_of(title_bar)
                                                      backing:NSBackingStoreBuffered
                                                        defer:NO];
     if (!window) {
@@ -381,7 +399,7 @@ vui_window *vui_window_open(const char *title, double x, double y, double width,
     w->window = window;
     w->ghost = [window class] != [NSWindow class];
     vui_window_set_on_top(w, (flags & VUI_WINDOW_ON_TOP) != 0);
-    push_size(w);
+    vui_push_size(w);
     vui_pads_greet(w);
     [window center];
     vui_window_set_position(w, isnan(x) ? vui_window_x(w) : x, isnan(y) ? vui_window_y(w) : y);
