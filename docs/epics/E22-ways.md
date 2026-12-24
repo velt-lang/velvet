@@ -44,7 +44,8 @@ outlines are straightened and cut into pieces, and each piece knows its neighbou
   | 30° | 4,217 | 1,139 KB | 537 | 169 KB | 178 ms | 3.0 ms |
   | 45° | 5,598 | 1,548 KB | 238 | 90 KB | 177 ms | 2.5 ms |
 
-  (Without the pieces on roofs, but their memory is in it. Cranelift, a shared cloud machine with 4 cores, `packages/ways/bench/ground.velt`.)
+  (Without the pieces on roofs, but their memory is in it. Cranelift, a shared cloud machine with 4 cores,
+  `packages/ways/bench/ground.velt`.)
 - An outline at a wall only moves into the ground, by at most a cell and a half. Two regions share one line between them. A line
   that would cross another keeps its cells there. All corners are corners of cells, so all is asked in whole numbers.
 - A column holds many floors, so a bridge and the ground under it are two pieces that don't touch.
@@ -58,20 +59,22 @@ date. `build()` makes all, a tile in about 2.5 ms; more than 20,000 tiles are re
 If a real scene takes longer than 0.5 s, a later piece keeps the ground as bytes. After `changed(box)` the tiles it touches, with the body's
 width around them, are made anew, one a step, the oldest call first. Until then the old one counts; afterwards only ways that lead
 through it are asked for again. A **door** is a zone, whose edges are pieces' edges from the beginning: opening it changes one flag. Where
-zones lie over each other the place is shut when any of them is; else the last one says the cost. Who stands where a door shuts or
+zones lie over each other the place is shut when any of them is; else the last one says the cost. Who stands on ground that is
+shut walks out over it by the shortest way that there is, so out of a room by its door, and nobody gets onto it. Who stands where
 a wall is put walks out by the nearest side. What forces move is no ground and no wall: walkers go round it as round each other.
 
 **3. The way: the shortest there is,** found by looking at stretches of the pieces' sides and the corner from which each is seen
 (Polyanya). *Against A\* from piece to piece and a funnel,* which was built first: it goes by one place on each side, and of 144 ways in
 random yards the worst was 20 % longer than the shortest. Now all 144 are the shortest, seen from above, compared with a slow
-search from corner to corner. Where a zone costs more, its sides are crossed at one of three places, so a way through one
-is only nearly the best. A goal off the ground means the nearest ground to it. If nothing leads there the walker goes to the nearest
-place that can be reached, and `reached` is false. Which parts hang together is known beforehand, so an unreachable goal doesn't
-cost a search through everything, unless links lead one way only.
+search from corner to corner. Where a zone costs more, its sides are crossed at one of three places, so a way through one is only
+nearly the best; what was seen from a place that costs less isn't looked at again from others. A goal off the ground means the
+nearest ground to it. If nothing leads there, or it is on ground that is shut, the walker goes to the nearest place that can be
+reached, and `reached` is false. Which parts hang together is known beforehand, so an unreachable goal doesn't cost a search
+through everything, unless links lead one way only.
 
-A search that never ended would stop a whole game. So each has a bound, some hundred times what it needs, and ends there without a way and with
-an error that says from where to where. `packages/ways/bench/check.velt` compares thousands of ways between corners and other
-places with the slow search: run it after each change of `finder.velt`.
+A search that never ended would stop a whole game. So each has a bound, 400 stretches for each piece of ground and 10,000, and
+ends there without a way and with an error that says from where to where. `packages/ways/bench/check.velt` compares thousands of
+ways between corners and other places with the slow search: run it after each change of `finder.velt`.
 
 Measured: ways of 40 m across the two streets take 5.2 µs by the median (9.6 when turned by 30°), 95 % of them at most 28 (169) µs, the
 dearest 95 (372) µs; in a small yard full of things 11, 118 and 827 µs. (400 ways each, the best of five runs of each way;
@@ -87,20 +90,21 @@ Cranelift, the same cloud machine, `packages/ways/bench/ways.velt`.)
   go step by step, as the city's, take `wish` and say where they went (`moved: true`). After a fall such a one asks anew.
 - **Who stands makes room** for those who want to come by, and goes back when nobody does any more. Without that the first who
   arrive shut in the last. One with `speed: 0` stays.
-- A goal that others who want the same stand around counts as reached beside them, or a crowd would push for ever. Who gets no
+- A goal that others who want the same stand around counts as reached beside them, or a crowd would push for ever; but only as near as
+  so many need to stand around it, or a line would grow back from it through the door they come by. Who gets no
   nearer for 2 s asks again, and the third time stops with the state `"stuck"`; behind others who walk it has ten times the patience.
-  Being told (nearly) the same goal in each step doesn't renew it. Where many want through one door from both sides a few may end stuck (4 of 96 at
-  a door of 1.2 m, six against six): the game asks again, or lets them wait their turn.
+  Being told (nearly) the same goal in each step doesn't renew it. Where many want through one door from both sides a few may end
+  stuck (4 of 96 at a door of 1.2 m, six against six): the game asks again, or lets them wait their turn.
 - `crowd.round(at, radius, velocity)` is what all go round and what goes round nobody: the player, a car.
 
-**5. Links** join two places that no ground joins: `"jump"`, `"ladder"` or a name of the game's own. At its beginning the walker gets the state
-`"link"` and is in `crowd.events`; the game plays the jump and calls `walker.over()`. Unless it is told otherwise, a plain
-walker crosses in a straight line at its own speed.
+**5. Links** join two places that no ground joins: `"jump"`, `"ladder"` or a name of the game's own. At its beginning the walker
+gets the state `"link"` and is in `crowd.events`; the game plays the jump and calls `walker.over()`. Unless it is told otherwise,
+a plain walker crosses in a straight line at its own speed.
 
 **6. Many askers:** one queue, in the order of asking. A step looks at `most` stretches all in all, a search goes on in the next step
-where it stopped, and until its answer comes a walker keeps its old way or stands. Who asks again meanwhile, as one who chases the player does in
-each step, gets the way that was begun, and the new goal waits behind the others. The budget is a count and never a time, or
-a slower computer would play another game.
+where it stopped, and until its answer comes a walker keeps its old way or stands. Who asks again meanwhile, as one who chases the
+player does in each step, gets the way that was begun, and the new goal waits behind the others. The budget is a count and never a
+time, or a slower computer would play another game.
 
 **7. Seeing it (key T in Lamplight):** `Crowd.inspect` gives lines and numbers through `Inspector`, so the tools need nothing new:
 the pieces blue, dear ones yellow, shut ones red, links as violet arcs, what is left of each way white and each `wish` green;
@@ -124,8 +128,8 @@ is **not** in it and comes on top: far away, people can be plain ones.
 | One tile made anew | 3 ms (aim: 2) | 2.2 / 2.5 to 2.8 / 3.0 ms (Cranelift) |
 | Allocations in a step once settled | 0 | 0 in 1,000 steps of 60 walkers with new ways all the time |
 
-The steps are built by LLVM, as what ships is, and the limits count for that; by Cranelift 1,000 walkers take about 2.2 to 2.5 ms (`packages/ways/bench/walkers.velt`). All walkers go to and fro and ask for a new way as
-soon as they arrive.
+The steps are built by LLVM, as what ships is, and the limits count for that; by Cranelift 1,000 walkers take about 2.2 to 2.5 ms
+(`packages/ways/bench/walkers.velt`). All walkers go to and fro and ask for a new way as soon as they arrive.
 
 ## Pieces, each a commit with its breaks in `mutations.txt`
 
@@ -140,4 +144,5 @@ soon as they arrive.
 | 7 Use | Recommended: the people of `apps/neon`. Its table of ways, its list of things to go round and its own pushing apart go out; crossings become zones. |
 
 **Learned from** (descriptions only, no code): Mikko Mononen's on Recast and Detour (columns, tiles, outlines);
-Cui, Harabor and Grastien, "Compromise-free Pathfinding on a Navigation Mesh" (Polyanya); van den Berg, Guy, Lin and Manocha, "Reciprocal n-body collision avoidance" (ORCA).
+Cui, Harabor and Grastien, "Compromise-free Pathfinding on a Navigation Mesh" (Polyanya); van den Berg, Guy, Lin and Manocha,
+"Reciprocal n-body collision avoidance" (ORCA).
