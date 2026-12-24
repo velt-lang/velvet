@@ -3,10 +3,13 @@
 # a name in the panel is seen at once, and when it is let go the value stands in apps/gallery/src. Undo by Command or Control
 # and Z; F2 hides the tools. It is for the mouse: a finger works the gallery itself. build: only builds it, into apps/tune/target.
 # test: drags on every page of the gallery and looks for each move in the next picture; it writes in a copy.
+# Under "Add" there are components to drag into the page: packages/tune/pieces.
 # It is built from a copy of the gallery's files with a mark on each tag, made here anew each time.
 set -euo pipefail
 cd "$(dirname "$0")/.."; source scripts/env.sh
-(cd packages/tune && velt run tools/mark.velt -- ../../apps/gallery/src ../../apps/tune/target/pages)
+mark() { (cd packages/tune && velt run tools/mark.velt -- "$1" "../../apps/tune/target/$2"); }
+mark ../../apps/gallery/src pages
+mark pieces pieces
 cd apps/tune
 case "${1:-}" in
   build) velt build --release --backend cranelift ;;
