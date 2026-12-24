@@ -89,6 +89,9 @@ high, 0.0003 ms; one that makes its card higher or lower, 0.18 and 0.20 ms, as a
 pays for them too: 0.4 % more instructions for this bench's changes and 1.2 % for those of a tree with rows that wrap and flexible
 columns; 1.5 to 5 % more to make a tree and lay it out the first time, and up to 5 % more memory at that.
 
+Four columns of `fr(1.0)` with 1,000 real texts of six words: the first frame takes 27 to 35 ms (medians of three runs, a busy machine),
+54 to 79 before a grid laid out first and asked later; by instructions 51 % fewer. It was the words that were shaped twice.
+
 A card that gets higher lays out the whole grid, all cards remembered: 0.2 ms for 1,000. To move only the rows below would save some
 nine tenths of that, but takes the height of every row to be remembered, and holds only where nothing goes over several rows, takes a
 share of the height, is aligned by its baseline or is spread out. Not done.
