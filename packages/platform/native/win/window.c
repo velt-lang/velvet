@@ -81,7 +81,7 @@ static LRESULT CALLBACK proc(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
         vui_told_minimised(w, 1);
         return 0;
       }
-      // (Full screen is no change of it: Windows still counts one as maximised that was.)
+      // (Full screen is no change of it, though Windows says so.)
       if (!w->full && !w->changing) vui_told_maximised(w, wp == SIZE_MAXIMIZED);
       sized(w, hwnd);
       if (vui_win_from(hwnd) && w->minimised) vui_told_minimised(w, 0);
