@@ -5,7 +5,7 @@ import { Extent, placeCells } from "./cells";
 import { heightAt, place, ratioHeight } from "./box";
 import { baselineOf, placeLoose } from "./flex";
 import { collect, LEANS, LOOSE } from "./items";
-import { spread } from "./lines";
+import { CLOSE, spread } from "./lines";
 import { FOLLOWS, Item, NO_BASE } from "./memo";
 import {
   across,
@@ -141,7 +141,7 @@ export function grid(
     const it = t.items[i];
     sizeCell(t, it, areaOf(t, x, it), areaOf(t, y, it), measure);
   }
-  lineUpAgain(t, y, measure);
+  lineUp(t, y, true, measure);
   let [farX, farY] = [0.0, 0.0];
   let firstRow: i64 = -1;
   let firstColumn: i64 = 0;
@@ -406,18 +406,14 @@ function wideAt(t: Tree, k: i32, h: f64, whole: f64, most: bool, measure: Measur
 
 /** What each item brings to the rows, in the columns as they are now. */
 function bringHeights(t: Tree, x: Axis, y: Axis, measure: Measure): void {
-  let lined = false;
   for (let i = y.from; i < y.to; i++) {
     const it = t.items[i];
     if (it.align !== 4 && !matters(t, y, it) && !sharing(t, y, it)) {
       continue;
     }
     sizeCell(t, it, areaOf(t, x, it), fixedArea(t, y, it), measure);
-    lined = lined || it.align === 4;
   }
-  if (lined) {
-    lineUp(t, y, measure);
-  }
+  lineUp(t, y, false, measure);
   for (let i = y.from; i < y.to; i++) {
     const it = t.items[i];
     const s = t.style[it.id];
@@ -436,11 +432,14 @@ function bringHeights(t: Tree, x: Axis, y: Axis, measure: Measure): void {
   }
 }
 
-/** What `lineUp` does, once the rows have their heights and the items theirs: a share of a row may have moved a baseline. */
-function lineUpAgain(t: Tree, y: Axis, measure: Measure): void {
+/**
+ * Where the baselines of each row's items are, for those that are aligned by them. `last`: the rows have their heights and the
+ * items theirs, and a share of a row may have moved one.
+ */
+function lineUp(t: Tree, y: Axis, last: bool, measure: Measure): void {
   let lined = false;
-  for (let i = y.from; i < y.to; i++) {
-    lined = lined || t.items[i].align === 4;
+  for (let i = y.from; i < y.to && !lined; i++) {
+    lined = t.items[i].align === 4;
   }
   if (!lined) {
     return;
@@ -450,33 +449,19 @@ function lineUpAgain(t: Tree, y: Axis, measure: Measure): void {
   }
   for (let i = y.from; i < y.to; i++) {
     const it = t.items[i];
-    if (it.align === 4) {
-      it.up = it.over + baselineOf(t, it, measure);
-      const row = t.lanes[firstOf(y, it)];
-      row.up = Math.max(row.up, it.up);
+    if (it.align !== 4) {
+      continue;
     }
-  }
-}
-
-/** Where the baselines of each row's items are, for those that are aligned by them. */
-function lineUp(t: Tree, y: Axis, measure: Measure): void {
-  for (let k = y.first; k < y.end; k++) {
-    t.lanes[k].up = NO_BASE;
-  }
-  for (let i = y.from; i < y.to; i++) {
-    const it = t.items[i];
-    if (it.align === 4) {
-      it.up = it.over + baselineOf(t, it, measure);
-      const s = t.style[it.id];
-      const shares = s.height.unit === 2 || s.minHeight.unit === 2 || s.maxHeight.unit === 2;
-      if (shares && t.memo[it.id].base === NO_BASE && fixedArea(t, y, it) < 0.0) {
-        // Its bottom would be its baseline, and that isn't known before the row is.
-        it.align = 1;
-        continue;
-      }
-      const row = t.lanes[firstOf(y, it)];
-      row.up = Math.max(row.up, it.up);
+    it.up = it.over + baselineOf(t, it, measure);
+    const s = t.style[it.id];
+    const shares = s.height.unit === 2 || s.minHeight.unit === 2 || s.maxHeight.unit === 2;
+    if (!last && shares && t.memo[it.id].base === NO_BASE && fixedArea(t, y, it) < 0.0) {
+      // Its bottom would be its baseline, and that isn't known before the row is.
+      it.align = 1;
+      continue;
     }
+    const row = t.lanes[firstOf(y, it)];
+    row.up = Math.max(row.up, it.up);
   }
 }
 
@@ -515,13 +500,20 @@ function sizeCell(t: Tree, it: Item, wide: f64, high: f64, measure: Measure): vo
   }
   it.main = widthOf(s, w, wide);
   it.whole = h >= 0.0 ? Math.max(0.0, h - down(s)) : FOLLOWS;
+  const byRatio = s.aspect > 0.0 ? heightOf(s, highFor(s, it.main), high) : 0.0;
+  if (s.aspect > 0.0 && s.height.unit === 0 && h > byRatio) {
+    // Only its content makes it that high, not its row: a share in it is of the height by its ratio, as when nobody
+    // stretches it.
+    const content = heightOf(s, ratioHeight(t, it.id, it.main, measure), high);
+    it.whole = Math.abs(content - h) < CLOSE ? Math.max(0.0, byRatio - down(s)) : it.whole;
+  }
   if (h < 0.0) {
     if (s.aspect > 0.0) {
       // (One that says a share, of a height nobody knows yet, isn't made higher by its content.)
       const content =
         s.height.unit === 0 ? ratioHeight(t, it.id, it.main, measure) : highFor(s, it.main);
       h = heightOf(s, content, high);
-      it.whole = Math.max(0.0, heightOf(s, it.main / s.aspect, high) - down(s));
+      it.whole = Math.max(0.0, byRatio - down(s));
     } else {
       heightAt(t, it.id, it.main, resolve(s.minHeight, high), resolve(s.maxHeight, high), measure);
       h = t.memo[it.id].autoHeight;
