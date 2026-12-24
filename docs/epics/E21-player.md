@@ -51,6 +51,8 @@ at. It starts silent, at that song's beginning, and never plays by itself (`src/
   something meanwhile hears that at once, and the rest of the old list comes after it.
 - **A file that is gone** is left out without a word; if it was the current one, the next that is there is. It stays among what is
   kept until the list is changed: a disk that isn't there at one start doesn't empty the list for ever.
+- **A change of the list is kept at once,** together with the files of last time that still wait: a player that is closed again after a
+  second, or put away where it has no pictures, loses none. Of a dropped folder that isn't looked through yet it keeps what was found.
 - **Songs on the command line** are for that run only, and so is `--look`.
 - **The size is the program's.** Only the corner is kept.
 - **20,000 songs** cost a picture no more than ten do (`bench/long`: 6.2 ms on a machine without a graphics card). Before, it was 31: a
