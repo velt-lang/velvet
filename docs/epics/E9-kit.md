@@ -180,6 +180,48 @@ A dialog with `role="alertdialog"` interrupts, to ask before something is lost: 
 From core: typing finds an item, and a safe way across the corner to a menu in a menu. Looks: `menu`, `menuItem`,
 `dialog`, `popover`, `tooltip`; what opens or closes is a `button`.
 
+### 1d: `Row`, `Column`, `Spacer`, `Center`
+
+```tsx
+<Row gap={12.0} align="center">
+  <text>Report.pdf</text>
+  <Spacer />
+  <Button>Open</Button>
+</Row>
+<Column gap={8.0} style={{ padding: 16.0 }}>…</Column>
+<Center><Spinner label="Loads" /></Center>
+```
+
+| | Its own props | Is the same as |
+|---|---|---|
+| `Row`, `Column` | `gap`, `align`, `justify`, `wrap`, with a style's words and defaults | `<view style={{ direction: "row", gap: 12.0, align: "center" }}>` |
+| `Spacer` | none: all the room that is left | `<view style={{ grow: 1.0, basis: 0.0 }} />` |
+| | `size`: so many points, along whatever it is in, and none given up | `<view style={{ basis: 24.0, shrink: 0.0 }} />` |
+| `Center` | none | `<view style={{ align: "center", justify: "center", grow: 1.0 }}>` |
+
+- **`Row` centres nothing by itself.** As in a `<view>` what is in it is as high as the row; `align="center"` centres it.
+- **`Center` takes the room that is left** in what it is in, or it would be as high as its child, with no middle to go to. Beside
+  others in a `Row` it moves them aside; `style={{ grow: 0.0 }}` undoes that.
+- A `Spacer` in a row with a `gap` has that on both sides of it.
+- Each takes all that a `<view>` takes, `ref`, `role` and the handlers too. Its `style` wins over the short props.
+- They need no `ThemeProvider`, and there is no word for them in `looks`: they have no look.
+- A row begins at the left: a style has no direction of writing yet.
+
+They are plain functions that give a `<view>`: no component, no element of their own. `viewOf` (`view.velt`) hands on what was
+set, and rows that say the same share one style. What one costs beside the `<view>`, both with two children, in instructions
+(release with Cranelift, Linux) and in blocks of memory (`packages/heapcount/tests/rows.test.velt` has the limits):
+
+| | Made | Rendered again | Blocks more |
+|---|---|---|---|
+| `Row` | 61,800, the `<view>` 50,000 | 30,600, the `<view>` 29,100 | 2 |
+| `Row` with a `style` | 72,100, the `<view>` 50,100 | 52,100, the `<view>` 30,300 | 4 |
+| `Spacer` | 36,700, the `<view>` 26,200 | 20,000, the `<view>` 19,700 | none |
+
+A `Row` with a `style` puts the two into one at each render. Where thousands are drawn, write a `<view>` with one constant
+style instead.
+
+`Stack`, whose children lie over each other, comes with the layout grid (E5).
+
 ### 2a: `Input`, `Textarea`, `NumberInput`, `Field`
 
 ```tsx
