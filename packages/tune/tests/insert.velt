@@ -1,0 +1,145 @@
+// tune: a tag is put into a file, with its import, and taken out again; each piece at each place of each file of the gallery.
+import { readDirSync, readFileSync } from "velt/fs";
+import { describe, expect, it } from "velt/test";
+import { insert, Piece, piecesOf, remove } from "../src/insert";
+import { scan } from "../src/scan";
+
+const BUTTON: Piece = {
+  text: "<Button>Save</Button>",
+  needs: [{ name: "Button", from: "velvet-kit" }],
+};
+const TWO: Piece = {
+  text: "<Card>\n  <text>In</text>\n</Card>",
+  needs: [{ name: "Card", from: "velvet-kit" }],
+};
+
+const at = (source: string, name: string): i64 =>
+  scan(source).findIndex((t) => t.name === name) as i64;
+/** `piece` in the tag `name`, before its `before`th thing. */
+const put = (source: string, name: string, before: i64, piece: Piece): string =>
+  insert(source, at(source, name), before, piece)?.text ?? "nothing";
+
+const HEAD = 'import { component } from "velvet";\nimport { Badge, Row } from "velvet-kit";\n';
+const page = (
+  body: string,
+): string => `${HEAD}export const P = component(() => () => (\n${body}\n));\n`;
+
+describe("a tag is put in", () => {
+  it("on a line of its own, before what it is dropped before, or behind the last", () => {
+    const s = page("  <Row>\n    <Badge>A</Badge>\n    {more}\n  </Row>");
+    const head = HEAD.replace("Badge, Row", "Badge, Button, Row");
+    const got = (before: i64): string => put(s, "Row", before, BUTTON).replace(head, "");
+    const want = (body: string): string => page(body).replace(HEAD, "");
+    expect(got(0)).toBe(
+      want("  <Row>\n    <Button>Save</Button>\n    <Badge>A</Badge>\n    {more}\n  </Row>"),
+    );
+    expect(got(1)).toBe(
+      want("  <Row>\n    <Badge>A</Badge>\n    <Button>Save</Button>\n    {more}\n  </Row>"),
+    );
+    expect(got(2)).toBe(
+      want("  <Row>\n    <Badge>A</Badge>\n    {more}\n    <Button>Save</Button>\n  </Row>"),
+    );
+    expect(got(9)).toBe(got(2));
+    expect(put(s, "Row", 1, TWO)).toContain(
+      "    <Badge>A</Badge>\n    <Card>\n      <text>In</text>\n    </Card>\n    {more}\n",
+    );
+  });
+
+  it("into a tag with nothing in it, with and without an end", () => {
+    expect(put(page("  <Row />"), "Row", 0, BUTTON)).toContain(
+      "\n  <Row>\n    <Button>Save</Button>\n  </Row>\n",
+    );
+    expect(put(page("  <Row gap={3.0}></Row>"), "Row", 0, BUTTON)).toContain(
+      "\n  <Row gap={3.0}>\n    <Button>Save</Button>\n  </Row>\n",
+    );
+    expect(put(page("  <Row>{/* none */}</Row>"), "Row", 0, BUTTON)).toContain("Button>");
+    expect(put(page("  <view>{a && <Row />}</view>"), "Row", 0, BUTTON)).toContain(
+      "{a && <Row><Button>Save</Button></Row>}",
+    );
+    expect(put(page("  <Row>A text</Row>"), "Row", 1, BUTTON)).toContain(
+      "<Row>A text<Button>Save</Button></Row>",
+    );
+  });
+
+  it("with the line ends that the file has", () => {
+    const s = page("  <Row>\n    <Badge>A</Badge>\n  </Row>").replaceAll("\n", "\r\n");
+    const got = put(s, "Row", 0, TWO);
+    expect(got.replaceAll("\r\n", "").includes("\n")).toBe(false);
+    expect(got.replaceAll("\r\n", "\n")).toContain(
+      "    <Card>\n      <text>In</text>\n    </Card>\n    <Badge>",
+    );
+  });
+
+  it("with its import: there already, in the list, or on a line of its own", () => {
+    const body = "  <Row />";
+    expect(
+      put(page(body), "Row", 0, { ...BUTTON, needs: [{ name: "Badge", from: "velvet-kit" }] }),
+    ).toContain(HEAD);
+    const kit = 'import { component } from "velvet";\n';
+    expect(put(page(body).replace(HEAD, kit), "Row", 0, BUTTON)).toContain(
+      `${kit}import { Button } from "velvet-kit";\nexport`,
+    );
+    const long = `import {\n  Badge,\n  ${"Many".repeat(12)},\n  Row,\n  ${"Other".repeat(9)},\n} from "velvet-kit";\n`;
+    expect(put(`${long}${page(body).replace(HEAD, "")}`, "Row", 0, BUTTON)).toContain(
+      "import {\n  Badge,\n  Button,\n  Many",
+    );
+  });
+
+  it("not where its name is something else", () => {
+    const s = page("  <Row />");
+    for (const other of [
+      s.replace("export", "const Button = 1;\nexport"),
+      s.replace(HEAD, `${HEAD}import { Button } from "./mine";\n`),
+      s.replace("<Row />", "<Row>{all.map((Button) => 1)}</Row>"),
+      s.replace("component(", "component<{ a: Button }>("),
+    ]) {
+      expect(put(other, "Row", 0, BUTTON)).toBe("nothing");
+    }
+  });
+});
+
+describe("each piece at each place of the gallery", () => {
+  const folder = "../../apps/gallery/src";
+  const pieces = piecesOf(readFileSync("pieces/kit.velt"));
+
+  it("is read as one tag, with what it needs", () => {
+    const names = [...readFileSync("pieces/kit.velt").matchAll(/ name: "/g)];
+    expect(pieces.length).toBe(names.length);
+    expect(pieces[1].text).toBe('<Button variant="soft" color="neutral">\n  Cancel\n</Button>');
+    expect(pieces.at(-1)?.needs.map((n) => `${n.name} ${n.from}`).join() ?? "").toBe("rgb velvet");
+  });
+
+  it("goes in and out, and every other tag is read as before", () => {
+    // Each piece once in each file, at another place each time: all of them, 974, take over a minute.
+    let turn: i64 = 0;
+    for (const file of readDirSync(folder).filter((f) => f !== "main.velt").toSorted()) {
+      const source = readFileSync(`${folder}/${file}`);
+      const places: { index: i64; before: i64 }[] = [];
+      scan(source).forEach((t, i) => {
+        if (!t.place.startsWith("=") && t.name !== "text") {
+          for (let before: i64 = 0; before <= t.items.length; before++) {
+            places.push({ index: i as i64, before });
+          }
+        }
+      });
+      const tags = scan(source);
+      for (const piece of pieces) {
+        const { index, before } = places[turn * 7 % (places.length as i64)];
+        turn += 1;
+        const [t, made] = [tags[index], insert(source, index, before, piece)];
+        if (made === null) {
+          throw new Error(`${file}: ${piece.text} in ${t.place} before ${before}`);
+        }
+        const after = scan(made.text);
+        const own = after.findIndex((o) => o.at.from === made.at.from) as i64;
+        const parent = after.find((o) => o.place === after[own].parent);
+        expect(`${file} ${parent?.name} ${after[own].name}`).toBe(
+          `${file} ${t.name} ${/^<([\w.]*)/.exec(piece.text)?.[1]}`,
+        );
+        const back = remove(made.text, own, made.added);
+        expect(t.items.length > 0 ? back === source : back !== null).toBe(true);
+      }
+    }
+  });
+});
+});
