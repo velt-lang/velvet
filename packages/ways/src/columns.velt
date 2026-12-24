@@ -15,6 +15,9 @@ const EDGE: f64 = 1.0e-6;
 /** What is steeper has no inside when seen from above. */
 const UPRIGHT: f64 = 1.0e-3;
 
+/** In place of an outline: it is that of another side of the solid. */
+const HIDDEN: i32 = -2;
+
 export class Columns {
   /** The size of a cell in metres, and how many there are along each side. */
   readonly cell: f64;
@@ -34,12 +37,27 @@ export class Columns {
   /** Pieces that were joined to others. */
   #free: i32 = -1;
 
+  // All that is over a cell before it is joined, as what stops a body: from where to where, and its outline.
+  readonly firstPart: i32[] = [];
+  readonly partLow: f64[] = [];
+  readonly partHigh: f64[] = [];
+  /** The row of its outline, or -1: it fills the cell. */
+  readonly partOutline: i32[] = [];
+  readonly nextPart: i32[] = [];
+  /** Where the corners of each outline begin; they are in metres, from the cell's middle. */
+  readonly outlines: i32[] = [];
+  readonly outlineX: f64[] = [];
+  readonly outlineZ: f64[] = [];
+  /** The next outline of the same solid in the same cell, or -1. */
+  readonly #nextOutline: i32[] = [];
+
   // The solid that is being cut: one piece for each cell, however many faces it has there.
   readonly #solidLow: f64[] = [];
   readonly #solidHigh: f64[] = [];
   readonly #solidFloor: f64[] = [];
   readonly #solidFlat: bool[] = [];
   readonly #solidThere: bool[] = [];
+  readonly #solidOutline: i32[] = [];
   readonly #solidCells: i32[] = [];
 
   // The face that is being cut, a strip of it, and what of that is over one cell.
@@ -54,6 +72,8 @@ export class Columns {
     const all = (across as i64) * (across as i64);
     for (let i: i64 = 0; i < all; i++) {
       this.first.push(-1);
+      this.firstPart.push(-1);
+      this.#solidOutline.push(-1);
       this.#solidLow.push(0.0);
       this.#solidHigh.push(0.0);
       this.#solidFloor.push(0.0);
@@ -73,6 +93,16 @@ export class Columns {
     this.flat.length = 0;
     this.next.length = 0;
     this.#free = -1;
+    this.firstPart.fill(-1);
+    this.partLow.length = 0;
+    this.partHigh.length = 0;
+    this.partOutline.length = 0;
+    this.nextPart.length = 0;
+    this.outlines.length = 0;
+    this.outlineX.length = 0;
+    this.outlineZ.length = 0;
+    this.#nextOutline.length = 0;
+    this.outlines.push(0);
   }
 
   /** Begins a face with straight edges, seen from above in either direction; its corners follow by `corner`. */
@@ -116,7 +146,7 @@ export class Columns {
       face.over(2, begin, this.#half);
       this.#half.under(2, end, strip);
       if (strip.count > 0) {
-        this.#row(j, begin, end, upright, flat, solid, deep, alongX, alongZ, at);
+        this.#row(j, begin, end, upright, normal.y > 0.0, flat, solid, deep, alongX, alongZ, at);
       }
     }
   }
@@ -126,6 +156,7 @@ export class Columns {
     begin: f64,
     end: f64,
     upright: bool,
+    up: bool,
     flat: bool,
     solid: bool,
     deep: f64,
@@ -163,6 +194,7 @@ export class Columns {
     const z = ((j as f64) + 0.5) * c;
     // What the face rises and falls from a cell's middle to its corners.
     const lift = (Math.abs(alongX) + Math.abs(alongZ)) * c * 0.5;
+    const whole = solid && !up ? HIDDEN : -1;
     const start = Math.max(from, this.x) as i32;
     const last = Math.min(to, this.x + this.across - 1) as i32;
     for (let i = start; i <= last; i++) {
@@ -171,7 +203,7 @@ export class Columns {
       const middle = at + alongX * (((i as f64) + 0.5) * c) + alongZ * z;
       const k = (j - this.z) * this.across + (i - this.x);
       if (!upright && left >= wholeFrom && right <= wholeTo) {
-        this.#put(k, middle - lift, middle + lift, middle, flat, solid, deep);
+        this.#put(k, middle - lift, middle + lift, middle, flat, solid, deep, whole);
         continue;
       }
       const piece = this.#piece;
@@ -187,16 +219,51 @@ export class Columns {
         top = Math.max(top, piece.y[n]);
       }
       const stand = upright ? top : Math.min(Math.max(middle, bottom), top);
-      this.#put(k, bottom, top, stand, flat, solid, deep);
+      // (From above the upper sides of a solid hide the lower ones.)
+      const outline = solid && !up ? HIDDEN : this.#outline(piece, ((i as f64) + 0.5) * c, z);
+      this.#put(k, bottom, top, stand, flat, solid, deep, outline);
     }
   }
 
-  #put(k: i32, low: f64, high: f64, floor: f64, flat: bool, solid: bool, deep: f64): void {
+  #put(
+    k: i32,
+    low: f64,
+    high: f64,
+    floor: f64,
+    flat: bool,
+    solid: bool,
+    deep: f64,
+    outline: i32,
+  ): void {
     if (solid) {
-      this.#gather(k, low, high, floor, flat);
+      this.#gather(k, low, high, floor, flat, outline);
     } else {
+      this.#part(k, low - deep, high, outline);
       this.add(k, low - deep, high, floor, flat);
     }
+  }
+
+  /** Keeps the outline of a piece, seen from above, around the middle of its cell; gives its row. */
+  #outline(piece: Outline, x: f64, z: f64): i32 {
+    for (let n: i64 = 0; n < piece.count; n++) {
+      this.outlineX.push(piece.x[n] - x);
+      this.outlineZ.push(piece.z[n] - z);
+    }
+    return this.#outlineEnd();
+  }
+
+  #outlineEnd(): i32 {
+    this.outlines.push(this.outlineX.length as i32);
+    this.#nextOutline.push(-1);
+    return (this.#nextOutline.length - 1) as i32;
+  }
+
+  #part(k: i32, low: f64, high: f64, outline: i32): void {
+    this.partLow.push(low);
+    this.partHigh.push(high);
+    this.partOutline.push(outline);
+    this.nextPart.push(this.firstPart[k]);
+    this.firstPart[k] = (this.partLow.length - 1) as i32;
   }
 
   /** A ball, as a part of the solid that `close` ends. `steep`: the least upwards part of the normal of ground. */
@@ -222,15 +289,53 @@ export class Columns {
         const up = inner > 0.0 ? Math.sqrt(inner) : 0.0;
         const k = (j - this.z) * this.across + (i - this.x);
         const flat = inner > 0.0 && up >= steep * radius;
+        const stand = flat ? center.y + up : center.y + reach;
         this.#gather(
           k,
           center.y - reach,
           center.y + reach,
-          flat ? center.y + up : center.y + reach,
+          stand,
           flat,
+          this.#round(center, radius, i, j),
         );
       }
     }
+  }
+
+  /** The outline of a ball in cell `i`, `j`: the cell, cut off where the ball ends in the cell's direction. */
+  #round(center: Vec3, radius: f64, i: i32, j: i32): i32 {
+    const half = this.cell * 0.5;
+    const x = center.x - ((i as f64) + 0.5) * this.cell;
+    const z = center.z - ((j as f64) + 0.5) * this.cell;
+    const far = Math.sqrt(x * x + z * z);
+    if (far + half * 1.5 < radius) {
+      return -1;
+    }
+    const wayX = far > 0.0 ? x / far : 1.0;
+    const wayZ = far > 0.0 ? z / far : 0.0;
+    // What is at least so far towards the ball's middle.
+    const least = far - radius;
+    let beforeX = -half;
+    let beforeZ = half;
+    let was = beforeX * wayX + beforeZ * wayZ - least;
+    for (let n = 0; n < 4; n++) {
+      const cornerX = n === 1 || n === 2 ? half : -half;
+      const cornerZ = n < 2 ? -half : half;
+      const now = cornerX * wayX + cornerZ * wayZ - least;
+      if (was < 0.0 && now > 0.0 || was > 0.0 && now < 0.0) {
+        const t = was / (was - now);
+        this.outlineX.push(beforeX + (cornerX - beforeX) * t);
+        this.outlineZ.push(beforeZ + (cornerZ - beforeZ) * t);
+      }
+      if (now >= 0.0) {
+        this.outlineX.push(cornerX);
+        this.outlineZ.push(cornerZ);
+      }
+      beforeX = cornerX;
+      beforeZ = cornerZ;
+      was = now;
+    }
+    return this.#outlineEnd();
   }
 
   /** The solid is whole. */
@@ -239,12 +344,18 @@ export class Columns {
     for (let n: i64 = 0; n < (cells.length as i64); n++) {
       const k = cells[n];
       this.#solidThere[k] = false;
+      let outline = this.#solidOutline[k];
+      do {
+        // (Hidden only: an upright solid that is thinner than can be told. Then all of the cell counts.)
+        this.#part(k, this.#solidLow[k], this.#solidHigh[k], Math.max(outline, -1) as i32);
+        outline = outline >= 0 ? this.#nextOutline[outline] : -1;
+      } while (outline >= 0);
       this.add(k, this.#solidLow[k], this.#solidHigh[k], this.#solidFloor[k], this.#solidFlat[k]);
     }
     cells.length = 0;
   }
 
-  #gather(k: i32, low: f64, high: f64, floor: f64, flat: bool): void {
+  #gather(k: i32, low: f64, high: f64, floor: f64, flat: bool, outline: i32): void {
     if (!this.#solidThere[k]) {
       this.#solidThere[k] = true;
       this.#solidCells.push(k);
@@ -252,7 +363,15 @@ export class Columns {
       this.#solidHigh[k] = high;
       this.#solidFloor[k] = floor;
       this.#solidFlat[k] = flat;
+      this.#solidOutline[k] = outline;
       return;
+    }
+    const known = this.#solidOutline[k];
+    if (known === HIDDEN || outline === -1) {
+      this.#solidOutline[k] = outline === HIDDEN ? known : outline;
+    } else if (known >= 0 && outline >= 0) {
+      this.#nextOutline[outline] = known;
+      this.#solidOutline[k] = outline;
     }
     const top = this.#solidHigh[k];
     if (over(high, flat, top, this.#solidFlat[k])) {

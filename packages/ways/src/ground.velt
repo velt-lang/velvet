@@ -1,8 +1,10 @@
-// ways: `Ground`, where people can walk: made from what stands still, in tiles, each of rectangles.
+// ways: `Ground`, where people can walk: made from what stands still, in tiles, each of flat pieces.
 
 import { Box3, degrees, Quat, Vec3 } from "velvet-math";
 import { Body, Shape, World } from "velvet-physics";
-import { besideX, besideZ, Border, Cutter, EVEN, SIDES, TILE } from "./cutter";
+import { besideX, besideZ, EVEN, SIDES, TILE } from "./cells";
+import { Border, Cutter } from "./cutter";
+import { Corner } from "./outlines";
 import { Gate, Patch, Zone, ZoneOptions } from "./patch";
 import { Solids } from "./solids";
 
@@ -25,8 +27,9 @@ export type GroundOptions = {
 class Tile {
   readonly x: i32;
   readonly z: i32;
-  /** The rows of its rectangles. */
+  /** The rows of its pieces, and their corners. */
   readonly patches: i32[] = [];
+  corners: Corner[] = [];
   /** Where they touch the next tiles: `Border.patch` is a row here. */
   readonly outer: Border[] = [];
   /** It is to be made, or made anew. */
@@ -45,7 +48,7 @@ class Tile {
  *     ground.read(bodies);
  *     ground.build();
  *
- * Its rectangles are where the *middle* of the body may be, so they end the body's radius before each wall. A gap between
+ * Its pieces are where the *middle* of the body may be, so they end the body's radius before each wall. A gap between
  * two walls is surely found when it is as wide as the body and two cells more; a cell is a third of the radius. Of a drop
  * the middle may come one cell nearer than of a wall.
  */
@@ -63,7 +66,7 @@ export class Ground {
   /** What the worlds have fixed may be another now. */
   #stale: bool = true;
 
-  // Rectangles are rows, and one that is gone leaves its row to the next. The first gate of each, and the tile it is in.
+  // Pieces are rows, and one that is gone leaves its row to the next. The first gate of each, and the tile it is in.
   readonly #patches: Patch[] = [];
   readonly #first: i32[] = [];
   readonly #tileOf: i32[] = [];
@@ -125,7 +128,7 @@ export class Ground {
 
   /**
    * A box in which ways cost more, or which is shut and opened. Put them in before `build`, or call `changed` with its box:
-   * the ground's rectangles end at its sides. Later its cost and whether it is open may change at any time. For a zone
+   * the ground's pieces end at its sides. Later its cost and whether it is open may change at any time. For a zone
    * that is given `open` the box is that of the door: nobody comes so near that they would stand in it.
    */
   zone(box: Box3, options: ZoneOptions = {}): Zone {
@@ -232,15 +235,17 @@ export class Ground {
     this.#clear(t);
     const cutter = this.#cutter;
     cutter.run(tile.x, tile.z, this.#solids, this.#zones);
-    for (const p of cutter.patches) {
-      tile.patches.push(this.#row(p, t));
+    tile.corners = cutter.corners.slice();
+    for (const { level, from, to } of cutter.flats) {
+      const { x, z, y, alongX, alongZ, zone } = cutter.levels[level];
+      tile.patches.push(this.#row({ x, z, y, alongX, alongZ, zone, tile: t, from, to }, t));
     }
     for (const b of cutter.borders) {
       const patch = tile.patches[b.patch];
       if (b.other >= 0) {
-        this.#join(patch, { to: tile.patches[b.other], side: b.side, low: b.from, high: b.to });
+        this.#join(patch, { to: tile.patches[b.other], a: b.a, b: b.b });
       } else {
-        tile.outer.push({ patch, other: NONE, side: b.side, from: b.from, to: b.to });
+        tile.outer.push({ ...b, patch });
       }
     }
     for (let d: i32 = 0; d < SIDES; d++) {
@@ -257,7 +262,7 @@ export class Ground {
     return this.#find(tile.x + besideX(d), tile.z + besideZ(d));
   }
 
-  /** Joins the rectangles of two tiles, of which `b` is on side `d` of `a`. */
+  /** Joins the pieces of two tiles, of which `b` is on side `d` of `a`. */
   #meet(a: i32, b: i32, d: i32): void {
     const back = (d + 2) % SIDES;
     for (let i: i64 = 0; i < (this.#tiles[a].outer.length as i64); i++) {
@@ -267,24 +272,31 @@ export class Ground {
       }
       for (let k: i64 = 0; k < (this.#tiles[b].outer.length as i64); k++) {
         const q = this.#tiles[b].outer[k];
-        const low = Math.max(p.from, q.from) as i32;
-        const high = Math.min(p.to, q.to) as i32;
-        if (q.side === back && low < high && this.#level(p.patch, q.patch, d, low, high)) {
-          this.#join(p.patch, { to: q.patch, side: d, low, high });
-          this.#join(q.patch, { to: p.patch, side: back, low, high });
+        if (q.side !== back) {
+          continue;
+        }
+        // Both go around their own piece, so one of them goes down the line.
+        const up = p.b.x > p.a.x || p.b.z > p.a.z;
+        const [from, to] =
+          up
+            ? [far(p.a, q.b, true), far(p.b, q.a, false)]
+            : [far(p.a, q.b, false), far(p.b, q.a, true)];
+        const left = up ? from.x < to.x || from.z < to.z : from.x > to.x || from.z > to.z;
+        if (left && this.#level(p.patch, q.patch, d, from, to)) {
+          this.#join(p.patch, { to: q.patch, a: from, b: to });
+          this.#join(q.patch, { to: p.patch, a: to, b: from });
         }
       }
     }
   }
 
-  /** Whether two rectangles that touch at side `d` of the first are one floor there, and not one above the other. */
-  #level(a: i32, b: i32, d: i32, low: i32, high: i32): bool {
-    const [p, q] = [this.#patches[a], this.#patches[b]];
-    const middle = ((low + high) as f64) * 0.5;
-    const line = (d === 0 ? p.x1 : d === 1 ? p.z1 : d === 2 ? p.x0 : p.z0) as f64;
-    const way = d < 2 ? 0.5 : -0.5;
-    const one = d % 2 === 0 ? p.height(line - way, middle) : p.height(middle, line - way);
-    const other = d % 2 === 0 ? q.height(line + way, middle) : q.height(middle, line + way);
+  /** Whether two pieces that touch at side `d` of the first are one floor there, and not one above the other. */
+  #level(p: i32, q: i32, d: i32, from: Corner, to: Corner): bool {
+    const x = ((from.x + to.x) as f64) * 0.5;
+    const z = ((from.z + to.z) as f64) * 0.5;
+    const [alongX, alongZ] = [(besideX(d) as f64) * 0.5, (besideZ(d) as f64) * 0.5];
+    const one = this.#patches[p].height(x - alongX, z - alongZ);
+    const other = this.#patches[q].height(x + alongX, z + alongZ);
     return Math.abs(one - other) <= this.stepHeight + EVEN * 2.0 + 1.0e-6;
   }
 
@@ -318,7 +330,7 @@ export class Ground {
     tile.outer.length = 0;
   }
 
-  /** Takes out the gates of rectangle `p` that lead into tile `t`. */
+  /** Takes out the gates of piece `p` that lead into tile `t`. */
   #part(p: i32, t: i32): void {
     let before = NONE;
     let g = this.#first[p];
@@ -368,12 +380,12 @@ export class Ground {
 
   // What there is.
 
-  /** How many rectangles there are. */
+  /** How many pieces there are. */
   get patches(): i64 {
     return (this.#patches.length - this.#freePatches.length) as i64;
   }
 
-  /** Calls `f` with each rectangle and its row. */
+  /** Calls `f` with each piece and its row. */
   eachPatch(f: (patch: Patch, row: i32) => void): void {
     for (let p: i32 = 0; (p as i64) < (this.#patches.length as i64); p++) {
       if (this.#tileOf[p] !== NONE) {
@@ -382,19 +394,34 @@ export class Ground {
     }
   }
 
-  /** Calls `f` with each gate of the rectangle at `row`. */
+  /** Calls `f` with each gate of the piece at `row`. */
   eachGate(row: i32, f: (gate: Gate) => void): void {
     for (let g = this.#first[row]; g !== NONE; g = this.#nextGate[g]) {
       f(this.#gates[g]);
     }
   }
 
-  /** The rectangle at a row. */
+  /** The piece at a row. */
   patch(row: i32): Patch {
     return this.#patches[row];
   }
 
-  /** The row of the rectangle that the middle of a body with its feet at `at` is over, or -1. */
+  /** How many corners the piece at a row has, and one of them, in cells; they go around it with the piece to their left. */
+  corners(row: i32): i32 {
+    return this.#patches[row].to - this.#patches[row].from;
+  }
+
+  corner(row: i32, n: i32): Corner {
+    const p = this.#patches[row];
+    return this.#tiles[p.tile].corners[p.from + n];
+  }
+
+  /** How often ground was lost since no way was found to cut it into pieces: 0, as far as is known. */
+  get odd(): i64 {
+    return this.#cutter.odd;
+  }
+
+  /** The row of the piece that the middle of a body with its feet at `at` is over, or -1. */
   under(at: Vec3): i32 {
     const [x, z] = [at.x / this.cell, at.z / this.cell];
     const t = this.#find(
@@ -408,7 +435,7 @@ export class Ground {
     const rows = this.#tiles[t].patches;
     for (let n: i64 = 0; n < (rows.length as i64); n++) {
       const p = this.#patches[rows[n]];
-      if (x >= (p.x0 as f64) && x < (p.x1 as f64) && z >= (p.z0 as f64) && z < (p.z1 as f64)) {
+      if (holds(this.#tiles[t].corners, p, x, z)) {
         const off = Math.abs(p.height(x, z) - at.y);
         if (off < least) {
           best = rows[n];
@@ -421,10 +448,11 @@ export class Ground {
 
   /** About how much memory what is kept of the ground takes, in bytes: without the shapes and what `work` needs. */
   get bytes(): i64 {
-    // A rectangle is 48 bytes and two rows of 4; a gate 16 and one row; a border 20.
-    let all = (this.#patches.length as i64) * 56 + (this.#gates.length as i64) * 20;
+    // A piece is 48 bytes and two rows of 4; a gate 20 and one row; a border 28; a corner 8.
+    let all = (this.#patches.length as i64) * 56 + (this.#gates.length as i64) * 24;
     for (const t of this.#tiles) {
-      all += 64 + (t.patches.length as i64) * 4 + (t.outer.length as i64) * 20;
+      all += 96 + (t.patches.length as i64) * 4 + (t.outer.length as i64) * 28;
+      all += (t.corners.length as i64) * 8;
     }
     return all;
   }
@@ -432,4 +460,23 @@ export class Ground {
 
 function key(x: i32, z: i32): i64 {
   return (x as i64) * 4294967296 + (z as i64);
+}
+
+/** Whether a place, in cells, is on a piece or its edge. */
+function holds(corners: readonly Corner[], p: Patch, x: f64, z: f64): bool {
+  let a = corners[p.to - 1];
+  for (let i = p.from; i < p.to; i++) {
+    const b = corners[i];
+    const [ax, az] = [a.x as f64, a.z as f64];
+    if (((b.x as f64) - ax) * (z - az) - ((b.z as f64) - az) * (x - ax) < 0.0) {
+      return false;
+    }
+    a = b;
+  }
+  return true;
+}
+
+/** Of two corners on a line along an axis the farther one, or the nearer. */
+function far(a: Corner, b: Corner, farther: bool): Corner {
+  return (a.x > b.x || a.z > b.z) === farther ? a : b;
 }
