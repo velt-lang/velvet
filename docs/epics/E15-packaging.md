@@ -97,10 +97,10 @@ velt toolchain link velvet-kit "$PWD/../kit"
 
 ## Size
 
-| MB | Program | Graphics library | Unpacked | `.tar.gz` | `.tar.xz` |
+| MB | Program | Graphics library, stripped | Unpacked | `.tar.gz` | `.AppImage` |
 |---|---|---|---|---|---|
-| `hello` | 21.5 | 9.3 (7.7 stripped) | 30.8 | 11.9 | 7.4 |
-| Hearth | 24.0 | 9.3 | 33.4 | 13.0 | 8.0 |
+| `hello` | 21.5 | 7.7 | 29 | 11.6 | 11.3 |
+| Hearth | 24.0 | 7.7 | 32 | 12.7 | 12.3 |
 
 The program is stripped already. Of `hello`'s 17 MB of code 42 % is `core`, 21 % Velt's std, 12 % `scene`, 4 % `text`: an app of
 one button has the menus, fields, toasts and lists of all. That is work for E7 and for Velt, not for this epic; here it is only
