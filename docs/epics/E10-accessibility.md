@@ -107,6 +107,9 @@ those nodes anew, compares each with what it sent last, and sends the ones that 
 node around them, so scrolling changes one node and not each row. Ids carry the element's generation: a freed id used again
 is another node.
 
+**Who collects the nodes asks `elements.roleOf(id)` and `elements.saysOf(id)`,** never `role[id]` or `says.of(id)`: a list's
+rows carry neither, and would be silent. Nobody collects them yet.
+
 **100,000 rows of which 30 exist** are 30 nodes. The `List` says `count`, each row its `index`, and the reader "row 412 of
 100,000". `List` gets a `role` ("list" when not said; `Table` and `TreeView` give theirs) and its rows the fitting one. One
 gets past the last row that exists in two ways: by the arrow keys, which in the kit's lists reach every row; or by the reader
