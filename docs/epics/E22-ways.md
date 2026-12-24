@@ -93,11 +93,14 @@ one; the ways are as cheap as those of a search that leaves nothing out and look
   go step by step, as the city's, take `wish` and say where they went (`moved: true`). After a fall such a one asks anew.
 - **Who stands makes room** for those who want to come by, and goes back when nobody does any more. Without that the first who
   arrive shut in the last. One with `speed: 0` stays.
-- A goal that others who want the same stand around counts as reached beside them, or a crowd would push for ever; but only as near as
-  so many need to stand around it, or a line would grow back from it through the door they come by. Who gets no
-  nearer for 2 s asks again, and the third time stops with the state `"stuck"`; behind others who walk it has ten times the patience.
-  Being told (nearly) the same goal in each step doesn't renew it. Where many want through one door from both sides a few may end
-  stuck (4 of 96 at a door of 1.2 m, six against six): the game asks again, or lets them wait their turn.
+- A goal that others who want the same stand around counts as reached beside them, or a crowd would push for ever; but only as near
+  as so many need on the ground that is there, or a line would grow back from it through the door they come by. 24 who go to one
+  goal all stand after 13 s in the open, 22 s in a corner, 15 s at the end of a corridor and 20 s behind a door of 1.5 m
+  (`packages/ways/bench/goal.velt`). With 100 of them a few end stuck behind the door (5) and at the corridor that is full (3).
+- Who gets no nearer for 2 s asks again, and the third time stops: as `"arrived"` behind others who stand at the same goal, else with
+  the state `"stuck"`; behind others who walk it has ten times the patience. Being told (nearly) the same goal in each step doesn't
+  renew it. Where many want through one door from both sides a few may end stuck (4 of 96 at a door of 1.2 m, six against six): the
+  game asks again, or lets them wait their turn.
 - `crowd.round(at, radius, velocity)` is what all go round and what goes round nobody: the player, a car.
 
 **5. Links** join two places that no ground joins: `"jump"`, `"ladder"` or a name of the game's own. At its beginning the walker
