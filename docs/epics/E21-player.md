@@ -22,7 +22,9 @@ would, and lights the iron: with each flare the rim glows, and the metal below i
 - **Colours:** iron, black glass, and one colour of light, the fire's. Nothing else is coloured.
 
 Its name and all its colours, the fire's too, are in `apps/player/src/look.velt`: another look is some twenty colours there.
-There are three to choose from (`main.velt --look brass`). Iron, as above, is the one it has; brass and steel:
+There are three. It begins with iron, as above (or `main.velt --look brass`); a small button beside the one that closes it, and
+the key K, go to the next one while it plays. The colours glide there in a third of a second, and nothing is made anew: only
+numbers change. Brass and steel:
 
 ![Of brass, with the same fire](../images/hearth-brass.png)
 ![Of pale steel, with a gas flame](../images/hearth-steel.png)
@@ -31,12 +33,12 @@ There are three to choose from (`main.velt --look brass`). Iron, as above, is th
 
 | | How |
 |---|---|
-| Play, pause, stop, previous, next | keys, and the keyboard: Space, arrows, Home |
+| Play, pause, stop, previous, next | keys, and the keyboard: Space, Page Up and Down |
 | Place in the song | drag the ring, arrows left and right |
 | Volume | drag the knob, wheel, arrows up and down |
-| Songs | dropped on it, files and folders: WAV, FLAC, MP3; an own small album is there at first |
-| List | a press plays, a drag moves, Delete takes out |
-| Window | moved by its iron, always on top if one wants, closed by the keyboard and a small key |
+| Songs | dropped on it, files and folders: WAV, FLAC, MP3, M4A. A few are opened before each picture, so a large folder holds up nothing. An own small album is to be there at first |
+| List | L, or its key; a press plays, a drag moves, the cross or Delete takes out |
+| Window | moved by its iron; small buttons put it away and close it. Always on top if one wants: to come |
 
 ## The fire
 
@@ -61,7 +63,7 @@ nothing.
 
 **The music:** low notes let the heat last longer and rise faster, so the flames are higher; loudness makes them brighter; a
 beat gives a push. Each goes up at once and down slowly. **Paused** the fire burns down in two seconds to a low bed of embers,
-closed all along the edge, with a few small tongues; then its time goes slower and slower, and after four and a half it stands
+closed all along the edge, with a few small tongues (music with few low notes burns on the same bed, and higher); then its time goes slower and slower, and after four and a half it stands
 still. From then on no step and no picture is made.
 
 **What it costs:** 0.12 ms of the graphics card for a step and 0.2 to 0.3 for a picture, so 0.3 to 0.4 ms for each frame at 60

@@ -14,6 +14,8 @@ const FALLS = 1.6;
 const SINKS = 1.1;
 /** "Previous" goes to the song's beginning after so many seconds. */
 const AGAIN = 3.0;
+/** Files that are opened at once, and then before each picture: a folder of thousands holds up nothing. */
+const FEW: i64 = 4;
 
 export class Deck {
   readonly mixer: Mixer;
@@ -34,6 +36,16 @@ export class Deck {
   /** Where it goes on while no voice has it. */
   #at: f64 = 0.0;
   #low: f64 = 0.0;
+  /** Files that were dropped: those up to `#opened` are open, and `#bad` of them are none. */
+  #files: string[] = [];
+  #opened: i64 = 0;
+  #bad: i64 = 0;
+  /** Opened, and not in `songs` yet. */
+  #found: Song[] = [];
+  /** The first of them plays. */
+  #eager: bool = false;
+  /** The next song's number. */
+  #id: i64 = 1;
 
   /** `mixer`: started or not; one that isn't is heard by nobody. */
   constructor(mixer: Mixer) {
@@ -66,23 +78,85 @@ export class Deck {
     return i < 0 ? null : this.songs.value[i];
   }
 
-  /** Files, and folders of them. The first plays at once if nothing does. */
+  /** Files, and folders of them. The first plays at once if nothing does; the others come by and by. */
   add(paths: readonly string[]): void {
-    const files = songFiles(paths);
-    const found = files.map((f) => songOf(f));
-    const good = found.filter((s) => s !== null) as Song[];
-    const bad = files.length - good.length;
-    if (good.length === 0) {
-      this.note.value = "Nothing to play in that";
+    this.#files.push(...songFiles(paths));
+    this.#eager = this.#eager || !this.playing.peek();
+    this.#open();
+  }
+
+  /** There are files that wait to be opened. */
+  get opens(): bool {
+    return this.#opened < (this.#files.length as i64);
+  }
+
+  #open(): void {
+    const all = this.#files.length as i64;
+    for (let n: i64 = 0; n < FEW && this.#opened < all; n++) {
+      const song = songOf(this.#files[this.#opened], this.#id);
+      this.#opened += 1;
+      this.#id += 1;
+      if (song === null) {
+        this.#bad += 1;
+      } else {
+        this.#found.push(song);
+      }
+    }
+    const [over, first] = [this.#opened === all, this.songs.peek().length as i64];
+    const found = this.#found.length as i64;
+    // (A long list isn't copied for each few of them.)
+    if (found > 0 && (over || this.#eager || found >= first / 8)) {
+      this.songs.value = [...this.songs.peek(), ...this.#found];
+      this.#found = [];
+      if (this.#eager && !this.playing.peek()) {
+        this.play(first);
+      }
+      this.#eager = false;
+    }
+    if (over) {
+      this.note.value =
+        this.#bad === all
+          ? "Nothing to play in that"
+          : this.#bad > 0 ? `${this.#bad} of ${all} can't be played` : "";
+      this.#files = [];
+      [this.#opened, this.#bad, this.#eager] = [0, 0, false];
+    }
+  }
+
+  /** Puts a song at another place in the list; what plays goes on. */
+  move(from: i64, to: i64): void {
+    const all = this.songs.peek().slice();
+    const last = (all.length as i64) - 1;
+    if (from === to || from < 0 || to < 0 || from > last || to > last) {
       return;
     }
-    const first = this.songs.peek().length as i64;
-    this.songs.value = [...this.songs.peek(), ...good];
-    if (!this.playing.peek()) {
-      this.play(first);
+    const now = this.current.peek();
+    const one = all.splice(from, 1);
+    all.splice(to, 0, ...one);
+    this.songs.value = all;
+    this.current.value =
+      now === from
+        ? to
+        : now > from && now <= to ? now - 1 : now < from && now >= to ? now + 1 : now;
+  }
+
+  /** Takes a song out of the list. If it played, the one after it does. */
+  remove(i: i64): void {
+    const [now, was] = [this.current.peek(), this.playing.peek()];
+    const left = this.songs.peek().filter((_, k) => (k as i64) !== i);
+    if (left.length === this.songs.peek().length) {
+      return;
     }
-    if (bad > 0) {
-      this.note.value = `${bad} of ${files.length} can't be played`;
+    if (i === now) {
+      this.press("stop");
+    }
+    const last = (left.length as i64) - 1;
+    const next = i < now ? now - 1 : now > last ? last : now;
+    // (First the number, when it goes down: there is no moment at which it is past the list's end.)
+    this.current.value = next;
+    this.songs.value = left;
+    if (i === now && was && i <= last) {
+      this.play(i);
     }
   }
 
@@ -177,7 +251,10 @@ export class Deck {
   /** Something of it still moves: `tick` it before each picture. */
   get moves(): bool {
     const { low, high, loud } = this.music;
-    return this.playing.peek() || this.bands.some((b) => b > 0.0) || low + high + loud > 0.0;
+    return this.playing.peek() ||
+      this.opens ||
+      this.bands.some((b) => b > 0.0) ||
+      low + high + loud > 0.0;
   }
 
   /** Before each picture: `passed` seconds have gone by. */
@@ -188,6 +265,9 @@ export class Deck {
 
   /** Sees where the song is, and plays the next one after it. A window that nobody sees has no pictures: call it then too. */
   follow(): void {
+    if (this.opens) {
+      this.#open();
+    }
     const v = this.#voice;
     if (v !== null && !v.playing) {
       // It is over.
