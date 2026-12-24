@@ -1,0 +1,219 @@
+// core: `SlidePair`, two numbers between two others, of which the lower never passes the higher: what a slider with two thumbs
+// does, without looks.
+
+import { signal, Signal } from "velvet-reactive";
+import { Define } from "./component";
+import { UiEvent } from "./event";
+import { Model } from "./model";
+import { along, Limits, onStep, Rail, Slide } from "./slide";
+
+/** What such a component takes, whatever it looks like. */
+export type SlidePairProps = Define.Model<[f64, f64]> & {
+  /** At first, without a `model`; from `min` to `max` when not said. */
+  defaultValue?: [f64, f64];
+  /** Each change gives a new pair, the lower one first. */
+  onValueChange?: (value: [f64, f64]) => void;
+  /** Once at the end of a drag, and after each key: when it is time to do what costs something. */
+  onValueCommit?: (value: [f64, f64]) => void;
+  /** 0 when not said. */
+  min?: f64;
+  /** 100 when not said. */
+  max?: f64;
+  /** They take only values that are so many of these from `min`, and `max`; 1 when not said, 0: any. */
+  step?: f64;
+  /** What Page Up, Page Down and an arrow with Shift go; ten steps when not said. */
+  largeStep?: f64;
+  /** So many steps are always between the two; 0 when not said: they may be the same. */
+  minStepsBetweenThumbs?: f64;
+  disabled?: bool;
+  /** Both have the focus and are read out, but don't change. */
+  readOnly?: bool;
+  /** What the two are of. */
+  label?: string;
+  /** What each is: "Minimum" and "Maximum" when not said. */
+  labels?: [string, string];
+  /** How each is said: "20 %". The number when not said. `index`: 0 for the lower one. */
+  getValueText?: (value: f64, index: i64) => string;
+};
+
+/** What the model holds, as it is shown. */
+export struct Span {
+  readonly low: f64;
+  readonly high: f64;
+}
+
+/** Where the two are kept: by the parent in a `model`, or here. The thumbs know it, and it knows no thumb. */
+class Pair {
+  readonly #low: Signal<f64>;
+  readonly #high: Signal<f64>;
+  readonly #model: () => Model<[f64, f64]> | undefined;
+  readonly #limits: () => Limits;
+  readonly #gap: () => f64;
+  readonly #changed: (value: [f64, f64]) => void;
+  /** Escape: this is written in place of what a thumb gives. */
+  back: Span | null = null;
+
+  constructor(
+    first: Span,
+    model: () => Model<[f64, f64]> | undefined,
+    limits: () => Limits,
+    gap: () => f64,
+    changed: (value: [f64, f64]) => void,
+  ) {
+    this.#low = signal(first.low);
+    this.#high = signal(first.high);
+    this.#model = model;
+    this.#limits = limits;
+    this.#gap = gap;
+    this.#changed = changed;
+  }
+
+  /** As the model has them, whatever that is. */
+  get raw(): Span {
+    const model = this.#model();
+    if (model === undefined) {
+      return { low: this.#low.value, high: this.#high.value };
+    }
+    const pair = model.value;
+    return { low: pair[0], high: pair[1] };
+  }
+
+  /** Within the limits, and the higher one no lower than the other. */
+  get shown(): Span {
+    const { min, max } = this.#limits();
+    const { low, high } = this.raw;
+    const first = Math.min(Math.max(low, min), max);
+    return { low: first, high: Math.min(Math.max(high, first), max) };
+  }
+
+  /** How high the lower one may go, or how low the higher one: no nearer than it is, if that is too near already. */
+  bound(upper: bool): f64 {
+    const { low, high } = this.shown;
+    const limits = this.#limits();
+    const room = Math.max(0.0, this.#gap()) * limits.step;
+    return upper
+      ? Math.min(onStep(low + room, limits), high)
+      : Math.max(onStep(high - room, limits), low);
+  }
+
+  write(upper: bool, v: f64): void {
+    const { low, high } = this.shown;
+    const back = this.back;
+    const now: Span = back !== null ? back : upper ? { low, high: v } : { low: v, high };
+    const model = this.#model();
+    if (model === undefined) {
+      this.#low.value = now.low;
+      this.#high.value = now.high;
+    } else {
+      model.value = [now.low, now.high];
+    }
+    this.#changed([now.low, now.high]);
+  }
+}
+
+function slideOf(
+  pair: Pair,
+  upper: bool,
+  limits: () => Limits,
+  committed: (value: [f64, f64]) => void,
+): Slide {
+  return new Slide(
+    0.0,
+    () => undefined,
+    limits,
+    (_) => {},
+    (_) => {
+      const { low, high } = pair.shown;
+      committed([low, high]);
+    },
+    {
+      read: () => upper ? pair.shown.high : pair.shown.low,
+      write: (v) => pair.write(upper, v),
+      low: () => upper ? pair.bound(true) : limits().min,
+      high: () => upper ? limits().max : pair.bound(false),
+    },
+  );
+}
+
+/** Made in a setup. */
+export class SlidePair {
+  readonly low: Slide;
+  readonly high: Slide;
+  readonly #pair: Pair;
+  /** Where the pointer went down on both of them at once: which it takes follows from where it goes. */
+  #between: f64 | null = null;
+  /** What the model had when a thumb was taken. */
+  #before: Span | null = null;
+
+  constructor(
+    first: [f64, f64] | undefined,
+    model: () => Model<[f64, f64]> | undefined,
+    limits: () => Limits,
+    gap: () => f64,
+    changed: (value: [f64, f64]) => void,
+    committed: (value: [f64, f64]) => void,
+  ) {
+    const { min, max } = limits();
+    const pair = new Pair(
+      first === undefined ? { low: min, high: max } : { low: first[0], high: first[1] },
+      model,
+      limits,
+      gap,
+      changed,
+    );
+    this.#pair = pair;
+    this.low = slideOf(pair, false, limits, committed);
+    this.high = slideOf(pair, true, limits, committed);
+  }
+
+  /** The two, as they are shown. */
+  get span(): Span {
+    return this.#pair.shown;
+  }
+
+  /** The button went down on the slider: the nearer thumb comes there. That one is given, or null while it isn't known. */
+  down(e: UiEvent, rail: Rail): Slide | null {
+    if (e.button !== 0) {
+      return null;
+    }
+    e.capture();
+    const at = along(e, rail);
+    const [low, high] = [at - this.low.middle(rail), at - this.high.middle(rail)];
+    this.#between = null;
+    if (this.span.low === this.span.high && Math.abs(low) <= rail.thumb / 2.0) {
+      this.#between = at;
+      return null;
+    }
+    const upper = Math.abs(high) < Math.abs(low) || (high > 0.0 && low === high);
+    return this.#take(upper, at, rail);
+  }
+
+  /** The thumb that this took, when it was open which one is meant. */
+  move(e: UiEvent, rail: Rail): Slide | null {
+    const from = this.#between;
+    let taken: Slide | null = null;
+    if (from !== null && along(e, rail) !== from) {
+      this.#between = null;
+      taken = this.#take(along(e, rail) > from, from, rail);
+    }
+    this.low.move(e, rail);
+    this.high.move(e, rail);
+    return taken;
+  }
+
+  /** The button is up again. Escape takes it back, to what the model had; but `still`, as with a `Slide`. */
+  up(e: UiEvent, still: bool = false): void {
+    this.#between = null;
+    this.#pair.back = e.cancelled && !still ? this.#before : null;
+    this.low.up(e, still);
+    this.high.up(e, still);
+    this.#pair.back = null;
+  }
+
+  #take(upper: bool, at: f64, rail: Rail): Slide {
+    this.#before = this.#pair.raw;
+    const thumb = upper ? this.high : this.low;
+    thumb.take(at, rail);
+    return thumb;
+  }
+}
