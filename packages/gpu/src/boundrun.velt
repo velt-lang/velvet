@@ -1,0 +1,105 @@
+// gpu: `BoundRun`, a `GpuFunction` with its arguments, for many runs in passes that somebody else opened.
+
+import { Buffer } from "./buffer";
+import { GpuMemory } from "./memory";
+import { ComputePass } from "./pass";
+import { Bindings, Pipeline, Resource } from "./pipeline";
+
+/** How often it runs, and what that asks of its arrays. */
+export type Turns = {
+  /** -1: once for each pixel of a picture. */
+  count: i64;
+  /** The array that its loop goes over. */
+  by: GpuMemory | null;
+  arrays: GpuMemory[];
+  /** Of each array, how many numbers the turns need. */
+  needed: i64[];
+  /** Workgroups. */
+  x: i32;
+  y: i32;
+  z: i32;
+};
+
+/** What `GpuFunction.bind` gives. Dispose of it when it isn't needed any more. */
+export class BoundRun {
+  readonly name: string;
+  readonly #pipeline: Pipeline;
+  /** Of each group. Empty while an array has always been empty: that can't be bound. */
+  readonly #bindings: Bindings[] = [];
+  readonly #groups: Resource[][];
+  readonly #turns: Turns;
+  /** The buffers of its values. */
+  readonly #own: Buffer[];
+  #gone: bool = false;
+
+  /** (`GpuFunction.bind` makes them.) */
+  constructor(name: string, pipeline: Pipeline, groups: Resource[][], turns: Turns, own: Buffer[]) {
+    this.name = name;
+    this.#pipeline = pipeline;
+    this.#groups = groups;
+    this.#turns = turns;
+    this.#own = own;
+    if (!this.#nothing) {
+      this.#bind();
+    }
+  }
+
+  /** No turn, or an array is empty. */
+  get #nothing(): bool {
+    for (const a of this.#turns.arrays) {
+      if (a.length === 0) {
+        return true;
+      }
+    }
+    return this.#turns.count === 0 && this.#turns.by === null;
+  }
+
+  #bind(): void {
+    for (let g: i64 = 0; g < this.#groups.length; g++) {
+      this.#bindings.push(this.#pipeline.bind(g as i32, this.#groups[g]));
+    }
+  }
+
+  /** The turns were counted when it was bound: arrays of other lengths would need others. */
+  #fits(): void {
+    const { count, by, arrays, needed } = this.#turns;
+    if (by !== null && by.length !== count) {
+      throw new RangeError(
+        `gpu: ${this.name} was bound for ${count} turns, and its array has ${by.length} numbers now: bind it anew`,
+      );
+    }
+    for (let i: i64 = 0; i < arrays.length; i++) {
+      if (arrays[i].length < needed[i]) {
+        throw new RangeError(
+          `gpu: ${this.name} was bound for ${count} turns, which need ${needed[i]} numbers, and an array has ${arrays[i].length} now: bind it anew`,
+        );
+      }
+    }
+  }
+
+  /** Runs it in `pass`, which is open, after all that was asked for there before. */
+  run(pass: ComputePass): void {
+    if (this.#gone) {
+      throw new Error("gpu: the BoundRun is disposed");
+    }
+    if (this.#nothing) {
+      return;
+    }
+    this.#fits();
+    if (this.#bindings.length === 0) {
+      this.#bind();
+    }
+    const { x, y, z } = this.#turns;
+    pass.run(this.#pipeline, this.#bindings, x, y, z);
+  }
+
+  dispose(): void {
+    this.#gone = true;
+    for (const b of this.#bindings) {
+      b.dispose();
+    }
+    for (const b of this.#own) {
+      b.dispose();
+    }
+  }
+}

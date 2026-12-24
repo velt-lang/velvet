@@ -4,6 +4,7 @@
 import {
   Blend,
   BoundPixels,
+  ComputePass,
   errorCount,
   Format,
   GpuArray,
@@ -33,6 +34,7 @@ import { said } from "./mistakes";
 import {
   both,
   disc,
+  grown,
   halved,
   layered,
   listed,
@@ -52,6 +54,7 @@ const MIDDLE: GpuCode<typeof middle> = gpuCode(middle);
 const LISTED: GpuCode<typeof listed> = gpuCode(listed);
 const LAYERED: GpuCode<typeof layered> = gpuCode(layered);
 const HALVED: GpuCode<typeof halved> = gpuCode(halved);
+const GROWN: GpuCode<typeof grown> = gpuCode(grown);
 
 const SIDE: i32 = 8;
 const WHOLE = { format: Format.Rgba32f, blend: Blend.None };
@@ -423,6 +426,125 @@ describe("a function over a picture", () => {
       expect(`${heldNow() - before}`).toBe("3");
       by.dispose();
       expect(`${heldNow() - before}`).toBe("0");
+      expect(errorCount()).toBe(0);
+    },
+  );
+
+  onlyGpuAsync("does the steps of a glow in one pass when each is bound, and layers", async () => {
+    const [by, use] = [new Sampler(), TextureUse.Storage | TextureUse.Sampled | TextureUse.Read];
+    const f = new GpuFunction(HALVED, { format: Format.Rgba16f });
+    const first = new Array<f32>(64 * 36 * 4).fill(0.0).map((_, i) => ((i * 7) % 256) as f32);
+    const levels = (): Texture[] => {
+      const t = Texture.make({ width: 64, height: 36, format: Format.Rgba16f, mips: 5, use });
+      const all = [0, 1, 2, 3, 4].map((mip) => t.view({ mip: mip as i32 }));
+      all[0].writeFloats(0, 0, 64, 36, first);
+      return all;
+    };
+    const [one, other] = [levels(), levels()];
+    const bound = [1, 2, 3, 4].map((i) => f.bind([one[i], one[i - 1], by]));
+    const pass = new ComputePass("glow");
+    for (const b of bound) {
+      b.run(pass);
+    }
+    pass.end();
+    for (let i: i64 = 1; i < 5; i++) {
+      f.run([other[i], other[i - 1], by]);
+      const seen = (await one[i].readFloatsAsync()).join();
+      expect(seen).toBe((await other[i].readFloatsAsync()).join());
+      expect(seen).toContain("1");
+    }
+    const make = (): Texture => Texture.make({
+      width: 9,
+      height: 9,
+      layers: 3,
+      shape: Shape.Array,
+      format: Format.Rgba32f,
+      use,
+    });
+    const [a, b] = [make(), make()];
+    const g = new GpuFunction(LAYERED, { format: Format.Rgba32f });
+    const next = new ComputePass();
+    g.bind([a, MIX, 2.0]).run(next);
+    next.end();
+    g.run([b, MIX, 2.0]);
+    const last = (t: Texture): Texture => t.view({ layer: 2 });
+    expect((await last(a).readFloatsAsync()).join()).toBe((await last(b).readFloatsAsync()).join());
+    expect(errorCount()).toBe(0);
+  });
+
+  onlyGpuAsync(
+    "may be bound once: numbers and turns stay, a value and an array are followed",
+    async () => {
+      const [x, more] = [new GpuArray<f32>([1.0, 2.0, 3.0]), new GpuArray<f32>([10.0, 20.0, 30.0])];
+      const kept = new GpuValue<Mix>({ ...MIX, by: 2.0 });
+      const f = new GpuFunction(GROWN, { on: "card" });
+      const bound = f.bind([x, more, kept, 0.5]);
+      const pass = new ComputePass();
+      const run = (): void => {
+        pass.again();
+        try {
+          bound.run(pass);
+        } finally {
+          pass.end();
+        }
+      };
+      pass.end();
+      run();
+      expect((await x.read()).join()).toBe("12.5,24.5,36.5");
+      // A run of the same function has numbers of its own.
+      f.run([x, more, kept, 100.0]);
+      kept.set({ ...MIX, by: 0.0 });
+      more.set([1.0, 2.0, 3.0]);
+      run();
+      expect((await x.read()).join()).toBe("1.5,2.5,3.5");
+      // Two in one pass: the second goes on from the first.
+      kept.set({ ...MIX, by: 2.0 });
+      pass.again();
+      bound.run(pass);
+      bound.run(pass);
+      pass.end();
+      expect((await x.read()).join()).toBe("10.5,17.5,24.5");
+      more.set([1.0]);
+      expect(said(run)).toContain("which need 3 numbers, and an array has 1 now: bind it anew");
+      more.set([]);
+      expect(said(run)).toBe("nothing");
+      more.set([0.0, 0.0, 0.0, 0.0]);
+      x.set([1.0, 1.0, 1.0, 1.0]);
+      expect(said(run)).toContain(
+        "bound for 3 turns, and its array has 4 numbers now: bind it anew",
+      );
+      x.set([1.0, 1.0, 1.0]);
+      expect(said(run)).toBe("nothing");
+      expect((await x.read()).join()).toBe("2.5,2.5,2.5");
+      bound.dispose();
+      expect(said(run)).toContain("the BoundRun is disposed");
+      expect(errorCount()).toBe(0);
+    },
+  );
+
+  onlyGpuAsync(
+    "bound once, does nothing while an array is empty, and is refused on the processor",
+    async () => {
+      const [x, more] = [new GpuArray<f32>([1.0, 2.0]), new GpuArray<f32>(0)];
+      const mix: Mix = { ...MIX, by: 1.0 };
+      const why = said(() => {
+        const _ = new GpuFunction(GROWN, { on: "card" }).bind([x, more, mix, 0.0]);
+      });
+      expect(why).toContain("more has 0 numbers, and 2 turns need 2");
+      const none = new GpuFunction(GROWN, { on: "card" }).bind([more, x, mix, 0.0]);
+      const pass = new ComputePass();
+      none.run(pass);
+      pass.end();
+      more.set([5.0]);
+      pass.again();
+      expect(said(() => none.run(pass))).toContain("bound for 0 turns");
+      pass.end();
+      const here = new GpuFunction(GROWN, { on: "processor" });
+      expect(
+        said(() => {
+          const _ = here.bind([x, more, mix, 0.0]);
+        }),
+      ).toContain("grown runs on the processor, which has no ComputePass: call run");
       expect(errorCount()).toBe(0);
     },
   );
