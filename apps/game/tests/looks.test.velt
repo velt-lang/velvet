@@ -1,25 +1,96 @@
-// lamplight: pictures of places, as one passes them: early, late, and at the end. The same pilot plays in all of
-// them, so each needs only what came before it.
+// lamplight: pictures of its places. Each has a level of its own, in which the robot is put there and stands still, for
+// always the same number of steps. What moves by itself goes by time alone; so a picture says how the game is drawn, and
+// is no other because somebody was there a tenth of a second later. (That one gets to all places is level.test.velt's.)
 import { Format, Texture, TextureUse } from "velvet-gpu";
 import { golden, Picture } from "velvet-golden";
-import { Renderer, vec3 } from "velvet-scene3d";
+import { Quat, Renderer, Vec3, vec3 } from "velvet-scene3d";
 import { describe, expect, it } from "velt/test";
-import { Pilot } from "../src/pilot";
+import { Place } from "../src/level";
 import { Play } from "../src/play";
+import { Wish } from "../src/player";
 
 const DT: f64 = 1.0 / 60.0;
+const STILL: Wish = { way: vec3(0.0, 0.0, 0.0), jump: false, hold: false };
 
-/** After so many steps, and what is there then. */
-const PLACES: [i64, string][] = [
-  [30, "start"],
-  [450, "stones"],
-  [1092, "bridge"],
-  [1500, "wheel"],
-  [2700, "yard"],
-  [3960, "tower"],
-  [5490, "steps"],
-  [6360, "end"],
+/** So long it stands there: the camera has come to it, and what a beacon wakes is on its way or there. */
+const STEPS: i64 = 180;
+
+type Shot = {
+  name: string;
+  /** So many beacons are lit, from the first on. */
+  lit: i64;
+  at: (p: Play) => Vec3;
+  /** Which way the camera looks, and the robot. */
+  yaw: f64;
+  /** What else is done to the level. */
+  more: (p: Play) => void;
+};
+
+const nothing = (_: Play): void => {};
+const garden = (Place.Garden - Place.Landing).normalized();
+const quarry = (Place.Quarry - Place.Garden).normalized();
+const tower = (Place.Tower - Place.Yard).normalized();
+
+/** The robot goes to the light `i` and finds it: so it is carried to where the picture is. */
+function fetch(p: Play, i: i64): void {
+  p.player.put(p.level.wisps[i].place.now);
+  for (let n = 0; n < 5; n++) {
+    p.step(STILL, DT);
+  }
+}
+
+/** The heavy crate stands on its plate, which opens the cell. */
+function shut(p: Play): void {
+  const { bodies } = p.stage;
+  const crate = p.level.crates[1];
+  const at = p.level.plates[0].at + vec3(0.0, crate.size * 0.5 + 0.1, 0.0);
+  bodies.setPlace(crate.body, at, Quat.fromAxisAngle(vec3(0.0, 1.0, 0.0), 0.3));
+}
+
+const SHOTS: Shot[] = [
+  { name: "start", lit: 0, at: (p) => p.level.start, yaw: -0.4, more: nothing },
+  { name: "stones", lit: 1, at: (_) => garden * 6.6, yaw: -1.0, more: nothing },
+  {
+    name: "bridge",
+    lit: 2,
+    at: (_) => Place.Garden + quarry * 7.4,
+    yaw: -0.26,
+    more: (p) => fetch(p, 3),
+  },
+  {
+    name: "wheel",
+    lit: 2,
+    at: (_) => Place.Quarry + vec3(6.4, 0.0, -0.6),
+    yaw: -1.4,
+    more: nothing,
+  },
+  { name: "yard", lit: 3, at: (_) => vec3(19.4, Place.Yard.y, -63.0), yaw: 0.5, more: shut },
+  { name: "tower", lit: 4, at: (_) => Place.Tower - tower * 7.6, yaw: 2.3, more: nothing },
+  { name: "steps", lit: 4, at: (p) => p.level.stair(4.0), yaw: 0.0, more: nothing },
+  { name: "end", lit: 5, at: (_) => Place.Tower + vec3(0.0, 13.0, -2.4), yaw: 1.9, more: nothing },
+  { name: "home", lit: 5, at: (p) => p.level.start, yaw: 0.05, more: nothing },
 ];
+
+/** The level with the robot in the place of `shot`. */
+function placed(shot: Shot): Play {
+  const p = new Play();
+  for (let k: i64 = 0; k < shot.lit; k++) {
+    const b = p.level.beacons[k];
+    while (!b.lit) {
+      const _ = b.take();
+    }
+    // (Or it would still call for the light that is carried.)
+    b.coming = b.wants;
+    p.level.wake(k);
+  }
+  // With the last one the sky is another, too.
+  p.won = shot.lit === (p.level.beacons.length as i64);
+  shot.more(p);
+  p.player.yaw = shot.yaw;
+  p.player.put(shot.at(p) + vec3(0.0, 0.3, 0.0));
+  p.follow.yaw = shot.yaw;
+  return p;
+}
 
 describe("the game", () => {
   it("looks as it did", async () => {
@@ -27,33 +98,23 @@ describe("the game", () => {
     const use = TextureUse.Target | TextureUse.Read;
     const target = Texture.create(width, height, Format.Rgba8, use);
     const renderer = new Renderer({ format: Format.Rgba8 });
-    const [play, pilot] = [new Play(), new Pilot()];
-    let steps: i64 = 0;
     const wrong: string[] = [];
-    for (const [until, name] of PLACES) {
-      while (steps < until) {
-        const wish = pilot.step(play, DT);
-        play.step(wish, DT);
-        const aside = pilot.look(play, DT);
-        play.follow.turn(aside);
+    for (const shot of SHOTS) {
+      const play = placed(shot);
+      const from = shot.at(play);
+      for (let i: i64 = 0; i < STEPS; i++) {
+        play.step(STILL, DT);
         play.draw(1.0, DT);
-        steps += 1;
+      }
+      // It is where it was put, and didn't fall or slide.
+      const far = play.player.feet.distanceTo(from);
+      if (play.falls > 0 || !play.player.onGround || far > 0.6) {
+        wrong.push(`${shot.name}: it is ${far.toFixed(2)} m away, after ${play.falls} falls`);
       }
       renderer.render(play.stage.world, play.camera, target);
       const picture: Picture = { width: 480, height: 300, pixels: target.read() };
-      wrong.push(await golden(`tests/golden/${name}.png`, picture));
+      wrong.push(await golden(`tests/golden/${shot.name}.png`, picture));
     }
-    // Home again: from where it began all of it is to be seen, and burns.
-    play.player.put(play.level.start + vec3(0.0, 0.5, 0.0));
-    play.follow.yaw = 0.05;
-    play.follow.pitch = -0.06;
-    for (let i = 0; i < 120; i++) {
-      play.step({ way: vec3(0.0, 0.0, 0.0), jump: false, hold: false }, DT);
-      play.draw(1.0, DT);
-    }
-    renderer.render(play.stage.world, play.camera, target);
-    const picture: Picture = { width: 480, height: 300, pixels: target.read() };
-    wrong.push(await golden("tests/golden/home.png", picture));
     expect(wrong.filter((w) => w !== "").join("\n")).toBe("");
   });
 });
