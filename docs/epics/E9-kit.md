@@ -163,21 +163,52 @@ From core: typing finds an item, and a safe way across the corner to a menu in a
 ### 2a: `Input`, `Textarea`, `NumberInput`, `Field`
 
 ```tsx
-<Field.Root invalid={state.problem !== null}>
+<Field.Root required validate={() => state.email.includes("@") ? null : "This is no address."}>
   <Field.Label>Email</Field.Label>
   <Input model={() => state.email} placeholder="you@example.com" slots={{ start: () => <MailIcon /> }} />
   <Field.Description>We write once a month.</Field.Description>
-  {state.problem !== null && <Field.Error>{state.problem}</Field.Error>}
+  <Field.Error />
 </Field.Root>
 <Textarea label="About you" model={() => state.about} minRows={2} maxRows={8} />
 <NumberInput label="Quantity" min={0.0} max={99.0} model={() => state.quantity} />
 ```
 
-`zero` has `Input.Root`, `.Control`, `.Adornment` for what are the two slots `start` and `end` here. A number is written to the
-model when the focus leaves or by Enter, not while `-` or `1e` stands there.
-From core: a hidden text for passwords and a greatest length in `<input>`; in `Says`: invalid, required, and which element
-describes or names another. Looks: `input` (its box, for all three), `inputText`, `fieldLabel`, `fieldDescription`,
-`fieldError`.
+Any control of the kit takes over what its field says (`disabled`, `readOnly`, `required`, `invalid`, `size`), and a press on
+the label is one on the control: a checkbox changes, a text gets the focus.
+
+`validate` says what is wrong, or null. It is asked when the focus leaves the field, and from then on at each change
+until it is right; `validateOn="change"` asks always, `"submit"` when the app calls `validate()` of the field's `ref`:
+
+```tsx
+const email = ref<FieldHandle>();
+const send = () => {
+  if (email.current?.validate() === true) { … } else { email.current?.focus(); }
+};
+```
+
+What is disabled, by the field or by itself, is right as it is: `validate()` is true and nothing is shown, until it isn't
+disabled any more. `reset()` of the `ref` forgets that anybody was there: for a form that is emptied after it was sent.
+
+An empty number is `null`, not 0, so its state is an `f64 | null`. What is typed gets to the model when the focus leaves, by
+Enter, or when the field is asked to `validate()`, not while `-` or `1e` stands there; the arrows and the two buttons step it,
+which can be held. A shortcut (Command-S) finds in the model what was typed, if it is a number that is taken as it stands.
+A button that saves and leaves the focus where it is: call `validate()` first, or move the focus.
+
+| `zero` | Here | Why |
+|---|---|---|
+| `Input.Root`, `.Control`, `.Input`, `.Adornment`, `.Affix` | `Input` with the slots `start` and `end` | One part needs no name |
+| `Input.ClearTrigger`, `.VisibilityTrigger`, `model:visible` | a `Button` in the slot `end`; `type` changes | It leaves the focus in the text by itself |
+| `Input.Label` … | `label`, or a `Field.Label` | |
+| `Field.Error match="tooShort"` … | `Field.Error` shows what `validate` said, or what stands in it | `match` is about what a browser checks |
+| `validateOn` is `submit` | `blur` | There is no `<form>` to be sent |
+| `maxlength`, `autofocus` | `maxLength`, `autoFocus` | As core's fields have them |
+| `pattern`, `minlength`, `inputmode`, `spellcheck`, `autocomplete` … | not there | The browser's |
+| `NumberInput.IncrementTrigger` … | the two buttons are part of it | |
+| `NumberInput allowWheel`, `locale`, `formatOptions` | `format` and `parse` | Until Velt has `Intl` |
+
+From core: `Amount` (a number that is typed or stepped) and `Repeat` (what goes on while a button is held); in `Says`: `invalid`
+and `required`. The field keeps refs of its label, and of each hint and each error in it, for E10's `labelledBy` and `describedBy`.
+Looks: `input` (the box, for all three), `inputText`, `numberStep`, `fieldLabel`, `fieldDescription`, `fieldError`.
 
 ### 2b: `Select`, `Combobox`
 
