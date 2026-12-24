@@ -70,6 +70,11 @@ char *vui_narrow(const wchar_t *text, int n); // from malloc
 void vui_frame_ask(vui_window *w);
 void vui_tick(vui_clock *c, double time, double interval);
 void vui_screens_changed(void); // one came, went, or shows more or fewer pictures a second
+void vui_frames_again(void); // more can be seen than before
+// unseen.c
+void vui_unseen_start(void);
+void vui_unseen_message(UINT m, WPARAM wp, LPARAM lp); // WM_WTSSESSION_CHANGE and WM_POWERBROADCAST
+int vui_seen(vui_window *w); // it is shown, and somebody may be looking
 // place.c
 RECT vui_outer(vui_window *w, double width, double height); // the window's size around such a content
 void vui_place(vui_window *w, double x, double y);

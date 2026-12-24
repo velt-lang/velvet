@@ -33,6 +33,10 @@ static LRESULT CALLBACK hub(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
     case VUI_CLIP:
       vui_clip_told((char *)lp, (DWORD)wp);
       return 0;
+    case WM_WTSSESSION_CHANGE:
+    case WM_POWERBROADCAST:
+      vui_unseen_message(m, wp, lp);
+      return TRUE;
     case WM_TIMER:
       vui_run_due();
       return 0;
@@ -54,6 +58,7 @@ int32_t vui_os_begin(void) {
   WNDCLASSEXW c = {.cbSize = sizeof c, .lpfnWndProc = hub, .hInstance = us, .lpszClassName = L"velvet loop"};
   RegisterClassExW(&c); // again: it is there already
   vui_hub = CreateWindowExW(0, c.lpszClassName, L"", 0, 0, 0, 0, 0, HWND_MESSAGE, NULL, us, NULL);
+  if (vui_hub) vui_unseen_start();
   return vui_hub != NULL;
 }
 const vui_system *vui_os_system(void) { return &vui_win; }
