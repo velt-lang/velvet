@@ -6,10 +6,7 @@ checks by its SHA-256. The version is v29.0.1.1 everywhere.
 | System | The library |
 |---|---|
 | macOS | its makers' release, as they built it |
-| Linux, Windows | the same release with one later change of theirs, built by us |
-
-(Until our two archives are published, `fetch-native.sh` takes the makers' release there too. Everything works with it; only the
-memory below is not saved.)
+| Linux, Windows | the same release with one later change of theirs, built by us: this repository's release `wgpu-native-v29.0.1.1-small-blocks` |
 
 ## Why
 
@@ -19,16 +16,20 @@ whose graphics are part of the processor it is ordinary memory that nobody else 
 (`MemoryHints::MemoryUsage`), but v29.0.1.1 of wgpu-native has no way to ask for it. Its makers have added one since
 ([#619](https://github.com/gfx-rs/wgpu-native/pull/619)), in no release yet.
 
-Measured on Linux, MB of the card's memory that the program holds, with large blocks and with small ones:
+MB of the card's memory that the program holds, with large blocks and with small ones:
 
-| | Intel UHD 630 | GeForce GTX 1050 Ti |
-|---|---|---|
-| an empty window | 205, 25 | 198, 18 |
-| `apps/hello` | 213, 49 | 198, 34 |
-| `apps/neon`, a city | 1401, 1253 | 1241, 1142 |
+| | Linux, Intel UHD 630 | Linux, GeForce GTX 1050 Ti | Windows, GeForce RTX 3080 Ti Laptop |
+|---|---|---|---|
+| empty | 205, 25 | 198, 18 | 176, 56 |
+| `apps/hello` | 213, 49 | 198, 34 | 176, 56 |
+| `apps/neon`, a city | 1401, 1253 | 1241, 1142 | 1203, 973 |
 
-The city's pictures took as long either way: 0.0 % difference on the GeForce, and on the Intel card none that stood out of runs
-which differ by up to 10 % from each other.
+On Linux "empty" is an empty window; on Windows the first two were drawn without a window. There the program's own memory (its
+private bytes) shrinks too: 325 to 146 MB when empty, 327 to 148 for hello, 1923 to 1521 for the city.
+
+The city's pictures took as long either way. Linux: 0.0 % difference on the GeForce, and on the Intel card none that stood out of
+runs which differ by up to 10 % from each other. Windows: 0.0 % where the card kept its speed; it is a laptop's and slows down when
+it is hot, so over all views 1 to 2 % could hide.
 
 Metal has no such blocks, so the Mac keeps the published library. It reads the wish and passes it by, and so does any other
 wgpu-native without the change: `packages/gpu/native/wgpu.c` asks on every system alike.
@@ -44,6 +45,9 @@ the header with that change. The archive has the library, the headers, the patch
 `scripts/wgpu-native/build.sh <new folder>`, on Windows and on Linux; its first lines say what it needs. It uses Rust 1.93.1, which
 the published library names too. The Linux library must run on systems with glibc 2.28 or later, as the published one does: the
 script refuses to pack one that asks for a newer one. No check and no normal build runs it.
+
+On each of the two systems, two builds in different folders gave the same archive byte for byte, so its sum can be checked by
+building it. On Windows that takes the same Visual Studio build tools as well, which the script doesn't fix.
 
 ## The test
 
