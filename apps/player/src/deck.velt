@@ -5,7 +5,7 @@ import { Signal, signal } from "velvet";
 import { Mixer, Spectrum, Track, Voice } from "velvet-sound";
 import { Sign } from "./icons";
 import { Music } from "./music";
-import { Song, songFiles, songOf } from "./song";
+import { Song, songOf, Walk } from "./song";
 
 /** Bars, and what they fall by in a second. */
 export const BANDS: i64 = 24;
@@ -16,6 +16,8 @@ const SINKS = 1.1;
 const AGAIN = 3.0;
 /** Files that are opened at once, and then before each picture: a folder of thousands holds up nothing. */
 const FEW: i64 = 4;
+/** And so much is looked at to find them: files that are none, and folders. */
+const LOOKS: i64 = 100;
 
 export class Deck {
   readonly mixer: Mixer;
@@ -36,9 +38,10 @@ export class Deck {
   /** Where it goes on while no voice has it. */
   #at: f64 = 0.0;
   #low: f64 = 0.0;
-  /** Files that were dropped: those up to `#opened` are open, and `#bad` of them are none. */
-  #files: string[] = [];
-  #opened: i64 = 0;
+  /** Through what was dropped; it met `#met` songs so far, and `#bad` of them are none. */
+  readonly #walk: Walk = new Walk();
+  #opening: bool = false;
+  #met: i64 = 0;
   #bad: i64 = 0;
   /** Opened, and not in `songs` yet. */
   #found: Song[] = [];
@@ -80,21 +83,28 @@ export class Deck {
 
   /** Files, and folders of them. The first plays at once if nothing does; the others come by and by. */
   add(paths: readonly string[]): void {
-    this.#files.push(...songFiles(paths));
+    this.#walk.add(paths);
+    this.#opening = true;
     this.#eager = this.#eager || !this.playing.peek();
     this.#open();
   }
 
   /** There are files that wait to be opened. */
   get opens(): bool {
-    return this.#opened < (this.#files.length as i64);
+    return this.#opening;
   }
 
   #open(): void {
-    const all = this.#files.length as i64;
-    for (let n: i64 = 0; n < FEW && this.#opened < all; n++) {
-      const song = songOf(this.#files[this.#opened], this.#id);
-      this.#opened += 1;
+    let [looks, opened]: [i64, i64] = [0, 0];
+    while (looks < LOOKS && opened < FEW && !this.#walk.over) {
+      const met = this.#walk.step();
+      looks += 1;
+      if (met === "nothing") {
+        continue;
+      }
+      opened += 1;
+      this.#met += 1;
+      const song = met === "song" ? songOf(this.#walk.path, this.#id) : null;
       this.#id += 1;
       if (song === null) {
         this.#bad += 1;
@@ -102,7 +112,7 @@ export class Deck {
         this.#found.push(song);
       }
     }
-    const [over, first] = [this.#opened === all, this.songs.peek().length as i64];
+    const [over, first] = [this.#walk.over, this.songs.peek().length as i64];
     const found = this.#found.length as i64;
     // (A long list isn't copied for each few of them.)
     if (found > 0 && (over || this.#eager || found >= first / 8)) {
@@ -115,11 +125,12 @@ export class Deck {
     }
     if (over) {
       this.note.value =
-        this.#bad === all
+        this.#bad === this.#met
           ? "Nothing to play in that"
-          : this.#bad > 0 ? `${this.#bad} of ${all} can't be played` : "";
-      this.#files = [];
-      [this.#opened, this.#bad, this.#eager] = [0, 0, false];
+          : this.#bad > 0 ? `${this.#bad} of ${this.#met} can't be played` : "";
+      [this.#opening, this.#eager] = [false, false];
+      this.#met = 0;
+      this.#bad = 0;
     }
   }
 
@@ -160,11 +171,11 @@ export class Deck {
     }
   }
 
-  /** Song number `i`, from its beginning or from `at` on. */
-  play(i: i64, at: f64 = 0.0): void {
+  /** Song number `i`, from its beginning or from `at` on. False: its file can't be played, and nothing does. */
+  play(i: i64, at: f64 = 0.0): bool {
     const all = this.songs.peek();
     if (i < 0 || i >= (all.length as i64)) {
-      return;
+      return false;
     }
     this.#end();
     this.current.value = i;
@@ -177,9 +188,31 @@ export class Deck {
     } catch {
       // (The file is gone, or another one by now.)
       this.playing.value = false;
-      this.note.value = `${all[i].title}: can't be played`;
+      this.note.value = `${all[i].title} can't be played`;
     }
     this.#mood();
+    return this.playing.peek();
+  }
+
+  /** The song is over: the next one that can be played, and which were passed by. After the last it rests. */
+  #next(): void {
+    const all = this.songs.peek();
+    const [was, count] = [this.current.peek(), all.length as i64];
+    let i = was + 1;
+    while (i < count && !this.play(i)) {
+      i += 1;
+    }
+    const passed = i - was - 1;
+    if (i >= count) {
+      this.#end();
+      this.current.value = was;
+      [this.#at, this.second.value, this.playing.value] = [0.0, 0, false];
+      this.#mood();
+    }
+    if (passed > 0) {
+      const more = passed > 1 ? ` and ${passed - 1} more` : "";
+      this.note.value = `${all[was + 1].title}${more} can't be played`;
+    }
   }
 
   pause(): void {
@@ -270,17 +303,7 @@ export class Deck {
     }
     const v = this.#voice;
     if (v !== null && !v.playing) {
-      // It is over.
-      const next = this.current.peek() + 1;
-      if (next < (this.songs.peek().length as i64)) {
-        this.play(next);
-      } else {
-        this.#at = 0.0;
-        this.#end();
-        this.playing.value = false;
-        this.second.value = 0;
-        this.#mood();
-      }
+      this.#next();
     } else if (v !== null) {
       const now = Math.floor(v.time) as i64;
       if (now !== this.second.peek() && now >= 0) {
