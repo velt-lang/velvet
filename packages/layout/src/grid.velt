@@ -2,6 +2,7 @@
 // its absolute children. The columns are sized first, then the rows by how high everything is in its columns.
 
 import { Extent, placeCells } from "./cells";
+import { leastBound } from "./bound";
 import { heightAt, place, ratioHeight } from "./box";
 import { baselineOf, placeLoose } from "./flex";
 import { collect, LEANS, LOOSE } from "./items";
@@ -100,9 +101,16 @@ export function grid(
   let tall = 0.0;
   let turned = false;
   for (let again = false;; again = true) {
-    const hang = bringWidths(t, x, y, again, GIVEN_ROOM, measure);
+    // (Grids in rows in grids that each try and fail would lay out what is in them once more for each: only the outermost does.)
+    let hang = bringWidths(t, x, y, again, GIVEN_ROOM, !t.trying, measure);
     const _ = sizeLanes(t, x, innerW, GIVEN_ROOM, 0.0, -1.0, s.justify === STRETCH);
     setPlaces(t, x, innerW, s.justify, s.scrollX);
+    if (someUnknown(t, x) && !wideEnough(t, x, y, measure)) {
+      const more = askLeast(t, x, y, again, measure);
+      hang = more > hang ? more : hang;
+      const _ = sizeLanes(t, x, innerW, GIVEN_ROOM, 0.0, -1.0, s.justify === STRETCH);
+      setPlaces(t, x, innerW, s.justify, s.scrollX);
+    }
     bringHeights(t, x, y, measure);
     const now = sizeLanes(
       t,
@@ -251,7 +259,7 @@ export function gridWidth(t: Tree, id: i32, most: bool, within: f64, measure: Me
   const all = placeCells(t, g, from, to, columns, rows);
   const x = columnsOf(t, g, from, to, columns, all, columnGap);
   const how = most ? MOST_ROOM : LEAST_ROOM;
-  const hang = bringWidths(t, x, x, false, how, measure);
+  const hang = bringWidths(t, x, x, false, how, false, measure);
   let w = sizeLanes(t, x, -1.0, how, 0.0, -1.0, false);
   // (As many rows as fit in its height: that decides who is in which column.)
   t.memo[id].leans = t.memo[id].leans || hang !== NOT || g.manyRows !== ONCE;
@@ -266,7 +274,7 @@ export function gridWidth(t: Tree, id: i32, most: bool, within: f64, measure: Me
     const known = within >= 0.0 ? GIVEN_ROOM : MOST_ROOM;
     const tall = sizeLanes(t, y, within, known, 0.0, -1.0, s.alignContent === 0);
     setPlaces(t, y, within >= 0.0 ? within : tall, s.alignContent - 1, s.scrollY);
-    const _ = bringWidths(t, x, y, true, how, measure);
+    const _ = bringWidths(t, x, y, true, how, false, measure);
     w = sizeLanes(t, x, -1.0, how, 0.0, -1.0, false);
   }
   t.used = from;
@@ -363,33 +371,147 @@ function byItself(t: Tree, a: Axis, it: Item): bool {
  * What each item brings to the columns; `known`: the rows have their heights. Returns how that hangs
  * on them. (Only of what is asked here: what a child remembers else depends on what was laid out before.)
  */
-function bringWidths(t: Tree, a: Axis, rows: Axis, known: bool, how: i32, measure: Measure): i32 {
+function bringWidths(
+  t: Tree,
+  a: Axis,
+  rows: Axis,
+  known: bool,
+  how: i32,
+  lazy: bool,
+  measure: Measure,
+): i32 {
   let hang = NOT;
   for (let i = a.from; i < a.to; i++) {
     const it = t.items[i];
     const high = known ? areaOf(t, rows, it) : -1.0;
-    // As much as it likes, where shares go by that.
-    const likes = how === MOST_ROOM && sharing(t, a, it);
-    if (!matters(t, a, it)) {
-      it.much = likes ? widthIn(t, it, high, true, measure) : 0.0;
-      hang = Math.max(hang as f64, hangs(t, it, false, likes) as f64) as i32;
+    const one = bringWidth(t, a, it, high, how, lazy, measure);
+    hang = one > hang ? one : hang;
+  }
+  return hang;
+}
+
+/**
+ * The same for one, whose rows are `high` together. `lazy`: when all that matters is how narrow its content can be, that isn't
+ * asked yet (`minUnknown`).
+ */
+function bringWidth(
+  t: Tree,
+  a: Axis,
+  it: Item,
+  high: f64,
+  how: i32,
+  lazy: bool,
+  measure: Measure,
+): i32 {
+  it.minUnknown = false;
+  // As much as it likes, where shares go by that.
+  const likes = how === MOST_ROOM && sharing(t, a, it);
+  if (!matters(t, a, it)) {
+    it.much = likes ? widthIn(t, it, high, true, measure) : 0.0;
+    return hangs(t, it, false, likes);
+  }
+  const s = t.style[it.id];
+  const margins = it.before + it.after;
+  const said = resolve(s.width, -1.0) >= 0.0;
+  const own = said || byItself(t, a, it);
+  const floors = floorsOnly(t, a, it);
+  if (lazy && own && !said && floors && s.minWidth.unit === 0 && canWait(t, a, it)) {
+    it.minUnknown = true;
+    it.few = 0.0;
+    it.much = 0.0;
+    it.floor = Math.max(0.0, it.pads + margins);
+    return NOT;
+  }
+  it.few = own || !floors ? widthIn(t, it, high, false, measure) : 0.0;
+  it.much = likes || !floors ? widthIn(t, it, high, true, measure) : it.few;
+  if (said) {
+    it.floor = it.few;
+  } else if (s.minWidth.unit !== 0) {
+    it.floor = Math.max(0.0, shareWithin(s, 0.0, 0.0, false) + margins);
+  } else {
+    it.floor = own ? Math.min(it.few, mostArea(t, a, it)) : 0.0;
+    it.floor = Math.max(0.0, it.floor, it.pads + margins);
+  }
+  return hangs(t, it, own || !floors, likes || !floors);
+}
+
+/** It is alone in one column with a share, and nobody asked how narrow it can be. (Asked before, it costs nothing again.) */
+function canWait(t: Tree, a: Axis, it: Item): bool {
+  const k = it.id;
+  return t.style[k].aspect <= 0.0 &&
+    (t.dirty[k] || t.memo[k].least < 0.0) &&
+    countOf(a, it) === 1 &&
+    t.lanes[firstOf(a, it)].most === SHARE;
+}
+
+/**
+ * Whether each item that wasn't asked how narrow it can be surely is no wider than its column, which was sized as if it could
+ * be nothing. What is in them is laid out in that width to see it, and is done then. If all are, the columns are what they
+ * would be with those widths known: a share only grows for what is wider than it, and what it leaves the others is the same.
+ */
+function wideEnough(t: Tree, x: Axis, y: Axis, measure: Measure): bool {
+  if (heldBySpans(t, x)) {
+    return false;
+  }
+  t.trying = true;
+  let enough = true;
+  for (let i = x.from; i < x.to && enough; i++) {
+    const it = t.items[i];
+    if (!it.minUnknown) {
       continue;
     }
-    const s = t.style[it.id];
-    const margins = it.before + it.after;
-    const said = resolve(s.width, -1.0) >= 0.0;
-    const own = said || byItself(t, a, it);
-    const floors = floorsOnly(t, a, it);
-    it.few = own || !floors ? widthIn(t, it, high, false, measure) : 0.0;
-    it.much = likes || !floors ? widthIn(t, it, high, true, measure) : it.few;
-    hang = Math.max(hang as f64, hangs(t, it, own || !floors, likes || !floors) as f64) as i32;
-    if (said) {
-      it.floor = it.few;
-    } else if (s.minWidth.unit !== 0) {
-      it.floor = Math.max(0.0, shareWithin(s, 0.0, 0.0, false) + margins);
-    } else {
-      it.floor = own ? Math.min(it.few, mostArea(t, a, it)) : 0.0;
-      it.floor = Math.max(0.0, it.floor, it.pads + margins);
+    const wide = areaOf(t, x, it);
+    sizeCell(t, it, wide, fixedArea(t, y, it), measure);
+    if (it.whole >= 0.0) {
+      // Its height was known, so nothing in it was looked at yet.
+      place(t, it.id, it.main, it.cross, it.whole, false, measure);
+    }
+    // (As good as the same isn't surely less: the rounding would be another one.)
+    enough = leastBound(t, it.id) + it.before + it.after <= wide - CLOSE;
+  }
+  t.trying = false;
+  return enough;
+}
+
+/**
+ * An item over several columns gave them what they lack for it, where those that weren't asked counted as nothing; and a column
+ * with a share may be as wide as that made it.
+ */
+function heldBySpans(t: Tree, x: Axis): bool {
+  let held = false;
+  for (let k = x.first; k < x.end; k++) {
+    const lane = t.lanes[k];
+    held = held || lane.most === SHARE && !lane.gone && lane.size <= lane.fitted + CLOSE;
+  }
+  if (!held) {
+    return false;
+  }
+  for (let i = x.from; i < x.to; i++) {
+    if (countOf(x, t.items[i]) > 1 && sharing(t, x, t.items[i])) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function someUnknown(t: Tree, x: Axis): bool {
+  for (let i = x.from; i < x.to; i++) {
+    if (t.items[i].minUnknown) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Asks those after all. Returns how the columns hang on the rows by them. */
+function askLeast(t: Tree, x: Axis, y: Axis, known: bool, measure: Measure): i32 {
+  let hang = NOT;
+  for (let i = x.from; i < x.to; i++) {
+    const it = t.items[i];
+    if (it.minUnknown) {
+      const high = known ? areaOf(t, y, it) : -1.0;
+      const one = bringWidth(t, x, it, high, GIVEN_ROOM, false, measure);
+      hang = one > hang ? one : hang;
     }
   }
   return hang;
