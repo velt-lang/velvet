@@ -1,0 +1,513 @@
+// tune: `<Preview>`: a component as in a window of its own, several beside each other.
+import { afterEach, describe, expect, it } from "velt/test";
+import {
+  component,
+  Custom,
+  customElement,
+  DARK,
+  elements,
+  LIGHT,
+  onMounted,
+  Painting,
+  Place,
+  Render,
+  rgb,
+  signal,
+  Stage,
+  Style,
+  Tag,
+  useLater,
+} from "velvet";
+import { Button, ThemeProvider, useTheme } from "velvet-kit";
+import { hasGpu } from "velvet-gpu";
+import { NONE } from "velvet-layout";
+import { picture } from "velvet-testkit";
+import { Preview } from "../src/preview";
+import { screens } from "../src/screen";
+
+/** What `Counter` shows, which tells nobody. */
+let count: i64 = 0;
+
+class Counter extends Custom {
+  #painted: i64 = -1;
+
+  constructor(place: Place) {
+    super(place);
+  }
+
+  override changed(): bool {
+    return this.#painted !== count;
+  }
+
+  override paint(on: Painting): void {
+    this.#painted = count;
+    on.scene.rect(on.x, on.y, 10.0 + (count as f64), 5.0, rgb(0xff0000));
+  }
+}
+
+const ROOM: Style = { height: 20.0, shrink: 0.0 };
+const COUNTER = new Tag("tune-test-counter", (place: Place) => new Counter(place));
+
+/** The last element called `label`, in whichever stage. */
+function find(label: string): i32 {
+  const at = elements.label.lastIndexOf(label);
+  if (at < 0) {
+    throw new Error(`nothing is called "${label}"`);
+  }
+  return at as i32;
+}
+
+/** Ended after its test, however that went: the next one counts what there is. */
+let last: Page | null = null;
+
+/** A stage with its own clock; `go` is a turn of the window's loop: a picture, if one is due. */
+class Page {
+  readonly stage: Stage;
+  now: f64 = 0.0;
+
+  constructor(app: Render, scale: f64 = 1.0) {
+    last = this;
+    this.stage = new Stage(1000.0, 800.0, scale, app);
+    this.stage.clock = () => this.now;
+    this.stage.frame();
+  }
+
+  /** Whether there was a picture. */
+  go(): bool {
+    this.now += 0.016;
+    const due = this.stage.update();
+    if (due) {
+      this.stage.frame();
+    }
+    return due;
+  }
+
+  /** Until nothing is due; how many pictures that took. */
+  settle(): i64 {
+    for (let n: i64 = 0; n < 50; n++) {
+      if (!this.go()) {
+        return n;
+      }
+    }
+    throw new Error("it never stands still");
+  }
+}
+
+/** Wraps in a narrow box, says which theme it has. */
+const Card = component<{ name: string }>(({ props }) => {
+  const theme = useTheme();
+  return () => (
+    <view label={props.name} style={{ direction: "row", wrap: true, gap: 10.0 }}>
+      <text label={`${props.name} theme`}>{theme().name}</text>
+      <view style={{ width: 200.0, height: 40.0, shrink: 0.0, background: rgb(0x336699) }} />
+      <view style={{ width: 200.0, height: 40.0, shrink: 0.0, background: rgb(0x993366) }} />
+    </view>
+  );
+});
+
+function drawn(): string {
+  return screens.map((s) => `${s.drawn}`).join();
+}
+
+describe("Preview", () => {
+  afterEach(() => {
+    last?.stage.dispose();
+    last = null;
+  });
+
+  it("lays out in its own width and theme, and is shown as large as `fit` says", () => {
+    const p = new Page(
+      () => (
+        <view style={{ direction: "row", gap: 10.0 }}>
+          <Preview width={250.0}>
+            <Card name="narrow" />
+          </Preview>
+          <Preview width={600.0} fit={300.0} theme={DARK}>
+            <Card name="wide" />
+          </Preview>
+        </view>
+      ),
+      2.0,
+    );
+    const _ = p.settle();
+    const t = elements.tree;
+    const [narrow, wide] = [find("narrow"), find("wide")];
+    expect(t.width[narrow]).toBe(250.0);
+    expect(t.width[wide]).toBe(600.0);
+    // Its two boxes are below each other in one, beside each other in the other.
+    expect(t.height[narrow] > t.height[wide] + 40.0).toBe(true);
+    expect(elements.text(find("narrow theme"))).toBe("light");
+    expect(elements.text(find("wide theme"))).toBe("dark");
+    // Pixel for pixel: twice 300 points, not twice 600 made smaller.
+    expect(screens[0].pixels).toBe(`500 x ${Math.round(t.height[narrow] * 2.0)}`);
+    expect(screens[1].pixels).toBe(`600 x ${Math.round(t.height[wide])}`);
+    // And its letters are made for that size.
+    expect(screens.map((s) => s.stage.scene.scale).join()).toBe("2,1");
+  });
+
+  it("shows a signal of the app in the next picture, and draws no other for it", () => {
+    const [size, name] = [signal(20.0), signal("a")];
+    const p = new Page(() => (
+      <view>
+        <text>{name.value}</text>
+        <Preview width={100.0}>
+          <view
+            label="grows"
+            style={{ width: size.value, height: 10.0, background: rgb(0xff0000) }}
+          />
+        </Preview>
+        <Preview width={100.0}>
+          <view style={{ width: 10.0, height: 10.0, background: rgb(0x00ff00) }} />
+          <view style={{ opacity: 0.5, blur: 1.0, rotate: 0.5 }}>
+            <text>faded and turned</text>
+          </view>
+        </Preview>
+      </view>
+    ));
+    const _ = p.settle();
+    expect(drawn()).toBe("1,1");
+    size.value = 60.0;
+    expect(p.go()).toBe(true);
+    expect(elements.tree.width[find("grows")]).toBe(60.0);
+    expect(drawn()).toBe("2,1");
+    // Something beside them.
+    name.value = "b";
+    expect(p.go()).toBe(true);
+    expect(drawn()).toBe("2,1");
+  });
+
+  it("draws one of six for a change in it, though each has something faded", () => {
+    const size = signal(20.0);
+    const p = new Page(() => (
+      <view style={{ direction: "row", wrap: true }}>
+        {["a", "b", "c", "d", "e", "f"].map((name) => (
+          <Preview key={name} width={200.0}>
+            <view
+              style={{ width: name === "c" ? size.value : 5.0, height: 5.0, background: rgb(0) }}
+            />
+            <Button disabled>disabled</Button>
+          </Preview>
+        ))}
+      </view>
+    ));
+    const _ = p.settle();
+    const before = screens.map((s) => s.drawn);
+    size.value = 40.0;
+    expect(p.go()).toBe(true);
+    expect(screens.map((s, i) => `${s.drawn - before[i]}`).join()).toBe("0,0,1,0,0,0");
+  });
+
+  it("draws it for what only a layer has: how faded, blurred or turned", () => {
+    const [fades, blurs, turns] = [signal(0.5), signal(1.0), signal(0.1)];
+    const p = new Page(() => (
+      <Preview width={200.0}>
+        <view style={{ opacity: fades.value }}>
+          <text>one</text>
+          <text>two</text>
+        </view>
+        <view style={{ blur: blurs.value }}>
+          <text>three</text>
+        </view>
+        <view style={{ rotate: turns.value }}>
+          <text>four</text>
+        </view>
+      </Preview>
+    ));
+    const _ = p.settle();
+    const drawnFor = (change: () => void): i64 => {
+      const before = screens[0].drawn;
+      change();
+      const _ = p.settle();
+      return screens[0].drawn - before;
+    };
+    const faded = drawnFor(() => {
+      fades.value = 0.6;
+    });
+    const blurred = drawnFor(() => {
+      blurs.value = 3.0;
+    });
+    const turned = drawnFor(() => {
+      turns.value = 0.3;
+    });
+    expect([faded, blurred, turned].map((n) => n > 0 ? "drawn" : "not drawn").join()).toBe(
+      "drawn,drawn,drawn",
+    );
+  });
+
+  it("draws it when a canvas in it, or whatever another package paints, is another", () => {
+    const p = new Page(() => (
+      <Preview width={200.0}>{customElement(COUNTER, ["style"], [ROOM], [], null)}</Preview>
+    ));
+    const _ = p.settle();
+    const before = screens[0].drawn;
+    count += 1;
+    expect(p.go()).toBe(true);
+    expect(screens[0].drawn).toBe(before + 1);
+    expect(p.go()).toBe(false);
+  });
+
+  it("draws one alone while something moves in it, and nothing when all stands still", () => {
+    const right = signal(false);
+    const p = new Page(() => (
+      <view>
+        <Preview width={200.0}>
+          <view
+            style={{
+              width: 10.0,
+              height: 10.0,
+              background: rgb(0xff0000),
+              translate: { x: right.value ? 100.0 : 0.0 },
+              transition: { properties: ["translate"], duration: 0.2 },
+            }}
+          />
+        </Preview>
+        <Preview width={200.0}>
+          <view style={{ width: 10.0, height: 10.0, background: rgb(0x00ff00) }} />
+        </Preview>
+      </view>
+    ));
+    const _ = p.settle();
+    const [one, other] = [screens[0].drawn, screens[1].drawn];
+    right.value = true;
+    const pictures = p.settle();
+    expect(pictures > 8).toBe(true);
+    expect(screens[0].drawn > one + 8).toBe(true);
+    expect(screens[1].drawn).toBe(other);
+    const before = drawn();
+    for (let i = 0; i < 20; i++) {
+      expect(p.go()).toBe(false);
+    }
+    expect(drawn()).toBe(before);
+  });
+
+  it("has the pointer where one sees it, also when it is shown smaller", () => {
+    const heard: string[] = [];
+    const p = new Page(() => (
+      <view style={{ padding: 50.0 }}>
+        <Preview width={400.0} fit={200.0}>
+          <view style={{ height: 100.0, shrink: 0.0 }} />
+          <view
+            label="in"
+            style={{ width: 40.0, height: 40.0, shrink: 0.0, cursor: "pointer" }}
+            onPress={() => heard.push("press")}
+            onHover={(e) => heard.push(e.inside ? "over" : "gone")}
+          />
+        </Preview>
+      </view>
+    ));
+    const _ = p.settle();
+    // It is at 0, 100 in there: at 50, 100 out here, half as large.
+    const at = (x: f64, y: f64): void => {
+      p.stage.pointerMoved(x, y, 0);
+      const _ = p.go();
+    };
+    at(60.0, 95.0);
+    expect(heard.join()).toBe("");
+    at(60.0, 110.0);
+    expect(heard.join()).toBe("over");
+    expect(p.stage.cursor).toBe("pointer");
+    p.stage.pointerButton(true, 60.0, 110.0, 0);
+    p.stage.pointerButton(false, 60.0, 110.0, 0);
+    expect(heard.join()).toBe("over,press");
+    at(75.0, 110.0);
+    expect(heard.join()).toBe("over,press,gone");
+    at(60.0, 110.0);
+    at(10.0, 10.0);
+    expect(heard.join()).toBe("over,press,gone,over,gone");
+    expect(p.stage.cursor).toBe("default");
+  });
+
+  it("is as high as what is in it, also when that grows", () => {
+    const more = signal(false);
+    const p = new Page(() => (
+      <view>
+        <Preview width={100.0} fit={50.0}>
+          <view style={{ height: 40.0, shrink: 0.0 }} />
+          {more.value && <view style={{ height: 60.0, shrink: 0.0 }} />}
+        </Preview>
+        <view label="below" />
+      </view>
+    ));
+    const _ = p.settle();
+    expect(elements.origin(find("below"))[1]).toBe(20.0);
+    more.value = true;
+    expect(p.go()).toBe(true);
+    expect(elements.origin(find("below"))[1]).toBe(50.0);
+  });
+
+  it("grows when what is in it does so by itself", () => {
+    const Grows = component(() => {
+      const [high, later] = [signal(20.0), useLater()];
+      const _ = later.after(0.1, () => {
+        high.value = 60.0;
+      });
+      return () => <view label="grows" style={{ height: high.value, shrink: 0.0 }} />;
+    });
+    const p = new Page(() => (
+      <view>
+        <Preview width={200.0}>
+          <Grows />
+        </Preview>
+        <view label="below" />
+      </view>
+    ));
+    const _ = p.settle();
+    for (let i = 0; i < 20; i++) {
+      const _ = p.go();
+    }
+    expect(elements.tree.height[find("grows")]).toBe(60.0);
+    expect(elements.origin(find("below"))[1]).toBe(60.0);
+    expect(screens[0].pixels).toBe("200 x 60");
+  });
+
+  it("shows what it shows now when it is scrolled back into view", () => {
+    const high = signal(20.0);
+    const p = new Page(() => (
+      <view label="list" style={{ height: 100.0, scroll: "y" }}>
+        <Preview width={200.0}>
+          <view label="changes" style={{ height: high.value, shrink: 0.0 }} />
+        </Preview>
+        <view style={{ height: 500.0, shrink: 0.0 }} />
+      </view>
+    ));
+    const _ = p.settle();
+    const scroll = (dy: f64): void => {
+      p.stage.scrolled({
+        x: 50.0,
+        y: 50.0,
+        dx: 0.0,
+        dy,
+        precise: true,
+        phase: "wheel",
+        mods: 0,
+        time: p.now,
+      });
+      p.now += 10.0;
+      const _ = p.settle();
+    };
+    scroll(-300.0);
+    const before = drawn();
+    high.value = 60.0;
+    const _ = p.settle();
+    expect(drawn()).toBe(before);
+    scroll(300.0);
+    expect(drawn() === before).toBe(false);
+    expect(screens[0].pixels).toBe("200 x 60");
+  });
+
+  it("may be taken out by what is in it, in the middle of its own picture", () => {
+    const shown = signal("timer");
+    const Leaves = component<{ at: string }>(({ props }) => {
+      const later = useLater();
+      if (props.at === "timer") {
+        const _ = later.after(0.1, () => {
+          shown.value = "mounted";
+        });
+      } else {
+        onMounted(() => {
+          shown.value = "";
+        });
+      }
+      return () => <text>going</text>;
+    });
+    const p = new Page(() => (
+      <view>
+        {shown.value !== "" && (
+          <Preview key={shown.value} width={200.0}>
+            <Leaves at={shown.value} />
+          </Preview>
+        )}
+      </view>
+    ));
+    for (let i = 0; i < 20; i++) {
+      const _ = p.go();
+    }
+    expect(shown.peek()).toBe("");
+    expect(screens.length).toBe(0);
+    const left = elements.tree.live;
+    p.stage.dispose();
+    // As many as when there was none from the start.
+    const none = new Page(() => <view />);
+    const _ = none.settle();
+    expect(left).toBe(elements.tree.live);
+  });
+
+  it("is as sharp as without it, wherever it stands", () => {
+    if (!hasGpu()) {
+      console.log("did nothing (no GPU) is as sharp as without it, wherever it stands");
+      return;
+    }
+    const words = () => <text style={{ fontSize: 13.0 }}>The quick brown fox jumps over it</text>;
+    const plain = picture(260.0, 60.0, () => (
+      <ThemeProvider theme={LIGHT} style={{ padding: 10.0 }}>
+        {words()}
+      </ThemeProvider>
+    ));
+    for (const away of [10.0, 10.1, 10.2]) {
+      const p = picture(
+        260.0,
+        60.0,
+        () => (
+          <ThemeProvider theme={LIGHT} style={{ padding: away }}>
+            <Preview width={240.0}>{words()}</Preview>
+          </ThemeProvider>
+        ),
+        (s) => {
+          const _ = s.update();
+        },
+      );
+      let others: i64 = 0;
+      for (let i: i64 = 0; i < p.pixels.length; i++) {
+        const by = (p.pixels[i] as i64) - (plain.pixels[i] as i64);
+        others += by > 2 || by < -2 ? 1 : 0;
+      }
+      expect(`${away}: ${others < 40 ? "the same" : `${others} others`}`).toBe(`${away}: the same`);
+    }
+  });
+
+  it("keeps its shape when it is too large for a texture", () => {
+    const p = new Page(
+      () => (
+        <Preview width={400.0} height={6000.0}>
+          <text>high</text>
+        </Preview>
+      ),
+      2.0,
+    );
+    const _ = p.settle();
+    // 800 x 12,000 pixels, as much smaller as 8,192 is than 12,000.
+    expect(screens[0].pixels).toBe("546 x 8192");
+    expect(screens[0].stage.scene.scale).toBe(546.0 / 400.0);
+  });
+
+  it("ends what is in it at its end", () => {
+    const shown = signal(false);
+    let alive: i64 = 0;
+    const Alive = component(({ onUnmounted }) => {
+      alive += 1;
+      onUnmounted(() => {
+        alive -= 1;
+      });
+      return () => <text label="alive">x</text>;
+    });
+    const p = new Page(() => (
+      <view>
+        {shown.value && (
+          <Preview width={300.0}>
+            <Alive />
+          </Preview>
+        )}
+      </view>
+    ));
+    const _ = p.settle();
+    const count = elements.tree.live;
+    shown.value = true;
+    const _ = p.settle();
+    expect(alive).toBe(1);
+    shown.value = false;
+    const _ = p.settle();
+    expect(alive).toBe(0);
+    expect(screens.length).toBe(0);
+    expect(elements.tree.live).toBe(count);
+  });
+});
