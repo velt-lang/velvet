@@ -1,0 +1,324 @@
+// devtools: the tools stop a game, let it go by one step, and slow it down, whatever the rate of its pictures. By a clock of
+// the test's own, and in a window nobody sees. A program of its own, as it needs nothing of the user interface.
+
+import { describe, expect, it } from "velt/test";
+import { Game, Part } from "velvet-game";
+import * as physics from "velvet-physics";
+import { App, Event, Key } from "velvet-platform";
+import { Camera, vec3, World } from "velvet-scene3d";
+import { SceneTools } from "../src/scene";
+
+const ZERO = vec3(0.0, 0.0, 0.0);
+
+/** A press of a key, and that it was let go of. */
+function key(k: i32, pressed: bool = true, repeat: bool = false): Event {
+  return { kind: "key", key: k, pressed, repeat, mods: 0, scancode: 0 };
+}
+
+function toolsOf(shown: bool = true): SceneTools {
+  const camera = new Camera({ position: vec3(0.0, 0.0, 9.0), lookAt: ZERO });
+  return new SceneTools({ scene: new World(), camera, shown });
+}
+
+/** A game that nobody draws, with a clock, and tools that steer it. */
+class Played {
+  readonly tools: SceneTools;
+  readonly game: Game;
+  readonly #counts: i64[];
+  readonly #rate: f64;
+  #now: f64 = 100.0;
+
+  /** `rate`: pictures a second. */
+  constructor(rate: f64 = 60.0, shown: bool = true) {
+    const counts: i64[] = [0, 0];
+    this.#counts = counts;
+    this.#rate = rate;
+    this.tools = toolsOf(shown);
+    this.game = new Game({
+      physics: (_) => {
+        counts[0] += 1;
+      },
+      picture: () => {
+        counts[1] += 1;
+        return true;
+      },
+    });
+    this.game.use(this.tools);
+    this.tools.steer(this.game.loop);
+  }
+
+  /** What `seconds` more bring: steps of the game, and pictures. */
+  go(seconds: f64): { steps: i64; pictures: i64 } {
+    const [steps, pictures] = [this.#counts[0], this.#counts[1]];
+    for (let i = 0.0; i < seconds * this.#rate; i++) {
+      this.#now += 1.0 / this.#rate;
+      this.game.frame(this.#now);
+    }
+    return { steps: this.#counts[0] - steps, pictures: this.#counts[1] - pictures };
+  }
+
+  /** Whether the tools took the key. */
+  press(k: i32): bool {
+    const taken = this.game.event(key(k));
+    this.game.event(key(k, false));
+    return taken;
+  }
+}
+
+/** Waits until `there`, for 10 s at most; whether it came. */
+async function until(there: () => bool): Promise<bool> {
+  const end = performance.now() + 10000.0;
+  while (!there() && performance.now() < end) {
+    await new Promise<void>((done) => {
+      setTimeout(() => done(), 2);
+    });
+  }
+  return there();
+}
+
+/** Something large in a game: it goes when the game is freed. */
+class Large extends Part {
+  readonly numbers: f64[] = new Array<f64>(131072).fill(1.0);
+}
+
+describe("steering", () => {
+  it("stops a game and lets it go on by F5; pictures go on", () => {
+    const p = new Played();
+    expect(p.go(0.5).steps > 25).toBe(true);
+    expect(p.press(Key.F5)).toBe(true);
+    const stood = p.go(0.5);
+    expect(`${stood.steps} ${stood.pictures} ${p.game.loop.paused}`).toBe("0 30 true");
+    p.press(Key.F5);
+    expect(p.go(0.5).steps > 25).toBe(true);
+  });
+
+  it("goes by one step at any rate of pictures, and at any speed", () => {
+    for (const rate of [7.0, 24.0, 60.0, 144.0, 1000.0]) {
+      for (const speed of [1.0, 0.25]) {
+        const p = new Played(rate);
+        p.game.loop.speed = speed;
+        p.go(0.4);
+        p.press(Key.F5);
+        p.go(0.4);
+        const each: i64[] = [];
+        for (let i = 0; i < 4; i++) {
+          p.press(Key.F6);
+          each.push(p.go(1.0).steps);
+        }
+        expect(`${rate} ${speed}: ${each.join(" ")} ${p.game.loop.paused}`).toBe(
+          `${rate} ${speed}: 1 1 1 1 true`,
+        );
+      }
+    }
+  });
+
+  it("goes by one step from a game that runs, and then stands", () => {
+    const p = new Played();
+    p.go(0.5);
+    p.press(Key.F6);
+    expect(`${p.go(1.0).steps} ${p.game.loop.paused}`).toBe("1 true");
+  });
+
+  it("goes by as many steps as the program asks for", () => {
+    const p = new Played(24.0);
+    p.press(Key.F5);
+    for (let i = 0; i < 3; i++) {
+      p.tools.step();
+    }
+    expect(`${p.go(1.0).steps} ${p.game.loop.paused}`).toBe("3 true");
+  });
+
+  it("goes by one step after another while F6 is held, and stands once it is let go", () => {
+    const p = new Played(10.0);
+    p.press(Key.F5);
+    p.game.event(key(Key.F6));
+    // More of them than steps: they don't pile up.
+    for (let i = 0; i < 20; i++) {
+      p.game.event(key(Key.F6, true, true));
+    }
+    expect(p.go(1.0).steps).toBe(1);
+    p.game.event(key(Key.F6, true, true));
+    expect(p.go(1.0).steps).toBe(1);
+    p.game.event(key(Key.F6, false));
+    expect(p.go(1.0).steps).toBe(0);
+  });
+
+  it("forgets the step when the game is paused by somebody else before it came", () => {
+    const p = new Played();
+    p.go(0.5);
+    p.press(Key.F6);
+    p.game.loop.paused = true;
+    p.go(0.5);
+    p.game.loop.paused = false;
+    expect(p.go(0.5).steps > 25).toBe(true);
+    // And when F5 stops it.
+    p.press(Key.F6);
+    p.press(Key.F5);
+    p.press(Key.F5);
+    expect(p.go(0.5).steps > 25).toBe(true);
+  });
+
+  it("slows a game in quarters by F7, and by F8 up to its usual speed", () => {
+    const p = new Played();
+    const speeds: f64[] = [];
+    for (const k of [Key.F7, Key.F7, Key.F7, Key.F7, Key.F8, Key.F8, Key.F8, Key.F8]) {
+      p.press(k);
+      speeds.push(p.game.loop.speed);
+    }
+    expect(speeds.join(" ")).toBe("0.75 0.5 0.25 0.25 0.5 0.75 1 1");
+    // From a speed of the game's own to the next quarter, and never the wrong way.
+    const next = (from: f64, k: i32): f64 => {
+      p.game.loop.speed = from;
+      p.press(k);
+      return p.game.loop.speed;
+    };
+    expect(`${next(0.6, Key.F7)} ${next(0.6, Key.F8)}`).toBe("0.5 0.75");
+    expect(`${next(0.1, Key.F7)} ${next(2.0, Key.F8)}`).toBe("0.1 2");
+    p.game.loop.speed = 0.25;
+    const slow = p.go(2.0).steps;
+    expect(slow >= 29 && slow <= 31).toBe(true);
+  });
+
+  it("does the same while the game itself is paused", () => {
+    const p = new Played();
+    p.game.loop.paused = true;
+    p.press(Key.F6);
+    expect(`${p.go(0.5).steps} ${p.game.loop.paused}`).toBe("1 true");
+    p.press(Key.F7);
+    expect(p.game.loop.speed).toBe(0.75);
+    p.press(Key.F5);
+    expect(p.go(0.5).steps > 15).toBe(true);
+  });
+});
+
+describe("the keys", () => {
+  it("are the game's while the tools don't show, but for F5 when they stopped it", () => {
+    const p = new Played(60.0, false);
+    const all = [Key.F5, Key.F6, Key.F7, Key.F8];
+    expect(all.map((k) => p.press(k)).join(" ")).toBe("false false false false");
+    expect(`${p.game.loop.paused} ${p.game.loop.speed}`).toBe("false 1");
+    // Paused by the game: not the tools' affair.
+    p.game.loop.paused = true;
+    expect(`${p.press(Key.F5)} ${p.game.loop.paused}`).toBe("false true");
+    p.game.loop.paused = false;
+    p.tools.shown = true;
+    p.press(Key.F5);
+    p.tools.shown = false;
+    expect(`${p.press(Key.F6)} ${p.press(Key.F5)} ${p.game.loop.paused}`).toBe("false true false");
+    expect(`${p.press(Key.F5)} ${p.game.loop.paused}`).toBe("false false");
+    // It stood after a step, went on by itself, and then the game paused.
+    p.tools.shown = true;
+    p.press(Key.F6);
+    p.go(0.5);
+    p.tools.shown = false;
+    p.game.loop.paused = false;
+    p.go(0.5);
+    p.game.loop.paused = true;
+    expect(`${p.press(Key.F5)} ${p.game.loop.paused}`).toBe("false true");
+  });
+
+  it("are the game's when the tools steer nothing", () => {
+    const [game, tools] = [new Game({}), toolsOf()];
+    game.use(tools);
+    tools.step();
+    const all = [Key.F5, Key.F6, Key.F7, Key.F8].map((k) => game.event(key(k)));
+    expect(`${all.join(" ")} ${game.event(key(Key.F4))}`).toBe("false false false false true");
+  });
+
+  it("count once when they are held, F6 alone excepted", () => {
+    const p = new Played();
+    const held = (k: i32) => {
+      p.game.event(key(k));
+      expect(p.game.event(key(k, true, true))).toBe(true);
+      p.game.event(key(k, false));
+    };
+    held(Key.F5);
+    held(Key.F7);
+    expect(`${p.game.loop.paused} ${p.game.loop.speed}`).toBe("true 0.75");
+    p.game.loop.speed = 0.25;
+    held(Key.F8);
+    expect(p.game.loop.speed).toBe(0.5);
+  });
+});
+
+describe("in a window", () => {
+  it("a picture follows each step, and showing and hiding, though the game stands", async () => {
+    const said = await App.run(async (app) => {
+      const told: string[] = [];
+      const win = app.openWindow({ width: 200.0, height: 100.0, visible: false });
+      const tools = toolsOf();
+      const steps: i64[] = [0];
+      // What the last picture showed.
+      const seen: string[] = ["nothing"];
+      const game = new Game({
+        physics: (_) => {
+          steps[0] += 1;
+        },
+        picture: () => {
+          seen[0] = `${steps[0]} ${tools.shown}`;
+          return true;
+        },
+      });
+      game.use(tools);
+      tools.steer(game.loop);
+      game.loop.paused = true;
+      const over = game.run(win);
+      await until(() => seen[0] === "0 true");
+      for (const [k, wanted] of [
+        [Key.F6, "1 true"],
+        [Key.F6, "2 true"],
+        [Key.F4, "2 false"],
+        [Key.F4, "2 true"],
+      ] as [i32, string][]) {
+        game.event(key(k));
+        await until(() => seen[0] === wanted);
+        told.push(`${seen[0]} ${game.loop.paused}`);
+      }
+      game.event(key(Key.F5));
+      told.push(`${await until(() => steps[0] > 5)}`);
+      game.dispose();
+      await over;
+      win.close();
+      return told;
+    });
+    expect(said.join(", ")).toBe("1 true true, 2 true true, 2 false true, 2 true true, true");
+  });
+});
+
+describe("the loop", () => {
+  // (By what it does: a `WeakRef` in a program with a 3D world in it ends the compiler, docs/velt-gaps.md.)
+  it("is let go of when the game ends, when the tools leave it, and when they are told", () => {
+    for (const how of ["dispose", "remove", "null"]) {
+      const p = new Played();
+      const loop = p.game.loop;
+      loop.paused = true;
+      if (how === "dispose") {
+        p.game.dispose();
+      } else if (how === "remove") {
+        p.game.remove(p.tools);
+      } else {
+        p.tools.steer(null);
+      }
+      p.tools.step();
+      expect(`${how} ${loop.paused}`).toBe(`${how} true`);
+    }
+  });
+
+  it("and the game are freed with the tools in it, once it is over", () => {
+    const play = () => {
+      const p = new Played();
+      p.game.use(new Large());
+      p.go(0.1);
+      p.game.dispose();
+    };
+    for (let i = 0; i < 10; i++) {
+      play();
+    }
+    const before = process.memoryUsage().rss;
+    for (let i = 0; i < 100; i++) {
+      play();
+    }
+    // A megabyte each: kept, they would be 100.
+    expect(process.memoryUsage().rss - before < 30.0 * 1048576.0).toBe(true);
+  });
+});
