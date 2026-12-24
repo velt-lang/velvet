@@ -18,7 +18,6 @@ All of it, in order of weight and with what is no gap, is in the tracking issue 
 | `{ ...x }` of a typed proxy, as every object of a signal is, ends the program. | E6 has the way round; being worked on. | velt #823, #4711 |
 | `keyof` of a struct isn't supported, so a generic type can't ask what fields it has. | E6. | velt #5165 |
 | An optional field read through `P & { x?: T }` in a generic function reads the wrong memory and crashes. | `P extends { x?: T }`. | velt #5570 |
-| `{ ...props }` of a typed `Proxy` panics: "not supported yet (#823)". | Components name the props they pass on. | velt #823 |
 | A `string[]` isn't converted to an array of a union in a module-level constant, not even inside an arrow there. | The JSX types take one array type, `Element[]`; map to JSX, not to strings. | velt #480 (comment) |
 | `infer` in the parameter type of a function that a generic function returns crashes the compiler ("no impl of interface"). | A mapped type renames `__slots` to `slots` and `__exposed` to `ref` (core's `component.velt`). | velt #5588 |
 | A local component used inside its own slot: "cannot move … already borrowed by this call". | Declare components in a module, not in a function. | velt #5589 |
