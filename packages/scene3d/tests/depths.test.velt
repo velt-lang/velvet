@@ -1,0 +1,234 @@
+// scene3d (a trial): the engine's own shadow text beside the same in Velt, on the card and on the processor, over maps with waves
+// in them; and a pixel's samples of depth.
+
+import { DepthTexture2D, DepthTexture2DArray, vec3f, vec4f, Vec4f } from "velt/gpu";
+import {
+  Blend,
+  Buffer,
+  BufferUse,
+  Compare,
+  Format,
+  hasGpu,
+  Pass,
+  Pipeline,
+  Resource,
+  Sampler,
+  Shape,
+  Texture,
+  TextureUse,
+} from "velvet-gpu";
+import { describe, expect, it } from "velt/test";
+import { shaderParts } from "../src/shader";
+import { BEHIND, Shadow, SHADOWED, shadowed } from "./depths";
+import { apart, around, floats, textOf } from "./trial";
+
+const [W, H]: i32[] = [96, 64];
+const SIDE: i32 = 64;
+const VS = `
+@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+  return vec4f(vec2f(f32((i << 1u) & 2u), f32(i & 2u)) * 2.0 - 1.0, 0.0, 1.0);
+}`;
+
+/** A square of depths: `layers` say how deep at `uv`. Read back, for the processor. */
+async function depths(layers: string[]): Promise<[Texture, f32[][]]> {
+  const n = layers.length as i32;
+  const use = TextureUse.Target | TextureUse.Sampled | TextureUse.Read;
+  const map = Texture.make({ width: SIDE, height: SIDE, format: Format.Depth32f, layers: n, shape: Shape.Array, use });
+  const all: f32[][] = [];
+  for (let i: i32 = 0; i < n; i++) {
+    const view = map.view({ layer: i });
+    const text = `${VS}
+@fragment fn fs(@builtin(position) pos: vec4f) -> @builtin(frag_depth) f32 { let uv = pos.xy / ${SIDE}.0; return ${layers[i]}; }`;
+    const p = Pipeline.render(text, {
+      fragment: "fs",
+      format: Format.None,
+      depthFormat: Format.Depth32f,
+      depthCompare: Compare.Always,
+      depthWrite: true,
+      name: "depths",
+    });
+    const pass = new Pass({ depth: view, clearDepth: 1.0 });
+    pass.pipeline(p);
+    pass.draw(3);
+    pass.end();
+    all.push(await view.readFloatsAsync());
+  }
+  return [map, all];
+}
+
+async function drawn(text: string, bound: Resource[]): Promise<f32[]> {
+  const color = Texture.create(W, H, Format.Rgba32f, TextureUse.Target | TextureUse.Read);
+  const p = Pipeline.render(text, { format: Format.Rgba32f, blend: Blend.None, name: "depths", fragment: "fs" });
+  const b = p.bind(0, bound);
+  const pass = new Pass({ color, clear: { r: 0.0, g: 0.0, b: 0.0, a: 0.0 } });
+  pass.pipeline(p);
+  pass.bind(0, b);
+  pass.draw(3);
+  pass.end();
+  const seen = await color.readFloatsAsync();
+  color.dispose();
+  return seen;
+}
+
+/** A place in front of the maps, its way up and the way to the lamp, by the pixel: in both languages the same. */
+const PLACE = `
+  let u = pos.xy / vec2f(96.0, 64.0) * 2.0 - 1.0;
+  let at = vec3f(u * 3.0, 0.3 + 0.2 * u.x * u.y);
+  let n = normalize(vec3f(u.y * 0.6, u.x * 0.4, 1.0));
+  let to = normalize(vec3f(0.0, 0.0, 5.0) - at);`;
+
+describe("our shadows in the newer Velt", () => {
+  it("are those of the engine's own text, sun and spot", async () => {
+    if (!hasGpu()) {
+      return;
+    }
+    shaderParts();
+    const [sun, sunDepths] = await depths([0, 1, 2, 3].map((i) => `0.58 + 0.${i + 1} * 0.2 * sin(uv.x * 9.0) * cos(uv.y * 7.0)`));
+    const [spot, spotDepths] = await depths(["0.93 + 0.04 * sin(uv.x * 11.0 + uv.y * 5.0)"]);
+    const v = (a: f64, b: f64, c: f64, d: f64): Vec4f => vec4f(a as f32, b as f32, c as f32, d as f32);
+    const map = (half: f64): Vec4f => v(0.1, -0.1, 1.0 / half, 2.0 * half / (SIDE as f64));
+    const deep = v(-2.0, 0.25, 0.0, 0.0);
+    const zero = v(0.0, 0.0, 0.0, 0.0);
+    const all: Shadow[] = [
+      {
+        x: v(1.0, 0.0, 0.0, 0.6),
+        y: v(0.0, 1.0, 0.0, 0.0),
+        z: v(0.0, 0.0, 1.0, 0.0),
+        w: zero,
+        part0: map(0.8),
+        part1: deep,
+        part2: map(1.5),
+        part3: deep,
+        part4: map(2.2),
+        part5: deep,
+        part6: map(2.9),
+        part7: deep,
+      },
+      {
+        x: v(1.6, 0.0, 0.0, 0.0),
+        y: v(0.0, 1.6, 0.0, 0.0),
+        z: v(0.0, 0.0, -2.0, 5.0),
+        w: v(0.0, 0.0, -1.0, 5.0),
+        part0: v(2.0 / 1.6 / (SIDE as f64), 0.6, 0.0, 0.0),
+        part1: zero,
+        part2: zero,
+        part3: zero,
+        part4: zero,
+        part5: zero,
+        part6: zero,
+        part7: zero,
+      },
+    ];
+    const numbers = floats(all.flatMap((s) => [
+      s.x, s.y, s.z, s.w, s.part0, s.part1, s.part2, s.part3, s.part4, s.part5, s.part6, s.part7,
+    ]));
+    const [uniform, storage] = [
+      new Buffer((numbers.length as i64) * 4, BufferUse.Uniform),
+      new Buffer((numbers.length as i64) * 4, BufferUse.Storage),
+    ];
+    uniform.write(numbers);
+    storage.write(numbers);
+    const nearer = new Sampler({ linear: true, compare: Compare.LessEqual });
+    const own = await drawn(`
+#include "scene3d/tables"
+@group(0) @binding(0) var<uniform> shadows: array<Shadow, 2>;
+@group(0) @binding(1) var sun_maps: texture_depth_2d_array;
+@group(0) @binding(2) var spot_maps: texture_depth_2d_array;
+@group(0) @binding(3) var nearer: sampler_comparison;
+#include "scene3d/shade"
+${VS}
+@fragment fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f { ${PLACE}
+  return vec4f(sun_reaches(at, n), spot_reaches(2u, at, n, to), 6404.0, 6401.0);
+}`, [uniform, sun, spot, nearer]);
+    const [more, call, free] = around(textOf(SHADOWED), { at: "at", n: "n", to: "to" });
+    console.log(free.map((p) => `${p.name}: ${p.kind} ${p.type.name}`).join(", "));
+    const theirs = await drawn(`${more}
+${VS}
+@fragment fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f { ${PLACE}
+  return ${call};
+}`, [storage, sun, spot, nearer]);
+    const [far, count] = apart(own, theirs);
+    const part = (k: i64): i64 => theirs.filter((x, i) => (i as i64) % 4 === k && x > 0.01 && x < 0.99).length;
+    console.log(`shadows: ${count} of ${own.length} numbers differ on the card, farthest ${far}; partly in shadow: ${part(0)} by the sun, ${part(1)} by the spot`);
+    expect(far <= 1e-6).toBe(true);
+    expect(part(0) > 300 && part(1) > 300).toBe(true);
+    // The same here.
+    const [sunHere, spotHere] = [DepthTexture2DArray.of(SIDE, SIDE, sunDepths), DepthTexture2DArray.of(SIDE, SIDE, spotDepths)];
+    let [off, over]: [f64, i64] = [0.0, 0];
+    for (let y = 0; y < H; y++) {
+      for (let x = 0; x < W; x++) {
+        const [a, b] = [(((x as f64) + 0.5) / 96.0 * 2.0 - 1.0) as f32, (((y as f64) + 0.5) / 64.0 * 2.0 - 1.0) as f32];
+        const at = vec3f(a * 3.0, b * 3.0, 0.3 + 0.2 * a * b);
+        const s = shadowed(all, sunHere, spotHere, {}, at, vec3f(b * 0.6, a * 0.4, 1.0).normalize(), (vec3f(0.0, 0.0, 5.0) - at).normalize());
+        const i = ((y * W + x) * 4) as i64;
+        for (const [k, one] of [s.x, s.y, s.z, s.w].entries()) {
+          const d = Math.abs((one as f64) - (theirs[i + (k as i64)] as f64));
+          off = Math.max(off, d);
+          over += d > 0.01 ? 1 : 0;
+        }
+      }
+    }
+    console.log(`the processor: farthest ${off.toFixed(5)}, ${over} numbers more than 0.01 off`);
+    expect(over * 100 < own.length).toBe(true);
+  });
+
+  it("a pixel's samples of depth, and a picture's with one", async () => {
+    if (!hasGpu()) {
+      return;
+    }
+    const use = TextureUse.Target | TextureUse.Sampled;
+    const solid = Texture.create(W, H, Format.Depth32f, use, 4);
+    // A slanted edge: some pixels have both depths.
+    const half = `
+@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+  let at = array(vec2f(-1.0, -1.0), vec2f(1.0, -0.8), vec2f(-0.6, 1.0));
+  return vec4f(at[i], 0.25, 1.0);
+}`;
+    const p = Pipeline.render(half, { format: Format.None, depthFormat: Format.Depth32f, depthWrite: true, samples: 4, name: "solid" });
+    const pass = new Pass({ depth: solid, clearDepth: 0.75 });
+    pass.pipeline(p);
+    pass.draw(3);
+    pass.end();
+    const plain = Texture.create(W, H, Format.Depth32f, use | TextureUse.Read);
+    const flat = Pipeline.render(`${VS}
+@fragment fn fs(@builtin(position) pos: vec4f) -> @builtin(frag_depth) f32 { return 0.5 + 0.3 * sin(pos.x * 0.3) * cos(pos.y * 0.2); }`, {
+      fragment: "fs",
+      format: Format.None,
+      depthFormat: Format.Depth32f,
+      depthCompare: Compare.Always,
+      depthWrite: true,
+      name: "plain",
+    });
+    const next = new Pass({ depth: plain, clearDepth: 1.0 });
+    next.pipeline(flat);
+    next.draw(3);
+    next.end();
+    const by = new Sampler({ linear: true, compare: Compare.LessEqual });
+    const own = await drawn(`
+@group(0) @binding(0) var solid: texture_depth_multisampled_2d;
+@group(0) @binding(1) var plain: texture_depth_2d;
+@group(0) @binding(2) var by: sampler_comparison;
+${VS}
+@fragment fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
+  let at = vec2i(pos.xy);
+  return vec4f(textureLoad(solid, at, at.x % 4), textureLoad(plain, at, 0),
+    textureSampleCompareLevel(plain, by, pos.xy / vec2f(96.0, 64.0) * 0.9, 0.5), 100.0);
+}`, [solid, plain, by]);
+    const [more, call, free] = around(textOf(BEHIND), { pos: "pos.xy" });
+    console.log(free.map((p) => `${p.name}: ${p.kind} ${p.type.name}`).join(", "));
+    const theirs = await drawn(`${more}
+${VS}
+@fragment fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f { return ${call}; }`, [solid, plain, by]);
+    const [far, count] = apart(own, theirs);
+    let edges: i64 = 0;
+    for (let i: i64 = 4; i < theirs.length; i += 4) {
+      edges += theirs[i] !== theirs[i - 4] ? 1 : 0;
+    }
+    console.log(`samples: ${count} of ${own.length} numbers differ, farthest ${far}; ${edges} changes along the rows`);
+    expect(count).toBe(0);
+    expect(edges > 100).toBe(true);
+    const here = DepthTexture2D.of(W, H, await plain.readFloatsAsync());
+    expect(here.load({ x: 7, y: 9 })).toBe(theirs[(9 * 96 + 7) * 4 + 1]);
+    solid.dispose();
+  });
+});

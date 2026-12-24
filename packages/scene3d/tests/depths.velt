@@ -1,0 +1,159 @@
+// scene3d tests (internal): the engine's shadows (`SHADE` in packages/scene3d/src/shader.velt) as functions in Velt, and what a
+// thing in the air asks of the depths behind it. A trial of a newer Velt, never merged.
+
+import { gpu, gpuCode, vec2f, vec2i, vec3f, vec4f, Vec2f, Vec3f, Vec4f } from "velt/gpu";
+import type {
+  CompareSampler,
+  DepthTexture2D,
+  DepthTexture2DArray,
+  DepthTextureMultisampled2D,
+  GpuCode,
+} from "velt/gpu";
+
+/** As the shader has it, but for its array of eight, which a struct can't have. */
+export struct Shadow {
+  readonly x: Vec4f;
+  readonly y: Vec4f;
+  readonly z: Vec4f;
+  readonly w: Vec4f;
+  readonly part0: Vec4f;
+  readonly part1: Vec4f;
+  readonly part2: Vec4f;
+  readonly part3: Vec4f;
+  readonly part4: Vec4f;
+  readonly part5: Vec4f;
+  readonly part6: Vec4f;
+  readonly part7: Vec4f;
+}
+
+/** What each look of `soft` needs beside its place. */
+struct Asked {
+  readonly uv: Vec2f;
+  readonly layer: i32;
+  readonly depth: f32;
+  readonly slope: Vec2f;
+}
+
+function look(map: DepthTexture2DArray, nearer: CompareSampler, at: Vec2f, a: Asked): f32 {
+  const depth = Math.min(Math.max(a.depth + (at - a.uv).dot(a.slope), 0.0), 1.0);
+  return map.compare(nearer, at, a.layer, depth);
+}
+
+function soft(map: DepthTexture2DArray, nearer: CompareSampler, asked: Asked): f32 {
+  const size = map.size().x as f32;
+  const whole = (asked.uv * size + 0.5).floor();
+  const s = asked.uv * size + 0.5 - whole;
+  const base = (whole - 0.5) / size;
+  const u0 = 4.0 - 3.0 * s;
+  const u2 = 1.0 + 3.0 * s;
+  const a = base + ((3.0 - 2.0 * s) / u0 - 2.0) / size;
+  const b = base + (3.0 + s) / (7.0 * size);
+  const c = base + (s / u2 + 2.0) / size;
+  const top = u0.x * look(map, nearer, vec2f(a.x, a.y), asked) +
+    7.0 * look(map, nearer, vec2f(b.x, a.y), asked) +
+    u2.x * look(map, nearer, vec2f(c.x, a.y), asked);
+  const middle = u0.x * look(map, nearer, vec2f(a.x, b.y), asked) +
+    7.0 * look(map, nearer, vec2f(b.x, b.y), asked) +
+    u2.x * look(map, nearer, vec2f(c.x, b.y), asked);
+  const bottom = u0.x * look(map, nearer, vec2f(a.x, c.y), asked) +
+    7.0 * look(map, nearer, vec2f(b.x, c.y), asked) +
+    u2.x * look(map, nearer, vec2f(c.x, c.y), asked);
+  return (u0.y * top + 7.0 * middle + u2.y * bottom) / 144.0;
+}
+
+/** What one map of the sun has to do with a place. */
+struct Placed {
+  readonly map: Vec4f;
+  readonly deep: Vec4f;
+  readonly place: Vec3f;
+  readonly out: Vec3f;
+  readonly lean: Vec2f;
+}
+
+function fromMap(maps: DepthTexture2DArray, nearer: CompareSampler, sum: Vec2f, i: i32, of: Placed): Vec2f {
+  const p = of.place + of.out * of.map.w;
+  const q = (p.xy - of.map.xy) * of.map.z;
+  const edge = Math.max(Math.abs(q.x), Math.abs(q.y));
+  if (sum.y <= 0.0 || edge >= 0.995 || p.z < of.deep.x) {
+    return sum;
+  }
+  const part = Math.min(sum.y, Math.min(Math.max((0.995 - edge) * 12.0, 0.0), 1.0));
+  const slope = of.lean * vec2f(-2.0, 2.0) / of.map.z * of.deep.y;
+  const uv = q * vec2f(0.5, -0.5) + 0.5;
+  const lit = soft(maps, nearer, { uv, layer: i, depth: (p.z - of.deep.x) * of.deep.y, slope });
+  return sum + vec2f(part * lit, -part);
+}
+
+function sunReaches(shadows: readonly Shadow[], maps: DepthTexture2DArray, nearer: CompareSampler, at: Vec3f, n: Vec3f): f32 {
+  const s = shadows[0];
+  const place = vec3f(s.x.xyz.dot(at), s.y.xyz.dot(at), s.z.xyz.dot(at));
+  const up = vec3f(s.x.xyz.dot(n), s.y.xyz.dot(n), s.z.xyz.dot(n));
+  if (up.z <= 0.0) {
+    return 0.0;
+  }
+  const out = up * (1.6 * up.xy.length() + s.x.w);
+  const lean = up.xy / Math.max(up.z, 1e-3);
+  let sum = vec2f(0.0, 1.0);
+  sum = fromMap(maps, nearer, sum, 0, { map: s.part0, deep: s.part1, place, out, lean });
+  sum = fromMap(maps, nearer, sum, 1, { map: s.part2, deep: s.part3, place, out, lean });
+  sum = fromMap(maps, nearer, sum, 2, { map: s.part4, deep: s.part5, place, out, lean });
+  sum = fromMap(maps, nearer, sum, 3, { map: s.part6, deep: s.part7, place, out, lean });
+  return sum.x + sum.y;
+}
+
+function across(n: Vec3f): Vec3f {
+  const other = Math.abs(n.y) > 0.7 ? vec3f(1.0, 0.0, 0.0) : vec3f(0.0, 1.0, 0.0);
+  return n.cross(other).normalize();
+}
+
+function onMap(s: Shadow, at: Vec3f): Vec3f {
+  const p = vec4f(at, 1.0);
+  return vec3f(s.x.dot(p), s.y.dot(p), s.z.dot(p)) / s.w.dot(p);
+}
+
+function spotReaches(s: Shadow, maps: DepthTexture2DArray, nearer: CompareSampler, layer: i32, at: Vec3f, n: Vec3f, to: Vec3f): f32 {
+  const pixel = s.part0.x * s.w.dot(vec4f(at, 1.0));
+  const c = n.dot(to);
+  const p = vec4f(at + n * pixel * (1.6 * Math.sqrt(Math.max(1.0 - c * c, 0.0)) + s.part0.y), 1.0);
+  const w = s.w.dot(p);
+  const q = vec2f(s.x.dot(p), s.y.dot(p)) / w;
+  if (w <= 0.0 || Math.max(Math.abs(q.x), Math.abs(q.y)) >= 0.995) {
+    return 1.0;
+  }
+  const depth = s.z.dot(p) / w;
+  const a = across(n) * pixel;
+  const b = n.cross(a);
+  const u = onMap(s, p.xyz + a) - vec3f(q, depth);
+  const v = onMap(s, p.xyz + b) - vec3f(q, depth);
+  const k = u.x * v.y - u.y * v.x;
+  const slope = Math.abs(k) > 1e-20 ? vec2f(u.z * v.y - v.z * u.y, v.z * u.x - u.z * v.x) / k : vec2f(0.0);
+  return soft(maps, nearer, { uv: q * vec2f(0.5, -0.5) + 0.5, layer, depth: depth * 1.0002, slope: slope * vec2f(2.0, -2.0) });
+}
+
+/** What reaches a place: from the sun, from a spot, and both maps' sizes and layers. */
+@gpu
+export function shadowed(
+  shadows: readonly Shadow[],
+  sunMaps: DepthTexture2DArray,
+  spotMaps: DepthTexture2DArray,
+  nearer: CompareSampler,
+  at: Vec3f,
+  n: Vec3f,
+  to: Vec3f,
+): Vec4f {
+  const sun = sunReaches(shadows, sunMaps, nearer, at, n);
+  const spot = spotReaches(shadows[1], spotMaps, nearer, 0, at, n, to);
+  return vec4f(sun, spot, (sunMaps.size().x * 100 + sunMaps.layers()) as f32, (spotMaps.size().y * 100 + spotMaps.layers()) as f32);
+}
+
+/** A sample's depth of a picture that is being drawn, and one of a picture without any. */
+@gpu
+export function behind(solid: DepthTextureMultisampled2D, plain: DepthTexture2D, by: CompareSampler, pos: Vec2f): Vec4f {
+  const at = vec2i(pos);
+  const k = at.x % solid.samples();
+  const uv = pos / vec2f(plain.size());
+  return vec4f(solid.load(at, k), plain.load(at), plain.compare(by, uv * 0.9, 0.5), (solid.size().x + solid.samples()) as f32);
+}
+
+export const SHADOWED: GpuCode<typeof shadowed> = gpuCode(shadowed);
+export const BEHIND: GpuCode<typeof behind> = gpuCode(behind);
