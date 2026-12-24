@@ -18,7 +18,9 @@ would, and lights the iron: with each flare the rim glows, and the metal below i
 - **Bar:** a dark glass with the running title and the 24 bars of the spectrum; below it five keys: previous, play or pause,
   stop, next, and the list.
 - **Right disc:** the volume, a knob with a mark, and a ring that shows how far it is up. The wheel turns it, too.
-- **List:** a plate that hangs from two hinges under the bar and folds in. It is part of the same outline.
+- **List:** a plate that hangs from two hinges under the bar. It is part of the same outline. Closed it lies inside the bar, so
+  deep that nothing of it shows: it goes in and comes out like a drawer, its hinges and songs with it, evenly to the end.
+  ![The list on its way in: three quarters, half, a quarter, a tenth and a fiftieth out, and closed](../images/hearth-closing.png)
 - **Colours:** iron, black glass, and one colour of light, the fire's. Nothing else is coloured.
 
 Its name and all its colours, the fire's too, are in `apps/player/src/look.velt`: another look is some twenty colours there.
