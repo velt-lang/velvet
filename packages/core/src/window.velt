@@ -1,6 +1,6 @@
 // core (internal): `run`, an app in a window.
 
-import { App, Cursor, now, Rect, TitleBar, Window } from "velvet-platform";
+import { App, Cursor, now, Rect, TitleBar, Window, WindowPlace } from "velvet-platform";
 import { onSchedule } from "velvet-reactive";
 import { DeviceLostError, reopenGpu, Surface } from "velvet-gpu";
 import { CLEAR, Color, Renderer, WHITE } from "velvet-scene";
@@ -11,6 +11,7 @@ import { TextInput } from "./field";
 import { meter, Part } from "./meter";
 import { motions } from "./motions";
 import { Others } from "./others";
+import { saved } from "./persist";
 import { Stage } from "./stage";
 import { endTurn, handle, inTurns } from "./turn";
 
@@ -27,6 +28,11 @@ export type RunOptions = {
    */
   x?: f64;
   y?: f64;
+  /**
+   * Where it was last time (`useWindow().place`, kept by `persist`): it opens there again, on a screen that there is, and
+   * maximized if it was. It counts before `width`, `height`, `x` and `y`; null: a first start, and those hold.
+   */
+  place?: WindowPlace | null;
   /** The system's own, only its buttons over the content (`overlay`), or `none`. */
   titleBar?: TitleBar;
   /**
@@ -57,6 +63,15 @@ let asked: RunOptions | null = null;
 /** Opens a window showing `app`, and resolves once it closed. */
 export async function run(options: RunOptions, app: Render): Promise<void> {
   [starting, asked] = [app, options];
+  try {
+    await shown();
+  } finally {
+    // What `persist` has not written yet.
+    await saved();
+  }
+}
+
+async function shown(): Promise<void> {
   await App.run(async (host) => {
     const [show, options] = [starting, asked];
     starting = null;
@@ -64,7 +79,8 @@ export async function run(options: RunOptions, app: Render): Promise<void> {
     if (show === null || options === null) {
       throw new Error("run: another app is starting");
     }
-    const { title, width, height, minWidth, minHeight, x, y, alwaysOnTop, transparent } = options;
+    const { title, width, height, minWidth, minHeight, x, y, place, alwaysOnTop, transparent } =
+      options;
     const titleBar = options.titleBar ?? (transparent === true ? "none" : "standard");
     if (options.ghost === true) {
       host.ghostsForTest();
@@ -77,6 +93,7 @@ export async function run(options: RunOptions, app: Render): Promise<void> {
       minHeight,
       x,
       y,
+      place,
       titleBar,
       alwaysOnTop,
       transparent,
@@ -130,14 +147,16 @@ async function live(
       });
       const [late, others] = [new Late(), new Others()];
       const outline = new Outline(win);
+      const files = new Files(win);
       const [open, plain] = [behind(options.background, true), behind(options.background, false)];
       inTurns(true);
       host.onTurn(() => {
         turned(win, stage, late, others);
+        files.set(stage);
       });
       const ready = options.onReady?.(win, stage);
       try {
-        await events(win, stage, late, others, (at) => {
+        await events(win, stage, late, others, files, (at) => {
           try {
             const background = stage.window.transparent ? open : plain;
             draw(win, surface, stage, renderer, outline, background, at);
@@ -167,7 +186,7 @@ async function live(
 
 /** What the app in `win` gets of it. A component may ask for something when the window is closed already. */
 function ownOf(win: Window): AppWindow {
-  const { title, alwaysOnTop, transparent } = win;
+  const { title, alwaysOnTop, transparent, place } = win;
   return new AppWindow(
     {
       close: () => {
@@ -184,8 +203,13 @@ function ownOf(win: Window): AppWindow {
         }
       },
       setAlwaysOnTop: (on) => win.open && win.setAlwaysOnTop(on),
+      drag: () => {
+        if (win.open) {
+          win.drag();
+        }
+      },
     },
-    { title, alwaysOnTop, transparent },
+    { title, alwaysOnTop, transparent, place },
   );
 }
 
@@ -194,9 +218,19 @@ function ask(win: Window): void {
   win.requestFrame();
 }
 
-/** What failed at the end of a turn, where nobody can catch it: thrown at the window's next event. */
+/** What an event leaves for the end of its turn, and that for the next event. */
 class Late {
+  /** What failed at the end of a turn, where nobody can catch it: thrown at the window's next event. */
   error: Error | null = null;
+  /** The window has another place or size: told once a turn, not for each step of the pointer that drags it. */
+  moved: bool = false;
+
+  tellPlace(win: Window, stage: Stage): void {
+    if (this.moved) {
+      this.moved = false;
+      stage.window.setPlace(win.place);
+    }
+  }
 }
 
 function turned(win: Window, stage: Stage, late: Late, others: Others): void {
@@ -204,7 +238,8 @@ function turned(win: Window, stage: Stage, late: Late, others: Others): void {
     return;
   }
   try {
-    if (endTurn(stage, others.ran())) {
+    late.tellPlace(win, stage);
+    if (endTurn(stage, others.ranInTurn())) {
       ask(win);
     }
   } catch (e) {
@@ -229,7 +264,7 @@ function draw(
   at: f64,
 ): void {
   const [w, h] = [Math.round(win.width * win.scale), Math.round(win.height * win.scale)];
-  const transparent = stage.window.transparent;
+  const transparent = stage.window.seesThrough;
   surface.configure(Math.max(w, 1.0) as i32, Math.max(h, 1.0) as i32, { transparent });
   // Before the drawable is asked for: a covered window's elements still get their places, and the
   // drawable is held for the drawing only.
@@ -329,6 +364,23 @@ class Outline {
   }
 }
 
+/** Lets files be dropped on the window while something in it takes them: the system shows whether they may be. */
+class Files {
+  readonly #win: Window;
+  #told: bool = false;
+
+  constructor(win: Window) {
+    this.#win = win;
+  }
+
+  set(stage: Stage): void {
+    if (this.#win.open && stage.takesFiles !== this.#told) {
+      this.#told = !this.#told;
+      this.#win.setTakesFiles(this.#told);
+    }
+  }
+}
+
 /** Tells the input method where one types, and in what text. */
 class Typing {
   readonly #win: Window;
@@ -376,6 +428,7 @@ async function events(
   stage: Stage,
   late: Late,
   others: Others,
+  files: Files,
   draw: (at: f64) => void,
 ): Promise<void> {
   const alarm = new Alarm(win);
@@ -385,6 +438,7 @@ async function events(
     await each(win, stage, late, others, draw, () => {
       alarm.set(stage);
       typing.set(stage);
+      files.set(stage);
       if (stage.cursor !== shape) {
         shape = stage.cursor;
         win.setCursor(shape);
@@ -411,7 +465,17 @@ async function each(
       throw late.error;
     }
     if (e === null || e.kind === "close") {
+      if (late.moved) {
+        // Moved in this very turn: its last place is the one to keep.
+        late.tellPlace(win, stage);
+        endTurn(stage);
+      }
       return;
+    }
+    if (
+      e.kind === "move" || e.kind === "resize" || e.kind === "maximized" || e.kind === "fullScreen"
+    ) {
+      late.moved = true;
     }
     if (handle(e, stage, others.ran()) && win.open) {
       draw(e.kind === "frame" ? e.time : now());

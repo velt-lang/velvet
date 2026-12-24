@@ -19,7 +19,7 @@
 
 // Its libraries are opened at run time, as libs.h does it.
 #define X_FUNCTIONS(X) \
-  X(XOpenDisplay) X(XInternAtom) X(XCreateWindow) X(XDestroyWindow) X(XMapRaised) \
+  X(XOpenDisplay) X(XInternAtom) X(XSelectInput) X(XCreateWindow) X(XDestroyWindow) X(XMapRaised) \
   X(XWithdrawWindow) X(XIconifyWindow) X(XMoveWindow) X(XResizeWindow) X(XMoveResizeWindow) \
   X(XChangeProperty) X(XGetWindowProperty) X(XSetWMNormalHints) X(XSetWMProtocols) \
   X(XSendEvent) X(XPending) X(XNextEvent) X(XFlush) X(XSync) X(XFree) \
@@ -60,6 +60,7 @@ typedef struct {
   struct vui_x11_text text;
   Cursor cursor;
   int mapped, wants_keyboard, placed;
+  int framed; // the window manager has said once how large its frame is
   int turning; // 1 + the full screen that is so, and told once its size has come
   int left, right, top, bottom;              // the frame around it, in pixels
   int32_t wide, high;                        // in pixels, as last told
@@ -77,7 +78,8 @@ static Cursor unseen;
 
 enum { WM_PROTOCOLS, WM_DELETE_WINDOW, WM_STATE, NET_WM_PING, NET_WM_PID, NET_WM_NAME, UTF8_STRING, NET_WM_STATE, FULLSCREEN,
        MAX_VERT, MAX_HORZ, HIDDEN, NET_SUPPORTED, NET_ACTIVE_WINDOW, NET_WM_MOVERESIZE, NET_FRAME_EXTENTS,
-       NET_SUPPORTING_WM_CHECK, MOTIF_WM_HINTS, ABOVE, ATOMS };
+       NET_SUPPORTING_WM_CHECK, MOTIF_WM_HINTS, ABOVE, NET_REQUEST_FRAME_EXTENTS, NET_WORKAREA,
+       NET_CURRENT_DESKTOP, ATOMS };
 static Atom atoms[ATOMS];
 
 static vui_window *window_of(Window x) {
@@ -95,6 +97,22 @@ static unsigned long *longs(Window x, Atom property, Atom type, unsigned long *c
   if (x_XGetWindowProperty(display, x, property, 0, 4096, False, type, &got, &format, count, &rest, &data)) return NULL;
   if (format != 32) *count = 0;
   return (unsigned long *)data;
+}
+// What the panels leave of all screens together, on the desktop that is shown. The server is asked only after it changed: a
+// window asks at each step while it is dragged.
+static long area[4];
+static int area_known;
+static void look_at_area(void) {
+  if (area_known) return;
+  area_known = 1;
+  unsigned long n, m;
+  unsigned long *now = longs(root, atoms[NET_CURRENT_DESKTOP], XA_CARDINAL, &m);
+  unsigned long *is = longs(root, atoms[NET_WORKAREA], XA_CARDINAL, &n);
+  unsigned long from = m && now[0] < n / 4 ? now[0] * 4 : 0;
+  memcpy(area, (long[]){0, 0, DisplayWidth(display, screen), DisplayHeight(display, screen)}, sizeof area);
+  for (unsigned long i = 0; n >= 4 && i < 4; i++) area[i] = (long)is[from + i];
+  if (now) x_XFree(now);
+  if (is) x_XFree(is);
 }
 // Whether the window manager follows a rule; without one none is.
 static int supports(int atom) {
@@ -154,7 +172,8 @@ static int start(void) {
       "WM_PROTOCOLS", "WM_DELETE_WINDOW", "WM_STATE", "_NET_WM_PING", "_NET_WM_PID", "_NET_WM_NAME", "UTF8_STRING",
       "_NET_WM_STATE", "_NET_WM_STATE_FULLSCREEN", "_NET_WM_STATE_MAXIMIZED_VERT", "_NET_WM_STATE_MAXIMIZED_HORZ",
       "_NET_WM_STATE_HIDDEN", "_NET_SUPPORTED", "_NET_ACTIVE_WINDOW", "_NET_WM_MOVERESIZE", "_NET_FRAME_EXTENTS",
-      "_NET_SUPPORTING_WM_CHECK", "_MOTIF_WM_HINTS", "_NET_WM_STATE_ABOVE"};
+      "_NET_SUPPORTING_WM_CHECK", "_MOTIF_WM_HINTS", "_NET_WM_STATE_ABOVE",
+      "_NET_REQUEST_FRAME_EXTENTS", "_NET_WORKAREA", "_NET_CURRENT_DESKTOP"};
   for (int i = 0; i < ATOMS; i++) atoms[i] = x_XInternAtom(display, names[i], False);
   // The desktop's scale is the letters' dots an inch: 96 is one pixel a point.
   char *resources = x_XResourceManagerString(display);
@@ -179,6 +198,8 @@ static int start(void) {
   vui_x11_text_start(display, scale);
   vui_x11_clip_start(display, root);
   vui_x11_screens_start(display, root);
+  area_known = 0;
+  x_XSelectInput(display, root, PropertyChangeMask);
   vui_x11_drop_start(display, root, scale);
   vui_x11_see_start(display, root, screen);
   return 1;
@@ -293,12 +314,15 @@ static void on_raw(XIRawEvent *e) {
 
 // --- what the window manager says
 
+static void is_at(vui_window *w, int x, int y) {
+  if (of(w)->mapped) vui_told_place(w, (x - of(w)->left) / scale, (y - of(w)->top) / scale);
+}
 static void look_at_place(vui_window *w) {
   Window child;
   int x = 0, y = 0;
-  if (of(w)->mapped) x_XTranslateCoordinates(display, of(w)->window, root, 0, 0, &x, &y, &child);
-  else return;
-  vui_told_place(w, (x - of(w)->left) / scale, (y - of(w)->top) / scale);
+  if (!of(w)->mapped) return;
+  x_XTranslateCoordinates(display, of(w)->window, root, 0, 0, &x, &y, &child);
+  is_at(w, x, y);
 }
 void vui_x11_corner(vui_window *w, double *x, double *y) {
   *x = w->x + of(w)->left / scale;
@@ -323,7 +347,9 @@ static void look_at_state(vui_window *w) {
     above |= all[i] == atoms[ABOVE];
   }
   if (all) x_XFree(all);
-  vui_told_maximised(w, tall && broad);
+  // (Hidden it has no states: what it was is kept for when it is shown again.)
+  if (of(w)->handle.shown) vui_told_maximised(w, tall && broad);
+  w->elsewhere = is_full;
   // (A window that hides loses its states: this one comes back with it.) The user may have asked the window manager.
   if (of(w)->mapped && of(w)->handle.shown) vui_told_flags(w, above ? w->flags | VUI_WINDOW_ON_TOP : w->flags & ~VUI_WINDOW_ON_TOP);
   if (hidden != w->minimised) vui_told_minimised(w, hidden);
@@ -332,6 +358,11 @@ static void look_at_state(vui_window *w) {
   of(w)->turning = 1 + is_full;
   vui_after(0.1, w, turned, 0);
 }
+// Whether a new size may be another state's: only then is the server asked again. Its word of the state may come after the size.
+static int may_be_large(vui_window *w, int wide, int high) {
+  return w->maximised || w->elsewhere || w->full || (wide * 10 >= area[2] * 9 && high * 10 >= area[3] * 8);
+}
+static void place(vui_window *w, double x, double y);
 static void look_at_frame(vui_window *w) {
   unsigned long n;
   unsigned long *sides = longs(of(w)->window, atoms[NET_FRAME_EXTENTS], XA_CARDINAL, &n);
@@ -342,6 +373,39 @@ static void look_at_frame(vui_window *w) {
     of(w)->bottom = (int)sides[3];
   }
   if (sides) x_XFree(sides);
+}
+
+static int32_t screens(vui_screen *all, int32_t most) {
+  if (!gone) look_at_area();
+  int32_t count = gone ? 0 : vui_x11_screens(all, most, area);
+  if (!count && !gone && most > 0) { // without RandR they are one
+    all[0] = (vui_screen){(double)area[0], (double)area[1], (double)area[2], (double)area[3], 1};
+    count = 1;
+  }
+  for (int32_t i = 0; i < count && i < most; i++) {
+    all[i].x /= scale, all[i].y /= scale, all[i].width /= scale, all[i].height /= scale;
+  }
+  return count;
+}
+// The frame of a window that the program gave a place is known for the first time: it was placed without, and may hang out of its
+// screen by as much.
+static void frame_in(vui_window *w) {
+  land *l = of(w);
+  if (l->framed) return;
+  l->framed = 1;
+  if (!l->placed || w->full || w->maximised || w->want_max) return;
+  double x = w->x, y = w->y;
+  double wide = w->width + (l->left + l->right) / scale, high = w->height + (l->top + l->bottom) / scale;
+  vui_screen all[16];
+  int32_t count = screens(all, 16);
+  for (int32_t i = 0; i < count && i < 16; i++) {
+    const vui_screen *s = &all[i];
+    if (x < s->x || y < s->y || x >= s->x + s->width || y >= s->y + s->height) continue;
+    x = fmax(s->x, fmin(x, s->x + s->width - wide));
+    y = fmax(s->y, fmin(y, s->y + s->height - high));
+    break;
+  }
+  if (x != w->x || y != w->y) place(w, x, y);
 }
 
 static void take_keyboard(vui_window *w) {
@@ -373,6 +437,10 @@ static void on_event(XEvent *e) {
   if (vui_x11_clip_event(e) || vui_x11_screens_event(e) || vui_x11_see_event(e)) return;
   if (e->type == KeyPress || e->type == KeyRelease) vui_x11_clip_input(e->xkey.time);
   if (e->type == ButtonPress || e->type == ButtonRelease) vui_x11_clip_input(e->xbutton.time);
+  if (e->type == PropertyNotify && e->xany.window == root) {
+    if (e->xproperty.atom == atoms[NET_WORKAREA] || e->xproperty.atom == atoms[NET_CURRENT_DESKTOP]) area_known = 0;
+    return;
+  }
   vui_window *w = window_of(e->xany.window);
   if (vui_x11_drop_event(w, e) || !w) return;
   int changed;
@@ -409,8 +477,13 @@ static void on_event(XEvent *e) {
       changed = of(w)->wide != e->xconfigure.width || of(w)->high != e->xconfigure.height;
       of(w)->wide = e->xconfigure.width;
       of(w)->high = e->xconfigure.height;
+      look_at_area();
+      if (changed && may_be_large(w, of(w)->wide, of(w)->high)) look_at_state(w); // whether this is its own size
       vui_told_size(w, e->xconfigure.width / scale, e->xconfigure.height / scale, scale);
-      look_at_place(w);
+      // The window manager's own word has the place on the screen, which is all that comes while a window is dragged. The
+      // server's is counted from the frame around the window.
+      if (e->xconfigure.send_event) is_at(w, e->xconfigure.x, e->xconfigure.y);
+      else look_at_place(w);
       if (changed) turned(w, 0);
       break;
     case PropertyNotify:
@@ -418,6 +491,7 @@ static void on_event(XEvent *e) {
       if (e->xproperty.atom == atoms[NET_FRAME_EXTENTS]) {
         look_at_frame(w);
         look_at_place(w);
+        frame_in(w);
       }
       break;
     case ClientMessage:
@@ -476,14 +550,17 @@ static void parts(vui_window *w) {
 static void *surface(vui_window *w) { return &of(w)->handle; }
 
 // Before it shows, a window's states are written on it; after that the window manager is asked.
-static void write_top(vui_window *w, int on) {
-  x_XChangeProperty(display, of(w)->window, atoms[NET_WM_STATE], XA_ATOM, 32, PropModeReplace,
-                    (const unsigned char *)&atoms[ABOVE], on);
+static void write_states(vui_window *w, int above) {
+  Atom all[3];
+  int n = 0;
+  if (above) all[n++] = atoms[ABOVE];
+  if (w->want_max) all[n++] = atoms[MAX_VERT], all[n++] = atoms[MAX_HORZ];
+  x_XChangeProperty(display, of(w)->window, atoms[NET_WM_STATE], XA_ATOM, 32, PropModeReplace, (const unsigned char *)all, n);
 }
 static int top(vui_window *w, int on) {
   if (gone || !supports(ABOVE)) return 0;
   if (of(w)->handle.shown) ask(w, NET_WM_STATE, on, (long)atoms[ABOVE], 0, 1, 0);
-  else write_top(w, on);
+  else write_states(w, on);
   return on;
 }
 static void files(vui_window *w) { vui_x11_drop_changed(w, of(w)->window); }
@@ -522,6 +599,8 @@ static int open(vui_window *w) {
   parts(w);
   if (clear && vui_x11_sees()) w->flags |= VUI_WINDOW_CLEAR;
   if (w->wanted & VUI_WINDOW_ON_TOP && top(w, 1)) w->flags |= VUI_WINDOW_ON_TOP;
+  // So that its place is right before anybody sees it.
+  if (placed && w->title_bar != 2 && supports(NET_REQUEST_FRAME_EXTENTS)) ask(w, NET_REQUEST_FRAME_EXTENTS, 0, 0, 0, 0, 0);
   return 1;
 }
 static void close_window(vui_window *w) {
@@ -536,7 +615,7 @@ static void close_window(vui_window *w) {
 }
 static void show(vui_window *w, int visible) {
   land *l = of(w);
-  if (visible && !l->handle.shown) write_top(w, w->flags & VUI_WINDOW_ON_TOP ? 1 : 0);
+  if (visible && !l->handle.shown) write_states(w, w->flags & VUI_WINDOW_ON_TOP ? 1 : 0);
   l->handle.shown = visible && !gone;
   if (visible) {
     x_XMapRaised(display, l->window);
@@ -664,8 +743,9 @@ static void frame(vui_window *w) {
 const linux_system vui_x11 = {
     .windows = {.open = open, .close = close_window, .show = show, .focus = take_keyboard, .minimise = minimise, .title = title, .size = size,
                 .limits = limits, .place = place, .full = full, .drag = drag, .cursor = cursor, .frame = frame,
-                .lock = lock, .surface = surface, .has_bar = has_bar, .parts = parts, .top = top,
+                .lock = lock, .surface = surface, .has_bar = has_bar, .maximise = maximise, .screens = screens,
+                .parts = parts, .top = top,
                 .solid = solid, .files = files,
                 .text = vui_x11_text, .set_clipboard = vui_x11_clip_set, .ask_clipboard = vui_x11_clip_ask,
                 .clipboard_over = vui_x11_clip_over},
-    .start = start, .fd = file, .prepare = prepare, .read = take, .maximise = maximise};
+    .start = start, .fd = file, .prepare = prepare, .read = take};

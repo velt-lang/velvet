@@ -1,5 +1,5 @@
 // The Windows layer's own declarations. native/common has all of a window that isn't Windows'. All of it runs on the
-// first thread but `vui_wake`, the frames' clock (frames.c), the look at the gamepads (pads.c)
+// first thread but `vui_wake`, the frames' clocks (frames.c), the look at the gamepads (pads.c)
 // and the asking for the clipboard (clip.c).
 #ifndef VUI_WIN_H
 #define VUI_WIN_H
@@ -20,10 +20,12 @@ enum { VUI_MOUSE_BUTTONS = 5 };
 // What the hidden window that belongs to the loop is told (app.c).
 enum {
   VUI_WAKE = WM_APP,       // a turn
-  VUI_TICK = WM_APP + 1,   // the display is ready for a frame
+  VUI_TICK = WM_APP + 1,   // a display is ready for a frame
   VUI_PADS_NEW = WM_APP + 2, // a gamepad came, went or changed
   VUI_CLIP = WM_APP + 3      // what is on the clipboard
 };
+
+typedef struct vui_clock vui_clock; // a screen's, of frames.c
 
 // Windows' part of a window (`own`).
 typedef struct {
@@ -43,6 +45,7 @@ typedef struct {
   int pinching;               // two fingers on a touchpad, and where
   double pinch_x, pinch_y;
   int asking, due;            // for a frame; it gets one of this tick
+  vui_clock *clock;           // of the screen it was on when it asked
   WINDOWPLACEMENT before;     // full screen
   uint16_t high;              // the first half of a character typed in two
   int composes;               // the input method is on
@@ -65,11 +68,20 @@ wchar_t *vui_wide(const char *text);          // from malloc
 char *vui_narrow(const wchar_t *text, int n); // from malloc
 // frames.c
 void vui_frame_ask(vui_window *w);
-void vui_tick(double time, double interval);
+void vui_tick(vui_clock *c, double time, double interval);
+void vui_screens_changed(void); // one came, went, or shows more or fewer pictures a second
+void vui_frames_again(void); // more can be seen than before
+// unseen.c
+void vui_unseen_start(void);
+void vui_unseen_message(UINT m, WPARAM wp, LPARAM lp); // WM_WTSSESSION_CHANGE and WM_POWERBROADCAST
+int vui_seen(vui_window *w); // it is shown, and somebody may be looking
 // place.c
 RECT vui_outer(vui_window *w, double width, double height); // the window's size around such a content
 void vui_place(vui_window *w, double x, double y);
 void vui_moved(vui_window *w);
+int32_t vui_win_screens(vui_screen *all, int32_t most);
+void vui_win_around(int32_t title_bar, double sides[4]);
+void vui_win_maximise(vui_window *w, int on);
 void vui_full(vui_window *w, int on);
 // title.c
 int vui_no_bar(vui_window *w); // the content goes up to the window's top

@@ -1,0 +1,396 @@
+// kit: `Toast`, short messages in a corner of the window: `useToaster` makes them, `Toast.Viewport` shows them.
+
+import {
+  component,
+  defineInjectable,
+  defineProvide,
+  Element,
+  Handler,
+  Style,
+  Toast as CoreToast,
+  ToastOptions as CoreOptions,
+  ToastPlacement,
+  Toasts,
+  ToastsOptions,
+} from "velvet";
+import { buttonOf } from "./button";
+import { Hue, ink } from "./hue";
+import { floats } from "./layers";
+import { Look, Skin, useSkin } from "./skin";
+import { Spinner } from "./spinner";
+
+export type ToastAction = {
+  label: string;
+  /** The toast closes then; `e.stop()` keeps it. */
+  onPress?: Handler;
+};
+
+export type ToastOptions = CoreOptions & {
+  title?: string;
+  description?: string;
+  /** A mark of that colour. None when not said. */
+  color?: Hue;
+  /** What it says goes on: in the place of the mark something turns. */
+  loading?: bool;
+  action?: ToastAction;
+};
+
+/** What `Toaster.promise` says, and when: a title, or all that a toast can. */
+export type ToastPromiseOptions<T> = {
+  loading: string | ToastOptions;
+  /** "success" is its colour when not said. */
+  success: (value: T) => string | ToastOptions;
+  /** "error" is its colour when not said. */
+  error: (error: Error) => string | ToastOptions;
+};
+
+function whole(o: string | ToastOptions): ToastOptions {
+  return typeof o === "string" ? { title: o } : o;
+}
+
+/** What one says, by its id. */
+class Said {
+  readonly id: string;
+  readonly options: ToastOptions;
+  /** The promise it is about: the last one of that id, 0 for none. */
+  readonly promise: i64;
+
+  constructor(id: string, options: ToastOptions, promise: i64) {
+    this.id = id;
+    this.options = options;
+    this.promise = promise;
+  }
+}
+
+/** Makes toasts, and changes and closes them. A `Toast.Viewport` shows them. */
+export class Toaster {
+  /** What they are made of: how many there are, and one that is drawn by oneself. */
+  readonly toasts: Toasts;
+  /** (A list: docs/velt-gaps.md says why no `Map`.) */
+  #said: Said[] = [];
+  #promises: i64 = 0;
+
+  constructor(options: ToastsOptions = {}) {
+    this.toasts = new Toasts(options);
+  }
+
+  /** Shows one, or changes the one with that `id`. Gives its id. */
+  create(options: ToastOptions): string {
+    const id = options.id;
+    if (id !== undefined && this.toasts.has(id)) {
+      this.update(id, options);
+      return id;
+    }
+    const made = this.toasts.create(() => <Message {...said(options)} />, this.#times(options));
+    this.#said.push(new Said(made, options, 0));
+    return made;
+  }
+
+  /** What isn't said stays. With a `duration` its time begins anew. */
+  update(id: string, options: ToastOptions): void {
+    const was = this.#said.find((s) => s.id === id)?.options;
+    if (was === undefined) {
+      return;
+    }
+    const now: ToastOptions = {
+      title: options.title ?? was.title,
+      description: options.description ?? was.description,
+      color: options.color ?? was.color,
+      loading: options.loading ?? was.loading,
+      action: options.action ?? was.action,
+      role: options.role ?? was.role,
+      onDismiss: options.onDismiss ?? was.onDismiss,
+      duration: options.duration,
+    };
+    this.#said = this.#said.map((s) => s.id === id ? new Said(id, now, s.promise) : s);
+    this.toasts.update(id, () => <Message {...said(now)} />, this.#times(now));
+  }
+
+  /**
+   * One toast that says how `promise` goes: `loading` until it is known, then `success` or `error`, which stays as long as any
+   * other. An error is heard here, and by nobody else. Gives its id.
+   */
+  promise<T>(promise: Promise<T>, options: ToastPromiseOptions<T>): string {
+    const loading = whole(options.loading);
+    const id = this.create({ ...loading, loading: true, duration: Infinity });
+    this.#promises += 1;
+    const nth = this.#promises;
+    this.#said = this.#said.map((s) => s.id === id ? new Said(id, s.options, nth) : s);
+    const _ = this.#settle(id, nth, promise, options);
+    return id;
+  }
+
+  async #settle<T>(
+    id: string,
+    nth: i64,
+    promise: Promise<T>,
+    options: ToastPromiseOptions<T>,
+  ): Promise<void> {
+    let [says, color]: [ToastOptions, Hue] = [{}, "success"];
+    try {
+      const value = await promise;
+      says = whole(options.success(value));
+    } catch (e) {
+      // (Also when `success` itself threw.)
+      color = "error";
+      try {
+        says = whole(options.error(e));
+      } catch (worse) {
+        // It keeps what it said, and shows that it failed.
+        says = {};
+      }
+    }
+    // It may be gone, by its cross or the program, and stays so; or about another promise, or another toast be called so.
+    if (!this.#said.some((s) => s.id === id && s.promise === nth)) {
+      return;
+    }
+    this.update(id, {
+      ...says,
+      color: says.color ?? color,
+      loading: false,
+      duration: says.duration ?? this.toasts.duration,
+    });
+  }
+
+  /** It goes; all of them when no `id` is given. */
+  dismiss(id: string | null = null): void {
+    this.toasts.dismiss(id);
+  }
+
+  #times(options: ToastOptions): CoreOptions {
+    const { id, duration, role, onDismiss } = options;
+    return {
+      id,
+      duration,
+      role,
+      onDismiss: (why) => {
+        this.#said = this.#said.filter((s) => this.toasts.has(s.id));
+        onDismiss?.(why);
+      },
+    };
+  }
+}
+
+/** In a setup. The nearest that is provided, or else the one of the program. */
+export const useToaster = defineInjectable<Toaster>(() => new Toaster());
+
+type MessageProps = {
+  title?: string;
+  description?: string;
+  color?: Hue;
+  loading?: bool;
+  action?: ToastAction;
+};
+
+function said(o: ToastOptions): MessageProps {
+  return {
+    title: o.title,
+    description: o.description,
+    color: o.color,
+    loading: o.loading,
+    action: o.action,
+  };
+}
+
+/** What a message has from its viewport. */
+class Frame {
+  readonly placement: () => ToastPlacement;
+  readonly closeLabel: () => string;
+
+  constructor(placement: () => ToastPlacement, closeLabel: () => string) {
+    this.placement = placement;
+    this.closeLabel = closeLabel;
+  }
+}
+
+const useFrame = defineInjectable<Frame>("Toast.Viewport");
+
+function lookOf(skin: Skin, color: Hue): Look {
+  return { theme: skin.theme, color, variant: "ghost", size: "xs" };
+}
+
+function boxOf(skin: Skin, top: bool): Style {
+  return skin.style(`toast ${top}`, (t, looks) => {
+    const base: Style = {
+      ...floats(t),
+      direction: "row",
+      align: "start",
+      gap: t.space,
+      width: t.unit * 90.0,
+      paddingX: t.space * 1.5,
+      paddingY: t.space * 1.25,
+      glide: true,
+      // From the edge it stands at.
+      enter: { opacity: 0.0, translate: { y: t.unit * (top ? -4.0 : 4.0) } },
+      leave: { opacity: 0.0, scale: 0.96 },
+    };
+    return looks.toast?.(base, { theme: t, color: "neutral", variant: "solid", size: "md" }) ??
+      base;
+  });
+}
+
+/** What a mark stands in, or what turns: as high as the buttons, and as wide for the one as for the other. */
+function seatOf(skin: Skin): Style {
+  return skin.style(
+    "toast seat",
+    (t) => ({
+      width: t.unit * 3.0,
+      height: t.unit * 6.0,
+      shrink: 0.0,
+      align: "center",
+      justify: "center",
+    }),
+  );
+}
+
+function markOf(skin: Skin, color: Hue): Style {
+  return skin.style(
+    `toast mark ${color}`,
+    (t) => ({
+      width: t.space,
+      height: t.space,
+      radius: t.space * 0.5,
+      background: ink(t, color).fill,
+    }),
+  );
+}
+
+/** One of the cross's two lines. */
+function lineOf(skin: Skin, turn: f64): Style {
+  return skin.style(
+    `toast cross ${turn}`,
+    (t) => ({
+      position: "absolute",
+      width: t.unit * 3.0,
+      height: 1.5,
+      radius: 0.75,
+      background: t.muted,
+      rotate: turn,
+    }),
+  );
+}
+
+/** The box of one, with what it says. */
+const Message = component<MessageProps>(
+  ({ props }) => {
+    const [skin, frame] = [useSkin(), useFrame()];
+    return () => {
+      const s = skin.value;
+      const { title, description, color, loading, action } = props;
+      const texts = s.style(
+        "toast texts",
+        (t) => ({
+          grow: 1.0,
+          basis: 0.0,
+          minWidth: 0.0,
+          gap: t.unit * 0.5,
+          paddingY: t.unit * 0.75,
+          // One line is in the middle beside the buttons.
+          minHeight: t.unit * 6.0,
+          justify: "center",
+        }),
+      );
+      return (
+        <CoreToast.Root style={boxOf(s, frame.placement().startsWith("top"))}>
+          {(loading === true || color !== undefined) && (
+            <view key="seat" style={seatOf(s)}>
+              {loading === true ? (
+                <Spinner size="xs" decorative />
+              ) : color !== undefined && <view style={markOf(s, color)} />}
+            </view>
+          )}
+          <view key="texts" style={texts}>
+            {title !== undefined && (
+              <view key="title" style={s.style("toast title", (_) => ({ fontWeight: 600 }))}>
+                {title}
+              </view>
+            )}
+            {description !== undefined && (
+              <view
+                key="description"
+                style={s.style("toast description", (t) => ({ color: t.muted }))}
+              >
+                {description}
+              </view>
+            )}
+          </view>
+          {action !== undefined && (
+            <CoreToast.Action
+              key="action"
+              style={buttonOf(s, { ...lookOf(s, "neutral"), variant: "outline" })}
+              onPress={action.onPress}
+            >
+              {action.label}
+            </CoreToast.Action>
+          )}
+          <CoreToast.Close
+            key="close"
+            label={frame.closeLabel()}
+            style={buttonOf(s, lookOf(s, "neutral"), true)}
+          >
+            <view style={lineOf(s, 45.0)} />
+            <view style={lineOf(s, -45.0)} />
+          </CoreToast.Close>
+        </CoreToast.Root>
+      );
+    };
+  },
+  { name: "Toast" },
+);
+
+export type ToastViewportProps = {
+  /** That of `useToaster` when not said. */
+  toaster?: Toaster;
+  /** "bottom-end" when not said. */
+  placement?: ToastPlacement;
+  /** From the window's edges, in points: 16 when not said. */
+  offset?: f64;
+  /** The key that goes to the newest, and from one to the next older: "f8" when not said, null for none. */
+  hotkey?: string | null;
+  /** What all of them are for a reader: "Notifications" when not said. */
+  label?: string;
+  /** What the cross does, for a reader: "Close" when not said. */
+  closeLabel?: string;
+};
+
+const Viewport = component<ToastViewportProps>(
+  ({ props }) => {
+    const [skin, own] = [useSkin(), useToaster()];
+    const frame = new Frame(
+      () => props.placement ?? "bottom-end",
+      () => props.closeLabel ?? "Close",
+    );
+    defineProvide(useFrame, () => frame);
+    return () => (
+      <CoreToast.Viewport
+        toasts={(props.toaster ?? own).toasts}
+        placement={props.placement}
+        offset={props.offset}
+        hotkey={props.hotkey}
+        label={props.label}
+        style={skin.value.style(
+          "toasts",
+          (t) => ({ gap: t.space, transition: { duration: t.quick }, leave: { opacity: 0.0 } }),
+        )}
+      />
+    );
+  },
+  { name: "Toast.Viewport" },
+);
+
+/**
+ * Short messages in a corner of the window, over everything. The viewport stands once, near the app's root and in the
+ * `ThemeProvider`; what makes them asks for the toaster in its setup:
+ *
+ * ```tsx
+ * <Toast.Viewport placement="bottom-end" />
+ *
+ * const toast = useToaster();
+ * toast.create({ title: "Saved", color: "success" });
+ * toast.create({ title: "Deleted", action: { label: "Undo", onPress: undo } });
+ * toast.promise(send(file), { loading: "Sending", success: () => "Sent", error: (e) => e.message });
+ * ```
+ *
+ * One goes after five seconds, or its own `duration`; the time stands still while the pointer or the focus is on one.
+ */
+export const Toast = { Viewport };

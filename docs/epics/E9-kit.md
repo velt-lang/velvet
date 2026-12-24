@@ -219,42 +219,178 @@ Looks: `input` (the box, for all three), `inputText`, `numberStep`, `fieldLabel`
   model={() => state.country} emptyText="No match" slots={{ item: (c) => <Flag of={c} /> }} />
 ```
 
-The model holds the item, as in `zero`; `itemValue` says otherwise. The popup is a `List`, so 10,000 items are no matter.
-Parts by hand (`Select.Trigger`, `.Popup`, `.Item`) when an app needs them.
-From core: a popup as wide as what it is beside; typing to find, as for menus; an item that is shown as the one in question
-while the focus stays in the field. To try first in a small program: a component for any type of item, whose `model`
-holds one. Looks: `select`, `listbox`, `listboxItem`.
+The model holds the item, as in `zero`; `itemValue` says otherwise, and null is none. `itemGroup` gives headings, the slot
+`item` draws one's own rows. The popup is a `List`, so 10,000 items are no matter.
+
+The focus stays in the field while the keys move on in the list. What each key does is one table for each of the two, in
+`packages/kit/tests/select.test.velt`, with what SignalX and the web's pattern have there and why ours is as it is. In short:
+one chooses only by Enter, Space or a press; Escape and Tab leave everything as it was; who empties a `Combobox` and leaves it
+wants none.
+
+| `zero` | Here | Why |
+|---|---|---|
+| `Select.Root`, `.Trigger`, `.Value`, `.Popup`, `.Item` … | `Select` | It takes data; parts by hand when an app needs them |
+| `filter` gets the item and the text, or is `false` | the same | |
+| `autoHighlight` | always: Enter takes the first that fits | |
+| `virtual` | always | A `List` |
+| `multiple`, `clearable`, `allowCustom`, `inlineComplete`, `loading`, `trigger` | later | `multiple` first |
+| `model:open`, `model:inputValue` | `defaultOpen`, `onOpenChange`, `onInputValueChange` | later, if an app has to open it |
+
+From core: `Picker` (the list beside a field, without looks: open, the one in question, the keys) and `Finder` (typing finds
+by how a name begins, as in a menu). Looks: `listbox`, `listboxItem`; the box is an `input`.
 
 ### 2c: `Toast`
 
 ```tsx
-const toast = useToaster();
+<Toast.Viewport placement="bottom-end" />                 // once, near the app's root
+
+const toast = useToaster();                               // in a setup
 toast.create({ title: "Saved", color: "success" });
 toast.create({ title: "Deleted", action: { label: "Undo", onPress: undo } });
 ```
 
-`Toast.Viewport placement="bottom-end"` stands once near the app's root. In `zero` one calls `toast()` from anywhere; here it
-is asked for in a setup, as all that is provided.
-From core: `Later`, its clock, for components outside of it. Looks: `toast`.
+In `zero` one calls `toast()` from anywhere; here it is asked for in a setup, as all that is provided. Without a provider the
+program has one, so an app needs only the viewport.
 
-### 2d: `Table`, `TreeView`
+**What goes where.** Core gets `Toasts`, the queue by the window's clock, which knows ids, times and why one goes, and
+nothing of what a toast shows: it is given a function that draws it. And `ToastStack`, where they stand: a layer over all
+others, the pointer, the focus and the keys. The kit has `Toaster` with titles, colours and actions, and the looks `toast`.
+
+**In several windows**, each with a viewport, they are seen in one: the one that is used, or was last. They go along when another
+is, with the time that is left, and when that one closes. While none is used the time stands still.
+
+**Its times**, in milliseconds, as a tooltip's delays:
+
+| | Here | `zero` |
+|---|---|---|
+| How long one stays | 5,000, or its own `duration`; `Infinity`: until it is closed | the same |
+| It begins | when it is seen, not while it waits for room | the same |
+| How many at once | 5 (`max`, at least 1); the others wait in the order they came | the same |
+| It stands still for all, and goes on with what was left | while the pointer is on one, the focus is in one, a finger holds one, or the window hasn't the keyboard | the same, and while the page is hidden |
+| After that at least | 1,000: it isn't to go just as one lets go of it | what was left, however little |
+| `update` with a `duration` | its time begins anew; without one it runs on | the same |
+| `create` with an `id` that is there | changes that one | the same |
+| What came, what goes | enters and leaves by its style; the others glide to their new places; with less motion at once | the design's |
+
+**Its keys and presses.** The focus never comes by itself, nor by a press on a button of
+a toast: whoever types goes on typing.
+
+| | On one of them, or in it | Elsewhere |
+|---|---|---|
+| F8 (`hotkey`, `null` for none) | the next older one, round | to the newest. With none there, and under a modal dialog, it is the app's |
+| Tab, Shift+Tab | to its buttons, then to the next one's; after the last out of the stack | comes by them last, as they are the last in the window |
+| Escape | closes this one, and nothing else | not theirs: it closes the topmost layer below them |
+| Enter, Space | on a button its press; on the toast nothing | |
+| A press on the action | its `onPress`, then it closes; `e.stop()` keeps it. `zero` leaves it open, though "Undo" has been done then | |
+| A press on the cross | closes it | |
+| A press beside them | | not theirs: it closes no toast. One on a toast closes a menu or popover below, as any beside those does, and no modal dialog |
+| Dragged to its side of the window | goes with 50 points or by a quick flick, and glides back otherwise. The other way it gives a little. One that begins on a button presses nothing, as with all that can be dragged | |
+
+**Where the focus goes** when the one that has it closes: to the next in the stack, else to the one before, and from the last
+back to where it was before it came to them.
+
+**Why it went**, for `onDismiss`, once: "timeout", "close", "action" (`zero` has none, as it stays), "escape", "swipe",
+"program" (`zero`: "programmatic").
+
+**Over a modal dialog** a toast is seen, also one that came after it, and can be pressed, which closes nothing below. Its keys stay
+the dialog's. The stack is the only layer that is over all others; a menu or tooltip that a toast opens goes over the toast.
+
+**For a reader**: the stack is a `region` called "Notifications". A toast is a `status`, which waits until one has read on, or with
+`role: "alert"` an `alert`, which interrupts. Its time is to stand still while the reader is on it, too: when E10 can tell.
+
+**The order of the work:** the queue with its clock; the stack with its layer, places and focus; the kit's looks, page and
+pictures; dragging; `toast.promise(p, { loading, success, error })`, one toast that says how a promise went.
+Later, if somebody asks: a stack that lies in cards until the pointer comes, other directions to drag in.
+
+### 2d: `Table`, then `TreeView`
 
 ```tsx
-<Table items={orders.value} itemKey={(o) => o.id} model:sort={() => state.sort}
+<Table items={orders.value} itemKey={(o) => o.id} label="Orders" fixedColumns={1}
+  model:sort={() => state.sort} selection="many" model={() => state.chosen}
   columns={[
-    { key: "name", title: "Name", grow: 1.0, cell: (o) => o.name },
-    { key: "sum", title: "Sum", width: 90.0, align: "end", sortable: true, cell: (o) => o.sum.toFixed(2) },
+    { key: "name", title: "Name", width: "2fr", minWidth: 120.0, text: (o) => o.name },
+    { key: "sum", title: "Sum", width: 90.0, align: "end", sortable: true, text: (o) => o.sum.toFixed(2) },
+    { key: "state", title: "State", width: "content", cell: (o) => <Badge>{o.state}</Badge> },
   ]} />
-<TreeView items={files.value} itemKey={(f) => f.path} itemLabel={(f) => f.name} itemChildren={(f) => f.inside}
-  model={() => state.open} model:expandedValues={() => state.expanded} />
 ```
 
-**Both take data (`items`, `columns`), on purpose, where `zero` has them written out in parts.** Only so can a `List` make
-just the rows one sees, and 100,000 of them cost no more than 50: rows written between the tags would all be made before
-anything could leave them out. It is the largest difference from `zero`. A `Table` written out (`Table.Row`, `Table.Cell`)
-is for later, if somebody asks.
-From core: scrolling sideways together with a head that stays; in `Says`: the level, the place among how many, sorted.
-Looks: `table`, `tableHead`, `tableRow`, `treeRow`.
+**Where it follows `zero`, and where not.** The same: `model:sort` with the column and "ascending" or "descending", `sortCycle`
+"two" or "three", and the table never sorts: the app does, by the model. Not the same: it takes data, where `zero` has rows and
+cells written out. Only so can what isn't seen not exist: written between the tags, a million rows would all be made before
+anything could leave them out. And `zero`'s rows aren't chosen by keys and have no focus; that is ours, after the web's pattern
+for a grid whose rows are chosen.
+
+**Core: `Grid`, a list in both directions.** It is what `Table` stands on, without looks.
+- The rows are `List`'s own (`Rows`, `Sums`): any height, learnt as they are seen, and what is seen stays in place by the row.
+- The columns are a second plan in the same step, not a second round after it. Their widths are never learnt from rows that come
+  and go, or a wider column would make rows lower, those bring others, and so on.
+- Rows exist 3 beyond what is seen, columns 1. A row that has the focus stays, with all that is in it.
+- **What stays at an edge is a new style of core's, `sticks: "top" | "left" | "both"`**: the head, the first columns, and the
+  corner. It is painted and hit where it stands, and nothing is rendered or laid out for it as one scrolls. It stays at the
+  edge of the nearest box that scrolls that way, and within its own parent: where that ends it goes along. It is over its
+  neighbours, and the corner over both edges. What is scrolled into view, by a key or a handle, never ends up under it.
+- The handle: `scrollToCell(row, column)`, `scrollBy(x, y)`, and `view` for both axes, as `List`'s.
+
+**Widths:** points; `"1fr"`, a share of what is left, and `minWidth` (40 when not said) before that, so that a narrow window
+scrolls; `"content"`, as wide as the title and the rows first seen, once, when the first ones come (a table is often empty while it
+loads), and then it stays. With `resizable` the edge in the
+head is dragged, and `onColumnResize` tells the app; two presses there are "content" again.
+
+**A cell** is `text`, a string, or `cell`, any element. A text cell is one `<text>` with a style that all of its column share: no
+component, no handler. If that is still too much (below), the row paints its texts itself; to be measured before anything is built
+for it.
+
+**The focus is on a row**, never on a cell, and Tab comes by twice: once for the head, once for the rows.
+
+| | On a row | In the head |
+|---|---|---|
+| Up, Down | the row before, the next | Down: to the rows |
+| Page Up and Down, Home, End | so many as are seen; the first, the last | Home, End: the first and last title |
+| Right | to the next in the row that takes the focus, among the columns seen; when there is none, one column on | the next title |
+| Left | the same way back: to the one before, from the first to the row, and from the row a column back | the title before |
+| Space | chooses the row; with "many" it adds it or takes it away | sorts |
+| Enter | `onRowPress`; without one as Space | sorts |
+| Shift+Up, Down, Page, Home, End | "many": from where one began to there | |
+| Ctrl+A (Command on a Mac) | "many": all | |
+| Escape | from something in the row to the row; on the row: none is chosen any more | |
+| Tab, Shift+Tab | out of the table; from something in a row to the next in it, then out | to the rows; out |
+| Alt+Left, Right | | makes the column narrower or wider, by 10 points |
+
+The table takes only keys that what has the focus left alone: a text field in a cell keeps its arrows, its Space, its Ctrl+A and
+its Escape.
+
+A press chooses the row alone; with Ctrl it adds it or takes it away, with Shift it goes from the last one to there. A press on
+something in the row that takes it is that one's alone. The `model` holds keys, one or a list. A row
+looks its own up in a set, made when the model changes. All of a million is a million keys: we measure what that costs, and
+Space on one row of them, and say so.
+
+**Its times:** none of its own. A press on a title sorts when it is let go; a list that is held at its edge while one drags is for later.
+
+**The kit's:** the looks `table`, `tableHead`, `tableCell`, `tableRow` (under the pointer, chosen, with the focus, every second one
+with `striped`), the arrow of the sort, `size`, the empty text, a line that says it loads.
+
+**For a reader** the roles are there (`grid`, `row`, `columnheader`, `rowheader`, `gridcell`), and all three adapters know
+`count`, `index` and `sorted`: rows and columns out of how many. **Missing:** core's elements can't say those three yet (E10,
+section 1), which comes first and by itself, with a name for that several may be chosen. A reader finds only rows that exist,
+30 of a million, unless the keys go on: that it could ask for row n is for later.
+
+**What it may cost** (release, a million rows by 50 columns, about 35 by 12 seen; `apps/bench`, page `table`):
+
+| | |
+|---|---|
+| A picture while it scrolls and nothing new comes in | under 0.5 ms, and no memory taken (`heapcount`) |
+| One row or one column comes in | under 1 ms |
+| All of it is new in each picture, at full speed | under 2 ms |
+| The first frame; another sort | under 30 ms, without the app's sorting |
+
+The third is the one in doubt: it is 420 new texts in 2 ms. So it is measured first, with the plainest rows there can be.
+
+**`TreeView`** after it, on `List` alone: the open branches as one list of rows, each of which knows how deep it is. `itemChildren`
+is asked only for what is open. Its keys are `zero`'s, which are the web's pattern: Right opens, then goes in; Left closes, then goes
+out; `*` opens all at that level; letters find; Enter and Space choose. Ticks, and children that load, as in `zero`.
+
+**The order of the work**, each a pull request of its own: `sticks` in core; `count`, `index` and `sorted`, for all tags and for
+`List`; `Grid`, with a page that shows how fast it scrolls; the kit's table with its focus and its choosing; widths that are dragged; `TreeView`.
 
 ### Later
 

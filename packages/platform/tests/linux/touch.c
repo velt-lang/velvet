@@ -16,7 +16,7 @@ static void note(const char *how, ...) {
 }
 static void dragged(vui_window *w) { (void)w; note("drag; "); }
 static void maximised(vui_window *w, int on) { (void)w; note("maximise %d; ", on); }
-static const linux_system system_of_it = {.windows = {.drag = dragged}, .maximise = maximised};
+static const linux_system system_of_it = {.windows = {.drag = dragged, .maximise = maximised}};
 static double parts[1];
 static vui_window window = {.on = &system_of_it.windows, .parts = parts};
 static struct wl_surface *const HERE = (struct wl_surface *)&window;

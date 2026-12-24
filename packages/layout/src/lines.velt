@@ -1,0 +1,153 @@
+// layout (internal): the lines of a box: where one ends, how its items share the room (css-flexbox-1,
+// section 9.7), and where they go on it.
+
+import { Item } from "./memo";
+import { clamp } from "./size";
+import { Tree } from "./tree";
+
+/** Sums of parts may miss the whole by a rounding: a line is full only beyond this. */
+export const CLOSE: f64 = 0.01;
+
+/** Parts the items in lines at most `room` long. */
+export function breakLines(t: Tree, from: i64, to: i64, room: f64, gap: f64): void {
+  let first = from;
+  let used = 0.0;
+  for (let i = from; i < to; i++) {
+    const it = t.items[i];
+    const size = it.wanted + it.before + it.after;
+    if (i > first && used + gap + size > room + CLOSE) {
+      t.items[first].end = i;
+      first = i;
+      used = size;
+    } else {
+      used += size + (i > first ? gap : 0.0);
+    }
+  }
+  if (to > from) {
+    t.items[first].end = to;
+  }
+}
+
+/** Shares `room` among the items of a line (9.7): sets each one's `main`. */
+export function share(t: Tree, from: i64, to: i64, room: f64, grow: bool): void {
+  let [sum, taken] = [0.0, 0.0];
+  for (let i = from; i < to; i++) {
+    const it = t.items[i];
+    const s = t.style[it.id];
+    const factor = grow ? s.grow : s.shrink;
+    it.main = it.wanted;
+    it.frozen = factor === 0.0 || (grow ? it.basis > it.wanted : it.basis < it.wanted);
+    sum += it.frozen ? 0.0 : factor;
+    taken += it.before + it.after + (it.frozen ? it.main : it.basis);
+  }
+  const first = room - taken;
+  while (sum > 0.0) {
+    [sum, taken] = [0.0, 0.0];
+    let weight = 0.0;
+    for (let i = from; i < to; i++) {
+      const it = t.items[i];
+      taken += it.before + it.after + (it.frozen ? it.main : it.basis);
+      if (!it.frozen) {
+        const s = t.style[it.id];
+        sum += grow ? s.grow : s.shrink;
+        weight += grow ? s.grow : s.shrink * (it.basis - it.pads);
+      }
+    }
+    if (sum <= 0.0) {
+      return;
+    }
+    let free = room - taken;
+    if (sum < 1.0 && Math.abs(first * sum) < Math.abs(free)) {
+      free = first * sum;
+    }
+    let over = 0.0;
+    for (let i = from; i < to; i++) {
+      const it = t.items[i];
+      if (!it.frozen) {
+        const s = t.style[it.id];
+        const part = grow ? s.grow : s.shrink * (it.basis - it.pads);
+        const size = it.basis + (weight > 0.0 ? free * part / weight : 0.0);
+        it.main = clamp(size, it.min, it.max);
+        over += it.main - size;
+      }
+    }
+    // Too much given: those at their least keep it, the others share again. Too little: those at
+    // their most.
+    for (let i = from; i < to; i++) {
+      const it = t.items[i];
+      if (!it.frozen) {
+        const s = t.style[it.id];
+        const part = grow ? s.grow : s.shrink * (it.basis - it.pads);
+        const size = it.basis + (weight > 0.0 ? free * part / weight : 0.0);
+        const low = it.main > size;
+        const high = it.main < size;
+        // (Asked so that a NaN would freeze them all: this must end whatever got in.)
+        it.frozen = !(Math.abs(over) >= 1e-9) || (over > 0.0 ? low : high);
+      }
+    }
+  }
+}
+
+/**
+ * The room before the first of `count` things and between them, `free` being what is left. `turned`:
+ * they go from right to left or bottom to top.
+ */
+export function spread(how: i32, free: f64, count: f64, turned: bool): [f64, f64] {
+  if (how === 1) {
+    return [free / 2.0, 0.0];
+  }
+  if (how === 2) {
+    return [free, 0.0];
+  }
+  if (free <= 0.0 || count < 1.0) {
+    // Around and evenly then start where the page does, so that nothing is out of reach.
+    return [turned && (how === 4 || how === 5) ? free : 0.0, 0.0];
+  }
+  if (how === 3) {
+    return [0.0, count > 1.0 ? free / (count - 1.0) : 0.0];
+  }
+  if (how === 4) {
+    return [free / count / 2.0, free / count];
+  }
+  return how === 5 ? [free / (count + 1.0), free / (count + 1.0)] : [0.0, 0.0];
+}
+
+/** What the items of the line that starts at `i` take, as large as they want to be. */
+export function taken(t: Tree, i: i64, gap: f64): f64 {
+  const end = t.items[i].end;
+  let sum = gap * ((end - i - 1) as f64);
+  for (let k = i; k < end; k++) {
+    const it = t.items[k];
+    sum += it.before + it.wanted + it.after;
+  }
+  return sum;
+}
+
+/** What the longest line takes. */
+export function longest(t: Tree, from: i64, to: i64, gap: f64): f64 {
+  let most = 0.0;
+  for (let i = from; i < to; i = t.items[i].end) {
+    most = Math.max(most, taken(t, i, gap));
+  }
+  return most;
+}
+
+/** Where the item's box starts in its line, counted from where the cross axis starts. */
+export function crossPlace(t: Tree, it: Item, row: bool, line: f64, lineUp: f64, flip: bool): f64 {
+  const s = t.style[it.id];
+  const first = row ? s.autoTop : s.autoLeft;
+  const last = row ? s.autoBottom : s.autoRight;
+  const free = line - it.over - it.cross - it.under;
+  if (first || last) {
+    if (free <= 0.0) {
+      // Too large for its line: it starts where the page does, whichever way the lines go.
+      return it.over + (flip ? free : 0.0);
+    }
+    const share = first && last ? free / 2.0 : (flip ? last : first) ? free : 0.0;
+    return it.over + share;
+  }
+  if (it.align === 4) {
+    return it.over + lineUp - it.up;
+  }
+  return it.over + (it.align === 2 ? free / 2.0 : it.align === 3 ? free : 0.0);
+}

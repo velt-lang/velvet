@@ -23,8 +23,11 @@ static void to_front(vui_window *w) {
   vui_windows = w;
 }
 
+// Its size and place are its own: what it goes back to.
+static int32_t own(const vui_window *w) { return !(w->elsewhere || w->maximised || w->full || w->changing); }
 static void push_size(vui_window *w) {
   vui_event e = vui_event_of(w, VUI_RESIZE);
+  e.a = own(w);
   e.x = w->width;
   e.y = w->height;
   e.z = w->scale;
@@ -49,6 +52,7 @@ void vui_told_place(vui_window *w, double x, double y) {
   w->x = x;
   w->y = y;
   vui_event e = vui_event_of(w, VUI_MOVE);
+  e.a = own(w);
   e.x = x;
   e.y = y;
   vui_push(e);
@@ -133,6 +137,19 @@ int32_t vui_window_visible(vui_window *w) { return w->visible && !w->minimised; 
 int32_t vui_window_resizing(vui_window *w) { return w->resizing; }
 void *vui_window_surface(vui_window *w) { return w->on->surface(w); }
 void vui_window_set_position(vui_window *w, double x, double y) { w->on->place(w, x, y); }
+void vui_window_set_maximised(vui_window *w, int32_t on) {
+  w->want_max = !!on;
+  if (w->visible && w->on->maximise && w->maximised != w->want_max) w->on->maximise(w, w->want_max);
+}
+void vui_frame_around(int32_t title_bar, double sides[4]) {
+  const vui_system *on = vui_system_now();
+  sides[0] = sides[1] = sides[2] = sides[3] = 0;
+  if (on && on->around) on->around(title_bar, sides);
+}
+int32_t vui_screens(vui_screen *all, int32_t most) {
+  const vui_system *on = vui_system_now();
+  return on && on->screens ? on->screens(all, most) : 0;
+}
 
 static void settle(vui_window *w);
 static void show(vui_window *w, int visible) {
@@ -326,7 +343,7 @@ int32_t vui_part_at(vui_window *w, double x, double y) {
 }
 void vui_told_maximised(vui_window *w, int on) {
   if (w->maximised == !!on) return;
-  w->maximised = !!on;
+  w->maximised = w->want_max = !!on;
   vui_event e = vui_event_of(w, VUI_MAXIMISED);
   e.a = w->maximised;
   vui_push(e);

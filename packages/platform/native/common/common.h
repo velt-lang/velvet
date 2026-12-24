@@ -30,6 +30,10 @@ typedef struct vui_system {
   void (*lock)(vui_window *w, int on); // hides the pointer and parts it from the mouse, or gives it back
   void *(*surface)(vui_window *w);
   int (*has_bar)(vui_window *w); // whether it draws one now
+  // `w->want_max` changed, of a window that is shown; `show` sees to it for one that isn't. NULL: it can't.
+  void (*maximise)(vui_window *w, int on);
+  int32_t (*screens)(vui_screen *all, int32_t most);       // as `vui_screens`. NULL: it doesn't say
+  void (*around)(int32_t title_bar, double sides[4]);      // as `vui_frame_around`. NULL: it doesn't say
   // What the program drew as its bar changed: `w->parts`. The system moves the window by the captions and does what
   // the buttons are for.
   void (*parts)(vui_window *w);
@@ -66,7 +70,9 @@ struct vui_window {
   uint8_t keys[VUI_KEYS], buttons[VUI_BUTTONS];
   // The system gives it the keyboard; something covers it, it is on a desktop that isn't shown; and all in all.
   int key, covered, away, focused;
-  int locked, maximised;
+  int locked, maximised, want_max;
+  // The system sets it before it tells a size or a place that isn't the window's own, and takes it back after.
+  int elsewhere;
   // `vui_window_set_title_parts`: three buttons, then captions, each x, y, width, height; NULL: never told.
   double *parts;
   int32_t captions;

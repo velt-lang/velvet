@@ -3,6 +3,7 @@
 #include "words.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static const uint8_t roles[HEARD_ROLE_COUNT] = {
@@ -194,6 +195,33 @@ static const char *const heard_roles[] = {
 #define NAME_OF(name) #name,
     HEARD_ROLES(NAME_OF)};
 
+// As a person reads them: Orca says them as they stand, "Page_Up" as "Page up".
+static const heard_key_word key_words[] = {
+    {"Control", "Ctrl"}, {"Meta", "Super"}, {"Escape", "Esc"}, {"ArrowLeft", "Left"}, {"ArrowRight", "Right"},
+    {"ArrowUp", "Up"}, {"ArrowDown", "Down"}, {"PageUp", "Page_Up"}, {"PageDown", "Page_Down"}, {NULL, NULL}};
+// A semicolon parts the three pieces, so a key that is one goes by GTK's name, in GTK's way of writing.
+static const heard_key_word gtk_words[] = {
+    {"Control", "<Control>"}, {"Alt", "<Alt>"}, {"Shift", "<Shift>"}, {"Meta", "<Super>"}, {";", "semicolon"},
+    {NULL, NULL}};
+char *words_keys(const heard_node *n) {
+  uint32_t bytes;
+  char *keys = heard_keys(heard_text(n, HEARD_KEYS, &bytes), key_words, 0);
+  if (keys && strchr(keys, ';')) {
+    free(keys);
+    keys = heard_keys(heard_text(n, HEARD_KEYS, &bytes), gtk_words, 0);
+    // The first of several, without the pluses: "<Control>semicolon".
+    char *to = keys;
+    for (const char *from = keys; *from && *from != ' '; from++) if (*from != '+') *to++ = *from;
+    *to = 0;
+  }
+  char *all = malloc(keys ? strlen(keys) + 3 : 1);
+  if (!all) abort();
+  if (keys) strcat(strcpy(all, ";;"), keys);
+  else *all = 0;
+  free(keys);
+  return all;
+}
+
 void words_attributes(const heard_node *n, void (*tell)(void *context, const char *name, const char *value),
                       void *context) {
   char number[32];
@@ -212,6 +240,8 @@ void words_attributes(const heard_node *n, void (*tell)(void *context, const cha
   }
   const char *text = heard_text(n, HEARD_VALUE_TEXT, &bytes);
   if (bytes) tell(context, "valuetext", text);
+  text = heard_text(n, HEARD_KEYS, &bytes);
+  if (bytes) tell(context, "keyshortcuts", text); // as the W3C's mappings have it
   text = heard_text(n, HEARD_PLACEHOLDER, &bytes);
   if (bytes) tell(context, "placeholder-text", text);
   static const char *const popups[] = {NULL, "menu", "listbox", "dialog", "tree", "grid"};

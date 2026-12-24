@@ -170,10 +170,11 @@ typedef struct {
   int32_t place; // among those around it
 } node;
 static void learn(node *n, const char *name, const char *value) {
-  static const char *const names[] = {"xml-roles", "placeholder-text", "valuetext", "haspopup", "sort", "live"};
+  static const char *const names[] = {"xml-roles", "placeholder-text", "valuetext", "haspopup", "sort", "live",
+                                      "keyshortcuts"};
   heard_said *s = &n->said;
-  const char **const to[] = {&s->role, &s->placeholder, &s->said, &s->popup, &s->sorted, &s->live};
-  for (int i = 0; i < 6; i++) if (!strcmp(name, names[i])) *to[i] = n->kept[i] = strcpy(malloc(strlen(value) + 1), value);
+  const char **const to[] = {&s->role, &s->placeholder, &s->said, &s->popup, &s->sorted, &s->live, &s->keys};
+  for (int i = 0; i < 7; i++) if (!strcmp(name, names[i])) *to[i] = n->kept[i] = strcpy(malloc(strlen(value) + 1), value);
   if (!strcmp(name, "level")) n->said.has_level = 1, n->said.level = atoi(value);
   if (!strcmp(name, "posinset")) n->said.has_index = 1, n->said.index = atoi(value) - 1;
   if (!strcmp(name, "child-item-count")) n->said.has_count = 1, n->said.count = atoi(value);

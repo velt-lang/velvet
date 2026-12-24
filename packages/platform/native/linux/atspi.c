@@ -244,6 +244,8 @@ static int acts_of(const heard_node *n, act all[MOST_ACTS]) {
     if (!(n->can & acts[i].ask) || (acts[i].ask == VUI_ASK_SCROLL && !(scroll && scroll[up ? 3 : 2] > 0))) continue;
     all[many++] = acts[i];
   }
+  // Its keys are those of its first action: so one that has keys keeps an action while it is disabled, which refuses.
+  if (!many && n->parts & HEARD_KEYS && !(n->parts & HEARD_ACTIONS)) all[many++] = acts[0];
   return many;
 }
 static int32_t many_acts(const heard_node *n) {
@@ -903,9 +905,11 @@ static int action(question *q, const char *what) {
     open(&q->to, 'a', "(sss)", &in);
     for (int32_t i = 0; i < many; i++) {
       open(&in, 'r', NULL, &one);
+      char *keys = i ? copy("") : words_keys(o->n);
       put_text(&one, act_at(o->n, i).name);
       put_text(&one, "");
-      put_text(&one, "");
+      put_text(&one, keys);
+      free(keys);
       shut(&in, &one);
     }
     shut(&q->to, &in);
@@ -913,7 +917,14 @@ static int action(question *q, const char *what) {
   }
   int name = !strcmp(what, "GetName") || !strcmp(what, "GetLocalizedName");
   if (!name && strcmp(what, "GetDescription") && strcmp(what, "GetKeyBinding") && strcmp(what, "DoAction")) return 0;
-  act a = act_at(o->n, int_in(q));
+  int32_t which = int_in(q);
+  if (!strcmp(what, "GetKeyBinding")) {
+    char *keys = which ? copy("") : words_keys(o->n);
+    put_text(&q->to, keys);
+    free(keys);
+    return 1;
+  }
+  act a = act_at(o->n, which);
   if (!strcmp(what, "DoAction")) put_bool(&q->to, !q->refused && a.ask && ask(o, a.ask, a.which, 0));
   else put_text(&q->to, name ? a.name : "");
   return 1;
