@@ -4,7 +4,8 @@
 # the machine's $VELVET_SLOTS (3) places, which all worktrees share, in the order they came; the wait
 # doesn't count as time. With VELVET_FIRST=1 it goes before all who wait: for the integrator's full check.
 # A program of the group that takes more than $VELVET_MEMORY (1.5) GB ends it too (exit 125), before the whole machine
-# stands still; a compiler may take 8. Nor may anything the command started be there when it ended: what is still in the
+# stands still; a compiler may take 8, for core's and the kit's tests 10 until the next Velt (dev.sh never runs those two at
+# once). Nor may anything the command started be there when it ended: what is still in the
 # group a second later is named and ended (exit 126, whatever the command's was). On Windows limit-windows.cs does the
 # looking and the ending.
 use strict; use warnings; use Digest::SHA 'sha1_hex'; use Fcntl ':flock'; use IPC::Open2; use POSIX ':sys_wait_h'; use Time::HiRes 'time';
@@ -12,7 +13,7 @@ $SIG{CHLD} = 'DEFAULT'; # a caller that ignores it would leave nothing to wait f
 $SIG{PIPE} = 'IGNORE';
 my $windows = $^O =~ /^(?:msys|cygwin)$/; my ($told, $tell); # what limit-windows says, and is told
 my $compilers = 'veltc?|zig|cc|ld|lld|lld-link|ld\\.lld|ld64\\.lld|clang(?:\\+\\+)?(?:-\\d+)?';
-my $most = $ENV{VELVET_MEMORY} // 1.5;
+my $most = $ENV{VELVET_MEMORY} // 1.5; my $large = "@ARGV" =~ /-p velvet-(?:core|kit)\b/ ? 10 : 8;
 my $s = shift; my $helper = $windows && helper(); my $slot = slot();
 pipe my $wait, my $go or die;
 my $pid = fork // die;
@@ -66,7 +67,7 @@ sub helper {
 }
 sub watch {
   open my $f, '<', "/proc/$pid/winpid" or return; chomp(my $id = <$f>);
-  open2($told, $tell, $helper, $id, $most, 8, $compilers);
+  open2($told, $tell, $helper, $id, $most, $large, $compilers);
   return if (<$told> // '') =~ /^ready/;
   print STDERR "limit: no limit of memory: limit-windows gave up\n"; $told = $tell = undef;
 }
@@ -75,7 +76,7 @@ sub too_large {
   for (`ps -axo pgid=,rss=,comm= 2>/dev/null`) {
     my ($group, $kb, $name) = /^\s*(\d+)\s+(\d+)\s+(.*\S)/ or next;
     $name =~ s{(^|/)\(([^/]*)\)$}{$1$2}; # so ps writes one that is just ending
-    next if $group != $pid || $kb < ($name =~ m{(?:^|/)(?:$compilers)$} ? 8 : $most) * 1048576;
+    next if $group != $pid || $kb < ($name =~ m{(?:^|/)(?:$compilers)$} ? $large : $most) * 1048576;
     say_large(int($kb / 1024), $name); end(); waitpid $pid, 0; exit 125;
   }
 }
