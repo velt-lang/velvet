@@ -121,53 +121,71 @@ The same layers later carry feet that find the ground, hands that hold something
 
 All of it is useful without people: doors that close, cranes, suspension, robots.
 
-## 4. Ragdolls (`packages/ragdoll`, new)
+## 4. Ragdolls (`packages/ragdoll`)
 
 ```ts
 const plan = RagdollPlan.humanoid(model);           // once for each model, shared by all who wear it
-const doll = new Ragdoll(bodies, instance, plan);
+const doll = animator.add(new Ragdoll(bodies, plan));
 
 doll.limp();                                        // falls
 doll.drive(1.0);                                    // muscles hold the animation's pose
-doll.follow(plan.hips);                             // this part goes where the clip says, whatever pushes it
-doll.free(plan.leftArm);                            // and this one has its muscles only
-doll.setStrength(plan.leftArm, 0.2);                // weak ones: it hangs
-doll.hit(hit.body, hit.point, impulse);             // pushes the part that was hit
+doll.follow(plan.limb("hips"));                     // this part goes where the clip says, whatever pushes it
+doll.free(plan.limb("left arm"));                   // and this one has its muscles only
+doll.setStrength(plan.limb("left arm"), 0.2);       // weak ones: it hangs
+doll.hit(doll.partOf(hit.body), hit.point, impulse); // pushes the part that was hit
+doll.stop(0.4);                                     // back to the clips, from how it lies
 ```
 
 - A **plan** says which bones get a body, its shape and weight, and how far each joint goes. `humanoid` finds the bones by
-  their names and the shapes by the skin; each entry can be changed, and a plan can be written by hand for a dog or a
-  crane. If it can't find a bone it says which, and which names it saw.
-  Limbs are handles of the plan: `plan.leftArm`, or `plan.limb("tail")` once for one written by hand, which throws if
-  there is none.
+  their names (Mixamo's, a Biped's, Rigify's and the like) and the shapes by the skin; each entry can be changed, and a plan
+  can be written by hand for a dog or a crane. If it can't find a bone it says which, and which names it saw.
+  Limbs are handles of the plan: `plan.limb("left arm")`, which throws if there is none. Ask once and keep it.
 - A `Ragdoll` is a pose layer: in a step it reads the pose that the clips want, for a picture it writes the one that the
-  bodies have. Bones without a body (fingers, face) keep moving by the clip.
-- It writes turns only, and a place for the root alone: joints give a little under load, and that would stretch the skin.
+  bodies have. Bones without a body (fingers, face) keep moving by the clip; those between two with one, as the upper ones
+  of a back, stay as they were when it began.
+- It writes turns only, and a place for the first part alone: joints give a little under load, and that would stretch the skin.
 - Muscles work between parts, so nothing holds up the hips. A figure that stands or walks has parts that `follow` the clip,
   and a shot hits the arm and not a capsule around the whole person.
-- When it begins, each body gets the speed that its bone had. Somebody who runs falls forwards.
+- It has bodies only while it is on. When it begins, they stand where the parts were seen last, with the speed that each
+  bone had: nothing jumps, and somebody who runs falls forwards.
+- **Limits:** all joints of the physics give way when a body lands on the end of a limb, by up to 9 degrees in 100 falls. So they
+  begin to stop up to 11 before the plan's limits, and who began further round is brought there within a fifth of a second. The plan's
+  number is where a part really ends.
+- A hit gives a part no more than 9 m/s; what is left goes to the part it hangs on. A lorry against a hand throws the person.
 - A plan is in the model's units; a doll makes its shapes for the scale of its instance, which must be the same in all
   directions. Its weight is an option.
-- The parts of one doll don't push each other. Dolls at rest sleep.
+- The parts of one doll don't push each other: an arm can lie in the chest. Dolls at rest sleep.
+- `dummy()` is a person made by code to try things on, on 19 bones of ours.
 
-## 5. People (`packages/figure`, new)
+## 5. People (`packages/figure`)
 
-A `Figure` is a model with an `Animator`, a `Character` and a `Ragdoll`, and changes between them:
+A `Figure` is a model with an `Animator`, a `Character` and a `Ragdoll`, and changes between them; `Figures` is the `Part` that
+holds a game's, and `FigureKind` what all of one model share:
+
+```ts
+const kind = new FigureKind(model);                 // its plan and its movements
+const crowd = game.use(new Figures(scene, bodies));
+const anna = crowd.add(kind, { position });
+anna.walk(vec3(1.2, 0.0, 0.0));                     // in a step; it holds
+anna.hit(point, impulse);
+```
 
 | State | Who moves the body | Goes on when |
 |---|---|---|
-| walking | `Character`, clips | a hit |
-| staggering | clips, with weak muscles where the hit was | the muscles are back, or the hit was too strong |
-| falling | physics alone | it has been still for a moment |
-| getting up | a clip for lying on the back or the front, faded in from how it lies | the clip ends |
+| walking | `Character`, clips | a hit that would make all of it 0.35 m/s faster, one of 1.6 m/s, or a fall faster than 5 m/s |
+| staggering | clips, legs and hips by them alone, the rest with weak muscles that come back | the muscles are back (0.9 s), or the hits of one second were too strong |
+| falling | physics alone | it has been still for 0.7 s |
+| rising | a clip for lying on the back or the front, faded in from how it lies | the clip ends |
 
-`figure.walk(way)`, `figure.hit(…)`, `figure.fall()`, `figure.rise()`, `figure.state`. The thresholds are options.
-**Clips for getting up** are still to be found: the library of the city's people has none (nor any of lying), only a crouch
-that could be the end of one. To be tried in this order:
-1. A library in the public domain (CC0), such as Quaternius' Universal Animation Library: look through its clips and check
-   which are in the free part. A clip of somebody falling dead, played backwards, may do for one of the two sides.
-2. A few poses of our own, with hands and feet held to the ground by calculation, ending in that crouch.
-Data that may not be used commercially or changed (such as LAFAN1, which has falls and getting up) is out.
+`figure.walk(way)`, `figure.hit(point, impulse)`, `figure.fall()`, `figure.rise()`, `figure.state`, `position`, `facing`. The thresholds
+are options.
+
+**Movements** (`moves(plan)`): standing, walking, getting up from the back and from the front. They are our own, a few poses in
+numbers with hands and feet held to the ground by calculation, so there is no data of anybody else and no licence to keep. They
+are worked out for the bones of any model that a plan knows: the city's people get up by them too. A model's own walk can take
+the place of ours.
+
+Not there yet: nobody stumbles because somebody bumps into them, and nobody looks whether there is room to stand up under a table.
 
 An **active** ragdoll, which steps to keep its balance and puts its hands out, is a later layer on the same drive. It is the
 hardest part, and nothing before it waits for it.
@@ -180,9 +198,9 @@ hardest part, and nothing before it waits for it.
 | 2 (a) `Game`, `Part` | Stages, order, `use`, `remove`, end, pause, errors | Order, removal in the middle of a step, all given back, a part that throws is named, nothing allocated |
 | 3 (b) `Pose` and layers | `Animator` through a `Pose`; `advance`, `show`; `LookAt` as the first layer | Same goldens as before; cost without layers within 2 % |
 | 4 (c) Joints | Rest, twist limits, drives, groups | A joint stays in its limits under load; a drive reaches its target; same steps, same result |
-| 5 Ragdoll (needs 3, 4) | Plan, limp, drive, hit | Falls from 200 random poses: no joint more than 3 degrees past its limits (the worst is printed), no part through the floor, all asleep within 10 s |
-| 5b Clips for getting up | From the back and from the front, on our skeleton, with a licence that lets them be given on | Feet and hands stay on the ground; looked at from two sides |
-| 6 Figure (needs 2, 5, 5b) | The states above | Pushed at every phase of a step: stands again, feet on the ground, no jump of a bone between two pictures |
+| 5 Ragdoll (needs 3, 4), built | Plan, limp, drive, hit | Falls from 200 random poses: no joint more than 3 degrees past its limits (the worst is printed), no part through the floor, all asleep within 10 s |
+| 5b Clips for getting up, built | From the back and from the front, on our skeleton, with a licence that lets them be given on | Feet and hands stay on the ground; looked at from two sides |
+| 6 Figure (needs 2, 5, 5b), built | The states above | Pushed at every phase of a step: stands again, feet on the ground, no jump of a bone between two pictures |
 | 7 City | People stumble when bumped into, fall when a car catches them, and get up | The owner plays it |
 | 8 Active | Balance, steps, hands | Stays up under pushes that task 6 falls from |
 
