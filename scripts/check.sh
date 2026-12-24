@@ -33,6 +33,6 @@ step "file sizes are checked" scripts/file-sizes-test.sh
 step limits scripts/limit-test.sh
 step "what doesn't build" scripts/dev-test.sh
 step tests scripts/dev.sh test
-step builds scripts/dev.sh build hello bench
+step builds scripts/dev.sh build hello bench gallery
 [ "${1:-}" = --full ] && step mutations scripts/mutate.sh
 exit $bad

@@ -55,7 +55,7 @@ export const Todos = component(({ signal }) => {
    are given with `slots={{ row: (n) => … }}`. An absent one is `undefined`.
 6. **Names are SignalX's:** `component(setup, { name })`, `signal` in the context and imported, `onMounted`,
    `onUnmounted`, `onCreated`, `onUpdated`, `ref`, `expose`, `defineInjectable`, `defineProvide`, `errorScope`,
-   `useData`. `onMounted` runs after the first layout, when sizes are known, and before the frame shows; one
+   `useData`, `useAction`. `onMounted` runs after the first layout, when sizes are known, and before the frame shows; one
    that shows new components of its own kind again and again is an error after 100 rounds. A `ref` that
    another component took is that one's: the first doesn't clear it when it ends. A function as `ref` is told
    null then, after it was told of the other.
@@ -74,7 +74,7 @@ export const Todos = component(({ signal }) => {
 |---|---|---|
 | 1 | Rules 1 to 4, and `apps/hello`, `apps/bench`, `packages/testkit` and all tests written this way | Random changes: the live tree equals one built from nothing; counts of renders and of touched elements |
 | 2 | Slots, lifecycle, `ref`, `expose`, context | Each by a small component |
-| 3 | `errorScope`, `useData` | Throwing at every place; answers in the wrong order |
+| 3 | `errorScope`, `useData`, `useAction` | Throwing at every place; answers in the wrong order |
 | 4 | Object signals: `signal({ count: 0 })`, read and written as `state.count`, deep, typed as the object. Try `Proxy` first; measure a read. If it can't be typed or is slow, report what Velt would need | `state.list.push(x)`, `state.a.b++`, only readers of that field render |
 | 5 | `use:show`, and `model={() => state.name}` if step 4 allows | |
 
