@@ -15,7 +15,7 @@ export const GROUP: i64 = 64;
 export const TYPES = `
 // \`at\` and \`before\`: after the last step and the one before. Dead when \`age\` isn't less than \`life\`.
 struct Grain { at: vec3f, age: f32, before: vec3f, life: f32, speed: vec3f, luck: u32 }
-struct Shape { kind_at: vec4f, size: vec4f }
+struct Shape { kind_at: vec4f, size: vec4f }  // size.w: 1 if it goes with the object
 struct Kind {
   life: vec2f,       // least, most
   speed: vec2f,
@@ -153,6 +153,7 @@ fn met(s: Shape, a: vec3f, b: vec3f) -> Hit {
   return Hit(max(first, 0.0), normalize(side + vec3f(0.0, 1e-9, 0.0)));
 }
 
+CARRY
 @compute @workgroup_size(${GROUP}) fn main(@builtin(global_invocation_id) id: vec3u) {
   if (id.x >= piece.count) {
     return;
@@ -186,6 +187,7 @@ fn met(s: Shape, a: vec3f, b: vec3f) -> Hit {
     g.age += passed;
     if (g.speed.x > STUCK) {
       g.before = start;
+      STAYS
       continue;
     }
     // Its speed is that through the air, which itself moves.
@@ -197,22 +199,20 @@ fn met(s: Shape, a: vec3f, b: vec3f) -> Hit {
     }
     var next = start + (g.speed + air) * passed;
     var nearest = Hit(2.0, vec3f(0.0, 1.0, 0.0));
+    MOVED
     for (var i = 0u; i < u32(kind.shapes); i++) {
-      let h = met(kind.hits[i], start, next);
-      if (h.share < nearest.share) {
-        nearest = h;
-      }
+      MEET
     }
     if (nearest.share <= 1.0) {
-      next = mix(start, next, nearest.share) + nearest.up * 1e-3;
+      next = PLACE + nearest.up * 1e-3;
       emit(next, nearest.up, g.luck, s);
       if (kind.then == 0.0) {
         g.age = g.life;
       } else if (kind.then == 1.0) {
-        let whole = g.speed + air;
-        g.speed = reflect(whole, nearest.up) * kind.bounce - air;
+        let whole = g.speed + airAGAINST;
+        g.speed = reflect(whole, nearest.up) * kind.bounceALONG - air;
       } else {
-        g.speed.x = STUCK * 2.0;
+        g.speed.x = STUCK * 2.0FAST;
       }
     }
     var back = vec3f(0.0);
@@ -228,6 +228,76 @@ fn met(s: Shape, a: vec3f, b: vec3f) -> Hit {
 }
 `;
 
-export function stepShader(emits: bool): string {
-  return STEP_SHADER.replace("OTHERS", emits ? OTHERS : NO_OTHERS);
+/** Solids that go with the object: only in the steps of particles that have some. */
+const CARRY = `
+// The object at a time: rows of its matrix, and what takes a place back into it, which one that is flat hasn't.
+struct Held { rows: mat3x4f, back: mat3x3f, solid: bool }
+fn held(rows: mat3x4f) -> Held {
+  let a = cross(rows[1].xyz, rows[2].xyz);
+  let b = cross(rows[2].xyz, rows[0].xyz);
+  let c = cross(rows[0].xyz, rows[1].xyz);
+  let much = dot(rows[0].xyz, a);
+  let solid = abs(much) > 1e-12;
+  return Held(rows, mat3x3f(a, b, c) * select(0.0, 1.0 / much, solid), solid);
+}
+fn rows_at(s: u32) -> mat3x4f {
+  return mat3x4f(steps[s].x, steps[s].y, steps[s].z);
+}
+fn into(h: Held, p: vec3f) -> vec3f {
+  return h.back * (p - vec3f(h.rows[0].w, h.rows[1].w, h.rows[2].w));
+}
+fn out_of(h: Held, p: vec3f) -> vec3f {
+  return vec4f(p, 1.0) * h.rows;
+}`;
+/** One that stays on such a solid goes on with it. */
+const STAYS = `if (g.speed.x > STUCK * 3.0) {
+        let was = held(rows_at(s - 1u));
+        g.at = select(start, out_of(held(rows_at(s)), into(was, start)), was.solid);
+      }`;
+/** The object at the particle's start in this step, and after it. */
+const MOVED = `let now = held(rows_at(s));
+    let was = held(rows_at(s - 1u) * (passed / DT) + rows_at(s) * (1.0 - passed / DT));
+    var carried = false;
+    var place = vec3f(0.0);
+    var push = vec3f(0.0);`;
+/** In the object's own space the solid stands still, and the particle has the way of both. */
+const MEET = `let goes = kind.hits[i].size.w == 1.0;
+      var a = start;
+      var b = next;
+      if (goes && !(was.solid && now.solid)) {
+        continue;
+      }
+      if (goes) {
+        a = into(was, start);
+        b = into(now, next);
+      }
+      let h = met(kind.hits[i], a, b);
+      if (h.share < nearest.share) {
+        nearest = h;
+        carried = goes;
+        place = mix(a, b, h.share);
+      }`;
+const PLACE = `place;
+      if (carried) {
+        next = out_of(now, place);
+        push = (next - out_of(was, place)) / max(passed, 1e-5);
+        nearest.up = normalize(nearest.up * now.back);
+      }
+      next = next`;
+const MEET_STILL = `let h = met(kind.hits[i], start, next);
+      if (h.share < nearest.share) {
+        nearest = h;
+      }`;
+
+/** `emits`: a hit lets others be born; `carries`: solids go with the object. */
+export function stepShader(emits: bool, carries: bool): string {
+  return STEP_SHADER.replace("OTHERS", emits ? OTHERS : NO_OTHERS)
+    .replace("CARRY\n", carries ? CARRY : "")
+    .replace("      STAYS\n", carries ? `      ${STAYS}\n` : "")
+    .replace("    MOVED\n", carries ? `    ${MOVED}\n` : "")
+    .replace("MEET", carries ? MEET : MEET_STILL)
+    .replace("PLACE", carries ? PLACE : "mix(start, next, nearest.share)")
+    .replace("AGAINST", carries ? " - push" : "")
+    .replace("ALONG", carries ? " + push" : "")
+    .replace("FAST", carries ? " * select(1.0, 2.0, carried)" : "");
 }

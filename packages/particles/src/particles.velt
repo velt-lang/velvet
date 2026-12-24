@@ -19,6 +19,7 @@ import { Mat4, vec3, Vec3, ZERO } from "velvet-math";
 import { Color, Drawn, Sight, WHITE } from "velvet-scene3d";
 import { Clock, grown, piece, Range, Ring, WARM } from "./clock";
 import {
+  carries,
   Emitter,
   farthest,
   least,
@@ -137,25 +138,55 @@ class Store {
     new Buffer(16, BufferUse.Uniform),
   ];
   readonly #table: Buffer;
-  readonly step: Pipeline;
+  #step: Pipeline;
+  /** Whether its solids can go with the object. */
+  #carries: bool;
   readonly #sampler: Sampler = new Sampler({ smoothMips: true });
   /** What the steps of the first and the second piece of the ring read. */
-  readonly #runs: Bindings[][];
+  #runs: Bindings[][];
+  readonly #emits: bool;
+  readonly #reads: Resource[];
   readonly #mark: u32[] = [0, 0, 0, 0];
   readonly #pictures: Shown[] = [];
   #pass: ComputePass | null = null;
   #sorter: Sorter | null = null;
 
-  constructor(capacity: i64, other: Store | null) {
+  constructor(capacity: i64, other: Store | null, carries: bool) {
     this.grains = new Buffer(capacity * GRAIN * 4, BufferUse.Storage, "particles");
     this.#table = new Buffer((WARM + 1) * STEP * 4, BufferUse.Storage);
-    this.step = Pipeline.compute(stepShader(other !== null), "main", "particles/step");
     const all: Resource[] = [this.kind, this.grains, this.#table];
     if (other !== null) {
       all.push(other.kind, other.grains, other.born);
     }
-    const main = this.step.bind(0, all);
-    this.#runs = this.pieces.map((p) => [main, this.step.bind(1, [p])]);
+    this.#reads = all;
+    this.#emits = other !== null;
+    this.#carries = carries;
+    this.#step = stepOf(this.#emits, carries);
+    this.#runs = this.#bound(this.#step);
+  }
+
+  #bound(step: Pipeline): Bindings[][] {
+    const main = step.bind(0, this.#reads);
+    return this.pieces.map((p) => [main, step.bind(1, [p])]);
+  }
+
+  /** Makes the steps those of particles whose solids go with the object, or stand still; all that fly go on. */
+  carry(carries: bool): void {
+    if (carries !== this.#carries) {
+      this.#carries = carries;
+      this.#unbind();
+      this.#step = stepOf(this.#emits, carries);
+      this.#runs = this.#bound(this.#step);
+    }
+  }
+
+  #unbind(): void {
+    for (const run of this.#runs) {
+      for (const b of run) {
+        b.dispose();
+      }
+    }
+    this.#runs = [];
   }
 
   /** Lets those of `range` make `steps` steps, whose rows are in `table`. */
@@ -178,7 +209,7 @@ class Store {
     for (let i: i64 = 0; i < 2; i++) {
       const { count } = piece(range, capacity, i === 1);
       if (count > 0) {
-        pass.run(this.step, this.#runs[i], ((count + GROUP - 1) / GROUP) as i32);
+        pass.run(this.#step, this.#runs[i], ((count + GROUP - 1) / GROUP) as i32);
       }
     }
     pass.end();
@@ -248,16 +279,16 @@ class Store {
     this.#pictures.length = 0;
     this.#sorter?.dispose();
     this.#sorter = null;
-    for (const run of this.#runs) {
-      for (const b of run) {
-        b.dispose();
-      }
-    }
+    this.#unbind();
     this.#sampler.dispose();
     for (const b of [this.grains, this.kind, this.dress, this.born, this.#table, ...this.pieces]) {
       b.dispose();
     }
   }
+}
+
+function stepOf(emits: bool, carries: bool): Pipeline {
+  return Pipeline.compute(stepShader(emits, carries), "main", "particles/step");
 }
 
 /** As many as fit into the 128 MiB that every GPU lets a shader read at once. */
@@ -290,6 +321,8 @@ export class Particles extends Drawn {
   #placed: bool = false;
   /** How far they get. */
   #far: f64 = 0.0;
+  /** Some of what they hit goes with the object. */
+  #carries: bool = false;
   readonly #table: f32[] = new Array<f32>((WARM + 1) * STEP).fill(0.0);
   readonly #numbers: f32[] = new Array<f32>(KIND).fill(0.0);
   readonly #dress: f32[] = new Array<f32>(DRESS).fill(0.0);
@@ -447,13 +480,18 @@ export class Particles extends Drawn {
     const have = this.#store;
     if (have !== null && have.device === gpuGeneration()) {
       return have;
+      have.carry(this.#carries);
     }
     have?.dispose();
     const other = this.#o.onHit?.emit;
     if (other !== undefined) {
       this.#claim(other);
     }
-    const store = new Store(this.capacity, other === undefined ? null : other.#storeNow());
+    const store = new Store(
+      this.capacity,
+      other === undefined ? null : other.#storeNow(),
+      this.#carries,
+    );
     this.#store = store;
     return store;
   }
@@ -463,6 +501,7 @@ export class Particles extends Drawn {
     const [o, d, ways] = [this.#o, this.#dress, this.#ways()];
     this.#far = farthest(ways);
     writeKind(this.#numbers, ways);
+    this.#carries = carries(ways.shapes);
     const color = o.color ?? WHITE;
     writeColors(d, 0, Array.isArray(color) ? color as Color[] : [color as Color]);
     const size = o.size ?? 0.05;
