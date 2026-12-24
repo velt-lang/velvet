@@ -57,10 +57,10 @@ export const Todos = component(({ signal }) => {
    that shows new components of its own kind again and again is an error after 100 rounds. A `ref` that
    another component took is that one's: the first doesn't clear it when it ends. A function as `ref` is told
    null then, after it was told of the other.
-   Not SignalX's: `background(fn)` around the function of a `useAction` or `useData` runs it on another thread. It is a
-   function and no option because the compiler refuses by where a closure may go, whatever an option says at run
-   time: so it refuses the closures that would change a copy, and only those. A run there is asked to stop
-   (`signal`) once its answer is worthless; an action on the first thread never is, as in SignalX.
+   Not SignalX's: `background(fn)` around the function of a `useAction` runs it on another thread. It is a function and
+   no option because the compiler refuses by where a closure may go, whatever an option says at run time: so it
+   refuses those that would change a copy, and only those. A run there is asked to stop (`signal`) once its answer
+   is worthless; an action on the first thread never is, as in SignalX.
 7. **Not in SignalX, so not here:** `For`, `Show`, `Switch`, `Boundary`, `resource`, function children as live
    values. Lists are `map` with `key`, choices are `?:` and `&&`.
 8. **Errors** in setup, render, effects and handlers go to the nearest `errorScope`; what a failed render had
