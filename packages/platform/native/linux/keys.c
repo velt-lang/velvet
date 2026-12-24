@@ -33,7 +33,7 @@ static uint32_t sign_of(uint32_t sym) {
 void vui_key_symbols(int32_t code, uint32_t modifiers, uint32_t (*sym)(uint32_t modifiers, void *context), void *context) {
   enum { SHIFT = 1, LOCK = 2, CONTROL = 4, ALT = 8, SUPER = 64, ALTGR = 128 };
   uint32_t plain = modifiers & ~(uint32_t)(SHIFT | LOCK | CONTROL | ALT | SUPER | ALTGR);
-  uint32_t alone = sign_of(sym(plain, context)), shifted = sign_of(sym(plain | SHIFT, context));
+  uint32_t alone = sign_of(sym(plain, context)), shifted = sign_of(sym(plain + SHIFT, context));
   if (modifiers & ALTGR) {
     // Many a layout has nothing there, and the key types what it does without.
     uint32_t c = sign_of(sym(plain | ALTGR | (modifiers & SHIFT), context));
