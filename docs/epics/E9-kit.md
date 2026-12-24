@@ -411,7 +411,10 @@ out; `*` opens all at that level; letters find; Enter and Space choose. Ticks, a
 
 What is open is a `string[]`, with one at a time too. `collapsible={false}` keeps the last one open. Nothing of a closed panel
 is there: what is typed in one and should last belongs in the app's state. While it opens and closes, only the room for it
-changes; what is in it is as large all the while.
+changes; what is in it is as large all the while. When the panel that has the focus closes, its trigger gets it.
+
+The toggle groups take over what their field says, as any control does. They are as wide as their items: in a narrow box they
+neither wrap nor scroll.
 
 | Key | `Accordion` | `ToggleGroup`, `MultiToggleGroup` |
 |---|---|---|
@@ -432,7 +435,7 @@ has a `label`: that the trigger names it can't be said yet, and a region without
 | `Accordion.Root orientation` | not there | Until somebody has headings side by side |
 | `Accordion.Root regions` | a `label` on the panel | See above |
 | — | `Accordion.Root level` | The web's pattern wants a heading, `zero` leaves it to the app |
-| `name`, `required` of `ToggleGroup` | not there | There is no `<form>` to be sent |
+| `name` of `ToggleGroup` | not there | There is no `<form>` to be sent |
 
 From core: nothing; both walk by `Choice`. Looks: `accordionItem`, `accordionTrigger`, `accordionPanel`; `toggleGroup`, `toggleItem`.
 
