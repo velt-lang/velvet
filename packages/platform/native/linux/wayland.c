@@ -242,8 +242,7 @@ static const struct zwp_relative_pointer_v1_listener on_relative = {.relative_mo
 static struct wl_keyboard *keyboard;
 static struct xkb_context *xkb;
 static struct xkb_keymap *keymap;
-static struct xkb_state *keys, *printed; // `printed`: to ask what a key types with others held
-static uint32_t held_mods, held_group;
+static struct xkb_state *keys;
 static vui_window *typing;
 static int32_t repeat_rate = 25, repeat_delay = 400, repeating; // `repeating`: which start of it this is
 static uint32_t repeated;
@@ -262,14 +261,10 @@ int32_t vui_wayland_mods(void) {
   }
   return mods;
 }
-static uint32_t symbol(uint32_t mods, void *code) {
-  xkb_state_update_mask(printed, mods, 0, 0, 0, 0, held_group);
-  return xkb_state_key_get_one_sym(printed, *(uint32_t *)code + 8);
-}
 static void tell_key(uint32_t code, int32_t action) {
   char text[64] = "";
   if (keys && action) xkb_state_key_get_utf8(keys, code + 8, text, sizeof text);
-  if (printed && action) vui_key_symbols((int32_t)code, held_mods, symbol, &code);
+  if (action) vui_xkb_prints(code);
   if (typing) vui_told_key(typing, (int32_t)code, action, vui_wayland_mods(), text);
 }
 static void repeat(vui_window *w, int32_t n) {
@@ -284,12 +279,11 @@ static void keyboard_keymap(void *data, struct wl_keyboard *k, uint32_t format, 
   if (text != MAP_FAILED) {
     if (!xkb) xkb = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
     xkb_state_unref(keys);
-    xkb_state_unref(printed);
     xkb_keymap_unref(keymap);
     keymap = xkb_keymap_new_from_buffer(xkb, text, strnlen(text, size), XKB_KEYMAP_FORMAT_TEXT_V1,
                                         XKB_KEYMAP_COMPILE_NO_FLAGS);
     keys = keymap ? xkb_state_new(keymap) : NULL;
-    printed = keymap ? xkb_state_new(keymap) : NULL;
+    vui_xkb_layout(keymap);
     munmap(text, size);
   }
   close(fd);
@@ -325,8 +319,7 @@ static void keyboard_modifiers(void *data, struct wl_keyboard *k, uint32_t seria
                                uint32_t latched, uint32_t locked, uint32_t group) {
   (void)data; (void)k; (void)serial;
   if (keys) xkb_state_update_mask(keys, depressed, latched, locked, 0, 0, group);
-  held_mods = depressed | latched | locked;
-  held_group = group;
+  vui_xkb_held(depressed | latched | locked, group);
 }
 static void keyboard_repeat(void *data, struct wl_keyboard *k, int32_t rate, int32_t delay) {
   (void)data; (void)k;

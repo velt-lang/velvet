@@ -41,3 +41,21 @@ void vui_key_symbols(int32_t code, uint32_t modifiers, uint32_t (*sym)(uint32_t 
   }
   vui_key_prints(code, alone, shifted);
 }
+
+static struct xkb_state *asked; // a state of our own, to ask what a key types with others held
+static uint32_t held, held_group;
+void vui_xkb_layout(struct xkb_keymap *layout) {
+  xkb_state_unref(asked);
+  asked = layout ? xkb_state_new(layout) : NULL;
+}
+void vui_xkb_held(uint32_t modifiers, uint32_t group) {
+  held = modifiers;
+  held_group = group;
+}
+static uint32_t symbol(uint32_t modifiers, void *code) {
+  xkb_state_update_mask(asked, modifiers, 0, 0, 0, 0, held_group);
+  return xkb_state_key_get_one_sym(asked, *(uint32_t *)code + 8);
+}
+void vui_xkb_prints(uint32_t code) {
+  if (asked) vui_key_symbols((int32_t)code, held, symbol, &code);
+}
