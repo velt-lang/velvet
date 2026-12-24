@@ -6,6 +6,39 @@
 pixel of a picture runs through; they are a new question once step 1 has been measured on real cards. Each step stands by
 itself and may be the last.
 
+**The goal:** a function in Velt is as fast as a shader written by hand, in every case, and nobody needs text. What isn't as
+fast yet stays text until it is. Steps 3 and 4 are wanted then, each when the three cards show the same speed.
+
+## What still stands between
+
+Counted on Velt d68460818: each case as a small function beside the same by hand, as SPIR-V, without what only moves numbers.
+Of 45 cases 20 are the same.
+
+| What | By hand | In Velt | What would mend it |
+|---|---|---|---|
+| `pow` where the base is known to be 0 or more | 2 | 12 | no question whether it is below 0 (velt #6676) |
+| `pow` with a constant exponent that is odd | 1 | 5 | the same, or a `pow` that is the card's own |
+| `pow` of a vector | 1 | 4 | the card's own |
+| `clamp`, `mix`, `smoothstep` of numbers | 1 | 2, 4, 8 | the card's own words (velt #6677) |
+| `clamp`, `smoothstep` of vectors | 1 | 2, 8 | the same |
+| `step`, 1 / `sqrt` | 1 | 2 | the same |
+| `Math.round` | 1 | 5 | it rounds a half up, as JavaScript does; a word for the card's own |
+| `2 ** x` | 1 | 9 | `exp2` |
+| Four bytes of a `u32` as a colour, the bits of a `u32` turned round | 3, 4 | 13, 26 | `unpack4x8unorm`, `reverseBits` |
+| `m.transpose() * v` | 1 | 2 | a vector times a matrix |
+| A struct handed over as a value | 0 | 0, and up to twice the moves | the card's own vectors in it (velt #6678) |
+| Numbers of a vector in another order | 0 | 0, and twice the moves | `v.yxwz` |
+
+| Only text can do it | What of ours uses it today |
+|---|---|
+| Read a colour picture with several samples a pixel | the finish, the resolving, bloom's first step |
+| How fast a number changes between two pixels: `fwidth`, `dpdx`, `dpdy` | the edge of the sun, the edges of holes, bumps without tangents, how far a highlight spreads |
+| What the runs of a group share, and wait for each other | the sorting of particles |
+| An array of a fixed length in a struct | the shadows' eight parts. (Written as eight fields it works.) |
+| `sin`, `round` and the like of a whole vector, `refract` | nobody; number by number it works |
+| `textureGather`, a bias or a gradient for `sample` | nobody |
+| A function whose body is the library's WGSL | `lit`, `sky`, `lamps` and `lamp`: our library puts them in itself |
+
 ## What there is
 
 About 1,100 lines of WGSL in strings, in 32 pieces (round 32). They are joined by `#include` and by replacing marks (`LOOKS`, `SHINES`,
@@ -70,7 +103,7 @@ are measured.
 
 **2. Own shaders and effects for apps.** `new Shader({ surface })` takes a function as well as text; text stays. The engine's
 own surface needs no change for it. *Done when* the sea and the flags of our tests exist both ways with the same picture, and
-the errors name the app's line. How it is written: `E8-3d.md`, "Own shaders". Effects still take text.
+the errors name the app's line. How it is written: `E8-3d.md`, "Own shaders". Effects still take text. A `light` may ask for the engine's own light.
 
 **3. Shadows, fog, and what small things in the air ask** (about 200 lines).
 
