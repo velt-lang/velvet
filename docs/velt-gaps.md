@@ -10,6 +10,7 @@ All of it, in order of weight and with what is no gap, is in the tracking issue 
 | `velt/test` has no `toBeCloseTo`. | A `near()` helper in the tests. | velt #5561 |
 | `["a" as const, "b" as const]` is `string[]`. | `["a", "b"] as T[]`. | velt #5562 |
 | An arrow function that spreads a module-level constant and sets a string-union field crashes the compiler. | Write the fields out, or use a `function`. | velt #5565 |
+| `{ ...ROUND, duration: 4.0 }`, given to a function, where `ROUND` is a constant of the module with a `"linear" as const` in it: `velt check` of core's tests takes 154 s of processor time instead of 59, and warns of a `catch` in another file because of "mismatched types" here. A small program doesn't show it. | Write the fields out (core's `unseen.velt`). | not yet |
 | `const [x, y] = c ? [a, b] : [b, a]` is slow with Cranelift (3 times), not with LLVM. | Choose each value by itself in hot code. | velt #5569 |
 | `let [a, b] = [0.0, 0.0]`, changed in a loop, is 3 to 4 times slower than two `let`s with Cranelift. | Two `let`s in hot code. | velt #5569 (comment) |
 | `for (const d of [a, b])` takes memory each time it is reached, in debug and with Cranelift, not with LLVM. | In code that runs in each step or picture a function called once for `a` and once for `b`. | not yet |
