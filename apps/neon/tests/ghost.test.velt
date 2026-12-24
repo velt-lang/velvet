@@ -9,7 +9,7 @@ import { Chance } from "../src/chance";
 import { City, layout, SEED, TOWERS } from "../src/city";
 import { lens } from "../src/eye";
 import { Ghost, ghost } from "../src/ghost";
-import { jelly } from "../src/jelly";
+import { jelly, Kind } from "../src/jelly";
 import { Parts, Piece } from "../src/kit";
 import { Page } from "../src/page";
 import { Sight } from "../src/sight";
@@ -24,7 +24,12 @@ class Tank {
   readonly #renderer: Renderer = new Renderer({ format: Format.Rgba8 });
   readonly #target: Texture;
 
-  constructor(size: i64, shader: Shader = jelly()) {
+  /** `of`: only the corners that it says yes to, by their kind and how far along they are. */
+  constructor(
+    size: i64,
+    shader: Shader = jelly(),
+    of: (kind: i64, s: f64) => bool = (_, _s) => true,
+  ) {
     const parts = new Parts(new Page(SEED));
     this.world.background = BLACK;
     ghost(parts, new Chance(10));
@@ -36,6 +41,14 @@ class Tank {
       shader,
     });
     const material = this.material;
+    const { uvs, indices } = parts.ghost;
+    const all = indices.splice(0, indices.length);
+    for (let i: i64 = 0; i < (all.length as i64); i += 3) {
+      const three = [all[i], all[i + 1], all[i + 2]];
+      if (three.every((k) => of(Math.floor(uvs[k * 2] as f64) as i64, uvs[k * 2 + 1] as f64))) {
+        indices.push(...three);
+      }
+    }
     const here = this.world.add({ geometry: parts.ghost.geometry(), material, castsShadow: false });
     const pieces: Piece[] = [{ at: vec3(0.0, 0.0, 0.0), here, mirrored: null }];
     this.it = new Ghost(pieces, material, SEED);
@@ -212,6 +225,118 @@ describe("the ghost", () => {
     expect(narrow[1] < rest[1] * 0.92 && when[1] > when[0] + 0.5).toBe(true);
   });
 
+  withGpu("trails behind itself whichever way it faces", () => {
+    const size: i64 = 400;
+    const tank = new Tank(size);
+    const at = tank.it.place(60.0) + vec3(0.0, -14.0, 0.0);
+    const camera = new Camera({ position: at + vec3(0.0, 0.0, 100.0), lookAt: at, height: 80.0 });
+    tank.picture(60.0, camera);
+    tank.material.setValue("force", { x: 0.0, y: 0.0, z: 0.0, w: 0.0 });
+    // Where the middle of the light is between two rows, from the left, in metres.
+    const middle = (pixels: readonly u8[], from: i64, to: i64): f64 => {
+      let [all, sum] = [0.0, 0.0];
+      for (let i = from * size; i < to * size; i++) {
+        const light = pixels[i * 4 + 1] as f64;
+        all += light;
+        sum += light * ((i % size) as f64);
+      }
+      return sum / all * 80.0 / (size as f64);
+    };
+    for (const w of [0.0, 1.0, 1.5708, 3.1416, 4.5]) {
+      tank.material.setValue("beats", { x: 9.0, y: 9.0, z: 9.0, w });
+      const [top, ends]: [f64[], f64[]] = [[], []];
+      for (const goes of [0.0, 2.0]) {
+        tank.material.setValue("drift", vec3(goes, 0.0, 0.0));
+        const pixels = tank.again(camera);
+        top.push(middle(pixels, 85, 110));
+        ends.push(middle(pixels, 300, 380));
+      }
+      // Its top leans ahead, and what hangs is late.
+      expect(top[1] - top[0] > 1.0).toBe(true);
+      expect(ends[1] - ends[0] < -7.0).toBe(true);
+    }
+  });
+
+  withGpu("holds its threads at the rim all through a beat", () => {
+    const [size, metres]: [i64, f64] = [800, 32.0];
+    const threads = new Tank(size, jelly(), (kind, _) => kind === (Kind.Thread as i64));
+    const rim = new Tank(size, jelly(), (kind, s) => kind === (Kind.Line as i64) && s > 0.99);
+    let start = 60.0;
+    while (threads.it.ages(start).x > 0.02 && start < 70.0) {
+      start += 0.01;
+    }
+    const metre = (size as f64) / metres;
+    for (const after of [0.0, 0.3, 0.6, 0.9, 1.6]) {
+      const time = start + after;
+      const at = threads.it.place(time) + vec3(0.0, -4.0, 0.0);
+      const camera = new Camera({
+        position: at + vec3(0.0, 0.0, 100.0),
+        lookAt: at,
+        height: metres,
+      });
+      const [hang, holds] = [threads.picture(time, camera), rim.picture(time, camera)];
+      const light = (pixels: readonly u8[], x: i64, y: i64): bool =>
+        x >= 0 && x < size && y >= 0 && (pixels[(y * size + x) * 4 + 1] as i64) > 20;
+      let [roots, loose] = [0, 0.0];
+      for (let y: i64 = 0; y < size; y++) {
+        for (let x: i64 = 0; x < size; x++) {
+          // A root: a thread, and nothing of one above it.
+          let over = false;
+          for (let k: i64 = -4; k <= 4; k++) {
+            over = over || light(hang, x + k, y - 1) || light(hang, x + k, y - 3);
+          }
+          if (!light(hang, x, y) || over || light(hang, x - 1, y)) {
+            continue;
+          }
+          // From there up to the rim.
+          let up: i64 = 0;
+          while (up < 60 && !light(holds, x, y - up) && !light(holds, x + 1, y - up)) {
+            up += 1;
+          }
+          roots += 1;
+          loose = Math.max(loose, (up as f64) / metre);
+        }
+      }
+      expect(roots > 8).toBe(true);
+      expect(loose < 0.2 ? "" : `${loose} m under the rim ${after} s after a beat`).toBe("");
+    }
+  });
+
+  withGpu("has no pixel of another part than its corners", () => {
+    // White where a pixel's kind isn't that of its corners, else nearly black.
+    const kinds = new Shader({
+      name: "kinds",
+      values: { much: 1.0 },
+      reach: 1.0,
+      vertex: `fn vertex(v: Vertex, my: Values) -> Vertex {
+        var to = v;
+        to.custom.x = floor(v.uv.x) + 0.5;
+        return to;
+      }`,
+      surface: `fn surface(s: Surface, p: Pixel, my: Values) -> Surface {
+        var to = s;
+        to.color = vec4f(vec3f(select(0.0, my.much, floor(p.uv.x) != floor(p.custom.x))), 1.0);
+        return to;
+      }`,
+    });
+    const parts = new Parts(new Page(SEED));
+    ghost(parts, new Chance(10));
+    const material = new Material({ color: WHITE, unlit: true, doubleSided: true, shader: kinds });
+    const world = new World();
+    world.background = BLACK;
+    world.add({ geometry: parts.ghost.geometry(), material, castsShadow: false });
+    const renderer = new Renderer({ format: Format.Rgba8 });
+    const target = Texture.create(400, 400, Format.Rgba8, TextureUse.Target | TextureUse.Read);
+    let wrong: i64 = 0;
+    for (let k = 0; k < 12; k++) {
+      const a = k * 0.55;
+      const from = vec3(Math.sin(a) * 30.0, k * 3.0 - 30.0, Math.cos(a) * 30.0);
+      renderer.render(world, lens(from, vec3(0.0, -10.0, 0.0), 50.0), target);
+      wrong += lit(target.read());
+    }
+    expect(wrong).toBe(0);
+  });
+
   withGpu("looks as it did, through one beat", async () => {
     const size: i64 = 240;
     const tank = new Tank(size);
@@ -248,6 +373,21 @@ describe("the ghost", () => {
     expect(failing < 3600.0 * 0.025).toBe(true);
   });
 
+  it("dims the light in the air around it when it fails, and brings it back", () => {
+    const [glow, m] = [new Material({ color: WHITE }), new Material({ shader: jelly() })];
+    const it = new Ghost([], m, SEED, glow);
+    const [world, mirror] = [new World(), new World()];
+    let failed = 0;
+    for (let t = 0.0; t < 300.0; t += 0.1) {
+      it.show(t, world, mirror);
+      const { r, g, b } = glow.color;
+      const left = it.fault(t).z;
+      failed += left < 1.0 ? 1 : 0;
+      expect(r === left && g === left && b === left).toBe(true);
+    }
+    expect(failed > 5).toBe(true);
+  });
+
   withGpu("tears its lines when it fails, and is dimmer", () => {
     const tank = new Tank(300);
     let time = 100.0;
@@ -262,8 +402,8 @@ describe("the ghost", () => {
     tank.material.setValue("fault", vec3(1.5, 3.0, 1.0));
     const beside = tank.again(camera);
     expect(sum(torn) < sum(whole) * 0.93).toBe(true);
-    // As much light, but elsewhere.
-    expect(Math.abs(sum(beside) / sum(whole) - 1.0) < 0.05).toBe(true);
+    // As much light, but elsewhere. (Where lines lie over each other some of it is cut off at white.)
+    expect(Math.abs(sum(beside) / sum(whole) - 1.0) < 0.08).toBe(true);
     let other = 0;
     for (let i: i64 = 1; i < (whole.length as i64); i += 4) {
       other += Math.abs((whole[i] as f64) - (beside[i] as f64)) > 40.0 ? 1 : 0;
@@ -402,7 +542,34 @@ describe("the ghost", () => {
     const { x, y, z } = tank.it.forces(time);
     tank.material.setValue("force", { x, y, z, w: 1.0 });
     const open = tank.again(camera);
+    // It is brighter then: its bell, which the arms don't reach.
+    const high = Math.round(8.0 * metre) as i64;
+    const bells = (pixels: readonly u8[]): f64 => sum(pixels.slice(0, high * size * 4));
+    expect(bells(open) > bells(straight) * 1.02).toBe(true);
     expect(inner(open) < inner(straight) * 0.9).toBe(true);
+  });
+
+  withGpu("leans less the lower it hangs", () => {
+    const size: i64 = 400;
+    const tank = new Tank(size, jelly(), (kind, _) => kind === (Kind.Arm as i64));
+    const at = tank.it.place(60.0) + vec3(0.0, -20.0, 0.0);
+    const camera = new Camera({ position: at + vec3(0.0, 0.0, 100.0), lookAt: at, height: 50.0 });
+    // Where the ends are on the whole, from the left, in metres.
+    const ends = (pixels: readonly u8[]): f64 => {
+      let [all, right] = [0.0, 0.0];
+      // From 14 to 22 metres under its middle.
+      for (let i = 152 * size; i < 216 * size; i++) {
+        const light = pixels[i * 4 + 1] as f64;
+        all += light;
+        right += light * ((i % size) as f64);
+      }
+      return right / all * 50.0 / (size as f64);
+    };
+    const straight = ends(tank.picture(60.0, camera));
+    tank.material.setValue("leanX", 0.36);
+    const moved = Math.abs(ends(tank.again(camera)) - straight);
+    // Its arms hang 3 m over its middle: that place goes by more than a metre.
+    expect(moved > 0.3 && moved < 0.8 ? "" : `${moved} m`).toBe("");
   });
 
   withGpu("goes from cyan to magenta and back", () => {
