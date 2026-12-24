@@ -206,7 +206,18 @@ hardest part, and nothing before it waits for it.
 
 Tasks 2, 3 and 4 touch different packages and can go side by side.
 
-**Budget, to be measured in task 5 (release, quiet Mac):** 20 falling dolls in under 2 ms a step, a sleeping one free.
+**Budget (release, quiet Mac):** 20 falling dolls in under 2 ms a step, a sleeping one free. Still to be measured there. On a
+shared Linux machine (Xeon, 2.1 GHz) `packages/ragdoll/bench/dolls.velt` gives for 20 dolls of 16 bodies, best and median:
+
+| 20 dolls | Release (LLVM) | cranelift |
+|---|---|---|
+| falling | 2.84, 3.92 ms | 3.60, 5.05 ms |
+| held by muscles | 2.82, 3.43 ms | 3.55, 4.50 ms |
+| asleep | 0.11, 0.12 ms | 0.15, 0.15 ms |
+| off, only their clips | 0.06, 0.07 ms | 0.08, 0.09 ms |
+
+Of the falling ones the layer takes 0.14 ms, all else is the physics. A sleeping doll isn't quite free: its layer still writes its
+pose, 3 microseconds more than one that is off.
 
 Particles (E8, task 8), cloth and hair (E18) become parts as well: they use `Part`, and cloth and hair read the same `Pose`.
 
