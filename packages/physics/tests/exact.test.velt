@@ -1,7 +1,7 @@
 // physics (tests): joints that are `exact`, solved at once with all that they hang together with.
 
 import { around, between, beyond, Doll, doll } from "./doll";
-import { Body, degrees, Joint, Quat, Shape, Vec3, vec3, World } from "../src/lib";
+import { Body, Character, degrees, Joint, Quat, Shape, Vec3, vec3, World } from "../src/lib";
 import { DT, Faults, floor, momentum, near, Random, run } from "./help";
 import { describe, expect, it } from "velt/test";
 
@@ -462,6 +462,158 @@ describe("an exact joint", () => {
     expect(wide < 0.01 ? "" : `${wide} m apart`).toBe("");
   });
 
+  it("holds a long bridge, which comes to rest, while somebody runs over it", () => {
+    const w = new World({ gravity: Y * -18.0 });
+    for (const z of [2.0, -15.0]) {
+      w.add({ type: "fixed", shape: Shape.box(6.0, 1.0, 3.6), position: vec3(0.0, -0.5, z) });
+    }
+    // Planks along an arc that hangs half a metre: a straight bridge couldn't hold anybody without parting.
+    const n = 21;
+    const edges: Vec3[] = [];
+    for (let i = 0; i <= n; i++) {
+      const u = i / n;
+      edges.push(vec3(0.0, -2.0 * u * (1.0 - u), -13.0 * u));
+    }
+    const planks: Body[] = [];
+    for (let i = 0; i < n; i++) {
+      const way = edges[i + 1] - edges[i];
+      const rotation = Quat.lookAlong(way);
+      const position = edges[i].lerp(edges[i + 1], 0.5) + rotation.rotate(Y * -0.065);
+      const shape = Shape.box(1.9, 0.13, way.length() - 0.07);
+      planks.push(w.add({ shape, position, rotation, mass: 26.0, angularDamping: 0.9 }));
+    }
+    const joints: Joint[] = [];
+    const o = { axis: vec3(1.0, 0.0, 0.0), exact: true };
+    joints.push(w.addJoint({ ...o, kind: "hinge", a: planks[0], anchor: edges[0] }));
+    for (let i = 1; i < n; i++) {
+      joints.push(
+        w.addJoint({ ...o, kind: "hinge", a: planks[i - 1], b: planks[i], anchor: edges[i] }),
+      );
+    }
+    const last = w.addJoint({ ...o, kind: "hinge", a: planks[n - 1], anchor: edges[n] });
+    const widest = (): f64 => {
+      // Those at the ends hang on the world, which is their `a`.
+      const ends =
+        [
+          [planks[0], w.joints.onB[joints[0].index].o, edges[0]],
+          [planks[n - 1], w.joints.onB[last.index].o, edges[n]],
+        ] as [Body, Vec3, Vec3][];
+      let wide = 0.0;
+      for (const [plank, on, edge] of ends) {
+        wide = Math.max(wide, (w.position(plank) + w.rotation(plank).rotate(on)).distanceTo(edge));
+      }
+      for (let i = 1; i < n; i++) {
+        wide = Math.max(wide, gap(w, joints[i], planks[i - 1], planks[i]));
+      }
+      return wide;
+    };
+    run(w, 3.0);
+    const still = widest();
+    expect(w.awake === 0 && still < 0.001 ? "" : `${w.awake} awake, ${still} m apart`).toBe("");
+    // As large as Lamplight's. Who runs is moved whatever is in the way, and pushes planks apart for a moment.
+    const size = { radius: 0.36, height: 0.96, stepHeight: 0.32, strength: 430.0, mass: 45.0 };
+    const runner = new Character(w, { ...size, position: vec3(0.0, 0.05, 2.5) });
+    let [wide, low, t] = [0.0, 0.0, 0.0];
+    while (runner.position.z > -14.0 && t < 6.0) {
+      runner.move(vec3(0.0, 0.0, -6.4), DT);
+      w.step(DT);
+      wide = Math.max(wide, widest());
+      low = Math.min(low, runner.position.y);
+      t += DT;
+    }
+    const told = `${wide * 1000.0} mm apart, ${low} m down, there after ${t} s`;
+    console.log(told);
+    expect(wide < 0.05 && low > -1.0 && low < -0.4 && t < 4.0 ? "" : told).toBe("");
+  });
+
+  it("holds what hangs at both ends, whichever of its parts came first", () => {
+    // They are gone through in the order they were made in: from one end, from both, and from the middle.
+    const ends: Vec3[] = [];
+    for (const order of [
+      [0, 1, 2, 3, 4, 5],
+      [0, 5, 1, 4, 2, 3],
+      [2, 3, 5, 0, 4, 1],
+    ] as i64[][]) {
+      const w = new World();
+      const box = Shape.box(0.1, 0.1, 0.1);
+      const left = w.add({ type: "fixed", shape: box });
+      const right = w.add({ type: "kinematic", shape: box, position: vec3(1.8, 0.0, 0.0) });
+      const made: Body[] = [];
+      for (const k of order) {
+        const position = vec3(0.15 + (k as f64) * 0.3, 0.0, 0.0);
+        const rotation = Quat.fromAxisAngle(Z, Math.PI / 2.0);
+        const mass = 1.0 + (k as f64);
+        made.push(w.add({ shape: Shape.capsule(0.04, 0.2), mass, position, rotation }));
+      }
+      const parts = [left];
+      for (let k: i64 = 0; k < 6; k++) {
+        parts.push(made[order.indexOf(k)]);
+      }
+      parts.push(right);
+      const joints: Joint[] = [];
+      for (let k = 0; k < 7; k++) {
+        const o = { anchor: vec3(k * 0.3, 0.0, 0.0), exact: true };
+        joints.push(w.addJoint({ ...o, kind: "ball", a: parts[k], b: parts[k + 1] }));
+      }
+      // One end comes nearer: what was taut hangs, and swings.
+      w.moveTo(right, vec3(1.79, 0.0, 0.0));
+      let wide = 0.0;
+      run(w, 1.0, () => {
+        for (let k = 0; k < 7; k++) {
+          wide = Math.max(wide, gap(w, joints[k], parts[k], parts[k + 1]));
+        }
+      });
+      console.log(`${order}: ${wide} m apart, ${w.position(parts[3])}`);
+      expect(wide < 0.003 ? "" : `${order}: ${wide} m apart`).toBe("");
+      ends.push(w.position(parts[3]));
+    }
+    const off = Math.max(ends[0].distanceTo(ends[1]), ends[0].distanceTo(ends[2]));
+    expect(ends[0].y < -0.02).toBe(true);
+    expect(off < 1.0e-3 ? "" : `${off} m between them`).toBe("");
+  });
+
+  it("keeps the momentum of rings that float, up to two in one tree and more", () => {
+    const [r, bad] = [new Random(4), new Faults()];
+    for (const rings of [1, 2, 3] as i64[]) {
+      const w = new World({ gravity: NONE });
+      const [bodies, joints]: [Body[], [Joint, Body, Body][]] = [[], []];
+      const count = rings * 5 + 1;
+      for (let i: i64 = 0; i < count; i++) {
+        const position = vec3((i as f64) * 0.4, 0.0, 0.0);
+        const spin = r.vector(3.0);
+        const [shape, mass] = [Shape.box(0.3, 0.1, 0.1), r.number(0.5, 5.0)];
+        bodies.push(
+          w.add({ shape, mass, position, angularVelocity: spin, angularDamping: 0.0, group: 1 }),
+        );
+      }
+      const tie = (i: i64, k: i64): void => {
+        // Either may be the first one.
+        const [a, b] = r.number(0.0, 1.0) < 0.5 ? [bodies[i], bodies[k]] : [bodies[k], bodies[i]];
+        const anchor = w.position(bodies[i]).lerp(w.position(bodies[k]), 0.5);
+        joints.push([w.addJoint({ kind: "ball", a, b, anchor, exact: true }), a, b]);
+      };
+      for (let i: i64 = 1; i < count; i++) {
+        tie(i - 1, i);
+      }
+      for (let n: i64 = 0; n < rings; n++) {
+        tie(n * 5, n * 5 + 5);
+      }
+      const [p, l] = momentum(w);
+      let wide = 0.0;
+      run(w, 0.5, () => {
+        for (const [joint, a, b] of joints) {
+          wide = Math.max(wide, gap(w, joint, a, b));
+        }
+      });
+      const [q, m] = momentum(w);
+      const told = `${rings}: ${(q - p).length()} of ${p.length()}, turning ${(m - l).length()} of ${l.length()}; ${wide} m apart`;
+      console.log(told);
+      const most = rings < 3 ? 4.0e-4 : 0.05;
+      bad.check((q - p).length() < 1.0e-9 && (m - l).length() < 0.1 && wide < most, () => told);
+    }
+    expect(bad.text).toBe("");
+  });
+
   it("lets a beam rest that stands out from a wall", () => {
     const w = new World();
     const parts: Body[] = [];
@@ -525,7 +677,8 @@ describe("an exact joint", () => {
     }
   });
 
-  it("closes a ring and holds it", () => {
+  it("closes a ring and holds it, and rests no later than in turn", () => {
+    const rests: f64[] = [];
     for (const exact of [false, true]) {
       const w = new World();
       floor(w);
@@ -561,8 +714,11 @@ describe("an exact joint", () => {
       }
       const fast = Math.max(...bars.map((b) => w.velocity(b).length()));
       const told = `${exact ? "exact" : "in turn"}: ${wide} m apart, ${w.awake} awake after ${t} s at ${fast} m/s`;
+      console.log(told);
+      rests.push(t);
       expect(wide < 0.03 && w.awake === 0 ? "" : told).toBe("");
     }
+    expect(rests[1] <= rests[0]).toBe(true);
   });
 
   it("stops at its limits, and its brake at its most", () => {
