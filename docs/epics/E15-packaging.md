@@ -61,16 +61,39 @@ Tried on Debian and Ubuntu images with nothing but the packages for this, X11 an
 |---|---|---|---|
 | `hello`, linked by the system's linker on Ubuntu 24.04 | doesn't start: needs glibc 2.38 | | |
 | `hello`, linked by Velt's own linker | runs | | |
-| Hearth, linked by Velt's own linker | opens, but stays black; why is not known yet | runs | runs |
+| Hearth, linked by Velt's own linker | runs, but shows nothing on X11 when drawn by the processor | runs | runs |
+
+(Hearth's window is see-through. For such a one Mesa 22.3's lavapipe hands X pictures of depth 24 where the window has 32, and X
+refuses them; `hello` made see-through shows the same, Hearth made solid doesn't. Mesa of Debian 13 and Ubuntu 24.04 does it right. A
+graphics card's driver gives X its pictures in another way, so there it should not matter; that is not tried.)
 
 - **Velt's own linker is a must for shipping:** the program then needs glibc 2.30 and the graphics library 2.28. Our pinned
-  toolchain is built without it (`--no-bundled-linker`); a copy with it takes seconds more, given an `lld`.
+  toolchain is built without it (`--no-bundled-linker`), so packages take a second one beside it (below).
 - **Asked for:** a Vulkan driver and `libvulkan1`; FreeType, HarfBuzz, fontconfig and one font; libxkbcommon; libwayland-client
   and -cursor, or libX11 with Xcursor, Xi, Xrandr and Xfixes. Every desktop has them, so we don't bring them along.
 - **Better with:** ICU (else word and line ends are guessed), libhyphen, D-Bus, PipeWire or ALSA, fonts for other scripts.
-- **To mend first:** a window on X11 doesn't say which app it belongs to (`WM_CLASS`), so the desktop shows it without our icon. On
-  Wayland it does, by the program's name, and the `.desktop` file has to be called the same. And whoever lacks a library sees
-  nothing: the message goes to a terminal that isn't there.
+- **Icon:** a desktop finds it by the program's name, which a window tells on Wayland and X11 alike; the `.desktop` file is called the same.
+- **To mend:** whoever lacks a library sees nothing: the message goes to a terminal that isn't there.
+- **Not opened yet:** M4A, which nothing decodes on Linux; the `.desktop` file leaves it out.
+
+## Making one on Linux
+
+```sh
+VELVET_PACKAGE_TOOLCHAIN=velvet-kit scripts/package.sh hello
+scripts/package/try-linux.sh target/package/Hello-0.1.0-linux-x86_64.tar.gz
+```
+
+`try-linux.sh` takes docker. It starts the package in a clean container from another folder, and once more without each of its files.
+The AppImage is started there as root; a user's own needs `fusermount3`, which desktops have, and that is still to be tried by hand.
+
+The toolchain with Velt's own linker, beside the pinned one, from the folder where Velt was built (`lld` from LLVM 18 or newer):
+
+```sh
+host=x86_64-unknown-linux-gnu
+cp -r dist/velt-0.6.0-$host ../kit && mkdir -p ../kit/lib/velt && cp -L "$(command -v lld)" ../kit/lib/velt/lld
+target/release/velt-kit build --target $host --lld ../kit/lib/velt/lld --out ../kit/lib/targets/$host
+velt toolchain link velvet-kit "$PWD/../kit"
+```
 
 ## Size
 
@@ -86,10 +109,12 @@ measured, for each package made. A release build of `hello` with nothing cached 
 ## Licences that go along
 
 In one file, `LICENCES.txt`, put together by the script from texts kept in `scripts/package/licences/`, and in the app's own "About" later.
+`scripts/package/licences.py` writes those texts from each project's lock file, once for each version we pin.
 
 - Velvet: MIT or Apache 2.0. Velt's runtime and std: the same, with its `NOTICE` (parts from fdlibm, Arm, TypeScript) and mimalloc (MIT).
-- wgpu-native: MIT or Apache 2.0. Its archive has no licence text in it, and it is made of 67 Rust packages: MIT, Apache 2.0, Zlib,
-  BSD, ISC and Unicode, whose notices must be kept. The list is made once for each version we pin.
+- wgpu-native: MIT or Apache 2.0. Its archive has no licence text in it, and it is made of 67 Rust packages on Linux, 89 on all systems
+  together: MIT, Apache 2.0, Zlib, BSD, ISC and Unicode, whose notices must be kept.
+- The AppImage's start program: MIT, with libfuse (LGPL) and others inside.
 - Wayland's protocol files (MIT); dr_libs (public domain, only where sound is). FreeType, HarfBuzz and others are opened, not shipped.
 - The app's own: the city's people (MIT, with their `NOTICE.txt`).
 
@@ -112,12 +137,15 @@ a SHA-256 beside the file will do. The script takes a certificate's name from th
 | 5 The app's folder | `filesFolder()`, then the city as a package | Started elsewhere, it has its people |
 | 6 Opened files | macOS' event; one player, not two | A song opened while it runs plays in the same window |
 
+## Decided
+
+- The `id` begins with `io.github.velt_lang` for now. The owner is asked before anything is published, as for signing and for the icons,
+  which are plain ones until then.
+- The graphics library is the one `scripts/fetch-native.sh` fetches; our own build has the same lock file, so the same licences.
+- The oldest Linux: Debian 12 and Ubuntu 22.04. So nothing may ask for more than glibc 2.35, and the script refuses what does. Ubuntu 22.04
+  itself is still to be tried.
+
 ## Open questions
 
-1. The `id`: `io.github.velt_lang.…`, or a domain of our own? It can't be changed later without losing what a system remembers.
-2. The graphics library on Linux and Windows: the published one, or our own build (its script is under way)? The list of licences
-   is made for one of them.
-3. May the toolchain `velvet` get Velt's own linker on every machine, or do packages use a second one beside it?
-4. What is the oldest Linux we promise? Proposed: Debian 12 and Ubuntu 22.04.
-5. Who draws the icons? Proposed: Hearth's from a picture of itself, `hello` a plain letter.
-6. Signing: pay for either, and when?
+1. Signing: pay for either, and when?
+2. The AppImage's start program holds libfuse, whose licence (LGPL) asks that its source can be had. Is a link to it enough for us?
