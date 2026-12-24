@@ -1,0 +1,165 @@
+// saltlight: the steam over a cover and a pot: it comes out, rises, leans with the wind, thins out, and is never still, nor
+// does it beat; two runs show the same.
+
+import { vec3 } from "velvet-math";
+import { Format, Texture, TextureUse } from "velvet-gpu";
+import { BLACK, Camera, linear, Renderer, ToneMap, World } from "velvet-scene3d";
+import { describe, expect, it } from "velt/test";
+import { layout, SEED } from "../src/city";
+import { clouds } from "../src/skins";
+import { CARRIED, Source, Steam } from "../src/steam";
+import { withGpu } from "./left-out";
+
+const SIZE: i64 = 80;
+/** Metres that a picture shows, from the source on up. */
+const METRES = 6.0;
+
+/** What a picture has: how much light, and where its middle is from the source, in metres. */
+type Seen = { light: f64; x: f64; y: f64; red: f64; green: f64 };
+
+/** Steam before nothing. */
+class Air {
+  readonly world: World = new World();
+  readonly steam: Steam;
+  readonly #renderer: Renderer = new Renderer({ format: Format.Rgba8 });
+  readonly #target: Texture;
+  readonly #camera: Camera;
+  #time: f64 = 0.0;
+
+  constructor(source: Source) {
+    this.world.background = BLACK;
+    this.steam = new Steam(this.world, clouds(), source, 7);
+    const use = TextureUse.Target | TextureUse.Read;
+    this.#target = Texture.create(SIZE as i32, SIZE as i32, Format.Rgba8, use);
+    const middle = source.at + vec3(0.0, METRES * 0.5 - 0.5, 0.0);
+    this.#camera = new Camera({
+      position: middle + vec3(0.0, 0.0, 20.0),
+      lookAt: middle,
+      height: METRES,
+      toneMap: ToneMap.None,
+    });
+  }
+
+  /** The picture after `seconds`. */
+  after(seconds: f64): u8[] {
+    const end = this.#time + seconds;
+    do {
+      this.#time = Math.min(this.#time + 0.15, end);
+      this.world.time = this.#time;
+      this.#renderer.render(this.world, this.#camera, this.#target);
+    } while (this.#time < end - 1e-6);
+    return this.#target.read();
+  }
+
+  /** `count` pictures, some time apart. */
+  watch(count: i64): u8[][] {
+    const all: u8[][] = [];
+    for (let i: i64 = 0; i < count; i++) {
+      all.push(this.after(0.6));
+    }
+    return all;
+  }
+}
+
+function seen(pixels: readonly u8[], from: f64 = -1.0, to: f64 = 10.0): Seen {
+  let [light, x, y, red, green] = [0.0, 0.0, 0.0, 0.0, 0.0];
+  const metre = METRES / (SIZE as f64);
+  for (let i: i64 = 0; i < SIZE * SIZE; i++) {
+    const high = METRES - 0.5 - ((i / SIZE) as f64 + 0.5) * metre;
+    if (high < from || high > to) {
+      continue;
+    }
+    const r = linear((pixels[i * 4] as f64) / 255.0);
+    const g = linear((pixels[i * 4 + 1] as f64) / 255.0);
+    const b = linear((pixels[i * 4 + 2] as f64) / 255.0);
+    const all = r + g + b;
+    light += all;
+    x += all * (((i % SIZE) as f64 + 0.5) * metre - METRES * 0.5);
+    y += all * high;
+    red += r;
+    green += g;
+  }
+  const much = Math.max(light, 1e-9);
+  return { light, x: x / much, y: y / much, red: red / much, green: green / much };
+}
+
+function mean(all: readonly Seen[], of: (s: Seen) => f64): f64 {
+  let sum = 0.0;
+  for (const s of all) {
+    sum += of(s);
+  }
+  return sum / (all.length as f64);
+}
+
+const COVER: Source = { at: vec3(0.0, 0.0, 0.0), hue: 0xff1f7d, much: 0.6, from: "cover" };
+const POT: Source = { at: vec3(0.0, 0.0, 0.0), hue: 0xffb878, much: 1.0, from: "pot" };
+
+describe("steam", () => {
+  it("rises from the three covers in the road and from the stall's pots", () => {
+    const all = layout(SEED).parts.flatMap((p) => p.steams);
+    expect(all.map((s) => s.from).join(" ")).toBe("pot pot cover cover cover");
+    expect(all[2].at.x.toFixed(2) + " " + all[2].at.z.toFixed(2)).toBe("-0.40 -14.50");
+    // Over the counter, not beside it.
+    expect(all[0].at.y > 1.0 && all[0].at.x > -5.35 && all[0].at.x < -3.6).toBe(true);
+  });
+
+  withGpu("is there from the first picture on, and never beats", () => {
+    const air = new Air(COVER);
+    const first = seen(air.after(0.0)).light;
+    const all = air.watch(24).map((p) => seen(p));
+    const usual = mean(all, (s) => s.light);
+    expect(first > usual * 0.6).toBe(true);
+    for (const s of all) {
+      expect(s.light > usual * 0.6 && s.light < usual * 1.5).toBe(true);
+    }
+  });
+
+  withGpu("rises, leans with the rain's wind and thins out", () => {
+    const all = new Air(COVER).watch(16);
+    const [low, high, top] = [
+      all.map((p) => seen(p, 0.0, 1.0)),
+      all.map((p) => seen(p, 1.8, 3.2)),
+      all.map((p) => seen(p, 4.8, 5.5)),
+    ];
+    const much = mean(low, (s) => s.light);
+    expect(mean(high, (s) => s.light) > much * 0.2).toBe(true);
+    expect(mean(top, (s) => s.light) < much * 0.1).toBe(true);
+    expect(CARRIED.x < 0.0).toBe(true);
+    expect(mean(high, (s) => s.x) < mean(low, (s) => s.x) - 0.3).toBe(true);
+  });
+
+  withGpu("moves: a second later it is another picture", () => {
+    const air = new Air(COVER);
+    const [a, b] = [air.after(0.0), air.after(1.0)];
+    let [other, light] = [0.0, 0.0];
+    for (let i: i64 = 0; i < (a.length as i64); i += 4) {
+      const [p, q] = [linear((a[i] as f64) / 255.0), linear((b[i] as f64) / 255.0)];
+      other += Math.abs(p - q);
+      light += p;
+    }
+    expect(other > light * 0.2).toBe(true);
+  });
+
+  withGpu("has its lamp's colour", () => {
+    const [magenta, amber] = [seen(new Air(COVER).after(1.0)), seen(new Air(POT).after(1.0))];
+    expect(magenta.red > magenta.green * 2.0).toBe(true);
+    expect(amber.green > magenta.green * 1.3).toBe(true);
+  });
+
+  withGpu("is smaller and thinner over a pot", () => {
+    const [cover, pot] = [new Air(COVER).watch(6), new Air(POT).watch(6)];
+    const [large, small] = [cover.map((p) => seen(p)), pot.map((p) => seen(p))];
+    expect(mean(small, (s) => s.light) < mean(large, (s) => s.light) * 0.5).toBe(true);
+    expect(mean(small, (s) => s.y) < mean(large, (s) => s.y) * 0.75).toBe(true);
+  });
+
+  withGpu("is the same in two runs", () => {
+    const [one, two] = [new Air(COVER).after(3.0), new Air(COVER).after(3.0)];
+    let other = 0;
+    for (let i: i64 = 0; i < (one.length as i64); i++) {
+      other += one[i] === two[i] ? 0 : 1;
+    }
+    expect(other).toBe(0);
+    expect(seen(one).light > 1.0).toBe(true);
+  });
+});
