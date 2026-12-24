@@ -37,7 +37,9 @@ The names are those of SignalX's `zero`, which splits things as we do: behaviour
 | `color`, `variant` (`solid`, `outline`, `soft`, `ghost`), `size` (`xs` … `xl`), `loading`, `disabled` | the same | |
 | `model`, `defaultChecked`, `onCheckedChange`; `defaultValue`, `onValueChange`, `onValueCommit` | the same | |
 | `<Button.Root>`, `<Checkbox.Root>`, `<Slider.Root>` with its track and thumb, `<Progress.Root>` | `<Button>`, `<Slider>`, `<Progress>`; `RadioGroup.Root` and `.Item`, `Tabs.Root`, `.List`, `.Tab`, `.Panel`, `Card.Root` … where there are parts to place | One part needs no name |
-| `<Slider>` with several values | one value | Until somebody needs a range |
+| `<Slider>` with several values | `RangeSlider`, with `{ low, high }` | Another type of model, and in JSX Velt passes by the overloads that would tell them apart (velt #6455). Two is what is asked for. A struct, not a pair: a model that is one makes all controls take more memory |
+| `Slider.Thumb label` | `labels={["Lowest price", "Highest price"]}` | The thumbs are no parts to place |
+| `marks`, `Slider.ThumbValue` | later | |
 | `Tabs.Indicator` | each `Tabs.Tab` brings it | It goes from tab to tab by itself |
 | `Menu.CheckboxItem`, `Menu.RadioGroup`, `Menu.RadioItem` | the same; a `CheckboxItem` needs no `value`, and the slot `mark` draws another mark | As with our `Menu.Item`: `value` is for the root's `onSelect` |
 | `Dialog.Cancel`, `role="alertdialog"` of `Dialog.Root` | the same | |
@@ -111,6 +113,7 @@ From core: nothing. Looks: `button`; `checkbox`, `checkboxControl`; `switch`, `s
 </Tabs.Root>
 
 <Slider label="Volume" max={11.0} step={0.5} model={() => state.volume} onValueCommit={(v) => save(v)} />
+<RangeSlider label="Price" labels={["Lowest price", "Highest price"]} model={() => state.price} />
 <Progress label="Files" value={done.value} max={all.value} />
 <Spinner label="Loads" />
 
@@ -123,7 +126,12 @@ From core: nothing. Looks: `button`; `checkbox`, `checkboxControl`; `switch`, `s
 <Divider>or</Divider>
 ```
 
-From core: nothing; `Choice` (one of several) and `Slide` (a number by pointer and keys) came with this step. Looks: `radio`,
+The two thumbs of a `RangeSlider` never pass each other, and keep `minStepsBetweenThumbs` steps between them. Each is a
+slider of its own for Tab and for a reader, whose least and most are how far the other one lets it go; Home and End go there.
+A press takes the nearer one, and where both stand on one spot, the one that can go the way the pointer goes. Two in the
+wrong order, or beyond `min` and `max`, is shown within them, and nothing is written until the user moves a thumb.
+
+From core: nothing; `Choice` (one of several), `Slide` (a number by pointer and keys) and `SlidePair` (two of them) came with this step. Looks: `radio`,
 `radioControl`; `tab`, `tabIndicator`; `slider`, `sliderTrack`, `sliderThumb`; `progress`, `progressRange`; `card`; `badge`.
 
 ### 1c: the looks of `Menu`, `Dialog`, `Popover`, `Tooltip`
