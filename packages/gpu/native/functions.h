@@ -1,4 +1,4 @@
-// The functions of wgpu-native that wgpu.c calls: from the library, or none.c's in its place.
+// The functions of wgpu-native that wgpu.c calls: from the library, or none/'s in its place.
 #ifndef VGPU_FUNCTIONS_H
 #define VGPU_FUNCTIONS_H
 
@@ -38,7 +38,7 @@ typedef struct vgpu_functions {
   void *(*DeviceGetNativeMetalDevice)(WGPUDevice); // NULL: there is none
 } vgpu_functions;
 
-// none.c: a GPU that checks and writes down what it is told, and does nothing.
+// none/: a GPU that checks and writes down what it is told, and does nothing.
 void vgpu_none(vgpu_functions *w);
 const char *vgpu_none_calls(void); // since it was last asked, a line each; good until the next time
 int64_t vgpu_none_memory(void);    // what is not freed yet
