@@ -1,0 +1,484 @@
+// layout (internal): how wide a grid's columns are, or how high its rows (css-grid-1, sections 7.2 and 12.4 to 12.8).
+// What the items bring to them is in the items already (grid.velt): nothing here asks a child.
+
+import { larger } from "./cells";
+import { CLOSE } from "./lines";
+import { Item, Lane } from "./memo";
+import { BY_CONTENT, BY_LEAST, BY_MOST, CLOSED, ONCE, POINTS, SHARE, Track } from "./style";
+import { Tree } from "./tree";
+
+/** The room is one the grid has; or it is asked how little its content can do with; or how much that likes. */
+export const GIVEN_ROOM: i32 = 0;
+export const LEAST_ROOM: i32 = 1;
+export const MOST_ROOM: i32 = 2;
+
+/** What is left of a room that things were sized for is a rounding: not to be shared out, or each way there gives another. */
+export const NOTHING: f64 = 1.0e-6;
+
+/** No more than this many as fit: a list of ever narrower ones ends somewhere. */
+const FITTING: f64 = 1000.0;
+
+/** The columns, or the rows, of a grid being laid out. */
+export struct Axis {
+  /** Its lanes in `t.lanes`, and the grid's items in `t.items`. */
+  readonly first: i64;
+  readonly end: i64;
+  readonly from: i64;
+  readonly to: i64;
+  /** Its columns, not its rows. */
+  readonly across: bool;
+  readonly gap: f64;
+}
+
+/** How many tracks `named` stands for in `room`, `least` or more when that isn't known (below 0). */
+export function namedIn(named: Track[], many: i32, room: f64, least: f64, gap: f64): i64 {
+  if (many === ONCE || named.length === 0) {
+    return named.length;
+  }
+  const one = named[0];
+  const low = one.least === POINTS ? one.leastSize : 0.0;
+  const size = Math.max(1.0, one.most === POINTS ? Math.max(one.mostSize, low) : low);
+  let count = 1.0;
+  if (room >= 0.0) {
+    count = Math.floor((room + gap + CLOSE) / (size + gap));
+  } else if (least > 0.0) {
+    count = Math.ceil((least + gap - CLOSE) / (size + gap));
+  }
+  return Math.min(Math.max(count, 1.0), FITTING) as i64;
+}
+
+/** Puts `count` lanes at the end of `t.lanes`: `named` of them by the grid's list, the others like `other`. */
+export function addLanes(
+  t: Tree,
+  list: Track[],
+  many: i32,
+  named: i64,
+  other: Track,
+  count: i64,
+): void {
+  for (let i: i64 = 0; i < count; i++) {
+    if (t.lanesUsed === t.lanes.length) {
+      t.lanes.push(new Lane());
+    }
+    const lane = t.lanes[t.lanesUsed];
+    t.lanesUsed += 1;
+    const track = i >= named ? other : many === ONCE ? list[i] : list[0];
+    lane.least = track.least;
+    lane.most = track.most;
+    lane.leastSize = track.leastSize;
+    lane.mostSize = track.mostSize;
+    lane.gone = many === CLOSED && i < named;
+  }
+}
+
+/** Those of as many as fit that somebody is in stay. */
+export function openLanes(t: Tree, a: Axis): void {
+  for (let i = a.from; i < a.to; i++) {
+    const it = t.items[i];
+    const start = firstOf(a, it);
+    for (let k = start; k < start + countOf(a, it); k++) {
+      t.lanes[k].gone = false;
+    }
+  }
+}
+
+export function firstOf(a: Axis, it: Item): i64 {
+  return a.first + (a.across ? it.column : it.row);
+}
+
+export function countOf(a: Axis, it: Item): i64 {
+  return a.across ? it.columns : it.rows;
+}
+
+/** What the lanes from `first` to `end` take with the gaps between them. */
+export function span(t: Tree, first: i64, end: i64, gap: f64): f64 {
+  let [sum, live] = [0.0, 0.0];
+  for (let k = first; k < end; k++) {
+    const lane = t.lanes[k];
+    if (!lane.gone) {
+      sum += lane.size;
+      live += 1.0;
+    }
+  }
+  return live > 1.0 ? sum + gap * (live - 1.0) : sum;
+}
+
+/** What the item has of them, the room that `justify` puts between them too (once `setPlaces` has said where they are). */
+export function areaOf(t: Tree, a: Axis, it: Item): f64 {
+  const start = firstOf(a, it);
+  const last = t.lanes[start + countOf(a, it) - 1];
+  return last.at + last.size - t.lanes[start].at;
+}
+
+/** The size of the lanes the item is in when all of them have a fixed largest one, or Infinity. */
+export function mostArea(t: Tree, a: Axis, it: Item): f64 {
+  const start = firstOf(a, it);
+  let sum = a.gap * ((countOf(a, it) - 1) as f64);
+  for (let k = start; k < start + countOf(a, it); k++) {
+    const lane = t.lanes[k];
+    if (lane.most !== POINTS) {
+      return Infinity;
+    }
+    sum += Math.max(lane.mostSize, lane.least === POINTS ? lane.leastSize : 0.0);
+  }
+  return sum;
+}
+
+/**
+ * Sizes the lanes in `room`. Where that isn't known (below 0) they are as large as `how` says, but share out `least` when
+ * they would take less, and no more than `most` (below 0: no limit). `stretch`: those by their content take what is left.
+ * Returns what they take when neither `least` nor `most` is there.
+ */
+export function sizeLanes(
+  t: Tree,
+  a: Axis,
+  room: f64,
+  how: i32,
+  least: f64,
+  most: f64,
+  stretch: bool,
+): f64 {
+  let shares = false;
+  let content = false;
+  for (let k = a.first; k < a.end; k++) {
+    const lane = t.lanes[k];
+    lane.size = lane.least === POINTS && !lane.gone ? lane.leastSize : 0.0;
+    lane.limit =
+      lane.gone ? 0.0 : lane.most === POINTS ? Math.max(lane.mostSize, lane.size) : Infinity;
+    shares = shares || lane.most === SHARE && !lane.gone;
+    content = content || byContent(lane.least) || byContent(lane.most);
+  }
+  if (content) {
+    fitContents(t, a, shares);
+  }
+  for (let k = a.first; k < a.end; k++) {
+    const lane = t.lanes[k];
+    lane.limit = lane.limit === Infinity ? lane.size : lane.limit;
+    lane.fitted = lane.size;
+  }
+  const taken = growLanes(t, a, room, room, how, shares);
+  if (room < 0.0 && how === MOST_ROOM) {
+    if (shares && most >= 0.0 && taken > most + CLOSE) {
+      growLanes(t, a, most, most, how, shares);
+    } else if (shares && taken < least - CLOSE) {
+      growLanes(t, a, -1.0, least, how, shares);
+    }
+  }
+  if (stretch) {
+    fill(t, a, (room >= 0.0 ? room : least) - span(t, a.first, a.end, a.gap));
+  }
+  return taken;
+}
+
+function byContent(kind: i32): bool {
+  return kind !== POINTS && kind !== SHARE;
+}
+
+/**
+ * From what their content needs the lanes grow to their limits in `room`, and those with a share take what is left of
+ * `shared`; both below 0: not known. Returns what they take.
+ */
+function growLanes(t: Tree, a: Axis, room: f64, shared: f64, how: i32, shares: bool): f64 {
+  for (let k = a.first; k < a.end; k++) {
+    const lane = t.lanes[k];
+    lane.size = room < 0.0 && how === MOST_ROOM ? Math.max(lane.fitted, lane.limit) : lane.fitted;
+  }
+  if (room >= 0.0) {
+    let free = room - span(t, a.first, a.end, a.gap);
+    free = free > NOTHING ? free : 0.0;
+    for (let k = a.first; k < a.end; k++) {
+      const lane = t.lanes[k];
+      lane.part = 0.0;
+      lane.frozen = !(lane.limit > lane.size);
+    }
+    free = handOut(t, a.first, a.end, free, false);
+    for (let k = a.first; k < a.end; k++) {
+      t.lanes[k].size += t.lanes[k].part;
+    }
+  }
+  if (shares && !(shared < 0.0 && how === LEAST_ROOM)) {
+    const one = shared >= 0.0 ? shareIn(t, a.first, a.end, shared, a.gap) : shareByContent(t, a);
+    for (let k = a.first; k < a.end; k++) {
+      const lane = t.lanes[k];
+      if (lane.most === SHARE && !lane.gone) {
+        lane.size = Math.max(lane.size, one * lane.mostSize);
+      }
+    }
+  }
+  return span(t, a.first, a.end, a.gap);
+}
+
+/** How large a share of 1 is when these lanes fill `room`; none is made smaller than it is. */
+function shareIn(t: Tree, first: i64, end: i64, room: f64, gap: f64): f64 {
+  let live = 0.0;
+  for (let k = first; k < end; k++) {
+    const lane = t.lanes[k];
+    lane.frozen = lane.most !== SHARE;
+    live += lane.gone ? 0.0 : 1.0;
+  }
+  const inside = room - gap * Math.max(0.0, live - 1.0);
+  while (true) {
+    let left = inside;
+    let sum = 0.0;
+    for (let k = first; k < end; k++) {
+      const lane = t.lanes[k];
+      if (!lane.gone) {
+        left -= lane.frozen ? lane.size : 0.0;
+        sum += lane.frozen ? 0.0 : lane.mostSize;
+      }
+    }
+    const one = Math.max(0.0, left) / Math.max(1.0, sum);
+    let all = true;
+    for (let k = first; k < end; k++) {
+      const lane = t.lanes[k];
+      if (!lane.gone && !lane.frozen && one * lane.mostSize < lane.size) {
+        lane.frozen = true;
+        all = false;
+      }
+    }
+    if (all) {
+      return one;
+    }
+  }
+}
+
+/** How large it must be so that everything has the room it likes. */
+function shareByContent(t: Tree, a: Axis): f64 {
+  let one = 0.0;
+  for (let k = a.first; k < a.end; k++) {
+    const lane = t.lanes[k];
+    if (lane.most === SHARE && !lane.gone) {
+      one = Math.max(one, lane.size / Math.max(1.0, lane.mostSize));
+    }
+  }
+  for (let i = a.from; i < a.to; i++) {
+    const it = t.items[i];
+    if (sharing(t, a, it)) {
+      const start = firstOf(a, it);
+      one = Math.max(one, shareIn(t, start, start + countOf(a, it), it.much, a.gap));
+    }
+  }
+  return one;
+}
+
+/** Whether the item is in a lane with a share. */
+export function sharing(t: Tree, a: Axis, it: Item): bool {
+  const start = firstOf(a, it);
+  for (let k = start; k < start + countOf(a, it); k++) {
+    if (t.lanes[k].most === SHARE) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Those whose largest size is by their content take `free` in equal parts. */
+function fill(t: Tree, a: Axis, free: f64): void {
+  if (free <= NOTHING) {
+    return;
+  }
+  let count = 0.0;
+  for (let k = a.first; k < a.end; k++) {
+    count += t.lanes[k].most === BY_CONTENT && !t.lanes[k].gone ? 1.0 : 0.0;
+  }
+  for (let k = a.first; k < a.end; k++) {
+    const lane = t.lanes[k];
+    if (lane.most === BY_CONTENT && !lane.gone) {
+      lane.size += free / count;
+    }
+  }
+}
+
+/**
+ * Gives `space` in equal parts to the lanes that aren't `frozen`, in their `part`, each no more than up to its limit
+ * (`limits`: one without a limit yet, or that is open, takes all, and the others nothing). Returns what is left.
+ */
+function handOut(t: Tree, first: i64, end: i64, space: f64, limits: bool): f64 {
+  let left = space;
+  while (left > 0.0) {
+    let count = 0.0;
+    for (let k = first; k < end; k++) {
+      count += t.lanes[k].frozen ? 0.0 : 1.0;
+    }
+    if (count === 0.0) {
+      return left;
+    }
+    const each = left / count;
+    let full = false;
+    for (let k = first; k < end; k++) {
+      const lane = t.lanes[k];
+      if (lane.frozen) {
+        continue;
+      }
+      const most =
+        limits ? lane.open || lane.limit === Infinity ? Infinity : 0.0 : lane.limit - lane.size;
+      if (most <= each) {
+        lane.part = Math.max(0.0, most);
+        left -= lane.part;
+        lane.frozen = true;
+        full = true;
+      }
+    }
+    if (!full) {
+      for (let k = first; k < end; k++) {
+        const lane = t.lanes[k];
+        lane.part = lane.frozen ? lane.part : each;
+      }
+      return 0.0;
+    }
+  }
+  return Math.max(0.0, left);
+}
+
+/** The steps in which what is in several lanes makes them larger: the first three their sizes, the others their limits. */
+const FLOORS: i32 = 0;
+const LEASTS: i32 = 1;
+const MOSTS: i32 = 2;
+const LEAST_LIMITS: i32 = 3;
+const MOST_LIMITS: i32 = 4;
+
+/** The sizes and limits of the lanes that go by their content (12.5): first by what is in one alone, then by what is in two … */
+function fitContents(t: Tree, a: Axis, shares: bool): void {
+  for (let k = a.first; k < a.end; k++) {
+    t.lanes[k].more = -1.0;
+    t.lanes[k].open = false;
+  }
+  let widest: i64 = 1;
+  let shared = false;
+  for (let i = a.from; i < a.to; i++) {
+    const it = t.items[i];
+    const count = countOf(a, it);
+    // (Asked for again and again below.)
+    it.frozen = shares && sharing(t, a, it);
+    shared = shared || it.frozen;
+    if (it.frozen) {
+      continue;
+    }
+    if (count > 1) {
+      widest = larger(widest, count);
+      continue;
+    }
+    const lane = t.lanes[firstOf(a, it)];
+    if (byContent(lane.least)) {
+      lane.size = Math.max(
+        lane.size,
+        lane.least === BY_CONTENT ? it.floor : lane.least === BY_LEAST ? it.few : it.much,
+      );
+    }
+    if (byContent(lane.most)) {
+      lane.more = Math.max(lane.more, lane.most === BY_LEAST ? it.few : it.much);
+    }
+  }
+  for (let k = a.first; k < a.end; k++) {
+    const lane = t.lanes[k];
+    lane.limit = Math.max(lane.size, lane.more >= 0.0 ? lane.more : lane.limit);
+  }
+  for (let count: i64 = 2; count <= widest; count++) {
+    fitSpans(t, a, count);
+  }
+  if (shared) {
+    fitSpans(t, a, 0);
+  }
+}
+
+/** The same for the items in `count` lanes; 0: for all that are in one with a share, which alone grow then. */
+function fitSpans(t: Tree, a: Axis, count: i64): void {
+  let some = false;
+  for (let i = a.from; i < a.to && !some; i++) {
+    some = t.items[i].frozen ? count === 0 : countOf(a, t.items[i]) === count;
+  }
+  if (!some) {
+    return;
+  }
+  for (let step = FLOORS; step <= (count === 0 ? MOSTS : MOST_LIMITS); step++) {
+    for (let k = a.first; k < a.end; k++) {
+      t.lanes[k].more = -1.0;
+    }
+    for (let i = a.from; i < a.to; i++) {
+      const it = t.items[i];
+      if (it.frozen ? count !== 0 : countOf(a, it) !== count) {
+        continue;
+      }
+      const want =
+        step === FLOORS ? it.floor : step === LEASTS || step === LEAST_LIMITS ? it.few : it.much;
+      enlarge(t, a, it, want, step);
+    }
+    for (let k = a.first; k < a.end; k++) {
+      const lane = t.lanes[k];
+      if (step >= LEAST_LIMITS) {
+        const none = lane.limit === Infinity;
+        lane.limit = lane.more >= 0.0 ? (none ? lane.size : lane.limit) + lane.more : lane.limit;
+        lane.open = step === LEAST_LIMITS && none && lane.more >= 0.0;
+      } else {
+        lane.size += Math.max(0.0, lane.more);
+        lane.limit = step === MOSTS ? Math.max(lane.limit, lane.size) : lane.limit;
+      }
+    }
+  }
+}
+
+/** Whether the lane grows in this step. */
+function grows(lane: Lane, step: i32): bool {
+  switch (step) {
+    case FLOORS:
+      return byContent(lane.least);
+    case LEASTS:
+      return lane.least === BY_LEAST || lane.least === BY_MOST;
+    case MOSTS:
+      return lane.least === BY_MOST;
+    case LEAST_LIMITS:
+      return byContent(lane.most);
+  }
+  return lane.most === BY_CONTENT || lane.most === BY_MOST;
+}
+
+/** Gives the lanes the item is in what they lack for `want` (12.5.1): in `more` is the most that any item asked for. */
+function enlarge(t: Tree, a: Axis, it: Item, want: f64, step: i32): void {
+  const start = firstOf(a, it);
+  const end = start + countOf(a, it);
+  let space = want - a.gap * ((end - start - 1) as f64);
+  let [some, weight, beyond] = [0.0, 0.0, 0.0];
+  for (let k = start; k < end; k++) {
+    const lane = t.lanes[k];
+    space -= step >= LEAST_LIMITS && lane.limit < Infinity ? lane.limit : lane.size;
+    lane.part = 0.0;
+    lane.frozen = !grows(lane, step) || it.frozen && lane.most !== SHARE;
+    if (!lane.frozen) {
+      some += 1.0;
+      weight += lane.most === SHARE ? lane.mostSize : 0.0;
+      beyond += goesBeyond(lane, step) ? 1.0 : 0.0;
+    }
+  }
+  if (some === 0.0) {
+    return;
+  }
+  space = Math.max(0.0, space);
+  if (it.frozen) {
+    for (let k = start; k < end; k++) {
+      const lane = t.lanes[k];
+      if (!lane.frozen) {
+        lane.more = Math.max(
+          lane.more,
+          weight > 0.0 ? space * lane.mostSize / weight : space / some,
+        );
+      }
+    }
+    return;
+  }
+  const left = handOut(t, start, end, space, step >= LEAST_LIMITS);
+  for (let k = start; k < end; k++) {
+    const lane = t.lanes[k];
+    if (grows(lane, step)) {
+      const share = beyond === 0.0 ? left / some : goesBeyond(lane, step) ? left / beyond : 0.0;
+      lane.more = Math.max(lane.more, lane.part + share);
+    }
+  }
+}
+
+/** Whether it goes on growing beyond its limit before the others do. */
+function goesBeyond(lane: Lane, step: i32): bool {
+  if (step === MOSTS) {
+    return lane.most === BY_CONTENT || lane.most === BY_MOST;
+  }
+  return step >= LEAST_LIMITS || byContent(lane.most);
+}

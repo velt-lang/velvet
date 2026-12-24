@@ -1,0 +1,226 @@
+// layout: grids, beyond what the browser's cases say: what is ours alone, and what a change in one costs.
+import {
+  AUTO_TRACK,
+  BY_CONTENT,
+  FILL,
+  GridStyle,
+  layout,
+  LayoutStyle,
+  NONE,
+  points,
+  POINTS,
+  SHARE,
+  Track,
+  Tree,
+} from "../src/lib";
+import { describe, expect, it } from "velt/test";
+
+const fixed = (size: f64): Track => ({
+  least: POINTS,
+  leastSize: size,
+  most: POINTS,
+  mostSize: size,
+});
+const FR: Track = { least: BY_CONTENT, leastSize: 0.0, most: SHARE, mostSize: 1.0 };
+/** A share that may be narrower than what is in it. */
+const LOOSE: Track = { least: POINTS, leastSize: 0.0, most: SHARE, mostSize: 1.0 };
+
+/** A tree whose texts are 60 by 10, or 30 by 20 where they have less room. */
+class Page {
+  readonly tree: Tree = new Tree();
+  readonly root: i32;
+  /** How often a text was measured. */
+  asked: i64 = 0;
+  /** How wide each text is. */
+  readonly wide: f64[] = [];
+
+  constructor(set: (g: GridStyle, s: LayoutStyle) => void) {
+    this.root = this.add(
+      NONE,
+      (s) => {
+        const g = new GridStyle();
+        s.justify = 6;
+        set(g, s);
+        s.grid = g;
+      },
+      0.0,
+    );
+  }
+
+  add(parent: i32, set: (s: LayoutStyle) => void, wide: f64 = 0.0): i32 {
+    const t = this.tree;
+    const id = t.create();
+    const s = new LayoutStyle();
+    set(s);
+    t.measured[id] = wide > 0.0;
+    t.setStyle(id, s);
+    if (parent !== NONE) {
+      t.insert(parent, id);
+    }
+    this.wide.push(wide);
+    return id;
+  }
+
+  /** The boxes of the root's children: `x,y,width,height`. */
+  lay(width: f64, height: f64): string {
+    const t = this.tree;
+    this.asked = 0;
+    layout(t, this.root, width, height, (id, room) => {
+      this.asked += 1;
+      const w = this.wide[id];
+      return room >= w ? [w, 10.0] : [w / 2.0, 20.0];
+    });
+    const out: string[] = [];
+    for (let k = t.first[this.root]; k !== NONE; k = t.next[k]) {
+      out.push([t.x[k], t.y[k], t.width[k], t.height[k]].join());
+    }
+    return out.join(" ");
+  }
+}
+
+const sized = (width: f64, height: f64) => (s: LayoutStyle) => {
+  s.width = points(width);
+  s.height = points(height);
+};
+
+describe("a grid", () => {
+  it("puts all who name no cell in the first one when its children are a stack", () => {
+    const page = new Page((g, _) => {
+      g.flow = 2;
+    });
+    const stack = new GridStyle();
+    stack.flow = 2;
+    const inner = page.add(page.root, (s) => {
+      s.grid = stack;
+      s.justify = 6;
+      s.align = 1;
+      s.justifySelf = 1;
+      s.alignSelf = 1;
+    });
+    const kids = [
+      page.add(inner, sized(30.0, 10.0)),
+      page.add(inner, sized(10.0, 25.0)),
+      page.add(inner, (s) => {
+        s.absolute = true;
+        s.width = points(99.0);
+        s.height = points(99.0);
+      }),
+      page.add(inner, (s) => {
+        s.cellColumn = 2;
+        s.width = points(7.0);
+      }),
+    ];
+    // As large as the largest, and the one that names the second column beside them.
+    expect(page.lay(200.0, 100.0)).toBe("0,0,37,25");
+    const t = page.tree;
+    expect(kids.map((k) => `${t.x[k]},${t.y[k]}`).join(" ")).toBe("0,0 0,0 0,0 30,0");
+  });
+
+  it("counts from the last track named, and no further back than the first", () => {
+    const page = new Page((g, s) => {
+      g.columns = [fixed(10.0), fixed(20.0), fixed(30.0)];
+      s.justify = 0;
+    });
+    for (const at of [-1, -2, -3, -9] as i32[]) {
+      page.add(page.root, (s) => {
+        s.cellColumn = at;
+        s.cellRow = 1;
+        s.height = points(5.0);
+      });
+    }
+    expect(page.lay(200.0, 100.0)).toBe("30,0,30,5 10,0,20,5 0,0,10,5 0,0,10,5");
+  });
+
+  it(
+    "begins its tracks at its start when it scrolls and they are too large to be in the middle",
+    () => {
+      const place = (scrolls: bool) => {
+        const page = new Page((g, s) => {
+          g.columns = [fixed(300.0)];
+          g.rows = [fixed(200.0)];
+          s.justify = 1;
+          s.alignContent = 2;
+          s.scrollX = scrolls;
+          s.scrollY = scrolls;
+        });
+        page.add(page.root, (_) => {});
+        return page.lay(100.0, 100.0);
+      };
+      expect(place(false)).toBe("-100,-50,300,200");
+      expect(place(true)).toBe("0,0,300,200");
+    },
+  );
+
+  it("asks no text for its least width where the columns don't go by it", () => {
+    const page = new Page((g, _) => {
+      g.columns = [LOOSE, LOOSE];
+    });
+    for (let i = 0; i < 10; i++) {
+      page.add(page.root, (_) => {}, 60.0);
+    }
+    const _ = page.lay(200.0, 400.0);
+    expect(page.asked).toBe(10);
+  });
+
+  /** `count` cards of a text each, as many in a row as fit. */
+  function cards(count: i64, most: Track): Page {
+    const page = new Page((g, s) => {
+      g.columns = [most];
+      g.manyColumns = FILL;
+      s.gap = 4.0;
+    });
+    for (let i: i64 = 0; i < count; i++) {
+      const card = page.add(page.root, (s) => {
+        s.paddingLeft = 5.0;
+      });
+      page.add(card, (_) => {}, 60.0);
+    }
+    return page;
+  }
+  const CARD: Track = { least: POINTS, leastSize: 90.0, most: SHARE, mostSize: 1.0 };
+
+  it("of 1,000 cells looks at the one that changed, when it stays as large", () => {
+    const page = cards(1000, CARD);
+    const before = page.lay(1000.0, 800.0);
+    expect(page.asked).toBe(1000);
+    const text = page.tree.last[page.tree.first[page.root]];
+    page.wide[text] = 40.0;
+    page.tree.touch(text);
+    expect(page.lay(1000.0, 800.0)).toBe(before);
+    expect(page.asked).toBe(1);
+    expect(page.tree.visits <= 6).toBe(true);
+    // One that is higher now lays out the grid; the other cells say what they said.
+    page.wide[text] = 150.0;
+    page.tree.touch(text);
+    expect(page.lay(1000.0, 800.0) !== before).toBe(true);
+    expect(page.asked <= 2).toBe(true);
+  });
+
+  it("does no more than twice as much for each level, however deep grids are in grids", () => {
+    const visits = (deep: i64, columns: Track[]) => {
+      const page = new Page((g, _) => {
+        g.columns = columns;
+      });
+      const own = new GridStyle();
+      own.columns = columns;
+      let at = page.root;
+      for (let i: i64 = 1; i < deep; i++) {
+        page.add(at, (_) => {}, 60.0);
+        at = page.add(at, (s) => {
+          s.grid = own;
+          s.justify = 6;
+        });
+      }
+      page.add(at, (_) => {}, 60.0);
+      const _ = page.lay(500.0, 400.0);
+      return page.tree.visits as f64;
+    };
+    for (const columns of [
+      [AUTO_TRACK, AUTO_TRACK],
+      [FR, AUTO_TRACK],
+    ]) {
+      const [six, twelve] = [visits(6, columns), visits(12, columns)];
+      expect(twelve < six * 2.6 ? "" : `${six} at 6, ${twelve} at 12`).toBe("");
+    }
+  });
+});

@@ -1,6 +1,7 @@
 // layout (internal): flexbox as CSS has it (css-flexbox-1, section 9): lays out a node's children in lines,
 // and its absolute children.
 
+import { leastBound } from "./bound";
 import { placeAbsolute } from "./absolute";
 import { place } from "./box";
 import {
@@ -18,6 +19,7 @@ import { breakLines, CLOSE, crossPlace, longest, share, spread, taken } from "./
 import { Item, NO_BASE } from "./memo";
 import {
   across,
+  asks,
   clamp,
   cuts,
   down,
@@ -98,6 +100,9 @@ export function flex(
     room = clamp(content, least, most);
   }
   if ((row ? s.scrollX : s.scrollY) && !wraps && to > from) {
+    if (row) {
+      askLeast(t, from, to, innerW, shareOf, measure);
+    }
     room = Math.max(room, taken(t, from, gap));
   }
 
@@ -245,8 +250,16 @@ function shareLine(
 ): f64 {
   const row = s.row;
   const end = t.items[i].end;
-  const free = room - taken(t, i, gap);
+  let free = room - taken(t, i, gap);
   const given = room - gap * ((end - i - 1) as f64);
+  if (row && unknown(t, i, end)) {
+    share(t, i, end, given, true);
+    // (Rows in rows that each try and fail would lay out what is in them once more for each of them: only the outermost tries.)
+    if (free <= 0.0 || t.trying || !wideEnough(t, i, end, innerW, crossRoom, shareOf, measure)) {
+      askLeast(t, i, end, innerW, shareOf, measure);
+      free = room - taken(t, i, gap);
+    }
+  }
   if (free < 0.0) {
     for (let k = i; k < end; k++) {
       const it = t.items[k];
@@ -283,6 +296,64 @@ function shareLine(
   return Math.max(0.0, size, up + under);
 }
 
+/** Some item of the row has a least width that nobody worked out. */
+function unknown(t: Tree, from: i64, to: i64): bool {
+  for (let k = from; k < to; k++) {
+    if (t.items[k].minUnknown) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Works those out: from here on the items are as if that had been done at first. */
+function askLeast(t: Tree, from: i64, to: i64, innerW: f64, shareOf: f64, measure: Measure): void {
+  for (let k = from; k < to; k++) {
+    const it = t.items[k];
+    if (it.minUnknown) {
+      leastRow(t, it, innerW, shareOf, measure);
+      it.wanted = clamp(it.basis, it.min, it.max);
+    }
+  }
+}
+
+/**
+ * Whether each item whose least width isn't known surely got no less than that. What is in them is laid out in the width
+ * they got to see it, which is then done. If all did, they got what they would have got with those widths known: a limit
+ * that nobody comes near changes nothing in how a line is shared.
+ */
+function wideEnough(
+  t: Tree,
+  from: i64,
+  to: i64,
+  innerW: f64,
+  crossRoom: f64,
+  shareOf: f64,
+  measure: Measure,
+): bool {
+  t.trying = true;
+  let enough = true;
+  for (let k = from; k < to && enough; k++) {
+    const it = t.items[k];
+    if (!it.minUnknown) {
+      continue;
+    }
+    if (it.whole >= 0.0 || it.stretch && crossRoom >= 0.0) {
+      // Its height is known already.
+      const inside = it.whole >= 0.0 ? it.whole : Math.max(0.0, it.cross - down(t.style[it.id]));
+      place(t, it.id, it.main, it.cross, inside, false, measure);
+    } else {
+      crossSize(t, it, true, innerW, crossRoom, shareOf, true, measure);
+      // Not known yet for who asks next: in another width it is another.
+      it.cross = -1.0;
+    }
+    // (As good as the same isn't surely less: the rounding would be another one.)
+    enough = leastBound(t, it.id) <= it.main - CLOSE;
+  }
+  t.trying = false;
+  return enough;
+}
+
 /** How many margins of the items from `i` to `end` take what is left of their line. */
 function autosOf(t: Tree, i: i64, end: i64, row: bool): f64 {
   let autos = 0.0;
@@ -295,7 +366,7 @@ function autosOf(t: Tree, i: i64, end: i64, row: bool): f64 {
 }
 
 /** Places `id`'s absolute children; false when one of them only remembers its box. */
-function placeLoose(
+export function placeLoose(
   t: Tree,
   id: i32,
   width: f64,
@@ -317,7 +388,9 @@ function placeLoose(
 }
 
 /** From the top of the item's box to its baseline: its children are placed to know. */
-function baselineOf(t: Tree, it: Item, measure: Measure): f64 {
+export function baselineOf(t: Tree, it: Item, measure: Measure): f64 {
+  // (The box it was asked for last.)
+  asks(t, it.id, t.width[it.id] !== it.main || t.height[it.id] !== it.cross);
   place(t, it.id, it.main, it.cross, it.whole, false, measure);
   const b = t.memo[it.id].base;
   return b !== NO_BASE ? b : it.cross;
