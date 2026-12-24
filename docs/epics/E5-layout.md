@@ -70,10 +70,11 @@ would lay out all), a share in per cent as a column (`fr` leaves room for the ga
 that move by `transition`.
 
 **How it is made** (`packages/layout/src`): `cells.velt` says who is in which cell, `tracks.velt` how large the columns and rows
-are from what the items bring to them, `bring.velt` asks the items for that, and `grid.velt` places them. The columns come first, then the rows;
-where a child's width follows from its height (an aspect ratio), both once more. In a column with a share a text isn't asked for its
-longest word at first: what is in the column is laid out, and only when a word may be wider than that all are asked (as in flexbox). `Tree`'s nodes and what is remembered of them are
-those of flexbox, so a change goes up as far as something else follows from it, and no further.
+are from what the items bring to them, `bring.velt` asks the items for that, and `grid.velt` places them. The columns come first,
+then the rows; where a child's width follows from its height (an aspect ratio), both once more. In a column with a share a text
+isn't asked for its longest word at first: what is in the column is laid out, and only when a word may be wider than that all are
+asked (as in flexbox). `Tree`'s nodes and what is remembered of them are those of flexbox, so a change goes up as far as something
+else follows from it, and no further.
 
 **How it is proven**
 - `packages/layout/cases` lays out 792 grids in a browser: 392 written by hand, all the same to half a point, and 400 made by
