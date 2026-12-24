@@ -14,6 +14,7 @@
 
 #include "bus.h"
 #include "linux.h"
+#include "memory.h"
 
 static int stopped;
 // Made once and kept for the process's life: `vui_wake` uses it on any thread.
@@ -55,7 +56,7 @@ void vui_run(vui_turn turn, void *context) {
     if (here) here->prepare();
     // (Telling of events may have run a turn, which ended it: the window system is still given its turn to read.)
     double due = stopped ? 0 : vui_due();
-    int wait = due < 0 ? -1 : (int)ceil(fmin(due, 1000) * 1000);
+    int wait = memory_wait(due < 0 ? -1 : (int)ceil(fmin(due, 1000) * 1000));
     struct pollfd fds[8] = {{.fd = wake_fd, .events = POLLIN},
                             {.fd = here ? here->fd() : -1, .events = POLLIN},
                             {.fd = vui_pads_fd(), .events = POLLIN},
@@ -69,6 +70,7 @@ void vui_run(vui_turn turn, void *context) {
       perror("velvet: the loop can't wait");
       abort();
     }
+    memory_waited(!n, wait);
     if (here) here->read(n > 0 && fds[1].revents);
     if (n > 0 && fds[2].revents) vui_pads_read();
     if (n > 0 && fds[3].revents && vui_clip_fd() == fds[3].fd) vui_clip_read();
