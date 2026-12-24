@@ -1,0 +1,878 @@
+// devtools: the panel of the tools for a scene: what a click chooses, what it says, how a number is changed, and what it
+// takes from the game. A program of its own, with the 3D engine, the physics and the user interface in it.
+
+import { elements } from "velvet";
+import { describe, expect, it } from "velt/test";
+import { Game, Inspector, Part } from "velvet-game";
+import { errorCount, Format, loseGpuForTest, reopenGpu, Texture, TextureUse } from "velvet-gpu";
+import * as physics from "velvet-physics";
+import { Shape } from "velvet-physics";
+import { Event, Key, Mods } from "velvet-platform";
+import {
+  Camera,
+  Geometry,
+  Mat4,
+  Material,
+  Object3D,
+  Quat,
+  rgb,
+  Skin,
+  Vec3,
+  vec3,
+  World,
+} from "velvet-scene3d";
+import { written } from "../src/rows";
+import { SceneTools } from "../src/scene";
+
+const ZERO = vec3(0.0, 0.0, 0.0);
+const Z = vec3(0.0, 0.0, 1.0);
+/** Of the picture, in points; and where the panel begins in it. */
+const [WIDTH, HEIGHT]: [f64, f64] = [800.0, 600.0];
+const LEFT: f64 = WIDTH - 12.0 - 260.0;
+
+function picture(scale: f64): Texture {
+  const [w, h] = [(WIDTH * scale) as i32, (HEIGHT * scale) as i32];
+  return Texture.create(w, h, Format.Rgba8, TextureUse.Target | TextureUse.Read);
+}
+
+/** A scene of ten metres' height as seen from the front, a game, and tools in it; without a renderer. */
+class Desk {
+  readonly scene: World = new World();
+  readonly bodies: physics.World = new physics.World({ gravity: ZERO });
+  readonly camera: Camera;
+  readonly tools: SceneTools;
+  readonly game: Game;
+  /** What the game's own part heard, which is asked after the tools. */
+  readonly heard: string[] = [];
+  /** One, in a list that the game has too: another device needs another. */
+  readonly #target: Texture[];
+  readonly #scale: f64;
+  #now: f64 = 50.0;
+
+  constructor(steers: bool = true, panel: bool = true, scale: f64 = 1.0) {
+    this.camera = new Camera({
+      position: vec3(0.0, 0.0, 10.0),
+      lookAt: ZERO,
+      fov: 2.0 * Math.atan(0.5),
+    });
+    this.#scale = scale;
+    this.#target = [picture(scale)];
+    const { scene, camera, bodies } = this;
+    const target = this.#target;
+    const tools = new SceneTools({ scene, camera, bodies, shown: true, panel });
+    this.tools = tools;
+    this.game = new Game({
+      physics: (dt) => bodies.step(dt),
+      picture: () => {
+        tools.paint(target[0], scale);
+        return true;
+      },
+    });
+    this.game.use(new Hears(this.heard));
+    this.game.use(tools);
+    if (steers) {
+      tools.steer(this.game.loop);
+    }
+  }
+
+  /** The graphics device is gone, and there is another. */
+  lose(): void {
+    loseGpuForTest();
+    reopenGpu();
+    this.#target[0] = picture(this.#scale);
+  }
+
+  /** How many pixels of the panel's place aren't empty. */
+  get filled(): i64 {
+    const { width, height } = this.#target[0];
+    const pixels = this.#target[0].read();
+    let n: i64 = 0;
+    for (let y: i64 = 0; y < (height as i64); y++) {
+      for (let x = LEFT as i64; x < (width as i64); x++) {
+        n += pixels[(y * (width as i64) + x) * 4 + 3] > 0 ? 1 : 0;
+      }
+    }
+    return n;
+  }
+
+  /** So many pictures, 60 a second. */
+  go(pictures: i64 = 1): void {
+    const before = errorCount();
+    for (let i: i64 = 0; i < pictures; i++) {
+      this.#now += 1.0 / 60.0;
+      this.game.frame(this.#now);
+    }
+    expect(errorCount()).toBe(before);
+  }
+
+  /** Where the place `x`, `y` of the plane z = 0 is seen. */
+  at(x: f64, y: f64): [f64, f64] {
+    return [WIDTH / 2.0 + x * 60.0, HEIGHT / 2.0 - y * 60.0];
+  }
+
+  button(pressed: bool, x: f64, y: f64, button: i32 = 0): bool {
+    return this.game.event({
+      kind: "mouseButton",
+      button,
+      pressed,
+      mods: 0,
+      clicks: 1,
+      x,
+      y,
+      time: this.#now,
+    });
+  }
+
+  /** A click at a place of the picture; then a picture, and what is chosen. */
+  click(x: f64, y: f64): string {
+    this.button(true, x, y);
+    this.button(false, x, y);
+    this.go();
+    return this.tools.chosen;
+  }
+
+  clickOn(x: f64, y: f64): string {
+    const [px, py] = this.at(x, y);
+    return this.click(px, py);
+  }
+
+  key(k: i32, mods: i32 = 0): bool {
+    const e = (pressed: bool): Event => ({
+      kind: "key",
+      key: k,
+      pressed,
+      repeat: false,
+      mods,
+      scancode: 0,
+    });
+    const taken = this.game.event(e(true));
+    this.game.event(e(false));
+    this.go();
+    return taken;
+  }
+
+  /** All that the panel says. */
+  get says(): string {
+    const stage = this.tools.board?.stage ?? null;
+    return stage === null ? "" : stage.dump();
+  }
+
+  /** What has this label in the panel. */
+  #find(label: string): i32 {
+    const stage = this.tools.board?.stage ?? null;
+    for (let id: i32 = 0; stage !== null && (id as i64) < (elements.label.length as i64); id++) {
+      if (elements.label[id] === label) {
+        // (Not one of a panel that another test left.)
+        let top = id;
+        while (elements.tree.parent[top] >= 0) {
+          top = elements.tree.parent[top];
+        }
+        if (top === stage.root) {
+          return id;
+        }
+      }
+    }
+    throw new Error(`the panel has no "${label}": ${this.says}`);
+  }
+
+  /** Its middle, as the picture has it. */
+  middle(label: string): [f64, f64] {
+    const id = this.#find(label);
+    const [x, y] = elements.origin(id);
+    const [w, h] = [elements.tree.width[id], elements.tree.height[id]];
+    return [LEFT + x + w / 2.0, 12.0 + y + h / 2.0];
+  }
+
+  /** What stands in the number's field of this label. */
+  value(label: string): string {
+    return elements.fieldIn(this.#find(label))?.editor.text ?? "no field";
+  }
+
+  /** Types `text` over the number of this label, without ending it. */
+  over(label: string, text: string): void {
+    const [x, y] = this.middle(label);
+    this.click(x, y);
+    this.key(Key.A, Mods.Control);
+    for (const c of text) {
+      this.game.event({ kind: "text", text: c });
+    }
+    this.go();
+  }
+
+  type(label: string, text: string): void {
+    this.over(label, text);
+    this.key(Key.Enter);
+  }
+
+  end(): void {
+    this.game.dispose();
+    this.#target[0].dispose();
+  }
+}
+
+/** Says what the game hears once the tools have had their turn. */
+class Hears extends Part {
+  readonly #heard: string[];
+
+  constructor(heard: string[]) {
+    super();
+    this.#heard = heard;
+  }
+
+  override event(e: Event): bool {
+    this.#heard.push(
+      e.kind === "mouseButton"
+        ? e.pressed ? "down" : "up"
+        : e.kind === "key" ? `${e.pressed ? "press" : "release"} ${e.key}` : e.kind,
+    );
+    return false;
+  }
+}
+
+/** Makes bones of them. */
+function skin(w: World, bones: Object3D[]): void {
+  const back = Mat4.compose(ZERO, Quat.none, vec3(1.0, 1.0, 1.0));
+  const geometry = new Geometry({
+    positions: [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+    joints: [0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0],
+    weights: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0],
+  });
+  w.add({
+    geometry,
+    material: new Material({ color: rgb(0x808080) }),
+    skin: new Skin(bones, [back, back]),
+  });
+}
+
+/** A part of somebody else's. */
+class Fan extends Part {
+  speed: f64 = 2.5;
+  on: bool = true;
+  asked: i64 = 0;
+
+  override inspect(by: Inspector): void {
+    by.number(
+      "Fan speed",
+      () => {
+        this.asked += 1;
+        return this.speed;
+      },
+      (to) => {
+        if (to > 9.0) {
+          throw new RangeError("a fan turns 9 times a second at most");
+        }
+        this.speed = to;
+      },
+    );
+    by.flag(
+      "Fan on",
+      () => this.on,
+      (to) => {
+        this.on = to;
+      },
+    );
+    by.flag("Fan broken", () => false);
+    by.text("Fan name", () => `fan ${this.on ? "runs" : "rests"}`);
+  }
+}
+
+/** One that has only a line. */
+class Ray extends Part {
+  override inspect(by: Inspector): void {
+    by.lines((into) => into.line(ZERO, Z, 0xff00ff));
+  }
+}
+
+function box(d: Desk, x: f64, y: f64, canSleep: bool = false): physics.Body {
+  const shape = Shape.box(1.0, 1.0, 1.0);
+  return d.bodies.add({ shape, position: vec3(x, y, 0.0), mass: 4.0, canSleep });
+}
+
+function near(a: f64, b: f64): bool {
+  return Math.abs(a - b) < 1.0e-6;
+}
+
+describe("a click", () => {
+  it("chooses the body that it meets, and nothing where nothing is", () => {
+    const d = new Desk();
+    const [a, b] = [box(d, -3.0, 0.0), box(d, 0.0, 2.0)];
+    d.go();
+    expect(d.says.includes("Click a body")).toBe(true);
+    expect(d.clickOn(-3.0, 0.0)).toBe(`Body ${a.index}`);
+    expect(d.says.includes(`Body ${a.index}`) && d.says.includes("dynamic")).toBe(true);
+    expect(d.clickOn(0.1, 1.9)).toBe(`Body ${b.index}`);
+    expect(d.clickOn(-3.0, -3.0)).toBe("");
+    expect(d.says.includes("Click a body")).toBe(true);
+    d.end();
+  });
+
+  it("means the same place at two pixels a point", () => {
+    const d = new Desk(true, true, 2.0);
+    const a = box(d, -3.0, 2.0);
+    d.go();
+    expect(d.clickOn(-2.7, 1.7)).toBe(`Body ${a.index}`);
+    d.end();
+  });
+
+  it("chooses a joint by its line, before the bodies that it lies in", () => {
+    const d = new Desk();
+    const [a, b] = [box(d, -4.0, 0.0), box(d, -1.0, 0.0)];
+    const j = d.bodies.addJoint({ kind: "hinge", a, b, axis: Z, min: -0.5, max: 0.75 });
+    d.go();
+    expect(d.clickOn(-2.5, 0.05)).toBe(`Joint ${j.index}`);
+    expect(d.clickOn(-1.2, 0.0)).toBe(`Joint ${j.index}`);
+    expect(d.says.includes("hinge")).toBe(true);
+    expect(`${d.value("Min")} ${d.value("Max")}`).toBe("-0.5 0.75");
+    // Beside the line, but on the body.
+    expect(d.clickOn(-1.2, 0.3)).toBe(`Body ${b.index}`);
+    expect(d.clickOn(-2.5, 0.3)).toBe("");
+    d.end();
+  });
+
+  it("chooses a bone or a joint, whichever line is nearer", () => {
+    const d = new Desk();
+    const [a, b] = [box(d, -4.0, 0.0), box(d, -1.0, 0.0)];
+    const j = d.bodies.addJoint({ kind: "hinge", a, b, axis: Z });
+    const root = d.scene.add({ position: vec3(-4.0, 0.08, 0.0) });
+    const tip = d.scene.add({ parent: root, position: vec3(3.0, 0.0, 0.0) });
+    skin(d.scene, [root, tip]);
+    d.go();
+    // Five points lie between the two lines: a click on one is near the other as well.
+    expect(d.clickOn(-2.5, 0.08)).toBe(`Bone ${tip.index}`);
+    expect(d.clickOn(-2.5, 0.0)).toBe(`Joint ${j.index}`);
+    d.end();
+  });
+
+  it("chooses a joint whose line goes on behind the camera", () => {
+    const d = new Desk();
+    const shape = Shape.box(1.0, 1.0, 1.0);
+    const a = d.bodies.add({ shape, position: vec3(-2.0, -1.0, 0.0), canSleep: false });
+    const b = d.bodies.add({ shape, position: vec3(2.0, -1.0, 20.0), canSleep: false });
+    const j = d.bodies.addJoint({ kind: "ball", a, b });
+    d.go();
+    // A quarter of its way, five metres before the camera.
+    expect(d.click(WIDTH / 2.0 - 120.0, HEIGHT / 2.0 + 120.0)).toBe(`Joint ${j.index}`);
+    d.end();
+  });
+
+  it("chooses the bone whose line is nearest", () => {
+    const d = new Desk();
+    const w = d.scene;
+    const root = w.add({ position: vec3(-3.0, -1.0, 0.0) });
+    const tip = w.add({ parent: root, position: vec3(0.0, 2.0, 0.0) });
+    skin(w, [root, tip]);
+    d.go();
+    expect(d.clickOn(-3.05, 0.3)).toBe(`Bone ${tip.index}`);
+    expect(d.clickOn(-3.0, -1.05)).toBe(`Bone ${root.index}`);
+    d.type("Position x", "-2");
+    expect(w.position(root).x).toBe(-2.0);
+    w.remove(tip);
+    expect(d.clickOn(-2.0, 0.3)).toBe("");
+    d.end();
+  });
+
+  it("is one only when the mouse stays where it is, and the game hears of it all the same", () => {
+    const d = new Desk();
+    const a = box(d, -3.0, 0.0);
+    d.go();
+    const [x, y] = d.at(-3.0, 0.0);
+    d.heard.length = 0;
+    d.button(true, x - 20.0, y);
+    d.button(false, x, y);
+    expect(d.tools.chosen).toBe("");
+    d.button(true, x - 3.0, y);
+    d.button(false, x, y);
+    expect(d.tools.chosen).toBe(`Body ${a.index}`);
+    expect(d.heard.join(" ")).toBe("down up down up");
+    d.end();
+  });
+
+  it("means the middle of the picture while the pointer is locked", () => {
+    const d = new Desk();
+    const a = box(d, 0.0, 0.0);
+    d.go();
+    d.game.event({ kind: "pointerLock", locked: true });
+    expect(d.click(3.0, 3.0)).toBe(`Body ${a.index}`);
+    d.game.event({ kind: "pointerLock", locked: false });
+    expect(d.click(3.0, 3.0)).toBe("");
+    d.end();
+  });
+});
+
+describe("the mouse on the panel", () => {
+  it("is the panel's, but not when it was pressed on the game", () => {
+    const d = new Desk();
+    const a = box(d, -3.0, 0.0);
+    d.go();
+    d.clickOn(-3.0, 0.0);
+    const says = d.says;
+    d.heard.length = 0;
+    // A camera that is drawn over the panel, and let go there: on what can be pressed, too.
+    const [x, y] = d.middle("Mass");
+    const move = (x: f64, y: f64) => d.game.event({ kind: "mouseMove", x, y, mods: 0, time: 0.0 });
+    d.button(true, 300.0, 100.0);
+    expect(move(400.0, y)).toBe(false);
+    expect(move(x, y)).toBe(false);
+    expect(d.button(false, x, y)).toBe(false);
+    expect(d.heard.join(" ")).toBe("down mouseMove mouseMove up");
+    d.go();
+    expect(d.tools.chosen).toBe(`Body ${a.index}`);
+    expect(d.says).toBe(says);
+    expect(d.tools.changed).toBe(false);
+    expect(d.tools.board?.stage?.textInput === null).toBe(true);
+    // And one that begins on the panel is the panel's to its end.
+    d.heard.length = 0;
+    expect(move(x, y)).toBe(true);
+    expect(d.button(true, x, y)).toBe(true);
+    expect(move(300.0, 100.0)).toBe(true);
+    expect(d.button(false, 300.0, 100.0)).toBe(true);
+    expect(move(300.0, 100.0)).toBe(false);
+    expect(d.heard.join(" ")).toBe("mouseMove");
+    expect(d.tools.chosen).toBe(`Body ${a.index}`);
+    d.end();
+  });
+});
+
+describe("two buttons of the mouse", () => {
+  it("are whose the first one is, each until it is up", () => {
+    const d = new Desk();
+    const fan = d.game.use(new Fan());
+    d.tools.look(fan);
+    d.go();
+    const [x, y] = d.middle("Fan on");
+    d.heard.length = 0;
+    // The left one is held on a switch while the right one goes down and up.
+    expect(d.button(true, x, y)).toBe(true);
+    expect(d.button(true, x, y, 1)).toBe(true);
+    expect(d.button(false, x, y, 1)).toBe(true);
+    expect(d.button(false, x, y)).toBe(true);
+    d.go();
+    expect(`${fan.on} ${d.heard.length}`).toBe("false 0");
+    // Not pressed any more: the mouse is the game's again.
+    const move = d.game.event({ kind: "mouseMove", x: 300.0, y: 100.0, mods: 0, time: 0.0 });
+    expect(move).toBe(false);
+    // And the other way round: the game's, over the panel.
+    d.heard.length = 0;
+    expect(d.button(true, 300.0, 100.0)).toBe(false);
+    expect(d.button(true, x, y, 1)).toBe(false);
+    expect(d.button(false, x, y, 1)).toBe(false);
+    expect(d.game.event({ kind: "mouseMove", x, y, mods: 0, time: 0.0 })).toBe(false);
+    expect(d.button(false, x, y)).toBe(false);
+    expect(d.heard.join(" ")).toBe("down down up mouseMove up");
+    expect(d.game.event({ kind: "mouseMove", x, y, mods: 0, time: 0.0 })).toBe(true);
+    expect(fan.on).toBe(false);
+    d.end();
+  });
+});
+
+describe("a lost graphics device", () => {
+  it("has the panel drawn on the next one, though the game stands and no number changes", () => {
+    const d = new Desk();
+    d.tools.look(d.game.use(new Fan()));
+    d.go(30);
+    d.key(Key.F5);
+    d.go(2);
+    const before = d.filled;
+    expect(before > 20000).toBe(true);
+    d.lose();
+    d.go();
+    expect(d.filled).toBe(before);
+    d.go(2);
+    expect(d.filled).toBe(before);
+    d.end();
+  });
+});
+
+describe("a number", () => {
+  it("is asked for four times a second, and never while the tools are hidden", () => {
+    const d = new Desk();
+    const fan = d.game.use(new Fan());
+    d.tools.look(fan);
+    d.go(30);
+    const before = fan.asked;
+    d.go(120);
+    expect(fan.asked - before).toBe(8);
+    fan.speed = 7.25;
+    d.go(16);
+    expect(d.value("Fan speed")).toBe("7.25");
+    d.tools.shown = false;
+    const hidden = fan.asked;
+    d.go(60);
+    expect(fan.asked).toBe(hidden);
+    d.end();
+  });
+
+  it("that stays has nothing drawn anew", () => {
+    const d = new Desk();
+    d.tools.look(d.game.use(new Fan()));
+    d.go(30);
+    const before = d.tools.board?.drawn ?? 0;
+    d.go(60);
+    expect((d.tools.board?.drawn ?? -1) - before).toBe(0);
+    d.end();
+  });
+
+  it("that is typed has a caret that blinks, though nothing happens", () => {
+    const d = new Desk();
+    d.tools.look(d.game.use(new Fan()));
+    d.go();
+    const stage = d.tools.board?.stage ?? null;
+    let now = 1000.0;
+    if (stage !== null) {
+      stage.clock = () => now;
+    }
+    const [x, y] = d.middle("Fan speed");
+    d.click(x, y);
+    d.go(3);
+    const before = d.tools.board?.drawn ?? 0;
+    d.go(3);
+    expect((d.tools.board?.drawn ?? 0) - before).toBe(0);
+    for (let i = 0; i < 4; i++) {
+      now += 0.6;
+      d.go();
+    }
+    expect((d.tools.board?.drawn ?? 0) - before).toBe(4);
+    d.end();
+  });
+
+  it("typed over goes to the call that a game has for it", () => {
+    const d = new Desk();
+    const a = box(d, -3.0, 0.0);
+    d.go();
+    d.clickOn(-3.0, 0.0);
+    expect(d.tools.changed).toBe(false);
+    expect(d.says.includes("Changed by hand")).toBe(false);
+    d.over("Mass", "12.5");
+    expect(near(d.bodies.mass(a), 4.0)).toBe(true);
+    d.key(Key.Enter);
+    expect(near(d.bodies.mass(a), 12.5)).toBe(true);
+    expect(d.tools.changed).toBe(true);
+    expect(d.says.includes("Changed by hand")).toBe(true);
+    // By a click beside it too; and Escape forgets it.
+    d.over("Velocity y", "0.5");
+    d.click(300.0, 550.0);
+    expect(near(d.bodies.velocity(a).y, 0.5)).toBe(true);
+    d.end();
+  });
+
+  it("that changes in the game while somebody types leaves what was typed alone", () => {
+    const d = new Desk();
+    const fan = d.game.use(new Fan());
+    d.tools.look(fan);
+    d.go();
+    d.over("Fan speed", "3");
+    fan.speed = 7.5;
+    d.go(20);
+    expect(d.value("Fan speed")).toBe("3");
+    d.key(Key.Enter);
+    expect(fan.speed).toBe(3.0);
+    d.end();
+  });
+
+  it("is forgotten by Escape", () => {
+    const d = new Desk();
+    const a = box(d, -3.0, 0.0);
+    d.go();
+    d.clickOn(-3.0, 0.0);
+    d.over("Mass", "77");
+    d.key(Key.Escape);
+    d.click(300.0, 550.0);
+    expect(near(d.bodies.mass(a), 4.0)).toBe(true);
+    expect(d.tools.changed).toBe(false);
+    d.end();
+  });
+
+  it("that is refused changes nothing, and the panel says why", () => {
+    const d = new Desk();
+    const a = box(d, -3.0, 0.0);
+    d.go();
+    d.clickOn(-3.0, 0.0);
+    d.type("Mass", "-3");
+    expect(near(d.bodies.mass(a), 4.0)).toBe(true);
+    expect(d.says.includes("mass is -3, not a number from")).toBe(true);
+    d.type("Restitution", "7");
+    expect(d.says.includes("restitution is 7")).toBe(true);
+    d.type("Friction", "ice");
+    expect(d.says.includes(`"ice" is no number`)).toBe(true);
+    expect(d.tools.changed).toBe(false);
+    // The old one stands there again, and a good one ends the complaint.
+    d.type("Mass", "3");
+    expect(near(d.bodies.mass(a), 3.0)).toBe(true);
+    expect(d.says.includes("mass is -3")).toBe(false);
+    d.end();
+  });
+
+  it("goes up and down by the arrows, ten steps with Shift", () => {
+    const d = new Desk(false);
+    const fan = d.game.use(new Fan());
+    d.tools.look(fan);
+    d.go();
+    const [x, y] = d.middle("Fan speed");
+    d.click(x, y);
+    d.key(Key.Up);
+    expect(fan.speed).toBe(2.6);
+    d.key(Key.Down);
+    d.key(Key.Down, Mods.Shift);
+    expect(fan.speed).toBe(1.5);
+    d.end();
+  });
+
+  it("is edited by the keys that move and delete", () => {
+    const d = new Desk();
+    const fan = d.game.use(new Fan());
+    d.tools.look(fan);
+    d.go();
+    d.over("Fan speed", "123");
+    for (const k of [Key.Left, Key.Backspace, Key.Home, Key.Delete]) {
+      d.key(k);
+    }
+    d.key(Key.Enter);
+    expect(fan.speed).toBe(3.0);
+    d.end();
+  });
+
+  it("is written as the program would, without what nobody reads", () => {
+    const all = [0.0, -0.0, 2.0, 0.1 + 0.2, -1.23456, 0.00001234, 1.0e7, Infinity, -Infinity];
+    expect(all.map((v) => written(v)).join(" ")).toBe(
+      "0 0 2 0.3 -1.2346 0.000012 10000000 Infinity -Infinity",
+    );
+  });
+});
+
+describe("all numbers of a body and of joints", () => {
+  it("are those of the physics, and each goes where it says", () => {
+    const d = new Desk();
+    const w = d.bodies;
+    const a = box(d, -3.0, 0.0);
+    d.go();
+    d.clickOn(-3.0, 0.0);
+    d.game.loop.paused = true;
+    const set = (label: string, to: string, is: () => f64) => {
+      d.type(label, to);
+      expect(`${label} ${written(is())}`).toBe(`${label} ${to}`);
+    };
+    set("Position x", "-2.5", () => w.position(a).x);
+    set("Position y", "0.25", () => w.position(a).y);
+    set("Position z", "0.125", () => w.position(a).z);
+    // One of the three at a time: the others stay.
+    set("Position x", "-2", () => w.position(a).x);
+    set("Position y", "0.5", () => w.position(a).y);
+    const p = w.position(a);
+    expect(`${written(p.x)} ${written(p.y)} ${written(p.z)}`).toBe("-2 0.5 0.125");
+    set("Velocity x", "1.5", () => w.velocity(a).x);
+    set("Velocity z", "-3", () => w.velocity(a).z);
+    set("Spin x", "0.5", () => w.angularVelocity(a).x);
+    set("Spin y", "0.75", () => w.angularVelocity(a).y);
+    set("Spin z", "2", () => w.angularVelocity(a).z);
+    expect(`${w.velocity(a).x} ${w.position(a).x}`).toBe("1.5 -2");
+    const s = w.store;
+    set("Gravity scale", "0.5", () => s.gravity[a.index]);
+    set("Linear damping", "0.3", () => s.damping[a.index]);
+    set("Angular damping", "0.4", () => s.spinDamping[a.index]);
+    expect(s.damping[a.index]).toBe(0.3);
+    set("Friction", "0.9", () => s.friction[s.collider[a.index]]);
+    set("Restitution", "0.6", () => s.restitution[s.collider[a.index]]);
+    d.end();
+  });
+
+  it("limits and motor of a hinge, and the drive of a ball", () => {
+    const d = new Desk();
+    const w = d.bodies;
+    const [a, b] = [box(d, -4.0, 0.0), box(d, -1.0, 0.0)];
+    const hinge = w.addJoint({ kind: "hinge", a, b, axis: Z, min: -0.5, max: 0.75 });
+    d.go();
+    d.game.loop.paused = true;
+    d.clickOn(-2.5, 0.0);
+    d.type("Min", "-0.25");
+    d.type("Max", "0.5");
+    d.type("Motor speed", "2");
+    d.type("Motor force", "30");
+    const all = w.joints;
+    const j = hinge.index;
+    expect([all.min[j], all.max[j], all.motorSpeed[j], all.motorForce[j]].join(" ")).toBe(
+      "-0.25 0.5 2 30",
+    );
+    d.type("Min", "0.6");
+    expect(all.min[j]).toBe(-0.25);
+    expect(d.says.includes("max is less than min")).toBe(true);
+    d.type("Max", "Infinity");
+    expect(all.max[j]).toBe(Infinity);
+    w.removeJoint(hinge);
+    d.go();
+    expect(d.tools.chosen).toBe("");
+    const ball = w.addJoint({ kind: "ball", a, b, max: 0.6, axis: Z });
+    w.setDrive(ball, { frequency: 5.0, most: 20.0 });
+    d.clickOn(-2.5, 0.0);
+    d.type("Max", "0.7");
+    d.type("Drive frequency", "8");
+    d.type("Drive damping", "2");
+    d.type("Drive most", "15");
+    const k = ball.index;
+    expect(
+      [all.max[k], all.driveFrequency[k], all.driveDamping[k], all.driveMost[k]].join(" "),
+    ).toBe("0.7 8 2 15");
+    d.end();
+  });
+});
+
+describe("a part of somebody else's", () => {
+  it("shows its numbers, flags and texts, and is asked to change them", () => {
+    const d = new Desk();
+    const fan = d.game.use(new Fan());
+    d.tools.look(fan);
+    d.go();
+    expect(d.says.includes("Fan") && d.says.includes("fan runs")).toBe(true);
+    d.type("Fan speed", "4");
+    expect(fan.speed).toBe(4.0);
+    d.type("Fan speed", "10");
+    expect(fan.speed).toBe(4.0);
+    expect(d.says.includes("9 times a second at most")).toBe(true);
+    const [x, y] = d.middle("Fan on");
+    d.click(x, y);
+    d.go(16);
+    expect(fan.on).toBe(false);
+    expect(d.says.includes("fan rests")).toBe(true);
+    d.end();
+  });
+
+  it("is let go of when it leaves the game, and nothing of it is asked for", () => {
+    const d = new Desk();
+    const [fan, other] = [d.game.use(new Fan()), d.game.use(new Fan())];
+    d.tools.look(fan);
+    d.tools.look(other);
+    d.go();
+    d.game.remove(fan);
+    d.go();
+    const [asked, others] = [fan.asked, other.asked];
+    d.go(60);
+    const more = other.asked - others;
+    expect(`${fan.asked - asked} ${more === 3 || more === 4}`).toBe("0 true");
+    d.tools.leave(other);
+    d.go();
+    expect(d.says.includes("Fan")).toBe(false);
+    d.end();
+  });
+
+  it("isn't in the panel when it has only lines", () => {
+    const d = new Desk();
+    d.tools.look(d.game.use(new Ray()));
+    d.go();
+    expect(d.tools.lines).toBe(1);
+    expect(d.says.includes("Ray")).toBe(false);
+    expect(d.says.includes("Click a body")).toBe(true);
+    d.end();
+  });
+
+  it("isn't asked when there is no panel", () => {
+    const d = new Desk(true, false);
+    const a = box(d, -3.0, 0.0);
+    const fan = d.game.use(new Fan());
+    d.tools.look(fan);
+    d.go(30);
+    expect(`${fan.asked} "${d.clickOn(-3.0, 0.0)}" ${d.bodies.has(a)}`).toBe(`0 "" true`);
+    d.end();
+  });
+});
+
+describe("what was chosen", () => {
+  it("is forgotten when it is gone, though another has its place", () => {
+    const d = new Desk();
+    const a = box(d, -3.0, 0.0);
+    d.go();
+    d.clickOn(-3.0, 0.0);
+    d.bodies.remove(a);
+    const b = box(d, 0.0, 2.0);
+    expect(b.index).toBe(a.index);
+    d.go(20);
+    expect(d.tools.chosen).toBe("");
+    expect(d.says.includes("Click a body")).toBe(true);
+    d.end();
+  });
+
+  it(
+    "is still there when the tools were hidden and are shown again, and so is what they changed",
+    () => {
+      const d = new Desk();
+      const a = box(d, -3.0, 0.0);
+      d.go();
+      d.clickOn(-3.0, 0.0);
+      d.type("Mass", "5");
+      d.tools.shown = false;
+      d.go();
+      expect(d.tools.board === null).toBe(true);
+      d.tools.shown = true;
+      d.go();
+      expect(d.tools.chosen).toBe(`Body ${a.index}`);
+      expect(d.says.includes("Changed by hand")).toBe(true);
+      d.end();
+    },
+  );
+
+  it("is shown by wider lines", () => {
+    const d = new Desk();
+    const a = box(d, -3.0, 0.0);
+    d.go();
+    const lines = d.tools.lines;
+    d.clickOn(-3.0, 0.0);
+    expect(d.tools.lines).toBe(lines);
+    expect(d.tools.widest).toBe(3.0);
+    d.bodies.remove(a);
+    box(d, 0.0, 2.0);
+    d.go(2);
+    expect(d.tools.widest).toBe(1.5);
+    d.end();
+  });
+});
+
+describe("a game that stands", () => {
+  it("shows the numbers of each step at once", () => {
+    const d = new Desk();
+    const a = box(d, -3.0, 0.0);
+    d.bodies.setVelocity(a, vec3(0.6, 0.0, 0.0));
+    d.go();
+    d.clickOn(-3.0, 0.0);
+    d.key(Key.F5);
+    expect(d.says.includes("Stopped after step")).toBe(true);
+    for (let i = 0; i < 3; i++) {
+      d.key(Key.F6);
+      d.go(2);
+      expect(d.game.loop.paused).toBe(true);
+      expect(d.value("Position x")).toBe(written(d.bodies.position(a).x));
+    }
+    d.key(Key.F7);
+    d.key(Key.F5);
+    expect(d.says.includes("Running at 0.75")).toBe(true);
+    d.end();
+  });
+
+  it("the keys are the game's, but those typed into a number", () => {
+    const d = new Desk();
+    const a = box(d, -3.0, 0.0);
+    d.go();
+    d.clickOn(-3.0, 0.0);
+    expect(d.key(Key.W)).toBe(false);
+    expect(d.game.event({ kind: "text", text: "w" })).toBe(false);
+    d.over("Mass", "9");
+    expect(d.key(Key.W)).toBe(true);
+    // One that was down before, and is let go of now: the game hears that.
+    d.heard.length = 0;
+    const e: Event = {
+      kind: "key",
+      key: Key.D,
+      pressed: false,
+      repeat: false,
+      mods: 0,
+      scancode: 0,
+    };
+    expect(d.game.event(e)).toBe(false);
+    expect(d.heard.join(" ")).toBe(`release ${Key.D}`);
+    // To stop the game one needn't leave it first.
+    d.key(Key.F5);
+    expect(d.game.loop.paused).toBe(true);
+    d.key(Key.Enter);
+    expect(near(d.bodies.mass(a), 9.0)).toBe(true);
+    d.click(300.0, 550.0);
+    expect(d.key(Key.W)).toBe(false);
+    d.end();
+  });
+});
