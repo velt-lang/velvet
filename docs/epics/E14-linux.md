@@ -20,7 +20,16 @@ A machine without a graphics card can draw with Mesa's lavapipe (Vulkan on the C
 
 Tests see one set of fonts (`scripts/fonts-linux.conf`, which `scripts/env.sh` sets), as Linux' own pictures (`tests/golden/linux`)
 are made with it. Debian and Ubuntu call the packages `fonts-dejavu-core`, `fonts-dejavu-mono`, `fonts-noto-cjk`,
-`fonts-noto-color-emoji` and `fonts-tlwg-loma-otf` (Thai).
+`fonts-noto-color-emoji` and `fonts-tlwg-loma-otf` (Thai). Words are hyphenated with `libhyphen0` and a language's rules, for the
+tests `hyphen-en-us`; without them those tests are left out, and say so.
 
 Known, and left as it is: the first text input on X11 sets the program's locale for characters (`setlocale`, which Xlib's input methods
 need), while other threads may be using it.
+
+Known too: on X11 NVIDIA's driver (580.178.04, a GTX 1050 Ti) now and then loses the device when a window is opened while others are
+there: in 3 of 150 starts for a second window, more often with many. Each call that makes the swapchain says that all is well, and the
+next one finds the device lost; waiting until the GPU is idle first does not help. wgpu-native (v29.0.1.1) then ends the process, from
+`wgpuSurfaceConfigure`, `wgpuSurfaceGetCurrentTexture` or `wgpuQueueSubmit`, without calling the callback for a lost device, and it has
+no call that gives its Vulkan device, so `gpu` can neither hear of the loss nor ask. One window, resizing, Wayland, and Mesa's driver for
+Intel didn't show it. `packages/gpu/tests/linux/many_swapchains.c` shows it without Velvet. The tests of `gpu` keep many windows, so on
+NVIDIA over X11 a run of them can abort now and then ("Parent device is lost"): that says nothing about the change under test.

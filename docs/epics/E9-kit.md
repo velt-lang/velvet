@@ -130,7 +130,7 @@ From core: nothing; `Choice` (one of several) and `Slide` (a number by pointer a
 <Menu.Root onSelect={(what) => act(what)}>
   <Menu.Trigger>Actions</Menu.Trigger>
   <Menu.Popup>
-    <Menu.Item value="copy">Copy<Menu.Shortcut>⌘C</Menu.Shortcut></Menu.Item>
+    <Menu.Item value="copy">Copy<Menu.Shortcut keys="mod+c" /></Menu.Item>
     <Menu.Separator />
     <Menu.Item value="delete" color="error">Delete</Menu.Item>
   </Menu.Popup>
