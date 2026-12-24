@@ -406,9 +406,11 @@ out; `*` opens all at that level; letters find; Enter and Space choose. Ticks, a
 ```
 
 - `Alert` stays until it is closed; `Toast` is what comes and goes. It is an `alert` for a reader, with `live="polite"` a `status`.
-- `Avatar` shows a picture that the app has loaded (`useData`), and the initials while that is null.
+- `Avatar` shows a picture that the app has loaded (`useData`), and the initials while that is null: the first letters of the first and
+  the last word, without what is in brackets.
 - `Skeleton`: what is in it holds the room, out of reach of pointer, keys and readers, and shows once `loading` is false. A reader
-  hears "Loading"; of several, all but one are `decorative`. With less motion wanted it stands still.
+  hears "Loading"; of several, all but one are `decorative`. With less motion wanted it stands still. Of one that loads again
+  while the focus is in it the focus is lost, and isn't given back.
 - `Kbd` writes the keys as core's `keysLabel` does: "⇧⌘K" on a Mac, "Ctrl+Shift+K" elsewhere.
 
 | `zero` | Here | Why |
