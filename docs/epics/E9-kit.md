@@ -333,7 +333,7 @@ for a grid whose rows are chosen.
 - The handle: `scrollToCell(row, column)`, `scrollBy(x, y)`, and `view` for both axes, as `List`'s.
 - A reader is told rows and cells by their numbers, which they don't carry: the grid is asked (E10).
 - A million items stand outside of a `signal`, with a small one that says when they are others: what is in a signal is looked
-  through for changes in each turn, and that takes 8 ms.
+  through for changes. That takes 2 ms in each picture and 4 in one that a row comes into (release, Linux).
 
 **Widths:** points; `"1fr"`, a share of what is left, and `minWidth` (40 when not said) before that, so that a narrow window
 scrolls; `"content"`, as wide as the title and the rows first seen, once, when the first ones come (a table is often empty while it
