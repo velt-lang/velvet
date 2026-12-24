@@ -13,6 +13,7 @@ All of it, in order of weight and with what is no gap, is in the tracking issue 
 | An arrow function that spreads a module-level constant and sets a string-union field crashes the compiler. | Write the fields out, or use a `function`. | velt #5565 |
 | `const [x, y] = c ? [a, b] : [b, a]` is slow with Cranelift (3 times), not with LLVM. | Choose each value by itself in hot code. | velt #5569 |
 | `let [a, b] = [0.0, 0.0]`, changed in a loop, is 3 to 4 times slower than two `let`s with Cranelift. | Two `let`s in hot code. | velt #5569 (comment) |
+| `for (const d of [a, b])` takes memory each time it is reached, in debug and with Cranelift, not with LLVM. | In code that runs in each step or picture a function called once for `a` and once for `b`. | not yet |
 | A static method can't have the name of an instance field. | Another name. | velt #5613 |
 | A component that uses itself (`P & { children?: … }`, a recursive generic value) crashes. | E6 has the way round; fixed in 0.7.0. | velt #5570, #5576 |
 | `{ ...x }` of a typed proxy, as every object of a signal is, ends the program. | E6 has the way round; being worked on. | velt #823, #4711 |
@@ -118,6 +119,9 @@ package, never file by file):
 - A function taken out of an `any` is called through a converter, 4 to 5 times slower, once an object with a method that
   throws is given to an `any` (velt #5958). Give such a function the whole loop, not one element.
 - `Map.delete` keeps the key alive until the map tidies itself up (velt #5942): no leak, but it looks like one.
+- What is inlined hangs on the whole program: a small function that gets more callers may become a real call everywhere.
+  So **versions that are compared for speed get a program each**, and run in turns: side by side in one program they
+  slow each other down. A small function of a hot loop can be marked `@inline("always")` (`velt/compiler`).
 
 By design, and met with a `Proxy`: an object passed as a narrower or an all-optional type (`{ width: 3.0 }` as
 a `Style`) is a copy, so a program that also writes a field through `any`, or lists an `any`'s keys, is refused

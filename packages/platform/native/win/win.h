@@ -49,6 +49,7 @@ typedef struct {
   vui_span again;             // what the input method converts once more; from -1: nothing
   int through, looking;       // the pointer goes through it, over a hole; `vui_holes` is on its way
   void *target;               // OLE's, while it takes files
+  int closes;                 // no screen reader begins with it any more
 } win_window;
 
 // app.c
@@ -92,6 +93,8 @@ void vui_no_files(win_window *o); // before its window goes
 // text.c
 void vui_text(vui_window *w);
 int vui_text_message(vui_window *w, UINT m, WPARAM wp, LPARAM lp, LRESULT *result);
+// uia.c: a screen reader asks for the window. 0: it isn't that
+int uia_message(vui_window *w, HWND hwnd, WPARAM wp, LPARAM lp, LRESULT *result);
 // cursor.c
 HCURSOR vui_cursor_of(const char *name);
 void vui_cursor(vui_window *w);
