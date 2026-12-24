@@ -414,14 +414,20 @@ Later, if somebody asks: a stack that lies in cards until the pointer comes, oth
 ### 2d: `Table`, then `TreeView`
 
 ```tsx
-<Table items={orders.value} itemKey={(o) => o.id} label="Orders" fixedColumns={1}
-  model:sort={() => state.sort} selection="many" model={() => state.chosen}
+<Table label="Orders" items={shown} itemKey={(o) => o.id} fixedColumns={1} selection="many" model={() => state.chosen}
+  model:sort={() => state.sort} empty="No orders" loading={state.loading}
   columns={[
-    { key: "name", title: "Name", width: "2fr", minWidth: 120.0, text: (o) => o.name },
+    { key: "name", title: "Name", width: 200.0, sortable: true, text: (o) => o.name },
     { key: "sum", title: "Sum", width: 90.0, align: "end", sortable: true, text: (o) => o.sum.toFixed(2) },
-    { key: "state", title: "State", width: "content", cell: (o) => <Badge>{o.state}</Badge> },
+    { key: "state", title: "State", width: 100.0, cell: (o) => <Badge>{o.state}</Badge> },
   ]} />
 ```
+
+**Built,** and otherwise than planned below: the `model` is `{ all, keys }`, the rows with these keys or every one but them, as a
+million keys in a list cost 130 ms in each picture; `model:sort` is `{ key, direction }` or null; widths are points so far.
+`TreeView` has the same choosing (`choosing.velt`), and `model:expanded`. Both are on the gallery's page "Table, TreeView".
+**Still to come:** widths that are dragged; shares of the room, in the layout grid's words (`fr(1.0)`, `minmax(120.0, fr(1.0))`)
+in place of "1fr" and `minWidth`; Left and Right to what takes the focus in a row; in a tree ticks, and children that load.
 
 **Where it follows `zero`, and where not.** The same: `model:sort` with the column and "ascending" or "descending", `sortCycle`
 "two" or "three", and the table never sorts: the app does, by the model. Not the same: it takes data, where `zero` has rows and
