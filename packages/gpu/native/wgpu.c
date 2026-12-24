@@ -14,7 +14,7 @@
 #include "wgsl.h"
 
 static vgpu_functions w;
-static int no_gpu; // `w` is none.c's
+static int no_gpu; // `w` is none/'s
 
 #define MAX_TARGETS 8
 
