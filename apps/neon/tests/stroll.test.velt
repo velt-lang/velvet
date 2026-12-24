@@ -1,0 +1,184 @@
+// saltlight: where people go: over the ground there is, round all that stands on it, to windows and the kerb, where they
+// stay a while; and the same city goes the same way again. Without a graphics card.
+
+import { setEnv } from "velt/process";
+import { beforeAll, describe, expect, it } from "velt/test";
+import { Vec3, vec3 } from "velvet-math";
+import { Finder } from "velvet-ways";
+import { City, layout, SEED } from "../src/city";
+import { angle } from "../src/chance";
+import { BESIDE } from "../src/ground";
+import { SPOTS } from "../src/spots";
+import { Does, Goer, Stroll } from "../src/stroll";
+
+const DT = 1.0 / 60.0;
+const EYE = vec3(-1.4, 1.62, 8.0);
+
+beforeAll(() => {
+  setEnv("VELVET_GPU", "none");
+});
+
+function strollOf(city: City): Stroll {
+  const s = city.life.stroll;
+  if (s === null) {
+    throw new Error("nobody walks");
+  }
+  return s;
+}
+
+/** Corners of all that is drawn between the knee and the neck and doesn't move, by squares of 0.5 m. */
+function corners(): Map<string, Vec3[]> {
+  const all = new Map<string, Vec3[]>();
+  for (const p of layout(SEED).parts) {
+    // Counters, stools, posts, crates, cars: what the houses are made of is mostly large, with few corners.
+    for (const m of p.moves === null ? [p.wet, p.steel, p.dull, p.metal] : []) {
+      for (let i: i64 = 0; i < (m.positions.length as i64); i += 3) {
+        const at = vec3(
+          m.positions[i] as f64,
+          m.positions[i + 1] as f64,
+          m.positions[i + 2] as f64,
+        );
+        if (at.y > 0.6 && at.y < 1.5) {
+          const key = `${Math.floor(at.x * 2.0)} ${Math.floor(at.z * 2.0)}`;
+          const list = all.get(key) ?? [];
+          list.push(at);
+          all.set(key, list);
+        }
+      }
+    }
+  }
+  return all;
+}
+
+function nearestCorner(all: Map<string, Vec3[]>, at: Vec3): f64 {
+  let far = 1.0;
+  for (let x = -1.0; x <= 1.0; x += 1.0) {
+    for (let z = -1.0; z <= 1.0; z += 1.0) {
+      for (const c of all.get(`${Math.floor(at.x * 2.0) + x} ${Math.floor(at.z * 2.0) + z}`) ??
+        []) {
+        far = Math.min(far, Math.hypot(c.x - at.x, c.z - at.z));
+      }
+    }
+  }
+  return far;
+}
+
+describe("people in the streets", () => {
+  it("keep to the ground, off the road where cars drive, and out of what stands there", () => {
+    const city = new City(SEED, 44);
+    const { all, ground } = strollOf(city);
+    const things = corners();
+    let [off, road, most, wall] = [0.0, 0, 0.0, 1.0];
+    for (let i = 0; i < 60 * 90; i++) {
+      const was = all.map((g) => g.person.at);
+      city.step(DT, EYE);
+      for (const [k, g] of all.entries()) {
+        const { at } = g.person;
+        const near = ground.nearest(at, 1.0).at;
+        off = Math.max(off, Math.hypot(at.x - near.x, at.z - near.z));
+        const crossing = Math.abs(Math.abs(at.x) - 4.4) < 1.7;
+        road += Math.abs(at.z) < 3.3 && !crossing ? 1 : 0;
+        most = Math.max(most, Math.hypot(at.x - was[k].x, at.z - was[k].z));
+        wall = i % 6 === 0 ? Math.min(wall, nearestCorner(things, at)) : wall;
+      }
+    }
+    city.dispose();
+    expect(off < BESIDE + 0.01 ? "" : `${off} m beside it`).toBe("");
+    expect(road).toBe(0);
+    expect(wall > 0.1 ? "" : `${wall} m from something`).toBe("");
+    // Nobody jumps: 4 cm is 2.4 m/s.
+    expect(most < 0.04 ? "" : `${most} m in a step`).toBe("");
+  });
+
+  it("stop before what they came for, each somewhere else, look at it, and go on", () => {
+    const city = new City(SEED, 44);
+    const { all } = strollOf(city);
+    // For how long each has stayed, and how often one went on after that.
+    const since = all.map((_) => 0.0);
+    let [far, beside, twice, seen, on] = [0.0, 0.0, 0, 0, 0];
+    for (let i = 0; i < 60 * 120; i++) {
+      city.step(DT, EYE);
+      for (const [k, g] of all.entries()) {
+        const { spot, person: p } = g;
+        if (g.does !== Does.Stays || spot === null) {
+          on += since[k] > 5.0 ? 1 : 0;
+          since[k] = 0.0;
+          continue;
+        }
+        since[k] += DT;
+        // (After two and a half seconds they have turned to it.)
+        if (since[k] > 2.5) {
+          seen += 1;
+          far = Math.max(far, Math.hypot(p.at.x - spot.at.x, p.at.z - spot.at.z));
+          beside = Math.max(beside, Math.abs(angle(p.yaw - spot.yaw)));
+          twice += all.filter((o) => o.spot === spot).length === 1 ? 0 : 1;
+        }
+      }
+    }
+    const stops = all.reduce((n: i64, g: Goer) => n + g.stops, 0 as i64);
+    city.dispose();
+    expect(seen > 600 && on > 10 && stops > 30 ? "" : `${seen} ${on} ${stops}`).toBe("");
+    expect(far < 0.6 ? "" : `${far} m from it`).toBe("");
+    expect(beside < 0.05 ? "" : `${beside} beside it`).toBe("");
+    expect(twice).toBe(0);
+  });
+
+  it("wait at the kerb while the car comes, and go round who stands in their way", () => {
+    const city = new City(SEED, 44);
+    const { all } = strollOf(city);
+    // On the pavement by the machines.
+    const inWay = vec3(4.3, 1.76, -12.4);
+    let [waits, near, past] = [0, 10.0, 0];
+    for (let i = 0; i < 60 * 150; i++) {
+      const was = all.map((g) => g.person.at.z);
+      city.step(DT, inWay);
+      for (const [k, g] of all.entries()) {
+        const { at, speed } = g.person;
+        if (g.does === Does.Waits) {
+          waits += 1;
+          expect(Math.abs(at.z) > 3.4 && speed.length() === 0.0).toBe(true);
+        }
+        near = i > 120 ? Math.min(near, Math.hypot(at.x - inWay.x, at.z - inWay.z)) : near;
+        past += (was[k] - inWay.z) * (at.z - inWay.z) < 0.0 && at.x > 2.0 ? 1 : 0;
+      }
+    }
+    city.dispose();
+    expect(waits > 60 && past > 3 ? "" : `${waits} ${past}`).toBe("");
+    expect(near > 0.4 ? "" : `${near} m from the eye`).toBe("");
+  });
+
+  it("go the same way again, to the last bit", () => {
+    const text = (): string => {
+      const city = new City(SEED, 44);
+      for (let i = 0; i < 60 * 20; i++) {
+        city.step(DT, vec3(-1.4 + Math.sin(i * 0.01) * 4.0, 1.62, 8.0 - i * 0.02));
+      }
+      const all = city.life.people.map((p) => `${p.at} ${p.yaw}`).join();
+      city.dispose();
+      return all;
+    };
+    expect(text()).toBe(text());
+  });
+
+  it("can get to each place where one stops, from each other one", () => {
+    const city = new City(SEED, 1);
+    const { ground } = strollOf(city);
+    const finder = new Finder(ground);
+    const wrong: string[] = [];
+    for (const s of SPOTS) {
+      const far = Math.hypot(
+        ground.nearest(s.at, 5.0).at.x - s.at.x,
+        ground.nearest(s.at, 5.0).at.z - s.at.z,
+      );
+      if (
+        far > 0.25 ||
+        !finder.find(SPOTS[0].at, s.at).reached ||
+        !finder.find(s.at, SPOTS[0].at).reached
+      ) {
+        wrong.push(`${s.at.x} ${s.at.z}: ${far.toFixed(2)}`);
+      }
+    }
+    city.dispose();
+    expect(wrong.join("; ")).toBe("");
+  });
+});

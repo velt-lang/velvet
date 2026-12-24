@@ -5,6 +5,7 @@ import { Vec3, vec3, ZERO } from "velvet-math";
 import { Shape } from "velvet-physics";
 import { Finder, Ground, Round, Walker, Walkers, Way } from "velvet-ways";
 import { angle, Chance, clamp, turned } from "./chance";
+import { BESIDE } from "./ground";
 import { Person } from "./life";
 import { Spot, SPOTS } from "./spots";
 import { Doing } from "./steps";
@@ -29,20 +30,23 @@ const NEAR = 30.0;
 const BEFORE = 1.1;
 /** A step into standing takes them that far. */
 const STEP = 1.05;
+/** Nobody is faster, in m/s. */
+const FAST = 3.0;
 /** Who stands turns so fast, in radians a second, and sets off when no more than that is left. */
 const TURN = 1.7;
 const AHEAD = 0.7;
-/** So far beside the ground one may come: `ROOM` is more than that. */
-const BESIDE = 0.16;
 /** Two who look alike keep so far from each other, in metres; that is looked at for so many seconds from now. */
 const APART = 7.0;
 const FORESEES = 40.0;
 /** Every so many steps they look whether that still holds. */
-const LOOKS: i64 = 60;
-/** The middle of the crossings over the street where cars drive, and how far from there one is on them. */
+const LOOKS: i64 = 40;
+/** So many places they think of, of each kind. */
+const TRIES = 7;
+/** The middle of the crossings over the street where cars drive. */
 const CROSSING = 4.4;
-const WIDE = 1.4;
 const CROSS = 3.5;
+/** Who is still a step from the kerb stops for a car that will be there in so many seconds, and has time for that step. */
+const SOON = 0.9;
 
 /** What somebody does. */
 export const Does = { Walks: 0 as i32, Waits: 1 as i32, Stays: 2 as i32 };
@@ -107,6 +111,26 @@ export class Stroll {
     }
   }
 
+  /** Puts somebody to `at` and sends them to `goal`; or to a spot, where they stay for so many seconds at once. (Tests.) */
+  send(person: Person, at: Vec3, goal: Vec3 | Spot, seconds: f64 = 0.0): void {
+    for (const g of this.all.filter((g) => g.person === person)) {
+      person.at = at;
+      [g.close, g.ends, g.left] = [false, false, seconds];
+      if ("yaw" in goal) {
+        const spot = goal as Spot;
+        [person.yaw, person.speed] = [spot.yaw, ZERO];
+        [g.spot, g.goal, g.does] = [spot, spot.at, Does.Stays];
+        g.walker.stop();
+        g.walker.speed = 0.0;
+        person.steps?.rest();
+      } else {
+        g.spot = null;
+        [g.goal, g.does] = [goal as Vec3, Does.Walks];
+        g.walker.goTo(g.goal);
+      }
+    }
+  }
+
   /** A step of `seconds`. `eye`: whom they go round; `car`: whom they let by. */
   step(seconds: f64, eye: Vec3, car: Drive | null): void {
     if (seconds <= 0.0) {
@@ -143,16 +167,13 @@ export class Stroll {
       return;
     }
     this.#arrive(i);
-    const wanted = g.walker.wish;
-    const kerb = Math.abs(p.at.z) - CROSS;
+    // (At first they walk already, and their way comes a moment later.)
+    const wanted = g.walker.state === "waiting" ? p.speed : g.walker.wish;
+    const [kerb, x] = this.#kerb(g);
     const waits =
       car !== null &&
-      kerb > -0.05 &&
       kerb < 1.7 &&
-      Math.abs(Math.abs(p.at.x) - CROSSING) < WIDE &&
-      wanted.z * p.at.z < 0.0 &&
-      Math.abs(wanted.z) > Math.abs(wanted.x) &&
-      car.comes(p.at.x > 0.0 ? CROSSING : -CROSSING);
+      car.comes(x > 0.0 ? CROSSING : -CROSSING, kerb > 0.45 ? SOON : 0.0);
     const from = p.at;
     if (p.steps === null) {
       const halts = g.ends || (waits && kerb < 0.6);
@@ -161,7 +182,9 @@ export class Stroll {
     } else {
       // A step from the kerb they stand still at once, and else with the next step that ends in it.
       const now = waits && kerb < 0.45 && p.steps.doing === Doing.Walks;
-      p.speed = stride(p, seconds, wanted, g.ends || waits, now);
+      const ahead = vec3(-Math.sin(p.yaw), 0.0, -Math.cos(p.yaw));
+      const room = this.ground.under(p.at + ahead * 0.75) >= 0;
+      p.speed = stride(p, seconds, wanted, g.ends || waits, now, room);
     }
     this.#put(p, p.at + p.speed * seconds, seconds);
     // What a wall stopped is no speed: the feet would run on it.
@@ -182,6 +205,29 @@ export class Stroll {
     if (p.steps === null) {
       this.#feet(p, seconds);
     }
+  }
+
+  /** How far their way goes until it leaves the kerb for the street where cars drive, and at which x; Infinity: not soon. */
+  #kerb(g: Goer): [f64, f64] {
+    const { at } = g.person;
+    const none: [f64, f64] = [Infinity, 0.0];
+    if (Math.abs(at.z) > CROSS + 2.0 || Math.abs(at.z) < CROSS - 0.05) {
+      return none;
+    }
+    const { points } = g.walker.way;
+    let [from, gone] = [at, 0.0];
+    for (let i = g.walker.next; i < (points.length as i64) && gone < 2.0; i++) {
+      const to = points[i];
+      const long = Math.hypot(to.x - from.x, to.z - from.z);
+      const [a, b] = [Math.abs(from.z) - CROSS, (from.z > 0.0 ? to.z : -to.z) - CROSS];
+      if (b < -0.05 && a >= -0.05) {
+        const part = Math.max(a, 0.0) / (a - b);
+        return [gone + long * part, from.x + (to.x - from.x) * part];
+      }
+      gone += long;
+      from = to;
+    }
+    return none;
   }
 
   /** Sees how near they are to where they want to be, and what comes next. */
@@ -238,6 +284,10 @@ export class Stroll {
       const k = Math.min(BESIDE / Math.max(far, 1e-6), 1.0);
       [x, z] = [near.x + (x - near.x) * k, near.z + (z - near.z) * k];
     }
+    // (At a corner the nearest place may be another at once: nobody jumps there.)
+    const by = Math.hypot(x - p.at.x, z - p.at.z);
+    const part = Math.min(FAST * seconds / Math.max(by, 1e-6), 1.0);
+    [x, z] = [p.at.x + (x - p.at.x) * part, p.at.z + (z - p.at.z) * part];
     const high = Math.abs(x) < 3.2 || Math.abs(z) < CROSS ? 0.0 : KERB;
     p.at = vec3(x, p.at.y + (high - p.at.y) * (1.0 - Math.exp(-seconds * 12.0)), z);
   }
@@ -274,27 +324,26 @@ export class Stroll {
       return s !== last && far > 4.0 && far < NEAR && !this.all.some((o) => o.spot === s);
     });
     const stay = c.happens(stops) && free.length > 0;
-    // Nobody should meet their double: some are looked at, and the first counts that leads far enough from that one.
-    let [best, most]: [i64, f64] = [0, -1.0];
-    const many = stay ? free.length as i64 : ENDS.length as i64;
-    for (let n = 0; n < 6 && most < APART; n++) {
-      const k = c.below(many);
-      const at = stay ? free[k].at : ENDS[k];
-      this.#finder.find(p.at, at, this.#way);
-      const near = at.distanceTo(p.at) < 4.0;
-      const room = near ? -0.5 : this.#room(i, this.#way.points);
+    // Nobody should meet their double: some are looked at, and the first counts that leads far enough from that one. When none
+    // of the kind they would like does, one of the other.
+    let [spot, end, most]: [Spot | null, Vec3, f64] = [null, ENDS[0], -1.0];
+    for (let n = 0; n < TRIES * 2 && most < APART; n++) {
+      const one = (stay === n < TRIES) && free.length > 0 ? c.of(free) : null;
+      const to = one?.at ?? c.of(ENDS);
+      this.#finder.find(p.at, to, this.#way);
+      const room = to.distanceTo(p.at) < 4.0 ? -0.5 : this.#room(i, this.#way.points);
       if (room > most) {
-        [best, most] = [k, room];
+        [spot, end, most] = [one, to, room];
       }
     }
-    g.spot = stay ? free[best] : null;
+    g.spot = spot;
     g.close = false;
     g.ends = false;
-    if (g.spot === null) {
+    if (spot === null) {
       // Not all of them to the very same place.
-      g.goal = ENDS[best] + vec3(c.number(-0.6, 0.6), 0.0, c.number(-0.6, 0.6));
+      g.goal = end + vec3(c.number(-0.6, 0.6), 0.0, c.number(-0.6, 0.6));
     } else {
-      const { at, yaw } = g.spot;
+      const { at, yaw } = spot;
       g.goal = at + vec3(Math.sin(yaw), 0.0, Math.cos(yaw)) * BEFORE;
     }
     g.walker.goTo(g.goal);
@@ -352,8 +401,8 @@ function along(way: readonly Vec3[], far: f64): Vec3 {
   return way[(way.length as i64) - 1];
 }
 
-/** How fast, and where to, somebody goes who does it step by step: only ahead, and round a bend. */
-function stride(p: Person, seconds: f64, wanted: Vec3, halt: bool, now: bool): Vec3 {
+/** How fast, and where to, somebody goes who does it step by step: only ahead, and round a bend. `room`: to stop there. */
+function stride(p: Person, seconds: f64, wanted: Vec3, halt: bool, now: bool, room: bool): Vec3 {
   const steps = p.steps;
   if (steps === null) {
     return ZERO;
@@ -368,6 +417,9 @@ function stride(p: Person, seconds: f64, wanted: Vec3, halt: bool, now: bool): V
     ahead = Math.abs(bend) < AHEAD && fast > 0.1 ? Math.max(ahead, p.cruise * 0.5) : 0.0;
   } else {
     p.yaw += steps.turn(seconds, bend);
+    // A step into standing goes straight on: who only goes slowly for a moment doesn't stop where there is no room for it.
+    ahead =
+      steps.doing === Doing.Walks && !halt && !room ? Math.max(ahead, p.cruise * 0.45) : ahead;
   }
   const gone = steps.go(seconds, now ? 0.0 : ahead, halt, now) / seconds;
   return vec3(-Math.sin(p.yaw) * gone, 0.0, -Math.cos(p.yaw) * gone);
