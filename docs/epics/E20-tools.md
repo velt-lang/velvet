@@ -135,7 +135,7 @@ one viewer for `velvet-physics`, one for the bones of `velvet-scene3d`. Each onl
 that a foreign part gets. A ragdoll does nothing for it: its joints are in the `bodies` that the tools were given. What it adds
 in `inspect` is what only it knows, such as how strong its muscles are.
 
-## Over a 3D view in an app (task 5, a proposal)
+## Over a 3D view in an app (task 5)
 
 One line inside the view, in the same file as its other 3D tags:
 
@@ -152,20 +152,20 @@ F4 shows and hides it, or the app does: `model={() => state.tools}`, a signal th
 besides.
 
 **What it needs of the view, and how it gets it.** It asks `useCanvas()`, as `<OrbitControls>` does: that gives `world` and
-`camera`. Two things are new in `velvet-canvas3d`, both general, and neither knows of tools:
+`camera`. Three things are new in `velvet-canvas3d`, all general, and none knows of tools:
 
 | New | What for | Without anybody who uses it |
 |---|---|---|
 | `Over`, a class with `paint(target, scale)`; `canvas.addOver(over)`, `dropOver`: it draws after the world, into the same texture. `canvas.again()` has a picture made though the world is as it was | The lines | An empty list is looked at after each picture that is drawn |
 | `canvas.speed`, as a `Loop` has it: 1 as a rule, 0 stands, 0.25 is slow; and `canvas.step(seconds)`: goes on by so much at once, then a picture | Stop, step, slow | A number is multiplied |
+| `Controls.hears`: which events they want, now also `onPointerDown`, `onPointerMove`, `onPointerUp` | Clicks, and which view the pointer is over | Nothing: without controls the handlers are the app's own |
 
 `speed` counts for `onFrame`, `useFrame`, the clips of models and all that is `Moving`, but not for controls: one can look around
-while the game stands. An app whose
-physics runs by something else (a `Loop`, a timer) can't be stopped so; it gives `loop={loop}`, and the tools steer that.
+while the game stands. What an app moves by something else (a timer) goes on.
 
 **What it costs an app that doesn't use it: nothing.** `velvet-devtools/view` is an entry of its own, so nothing of it is
-compiled; `velvet-canvas3d` doesn't depend on `velvet-devtools`. Mounted and hidden it has its key and nothing else: no
-`addOver`, no texture, no timer, and no part is asked for anything.
+compiled; `velvet-canvas3d` doesn't depend on `velvet-devtools`. Mounted and hidden it has its key and hears where the pointer
+is: no `addOver`, no buffer, no timer, and no part is asked for anything.
 
 **The panel is a part of the page,** no stage of its own: an absolute `<view>` in the canvas, at its upper right, as high as the
 canvas at most. So the page's own focus, keyboard, input method and clipboard work in its fields, and what is pressed on it
