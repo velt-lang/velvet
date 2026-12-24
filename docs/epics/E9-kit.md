@@ -425,6 +425,10 @@ drag. Its border stays at the edge with all that takes the pointer inside the wi
 
 A reader is told of a `separator` with the pane's `label`: its value, least and most in points, or per cent with `share`.
 
+**What a drag costs** (`apps/bench`, page `split`; release with cranelift, a busy Linux machine, a window of 1,200 by 800; each move to
+the scene of its frame, median of 300): 0.1 ms with nothing in the areas, 0.7 to 0.9 beside a list of 100,000 rows, 1.4 to 1.9 beside a page
+of text, which is wrapped anew at each width, and 1.9 to 2.1 between the two. Two small components render, nothing in the areas does.
+
 From core: `Border`, all this without looks. Looks: `splitLine`. Not there yet: right to left (`Style` has no writing direction), a
 word for a reader whether a separator stands or lies (E10), and the corner of two borders dragged at once.
 
