@@ -127,6 +127,11 @@ wherever such a copy is made of an object still in use. That is every program wi
 keeps `props` one object by writing its fields. So `props` is a typed `Proxy` whose `get` reads the newest object
 the parent gave: nothing is written through `any`, and a typed `Proxy` in the program makes such copies views.
 Where names are needed, `Object.keys(p as Record<string, any>)` is allowed.
+- **In a program with `<canvas3d>` an error thrown in a function given as `model` ends the program**, with every `try` around
+  it (velt #5681, mended for all else). The compiler says so: "this `catch` misses what a function called through `any`
+  throws", at canvas3d's `Beat`. It takes a handler that is kept in a table for one that runs on other threads, can't have
+  that, and leaves such errors out of the whole program. It is only a function whose type is lost: what a setup, an effect,
+  a handler, a `ref` function, a load, `onFrame` or `useFrame` throws is caught there too.
 - An element's `ref` takes a `ref()` only, a component's a function too. SignalX takes both on both. Attribute
   values are one union, and that can hold one function type (`Fn`): `(element: UiElement | null) => void` beside it
   is refused ("not assignable to `JSX.AttrValue`").
