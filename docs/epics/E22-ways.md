@@ -3,8 +3,8 @@
 **Goal:** people and enemies walk around things to where they want to be, many at once, without shaking and without walking
 through each other. The six rules of `E19-engine.md` hold.
 
-**Status:** piece 1, the ground, is built (`packages/ways`). The rest is a plan: its names and figures are proposals, each settled
-by the piece that builds it.
+**Status:** pieces 1 and 2, the ground and the way, are built (`packages/ways`). The rest is a plan: its names and figures are
+proposals, each settled by the piece that builds it.
 
 ```ts
 const ground = new Ground({ radius: 0.3, height: 1.8, maxSlope: degrees(45.0), stepHeight: 0.35 });
@@ -15,7 +15,7 @@ const door = ground.zone(doorBox, { open: false });
 ground.link(ledge, below, { kind: "jump", cost: 3.0, back: false });
 ground.build();
 
-const crowd = game.use(new Crowd(ground, { most: 2000 })); // places looked at in a step, by all together
+const crowd = game.use(new Crowd(ground, { most: 2000 })); // stretches looked at in a step, by all together
 const guard = crowd.add({ character, speed: 1.6 });    // drives a `Character`
 const clerk = crowd.add({ at: vec3(2.0, 0.0, 1.0) });  // moves by itself: draw it at `clerk.between(t)`
 const hero = crowd.add({ at: figure.position, moved: true }); // the game moves it: `figure.walk(hero.wish)`
@@ -60,11 +60,17 @@ anew, one a step, the oldest call first. Until then the old one counts; afterwar
 again. A **door** is a zone, whose edges are pieces' edges from the beginning: opening it changes one flag. What forces
 move is no ground and no wall: walkers go round it as round each other.
 
-**3. The way: A\* from piece to piece, then pulled straight** through the stretches between them (the funnel).
-A search counts from the place in each stretch that is nearest to the straight line. That can miss the very shortest way
-where zones or many small pieces meet, so the test says by how much. A goal off the ground means the nearest ground to it.
-If nothing leads there the walker goes to the nearest place that can be reached, and `reached` is false. Which parts hang
-together is known beforehand, so an unreachable goal doesn't cost a search through everything, unless links lead one way only.
+**3. The way: the shortest there is,** found by looking at stretches of the pieces' sides and the corner from which each is seen
+(Polyanya). *Against A\* from piece to piece and a funnel,* which was built first: it goes by one place on each side, and of 144 ways in
+random yards the worst was 20 % longer than the shortest. Now all 144 are the shortest, seen from above, compared with a slow
+search from corner to corner. Where a zone costs more, its sides are crossed at one of three places, so a way through one
+is only nearly the best. A goal off the ground means the nearest ground to it. If nothing leads there the walker goes to the nearest
+place that can be reached, and `reached` is false. Which parts hang together is known beforehand, so an unreachable goal doesn't
+cost a search through everything, unless links lead one way only.
+
+Measured: ways of 40 m across the two streets take 4.6 µs by the median (8.0 when turned by 30°), 95 % of them at most 26 (151) µs, the
+dearest 93 (316) µs; in a small yard full of things 9.8, 115 and 721 µs. (400 ways each, the best of five runs of each way;
+Cranelift, the same cloud machine, `packages/ways/bench/ways.velt`.)
 
 **4. Walking.** Three layers, each usable alone: `Ground` finds, `Walkers` steers, `Crowd` is the `Part`.
 - `Walkers` gives everybody a `wish`, a speed over the ground: towards the next corner, slower before the end. Those near
@@ -83,7 +89,7 @@ together is known beforehand, so an unreachable goal doesn't cost a search throu
 `"link"` and stands in `crowd.events`; the game plays the jump and calls `walker.over()`. Unless it is told otherwise, a plain
 walker crosses in a straight line at its own speed.
 
-**6. Many askers:** one queue, in the order of asking. A step looks at `most` pieces all in all, a search goes on in the next step
+**6. Many askers:** one queue, in the order of asking. A step looks at `most` stretches all in all, a search goes on in the next step
 where it stopped, and until its answer comes a walker keeps its old way or stands. The budget is a count and never a time, or
 a slower computer would play another game.
 
@@ -116,12 +122,12 @@ A `Character`'s own `move` comes on top and is measured beside it: far away, peo
 | Piece | Test |
 |---|---|
 | 1 Ground | Random scenes with a printed seed: every place on it is held against the shapes themselves (room, slope, distance); bridge, stairs, ramp, door; a part made anew equals the whole made anew |
-| 2 Way | Never off the ground, never nearer to a corner than the radius; the same goals reached as by a slow, simple search over the cells, and no more than 10 % longer (the worst is printed) |
+| 2 Way | Never off the ground, never nearer to a corner than the radius; the same goals reached as by a slow, simple search, and as short (the worst is printed) |
 | 3 Walking | Arrives, goes round, link, stuck, unreachable; the same input twice gives the same steps, bit for bit |
 | 4 Crowd | Two streams through each other, a circle that changes sides, a door for one: overlap under 5 % of a radius, no walker turns to and fro at rest |
 | 5 `Part` | With `Character` and plain ones, order in the step, nothing allocated |
 | 6 Lines | Pictures on Linux, looked at |
 | 7 Use | Recommended: the people of `apps/neon`. Its table of ways, its list of things to go round and its own pushing apart go out; crossings become zones. |
 
-**Learned from** (descriptions only, no code): Mikko Mononen's on Recast and Detour (columns, tiles, outlines, the funnel);
-Hart, Nilsson and Raphael (A\*); van den Berg, Guy, Lin and Manocha, "Reciprocal n-body collision avoidance" (ORCA).
+**Learned from** (descriptions only, no code): Mikko Mononen's on Recast and Detour (columns, tiles, outlines);
+Cui, Harabor and Grastien, "Compromise-free Pathfinding on a Navigation Mesh" (Polyanya); van den Berg, Guy, Lin and Manocha, "Reciprocal n-body collision avoidance" (ORCA).

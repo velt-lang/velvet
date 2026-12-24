@@ -1,0 +1,606 @@
+// ways: `Finder`, which looks for ways over a `Ground`.
+//
+// The shortest way is straight but for the corners it goes round. So what is looked at is no place but a stretch of a side
+// between two pieces, with the corner (or the start) from which one sees all of it: its root. Through the piece behind it one
+// sees stretches of the other sides from the same root, and what one doesn't see lies around one of the stretch's two ends:
+// that end is the root there. The best stretch comes first, by what a way through it to the goal takes at least. Where that is
+// level and costs the same everywhere, the first way found is the shortest there is; seen from above, in which lengths are
+// counted here. (The method is Polyanya: Cui, Harabor and Grastien, "Compromise-free Pathfinding on a Navigation Mesh".)
+//
+// Where the cost changes, at the side of a zone, one goes over that side at one of three places, and that is the next root.
+
+import { Vec3, ZERO } from "velvet-math";
+import { Ground, NONE } from "./ground";
+import { Net } from "./net";
+import { Place } from "./place";
+import { Way } from "./way";
+
+/** The goal is looked for this far away at first, in metres; then over all the ground. */
+const NEAR: f64 = 2.0;
+
+/** What is shorter, in cells or in parts of a side, is nothing. */
+const TINY: f64 = 1.0e-9;
+
+/** What waits to be looked at: the best first, of two alike the one with the lower number. */
+struct Open {
+  readonly cost: f64;
+  readonly node: i32;
+}
+
+/** A stretch of a side. Places are in cells. */
+struct Node {
+  /** From where one sees it, and what the way to there costs. */
+  readonly x: f64;
+  readonly z: f64;
+  readonly cost: f64;
+  /** Its ends, seen from there; both are the root when that is in the piece itself. */
+  readonly leftX: f64;
+  readonly leftZ: f64;
+  readonly rightX: f64;
+  readonly rightZ: f64;
+  /** Which corner each of them is: twice the gate's row, one more for its `b`; -1: none. */
+  readonly left: i32;
+  readonly right: i32;
+  /** The piece behind it, and the one before it. */
+  readonly row: i32;
+  readonly back: i32;
+  /** Which node led to it, or -1. */
+  readonly by: i32;
+  /** The way over a link by which one came to the root, or -1. */
+  readonly link: i32;
+  /** The root's name, when it is a corner, or -1. */
+  readonly name: i32;
+  /** The goal is in the piece, and the root is where the way there bends last. */
+  readonly last: bool;
+}
+
+export class Finder {
+  readonly ground: Ground;
+  readonly #net: Net = new Net();
+  readonly #nodes: Node[] = [];
+  readonly #open: Open[] = [];
+  /** What the way to each corner costs, by its name, and in which search that was found out; then to the places on sides. */
+  readonly #best: f64[] = [];
+  readonly #when: i64[] = [];
+  #search: i64 = 0;
+  #start: Place = { row: NONE, at: ZERO, far: 0.0 };
+  #goal: Place = { row: NONE, at: ZERO, far: 0.0 };
+  #goalX: f64 = 0.0;
+  #goalZ: f64 = 0.0;
+  /** The goal hangs together with the start, as far as is known beforehand. */
+  #direct: bool = false;
+  #busy: bool = false;
+  #looked: i64 = 0;
+  /** The node that the way ends with, or -1. */
+  #end: i32 = NONE;
+
+  constructor(ground: Ground) {
+    this.ground = ground;
+  }
+
+  /** Whether a search has begun and isn't through. */
+  get busy(): bool {
+    return this.#busy;
+  }
+
+  /** The whole way at once, into `way` or a new one. */
+  find(from: Vec3, to: Vec3, way: Way = new Way()): Way {
+    this.begin(from, to);
+    this.go(9223372036854775807);
+    this.finish(way);
+    return way;
+  }
+
+  /** Begins to look for a way; one that was looked for is given up. */
+  begin(from: Vec3, to: Vec3): void {
+    const ground = this.ground;
+    this.#net.look(ground);
+    this.#open.length = 0;
+    this.#nodes.length = 0;
+    this.#looked = 0;
+    this.#end = NONE;
+    this.#search += 1;
+    const size = (ground.gateRows as i64) * 5;
+    while ((this.#best.length as i64) < size) {
+      this.#best.push(0.0);
+      this.#when.push(0);
+    }
+    this.#start = this.#nearest(from, NONE);
+    const start = this.#start.row;
+    this.#busy = start !== NONE;
+    if (start === NONE) {
+      return;
+    }
+    // The nearest ground to the goal; when that hangs together with nothing here, the nearest that does.
+    const goal = this.#nearest(to, NONE);
+    this.#direct = this.#net.joined(goal.row, start);
+    this.#goal = this.#direct ? goal : this.#nearest(to, start);
+    this.#goalX = this.#goal.at.x / ground.cell;
+    this.#goalZ = this.#goal.at.z / ground.cell;
+    const { x, z } = this.#start.at;
+    this.#inside(x / ground.cell, z / ground.cell, 0.0, start, NONE, NONE, NONE);
+  }
+
+  /** The ground nearest to `at`, of the part that piece `like` is in, unless that is NONE. */
+  #nearest(at: Vec3, like: i32): Place {
+    const net = this.#net;
+    const part = like === NONE ? NONE : net.part(like);
+    const fits = (row: i32): bool => part === NONE || net.part(row) === part;
+    const near = this.ground.nearest(at, NEAR, fits);
+    return near.row !== NONE ? near : this.ground.nearest(at, Infinity, fits);
+  }
+
+  /** Looks at up to `most` stretches, and gives how many it were. The search is through when it isn't `busy` any more. */
+  go(most: i64): i64 {
+    let looked: i64 = 0;
+    while (this.#busy && looked < most) {
+      const next = this.#pop();
+      if (next.node === NONE) {
+        this.#busy = false;
+        break;
+      }
+      const node = this.#nodes[next.node];
+      if (node.last) {
+        this.#end = next.node;
+        this.#busy = false;
+        break;
+      }
+      if (node.name !== NONE && this.#best[node.name] < node.cost - TINY) {
+        // Since then a shorter way to its root was found.
+        continue;
+      }
+      looked += 1;
+      this.#leave(next.node, node);
+    }
+    this.#looked += looked;
+    return looked;
+  }
+
+  /** The root is in piece `row` itself: one sees all its sides. */
+  #inside(x: f64, z: f64, cost: f64, row: i32, back: i32, by: i32, link: i32): void {
+    const node: Node = {
+      x,
+      z,
+      cost,
+      leftX: x,
+      leftZ: z,
+      rightX: x,
+      rightZ: z,
+      left: NONE,
+      right: NONE,
+      row,
+      back,
+      by,
+      link,
+      name: NONE,
+      last: false,
+    };
+    this.#put(node, cost + this.#far(x, z, this.#goalX, this.#goalZ));
+  }
+
+  #put(node: Node, cost: f64): void {
+    this.#push({ cost, node: this.#nodes.length as i32 });
+    this.#nodes.push(node);
+  }
+
+  #far(ax: f64, az: f64, bx: f64, bz: f64): f64 {
+    return Math.sqrt((ax - bx) * (ax - bx) + (az - bz) * (az - bz)) * this.ground.cell;
+  }
+
+  /** Whether no way to corner `name` is known that is better than this one. */
+  #better(name: i32, cost: f64): bool {
+    if (this.#when[name] === this.#search && this.#best[name] < cost - TINY) {
+      return false;
+    }
+    this.#when[name] = this.#search;
+    this.#best[name] = cost;
+    return true;
+  }
+
+  /** Goes on from node `n` through the piece behind it. */
+  #leave(n: i32, node: Node): void {
+    const ground = this.ground;
+    const { row } = node;
+    const price = ground.price(row);
+    // Around its ends: what the way there costs; Infinity: one needn't go round there.
+    const left = this.#around(node, node.left, node.leftX, node.leftZ, price);
+    const right = this.#around(node, node.right, node.rightX, node.rightZ, price);
+    if (row === this.#goal.row) {
+      this.#finish(n, node, price);
+    }
+    for (let g = ground.firstGate(row); g !== NONE; g = ground.nextGate(g)) {
+      const { to, a, b } = ground.gate(g);
+      if (to === node.back || !ground.open(to)) {
+        continue;
+      }
+      const ax = a.x as f64;
+      const az = a.z as f64;
+      const alongX = (b.x as f64) - ax;
+      const alongZ = (b.z as f64) - az;
+      if (ground.price(to) !== price) {
+        this.#cross(n, node, g, to, price, ax, az, alongX, alongZ);
+        continue;
+      }
+      // Going out through a side its `a` is to the right and its `b` to the left. From `low` to `high` of it are seen.
+      const low = cut(node.x, node.z, node.rightX, node.rightZ, ax, az, alongX, alongZ, 0.0);
+      const high = cut(node.x, node.z, node.leftX, node.leftZ, ax, az, alongX, alongZ, 1.0);
+      if (high - low > TINY) {
+        this.#stretch(
+          n,
+          node,
+          g,
+          to,
+          node.x,
+          node.z,
+          node.cost,
+          node.name,
+          low,
+          high,
+          ax,
+          az,
+          alongX,
+          alongZ,
+        );
+      }
+      if (left < Infinity && high < 1.0 - TINY) {
+        const from = Math.max(high, 0.0);
+        this.#stretch(
+          n,
+          node,
+          g,
+          to,
+          node.leftX,
+          node.leftZ,
+          left,
+          this.#net.name(node.left),
+          from,
+          1.0,
+          ax,
+          az,
+          alongX,
+          alongZ,
+        );
+      }
+      if (right < Infinity && low > TINY) {
+        const until = Math.min(low, 1.0);
+        this.#stretch(
+          n,
+          node,
+          g,
+          to,
+          node.rightX,
+          node.rightZ,
+          right,
+          this.#net.name(node.right),
+          0.0,
+          until,
+          ax,
+          az,
+          alongX,
+          alongZ,
+        );
+      }
+    }
+    const c = ground.cell;
+    for (let l = this.#net.first(row); l !== NONE; l = this.#net.next(l)) {
+      const at = this.#net.starts[l].at;
+      const there = this.#net.starts[across(l)];
+      const cost = this.#to(n, node, at.x / c, at.z / c, price) + ground.links[l / 2].cost;
+      this.#inside(there.at.x / c, there.at.z / c, cost, there.row, NONE, this.#via, l);
+    }
+  }
+
+  /** What the way to an end of a stretch costs, when a way can bend there and none that is known is better; else Infinity. */
+  #around(node: Node, corner: i32, x: f64, z: f64, price: f64): f64 {
+    if (corner === NONE || !this.#net.bends(this.ground, corner, node.back)) {
+      return Infinity;
+    }
+    const cost = node.cost + this.#far(node.x, node.z, x, z) * price;
+    return this.#better(this.#net.name(corner), cost) ? cost : Infinity;
+  }
+
+  /** A stretch of side `g`, from `low` to `high` of it, seen from a root. */
+  #stretch(
+    n: i32,
+    node: Node,
+    g: i32,
+    to: i32,
+    x: f64,
+    z: f64,
+    cost: f64,
+    name: i32,
+    low: f64,
+    high: f64,
+    ax: f64,
+    az: f64,
+    alongX: f64,
+    alongZ: f64,
+  ): void {
+    if (high - low <= TINY) {
+      return;
+    }
+    const isA = low <= TINY;
+    const isB = high >= 1.0 - TINY;
+    const next: Node = {
+      x,
+      z,
+      cost,
+      leftX: isB ? ax + alongX : ax + alongX * high,
+      leftZ: isB ? az + alongZ : az + alongZ * high,
+      rightX: isA ? ax : ax + alongX * low,
+      rightZ: isA ? az : az + alongZ * low,
+      left: isB ? g * 2 + 1 : NONE,
+      right: isA ? g * 2 : NONE,
+      row: to,
+      back: node.row,
+      by: n,
+      link: NONE,
+      name,
+      last: false,
+    };
+    const { leftX, leftZ, rightX, rightZ } = next;
+    if ((leftX === x && leftZ === z || rightX === x && rightZ === z) && this.#been(n, to, x, z)) {
+      return;
+    }
+    this.#put(next, cost + this.#least(next));
+  }
+
+  /** Whether from the same root one was in piece `row` already: round and round a root that is a corner of all of them. */
+  #been(n: i32, row: i32, x: f64, z: f64): bool {
+    let k = n;
+    while (k !== NONE && this.#nodes[k].x === x && this.#nodes[k].z === z) {
+      if (this.#nodes[k].row === row) {
+        return true;
+      }
+      k = this.#nodes[k].by;
+    }
+    return false;
+  }
+
+  /** How long a way from a node's root through its stretch to the goal is at least. */
+  #least(node: Node): f64 {
+    const { x, z, leftX, leftZ, rightX, rightZ } = node;
+    const [alongX, alongZ] = [leftX - rightX, leftZ - rightZ];
+    let [goalX, goalZ] = [this.#goalX, this.#goalZ];
+    const own = alongX * (z - rightZ) - alongZ * (x - rightX);
+    const other = alongX * (goalZ - rightZ) - alongZ * (goalX - rightX);
+    if (own * other > 0.0) {
+      // Both on one side: there and back is as long as to the goal in the mirror.
+      const k = other * 2.0 / (alongX * alongX + alongZ * alongZ);
+      goalX += alongZ * k;
+      goalZ -= alongX * k;
+    }
+    if (side(x, z, leftX, leftZ, goalX, goalZ) > 0.0) {
+      return this.#far(x, z, leftX, leftZ) + this.#far(leftX, leftZ, goalX, goalZ);
+    }
+    if (side(x, z, rightX, rightZ, goalX, goalZ) < 0.0) {
+      return this.#far(x, z, rightX, rightZ) + this.#far(rightX, rightZ, goalX, goalZ);
+    }
+    return this.#far(x, z, goalX, goalZ);
+  }
+
+  /** The node whose root one goes on from after `#to`. */
+  #via: i32 = NONE;
+
+  /** What the way to a place in the piece behind node `n` costs. When it goes round an end, that becomes a node: `#via`. */
+  #to(n: i32, node: Node, x: f64, z: f64, price: f64): f64 {
+    this.#via = n;
+    const left = side(node.x, node.z, node.leftX, node.leftZ, x, z) > TINY;
+    const right = !left && side(node.x, node.z, node.rightX, node.rightZ, x, z) < -TINY;
+    if (!left && !right) {
+      return node.cost + this.#far(node.x, node.z, x, z) * price;
+    }
+    const [bendX, bendZ] = [left ? node.leftX : node.rightX, left ? node.leftZ : node.rightZ];
+    const cost = node.cost + this.#far(node.x, node.z, bendX, bendZ) * price;
+    this.#via = this.#nodes.length as i32;
+    this.#nodes.push({
+      ...node,
+      x: bendX,
+      z: bendZ,
+      cost,
+      leftX: bendX,
+      leftZ: bendZ,
+      rightX: bendX,
+      rightZ: bendZ,
+      by: n,
+      link: NONE,
+    });
+    return cost + this.#far(bendX, bendZ, x, z) * price;
+  }
+
+  /** The goal is in the piece behind node `n`. */
+  #finish(n: i32, node: Node, price: f64): void {
+    const cost = this.#to(n, node, this.#goalX, this.#goalZ, price);
+    const root = this.#nodes[this.#via];
+    this.#put({ ...root, by: this.#via, link: NONE, last: true }, cost);
+  }
+
+  /** Goes over side `g` to where ways cost something else: at one of its ends or where the way straight on goes over it. */
+  #cross(
+    n: i32,
+    node: Node,
+    g: i32,
+    to: i32,
+    price: f64,
+    ax: f64,
+    az: f64,
+    alongX: f64,
+    alongZ: f64,
+  ): void {
+    const wayX = this.#goalX - node.x;
+    const wayZ = this.#goalZ - node.z;
+    const down = wayX * alongZ - wayZ * alongX;
+    const straight =
+      Math.abs(down) > TINY ? ((ax - node.x) * wayZ - (az - node.z) * wayX) / down : 0.5;
+    for (let k: i32 = 0; k < 3; k++) {
+      const t = k === 0 ? 0.0 : k === 1 ? 1.0 : Math.min(Math.max(straight, 0.0), 1.0);
+      const [x, z] = [ax + alongX * t, az + alongZ * t];
+      const cost = this.#to(n, node, x, z, price);
+      // (Names after those of all corners.)
+      const name = this.ground.gateRows * 2 + g * 3 + k;
+      if (this.#when[name] !== this.#search || cost < this.#best[name] - TINY) {
+        this.#when[name] = this.#search;
+        this.#best[name] = cost;
+        this.#inside(x, z, cost, to, node.row, this.#via, NONE);
+      }
+    }
+  }
+
+  /** Writes what was found into `way`, once the search is through. */
+  finish(way: Way): void {
+    way.clear();
+    way.looked = this.#looked;
+    if (this.#start.row === NONE) {
+      return;
+    }
+    const nodes = this.#nodes;
+    let end = this.#goal.at;
+    let n = this.#end;
+    way.reached = n !== NONE && this.#direct;
+    if (n === NONE) {
+      // Some link leads the wrong way only. All that one gets to was looked at: the nearest of that.
+      let least = Infinity;
+      for (let i: i32 = 0; (i as i64) < (nodes.length as i64); i++) {
+        const at = this.ground.onto(nodes[i].row, this.#goal.at);
+        const far = at.distanceTo(this.#goal.at);
+        if (far < least) {
+          least = far;
+          n = i;
+          end = at;
+        }
+      }
+      const node = nodes[n];
+      const c = this.ground.cell;
+      this.#to(n, node, end.x / c, end.z / c, 1.0);
+      n = this.#via;
+    }
+    this.#write(way, n, end);
+  }
+
+  /** From the end back to the start; then all is turned round. */
+  #write(way: Way, last: i32, end: Vec3): void {
+    const ground = this.ground;
+    const c = ground.cell;
+    way.back(end, NONE);
+    let n = last;
+    let row: i32 = NONE;
+    while (n !== NONE) {
+      const node = this.#nodes[n];
+      if (node.row !== row) {
+        row = node.row;
+        way.rows.push(row);
+      }
+      // (A corner is one of the piece before, which one leaves there.)
+      const y = ground.patch(node.back === NONE ? row : node.back).height(node.x, node.z);
+      const at: Vec3 = { x: node.x * c, y, z: node.z * c };
+      if (node.by === NONE) {
+        way.back(this.#start.at, NONE);
+      } else if (node.link !== NONE) {
+        way.back(this.#net.starts[across(node.link)].at, NONE);
+        way.back(this.#net.starts[node.link].at, node.link / 2);
+      } else {
+        const before = this.#nodes[node.by];
+        // (A root is written once, by the first of the nodes that have it.)
+        if (before.x !== node.x || before.z !== node.z) {
+          way.back(at, NONE);
+        }
+      }
+      n = node.by;
+    }
+    way.turn();
+  }
+
+  // A heap: each is no worse than the two at twice its place.
+
+  #push(o: Open): void {
+    const all = this.#open;
+    let i = all.length as i64;
+    all.push(o);
+    while (i > 0) {
+      const above = (i - 1) / 2;
+      if (!better(o, all[above])) {
+        break;
+      }
+      all[i] = all[above];
+      i = above;
+    }
+    all[i] = o;
+  }
+
+  #pop(): Open {
+    const all = this.#open;
+    const last = all.pop();
+    if (last === undefined) {
+      return { cost: Infinity, node: NONE };
+    }
+    const n = all.length as i64;
+    if (n === 0) {
+      return last;
+    }
+    const top = all[0];
+    let i: i64 = 0;
+    for (;;) {
+      let below = i * 2 + 1;
+      if (below >= n) {
+        break;
+      }
+      if (below + 1 < n && better(all[below + 1], all[below])) {
+        below += 1;
+      }
+      if (!better(all[below], last)) {
+        break;
+      }
+      all[i] = all[below];
+      i = below;
+    }
+    all[i] = last;
+    return top;
+  }
+}
+
+function better(a: Open, b: Open): bool {
+  return a.cost < b.cost || a.cost === b.cost && a.node < b.node;
+}
+
+/** The other end of a link: the one of the way back. */
+function across(way: i32): i32 {
+  return way % 2 === 0 ? way + 1 : way - 1;
+}
+
+/** Whether a place is to the left (over 0) of the way from `a` to `b`, or to its right. */
+function side(ax: f64, az: f64, bx: f64, bz: f64, x: f64, z: f64): f64 {
+  return (bx - ax) * (z - az) - (bz - az) * (x - ax);
+}
+
+/**
+ * Where on a side, 0 at its beginning and 1 at its end, the line from a root through an end of the stretch goes over it; below 0
+ * or over 1 when it goes by. `whole`: what counts when the root is that end: it is in no one's way.
+ */
+function cut(
+  x: f64,
+  z: f64,
+  endX: f64,
+  endZ: f64,
+  ax: f64,
+  az: f64,
+  alongX: f64,
+  alongZ: f64,
+  whole: f64,
+): f64 {
+  const wayX = endX - x;
+  const wayZ = endZ - z;
+  if (Math.abs(wayX) + Math.abs(wayZ) < TINY) {
+    return whole;
+  }
+  // How far each end of the side is to the left of the line.
+  const a = wayX * (az - z) - wayZ * (ax - x);
+  const b = wayX * (az + alongZ - z) - wayZ * (ax + alongX - x);
+  if (a >= -TINY && b >= -TINY) {
+    // All of it is to the left.
+    return 0.0;
+  }
+  if (a <= TINY && b <= TINY) {
+    return 1.0;
+  }
+  return Math.min(Math.max(a / (a - b), 0.0), 1.0);
+}

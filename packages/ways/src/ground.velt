@@ -4,12 +4,14 @@ import { Box3, degrees, Quat, Vec3 } from "velvet-math";
 import { Body, Shape, World } from "velvet-physics";
 import { besideX, besideZ, EVEN, SIDES, TILE } from "./cells";
 import { Border, Cutter } from "./cutter";
+import { Link, LinkOptions } from "./net";
 import { Corner } from "./outlines";
 import { Gate, Patch, Zone, ZoneOptions } from "./patch";
+import { Place } from "./place";
 import { Solids } from "./solids";
 
 /** No row. */
-const NONE: i32 = -1;
+export const NONE: i32 = -1;
 
 export type GroundOptions = {
   /** Of the body it is for: smaller ones may walk on it too. The defaults are a `Character`'s: 0.3 and 1.8. */
@@ -62,7 +64,10 @@ export class Ground {
   readonly #within: Box3 | null;
   readonly #cutter: Cutter;
   readonly #solids: Solids = new Solids();
-  readonly #zones: Zone[] = [];
+  /** (The package's own.) */
+  readonly zones: Zone[] = [];
+  /** What `link` made; one is shut by its `open`. */
+  readonly links: Link[] = [];
   /** What the worlds have fixed may be another now. */
   #stale: bool = true;
 
@@ -139,8 +144,18 @@ export class Ground {
       max: { x: b.x + by, y: b.y, z: b.z + by },
     };
     const zone = new Zone(box, reach, options);
-    this.#zones.push(zone);
+    this.zones.push(zone);
     return zone;
+  }
+
+  /**
+   * Joins two places that no ground joins, or a shorter way between two: a jump, a ladder. Each end is the ground nearest to
+   * it, three radii away at most. At any time.
+   */
+  link(from: Vec3, to: Vec3, options: LinkOptions = {}): Link {
+    const link = new Link(from, to, options);
+    this.links.push(link);
+    return link;
   }
 
   /** Makes all of it. */
@@ -234,7 +249,7 @@ export class Ground {
     tile.due = false;
     this.#clear(t);
     const cutter = this.#cutter;
-    cutter.run(tile.x, tile.z, this.#solids, this.#zones);
+    cutter.run(tile.x, tile.z, this.#solids, this.zones);
     tile.corners = cutter.corners.slice();
     for (const { level, from, to } of cutter.flats) {
       const { x, z, y, alongX, alongZ, zone } = cutter.levels[level];
@@ -444,6 +459,112 @@ export class Ground {
       }
     }
     return best;
+  }
+
+  // For the search, by rows and without a function: it runs in each step.
+
+  /** How many rows of pieces and of gates there are, with those that are free. */
+  get rows(): i32 {
+    return this.#patches.length as i32;
+  }
+
+  get gateRows(): i32 {
+    return this.#gates.length as i32;
+  }
+
+  firstGate(row: i32): i32 {
+    return this.#first[row];
+  }
+
+  nextGate(gate: i32): i32 {
+    return this.#nextGate[gate];
+  }
+
+  gate(row: i32): Gate {
+    return this.#gates[row];
+  }
+
+  /** Whether one gets onto the piece at a row now. */
+  open(row: i32): bool {
+    const { zone } = this.#patches[row];
+    return this.#tileOf[row] !== NONE && (zone < 0 || this.zones[zone].open);
+  }
+
+  /** How much longer than it is a way over the piece at a row seems. */
+  price(row: i32): f64 {
+    const { zone } = this.#patches[row];
+    return zone < 0 ? 1.0 : this.zones[zone].cost;
+  }
+
+  /**
+   * The nearest place on the ground to `at`, `reach` metres away at most and open; `fits`: only on such pieces. Its row is -1
+   * when there is none.
+   */
+  nearest(at: Vec3, reach: f64, fits: (row: i32) => bool = (_) => true): Place {
+    let best: Place = { row: NONE, at, far: reach };
+    const long = this.cell * (TILE as f64);
+    for (let t: i64 = 0; t < (this.#tiles.length as i64); t++) {
+      const tile = this.#tiles[t];
+      const gapX = Math.max(
+        (tile.x as f64) * long - at.x,
+        at.x - ((tile.x + 1) as f64) * long,
+        0.0,
+      );
+      const gapZ = Math.max(
+        (tile.z as f64) * long - at.z,
+        at.z - ((tile.z + 1) as f64) * long,
+        0.0,
+      );
+      if (gapX * gapX + gapZ * gapZ > best.far * best.far) {
+        continue;
+      }
+      for (let n: i64 = 0; n < (tile.patches.length as i64); n++) {
+        const row = tile.patches[n];
+        const on = this.onto(row, at);
+        const far = on.distanceTo(at);
+        // (Of two alike the first one: on a side that two pieces share.)
+        if (
+          (far < best.far || far === best.far && best.row === NONE) && this.open(row) && fits(row)
+        ) {
+          best = { row, at: on, far };
+        }
+      }
+    }
+    return best;
+  }
+
+  /** The place on the piece at `row` that is nearest to `at`, seen from above. */
+  onto(row: i32, at: Vec3): Vec3 {
+    const p = this.#patches[row];
+    const x = at.x / this.cell;
+    const z = at.z / this.cell;
+    const corners = this.#tiles[p.tile].corners;
+    let bestX = x;
+    let bestZ = z;
+    let least = Infinity;
+    let a = corners[p.to - 1];
+    for (let i = p.from; i < p.to; i++) {
+      const b = corners[i];
+      const ax = a.x as f64;
+      const az = a.z as f64;
+      const alongX = (b.x as f64) - ax;
+      const alongZ = (b.z as f64) - az;
+      if (alongX * (z - az) - alongZ * (x - ax) < 0.0) {
+        // Outside of this side: the nearest is on one of those that this is so for.
+        const t = ((x - ax) * alongX + (z - az) * alongZ) / (alongX * alongX + alongZ * alongZ);
+        const k = Math.min(Math.max(t, 0.0), 1.0);
+        const px = ax + alongX * k;
+        const pz = az + alongZ * k;
+        const off = (px - x) * (px - x) + (pz - z) * (pz - z);
+        if (off < least) {
+          least = off;
+          bestX = px;
+          bestZ = pz;
+        }
+      }
+      a = b;
+    }
+    return { x: bestX * this.cell, y: p.height(bestX, bestZ), z: bestZ * this.cell };
   }
 
   /** About how much memory what is kept of the ground takes, in bytes: without the shapes and what `work` needs. */

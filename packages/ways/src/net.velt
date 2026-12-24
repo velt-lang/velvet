@@ -1,0 +1,259 @@
+// ways: `Link`, what joins two places that no ground joins; and (internal) `Net`, which pieces hang together, with doors as
+// they are now, and where links begin.
+
+import { Vec3 } from "velvet-math";
+import { Ground, NONE } from "./ground";
+import { Corner, same } from "./outlines";
+import { Zone } from "./patch";
+import { Place } from "./place";
+
+export type LinkOptions = {
+  /** What it is, for the game: "jump", "ladder" or a name of its own. Default: "jump". */
+  kind?: string;
+  /** As many metres of level ground it seems to be. Default, and the least: how far its ends are from each other. */
+  cost?: f64;
+  /** Whether one can also go back by it. Default: true. */
+  back?: bool;
+};
+
+/** Two places from one to the other of which one gets in another way than walking. */
+export class Link {
+  readonly from: Vec3;
+  readonly to: Vec3;
+  readonly kind: string;
+  readonly cost: f64;
+  readonly back: bool;
+  /** False: nobody uses it now. */
+  open: bool = true;
+
+  constructor(from: Vec3, to: Vec3, options: LinkOptions) {
+    this.from = from;
+    this.to = to;
+    this.kind = options.kind ?? "jump";
+    this.back = options.back ?? true;
+    // (Shorter than it is it would hide the best way from the search.)
+    this.cost = Math.max(options.cost ?? 0.0, from.distanceTo(to));
+  }
+}
+
+/** So far from its ends, in the body's radii, a link finds ground. */
+const REACH: f64 = 3.0;
+
+export class Net {
+  #version: i64 = -1;
+  /** What each zone cost, and then each link, when that was last looked at; 0: it was shut. */
+  readonly #costs: f64[] = [];
+  #zones: i64 = 0;
+  /** For each row: the row that its part is named by. */
+  readonly #part: i32[] = [];
+  /** The first way over a link that begins in each piece: twice the link's row, and one more for the way back; or -1. */
+  readonly #first: i32[] = [];
+  readonly #next: i32[] = [];
+  /** For each end of each gate the name of its corner, or -1: not asked for yet; and whether ways bend there. */
+  readonly #name: i32[] = [];
+  readonly #bends: bool[] = [];
+  readonly #around: i32[] = [];
+  /** Where each of these ways is on the ground at its beginning. */
+  readonly starts: Place[] = [];
+
+  /** Brings it up to date, when anything changed; true: it did. */
+  look(ground: Ground): bool {
+    const [zones, links] = [ground.zones, ground.links];
+    const [many, all] = [zones.length as i64, (zones.length + links.length) as i64];
+    let same =
+      this.#version === ground.version &&
+      this.#zones === many &&
+      (this.#costs.length as i64) === all;
+    for (let i: i64 = 0; same && i < all; i++) {
+      same = this.#costs[i] === (i < many ? zoneCost(zones[i]) : linkCost(links[i - many]));
+    }
+    if (same) {
+      return false;
+    }
+    this.#version = ground.version;
+    this.#zones = many;
+    this.#costs.length = 0;
+    for (const z of zones) {
+      this.#costs.push(zoneCost(z));
+    }
+    for (const l of links) {
+      this.#costs.push(linkCost(l));
+    }
+    this.#join(ground);
+    return true;
+  }
+
+  /** Whether there may be a way between two pieces: none is certain, one may still lead the wrong way. */
+  joined(a: i32, b: i32): bool {
+    return this.part(a) === this.part(b);
+  }
+
+  /**
+   * Whether a way may bend at a corner, given as twice a gate's row and one more for its `b`; `row`: the piece that has the
+   * gate. It may where something juts out that one goes around: a wall, a shut door, or ground that costs something else.
+   */
+  bends(ground: Ground, corner: i32, row: i32): bool {
+    if (this.#name[corner] === NONE) {
+      this.#ask(ground, corner, row);
+    }
+    return this.#bends[corner];
+  }
+
+  /** The same number for all gates that end at the same corner. Ask `bends` first. */
+  name(corner: i32): i32 {
+    return this.#name[corner];
+  }
+
+  /** Goes around a corner from piece to piece, first one way and then, unless that led all around, the other. */
+  #ask(ground: Ground, corner: i32, row: i32): void {
+    const { a, b } = ground.gate(corner / 2);
+    const at = corner % 2 === 0 ? a : b;
+    const around = this.#around;
+    around.length = 0;
+    around.push(row);
+    const whole = this.#walk(ground, at, row, 0) || this.#walk(ground, at, row, 1);
+    // Only around what juts out into the ground: that takes more than half of the circle.
+    let angle = 0.0;
+    for (let i: i64 = 0; !whole && i < (around.length as i64); i++) {
+      angle += open(ground, around[i], at);
+    }
+    const bends = !whole && angle > Math.PI + 1.0e-6;
+    let least = corner;
+    for (let round = 0; round < 2; round++) {
+      for (let i: i64 = 0; i < (around.length as i64); i++) {
+        for (let g = ground.firstGate(around[i]); g !== NONE; g = ground.nextGate(g)) {
+          const gate = ground.gate(g);
+          const c = same(gate.a, at) ? g * 2 : same(gate.b, at) ? g * 2 + 1 : NONE;
+          if (c !== NONE && round === 0) {
+            least = Math.min(least, c) as i32;
+          } else if (c !== NONE) {
+            this.#name[c] = least;
+            this.#bends[c] = bends;
+          }
+        }
+      }
+    }
+  }
+
+  /** From piece to piece over the gates that begin (0) or end (1) at a corner. True: that led back to the first. */
+  #walk(ground: Ground, at: Corner, from: i32, by: i32): bool {
+    const price = ground.price(from);
+    let row = from;
+    for (;;) {
+      let to = NONE;
+      for (let g = ground.firstGate(row); g !== NONE && to === NONE; g = ground.nextGate(g)) {
+        const gate = ground.gate(g);
+        to = same(by === 0 ? gate.a : gate.b, at) ? gate.to : NONE;
+      }
+      if (to === from) {
+        return true;
+      }
+      if (
+        to === NONE || !ground.open(to) || ground.price(to) !== price || this.#around.includes(to)
+      ) {
+        return false;
+      }
+      this.#around.push(to);
+      row = to;
+    }
+  }
+
+  part(row: i32): i32 {
+    let p = row;
+    while (this.#part[p] !== p) {
+      p = this.#part[p];
+    }
+    return p;
+  }
+
+  first(row: i32): i32 {
+    return this.#first[row];
+  }
+
+  next(way: i32): i32 {
+    return this.#next[way];
+  }
+
+  #join(ground: Ground): void {
+    this.#part.length = 0;
+    this.#first.length = 0;
+    this.#next.length = 0;
+    this.starts.length = 0;
+    const rows = ground.rows;
+    for (let p: i32 = 0; p < rows; p++) {
+      this.#part.push(p);
+      this.#first.push(NONE);
+    }
+    for (let p: i32 = 0; p < rows; p++) {
+      if (!ground.open(p)) {
+        continue;
+      }
+      for (let g = ground.firstGate(p); g !== NONE; g = ground.nextGate(g)) {
+        const { to } = ground.gate(g);
+        if (to > p && ground.open(to)) {
+          this.#one(p, to);
+        }
+      }
+    }
+    while (this.#name.length < ground.gateRows * 2) {
+      this.#name.push(NONE);
+      this.#bends.push(true);
+    }
+    this.#name.fill(NONE);
+    const links = ground.links;
+    for (let l: i64 = 0; l < (links.length as i64); l++) {
+      const link = links[l];
+      const reach = ground.radius * REACH;
+      const [a, b] = [ground.nearest(link.from, reach), ground.nearest(link.to, reach)];
+      const good = link.open && a.row !== NONE && b.row !== NONE;
+      this.starts.push(a, b);
+      this.#next.push(NONE, NONE);
+      if (good) {
+        this.#begin((l * 2) as i32, a.row);
+        this.#one(a.row, b.row);
+        if (link.back) {
+          this.#begin((l * 2 + 1) as i32, b.row);
+        }
+      }
+    }
+  }
+
+  #begin(way: i32, row: i32): void {
+    this.#next[way] = this.#first[row];
+    this.#first[row] = way;
+  }
+
+  /** The parts of two pieces become one, named by the lower row. */
+  #one(a: i32, b: i32): void {
+    const [p, q] = [this.part(a), this.part(b)];
+    const low = Math.min(p, q) as i32;
+    this.#part[p] = low;
+    this.#part[q] = low;
+    // (The way there gets shorter for the next one.)
+    this.#part[a] = low;
+    this.#part[b] = low;
+  }
+}
+
+function zoneCost(zone: Zone): f64 {
+  return zone.open ? zone.cost : 0.0;
+}
+
+function linkCost(link: Link): f64 {
+  return link.open ? link.cost : -1.0;
+}
+
+/** The angle of piece `row` at a corner, which is one of its own or on one of its sides. */
+function open(ground: Ground, row: i32, at: Corner): f64 {
+  const n = ground.corners(row);
+  for (let i: i32 = 0; i < n; i++) {
+    if (same(ground.corner(row, i), at)) {
+      const [a, b] = [ground.corner(row, (i + n - 1) % n), ground.corner(row, (i + 1) % n)];
+      const [ax, az] = [(a.x - at.x) as f64, (a.z - at.z) as f64];
+      const [bx, bz] = [(b.x - at.x) as f64, (b.z - at.z) as f64];
+      // (It has no dents. Without `abs` a straight side is half a circle or that less a whole one, by the sign of a 0.)
+      return Math.abs(Math.atan2(bx * az - bz * ax, ax * bx + az * bz));
+    }
+  }
+  return Math.PI;
+}
