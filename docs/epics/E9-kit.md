@@ -346,7 +346,8 @@ head is dragged, and `onColumnResize` tells the app; two presses there are "cont
 component, no handler. If that is still too much (below), the row paints its texts itself; to be measured before anything is built
 for it.
 
-**The focus is on a row**, never on a cell, and Tab comes by twice: once for the head, once for the rows.
+**The box of the rows has the focus and means a row** (`activeItem`, as the listbox does), never a cell. So a row that is scrolled
+out of existence can't take the focus along. Tab comes by twice: once for the head, once for the rows.
 
 | | On a row | In the head |
 |---|---|---|
