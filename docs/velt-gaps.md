@@ -39,28 +39,11 @@ All of it, in order of weight and with what is no gap, is in the tracking issue 
 | "This closure modifies captured … it is sent on a channel here", for closures that no thread but the first ever sees, once a program awaits certain promises: `exists(…)`, or one of its own that brings an object with functions somewhere in it. It depends on the types of the whole program, so an edit elsewhere brings it or takes it away. `velt check` passes; `velt test` and `velt build` say it. | `existsSync` in scene3d's `gltf.velt`; `loadInto`, whose promise brings nothing, for canvas3d's `<model>`. On Windows `openWrite` is such a promise too, with Velt `15aca88c98` as before: golden and Hearth's tests write with `writeFileSync`. | told Velt |
 | A cast from `any` to a class with a type argument is exact (a `Signal<f64>` is no `Signal<Vec3 \| f64>`), and its fields can't be read through `any`: "not supported for this value yet". | An attribute of canvas3d takes a signal of one type only: `Bind<Vec3> \| f64`. | velt #924 |
 | The `constructor` of a std error such as `IoError` can't be read through `any`: "not supported yet". The walk over what the signals hold does that, so an error in a signal ends the program at the next turn. | No `Error` in a signal: canvas3d's `<model>` keeps a count there, and the error in a field. | velt #926 |
-| `const [x, y] = f()[0]`, an element of an array that the call just made, reads it after the array was freed: the first number is another one, in release builds both, silently. The same with `{ x, y }`, with an assignment, and with a condition that is nothing but such a read, `if (f()[0].ok)`, also of `while` and `for`; the program is below. | Name the array first: `const all = f(); const [x, y] = all[0];`. | velt #6017, mended by velt #6023 |
 | A component's type parameter doesn't take its default (`function Select<T, V = T>`) in an element, though a plain call does: "cannot infer type parameter `V` of component". | `<Select<string, string> …>` where neither `defaultValue`, `itemValue` nor `model` says it. | velt #6199 |
 | A method `draw(): Element` of one class forbids every property of the type `() => Element` whose value isn't written in the literal, in the whole program: "it has the type of method `draw`, which may use `this`, so it is not supported yet". Seen with `List`'s `header` in core's tests; a small program doesn't show it. | No method of a type that props have: a getter gives the function (`ToastItem.drawing`). | no: no small program |
 | `velt check` of a whole package says that a constant "is read before its initializer runs", in modules that `src/lib.velt` doesn't reach: it takes those by name, not after what they import. Programs start in the right order. Seen in `packages/heapcount`. | Nothing: it is to be passed over there. `velt check <file>` is right. | velt #6346 |
 | A closure that changes an object it captured, by a method of that object, takes a block of memory more when it is made (since velt #5962). A checkbox and a switch of the kit take six to seven blocks more for that. | Nothing: `packages/heapcount/tests/controls.test.velt` allows them, and its limits come down again with the mend. | velt #6408, mended by velt #6431 (in review) |
 | A method that takes a `NativeHandle`, reached through `any`, ends the compiler: "ICE: expected a function definition". Since 15aca88c98 that is also so where a function in an `any` gives an object of that class, or one that leads to it, and is called: a component's prop `deck: () => Deck`, whose mixer leads to `Group.numberIn`. | Such an object is no prop, and no prop gives it: the component is made for it (`playerOf(deck)` in `apps/player/src/player.velt`). | being mended in Velt, no number yet |
-
-**Read after it was freed, velt #6017**: the pinned compiler prints `0 9`, then a number near 0 and 19, and nothing more.
-
-```ts
-const pairs = (n: f64): [f64, f64][] => [1.0, 2.0, 3.0].map((i): [f64, f64] => [n + i, n - i]);
-const flags = (): { ok: bool }[] => [1, 2, 3, 4, 5, 6, 7, 8, 9].map((_) => ({ ok: true }));
-
-const [x, y] = pairs(10.0)[0];
-console.log(x, y);                                        // 11 9
-let [a, b] = [0.0, 0.0];
-[a, b] = pairs(20.0)[0];
-console.log(a, b);                                        // 21 19
-if (flags()[0].ok) {
-  console.log("right");
-}
-```
 
 **Wrong memory in safe code, velt #5596** (a regression, to be fixed before 0.7.0): a closure whose result is a
 union, converted to one with a wider union, loses what it captured. A debug build crashes when it is called; a
