@@ -25,6 +25,12 @@ const FLUNG: f64 = 9.0;
 /** The weakest and the strongest muscles, in swings a second (`DriveOptions.frequency`). */
 const [LAZY, FIRM] = [1.5, 8.0];
 
+/**
+ * So many radians before the plan's limits the joints begin to stop: all limits of the physics give way when a body lands on
+ * the end of a limb, and so the plan's are where a part really ends.
+ */
+const SPARE: f64 = 0.19;
+
 /** A frame of the world: what stands where in the model, and how large the model is in it. */
 struct Stand {
   readonly at: Vec3;
@@ -252,7 +258,11 @@ export class Ragdoll extends PoseLayer {
         continue;
       }
       // Turned no faster than thrown: a hit on the end of a foot would make it a propeller.
-      this.#world.applyImpulse(body, left * Math.min(1.0, most * 2.0 / Math.max(hard, 1.0e-9)), point);
+      this.#world.applyImpulse(
+        body,
+        left * Math.min(1.0, most * 2.0 / Math.max(hard, 1.0e-9)),
+        point,
+      );
       return;
     }
   }
@@ -289,13 +299,42 @@ export class Ragdoll extends PoseLayer {
     return part < 1 || this.#joints.length === 0 ? null : this.#joints[part - 1];
   }
 
+  /**
+   * How far a part is turned past what the plan lets it, in radians, after the last step; 0: not at all, or it is off. What it
+   * began with counts as let.
+   */
+  beyond(part: i64): f64 {
+    const [joint, plan] = [this.joint(part), this.plan.parts[part].joint];
+    if (joint === null || plan === null) {
+      return 0.0;
+    }
+    const { a, b } = this.#world.jointFrames(joint, 1.0);
+    const { min, max, twistMin, twistMax } = this.#world.joint(joint);
+    const y = Quat.between(b.x, a.x).rotate(b.y);
+    const turned = Math.atan2(y.dot(a.z), y.dot(a.y));
+    if (plan.kind === "hinge") {
+      return Math.max(turned - Math.max(max, plan.max), Math.min(min, plan.min) - turned, 0.0);
+    }
+    const leans = Math.atan2(a.x.cross(b.x).length(), a.x.dot(b.x));
+    return Math.max(
+      leans - Math.max(max, plan.lean),
+      turned - Math.max(twistMax, plan.max),
+      Math.min(twistMin, plan.min) - turned,
+      0.0,
+    );
+  }
+
   /** Where the bone of a part is after the last step, in the world. */
   position(part: i64): Vec3 {
-    return this.#bodies.length === 0 ? this.#seen.at[part] : this.#world.position(this.#bodies[part]);
+    return this.#bodies.length === 0
+      ? this.#seen.at[part]
+      : this.#world.position(this.#bodies[part]);
   }
 
   rotation(part: i64): Quat {
-    return this.#bodies.length === 0 ? this.#seen.turn[part] : this.#world.rotation(this.#bodies[part]);
+    return this.#bodies.length === 0
+      ? this.#seen.turn[part]
+      : this.#world.rotation(this.#bodies[part]);
   }
 
   /** How fast the fastest of its parts moves, in m/s; 0 while it is off. */
@@ -472,7 +511,8 @@ export class Ragdoll extends PoseLayer {
     this.#left = 0.0;
     this.#leftBefore = 0.0;
     this.#changed = true;
-    for (const { part, at, impulse } of this.#hits) {
+    for (let i = 0; i < this.#hits.length; i++) {
+      const { part, at, impulse } = this.#hits[i];
       this.hit(part, at, impulse);
     }
     this.#hits.length = 0;
@@ -493,7 +533,9 @@ export class Ragdoll extends PoseLayer {
     // From where the angles count to how it is, as the part it hangs on has it.
     const off = (a.inverse() * b * plan.rest.inverse()).normalized();
     const turned = around(off, plan.axis);
-    const [min, max] = [Math.min(plan.min, turned), Math.max(plan.max, turned)];
+    // (No way at all, as a neck that is held straight, stays none.)
+    const spare = Math.min(SPARE, (plan.max - plan.min) * 0.2);
+    const [min, max] = [Math.min(plan.min + spare, turned), Math.max(plan.max - spare, turned)];
     const own = { a: this.#bodies[p.parent], b: this.#bodies[i], anchor: this.#seen.at[i] };
     const axis = a.rotate(plan.axis);
     const exact = this.#options.exact ?? false;
@@ -509,7 +551,7 @@ export class Ragdoll extends PoseLayer {
       ...own,
       axis,
       rest: plan.rest,
-      max: Math.max(plan.lean, lean),
+      max: Math.max(plan.lean - Math.min(SPARE, plan.lean * 0.4), lean),
       twistMin: min,
       twistMax: max,
       exact,

@@ -1,0 +1,98 @@
+// bench/limits: how far joints go past their limits when dolls fall, by how they are solved. From the root:
+//   scripts/limit.pl 90 velt run --release --backend cranelift packages/ragdoll/bench/limits.velt [falls]
+
+import { vec3 } from "velvet-math";
+import { dummy, PartPlan, RagdollPlan } from "../src/lib";
+import { Contorted, DT, past, Random, Scene } from "../tests/help";
+
+const falls = parseInt(process.argv[2] ?? "60") as i64;
+const model = dummy();
+const usual = RagdollPlan.humanoid(model);
+
+/** Of the parts' names, without a side: how many times harder to turn than it is. */
+const TRIES: readonly [string, [string, f64][]][] = [
+  ["as it is", []],
+  [
+    "all",
+    [
+      ["foot", 16.0],
+      ["hand", 12.0],
+      ["forearm", 8.0],
+      ["shin", 5.0],
+      ["upper arm", 5.0],
+      ["thigh", 1.5],
+      ["belly", 3.0],
+      ["chest", 1.5],
+      ["head", 3.0],
+    ],
+  ],
+  [
+    "more",
+    [
+      ["foot", 30.0],
+      ["hand", 20.0],
+      ["forearm", 10.0],
+      ["shin", 6.0],
+      ["upper arm", 6.0],
+      ["thigh", 2.0],
+      ["belly", 5.0],
+      ["chest", 2.5],
+      ["head", 5.0],
+    ],
+  ],
+];
+
+for (const [exact, substeps, [tried, scales]] of [
+  [false, 4, TRIES[0]],
+  [true, 4, TRIES[0]],
+] as [bool, i64, [string, [string, f64][]]][]) {
+  const parts = usual.parts.map((p): PartPlan => {
+    const found = scales.find((s) => p.name.endsWith(s[0]));
+    return { ...p, inertia: found === undefined ? p.inertia : found[1] };
+  });
+  const plan = new RagdollPlan(model, parts, usual.limbs, usual.metre);
+  const all: f64[] = [];
+  const who = new Map<string, i64>();
+  let took = 0.0;
+  let steps = 0.0;
+  for (let i: i64 = 0; i < falls; i++) {
+    const r = new Random(19000 + i);
+    const s = new Scene(model, plan, { exact }, new Contorted(plan, r), 1.0, substeps);
+    s.turn = r.turn();
+    // By its hips, which are 0.95 over its feet: nobody begins in the floor.
+    s.at = vec3(0.0, r.number(1.4, 3.2), 0.0) - s.turn.rotate(vec3(0.0, 0.95, 0.0));
+    const flies = vec3(r.number(-4.0, 4.0), r.number(-2.0, 2.0), r.number(-4.0, 4.0));
+    s.step();
+    s.doll.limp();
+    s.at = s.at + flies * DT;
+    let [most, name] = [0.0, ""];
+    let [when, long]: [i64, i64] = [0, 0];
+    while (!s.doll.asleep && s.steps < 601) {
+      const start = performance.now();
+      s.step();
+      took += performance.now() - start;
+      steps += 1.0;
+      const [by, part] = past(s, plan);
+      if (by > most) {
+        [most, name] = [by, part];
+        when = s.steps;
+      }
+      long += by > 3.0 ? 1 : 0;
+    }
+    all.push(most);
+    if (most > 3.0) {
+      console.log(
+        `  fall ${i}: ${name} by ${most.toFixed(1)} in step ${when}, over 3 in ${long} steps`,
+      );
+      const kind = name.replace("left ", "").replace("right ", "");
+      who.set(kind, (who.get(kind) ?? 0) + 1);
+    }
+  }
+  all.sort((a, b) => a - b);
+  const over = all.filter((x) => x > 3.0).length;
+  const names = [...who.entries()].map(([k, n]) => `${k} ${n}`).join(", ");
+  console.log(
+    `${exact ? "exact" : "turns"} ${substeps} ${tried}: worst ${all[all.length - 1].toFixed(1)}, median ` +
+      `${all[Math.floor(all.length / 2.0)].toFixed(2)}, over 3: ${over} of ${falls} (${names}); ${(took / steps).toFixed(3)} ms a step`,
+  );
+}
