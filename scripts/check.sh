@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # scripts/check.sh [--full]: what a change must pass before it is merged: format, no OS's code outside
-# its place, every package's tests (they build and type-check it), the apps' builds.
+# its place, no file too long, every package's tests (they build and type-check it), the apps' builds.
 # --full: also proves the tests can fail (scripts/mutate.sh, about a minute).
 set -uo pipefail
 cd "$(dirname "$0")/.."; source scripts/env.sh
@@ -28,6 +28,8 @@ step "macOS code in its place" apple
 step "Windows code in its place" windows
 step "Linux code in its place" linux
 step "breaks match the code" breaks
+step "file sizes" scripts/file-sizes.pl
+step "file sizes are checked" scripts/file-sizes-test.sh
 step limits scripts/limit-test.sh
 step "what doesn't build" scripts/dev-test.sh
 step tests scripts/dev.sh test
