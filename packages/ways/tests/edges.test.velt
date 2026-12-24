@@ -1,0 +1,352 @@
+// ways (internal): places just on a corner, goals that change all the time, and ground that is taken away under somebody.
+
+import { Box3, vec3, Vec3 } from "velvet-math";
+import { Shape, World } from "velvet-physics";
+import { describe, expect, it } from "velt/test";
+import { Finder, Ground, Walker, Walkers } from "../src/lib";
+import { corners, Faults, floor, found, Random, rowsOf, scatter, village } from "./help";
+import { flat, Slow } from "./slow";
+
+const DT: f64 = 1.0 / 60.0;
+
+function box(a: Vec3, b: Vec3): Box3 {
+  return { min: a, max: b };
+}
+
+function yard(seed: i64, many: i64): Ground {
+  const w = new World();
+  const random = new Random(seed);
+  floor(w);
+  village(w, random);
+  scatter(w, random, many);
+  const ground = new Ground();
+  ground.read(w);
+  ground.build();
+  return ground;
+}
+
+/** A floor, with a wall along z at x = 0 and an opening in it from z = -0.6 to 0.6. */
+function gated(): Ground {
+  const ground = new Ground();
+  ground.add(Shape.box(24.0, 1.0, 24.0), vec3(0.0, -0.5, 0.0));
+  ground.add(Shape.box(0.4, 3.0, 11.4), vec3(0.0, 1.5, -6.3));
+  ground.add(Shape.box(0.4, 3.0, 11.4), vec3(0.0, 1.5, 6.3));
+  return ground;
+}
+
+describe("a search", () => {
+  it("ends from every corner of a yard, and finds the shortest way", () => {
+    const faults = new Faults();
+    let [ways, compared] = [0, 0];
+    for (const seed of [7006, 7010, 7012] as i64[]) {
+      const ground = yard(seed, 20);
+      const [finder, random, slow] = [new Finder(ground), new Random(seed), new Slow(ground)];
+      for (const row of rowsOf(ground)) {
+        for (const a of corners(ground, row)) {
+          const goal = vec3(random.number(-11.0, 11.0), 0.0, random.number(-11.0, 11.0));
+          const b = ground.nearest(goal, 9.0);
+          const way = found(finder, a, b.at);
+          ways += 1;
+          if (way.reached && ways % 10 === 0) {
+            const start = way.points[0];
+            const best = slow.length(start, ground.nearest(start, 1.0).row, b.at);
+            let long = 0.0;
+            for (let i: i64 = 0; i + 1 < (way.points.length as i64); i++) {
+              long += flat(way.points[i], way.points[i + 1]);
+            }
+            compared += 1;
+            faults.check(
+              Math.abs(long - best) < 1.0e-5,
+              () => `seed ${seed}: ${a} to ${b.at}: ${long}, not ${best}`,
+            );
+          }
+        }
+      }
+    }
+    expect(faults.text).toBe("");
+    expect(ways > 2000 && compared > 150).toBe(true);
+  });
+
+  it(
+    "finds the shortest way where it once didn't: from a side, along one, round a corner by a hair",
+    () => {
+      // (From bench/check: what each was is in finder.velt, at `#least`, `inLine` and `touches`.)
+      const all: [i64, Vec3, Vec3][] = [
+        [8003, vec3(-10.9, 0.0, 3.2), vec3(-3.0, 0.552, -0.7)],
+        [8205, vec3(4.255228946840061, 0.327, -0.9209157873602475), vec3(3.7, 0.6, 0.0)],
+        [8207, vec3(9.850638572126627, 0.0, -5.004672249779105), vec3(1.0, 0.906, -0.9)],
+        [
+          9128,
+          vec3(-2.544777614676203, 0.0, -4.415845928013204),
+          vec3(4.968087499166996, 0.285, 3.66169375291551),
+        ],
+      ];
+      const long: string[] = [];
+      for (const [seed, from, to] of all) {
+        const [w, random] = [new World(), new Random(seed)];
+        floor(w);
+        village(w, random);
+        scatter(w, random, 10 + random.index(25));
+        const ground = new Ground();
+        ground.read(w);
+        ground.build();
+        const [a, b] = [ground.nearest(from, 1.0), ground.nearest(to, 1.0)];
+        const way = found(new Finder(ground), a.at, b.at);
+        let own = 0.0;
+        for (let i: i64 = 0; i + 1 < (way.points.length as i64); i++) {
+          own += flat(way.points[i], way.points[i + 1]);
+        }
+        const best = new Slow(ground).length(a.at, a.row, b.at);
+        if (!way.reached || Math.abs(own - best) > 1.0e-5) {
+          long.push(`${seed}: ${own}, not ${best}`);
+        }
+      }
+      expect(long.join("; ")).toBe("");
+    },
+  );
+
+  it(
+    "looks at little more where a zone is dear, and finds as cheap a way as one that leaves nothing out",
+    () => {
+      const w = new World();
+      const random = new Random(9100);
+      floor(w);
+      village(w, random);
+      scatter(w, random, 20);
+      const ground = new Ground();
+      ground.read(w);
+      ground.zone(box(vec3(-3.0, -1.0, -3.0), vec3(3.0, 3.0, 3.0)), { cost: 3.0 });
+      ground.build();
+      const [quick, careful] = [new Finder(ground), new Finder(ground, 3000000, true)];
+      let [looked, all, worst] = [0.0, 0.0, 1.0];
+      for (let n = 0; n < 12; n++) {
+        const place = () => vec3(random.number(-11.0, 11.0), 0.0, random.number(-11.0, 11.0));
+        const [a, b] = [place(), place()];
+        const [way, best] = [found(quick, a, b), careful.find(a, b)];
+        looked += way.looked as f64;
+        all += best.looked as f64;
+        worst = best.cost > 0.1 && best.reached ? Math.max(worst, way.cost / best.cost) : worst;
+      }
+      expect(worst < 1.001).toBe(true);
+      expect(looked * 3.0 < all).toBe(true);
+      // One that was given up before, though there is a way.
+      expect(found(quick, vec3(8.0, 0.0, -9.5), vec3(-2.456, 0.0, 3.278)).reached).toBe(true);
+    },
+  );
+
+  it("is given up, and says between which places, should it ever have no end", () => {
+    const ground = yard(340, 30);
+    const finder = new Finder(ground, 5);
+    const way = finder.find(vec3(-11.0, 0.0, -11.0), vec3(11.0, 0.0, 11.0));
+    expect(way.found || way.reached || finder.busy).toBe(false);
+    expect(way.fault.includes("the search from (-11") && way.fault.includes("to (1")).toBe(true);
+    // The next one is another question.
+    const near = finder.find(vec3(-11.0, 0.0, -11.0), vec3(-11.0, 0.0, -10.9));
+    expect(near.reached && near.fault === "").toBe(true);
+  });
+});
+
+describe("who asks all the time", () => {
+  it("gets a way all the same, and leaves the others theirs", () => {
+    const ground = yard(340, 30);
+    const crowd = new Walkers(ground, { most: 100 });
+    const all: Walker[] = [];
+    for (let i = 0; i < 6; i++) {
+      all.push(crowd.add({ at: ground.nearest(vec3(-11.0, 0.0, -11.0 + i), 9.0).at }));
+    }
+    const from = all.map((w) => w.at);
+    for (const w of all) {
+      w.goTo(vec3(10.0, 0.0, 10.0));
+    }
+    for (let i = 0; i < 600; i++) {
+      // The first one chases somebody who goes to and fro.
+      all[0].goTo(vec3(10.0 + Math.sin(i * 0.01), 0.0, 10.0));
+      crowd.step(DT);
+    }
+    expect(all.every((w, i) => flat(w.at, from[i]) > 3.0)).toBe(true);
+  });
+
+  it("is stuck in the end when nothing gets them there, though they are told each time", () => {
+    const ground = gated();
+    ground.build();
+    const crowd = new Walkers(ground);
+    crowd.round(vec3(0.0, 0.0, 0.0), 0.6);
+    const w = crowd.add({ at: vec3(-3.0, 0.0, 0.0) });
+    let heard = 0;
+    for (let i = 0; i < 1200; i++) {
+      w.goTo(vec3(4.0 + (i % 2) * 0.01, 0.0, 0.0));
+      crowd.step(DT);
+      heard += crowd.events.filter((e) => e.what === "stuck").length;
+    }
+    expect(heard > 0).toBe(true);
+  });
+
+  it("comes to the end of a link before the new way begins", () => {
+    // Two platforms, and a gap of 4 m between them.
+    const ground = new Ground();
+    ground.add(Shape.box(8.0, 1.0, 12.0), vec3(-6.0, -0.5, 0.0));
+    ground.add(Shape.box(8.0, 1.0, 12.0), vec3(6.0, -0.5, 0.0));
+    ground.link(vec3(-2.3, 0.0, 0.0), vec3(2.3, 0.0, 0.0));
+    ground.build();
+    const crowd = new Walkers(ground);
+    const w = crowd.add({ at: vec3(-4.0, 0.0, 0.0) });
+    w.goTo(vec3(5.0, 0.0, 0.0));
+    for (let i = 0; i < 600 && !(w.state === "link" && w.at.x > 0.0); i++) {
+      crowd.step(DT);
+    }
+    w.goTo(vec3(9.0, 0.0, 5.0));
+    let off = 0.0;
+    for (let i = 0; i < 1200 && w.state !== "arrived"; i++) {
+      crowd.step(DT);
+      off = Math.abs(w.at.x) < 2.0 ? Math.max(off, Math.abs(w.at.z)) : off;
+    }
+    expect(w.state).toBe("arrived");
+    expect(flat(w.at, vec3(9.0, 0.0, 5.0)) < 0.1 && off < 1.0e-6).toBe(true);
+  });
+});
+
+describe("ground that goes", () => {
+  it("is walked off and not jumped off: a zone that is shut, a wall that is put there", () => {
+    for (const wall of [false, true]) {
+      const ground = new Ground();
+      ground.add(Shape.box(24.0, 1.0, 24.0), vec3(0.0, -0.5, 0.0));
+      const place = box(vec3(-4.0, -0.1, -4.0), vec3(4.0, 2.0, 4.0));
+      const zone = ground.zone(place, { open: true });
+      ground.build();
+      const crowd = new Walkers(ground);
+      const w = crowd.add({ at: vec3(0.5, 0.0, 0.0), speed: 1.4 });
+      crowd.step(DT);
+      if (wall) {
+        ground.add(Shape.box(8.0, 2.0, 8.0), vec3(0.0, 1.0, 0.0));
+        ground.changed(place);
+      } else {
+        zone.open = false;
+      }
+      let [most, t] = [0.0, 0.0];
+      while (t < 10.0 && Math.abs(w.at.x) < 4.25) {
+        crowd.step(DT);
+        t += DT;
+        most = Math.max(most, w.between(0.0).distanceTo(w.between(1.0)));
+      }
+      // To the nearest side, without being told.
+      expect(w.at.x > 4.2 && Math.abs(w.at.z) < 0.1).toBe(true);
+      expect(most < 1.4 * DT * 1.05).toBe(true);
+      w.goTo(vec3(-8.0, 0.0, 0.0));
+      for (let i = 0; i < 1800 && w.state !== "arrived"; i++) {
+        crowd.step(DT);
+      }
+      expect(w.reached && flat(w.at, vec3(-8.0, 0.0, 0.0)) < 0.1).toBe(true);
+    }
+  });
+
+  it("is left by the shortest way when it is shut, wherever one wants to go", () => {
+    const ground = new Ground();
+    ground.add(Shape.box(24.0, 1.0, 24.0), vec3(0.0, -0.5, 0.0));
+    const zone = ground.zone(box(vec3(-4.0, -0.1, -4.0), vec3(4.0, 2.0, 4.0)), { open: true });
+    ground.build();
+    const finder = new Finder(ground);
+    const [from, to] = [vec3(3.0, 0.0, 0.0), vec3(-8.0, 0.0, 0.0)];
+    expect(Math.abs(found(finder, from, to).length - 11.0) < 1.0e-6).toBe(true);
+    zone.open = false;
+    const way = found(finder, from, to);
+    // Out towards +x, and then all around it.
+    expect(way.reached && way.points[1].x > 4.0 && way.length > 14.0).toBe(true);
+  });
+
+  it("that is a room and is shut is left by its door, and not through its walls", () => {
+    // 6 m by 6 m, with a door towards +x and a zone over all of it.
+    for (const told of [false, true]) {
+      const ground = new Ground();
+      ground.add(Shape.box(24.0, 1.0, 24.0), vec3(0.0, -0.5, 0.0));
+      ground.add(Shape.box(6.2, 3.0, 0.2), vec3(0.0, 1.5, -3.0));
+      ground.add(Shape.box(6.2, 3.0, 0.2), vec3(0.0, 1.5, 3.0));
+      ground.add(Shape.box(0.2, 3.0, 6.0), vec3(-3.0, 1.5, 0.0));
+      ground.add(Shape.box(0.2, 3.0, 4.0), vec3(3.0, 1.5, -1.0));
+      // (And something in the middle that one goes round.)
+      ground.add(Shape.box(0.4, 3.0, 2.0), vec3(1.8, 1.5, 1.6));
+      const room = ground.zone(box(vec3(-3.0, -0.1, -3.0), vec3(3.0, 3.0, 3.0)), { open: true });
+      ground.build();
+      const crowd = new Walkers(ground);
+      const w = crowd.add({ at: vec3(1.0, 0.0, 2.0) });
+      const inside = crowd.add({ at: vec3(-6.0, 0.0, 0.0) });
+      crowd.step(DT);
+      room.open = false;
+      if (told) {
+        w.goTo(vec3(8.0, 0.0, 8.0));
+      }
+      inside.goTo(vec3(0.0, 0.0, 0.0));
+      let [walls, still] = [0, 0.0];
+      for (let i = 0; i < 1800 && still < 1.0; i++) {
+        crowd.step(DT);
+        walls += ground.under(w.at) < 0 ? 1 : 0;
+        const done = told ? w.state === "arrived" : w.state === "standing" && i > 10;
+        still = done && inside.state === "arrived" ? still + DT : 0.0;
+      }
+      expect(walls).toBe(0);
+      expect(still >= 1.0 && ground.open(ground.under(w.at))).toBe(true);
+      expect(w.at.x > 3.2).toBe(true);
+      // Nobody gets in.
+      expect(!inside.reached && ground.open(ground.under(inside.at))).toBe(true);
+    }
+  });
+
+  it(
+    "stays shut under another zone, whichever came first; of open ones the last says the cost",
+    () => {
+      for (const first of [true, false]) {
+        const ground = gated();
+        const door = box(vec3(-0.2, -0.1, -0.6), vec3(0.2, 2.0, 0.6));
+        const mud = box(vec3(-3.0, -0.1, -3.0), vec3(3.0, 1.0, 3.0));
+        const shut = first ? ground.zone(door, { open: false }) : null;
+        ground.zone(mud, { cost: 3.0 });
+        const late = first ? null : ground.zone(door, { open: false });
+        ground.build();
+        const finder = new Finder(ground);
+        const [a, b] = [vec3(-5.0, 0.0, 0.0), vec3(5.0, 0.0, 0.0)];
+        expect(found(finder, a, b).reached).toBe(false);
+        const one = shut ?? late;
+        if (one !== null) {
+          one.open = true;
+        }
+        expect(found(finder, a, b).reached).toBe(true);
+        expect(ground.price(ground.under(vec3(0.0, 0.0, 0.0)))).toBe(first ? 3.0 : 1.0);
+      }
+    },
+  );
+
+  it("is made where a shape is added later, and refused where it would be a country", () => {
+    const ground = new Ground();
+    ground.add(Shape.box(8.0, 1.0, 8.0), vec3(0.0, -0.5, 0.0));
+    ground.build();
+    ground.add(Shape.box(8.0, 1.0, 8.0), vec3(8.0, -0.5, 0.0));
+    ground.work(ground.left);
+    expect(ground.under(vec3(8.0, 0.0, 0.0)) >= 0).toBe(true);
+    const large = new Ground();
+    large.add(Shape.box(9000.0, 1.0, 9000.0), vec3(0.0, -0.5, 0.0));
+    let said = "";
+    try {
+      large.build();
+    } catch (e) {
+      said = e.message;
+    }
+    expect(said.includes("`within`")).toBe(true);
+    const part = new Ground({ within: box(vec3(-5.0, 0.0, -5.0), vec3(5.0, 0.0, 5.0)) });
+    part.add(Shape.box(9000.0, 1.0, 9000.0), vec3(0.0, -0.5, 0.0));
+    part.build();
+    expect(part.under(vec3(0.0, 0.0, 0.0)) >= 0).toBe(true);
+  });
+
+  it("is where somebody as small as a mouse stops, too", () => {
+    const ground = new Ground({ radius: 0.02, height: 0.05, stepHeight: 0.01 });
+    ground.add(Shape.box(1.0, 1.0, 1.0), vec3(0.0, -0.5, 0.0));
+    ground.build();
+    const crowd = new Walkers(ground);
+    const w = crowd.add({ at: vec3(0.0, 0.0, 0.0), speed: 0.2 });
+    w.goTo(vec3(0.3, 0.0, 0.0));
+    for (let i = 0; i < 600 && w.state !== "arrived"; i++) {
+      crowd.step(DT);
+      expect(crowd.events.every((e) => e.reached)).toBe(true);
+    }
+    expect(flat(w.at, vec3(0.3, 0.0, 0.0)) < 0.004).toBe(true);
+  });
+});

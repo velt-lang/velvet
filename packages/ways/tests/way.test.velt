@@ -1,0 +1,295 @@
+// ways (internal): ways stay on the ground, are short, and lead as near to the goal as one gets.
+
+import { Box3, vec3, Vec3 } from "velvet-math";
+import { Shape, World } from "velvet-physics";
+import { describe, expect, it } from "velt/test";
+import { Finder, Ground, Way } from "../src/lib";
+import { Faults, floor, found, Random, reached, rowsOf, scatter, village } from "./help";
+import { flat, Slow } from "./slow";
+
+const UP = vec3(0.0, 1.0, 0.0);
+
+function scene(seed: i64, many: i64): [World, Ground] {
+  const w = new World();
+  const random = new Random(seed);
+  floor(w);
+  village(w, random);
+  scatter(w, random, many);
+  const ground = new Ground();
+  ground.read(w);
+  ground.build();
+  return [w, ground];
+}
+
+function text(way: Way): string {
+  const points = way.points.map((p) => p.toString()).join(" ");
+  return `${points} | ${way.links.join(" ")} | ${way.rows.join(" ")} | ${way.length} ${way.reached} ${way.looked}`;
+}
+
+/** A floor with a wall along z at x = 0, and in it an opening at z = 8. */
+function parted(): Ground {
+  const ground = new Ground();
+  ground.add(Shape.box(24.0, 1.0, 24.0), vec3(0.0, -0.5, 0.0));
+  ground.add(Shape.box(0.4, 3.0, 19.0), vec3(0.0, 1.5, -2.5));
+  ground.add(Shape.box(0.4, 3.0, 3.0), vec3(0.0, 1.5, 10.5));
+  return ground;
+}
+
+const LEFT = vec3(-5.0, 0.0, 0.0);
+const RIGHT = vec3(5.0, 0.0, 0.0);
+
+function box(a: Vec3, b: Vec3): Box3 {
+  return { min: a, max: b };
+}
+
+describe("a way", () => {
+  it("goes straight where nothing is in it, and around a corner a body's radius from it", () => {
+    const ground = parted();
+    ground.build();
+    const finder = new Finder(ground);
+    const straight = found(finder, LEFT, vec3(-8.0, 0.0, 7.0));
+    expect(straight.points.length).toBe(2);
+    expect(straight.reached).toBe(true);
+    const round = found(finder, LEFT, RIGHT);
+    expect(round.reached).toBe(true);
+    expect(round.points.length).toBe(4);
+    // The wall ends at 7.0 and is 0.2 thick to each side; around its end the ground's outline is straightened.
+    const corners = [round.points[1], round.points[2]].map(
+      (p) => `${p.x.toFixed(2)} ${p.z.toFixed(2)}`,
+    );
+    expect(corners.join(", ")).toBe("-0.50 7.30, 0.50 7.30");
+    expect(Math.abs(round.length - (2.0 * Math.sqrt(4.5 * 4.5 + 7.3 * 7.3) + 1.0)) < 0.01).toBe(
+      true,
+    );
+  });
+
+  it("begins and ends at the nearest ground", () => {
+    const ground = parted();
+    ground.build();
+    const finder = new Finder(ground);
+    const way = found(finder, vec3(-0.25, 0.0, 0.0), vec3(30.0, 5.0, 1.0));
+    expect(flat(way.points[0], vec3(-0.5, 0.0, 0.0)) < 1.0e-9).toBe(true);
+    expect(flat(way.end, vec3(11.7, 0.0, 1.0)) < 1.0e-9).toBe(true);
+    expect(way.reached).toBe(true);
+    const none = found(new Finder(new Ground()), LEFT, RIGHT);
+    expect(none.found || none.reached).toBe(false);
+  });
+
+  it("goes through a door that is open, and as near as it can when that is shut", () => {
+    const ground = parted();
+    const door = ground.zone(box(vec3(-0.2, -0.1, 7.0), vec3(0.2, 2.0, 9.0)), { open: true });
+    ground.build();
+    const finder = new Finder(ground);
+    const open = found(finder, LEFT, RIGHT);
+    expect(open.reached).toBe(true);
+    door.open = false;
+    const shut = found(finder, LEFT, RIGHT);
+    expect(shut.reached).toBe(false);
+    // Straight to the wall opposite of the goal.
+    expect(flat(shut.end, vec3(-0.5, 0.0, 0.0)) < 1.0e-9).toBe(true);
+    expect(shut.points.length).toBe(2);
+    door.open = true;
+    expect(found(finder, LEFT, RIGHT).length).toBe(open.length);
+  });
+
+  it("goes a hundred times as far rather than through a door that is shut", () => {
+    const ground = new Ground();
+    ground.add(Shape.box(90.0, 1.0, 6.0), vec3(0.0, -0.5, 0.0));
+    ground.add(Shape.box(3.0, 3.0, 0.2), vec3(-43.5, 1.5, 0.0));
+    ground.add(Shape.box(83.0, 3.0, 0.2), vec3(0.5, 1.5, 0.0));
+    const door = ground.zone(box(vec3(-42.0, -0.1, -0.1), vec3(-41.0, 2.0, 0.1)), { open: true });
+    ground.build();
+    const finder = new Finder(ground);
+    const [from, to] = [vec3(-41.5, 0.0, -0.5), vec3(-41.5, 0.0, 0.5)];
+    expect(Math.abs(found(finder, from, to).length - 1.0) < 1.0e-6).toBe(true);
+    door.open = false;
+    const round = found(finder, from, to);
+    expect(round.reached && round.length > 160.0).toBe(true);
+  });
+
+  it("goes around by another door when the nearer one is shut", () => {
+    const ground = new Ground();
+    ground.add(Shape.box(24.0, 1.0, 24.0), vec3(0.0, -0.5, 0.0));
+    ground.add(Shape.box(0.4, 3.0, 14.0), vec3(0.0, 1.5, 0.0));
+    const near = ground.zone(box(vec3(-0.2, -0.1, 7.0), vec3(0.2, 2.0, 12.0)), { open: false });
+    ground.build();
+    const finder = new Finder(ground);
+    const goal = vec3(5.0, 0.0, 2.0);
+    const far = found(finder, LEFT, goal);
+    expect(far.reached && far.points[1].z < -7.0).toBe(true);
+    near.open = true;
+    expect(found(finder, LEFT, goal).points[1].z > 7.0).toBe(true);
+  });
+
+  it("goes around what costs more, unless that is longer still", () => {
+    const ground = new Ground();
+    ground.add(Shape.box(24.0, 1.0, 24.0), vec3(0.0, -0.5, 0.0));
+    const mud = ground.zone(box(vec3(-1.0, -0.1, -4.0), vec3(1.0, 1.0, 4.0)), { cost: 10.0 });
+    ground.build();
+    const finder = new Finder(ground);
+    const around = found(finder, LEFT, RIGHT);
+    // Round two of its corners.
+    const corners = 2.0 * Math.sqrt(4.0 * 4.0 + 4.0 * 4.0) + 2.0;
+    expect(Math.abs(around.length - corners) < 1.0e-6).toBe(true);
+    // The same around what is shut.
+    mud.open = false;
+    mud.cost = 1.0;
+    expect(Math.abs(found(finder, LEFT, RIGHT).length - corners) < 1.0e-6).toBe(true);
+    mud.open = true;
+    mud.cost = 1.2;
+    expect(found(finder, LEFT, RIGHT).length < 10.01).toBe(true);
+  });
+
+  it("takes a link, says where, and only the way that it leads", () => {
+    const ground = parted();
+    const jump = ground.link(vec3(-0.5, 0.0, 0.0), vec3(0.5, 0.0, 0.0), { cost: 2.0, back: false });
+    ground.build();
+    const finder = new Finder(ground);
+    const there = found(finder, LEFT, RIGHT);
+    expect(there.points.map((p) => p.x.toFixed(2)).join(" ")).toBe("-5.00 -0.50 0.50 5.00");
+    expect(there.links.join(" ")).toBe("-1 0 -1 -1");
+    expect(there.reached).toBe(true);
+    expect(found(finder, RIGHT, LEFT).links.includes(0)).toBe(false);
+    // Around the wall it is 18 m.
+    const dear = ground.link(vec3(-0.5, 0.0, 1.0), vec3(0.5, 0.0, 1.0), { cost: 12.0 });
+    jump.open = false;
+    expect(found(finder, LEFT, RIGHT).links.includes(1)).toBe(false);
+    dear.open = false;
+    expect(found(finder, LEFT, RIGHT).links.includes(0)).toBe(false);
+  });
+
+  it("ends before a link that leads the wrong way when there is no other", () => {
+    const ground = new Ground();
+    ground.add(Shape.box(8.0, 1.0, 8.0), vec3(-6.0, -0.5, 0.0));
+    ground.add(Shape.box(8.0, 1.0, 8.0), vec3(6.0, -0.5, 0.0));
+    ground.link(vec3(2.4, 0.0, 0.0), vec3(-2.4, 0.0, 0.0), { back: false });
+    ground.build();
+    const finder = new Finder(ground);
+    const way = found(finder, LEFT, vec3(5.0, 0.0, 1.0));
+    expect(way.reached).toBe(false);
+    expect(flat(way.end, vec3(-2.3, 0.0, 1.0)) < 1.0e-9).toBe(true);
+    expect(found(finder, RIGHT, LEFT).reached).toBe(true);
+  });
+});
+
+/** How high the ground is at a place that is on it or on its edge, nearest to how high that is; Infinity: it isn't. */
+function level(ground: Ground, at: Vec3): f64 {
+  let best = Infinity;
+  for (const row of rowsOf(ground)) {
+    const on = ground.onto(row, at);
+    if (flat(on, at) < 1.0e-6 && Math.abs(on.y - at.y) < Math.min(Math.abs(best - at.y), 0.6)) {
+      best = on.y;
+    }
+  }
+  return best;
+}
+
+describe("ways in random scenes", () => {
+  it("never leave the ground, and never come nearer to a wall than the radius", () => {
+    const faults = new Faults();
+    const body = Shape.cylinder(0.295, 1.3, 24);
+    let [ways, places] = [0, 0];
+    for (let seed: i64 = 300; seed < 308; seed++) {
+      const [w, ground] = scene(seed, 25);
+      const [finder, random] = [new Finder(ground), new Random(seed)];
+      for (let n = 0; n < 25; n++) {
+        const a = vec3(random.number(-12.0, 12.0), 0.0, random.number(-12.0, 12.0));
+        const b = vec3(random.number(-12.0, 12.0), 0.0, random.number(-12.0, 12.0));
+        const way = found(finder, a, b);
+        ways += way.points.length > 2 ? 1 : 0;
+        let y = way.points[0].y;
+        for (let i: i64 = 0; i + 1 < (way.points.length as i64); i++) {
+          const [p, q] = [way.points[i], way.points[i + 1]];
+          const steps = Math.ceil(flat(p, q) / 0.04);
+          for (let k = 0; k <= steps; k++) {
+            // (Just beside a corner it goes round, by rounding.)
+            const at = p.lerp(q, k / steps);
+            const on = level(ground, vec3(at.x, y, at.z));
+            places += 1;
+            faults.check(on < Infinity, () => `seed ${seed}: off the ground at ${at}`);
+            y = on < Infinity ? on : y;
+            const met = w.overlap(body, vec3(at.x, y + 1.1, at.z));
+            faults.check(met.length === 0, () => `seed ${seed}: into something at ${at}`);
+          }
+        }
+      }
+    }
+    expect(faults.text).toBe("");
+    expect(ways > 80 && places > 20000).toBe(true);
+  });
+
+  it("lead wherever one gets to, are the shortest, and else end as near as one gets", () => {
+    const faults = new Faults();
+    let [worst, sum, count, lost] = [1.0, 0.0, 0.0, 0];
+    for (let seed: i64 = 320; seed < 326; seed++) {
+      const [_, ground] = scene(seed, 25);
+      const [finder, random, slow] = [new Finder(ground), new Random(seed), new Slow(ground)];
+      for (let n = 0; n < 25; n++) {
+        const a = ground.nearest(
+          vec3(random.number(-12.0, 12.0), 0.0, random.number(-12.0, 12.0)),
+          9.0,
+        );
+        const b = ground.nearest(
+          vec3(random.number(-12.0, 12.0), 0.0, random.number(-12.0, 12.0)),
+          9.0,
+        );
+        const way = found(finder, a.at, b.at);
+        const best = slow.length(a.at, a.row, b.at);
+        faults.check(
+          way.reached === best < Infinity,
+          () => `seed ${seed}: ${way.reached}, ${best}`,
+        );
+        if (!way.reached) {
+          lost += 1;
+          const all = reached(ground, a.at);
+          let least = Infinity;
+          for (const row of rowsOf(ground)) {
+            least =
+              all.has(row) ? Math.min(least, ground.apart(ground.onto(row, b.at), b.at)) : least;
+          }
+          const far = ground.apart(way.end, b.at);
+          faults.check(
+            Math.abs(far - least) < 1.0e-9,
+            () => `seed ${seed}: ${far} away and not ${least}`,
+          );
+          continue;
+        }
+        let long = 0.0;
+        for (let i: i64 = 0; i + 1 < (way.points.length as i64); i++) {
+          long += flat(way.points[i], way.points[i + 1]);
+        }
+        const more = best > 0.1 ? long / best : 1.0;
+        faults.check(
+          more > 0.999999,
+          () => `seed ${seed}: shorter than the shortest, ${long} and ${best}`,
+        );
+        worst = Math.max(worst, more);
+        sum += more;
+        count += 1.0;
+      }
+    }
+    console.log(
+      `${count} ways, at most ${worst.toFixed(4)} times the shortest, on average ${(sum / count).toFixed(5)}`,
+    );
+    expect(faults.text).toBe("");
+    expect(worst < 1.000001 && count > 90.0 && lost > 3).toBe(true);
+  });
+
+  it("are the same when they are looked for bit by bit, and the second time", () => {
+    const [_, ground] = scene(340, 30);
+    const [once, bits, way] = [new Finder(ground), new Finder(ground), new Way()];
+    const random = new Random(5);
+    for (let n = 0; n < 40; n++) {
+      const a = vec3(random.number(-12.0, 12.0), 0.0, random.number(-12.0, 12.0));
+      const b = vec3(random.number(-12.0, 12.0), 0.0, random.number(-12.0, 12.0));
+      const whole = text(found(once, a, b));
+      bits.begin(a, b);
+      while (bits.busy) {
+        expect(bits.go(3) <= 3).toBe(true);
+      }
+      bits.finish(way);
+      expect(text(way)).toBe(whole);
+      expect(text(found(once, a, b))).toBe(whole);
+    }
+  });
+});
