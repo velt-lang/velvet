@@ -49,8 +49,8 @@ There is no `display: "grid"`, and `direction` and `wrap` then count for nothing
 | `justifySelf`, `alignSelf` | Where this one goes in its cell |
 
 What can't be is refused by the compiler: a share as the least of a `minmax`, `"1fr"` as text, `autoFill` in a list or of `"auto"`.
-`fr(1.0)` is, as in CSS, never narrower than what is in it, and to know that each text is asked for its longest word:
-`minmax(0.0, fr(1.0))` is quicker, and right for whatever scrolls or is cut off.
+`fr(1.0)` is, as in CSS, never narrower than what is in it; `minmax(0.0, fr(1.0))` may be, which is right for whatever scrolls or is
+cut off.
 
 **Where it isn't CSS to the letter**
 
@@ -70,14 +70,15 @@ would lay out all), a share in per cent as a column (`fr` leaves room for the ga
 that move by `transition`.
 
 **How it is made** (`packages/layout/src`): `cells.velt` says who is in which cell, `tracks.velt` how large the columns and rows
-are from what the items bring to them, `grid.velt` asks the items for that and places them. The columns come first, then the rows;
-where a child's width follows from its height (an aspect ratio), both once more. `Tree`'s nodes and what is remembered of them are
+are from what the items bring to them, `bring.velt` asks the items for that, and `grid.velt` places them. The columns come first, then the rows;
+where a child's width follows from its height (an aspect ratio), both once more. In a column with a share a text isn't asked for its
+longest word at first: what is in the column is laid out, and only when a word may be wider than that all are asked (as in flexbox). `Tree`'s nodes and what is remembered of them are
 those of flexbox, so a change goes up as far as something else follows from it, and no further.
 
 **How it is proven**
-- `packages/layout/cases` lays out 762 grids in a browser: 362 written by hand, all the same to half a point, and 400 made by
-  chance with flexboxes in them, of which 5 differ (`KNOWN` in `tests/cases.test.velt`). Of 4,000 more made by chance, those without
-  aspect ratios are the same in 99.7 %, those with in 97.6 %.
+- `packages/layout/cases` lays out 792 grids in a browser: 392 written by hand, all the same to half a point, and 400 made by
+  chance with flexboxes in them, of which 4 differ (`KNOWN` in `tests/cases.test.velt`). Of 4,000 more made by chance, those without
+  aspect ratios are the same in 99.8 %, those with in 97.6 %.
 - `tests/bound.test.velt` changes random trees of grids and flexboxes, and lays them out in part and from nothing: every box the same
   to the bit.
 
@@ -86,6 +87,10 @@ medians): a grid of 1,000 cards of a text each, as many in a row as fit, 0.64 an
 high, 0.0003 ms; one that makes its card higher or lower, 0.18 and 0.20 ms, as all rows below move. A tree without a grid
 pays for them too: 0.4 % more instructions for this bench's changes and 1.2 % for those of a tree with rows that wrap and flexible
 columns; 1.5 to 5 % more to make a tree and lay it out the first time, and up to 5 % more memory at that.
+
+A card that gets higher lays out the whole grid, all cards remembered: 0.2 ms for 1,000. To move only the rows below would save some
+nine tenths of that, but takes the height of every row to be remembered, and holds only where nothing goes over several rows, takes a
+share of the height, is aligned by its baseline or is spread out. Not done.
 
 **What still differs from the browser**, all of it rare; each was made as small as it goes:
 - Rows that grow to a limit, where one item is in several of them: the browser serves a row that is alone first, and leaves a little of
@@ -96,5 +101,4 @@ columns; 1.5 to 5 % more to make a tree and lay it out the first time, and up to
   first's.
 - In a flexbox: a share of the height on a child with a ratio, in a row that is as high as its content. The browser's row is lower
   than the text in it.
-- **Ours:** `autoFill` where the least or the largest width is a share (`minWidth: "50%"`): it counts as not said there. Points work.
 - Not known whose: a baseline beside a child whose height is a share of the row, and seven more trees of 4,000.
