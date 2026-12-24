@@ -1,0 +1,286 @@
+// core: `Picker`, a list that opens beside a field and in which the keys move on while the focus stays in the field: what
+// a `Select` and a `Combobox` do, without looks, for a component that draws its own.
+
+import { inject, signal, Signal } from "velvet-reactive";
+import { Key, Mods } from "velvet-platform";
+import { UiEvent } from "./event";
+import { Finder } from "./finder";
+import { LATER } from "./later";
+import { Layer, Leaving } from "./layer";
+import { Model } from "./model";
+import { BesideProps, LeavingProps, Opening, OpenProps } from "./opening";
+import { Ref, UiElement } from "./ref";
+
+export type PickerProps = OpenProps & BesideProps & LeavingProps;
+
+/** What there is to choose from now, by its row. */
+export struct PickerRows {
+  readonly count: i64;
+  readonly nameOf: (row: i64) => string;
+  /** It can't be chosen: the keys pass it by. A heading is one too. */
+  readonly off: (row: i64) => bool;
+  /** The one that is chosen: -1 when none is, or it isn't among them. */
+  readonly chosen: i64;
+}
+
+const NONE: PickerRows = { count: 0, nameOf: (_) => "", off: (_) => true, chosen: -1 };
+/** So many rows are a page. */
+const PAGE: i64 = 10;
+
+/** Why the list is about to close, while its layer is asked. */
+class Why {
+  now: Leaving | null = null;
+}
+
+/** Made in a setup. Its field has `ref={picker.field}`, and its list `layer={picker.layer}` while it is `open`. */
+export class Picker {
+  readonly #opening: Opening;
+  readonly #why: Why;
+  readonly #finder: Finder;
+  readonly #active: Signal<i64> = signal<i64>(-1);
+  #rows: PickerRows = NONE;
+  readonly #choose: (row: i64) => void;
+  /** A key moved on to a row: it is to be scrolled to where one sees it. */
+  onMove: ((row: i64) => void) | null = null;
+
+  /** `changed` is told why it closed when that was Escape, a press elsewhere or its field being gone. */
+  constructor(
+    open: bool,
+    model: () => Model<bool> | undefined,
+    changed: (open: bool, why: Leaving | null) => void,
+    choose: (row: i64) => void,
+  ) {
+    const reason = new Why();
+    const o = new Opening(open, model, (now) => changed(now, reason.now));
+    this.#why = reason;
+    o.layer.focus = "none";
+    o.layer.fleeting = true;
+    this.#opening = o;
+    this.#finder = new Finder(inject(LATER));
+    this.#choose = choose;
+  }
+
+  get field(): Ref<UiElement> {
+    return this.#opening.trigger;
+  }
+
+  get layer(): Layer {
+    return this.#opening.layer;
+  }
+
+  get open(): bool {
+    return this.#opening.open;
+  }
+
+  /** The row in question: what Enter chooses. -1: none. */
+  get active(): i64 {
+    return this.#active.value;
+  }
+
+  /** (In the render of its component.) What there is now, and where the list goes. */
+  shows(rows: PickerRows, p: PickerProps): void {
+    this.#rows = rows;
+    this.#opening.goes(p, "bottom-start", 4.0);
+    const [opening, reason] = [this.#opening, this.#why];
+    this.layer.leave = (why, e) => {
+      reason.now = why;
+      const left = opening.leave(
+        why,
+        e,
+        why === "escape" ? p.onEscapeKeyDown : p.onInteractOutside,
+      );
+      reason.now = null;
+      return left;
+    };
+  }
+
+  /** Opens it, at the chosen row or else the first; `last`: or else the last. */
+  show(last: bool = false): void {
+    if (!this.open) {
+      this.begin(last);
+      this.#opening.open = true;
+    }
+  }
+
+  close(): void {
+    this.#opening.open = false;
+  }
+
+  toggle(): void {
+    if (this.open) {
+      this.close();
+    } else {
+      this.show();
+    }
+  }
+
+  /**
+   * The row in question is the chosen one, else the first, or the `last`: as it opens, and when there are others to
+   * choose from.
+   */
+  begin(last: bool = false): void {
+    const { chosen, count } = this.#rows;
+    const end = last ? this.#next(count - 1, -1) : this.#next(0, 1);
+    this.#active.value = chosen >= 0 && this.#may(chosen) ? chosen : end;
+  }
+
+  /** None is in question, until a key or the pointer comes to one. */
+  rest(): void {
+    this.#active.value = -1;
+  }
+
+  /** The pointer moved on a row. */
+  over(row: i64): void {
+    if (this.#may(row)) {
+      this.#active.value = row;
+    }
+  }
+
+  /** It is pressed, or Enter is while it is the one in question. */
+  choose(row: i64): void {
+    if (!this.#may(row)) {
+      return;
+    }
+    this.#opening.try(() => {
+      this.#choose(row);
+    });
+    this.close();
+  }
+
+  /** `by` rows on, to the ends and no further. */
+  move(by: i64): void {
+    const [at, { count }] = [this.active, this.#rows];
+    const to = at < 0 ? (by > 0 ? 0 : count - 1) : at + by;
+    const way: i64 = by > 0 ? 1 : -1;
+    const near = this.#next(to < 0 ? 0 : to < count ? to : count - 1, way);
+    // At an end, or only rows that can't be chosen are left there: the last one before those.
+    this.#go(near >= 0 ? near : this.#next(to < 0 ? 0 : to < count ? to : count - 1, -way));
+  }
+
+  /**
+   * (`onKey` of the field.) A key that is the list's is stopped. `text`: one types in the field, so Space, Home and End
+   * are the text's, and only the arrows open the list. Escape isn't here: it closes the topmost layer, whatever that is.
+   */
+  key(e: UiEvent, text: bool = false): void {
+    if (!this.open) {
+      if (this.#opens(e, text)) {
+        this.show(e.key === Key.Up);
+        e.stop();
+      }
+      return;
+    }
+    switch (e.key) {
+      case Key.Down:
+        this.move(1);
+        break;
+      case Key.Up:
+        if ((e.mods & Mods.Alt) !== 0) {
+          // As a list that drops down is closed on Windows: with what one came to.
+          this.choose(this.active);
+          this.close();
+        } else {
+          this.move(-1);
+        }
+        break;
+      case Key.PageDown:
+        this.move(PAGE);
+        break;
+      case Key.PageUp:
+        this.move(-PAGE);
+        break;
+      case Key.Left:
+      case Key.Right:
+        if (text) {
+          this.rest();
+        }
+        return;
+      case Key.Home:
+      case Key.End:
+        if (text) {
+          // One is at the letters now: what is read aloud is the one at the caret, and no row.
+          this.rest();
+          return;
+        }
+        this.#go(e.key === Key.Home ? this.#next(0, 1) : this.#next(this.#rows.count - 1, -1));
+        break;
+      case Key.Space:
+        if (text) {
+          return;
+        }
+        if (this.#finder.finding) {
+          this.find(" ");
+        } else {
+          this.choose(this.active);
+        }
+        break;
+      case Key.Enter:
+        this.choose(this.active);
+        break;
+      case Key.Tab:
+        // The focus goes on, as it does anywhere.
+        this.close();
+        return;
+      default:
+        return;
+    }
+    e.stop();
+  }
+
+  /** (`onText` of a field that isn't a text.) To the row that begins with it; while the list is closed, that is chosen. */
+  find(text: string): void {
+    const { count, nameOf, off, chosen } = this.#rows;
+    const here = this.open ? this.active : chosen;
+    const to = this.#finder.find(text, count, here, (row) => off(row) ? "" : nameOf(row));
+    if (to < 0) {
+      return;
+    }
+    if (this.open) {
+      this.#go(to);
+    } else if (to !== chosen) {
+      this.choose(to);
+    }
+  }
+
+  /** The component ends: its functions know who made this. */
+  end(): void {
+    this.#rows = NONE;
+    this.onMove = null;
+    this.#opening.end();
+  }
+
+  #opens(e: UiEvent, text: bool): bool {
+    switch (e.key) {
+      case Key.Down:
+      case Key.Up:
+        return true;
+      case Key.Enter:
+        return !text;
+      case Key.Space:
+        return !text && !this.#finder.finding;
+      default:
+        return false;
+    }
+  }
+
+  #may(row: i64): bool {
+    const { count, off } = this.#rows;
+    return row >= 0 && row < count && !off(row);
+  }
+
+  /** The first row that can be chosen, from `row` on in steps of `way`, or -1. */
+  #next(row: i64, way: i64): i64 {
+    for (let i = row; i >= 0 && i < this.#rows.count; i += way) {
+      if (this.#may(i)) {
+        return i;
+      }
+    }
+    return -1;
+  }
+
+  #go(row: i64): void {
+    if (row >= 0) {
+      this.#active.value = row;
+      this.onMove?.(row);
+    }
+  }
+}
