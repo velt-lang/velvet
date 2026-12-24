@@ -65,18 +65,26 @@ static double interval_of_all(void) {
   return (double)t.qpcRefreshPeriod / (double)second.QuadPart;
 }
 
+static double interval_now(const WCHAR *name) {
+  double interval = interval_of(name);
+  return interval ? interval : interval_of_all();
+}
+
+// Windows promises to tell of another size, not of another rate alone: so often (s) it is looked up all the same.
+static const double LOOK = 2;
+
 static DWORD WINAPI clock_thread(void *context) {
   vui_clock *c = context;
   LONG seen = 0;
-  double interval = 0, last = 0;
+  double interval = 0, last = 0, looked = 0;
   kmt_open screen = {0};
   for (;;) {
     WaitForSingleObject(c->ask, INFINITE);
     LONG now = InterlockedCompareExchange(&changes, 0, 0);
     if (now != seen) {
       seen = now;
-      interval = interval_of(c->name);
-      if (!interval) interval = interval_of_all();
+      interval = interval_now(c->name);
+      looked = vui_now();
       if (screen.adapter) D3DKMTCloseAdapter(&(kmt_close){screen.adapter});
       screen = (kmt_open){0};
       wcscpy(screen.name, c->name);
@@ -89,6 +97,11 @@ static DWORD WINAPI clock_thread(void *context) {
     if (since < interval / 2) Sleep((DWORD)((interval - since) * 1000));
     last = vui_now();
     PostMessageW(vui_hub, VUI_TICK, (WPARAM)c, (LPARAM)(interval * 1e9));
+    // After it, so that this picture doesn't wait for the look.
+    if (last - looked > LOOK) {
+      interval = interval_now(c->name);
+      looked = last;
+    }
   }
   return 0;
 }

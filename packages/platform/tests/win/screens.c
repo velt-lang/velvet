@@ -158,6 +158,16 @@ int main(void) {
   SetEvent(pictures[SLOW]);
   HOLDS(equal(frame(a), 1001.0 / 120000));
 
+  // Only its rate is another, and Windows says nothing: it is seen soon all the same.
+  rates[SLOW] = (DISPLAYCONFIG_RATIONAL){75, 1};
+  double told = 0;
+  for (double until = vui_now() + 10; !equal(told, 1.0 / 75) && vui_now() < until;) {
+    vui_window_request_frame(a);
+    SetEvent(pictures[SLOW]);
+    told = frame(a);
+  }
+  HOLDS(equal(told, 1.0 / 75));
+
   // A screen that can't be waited for, of a rate that nobody tells: by the desktop's, and never faster than that.
   off = 1;
   named = 0;
