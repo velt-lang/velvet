@@ -105,11 +105,13 @@ package, never file by file):
 
 - **A `[f64, f64]` that a function returns is on the heap** in a program that writes to one somewhere, or casts an `any`
   to a type with one in it, as core does with props (velt #5970). Code that runs in each picture returns a `struct`.
-- **A list that is taken apart at once is made on the heap in two forms**: when it is of `f64` numbers written out only,
-  set again later or not, `let [cos, sin] = [1.0, 0.0]`, and when `?:` chooses it, `const [x, y] = down ? [a, b] : [b, a]`,
-  of any type. Counted with heapcount: 100 in 100 calls in a program of its own, debug and Cranelift, 0 by LLVM; the first
-  form 200 in a program with core, debug. One variable in it, `[x, 1.0]`, or `i64` numbers, `[0 as i64, 1 as i64]`: 0. In
-  code that runs in each picture or with each move of the pointer: a line for each.
+- **A list that is taken apart at once is made on the heap in three forms**: when it is of `f64` numbers written out
+  only, set again later or not, `let [cos, sin] = [1.0, 0.0]`, when `?:` chooses it, `const [x, y] = down ? [a, b] : [b,
+  a]`, of any type, and when it is said to be an array, `const [a, b]: i64[] = [x, y]`. It cost each box six blocks and
+  more when the width of its window changed (heapcount's `width.test.velt`). Counted with heapcount: 100 in 100 calls in
+  a program of its own, debug and Cranelift, 0 by LLVM; the first form 200 in a program with core, debug. One variable
+  in it, `[x, 1.0]`, or `i64` numbers, `[0 as i64, 1 as i64]`: 0. In code that runs in each picture or with each move of
+  the pointer: a line for each.
 - **`Math.hypot(x, y)`, and each function with a rest that is empty**: once two objects anywhere in the program share one
   `f64[]`, 100 in 100 calls, debug, and 0 without that, in a program of its own; `velt build --emit vir` shows the empty
   rest go to the heap. By LLVM 0 there, but 100 in a program with core, why is open. core has `lengthOf(x, y)`; elsewhere
