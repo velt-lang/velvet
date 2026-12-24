@@ -392,9 +392,33 @@ out; `*` opens all at that level; letters find; Enter and Space choose. Ticks, a
 **The order of the work**, each a pull request of its own: `sticks` in core; `count`, `index` and `sorted`, for all tags and for
 `List`; `Grid`, with a page that shows how fast it scrolls; the kit's table with its focus and its choosing; widths that are dragged; `TreeView`.
 
+### 2g: `Breadcrumbs`, `Pagination`
+
+```tsx
+<Breadcrumbs items={path} itemLabel={(folder) => folder.name} onSelect={(folder) => open(folder)} />
+<Pagination count={20.0} model={() => state.page} withEdges />
+```
+
+- `Breadcrumbs`: what has no room goes into a menu at its place, those after the first one first; it follows when the room
+  changes. The last item is where one is, and can't be pressed.
+- `Pagination`: the row has as many places whatever page is open, so nothing moves under the pointer. At the first and the last
+  page the buttons that go no further look faint and do nothing, but aren't `disabled`: they would lose the focus with the very
+  press that got there.
+- **For a reader** both are a `navigation` with a name; the way is a `list` of `link`s, a page a `button` called "Page 3", or "Page 3,
+  current": there is no `aria-current` yet.
+
+| `zero` | Here | Why |
+|---|---|---|
+| `Breadcrumbs.List`, `.Item`, `.Link`, `.Separator`, `.Ellipsis` … | `Breadcrumbs` with `items` | It has to know them all to know which have no room, as a `Select` does |
+| `maxItems`, `itemsBeforeCollapse`, `itemsAfterCollapse`, `model:expanded` | as many as there is room for, the others in a menu | A window has any width |
+| `Pagination.Root` | `Pagination`, with the same props | One part needs no name |
+| `getPageHref`, `href` | `onSelect`, `onPageChange` | There are no addresses |
+
+Looks: `crumb`; the buttons of `Pagination` are `button`s.
+
 ### Later
 
-`Accordion`, `ToggleGroup`, `Breadcrumbs`, `Pagination`, `Alert`, `Avatar`, `Skeleton`, `Kbd`: small, made of what is there.
+`Accordion`, `ToggleGroup`, `Alert`, `Avatar`, `Skeleton`, `Kbd`: small, made of what is there.
 Split panes and date fields: `zero` has none, so their names are ours to choose.
 
 ## Slots, props and models
