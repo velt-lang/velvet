@@ -7,8 +7,10 @@ import {
   elements,
   rgb,
   run,
+  signal,
   Stage,
   Style,
+  UiEvent,
   useWindow,
   WHITE,
 } from "../src/lib";
@@ -38,6 +40,34 @@ const Player = component(() => {
       <view label="away" style={BUTTON} onPress={() => win.minimize()} />
       <view label="close" style={BUTTON} onPress={() => win.close()} />
       <text>{`${win.title} ${win.alwaysOnTop} ${win.transparent}`}</text>
+    </view>
+  );
+});
+
+/** A bar to drag the window by, and below it what counts its presses; and how often the button went down. */
+const Bar = component(() => {
+  const [pressed, downs] = [signal<i64>(0), signal<i64>(0)];
+  return () => (
+    <view style={{ width: 100.0, height: 100.0 }} onPointerDown={() => (downs.value += 1)}>
+      <view dragsWindow style={{ height: 20.0 }} />
+      <view style={{ height: 60.0 }} />
+      <view style={{ height: 20.0 }} onPress={() => (pressed.value += 1)}>
+        <text>{`${downs.value} ${pressed.value}`}</text>
+      </view>
+    </view>
+  );
+});
+
+/** Takes files once "take" was pressed, and shows their paths. */
+const Takes = component(() => {
+  const [takes, got] = [signal(false), signal("none")];
+  return () => (
+    <view
+      style={{ width: 100.0, height: 100.0 }}
+      onDrop={takes.value ? (e: UiEvent) => (got.value = e.paths.join(" ")) : undefined}
+    >
+      <text>{got.value}</text>
+      <view label="take" style={BUTTON} onPress={() => (takes.value = true)} />
     </view>
   );
 });
@@ -77,6 +107,7 @@ describe("useWindow", () => {
         note(`top ${on}`);
         return false;
       },
+      drag: () => note("drag"),
     });
     const stage = new Stage(100.0, 100.0, 1.0, () => <Player />, window);
     try {
@@ -203,4 +234,74 @@ describe("a window of its own shape", () => {
       expect(seen.with((l) => l.join("; "))).toBe("true false; true true; true false");
     },
   );
+
+  it(
+    "follows the pointer when it is dragged by what has `dragsWindow`, and by nothing else",
+    async () => {
+      const seen = shared(new Mutex<string[]>([]));
+      await run(
+        {
+          ghost: true,
+          width: 100.0,
+          height: 100.0,
+          titleBar: "none",
+          onReady: async (win, stage) => {
+            const _ = await until(() => elements.tree.width[stage.root] === 100.0);
+            const drag = async (y: f64, n: i64) => {
+              win.sendMouseForTest(0, true, 5.0, y);
+              const _ = await until(() => stage.dump().includes(`text(${2 * n - 1} ${n - 1})`));
+              // (A ghost's own movements are without a button, and the system drags only while it is down.)
+              stage.pointerMoved(30.0, y, 0);
+              win.sendMouseForTest(0, false, 30.0, y);
+              // Once this press is heard, all before it was.
+              win.sendMouseForTest(0, true, 5.0, 90.0);
+              win.sendMouseForTest(0, false, 5.0, 90.0);
+              const heard = await until(() => stage.dump().includes(`text(${2 * n} ${n})`));
+              // The second of the three is by the bar. (The system hears of it after the turn.)
+              const once = await until(() => win.stateForTest().includes(`dragged ${n / 2};`));
+              seen.with((l) => {
+                l.push(`${heard} ${once}`);
+              });
+            };
+            await drag(50.0, 1);
+            await drag(5.0, 2);
+            await drag(50.0, 3);
+            win.sendCloseForTest();
+          },
+        },
+        () => <Bar />,
+      );
+      expect(seen.with((l) => l.join("; "))).toBe("true true; true true; true true");
+    },
+  );
+
+  it("takes files while an element does, and gives it their paths", async () => {
+    const seen = shared(new Mutex<string[]>([]));
+    await run(
+      {
+        ghost: true,
+        width: 100.0,
+        height: 100.0,
+        onReady: async (win, stage) => {
+          const _ = await until(() => elements.tree.width[stage.root] === 100.0);
+          // Before anything takes them the system gives none.
+          win.sendDropForTest("files", 5.0, 5.0, ["/early.flac"]);
+          press(stage, "take");
+          const takes = await until(() => stage.takesFiles);
+          const dropped = await until(() => {
+            // (The window is told after the turn that rendered it.)
+            win.sendDropForTest("files", 5.0, 5.0, ["/a b.flac", "/ø.mp3"]);
+            return stage.dump().includes("text(/a b.flac /ø.mp3)");
+          });
+          const early = stage.dump().includes("early");
+          seen.with((l) => {
+            l.push(`${takes} ${dropped} ${early}`);
+          });
+          win.sendCloseForTest();
+        },
+      },
+      () => <Takes />,
+    );
+    expect(seen.with((l) => l.join())).toBe("true true false");
+  });
 });
