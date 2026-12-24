@@ -118,13 +118,13 @@ is **not** in it and comes on top: far away, people can be plain ones.
 | What | At most | Measured |
 |---|---|---|
 | A step with 100 walkers, searches included | 0.2 ms | 0.04 / 0.06 ms; streets turned by 30°: 0.05 / 0.08 |
-| A step with 1,000 walkers | 2.0 ms | 1.26 / 1.53 ms; turned: 1.53 / 1.74. By Cranelift 1.75 / 2.18 and 2.08 / 2.48, over the limit |
+| A step with 1,000 walkers | 2.0 ms | best 1.25 to 1.34, median 1.52 to 2.34 ms in 4 runs; turned: 1.50 to 1.64 and 1.79 to 2.66. That machine is shared and swings: to be measured on a quiet one |
 | The ground of two streets as large as those of `apps/neon`, kept | 1 MB | 65 to 169 KB |
 | The same, made at the start | 250 ms | 128 / 136 to 175 / 177 ms (Cranelift) |
 | One tile made anew | 3 ms (aim: 2) | 2.2 / 2.5 to 2.8 / 3.0 ms (Cranelift) |
 | Allocations in a step once settled | 0 | 0 in 1,000 steps of 60 walkers with new ways all the time |
 
-The steps are built by LLVM, as what ships is (`packages/ways/bench/walkers.velt`). All walkers go to and fro and ask for a new way as
+The steps are built by LLVM, as what ships is, and the limits count for that; by Cranelift 1,000 walkers take about 2.2 to 2.5 ms (`packages/ways/bench/walkers.velt`). All walkers go to and fro and ask for a new way as
 soon as they arrive.
 
 ## Pieces, each a commit with its breaks in `mutations.txt`
