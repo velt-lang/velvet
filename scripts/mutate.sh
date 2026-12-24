@@ -6,8 +6,8 @@
 # what is another OS's: native/<os>/, files of native/common that this one doesn't build, and lines that begin
 # with "@mac ", "@linux " or "@win " (code of all that only this one's tests reach). Tests that
 # fail with nothing changed prove nothing either: they are listed first (KNOWN). A package none of whose
-# tests pass is refused. $JOBS (3) at once; $LIMIT gives each run another time than 60 s unchanged and
-# 90 s with a break.
+# tests pass is refused, and a break that leaves a program running is bad (LEFT), also when it is noticed.
+# $JOBS (3) at once; $LIMIT gives each run another time than 60 s unchanged and 90 s with a break.
 set -uo pipefail
 cd "$(dirname "$0")/.."; source scripts/env.sh
 export ROOT=$PWD WORK; WORK=$(mktemp -d); trap 'rm -rf "$WORK"' EXIT
@@ -28,7 +28,7 @@ one() {
   [ "$to" = "$rest" ] && to=''   # nothing after the last separator
   from=${from% |}
   d=$WORK/$n; mkdir -p "$d"
-  rsync -a --exclude target --exclude .git --exclude third_party "$ROOT/" "$d/"; ln -s "$ROOT/third_party" "$d/third_party"
+  tar -C "$ROOT" --exclude target --exclude .git --exclude third_party -cf - . | tar -C "$d" -xf -; ln -s "$ROOT/third_party" "$d/third_party"
   FROM=$from TO=$to perl -0pi -e 'BEGIN{$f=$ENV{FROM};$t=$ENV{TO}} $n=s/\Q$f\E/$t/; END{exit($n?0:9)}' "$d/$file" || { echo "STALE $pkg: no \"$from\" in $file"; touch "$WORK/bad"; return; }
   cd "$d" && "$ROOT/scripts/limit.pl" "${LIMIT:-90}" velt test -p "$pkg" > "$d/log" 2>&1
   if grep -q 'limit: killed, too large' "$d/log"; then
@@ -36,9 +36,19 @@ one() {
   elif grep -q 'limit: killed' "$d/log"; then
     # A break may make a test wait for ever, but so may a loaded machine: it proves nothing by itself.
     echo "SLOW  $pkg: \"$from\" -> \"$to\": no answer in ${LIMIT:-90} s; give the test a deadline of its own, or this a longer LIMIT"; touch "$WORK/bad"
+  elif grep -q 'limit: left running' "$d/log"; then
+    echo "LEFT  $pkg: \"$from\" -> \"$to\": $(grep -m1 -o 'left running: .*' "$d/log"); what a test starts has to end with it, however that ends"; touch "$WORK/bad"
   elif failed "$d/log" | comm -23 - "$WORK/$pkg.known" | grep -q .; then echo "ok    $pkg: \"$from\" -> \"$to\" is noticed"
   elif ! grep -q '^test result: ' "$d/log" || short "$d/log" | grep ' (build failed)$' | grep -qvxFf "$WORK/$pkg.unbuilt"; then echo "STALE $pkg: \"$to\" does not compile"; touch "$WORK/bad"
   else echo "MISSED $pkg: \"$from\" -> \"$to\""; touch "$WORK/bad"; fi
+}
+# Ends what still runs by a path in our own folder: limit.pl sees no program that left its group. Not on Windows.
+stray() {
+  local all pid command
+  all=$(ps -axo pid=,command= 2> /dev/null) # first, or the grep below would be in it
+  while read -r pid command; do
+    echo "LEFT  $pid, $command: it left its group, so nobody ended it"; kill -KILL "$pid"; touch "$WORK/bad"
+  done < <(grep -F "/${WORK##*/}/" <<< "$all")
 }
 export -f one failed short
 [ $# = 0 ] && set -- packages/* apps/*
@@ -63,10 +73,12 @@ for d in "$@"; do
   if grep -q 'limit: killed' "$log" || ! grep -q '^ok ' "$log"; then
     echo "BROKEN $name: none of its tests pass before any change, or not in time" >&2; touch "$WORK/bad"; continue
   fi
+  grep 'limit: left running' "$log" | sed "s#^limit:#LEFT  $name: unchanged,#" >&2 && touch "$WORK/bad"
   failed "$log" > "$WORK/$name.known"
   short "$log" | grep ' (build failed)$' > "$WORK/$name.unbuilt"
   sed "s#^#KNOWN $name: fails unchanged: #" "$WORK/$name.known" "$WORK/$name.unbuilt" >&2
   elsewhere "$d" | sed "s#.*#$d/& |#" > "$WORK/$name.elsewhere"
   grep -v '^#' "$d/mutations.txt" | grep -vE "^[^|]*/native/($others)/|^@($others) " | sed -E 's/^@[a-z]+ //' | grep . | leave "$WORK/$name.elsewhere" | sed "s#^#$name|#"
 done | cat -n | sed 's/^ *\([0-9]*\)	/\1|/' | tr '\n' '\0' | xargs -0 -P "${JOBS:-3}" -I{} bash -c 'one "$1"' _ {}
+stray
 [ ! -e "$WORK/bad" ]
