@@ -1,0 +1,395 @@
+// core: `TypedDate`, a date that is typed by its parts, or two of them, from one day to another: what a date field does,
+// without looks.
+
+import { effect, Signal, signal } from "velvet-reactive";
+import { Key, Mods } from "velvet-platform";
+import { beyond, DatesRule } from "./dates";
+import { Day, DayRange, Days } from "./day";
+import { UiEvent } from "./event";
+import { Ref, ref, UiElement } from "./ref";
+
+export type DatePart = "day" | "month" | "year";
+
+/**
+ * What is wrong with what is written: a part is missing, or the year has fewer than four digits; there is no such day; it
+ * can't be chosen, or one between the two can't be; the last one is before the first.
+ */
+export type DateFault = "half" | "none" | "off" | "order";
+
+/**
+ * Made in a setup. `chosen` is what the parent keeps, one day as a range of one, and `choose` changes it: null when nothing is
+ * written, or something that can't be chosen. That stays written, and is a `fault`. The focus is on the element
+ * around the parts, and one of these is in question.
+ */
+export class TypedDate {
+  readonly #rule: () => DatesRule;
+  /** "dmy", "mdy" or "ymd". */
+  readonly #order: () => string;
+  readonly #now: () => Day;
+  readonly #chosen: () => DayRange | null;
+  readonly #choose: (range: DayRange | null) => void;
+  readonly #at: Signal<i64> = signal<i64>(0);
+  /** What is written, in the order day, month, year, whatever the order on the screen is. It counts while `#typing`. */
+  readonly #texts: Signal<string>[] = [];
+  /** Something else is written than what the parent has. */
+  readonly #typing: Signal<bool> = signal(false);
+  readonly #fault: Signal<DateFault | null> = signal<DateFault | null>(null);
+  /** The next digit begins the part anew. */
+  #fresh: bool = true;
+  #known: DayRange | null;
+  /** One for each part, as they stand: `ref={typed.boxes[place]}`. */
+  readonly boxes: Ref<UiElement>[] = [];
+
+  /** `now`: where the arrows begin in a part that is empty. */
+  constructor(
+    rule: () => DatesRule,
+    order: () => string,
+    now: () => Day,
+    chosen: () => DayRange | null,
+    choose: (range: DayRange | null) => void,
+  ) {
+    this.#rule = rule;
+    this.#order = order;
+    this.#now = now;
+    this.#chosen = chosen;
+    this.#choose = choose;
+    this.#known = chosen();
+    const count: i64 = rule().many ? 6 : 3;
+    for (let i: i64 = 0; i < count; i += 1) {
+      this.#texts.push(signal(""));
+      this.boxes.push(ref<UiElement>());
+    }
+    effect(() => {
+      const next = this.#chosen();
+      if (next !== this.#known) {
+        this.#known = next;
+        this.forget();
+      }
+    });
+  }
+
+  /** How many parts there are: three for each date. */
+  get count(): i64 {
+    return this.#texts.length;
+  }
+
+  /** The part in question, by its place. */
+  get at(): i64 {
+    return this.#at.value;
+  }
+
+  get fault(): DateFault | null {
+    return this.#fault.value;
+  }
+
+  /** What the part at that place is. */
+  part(place: i64): DatePart {
+    const letter = this.#order()[place % 3];
+    return letter === "d" ? "day" : letter === "m" ? "month" : "year";
+  }
+
+  /** Where the text of that place is kept. */
+  #slot(place: i64): i64 {
+    const part = this.part(place);
+    return place / 3 * 3 + (part === "day" ? 0 : part === "month" ? 1 : 2);
+  }
+
+  /** What is written there, "" for nothing. */
+  text(place: i64): string {
+    const slot = this.#slot(place);
+    return this.#typing.value ? this.#texts[slot].value : this.#kept(slot);
+  }
+
+  /** As a number: null when nothing is written. */
+  number(place: i64): i64 | null {
+    return numberOf(this.text(place));
+  }
+
+  /** The text of what the parent has. */
+  #kept(slot: i64): string {
+    const has = this.#chosen();
+    if (has === null) {
+      return "";
+    }
+    const d = slot < 3 ? has.from : has.to;
+    const which = slot % 3;
+    return which === 0 ? padded(d.day, 2) : which === 1 ? padded(d.month, 2) : padded(d.year, 4);
+  }
+
+  /** The least and the most that can be written there. */
+  least(place: i64): i64 {
+    return this.part(place) === "year" ? this.#rule().min?.year ?? 1 : 1;
+  }
+
+  most(place: i64): i64 {
+    const part = this.part(place);
+    if (part === "year") {
+      return this.#rule().max?.year ?? 9999;
+    }
+    if (part === "month") {
+      return 12;
+    }
+    const first = place / 3 * 3;
+    const [year, month] = [this.#of(first + 2), this.#of(first + 1)];
+    return month === null || month < 1 || month > 12 ? 31 : Days.lengthOf(year ?? 2000, month);
+  }
+
+  /** The number in that slot. */
+  #of(slot: i64): i64 | null {
+    return numberOf(this.#typing.value ? this.#texts[slot].value : this.#kept(slot));
+  }
+
+  /** What is typed from now on is another text than the parent's. */
+  #begin(): void {
+    if (!this.#typing.peek()) {
+      this.#texts.forEach((t, slot) => {
+        t.value = this.#kept(slot as i64);
+      });
+      this.#typing.value = true;
+    }
+  }
+
+  /** What was typed is forgotten: what the parent has is written again. */
+  forget(): void {
+    this.#typing.value = false;
+    this.#fault.value = null;
+    this.#fresh = true;
+  }
+
+  /** The part at `place` is the one in question. What was left has all its digits. */
+  go(place: i64): void {
+    if (place < 0 || place >= this.count) {
+      return;
+    }
+    this.#pad();
+    this.#at.value = place;
+    this.#fresh = true;
+  }
+
+  /** "3" is written "03", once nothing more comes. A year isn't: 26 is no year that anybody meant. */
+  #pad(): void {
+    const text = this.#texts[this.#slot(this.#at.peek())];
+    if (this.#typing.peek() && text.peek().length === 1 && this.part(this.#at.peek()) !== "year") {
+      text.value = `0${text.peek()}`;
+    }
+  }
+
+  /** The focus came to it by the keys, or goes: they begin with the first part. */
+  rest(): void {
+    this.go(0);
+  }
+
+  /** `onText`: digits fill the part, and what stands between two parts goes to the next. */
+  type(text: string): void {
+    if (this.#rule().still) {
+      return;
+    }
+    for (const c of text) {
+      if (c >= "0" && c <= "9") {
+        this.#digit(c);
+      } else if ("./- ".includes(c) && this.text(this.at) !== "" && !this.#fresh) {
+        this.go(this.at + 1);
+      }
+    }
+  }
+
+  #digit(c: string): void {
+    this.#begin();
+    const at = this.#at.peek();
+    const [year, most]: [bool, i64] = [
+      this.part(at) === "year",
+      this.part(at) === "month" ? 12 : 31,
+    ];
+    const text = this.#texts[this.#slot(at)];
+    const next = (this.#fresh ? "" : text.peek()) + c;
+    const n = numberOf(next) ?? 0;
+    if (!year && (n > most || (next.length === 2 && n === 0))) {
+      // There is no such day in any month.
+      return;
+    }
+    text.value = next;
+    this.#fresh = false;
+    // Is there a digit that could still come?
+    if (year ? next.length === 4 : next.length === 2 || n * 10 > most) {
+      if (at + 1 < this.count) {
+        this.go(at + 1);
+      } else {
+        this.#pad();
+        this.#fresh = true;
+      }
+    }
+  }
+
+  /** A key, with the focus on it. (Enter goes on, to what else hears it.) */
+  key(e: UiEvent): void {
+    const shift = (e.mods & Mods.Shift) !== 0;
+    if ((e.mods & ~Mods.Shift) !== 0) {
+      return;
+    }
+    const at = this.at;
+    const to = shift ? at - 1 : at + 1;
+    switch (e.key) {
+      case Key.Left:
+        this.go(at - 1);
+        break;
+      case Key.Right:
+        this.go(at + 1);
+        break;
+      case Key.Tab:
+        if (to < 0 || to >= this.count) {
+          return;
+        }
+        this.go(to);
+        break;
+      case Key.Enter:
+        this.settle();
+        return;
+      case Key.Escape:
+        if (!this.#typing.peek() || this.#rule().still) {
+          return;
+        }
+        this.forget();
+        break;
+      default:
+        if (this.#rule().still || !this.#changes(e.key)) {
+          return;
+        }
+        break;
+    }
+    e.stop();
+  }
+
+  /** A key that changes the part; false: it does nothing here. */
+  #changes(key: i32): bool {
+    const at = this.at;
+    switch (key) {
+      case Key.Up:
+        this.#step(1);
+        return true;
+      case Key.Down:
+        this.#step(-1);
+        return true;
+      case Key.Home:
+        this.#put(this.least(at));
+        return true;
+      case Key.End:
+        this.#put(this.most(at));
+        return true;
+      case Key.Backspace:
+      case Key.Delete:
+        if (this.text(at) !== "") {
+          this.#begin();
+          this.#texts[this.#slot(at)].value = "";
+          this.#fresh = true;
+        } else if (key === Key.Backspace) {
+          this.go(at - 1);
+        }
+        return true;
+      default:
+        return false;
+    }
+  }
+
+  /** One more or less, round from the most to the least; the year goes no further. */
+  #step(by: i64): void {
+    const at = this.at;
+    const part = this.part(at);
+    const [has, least, most] = [this.number(at), this.least(at), this.most(at)];
+    if (has === null) {
+      const now = this.#now();
+      const first = part === "day" ? now.day : part === "month" ? now.month : now.year;
+      this.#put(first < least ? least : first > most ? most : first);
+      return;
+    }
+    const to = has + by;
+    const [low, high] = part === "year" ? [least, most] : [most, least];
+    this.#put(to < least ? low : to > most ? high : to);
+  }
+
+  /** `n` stands in the part in question; the day gives way when the month has fewer. A day that can be chosen counts at once. */
+  #put(n: i64): void {
+    this.#begin();
+    const at = this.at;
+    const [slot, first] = [this.#slot(at), at / 3 * 3];
+    this.#texts[slot].value = padded(n, this.part(at) === "year" ? 4 : 2);
+    this.#fresh = true;
+    const [day, month, year] = [this.#of(first), this.#of(first + 1), this.#of(first + 2)];
+    if (slot !== first && day !== null && month !== null) {
+      const last = Days.lengthOf(year ?? 2000, month);
+      this.#texts[first].value = padded(day < last ? day : last, 2);
+    }
+    if (this.#wrong() === null) {
+      this.settle();
+    }
+  }
+
+  /** The date that begins at that slot, whether there is such a day or not. Null: something is missing. */
+  #date(first: i64): Day | null {
+    const [day, month, year] = [this.#of(first), this.#of(first + 1), this.#of(first + 2)];
+    if (
+      day === null || month === null || year === null || this.#texts[first + 2].value.length < 4
+    ) {
+      return null;
+    }
+    return { year, month, day };
+  }
+
+  /** What is written, once nothing is wrong with it. */
+  #range(): DayRange | null {
+    const from = this.#date(0);
+    const to = this.count > 3 ? this.#date(3) : from;
+    return from === null || to === null ? null : { from, to };
+  }
+
+  /** What is wrong with what is typed. */
+  #wrong(): DateFault | null {
+    const range = this.#range();
+    if (range === null) {
+      return "half";
+    }
+    const { from, to } = range;
+    if (!Days.exists(from) || !Days.exists(to)) {
+      return "none";
+    }
+    if (Days.compare(from, to) > 0) {
+      return "order";
+    }
+    const rule = this.#rule();
+    if (beyond(rule, from) || beyond(rule, to)) {
+      return "off";
+    }
+    const last = Days.number(to);
+    for (let n = Days.number(from); n <= last; n += 1) {
+      if (rule.disabled(Days.from(n))) {
+        return "off";
+      }
+    }
+    return null;
+  }
+
+  /** What is typed counts now: the focus goes, or Enter was pressed. */
+  settle(): void {
+    if (!this.#typing.peek()) {
+      return;
+    }
+    this.#pad();
+    const empty = this.#texts.every((t) => t.peek() === "");
+    const fault = empty ? null : this.#wrong();
+    const next = empty || fault !== null ? null : this.#range();
+    this.#fault.value = fault;
+    this.#typing.value = fault !== null;
+    this.#fresh = true;
+    if (next !== this.#known) {
+      this.#known = next;
+      this.#choose(next);
+    }
+  }
+}
+
+function numberOf(text: string): i64 | null {
+  return text === "" ? null : Number(text) as i64;
+}
+
+function padded(n: i64, digits: i64): string {
+  return `${n}`.padStart(digits, "0");
+}

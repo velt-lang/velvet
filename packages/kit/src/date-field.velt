@@ -1,0 +1,513 @@
+// kit: `DateField` and `DateRangeField`, a date that is typed by its parts, or chosen from a calendar that opens.
+
+import {
+  component,
+  computed,
+  Dates,
+  DatesRule,
+  Day,
+  DayRange,
+  Days,
+  Define,
+  Key,
+  Mods,
+  Placement,
+  Popover as CorePopover,
+  Ref,
+  ref,
+  Style,
+  today,
+  TypedDate,
+  UiElement,
+  UiEvent,
+} from "velvet";
+import { CalendarLook, DayRules, Month, rangeText } from "./calendar";
+import { useControl } from "./control";
+import { ink, soft, SOFT_HOVER, SOFT_PRESSED, step } from "./hue";
+import { Popover } from "./layers";
+import { DateLocale, useDateLocale } from "./locale";
+import { Look, over, Skin, useSkin } from "./skin";
+import { besideText, boxOf, TextHandle } from "./textbox";
+
+/** What both take beside their days. */
+type FieldLook = DayRules & CalendarLook & Define.Expose<TextHandle> & {
+  /** What is chosen isn't right, or nothing is. */
+  invalid?: bool;
+  required?: bool;
+  /** Takes the focus when it appears. */
+  autoFocus?: bool;
+  /** Where the calendar opens: "bottom-start" when not said. */
+  placement?: Placement;
+  /** The calendar is open at first. */
+  defaultOpen?: bool;
+  onOpenChange?: (open: bool) => void;
+};
+
+export type DateFieldProps = FieldLook & Define.Model<Day | null> & {
+  /** At first, without a `model`. */
+  defaultValue?: Day;
+  /** Null: nothing is written any more, or no day that can be chosen. */
+  onValueChange?: (day: Day | null) => void;
+};
+
+export type DateRangeFieldProps = FieldLook & Define.Model<DayRange | null> & {
+  /** At first, without a `model`. */
+  defaultValue?: DayRange;
+  /** Null: nothing is written any more, or no days that can be chosen. */
+  onValueChange?: (days: DayRange | null) => void;
+};
+
+function rowOf(skin: Skin, look: Look): Style {
+  return skin.style(
+    `date row ${look.size}`,
+    (t) => ({
+      direction: "row",
+      align: "center",
+      grow: 1.0,
+      minWidth: 0.0,
+      paddingLeft: Math.max(0.0, besideText(look) - t.unit * 0.5),
+      textWrap: "nowrap",
+    }),
+  );
+}
+
+/** `active`: the keys are about it now. */
+function partOf(skin: Skin, look: Look, active: bool, empty: bool): Style {
+  return skin.style(`date part ${look.color} ${look.size} ${active} ${empty}`, (t, looks) => {
+    const c = ink(t, look.color);
+    const base: Style = {
+      paddingX: t.unit * 0.5,
+      paddingY: t.unit * 0.25,
+      radius: t.radiusSmall,
+      background: active ? c.fill : undefined,
+      color: active ? c.on : empty ? t.muted : undefined,
+    };
+    return looks.datePart?.(base, look) ?? base;
+  });
+}
+
+function buttonOf(skin: Skin, look: Look): Style {
+  return skin.style(`date button ${look.color} ${look.size}`, (t) => {
+    const side = t.unit * step(look.size, [5.0, 6.0, 7.0, 9.0, 11.0]);
+    return {
+      width: side,
+      height: side,
+      shrink: 0.0,
+      align: "center",
+      justify: "center",
+      radius: t.radiusSmall,
+      marginRight: t.unit * 0.5,
+      hover: { background: soft(t, t.neutral, SOFT_HOVER) },
+      pressed: { background: soft(t, t.neutral, SOFT_PRESSED) },
+    };
+  });
+}
+
+/** A leaf of a calendar: a box with a thick top. */
+function leafOf(skin: Skin, look: Look): Style {
+  return skin.style(`date leaf ${look.size}`, (t) => {
+    const side = t.unit * step(look.size, [2.5, 3.0, 3.5, 4.0, 4.5]);
+    return {
+      width: side,
+      height: side,
+      radius: side * 0.15,
+      borderWidth: { top: side * 0.3, right: 1.5, bottom: 1.5, left: 1.5 },
+      borderColor: t.muted,
+    };
+  });
+}
+
+const ROW: Style = { direction: "row", align: "center", shrink: 0.0 };
+
+/** What the parts of one field have in common. (An object of a class: a struct as a prop is looked through in every picture.) */
+class Written {
+  readonly typed: TypedDate;
+  readonly look: () => Look;
+  readonly has: () => bool;
+
+  constructor(typed: TypedDate, look: () => Look, has: () => bool) {
+    this.typed = typed;
+    this.look = look;
+    this.has = has;
+  }
+}
+
+const Part = component<{ of: Written; place: i64 }>(({ props }) => {
+  const skin = useSkin();
+  const locale = useDateLocale();
+  const [of, place] = [props.of, props.place];
+  const typed = of.typed;
+  const active = computed(() => of.has() && typed.at === place);
+  return () => {
+    const [s, l, text] = [skin.value, locale(), typed.text(place)];
+    const [part, n] = [typed.part(place), typed.number(place)];
+    const [name, empty] =
+      part === "day"
+        ? [l.day, l.dayEmpty]
+        : part === "month" ? [l.month, l.monthEmpty] : [l.year, l.yearEmpty];
+    const month = part === "month" && n !== null && n >= 1 && n <= 12 ? l.months[n - 1] : text;
+    return (
+      <view
+        ref={typed.boxes[place]}
+        role="spinbutton"
+        label={typed.count > 3 ? `${place < 3 ? l.from : l.to}: ${name}` : name}
+        style={partOf(s, of.look(), active.value, text === "")}
+        value={n === null ? undefined : n as f64}
+        min={typed.least(place) as f64}
+        max={typed.most(place) as f64}
+        valueText={text === "" ? empty : month}
+        onPointerDown={() => typed.go(place)}
+      >
+        <text>{text === "" ? empty : text}</text>
+      </view>
+    );
+  };
+});
+
+type ChoosingProps = {
+  rule: () => DatesRule;
+  now: () => Day;
+  chosen: () => DayRange | null;
+  choose: (range: DayRange) => void;
+  look: () => Look;
+  weekNumbers: bool;
+};
+
+/** The calendar while it is open: made anew each time, at the day that is chosen. */
+const Choosing = component<ChoosingProps>(({ props, onMounted }) => {
+  const dates = new Dates(
+    () => props.rule(),
+    props.now(),
+    () => props.chosen(),
+    (range) => props.choose(range),
+  );
+  // Not on the arrow before the month, which is the first there.
+  onMounted(() => dates.focus());
+  return () => {
+    const { color, size } = props.look();
+    return (
+      <Month
+        dates={dates}
+        many={props.rule().many}
+        now={() => props.now()}
+        weekNumbers={props.weekNumbers}
+        color={color}
+        size={size}
+      />
+    );
+  };
+});
+
+type BoxProps = CalendarLook & {
+  rule: () => DatesRule;
+  now: () => Day;
+  chosen: () => DayRange | null;
+  choose: (range: DayRange | null) => void;
+  /** For a `Field`. */
+  text: () => string | null;
+  field: Ref<UiElement>;
+  weekNumbers: bool;
+  invalid?: bool;
+  required?: bool;
+  autoFocus?: bool;
+  placement?: Placement;
+  defaultOpen?: bool;
+  onOpenChange?: (open: bool) => void;
+};
+
+const Box = component<BoxProps>(
+  ({ props, signal }) => {
+    const skin = useSkin();
+    const locale = useDateLocale();
+    const control = useControl();
+    const typed = new TypedDate(
+      () => props.rule(),
+      () => locale().order,
+      () => props.now(),
+      () => props.chosen(),
+      (range) => props.choose(range),
+    );
+    const focused = signal(false);
+    const open = signal(props.defaultOpen ?? false);
+    const opens = (next: bool): void => {
+      if (open.peek() !== next) {
+        open.value = next;
+        props.onOpenChange?.(next);
+      }
+    };
+    const looks = (): Look => ({
+      theme: skin.value.theme,
+      color: props.color ?? "primary",
+      variant: "outline",
+      size: control.size(props.size),
+    });
+    const written = new Written(typed, looks, () => focused.value);
+    const focus = () => props.field.current?.focus();
+    const settle = () => {
+      if (props.rule().still || control.disabled(props.disabled)) {
+        typed.forget();
+      } else {
+        typed.settle();
+      }
+    };
+    const wrong = (): string | null => {
+      const [l, fault] = [locale(), typed.fault];
+      return fault === null
+        ? null
+        : fault === "half"
+          ? l.halfDate
+          : fault === "none" ? l.noSuchDay : fault === "order" ? l.wrongOrder : l.dayOff;
+    };
+    if (control.inField) {
+      control.tells(
+        () => props.text(),
+        () => props.disabled,
+        focus,
+        focus,
+        settle,
+        wrong,
+        () => typed.forget(),
+      );
+    }
+    return () => {
+      const [s, look, l] = [skin.value, looks(), locale()];
+      const [still, off] = [props.rule().still, control.disabled(props.disabled)];
+      const invalid = control.invalid(props.invalid) || typed.fault !== null;
+      const parts: i64[] = [];
+      for (let i: i64 = 0; i < typed.count; i += 1) {
+        parts.push(i);
+      }
+      return (
+        <CorePopover.Root
+          model={() => open.value}
+          onOpenChange={(o) => props.onOpenChange?.(o)}
+          placement={props.placement ?? "bottom-start"}
+        >
+          <CorePopover.Anchor
+            style={over(boxOf(s, look, focused.value || open.value, invalid, still), props.style)}
+          >
+            <view
+              ref={props.field}
+              role="group"
+              label={props.label}
+              style={rowOf(s, look)}
+              disabled={off}
+              focusable
+              autoFocus={props.autoFocus}
+              invalid={invalid ? true : undefined}
+              required={control.required(props.required) ? true : undefined}
+              activeItem={focused.value ? typed.boxes[typed.at] : undefined}
+              onText={(e: UiEvent) => {
+                // (The calendar is in here too, and has keys of its own.)
+                if (focused.value) {
+                  typed.type(e.text);
+                  e.stop();
+                }
+              }}
+              onKey={(e: UiEvent) => {
+                if (!focused.value) {
+                  return;
+                }
+                if (e.key === Key.Down && e.mods === Mods.Alt) {
+                  if (!still) {
+                    opens(true);
+                  }
+                  e.stop();
+                } else {
+                  typed.key(e);
+                }
+              }}
+              onFocus={() => {
+                focused.value = true;
+              }}
+              onBlur={() => {
+                focused.value = false;
+                if (!open.value) {
+                  typed.rest();
+                }
+              }}
+              onFocusOut={(e: UiEvent) => {
+                if (open.value) {
+                  // Into the calendar, or about in it: a field around this one isn't left either.
+                  e.stop();
+                } else {
+                  settle();
+                }
+              }}
+            >
+              {parts.map((place) => {
+                const [first, second] = [place % 3 === 0, place === 3];
+                return (
+                  <view key={place} style={ROW}>
+                    {second && <text style={{ color: s.theme.muted }}> – </text>}
+                    {!first && <text style={{ color: s.theme.muted }}>{l.separator}</text>}
+                    <Part of={written} place={place} />
+                  </view>
+                );
+              })}
+              <Popover.Popup label={props.label ?? l.openCalendar}>
+                <Choosing
+                  rule={() => props.rule()}
+                  now={() => props.now()}
+                  chosen={() => props.chosen()}
+                  choose={(range) => {
+                    typed.forget();
+                    props.choose(range);
+                    opens(false);
+                  }}
+                  look={looks}
+                  weekNumbers={props.weekNumbers}
+                />
+              </Popover.Popup>
+            </view>
+            <CorePopover.Trigger
+              label={l.openCalendar}
+              style={buttonOf(s, look)}
+              disabled={off || still}
+              focusable={false}
+            >
+              <view style={leafOf(s, look)} />
+            </CorePopover.Trigger>
+          </CorePopover.Anchor>
+        </CorePopover.Root>
+      );
+    };
+  },
+  { name: "DateField.Box" },
+);
+
+/** Of what a field's props say, read anew each time. (Written out for both: the two types of props are none in common for JSX.) */
+type Rules = DayRules & { readOnly?: bool };
+
+function ruleOf(p: Rules, first: i64, many: bool, still: bool): DatesRule {
+  const disabled = p.dayDisabled;
+  return { min: p.min, max: p.max, disabled: (d) => disabled?.(d) ?? false, first, many, still };
+}
+
+/**
+ * A date, typed by its parts, or chosen from the calendar that its button opens, or Alt+Down:
+ *
+ * ```tsx
+ * <Field.Root required validate={() => state.born === null ? "Please say when." : null}>
+ *   <Field.Label>Born</Field.Label>
+ *   <DateField model={() => state.born} max={today()} />
+ *   <Field.Error />
+ * </Field.Root>
+ * ```
+ *
+ * `born` is a `Day | null`, and never a day that can't be chosen: what is typed gets there when the focus leaves, or by
+ * Enter, and 30 February, half a date or one after `max` stays written, is marked as wrong, and is null for the app. A
+ * `Field` around it says what is wrong, and its `validate()` fails until it is mended or emptied.
+ */
+export const DateField = component<DateFieldProps>(
+  ({ props, signal, expose }) => {
+    const control = useControl();
+    const locale = useDateLocale();
+    const own = signal<Day | null>(props.defaultValue ?? null);
+    const value = (): Day | null => {
+      const model = props.model;
+      return model === undefined ? own.value : model.value;
+    };
+    const field = ref<UiElement>();
+    expose(new TextHandle(() => field.current?.focus()));
+    const rule = () => ruleOf(
+      props,
+      locale().firstWeekday,
+      false,
+      control.readOnly(props.readOnly),
+    );
+    return () => (
+      <Box
+        rule={rule}
+        now={() => props.today ?? today()}
+        chosen={() => {
+          const d = value();
+          return d === null ? null : { from: d, to: d };
+        }}
+        choose={(range) => {
+          const [next, model] = [range?.from ?? null, props.model];
+          if (next === value()) {
+            return;
+          }
+          if (model === undefined) {
+            own.value = next;
+          } else {
+            model.value = next;
+          }
+          props.onValueChange?.(next);
+        }}
+        text={() => {
+          const d = value();
+          return d === null ? null : Days.text(d);
+        }}
+        field={field}
+        weekNumbers={props.weekNumbers ?? false}
+        disabled={props.disabled}
+        invalid={props.invalid}
+        required={props.required}
+        autoFocus={props.autoFocus}
+        placement={props.placement}
+        defaultOpen={props.defaultOpen}
+        onOpenChange={(o) => props.onOpenChange?.(o)}
+        label={props.label}
+        color={props.color}
+        size={props.size}
+        style={props.style}
+      />
+    );
+  },
+  { name: "DateField" },
+);
+
+/**
+ * The days from one to another, typed, or chosen from a calendar: `<DateRangeField label="Your stay" model={() => state.stay} />`.
+ * `stay` is a `DayRange | null`. All else is as in `DateField`.
+ */
+export const DateRangeField = component<DateRangeFieldProps>(
+  ({ props, signal, expose }) => {
+    const control = useControl();
+    const locale = useDateLocale();
+    const own = signal<DayRange | null>(props.defaultValue ?? null);
+    const value = (): DayRange | null => {
+      const model = props.model;
+      return model === undefined ? own.value : model.value;
+    };
+    const field = ref<UiElement>();
+    expose(new TextHandle(() => field.current?.focus()));
+    const rule = () => ruleOf(props, locale().firstWeekday, true, control.readOnly(props.readOnly));
+    return () => (
+      <Box
+        rule={rule}
+        now={() => props.today ?? today()}
+        chosen={value}
+        choose={(next) => {
+          const model = props.model;
+          if (next === value()) {
+            return;
+          }
+          if (model === undefined) {
+            own.value = next;
+          } else {
+            model.value = next;
+          }
+          props.onValueChange?.(next);
+        }}
+        text={() => rangeText(value())}
+        field={field}
+        weekNumbers={props.weekNumbers ?? false}
+        disabled={props.disabled}
+        invalid={props.invalid}
+        required={props.required}
+        autoFocus={props.autoFocus}
+        placement={props.placement}
+        defaultOpen={props.defaultOpen}
+        onOpenChange={(o) => props.onOpenChange?.(o)}
+        label={props.label}
+        color={props.color}
+        size={props.size}
+        style={props.style}
+      />
+    );
+  },
+  { name: "DateRangeField" },
+);
