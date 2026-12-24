@@ -23,8 +23,9 @@ are kept, without the `aria-`. Where ARIA wants an `id`, a `ref` stands: Velvet 
 | `description` | `aria-description` | more than the name: a hint |
 | `labelledBy`, `describedBy` | the same | a `ref`, or several |
 | `level` | `aria-level` | headings from 1, rows of a tree |
-| `count`, `index` | `aria-setsize`, `aria-posinset` | `count` on the list, `index` on the row, from 0 as in `renderItem` |
+| `count`, `index` | `aria-setsize`, `aria-posinset` | `count` on the list, `index` on the row, from 0 as in `renderItem`. A `List` says both by itself, as a `list` of `listitem`s, unless its `role` is "none" |
 | `sorted` | `aria-sort` | "ascending", "descending" |
+| `multiple` | `aria-multiselectable` | several of what is in it may be chosen |
 | `popup` | `aria-haspopup` | "menu", "listbox", "dialog", "tree", "grid" |
 | `activeItem` | `aria-activedescendant` | a `ref`: the item in question while the focus stays in the field. What has it is looked up when a reader is told, so a `ref` that moves from item to item will do |
 | `live` | `aria-live` | "polite", "assertive"; the roles `status`, `log` and `alert` bring it along |
