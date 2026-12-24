@@ -40,8 +40,8 @@ the kit's `RadioGroup`, and who uses them. The old spelling is then an error of 
 ```tsx
 // The kit does this by itself:
 <Field.Root invalid={state.wrong}>
-  <Field.Label>E-mail</Field.Label>
-  <Input model={() => state.mail} />               {/* textbox "E-mail" invalid, described by the error */}
+  <Field.Label>E-mail</Field.Label>                {/* text; it is no button, as the control is there itself */}
+  <Input model={() => state.mail} />               {/* textbox "E-mail" invalid, described by the hint and the error */}
   <Field.Error>There is no @ in it.</Field.Error>  {/* spoken when it appears */}
 </Field.Root>
 
@@ -229,6 +229,14 @@ the system's interface, translates the answers back and writes them in the same 
 three. Then the same again after random changes, against the text that `packages/a11y` makes of them itself. What a system has no
 word for stands in one table beside the tree, by system and with the reason. A hole is thus written down, and one that
 closes fails the test until its line is taken out.
+
+**The kit** has such a test for each component (`packages/kit/tests/heard.velt`), and the gallery one that nothing on its pages is
+without a name. A new component gets a line there, beside its pictures. What the kit does by itself:
+- A control in a `Field` is called as its label. One with words of its own is called by them, and the label describes it.
+- `Dialog` and `Popover` are called by their `Title` and described by their `Description`; a popover or menu without a name by what
+  opened it.
+- The list of a `Select` or `Combobox` tells which option the keys are on, and a page of `Tabs` is called as its tab.
+- `Card.Title` is a heading of level 3, or as its `level` says; in a popup of 2.
 
 What no test shows is how it sounds. That is tried by hand with the owner: the gallery page by page, then the showcase.
 
