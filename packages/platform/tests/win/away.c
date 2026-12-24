@@ -143,15 +143,24 @@ static void opens_as_large(int flags) {
   vui_window_set_visible(w, 1);
   HOLDS(!IsZoomed(of(w)) && same(place(w), small));
 
+  // And hidden there as well.
+  vui_window_minimise(w);
+  vui_window_set_visible(w, 0);
+  vui_window_set_maximised(w, 1);
+  vui_window_set_visible(w, 1);
+  HOLDS(!IsIconic(of(w)) && IsZoomed(of(w)) && same(place(w), all));
+  vui_window_set_maximised(w, 0);
+  HOLDS(same(place(w), small));
+
   // Full screen says nothing of it, and it is as large as before afterwards.
   vui_window_set_maximised(w, 1);
   heard();
   vui_window_set_full_screen(w, 1);
   heard();
-  HOLDS(w->full && large == -1 && own == 0);
+  HOLDS(w->full && large == -1 && own != 1); // no size is told where a screen without a task bar leaves it as it was
   vui_window_set_full_screen(w, 0);
   heard();
-  HOLDS(!w->full && large == -1 && own == 0 && same(place(w), all));
+  HOLDS(!w->full && large == -1 && own != 1 && same(place(w), all));
   // Changed in full screen: at its end.
   vui_window_set_full_screen(w, 1);
   vui_window_set_maximised(w, 0);

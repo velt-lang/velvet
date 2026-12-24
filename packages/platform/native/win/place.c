@@ -54,6 +54,8 @@ void vui_full(vui_window *w, int on) {
     MONITORINFO m = {.cbSize = sizeof m};
     GetMonitorInfoW(MonitorFromWindow(o->hwnd, MONITOR_DEFAULTTONEAREST), &m);
     const RECT *r = &m.rcMonitor;
+    // Nor maximised any more: Windows would do nothing at the end for one that still is, and leave it as large as now.
+    style &= ~(LONG_PTR)WS_MAXIMIZE;
     SetWindowLongPtrW(o->hwnd, GWL_STYLE, (style & ~(LONG_PTR)WS_OVERLAPPEDWINDOW) | WS_POPUP);
     SetWindowPos(o->hwnd, HWND_TOP, r->left, r->top, r->right - r->left, r->bottom - r->top,
                  SWP_FRAMECHANGED | SWP_NOACTIVATE);
