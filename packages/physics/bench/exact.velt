@@ -1,0 +1,203 @@
+// physics (internal): a trial of `Trees` by itself, without the engine: chains of six links, held by drives.
+// Only for looking: not to be committed.
+
+import { Trees } from "../src/trees";
+import { Sym3 } from "../src/sym3";
+import { Soft } from "../src/solver";
+import { Quat, Shape, vec3, Vec3, World } from "../src/lib";
+import { Frame, ZERO } from "velvet-math";
+import { Random } from "../tests/help";
+
+const DT: f64 = 1.0 / 60.0;
+/** How much stiffer than what it holds an anchor is, against speed. */
+const FIRM: f64 = 1.0e4;
+
+/** `order`: 0: ever lighter, 1: ever heavier, 2: all the same. */
+type Way = { order: i64; frequency: f64; substeps: i64; most: f64; loose: bool };
+
+struct Body {
+  readonly mass: f64;
+  /** What undoes its inertia, in its own axes, and the inertia itself. */
+  readonly easy: Sym3;
+  readonly heavy: Sym3;
+  readonly place: Vec3;
+  readonly turn: Quat;
+  readonly velocity: Vec3;
+  readonly spin: Vec3;
+}
+
+/** What `inertia` is around the axis around which it is hardest to turn. */
+function hardest(inertia: Sym3): f64 {
+  const { xx, yy, zz, xy, xz, yz } = inertia;
+  let v: Vec3 =
+    xx >= yy && xx >= zz
+      ? { x: xx, y: xy, z: xz }
+      : yy >= zz ? { x: xy, y: yy, z: yz } : { x: xz, y: yz, z: zz };
+  for (let i = 0; i < 6; i++) {
+    v = inertia.times(v).normalized();
+  }
+  return v.dot(inertia.times(v));
+}
+
+function arms(easy: Sym3, arm: Vec3): Sym3 {
+  const x = easy.times({ x: 0.0, y: arm.z, z: -arm.y }).cross(arm);
+  const y = easy.times({ x: -arm.z, y: 0.0, z: arm.x }).cross(arm);
+  const z = easy.times({ x: arm.y, y: -arm.x, z: 0.0 }).cross(arm);
+  return { xx: x.x, yy: y.y, zz: z.z, xy: x.y, xz: x.z, yz: y.z };
+}
+
+function chains(name: string, o: Way): void {
+  const r = new Random(21);
+  const falls: f64[] = [20.0, 10.0, 4.0, 2.0, 0.5, 0.1];
+  const fast: f64[] = [0.0, 0.0, 0.0, 0.0, 0.0];
+  let [far, apart, wrong, unrest] = [0.0, 0.0, 0.0, 0.0];
+  for (let i = 0; i < 12; i++) {
+    // The engine only says what a capsule weighs.
+    const w = new World();
+    const bodies: Body[] = [];
+    const targets: Quat[] = [];
+    for (let k = 0; k < 6; k++) {
+      const mass = o.order === 0 ? falls[k] : o.order === 1 ? falls[5 - k] : 2.0;
+      const b = w.add({ shape: Shape.capsule(0.04, 0.2), mass });
+      const [easy, heavy] = [w.store.easy[b.index], w.store.heavy[b.index]];
+      const place = vec3(0.0, 0.15 + k * 0.3, 0.0);
+      const spin = o.loose ? r.vector(5.0) : ZERO;
+      bodies.push({ mass, easy, heavy, place, turn: Quat.none, velocity: ZERO, spin });
+      targets.push(Quat.fromAxisAngle(r.direction(), r.number(0.0, 0.8)));
+    }
+    const trees = new Trees();
+    const h = DT / (o.substeps as f64);
+    const count = Math.round(9.0 / h) as i64;
+    const soft = Soft.of(o.frequency, 1.0, h);
+    const pin = Soft.of(Math.min(60.0, 0.25 / h), 5.0, h);
+    let last = 0.0;
+    for (let n: i64 = 0; n < count; n++) {
+      trees.clear();
+      trees.body(0.0, Sym3.none, ZERO);
+      for (let k: i64 = 0; k < 6; k++) {
+        const b = bodies[k];
+        const velocity = b.velocity + vec3(0.0, -9.81 * h, 0.0);
+        bodies[k] = { ...b, velocity };
+        trees.body(1.0 / b.mass, b.easy.turned(Frame.of(ZERO, b.turn)), b.place);
+      }
+      for (let k: i64 = 0; k < 6; k++) {
+        if (!trees.link(k, k as i32, (k + 1) as i32)) {
+          throw new Error("no tree");
+        }
+      }
+      trees.order(6);
+      const kept: Sym3[] = [];
+      const kinds: Sym3[] = [];
+      const wants: Vec3[] = [];
+      const turns: Vec3[] = [];
+      for (let k: i64 = 0; k < 6; k++) {
+        const b = bodies[k];
+        const toB = b.turn.rotate(vec3(0.0, -0.15, 0.0));
+        const easyB = b.easy.turned(Frame.of(ZERO, b.turn));
+        let [toA, place, velocity, spin, turn] = [ZERO, ZERO, ZERO, ZERO, Quat.none];
+        let easy = arms(easyB, toB);
+        let light = 1.0 / b.mass;
+        if (k > 0) {
+          const a = bodies[k - 1];
+          turn = a.turn;
+          toA = turn.rotate(vec3(0.0, 0.15, 0.0));
+          place = a.place + toA;
+          velocity = a.velocity + a.spin.cross(toA);
+          spin = a.spin;
+          easy = easy + arms(a.easy.turned(Frame.of(ZERO, a.turn)), toA);
+          light += 1.0 / a.mass;
+        }
+        const gap = b.place + toB - place;
+        apart = Math.max(apart, gap.length());
+        const parting = b.velocity + b.spin.cross(toB) - velocity;
+        const at = (easy + Sym3.diagonal(light, light, light)).inverse() * FIRM;
+        // All that hangs on the joint, as one stiff thing around it.
+        let all = Sym3.none;
+        for (let m = k; m < 6; m++) {
+          const c = bodies[m];
+          const own = c.heavy.turned(Frame.of(ZERO, c.turn));
+          all = all + own + Sym3.ofPoint(c.mass, c.place - b.place - toB);
+        }
+        const stiff = hardest(all) * soft.mass / soft.push;
+        const off = (turn * targets[k] * b.turn.inverse()).turn();
+        const turning = b.spin - spin;
+        let pull = (off * soft.rate - turning) * stiff;
+        const much = pull.length() / (o.most * h);
+        const part = much > 1.0 ? 1.0 / much : 1.0;
+        pull = pull * part;
+        const around = Sym3.diagonal(stiff * part, stiff * part, stiff * part);
+        const push = at.times(parting + gap * pin.rate) * -1.0;
+        trees.hold(k, toA, toB, at, around, { at: push, around: pull });
+        kept.push(at);
+        kinds.push(around);
+        wants.push(push);
+        turns.push(pull);
+      }
+      trees.solve();
+      // Whether what each body gets is what its joints say that they give.
+      for (let k: i64 = 0; k < 6; k++) {
+        const b = bodies[k];
+        const c = trees.change[k + 1];
+        const f = wants[k] - kept[k].times(trees.parts[k].at);
+        let sum = c.at * b.mass - f;
+        let much = f.length();
+        if (k < 5) {
+          const g = wants[k + 1] - kept[k + 1].times(trees.parts[k + 1].at);
+          sum = sum + g;
+          much += g.length();
+        }
+        wrong = Math.max(wrong, sum.length() / Math.max(much, 1.0e-6));
+      }
+      last = 0.0;
+      for (let k: i64 = 0; k < 6; k++) {
+        const b = bodies[k];
+        const c = trees.change[k + 1];
+        const [velocity, spin] = [b.velocity + c.at, b.spin + c.around];
+        const place = b.place + velocity * h;
+        const turn = (Quat.fromTurn(spin * h) * b.turn).normalized();
+        bodies[k] = { ...b, velocity, spin, place, turn };
+        last = Math.max(last, spin.length());
+      }
+      const t = ((n + 1) as f64) * h;
+      for (let part = 0; part < 5; part++) {
+        if (Math.abs(t - (1.0 + part * 2.0)) < h * 0.5) {
+          fast[part] = Math.max(fast[part], last);
+        }
+      }
+    }
+    unrest += last < 0.01 ? 0.0 : 1.0;
+    for (let k: i64 = 0; k < 6; k++) {
+      const turn = k > 0 ? bodies[k - 1].turn : Quat.none;
+      far = Math.max(far, (turn * targets[k] * bodies[k].turn.inverse()).turn().length());
+    }
+  }
+  console.log(
+    `${name.padEnd(44)} after 1, 3, 5, 7, 9 s: ${fast.map((v) => v.toFixed(3).padStart(9)).join("")}` +
+      `   ${unrest} of 12 not at rest, ${far.toFixed(4)} away, anchors ${(apart * 1000.0).toFixed(2)} mm, ` +
+      `${wrong.toExponential(1)} wrong`,
+  );
+}
+
+const names = ["ever lighter", "ever heavier", "all the same"];
+for (const order of [0, 1, 2] as i64[]) {
+  for (const frequency of [3.0, 10.0, 30.0]) {
+    for (const substeps of [4, 8] as i64[]) {
+      const name = `${names[order]}, ${frequency} Hz, ${substeps} small steps`;
+      chains(name, { order, frequency, substeps, most: 1.0e4, loose: false });
+    }
+  }
+  chains(`${names[order]}, 100 Hz, 1 small step`, {
+    order,
+    frequency: 100.0,
+    substeps: 1,
+    most: 1.0e4,
+    loose: false,
+  });
+  chains(`${names[order]}, 10 Hz, thrown, 1000 Nm`, {
+    order,
+    frequency: 10.0,
+    substeps: 4,
+    most: 1.0e3,
+    loose: true,
+  });
+}

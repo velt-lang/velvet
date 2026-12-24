@@ -1,0 +1,170 @@
+// physics (internal): Lamplight's rope bridge, built in several ways, with somebody running over it.
+// Only for looking: not to be committed.
+
+import { Body, Character, Quat, Shape, vec3, Vec3, World } from "../src/lib";
+import { DT } from "../tests/help";
+
+/** As in the game: from the garden to the quarry, planks of 26 kg, 18 m/s². */
+const FROM = vec3(0.0, 0.0, 0.0);
+const TO = vec3(0.0, 0.8, -13.0);
+const WIDTH = 1.9;
+const THICK = 0.13;
+
+type Way = {
+  name: string;
+  /** One hinge at each edge of a plank instead of two balls side by side. */
+  hinge: bool;
+  exact: bool;
+  /** How far its middle hangs below the line between its ends as it is built. */
+  sag: f64;
+  substeps: i64;
+};
+
+class Gaps {
+  most: f64 = 0.0;
+  sum: f64 = 0.0;
+  count: f64 = 0.0;
+  /** The lowest of its middle under the line between the ends. */
+  low: f64 = 0.0;
+
+  see(w: World, planks: readonly Body[], halves: readonly f64[], edges: readonly Vec3[]): void {
+    const n = planks.length as i64;
+    for (let i: i64 = 0; i <= n; i++) {
+      for (const side of [-1.0, 1.0]) {
+        const x = side * (WIDTH * 0.5 - 0.08);
+        const p =
+          i === 0
+            ? edges[0] + vec3(x, 0.0, 0.0)
+            : w.position(planks[i - 1]) +
+              w.rotation(planks[i - 1]).rotate(vec3(x, THICK * 0.5, -halves[i - 1]));
+        const q =
+          i === n
+            ? edges[n] + vec3(x, 0.0, 0.0)
+            : w.position(planks[i]) + w.rotation(planks[i]).rotate(vec3(x, THICK * 0.5, halves[i]));
+        const gap = p.distanceTo(q);
+        this.most = Math.max(this.most, gap);
+        this.sum += gap;
+        this.count += 1.0;
+      }
+    }
+    for (const p of planks) {
+      const at = w.position(p);
+      const u = at.z / TO.z;
+      this.low = Math.max(this.low, TO.y * u - at.y);
+    }
+  }
+
+  get text(): string {
+    const mean = this.sum / this.count;
+    return `gap ${(this.most * 1000.0).toFixed(1).padStart(6)} mm, mean ${(mean * 1000.0).toFixed(1).padStart(5)}, sag ${this.low.toFixed(2)} m`;
+  }
+}
+
+function bridge(o: Way): void {
+  const w = new World({ gravity: vec3(0.0, -18.0, 0.0), substeps: o.substeps });
+  for (const [z, y] of [
+    [2.0, FROM.y],
+    [TO.z - 2.0, TO.y],
+  ] as [f64, f64][]) {
+    const position = vec3(0.0, y - 0.5, z);
+    w.add({ type: "fixed", shape: Shape.box(6.0, 1.0, 3.6), position, friction: 0.7 });
+  }
+  const n: i64 = 21;
+  const edges: Vec3[] = [];
+  for (let i: i64 = 0; i <= n; i++) {
+    const u = (i as f64) / (n as f64);
+    edges.push(FROM.lerp(TO, u) - vec3(0.0, 4.0 * o.sag * u * (1.0 - u), 0.0));
+  }
+  const planks: Body[] = [];
+  const halves: f64[] = [];
+  for (let i: i64 = 0; i < n; i++) {
+    const way = edges[i + 1] - edges[i];
+    const turn = Quat.lookAlong(way);
+    const long = way.length();
+    halves.push(long * 0.5);
+    planks.push(
+      w.add({
+        shape: Shape.box(WIDTH, THICK, long - 0.07),
+        position: edges[i].lerp(edges[i + 1], 0.5) + turn.rotate(vec3(0.0, -THICK * 0.5, 0.0)),
+        rotation: turn,
+        mass: 26.0,
+        friction: 0.9,
+        linearDamping: 0.25,
+        angularDamping: 0.9,
+      }),
+    );
+  }
+  const exact = o.exact;
+  for (let i: i64 = 0; i <= n; i++) {
+    const before: i64 = i === 0 ? 0 : i - 1;
+    const a = planks[before];
+    const sides = o.hinge ? [0.0] : [-1.0, 1.0];
+    for (const side of sides) {
+      const anchor = edges[i] + vec3(side * (WIDTH * 0.5 - 0.08), 0.0, 0.0);
+      const axis = vec3(1.0, 0.0, 0.0);
+      const kind = o.hinge ? "hinge" : "ball";
+      if (i === 0 || i === n) {
+        w.addJoint({ kind, a, anchor, axis, exact });
+      } else {
+        w.addJoint({ kind, a, b: planks[i], anchor, axis, exact });
+      }
+    }
+  }
+  const still = new Gaps();
+  let rest = -1.0;
+  for (let i = 0; i < 900; i++) {
+    w.step(DT);
+    if (rest < 0.0 && w.awake === 0) {
+      rest = i * DT;
+    }
+  }
+  still.see(w, planks, halves, edges);
+  const c = new Character(w, {
+    position: vec3(0.0, 0.05, 2.5),
+    radius: 0.36,
+    height: 0.96,
+    stepHeight: 0.32,
+    strength: 430.0,
+    mass: 45.0,
+  });
+  const over = new Gaps();
+  const ms: f64[] = [];
+  let [t, thumped] = [0.0, false];
+  while (t < 6.0 && c.position.z > TO.z - 1.5 && c.position.y > -8.0) {
+    // The middle gets what a jump that lands there gives.
+    if (!thumped && c.position.z < TO.z * 0.5) {
+      thumped = true;
+      w.applyImpulse(planks[10], vec3(0.0, -45.0 * 8.0 * 0.35, 0.0), c.position);
+    }
+    c.move(vec3(0.0, 0.0, -6.4), DT);
+    const before = performance.now();
+    w.step(DT);
+    ms.push(performance.now() - before);
+    over.see(w, planks, halves, edges);
+    t += DT;
+  }
+  const times = ms.toSorted((a, b) => a - b);
+  const [half, end] = [times[Math.floor(times.length / 2.0)], c.position];
+  const slept = rest < 0.0 ? "awake after 15 s" : `asleep after ${rest.toFixed(1)} s`;
+  console.log(o.name);
+  console.log(`  at rest:  ${still.text}, ${slept}`);
+  console.log(
+    `  run over: ${over.text}, ${half.toFixed(3)} ms a step, over in ${t.toFixed(1)} s at z ${end.z.toFixed(1)}, y ${end.y.toFixed(1)}`,
+  );
+}
+
+for (const sag of [0.0, 0.5, 1.0]) {
+  console.log(`built with a sag of ${sag} m`);
+  const o = { sag, substeps: 4 as i64 };
+  bridge({ ...o, name: "two balls, in turn (as in the game)", hinge: false, exact: false });
+  bridge({ ...o, name: "two balls, exact", hinge: false, exact: true });
+  bridge({ ...o, name: "one hinge, in turn", hinge: true, exact: false });
+  bridge({ ...o, name: "one hinge, exact", hinge: true, exact: true });
+  bridge({
+    ...o,
+    name: "one hinge, in turn, 16 small steps",
+    hinge: true,
+    exact: false,
+    substeps: 16,
+  });
+}
