@@ -1,0 +1,205 @@
+// platform: files that are kept whole, and the lock for who writes them: the same on every system. (What only Windows does:
+// tests/win/file.c.)
+import {
+  existsSync,
+  mkdirSync,
+  readDirSync,
+  readFileSync,
+  removeSync,
+  symlinkSync,
+  writeFileSync,
+} from "velt/fs";
+import { platform, tmpdir } from "velt/os";
+import { pid } from "velt/process";
+import { exec, spawn as start } from "velt/process/child";
+import { workerCount } from "velt/task";
+import { CString } from "velt/ffi";
+import { replaceFile, whileLocked } from "../src/lib";
+import * as c from "../src/native";
+import { describe, expect, it } from "velt/test";
+
+// This program once more, as another that has the lock until it is ended (20 seconds at most).
+const holds = process.env.VELVET_TEST_HOLDS ?? "";
+if (holds !== "") {
+  // SAFETY: the array takes one number; the lock goes with the program.
+  const guard = unsafe { c.vui_file_lock(new CString(holds), [0]) };
+  if (guard !== null) {
+    writeFileSync(`${holds}.has`, "");
+  }
+  const end = performance.now() + 20000.0;
+  while (performance.now() < end) {}
+}
+
+/** Runs `fn` with a folder whose name has a space and an å, gone afterwards. */
+async function within(name: string, fn: (folder: string) => Promise<void>): Promise<void> {
+  const folder = `${tmpdir()}/velvet får ${pid()} ${name}`;
+  mkdirSync(folder, { recursive: true });
+  try {
+    await fn(folder);
+  } finally {
+    removeSync(folder, { recursive: true });
+  }
+}
+
+async function until(done: () => bool): Promise<bool> {
+  for (let i = 0; i < 2000 && !done(); i++) {
+    await sleep(5);
+  }
+  return done();
+}
+
+/** What it says when it fails; "": it doesn't. */
+async function wrong(fn: () => Promise<void>): Promise<string> {
+  try {
+    await fn();
+    return "";
+  } catch (e) {
+    return (e as Error).message;
+  }
+}
+
+/** Reads `path` again and again until `over`: how often, and how often it wasn't one of the two whole texts. */
+async function reads(path: string, over: shared<Mutex<bool>>): Promise<[i64, i64]> {
+  let [all, halves]: [i64, i64] = [0, 0];
+  while (!over.with((o) => o)) {
+    const text = readFileSync(path);
+    all += 1;
+    const one = text.slice(0, 1);
+    if (text.length !== (one === "a" ? 100000 : 90000) || text !== one.repeat(text.length as i64)) {
+      halves += 1;
+    }
+    await sleep(0);
+  }
+  return [all, halves];
+}
+
+describe("a file that is replaced", () => {
+  it("is there afterwards, whole and alone, whether there was one or not", async () => {
+    await within("new", async (folder) => {
+      const path = `${folder}/settings å.json`;
+      for (const text of ["one\n", "a longer one: åäö 😀\n", "", "x"]) {
+        replaceFile(path, text);
+        expect(readFileSync(path)).toBe(text);
+      }
+      // What a program that was ended left beside it doesn't matter.
+      writeFileSync(`${path}.new`, "half of a much longer o");
+      replaceFile(path, "y");
+      expect(readFileSync(path)).toBe("y");
+      expect(readDirSync(folder).join()).toBe("settings å.json");
+    });
+  });
+
+  it("is as it was when that fails, and it is said why", async () => {
+    await within("fails", async (folder) => {
+      const none = `${folder}/none/settings.json`;
+      const said = await wrong(async () => replaceFile(none, "x"));
+      expect(said).toContain(`${none} can't be written: `);
+      expect(/ \(\d+\)$/.test(said)).toBe(true);
+      const path = `${folder}/settings.json`;
+      replaceFile(path, "old");
+      // Something stands where the new one is written.
+      mkdirSync(`${path}.new/in it`, { recursive: true });
+      expect(await wrong(async () => replaceFile(path, "new"))).toContain("can't be written");
+      expect(readFileSync(path)).toBe("old");
+      // A folder has the name: what was written beside it goes again.
+      const taken = `${folder}/taken`;
+      mkdirSync(`${taken}/in it`, { recursive: true });
+      expect(await wrong(async () => replaceFile(taken, "x"))).toContain("can't be written");
+      expect(existsSync(`${taken}.new`)).toBe(false);
+      expect(existsSync(`${taken}/in it`)).toBe(true);
+    });
+  });
+
+  it("is always whole to who reads it meanwhile", async () => {
+    await within("read", async (folder) => {
+      const path = `${folder}/x`;
+      const [a, b] = ["a".repeat(100000), "b".repeat(90000)];
+      replaceFile(path, a);
+      const over = shared(new Mutex<bool>(false));
+      const reader = spawn(reads(path, over.clone()), { worker: workerCount() - 1 });
+      for (let i = 0; i < 100; i++) {
+        replaceFile(path, i % 2 === 0 ? b : a);
+        await sleep(0);
+      }
+      over.with((o) => {
+        o = true;
+      });
+      const [all, halves] = await reader;
+      expect(`${all > 0} ${halves}`).toBe("true 0");
+    });
+  });
+
+  if (platform() !== "win32") {
+    it(
+      "takes the place of a link, not of what that leads to, and may be read by who could before",
+      async () => {
+        await within("link", async (folder) => {
+          const [path, far] = [`${folder}/x`, `${folder}/far`];
+          writeFileSync(far, "far");
+          symlinkSync(far, path);
+          replaceFile(path, "near");
+          expect(`${readFileSync(path)} ${readFileSync(far)}`).toBe("near far");
+          const _ = await exec("chmod", ["600", path]);
+          replaceFile(path, "again");
+          expect((await exec("ls", ["-l", path])).stdout.slice(0, 10)).toBe("-rw-------");
+        });
+      },
+    );
+  }
+});
+
+describe("a lock", () => {
+  it("is had by one at a time, in this program too, and is free again after it", async () => {
+    await within("lock", async (folder) => {
+      const lock = `${folder}/x.lock`;
+      let second: Promise<string> | null = null;
+      await whileLocked(lock, 0.0, () => {
+        // (It looks at once, and has no patience.)
+        second = wrong(() => whileLocked(lock, -1.0, () => {}));
+      });
+      expect(second === null ? "" : await second).toContain("is locked by another");
+      const order: string[] = [];
+      expect(
+        await wrong(
+          () => whileLocked(lock, 0.0, () => {
+            order.push("in");
+            throw new Error("mine");
+          }),
+        ),
+      ).toBe("mine");
+      await whileLocked(lock, 0.0, () => {
+        order.push("again");
+      });
+      expect(order.join()).toBe("in,again");
+      const none = `${folder}/none/x.lock`;
+      expect(await wrong(() => whileLocked(none, 0.0, () => {}))).toContain(
+        `${none} can't be locked: `,
+      );
+    });
+  });
+
+  it("is had by another program until that ends in any way", async () => {
+    await within("other", async (folder) => {
+      const lock = `${folder}/x.lock`;
+      const other = start(process.argv[0], [], {
+        env: new Map([["VELVET_TEST_HOLDS", lock]]),
+        stdout: "ignore",
+        stderr: "ignore",
+      });
+      try {
+        expect(await until(() => existsSync(`${lock}.has`))).toBe(true);
+        expect(await wrong(() => whileLocked(lock, 50.0, () => {}))).toContain(
+          "is locked by another",
+        );
+      } finally {
+        other.kill();
+      }
+      let mine = false;
+      await whileLocked(lock, 10000.0, () => {
+        mine = true;
+      });
+      expect(mine).toBe(true);
+      const _ = await other.wait();
+    });
+  });
+});

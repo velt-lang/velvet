@@ -2,7 +2,7 @@
 // here by the OS's callbacks and read by the Velt side, so no Velt code runs inside them except
 // the turn (`vui_run`'s callback), which runs the executor and the program's handlers.
 //
-// Every function belongs to the process's first thread, except `vui_wake`.
+// Every function belongs to the process's first thread, except `vui_wake` and those of files (`vui_file_…`).
 #ifndef VUI_H
 #define VUI_H
 
@@ -183,6 +183,23 @@ int32_t vui_main_modifier(void);
 // be there yet. NULL: the system names none. The text is the platform's, and lives until the next call. On the first thread;
 // also before `vui_begin`, without a window or an application: a program's modules ask for it as they are loaded.
 const char *vui_settings_folder(void);
+
+// Files that are kept whole. On any thread, and before `vui_begin` too. `path`: whole, in UTF-8. `error` and what comes back
+// of `vui_file_replace`: 0, or the system's number for what went wrong, of which `vui_file_error` gives the text.
+//
+// A lock between programs, on a file of its own, which is made if it isn't there and stays. Never waits: NULL with an
+// `error` of 0 means that another has it, in this program or in another. It is let go when the program ends in any way.
+typedef struct vui_guard vui_guard;
+vui_guard *vui_file_lock(const char *path, int32_t *error);
+void vui_file_unlock(vui_guard *g);
+// Puts these bytes in the place of the file, or makes it: they are written beside it (`path` and ".new"), forced onto the
+// disk, and given its name. Who reads finds the old file or the new one, never half. When it fails the old one is as it was,
+// and nothing is left beside it. One at a time for a `path`: who writes has the lock. In place of a link the file itself is
+// put, and what the link led to stays as it was. It waits for the disk: not for the thread that draws.
+int32_t vui_file_replace(const char *path, const void *data, uint64_t size);
+// The system's text for `error`, cut to `size` bytes with the 0 at its end.
+void vui_file_error(int32_t error, char *text, int32_t size);
+
 // Whether the OS draws the buttons of `title_bar` 1. 0: the program draws them, and says where they are with
 // `vui_window_set_title_parts`; until it did, the window has the OS's ordinary bar.
 int32_t vui_draws_title_buttons(void);

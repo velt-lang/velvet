@@ -1,52 +1,52 @@
 // core (internal): the file of an app's settings (docs/epics/E7-settings.md): reading it whatever is in it, and putting into
 // it what changed. A write goes to a second file that takes the first one's place, so nobody ever finds half of one.
 
-import {
-  closeSync,
-  existsSync,
-  fsyncSync,
-  lock,
-  mkdirSync,
-  openSync,
-  readFileSync,
-  removeSync,
-  renameSync,
-  unlockSync,
-  writeSync,
-} from "velt/fs";
-import { pid } from "velt/process";
-import { AbortSignal } from "velt/task";
+import { existsSync, mkdirSync, readFileSync, renameSync } from "velt/fs";
+import { replaceFile, whileLocked } from "velvet-platform";
 
 /** So long a write waits for another program of the same app that writes, in milliseconds. */
-const PATIENCE: i64 = 2000;
+const PATIENCE: f64 = 2000.0;
+/** And so long a start tries to read a file that is there: another program may have it open for itself for a moment. */
+const OPENS: f64 = 100.0;
 
 /** The fields to put into the file: each one's name and its JSON; null: it isn't there any more. */
 export type Change = { name: string; json: string | null };
 
-/** What is in the file: null when there is none, or it is no object of JSON. */
-export type Found = { fields: JsonValue | null; broken: bool; text: string };
+/**
+ * What is in the file: null when there is none, or it is no object of JSON. `shut`: it is there and can't be read, and this is
+ * why; "" else. Then nobody knows what it holds, and nothing may take its place.
+ */
+export type Found = { fields: JsonValue | null; broken: bool; text: string; shut: string };
 
 export function fileIn(folder: string): string {
   return `${folder}/settings.json`;
 }
 
-/** Never throws: what can't be read is as if it weren't there. */
+/** Never throws: `Found` says what is wrong with it. */
 export function look(folder: string): Found {
-  let text = "";
-  try {
-    text = readFileSync(fileIn(folder));
-  } catch {
-    return { fields: null, broken: false, text };
+  const [file, end] = [fileIn(folder), performance.now() + OPENS];
+  let text: string | null = null;
+  while (text === null) {
+    try {
+      text = readFileSync(file);
+    } catch (e) {
+      if (!existsSync(file)) {
+        return { fields: null, broken: false, text: "", shut: "" };
+      }
+      if (performance.now() > end) {
+        return { fields: null, broken: false, text: "", shut: (e as Error).message };
+      }
+    }
   }
   try {
     const all = JSON.parseValue(text);
     if (all.isObject()) {
-      return { fields: all, broken: false, text };
+      return { fields: all, broken: false, text, shut: "" };
     }
   } catch {
     // Half written by a program that knows no better, or changed by hand.
   }
-  return { fields: null, broken: true, text };
+  return { fields: null, broken: true, text, shut: "" };
 }
 
 /**
@@ -57,22 +57,15 @@ export function look(folder: string): Found {
 export async function put(folder: string, order: string[], changes: Change[]): Promise<void> {
   mkdirSync(folder, { recursive: true });
   // (A file of its own: another takes the settings' place while the lock is held.)
-  const guard = openSync(`${folder}/settings.lock`, "a");
-  try {
-    await lock(guard, { signal: AbortSignal.timeout(PATIENCE) });
-    try {
-      replace(folder, order, changes);
-    } finally {
-      unlockSync(guard);
-    }
-  } finally {
-    closeSync(guard);
-  }
+  await whileLocked(`${folder}/settings.lock`, PATIENCE, () => replace(folder, order, changes));
 }
 
 function replace(folder: string, order: string[], changes: Change[]): void {
   const file = fileIn(folder);
   const was = look(folder);
+  if (was.shut !== "") {
+    throw new Error(`they are there and can't be read: ${was.shut}`);
+  }
   const fields = new Map<string, JsonValue>();
   if (was.fields !== null) {
     for (const name of was.fields.keys()) {
@@ -96,23 +89,7 @@ function replace(folder: string, order: string[], changes: Change[]): void {
   if (was.broken) {
     renameSync(file, `${folder}/settings.broken.json`);
   }
-  const next = `${folder}/settings.${pid()}.tmp`;
-  try {
-    const fd = openSync(next, "w");
-    try {
-      writeSync(fd, text);
-      // On the disk before it has the name: after a power cut there is the old file or the new one.
-      fsyncSync(fd);
-    } finally {
-      closeSync(fd);
-    }
-    renameSync(next, file);
-  } catch (e) {
-    if (existsSync(next)) {
-      removeSync(next);
-    }
-    throw e;
-  }
+  replaceFile(file, text);
 }
 
 /** The file's text: those of `order` first, the others as they were. */
