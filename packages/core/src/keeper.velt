@@ -1,0 +1,154 @@
+// core (internal): `Keeper`, which watches an app's settings and says when what changed goes into their file. The file itself:
+// settings-file.velt.
+
+import { workerCount } from "velt/task";
+import { Change, put } from "./settings-file";
+
+/** So long after a change it is written, in milliseconds, and so long after the first of many at the latest. */
+const SOON: f64 = 500.0;
+const LATEST: f64 = 2000.0;
+
+/** The clock and the timer that all keepers go by. Tests have their own. */
+export class Pace {
+  now: () => f64 = () => performance.now();
+  after: (ms: f64, fn: () => void) => void = (ms, fn) => {
+    const _ = setTimeout(fn, Math.ceil(ms) as i64);
+  };
+}
+
+export const pace: Pace = new Pace();
+
+/** The fields of an object, each as JSON by itself. */
+export function fieldsOf(json: string): Map<string, string> {
+  const all = JSON.parseValue(json);
+  const fields = new Map<string, string>();
+  for (const name of all.keys()) {
+    const value = all.get(name);
+    if (value !== null) {
+      fields.set(name, value.stringify());
+    }
+  }
+  return fields;
+}
+
+export class Keeper {
+  readonly folder: string;
+  readonly #names: string[];
+  /** The settings as they are now, as JSON. */
+  readonly state: () => string;
+  /** Whether a field can be read again from this JSON. */
+  readonly #fits: (name: string, json: string) => bool;
+  /** What the fields were when they were last read or written. */
+  readonly #known: Map<string, string>;
+  /** When the first and the last change came that no write has taken yet; less than 0: there is none. */
+  #first: f64 = -1.0;
+  #last: f64 = 0.0;
+  #waits: bool = false;
+  #writing: Promise<void> | null = null;
+  /** What was said last about a write that failed or a value that can't be kept: it isn't said each time. */
+  #said: string = "";
+
+  constructor(folder: string, state: () => string, fits: (name: string, json: string) => bool) {
+    this.folder = folder;
+    this.state = state;
+    this.#fits = fits;
+    this.#known = fieldsOf(state());
+    this.#names = [...this.#known.keys()];
+  }
+
+  /** Something in the settings was set. */
+  touched(): void {
+    const now = pace.now();
+    this.#first = this.#first < 0.0 ? now : this.#first;
+    this.#last = now;
+    this.#wait();
+  }
+
+  #due(): f64 {
+    return Math.min(this.#last + SOON, this.#first + LATEST);
+  }
+
+  #wait(): void {
+    if (this.#waits) {
+      return;
+    }
+    this.#waits = true;
+    pace.after(Math.max(this.#due() - pace.now(), 0.0), () => {
+      this.#waits = false;
+      if (this.#first < 0.0) {
+        return;
+      }
+      if (pace.now() < this.#due()) {
+        this.#wait();
+      } else {
+        const _ = this.save();
+      }
+    });
+  }
+
+  /** Resolves once all that is other than in the file is written, or could not be. Never throws. */
+  async save(): Promise<void> {
+    await this.idle();
+    const changes = this.#changes();
+    this.#first = -1.0;
+    if (changes.length === 0) {
+      return;
+    }
+    this.#writing = this.#write(changes);
+    await this.#writing;
+    this.#writing = null;
+  }
+
+  /** Resolves once no write is on its way. */
+  async idle(): Promise<void> {
+    while (this.#writing !== null) {
+      await this.#writing;
+    }
+  }
+
+  async #write(changes: Change[]): Promise<void> {
+    try {
+      // Elsewhere: having the system put a file on the disk may take longer than a picture.
+      await spawn(put(this.folder, this.#names, changes), { worker: workerCount() - 1 });
+      for (const { name, json } of changes) {
+        if (json === null) {
+          this.#known.delete(name);
+        } else {
+          this.#known.set(name, json);
+        }
+      }
+      this.#said = "";
+    } catch (e) {
+      // It is tried again with the next change, and at the end.
+      this.#say(`they can't be written: ${(e as Error).message}`);
+    }
+  }
+
+  #changes(): Change[] {
+    const now = fieldsOf(this.state());
+    const changes: Change[] = [];
+    for (const [name, json] of now) {
+      if (this.#known.get(name) === json) {
+        continue;
+      }
+      if (this.#fits(name, json)) {
+        changes.push({ name, json });
+      } else {
+        this.#say(`"${name}" isn't written: JSON has nothing for what it is now`);
+      }
+    }
+    for (const name of this.#known.keys()) {
+      if (!now.has(name)) {
+        changes.push({ name, json: null });
+      }
+    }
+    return changes;
+  }
+
+  #say(what: string): void {
+    if (what !== this.#said) {
+      this.#said = what;
+      console.error(`persist: the settings in ${this.folder}: ${what}`);
+    }
+  }
+}

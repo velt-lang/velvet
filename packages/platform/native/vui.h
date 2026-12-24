@@ -177,6 +177,10 @@ int32_t vui_dark(void);
 int32_t vui_accent(void);
 // The modifier of an app's own shortcuts, as a bit of mods: Command on macOS, Control elsewhere.
 int32_t vui_main_modifier(void);
+// The folder in which this user's programs keep their settings, a whole path in UTF-8 without a slash at its end. It may not
+// be there yet. NULL: the system names none. The text is the platform's, and lives until the next call. On the first thread;
+// also before `vui_begin`, without a window or an application: a program's modules ask for it as they are loaded.
+const char *vui_settings_folder(void);
 // Whether the OS draws the buttons of `title_bar` 1. 0: the program draws them, and says where they are with
 // `vui_window_set_title_parts`; until it did, the window has the OS's ordinary bar.
 int32_t vui_draws_title_buttons(void);

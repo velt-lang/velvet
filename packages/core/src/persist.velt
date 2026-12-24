@@ -1,0 +1,164 @@
+// core: `persist`, an app's settings that are there again at its next start, and `saved`. Why it is so: docs/epics/E7-settings.md.
+
+import { settingsFolder } from "velvet-platform";
+import { effect, flush, onCleanup, owned, signal, SignalOf } from "velvet-reactive";
+import { Keeper } from "./keeper";
+import { look } from "./settings-file";
+
+export type PersistOptions = {
+  /** Where the app's own folder is made, in place of the system's: for tests. */
+  folder?: string;
+};
+
+/** Names that Windows keeps for itself, with whatever comes after a dot. */
+const DEVICES = /^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])(\.|$)/i;
+
+/** Those there are, and those whose component or scope has ended while their last write is on its way. */
+const keepers: Keeper[] = [];
+const leaving: Keeper[] = [];
+
+/**
+ * An app's settings: what `signal(defaults)` gives, with what they were set to when the app last ran. What is set is written
+ * by itself, half a second later and at the end of `run`.
+ *
+ * **Not for secrets**: it is a file of plain text, which every program of the same user can read. No passwords, no keys, no
+ * tokens.
+ *
+ * ```tsx
+ * type Look = "ember" | "ice";
+ * export const kept = persist("hearth", { look: "ember" as Look, volume: 0.7 });
+ *
+ * <Slider label="Volume" max={1.0} model={() => kept.volume} />
+ * kept.look = "ice";
+ * ```
+ *
+ * `app` names the app's folder, on each system where programs keep such things: letters, digits, spaces, `-`, `_` and `.`. The
+ * fields hold what JSON can: numbers, booleans, strings, unions of names, null, arrays, records, and objects of those.
+ *
+ * A start never fails for what is in the file: a field that is missing or doesn't fit its type has its default, and stays in the
+ * file as it is until the app sets it; so do fields of a newer version. A number that is none (`NaN`, `Infinity`) isn't written.
+ *
+ * Made in a component or a scope it ends with that. An app's settings are made once: a second time throws while the first is
+ * there. In tests (`velt test`), and with the variable `VELVET_SETTINGS=none`, they are kept in memory only; with another value
+ * of it, in that folder.
+ */
+export function persist<T extends object>(
+  app: string,
+  defaults: T,
+  options: PersistOptions = {},
+): SignalOf<T> {
+  checkName(app);
+  const json = JSON.stringify(defaults);
+  checkDefaults<T>(json);
+  const root = rootFor(options);
+  if (root === null) {
+    return signal<T>(JSON.parse<T>(json));
+  }
+  const folder = `${root}/${app}`;
+  // (Windows and macOS don't tell large letters from small ones.)
+  const same = (k: Keeper): bool => k.folder.toLowerCase() === folder.toLowerCase();
+  if (keepers.some(same)) {
+    throw new Error(`persist: the settings of "${app}" are there already`);
+  }
+  // The file may not have yet what the one before set last.
+  const before = leaving.findLast(same)?.state();
+  const found = before === undefined ? look(folder).fields : JSON.parseValue(before);
+  const state = signal<T>(JSON.parse<T>(joined<T>(json, found)));
+  const text = (): string => JSON.stringify(state as any as T);
+  const keeper = new Keeper(folder, text, (name, value) => fits<T>(json, name, value));
+  keepers.push(keeper);
+  let last = text();
+  effect(() => {
+    const now = text();
+    if (now !== last) {
+      last = now;
+      keeper.touched();
+    }
+  });
+  if (owned()) {
+    onCleanup(() => {
+      const _ = end(keeper);
+    });
+  }
+  return state;
+}
+
+/** Resolves once all that was set is in its file: before a program ends by itself, not by `run`. Never throws. */
+export async function saved(): Promise<void> {
+  flush();
+  for (const k of [...leaving, ...keepers]) {
+    await k.save();
+  }
+}
+
+/** (Tests.) Resolves once no write is on its way; begins none. */
+export async function writes(): Promise<void> {
+  for (const k of [...leaving, ...keepers]) {
+    await k.idle();
+  }
+}
+
+async function end(keeper: Keeper): Promise<void> {
+  keepers.splice(keepers.indexOf(keeper), 1);
+  leaving.push(keeper);
+  await keeper.save();
+  leaving.splice(leaving.indexOf(keeper), 1);
+}
+
+/** The folder that all apps' are in; null: nothing is kept. */
+function rootFor(options: PersistOptions): string | null {
+  if (options.folder !== undefined) {
+    return options.folder;
+  }
+  const asked = process.env.VELVET_SETTINGS ?? "";
+  if (asked !== "") {
+    return asked === "none" ? null : asked;
+  }
+  // (`velt test` says so to the program it runs. No test gets at a person's settings by mistake.)
+  return process.env.VELT_TEST_FILE === undefined ? settingsFolder() : null;
+}
+
+/** The same on every system, so that an app that runs on one runs on all. */
+function checkName(app: string): void {
+  const plain = /^[\p{L}\p{N}_-][\p{L}\p{N}_. -]*$/u.test(app) && !/[. ]$/.test(app);
+  if (!plain || app.length > 100 || DEVICES.test(app)) {
+    throw new Error(
+      `persist: "${app}" can't name a folder on every system: letters, digits, spaces, "-", "_" and ".", with no dot or space ` +
+        `at an end, and none of Windows' own names (CON, NUL, COM1 …)`,
+    );
+  }
+}
+
+function checkDefaults<T>(json: string): void {
+  try {
+    const _ = JSON.parse<T>(json);
+  } catch (e) {
+    throw new Error(`persist: the defaults can't be kept as JSON: ${(e as Error).message}`);
+  }
+}
+
+/** Whether `value`, JSON, is something that field may be. */
+function fits<T>(defaults: string, name: string, value: string): bool {
+  const one = JSON.parseValue(defaults);
+  // A field that the defaults don't have is one of the app's that may be left out, or one it doesn't know.
+  const known = one.has(name);
+  one.set(name, JSON.parseValue(value));
+  try {
+    const _ = JSON.parse<T>(one.stringify(), known ? {} : { unknownKeys: "reject" });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** The defaults with those fields of the file that fit. */
+function joined<T>(defaults: string, file: JsonValue | null): string {
+  const all = JSON.parseValue(defaults);
+  for (const name of file?.keys() ?? []) {
+    const value = file?.get(name) ?? null;
+    if (value !== null && fits<T>(defaults, name, value.stringify())) {
+      all.set(name, value);
+    }
+  }
+  return all.stringify();
+}

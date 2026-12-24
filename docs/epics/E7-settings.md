@@ -1,6 +1,7 @@
 # E7: An app's settings, kept until its next start
 
-**Status:** a proposal; no code yet. **Folder:** `packages/core`, one function in `packages/platform`. **First user:** the
+**Status:** done in core, tried on Linux; the folder's function on macOS and Windows waits for a run there. **Folder:** `packages/core`
+(`persist`, `keeper`, `settings-file`), one function in `packages/platform`. **First user:** the
 player, for its look, its volume and where its window was.
 
 ## How an app writes it
@@ -22,10 +23,12 @@ kept.look = "ice"; // is written by itself, half a second later
 
 - `persist(app, defaults)` gives what `signal(defaults)` gives, a `SignalOf<T>`: each field is read, followed, set and bound to a
   `model` as in any object signal. There is nothing else to learn, and nothing to call for it to be kept.
-- `app` names the folder. It is a name and no path: letters, digits, `-`, `_`, `.` and spaces, not a dot at its beginning;
-  anything else throws. A second `persist` of the same app throws, too: two would write over each other.
+- `app` names the folder. It is a name and no path: letters, digits, `-`, `_`, `.` and spaces, no dot or space at an end, and none
+  that Windows keeps for itself (`CON`, `NUL`, `COM1` …). Anything else throws, on every system. A second `persist` of the same
+  app throws, too: two would write over each other.
 - The name is SignalX's: there a function that is handed what it works with has no `define` (`signal`, `computed`, `persist`).
   Its core has nothing that keeps state; its store is a package of its own, and is no model for this.
+- `await saved()` is for a program that ends by itself and not by `run`: all that was set is in the file then.
 - Made in a component or a scope, it ends with that, and writes what is left. At the top of a module it lives as long as the
   program.
 
@@ -46,9 +49,13 @@ Each field is read by itself and checked against its type, not only against the 
 `look` ("lava" is no `Look`) and `count` (an `i64`) were their defaults, and the others as in the file. `kept.recent.push("b")` is
 seen as well, as in every signal. A field is read or not as a whole: one wrong number in a list makes it the default.
 
+`NaN` and `Infinity` are nothing that JSON has. A field with one isn't written, which is said once on the error output, and the
+file keeps what it had; defaults with one are refused by `persist`. In a field that may be `null` JSON makes them that.
+
 ## The file
 
-`<the system's folder>/<app>/settings.json`: readable, two spaces deep, the fields in the order of the defaults.
+`<the system's folder>/<app>/settings.json`: readable, two spaces deep, the fields in the order of the defaults. Only what the app
+set is in it, so a default that a newer version changes is seen by all who never touched it.
 
 | When | What happens |
 |---|---|
@@ -68,6 +75,9 @@ other changed (a lock, which `velt/fs` has, lets one of them write at a time).
 writes a few times and not sixty a second. And when `run` is over, before it gives back. A value set to what it was, or changed
 and changed back, writes nothing: what would be written is compared with what is there.
 
+All of a write is on another worker, also having the system put it on the disk, which takes from under one to some tens of
+milliseconds. On the thread that draws, a change costs 0.03 ms (`bench/persist`, Linux); 100 ms of work over there didn't hold it up.
+
 A program that is killed loses the last half second. So does one on Windows whose user logs off: platform doesn't hear of that yet.
 
 ## The folder: one function more in `vui.h`
@@ -82,13 +92,11 @@ Velt has no such function, and code in Velt can't find it by itself: the variabl
 and app code never asks which system it is on. So:
 
 ```c
-// The folder in which this user's programs keep their settings, in UTF-8 and without a slash at its end. It may not be there yet.
-// NULL: the system names none. It belongs to the platform, until the next call.
 const char *vui_settings_folder(void);
 ```
 
-In `velvet-platform`: `settingsFolder(): string | null`. All three systems get it at once; Linux' and the other two's few lines can
-come from here, tried only on Linux.
+In `velvet-platform`: `settingsFolder(): string | null`. It may be asked before the app begins, without a window: `persist` stands at
+the top of a module.
 
 ## Tests, and runs that nobody should notice
 
@@ -96,7 +104,8 @@ The folder is, in this order: `persist(app, defaults, { folder })`; the variable
 
 - `VELVET_SETTINGS=none` keeps everything in memory. `scripts/env.sh` sets it, so that no test, picture or benchmark of ours reads or
   writes a person's settings, or looks otherwise because of them.
-- Under `velt test` without either of the two, `persist` throws and says so: an app's own tests can't touch the folder by mistake.
+- Under `velt test` without either of the two everything is kept in memory, too: an app's own tests load the module that `persist`
+  is at the top of, and must neither fail for it nor touch the person's folder.
 
 ## What is not in it
 
@@ -104,22 +113,3 @@ The folder is, in this order: `persist(app, defaults, { folder })`; the variable
   time is still on a screen. The player needs both: a small task of its own, in platform and core.
 - Renaming a field, or making another of it: the app reads an old name as one more field.
 - Large things, or many: this is one small file that is read whole at the start. A document or a database is something else.
-
-## The work
-
-1. The C function on all systems, and `settingsFolder()`.
-2. `packages/core/src/persist.velt` (the state and when to write) and `packages/core/src/settings-file.velt` (reading, joining,
-   writing), with nothing of core's but signals.
-3. The hook at the end of `run`.
-4. Tests in a folder of their own, with a clock of their own: every row of the table above; two programs at once; no write without a
-   change; a write that is stopped before the rename. Each with a break.
-
-## To decide
-
-1. **The disk.** Having the system put a file on the disk takes from under one to some tens of milliseconds: too long for a picture.
-   Proposed: the write runs on another worker, except the last one, and I measure it. If the pinned Velt can't, it is written
-   without that, which still leaves the old or the new file after a crash of the app, but not surely after a power cut.
-2. **The throw under `velt test`** goes by a variable that `velt test` sets for itself (`VELT_TEST_FILE`). If that is too close to
-   Velt's inside, only `scripts/env.sh` guards us, and an app outside of this repository isn't guarded.
-3. **One name or two?** The folder is the app's name as given. Whether an app's name should come once, from `run`'s options or its
-   package, is a question for later: `persist` is called before `run`.

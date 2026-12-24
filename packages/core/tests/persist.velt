@@ -1,0 +1,352 @@
+// core: `persist`: an app's settings, there again at its next start whatever is in their file. All in a folder of their own.
+
+import { persist, saved } from "../src/lib";
+import { pace } from "../src/keeper";
+import { writes } from "../src/persist";
+import { settingsFolder } from "velvet-platform";
+import { flush, scope } from "velvet-reactive";
+import {
+  existsSync,
+  mkdirSync,
+  readDirSync,
+  readFileSync,
+  removeSync,
+  writeFileSync,
+} from "velt/fs";
+import { tmpdir } from "velt/os";
+import { pid } from "velt/process";
+import { describe, expect, it } from "velt/test";
+
+type Look = "ember" | "ice";
+type Settings = {
+  look: Look;
+  volume: f64;
+  count: i64;
+  at: { x: f64; y: f64 } | null;
+  recent: string[];
+  nick?: string;
+};
+
+function defaults(): Settings {
+  return { look: "ember", volume: 0.7, count: 3, at: null, recent: [] };
+}
+
+let folders = 0;
+
+/** Runs `fn` with a folder that is gone afterwards. */
+async function within(fn: (root: string) => Promise<void>): Promise<void> {
+  folders += 1;
+  const root = `${tmpdir()}/velvet-persist-${pid()}-${folders}`;
+  try {
+    await fn(root);
+  } finally {
+    if (existsSync(root)) {
+      removeSync(root, { recursive: true });
+    }
+  }
+}
+
+function file(root: string): string {
+  return `${root}/app/settings.json`;
+}
+
+function holds(root: string, text: string): void {
+  mkdirSync(`${root}/app`, { recursive: true });
+  writeFileSync(file(root), text);
+}
+
+/** One run of an app: what its settings are when it starts; `change` sets some of them, and all is written. */
+async function start(root: string, change: (s: Settings) => void = () => {}): Promise<string> {
+  const life = scope();
+  const s = life.run(() => persist<Settings>("app", defaults(), { folder: root }));
+  const at = JSON.stringify(s as Settings);
+  change(s);
+  await saved();
+  life.dispose();
+  await saved();
+  return at;
+}
+
+describe("persist", () => {
+  it("has the defaults first, and what was set at the next start", async () => {
+    await within(async (root) => {
+      expect(await start(root)).toBe(JSON.stringify(defaults()));
+      // Nothing was set: no file, and no folder.
+      expect(existsSync(root)).toBe(false);
+      await start(root, (s) => {
+        s.look = "ice";
+        s.volume = 0.25;
+        s.at = { x: 3.0, y: -4.5 };
+        s.recent.push("a");
+      });
+      const all = { look: "ice", volume: 0.25, count: 3, at: { x: 3.0, y: -4.5 }, recent: ["a"] };
+      expect(await start(root)).toBe(JSON.stringify(all));
+      // Only what was set is in it, so a default that is another in a newer version is seen.
+      expect(readFileSync(file(root))).toBe(
+        `{\n  "look": "ice",\n  "volume": 0.25,\n  "at": {\n    "x": 3,\n    "y": -4.5\n  },\n  "recent": [\n    "a"\n  ]\n}\n`,
+      );
+      await start(root, (s) => {
+        s.at = null;
+        s.nick = "z";
+      });
+      await start(root, (s) => {
+        expect(`${s.at === null} ${s.nick}`).toBe("true z");
+        s.nick = undefined;
+      });
+      expect(readFileSync(file(root)).includes("nick")).toBe(false);
+      expect(readDirSync(`${root}/app`).toSorted().join()).toBe("settings.json,settings.lock");
+    });
+  });
+
+  it("starts whatever is in the file", async () => {
+    const half = JSON.stringify(defaults()).slice(0, 30);
+    for (const text of [
+      "",
+      "{",
+      half,
+      "null",
+      "[1, 2]",
+      "\u0000\u0001",
+      `{"look": "lava"}`,
+      `{"volume": "loud", "at": 3}`,
+    ]) {
+      await within(async (root) => {
+        holds(root, text);
+        expect(`${text}: ${await start(root)}`).toBe(`${text}: ${JSON.stringify(defaults())}`);
+        // Reading alone changes nothing.
+        expect(readFileSync(file(root))).toBe(text);
+        await start(root, (s) => {
+          s.count = 4;
+        });
+        expect(JSON.parse<Settings>(await start(root)).count).toBe(4);
+        const broken = !text.startsWith(`{"`) || text === half;
+        expect(`${text}: ${existsSync(`${root}/app/settings.broken.json`)}`).toBe(
+          `${text}: ${broken}`,
+        );
+      });
+    }
+  });
+
+  it("reads each field by itself, and keeps what it can't read or doesn't know", async () => {
+    await within(async (root) => {
+      holds(
+        root,
+        `{"later":{"z":[1,null]},"look":"lava","volume":0.25,"count":1.5,"at":{"x":3,"y":4},"recent":["a",2],"nick":"q"}`,
+      );
+      const read = await start(root, (s) => {
+        s.volume = 0.5;
+      });
+      const at = { x: 3.0, y: 4.0 };
+      expect(read).toBe(
+        JSON.stringify({
+          look: "ember",
+          volume: 0.25,
+          count: 3,
+          at,
+          recent: [] as string[],
+          nick: "q",
+        }),
+      );
+      const kept = JSON.parseValue(readFileSync(file(root)));
+      expect(kept.stringify()).toBe(
+        `{"look":"lava","volume":0.5,"count":1.5,"at":{"x":3,"y":4},"recent":["a",2],"nick":"q","later":{"z":[1,null]}}`,
+      );
+      await start(root, (s) => {
+        s.look = "ice";
+      });
+      expect(JSON.parseValue(readFileSync(file(root))).get("look")?.asString()).toBe("ice");
+    });
+  });
+
+  it("writes no number that is none, and the others all the same", async () => {
+    await within(async (root) => {
+      await start(root, (s) => {
+        s.volume = NaN;
+        s.at = { x: Infinity, y: 0.0 };
+        s.count = 9;
+      });
+      expect(readFileSync(file(root))).toBe(`{\n  "count": 9\n}\n`);
+      expect(await start(root)).toBe(
+        JSON.stringify({
+          look: "ember",
+          volume: 0.7,
+          count: 9,
+          at: null as null,
+          recent: [] as string[],
+        }),
+      );
+    });
+  });
+
+  it("writes nothing when nothing is other than before", async () => {
+    await within(async (root) => {
+      await start(root, (s) => {
+        s.count = 4;
+      });
+      // Had it written, this would be gone.
+      const text = `${readFileSync(file(root))}\n\n`;
+      writeFileSync(file(root), text);
+      await start(root, (s) => {
+        s.count = 4;
+        s.volume = 0.1;
+        flush();
+        s.volume = 0.7;
+      });
+      expect(readFileSync(file(root))).toBe(text);
+    });
+  });
+
+  it("keeps what another program of the same app wrote meanwhile", async () => {
+    await within(async (root) => {
+      await start(root, (s) => {
+        s.count = 4;
+        holds(root, `{"volume": 0.2, "count": 1, "theirs": true}`);
+      });
+      expect(JSON.parseValue(readFileSync(file(root))).stringify()).toBe(
+        `{"volume":0.2,"count":4,"theirs":true}`,
+      );
+    });
+  });
+
+  it("goes on when it can't be written, and tries again", async () => {
+    await within(async (root) => {
+      // Where the app's folder should be there is a file.
+      mkdirSync(root, { recursive: true });
+      writeFileSync(`${root}/app`, "");
+      const life = scope();
+      const s = life.run(() => persist<Settings>("app", defaults(), { folder: root }));
+      s.count = 5;
+      await saved();
+      removeSync(`${root}/app`);
+      await saved();
+      life.dispose();
+      expect(JSON.parse<Settings>(await start(root)).count).toBe(5);
+    });
+  });
+
+  it(
+    "writes half a second after the last change, and two after the first at the latest",
+    async () => {
+      await within(async (root) => {
+        const [clock, after] = [pace.now, pace.after];
+        let now = 100.0;
+        const timers: { at: f64; fn: () => void }[] = [];
+        pace.now = () => now;
+        pace.after = (ms, fn) => {
+          timers.push({ at: now + ms, fn: () => fn() });
+        };
+        const life = scope();
+        const s = life.run(() => persist<Settings>("app", defaults(), { folder: root }));
+        /** Goes on to `to`, with all timers on the way. */
+        const go = async (to: f64): Promise<string> => {
+          for (;;) {
+            const next = timers.findIndex((t) => t.at <= to);
+            if (next < 0) {
+              break;
+            }
+            const [t] = timers.splice(next, 1);
+            now = Math.max(now, t.at);
+            t.fn();
+          }
+          now = to;
+          // (What it began to write is done when nothing is on its way.)
+          await writes();
+          return existsSync(file(root))
+            ? JSON.parseValue(readFileSync(file(root))).stringify()
+            : "-";
+        };
+        const seen: string[] = [];
+        s.count = 1;
+        flush();
+        seen.push(await go(599.0), await go(600.0));
+        for (let i: i64 = 0; i < 25; i++) {
+          s.count = 10 + i;
+          flush();
+          seen.push(await go(700.0 + (i as f64) * 100.0));
+        }
+        [pace.now, pace.after] = [clock, after];
+        life.dispose();
+        await saved();
+        const distinct = seen.filter((t, i) => i === 0 || seen[i - 1] !== t);
+        expect(distinct.join(" ")).toBe(`- {"count":1} {"count":29}`);
+      });
+    },
+  );
+
+  it(
+    "gives what was set last to one that comes right after, and refuses a second beside it",
+    async () => {
+      await within(async (root) => {
+        const first = scope();
+        const s = first.run(() => persist<Settings>("app", defaults(), { folder: root }));
+        expect(() => persist<Settings>("App", defaults(), { folder: root })).toThrow();
+        s.count = 7;
+        first.dispose();
+        const next = scope();
+        const t = next.run(() => persist<Settings>("app", defaults(), { folder: root }));
+        expect(t.count).toBe(7);
+        next.dispose();
+        await saved();
+        expect(readFileSync(file(root))).toBe(`{\n  "count": 7\n}\n`);
+      });
+    },
+  );
+
+  it("refuses names that some system can't have, on each", async () => {
+    await within(async (root) => {
+      const taken: string[] = [];
+      for (const name of [
+        "",
+        " a",
+        "a ",
+        "a.",
+        ".a",
+        "..",
+        "a/b",
+        "a\\b",
+        "a:b",
+        "a*",
+        "CON",
+        "nul",
+        "Com1",
+        "lpt9.txt",
+        "aux.",
+        "COM¹",
+        "a\nb",
+        "x".repeat(101),
+      ]) {
+        try {
+          scope().run(() => persist("" + name, { a: 1.0 }, { folder: root }));
+          taken.push(name);
+        } catch (e) {
+          expect((e as Error).message.includes("can't name a folder")).toBe(true);
+        }
+      }
+      expect(taken.join("|")).toBe("");
+      for (const name of ["Hearth", "my app 2", "console", "com10", "a.b-c_d", "Tändsticka"]) {
+        const life = scope();
+        life.run(() => persist(name, { a: 1.0 }, { folder: root }));
+        life.dispose();
+      }
+      await saved();
+    });
+  });
+
+  it("refuses defaults that JSON can't hold", () => {
+    expect(() => persist("app", { a: NaN }, { folder: "/nowhere" })).toThrow();
+  });
+
+  it("touches nobody's folder in a test that names none", async () => {
+    // As the top of an app's module, which its own tests load too.
+    const life = scope();
+    const name = `velvet test ${pid()}`;
+    const s = life.run(() => persist<Settings>(name, defaults()));
+    s.count = 8;
+    await saved();
+    life.dispose();
+    await saved();
+    expect(s.count).toBe(8);
+    const home = settingsFolder() ?? "";
+    expect(home !== "" && existsSync(`${home}/${name}`)).toBe(false);
+  });
+});
