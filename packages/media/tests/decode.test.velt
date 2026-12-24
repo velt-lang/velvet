@@ -1,6 +1,8 @@
 // media: files become the pixels that are in them, and broken ones an error.
 
 import { decodePng } from "../src/png";
+import { chooseThread } from "velvet-threads";
+import { workerCount } from "velt/task";
 import { describe, expect, it } from "velt/test";
 import { deflate } from "velt/compress";
 import { readFileBytes } from "velt/fs";
@@ -238,6 +240,10 @@ describe("a file decoded on another thread", () => {
   });
 
   it("leaves this one free, also what the other tasks share", async () => {
+    if (workerCount() < 2) {
+      console.log("did nothing (one thread) leaves this one free, also what the other tasks share");
+      return;
+    }
     // Large enough to take a while, in little space.
     const packed = deflate(new Array<u8>(3000 * 12001).fill(0));
     const file = png(3000, 3000, 8, RGBA, [], [], packed.length > 0 ? packed : null);
@@ -393,5 +399,50 @@ describe("the size a file says it has", () => {
       expect(() => sizeOf(file)).toThrow("damaged");
     }
     expect(() => sizeOf([1, 2, 3])).toThrow("neither a PNG nor a JPEG");
+  });
+});
+
+/** Keeps its thread until it is told to go, for 10 s at most; whether it was told. */
+async function stays(begun: shared<Atomic<bool>>, go: shared<Atomic<bool>>): Promise<bool> {
+  begun.store(true);
+  const end = performance.now() + 10000.0;
+  while (!go.load() && performance.now() < end) {}
+  return go.load();
+}
+
+describe("pictures that are decoded aside", () => {
+  it("leave the last thread to others, however many there are", async () => {
+    const n = workerCount();
+    if (n < 3) {
+      console.log("did nothing (there is no other thread) leave the last thread to others");
+      return;
+    }
+    const [begun, go] = [shared(new Atomic<bool>(false)), shared(new Atomic<bool>(false))];
+    const other = spawn(stays(begun.clone(), go.clone()), { worker: n - 1 });
+    const end = performance.now() + 10000.0;
+    while (!begun.load() && performance.now() < end) {
+      await sleep(1);
+    }
+    // One that went there would have to wait for it.
+    const file = png(2, 1, 8, RGB, [[1, 2, 3, 250, 128, 0]]);
+    const all = await Promise.all(new Array<i64>(3 * n).fill(0).map((_) => decodeAside(file)));
+    go.store(true);
+    expect(all.every((p) => p.width === 2)).toBe(true);
+    expect(await other).toBe(true);
+  });
+  it("count as over when they are decoded", async () => {
+    if (workerCount() < 4) {
+      console.log("did nothing (fewer than four threads) count as over when they are decoded");
+      return;
+    }
+    const free = (): i64 => {
+      const { worker, runs } = chooseThread();
+      runs.add(-1);
+      return worker;
+    };
+    const before = free();
+    const file = png(2, 1, 8, RGB, [[1, 2, 3, 250, 128, 0]]);
+    const _ = await decodeAside(file);
+    expect(free()).toBe(before);
   });
 });
