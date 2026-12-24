@@ -14,6 +14,7 @@ static int wrong;
 // It is locked when the program starts, and the window can be put on another desktop.
 static DWORD elsewhere;
 static WINEVENTPROC tells;
+static int hooks;
 static HRESULT WINAPI play_attribute(HWND hwnd, DWORD what, void *into, DWORD size) {
   (void)hwnd;
   if (what != DWMWA_CLOAKED || size != sizeof elsewhere) return E_FAIL;
@@ -33,11 +34,15 @@ BOOL WINAPI WTSQuerySessionInformationW(HANDLE server, DWORD session, WTS_INFO_C
 void WINAPI WTSFreeMemory(void *info) { free(info); }
 static HWINEVENTHOOK WINAPI play_hook(DWORD from, DWORD to, HMODULE m, WINEVENTPROC f, DWORD pid, DWORD thread, DWORD flags) {
   (void)m, (void)thread;
-  if (from <= 0x8018 && to >= 0x8018 && pid == GetCurrentProcessId() && flags == WINEVENT_OUTOFCONTEXT) tells = f;
+  if (from <= 0x8018 && to >= 0x8018 && pid == GetCurrentProcessId() && flags == WINEVENT_OUTOFCONTEXT) tells = f, hooks++;
   return NULL;
 }
 static HWND session, power;
-BOOL WINAPI WTSRegisterSessionNotification(HWND hwnd, DWORD flags) { return session = hwnd, flags == NOTIFY_FOR_THIS_SESSION; }
+static int refused; // the service that tells of the lock isn't there yet, as early after a start
+BOOL WINAPI WTSRegisterSessionNotification(HWND hwnd, DWORD flags) {
+  session = hwnd;
+  return !refused && flags == NOTIFY_FOR_THIS_SESSION;
+}
 static HPOWERNOTIFY WINAPI play_power(HANDLE hwnd, LPCGUID what, DWORD flags) {
   (void)what, (void)flags;
   power = hwnd;
@@ -88,14 +93,20 @@ static int comes(void) {
   return 0;
 }
 
-int main(void) {
-  HDESK own = CreateDesktopW(L"velvet unseen", NULL, NULL, 0, GENERIC_ALL, NULL);
+int main(int argc, char **argv) {
+  refused = argc > 1;
+  HDESK own = CreateDesktopW(refused ? L"velvet unseen 2" : L"velvet unseen", NULL, NULL, 0, GENERIC_ALL, NULL);
   if (!own || !SetThreadDesktop(own)) return printf("no desktop: %lu\n", GetLastError()), 1;
   HOLDS(vui_begin() == 0);
   HOLDS(session == vui_hub && power == vui_hub && tells);
   w = vui_window_open("unseen", 40, 50, 300, 200, 0, 0);
   vui_window_set_visible(w, 1);
 
+  if (refused) {
+    // Nobody will tell of the unlocking: then it isn't taken for locked.
+    HOLDS(asks());
+    return wrong;
+  }
   HOLDS(!asks()); // locked from the start
   lock(0);
   HOLDS(comes());
@@ -120,5 +131,17 @@ int main(void) {
   HOLDS(vui_window_visible(w)); // to the program it is there all the time
   vui_window_close(w);
   vui_end();
+  HOLDS(vui_begin() == 0 && hooks == 1); // another app in the same program listens no second time
+  vui_end();
+
+  char line[1024];
+  snprintf(line, sizeof line, "\"%s\" refused", argv[0]);
+  STARTUPINFOA si = {.cb = sizeof si};
+  PROCESS_INFORMATION p;
+  DWORD code = 1;
+  if (CreateProcessA(NULL, line, NULL, NULL, TRUE, 0, NULL, NULL, &si, &p) &&
+      WaitForSingleObject(p.hProcess, 20000) == WAIT_OBJECT_0)
+    GetExitCodeProcess(p.hProcess, &code);
+  HOLDS(code == 0);
   return wrong;
 }

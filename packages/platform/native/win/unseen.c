@@ -23,12 +23,12 @@ static void CALLBACK came(HWINEVENTHOOK h, DWORD event, HWND hwnd, LONG object, 
   if (object == OBJID_WINDOW) vui_frames_again();
 }
 
+// Once for the program, as its hidden window is there until it ends.
 void vui_unseen_start(void) {
-  locked = off = 0;
-  // From now on. As it is already: the screens' state comes by itself, that of the lock is asked for.
-  WTSRegisterSessionNotification(vui_hub, NOTIFY_FOR_THIS_SESSION);
   RegisterPowerSettingNotification(vui_hub, &SCREENS, DEVICE_NOTIFY_WINDOW_HANDLE);
   SetWinEventHook(CAME, CAME, NULL, came, GetCurrentProcessId(), 0, WINEVENT_OUTOFCONTEXT);
+  // The screens' state comes by itself, that of the lock is asked for; but not if nobody will tell of the unlocking.
+  if (!WTSRegisterSessionNotification(vui_hub, NOTIFY_FOR_THIS_SESSION)) return;
   WTSINFOEXW *info = NULL;
   DWORD size = 0;
   if (!WTSQuerySessionInformationW(WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION, WTSSessionInfoEx, (LPWSTR *)&info, &size))
