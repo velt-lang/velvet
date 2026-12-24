@@ -35,6 +35,11 @@ reached and used by keyboard, and motion never stutters.
 - **What is in a box that scrolls or cuts off is seen inside its border**, and its round corners there: painted, pressed,
   scrolled to, and where the bars are. The border itself is the box's. It takes room as in CSS: the box is as
   large as its style says, and its padding, its content and what is absolute in it are inside of the border.
+- **`sticks: "top" | "left" | "both"`** is a style: the head of a page or a part of one, the first column of a table. It stays at
+  that edge of the nearest box around it that scrolls that way, and goes along where the box it stands in ends, so that the
+  next part's head takes its place. It is over its neighbours, painted and pressed, and one at both edges is over those at one.
+  What is scrolled into view, and a page by a key, count what it covers. Its place is moved after the layout: scrolling lays
+  nothing out for it and renders nothing, and `box()` and a screen reader are told where it is seen.
 - Speed and glide are the OS's events. Made here is only what happens beyond an end: a twentieth of the pull,
   and the swing back, with WebKit's numbers. Bars are the overlay kind, whatever the system's setting is.
 - Keys, `scrollTo` and `scrollToIndex` go there at once. Motion on the way is task 5's.
