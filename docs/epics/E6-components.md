@@ -59,6 +59,10 @@ export const Todos = component(({ signal }) => {
    that shows new components of its own kind again and again is an error after 100 rounds. A `ref` that
    another component took is that one's: the first doesn't clear it when it ends. A function as `ref` is told
    null then, after it was told of the other.
+   `useData`'s key is a text or two to four parts, `useData(() => ["user", props.id], ([, id]) => fetchUser(id))`, each of
+   them a text, a number, `true` or `false`, or nothing. Different from SignalX: there may be any number of parts there, also
+   objects and lists; no key yet is `ready ? ["user", id] : null` here, as Velt finds no parts in `ready && ["user", id]`;
+   and the `error` arm of `match` is given `(error, retry, stale)`, where SignalX has `(error, { retry, value })`.
 7. **Not in SignalX, so not here:** `For`, `Show`, `Switch`, `Boundary`, `resource`, function children as live
    values. Lists are `map` with `key`, choices are `?:` and `&&`.
 8. **Errors** in setup, render, effects and handlers go to the nearest `errorScope`; what a failed render had
