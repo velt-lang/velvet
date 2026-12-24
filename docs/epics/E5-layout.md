@@ -77,6 +77,11 @@ those of flexbox, so a change goes up as far as something else follows from it, 
 - `tests/bound.test.velt` changes random trees of grids and flexboxes, and lays them out in part and from nothing: every box the same
   to the bit.
 
+**What it costs** (`packages/layout/bench`, release with Cranelift, a cloud machine with 4 cores, best and median of three runs'
+medians): a grid of 1,000 cards of a text each, as many in a row as fit, 0.64 and 0.65 ms from nothing; one text changed that stays as
+high, 0.0003 ms; one that makes its card higher or lower, 0.18 and 0.20 ms, as all rows below move. A tree without a grid takes 0.4 %
+more instructions than before there were any.
+
 **What still differs from the browser**, all of it rare; each was made as small as it goes:
 - Rows that grow to a limit, where one item is in several of them: the browser serves a row that is alone first, and leaves a little of
   the room unused. We go by the rules.
