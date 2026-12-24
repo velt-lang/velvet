@@ -25,6 +25,8 @@ for p in silent names; do
   d=$work/packages/$p/tests; rm "$d/other.test.velt"; mv "$d/sum.test.velt" "$d/sum.velt"; echo 'import "./sum";' > "$d/all.test.velt"
   printf "packages/$p/src/lib.velt | a + b | %s\n" '"a" + b' 'a - b' > "$work/packages/$p/mutations.txt"
 done
+# Nor of one that has no test for this system, which is well.
+package elsewhere 'a + b'; printf 'import { it } from "velt/test";\n\nif (false) {\n  it("is elsewhere", () => {});\n}\n' > "$work/packages/elsewhere/tests/none.test.velt"
 bad=0
 # <name> <exit code wanted> <lines it says, a pattern each …>, of what is in $work/out with exit code $code.
 is() {
@@ -40,6 +42,7 @@ dev test unbuilt; is "tests that don't build" 1 '^FAIL test unbuilt' '^FAILED .*
 dev test half; is "tests that don't build beside some that pass" 1 '^FAIL test half' '^FAILED .*sum\.test\.velt \(build failed\)'
 dev test silent; is "one of which the compiler says nothing" 1 '^FAIL test silent' '^FAILED .*all\.test\.velt \(build failed\)'
 dev test whole silent; is "one good package doesn't hide it" 1 '^ok   test whole' '^FAIL test silent'
+dev test elsewhere; is "one without a test for this system is well" 0 '^elsewhere: ok\. 2 passed'
 dev check unbuilt; is "a package that doesn't build" 1 '^FAIL check unbuilt'
 "$work/scripts/mutate.sh" packages/names > "$work/out" 2>&1; code=$?
 is "a break that doesn't build" 1 '^STALE names: ""a" \+ b" does not compile' '^ok    names: "a \+ b" -> "a - b" is noticed'
