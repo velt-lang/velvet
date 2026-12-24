@@ -92,6 +92,16 @@ static void add_number(heard_words *out, const char *name, double v) {
   snprintf(words, sizeof words, "%.15g", v);
   add(out, name, words);
 }
+// (Names of several words would need a space, which parts one combination from the next.)
+static const heard_key_word key_words[] = {
+    {"Control", "Ctrl"},   {"Meta", "Windows"}, {"Escape", "Esc"},     {"ArrowLeft", "Left"},
+    {"ArrowRight", "Right"}, {"ArrowUp", "Up"},   {"ArrowDown", "Down"}, {NULL, NULL}};
+char *uia_keys(const heard_node *n) {
+  uint32_t bytes;
+  return heard_keys(heard_text(n, HEARD_KEYS, &bytes), key_words, 0);
+}
+char *uia_keys_back(const char *keys) { return heard_keys(keys, key_words, 1); }
+
 char *uia_attributes(const heard_node *n) {
   heard_words out = {0};
   heard_write(&out, "");

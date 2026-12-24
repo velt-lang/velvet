@@ -126,13 +126,18 @@ void vui_frame_ask(vui_window *w) {
   win_window *o = vui_win_of(w);
   o->asking = 1;
   o->clock = clock_of(w);
-  if (vui_window_visible(w)) SetEvent(o->clock->ask);
+  if (vui_seen(w)) SetEvent(o->clock->ask);
+}
+
+// Those that asked while nobody could see them.
+void vui_frames_again(void) {
+  for (vui_window *w = vui_windows; w; w = w->next) if (vui_win_of(w) && vui_win_of(w)->asking) vui_frame_ask(w);
 }
 
 void vui_tick(vui_clock *c, double time, double interval) {
   for (vui_window *w = vui_windows; w; w = w->next) {
     win_window *o = vui_win_of(w);
-    if (!o || !o->asking || o->clock != c || !vui_window_visible(w)) continue;
+    if (!o || !o->asking || o->clock != c || !vui_seen(w)) continue;
     o->asking = 0;
     o->due = 1;
   }

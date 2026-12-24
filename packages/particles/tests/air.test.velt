@@ -1,0 +1,170 @@
+// particles: air that balls push aside.
+
+import { describe, expect, it } from "velt/test";
+import { loseGpuForTest, reopenGpu } from "velvet-gpu";
+import { Vec3, vec3, World } from "velvet-scene3d";
+import { Air, Particles, ParticlesOptions } from "../src/lib";
+import { stepShader } from "../src/step";
+import { Canvas, flat, night, where } from "./canvas";
+
+const ZERO = vec3(0.0, 0.0, 0.0);
+
+/** One that is born with no speed. */
+function one(more: Partial<ParticlesOptions> = {}): Particles {
+  const p = new Particles({
+    capacity: 10,
+    life: 60.0,
+    size: 0.4,
+    additive: true,
+    bounds: 9.0,
+    ...more,
+  });
+  p.burst(1);
+  return p;
+}
+
+/** So many seconds with `pace` pictures each; `each` is told the time since it began, before a picture. */
+function run(
+  canvas: Canvas,
+  world: World,
+  seconds: f64,
+  each: (t: f64) => void = () => {},
+  pace: f64 = 60.0,
+): void {
+  const start = world.time;
+  const n = Math.round(seconds * pace) as i64;
+  for (let i: i64 = 0; i <= n; i++) {
+    const t = (i as f64) / pace;
+    world.time = start + t;
+    each(t);
+    canvas.renderer.render(world, flat(), canvas.target);
+  }
+}
+
+/** Where one is that began at `at`, after a ball went by under it at `speed`, and `after` seconds more. */
+function passed(
+  at: Vec3,
+  speed: f64,
+  pace: f64,
+  after: f64 = 0.0,
+  more: Partial<ParticlesOptions> = {},
+): { x: f64; y: f64; pixels: i64 } {
+  const [world, canvas, air] = [night(), new Canvas(200), new Air()];
+  world.add({ drawn: one({ air, ...more }), position: at });
+  const walk = (t: f64): void => {
+    const x = t * speed - 2.8;
+    air.push(1, vec3(x, 0.0, 0.0), 0.6, vec3(speed, 0.0, 0.0));
+  };
+  run(canvas, world, 0.8, walk, pace);
+  if (after > 0.0) {
+    air.push(1, ZERO, 0.0, ZERO);
+    run(canvas, world, after);
+  }
+  const { x, y, pixels } = where(canvas.picture(world, flat()));
+  return { x, y, pixels };
+}
+
+describe("air", () => {
+  it("gives way before a ball, and what flies in it goes on after it is past", () => {
+    const at = vec3(0.0, 0.7, 0.0);
+    const aside = passed(at, 7.0, 60.0);
+    expect(Math.hypot(aside.x, aside.y - 0.7) > 0.1 ? "" : `${aside.x}, ${aside.y}`).toBe("");
+    const later = passed(at, 7.0, 60.0, 0.5);
+    expect(Math.hypot(later.x - aside.x, later.y - aside.y) > 0.1 ? "" : "it stands").toBe("");
+    // By its drag it comes to rest.
+    const [soon, rest] = [
+      passed(at, 7.0, 60.0, 2.0, { drag: 4.0 }),
+      passed(at, 7.0, 60.0, 3.0, { drag: 4.0 }),
+    ];
+    expect(Math.hypot(rest.x - soon.x, rest.y - soon.y) < 0.02).toBe(true);
+    // Too far away, nothing moves.
+    const far = passed(vec3(0.0, 2.2, 0.0), 7.0, 60.0);
+    expect(Math.hypot(far.x, far.y - 2.2) < 0.03).toBe(true);
+  });
+
+  it("has a runner between two pictures too: the same at 20 and at 60 a second", () => {
+    const at = vec3(0.1, 0.5, 0.0);
+    const [slow, fast] = [passed(at, 7.0, 20.0), passed(at, 7.0, 60.0)];
+    expect(Math.hypot(slow.x - 0.1, slow.y - 0.5) > 0.1).toBe(true);
+    const off = Math.hypot(slow.x - fast.x, slow.y - fast.y);
+    expect(off < 0.03 ? "" : `${off} apart`).toBe("");
+  });
+
+  it("takes along what is in the very middle of a ball", () => {
+    const [world, canvas, air] = [night(), new Canvas(200), new Air()];
+    world.add({ drawn: one({ air }) });
+    run(canvas, world, 0.5, (t) => air.push(0, vec3(t * 2.0, 0.0, 0.0), 0.6, vec3(2.0, 0.0, 0.0)));
+    const { x, y, pixels } = where(canvas.picture(world, flat()));
+    expect(pixels > 0 && x > 0.4 && x < 1.3 && Math.abs(y) < 0.4 ? "" : `${x}, ${y}`).toBe("");
+  });
+
+  it("is still around a ball that stands, and around none", () => {
+    const at = (put: (air: Air) => void): string => {
+      const [world, canvas, air] = [night(), new Canvas(200), new Air()];
+      put(air);
+      const p = one({ air, speed: 2.0, gravity: 3.0, spread: 1.0, rate: 60.0 });
+      world.add({ drawn: p });
+      run(canvas, world, 0.5);
+      return canvas.picture(world, flat()).pixels.join();
+    };
+    const none = at(() => {});
+    const RUNS = vec3(5.0, 0.0, 0.0);
+    expect(at((air) => air.push(0, ZERO, 0.8, ZERO)) === none).toBe(true);
+    expect(at((air) => air.push(0, ZERO, 0.8, RUNS)) === none).toBe(false);
+    const gone = at((air) => {
+      air.push(3, ZERO, 0.8, RUNS);
+      air.push(3, ZERO, 0.0, RUNS);
+    });
+    expect(gone === none).toBe(true);
+    // (One that isn't there before one that is.)
+    const third = at((air) => air.push(2, ZERO, 0.8, RUNS));
+    expect(third === at((air) => air.push(0, ZERO, 0.8, RUNS))).toBe(true);
+    expect(() => new Air().push(4, ZERO, 1.0, ZERO)).toThrow("ball 4 of the air: there are 0 to 3");
+  });
+
+  it("is shared by kinds, also by those that a hit lets be born, and can be set later", () => {
+    const [world, canvas, air] = [night(), new Canvas(200), new Air()];
+    const emit = new Particles({ capacity: 10, life: 9.0, size: 0.4, additive: true, air });
+    const direction = vec3(0.0, -1.0, 0.0);
+    const drops = one({ direction, speed: 20.0, air, onHit: { shapes: [{ ground: 0.0 }], emit } });
+    world.add({ drawn: drops, position: vec3(-2.0, 1.0, 0.0) });
+    const late = one();
+    world.add({ drawn: late, position: vec3(2.0, 0.0, 0.0) });
+    run(canvas, world, 0.3);
+    const before = where(canvas.picture(world, flat()));
+    late.set({ air });
+    // Two balls, each in the middle of one: up they go, both.
+    run(canvas, world, 0.4, (t) => {
+      const up = vec3(0.0, 3.0, 0.0);
+      air.push(0, vec3(-2.0, t * 3.0, 0.0), 0.6, up);
+      air.push(1, vec3(2.0, t * 3.0, 0.0), 0.6, up);
+    });
+    const { x, y, bottom } = where(canvas.picture(world, flat()));
+    expect(Math.abs(before.y) < 0.05 && Math.abs(x) < 0.3 && y > 0.4 && bottom > 0.1).toBe(true);
+  });
+
+  it("is there again after a lost GPU", () => {
+    const [world, air] = [night(), new Air()];
+    const p = one({ air });
+    world.add({ drawn: p });
+    air.push(0, ZERO, 0.6, vec3(3.0, 0.0, 0.0));
+    run(new Canvas(200), world, 0.1);
+    loseGpuForTest();
+    reopenGpu();
+    const after = new Canvas(200);
+    p.burst(1);
+    // (Nothing is said anew: what was said holds.)
+    run(after, world, 0.3);
+    const { x, pixels } = where(after.picture(world, flat()));
+    expect(pixels > 0 && x > 0.2 ? "" : `${pixels} at ${x}`).toBe("");
+  });
+});
+
+describe("steps without air", () => {
+  it("have nothing of it", () => {
+    for (const emits of [false, true]) {
+      expect(stepShader(emits, true)).not.toContain("drawn_on");
+      expect(stepShader(emits, false, true)).toContain("drawn_on");
+    }
+  });
+});

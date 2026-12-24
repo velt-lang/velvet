@@ -7,6 +7,7 @@
 
 #include "../../native/win/win.h"
 #include <dwmapi.h>
+#include <wtsapi32.h>
 
 static int wrong;
 #define HOLDS(what) ((what) ? (void)0 : (void)(wrong = 1, printf("line %d: not %s\n", __LINE__, #what)))
@@ -99,6 +100,22 @@ static HRESULT WINAPI play_timing(HWND hwnd, DWM_TIMING_INFO *t) {
 }
 HRESULT(WINAPI *__imp_DwmFlush)(void) = play_flush;
 HRESULT(WINAPI *__imp_DwmGetCompositionTimingInfo)(HWND, DWM_TIMING_INFO *) = play_timing;
+
+// Somebody is always looking, though the computer that runs this may be locked and its screens off.
+BOOL WINAPI WTSQuerySessionInformationW(HANDLE server, DWORD session, WTS_INFO_CLASS what, LPWSTR *into, DWORD *size) {
+  (void)server, (void)session, (void)what, (void)into, (void)size;
+  return FALSE;
+}
+void WINAPI WTSFreeMemory(void *info) { (void)info; }
+BOOL WINAPI WTSRegisterSessionNotification(HWND hwnd, DWORD flags) { return (void)hwnd, (void)flags, FALSE; }
+static HPOWERNOTIFY WINAPI play_power(HANDLE hwnd, LPCGUID what, DWORD flags) {
+  return (void)hwnd, (void)what, (void)flags, NULL;
+}
+static HRESULT WINAPI play_attribute(HWND hwnd, DWORD what, void *into, DWORD size) {
+  return (void)hwnd, (void)what, (void)into, (void)size, E_FAIL;
+}
+HPOWERNOTIFY(WINAPI *__imp_RegisterPowerSettingNotification)(HANDLE, LPCGUID, DWORD) = play_power;
+HRESULT(WINAPI *__imp_DwmGetWindowAttribute)(HWND, DWORD, void *, DWORD) = play_attribute;
 
 static vui_window *a, *b;
 static double got[2]; // the interval that each window's frame told, since the last look
