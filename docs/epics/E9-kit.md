@@ -190,7 +190,9 @@ What is disabled, by the field or by itself, is right as it is: `validate()` is 
 disabled any more. `reset()` of the `ref` forgets that anybody was there: for a form that is emptied after it was sent.
 
 An empty number is `null`, not 0, so its state is an `f64 | null`. What is typed gets to the model when the focus leaves, by
-Enter, or when the field is asked to `validate()`, not while `-` or `1e` stands there; the arrows and the two buttons step it, which can be held.
+Enter, or when the field is asked to `validate()`, not while `-` or `1e` stands there; the arrows and the two buttons step it,
+which can be held. A shortcut (Command-S) finds in the model what was typed, if it is a number that is taken as it stands.
+A button that saves and leaves the focus where it is: call `validate()` first, or move the focus.
 
 | `zero` | Here | Why |
 |---|---|---|
