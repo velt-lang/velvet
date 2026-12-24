@@ -206,8 +206,8 @@ hardest part, and nothing before it waits for it.
 
 Tasks 2, 3 and 4 touch different packages and can go side by side.
 
-**Budget (release, quiet Mac):** 20 falling dolls in under 2 ms a step, a sleeping one free. Still to be measured there. On a
-shared Linux machine (Xeon, 2.1 GHz) `packages/ragdoll/bench/dolls.velt` gives for 20 dolls of 16 bodies, best and median:
+**Budget (release, quiet Mac):** 20 falling dolls in under 2 ms a step, a sleeping one free. Kept: falling
+best 1.08, median 1.65 ms, held by muscles 1.06 and 1.49. On a shared Linux machine (Xeon, 2.1 GHz) `packages/ragdoll/bench/dolls.velt` gives for 20 dolls of 16 bodies, best and median:
 
 | 20 dolls | Release (LLVM) | cranelift |
 |---|---|---|
