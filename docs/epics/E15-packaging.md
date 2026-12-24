@@ -141,7 +141,8 @@ a SHA-256 beside the file will do. The script takes a certificate's name from th
 
 - The `id` begins with `io.github.velt_lang` for now. The owner is asked before anything is published, as for signing and for the icons,
   which are plain ones until then.
-- The graphics library is the one `scripts/fetch-native.sh` fetches; our own build has the same lock file, so the same licences.
+- The graphics library is the one `scripts/fetch-native.sh` fetches; our own build has the same lock file, so the same licences. A package is
+  refused when its library has another version than the list of licences was made for.
 - The oldest Linux: Debian 12 and Ubuntu 22.04. So nothing may ask for more than glibc 2.35, and the script refuses what does. Ubuntu 22.04
   itself is still to be tried.
 
