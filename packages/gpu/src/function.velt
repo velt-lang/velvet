@@ -2,6 +2,8 @@
 
 import { entryValue } from "velt/reflect";
 import { Arg } from "./argument";
+import { BoundRun } from "./boundrun";
+import { Buffer } from "./buffer";
 import { gpuGeneration, hasCard } from "./device";
 import { GpuMemory } from "./memory";
 import { groupsOf, MAIN, Module, TILE } from "./module";
@@ -180,17 +182,76 @@ export class GpuFunction<F> {
       }
       if (this.onProcessor) {
         this.#compute(all);
-      } else if (by instanceof Texture) {
-        const layers = this.#layered ? by.layers : 1;
-        this.#record((by.width + TILE - 1) / TILE, (by.height + TILE - 1) / TILE, layers);
       } else {
-        const [x, y] = groupsOf(count);
-        this.#record(x as i32, y as i32, 1);
+        const [x, y, z] = this.#groupsFor(by, count);
+        this.#record(x, y, z);
       }
     } finally {
       // So that an array isn't kept by who ran with it last, or tried to.
       runs.leave();
     }
+  }
+
+  /**
+   * These arguments for good, for many runs, several of them in one `ComputePass`: what a pass costs is paid once then, and a
+   * run asks for what one with a pipeline and its `Bindings` does:
+   *
+   *     const steps = sizes.map((s) => step.bind([s.into, s.from, smooth]));
+   *     const pass = new ComputePass("glow");
+   *     for (const s of steps) {
+   *       s.run(pass);
+   *     }
+   *     pass.end();
+   *
+   * A number or a struct stays what it is now, and so does how many turns there are: if the array that its loop goes over has
+   * another length later, `run` says so. A `GpuValue` and a `GpuArray` have what is in them when it runs, and it does nothing
+   * while an array is empty. It goes with the GPU, as `Bindings` do, and there is none on the processor.
+   */
+  bind(args: GpuArguments<F>): BoundRun {
+    if (this.onProcessor) {
+      throw new TypeError(
+        `gpu: ${this.name} runs on the processor, which has no ComputePass: call run`,
+      );
+    }
+    const [all, runs]: [any, Runs] = [args, this.#runs];
+    const _ = runs.counted(all);
+    const by = entryValue(all, this.#counts);
+    const count = this.#picture ? -1 : by instanceof GpuMemory ? by.length : turns(by);
+    try {
+      const _1 = runs.take(count, all);
+      const [p, own]: [Pipeline, Buffer[]] = [this.#ready(), []];
+      const [x, y, z] = this.#groupsFor(by, count);
+      const { bound, values } = runs.module;
+      const [given, others] = [runs.fixed(own), bound.length];
+      const arrays = bound.filter((b) => b.kind === "buffer");
+      return new BoundRun(
+        this.name,
+        p,
+        values.length === 0 ? [given] : [given.slice(0, others), given.slice(others)],
+        {
+          count,
+          by: by instanceof GpuMemory ? by : null,
+          arrays: runs.arrays.slice(),
+          needed: arrays.map((b) => count < 0 ? 0 : count * (b.perRun as i64)),
+          x,
+          y,
+          z,
+        },
+        own,
+      );
+    } finally {
+      runs.leave();
+    }
+  }
+
+  /** How many workgroups: for `count` turns, or for the pixels of the picture `by`. */
+  #groupsFor(by: any, count: i64): [i32, i32, i32] {
+    if (by instanceof Texture) {
+      const layers = this.#layered ? by.layers : 1;
+      return [(by.width + TILE - 1) / TILE, (by.height + TILE - 1) / TILE, layers];
+    }
+    const [x, y] = groupsOf(count);
+    return [x as i32, y as i32, 1];
   }
 
   /** Here and now. */

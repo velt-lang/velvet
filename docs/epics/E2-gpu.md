@@ -33,6 +33,8 @@ functions and describes their parameters; ours is all that knows a graphics card
   - `draw(pass, args)` takes its arguments apart each time, half a microsecond with a `GpuValue`, 2.5 with a struct of eight
     numbers. `bind(args)` does it once: its draws make the same calls as a pipeline of our own and take no memory
     (`bench/pixels.velt`).
+  - `GpuFunction.bind(args)` is the same for what computes: its `run(pass)` goes into a `ComputePass` that is open, so that
+    the ten steps of a glow are one pass and not ten.
   - What is bound is kept while the same things are given, 32 of them for one function, and goes when a texture among them is
     disposed.
   - **A function over textures needs a graphics card.** `run` and `draw` never do it on the processor. The function itself is an
