@@ -293,7 +293,7 @@ The model holds the item, as in `zero`; `itemValue` says otherwise, and null is 
 `item` draws one's own rows. The popup is a `List`, so 10,000 items are no matter.
 
 The focus stays in the field while the keys move on in the list. What each key does is one table for each of the two, in
-`packages/kit/tests/select.test.velt`, with what SignalX and the web's pattern have there and why ours is as it is. In short:
+`packages/kit/tests/select.velt`, with what SignalX and the web's pattern have there and why ours is as it is. In short:
 one chooses only by Enter, Space or a press; Escape and Tab leave everything as it was; who empties a `Combobox` and leaves it
 wants none.
 
