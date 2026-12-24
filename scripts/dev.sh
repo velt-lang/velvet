@@ -15,10 +15,10 @@ out=$(mktemp -d); trap 'rm -rf "$out"' EXIT
 told() { [ "$cmd" != test ] || { perl scripts/silent.pl "$1" > "$1.told"; local all=$?; mv "$1.told" "$1"; return $all; }; }
 logs=target/logs; mkdir -p "$logs"
 export out cmd logs; export -f told
-# (core and the kit one after the other, in one job: the compiler takes 8 to 9 GB for each. limit.pl)
-jobs=(); pair=()
-for p in "${names[@]}"; do case $p in velvet-core|velvet-kit) pair+=("$p") ;; *) jobs+=("$p") ;; esac; done
-[ ${#pair[@]} = 0 ] || jobs=("$(IFS=,; echo "${pair[*]}")" ${jobs[@]+"${jobs[@]}"})
+# (core, the kit and heapcount one after the other, in one job: the compiler takes 8 to 9 GB for each. limit.pl)
+jobs=(); large=()
+for p in "${names[@]}"; do case $p in velvet-core|velvet-kit|velvet-heapcount) large+=("$p") ;; *) jobs+=("$p") ;; esac; done
+[ ${#large[@]} = 0 ] || jobs=("$(IFS=,; echo "${large[*]}")" ${jobs[@]+"${jobs[@]}"})
 # (The name as an argument of its own: with -I{} macOS's xargs takes no command of more than 255 bytes.)
 printf '%s\n' "${jobs[@]}" | xargs -P "${JOBS:-3}" -n 1 bash -c \
   'for p in ${1//,/ }; do s=$SECONDS; if scripts/limit.pl "${LIMIT:-90}" velt $cmd -p "$p" > "$out/$p" 2>&1 && told "$out/$p"; then echo "ok   $cmd $p $((SECONDS-s))s"; else echo "FAIL $cmd $p $((SECONDS-s))s"; touch "$out/failed"; fi; cp "$out/$p" "$logs/$cmd-$p.log"; done' _ \
