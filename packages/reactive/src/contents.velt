@@ -3,18 +3,23 @@
 //
 // A `Slot` is one object, array, `Map` or `Set` that something follows, or one inside such a one. They
 // refer to each other by index, so an object that contains itself is no cycle here and no endless walk.
-// `look` compares each once with what it held, and tells whoever follows it or one around it.
+// `look` compares each once with what it held, and tells whoever follows it or one around it. That is in every turn and
+// for all that is followed, so what can't change isn't in here: a struct is another one then, and whatever holds it
+// has another value. Only a struct with an object, an array or the like in it has a slot, for the sake of those.
 
 import { attempt } from "./attempt";
 import { Dep } from "./dep";
 import { CONTENT, contentsOf, deafen, looked, NONE, unlooked } from "./graph";
 import { Compared } from "./typed";
+import { kindOf as typeKind } from "velt/reflect";
 
 const LEAF: u8 = 0;
 const LIST: u8 = 1;
 const OBJECT: u8 = 2;
 const MAP: u8 = 3;
 const SET: u8 = 4;
+/** A struct with something in it that may change; itself it can't, it is another then. */
+const STRUCT: u8 = 5;
 
 /** What a proxy of ours, and nothing else, has. */
 export const OURS = "__signal";
@@ -52,7 +57,7 @@ class Slot {
           break;
         }
         const n: i64 = thing.length as i64;
-        if (n > 0 && (typed?.fixed ?? false) && kindOf(thing[0]) === LEAF) {
+        if (n > 0 && (typed?.fixed ?? false) && typeKind(thing[0]) === "class") {
           // Of a class: they keep their own state, all of them.
           break;
         }
@@ -61,6 +66,7 @@ class Slot {
         }
         break;
       }
+      case STRUCT:
       case OBJECT:
         this.names = Object.keys(thing as object);
         for (const name of this.names) {
@@ -76,6 +82,9 @@ class Slot {
 
   /** Is something else in it than at the last `read`? What is in that is not looked at. */
   differs(): bool {
+    if (this.kind === STRUCT) {
+      return false;
+    }
     const typed = this.typed;
     if (typed !== null) {
       compared += 1;
@@ -100,10 +109,12 @@ class Slot {
       if (names.length !== n) {
         return true;
       }
+      const had = this.names;
       for (let i: i64 = 0; i < n; i++) {
-        const [name, was]: [string, any] = [this.names[i], values[i]];
+        // (Each by itself: a tuple of the two would be a block for each field, in every turn.)
+        const was: any = values[i];
         // Another name in its place shows as `undefined`, unless that is what it held.
-        if (!same(thing[name], was) || (was === undefined && name !== names[i])) {
+        if (!same(thing[had[i]], was) || (was === undefined && had[i] !== names[i])) {
           return true;
         }
       }
@@ -153,15 +164,42 @@ function kindOf(v: any): u8 {
   if (Array.isArray(v)) {
     return LIST;
   }
-  if (v[OURS] === true) {
-    // It tells by itself.
-    return LEAF;
+  // (Not by `v.constructor`, which takes a dozen blocks to tell.)
+  switch (typeKind(v)) {
+    case "object":
+    case "record":
+      return OBJECT;
+    case "struct":
+      return changeable(v) ? STRUCT : LEAF;
+    case "proxy":
+      // One of ours tells by itself.
+      return v[OURS] !== true && v.constructor === Object ? OBJECT : LEAF;
+    default:
+      // Any other object of a class keeps its own state, a `Signal` too.
+      return v instanceof Map ? MAP : v instanceof Set ? SET : LEAF;
   }
-  if (v.constructor === Object) {
-    return OBJECT;
+}
+
+/**
+ * Structs that have nothing in them that may change, by their value: a theme has forty fields, and is read in each render
+ * of what has a look. Forgotten when they are too many: each date of a calendar is one.
+ */
+let plain: Set<any> = new Set<any>();
+const MOST_PLAIN: i64 = 500;
+
+/** May something in `v`, a struct, change without it being another? */
+function changeable(v: any): bool {
+  if (plain.has(v)) {
+    return false;
   }
-  // Any other object of a class keeps its own state, a `Signal` too.
-  return v instanceof Map ? MAP : v instanceof Set ? SET : LEAF;
+  if (places.has(v) || holds(v)) {
+    return true;
+  }
+  if ((plain.size as i64) >= MOST_PLAIN) {
+    plain = new Set<any>();
+  }
+  plain.add(v);
+  return false;
 }
 
 /** The slot of `v`, made if need be and then in `made`, still to be read; `NONE` for a leaf. */
@@ -517,6 +555,11 @@ export function spotOf(read: () => any, shown: any): Spot | null {
   }
   // The only one that can't be tried is taken on trust.
   return unsure.length === 1 ? unsure[0] : null;
+}
+
+/** How many structs are known to have nothing in them that may change (tests). */
+export function plainNow(): i64 {
+  return plain.size as i64;
 }
 
 /** How many are remembered: none, once nothing follows any (tests). */
