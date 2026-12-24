@@ -1,6 +1,5 @@
 // Wayland's and xkbcommon's functions, from their libraries opened at run time: a program then starts where they
-// aren't there. (Velt also leaves a package's system libraries out of debug builds: docs/velt-gaps.md.) Include this
-// in place of their headers; the functions keep their names.
+// aren't there. Include this in place of their headers; the functions keep their names.
 #ifndef VUI_LINUX_LIBS_H
 #define VUI_LINUX_LIBS_H
 
