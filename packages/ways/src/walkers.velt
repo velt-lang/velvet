@@ -8,6 +8,7 @@ import { Avoid } from "./avoid";
 import { Finder } from "./finder";
 import { Ground, NONE } from "./ground";
 import { Near } from "./near";
+import { Place } from "./place";
 import { Sight } from "./sight";
 import { Round, Walker, WalkerOptions } from "./walker";
 
@@ -177,8 +178,7 @@ export class Walkers {
     const { own, at } = w;
     const { ground } = this;
     own.before = w.moved ? own.last : at;
-    const same =
-      own.version === ground.version && own.row !== NONE && ground.open(own.row) && !own.off;
+    const same = own.version === ground.version && own.row !== NONE && !own.off;
     const near = at.distanceTo(own.last) < 1.0;
     if (w.moved) {
       own.velocity = near ? (at - own.last) * (1.0 / dt) : ZERO;
@@ -187,15 +187,20 @@ export class Walkers {
       return false;
     }
     // One that is moved may be a little off the ground, against a wall: it stays on the piece that is nearest.
-    const place =
-      same && near
-        ? this.#sight.slide(ground, own.row, own.last, at)
-        : ground.nearest(at, Infinity);
+    const place = same && near ? this.#sight.slide(ground, own.row, own.last, at) : this.#place(at);
     own.row = place.row;
     own.version = ground.version;
     own.off =
       place.row !== NONE && flat(at, ground.onto(place.row, at)) > (w.moved ? w.radius : 1.0e-6);
     return !near;
+  }
+
+  /** The ground that somebody is on, also when that is shut; else the nearest that is open. */
+  #place(at: Vec3): Place {
+    const row = this.ground.under(at);
+    return row === NONE
+      ? this.ground.nearest(at, Infinity)
+      : { row, at: this.ground.onto(row, at), far: 0.0 };
   }
 
   /** Whose way is no longer there asks again; and who asks comes to the end of the queue. */
@@ -207,7 +212,16 @@ export class Walkers {
       const { own } = this.#all[i];
       if (changed && own.state === "walking" && !own.asks) {
         // (Who didn't reach the goal may now.)
-        own.asks = !own.way.reached && !own.back || !this.ground.keeps(own.way, own.found);
+        own.asks =
+          !own.way.reached && !own.back && !own.leaves || !this.ground.keeps(own.way, own.found);
+      }
+      const stands = own.state === "standing" || own.state === "arrived" || own.state === "stuck";
+      if (changed && stands && !own.asks && own.row !== NONE && !this.ground.open(own.row)) {
+        // The place was shut around it: out, by the way that there is.
+        own.leaves = true;
+        own.was = own.state;
+        own.state = "waiting";
+        own.asks = true;
       }
       if (own.asks && !own.queued && own.state !== "link") {
         own.queued = true;
@@ -231,7 +245,11 @@ export class Walkers {
         // (Asked anew while its search goes on, it gets that way first and the new one after the others.)
         if (!finder.began || finder.look() !== finder.beganAt) {
           own.asks = false;
-          finder.begin(w.at, own.back ? own.rest : own.goal);
+          if (own.leaves) {
+            finder.leave(w.at);
+          } else {
+            finder.begin(w.at, own.back ? own.rest : own.goal);
+          }
           own.found = this.ground.version;
         }
         this.looked += finder.go(this.most - this.looked);
@@ -258,6 +276,12 @@ export class Walkers {
   /** `w` has a way. */
   #begin(w: Walker): void {
     const { own } = w;
+    if (own.leaves && !own.way.reached) {
+      // Shut in: it stays, until something changes.
+      own.leaves = false;
+      own.state = own.was;
+      return;
+    }
     own.next = 0;
     const { length } = own.way;
     if (own.anew) {
@@ -380,9 +404,16 @@ export class Walkers {
       // Others have pushed it round a corner.
       own.asks = true;
     }
-    if (own.next === last && this.#there(i, w, to)) {
+    // (Who leaves ground that is shut isn't out before it stands on ground that is open.)
+    const out = !own.leaves || ground.open(own.row);
+    if (own.next === last && out && this.#there(i, w, to)) {
       own.state = "arrived";
-      if (own.back) {
+      if (own.leaves) {
+        // Out, and what it was before.
+        own.leaves = false;
+        own.state = own.was;
+        own.rest = at;
+      } else if (own.back) {
         // (Nobody needs to hear again that it is there.)
         own.back = false;
       } else {
