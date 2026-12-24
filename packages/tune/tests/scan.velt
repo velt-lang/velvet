@@ -4,17 +4,19 @@ import { describe, expect, it } from "velt/test";
 import { marked, unmarked } from "../src/marks";
 import { scan, Tag } from "../src/scan";
 import { change, Sources } from "../src/sources";
+import { dragged, typed } from "../src/values";
 
 const PAGE = `// A <view> in a comment, and 'half a text.
 import { component } from "velvet";
 const LOOK = { gap: 12.0 };
 type Box<T> = { of: T };
+const same = <T>(a: T): T => a;
 const few = signal<i64>(0), less = (a: i64) => a < few.value && a > 1;
 export const Page = component<{ wide: f64 }>(({ props }) => {
   const parts = "a/b".split(/[/"<]/);
   return () => (
     <>
-      <view style={{ ...LOOK, gap: 12.0, /* its room */ padding: t.space * 2.0, background: rgb(0x112233, 0.5) }}>
+      <view style={{ ...LOOK, gap: 12.0, /* its room, or don't */ padding: t.space * 2.0, background: rgb(0x112233, 0.5) }}>
         <text>Don't "panic"</text>
         <text>{parts.length} left</text>
         <text>Salt &amp; pepper</text>
@@ -90,6 +92,81 @@ describe("the reader", () => {
   });
 });
 
+/** A small file as it was when it was copied, and as it is now. */
+function small(copy: string, now: string = copy): Sources {
+  return files(
+    `export const A = <view>${copy}</view>;\n`,
+    `export const A = <view>${now}</view>;\n`,
+  );
+}
+
+describe("what it isn't sure of", () => {
+  const twin = "<text style={{ gap: 1.0 }}>One</text>";
+  const other = "<text style={{ gap: 3.0 }}>One</text>";
+
+  it("is a twin of a tag that somebody changed or took away", () => {
+    for (const now of [`${other}${twin}`, twin]) {
+      const s = small(`${twin}${twin}`, now);
+      expect(s.write("page.velt#A:1", "style.gap", "1.0", "5.0")).toContain("isn't sure");
+      expect(read()).toBe(`export const A = <view>${now}</view>;\n`);
+    }
+    // While nobody else wrote in it, it knows them by their number.
+    const s = small(`${twin}${twin}`);
+    expect(s.write("page.velt#A:2", "style.gap", "1.0", "3.0")).toBe("");
+    expect(read()).toBe(`export const A = <view>${twin}${other}</view>;\n`);
+  });
+
+  it("is a file with a place twice", () => {
+    expect(() => scan("const a = <view />; const a = <view />;")).toThrow();
+    const all = scan(
+      "const [A, B] = [<view />, 1]; const { c } = { c: <view /> }; const grün = <view />, x = 1; const größe = <view />;",
+    );
+    expect(all.map((t) => t.place).join()).toBe("A:0,c:0,grün:0,größe:0");
+  });
+
+  it("is a constant whose name something else has, or that is in a comment", () => {
+    const of = (source: string): string => files(source, source).constants("page.velt#P:0").join();
+    const line = "const line = { gap: 1.0 };\n";
+    expect(of(`${line}const P = <view style={line}>a line of t{t.line}</view>; // The line.`)).toBe(
+      "page.velt#=line",
+    );
+    expect(of(`${line}const P = rows.map((line) => <view style={line} />);`)).toBe("");
+    expect(of(`${line}const P = rows.map(line => <view style={line} />);`)).toBe("");
+    expect(of(`${line}function P(line: Style) { return <view style={line} />; }`)).toBe("");
+    expect(of("// const line = { gap: 1.0 };\nconst P = <view style={line} />;")).toBe("");
+  });
+
+  it("is an import that isn't there: a file beside this one is in the same folder", () => {
+    const s = files(PAGE, PAGE);
+    mkdirSync(`${COPY}/sub`, { recursive: true });
+    writeFileSync(`${COPY}/q.velt`, "export const line = { gap: 1.0 };\n");
+    writeFileSync(`${COPY}/sub/q.velt`, "export const line = { gap: 2.0 };\n");
+    writeFileSync(
+      `${COPY}/sub/p.velt`,
+      'import { line } from "./q";\nconst P = <view style={line} />;\n',
+    );
+    expect(s.constants("sub/p.velt#P:0").join()).toBe("sub/q.velt#=line");
+    expect(s.users("sub/q.velt#=line", "style.gap").join()).toBe("sub/p.velt#P:0");
+    expect(s.users("q.velt#=line", "style.gap").length).toBe(0);
+    removeSync(`${COPY}/sub`, { recursive: true });
+    removeSync(`${COPY}/q.velt`);
+  });
+});
+
+describe("numbers", () => {
+  it("stay as they are written until they are another", () => {
+    expect(dragged("number", "0.125", 1.0)).toBe("0.125");
+    expect(dragged("number", "1.500", 0.0)).toBe("1.500");
+    expect(dragged("number", "1.125", 3.0)).toBe("2.125");
+    expect(dragged("number", "12.0", -6.0)).toBe("10.0");
+    expect(dragged("number", "3", 6.0)).toBe("5");
+    expect(dragged("share", "2.0", 3.0)).toBe("2.05");
+    expect(typed("1.0", "0.125")).toBe("0.125");
+    expect(typed("1.0", "3")).toBe("3.0");
+    expect(typed("1.0", "3.")).toBe(null);
+  });
+});
+
 describe("constants", () => {
   it("are found in the file and in one beside it, and who has their values", () => {
     const s = files(PAGE, PAGE);
@@ -126,10 +203,11 @@ describe("writing", () => {
 
   it("writes nothing that would be read as something else", () => {
     const tags = scan(PAGE);
-    for (const text of ["a < b", "{b}", "", " a", "&amp;", "a\nb"]) {
+    for (const text of ["a < b", "{b}", "", " a", "&amp;", "a\nb", "a > b", "a } b"]) {
       expect(change(PAGE, tags, 4, "#text", "Save it", text)).toBe(null);
     }
     expect(change(PAGE, tags, 4, "size", "md", 'a" b="c')).toBe(null);
+    expect(change(PAGE, tags, 4, "size", "md", "a\nb")).toBe(null);
     expect(change(PAGE, tags, 0, "style.gap", "12.0", "12.0, x: 3.0")).toBe(null);
     expect(change(PAGE, tags, 0, "style.gap", "13.0", "14.0")).toBe(null);
     expect(change(PAGE, tags, 0, "style....LOOK", "...LOOK", "3.0")).toBe(null);

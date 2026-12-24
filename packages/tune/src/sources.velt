@@ -5,14 +5,15 @@ import {
   copyFileSync,
   existsSync,
   readFileBytesSync,
+  readDirEntriesSync,
   readFileSync,
-  readDirSync,
   realpathSync,
+  removeSync,
   renameSync,
   writeFileSync,
 } from "velt/fs";
 import { apart, unmarked } from "./marks";
-import { Field, scan, STYLE, Tag } from "./scan";
+import { Field, isAlone, read, scan, STYLE, Tag } from "./scan";
 
 const SPREAD = `${STYLE}...`;
 const LOST =
@@ -22,10 +23,14 @@ const LOST =
 class Known {
   text: string;
   tags: Tag[];
+  /** Without its comments and texts. */
+  readonly code: string;
 
   constructor(text: string) {
     this.text = text;
-    this.tags = scan(text);
+    const { tags, code } = read(text);
+    this.tags = tags;
+    this.code = code;
   }
 }
 
@@ -33,6 +38,9 @@ export class Sources {
   readonly #folder: string;
   readonly #copy: string;
   readonly #known: Map<string, Known> = new Map<string, Known>();
+  /** What `#find` and `users` found: a value that is written changes nothing of it. */
+  readonly #constants: Map<string, string> = new Map<string, string>();
+  readonly #users: Map<string, string[]> = new Map<string, string[]>();
 
   /** `folder`: where the app's files are. `copy`: those with the marks, that this program was built from. */
   constructor(folder: string, copy: string) {
@@ -60,8 +68,19 @@ export class Sources {
     return this.#of(file)?.tags.find((t) => t.place === place) ?? null;
   }
 
-  /** The mark of the constant that `code` names in `file`: its own, or one that it imports from a file beside it. "": none. */
   #constant(file: string, code: string): string {
+    const key = `${file} ${code}`;
+    const have = this.#constants.get(key);
+    if (have !== undefined) {
+      return have;
+    }
+    const found = this.#find(file, code);
+    this.#constants.set(key, found);
+    return found;
+  }
+
+  /** The mark of the constant that `code` names in `file`: its own, or one that it imports from a file beside it. "": none. */
+  #find(file: string, code: string): string {
     const own = this.#of(file);
     if (own === null || !/^[A-Za-z_]\w*$/.test(code)) {
       return "";
@@ -69,11 +88,18 @@ export class Sources {
     if (own.tags.some((t) => t.place === `=${code}`)) {
       return `${file}#=${code}`;
     }
-    for (const m of own.text.matchAll(/import \{([^}]*)\} from "\.\/([\w-]+)";/g)) {
+    if (!isAlone(own.code, code)) {
+      return "";
+    }
+    const folder = file.slice(0, file.lastIndexOf("/") + 1.0);
+    for (const m of own.code.matchAll(/\bimport \{([^}]*)\} from "/g)) {
       const names = (m[1] ?? "").split(",").map((n) => n.trim());
-      const other = `${m[2] ?? ""}.velt`;
+      const path = /^\.\/([\w\/-]+)";/.exec(own.text.slice(m.index + m[0].length));
+      const other = `${folder}${path?.[1] ?? ""}.velt`;
       if (
-        names.includes(code) && this.#of(other)?.tags.some((t) => t.place === `=${code}`) === true
+        path !== null &&
+        names.includes(code) &&
+        this.#of(other)?.tags.some((t) => t.place === `=${code}`) === true
       ) {
         return `${other}#=${code}`;
       }
@@ -99,8 +125,13 @@ export class Sources {
 
   /** The marks of the tags whose value `name` comes from the constant `mark`. */
   users(mark: string, name: string): string[] {
+    const have = this.#users.get(`${mark} ${name}`);
+    if (have !== undefined) {
+      return have;
+    }
     const all: string[] = [];
-    for (const file of readDirSync(this.#copy).filter((f) => f.endsWith(".velt"))) {
+    this.#users.set(`${mark} ${name}`, all);
+    for (const file of filesIn(this.#copy, "")) {
       for (const t of this.#of(file)?.tags ?? []) {
         const one = `${file}#${t.place}`;
         if (!t.fields.some((f) => f.name === name) && this.constants(one).includes(mark)) {
@@ -154,14 +185,13 @@ export class Sources {
       }
       let next: string | null = then;
       if (now !== known.text) {
-        // Somebody else wrote in it: the tag is where the whole of its old text stands, if that is in one place only.
+        // Somebody else wrote in it: the tag is where the whole of its old text stands, if that is in one place only; and it was
+        // in no other before, or that one may be the only one left.
         const { at } = known.tags[index];
         const old = known.text.slice(at.from, at.to);
         const tags = scan(now);
-        const found = tags
-          .map((t, i) => now.slice(t.at.from, t.at.to) === old ? i as i64 : -1)
-          .filter((i) => i >= 0);
-        if (found.length !== 1) {
+        const found = having(now, tags, old);
+        if (found.length !== 1 || having(known.text, known.tags, old).length !== 1) {
           return LOST;
         }
         next = change(now, tags, found[0], name, from, to);
@@ -173,6 +203,10 @@ export class Sources {
       const aside = `${real}.tune`;
       copyFileSync(real, aside);
       writeFileSync(aside, next);
+      if (readFileSync(real) !== now) {
+        removeSync(aside);
+        return "The file was changed just now. Nothing was written.";
+      }
       renameSync(aside, real);
       known.text = then;
       known.tags = scan(then);
@@ -181,6 +215,30 @@ export class Sources {
       return e instanceof Error ? e.message : "It can't be written.";
     }
   }
+}
+
+/** Which of `tags` are written as `old`, all of them. */
+function having(text: string, tags: Tag[], old: string): i64[] {
+  const all: i64[] = [];
+  for (let i: i64 = 0; i < tags.length; i++) {
+    if (text.slice(tags[i].at.from, tags[i].at.to) === old) {
+      all.push(i);
+    }
+  }
+  return all;
+}
+
+/** The source files in `folder` and the folders in it, as they are called from there. */
+function filesIn(folder: string, inside: string): string[] {
+  const all: string[] = [];
+  for (const e of readDirEntriesSync(`${folder}/${inside}`)) {
+    if (e.isDirectory()) {
+      all.push(...filesIn(folder, `${inside}${e.name}/`));
+    } else if (e.name.endsWith(".velt")) {
+      all.push(`${inside}${e.name}`);
+    }
+  }
+  return all;
 }
 
 /** Whether `text` written as UTF-8 is `bytes`: else writing it would change more than one means to. */

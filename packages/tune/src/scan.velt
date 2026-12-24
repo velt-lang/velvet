@@ -61,8 +61,9 @@ const BEFORE = [
 ];
 const DECLARES = ["const", "let", "var", "function", "class"];
 
+/** Of a name. Beyond ASCII all are taken for one: `größe`. */
 function isLetter(c: string): bool {
-  return (c >= "a" && c <= "z") || (c >= "A" && c <= "Z") || c === "_" || c === "$";
+  return (c >= "a" && c <= "z") || (c >= "A" && c <= "Z") || c === "_" || c === "$" || c > "\u007F";
 }
 
 function isDigit(c: string): bool {
@@ -85,6 +86,8 @@ class Scanner {
   #count: i64 = 0;
   #depth: i64 = 0;
   readonly #around: string[] = [];
+  /** Comments and texts: no code stands there. */
+  readonly quiet: Span[] = [];
 
   constructor(source: string) {
     this.#s = source;
@@ -100,10 +103,13 @@ class Scanner {
   }
 
   #space(): void {
-    this.#i = behindSpace(this.#s, this.#i, this.#s.length as i64);
+    const from = this.#i;
+    this.#i = behindSpace(this.#s, from, this.#s.length as i64);
+    this.quiet.push({ from, to: this.#i });
   }
 
   #string(quote: string): void {
+    const from = this.#i;
     this.#i += 1;
     for (;;) {
       const c = this.#at(this.#i);
@@ -112,6 +118,7 @@ class Scanner {
       }
       this.#i += c === "\\" ? 2 : 1;
       if (c === quote) {
+        this.quiet.push({ from: from + 1, to: this.#i - 1 });
         return;
       }
     }
@@ -129,6 +136,7 @@ class Scanner {
         this.#code("}");
         this.#i += 1;
       } else {
+        this.quiet.push({ from: this.#i, to: this.#i + 1 });
         this.#i += c === "\\" ? 2 : 1;
         if (c === "`") {
           return;
@@ -245,9 +253,15 @@ class Scanner {
 
   #declare(): void {
     this.#space();
-    const c = this.#at(this.#i);
-    this.#declared = isLetter(c) ? this.#word() : "";
+    const from = this.#i;
+    // `const [A, B] = …` and `const { a } = …` are called by their first name.
+    while (this.#at(this.#i) === "[" || this.#at(this.#i) === "{") {
+      this.#i += 1;
+      this.#space();
+    }
+    this.#declared = this.#word();
     this.#count = 0;
+    this.#i = from;
   }
 
   /** Behind a tag's name, or an attribute's: letters, digits and `-`, and of a tag `.` too. */
@@ -356,7 +370,9 @@ class Scanner {
           throw this.#unsure("a text without an end");
         }
         this.#i = close + 1;
-        const plain = !hasEntity(this.#s.slice(from, close));
+        this.quiet.push({ from, to: close });
+        const text = this.#s.slice(from, close);
+        const plain = !hasEntity(text) && !text.includes("\n");
         fields.push({ name, value: { kind: plain ? "text" : "other", at: { from, to: close } } });
       } else if (quote === "{") {
         const inside = this.#braces();
@@ -424,6 +440,7 @@ class Scanner {
         this.#tag();
         alone = false;
       } else {
+        this.quiet.push({ from: this.#i, to: this.#i + 1 });
         this.#i += 1;
       }
     }
@@ -453,7 +470,8 @@ function textIn(s: string, at: Span): Span | null {
     to -= 1;
   }
   const text = s.slice(from, to);
-  return text === "" || text.includes("\n") || hasEntity(text) ? null : { from, to };
+  // (Velt takes no `>` and no `}` there, and says so.)
+  return text === "" || /[\n>}]/.test(text) || hasEntity(text) ? null : { from, to };
 }
 
 /** What a piece of code is, when it is a value as it stands. */
@@ -555,11 +573,12 @@ function pieceEnd(s: string, from: i64, end: i64, whole: bool = false): i64 {
 }
 
 /** The constants that are an object as it stands, and whose name is declared once in the file. */
-function constants(s: string): Tag[] {
+function constants(s: string, code: string): Tag[] {
   const all: Tag[] = [];
-  for (const m of s.matchAll(/\bconst ([A-Za-z_]\w*)(: \w+)? = \{/g)) {
-    const [name, from] = [m[1] ?? "", (m.index + m[0].length - 1.0) as i64];
-    if ((s.match(new RegExp(`\\b(const|let|function) ${name}\\b`, "g"))?.length ?? 0) !== 1) {
+  for (const m of code.matchAll(/\bconst ([A-Za-z_]\w*)(: \w+)? = \{/g)) {
+    const [name, begin] = [m[1] ?? "", m.index as i64];
+    const from = begin + (m[0].length as i64) - 1;
+    if (!isAlone(code, name)) {
       continue;
     }
     const to = pieceEnd(s, from + 1, s.length as i64, true) + 1;
@@ -567,7 +586,7 @@ function constants(s: string): Tag[] {
     for (const { name: own, value } of fieldsOf(s, { from, to })) {
       fields.push({ name: `${STYLE}${own}`, value });
     }
-    all.push({ name, place: `=${name}`, parent: "", at: { from, to }, named: from, fields });
+    all.push({ name, place: `=${name}`, parent: "", at: { from: begin, to }, named: from, fields });
   }
   return all;
 }
@@ -575,7 +594,58 @@ function constants(s: string): Tag[] {
 /** What the fields of a tag's `style` are called before their own name. */
 export const STYLE = "style.";
 
+/**
+ * Whether `name` means one thing wherever it stands in `code`: it is declared or imported once, and all else that has it is a
+ * style of a tag (`style={name}`, `...name`) or a field of something (`t.name`, `name.gap`). So no parameter has that name.
+ */
+export function isAlone(code: string, name: string): bool {
+  let [declared, all]: [i64, i64] = [0, 0];
+  for (const m of code.matchAll(new RegExp(`\\b${name}\\b`, "g"))) {
+    const at = m.index as i64;
+    const [before, behind] = [code.slice(0, at), code.slice(at + (name.length as i64))];
+    if (/\bconst $/.test(before) || /\bimport \{[^}]*$/.test(before)) {
+      declared += 1;
+    } else if (
+      !(
+        (/\bstyle=\{$/.test(before) && behind.startsWith("}")) ||
+        /\.\.\.$/.test(before) ||
+        /[\w)\]]\??\.$/.test(before) ||
+        behind.startsWith(".")
+      )
+    ) {
+      all += 1;
+    }
+  }
+  return declared === 1 && all === 0;
+}
+
+/** A file's tags, and its text with a space for each letter of its comments and texts. */
+export type Read = { readonly tags: Tag[]; readonly code: string };
+
 /** All tags of `source`, in the order they are written, and then the constants with a style. Throws `Unsure`. */
+export function read(source: string): Read {
+  const s = new Scanner(source);
+  const tags = s.all();
+  const places = new Set<string>();
+  for (const t of tags) {
+    if (places.has(t.place)) {
+      throw new Unsure(`two tags are ${t.place}`);
+    }
+    places.add(t.place);
+  }
+  let [code, end] = ["", 0 as i64];
+  // (They come in the order in which they were passed, but for what a declaration looked at twice.)
+  for (const q of s.quiet.toSorted((a, b) => (a.from - b.from) as f64)) {
+    if (q.to > end) {
+      const from = q.from > end ? q.from : end;
+      code += source.slice(end, from) + " ".repeat((q.to - from) as f64);
+      end = q.to;
+    }
+  }
+  code += source.slice(end);
+  return { tags: [...tags, ...constants(source, code)], code };
+}
+
 export function scan(source: string): Tag[] {
-  return [...new Scanner(source).all(), ...constants(source)];
+  return read(source).tags;
 }
