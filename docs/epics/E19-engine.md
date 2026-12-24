@@ -137,8 +137,9 @@ doll.stop(0.4);                                     // back to the clips, from h
 ```
 
 - A **plan** says which bones get a body, its shape and weight, and how far each joint goes. `humanoid` finds the bones by
-  their names (Mixamo's, a Biped's, Rigify's and the like) and the shapes by the skin; each entry can be changed, and a plan
+  their names (Mixamo's, a Biped's, and others that say what a bone is) and the shapes by the skin; each entry can be changed, and a plan
   can be written by hand for a dog or a crane. If it can't find a bone it says which, and which names it saw.
+  Blender's Rigify calls the whole back `spine`, `spine.001` and so on: finding a chain without names is a later piece.
   Limbs are handles of the plan: `plan.limb("left arm")`, which throws if there is none. Ask once and keep it.
 - A `Ragdoll` is a pose layer: in a step it reads the pose that the clips want, for a picture it writes the one that the
   bodies have. Bones without a body (fingers, face) keep moving by the clip; those between two with one, as the upper ones
@@ -174,18 +175,22 @@ anna.hit(point, impulse);
 |---|---|---|
 | walking | `Character`, clips | a hit that would make all of it 0.35 m/s faster, one of 1.6 m/s, or a fall faster than 5 m/s |
 | staggering | clips, legs and hips by them alone, the rest with weak muscles that come back | the muscles are back (0.9 s), or the hits of one second were too strong |
-| falling | physics alone | it has been still for 0.7 s |
+| falling | physics alone | it has been still for 0.7 s on what it lies on, and there is room to stand up |
 | rising | a clip for lying on the back or the front, faded in from how it lies | the clip ends |
 
-`figure.walk(way)`, `figure.hit(point, impulse)`, `figure.fall()`, `figure.rise()`, `figure.state`, `position`, `facing`. The thresholds
-are options.
+`figure.walk(way)`, `figure.hit(point, impulse)`, `figure.fall()`, `figure.rise()`, `figure.moveTo(place)`, `figure.state`,
+`position`, `facing`. The thresholds are options.
+
+**Room to stand up** is looked for beside the hips, where the movement would begin, then over them, then to eight sides: with
+ground, nothing between that can't be pushed away, and nothing where the person would stand. Without any they stay down and look
+again twice a second. `figure.waits` says why somebody still lies: `"moves"`, `"rests"` or `"room"`.
 
 **Movements** (`moves(plan)`): standing, walking, getting up from the back and from the front. They are our own, a few poses in
 numbers with hands and feet held to the ground by calculation, so there is no data of anybody else and no licence to keep. They
 are worked out for the bones of any model that a plan knows: the city's people get up by them too. A model's own walk can take
 the place of ours.
 
-Not there yet: nobody stumbles because somebody bumps into them, and nobody looks whether there is room to stand up under a table.
+Not there yet: nobody stumbles because somebody bumps into them, and nobody crawls out from under a table.
 
 An **active** ragdoll, which steps to keep its balance and puts its hands out, is a later layer on the same drive. It is the
 hardest part, and nothing before it waits for it.

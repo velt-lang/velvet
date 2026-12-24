@@ -22,6 +22,8 @@ export type RagdollOptions = {
 const USUAL: f64 = 70.0;
 /** No part gets faster by one hit than this, in m/s; what is left goes on to the part it hangs on. */
 const FLUNG: f64 = 9.0;
+/** Faster than this, in m/s, a doll doesn't begin. */
+const MOST: f64 = 100.0;
 /** The weakest and the strongest muscles, in swings a second (`DriveOptions.frequency`). */
 const [LAZY, FIRM] = [1.5, 12.0];
 
@@ -66,7 +68,8 @@ class Places {
  *
  * All of these count from the next `Animator.advance` on. Call that in each step before the physics' `step`, and `show` with
  * the same `t` as for bodies. What it begins from is where its parts were seen last, with the speed they had. While it is on
- * `Animator.every` must be 1. The model may be larger or smaller in the world, but by the same in each direction.
+ * `Animator.every` must be 1 (a `Figure` sees to that). Who puts the root somewhere else at once calls `Animator.snap`, as ever;
+ * without it a doll that begins there has no speed. The model may be larger or smaller in the world, but by the same in each direction.
  *
  * Bones without a body that lie between two with one, as the upper ones of a back, stay as they are when it begins; all
  * others, fingers and faces, go on by the clips.
@@ -101,9 +104,16 @@ export class Ragdoll extends PoseLayer {
   readonly #seen: Places;
   readonly #wanted: Places;
   readonly #wantedBefore: Places;
-  /** Where it lay when it was stopped. */
+  /** Where the root was after the last step. */
+  #stood: Stand = { at: ZERO, turn: Quat.none, size: 1.0 };
+  /**
+   * How it lay when it was stopped, in the model's space: so it goes along with a root that walks on, or that stands on
+   * something that moves. And the turns of the nodes of `#between` and `#free` then.
+   */
   readonly #lay: Places;
-  /** By part: its turn in the world as the clips have it, while `#blend` works. */
+  readonly #layHeld: Quat[] = [];
+  readonly #layLoose: Quat[] = [];
+  /** By part: its turn in the model's space as the clips have it, while `#blend` works. */
   readonly #clips: Quat[] = [];
   /**
    * The same after the last step. A turn is two quaternions, q and -q, and which of them is nearer to how the part lay may
@@ -160,9 +170,11 @@ export class Ragdoll extends PoseLayer {
       if (above && below) {
         this.#between.push(i);
         this.#held.push(Quat.none);
+        this.#layHeld.push(Quat.none);
       } else if (above) {
         this.#free.push(i);
         this.#loose.push(Quat.none);
+        this.#layLoose.push(Quat.none);
       }
     }
   }
@@ -220,8 +232,9 @@ export class Ragdoll extends PoseLayer {
   }
 
   /**
-   * Back to the clips, which take over within `fade` seconds from how it lies. Its bodies are gone from the next step on. Put
-   * the model's root where the clips are to go on first: that isn't seen.
+   * Back to the clips, which take over within `fade` seconds from how it lies; 0: at once. Its bodies are gone from the next
+   * step on. How it lies goes along with the model's root from then on. To go on elsewhere, as to get up, put the root there
+   * and call `Animator.snap` in the same step: that isn't seen.
    */
   stop(fade: f64 = 0.4): void {
     if (this.#wants) {
@@ -244,6 +257,9 @@ export class Ragdoll extends PoseLayer {
   hit(part: i64, at: Vec3, impulse: Vec3): void {
     if (part < 0 || part >= this.#count) {
       throw new RangeError(`ragdoll: there is no part ${part}, of ${this.#count}`);
+    }
+    if (!at.isFinite() || !impulse.isFinite()) {
+      throw new RangeError(`ragdoll: a hit of ${impulse} at ${at} is none`);
     }
     if (this.#bodies.length === 0) {
       if (this.#wants) {
@@ -350,9 +366,17 @@ export class Ragdoll extends PoseLayer {
 
   /** How fast the fastest of its parts moves, in m/s; 0 while it is off. */
   get speed(): f64 {
+    return this.speedOn(null);
+  }
+
+  /** The same seen from a body that carries it, as a lift; null: from the world. */
+  speedOn(carrier: Body | null): f64 {
     let most = 0.0;
     for (const b of this.#bodies) {
-      most = Math.max(most, this.#world.velocity(b).length());
+      const own = this.#world.velocity(b);
+      const moves =
+        carrier === null ? ZERO : this.#world.velocityAt(carrier, this.#world.centerOfMass(b));
+      most = Math.max(most, own.distanceTo(moves));
     }
     return most;
   }
@@ -378,6 +402,7 @@ export class Ragdoll extends PoseLayer {
         this.#left = this.#left < 1.0e-9 ? 0.0 : this.#left;
       }
     }
+    this.#stood = stand;
     // What the clips want, before anything of the doll is in it.
     for (let i: i64 = 0; i < this.#count; i++) {
       const { position, rotation } = pose.modelPlace(this.plan.parts[i].node);
@@ -397,9 +422,10 @@ export class Ragdoll extends PoseLayer {
     }
     if (this.#left > 0.0) {
       for (let i: i64 = 0; i < this.#count; i++) {
-        this.#way[i] = beside(this.#wanted.turn[i], this.#way[i]);
+        const { rotation } = pose.modelPlace(this.plan.parts[i].node);
+        this.#way[i] = beside(rotation, this.#way[i]);
       }
-      this.#blend(pose, stand, this.#left);
+      this.#blend(pose, this.#left);
     }
     this.#remember(pose, stand);
   }
@@ -411,7 +437,7 @@ export class Ragdoll extends PoseLayer {
     }
     const left = this.#leftBefore + (this.#left - this.#leftBefore) * t;
     if (left > 0.0) {
-      this.#blend(pose, standing(pose), left);
+      this.#blend(pose, left);
     }
   }
 
@@ -420,14 +446,23 @@ export class Ragdoll extends PoseLayer {
     if (this.#wants || this.#bodies.length === 0) {
       return;
     }
+    const { at, turn, size } = this.#stood;
+    const back = turn.inverse();
     for (let i: i64 = 0; i < this.#count; i++) {
-      this.#lay.at[i] = this.#world.position(this.#bodies[i]);
-      this.#lay.turn[i] = this.#world.rotation(this.#bodies[i]);
+      this.#lay.at[i] = back.rotate(this.#world.position(this.#bodies[i]) - at) * (1.0 / size);
+      this.#lay.turn[i] = (back * this.#world.rotation(this.#bodies[i])).normalized();
       this.#way[i] = this.#lay.turn[i];
     }
+    for (let k: i64 = 0; k < (this.#between.length as i64); k++) {
+      this.#layHeld[k] = this.#held[k];
+    }
+    for (let k: i64 = 0; k < (this.#free.length as i64); k++) {
+      this.#layLoose[k] = this.#loose[k];
+    }
     this.#clear();
-    this.#leftBefore = 1.0;
-    this.#left = 1.0;
+    // (Without a fade the clips are seen at once, and not on the way there.)
+    this.#left = this.#fade > 0.0 ? 1.0 : 0.0;
+    this.#leftBefore = this.#left;
   }
 
   /** Everything as it is seen after this step, for a beginning in the next one. */
@@ -478,13 +513,16 @@ export class Ragdoll extends PoseLayer {
     // Where it fades out of the last fall it goes to neither place: from what is seen now to what would be seen next.
     const blends = this.#left > 0.0;
     if (blends) {
-      this.#blend(pose, stand, this.#left);
+      this.#blend(pose, this.#left);
     }
     let all = 0.0;
     for (const p of this.plan.parts) {
       all += p.weight;
     }
     const { friction, layers, mask } = this.#options;
+    // Nobody moves so fast: the root was put somewhere else.
+    const put = this.#wanted.at[0].distanceTo(this.#seen.at[0]) > MOST * dt;
+    const each = put ? 0.0 : 1.0 / dt;
     for (let i: i64 = 0; i < this.#count; i++) {
       const p = this.plan.parts[i];
       const [at, turn] = [this.#seen.at[i], this.#seen.turn[i]];
@@ -512,8 +550,8 @@ export class Ragdoll extends PoseLayer {
           rotation: turn,
           mass: this.mass * p.weight / all,
           inertiaScale: p.inertia,
-          velocity: moved * (1.0 / dt),
-          angularVelocity: (next * turn.inverse()).turn() * (1.0 / dt),
+          velocity: moved * each,
+          angularVelocity: (next * turn.inverse()).turn() * each,
           angularDamping: 0.4,
           group: this.group,
           tag: i,
@@ -659,29 +697,27 @@ export class Ragdoll extends PoseLayer {
   }
 
   /** `left` of how it lay, the rest what the clips want. */
-  #blend(pose: Pose, stand: Stand, left: f64): void {
+  #blend(pose: Pose, left: f64): void {
     // Slow at both ends.
     const k = left * left * (3.0 - 2.0 * left);
-    const back = stand.turn.inverse();
     // Before the first is written, as what hangs on it goes along.
     for (let i: i64 = 0; i < this.#count; i++) {
       const { rotation } = pose.modelPlace(this.plan.parts[i].node);
-      this.#clips[i] = beside(stand.turn * rotation, this.#way[i]);
+      this.#clips[i] = beside(rotation, this.#way[i]);
     }
     for (let j: i64 = 0; j < (this.#free.length as i64); j++) {
       const { position, rotation } = pose.place(this.#free[j]);
-      pose.setPlace(this.#free[j], position, rotation.slerp(this.#loose[j], k));
+      pose.setPlace(this.#free[j], position, rotation.slerp(this.#layLoose[j], k));
     }
     for (let j: i64 = 0; j < (this.#between.length as i64); j++) {
       const { position, rotation } = pose.place(this.#between[j]);
-      pose.setPlace(this.#between[j], position, rotation.slerp(this.#held[j], k));
+      pose.setPlace(this.#between[j], position, rotation.slerp(this.#layHeld[j], k));
     }
     for (let i: i64 = 0; i < this.#count; i++) {
       const { node } = this.plan.parts[i];
       const own = pose.modelPlace(node);
-      const at = back.rotate(this.#lay.at[i] - stand.at) * (1.0 / stand.size);
-      const place = i === 0 ? own.position.lerp(at, k) : own.position;
-      pose.setModelPlace(node, place, back * between(this.#clips[i], this.#lay.turn[i], k));
+      const place = i === 0 ? own.position.lerp(this.#lay.at[i], k) : own.position;
+      pose.setModelPlace(node, place, between(this.#clips[i], this.#lay.turn[i], k));
     }
   }
 
