@@ -13,24 +13,59 @@ import {
   writeFileSync,
 } from "velt/fs";
 import { apart, unmarked } from "./marks";
-import { Field, isAlone, read, scan, STYLE, Tag } from "./scan";
+import { insert, Need, Piece, remove } from "./insert";
+import { Field, isAlone, read, scan, Span, STYLE, Tag } from "./scan";
 
 const SPREAD = `${STYLE}...`;
 const LOST =
   "The file was changed, and it isn't sure any more which tag this is. Nothing was written.";
 
-/** A file as it was when the copy with the marks was made, but for what was changed here since: by it a mark's number counts. */
+/** A file as it was when the copy with the marks was made, but for what was changed here since. */
 class Known {
   text: string;
   tags: Tag[];
+  /**
+   * What the running program calls each of them: its place when the copy was made, and "+1", "+2" … for one that was put in here.
+   * So a mark stays the same tag, however many come before it.
+   */
+  ids: string[];
   /** Without its comments and texts. */
-  readonly code: string;
+  code: string;
 
   constructor(text: string) {
     this.text = text;
     const { tags, code } = read(text);
     this.tags = tags;
+    this.ids = tags.map((t) => t.place);
     this.code = code;
+  }
+
+  index(id: string): i64 {
+    return this.ids.indexOf(id) as i64;
+  }
+
+  /** `text` is what stands there now: no tag came or went. */
+  now(text: string): void {
+    const { tags, code } = read(text);
+    [this.text, this.tags, this.code] = [text, tags, code];
+  }
+
+  /** The same, but those in `at` are new, and called `ids`. */
+  with(text: string, at: Span, ids: string[]): void {
+    const old = this.ids.values();
+    const own = ids.values();
+    this.now(text);
+    this.ids = this.tags.map((t) => {
+      const isNew = t.at.from >= at.from && t.at.to <= at.to;
+      return (isNew ? own.next().value : old.next().value) ?? "";
+    });
+  }
+
+  /** The same, but those called `ids` are gone. */
+  without(text: string, ids: string[]): void {
+    const left = this.ids.filter((id) => !ids.includes(id));
+    this.now(text);
+    this.ids = left;
   }
 }
 
@@ -40,6 +75,7 @@ export class Sources {
   readonly #known: Map<string, Known> = new Map<string, Known>();
   /** What `#find` and `users` found: a value that is written changes nothing of it. */
   readonly #constants: Map<string, string> = new Map<string, string>();
+  #next: i64 = 0;
   readonly #users: Map<string, string[]> = new Map<string, string[]>();
 
   /** `folder`: where the app's files are. `copy`: those with the marks, that this program was built from. */
@@ -64,8 +100,10 @@ export class Sources {
 
   /** The tag with that mark, as it is written; null when that isn't known. */
   tag(mark: string): Tag | null {
-    const [file, place] = apart(mark);
-    return this.#of(file)?.tags.find((t) => t.place === place) ?? null;
+    const [file, id] = apart(mark);
+    const known = this.#of(file);
+    const index = known?.index(id) ?? -1;
+    return known === null || index < 0 ? null : known.tags[index];
   }
 
   #constant(file: string, code: string): string {
@@ -132,8 +170,12 @@ export class Sources {
     const all: string[] = [];
     this.#users.set(`${mark} ${name}`, all);
     for (const file of filesIn(this.#copy, "")) {
-      for (const t of this.#of(file)?.tags ?? []) {
-        const one = `${file}#${t.place}`;
+      const known = this.#of(file);
+      if (known === null) {
+        continue;
+      }
+      for (let i: i64 = 0; i < known.tags.length; i++) {
+        const [t, one] = [known.tags[i], `${file}#${known.ids[i]}`];
         if (!t.fields.some((f) => f.name === name) && this.constants(one).includes(mark)) {
           all.push(one);
         }
@@ -160,19 +202,117 @@ export class Sources {
 
   /** Writes `to` where `from` stands as the value `name` of a tag, and nothing else. "" when it did, else why not. */
   write(mark: string, name: string, from: string, to: string): string {
-    const [file, place] = apart(mark);
+    const [file, id] = apart(mark);
     const known = this.#of(file);
-    if (known === null) {
-      return "Its file isn't known.";
-    }
-    const index = known.tags.findIndex((t) => t.place === place) as i64;
-    if (index < 0) {
+    const index = known?.index(id) ?? -1;
+    if (known === null || index < 0) {
       return "Its tag isn't known.";
     }
-    const then = change(known.text, known.tags, index, name, from, to);
+    const make = (text: string, i: i64) => change(text, scan(text), i, name, from, to);
+    const then = make(known.text, index);
     if (then === null) {
       return "The new value can't be written there as it is.";
     }
+    const why = this.#save(file, known, index, then, make);
+    if (why === "") {
+      known.now(then);
+    }
+    return why;
+  }
+
+  /**
+   * Puts `piece` into the tag `mark`, before the `item`th thing between it and its end, and its import. What it is called then, or
+   * why nothing was written.
+   */
+  add(mark: string, item: i64, piece: Piece): Added | string {
+    const [file, id] = apart(mark);
+    const known = this.#of(file);
+    const index = known?.index(id) ?? -1;
+    if (known === null || index < 0) {
+      return "Its tag isn't known.";
+    }
+    const then = insert(known.text, index, item, piece);
+    if (then === null) {
+      return `It can't be put there: ${piece.needs.map((n) => n.name).join(", ")} may be something else in ${file}.`;
+    }
+    const why = this.#save(
+      file,
+      known,
+      index,
+      then.text,
+      (text, i) => insert(text, i, item, piece)?.text ?? null,
+    );
+    if (why !== "") {
+      return why;
+    }
+    const [own, of] = this.#place(known, index, item);
+    const ids: string[] = [];
+    const count = scan(`const a = ${piece.text};`).length;
+    for (let i: i64 = 0; i < count; i++) {
+      this.#next += 1;
+      ids.push(`+${this.#next}`);
+    }
+    const before = { text: known.text, ids: known.ids };
+    known.with(then.text, then.at, ids);
+    this.#users.clear();
+    return {
+      marks: ids.map((i) => `${file}#${i}`),
+      before: of,
+      nth: own,
+      needs: then.added,
+      was: before,
+      then: then.text,
+    };
+  }
+
+  /** How many of ours, and how many of the program's own, are before the `item`th thing in a tag; of ours only those right there. */
+  #place(known: Known, index: i64, item: i64): [i64, i64] {
+    let [own, of]: [i64, i64] = [0, 0];
+    known.tags[index].items.slice(0, item).forEach((it) => {
+      const tag =
+        it.kind === "tag" ? known.tags.findIndex((t) => t.at.from === it.at.from) as i64 : -1;
+      if (tag >= 0 && known.ids[tag].startsWith("+")) {
+        own += 1;
+      } else {
+        [own, of] = [0, of + 1];
+      }
+    });
+    return [own, of];
+  }
+
+  /** Takes out what `add` put in, and its import. "" when it did, else why not: then it still stands there. */
+  take(added: Added): string {
+    const [file, id] = apart(added.marks[0]);
+    const known = this.#of(file);
+    const index = known?.index(id) ?? -1;
+    if (known === null || index < 0) {
+      return "Its tag isn't known.";
+    }
+    // Nothing was done here since but what was undone: then all is as it was, to the letter.
+    const back =
+      known.text === added.then ? added.was.text : remove(known.text, index, added.needs);
+    if (back === null) {
+      return LOST;
+    }
+    const why = this.#save(file, known, index, back, (text, i) => remove(text, i, added.needs));
+    if (why === "") {
+      known.without(back, added.marks.map((m) => apart(m)[1]));
+      this.#users.clear();
+    }
+    return why;
+  }
+
+  /**
+   * Writes `then` in place of what is known of the file. If somebody else wrote in it: what `make` makes of it, given which tag
+   * `index` is in it now; nothing, when that isn't sure. "" when it did, else why not.
+   */
+  #save(
+    file: string,
+    known: Known,
+    index: i64,
+    then: string,
+    make: (text: string, index: i64) => string | null,
+  ): string {
     try {
       const path = `${this.#folder}/${file}`;
       if (!existsSync(path)) {
@@ -185,25 +325,8 @@ export class Sources {
       }
       let next: string | null = then;
       if (now !== known.text) {
-        // Somebody else wrote in it: the tag is where the whole of its old text stands, if that is in one place only; and it was
-        // in no other before, or that one may be the only one left.
-        const { at } = known.tags[index];
-        const old = known.text.slice(at.from, at.to);
-        const tags = scan(now);
-        const found = having(now, tags, old);
-        if (found.length !== 1 || having(known.text, known.tags, old).length !== 1) {
-          return LOST;
-        }
-        // Or its neighbour was changed to look like it: so it is in the same declaration, and when no tag was added or taken
-        // out, it has the same number.
-        const there = tags[found[0]].place;
-        if (there.split(":")[0] !== place.split(":")[0]) {
-          return LOST;
-        }
-        if (tags.length === known.tags.length && there !== place) {
-          return LOST;
-        }
-        next = change(now, tags, found[0], name, from, to);
+        const there = found(known, index, now);
+        next = there < 0 ? null : make(now, there);
       }
       if (next === null) {
         return LOST;
@@ -217,13 +340,46 @@ export class Sources {
         return "The file was changed just now. Nothing was written.";
       }
       renameSync(aside, real);
-      known.text = then;
-      known.tags = scan(then);
       return "";
     } catch (e) {
       return e instanceof Error ? e.message : "It can't be written.";
     }
   }
+}
+
+/** What `Sources.add` did. */
+export type Added = {
+  /** The new tags, the outermost first, in the order in which they are written. */
+  readonly marks: string[];
+  /** Before which of the children that the program itself has there, and behind how many of ours that stand before the same one. */
+  readonly before: i64;
+  readonly nth: i64;
+  readonly needs: readonly Need[];
+  readonly was: { text: string; ids: string[] };
+  readonly then: string;
+};
+
+/** Which tag of `now`, that somebody else wrote in, the known one `index` is; -1 when that isn't sure. */
+function found(known: Known, index: i64, now: string): i64 {
+  // It is where the whole of its old text stands, if that is in one place only; and it was in no other before, or that one may be
+  // the only one left.
+  const { at, place } = known.tags[index];
+  const old = known.text.slice(at.from, at.to);
+  const tags = scan(now);
+  const all = having(now, tags, old);
+  if (all.length !== 1 || having(known.text, known.tags, old).length !== 1) {
+    return -1;
+  }
+  // Or its neighbour was changed to look like it: so it is in the same declaration, and when no tag was added or taken out, it
+  // has the same number.
+  const there = tags[all[0]].place;
+  if (there.split(":")[0] !== place.split(":")[0]) {
+    return -1;
+  }
+  if (tags.length === known.tags.length && there !== place) {
+    return -1;
+  }
+  return all[0];
 }
 
 /** Which of `tags` are written as `old`, all of them. */

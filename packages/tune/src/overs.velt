@@ -2,12 +2,20 @@
 // (jsx-runtime.velt) asks it as each tag is made. Each place is a signal: what is put over it renders the components again that have
 // tags from there, and no others.
 
-import { Element, Signal, signal, Style } from "velvet";
-import type { AttrValue, Child } from "velvet-core/jsx-runtime";
+import { Element, nodes, Signal, signal, Style } from "velvet";
+import { AttrValue, Child, Fragment } from "velvet-core/jsx-runtime";
+import { MARKED } from "./marked";
 import { STYLE, TEXT } from "./scan";
 
-/** A child that isn't in the source, and before which of those that are it stands. */
-type Extra = { readonly id: i64; readonly before: i64; readonly make: () => Element };
+/** A child that the program itself doesn't have there. */
+type Extra = {
+  readonly id: i64;
+  /** Before which of the program's own children it stands. */
+  readonly before: i64;
+  /** How many the program had when this was put in. With another number its new code has come, and with that the child itself. */
+  readonly of: i64;
+  readonly make: () => Element;
+};
 
 /** What is put over the tags of one place: one in a `map` is many tags. */
 class Over {
@@ -15,6 +23,8 @@ class Over {
   readonly names: string[] = [];
   readonly values: any[] = [];
   extras: Extra[] = [];
+  /** How many children the program gave when it rendered last. */
+  given: i64 = -1;
 }
 
 /** So many times what the program says. */
@@ -29,6 +39,8 @@ export class Times {
 export class Overs {
   readonly #places: Map<string, Over> = new Map<string, Over>();
   #next: i64 = 1;
+  /** What the marks in a piece mean, while it is made: those of its tags in the source. */
+  #called: Map<string, string> | null = null;
 
   #at(place: string): Over {
     const have = this.#places.get(place);
@@ -64,12 +76,34 @@ export class Overs {
     }
   }
 
-  /** One more child in the tags of `place`, before the `before`th that the source has. What it gives takes it out again. */
-  add(place: string, before: i64, make: () => Element): () => void {
+  /** What a tag with the mark `place` is to be called. */
+  named(place: string): string {
+    return this.#called?.get(place) ?? place;
+  }
+
+  /** Runs `make`; what it makes is called as `names` say. */
+  calling(names: Map<string, string>, make: () => Element): Element {
+    const outer = this.#called;
+    this.#called = names;
+    try {
+      return make();
+    } finally {
+      this.#called = outer;
+    }
+  }
+
+  /**
+   * One more child in the tags of `place`, before the `before`th that the program has, and behind `nth` of those that were added
+   * there. What it gives takes it out again.
+   */
+  add(place: string, before: i64, make: () => Element, nth: i64 = 0): () => void {
     const o = this.#at(place);
     const id = this.#next;
     this.#next += 1;
-    o.extras = [...o.extras, { id, before, make: () => make() }];
+    const extra: Extra = { id, before, of: o.given, make: () => make() };
+    const same = o.extras.filter((e) => e.before === before);
+    const at = nth < (same.length as i64) ? o.extras.indexOf(same[nth]) : o.extras.length;
+    o.extras = [...o.extras.slice(0, at), extra, ...o.extras.slice(at)];
     o.turn.value += 1;
     return () => {
       o.extras = o.extras.filter((e) => e.id !== id);
@@ -86,8 +120,14 @@ export class Overs {
     return all;
   }
 
-  /** An element's: its attributes and children, which are changed where they are. */
-  element(place: string, names: string[], values: AttrValue[], children: Child[]): void {
+  /** An element's: its attributes and children, which are changed where they are. `holds`: it has elements in it, and is no text. */
+  element(
+    place: string,
+    names: string[],
+    values: AttrValue[],
+    children: Child[],
+    holds: bool = true,
+  ): void {
     const o = this.#at(place);
     // (Whoever renders now does so again when something is put over it.)
     const _ = o.turn.value;
@@ -109,7 +149,10 @@ export class Overs {
         }
       }
     }
-    insert(children, o.extras);
+    if (holds) {
+      o.given = children.length as i64;
+      insert(children, o.extras, o.given);
+    }
   }
 
   /** A component's props. */
@@ -126,25 +169,56 @@ export class Overs {
         props[name] = value instanceof Times ? (props[name] as f64) * (value as Times).by : value;
       }
     }
-    if (o.extras.length > 0) {
-      const given: any = props.children;
-      const children: Element[] =
-        given === undefined
-          ? []
-          : Array.isArray(given) ? [...(given as Element[])] : [given as Element];
-      insert(children, o.extras);
-      props.children = children;
+    const given: any = props.children;
+    if (given !== undefined && typeof given !== "object" && o.extras.length === 0) {
+      // A text alone.
+      o.given = 1;
+      return;
+    }
+    const children: Child[] =
+      given === undefined ? [] : Array.isArray(given) ? (given as any[]).map(one) : [one(given)];
+    o.given = children.length as i64;
+    insert(children, o.extras, o.given);
+    if (children.length > 0) {
+      props.children = children.map((c) => c as Element);
     }
   }
 }
 
-/** From the last on, so that those before it keep their number. */
-function insert<T>(children: T[], extras: Extra[]): void {
-  for (const e of extras.toReversed().toSorted((a, b) => (b.before - a.before) as f64)) {
-    const at = e.before < (children.length as i64) ? e.before : children.length as i64;
-    const made: any = e.make();
-    const _ = children.splice(at, 0, made as T);
+/** What was given as a child, whatever its type was called: a list in it is one element. */
+function one(c: any): Element {
+  return Array.isArray(c) ? Fragment((c as any[]).map(one), null) : c as Element;
+}
+
+/**
+ * Puts them among `children`, of which the program gave `given`. Each of those gets a key by its number: so one that comes
+ * before it doesn't take its place, and with that its state.
+ */
+function insert(children: Child[], extras: Extra[], given: i64): void {
+  for (let i: i64 = 0; i < children.length; i++) {
+    const c = children[i];
+    if (typeof c === "object" && c !== null) {
+      children[i] = keyed(c, `@${i}`);
+    }
   }
+  // From the last on, so that those before it keep their number.
+  for (const e of extras.toReversed().toSorted((a, b) => (b.before - a.before) as f64)) {
+    if (e.of !== given && e.of >= 0) {
+      continue;
+    }
+    const _ = children.splice(e.before < given ? e.before : given, 0, keyed(e.make(), `+${e.id}`));
+  }
+}
+
+/** `c` with `key`, if it has none: in a fragment, when it is a list, or no tag with a mark. */
+function keyed(c: Child, key: string): Element {
+  if (typeof c !== "object" || c === null || Array.isArray(c) || nodes.type[c.id] !== MARKED.type) {
+    return Fragment([c], key);
+  }
+  if (nodes.key[c.id] === null) {
+    nodes.key[c.id] = key;
+  }
+  return c;
 }
 
 function styled(old: AttrValue, name: string, value: any): Style {
