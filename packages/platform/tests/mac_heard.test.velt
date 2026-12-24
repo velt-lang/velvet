@@ -1,0 +1,184 @@
+// platform: what only the Mac's adapter for screen readers does (native/mac/heard.m): who counts as listening, and
+// what beside heard.test.velt AppKit is told. VoiceOver isn't run for it.
+import { App, Window } from "../src/lib";
+import { platform } from "velt/os";
+import { describe, expect, it } from "velt/test";
+import { Heard, Sender } from "velvet-a11y";
+import { sample, SAMPLE_FOCUS, SAMPLE_ROOT, sampleNode } from "../../a11y/src/sample";
+
+function onMac(name: string, run: () => Promise<void>): void {
+  if (platform() === "darwin") {
+    it(name, run);
+  }
+}
+
+/** A ghost that was given the sample, whose nodes were all asked for: so AppKit is told of each. */
+async function withSample(
+  body: (win: Window, sender: Sender) => void | Promise<void>,
+): Promise<void> {
+  await App.run(async (app) => {
+    app.ghostsForTest();
+    const win = app.openWindow({ title: "Sample", width: 800.0, height: 600.0 });
+    const sender = new Sender();
+    win.readerForTest(true);
+    win.hear(sender.update(SAMPLE_ROOT, SAMPLE_FOCUS, sample));
+    win.hearsForTest();
+    win.noticesForTest();
+    await body(win, sender);
+  });
+}
+
+describe("the Mac's adapter", () => {
+  onMac("takes whoever asks for a reader, and nobody before that", async () => {
+    // No ghost: they don't listen to what the Mac's user does. It is never shown. (With VoiceOver on this fails.)
+    const seen = await App.run(async (app) => {
+      const win = app.openWindow({ width: 200.0, height: 100.0, visible: false });
+      const seen: string[] = [];
+      for (let round: i64 = 0; round < 2; round++) {
+        win.sendCloseForTest();
+        for (;;) {
+          const e = await win.next();
+          if (e === null || e.kind === "close") {
+            break;
+          }
+          if (e.kind === "heard") {
+            seen.push(e.on ? "heard" : "not heard");
+          }
+        }
+        seen.push(`"${win.hearsForTest() ?? "no adapter"}"`);
+      }
+      const other = app.openWindow({ width: 200.0, height: 100.0, visible: false });
+      other.sendCloseForTest();
+      for (;;) {
+        const e = await other.next();
+        if (e === null || e.kind === "close") {
+          return seen;
+        }
+        if (e.kind === "heard") {
+          seen.push("the next window too");
+        }
+      }
+    });
+    expect(seen).toEqual(["\"\"", "heard", "\"\"", "the next window too"]);
+  });
+
+  onMac("tells of a menu that closes, and that its items are gone", async () => {
+    await withSample((win, sender) => {
+      const file = sampleNode("menuitem", "File");
+      sender.mark(file);
+      const shut = (id: i64, h: Heard): bool => {
+        const there = sample(id, h);
+        if (id === file) {
+          h.children.length = 1;
+          h.expanded = false;
+        }
+        return there;
+      };
+      win.hear(sender.update(SAMPLE_ROOT, SAMPLE_FOCUS, shut));
+      const lines = (win.noticesForTest() ?? "").trim().split("\n");
+      expect(lines.filter((l) => l.startsWith("gone")).length).toBe(5);
+      expect(lines.filter((l) => !l.startsWith("gone"))).toEqual([
+        "closed menu",
+        "expanded menuitem \"File\"",
+        "children menuitem \"File\"",
+      ]);
+      sender.mark(file);
+      win.hear(sender.update(SAMPLE_ROOT, SAMPLE_FOCUS, sample));
+      expect((win.noticesForTest() ?? "").trim().split("\n")).toEqual([
+        "expanded menuitem \"File\"",
+        "opened menu",
+        "children menuitem \"File\"",
+      ]);
+    });
+  });
+
+  onMac("tells of a new line in a field by the field's value alone", async () => {
+    await withSample((win, sender) => {
+      const letter = sampleNode("textbox", "Letter");
+      const added: i64 = 987654;
+      const look = (id: i64, h: Heard): bool => {
+        if (id === added) {
+          h.role = "paragraph";
+          h.text = "Yours";
+          return true;
+        }
+        const there = sample(id, h);
+        if (id === letter) {
+          h.children.push(added);
+        }
+        return there;
+      };
+      sender.mark(letter);
+      win.hear(sender.update(SAMPLE_ROOT, SAMPLE_FOCUS, look));
+      expect(win.noticesForTest()).toBe("value textbox \"Letter\"");
+    });
+  });
+
+  onMac("takes the item in question for the focus, where the list keeps it", async () => {
+    await withSample((win, sender) => {
+      const [fruits, pear] = [sampleNode("listbox", "Fruits"), sampleNode("option", "Pear")];
+      const look = (id: i64, h: Heard): bool => {
+        const there = sample(id, h);
+        if (id === fruits) {
+          h.active = pear;
+        }
+        return there;
+      };
+      sender.mark(fruits);
+      win.hear(sender.update(SAMPLE_ROOT, fruits, look));
+      const focused = (win.hearsForTest() ?? "").split("\n").filter((l) => l.endsWith(" focused"));
+      expect(focused.map((l) => l.trim())).toEqual([
+        "option \"Pear\" not selected index 41 focused",
+      ]);
+      expect(win.noticesForTest()).toBe("focus option \"Pear\"");
+    });
+  });
+
+  onMac("offers nothing of what is disabled", async () => {
+    await withSample((win, sender) => {
+      const no = sampleNode("button", "No");
+      expect(win.askForTest(no, "focus")).toBe(true);
+      sender.mark(no);
+      const look = (id: i64, h: Heard): bool => {
+        const there = sample(id, h);
+        if (id === no) {
+          h.disabled = true;
+        }
+        return there;
+      };
+      win.hear(sender.update(SAMPLE_ROOT, SAMPLE_FOCUS, look));
+      expect(win.askForTest(no, "focus")).toBe(false);
+    });
+  });
+
+  onMac("puts words where the reader chose just before, until the program says where", async () => {
+    await withSample(async (win, sender) => {
+      const letter = sampleNode("textbox", "Letter");
+      // Asked for at what the tree says is selected, words come by the selection: that is the one just chosen.
+      expect(win.askForTest(letter, "select", 0, 0.0, 3.0)).toBe(true);
+      expect(win.askForTest(letter, "replace", 0, 5.0, 13.0, "x")).toBe(true);
+      sender.mark(letter);
+      const look = (id: i64, h: Heard): bool => {
+        const there = sample(id, h);
+        if (id === letter) {
+          h.caretAt = 4;
+        }
+        return there;
+      };
+      win.hear(sender.update(SAMPLE_ROOT, SAMPLE_FOCUS, look));
+      expect(win.askForTest(letter, "replace", 0, 5.0, 14.0, "y")).toBe(true);
+      win.sendCloseForTest();
+      const asked: string[] = [];
+      for (;;) {
+        const e = await win.next();
+        if (e === null || e.kind === "close") {
+          break;
+        }
+        if (e.kind === "ask") {
+          asked.push(`${e.ask} ${e.which} ${e.x} ${e.y} ${e.text}`);
+        }
+      }
+      expect(asked).toEqual(["select 0 0 3 ", "replace 1 0 3 x", "replace 2 5 14 y"]);
+    });
+  });
+});

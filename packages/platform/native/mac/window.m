@@ -387,6 +387,7 @@ vui_window *vui_window_open(const char *title, double x, double y, double width,
     vui_window_set_position(w, isnan(x) ? vui_window_x(w) : x, isnan(y) ? vui_window_y(w) : y);
     w->x = vui_window_x(w);
     w->y = vui_window_y(w);
+    vui_heard_opened(w);
     // From here on: its first place is no move.
     window.delegate = delegate;
     windows++;
@@ -403,6 +404,7 @@ void vui_window_close(vui_window *w) {
     [w->window orderOut:nil];
     [w->window close];
     w->view->w = NULL;
+    vui_heard_closed(w);
     vui_forget(w);
     [w->view release];
     [w->delegate release];

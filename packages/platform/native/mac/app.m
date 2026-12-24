@@ -116,6 +116,7 @@ int32_t vui_begin(void) {
       vui_watch_interruptions();
     }
     vui_wishes_begin();
+    vui_heard_begin();
     // What an earlier app left unread is not this one's.
     while (vui_next_event().kind != VUI_NONE) {
     }
