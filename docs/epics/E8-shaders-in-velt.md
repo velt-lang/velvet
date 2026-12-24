@@ -1,10 +1,10 @@
-# E8: our 3D shaders in Velt instead of text (a proposal)
+# E8: our 3D shaders in Velt instead of text
 
 **The question:** should the shaders of `packages/scene3d` become functions in Velt (`@gpu`) that the compiler prints as WGSL?
 
-**The answer proposed:** yes, in four steps, each of which stands by itself and may be the last. Steps 1 and 2 now, as they
-give the most and risk no speed. Steps 3 and 4 touch what each pixel of a picture runs through; they are decided once step 1
-has been measured on real cards.
+**Decided (24 December 2026):** yes to steps 0 to 2, which give the most and risk the least speed. Steps 3 and 4 touch what each
+pixel of a picture runs through; they are a new question once step 1 has been measured on real cards. Each step stands by
+itself and may be the last.
 
 ## What there is
 
@@ -90,9 +90,8 @@ of the uniform block. Leaving it in text for good is a sound end, too.
 4. **One step, one round.** The text leaves the round after its function came: until then going back is one line.
 5. **Breaks**, as everywhere: a wrong constant in each function has to be noticed.
 
-## What is to be decided
+## Decided
 
-1. Steps 0 to 2: yes or no.
-2. Whether apps may give their shaders as text for good, or until a certain version. Proposed: for good, as much of what is
-   written about shaders elsewhere is WGSL.
-3. Steps 3 and 4: after the figures of step 1.
+1. Steps 0 to 2 are done, one step a round.
+2. Apps may give their shaders as text for good, as much of what is written about shaders elsewhere is WGSL.
+3. Still open: steps 3 and 4, after the figures of step 1.
