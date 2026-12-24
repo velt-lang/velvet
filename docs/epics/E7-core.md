@@ -46,8 +46,12 @@ reached and used by keyboard, and motion never stutters.
   beyond those seen are made ahead; after a jump they wait for the next frame.
 - What a list holds in place is a row; in a header or footer with no row in sight, that. When the row is gone the
   nearest one left stands in for it, the next before the last. With none left it is at the start again.
-- `items` may be another array or the same one changed: the list keeps a copy. For 100,000 items that costs
-  nothing that can be measured beside the change itself.
+- `items` may be another array or the same one changed: the list keeps a copy. A row put in before a million others
+  costs a few milliseconds, nearly all of it the comparing: the copy (`items.velt`), the sizes (`sums.velt`) and the
+  names of rows without keys (`names.velt`) stand in pieces, of which only those around the change are touched. The
+  comparing is done whenever the list's parent renders: around a very long list render nothing that changes often.
+- Its handle also has `scrollBy`, for what moves by itself, and `view`: which rows are seen, how many exist, and how many
+  of those seen are missing. That is counted by the places, not by what was planned, so it would show a blank row.
 
 ## Fingers: what was decided
 
