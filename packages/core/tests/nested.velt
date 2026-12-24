@@ -4,7 +4,8 @@
 import { Custom, customElement, elements, Place, Stage, Style, Tag, UiEvent } from "../src/lib";
 import { Render } from "../src/component";
 import { Element } from "../src/jsx-runtime";
-import { Key, Mods } from "velvet-platform";
+import { FOCUSED } from "../src/style";
+import { Key, Mods, ScrollPhase } from "velvet-platform";
 import { signal } from "velvet-reactive";
 import { find as findIn } from "./help";
 import { afterEach, describe, expect, it } from "velt/test";
@@ -63,7 +64,8 @@ class Two {
   readonly outer: Stage;
   now: f64 = 0.0;
 
-  constructor(inside: Render, onKey: (e: UiEvent) => void = (_) => {}) {
+  /** `alone`: nothing else on the page takes the focus. */
+  constructor(inside: Render, onKey: (e: UiEvent) => void = (_) => {}, alone: bool = false) {
     const inner = new Stage(400.0, 200.0, 1.0, inside);
     inner.active = false;
     const shown = (): Element => customElement(
@@ -76,14 +78,14 @@ class Two {
     this.inner = inner;
     this.outer = new Stage(300.0, 300.0, 1.0, () => (
       <view label="page" style={{ height: 300.0, scroll: "y" }} onKey={onKey}>
-        <view label="first" style={{ height: 100.0, shrink: 0.0 }} focusable />
+        <view label="first" style={{ height: 100.0, shrink: 0.0 }} focusable={!alone} />
         <view onPress={says("row")} focusable={false} style={{ shrink: 0.0, paddingLeft: 20.0 }}>
           {shown()}
         </view>
-        <view label="last" style={{ height: 600.0, shrink: 0.0 }} focusable />
+        <view label="last" style={{ height: 600.0, shrink: 0.0 }} focusable={!alone} />
       </view>
     ));
-    ends = [this.outer, inner];
+    ends.push(this.outer, inner);
     inner.clock = () => this.now;
     this.outer.clock = () => this.now;
     this.frame();
@@ -300,6 +302,124 @@ describe("a stage in a stage", () => {
     expect(told()).toBe("up cancelled");
     t.inner.pointerButton(false, 20.0, 20.0, 0);
     expect(told().includes("press")).toBe(false);
+  });
+
+  it("has Tab go round in it when nothing else on the page takes the focus", () => {
+    const t = new Two(buttons, (_) => {}, true);
+    const went: string[] = [];
+    for (let i = 0; i < 4; i++) {
+      t.key(Key.Tab);
+      went.push(t.at);
+    }
+    t.key(Key.Tab, Mods.Shift);
+    went.push(t.at);
+    expect(went.join(", ")).toBe("shown a, shown b, shown a, shown b, shown a");
+    t.key(Key.Tab, Mods.Shift);
+    expect(t.at).toBe("shown b");
+  });
+
+  it("shows no focus once Tab has left, and keeps what was composed", () => {
+    const text = signal("");
+    const t = new Two(() => (
+      <input
+        label="field"
+        value={text.value}
+        onInput={(e: UiEvent) => {
+          text.value = e.text;
+        }}
+      />
+    ));
+    t.key(Key.Tab);
+    t.key(Key.Tab);
+    const field = find(t, "field");
+    expect(`${t.at} ${elements.inState(field, FOCUSED)}`).toBe("shown field true");
+    t.outer.compose("ab", { start: 2, end: 2 });
+    t.frame();
+    t.key(Key.Tab);
+    expect(`${t.at} ${elements.inState(field, FOCUSED)}`).toBe("last - false");
+    expect(text.value).toBe("ab");
+  });
+
+  it("has the focus come back to where it was, and by Tab at its start", () => {
+    const t = new Two(() => (
+      <view>
+        <view label="a" focusable onFocus={says("a")} style={{ height: 40.0 }} />
+        <view label="b" focusable onFocus={says("b")} style={{ height: 40.0 }} />
+      </view>
+    ));
+    t.key(Key.Tab);
+    t.key(Key.Tab);
+    t.key(Key.Tab);
+    const last = findIn(t.outer, "last");
+    const shown = findIn(t.outer, "shown");
+    elements.wanted = elements.named(last);
+    t.frame();
+    expect(t.at).toBe("last -");
+    elements.wanted = elements.named(shown);
+    t.frame();
+    expect(t.at).toBe("shown b");
+    elements.wanted = elements.named(findIn(t.outer, "first"));
+    t.frame();
+    const _ = told();
+    t.key(Key.Tab);
+    expect(`${t.at}: ${told()}`).toBe("shown a: a");
+  });
+
+  it("says that something in it wants the focus while it hasn't the keyboard", () => {
+    const open = signal(false);
+    const t = new Two(() => <view>{open.value && <input label="field" autoFocus />}</view>);
+    let asked = 0;
+    t.inner.wanted = () => {
+      asked += 1;
+    };
+    // Through it and out again: from then on it hasn't.
+    t.key(Key.Tab);
+    t.key(Key.Tab);
+    t.key(Key.Tab);
+    open.value = true;
+    t.frame();
+    expect(`${t.at}, ${asked}`).toBe("last field, 1");
+  });
+
+  it("leaves a gesture to whom it began on", () => {
+    const t = new Two(() => (
+      <view label="list" style={{ height: 200.0, scroll: "y" }}>
+        <view style={{ height: 900.0, shrink: 0.0 }} />
+      </view>
+    ));
+    const step = (y: f64, phase: ScrollPhase, dy: f64): void => {
+      t.now += 0.01;
+      const [x, dx, mods, time] = [60.0, 0.0, 0, t.now];
+      const _ = t.outer.scrolled({ x, y, dx, dy, precise: true, phase, mods, time });
+      t.frame();
+    };
+    // The page goes up until the list is under the pointer, and goes on.
+    step(80.0, "begin", 0.0);
+    for (let i = 0; i < 4; i++) {
+      step(80.0, "move", -15.0);
+    }
+    step(80.0, "end", 0.0);
+    expect(`${scrolled(t, "page")} ${scrolled(t, "list")}`).toBe("60 0");
+    // The list, now from 40 to 140, keeps its own, also where it isn't any more.
+    step(100.0, "begin", -10.0);
+    step(100.0, "move", -10.0);
+    step(250.0, "move", -10.0);
+    step(250.0, "end", 0.0);
+    expect(`${scrolled(t, "page")} ${scrolled(t, "list")}`).toBe("60 60");
+    // Steps of a wheel that come together are one gesture too.
+    const other = new Two(() => (
+      <view label="list" style={{ height: 200.0, scroll: "y" }}>
+        <view style={{ height: 900.0, shrink: 0.0 }} />
+      </view>
+    ));
+    for (let i = 0; i < 3; i++) {
+      other.now += 0.01;
+      const [x, y, dx, dy, mods, time] = [60.0, 80.0, 0.0, -15.0, 0, other.now];
+      const _ = other.outer.scrolled({ x, y, dx, dy, precise: false, phase: "wheel", mods, time });
+      other.now += 0.01;
+      other.outer.frame();
+    }
+    expect(scrolled(other, "list")).toBe(0.0);
   });
 
   it("presses nothing with a button that was broken off", () => {
