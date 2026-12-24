@@ -16,7 +16,8 @@ enum {
   VUI_NONE = 0,
   // a: key (GLFW's codes), b: 0 up, 1 down, 2 repeat, c: mods, d: OS key code; x, y: what it types in the user's layout alone
   // and with Shift, whatever else is held, as code points: a dead key its sign, 0 for none or not known. While it types a
-  // character by AltGr both are that, and Control and Alt aren't in mods.
+  // character by AltGr both are that, and Control and Alt aren't in mods; a Mac's Option is Alt, and changes neither. (On a
+  // release they mean nothing.)
   VUI_KEY = 1,
   VUI_TEXT = 2,         // a: a code point typed
   VUI_MOUSE_MOVE = 3,   // x, y; c: mods; z: when, as `vui_now`

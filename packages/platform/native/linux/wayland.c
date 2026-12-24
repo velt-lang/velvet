@@ -252,15 +252,7 @@ void vui_wayland_pressed(uint32_t serial) {
   vui_wayland_clip_input(serial);
 }
 
-int32_t vui_wayland_mods(void) {
-  static const char *const names[] = {XKB_MOD_NAME_SHIFT, XKB_MOD_NAME_CTRL, XKB_MOD_NAME_ALT,
-                                      XKB_MOD_NAME_LOGO, XKB_MOD_NAME_CAPS, XKB_MOD_NAME_NUM};
-  int32_t mods = 0;
-  for (int i = 0; keys && i < 6; i++) {
-    if (xkb_state_mod_name_is_active(keys, names[i], XKB_STATE_MODS_EFFECTIVE) > 0) mods |= 1 << i;
-  }
-  return mods;
-}
+int32_t vui_wayland_mods(void) { return vui_xkb_mods(keys); }
 static void tell_key(uint32_t code, int32_t action) {
   char text[64] = "";
   if (keys && action) xkb_state_key_get_utf8(keys, code + 8, text, sizeof text);

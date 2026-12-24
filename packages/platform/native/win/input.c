@@ -25,7 +25,9 @@ static uint32_t types(WPARAM vk, int code, int shift, int altgr) {
   // 4: a dead key that waits for its letter goes on waiting (Windows 10 1607 and later).
   int n = ToUnicodeEx((UINT)vk, (UINT)code & 0xFF, state, s, 8, 4, GetKeyboardLayout(0));
   if (n == 2 && IS_SURROGATE_PAIR(s[0], s[1])) return 0x10000 + ((s[0] - 0xD800u) << 10) + (s[1] - 0xDC00u);
-  return n == 1 || n < 0 ? s[0] : 0; // below 0: a dead key, its sign
+  if (n < 0) return s[0]; // a dead key, its sign
+  // Pressed by itself a dead key waits already (TranslateMessage comes first), and is asked for once more: both signs come.
+  return n > 0 && n <= 8 ? s[n - 1] : 0;
 }
 // Tells what is printed on the pressed key, and gives `mods` without Control and Alt where they are AltGr: also pressed by
 // hand they are, on a key that has a character there.

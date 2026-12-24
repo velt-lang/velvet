@@ -59,3 +59,13 @@ static uint32_t symbol(uint32_t modifiers, void *code) {
 void vui_xkb_prints(uint32_t code) {
   if (asked) vui_key_symbols((int32_t)code, held, symbol, &code);
 }
+
+int32_t vui_xkb_mods(struct xkb_state *keys_now) {
+  static const char *const names[] = {XKB_MOD_NAME_SHIFT, XKB_MOD_NAME_CTRL, XKB_MOD_NAME_ALT,
+                                      XKB_MOD_NAME_LOGO, XKB_MOD_NAME_CAPS, XKB_MOD_NAME_NUM};
+  int32_t mods = 0;
+  for (int i = 0; keys_now && i < 6; i++) {
+    if (xkb_state_mod_name_is_active(keys_now, names[i], XKB_STATE_MODS_EFFECTIVE) > 0) mods |= 1 << i;
+  }
+  return mods;
+}

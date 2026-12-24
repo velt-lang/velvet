@@ -82,6 +82,8 @@ struct xkb_keymap;
 void vui_xkb_layout(struct xkb_keymap *layout);
 void vui_xkb_held(uint32_t modifiers, uint32_t group);
 void vui_xkb_prints(uint32_t code);
+struct xkb_state;
+int32_t vui_xkb_mods(struct xkb_state *state); // those of `Mods` in it; NULL: none
 void vui_wayland_pinch_start(struct wl_registry *r, uint32_t name);
 void vui_wayland_pinch(struct wl_pointer *pointer); // the seat's; NULL: it has none any more
 // wayland_clip.c
