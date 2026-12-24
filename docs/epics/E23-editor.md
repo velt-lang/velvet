@@ -11,7 +11,7 @@
 6. After step 1: in the gallery one presses on a component, drags a gap or a colour, and finds the change in the source.
 7. After step 3 things in a 3D scene are moved, turned and scaled with handles; after step 5 a level is built that way.
 8. An app that is shipped has nothing of it inside.
-9. It needs a few things from the Velt compiler, two of them for step 1. They are small, but they are not ours to build.
+9. It needs a few things from the Velt compiler, two for step 1, after its version 0.7.0. Till then we mark tags by hand.
 10. **The owner decides:** whether to begin; pages or 3D first (we advise pages, see 7); may Lamplight's level be a file?
 
 ```
@@ -100,13 +100,13 @@ the tag again, and does nothing when it isn't sure.
 | Its language server: names, hover, completion, rename, "go to" | For opening a line. It says nothing of tags and values |
 | Source generators: a function sees a type's fields while it is compiled | Yes, for the panel: a component's props, their types, which may be left out |
 
-**What to ask Velt for,** the smallest things, in this order:
+**What to ask Velt for,** the smallest things, in this order. Velt calls 1, 2 and 4 possible, after 0.7.0, and promises nothing yet:
 
-1. **The place of a tag, told to the TSX runtime, in `velt dev` only.** TypeScript has it: there a development build takes
-   `jsx-dev-runtime` instead of `jsx-runtime`, and gives each call the file, line and column. Without it nothing on the screen
-   can be found in the source for sure. *Needed for step 1.*
-2. **`velt syntax --json <file>`:** the parsed tree with places. The parser and a writer of its tree in binary form are there.
-   *Needed for step 1.* If Velt says no: a reader of our own for tags only, which would always be a little behind the language.
+1. **The place of a tag, told to the TSX runtime, in `velt dev` only,** as TypeScript's `jsx-dev-runtime` gets it. Best is no
+   line but the declaration and the tag's number in it (`buttons.velt#Buttons:7`): then a moved line changes nothing below it.
+   *For step 1.*
+2. **A query for the tags of a file:** `velt syntax tags --json <file>`: each tag's place, its attributes and texts, and for
+   each plain value where it stands. Not the whole tree. *For step 1.*
 3. **`velt dev` tells the program that new code is in.** Today it can't know, and shows it only when it happens to render. *For
    step 2.*
 4. **A text carried over a new start** (below). *For step 2.*
@@ -270,8 +270,9 @@ Choosing, panel, override, undo and writing are the same code for both, so 3D lo
 Each step has tests as everything here has: a stage without a window, events sent, the file compared letter by letter. A limit
 for step 1: 100 moves, each in the next picture, on the gallery's largest page.
 
-Step 1 without the answers from Velt: its first half (override, panel, preview) can be built with marks written on the tags by
-hand, as in the trial. If neither comes within that time, writing the source waits, and the panel says which number to type.
+**Till Velt has 1 and 2 (after 0.7.0)** step 1 is built with marks written on the tags by hand, as in the trial: choosing, the
+panel, dragging, undo and the preview work on the marked pages. Only the writing waits, and the panel says which number to
+type.
 
 **Left out on purpose:** free placing by points; editing handlers and logic by boxes and lines; modelling and painting of
 shapes; animation curves; an editor for people who have no checkout; working together live; a code editor of our own; importing
@@ -284,7 +285,7 @@ from design programs.
   stop.
 - **It writes ugly code,** and people switch it off. It changes a value where it stands, or offers the theme's step first, and
   never writes a file anew.
-- **It depends on Velt:** two wishes before step 1 can write, and faults in `velt dev` that end our apps. Reported with this
+- **It depends on Velt:** two wishes before step 1 can write, after 0.7.0, and faults in `velt dev` that end our apps. Reported with this
   plan.
 - **Overrides lie:** the screen shows a value that the source doesn't have, because writing failed. The panel counts what isn't
   written, in a colour nobody misses, and a restart shows the truth.
