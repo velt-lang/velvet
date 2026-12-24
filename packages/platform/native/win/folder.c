@@ -10,7 +10,8 @@ const char *vui_settings_folder(void) {
   free(kept);
   kept = NULL;
   PWSTR path = NULL;
-  if (SUCCEEDED(SHGetKnownFolderPath(&FOLDERID_RoamingAppData, 0, NULL, &path))) {
+  // Also when it isn't there yet: who writes makes it.
+  if (SUCCEEDED(SHGetKnownFolderPath(&FOLDERID_RoamingAppData, KF_FLAG_DONT_VERIFY, NULL, &path))) {
     kept = vui_narrow(path, (int)wcslen(path));
   }
   CoTaskMemFree(path);
