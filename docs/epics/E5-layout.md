@@ -91,8 +91,9 @@ columns; 1.5 to 5 % more to make a tree and lay it out the first time, and up to
 
 Four columns of `fr(1.0)` with 1,000 real texts of six words: the first frame takes 27 to 35 ms (medians of three runs, a busy machine),
 54 to 79 before a grid laid out first and asked later; by instructions 51 % fewer. It was the words that were shaped twice.
-How often 300 texts are measured in three such columns, where it was 600 before: 300 when every word fits; 401 when the last one has a
-word that doesn't; 604 when none fits; 750 at worst of what was tried, when every second one has such a word.
+How often 300 texts are measured in three such columns, where it was 600 before: 300 when every word fits; when the last one has a word
+that doesn't, 401 with texts of one line and 601 with long ones, which break anew in the narrower columns; 604 when none fits. The worst
+that anybody could build is 901, where each column in turn takes room from the next one, whose last word then no longer fits.
 
 A card that gets higher lays out the whole grid, all cards remembered: 0.2 ms for 1,000. To move only the rows below would save some
 nine tenths of that, but takes the height of every row to be remembered, and holds only where nothing goes over several rows, takes a
