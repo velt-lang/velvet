@@ -1,0 +1,140 @@
+// core (internal): `background`, a function of `useAction` that runs on another thread.
+
+import { currentWorker, workerCount } from "velt/task";
+import { FetchContext } from "./data";
+
+/**
+ * Holds nothing. As the type of a third argument it keeps the function here apart from all others: without it the
+ * compiler takes every closure with two arguments, of which one may be of any type, for one that may cross to
+ * another thread, and refuses handlers all over an app that change what they captured.
+ */
+export class Mark {}
+
+/** What runs there, given the input of `run`. (`mark` is nothing to use: leave it out.) */
+export type Elsewhere<In, T> = (input: In, context: FetchContext, mark: Mark) => T | Promise<T> throws Error;
+
+/** By a thread's number: how many runs it has, under way or waiting. The first thread asks, and each run counts itself out. */
+const taken: shared<Atomic<i64>>[] = [];
+
+/** What `background` gives. */
+export class Background<In, T> {
+  readonly #work: Elsewhere<In, T>;
+
+  constructor(work: Elsewhere<In, T>) {
+    this.#work = work;
+  }
+
+  /** Runs it with what it captured as that is now. */
+  start(input: In, signal: AbortSignal): Promise<T, Error> {
+    const worker = elsewhere();
+    const runs = taken[worker];
+    runs.add(1);
+    return spawn(there<In, T>(this.#work, input, signal, runs.clone()), { worker });
+  }
+}
+
+async function there<In, T>(
+  work: Elsewhere<In, T>,
+  input: In,
+  signal: AbortSignal,
+  runs: shared<Atomic<i64>>,
+): Promise<T, Error> {
+  try {
+    if (signal.aborted) {
+      // It was replaced while it waited for the thread.
+      throw new Error("background: nobody wants the answer any more");
+    }
+    return await work(input, { signal }, new Mark());
+  } finally {
+    runs.add(-1);
+  }
+}
+
+/**
+ * The thread that has the fewest runs. Not this one: it draws. Nor the last, when there is another: sound reads its music and
+ * settings are written there, and a run may keep a thread for long.
+ */
+function elsewhere(): i64 {
+  const [here, n] = [currentWorker(), workerCount()];
+  while (taken.length < n) {
+    taken.push(shared(new Atomic<i64>(0)));
+  }
+  let best = n > 1 ? (here + 1) % n : here;
+  let fewest: i64 = -1;
+  for (let i: i64 = 0; i < (n > 2 ? n - 1 : n); i++) {
+    const runs = taken[i].load();
+    if (i !== here && (fewest < 0 || runs < fewest)) {
+      [best, fewest] = [i, runs];
+    }
+  }
+  return best;
+}
+
+/**
+ * Around the function of a `useAction` that computes for longer than a picture may take: it runs on another
+ * thread, and the window goes on.
+ *
+ * ```tsx
+ * const count = useAction(background((text: string) => words(text)));
+ * ```
+ *
+ * It works on a copy, made as each run begins, of its input and of what it uses from around it. So what it
+ * changes there would be lost, and the compiler refuses it:
+ *
+ *     this closure modifies captured `total`, so it must stay on the task that created it
+ *
+ * Give it back instead, and set it here: `const r = await count.run(text); if (r.ok) { total.value = r.value; }`.
+ *
+ * It must not use a signal or an object signal from around it: give the value to `run`.
+ *
+ * ```tsx
+ * const right = useAction(background((n: i64) => n * 2));      // right.run(size.value)
+ * const wrong = useAction(background((n: i64) => n * size.value));
+ * ```
+ *
+ * With the second one the compiler may refuse handlers anywhere in the app that change what they captured, though they
+ * have nothing to do with it. The second line of the message says where the `background` is, and the mend is there:
+ *
+ *     list.velt:13:5: error: this async closure modifies captured `log`, so it must stay on the task that created it
+ *       --> size.velt:16:30: but it is stored in a `Signal<ToastItem[]>`, which reaches `shared(...)` here
+ *
+ * What the compiler doesn't see:
+ * - A signal of a module, and a `let` or a list that changes at the top of one: whoever uses one keeps all other
+ *   threads from them until it is through, and after each `await` again. THE WINDOW STANDS STILL for as long. Give
+ *   `run` the value here too. Constants are fine.
+ * - A component's `props`, a `computed`, and any object of a class with `[Symbol.dispose]` and no `clone()` can't be
+ *   copied. `background` tries that at once, so the program ends in the setup, each time, and not at a user's first
+ *   press: "panic: cannot copy a function value that captured a `File`: it owns a resource ([Symbol.dispose])
+ *   without a clone() method"; for `props`, "panic: cannot copy an interface value holding a …". Give `run` what
+ *   it needs of them, `count.run(props.text)`, and open a file in the function. As an input such an object can't be
+ *   seen before: that ends the program at the run.
+ *
+ * `(input, { signal }) => …`: `signal.aborted` is true once nobody wants the answer any more: a newer run, a
+ * `reset`, the component's end. That only asks. One that doesn't look runs to its end, and its answer is dropped;
+ * one that writes a file or sends something shouldn't stop halfway through that. A run whose answer counts no more before
+ * it began, or that begins after the component's end, isn't made at all.
+ *
+ * The copy is made on the first thread: 64 MB of bytes take it 13 to 30 ms, an object with 200,000 lines of text 5. What is
+ * so large is better read or made in the function.
+ *
+ * Each run goes to the thread that has the fewest, and never to the last one, where music is read and settings are
+ * written; so with three threads one alone takes runs. With two there is no other: there a long function has to look up now and then,
+ * `await yieldNow()`, or music stops after a second or so.
+ *
+ * If the compiler refuses such a handler without a signal here: somewhere there is a function with three arguments,
+ * the last of a type parameter (`<A, B, C>(a: A, b: B, c: C) => …`), which it takes for one that runs here. Write that
+ * argument's type, or give the function one argument that has all three in it.
+ *
+ * What it throws is in `error`, as from any other. On a computer with one thread it holds up the window after all.
+ * `useData` takes none: docs/velt-gaps.md.
+ */
+export function background<In, T>(work: Elsewhere<In, T>): Background<In, T> {
+  if (workerCount() < 0) {
+    // Never: it is for the compiler, which lets nothing into `shared` that changes what it captured. The
+    // run isn't made of it, as that one would keep what was captured in the setup.
+    const _ = shared(work.clone());
+  }
+  // What can't be copied ends the program here, not first at a run, which may be at a user's.
+  const _ = work.clone();
+  return new Background<In, T>(work);
+}

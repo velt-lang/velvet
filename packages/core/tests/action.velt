@@ -1,6 +1,7 @@
 // core: `useAction`: what a user does, runs that overtake each other, errors, its end.
 import {
   AsyncAction,
+  background,
   component,
   Element,
   RunResult,
@@ -9,7 +10,7 @@ import {
   SupersededError,
   useAction,
 } from "../src/lib";
-import { isFirstThread, workerCount } from "velt/task";
+import { currentWorker, isFirstThread, workerCount } from "velt/task";
 import { describe, expect, it } from "velt/test";
 import { leavesNothing, press } from "./help";
 
@@ -267,6 +268,15 @@ describe("useAction", () => {
   });
 });
 
+/** Until `done`, for 10 s at most; says whether it came. */
+async function until(done: () => bool): Promise<bool> {
+  const end = performance.now() + 10000.0;
+  while (!done() && performance.now() < end) {
+    await sleep(1);
+  }
+  return done();
+}
+
 class Full extends Error {
   left: i64;
 
@@ -276,39 +286,42 @@ class Full extends Error {
   }
 }
 
-/** Works until the first thread has drawn so many pictures: were it that thread's, there would be none. */
-async function heavy(wanted: i64, drawn: shared<Atomic<i64>>): Promise<string> {
-  const end = performance.now() + 10000.0;
-  let sum = 0.0;
-  while (drawn.load() < wanted && performance.now() < end) {
-    sum += Math.sqrt(sum + 1.0);
-  }
-  return `${drawn.load() >= wanted ? "all" : "too few"}, first thread: ${isFirstThread()}`;
+/** What a run in the background tells, and hears: every thread has the same. */
+type Counts = { begun: shared<Atomic<i64>>; told: shared<Atomic<i64>> };
+
+function counts(): Counts {
+  return { begun: shared(new Atomic<i64>(0)), told: shared(new Atomic<i64>(0)) };
 }
 
-/** Always fails. */
-async function fails(left: i64): Promise<i64, Error> {
-  throw new Full(left);
-}
-
-describe("work that an app gives to another thread", () => {
+describe("background", () => {
   // With one thread there is no other to run on.
   if (workerCount() < 2) {
-    console.log("skipped (there is one thread) work that an app gives to another thread");
+    console.log("skipped (there is one thread) background");
     return;
   }
-  const worker = workerCount() - 1;
 
-  it("the window has its pictures meanwhile", async () => {
+  it("the window has its pictures while an action works on another thread", async () => {
+    const PICTURES: i64 = 30;
     const drawn = shared(new Atomic<i64>(0));
+    const count = drawn.clone();
     const got: AsyncAction<string, i64>[] = [];
     const C = component(() => {
-      const action = useAction((wanted: i64) => spawn(heavy(wanted, drawn.clone()), { worker }));
-      got.push(action);
-      return () => <text>{action.loading ? `works ${drawn.load()}` : (action.value ?? "-")}</text>;
+      // It works until it has seen so many pictures: on the first thread there would be none.
+      const heavy = useAction(
+        background((wanted: i64) => {
+          const end = performance.now() + 10000.0;
+          let sum = 0.0;
+          while (count.load() < wanted && performance.now() < end) {
+            sum += Math.sqrt(sum + 1.0);
+          }
+          return `${count.load() >= wanted ? "all" : "too few"}, first thread: ${isFirstThread()}`;
+        }),
+      );
+      got.push(heavy);
+      return () => <text>{heavy.loading ? `works ${drawn.load()}` : (heavy.value ?? "-")}</text>;
     });
     const s = new Stage(300.0, 100.0, 1.0, () => <C />);
-    const run = got[0].run(30);
+    const run = got[0].run(PICTURES);
     while (got[0].loading) {
       s.update();
       s.frame();
@@ -321,22 +334,162 @@ describe("work that an app gives to another thread", () => {
     s.dispose();
   });
 
-  it("an error of one's own class arrives as it was thrown", async () => {
-    const got: AsyncAction<i64, i64>[] = [];
+  it("each run has a plain object as it is then, not as it was in the setup", async () => {
+    const doc = { name: "a" };
+    const got: AsyncAction<string, i64>[] = [];
     const C = component(() => {
-      got.push(useAction((left: i64) => spawn(fails(left), { worker })));
+      const action = useAction(background((n: i64) => `${doc.name} ${n}`));
+      got.push(action);
       return () => <text>x</text>;
     });
     const s = new Stage(300.0, 100.0, 1.0, () => <C />);
-    expect((await got[0].run(7)).ok).toBe(false);
+    expect(told(await got[0].run(10))).toBe("ok a 10");
+    doc.name = "b";
+    s.update();
+    expect(told(await got[0].run(10))).toBe("ok b 10");
+    s.dispose();
+  });
+
+  it("an error of one's own class arrives as it was thrown", async () => {
+    const got: AsyncAction<i64, i64>[] = [];
+    const C = component(() => {
+      got.push(
+        useAction(
+          background((n: i64): i64 => {
+            throw new Full(n);
+          }),
+        ),
+      );
+      return () => <text>x</text>;
+    });
+    const s = new Stage(300.0, 100.0, 1.0, () => <C />);
+    const r = await got[0].run(7);
+    expect(r.ok).toBe(false);
     const e = got[0].error;
     expect(e instanceof Full ? e.left : -1).toBe(7);
     s.dispose();
   });
-});
 
-describe("useAction's signal", () => {
-  it("is never aborted: what was sent is sent", async () => {
+  it(
+    "is asked to stop by a newer run, a reset and the component's end, not when it is through",
+    async () => {
+      const c = counts();
+      const [begun, told] = [c.begun.clone(), c.told.clone()];
+      const got: AsyncAction<i64, bool>[] = [];
+      const C = component(() => {
+        const action = useAction(
+          background((waits: bool, { signal }) => {
+            begun.add(1);
+            const end = performance.now() + 10000.0;
+            while (waits && !signal.aborted && performance.now() < end) {}
+            if (signal.aborted) {
+              told.add(1);
+            }
+            return begun.load();
+          }),
+        );
+        got.push(action);
+        return () => <text>x</text>;
+      });
+      const s = new Stage(300.0, 100.0, 1.0, () => <C />);
+      const action = got[0];
+      const one = action.run(true);
+      expect(await until(() => c.begun.load() === 1)).toBe(true);
+      const two = action.run(false);
+      expect((await one).ok).toBe(false);
+      expect(c.told.load()).toBe(1);
+      expect((await two).ok).toBe(true);
+      const three = action.run(true);
+      expect(await until(() => c.begun.load() === 3)).toBe(true);
+      action.reset();
+      expect((await three).ok).toBe(false);
+      expect(c.told.load()).toBe(2);
+      expect(action.state).toBe("idle");
+      const four = action.run(true);
+      expect(await until(() => c.begun.load() === 4)).toBe(true);
+      s.dispose();
+      expect((await four).ok).toBe(false);
+      expect(c.told.load()).toBe(3);
+    },
+  );
+
+  it("goes to a thread that is free, and leaves the last one to others", async () => {
+    if (workerCount() < 4) {
+      console.log("did nothing (fewer than four threads) goes to a thread that is free");
+      return;
+    }
+    const go = shared(new Atomic<bool>(false));
+    const goes = go.clone();
+    const [long, short]: [AsyncAction<i64, i64>[], AsyncAction<i64, i64>[]] = [[], []];
+    const C = component(() => {
+      const waits = background((_: i64) => {
+        const end = performance.now() + 10000.0;
+        while (!goes.load() && performance.now() < end) {}
+        return currentWorker();
+      });
+      long.push(useAction(waits));
+      short.push(useAction(background((_: i64) => currentWorker())));
+      return () => <text>x</text>;
+    });
+    const s = new Stage(300.0, 100.0, 1.0, () => <C />);
+    const run = long[0].run(0);
+    const on: i64[] = [];
+    // (One behind the long one would be answered after ten seconds.)
+    const start = performance.now();
+    for (let i: i64 = 0; i < 2 * workerCount(); i++) {
+      const r = await short[0].run(0);
+      on.push(r.ok ? r.value : -1);
+    }
+    expect(performance.now() - start < 8000.0).toBe(true);
+    go.store(true);
+    const r = await run;
+    on.push(r.ok ? r.value : -1);
+    expect(on.includes(workerCount() - 1)).toBe(false);
+    expect(on.includes(currentWorker()) || on.includes(-1)).toBe(false);
+    s.dispose();
+  });
+
+  it("one that is replaced before it began, or begins after the end, isn't run", async () => {
+    const c = counts();
+    const go = shared(new Atomic<bool>(false));
+    const [begun, goes] = [c.begun.clone(), go.clone()];
+    const [all, got]: [AsyncAction<i64, i64>[], AsyncAction<i64, i64>[]] = [[], []];
+    const C = component(() => {
+      // Each thread that takes runs has one that stays.
+      for (let i: i64 = 0; i < workerCount(); i++) {
+        const stays = background((_: i64) => {
+          const end = performance.now() + 10000.0;
+          while (!goes.load() && performance.now() < end) {}
+          return currentWorker();
+        });
+        all.push(useAction(stays));
+      }
+      const counts = background((n: i64) => {
+        begun.add(1);
+        return n;
+      });
+      got.push(useAction(counts));
+      return () => <text>x</text>;
+    });
+    const s = new Stage(300.0, 100.0, 1.0, () => <C />);
+    const stay = all.map((a) => a.run(0));
+    const runs = [got[0].run(1), got[0].run(2), got[0].run(3)];
+    go.store(true);
+    expect(told(await runs[2])).toBe("ok 3");
+    expect((await runs[0]).ok || (await runs[1]).ok).toBe(false);
+    expect(c.begun.load()).toBe(1);
+    for (const run of stay) {
+      const r = await run;
+      expect(r.ok).toBe(true);
+      // However many there are, the last thread is left to others.
+      expect(r.ok && workerCount() > 2 && r.value === workerCount() - 1).toBe(false);
+    }
+    s.dispose();
+    expect((await got[0].run(4)).ok).toBe(false);
+    expect(c.begun.load()).toBe(1);
+  });
+
+  it("on the first thread nothing is asked to stop: what was sent is sent", async () => {
     const signals: AbortSignal[] = [];
     const answers = new Answers();
     const got: AsyncAction<string, string>[] = [];
