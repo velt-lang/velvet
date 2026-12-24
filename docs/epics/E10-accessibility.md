@@ -25,8 +25,8 @@ are kept, without the `aria-`. Where ARIA wants an `id`, a `ref` stands: Velvet 
 | `level` | `aria-level` | headings from 1, rows of a tree |
 | `count`, `index` | `aria-setsize`, `aria-posinset` | `count` on the list, `index` on the row, from 0 as in `renderItem` |
 | `sorted` | `aria-sort` | "ascending", "descending" |
-| `popup` | `aria-haspopup` | "menu", "listbox", "dialog" |
-| `activeItem` | `aria-activedescendant` | a `ref`: the item in question while the focus stays in the field |
+| `popup` | `aria-haspopup` | "menu", "listbox", "dialog", "tree", "grid" |
+| `activeItem` | `aria-activedescendant` | a `ref`: the item in question while the focus stays in the field. What has it is looked up when a reader is told, so a `ref` that moves from item to item will do |
 | `live` | `aria-live` | "polite", "assertive"; the roles `status`, `log` and `alert` bring it along |
 | `silent` | `aria-hidden` | it and all in it are for the eye only |
 | `keyShortcuts` | `aria-keyshortcuts` | the keys that do the same, as `keys` takes them: "mod+c". `Menu.Shortcut` gives them to its item, and is `silent` |
