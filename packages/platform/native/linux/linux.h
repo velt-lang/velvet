@@ -75,6 +75,8 @@ void vui_wayland_touch_closed(vui_window *w);
 // wayland_pinch.c
 struct wl_pointer;
 int32_t vui_wayland_mods(void); // wayland.c's
+// keys.c: `vui_key_prints` for a press. `sym` gives the key's symbol with these of X's modifiers, which xkbcommon numbers as X.
+void vui_key_symbols(int32_t code, uint32_t modifiers, uint32_t (*sym)(uint32_t modifiers, void *context), void *context);
 void vui_wayland_pinch_start(struct wl_registry *r, uint32_t name);
 void vui_wayland_pinch(struct wl_pointer *pointer); // the seat's; NULL: it has none any more
 // wayland_clip.c

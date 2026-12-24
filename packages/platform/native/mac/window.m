@@ -234,6 +234,19 @@ static int32_t phase_of(NSEvent *e) {
   [self addCursorRect:self.bounds cursor:cursor ?: NSCursor.arrowCursor];
 }
 
+// What the key types with these held, as a code point; 0: nothing. AppKit has characters of its own for arrows and the like.
+static uint32_t types(NSEvent *e, NSEventModifierFlags held) {
+  NSString *s = [e charactersByApplyingModifiers:held];
+  if (!s.length) {
+    return 0;
+  }
+  unichar c = [s characterAtIndex:0];
+  if (s.length > 1 && CFStringIsSurrogateHighCharacter(c)) {
+    return CFStringGetLongCharacterForSurrogatePair(c, [s characterAtIndex:1]);
+  }
+  return c <= 0x20 || c == 0x7F || (c >= 0xF700 && c <= 0xF8FF) ? 0 : c;
+}
+
 - (void)key:(NSEvent *)e action:(int)action {
   uint8_t *down = &w->keys[e.keyCode & 255];
   if (!action && !*down) {
@@ -245,6 +258,11 @@ static int32_t phase_of(NSEvent *e) {
   ev.b = action;
   ev.c = vui_mods(e.modifierFlags);
   ev.d = e.keyCode;
+  if (action) {
+    // With Command, as menus ask: a layout without Latin letters gives them then, and "Dvorak - QWERTY Command" other ones.
+    ev.x = types(e, NSEventModifierFlagCommand);
+    ev.y = types(e, NSEventModifierFlagCommand | NSEventModifierFlagShift);
+  }
   vui_push(ev);
   vui_wake(NULL);
 }

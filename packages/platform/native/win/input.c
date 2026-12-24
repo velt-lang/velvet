@@ -16,6 +16,30 @@ int32_t vui_mods_now(vui_window *w) {
          (GetKeyState(VK_NUMLOCK) & 1 ? 32 : 0);
 }
 
+// What the key types in the user's layout with Shift or without, and by AltGr, as `vui_key_prints` has it: a code point, 0 for
+// nothing.
+static uint32_t types(WPARAM vk, int code, int shift, int altgr) {
+  BYTE state[256] = {[VK_SHIFT] = shift ? 0x80 : 0, [VK_CONTROL] = altgr ? 0x80 : 0, [VK_MENU] = altgr ? 0x80 : 0,
+                     [VK_NUMLOCK] = (BYTE)(GetKeyState(VK_NUMLOCK) & 1)};
+  wchar_t s[8] = {0};
+  // 4: a dead key that waits for its letter goes on waiting (Windows 10 1607 and later).
+  int n = ToUnicodeEx((UINT)vk, (UINT)code & 0xFF, state, s, 8, 4, GetKeyboardLayout(0));
+  if (n == 2 && IS_SURROGATE_PAIR(s[0], s[1])) return 0x10000 + ((s[0] - 0xD800u) << 10) + (s[1] - 0xDC00u);
+  return n == 1 || n < 0 ? s[0] : 0; // below 0: a dead key, its sign
+}
+// Tells what is printed on the pressed key, and gives `mods` without Control and Alt where they are AltGr: also pressed by
+// hand they are, on a key that has a character there.
+static int32_t printed(WPARAM vk, int code, int32_t mods) {
+  int altgr = (mods & (2 | 4)) == (2 | 4) || (held(VK_RMENU) && held(VK_CONTROL) && !(mods & (2 | 4)));
+  uint32_t c = altgr ? types(vk, code, mods & 1, 1) : 0;
+  if (c > ' ') {
+    vui_key_prints(code, c, c);
+    return mods & ~(2 | 4);
+  }
+  vui_key_prints(code, types(vk, code, 0, 0), types(vk, code, 1, 0));
+  return mods;
+}
+
 static void key(vui_window *w, WPARAM vk, LPARAM lp, int down) {
   if (vk == VK_PROCESSKEY) return; // the input method's
   int code = HIWORD(lp) & (VUI_CODES - 1);
@@ -37,6 +61,7 @@ static void key(vui_window *w, WPARAM vk, LPARAM lp, int down) {
     if (code == 0x36 || !(mods & 1)) vui_told_key(w, 0x36, 0, mods, NULL);
     return;
   }
+  if (down) mods = printed(vk, code, mods);
   // What it types comes as messages of its own. With Control: the letter it has in the user's layout.
   UINT letter = mods & 2 ? MapVirtualKeyW((UINT)vk, MAPVK_VK_TO_CHAR) : 0;
   char text[2] = {letter > ' ' && letter < 0x7F ? (char)letter : 0, 0};
