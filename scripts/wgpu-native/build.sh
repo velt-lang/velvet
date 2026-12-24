@@ -92,7 +92,11 @@ export TZ=UTC
 find . -type f -exec chmod 644 {} + -exec touch -d "@$when" {} +
 files=$(find . -type f | sed 's|^\./||' | LC_ALL=C sort) # (no name has a space)
 if command -v zip > /dev/null; then zip -q -X -D "../$archive" $files
-else "$SYSTEMROOT/System32/tar.exe" -a -c -f "../$archive" $files; fi # Windows' own; Git Bash has no zip
+else
+  # Git Bash has no zip; Windows' own tar makes one. From a plain .tar, or it writes down when each file was made and read as well.
+  tar --format=ustar --owner=0 --group=0 --numeric-owner -c -f ../pack.tar $files
+  "$SYSTEMROOT/System32/tar.exe" -a -c -f "../$archive" @../pack.tar
+fi
 cd "$out"
 ls -l "pack/lib/$lib" "$archive"
 sha256sum "pack/lib/$lib" "$archive"
