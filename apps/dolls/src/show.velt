@@ -1,0 +1,203 @@
+// dolls: `show`, the room in a window.
+
+import { SceneTools } from "velvet-devtools/scene";
+import { FigureKind } from "velvet-figure";
+import { Game } from "velvet-game";
+import { DeviceLostError, Format, reopenGpu, Surface, Texture, TextureUse } from "velvet-gpu";
+import { App, Event, Key, Window } from "velvet-platform";
+import { Renderer } from "velvet-scene3d";
+import { KEYS, Note } from "./note";
+import { Room } from "./room";
+
+/** So much the view turns for a point that the mouse goes, and how near and far it may be. */
+const TURNS: f64 = 0.006;
+const [NEAR, FAR] = [3.5, 16.0];
+
+export type ShowOptions = {
+  width?: f64;
+  height?: f64;
+  visible?: bool;
+  /** Who walks about; without them dummies do. */
+  people?: () => Promise<FigureKind[]>;
+  /** Draws into a texture and not into the window, which may then be hidden: for tests. */
+  offscreen?: bool;
+  /** After each picture. */
+  shown?: (win: Window, play: Play) => void;
+};
+
+/**
+ * The room that is played now, its tools, and what the mouse and the keys do with them. It doesn't hold the game, whose picture
+ * needs it: each call that needs the game gets it.
+ */
+export class Play {
+  readonly #people: readonly FigureKind[];
+  #room: Room;
+  #tools: SceneTools;
+  /** Where the mouse was while the right button holds the view; null: it doesn't. */
+  #held: [f64, f64] | null = null;
+
+  constructor(game: Game, people: readonly FigureKind[]) {
+    this.#people = people;
+    this.#room = new Room(people);
+    this.#tools = this.#enter(game, this.#room, false);
+  }
+
+  get room(): Room {
+    return this.#room;
+  }
+
+  get tools(): SceneTools {
+    return this.#tools;
+  }
+
+  #enter(game: Game, room: Room, shown: bool): SceneTools {
+    game.use(room);
+    game.use(room.people);
+    const { scene, camera, bodies } = room;
+    const tools = game.use(new SceneTools({ scene, camera, bodies, shown }));
+    tools.steer(game.loop);
+    return tools;
+  }
+
+  /** From the start; the view stays. */
+  restart(game: Game): void {
+    const old = this.#room;
+    const { shown } = this.#tools;
+    game.remove(this.#tools);
+    game.remove(old.people);
+    game.remove(old);
+    this.#room = new Room(this.#people);
+    [this.#room.yaw, this.#room.pitch, this.#room.away] = [old.yaw, old.pitch, old.away];
+    this.#tools = this.#enter(game, this.#room, shown);
+    game.loop.redraw();
+  }
+
+  /** What no part of the game took. `width`, `height`: the window's, in points. */
+  event(game: Game, e: Event, width: f64, height: f64): void {
+    const room = this.#room;
+    if (e.kind === "key" && e.pressed && !e.repeat) {
+      if (e.key === Key.Space) {
+        room.limp();
+      } else if (e.key === Key.F) {
+        room.drop();
+      } else if (e.key === Key.R) {
+        this.restart(game);
+      } else if (e.key === Key.T) {
+        this.#tools.shown = !this.#tools.shown;
+        if (!this.#tools.shown) {
+          // Without the tools a game that they stopped looks frozen.
+          game.loop.paused = false;
+        }
+      }
+    } else if (e.kind === "mouseButton") {
+      if (e.button === 0 && e.pressed) {
+        const [x, y] = [e.x / width * 2.0 - 1.0, 1.0 - e.y / height * 2.0];
+        room.push(room.camera.ray(x, y, width / height));
+      } else if (e.button === 1) {
+        this.#held = e.pressed ? [e.x, e.y] : null;
+      }
+    } else if (e.kind === "mouseMove") {
+      const held = this.#held;
+      if (held !== null) {
+        room.yaw -= (e.x - held[0]) * TURNS;
+        room.pitch = Math.min(Math.max(room.pitch + (e.y - held[1]) * TURNS, 0.05), 1.4);
+        this.#held = [e.x, e.y];
+        game.loop.redraw();
+      }
+    } else if (e.kind === "scroll") {
+      room.away = Math.min(Math.max(room.away * Math.exp(-e.dy * 0.004), NEAR), FAR);
+      game.loop.redraw();
+    }
+  }
+}
+
+/** Draws the room into the window, or into a texture in its place. */
+class Painter {
+  readonly #surface: Surface | null;
+  readonly #renderer: Renderer = new Renderer();
+  readonly #note: Note = new Note(KEYS);
+  #own: Texture | null = null;
+
+  constructor(surface: Surface | null) {
+    this.#surface = surface;
+  }
+
+  /** False: there was nothing to draw into. `width`, `height`: in points. */
+  draw(play: Play, width: f64, height: f64, scale: f64): bool {
+    const pixels = (points: f64): i32 => Math.max(Math.round(points * scale), 1.0) as i32;
+    try {
+      const target = this.#next(pixels(width), pixels(height));
+      if (target === null) {
+        return false;
+      }
+      const { room, tools } = play;
+      this.#renderer.render(room.scene, room.camera, target);
+      this.#note.paint(target, scale);
+      tools.paint(target, scale);
+      this.#surface?.present();
+      return true;
+    } catch (e) {
+      if (!(e instanceof DeviceLostError)) {
+        throw e;
+      }
+      // All that is drawn with makes itself again.
+      reopenGpu();
+      return false;
+    }
+  }
+
+  #next(width: i32, height: i32): Texture | null {
+    const surface = this.#surface;
+    if (surface !== null) {
+      surface.configure(width, height);
+      return surface.acquire();
+    }
+    const own = this.#own ?? Texture.create(width, height, Format.Bgra8, TextureUse.Target);
+    this.#own = own;
+    return own;
+  }
+
+  dispose(): void {
+    this.#note.dispose();
+    this.#renderer.dispose();
+    this.#own?.dispose();
+    this.#surface?.dispose();
+  }
+}
+
+/** Opens a window with the room in it, until it is closed. */
+export async function show(app: App, options: ShowOptions = {}): Promise<void> {
+  // First, so that there is no window yet if they can't be read.
+  const people = options.people === undefined ? [] : await options.people();
+  const win = app.openWindow({
+    title: "Dolls",
+    width: options.width ?? 1280.0,
+    height: options.height ?? 800.0,
+    minWidth: 480.0,
+    minHeight: 300.0,
+    visible: options.visible ?? true,
+  });
+  const painter = new Painter(options.offscreen === true ? null : new Surface(win.surfaceHandle));
+  const shown = options.shown ?? ((_, _p) => {});
+  // (Its picture needs the play, which is made with the game: so that comes after it, and is let go of at the end.)
+  const kept: Play[] = [];
+  const game = new Game({
+    physics: (dt) => kept[0].room.bodies.step(dt),
+    picture: () => {
+      const drawn = painter.draw(kept[0], win.width, win.height, win.scale);
+      if (drawn) {
+        shown(win, kept[0]);
+      }
+      return drawn;
+    },
+  });
+  const play = new Play(game, people);
+  kept.push(play);
+  try {
+    await game.run(win, (e) => play.event(game, e, win.width, win.height));
+  } finally {
+    kept.length = 0;
+    painter.dispose();
+    win.close();
+  }
+}

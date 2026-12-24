@@ -1,0 +1,132 @@
+// figure: getting up beside a wall, under something low and on a floor that moves. Each from a few pushes by chance, with a
+// seed; FALLS=200 takes so many of each.
+
+import { describe, expect, it } from "velt/test";
+import { UP, Vec3, vec3 } from "velvet-math";
+import * as physics from "velvet-physics";
+import { DT, Room } from "./help";
+
+const FALLS = parseInt(process.env.FALLS ?? "8") as i64;
+const SEED: i64 = 3;
+
+/** From 0 up to 1, the same for the same numbers. */
+function chance(i: i64, of: i64): f64 {
+  // PCG's multiplier; the upper bits are the good ones.
+  let state = ((SEED * 1000 + i) * 2 + 1) as u64;
+  for (let k: i64 = 0; k <= of; k++) {
+    state = state * (6364136223846793005 as u64) + (1442695040888963407 as u64);
+  }
+  return ((state >> 32) as f64) / 4294967296.0;
+}
+
+function fixed(r: Room, size: Vec3, position: Vec3): physics.Body {
+  const shape = physics.Shape.box(size.x, size.y, size.z);
+  return r.bodies.add({ type: "fixed", shape, position });
+}
+
+function push(r: Room, i: i64): void {
+  const a = chance(i, 0) * 2.0 * Math.PI;
+  const hard = 120.0 + 120.0 * chance(i, 1);
+  const at = r.one.position + UP * (0.6 + 0.9 * chance(i, 2));
+  r.one.hit(at, vec3(Math.sin(a) * hard, 8.0, Math.cos(a) * hard));
+}
+
+describe("a figure gets up", () => {
+  it("on its own side of a thin wall", () => {
+    const wrong: string[] = [];
+    // (From the tenth on: the thirteenth once stood up behind the wall.)
+    for (let i: i64 = 10; i < 10 + FALLS; i++) {
+      const r = new Room({ facing: chance(i, 3) * 6.0 });
+      fixed(r, vec3(20.0, 3.0, 0.2), vec3(0.0, 1.5, -0.7));
+      r.seen();
+      push(r, i);
+      const stood = r.until(() => r.one.state === "walking", 25.0);
+      const { x, z } = r.one.position;
+      const hips = r.bone("hips");
+      if (!stood || z < -0.6 || hips.z < -0.6 || r.worst > 0.08) {
+        wrong.push(`fall ${i}: ${r.one.state} at ${x}, ${z}, ${r.one.waits}, jumps ${r.worst}`);
+      }
+    }
+    expect(wrong.join("; ")).toBe("");
+  });
+
+  it("beside something low and never in it or on it, and says so when it can't", () => {
+    let [out, under] = [0, 0];
+    const wrong: string[] = [];
+    for (let i: i64 = 0; i < FALLS; i++) {
+      // Small boards one can get out from under, and large ones.
+      const wide = i % 2 === 0 ? 0.4 : 6.0;
+      const r = new Room();
+      r.seen();
+      r.one.fall();
+      r.seen();
+      push(r, i);
+      const _ = r.until(() => r.one.waits === "rests", 8.0);
+      const at = r.one.position;
+      const board = fixed(r, vec3(wide, 0.1, wide), vec3(at.x, 0.85, at.z));
+      const stood = r.until(() => r.one.state === "walking", 6.0);
+      const { x, y, z } = r.one.position;
+      if (stood) {
+        out += 1;
+        const beside = Math.max(Math.abs(x - at.x), Math.abs(z - at.z)) > wide * 0.5;
+        if (y > 0.1 || !beside) {
+          wrong.push(`fall ${i}: it stands at ${x}, ${y}, ${z}, under or on ${wide} m`);
+        }
+        continue;
+      }
+      under += 1;
+      if (r.one.waits !== "room" || r.one.rise()) {
+        wrong.push(`fall ${i}: it lies and waits for ${r.one.waits}`);
+      }
+      // Taken away, it gets up by itself.
+      const __ = r.bodies.remove(board);
+      if (!r.until(() => r.one.state === "walking", 6.0)) {
+        wrong.push(`fall ${i}: it stays down with nothing over it`);
+      }
+    }
+    console.log(`${FALLS} under a board: ${out} came out, ${under} waited`);
+    expect(wrong.join("; ")).toBe("");
+    expect(under).toBeGreaterThan(0);
+    expect(out).toBeGreaterThan(0);
+  });
+
+  it("on a floor that moves, and goes along with it", () => {
+    const wrong: string[] = [];
+    for (let i: i64 = 0; i < FALLS; i++) {
+      const r = new Room({ position: vec3(0.0, 1.0, 0.0) });
+      const shape = physics.Shape.box(12.0, 0.2, 12.0);
+      const floor = r.bodies.add({ type: "kinematic", shape, position: vec3(0.0, 0.9, 0.0) });
+      const way = vec3(chance(i, 4) * 2.0 - 1.0, 0.3 * chance(i, 5), 1.0).normalized();
+      let at = vec3(0.0, 0.9, 0.0);
+      const run = () => {
+        at = at + way * DT;
+        r.bodies.moveTo(floor, at);
+        r.seen();
+      };
+      for (let k = 0; k < 30; k++) {
+        run();
+      }
+      push(r, i);
+      let steps = 0;
+      while (r.one.state !== "walking" && steps < 1200) {
+        run();
+        steps += 1;
+      }
+      const beside = r.one.position - at;
+      if (steps >= 1200 || Math.abs(beside.y - 0.1) > 0.05 || r.worst > 0.08) {
+        wrong.push(
+          `fall ${i}: ${r.one.state} after ${steps}, ${beside} from it, jumps ${r.worst} ${r.which}`,
+        );
+      }
+      // Standing it goes along.
+      const before = r.one.position - at;
+      for (let k = 0; k < 60; k++) {
+        run();
+      }
+      if ((r.one.position - at).distanceTo(before) > 0.02) {
+        wrong.push(`fall ${i}: it slides over the floor`);
+      }
+    }
+    expect(wrong.join("; ")).toBe("");
+  });
+});
