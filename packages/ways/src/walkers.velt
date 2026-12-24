@@ -28,6 +28,10 @@ const TRIES: i32 = 3;
 const LOOKS: i64 = 8;
 /** So near, in metres between their sides, one stands by another. */
 const BESIDE: f64 = 0.25;
+/** At so many places around a goal one looks whether there is ground. */
+const PLACES = 32;
+/** The golden angle: turned by it each time, they lie evenly. */
+const GOLDEN = 2.399963229728653;
 
 export type WalkersOptions = {
   /** How many stretches (`Finder.go`) all searches of a step together look at. Default: 1000. */
@@ -64,11 +68,19 @@ export class Walkers {
   readonly #sight: Sight = new Sight();
   readonly #avoid: Avoid = new Avoid();
   readonly #near: Near = new Near();
+  /** Places all over a circle of radius 1, each for as much of it as the others. */
+  readonly #placeX: f64[] = [];
+  readonly #placeZ: f64[] = [];
 
   constructor(ground: Ground, options: WalkersOptions = {}) {
     this.ground = ground;
     this.most = options.most ?? 1000;
     this.#finder = new Finder(ground);
+    for (let k = 0; k < PLACES; k++) {
+      const out = Math.sqrt((k + 0.5) / PLACES);
+      this.#placeX.push(Math.cos(k * GOLDEN) * out);
+      this.#placeZ.push(Math.sin(k * GOLDEN) * out);
+    }
   }
 
   /** How many there are, and how many of them wait for a way. */
@@ -417,14 +429,20 @@ export class Walkers {
         // (Nobody needs to hear again that it is there.)
         own.back = false;
       } else {
-        // Among others who wanted the same it stays; at a place that somebody has only for now it waits for that.
-        own.rest = own.shares ? at : to;
-        own.wait = 1.0;
-        own.reached = own.way.reached;
-        this.events.push({ walker: w, what: "arrived", reached: own.reached });
+        this.#arrive(w, own.shares ? at : to);
       }
     }
     return left;
+  }
+
+  /** `w` is as near to its goal as it gets, and has its place at `rest`: that may be one that somebody else has only for now. */
+  #arrive(w: Walker, rest: Vec3): void {
+    const { own } = w;
+    own.state = "arrived";
+    own.rest = rest;
+    own.wait = 1.0;
+    own.reached = own.way.reached;
+    this.events.push({ walker: w, what: "arrived", reached: own.reached });
   }
 
   /** Whether `w` is where its way ends, or as near as others let it. */
@@ -441,6 +459,7 @@ export class Walkers {
     const near = this.#near;
     const own = flat(w.at, goal);
     w.own.shares = false;
+    w.own.beside = false;
     for (let n: i64 = 0; n < near.count(i); n++) {
       const k = near.at(i, n);
       if (k >= (this.#all.length as i32)) {
@@ -455,7 +474,9 @@ export class Walkers {
       if (stands && between < BESIDE && flat(other.at, goal) < own) {
         // In a line behind the first one they would stand in the way of all others, in a door as well.
         const waits = w.own.still < 1.0 || this.#queues(i, w);
-        if (same && waits && own > this.#wide(w, goal)) {
+        const looks = (this.#tick + (i as i64)) % LOOKS === 0;
+        if (same && waits && !(looks && this.#among(w, goal, own))) {
+          w.own.beside = true;
           return false;
         }
         w.own.shares = same;
@@ -465,14 +486,30 @@ export class Walkers {
     return false;
   }
 
-  /** How far from a goal the last one stands when all who are there, and `w`, stand close around it. */
-  #wide(w: Walker, goal: Vec3): f64 {
+  /** Whether `w`, `far` from a goal, is as near as one gets when all who are there, and `w`, stand close around it. */
+  #among(w: Walker, goal: Vec3, far: f64): bool {
     let many = 1.0;
     for (let k: i64 = 0; k < (this.#all.length as i64); k++) {
       const { own } = this.#all[k];
       many += own.state === "arrived" && flat(own.way.end, goal) < w.radius ? 1.0 : 0.0;
     }
-    return w.radius * (Math.sqrt(many) * 1.6 + 0.5);
+    const wide = w.radius * (Math.sqrt(many) * 1.6 + 0.5);
+    if (far <= wide) {
+      return true;
+    }
+    // Only ground that one sees from there counts: at the end of a corridor, or in a corner, they stand farther away.
+    const { ground } = this;
+    const [row, c] = [ground.under(goal), ground.cell];
+    if (row === NONE) {
+      return true;
+    }
+    let seen = 0.0;
+    for (let k = 0; k < PLACES; k++) {
+      const x = (goal.x + this.#placeX[k] * far) / c;
+      const z = (goal.z + this.#placeZ[k] * far) / c;
+      seen += this.#sight.free(ground, row, goal.x / c, goal.z / c, x, z) ? 1.0 : 0.0;
+    }
+    return far * Math.sqrt(seen / PLACES) <= wide;
   }
 
   /** The speed nearest to `wanted` with which `w` meets nobody for `ahead` seconds. */
@@ -612,7 +649,7 @@ export class Walkers {
       own.still = 0.0;
       return;
     }
-    if (own.shares && flat(w.at, own.way.end) < this.#wide(w, own.way.end)) {
+    if (own.shares && this.#among(w, own.way.end, flat(w.at, own.way.end))) {
       // Pushed on by those who came later, but still among the others: here is as good as there.
       own.rest = w.at;
       own.still = 0.0;
@@ -683,6 +720,12 @@ export class Walkers {
       own.back = false;
       own.rest = own.shares ? w.at : own.rest;
       own.state = "arrived";
+      return;
+    }
+    if (own.beside) {
+      // The others who want the same stand before it: this is as near as it gets.
+      own.shares = true;
+      this.#arrive(w, w.at);
       return;
     }
     own.again += 1;
