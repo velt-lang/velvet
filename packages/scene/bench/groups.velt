@@ -1,0 +1,168 @@
+// bench/groups: what groups drawn apart, blurs and glass cost a frame of 1000 by 800 points at 2 pixels a point:
+// painting the scene, giving it to the GPU, and the GPU's own time. From the root:
+//   scripts/limit.pl 90 velt run --release --backend cranelift packages/scene/bench/groups.velt
+
+import { Format, takeGpuTimes, Texture, TextureUse, timeGpu, waitForGpu } from "velvet-gpu";
+import { BLACK, Renderer, rgb, Scene, transform, WHITE } from "../src/lib";
+
+const FRAMES = 60;
+const VEIL = rgb(0xffffff, 0.5);
+
+/** The machine is shared, so the lower figures say more than the median. */
+function low(times: f64[]): string {
+  const t = times.toSorted((a, b) => a - b);
+  return `${t[0].toFixed(3)} (${t[Math.floor(t.length / 2.0)].toFixed(3)})`;
+}
+
+/** `paint` paints a frame, or only moves what the last one painted and says false. */
+function measure(name: string, paint: (s: Scene, frame: i64) => bool): void {
+  const target = Texture.create(2000, 1600, Format.Bgra8, TextureUse.Target);
+  const scene = new Scene();
+  const renderer = new Renderer();
+  const [painting, giving, gpu]: [f64[], f64[], f64[]] = [[], [], []];
+  const timed = timeGpu(true);
+  let uploads: i64 = 0;
+  for (let i: i64 = 0; i < FRAMES; i++) {
+    const start = performance.now();
+    if (paint(scene, i) || i === 0) {
+      painting.push(performance.now() - start);
+    }
+    const painted = performance.now();
+    renderer.render(scene, target, WHITE);
+    if (i > 0) {
+      giving.push(performance.now() - painted);
+    } else {
+      uploads = renderer.uploads;
+    }
+    waitForGpu();
+    const passes = takeGpuTimes();
+    gpu.push(passes.reduce((sum, p) => sum + p.ms, 0.0));
+  }
+  const _ = timeGpu(false);
+  const sent = (((renderer.uploads - uploads) as f64) / (FRAMES - 1.0)).toFixed(1);
+  console.log(name);
+  console.log(
+    `  painting ${low(painting)}, giving ${low(giving)}, GPU ${timed ? low(gpu) : "?"} ms`,
+  );
+  console.log(
+    `  ${renderer.passes} passes, ${renderer.canvases} textures, items sent ${sent} times a frame`,
+  );
+}
+
+const page = (s: Scene, items: i64): void => {
+  for (let i: i64 = 0; i < items; i++) {
+    s.rect((i % 100) as f64 * 10.0, (i / 100) as f64 * 8.0, 9.0, 7.0, rgb(0x3d63dd + i));
+  }
+};
+
+/** Two things over each other: a group of them fades in a layer. */
+const card = (s: Scene, x: f64, y: f64, w: f64, h: f64): void => {
+  s.rect(x, y, w, h, rgb(0xe5484d), 6.0);
+  s.rect(x + 2.0, y + 2.0, w - 4.0, h - 4.0, VEIL, 4.0);
+};
+
+measure(
+  "one faded card moves over 10,000 things",
+  (() => {
+    let space: i64 = 0;
+    return (s: Scene, frame: i64): bool => {
+      const m = transform((frame % 50) as f64, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0);
+      if (frame > 0) {
+        return !s.turn(space, m);
+      }
+      s.begin(1000.0, 800.0, 2.0);
+      page(s, 10000);
+      space = s.pushSpace(m, { moving: true });
+      const _ = s.pushGroup({ opacity: 0.5 });
+      card(s, 100.0, 100.0, 200.0, 100.0);
+      s.popGroup();
+      s.popSpace();
+      return true;
+    };
+  })(),
+);
+
+measure("1,000 faded cards", (s, frame) => {
+  s.begin(1000.0, 800.0, 2.0);
+  for (let i: i64 = 0; i < 1000; i++) {
+    const _ = s.pushGroup({ opacity: 0.5 });
+    card(s, (i % 25) as f64 * 40.0, (i / 25) as f64 * 20.0, 36.0, 18.0);
+    s.popGroup();
+  }
+  return true;
+});
+
+const rows = (s: Scene, blur: f64): void => {
+  s.begin(1000.0, 800.0, 2.0);
+  page(s, 5000);
+  for (let i: i64 = 0; i < 40; i++) {
+    const [x, y] = [50.0, (i as f64) * 20.0];
+    const _ = s.pushGroup({ behind: { x, y, width: 900.0, height: 16.0, blur, saturate: 1.6 } });
+    s.rect(x, y, 900.0, 16.0, VEIL);
+    s.popGroup();
+  }
+};
+
+measure("40 rows of glass beside each other", (s, frame) => {
+  rows(s, 8.0);
+  return true;
+});
+
+measure("40 rows of glass that only adds colour", (s, frame) => {
+  rows(s, 0.0);
+  return true;
+});
+
+const still = (s: Scene, opacity: f64): void => {
+  s.begin(1000.0, 800.0, 2.0);
+  page(s, 5000);
+  const _ = s.pushGroup({ blur: 10.0, opacity });
+  s.rect(100.0, 100.0, 800.0, 600.0, BLACK);
+  s.popGroup();
+};
+
+measure("a large blur that stays as it is while something else blinks", (s, frame) => {
+  still(s, 1.0);
+  s.rect(10.0, 10.0, 2.0, 16.0, frame % 2 === 0 ? BLACK : WHITE);
+  return true;
+});
+
+measure("a large blur that can't be seen", (s, frame) => {
+  still(s, 0.0);
+  return true;
+});
+
+measure(
+  "a large blur that fades",
+  (() => {
+    let group: i64 = 0;
+    return (s: Scene, frame: i64): bool => {
+      if (frame > 0) {
+        s.fade(group, (frame % 50 + 1) as f64 / 60.0);
+        return false;
+      }
+      s.begin(1000.0, 800.0, 2.0);
+      page(s, 5000);
+      group = s.pushGroup({ blur: 10.0, moving: true });
+      s.rect(100.0, 100.0, 800.0, 600.0, BLACK);
+      s.popGroup();
+      return true;
+    };
+  })(),
+);
+
+measure("a bar of glass above, one below, a button of it", (s, frame) => {
+  s.begin(1000.0, 800.0, 2.0);
+  page(s, 5000);
+  const [width, blur] = [1000.0, 20.0];
+  for (const [x, y, w, h] of [
+    [0.0, 0.0, width, 60.0],
+    [0.0, 740.0, width, 60.0],
+    [900.0, 600.0, 60.0, 60.0],
+  ]) {
+    const _ = s.pushGroup({ behind: { x, y, width: w, height: h, blur, radius: 8.0 } });
+    s.rect(x, y, w, h, VEIL, 8.0);
+    s.popGroup();
+  }
+  return true;
+});

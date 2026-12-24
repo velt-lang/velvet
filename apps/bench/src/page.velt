@@ -1,0 +1,263 @@
+// bench (internal): the page `page`: 5,000 boxes with a text in each on 1440 by 900 points, at two pixels a point,
+// and what lies over them, each by itself: what every kind of pass costs the graphics card. Nobody sees it: it is
+// drawn into a texture. Say `page paced` for frames 8 ms apart, as a display asks for them: the card then runs slower.
+
+import { component, Element, rgb, signal, Signal, Stage, Style, WHITE } from "velvet";
+import {
+  Format,
+  gpuTiming,
+  takeGpuTimes,
+  Texture,
+  TextureUse,
+  timeGpu,
+  waitForGpu,
+} from "velvet-gpu";
+import { Renderer } from "velvet-scene";
+
+const [WIDTH, HEIGHT] = [1440.0, 900.0];
+const COLORS: i64[] = [0x3d63dd, 0xe5484d, 0x30a46c, 0xffb224, 0x8e4ec6];
+const INK = rgb(0x1c2024);
+/** Rounds over all kinds, so that a busy moment doesn't fall on one of them alone; and frames of each. */
+const ROUNDS = 5;
+const [WARM, FRAMES] = [10, 40];
+
+/** What passes are called, in the order they are shown in; those with other names count as "rest". */
+const NAMES: string[] = ["page", "layer", "blur", "copy", "rest"];
+
+const box: Style = {
+  width: 13.0,
+  height: 16.0,
+  radius: 3.0,
+  borderWidth: 1.0,
+  borderColor: rgb(0x8b8d98),
+};
+const card: Style = {
+  position: "absolute",
+  width: 200.0,
+  height: 110.0,
+  radius: 12.0,
+  background: WHITE,
+};
+const cast: Style = { ...card, shadow: { color: rgb(0x000000, 0.3), y: 8.0, blur: 24.0 } };
+
+/** `bare`: without the background, which is one box over all of it. */
+type Kind = { name: string; bare?: bool; page: (tick: Signal<i64>) => Element[] };
+
+function numbers(n: i64): i64[] {
+  const all: i64[] = [];
+  for (let i: i64 = 0; i < n; i++) {
+    all.push(i);
+  }
+  return all;
+}
+
+/** 100 beside each other, 50 below each other. */
+function boxes(style: Style, text: bool): Element {
+  return (
+    <view
+      key="boxes"
+      style={{ direction: "row", wrap: true, columnGap: 1.4, rowGap: 2.0, width: WIDTH }}
+    >
+      {numbers(5000).map((i) => (
+        <view key={i} style={{ ...style, background: rgb(COLORS[i % 5], 0.3) }}>
+          {text && <text style={{ fontSize: 8.0, color: INK }}>{i % 100}</text>}
+        </view>
+      ))}
+    </view>
+  );
+}
+
+function cards(style: Style): Element[] {
+  return numbers(24).map((i) => (
+    <view
+      key={`card ${i}`}
+      style={{
+        ...style,
+        left: 30.0 + ((i % 6) as f64) * 235.0,
+        top: 40.0 + ((i / 6) as f64) * 215.0,
+      }}
+    />
+  ));
+}
+
+const glass = (blur: f64) => (
+  <view
+    key="glass"
+    style={{
+      position: "absolute",
+      left: 480.0,
+      top: 300.0,
+      width: 480.0,
+      height: 300.0,
+      radius: 24.0,
+      background: rgb(0xffffff, 0.4),
+      backdropBlur: blur,
+    }}
+  />
+);
+
+/** Two things over each other, so that it takes a layer to fade them as one. */
+const pile = (style: Style, n: i64) => (
+  <view
+    key="pile"
+    style={{ position: "absolute", left: 100.0, top: 100.0, width: 400.0, height: 300.0, ...style }}
+  >
+    <view
+      style={{
+        ...card,
+        left: 0.0,
+        top: 0.0,
+        width: 300.0,
+        height: 200.0,
+        background: rgb(0x3d63dd),
+      }}
+    />
+    <view
+      style={{
+        ...card,
+        left: 100.0,
+        top: 100.0,
+        width: 300.0,
+        height: 200.0,
+        background: rgb(0xffb224),
+      }}
+    />
+    <text>{n}</text>
+  </view>
+);
+
+type Ticking = { tick: Signal<i64> };
+
+/** Components of their own, so that the boxes aren't rendered with them. */
+const Changing = component<Ticking & { left: f64 }>(
+  ({ props }) => () => pile({ left: props.left, blur: 8.0 }, props.tick.value),
+);
+const Moving = component<Ticking>(
+  ({ props }) => () => pile({ opacity: 0.8, translate: { x: (props.tick.value % 200) as f64 } }, 0),
+);
+
+const page = () => boxes(box, true);
+
+const kinds: Kind[] = [
+  { name: "nothing at all", bare: true, page: () => [] },
+  { name: "nothing but a background", page: () => [] },
+  {
+    name: "boxes, square, no border",
+    page: () => [boxes({ ...box, radius: 0.0, borderWidth: 0.0 }, false)],
+  },
+  { name: "boxes, round", page: () => [boxes({ ...box, borderWidth: 0.0 }, false)] },
+  { name: "boxes, round, a border", page: () => [boxes(box, false)] },
+  { name: "THE PAGE: these with a text", page: () => [page()] },
+  { name: "  and 24 cards", page: () => [page(), ...cards(card)] },
+  { name: "  and 24 cards with a shadow", page: () => [page(), ...cards(cast)] },
+  { name: "  and glass, blur 4", page: () => [page(), glass(4.0)] },
+  { name: "  and glass, blur 20", page: () => [page(), glass(20.0)] },
+  { name: "  and a blurred pile, still", page: () => [page(), pile({ blur: 8.0 }, 0)] },
+  {
+    name: "  and a blurred pile, changing",
+    page: (tick) => [page(), <Changing key="changing" tick={tick} left={100.0} />],
+  },
+  {
+    name: "  and a faded pile that moves",
+    page: (tick) => [page(), <Moving key="moving" tick={tick} />],
+  },
+  {
+    name: "ALL: shadows, glass 20, both piles",
+    page: (tick) => [
+      page(),
+      ...cards(cast),
+      <Moving key="moving" tick={tick} />,
+      <Changing key="changing" tick={tick} left={900.0} />,
+      glass(20.0),
+    ],
+  },
+];
+
+/** Of one kind: for each of `NAMES` its ms in every frame, those of all passes, and the CPU's. */
+type Times = { passes: f64[][]; all: f64[]; cpu: f64[]; count: i64; lost: i64 };
+
+async function frames(kind: Kind, times: Times, paced: bool): Promise<void> {
+  const tick = signal<i64>(0);
+  const s = new Stage(WIDTH, HEIGHT, 2.0, () => (
+    <view
+      style={{
+        background: kind.bare === true ? undefined : rgb(0xf2f2f5),
+        width: WIDTH,
+        height: HEIGHT,
+      }}
+    >
+      {kind.page(tick)}
+    </view>
+  ));
+  const renderer = new Renderer();
+  const target = Texture.create(2880, 1800, Format.Bgra8, TextureUse.Target);
+  const untimed = gpuTiming().untimed;
+  for (let i = 0; i < WARM + FRAMES; i++) {
+    tick.value += 1;
+    const _ = s.update();
+    s.frame();
+    const start = performance.now();
+    renderer.render(s.scene, target, WHITE);
+    const took = performance.now() - start;
+    waitForGpu();
+    if (paced) {
+      await sleep(8);
+    }
+    const passes = takeGpuTimes();
+    if (i < WARM) {
+      continue;
+    }
+    const sums = NAMES.map((_) => 0.0);
+    for (const p of passes) {
+      const at = NAMES.indexOf(p.name);
+      sums[at < 0 ? NAMES.length - 1 : at] += p.ms;
+    }
+    sums.forEach((ms, n) => {
+      times.passes[n].push(ms);
+    });
+    times.all.push(sums.reduce((a, b) => a + b, 0.0));
+    times.cpu.push(took);
+    times.count = passes.length;
+  }
+  times.lost += gpuTiming().untimed - untimed;
+  s.dispose();
+  renderer.dispose();
+  target.dispose();
+}
+
+/** The lowest and the middle one. */
+function low(ms: f64[]): string {
+  const t = ms.toSorted((a, b) => a - b);
+  const middle = t[Math.floor(t.length / 2.0)];
+  return middle === 0.0 ? "-" : `${t[0].toFixed(2)} (${middle.toFixed(2)})`;
+}
+
+export async function pageCosts(paced: bool): Promise<void> {
+  if (!timeGpu(true)) {
+    console.log("this GPU can't be timed");
+    return;
+  }
+  const all: Times[] = kinds.map(
+    (_) => ({ passes: NAMES.map((_) => [] as f64[]), all: [], cpu: [], count: 0, lost: 0 }),
+  );
+  for (let round = 0; round < ROUNDS; round++) {
+    for (let k: i64 = 0; k < kinds.length; k++) {
+      await frames(kinds[k], all[k], paced);
+    }
+  }
+  const _ = timeGpu(false);
+  console.log(
+    `2880 by 1800 pixels, ms: best (median) of ${ROUNDS} times ${FRAMES} frames${paced ? ", 8 ms apart" : ""}`,
+  );
+  const row = (cells: string[]) => cells
+    .map((c, i) => (i === 0 ? c.padEnd(36) : c.padStart(14)))
+    .join("");
+  console.log(row(["", ...NAMES, "GPU, all", "CPU, giving", "passes"]));
+  kinds.forEach((k, i) => {
+    const t = all[i];
+    const lost = t.lost > 0 ? `  ${t.lost} passes not timed` : "";
+    console.log(
+      `${row([k.name, ...t.passes.map(low), low(t.all), low(t.cpu), `${t.count}`])}${lost}`,
+    );
+  });
+}

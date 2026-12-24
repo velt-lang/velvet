@@ -115,6 +115,8 @@ Where names are needed, `Object.keys(p as Record<string, any>)` is allowed.
   Tests that throw at each place, in core (`tests/async.velt`) and in an app (`apps/hello/tests/errors.test.velt`), show
   what is caught. `VELT_SEMA_TIMINGS=1 velt check` prints "any_calls started over without the flag" for such a
   program, but not for every one.
+- No fault, but easily met: `using x` of a value that something else still holds disposes of it when the last holder
+  lets go, not at the end of the block (Velt's `semantics.md`, "Compatibility").
 - An error can't leave a proxy's `get` or `set` at all: a wrong `model` tells the component's `errorScope` itself.
 - An element's `ref` takes a `ref()` only, a component's a function too. SignalX takes both on both. Attribute
   values are one union, and that can hold one function type (`Fn`): `(element: UiElement | null) => void` beside it
