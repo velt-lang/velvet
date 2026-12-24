@@ -358,6 +358,11 @@ one for each piece, drawn once when the list is opened, so some 40 small texture
 wish 3 of section 2), so that the piece put in by the tools goes in the same moment as the one of the source comes. Until Velt
 tells us, the piece of the tools stays until the program is started again. It must never be there twice: that is a test.
 
+**A restart before that build:** the piece is in the source, so it is simply there: `scripts/tune.sh` makes the copy with the
+marks and builds it anew each time. What the tools had put in ends with the program. Only a program started again without a
+build would lack it: so the tools compare the source with the copy as they start, and when it is newer they say "Built from
+older files: start scripts/tune.sh".
+
 **Undo:** a step with two sides, as for a value: shown (put in, or taken out) and written (the tag and its import, or neither).
 If somebody changed the new tag by hand meanwhile, undo takes it out of the picture only, and the panel says what still stands
 in the file.
@@ -374,8 +379,8 @@ in the file.
 A tag is moved into another declaration only if all in it is plain: else it may name something that isn't there (`t.space`,
 `props`).
 
-**For the owner to decide,** after trying step 1: whether 4a is next; whether a dropped component should come with a filled-in
-example, as planned, or empty; and whether taking out and moving (4b) matter more than the list.
+**For the owner to decide,** after trying step 1: whether 4a is next, or taking out and moving (4b) before the list. A dropped
+component comes with its filled-in example.
 
 ## Appendix: what we ask of Velt, exactly
 
