@@ -242,14 +242,61 @@ by how a name begins, as in a menu). Looks: `listbox`, `listboxItem`; the box is
 ### 2c: `Toast`
 
 ```tsx
-const toast = useToaster();
+<Toast.Viewport placement="bottom-end" />                 // once, near the app's root
+
+const toast = useToaster();                               // in a setup
 toast.create({ title: "Saved", color: "success" });
 toast.create({ title: "Deleted", action: { label: "Undo", onPress: undo } });
 ```
 
-`Toast.Viewport placement="bottom-end"` stands once near the app's root. In `zero` one calls `toast()` from anywhere; here it
-is asked for in a setup, as all that is provided.
-From core: `Later`, its clock, for components outside of it. Looks: `toast`.
+In `zero` one calls `toast()` from anywhere; here it is asked for in a setup, as all that is provided. Without a provider the
+program has one, so an app needs only the viewport.
+
+**What goes where.** Core gets `Toasts`, the queue by the window's clock, which knows ids, times and why one goes, and
+nothing of what a toast shows: it is given a function that draws it. And `ToastStack`, where they stand: a layer over all
+others, the pointer, the focus and the keys. The kit has `Toaster` with titles, colours and actions, and the looks `toast`.
+
+**Its times**, in milliseconds, as a tooltip's delays:
+
+| | Here | `zero` |
+|---|---|---|
+| How long one stays | 5,000, or its own `duration`; `Infinity`: until it is closed | the same |
+| It begins | when it is seen, not while it waits for room | the same |
+| How many at once | 5 (`max`, at least 1); the others wait in the order they came | the same |
+| It stands still for all, and goes on with what was left | while the pointer is on one, the focus is in one, a finger holds one, or the window hasn't the keyboard | the same, and while the page is hidden |
+| After that at least | 1,000: it isn't to go just as one lets go of it | what was left, however little |
+| `update` with a `duration` | its time begins anew; without one it runs on | the same |
+| `create` with an `id` that is there | changes that one | the same |
+| What came, what goes | enters and leaves by its style; the others glide to their new places; with less motion at once | the design's |
+
+**Its keys and presses.** The focus never comes by itself: whoever types goes on typing.
+
+| | On one of them, or in it | Elsewhere |
+|---|---|---|
+| F8 (`hotkey`, `null` for none) | the next older one, round | to the newest. With none there, and under a modal dialog, it is the app's |
+| Tab, Shift+Tab | to its buttons, then to the next one's; after the last out of the stack | comes by them last, as they are the last in the window |
+| Escape | closes this one, and nothing else | not theirs: it closes the topmost layer below them |
+| Enter, Space | on a button its press; on the toast nothing | |
+| A press on the action | its `onPress`, then it closes; `e.stop()` keeps it. `zero` leaves it open, though "Undo" has been done then | |
+| A press on the cross | closes it | |
+| A press beside them | | not theirs: it closes no toast, and one on a toast closes no menu or dialog below |
+| Dragged to its side of the window | goes with 50 points or by a quick flick, and glides back otherwise. The other way it gives a little. A press on a button is no drag | |
+
+**Where the focus goes** when the one that has it closes: to the next in the stack, else to the one before, and from the last
+back to where it was before it came to them.
+
+**Why it went**, for `onDismiss`, once: "timeout", "close", "action" (`zero` has none, as it stays), "escape", "swipe",
+"program" (`zero`: "programmatic").
+
+**Over a modal dialog** a toast is seen, also one that came after it, and can be pressed, which closes nothing below. Its keys stay
+the dialog's.
+
+**For a reader**: the stack is a `region` called "Notifications". A toast is a `status`, which waits until one has read on, or with
+`role: "alert"` an `alert`, which interrupts. Its time is to stand still while the reader is on it, too: when E10 can tell.
+
+**The order of the work:** the queue with its clock; the stack with its layer, places and focus; the kit's looks, page and
+pictures; dragging; `toast.promise(p, { loading, success, error })`, one toast that says how a promise went.
+Later, if somebody asks: a stack that lies in cards until the pointer comes, other directions to drag in.
 
 ### 2d: `Table`, `TreeView`
 
