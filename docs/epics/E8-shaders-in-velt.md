@@ -1,0 +1,98 @@
+# E8: our 3D shaders in Velt instead of text (a proposal)
+
+**The question:** should the shaders of `packages/scene3d` become functions in Velt (`@gpu`) that the compiler prints as WGSL?
+
+**The answer proposed:** yes, in four steps, each of which stands by itself and may be the last. Steps 1 and 2 now, as they
+give the most and risk no speed. Steps 3 and 4 touch what each pixel of a picture runs through; they are decided once step 1
+has been measured on real cards.
+
+## What there is
+
+About 1,100 lines of WGSL in strings, in 32 pieces (round 32). They are joined by `#include` and by replacing marks (`LOOKS`, `SHINES`,
+`UNLIT`) for each kind of surface. A mistake shows when a test makes that kind of shader. The bytes of each uniform block are
+written by hand, by index, and nothing but a picture tells when they don't fit.
+
+## What it gives
+
+1. **Mistakes at build time**, at their line, also in kinds of surfaces that no test draws.
+2. **The bytes by themselves**: the struct that Velt code fills is the one that the shader reads.
+3. **One function for both sides.** A test calls it on the processor, without a card, for one pixel. The sky's colour, a
+   shadow, a particle's step can also be asked for in the program.
+4. **For apps**: a `Shader`'s `surface`, `vertex` and `light` are functions beside the component, with the editor's help. Today
+   they are text.
+
+What it does not give: faster pictures. Nor does all text go: entry points, bindings and the choice between kinds of surfaces
+stay ours, in short WGSL around the functions.
+
+## What is known already
+
+Trials on a compiler that isn't ours yet, drawn into whole floats beside our own text, on Linux with a GPU in software. The
+last two columns are the instructions that the card is given (SPIR-V, calls taken in, loops counted once, without mere moves).
+
+| What | Numbers that differ | Ours | Velt's |
+|---|---|---|---|
+| Shadows of sun and spot, whole | none | 849 | 901 |
+| Light from the sky, by roughness | none | 27 | 30 (40 before a struct was padded) |
+| A surface with five images | none | 36 | 38 |
+| The sky blurred, a pixel's 256 looks | at most 0.000008 | 98 | 141 |
+| The sharp enlarging | none | 359 | 402 |
+| The blur behind glass | none | 67 | 72 |
+| Hearth's fire, whole | at most 0.0000006 | 833 | 986 |
+
+Pixels without a colour, results in two images, samples of depth and six faces in one pass were right to the last bit too. The
+processor gives nearly the same, but not for noise that is the fraction of a large number: neon's grain was 5 of 255 steps off.
+Not tried: the loop over the lamps, bloom, the finishing pass, bones, and any real card.
+
+## What it costs
+
+- **Speed.** 6 to 18 % more instructions in most, 44 % in one. Two causes are known. `Math.pow` also works for numbers below
+  0, which ours never are. A struct whose size is no multiple of 16 is read number by number. Both can be avoided: by
+  multiplying out, by padding. The compiler has no `clamp`, `smoothstep` or `mix` for single numbers, so those are written
+  out. A driver may take much of this out again, or not: 26 instructions too many on the way of a lamp cost up to 10 % on an
+  Intel card, and nothing on the two others. So counting warns; only measuring decides.
+- **Dependence on a young compiler.** Twice within a day a new version of it wanted another field from `packages/gpu`, and
+  nothing built until that was there. Everything stays on the pinned version.
+- **Two ways at once** for as long as it lasts: some functions in text, some in Velt. The text calls the printed functions, so
+  they go together, but whoever reads has to know both.
+- **Not known:** how much longer the package takes to build, and what the printed text does to the time Windows takes to
+  compile a pipeline.
+
+## The order
+
+**0. What has to be there first.** A pin with small arrays, results as structs, `null` for a pixel, textures of depth, cube
+maps, and arrays in uniform memory and of textures: all are built and were tried here, none of them is in round 32's compiler. And
+`packages/gpu` learns to make pipelines that draw, and to bind textures and structs, from such a function: today it runs those
+over arrays of numbers. The trials did this by hand.
+
+**1. What is made once, or once a picture** (about 380 lines): the sky's images, bloom, resolving, enlarging and the finishing
+pass. Few kinds, each a pass of its own, easy to compare and to take back. *Done when* no picture changes and the three cards
+are measured.
+
+**2. Own shaders and effects for apps.** `new Shader({ surface })` takes a function as well as text; text stays. The engine's
+own surface needs no change for it. *Done when* the sea and the flags of our tests exist both ways with the same picture, and
+the errors name the app's line.
+
+**3. Shadows, fog, and what small things in the air ask** (about 200 lines).
+
+**4. The surface itself** (about 480 lines): materials, the lamps' loop, corners with bones, the shadows' casters. Last, as each
+pixel pays for it, and as its kinds are what replacing marks does well: they would become constants of the pipeline or `bool`s
+of the uniform block. Leaving it in text for good is a sound end, too.
+
+## How we prove that no picture changes
+
+1. **Function beside text.** As long as both exist a test draws both over the same inputs into whole floats and compares every
+   number; the bound is 0.00001, and a function that can be the same to the bit has to be. A third run on the processor. This is
+   what the trials did; the tests are written for a good part of steps 1 and 3.
+2. **Every picture that is kept**, written out before and after, the same to the byte on Linux. On the Mac and on Windows the
+   pictures kept there.
+3. **Speed: each step on the Mac, NVIDIA and Intel** with `scripts/round-cost.sh`, the step before against it. More than 3 % in
+   any scene goes back to text, or to the owner. The count of instructions goes with each pull request, as a warning.
+4. **One step, one round.** The text leaves the round after its function came: until then going back is one line.
+5. **Breaks**, as everywhere: a wrong constant in each function has to be noticed.
+
+## What is to be decided
+
+1. Steps 0 to 2: yes or no.
+2. Whether apps may give their shaders as text for good, or until a certain version. Proposed: for good, as much of what is
+   written about shaders elsewhere is WGSL.
+3. Steps 3 and 4: after the figures of step 1.
