@@ -1,6 +1,6 @@
 # E23: a visual editor for scenes and for pages
 
-**Status:** a plan. Nothing is built; what was tried is told where it counts.
+**Status:** a plan, of which step 1 is being built (`packages/tune`, `scripts/tune.sh`); what was tried is told where it counts.
 
 **In ten lines.**
 1. The editor is tools inside the running app, for development only: press on something, see its values, change them.
