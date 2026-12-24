@@ -1,0 +1,180 @@
+// scene3d (a trial): velt/gpu's matrices beside the renderer's blocks and beside velvet-math's `Mat4`: where each number lies,
+// which way the columns go, and the same places on the card and on the processor.
+
+import { gpuBlock, GpuCode, GpuType, vec3f, Vec3f, vec4f, Vec4f } from "velt/gpu";
+import { Buffer, BufferUse, ComputePass, hasGpu, Pipeline, submit, waitForGpu } from "velvet-gpu";
+import { Mat4, Quat, vec3 } from "velvet-math";
+import { describe, expect, it } from "velt/test";
+import { narrow, NUMBERS, Paint, SEEN, seen, View, WHOLE } from "./matrices";
+
+const MANY: i64 = 5000;
+
+/** Each number with its place, in numbers of 4 bytes: "to_clip.c0.y 1". */
+function places(type: GpuType, at: i64, before: string): string[] {
+  return type.fields.flatMap((f) =>
+    f.type.fields.length == 0
+      ? [`${before}${f.name} ${(at + f.offset) / 4}`]
+      : places(f.type, at + f.offset, `${before}${f.name}.`));
+}
+
+const block = <F>(code: GpuCode<F>) => gpuBlock(code.params.filter((p) => p.kind === "value" && !p.index));
+
+const TO_CLIP: Mat4 = Mat4.perspective(0.9, 1.6, 0.1, 100.0) *
+  Mat4.compose(vec3(0.5, -1.0, -7.0), Quat.fromAxisAngle(vec3(0.0, 1.0, 0.0), 0.7), vec3(1.0, 1.0, 1.0));
+const PLACE: Mat4 = Mat4.compose(
+  vec3(1.0, 2.0, 3.0),
+  Quat.fromAxisAngle(vec3(1.0, 0.0, 0.0), 0.4),
+  vec3(2.0, 0.5, 1.5),
+);
+const v = (k: f64): Vec4f => vec4f(k as f32, (k + 0.25) as f32, (k * 0.5) as f32, (1.0 - k) as f32);
+const VIEW: View = {
+  to_clip: narrow(TO_CLIP),
+  lens: narrow(PLACE),
+  eye: v(1.0),
+  lights: 1.0,
+  levels: 6.0,
+  exposure: 1.25,
+  lamps: 0.0,
+  ahead: v(0.1),
+  cells: v(3.0),
+  air: v(4.0),
+  fog: v(0.2),
+  tints: narrow(TO_CLIP),
+};
+const PAINT: Paint = {
+  color: v(0.3),
+  glow: vec3f(0.1, 0.2, 0.3),
+  hole: 0.5,
+  metal: 0.0,
+  roughness: 1.0,
+  bumps: 1.0,
+  spare_x: 0.0,
+  opaque: 1.0,
+  bumpy: 0.0,
+  clear: 0.75,
+  spare: 0.0,
+};
+
+const flat4 = (a: Vec4f): f32[] => [a.x, a.y, a.z, a.w];
+
+describe("velt/gpu's matrices", () => {
+  it("lie where scene3d's block has its own, column by column", () => {
+    const b = block(SEEN);
+    const [view, paint, place] = b.fields;
+    const all = places(view.param.type, 0, "");
+    expect([view.offset, paint.offset, place.offset, b.size]).toEqual([0, 288, 352, 416]);
+    for (const [name, at] of [
+      ["to_clip.c0.x", 0],
+      ["to_clip.c0.w", 3],
+      ["to_clip.c3.x", 12],
+      ["lens.c0.y", 17],
+      ["eye.x", 32],
+      ["lights", 36],
+      ["ahead.w", 43],
+      ["cells.x", 44],
+      ["air.x", 48],
+      ["fog.w", 55],
+      ["tints.c0.x", 56],
+      ["tints.c3.w", 71],
+    ] as [string, i64][]) {
+      expect(all.includes(`${name} ${at}`) ? "" : `${name} isn't at ${at}`).toBe("");
+    }
+    const other = places(paint.param.type, 0, "");
+    for (const [name, at] of [["glow.x", 4], ["hole", 7], ["metal", 8], ["clear", 14]] as [string, i64][]) {
+      expect(other.includes(`${name} ${at}`) ? "" : `${name} isn't at ${at}`).toBe("");
+    }
+  });
+
+  it("do on the processor what velvet-math's do", () => {
+    const [a, b] = [narrow(TO_CLIP), narrow(PLACE)];
+    const [ab, m] = [a * b, narrow(TO_CLIP * PLACE)];
+    const all = [ab.c0, ab.c1, ab.c2, ab.c3].flatMap((c) => flat4(c));
+    const own = [m.c0, m.c1, m.c2, m.c3].flatMap((c) => flat4(c));
+    expect(all.every((n, i) => Math.abs((n as f64) - (own[i] as f64)) < 1e-5)).toBe(true);
+    const p = PLACE.times({ x: 0.3, y: -0.2, z: 5.0, w: 1.0 });
+    const q = b * vec4f(0.3, -0.2, 5.0, 1.0);
+    expect(Math.max(Math.abs(p.x - (q.x as f64)), Math.abs(p.y - (q.y as f64)), Math.abs(p.z - (q.z as f64))) < 1e-5).toBe(true);
+    // The other way round it is another matrix: the order isn't turned over.
+    const ba = b * a;
+    expect(Math.abs((ba.c3.x as f64) - (ab.c3.x as f64)) > 0.01).toBe(true);
+  });
+
+  it("give the same on the card, from the bytes that scene3d writes", async () => {
+    if (!hasGpu()) {
+      return;
+    }
+    const at: Vec3f[] = [];
+    for (let i: i64 = 0; i < MANY; i++) {
+      at.push(vec3f(Math.sin(i as f64) as f32, ((i % 7) as f64 * 0.3) as f32, Math.cos(i as f64) as f32));
+    }
+    const none = (): Vec4f[] => new Array<Vec4f>(MANY).fill(vec4f(0.0, 0.0, 0.0, 0.0));
+    const [h0, h1, h2] = [none(), none(), none()];
+    seen(h0, h1, h2, at, VIEW, PAINT, narrow(PLACE));
+    const here = [h0, h1, h2];
+    const b = block(SEEN);
+    // By hand and in our order, as view.velt writes them: not by what Velt says of its structs.
+    const m = (x: Mat4): f32[] => [x.x, x.y, x.z, x.w].flatMap((c) => [c.x as f32, c.y as f32, c.z as f32, c.w as f32]);
+    const bytes: f32[] = [
+      ...m(TO_CLIP),
+      ...m(PLACE),
+      ...flat4(VIEW.eye),
+      ...[1.0, 6.0, 1.25, 0.0] as f32[],
+      ...flat4(VIEW.ahead),
+      ...flat4(VIEW.cells),
+      ...flat4(VIEW.air),
+      ...flat4(VIEW.fog),
+      ...m(TO_CLIP),
+      ...flat4(PAINT.color),
+      ...[0.1, 0.2, 0.3, 0.5, 0.0, 1.0, 1.0, 0.0, 1.0, 0.0, 0.75, 0.0] as f32[],
+      ...m(PLACE),
+    ];
+    expect((bytes.length as i64) * 4).toBe(b.size);
+    const buffers = SEEN.params.filter((p) => p.kind === "buffer");
+    const text = [
+      `struct Block {\n${b.members}}`,
+      "@group(1) @binding(0) var<uniform> gpu_block: Block;",
+      ...buffers.map((p, i) =>
+        `@group(0) @binding(${i}) var<storage, ${p.written ? "read_write" : "read"}> ${p.symbol}: array<${p.type.stored}>;`),
+      ...SEEN.items.map((i) => i.text),
+      `@compute @workgroup_size(64) fn main(@builtin(global_invocation_id) id: vec3u) {
+  if (id.x < ${MANY}u) { ${SEEN.symbol}(${b.fields.map((f) => f.value).join(", ")}, id.x); }
+}`,
+    ].join("\n");
+    const input = new Buffer(MANY * 12, BufferUse.Storage);
+    input.write(at.flatMap((p) => [p.x, p.y, p.z]));
+    const numbers = new Buffer(b.size, BufferUse.Uniform);
+    numbers.write(bytes);
+    const outs = here.map((_) => new Buffer(MANY * 16, BufferUse.Storage | BufferUse.Read));
+    const p = Pipeline.compute(text, "main", "matrices");
+    const pass = new ComputePass("matrices");
+    pass.run(p, [p.bind(0, [...outs, input]), p.bind(1, [numbers])], ((MANY + 63) / 64) as i32);
+    pass.end();
+    submit();
+    waitForGpu();
+    for (let k = 0; k < outs.length; k++) {
+      const there = await outs[k].readAsync(MANY * 4);
+      const own = here[k].flatMap((a) => flat4(a));
+      let most = 0.0;
+      for (let i = 0; i < own.length; i++) {
+        most = Math.max(most, Math.abs((own[i] as f64) - (there[i] as f64)));
+      }
+      console.log(`list ${k}: farthest ${most}`);
+      expect(most < 1e-4).toBe(true);
+    }
+  });
+
+  it("are written so", () => {
+    for (const code of [WHOLE, NUMBERS]) {
+      const [things, camera] = code.params;
+      const b = gpuBlock([camera]);
+      console.log(`=== ${code.name}`);
+      console.log(`struct Block {\n${b.members}}`);
+      console.log("@group(0) @binding(1) var<uniform> gpu_block: Block;");
+      console.log(`@group(0) @binding(0) var<storage, read> ${things.symbol}: array<${things.type.stored}>;`);
+      console.log(code.items.map((i) => i.text).join("\n"));
+      console.log("fn corner(at: vec3f, which: u32) -> vec4f {");
+      console.log(`  return ${code.symbol}(${b.fields[0].value}, at, which);`);
+      console.log("}\n=== end");
+    }
+  });
+});

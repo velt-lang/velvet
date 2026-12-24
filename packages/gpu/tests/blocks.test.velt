@@ -1,0 +1,199 @@
+// gpu (a trial): do scene3d's blocks fit what `gpuBlock` makes of structs? Offsets, bytes, the same picture of places by our
+// own WGSL and by the function's text on the same buffer, and what each costs.
+
+import { gpuBlock, GpuBlock, GpuType } from "velt/gpu";
+import { Buffer, BufferUse, ComputePass, hasGpu, Pipeline, submit, takeGpuTimes, timeGpu, waitForGpu } from "../src/lib";
+import { describe, expect, it } from "velt/test";
+import { M4, Paint, SEEN, seen, V3, V4, View } from "./blocks";
+
+const MANY: i64 = 200000;
+
+/** Each number of a struct with its place, in numbers of 4 bytes: "to_clip.x.y 1". */
+function places(type: GpuType, at: i64, before: string): string[] {
+  return type.fields.flatMap((f) =>
+    f.type.fields.length == 0
+      ? [`${before}${f.name} ${(at + f.offset) / 4}`]
+      : places(f.type, at + f.offset, `${before}${f.name}.`));
+}
+
+function block(): GpuBlock {
+  return gpuBlock(SEEN.params.filter((p) => p.kind === "value"));
+}
+
+/** Where scene3d puts what (view.velt, fog.velt and material.velt there), in numbers. */
+const OURS: [string, i64][] = [
+  ["to_clip.x.x", 0],
+  ["to_clip.w.w", 15],
+  ["lens.x.x", 16],
+  ["lens.x.y", 17],
+  ["eye.x", 32],
+  ["eye.w", 35],
+  ["lights", 36],
+  ["levels", 37],
+  ["exposure", 38],
+  ["ahead.x", 40],
+  ["ahead.w", 43],
+  ["cells.x", 44],
+  ["air.x", 48],
+  ["fog.w", 55],
+  ["tints.x.x", 56],
+  ["tints.w.w", 71],
+];
+const OURS_TOO: [string, i64][] = [
+  ["color.w", 3],
+  ["glow.x", 4],
+  ["glow.z", 6],
+  ["hole", 7],
+  ["metal", 8],
+  ["roughness", 9],
+  ["bumps", 10],
+  ["opaque", 12],
+  ["bumpy", 13],
+  ["clear", 14],
+];
+
+/** The numbers of a block, each another one. */
+const NUMBERS: f32[] = Array.from({ length: 88 }, (_, i) => (Math.sin((i as f64) * 1.7 + 0.3) * 2.0) as f32);
+
+function v4(at: i64): V4 {
+  return { x: NUMBERS[at], y: NUMBERS[at + 1], z: NUMBERS[at + 2], w: NUMBERS[at + 3] };
+}
+
+const m4 = (at: i64): M4 => ({ x: v4(at), y: v4(at + 4), z: v4(at + 8), w: v4(at + 12) });
+
+const VIEW: View = {
+  to_clip: m4(0),
+  lens: m4(16),
+  eye: v4(32),
+  lights: NUMBERS[36],
+  levels: NUMBERS[37],
+  exposure: NUMBERS[38],
+  lamps: NUMBERS[39],
+  ahead: v4(40),
+  cells: v4(44),
+  air: v4(48),
+  fog: v4(52),
+  tints: m4(56),
+};
+const PAINT: Paint = {
+  color: v4(72),
+  glow: { x: NUMBERS[76], y: NUMBERS[77], z: NUMBERS[78] },
+  hole: NUMBERS[79],
+  metal: NUMBERS[80],
+  roughness: NUMBERS[81],
+  bumps: NUMBERS[82],
+  spare_x: NUMBERS[83],
+  opaque: NUMBERS[84],
+  bumpy: NUMBERS[85],
+  clear: NUMBERS[86],
+  spare: NUMBERS[87],
+};
+
+const MAIN = `@compute @workgroup_size(64) fn main(@builtin(global_invocation_id) id: vec3u) {
+  if (id.x < ${MANY}u) { CALL }
+}`;
+
+/** What a library writes round the function with what `gpuBlock` gives. */
+function theirs(): string {
+  const [b, buffers] = [block(), SEEN.params.filter((p) => p.kind === "buffer")];
+  const bound = buffers.map((p, i) =>
+    `@group(0) @binding(${i}) var<storage, ${p.written ? "read_write" : "read"}> ${p.symbol}: array<${p.type.stored}>;`);
+  const call = `${SEEN.symbol}(${b.fields.map((f) => f.value).join(", ")}, id.x);`;
+  return [
+    `struct Block {\n${b.members}}`,
+    "@group(0) @binding(2) var<uniform> gpu_block: Block;",
+    ...bound,
+    ...SEEN.items.map((i) => i.text),
+    MAIN.replace("CALL", call),
+  ].join("\n");
+}
+
+/** The structs as scene3d's shaders have them, and the same work with WGSL's own vectors. */
+const HAND = `
+struct View {
+  to_clip: mat4x4f, lens: mat4x4f, eye: vec4f, lights: f32, levels: f32, exposure: f32, lamps: f32,
+  ahead: vec4f, cells: vec4f, air: vec4f, fog: vec4f, tints: mat4x4f,
+}
+struct Material {
+  color: vec4f, glow: vec3f, hole: f32, metal: f32, roughness: f32, bumps: f32, spare_x: f32,
+  opaque: f32, bumpy: f32, clear: f32, spare: f32,
+}
+struct Block { view: View, m: Material }
+struct Place { x: f32, y: f32, z: f32 }
+@group(0) @binding(0) var<storage, read_write> out: array<f32>;
+@group(0) @binding(1) var<storage, read> at: array<Place>;
+@group(0) @binding(2) var<uniform> b: Block;
+fn seen(i: u32) {
+  let p = vec4f(at[i].x, at[i].y, at[i].z, 1.0);
+  let c = b.view.to_clip * p;
+  out[i * 4u] = c.x;
+  out[i * 4u + 1u] = c.y;
+  out[i * 4u + 2u] = c.w;
+  out[i * 4u + 3u] = dot(b.view.ahead, p) * b.view.exposure + b.view.tints[1].z * b.m.glow.z + b.m.hole * b.view.fog.w
+    + b.m.clear - b.view.lens[1].x * b.m.metal;
+}
+${MAIN.replace("CALL", "seen(id.x);")}`;
+
+describe("scene3d's blocks as structs", () => {
+  it("lie where scene3d puts them", () => {
+    const b = block();
+    expect(b.size).toBe(88 * 4);
+    const [view, paint] = b.fields;
+    expect([view.offset, paint.offset]).toEqual([0, 72 * 4]);
+    const [a, c] = [places(view.param.type, 0, ""), places(paint.param.type, 0, "")];
+    for (const [name, at] of OURS) {
+      expect(a.includes(`${name} ${at}`) ? "" : `${name} isn't at ${at}`).toBe("");
+    }
+    for (const [name, at] of OURS_TOO) {
+      expect(c.includes(`${name} ${at}`) ? "" : `${name} isn't at ${at}`).toBe("");
+    }
+    expect([a.length, c.length]).toEqual([72, 16]);
+    expect(view.param.type.sameInMemory && paint.param.type.sameInMemory).toBe(true);
+  });
+
+  it("give the same by the function's text, by our own WGSL and on the processor", async () => {
+    if (!hasGpu()) {
+      return;
+    }
+    const at: V3[] = [];
+    const flat: f32[] = [];
+    for (let i: i64 = 0; i < MANY; i++) {
+      const [x, y, z] = [Math.sin(i as f64) * 3.0, Math.cos((i as f64) * 0.7), (i % 100) as f64 * 0.1];
+      at.push({ x: x as f32, y: y as f32, z: z as f32 });
+      flat.push(x as f32, y as f32, z as f32);
+    }
+    const here = new Array<f32>(MANY * 4).fill(0.0);
+    seen(here, at, VIEW, PAINT);
+    const [input, numbers] = [new Buffer(MANY * 12, BufferUse.Storage), new Buffer(88 * 4, BufferUse.Uniform)];
+    input.write(flat);
+    numbers.write(NUMBERS);
+    const timed = timeGpu(true);
+    for (const [name, text] of [["theirs", theirs()], ["by hand", HAND]]) {
+      const out = new Buffer(MANY * 16, BufferUse.Storage | BufferUse.Read);
+      const p = Pipeline.compute(text, "main", name);
+      const bound = p.bind(0, [out, input, numbers]);
+      for (let k = 0; k < 60; k++) {
+        const pass = new ComputePass(name);
+        pass.run(p, [bound], ((MANY + 63) / 64) as i32);
+        pass.end();
+      }
+      submit();
+      waitForGpu();
+      const ms = takeGpuTimes().filter((t) => t.name === name).map((t) => t.ms).toSorted((a, b) => a - b);
+      const there = await out.readAsync(MANY * 4);
+      let most = 0.0;
+      for (let i: i64 = 0; i < MANY * 4; i++) {
+        most = Math.max(most, Math.abs((there[i] as f64) - (here[i] as f64)));
+      }
+      console.log(
+        `${name}: farthest from the processor's ${most}; ${timed ? `best ${ms[0].toFixed(3)}, half ${ms[(ms.length as i64) / 2].toFixed(3)} ms` : "no times"}`,
+      );
+      expect(most < 1e-4).toBe(true);
+      out.dispose();
+    }
+  });
+
+  it("are written so", () => {
+    console.log(theirs());
+  });
+});

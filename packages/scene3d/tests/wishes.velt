@@ -1,0 +1,324 @@
+// scene3d tests (internal): four shaders of ours as functions in Velt: the player's fire, the engine's surface with its five
+// images, and two steps of neon's wet ground. A trial of a newer Velt, never merged.
+
+import { fract, gpu, gpuCode, vec2f, vec2i, vec3f, vec4f, Vec2f, Vec2i, Vec3f, Vec4f } from "velt/gpu";
+import type { GpuCode, Sampler, Texture2D, WritableTexture2D } from "velt/gpu";
+
+/** The fire's numbers, byte for byte as its shader has them. */
+export struct Params {
+  readonly size: Vec4f;
+  readonly grid: Vec4f;
+  readonly music: Vec4f;
+  readonly more: Vec4f;
+  readonly box0: Vec4f;
+  readonly box1: Vec4f;
+  readonly box2: Vec4f;
+  readonly box3: Vec4f;
+  readonly box4: Vec4f;
+  readonly box5: Vec4f;
+  readonly box6: Vec4f;
+  readonly box7: Vec4f;
+  readonly round0: Vec4f;
+  readonly round1: Vec4f;
+  readonly round2: Vec4f;
+  readonly round3: Vec4f;
+  readonly round4: Vec4f;
+  readonly round5: Vec4f;
+  readonly round6: Vec4f;
+  readonly round7: Vec4f;
+  readonly fire0: Vec4f;
+  readonly fire1: Vec4f;
+  readonly fire2: Vec4f;
+  readonly fire3: Vec4f;
+  readonly fire4: Vec4f;
+  readonly fire5: Vec4f;
+  readonly fire6: Vec4f;
+  readonly metal: Vec4f;
+  readonly shine: Vec4f;
+  readonly rim: Vec4f;
+}
+
+/** What `look` gives has a name of its own for each, in place of four numbers. */
+struct Seen {
+  readonly heat: f32;
+  readonly grows: Vec2f;
+  readonly fresh: f32;
+}
+
+function smooth(a: f32, b: f32, x: f32): f32 {
+  const t = Math.min(Math.max((x - a) / (b - a), 0.0), 1.0);
+  return t * t * (3.0 - 2.0 * t);
+}
+
+function between(a: f32, b: f32, t: f32): f32 {
+  return a * (1.0 - t) + b * t;
+}
+
+function hash(p: Vec2f): f32 {
+  let q = (vec3f(p.x, p.y, p.x) * 0.1031).fract();
+  q += q.dot(vec3f(q.y, q.z, q.x) + 33.33);
+  return fract((q.x + q.y) * q.z);
+}
+
+function noise(p: Vec2f): f32 {
+  const i = p.floor();
+  const f = p - i;
+  const u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+  return between(
+    between(hash(i), hash(i + vec2f(1.0, 0.0)), u.x),
+    between(hash(i + vec2f(0.0, 1.0)), hash(i + 1.0), u.x),
+    u.y,
+  );
+}
+
+function flame(g: Params, burns: readonly Vec2f[], at: Vec2i): Vec2f {
+  const cells = vec2i(g.grid.zw);
+  // Our `x < 0 || y < 0 || x >= … || y >= …`, as comparisons of vectors.
+  if (at.lt(0).any() || at.ge(cells).any()) {
+    return Vec2f.splat(0.0);
+  }
+  return burns[at.y * cells.x + at.x];
+}
+
+function look(g: Params, burns: readonly Vec2f[], p: Vec2f): Seen {
+  const q = p / (g.size.x / g.grid.z) - 0.5;
+  const i = vec2i(q.floor());
+  const f = q - q.floor();
+  const r = 1.0 - f;
+  const a = r * r * r / 6.0;
+  const b = (4.0 - 6.0 * f * f + 3.0 * f * f * f) / 6.0;
+  const c = (4.0 - 6.0 * r * r + 3.0 * r * r * r) / 6.0;
+  const d = f * f * f / 6.0;
+  const ga = -r * r * 0.5;
+  const gb = (3.0 * f * f - 4.0 * f) * 0.5;
+  const gc = (-3.0 * f * f + 2.0 * f + 1.0) * 0.5;
+  const gd = f * f * 0.5;
+  let heat: f32 = 0.0;
+  let fresh: f32 = 0.0;
+  let grows = Vec2f.splat(0.0);
+  for (let y: i32 = 0; y < 4; y++) {
+    const wy = y === 0 ? a.y : y === 1 ? b.y : y === 2 ? c.y : d.y;
+    const gy = y === 0 ? ga.y : y === 1 ? gb.y : y === 2 ? gc.y : gd.y;
+    for (let x: i32 = 0; x < 4; x++) {
+      const wx = x === 0 ? a.x : x === 1 ? b.x : x === 2 ? c.x : d.x;
+      const gx = x === 0 ? ga.x : x === 1 ? gb.x : x === 2 ? gc.x : gd.x;
+      const h = flame(g, burns, i + vec2i(x - 1, y - 1));
+      heat += h.x * (wx * wy);
+      grows += vec2f(h.x * gx * wy, h.x * wx * gy);
+      fresh += h.y * (wx * wy);
+    }
+  }
+  return { heat, grows, fresh };
+}
+
+function rest(g: Params): f32 {
+  return 1.0 - smooth(0.5, 0.75, g.more.w);
+}
+
+function small(g: Params): f32 {
+  return Math.max(rest(g), 1.0 - smooth(0.15, 0.85, g.music.x));
+}
+
+function lit(g: Params, seen: readonly Vec4f[], at: Vec2i): f32 {
+  const last = vec2i(g.grid.xy) - 1;
+  const c = at.clamp(Vec2i.splat(0), last);
+  return seen[c.y * (last.x + 1) + c.x].z;
+}
+
+function light(g: Params, seen: readonly Vec4f[], p: Vec2f): f32 {
+  const q = p / (g.size.x / g.grid.x) - 0.5;
+  const i = vec2i(q.floor());
+  const f = q - q.floor();
+  const end = 1.0 - smooth(g.grid.y - 8.0, g.grid.y, q.y);
+  if (end <= 0.0) {
+    return 0.0;
+  }
+  return end * between(
+    between(lit(g, seen, i), lit(g, seen, i + vec2i(1, 0)), f.x),
+    between(lit(g, seen, i + vec2i(0, 1)), lit(g, seen, i + 1), f.x),
+    f.y,
+  );
+}
+
+function solid(g: Params, made: readonly Vec4f[], at: Vec2i): Vec3f {
+  const wide = g.grid.z as i32;
+  const deep = Math.ceil(g.size.y / (g.size.x / g.grid.z)) as i32;
+  const c = at.clamp(Vec2i.splat(0), vec2i(wide - 1, deep - 1));
+  return made[c.y * wide + c.x].xyz;
+}
+
+function outline(g: Params, made: readonly Vec4f[], p: Vec2f): Vec3f {
+  const q = p / (g.size.x / g.grid.z) - 0.5;
+  const i = vec2i(q.floor());
+  const f = q - q.floor();
+  return solid(g, made, i).mix(solid(g, made, i + vec2i(1, 0)), f.x)
+    .mix(solid(g, made, i + vec2i(0, 1)).mix(solid(g, made, i + 1), f.x), f.y);
+}
+
+function colour(g: Params, t: f32): Vec3f {
+  let c = g.fire0.xyz.mix(g.fire1.xyz, smooth(0.0, 0.32, t));
+  c = c.mix(g.fire2.xyz, smooth(0.25, 0.58, t));
+  c = c.mix(g.fire3.xyz, smooth(0.5, 0.85, t));
+  return c.mix(g.fire4.xyz, smooth(0.8, 1.15, t));
+}
+
+function flames(g: Params, burns: readonly Vec2f[], p: Vec2f, round: f32): Vec4f {
+  if (round < 1e-4) {
+    return Vec4f.splat(0.0);
+  }
+  const h = look(g, burns, p);
+  const fold = h.grows.length() * (1.0 - 0.7 * smooth(0.55, 0.95, h.heat));
+  const fresh = smooth(0.35, 0.95, h.fresh / (h.heat + 0.04)) *
+    between(0.4, 1.0, smooth(0.0, 0.5, g.music.x)) * (1.0 - 0.7 * small(g));
+  const much = (0.72 + 0.55 * g.music.y) * (1.0 + 0.7 * small(g));
+  const thin = smooth(0.02, 0.3, h.heat) * (1.0 - fresh);
+  const e = (h.heat * h.heat * 0.62 + h.heat * 0.42) * much * (1.0 - 0.75 * fresh) + fold * 2.4 * thin;
+  const dense = smooth(0.02, between(0.62, 0.30, small(g)), h.heat) * between(0.86, 0.96, small(g)) *
+    (1.0 - 0.85 * fresh);
+  const a = Math.min(Math.max(dense + fold * 2.2 * thin, 0.0), 1.0);
+  const foot = g.fire6.xyz * fresh * fresh * smooth(0.05, 0.6, h.heat) * 0.5;
+  const strong = Math.min(Math.max(round * (0.6 + 0.6 * g.music.y), 0.0), 0.6);
+  const glow = strong * (1.0 - 0.6 * small(g));
+  const over = vec4f(colour(g, e) * a, a);
+  const under = vec4f(
+    g.fire5.xyz * glow * (1.0 - fresh) + foot,
+    Math.max(glow * 0.55 * (1.0 - fresh), foot.z * 0.9),
+  );
+  return (over + (1.0 - a) * under).clamp(0.0, 1.0);
+}
+
+/** All of `fs` of the fire (apps/player/src/flames.velt). */
+@gpu
+export function fire(
+  g: Params,
+  seen: readonly Vec4f[],
+  burns: readonly Vec2f[],
+  made: readonly Vec4f[],
+  pos: Vec2f,
+): Vec4f {
+  const p = pos / g.size.z;
+  const s = outline(g, made, p);
+  const d = s.x;
+  const round = light(g, seen, p);
+  if (d > 24.0 && round < 1e-4) {
+    return Vec4f.splat(0.0);
+  }
+  const inside = Math.min(Math.max(0.5 - d * g.size.z, 0.0), 1.0);
+  let behind = Vec4f.splat(0.0);
+  if (inside < 1.0) {
+    const under = 1.0 - smooth(-9.0, 15.0, outline(g, made, p - vec2f(0.0, 5.0)).x);
+    const shade = 0.5 * Math.pow(under, 1.5) * smooth(g.box0.y - 40.0, g.box0.y + 30.0, p.y);
+    behind = flames(g, burns, p, round);
+    behind += vec4f(0.0, 0.0, 0.0, shade * (1.0 - behind.w));
+    if (inside <= 0.0) {
+      return behind;
+    }
+  }
+  const n = (vec2f(s.y, s.z) + 1e-5).normalize();
+  const slope = smooth(-5.0, -0.5, d);
+  const normal = vec3f(n * slope * 1.6, 1.0).normalize();
+  const grain = noise(vec2f(p.x * 0.7, p.y * 6.0)) * 0.5 + noise(p * 3.1) * 0.5 - 0.5;
+  let c = g.metal.xyz * (1.0 + 0.16 * grain);
+  c *= 0.75 + 0.6 * (1.0 - smooth(g.box0.y - g.box0.w, g.box0.y + g.box0.w, p.y));
+  const shines = Math.max(normal.dot(vec3f(-0.25, -0.8, 0.55).normalize()), 0.0);
+  c += g.shine.xyz * Math.pow(shines, 6.0) * slope;
+  c *= 1.0 - 0.55 * slope * Math.max(n.y, 0.0);
+  c += g.rim.xyz * round * (0.7 + 0.8 * g.music.y) * (0.35 + 2.6 * slope * Math.max(-n.y, 0.0));
+  c += g.rim.xyz.mix(g.fire2.xyz, 0.6) * light(g, seen, p - vec2f(0.0, 14.0)) * Math.exp(d / 13.0) *
+    0.45 *
+    smooth(-24.0, -8.0, d) *
+    smooth(0.1, 0.8, -n.y);
+  return vec4f(c.min(1.0), 1.0) * inside + behind * (1.0 - inside);
+}
+
+/** What the engine gives a surface, as in its shader. */
+export struct Material {
+  readonly color: Vec4f;
+  readonly glow: Vec3f;
+  readonly hole: f32;
+  readonly metal: f32;
+  readonly roughness: f32;
+  readonly bumps: f32;
+  readonly spareX: f32;
+}
+
+/** Which images it has: known for a whole draw. */
+export struct Has {
+  readonly open: u32;
+  readonly glow: u32;
+}
+
+/**
+ * `looks` of the engine with its images (packages/scene3d/src/shader.velt), read without a level. A function for pixels gives
+ * one vector, so what ours returns as a struct is asked for in parts: `which` 0: colour, 1: metal, roughness, open; 2: glow;
+ * 3: the bump.
+ */
+@gpu
+export function looks(
+  colorMap: Texture2D,
+  normalMap: Texture2D,
+  metalRoughMap: Texture2D,
+  occlusionMap: Texture2D,
+  glowMap: Texture2D,
+  again: Sampler,
+  m: Material,
+  has: Has,
+  which: f32,
+  uv: Vec2f,
+): Vec4f {
+  const mr = metalRoughMap.sample(again, uv);
+  const bump = normalMap.sample(again, uv).xyz * 2.0 - 1.0;
+  const color = m.color * colorMap.sample(again, uv);
+  let open: f32 = 1.0;
+  let glow = m.glow;
+  if (has.open === 1) {
+    open = occlusionMap.sample(again, uv).x;
+  }
+  if (has.glow === 1) {
+    glow *= glowMap.sample(again, uv).xyz;
+  }
+  if (which < 0.5) {
+    return color;
+  }
+  if (which < 1.5) {
+    return vec4f(m.metal * mr.z, m.roughness * mr.y, open, 0.0);
+  }
+  if (which < 2.5) {
+    return vec4f(glow, 0.0);
+  }
+  return vec4f(bump.x * m.bumps, bump.y * m.bumps, bump.z, 0.0);
+}
+
+/** Neon's wet ground (apps/neon/src/wet.velt), its first step: the light of what was drawn, 24 times as strong. */
+@gpu
+export function decode(into: WritableTexture2D, taken: Texture2D): void {
+  for (let y: i32 = 0; y < into.size().y; y++) {
+    for (let x: i32 = 0; x < into.size().x; x++) {
+      const c = taken.load(vec2i(x, y), 0).xyz.max(0.0);
+      const dark = c.le(0.04045);
+      const light = Vec3f.select(dark, c / 12.92, ((c + 0.055) / 1.055).pow(2.4));
+      into.store(vec2i(x, y), vec4f(light * 24.0, 1.0));
+    }
+  }
+}
+
+/** Its second: half as large. */
+@gpu
+export function halve(into: WritableTexture2D, larger: Texture2D, smoothly: Sampler): void {
+  for (let y: i32 = 0; y < into.size().y; y++) {
+    for (let x: i32 = 0; x < into.size().x; x++) {
+      const uv = (vec2f(vec2i(x, y)) + 0.5) / vec2f(into.size());
+      const d = 0.75 / vec2f(larger.size(0));
+      const sum = larger.sampleLevel(smoothly, uv + vec2f(-d.x, -d.y), 0.0) +
+        larger.sampleLevel(smoothly, uv + vec2f(d.x, -d.y), 0.0) +
+        larger.sampleLevel(smoothly, uv + vec2f(-d.x, d.y), 0.0) +
+        larger.sampleLevel(smoothly, uv + d, 0.0);
+      into.store(vec2i(x, y), sum * 0.25);
+    }
+  }
+}
+
+export const FIRE: GpuCode<typeof fire> = gpuCode(fire);
+export const LOOKS: GpuCode<typeof looks> = gpuCode(looks);
+export const DECODE: GpuCode<typeof decode> = gpuCode(decode);
+export const HALVE: GpuCode<typeof halve> = gpuCode(halve);

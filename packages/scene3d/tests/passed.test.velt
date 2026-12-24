@@ -1,0 +1,219 @@
+// scene3d (a trial): a triangle by our own text and by functions in Velt with what `gpuPassed` writes between them: two images,
+// four samples a pixel, a centroid normal, a flat number and a sample mask.
+
+import { gpuBlock, gpuPassed, GpuCode, GpuParam, Texture2D, vec2f, vec3f, vec4f, Vec4f } from "velt/gpu";
+import {
+  Blend,
+  Buffer,
+  BufferUse,
+  Format,
+  hasGpu,
+  Pass,
+  Pipeline,
+  Resource,
+  Sampler,
+  Texture,
+  TextureUse,
+} from "velvet-gpu";
+import { describe, expect, it } from "velt/test";
+import { CORNER, corner, Corner, SHADE, shade, Point, UP } from "./passed";
+
+const OWN = `
+struct Point { at: vec3f, kind: u32, normal: vec3f, size: f32 }
+struct Block { shift: vec4f }
+struct Sun { sun: vec4f }
+@group(0) @binding(0) var<uniform> b: Block;
+@group(0) @binding(1) var<storage, read> mesh: array<Point>;
+@group(1) @binding(0) var<uniform> s: Sun;
+@group(1) @binding(1) var albedo: texture_2d<f32>;
+@group(1) @binding(2) var by: sampler;
+struct V {
+  @builtin(position) place: vec4f,
+  @location(0) uv: vec2f,
+  @location(1) @interpolate(perspective, centroid) normal: vec3f,
+  @location(2) @interpolate(flat) kind: u32,
+}
+struct P { @location(0) color: vec4f, @location(1) light: vec4f, @builtin(sample_mask) covers: u32 }
+@vertex fn vs(@builtin(vertex_index) i: u32) -> V {
+  let p = mesh[i];
+  return V(vec4f(p.at * p.size + b.shift.xyz, 1.0), p.at.xy * vec2f(0.5, -0.5) + 0.5, p.normal, p.kind);
+}
+@fragment fn fs(in: V) -> P {
+  let n = normalize(in.normal);
+  let strong = max(dot(n, s.sun.xyz), 0.0) + s.sun.w;
+  let color = textureSample(albedo, by, in.uv);
+  return P(vec4f(color.rgb * strong, 1.0), vec4f(n * 0.5 + 0.5, select(0.25, 1.0, in.kind % 2u == 1u)), select(5u, 15u, in.uv.x > 0.5));
+}`;
+
+/** The declarations of one function in a group, and what its call passes. */
+function group<F>(code: GpuCode<F>, g: i32, given: Record<string, string>): [string, string, readonly GpuParam[]] {
+  const free = code.params.filter((p) => p.kind !== "value");
+  const b = gpuBlock(code.params.filter((p) => p.kind === "value" && given[p.name] === undefined));
+  // (Both functions have a block: another name for each.)
+  const own = (text: string): string => text.replaceAll("gpu_block", `block_${g}`);
+  const lines = [
+    `struct Block_${g} {\n${b.members}}`,
+    `@group(${g}) @binding(0) var<uniform> block_${g}: Block_${g};`,
+    ...free.map((p, i) => {
+      const at = `@group(${g}) @binding(${i + 1}) var`;
+      return p.kind === "buffer" ? `${at}<storage, read> ${p.symbol}: array<${p.type.stored}>;` : `${at} ${p.symbol}: ${p.type.name};`;
+    }),
+  ];
+  const values = code.params.filter((p) => p.kind === "value").map((p) =>
+    given[p.name] ?? own(b.fields.find((f) => f.param.name === p.name)?.value ?? ""));
+  return [lines.join("\n"), `${code.symbol}(${values.join(", ")})`, free];
+}
+
+const [W, H]: i32[] = [40, 30];
+
+async function drawn(text: string, vertex: string, fragment: string, groups: Resource[][]): Promise<f32[][]> {
+  const images = [0, 1].map((_) => ({
+    many: Texture.create(W, H, Format.Rgba16f, TextureUse.Target, 4),
+    one: Texture.create(W, H, Format.Rgba16f, TextureUse.Target | TextureUse.Read),
+  }));
+  const target = { format: Format.Rgba16f, blend: Blend.None };
+  const p = Pipeline.render(text, { vertex, fragment, targets: [target, target], samples: 4, name: "passed" });
+  const bound = groups.map((g, i) => p.bind(i as i32, g));
+  const clear = { r: 0.0, g: 0.0, b: 0.0, a: 0.0 };
+  const pass = new Pass({ targets: images.map((i) => ({ texture: i.many, resolve: i.one, clear })) });
+  pass.pipeline(p);
+  for (let g = 0; g < bound.length; g++) {
+    pass.bind(g as i32, bound[g]);
+  }
+  pass.draw(3);
+  pass.end();
+  const all: f32[][] = [];
+  for (const i of images) {
+    all.push(await i.one.readFloatsAsync());
+  }
+  return all;
+}
+
+describe("a triangle from corners to two images", () => {
+  it("is the same by our text and by two functions in Velt", async () => {
+    if (!hasGpu()) {
+      return;
+    }
+    const mesh: Point[] = [
+      { at: vec3f(-1.0, -1.0, 0.2), kind: 7, normal: vec3f(-0.5, 0.0, 1.0), size: 0.9 },
+      { at: vec3f(1.0, -0.8, 0.4), kind: 8, normal: vec3f(0.5, 0.2, 1.0), size: 0.9 },
+      { at: vec3f(-0.2, 1.0, 0.6), kind: 8, normal: UP, size: 0.9 },
+    ];
+    const points = new Buffer(3 * 32, BufferUse.Storage);
+    mesh.forEach((p, i) => {
+      points.write([p.at.x, p.at.y, p.at.z, 0.0, p.normal.x, p.normal.y, p.normal.z, p.size], (i as i64) * 32);
+      points.write([new Float32Array(new Uint32Array([p.kind]).buffer)[0] as f32], (i as i64) * 32 + 12);
+    });
+    const move = vec4f(0.03, 0.02, 0.0, 0.0);
+    const sun = vec4f(0.4, 0.5, 0.7, 0.2);
+    const uniform = (v: Vec4f): Buffer => {
+      const b = new Buffer(16, BufferUse.Uniform);
+      b.write([v.x, v.y, v.z, v.w]);
+      return b;
+    };
+    const [first, second] = [uniform(move), uniform(sun)];
+    // Smooth, so that the processor's place in it may be a hair beside.
+    const pixels: Vec4f[] = [];
+    const bytes: u8[] = [];
+    for (let i: i64 = 0; i < 64 * 64; i++) {
+      const c: u8[] = [((i % 64) * 4) as u8, ((i / 64) * 4) as u8, 90, 255];
+      bytes.push(...c);
+      pixels.push(vec4f((c[0] as f32) / 255.0, (c[1] as f32) / 255.0, (c[2] as f32) / 255.0, 1.0));
+    }
+    const albedo = Texture.create(64, 64, Format.Rgba8, TextureUse.Sampled);
+    albedo.write(0, 0, 64, 64, bytes);
+    const by = new Sampler();
+    const groups: Resource[][] = [[first, points], [second, albedo, by]];
+    const own = await drawn(OWN, "vs", "fs", groups);
+
+    const [cornerType, shownType] = [CORNER.result, SHADE.result];
+    if (cornerType === null || shownType === null) {
+      throw new Error("no result");
+    }
+    const passed = gpuPassed(cornerType, {
+      builtins: { place: "position" },
+      mix: { normal: "perspective, centroid" },
+      output: "Passed",
+      result: "made",
+      input: "come",
+    });
+    expect(passed.locations).toBe(3);
+    const shown = gpuPassed(shownType, { builtins: { covers: "sample_mask" }, output: "Images", result: "made" });
+    const [vertexHead, vertexCall, _a] = group(CORNER, 0, { i: "i" });
+    const [pixelHead, pixelCall, free] = group(SHADE, 1, { from: passed.take });
+    expect(free.map((p) => p.name).join()).toBe("albedo,by");
+    const items: string[] = [];
+    for (const i of [...CORNER.items, ...SHADE.items]) {
+      // A struct that both functions know is in both lists.
+      if (!items.includes(i.text)) {
+        items.push(i.text);
+      }
+    }
+    const text = `${items.join("\n")}
+${vertexHead}
+${pixelHead}
+struct Passed {
+${passed.members}}
+struct Images {
+${shown.members}}
+@vertex fn vs(@builtin(vertex_index) i: u32) -> Passed {
+  let made = ${vertexCall};
+  return ${passed.give};
+}
+@fragment fn fs(come: Passed) -> Images {
+  let made = ${pixelCall};
+  return ${shown.give};
+}`;
+    console.log(text);
+    const theirs = await drawn(text, "vs", "fs", groups);
+    for (const [k, name] of ["colour", "light"].entries()) {
+      let [apart, some, half]: i64[] = [0, 0, 0];
+      for (let i: i64 = 0; i < own[k].length; i++) {
+        apart += own[k][i] === theirs[k][i] ? 0 : 1;
+        some += own[k][i] === 0.0 ? 0 : 1;
+      }
+      for (let i: i64 = 3; i < own[0].length; i += 4) {
+        half += own[0][i] === 0.5 ? 1 : 0;
+      }
+      console.log(`${name}: ${apart} of ${own[k].length} numbers differ, ${some} aren't 0, ${half} pixels are half covered`);
+      expect(apart).toBe(0);
+      expect(some > 1000 && half > 50).toBe(true);
+    }
+
+    // The same functions here: the corners, mixed by hand, and the pixels that all four samples have.
+    const c = [0, 1, 2].map((i) => corner(mesh, move, i as u32));
+    const image = Texture2D.of(64, 64, pixels);
+    const at = c.map((k) => [((k.place.x as f64) + 1.0) * 0.5 * (W as f64), (1.0 - (k.place.y as f64)) * 0.5 * (H as f64)]);
+    const area = (a: f64[], b: f64[], x: f64, y: f64): f64 => (b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0]);
+    const all = area(at[0], at[1], at[2][0], at[2][1]);
+    let [looked, far]: [i64, f64] = [0, 0.0];
+    for (let y = 1; y < (H as f64) - 1.0; y++) {
+      for (let x = 1; x < (W as f64) - 1.0; x++) {
+        const [px, py] = [x + 0.5, y + 0.5];
+        const w = [area(at[1], at[2], px, py) / all, area(at[2], at[0], px, py) / all, area(at[0], at[1], px, py) / all];
+        if (Math.min(w[0], w[1], w[2]) < 0.06) {
+          continue;
+        }
+        const [u, v, t] = [w[0] as f32, w[1] as f32, w[2] as f32];
+        const from: Corner = {
+          place: vec4f(px as f32, py as f32, 0.0, 1.0),
+          uv: c[0].uv * u + c[1].uv * v + c[2].uv * t,
+          normal: c[0].normal * u + c[1].normal * v + c[2].normal * t,
+          kind: c[0].kind,
+        };
+        const s = shade(from, image, { between: "linear" }, sun);
+        const part = s.covers === 15 ? 1.0 : 0.5;
+        const i = ((y * (W as f64) + x) * 4.0) as i64;
+        looked += 1;
+        for (const [k, one] of [s.color, s.light].entries()) {
+          for (const [j, value] of [one.x, one.y, one.z, one.w].entries()) {
+            far = Math.max(far, Math.abs((theirs[k][i + (j as i64)] as f64) - (value as f64) * part));
+          }
+        }
+      }
+    }
+    console.log(`the processor: ${looked} pixels, farthest ${far}`);
+    expect(looked > 200).toBe(true);
+    expect(far < 0.006).toBe(true);
+  });
+});

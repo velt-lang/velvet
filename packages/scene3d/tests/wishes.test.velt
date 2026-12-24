@@ -1,0 +1,429 @@
+// scene3d (a trial): the four of wishes.velt beside our own text, on the card and on the processor.
+
+import { readFileSync } from "velt/fs";
+import {
+  gpuBlock,
+  GpuCode,
+  GpuItem,
+  GpuLoop,
+  GpuParam,
+  Texture2D,
+  vec2f,
+  vec3f,
+  vec4f,
+  Vec2f,
+  Vec4f,
+  WritableTexture2D,
+} from "velt/gpu";
+import {
+  Blend,
+  Buffer,
+  BufferUse,
+  ComputePass,
+  Format,
+  hasGpu,
+  Pass,
+  Pipeline,
+  Resource,
+  Sampler,
+  Texture,
+  TextureUse,
+} from "velvet-gpu";
+import { describe, expect, it } from "velt/test";
+import { TINTED, tinted } from "./tinted";
+import { DECODE, decode, FIRE, fire, HALVE, halve, LOOKS, looks, Material, Params } from "./wishes";
+
+/** The template that begins after `mark` in a file of ours. */
+function ours(file: string, mark: string): string {
+  const all = readFileSync(file);
+  const from = (all.indexOf(mark) as i64) + (mark.length as i64);
+  return all.slice(from, all.indexOf("`;", from)).replaceAll("\\`", "`").replace("${RANGE.toFixed(1)}", "24.0");
+}
+
+type Text = {
+  name: string;
+  symbol: string;
+  params: readonly GpuParam[];
+  items: readonly GpuItem[];
+  loop: GpuLoop | null;
+  pixelOnly: bool;
+};
+
+function textOf<F>(c: GpuCode<F>): Text {
+  const { name, symbol, params, items, loop, pixelOnly } = c;
+  return { name, symbol, params, items, loop, pixelOnly };
+}
+
+/** The `f32` with the bits of a small whole number: a buffer of values takes only those. */
+function bitsOf(n: u32): f32 {
+  return new Float32Array(new Uint32Array([n]).buffer)[0] as f32;
+}
+
+/** What stands round a function, all in group 0; the call; and what has to be bound, the block of values first. */
+function around(code: Text, given: Record<string, string>): [string, string, GpuParam[]] {
+  const free = code.params.filter((p) => p.kind !== "value");
+  const b = gpuBlock(code.params.filter((p) => p.kind === "value" && given[p.name] === undefined));
+  const first = b.size > 0 ? 1 : 0;
+  const lines = free.map((p, i) => {
+    const at = `@group(0) @binding(${i + first})`;
+    return p.kind === "buffer"
+      ? `${at} var<storage, read> ${p.symbol}: array<${p.type.stored}>;`
+      : `${at} var ${p.symbol}: ${p.type.name.replace("{format}", "rgba16float")};`;
+  });
+  if (b.size > 0) {
+    lines.push(`struct Block {\n${b.members}}`, "@group(0) @binding(0) var<uniform> gpu_block: Block;");
+  }
+  const values = code.params.filter((p) => p.kind === "value").map((p) =>
+    given[p.name] ?? (b.fields.find((f) => f.param.name === p.name)?.value ?? ""));
+  const loop = code.loop;
+  if (loop !== null) {
+    values.push("id.x", "id.y");
+  }
+  lines.push(...code.items.map((i) => i.text));
+  return [lines.join("\n"), `${code.symbol}(${values.join(", ")})`, free];
+}
+
+function apart(a: readonly f32[], b: readonly f32[]): [f64, i64] {
+  let [most, count]: [f64, i64] = [0.0, 0];
+  for (let i: i64 = 0; i < a.length; i++) {
+    const off = Math.abs((a[i] as f64) - (b[i] as f64));
+    most = off > most || off !== off ? off : most;
+    count += off === 0.0 ? 0 : 1;
+  }
+  return [most, count];
+}
+
+async function drawn(text: string, fragment: string, bound: Resource[], w: i32, h: i32): Promise<f32[]> {
+  const target = Texture.create(w, h, Format.Rgba32f, TextureUse.Target | TextureUse.Read);
+  const p = Pipeline.render(text, { format: Format.Rgba32f, blend: Blend.None, name: "wishes", fragment });
+  const b = p.bind(0, bound);
+  const pass = new Pass({ color: target, clear: { r: 0.0, g: 0.0, b: 0.0, a: 0.0 } });
+  pass.pipeline(p);
+  pass.bind(0, b);
+  pass.draw(3);
+  pass.end();
+  const seen = await target.readFloatsAsync();
+  target.dispose();
+  return seen;
+}
+
+function same(name: string, own: f32[], theirs: f32[], within: f64): void {
+  const [most, count] = apart(own, theirs);
+  const some = own.filter((v) => v !== 0.0).length;
+  console.log(`${name}: ${count} of ${own.length} numbers differ (${some} aren't 0), farthest ${most}`);
+  expect(most <= within ? "" : `${name}: ${most}`).toBe("");
+  expect(some * 10 > own.length).toBe(true);
+}
+
+const floats = (all: Vec4f[]): f32[] => all.flatMap((v) => [v.x, v.y, v.z, v.w]);
+
+const VS = `
+@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+  return vec4f(vec2f(f32((i << 1u) & 2u), f32(i & 2u)) * 2.0 - 1.0, 0.0, 1.0);
+}`;
+
+function bytes(w: i32, h: i32, seed: u32): u8[] {
+  const all: u8[] = [];
+  let noise = seed;
+  for (let y: i32 = 0; y < h; y++) {
+    for (let x: i32 = 0; x < w; x++) {
+      for (let k: i32 = 0; k < 4; k++) {
+        noise = noise * 1664525 + 1013904223;
+        const wave = 128.0 + 90.0 * Math.sin((x as f64) * 0.4 + (k as f64)) * Math.cos((y as f64) * 0.3);
+        all.push(Math.min(Math.max(wave + ((noise >> 26) as f64) - 32.0, 0.0), 255.0) as u8);
+      }
+    }
+  }
+  return all;
+}
+
+const colours = (b: u8[]): Vec4f[] => {
+  const all: Vec4f[] = [];
+  for (let i: i64 = 0; i < b.length; i += 4) {
+    const c = (k: i64): f32 => (b[i + k] as f32) / 255.0;
+    all.push(vec4f(c(0), c(1), c(2), c(3)));
+  }
+  return all;
+};
+
+/** Of `tinted`: with its bool, and without, when that is a constant. */
+function blockOf(mapped: bool): Buffer {
+  const b = new Buffer(32, BufferUse.Uniform);
+  b.write([0.9, 0.8, 0.7, 1.0, bitsOf(mapped ? 1 : 0), 0.75, 0.0, 0.0]);
+  return b;
+}
+
+function shortBlock(): Buffer {
+  const b = new Buffer(32, BufferUse.Uniform);
+  b.write([0.9, 0.8, 0.7, 1.0, 0.75, 0.0, 0.0, 0.0]);
+  return b;
+}
+
+describe("our shaders in the newer Velt", () => {
+  it("the fire, whole", async () => {
+    if (!hasGpu()) {
+      return;
+    }
+    const v = (a: f64, b: f64, c: f64, d: f64): Vec4f => vec4f(a as f32, b as f32, c as f32, d as f32);
+    const g = (playing: f32, low: f32): Params => ({
+      size: v(64.0, 48.0, 2.0, 1.3),
+      grid: v(16.0, 24.0, 32.0, 20.0),
+      music: v(low, 0.6, 0.4, 0.3),
+      more: v(1.0 / 60.0, 2.0, 6.0, playing),
+      box0: v(32.0, 34.0, 22.0, 8.0),
+      box1: v(32.0, 40.0, 10.0, 4.0),
+      box2: v(0.0, 0.0, 0.0, 0.0),
+      box3: v(0.0, 0.0, 0.0, 0.0),
+      box4: v(0.0, 0.0, 0.0, 0.0),
+      box5: v(0.0, 0.0, 0.0, 0.0),
+      box6: v(0.0, 0.0, 0.0, 0.0),
+      box7: v(0.0, 0.0, 0.0, 0.0),
+      round0: v(5.0, 0.0, 0.0, 0.0),
+      round1: v(2.0, 0.0, 0.0, 0.0),
+      round2: v(0.0, 0.0, 0.0, 0.0),
+      round3: v(0.0, 0.0, 0.0, 0.0),
+      round4: v(0.0, 0.0, 0.0, 0.0),
+      round5: v(0.0, 0.0, 0.0, 0.0),
+      round6: v(0.0, 0.0, 0.0, 0.0),
+      round7: v(0.0, 0.0, 0.0, 0.0),
+      fire0: v(0.25, 0.02, 0.0, 1.0),
+      fire1: v(0.8, 0.12, 0.02, 1.0),
+      fire2: v(1.0, 0.4, 0.05, 1.0),
+      fire3: v(1.0, 0.75, 0.2, 1.0),
+      fire4: v(1.0, 0.97, 0.8, 1.0),
+      fire5: v(0.5, 0.15, 0.04, 1.0),
+      fire6: v(0.1, 0.2, 0.7, 1.0),
+      metal: v(0.12, 0.12, 0.13, 1.0),
+      shine: v(0.5, 0.5, 0.55, 1.0),
+      rim: v(0.9, 0.35, 0.1, 1.0),
+    });
+    const [seen, made]: Vec4f[][] = [[], []];
+    const burns: Vec2f[] = [];
+    for (let i = 0; i < 16 * 24; i++) {
+      const [x, y] = [(i % 16) as f64, Math.floor((i as f64) / 16.0)];
+      seen.push(v(0.0, 0.0, Math.max(Math.sin(x * 0.4) * Math.cos(y * 0.11), 0.0) as f32, 0.0));
+    }
+    for (let i = 0; i < 32 * 20; i++) {
+      const [x, y] = [(i % 32) as f64, Math.floor((i as f64) / 32.0)];
+      const heat = Math.max(Math.sin(x * 0.7) * Math.sin(y * 0.35) + 0.4, 0.0);
+      burns.push(vec2f(heat as f32, (heat * 0.5 * (1.0 + Math.cos(x))) as f32));
+    }
+    for (let i = 0; i < 32 * 24; i++) {
+      const [x, y] = [((i % 32) as f64) * 2.0 + 1.0, Math.floor((i as f64) / 32.0) * 2.0 + 1.0];
+      const [dx, dy] = [Math.abs(x - 32.0) - 22.0, Math.abs(y - 34.0) - 8.0];
+      const n = Math.hypot(x - 32.0, y - 34.0) + 1e-3;
+      made.push(v(Math.max(dx, dy) as f32, ((x - 32.0) / n) as f32, ((y - 34.0) / n) as f32, 0.0));
+    }
+    const buffer = (all: f32[]): Buffer => {
+      const b = new Buffer((all.length as i64) * 4, BufferUse.Storage);
+      b.write(all);
+      return b;
+    };
+    const [a, b, c] = [buffer(floats(seen)), buffer(burns.flatMap((x) => [x.x, x.y])), buffer(floats(made))];
+    const [more, call, free] = around(textOf(FIRE), { pos: "pos.xy" });
+    expect(free.map((p) => p.name).join()).toBe("seen,burns,made");
+    const text = `${more}\n${VS}\n@fragment fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f { return ${call}; }`;
+    const flames = ours("../../apps/player/src/flames.velt", "export const FLAMES = `");
+    for (const [playing, low] of [[1.0, 0.8], [1.0, 0.1], [0.3, 0.5]] as [f32, f32][]) {
+      const p = g(playing, low);
+      const numbers = new Buffer(30 * 16, BufferUse.Uniform);
+      numbers.write(floats([
+        p.size, p.grid, p.music, p.more, p.box0, p.box1, p.box2, p.box3, p.box4, p.box5, p.box6, p.box7, p.round0, p.round1,
+        p.round2, p.round3, p.round4, p.round5, p.round6, p.round7, p.fire0, p.fire1, p.fire2, p.fire3, p.fire4, p.fire5,
+        p.fire6, p.metal, p.shine, p.rim,
+      ]));
+      const own = await drawn(flames, "fs", [numbers, a, b, c], 128, 96);
+      const theirs = await drawn(text, "fs", [numbers, a, b, c], 128, 96);
+      same(`fire ${playing} ${low}, on the card`, own, theirs, 2e-5);
+      const here: f32[] = [];
+      for (let y = 0; y < 96; y++) {
+        for (let x = 0; x < 128; x++) {
+          const at = vec2f((x as f32) + 0.5, (y as f32) + 0.5);
+          here.push(...floats([fire(p, seen, burns, made, at)]));
+        }
+      }
+      const far = theirs.map((a, i) => Math.abs((a as f64) - (here[i] as f64)));
+      const order = far.map((d, i) => [d, i as f64]).toSorted((a, b) => b[0] - a[0]).slice(0, 6);
+      for (const [d, i] of order) {
+        const pixel = Math.floor(i / 4.0);
+        const [x, y] = [pixel % 128.0, Math.floor(pixel / 128.0)];
+        console.log(`  off ${d.toFixed(5)} at ${x}, ${y}, part ${i % 4.0}: card ${theirs[i as i64]}, here ${here[i as i64]}`);
+      }
+      console.log(`  more than 1/1000 off: ${far.filter((d) => d > 1e-3).length}, more than 1/255: ${far.filter((d) => d > 1.0 / 255.0).length}`);
+      same(`fire ${playing} ${low}, card and processor`, theirs, here, 0.05);
+    }
+  });
+
+  it("a surface with five images, read without a level", async () => {
+    if (!hasGpu()) {
+      return;
+    }
+    expect(textOf(LOOKS).pixelOnly).toBe(true);
+    console.log(`from the block: ${LOOKS.params.filter((p) => p.uniform).map((p) => p.name).join()}`);
+    const maps = [3, 5, 7, 11, 13].map((seed) => {
+      const t = Texture.make({ width: 32, height: 32, format: Format.Rgba8, mips: 6, use: TextureUse.Sampled });
+      for (let k: i32 = 0; k < 6; k++) {
+        const view = t.view({ mip: k });
+        view.write(0, 0, view.width, view.height, bytes(view.width, view.height, (seed * 100 + k) as u32));
+        view.dispose();
+      }
+      return t;
+    });
+    const by = new Sampler({ repeat: true, smoothMips: true });
+    const mapped = ours("src/shader.velt", "const MAPPED = `");
+    const only = mapped.slice(0, mapped.indexOf("// A bump's direction"))
+      .replaceAll("@group(2)", "@group(0)").replaceAll("@binding(5)", "@binding(6)").replaceAll("@binding(4)", "@binding(5)")
+      .replaceAll("@binding(3)", "@binding(4)").replaceAll("@binding(2)", "@binding(3)")
+      .replaceAll("@binding(1)", "@binding(2)").replaceAll("@binding(0)", "@binding(1)");
+    // Small on the screen, turned, and near: levels from 0 to beyond the last.
+    const UV = "let uv = vec2f(pos.x * 0.021 + pos.y * 0.004, pos.y * pos.y * 0.0009);";
+    for (const [open, glow] of [[true, true], [false, true], [false, false]] as [bool, bool][]) {
+      const head = `
+struct Material { color: vec4f, glow: vec3f, hole: f32, metal: f32, roughness: f32, bumps: f32, spare_x: f32 }
+struct Block { m: Material, has: vec2u, which: f32 }
+struct Looks { color: vec4f, metal: f32, rough: f32, open: f32, glow: vec3f, bump: vec3f }
+struct V { uv: vec2f, color: vec4f }
+@group(0) @binding(0) var<uniform> b: Block;
+${only.replace("OPEN_MAP", `${open}`).replace("GLOW_MAP", `${glow}`)}
+${VS}
+@fragment fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
+  ${UV}
+  let l = looks(b.m, V(uv, vec4f(1.0)));
+  if (b.which < 0.5) { return l.color; }
+  if (b.which < 1.5) { return vec4f(l.metal, l.rough, l.open, 0.0); }
+  if (b.which < 2.5) { return vec4f(l.glow, 0.0); }
+  return vec4f(l.bump, 0.0);
+}`;
+      const [more, call, free] = around(textOf(LOOKS), { uv: "uv" });
+      expect(free.map((p) => p.name).join()).toBe("colorMap,normalMap,metalRoughMap,occlusionMap,glowMap,again");
+      const text = `${more}\n${VS}\n@fragment fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f { ${UV} return ${call}; }`;
+      for (let which = 0; which < 4; which++) {
+        const numbers = new Buffer(64, BufferUse.Uniform);
+        const f: f32[] = [0.9, 0.8, 0.7, 1.0, 2.0, 1.5, 0.5, 0.0, 0.9, 0.8, 1.3, 0.0];
+        numbers.write(f);
+        numbers.write([bitsOf(open ? 1 : 0), bitsOf(glow ? 1 : 0)], 48);
+        numbers.write([which as f32], 56);
+        const bound: Resource[] = [numbers, ...maps, by];
+        const own = await drawn(head, "fs", bound, 80, 60);
+        const theirs = await drawn(text, "fs", bound, 80, 60);
+        same(`surface, open ${open}, glow ${glow}, part ${which}`, own, theirs, 0.0);
+      }
+    }
+    // The processor reads level 0: so only where the image is as large as on the screen.
+    const flat = maps.map((_, k) => Texture2D.of(32, 32, colours(bytes(32, 32, ([3, 5, 7, 11, 13][k] * 100) as u32))));
+    const m: Material = { color: Vec4f.splat(1.0), glow: vec3f(1.0, 1.0, 1.0), hole: 0.0, metal: 1.0, roughness: 1.0, bumps: 1.0, spareX: 0.0 };
+    const one = looks(flat[0], flat[1], flat[2], flat[3], flat[4], { between: "linear" }, m, { open: 1, glow: 1 }, 0.0, vec2f(0.515625, 0.515625));
+    const there = colours(bytes(32, 32, 300))[16 * 32 + 16];
+    expect(Math.abs(one.x - there.x) < 1e-5 && Math.abs(one.w - there.w) < 1e-5).toBe(true);
+  });
+
+  it("two steps of neon's wet ground, written pixel by pixel", async () => {
+    if (!hasGpu()) {
+      return;
+    }
+    const [W, H]: i32[] = [50, 37];
+    const raw = bytes(W, H, 77);
+    const taken = Texture.create(W, H, Format.Rgba8, TextureUse.Sampled);
+    taken.write(0, 0, W, H, raw);
+    const by = new Sampler({ smoothMips: true });
+    const image = Texture2D.of(W, H, colours(raw));
+    for (const [code, mark, w, h] of [[textOf(DECODE), "const DECODE = `", W, H], [textOf(HALVE), "const HALVE = `", W / 2, H / 2]] as [Text, string, i32, i32][]) {
+      const loop = code.loop;
+      console.log(`${code.name}: counted by ${code.params[loop?.count ?? 0].name}, ${loop?.symbol ?? "-"}, ${loop?.row ?? "-"}; ${code.params.map((p) => `${p.name}: ${p.type.name}`).join(", ")}`);
+      const [more, call, free] = around(code, {});
+      const text = `${more}\n@compute @workgroup_size(8, 8) fn main(@builtin(global_invocation_id) id: vec3u) { if (id.x < ${w}u && id.y < ${h}u) { ${call}; } }`;
+      const outs: f32[][] = [];
+      for (const mine of [true, false]) {
+        const into = Texture.create(w, h, Format.Rgba16f, TextureUse.Storage | TextureUse.Read);
+        const p = Pipeline.compute(mine ? ours("../../apps/neon/src/wet.velt", mark) : text, "main", code.name);
+        const all: Resource[] = [];
+        if (mine) {
+          all.push(taken);
+          if (code.name === "halve") {
+            all.push(by);
+          }
+          all.push(into);
+        } else {
+          for (const f of free) {
+            all.push(f.kind === "sampler" ? by as Resource : f.written ? into as Resource : taken as Resource);
+          }
+        }
+        const pass = new ComputePass("wishes");
+        pass.run(p, [p.bind(0, all)], (w + 7) / 8, (h + 7) / 8);
+        pass.end();
+        outs.push(await into.readFloatsAsync());
+      }
+      same(`${code.name}, on the card`, outs[0], outs[1], 0.0);
+      const here = WritableTexture2D.of(w, h);
+      if (code.name === "halve") {
+        halve(here, image, { between: "linear" });
+      } else {
+        decode(here, image);
+      }
+      const read = here.texture();
+      const all: f32[] = [];
+      for (let y: i32 = 0; y < h; y++) {
+        for (let x: i32 = 0; x < w; x++) {
+          const c = read.load({ x, y }, 0);
+          all.push(c.x, c.y, c.z, c.w);
+        }
+      }
+      // (Half a float keeps 11 bits: 24 is a step of 1/64.)
+      same(`${code.name}, card and processor`, outs[1], all, 0.02);
+    }
+  });
+
+  it("a material with or without its image, by one bool", async () => {
+    if (!hasGpu()) {
+      return;
+    }
+    console.log(`the same for every pixel: ${TINTED.params.filter((p) => p.uniform).map((p) => p.name).join()}`);
+    expect(TINTED.params.filter((p) => p.uniform).map((p) => p.name).join()).toBe("mapped");
+    const raw = bytes(32, 32, 5);
+    const map = Texture.create(32, 32, Format.Rgba8, TextureUse.Sampled);
+    map.write(0, 0, 32, 32, raw);
+    const by = new Sampler({ repeat: true });
+    const UV = "let uv = pos.xy / 32.0;";
+    const image = Texture2D.of(32, 32, colours(raw));
+    for (const mapped of [true, false]) {
+      const own = await drawn(`
+struct Block { color: vec4f, mapped: u32, much: f32 }
+@group(0) @binding(0) var<uniform> b: Block;
+@group(0) @binding(1) var map: texture_2d<f32>;
+@group(0) @binding(2) var by: sampler;
+${VS}
+@fragment fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
+  ${UV}
+  var c = b.color;
+  if (b.mapped != 0u) { c *= textureSample(map, by, uv); }
+  return c * b.much;
+}`, "fs", [blockOf(mapped), map, by], 32, 32);
+      // From the block, and as a constant of the pipeline.
+      for (const constant of [false, true]) {
+        const given: Record<string, string> = constant ? { uv: "uv", mapped: "gpu_mapped" } : { uv: "uv" };
+        const [more, call, _] = around(textOf(TINTED), given);
+        const text = `${constant ? `override gpu_mapped: bool = ${mapped};` : ""}
+${more}
+${VS}
+@fragment fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f { ${UV} return ${call}; }`;
+        const numbers = constant ? shortBlock() : blockOf(mapped);
+        const theirs = await drawn(text, "fs", [numbers, map, by], 32, 32);
+        same(`image ${mapped}, ${constant ? "a constant" : "from the block"}`, own, theirs, 0.0);
+      }
+      const here: f32[] = [];
+      for (let y = 0; y < 32; y++) {
+        for (let x = 0; x < 32; x++) {
+          const uv = vec2f(((x as f32) + 0.5) / 32.0, ((y as f32) + 0.5) / 32.0);
+          here.push(...floats([tinted(image, { between: "linear" }, vec4f(0.9, 0.8, 0.7, 1.0), mapped, 0.75, uv)]));
+        }
+      }
+      same(`image ${mapped}, card and processor`, own, here, 1e-5);
+    }
+  });
+
+  it("are written so", () => {
+    for (const code of [textOf(TINTED)]) {
+      console.log(`=== ${code.name}\n${code.items.map((i) => i.text).join("\n")}`);
+    }
+  });
+});

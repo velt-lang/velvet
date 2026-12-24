@@ -1,0 +1,336 @@
+// scene3d (a trial): three shaders of ours beside the same as functions in Velt. Our text comes out of our source files as it is,
+// and both are drawn through our own vertex shader into whole floats, so that any difference shows.
+
+import { readFileSync } from "velt/fs";
+import {
+  gpuBlock,
+  GpuCode,
+  GpuItem,
+  GpuParam,
+  Sampler as ReadBy,
+  Texture2D,
+  vec2f,
+  vec4f,
+  Vec4f,
+} from "velt/gpu";
+import {
+  Blend,
+  Buffer,
+  BufferUse,
+  ComputePass,
+  Format,
+  hasGpu,
+  Pass,
+  Pipeline,
+  Resource,
+  Sampler,
+  Texture,
+  TextureUse,
+} from "velvet-gpu";
+import { describe, expect, it } from "velt/test";
+import { BLUR, blur, BORDERS, borders, ENLARGE, enlarge, GRADE, grade, HALVE, halve, How, OUTSIDE } from "./textures";
+
+/** The template that begins after `mark` in a file of ours, with `${NONE}` put in. */
+function ours(file: string, mark: string): string {
+  const all = readFileSync(file);
+  const from = (all.indexOf(mark) as i64) + (mark.length as i64);
+  const text = all.slice(from, all.indexOf("`;", from));
+  return text.replaceAll("\\`", "`").replace("${NONE}", "0.05");
+}
+
+/** An image with soft slopes, hard edges, single points and a part that is flat: whole steps of 255. */
+function image(w: i32, h: i32): u8[] {
+  const all: u8[] = [];
+  let noise: u32 = 77;
+  for (let y: i32 = 0; y < h; y++) {
+    for (let x: i32 = 0; x < w; x++) {
+      noise = noise * 1664525 + 1013904223;
+      const flat = x < w / 5;
+      const slope = 40.0 + 60.0 * Math.sin((x as f64) * 0.21) * Math.cos((y as f64) * 0.17);
+      const disc = Math.hypot((x as f64) - (w as f64) * 0.6, (y as f64) - (h as f64) * 0.5) < (h as f64) * 0.3;
+      const point = noise >> 27 === 3;
+      const v = flat ? 60.0 : point ? 250.0 : disc ? 220.0 - slope * 0.3 : slope + 30.0;
+      const tone = (k: f64): u8 => Math.min(Math.max(v * k, 0.0), 255.0) as u8;
+      all.push(tone(1.0), tone(0.8), tone(flat ? 1.1 : 0.5), flat || x % 9 !== 0 ? 255 : 128);
+    }
+  }
+  return all;
+}
+
+const pixels = (bytes: u8[]): Vec4f[] => {
+  const all: Vec4f[] = [];
+  for (let i: i64 = 0; i < bytes.length; i += 4) {
+    const c = (k: i64): f32 => (bytes[i + k] as f32) / 255.0;
+    all.push(vec4f(c(0), c(1), c(2), c(3)));
+  }
+  return all;
+};
+
+/** What of a code is no function: so that those of several can be in one list. */
+type Text = { name: string; symbol: string; params: readonly GpuParam[]; items: readonly GpuItem[] };
+
+function textOf<F>(c: GpuCode<F>): Text {
+  return { name: c.name, symbol: c.symbol, params: c.params, items: c.items };
+}
+
+/** What stands round a function: its own group 1, so that ours may stay as it is in group 0. */
+function around(code: Text, given: Record<string, string>): [string, GpuParam[]] {
+  const free = code.params.filter((p) => p.kind !== "value");
+  const b = gpuBlock(code.params.filter((p) => p.kind === "value" && given[p.name] === undefined));
+  const first = b.size > 0 ? 1 : 0;
+  const lines = free.map((p, i) => `@group(1) @binding(${i + first}) var ${p.symbol}: ${p.type.name};`);
+  if (b.size > 0) {
+    lines.push(`struct Block {\n${b.members}}`, "@group(1) @binding(0) var<uniform> gpu_block: Block;");
+  }
+  const values = code.params.filter((p) => p.kind === "value").map((p) =>
+    given[p.name] ?? (b.fields.find((f) => f.param.name === p.name)?.value ?? ""));
+  lines.push(...code.items.map((i) => i.text));
+  lines.push(`const NOTHING = 0;\n// call: ${code.symbol}(${values.join(", ")})`);
+  return [lines.join("\n"), free];
+}
+
+type Case = {
+  name: string;
+  /** Our whole shader, and which of its fragment functions. */
+  text: string;
+  fragment: string;
+  code: Text;
+  /** What the entry point passes, and how its fragment function begins. */
+  given: Record<string, string>;
+  head: string;
+  numbers: f32[];
+  w: i32;
+  h: i32;
+  strip: bool;
+  /** Our group 0 for the image. */
+  bind: (numbers: Buffer, image: Texture, by: Sampler) => Resource[];
+};
+
+async function drawn(p: Pipeline, groups: Resource[][], c: Case): Promise<f32[]> {
+  const target = Texture.create(c.w, c.h, Format.Rgba32f, TextureUse.Target | TextureUse.Read);
+  const bound = groups.map((g, i) => p.bind(i as i32, g));
+  const pass = new Pass({ color: target, clear: { r: 0.0, g: 0.0, b: 0.0, a: 0.0 } });
+  pass.pipeline(p);
+  for (let g = 0; g < bound.length; g++) {
+    pass.bind(g as i32, bound[g]);
+  }
+  pass.draw(c.strip ? 4 : 3);
+  pass.end();
+  const seen = await target.readFloatsAsync();
+  target.dispose();
+  return seen;
+}
+
+/** The largest difference, and how many numbers differ at all. */
+function apart(a: readonly f32[], b: readonly f32[]): [f64, i64] {
+  let [most, count]: [f64, i64] = [0.0, 0];
+  for (let i: i64 = 0; i < a.length; i++) {
+    const off = Math.abs((a[i] as f64) - (b[i] as f64));
+    most = off > most || off !== off ? off : most;
+    count += off === 0.0 ? 0 : 1;
+  }
+  return [most, count];
+}
+
+const [W, H]: i32[] = [48, 40];
+const BYTES = image(W, H);
+
+/** Draws a case both ways; says how far apart, and gives what the function drew. */
+async function both(c: Case): Promise<f32[]> {
+  const picture = Texture.create(W, H, Format.Rgba8, TextureUse.Sampled);
+  picture.write(0, 0, W, H, BYTES);
+  const by = new Sampler();
+  const numbers = new Buffer((c.numbers.length as i64) * 4 + 16, BufferUse.Uniform);
+  numbers.write(c.numbers);
+  const options = { format: Format.Rgba32f, blend: Blend.None, strip: c.strip, name: c.name };
+  const first = Pipeline.render(c.text, { ...options, fragment: c.fragment });
+  const own = await drawn(first, [c.bind(numbers, picture, by)], c);
+  const [more, free] = around(c.code, c.given);
+  const call = more.slice((more.indexOf("// call: ") as i64) + 9);
+  const text = `${c.text}\n${more}\n@fragment fn velt_fs(${c.head}) -> @location(0) vec4f { return ${call}; }`;
+  const second = Pipeline.render(text, { ...options, fragment: "velt_fs" });
+  // The vertex shader of the blur has our own block, too.
+  const zero = c.strip ? [numbers] as Resource[] : [];
+  const group: Resource[] = [];
+  if (c.numbers.length > 0 && more.includes("struct Block")) {
+    group.push(numbers);
+  }
+  for (const p of free) {
+    group.push(p.kind === "texture" ? picture as Resource : by as Resource);
+  }
+  const theirs = await drawn(second, [zero, group], c);
+  const [most, count] = apart(own, theirs);
+  console.log(`${c.name}: on the card ${count} of ${own.length} numbers differ from ours, farthest ${most}`);
+  expect(most <= 1e-6 ? "" : `${c.name}: ${most}`).toBe("");
+  picture.dispose();
+  return theirs;
+}
+
+const IMAGE = Texture2D.of(W, H, pixels(BYTES));
+
+/** Against the processor. `within`: 1/256 of the way to a neighbour is what a card may round the place by. */
+function here(name: string, there: f32[], c: Case, one: (x: f32, y: f32) => Vec4f, within: f64): void {
+  const all: f32[] = [];
+  for (let y: i32 = 0; y < c.h; y++) {
+    for (let x: i32 = 0; x < c.w; x++) {
+      const v = one((x as f32) + 0.5, (y as f32) + 0.5);
+      all.push(v.x, v.y, v.z, v.w);
+    }
+  }
+  const [most, _] = apart(all, there);
+  console.log(`${name}: farthest from the processor ${most} (${(most * 255.0).toFixed(3)} steps of 255)`);
+  expect(most <= within ? "" : `${name}: ${most}`).toBe("");
+}
+
+const BLUR_TEXT = (): string => ours("../scene/src/blur.velt", "const BLUR_SHADER = `");
+
+/** As `Blurs.run` writes it. */
+function how(step: f64, ax: f64, ay: f64, sigma: f64, w: f64, h: f64): f32[] {
+  const all = [0.0, 0.0, step, 0.0, 0.5, 0.5, (W as f64) - 0.5, (H as f64) - 0.5, ax, ay, sigma, 0.0, w, h, w, h];
+  return all.map((n) => n as f32);
+}
+
+function howOf(n: f32[]): How {
+  const v = (i: i64): Vec4f => vec4f(n[i], n[i + 1], n[i + 2], n[i + 3]);
+  return { start: v(0), edges: v(4), along: v(8), room: v(12) };
+}
+
+describe("our shaders that read textures, as functions", () => {
+  it("blur: halving, across and down", async () => {
+    if (!hasGpu()) {
+      return;
+    }
+    const base = {
+      text: BLUR_TEXT(),
+      given: { at: "in.at" } as Record<string, string>,
+      head: "in: V",
+      strip: true,
+      bind: (n: Buffer, i: Texture, s: Sampler): Resource[] => [n, i, s],
+    };
+    const by: ReadBy = {};
+    const half: Case = {
+      ...base,
+      name: "blur, halve",
+      fragment: "halve",
+      code: textOf(HALVE),
+      numbers: how(2.0, 0.0, 0.0, 0.0, 24.0, 20.0),
+      w: 24,
+      h: 20,
+    };
+    const h = howOf(half.numbers);
+    here(half.name, await both(half), half, (x, y) => halve(IMAGE, by, h, vec2f(x * 2.0, y * 2.0)), 1.0 / 256.0);
+    for (const [name, sigma, ax, ay] of [["across", 2.3, 1.0, 0.0], ["down", 0.8, 0.0, 1.0], ["none", 0.01, 1.0, 0.0]] as [string, f64, f64, f64][]) {
+      const c: Case = {
+        ...base,
+        name: `blur, ${name}`,
+        fragment: "blur",
+        code: textOf(BLUR),
+        numbers: how(1.0, ax, ay, sigma, W as f64, H as f64),
+        w: W,
+        h: H,
+      };
+      const n = howOf(c.numbers);
+      here(c.name, await both(c), c, (x, y) => blur(IMAGE, by, n, vec2f(x, y)), 1.0 / 256.0);
+    }
+  });
+
+  it("the sharp enlarging", async () => {
+    if (!hasGpu()) {
+      return;
+    }
+    const c: Case = {
+      name: "enlarge",
+      text: ours("src/shader.velt", "export const ENLARGE_SHADER = `"),
+      fragment: "fs",
+      code: textOf(ENLARGE),
+      given: { uv: "in.uv" } as Record<string, string>,
+      head: "in: V",
+      numbers: [],
+      w: 77,
+      h: 61,
+      strip: false,
+      bind: (_: Buffer, i: Texture, s: Sampler): Resource[] => [i],
+    };
+    here(c.name, await both(c), c, (x, y) => enlarge(IMAGE, vec2f(x / 77.0, y / 61.0)), 1e-3);
+  });
+
+  it("neon's grade", async () => {
+    if (!hasGpu()) {
+      return;
+    }
+    for (const sharper of [0.0, 0.6]) {
+      const c: Case = {
+        name: `grade, ${sharper}`,
+        text: ours("../../apps/neon/src/grade.velt", "const SHADER = `"),
+        fragment: "fs",
+        code: textOf(GRADE),
+        given: { pos: "pos.xy" } as Record<string, string>,
+        head: "@builtin(position) pos: vec4f",
+        numbers: [1.7, 77.0, 61.0, sharper as f32],
+        w: 77,
+        h: 61,
+        strip: false,
+        bind: (n: Buffer, i: Texture, s: Sampler): Resource[] => [n, i, s],
+      };
+      const much = vec4f(1.7, 77.0, 61.0, sharper as f32);
+      // (Its grain is the fraction of a sine times 43758: that is any number on another machine. 0.022 at most.)
+      here(c.name, await both(c), c, (x, y) => grade(IMAGE, {}, much, vec2f(x, y)), 0.022 + 1.0 / 256.0);
+    }
+  });
+
+  it("a level outside, a helper for two textures, and a pixel outside", async () => {
+    if (!hasGpu()) {
+      return;
+    }
+    const levels: Vec4f[][] = [8, 4, 2, 1].map((n, k) =>
+      Array.from({ length: n * n }, (_, i) => vec4f((k * 10 + i % 7) as f32 / 255.0, 0.0, 0.0, 1.0)));
+    const texture = Texture.make({ width: 8, height: 8, format: Format.Rgba8, mips: 4, use: TextureUse.Sampled });
+    levels.forEach((l, k) => {
+      const view = texture.view({ mip: k as i32 });
+      const n = view.width;
+      view.write(0, 0, n, n, l.flatMap((c) => [Math.round((c.x as f64) * 255.0) as u8, 0, 0, 255]));
+      view.dispose();
+    });
+    const other = Texture.create(W, H, Format.Rgba8, TextureUse.Sampled);
+    other.write(0, 0, W, H, BYTES);
+    const small = Texture2D.of(8, 8, levels[0], levels.slice(1));
+    for (const smooth of [false, true]) {
+      const [text, free] = around(textOf(BORDERS), { i: "id.x" });
+      const call = text.slice((text.indexOf("// call: ") as i64) + 9);
+      const fixed = text.replace(`var ${free[0].symbol}: ${free[0].type.name}`, `var<storage, read_write> ${free[0].symbol}: array<f32>`);
+      const p = Pipeline.compute(`${fixed}\n@compute @workgroup_size(48) fn main(@builtin(global_invocation_id) id: vec3u) { ${call}; }`, "main", "borders");
+      const out = new Buffer(96 * 4, BufferUse.Storage | BufferUse.Read);
+      const by = new Sampler({ smoothMips: smooth });
+      const pass = new ComputePass("borders");
+      pass.run(p, [p.bind(0, []), p.bind(1, [out, texture, other, by])], 1);
+      pass.end();
+      const there = await out.readAsync(96);
+      const own = new Array<f32>(96).fill(0.0);
+      for (let i: u32 = 0; i < 48; i++) {
+        borders(own, small, IMAGE, { between: smooth ? "linear" : "nearest" }, i);
+      }
+      const part = (all: readonly f32[], k: i64): f32[] => all.filter((_, i) => (i as i64) % 2 === k);
+      const [levelled, _n] = apart(part(own, 0), part(there, 0));
+      const [beside, _m] = apart(part(own, 1), part(there, 1));
+      console.log(`borders, levels -3 to 4.5, ${smooth ? "between two" : "the nearest"}: farthest ${levelled} and, by the other texture, ${beside} steps of 255`);
+      expect(levelled < 2.01 && beside < 2.0).toBe(true);
+      expect(part(own, 0).some((v) => v > 29.9)).toBe(true);
+    }
+    const [text, free] = around(textOf(OUTSIDE), { i: "id.x" });
+    const call = text.slice((text.indexOf("// call: ") as i64) + 9);
+    const fixed = text.replace(`var ${free[0].symbol}: ${free[0].type.name}`, `var<storage, read_write> ${free[0].symbol}: array<vec4f>`);
+    const p = Pipeline.compute(`${fixed}\n@compute @workgroup_size(6) fn main(@builtin(global_invocation_id) id: vec3u) { ${call}; }`, "main", "outside");
+    const out = new Buffer(6 * 16, BufferUse.Storage | BufferUse.Read);
+    const pass = new ComputePass("outside");
+    pass.run(p, [p.bind(0, []), p.bind(1, [out, texture])], 1);
+    pass.end();
+    console.log(`columns -6, -2, 2, 6, 10, 14 of 8, times 255: ${(await out.readAsync(24)).filter((_, i) => i % 4 === 0).map((v) => Math.round((v as f64) * 255.0)).join(" ")}`);
+  });
+
+  it("are written so", () => {
+    for (const code of [textOf(BLUR), textOf(ENLARGE), textOf(GRADE)]) {
+      console.log(`=== ${code.name}`);
+      console.log(code.items.map((i) => i.text).join("\n"));
+    }
+  });
+});

@@ -1,0 +1,195 @@
+// scene3d tests (internal): three shaders of ours that read textures, as functions in Velt: scene's blur, the sharp enlarging
+// here, and the grade of apps/neon. A trial of a newer Velt.
+
+import { gpu, gpuCode, index, vec2f, vec2i, vec3f, vec4f, Vec3f, Vec4f } from "velt/gpu";
+import type { GpuCode, Sampler, Texture2D, Vec2f, Vec2i } from "velt/gpu";
+
+/** Of the blur (packages/scene/src/blur.velt). */
+export struct How {
+  readonly start: Vec4f;
+  readonly edges: Vec4f;
+  readonly along: Vec4f;
+  readonly room: Vec4f;
+}
+
+function look(image: Texture2D, filtering: Sampler, how: How, at: Vec2f): Vec4f {
+  const q = at.clamp(how.edges.xy, how.edges.zw) / vec2f(image.size(0));
+  return image.sampleLevel(filtering, q, 0.0);
+}
+
+@gpu
+export function halve(image: Texture2D, filtering: Sampler, how: How, at: Vec2f): Vec4f {
+  const d: f32 = 0.75;
+  return (look(image, filtering, how, at + vec2f(-d, -d)) +
+    look(image, filtering, how, at + vec2f(d, -d)) +
+    look(image, filtering, how, at + vec2f(-d, d)) +
+    look(image, filtering, how, at + vec2f(d, d))) *
+    0.25;
+}
+
+@gpu
+export function blur(image: Texture2D, filtering: Sampler, how: How, at: Vec2f): Vec4f {
+  const sigma = how.along.z;
+  if (sigma < 0.05) {
+    return look(image, filtering, how, at);
+  }
+  const by = -0.5 / (sigma * sigma);
+  const far = Math.ceil(sigma * 3.0);
+  let sum = look(image, filtering, how, at);
+  let all: f32 = 1.0;
+  for (let i: f32 = 1.0; i <= far; i += 2.0) {
+    const a = Math.exp(by * i * i);
+    const b = Math.exp(by * (i + 1.0) * (i + 1.0));
+    const off = how.along.xy * (i + b / (a + b));
+    sum += (look(image, filtering, how, at + off) + look(image, filtering, how, at - off)) * (a + b);
+    all += 2.0 * (a + b);
+  }
+  return sum / all;
+}
+
+function squared(x: f32): f32 {
+  return x * x;
+}
+
+function weight(c: Vec4f): f32 {
+  return c.dot(vec4f(0.3, 0.5, 0.2, 0.5));
+}
+
+function edge(x: f32, y: f32): Vec3f {
+  return vec3f(x * x - y * y, 2.0 * x * y, x * x + y * y);
+}
+
+function counts(to: Vec2f, across: Vec2f, long: f32): f32 {
+  const a = to.dot(across);
+  const b = to.dot(vec2f(-across.y, across.x)) * long;
+  const r = Math.min(a * a + b * b, 4.0);
+  const s = squared(1.0 - 0.25 * r);
+  return (1.0 - r) * s * s;
+}
+
+function inside(v: i32, last: i32): i32 {
+  return v < 0 ? 0 : v > last ? last : v;
+}
+
+/** The sharp enlarging (`ENLARGE_SHADER` in packages/scene3d/src/shader.velt). */
+@gpu
+export function enlarge(small: Texture2D, uv: Vec2f): Vec4f {
+  const last = small.size(0) - 1;
+  const at = uv * vec2f(last + 1) - 0.5;
+  const base = vec2i(at.floor());
+  const f = at - at.floor();
+  const [x0, x1] = [inside(base.x - 1, last.x), inside(base.x, last.x)];
+  const [x2, x3] = [inside(base.x + 1, last.x), inside(base.x + 2, last.x)];
+  const [y0, y1] = [inside(base.y - 1, last.y), inside(base.y, last.y)];
+  const [y2, y3] = [inside(base.y + 1, last.y), inside(base.y + 2, last.y)];
+  const c11 = small.load(vec2i(x1, y1), 0);
+  const c12 = small.load(vec2i(x2, y1), 0);
+  const c21 = small.load(vec2i(x1, y2), 0);
+  const c22 = small.load(vec2i(x2, y2), 0);
+  const low = c11.min(c12).min(c21.min(c22));
+  const high = c11.max(c12).max(c21.max(c22));
+  const d = high - low;
+  if (Math.max(d.x, d.y, d.z, d.w) < 0.012) {
+    return c11.mix(c12, f.x).mix(c21.mix(c22, f.x), f.y);
+  }
+  const c01 = small.load(vec2i(x1, y0), 0);
+  const c02 = small.load(vec2i(x2, y0), 0);
+  const c10 = small.load(vec2i(x0, y1), 0);
+  const c13 = small.load(vec2i(x3, y1), 0);
+  const c20 = small.load(vec2i(x0, y2), 0);
+  const c23 = small.load(vec2i(x3, y2), 0);
+  const c31 = small.load(vec2i(x1, y3), 0);
+  const c32 = small.load(vec2i(x2, y3), 0);
+  const above = edge(weight(c12 - c10), weight(c21 - c01))
+    .mix(edge(weight(c13 - c11), weight(c22 - c02)), f.x);
+  const below = edge(weight(c22 - c20), weight(c31 - c11))
+    .mix(edge(weight(c23 - c21), weight(c32 - c12)), f.x);
+  const e = above.mix(below, f.y);
+  const strong = e.xy.length();
+  const half = vec2f(strong + e.x, e.y);
+  const across = half.dot(half) > 1e-12 ? half.normalize() : vec2f(0.0, 1.0);
+  const long = 1.0 - 0.5 * (e.z > 1e-5 ? strong / e.z : 0.0);
+  const w01 = counts(vec2f(0.0, -1.0) - f, across, long);
+  const w02 = counts(vec2f(1.0, -1.0) - f, across, long);
+  const w10 = counts(vec2f(-1.0, 0.0) - f, across, long);
+  const w11 = counts(vec2f(0.0, 0.0) - f, across, long);
+  const w12 = counts(vec2f(1.0, 0.0) - f, across, long);
+  const w13 = counts(vec2f(2.0, 0.0) - f, across, long);
+  const w20 = counts(vec2f(-1.0, 1.0) - f, across, long);
+  const w21 = counts(vec2f(0.0, 1.0) - f, across, long);
+  const w22 = counts(vec2f(1.0, 1.0) - f, across, long);
+  const w23 = counts(vec2f(2.0, 1.0) - f, across, long);
+  const w31 = counts(vec2f(0.0, 2.0) - f, across, long);
+  const w32 = counts(vec2f(1.0, 2.0) - f, across, long);
+  const all = w01 + w02 + w10 + w11 + w12 + w13 + w20 + w21 + w22 + w23 + w31 + w32;
+  const sum = c01 * w01 + c02 * w02 + c10 * w10 + c11 * w11 + c12 * w12 + c13 * w13 + c20 * w20 +
+    c21 * w21 +
+    c22 * w22 +
+    c23 * w23 +
+    c31 * w31 +
+    c32 * w32;
+  return (sum / all).clamp(low, high);
+}
+
+/** The last step of neon's picture (apps/neon/src/grade.velt). `much`: seconds, width, height, how much sharper. */
+@gpu
+export function grade(taken: Texture2D, smoothly: Sampler, much: Vec4f, pos: Vec2f): Vec4f {
+  const uv = pos / vec2f(much.y, much.z);
+  const off = uv - 0.5;
+  const r = off.dot(off);
+  const part = off * r * 0.0042;
+  let c = vec3f(
+    taken.sampleLevel(smoothly, uv + part, 0.0).x,
+    taken.sampleLevel(smoothly, uv, 0.0).y,
+    taken.sampleLevel(smoothly, uv - part, 0.0).z,
+  );
+  if (much.w > 0.0) {
+    const step = vec2f(1.0, 1.0) / vec2f(taken.size(0));
+    const round = taken.sampleLevel(smoothly, uv + step * vec2f(0.7, 0.7), 0.0).xyz +
+      taken.sampleLevel(smoothly, uv + step * vec2f(-0.7, 0.7), 0.0).xyz +
+      taken.sampleLevel(smoothly, uv + step * vec2f(0.7, -0.7), 0.0).xyz +
+      taken.sampleLevel(smoothly, uv - step * vec2f(0.7, 0.7), 0.0).xyz;
+    c = (c + ((c - round * 0.25) * much.w).clamp(-0.08, 0.08)).max(0.0);
+  }
+  const light = c.dot(vec3f(0.25, 0.6, 0.15));
+  c = c * vec3f(0.93, 1.0, 1.07).mix(vec3f(1.04, 1.0, 0.95), light) +
+    vec3f(0.006, 0.011, 0.017) * (1.0 - light);
+  c *= 1.0 - 0.95 * r * r - 0.28 * r;
+  const s: f32 = Math.sin(pos.floor().dot(vec2f(12.9898, 78.233)) + much.x) * 43758.547;
+  const grain = s - Math.floor(s) - 0.5;
+  c += grain * 0.022 * (1.0 - 0.6 * light);
+  return vec4f(c.clamp(0.0, 1.0), 1.0);
+}
+
+function bright(of: Texture2D, by: Sampler, at: Vec2f, level: f32): f32 {
+  return of.sampleLevel(by, at, level).x;
+}
+
+/** The borders: a level outside, and one helper for two textures. */
+@gpu
+export function borders(
+  out: f32[],
+  a: Texture2D,
+  b: Texture2D,
+  by: Sampler,
+  @index i: u32,
+): void {
+  const at = vec2f(((i % 8) as f32 + 0.5) / 8.0, 0.4);
+  const level = (i / 8) as f32 * 1.5 - 3.0;
+  out[i * 2] = bright(a, by, at, level) * 255.0;
+  out[i * 2 + 1] = bright(b, by, at, 0.0) * 255.0;
+}
+
+/** A pixel outside, which stops the program on the processor. */
+@gpu
+export function outside(out: Vec4f[], a: Texture2D, @index i: u32): void {
+  const at: Vec2i = vec2i((i as i32) * 4 - 6, 1);
+  out[i] = a.load(at, 0);
+}
+
+export const HALVE: GpuCode<typeof halve> = gpuCode(halve);
+export const BLUR: GpuCode<typeof blur> = gpuCode(blur);
+export const ENLARGE: GpuCode<typeof enlarge> = gpuCode(enlarge);
+export const GRADE: GpuCode<typeof grade> = gpuCode(grade);
+export const BORDERS: GpuCode<typeof borders> = gpuCode(borders);
+export const OUTSIDE: GpuCode<typeof outside> = gpuCode(outside);
