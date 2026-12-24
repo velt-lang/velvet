@@ -178,6 +178,10 @@ Where names are needed, `Object.keys(p as Record<string, any>)` is allowed.
   verification failed: … invalid projection Field(1) on Ptr"). So core's tests with a `WeakRef` (`leaks.velt`) are a
   part of the small test program, not of the big one.
 
+- A method that changes its object, and is given a function that uses the same object, takes memory for that function at each
+  call, also when it only calls it and never keeps it. One that changes nothing takes none, and writing to an `Atomic` of the
+  object doesn't count: so `World.eachBody` and its like (`velvet-physics`) keep their mark in one.
+
 **Wish: a typed array that is a `Proxy`, and `{ ...todo }` of a typed one** (velt #823). In SignalX all objects and
 arrays in the state are proxies. Here only the object that `signal({ … })` gives is one; what is in it, or in any
 other signal, is the app's own, followed as a whole and compared with what it held (reactive's `object.velt` and

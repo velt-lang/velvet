@@ -1,21 +1,11 @@
 // devtools (internal): `BodyLines`, the bodies and joints of velvet-physics as lines.
-//
-// The physics has no public way yet to go through its bodies and joints without taking memory. So this file, and no
-// other, reads its tables (`World.store`, `World.joints`). It writes nothing there. tests/scene/tables.velt compares what it
-// reads with what the physics says itself, so that a change of the tables is noticed there first.
 
-import { Frame, Vec3, ZERO } from "velvet-math";
-import { Body, Joint, JointKind, Shape, World } from "velvet-physics";
+import { Frame, Vec3 } from "velvet-math";
+import { Body, Collider, Joint, Shape, World } from "velvet-physics";
 import { Aim } from "./aim";
 import { onArc, Strokes } from "./strokes";
 
-/** What `Store.kind` and `Joints.kind` say, and `Shape.kind`. */
-const FIXED: u8 = 0;
-const KINEMATIC: u8 = 1;
-const BALL: i32 = 1;
-const HINGE: i32 = 2;
-const SLIDER: i32 = 3;
-const SPRING: i32 = 4;
+/** What `Shape.kind` says. */
 const SPHERE: i32 = 0;
 const CAPSULE: i32 = 1;
 
@@ -29,9 +19,6 @@ export const COLORS = {
   Limit: 0xf5c542 as i32,
   Past: 0xff3b30 as i32,
 };
-
-/** By `Joints.kind`. */
-const KINDS: readonly JointKind[] = ["fixed", "ball", "hinge", "slider", "spring"];
 
 /** How wide the lines are of what the panel shows. */
 const CHOSEN: f64 = 3.0;
@@ -50,78 +37,11 @@ export struct JointNow {
   readonly past: f64;
 }
 
-/** What a joint was given, as `World.addJoint` and the calls that change it have it. */
-export struct JointSays {
-  readonly kind: JointKind;
-  /** Null: the world holds it. */
-  readonly a: Body | null;
-  readonly b: Body;
-  readonly min: f64;
-  readonly max: f64;
-  readonly twistMin: f64;
-  readonly twistMax: f64;
-  readonly motorSpeed: f64;
-  readonly motorForce: f64;
-  /** A spring's. */
-  readonly length: f64;
-  readonly frequency: f64;
-  readonly damping: f64;
-  readonly driveFrequency: f64;
-  readonly driveDamping: f64;
-  /** Over 0: it has a drive. */
-  readonly driveMost: f64;
-}
-
-/** What a body was given: that of its colliders as the first of them has it. */
-export struct BodySays {
-  readonly friction: f64;
-  readonly restitution: f64;
-  readonly gravityScale: f64;
-  readonly linearDamping: f64;
-  readonly angularDamping: f64;
-}
-
-/** Of a joint that is there (`World.hasJoint`). */
-export function jointSays(w: World, joint: Joint): JointSays {
-  const [all, j] = [w.joints, joint.index];
-  const [a, b] = [all.a[j], all.b[j]];
-  return {
-    kind: KINDS[all.kind[j]],
-    a: w.store.collider[a] >= 0 ? w.bodyAt(a) : null,
-    b: w.bodyAt(b),
-    min: all.min[j],
-    max: all.max[j],
-    twistMin: all.twistMin[j],
-    twistMax: all.twistMax[j],
-    motorSpeed: all.motorSpeed[j],
-    motorForce: all.motorForce[j],
-    length: all.length[j],
-    frequency: all.frequency[j],
-    damping: all.damping[j],
-    driveFrequency: all.driveFrequency[j],
-    driveDamping: all.driveDamping[j],
-    driveMost: all.driveMost[j],
-  };
-}
-
-/** Of a body that is there (`World.has`). */
-export function bodySays(w: World, body: Body): BodySays {
-  const [s, b] = [w.store, body.index];
-  const c = s.collider[b];
-  return {
-    friction: c >= 0 ? s.friction[c] : 0.0,
-    restitution: c >= 0 ? s.restitution[c] : 0.0,
-    gravityScale: s.gravity[b],
-    linearDamping: s.damping[b],
-    angularDamping: s.spinDamping[b],
-  };
-}
-
 export class BodyLines {
   readonly #world: World;
-  /** What the panel shows, by its row: its lines are wider. -1: none. */
-  body: i32 = -1;
-  joint: i32 = -1;
+  /** What the panel shows: its lines are wider. */
+  body: Body | null = null;
+  joint: Joint | null = null;
   /** Joints past their limits by more than the tolerance in the last picture, and the worst of them in radians. */
   past: i64 = 0;
   worst: f64 = 0.0;
@@ -132,107 +52,94 @@ export class BodyLines {
 
   /** The lines of all within `reach` of `eye`; `t` as for `World.between`; `tolerance`: so much past a limit is still fine. */
   write(into: Strokes, t: f64, eye: Vec3, reach: f64, tolerance: f64): void {
-    const s = this.#world.store;
-    for (let b: i32 = 0; (b as i64) < (s.stamp.length as i64); b++) {
-      if (s.stamp[b] !== 0) {
-        this.#body(into, b, t, eye, reach);
-      }
-    }
     this.past = 0;
     this.worst = 0.0;
-    const j = this.#world.joints;
-    for (let i: i32 = 0; (i as i64) < (j.stamp.length as i64); i++) {
-      if (j.stamp[i] !== 0) {
-        this.#joint(into, i, t, eye, reach, tolerance);
-      }
-    }
+    const w = this.#world;
+    w.eachBody((b) => this.#body(into, b, t, eye, reach));
+    w.eachJoint((j) => this.#joint(into, j, t, eye, reach, tolerance));
     into.plain();
   }
 
-  /** Where the middle of a body's mass is, and how it is turned. */
-  #middle(b: i32, t: f64): Frame {
-    const s = this.#world.store;
-    return Frame.of(s.placeBefore[b].lerp(s.place[b], t), s.turnBefore[b].nlerp(s.turn[b], t));
-  }
-
-  #body(into: Strokes, b: i32, t: f64, eye: Vec3, reach: f64): void {
-    const s = this.#world.store;
-    const f = this.#middle(b, t);
-    const fixed = s.kind[b] === FIXED;
+  #body(into: Strokes, b: Body, t: f64, eye: Vec3, reach: f64): void {
+    const w = this.#world;
+    const type = w.type(b);
+    const [fixed, chosen] = [type === "fixed", b.stamp === this.body?.stamp];
     const color =
       fixed
         ? COLORS.Fixed
-        : s.kind[b] === KINEMATIC ? COLORS.Moved : s.slot[b] >= 0 ? COLORS.Awake : COLORS.Asleep;
+        : type === "kinematic" ? COLORS.Moved : w.isAwake(b) ? COLORS.Awake : COLORS.Asleep;
     into.plain();
-    into.width = b === this.body ? CHOSEN : fixed ? 1.0 : into.width;
-    into.strength = fixed && b !== this.body ? 0.5 : 1.0;
-    for (let c = s.collider[b]; c >= 0; c = s.next[c]) {
-      const shape = s.shape[c];
-      if (shape === null) {
-        continue;
-      }
-      const at = f.holding(s.own[c]);
-      if (!near(shape, at, eye, reach)) {
-        continue;
-      }
-      into.dash = s.trigger[c] ? 4.0 : 0.0;
+    into.width = chosen ? CHOSEN : fixed ? 1.0 : into.width;
+    into.strength = fixed && !chosen ? 0.5 : 1.0;
+    w.eachCollider(b, (c) => this.#collider(into, c, t, eye, reach, color));
+  }
+
+  #collider(into: Strokes, c: Collider, t: f64, eye: Vec3, reach: f64, color: i32): void {
+    const w = this.#world;
+    const [shape, at] = [w.shape(c), w.colliderPlace(c, t)];
+    if (near(shape, at, eye, reach)) {
+      into.dash = w.isTrigger(c) ? 4.0 : 0.0;
       outline(into, shape, at, color);
     }
   }
 
+  /** The middle of a body's mass, on which its joints' lines end. */
+  #middle(b: Body, t: f64): Vec3 {
+    const w = this.#world;
+    const [last, now] = [w.between(b, 1.0), w.between(b, t)];
+    return now.position +
+      now.rotation.rotate(last.rotation.inverse().rotate(w.centerOfMass(b) - last.position));
+  }
+
   /** The joint whose lines are nearest to where `aim` is, at most `off` points away and within `reach` of `eye`; or null. */
   nearest(aim: Aim, t: f64, off: f64, eye: Vec3, reach: f64): { joint: Joint; off: f64 } | null {
-    const [s, all] = [this.#world.store, this.#world.joints];
-    let [best, least] = [-1 as i32, off];
-    for (let j: i32 = 0; (j as i64) < (all.stamp.length as i64); j++) {
-      if (all.stamp[j] === 0) {
-        continue;
-      }
-      const now = this.now(j, t);
+    const w = this.#world;
+    const all: Joint[] = [];
+    w.eachJoint((j) => all.push(j));
+    let [best, least]: [Joint | null, f64] = [null, off];
+    for (const j of all) {
+      const [now, { a, b }] = [this.now(j, t), w.joint(j)];
       if (now.own.o.distanceTo(eye) > reach) {
         continue;
       }
-      let far = aim.off(this.#middle(all.b[j], t).o, now.other.o);
-      if (s.collider[all.a[j]] >= 0) {
-        far = Math.min(far, aim.off(this.#middle(all.a[j], t).o, now.own.o));
+      // (Between the two anchors: a spring is there, or what was pulled apart.)
+      let far = Math.min(aim.off(this.#middle(b, t), now.other.o), aim.off(now.own.o, now.other.o));
+      if (a !== null) {
+        far = Math.min(far, aim.off(this.#middle(a, t), now.own.o));
       }
       if (far <= least) {
         best = j;
         least = far;
       }
     }
-    return best < 0 ? null : { joint: { index: best, stamp: all.stamp[best] }, off: least };
+    return best === null ? null : { joint: best, off: least };
   }
 
-  /** What joint `j` is doing. */
-  now(j: i32, t: f64): JointNow {
-    const [s, all] = [this.#world.store, this.#world.joints];
-    const [a, b] = [all.a[j], all.b[j]];
-    // A joint is kept against a body's origin, not against the middle of its mass.
-    const own = origin(this.#middle(a, t), s.middle[a]).holding(all.onA[j]);
-    const other = origin(this.#middle(b, t), s.middle[b]).holding(all.onB[j]);
-    const kind = all.kind[j];
+  /** What a joint is doing. */
+  now(j: Joint, t: f64): JointNow {
+    const w = this.#world;
+    const { kind, min, max } = w.joint(j);
+    const { a: own, b: other } = w.jointFrames(j, t);
     let at = 0.0;
-    if (kind === HINGE) {
+    if (kind === "hinge") {
       at = Math.atan2(other.y.dot(own.z), other.y.dot(own.y));
-    } else if (kind === BALL) {
+    } else if (kind === "ball") {
       at = Math.acos(Math.min(Math.max(own.x.dot(other.x), -1.0), 1.0));
-    } else if (kind === SLIDER) {
+    } else if (kind === "slider") {
       at = (other.o - own.o).dot(own.x);
-    } else if (kind === SPRING) {
+    } else if (kind === "spring") {
       at = other.o.distanceTo(own.o);
     }
-    const limited = kind === HINGE || kind === BALL || kind === SLIDER;
-    const past = limited ? Math.max(all.min[j] - at, at - all.max[j], 0.0) : 0.0;
+    const limited = kind === "hinge" || kind === "ball" || kind === "slider";
+    const past = limited ? Math.max(min - at, at - max, 0.0) : 0.0;
     return { own, other, at, past };
   }
 
-  #joint(into: Strokes, j: i32, t: f64, eye: Vec3, reach: f64, tolerance: f64): void {
-    const all = this.#world.joints;
-    const [a, b, kind] = [all.a[j], all.b[j], all.kind[j]];
+  #joint(into: Strokes, j: Joint, t: f64, eye: Vec3, reach: f64, tolerance: f64): void {
+    const { kind, a, b, min, max } = this.#world.joint(j);
     const now = this.now(j, t);
     const [own, other] = [now.own, now.other];
-    const turns = kind === HINGE || kind === BALL;
+    const turns = kind === "hinge" || kind === "ball";
     const past = now.past > (turns ? tolerance : 0.01);
     if (past) {
       this.past += 1;
@@ -241,43 +148,38 @@ export class BodyLines {
     if (own.o.distanceTo(eye) > reach) {
       return;
     }
+    const chosen = j.stamp === this.joint?.stamp;
     into.plain();
-    into.strength = j === this.joint ? 1.0 : 0.6;
-    into.width = j === this.joint ? CHOSEN : into.width;
-    const s = this.#world.store;
-    const end = this.#middle(b, t).o;
+    into.strength = chosen ? 1.0 : 0.6;
+    into.width = chosen ? CHOSEN : into.width;
+    const end = this.#middle(b, t);
     // (What hangs on the world has no first body.)
-    if (s.collider[a] >= 0) {
-      into.line(this.#middle(a, t).o, own.o, COLORS.Joint);
+    if (a !== null) {
+      into.line(this.#middle(a, t), own.o, COLORS.Joint);
     }
     into.line(end, other.o, COLORS.Joint);
     into.plain();
     // Pulled apart, or a spring.
-    if (kind !== SLIDER && own.o.distanceTo(other.o) > 1.0e-3) {
+    if (kind !== "slider" && own.o.distanceTo(other.o) > 1.0e-3) {
       into.width = 2.5;
-      into.line(own.o, other.o, kind === SPRING ? COLORS.Limit : COLORS.Past);
+      into.line(own.o, other.o, kind === "spring" ? COLORS.Limit : COLORS.Past);
       into.width = 1.5;
     }
     const radius = Math.min(Math.max(end.distanceTo(other.o) * 0.6, 0.05), 1.0);
     const color = past ? COLORS.Past : COLORS.Limit;
-    if (kind === HINGE) {
-      hinge(into, own, now.at, all.min[j], all.max[j], radius, color);
-    } else if (kind === BALL) {
-      cone(into, own, other.x, all.max[j], radius, color);
-    } else if (kind === SLIDER) {
-      slider(into, own, now.at, all.min[j], all.max[j], color);
+    if (kind === "hinge") {
+      hinge(into, own, now.at, min, max, radius, color);
+    } else if (kind === "ball") {
+      cone(into, own, other.x, max, radius, color);
+    } else if (kind === "slider") {
+      slider(into, own, now.at, min, max, color);
     }
     if (past && turns) {
-      const tip = kind === BALL ? own.o + other.x * radius : onArc(own, radius, now.at);
+      const tip = kind === "ball" ? own.o + other.x * radius : onArc(own, radius, now.at);
       into.width = 2.0;
       into.degrees(tip, now.past, COLORS.Past);
     }
   }
-}
-
-/** A body's own frame, from the one around the middle of its mass, which is at `middle` in it. */
-function origin(f: Frame, middle: Vec3): Frame {
-  return { o: f.o - f.turn(middle), x: f.x, y: f.y, z: f.z };
 }
 
 function near(shape: Shape, at: Frame, eye: Vec3, reach: f64): bool {
