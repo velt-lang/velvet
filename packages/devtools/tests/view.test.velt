@@ -1,0 +1,511 @@
+/** @jsxImportSource velvet-canvas3d */
+// devtools: `<ViewTools>` over a `<canvas3d>` on an app's page: what shows it, what it hears, what it asks for, and that it
+// leaves all as it was. A program of its own.
+
+import { describe, expect, it } from "velt/test";
+import { component, elements, handle, Key, Signal, signal, Stage } from "velvet";
+import { Canvas3D, OrbitControls, useCanvas } from "velvet-canvas3d";
+import { Inspector, Part } from "velvet-game";
+import * as physics from "velvet-physics";
+import { Shape } from "velvet-physics";
+import { Event } from "velvet-platform";
+import { Camera, vec3, World } from "velvet-scene3d";
+import { ViewTools } from "../src/view";
+
+const ZERO = vec3(0.0, 0.0, 0.0);
+
+/** Waits until `there`, for 10 s at most; whether it came. */
+async function until(there: () => bool): Promise<bool> {
+  const end = performance.now() + 10000.0;
+  while (!there() && performance.now() < end) {
+    await new Promise<void>((done) => {
+      setTimeout(() => done(), 5);
+    });
+  }
+  return there();
+}
+
+/** A part that counts how often it is asked. */
+class Fan extends Part {
+  speed: f64 = 2.5;
+  asked: i64 = 0;
+
+  override inspect(by: Inspector): void {
+    by.number(
+      "Fan speed",
+      () => {
+        this.asked += 1;
+        return this.speed;
+      },
+      (to) => {
+        this.speed = to;
+      },
+    );
+  }
+}
+
+/** One that takes a megabyte. */
+class Large extends Part {
+  readonly numbers: f64[] = new Array<f64>(131072).fill(1.0);
+
+  override inspect(by: Inspector): void {
+    by.number("Large", () => this.numbers[0]);
+  }
+}
+
+/** What a test looks at of one canvas. */
+class View {
+  readonly world: World = new World();
+  readonly bodies: physics.World = new physics.World({ gravity: ZERO });
+  /** Ten metres' height of the plane z = 0 are 400 points. */
+  readonly camera: Camera = new Camera({
+    position: vec3(0.0, 0.0, 10.0),
+    lookAt: ZERO,
+    fov: 2.0 * Math.atan(0.5),
+  });
+  readonly there: Signal<bool> = signal(true);
+  readonly shown: Signal<bool> = signal(false);
+  readonly fan: Fan = new Fan();
+  readonly heard: string[] = [];
+  canvas: Canvas3D | null = null;
+  frames: i64 = 0;
+  passed: f64 = 0.0;
+  /** The app has a function for each frame. */
+  readonly runs: bool;
+
+  constructor(runs: bool = false) {
+    this.runs = runs;
+  }
+
+  box(x: f64, y: f64): physics.Body {
+    const shape = Shape.box(1.0, 1.0, 1.0);
+    return this.bodies.add({ shape, position: vec3(x, y, 0.0), mass: 4.0, canSleep: false });
+  }
+}
+
+const Tell = component<{ v: View }>(({ props }) => {
+  props.v.canvas = useCanvas();
+  return () => null;
+});
+
+const Shows = component<{ v: View; orbit: bool; model: bool }>(
+  ({ props }) => () => {
+    const v = props.v;
+    return (
+      <canvas3d
+        style={{ width: 600.0, height: 400.0 }}
+        world={v.world}
+        camera={v.camera}
+        onPointerDown={() => {
+          v.heard.push("down");
+        }}
+        onFrame={v.runs
+          ? (_, passed) => {
+            v.frames += 1;
+            v.passed += passed;
+          }
+          : undefined}
+      >
+        <Tell v={v} />
+        {props.orbit && <OrbitControls />}
+        {v.there.value && (
+          <ViewTools
+            bodies={v.bodies}
+            parts={[v.fan]}
+            model={props.model ? () => v.shown.value : undefined}
+          />
+        )}
+      </canvas3d>
+    );
+  },
+);
+
+/** The page that is open: one that a failed test left would have the keys of the next. */
+const open: Page[] = [];
+
+/** A page with some views below each other, and what a window does to it. */
+class Page {
+  readonly stage: Stage;
+  readonly keys: i32[] = [];
+  now: f64 = 100.0;
+
+  constructor(views: View[], options: { orbit?: bool; model?: bool } = {}) {
+    open.pop()?.end();
+    open.push(this);
+    const keys = this.keys;
+    this.stage = new Stage(600.0, 400.0 * (views.length as f64), 1.0, () => (
+      <view
+        focusable
+        autoFocus
+        onKey={(e) => {
+          keys.push(e.key);
+        }}
+      >
+        {views.map((v, i) => (
+          <Shows key={i} v={v} orbit={options.orbit ?? false} model={options.model ?? false} />
+        ))}
+      </view>
+    ));
+    this.stage.clock = () => this.now;
+    this.stage.frame();
+    this.go();
+  }
+
+  /** Frames of a sixtieth of a second while one is due, `most` at most: how many there were. */
+  go(most: i64 = 5): i64 {
+    for (let i: i64 = 0; i < most; i++) {
+      if (!this.stage.update()) {
+        return i;
+      }
+      this.now += 1.0 / 60.0;
+      this.stage.frame();
+    }
+    return most;
+  }
+
+  give(e: Event): void {
+    const _ = handle(e, this.stage);
+  }
+
+  key(key: i32): void {
+    this.give({ kind: "key", key, pressed: true, repeat: false, mods: 0, scancode: 0 });
+    this.give({ kind: "key", key, pressed: false, repeat: false, mods: 0, scancode: 0 });
+    this.go();
+  }
+
+  move(x: f64, y: f64): void {
+    this.give({ kind: "mouseMove", x, y, mods: 0, time: this.now });
+  }
+
+  button(pressed: bool, x: f64, y: f64): void {
+    const at = { x, y, time: this.now };
+    this.give({ kind: "mouseButton", button: 0, pressed, mods: 0, clicks: 1, ...at });
+  }
+
+  click(x: f64, y: f64): void {
+    this.move(x, y);
+    this.button(true, x, y);
+    this.button(false, x, y);
+    this.go();
+  }
+
+  get says(): string {
+    return this.stage.dump();
+  }
+
+  /** The element with this label in the page. */
+  #find(label: string): i32 {
+    for (let id: i32 = 0; (id as i64) < (elements.label.length as i64); id++) {
+      if (elements.label[id] === label && elements.tree.width[id] > 0.0) {
+        let top = id;
+        while (elements.tree.parent[top] >= 0) {
+          top = elements.tree.parent[top];
+        }
+        if (top === this.stage.root) {
+          return id;
+        }
+      }
+    }
+    throw new Error(`there is no "${label}": ${this.says}`);
+  }
+
+  press(label: string): void {
+    const id = this.#find(label);
+    const [x, y] = elements.origin(id);
+    this.click(x + elements.tree.width[id] / 2.0, y + elements.tree.height[id] / 2.0);
+  }
+
+  place(label: string): [f64, f64] {
+    return elements.origin(this.#find(label));
+  }
+
+  value(label: string): string {
+    return elements.fieldIn(this.#find(label))?.editor.text ?? "no field";
+  }
+
+  end(): void {
+    this.stage.dispose();
+  }
+}
+
+describe("the tools over a view", () => {
+  it("show and hide by F4, which the app doesn't hear, and by a signal of the app's", () => {
+    for (const model of [false, true]) {
+      const v = new View();
+      v.box(0.0, 0.0);
+      const p = new Page([v], { model });
+      const shows = () => p.says.includes("Fan speed");
+      const drawn = v.canvas?.drawn ?? 0;
+      expect(`${model} ${shows()} ${v.fan.asked}`).toBe(`${model} false 0`);
+      p.key(Key.F4);
+      expect(`${model} ${shows()} ${(v.canvas?.drawn ?? 0) - drawn}`).toBe(`${model} true 1`);
+      expect(v.shown.value).toBe(model);
+      p.key(Key.F4);
+      expect(`${model} ${shows()} ${(v.canvas?.drawn ?? 0) - drawn}`).toBe(`${model} false 2`);
+      expect(p.keys.length).toBe(0);
+      if (model) {
+        v.shown.value = true;
+        p.go();
+        expect(shows()).toBe(true);
+      }
+      p.end();
+    }
+  });
+
+  it(
+    "ask four times a second, and have a picture made only when something is another",
+    async () => {
+      const v = new View();
+      const b = v.box(-3.0, 0.0);
+      const p = new Page([v]);
+      p.key(Key.F4);
+      p.click(300.0 - 120.0, 200.0);
+      expect(p.says.includes(`Body ${b.index}`)).toBe(true);
+      p.go();
+      const [drawn, paintings, asked] = [v.canvas?.drawn ?? 0, p.stage.paintings, v.fan.asked];
+      expect(await until(() => v.fan.asked >= asked + 3)).toBe(true);
+      expect(p.go()).toBe(0);
+      expect(`${(v.canvas?.drawn ?? 0) - drawn} ${p.stage.paintings - paintings}`).toBe("0 0");
+      // The app moves a body, and nothing in its scene.
+      v.bodies.setPosition(b, vec3(-2.0, 0.0, 0.0));
+      let made: i64 = 0;
+      expect(
+        await until(() => {
+          made += p.go();
+          return made > 0;
+        }),
+      ).toBe(true);
+      expect(p.value("Position x")).toBe("-2");
+      expect((v.canvas?.drawn ?? 0) - drawn).toBe(1);
+      // Hidden nobody is asked: so long, by a clock of the test's own.
+      p.key(Key.F4);
+      const hidden = v.fan.asked;
+      let ticks = 0;
+      const clock = setInterval(
+        () => {
+          ticks += 1;
+        },
+        100,
+      );
+      await until(() => ticks >= 6);
+      clearInterval(clock);
+      expect(v.fan.asked).toBe(hidden);
+      p.end();
+    },
+  );
+
+  it("choose by a click and not by a drag, and leave the app its own events", () => {
+    const v = new View();
+    const [a, b] = [v.box(-3.0, 0.0), v.box(0.0, 3.0)];
+    const p = new Page([v]);
+    p.key(Key.F4);
+    p.click(180.0, 200.0);
+    expect(p.says.includes(`Body ${a.index}`)).toBe(true);
+    p.click(300.0, 80.0);
+    expect(p.says.includes(`Body ${b.index}`)).toBe(true);
+    expect(v.heard.join(" ")).toBe("down down");
+    p.button(true, 100.0, 200.0);
+    p.move(180.0, 200.0);
+    p.button(false, 180.0, 200.0);
+    p.go();
+    expect(p.says.includes(`Body ${b.index}`)).toBe(true);
+    // On the panel it is the panel's: neither the app nor what lies behind it hears of it.
+    v.heard.length = 0;
+    p.press("Position y");
+    expect(`${v.heard.length} ${p.says.includes(`Body ${b.index}`)}`).toBe("0 true");
+    // Pressed on the view and let go on the panel it is nothing.
+    p.button(true, 100.0, 300.0);
+    p.button(false, 500.0, 100.0);
+    p.go();
+    expect(p.says.includes(`Body ${b.index}`)).toBe(true);
+    p.end();
+  });
+
+  it(
+    "change a number by the page's own keyboard; F5 is theirs all the same, other keys are the app's",
+    () => {
+      const v = new View(true);
+      v.box(-3.0, 0.0);
+      const p = new Page([v]);
+      p.key(Key.F4);
+      expect(p.says.includes("Changed by hand")).toBe(false);
+      p.press("Fan speed");
+      p.give({ kind: "edit", command: "selectAll" });
+      p.give({ kind: "text", text: "4.5" });
+      p.go();
+      expect(`${v.fan.speed} ${p.value("Fan speed")}`).toBe("2.5 4.5");
+      p.key(Key.F5);
+      expect(v.canvas?.speed).toBe(0.0);
+      p.key(Key.Enter);
+      expect(`${v.fan.speed} ${p.says.includes("Changed by hand")}`).toBe("4.5 true");
+      p.click(100.0, 350.0);
+      p.keys.length = 0;
+      p.key(Key.W);
+      p.key(Key.F6);
+      p.key(Key.F4);
+      p.key(Key.F6);
+      // (Hidden, F6 is the app's.)
+      expect(p.keys.filter((k) => k !== Key.W).join(" ")).toBe(`${Key.F6}`);
+      p.end();
+    },
+  );
+
+  it("stop the view's time, go by one step, slow it down, and leave it as it was", () => {
+    const v = new View(true);
+    const p = new Page([v]);
+    expect(p.go(10)).toBe(10);
+    p.key(Key.F4);
+    p.press("Stop");
+    p.go();
+    const [frames, passed] = [v.frames, v.passed];
+    expect(p.go(30)).toBe(0);
+    expect(p.says.includes("Stopped")).toBe(true);
+    p.press("Step");
+    expect(p.go(30)).toBe(0);
+    expect(v.frames - frames).toBe(1);
+    expect(Math.abs(v.passed - passed - 1.0 / 60.0) < 1.0e-9).toBe(true);
+    p.key(Key.F6);
+    expect(v.frames - frames).toBe(2);
+    // Slower, while it stands: it goes on so.
+    p.key(Key.F7);
+    p.press("Slower");
+    expect(`${v.canvas?.speed}`).toBe("0");
+    p.key(Key.F5);
+    expect(`${v.canvas?.speed}`).toBe("0.5");
+    p.press("Faster");
+    expect(`${v.canvas?.speed} ${p.says.includes("Running at 0.75")}`).toBe("0.75 true");
+    // Hidden while it stands: F5 is still theirs.
+    p.key(Key.F5);
+    p.key(Key.F4);
+    p.keys.length = 0;
+    p.key(Key.F5);
+    expect(`${v.canvas?.speed} ${p.keys.length}`).toBe("0.75 0");
+    p.key(Key.F5);
+    expect(p.keys.join(" ")).toBe(`${Key.F5}`);
+    v.there.value = false;
+    p.go();
+    expect(v.canvas?.speed).toBe(1.0);
+    p.end();
+  });
+
+  it("of two views have the keys of the one that the pointer was over last", () => {
+    const [a, b] = [new View(true), new View(true)];
+    const p = new Page([a, b]);
+    const count = () => p.says.split("Fan speed").length - 1;
+    const shows = () => `${count()} ${a.fan.asked > 0} ${b.fan.asked > 0}`;
+    p.key(Key.F4);
+    expect(shows()).toBe("1 true false");
+    p.move(100.0, 600.0);
+    p.key(Key.F4);
+    expect(shows()).toBe("2 true true");
+    p.key(Key.F5);
+    expect(`${a.canvas?.speed} ${b.canvas?.speed}`).toBe("1 0");
+    // That one goes: the keys are the other's.
+    b.there.value = false;
+    p.go();
+    p.key(Key.F5);
+    expect(`${a.canvas?.speed} ${b.canvas?.speed}`).toBe("0 1");
+    p.end();
+  });
+
+  it("let the panel scroll without the camera going nearer, and the camera turn beside it", () => {
+    const v = new View();
+    const p = new Page([v], { orbit: true });
+    v.box(-3.0, 0.0);
+    p.key(Key.F4);
+    p.click(180.0, 200.0);
+    const far = () => v.camera.position.length();
+    const before = far();
+    const wheel = (x: f64, y: f64) => {
+      const at = { x, y, dx: 0.0, time: p.now };
+      p.give({ kind: "scroll", precise: true, phase: "begin", mods: 0, dy: -60.0, ...at });
+      p.give({ kind: "scroll", precise: true, phase: "end", mods: 0, dy: 0.0, ...at });
+      p.go(60);
+    };
+    const [, top] = p.place("Position z");
+    wheel(480.0, 300.0);
+    // On its buttons too, where nothing scrolls.
+    const [x, y] = p.place("Stop");
+    wheel(x + 5.0, y + 5.0);
+    expect(far()).toBe(before);
+    expect(p.place("Position z")[1] < top - 30.0).toBe(true);
+    wheel(100.0, 300.0);
+    expect(far() !== before).toBe(true);
+    p.end();
+  });
+
+  it(
+    "forget what was chosen when the app takes it out, though nobody touches the page",
+    async () => {
+      const v = new View();
+      const b = v.box(-3.0, 0.0);
+      const p = new Page([v]);
+      p.key(Key.F4);
+      p.click(180.0, 200.0);
+      expect(p.says.includes(`Body ${b.index}`)).toBe(true);
+      v.bodies.remove(b);
+      expect(
+        await until(() => {
+          p.go();
+          return !p.says.includes(`Body ${b.index}`);
+        }),
+      ).toBe(true);
+      expect(p.says.includes("Fan speed")).toBe(true);
+      p.end();
+    },
+  );
+
+  it("are freed with all they looked at when they are taken out of a canvas that stays", () => {
+    const [there, world] = [signal(true), new World()];
+    const Comes = component(() => {
+      const large = new Large();
+      return () => <ViewTools parts={[large]} shown />;
+    });
+    const s = new Stage(600.0, 400.0, 1.0, () => (
+      <canvas3d style={{ width: 600.0, height: 400.0 }} world={world}>
+        {there.value && <Comes />}
+      </canvas3d>
+    ));
+    s.frame();
+    const turns = (n: i64) => {
+      for (let i: i64 = 0; i < n * 2; i++) {
+        there.value = !there.value;
+        if (s.update()) {
+          s.frame();
+        }
+      }
+    };
+    turns(10);
+    const before = process.memoryUsage().rss;
+    turns(60);
+    // A megabyte each: kept, they would be 60.
+    expect(process.memoryUsage().rss - before < 25.0 * 1048576.0).toBe(true);
+    s.dispose();
+  });
+
+  it("end while they show: no key, no question and nothing over the picture is left", async () => {
+    const v = new View();
+    const p = new Page([v]);
+    p.key(Key.F4);
+    p.key(Key.F5);
+    v.there.value = false;
+    p.go();
+    expect(`${v.canvas?.speed} ${p.says.includes("Scene tools")}`).toBe("1 false");
+    const [asked, drawn] = [v.fan.asked, v.canvas?.drawn ?? 0];
+    p.key(Key.F4);
+    p.key(Key.F5);
+    expect(p.keys.join(" ")).toBe(`${Key.F4} ${Key.F5}`);
+    let ticks = 0;
+    const clock = setInterval(
+      () => {
+        ticks += 1;
+      },
+      100,
+    );
+    await until(() => ticks >= 6);
+    clearInterval(clock);
+    expect(p.go()).toBe(0);
+    expect(`${v.fan.asked - asked} ${(v.canvas?.drawn ?? 0) - drawn}`).toBe("0 0");
+    p.end();
+  });
+});

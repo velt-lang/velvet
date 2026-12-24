@@ -1,0 +1,329 @@
+// velvet-devtools/view: the scene tools over a `<canvas3d>` in an app (docs/epics/E20-tools.md). An entry of its own: who
+// doesn't import it has nothing of it in the program.
+
+import {
+  component,
+  DARK,
+  Define,
+  effect,
+  Key,
+  meter,
+  PointerButton,
+  UiEvent,
+  untrack,
+} from "velvet";
+import { Canvas3D, Controls, Over, useCanvas } from "velvet-canvas3d";
+import { Part } from "velvet-game";
+import { submit, Texture } from "velvet-gpu";
+import * as physics from "velvet-physics";
+import { Looking } from "./looking";
+import { Act, Sheet } from "./sheet";
+import { isSteering } from "./steering";
+import { ViewTime } from "./view-time";
+
+/** So far, in points, a press may move and be a click. */
+const STILL: f64 = 4.0;
+/** Milliseconds from one look at the numbers to the next. */
+const EACH: f64 = 250.0;
+/** The panel's place from the canvas's edges, in points. */
+const AWAY: f64 = 12.0;
+
+export type ViewToolsProps = Partial<Define.Model<bool>> & {
+  /** Its bodies and joints are shown. */
+  bodies?: physics.World;
+  /** What says itself what there is to see of it (`Part.inspect`). */
+  parts?: readonly Part[];
+  /** Without a `model`: it shows from the start. */
+  shown?: bool;
+  /** The key (`Key`) that shows and hides it: F4 without it. The app doesn't hear of it. */
+  toggle?: i32;
+  /** So many metres around the camera things are shown. Default: 50. */
+  reach?: f64;
+  /** A joint is past its limit from so many radians on. Default: a degree. */
+  tolerance?: f64;
+  /** Seconds that one step takes. Default: a sixtieth. */
+  step?: f64;
+};
+
+/** The lines, over each picture of the canvas. */
+class Lines extends Over {
+  readonly #canvas: Canvas3D;
+  readonly #looking: Looking;
+
+  constructor(canvas: Canvas3D, looking: Looking) {
+    super();
+    this.#canvas = canvas;
+    this.#looking = looking;
+  }
+
+  override paint(target: Texture, scale: f64): void {
+    this.#looking.camera = this.#canvas.camera;
+    this.#looking.paint(target, scale);
+    submit();
+  }
+}
+
+/** Hears where the pointer is, and of clicks: the canvas's own handlers hear of all of it before. */
+class Clicks extends Controls {
+  /** Where the main button went down, in points of the canvas. */
+  #x: f64 = NaN;
+  #y: f64 = NaN;
+  readonly #here: () => void;
+  readonly #click: (x: f64, y: f64) => void;
+
+  constructor(here: () => void, click: (x: f64, y: f64) => void) {
+    super();
+    this.#here = here;
+    this.#click = click;
+  }
+
+  override get hears(): readonly string[] {
+    return ["onPointerDown", "onPointerMove", "onPointerUp"];
+  }
+
+  override heard(event: string, e: UiEvent, canvas: Canvas3D): void {
+    const here = this.#here;
+    here();
+    if (event === "onPointerMove" || e.button !== PointerButton.Main) {
+      return;
+    }
+    const [x, y] = canvas.within(e.x, e.y);
+    if (event === "onPointerDown") {
+      [this.#x, this.#y] = [x, y];
+      return;
+    }
+    const far = Math.hypot(x - this.#x, y - this.#y);
+    this.#x = NaN;
+    // (After none that went down here it is no number.)
+    if (!e.cancelled && far <= STILL) {
+      const click = this.#click;
+      click(x, y);
+    }
+  }
+}
+
+/** All tools that are mounted, in the order in which they came, and whose canvas the pointer was over last. */
+const mounted: i64[] = [];
+let last: i64 = 0;
+let given: i64 = 0;
+
+/** Whose the keys are. */
+function current(): i64 {
+  return mounted.includes(last) ? last : mounted.at(0) ?? 0;
+}
+
+/**
+ * Bodies, joints, contacts and bones as lines over the `<canvas3d>` that it stands in, and a panel with their numbers, which can
+ * be changed:
+ *
+ * ```tsx
+ * <canvas3d world={world} onFrame={(_, passed) => bodies.step(passed)}>
+ *   …
+ *   <ViewTools bodies={bodies} />
+ * </canvas3d>
+ * ```
+ *
+ * F4 shows and hides it, or the app: `model={() => state.tools}`. While it shows a click chooses what it is on; F5 stops the
+ * canvas's time and lets it go on, F6 goes by one step, F7 and F8 make it slower and faster, as the panel's buttons do. (The time
+ * of `onFrame`, `useFrame` and clips: what an app moves by something else goes on.) Of several in a window the keys are for the
+ * one that the pointer was over last. What the colours mean: `SceneTools`, which does the same in a game.
+ *
+ * Hidden it draws nothing, asks for nothing and has nothing on the graphics card.
+ */
+export const ViewTools = component<ViewToolsProps>(
+  ({ props, signal, onUnmounted }) => {
+    const canvas = useCanvas();
+    const { bodies, reach, tolerance } = props;
+    const looking = new Looking(canvas.world, canvas.camera, bodies ?? null, reach, tolerance);
+    const [lines, time] = [new Lines(canvas, looking), new ViewTime(canvas)];
+    given += 1;
+    const me = given;
+    mounted.push(me);
+    const own = signal(props.shown ?? false);
+    const version = signal<i64>(0);
+    /** Somebody changed a number: this run isn't what its input alone would give. */
+    const state = { byHand: false, says: "" };
+    const wanted = (): bool => props.model === undefined ? own.value : props.model.value;
+    const want = (on: bool): void => {
+      const model = props.model;
+      if (model === undefined) {
+        own.value = on;
+      } else {
+        model.value = on;
+      }
+    };
+
+    /** Asks for the numbers; a picture and a render follow only when one is another. */
+    const look = (): void => {
+      const before = looking.version;
+      looking.gone();
+      looking.drop();
+      let other = looking.version !== before || time.says !== state.says;
+      state.says = time.says;
+      for (const s of looking.sections()) {
+        for (const r of s.rows.all) {
+          other = r.look() || other;
+        }
+      }
+      if (other) {
+        version.value += 1;
+        canvas.again();
+      }
+    };
+    /** Something was done: it is seen at once. */
+    const seen = (): void => {
+      look();
+      version.value += 1;
+      canvas.again();
+    };
+    const act = (what: Act): void => {
+      switch (what) {
+        case "turn":
+          time.turn();
+          break;
+        case "step":
+          time.step(props.step ?? 1.0 / 60.0);
+          break;
+        case "slower":
+          time.slower();
+          break;
+        case "faster":
+          time.faster();
+          break;
+      }
+      seen();
+    };
+
+    const clicks = new Clicks(
+      () => {
+        last = me;
+      },
+      (x, y) => {
+        if (looking.shown) {
+          const box = canvas.size;
+          looking.camera = canvas.camera;
+          looking.at(x, y, box.width, box.height);
+          seen();
+        }
+      },
+    );
+    canvas.addControls(clicks);
+
+    const deaf = meter.onKey((key, repeat, _) => {
+      if (current() !== me) {
+        return false;
+      }
+      if (key === (props.toggle ?? Key.F4)) {
+        if (!repeat) {
+          want(!wanted());
+        }
+        return true;
+      }
+      // (One that was stopped here looks frozen once the tools are hidden.)
+      if (!isSteering(key) || !(looking.shown || (key === Key.F5 && time.stopped))) {
+        return false;
+      }
+      if (key === Key.F6 || !repeat) {
+        act(
+          key === Key.F5 ? "turn" : key === Key.F6 ? "step" : key === Key.F7 ? "slower" : "faster",
+        );
+      }
+      return true;
+    });
+
+    let timer: ReturnType<typeof setInterval> | null = null;
+    const show = (on: bool): void => {
+      if (on === looking.shown) {
+        return;
+      }
+      looking.shown = on;
+      if (on) {
+        canvas.addOver(lines);
+        timer = setInterval(look, EACH);
+        look();
+      } else {
+        canvas.dropOver(lines);
+        if (timer !== null) {
+          clearInterval(timer);
+          timer = null;
+        }
+      }
+      version.value += 1;
+    };
+    effect(() => {
+      const on = wanted();
+      untrack(() => show(on));
+    });
+    const parts: Part[] = [];
+    effect(() => {
+      const now = props.parts ?? [];
+      untrack(() => {
+        for (const p of parts.filter((p) => !now.includes(p))) {
+          looking.leave(p);
+        }
+        for (const p of now) {
+          looking.look(p);
+        }
+        parts.length = 0;
+        parts.push(...now);
+        if (looking.shown) {
+          seen();
+        }
+      });
+    });
+    onUnmounted(() => {
+      deaf();
+      show(false);
+      looking.dispose();
+      canvas.dropControls(clicks);
+      time.end();
+      mounted.splice(mounted.indexOf(me), 1);
+    });
+
+    const done = (taken: bool): void => {
+      state.byHand = state.byHand || taken;
+      seen();
+    };
+    const stop = (e: UiEvent): void => e.stop();
+    return () => {
+      const now = version.value;
+      return looking.shown ? (
+        <view
+          style={{
+            position: "absolute",
+            top: AWAY,
+            right: AWAY,
+            bottom: AWAY,
+            align: "end",
+            pointerEvents: "none",
+          }}
+        >
+          <view
+            onPointerDown={stop}
+            onPointerMove={stop}
+            onPointerUp={stop}
+            onDragStart={stop}
+            onDrag={stop}
+            onDragEnd={stop}
+            onWheel={stop}
+            style={{ maxHeight: "100%", pointerEvents: "auto" }}
+          >
+            <Sheet
+              version={now}
+              time={time.says}
+              stands={time.stands}
+              press={act}
+              byHand={state.byHand}
+              sections={looking.sections()}
+              high="100%"
+              wheel
+              theme={DARK}
+              done={done}
+            />
+          </view>
+        </view>
+      ) : null;
+    };
+  },
+  { name: "ViewTools" },
+);

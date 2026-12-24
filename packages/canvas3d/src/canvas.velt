@@ -2,7 +2,7 @@
 // texture of its size when something in them is another, and is painted as that.
 
 import { Custom, Handler, meter, Owner, owner, Painting, Part, Place, UiEvent } from "velvet-core";
-import { Format, gpuGeneration, Texture, TextureUse } from "velvet-gpu";
+import { DeviceLostError, Format, gpuGeneration, Pass, Texture, TextureUse } from "velvet-gpu";
 import { reporter } from "velvet-reactive";
 import {
   Camera,
@@ -20,7 +20,7 @@ import {
   World,
 } from "velvet-scene3d";
 import { Bindings } from "./bind";
-import { CONTROLLED, Controls, Moving } from "./controls";
+import { Controls, HEARD, Moving } from "./controls";
 import { Element3D } from "./element";
 
 /** What `onFrame` and `useFrame` are given. */
@@ -61,6 +61,26 @@ export class Beat {
         this.#fail(e);
       }
     }
+  }
+}
+
+/** Something drawn over a canvas's world, into the same picture (`Canvas3D.addOver`). */
+export class Over {
+  /**
+   * The world was just drawn into `target`, which is as large as the canvas and has `scale` pixels a point; the canvas is empty
+   * where nothing is seen. Draw over it in a pass of your own, and `submit`. After a lost device it is another one's:
+   * `gpuGeneration` tells.
+   */
+  paint(target: Texture, scale: f64): void {}
+}
+
+/** An `Over`, with who hears of its errors. */
+class Laid {
+  readonly over: Over;
+  readonly fail: (error: Error) => void = reporter();
+
+  constructor(over: Over) {
+    this.over = over;
   }
 }
 
@@ -108,6 +128,15 @@ const MOST: f64 = 8192.0;
 /** The highest number of an object that an element may have. */
 const HIGHEST: i64 = 1 << 24;
 
+/** Ends a pass that was left open, or nobody could draw any more: beginning another one throws then, and ends the first. */
+function endPassOver(target: Texture): void {
+  try {
+    new Pass({ name: "canvas3d", color: target }).end();
+  } catch (e) {
+    // (Said above.)
+  }
+}
+
 export class Canvas3D extends Custom {
   #world: World | null = null;
   /** The world was given: how it looks is its owner's business. */
@@ -134,6 +163,7 @@ export class Canvas3D extends Custom {
   #beats: Beat[] = [];
   readonly #controls: Controls[] = [];
   readonly #moving: Moving[] = [];
+  readonly #overs: Laid[] = [];
   /** The tag's own handlers of what controls hear of too. */
   readonly #handlers: Map<string, Handler> = new Map<string, Handler>();
   /** By an object's index: the element that has it. */
@@ -142,6 +172,7 @@ export class Canvas3D extends Custom {
   #listeners: i64 = 0;
   /** What `hit` found last, and where. */
   #met: { x: f64; y: f64; hit: Hit | null } = { x: NaN, y: NaN, hit: null };
+  #speed: f64 = 1.0;
   /** How many pictures it drew (tests, tools). */
   drawn: i64 = 0;
 
@@ -260,6 +291,12 @@ export class Canvas3D extends Custom {
     return element === null ? this.place.id : element.place.id;
   }
 
+  /** Its size in points, when it was painted last. */
+  get size(): { width: f64; height: f64 } {
+    const { width, height } = this.#frameNow();
+    return { width, height };
+  }
+
   /** Its height in points, when it was painted last. */
   get height(): f64 {
     return this.#frameNow().height;
@@ -292,21 +329,68 @@ export class Canvas3D extends Custom {
     }
   }
 
+  /**
+   * `over` draws over each picture from now on, after those that are there; this has one made. In a setup, or what fails in it
+   * goes to nobody.
+   */
+  addOver(over: Over): void {
+    this.#overs.push(new Laid(over));
+    this.again();
+  }
+
+  dropOver(over: Over): void {
+    const at = this.#overs.findIndex((l) => l.over === over) as i64;
+    if (at >= 0) {
+      this.#overs.splice(at, 1);
+      this.again();
+    }
+  }
+
+  /** Has it drawn once more though nothing in its world is another: for what an `Over` draws. */
+  again(): void {
+    this.#watch.forget();
+  }
+
+  /**
+   * How fast its time goes, as a `Loop`'s: for `onFrame`, `useFrame`, the clips of models and all that is `Moving`. 1 as a rule,
+   * 0.25 is slow; at 0, and below, they stand and ask for no pictures. Controls go on.
+   */
+  get speed(): f64 {
+    return this.#speed;
+  }
+
+  set speed(to: f64) {
+    if (this.#speed <= 0.0 && to > 0.0) {
+      // The time it stood is no time of it.
+      this.ticked = -1.0;
+    }
+    this.#speed = to;
+  }
+
+  /** Lets `seconds` go by for them at once, whatever the `speed`, and has a picture made: to go on step by step. */
+  step(seconds: f64): void {
+    if (!(seconds > 0.0 && seconds < Infinity)) {
+      throw new RangeError(`canvas3d: a step of ${seconds} seconds`);
+    }
+    this.#timed(seconds);
+    this.again();
+  }
+
   #listenFor(): void {
-    for (const name of CONTROLLED) {
+    for (const name of HEARD) {
       const own = this.#handlers.get(name) ?? null;
       const heard: Handler = (e) => {
         const done = own === null ? undefined : own(e);
         this.#control(name, e);
         return done;
       };
-      this.attribute(name, this.#controls.length === 0 ? own : heard);
+      this.attribute(name, this.#controls.some((c) => c.hears.includes(name)) ? heard : own);
     }
   }
 
   #control(name: string, e: UiEvent): void {
     for (const c of this.#controls.slice()) {
-      if (!e.stopped) {
+      if (!e.stopped && c.hears.includes(name)) {
         c.heard(name, e, this);
       }
     }
@@ -322,7 +406,7 @@ export class Canvas3D extends Custom {
 
   override set(name: string, value: any): bool {
     const b = this.#bindings;
-    if (CONTROLLED.includes(name)) {
+    if (HEARD.includes(name)) {
       if (value === undefined || value === null) {
         this.#handlers.delete(name);
       } else {
@@ -471,6 +555,31 @@ export class Canvas3D extends Custom {
     meter.drew(objects, draws, triangles, waiting);
     this.#watch.drawn(world, camera);
     this.drawn += 1;
+    // At once: the renderer is shared, and its next picture may be another canvas's.
+    if (this.#overs.length > 0) {
+      this.#drawOver(texture);
+    }
+  }
+
+  #drawOver(texture: Texture): void {
+    const scale = (texture.width as f64) / Math.max(this.#frameNow().width, 1e-6);
+    let i: i64 = 0;
+    while (i < (this.#overs.length as i64)) {
+      const laid = this.#overs[i];
+      try {
+        laid.over.paint(texture, scale);
+      } catch (e) {
+        if (e instanceof DeviceLostError) {
+          // Whoever has the window opens another.
+          throw e;
+        }
+        // The world's picture is there, and is shown.
+        endPassOver(texture);
+        laid.fail(e);
+      }
+      // (It may have dropped itself.)
+      i += i < (this.#overs.length as i64) && this.#overs[i] === laid ? 1 : 0;
+    }
   }
 
   #drawer(): Renderer {
@@ -499,7 +608,9 @@ export class Canvas3D extends Custom {
   }
 
   override ticks(): bool {
-    return this.#onFrame !== null || this.#beats.length > 0 || this.#moving.some((m) => m.ticks());
+    const goes = this.#speed > 0.0;
+    return (goes && (this.#onFrame !== null || this.#beats.length > 0)) ||
+      this.#moving.some((m) => (goes || !m.timed()) && m.ticks());
   }
 
   override tick(now: f64, passed: f64): void {
@@ -512,6 +623,18 @@ export class Canvas3D extends Custom {
   }
 
   #beat(passed: f64): void {
+    if (this.#speed > 0.0) {
+      this.#timed(passed * this.#speed);
+    }
+    for (const m of this.#moving.slice()) {
+      if (!m.timed() && m.ticks()) {
+        m.tick(this, passed);
+      }
+    }
+  }
+
+  /** What goes on in the world, for `passed` seconds of its time. */
+  #timed(passed: f64): void {
     const frame = this.#frameNow();
     frame.time += passed;
     this.#onFrame?.run(frame, passed);
@@ -519,7 +642,7 @@ export class Canvas3D extends Custom {
       b.run(frame, passed);
     }
     for (const m of this.#moving.slice()) {
-      if (m.ticks()) {
+      if (m.timed() && m.ticks()) {
         m.tick(this, passed);
       }
     }
@@ -539,7 +662,7 @@ export class Canvas3D extends Custom {
     }
     // Its elements name it, and end after it: named by it too, they would all stay.
     const [elements, controls, moving] = [this.#elements, this.#controls, this.#moving];
-    [elements.length, controls.length, moving.length] = [0, 0, 0];
+    [elements.length, controls.length, moving.length, this.#overs.length] = [0, 0, 0, 0];
     this.#handlers.clear();
   }
 }

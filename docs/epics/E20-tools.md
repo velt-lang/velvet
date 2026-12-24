@@ -135,6 +135,54 @@ one viewer for `velvet-physics`, one for the bones of `velvet-scene3d`. Each onl
 that a foreign part gets. A ragdoll does nothing for it: its joints are in the `bodies` that the tools were given. What it adds
 in `inspect` is what only it knows, such as how strong its muscles are.
 
+## Over a 3D view in an app (task 5)
+
+One line inside the view, in the same file as its other 3D tags:
+
+```tsx
+import { ViewTools } from "velvet-devtools/view";
+
+<canvas3d world={world} onFrame={(_, passed) => bodies.step(passed)}>
+  …
+  <ViewTools bodies={bodies} />
+</canvas3d>
+```
+
+F4 shows and hides it, or the app does: `model={() => state.tools}`, a signal that F4 changes too. `parts` are what it looks at
+besides.
+
+**What it needs of the view, and how it gets it.** It asks `useCanvas()`, as `<OrbitControls>` does: that gives `world` and
+`camera`. Three things are new in `velvet-canvas3d`, all general, and none knows of tools:
+
+| New | What for | Without anybody who uses it |
+|---|---|---|
+| `Over`, a class with `paint(target, scale)`; `canvas.addOver(over)`, `dropOver`: it draws after the world, into the same texture. `canvas.again()` has a picture made though the world is as it was | The lines | An empty list is looked at after each picture that is drawn |
+| `canvas.speed`, as a `Loop` has it: 1 as a rule, 0 stands, 0.25 is slow; and `canvas.step(seconds)`: goes on by so much at once, then a picture | Stop, step, slow | A number is multiplied |
+| `Controls.hears`: which events they want, now also `onPointerDown`, `onPointerMove`, `onPointerUp` | Clicks, and which view the pointer is over | Nothing: without controls the handlers are the app's own |
+
+`speed` counts for `onFrame`, `useFrame`, the clips of models and all that is `Moving`, but not for controls: one can look around
+while the game stands. What an app moves by something else (a timer) goes on.
+
+**What it costs an app that doesn't use it: nothing.** `velvet-devtools/view` is an entry of its own, so nothing of it is
+compiled; `velvet-canvas3d` doesn't depend on `velvet-devtools`. Mounted and hidden it has its key and hears where the pointer
+is: no `addOver`, no buffer, no timer, and no part is asked for anything.
+
+**The panel is a part of the page,** no stage of its own: an absolute `<view>` in the canvas, at its upper right, as high as the
+canvas at most. So the page's own focus, keyboard, input method and clipboard work in its fields, and what is pressed on it
+stops there and doesn't turn the camera. The same `Sheet` as in a game.
+
+| To mind | How |
+|---|---|
+| Two views in a window | Each has its tools and its panel. A key is for the one that the pointer was over last; without any, the first. |
+| Unmounted while it shows | `onUnmounted` drops the over, the key and the timer, frees the lines' buffer, and sets `speed` back to 1. When the canvas ends first it lets go of its overs. |
+| F5 to F8 against the app | Taken only while tools show, before the app hears of them, also while a number is typed (`meter.onKey`, as F3 is). All other keys are the app's; those in a field are the field's. |
+| A view that draws only when something changes | Showing, hiding, choosing and changing a number ask for a picture. Beyond that none is asked for: the lines are those of the last picture. The numbers are asked for four times a second while it shows, by a timer of the page; only when one is another is the panel rendered, and the view drawn once. |
+| A click | On release, as in a game, and only when it was no drag. The canvas's own handlers hear of it too. |
+
+**Tests:** one line shows and hides it, by key and by signal; no picture in a second when nothing changes; `step` is one call of
+`onFrame`; two views, each its keys; unmounted while it shows, nothing left on the graphics card; an app without it doesn't have
+it in its program (the names in it are looked at); and no memory taken by an empty list of overs.
+
 ## What other packages have to add
 
 Nothing here is changed by this epic; each is a wish to its owner.
@@ -153,7 +201,7 @@ Nothing here is changed by this epic; each is a wish to its owner.
 | 2 Contacts and depth (needs `keepDepth`) | Contacts; fainter behind something; `reach` | A picture of a line that goes behind a box |
 | 3 Time | Stop, one step, slow, with keys | One step is one step at any rate of pictures; a picture still follows while it stands |
 | 4 Panel | Choosing by a click, numbers, changing them, those of foreign parts | Each number goes through the public call; a refused one changes nothing |
-| 5 In an app | The same as a component over a 3D view inside an app, as `FrameStats` is beside `StatsOverlay` (needs such a view, which `next` doesn't have yet) | The showcase has it |
+| 5 In an app | `<ViewTools>` in a `<canvas3d>`: see above | The showcase has it |
 
 Task 1 comes before task 5 of E19: who builds ragdolls needs to see joints past their limits.
 
