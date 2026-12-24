@@ -68,6 +68,39 @@ export function digits(n: f64): i64 {
   return all > 0 ? all : 0;
 }
 
+/** What is less than this of a step is only how numbers are kept: 0.9 - 0.2 is a little more than 0.7. */
+const HAIR: f64 = 0.000001;
+
+/**
+ * The nearest value to `v` that is so many steps from `min`, or with `way` the next one below it (-1) or above (1); `max` and
+ * what is beyond it stay as they are.
+ */
+export function onStep(v: f64, { min, max, step }: Limits, way: i64 = 0): f64 {
+  if (step <= 0.0 || v >= max) {
+    return v;
+  }
+  // (0.1 + 0.2 is to be 0.3.)
+  const [a, b] = [digits(min), digits(step)];
+  const places = a > b ? a : b;
+  const by = Math.pow(10.0, places as f64);
+  const at = (v - min) / step;
+  const steps = way > 0 ? Math.ceil(at - HAIR) : way < 0 ? Math.floor(at + HAIR) : Math.round(at);
+  return Math.round((min + steps * step) * by) / by;
+}
+
+/** How far along the rail the pointer is. */
+export function along(e: UiEvent, rail: Rail): f64 {
+  return rail.up ? rail.long - e.offsetY : e.offsetX;
+}
+
+/** A number that is one of several, which somebody else keeps, and may go only so far. (`SlidePair`.) */
+export type Kept = {
+  read: () => f64;
+  write: (value: f64) => void;
+  low: () => f64;
+  high: () => f64;
+};
+
 /** The number, kept by the parent in a `model`, or by itself when there is none. Made in a setup. */
 export class Slide {
   readonly #own: Signal<f64>;
@@ -75,6 +108,7 @@ export class Slide {
   readonly #limits: () => Limits;
   readonly #changed: (value: f64) => void;
   readonly #committed: (value: f64) => void;
+  readonly #kept: Kept | null;
   readonly #held: Signal<bool> = signal(false);
   /** What it was when the button went down. */
   #before: f64 = 0.0;
@@ -87,7 +121,9 @@ export class Slide {
     limits: () => Limits,
     changed: (value: f64) => void,
     committed: (value: f64) => void,
+    kept: Kept | null = null,
   ) {
+    this.#kept = kept;
     this.#own = signal(first);
     this.#model = model;
     this.#limits = limits;
@@ -96,6 +132,10 @@ export class Slide {
   }
 
   get value(): f64 {
+    const kept = this.#kept;
+    if (kept !== null) {
+      return kept.read();
+    }
     const model = this.#model();
     const { min, max } = this.#limits();
     return Math.min(Math.max(model === undefined ? this.#own.value : model.value, min), max);
@@ -103,24 +143,27 @@ export class Slide {
 
   /** To the nearest value it takes. */
   set value(next: f64) {
-    const { min, max, step } = this.#limits();
-    let v = next;
-    if (step > 0.0 && next < max) {
-      // (0.1 + 0.2 is to be 0.3.)
-      const [a, b] = [digits(min), digits(step)];
-      const places = a > b ? a : b;
-      const by = Math.pow(10.0, places as f64);
-      v = Math.round((min + Math.round((next - min) / step) * step) * by) / by;
-    }
-    this.#put(Math.min(Math.max(v, min), max));
+    const v = onStep(next, this.#limits());
+    this.#put(Math.min(Math.max(v, this.low), this.high));
+  }
+
+  /** The least and the most it may be now. */
+  get low(): f64 {
+    return this.#kept?.low() ?? this.#limits().min;
+  }
+
+  get high(): f64 {
+    return this.#kept?.high() ?? this.#limits().max;
   }
 
   #put(v: f64): void {
     if (v === this.value) {
       return;
     }
-    const model = this.#model();
-    if (model === undefined) {
+    const [kept, model] = [this.#kept, this.#model()];
+    if (kept !== null) {
+      kept.write(v);
+    } else if (model === undefined) {
       this.#own.value = v;
     } else {
       model.value = v;
@@ -145,19 +188,35 @@ export class Slide {
       return;
     }
     e.capture();
+    this.take(along(e, rail), rail);
+  }
+
+  /** The pointer has it from now on, at that place on the rail. */
+  take(place: f64, rail: Rail): void {
     this.#before = this.value;
-    const at = this.#along(e, rail) - (rail.thumb / 2.0 + this.share * (rail.long - rail.thumb));
+    const at = place - this.middle(rail);
     this.#grip = Math.abs(at) <= rail.thumb / 2.0 ? at : 0.0;
     this.#held.value = true;
-    this.move(e, rail);
+    this.#to(place, rail);
+  }
+
+  /** Where the middle of its thumb is on the rail. */
+  middle(rail: Rail): f64 {
+    return rail.thumb / 2.0 + this.share * (rail.long - rail.thumb);
   }
 
   move(e: UiEvent, rail: Rail): void {
-    if (!this.#held.peek() || rail.long <= rail.thumb) {
+    if (this.#held.peek()) {
+      this.#to(along(e, rail), rail);
+    }
+  }
+
+  #to(place: f64, rail: Rail): void {
+    if (rail.long <= rail.thumb) {
       return;
     }
     const { min, max } = this.#limits();
-    const at = this.#along(e, rail) - this.#grip - rail.thumb / 2.0;
+    const at = place - this.#grip - rail.thumb / 2.0;
     this.value = min + (at / (rail.long - rail.thumb)) * (max - min);
   }
 
@@ -179,7 +238,7 @@ export class Slide {
 
   /** The focus is on it. `still`: it isn't to change, though the key is its own. */
   key(e: UiEvent, still: bool = false): void {
-    const { min, max, step, large } = this.#limits();
+    const { step, large } = this.#limits();
     const before = this.value;
     const by = (e.mods & Mods.Shift) !== 0 ? large : step > 0.0 ? step : large / 10.0;
     let to = before;
@@ -199,10 +258,10 @@ export class Slide {
         to = before - large;
         break;
       case Key.Home:
-        to = min;
+        to = this.low;
         break;
       case Key.End:
-        to = max;
+        to = this.high;
         break;
       default:
         return;
@@ -219,9 +278,5 @@ export class Slide {
     if (now !== before) {
       this.#committed(now);
     }
-  }
-
-  #along(e: UiEvent, rail: Rail): f64 {
-    return rail.up ? rail.long - e.offsetY : e.offsetX;
   }
 }

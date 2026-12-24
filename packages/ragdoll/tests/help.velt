@@ -1,0 +1,159 @@
+// ragdoll (tests): random numbers that are the same every time, a doll in a world of its own, and what is wrong with it.
+
+import { Quat, UP, Vec3, vec3 } from "velvet-math";
+import * as physics from "velvet-physics";
+import { Animator, Model, Pose, PoseLayer, World } from "velvet-scene3d";
+import { Ragdoll, RagdollOptions, RagdollPlan } from "../src/lib";
+
+export const DT: f64 = 1.0 / 60.0;
+
+export class Random {
+  #state: u64;
+
+  constructor(seed: i64) {
+    this.#state = (seed * 2 + 1) as u64;
+  }
+
+  /** From `low` up to, not including, `high`. */
+  number(low: f64 = 0.0, high: f64 = 1.0): f64 {
+    // PCG's multiplier; the upper bits are the good ones.
+    this.#state = this.#state * (6364136223846793005 as u64) + (1442695040888963407 as u64);
+    return low + ((this.#state >> 32) as f64) / 4294967296.0 * (high - low);
+  }
+
+  vector(most: f64 = 1.0): Vec3 {
+    return vec3(this.number(-most, most), this.number(-most, most), this.number(-most, most));
+  }
+
+  /** Any direction. */
+  direction(): Vec3 {
+    for (;;) {
+      const v = this.vector();
+      const n = v.length();
+      if (n > 0.1 && n < 1.0) {
+        return v * (1.0 / n);
+      }
+    }
+  }
+
+  turn(): Quat {
+    return Quat.fromAxisAngle(this.direction(), this.number(-3.0, 3.0));
+  }
+}
+
+/** Puts every part of a plan where its joint lets it, by chance: `much` of the way to the limits at most. */
+export class Contorted extends PoseLayer {
+  readonly #turns: Quat[] = [];
+  readonly #plan: RagdollPlan;
+
+  constructor(plan: RagdollPlan, r: Random, much: f64 = 0.95) {
+    super();
+    this.#plan = plan;
+    for (const { joint } of plan.parts) {
+      if (joint === null) {
+        this.#turns.push(Quat.none);
+        continue;
+      }
+      const { axis, rest, lean, min, max } = joint;
+      const middle = (min + max) * 0.5;
+      const twist = Quat.fromAxisAngle(axis, middle + (max - min) * 0.5 * r.number(-much, much));
+      const way = axis.cross(r.direction()).normalized();
+      const leans = Quat.fromAxisAngle(way, lean * much * Math.sqrt(r.number()));
+      this.#turns.push(leans * twist * rest);
+    }
+  }
+
+  override advance(pose: Pose, _dt: f64): void {
+    this.show(pose, 1.0);
+  }
+
+  override show(pose: Pose, _t: f64): void {
+    for (const [i, { node, parent }] of this.#plan.parts.entries()) {
+      if (parent >= 0) {
+        const above = pose.modelPlace(this.#plan.parts[parent].node).rotation;
+        pose.setModelPlace(node, pose.modelPlace(node).position, above * this.#turns[i]);
+      }
+    }
+  }
+}
+
+/** A model over a floor, which goes on in steps. */
+export class Scene {
+  readonly world: World = new World();
+  readonly bodies: physics.World;
+  readonly animator: Animator;
+  readonly doll: Ragdoll;
+  at: Vec3 = vec3(0.0, 0.0, 0.0);
+  turn: Quat = Quat.none;
+  steps: i64 = 0;
+
+  constructor(
+    model: Model,
+    plan: RagdollPlan,
+    options: RagdollOptions = {},
+    before: PoseLayer | null = null,
+    size: f64 = 1.0,
+    substeps: i64 = 4,
+  ) {
+    this.bodies = new physics.World({ substeps });
+    this.bodies.add({
+      type: "fixed",
+      shape: physics.Shape.box(200.0, 2.0, 200.0),
+      position: vec3(0.0, -1.0, 0.0),
+    });
+    const scale = vec3(size, size, size);
+    this.animator = new Animator(this.world, model.addTo(this.world, { scale }));
+    if (before !== null) {
+      this.animator.add(before);
+    }
+    this.doll = this.animator.add(new Ragdoll(this.bodies, plan, options));
+  }
+
+  step(): void {
+    this.animator.moveTo(this.at, this.turn);
+    this.animator.advance(DT);
+    this.bodies.step(DT);
+    this.steps += 1;
+  }
+
+  /** Where a node is in the picture at `t`. */
+  picture(t: f64): Vec3[] {
+    this.animator.show(t);
+    this.world.update();
+    const all: Vec3[] = [];
+    for (const o of this.animator.instance.objects) {
+      all.push(this.world.worldPosition(o));
+    }
+    return all;
+  }
+}
+
+/** By how many degrees a joint is past what its plan lets it, and which it is. */
+export function past(s: Scene, plan: RagdollPlan): [f64, string] {
+  let [worst, which] = [0.0, ""];
+  for (const [i, { name }] of plan.parts.entries()) {
+    const off = s.doll.beyond(i as i64) * 180.0 / Math.PI;
+    if (off > worst) {
+      [worst, which] = [off, name];
+    }
+  }
+  return [worst, which];
+}
+
+/** The lowest point of its bodies. */
+export function lowest(s: Scene, plan: RagdollPlan): f64 {
+  let low = Infinity;
+  for (let i: i64 = 0; i < (plan.parts.length as i64); i++) {
+    const body = s.doll.body(i);
+    if (body !== null) {
+      s.bodies.eachCollider(body, (c) => {
+        const f = s.bodies.colliderPlace(c, 1.0);
+        const shape = s.bodies.shape(c);
+        for (const p of shape.points) {
+          low = Math.min(low, f.place(p).dot(UP) - shape.radius);
+        }
+      });
+    }
+  }
+  return low;
+}

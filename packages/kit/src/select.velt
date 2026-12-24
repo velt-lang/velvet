@@ -1,14 +1,26 @@
 // kit: `Select`, one of many from a list that opens.
 
-import { component, Element, Picker, Style, UiEvent } from "velvet";
+import { component, Element, Key, Picker, Style, UiEvent } from "velvet";
 import { useControl } from "./control";
 import { step } from "./hue";
-import { Chosen, itemsOf, ItemsProps, PickingProps, UntypedProps } from "./items";
+import {
+  Chosen,
+  EitherProps,
+  Fixed,
+  itemsOf,
+  ManyProps,
+  OneProps,
+  Pick,
+  PickingProps,
+  UntypedProps,
+} from "./items";
+import { Clear } from "./clear";
 import { Listbox } from "./listbox";
 import { Look, over, Skin, useSkin } from "./skin";
 import { besideText, boxOf } from "./textbox";
 
-export type SelectProps<T, V> = PickingProps & ItemsProps<T, V>;
+export type SelectProps<T, V> = PickingProps & OneProps<T, V>;
+export type MultiSelectProps<T, V> = PickingProps & ManyProps<T, V>;
 
 /** Two borders, turned: it opens a list. */
 export function chevronOf(skin: Skin, look: Look): Style {
@@ -44,6 +56,24 @@ function insideOf(skin: Skin, look: Look, chosen: bool): Style {
   );
 }
 
+/** More letters than any box has room for. */
+const SEEN: i64 = 300;
+
+/** The texts of several with commas, as many of them as may be seen: nobody is to lay out a thousand for a few. */
+function shownOf(picks: Pick[]): string {
+  let all = "";
+  for (const p of picks) {
+    if (all.length > SEEN) {
+      return `${all}, …`;
+    }
+    all += all === "" ? p.text : `, ${p.text}`;
+  }
+  return all;
+}
+
+/** Several texts that have no room end in "…". */
+const CUT: Style = { shrink: 1.0, minWidth: 0.0, maxLines: 1 };
+
 const Untyped = component<UntypedProps>(
   ({ props, signal, onUpdated, onUnmounted }) => {
     const skin = useSkin();
@@ -55,7 +85,14 @@ const Untyped = component<UntypedProps>(
       (open) => {
         props.onOpenChange?.(open);
       },
-      (row) => chosen.choose(props.of.rows[row].item),
+      (row) => {
+        const { rows, several } = props.of;
+        if (several === null) {
+          chosen.choose(rows[row].item);
+        } else {
+          chosen.turn(rows[row].item);
+        }
+      },
     );
     onUnmounted(() => picker.end());
     const box = picker.field;
@@ -79,8 +116,15 @@ const Untyped = component<UntypedProps>(
         variant: "outline",
         size: control.size(props.size),
       };
-      const [items, at] = [props.of, chosen.row];
-      const [rows, show] = [items.rows, items.drawn];
+      const items = props.of;
+      const { rows, several } = items;
+      const picks = chosen.picks;
+      // Of several it is the first: the list opens there.
+      const at = several === null ? chosen.row : picks.find((p) => p.row >= 0)?.row ?? -1;
+      const none = several === null ? at < 0 : picks.length === 0;
+      const show = items.drawn;
+      const texts = picks.map((p) => p.text).join(", ");
+      picker.stays = several !== null;
       picker.shows(
         {
           count: rows.length,
@@ -91,6 +135,8 @@ const Untyped = component<UntypedProps>(
         props,
       );
       const [invalid, open] = [control.invalid(props.invalid), picker.open];
+      const off = control.disabled(props.disabled);
+      const clears = props.clearable === true && !none && !off && !still();
       const base = boxOf(s, look, focused.value || open, invalid, still());
       return (
         <view
@@ -98,8 +144,9 @@ const Untyped = component<UntypedProps>(
           role="combobox"
           label={props.label}
           style={over({ ...base, align: "center", paddingX: besideText(look) }, props.style)}
-          disabled={control.disabled(props.disabled)}
+          disabled={off}
           expanded={open}
+          valueText={several === null || none ? undefined : texts}
           invalid={invalid ? true : undefined}
           required={control.required(props.required) ? true : undefined}
           onPress={() => {
@@ -107,8 +154,12 @@ const Untyped = component<UntypedProps>(
               picker.toggle();
             }
           }}
+          keyShortcuts={clears ? "delete" : undefined}
           onKey={(e: UiEvent) => {
-            if (!still()) {
+            if (clears && !open && (e.key === Key.Delete || e.key === Key.Backspace)) {
+              chosen.clear();
+              e.stop();
+            } else if (!still()) {
               picker.key(e);
             }
           }}
@@ -126,21 +177,37 @@ const Untyped = component<UntypedProps>(
             picker.close();
           }}
         >
-          <view style={insideOf(s, look, at >= 0)}>
-            {at < 0 ? (
+          <view style={insideOf(s, look, !none)}>
+            {none ? (
               <text>{props.placeholder ?? ""}</text>
-            ) : show === null ? (
+            ) : several !== null ?
+              (
+                several.summary?.(chosen.value) ?? <text style={CUT}>{shownOf(picks)}</text>
+              ) : show === null ? (
               <text>{rows[at].text}</text>
             ) : show(rows[at].item)}
           </view>
+          {clears && (
+            <Clear
+              look={look}
+              label={props.clearLabel ?? "Clear"}
+              clear={() => {
+                chosen.clear();
+                box.current?.focus();
+              }}
+            />
+          )}
           <view style={chevronOf(s, look)} />
           {open && (
             <Listbox
               picker={picker}
               look={look}
               of={items}
-              rows={rows}
+              rows={items.fixed}
               chosen={at}
+              picked={several === null
+                ? undefined
+                : new Fixed(picks.map((p) => p.row < 0 ? -1 : rows[p.row].item))}
               label={props.label}
             />
           )}
@@ -169,9 +236,26 @@ const Untyped = component<UntypedProps>(
  * written: `<Select<string, string> items={sizes} placeholder="Size" />` (velt #6199).
  */
 export function Select<T, V>(p: SelectProps<T, V>): Element {
+  return select<T, V>(p, false);
+}
+
+/**
+ * A `Select` of several: a choice adds an item or takes it away, and the list stays open.
+ *
+ * ```tsx
+ * <MultiSelect items={countries} itemValue={(c) => c.code} itemLabel={(c) => c.name} model={() => state.codes} />
+ * ```
+ *
+ * (A component of its own, not a `multiple` of `Select`: JSX passes by the overloads of a function, docs/velt-gaps.md.)
+ */
+export function MultiSelect<T, V>(p: MultiSelectProps<T, V>): Element {
+  return select<T, V>(p, true);
+}
+
+function select<T, V>(p: PickingProps & EitherProps<T, V>, many: bool): Element {
   return (
     <Untyped
-      of={itemsOf<T, V>(p)}
+      of={itemsOf<T, V>(p, many)}
       first={p.defaultValue}
       model={p.model}
       placeholder={p.placeholder}
@@ -179,6 +263,8 @@ export function Select<T, V>(p: SelectProps<T, V>): Element {
       readOnly={p.readOnly}
       invalid={p.invalid}
       required={p.required}
+      clearable={p.clearable}
+      clearLabel={p.clearLabel}
       label={p.label}
       color={p.color}
       size={p.size}
