@@ -4,7 +4,7 @@
 import { elements } from "velvet";
 import { describe, expect, it } from "velt/test";
 import { Game, Inspector, Part } from "velvet-game";
-import { errorCount, Format, Texture, TextureUse } from "velvet-gpu";
+import { errorCount, Format, loseGpuForTest, reopenGpu, Texture, TextureUse } from "velvet-gpu";
 import * as physics from "velvet-physics";
 import { Shape } from "velvet-physics";
 import { Event, Key, Mods } from "velvet-platform";
@@ -30,6 +30,11 @@ const Z = vec3(0.0, 0.0, 1.0);
 const [WIDTH, HEIGHT]: [f64, f64] = [800.0, 600.0];
 const LEFT: f64 = WIDTH - 12.0 - 260.0;
 
+function picture(scale: f64): Texture {
+  const [w, h] = [(WIDTH * scale) as i32, (HEIGHT * scale) as i32];
+  return Texture.create(w, h, Format.Rgba8, TextureUse.Target | TextureUse.Read);
+}
+
 /** A scene of ten metres' height as seen from the front, a game, and tools in it; without a renderer. */
 class Desk {
   readonly scene: World = new World();
@@ -39,7 +44,9 @@ class Desk {
   readonly game: Game;
   /** What the game's own part heard, which is asked after the tools. */
   readonly heard: string[] = [];
-  readonly #target: Texture;
+  /** One, in a list that the game has too: another device needs another. */
+  readonly #target: Texture[];
+  readonly #scale: f64;
   #now: f64 = 50.0;
 
   constructor(steers: bool = true, panel: bool = true, scale: f64 = 1.0) {
@@ -48,8 +55,8 @@ class Desk {
       lookAt: ZERO,
       fov: 2.0 * Math.atan(0.5),
     });
-    const [w, h] = [(WIDTH * scale) as i32, (HEIGHT * scale) as i32];
-    this.#target = Texture.create(w, h, Format.Rgba8, TextureUse.Target | TextureUse.Read);
+    this.#scale = scale;
+    this.#target = [picture(scale)];
     const { scene, camera, bodies } = this;
     const target = this.#target;
     const tools = new SceneTools({ scene, camera, bodies, shown: true, panel });
@@ -57,7 +64,7 @@ class Desk {
     this.game = new Game({
       physics: (dt) => bodies.step(dt),
       picture: () => {
-        tools.paint(target, scale);
+        tools.paint(target[0], scale);
         return true;
       },
     });
@@ -66,6 +73,26 @@ class Desk {
     if (steers) {
       tools.steer(this.game.loop);
     }
+  }
+
+  /** The graphics device is gone, and there is another. */
+  lose(): void {
+    loseGpuForTest();
+    reopenGpu();
+    this.#target[0] = picture(this.#scale);
+  }
+
+  /** How many pixels of the panel's place aren't empty. */
+  get filled(): i64 {
+    const { width, height } = this.#target[0];
+    const pixels = this.#target[0].read();
+    let n: i64 = 0;
+    for (let y: i64 = 0; y < (height as i64); y++) {
+      for (let x = LEFT as i64; x < (width as i64); x++) {
+        n += pixels[(y * (width as i64) + x) * 4 + 3] > 0 ? 1 : 0;
+      }
+    }
+    return n;
   }
 
   /** So many pictures, 60 a second. */
@@ -83,10 +110,10 @@ class Desk {
     return [WIDTH / 2.0 + x * 60.0, HEIGHT / 2.0 - y * 60.0];
   }
 
-  button(pressed: bool, x: f64, y: f64): bool {
+  button(pressed: bool, x: f64, y: f64, button: i32 = 0): bool {
     return this.game.event({
       kind: "mouseButton",
-      button: 0,
+      button,
       pressed,
       mods: 0,
       clicks: 1,
@@ -179,7 +206,7 @@ class Desk {
 
   end(): void {
     this.game.dispose();
-    this.#target.dispose();
+    this.#target[0].dispose();
   }
 }
 
@@ -193,7 +220,11 @@ class Hears extends Part {
   }
 
   override event(e: Event): bool {
-    this.#heard.push(e.kind === "mouseButton" ? e.pressed ? "down" : "up" : e.kind);
+    this.#heard.push(
+      e.kind === "mouseButton"
+        ? e.pressed ? "down" : "up"
+        : e.kind === "key" ? `${e.pressed ? "press" : "release"} ${e.key}` : e.kind,
+    );
     return false;
   }
 }
@@ -361,6 +392,56 @@ describe("the mouse on the panel", () => {
     expect(move(300.0, 100.0)).toBe(false);
     expect(d.heard.join(" ")).toBe("mouseMove");
     expect(d.tools.chosen).toBe(`Body ${a.index}`);
+    d.end();
+  });
+});
+
+describe("two buttons of the mouse", () => {
+  it("are whose the first one is, each until it is up", () => {
+    const d = new Desk();
+    const fan = d.game.use(new Fan());
+    d.tools.look(fan);
+    d.go();
+    const [x, y] = d.middle("Fan on");
+    d.heard.length = 0;
+    // The left one is held on a switch while the right one goes down and up.
+    expect(d.button(true, x, y)).toBe(true);
+    expect(d.button(true, x, y, 1)).toBe(true);
+    expect(d.button(false, x, y, 1)).toBe(true);
+    expect(d.button(false, x, y)).toBe(true);
+    d.go();
+    expect(`${fan.on} ${d.heard.length}`).toBe("false 0");
+    // Not pressed any more: the mouse is the game's again.
+    const move = d.game.event({ kind: "mouseMove", x: 300.0, y: 100.0, mods: 0, time: 0.0 });
+    expect(move).toBe(false);
+    // And the other way round: the game's, over the panel.
+    d.heard.length = 0;
+    expect(d.button(true, 300.0, 100.0)).toBe(false);
+    expect(d.button(true, x, y, 1)).toBe(false);
+    expect(d.button(false, x, y, 1)).toBe(false);
+    expect(d.game.event({ kind: "mouseMove", x, y, mods: 0, time: 0.0 })).toBe(false);
+    expect(d.button(false, x, y)).toBe(false);
+    expect(d.heard.join(" ")).toBe("down down up mouseMove up");
+    expect(d.game.event({ kind: "mouseMove", x, y, mods: 0, time: 0.0 })).toBe(true);
+    expect(fan.on).toBe(false);
+    d.end();
+  });
+});
+
+describe("a lost graphics device", () => {
+  it("has the panel drawn on the next one, though the game stands and no number changes", () => {
+    const d = new Desk();
+    d.tools.look(d.game.use(new Fan()));
+    d.go(30);
+    d.key(Key.F5);
+    d.go(2);
+    const before = d.filled;
+    expect(before > 20000).toBe(true);
+    d.lose();
+    d.go();
+    expect(d.filled).toBe(before);
+    d.go(2);
+    expect(d.filled).toBe(before);
     d.end();
   });
 });
@@ -707,6 +788,18 @@ describe("a game that stands", () => {
     expect(d.game.event({ kind: "text", text: "w" })).toBe(false);
     d.over("Mass", "9");
     expect(d.key(Key.W)).toBe(true);
+    // One that was down before, and is let go of now: the game hears that.
+    d.heard.length = 0;
+    const e: Event = {
+      kind: "key",
+      key: Key.D,
+      pressed: false,
+      repeat: false,
+      mods: 0,
+      scancode: 0,
+    };
+    expect(d.game.event(e)).toBe(false);
+    expect(d.heard.join(" ")).toBe(`release ${Key.D}`);
     // To stop the game one needn't leave it first.
     d.key(Key.F5);
     expect(d.game.loop.paused).toBe(true);
