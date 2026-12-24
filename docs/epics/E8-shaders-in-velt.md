@@ -70,7 +70,7 @@ are measured.
 
 **2. Own shaders and effects for apps.** `new Shader({ surface })` takes a function as well as text; text stays. The engine's
 own surface needs no change for it. *Done when* the sea and the flags of our tests exist both ways with the same picture, and
-the errors name the app's line.
+the errors name the app's line. How it is written: `E8-3d.md`, "Own shaders". Effects still take text.
 
 **3. Shadows, fog, and what small things in the air ask** (about 200 lines).
 
