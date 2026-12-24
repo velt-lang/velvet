@@ -1,0 +1,70 @@
+// reactive: reads on another thread: they follow nothing, and hold up nobody.
+import { effect, flush, scope, signal } from "../src/lib";
+import { describe, expect, it } from "velt/test";
+import { isFirstThread, workerCount } from "velt/task";
+
+/** Something of the module's, as the first thread has in every app. */
+let turns: i64 = 0;
+
+/** Reads with `read`, then stays until it is told to stop, for 10 s at most; whether it was told. */
+async function stays<T>(
+  read: () => T throws Error,
+  begun: shared<Atomic<bool>>,
+  stop: shared<Atomic<bool>>,
+): Promise<[T, bool], Error> {
+  const value = read();
+  begun.store(!isFirstThread());
+  const end = performance.now() + 10000.0;
+  while (!stop.load() && performance.now() < end) {}
+  return [value, stop.load()];
+}
+
+/** What `read` gives there; fails when the first thread had to wait for it. */
+async function there<T>(read: () => T throws Error): Promise<T, Error> {
+  const [begun, stop] = [shared(new Atomic<bool>(false)), shared(new Atomic<bool>(false))];
+  const work = spawn(stays<T>(read, begun.clone(), stop.clone()), { worker: workerCount() - 1 });
+  const end = performance.now() + 10000.0;
+  while (!begun.load() && performance.now() < end) {
+    await sleep(1);
+  }
+  // This waits for as long as somebody else is in the module.
+  turns += 1;
+  stop.store(true);
+  const [value, told] = await work;
+  expect(told).toBe(true);
+  return value;
+}
+
+describe("on another thread", () => {
+  if (workerCount() < 2) {
+    console.log("skipped (there is one thread) reads on another thread");
+    return;
+  }
+
+  it("a signal's value is read, and the first thread goes on", async () => {
+    const count = signal<i64>(5);
+    let runs: i64 = 0;
+    const life = scope();
+    life.run(() => {
+      effect(() => {
+        const _ = count.value;
+        runs += 1;
+      });
+    });
+    expect(await there(() => count.value)).toBe(5);
+    const names = signal<string[]>(["a", "b"]);
+    expect(await there(() => names.value.join())).toBe("a,b");
+    count.value = 6;
+    flush();
+    expect(runs).toBe(2);
+    expect(await there(() => count.value)).toBe(6);
+    life.dispose();
+  });
+
+  it("and so is a field of an object signal", async () => {
+    const state = signal({ name: "x", list: [1.0, 2.0] });
+    expect(await there(() => `${state.name} ${state.list.length}`)).toBe("x 2");
+    state.name = "y";
+    expect(await there(() => `${state.name} ${state.list.length}`)).toBe("y 2");
+  });
+});
