@@ -4,8 +4,9 @@ import { Arg } from "./argument";
 import { gpuGeneration } from "./device";
 import { CORNERS, Module, PIXELS, severalIn } from "./module";
 import { Buffer } from "./buffer";
+import { GpuMemory } from "./memory";
 import { Pass } from "./pass";
-import { Bindings, Pipeline } from "./pipeline";
+import { Bindings, Pipeline, Resource } from "./pipeline";
 import { formatOf, Runs } from "./runs";
 import { PipelineOptions } from "./types";
 import { GpuCode, Vec2f } from "velt/gpu";
@@ -42,6 +43,9 @@ export type GpuPixelsOptions<F> = F extends ((p1: infer P1) => any) ? IfPixel<P1
  *
  * The options are a pipeline's; the format, the samples and the depth have to be the pass's. For a texture and a sampler
  * `draw` takes those on the graphics card, for an array a `GpuArray`, and for a struct also a `GpuValue`.
+ *
+ * Dispose of it when it isn't needed any more: what it keeps for its draws, and the textures in that, stay on the graphics
+ * card until then, or until those textures are disposed, also when nobody has it any longer.
  *
  * It needs a graphics card. The function itself is an ordinary one, for tests and for whoever wants a pixel on the
  * processor: call it with `Texture2D.of(…)`.
@@ -127,15 +131,15 @@ export class GpuPixels<F> {
 
   /**
    * These arguments for good, for many draws: one costs what one with a pipeline and its `Bindings` does. A number or a struct
-   * stays what it is now; a `GpuValue` and a `GpuArray` have what is in them when it is drawn. It goes with the GPU, as
-   * `Bindings` do.
+   * stays what it is now; a `GpuValue` and a `GpuArray` have what is in them when it is drawn, and it draws nothing while an
+   * array is empty. It goes with the GPU, as `Bindings` do.
    */
   bind(args: GpuPixelsArguments<F>): BoundPixels {
     const [all, runs]: [any, Runs] = [args, this.#runs];
     try {
       const _ = runs.take(-1, all);
       const [p, own]: [Pipeline, Buffer[]] = [this.#ready(), []];
-      return new BoundPixels(p, runs.fixed(p, own), own);
+      return new BoundPixels(p, runs.fixed(own), own);
     } finally {
       runs.leave();
     }
@@ -169,25 +173,56 @@ export class GpuPixels<F> {
 /** What `GpuPixels.bind` gives. */
 export class BoundPixels {
   readonly #pipeline: Pipeline;
-  readonly #bindings: Bindings;
-  /** Those of its values. */
+  /** Null while an array has always been empty: that can't be bound. */
+  #bindings: Bindings | null = null;
+  readonly #resources: Resource[];
+  readonly #arrays: GpuMemory[] = [];
+  /** The buffers of its values. */
   readonly #own: Buffer[];
+  #gone: bool = false;
 
-  constructor(pipeline: Pipeline, bindings: Bindings, own: Buffer[]) {
+  /** (`GpuPixels.bind` makes them.) */
+  constructor(pipeline: Pipeline, resources: Resource[], own: Buffer[]) {
     this.#pipeline = pipeline;
-    this.#bindings = bindings;
+    this.#resources = resources;
     this.#own = own;
+    for (const r of resources) {
+      if (r instanceof GpuMemory) {
+        this.#arrays.push(r);
+      }
+    }
+    if (!this.#empty) {
+      this.#bindings = pipeline.bind(0, resources);
+    }
+  }
+
+  get #empty(): bool {
+    for (const a of this.#arrays) {
+      if (a.length === 0) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /** Colours every pixel of `pass`, as `GpuPixels.draw` does. */
   draw(pass: Pass): void {
+    if (this.#gone) {
+      throw new Error("gpu: the BoundPixels are disposed");
+    }
+    if (this.#empty) {
+      return;
+    }
+    const bindings = this.#bindings ?? this.#pipeline.bind(0, this.#resources);
+    this.#bindings = bindings;
     pass.pipeline(this.#pipeline);
-    pass.bind(0, this.#bindings);
+    pass.bind(0, bindings);
     pass.draw(3);
   }
 
   dispose(): void {
-    this.#bindings.dispose();
+    this.#gone = true;
+    this.#bindings?.dispose();
     for (const b of this.#own) {
       b.dispose();
     }
