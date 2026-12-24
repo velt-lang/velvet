@@ -67,7 +67,7 @@ reached and used by keyboard, and motion never stutters.
 - **In a text field** a tap puts the caret, a second one selects the word, and one on what is selected keeps that. Moving
   scrolls the field, then what is around it. Held, it selects the word, and more words as it moves on.
 - For later: `onPinch` for two fingers and trackpads; an element that says which way it is dragged, so that a slider in a list
-  lets the other way scroll; a magnifier, and a menu for fingers to copy and paste.
+  lets the other way scroll; a magnifier.
 
 ## Layers: what was decided (task 7)
 
@@ -133,14 +133,13 @@ reached and used by keyboard, and motion never stutters.
 - Not there: dragging a selection elsewhere, a context menu, checking the spelling,
   text of several looks (E9 or later).
 
-## Fingers in a text field: the menu (a plan) and the handles
+## Fingers in a text field: the menu and the handles
 
-What there is: a tap puts the caret, a second one or a held finger selects the word, moving scrolls. What is missing is
-to change the selection's ends, and to cut, copy and paste without a keyboard. The parts below are what layers, the
-field and `Touches` have already, and three small new things.
+A tap puts the caret, a second one or a held finger selects the word, moving scrolls. With the handles a finger changes
+the selection's ends, with the menu it cuts, copies and pastes. The mouse's right button opens the same menu.
 
-**The menu.** Core has no words and no looks, so it is a component whose parts an app (or E9) fills. One for a window,
-as one field has the focus; fields need nothing:
+**The menu** (`editmenu.velt`, and `editing.velt` for what the fields tell it). Core has no words and no looks, so it is
+a component whose parts an app (or E9) fills. One for a window, as one field has the focus; fields need nothing:
 
 ```tsx
 <EditMenu.Popup style={bar}>
@@ -151,21 +150,24 @@ as one field has the focus; fields need nothing:
 </EditMenu.Popup>
 ```
 
-- It opens when a finger is lifted that was held or moved a handle, with a tap on what is selected, and with a tap where
-  the caret was already. It goes while a finger scrolls or drags, and comes back after that. It closes with typing, with
+- It opens when a finger is lifted that was held or moved a handle, with the second tap on a word, with a tap on what is
+  selected or on a handle, and with one where the caret was already; another such tap closes it. The tap that gives the
+  field its focus doesn't open it. It is away while a finger scrolls or drags or what it scrolled glides on. It closes with typing, with
   each edit but "select all", with a press elsewhere, with Escape, and when the focus or the window's keyboard goes.
 - An item is there when it can do something: cut and copy with a selection, cut and paste where one may write, "select
   all" while not all is. Paste is always there: whether the clipboard holds text can't be known without reading it,
   and reading may make the system ask the user. An empty one pastes nothing.
 - In a password only pasting and "select all" are there, as its keys do no more.
-- An item does what its key does (`Stage.edit`), so undo, `onKey`'s rules and pasting's late answer are the same.
+- An item does what its key does (`Field.edit`), so undo and pasting's late answer are the same. There is no key, so an
+  app's `onKey` isn't asked.
+- A press in it counts as one in the field (`Layer.belongs`), so a popover that the field is in stays open.
 - It never takes the focus (`Layer.focus` "none", as a tooltip), or the field would lose its selection's colour, and on
   systems that have one the keyboard on the screen would go.
 - It goes above the lines that are selected and seen, else below them, the handles left free.
 
-**The handles** (built: `handles.velt`) are at both ends of a selection that a finger made; the mouse, a key and typing take them away. Each is
-a `<view layer>` that the field's own component writes, so they lie over the field's border, are hit first, and belong to
-the popover or dialog that the field is in. They are round, 20 points wide, in `caretColor`, below their line, and
+**The handles** (`handles.velt`) are at both ends of a selection that a finger made; the
+mouse, a key and typing take them away. Each is a `<view layer>` that the field's own component writes, so they lie over
+the field's border, are hit first, and belong to the popover or dialog that the field is in. They are round, 20 points wide, in `caretColor`, below their line, and
 44 points around them take the finger; between two that are close the nearer one does. Where the window ends they are above
 their line. A tap on what the mouse or a key selected brings them too.
 
@@ -173,26 +175,130 @@ their line. A tap on what the mouse or a key selected brings them too.
 - They stop one letter before each other. Beyond the field's edge it scrolls, as with the mouse.
 - One whose end is scrolled away isn't seen (`inView`, with that part of the field).
 
-**New in core for it**
+**In core for it**
 
 1. `Layer.follow: (() => Box | null) | null`: the place it goes beside, asked for after each layout and scroll; null
    hides it. `at` is a place that stays. A list of suggestions at the caret needs the same.
 2. `Field.seatAt(last)`: an end of the selection in the window, or null when that isn't seen; `Field.grab(last, x, y)`,
-   then `drag` and `up` as for the mouse; `Field.handles`, a signal: there are handles.
-3. A signal of the stage for the menu: which field, what can be done there, and whether the menu is wanted.
+   then `drag` as for the mouse, and `drop`; `Field.handles`, a signal: there are handles.
+3. `Editing.state`, a signal of the stage for the menu: whether it shows, and what can be done in the field.
 
-**Order:** 1 with its tests; the handles; the menu; pictures of both; then E9 gives them their looks. Each is a commit
-of its own. Tests send fingers to a `Stage` and compare with the same selection made by the mouse; at random too: whatever
+**To come:** their looks, from E9. Tests send fingers to a `Stage` and compare with the same selection made by the mouse; at random too: whatever
 is dragged where, the selection is never empty and the other end stays.
 
 **Decided**
 
-- The right button of the mouse opens the same menu at the pointer, on every system: the last step. A press on what is
-  selected keeps the selection, one elsewhere puts the caret there first. An app's own handler for that button goes
-  first, and without an `EditMenu` a field does nothing with it, as today.
+- The right button of the mouse opens the same menu at the pointer, on every system. A press on what is selected keeps
+  the selection, one elsewhere puts the caret there first, and the field has the focus. An `onContextMenu` of the field's
+  own goes first, and `e.stop()` in it keeps ours away; one of what the field is in isn't asked. Without an `EditMenu` a
+  field does nothing with that button.
 - No handle at the caret alone: a tap puts it anywhere already.
 - Not in it: a magnifier (the page painted twice), selecting in a `<text>` (core has no such selection yet), and what a
   pen does, which counts as a mouse for now. On a Mac nothing of it is seen: it has no touch screen.
+
+## A window of its own shape, and files dropped on it (a plan, nothing of it is built)
+
+A small player that stands freely on the desktop: no frame, what is behind it seen around it, moved by its body, songs
+dropped on it. All an app writes:
+
+```tsx
+import { component, rgb, run, signal, useWindow } from "velvet";
+
+const Player = component(() => {
+  const win = useWindow();
+  const [song, plays] = [signal("Drop a song here"), signal(false)];
+  return () => (
+    <view
+      dragsWindow
+      onDrop={(e) => (song.value = e.paths[0])}
+      style={{ width: 240.0, height: 240.0, radius: 120.0, background: INK, drop: { background: BLUE } }}
+    >
+      <view style={{ ...glow, pointerEvents: "none" }} />
+      <text>{song.value}</text>
+      <view onPress={() => (plays.value = !plays.value)}>
+        <text>{plays.value ? "Pause" : "Play"}</text>
+      </view>
+      <view label="Close" onPress={() => win.close()} style={cross} />
+    </view>
+  );
+});
+
+await run({ width: 300.0, height: 300.0, transparent: true, alwaysOnTop: true }, () => <Player />);
+```
+
+**The names, and where they are from.** SignalX has the browser's here (`onDrop`, `onDragEnter`, `onDragLeave` in its DOM
+types) and nothing for windows. Electron has a style, `app-region: drag`, Tauri an attribute, `data-tauri-drag-region`.
+
+| | Name | From |
+|---|---|---|
+| Options of `run` | `transparent`, `titleBar`, `alwaysOnTop`, also `minWidth`, `minHeight`, `x`, `y` | platform's `WindowOptions` |
+| The window, in a setup | `useWindow()` | as `useLater()` |
+| Lets the pointer through | `style={{ pointerEvents: "none" }}` | CSS |
+| Moves the window | `dragsWindow` | Tauri's idea, a word that says it |
+| Files let go on it | `onDrop`, `e.paths` | the browser; Tauri's `paths` |
+| Files over it | `drop: { … }` in the style, `onDragEnter`, `onDragLeave` | as `hover`; the browser |
+
+**The window**
+
+- `transparent: true` alone is enough: it takes `titleBar: "none"` with it. Nothing is painted behind the elements then,
+  unless `background` says so. Where the system can't show what is behind (Linux without a compositor; it may change while
+  the app runs), `background` is painted, or white: else it would be black.
+- `useWindow()` gives a small object of core's, not platform's `Window`: `close()`, `minimise()`, `title`, `alwaysOnTop`,
+  `transparent`. A window without a frame has no button of the system's, so an app must be able to close it. A stage
+  without a window has one too, which only notes what it was told: so a component that uses it can be tested and
+  photographed.
+
+**What takes the pointer.** An app never lists it. The rule: *what one sees or can press.* An element counts if
+
+- it paints something: a background or a gradient that isn't wholly clear, a border, an image, a text, a field, an element
+  of the app's own (`customElement`); or
+- it can be pressed: `onPress`, `onPointerDown`, `onLongPress`, `onContextMenu`, `onDrag…`, `dragsWindow`.
+
+Other handlers don't count: `onKey`, `onDrop`, `onHover`, `onPointerMove` and `onWheel` often stand on the outermost
+element, and one of them would make the whole window solid without a word. Shadows don't count, nor what is hidden or has
+no opacity.
+
+- It counts by its box, cut off by what it is in, in steps of 4 points along round corners: a disc is a disc, and the desktop
+  beside it can be clicked. One that is turned counts by the box around it, but a disc stays one, so a turning record is
+  no news. The open layers count too, and all of the window under a modal one's `backdrop`.
+- `pointerEvents: "none"` takes an element and all in it out, as in CSS, and `"auto"` in there takes one back in. It is a
+  rule of `hit`, so it also works in an ordinary window: a glow over a button no longer keeps presses from it.
+- What lies in one that counts adds nothing, so a player is a handful of parts. They are gathered after a painting, only
+  in a transparent window, into an array that is kept; the window is told when they differ. A frame that changes none of
+  them allocates nothing.
+
+**What moves the window.** `dragsWindow` on an element: pressed on it or on something in it that doesn't take the press,
+the window follows the pointer once that has gone 4 points (a finger: 8). So the element may have an `onPress` of its own.
+What takes the press, from the inside out: `onPress`, `onPointerDown` with `capture()` or `stop()`, `onDrag…`, a field, what
+has the focus by a click. From then on the press is the system's: core forgets it, and nobody hears a press.
+
+**Files.** The innermost element with an `onDrop` under the pointer gets them, then what it is in, until `e.stop()`. While
+they are over it, its style has `drop` (it wins over `hover`), and it hears `onDragEnter` and `onDragLeave` once each.
+What the files are isn't known before they are let go. Any drop there is also a leave. The window takes files while there is an
+element with `onDrop` that isn't disabled, and no longer: the system shows the pointer's sign for that. In a transparent
+window they can be dropped only where it is solid.
+
+**What platform lacks**
+
+1. *On the Mac the solid parts don't decide about presses.* `vui_solid_at` is asked for dropped files and by the tests, not
+   for the mouse, though `vui.h` says that a press beside them goes to what is behind. What the system does by itself, at
+   clear places and at a glow painted there, isn't known: nobody has tried it on a real window. To be sure, the window
+   would ignore the mouse while the pointer is over a hole (`ignoresMouseEvents`), as it is done on Windows.
+2. *Nothing minimises a window.* Linux has the function for its own bar; it takes `vui_window_minimise` in `vui.h`,
+   macOS and Windows, and `Window.minimise()`.
+3. Moving the window is there on all three, by a finger on Windows and Linux too.
+
+**Order,** a commit each: `run`'s options and `useWindow`; `pointerEvents`; the solid parts; `dragsWindow`; dropping.
+Tests: the parts against asking `hit` and the elements at each point, for random trees, turned, cut off and scrolled;
+`solidAtForTest`, `sendDropForTest` and the count of drags on ghosts; no window is shown.
+
+**To decide first**
+
+- Handlers count only when they are for pressing. The other way, every handler counts, is simpler to say, but an `onKey`
+  on the outermost element would then take the desktop's clicks around the player.
+- `useWindow()` as core's own object. Platform's `Window` would be less to write, but then such a component has no test.
+- A double click on `dragsWindow` does nothing. On an ordinary window's own bar it would have to zoom or minimise, as the user
+  set it; that is for a title bar, later.
 
 ## Transforms and effects: what was decided (task 8)
 

@@ -1,0 +1,130 @@
+// heapcount (internal): what the tools of velvet-devtools/scene take while they show a scene: bodies of every shape that
+// fall and roll, a doll's kind of joints, one of them past its limits, bones, and a part that shows itself.
+
+import { SceneTools } from "velvet-devtools/scene";
+import { Game, Inspector, Part } from "velvet-game";
+import { Format, Texture, TextureUse } from "velvet-gpu";
+import * as physics from "velvet-physics";
+import { Shape } from "velvet-physics";
+import {
+  Camera,
+  Geometry,
+  Mat4,
+  Material,
+  Object3D,
+  Quat,
+  Renderer,
+  rgb,
+  Skin,
+  vec3,
+  World,
+} from "velvet-scene3d";
+import { allocations } from "./lib";
+
+const ZERO = vec3(0.0, 0.0, 0.0);
+const Z = vec3(0.0, 0.0, 1.0);
+
+/** Bones that bend, and a body around them. */
+class Bent extends Part {
+  readonly #scene: World;
+  readonly #bones: Object3D[] = [];
+  #time: f64 = 0.0;
+
+  constructor(scene: World) {
+    super();
+    this.#scene = scene;
+    for (let i: i64 = 0; i < 4; i++) {
+      const parent = i === 0 ? undefined : this.#bones[i - 1];
+      this.#bones.push(scene.add({ position: vec3(0.0, 1.0, 0.0), parent }));
+    }
+    const inverse = this.#bones.map((b) => scene.matrix(b).inverse() ?? Mat4.identity);
+    const geometry = new Geometry({
+      positions: [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+      joints: [0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0],
+      weights: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0],
+    });
+    const skin = new Skin(this.#bones, inverse);
+    scene.add({ geometry, material: new Material({ color: rgb(0x808080) }), skin });
+  }
+
+  override draw(_t: f64, seconds: f64): void {
+    this.#time += seconds;
+    const q = Quat.fromAxisAngle(Z, Math.sin(this.#time) * 0.3);
+    for (const b of this.#bones) {
+      this.#scene.setRotation(b, q);
+    }
+  }
+
+  override inspect(by: Inspector): void {
+    by.number("Time", () => this.#time);
+    by.lines((into) => into.line(ZERO, vec3(0.0, this.#time, 0.0), 0xff00ff));
+  }
+}
+
+/**
+ * The least that a frame of a game takes, in 100 times in a row, with the tools shown and without them; and how many lines
+ * there were, and joints past their limits.
+ */
+export function shown(on: bool): { taken: f64; lines: i64; past: i64 } {
+  const [scene, bodies] = [new World(), new physics.World()];
+  bodies.add({ type: "fixed", shape: Shape.box(40.0, 1.0, 40.0), position: vec3(0.0, -0.5, 0.0) });
+  const shapes = [
+    Shape.sphere(0.4),
+    Shape.capsule(0.3, 0.5),
+    Shape.box(0.7, 0.7, 0.7),
+    Shape.hull([ZERO, vec3(0.7, 0.0, 0.0), vec3(0.0, 0.7, 0.0), vec3(0.0, 0.0, 0.7)]),
+  ];
+  const position = (x: f64) => vec3(x * 1.2 - 3.0, 2.0, 0.0);
+  for (let i: i64 = 0; i < 4; i++) {
+    bodies.add({ shape: shapes[i], position: position(i as f64), canSleep: false });
+  }
+  const kinds: physics.JointKind[] = ["hinge", "ball", "spring", "fixed"];
+  for (let i: i64 = 0; i < 4; i++) {
+    const from = position(i as f64) + vec3(0.0, 3.0, 0.0);
+    const a = bodies.add({ type: "fixed", shape: shapes[2], position: from });
+    const b = bodies.add({
+      shape: shapes[2],
+      position: from + vec3(0.0, -1.0, 0.0),
+      canSleep: false,
+    });
+    const [min, max] = [i === 0 ? -0.2 : undefined, i < 2 ? 0.2 : undefined];
+    bodies.addJoint({ kind: kinds[i], a, b, axis: Z, min, max });
+  }
+  // Two that nothing moves, and past its limits for good. (The physics takes memory for a slider with limits that moves.)
+  const post = bodies.add({ type: "fixed", shape: shapes[2], position: vec3(0.0, 7.0, 0.0) });
+  const held = bodies.add({ type: "kinematic", shape: shapes[2], position: vec3(1.0, 7.0, 0.0) });
+  bodies.addJoint({ kind: "ball", a: post, b: held, axis: Z, max: 0.2 });
+  bodies.addJoint({ kind: "slider", a: post, b: held, min: -0.5, max: 0.5 });
+  bodies.setPlace(held, vec3(1.0, 7.0, 0.0), Quat.fromAxisAngle(vec3(1.0, 0.0, 0.0), 0.9));
+
+  const camera = new Camera({ position: vec3(0.0, 3.0, 12.0), lookAt: ZERO });
+  const target = Texture.create(64, 40, Format.Bgra8, TextureUse.Target);
+  const renderer = new Renderer();
+  const tools = new SceneTools({ scene, camera, bodies, shown: on });
+  const game = new Game({
+    physics: (dt) => bodies.step(dt),
+    picture: () => {
+      renderer.render(scene, camera, target);
+      tools.paint(target);
+      return true;
+    },
+  });
+  tools.look(game.use(new Bent(scene)));
+  game.use(tools);
+
+  let [now, least] = [0.0, Infinity];
+  for (let round = 0; round < 8 && least > 0.0; round++) {
+    const before = allocations();
+    for (let i = 0; i < 100; i++) {
+      now += 1.0 / 60.0;
+      game.frame(now);
+    }
+    // The first rounds are there to warm up.
+    least = round < 2 ? least : Math.min(least, (allocations() - before) as f64 / 100.0);
+  }
+  const { lines, past } = tools;
+  game.dispose();
+  renderer.dispose();
+  target.dispose();
+  return { taken: least, lines, past };
+}
