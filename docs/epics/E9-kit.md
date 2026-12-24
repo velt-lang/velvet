@@ -256,6 +256,9 @@ program has one, so an app needs only the viewport.
 nothing of what a toast shows: it is given a function that draws it. And `ToastStack`, where they stand: a layer over all
 others, the pointer, the focus and the keys. The kit has `Toaster` with titles, colours and actions, and the looks `toast`.
 
+**In several windows**, each with a viewport, they are seen in one: the one that is used, or was last. They go along when another
+is, with the time that is left, and when that one closes. While none is used the time stands still.
+
 **Its times**, in milliseconds, as a tooltip's delays:
 
 | | Here | `zero` |

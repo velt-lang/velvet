@@ -52,10 +52,13 @@ function whole(o: string | ToastOptions): ToastOptions {
 class Said {
   readonly id: string;
   readonly options: ToastOptions;
+  /** The promise it is about: the last one of that id, 0 for none. */
+  readonly promise: i64;
 
-  constructor(id: string, options: ToastOptions) {
+  constructor(id: string, options: ToastOptions, promise: i64) {
     this.id = id;
     this.options = options;
+    this.promise = promise;
   }
 }
 
@@ -65,6 +68,7 @@ export class Toaster {
   readonly toasts: Toasts;
   /** (A list: docs/velt-gaps.md says why no `Map`.) */
   #said: Said[] = [];
+  #promises: i64 = 0;
 
   constructor(options: ToastsOptions = {}) {
     this.toasts = new Toasts(options);
@@ -78,7 +82,7 @@ export class Toaster {
       return id;
     }
     const made = this.toasts.create(() => <Message {...said(options)} />, this.#times(options));
-    this.#said.push(new Said(made, options));
+    this.#said.push(new Said(made, options, 0));
     return made;
   }
 
@@ -98,7 +102,7 @@ export class Toaster {
       onDismiss: options.onDismiss ?? was.onDismiss,
       duration: options.duration,
     };
-    this.#said = this.#said.map((s) => s.id === id ? new Said(id, now) : s);
+    this.#said = this.#said.map((s) => s.id === id ? new Said(id, now, s.promise) : s);
     this.toasts.update(id, () => <Message {...said(now)} />, this.#times(now));
   }
 
@@ -109,12 +113,16 @@ export class Toaster {
   promise<T>(promise: Promise<T>, options: ToastPromiseOptions<T>): string {
     const loading = whole(options.loading);
     const id = this.create({ ...loading, loading: true, duration: Infinity });
-    const _ = this.#settle(id, promise, options);
+    this.#promises += 1;
+    const nth = this.#promises;
+    this.#said = this.#said.map((s) => s.id === id ? new Said(id, s.options, nth) : s);
+    const _ = this.#settle(id, nth, promise, options);
     return id;
   }
 
   async #settle<T>(
     id: string,
+    nth: i64,
     promise: Promise<T>,
     options: ToastPromiseOptions<T>,
   ): Promise<void> {
@@ -132,7 +140,10 @@ export class Toaster {
         says = {};
       }
     }
-    // It may be gone, by its cross or the program: then it stays so.
+    // It may be gone, by its cross or the program, and stays so; or about another promise, or another toast be called so.
+    if (!this.#said.some((s) => s.id === id && s.promise === nth)) {
+      return;
+    }
     this.update(id, {
       ...says,
       color: says.color ?? color,
@@ -181,7 +192,18 @@ function said(o: ToastOptions): MessageProps {
   };
 }
 
-const usePlacement = defineInjectable<() => ToastPlacement>(() => () => "bottom-end");
+/** What a message has from its viewport. */
+class Frame {
+  readonly placement: () => ToastPlacement;
+  readonly closeLabel: () => string;
+
+  constructor(placement: () => ToastPlacement, closeLabel: () => string) {
+    this.placement = placement;
+    this.closeLabel = closeLabel;
+  }
+}
+
+const useFrame = defineInjectable<Frame>("Toast.Viewport");
 
 function lookOf(skin: Skin, color: Hue): Look {
   return { theme: skin.theme, color, variant: "ghost", size: "xs" };
@@ -251,7 +273,7 @@ function lineOf(skin: Skin, turn: f64): Style {
 /** The box of one, with what it says. */
 const Message = component<MessageProps>(
   ({ props }) => {
-    const [skin, placement] = [useSkin(), usePlacement()];
+    const [skin, frame] = [useSkin(), useFrame()];
     return () => {
       const s = skin.value;
       const { title, description, color, loading, action } = props;
@@ -269,7 +291,7 @@ const Message = component<MessageProps>(
         }),
       );
       return (
-        <CoreToast.Root style={boxOf(s, placement().startsWith("top"))}>
+        <CoreToast.Root style={boxOf(s, frame.placement().startsWith("top"))}>
           {(loading === true || color !== undefined) && (
             <view key="seat" style={seatOf(s)}>
               {loading === true ? (
@@ -303,7 +325,7 @@ const Message = component<MessageProps>(
           )}
           <CoreToast.Close
             key="close"
-            label="Close"
+            label={frame.closeLabel()}
             style={buttonOf(s, lookOf(s, "neutral"), true)}
           >
             <view style={lineOf(s, 45.0)} />
@@ -327,12 +349,18 @@ export type ToastViewportProps = {
   hotkey?: string | null;
   /** What all of them are for a reader: "Notifications" when not said. */
   label?: string;
+  /** What the cross does, for a reader: "Close" when not said. */
+  closeLabel?: string;
 };
 
 const Viewport = component<ToastViewportProps>(
   ({ props }) => {
     const [skin, own] = [useSkin(), useToaster()];
-    defineProvide(usePlacement, () => () => props.placement ?? "bottom-end");
+    const frame = new Frame(
+      () => props.placement ?? "bottom-end",
+      () => props.closeLabel ?? "Close",
+    );
+    defineProvide(useFrame, () => frame);
     return () => (
       <CoreToast.Viewport
         toasts={(props.toaster ?? own).toasts}

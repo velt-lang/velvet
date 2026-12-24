@@ -12,7 +12,7 @@ import { LATER } from "./later";
 import { Layer } from "./layer";
 import { ButtonProps, PartProps } from "./opening";
 import { Style } from "./style";
-import { ToastItem, ToastReason, Toasts } from "./toasts";
+import { ToastHold, ToastItem, ToastReason, Toasts, ToastStack } from "./toasts";
 
 export type ToastPlacement =
   | "top-start"
@@ -51,26 +51,31 @@ function wayOf(placement: ToastPlacement): [f64, f64] {
 /** What the parts have of the one they are in. */
 class Shown {
   readonly toasts: Toasts;
-  item: ToastItem;
-  /** The focus is in it, or left it. */
-  readonly focused: (item: ToastItem, on: bool) => void;
+  readonly stack: ToastStack;
+  readonly item: ToastItem;
   /** (`wayOf`.) */
   readonly way: () => [f64, f64];
 
-  constructor(
-    toasts: Toasts,
-    item: ToastItem,
-    focused: (item: ToastItem, on: bool) => void,
-    way: () => [f64, f64],
-  ) {
+  constructor(toasts: Toasts, stack: ToastStack, item: ToastItem, way: () => [f64, f64]) {
     this.toasts = toasts;
+    this.stack = stack;
     this.item = item;
-    this.focused = focused;
     this.way = way;
   }
 
   end(why: ToastReason): void {
     this.toasts.dismiss(this.item.id, why);
+  }
+
+  hold(why: ToastHold, on: bool): void {
+    this.toasts.hold(this.stack, why, on);
+  }
+
+  /** The focus is in it, or left it. */
+  focused(inside: bool): void {
+    const [stack, item] = [this.stack, this.item];
+    stack.on = inside ? item : stack.on === item ? null : stack.on;
+    this.hold("focus", stack.on !== null);
   }
 }
 
@@ -79,12 +84,12 @@ const useShown = defineInjectable<Shown>("Toast.Viewport");
 /** One of them, drawn as whoever made it says. */
 const Drawn = component<{
   toasts: Toasts;
+  stack: ToastStack;
   item: ToastItem;
-  focused: (item: ToastItem, on: bool) => void;
   placement: ToastPlacement;
 }>(
   ({ props }) => {
-    const shown = new Shown(props.toasts, props.item, props.focused, () => wayOf(props.placement));
+    const shown = new Shown(props.toasts, props.stack, props.item, () => wayOf(props.placement));
     defineProvide(useShown, () => shown);
     return () => {
       const draw = props.item.drawing;
@@ -106,42 +111,40 @@ function cornerOf(placement: ToastPlacement, offset: f64): Style {
   };
 }
 
-const Viewport = component<ToastViewportProps>(
-  ({ props, onUnmounted }) => {
+/** What a viewport shows of one `Toasts`. */
+const Stands = component<ToastViewportProps>(
+  ({ props, onUpdated, onUnmounted }) => {
     const [later, attention, fail] = [inject(LATER), inject(ATTENTION), reporter()];
     const toasts = props.toasts;
     const layer = new Layer();
     layer.focus = "none";
     layer.above = true;
-    /** The one that the focus is in. */
-    let on: ToastItem | null = null;
     /** From the top of the window down. */
     const order = (): ToastItem[] => {
       const all = toasts.shown;
       return (props.placement ?? "bottom-end").startsWith("top") ? all.toReversed() : all;
     };
-    toasts.showIn(later);
-    toasts.onError = fail;
-    toasts.onLeave = (item) => {
-      if (on !== item) {
-        return;
-      }
-      // The one below, or else the one above; from the last the focus goes back by itself, to where it was before.
-      const all = order();
-      const at = all.indexOf(item);
-      const next = all.at(at + 1) ?? (at > 0 ? all[at - 1] : null);
-      on = null;
-      // (Nobody hears that the focus left what is gone.)
-      toasts.hold("focus", false);
-      next?.box.current?.focus();
-    };
-    const focused = (item: ToastItem, inside: bool) => {
-      on = inside ? item : on === item ? null : on;
-      toasts.hold("focus", on !== null);
-    };
+    const stack: ToastStack = new ToastStack(
+      later,
+      (item) => {
+        if (stack.on !== item) {
+          return;
+        }
+        // The one below, or else the one above; from the last the focus goes back by itself, to where it was before.
+        const all = order();
+        const at = all.indexOf(item);
+        const next = all.at(at + 1) ?? (at > 0 ? all[at - 1] : null);
+        stack.on = null;
+        // (Nobody hears that the focus left what is gone.)
+        toasts.hold(stack, "focus", false);
+        next?.box.current?.focus();
+      },
+      fail,
+    );
+    toasts.enter(stack);
     const go = () => {
       const all = toasts.shown;
-      const at: i64 = on === null ? 0 : all.indexOf(on);
+      const at: i64 = stack.on === null ? 0 : all.indexOf(stack.on);
       // (The next older one; from the oldest to the newest again.)
       all[at > 0 ? at - 1 : all.length - 1].box.current?.focus({ focusVisible: true });
     };
@@ -152,16 +155,26 @@ const Viewport = component<ToastViewportProps>(
       }
     };
     attention.listen(hotkey);
-    effect(() => toasts.hold("window", !attention.active.value));
+    effect(() => {
+      const active = attention.active.value;
+      toasts.hold(stack, "window", !active);
+      if (active) {
+        toasts.take(stack);
+      }
+    });
+    onUpdated(() => {
+      if (toasts.shown.length === 0) {
+        // Nobody hears that the pointer left what is gone with the last one.
+        toasts.hold(stack, "pointer", false);
+      }
+    });
     onUnmounted(() => {
       attention.forget(hotkey);
-      toasts.onLeave = null;
-      toasts.onError = null;
-      toasts.showIn(null);
+      toasts.leave(stack);
     });
     return () => {
       const all = order();
-      if (all.length === 0) {
+      if (all.length === 0 || !toasts.isIn(stack)) {
         return null;
       }
       const corner = cornerOf(props.placement ?? "bottom-end", props.offset ?? 16.0);
@@ -171,21 +184,39 @@ const Viewport = component<ToastViewportProps>(
           role="region"
           label={props.label ?? "Notifications"}
           style={{ ...props.style, ...corner }}
-          onPointerEnter={() => toasts.hold("pointer", true)}
-          onPointerLeave={() => toasts.hold("pointer", false)}
+          onPointerEnter={() => toasts.hold(stack, "pointer", true)}
+          onPointerLeave={() => toasts.hold(stack, "pointer", false)}
         >
           {all.map((item) => (
             <Drawn
-              key={item.id}
+              key={`${item.serial}`}
               toasts={toasts}
+              stack={stack}
               item={item}
-              focused={focused}
               placement={props.placement ?? "bottom-end"}
             />
           ))}
         </view>
       );
     };
+  },
+  { name: "Toast.Stack" },
+);
+
+const Viewport = component<ToastViewportProps>(
+  ({ props }) => {
+    // Other `toasts` are another stack, with holds and a focus of its own.
+    return () => (
+      <Stands
+        key={`${props.toasts.serial}`}
+        toasts={props.toasts}
+        placement={props.placement}
+        offset={props.offset}
+        hotkey={props.hotkey}
+        label={props.label}
+        style={props.style}
+      />
+    );
   },
   { name: "Toast.Viewport" },
 );
@@ -208,7 +239,7 @@ const Root = component<PartProps>(
     const drop = (e: UiEvent) => {
       const by = along(e);
       const fast = by >= SOME && by - start >= FAST * (later.now - since);
-      shown.toasts.hold("drag", false);
+      shown.hold("drag", false);
       if (!e.cancelled && (by >= FAR || fast)) {
         // It leaves from where it is.
         shown.end("swipe");
@@ -218,7 +249,7 @@ const Root = component<PartProps>(
     };
     onUnmounted(() => {
       if (dragged.peek() !== null) {
-        shown.toasts.hold("drag", false);
+        shown.hold("drag", false);
       }
     });
     /** At once under the finger, and back as its style says. */
@@ -234,7 +265,7 @@ const Root = component<PartProps>(
         style={dragged.value === null ? props.style : moved(dragged.value)}
         onDragStart={(e) => {
           [start, since] = [along(e), later.now];
-          shown.toasts.hold("drag", true);
+          shown.hold("drag", true);
           drag(e);
         }}
         onDrag={drag}
@@ -245,8 +276,8 @@ const Root = component<PartProps>(
             shown.end("escape");
           }
         }}
-        onFocusIn={() => shown.focused(shown.item, true)}
-        onFocusOut={() => shown.focused(shown.item, false)}
+        onFocusIn={() => shown.focused(true)}
+        onFocusOut={() => shown.focused(false)}
       >
         {slots.default?.()}
       </view>
@@ -316,5 +347,7 @@ const Action = component<ButtonProps>(
  *
  * One goes after a while. That stands still while the pointer is on one of them, the focus is in one, or the window hasn't
  * the keyboard. The focus never comes by itself: F8 goes there, Escape closes the one that has it.
+ *
+ * With a viewport in each of several windows they are seen in the one that is used, and go along to the next that is.
  */
 export const Toast = { Viewport, Root, Close, Action };
