@@ -1,0 +1,264 @@
+// hearth (internal): `Blaze`, the fire: air that is lifted by heat and swirls, in small cells on the graphics card, and
+// what burns in it. It burns on the upper edge of a body, and goes round that. The same steps give the same fire.
+
+import {
+  Bindings,
+  Blend,
+  Buffer,
+  BufferUse,
+  ComputePass,
+  Pass,
+  Pipeline,
+  submit,
+  Texture,
+} from "velvet-gpu";
+import { FLAMES } from "./flames";
+import { IRON, Look } from "./look";
+
+/** A part of the body: a box with round corners, in points. */
+export type Block = { x: f64; y: f64; width: f64; height: f64; radius: f64 };
+
+export type BlazeOptions = {
+  /** Its picture, in points: the body with room above it. */
+  width: f64;
+  height: f64;
+  /** So far down from the top there is fire; below that only the body. */
+  room?: f64;
+  /** What it burns on: up to 8 parts, whose joints are rounded by `soft` points. */
+  body: readonly Block[];
+  soft?: f64;
+};
+
+/** Seconds of a step. */
+export const STEP: f64 = 1.0 / 60.0;
+/** Points along a side of a cell of air, and of heat. */
+const AIR = 3.0;
+const HEAT = 1.0;
+/** How often the pressure is evened out in a step. */
+const ROUNDS = 10;
+const STEPS: readonly string[] = [
+  "lift",
+  "swirl",
+  "curl",
+  "spread",
+  "red",
+  "black",
+  "settle",
+  "burn",
+];
+const MOST: i64 = 8;
+/** Where in the numbers the body's parts begin, and the radius of each. */
+const BOXES: i64 = 16;
+const ROUND: i64 = BOXES + MOST * 4;
+/** The colours: seven of the fire, then three of the metal. */
+const COLOURS: i64 = ROUND + MOST * 4;
+const NUMBERS: i64 = COLOURS + 10 * 4;
+
+export class Blaze {
+  readonly width: f64;
+  readonly height: f64;
+  /** Of the music, 0 to 1: low notes make it higher, loudness brighter, high ones restless; `beat`: just now. */
+  low: f64 = 0.0;
+  loud: f64 = 0.0;
+  high: f64 = 0.0;
+  beat: f64 = 0.0;
+  /** How much of the edge burns at all. */
+  open: f64 = 1.0;
+  time: f64 = 0.0;
+  readonly #shader: string;
+  readonly #numbers: f32[] = new Array<f32>(NUMBERS).fill(0.0);
+  readonly #params: Buffer = new Buffer(NUMBERS * 4, BufferUse.Uniform);
+  readonly #buffers: Buffer[] = [];
+  readonly #steps: Pipeline[] = [];
+  readonly #shapes: Pipeline;
+  /** By which of the two airs is the present one, then by step: what one step wrote the next one reads. */
+  readonly #bound: Bindings[][] = [[], []];
+  readonly #shaped: Bindings;
+  #now: i64 = 0;
+  /** The body has another outline than the graphics card knows. */
+  #new: bool = true;
+  readonly #across: i32;
+  readonly #down: i32;
+  readonly #fineAcross: i32;
+  readonly #fineDown: i32;
+  #draws: Pipeline | null = null;
+  #drawn: Bindings[] = [];
+
+  /** `shader`: another than its own (tools). */
+  constructor(options: BlazeOptions, shader: string = FLAMES) {
+    this.width = options.width;
+    this.height = options.height;
+    this.#shader = shader;
+    const room = options.room ?? options.height;
+    this.#across = Math.ceil(options.width / AIR) as i32;
+    this.#down = Math.ceil(room / AIR) as i32;
+    this.#fineAcross = Math.ceil(options.width / HEAT) as i32;
+    this.#fineDown = Math.ceil(room / HEAT) as i32;
+    const n = this.#numbers;
+    n[4] = this.#across as f32;
+    n[5] = this.#down as f32;
+    n[6] = this.#fineAcross as f32;
+    n[7] = this.#fineDown as f32;
+    n[14] = (options.soft ?? 12.0) as f32;
+    this.reshape(options.body);
+    this.wear(IRON);
+    const cells = (this.#across * this.#down) as i64;
+    const fine = (this.#fineAcross * this.#fineDown) as i64;
+    const side = options.width / (this.#fineAcross as f64);
+    const deep = Math.ceil(options.height / side) as i64;
+    // Air now and next, pressure, notes, heat now and next, the body's form.
+    const form = (this.#fineAcross as i64) * deep * 4;
+    for (const floats of [cells * 4, cells * 4, cells, cells * 2, fine * 2, fine * 2, form]) {
+      this.#buffers.push(new Buffer(floats * 4, BufferUse.Storage));
+    }
+    for (const name of STEPS) {
+      this.#steps.push(Pipeline.compute(shader, name, "hearth/fire"));
+    }
+    for (const k of [0 as i64, 1 as i64]) {
+      for (const p of this.#steps) {
+        this.#bound[k].push(p.bind(0, this.#all(k, p === this.#steps[7] ? 1 - k : k)));
+      }
+    }
+    this.#shapes = Pipeline.compute(shader, "shape", "hearth/fire");
+    this.#shaped = this.#shapes.bind(0, this.#all(0, 0));
+  }
+
+  /** As the shader numbers them, when heat number `k` and air number `a` are the present ones. */
+  #all(k: i64, a: i64): Buffer[] {
+    const b = this.#buffers;
+    return [this.#params, b[a], b[1 - a], b[2], b[3], b[4 + k], b[5 - k], b[6]];
+  }
+
+  /** Another body from now on; the fire goes on. */
+  reshape(body: readonly Block[]): void {
+    if ((body.length as i64) > MOST) {
+      throw new RangeError(`hearth: a body has at most ${MOST} parts, not ${body.length}`);
+    }
+    const n = this.#numbers;
+    n[13] = body.length as f32;
+    for (let i: i64 = 0; i < (body.length as i64); i++) {
+      const b = body[i];
+      const k = BOXES + i * 4;
+      n[k] = (b.x + b.width / 2.0) as f32;
+      n[k + 1] = (b.y + b.height / 2.0) as f32;
+      n[k + 2] = (b.width / 2.0) as f32;
+      n[k + 3] = (b.height / 2.0) as f32;
+      n[ROUND + i * 4] = b.radius as f32;
+    }
+    this.#new = true;
+  }
+
+  /** Its colours from now on. */
+  wear(look: Look): void {
+    const { edge, low, middle, high, hottest, glow, foot } = look.fire;
+    let k = COLOURS;
+    for (const c of [
+      edge,
+      low,
+      middle,
+      high,
+      hottest,
+      glow,
+      foot,
+      look.metal,
+      look.shine,
+      look.rim,
+    ]) {
+      const n = this.#numbers;
+      n[k] = c.r as f32;
+      n[k + 1] = c.g as f32;
+      n[k + 2] = c.b as f32;
+      k += 4;
+    }
+  }
+
+  dispose(): void {
+    for (const all of [...this.#bound, this.#drawn, [this.#shaped]]) {
+      for (const b of all) {
+        b.dispose();
+      }
+    }
+    for (const b of this.#buffers) {
+      b.dispose();
+    }
+    this.#params.dispose();
+  }
+
+  #write(scale: f64, seconds: f64): void {
+    const n = this.#numbers;
+    n[0] = this.width as f32;
+    n[1] = this.height as f32;
+    n[2] = scale as f32;
+    n[3] = this.time as f32;
+    n[8] = this.low as f32;
+    n[9] = this.loud as f32;
+    n[10] = this.high as f32;
+    n[11] = this.beat as f32;
+    n[12] = seconds as f32;
+    n[15] = this.open as f32;
+    this.#params.write(n);
+  }
+
+  /** Works out the body's form, once for each outline. */
+  #form(pass: ComputePass): void {
+    const deep = Math.ceil(this.height * (this.#fineAcross as f64) / this.width) as i32;
+    pass.run(this.#shapes, [this.#shaped], (this.#fineAcross + 7) / 8, (deep + 7) / 8);
+    this.#new = false;
+  }
+
+  /** So many seconds go by, at most a thirtieth: fewer make it slower, down to standing still. */
+  step(seconds: f64 = STEP): void {
+    this.time += seconds;
+    this.#write(1.0, seconds);
+    const pass = new ComputePass("hearth/fire, a step");
+    if (this.#new) {
+      this.#form(pass);
+    }
+    const [x, y] = [(this.#across + 7) / 8, (this.#down + 7) / 8];
+    const bound = this.#bound[this.#now];
+    const run = (i: i64, x: i32, y: i32): void => pass.run(this.#steps[i], [bound[i]], x, y);
+    for (let i: i64 = 0; i < 4; i++) {
+      run(i, x, y);
+    }
+    for (let k = 0; k < ROUNDS; k++) {
+      run(4, x, y);
+      run(5, x, y);
+    }
+    run(6, x, y);
+    // The old heat goes with the new air.
+    run(7, (this.#fineAcross + 7) / 8, (this.#fineDown + 7) / 8);
+    pass.end();
+    this.#now = 1 - this.#now;
+    submit();
+  }
+
+  /** Fills `target`, which is clear around it: its colours are premultiplied. */
+  draw(target: Texture, scale: f64): void {
+    this.#write(scale, STEP);
+    if (this.#new) {
+      const pass = new ComputePass("hearth/fire, the body");
+      this.#form(pass);
+      pass.end();
+    }
+    let p = this.#draws;
+    if (p === null) {
+      const { format } = target;
+      p = Pipeline.render(this.#shader, { format, blend: Blend.None, name: "hearth/fire" });
+      const b = this.#buffers;
+      for (const k of [0 as i64, 1 as i64]) {
+        this.#drawn.push(p.bind(0, [this.#params, b[k], b[4 + k], b[6]]));
+      }
+      this.#draws = p;
+    }
+    const pass = new Pass({
+      name: "hearth/fire",
+      color: target,
+      clear: { r: 0.0, g: 0.0, b: 0.0, a: 0.0 },
+    });
+    pass.pipeline(p);
+    pass.bind(0, this.#drawn[this.#now]);
+    pass.draw(3);
+    pass.end();
+    submit();
+  }
+}

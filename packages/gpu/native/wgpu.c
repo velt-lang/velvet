@@ -14,7 +14,7 @@
 #include "wgsl.h"
 
 static vgpu_functions w;
-static int no_gpu; // `w` is none.c's
+static int no_gpu; // `w` is none/'s
 
 #define MAX_TARGETS 8
 
@@ -628,6 +628,38 @@ int32_t vgpu_texture_write_halves(vgpu_texture *t, int32_t x, int32_t y, int32_t
   int32_t failed = vgpu_texture_write(t, x, y, width, height, half, width * (int32_t)formats[t->format].bytes);
   free(half);
   return failed;
+}
+// Commands of its own, sent off at once. Among those that are being recorded it would come after all that is written from now
+// on, as what is written goes before what is submitted, and would take that away again. (A pass may be open.)
+int32_t vgpu_texture_write_texture(vgpu_texture *to, vgpu_texture *from) {
+  if (gone() || of_before(from->view) || of_before(to->view)) return 1;
+  const char *why = from->texture == to->texture ? "a texture can't be copied into itself"
+                    : from->format != to->format ? "a texture is copied into one of its own format only"
+                    : from->width > to->width || from->height > to->height ? "the texture is larger than the one it is copied into"
+                    : from->samples > 1 || to->samples > 1 ? "a texture of several samples can't be copied"
+                    : !(from->usage & VGPU_TEXTURE_READ) ? "the texture that is copied is not for TextureUse.Read"
+                    : !(to->usage & VGPU_TEXTURE_SAMPLED) ? "the texture that is copied into is not for TextureUse.Sampled"
+                                                          : NULL;
+  if (why) {
+    fail_text(why, NULL);
+    return 1;
+  }
+  WGPUTexelCopyTextureInfo a = first_of(from, 0, 0), b = first_of(to, 0, 0);
+  WGPUExtent3D size = {(uint32_t)from->width, (uint32_t)from->height, 1};
+  catcher c;
+  catch_errors(&c);
+  WGPUCommandEncoder e = w.DeviceCreateCommandEncoder(device, NULL);
+  w.CommandEncoderCopyTextureToTexture(e, &a, &b, &size);
+  WGPUCommandBuffer all = w.CommandEncoderFinish(e, NULL);
+  w.CommandEncoderRelease(e);
+  int bad = caught(&c); // an invalid one ends the process in QueueSubmit
+  if (!bad) {
+    // (Not one of `submits`, which stand for what was recorded.)
+    w.QueueSubmit(queue, 1, &all);
+    unsent_bytes = 0; // what was written until now went before it
+  }
+  w.CommandBufferRelease(all);
+  return bad;
 }
 static void views_free(vgpu_texture *t) {
   if (t->target != t->view) w.TextureViewRelease(t->target);
@@ -1577,13 +1609,6 @@ void vgpu_compute_end(void) {
   w.ComputePassEncoderEnd(compute);
   w.ComputePassEncoderRelease(compute);
   compute = NULL;
-}
-void vgpu_copy_texture(vgpu_texture *from, vgpu_texture *to) {
-  if (!device || spoils(from->texture) || spoils(to->texture)) return;
-  WGPUTexelCopyTextureInfo a = {.texture = from->texture, .aspect = WGPUTextureAspect_All};
-  WGPUTexelCopyTextureInfo b = {.texture = to->texture, .aspect = WGPUTextureAspect_All};
-  WGPUExtent3D size = {(uint32_t)from->width, (uint32_t)from->height, 1};
-  w.CommandEncoderCopyTextureToTexture(recording(), &a, &b, &size);
 }
 int32_t vgpu_submit(void) {
   look_back();

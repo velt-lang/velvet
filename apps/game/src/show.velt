@@ -6,6 +6,7 @@ import { App, Window } from "velvet-platform";
 import { Renderer } from "velvet-scene3d";
 import { Mixer } from "velvet-sound";
 import { Game } from "./game";
+import { Tools } from "./tools";
 
 export type ShowOptions = {
   width?: f64;
@@ -16,7 +17,7 @@ export type ShowOptions = {
   /** Draws into a texture and not into the window, which may then be hidden: for tests. */
   offscreen?: bool;
   /** After each picture. */
-  shown?: (win: Window, game: Game) => void;
+  shown?: (win: Window, game: Game, tools: Tools) => void;
 };
 
 /** Opens a window with the game in it, until it is closed. */
@@ -34,12 +35,20 @@ export async function show(app: App, options: ShowOptions = {}): Promise<void> {
   mixer.start({ silent: options.silent ?? false });
   const canvas = new Canvas(options.offscreen === true ? null : new Surface(win.surfaceHandle));
   const [renderer, game] = [new Renderer(), new Game(mixer)];
-  const shown = options.shown ?? ((_, _g) => {});
+  const shown = options.shown ?? ((_, _g, _t) => {});
+  // (They hold the loop, whose functions need them: so they come after it, and are let go of at the end.)
+  const kept: Tools[] = [];
+  let speed = 1.0;
 
   const loop = new Loop({
     step: (dt, loop) => {
       game.step(dt);
-      loop.speed = game.speed;
+      // Only when the game wants another one: the tools may have made it slower.
+      if (game.speed !== speed) {
+        speed = game.speed;
+        loop.speed = speed;
+      }
+      kept[0].after(dt);
     },
     draw: (t, seconds) => {
       const pixels = (points: f64): i32 => Math.max(Math.round(points * win.scale), 1.0) as i32;
@@ -49,8 +58,9 @@ export async function show(app: App, options: ShowOptions = {}): Promise<void> {
         if (target !== null) {
           game.draw(t, seconds);
           renderer.render(game.play.stage.world, game.play.camera, target);
+          kept[0].paint(target, win.scale, t, seconds);
           canvas.show();
-          shown(win, game);
+          shown(win, game, kept[0]);
         }
         return target !== null;
       } catch (e) {
@@ -64,16 +74,24 @@ export async function show(app: App, options: ShowOptions = {}): Promise<void> {
     },
   });
 
+  const tools = new Tools(game, loop);
+  kept.push(tools);
   try {
     await loop.run(win, (e) => {
-      const before = game.play;
-      game.feed(e);
-      if (game.paused !== loop.paused || game.play !== before) {
+      const [before, paused] = [game.play, game.paused];
+      if (!tools.event(e)) {
+        game.feed(e);
+      }
+      // (Not when only the loop stands: then it was the tools that stopped it.)
+      if (game.paused !== paused || game.play !== before) {
         loop.paused = game.paused;
         loop.redraw();
+      } else if (game.paused && !loop.paused) {
+        // The tools let it go on.
+        game.paused = false;
       }
-      // The mouse belongs to the game while it is played, and to nobody while it is not.
-      const wanted = !game.paused && win.focused;
+      // The mouse belongs to the game while it is played, and to nobody while it is not, or while the tools need it.
+      const wanted = !game.paused && win.focused && !tools.shown;
       if (
         win.open && wanted !== win.pointerLocked && e.kind !== "frame" && e.kind !== "pointerLock"
       ) {
@@ -82,6 +100,8 @@ export async function show(app: App, options: ShowOptions = {}): Promise<void> {
     });
   } finally {
     // Also when something in the game threw.
+    tools.dispose();
+    kept.length = 0;
     mixer.close();
     renderer.dispose();
     canvas.dispose();

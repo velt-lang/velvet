@@ -41,11 +41,13 @@ case "$(uname -s)-$(uname -m)" in
       zig=x86_64-unknown-linux-gnu
     fi ;;
   MINGW*-x86_64|MSYS*-x86_64)
-    name=windows-x86_64-msvc lib=wgpu_native.dll RUSTUP_TOOLCHAIN=$RUSTUP_TOOLCHAIN-x86_64-pc-windows-msvc ;;
+    name=windows-x86_64-msvc lib=wgpu_native.dll RUSTUP_TOOLCHAIN=$RUSTUP_TOOLCHAIN-x86_64-pc-windows-msvc
+    here=$(cygpath -m "$here") ;;
   *) echo "build.sh: Linux and Windows on x86_64 only; $(uname -s)-$(uname -m) takes the published library" >&2; exit 1 ;;
 esac
 
 mkdir -p "$1"; out=$(cd "$1" && pwd)
+[ $name = linux-x86_64 ] || out=$(cygpath -m "$out") # for programs that aren't Git Bash's own
 source=$out/source
 git -c core.autocrlf=false -c advice.detachedHead=false clone -q --depth 1 --branch $version https://github.com/gfx-rs/wgpu-native "$source"
 cd "$source"
@@ -56,6 +58,13 @@ git -c core.autocrlf=false submodule update -q --init --depth 1 ffi/webgpu-heade
 git -c core.autocrlf=false apply "$here/small-blocks.patch"
 rustup toolchain install $RUSTUP_TOOLCHAIN --profile minimal --no-self-update
 export CARGO_TARGET_DIR=$out/target
+if [ $name = windows-x86_64-msvc ]; then
+  # The library names the files it was made of, and its linker the time and the place: nothing of the machine is to be in it, and
+  # the next build is to be the same. (In the image both are the same for everybody.)
+  s=$'\x1f' cargo=$(cygpath -m "${CARGO_HOME:-$USERPROFILE/.cargo}")
+  CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$cargo=/cargo$s--remap-path-prefix=$out=/build"
+  export CARGO_ENCODED_RUSTFLAGS+="${s}-Clink-arg=/Brepro${s}-Clink-arg=/PDBALTPATH:%_PDB%"
+fi
 if [ -n "$zig" ]; then
   rustup target add $zig
   cargo zigbuild --release --locked -j "${JOBS:-8}" --target $zig.$glibc

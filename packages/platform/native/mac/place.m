@@ -1,32 +1,111 @@
-// A window's place, size limits, visibility, focus and full screen.
+// A window's place, size limits, visibility, focus, maximising and full screen; the screens.
 #import "mac.h"
 
 // AppKit counts from the main display's bottom left corner, up; the package from its top left, down.
-static double main_height(void) {
+double vui_main_height(void) {
   NSArray<NSScreen *> *all = NSScreen.screens;
   return all.count ? NSMaxY(all[0].frame) : 0;
 }
 
 double vui_window_x(vui_window *w) { return NSMinX(w->window.frame); }
-double vui_window_y(vui_window *w) { return main_height() - NSMaxY(w->window.frame); }
+double vui_window_y(vui_window *w) { return vui_main_height() - NSMaxY(w->window.frame); }
 
-void vui_moved(vui_window *w) {
-  double x = vui_window_x(w), y = vui_window_y(w);
-  if (x == w->x && y == w->y) {
-    return;
-  }
-  w->x = x;
-  w->y = y;
+static void push_place(vui_window *w) {
+  w->x = vui_window_x(w);
+  w->y = vui_window_y(w);
   vui_event e = vui_event_of(w, VUI_MOVE);
-  e.x = x;
-  e.y = y;
+  e.x = w->x;
+  e.y = w->y;
+  e.a = vui_own(w);
   vui_push(e);
   vui_wake(NULL);
+}
+void vui_moved(vui_window *w) {
+  if (vui_window_x(w) != w->x || vui_window_y(w) != w->y) {
+    push_place(w);
+  }
+}
+
+int32_t vui_own(vui_window *w) { return !(w->full || w->changing || w->maximised || w->zooming); }
+
+static int close_to(NSRect a, NSRect b) {
+  return fabs(NSMinX(a) - NSMinX(b)) < 1 && fabs(NSMinY(a) - NSMinY(b)) < 1 && fabs(NSWidth(a) - NSWidth(b)) < 1 &&
+         fabs(NSHeight(a) - NSHeight(b)) < 1;
+}
+void vui_look_zoomed(vui_window *w, int ended) {
+  if (w->full || w->changing || (!ended && (w->zooming ? !close_to(w->window.frame, w->goal) : w->resizing))) {
+    return; // on its way
+  }
+  int came = w->zooming, on = w->window.zoomed;
+  w->zooming = 0;
+  if (came || on != w->maximised) {
+    w->want_max = on;
+  }
+  if (on != w->maximised) {
+    w->maximised = on;
+    vui_event e = vui_event_of(w, VUI_MAXIMISED);
+    e.a = on;
+    vui_push(e);
+  } else if (!came) {
+    return;
+  }
+  if (!on) {
+    // What was told on the way wasn't its own yet.
+    vui_push_size(w);
+    push_place(w);
+  }
+  vui_wake(NULL);
+}
+// `zoom:` goes there or back, whichever it is.
+static void zoom_as_wanted(vui_window *w) {
+  if (w->want_max == w->maximised || w->full || w->changing || w->zooming) {
+    return;
+  }
+  if (w->window.zoomed != w->want_max) {
+    [w->window zoom:nil];
+  }
+  // Else it comes there by and by, and the delegate hears of it.
+  vui_look_zoomed(w, !w->zooming);
+}
+void vui_window_set_maximised(vui_window *w, int32_t on) {
+  @autoreleasepool {
+    w->want_max = !!on;
+    vui_settle(w);
+  }
+}
+
+void vui_frame_around(int32_t title_bar, double sides[4]) {
+  @autoreleasepool {
+    NSRect content = NSMakeRect(0, 0, 100, 100);
+    NSRect all = [NSWindow frameRectForContentRect:content styleMask:vui_style_of(title_bar)];
+    sides[0] = -NSMinX(all);
+    sides[1] = NSMaxY(all) - 100;
+    sides[2] = NSMaxX(all) - 100;
+    sides[3] = -NSMinY(all);
+  }
+}
+
+int32_t vui_screens(vui_screen *all, int32_t most) {
+  @autoreleasepool {
+    int32_t n = vui_played_screens(all, most);
+    if (n >= 0) {
+      return n;
+    }
+    n = 0;
+    for (NSScreen *screen in NSScreen.screens) { // the main one is the first
+      NSRect r = screen.visibleFrame;
+      if (n < most) {
+        all[n] = (vui_screen){NSMinX(r), vui_main_height() - NSMaxY(r), NSWidth(r), NSHeight(r), 1};
+      }
+      n++;
+    }
+    return n;
+  }
 }
 
 void vui_window_set_position(vui_window *w, double x, double y) {
   @autoreleasepool {
-    [w->window setFrameTopLeftPoint:NSMakePoint(x, main_height() - y)];
+    [w->window setFrameTopLeftPoint:NSMakePoint(x, vui_main_height() - y)];
   }
 }
 
@@ -71,6 +150,7 @@ void vui_window_set_visible(vui_window *w, int32_t visible) {
       if (w->window.miniaturized) {
         [w->window deminiaturize:nil];
       }
+      zoom_as_wanted(w); // before it is seen
       [w->window orderFront:nil];
     } else if (w->full || w->changing) {
       // A window hidden in full screen would leave its empty space behind.
@@ -101,6 +181,8 @@ void vui_settle(vui_window *w) {
     [w->window orderOut:nil];
   } else if (w->want_full != w->full && w->window.visible) {
     [w->window toggleFullScreen:nil];
+  } else if (w->window.visible) {
+    zoom_as_wanted(w);
   }
 }
 void vui_window_set_full_screen(vui_window *w, int32_t on) {
@@ -126,6 +208,7 @@ void vui_full_screen_ends(vui_window *w, int on) {
     return;
   }
   w->full = on;
+  vui_look_zoomed(w, 0); // before the end is told: is its size its own?
   vui_event e = vui_event_of(w, VUI_FULL_SCREEN);
   e.a = on;
   vui_push(e);

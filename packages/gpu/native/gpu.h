@@ -149,6 +149,9 @@ int32_t vgpu_texture_write(vgpu_texture *t, int32_t x, int32_t y, int32_t w, int
 // The same for `count` floats, stored as halves.
 int32_t vgpu_texture_write_halves(vgpu_texture *t, int32_t x, int32_t y, int32_t w, int32_t h, const float *data,
                                   uint64_t count);
+// Copies all of `from`'s first level and layer into the upper left of `to`: in order with the writes, before what is recorded
+// and not submitted. What was drawn into `from` and isn't submitted is not in it. 0, or 1 with `vgpu_error`.
+int32_t vgpu_texture_write_texture(vgpu_texture *to, vgpu_texture *from);
 void vgpu_texture_free(vgpu_texture *t);
 
 // Reading back. Starting submits what was recorded and copies the bytes of that moment; the call that
@@ -224,7 +227,6 @@ void vgpu_compute_pipeline(vgpu_pipeline *p);
 void vgpu_compute_bind(int32_t group, vgpu_bindings *b);
 void vgpu_compute_dispatch(int32_t x, int32_t y, int32_t z);
 void vgpu_compute_end(void);
-void vgpu_copy_texture(vgpu_texture *from, vgpu_texture *to);
 // 0, or 1: what was recorded is not valid, and was dropped; 2: a pass is open, nothing was done.
 int32_t vgpu_submit(void);
 // Submits, and waits until the GPU has done everything. As `vgpu_submit`: 1 also when the device was lost.

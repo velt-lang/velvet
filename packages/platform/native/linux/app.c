@@ -1,6 +1,6 @@
 // The loop: it waits on the window system's file descriptor, the gamepads', the clipboard's, the desktop settings', that of
-// files let go over a window, and an eventfd of its own, which `vui_wake` writes to from any thread, and calls the turn
-// when one of them had something.
+// files let go over a window, the screen readers' buses, and an eventfd of its own, which `vui_wake` writes to from any
+// thread, and calls the turn when one of them had something.
 #define _GNU_SOURCE
 #include <errno.h>
 #include <math.h>
@@ -12,7 +12,9 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "bus.h"
 #include "linux.h"
+#include "memory.h"
 
 static int stopped;
 // Made once and kept for the process's life: `vui_wake` uses it on any thread.
@@ -54,24 +56,27 @@ void vui_run(vui_turn turn, void *context) {
     if (here) here->prepare();
     // (Telling of events may have run a turn, which ended it: the window system is still given its turn to read.)
     double due = stopped ? 0 : vui_due();
-    int wait = due < 0 ? -1 : (int)ceil(fmin(due, 1000) * 1000);
-    struct pollfd fds[6] = {{.fd = wake_fd, .events = POLLIN},
+    int wait = memory_wait(due < 0 ? -1 : (int)ceil(fmin(due, 1000) * 1000));
+    struct pollfd fds[8] = {{.fd = wake_fd, .events = POLLIN},
                             {.fd = here ? here->fd() : -1, .events = POLLIN},
                             {.fd = vui_pads_fd(), .events = POLLIN},
                             {.fd = vui_clip_fd(), .events = POLLIN},
                             {.fd = vui_portal_fd(), .events = POLLIN},
                             {.fd = vui_drop_fd(), .events = POLLIN}};
-    int n = poll(fds, 6, wait);
+    bus_fds(fds + 6);
+    int n = poll(fds, 8, wait);
     if (n < 0 && errno != EINTR && errno != EAGAIN && errno != ENOMEM) {
       // Never by a fault of the system's: without the loop nothing would go on, and nobody would be told.
       perror("velvet: the loop can't wait");
       abort();
     }
+    memory_waited(!n, wait);
     if (here) here->read(n > 0 && fds[1].revents);
     if (n > 0 && fds[2].revents) vui_pads_read();
     if (n > 0 && fds[3].revents && vui_clip_fd() == fds[3].fd) vui_clip_read();
     if (n > 0 && fds[4].revents) vui_portal_read();
     if (n > 0 && fds[5].revents && vui_drop_fd() == fds[5].fd) vui_drop_read();
+    if (n > 0 && (fds[6].revents || fds[7].revents)) bus_read();
     vui_run_due();
     if (n > 0 && fds[0].revents) {
       // Emptied before the turn: what wakes the loop from now on asks for another.

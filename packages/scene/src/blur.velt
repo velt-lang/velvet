@@ -7,8 +7,10 @@ import {
   Blend,
   Buffer,
   BufferUse,
+  Clear,
   Format,
   Pass,
+  PassOptions,
   Pipeline,
   Sampler,
   Texture,
@@ -20,7 +22,7 @@ import { Canvas, Pool } from "./pool";
 const FINE: f64 = 3.0;
 
 /** How a part of the window is blurred. */
-export type BlurPlan = {
+export struct BlurPlan {
   /** It is halved so many times. */
   readonly halves: i64;
   /** What of the window the small copy shows: its corner lies on the same grid wherever the part is. */
@@ -30,7 +32,7 @@ export type BlurPlan = {
   readonly height: f64;
   /** The blur that is left to do there. */
   readonly sigma: f64;
-};
+}
 
 /** `part`, in the window's whole pixels, blurred by `sigma` of them. */
 export function planBlur(part: Clip, sigma: f64): BlurPlan {
@@ -113,16 +115,54 @@ const NONE: f64 = 0.05;
 /** Small enough to be precise, and wide enough for the colours of a slow gradient. */
 const FORMAT: i32 = Format.Rgba16f;
 
+const EMPTY: Clear = { r: 0.0, g: 0.0, b: 0.0, a: 0.0 };
+
+/**
+ * What a pass is told, and what it was bound to last. A picture like the one before has the same passes in the same
+ * order, with the same textures: then each finds its bindings here.
+ */
+class Place {
+  readonly how: Buffer = new Buffer(64, BufferUse.Uniform);
+  #pipeline: Pipeline | null = null;
+  #source: Texture | null = null;
+  #bindings: Bindings | null = null;
+
+  bind(p: Pipeline, source: Texture, sampler: Sampler): Bindings {
+    const have = this.#bindings;
+    if (have !== null && this.#pipeline === p && this.#source === source) {
+      return have;
+    }
+    this.forget();
+    const made = p.bind(0, [this.how, source, sampler]);
+    this.#bindings = made;
+    this.#pipeline = p;
+    this.#source = source;
+    return made;
+  }
+
+  /** Whoever has the texture may dispose it then. */
+  forget(): void {
+    this.#bindings?.dispose();
+    this.#bindings = null;
+    this.#pipeline = null;
+    this.#source = null;
+  }
+}
+
 export class Blurs {
   readonly #halve: Pipeline;
   readonly #blur: Pipeline;
   readonly #copy: Pipeline;
   readonly #sampler: Sampler;
   readonly #pool: Pool;
-  /** One for each pass of a frame. */
-  #how: Buffer[] = [];
-  #bound: Bindings[] = [];
+  /** One for each pass of a frame; those of the last frame are bound. */
+  readonly #places: Place[] = [];
   #used: i64 = 0;
+  #bound: i64 = 0;
+  /** What the next pass is told (`How` in the shader). */
+  readonly #how: f32[] = new Array<f32>(16).fill(0.0);
+  /** The one that is begun again and again. */
+  #pass: Pass | null = null;
 
   /** `format`: that of what `copy` draws into. */
   constructor(pool: Pool, sampler: Sampler, format: i32) {
@@ -141,100 +181,108 @@ export class Blurs {
   run(plan: BlurPlan, source: Texture, x: f64, y: f64, there: Clip): Canvas {
     const seen = both(plan.area, there);
     let from: Canvas | null = null;
-    let [w, h] = [plan.area.right - plan.area.left, plan.area.bottom - plan.area.top];
-    let edges: Clip = {
-      left: seen.left + x,
-      top: seen.top + y,
-      right: seen.right + x,
-      bottom: seen.bottom + y,
-    };
-    let [ox, oy] = [plan.area.left + x, plan.area.top + y];
-    const next = (p: Pipeline, step: f64, ax: f64, ay: f64): void => {
-      const image = from?.texture ?? source;
-      [w, h] = [w / step, h / step];
+    let image = source;
+    let w = plan.area.right - plan.area.left;
+    let h = plan.area.bottom - plan.area.top;
+    const how = this.#how;
+    // The first one reads a part of `source`, each other all of what the one before drew.
+    put(how, 0, plan.area.left + x, plan.area.top + y, 1.0, 0.0);
+    put(
+      how,
+      4,
+      seen.left + x + 0.5,
+      seen.top + y + 0.5,
+      seen.right + x - 0.5,
+      seen.bottom + y - 0.5,
+    );
+    // Halved, then blurred across, then down; at once when that only copies it.
+    const last = plan.sigma >= NONE ? plan.halves + 1 : plan.halves;
+    for (let i: i64 = 0; i <= last; i++) {
+      const halving = i < plan.halves;
+      const step = halving ? 2.0 : 1.0;
+      w /= step;
+      h /= step;
+      how[2] = step as f32;
+      put(how, 8, i === plan.halves ? 1.0 : 0.0, i > plan.halves ? 1.0 : 0.0, plan.sigma, 0.0);
       const to = this.#pool.take(w, h, FORMAT);
-      this.#pass(p, image, to, [
-        ox,
-        oy,
-        step,
-        0.0,
-        edges.left + 0.5,
-        edges.top + 0.5,
-        edges.right - 0.5,
-        edges.bottom - 0.5,
-        ax,
-        ay,
-        plan.sigma,
-        0.0,
-        w,
-        h,
-        to.texture.width as f64,
-        to.texture.height as f64,
-      ]);
+      this.#draw(halving ? this.#halve : this.#blur, image, to, w, h, "blur");
       if (from !== null) {
         this.#pool.give(from);
       }
       from = to;
-      [ox, oy] = [0.0, 0.0];
-      edges = { left: 0.0, top: 0.0, right: w, bottom: h };
-    };
-    for (let i: i64 = 0; i < plan.halves; i++) {
-      next(this.#halve, 2.0, 0.0, 0.0);
+      image = to.texture;
+      put(how, 0, 0.0, 0.0, 1.0, 0.0);
+      put(how, 4, 0.5, 0.5, w - 0.5, h - 0.5);
     }
-    // Across, then down; at once when that only copies it.
-    next(this.#blur, 1.0, 1.0, 0.0);
-    if (plan.sigma >= NONE) {
-      next(this.#blur, 1.0, 0.0, 1.0);
-    }
-    const done: Canvas | null = from;
-    if (done === null) {
+    if (from === null) {
       throw new Error("scene: nothing blurred");
     }
-    return done;
+    return from;
   }
 
   /** Copies a part of `source`, whose corner is at `x`, `y` there, to the corner of `to`. */
   copy(source: Texture, x: f64, y: f64, width: f64, height: f64, to: Canvas): void {
-    const [right, bottom] = [x + width - 0.5, y + height - 0.5];
-    const size = [width, height, to.texture.width as f64, to.texture.height as f64];
-    const how = [x, y, 1.0, 0.0, x + 0.5, y + 0.5, right, bottom, 0.0, 0.0, 0.0, 0.0, ...size];
-    const copy = this.#copy;
-    this.#pass(copy, source, to, how, "copy");
+    const how = this.#how;
+    put(how, 0, x, y, 1.0, 0.0);
+    put(how, 4, x + 0.5, y + 0.5, x + width - 0.5, y + height - 0.5);
+    put(how, 8, 0.0, 0.0, 0.0, 0.0);
+    this.#draw(this.#copy, source, to, width, height, "copy");
   }
 
-  #pass(p: Pipeline, source: Texture, to: Canvas, how: f64[], name: string = "blur"): void {
-    if (this.#used === this.#how.length) {
-      this.#how.push(new Buffer(64, BufferUse.Uniform));
+  /** One pass, told `#how`, which draws the corner of `to` that is `w` by `h`. */
+  #draw(p: Pipeline, source: Texture, to: Canvas, w: f64, h: f64, name: string): void {
+    if (this.#used === this.#places.length) {
+      this.#places.push(new Place());
     }
-    const data = this.#how[this.#used];
+    const place = this.#places[this.#used];
     this.#used += 1;
-    data.write(how.map((n) => n as f32));
-    const bindings = p.bind(0, [data, source, this.#sampler]);
-    this.#bound.push(bindings);
-    const color = to.texture;
-    const pass = new Pass({ name, color, clear: { r: 0.0, g: 0.0, b: 0.0, a: 0.0 } });
+    put(this.#how, 12, w, h, to.texture.width as f64, to.texture.height as f64);
+    place.how.write(this.#how);
+    const bindings = place.bind(p, source, this.#sampler);
+    const options: PassOptions = { name, color: to.texture, clear: EMPTY };
+    const pass = this.#pass ?? new Pass(options);
+    if (this.#pass !== null) {
+      pass.again(options);
+    }
+    this.#pass = pass;
     pass.pipeline(p);
     pass.bind(0, bindings);
     pass.draw(4);
     pass.end();
   }
 
-  /** After a frame: how many passes there were in it. */
+  /** After a frame, before textures go that it didn't need: how many passes there were in it. */
   end(): i64 {
     const passes = this.#used;
-    for (const b of this.#bound) {
-      b.dispose();
+    for (let i = passes; i < this.#bound; i++) {
+      this.#places[i].forget();
     }
-    this.#bound = [];
+    this.#bound = passes;
     this.#used = 0;
     return passes;
   }
 
-  dispose(): void {
-    const _ = this.end();
-    for (const b of this.#how) {
-      b.dispose();
+  /** Lets go of all textures. */
+  forget(): void {
+    for (const p of this.#places) {
+      p.forget();
     }
-    this.#how = [];
+    this.#bound = 0;
   }
+
+  dispose(): void {
+    this.forget();
+    for (const p of this.#places) {
+      p.how.dispose();
+    }
+    this.#places.length = 0;
+    this.#used = 0;
+  }
+}
+
+function put(m: f32[], at: i64, a: f64, b: f64, c: f64, d: f64): void {
+  m[at] = a as f32;
+  m[at + 1] = b as f32;
+  m[at + 2] = c as f32;
+  m[at + 3] = d as f32;
 }

@@ -1,0 +1,355 @@
+// hearth (internal): the fire's shader: the steps that move the air and what burns in it, and how both are seen. `Blaze`
+// runs them. Lengths are points, y goes down, seconds are the fire's own.
+
+export const FLAMES = `
+struct Params {
+  size: vec4f,   // width and height in points, pixels a point, seconds
+  grid: vec4f,   // cells of the air across and down, of the heat across and down
+  music: vec4f,  // low notes, loudness, high notes, a beat just now: 0 to 1 each
+  more: vec4f,   // seconds a step, how many boxes, how softly they flow together, how much it burns at all
+  boxes: array<vec4f, 8>,  // middle, half the size
+  rounds: array<vec4f, 8>, // the corners' radius
+  fire: array<vec4f, 7>,   // its colours, from the coolest to the hottest (5), its glow, and its foot
+  metal: vec4f,
+  shine: vec4f,            // on the metal's edge
+  rim: vec4f,              // from the flames on it
+}
+@group(0) @binding(0) var<uniform> g: Params;
+@group(0) @binding(1) var<storage, read_write> air: array<vec4f>;    // how it moves, light that has spread
+@group(0) @binding(2) var<storage, read_write> next: array<vec4f>;
+@group(0) @binding(3) var<storage, read_write> press: array<f32>;
+@group(0) @binding(4) var<storage, read_write> notes: array<vec2f>;  // how it swirls, how it spreads
+@group(0) @binding(5) var<storage, read_write> heat: array<vec2f>;   // heat, and how much of it is gas that only begins to burn
+@group(0) @binding(6) var<storage, read_write> later: array<vec2f>;
+@group(0) @binding(7) var<storage, read_write> form: array<vec4f>;   // of the body, by cell of the heat: distance, way out, how much burns
+
+/// Every step is given all of them: so all can have the same bindings.
+fn all_bound() { _ = &g; _ = &air; _ = &next; _ = &press; _ = &notes; _ = &heat; _ = &later; _ = &form; }
+
+fn hash(p: vec2f) -> f32 {
+  var q = fract(vec3f(p.xyx) * 0.1031);
+  q += dot(q, q.yzx + 33.33);
+  return fract((q.x + q.y) * q.z);
+}
+fn noise(p: vec2f) -> f32 {
+  let i = floor(p);
+  let f = p - i;
+  let u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+  return mix(mix(hash(i), hash(i + vec2f(1.0, 0.0)), u.x), mix(hash(i + vec2f(0.0, 1.0)), hash(i + 1.0), u.x), u.y);
+}
+fn box(p: vec2f, i: u32) -> f32 {
+  let b = g.boxes[i];
+  let r = g.rounds[i].x;
+  let q = abs(p - b.xy) - b.zw + r;
+  return length(max(q, vec2f(0.0))) + min(max(q.x, q.y), 0.0) - r;
+}
+/// How far p is from the body's edge: below 0 inside. Its parts flow together.
+fn body(p: vec2f) -> f32 {
+  var d = 1e4;
+  let k = g.more.z;
+  for (var i = 0u; i < u32(g.more.y); i++) {
+    let e = box(p, i);
+    let h = max(k - abs(d - e), 0.0) / k;
+    d = min(d, e) - h * h * k * 0.25;
+  }
+  return d;
+}
+
+fn nx() -> i32 { return i32(g.grid.x); }
+fn ny() -> i32 { return i32(g.grid.y); }
+fn at(x: i32, y: i32) -> u32 { return u32(clamp(y, 0, ny() - 1) * nx() + clamp(x, 0, nx() - 1)); }
+fn cell() -> f32 { return g.size.x / g.grid.x; }
+fn place(id: vec3u) -> vec2f { return (vec2f(id.xy) + 0.5) * cell(); }
+fn wind(p: vec2f) -> vec2f {
+  let q = p / cell() - 0.5;
+  let i = vec2i(floor(q));
+  let f = q - floor(q);
+  return mix(mix(air[at(i.x, i.y)].xy, air[at(i.x + 1, i.y)].xy, f.x), mix(air[at(i.x, i.y + 1)].xy, air[at(i.x + 1, i.y + 1)].xy, f.x), f.y);
+}
+fn hx() -> i32 { return i32(g.grid.z); }
+fn hy() -> i32 { return i32(g.grid.w); }
+fn fine() -> f32 { return g.size.x / g.grid.z; }
+/// The body's form is known all the way down, also where nothing burns.
+fn deep() -> i32 { return i32(ceil(g.size.y / fine())); }
+fn formed(p: vec2f) -> vec4f {
+  let i = clamp(vec2i(p / fine()), vec2i(0), vec2i(hx() - 1, deep() - 1));
+  return form[u32(i.y * hx() + i.x)];
+}
+fn hot(x: i32, y: i32) -> vec2f {
+  if (x < 0 || y < 0 || x >= hx() || y >= hy()) { return vec2f(0.0); }
+  return heat[u32(y * hx() + x)];
+}
+fn warm(p: vec2f) -> f32 {
+  let q = p / fine() - 0.5;
+  let i = vec2i(floor(q));
+  let f = q - floor(q);
+  return mix(mix(hot(i.x, i.y).x, hot(i.x + 1, i.y).x, f.x), mix(hot(i.x, i.y + 1).x, hot(i.x + 1, i.y + 1).x, f.x), f.y);
+}
+/// Four by four cells around it: sharp, and never beyond what the nearest four have.
+fn sharp(p: vec2f) -> vec2f {
+  let q = p / fine() - 0.5;
+  let i = vec2i(floor(q));
+  let m = array<vec2f, 4>(hot(i.x, i.y), hot(i.x + 1, i.y), hot(i.x, i.y + 1), hot(i.x + 1, i.y + 1));
+  let high = max(max(m[0], m[1]), max(m[2], m[3]));
+  // (Most of the room is cold.)
+  if (high.x <= 0.0) { return vec2f(0.0); }
+  let low = min(min(m[0], m[1]), min(m[2], m[3]));
+  let f = q - floor(q);
+  let a = f * (-0.5 + f * (1.0 - 0.5 * f));
+  let b = 1.0 + f * f * (-2.5 + 1.5 * f);
+  let c = f * (0.5 + f * (2.0 - 1.5 * f));
+  let d = f * f * (-0.5 + 0.5 * f);
+  let wx = vec4f(a.x, b.x, c.x, d.x);
+  let wy = vec4f(a.y, b.y, c.y, d.y);
+  var sum = vec2f(0.0);
+  for (var y = 0; y < 4; y++) {
+    for (var x = 0; x < 4; x++) {
+      sum += hot(i.x + x - 1, i.y + y - 1) * wx[x] * wy[y];
+    }
+  }
+  return clamp(sum, low, high);
+}
+/// How much it is at rest: 1 paused, 0 as soon as it plays.
+fn rest() -> f32 { return 1.0 - smoothstep(0.5, 0.75, g.more.w); }
+/// How much it is a small fire, 0 to 1: paused, or with music that has hardly any low notes. It burns on a closed bed then.
+fn small() -> f32 { return max(rest(), 1.0 - smoothstep(0.15, 0.85, g.music.x)); }
+/// So much gas comes out of the body's upper edge here, 0 to 1. No edge in it is hard: one would be seen.
+fn source(p: vec2f, s: vec4f) -> f32 {
+  if (s.w <= 0.0) { return 0.0; }
+  let t = g.size.w;
+  let x = p.x + (noise(vec2f(p.x / 11.0, t * 2.3 + 4.0)) - 0.5) * 14.0;
+  let a = noise(vec2f(x / 17.0 + t * 0.5, t * 3.0)) * 0.50 + noise(vec2f(x / 6.0 - t * 0.9, t * 7.0 + 9.0)) * 0.30 + noise(vec2f(x / 2.6 + t * 1.7, t * 13.0 + 3.0)) * 0.20;
+  // Low everywhere, and tongues where more comes out.
+  let tongue = smoothstep(0.46 - 0.24 * g.music.x - 0.08 * g.music.w, 0.80 - 0.10 * g.music.x, a);
+  let plays = (0.26 + 0.80 * tongue) * smoothstep(1.0 - g.more.w, 1.35 - g.more.w, a + 0.3);
+  // When small a bed that is closed everywhere, and a few tongues out of it.
+  // (These go by a slower and wider noise: each stands for a while, a hand's breadth from the next.)
+  let few = noise(vec2f(p.x / 21.0 + 7.0, t * 0.9)) * 0.75 + noise(vec2f(x / 7.0, t * 4.0)) * 0.25;
+  let embers = 0.40 + 0.20 * a + 0.62 * smoothstep(0.55, 0.72, few);
+  return s.w * mix(plays, embers, small());
+}
+
+/// Once, and whenever the body has another outline.
+@compute @workgroup_size(8, 8) fn shape(@builtin(global_invocation_id) id: vec3u) {
+  all_bound();
+  if (id.x >= u32(hx()) || id.y >= u32(deep())) { return; }
+  let p = (vec2f(id.xy) + 0.5) * fine();
+  let d = body(p);
+  let e = vec2f(1.0, 0.0);
+  let n = normalize(vec2f(body(p + e) - body(p - e), body(p + e.yx) - body(p - e.yx)) + vec2f(1e-5));
+  // What hangs below doesn't burn.
+  let end = g.grid.w * fine();
+  let up = smoothstep(0.2, 0.75, -n.y) * (1.0 - smoothstep(end - 48.0, end - 28.0, p.y));
+  form[id.y * u32(hx()) + id.x] = vec4f(d, n, up * smoothstep(-5.0, -0.5, d) * (1.0 - smoothstep(0.0, 7.0, d)));
+}
+@compute @workgroup_size(8, 8) fn lift(@builtin(global_invocation_id) id: vec3u) {
+  all_bound();
+  if (id.x >= u32(nx()) || id.y >= u32(ny())) { return; }
+  let dt = g.more.x;
+  let p = place(id);
+  let k = at(i32(id.x), i32(id.y));
+  var v = wind(p - air[k].xy * dt);
+  let t = warm(p);
+  let rise = mix(1300.0, 2900.0, g.music.x) + 900.0 * g.music.w;
+  // The air beside a flame goes up with it, so that its head doesn't roll in.
+  v.y -= (t * 0.75 + min(air[k].z * 2.2, 0.6)) * rise * dt;
+  // The air of a room is never still.
+  let w = g.size.w;
+  v.x += (noise(vec2f(p.x / 46.0, p.y / 46.0 + w * 1.7)) - 0.5) * 900.0 * dt * (0.2 + t);
+  v.x += (noise(vec2f(p.x / 15.0 + 7.0, p.y / 15.0 + w * 3.6)) - 0.5) * (2300.0 + 1500.0 * g.music.z) * dt * t;
+  v *= 1.0 - 1.6 * dt;
+  if (formed(p).x < -4.0) { v = vec2f(0.0); }
+  next[k] = vec4f(v, air[k].z, 0.0);
+}
+@compute @workgroup_size(8, 8) fn swirl(@builtin(global_invocation_id) id: vec3u) {
+  all_bound();
+  if (id.x >= u32(nx()) || id.y >= u32(ny())) { return; }
+  let i = vec2i(id.xy);
+  let c = (next[at(i.x + 1, i.y)].y - next[at(i.x - 1, i.y)].y - next[at(i.x, i.y + 1)].x + next[at(i.x, i.y - 1)].x) / (2.0 * cell());
+  notes[at(i.x, i.y)].x = c;
+}
+@compute @workgroup_size(8, 8) fn curl(@builtin(global_invocation_id) id: vec3u) {
+  all_bound();
+  if (id.x >= u32(nx()) || id.y >= u32(ny())) { return; }
+  let i = vec2i(id.xy);
+  let k = at(i.x, i.y);
+  let grad = vec2f(abs(notes[at(i.x + 1, i.y)].x) - abs(notes[at(i.x - 1, i.y)].x), abs(notes[at(i.x, i.y + 1)].x) - abs(notes[at(i.x, i.y - 1)].x));
+  let n = grad / (length(grad) + 1e-3);
+  air[k] = vec4f(next[k].xy + vec2f(n.y, -n.x) * notes[k].x * cell() * 3.4 * g.more.x, next[k].z, 0.0);
+}
+@compute @workgroup_size(8, 8) fn spread(@builtin(global_invocation_id) id: vec3u) {
+  all_bound();
+  if (id.x >= u32(nx()) || id.y >= u32(ny())) { return; }
+  let i = vec2i(id.xy);
+  let k = at(i.x, i.y);
+  let d = (air[at(i.x + 1, i.y)].x - air[at(i.x - 1, i.y)].x + air[at(i.x, i.y + 1)].y - air[at(i.x, i.y - 1)].y) * 0.5;
+  // What burns takes more room.
+  let p = place(id);
+  notes[k].y = d - source(p, formed(p)) * 34.0;
+  press[k] *= 0.8;
+}
+fn relax(id: vec3u, odd: u32) {
+  if (id.x >= u32(nx()) || id.y >= u32(ny()) || (id.x + id.y) % 2u != odd) { return; }
+  let i = vec2i(id.xy);
+  let k = at(i.x, i.y);
+  var s = 0.0;
+  if (i.x > 0) { s += press[k - 1u]; }
+  if (i.x < nx() - 1) { s += press[k + 1u]; }
+  if (i.y > 0) { s += press[k - u32(nx())]; }
+  if (i.y < ny() - 1) { s += press[k + u32(nx())]; }
+  press[k] = mix(press[k], (s - notes[k].y) * 0.25, 1.6);
+}
+@compute @workgroup_size(8, 8) fn red(@builtin(global_invocation_id) id: vec3u) {
+  all_bound(); relax(id, 0u); }
+@compute @workgroup_size(8, 8) fn black(@builtin(global_invocation_id) id: vec3u) {
+  all_bound(); relax(id, 1u); }
+@compute @workgroup_size(8, 8) fn settle(@builtin(global_invocation_id) id: vec3u) {
+  all_bound();
+  if (id.x >= u32(nx()) || id.y >= u32(ny())) { return; }
+  let i = vec2i(id.xy);
+  let k = at(i.x, i.y);
+  var v = air[k].xy - vec2f(press[at(i.x + 1, i.y)] - press[at(i.x - 1, i.y)], press[at(i.x, i.y + 1)] - press[at(i.x, i.y - 1)]) * 0.5;
+  let p = place(id);
+  let s = formed(p);
+  if (s.x < 2.0) {
+    // Not into the body.
+    v -= s.yz * min(dot(v, s.yz), 0.0);
+    v *= smoothstep(-6.0, -1.0, s.x);
+  }
+  // It comes out of the edge with a push.
+  v += s.yz * source(p, s) * 26.0;
+  let around = (air[at(i.x - 1, i.y)].z + air[at(i.x + 1, i.y)].z + air[at(i.x, i.y - 1)].z + air[at(i.x, i.y + 1)].z) * 0.25;
+  next[k] = vec4f(v, mix(around, warm(p), 0.05), 0.0);
+}
+@compute @workgroup_size(8, 8) fn burn(@builtin(global_invocation_id) id: vec3u) {
+  all_bound();
+  if (id.x >= u32(hx()) || id.y >= u32(hy())) { return; }
+  let dt = g.more.x;
+  let k = id.y * u32(hx()) + id.x;
+  let p = (vec2f(id.xy) + 0.5) * fine();
+  // Halfway back first: round a bend it comes from another side.
+  let v = wind(p - wind(p) * dt * 0.5);
+  var h = sharp(p - v * dt);
+  let cool = mix(4.4, 2.5, g.music.x) + 7.0 * (1.0 - smoothstep(0.0, 46.0, p.y)) + 1.2 * rest();
+  h.x = max(h.x - dt * cool * (0.22 + 0.9 * h.x * h.x + 0.35 * h.x), 0.0);
+  h.y *= exp(-dt * 26.0);
+  // New gas along the way that it goes within the step: at one place each step would leave a stripe.
+  var s = 0.0;
+  if (abs(form[k].x) < 14.0) {
+    for (var i = 0; i < 4; i++) {
+      let q = p - v * dt * (f32(i) + 0.5) * 0.25;
+      s += source(q, formed(q)) * 0.25;
+    }
+  }
+  let pull = 1.0 - exp(-dt * 30.0);
+  h.y += max(s - h.y, 0.0) * pull;
+  h.x += max(s - h.x, 0.0) * pull;
+  later[k] = h;
+}
+
+@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+  return vec4f(vec2f(f32((i << 1u) & 2u), f32(i & 2u)) * 2.0 - 1.0, 0.0, 1.0);
+}
+@group(0) @binding(1) var<storage, read> seen: array<vec4f>;
+@group(0) @binding(2) var<storage, read> burns: array<vec2f>;
+@group(0) @binding(3) var<storage, read> made: array<vec4f>;
+fn flame(x: i32, y: i32) -> vec2f {
+  if (x < 0 || y < 0 || x >= hx() || y >= hy()) { return vec2f(0.0); }
+  return burns[u32(y * hx() + x)];
+}
+/// Heat, smooth (a B-spline's), which way it grows, and how much is fresh.
+fn look(p: vec2f) -> vec4f {
+  let q = p / fine() - 0.5;
+  let i = vec2i(floor(q));
+  let f = q - floor(q);
+  let r = 1.0 - f;
+  let a = r * r * r / 6.0;
+  let b = (4.0 - 6.0 * f * f + 3.0 * f * f * f) / 6.0;
+  let c = (4.0 - 6.0 * r * r + 3.0 * r * r * r) / 6.0;
+  let d = f * f * f / 6.0;
+  let wx = vec4f(a.x, b.x, c.x, d.x);
+  let wy = vec4f(a.y, b.y, c.y, d.y);
+  let gx = vec4f(-r.x * r.x, 3.0 * f.x * f.x - 4.0 * f.x, -3.0 * f.x * f.x + 2.0 * f.x + 1.0, f.x * f.x) * 0.5;
+  let gy = vec4f(-r.y * r.y, 3.0 * f.y * f.y - 4.0 * f.y, -3.0 * f.y * f.y + 2.0 * f.y + 1.0, f.y * f.y) * 0.5;
+  var sum = vec4f(0.0);
+  for (var y = 0; y < 4; y++) {
+    for (var x = 0; x < 4; x++) {
+      let h = flame(i.x + x - 1, i.y + y - 1);
+      let w = wx[x] * wy[y];
+      sum += vec4f(h.x * w, h.x * gx[x] * wy[y], h.x * wx[x] * gy[y], h.y * w);
+    }
+  }
+  return sum;
+}
+fn light(p: vec2f) -> f32 {
+  let q = p / cell() - 0.5;
+  let i = vec2i(floor(q));
+  let f = q - floor(q);
+  let end = 1.0 - smoothstep(g.grid.y - 8.0, g.grid.y, q.y);
+  if (end <= 0.0) { return 0.0; }
+  return end * mix(mix(seen[at(i.x, i.y)].z, seen[at(i.x + 1, i.y)].z, f.x), mix(seen[at(i.x, i.y + 1)].z, seen[at(i.x + 1, i.y + 1)].z, f.x), f.y);
+}
+fn solid(x: i32, y: i32) -> vec4f { return made[u32(clamp(y, 0, deep() - 1) * hx() + clamp(x, 0, hx() - 1))]; }
+fn outline(p: vec2f) -> vec3f {
+  let q = p / fine() - 0.5;
+  let i = vec2i(floor(q));
+  let f = q - floor(q);
+  return mix(mix(solid(i.x, i.y).xyz, solid(i.x + 1, i.y).xyz, f.x), mix(solid(i.x, i.y + 1).xyz, solid(i.x + 1, i.y + 1).xyz, f.x), f.y);
+}
+fn colour(t: f32) -> vec3f {
+  var c = mix(g.fire[0].rgb, g.fire[1].rgb, smoothstep(0.0, 0.32, t));
+  c = mix(c, g.fire[2].rgb, smoothstep(0.25, 0.58, t));
+  c = mix(c, g.fire[3].rgb, smoothstep(0.5, 0.85, t));
+  return mix(c, g.fire[4].rgb, smoothstep(0.8, 1.15, t));
+}
+/// The fire, and its glow around it.
+fn flames(p: vec2f, round: f32) -> vec4f {
+  if (round < 1e-4) { return vec4f(0.0); }
+  let h = look(p);
+  let fold = length(h.yz) * (1.0 - 0.7 * smoothstep(0.55, 0.95, h.x));
+  // Where the gas comes out it hardly shines yet, and is blue.
+  // (Of small flames that would be most of them: they would float.)
+  let fresh = smoothstep(0.35, 0.95, h.w / (h.x + 0.04)) * mix(0.4, 1.0, smoothstep(0.0, 0.5, g.music.x))
+    * (1.0 - 0.7 * small());
+  let much = (0.72 + 0.55 * g.music.y) * (1.0 + 0.7 * small());
+  // Seen from its side a sheet of flame is thicker: brighter where the heat changes fast.
+  let thin = smoothstep(0.02, 0.3, h.x) * (1.0 - fresh);
+  // (Darker too, not only clearer: yellow and blue at once would be grey.)
+  let e = (h.x * h.x * 0.62 + h.x * 0.42) * much * (1.0 - 0.75 * fresh) + fold * 2.4 * thin;
+  // Small flames are seen by their dark red edge on a light ground: there they must be dense.
+  let a = clamp(smoothstep(0.02, mix(0.62, 0.30, small()), h.x) * mix(0.86, 0.96, small()) * (1.0 - 0.85 * fresh) + fold * 2.2 * thin, 0.0, 1.0);
+  let foot = g.fire[6].rgb * fresh * fresh * smoothstep(0.05, 0.6, h.x) * 0.5;
+  let glow = clamp(round * (0.6 + 0.6 * g.music.y), 0.0, 0.6) * (1.0 - 0.6 * small());
+  let seen4 = vec4f(colour(e) * a, a);
+  let under = vec4f(g.fire[5].rgb * glow * (1.0 - fresh) + foot, max(glow * 0.55 * (1.0 - fresh), foot.z * 0.9));
+  return clamp(seen4 + (1.0 - a) * under, vec4f(0.0), vec4f(1.0));
+}
+/// The body, dark iron, lit by the fire and a little from above; the fire behind it.
+@fragment fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
+  let p = pos.xy / g.size.z;
+  let s = outline(p);
+  let d = s.x;
+  let round = light(p);
+  if (d > 24.0 && round < 1e-4) { return vec4f(0.0); }
+  let inside = clamp(0.5 - d * g.size.z, 0.0, 1.0);
+  var behind = vec4f(0.0);
+  if (inside < 1.0) {
+    let shade = 0.5 * pow(1.0 - smoothstep(-9.0, 15.0, outline(p - vec2f(0.0, 5.0)).x), 1.5) * smoothstep(g.boxes[0].y - 40.0, g.boxes[0].y + 30.0, p.y);
+    behind = flames(p, round);
+    behind += vec4f(0.0, 0.0, 0.0, shade * (1.0 - behind.w));
+    if (inside <= 0.0) { return behind; }
+  }
+  let n = normalize(s.yz + vec2f(1e-5));
+  let slope = smoothstep(-5.0, -0.5, d);
+  let normal = normalize(vec3f(n * slope * 1.6, 1.0));
+  let grain = noise(vec2f(p.x * 0.7, p.y * 6.0)) * 0.5 + noise(p * 3.1) * 0.5 - 0.5;
+  var c = g.metal.rgb * (1.0 + 0.16 * grain);
+  c *= 0.75 + 0.6 * (1.0 - smoothstep(g.boxes[0].y - g.boxes[0].w, g.boxes[0].y + g.boxes[0].w, p.y));
+  c += g.shine.rgb * pow(max(dot(normal, normalize(vec3f(-0.25, -0.8, 0.55))), 0.0), 6.0) * slope;
+  c *= 1.0 - 0.55 * slope * max(n.y, 0.0);
+  // From the flames over the edge, stronger where the metal bends towards them.
+  c += g.rim.rgb * round * (0.7 + 0.8 * g.music.y) * (0.35 + 2.6 * slope * max(-n.y, 0.0));
+  c += mix(g.rim.rgb, g.fire[2].rgb, 0.6) * light(p - vec2f(0.0, 14.0)) * exp(d / 13.0) * 0.45 * smoothstep(-24.0, -8.0, d) * smoothstep(0.1, 0.8, -n.y);
+  return vec4f(min(c, vec3f(1.0)), 1.0) * inside + behind * (1.0 - inside);
+}
+`;

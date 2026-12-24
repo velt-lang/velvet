@@ -1,15 +1,14 @@
 // devtools: `SceneTools`, which shows what a game's engine sees, as lines over its picture.
 
-import { Inspector, Lines, Part } from "velvet-game";
-import { gpuGeneration, submit, Texture } from "velvet-gpu";
-import { Mat4, ONE, ZERO } from "velvet-math";
+import { Loop, Part } from "velvet-game";
+import { submit, Texture } from "velvet-gpu";
+import { Vec3, vec3 } from "velvet-math";
 import * as physics from "velvet-physics";
 import { Event, Key } from "velvet-platform";
 import { Camera, World } from "velvet-scene3d";
-import { BodyLines } from "./bodies";
-import { BoneLines } from "./bones";
-import { Pen } from "./pen";
-import { Strokes } from "./strokes";
+import { Board } from "./board";
+import { Looking } from "./looking";
+import { isSteering, Steering } from "./steering";
 
 export type SceneToolsOptions = {
   /** What the camera sees: its bones are shown. */
@@ -18,6 +17,8 @@ export type SceneToolsOptions = {
   /** Its bodies and joints are shown. */
   bodies?: physics.World;
   shown?: bool;
+  /** False: only the lines, no panel, and a click chooses nothing. */
+  panel?: bool;
   /** The key that shows and hides it. Default: F4. */
   toggle?: i32;
   /** So many metres around the camera things are shown. Default: 50. */
@@ -26,28 +27,8 @@ export type SceneToolsOptions = {
   tolerance?: f64;
 };
 
-/** Takes the lines of a part; its numbers are for the panel, which isn't there yet. */
-class Seen extends Inspector {
-  readonly draw: ((into: Lines) => void)[] = [];
-
-  override lines(draw: (into: Lines) => void): void {
-    this.draw.push(draw);
-  }
-}
-
-/** What is there of one that shows. */
-class Shown {
-  readonly strokes: Strokes = new Strokes();
-  readonly bones: BoneLines;
-  readonly bodies: BodyLines | null;
-  pen: Pen | null = null;
-
-  constructor(options: SceneToolsOptions) {
-    const { bodies } = options;
-    this.bones = new BoneLines(options.scene);
-    this.bodies = bodies === undefined ? null : new BodyLines(bodies);
-  }
-}
+/** So far, in points, a press may move and be a click. */
+const STILL: f64 = 4.0;
 
 /**
  * Bodies, joints with their limits, and bones, as lines over a game's picture:
@@ -62,136 +43,298 @@ class Shown {
  *       },
  *     });
  *     game.use(tools);
+ *     tools.steer(game.loop);
  *
  * F4 shows and hides it, or `tools.shown = true`. Bodies: green awake, grey asleep, blue moved by hand, white fixed, dashed a trigger. Joints: yellow the way they have,
- * red when they are past it, with by how many degrees. Lines are seen through whatever is in front of them.
+ * red when they are past it, with by how many degrees. Contacts: an orange cross where two touch, and a line along which they
+ * push each other, the longer the harder. Lines are seen through whatever is in front of them.
+ *
+ * With `steer`, and while it shows: F5 stops the game and lets it go on, F6 lets it go by one step (held, by one after
+ * another), F7 makes it slower and F8 faster again; the panel has a button for each. Hidden, it leaves the game as it is, and these keys to it; but for F5
+ * while the game stands because of it.
+ *
+ * A click on a body, or on the line of a joint or a bone, chooses it: a panel shows its numbers, four times a second, and
+ * those of the parts that are looked at. One that is typed over is given to the call that a game has for it. The game gets
+ * those clicks too; what is done on the panel it doesn't. While the pointer is locked a click means the picture's middle.
  *
  * While it doesn't show it does nothing and has nothing, neither here nor on the graphics card.
  */
 export class SceneTools extends Part {
   readonly #options: SceneToolsOptions;
-  #shown: Shown | null = null;
-  /** The parts that are looked at, and what they show. */
-  readonly #parts: Part[] = [];
-  readonly #seen: Seen[] = [];
-  #t: f64 = 1.0;
+  readonly #looking: Looking;
+  #board: Board | null = null;
+  /** The version of what the panel was told. */
+  #said: i64 = -1;
+  /** Somebody changed something in the panel. */
+  #changed: bool = false;
+  /** Where the main button went down on the game, in points; null: it didn't. */
+  #press: Vec3 | null = null;
+  #locked: bool = false;
+  /** Seconds since the panel was painted. */
+  #since: f64 = 0.0;
+  #steering: Steering | null = null;
 
   constructor(options: SceneToolsOptions) {
     super();
     this.#options = options;
+    const { scene, camera, bodies, reach, tolerance } = options;
+    this.#looking = new Looking(scene, camera, bodies ?? null, reach, tolerance);
     this.shown = options.shown ?? false;
   }
 
   get shown(): bool {
-    return this.#shown !== null;
+    return this.#looking.shown;
   }
 
   set shown(on: bool) {
     if (on !== this.shown) {
-      this.#shown?.pen?.dispose();
-      this.#shown = on ? new Shown(this.#options) : null;
+      this.#looking.shown = on;
+      this.#board?.dispose();
+      this.#board = on && this.#options.panel !== false ? new Board() : null;
+      this.#press = null;
+      this.#tell();
+      // A game that stands makes no pictures by itself.
+      this.#steering?.redraw();
     }
+  }
+
+  /** Tells the panel what there is to show, when that is another. */
+  #tell(): void {
+    const { version } = this.#looking;
+    if (version !== this.#said) {
+      this.#said = version;
+      this.#board?.show(this.#looking.sections());
+    }
+  }
+
+  /** What the panel shows, as "Body 3"; "" when nothing was chosen. */
+  get chosen(): string {
+    return this.#looking.chosen;
+  }
+
+  /** Somebody changed a number by hand since these tools were made: this run isn't what its input alone would give. */
+  get changed(): bool {
+    return this.#changed;
+  }
+
+  /** The panel, while it is there (tests). */
+  get board(): Board | null {
+    return this.#board;
+  }
+
+  /** How wide the widest line of the last picture was, in points (tests). */
+  get widest(): f64 {
+    return this.#looking.widest;
   }
 
   /** How many lines the last picture had. */
   get lines(): i64 {
-    return this.#shown?.strokes.count ?? 0;
+    return this.#looking.lines;
   }
 
   /** How many joints were past their limits in the last picture, and by how many radians the worst of them. */
   get past(): i64 {
-    return this.#shown?.bodies?.past ?? 0;
+    return this.#looking.past;
   }
 
   get worst(): f64 {
-    return this.#shown?.bodies?.worst ?? 0.0;
+    return this.#looking.worst;
   }
 
   /** How many parts it looks at. */
   get looks(): i64 {
-    return this.#parts.length;
+    return this.#looking.looks;
   }
 
   /** Shows what `part` says of itself (`Part.inspect`), too. Again does nothing. */
   look(part: Part): void {
-    if (!this.#parts.includes(part)) {
-      const seen = new Seen();
-      part.inspect(seen);
-      this.#parts.push(part);
-      this.#seen.push(seen);
-    }
+    this.#looking.look(part);
+    this.#tell();
   }
 
   /** Looks at `part` no longer. One that is `done`, as each is that left its game, goes by itself. */
   leave(part: Part): void {
-    const i = this.#parts.indexOf(part);
-    if (i >= 0) {
-      this.#parts.splice(i, 1);
-      this.#seen.splice(i, 1);
+    this.#looking.leave(part);
+    this.#tell();
+  }
+
+  #at(x: f64, y: f64): void {
+    const board = this.#board;
+    if (board !== null) {
+      this.#looking.at(x, y, board.width, board.height);
+      this.#tell();
+      this.#steering?.redraw();
     }
+  }
+
+  #gone(): void {
+    this.#looking.gone();
+    this.#tell();
+  }
+
+  /** A click on the game: the panel hasn't taken it, and nor does this. */
+  #click(e: Event): void {
+    if (e.kind === "pointerLock") {
+      this.#locked = e.locked;
+    } else if (e.kind === "mouseButton" && e.button === 0) {
+      const from = this.#press;
+      this.#press = e.pressed ? vec3(e.x, e.y, 0.0) : null;
+      if (e.pressed || from === null || from.distanceTo(vec3(e.x, e.y, 0.0)) > STILL) {
+        return;
+      }
+      const board = this.#board;
+      if (this.#locked && board !== null) {
+        this.#at(board.width / 2.0, board.height / 2.0);
+      } else {
+        this.#at(e.x, e.y);
+      }
+    }
+  }
+
+  /**
+   * Takes the loop of the game that these tools are in, to stop it, step by step, slower. They let go of it when they are
+   * disposed: by the end of `Game.run`, by `Game.dispose`, or when they are taken out. A game that is dropped without any
+   * of these is never freed, unless `steer(null)` was said before.
+   */
+  steer(loop: Loop | null): void {
+    this.#steering = loop === null ? null : new Steering(loop);
+  }
+
+  /**
+   * Lets the game go by one step, after which it stands; the picture of it follows. Asked for twice, two. Does nothing
+   * without `steer`. (The rest is the loop's own: `paused`, `speed`.)
+   */
+  step(): void {
+    this.#steering?.step();
   }
 
   override event(e: Event): bool {
-    if (e.kind !== "key" || e.key !== (this.#options.toggle ?? Key.F4)) {
+    const board = this.#board;
+    if (e.kind !== "key") {
+      if (board === null) {
+        this.#locked = e.kind === "pointerLock" ? e.locked : this.#locked;
+        return false;
+      }
+      this.#gone();
+      if (board.event(e)) {
+        this.#told(board);
+        return true;
+      }
+      this.#click(e);
       return false;
     }
-    if (e.pressed && !e.repeat) {
-      this.shown = !this.shown;
+    if (e.key === (this.#options.toggle ?? Key.F4)) {
+      if (e.pressed && !e.repeat) {
+        this.shown = !this.shown;
+      }
+      return true;
     }
-    return true;
-  }
-
-  override draw(t: f64, _seconds: f64): void {
-    this.#t = t;
-    this.#drop();
-  }
-
-  /** Lets go of the parts that are done, shown or not: what they said may not hold any more, and keeps much alive. */
-  #drop(): void {
-    for (let i: i64 = this.#parts.length - 1; i >= 0; i--) {
-      if (this.#parts[i].done) {
-        this.#parts.splice(i, 1);
-        this.#seen.splice(i, 1);
+    if (board !== null) {
+      this.#gone();
+      if (!isSteering(e.key) && board.event(e)) {
+        this.#told(board);
+        return true;
       }
     }
+    const steering = this.#steering;
+    // (A game that was stopped here looks frozen once the tools are hidden.)
+    if (steering === null || !(this.shown || (e.key === Key.F5 && steering.stopped))) {
+      return false;
+    }
+    const first = e.pressed && !e.repeat;
+    // It says so at once.
+    board?.hurry();
+    switch (e.key) {
+      case Key.F5:
+        if (first) {
+          steering.turn();
+        }
+        return true;
+      case Key.F6:
+        // (Held on a slow machine, steps don't pile up.)
+        if (e.pressed && (first || !steering.stepping)) {
+          steering.step();
+        }
+        return true;
+      case Key.F7:
+        if (first) {
+          steering.slower();
+        }
+        return true;
+      case Key.F8:
+        if (first) {
+          steering.faster();
+        }
+        return true;
+      default:
+        return false;
+    }
+  }
+
+  /** The panel took an event: a number may be another now, and a game that stands makes no picture by itself. */
+  #told(board: Board): void {
+    const steering = this.#steering;
+    const act = board.acted();
+    if (act !== null && steering !== null) {
+      switch (act) {
+        case "turn":
+          steering.turn();
+          break;
+        case "step":
+          steering.step();
+          break;
+        case "slower":
+          steering.slower();
+          break;
+        case "faster":
+          steering.faster();
+          break;
+      }
+      board.hurry();
+    }
+    if (board.touched()) {
+      this.#changed = true;
+      board.hurry();
+    }
+    this.#steering?.redraw();
+  }
+
+  override after(_dt: f64): void {
+    this.#steering?.after();
+  }
+
+  override draw(t: f64, seconds: f64): void {
+    this.#looking.t = t;
+    this.#since += seconds;
+    this.#steering?.picture();
+    this.#looking.drop();
+    this.#tell();
   }
 
   /** The lines over the picture in `target`, once that is there; submits them. `scale`: the window's, pixels a point. */
   paint(target: Texture, scale: f64 = 1.0): void {
-    const shown = this.#shown;
-    if (shown === null) {
+    if (!this.shown) {
       return;
     }
-    const { scene, camera } = this.#options;
-    const { position, rotation } = camera.placeIn(scene);
-    const into = shown.strokes;
-    const reach = this.#options.reach ?? 50.0;
-    into.begin(position);
-    shown.bodies?.write(into, this.#t, position, reach, this.#options.tolerance ?? Math.PI / 180.0);
-    shown.bones.write(into, position, reach);
-    // (One may have gone since `draw`: a game takes out who is done after it.)
-    this.#drop();
-    for (const { draw } of this.#seen) {
-      for (const f of draw) {
-        into.plain();
-        f(into);
+    this.#looking.paint(target, scale);
+    this.#tell();
+    const board = this.#board;
+    if (board !== null) {
+      const steering = this.#steering;
+      if (steering !== null && steering.stands) {
+        // A picture of a game that stands is there because something changed.
+        board.hurry();
       }
+      board.look(this.#since, steering, this.#changed);
+      board.paint(target, scale);
     }
-    let pen = shown.pen;
-    if (pen === null || pen.device !== gpuGeneration()) {
-      pen?.dispose();
-      pen = new Pen();
-      shown.pen = pen;
-    }
-    const aspect = (target.width as f64) / (target.height as f64);
-    const matrix = camera.projection(aspect) * Mat4.compose(ZERO, rotation.inverse(), ONE);
-    pen.draw(into, matrix, target, scale);
+    this.#since = 0.0;
     submit();
   }
 
   override dispose(): void {
     this.shown = false;
-    this.#parts.length = 0;
-    this.#seen.length = 0;
+    this.#steering = null;
+    this.#looking.dispose();
   }
 }

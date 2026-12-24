@@ -2,7 +2,7 @@
 # scripts/dev.sh check|test|build [package …]: runs velt's command for each package (all when none
 # is named) at the same time, at most $JOBS (3) at once, each for at most
 # $LIMIT (90) seconds, and prints what failed: the failed tests, then the end of the output ($LINES_SHOWN, 60).
-# Exit 1 if any did.
+# Exit 1 if any did. The whole output of each package's last run stays in target/logs/<command>-<package>.log.
 set -uo pipefail
 cd "$(dirname "$0")/.."; source scripts/env.sh
 cmd=$1; shift
@@ -11,16 +11,25 @@ if [ ${#names[@]} = 0 ]; then
   while read -r n; do names+=("$n"); done < <(sed -n 's/^  name: "\(.*\)",/\1/p' packages/*/package.velt apps/*/package.velt)
 fi
 out=$(mktemp -d); trap 'rm -rf "$out"' EXIT
-export out cmd
-printf '%s\n' "${names[@]}" | xargs -P "${JOBS:-3}" -I{} bash -c \
-  's=$SECONDS; if scripts/limit.pl "${LIMIT:-90}" velt $cmd -p {} > "$out/{}" 2>&1; then echo "ok   $cmd {} $((SECONDS-s))s"; else echo "FAIL $cmd {} $((SECONDS-s))s"; touch "$out/failed"; fi'
+# Whether each program of tests in log $1 told something; it is named there where it didn't.
+told() { [ "$cmd" != test ] || { perl scripts/silent.pl "$1" > "$1.told"; local all=$?; mv "$1.told" "$1"; return $all; }; }
+logs=target/logs; mkdir -p "$logs"
+export out cmd logs; export -f told
+# (The name as an argument of its own: with -I{} macOS's xargs takes no command of more than 255 bytes.)
+printf '%s\n' "${names[@]}" | xargs -P "${JOBS:-3}" -n 1 bash -c \
+  'p=$1 s=$SECONDS; if scripts/limit.pl "${LIMIT:-90}" velt $cmd -p "$p" > "$out/$p" 2>&1 && told "$out/$p"; then echo "ok   $cmd $p $((SECONDS-s))s"; else echo "FAIL $cmd $p $((SECONDS-s))s"; touch "$out/failed"; fi; cp "$out/$p" "$logs/$cmd-$p.log"' _ \
+  || touch "$out/failed"
+for p in "${names[@]}"; do [ -e "$out/$p" ] || { echo "FAIL $cmd $p: it never ran"; touch "$out/failed"; }; done
+echo "whole logs: $logs/$cmd-<package>.log"
 if [ -e "$out/failed" ]; then
-  for f in "$out"/*; do grep -qE 'error|FAIL|panic|limit:' "$f" 2>/dev/null && { echo "== ${f##*/}"; awk '/^FAILED/ { on = 1 } /^(ok|running|skipped|test result)/ { on = 0 } on' "$f" | cut -c1-300 | head -60; tail -n "${LINES_SHOWN:-60}" "$f"; }; done
+  for f in "$out"/*; do grep -qE 'error|FAIL|panic|limit:' "$f" 2>/dev/null && { echo "== ${f##*/}"; awk '/^FAILED/ { on = 1 } /^(ok|running|skipped|did nothing|test result)/ { on = 0 } on' "$f" | cut -c1-300 | head -60; tail -n "${LINES_SHOWN:-60}" "$f"; }; done
   exit 1
 fi
-# What was left out, and why ("skipped (why) test"): it must not count as passed.
+# What was left out, and why: "skipped (why) what" of what `velt test` didn't count, "did nothing (why) what" of a test that
+# found that out while it ran. `velt test` counts that one as passed, and here it isn't.
 for f in "$out"/*; do
   result=$(grep "test result" "$f" | tail -1) || continue
-  left=$(sed -n 's/^skipped[ :]*(\([^)]*\)).*/\1/p' "$f" | sort | uniq -c | sed 's/^ *\([0-9]*\) \(.*\)/; \1 LEFT OUT: \2/' | tr -d '\n')
+  left=$(sed -n -E 's/^(skipped|did nothing) \(([^)]*)\).*/\2/p' "$f" | sort | uniq -c | sed 's/^ *\([0-9]*\) \(.*\)/; \1 LEFT OUT: \2/' | tr -d '\n')
+  result=$(N=$(grep -c '^did nothing (' "$f") perl -pe 's/(\d+)(?= passed)/$1 - $ENV{N}/e' <<< "$result")
   echo "${f##*/}: ${result#test result: }$left"
 done

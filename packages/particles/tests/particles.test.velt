@@ -1,0 +1,474 @@
+// particles: on the GPU: where they are born, fly and end, at any pace of the pictures.
+
+import { describe, expect, it } from "velt/test";
+import { Format, loseGpuForTest, reopenGpu, Texture, TextureUse } from "velvet-gpu";
+import {
+  Camera,
+  Geometry,
+  Light,
+  Material,
+  Quat,
+  rgb,
+  ToneMap,
+  vec3,
+  Watch,
+  World,
+} from "velvet-scene3d";
+import { OnHit, Particles, ParticlesOptions } from "../src/lib";
+import { Canvas, flat, night, where } from "./canvas";
+
+const canvas = new Canvas(200);
+
+/** One of a tenth of a metre that flies up at two metres a second, or as `more` says. */
+function one(more: Partial<ParticlesOptions> = {}): Particles {
+  const p = new Particles({
+    capacity: 100,
+    life: 2.0,
+    speed: 2.0,
+    size: 0.4,
+    additive: true,
+    ...more,
+  });
+  p.burst(1);
+  return p;
+}
+
+/** Shows `world` as it is, where all begins the first time, and then at each step until `seconds` have gone by. */
+function run(world: World, seconds: f64, pace: f64 = 60.0): void {
+  const start = world.time;
+  canvas.renderer.render(world, flat(), canvas.target);
+  const n = Math.round(seconds * pace) as i64;
+  for (let i: i64 = 1; i <= n; i++) {
+    world.time = start + (i as f64) / pace;
+    canvas.renderer.render(world, flat(), canvas.target);
+  }
+}
+
+function near(is: f64, should: f64, by: f64 = 0.06): string {
+  return Math.abs(is - should) <= by ? "" : `${is} and not ${should}`;
+}
+
+describe("particles", () => {
+  it("fly by time gone by, as fast at any pace", () => {
+    for (const pace of [30.0, 60.0, 90.0]) {
+      const world = night();
+      world.add({ drawn: one(), position: vec3(1.0, -3.0, 0.0) });
+      run(world, 1.0, pace);
+      const { x, y } = where(canvas.picture(world, flat()));
+      expect(near(x, 1.0) + near(y, -1.0, 0.08)).toBe("");
+      // They end with their life.
+      run(world, 1.2, pace);
+      expect(where(canvas.picture(world, flat())).pixels).toBe(0);
+    }
+  });
+
+  it("are at the same places whether 30, 60 or 120 pictures a second are made", () => {
+    const at = (pace: f64): u8[] => {
+      const world = night();
+      const p = new Particles({
+        capacity: 200,
+        rate: 90.0,
+        life: [0.5, 1.5],
+        speed: [1.0, 3.0],
+        spread: 0.6,
+        gravity: 3.0,
+        turbulence: { strength: 1.0, size: 2.0 },
+        size: 0.2,
+      });
+      world.add({ drawn: p });
+      run(world, 1.0, pace);
+      return canvas.picture(world, flat()).pixels;
+    };
+    const should = at(60.0);
+    expect(should.some((x) => x > 200)).toBe(true);
+    for (const pace of [30.0, 120.0]) {
+      const is = at(pace);
+      expect(`${pace}: ${is.findIndex((x, i) => x !== should[i])}`).toBe(`${pace}: -1`);
+    }
+  });
+
+  it("are shown between two steps", () => {
+    const at = (time: f64): f64 => {
+      const world = night();
+      world.add({ drawn: one({ speed: 60.0, life: 1.0 }), position: vec3(0.0, -4.0, 0.0) });
+      run(world, 4.0 / 60.0);
+      world.time += time;
+      return where(canvas.picture(world, flat())).y;
+    };
+    expect(near(at(0.5 / 60.0) - at(0.0), 0.5, 0.08)).toBe("");
+  });
+
+  it("fall, are slowed and carried", () => {
+    const at = (more: Partial<ParticlesOptions>): { x: f64; y: f64 } => {
+      const world = night();
+      world.add({ drawn: one(more) });
+      run(world, 1.0);
+      const { x, y } = where(canvas.picture(world, flat()));
+      return { x, y };
+    };
+    expect(near(at({ speed: 0.0, gravity: 6.0 }).y, -3.0, 0.12)).toBe("");
+    expect(near(at({ drag: 1.0 }).y, 2.0 * (1.0 - Math.exp(-1.0)), 0.08)).toBe("");
+    const carried = at({ wind: vec3(3.0, 0.0, 0.0) });
+    expect(near(carried.x, 3.0) + near(carried.y, 2.0)).toBe("");
+    const whirled = at({ speed: 0.0, turbulence: { strength: 2.0, size: 1.0 } });
+    expect(Math.hypot(whirled.x, whirled.y) > 0.1).toBe(true);
+  });
+
+  it("go where their object points, and are left behind when that moves", () => {
+    const world = night();
+    const p = one({ rate: 60.0, speed: 0.0, size: 0.2, life: 3.0 });
+    const object = world.add({
+      drawn: one({ speed: 3.0 }),
+      rotation: Quat.fromAxisAngle(vec3(0.0, 0.0, 1.0), Math.PI / 2.0),
+    });
+    run(world, 1.0);
+    const turned = where(canvas.picture(world, flat()));
+    expect(near(turned.x, -3.0, 0.08) + near(turned.y, 0.0)).toBe("");
+    world.setDrawn(object, p);
+    run(world, 0.0);
+    // Up in one second, so fast that a picture's births are a line, not a dot in each.
+    for (let i: i64 = 1; i <= 6; i++) {
+      world.setPosition(object, vec3(0.0, (i as f64) * 0.8, 0.0));
+      p.burst(12);
+      run(world, 1.0 / 60.0);
+    }
+    // (What a step did is on its way for as long as it takes to the next.)
+    run(world, 1.0 / 60.0);
+    const trail = canvas.picture(world, flat());
+    const { x, top, bottom } = where(trail);
+    expect(near(x, 0.0) + near(top, 4.8, 0.3)).toBe("");
+    let gaps = 0;
+    for (let row: i64 = 10; row < 80; row++) {
+      gaps += trail.pixels[(row * 200 + 100) * 4] < 8 ? 1 : 0;
+    }
+    expect(gaps < 12).toBe(true);
+    expect(bottom < 0.2).toBe(true);
+  });
+
+  it("hit things: there they end, bounce or stay, and let others be born", () => {
+    const after = (
+      onHit: ParticlesOptions["onHit"],
+      seconds: f64,
+      more: Partial<ParticlesOptions> = {},
+    ): { x: f64; y: f64; pixels: i64 } => {
+      const world = night();
+      const p = one({ direction: vec3(0.0, -1.0, 0.0), speed: 4.0, onHit, ...more });
+      world.add({ drawn: p, position: vec3(0.0, 2.0, 0.0) });
+      run(world, seconds);
+      const { x, y, pixels } = where(canvas.picture(world, flat()));
+      return { x, y, pixels };
+    };
+    const ground = [{ ground: 0.0 }];
+    expect(after({ shapes: ground }, 0.4).pixels > 0).toBe(true);
+    expect(after({ shapes: ground }, 0.7).pixels).toBe(0);
+    expect(near(after({ shapes: ground, then: "stay" }, 1.5).y, 0.0)).toBe("");
+    expect(near(after({ shapes: ground, then: "bounce", bounce: 0.5 }, 1.0).y, 1.0, 0.1)).toBe("");
+    // The wind takes it no farther.
+    const wind = vec3(3.0, 0.0, 0.0);
+    expect(near(after({ shapes: ground, then: "stay" }, 1.5, { wind }).x, 1.5, 0.1)).toBe("");
+    const ball = [{ center: vec3(0.0, 0.0, 0.0), radius: 1.0 }];
+    expect(near(after({ shapes: ball, then: "stay" }, 1.5).y, 1.0)).toBe("");
+    const box = [{ min: vec3(-1.0, -1.0, -1.0), max: vec3(1.0, 0.5, 1.0) }];
+    expect(near(after({ shapes: box, then: "stay" }, 1.5).y, 0.5)).toBe("");
+    const emit = new Particles({ capacity: 50, life: 1.0, speed: 2.0, size: 0.4, additive: true });
+    const sparks = after({ shapes: ground, emit, count: 5 }, 1.0);
+    expect(near(sparks.y, 1.0, 0.12)).toBe("");
+    expect(sparks.pixels > 0).toBe(true);
+    // One that stays hits once: itself and one other are there, about 60 pixels each, and no row of them.
+    const single = new Particles({
+      capacity: 50,
+      life: 1.0,
+      speed: 2.0,
+      size: 0.4,
+      additive: true,
+    });
+    const stays = after({ shapes: ground, then: "stay", emit: single }, 1.4).pixels;
+    expect(stays > 60 && stays < 160 ? "" : `${stays} pixels`).toBe("");
+  });
+
+  it("let as many be born as hit, at the right time also when a picture has many steps", () => {
+    const at = (pace: f64): { y: f64; pixels: i64 } => {
+      const world = night();
+      const emit = new Particles({
+        capacity: 50,
+        life: 5.0,
+        speed: 2.0,
+        size: 0.2,
+        additive: true,
+      });
+      const p = new Particles({
+        capacity: 50,
+        life: 2.0,
+        emitter: { box: vec3(9.0, 0.0, 0.0) },
+        direction: vec3(0.0, -1.0, 0.0),
+        speed: 4.0,
+        additive: true,
+        onHit: { shapes: [{ ground: 0.0 }], emit },
+      });
+      p.burst(30);
+      world.add({ drawn: p, position: vec3(0.0, 2.0, 0.0) });
+      run(world, 1.0, pace);
+      const { y, pixels } = where(canvas.picture(world, flat()));
+      return { y, pixels };
+    };
+    const [slow, fast] = [at(10.0), at(60.0)];
+    expect(near(slow.y, fast.y, 0.005) + near(fast.y, 1.0, 0.1)).toBe("");
+    // (One of them is about 12 pixels.)
+    expect(slow.pixels > 200 ? "" : `${slow.pixels} pixels`).toBe("");
+  });
+
+  it("are behind what is before them, and fade before it if they are soft", () => {
+    const bright = (z: f64, soft: f64): i64 => {
+      const world = night();
+      const wall = new Material({ color: rgb(0x000000), unlit: true });
+      world.add({ geometry: Geometry.plane(10.0, 10.0), material: wall });
+      world.add({ drawn: one({ speed: 0.0, size: 2.0, soft }), position: vec3(0.0, 0.0, z) });
+      run(world, 2.0 / 60.0);
+      return canvas.picture(world, flat()).pixels[(100 * 200 + 100) * 4] as i64;
+    };
+    expect(`${bright(-0.5, 0.0)} ${bright(-0.5, 1.0)}`).toBe("0 0");
+    expect(bright(0.5, 0.0) > 250).toBe(true);
+    const half = bright(0.5, 1.0);
+    expect(half > 170 && half < 200).toBe(true);
+  });
+
+  it("take the light of lamps near them", () => {
+    const world = night();
+    world.add({
+      light: Light.point({ color: rgb(0xff0000), intensity: 40.0, range: 4.0 }),
+      position: vec3(2.0, 0.0, 1.0),
+    });
+    world.add({
+      drawn: one({ speed: 0.0, size: 1.0, lit: true, additive: false }),
+      position: vec3(2.0, 0.0, 0.0),
+    });
+    world.add({
+      drawn: one({ speed: 0.0, size: 1.0, lit: true, additive: false }),
+      position: vec3(-3.0, 0.0, 0.0),
+    });
+    run(world, 2.0 / 60.0);
+    const p = canvas.picture(world, flat()).pixels;
+    const [by, far] = [(100 * 200 + 140) * 4, (100 * 200 + 40) * 4];
+    expect(`${p[by] > 60} ${p[by + 1]} ${p[far]}`).toBe("true 0 0");
+  });
+
+  it("stay as they are while time or nobody goes on, and tell a Watch", () => {
+    const world = night();
+    const p = one({ rate: 300.0, spread: 3.0, life: 1.0 });
+    const object = world.add({ drawn: p });
+    run(world, 0.5);
+    const [a, b] = [canvas.picture(world, flat()), canvas.picture(world, flat())];
+    expect(a.pixels.every((x, i) => x === b.pixels[i])).toBe(true);
+    const watch = new Watch();
+    const changed = (): bool => {
+      const now = watch.changed(world, flat());
+      watch.drawn(world, flat());
+      return now;
+    };
+    expect(`${changed()} ${changed()}`).toBe("true false");
+    world.time += 0.1;
+    expect(changed()).toBe(true);
+    p.rate = 10.0;
+    expect(changed()).toBe(true);
+    world.setVisible(object, false);
+    const _ = changed();
+    world.time += 0.1;
+    expect(changed()).toBe(false);
+  });
+
+  it("are there from the first picture on with `prewarm`, as if they had been before", () => {
+    const at = (warm: f64, before: f64): { y: f64; pixels: i64 } => {
+      const world = night();
+      const p = new Particles({
+        capacity: 200,
+        rate: 60.0,
+        life: 1.0,
+        speed: 2.0,
+        size: 0.3,
+        additive: true,
+        prewarm: warm,
+      });
+      world.add({ drawn: p });
+      if (before > 0.0) {
+        run(world, before);
+      }
+      const { y, pixels } = where(canvas.picture(world, flat()));
+      return { y, pixels };
+    };
+    expect(at(0.0, 0.0).pixels).toBe(0);
+    const [warm, ran] = [at(1.5, 0.0), at(0.0, 1.5)];
+    expect(near(warm.y, 1.0, 0.1) + near(ran.y, warm.y, 0.05)).toBe("");
+    expect(near(warm.pixels as f64, ran.pixels as f64, 60.0)).toBe("");
+  });
+
+  it("take the places of the oldest when there are too many", () => {
+    const world = night();
+    const p = one({ capacity: 1, life: 10.0 });
+    const object = world.add({ drawn: p, position: vec3(-3.0, 0.0, 0.0) });
+    run(world, 0.5);
+    expect(near(where(canvas.picture(world, flat())).x, -3.0)).toBe("");
+    world.setPosition(object, vec3(3.0, 0.0, 0.0));
+    run(world, 2.0 / 60.0);
+    p.burst(1);
+    run(world, 2.0 / 60.0);
+    const { x, pixels } = where(canvas.picture(world, flat()));
+    expect(near(x, 3.0) + (pixels > 0 ? "" : "none")).toBe("");
+  });
+
+  it("cover each other as they are far, whoever was born first", () => {
+    for (const nearer of [true, false]) {
+      // Two that fly towards the eye or away: the second is always behind the first on its way.
+      const world = night();
+      const p = one({
+        additive: false,
+        speed: 4.0,
+        direction: vec3(0.0, 0.0, nearer ? 1.0 : -1.0),
+        size: 2.0,
+        life: 1.0,
+        color: [rgb(0xff0000), rgb(0x00ff00)],
+      });
+      world.add({ drawn: p });
+      run(world, 0.7);
+      p.burst(1);
+      run(world, 0.1);
+      const { pixels } = canvas.picture(world, flat());
+      const [red, green] = [pixels[(100 * 200 + 100) * 4], pixels[(100 * 200 + 100) * 4 + 1]];
+      // The old one is greener.
+      expect(nearer ? green > red : red > green).toBe(true);
+    }
+  });
+
+  it("are right in two views of one picture, also when one of them covers", () => {
+    const side = new Camera({
+      position: vec3(20.0, 0.0, 0.0),
+      lookAt: vec3(0.0, 0.0, 0.0),
+      height: 10.0,
+      toneMap: ToneMap.None,
+    });
+    const other = new Canvas(200);
+    const scene = (): World => {
+      const world = night();
+      const p = one({
+        rate: 60.0,
+        spread: 1.0,
+        additive: false,
+        size: 1.0,
+        color: [rgb(0xff0000), rgb(0x0000ff)],
+      });
+      world.add({ drawn: p });
+      run(world, 0.8);
+      return world;
+    };
+    // Each by itself, and then one right after the other, looked at when both are made.
+    const [front, beside] = [
+      canvas.picture(scene(), flat()).pixels,
+      canvas.picture(scene(), side).pixels,
+    ];
+    const world = scene();
+    canvas.renderer.render(world, flat(), canvas.target);
+    other.renderer.render(world, side, other.target);
+    const [a, b] = [canvas.target.read(), other.target.read()];
+    expect(front.findIndex((x, i) => x !== a[i])).toBe(-1);
+    expect(beside.findIndex((x, i) => x !== b[i])).toBe(-1);
+    expect(front.some((x, i) => x !== beside[i])).toBe(true);
+  });
+
+  it("show another image when they are given one", () => {
+    const [red, green] = [0, 1].map((k): Texture => {
+      const t = Texture.create(1, 1, Format.Rgba8, TextureUse.Sampled);
+      t.write(0, 0, 1, 1, k === 0 ? [255, 0, 0, 255] : [0, 255, 0, 255]);
+      return t;
+    });
+    const world = night();
+    const p = one({ speed: 0.0, size: 2.0, image: { texture: red } });
+    world.add({ drawn: p });
+    run(world, 0.1);
+    const at = (): string => {
+      const { pixels } = canvas.picture(world, flat());
+      return [0, 1, 2].map((c) => pixels[(100 * 200 + 100) * 4 + c]).join();
+    };
+    expect(at()).toBe("255,0,0");
+    p.set({ image: { texture: green } });
+    expect(at()).toBe("0,255,0");
+  });
+
+  it(
+    "fly farther for an object that is larger, and are drawn when they get into the picture",
+    () => {
+      for (const larger of [10.0, 0.1]) {
+        const world = night();
+        const direction = vec3(1.0, 0.0, 0.0);
+        // At 20 metres a second, or falling at 0.2; both from outside of the picture into its middle.
+        const p = one({ direction, life: 4.0, gravity: larger > 1.0 ? 0.0 : 9.0 });
+        const position = larger > 1.0 ? vec3(-30.0, 0.0, 0.0) : vec3(0.0, 18.0, 0.0);
+        world.add({ drawn: p, position, scale: vec3(larger, larger, larger) });
+        run(world, larger > 1.0 ? 1.5 : 2.0);
+        expect(where(canvas.picture(world, flat())).pixels > 0).toBe(true);
+      }
+    },
+  );
+
+  it("are drawn without their image after a lost GPU, until they get another", () => {
+    const image = (rgba: u8[]): { texture: Texture } => {
+      const texture = Texture.create(1, 1, Format.Rgba8, TextureUse.Sampled);
+      texture.write(0, 0, 1, 1, rgba);
+      return { texture };
+    };
+    const world = night();
+    const p = one({ speed: 0.0, size: 2.0, life: 60.0, image: image([255, 0, 0, 255]) });
+    world.add({ drawn: p });
+    const at = (c: Canvas): string => {
+      const { pixels } = c.picture(world, flat());
+      return [0, 1, 2].map((k) => pixels[(100 * 200 + 100) * 4 + k]).join();
+    };
+    const first = new Canvas(200);
+    at(first);
+    world.time = 0.1;
+    expect(`${at(first)} ${p.imageLost}`).toBe("255,0,0 false");
+    loseGpuForTest();
+    reopenGpu();
+    // Those there were went with it.
+    const after = new Canvas(200);
+    p.burst(1);
+    world.time = 0.2;
+    at(after);
+    world.time = 0.3;
+    expect(`${at(after)} ${p.imageLost}`).toBe("255,255,255 true");
+    p.set({ size: 2.5 });
+    expect(p.imageLost).toBe(true);
+    p.set({ image: image([0, 255, 0, 255]) });
+    expect(`${at(after)} ${p.imageLost}`).toBe("0,255,0 false");
+  });
+
+  it("are emitted by one kind only, and are in no world themselves then", () => {
+    const splash = one();
+    const emits: OnHit = { shapes: [], emit: splash };
+    const rain = one({ onHit: emits });
+    expect(() => one({ onHit: emits })).toThrow("only one kind can emit these");
+    const world = night();
+    const object = world.add({ drawn: splash });
+    expect(() => canvas.picture(world, flat())).toThrow("they can't be in a world themselves");
+    world.remove(object);
+    // Free again when the first one takes others, or ends.
+    rain.set({ onHit: { shapes: [] } });
+    const second = one({ onHit: emits });
+    second.dispose();
+    const third = one({ onHit: emits });
+    expect(third.options.onHit?.emit === splash).toBe(true);
+    const own = night();
+    own.add({ drawn: second });
+    expect(() => canvas.picture(own, flat())).toThrow("only one kind can emit these");
+  });
+
+  it("say what they can't do", () => {
+    // 128 MiB, of 48 bytes each: more no GPU has to give to a shader.
+    expect(new Particles({ capacity: 2796202, life: 1.0 }).capacity).toBe(2796202);
+    expect(() => new Particles({ capacity: 2796203, life: 1.0 })).toThrow("1 to 2796202");
+    expect(() => new Particles({ capacity: 0, life: 1.0 })).toThrow("a capacity of 0");
+    expect(() => new Particles({ capacity: 1, life: 0.0 })).toThrow("a life of 0");
+    const [a, b] = [one(), one()];
+    a.set({ onHit: { shapes: [], emit: b } });
+    expect(() => one({ onHit: { shapes: [], emit: a } })).toThrow("can't emit others");
+    expect(() => a.set({ capacity: 7 })).toThrow("the capacity can't be changed");
+  });
+});
