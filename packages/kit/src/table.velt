@@ -1,0 +1,585 @@
+// kit: `Table`, any number of rows by any number of columns, of which only those seen exist, and rows to choose from.
+//
+// Its box has the focus and means a row, which the keys move; the rows themselves take none.
+
+import {
+  component,
+  computed,
+  Computed,
+  DataGrid,
+  DataGridColumn,
+  DataGridHandle,
+  Define,
+  Element,
+  Key,
+  mainModifier,
+  mix,
+  Mods,
+  Ref,
+  ref,
+  Signal,
+  signal,
+  Style,
+  UiElement,
+  UiEvent,
+} from "velvet";
+import { Hue, ink, ring, Size, SOFT, SOFT_HOVER, step, textSize } from "./hue";
+import { Look, over, Skin, useSkin } from "./skin";
+
+export type TableColumn<T> = {
+  /** What tells it from the others. */
+  key: string;
+  title?: string;
+  /** In points. */
+  width: f64;
+  align?: "start" | "center" | "end";
+  /** What stands in it: a text, which costs least, or any element. */
+  text?: (item: T, row: i64) => string;
+  cell?: (item: T, row: i64) => Element;
+};
+
+/**
+ * Which rows are chosen: those with these keys, or with `all` every one but them. So all of a million are two words, whatever
+ * comes to them later.
+ */
+export type TableChosen = { all: bool; keys: string[] };
+
+/** Is the row with that key among them? */
+export function isChosen(chosen: TableChosen, key: string): bool {
+  return chosen.keys.includes(key) !== chosen.all;
+}
+
+/** How many rows can be chosen. */
+export type TableSelection = "none" | "one" | "many";
+
+type LookProps = {
+  /** So many columns stay at the left edge. */
+  fixedColumns?: i64;
+  /** "none" when not said. */
+  selection?: TableSelection;
+  color?: Hue;
+  size?: Size;
+  /** The table's name, for a reader. */
+  label?: string;
+  /** It needs a size: its own, or by `grow` or what it is in. */
+  style?: Style;
+};
+
+export type TableProps<T> = LookProps & {
+  /** What is chosen, at first `{ all: false, keys: [] }`. With "one" it is one key at most, and never `all`. */
+  model?: () => TableChosen;
+  items: T[];
+  /** What tells a row from the others: the `model` holds these. */
+  itemKey: (item: T) => string;
+  columns: TableColumn<T>[];
+  /**
+   * A press on a row, and Enter. The press chooses the row as well, where rows can be chosen; with Control or Shift it only
+   * chooses. To open a row while several are chosen, Enter does, or a button in a cell: a press on that is its own.
+   */
+  onRowPress?: (item: T) => void;
+  onValueChange?: (chosen: TableChosen) => void;
+};
+
+/** The rows without the type of their items. */
+class Rows {
+  readonly count: i64;
+  readonly keyOf: (row: i64) => string;
+  readonly press: ((row: i64) => void) | null;
+
+  constructor(count: i64, keyOf: (row: i64) => string, press: ((row: i64) => void) | null) {
+    [this.count, this.keyOf, this.press] = [count, keyOf, press];
+  }
+}
+
+function heightOf(look: Look): f64 {
+  return Math.round(look.theme.unit * step(look.size, [6.0, 7.0, 8.0, 10.0, 12.0]));
+}
+
+function boxOf(skin: Skin, look: Look): Style {
+  return skin.style(`table ${look.color} ${look.size}`, (t, looks) => {
+    const base: Style = {
+      background: t.surface,
+      borderWidth: 1.0,
+      borderColor: t.line,
+      radius: t.radius,
+      fontSize: textSize(t, look.size),
+      focus: { borderColor: ink(t, look.color).fill, shadow: ring(t) },
+    };
+    return looks.table?.(base, look) ?? base;
+  });
+}
+
+function headOf(skin: Skin, look: Look): Style {
+  return skin.style(`table head ${look.size}`, (t, looks) => {
+    const base: Style = {
+      height: heightOf(look),
+      background: t.surface,
+      borderWidth: { bottom: 1.0 },
+      borderColor: t.line,
+    };
+    return looks.tableHead?.(base, look) ?? base;
+  });
+}
+
+function titleOf(skin: Skin, look: Look): Style {
+  return skin.style(`table title ${look.size}`, (t, looks) => {
+    const base: Style = { color: t.muted, fontWeight: 600, textWrap: "nowrap", maxLines: 1 };
+    return looks.tableTitle?.(base, look) ?? base;
+  });
+}
+
+function cellOf(skin: Skin, look: Look, align: "start" | "center" | "end"): Style {
+  return skin.style(`table cell ${look.size} ${align}`, (t, looks) => {
+    const base: Style = {
+      paddingX: t.space * step(look.size, [0.75, 1.0, 1.25, 1.5, 1.75]),
+      textWrap: "nowrap",
+      maxLines: 1,
+      textAlign: align,
+      // Of an element in it, the same way.
+      direction: "row",
+      align: "center",
+      justify: align,
+    };
+    return looks.tableCell?.(base, look) ?? base;
+  });
+}
+
+/** Opaque: the fixed cells of a row have it too, and the others go under them. */
+function rowOf(skin: Skin, look: Look, chosen: bool, meant: bool): Style {
+  return skin.style(`table row ${look.color} ${look.size} ${chosen} ${meant}`, (t, looks) => {
+    const by = (chosen ? SOFT : 0.0) + (meant ? SOFT_HOVER * 0.5 : 0.0);
+    const base: Style = {
+      background: mix(t.surface, ink(t, look.color).fill, by),
+      borderWidth: { bottom: 1.0 },
+      borderColor: t.line,
+    };
+    return looks.tableRow?.(base, look) ?? base;
+  });
+}
+
+/** Which row is meant and which are chosen: for the keys, a press, and how each row looks. */
+class Choice {
+  rows: Rows = new Rows(0, (_) => "", null);
+  selection: TableSelection = "none";
+  /** The key of the row that is meant, and of the one a range goes from. */
+  readonly meant: Signal<string | null> = signal<string | null>(null);
+  #from: string | null = null;
+  /** Where they stood last: nearly always they still do. */
+  readonly #near: i64[] = [0, 0];
+  readonly #read: () => TableChosen;
+  readonly #write: (chosen: TableChosen) => void;
+
+  constructor(read: () => TableChosen, write: (chosen: TableChosen) => void) {
+    [this.#read, this.#write] = [read, write];
+  }
+
+  /** The row of `key` now, looked for at `near` first; -1: it is gone. */
+  #find(key: string | null, near: i64): i64 {
+    if (key === null) {
+      return -1;
+    }
+    const { count, keyOf } = this.rows;
+    const at = this.#near[near];
+    if (at < count && keyOf(at) === key) {
+      return at;
+    }
+    for (let i: i64 = 0; i < count; i++) {
+      if (keyOf(i) === key) {
+        this.#near[near] = i;
+        return i;
+      }
+    }
+    return -1;
+  }
+
+  get row(): i64 {
+    return this.#find(this.meant.peek(), 0);
+  }
+
+  /** Means `row`; `range`: and chooses all from where one began to there. */
+  mean(row: i64, range: bool = false): void {
+    const key = this.rows.keyOf(row);
+    if (range && this.selection === "many") {
+      this.#from = this.#from ?? this.meant.peek() ?? key;
+      const from = this.#find(this.#from, 1);
+      const [a, b] = from < 0 ? [row, row] : from < row ? [from, row] : [row, from];
+      const all = a === 0 && b === this.rows.count - 1;
+      this.#write({ all, keys: all ? [] : this.#keys(a, b + 1) });
+    } else {
+      this.#from = null;
+    }
+    this.#near[0] = row;
+    this.meant.value = key;
+  }
+
+  #keys(from: i64, to: i64): string[] {
+    const keys: string[] = [];
+    for (let i = from; i < to; i++) {
+      keys.push(this.rows.keyOf(i));
+    }
+    return keys;
+  }
+
+  /** `more`: adds it or takes it away, else it is the only one. */
+  choose(row: i64, more: bool): void {
+    if (this.selection === "none") {
+      return;
+    }
+    const key = this.rows.keyOf(row);
+    const { all, keys } = this.#read();
+    if (more && this.selection === "many") {
+      this.#write({
+        all,
+        keys: keys.includes(key) ? keys.filter((k) => k !== key) : [...keys, key],
+      });
+    } else if (all || keys.length !== 1 || keys[0] !== key) {
+      this.#write({ all: false, keys: [key] });
+    }
+  }
+
+  /** All, or none. False: it was so already, or can't be. */
+  all(chosen: bool): bool {
+    const now = this.#read();
+    if (this.selection !== "many" && (chosen || this.selection === "none")) {
+      return false;
+    }
+    if (now.all === chosen && now.keys.length === 0) {
+      return false;
+    }
+    this.#write({ all: chosen, keys: [] });
+    return true;
+  }
+}
+
+/** What is chosen, to look a row up in. */
+class Marked {
+  readonly all: bool;
+  readonly keys: Set<string>;
+
+  constructor(chosen: TableChosen) {
+    this.all = chosen.all;
+    this.keys = new Set(chosen.keys);
+  }
+}
+
+/** (A signal of an object is that object: this keeps it one value.) */
+class Held {
+  readonly value: TableChosen;
+
+  constructor(value: TableChosen) {
+    this.value = value;
+  }
+}
+
+/** Where a key leads from `row`, when a page is so many rows; -1: it leads nowhere. */
+function rowAfter(key: i32, row: i64, count: i64, page: i64): i64 {
+  const to = (at: i64): i64 => at < 0 ? 0 : at < count ? at : count - 1;
+  switch (key) {
+    case Key.Up:
+      return to(row - 1);
+    case Key.Down:
+      return to(row + 1);
+    case Key.PageUp:
+      return to(row - page);
+    case Key.PageDown:
+      return to(row + page);
+    case Key.Home:
+      return 0;
+    case Key.End:
+      return count - 1;
+  }
+  return -1;
+}
+
+/** What the grid is given to look and act as a table. */
+class Drawing {
+  readonly choice: Choice;
+  readonly handle: Ref<DataGridHandle> = ref<DataGridHandle>();
+  /** The row that is meant, for a reader. */
+  readonly meant: Ref<UiElement> = ref<UiElement>();
+  readonly #skin: Computed<Skin>;
+  readonly #chosen: Computed<Marked>;
+  look: Look;
+  /** The box itself has the focus, and nothing in a row. */
+  #focused: bool = false;
+
+  constructor(choice: Choice, skin: Computed<Skin>, chosen: Computed<Marked>, look: Look) {
+    [this.choice, this.#skin, this.#chosen, this.look] = [choice, skin, chosen, look];
+  }
+
+  get high(): f64 {
+    return heightOf(this.look);
+  }
+
+  get headLook(): Style {
+    return headOf(this.#skin.value, this.look);
+  }
+
+  get stays(): Style {
+    return { background: this.look.theme.surface, alignSelf: "stretch" };
+  }
+
+  box(more: Style | undefined): Style {
+    return over(boxOf(this.#skin.value, this.look), more);
+  }
+
+  cellLook(align: "start" | "center" | "end"): Style {
+    return cellOf(this.#skin.value, this.look, align);
+  }
+
+  title(text: string): Element {
+    return <text style={titleOf(this.#skin.value, this.look)}>{text}</text>;
+  }
+
+  row(row: i64, cells: Element, style: Style): Element {
+    return (
+      <Line drawing={this} name={this.choice.rows.keyOf(row)} row={row} base={style}>
+        {cells}
+      </Line>
+    );
+  }
+
+  fast(row: i64, cells: Element, style: Style): Element {
+    return (
+      <Fast drawing={this} name={this.choice.rows.keyOf(row)} base={style}>
+        {cells}
+      </Fast>
+    );
+  }
+
+  isChosen(name: string): bool {
+    const { all, keys } = this.#chosen.value;
+    return keys.has(name) !== all;
+  }
+
+  lineOf(chosen: bool, meant: bool): Style {
+    return rowOf(this.#skin.value, this.look, chosen, meant);
+  }
+
+  /** A press on a row that nothing in it took. */
+  press(row: i64, e: UiEvent): void {
+    if (e.heard) {
+      // A button in a cell, say: the press was meant for that.
+      return;
+    }
+    const more = (e.mods & mainModifier()) !== 0;
+    if ((e.mods & Mods.Shift) !== 0 && this.choice.selection === "many") {
+      this.choice.mean(row, true);
+      return;
+    }
+    this.choice.mean(row);
+    this.choice.choose(row, more);
+    if (!more) {
+      this.choice.rows.press?.(row);
+    }
+  }
+
+  focus(e: UiEvent, inside: bool): void {
+    this.#focused = inside && e.about === e.current;
+    if (this.#focused && this.choice.row < 0 && this.choice.rows.count > 0) {
+      this.choice.mean(0);
+    }
+  }
+
+  /** A key that nothing in a row took. Those of what has the focus in a row are its own, but for Escape. */
+  key(e: UiEvent): void {
+    if (this.#focused && this.#goes(e)) {
+      e.stop();
+    }
+  }
+
+  #goes(e: UiEvent): bool {
+    const [choice, grid] = [this.choice, this.handle.current];
+    const [shift, main] = [(e.mods & Mods.Shift) !== 0, (e.mods & mainModifier()) !== 0];
+    const count = choice.rows.count;
+    if (e.key === Key.A && main) {
+      return choice.all(true);
+    }
+    if (count === 0 || grid === null || (e.mods & ~Mods.Shift) !== 0) {
+      return false;
+    }
+    const row = choice.row;
+    switch (e.key) {
+      case Key.Escape:
+        return choice.all(false);
+      case Key.Space:
+        if (row >= 0) {
+          choice.choose(row, true);
+        }
+        return true;
+      case Key.Enter: {
+        const press = choice.rows.press;
+        if (row >= 0 && press !== null) {
+          press(row);
+        } else if (row >= 0) {
+          choice.choose(row, true);
+        }
+        return true;
+      }
+      case Key.Right:
+        grid.scrollToColumn(grid.view.to, { align: "nearest" });
+        return true;
+      case Key.Left:
+        grid.scrollToColumn(grid.view.from - 1, { align: "nearest" });
+        return true;
+    }
+    const { from, to } = grid.view.rows;
+    const next = rowAfter(
+      e.key,
+      row < 0 ? from : row,
+      count,
+      Math.max((to - from - 1) as f64, 1.0) as i64,
+    );
+    if (next < 0) {
+      return false;
+    }
+    choice.mean(next, shift);
+    grid.scrollToRow(next);
+    return true;
+  }
+}
+
+/** A row's box: it alone renders when the row is chosen or meant, and none of its cells. */
+const Line = component<{ drawing: Drawing; name: string; row: i64; base: Style }>(
+  ({ props, slots }) => {
+    const chosen = computed(() => props.drawing.isChosen(props.name));
+    const meant = computed(() => props.drawing.choice.meant.value === props.name);
+    return () => {
+      const { drawing, base, row } = props;
+      const plain = drawing.choice.selection === "none";
+      return (
+        <view
+          ref={meant.value ? drawing.meant : undefined}
+          selected={plain ? undefined : chosen.value}
+          focusable={false}
+          onPress={(e) => drawing.press(row, e)}
+          style={over(base, drawing.lineOf(chosen.value, meant.value))}
+        >
+          {slots.default?.()}
+        </view>
+      );
+    };
+  },
+  { name: "Table row" },
+);
+
+const Fast = component<{ drawing: Drawing; name: string; base: Style }>(
+  ({ props, slots }) => {
+    const chosen = computed(() => props.drawing.isChosen(props.name));
+    const meant = computed(() => props.drawing.choice.meant.value === props.name);
+    return () => {
+      const background = props.drawing.lineOf(chosen.value, meant.value).background;
+      return <view style={over(props.base, { background })}>{slots.default?.()}</view>;
+    };
+  },
+  { name: "Table fixed cells" },
+);
+
+type UntypedProps = LookProps & Define.Model<TableChosen> & {
+  rows: Rows;
+  grid: (d: Drawing) => Element;
+  onValueChange?: (chosen: TableChosen) => void;
+};
+
+const Untyped = component<UntypedProps>(
+  ({ props }) => {
+    const skin = useSkin();
+    const own = signal<Held>(new Held({ all: false, keys: [] }));
+    const read = (): TableChosen => props.model?.value ?? own.value.value;
+    const choice = new Choice(read, (chosen) => {
+      const model = props.model;
+      if (model === undefined) {
+        own.value = new Held(chosen);
+      } else {
+        model.value = chosen;
+      }
+      props.onValueChange?.(chosen);
+    });
+    const lookNow = (): Look => ({
+      theme: skin.value.theme,
+      color: props.color ?? "primary",
+      variant: "soft",
+      size: props.size ?? "md",
+    });
+    const drawing = new Drawing(choice, skin, computed(() => new Marked(read())), lookNow());
+    return () => {
+      drawing.look = lookNow();
+      choice.rows = props.rows;
+      choice.selection = props.selection ?? "none";
+      return props.grid(drawing);
+    };
+  },
+  { name: "Table" },
+);
+
+/**
+ * ```tsx
+ * <Table
+ *   label="Orders"
+ *   items={orders}
+ *   itemKey={(o) => o.id}
+ *   columns={[
+ *     { key: "name", title: "Name", width: 200.0, text: (o) => o.name },
+ *     { key: "sum", title: "Sum", width: 90.0, align: "end", text: (o) => o.sum.toFixed(2) },
+ *   ]}
+ *   fixedColumns={1}
+ *   selection="many"
+ *   model={() => state.chosen}
+ *   style={{ grow: 1.0 }}
+ * />
+ * ```
+ *
+ * Up, Down, Page Up, Page Down, Home and End go from row to row, Left and Right a column on. Space chooses, with "many" one more
+ * or one less; with Shift the keys choose all from where one began. Control and A (Command on a Mac) chooses all, Escape none.
+ * Enter is `onRowPress`, or as Space. A press chooses the row alone, with Control or Shift as the keys.
+ */
+export function Table<T>(p: TableProps<T>): Element {
+  const { items, itemKey, columns, onRowPress } = p;
+  const rows = new Rows(
+    items.length,
+    (row) => itemKey(items[row]),
+    onRowPress === undefined ? null : (row) => onRowPress(items[row]),
+  );
+  return (
+    <Untyped
+      rows={rows}
+      grid={(draw) => (
+        <DataGrid
+          items={items}
+          keyExtractor={(item) => itemKey(item)}
+          columns={columns.map(
+            (c) =>
+              ({
+                key: c.key,
+                width: c.width,
+                text: c.text,
+                cell: c.cell,
+                style: draw.cellLook(c.align ?? "start"),
+                head: c.title === undefined ? undefined : () => draw.title(c.title ?? ""),
+              }) as DataGridColumn<T>,
+          )}
+          fixed={p.fixedColumns}
+          itemSize={draw.high}
+          renderRow={(_, row, cells, style) => draw.row(row, cells, style)}
+          renderFixed={(_, row, cells, style) => draw.fast(row, cells, style)}
+          headStyle={draw.headLook}
+          fixedStyle={draw.stays}
+          style={draw.box(p.style)}
+          label={p.label}
+          multiple={p.selection === "many" ? true : undefined}
+          focusable
+          activeItem={draw.meant}
+          onKey={(e) => draw.key(e)}
+          onFocusIn={(e) => draw.focus(e, true)}
+          onFocusOut={(e) => draw.focus(e, false)}
+          ref={draw.handle}
+        />
+      )}
+      selection={p.selection}
+      color={p.color}
+      size={p.size}
+      model={p.model}
+      onValueChange={p.onValueChange}
+    />
+  );
+}
