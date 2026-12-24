@@ -1,6 +1,6 @@
 # E1: A window comes back where it was
 
-**Status:** a proposal; no code yet. **Folder:** `packages/platform`, and `run` and `useWindow` in `packages/core`. **First user:** the
+**Status:** agreed; the calculation is there (`src/place.velt`), the systems' part and `run` are not yet. **Folder:** `packages/platform`, and `run` and `useWindow` in `packages/core`. **First user:** the
 player, with `persist` (E7-settings).
 
 ## How an app writes it
@@ -61,7 +61,7 @@ export function placed(place: WindowPlace, screens: Screen[]): Rect | null
    bar with it. A window that the user had pushed half out comes back whole: that is meant, it can always be taken hold of.
 4. **Maximised** it is afterwards, on that screen, so that it goes back to this place when the user makes it smaller.
 
-## The header: two functions more in `vui.h`
+## The header: three functions more in `vui.h`
 
 ```c
 // The parts of the screens that windows may have (without task bars, docks and menus), the main one first. Each is x, y, width and
@@ -76,7 +76,15 @@ int32_t vui_screens(vui_screen *all, int32_t most);
 // Makes it as large as its screen, or as it was. Before it is shown it opens so. VUI_MAXIMISED tells. No effect where the system
 // has no such thing.
 void vui_window_set_maximised(vui_window *w, int32_t on);
+
+// What the system puts around the content of a window with that title bar (as for vui_window_open): left, top, right, bottom, in
+// points. All 0 where it isn't known before the window is there.
+void vui_frame_around(int32_t title_bar, double sides[4]);
 ```
+
+Positions are of the frame, and sizes of the content: without the last one a window low on the screen would hang out below by its title
+bar. X11 tells the frame only once a window is there, so there it is 0, when a place is kept and when it is used: the same place again on
+the same screen, and on a smaller one a bottom edge that may be a title bar's height too low. The bar itself is always on the screen.
 
 `VUI_MAXIMISED` has to come for every window then. Today it comes where the program draws the title bar, and macOS doesn't tell it at
 all.
@@ -88,9 +96,9 @@ all.
 | X11 | RandR's rectangles, which `x11_screens.c` has already, cut by `_NET_WORKAREA` | `_NET_WM_STATE` |
 | Wayland | none | `xdg_toplevel.set_maximized` |
 
-What a window is when it isn't maximised is followed in Velt from the events there are: the last `move` and `resize` that came while
-it was neither maximised nor in full screen. Systems send the new size before they say "maximised", so what counts is what holds at the
-end of a turn; if one says it only in a later turn, the last place is taken back.
+What a window is when it isn't maximised is followed in Velt from the events there are. `VUI_MOVE` and `VUI_RESIZE` say in `a` whether
+this is the window's own place: 0 while it is maximised or in full screen, or on its way there or back. (macOS moves it there over many
+turns.)
 
 ## Tests
 
@@ -99,12 +107,9 @@ end of a turn; if one says it only in a later turn, the last place is taken back
 - With ghosts: `win.place` follows moving and resizing, and keeps what was before while maximised or in full screen.
 - For each system a test in C of `vui_screens` against what the system says, and that a maximised window goes back to its place: on
   Windows a window that is never shown, on Linux Xvfb with two screens by RandR, and Weston.
+- `placed` with whatever a file may hold: sizes and shares that are 0, below 0, huge or no numbers.
 
-## To decide
+## Decided
 
-1. **A share of the room, or points?** Proposed is the share, for the reason above. Its price: on a screen of the same size a window that
-   stood half outside comes back whole, and rounding may move one by a pixel (kept to a tenth of a pixel in the tests).
-2. **Is a screen known by its corner enough?** Two screens that were swapped are then swapped for the window, too. Names or serial numbers
-   of screens would be surer, but each system has others, and Wayland none.
-3. **Who writes `kept.window = win.place`?** Proposed is the app, in one line. `run({ place: () => kept.window })` with a place to write to
-   would save it, and hide what is kept.
+A share of the room beside the window, and no points; a screen is known by its corner, as names and numbers of screens are others on each
+system and Wayland has none; the app writes `kept.window = win.place` itself, so that it is seen what is kept.
