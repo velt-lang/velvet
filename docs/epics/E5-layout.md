@@ -72,9 +72,9 @@ that move by `transition`.
 **How it is made** (`packages/layout/src`): `cells.velt` says who is in which cell, `tracks.velt` how large the columns and rows
 are from what the items bring to them, `bring.velt` asks the items for that, and `grid.velt` places them. The columns come first,
 then the rows; where a child's width follows from its height (an aspect ratio), both once more. In a column with a share a text
-isn't asked for its longest word at first: what is in the column is laid out, and only when a word may be wider than that all are
-asked (as in flexbox). `Tree`'s nodes and what is remembered of them are those of flexbox, so a change goes up as far as something
-else follows from it, and no further.
+isn't asked for its longest word at first: what is in the column is laid out, and only what may have a wider word than that is
+asked; so is a grid, and what has an aspect ratio in it. `Tree`'s nodes and what is remembered of them are those of flexbox, so a
+change goes up as far as something else follows from it, and no further.
 
 **How it is proven**
 - `packages/layout/cases` lays out 792 grids in a browser: 392 written by hand, all the same to half a point, and 400 made by
@@ -91,6 +91,8 @@ columns; 1.5 to 5 % more to make a tree and lay it out the first time, and up to
 
 Four columns of `fr(1.0)` with 1,000 real texts of six words: the first frame takes 27 to 35 ms (medians of three runs, a busy machine),
 54 to 79 before a grid laid out first and asked later; by instructions 51 % fewer. It was the words that were shaped twice.
+How often 300 texts are measured in three such columns, where it was 600 before: 300 when every word fits; 401 when the last one has a
+word that doesn't; 604 when none fits; 750 at worst of what was tried, when every second one has such a word.
 
 A card that gets higher lays out the whole grid, all cards remembered: 0.2 ms for 1,000. To move only the rows below would save some
 nine tenths of that, but takes the height of every row to be remembered, and holds only where nothing goes over several rows, takes a
@@ -105,4 +107,5 @@ share of the height, is aligned by its baseline or is spread out. Not done.
   first's.
 - In a flexbox: a share of the height on a child with a ratio, in a row that is as high as its content. The browser's row is lower
   than the text in it.
-- Not known whose: a baseline beside a child whose height is a share of the row, and seven more trees of 4,000.
+- Not known whose: a grid over three `auto` columns with `autoFill(70.0, "auto")` and `minWidth: "120%"` is 193.2 wide, in the browser
+  185.58; a baseline beside a child whose height is a share of the row, and seven more trees of 4,000.
