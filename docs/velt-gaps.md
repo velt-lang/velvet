@@ -7,6 +7,7 @@ All of it, in order of weight and with what is no gap, is in the tracking issue 
 | Gap | What we do | Filed |
 |---|---|---|
 | `velt fmt` can wrap `x = unsafe { f(…) }` so that `unsafe` is no longer right after its `// SAFETY:` comment; the file then doesn't compile. | Keep the call on one line. | velt #5559 |
+| A component whose model is a pair, `Define.Model<[f64, f64]>`, makes every other control of the program take more memory: a checkbox that is drawn again 157 blocks in place of 129, a switch 374 in place of 317. | A struct: `Span` of `RangeSlider`. | no small program shows it yet |
 | `velt/test` has no `toBeCloseTo`. | A `near()` helper in the tests. | velt #5561 |
 | `["a" as const, "b" as const]` is `string[]`. | `["a", "b"] as T[]`. | velt #5562 |
 | An arrow function that spreads a module-level constant and sets a string-union field crashes the compiler. | Write the fields out, or use a `function`. | velt #5565 |
