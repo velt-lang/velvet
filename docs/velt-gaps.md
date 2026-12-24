@@ -96,6 +96,9 @@ package, never file by file):
 - A function taken out of an `any` is called through a converter, 4 to 5 times slower, once an object with a method that
   throws is given to an `any` (velt #5958). Give such a function the whole loop, not one element.
 - `Map.delete` keeps the key alive until the map tidies itself up (velt #5942): no leak, but it looks like one.
+- What is inlined hangs on the whole program: a small function that gets more callers may become a real call everywhere.
+  So **versions that are compared for speed get a program each**, and run in turns: side by side in one program they
+  slow each other down. A small function of a hot loop can be marked `@inline("always")` (`velt/compiler`).
 
 By design, and met with a `Proxy`: an object passed as a narrower or an all-optional type (`{ width: 3.0 }` as
 a `Style`) is a copy, so a program that also writes a field through `any`, or lists an `any`'s keys, is refused
