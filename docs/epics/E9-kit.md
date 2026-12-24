@@ -39,7 +39,8 @@ The names are those of SignalX's `zero`, which splits things as we do: behaviour
 | `<Button.Root>`, `<Checkbox.Root>`, `<Slider.Root>` with its track and thumb, `<Progress.Root>` | `<Button>`, `<Slider>`, `<Progress>`; `RadioGroup.Root` and `.Item`, `Tabs.Root`, `.List`, `.Tab`, `.Panel`, `Card.Root` … where there are parts to place | One part needs no name |
 | `<Slider>` with several values | one value | Until somebody needs a range |
 | `Tabs.Indicator` | each `Tabs.Tab` brings it | It goes from tab to tab by itself |
-| `Menu.CheckboxItem`, `Menu.RadioItem`, `Dialog.Cancel`, arrows of a popup | not there yet | |
+| `Menu.CheckboxItem`, `Menu.RadioGroup`, `Menu.RadioItem` | the same; a `CheckboxItem` needs no `value`, and the slot `mark` draws another mark | As with our `Menu.Item`: `value` is for the root's `onSelect` |
+| `Dialog.Cancel`, arrows of a popup | not there yet | |
 | `Badge.Dot`, `Divider.Label` | what stands between the tags | |
 | `Divider` | the same, not `Separator` | |
 | `onClick` | `onPress` | Core's name: a key does it too |
@@ -156,6 +157,21 @@ From core: nothing; `Choice` (one of several) and `Slide` (a number by pointer a
   <Tooltip.Popup>Save the file</Tooltip.Popup>
 </Tooltip.Root>
 ```
+
+A menu can hold choices too, which leave it open, so that one can set several; `closeOnSelect` on the item closes it, and the
+root's says nothing about them. The arrows only move, also from one `RadioItem` to the next. A `RadioItem` that is chosen
+already and is pressed tells the root's `onSelect`, and no `onValueChange`.
+
+```tsx
+<Menu.CheckboxItem model={() => state.grid}>Show the grid</Menu.CheckboxItem>
+<Menu.RadioGroup model={() => state.sort} label="Sort by">
+  <Menu.RadioItem value="name">Name</Menu.RadioItem>
+  <Menu.RadioItem value="date">Date</Menu.RadioItem>
+</Menu.RadioGroup>
+```
+
+The mark, a tick or a dot, keeps its room when there is none, so these texts are in line; plain items beside them aren't
+moved in, as in `zero`.
 
 From core: typing finds an item, and a safe way across the corner to a menu in a menu. Looks: `menu`, `menuItem`,
 `dialog`, `popover`, `tooltip`; what opens or closes is a `button`.
