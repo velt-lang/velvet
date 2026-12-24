@@ -1,0 +1,139 @@
+// ragdoll (internal): `Fit`, where a model's bones are as it was made, and shapes around the skin that hangs on them.
+
+import { Mat4, Quat, Vec3, vec3, ZERO } from "velvet-math";
+import { Model } from "velvet-scene3d";
+import { PartShape } from "./plan";
+
+/** The corners of a part lie between these shares of all: what sticks out, a collar or a finger, doesn't count. */
+const [LOW, HIGH] = [0.05, 0.95];
+
+/** Which of the sorted numbers has so many of them before it. */
+function quantile(sorted: readonly f64[], q: f64): f64 {
+  return sorted[Math.floor((sorted.length - 1.0) * q)];
+}
+
+export class Fit {
+  readonly #model: Model;
+  /** By node, in the model's space, in its own pose. */
+  readonly places: Vec3[] = [];
+  readonly turns: Quat[] = [];
+  /** By node: the corners that hang on it more than on any other. */
+  readonly #corners: Vec3[][] = [];
+
+  constructor(model: Model) {
+    this.#model = model;
+    const scales: Vec3[] = [];
+    for (const { parent, position, rotation, scale } of model.nodes) {
+      const root = parent < 0;
+      const outer = root ? Quat.none : this.turns[parent];
+      const size = root ? vec3(1.0, 1.0, 1.0) : scales[parent];
+      this.places.push((root ? ZERO : this.places[parent]) + outer.rotate(position.scale(size)));
+      this.turns.push((outer * rotation).normalized());
+      scales.push(scale.scale(size));
+      this.#corners.push([]);
+    }
+    for (const [i, n] of model.nodes.entries()) {
+      for (const { geometry } of n.parts) {
+        const p = geometry.positions;
+        const at = (k: i64): Vec3 => vec3(p[k * 3] as f64, p[k * 3 + 1] as f64, p[k * 3 + 2] as f64);
+        const count = (p.length as i64) / 3;
+        if (n.skin < 0) {
+          // A stiff thing goes with its node.
+          const own = Mat4.compose(this.places[i], this.turns[i], scales[i]);
+          for (let k: i64 = 0; k < count; k++) {
+            this.#corners[i].push(own.transformPoint(at(k)));
+          }
+          continue;
+        }
+        const { joints, inverse } = model.skins[n.skin];
+        const ways = joints.map((j, k) => {
+          return Mat4.compose(this.places[j], this.turns[j], scales[j]) * inverse[k];
+        });
+        for (let k: i64 = 0; k < count; k++) {
+          const bone = geometry.boneOf(k);
+          if (bone >= 0 && bone < (joints.length as i64)) {
+            this.#corners[joints[bone]].push(ways[bone].transformPoint(at(k)));
+          }
+        }
+      }
+    }
+  }
+
+  /** The corners of `node` and of all that hangs on it, up to where another part begins. */
+  around(node: i64, parts: readonly i64[]): Vec3[] {
+    const { nodes } = this.#model;
+    const out: Vec3[] = [];
+    for (let n = node; n < (nodes.length as i64); n++) {
+      let up = n;
+      while (up >= 0 && up !== node && !parts.includes(up)) {
+        up = nodes[up].parent;
+      }
+      if (up === node) {
+        for (const p of this.#corners[n]) {
+          out.push(p);
+        }
+      }
+    }
+    return out;
+  }
+
+  /** As the node has it. */
+  #own(node: i64, position: Vec3, rotation: Quat): [Vec3, Quat] {
+    const back = this.turns[node].inverse();
+    return [back.rotate(position - this.places[node]), (back * rotation).normalized()];
+  }
+
+  /** A capsule from the node to `end`; without a skin it is `thin` times as thick as long. */
+  capsule(node: i64, end: Vec3, parts: readonly i64[], thin: f64): PartShape {
+    const from = this.places[node];
+    const long = from.distanceTo(end);
+    const way = (end - from).normalized();
+    const off = this.around(node, parts).map((p) => {
+      const d = p - from;
+      return (d - way * d.dot(way)).length();
+    }).sort((a, b) => a - b);
+    const measured = off.length < 8 ? long * thin : quantile(off, 0.6);
+    const radius = Math.min(Math.max(measured, long * 0.08), long * 0.35);
+    const [position, rotation] = this.#own(
+      node,
+      (from + end) * 0.5,
+      Quat.between(vec3(0.0, 1.0, 0.0), way),
+    );
+    // Its round ends reach half their radius beyond the joints.
+    return { kind: "capsule", size: vec3(radius, long - radius, 0.0), position, rotation };
+  }
+
+  /** A box around a part, with these axes; without a skin one of `size` around `middle`. */
+  box(
+    node: i64,
+    parts: readonly i64[],
+    x: Vec3,
+    y: Vec3,
+    middle: Vec3,
+    size: Vec3,
+  ): PartShape {
+    const z = x.cross(y);
+    const all = this.around(node, parts);
+    let [center, sides] = [middle, size];
+    if (all.length >= 8) {
+      const [cx, wx] = span(all, x);
+      const [cy, wy] = span(all, y);
+      const [cz, wz] = span(all, z);
+      center = x * cx + y * cy + z * cz;
+      sides = vec3(
+        Math.max(wx, size.x * 0.4),
+        Math.max(wy, size.y * 0.4),
+        Math.max(wz, size.z * 0.4),
+      );
+    }
+    const [position, rotation] = this.#own(node, center, Quat.fromAxes(x, y, z));
+    return { kind: "box", size: sides, position, rotation };
+  }
+}
+
+/** The middle and the width of `all` along `d`. */
+function span(all: readonly Vec3[], d: Vec3): [f64, f64] {
+  const at = all.map((p) => p.dot(d)).sort((a, b) => a - b);
+  const [low, high] = [quantile(at, LOW), quantile(at, HIGH)];
+  return [(low + high) * 0.5, high - low];
+}

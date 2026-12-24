@@ -1,0 +1,419 @@
+// figure: `Figure`, somebody who walks where they are told to, stumbles, falls and gets up; and `Figures`, all of a game's.
+
+import { FigureKind } from "./kind";
+import { LIES_BACK, LIES_FRONT } from "./moves";
+import { Part } from "velvet-game";
+import { Quat, UP, Vec3, vec3, ZERO } from "velvet-math";
+import * as physics from "velvet-physics";
+import { Limb, Ragdoll } from "velvet-ragdoll";
+import { Animator, Clip, ModelInstance, Playing, World } from "velvet-scene3d";
+
+/**
+ * `walking`: goes, or stands. `staggering`: was hit, and is still on their feet. `falling`: the physics have them, until they
+ * have lain still for a moment. `rising`: gets up.
+ */
+export type FigureState = "walking" | "staggering" | "falling" | "rising";
+
+export type FigureOptions = {
+  /** Where the feet are, in the world, and where it looks: radians around y, 0 is along -z. */
+  position?: Vec3;
+  facing?: f64;
+  /** How large it is beside the model. */
+  scale?: f64;
+  /** In kilograms. Without this 70. */
+  mass?: f64;
+  /** How fast it turns at most, in radians a second. Without this 6. */
+  turnSpeed?: f64;
+  /**
+   * A hit that would make all of it so many metres a second faster makes it stagger, and one like this throws it over; what
+   * comes in the same second counts together. Without these 0.35 and 1.6.
+   */
+  staggers?: f64;
+  falls?: f64;
+  /** So many seconds it has to lie still before it gets up. Without this 0.7; Infinity: it stays down until `rise`. */
+  rests?: f64;
+  /** Falling faster than this, in m/s, it goes limp: over an edge. Without this 5. */
+  drops?: f64;
+  /** As for bodies. */
+  layers?: i32;
+  mask?: i32;
+};
+
+/** Seconds that staggering takes, and how weak the muscles are at its beginning. */
+const STAGGER: f64 = 0.9;
+const WEAK: f64 = 0.12;
+/** Slower than this all of a doll lies still, in m/s. */
+const STILL: f64 = 0.25;
+/** Seconds from one movement to the next. */
+const FADE: f64 = 0.22;
+/** Nobody gets up sooner than this after the last hit, in seconds. */
+const LEAST: f64 = 0.6;
+
+/** The shorter way from one angle to another. */
+function round(a: f64): f64 {
+  return a - Math.round(a / (2.0 * Math.PI)) * 2.0 * Math.PI;
+}
+
+/**
+ * One person. Made by `Figures.add`, or alone: then call `before(dt)` in each step before the physics' own, `after(dt)`
+ * after it, and `draw(t)` for each picture.
+ */
+export class Figure {
+  readonly kind: FigureKind;
+  readonly instance: ModelInstance;
+  readonly animator: Animator;
+  readonly doll: Ragdoll;
+  readonly character: physics.Character;
+  readonly mass: f64;
+  /** Its size in the world, in metres. */
+  readonly height: f64;
+  readonly radius: f64;
+  /** How long it has to lie still: `FigureOptions.rests`. */
+  rests: f64;
+  readonly #scene: World;
+  readonly #bodies: physics.World;
+  readonly #options: FigureOptions;
+  /** Goes where the clips say while it staggers. */
+  readonly #carries: Limb[];
+  readonly #scale: f64;
+  #state: FigureState = "walking";
+  #way: Vec3 = ZERO;
+  #facing: f64;
+  #playing: Playing;
+  /** What was hit lately, in m/s, and what that still moves it. */
+  #shaken: f64 = 0.0;
+  #shoved: Vec3 = ZERO;
+  /** Seconds in this state, and seconds it has lain still. */
+  #since: f64 = 0.0;
+  #still: f64 = 0.0;
+
+  constructor(scene: World, bodies: physics.World, kind: FigureKind, options: FigureOptions = {}) {
+    const scale = options.scale ?? 1.0;
+    const metre = kind.metre * scale;
+    const position = options.position ?? ZERO;
+    this.kind = kind;
+    this.#scene = scene;
+    this.#bodies = bodies;
+    this.#options = options;
+    this.#scale = scale;
+    this.mass = options.mass ?? 70.0;
+    this.height = 1.77 * metre;
+    this.radius = 0.25 * metre;
+    this.rests = options.rests ?? 0.7;
+    this.#facing = options.facing ?? 0.0;
+    this.instance = kind.model.addTo(scene, { position, scale: vec3(scale, scale, scale) });
+    this.animator = new Animator(scene, this.instance);
+    const { mass } = this;
+    const { layers, mask } = options;
+    this.doll = this.animator.add(new Ragdoll(bodies, kind.plan, { mass, layers, mask }));
+    this.character = new physics.Character(bodies, {
+      position,
+      radius: this.radius,
+      height: this.height,
+      stepHeight: 0.3 * metre,
+      mass,
+      layers,
+      mask,
+      group: this.doll.group,
+    });
+    this.#carries = ["hips", "left leg", "right leg"].map((n) => kind.plan.limb(n));
+    this.#playing = this.animator.play(kind.stand);
+  }
+
+  get state(): FigureState {
+    return this.#state;
+  }
+
+  /** Where its feet are; while it lies, the place under its hips. */
+  get position(): Vec3 {
+    if (this.#state !== "falling") {
+      return this.character.position;
+    }
+    return this.doll.position(0) - UP * (0.1 * this.kind.metre * this.#scale);
+  }
+
+  /** Where it looks: radians around y, 0 is along -z. */
+  get facing(): f64 {
+    return this.#facing;
+  }
+
+  /** In metres a second, over the ground and up. */
+  get velocity(): Vec3 {
+    const hips = this.#state === "falling" ? this.doll.body(0) : null;
+    return hips === null ? this.character.velocity : this.#bodies.velocity(hips);
+  }
+
+  /** What stands for it in the physics while it is on its feet: `ignore` it in rays of its own. */
+  get body(): physics.Body {
+    return this.character.body;
+  }
+
+  /**
+   * Where to go, in metres a second; up and down don't count, and nothing is standing still. It holds until the next call, and
+   * waits while it falls and gets up. Call it in steps, not in pictures.
+   */
+  walk(way: Vec3): void {
+    if (!way.isFinite()) {
+      throw new RangeError(`figure: ${way} is no way to go`);
+    }
+    this.#way = vec3(way.x, 0.0, way.z);
+  }
+
+  /** Something hits it at a point of the world, with `impulse` in newton seconds: it staggers or falls by how hard that is. */
+  hit(point: Vec3, impulse: Vec3): void {
+    this.#shaken += impulse.length() / this.mass;
+    const falls = this.#options.falls ?? 1.6;
+    if (this.#state === "falling" || this.#state === "rising" || this.#shaken >= falls) {
+      this.fall();
+      this.doll.hit(this.doll.nearest(point), point, impulse);
+      return;
+    }
+    if (this.#shaken < (this.#options.staggers ?? 0.35)) {
+      return;
+    }
+    if (this.#state !== "staggering") {
+      this.#state = "staggering";
+      this.doll.drive(WEAK);
+      for (const limb of this.#carries) {
+        this.doll.follow(limb);
+      }
+    }
+    this.#since = 0.0;
+    this.#shoved = this.#shoved + vec3(impulse.x, 0.0, impulse.z) * (1.5 / this.mass);
+    this.doll.hit(this.doll.nearest(point), point, impulse);
+  }
+
+  /** Goes limp where it is, with the speed it has. Again: it gets the time to rest once more. */
+  fall(): void {
+    this.#since = 0.0;
+    this.#still = 0.0;
+    if (this.#state === "falling") {
+      return;
+    }
+    this.#state = "falling";
+    this.#shoved = ZERO;
+    this.doll.limp();
+    // It is in nobody's way any more; its bodies are.
+    this.#bodies.setLayers(this.character.body, 0, 0);
+  }
+
+  /** Gets up now, however long it has lain; does nothing unless it is falling. */
+  rise(): void {
+    if (this.#state !== "falling" || this.doll.body(0) === null) {
+      return;
+    }
+    const { plan, metre } = this.kind;
+    const hips = this.doll.rotation(0);
+    // The way its belly shows, and where its head lies.
+    const belly = this.#seen(hips, vec3(0.0, 0.0, -1.0));
+    const head = this.doll.position(plan.part("head")) - this.doll.position(0);
+    const onBack = belly.y > 0.0;
+    const to = onBack ? head * -1.0 : head;
+    // Who nearly stands or hangs looks where the belly does.
+    const flat = vec3(to.x, 0.0, to.z);
+    const way = flat.length() > 0.15 * metre * this.#scale ? flat : vec3(belly.x, 0.0, belly.z);
+    this.#facing = way.length() > 1e-6 ? Math.atan2(-way.x, -way.z) : this.#facing;
+    const lies = (onBack ? LIES_BACK : LIES_FRONT) * metre * this.#scale;
+    const front = Quat.fromAxisAngle(UP, this.#facing).rotate(vec3(0.0, 0.0, -1.0));
+    const over = this.doll.position(0) - front * lies;
+    const hit = this.#bodies.raycast(over + UP * (0.3 * this.height), -UP, 3.0 * this.height, {
+      ignoreGroup: this.doll.group,
+      mask: this.#options.mask ?? -1,
+    });
+    this.character.position = hit === null ? over : hit.point;
+    const { layers, mask } = this.#options;
+    this.#bodies.setLayers(this.character.body, layers ?? 1, mask ?? -1);
+    this.#state = "rising";
+    this.#since = 0.0;
+    this.#shaken = 0.0;
+    this.doll.stop(0.5);
+    const clip = onBack ? this.kind.riseBack : this.kind.riseFront;
+    this.#playing = this.animator.play(clip, { loop: false });
+    this.#place();
+    this.animator.snap();
+  }
+
+  /** A direction that the model has in its own pose, where it looks along -z, as the hips have it now. */
+  #seen(hips: Quat, way: Vec3): Vec3 {
+    const { plan, ahead } = this.kind;
+    let own = Quat.none;
+    for (let n = plan.parts[0].node; n >= 0; n = plan.model.nodes[n].parent) {
+      own = plan.model.nodes[n].rotation * own;
+    }
+    return (hips * own.normalized().inverse() * ahead.inverse()).rotate(way);
+  }
+
+  #place(): void {
+    const turn = Quat.fromAxisAngle(UP, this.#facing) * this.kind.ahead;
+    this.animator.moveTo(this.character.position, turn);
+  }
+
+  #play(clip: Clip, speed: f64): void {
+    if (this.#playing.clip !== clip) {
+      this.#playing = this.animator.play(clip, { fade: FADE });
+    }
+    this.#playing.speed = speed;
+  }
+
+  before(dt: f64): void {
+    this.#since += dt;
+    this.#shaken = Math.max(this.#shaken - dt * (this.#options.falls ?? 1.6), 0.0);
+    switch (this.#state) {
+      case "walking":
+      case "staggering":
+        this.#go(dt);
+        break;
+      case "rising":
+        this.character.move(ZERO, dt);
+        this.#place();
+        if (this.#playing.ended) {
+          this.#state = "walking";
+          this.#play(this.kind.stand, 1.0);
+        }
+        break;
+      default:
+        break;
+    }
+    this.animator.advance(dt);
+  }
+
+  #go(dt: f64): void {
+    let way = this.#way;
+    if (this.#state === "staggering") {
+      const back = Math.min(this.#since / STAGGER, 1.0);
+      way = way * (0.3 + 0.7 * back) + this.#shoved;
+      this.#shoved = this.#shoved * Math.max(1.0 - 4.0 * dt, 0.0);
+      this.#strengthen(back);
+      if (back >= 1.0) {
+        this.#state = "walking";
+        this.#shoved = ZERO;
+        this.doll.stop(0.25);
+      }
+    }
+    const wants = this.#way.length();
+    if (wants > 0.05) {
+      const left = round(Math.atan2(-this.#way.x, -this.#way.z) - this.#facing);
+      const most = (this.#options.turnSpeed ?? 6.0) * dt;
+      this.#facing = round(this.#facing + Math.min(Math.max(left, -most), most));
+      // Who has to turn round does that first.
+      way = way * Math.max(Math.cos(Math.min(Math.abs(left), Math.PI * 0.5)), 0.15);
+    }
+    this.character.move(way, dt);
+    this.#facing = round(this.#facing + this.character.turned);
+    const { velocity } = this.character;
+    if (!this.character.onGround && velocity.y < -(this.#options.drops ?? 5.0)) {
+      this.fall();
+      return;
+    }
+    const speed = Math.hypot(velocity.x, velocity.z);
+    if (speed > 0.12) {
+      this.#play(this.kind.walk, speed / (this.kind.pace * this.#scale));
+    } else {
+      this.#play(this.kind.stand, 1.0);
+    }
+    this.#place();
+  }
+
+  /** While it staggers the muscles come back. */
+  #strengthen(part: f64): void {
+    const strength = WEAK + (1.0 - WEAK) * part * part;
+    for (const { name } of this.kind.plan.limbs) {
+      if (name !== "hips" && name !== "left leg" && name !== "right leg") {
+        this.doll.setStrength(this.kind.plan.limb(name), strength);
+      }
+    }
+  }
+
+  after(dt: f64): void {
+    if (this.#state !== "falling") {
+      return;
+    }
+    this.#still = this.doll.speed < STILL ? this.#still + dt : 0.0;
+    if (this.#since > LEAST && this.#still >= this.rests) {
+      this.rise();
+    }
+  }
+
+  draw(t: f64): void {
+    this.animator.show(t);
+  }
+
+  /** Gives back its bodies and what is drawn of it. */
+  dispose(): void {
+    this.doll.dispose();
+    this.character.remove();
+    if (this.#scene.has(this.instance.root)) {
+      this.#scene.remove(this.instance.root);
+    }
+  }
+}
+
+/** All the people of a game: `const crowd = game.use(new Figures(scene, bodies)); const anna = crowd.add(kind, { … });` */
+export class Figures extends Part {
+  readonly #scene: World;
+  readonly #bodies: physics.World;
+  readonly #all: Figure[] = [];
+
+  constructor(scene: World, bodies: physics.World) {
+    super();
+    this.#scene = scene;
+    this.#bodies = bodies;
+  }
+
+  get all(): readonly Figure[] {
+    return this.#all;
+  }
+
+  add(kind: FigureKind, options: FigureOptions = {}): Figure {
+    const made = new Figure(this.#scene, this.#bodies, kind, options);
+    this.#all.push(made);
+    return made;
+  }
+
+  /** Takes one out and disposes it; false when it isn't here. */
+  remove(figure: Figure): bool {
+    const at = this.#all.findIndex((f) => f === figure);
+    if (at < 0) {
+      return false;
+    }
+    this.#all.splice(at, 1);
+    figure.dispose();
+    return true;
+  }
+
+  /** Whose a body is, standing or lying, or null: for what a ray met. */
+  of(body: physics.Body): Figure | null {
+    for (const f of this.#all) {
+      const own = f.body;
+      if ((own.index === body.index && own.stamp === body.stamp) || f.doll.partOf(body) >= 0) {
+        return f;
+      }
+    }
+    return null;
+  }
+
+  override before(dt: f64): void {
+    for (const f of this.#all) {
+      f.before(dt);
+    }
+  }
+
+  override after(dt: f64): void {
+    for (const f of this.#all) {
+      f.after(dt);
+    }
+  }
+
+  override draw(t: f64, _seconds: f64): void {
+    for (const f of this.#all) {
+      f.draw(t);
+    }
+  }
+
+  override dispose(): void {
+    for (const f of this.#all) {
+      f.dispose();
+    }
+    this.#all.length = 0;
+  }
+}
