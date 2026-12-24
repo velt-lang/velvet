@@ -44,18 +44,26 @@ A step (60 a second, whatever the display does) runs on the graphics card in one
 3. The body is an obstacle: the distance to its outline, worked out once for each outline, is also what draws it. So the fire
    goes round any shape made of round boxes, also while the list folds out.
 4. Heat (cells of 1 point) is carried by the air and cools. New gas comes out of the upper edge, in tongues that come and go,
-   and is known as fresh for a moment.
+   and is known as fresh for a moment. It is spread along the way it goes within the step: put in at one place it leaves a
+   faint stripe for each step.
 5. Light spreads from the heat through the air's cells: the glow around the flames and on the iron.
 
 **The picture:** the colour follows from the heat, from dark red to nearly white. Where the heat changes fast a sheet is seen
-from its side and brighter. Fresh gas is bluish and nearly clear, so a flame is brightest a little above its foot. Alpha is the flame's own, so it can be seen over white too, where light alone would be nothing.
+from its side and brighter. Fresh gas is bluish and nearly clear, so a flame is brightest a little above its foot; small flames
+have less of it, or they would float. Alpha is the flame's own, so it can be seen over white too, where light alone would be
+nothing.
 
 **The music:** low notes let the heat last longer and rise faster, so the flames are higher; loudness makes them brighter; a
-beat gives a push. Each goes up at once and down slowly. **Paused** the fire burns down to a few small flames in two seconds,
-then its time goes slower and slower, and after four and a half it stands still. From then on no step and no picture is made.
+beat gives a push. Each goes up at once and down slowly. **Paused** the fire burns down in two seconds to a low bed of embers,
+closed all along the edge, with a few small tongues; then its time goes slower and slower, and after four and a half it stands
+still. From then on no step and no picture is made.
 
-**Why 60 steps:** with 30 the flames get a stripe across for each step, as what burns goes some five points in one. Half the
-pictures of 60 steps would be the way to save power, should it matter: a picture costs more than a step.
+**What it costs:** 0.12 ms of the graphics card for a step and 0.2 to 0.3 for a picture, so 0.3 to 0.4 ms for each frame at 60
+a second (Apple M4, two pixels to a point, the machine otherwise quiet).
+
+**Why 60 steps:** with 30 the flames get a stripe across for each step, as what burns goes some five points in one. On battery
+or a slow card the way to save is 60 steps and every second picture, as a picture costs more than a step. That is an option,
+not how it starts.
 
 **Checked by** a tool that draws it at a fixed time and fixed music (quiet, a drum, loud, paused) over black, white and a
 landscape. The same steps give the same fire, so there are golden pictures.
