@@ -1,0 +1,282 @@
+// core: `DataGrid`, a list in both directions: any number of rows by any number of columns, of which only those seen exist.
+
+import { component, Define } from "./component";
+import { elements, Place, ScrollBlock } from "./element";
+import { NONE } from "velvet-layout";
+import { Columns } from "./columns";
+import { Element } from "./jsx-runtime";
+import { Body, sourceOf } from "./list";
+import { Ref, ref, Told, UiElement } from "./ref";
+import { ListView, Rows, Source } from "./rows";
+import { over, Style } from "./style";
+
+export type DataGridColumn<T> = {
+  /** What tells it from the others: a cell keeps its state while its row and column are the same. */
+  key: string;
+  /** In points. */
+  width: f64;
+  /** What stands in it. One element of core's with `style`, no component: this is what costs least. */
+  text?: (item: T, row: i64) => string;
+  /** Or any element, in a box with `style`. */
+  cell?: (item: T, row: i64) => Element;
+  /** Of its cells; its width is the column's. */
+  style?: Style;
+  head?: () => Element;
+};
+
+/** What there is of a grid, as of the last frame. */
+export struct DataGridView {
+  readonly rows: ListView;
+  /** The columns that are seen beside the fixed ones, from and to (this one not). */
+  readonly from: i64;
+  readonly to: i64;
+}
+
+/** What a `ref` on a `DataGrid` gives. */
+export class DataGridHandle {
+  readonly #rows: Rows;
+  readonly #columns: Columns;
+
+  constructor(rows: Rows, columns: Columns) {
+    [this.#rows, this.#columns] = [rows, columns];
+  }
+
+  /** Scrolls to a cell, whether it exists or not, in the next frame. As little as possible when `align` isn't said. */
+  scrollToCell(row: i64, column: i64, options: { align?: ScrollBlock } = {}): void {
+    this.#columns.goTo(column, options.align ?? "nearest");
+    this.#rows.goTo(row, options.align ?? "nearest");
+  }
+
+  /** So many points further right and down, in the next frame. */
+  scrollBy(x: f64, y: f64): void {
+    this.#columns.goBy(x);
+    this.#rows.goBy(y);
+  }
+
+  get view(): DataGridView {
+    const [from, to] = this.#columns.seen;
+    return { rows: this.#rows.view, from, to };
+  }
+}
+
+export type DataGridProps<T> = {
+  items: T[];
+  columns: DataGridColumn<T>[];
+  /** So many columns stay at the left edge. */
+  fixed?: i64;
+  /**
+   * How high a row is: all the same, or each what this says of it. No cell is measured, so a row is as high whichever of its
+   * columns are there. The function is asked once for each row, and again for those that are there when the grid renders.
+   */
+  itemSize: f64 | ((item: T, row: i64) => f64);
+  keyExtractor?: (item: T, row: i64) => string;
+  /** Of each row's box, and of the box of its fixed cells, which needs a background: the others go under it. */
+  rowStyle?: Style;
+  fixedStyle?: Style;
+  /** Of the row of heads. */
+  headStyle?: Style;
+  /** The grid's box. It needs a size: its own, or by `grow` or its parent. */
+  style?: Style;
+  label?: string;
+  ref?: Ref<DataGridHandle> | Told<DataGridHandle>;
+};
+
+/** What of the columns doesn't depend on the type of the items: what a cell shows, and the looks. */
+class Across {
+  readonly widths: f64[];
+  readonly fixed: i64;
+  readonly head: ((column: i64) => Element) | null;
+  readonly cell: (row: i64, column: i64) => Element;
+  readonly high: (row: i64) => f64;
+  /** Of a row, of the box of its fixed cells, and of the row of heads. */
+  readonly row: Style;
+  readonly stays: Style;
+  readonly heads: Style;
+
+  constructor(
+    widths: f64[],
+    fixed: i64,
+    head: ((column: i64) => Element) | null,
+    cell: (row: i64, column: i64) => Element,
+    high: (row: i64) => f64,
+    looks: [Style, Style, Style],
+  ) {
+    [this.widths, this.fixed, this.head, this.cell, this.high] = [widths, fixed, head, cell, high];
+    [this.row, this.stays, this.heads] = looks;
+  }
+}
+
+const NOTHING: Style = {};
+const PLAIN_ROW: Style = { direction: "row", align: "center", shrink: 0.0 };
+
+/** The box of a column's cells. */
+function boxOf(style: Style | undefined, width: f64): Style {
+  return over(style ?? NOTHING, { width, shrink: 0.0 });
+}
+
+export function DataGrid<T>(p: DataGridProps<T>): Element {
+  const [items, columns, size] = [p.items, p.columns, p.itemSize];
+  const boxes = columns.map((c) => boxOf(c.style, c.width));
+  const head = (column: i64): Element => (
+    <view key={columns[column].key} style={boxes[column]}>
+      {columns[column].head?.()}
+    </view>
+  );
+  const cell = (row: i64, column: i64): Element => {
+    const c = columns[column];
+    const text = c.text;
+    return text !== undefined ? (
+      <text key={c.key} style={boxes[column]}>
+        {text(items[row], row)}
+      </text>
+    ) : (
+      <view key={c.key} style={boxes[column]}>
+        {c.cell?.(items[row], row)}
+      </view>
+    );
+  };
+  const across = new Across(
+    columns.map((c) => c.width),
+    p.fixed ?? 0,
+    columns.some((c) => c.head !== undefined) ? head : null,
+    cell,
+    (row) => typeof size === "number" ? size : size(items[row], row),
+    [
+      over(PLAIN_ROW, p.rowStyle),
+      over(over(PLAIN_ROW, p.fixedStyle), { sticks: "left" }),
+      over(over(PLAIN_ROW, p.headStyle), { sticks: "top" }),
+    ],
+  );
+  return (
+    <Gridded
+      source={sourceOf<T>(items, p.keyExtractor)}
+      same={typeof size === "number" ? size : null}
+      across={across}
+      style={p.style ?? NOTHING}
+      label={p.label}
+      ref={p.ref}
+    />
+  );
+}
+
+const Gridded = component<{
+  source: Source;
+  /** How high all rows are; null: `across.high` says it of each. */
+  same: f64 | null;
+  across: Across;
+  style: Style;
+  label: string | undefined;
+} & Define.Expose<DataGridHandle>>(({ props, onMounted, onUnmounted, expose }) => {
+  const [rows, columns] = [new Rows(), new Columns()];
+  const [box, body] = [ref<UiElement>(), ref<UiElement>()];
+  expose(new DataGridHandle(rows, columns));
+  onMounted(() => {
+    const place = box.current?.place ?? null;
+    rows.attach(place, body.current?.place ?? null);
+    const s = place === null ? null : elements.scroller(place.id);
+    const down = s?.arrange ?? null;
+    if (s !== null && down !== null) {
+      s.arrange = (s, focused, held) => {
+        const at = focused === NONE ? -1 : columnOf(columns, body.current?.place ?? null, focused);
+        const others = columns.arrange(s, widest(s.place), at);
+        return down(s, focused, held) || others;
+      };
+    }
+  });
+  onUnmounted(() => {
+    rows.end();
+  });
+  return () => {
+    const [source, across, same] = [props.source, props.across, props.same];
+    columns.take(across.widths, across.fixed);
+    rows.sizes = same === null ? across.high : null;
+    rows.measures = same === null;
+    if (same !== null) {
+      rows.estimate = same;
+    }
+    source.render = (row) => <Cells across={across} columns={columns} row={row} />;
+    return (
+      <view ref={box} label={props.label} style={over(props.style, { scroll: "both" })}>
+        <view style={{ width: columns.total, shrink: 0.0 }}>
+          {across.head !== null && <Heads across={across} columns={columns} />}
+          <Body rows={rows} source={source} place={body} />
+        </view>
+      </view>
+    );
+  };
+});
+
+/** The column whose cell has the element `id` in it; -1: none, or a fixed one, which is always there. */
+function columnOf(columns: Columns, body: Place | null, id: i32): i64 {
+  const t = elements.tree;
+  // Of the boxes from the body down: the row's wrapper, its line, and in that the cell.
+  let [wrapper, inner, cell] = [NONE, NONE, NONE];
+  let n = id;
+  while (n !== NONE && (body === null || n !== body.id)) {
+    if (!t.contents[n]) {
+      [cell, inner, wrapper] = [inner, wrapper, n];
+    }
+    n = t.parent[n];
+  }
+  if (n === NONE || cell === NONE || elements.style[cell].sticks !== undefined) {
+    return -1;
+  }
+  let i: i64 = 0;
+  for (let c = t.first[t.parent[cell]]; c !== cell; c = t.next[c]) {
+    i += 1;
+  }
+  return i < columns.parts.length ? columns.parts[i].row : -1;
+}
+
+/** The width of the window around `place`: no more of it is seen. */
+function widest(place: Place): f64 {
+  const t = elements.tree;
+  let root = place.id;
+  while (t.parent[root] !== NONE) {
+    root = t.parent[root];
+  }
+  return t.width[root];
+}
+
+function line(columns: Columns, stays: Style, cell: (column: i64) => Element): Element {
+  const _ = columns.version.value;
+  const fixed: Element[] = [];
+  for (let c: i64 = 0; c < columns.fixed; c++) {
+    fixed.push(cell(c));
+  }
+  let rooms: i64 = 0;
+  return (
+    <>
+      {fixed.length > 0 && <view style={stays}>{fixed}</view>}
+      {columns.parts.map((p) => {
+        if (p.row < 0) {
+          rooms += 1;
+          return <view key={`\u0000${rooms}`} style={{ width: p.room, shrink: 0.0 }} />;
+        }
+        return cell(p.row);
+      })}
+    </>
+  );
+}
+
+const Heads = component<{ across: Across; columns: Columns }>(
+  ({ props }) => () => {
+    const head = props.across.head;
+    return (
+      <view style={props.across.heads}>
+        {head !== null && line(props.columns, props.across.stays, head)}
+      </view>
+    );
+  },
+);
+
+const Cells = component<{ across: Across; columns: Columns; row: i64 }>(
+  ({ props }) => () => {
+    const [across, row] = [props.across, props.row];
+    return (
+      <view style={over(across.row, { height: across.high(row) })}>
+        {line(props.columns, across.stays, (column) => across.cell(row, column))}
+      </view>
+    );
+  },
+);

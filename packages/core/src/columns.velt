@@ -1,0 +1,153 @@
+// core (internal): `Columns`, which columns of a `DataGrid` exist, and where. The grid's scroller asks it after each layout,
+// in the same step as `Rows`: what comes in across and down is there in one more render, not in two.
+//
+// Widths are given and never learnt from what comes and goes: a wider cell would make rows lower, those would bring others,
+// and so on.
+
+import { Signal, signal } from "velvet-reactive";
+import { ScrollBlock } from "./element";
+import { sameParts, Part } from "./rows";
+import { placed, Scroller } from "./scroller";
+
+/** So many exist beside those seen: one that comes into view was made a frame earlier. */
+const MORE: i64 = 1;
+/** Less than this (points) is no distance. */
+const HAIR: f64 = 0.001;
+
+export class Columns {
+  /** Those that scroll and exist, and the room between them and before them, from the left. */
+  parts: Part[] = [];
+  readonly version: Signal<i64> = signal<i64>(0);
+  /** So many stay at the left edge. */
+  fixed: i64 = 0;
+  /** Where each starts; one more, where the last one ends. */
+  #starts: f64[] = [0.0];
+  /** As of the last `arrange`: how far it is scrolled, and how much of it is seen. */
+  #at: f64 = 0.0;
+  #view: f64 = 0.0;
+  /** The one that has the focus in it: it stays. -1: none. */
+  #focused: i64 = -1;
+  /** So many points further, or the one it is to go to (-1: none), in the next frame. */
+  #by: f64 = 0.0;
+  #goal: i64 = -1;
+  #block: ScrollBlock = "nearest";
+
+  get count(): i64 {
+    return (this.#starts.length as i64) - 1;
+  }
+
+  /** All of them together. */
+  get total(): f64 {
+    return this.#starts[this.count];
+  }
+
+  get #edge(): f64 {
+    return this.#starts[this.fixed];
+  }
+
+  /** In the grid's render, before its rows'. */
+  take(widths: f64[], fixed: i64): void {
+    const starts: f64[] = [0.0];
+    let at = 0.0;
+    for (const w of widths) {
+      at += Math.max(0.0, w);
+      starts.push(at);
+    }
+    const count: i64 = widths.length;
+    this.#starts = starts;
+    this.fixed = fixed < 0 ? 0 : fixed > count ? count : fixed;
+    const _ = this.#plan(this.#at);
+  }
+
+  goTo(column: i64, block: ScrollBlock): void {
+    this.#goal = column;
+    this.#block = block;
+  }
+
+  goBy(points: f64): void {
+    this.#by += points;
+  }
+
+  /** The columns seen, wholly or in part, but for the fixed ones: from and to (this one not). */
+  get seen(): [i64, i64] {
+    const [from, to] = [this.#at + this.#edge, this.#at + this.#view];
+    if (this.fixed >= this.count || to <= from + HAIR) {
+      return [this.fixed, this.fixed];
+    }
+    return [this.#find(from + HAIR), this.#find(to - HAIR) + 1];
+  }
+
+  /** After a layout, before the rows' turn: true when others are to be there, and it has to be rendered again. */
+  arrange(s: Scroller, most: f64, focused: i64): bool {
+    const x = s.x;
+    this.#view = Math.min(x.view, most);
+    this.#focused = focused;
+    let at = x.at + this.#by;
+    this.#by = 0.0;
+    if (this.#goal >= 0 && this.count > 0) {
+      const goal = this.#goal < this.count ? this.#goal : this.count - 1;
+      if (goal >= this.fixed) {
+        const [near, far] = s.covered(false);
+        const start = this.#starts[goal] - near - this.#edge;
+        const view = x.view - near - far - this.#edge;
+        at = placed(at, view, start, this.#starts[goal + 1] - this.#starts[goal], this.#block);
+      }
+    }
+    this.#goal = -1;
+    x.go(at);
+    this.#at = x.at;
+    if (!this.#plan(this.#at)) {
+      return false;
+    }
+    this.version.value += 1;
+    return true;
+  }
+
+  /** The one at `at`, or the nearest that isn't fixed. */
+  #find(at: f64): i64 {
+    let [low, high] = [this.fixed, this.count - 1];
+    while (low < high) {
+      const mid = (low + high + 1) / 2;
+      if (this.#starts[mid] <= at) {
+        low = mid;
+      } else {
+        high = mid - 1;
+      }
+    }
+    return low;
+  }
+
+  /** True: others than before. */
+  #plan(at: f64): bool {
+    const parts: Part[] = [];
+    if (this.fixed < this.count) {
+      const first = this.#find(at + this.#edge + HAIR) - MORE;
+      const last = this.#find(at + this.#view - HAIR) + MORE;
+      const from = first < this.fixed ? this.fixed : first;
+      const to = last < this.count ? last : this.count - 1;
+      const kept = this.#focused >= this.fixed && this.#focused < this.count ? this.#focused : -1;
+      let next = this.fixed;
+      const add = (column: i64): void => {
+        if (column > next) {
+          parts.push({ row: -1, room: this.#starts[column] - this.#starts[next] });
+        }
+        parts.push({ row: column, room: 0.0 });
+        next = column + 1;
+      };
+      if (kept >= 0 && kept < from) {
+        add(kept);
+      }
+      for (let c = from; c <= to; c++) {
+        add(c);
+      }
+      if (kept > to) {
+        add(kept);
+      }
+    }
+    if (sameParts(parts, this.parts)) {
+      return false;
+    }
+    this.parts = parts;
+    return true;
+  }
+}
