@@ -1,0 +1,446 @@
+// kit: `TreeView`, nodes in nodes. What is open is one list of rows, each of which knows how deep it is, and of which only those
+// seen exist.
+//
+// Its box has the focus and means a node, as a `Table`'s does; what is chosen is chosen as there (`choosing.velt`).
+
+import {
+  component,
+  computed,
+  Computed,
+  Define,
+  Element,
+  Finder,
+  Key,
+  List,
+  ListHandle,
+  Model,
+  Ref,
+  ref,
+  signal,
+  Style,
+  UiElement,
+  UiEvent,
+  useLater,
+} from "velvet";
+import { Choice, Held, Marked, NOT_TAKEN, Rows, TableChosen, TableSelection } from "./choosing";
+import { Hue, ink, ring, Size, SOFT, soft, SOFT_HOVER, step, textSize } from "./hue";
+import { chevronOf } from "./select";
+import { Open, openOf } from "./open";
+import { Look, over, Skin, useSkin } from "./skin";
+
+type LookProps = {
+  /** "none" when not said. */
+  selection?: TableSelection;
+  color?: Hue;
+  size?: Size;
+  /** The tree's name, for a reader. */
+  label?: string;
+  /** It needs a height: its own, or by `grow` or what it is in. */
+  style?: Style;
+};
+
+export type TreeViewProps<T> = LookProps & {
+  /** The outermost. */
+  items: T[];
+  /** What tells a node from all others, wherever it is. */
+  itemKey: (item: T) => string;
+  /** What is shown, and found by typing. */
+  itemLabel: (item: T) => string;
+  /**
+   * What is in a node: null when it is no branch. Asked of every node whose branch is open, also when it is closed itself, to
+   * know what is a branch, and again whenever something opens or closes: so give a list that is there, and read no folder here.
+   */
+  itemChildren: (item: T) => T[] | null;
+  /**
+   * What is chosen, at first `{ all: false, keys: [] }`. `all` means every node there is, also in branches that are closed. A
+   * node that is folded away stays chosen.
+   */
+  model?: () => TableChosen;
+  onValueChange?: (chosen: TableChosen) => void;
+  /** The keys of the branches that are open. One that is in a closed one is open again with that. */
+  "model:expanded"?: () => string[];
+  /** At first, without that model. */
+  defaultExpanded?: string[];
+  onExpandedChange?: (keys: string[]) => void;
+  /** A press on a node, and Enter. The press chooses it as well, where nodes can be chosen. */
+  onItemPress?: (item: T) => void;
+  slots?: { item?: (item: T) => Element };
+};
+
+function heightOf(look: Look): f64 {
+  return Math.round(look.theme.unit * step(look.size, [5.0, 6.0, 7.0, 8.0, 9.0]));
+}
+
+function boxOf(skin: Skin, look: Look): Style {
+  return skin.style(`tree ${look.color} ${look.size}`, (t, looks) => {
+    const base: Style = {
+      radius: t.radius,
+      fontSize: textSize(t, look.size),
+      focus: { shadow: ring(t) },
+    };
+    return looks.tree?.(base, look) ?? base;
+  });
+}
+
+function nodeOf(skin: Skin, look: Look, chosen: bool, meant: bool): Style {
+  return skin.style(`tree item ${look.color} ${look.size} ${chosen} ${meant}`, (t, looks) => {
+    const fill = ink(t, look.color).fill;
+    const by = (chosen ? SOFT : 0.0) + (meant ? SOFT_HOVER * 0.5 : 0.0);
+    const base: Style = {
+      direction: "row",
+      align: "center",
+      gap: t.space,
+      height: heightOf(look),
+      paddingX: t.space,
+      radius: t.radius,
+      background: by > 0.0 ? soft(t, fill, by) : undefined,
+      hover: chosen || meant ? undefined : { background: soft(t, fill, SOFT * 0.5) },
+      textWrap: "nowrap",
+    };
+    return looks.treeItem?.(base, look) ?? base;
+  });
+}
+
+/** What a node is further in than the outermost. In a narrow tree at most two fifths of it, so that its text can be read. */
+function indentOf(skin: Skin, deep: i64): Style {
+  return skin.style(
+    `tree indent ${deep}`,
+    (t) => ({ width: (deep as f64) * t.space * 2.0 - t.space, maxWidth: "40%", shrink: 0.0 }),
+  );
+}
+
+/** Where the sign of a branch stands, and as much room before a leaf. */
+function signOf(skin: Skin, look: Look): Style {
+  return skin.style(
+    `tree sign ${look.size}`,
+    (t) => ({
+      width: t.unit * step(look.size, [3.0, 3.5, 4.0, 4.5, 5.0]),
+      alignSelf: "stretch",
+      align: "center",
+      justify: "center",
+      shrink: 0.0,
+    }),
+  );
+}
+
+/** The chevron of a `Select`, to the side. */
+const CLOSED: Style = { rotate: -45.0, translate: { x: -1.0 } };
+
+/** What the nodes ask, and what the keys do. */
+class Tree {
+  readonly choice: Choice;
+  readonly handle: Ref<ListHandle> = ref<ListHandle>();
+  /** The node that is meant, for a reader. */
+  readonly meant: Ref<UiElement> = ref<UiElement>();
+  readonly skin: Computed<Skin>;
+  readonly #chosen: Computed<Marked>;
+  readonly #finder: Finder;
+  readonly #write: (keys: string[]) => void;
+  /** The branches that are open, those too that aren't to be seen. */
+  readonly expanded: () => string[];
+  open: Open = new Open();
+  look: Look;
+  #focused: bool = false;
+
+  constructor(
+    choice: Choice,
+    skin: Computed<Skin>,
+    chosen: Computed<Marked>,
+    finder: Finder,
+    look: Look,
+    expanded: () => string[],
+    write: (keys: string[]) => void,
+  ) {
+    [this.choice, this.skin, this.#chosen, this.#finder] = [choice, skin, chosen, finder];
+    [this.look, this.expanded, this.#write] = [look, expanded, write];
+  }
+
+  /**
+   * The nodes that are to be seen from now on. When the one that is meant isn't among them any more, as the app has closed a
+   * branch or taken it away, the nearest branch around it is meant, or else what stood after it, or before.
+   */
+  take(open: Open, rows: Rows): void {
+    const [choice, old, row] = [this.choice, this.open, this.choice.row];
+    [this.open, choice.rows] = [open, rows];
+    if (choice.row >= 0 || open.keys.length === 0) {
+      return;
+    }
+    if (row < 0) {
+      // There was nothing yet, and the keys are here.
+      if (this.#focused) {
+        choice.mean(0);
+      }
+      return;
+    }
+    const there = new Set(open.keys);
+    let to = old.parent[row];
+    while (to >= 0 && !there.has(old.keys[to])) {
+      to = old.parent[to];
+    }
+    for (let i = row + 1; to < 0 && i < (old.keys.length as i64); i++) {
+      to = there.has(old.keys[i]) ? i : -1;
+    }
+    for (let i = row - 1; to < 0 && i >= 0; i--) {
+      to = there.has(old.keys[i]) ? i : -1;
+    }
+    choice.mean(to < 0 ? 0 : open.keys.indexOf(old.keys[to]) as i64);
+  }
+
+  isChosen(name: string): bool {
+    const { all, keys } = this.#chosen.value;
+    return keys.has(name) !== all;
+  }
+
+  /** Opens the branch at `row`, or closes it. What was meant in it is gone then: the branch is meant. */
+  toggle(row: i64): void {
+    const [name, now] = [this.open.keys[row], this.expanded()];
+    if (this.open.open[row]) {
+      for (let at = this.choice.row; at >= 0; at = this.open.parent[at]) {
+        if (at === row) {
+          this.choice.mean(row);
+          break;
+        }
+      }
+      this.#write(now.filter((k) => k !== name));
+    } else {
+      this.#write([...now, name]);
+    }
+  }
+
+  #go(row: i64): void {
+    this.choice.mean(row);
+    this.#show(row);
+  }
+
+  #show(row: i64): void {
+    this.handle.current?.scrollToIndex(row, { align: "nearest" });
+  }
+
+  focus(inside: bool): void {
+    this.#focused = inside;
+    if (inside && this.choice.row < 0 && this.open.keys.length > 0) {
+      this.choice.mean(0);
+    }
+  }
+
+  key(e: UiEvent): void {
+    if (this.#focused && this.#goes(e)) {
+      e.stop();
+    }
+  }
+
+  #goes(e: UiEvent): bool {
+    if (e.key === Key.Space && this.#finder.finding) {
+      // It is a letter of what is being typed.
+      return false;
+    }
+    const row = this.choice.row;
+    if (e.mods === 0 && row >= 0 && (e.key === Key.Right || e.key === Key.Left)) {
+      const { branch, open, parent } = this.open;
+      if (e.key === Key.Right && branch[row] && !open[row]) {
+        this.toggle(row);
+      } else if (
+        e.key === Key.Right && row + 1 < (parent.length as i64) && parent[row + 1] === row
+      ) {
+        this.#go(row + 1);
+      } else if (e.key === Key.Left && open[row]) {
+        this.toggle(row);
+      } else if (e.key === Key.Left && parent[row] >= 0) {
+        this.#go(parent[row]);
+      }
+      return true;
+    }
+    const view = this.handle.current?.view;
+    const went = this.choice.key(e, view?.from ?? 0, view?.to ?? 0);
+    if (went >= 0) {
+      this.#show(went);
+    }
+    return went !== NOT_TAKEN;
+  }
+
+  /** Letters find a node among those that are to be seen; "*" opens all branches beside the one that is meant. */
+  typed(e: UiEvent): void {
+    const row = this.choice.row;
+    if (!this.#focused || row < 0) {
+      return;
+    }
+    if (e.text === "*") {
+      const { keys, parent, branch, open } = this.open;
+      const more = keys.filter((_, i) => parent[i] === parent[row] && branch[i] && !open[i]);
+      if (more.length > 0) {
+        this.#write([...this.expanded(), ...more]);
+      }
+      e.stop();
+      return;
+    }
+    const to = this.#finder.find(e.text, this.open.keys.length, row, this.open.textOf);
+    if (to >= 0) {
+      this.#go(to);
+      e.stop();
+    }
+  }
+
+  press(row: i64, e: UiEvent): void {
+    this.choice.pressed(row, e);
+  }
+}
+
+const Twig = component<{ tree: Tree; name: string; row: i64; open: Open }>(
+  ({ props }) => {
+    const chosen = computed(() => props.tree.isChosen(props.name));
+    const meant = computed(() => props.tree.choice.meant.value === props.name);
+    return () => {
+      const { tree, row, open } = props;
+      const [s, look] = [tree.skin.value, tree.look];
+      const arrow = chevronOf(s, look);
+      const branch = open.branch[row];
+      return (
+        <view
+          ref={meant.value ? tree.meant : undefined}
+          role="treeitem"
+          label={open.textOf(row)}
+          level={open.deep[row] + 1}
+          index={open.at[row]}
+          count={open.of[row]}
+          expanded={branch ? open.open[row] : undefined}
+          selected={tree.choice.selection === "none" ? undefined : chosen.value}
+          focusable={false}
+          onPress={(e) => tree.press(row, e)}
+          style={nodeOf(s, look, chosen.value, meant.value)}
+        >
+          {open.deep[row] > 0 && <view style={indentOf(s, open.deep[row])} />}
+          {branch ? (
+            <view style={signOf(s, look)} silent focusable={false} onPress={() => tree.toggle(row)}>
+              <view style={open.open[row] ? arrow : over(arrow, CLOSED)} />
+            </view>
+          ) : (
+            <view style={signOf(s, look)} />
+          )}
+          {open.shown(row)}
+        </view>
+      );
+    };
+  },
+  { name: "TreeView node" },
+);
+
+type UntypedProps = LookProps & Define.Model<TableChosen> & {
+  "model:expanded"?: () => string[];
+  expanded?: Model<string[]>;
+  first: string[];
+  open: (keys: Set<string>) => Open;
+  onValueChange?: (chosen: TableChosen) => void;
+  onExpandedChange?: (keys: string[]) => void;
+};
+
+const Untyped = component<UntypedProps>(
+  ({ props }) => {
+    const skin = useSkin();
+    const own = signal<Held>(new Held({ all: false, keys: [] }));
+    const read = (): TableChosen => props.model?.value ?? own.value.value;
+    const choice = new Choice(read, (chosen) => {
+      const model = props.model;
+      if (model === undefined) {
+        own.value = new Held(chosen);
+      } else {
+        model.value = chosen;
+      }
+      props.onValueChange?.(chosen);
+    });
+    // What is in closed branches isn't among the rows.
+    choice.whole = false;
+    const ownOpen = signal<string[]>(props.first);
+    const expanded = (): string[] => props.expanded?.value ?? ownOpen.value;
+    const lookNow = (): Look => ({
+      theme: skin.value.theme,
+      color: props.color ?? "primary",
+      variant: "soft",
+      size: props.size ?? "md",
+    });
+    const tree = new Tree(
+      choice,
+      skin,
+      computed(() => new Marked(read())),
+      new Finder(useLater()),
+      lookNow(),
+      expanded,
+      (keys) => {
+        const model = props.expanded;
+        if (model === undefined) {
+          ownOpen.value = keys;
+        } else {
+          model.value = keys;
+        }
+        props.onExpandedChange?.(keys);
+      },
+    );
+    return () => {
+      const open = props.open(new Set(expanded()));
+      tree.look = lookNow();
+      tree.take(open, new Rows(open.keys.length, (row) => open.keys[row], open.press));
+      choice.selection = props.selection ?? "none";
+      return (
+        <view
+          role="tree"
+          label={props.label}
+          multiple={choice.selection === "many" ? true : undefined}
+          activeItem={tree.meant}
+          focusable
+          onFocus={() => tree.focus(true)}
+          onBlur={() => tree.focus(false)}
+          onKey={(e) => tree.key(e)}
+          onText={(e) => tree.typed(e)}
+          style={over(boxOf(skin.value, tree.look), props.style)}
+        >
+          <List
+            ref={tree.handle}
+            role="none"
+            items={open.keys}
+            keyExtractor={(name) => name}
+            estimatedItemSize={heightOf(tree.look)}
+            renderItem={(name, row) => <Twig tree={tree} name={name} row={row} open={open} />}
+            style={{ grow: 1.0, basis: 0.0 }}
+          />
+        </view>
+      );
+    };
+  },
+  { name: "TreeView" },
+);
+
+/**
+ * ```tsx
+ * <TreeView
+ *   label="Files"
+ *   items={files}
+ *   itemKey={(f) => f.path}
+ *   itemLabel={(f) => f.name}
+ *   itemChildren={(f) => f.files}
+ *   selection="one"
+ *   model={() => state.chosen}
+ *   model:expanded={() => state.open}
+ *   style={{ grow: 1.0 }}
+ * />
+ * ```
+ *
+ * Right opens a branch, and in an open one goes to the first in it; Left closes it, and from any other node goes to the branch it
+ * is in. `*` opens all branches beside the one that is meant. Letters find a node. The other keys go and choose as in a `Table`:
+ * Control and A chooses all there are, closed branches too; Shift with an end only what is open.
+ */
+export function TreeView<T>(p: TreeViewProps<T>): Element {
+  return (
+    <Untyped
+      open={(keys) => openOf<T>(p, keys)}
+      first={p.defaultExpanded ?? []}
+      selection={p.selection}
+      color={p.color}
+      size={p.size}
+      label={p.label}
+      style={p.style}
+      model={p.model}
+      model:expanded={p["model:expanded"]}
+      onValueChange={p.onValueChange}
+      onExpandedChange={p.onExpandedChange}
+    />
+  );
+}
