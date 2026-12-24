@@ -335,6 +335,7 @@ fn spot_reaches(number: u32, at: vec3f, n: vec3f, to: vec3f) -> f32 {
 /** What is between things, for whoever has `view`, `lights`, `mirrored` and `smoothly`. */
 const AROUND = `
 // The way from a place to the light \`i\`, and how much of that gets so far, but for shadows; 0: it doesn't reach it.
+// (\`lit_by\` has the same written out: a change here is one there.)
 fn falling(i: u32, at: vec3f) -> vec4f {
   // First what is cheap: each lamp of the cell comes here, and most don't reach this very place.
   let place = vec4f(lights[i].at, lights[i].end);
@@ -550,20 +551,37 @@ fn lit_by(i: u32, s: Side, at: vec3f, n: vec3f) -> vec3f {
     }
     return thrown(s, to, 1.0 - 2.0 * fract(light.kind)) * light.color * reach;
   }
-  let there = falling(i, at);
-  let nol = dot(s.normal, there.xyz);
-  if (there.w <= 0.0 || nol <= 0.0) {
+  // The same as \`falling\`, and any change is for both. It is written out as most lamps of a cell don't reach this very
+  // place, and are to leave with the least: by a call many lamps took up to 10 % longer on an Intel card.
+  let d = light.at - at;
+  let far = dot(d, d);
+  let past = far * light.end * light.end;
+  if (past >= 1.0) {
     return vec3f(0.0);
   }
-  var reach = there.w;
+  let to = d * inverseSqrt(max(far, 1e-12));
+  let nol = dot(s.normal, to);
+  if (nol <= 0.0) {
+    return vec3f(0.0);
+  }
+  let left = clamp(1.0 - past * past, 0.0, 1.0);
+  var reach = left * left / max(far, 1e-4);
+  if (light.kind >= 2.0) {
+    let off = to - light.back.xyz;
+    let cone = clamp(light.start - 0.5 * dot(off, off) * light.slope, 0.0, 1.0);
+    reach *= cone * cone;
+    if (reach <= 0.0) {
+      return vec3f(0.0);
+    }
+  }
   if (light.shadow > 1.0) {
-    reach *= spot_reaches(u32(light.shadow), at, n, there.xyz);
+    reach *= spot_reaches(u32(light.shadow), at, n, to);
   }
   // Of many lamps without highlights it pays to leave them out.
   if (fract(light.kind) > 0.0) {
     return s.inside / PI * nol * light.color * reach;
   }
-  return thrown(s, there.xyz, 1.0) * light.color * reach;
+  return thrown(s, to, 1.0) * light.color * reach;
 }
 OBJECT
 PIXEL
@@ -572,10 +590,7 @@ MAPS
 @fragment fn fs(in: V, @builtin(front_facing) front: bool) -> P {
   let m = materials[in.material];
   let v = direction(view.eye.xyz - in.at * view.eye.w, vec3f(0.0, 0.0, 1.0));
-  let flat_n = direction(in.normal, v) * select(-1.0, 1.0, front);
-  // Where the surface bends within a pixel, its highlight is spread, or it would sparkle.
-  let bends = max(abs(dpdx(flat_n)), abs(dpdy(flat_n)));
-  let bend = max(max(bends.x, bends.y), bends.z);
+  LEANS
   let l = LOOKS;
   let sharp = fwidth(l.color.a);
   let a = max(l.color.a, m.opaque);
@@ -621,6 +636,14 @@ fn light_from(l: Surface, flat_n: vec3f, bend: f32, v: vec3f, at: vec3f, pixel: 
 }
 OWN`;
 
+/** How a surface stands to the eye. */
+const LEANS = `let flat_n = direction(in.normal, v) * select(-1.0, 1.0, front);
+  // Where the surface bends within a pixel, its highlight is spread, or it would sparkle.
+  let bends = max(abs(dpdx(flat_n)), abs(dpdy(flat_n)));
+  let bend = max(max(bends.x, bends.y), bends.z);`;
+/** One that no light falls on, and no shader of the app's asks: nobody needs to know. */
+const NO_LEANS = "let flat_n = vec3f(0.0);\n  let bend = 0.0;";
+
 const PLAIN = `
 fn looks(m: Material, in: V, n: vec3f, facing: f32) -> Surface {
   return Surface(m.color * in.color, m.metal, m.roughness, m.glow, n, 1.0);
@@ -645,7 +668,7 @@ fn looks(m: Material, in: V, n: vec3f, facing: f32) -> Surface {
     glow *= textureSample(glow_map, again, in.uv).rgb;
   }
   return Surface(m.color * in.color * textureSample(color_map, again, in.uv), m.metal * mr.b, m.roughness * mr.g,
-    glow, bent(m, n, vec3f(bump.xy * m.bumps, bump.z), in, facing), open);
+    glow, BENT, open);
 }
 // A bump's direction in the world. Without tangents they come from how the image lies on the surface. Seen from
 // behind (\`facing\` -1) all of it is turned round, not only \`n\`: a hill is a hollow there.
@@ -683,7 +706,11 @@ export function surfaceShader(look: i64, samples: i32): string {
   const facing = "select(-in.side, in.side, front)";
   const looks = `looks(m, in, flat_n, ${facing})`;
   const mine = own?.lights ?? false ? "own_shine(l, in.material)" : null;
+  const unlit = (look & Look.Unlit) !== 0;
+  const seen = !unlit || own !== null;
   return SURFACE.replace("MAPS", (look & Look.Maps) !== 0 ? MAPPED : PLAIN)
+    .replace("LEANS", seen ? LEANS : NO_LEANS)
+    .replace("BENT", seen ? "bent(m, n, vec3f(bump.xy * m.bumps, bump.z), in, facing)" : "n")
     .replace("OPEN_MAP", (look & Look.OpenMap) !== 0 ? "true" : "false")
     .replace("GLOW_MAP", (look & Look.GlowMap) !== 0 ? "true" : "false")
     .replace("MORE", own === null ? "" : OWN_MORE)
@@ -694,7 +721,7 @@ export function surfaceShader(look: i64, samples: i32): string {
     .replace("SHINES", mine ?? "light_from(l, flat_n, bend, v, in.at, in.pos.xy)")
     .replace("PIXEL", holes ? HOLED : WHOLE)
     .replace("OBJECT", objectOf((look & Look.Bones) !== 0, 14))
-    .replace("UNLIT", (look & Look.Unlit) !== 0 ? "true" : "false")
+    .replace("UNLIT", unlit ? "true" : "false")
     .replaceAll("ADDS", (look & Look.Adds) !== 0 ? "true" : "false")
     .replace("RESULT", result);
 }
