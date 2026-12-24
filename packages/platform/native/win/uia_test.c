@@ -66,9 +66,8 @@ static void do_it(void (*run)(void)) {
   fprintf(stderr, "velvet: the test's reader got no answer for a minute\n");
   abort();
 }
-static int has_reader(void) {
+static int begin_reader(void) {
   static int tried;
-  if (!uia_only_tests()) return 0;
   if (!tried) {
     tried = 1;
     begins = CreateEventW(NULL, FALSE, FALSE, NULL);
@@ -80,6 +79,7 @@ static int has_reader(void) {
   }
   return walker != NULL;
 }
+static int has_reader(void) { return uia_only_tests() && begin_reader(); }
 
 // --- What is announced comes on a thread of UI Automation's.
 
@@ -144,7 +144,7 @@ static void hold(IUIAutomationElement *e) {
   IUIAutomationElement_AddRef(e);
   all[many++] = (known){is, e};
 }
-static void let_go(void) {
+static void let_go_of_all(void) {
   for (size_t i = 0; i < many; i++) IUIAutomationElement_Release(all[i].is);
   many = 0;
 }
@@ -154,13 +154,13 @@ static IUIAutomationElement *window_element(void) {
   return now.hwnd && SUCCEEDED(IUIAutomation5_ElementFromHandle(client, now.hwnd, &e)) ? e : NULL;
 }
 static void begin_to_listen(void) {
-  let_go();
+  let_go_of_all();
   IUIAutomationElement *top = window_element();
   now.done = top && SUCCEEDED(IUIAutomation5_AddNotificationEventHandler(client, top, TreeScope_Subtree, NULL, &ear));
   if (top) IUIAutomationElement_Release(top);
 }
 static void stop_listening(void) {
-  let_go();
+  let_go_of_all();
   IUIAutomation5_RemoveAllEventHandlers(client);
 }
 

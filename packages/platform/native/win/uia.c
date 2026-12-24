@@ -39,6 +39,7 @@ typedef struct {
   heard_tree *tree;
   HWND hwnd;
   int ours; // the HWND was made for this
+  int closes;
   thing *top;
   note *notes;
   size_t many, room;
@@ -431,11 +432,12 @@ CALL navigate(IRawElementProviderFragment *p, enum NavigateDirection to, IRawEle
   *out = give(thing_at(o.w, found), FRAGMENT);
   return S_OK;
 }
+// This and `top_of` answer for a node that is gone too: by them `UiaDisconnectProvider` finds who holds it.
 CALL runtime_id(IRawElementProviderFragment *p, SAFEARRAY **to) {
+  const thing *t = ((face *)(void *)p)->of;
   *to = NULL;
-  NODE(o);
-  if (o.top) return S_OK; // it is its window's
-  int32_t id[3] = {UiaAppendRuntimeId, (int32_t)(uint32_t)o.id, (int32_t)(uint32_t)((uint64_t)o.id >> 32)};
+  if (t->top) return S_OK; // it is its window's
+  int32_t id[3] = {UiaAppendRuntimeId, (int32_t)(uint32_t)t->id, (int32_t)(uint32_t)((uint64_t)t->id >> 32)};
   *to = SafeArrayCreateVector(VT_I4, 0, 3);
   for (LONG i = 0; *to && i < 3; i++) SafeArrayPutElement(*to, &i, &id[i]);
   return *to ? S_OK : E_OUTOFMEMORY;
@@ -458,10 +460,9 @@ CALL set_focus(IRawElementProviderFragment *p) {
   return S_OK;
 }
 CALL top_of(IRawElementProviderFragment *p, IRawElementProviderFragmentRoot **to) {
-  *to = NULL;
-  NODE(o);
-  *to = give(o.h->top, TOP);
-  return S_OK;
+  vui_window *w = ((face *)(void *)p)->of->w;
+  *to = w ? give(((heard *)w->heard)->top, TOP) : NULL;
+  return w ? S_OK : UIA_E_ELEMENTNOTAVAILABLE;
 }
 CALL from_point(IRawElementProviderFragmentRoot *p, double x, double y, IRawElementProviderFragment **to) {
   *to = NULL;
@@ -839,13 +840,19 @@ static note *new_note(heard *h) {
   h->notes[h->many] = (note){0};
   return &h->notes[h->many++];
 }
+// The tree has no more use for it. What a reader still holds of it says that it is gone.
+static void let_go(thing *t) {
+  if (t->users > 1 && uia.disconnect) uia.disconnect(simple_of(t));
+  t->w = NULL;
+  thing_release(&t->faces[SIMPLE]);
+}
 static void told(void *context, int64_t id, uint32_t changes, void **keeps) {
   heard *h = ((vui_window *)context)->heard;
   if (changes & HEARD_IS_GONE) {
     thing *t = *keeps;
     if (!t) return;
     *keeps = NULL;
-    t->w = NULL;
+    if (h->closes) return let_go(t);
     if (h->many_gone == h->room_gone) {
       h->room_gone = h->room_gone ? h->room_gone * 2 : 16;
       h->gone = realloc(h->gone, h->room_gone * sizeof *h->gone);
@@ -910,11 +917,7 @@ static void tell_node(vui_window *w, int64_t id, uint32_t changes) {
 static void tell_all(vui_window *w, int all) {
   heard *h = w->heard;
   int focus = 0;
-  // Nobody answers for them any more; what a reader still holds says that they are gone.
-  for (size_t i = 0; i < h->many_gone; i++) {
-    if (h->gone[i]->users > 1 && uia.disconnect) uia.disconnect(simple_of(h->gone[i]));
-    thing_release(&h->gone[i]->faces[SIMPLE]);
-  }
+  for (size_t i = 0; i < h->many_gone; i++) let_go(h->gone[i]);
   h->many_gone = 0;
   int listening = uia.listening();
   if (listening && all) tell_children(w, heard_root(h->tree));
@@ -971,18 +974,15 @@ void uia_listen(vui_window *w, HWND hwnd, int ours) {
 static void ignore(vui_window *w) {
   heard *h = w->heard;
   if (!h) return;
-  heard_close(h->tree, told, w);
-  // All that UI Automation has of this HWND goes.
-  h->top->w = NULL;
+  // All that UI Automation has of this HWND goes, the window last: the nodes are let go of while the tree is there.
   vui_ours++;
+  h->closes = 1;
+  heard_close(h->tree, told, w);
+  h->tree = heard_open();
   uia.answer(h->hwnd, 0, 0, NULL);
-  if (uia.disconnect) uia.disconnect(simple_of(h->top));
-  for (size_t i = 0; i < h->many_gone; i++) {
-    if (h->gone[i]->users > 1 && uia.disconnect) uia.disconnect(simple_of(h->gone[i]));
-    thing_release(&h->gone[i]->faces[SIMPLE]);
-  }
+  let_go(h->top);
+  heard_close(h->tree, told, w);
   vui_ours--;
-  thing_release(&h->top->faces[SIMPLE]);
   if (h->ours) DestroyWindow(h->hwnd);
   free(h->notes);
   free(h->gone);
@@ -995,6 +995,7 @@ void uia_ignore(vui_window *w) {
   vui_push(vui_event_of(w, VUI_HEARD));
   vui_wake(NULL);
 }
+IRawElementProviderFragmentRoot *uia_top(vui_window *w) { return give(((heard *)w->heard)->top, TOP); }
 int uia_message(vui_window *w, HWND hwnd, WPARAM wp, LPARAM lp, LRESULT *result) {
   if ((DWORD)lp != (DWORD)UiaRootObjectId || (only_tests && !w->heard) || !load()) return 0;
   // The first question is answered with an empty window: the program can't be called now. The tree follows in this turn.
@@ -1012,6 +1013,5 @@ void vui_os_heard(vui_window *w, int32_t what) {
   vui_ours++;
   // A reader that comes with the keyboard has not heard what has the focus in it.
   if (what == VUI_HEARD_FOCUS) tell_focus(w);
-  if (what == VUI_HEARD_TITLE) tell_node(w, heard_root(h->tree), HEARD_NEW_NAME);
   vui_ours--;
 }
