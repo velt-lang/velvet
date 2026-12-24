@@ -1,0 +1,314 @@
+// a11y (internal): `Sender`, which finds what changed in a tree since it was sent last, and writes only that.
+
+import { Bytes, HEAD, VERSION, writeNode } from "./bytes";
+import { Heard } from "./heard";
+
+/**
+ * Fills in what node `id` says; `into` is as a new one. False when the tree has no such node (any more): it was freed, or
+ * what is in it counts as in the node around it.
+ */
+export type Look = (id: i64, into: Heard) => bool;
+
+/** A node as it was sent last. */
+class Sent {
+  /** The node whose list it is in; 0: the root. */
+  parent: i64;
+  /** The last list that it was found in, by the number of its reading. */
+  found: i64 = 0;
+  /** The adapter has heard of it. */
+  told: bool = false;
+  /** It is among those to look at. */
+  marked: bool = false;
+  /** It is in a secret field; and that, or one itself. */
+  within: bool = false;
+  hides: bool = false;
+  readonly bytes: u8[] = [];
+  readonly children: i64[] = [];
+
+  constructor(parent: i64) {
+    this.parent = parent;
+  }
+}
+
+/**
+ * The tree as the adapter knows it. Whoever has the tree marks what may have changed, and calls `update` once a picture:
+ *
+ * ```ts
+ * sender.mark(id);
+ * const bytes = sender.update(root, focus, look);
+ * ```
+ *
+ * A new node needs no mark, only the node it is in. One that is in no list any more is gone, with all that is in it.
+ * There is one `Sender` for each window, and none while nobody listens.
+ */
+export class Sender {
+  readonly #sent: Map<i64, Sent> = new Map<i64, Sent>();
+  readonly #heard: Heard = new Heard();
+  readonly #out: Bytes = new Bytes();
+  /** Nodes to look at: those marked, and in an update those new. */
+  readonly #next: i64[] = [];
+  /** Those written in this update, and where each begins. */
+  readonly #written: i64[] = [];
+  readonly #starts: i64[] = [];
+  /** Those that a list has no more, and whose list it was. */
+  readonly #left: i64[] = [];
+  readonly #leftBy: i64[] = [];
+  readonly #gone: i64[] = [];
+  #root: i64 = 0;
+  #focus: i64 = 0;
+  #lists: i64 = 0;
+  #number: i32 = 0;
+
+  /** That of the update given last; 0: none was. The next is one more, and after `LAST` comes 1. */
+  get number(): i32 {
+    return this.#number;
+  }
+
+  /** How many nodes the adapter has. */
+  get size(): i64 {
+    return this.#sent.size;
+  }
+
+  /** `id` may say something else now, or have others in it. */
+  mark(id: i64): void {
+    const sent = this.#sent.get(id);
+    if (sent !== undefined && !sent.marked) {
+      sent.marked = true;
+      this.#next.push(id);
+    }
+  }
+
+  /**
+   * What the adapter has to be told, empty when that is nothing. The next call writes over it. `focus`: 0 when nothing
+   * has it; one that has no node counts as that too. `root`: 0 when there is no tree any more.
+   */
+  update(root: i64, focus: i64, look: Look): readonly u8[] {
+    const out = this.#out;
+    out.cut(0);
+    out.u32(VERSION);
+    while (out.length < HEAD) {
+      out.u32(0);
+    }
+    const had = this.#root;
+    this.#root = root;
+    const known = this.#sent.get(root);
+    if (known !== undefined) {
+      known.parent = 0;
+    } else if (root !== 0) {
+      this.#sent.set(root, new Sent(0));
+      this.#next.push(root);
+    }
+    for (let i: i64 = 0; i < this.#next.length; i++) {
+      this.#write(this.#next[i], look);
+    }
+    this.#next.length = 0;
+    if (had !== root && this.#sent.get(had)?.parent === 0) {
+      this.#drop(had);
+    }
+    this.#dropLeft();
+    const to = this.#sent.has(focus) ? focus : 0;
+    if (
+      this.#written.length === 0 && this.#gone.length === 0 && had === root && to === this.#focus
+    ) {
+      out.cut(0);
+      return out.all;
+    }
+    this.#focus = to;
+    this.#finish();
+    return out.all;
+  }
+
+  /** Writes node `id` if it says something else than when it was sent last, and finds who is new in it or has left. */
+  #write(id: i64, look: Look): void {
+    // One by one: a tuple would be on the heap (velt #5970).
+    const sent = this.#sent.get(id);
+    const h = this.#heard;
+    const out = this.#out;
+    if (sent === undefined) {
+      return;
+    }
+    sent.marked = false;
+    h.clear();
+    if (!look(id, h)) {
+      if (sent.told) {
+        // Then no list has it any more, and it goes with that.
+        return;
+      }
+      // Somebody's list has one that isn't there. The adapters don't bear a hole: it is an empty group.
+      h.clear();
+    }
+    const start = out.length;
+    const hides = sent.within || h.secret;
+    const turned = hides !== sent.hides;
+    sent.hides = hides;
+    writeNode(out, id, h, sent.within);
+    if (same(out.all, start, sent.bytes)) {
+      out.cut(start);
+      if (turned) {
+        for (const child of h.children) {
+          this.#hide(child, hides);
+        }
+      }
+      return;
+    }
+    this.#written.push(id);
+    this.#starts.push(start);
+    copy(out.all, start, sent.bytes);
+    this.#lists += 1;
+    const list = this.#lists;
+    for (const child of h.children) {
+      let c = this.#sent.get(child);
+      if (c === undefined) {
+        c = new Sent(id);
+        this.#sent.set(child, c);
+        this.#next.push(child);
+      }
+      if (child !== this.#root) {
+        // The old root may still have the new one in its list. It goes, and would take it along.
+        c.parent = id;
+        if (c.within !== hides) {
+          this.#hide(child, hides);
+        }
+      }
+      c.found = list;
+    }
+    for (const child of sent.children) {
+      if (this.#sent.get(child)?.found !== list) {
+        this.#left.push(child);
+        this.#leftBy.push(id);
+      }
+    }
+    sent.children.length = 0;
+    for (const child of h.children) {
+      sent.children.push(child);
+    }
+  }
+
+  /**
+   * Node `id` is in a secret field now, or no longer: then it is written once more. What this update has of it already, in
+   * the clear, goes nowhere.
+   */
+  #hide(id: i64, within: bool): void {
+    const sent = this.#sent.get(id);
+    if (sent === undefined || sent.within === within) {
+      return;
+    }
+    sent.within = within;
+    const at = this.#written.indexOf(id) as i64;
+    if (at >= 0) {
+      this.#written[at] = 0;
+    }
+    this.#next.push(id);
+  }
+
+  /** Those that left a list and are in no other. */
+  #dropLeft(): void {
+    for (let i: i64 = 0; i < this.#left.length; i++) {
+      if (this.#sent.get(this.#left[i])?.parent === this.#leftBy[i]) {
+        this.#drop(this.#left[i]);
+      }
+    }
+    this.#left.length = 0;
+    this.#leftBy.length = 0;
+  }
+
+  /** `id` is gone, and all in it that is nowhere else now. */
+  #drop(id: i64): void {
+    const all: i64[] = [id];
+    for (let i: i64 = 0; i < all.length; i++) {
+      const one = all[i];
+      const sent = this.#sent.get(one);
+      if (sent === undefined) {
+        continue;
+      }
+      this.#sent.delete(one);
+      if (sent.told) {
+        this.#gone.push(one);
+      }
+      for (const child of sent.children) {
+        if (this.#sent.get(child)?.parent === one) {
+          all.push(child);
+        }
+      }
+    }
+  }
+
+  /** Takes out the nodes that went after they were written, and puts down who is gone and the numbers at the front. */
+  #finish(): void {
+    const out = this.#out;
+    const end = out.length;
+    let to: i64 = HEAD;
+    let count: i64 = 0;
+    for (let i: i64 = 0; i < this.#written.length; i++) {
+      const sent = this.#sent.get(this.#written[i]);
+      if (sent === undefined) {
+        continue;
+      }
+      sent.told = true;
+      const from = this.#starts[i];
+      const next = i + 1 < this.#starts.length ? this.#starts[i + 1] : end;
+      if (from !== to) {
+        for (let b: i64 = 0; b < next - from; b++) {
+          out.all[to + b] = out.all[from + b];
+        }
+      }
+      to += next - from;
+      count += 1;
+    }
+    out.cut(to);
+    for (const id of this.#gone) {
+      out.i64(id);
+    }
+    this.#number = after(this.#number);
+    out.put(4, count);
+    out.put(8, this.#gone.length);
+    out.put(12, this.#number as i64);
+    out.put(16, this.#root);
+    out.put(20, this.#root >> 32);
+    out.put(24, this.#focus);
+    out.put(28, this.#focus >> 32);
+    this.#written.length = 0;
+    this.#starts.length = 0;
+    this.#gone.length = 0;
+  }
+}
+
+const LAST: i32 = 2147483647;
+
+/** The number of the update after the one with number `n`. */
+export function after(n: i32): i32 {
+  return n === LAST ? 1 : n + 1;
+}
+
+/**
+ * Whether update `a` came after update `b` of the same `Sender`, also where the numbers begin again between them. For a
+ * reader that wants something put in a text: refuse it when what the text says now is later than what they heard.
+ */
+export function isLater(a: i32, b: i32): bool {
+  // How many steps it is from `b` on to `a`: later when that is the shorter way round.
+  const all = LAST as i64;
+  const on = ((a as i64) - (b as i64) + all) % all;
+  return on > 0 && on <= all / 2;
+}
+
+/** Whether `all` from `start` to its end is `other`. */
+function same(all: readonly u8[], start: i64, other: readonly u8[]): bool {
+  const count: i64 = other.length;
+  if (all.length as i64 - start !== count) {
+    return false;
+  }
+  for (let i: i64 = 0; i < count; i++) {
+    if (all[start + i] !== other[i]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** Makes `to` what `all` is from `start` to its end. */
+function copy(all: readonly u8[], start: i64, to: u8[]): void {
+  to.length = 0;
+  for (let i = start; i < all.length; i++) {
+    to.push(all[i]);
+  }
+}

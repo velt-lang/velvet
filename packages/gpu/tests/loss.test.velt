@@ -2,8 +2,10 @@
 // nothing to draw to. None of it may hang or end the process.
 import { CString, Ptr, StrBytes } from "velt/ffi";
 import {
+  vgpu_buffer_read_start,
   vgpu_job_compute,
   vgpu_job_run,
+  vgpu_job_run$aside,
   vgpu_job_take,
   vgpu_pipeline,
   vgpu_read_free,
@@ -43,6 +45,7 @@ import {
   TextureUse,
   waitForGpu,
 } from "../src/lib";
+import { Read } from "../src/read";
 import { Frame } from "../src/texture";
 import { describe, expect, it } from "velt/test";
 import {
@@ -70,6 +73,17 @@ const RED = { r: 1.0, g: 0.0, b: 0.0, a: 1.0 };
 const DOUBLE = `
 @group(0) @binding(0) var<storage, read_write> v: array<f32>;
 @compute @workgroup_size(1) fn main() { v[0] = v[0] * 2.0; }`;
+
+/** A shader that takes a while to make, another one for each `n`. */
+function slow(n: f64): string {
+  const lines: string[] = [];
+  for (let i = 0; i < 1500; i++) {
+    lines.push(`x = fract(sin(x * ${i + n}.5) * 43758.5) + cos(x + ${i}.25);`);
+  }
+  return `
+@group(0) @binding(0) var<storage, read_write> v: array<f32>;
+@compute @workgroup_size(1) fn main() { var x = v[0]; ${lines.join("\n")} v[0] = x; }`;
+}
 
 /** What `f` throws, and whether it says that the device is lost. */
 function said(f: () => void): string {
@@ -236,6 +250,64 @@ describe("a lost device", () => {
     // SAFETY: not used after this.
     unsafe {
       vgpu_shader_free(shader);
+    }
+    expect(works()).toBe("255,0,0,255 42");
+  });
+
+  onlyGpu("gives nothing of a read that was done before it went", () => {
+    const b = new Buffer(4, BufferUse.Storage | BufferUse.Read);
+    b.write([21.0]);
+    const ptr = b.ptr;
+    // SAFETY: a live buffer of four bytes.
+    const read = new Read(unsafe { vgpu_buffer_read_start(ptr, 0, 4) });
+    read.wait();
+    loseGpuForTest();
+    reopenGpu();
+    // Its memory went with the device, though it says that it is done.
+    expect(said(() => read.floats(1))).toContain("true Error: gpu: cannot read back");
+    expect(works()).toBe("255,0,0,255 42");
+  });
+
+  onlyGpuAsync("gives no pipeline that was being made when it went, and another came", async () => {
+    // Only while the driver has it can one be made for a device that is gone: that is the last part of a job, so how long
+    // one takes is measured first. Where that moment isn't met there is nothing to see.
+    let [whole, seen, tries] = [0.0, 0, 0];
+    const until = performance.now() + 20000.0;
+    while (seen < 3 && performance.now() < until) {
+      const text = slow(tries);
+      // SAFETY: it copies the texts.
+      const job = unsafe { vgpu_job_compute(text, text.length as u64, new CString("main")) };
+      if (job === null) {
+        throw new Error("no job");
+      }
+      const start = performance.now();
+      let over = false;
+      const run = async (): Promise<i32> => {
+        // SAFETY: a job nothing else uses until this is done.
+        const state = await unsafe { vgpu_job_run$aside(job) };
+        over = true;
+        return state;
+      };
+      const ran = run();
+      let early = true;
+      if (tries > 0) {
+        await sleep((whole * (0.4 + 0.05 * (tries % 12.0))) as i64);
+        early = !over;
+        loseGpuForTest();
+        reopenGpu();
+      }
+      const state = await ran;
+      whole = tries === 0 ? performance.now() - start : whole;
+      // SAFETY: it ran; not used after this.
+      const made = unsafe { vgpu_job_take(job) };
+      expect(`${tries > 0} ${made === null}`).toBe(tries > 0 ? "true true" : "false false");
+      seen += tries > 0 && early && state === 0 ? 1 : 0;
+      tries += 1;
+    }
+    if (seen === 0) {
+      console.log(
+        `skipped (in none of ${tries} tries it went in the middle) the pipeline of a device that is gone`,
+      );
     }
     expect(works()).toBe("255,0,0,255 42");
   });

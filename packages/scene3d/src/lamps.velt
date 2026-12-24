@@ -7,10 +7,15 @@ import { Quat, vec3, Vec3 } from "velvet-math";
 /** What a camera sees is cut into cells: columns, rows (from the top) and slices, thicker farther away. */
 export const COLUMNS: i64 = 24;
 export const ROWS: i64 = 16;
-export const SLICES: i64 = 24;
+export const SLICES: i64 = 48;
 export const CELLS: i64 = COLUMNS * ROWS * SLICES;
-/** The first slice that is as thick as the others say ends this many times nearer than the last. */
+/**
+ * Where the first slice ends: it holds all that is nearer. At least this many times nearer than the last one, and at
+ * least so much of what the lamps in view reach, as slices far thinner than a lamp only tell the same again. In a street
+ * with 275 lamps that reach 4 metres, a pixel looks at a quarter fewer than with 24 slices from a thousandth on.
+ */
 const DEEP = 1000.0;
+const PART = 0.25;
 /** Cells are taken for a little larger, as the shader's numbers are shorter than these. */
 const SPARE = 1e-3;
 
@@ -50,6 +55,8 @@ export class Lamps {
   buffer: Buffer = new Buffer((CELLS + 1025) * 4, BufferUse.Storage);
   #balls: Ball[] = [];
   #ballCount: i64 = 0;
+  /** What the lamps in `#balls` reach, added up as powers of 2: their middle needs no sorting, nor memory, so. */
+  #reaches: f64 = 0.0;
   /** How much of `data` counts: it keeps its length, as most pictures need about what the last one did. */
   #used: i64 = 0;
   /** Neighbours in a row that a light touches: the light, the first cell, how many; `#run` numbers count. */
@@ -64,7 +71,7 @@ export class Lamps {
   fill(lights: readonly f32[], sight: Sight): bool {
     const had = this.some;
     this.#used = CELLS + 1;
-    const [low, high] = this.#look(lights, sight);
+    const { low, high } = this.#look(lights, sight);
     this.common = this.#used - CELLS - 1;
     this.#run = 0;
     if (this.#ballCount > 0) {
@@ -92,12 +99,13 @@ export class Lamps {
   }
 
   /** Lists the lights for all in `data`, the others in `#balls`; gives from where to where those reach. */
-  #look(lights: readonly f32[], sight: Sight): [f64, f64] {
+  #look(lights: readonly f32[], sight: Sight): Between {
     const right = sight.turn.rotate(vec3(1.0, 0.0, 0.0));
     const up = sight.turn.rotate(vec3(0.0, 1.0, 0.0));
     const ahead = sight.turn.rotate(vec3(0.0, 0.0, -1.0));
     let [low, high] = [Infinity, -Infinity];
     this.#ballCount = 0;
+    this.#reaches = 0.0;
     for (let k: i64 = 0; k < (lights.length as i64); k += LIGHT) {
       const [n, kind, end] = [(k / LIGHT) as u32, lights[k + 7] as i32, lights[k + 3] as f64];
       if (kind === SUN || end === 0.0 || everywhere) {
@@ -118,11 +126,12 @@ export class Lamps {
       const [x, y, z] = [from.dot(right), from.dot(up), from.dot(ahead)];
       if (r > 0.0 && z + r > sight.near) {
         this.#ball(x, y, z, r, n);
+        this.#reaches += Math.log2(r);
         low = Math.min(low, z - r);
         high = Math.max(high, z + r);
       }
     }
-    return [Math.max(low, sight.near), high];
+    return { low: Math.max(low, sight.near), high };
   }
 
   #ball(x: f64, y: f64, z: f64, r: f64, light: u32): void {
@@ -156,8 +165,8 @@ export class Lamps {
       }
       return;
     }
-    // The first slice holds all that is nearer than `first`: it need not be thin.
-    const first = Math.max(low, high / DEEP);
+    const reach = 2.0 ** (this.#reaches / (this.#ballCount as f64));
+    const first = Math.max(low, Math.min(Math.max(high / DEEP, reach * PART), high * 0.5));
     const times = Math.max(Math.log2(high / first), 1e-3) / ((SLICES - 1) as f64);
     this.slope = 1.0 / times;
     this.start = 1.0 - Math.log2(first) * this.slope;
@@ -179,8 +188,8 @@ export class Lamps {
     const before = this.#run;
     const square = b.r * b.r;
     const outline = deep && b.z > b.r;
-    const [leftmost, rightmost] = outline ? edgesOf(b.x, b.z, b.r) : [-Infinity, Infinity];
-    const [lowest, highest] = outline ? edgesOf(b.y, b.z, b.r) : [-Infinity, Infinity];
+    const { low: leftmost, high: rightmost } = outline ? edgesOf(b.x, b.z, b.r) : ALL;
+    const { low: lowest, high: highest } = outline ? edgesOf(b.y, b.z, b.r) : ALL;
     let cells: i64 = 0;
     const last = this.#slice((b.z + b.r) * (1.0 + SPARE), sight);
     for (let s = this.#slice(b.z - b.r, sight); s <= last; s++) {
@@ -307,13 +316,24 @@ function outside(x: f64, low: f64, high: f64): f64 {
 }
 
 /**
+ * Two numbers. A struct and not `[f64, f64]`: that is on the heap in every program that has one in an object which an
+ * `any` may hold, as an app's with particles does, and these are made for each light in each picture.
+ */
+struct Between {
+  readonly low: f64;
+  readonly high: f64;
+}
+
+const ALL: Between = { low: -Infinity, high: Infinity };
+
+/**
  * Between which two a ball lies that is seen from a place `z` before its middle, `x` beside it and farther away than
  * its radius `r`: metres beside, for each ahead.
  */
-function edgesOf(x: f64, z: f64, r: f64): [f64, f64] {
+function edgesOf(x: f64, z: f64, r: f64): Between {
   const [square, middle] = [z * z - r * r, x * z];
   const wide = r * Math.sqrt(x * x + square);
-  return [(middle - wide) / square, (middle + wide) / square];
+  return { low: (middle - wide) / square, high: (middle + wide) / square };
 }
 
 /** The larger of `x * k` and `x * l`. */
