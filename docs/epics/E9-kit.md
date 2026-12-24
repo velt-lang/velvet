@@ -189,8 +189,8 @@ const send = () => {
 What is disabled, by the field or by itself, is right as it is: `validate()` is true and nothing is shown, until it isn't
 disabled any more. `reset()` of the `ref` forgets that anybody was there: for a form that is emptied after it was sent.
 
-An empty number is `null`, not 0, so its state is an `f64 | null`. What is typed gets to the model when the focus leaves or
-by Enter, not while `-` or `1e` stands there; the arrows and the two buttons step it, which can be held.
+An empty number is `null`, not 0, so its state is an `f64 | null`. What is typed gets to the model when the focus leaves, by
+Enter, or when the field is asked to `validate()`, not while `-` or `1e` stands there; the arrows and the two buttons step it, which can be held.
 
 | `zero` | Here | Why |
 |---|---|---|
