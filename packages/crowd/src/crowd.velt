@@ -1,0 +1,196 @@
+// crowd: `Crowd`, the part of a game that holds all who find their ways.
+
+import { Inspector, Lines, Part } from "velvet-game";
+import { UP, Vec3, ZERO } from "velvet-math";
+import { Character } from "velvet-physics";
+import {
+  Ground,
+  Round,
+  Walker,
+  WalkerEvent,
+  WalkerOptions,
+  Walkers,
+  WalkersOptions,
+} from "velvet-ways";
+
+export const COLORS = {
+  Ground: 0x3fa7ff as i32,
+  /** Pieces where ways cost more, and shut ones. */
+  Dear: 0xf5c542 as i32,
+  Shut: 0xff3b30 as i32,
+  Link: 0xc58bff as i32,
+  Way: 0xffffff as i32,
+  Wish: 0x4be07a as i32,
+};
+
+/** So far over the ground its lines are, in metres, so that it doesn't hide them. */
+const OVER: f64 = 0.03;
+/** An arc's pieces, and how high it is for its length. */
+const ARC = 8;
+const HIGH: f64 = 0.25;
+
+export type FollowOptions = {
+  /** How fast it likes to walk, in m/s. Default: 1.4. */
+  speed?: f64;
+  /** Default: the ground's; it should be the character's or a little more. */
+  radius?: f64;
+};
+
+/** A character and who thinks for it. */
+class Pair {
+  readonly walker: Walker;
+  readonly character: Character;
+
+  constructor(walker: Walker, character: Character) {
+    this.walker = walker;
+    this.character = character;
+  }
+}
+
+/**
+ * All who find their ways over one ground:
+ *
+ *     const crowd = game.use(new Crowd(ground));
+ *     const clerk = crowd.add({ at });                       // moves by itself: draw it at `clerk.between(t)`
+ *     const guard = crowd.follow(character);                 // a `Character` of the physics, which it moves
+ *     const hero = crowd.add({ at, moved: true });           // moved by whoever reads its `wish`, and says its `at`
+ *     clerk.goTo(place);
+ *
+ * It works in `before`: parts that were put in before it have said where to go in the same step, those after it can read each
+ * `wish`. What happened in the step is in `events`. It doesn't make characters and doesn't remove any.
+ */
+export class Crowd extends Part {
+  readonly walkers: Walkers;
+  readonly #pairs: Pair[] = [];
+
+  constructor(ground: Ground, options: WalkersOptions = {}) {
+    super();
+    this.walkers = new Walkers(ground, options);
+  }
+
+  get ground(): Ground {
+    return this.walkers.ground;
+  }
+
+  /** Who arrived, came to a link or got stuck in the last step. */
+  get events(): readonly WalkerEvent[] {
+    return this.walkers.events;
+  }
+
+  add(options: WalkerOptions): Walker {
+    return this.walkers.add(options);
+  }
+
+  /**
+   * Moves `character` from now on. At a link it stands, until the game has brought it over (its `velocity`, `position`) and
+   * calls `over()`.
+   */
+  follow(character: Character, options: FollowOptions = {}): Walker {
+    const { speed, radius } = options;
+    const walker = this.walkers.add({ at: character.position, speed, radius, moved: true });
+    this.#pairs.push(new Pair(walker, character));
+    return walker;
+  }
+
+  /** Something that everybody goes round and that goes round nobody: the player, a car. */
+  round(at: Vec3, radius: f64, velocity: Vec3 = ZERO): Round {
+    return this.walkers.round(at, radius, velocity);
+  }
+
+  /** Lets go of somebody; a character stays where it is, and nobody moves it any more. */
+  remove(who: Walker | Round): void {
+    this.walkers.remove(who);
+    for (let i: i64 = (this.#pairs.length as i64) - 1; i >= 0; i--) {
+      if (this.#pairs[i].walker === who) {
+        this.#pairs.splice(i as f64, 1);
+      }
+    }
+  }
+
+  override before(dt: f64): void {
+    for (let i: i64 = 0; i < (this.#pairs.length as i64); i++) {
+      const { walker, character } = this.#pairs[i];
+      walker.at = character.position;
+    }
+    this.walkers.step(dt);
+    for (let i: i64 = 0; i < (this.#pairs.length as i64); i++) {
+      const { walker, character } = this.#pairs[i];
+      if (walker.state !== "link") {
+        character.move(walker.wish, dt);
+      }
+    }
+  }
+
+  override inspect(by: Inspector): void {
+    const { walkers } = this;
+    const { ground } = walkers;
+    by.number("walkers", () => walkers.count as f64);
+    by.number("waiting for a way", () => walkers.waiting as f64);
+    by.number("looked at in a step", () => walkers.looked as f64);
+    by.number(
+      "at most",
+      () => walkers.most as f64,
+      (to) => {
+        walkers.most = Math.max(to, 1.0) as i64;
+      },
+    );
+    by.number("pieces of ground", () => ground.patches as f64);
+    by.number("tiles to be made", () => ground.left as f64);
+    by.lines((into) => {
+      drawGround(into, ground);
+      drawWalkers(into, walkers);
+    });
+  }
+}
+
+/** The sides of all pieces, each once, and the links. */
+export function drawGround(into: Lines, ground: Ground): void {
+  const c = ground.cell;
+  for (let row: i32 = 0; row < ground.rows; row++) {
+    const count = ground.corners(row);
+    if (count === 0) {
+      continue;
+    }
+    const patch = ground.patch(row);
+    const color =
+      !ground.open(row) ? COLORS.Shut : ground.price(row) > 1.0 ? COLORS.Dear : COLORS.Ground;
+    let last = ground.corner(row, count - 1);
+    for (let i: i32 = 0; i < count; i++) {
+      const next = ground.corner(row, i);
+      const [ax, az, bx, bz] = [last.x as f64, last.z as f64, next.x as f64, next.z as f64];
+      const a: Vec3 = { x: ax * c, y: patch.height(ax, az) + OVER, z: az * c };
+      const b: Vec3 = { x: bx * c, y: patch.height(bx, bz) + OVER, z: bz * c };
+      into.line(a, b, color);
+      last = next;
+    }
+  }
+  for (let l: i64 = 0; l < (ground.links.length as i64); l++) {
+    const link = ground.links[l];
+    const high = link.from.distanceTo(link.to) * HIGH;
+    let last = link.from;
+    for (let k = 1; k <= ARC; k++) {
+      const t = k / ARC;
+      const next = link.from.lerp(link.to, t) + UP * (high * 4.0 * t * (1.0 - t));
+      into.line(last, next, link.open ? COLORS.Link : COLORS.Shut);
+      last = next;
+    }
+  }
+}
+
+/** The way that is left of each, and where they want to go now. */
+export function drawWalkers(into: Lines, walkers: Walkers): void {
+  for (let i: i64 = 0; i < walkers.count; i++) {
+    const w = walkers.at(i);
+    const over = UP * (OVER * 2.0);
+    if (w.state === "walking" || w.state === "link") {
+      const { points } = w.way;
+      let last = w.at;
+      for (let n = w.next; n < (points.length as i64); n++) {
+        into.line(last + over, points[n] + over, COLORS.Way);
+        last = points[n];
+      }
+    }
+    const knee = w.at + UP * 0.5;
+    into.line(knee, knee + w.wish, COLORS.Wish);
+  }
+}
