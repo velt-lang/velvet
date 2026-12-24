@@ -108,8 +108,10 @@ package, never file by file):
   of any type. Counted with heapcount: 100 in 100 calls in a program of its own, debug and Cranelift, 0 by LLVM; the first
   form 200 in a program with core, debug. One variable in it, `[x, 1.0]`, or `i64` numbers, `[0 as i64, 1 as i64]`: 0. In
   code that runs in each picture or with each move of the pointer: a line for each.
-- **`Math.hypot(x, y)`**: 100 in 100 calls in a program with core, debug, and 0 in one of its own. Cause open. core has
-  `lengthOf(x, y)`; elsewhere `Math.sqrt(x * x + y * y)`.
+- **`Math.hypot(x, y)`, and each function with a rest that is empty**: once two objects anywhere in the program share one
+  `f64[]`, 100 in 100 calls, debug, and 0 without that, in a program of its own; `velt build --emit vir` shows the empty
+  rest go to the heap. By LLVM 0 there, but 100 in a program with core, why is open. core has `lengthOf(x, y)`; elsewhere
+  `Math.sqrt(x * x + y * y)`.
 - The functions made for a `type` have its whole text in their names, up to where macOS' linker gives up ("Assertion
   failed: (name.size() <= maxLength)", velt #5969). A type that has functions of large types in it is a `struct`.
 - With a timer or a task in the program each lookup of a module's variables costs about 15 ns by Cranelift, 1 to 2 ns by

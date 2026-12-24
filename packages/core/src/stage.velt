@@ -4,10 +4,11 @@
 import { flush, provide, scope, Scope, signal, unseen, untrack } from "velvet-reactive";
 import { across, layout, leftOf, NONE, topOf } from "velvet-layout";
 import { CLEAR, Clip, Corners, fade, Glass, GroupOptions, reachOf, Scene } from "velvet-scene";
-import { Cursor, EditCommand, Key, Mods, TextRange, TouchPhase } from "velvet-platform";
+import { Cursor, DropPhase, EditCommand, Key, Mods, TextRange, TouchPhase } from "velvet-platform";
 import { AppWindow, WINDOW } from "./app-window";
 import { drawn, inner, linesOf } from "./border";
-import { around, aroundIn, bubble, call } from "./dispatch";
+import { around, aroundIn, bubble, call, isOff } from "./dispatch";
+import { Dropping } from "./dropping";
 import { Customs } from "./customs";
 import {
   BLUR,
@@ -69,6 +70,7 @@ export class Stage {
   #scrolling: Scrolling;
   readonly #customs: Customs;
   #touches: Touches;
+  readonly #dropping: Dropping;
   #later: Later = new Later();
   readonly #solid: Solid = new Solid();
   /** `elements.pressables` when it was looked at. */
@@ -138,9 +140,10 @@ export class Stage {
       }
     });
     this.#layers = new Layers(this.root, this.#focus);
-    this.#pointer = new Pointer(this.root, this.#focus, this.#layers);
+    this.#pointer = new Pointer(this.root, this.#focus, this.#layers, window);
     this.#scrolling = new Scrolling(this.root);
     this.#customs = new Customs(this.root);
+    this.#dropping = new Dropping(this.#layers);
     this.#touches = new Touches(this.#pointer, this.#scrolling, this.#layers);
     const [mounts, later, editing] = [this.#mounts, this.#later, this.#editing];
     editing.high = height;
@@ -198,7 +201,7 @@ export class Stage {
       motions.active ||
       this.#any(elements.turned) ||
       this.#any(elements.recoloured) ||
-      (this.window.transparent && this.#pressables !== elements.pressables) ||
+      (this.window.seesThrough && this.#pressables !== elements.pressables) ||
       now >= this.#dueAt(now) ||
       this.#customs.changed(this.paintings);
   }
@@ -212,6 +215,11 @@ export class Stage {
     const was = meter.enter(Part.App);
     flush(whole);
     for (let i = 0; i < MOST_ROUNDS && this.#layers.sync(); i++) {
+      flush(whole);
+    }
+    // (Here, and not in a frame: what is disabled may look the same, and then there is none.)
+    if (this.#pointer.abandon()) {
+      this.#touches.drop();
       flush(whole);
     }
     meter.to(was);
@@ -287,13 +295,25 @@ export class Stage {
     this.#resized = false;
     const _ = this.#stir(now);
     this.painted = 0;
-    this.#boxes.clear();
-    elements.recoloured = elements.recoloured.filter((p) => elements.alive(p) && !this.#has(p.id));
+    // (Emptying a map takes memory, also when nothing is in it.)
+    if (this.#boxes.size > 0) {
+      this.#boxes.clear();
+    }
+    if (elements.recoloured.length > 0) {
+      elements.recoloured = elements.recoloured.filter(
+        (p) => elements.alive(p) && !this.#has(p.id),
+      );
+    }
     this.paintings += 1;
     meter.to(Part.Paint);
     this.scene.begin(this.#width, this.#height, this.#scale);
     this.#paint(this.root, 0.0, 0.0, now);
-    for (const { id, layer } of this.#layers.shown) {
+    for (let i: i64 = 0; i < this.#layers.count; i++) {
+      const id = this.#layers.shownAt(i);
+      if (id === NONE) {
+        continue;
+      }
+      const layer = this.#layers.layerAt(i);
       // One in another that fades fades with it, though it is painted by itself.
       const opacity = fadedAround(id);
       if (layer.modal) {
@@ -469,7 +489,9 @@ export class Stage {
    */
   #stir(now: f64): bool {
     let anew = false;
-    this.#moved = [];
+    if (this.#moved.length > 0) {
+      this.#moved = [];
+    }
     if (elements.turned.length > 0) {
       const all = elements.turned;
       elements.turned = [];
@@ -815,6 +837,22 @@ export class Stage {
       }
     }
     this.#pointer.button(down, x, y, mods, button, clicks, now);
+  }
+
+  /** Something in it takes files that are let go on it (`onDrop`), so the window does. */
+  get takesFiles(): bool {
+    for (const id of elements.droppers) {
+      if (this.#has(id) && !isOff(id)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** Files of another program are over a place, or gone from there, or let go. */
+  drop(phase: DropPhase, x: f64, y: f64, paths: readonly string[]): void {
+    motions.tell(this.#now());
+    this.#dropping.tell(phase, x, y, paths);
   }
 
   /**
