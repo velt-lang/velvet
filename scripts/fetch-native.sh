@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Downloads the pinned wgpu-native release into third_party/bin, checked against its SHA-256.
+# Downloads the pinned wgpu-native into third_party/bin, checked against its SHA-256: its makers' release (docs/wgpu-native.md).
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 version=v29.0.1.1
+from=https://github.com/gfx-rs/wgpu-native/releases/download/$version
 case "$(uname -s)-$(uname -m)" in
   Darwin-arm64)
     asset=wgpu-macos-aarch64-release.zip
@@ -22,14 +23,11 @@ out="$root/third_party/bin"
 if [ -f "$out/$lib" ] && [ "$(cat "$out/VERSION" 2>/dev/null)" = "$version" ]; then exit 0; fi
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 # (Into it from here: a curl of Windows' own can't open Git Bash's /tmp.)
-curl -fsSL "https://github.com/gfx-rs/wgpu-native/releases/download/$version/$asset" > "$tmp/a.zip"
+curl -fsSL "$from/$asset" > "$tmp/a.zip"
 echo "$sum  $tmp/a.zip" | shasum -a 256 -c - >/dev/null
 mkdir "$tmp/x"; unzip -q "$tmp/a.zip" -d "$tmp/x"
-mkdir -p "$out" "$root/packages/gpu/native/include/webgpu"
+mkdir -p "$out"
+# (Only the library. The headers in packages/gpu/native/include/webgpu are newer by small-blocks.patch than the makers' archives.)
 cp "$tmp/x/lib/$lib" "$out/$lib"
-# (Windows' archive has the same headers with CRLF.)
-find "$tmp/x/include" -name '*.h' | while read -r h; do
-  tr -d '\r' < "$h" > "$root/packages/gpu/native/include/webgpu/${h##*/}"
-done
 echo "$version" > "$out/VERSION"
 find "$tmp/x" -type f | sed "s|$tmp/x/||"

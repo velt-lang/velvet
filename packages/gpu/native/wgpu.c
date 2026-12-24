@@ -237,7 +237,10 @@ static int32_t device_new(void) {
   if (w.AdapterGetLimits(adapter, &has) == WGPUStatus_Success && has.maxStorageBuffersPerShaderStage > 8)
     ask.maxStorageBuffersPerShaderStage =
         has.maxStorageBuffersPerShaderStage < ENOUGH_BUFFERS ? has.maxStorageBuffersPerShaderStage : ENOUGH_BUFFERS;
-  WGPUDeviceDescriptor dd = {.requiredLimits = &ask, .requiredFeatures = wanted,
+  // Blocks of 8 and 4 MB to begin with, not 128 and 64: an empty window would hold some 200 MB of the GPU's memory and use one.
+  // A library that doesn't know the hint yet passes it by (docs/wgpu-native.md).
+  WGPUDeviceExtras small = {.chain = {.sType = (WGPUSType)WGPUSType_DeviceExtras}, .memoryHints = WGPUMemoryHints_MemoryUsage};
+  WGPUDeviceDescriptor dd = {.nextInChain = &small.chain, .requiredLimits = &ask, .requiredFeatures = wanted,
                              .requiredFeatureCount = n,
                              .deviceLostCallbackInfo = {.mode = WGPUCallbackMode_AllowSpontaneous, .callback = on_lost},
                              .uncapturedErrorCallbackInfo = {.callback = on_error}};

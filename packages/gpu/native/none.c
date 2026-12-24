@@ -255,6 +255,10 @@ static WGPUFuture none_AdapterRequestDevice(WGPUAdapter a, const WGPUDeviceDescr
   d->on_lost = p->deviceLostCallbackInfo;
   d->on_error = p->uncapturedErrorCallbackInfo;
   d->queue = object(sizeof *d->queue, d);
+  const WGPUChainedStruct *x = p->nextInChain;
+  while (x && x->sType != (WGPUSType)WGPUSType_DeviceExtras) x = x->next;
+  int small = x && ((const WGPUDeviceExtras *)x)->memoryHints == WGPUMemoryHints_MemoryUsage;
+  say(NULL, "device%s", small ? ", small blocks" : "");
   c.callback(WGPURequestDeviceStatus_Success, d, view(""), c.userdata1, c.userdata2);
   return (WGPUFuture){0};
 }
