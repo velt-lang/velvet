@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# packages/layout/cases/make.sh [from,to]: lays out cases.html in a browser and keeps the boxes it gives in
-# ../tests/cases.txt. With two numbers it prints those trees by chance instead, and keeps nothing.
+# packages/layout/cases/make.sh [from,to | grid,from,to]: lays out cases.html in a browser and keeps the boxes it gives in
+# ../tests/cases.txt. With two numbers it prints those trees by chance instead (after "grid," those of grids and flexboxes), and keeps nothing.
 # $BROWSER: a Chromium one. It runs without a window, in a profile of its own that is deleted after.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd); keep=$here/../tests/cases.txt
