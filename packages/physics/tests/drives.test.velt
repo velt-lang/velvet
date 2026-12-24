@@ -1,0 +1,616 @@
+// physics (internal): limits of a ball's own turn, drives, groups. What is measured is how the bodies are
+// turned, not what the solver says of itself.
+
+import { around, between, beyond, doll, leaning } from "./doll";
+import {
+  Body,
+  Character,
+  degrees,
+  Joint,
+  JointOptions,
+  Quat,
+  Shape,
+  Vec3,
+  vec3,
+  World,
+} from "../src/lib";
+import { DT, Faults, floor, momentum, near, Random, run } from "./help";
+import { describe, expect, it } from "velt/test";
+
+const NONE = vec3(0.0, 0.0, 0.0);
+const X = vec3(1.0, 0.0, 0.0);
+const Y = vec3(0.0, 1.0, 0.0);
+const Z = vec3(0.0, 0.0, 1.0);
+
+/** A block that can't move, and a stick on it: 2 kg, half a metre long, joined at its lower end. */
+function stick(w: World, kind: "ball" | "hinge", axis: Vec3): [Body, Body, Joint] {
+  const a = w.add({ type: "fixed", shape: Shape.box(0.1, 0.1, 0.1) });
+  const shape = Shape.box(0.1, 0.5, 0.06);
+  const b = w.add({ shape, mass: 2.0, position: Y * 0.25, angularDamping: 0.0, canSleep: false });
+  return [a, b, w.addJoint({ kind, a, b, anchor: NONE, axis })];
+}
+
+/** `run` for what changes the world in every step: `each` calls `step` itself. */
+function steps(seconds: f64, each: () => void): void {
+  const count = Math.round(seconds / DT);
+  for (let i = 0; i < count; i++) {
+    each();
+  }
+}
+
+/** The angle between two turns. */
+function apart(p: Quat, q: Quat): f64 {
+  return (p * q.inverse()).turn().length();
+}
+
+describe("a ball's turn around its own axis", () => {
+  it("stays in its limits under load, however the axis leans", () => {
+    let worst = 0.0;
+    let least = Infinity;
+    // 10 Nm turn so light a stick by 4,400 rad/s²: over (2π · 60)², how stiff limits are, it gives way by 1.8°.
+    for (const push of [-10.0, 10.0]) {
+      for (const lean of [0.0, 0.7, 1.4]) {
+        const w = new World({ gravity: NONE });
+        const a = w.add({ type: "fixed", shape: Shape.box(0.1, 0.1, 0.1) });
+        const shape = Shape.box(0.1, 0.5, 0.06);
+        const b = w.add({ shape, mass: 2.0, position: Y * 0.25 });
+        const [twistMin, twistMax] = [-0.3, 0.9];
+        const o: JointOptions = { kind: "ball", a, b, anchor: NONE, axis: Y, max: lean };
+        w.addJoint({ ...o, twistMin, twistMax });
+        steps(2.0, () => {
+          // Around its own axis, and to one side: it leans as far as it may.
+          w.applyTorque(b, w.rotation(b).rotate(Y) * push + X * 30.0);
+          w.step(DT);
+          const twist = around(between(w, a, b), Y);
+          worst = Math.max(worst, twist - twistMax, twistMin - twist);
+        });
+        const [q, end] = [between(w, a, b), push > 0.0 ? twistMax : twistMin];
+        least = Math.min(least, Math.abs(end) - Math.abs(around(q, Y) - end));
+        expect(near(leaning(q, Y), lean, degrees(3.0))).toBe(true);
+      }
+    }
+    expect(worst < degrees(3.0) ? "" : `${worst} beyond`).toBe("");
+    // It got there, too.
+    expect(least > 0.2).toBe(true);
+  });
+
+  it("is free without limits, and between them", () => {
+    const w = new World({ gravity: NONE });
+    const b = w.add({ shape: Shape.box(0.2, 0.6, 0.2), angularDamping: 0.0 });
+    w.addJoint({
+      kind: "ball",
+      a: b,
+      anchor: NONE,
+      axis: Y,
+      max: 0.5,
+      twistMin: -1.0,
+      twistMax: 1.0,
+    });
+    w.setAngularVelocity(b, Y * 0.5);
+    run(w, 1.0);
+    expect(near(w.angularVelocity(b).y, 0.5, 1.0e-6)).toBe(true);
+  });
+});
+
+describe("the turn at rest", () => {
+  it("is what limits count from, not how the bodies stand when they are joined", () => {
+    for (const bent of [0.4, 1.2]) {
+      const w = new World({ gravity: NONE });
+      const a = w.add({ type: "fixed", shape: Shape.box(0.1, 0.1, 0.1) });
+      const rotation = Quat.fromAxisAngle(Z, bent);
+      const position = rotation.rotate(Y * 0.25);
+      const b = w.add({ shape: Shape.box(0.1, 0.5, 0.1), mass: 2.0, position, rotation });
+      const rest = Quat.none;
+      const o: JointOptions = { kind: "hinge", a, b, anchor: NONE, axis: Z, rest };
+      const joint = w.addJoint({ ...o, min: 0.0, max: 1.5 });
+      expect(near(w.jointPosition(joint), bent, 1.0e-9)).toBe(true);
+      steps(2.0, () => {
+        w.applyTorque(b, Z * 5.0);
+        w.step(DT);
+      });
+      expect(near(around(between(w, a, b), Z), 1.5, degrees(1.0))).toBe(true);
+      steps(2.0, () => {
+        w.applyTorque(b, Z * -5.0);
+        w.step(DT);
+      });
+      expect(near(around(between(w, a, b), Z), 0.0, degrees(1.0))).toBe(true);
+    }
+  });
+
+  it("is where a drive pulls to that was told no target", () => {
+    const w = new World({ gravity: NONE });
+    const a = w.add({ type: "fixed", shape: Shape.box(0.1, 0.1, 0.1) });
+    const rotation = Quat.fromAxisAngle(X, 1.0);
+    const b = w.add({ shape: Shape.box(0.2, 0.2, 0.2), rotation });
+    const rest = Quat.fromAxisAngle(Y, 0.5);
+    const joint = w.addJoint({ kind: "ball", a, b, anchor: NONE, rest });
+    w.setDrive(joint, { frequency: 3.0, most: 1000.0 });
+    run(w, 3.0);
+    expect(apart(between(w, a, b), rest) < 1.0e-3).toBe(true);
+  });
+});
+
+describe("a drive", () => {
+  it("turns a ball to any turn, wherever it was", () => {
+    const [r, bad] = [new Random(5), new Faults()];
+    for (let i = 0; i < 60; i++) {
+      const w = new World({ gravity: NONE });
+      const [a, b, joint] = stick(w, "ball", Y);
+      w.setAngularVelocity(b, r.vector(5.0));
+      const target = r.turn();
+      w.setDrive(joint, { frequency: r.number(1.5, 20.0), most: 1.0e4 });
+      w.setTarget(joint, target);
+      run(w, 3.0);
+      const off = apart(between(w, a, b), target);
+      bad.check(off < 1.0e-3, () => `${i}: ${off} away`);
+    }
+    expect(bad.text).toBe("");
+  });
+
+  it("turns a hinge, by a turn or an angle, the way that its limits leave", () => {
+    for (const byAngle of [false, true]) {
+      const w = new World({ gravity: NONE });
+      const [a, b, joint] = stick(w, "hinge", Z);
+      w.setLimits(joint, -2.5, 2.5);
+      w.setDrive(joint, { frequency: 2.0, most: 1.0e4 });
+      for (const angle of [2.4, -2.4]) {
+        if (byAngle) {
+          w.setTargetAngle(joint, angle);
+        } else {
+          w.setTarget(joint, Quat.fromAxisAngle(Z, angle));
+        }
+        run(w, 4.0);
+        expect(near(around(between(w, a, b), Z), angle, 1.0e-3)).toBe(true);
+      }
+    }
+  });
+
+  it("swings as often as it was told, and not at all when it is damped", () => {
+    for (const kind of ["ball", "hinge"] as ("ball" | "hinge")[]) {
+      for (const damping of [0.0, 1.0]) {
+        const w = new World({ gravity: NONE });
+        const [a, b, joint] = stick(w, kind, Z);
+        w.setDrive(joint, { frequency: 2.0, damping, most: 1.0e6 });
+        w.setTarget(joint, Quat.fromAxisAngle(Z, 0.4));
+        let [last, crossed, t, first, final] = [-1.0, 0, 0.0, 0.0, 0.0];
+        run(w, 3.0, () => {
+          t += DT;
+          const off = around(between(w, a, b), Z) - 0.4;
+          if (last < 0.0 && off >= 0.0 && Math.abs(off - last) > 1.0e-4) {
+            const at = t - DT * off / (off - last);
+            first = crossed === 0 ? at : first;
+            final = at;
+            crossed += 1;
+          }
+          last = off;
+        });
+        if (damping === 0.0) {
+          expect(near((crossed - 1.0) / (final - first), 2.0, 0.04)).toBe(true);
+        } else {
+          expect(crossed).toBe(0);
+        }
+      }
+    }
+  });
+
+  it("never gives more than its most, and gives that when it is far away", () => {
+    for (const kind of ["ball", "hinge"] as ("ball" | "hinge")[]) {
+      for (const frequency of [0.0, 5.0, 60.0]) {
+        const w = new World({ gravity: NONE });
+        // Joined in its middle: what turns it is the drive alone.
+        const b = w.add({ shape: Shape.sphere(0.5), mass: 10.0, angularDamping: 0.0 });
+        const joint = w.addJoint({ kind, a: b, anchor: NONE, axis: Z });
+        const heavy = 0.4 * 10.0 * 0.25;
+        const most = 3.0;
+        w.setDrive(joint, { frequency, most });
+        w.setTarget(joint, Quat.fromAxisAngle(kind === "ball" ? vec3(1.0, 2.0, 3.0) : Z, 2.5));
+        const way = frequency === 0.0 ? Z * 8.0 : NONE;
+        w.setAngularVelocity(b, way);
+        let [before, hardest] = [way, 0.0];
+        run(w, 2.0, () => {
+          const now = w.angularVelocity(b);
+          hardest = Math.max(hardest, (now - before).length() * heavy / DT);
+          before = now;
+        });
+        expect(near(hardest, most, 0.01) ? "" : `${kind}, ${frequency}: ${hardest}`).toBe("");
+      }
+    }
+  });
+
+  it("sags under a load by the load over how stiff it is", () => {
+    // Around the end of the stick: what a hinge and a ball there have to turn.
+    const heavy = 2.0 * (0.25 + 0.01) / 12.0 + 2.0 * 0.0625;
+    for (const kind of ["ball", "hinge"] as ("ball" | "hinge")[]) {
+      for (const frequency of [3.0, 10.0]) {
+        const w = new World();
+        const [a, b, joint] = stick(w, kind, Z);
+        w.setDrive(joint, { frequency, most: 1.0e4 });
+        w.setTarget(joint, Quat.fromAxisAngle(Z, Math.PI / 2.0));
+        run(w, 4.0);
+        const angle = around(between(w, a, b), Z);
+        const should =
+          2.0 * 9.81 * 0.25 * Math.sin(angle) / (heavy * (2.0 * Math.PI * frequency) ** 2.0);
+        const sags = angle - Math.PI / 2.0;
+        expect(near(sags, should, should * 0.03) ? "" : `${kind}: ${sags}, not ${should}`).toBe("");
+      }
+    }
+  });
+
+  it("keeps up with a target that says how fast it turns", () => {
+    for (const kind of ["ball", "hinge"] as ("ball" | "hinge")[]) {
+      const lag: f64[] = [];
+      for (const told of [true, false]) {
+        const w = new World({ gravity: NONE });
+        const [a, b, joint] = stick(w, kind, Z);
+        w.setDrive(joint, { frequency: 5.0, most: 1.0e4 });
+        let [t, worst] = [0.0, 0.0];
+        steps(4.0, () => {
+          const angle = Math.sin(t * 6.0);
+          worst = t > 1.0 ? Math.max(worst, Math.abs(around(between(w, a, b), Z) - angle)) : 0.0;
+          t += DT;
+          const next = Math.sin(t * 6.0);
+          const spin = told ? Z * ((next - angle) / DT) : NONE;
+          w.setTarget(joint, Quat.fromAxisAngle(Z, next), spin);
+          w.step(DT);
+        });
+        lag.push(worst);
+      }
+      // What is left turns it faster and slower: 6² rad/s² at most, over (2π · 5)².
+      expect(near(lag[0], 0.0365, 0.003) ? "" : `${kind} lags by ${lag[0]}`).toBe("");
+      expect(lag[1] > 0.2).toBe(true);
+    }
+  });
+
+  it("changes neither the momentum nor the spin of two that float", () => {
+    const [r, bad] = [new Random(9), new Faults()];
+    for (const kind of ["ball", "hinge"] as ("ball" | "hinge")[]) {
+      for (let i = 0; i < 20; i++) {
+        const w = new World({ gravity: NONE });
+        const o = { angularDamping: 0.0, canSleep: false };
+        const a = w.add({ ...o, shape: Shape.box(0.4, 0.3, 0.2), mass: r.number(1.0, 30.0) });
+        const b = w.add({ ...o, shape: Shape.capsule(0.05, 0.3), mass: 1.0, position: Y * 0.4 });
+        const joint = w.addJoint({ kind, a, b, anchor: Y * 0.2, axis: Z });
+        w.setDrive(joint, { frequency: r.number(1.0, 15.0), most: r.number(5.0, 500.0) });
+        w.setTarget(joint, Quat.fromAxisAngle(kind === "ball" ? r.direction() : Z, 1.5));
+        let fastest = 0.0;
+        run(w, 2.0, () => {
+          fastest = Math.max(fastest, w.angularVelocity(b).length());
+        });
+        const [p, l] = momentum(w);
+        bad.check(p.length() < 1.0e-9, () => `${kind} ${i}: ${p}`);
+        // Which way a body is hard to turn is looked at once a step: a part of what `b` had around the joint
+        // comes from nothing, less with shorter steps.
+        const most = 0.04 * 0.05 * fastest;
+        bad.check(l.length() < most, () => `${kind} ${i}: it turns, ${l.length()}, over ${most}`);
+      }
+    }
+    expect(bad.text).toBe("");
+  });
+
+  it("stops at its joint's limits", () => {
+    for (const kind of ["ball", "hinge"] as ("ball" | "hinge")[]) {
+      const w = new World({ gravity: NONE });
+      const a = w.add({ type: "fixed", shape: Shape.box(0.1, 0.1, 0.1) });
+      const b = w.add({ shape: Shape.box(0.1, 0.5, 0.06), mass: 2.0, position: Y * 0.25 });
+      const o = { kind, a, b, anchor: NONE, axis: Z, max: 0.5 };
+      const joint = w.addJoint({ ...o, min: -0.5, twistMin: -0.5, twistMax: 0.5 });
+      w.setDrive(joint, { frequency: 10.0, most: 100.0 });
+      w.setTarget(joint, Quat.fromAxisAngle(Z, 2.0));
+      run(w, 2.0);
+      const angle = around(between(w, a, b), Z);
+      expect(near(angle, 0.5, degrees(3.0)) ? "" : `${kind}: ${angle}`).toBe("");
+    }
+  });
+
+  it("brings a chain of ever lighter parts to rest", () => {
+    const [r, bad] = [new Random(21), new Faults()];
+    const masses = [20.0, 10.0, 4.0, 2.0, 0.5, 0.1];
+    for (let i = 0; i < 12; i++) {
+      const w = new World();
+      const all = [w.add({ type: "fixed", shape: Shape.box(0.1, 0.1, 0.1) })];
+      const joints: Joint[] = [];
+      const targets: Quat[] = [];
+      for (let k = 0; k < 6; k++) {
+        const shape = Shape.capsule(0.04, 0.2);
+        const position = Y * (0.15 + k * 0.3);
+        const b = w.add({ shape, mass: masses[k], position, canSleep: false });
+        const joint = w.addJoint({ kind: "ball", a: all[k], b, anchor: Y * (k * 0.3) });
+        const target = Quat.fromAxisAngle(r.direction(), r.number(0.0, 0.8));
+        w.setDrive(joint, { frequency: 10.0, most: 1.0e4 });
+        w.setTarget(joint, target);
+        all.push(b);
+        joints.push(joint);
+        targets.push(target);
+      }
+      run(w, 9.0);
+      let [fast, far] = [0.0, 0.0];
+      run(w, 1.0, () => {
+        for (let k = 0; k < 6; k++) {
+          fast = Math.max(fast, w.angularVelocity(all[k + 1]).length());
+          far = Math.max(far, apart(between(w, all[k], all[k + 1]), targets[k]));
+        }
+      });
+      bad.check(fast < 0.1, () => `${i}: still turns by ${fast}`);
+      // What hangs on a joint weighs on it.
+      bad.check(far < 0.3, () => `${i}: ${far} away`);
+    }
+    expect(bad.text).toBe("");
+  });
+
+  it("gives the same to the last bit when all is done again", () => {
+    const ends: string[] = [];
+    for (let round = 0; round < 2; round++) {
+      const w = new World();
+      floor(w);
+      const d = doll(w, Y * 1.5, Quat.fromAxisAngle(vec3(1.0, 0.3, 0.2), 1.0));
+      for (const l of d.links) {
+        w.setDrive(l.joint, { frequency: 6.0, damping: 0.7, most: 60.0 });
+      }
+      let t = 0.0;
+      steps(3.0, () => {
+        t += DT;
+        w.setTarget(d.links[2].joint, Quat.fromAxisAngle(X, Math.sin(t * 5.0)));
+        w.step(DT);
+      });
+      ends.push(d.bodies.map((b) => `${w.position(b)} ${w.rotation(b)}`).join("\n"));
+    }
+    expect(ends[0] === ends[1]).toBe(true);
+  });
+
+  it("takes the place of a motor, and a motor its", () => {
+    const w = new World({ gravity: NONE });
+    const [a, b, joint] = stick(w, "hinge", Z);
+    w.setMotor(joint, 3.0, 1.0e4);
+    w.setDrive(joint, { frequency: 5.0, most: 1.0e4 });
+    w.setTargetAngle(joint, 1.0);
+    run(w, 2.0);
+    expect(near(around(between(w, a, b), Z), 1.0, 1.0e-3)).toBe(true);
+    w.setMotor(joint, 3.0, 1.0e4);
+    run(w, 0.5);
+    expect(near(w.angularVelocity(b).z, 3.0, 1.0e-3)).toBe(true);
+    w.setMotor(joint, 0.0, 0.0);
+    run(w, 0.5);
+    expect(near(w.angularVelocity(b).z, 3.0, 1.0e-2)).toBe(true);
+  });
+
+  it("refuses what makes no sense", () => {
+    const w = new World();
+    const [a, b, joint] = stick(w, "ball", Y);
+    expect(() => w.setDrive(joint, { frequency: -1.0, most: 1.0 })).toThrow("frequency is -1");
+    expect(() => w.setDrive(joint, { frequency: 1.0, most: 0.0 / 0.0 })).toThrow("most is NaN");
+    expect(() => w.setTargetAngle(joint, 1.0)).toThrow("only a hinge");
+    const zero: Quat = { x: 0.0, y: 0.0, z: 0.0, w: 0.0 };
+    expect(() => w.setTarget(joint, zero)).toThrow("is no turn");
+    expect(() => w.addJoint({ kind: "ball", a, b, rest: zero })).toThrow("rest is no turn");
+    expect(() => w.addJoint({ kind: "ball", a, b, twistMin: 1.0, twistMax: 0.0 })).toThrow(
+      "twistMax",
+    );
+    const slider = w.addJoint({ kind: "slider", a, b });
+    expect(() => w.setDrive(slider, { frequency: 1.0, most: 1.0 })).toThrow(
+      "only a ball or a hinge",
+    );
+  });
+});
+
+describe("sleep", () => {
+  it("comes when a drive has got where it can, and goes when the target changes", () => {
+    for (const kind of ["ball", "hinge"] as ("ball" | "hinge")[]) {
+      const w = new World();
+      const a = w.add({ type: "fixed", shape: Shape.box(0.1, 0.1, 0.1) });
+      const b = w.add({ shape: Shape.box(0.1, 0.5, 0.06), mass: 2.0, position: Y * 0.25 });
+      const joint = w.addJoint({ kind, a, b, anchor: NONE, axis: Z });
+      const drive = { frequency: 4.0, most: 1.0e3 };
+      const target = Quat.fromAxisAngle(Z, 1.0);
+      w.setDrive(joint, drive);
+      w.setTarget(joint, target);
+      steps(4.0, () => {
+        w.setDrive(joint, drive);
+        w.setTarget(joint, target);
+        w.step(DT);
+      });
+      expect(w.isAwake(b)).toBe(false);
+      w.setTarget(joint, Quat.fromAxisAngle(Z, 1.1));
+      expect(w.isAwake(b)).toBe(true);
+      run(w, 4.0);
+      expect(w.isAwake(b)).toBe(false);
+      w.setDrive(joint, { frequency: 4.0, most: 0.0 });
+      expect(w.isAwake(b)).toBe(true);
+    }
+  });
+
+  it("doesn't come while a drive still turns it, however slowly", () => {
+    const w = new World({ gravity: NONE });
+    const a = w.add({ type: "fixed", shape: Shape.box(0.1, 0.1, 0.1) });
+    const b = w.add({ shape: Shape.box(0.1, 0.5, 0.06), mass: 2.0, position: Y * 0.25 });
+    const joint = w.addJoint({ kind: "hinge", a, b, anchor: NONE, axis: Z });
+    w.setDrive(joint, { frequency: 0.1, damping: 6.0, most: 1.0e3 });
+    w.setTargetAngle(joint, 1.0);
+    let steps = 0;
+    while (w.isAwake(b) && steps < 60 * 300) {
+      w.step(DT);
+      steps += 1;
+    }
+    expect(steps < 60 * 300).toBe(true);
+    const angle = around(between(w, a, b), Z);
+    expect(angle > 0.75 ? "" : `it fell asleep at ${angle}`).toBe("");
+  });
+
+  it("comes sooner to what is limp with a weak brake", () => {
+    const took: f64[] = [];
+    for (const most of [0.0, 1.0]) {
+      const w = new World();
+      const [a, b] = [
+        w.add({ type: "fixed" }),
+        w.add({
+          shape: Shape.capsule(0.05, 0.4),
+          mass: 4.0,
+          position: X * 0.3,
+          rotation: Quat.fromAxisAngle(Z, Math.PI / 2.0),
+        }),
+      ];
+      const joint = w.addJoint({ kind: "ball", a, b, anchor: NONE });
+      w.setDrive(joint, { frequency: 0.0, most });
+      let t = 0.0;
+      while (w.isAwake(b) && t < 60.0) {
+        w.step(DT);
+        t += DT;
+      }
+      took.push(t);
+    }
+    expect(took[1] < 8.0 && took[0] > took[1] * 3.0 ? "" : took.join(", ")).toBe("");
+  });
+});
+
+describe("a brake", () => {
+  it("holds what is lighter than its most, and lets go what is heavier", () => {
+    for (const kind of ["ball", "hinge"] as ("ball" | "hinge")[]) {
+      for (const holds of [true, false]) {
+        const w = new World({ gravity: NONE });
+        const [a, b, joint] = stick(w, kind, Z);
+        w.setDrive(joint, { frequency: 0.0, most: 5.0 });
+        steps(2.0, () => {
+          w.applyTorque(b, Z * (holds ? 4.9 : 5.5));
+          w.step(DT);
+        });
+        const angle = Math.abs(around(between(w, a, b), Z));
+        expect(holds ? angle < 0.01 : angle > 0.2).toBe(true);
+      }
+    }
+  });
+});
+
+describe("a group", () => {
+  it("passes through itself and nothing else, triggers too", () => {
+    const w = new World({ gravity: NONE });
+    const [mine, other] = [w.newGroup(), w.newGroup()];
+    expect(mine !== other && mine !== 0 && other !== 0).toBe(true);
+    const shape = Shape.sphere(0.5);
+    const still = w.add({ shape, group: mine });
+    const trigger = w.add({ type: "fixed", shape, group: mine, trigger: true });
+    const friend = w.add({ shape, group: mine, position: X * -3.0, velocity: X * 4.0 });
+    run(w, 1.5, () => expect(w.events.length).toBe(0.0));
+    expect(near(w.velocity(friend).x, 4.0, 1.0e-6)).toBe(true);
+    expect(w.velocity(still).length() < 1.0e-9).toBe(true);
+    for (const group of [other, 0]) {
+      const b = w.add({ shape, group, position: X * -3.0, velocity: X * 4.0 });
+      let told = 0.0;
+      run(w, 0.7, () => {
+        told += w.events.length;
+      });
+      expect(told > 0.0 && w.velocity(b).x < 3.0).toBe(true);
+      w.setPlace(still, NONE, Quat.none);
+      w.setVelocity(still, NONE);
+      w.remove(b);
+    }
+    // The next one in its row is of no group.
+    w.remove(friend);
+    const fresh = w.add({ shape, position: X * 0.6 });
+    run(w, 0.2);
+    expect(w.position(fresh).x > 0.61).toBe(true);
+    expect(w.has(trigger)).toBe(true);
+  });
+
+  it("has a number that is never given again, nor one that somebody chose", () => {
+    const w = new World();
+    const seen: i32[] = [];
+    for (let i = 0; i < 50; i++) {
+      const group = w.newGroup();
+      expect(group < 0 && !seen.includes(group)).toBe(true);
+      seen.push(group);
+      const b = w.add({ shape: Shape.sphere(0.1), group });
+      w.remove(b);
+    }
+  });
+
+  it("is not in the way of its character, nor of a ray that leaves it out", () => {
+    const x: f64[] = [];
+    for (const own of [true, false]) {
+      const w = new World();
+      floor(w);
+      const group = w.newGroup();
+      const wall = Shape.box(0.4, 2.0, 2.0);
+      w.add({ type: "fixed", shape: wall, position: vec3(1.5, 1.0, 0.0), group: own ? group : 0 });
+      const c = new Character(w, { position: Y * 0.05, group });
+      steps(1.0, () => {
+        c.move(X * 3.0, DT);
+        w.step(DT);
+      });
+      x.push(c.position.x);
+      const from = vec3(-2.0, 1.0, 1.0);
+      const hit = w.raycast(from, X, 10.0, { ignoreGroup: group });
+      expect(hit === null).toBe(own);
+    }
+    expect(x[0] > 2.5 && x[1] < 1.1 ? "" : `${x[0]}, ${x[1]}`).toBe("");
+  });
+});
+
+describe("dolls that fall", () => {
+  // What is seen: how often a joint is bent too far, and how far. Never beyond at all is more than there is: a foot
+  // that hits the ground is overrun by the body for a few steps.
+  for (const [limbs, over6, over10] of [
+    [1.0, 2.0, 0.8],
+    [4.0, 0.5, 0.1],
+  ] as [f64, f64, f64][]) {
+    it(
+      `seldom bend a joint too far and fall asleep, with limbs ${limbs} times as hard to turn`,
+      () => {
+        const [r, bad] = [new Random(3), new Faults()];
+        let [steps, sixes, tens, worst, longest, deep] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+        for (let i = 0; i < 20; i++) {
+          const w = new World();
+          floor(w);
+          const d = doll(w, Y * r.number(0.5, 3.0), r.turn(), limbs);
+          const push = r.vector(4.0);
+          for (const b of d.bodies) {
+            w.setVelocity(b, push);
+          }
+          let t = 0.0;
+          while (w.awake > 0 && t < 12.0) {
+            w.step(DT);
+            t += DT;
+            let most = 0.0;
+            for (const l of d.links) {
+              most = Math.max(most, beyond(w, l) / degrees(1.0));
+            }
+            for (const b of d.bodies) {
+              deep = Math.max(deep, -w.bounds(b).min.y);
+            }
+            steps += 1.0;
+            sixes += most > 6.0 ? 1.0 : 0.0;
+            tens += most > 10.0 ? 1.0 : 0.0;
+            worst = Math.max(worst, most);
+          }
+          longest = Math.max(longest, t);
+          bad.check(t < 10.0, () => `${i} is awake after ${t} s`);
+          for (const b of d.bodies) {
+            bad.check(w.position(b).y > 0.0, () => `${i}: a part is at ${w.position(b)}`);
+          }
+        }
+        const [six, ten] = [sixes * 100.0 / steps, tens * 100.0 / steps];
+        const told =
+          `over 6 degrees in ${six.toFixed(2)}% of the steps, over 10 in ${ten.toFixed(2)}%, ` +
+          `the worst ${worst.toFixed(1)}, ${(deep * 1000.0).toFixed(0)} mm in the floor, ` +
+          `the last one asleep after ${longest.toFixed(1)} s`;
+        console.log(told);
+        expect(bad.text).toBe("");
+        expect(six < over6 && ten < over10 && deep < 0.05 ? "" : told).toBe("");
+      },
+    );
+  }
+});
+
+it("a body with an inertiaScale is that much harder to turn, and no heavier", () => {
+  for (const mass of [undefined, 3.0] as (f64 | undefined)[]) {
+    const spins: Vec3[] = [];
+    for (const inertiaScale of [1.0, 4.0]) {
+      const w = new World({ gravity: NONE });
+      const b = w.add({ shape: Shape.box(0.2, 0.3, 0.4), mass, inertiaScale, angularDamping: 0.0 });
+      w.applyImpulse(b, X);
+      expect(near(w.velocity(b).x * w.mass(b), 1.0, 1.0e-9)).toBe(true);
+      w.applyTorque(b, Y);
+      w.step(DT);
+      spins.push(w.angularVelocity(b));
+    }
+    expect(near(spins[0].y, spins[1].y * 4.0, 1.0e-9) && spins[1].y > 0.0).toBe(true);
+  }
+});

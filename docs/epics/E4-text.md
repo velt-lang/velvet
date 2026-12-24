@@ -19,6 +19,33 @@ of them blend plain linear coverage in sRGB, as our shader does: there is nothin
 whole pixels upwards; hinting is left out here on purpose, as letters move and scale. Crisper horizontal strokes for text at
 rest at scale 1 are a wish for later.
 
+**No cache of shaped words, decided on these figures (task 5, macOS):** where a new label's time goes, in µs, each the best
+of 60 rounds of 1,000 labels, three times over on a busy machine. The rows were timed apart, so they don't add up exactly.
+
+| | 14 letters | 34 letters |
+|---|---|---|
+| CoreText's typesetter: about 1 a text and 0.35 a letter | 3.0 to 4.1 | 10.0 to 10.8 |
+| Fonts, styles and dictionaries for it, made for each text and freed | 2.9 to 3.7 | 3.4 to 3.8 |
+| The attributed string | 0.7 to 0.9 | 0.9 to 1.0 |
+| The line, its glyphs copied, all released | 0.9 to 1.1 | 1.3 to 1.4 |
+| Graphemes and the rest of our C | 0.6 to 0.8 | 1.0 to 1.1 |
+| Velt: what C gets, and the layout's objects | 1.7 to 1.9 | 2.5 to 2.7 |
+| All of `shape` | 11.5 to 12.4 | 19.2 to 20.8 |
+
+The dictionaries are kept for the last few looks instead (`native/mac/shape.m`). Before and after, in turns three times over,
+the middle one each, in µs. Nobody used the Mac, but its load average was 5 to 6: trust the difference more than the figures,
+and don't hold them against those above, which are of another hour:
+
+| | 14 letters | 34 letters | one letter |
+|---|---|---|---|
+| Fonts, styles and dictionaries | 1.78, now 0.03 | 1.81, now 0.03 | 1.71, now 0.03 |
+| The layout in C, all of it | 6.05, now 4.03 | 10.52, now 8.41 | 3.86, now 1.95 |
+| All of `shape` | 7.36, now 5.33 | 12.06, now 10.22 | not timed |
+
+Beyond that a cache of words could save an estimated 4 µs of a short label and 11 of a longer one by the first table, if
+it knew every word: 0.2 to 0.6 ms for a screen of 50 new labels, where a jump in a long list takes 8. For that it would need
+rules of its own for scripts, for fonts that stand in, for kerning and for memory. A text that stays is shaped once as it is (`Paragraph`).
+
 **Known, and left (Linux):**
 - Hyphens by a language's rules need libhyphen's pattern files, and some are slow to load: German's once took 2.6 s, once in a
   program, at its first text with `hyphens: "auto"`. Pattern files of our own, for all systems, are to end that.

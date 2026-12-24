@@ -1,46 +1,87 @@
-// scene3d (internal): `LookAt`, a layer that turns a bone towards a point.
+// scene3d (internal): `LookAt`, a layer that turns bones towards a point.
 
 import { Pose, PoseLayer } from "./pose";
 import { Quat, Vec3, vec3 } from "velvet-math";
 
 export type LookAtOptions = {
+  /**
+   * How much of the turn each bone takes, as many numbers as bones; only how they compare counts. Without this the last takes
+   * 0.6 of it, and those before it the rest in equal parts.
+   */
+  shares?: readonly f64[];
   /** How far it turns from where the clips have it, in radians. Without this 1.2, some 70 degrees; at most a right angle. */
   limit?: f64;
-  /** How fast it turns, in radians a second. Without this 4. */
+  /** How fast it turns at most, in radians a second. Without this 4. */
   speed?: f64;
-  /** Where the bone looks in the model's own pose, in the model's space. Without this along z, as glTF's models do. */
+  /** So many seconds it takes to get going, and to come to rest. Without this 0.15; 0: at once, as a machine does. */
+  ease?: f64;
+  /** Where the last bone looks in the model's own pose, in the model's space. Without this along z, as glTF's models do. */
   front?: Vec3;
 };
 
+/** Less, in radians or radians a second, is none. */
+const NOTHING: f64 = 1e-4;
+/** Seconds: a longer step is made of several, or it would turn more slowly than a short one. */
+const PIECE: f64 = 1.0 / 30.0;
+
 /**
- * Turns a bone, on top of what the clips do with it, so that it looks at a place in the world: a head, an eye, a gun.
+ * Turns bones, on top of what the clips do with them, so that the last of them looks at a place in the world: a neck and a
+ * head, an eye, a gun. Give them from the body outwards.
  *
- *     const head = instance.indexOf("head");
- *     if (head !== null) {
- *       animator.add(new LookAt(head, () => player.position));
- *     }
+ *     const looks = animator.add(new LookAt([neck, head]));
+ *     // In each step, before `advance`; null: it looks where the clips do.
+ *     looks.at = player.position;
  *
- * What is further round than `limit` it follows as far as it goes. While `target` gives null it goes back to the clips.
+ * What is further round than `limit` it follows as far as it goes.
  */
 export class LookAt extends PoseLayer {
-  readonly node: i64;
-  /** Asked once a step. */
-  target: () => Vec3 | null;
+  readonly nodes: readonly i64[];
+  /** Where it looks, in the world. */
+  at: Vec3 | null = null;
   limit: f64;
   speed: f64;
+  ease: f64;
+  /** By bone: what it and those before it take of the whole turn. The last has 1. */
+  readonly #shares: f64[] = [];
+  /** By bone: its turn in the model's space, as the clips have it. */
+  readonly #turns: Quat[] = [];
   readonly #front: Vec3;
-  /** The same direction as the bone has it. */
+  /** The same direction as the last bone has it. */
   #along: Vec3 | null = null;
   /** On top of the clips, in the model's space: after the last step but one, and after the last. */
   #before: Quat = Quat.none;
   #now: Quat = Quat.none;
+  /** How fast it turns, in radians a second around each axis. */
+  #spin: Vec3 = vec3(0.0, 0.0, 0.0);
 
-  constructor(node: i64, target: () => Vec3 | null, options: LookAtOptions = {}) {
+  constructor(nodes: readonly i64[], options: LookAtOptions = {}) {
     super();
-    this.node = node;
-    this.target = target;
+    const shares = options.shares;
+    if (nodes.length === 0 || (shares !== undefined && shares.length !== nodes.length)) {
+      throw new RangeError(
+        `scene3d: a LookAt takes one bone or more, and as many shares: here are ${nodes.length} and ${shares?.length ?? 0}`,
+      );
+    }
+    const others = nodes.length - 1.0;
+    let sum = 0.0;
+    for (let i = 0; i < nodes.length; i++) {
+      const own = others === 0.0 ? 1.0 : i < others ? 0.4 / others : 0.6;
+      sum += shares === undefined ? own : shares[i];
+      this.#shares.push(sum);
+      this.#turns.push(Quat.none);
+    }
+    if (!(sum > 0.0 && sum < Infinity)) {
+      throw new RangeError(
+        `scene3d: the shares of a LookAt come to ${sum}: they must be more than 0`,
+      );
+    }
+    for (let i = 0; i < nodes.length; i++) {
+      this.#shares[i] /= sum;
+    }
+    this.nodes = nodes.slice();
     this.limit = options.limit ?? 1.2;
     this.speed = options.speed ?? 4.0;
+    this.ease = options.ease ?? 0.15;
     this.#front = options.front ?? vec3(0.0, 0.0, 1.0);
   }
 
@@ -50,29 +91,76 @@ export class LookAt extends PoseLayer {
   }
 
   override advance(pose: Pose, dt: f64): void {
-    const target = this.target;
-    const point = target();
-    const wanted = point === null ? Quat.none : this.#towards(pose, pose.fromWorld(point));
+    this.#read(pose);
+    // As it is turned now, so that it looks from where the last bone is then.
+    const was = this.#some(this.#now);
+    if (was) {
+      this.#turn(pose, this.#now);
+    }
+    const at = this.at;
+    const wanted = at === null ? Quat.none : this.#towards(pose, pose.fromWorld(at));
     this.#before = this.#now;
-    const left = (wanted * this.#now.inverse()).turn().length();
-    const most = this.speed * dt;
-    // On the way between two turns within the limit it can be a little beyond it.
-    this.#now = this.#held(left > most ? this.#now.slerp(wanted, most / left) : wanted);
-    this.#turn(pose, this.#now);
+    if (dt > 0.0) {
+      const next = this.#closer(wanted, dt);
+      this.#now = this.#held(next);
+      if (was || this.#some(this.#now)) {
+        this.#turn(pose, this.#now);
+      }
+    }
   }
 
   override show(pose: Pose, t: f64): void {
-    this.#turn(pose, this.#before.slerp(this.#now, t));
+    // Who looks where the clips do costs nothing, and its bones aren't touched.
+    if (this.#some(this.#before) || this.#some(this.#now)) {
+      this.#read(pose);
+      this.#turn(pose, this.#before.slerp(this.#now, t));
+    }
   }
 
-  /** From where the bone looks now to `point`, both in the model's space, no further than the limit. */
+  #some(q: Quat): bool {
+    return q.x !== 0.0 || q.y !== 0.0 || q.z !== 0.0;
+  }
+
+  /** From `#now` towards `wanted`, for so many seconds. */
+  #closer(wanted: Quat, dt: f64): Quat {
+    const left = (wanted * this.#now.inverse()).turn();
+    const far = left.length();
+    if (this.ease < 0.01) {
+      this.#spin = vec3(0.0, 0.0, 0.0);
+      const most = this.speed * dt;
+      return far > most ? this.#now.slerp(wanted, most / far) : wanted;
+    }
+    // A spring that doesn't swing, pulled by no more than what brings it to its speed.
+    const pull = 2.0 / this.ease;
+    const most = this.speed * this.ease;
+    // From `wanted` to where it is, as a turn.
+    let [off, spin] = [left * -1.0, this.#spin];
+    const pieces = Math.ceil(dt / PIECE - 1e-9);
+    const h = dt / pieces;
+    const fades = Math.exp(-pull * h);
+    for (let i = 0; i < pieces; i++) {
+      const long = off.length();
+      if (long < NOTHING && spin.length() < NOTHING) {
+        this.#spin = vec3(0.0, 0.0, 0.0);
+        return wanted;
+      }
+      const near = long > most ? off * (most / long) : off;
+      const push = (spin + near * pull) * h;
+      off = off - near + (near + push) * fades;
+      spin = (spin - push * pull) * fades;
+    }
+    this.#spin = spin;
+    return Quat.fromTurn(off) * wanted;
+  }
+
+  /** From where the clips look to `point`, in the model's space, no further than the limit. */
   #towards(pose: Pose, point: Vec3): Quat {
-    const { position, rotation } = pose.modelPlace(this.node);
-    const way = point - position;
+    const last = this.nodes.length - 1;
+    const way = point - pose.modelPlace(this.nodes[last]).position;
     if (way.length() < 1e-6) {
       return this.#now;
     }
-    const front = rotation.rotate(this.#ahead(pose));
+    const front = this.#turns[last].rotate(this.#ahead(pose));
     return this.#held(Quat.between(front, way));
   }
 
@@ -82,9 +170,20 @@ export class LookAt extends PoseLayer {
     return angle > limit ? Quat.fromTurn(turn * (limit / angle)) : q;
   }
 
+  #read(pose: Pose): void {
+    for (let i = 0; i < this.nodes.length; i++) {
+      this.#turns[i] = pose.modelPlace(this.nodes[i]).rotation;
+    }
+  }
+
+  /** Each bone its part of `by`, from the body outwards: what is further out goes with those before it. */
   #turn(pose: Pose, by: Quat): void {
-    const { position, rotation } = pose.modelPlace(this.node);
-    pose.setModelPlace(this.node, position, by * rotation);
+    const turn = by.turn();
+    for (let i = 0; i < this.nodes.length; i++) {
+      const { position } = pose.modelPlace(this.nodes[i]);
+      const part = Quat.fromTurn(turn * this.#shares[i]);
+      pose.setModelPlace(this.nodes[i], position, part * this.#turns[i]);
+    }
   }
 
   #ahead(pose: Pose): Vec3 {
@@ -94,7 +193,7 @@ export class LookAt extends PoseLayer {
     }
     const { nodes } = pose.model;
     let own = Quat.none;
-    for (let n = this.node; n >= 0; n = nodes[n].parent) {
+    for (let n = this.nodes[this.nodes.length - 1]; n >= 0; n = nodes[n].parent) {
       own = nodes[n].rotation * own;
     }
     const along = own.normalized().inverse().rotate(this.#front);
