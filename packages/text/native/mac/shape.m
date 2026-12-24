@@ -11,7 +11,7 @@ enum { WINDOW = 1024, MARGIN = WORD + 32 };
 
 struct vtext_text {
   const vtext_source *source;
-  NSArray *looks;  // the attributes of each run, left to right and right to left
+  NSDictionary **looks;  // the attributes of each run, left to right and right to left; nil until they are asked for
   // What is typeset now: the text from `from` to `to`, for lines from `asked` on.
   CTTypesetterRef setter;
   int32_t from, to, asked;
@@ -31,42 +31,80 @@ static CTParagraphStyleRef paragraph_style(bool rtl, double tab) {
   return CTParagraphStyleCreate(set, 3);
 }
 
-static NSArray *looks_of(const vtext_source *s) {
-  NSMutableArray *looks = [NSMutableArray arrayWithCapacity:(NSUInteger)s->run_count * 2];
-  CTParagraphStyleRef styles[] = {paragraph_style(false, s->tab), paragraph_style(true, s->tab)};
-  NSString *language = s->language[0] ? [NSString stringWithUTF8String:s->language] : nil;
-  for (int32_t i = 0; i < s->run_count * 2; i++) {
-    const vtext_run *r = &s->runs[i / 2];
-    NSMutableDictionary *d = [NSMutableDictionary dictionaryWithCapacity:5];
-    d[FACE] = @(r->face);
-    d[(id)kCTFontAttributeName] = (id)vtext_font_at(r->face, r->size);
-    d[(id)kCTParagraphStyleAttributeName] = (id)styles[i % 2];
-    if (r->spacing != 0) d[(id)kCTTrackingAttributeName] = @(r->spacing);
-    if (language) d[(id)kCTLanguageAttributeName] = language;
-    [looks addObject:d];
+static NSDictionary *new_look(const vtext_run *r, bool rtl, double tab, const char *language) {
+  CTParagraphStyleRef style = paragraph_style(rtl, tab);
+  NSMutableDictionary *d = [[NSMutableDictionary alloc] initWithCapacity:5];
+  d[FACE] = @(r->face);
+  d[(id)kCTFontAttributeName] = (id)vtext_font_at(r->face, r->size);
+  d[(id)kCTParagraphStyleAttributeName] = (id)style;
+  if (r->spacing != 0) d[(id)kCTTrackingAttributeName] = @(r->spacing);
+  if (language[0]) d[(id)kCTLanguageAttributeName] = [NSString stringWithUTF8String:language];
+  CFRelease(style);
+  return d;
+}
+
+// The attributes used lately: to make them takes as long as to typeset a short word, and most texts of a program look like
+// others. All that they are made of is compared. A face's number is never another font's, whatever files are added later.
+enum { LOOKS = 16 };
+static struct {
+  NSDictionary *look;  // nil: free
+  char *language;
+  double tab;
+  int64_t used;
+  int32_t face;
+  float size, spacing;
+  bool rtl;
+} kept[LOOKS];
+
+static NSDictionary *look_of(const vtext_run *r, bool rtl, double tab, const char *language) {
+  static int64_t now;
+  int32_t oldest = 0;
+  now++;
+  for (int32_t i = 0; i < LOOKS; i++) {
+    if (kept[i].look && kept[i].face == r->face && kept[i].size == r->size && kept[i].spacing == r->spacing &&
+        kept[i].rtl == rtl && kept[i].tab == tab && !strcmp(kept[i].language, language)) {
+      kept[i].used = now;
+      return kept[i].look;
+    }
+    if (kept[i].used < kept[oldest].used) oldest = i;
   }
-  CFRelease(styles[0]);
-  CFRelease(styles[1]);
-  return looks;
+  [kept[oldest].look release];
+  free(kept[oldest].language);
+  kept[oldest].look = new_look(r, rtl, tab, language);
+  kept[oldest].language = strdup(language);
+  kept[oldest].tab = tab;
+  kept[oldest].used = now;
+  kept[oldest].face = r->face;
+  kept[oldest].size = r->size;
+  kept[oldest].spacing = r->spacing;
+  kept[oldest].rtl = rtl;
+  return kept[oldest].look;
 }
 
 vtext_text *vtext_open(const vtext_source *source) {
-  @autoreleasepool {
-    vtext_text *t = calloc(1, sizeof *t);
-    t->source = source;
-    t->looks = [looks_of(source) retain];
-    return t;
-  }
+  vtext_text *t = calloc(1, sizeof *t);
+  t->source = source;
+  t->looks = calloc((size_t)source->run_count * 2, sizeof *t->looks);
+  return t;
 }
 
 void vtext_close(vtext_text *t) {
   if (t->setter) CFRelease(t->setter);
-  [t->looks release];
+  for (int32_t i = 0; i < t->source->run_count * 2; i++) [t->looks[i] release];
+  free(t->looks);
   free(t);
 }
 
+// The attributes of a run. The text holds on to them: it may have more looks than are kept.
+static NSDictionary *look_in(const vtext_text *t, int32_t run, bool rtl) {
+  const vtext_source *s = t->source;
+  NSDictionary **look = &t->looks[run * 2 + rtl];
+  if (!*look) *look = [look_of(&s->runs[run], rtl, s->tab, s->language) retain];
+  return *look;
+}
+
 static NSDictionary *look_at(const vtext_text *t, int32_t at) {
-  return t->looks[(NSUInteger)(vtext_run_at(t->source, at) * 2 + vtext_paragraph_at(t->source, at)->rtl)];
+  return look_in(t, vtext_run_at(t->source, at), vtext_paragraph_at(t->source, at)->rtl);
 }
 
 // Which font shows an emoji is ours to say (system.h), and CoreText sees it otherwise in two cases. It takes "a" from another
@@ -100,7 +138,7 @@ static NSMutableAttributedString *text_of(const vtext_text *t, int32_t from, int
     while (run + 1 < s->run_count && s->run_starts[run + 1] <= at) run++;
     end = MIN(to, p->end);
     if (run + 1 < s->run_count) end = MIN(end, s->run_starts[run + 1]);
-    [a setAttributes:t->looks[(NSUInteger)(run * 2 + p->rtl)]
+    [a setAttributes:look_in(t, run, p->rtl)
                range:NSMakeRange((NSUInteger)(at - from), (NSUInteger)(end - at))];
   }
   return a;

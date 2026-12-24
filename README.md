@@ -55,7 +55,7 @@ async function main() {
 | Text | Core Text | DirectWrite, ICU | HarfBuzz, FreeType, fontconfig, ICU |
 | Sound | Core Audio | WASAPI | PipeWire or ALSA |
 | The same tests run there | yes | yes | yes |
-| Not there yet | | hyphenation; the first picture of a 3D app takes some seconds | a run on a real graphics card: so far Vulkan in software only |
+| Not there yet | | hyphenation; the first picture of a 3D app takes some seconds | real graphics cards beyond the two that it was tried on, one from NVIDIA and one from Intel |
 
 ## State
 

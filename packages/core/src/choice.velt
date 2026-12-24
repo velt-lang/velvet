@@ -1,0 +1,232 @@
+// core: `Choice`, one of several, and `Option`, one of them: what a radio group and tabs do, without looks.
+
+import { computed, Computed, onCleanup, Signal, signal } from "velvet-reactive";
+import { NONE } from "velvet-layout";
+import { Key } from "velvet-platform";
+import { Define } from "./component";
+import { elements } from "./element";
+import { UiEvent } from "./event";
+import { usable } from "./focus";
+import { Model } from "./model";
+import { Ref, ref, UiElement } from "./ref";
+
+/** What such a component takes, whatever it looks like. */
+export type ChoiceProps = Define.Model<string> & {
+  /** At first, without a `model`. */
+  defaultValue?: string;
+  onValueChange?: (value: string) => void;
+};
+
+/** Which arrows go from one to the next. */
+export type Orientation = "horizontal" | "vertical";
+
+/** What the group knows of an option: not the option itself, which knows the group. */
+class Entry {
+  readonly serial: i64;
+  /** Its value. (A method called `value` anywhere makes Velt refuse objects like `{ value: x }` of any type.) */
+  readonly says: () => string;
+  readonly off: () => bool;
+  readonly box: Ref<UiElement>;
+
+  constructor(serial: i64, value: () => string, off: () => bool, box: Ref<UiElement>) {
+    this.serial = serial;
+    this.says = value;
+    this.off = off;
+    this.box = box;
+  }
+}
+
+/**
+ * The value that is chosen, kept by the parent in a `model`, or by itself when there is none. Made in a setup.
+ * Tab comes by the group once, at the chosen one; the arrows go from there.
+ */
+export class Choice {
+  /** For the element around all options: their order is the order in it. */
+  readonly box: Ref<UiElement> = ref<UiElement>();
+  readonly #own: Signal<string>;
+  readonly #model: () => Model<string> | undefined;
+  readonly #changed: (value: string) => void;
+  #entries: Entry[] = [];
+  #serial: i64 = 0;
+  /** All options that come with the group are there. */
+  #settled: bool = false;
+  readonly #turn: Signal<i64> = signal<i64>(0);
+  /** The option that Tab comes by, by its serial. */
+  readonly #stop: Computed<i64>;
+
+  constructor(
+    first: string,
+    model: () => Model<string> | undefined,
+    changed: (value: string) => void,
+  ) {
+    this.#own = signal(first);
+    this.#model = model;
+    this.#changed = changed;
+    this.#stop = computed(() => this.#stopNow());
+  }
+
+  get value(): string {
+    const model = this.#model();
+    return model === undefined ? this.#own.value : model.value;
+  }
+
+  set value(next: string) {
+    if (next === this.value) {
+      return;
+    }
+    const model = this.#model();
+    if (model === undefined) {
+      this.#own.value = next;
+    } else {
+      model.value = next;
+    }
+    this.#changed(next);
+  }
+
+  get stop(): i64 {
+    return this.#stop.value;
+  }
+
+  /** In `onMounted` of the group: without a chosen one, Tab comes by the first from now on. */
+  settle(): void {
+    this.#settled = true;
+    this.#turn.value += 1;
+  }
+
+  /** (`Option`.) One more, for as long as the setup that this is called in lasts. */
+  join(value: () => string, off: () => bool, box: Ref<UiElement>): i64 {
+    this.#serial += 1;
+    const serial = this.#serial;
+    this.#entries.push(new Entry(serial, value, off, box));
+    if (this.#settled) {
+      this.#turn.value += 1;
+    }
+    onCleanup(() => {
+      this.#entries = this.#entries.filter((e) => e.serial !== serial);
+      this.#turn.value += 1;
+    });
+    return serial;
+  }
+
+  #stopNow(): i64 {
+    const _ = this.#turn.value;
+    const chosen = this.value;
+    const all = this.#ordered().filter((e) => !e.off());
+    const found = all.find((e) => e.says() === chosen);
+    if (found !== undefined) {
+      return found.serial;
+    }
+    return this.#settled && all.length > 0 ? all[0].serial : 0;
+  }
+
+  /** As they stand in the group: one that came later may be before the others. */
+  #ordered(): Entry[] {
+    const box = this.box.current?.place;
+    if (box === undefined || !elements.alive(box)) {
+      return this.#entries;
+    }
+    return this.#within(box.id);
+  }
+
+  /** Those in the element `id`, or the one that is it. */
+  #within(id: i32): Entry[] {
+    const here = this.#entries.find((e) => e.box.current?.place.id === id);
+    if (here !== undefined) {
+      return [here];
+    }
+    const all: Entry[] = [];
+    const t = elements.tree;
+    for (let c = t.first[id]; c !== NONE; c = t.next[c]) {
+      all.push(...this.#within(c));
+    }
+    return all;
+  }
+
+  /**
+   * A key, with the focus on the option `serial`. `follows`: what gets the focus is chosen too. An arrow that isn't
+   * of `orientation` is left alone; with null all four go.
+   */
+  key(
+    e: UiEvent,
+    serial: i64,
+    how: { orientation: Orientation | null; loop: bool; follows: bool },
+  ): void {
+    const across = how.orientation !== "vertical";
+    const down = how.orientation !== "horizontal";
+    const all = this.#ordered().filter((o) => this.#takes(o));
+    const count: i64 = all.length;
+    // Two keys may come in one frame: the focus is on its way then.
+    const wanted = elements.wanted;
+    const on = all.findIndex((o) => wanted !== null && o.box.current?.place === wanted) as i64;
+    const at = on >= 0 ? on : all.findIndex((o) => o.serial === serial) as i64;
+    let to: i64 = at;
+    if ((e.key === Key.Right && across) || (e.key === Key.Down && down)) {
+      to = at + 1;
+    } else if ((e.key === Key.Left && across) || (e.key === Key.Up && down)) {
+      to = at - 1;
+    } else if (e.key === Key.Home) {
+      to = 0;
+    } else if (e.key === Key.End) {
+      to = count - 1;
+    } else {
+      return;
+    }
+    e.stop();
+    if (at < 0 || count === 0) {
+      return;
+    }
+    const next = how.loop ? (to + count) % count : to < 0 ? 0 : to < count ? to : count - 1;
+    all[next].box.current?.focus({ focusVisible: true });
+    if (how.follows) {
+      this.value = all[next].says();
+    }
+  }
+
+  #takes(o: Entry): bool {
+    const place = o.box.current?.place;
+    return place !== undefined && elements.alive(place) && !o.off() && usable(place.id);
+  }
+}
+
+/** One of a `Choice`. Made in the setup of its component, which gives its element `ref={option.box}`. */
+export class Option {
+  readonly box: Ref<UiElement> = ref<UiElement>();
+  readonly #choice: Choice;
+  readonly #value: () => string;
+  readonly #serial: i64;
+  readonly #chosen: Computed<bool>;
+  readonly #stops: Computed<bool>;
+
+  constructor(choice: Choice, value: () => string, off: () => bool) {
+    this.#choice = choice;
+    this.#value = value;
+    const serial = choice.join(value, off, this.box);
+    this.#serial = serial;
+    // Two of them change when another is chosen, and only those render.
+    this.#chosen = computed(() => choice.value === value());
+    this.#stops = computed(() => choice.stop === serial);
+  }
+
+  get chosen(): bool {
+    return this.#chosen.value;
+  }
+
+  /** Tab comes by it: for `focusable`. */
+  get stops(): bool {
+    return this.#stops.value;
+  }
+
+  /** It is pressed, and gets the focus with that: a click gives it to what Tab comes by only. */
+  choose(): void {
+    this.#choice.value = this.#value();
+    this.focus();
+  }
+
+  focus(): void {
+    this.box.current?.focus();
+  }
+
+  key(e: UiEvent, how: { orientation: Orientation | null; loop: bool; follows: bool }): void {
+    this.#choice.key(e, this.#serial, how);
+  }
+}

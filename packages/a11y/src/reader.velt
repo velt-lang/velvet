@@ -1,0 +1,465 @@
+// a11y: `Reader`, the other end: it takes updates as an adapter does, and says the tree as text. For tests and tools.
+
+import * as b from "./bytes";
+import { utf8Decode } from "velt/encoding";
+import { Heard } from "./heard";
+import { namedByText, ROLES } from "./role";
+
+/** Reads numbers and texts one after the other. */
+class Cursor {
+  readonly #all: readonly u8[];
+  at: i64 = 0;
+
+  constructor(all: readonly u8[]) {
+    this.#all = all;
+  }
+
+  get left(): i64 {
+    return this.#all.length as i64 - this.at;
+  }
+
+  /** So many bytes have to be there. */
+  #need(count: i64): i64 {
+    const from = this.at;
+    if (count < 0 || count > this.left) {
+      throw new Error(`a11y: ${count} bytes wanted at ${from}, where ${this.left} are left`);
+    }
+    this.at = from + count;
+    return from;
+  }
+
+  u32(): i64 {
+    const at = this.#need(4);
+    const [low, high] = [this.#two(at), this.#two(at + 2)];
+    return low | (high << 16);
+  }
+
+  #two(at: i64): i64 {
+    return (this.#all[at] as i64) | ((this.#all[at + 1] as i64) << 8);
+  }
+
+  i32(): i32 {
+    return this.u32() as u32 as i32;
+  }
+
+  i64(): i64 {
+    const low = this.u32();
+    return low | (this.u32() << 32);
+  }
+
+  f32(): f64 {
+    return f32.fromBits(this.u32() as u32) as f64;
+  }
+
+  f64(): f64 {
+    return f64.fromBits(this.i64() as u64);
+  }
+
+  text(): string {
+    const count = this.u32();
+    const from = this.#need(count);
+    const s = utf8Decode(this.#all.slice(from, from + count));
+    if (this.#all[this.#need(1)] !== 0) {
+      throw new Error(`a11y: no zero after the text at ${from}`);
+    }
+    this.fill();
+    return s;
+  }
+
+  /** Four zeros. */
+  zero(): void {
+    const v = this.u32();
+    if (v !== 0) {
+      throw new Error(`a11y: ${v} where a zero belongs, before ${this.at}`);
+    }
+  }
+
+  /** Goes on to a multiple of 8. */
+  fill(): void {
+    while (this.at % 8 !== 0) {
+      this.#need(1);
+    }
+  }
+
+  /** How many items a list has, each of at least `size` bytes. */
+  many(size: i64): i64 {
+    const count = this.u32();
+    this.zero();
+    if (count * size > this.left) {
+      throw new Error(`a11y: a list of ${count} in ${this.left} bytes`);
+    }
+    return count;
+  }
+
+  ids(into: i64[]): void {
+    const count = this.many(8);
+    for (let i: i64 = 0; i < count; i++) {
+      into.push(this.i64());
+    }
+  }
+
+  wholes(into: i32[]): void {
+    const count = this.many(4);
+    for (let i: i64 = 0; i < count; i++) {
+      into.push(this.i32());
+    }
+    this.fill();
+  }
+
+  numbers(into: f64[]): void {
+    const count = this.many(4);
+    for (let i: i64 = 0; i < count; i++) {
+      into.push(this.f32());
+    }
+    this.fill();
+  }
+}
+
+/** A part that is one i32. */
+function whole(c: Cursor): i32 {
+  const v = c.i32();
+  c.zero();
+  return v;
+}
+
+function yesNo(states: i64, from: i64): bool | null {
+  const v = (states >> from) & 3;
+  return v === 0 ? null : v === 2;
+}
+
+function readStates(h: Heard, s: i64): void {
+  const is = (bit: i64): bool => ((s >> bit) & 1) === 1;
+  h.checked = (s & 3) === 3 ? "mixed" : yesNo(s, b.CHECKED);
+  h.expanded = yesNo(s, b.EXPANDED);
+  h.selected = yesNo(s, b.SELECTED);
+  h.busy = is(b.BUSY);
+  h.disabled = is(b.DISABLED);
+  h.invalid = is(b.INVALID);
+  h.required = is(b.REQUIRED);
+  h.readOnly = is(b.READ_ONLY);
+  h.modal = is(b.MODAL);
+  h.multiple = is(b.MULTIPLE);
+  h.multiline = is(b.MULTILINE);
+  h.secret = is(b.SECRET);
+  const [live, popup] = [(s >> b.LIVE) & 3, (s >> b.POPUP) & 7];
+  const [sorted, turned] = [(s >> b.SORTED) & 3, (s >> b.TURNED) & 3];
+  h.live = b.LIVES[live];
+  h.popup = popup === 0 ? null : b.POPUPS[popup - 1];
+  h.sorted = sorted === 0 ? null : b.SORTS[sorted - 1];
+  h.turned = turned === 0 ? null : b.TURNS[turned - 1];
+}
+
+function readNode(c: Cursor, role: i64, h: Heard): void {
+  if (role >= ROLES.length) {
+    throw new Error(`a11y: there is no role ${role}`);
+  }
+  h.role = ROLES[role];
+  readStates(h, c.u32());
+  const parts = c.u32();
+  const has = (part: i64): bool => (parts & part) !== 0;
+  h.can = c.i32();
+  c.zero();
+  h.x = c.f32();
+  h.y = c.f32();
+  h.width = c.f32();
+  h.height = c.f32();
+  if (has(b.SCROLL)) {
+    h.scrollX = c.f32();
+    h.scrollY = c.f32();
+    h.mostX = c.f32();
+    h.mostY = c.f32();
+  }
+  h.label = has(b.LABEL) ? c.text() : "";
+  h.description = has(b.DESCRIPTION) ? c.text() : "";
+  h.placeholder = has(b.PLACEHOLDER) ? c.text() : "";
+  h.valueText = has(b.VALUE_TEXT) ? c.text() : "";
+  h.value = has(b.VALUE) ? c.f64() : null;
+  h.min = has(b.MIN) ? c.f64() : null;
+  h.max = has(b.MAX) ? c.f64() : null;
+  h.step = has(b.STEP) ? c.f64() : null;
+  h.level = has(b.LEVEL) ? whole(c) : null;
+  h.count = has(b.COUNT) ? whole(c) : null;
+  h.index = has(b.INDEX) ? whole(c) : null;
+  if (has(b.ACTIONS)) {
+    const count = c.many(8);
+    for (let i: i64 = 0; i < count; i++) {
+      h.actions.push(c.text());
+    }
+  }
+  if (has(b.CHILDREN)) {
+    c.ids(h.children);
+  }
+  if (has(b.LABELLED_BY)) {
+    c.ids(h.labelledBy);
+  }
+  if (has(b.DESCRIBED_BY)) {
+    c.ids(h.describedBy);
+  }
+  h.active = has(b.ACTIVE) ? c.i64() : 0;
+  if (has(b.SELECTION)) {
+    h.anchor = c.i64();
+    h.caret = c.i64();
+    h.anchorAt = c.i32();
+    h.caretAt = c.i32();
+  }
+  h.text = has(b.TEXT) ? c.text() : "";
+  if (has(b.LETTERS)) {
+    c.wholes(h.letters);
+  }
+  if (has(b.WORDS)) {
+    c.wholes(h.words);
+  }
+  if (has(b.LINES)) {
+    c.wholes(h.lines);
+  }
+  if (has(b.TOPS)) {
+    c.numbers(h.tops);
+  }
+  if (has(b.PLACES)) {
+    c.numbers(h.places);
+  }
+}
+
+/** `"a \"b\""`, on one line. */
+function quoted(s: string): string {
+  return `"${s.replaceAll("\\", "\\\\").replaceAll('"', '\\"').replaceAll("\n", "\\n")}"`;
+}
+
+export class Reader {
+  readonly nodes: Map<i64, Heard> = new Map<i64, Heard>();
+  root: i64 = 0;
+  focus: i64 = 0;
+  /** That of the update taken last. */
+  number: i64 = 0;
+
+  /** What `Sender.update` gave. Empty bytes change nothing; damaged ones throw. */
+  take(bytes: readonly u8[]): void {
+    if (bytes.length === 0) {
+      return;
+    }
+    const c = new Cursor(bytes);
+    const version = c.u32();
+    if (version !== b.VERSION) {
+      throw new Error(`a11y: these bytes are version ${version}, not ${b.VERSION}`);
+    }
+    const [count, gone] = [c.u32(), c.u32()];
+    this.number = c.u32();
+    this.root = c.i64();
+    this.focus = c.i64();
+    for (let i: i64 = 0; i < count; i++) {
+      const start = c.at;
+      const [size, role] = [c.u32(), c.u32()];
+      const id = c.i64();
+      const h = new Heard();
+      readNode(c, role, h);
+      if (c.at - start !== size) {
+        throw new Error(`a11y: node ${id} has ${c.at - start} bytes, not ${size}`);
+      }
+      this.nodes.set(id, h);
+    }
+    for (let i: i64 = 0; i < gone; i++) {
+      const id = c.i64();
+      if (!this.nodes.delete(id)) {
+        throw new Error(`a11y: node ${id} is gone and was never there`);
+      }
+    }
+    if (c.left !== 0) {
+      throw new Error(`a11y: ${c.left} bytes too many`);
+    }
+  }
+
+  /** What the tree breaks of what adapters rely on, "" when nothing: no hole, nobody left over, nobody in two lists. */
+  wrong(): string {
+    const seen: Set<i64> = new Set<i64>();
+    const next: i64[] = this.root === 0 ? [] : [this.root];
+    for (let i: i64 = 0; i < next.length; i++) {
+      const h = this.nodes.get(next[i]);
+      if (h === undefined) {
+        return `${next[i]} is missing`;
+      }
+      if (seen.has(next[i])) {
+        return `${next[i]} is there twice`;
+      }
+      seen.add(next[i]);
+      next.push(...h.children);
+    }
+    if (seen.size !== this.nodes.size) {
+      return `${this.nodes.size - seen.size} are in no list`;
+    }
+    return this.focus === 0 || this.nodes.has(this.focus) ? "" : "what has the focus is missing";
+  }
+
+  /** What `id` is called: its label, what labels it, or the text in it. */
+  name(id: i64): string {
+    const h = this.nodes.get(id);
+    if (h === undefined) {
+      return "";
+    }
+    if (h.label !== "") {
+      return h.label;
+    }
+    if (h.labelledBy.length > 0) {
+      return this.#names(h.labelledBy);
+    }
+    return h.role === "text" ? h.text : namedByText(h.role) ? this.#textIn(h) : "";
+  }
+
+  #names(ids: readonly i64[]): string {
+    return ids
+      .map((id) => {
+        const h = this.nodes.get(id);
+        const said = h === undefined || h.labelledBy.length === 0 ? this.name(id) : h.label;
+        return said !== "" || h === undefined ? said : this.#textIn(h);
+      })
+      .filter((s) => s !== "")
+      .join(" ");
+  }
+
+  #textIn(h: Heard): string {
+    const all: string[] = [];
+    for (const id of h.children) {
+      const child = this.nodes.get(id);
+      if (child !== undefined) {
+        const said =
+          child.label !== "" ? child.label : child.text !== "" ? child.text : this.#textIn(child);
+        if (said !== "") {
+          all.push(said);
+        }
+      }
+    }
+    return all.join(" ");
+  }
+
+  /**
+   * The tree, a line for each node: `checkbox "Bold" checked focused`. Text that is only its parent's name isn't said
+   * again.
+   */
+  text(): string {
+    const lines: string[] = [];
+    this.#say(this.root, "", lines);
+    return lines.join("\n");
+  }
+
+  #say(id: i64, indent: string, into: string[]): void {
+    const h = this.nodes.get(id);
+    if (h === undefined) {
+      return;
+    }
+    const name = this.name(id);
+    const called = name === "" ? h.role : `${h.role} ${quoted(name)}`;
+    into.push(`${indent}${[called, ...this.#states(id, h)].join(" ")}`);
+    const byText = h.label === "" && h.labelledBy.length === 0 && namedByText(h.role);
+    for (const child of h.children) {
+      const c = this.nodes.get(child);
+      if (c !== undefined && c.role !== "paragraph" && !(byText && c.role === "text")) {
+        this.#say(child, `${indent}  `, into);
+      }
+    }
+  }
+
+  /** Where each node is, in points from the window's corner: `button "Save" at 20, 30 is 80 x 24`. */
+  boxes(): string {
+    const lines: string[] = [];
+    this.#place(this.root, 0.0, 0.0, "", lines);
+    return lines.join("\n");
+  }
+
+  #place(id: i64, x: f64, y: f64, indent: string, into: string[]): void {
+    const h = this.nodes.get(id);
+    if (h === undefined) {
+      return;
+    }
+    const [left, top, name] = [x + h.x, y + h.y, this.name(id)];
+    const called = name === "" ? h.role : `${h.role} ${quoted(name)}`;
+    into.push(`${indent}${called} at ${left}, ${top} is ${h.width} x ${h.height}`);
+    for (const child of h.children) {
+      this.#place(child, left - h.scrollX, top - h.scrollY, `${indent}  `, into);
+    }
+  }
+
+  #states(id: i64, h: Heard): string[] {
+    const s: string[] = [];
+    const yes = (v: bool, name: string): void => {
+      if (v) {
+        s.push(name);
+      }
+    };
+    const either = (v: bool | null, name: string): void => {
+      if (v !== null) {
+        s.push(v ? name : `not ${name}`);
+      }
+    };
+    const paragraphs = h.children.filter((c) => this.nodes.get(c)?.role === "paragraph");
+    if (paragraphs.length > 0) {
+      s.push(`text ${quoted(paragraphs.map((c) => this.nodes.get(c)?.text ?? "").join("\n"))}`);
+    }
+    if (h.caret !== 0) {
+      const [from, to] = [
+        this.#at(paragraphs, h.anchor, h.anchorAt),
+        this.#at(paragraphs, h.caret, h.caretAt),
+      ];
+      s.push(from === to ? `caret ${to}` : `selected ${from} to ${to}`);
+    }
+    yes(h.placeholder !== "", `placeholder ${quoted(h.placeholder)}`);
+    yes(h.checked === "mixed", "mixed");
+    either(h.checked === "mixed" || h.checked === null ? null : h.checked === true, "checked");
+    either(h.expanded, "expanded");
+    either(h.selected, "selected");
+    if (h.value !== null) {
+      s.push(`value ${h.value}`);
+    }
+    yes(h.valueText !== "", `said ${quoted(h.valueText)}`);
+    if (h.min !== null || h.max !== null) {
+      s.push(`of ${h.min ?? "any"} to ${h.max ?? "any"}`);
+    }
+    if (h.step !== null) {
+      s.push(`by ${h.step}`);
+    }
+    if (h.level !== null) {
+      s.push(`level ${h.level}`);
+    }
+    if (h.index !== null) {
+      s.push(`index ${h.index}`);
+    }
+    if (h.count !== null) {
+      s.push(`count ${h.count}`);
+    }
+    if (h.popup !== null) {
+      s.push(`opens ${h.popup}`);
+    }
+    if (h.sorted !== null) {
+      s.push(h.sorted);
+    }
+    if (h.turned !== null) {
+      s.push(h.turned);
+    }
+    yes(h.busy, "busy");
+    yes(h.disabled, "disabled");
+    yes(h.invalid, "invalid");
+    yes(h.required, "required");
+    yes(h.readOnly, "readOnly");
+    yes(h.modal, "modal");
+    yes(h.multiple, "multiple");
+    yes(h.multiline, "multiline");
+    yes(h.secret, "secret");
+    yes(h.live !== "off", h.live);
+    const described = [h.description, this.#names(h.describedBy)].filter((d) => d !== "").join(" ");
+    yes(described !== "", `described ${quoted(described)}`);
+    yes(h.active !== 0, `active ${quoted(this.name(h.active))}`);
+    yes(h.actions.length > 0, `actions ${h.actions.map(quoted).join(", ")}`);
+    yes(id === this.focus, "focused");
+    return s;
+  }
+
+  /** A place in one of `paragraphs`, counted from the first one's start, a newline between each two. */
+  #at(paragraphs: readonly i64[], id: i64, at: i32): i64 {
+    let before: i64 = 0;
+    for (const p of paragraphs) {
+      if (p === id) {
+        return before + (at as i64);
+      }
+      before += (this.nodes.get(p)?.text ?? "").length as i64 + 1;
+    }
+    return -1;
+  }
+}

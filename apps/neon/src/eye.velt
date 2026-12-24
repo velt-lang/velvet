@@ -1,0 +1,135 @@
+// saltlight (internal): `Eye`, which draws the city as a camera sees it: first what the wet ground mirrors, then all.
+
+import { Format, Texture, TextureUse } from "velvet-gpu";
+import {
+  Bloom,
+  Camera,
+  degrees,
+  Geometry,
+  Material,
+  Object3D,
+  Renderer,
+  ToneMap,
+  vec3,
+  Vec3,
+  WHITE,
+} from "velvet-scene3d";
+import { City } from "./city";
+import { Grade } from "./grade";
+import { Wet } from "./wet";
+
+/** How far away the sheet hangs that shows what the ground mirrors: behind all that stands. */
+const SHEET = 1400.0;
+
+export function lens(position: Vec3, lookAt: Vec3, fov: f64): Camera {
+  return new Camera({
+    position,
+    lookAt,
+    fov: degrees(fov),
+    near: 0.08,
+    far: 1500.0,
+    exposure: 1.15,
+    toneMap: ToneMap.Film,
+    bloom: new Bloom({ strength: 0.42, threshold: 0.95, spread: 0.72 }),
+  });
+}
+
+export class Eye {
+  readonly city: City;
+  readonly renderer: Renderer;
+  readonly wet: Wet = new Wet();
+  readonly #grade: Grade = new Grade();
+  readonly #sheet: Object3D;
+  /** Until there is a picture: what a material is drawn with also depends on whether it has an image. */
+  readonly #blank: Texture = Texture.create(1, 1, Format.Rgba16f, TextureUse.Sampled);
+  readonly #mirrored: Material = new Material({
+    color: WHITE,
+    unlit: true,
+    transparent: true,
+    fog: false,
+  });
+  #shown: Texture | null = null;
+  /** How large the city is drawn next to the picture; then it is enlarged. Change it seldom: all textures are new. */
+  scale: f64 = 1.0;
+  /** Whether the last picture had wet ground in it. */
+  mirrors: bool = true;
+  #had: bool = true;
+
+  constructor(city: City, renderer: Renderer) {
+    this.city = city;
+    this.renderer = renderer;
+    this.#mirrored.set({ map: this.#blank });
+    this.#sheet = city.world.add({
+      geometry: Geometry.plane(1.0, 1.0),
+      material: this.#mirrored,
+      castsShadow: false,
+    });
+  }
+
+  /**
+   * Makes the shaders of its pictures, without keeping the thread: before the first one, which would wait for them.
+   * `width`, `height`, `format`: of the pictures.
+   */
+  async prepare(
+    camera: Camera,
+    width: i32,
+    height: i32,
+    format: i32 = Format.Bgra8,
+  ): Promise<void> {
+    const made = [
+      this.renderer.prepare(this.city.world, camera),
+      this.wet.prepare(this.city.mirror),
+      this.#grade.prepare(format),
+    ];
+    await Promise.all(made);
+    // Not before: it would make the wet ground's shaders itself, and keep the thread for as long as that takes.
+    this.#fit(width, height);
+  }
+
+  /** Ends all that it draws with, and the city, in the reverse order. Again does nothing. */
+  dispose(): void {
+    this.#grade.dispose();
+    this.wet.dispose();
+    this.renderer.dispose();
+    this.city.dispose();
+    this.#blank.dispose();
+  }
+
+  #fit(width: i32, height: i32): void {
+    const sheet = this.wet.sheet(width, height);
+    if (sheet !== this.#shown) {
+      this.#shown = sheet;
+      this.#mirrored.set({ map: sheet });
+    }
+  }
+
+  /** `t`: how far it is from the city's last step but one to its last. */
+  draw(camera: Camera, target: Texture, time: f64, t: f64 = 1.0): void {
+    const [w, city] = [this.city.world, this.city];
+    const into = this.#grade.taken(target, this.scale);
+    this.#fit(into.width, into.height);
+    const high = Math.tan(camera.fov * 0.5);
+    const wide = high * (target.width as f64) / (target.height as f64);
+    const turn = camera.rotation;
+    // The lowest any pixel looks: without ground in the picture nothing is mirrored.
+    const ahead = turn.rotate(vec3(0.0, 0.0, -1.0));
+    const lowest =
+      ahead.y -
+      Math.abs(turn.rotate(vec3(wide, 0.0, 0.0)).y) -
+      Math.abs(turn.rotate(vec3(0.0, high, 0.0)).y);
+    this.mirrors = lowest < 0.0 && camera.position.y > 0.0;
+    city.show(t, camera.position, time);
+    if (this.mirrors) {
+      this.wet.draw(city.mirror, camera, time);
+      const size = vec3(2.0 * SHEET * wide, 2.0 * SHEET * high, 1.0);
+      w.setPlace(this.#sheet, camera.position + ahead * SHEET, turn, size);
+    }
+    if (this.mirrors !== this.#had) {
+      this.#had = this.mirrors;
+      w.setVisible(this.#sheet, this.mirrors);
+    }
+    city.pour(camera.position, time);
+    this.renderer.render(w, camera, into);
+    this.#grade.draw(target, time);
+  }
+}

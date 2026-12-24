@@ -1,15 +1,16 @@
 // scene3d (internal): `World`, the objects.
 
-import { Box3, Mat4, ONE, Quat, UP, Vec3, Vec4, ZERO } from "velvet-math";
+import { Box3, Mat4, ONE, Quat, Ray, UP, Vec3, Vec4, ZERO } from "velvet-math";
 import { f32x4 } from "velt/simd";
 import { Batches } from "./batches";
 import { lastChange } from "./changes";
 import { Color } from "./color";
 import { Fog } from "./fog";
 import { Geometry } from "./geometry";
-import { Light, SUN } from "./light";
+import { Light, LIGHT, SUN } from "./light";
 import { Look, Material, MATERIAL } from "./material";
 import { Memory } from "./memory";
+import { Hit, pick, PickOptions } from "./pick";
 import { Shared } from "./shared";
 import { Skin } from "./skin";
 import { Skins } from "./skins";
@@ -17,8 +18,8 @@ import { Sky } from "./sky";
 
 /** Numbers an object takes in the GPU's memory (shader.velt `Object`): three rows of its matrix, then more. */
 export const OBJECT: i64 = 16;
-/** Numbers a light takes there (`Light`). */
-export const LIGHT: i64 = 16;
+/** Numbers in `#shone` for a light. */
+const SHONE: i64 = 8;
 /** Objects are sent to the GPU by blocks of this many. */
 export const BLOCK: i64 = 16;
 /** Shadows are numbered from 1, a sun's, to below this. */
@@ -122,6 +123,8 @@ export class World {
   /** The blocks of `objects` that changed since the renderer took them: 1. */
   readonly dirty: u8[] = [];
   anyDirty: bool = false;
+  /** So many Animators were made in it. */
+  animators: i64 = 0;
   /** Its tables on the GPU, once it was drawn. */
   memory: Memory | null = null;
 
@@ -155,10 +158,14 @@ export class World {
 
   /** Objects that have a light, in the order they got it; -1 where one was, until the next update. */
   #lit: i32[] = [];
+  /** What `lightData` was made of: for each light its place, its aim, its shadow and its version. */
+  #shone: f64[] = [];
   /** Where an object is in there, or -1. */
   #litAt: i32[] = [];
   #litGone: bool = false;
   #lightsMoved: bool = false;
+  /** The highest `version` of its lights when it looked last. */
+  #newestLight: i64 = 0;
   /** The spheres around the geometries, four numbers each. */
   #spheres: f32[] = [];
   #versions: i64[] = [];
@@ -425,6 +432,23 @@ export class World {
       : g.boundingBox.transformed(m);
   }
 
+  /**
+   * What `ray` meets first of what is shown, or null. As exact as the triangles are; those seen from behind it
+   * goes through, if their material isn't `doubleSided`. It costs little to ask at each move of the pointer:
+   * `world.pick(camera.ray(x, y, aspect, world))`. To compare what it met with an object that may be null, write
+   * `(hit?.object ?? null) === held`: `hit?.object` alone is undefined when there is nothing, and that is never null.
+   */
+  pick(ray: Ray, options: PickOptions = {}): Hit | null {
+    return pick(this, ray, options);
+  }
+
+  /** Where the bones put the corners of `geometry`, into `out`; true: mirrored (this package only). */
+  bendCorners(object: Object3D, geometry: Geometry, out: f64[]): bool {
+    const n = this.#skin[this.#slot(object)];
+    this.skins.bend(n, geometry, out);
+    return this.skins.mirrored[n];
+  }
+
   /** Whether one of its lights has shadows, whatever hides it (this package only). */
   get hasShadows(): bool {
     return this.#light.some((l) => l !== null && l.shadows);
@@ -485,6 +509,11 @@ export class World {
       throw new Error("scene3d: this object is not in this world: it was removed, or is another's");
     }
     return object.index;
+  }
+
+  /** The object in slot `s`, which has one (this package only). */
+  objectAt(s: i32): Object3D {
+    return { index: s, stamp: this.#stamp[s] };
   }
 
   #object(s: i32): Object3D | null {
@@ -866,8 +895,14 @@ export class World {
         }
       }
     }
-    // A light has no table of versions: there are few, and looking at each is no work.
-    this.#lightsMoved = this.#lightsMoved || this.#lit.length > 0;
+    // Versions only grow: the newest is another one when any of its lights changed.
+    let newest: i64 = 0;
+    for (const s of this.#lit) {
+      const version: i64 = s < 0 ? 0 : this.#light[s]?.version ?? 0;
+      newest = version > newest ? version : newest;
+    }
+    this.#lightsMoved = this.#lightsMoved || newest !== this.#newestLight;
+    this.#newestLight = newest;
   }
 
   /** Whether something above `s` waits to be worked out, and `s` with it. */
@@ -981,10 +1016,10 @@ export class World {
     }
   }
 
-  /** The lights' numbers for the GPU. */
+  /** The lights' numbers for the GPU: worked out for those that moved or changed, the others keep theirs. */
   #shine(): void {
-    const [out, m] = [this.lightData, this.objects];
-    out.length = 0;
+    const [out, m, shone] = [this.lightData, this.objects, this.#shone];
+    let many: i64 = 0;
     if (this.#litGone) {
       this.#litGone = false;
       let n: i64 = 0;
@@ -1018,9 +1053,38 @@ export class World {
           spots += 1;
           shadow = spots - 1;
         }
-        light.write(out, at, back, shadow);
+        const k = many * SHONE;
+        many += 1;
+        if ((shone.length as i64) < k + SHONE) {
+          shone.push(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1.0);
+        }
+        // (Two lights never have one version, and an aim is as long as its object is large.)
+        const same =
+          shone[k + 7] === (light.version as f64) &&
+          shone[k] === at.x &&
+          shone[k + 1] === at.y &&
+          shone[k + 2] === at.z &&
+          shone[k + 3] === z.x &&
+          shone[k + 4] === z.y &&
+          shone[k + 5] === z.z &&
+          shone[k + 6] === (shadow as f64);
+        if (same) {
+          continue;
+        }
+        shone[k] = at.x;
+        shone[k + 1] = at.y;
+        shone[k + 2] = at.z;
+        shone[k + 3] = z.x;
+        shone[k + 4] = z.y;
+        shone[k + 5] = z.z;
+        shone[k + 6] = shadow as f64;
+        shone[k + 7] = light.version as f64;
+        light.write(out, at, back, shadow, (many - 1) * LIGHT);
       }
     }
+    out.length = (many * LIGHT) as f64;
+    // (What isn't in `out` any more is no light's: it may come back.)
+    shone.length = (many * SHONE) as f64;
     this.lightVersion += 1;
   }
 }

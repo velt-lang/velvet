@@ -6,21 +6,24 @@
 
 import { NONE } from "velvet-layout";
 import { EditCommand, TextRange } from "velvet-platform";
+import { signal, Signal } from "velvet-reactive";
 import { Clip as Reach, Color, fade, reachOf, rgb, Scene } from "velvet-scene";
 import { layoutSpans, Span, TextLayout, TextLine } from "velvet-text";
 import { linesOf } from "./border";
 import { endOf, fitting, lettersIn } from "./count";
 import { Editor, Kind } from "./editor";
 import { call } from "./dispatch";
+import { ALL, COPY, CUT, Editing, PASTE } from "./editing";
 import { elements, INPUT, Place } from "./element";
 import { UiEvent } from "./event";
 import { Later } from "./later";
 import { Letters } from "./letters";
-import { Box } from "./ref";
+import { Box, UiElement } from "./ref";
 import { placed, Scroller } from "./scroller";
 import { inView } from "./seen";
 import { Style } from "./style";
 import { Sums, UNKNOWN } from "./sums";
+import { SLACK } from "./touch-limits";
 
 /** So long (s) the caret is there, and then away. */
 const BLINK: f64 = 0.53;
@@ -102,11 +105,12 @@ export class Field {
   readonly editor: Editor;
   readonly #many: bool;
   readonly #later: Later;
+  readonly #editing: Editing;
   /** The element with the focus and the scroller, and the one in it that shows the text. */
   box: Place | null = null;
   inside: Place | null = null;
   placeholder: string = "";
-  readOnly: bool = false;
+  #readOnly: bool = false;
   caretColor: Color | undefined = undefined;
   selectionColor: Color | undefined = undefined;
   placeholderColor: Color | undefined = undefined;
@@ -161,13 +165,28 @@ export class Field {
   #first: [i64, i64] = [0, 0];
   #pointer: [f64, f64] = [0.0, 0.0];
   #pulls: i64 = 0;
+  /** A finger made the selection. */
+  #finger: bool = false;
+  /** An end of the selection is dragged by its handle, and so far that is from the finger. */
+  #grabbed: bool = false;
+  #last: bool = false;
+  #apart: [f64, f64] = [0.0, 0.0];
+  /** Where the finger took hold of it, whether it went away from there, and whether the menu was wanted then. */
+  #from: [f64, f64] = [0.0, 0.0];
+  #went: bool = false;
+  #menu: bool = false;
+  /** Where the menu is to open once the focus is here. */
+  #asked: Box | null = null;
+  /** There are handles at the selection's ends. */
+  readonly handles: Signal<bool> = signal<bool>(false);
 
-  constructor(many: bool, later: Later) {
+  constructor(many: bool, later: Later, editing: Editing) {
     fields += 1;
     this.id = fields;
     this.#many = many;
     this.editor = new Editor(many);
     this.#later = later;
+    this.#editing = editing;
   }
 
   /** `inside`: the element that shows the text; what it is in is the box. */
@@ -218,6 +237,7 @@ export class Field {
   end(): void {
     this.#still();
     this.#on = false;
+    this.#editing.gone(this.id);
     this.write = null;
     this.read = null;
   }
@@ -227,6 +247,17 @@ export class Field {
     this.#later.cancel(this.#pulls);
     this.#blinks = 0;
     this.#pulls = 0;
+  }
+
+  get readOnly(): bool {
+    return this.#readOnly;
+  }
+
+  set readOnly(on: bool) {
+    if (on !== this.#readOnly) {
+      this.#readOnly = on;
+      this.#handle();
+    }
   }
 
   // — A text that nobody may see —
@@ -460,7 +491,20 @@ export class Field {
 
   /** The caret's line where the caret is, in the window: null when nothing of that is in view. */
   get seat(): Box | null {
-    const [c, p] = [this.#caret(), this.inside];
+    const c = this.#caret();
+    return this.#seatOf(c);
+  }
+
+  /** The same for the selection's start, or its end (`last`). */
+  seatAt(last: bool): Box | null {
+    const index = last ? this.editor.to : this.editor.from;
+    // (A line that ends with it has it at its end, not the next one at its start.)
+    const c = this.#caretAt(index, last);
+    return this.#seatOf(c);
+  }
+
+  #seatOf(c: Caret | null): Box | null {
+    const p = this.inside;
     if (c === null || p === null || !elements.alive(p)) {
       return null;
     }
@@ -470,6 +514,34 @@ export class Field {
     }
     const r = reachOf(elements.placeOf(p.id), part);
     return { x: r.left, y: r.top, width: r.right - r.left, height: r.bottom - r.top };
+  }
+
+  /** The lines that are selected, or the caret's: what of them is seen in the field, in the window. */
+  chosen(): Box | null {
+    const { from, to } = this.editor;
+    const [a, b] = [this.#caretAt(from, false), this.#caretAt(to, true)];
+    const [p, box] = [this.inside, this.box];
+    if (a === null || b === null || p === null || box === null || !elements.alive(p)) {
+      return null;
+    }
+    const line = a.top === b.top;
+    const part: Reach = {
+      left: line ? Math.min(a.x, b.x) : 0.0,
+      top: a.top,
+      right: line ? Math.max(a.x, b.x) + CARET : elements.tree.width[p.id],
+      bottom: b.top + b.high,
+    };
+    const there = inView(p, Infinity, Infinity, part);
+    if (!there) {
+      return null;
+    }
+    const all = reachOf(elements.placeOf(p.id), part);
+    const t = elements.tree;
+    const whole: Reach = { left: 0.0, top: 0.0, right: t.width[box.id], bottom: t.height[box.id] };
+    const seen = reachOf(elements.placeOf(box.id), whole);
+    const [x, y] = [Math.max(all.left, seen.left), Math.max(all.top, seen.top)];
+    const [right, bottom] = [Math.min(all.right, seen.right), Math.min(all.bottom, seen.bottom)];
+    return { x, y, width: Math.max(0.0, right - x), height: Math.max(0.0, bottom - y) };
   }
 
   /** The place nearest to a point of the element that shows the text. */
@@ -710,15 +782,22 @@ export class Field {
       this.editor.select(0, this.editor.length);
     }
     // (A click is where one looks.)
-    this.#moved(this.#unit === 0);
+    this.#moved(this.#unit === 0 && this.#asked === null);
+    if (this.#asked !== null) {
+      this.#editing.want(true, this.#asked);
+      this.#asked = null;
+    }
   }
 
   blur(): void {
     this.finish();
     this.#on = false;
     this.#unit = 0;
+    this.#finger = false;
     this.#asks = [];
     this.#still();
+    this.#handle();
+    this.#editing.gone(this.id);
     elements.dirty = true;
   }
 
@@ -731,8 +810,37 @@ export class Field {
     }
   }
 
+  get focused(): bool {
+    return this.#on;
+  }
+
+  /** What the menu's items could do now. */
+  get #can(): i32 {
+    const { empty, from, to, length } = this.editor;
+    const [open, write] = [!empty && !this.secret, !this.readOnly];
+    return (open && write ? CUT : 0) |
+      (open ? COPY : 0) |
+      (write ? PASTE : 0) |
+      (to - from < length ? ALL : 0);
+  }
+
+  /** The handles come and go, and the menu hears of it. */
+  #handle(): void {
+    if (this.#on) {
+      const [editing, can] = [this.#editing, this.#can];
+      editing.tell(this, can);
+    }
+    const has = this.#finger && this.#on && this.#active && !this.editor.empty;
+    if (!has && this.#grabbed) {
+      // What was dragged is no longer there.
+      this.up();
+    }
+    this.handles.value = has;
+  }
+
   /** The caret is there, and blinks from now on. */
   #steady(): void {
+    this.#handle();
     this.#later.cancel(this.#blinks);
     this.#blinks = 0;
     this.#lit = true;
@@ -772,6 +880,7 @@ export class Field {
 
   /** What was typed is there: the program hears of it, and may make another text of it. */
   #tell(): void {
+    this.#editing.want(false);
     this.#changed();
     const [write, read] = [this.write, this.read];
     const text = this.editor.text;
@@ -859,6 +968,7 @@ export class Field {
   }
 
   #compose(c: Composing | null): void {
+    this.#editing.want(false);
     this.#composing = c;
     this.#follow();
     this.#laid[this.editor.spot(this.editor.head).row] = null;
@@ -885,9 +995,12 @@ export class Field {
     this.#asks = this.#asks.map((v) => v === asked ? this.editor.version : v);
   }
 
-  /** What a key means here. */
-  edit(command: EditCommand, clip: Clip): void {
+  /** What a key means here, or an item of the `menu`. */
+  edit(command: EditCommand, clip: Clip, menu: bool = false): void {
     this.finish();
+    this.#finger = menu && !this.#editing.byMouse;
+    this.#editing.want(false);
+    this.#handle();
     const e = this.editor;
     switch (command) {
       case "copy":
@@ -1125,9 +1238,16 @@ export class Field {
 
   // — The pointer —
 
-  /** The main button went down at a point of the window. `clicks`: 2 selects a word, 3 a paragraph. */
-  down(x: f64, y: f64, clicks: i64, extend: bool): void {
+  /**
+   * The main button went down at a point of the window, or a `finger` did. `clicks`: 2 selects a word, 3 a
+   * paragraph.
+   */
+  down(x: f64, y: f64, clicks: i64, extend: bool, finger: bool = false): void {
     this.finish();
+    this.#editing.want(false);
+    this.#asked = null;
+    this.#finger = finger;
+    this.#grabbed = false;
     this.#unit = extend ? 1 : clicks > 3 ? 3 : clicks < 1 ? 1 : clicks;
     this.#pointer = [x, y];
     this.#goal = null;
@@ -1150,12 +1270,79 @@ export class Field {
     return index >= this.editor.from && index < this.editor.to;
   }
 
+  /**
+   * The mouse's right button: the menu opens there. What is selected under it stays, else the caret goes there first.
+   * False: the window has no menu, and nothing is done.
+   */
+  asks(x: f64, y: f64): bool {
+    const box = this.box;
+    if (!this.#editing.there || box === null) {
+      return false;
+    }
+    if (!this.covers(x, y)) {
+      this.down(x, y, 1, false);
+      this.up();
+    }
+    const at: Box = { x, y, width: 0.0, height: 0.0 };
+    if (this.#on) {
+      this.#editing.want(true, at);
+    } else {
+      this.#asked = at;
+      new UiElement(box).focus({ focusVisible: false });
+    }
+    return true;
+  }
+
+  /** A finger is held on it: until it is up it selects words, and then the menu shows. */
+  holds(x: f64, y: f64): void {
+    this.down(x, y, 2, false, true);
+    this.#editing.want(true);
+  }
+
+  /** A finger tapped on what is selected, whoever did that: the menu comes, or goes. */
+  tapped(): void {
+    this.#finger = true;
+    this.#handle();
+    const shown = this.#editing.wanted;
+    this.#editing.want(!shown);
+  }
+
+  /** It tapped elsewhere. `had`: the focus was here before. */
+  taps(x: f64, y: f64, clicks: i64, extend: bool, had: bool): void {
+    const e = this.editor;
+    const [was, shown] = [had && e.empty ? e.head : -1, this.#editing.wanted];
+    this.down(x, y, clicks, extend, true);
+    // On the caret it is wanted as well, or not any more.
+    this.#editing.want(!e.empty || (e.head === was && !shown));
+  }
+
+  /** A finger takes hold of the selection's start, or of its end (`last`): the other one stays. */
+  grab(last: bool, x: f64, y: f64): void {
+    this.finish();
+    const at = this.seatAt(last);
+    const e = this.editor;
+    if (at === null || e.empty) {
+      return;
+    }
+    this.#menu = this.#editing.wanted;
+    this.#editing.want(false);
+    this.#unit = 1;
+    this.#grabbed = true;
+    this.#from = [x, y];
+    this.#went = false;
+    this.#last = last;
+    this.#goal = null;
+    // Nothing jumps to the finger, which would cover it.
+    this.#apart = [at.x - x, at.y + at.height / 2.0 - y];
+  }
+
   /** It moved with the button down. */
   drag(x: f64, y: f64): void {
     if (this.#unit === 0) {
       return;
     }
-    this.#pointer = [x, y];
+    this.#pointer = this.#grabbed ? [x + this.#apart[0], y + this.#apart[1]] : [x, y];
+    this.#went = this.#went || Math.hypot(x - this.#from[0], y - this.#from[1]) >= SLACK;
     this.#draw();
     if (this.#pulls === 0) {
       this.#pull();
@@ -1164,8 +1351,18 @@ export class Field {
 
   up(): void {
     this.#unit = 0;
+    this.#grabbed = false;
     this.#later.cancel(this.#pulls);
     this.#pulls = 0;
+  }
+
+  /** The finger let go of an end. One that went nowhere tapped on what is selected. */
+  drop(): void {
+    const [held, open] = [this.#grabbed, this.#went || !this.#menu];
+    this.up();
+    if (held) {
+      this.#editing.want(open);
+    }
   }
 
   #whole(index: i64): [i64, i64] {
@@ -1205,6 +1402,17 @@ export class Field {
   /** Selects from what was under the pointer first to what is there now. */
   #draw(): void {
     const p = this.#under(this.#unit > 1);
+    if (this.#grabbed) {
+      // No further than one letter from the other end.
+      const e = this.editor;
+      const stays = this.#last ? e.from : e.to;
+      const least = this.#last ? e.forward(stays) : e.back(stays);
+      const free = this.#last ? p.index > least : p.index < least;
+      e.select(stays, free ? p.index : least);
+      this.upstream = free && p.upstream;
+      this.#moved(false);
+      return;
+    }
     const [from, to] = this.#whole(p.index);
     const [a, b] = this.#first;
     if (from < a) {

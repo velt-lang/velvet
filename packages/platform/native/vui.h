@@ -68,7 +68,30 @@ enum {
   VUI_WINDOW_FLAGS = 29, // a: `vui_window_flags` now: the system took VUI_WINDOW_CLEAR away, or gave it back
   // Files that somebody drags from another program, over a window that takes them (`vui_window_take_files`). b: a VUI_DROP_…;
   // x, y: where. What is dragged from a browser or a mail and is no file yet makes none.
-  VUI_DROP = 30
+  VUI_DROP = 30,
+  // Somebody listens to what is in the window, a screen reader or another program: a: 1 from now on, 0 no longer. After
+  // the 1 the program gives the whole tree (`vui_window_heard`), and from then on what changed, until the 0. A window that
+  // opens while somebody listens is told too.
+  VUI_HEARD = 31,
+  // They ask for something, of a node that `can` it. a: a VUI_ASK_…; c, d: its id, the lower and the upper half.
+  // STEP: b: 1 up, -1 down. SET_NUMBER: x. SET_TEXT: text. SCROLL: b: a VUI_EDIT_PAGE_UP, PAGE_DOWN, LEFT or RIGHT. NAMED: b: which
+  // of its `actions`. SELECT: from x to y, where the caret then is: places in the field's text, as its paragraphs with a \n
+  // between each two, in UTF-16. The node may be gone by the time the program reads this.
+  // REPLACE: what is from x to y in that text, x <= y, becomes `text`; an empty one takes it out. It is no SET_TEXT, with which
+  // what the user types meanwhile would be lost. Only of a node that can SET_TEXT and is neither disabled nor read-only.
+  // The places are of the text as the reader heard it, and b says which that was: the number of the update that the adapter took
+  // last, as it stood in the bytes (native/common/heard.h). The program counts them, one more for each that it sends, from 1 to
+  // 2147483647 and then from 1 again; which of two is later is told by the shorter way round. It refuses when that field's own
+  // text, and nothing else in the window counts, has changed since that update, sent or not, and never moves the places. It
+  // looks too whether both are in the text and cut no letter of two units. If all is well it is as if the user had typed. Of a secret field the places are right, as there is a dot for each unit; `text` is what was really
+  // typed: it goes into the field and nowhere else, into no log either.
+  VUI_ASK = 32
+};
+// As the bits HEARD_CAN_… in native/common/heard.h, and two more.
+enum {
+  VUI_ASK_PRESS = 1, VUI_ASK_FOCUS = 2, VUI_ASK_STEP = 4, VUI_ASK_SET_NUMBER = 8, VUI_ASK_SET_TEXT = 16, VUI_ASK_SELECT = 32,
+  VUI_ASK_OPEN = 64, VUI_ASK_CLOSE = 128, VUI_ASK_SHOW = 256, VUI_ASK_DISMISS = 512, VUI_ASK_MENU = 1024,
+  VUI_ASK_SCROLL = 2048, VUI_ASK_NAMED = 4096, VUI_ASK_REPLACE = 8192
 };
 // OVER: they are over the window, or were moved there. Then LEAVE: they are over it no longer; or FILES: they were let go
 // here, and `text` is their paths, each followed by \n, in the order given. One with a \n in it, or that isn't UTF-8,
@@ -198,7 +221,12 @@ double vui_window_y(vui_window *w);
 void vui_window_set_position(vui_window *w, double x, double y);
 // Shows it in front of the app's others, without the keyboard, or hides it.
 void vui_window_set_visible(vui_window *w, int32_t visible);
+// 0 while it is minimised too. Not when the user did that on Wayland, where nobody tells the program: it counts as
+// visible, and only gets no frames.
 int32_t vui_window_visible(vui_window *w);
+// To the Dock or the task bar, as by its own button; showing it brings it back. Nothing happens while it is hidden, nor
+// where the system has no such place or keeps a window in full screen where it is (macOS).
+void vui_window_minimise(vui_window *w);
 // Shows it, gives it the keyboard and brings the app forward; where an app may only ask for that, asks.
 void vui_window_focus(vui_window *w);
 // A hidden window goes there once it shows.
@@ -238,6 +266,14 @@ int32_t vui_window_lock_pointer(vui_window *w, int32_t on);
 void vui_window_set_text_input(vui_window *w, int32_t on, double x, double y, double width,
                                double height, const char *text, int64_t start, int64_t from,
                                int64_t to);
+// What a screen reader hears of the window: what changed since the last call, in the format of native/common/heard.h.
+// Copied. The adapter keeps the tree and answers the system from it alone, also in the middle of a turn: it never calls the
+// program for it. The system may ask from other threads (UI Automation, D-Bus): whether the adapter has itself asked on
+// the first thread or guards its copy with a lock is its own affair, and what is an action goes by the queue (VUI_ASK) and
+// `vui_wake`. Before the first call the window is empty. No effect while nobody listens.
+void vui_window_heard(vui_window *w, const void *bytes, int64_t length);
+// Has it said, though it isn't in the tree. `urgent`: 1 at once, 0 when what is being said is over.
+void vui_window_announce(vui_window *w, const char *text, int32_t urgent);
 // 1 while the user drags the window's edge: frames must then reach the screen with the resize.
 int32_t vui_window_resizing(vui_window *w);
 
@@ -309,6 +345,8 @@ void vui_test_pad_set(int32_t pad, int32_t which, double value);
 void vui_test_pad_leave(int32_t pad);
 void vui_test_close(vui_window *w);
 void vui_test_quit(void);
+// Tests: how many windows there are, opened and not yet destroyed.
+int32_t vui_test_windows(void);
 // Tests: as if the user had asked for less motion (1), or not (0), or as it really is (-1).
 void vui_test_less_motion(int32_t on);
 // Tests: the same for dark colours; and a colour for `vui_accent` (-1: none, -2: as it really is).
@@ -342,5 +380,21 @@ void vui_test_ime_run(vui_window *w);
 // marked text and the text between two places; and the caret's rectangle in the content.
 const char *vui_test_ime_state(vui_window *w, int64_t from, int64_t to);
 const char *vui_test_ime_rect(vui_window *w);
+// Tests: somebody listens to `w` from now on, or no longer. No real reader is looked at from the first call on, until the
+// app ends, and none is ever switched on.
+void vui_test_reader(vui_window *w, int32_t on);
+// Tests: the whole tree as the system's own interface tells it, translated back into the words of packages/a11y's
+// `Reader.text()`: the one list of expectations for all systems. And where each node is, as `Reader.boxes()`. And what was
+// announced since the last call, a line each, "! " before the urgent. They live until the next call. A system that has no
+// adapter yet gives NULL.
+const char *vui_test_hears(vui_window *w);
+const char *vui_test_hears_boxes(vui_window *w);
+const char *vui_test_announced(vui_window *w);
+// Tests: what the adapter told the system since the last call, a line each, as native/common/heard_tree.h's `heard_notice`
+// writes them: `value slider "Volume"`, `focus button "Save"`. The one function that sends a notice writes its line, by the
+// system's constant that it sends. The order in one update isn't promised, but that the focus comes last.
+const char *vui_test_notices(vui_window *w);
+// Tests: asks, through the system's own interface, as VUI_ASK has it. Gives 0 when the interface refuses.
+int32_t vui_test_ask(vui_window *w, int64_t id, int32_t ask, int32_t which, double x, double y, const char *text);
 
 #endif

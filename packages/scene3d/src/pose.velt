@@ -1,0 +1,227 @@
+// scene3d (internal): `Pose`, where a model's nodes are before they go into the world, and `PoseLayer`, what changes that.
+
+import { Model } from "./model";
+import { Placement, Quat, Vec3 } from "velvet-math";
+import { Object3D, World } from "./world";
+
+/** Numbers of a node: its place, its turn, its size. */
+export const PLACED: i64 = 10;
+
+/** `inner`, a place in `outer`, where `outer` is a place itself. */
+function within(outer: Placement, inner: Placement): Placement {
+  const { position, rotation, scale } = outer;
+  return {
+    position: position + rotation.rotate(times(inner.position, scale)),
+    rotation: rotation * inner.rotation,
+    scale: times(inner.scale, scale),
+  };
+}
+
+function times(a: Vec3, b: Vec3): Vec3 {
+  return { x: a.x * b.x, y: a.y * b.y, z: a.z * b.z };
+}
+
+/** What comes back when `outer` is taken off a point. A side without a size gives 0. */
+function without(outer: Placement, point: Vec3): Vec3 {
+  const at = outer.rotation.inverse().rotate(point - outer.position);
+  return {
+    x: part(at.x, outer.scale.x),
+    y: part(at.y, outer.scale.y),
+    z: part(at.z, outer.scale.z),
+  };
+}
+
+function part(x: f64, by: f64): f64 {
+  return by === 0.0 ? 0.0 : x / by;
+}
+
+/**
+ * A place for each node of a model, by its number in `Model.nodes`: against its parent (`place`), and in the model's space
+ * (`modelPlace`), where 0 is the instance's `root`. Both can be read and written; what hangs on a node goes with it.
+ *
+ * An `Animator` has one and hands it to its layers. Before the first of them each node is where the clips want it, or in the
+ * model's own pose if they don't move it, wherever the program has put it. Only nodes that a clip or a layer moves go into
+ * the world.
+ *
+ * A size that differs from side to side, above a node that is turned, bends it. A place can't say that, so there `modelPlace`
+ * is as near as a place, a turn and a size come.
+ */
+export class Pose {
+  readonly model: Model;
+  readonly #world: World;
+  readonly #root: Object3D;
+  readonly #places: f64[];
+  readonly #spaces: f64[];
+  /** So many nodes, from the first, have their place in `#spaces` as it is now: a parent always comes before its children. */
+  #known: i64 = 0;
+  /** By node: a layer has written it. */
+  readonly #written: bool[];
+
+  constructor(model: Model, world: World, root: Object3D) {
+    const n = model.nodes.length as i64;
+    this.model = model;
+    this.#world = world;
+    this.#root = root;
+    this.#places = new Array<f64>(n * PLACED).fill(0.0);
+    this.#spaces = new Array<f64>(n * PLACED).fill(0.0);
+    this.#written = new Array<bool>(n).fill(false);
+    for (const [i, { position, rotation, scale }] of model.nodes.entries()) {
+      write(this.#places, i as i64, { position, rotation, scale });
+    }
+  }
+
+  /** How many nodes there are. */
+  get length(): i64 {
+    return this.#written.length as i64;
+  }
+
+  /** Against its parent. */
+  place(node: i64): Placement {
+    this.#check(node);
+    return read(this.#places, node);
+  }
+
+  /** Against its parent. Its size stays without a `scale`. */
+  setPlace(node: i64, position: Vec3, rotation: Quat, scale: Vec3 | null = null): void {
+    this.#check(node);
+    const size = scale ?? read(this.#places, node).scale;
+    write(this.#places, node, { position, rotation: rotation.normalized(), scale: size });
+    this.#written[node] = true;
+    this.#known = node < this.#known ? node : this.#known;
+  }
+
+  /** In the model's space. */
+  modelPlace(node: i64): Placement {
+    this.#check(node);
+    const { nodes } = this.model;
+    for (let n = this.#known; n <= node; n++) {
+      const [own, above] = [read(this.#places, n), nodes[n].parent];
+      write(this.#spaces, n, above < 0 ? own : within(read(this.#spaces, above), own));
+      this.#known = n + 1;
+    }
+    return read(this.#spaces, node);
+  }
+
+  /** In the model's space. Its size stays without a `scale`. */
+  setModelPlace(node: i64, position: Vec3, rotation: Quat, scale: Vec3 | null = null): void {
+    this.#check(node);
+    const above = this.model.nodes[node].parent;
+    if (above < 0) {
+      this.setPlace(node, position, rotation, scale);
+      return;
+    }
+    const outer = this.modelPlace(above);
+    const size: Vec3 | null =
+      scale === null
+        ? null
+        : {
+          x: part(scale.x, outer.scale.x),
+          y: part(scale.y, outer.scale.y),
+          z: part(scale.z, outer.scale.z),
+        };
+    this.setPlace(node, without(outer, position), outer.rotation.inverse() * rotation, size);
+  }
+
+  /** A point of the world in the model's space, by where the instance's `root` is now. */
+  fromWorld(point: Vec3): Vec3 {
+    return this.#below(this.#root, point);
+  }
+
+  /** `point` of the world as `object` sees it: exactly, whatever sizes there are above. */
+  #below(object: Object3D, point: Vec3): Vec3 {
+    const w = this.#world;
+    const above = w.parent(object);
+    const outside = above === null ? point : this.#below(above, point);
+    const place: Placement = {
+      position: w.position(object),
+      rotation: w.rotation(object),
+      scale: w.scale(object),
+    };
+    return without(place, outside);
+  }
+
+  #check(node: i64): void {
+    if (node < 0 || node >= this.length) {
+      throw new RangeError(
+        `scene3d: this pose has ${this.length} nodes, and none with the number ${node}`,
+      );
+    }
+  }
+
+  /** Whether a layer wrote it since the last `blend` (the Animator only). */
+  written(node: i64): bool {
+    return this.#written[node];
+  }
+
+  /** All nodes `t` of the way from `a` to `b`, tables as `write` fills them, and none written (the Animator only). */
+  blend(a: readonly f64[], b: readonly f64[], t: f64): void {
+    const n = this.length;
+    this.#known = 0;
+    this.#written.fill(false);
+    for (let i: i64 = 0; i < n; i++) {
+      if (t === 1.0) {
+        write(this.#places, i, read(b, i));
+        continue;
+      }
+      const [from, to] = [read(a, i), read(b, i)];
+      write(this.#places, i, {
+        position: from.position + (to.position - from.position) * t,
+        rotation: from.rotation.nlerp(to.rotation, t),
+        scale: from.scale + (to.scale - from.scale) * t,
+      });
+    }
+  }
+}
+
+/** Node `n` of a table with `PLACED` numbers for each (this package only). */
+export function read(all: readonly f64[], n: i64): Placement {
+  const k = n * PLACED;
+  return {
+    position: { x: all[k], y: all[k + 1], z: all[k + 2] },
+    rotation: { x: all[k + 3], y: all[k + 4], z: all[k + 5], w: all[k + 6] },
+    scale: { x: all[k + 7], y: all[k + 8], z: all[k + 9] },
+  };
+}
+
+/** The other way (this package only). */
+export function write(all: f64[], n: i64, { position, rotation, scale }: Placement): void {
+  const k = n * PLACED;
+  [all[k], all[k + 1], all[k + 2]] = [position.x, position.y, position.z];
+  [all[k + 3], all[k + 4], all[k + 5], all[k + 6]] = [
+    rotation.x,
+    rotation.y,
+    rotation.z,
+    rotation.w,
+  ];
+  [all[k + 7], all[k + 8], all[k + 9]] = [scale.x, scale.y, scale.z];
+}
+
+/**
+ * Changes what an `Animator`'s clips want: a head that looks at somebody, a hand that holds something, a body that falls.
+ * It does nothing by itself: override what you need, and `Animator.add` it. Each layer sees what those before it did.
+ *
+ * It must not hold its `Animator`, nor what holds that: the two would keep each other, and never be given back. Give it what
+ * it needs in each step, as `LookAt.at`; `pose` comes with each call.
+ *
+ * Only what `show` does is seen: each picture begins with what the clips want, without what `advance` did. `advance` is for
+ * what goes on by itself, and for what later layers and the physics shall know. A layer that does the same in both:
+ *
+ *     class Nod extends PoseLayer {
+ *       override advance(pose: Pose, dt: f64): void { this.show(pose, 1.0); }
+ *       override show(pose: Pose, t: f64): void { … }
+ *     }
+ */
+export class PoseLayer {
+  /**
+   * In a step, before the physics, `dt` seconds after the last: `pose` is what the clips and the layers before want. At the
+   * start and after `Animator.snap` it comes with a `dt` of 0 first: that is where the next one comes from. With
+   * `Animator.every` it comes in every so many-th step only, with the seconds of all of them.
+   */
+  advance(pose: Pose, dt: f64): void {}
+
+  /**
+   * For a picture, `t` of the way from the last step but one to the last: `pose` is what the clips want there, changed by the
+   * `show` of the layers before. There may be many pictures for a step, or none, so nothing may go on by itself here.
+   */
+  show(pose: Pose, t: f64): void {}
+}

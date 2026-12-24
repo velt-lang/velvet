@@ -1,0 +1,193 @@
+// game: `Game`, which holds the parts of a game and runs them in one order, step by step and picture by picture.
+
+import { Event, Window } from "velvet-platform";
+import { letsGo } from "./devices";
+import { Input } from "./input";
+import { Loop } from "./loop";
+import { Part, Parts } from "./part";
+
+export type GameOptions = {
+  /** Stepped first in each step, so that all parts see the same; `run` feeds it. */
+  input?: Input;
+  /** The step of the physics, between the parts' `before` and `after`: `(dt) => bodies.step(dt)`. */
+  physics?: (dt: f64) => void;
+  /**
+   * Shows the picture, once the parts' `draw` has put all where it is to be seen: `t` and `seconds` as there. False:
+   * there was nothing to draw to; the game then stands still until there is again.
+   */
+  picture?: (t: f64, seconds: f64) => bool;
+  /** Steps a second, and how many one picture makes up for at most: as the `Loop`'s. */
+  rate?: f64;
+  most?: i64;
+};
+
+/**
+ * A game, made of parts:
+ *
+ *     class Balls extends Part {
+ *       …
+ *       override draw(t: f64, _seconds: f64): void {
+ *         for (const { body, object } of this.#all) {
+ *           const { position, rotation } = this.#bodies.between(body, t);
+ *           this.#scene.setPlace(object, position, rotation);
+ *         }
+ *       }
+ *     }
+ *
+ *     const game = new Game({
+ *       physics: (dt) => bodies.step(dt),
+ *       picture: () => {
+ *         renderer.render(scene, camera, target);
+ *         return true;
+ *       },
+ *     });
+ *     const balls = game.use(new Balls(scene, bodies));
+ *     balls.add(vec3(0.0, 4.0, 0.0));
+ *     await game.run(win);
+ *
+ * (Whole, with a wind: packages/heapcount/src/game.velt.)
+ *
+ * In each step: the input, every part's `before`, the physics, every part's `after`. For each picture: every part's
+ * `draw`, then `picture`. In each of these the parts run in the order in which they were put in. An event of the window
+ * goes to the parts first, the last one first, and to the input when none of them takes it.
+ *
+ * When something in it throws the game is over: it never goes on after half a step. All parts are disposed, and the error
+ * says which part and which stage it was (`Wind.before: …`), with what was thrown as its `cause`.
+ *
+ * A game that wants another order takes a `Loop` alone.
+ */
+export class Game {
+  /** Its time: `game.loop.paused`, `game.loop.speed`. While it is paused there are pictures (`redraw`), but no steps. */
+  readonly loop: Loop;
+  readonly #parts: Parts;
+  readonly #input: Input | null;
+
+  constructor(options: GameOptions = {}) {
+    // (These functions keep neither the game nor the loop: see `Parts`.)
+    const [parts, input] = [new Parts(), options.input ?? null];
+    const physics = options.physics ?? ((_) => {});
+    const picture = options.picture ?? ((_, _s) => true);
+    this.#parts = parts;
+    this.#input = input;
+    this.loop = new Loop({
+      step: (dt) => {
+        try {
+          input?.step(dt);
+        } catch (e) {
+          throw parts.fails("", "input", e);
+        }
+        parts.before(dt);
+        // (A part may end the game.)
+        if (parts.over) {
+          return;
+        }
+        try {
+          physics(dt);
+        } catch (e) {
+          throw parts.fails("", "physics", e);
+        }
+        parts.after(dt);
+      },
+      draw: (t, seconds) => {
+        parts.draw(t, seconds);
+        if (parts.over) {
+          return false;
+        }
+        try {
+          return picture(t, seconds);
+        } catch (e) {
+          throw parts.fails("", "picture", e);
+        }
+      },
+      rate: options.rate,
+      most: options.most,
+    });
+  }
+
+  /** How many parts there are. */
+  get parts(): i64 {
+    return this.#parts.count;
+  }
+
+  /** It ended: by `dispose`, by the end of `run`, or because something threw. */
+  get over(): bool {
+    return this.#parts.over;
+  }
+
+  /**
+   * Puts `part` in, after those that are there, and gives it back. Put in while a stage runs it begins with the next one.
+   */
+  use<P extends Part>(part: P): P {
+    this.#parts.add(part);
+    return part;
+  }
+
+  /**
+   * Takes `part` out and disposes it: at once, or when the stage that runs is through, in which it still has its turn.
+   * Does nothing when it isn't in the game. A part that ends by itself sets its `done` instead.
+   */
+  remove(part: Part): void {
+    try {
+      this.#parts.remove(part);
+    } finally {
+      // (Its `dispose` may have thrown.)
+      if (this.#parts.over) {
+        this.loop.stop();
+      }
+    }
+  }
+
+  /** One frame at `now`, in seconds of a clock of your own: as `Loop.frame`. For who has a loop already, and for tests. */
+  frame(now: f64): bool {
+    this.#parts.check();
+    return this.loop.frame(now);
+  }
+
+  /**
+   * An event of the window, for who has a loop already: `run` does it by itself. The parts are asked, and unless one takes
+   * it the input has it. True: one did. What lets something go (a key, a button, a stick, all of them when the window
+   * loses the keyboard) the input has all the same, or it would hold that for ever.
+   */
+  event(e: Event): bool {
+    this.#parts.check();
+    const taken = this.#parts.event(e);
+    if (!taken || letsGo(e)) {
+      this.#input?.feed(e);
+    }
+    return taken;
+  }
+
+  /**
+   * Plays it in `win` until that closes, its close button is pressed and no part takes that, or the game is over;
+   * it is over then in any case. The window stays open but for the first. `event` gets what no part took, once
+   * the input has it: as in `Loop.run`, whose doc says how to pause there.
+   */
+  async run(win: Window, event: (e: Event) => void = (_) => {}): Promise<void> {
+    this.#parts.check();
+    try {
+      await this.loop.run(win, (e) => {
+        // (Over: this one only wakes the loop, that it may end.)
+        if (this.over) {
+          return;
+        }
+        if (this.event(e)) {
+          this.loop.stay(); // This means the close button only.
+        } else if (!this.over) {
+          event(e);
+        }
+      });
+    } finally {
+      this.dispose();
+    }
+  }
+
+  /**
+   * Ends it: disposes all parts, the last one first, as later ones may stand on earlier ones; asked for while a stage
+   * runs, once that is through. Again does nothing. `run` returns then, with its window still open, and does the same
+   * when it ends for another reason.
+   */
+  dispose(): void {
+    this.loop.stop(); // First, as a part's `dispose` may throw.
+    this.#parts.end();
+  }
+}

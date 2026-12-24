@@ -16,6 +16,9 @@ static char parts_said[256];
 #define SAY(...) snprintf(parts_said + strlen(parts_said), sizeof parts_said - strlen(parts_said), __VA_ARGS__)
 #define wl_region_add(region, x, y, wide, high) (SAY("%d,%d %dx%d; ", x, y, wide, high), (wl_region_add)(region, x, y, wide, high))
 #define wl_surface_set_input_region(s, region) (SAY((region) ? "these" : "all"), (wl_surface_set_input_region)(s, region))
+// How many windows it made of its own.
+static int made;
+#define xdg_surface_get_toplevel(s) (made++, (xdg_surface_get_toplevel)(s))
 #include "../../native/linux/wayland.c"
 
 #include "weston.h"
@@ -112,6 +115,41 @@ int main(void) {
   vui_window_set_solid(clear, NULL, -1);
   HOLDS(!strcmp(parts_said, "all") && wl_display_roundtrip(display) >= 0);
   vui_window_close(clear);
+
+  // Minimised: away when it is asked for, back when it is the active one again. Shown by the program it is a new one.
+  vui_window *small = vui_window_open("small", 0, 0, 200, 100, 0, 0);
+  vui_window_minimise(small); // hidden: nothing
+  vui_window_set_visible(small, 1);
+  HOLDS(vui_window_visible(small));
+  land *s = of(small);
+  uint32_t activated = XDG_TOPLEVEL_STATE_ACTIVATED;
+  struct wl_array active = {.size = sizeof activated, .alloc = sizeof activated, .data = &activated}, nothing = {0};
+#define NOW(states) (top_configure(small, s->top, 0, 0, &(states)), configure(small, s->shell, 0), vui_window_visible(small))
+  HOLDS(NOW(active));
+  vui_window_minimise(small);
+  HOLDS(!vui_window_visible(small));
+  HOLDS(!NOW(active)); // said before the compositor heard of it
+  HOLDS(!NOW(nothing));
+  HOLDS(NOW(active) && NOW(nothing));
+  vui_window_minimise(small); // it wasn't the active one
+  HOLDS(!vui_window_visible(small) && NOW(active));
+  vui_window_minimise(small);
+  made = 0;
+  vui_window_set_visible(small, 1);
+  HOLDS(vui_window_visible(small) && s->handle.shown && made == 1);
+  vui_window_set_visible(small, 1);
+  HOLDS(made == 1);
+  // Where there is no such place it stays.
+  uint32_t can = XDG_TOPLEVEL_WM_CAPABILITIES_FULLSCREEN;
+  struct wl_array one = {.size = sizeof can, .alloc = sizeof can, .data = &can};
+  top_can(small, s->top, &one);
+  vui_window_minimise(small);
+  HOLDS(vui_window_visible(small));
+  can = XDG_TOPLEVEL_WM_CAPABILITIES_MINIMIZE;
+  top_can(small, s->top, &one);
+  vui_window_minimise(small);
+  HOLDS(!vui_window_visible(small) && wl_display_roundtrip(display) >= 0);
+  vui_window_close(small);
 
   // The app ends in a turn that telling of an event ran: the loop waits for nothing more.
   double began = vui_now();
