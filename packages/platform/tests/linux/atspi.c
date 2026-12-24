@@ -610,6 +610,47 @@ static void table_tree(void) {
   tabs(PICKED, FREE);
 }
 #define TABLE_SAYS(what, types, ...) said(w, TABLE, "Table", what, types, (given){.number = {__VA_ARGS__}})
+// The keys that do the same as an item: for the first action, as Orca reads them, and as they are in the attributes.
+static void keys(void) {
+  vui_window *w = vui_window_open("Keys", 30, 40, 400, 300, 1, 0);
+  vui_test_reader(w, 1);
+  static const char *const all[][2] = {
+      {"Control+C", ";;Ctrl+C"}, {"Alt+Shift+ArrowLeft", ";;Alt+Shift+Left"},
+      {"Control+Meta+PageUp", ";;Ctrl+Super+Page_Up"},
+      {"Control+C Control+Insert", ";;Ctrl+C Ctrl+Insert"}, {"Control+Shift+; F5", ";;<Control><Shift>semicolon"},
+      {"Control+Plus", ";;Ctrl+Plus"}, {NULL, ""}};
+  for (int i = 0; i < 7; i++) {
+    begin(WINDOW, 0);
+    add_node(WINDOW, HEARD_ROLE_window, 0, 0);
+    IDS(HEARD_CHILDREN, PEAR);
+    add_node(PEAR, HEARD_ROLE_menuitem, 0, HEARD_CAN_PRESS | HEARD_CAN_MENU);
+    add_text(HEARD_LABEL, "Copy");
+    if (all[i][0]) add_text(HEARD_KEYS, all[i][0]);
+    give(w);
+    char want[64];
+    snprintf(want, sizeof want, "\"%s\"", all[i][1]);
+    IS(said(w, PEAR, "Action", "GetKeyBinding", "i", (given){.number = {0}}), want);
+    IS(said(w, PEAR, "Action", "GetKeyBinding", "i", (given){.number = {1}}), "\"\"");
+  }
+  // One that is disabled says its keys too, by an action that refuses. One without keys has none.
+  begin(WINDOW, 0);
+  add_node(PEAR, HEARD_ROLE_menuitem, 1u << HEARD_DISABLED, 0);
+  add_text(HEARD_LABEL, "Copy");
+  add_text(HEARD_KEYS, "Control+C");
+  give(w);
+  queue();
+  IS(said(w, PEAR, "Action", "GetKeyBinding", "i", (given){.number = {0}}), "\";;Ctrl+C\"");
+  IS(said(w, PEAR, "Action", "DoAction", "i", (given){.number = {0}}), "0");
+  IS(queue(), "");
+  HOLDS(strstr(vui_test_hears(w), "menuitem \"Copy\" keys \"Control+C\" disabled"));
+  begin(WINDOW, 0);
+  add_node(PEAR, HEARD_ROLE_menuitem, 1u << HEARD_DISABLED, 0);
+  add_text(HEARD_LABEL, "Copy");
+  give(w);
+  IS(said(w, PEAR, "Action", "GetKeyBinding", "i", (given){.number = {0}}), "refused");
+  vui_window_close(w);
+  notices();
+}
 static void tables(void) {
   vui_window *w = vui_window_open("Tables", 30, 40, 400, 300, 1, 0);
   vui_test_reader(w, 1);
@@ -1029,5 +1070,6 @@ int main(void) {
   changes_of_a_text();
   fields();
   tables();
+  keys();
   return wrong;
 }
