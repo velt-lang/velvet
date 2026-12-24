@@ -199,11 +199,10 @@ static void shape(breaker *b, int32_t start, int32_t end, uint16_t mark, int32_t
   vtext_shape(b->text, start, end, mark, like, &b->layout->glyphs);
 }
 
-// The width of the glyphs since there were `before`, which begin at `start` in the text: of the text up to `seen` without
-// the white space it ends with, to the bit what src/compose.velt `#part` finds.
-static double width_of(const breaker *b, int32_t before, int32_t start, int32_t seen) {
+// The width of the glyphs since there were `before`: of the text up to `seen`, to the bit what src/compose.velt `#reached`
+// finds.
+static double width_to(const breaker *b, int32_t before, int32_t seen) {
   const vtext_glyphs *g = &b->layout->glyphs;
-  while (seen > start && vtext_is_space(b->u[seen - 1])) seen--;
   double left = INFINITY, right = -INFINITY, pen = 0;
   for (int32_t i = before; i < g->count; i++) {
     double next = pen + (double)g->all[i].advance;
@@ -214,6 +213,12 @@ static double width_of(const breaker *b, int32_t before, int32_t start, int32_t 
     pen = next;
   }
   return left < right ? right - left : 0;
+}
+
+// The same without the white space that the text from `start` to `seen` ends with.
+static double width_of(const breaker *b, int32_t before, int32_t start, int32_t seen) {
+  while (seen > start && vtext_is_space(b->u[seen - 1])) seen--;
+  return width_to(b, before, seen);
 }
 
 // Adds the glyphs of the text from `start` to `end`, then those of `mark` unless it is 0, and gives their `width_of`.
@@ -529,7 +534,8 @@ static double dots_width(breaker *b, int32_t like) {
     return known[i].width;
   }
   int32_t before = b->layout->glyphs.count;
-  double width = put(b, like, like, DOTS, like, like + 1);
+  shape(b, like, like, DOTS, like);
+  double width = width_to(b, before, like + 1);
   drop(b->layout, before);
   if (keeps) {
     known[i].run = *run;
@@ -540,7 +546,8 @@ static double dots_width(breaker *b, int32_t like) {
 }
 
 // Puts the line from `start` to `cut` with a "…" after it; gives its width. Only its last word is shaped with the "…", where
-// what is before that is the same as in the text.
+// what is before that is the same as in the text. The "…" stands at `cut`, which may be white space that the text ends with:
+// it counts there, too.
 static double put_cut(breaker *b, int32_t start, int32_t cut, int32_t end) {
   int32_t before = b->layout->glyphs.count, word = cut;
   if (is_whole(b) && !vtext_paragraph_at(b->source, start)->rtl) {
@@ -549,11 +556,12 @@ static double put_cut(breaker *b, int32_t start, int32_t cut, int32_t end) {
       int32_t i = b->layout->glyphs.count;
       shape(b, word, cut, DOTS, cut);
       while (i < b->layout->glyphs.count && !(b->layout->glyphs.all[i].flags & VTEXT_RTL)) i++;
-      if (i == b->layout->glyphs.count) return width_of(b, before, start, end);
+      if (i == b->layout->glyphs.count) return width_to(b, before, end);
       drop(b->layout, before);
     }
   }
-  return put(b, start, cut, DOTS, cut, end);
+  shape(b, start, cut, DOTS, cut);
+  return width_to(b, before, end);
 }
 
 // Adds the line from `start` that ends in "…", for all from there to `end` that doesn't fit before it; `most`: the "…" is
