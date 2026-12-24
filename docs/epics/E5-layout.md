@@ -71,8 +71,20 @@ where a child's width follows from its height (an aspect ratio), both once more.
 those of flexbox, so a change goes up as far as something else follows from it, and no further.
 
 **How it is proven**
-- `packages/layout/cases` lays out 732 grids in a browser: 332 written by hand, all the same to half a point, and 400 made by
-  chance with flexboxes in them, of which 8 differ (`KNOWN` in `tests/cases.test.velt` says why). Of 4,000 more made by chance, those
-  without aspect ratios are the same in 99.6 %, those with in 95 %.
+- `packages/layout/cases` lays out 737 grids in a browser: 337 written by hand, all the same to half a point, and 400 made by
+  chance with flexboxes in them, of which 5 differ (`KNOWN` in `tests/cases.test.velt`). Of 4,000 more made by chance, those without
+  aspect ratios are the same in 99.7 %, those with in 97.6 %.
 - `tests/bound.test.velt` changes random trees of grids and flexboxes, and lays them out in part and from nothing: every box the same
   to the bit.
+
+**What still differs from the browser**, all of it rare; each was made as small as it goes:
+- Rows that grow to a limit, where one item is in several of them: the browser serves a row that is alone first, and leaves a little of
+  the room unused. We go by the rules.
+- `autoFill` for the rows, in a grid as wide as its content: the browser says how wide it is before it knows how high.
+- An aspect ratio on the grid itself, with rows that are spread out: the browser counts the room between them twice.
+- A grid with ratios in it has its rows sized twice; as its own height the browser now and then takes the second time's, we always the
+  first's.
+- In a flexbox: a share of the height on a child with a ratio, in a row that is as high as its content. The browser's row is lower
+  than the text in it.
+- **Ours:** `autoFill` where the least or the largest width is a share (`minWidth: "50%"`): it counts as not said there. Points work.
+- Not known whose: a baseline beside a child whose height is a share of the row, and seven more trees of 4,000.
