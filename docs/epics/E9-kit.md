@@ -481,12 +481,16 @@ first; between the two what it would be is seen under the pointer or the focus. 
 | Tab | comes by once: at the day chosen, else today, else the first that can be; the two arrows of the month come before it |
 
 A day that can't be chosen gets the focus all the same, or nobody could hear that it can't; beyond `min` and `max` the focus doesn't go.
-When these or the model change from outside, the day in question goes along, and the focus with it; a range whose first end can't be chosen any more
-begins anew. With `min` after `max` all days are to be seen and none to be chosen. At the last month there is, the focus goes from its arrow to the day.
-Two months on from 31 January is 28 March: it goes from the day it is on, not from the one it came from.
+When these or the model change from outside, the day in question goes along, and the focus with it. A range whose first end
+can't be chosen any more begins anew. With `min` after `max` all days are to be seen and none to be chosen. At the last month
+there is, the focus goes from its arrow to the day. Two months on from 31 January is 28 March: it goes from the day it is on.
 
-Nobody hears the clock, so after midnight the mark stays until something else changes: an app that stays open gives `today` from a signal, and `min` too. A calendar
-keeps its width in a narrower box, and stands out of it: 238 points for `md`, a column more with `weekNumbers`.
+While a range waits for its other end, `dayDisabled` is asked at each month for all days from the first end on, a year away 365
+of them: another answer for any day is heard at once.
+
+Nobody hears the clock, so after midnight the mark stays until something else changes: an app that stays open gives `today`
+from a signal, and `min` too. A calendar keeps its width in a narrower box, and stands out of it: 238 points for `md`, a column
+more with `weekNumbers`.
 
 **The field** has three parts, in the order the locale says, and a button that opens the calendar in a `Popover`.
 
