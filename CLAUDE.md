@@ -29,7 +29,7 @@ Written as in SignalX (https://github.com/signalxjs/core): setup returns `() => 
 - In code that runs in each picture return a `struct`, never a `[f64, f64]`: in an app with components a pair is on the heap (velt #5970).
 - A union can't tell function types apart: every function in JSX is one type (`Fn`), and `IntrinsicElements` gives the exact one.
 - A closure given to C can't change what it captures: use `shared(new Mutex(…))`.
-- `unsafe` needs a `// SAFETY:` comment on the line before. `velt fmt` may wrap a long line and part the two: keep the call short, with its arguments in constants.
+- `unsafe` needs a `// SAFETY:` comment on the line before.
 - Objective-C is compiled without ARC.
 
 ## Style
