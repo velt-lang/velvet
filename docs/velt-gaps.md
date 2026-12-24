@@ -46,6 +46,12 @@ with it, from 168 to 2,685 lines. With a list in its place all is as before. By 
 keeping the value itself out of `any` and `object` changed nothing. heapcount's `frames.test.velt` hears of it: a warm
 picture takes memory then.
 
+Costly: a spread of one `Style` over another. Something in our programs may be a Proxy (what a signal holds), whose `get` may
+throw, so each field that is read has a way out of its own that lets go of all the fields before it: the square of the fields.
+The kit's `over`, 20 lines, was 9.3 MB of the gallery by Cranelift, and `viewOf` 4.1 MB for each type of its props; one spread
+with a field or two after it is still 1.4 to 2.0 MB (velt #6744). So `overlaid` in core lays one over another field by field, in
+one place, and the kit uses that.
+
 Costly, and decided for the whole program, so a package's own tests may not show it (run heapcount's tests as one
 package, never file by file):
 
