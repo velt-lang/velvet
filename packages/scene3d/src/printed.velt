@@ -1,0 +1,394 @@
+// scene3d (internal): functions of the app's in Velt (`@gpu`) for a `Shader`: the structs they take and give, what else they may
+// ask for by name, and the short WGSL around them. All that is wrong with their names and types is said without a graphics card.
+
+import { GpuCode, GpuParam, gpuText, GpuType, Vec2f, vec3f, Vec3f, vec4f, Vec4f } from "velt/gpu";
+
+/** A corner on its way: in the world, but for `local`, its place in the shape. */
+export struct Vertex {
+  readonly position: Vec3f;
+  readonly normal: Vec3f;
+  readonly uv: Vec2f;
+  readonly color: Vec4f;
+  readonly local: Vec3f;
+  /** Goes to the pixels. */
+  readonly custom: Vec4f;
+  /** `World.setCustom` */
+  readonly object: Vec2f;
+}
+
+/** What light falls on. */
+export struct Surface {
+  readonly color: Vec4f;
+  readonly metalness: f32;
+  readonly roughness: f32;
+  readonly emissive: Vec3f;
+  readonly normal: Vec3f;
+  readonly occlusion: f32;
+}
+
+/** Where a pixel is. */
+export struct Pixel {
+  readonly position: Vec3f;
+  /** Without bumps, to the eye's side. */
+  readonly normal: Vec3f;
+  readonly tangent: Vec4f;
+  readonly uv: Vec2f;
+  readonly color: Vec4f;
+  readonly local: Vec3f;
+  readonly custom: Vec4f;
+  readonly toEye: Vec3f;
+  readonly distance: f32;
+  /** 0 to 1, from the top left. */
+  readonly screen: Vec2f;
+  /** `World.setCustom` */
+  readonly object: Vec2f;
+}
+
+/** The object of a corner, bones and all: for `placed` and `turned`. */
+export struct Placed {
+  readonly x: Vec4f;
+  readonly y: Vec4f;
+  readonly z: Vec4f;
+  readonly facingX: Vec3f;
+  readonly facingY: Vec3f;
+  readonly facingZ: Vec3f;
+}
+
+/** Where a place of the shape is in the world. */
+export function placed(object: Placed, p: Vec3f): Vec3f {
+  const at = vec4f(p, 1.0);
+  return vec3f(object.x.dot(at), object.y.dot(at), object.z.dot(at));
+}
+
+/** Where a surface of the shape faces in the world, right for uneven and mirroring scales too: 1 long. */
+export function turned(object: Placed, way: Vec3f): Vec3f {
+  const v = vec3f(way.dot(object.facingX), way.dot(object.facingY), way.dot(object.facingZ));
+  const n = v.dot(v);
+  return n > 1e-30 ? v / Math.sqrt(n) : vec3f(0.0);
+}
+
+/** A function for a shader: the type of what `gpuCode` gives for any. */
+export type ShaderFunction = GpuCode<any>;
+
+/** The fields of a struct, and of how many numbers each is. */
+export type Sizes = readonly (readonly [string, i64])[];
+
+const VERTEX: Sizes = [
+  ["position", 3],
+  ["normal", 3],
+  ["uv", 2],
+  ["color", 4],
+  ["local", 3],
+  ["custom", 4],
+  ["object", 2],
+];
+const SURFACE: Sizes = [
+  ["color", 4],
+  ["metalness", 1],
+  ["roughness", 1],
+  ["emissive", 3],
+  ["normal", 3],
+  ["occlusion", 1],
+];
+const PIXEL: Sizes = [
+  ["position", 3],
+  ["normal", 3],
+  ["tangent", 4],
+  ["uv", 2],
+  ["color", 4],
+  ["local", 3],
+  ["custom", 4],
+  ["toEye", 3],
+  ["distance", 1],
+  ["screen", 2],
+  ["object", 2],
+];
+const PLACED: Sizes = [
+  ["x", 4],
+  ["y", 4],
+  ["z", 4],
+  ["facingX", 3],
+  ["facingY", 3],
+  ["facingZ", 3],
+];
+
+/** What the options of a shader have for its functions. */
+export type Given = {
+  shader: string;
+  values: Sizes;
+  /** Name, and type in WGSL. */
+  textures: [string, string][];
+  buffers: [string, string][];
+  /** The app's texts, which know all of that by its own name. */
+  texts: string[];
+};
+
+const LETTERS = ["x", "y", "z", "w"];
+
+/** The functions of one shader, put together. */
+export class Printed {
+  /** All that they and their helpers are; "" without one. */
+  text: string = "";
+  /** By what they are for: `fn vertex`, `fn surface`, `fn light`. */
+  readonly around: Map<string, string> = new Map<string, string>();
+  timed: bool = false;
+  /** One names `object`; and it reads which way that faces. */
+  places: bool = false;
+  turns: bool = false;
+  readonly #given: Given;
+  /** What a buffer's type is in the functions' text. */
+  readonly #stored: Map<string, string> = new Map<string, string>();
+
+  constructor(given: Given, all: [string, ShaderFunction][]) {
+    this.#given = given;
+    if (all.length === 0) {
+      return;
+    }
+    let text = gpuText(all.map((a) => a[1].items));
+    for (const [what, code] of all) {
+      this.around.set(what, this.#wrapped(what, code));
+      for (const p of code.params) {
+        if (p.kind !== "value") {
+          text = text.replace(new RegExp(`\\b${p.symbol}\\b`, "g"), this.named(p.name));
+        }
+      }
+    }
+    this.text = text;
+  }
+
+  /**
+   * What a texture, a buffer or a sampler is called in the shader: as in the options where a text of the app's reads it, else
+   * so that nothing in a function has the same name.
+   */
+  named(name: string): string {
+    const said = new RegExp(`\\b${name}\\b`);
+    const plain = this.around.size === 0 || this.#given.texts.some((t) => said.test(t));
+    return plain ? name : `given_${name}`;
+  }
+
+  /** The type of a buffer: the options', or what the functions read. */
+  typed(name: string, type: string): string {
+    return this.#stored.get(name) ?? type;
+  }
+
+  #wrapped(what: string, code: ShaderFunction): string {
+    const called = `scene3d: ${code.name}, \`${what}\` of the shader "${this.#given.shader}",`;
+    const firsts: [string, Sizes][] =
+      what === "vertex"
+        ? [["Vertex", VERTEX]]
+        : [
+          ["Surface", SURFACE],
+          ["Pixel", PIXEL],
+        ];
+    const names = what === "vertex" ? ["v"] : ["s", "p"];
+    const passed: string[] = [];
+    let my = "";
+    for (const [i, p] of code.params.entries()) {
+      if (i < firsts.length) {
+        const [struct_, sizes] = firsts[i];
+        if (p.kind !== "value" || differs(p.type, sizes) !== "") {
+          throw new TypeError(
+            `${called} has to take a ${struct_} as parameter ${i + 1}, not ${p.name}`,
+          );
+        }
+        passed.push(made(p.type, names[i]));
+        continue;
+      }
+      if (p.uniform && p.name !== "time") {
+        throw new TypeError(
+          `${called} reads a texture with \`sample\` where ${p.name} says so, which the pixels beside it may not: use \`sampleLevel\``,
+        );
+      }
+      if (p.kind !== "value") {
+        this.#bound(called, p);
+      } else if (p.name === "object" && what === "vertex") {
+        passed.push(this.#placed(called, p, code));
+      } else if (p.type.fields.length > 0 && numbersOf(p.type) === 0) {
+        const wrong = differs(p.type, this.#given.values);
+        if (my !== "" || wrong !== "") {
+          throw new TypeError(
+            my !== ""
+              ? `${called} takes two structs of values, ${my} and ${p.name}: one has all`
+              : `${called} takes ${p.name}, whose fields have to be those of \`values\`: ${wrong}`,
+          );
+        }
+        my = p.name;
+        passed.push(made(p.type, "my"));
+      } else if (p.name === "time" && p.type.name === "f32") {
+        this.timed = true;
+        passed.push("time");
+      } else {
+        throw this.#unknown(called, p, what);
+      }
+    }
+    if (code.params.length < firsts.length) {
+      throw new TypeError(`${called} has to take a ${firsts.map((f) => f[0]).join(" and a ")}`);
+    }
+    if (code.discards) {
+      throw new TypeError(
+        `${called} gives null for some pixels: a hole is where \`color.w\` is below the material's \`alphaTest\``,
+      );
+    }
+    if (code.pixelOnly && what === "vertex") {
+      throw new TypeError(
+        `${called} reads a texture with \`sample\`, which only pixels can: use \`sampleLevel\``,
+      );
+    }
+    const call = `${code.symbol}(${passed.join(", ")})`;
+    if (what === "light") {
+      if (code.result === null || numbersOf(code.result) !== 3) {
+        throw new TypeError(`${called} has to give a Vec3f`);
+      }
+      return `fn light(s: Surface, p: Pixel, my: Values) -> vec3f {\n  return ${call};\n}`;
+    }
+    const [struct_, sizes] = firsts[0];
+    if (code.result === null || differs(code.result, sizes) !== "") {
+      throw new TypeError(`${called} has to give a ${struct_}`);
+    }
+    const parameters = what === "vertex" ? "v: Vertex" : "s: Surface, p: Pixel";
+    const fields = code.result.fields;
+    const back = sizes.map(([name, size]) => {
+      const f = fields.find((one) => one.name === name);
+      return f === undefined ? "" : taken(f.type, `out.${f.symbol}`, size);
+    });
+    return `fn ${what}(${parameters}, my: Values) -> ${struct_} {
+  let out = ${call};
+  return ${struct_}(${back.join(", ")});
+}`;
+  }
+
+  /** A texture, a sampler or a buffer: whether there is one, of that type. */
+  #bound(called: string, p: GpuParam): void {
+    const { textures, buffers, texts } = this.#given;
+    const type = p.type.name;
+    if (
+      p.kind === "sampler" &&
+      textures.length > 0 &&
+      (p.name === "repeating" || p.name === "clamped")
+    ) {
+      return;
+    }
+    const all = p.kind === "buffer" ? buffers : p.kind === "texture" ? textures : [];
+    const one = all.find((t) => t[0] === p.name);
+    if (one === undefined) {
+      throw this.#unknown(called, p, "");
+    }
+    if (p.written) {
+      throw new TypeError(`${called} writes to ${p.name}, which it can only read`);
+    }
+    if (p.kind === "texture") {
+      if (one[1] !== type) {
+        throw new TypeError(
+          `${called} takes ${p.name} as a ${type}, and the options say ${one[1]}`,
+        );
+      }
+      return;
+    }
+    // A struct's name has something behind it in the text, so that it is nobody else's.
+    const [wanted, is] = [spelled(one[1]), `array<${type}>`];
+    if (wanted !== is && !(p.type.fields.length > 0 && is.startsWith(`${wanted.slice(0, -1)}_`))) {
+      throw new TypeError(`${called} takes ${p.name} as an ${is}, and the options say ${one[1]}`);
+    }
+    const said = new RegExp(`\\b${p.name}\\b`);
+    if (p.type.stored !== type && texts.some((t) => said.test(t))) {
+      throw new TypeError(
+        `${called} takes ${p.name}, which a text reads too: numbers can be shared so (array<f32>), and vectors can't`,
+      );
+    }
+    this.#stored.set(p.name, `array<${p.type.stored}>`);
+  }
+
+  #placed(called: string, p: GpuParam, code: ShaderFunction): string {
+    if (differs(p.type, PLACED) !== "") {
+      throw new TypeError(`${called} has to take ${p.name} as a Placed`);
+    }
+    this.places = true;
+    // (Whoever only asks for places pays for nothing else.)
+    const turns = code.items.some((i) => /\.facing[XYZ]\b/.test(i.text));
+    this.turns = turns;
+    const rows = p.type.fields.map((f, i) => {
+      const from = i < 3 ? `own_rows[${i}]` : turns ? `own_across[${i - 3}]` : "vec3f(0.0)";
+      return given(f.type, from);
+    });
+    return `${p.type.name}(${rows.join(", ")})`;
+  }
+
+  #unknown(called: string, p: GpuParam, what: string): TypeError {
+    const { values, textures, buffers } = this.#given;
+    const there = ["time: f32", ...textures.map((t) => t[0]), ...buffers.map((b) => b[0])];
+    if (textures.length > 0) {
+      there.push("repeating", "clamped");
+    }
+    if (values.length > 0) {
+      there.push("a struct with its `values`");
+    }
+    if (what === "vertex") {
+      there.push("object: Placed");
+    }
+    return new TypeError(
+      `${called} takes ${p.name}, a ${p.type.name}, which isn't there; there is ${there.join(", ")}`,
+    );
+  }
+}
+
+/** Of how many numbers it is; 0 for anything but an `f32` and vectors of them. */
+function numbersOf(type: GpuType): i64 {
+  switch (type.name) {
+    case "f32":
+      return 1;
+    case "vec2<f32>":
+      return 2;
+    case "vec3<f32>":
+      return 3;
+    case "vec4<f32>":
+      return 4;
+    default:
+      return 0;
+  }
+}
+
+function sized(size: i64): string {
+  return size === 1 ? "f32" : `Vec${size}f`;
+}
+
+/** What is another in a struct than in `sizes`; "" when nothing is. */
+function differs(type: GpuType, sizes: Sizes): string {
+  for (const [name, size] of sizes) {
+    const f = type.fields.find((one) => one.name === name);
+    if (f === undefined) {
+      return `it has no ${name}: ${sized(size)}`;
+    }
+    if (numbersOf(f.type) !== size) {
+      return `${name} has to be ${size === 1 ? "an" : "a"} ${sized(size)}`;
+    }
+  }
+  const more = type.fields.find((f) => !sizes.some((s) => s[0] === f.name));
+  return more === undefined ? "" : `${more.name} is none of them`;
+}
+
+/** A function's struct, made of ours called `from`. */
+function made(type: GpuType, from: string): string {
+  return `${type.name}(${type.fields.map((f) => given(f.type, `${from}.${f.name}`)).join(", ")})`;
+}
+
+/** A vector lies in a struct of the compiler's as so many numbers, where its own place would be another than in Velt. */
+function given(type: GpuType, e: string): string {
+  return type.stored === type.name ? e : `${type.stored}(${each(e, numbersOf(type))})`;
+}
+
+function taken(type: GpuType, e: string, size: i64): string {
+  return type.stored === type.name ? e : `vec${size}f(${each(e, size)})`;
+}
+
+function each(e: string, size: i64): string {
+  return LETTERS.slice(0, size).map((l) => `${e}.${l}`).join(", ");
+}
+
+/** `array<vec4f>` as the compiler writes it. */
+function spelled(type: string): string {
+  return type
+    .replace(/\s+/g, "")
+    .replace(/\bvec([234])([fiu])\b/g, (_: string, n: string, t: string) => {
+      return `vec${n}<${t === "f" ? "f32" : t === "i" ? "i32" : "u32"}>`;
+    });
+}

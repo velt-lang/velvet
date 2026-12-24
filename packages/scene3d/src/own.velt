@@ -1,8 +1,9 @@
-// scene3d (internal): `Shader`, WGSL of the app's own for surfaces, and what a pipeline's text has of it.
+// scene3d (internal): `Shader`, WGSL or functions of the app's own for surfaces, and what a pipeline's text has of it.
 
 import { Buffer, checkShader, gpuLost, ShaderError, shaderPart, Texture } from "velvet-gpu";
 import { Vec3, Vec4 } from "velvet-math";
 import { Color, linear, within } from "./color";
+import { Printed, ShaderFunction, Sizes } from "./printed";
 
 /** A number, a colour (linear in the shader), a direction, or four numbers. */
 export type ShaderValue = f64 | Color | Vec3 | Vec4;
@@ -18,12 +19,21 @@ export type ShaderOptions = {
   buffers?: Record<string, string>;
   /** How many metres `vertex` may move a corner. Too small, and things vanish at the picture's edge. */
   reach?: f64;
-  /** `fn vertex(v: Vertex, my: Values) -> Vertex` */
-  vertex?: string;
+  /**
+   * `fn vertex(v: Vertex, my: Values) -> Vertex`, or `gpuCode(f)` of a function of Velt's (`@gpu`), as in the other two:
+   *
+   *     @gpu
+   *     function waves(v: Vertex, my: Sea, time: f32): Vertex { … }
+   *
+   * `my` is a struct of the app's with the fields of `values`, a colour as a `Vec4f`; it may be left out. Behind it comes, by
+   * its name, whatever else the function reads: `time`, a texture or buffer of the options, the samplers `repeating` and
+   * `clamped`, and in `vertex` the `object: Placed`. `lit`, `sky` and `lamps` are there for texts only.
+   */
+  vertex?: string | ShaderFunction;
   /** `fn surface(s: Surface, p: Pixel, my: Values) -> Surface` */
-  surface?: string;
+  surface?: string | ShaderFunction;
   /** `fn light(s: Surface, p: Pixel, my: Values) -> vec3f`: in place of all lights. */
-  light?: string;
+  light?: string | ShaderFunction;
   /** WGSL that more than one of the three uses. */
   functions?: string;
 };
@@ -84,6 +94,11 @@ export class Fields {
       at += size;
     }
     this.start = row;
+  }
+
+  /** Of how many numbers each is. */
+  get sizes(): Sizes {
+    return [...this.#slots.entries()].map(([name, slot]) => [name, slot.size]);
   }
 
   /** `Values`, and `values_of` that reads it: `number` says how to get to one of the row. */
@@ -178,28 +193,49 @@ export class Checked {
   }
 }
 
-/** What the app wrote, as WGSL: which function of the shader it is, and its text. */
-type Code = { readonly what: string; readonly wgsl: string };
+/** What the app wrote, as WGSL: which function of the shader it is, its text, and whether that is the app's own. */
+type Code = { readonly what: string; readonly wgsl: string; readonly own: bool };
 
 /** The one place that knows in what form `ShaderOptions` has them; all below goes on with their text. */
-function codeOf(options: ShaderOptions): Code[] {
-  const all: Code[] = [];
-  const take = (what: string, wgsl: string | undefined): void => {
-    if (wgsl !== undefined) {
-      all.push({ what, wgsl });
+function codeOf(options: ShaderOptions, fields: Fields): [Code[], Printed] {
+  const [all, printed]: [Code[], [string, ShaderFunction][]] = [[], []];
+  const take = (what: string, code: string | ShaderFunction | undefined): void => {
+    if (typeof code === "string") {
+      all.push({ what, wgsl: code, own: true });
+    } else if (code !== undefined) {
+      printed.push([what, code]);
     }
   };
   take("functions", options.functions);
   take("vertex", options.vertex);
   take("surface", options.surface);
   take("light", options.light);
-  return all;
+  const p = new Printed(
+    {
+      shader: options.name,
+      values: fields.sizes,
+      textures: Object.entries(options.textures ?? {}).map(
+        ([n, shape]) => [n, TYPES[shape] ?? shape],
+      ),
+      buffers: Object.entries(options.buffers ?? {}),
+      texts: all.map((c) => plain(c.wgsl)),
+    },
+    printed,
+  );
+  if (p.text !== "") {
+    all.push({ what: "in Velt", wgsl: p.text, own: false });
+  }
+  for (const [what, wgsl] of p.around.entries()) {
+    all.push({ what, wgsl, own: false });
+  }
+  return [all, p];
 }
 
 /**
- * A kind of surface that says only what differs from ours, in WGSL. Materials are made of it (`MaterialOptions.shader`).
+ * A kind of surface that says only what differs from ours, in WGSL or by functions of Velt's. Materials are made of it (`MaterialOptions.shader`).
  * No graphics card is asked for it until it is first drawn, or `check` is called: what is wrong with the text is a
- * `ShaderError` then, with the line in the text it was given.
+ * `ShaderError` then, with the line in the text it was given. A function that takes what isn't there, or as something else, is
+ * a `TypeError` at once.
  */
 export class Shader {
   readonly name: string;
@@ -214,6 +250,9 @@ export class Shader {
   /** Whether `vertex` asks for `place`, and for `turned`: who doesn't has nothing of them. */
   readonly places: bool;
   readonly turns: bool;
+  /** The same of one that is a function, and names the `object`. */
+  readonly placed: bool;
+  readonly turned: bool;
   readonly textures: readonly string[];
   readonly shapes: readonly string[];
   readonly buffers: readonly string[];
@@ -224,7 +263,8 @@ export class Shader {
 
   constructor(options: ShaderOptions) {
     const { name } = options;
-    const code = codeOf(options);
+    this.fields = new Fields(name, options.values ?? {});
+    const [code, printed] = codeOf(options, this.fields);
     const has = (what: string): bool => code.some((c) => c.what === what);
     this.name = name;
     this.reach = within(options.reach ?? 0.0, 0.0, 1e9);
@@ -241,9 +281,12 @@ export class Shader {
         `scene3d: the shader "${name}" moves corners: say with \`reach\` how many metres at most`,
       );
     }
-    this.timed = code.some((c) => readsTime(c.wgsl));
-    this.places = asks(name, code, "place");
-    this.turns = asks(name, code, "turned");
+    const texts = code.filter((c) => c.own);
+    this.timed = printed.timed || texts.some((c) => readsTime(c.wgsl));
+    this.places = asks(name, texts, "place");
+    this.turns = asks(name, texts, "turned");
+    this.placed = printed.places;
+    this.turned = printed.turns;
     const textures = Object.entries(options.textures ?? {});
     const buffers = Object.entries(options.buffers ?? {});
     if (textures.length > 4 || buffers.length > 2) {
@@ -252,9 +295,8 @@ export class Shader {
     this.textures = textures.map((t) => t[0]);
     this.shapes = textures.map((t) => t[1]);
     this.buffers = buffers.map((b) => b[0]);
-    this.fields = new Fields(name, options.values ?? {});
     const values = this.fields.text("m: u32", "let at = m * 16u;", (i) => `owns[at + ${i}u]`);
-    this.#declared = declared(name, values, textures, buffers);
+    this.#declared = declared(name, values, textures, buffers, printed);
     // Those of one name but other texts each keep their own.
     const text = [this.#declared, ...code.map((c) => `${c.what}\u0000${c.wgsl}`)].join("\u0000");
     const key = `${name}\u0000${this.reach}\u0000${text}`;
@@ -404,32 +446,38 @@ function declared(
   fields: string,
   textures: [string, string][],
   buffers: [string, string][],
+  printed: Printed,
 ): string {
   const lines = ["@group(GROUP) @binding(0) var<uniform> time: f32;"];
   lines.push("@group(GROUP) @binding(1) var<storage, read> owns: array<f32>;", fields);
   const uses = ["time", "owns[0]"];
   let slot = 2;
   if (textures.length > 0) {
-    lines.push("@group(GROUP) @binding(2) var repeating: sampler;");
-    lines.push("@group(GROUP) @binding(3) var clamped: sampler;");
+    const [repeating, clamped] = [printed.named("repeating"), printed.named("clamped")];
+    lines.push(`@group(GROUP) @binding(2) var ${repeating}: sampler;`);
+    lines.push(`@group(GROUP) @binding(3) var ${clamped}: sampler;`);
     slot = 4;
-    for (const [i, [name, shape]] of textures.entries()) {
+    for (const [i, [called, shape]] of textures.entries()) {
       const type = TYPES[shape];
       if (type === undefined) {
         throw new TypeError(
-          `scene3d: the texture "${name}" of the shader "${shader}" can be "2d", "array" or "cube"`,
+          `scene3d: the texture "${called}" of the shader "${shader}" can be "2d", "array" or "cube"`,
         );
       }
+      const name = printed.named(called);
       lines.push(`@group(GROUP) @binding(${slot}) var ${name}: ${type};`);
-      uses.push(`textureSampleLevel(${name}, repeating, ${READS[shape]}).x`);
+      uses.push(`textureSampleLevel(${name}, ${repeating}, ${READS[shape]}).x`);
       if (i === 0) {
-        uses.push(`textureSampleLevel(${name}, clamped, ${READS[shape]}).x`);
+        uses.push(`textureSampleLevel(${name}, ${clamped}, ${READS[shape]}).x`);
       }
       slot += 1;
     }
   }
-  for (const [name, type] of buffers) {
-    lines.push(`@group(GROUP) @binding(${slot}) var<storage, read> ${name}: ${type};`);
+  for (const [called, type] of buffers) {
+    const name = printed.named(called);
+    lines.push(
+      `@group(GROUP) @binding(${slot}) var<storage, read> ${name}: ${printed.typed(called, type)};`,
+    );
     uses.push(`f32(arrayLength(&${name}))`);
     slot += 1;
   }
@@ -438,15 +486,17 @@ function declared(
 }
 
 /** What a `vertex` may ask about the object, bones and all: only in the text of a shader that does. */
+const OWN_ROWS = `
+var<private> own_rows: mat3x4f;`;
 const OWN_PLACE = `
-var<private> own_rows: mat3x4f;
 // Where a place of the shape is in the world.
 fn place(p: vec3f) -> vec3f {
   return vec4f(p, 1.0) * own_rows;
 }
 `;
+const OWN_ACROSS = `
+var<private> own_across: mat3x3f;`;
 const OWN_TURNED = `
-var<private> own_across: mat3x3f;
 // Where a surface of the shape faces in the world, right for uneven and mirroring scales too: 1 long.
 fn turned(way: vec3f) -> vec3f {
   return direction(way * own_across, vec3f(0.0));
@@ -454,7 +504,9 @@ fn turned(way: vec3f) -> vec3f {
 `;
 
 export function matrixOf(own: Shader): string {
-  return `${own.places ? OWN_PLACE : ""}${own.turns ? OWN_TURNED : ""}`;
+  const rows = own.places || own.placed ? OWN_ROWS : "";
+  const across = own.turns || own.turned ? OWN_ACROSS : "";
+  return `${rows}${own.places ? OWN_PLACE : ""}${across}${own.turns ? OWN_TURNED : ""}`;
 }
 
 /** The step in a vertex shader that has the corner in `uv`, `color`, and the variables named `at` and `n`. */
@@ -462,14 +514,14 @@ export function movedBy(own: Shader, at: string, n: string): string {
   const all = "  let used = own_all();\n  var custom = vec4f(0.0);";
   // (The normal of a mirrored object is inside out here, for `fs`. Beside those of `turned` it has to be right.)
   const [side, out, back] =
-    own.turns
+    own.turns || own.turned
       ? [
         "\n  let own_side = select(1.0, -1.0, dot(o.x.xyz, across[0]) < 0.0);\n  own_across = across * own_side;",
         `${n} * own_side`,
         "moved.normal * own_side",
       ]
       : ["", n, "moved.normal"];
-  const rows = own.places ? "\n  own_rows = mat3x4f(o.x, o.y, o.z);" : "";
+  const rows = own.places || own.placed ? "\n  own_rows = mat3x4f(o.x, o.y, o.z);" : "";
   return !own.moves ? all : `${all}${rows}${side}
   let moved = vertex(Vertex(${at}, ${out}, uv, color, p.xyz, custom, vec2f(o.spare_z, o.spare_w)), values_of(u32(o.material)));
   ${at} = moved.position;
