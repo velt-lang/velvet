@@ -1,597 +1,45 @@
-// layout (internal): flexbox as CSS has it (css-flexbox-1, section 9): the lines of a node's children,
-// how they share the room, and where they go. And absolute children.
+// layout (internal): flexbox as CSS has it (css-flexbox-1, section 9): lays out a node's children in lines,
+// and its absolute children.
 
 import { placeAbsolute } from "./absolute";
-import { FOLLOWS, GIVEN, Item, Memo, NO_BASE, Past, RUN } from "./memo";
-import { size } from "./sane";
+import { place } from "./box";
+import {
+  AUTOS,
+  collect,
+  crossSize,
+  LEANS,
+  leastColumn,
+  leastRow,
+  LOOSE,
+  sizeColumnItem,
+  sizeRowItem,
+} from "./items";
+import { breakLines, CLOSE, crossPlace, longest, share, spread, taken } from "./lines";
+import { Item, NO_BASE } from "./memo";
 import {
   across,
-  asks,
-  boxParent,
   clamp,
-  contentWidth,
   cuts,
   down,
   firstBox,
   fitWidth,
   heightOf,
-  highFor,
   leftOf,
   marginBottom,
-  marginLeft,
   marginRight,
-  marginTop,
   Measure,
-  memo,
   nextBox,
-  ratioLimits,
-  resolve,
-  stretches,
-  textSize,
   topOf,
-  widthAt,
-  wideFor,
   widthOf,
 } from "./size";
 import { LayoutStyle } from "./style";
 import { NONE, Tree } from "./tree";
 
-/** Sums of parts may miss the whole by a rounding: a line is full only beyond this. */
-const CLOSE: f64 = 0.01;
-
-/**
- * Works out `id`'s height at `width` when nothing says it: `memo`'s `autoHeight` between the limits
- * and `autoContent` without them (-1: no limit). Its children are placed for that height.
- */
-export function heightAt(t: Tree, id: i32, width: f64, min: f64, max: f64, measure: Measure): void {
-  const m = memo(t, id);
-  const same = m.autoWidth === width && m.autoMin === min && m.autoMax === max;
-  asks(t, id, m.autoWidth >= 0.0 && !same);
-  if (same) {
-    return;
-  }
-  if (t.measured[id]) {
-    const [_, h] = textSize(t, id, width, measure);
-    m.autoContent = h;
-    m.autoHeight = Math.max(down(t.style[id]), clamp(h, min, max));
-  } else {
-    run(t, id, width, -1.0, FOLLOWS, min, max, false, measure);
-    m.autoRun = m.run;
-  }
-  m.autoWidth = width;
-  m.autoMin = min;
-  m.autoMax = max;
-}
-
-/**
- * The height that `id`'s aspect ratio gives it at `width`, and no less than its content needs, unless
- * its style says a least height or it cuts its content off.
- */
-export function ratioHeight(t: Tree, id: i32, width: f64, measure: Measure): f64 {
-  const s = t.style[id];
-  const h = highFor(s, width);
-  if (s.minHeight.unit !== 0 || cuts(s)) {
-    return h;
-  }
-  if (t.measured[id]) {
-    return Math.max(h, textSize(t, id, width, measure)[1]);
-  }
-  const high = Math.max(h, down(s));
-  place(t, id, width, high, high - down(s), false, measure);
-  return Math.max(h, t.memo[id].content);
-}
-
-/**
- * Gives `id` its box, and places its children in it. `whole`: what a share of its height is of.
- * `final`: this is where it stays. Otherwise its parent only asks what the box would be like, and when
- * that is remembered its children stay where they are, with `memo`'s `width` below 0.
- */
-export function place(
-  t: Tree,
-  id: i32,
-  width: f64,
-  height: f64,
-  whole: f64,
-  final: bool,
-  measure: Measure,
-): void {
-  t.width[id] = width;
-  t.height[id] = height;
-  const m = memo(t, id);
-  if (m.width === width && m.height === height && (m.whole === whole || !m.leansHeight)) {
-    return;
-  }
-  if (t.measured[id]) {
-    t.forget(id);
-    m.width = width;
-    m.height = height;
-    // (The last lines measured may be those of another width.)
-    textSize(t, id, width, measure);
-    const line = t.baseline[id];
-    m.base = line >= 0.0 ? topOf(t.style[id]) + size(line) : NO_BASE;
-    m.base = m.base > height && cuts(t.style[id]) ? height : m.base;
-    t.contentWidth[id] = width;
-    t.contentHeight[id] = height;
-    return;
-  }
-  if (whole === FOLLOWS) {
-    // The same run that gave this height, if that is still known.
-    const again = m.autoWidth === width && m.autoHeight === height;
-    const min = again ? m.autoMin : height;
-    const max = again ? m.autoMax : height;
-    asks(t, id, m.autoWidth >= 0.0 && !again);
-    run(t, id, width, -1.0, FOLLOWS, min, max, final, measure);
-    m.autoRun = m.run;
-    m.autoWidth = width;
-    m.autoMin = min;
-    m.autoMax = max;
-  } else {
-    run(t, id, width, height, whole, -1.0, -1.0, final, measure);
-  }
-}
-
-/** `flex`, or what it gave the last time it was asked the same. */
-function run(
-  t: Tree,
-  id: i32,
-  width: f64,
-  height: f64,
-  whole: f64,
-  min: f64,
-  max: f64,
-  final: bool,
-  measure: Measure,
-): void {
-  if (!final && recall(t.memo[id], width, height, whole, min, max)) {
-    return;
-  }
-  t.memo[id].count(t.before);
-  flex(t, id, width, height, whole, min, max, final, measure);
-  record(t.memo[id], width, height, whole, min, max);
-}
-
-// (These two apart, as what `run` needs of the stack is needed at every level of the tree.)
-
-/** Puts back what `flex` gave for this, if that is remembered. */
-function recall(m: Memo, width: f64, height: f64, whole: f64, min: f64, max: f64): bool {
-  const past = m.past;
-  if (past === null) {
-    return false;
-  }
-  for (const p of past) {
-    if (
-      p.what === RUN &&
-      p.a === width &&
-      p.b === height &&
-      p.c === whole &&
-      p.d === min &&
-      p.e === max
-    ) {
-      m.width = -1.0;
-      m.height = p.height;
-      m.base = p.base;
-      m.leansHeight = p.leans;
-      m.content = p.size;
-      if (height < 0.0) {
-        m.autoContent = p.size;
-        m.autoHeight = p.height;
-      }
-      return true;
-    }
-  }
-  return false;
-}
-
-function record(m: Memo, width: f64, height: f64, whole: f64, min: f64, max: f64): void {
-  if (m.past === null) {
-    return;
-  }
-  const p = new Past();
-  p.a = width;
-  p.b = height;
-  p.c = whole;
-  p.d = min;
-  p.e = max;
-  p.size = m.content;
-  p.height = m.height;
-  p.base = m.base;
-  p.leans = m.leansHeight;
-  m.keep(p);
-}
-
-/** The width of a wrapping column's columns together, in a box `within` high inside. */
-export function columnsWidth(t: Tree, id: i32, within: f64, measure: Measure): f64 {
-  const s = t.style[id];
-  // This places what is in the children for sizes they won't have: no box around them is right until
-  // it is placed again. The one being laid out now has no width yet, and will do so.
-  for (let n = id; n !== NONE && t.memo[n].width >= 0.0; n = boxParent(t, n)) {
-    t.memo[n].width = -1.0;
-  }
-  const from = t.used;
-  collect(t, id);
-  const to = t.used;
-  for (let i = from; i < to; i++) {
-    const it = t.items[i];
-    sizeColumnItem(t, it, Infinity, within, false, measure);
-  }
-  const gap = s.rowGap >= 0.0 ? s.rowGap : s.gap;
-  const most = resolve(s.maxHeight, -1.0);
-  const end = most >= 0.0 ? most - down(s) : Infinity;
-  breakLines(t, from, to, within >= 0.0 ? within : end, gap);
-  let w = 0.0;
-  for (let i = from; i < to; i = t.items[i].end) {
-    let line = 0.0;
-    for (let k = i; k < t.items[i].end; k++) {
-      const it = t.items[k];
-      line = Math.max(line, it.cross + it.over + it.under);
-    }
-    w += line + (i > from ? s.columnGap >= 0.0 ? s.columnGap : s.gap : 0.0);
-  }
-  t.used = from;
-  return w;
-}
-
-/** What `collect` found among the children: some outside the flow, some with a margin that takes what is
- * left, and some for which the height of their parent matters. */
-const LOOSE: i32 = 1;
-const AUTOS: i32 = 2;
-const LEANS: i32 = 4;
-
-/** Puts `id`'s children that take room at the end of `t.items`, in their order. */
-function collect(t: Tree, id: i32): i32 {
-  const p = t.style[id];
-  const from = t.used;
-  let [found, ordered] = [0 as i32, false];
-  const flip = p.row && p.reverse || !p.row && p.wrapReverse;
-  const turn = !p.row && p.reverse || p.row && p.wrapReverse;
-  for (let k = firstBox(t, id); k !== NONE; k = nextBox(t, id, k)) {
-    const s = t.style[k];
-    if (s.absolute) {
-      found |= LOOSE;
-      continue;
-    }
-    if (t.used === t.items.length) {
-      t.items.push(new Item());
-    }
-    const it = t.items[t.used];
-    t.used += 1;
-    it.id = k;
-    // (Not one choice of two pairs: that makes an array for every child.)
-    const l = flip ? marginRight(s) : marginLeft(s);
-    const r = flip ? marginLeft(s) : marginRight(s);
-    const a = turn ? marginBottom(s) : marginTop(s);
-    const b = turn ? marginTop(s) : marginBottom(s);
-    if (p.row) {
-      it.before = l;
-      it.after = r;
-      it.over = a;
-      it.under = b;
-      it.pads = across(s);
-    } else {
-      it.before = a;
-      it.after = b;
-      it.over = l;
-      it.under = r;
-      it.pads = down(s);
-    }
-    it.align = s.alignSelf >= 0 ? s.alignSelf : p.align;
-    if (s.autoLeft || s.autoTop || s.autoRight || s.autoBottom) {
-      found |= AUTOS;
-    }
-    if (
-      s.aspect > 0.0 ||
-      s.height.unit === 2 ||
-      s.minHeight.unit === 2 ||
-      s.maxHeight.unit === 2 ||
-      !p.row && s.basis.unit === 2
-    ) {
-      found |= LEANS;
-    }
-    if (p.row ? s.autoTop || s.autoBottom : s.autoLeft || s.autoRight) {
-      it.align = 1;
-    }
-    it.stretch = stretches(t, id, k);
-    it.frozen = false;
-    ordered = ordered || s.order !== 0;
-  }
-  t.visits += t.used - from;
-  if (ordered) {
-    for (let i = from + 1; i < t.used; i++) {
-      const it = t.items[i];
-      const order = t.style[it.id].order;
-      let at = i;
-      while (at > from && t.style[t.items[at - 1].id].order > order) {
-        t.items[at] = t.items[at - 1];
-        at -= 1;
-      }
-      t.items[at] = it;
-    }
-  }
-  return found;
-}
-
-/** What a child says its size on the main axis is, `whole` being its parent's; -1: its content's. */
-function said(s: LayoutStyle, own: f64, whole: f64): f64 {
-  if (s.basis.unit === 3) {
-    return -1.0;
-  }
-  const b = resolve(s.basis, whole);
-  return s.basis.unit === 0 ? own : b;
-}
-
-/** The sizes the item `i` of a row starts from, in a box `width` by `height` inside. */
-function sizeRowItem(
-  t: Tree,
-  it: Item,
-  width: f64,
-  height: f64,
-  shareOf: f64,
-  oneLine: bool,
-  measure: Measure,
-): void {
-  const k = it.id;
-  const s = t.style[k];
-  const own = resolve(s.width, width);
-  let h = resolve(s.height, shareOf);
-  it.whole = h >= 0.0 ? Math.max(0.0, heightOf(s, h, shareOf) - down(s)) : FOLLOWS;
-  if (h < 0.0 && it.stretch && oneLine && height >= 0.0) {
-    h = height - it.over - it.under;
-  }
-  h = h >= 0.0 ? heightOf(s, h, shareOf) : h;
-  it.cross = h;
-  let b = said(s, own, width);
-  const explicit = b >= 0.0 && s.basis.unit !== 0;
-  if (b < 0.0) {
-    b = s.aspect > 0.0 && h >= 0.0 ? wideFor(s, h) : widthAt(t, k, h, shareOf, true, measure);
-  }
-  it.basis = Math.max(b, it.pads);
-  it.max = resolve(s.maxWidth, width);
-  it.min = resolve(s.minWidth, width);
-  it.minLater = false;
-  if (s.minWidth.unit === 0) {
-    it.min = 0.0;
-    if (!cuts(s)) {
-      it.minLater = true;
-      if (explicit || s.aspect > 0.0) {
-        leastRow(t, it, width, shareOf, measure);
-      }
-    }
-  }
-  it.min = Math.max(it.min, it.pads);
-  it.wanted = clamp(it.basis, it.min, it.max);
-}
-
-/** Works out the automatic least width of the item `i`. */
-function leastRow(t: Tree, it: Item, width: f64, shareOf: f64, measure: Measure): void {
-  const s = t.style[it.id];
-  it.minLater = false;
-  const h = it.cross;
-  let least = widthAt(t, it.id, h, shareOf, false, measure);
-  if (s.aspect > 0.0) {
-    const content = contentWidth(
-      t,
-      it.id,
-      false,
-      h >= 0.0 ? Math.max(0.0, h - down(s)) : h,
-      measure,
-    );
-    least = Math.max(least, s.height.unit === 0 ? ratioLimits(s, content, shareOf) : content);
-  }
-  const own = resolve(s.width, width);
-  least = own >= 0.0 ? Math.min(own, least) : least;
-  it.min = Math.max(it.pads, clamp(least, -1.0, it.max));
-}
-
-/** The width of the item `i` of a column whose inside is `width` wide; `main` its height, or -1. */
-function columnItemWidth(
-  t: Tree,
-  it: Item,
-  width: f64,
-  main: f64,
-  oneLine: bool,
-  shareOf: f64,
-  measure: Measure,
-): f64 {
-  const s = t.style[it.id];
-  let w = resolve(s.width, width < Infinity ? width : -1.0);
-  if (w < 0.0) {
-    if (it.stretch && oneLine) {
-      w = width - it.over - it.under;
-    } else if (s.aspect > 0.0 && main >= 0.0) {
-      w = widthAt(t, it.id, main, shareOf, true, measure);
-    } else {
-      const inside = main >= 0.0 ? Math.max(0.0, main - down(s)) : -1.0;
-      w = fitWidth(t, it.id, width - it.over - it.under, inside, shareOf, measure);
-    }
-  }
-  return widthOf(s, w, width);
-}
-
-/** The sizes the item `i` of a column starts from; `height` is the column's inside, or -1. */
-function sizeColumnItem(
-  t: Tree,
-  it: Item,
-  width: f64,
-  height: f64,
-  oneLine: bool,
-  measure: Measure,
-): void {
-  const s = t.style[it.id];
-  const own = resolve(s.height, height);
-  const main = own >= 0.0 && s.basis.unit !== 3 ? heightOf(s, own, height) : -1.0;
-  it.cross = columnItemWidth(t, it, width, main, oneLine, height, measure);
-  let b = said(s, own, height);
-  const explicit = b >= 0.0 && s.basis.unit !== 0;
-  // Its size is known by itself, or because this column's is.
-  it.whole = own >= 0.0 || explicit || s.aspect > 0.0 || height >= 0.0 ? 0.0 : GIVEN;
-  it.max = resolve(s.maxHeight, height);
-  const min = resolve(s.minHeight, height);
-  if (b < 0.0) {
-    if (s.aspect > 0.0) {
-      b = highFor(s, it.cross);
-    } else {
-      // Where its columns end counts here already, unless that is a share of this height.
-      heightAt(t, it.id, it.cross, -1.0, wraps(s) ? resolve(s.maxHeight, -1.0) : -1.0, measure);
-      b = t.memo[it.id].autoContent;
-    }
-  }
-  it.basis = Math.max(b, it.pads);
-  it.min = Math.max(0.0, min);
-  it.minLater = false;
-  if (s.minHeight.unit === 0 && !cuts(s)) {
-    it.minLater = true;
-    if (explicit || s.aspect > 0.0) {
-      leastColumn(t, it, width, height, oneLine, measure);
-    }
-  }
-  it.min = Math.max(it.min, it.pads);
-  it.wanted = clamp(it.basis, it.min, it.max);
-}
-
-/** Its children go on in another column where its height ends. */
-function wraps(s: LayoutStyle): bool {
-  return !s.row && (s.wrap || s.wrapReverse);
-}
-
-/** Works out the automatic least height of the item `i`. */
-function leastColumn(
-  t: Tree,
-  it: Item,
-  width: f64,
-  height: f64,
-  oneLine: bool,
-  measure: Measure,
-): void {
-  const s = t.style[it.id];
-  it.minLater = false;
-  // Its own height, or the one its aspect ratio gives, is where its columns end.
-  const own = resolve(s.height, height);
-  const end = own >= 0.0 ? heightOf(s, own, height) : s.aspect > 0.0 ? highFor(s, it.cross) : -1.0;
-  heightAt(t, it.id, it.cross, -1.0, wraps(s) ? end : -1.0, measure);
-  let least = t.memo[it.id].autoContent;
-  if (s.aspect > 0.0) {
-    // Its own height doesn't count here, so its width isn't the one that follows from it.
-    const w = own >= 0.0 ? columnItemWidth(t, it, width, -1.0, oneLine, height, measure) : it.cross;
-    least = Math.max(least, highFor(s, w));
-    const all = width < Infinity ? width : -1.0;
-    const [a, b] = [resolve(s.minWidth, all), resolve(s.maxWidth, all)];
-    least = clamp(least, highFor(s, a), highFor(s, b));
-  }
-  // A share of an unknown height is no height, but the ratio's does then.
-  const says = own < 0.0 && s.height.unit === 2 && s.aspect > 0.0 ? highFor(s, it.cross) : own;
-  least = says >= 0.0 ? Math.min(says, least) : least;
-  it.min = Math.max(it.pads, clamp(least, -1.0, it.max));
-}
-
-/** Parts the items in lines at most `room` long. */
-function breakLines(t: Tree, from: i64, to: i64, room: f64, gap: f64): void {
-  let first = from;
-  let used = 0.0;
-  for (let i = from; i < to; i++) {
-    const it = t.items[i];
-    const size = it.wanted + it.before + it.after;
-    if (i > first && used + gap + size > room + CLOSE) {
-      t.items[first].end = i;
-      first = i;
-      used = size;
-    } else {
-      used += size + (i > first ? gap : 0.0);
-    }
-  }
-  if (to > from) {
-    t.items[first].end = to;
-  }
-}
-
-/** Shares `room` among the items of a line (9.7): sets each one's `main`. */
-function share(t: Tree, from: i64, to: i64, room: f64, grow: bool): void {
-  let [sum, taken] = [0.0, 0.0];
-  for (let i = from; i < to; i++) {
-    const it = t.items[i];
-    const s = t.style[it.id];
-    const factor = grow ? s.grow : s.shrink;
-    it.main = it.wanted;
-    it.frozen = factor === 0.0 || (grow ? it.basis > it.wanted : it.basis < it.wanted);
-    sum += it.frozen ? 0.0 : factor;
-    taken += it.before + it.after + (it.frozen ? it.main : it.basis);
-  }
-  const first = room - taken;
-  while (sum > 0.0) {
-    [sum, taken] = [0.0, 0.0];
-    let weight = 0.0;
-    for (let i = from; i < to; i++) {
-      const it = t.items[i];
-      taken += it.before + it.after + (it.frozen ? it.main : it.basis);
-      if (!it.frozen) {
-        const s = t.style[it.id];
-        sum += grow ? s.grow : s.shrink;
-        weight += grow ? s.grow : s.shrink * (it.basis - it.pads);
-      }
-    }
-    if (sum <= 0.0) {
-      return;
-    }
-    let free = room - taken;
-    if (sum < 1.0 && Math.abs(first * sum) < Math.abs(free)) {
-      free = first * sum;
-    }
-    let over = 0.0;
-    for (let i = from; i < to; i++) {
-      const it = t.items[i];
-      if (!it.frozen) {
-        const s = t.style[it.id];
-        const part = grow ? s.grow : s.shrink * (it.basis - it.pads);
-        const size = it.basis + (weight > 0.0 ? free * part / weight : 0.0);
-        it.main = clamp(size, it.min, it.max);
-        over += it.main - size;
-      }
-    }
-    // Too much given: those at their least keep it, the others share again. Too little: those at
-    // their most.
-    for (let i = from; i < to; i++) {
-      const it = t.items[i];
-      if (!it.frozen) {
-        const s = t.style[it.id];
-        const part = grow ? s.grow : s.shrink * (it.basis - it.pads);
-        const size = it.basis + (weight > 0.0 ? free * part / weight : 0.0);
-        const low = it.main > size;
-        const high = it.main < size;
-        // (Asked so that a NaN would freeze them all: this must end whatever got in.)
-        it.frozen = !(Math.abs(over) >= 1e-9) || (over > 0.0 ? low : high);
-      }
-    }
-  }
-}
-
-/**
- * The room before the first of `count` things and between them, `free` being what is left. `turned`:
- * they go from right to left or bottom to top.
- */
-function spread(how: i32, free: f64, count: f64, turned: bool): [f64, f64] {
-  if (how === 1) {
-    return [free / 2.0, 0.0];
-  }
-  if (how === 2) {
-    return [free, 0.0];
-  }
-  if (free <= 0.0 || count < 1.0) {
-    // Around and evenly then start where the page does, so that nothing is out of reach.
-    return [turned && (how === 4 || how === 5) ? free : 0.0, 0.0];
-  }
-  if (how === 3) {
-    return [0.0, count > 1.0 ? free / (count - 1.0) : 0.0];
-  }
-  if (how === 4) {
-    return [free / count / 2.0, free / count];
-  }
-  return how === 5 ? [free / (count + 1.0), free / (count + 1.0)] : [0.0, 0.0];
-}
-
 /**
  * Lays out `id`'s children in a box `width` by `height`; -1: as high as they need, between `min` and
  * `max`. Remembers the box, and an unknown height that came out.
  */
-function flex(
+export function flex(
   t: Tree,
   id: i32,
   width: f64,
@@ -645,12 +93,7 @@ function flex(
   } else if (to > from) {
     t.items[from].end = to;
   }
-  let content = 0.0;
-  if (!row) {
-    for (let i = from; i < to; i = t.items[i].end) {
-      content = Math.max(content, taken(t, i, gap));
-    }
-  }
+  let content = row ? 0.0 : longest(t, from, to, gap);
   if (room < 0.0) {
     room = clamp(content, least, most);
   }
@@ -663,45 +106,22 @@ function flex(
   let lines = 0.0;
   let crossTaken = 0.0;
   for (let i = from; i < to; i = t.items[i].end) {
-    const end = t.items[i].end;
-    const free = room - taken(t, i, gap);
-    const given = room - gap * ((end - i - 1) as f64);
-    if (free < 0.0) {
-      for (let k = i; k < end; k++) {
-        const it = t.items[k];
-        if (it.minLater && t.style[it.id].shrink > 0.0) {
-          if (row) {
-            leastRow(t, it, innerW, shareOf, measure);
-          } else {
-            leastColumn(t, it, innerW, shareOf, !wraps, measure);
-          }
-        }
-      }
-    }
-    share(t, i, end, given, free > 0.0);
-    let [up, under, size, used] = [-Infinity, -Infinity, 0.0, 0.0];
-    for (let k = i; k < end; k++) {
-      const it = t.items[k];
-      crossSize(t, it, row, innerW, crossRoom, shareOf, !wraps, measure);
-      if (it.align === 4) {
-        const flip = s.wrapReverse;
-        const b = row ? baselineOf(t, it, measure) : 0.0;
-        it.up = it.over + (flip ? it.cross - b : b);
-        up = Math.max(up, it.up);
-        under = Math.max(under, it.over + it.cross + it.under - it.up);
-      }
-      size = Math.max(size, it.over + it.cross + it.under);
-      used += it.main + it.before + it.after;
-    }
-    const first = t.items[i];
-    first.lineUp = up;
-    first.used = used;
-    first.line = Math.max(size, up + under);
-    if (!wraps) {
-      first.line = crossRoom >= 0.0 ? crossRoom : clamp(first.line, least, most);
-    }
-    content += row ? Math.max(0.0, size, up + under) + (lines > 0.0 ? lineGap : 0.0) : 0.0;
-    crossTaken += first.line + (lines > 0.0 ? lineGap : 0.0);
+    const size = shareLine(
+      t,
+      s,
+      i,
+      room,
+      gap,
+      innerW,
+      crossRoom,
+      shareOf,
+      least,
+      most,
+      wraps,
+      measure,
+    );
+    content += row ? size + (lines > 0.0 ? lineGap : 0.0) : 0.0;
+    crossTaken += t.items[i].line + (lines > 0.0 ? lineGap : 0.0);
     lines += 1.0;
   }
   const high = innerH >= 0.0 ? innerH : clamp(content, least, most);
@@ -728,12 +148,7 @@ function flex(
     const line = t.items[i].line + more;
     const lineUp = t.items[i].lineUp;
     const free = room - gap * ((end - i - 1) as f64) - t.items[i].used;
-    let autos = 0.0;
-    for (let k = i; k < end && (found & AUTOS) !== 0; k++) {
-      const ks = t.style[t.items[k].id];
-      autos += (row ? ks.autoLeft : ks.autoTop) ? 1.0 : 0.0;
-      autos += (row ? ks.autoRight : ks.autoBottom) ? 1.0 : 0.0;
-    }
+    const autos = (found & AUTOS) !== 0 ? autosOf(t, i, end, row) : 0.0;
     let [x, apart] = spread(s.justify, free, (end - i) as f64, s.reverse);
     let auto = 0.0;
     if (autos > 0.0 && free > 0.0) {
@@ -805,61 +220,100 @@ function flex(
   t.contentWidth[id] = Math.max(farX, leftOf(s)) + s.paddingRight + s.borderRight;
   t.contentHeight[id] = Math.max(farY, topOf(s)) + s.paddingBottom + s.borderBottom;
   if ((found & LOOSE) !== 0) {
-    const wide = Math.max(0.0, width - s.borderLeft - s.borderRight);
-    const high = Math.max(0.0, m.height - s.borderTop - s.borderBottom);
-    for (let k = firstBox(t, id); k !== NONE; k = nextBox(t, id, k)) {
-      if (t.style[k].absolute) {
-        placeAbsolute(t, s, k, wide, high, final, measure);
-        placed = placed && t.memo[k].width >= 0.0;
-      }
-    }
+    placed = placeLoose(t, id, width, m.height, final, measure) && placed;
   }
   m.width = placed ? width : -1.0;
 }
 
-/** What the items of the line that starts at `i` take, as large as they want to be. */
-function taken(t: Tree, i: i64, gap: f64): f64 {
-  const end = t.items[i].end;
-  let sum = gap * ((end - i - 1) as f64);
-  for (let k = i; k < end; k++) {
-    const it = t.items[k];
-    sum += it.before + it.wanted + it.after;
-  }
-  return sum;
-}
-
-/** Sets the item's `cross` for the `main` it got, not stretched yet when its line isn't known. */
-function crossSize(
+/**
+ * Shares the room of the line that starts at `i` among its items, and sets how large that makes it on
+ * the cross axis, in its first item. Returns what the items themselves take there.
+ */
+function shareLine(
   t: Tree,
-  it: Item,
-  row: bool,
+  s: LayoutStyle,
+  i: i64,
+  room: f64,
+  gap: f64,
   innerW: f64,
   crossRoom: f64,
   shareOf: f64,
-  oneLine: bool,
+  least: f64,
+  most: f64,
+  wraps: bool,
   measure: Measure,
-): void {
-  const s = t.style[it.id];
-  if (!row) {
-    // Its width may follow from the height it got.
-    const loose = s.width.unit === 0 && !(it.stretch && oneLine);
-    if (loose && (s.aspect > 0.0 || t.memo[it.id].leans)) {
-      it.cross = columnItemWidth(t, it, innerW, it.main, oneLine, shareOf, measure);
+): f64 {
+  const row = s.row;
+  const end = t.items[i].end;
+  const free = room - taken(t, i, gap);
+  const given = room - gap * ((end - i - 1) as f64);
+  if (free < 0.0) {
+    for (let k = i; k < end; k++) {
+      const it = t.items[k];
+      if (it.minLater && t.style[it.id].shrink > 0.0) {
+        if (row) {
+          leastRow(t, it, innerW, shareOf, measure);
+        } else {
+          leastColumn(t, it, innerW, shareOf, !wraps, measure);
+        }
+      }
     }
-    return;
   }
-  if (it.whole >= 0.0 || it.stretch && oneLine && crossRoom >= 0.0) {
-    return;
+  share(t, i, end, given, free > 0.0);
+  let [up, under, size, used] = [-Infinity, -Infinity, 0.0, 0.0];
+  for (let k = i; k < end; k++) {
+    const it = t.items[k];
+    crossSize(t, it, row, innerW, crossRoom, shareOf, !wraps, measure);
+    if (it.align === 4) {
+      const base = row ? baselineOf(t, it, measure) : 0.0;
+      it.up = it.over + (s.wrapReverse ? it.cross - base : base);
+      up = Math.max(up, it.up);
+      under = Math.max(under, it.over + it.cross + it.under - it.up);
+    }
+    size = Math.max(size, it.over + it.cross + it.under);
+    used += it.main + it.before + it.after;
   }
-  const [min, max] = [resolve(s.minHeight, shareOf), resolve(s.maxHeight, shareOf)];
-  if (s.aspect > 0.0) {
-    const h = ratioHeight(t, it.id, it.main, measure);
-    it.cross = heightOf(s, h, shareOf);
-    it.whole = Math.max(0.0, heightOf(s, highFor(s, it.main), shareOf) - down(s));
-    return;
+  const first = t.items[i];
+  first.lineUp = up;
+  first.used = used;
+  first.line = Math.max(size, up + under);
+  if (!wraps) {
+    first.line = crossRoom >= 0.0 ? crossRoom : clamp(first.line, least, most);
   }
-  heightAt(t, it.id, it.main, min, max, measure);
-  it.cross = t.memo[it.id].autoHeight;
+  return Math.max(0.0, size, up + under);
+}
+
+/** How many margins of the items from `i` to `end` take what is left of their line. */
+function autosOf(t: Tree, i: i64, end: i64, row: bool): f64 {
+  let autos = 0.0;
+  for (let k = i; k < end; k++) {
+    const ks = t.style[t.items[k].id];
+    autos += (row ? ks.autoLeft : ks.autoTop) ? 1.0 : 0.0;
+    autos += (row ? ks.autoRight : ks.autoBottom) ? 1.0 : 0.0;
+  }
+  return autos;
+}
+
+/** Places `id`'s absolute children; false when one of them only remembers its box. */
+function placeLoose(
+  t: Tree,
+  id: i32,
+  width: f64,
+  height: f64,
+  final: bool,
+  measure: Measure,
+): bool {
+  const s = t.style[id];
+  const wide = Math.max(0.0, width - s.borderLeft - s.borderRight);
+  const high = Math.max(0.0, height - s.borderTop - s.borderBottom);
+  let placed = true;
+  for (let k = firstBox(t, id); k !== NONE; k = nextBox(t, id, k)) {
+    if (t.style[k].absolute) {
+      placeAbsolute(t, s, k, wide, high, final, measure);
+      placed = placed && t.memo[k].width >= 0.0;
+    }
+  }
+  return placed;
 }
 
 /** From the top of the item's box to its baseline: its children are placed to know. */
@@ -867,24 +321,4 @@ function baselineOf(t: Tree, it: Item, measure: Measure): f64 {
   place(t, it.id, it.main, it.cross, it.whole, false, measure);
   const b = t.memo[it.id].base;
   return b !== NO_BASE ? b : it.cross;
-}
-
-/** Where the item's box starts in its line, counted from where the cross axis starts. */
-function crossPlace(t: Tree, it: Item, row: bool, line: f64, lineUp: f64, flip: bool): f64 {
-  const s = t.style[it.id];
-  const first = row ? s.autoTop : s.autoLeft;
-  const last = row ? s.autoBottom : s.autoRight;
-  const free = line - it.over - it.cross - it.under;
-  if (first || last) {
-    if (free <= 0.0) {
-      // Too large for its line: it starts where the page does, whichever way the lines go.
-      return it.over + (flip ? free : 0.0);
-    }
-    const share = first && last ? free / 2.0 : (flip ? last : first) ? free : 0.0;
-    return it.over + share;
-  }
-  if (it.align === 4) {
-    return it.over + lineUp - it.up;
-  }
-  return it.over + (it.align === 2 ? free / 2.0 : it.align === 3 ? free : 0.0);
 }

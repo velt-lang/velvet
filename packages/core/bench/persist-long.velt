@@ -1,0 +1,103 @@
+// bench/persist-long: a small setting beside 20,000 paths, as a list and as one text: what each costs the thread that draws.
+// From packages/core:
+//   ../../scripts/limit.pl 60 velt run --release --backend cranelift bench/persist-long.velt [a folder on the disk to measure]
+import { appRan, flush, scope } from "velvet-reactive";
+import { removeSync } from "velt/fs";
+import { persist, saved } from "../src/lib";
+
+const root = `${process.argv[2] ?? "."}/velvet-bench-persist-long`;
+const PATHS: string[] = Array.from(
+  { length: 20000 },
+  (
+    _,
+    i,
+  ) => `/home/somebody/Music/An Artist of Some Name/An Album (${i % 700})/${i} - A song with its title.flac`,
+);
+
+function told(what: string, ms: f64[]): void {
+  const all = ms.toSorted((a, b) => a - b);
+  console.log(
+    `${what}: median ${all[all.length >> 1].toFixed(3)} ms, worst ${all[all.length - 1].toFixed(3)}`,
+  );
+}
+
+/** How long the thread that draws was held up at most in this time. */
+async function held(work: () => Promise<void>): Promise<f64> {
+  let [last, worst, on] = [performance.now(), 0.0, true];
+  const timer = setInterval(
+    () => {
+      const now = performance.now();
+      worst = Math.max(worst, now - last);
+      last = now;
+    },
+    1,
+  );
+  await work();
+  worst = Math.max(worst, performance.now() - last);
+  clearInterval(timer);
+  return worst;
+}
+
+/** How to set one kind of it, and what it costs. */
+type Kept = { volume: (v: f64) => void; songs: (i: i64) => void };
+
+async function run(what: string, open: () => Kept): Promise<void> {
+  const life = scope();
+  const s = life.run(open);
+  const [lists, volumes, turns, writes]: f64[][] = [[], [], [], []];
+  for (let i: i64 = 0; i < 10; i++) {
+    const t = performance.now();
+    s.songs(i);
+    flush();
+    lists.push(performance.now() - t);
+  }
+  await saved();
+  for (let i = 0; i < 20; i++) {
+    const t = performance.now();
+    s.volume(i / 100.0);
+    flush();
+    volumes.push(performance.now() - t);
+    writes.push(await held(() => saved()));
+    const t1 = performance.now();
+    appRan();
+    flush();
+    turns.push(performance.now() - t1);
+  }
+  life.dispose();
+  await saved();
+  const t = performance.now();
+  const again = scope();
+  again.run(open);
+  const read = performance.now() - t;
+  again.dispose();
+  await saved();
+  removeSync(root, { recursive: true });
+  console.log(`${what}: read at a start in ${read.toFixed(1)} ms`);
+  told("  they are set", lists);
+  told("  the volume is set", volumes);
+  told("  held up while the volume is written", writes);
+  told("  a turn in which nothing is set", turns);
+}
+
+await run("as a list", () => {
+  const s = persist("bench", { volume: 0.5, songs: [] as string[] }, { folder: root });
+  return {
+    volume: (v) => {
+      s.volume = v;
+    },
+    songs: (i) => {
+      s.songs = PATHS.slice(i);
+    },
+  };
+});
+await run("as one text", () => {
+  const s = persist("bench", { volume: 0.5, songs: "" }, { folder: root });
+  return {
+    volume: (v) => {
+      s.volume = v;
+    },
+    songs: (i) => {
+      s.songs = PATHS.slice(i).join("\n");
+    },
+  };
+});

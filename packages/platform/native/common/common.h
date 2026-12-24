@@ -30,6 +30,10 @@ typedef struct vui_system {
   void (*lock)(vui_window *w, int on); // hides the pointer and parts it from the mouse, or gives it back
   void *(*surface)(vui_window *w);
   int (*has_bar)(vui_window *w); // whether it draws one now
+  // `w->want_max` changed, of a window that is shown; `show` sees to it for one that isn't. NULL: it can't.
+  void (*maximise)(vui_window *w, int on);
+  int32_t (*screens)(vui_screen *all, int32_t most);       // as `vui_screens`. NULL: it doesn't say
+  void (*around)(int32_t title_bar, double sides[4]);      // as `vui_frame_around`. NULL: it doesn't say
   // What the program drew as its bar changed: `w->parts`. The system moves the window by the captions and does what
   // the buttons are for.
   void (*parts)(vui_window *w);
@@ -66,7 +70,9 @@ struct vui_window {
   uint8_t keys[VUI_KEYS], buttons[VUI_BUTTONS];
   // The system gives it the keyboard; something covers it, it is on a desktop that isn't shown; and all in all.
   int key, covered, away, focused;
-  int locked, maximised;
+  int locked, maximised, want_max;
+  // The system sets it before it tells a size or a place that isn't the window's own, and takes it back after.
+  int elsewhere;
   // `vui_window_set_title_parts`: three buttons, then captions, each x, y, width, height; NULL: never told.
   double *parts;
   int32_t captions;
@@ -80,6 +86,7 @@ struct vui_window {
   vui_ime *ime;                // ime.c's; NULL: it never had a text input
   double caret[4];             // x, y, width, height in the content, while it has one
   int clip_asked, clip_round; // clipboard.c: askings without an answer
+  void *heard; // what the OS keeps of it for a screen reader; NULL: nobody listens
   // Tests: how often it was dragged, sent to full screen or back, asked to take the keyboard.
   int dragged, changes, asked;
 };
@@ -95,6 +102,17 @@ int32_t vui_os_dark(void);
 int32_t vui_os_accent(void);
 int32_t vui_key_of(int32_t code);            // a key code of vui.h's for the OS's, less than VUI_KEYS; -1: none
 int32_t vui_code_of(int32_t key);            // the first that gives it; -1: none
+// What a screen reader has to know of a window's life, told on the first thread once it is so, of ghosts too. CLOSED comes
+// first of all that a closing window does: then the OS gives back what it has in `heard`.
+enum {
+  VUI_HEARD_OPENED,
+  VUI_HEARD_CLOSED,
+  VUI_HEARD_TITLE,
+  VUI_HEARD_PLACE, // or its size or scale
+  VUI_HEARD_SHOWN, // or hidden
+  VUI_HEARD_FOCUS  // it has the keyboard, or lost it: `focused`
+};
+void vui_os_heard(vui_window *w, int32_t what);
 void vui_os_pads_start(void);                // reports the pads there are, and what they do from now on
 void vui_os_pads_stop(void);
 int32_t vui_os_pad_rumble(int32_t pad, double strong, double weak, double seconds);

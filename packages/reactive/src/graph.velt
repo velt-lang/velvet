@@ -94,11 +94,19 @@ class Graph {
   runs: i64 = 0;
   tracking: bool = false;
   parent: i32 = NONE;
-  queue: i32[] = [];
-  views: i32[] = [];
+  // Lists that stay, as each picture flushes several times. What comes in during a flush goes behind what is in them,
+  // and they are emptied at its end.
+  /** The effects that wait. Those before `queueAt` had their turn in the flush under way. */
+  readonly queue: i32[] = [];
+  queueAt: i64 = 0;
+  /** The same for views. */
+  readonly views: i32[] = [];
+  viewsAt: i64 = 0;
+  /** Effects in a view that waits: it may end them. */
+  readonly later: i32[] = [];
   /** What went in a circle, and what waited beside it: until something changes. */
-  parked: i32[] = [];
-  parkedViews: i32[] = [];
+  readonly parked: i32[] = [];
+  readonly parkedViews: i32[] = [];
   depth: i64 = 0;
   flushing: bool = false;
   scheduled: bool = false;
@@ -331,13 +339,22 @@ function unpark(): void {
   if (g.flushing) {
     return;
   }
-  if (g.parked.length > 0) {
-    g.queue = g.parked;
-    g.parked = [];
+  move(g.parked, g.queue);
+  move(g.parkedViews, g.views);
+}
+
+/** Puts all of `from` behind what is in `to`. */
+function move(from: i32[], to: i32[]): void {
+  for (const id of from) {
+    to.push(id);
   }
-  if (g.parkedViews.length > 0) {
-    g.views = g.parkedViews;
-    g.parkedViews = [];
+  empty(from);
+}
+
+/** It keeps its room for the next time. */
+function empty(list: i32[]): void {
+  while (list.length > 0) {
+    const _ = list.pop();
   }
 }
 
@@ -966,49 +983,49 @@ export function flush(whole: bool = true): i64 {
   g.endless = false;
   // Times all views that waited had their turn, and times effects made effects run since a view did.
   let [rounds, waves]: [i64, i64] = [0, 0];
-  let views: i32[] = [];
-  let at: i64 = 0;
-  // Effects in a view that waits: it may end them.
-  let held: i32[] = [];
+  // Up to where the views have their turn before those that came in since.
+  let views: i64 = 0;
   if (g.toLook || !g.told) {
     lookNow();
   }
   for (;;) {
-    if (g.toLook && g.queue.length === 0) {
+    if (g.toLook && g.queueAt === g.queue.length) {
       lookNow();
     }
-    while (g.queue.length > 0 && !g.endless && waves <= MAX_ROUNDS) {
+    while (g.queueAt < g.queue.length && !g.endless && waves <= MAX_ROUNDS) {
       waves += 1;
-      const now = g.queue;
-      g.queue = [];
-      for (const id of now) {
+      const end = g.queue.length;
+      while (g.queueAt < end) {
+        const id = g.queue[g.queueAt];
+        g.queueAt += 1;
         // An effect disposed since it was queued is CLEAN; so is a new one with its index.
         if (g.kind[id] !== EFFECT || g.state[id] === CLEAN) {
           continue;
         }
         if (waitingAbove(id) !== NONE) {
-          held.push(id);
+          g.later.push(id);
         } else {
           runEffect(id);
         }
       }
     }
-    if (at === views.length && g.views.length > 0) {
+    if (g.viewsAt === views && g.views.length > views) {
       rounds += 1;
-      views = g.views;
-      g.views = [];
-      at = 0;
+      views = g.views.length;
     }
-    if (g.queue.length > 0 || g.endless || rounds > MAX_ROUNDS) {
+    if (g.queueAt < g.queue.length || g.endless || rounds > MAX_ROUNDS) {
       // They still wait, and follow what they read; but each flush going round again helps nobody.
-      g.parked = g.queue.concat(held);
-      g.parkedViews = views.slice(at).concat(g.views);
-      g.queue = [];
-      g.views = [];
+      for (let i = g.queueAt; i < g.queue.length; i++) {
+        g.parked.push(g.queue[i]);
+      }
+      move(g.later, g.parked);
+      for (let i = g.viewsAt; i < g.views.length; i++) {
+        g.parkedViews.push(g.views[i]);
+      }
       g.failed = g.failed ?? new Error("flush: effects keep changing what they read");
       break;
     }
-    if (at === views.length) {
+    if (g.viewsAt === views) {
       if (g.toLook || (whole && g.drew)) {
         // An effect, one of the views or a setup in it may have changed an object.
         lookNow();
@@ -1016,23 +1033,24 @@ export function flush(whole: bool = true): i64 {
       }
       break;
     }
-    const id = views[at];
+    const id = g.views[g.viewsAt];
     const above = waitingAbove(id);
     if (above !== NONE) {
       // That one alone, then the effects that waited for it: they come before `id`.
       runEffect(above);
     } else {
-      at += 1;
+      g.viewsAt += 1;
       if (g.kind[id] === VIEW && g.state[id] !== CLEAN) {
         runEffect(id);
       }
     }
     waves = 0;
-    if (held.length > 0) {
-      g.queue = g.queue.concat(held);
-      held = [];
-    }
+    move(g.later, g.queue);
   }
+  empty(g.queue);
+  empty(g.views);
+  g.queueAt = 0;
+  g.viewsAt = 0;
   g.flushing = false;
   tidy();
   const failed = g.failed;

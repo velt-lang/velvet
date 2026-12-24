@@ -35,13 +35,14 @@ static const char *all(void) {
       case VUI_SCROLL: add("scroll %d,%d; ", e.x > 0 ? 1 : e.x < 0 ? -1 : 0, e.y > 0 ? 1 : e.y < 0 ? -1 : 0); break;
       case VUI_PINCH: add("pinch %d %.3f at %g,%g; ", e.b, e.x, e.at_x, e.at_y); break;
       case VUI_TOUCH: add("finger %d %d at %g,%g wide %g; ", e.a, e.b, e.x, e.y, e.w); break;
-      case VUI_RESIZE: add("size %gx%g; ", e.x, e.y); break;
+      case VUI_RESIZE: add("size %gx%g%s; ", e.x, e.y, e.a ? "" : " for now"); break;
       case VUI_FULL_SCREEN: add("full %d; ", e.a); break;
       case VUI_TITLE_PART: add("part %d %d; ", e.a, e.b); break;
       case VUI_CLOSE: add("close; "); break;
       case VUI_FRAME: add("frame; "); break;
       case VUI_CLIPBOARD: add("clipboard %s; ", e.a ? e.text : "none"); break;
-      case VUI_MOVE: add("place %g,%g; ", e.x, e.y); break;
+      case VUI_MOVE: add("place %g,%g%s; ", e.x, e.y, e.a ? "" : " for now"); break;
+      case VUI_MAXIMISED: add("maximised %d; ", e.a); break;
       case VUI_DARK: add("dark %d; ", e.a); break;
       case VUI_ACCENT: add("accent %x; ", (unsigned)e.a); break;
       default: break;
@@ -305,6 +306,48 @@ static void the_size(void) {
   all();
 }
 
+// Maximised by the message alone: nothing is shown.
+static void the_largest(void) {
+  LPARAM as_it_is = MAKELPARAM(300, 200);
+  SendMessageW(hwnd, WM_SIZE, SIZE_MAXIMIZED, as_it_is);
+  HOLDS(is("maximised 1; "));
+  vui_window_set_position(w, 80, 90);
+  HOLDS(is("place 80,90 for now; "));
+  SendMessageW(hwnd, WM_SIZE, SIZE_RESTORED, as_it_is);
+  HOLDS(is("maximised 0; "));
+  vui_window_set_position(w, 60, 70);
+  HOLDS(is("place 60,70; "));
+}
+
+static void the_room(void) {
+  vui_screen all_of_them[16];
+  int32_t n = vui_screens(all_of_them, 16);
+  HOLDS(n == GetSystemMetrics(SM_CMONITORS));
+  RECT room;
+  SystemParametersInfoW(SPI_GETWORKAREA, 0, &room, 0); // the main one's
+  double main = GetDpiForSystem() / 96.0;
+  vui_screen *s = &all_of_them[0];
+  HOLDS(near_to(s->x, room.left / main) && near_to(s->y, room.top / main));
+  HOLDS(near_to(s->width, (room.right - room.left) / main) && near_to(s->height, (room.bottom - room.top) / main));
+  HOLDS(near_to(s->point, 1));
+  HOLDS(vui_screens(NULL, 0) == n);
+
+  // The frame, told before there is a window, is the one that windows get.
+  double sides[4];
+  vui_frame_around(0, sides);
+  RECT outer, inner;
+  POINT content = {0, 0};
+  GetWindowRect(hwnd, &outer);
+  GetClientRect(hwnd, &inner);
+  ClientToScreen(hwnd, &content);
+  // Its place is that of what is seen of it.
+  HOLDS(fabs(sides[0] - (content.x / w->scale - vui_window_x(w))) < 1.01);
+  HOLDS(near_to(sides[1], (content.y - outer.top) / w->scale));
+  HOLDS(sides[2] == sides[0] && sides[3] == sides[0]);
+  vui_frame_around(2, sides);
+  HOLDS(sides[1] == 0 && sides[0] > 0);
+}
+
 static void the_text(void) {
   vui_window_set_text_input(w, 1, 10, 20, 1, 16, "ab\xc3\xa5 cd", 100, 103, 103);
   SendMessageW(hwnd, WM_CHAR, 'x', 1);
@@ -520,6 +563,8 @@ int main(void) {
   the_pinch();
   the_fingers();
   the_size();
+  the_largest();
+  the_room();
   the_title_bar();
   the_text();
   the_wishes();

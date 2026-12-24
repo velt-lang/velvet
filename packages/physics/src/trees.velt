@@ -1,0 +1,875 @@
+// physics (internal): `Trees`, joints that hang together like a tree, solved all at once.
+//
+// Going through joints one after another carries a push only one joint further each time. In a tree there is a
+// way to have all of it exactly, in one go from the leaves to the root and back: at each joint, what hangs on it is
+// put into one 6 by 6 matrix, which says how hard it is to move there. Each joint is a stiffness against speed
+// between its two bodies: 0 where they are free.
+//
+// A joint that closes a ring is no part of a tree. The tree is solved without it, then once more for each of the six
+// ways it can push, which says how all closing joints together must push: a small dense system (Schur's complement).
+
+import { Vec3, ZERO } from "velvet-math";
+import { Sym3 } from "./sym3";
+
+/** Any 3 by 3 matrix, by its columns. */
+struct Mat3 {
+  readonly x: Vec3;
+  readonly y: Vec3;
+  readonly z: Vec3;
+
+  static readonly none: Mat3 = { x: ZERO, y: ZERO, z: ZERO };
+
+  times(v: Vec3): Vec3 {
+    return this.x * v.x + this.y * v.y + this.z * v.z;
+  }
+
+  /** What the matrix mirrored at its diagonal makes of `v`. */
+  back(v: Vec3): Vec3 {
+    return { x: this.x.dot(v), y: this.y.dot(v), z: this.z.dot(v) };
+  }
+}
+
+/** A speed (of a point, and around it), or a push (at a point, and around it). */
+export struct Pair {
+  readonly at: Vec3;
+  readonly around: Vec3;
+
+  static readonly none: Pair = { at: ZERO, around: ZERO };
+}
+
+/** How hard something is to move at a point: `at` for speeds, `around` for spins, `mixed` for one by the other. */
+struct Heavy {
+  readonly at: Sym3;
+  readonly mixed: Mat3;
+  readonly around: Sym3;
+
+  static readonly none: Heavy = { at: Sym3.none, mixed: Mat3.none, around: Sym3.none };
+
+  /** The same, seen from the point `r` further. */
+  shifted(r: Vec3): Heavy {
+    const p = this.at;
+    const q = this.mixed;
+    const tx = p.times({ x: 0.0, y: r.z, z: -r.y });
+    const ty = p.times({ x: -r.z, y: 0.0, z: r.x });
+    const tz = p.times({ x: r.y, y: -r.x, z: 0.0 });
+    const mx = (tx * 0.5 + q.x).cross(r);
+    const my = (ty * 0.5 + q.y).cross(r);
+    const mz = (tz * 0.5 + q.z).cross(r);
+    const o = this.around;
+    return {
+      at: p,
+      mixed: { x: q.x + tx, y: q.y + ty, z: q.z + tz },
+      around: {
+        xx: o.xx + 2.0 * mx.x,
+        yy: o.yy + 2.0 * my.y,
+        zz: o.zz + 2.0 * mz.z,
+        xy: o.xy + mx.y + my.x,
+        xz: o.xz + mx.z + mz.x,
+        yz: o.yz + my.z + mz.y,
+      },
+    };
+  }
+
+  plus(o: Heavy): Heavy {
+    const [p, q] = [this.mixed, o.mixed];
+    return {
+      at: this.at + o.at,
+      mixed: { x: p.x + q.x, y: p.y + q.y, z: p.z + q.z },
+      around: this.around + o.around,
+    };
+  }
+}
+
+/** What undoes a `Heavy`, in the parts that it takes to use it. */
+struct Light {
+  readonly at: Sym3;
+  readonly mixed: Mat3;
+  readonly around: Sym3;
+
+  static readonly none: Light = { at: Sym3.none, mixed: Mat3.none, around: Sym3.none };
+
+  /** Of `h`, held by `at` and `around` as well. */
+  static of(h: Heavy, at: Sym3, around: Sym3): Light {
+    const p = (h.at + at).inverse();
+    const q = h.mixed;
+    const t: Mat3 = { x: p.times(q.x), y: p.times(q.y), z: p.times(q.z) };
+    const r = h.around + around;
+    const left: Sym3 = {
+      xx: r.xx - q.x.dot(t.x),
+      yy: r.yy - q.y.dot(t.y),
+      zz: r.zz - q.z.dot(t.z),
+      xy: r.xy - q.x.dot(t.y),
+      xz: r.xz - q.x.dot(t.z),
+      yz: r.yz - q.y.dot(t.z),
+    };
+    return { at: p, mixed: t, around: left.inverse() };
+  }
+
+  /** The speeds that a push gives. */
+  times(p: Pair): Pair {
+    const around = this.around.times(p.around - this.mixed.back(p.at));
+    return { at: this.at.times(p.at) - this.mixed.times(around), around };
+  }
+}
+
+/** One joint of a tree: from the nearer to the root to the further one, both by their seats. Or one that closes it. */
+struct Link {
+  readonly joint: i64;
+  /** `NONE`: what can't move. */
+  readonly parent: i32;
+  readonly child: i32;
+  /** Whether the child is the joint's `a`: then all is the other way round. */
+  readonly turned: bool;
+  /** The joint's end at the child; `NONE`: it closes a ring, and neither is nearer to the root. */
+  readonly end: i32;
+}
+
+/**
+ * Which links and which seats are a tree's, and the seat at its root; `NONE`: it hangs on what can't move, maybe in
+ * several places. The links up to `to` are its own, those up to `till` close its rings.
+ */
+struct Tree {
+  readonly from: i64;
+  readonly to: i64;
+  readonly till: i64;
+  readonly first: i64;
+  readonly last: i64;
+  readonly root: i32;
+  /** Which of `#path` are its: the links between what closes it and the root, the outermost first. */
+  readonly path: i64;
+  readonly pathEnd: i64;
+}
+
+/** A joint that no tree can have: its two rows, of which one may be what can't move. */
+struct Left {
+  readonly joint: i64;
+  readonly a: i32;
+  readonly b: i32;
+  readonly fixedA: bool;
+  readonly fixedB: bool;
+}
+
+/** What a joint does in this small step. Pushes are what `b` gets, and speeds are of `b` against `a`. */
+struct Holds {
+  readonly toA: Vec3;
+  readonly toB: Vec3;
+  /** How much more push there is for less speed, at the anchors and around them. */
+  readonly at: Sym3;
+  readonly around: Sym3;
+  /** The push there is without any change of speed. */
+  readonly push: Pair;
+
+  static readonly none: Holds = {
+    toA: ZERO,
+    toB: ZERO,
+    at: Sym3.none,
+    around: Sym3.none,
+    push: Pair.none,
+  };
+}
+
+/** No row, no end, no seat. */
+const NONE: i32 = -1;
+
+/** So many joints may close rings of one tree: what more there are cost more than they are worth, and are left out. */
+const CLOSING: i32 = 2;
+/** The dense system of so many: six rows for each, and what they are to be in one more column. */
+const WIDE: i64 = 13;
+
+export class Trees {
+  readonly all: Tree[] = [];
+  /** From the roots outwards, one tree after the other; and by how much each changes its joint's speeds. */
+  readonly links: Link[] = [];
+  readonly parts: Pair[] = [];
+  #holds: Holds[] = [];
+  #light: Light[] = [];
+  #pushed: Pair[] = [];
+
+  /** Each body in a tree has a seat: the solver's row of it. What follows goes by seats. */
+  readonly rows: i32[] = [];
+  /** The masses, what hangs on them besides, and by how much their speeds change. */
+  #own: Heavy[] = [];
+  #heavy: Heavy[] = [];
+  #push: Pair[] = [];
+  #change: Pair[] = [];
+  /** What each weighs with all that hangs on it, and the seat at the root. */
+  #sums: Sum[] = [];
+  #base: i32[] = [];
+  /** What each weighs alone. */
+  #alone: Sum[] = [];
+
+  /** Of the solver's rows: the seat, and the first end of a joint there. */
+  #seat: i32[] = [];
+  #first: i32[] = [];
+  /** The row that stands for all that hang together; and of that one: whether something that can't move holds them. */
+  #stands: i32[] = [];
+  #held: bool[] = [];
+  /** Two ends for each joint: the row there, and the row's next end. Those at what can't move once more. */
+  #ends: i32[] = [];
+  #next: i32[] = [];
+  #joints: i64[] = [];
+  #anchors: i32[] = [];
+  /** What closes rings, and of it what is solved with its tree. */
+  #left: Left[] = [];
+  #closes: Left[] = [];
+  /** Of the rows that stand for others: the one that stands for all that closing joints tie together, and how many do. */
+  #tied: i32[] = [];
+  #rings: i32[] = [];
+  /** The link that each seat came by, whether a link lies between a closing joint and the root, and those that do. */
+  #came: i32[] = [];
+  #between: bool[] = [];
+  #path: i64[] = [];
+  /** What undoes the root of the tree that is being solved, and its dense system, row by row. */
+  #top: Light = Light.none;
+  readonly #dense: f64[] = [];
+
+  constructor() {
+    for (let i: i64 = 0; i < (WIDE - 1) * WIDE; i++) {
+      this.#dense.push(0.0);
+    }
+  }
+
+  /** Begins anew, for so many of the solver's rows. */
+  begin(rows: i64): void {
+    this.all.length = 0;
+    this.links.length = 0;
+    this.parts.length = 0;
+    this.#holds.length = 0;
+    this.#light.length = 0;
+    this.#pushed.length = 0;
+    this.rows.length = 0;
+    this.#own.length = 0;
+    this.#heavy.length = 0;
+    this.#push.length = 0;
+    this.#change.length = 0;
+    this.#sums.length = 0;
+    this.#base.length = 0;
+    this.#alone.length = 0;
+    this.#seat.length = 0;
+    this.#first.length = 0;
+    this.#stands.length = 0;
+    this.#held.length = 0;
+    this.#ends.length = 0;
+    this.#next.length = 0;
+    this.#joints.length = 0;
+    this.#anchors.length = 0;
+    this.#left.length = 0;
+    this.#closes.length = 0;
+    this.#tied.length = 0;
+    this.#rings.length = 0;
+    this.#came.length = 0;
+    this.#between.length = 0;
+    this.#path.length = 0;
+    for (let row: i64 = 0; row < rows; row++) {
+      this.#seat.push(NONE);
+      this.#first.push(NONE);
+      this.#stands.push(row as i32);
+      this.#held.push(false);
+      this.#tied.push(row as i32);
+      this.#rings.push(0);
+    }
+  }
+
+  /** Whether the body in this row of the solver's hangs in a tree. */
+  has(row: i32): bool {
+    return this.rows.length > 0 && this.#seat[row] !== NONE;
+  }
+
+  #root(row: i32): i32 {
+    let r = row;
+    while (this.#stands[r] !== r) {
+      this.#stands[r] = this.#stands[this.#stands[r]];
+      r = this.#stands[r];
+    }
+    return r;
+  }
+
+  /**
+   * Joins two rows, of which one may be `fixed`: what can't move. When they hang together already, also by what
+   * can't move, the joint closes a ring: `order` decides on it.
+   */
+  link(joint: i64, a: i32, b: i32, fixedA: bool, fixedB: bool): void {
+    if (fixedA && fixedB) {
+      return;
+    }
+    const e = (this.#ends.length as i64) as i32;
+    if (fixedA || fixedB) {
+      const r = this.#root(fixedA ? b : a);
+      if (this.#held[r]) {
+        this.#left.push({ joint, a, b, fixedA, fixedB });
+        return;
+      }
+      this.#held[r] = true;
+      this.#held[fixedA ? a : b] = true;
+      this.#anchors.push(fixedA ? e : e + 1);
+    } else {
+      const [r, q] = [this.#root(a), this.#root(b)];
+      if (r === q || this.#held[r] && this.#held[q]) {
+        this.#left.push({ joint, a, b, fixedA, fixedB });
+        return;
+      }
+      this.#stands[q] = r;
+      this.#held[r] = this.#held[r] || this.#held[q];
+    }
+    this.#joints.push(joint);
+    this.#ends.push(a, b);
+    this.#next.push(this.#first[a], this.#first[b]);
+    this.#first[a] = e;
+    this.#first[b] = e + 1;
+  }
+
+  /** The row that stands for all that hang together with this one, also by joints that close rings. */
+  #group(row: i32): i32 {
+    let r = this.#root(row);
+    while (this.#tied[r] !== r) {
+      r = this.#tied[r];
+    }
+    return r;
+  }
+
+  /** Decides which joints that close rings are solved with their trees: the first ones, as many as may be. */
+  #tie(): void {
+    for (let i: i64 = 0; i < (this.#left.length as i64); i++) {
+      const c = this.#left[i];
+      const p = this.#group(c.fixedA ? c.b : c.a);
+      const q = this.#group(c.fixedB ? c.a : c.b);
+      const many = this.#rings[p] + (p === q ? 0 : this.#rings[q]) + 1;
+      if (many <= CLOSING) {
+        this.#tied[q] = p;
+        this.#rings[p] = many;
+        this.#closes.push(c);
+      }
+    }
+  }
+
+  /** Puts them in order, from the roots outwards, and gives out the seats. Then `body` is due for each. */
+  order(): void {
+    this.#tie();
+    for (let i: i64 = 0; i < (this.#anchors.length as i64); i++) {
+      const row = this.#ends[this.#anchors[i] ^ 1];
+      if (this.#seat[row] !== NONE) {
+        // It came with another one, to which a closing joint ties it.
+        continue;
+      }
+      const [from, first] = [this.links.length as i64, this.rows.length as i64];
+      this.#hang(this.#anchors[i]);
+      const group = this.#group(row);
+      if (this.#rings[group] > 0) {
+        for (let n = i + 1; n < (this.#anchors.length as i64); n++) {
+          const other = this.#ends[this.#anchors[n] ^ 1];
+          if (this.#seat[other] === NONE && this.#group(other) === group) {
+            this.#hang(this.#anchors[n]);
+          }
+        }
+      }
+      this.#finish(from, first, NONE, group);
+    }
+    for (let i: i64 = 0; i < (this.#ends.length as i64); i++) {
+      const row = this.#ends[i];
+      // What can't move has no seat either, but what hangs on it has one by now.
+      if (this.#seat[row] === NONE && !this.#held[this.#root(row)]) {
+        const [from, first] = [this.links.length as i64, this.rows.length as i64];
+        const seat = first as i32;
+        this.#sit(row, seat, NONE);
+        this.#branch(seat, NONE);
+        this.#grow(from);
+        const group = this.#group(row);
+        this.#finish(from, first, seat, group);
+      }
+    }
+  }
+
+  /** Adds the joint whose end `e` is at what can't move, and all that hangs on it. */
+  #hang(e: i32): void {
+    const from = this.links.length as i64;
+    this.#add(e, NONE, NONE);
+    this.#grow(from);
+  }
+
+  #sit(row: i32, base: i32, came: i32): void {
+    this.#seat[row] = (this.rows.length as i64) as i32;
+    this.rows.push(row);
+    this.#base.push(base);
+    this.#came.push(came);
+    this.#heavy.push(Heavy.none);
+    this.#push.push(Pair.none);
+    this.#change.push(Pair.none);
+  }
+
+  /** Adds the joint whose end at the parent is `e`. */
+  #add(e: i32, parent: i32, base: i32): void {
+    const child = (this.rows.length as i64) as i32;
+    this.#sit(this.#ends[e ^ 1], base, (this.links.length as i64) as i32);
+    const joint = this.#joints[e >> 1];
+    this.#chain({ joint, parent, child, turned: (e & 1) === 1, end: e ^ 1 });
+  }
+
+  #chain(l: Link): void {
+    this.links.push(l);
+    this.#between.push(false);
+    this.parts.push(Pair.none);
+    this.#holds.push(Holds.none);
+    this.#light.push(Light.none);
+    this.#pushed.push(Pair.none);
+  }
+
+  /** Adds what hangs on a seat, but for the joint that it hangs on itself, by the end `came`. */
+  #branch(seat: i32, came: i32): void {
+    for (let e = this.#first[this.rows[seat]]; e !== NONE; e = this.#next[e]) {
+      if (e !== came) {
+        this.#add(e, seat, this.#base[seat]);
+      }
+    }
+  }
+
+  /** Adds all that hangs on the links after `from`. */
+  #grow(from: i64): void {
+    for (let k = from; k < (this.links.length as i64); k++) {
+      const l = this.links[k];
+      this.#branch(l.child, l.end);
+    }
+  }
+
+  /** Makes a tree of all from the link `from` and the seat `first` on, with the joints that close its rings. */
+  #finish(from: i64, first: i64, root: i32, group: i32): void {
+    const [to, path] = [this.links.length as i64, this.#path.length as i64];
+    if (this.#rings[group] > 0) {
+      for (let i: i64 = 0; i < (this.#closes.length as i64); i++) {
+        const c = this.#closes[i];
+        const own = c.fixedA ? c.b : c.a;
+        if (this.#group(own) === group) {
+          const parent = c.fixedA || c.fixedB ? NONE : this.#seat[c.a];
+          const child = this.#seat[c.fixedB ? c.a : c.b];
+          this.#chain({ joint: c.joint, parent, child, turned: c.fixedB, end: NONE });
+          this.#mark(child);
+          this.#mark(parent);
+        }
+      }
+      for (let k = to - 1; k >= from; k--) {
+        if (this.#between[k]) {
+          this.#path.push(k);
+        }
+      }
+    }
+    const [till, last] = [this.links.length as i64, this.rows.length as i64];
+    this.all.push({ from, to, till, first, last, root, path, pathEnd: this.#path.length as i64 });
+  }
+
+  /** Marks the links between a seat and the root. */
+  #mark(seat: i32): void {
+    let k = seat === NONE ? NONE : this.#came[seat];
+    while (k !== NONE && !this.#between[k]) {
+      this.#between[k] = true;
+      const parent = this.links[k].parent;
+      k = parent === NONE ? NONE : this.#came[parent];
+    }
+  }
+
+  /** The body of the next seat: 1 by its mass, what undoes its inertia, and where it is. */
+  body(light: f64, easy: Sym3, place: Vec3): void {
+    const mass = 1.0 / light;
+    // What nothing turns is as good as endlessly hard to turn.
+    const turns = easy.xx + easy.yy + easy.zz > 0.0;
+    const around = turns ? easy.inverse() : Sym3.diagonal(1.0e20, 1.0e20, 1.0e20);
+    this.#own.push({ at: Sym3.diagonal(mass, mass, mass), mixed: Mat3.none, around });
+    const seen = Sym3.ofPoint(mass, place);
+    const alone: Sum = {
+      mass,
+      middle: place * mass,
+      around: turns ? around + seen : seen,
+      upright: turns ? 0 : 1,
+    };
+    this.#alone.push(alone);
+    this.#sums.push(alone);
+  }
+
+  /** After the last body, before `load`. */
+  weigh(): void {
+    for (let k = (this.links.length as i64) - 1; k >= 0; k--) {
+      const l = this.links[k];
+      if (l.parent !== NONE && l.end !== NONE) {
+        this.#sums[l.parent] = this.#sums[l.parent].plus(this.#sums[l.child]);
+      }
+    }
+  }
+
+  /**
+   * How hard the two sides of link `k` are to turn against each other around the place `at`, each as one stiff
+   * thing with all that hangs on it: around `axis`, or with a `ZERO` around where it is hardest. In a ring neither
+   * side hangs on the other: a joint that closes one goes by its two bodies alone.
+   */
+  load(k: i64, at: Vec3, axis: Vec3): f64 {
+    const l = this.links[k];
+    const closes = l.end === NONE;
+    const own = closes ? this.#alone[l.child] : this.#sums[l.child];
+    const hard = turned(own.about(at), axis);
+    const base = closes ? l.parent : this.#base[l.child];
+    if (base === NONE) {
+      return hard;
+    }
+    const others = closes ? this.#alone[base] : this.#sums[base].minus(own);
+    const rest = turned(others.about(at), axis);
+    // A side that nothing turns leaves all of it to the other. When both are so, the drive turns what is between.
+    if (own.upright > 0 && others.upright === 0) {
+      return rest;
+    }
+    if (others.upright > 0 && own.upright === 0) {
+      return hard;
+    }
+    return hard * rest / Math.max(hard + rest, 1.0e-300);
+  }
+
+  /**
+   * What the joint of link `k` does: the push that `b` gets at the anchor is `push.at` less `at` times by how much
+   * the anchors part faster than now, and so for turning.
+   */
+  hold(k: i64, toA: Vec3, toB: Vec3, at: Sym3, around: Sym3, push: Pair): void {
+    this.#holds[k] = { toA, toB, at, around, push };
+  }
+
+  /** Finds the `parts` of a tree for what `hold` told of all its links. */
+  solve(t: Tree): void {
+    for (let seat = t.first; seat < t.last; seat++) {
+      this.#heavy[seat] = this.#own[seat];
+      this.#push[seat] = Pair.none;
+    }
+    for (let k = t.to - 1; k >= t.from; k--) {
+      this.#inwards(k);
+    }
+    if (t.root !== NONE) {
+      this.#top = Light.of(this.#heavy[t.root], Sym3.none, Sym3.none);
+    }
+    if (t.till > t.to) {
+      this.#close(t);
+    }
+    if (t.root !== NONE) {
+      this.#change[t.root] = this.#top.times(this.#push[t.root]);
+    }
+    for (let k = t.from; k < t.to; k++) {
+      this.#outwards(k, true);
+    }
+    for (let k = t.to; k < t.till; k++) {
+      this.parts[k] = this.#parted(k);
+    }
+  }
+
+  /**
+   * Finds what the joints that close rings push, and goes inwards once more with it. A joint pushes P = p - S v, and v
+   * is what it parts by without them, g, and what their pushes add, W P: so (1 + S W) P = p - S g.
+   */
+  #close(t: Tree): void {
+    const wide = (t.till - t.to) * 6;
+    this.#along(t, true);
+    for (let k = t.to; k < t.till; k++) {
+      const [h, g] = [this.#holds[k], this.#parted(k)];
+      const p = h.push;
+      this.#note((k - t.to) * 6, wide, {
+        at: p.at - h.at.times(g.at),
+        around: p.around - h.around.times(g.around),
+      });
+    }
+    for (let q: i64 = 0; q < wide; q++) {
+      // Only what lies between them and the root has to be gone through for it.
+      if (t.root !== NONE) {
+        this.#push[t.root] = Pair.none;
+      }
+      for (let i = t.path; i < t.pathEnd; i++) {
+        this.#push[this.links[this.#path[i]].child] = Pair.none;
+      }
+      const way = q % 6;
+      this.#shove(t.to + (q - way) / 6, one(way));
+      for (let i = t.path; i < t.pathEnd; i++) {
+        this.#press(this.#path[i], false);
+      }
+      this.#along(t, false);
+      for (let k = t.to; k < t.till; k++) {
+        const [h, g, row] = [this.#holds[k], this.#parted(k), (k - t.to) * 6];
+        this.#note(row, q, { at: h.at.times(g.at), around: h.around.times(g.around) });
+      }
+      this.#dense[q * WIDE + q] += 1.0;
+    }
+    this.#reduce(wide);
+    for (let seat = t.first; seat < t.last; seat++) {
+      this.#push[seat] = Pair.none;
+    }
+    const m = this.#dense;
+    for (let k = t.to; k < t.till; k++) {
+      const at = (k - t.to) * 6 * WIDE + wide;
+      this.#shove(k, {
+        at: { x: m[at], y: m[at + WIDE], z: m[at + 2 * WIDE] },
+        around: { x: m[at + 3 * WIDE], y: m[at + 4 * WIDE], z: m[at + 5 * WIDE] },
+      });
+    }
+    for (let k = t.to - 1; k >= t.from; k--) {
+      this.#press(k, true);
+    }
+  }
+
+  /** Goes outwards, but only to where the closing joints are. */
+  #along(t: Tree, own: bool): void {
+    if (t.root !== NONE) {
+      this.#change[t.root] = this.#top.times(this.#push[t.root]);
+    }
+    for (let i = t.pathEnd - 1; i >= t.path; i--) {
+      this.#outwards(this.#path[i], own);
+    }
+  }
+
+  /** By how much a closing joint parts faster than before, for what is known of its bodies. */
+  #parted(k: i64): Pair {
+    const [l, h] = [this.links[k], this.#holds[k]];
+    const c = this.#change[l.child];
+    let at = c.at + c.around.cross(l.turned ? h.toA : h.toB);
+    let around = c.around;
+    if (l.parent !== NONE) {
+      const p = this.#change[l.parent];
+      at = at - p.at - p.around.cross(l.turned ? h.toB : h.toA);
+      around = around - p.around;
+    }
+    return l.turned ? { at: at * -1.0, around: around * -1.0 } : { at, around };
+  }
+
+  /** Gives its two bodies what a closing joint pushes: `push` is what `b` gets at the anchor. */
+  #shove(k: i64, push: Pair): void {
+    const [l, h] = [this.links[k], this.#holds[k]];
+    const f = l.turned ? push.at * -1.0 : push.at;
+    const turn = l.turned ? push.around * -1.0 : push.around;
+    const c = this.#push[l.child];
+    const arm = l.turned ? h.toA : h.toB;
+    this.#push[l.child] = { at: c.at + f, around: c.around + turn + arm.cross(f) };
+    if (l.parent !== NONE) {
+      const p = this.#push[l.parent];
+      const far = l.turned ? h.toB : h.toA;
+      this.#push[l.parent] = { at: p.at - f, around: p.around - turn - far.cross(f) };
+    }
+  }
+
+  /** Writes six numbers of the dense system, one below the other. */
+  #note(row: i64, column: i64, v: Pair): void {
+    const [m, at] = [this.#dense, row * WIDE + column];
+    m[at] = v.at.x;
+    m[at + WIDE] = v.at.y;
+    m[at + 2 * WIDE] = v.at.z;
+    m[at + 3 * WIDE] = v.around.x;
+    m[at + 4 * WIDE] = v.around.y;
+    m[at + 5 * WIDE] = v.around.z;
+  }
+
+  /** Solves the dense system of so many rows: what is found is in the column after them. */
+  #reduce(count: i64): void {
+    const m = this.#dense;
+    for (let c: i64 = 0; c < count; c++) {
+      let best = c;
+      for (let r = c + 1; r < count; r++) {
+        if (Math.abs(m[r * WIDE + c]) > Math.abs(m[best * WIDE + c])) {
+          best = r;
+        }
+      }
+      const top = m[best * WIDE + c];
+      for (let q = c; q <= count; q++) {
+        const was = m[c * WIDE + q];
+        m[c * WIDE + q] = top === 0.0 ? 0.0 : m[best * WIDE + q] / top;
+        if (best !== c) {
+          m[best * WIDE + q] = was;
+        }
+      }
+      for (let r: i64 = 0; r < count; r++) {
+        const much = m[r * WIDE + c];
+        if (r !== c && much !== 0.0) {
+          for (let q = c; q <= count; q++) {
+            m[r * WIDE + q] -= m[c * WIDE + q] * much;
+          }
+        }
+      }
+    }
+  }
+
+  /** Puts what hangs on a link on its parent, as hard to move as it is through the joint. */
+  #inwards(k: i64): void {
+    const l = this.links[k];
+    const h = this.#holds[k];
+    const arm = l.turned ? h.toA : h.toB;
+    const heavy = this.#heavy[l.child].shifted(arm);
+    const light = Light.of(heavy, h.at, h.around);
+    this.#light[k] = light;
+    if (l.parent !== NONE) {
+      const there = joined(light, h).shifted((l.turned ? h.toB : h.toA) * -1.0);
+      this.#heavy[l.parent] = this.#heavy[l.parent].plus(there);
+    }
+    this.#press(k, true);
+  }
+
+  /** Puts what pushes the child of a link on its parent; `own`: with what the joint pushes by itself. */
+  #press(k: i64, own: bool): void {
+    const l = this.links[k];
+    const h = this.#holds[k];
+    const arm = l.turned ? h.toA : h.toB;
+    // What pushes the child already, seen from the anchor.
+    const c = this.#push[l.child];
+    const pushed: Pair = { at: c.at, around: c.around + c.at.cross(arm) };
+    this.#pushed[k] = pushed;
+    if (l.parent === NONE) {
+      return;
+    }
+    const back = (l.turned ? h.toB : h.toA) * -1.0;
+    // And what the child gets while the parent stands still, against the parent.
+    const f = this.#given(h, own, l.turned, this.#light[k], pushed, Pair.none).push;
+    const at = f.at * -1.0;
+    const parent = this.#push[l.parent];
+    this.#push[l.parent] = {
+      at: parent.at + at,
+      around: parent.around - f.around + at.cross(back),
+    };
+  }
+
+  /** The child's change at the anchor, and the push it gets there, when the parent changes by `parent` there. */
+  #given(h: Holds, own: bool, turned: bool, light: Light, pushed: Pair, parent: Pair): Given {
+    const sign = turned ? -1.0 : 1.0;
+    const push = own ? h.push : Pair.none;
+    const at = push.at * sign + h.at.times(parent.at);
+    const around = push.around * sign + h.around.times(parent.around);
+    const change = light.times({ at: pushed.at + at, around: pushed.around + around });
+    return {
+      change,
+      push: { at: at - h.at.times(change.at), around: around - h.around.times(change.around) },
+    };
+  }
+
+  /** Finds how the child changes, now that it is known of the parent. */
+  #outwards(k: i64, own: bool): void {
+    const l = this.links[k];
+    const h = this.#holds[k];
+    let parent = Pair.none;
+    if (l.parent !== NONE) {
+      const c = this.#change[l.parent];
+      const toParent = l.turned ? h.toB : h.toA;
+      parent = { at: c.at + c.around.cross(toParent), around: c.around };
+    }
+    const change = this.#given(h, own, l.turned, this.#light[k], this.#pushed[k], parent).change;
+    const arm = l.turned ? h.toA : h.toB;
+    this.#change[l.child] = { at: change.at - change.around.cross(arm), around: change.around };
+    const sign = l.turned ? -1.0 : 1.0;
+    this.parts[k] = {
+      at: (change.at - parent.at) * sign,
+      around: (change.around - parent.around) * sign,
+    };
+  }
+}
+
+/** Bodies as one stiff thing: the mass, the mass times its middle, and the inertia, around the world's middle. */
+struct Sum {
+  readonly mass: f64;
+  readonly middle: Vec3;
+  readonly around: Sym3;
+  /** How many of them nothing turns: counted, as something endless in `around` couldn't be taken away again. */
+  readonly upright: i32;
+
+  plus(o: Sum): Sum {
+    return {
+      mass: this.mass + o.mass,
+      middle: this.middle + o.middle,
+      around: this.around + o.around,
+      upright: this.upright + o.upright,
+    };
+  }
+
+  minus(o: Sum): Sum {
+    return {
+      mass: this.mass - o.mass,
+      middle: this.middle - o.middle,
+      around: this.around + o.around * -1.0,
+      upright: this.upright - o.upright,
+    };
+  }
+
+  /** The inertia around `p`. */
+  about(p: Vec3): Sym3 {
+    const m = this.middle;
+    const both: Sym3 = {
+      xx: 2.0 * (m.y * p.y + m.z * p.z),
+      yy: 2.0 * (m.x * p.x + m.z * p.z),
+      zz: 2.0 * (m.x * p.x + m.y * p.y),
+      xy: -(m.x * p.y + m.y * p.x),
+      xz: -(m.x * p.z + m.z * p.x),
+      yz: -(m.y * p.z + m.z * p.y),
+    };
+    return this.around + both * -1.0 + Sym3.ofPoint(this.mass, p);
+  }
+}
+
+function turned(inertia: Sym3, axis: Vec3): f64 {
+  if (axis.dot(axis) > 0.0) {
+    return Math.max(axis.dot(inertia.times(axis)), 0.0);
+  }
+  const { xx, yy, zz, xy, xz, yz } = inertia;
+  let v: Vec3 = { x: xx, y: xy, z: xz };
+  if (yy > xx && yy >= zz) {
+    v = { x: xy, y: yy, z: yz };
+  } else if (zz > xx) {
+    v = { x: xz, y: yz, z: zz };
+  }
+  for (let i = 0; i < 4; i++) {
+    v = inertia.times(v).normalized();
+  }
+  return Math.max(v.dot(inertia.times(v)), 0.0);
+}
+
+/** A push of 1: along x, y or z, or around them. */
+function one(way: i64): Pair {
+  const axis = way % 3;
+  const along: Vec3 = {
+    x: axis === 0 ? 1.0 : 0.0,
+    y: axis === 1 ? 1.0 : 0.0,
+    z: axis === 2 ? 1.0 : 0.0,
+  };
+  return way < 3 ? { at: along, around: ZERO } : { at: ZERO, around: along };
+}
+
+struct Given {
+  readonly change: Pair;
+  readonly push: Pair;
+}
+
+/** How hard it is to move something through a joint, when `light` undoes both together. */
+function joined(light: Light, h: Holds): Heavy {
+  const [d, a] = [h.at, h.around];
+  const [t, z] = [light.mixed, light.around];
+  // The joint and what hangs on it one after the other: D - D (H + D)⁻¹ D.
+  const u: Mat3 = { x: d.times(t.x), y: d.times(t.y), z: d.times(t.z) };
+  const wx = u.x * z.xx + u.y * z.xy + u.z * z.xz;
+  const wy = u.x * z.xy + u.y * z.yy + u.z * z.yz;
+  const wz = u.x * z.xz + u.y * z.yz + u.z * z.zz;
+  const p = light.at;
+  const px = d.times(p.times({ x: d.xx, y: d.xy, z: d.xz }));
+  const py = d.times(p.times({ x: d.xy, y: d.yy, z: d.yz }));
+  const pz = d.times(p.times({ x: d.xz, y: d.yz, z: d.zz }));
+  const ax: Vec3 = { x: a.xx, y: a.xy, z: a.xz };
+  const ay: Vec3 = { x: a.xy, y: a.yy, z: a.yz };
+  const az: Vec3 = { x: a.xz, y: a.yz, z: a.zz };
+  const qx = a.times(z.times(ax));
+  const qy = a.times(z.times(ay));
+  const qz = a.times(z.times(az));
+  return {
+    at: {
+      xx: d.xx - px.x - (wx.x * u.x.x + wy.x * u.y.x + wz.x * u.z.x),
+      yy: d.yy - py.y - (wx.y * u.x.y + wy.y * u.y.y + wz.y * u.z.y),
+      zz: d.zz - pz.z - (wx.z * u.x.z + wy.z * u.y.z + wz.z * u.z.z),
+      xy: d.xy - px.y - (wx.x * u.x.y + wy.x * u.y.y + wz.x * u.z.y),
+      xz: d.xz - px.z - (wx.x * u.x.z + wy.x * u.y.z + wz.x * u.z.z),
+      yz: d.yz - py.z - (wx.y * u.x.z + wy.y * u.y.z + wz.y * u.z.z),
+    },
+    mixed: {
+      x: wx * ax.x + wy * ax.y + wz * ax.z,
+      y: wx * ay.x + wy * ay.y + wz * ay.z,
+      z: wx * az.x + wy * az.y + wz * az.z,
+    },
+    around: {
+      xx: a.xx - qx.x,
+      yy: a.yy - qy.y,
+      zz: a.zz - qz.z,
+      xy: a.xy - qx.y,
+      xz: a.xz - qx.z,
+      yz: a.yz - qy.z,
+    },
+  };
+}

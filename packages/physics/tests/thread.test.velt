@@ -1,0 +1,79 @@
+// physics (internal): a world on another thread. It may work for long there and must hold up nobody.
+
+import { currentWorker, workerCount } from "velt/task";
+import { describe, expect, it } from "velt/test";
+import { Shape, vec3, World } from "../src/lib";
+import { DT, floor } from "./help";
+
+/** Something of the module's, as the first thread has in every app. */
+const marks: i64[] = [];
+
+/** The worker that isn't this one. */
+function other(): i64 {
+  const [here, last] = [currentWorker(), workerCount() - 1];
+  return here !== last || last === 0 ? last : last - 1;
+}
+
+function pile(): World {
+  const w = new World();
+  floor(w);
+  for (let i = 0; i < 20; i++) {
+    const position = vec3(i * 1.5, 0.5, 0.0);
+    w.add({ shape: Shape.box(1.0, 1.0, 1.0), position, canSleep: false });
+  }
+  return w;
+}
+
+/** Makes a world, steps it and goes through it until it is told to stop, for 10 s at most; whether it was told. */
+async function works(begun: shared<Atomic<bool>>, stop: shared<Atomic<bool>>): Promise<bool> {
+  const w = pile();
+  const end = performance.now() + 10000.0;
+  begun.store(true);
+  while (!stop.load() && performance.now() < end) {
+    w.step(DT);
+    w.eachBody((b) => w.eachCollider(b, (c) => w.friction(c)));
+  }
+  return stop.load();
+}
+
+/** Takes a world, and gives it back a step later. */
+async function stepped(w: World): Promise<World> {
+  w.step(DT);
+  return w;
+}
+
+describe("a world on another thread", () => {
+  it("holds up nobody while it steps and is gone through", async () => {
+    if (workerCount() < 2) {
+      console.log("did nothing (there is one thread) a world on another thread");
+      return;
+    }
+    const [begun, stop] = [shared(new Atomic<bool>(false)), shared(new Atomic<bool>(false))];
+    const task = spawn(works(begun.clone(), stop.clone()), { worker: other() });
+    const end = performance.now() + 10000.0;
+    while (!begun.load() && performance.now() < end) {
+      await new Promise<void>((done) => {
+        setTimeout(() => done(), 1);
+      });
+    }
+    // This waits for as long as somebody else is in the module.
+    marks.push(1);
+    stop.store(true);
+    expect(await task).toBe(true);
+  });
+
+  it("goes there and comes back as it was", async () => {
+    const [here, there] = [pile(), await spawn(stepped(pile()))];
+    here.step(DT);
+    const heights = (w: World) => {
+      const all: f64[] = [];
+      w.eachBody((b) => all.push(w.position(b).y));
+      return all.join(" ");
+    };
+    expect(heights(there)).toBe(heights(here));
+    expect(there.count).toBe(21);
+    // Nobody goes through it: it may be changed.
+    there.add({ shape: Shape.sphere(0.5) });
+    expect(there.count).toBe(22);
+  });
+});

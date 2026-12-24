@@ -1,0 +1,320 @@
+// kit: `Combobox`, one of many that is found by typing in a field.
+
+import {
+  component,
+  effect,
+  Element,
+  Key,
+  Picker,
+  PointerButton,
+  ref,
+  Signal,
+  signal,
+  Style,
+  UiElement,
+  UiEvent,
+} from "velvet";
+import { useControl } from "./control";
+import { Chosen, Items, itemsOf, ItemsProps, PickingProps, Row, UntypedProps } from "./items";
+import { Listbox } from "./listbox";
+import { chevronOf } from "./select";
+import { Look, over, Skin, useSkin } from "./skin";
+import { besideText, boxOf, textOf } from "./textbox";
+
+export type ComboboxProps<T, V> = PickingProps & ItemsProps<T, V> & {
+  /** Shown when nothing fits what was typed: "No match" when not said. */
+  emptyText?: string;
+  /**
+   * What fits: when not said, what has the text in its label, in small or capital letters. `false`: all of them, when
+   * the app looks for the items itself, by what `onInputValueChange` says.
+   */
+  filter?: ((item: T, query: string) => bool) | false;
+  /** What is typed, with each letter. */
+  onInputValueChange?: (text: string) => void;
+};
+
+type UntypedCombobox = UntypedProps & {
+  emptyText: string;
+  /** (Asked by the row's item, and its text.) */
+  fits: (item: i64, label: string, query: string) => bool;
+  onInputValueChange: ((text: string) => void) | undefined;
+};
+
+function buttonOf(skin: Skin, look: Look): Style {
+  return skin.style(
+    `combobox button ${look.size}`,
+    () => ({ justify: "center", shrink: 0.0, paddingRight: besideText(look) }),
+  );
+}
+
+function has(label: string, query: string): bool {
+  return label.toLowerCase().includes(query.trim().toLowerCase());
+}
+
+/** What stands in the field: the label of what is chosen, wherever that was changed, until one types. Made in a setup. */
+class Typing {
+  readonly #text: Signal<string> = signal("");
+  readonly #typing: Signal<bool> = signal(false);
+
+  constructor(chosen: Chosen, items: () => Items) {
+    effect(() => {
+      const [row, { rows }] = [chosen.row, items()];
+      const shown = row < 0 ? "" : rows[row].text;
+      if (!this.#typing.value) {
+        this.#text.value = shown;
+      }
+    });
+  }
+
+  /** What one looks for, or null for all. */
+  get query(): string | null {
+    return this.#typing.value ? this.#text.value : null;
+  }
+
+  /** (For the `<input>`'s `model`, which writes to where this reads.) */
+  get text(): string {
+    return this.#text.value;
+  }
+
+  /** It was emptied: who leaves it so wants none. */
+  get blank(): bool {
+    return this.#typing.peek() && this.#text.peek().trim() === "";
+  }
+
+  /** (`onInput`.) */
+  typed(): void {
+    this.#typing.value = true;
+  }
+
+  end(): void {
+    this.#typing.value = false;
+  }
+}
+
+/** Those rows of `all` that fit, and the headings that still have one under them. */
+function filtered(
+  all: Row[],
+  query: string,
+  fits: (item: i64, label: string, query: string) => bool,
+): Row[] {
+  const rows: Row[] = [];
+  let heading: Row | null = null;
+  for (const row of all) {
+    if (row.item < 0) {
+      heading = row;
+    } else if (fits(row.item, row.text, query)) {
+      if (heading !== null) {
+        rows.push(heading);
+        heading = null;
+      }
+      rows.push(row);
+    }
+  }
+  return rows;
+}
+
+const Untyped = component<UntypedCombobox>(
+  ({ props, onUpdated, onUnmounted }) => {
+    const skin = useSkin();
+    const control = useControl();
+    const chosen = new Chosen(props.first, () => props.model, () => props.of);
+    const typing = new Typing(chosen, () => props.of);
+    const read = () => typing.text;
+    let rows: Row[] = [];
+    /** Others fit than before: the row in question is the first of them. */
+    let anew = false;
+    const picker = new Picker(
+      props.defaultOpen ?? false,
+      () => undefined,
+      (open, why) => {
+        if (!open) {
+          // Escape takes back what was typed, also that it was emptied.
+          if (typing.blank && why !== "escape" && !control.disabled(props.disabled) && !still()) {
+            chosen.choose(-1);
+          }
+          typing.end();
+        }
+        props.onOpenChange?.(open);
+      },
+      (row) => {
+        chosen.choose(rows[row].item);
+        typing.end();
+      },
+    );
+    const box = picker.field;
+    const field = ref<UiElement>();
+    onUnmounted(() => picker.end());
+    const focus = () => field.current?.focus();
+    if (control.inField) {
+      control.tells(() => chosen.key, () => props.disabled, focus);
+    }
+    const focused = signal(false);
+    const still = (): bool => control.readOnly(props.readOnly);
+    onUpdated(() => {
+      if (anew) {
+        anew = false;
+        // Who emptied it looks for nothing: Enter isn't to choose the first of all.
+        if (typing.blank) {
+          picker.rest();
+        } else {
+          picker.begin();
+        }
+      }
+      // It may have become so while the list was open.
+      if (still()) {
+        picker.close();
+      }
+    });
+    const key = (e: UiEvent) => {
+      if (still()) {
+        return;
+      }
+      if (e.key === Key.Enter && picker.open && picker.active < 0) {
+        // Nothing fits, and it stays open to say so; or it was emptied, and then none is what one wants.
+        if (typing.blank) {
+          picker.close();
+        }
+        e.stop();
+        return;
+      }
+      picker.key(e, true);
+    };
+    return () => {
+      const s = skin.value;
+      const look: Look = {
+        theme: s.theme,
+        color: props.color ?? "primary",
+        variant: "outline",
+        size: control.size(props.size),
+      };
+      const [items, query, at] = [props.of, typing.query, chosen.row];
+      rows = query === null ? items.rows : filtered(items.rows, query, props.fits);
+      const now = rows;
+      const item = at < 0 ? -1 : items.rows[at].item;
+      const here = item < 0 ? -1 : now.findIndex((r) => r.item === item) as i64;
+      picker.shows(
+        {
+          count: now.length,
+          nameOf: (row) => now[row].text,
+          off: (row) => now[row].off,
+          // While one types it is the first that fits.
+          chosen: query === null ? here : -1,
+        },
+        props,
+      );
+      const [invalid, open] = [control.invalid(props.invalid), picker.open];
+      const off = control.disabled(props.disabled);
+      return (
+        <view
+          ref={box}
+          style={over(boxOf(s, look, focused.value, invalid, still()), props.style)}
+          disabled={off}
+        >
+          <input
+            ref={field}
+            role="combobox"
+            style={textOf(s, look)}
+            label={props.label}
+            model={read}
+            placeholder={props.placeholder}
+            readOnly={still()}
+            disabled={off}
+            expanded={open}
+            invalid={invalid ? true : undefined}
+            required={control.required(props.required) ? true : undefined}
+            onInput={(e) => {
+              anew = true;
+              typing.typed();
+              picker.show();
+              props.onInputValueChange?.(e.text);
+            }}
+            onKey={key}
+            onFocus={() => {
+              focused.value = true;
+            }}
+            onBlur={() => {
+              focused.value = false;
+              picker.close();
+            }}
+          />
+          <view
+            style={buttonOf(s, look)}
+            onPointerDown={(e: UiEvent) => {
+              // The focus stays in the text, or comes there.
+              if (e.button === PointerButton.Main) {
+                e.stop();
+                focus();
+                if (!still()) {
+                  picker.toggle();
+                }
+              }
+            }}
+          >
+            <view style={chevronOf(s, look)} />
+          </view>
+          {open && (
+            <Listbox
+              picker={picker}
+              look={look}
+              of={items}
+              rows={now}
+              chosen={here}
+              empty={props.emptyText}
+              label={props.label}
+            />
+          )}
+        </view>
+      );
+    };
+  },
+  { name: "Combobox" },
+);
+
+/**
+ * One of many, found by typing a part of its label:
+ *
+ * ```tsx
+ * <Combobox items={countries} itemKey={(c) => c.code} itemLabel={(c) => c.name}
+ *   model={() => state.country} placeholder="Search countries" />
+ * ```
+ *
+ * Down and Up open the list and move on in it, Enter chooses. Escape closes it, and takes back what was typed. Who leaves
+ * the field without choosing leaves it as it was; who emptied it, with nothing chosen.
+ */
+export function Combobox<T, V>(p: ComboboxProps<T, V>): Element {
+  const [items, filter] = [p.items, p.filter];
+  const fits = (item: i64, label: string, query: string): bool => {
+    if (filter === undefined) {
+      return has(label, query);
+    }
+    return filter === false ? true : filter(items[item], query);
+  };
+  return (
+    <Untyped
+      of={itemsOf<T, V>(p)}
+      first={p.defaultValue}
+      model={p.model}
+      emptyText={p.emptyText ?? "No match"}
+      fits={fits}
+      onInputValueChange={p.onInputValueChange}
+      placeholder={p.placeholder}
+      disabled={p.disabled}
+      readOnly={p.readOnly}
+      invalid={p.invalid}
+      required={p.required}
+      label={p.label}
+      color={p.color}
+      size={p.size}
+      style={p.style}
+      placement={p.placement}
+      offset={p.offset}
+      alignOffset={p.alignOffset}
+      collisionPadding={p.collisionPadding}
+      anchorWidth={p.anchorWidth ?? "exact"}
+      defaultOpen={p.defaultOpen}
+      onOpenChange={p.onOpenChange}
+      onEscapeKeyDown={p.onEscapeKeyDown}
+      onInteractOutside={p.onInteractOutside}
+    />
+  );
+}

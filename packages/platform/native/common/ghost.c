@@ -13,6 +13,7 @@ static vui_played before;
 // back, and all are kept in a list for those who look for lost memory.
 typedef struct seen {
   int32_t shown;
+  double back[4]; // its own place and size while it is maximised
   struct seen *next;
 } seen;
 static seen *all_seen;
@@ -34,8 +35,32 @@ static int top(vui_window *w, int on) {
   return on;
 }
 static int has_bar(vui_window *w) { return !w->parts; }
+// The screen they play being on, with a menu above it, and a second one.
+static const vui_screen SCREENS[] = {{0, 25, 1440, 875, 1}, {1440, 0, 1920, 1080, 1}};
+static int32_t screens(vui_screen *all, int32_t most) {
+  for (int32_t i = 0; i < 2 && i < most; i++) all[i] = SCREENS[i];
+  return 2;
+}
+static void around(int32_t title_bar, double sides[4]) { sides[1] = title_bar ? 0 : BAR; }
+static void maximise(vui_window *w, int on) {
+  if (w->maximised == on) return;
+  double *back = ((seen *)w->own)->back;
+  if (on) {
+    memcpy(back, (double[]){w->x, w->y, w->width, w->height}, 4 * sizeof *back);
+    const vui_screen *s = &SCREENS[w->x + w->width / 2 >= SCREENS[1].x];
+    double sides[4] = {0};
+    around(w->title_bar, sides);
+    vui_told_maximised(w, 1);
+    vui_told_size(w, s->width, s->height - sides[1], w->scale);
+    vui_told_place(w, s->x, s->y);
+  } else {
+    vui_told_maximised(w, 0);
+    vui_told_size(w, back[2], back[3], w->scale);
+    vui_told_place(w, back[0], back[1]);
+  }
+}
 static void show(vui_window *w, int visible) {
-  (void)visible; // it may be minimised as well
+  if (visible) maximise(w, w->want_max); // it may be minimised as well
   ((seen *)w->own)->shown = vui_window_visible(w);
 }
 static void minimise(vui_window *w) {
@@ -83,7 +108,8 @@ const vui_system vui_ghosts = {.open = open, .close = close, .show = show, .focu
                                .minimise = minimise, .title = nothing,
                                .size = size, .limits = nothing, .place = place, .full = full, .drag = nothing,
                                .cursor = nothing, .frame = frame, .lock = lock, .surface = surface,
-                               .has_bar = has_bar, .parts = nothing, .top = top, .text = nothing,
+                               .has_bar = has_bar, .maximise = maximise, .screens = screens, .around = around,
+                               .parts = nothing, .top = top, .text = nothing,
                                .set_clipboard = set_clipboard, .ask_clipboard = ask_clipboard};
 
 static int ghosts;

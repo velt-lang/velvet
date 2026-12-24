@@ -210,6 +210,7 @@ void vui_test_quit(void) {
 
 @interface VuiGhost : NSWindow {
   BOOL away; // in the Dock, as far as the program can tell
+  NSRect large, back; // maximised, and what it goes back to
 }
 @end
 // The ghost that plays having the keyboard. AppKit gives it to no window while another app is active.
@@ -281,6 +282,27 @@ static NSWindow *ghost_key;
     on ? [still windowDidEnterFullScreen:n] : [still windowDidExitFullScreen:n];
   });
 }
+// Beyond the user's own screens as well.
+- (NSRect)constrainFrameRect:(NSRect)r toScreen:(NSScreen *)screen { return r; }
+- (BOOL)isZoomed { return !NSIsEmptyRect(large) && NSEqualRects(self.frame, large); }
+- (void)zoom:(id)sender {
+  NSRect to = back;
+  if (!self.zoomed) {
+    vui_screen all[2];
+    vui_played_screens(all, 2);
+    vui_screen s = all[NSMidX(self.frame) >= all[1].x];
+    back = self.frame;
+    to = large = NSMakeRect(s.x, vui_main_height() - s.y - s.height, s.width, s.height);
+  }
+  // In two steps, as AppKit shows the way.
+  if ([self.delegate windowShouldZoom:self toFrame:to]) {
+    NSRect now = self.frame;
+    [self setFrame:NSMakeRect((NSMinX(now) + NSMinX(to)) / 2, (NSMinY(now) + NSMinY(to)) / 2,
+                              (NSWidth(now) + NSWidth(to)) / 2, (NSHeight(now) + NSHeight(to)) / 2)
+           display:YES];
+    [self setFrame:to display:YES];
+  }
+}
 - (void)performWindowDragWithEvent:(NSEvent *)e {
   ((VuiWindowDelegate *)self.delegate)->w->dragged++;
 }
@@ -302,6 +324,14 @@ static CGError played_associate(boolean_t with_mouse) {
 }
 
 static int ghosts;
+// As those of native/common/ghost.c.
+int32_t vui_played_screens(vui_screen *all, int32_t most) {
+  static const vui_screen SCREENS[] = {{0, 25, 1440, 875, 1}, {1440, 0, 1920, 1080, 1}};
+  for (int32_t i = 0; ghosts && i < 2 && i < most; i++) {
+    all[i] = SCREENS[i];
+  }
+  return ghosts ? 2 : -1;
+}
 void vui_test_ghosts(int32_t on) {
   // NSCursor's own two methods give way as well: what calls them is the code that is tested.
   static IMP real[2];

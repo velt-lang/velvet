@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# scripts/dev-test.sh: what dev.sh and mutate.sh say of tests that don't build, on packages made for it, and what they keep.
+set -uo pipefail
+cd "$(dirname "$0")/.."
+work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
+mkdir -p "$work/packages" "$work/third_party"; cp -R scripts "$work/scripts"
+cat > "$work/velt.workspace.velt" << 'END'
+import type { Workspace } from "velt/package";
+
+export const workspace: Workspace = { members: ["packages/*"] };
+END
+# <name> <what sum returns>: a package with two programs of tests, of which only one uses sum.
+package() {
+  local d=$work/packages/$1; mkdir -p "$d/src" "$d/tests"
+  printf 'import type { Package } from "velt/package";\n\nexport const pkg: Package = {\n  name: "%s",\n  version: "0.1.0",\n};\n' "$1" > "$d/package.velt"
+  printf 'export function sum(a: i64, b: i64): i64 {\n  return %s;\n}\n' "$2" > "$d/src/lib.velt"
+  printf 'import { expect, it } from "velt/test";\nimport { sum } from "../src/lib";\n\nit("adds", () => {\n  expect(sum(2, 3)).toBe(5);\n});\n' > "$d/tests/sum.test.velt"
+  printf 'import { expect, it } from "velt/test";\n\nit("is there", () => {\n  expect(1).toBe(1);\n});\n' > "$d/tests/other.test.velt"
+}
+package whole 'a + b'; package wrong 'a - b'; package unbuilt '"a" + b'; package half '"a" + b'
+rm "$work/packages/unbuilt/tests/other.test.velt"
+# One program that only names the files of its tests: when that doesn't build, the compiler we pin says nothing of it.
+package silent '"a" + b'; package names 'a + b'
+for p in silent names; do
+  d=$work/packages/$p/tests; rm "$d/other.test.velt"; mv "$d/sum.test.velt" "$d/sum.velt"; echo 'import "./sum";' > "$d/all.test.velt"
+  printf "packages/$p/src/lib.velt | a + b | %s\n" '"a" + b' 'a - b' > "$work/packages/$p/mutations.txt"
+done
+# Nor of one that has no test for this system, which is well.
+package elsewhere 'a + b'; printf 'import { it } from "velt/test";\n\nif (false) {\n  it("is elsewhere", () => {});\n}\n' > "$work/packages/elsewhere/tests/none.test.velt"
+bad=0
+# <name> <exit code wanted> <lines it says, a pattern each …>, of what is in $work/out with exit code $code.
+is() {
+  local name=$1 want=$2 p; shift 2
+  [ "$code" = "$want" ] || { echo "FAIL $name: exit $code, not $want"; cat "$work/out"; bad=1; return; }
+  for p; do grep -qE -- "$p" "$work/out" || { echo "FAIL $name: nothing like $p"; cat "$work/out"; bad=1; return; }; done
+  echo "ok   $name"
+}
+dev() { "$work/scripts/dev.sh" "$@" > "$work/out" 2>&1; code=$?; }
+dev test whole; is "tests that pass" 0 '^ok   test whole' '^whole: ok\. 2 passed'
+dev test wrong; is "a test that fails" 1 '^FAIL test wrong' '^FAILED adds'
+dev test unbuilt; is "tests that don't build" 1 '^FAIL test unbuilt' '^FAILED .*sum\.test\.velt \(build failed\)' 'error: mismatched types'
+dev test half; is "tests that don't build beside some that pass" 1 '^FAIL test half' '^FAILED .*sum\.test\.velt \(build failed\)'
+dev test silent; is "one of which the compiler says nothing" 1 '^FAIL test silent' '^FAILED .*all\.test\.velt \(build failed\)'
+dev test whole silent; is "one good package doesn't hide it" 1 '^ok   test whole' '^FAIL test silent'
+dev test elsewhere; is "one without a test for this system is well" 0 '^elsewhere: ok\. 2 passed'
+dev check unbuilt; is "a package that doesn't build" 1 '^FAIL check unbuilt'
+"$work/scripts/mutate.sh" packages/names > "$work/out" 2>&1; code=$?
+is "a break that doesn't build" 1 '^STALE names: ""a" \+ b" does not compile' '^ok    names: "a \+ b" -> "a - b" is noticed'
+keeps() { if grep -qE -- "$2" "$work/target/logs/$1" 2> /dev/null; then echo "ok   keeps $1"; else echo "FAIL keeps no $1 with $2"; bad=1; fi; }
+keeps test-whole.log '^ok adds'; keeps test-silent.log 'error: mismatched types'; keeps check-unbuilt.log 'error: mismatched types'
+exit $bad
