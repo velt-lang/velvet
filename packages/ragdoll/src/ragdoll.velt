@@ -1,6 +1,6 @@
 // ragdoll: `Ragdoll`, somebody whose bones are bodies while they fall.
 
-import { Limb, PartPlan, RagdollPlan } from "./plan";
+import { JointPlan, Limb, PartPlan, RagdollPlan } from "./plan";
 import { Quat, Vec3, vec3, ZERO } from "velvet-math";
 import { Body, Joint, Shape, World } from "velvet-physics";
 import { Pose, PoseLayer } from "velvet-scene3d";
@@ -29,7 +29,9 @@ const [LAZY, FIRM] = [1.5, 8.0];
  * So many radians before the plan's limits the joints begin to stop: all limits of the physics give way when a body lands on
  * the end of a limb, and so the plan's are where a part really ends.
  */
-const SPARE: f64 = 0.19;
+const SPARE: f64 = 0.2;
+/** Who begins beyond that is brought there softly: so many radians a second. */
+const CLOSES: f64 = 1.0;
 
 /** A frame of the world: what stands where in the model, and how large the model is in it. */
 struct Stand {
@@ -87,6 +89,8 @@ export class Ragdoll extends PoseLayer {
   readonly #strength: f64[] = [];
   readonly #follows: bool[] = [];
   #changed: bool = false;
+  /** Some joints still have more room than the plan gives them, from how it began. */
+  #closing: bool = false;
   /** To be on, or off, from the next step on. */
   #wants: bool = false;
   /** Seconds in which the clips take over after `stop`, and how much is left of the doll after the last step but one and the last. */
@@ -99,8 +103,14 @@ export class Ragdoll extends PoseLayer {
   readonly #wantedBefore: Places;
   /** Where it lay when it was stopped. */
   readonly #lay: Places;
-  /** By part: its turn in the model's space as the clips have it, while `#blend` works. */
+  /** By part: its turn in the world as the clips have it, while `#blend` works. */
   readonly #clips: Quat[] = [];
+  /**
+   * The same after the last step. A turn is two quaternions, q and -q, and which of them is nearer to how the part lay may
+   * change while the clip goes on: then the way between the two would be the other way round all at once. So it is chosen
+   * when the clips take over, and kept.
+   */
+  readonly #way: Quat[] = [];
   #known: bool = false;
   /** Nodes between two parts: which, how they were in the last step, and how they are held. */
   readonly #between: i64[] = [];
@@ -131,6 +141,7 @@ export class Ragdoll extends PoseLayer {
       this.#strength.push(0.0);
       this.#follows.push(false);
       this.#clips.push(Quat.none);
+      this.#way.push(Quat.none);
     }
     const { nodes } = plan.model;
     for (let i: i64 = 0; i < (nodes.length as i64); i++) {
@@ -385,6 +396,9 @@ export class Ragdoll extends PoseLayer {
       return;
     }
     if (this.#left > 0.0) {
+      for (let i: i64 = 0; i < this.#count; i++) {
+        this.#way[i] = beside(this.#wanted.turn[i], this.#way[i]);
+      }
       this.#blend(pose, stand, this.#left);
     }
     this.#remember(pose, stand);
@@ -409,6 +423,7 @@ export class Ragdoll extends PoseLayer {
     for (let i: i64 = 0; i < this.#count; i++) {
       this.#lay.at[i] = this.#world.position(this.#bodies[i]);
       this.#lay.turn[i] = this.#world.rotation(this.#bodies[i]);
+      this.#way[i] = this.#lay.turn[i];
     }
     this.#clear();
     this.#leftBefore = 1.0;
@@ -511,6 +526,7 @@ export class Ragdoll extends PoseLayer {
     this.#left = 0.0;
     this.#leftBefore = 0.0;
     this.#changed = true;
+    this.#closing = true;
     for (let i = 0; i < this.#hits.length; i++) {
       const { part, at, impulse } = this.#hits[i];
       this.hit(part, at, impulse);
@@ -533,9 +549,8 @@ export class Ragdoll extends PoseLayer {
     // From where the angles count to how it is, as the part it hangs on has it.
     const off = (a.inverse() * b * plan.rest.inverse()).normalized();
     const turned = around(off, plan.axis);
-    // (No way at all, as a neck that is held straight, stays none.)
-    const spare = Math.min(SPARE, (plan.max - plan.min) * 0.2);
-    const [min, max] = [Math.min(plan.min + spare, turned), Math.max(plan.max - spare, turned)];
+    const [low, high] = stops(plan);
+    const [min, max] = [Math.min(low, turned), Math.max(high, turned)];
     const own = { a: this.#bodies[p.parent], b: this.#bodies[i], anchor: this.#seen.at[i] };
     const axis = a.rotate(plan.axis);
     const exact = this.#options.exact ?? false;
@@ -551,7 +566,7 @@ export class Ragdoll extends PoseLayer {
       ...own,
       axis,
       rest: plan.rest,
-      max: Math.max(plan.lean - Math.min(SPARE, plan.lean * 0.4), lean),
+      max: Math.max(leanStop(plan), lean),
       twistMin: min,
       twistMax: max,
       exact,
@@ -579,6 +594,9 @@ export class Ragdoll extends PoseLayer {
     if (!(dt > 0.0)) {
       return;
     }
+    if (this.#closing) {
+      this.#close(CLOSES * dt);
+    }
     const [now, before] = [this.#wanted, this.#wantedBefore];
     for (let i: i64 = 0; i < this.#count; i++) {
       if (this.#follows[i]) {
@@ -589,6 +607,36 @@ export class Ragdoll extends PoseLayer {
         const to = now.turn[on].inverse() * now.turn[i];
         const from = before.turn[on].inverse() * before.turn[i];
         w.setTarget(this.#joints[i - 1], to, (to * from.inverse()).turn() * (1.0 / dt));
+      }
+    }
+  }
+
+  /** The room that joints were given for how it began goes, by at most `by` radians. */
+  #close(by: f64): void {
+    const w = this.#world;
+    this.#closing = false;
+    for (let i: i64 = 1; i < this.#count; i++) {
+      const [joint, plan] = [this.#joints[i - 1], this.plan.parts[i].joint];
+      if (plan === null) {
+        continue;
+      }
+      const { min, max, twistMin, twistMax } = w.joint(joint);
+      const [low, high] = stops(plan);
+      const hinge = plan.kind === "hinge";
+      const [a, b] = hinge ? [min, max] : [twistMin, twistMax];
+      const [toA, toB] = [Math.min(a + by, low), Math.max(b - by, high)];
+      if (toA !== a || toB !== b) {
+        this.#closing = true;
+        if (hinge) {
+          w.setLimits(joint, toA, toB);
+        } else {
+          w.setTwist(joint, toA, toB);
+        }
+      }
+      const lean = Math.max(max - by, leanStop(plan));
+      if (!hinge && lean !== max) {
+        this.#closing = true;
+        w.setLimits(joint, -Infinity, lean);
       }
     }
   }
@@ -617,7 +665,8 @@ export class Ragdoll extends PoseLayer {
     const back = stand.turn.inverse();
     // Before the first is written, as what hangs on it goes along.
     for (let i: i64 = 0; i < this.#count; i++) {
-      this.#clips[i] = pose.modelPlace(this.plan.parts[i].node).rotation;
+      const { rotation } = pose.modelPlace(this.plan.parts[i].node);
+      this.#clips[i] = beside(stand.turn * rotation, this.#way[i]);
     }
     for (let j: i64 = 0; j < (this.#free.length as i64); j++) {
       const { position, rotation } = pose.place(this.#free[j]);
@@ -629,11 +678,10 @@ export class Ragdoll extends PoseLayer {
     }
     for (let i: i64 = 0; i < this.#count; i++) {
       const { node } = this.plan.parts[i];
-      const lay = back * this.#lay.turn[i];
       const own = pose.modelPlace(node);
       const at = back.rotate(this.#lay.at[i] - stand.at) * (1.0 / stand.size);
       const place = i === 0 ? own.position.lerp(at, k) : own.position;
-      pose.setModelPlace(node, place, this.#clips[i].slerp(lay, k));
+      pose.setModelPlace(node, place, back * between(this.#clips[i], this.#lay.turn[i], k));
     }
   }
 
@@ -644,6 +692,42 @@ export class Ragdoll extends PoseLayer {
     this.#bodies.length = 0;
     this.#joints.length = 0;
   }
+}
+
+/** From where to where the physics let a part turn around its axis. One that has next to no room keeps most of it. */
+function stops(plan: JointPlan): [f64, f64] {
+  const spare = Math.min(SPARE, (plan.max - plan.min) * 0.2);
+  return [plan.min + spare, plan.max - spare];
+}
+
+/** And how far they let a ball lean. */
+function leanStop(plan: JointPlan): f64 {
+  return plan.lean - Math.min(SPARE, plan.lean * 0.4);
+}
+
+/** The one of `q` and `-q` that is nearer to `to`: the same turn. */
+function beside(q: Quat, to: Quat): Quat {
+  return q.dot(to) < 0.0 ? { x: -q.x, y: -q.y, z: -q.z, w: -q.w } : q;
+}
+
+/** Part `t` of the way from `a` to `b`, as they are: not the shorter way, as `Quat.slerp` takes. */
+function between(a: Quat, b: Quat, t: f64): Quat {
+  const along = a.dot(b);
+  if (along < -0.99999) {
+    // The same turn, once round: there is no way that is better than another.
+    return a;
+  }
+  const angle = Math.acos(Math.min(along, 1.0));
+  const s = Math.sin(angle);
+  const [p, q] =
+    s < 1.0e-4 ? [1.0 - t, t] : [Math.sin((1.0 - t) * angle) / s, Math.sin(t * angle) / s];
+  const mixed: Quat = {
+    x: a.x * p + b.x * q,
+    y: a.y * p + b.y * q,
+    z: a.z * p + b.z * q,
+    w: a.w * p + b.w * q,
+  };
+  return mixed.normalized();
 }
 
 /** How far `q` turns around `axis`, apart from how it leans that. */
