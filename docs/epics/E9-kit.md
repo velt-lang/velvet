@@ -320,16 +320,20 @@ cells written out. Only so can what isn't seen not exist: written between the ta
 anything could leave them out. And `zero`'s rows aren't chosen by keys and have no focus; that is ours, after the web's pattern
 for a grid whose rows are chosen.
 
-**Core: `Grid`, a list in both directions.** It is what `Table` stands on, without looks.
-- The rows are `List`'s own (`Rows`, `Sums`): any height, learnt as they are seen, and what is seen stays in place by the row.
-- The columns are a second plan in the same step, not a second round after it. Their widths are never learnt from rows that come
-  and go, or a wider column would make rows lower, those bring others, and so on.
-- Rows exist 3 beyond what is seen, columns 1. A row that has the focus stays, with all that is in it.
-- **What stays at an edge is a new style of core's, `sticks: "top" | "left" | "both"`**: the head, the first columns, and the
-  corner. It is painted and hit where it stands, and nothing is rendered or laid out for it as one scrolls. It stays at the
-  edge of the nearest box that scrolls that way, and within its own parent: where that ends it goes along. It is over its
-  neighbours, and the corner over both edges. What is scrolled into view, by a key or a handle, never ends up under it.
+**Core: `DataGrid`, a list in both directions.** It is what `Table` stands on, without looks. (`Grid` is the layout's.)
+- The rows are `List`'s own (`Rows`, `Sums`). None is measured: all are as high as `itemSize`, or each as the app says it. So
+  nothing jumps when one scrolls sideways and other cells come, and it costs less.
+- The columns are a second plan in the same step (`Columns`), not a second round after it. Their widths are given.
+- Rows exist 3 beyond what is seen, columns 1. A cell that has the focus stays, whichever way it is scrolled away.
+- The head sticks at the top, the first columns at the left (`sticks`, below), all of a row in one box. The corner needs nothing:
+  what sticks at the left in a head goes with it.
+- **What stays at an edge is a style of core's, `sticks: "top" | "left" | "both"`.** It is painted and hit where it stands, and
+  nothing is rendered or laid out for it as one scrolls. What is scrolled into view, by a key or a handle, never ends up under it.
+- A cell is a `text` of the item, one element and no component, or any element by `cell`.
 - The handle: `scrollToCell(row, column)`, `scrollBy(x, y)`, and `view` for both axes, as `List`'s.
+- A reader is told rows and cells by their numbers, which they don't carry: the grid is asked (E10).
+- A million items stand outside of a `signal`, with a small one that says when they are others: what is in a signal is looked
+  through for changes. That takes 2 ms in each picture and 4 in one that a row comes into (release, Linux).
 
 **Widths:** points; `"1fr"`, a share of what is left, and `minWidth` (40 when not said) before that, so that a narrow window
 scrolls; `"content"`, as wide as the title and the rows first seen, once, when the first ones come (a table is often empty while it
@@ -340,7 +344,8 @@ head is dragged, and `onColumnResize` tells the app; two presses there are "cont
 component, no handler. If that is still too much (below), the row paints its texts itself; to be measured before anything is built
 for it.
 
-**The focus is on a row**, never on a cell, and Tab comes by twice: once for the head, once for the rows.
+**The box of the rows has the focus and means a row** (`activeItem`, as the listbox does), never a cell. So a row that is scrolled
+out of existence can't take the focus along. Tab comes by twice: once for the head, once for the rows.
 
 | | On a row | In the head |
 |---|---|---|
@@ -378,7 +383,7 @@ section 1), which comes first and by itself, with a name for that several may be
 
 | | |
 |---|---|
-| A picture while it scrolls and nothing new comes in | under 0.5 ms, and no memory taken (`heapcount`) |
+| A picture while it scrolls and nothing new comes in | under 0.5 ms, and no memory taken for a cell (`heapcount`) |
 | One row or one column comes in | under 1 ms |
 | All of it is new in each picture, at full speed | under 2 ms |
 | The first frame; another sort | under 30 ms, without the app's sorting |
@@ -390,7 +395,7 @@ is asked only for what is open. Its keys are `zero`'s, which are the web's patte
 out; `*` opens all at that level; letters find; Enter and Space choose. Ticks, and children that load, as in `zero`.
 
 **The order of the work**, each a pull request of its own: `sticks` in core; `count`, `index` and `sorted`, for all tags and for
-`List`; `Grid`, with a page that shows how fast it scrolls; the kit's table with its focus and its choosing; widths that are dragged; `TreeView`.
+`List`; `DataGrid`, with a page of times (`bench grid`); the kit's table with its focus and its choosing; widths that are dragged; `TreeView`.
 
 ### Later
 
