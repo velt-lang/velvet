@@ -52,7 +52,9 @@ building it. On Windows that takes the same Visual Studio build tools as well, w
 ## The test
 
 `packages/gpu/tests/none.test.velt` sees that Velvet asks for small blocks, for each new device. That the library heeds it can be
-seen only by the memory: no function of wgpu-native tells the size of its blocks.
+seen only by the memory: no function of wgpu-native tells the size of its blocks. `scripts/memory.sh` looks at that, on Linux: it
+fails when an empty window holds more than 40 MB of the card's memory. To see it fail, name the makers' library in
+`VELVET_WGPU_LIB`. No check runs it; it is for whoever compares a round with the last one, and for a new wgpu-native.
 
 ## When it goes
 

@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # scripts/memory.sh [runs]: what an empty window and hello take when they have drawn and nothing moves any more, in turns, each
-# $runs (3) times: the median, and the least and the most, in MB. For comparing a round with the last one; nothing fails by it.
+# $runs (3) times: the median, and the least and the most, in MB. For comparing a round with the last one. One thing fails: an
+# empty window that holds more than $BLOCKS (40) MB of the card's memory. wgpu then took its large blocks, 64 MB and more at once,
+# though Velvet asks for small ones: the library doesn't heed it (docs/wgpu-native.md), and nothing but the memory shows that.
 #   PSS       its memory, what it shares with others counted in parts
 #   private   of that what only it has; written: what of it can't be read from a file again
 #   blocks    the card's memory it holds, as far as the driver tells: on Intel and AMD by the kernel, on NVIDIA by nvidia-smi;
@@ -77,7 +79,8 @@ for ((i = 1; i <= runs; i++)); do
 done
 echo "$(git log -1 --format='%h' 2> /dev/null), $(uname -sm), $([ -n "${WAYLAND_DISPLAY:-}" ] && echo Wayland || echo X11), $(sed 's/^drawn on //' "$out/says")"
 perl -e '
-  my (%v, @n);
+  my (%v, @n, $empty); # (the blocks come last of the four)
+  my $most = shift;
   while (<>) { my ($n, @k) = split; push @n, $n if !$v{$n}; push @{$v{$n}[$_]}, $k[$_] / 1024 for 0 .. 3 }
   printf "%-20s %22s %22s %22s %22s\n", "MB", "PSS", "private", "written", "blocks";
   for my $n (sort { ($a =~ /first/) <=> ($b =~ /first/) || $a cmp $b } @n) {
@@ -85,7 +88,11 @@ perl -e '
     printf "%-20s", $what . ($when eq "first" ? ", first start" : "");
     for (@{$v{$n}}) {
       my @s = sort { $a <=> $b } @$_;
+      $empty = $s[$#s / 2] if $n eq "empty,later";
       printf " %22s", $s[0] < 0 ? "not told" : @s == 1 ? sprintf("%.1f", $s[0]) : sprintf("%.1f (%.1f-%.1f)", $s[$#s / 2], $s[0], $s[-1]);
     }
     print "\n";
-  }' "$out/all"
+  }
+  if ($empty < 0) { print "whether wgpu took small blocks: not told here\n" }
+  elsif ($empty > $most) { printf "memory: an empty window holds %.1f MB of blocks, more than %s: wgpu did not take small ones\n", $empty, $most; exit 1 }
+  ' "${BLOCKS:-40}" "$out/all"
