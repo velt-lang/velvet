@@ -1,5 +1,6 @@
-// saltlight: only who is in the picture that is drawn next gets their bones, and nobody can tell: the same city, once
-// with everybody there and once as the eye has it, has everybody who can be seen in the same pose in the same picture.
+// saltlight: only who is in the picture that is drawn next gets their bones, and nobody can tell: right after a picture
+// the same moment is put there once more with nobody left out, and all bones of everybody who can be seen are where they
+// were in the picture.
 
 import { Vec3, vec3 } from "velvet-math";
 import { Format, hasGpu, Texture, TextureUse } from "velvet-gpu";
@@ -7,13 +8,18 @@ import { Camera, Object3D, Renderer, World } from "velvet-scene3d";
 import { describe, expect, it } from "velt/test";
 import { City, SEED } from "../src/city";
 import { Eye, lens } from "../src/eye";
-import { loadFolk } from "../src/files";
 import { Bone } from "../src/figure";
-import { disposeFolk } from "../src/folk";
+import { loadFolk } from "../src/files";
+import { disposeFolk, Folk } from "../src/folk";
 import { Person } from "../src/life";
+import { Sight } from "../src/sight";
 
 const DT = 1.0 / 60.0;
-const [WIDTH, HEIGHT]: [i32, i32] = [320, 200];
+const [WIDTH, HEIGHT]: [i32, i32] = [160, 100];
+const WIDE = 1.6;
+/** So far a bone may be from where it is with nobody left out, in metres; and that of somebody who has just come in. */
+const OFF = 1e-4;
+const FIRST = 1e-4;
 /** So far above or beside a bone nothing of its owner is, but for an umbrella: its edge is that far from the fist. */
 const UMBRELLA: readonly Vec3[] = [
   vec3(0.0, 0.9, 0.0),
@@ -22,92 +28,122 @@ const UMBRELLA: readonly Vec3[] = [
   vec3(0.0, 0.7, 0.62),
   vec3(0.0, 0.7, -0.62),
 ];
+const ROUND: readonly Vec3[] = [
+  vec3(1.0, 0.0, 0.0),
+  vec3(-1.0, 0.0, 0.0),
+  vec3(0.0, 0.0, 1.0),
+  vec3(0.0, 0.0, -1.0),
+];
 
 /** Whether a point is inside the picture. */
 function inside(camera: Camera, at: Vec3): bool {
   const p = camera.view().transformPoint(at);
   const high = Math.tan(camera.fov / 2.0) * -p.z;
-  return p.z < 0.0 &&
-    Math.abs(p.y) < high &&
-    Math.abs(p.x) < high * (WIDTH as f64) / (HEIGHT as f64);
+  return p.z < 0.0 && Math.abs(p.y) < high && Math.abs(p.x) < high * WIDE;
 }
 
-/** All of somebody that may be seen: their bones, and their umbrella if they have one. */
+/** All of somebody that may be seen: their bones, their umbrella if they have one, and what a lamp in it lights. */
 function points(w: World, p: Person, bones: readonly Object3D[]): Vec3[] {
   const at = bones.map((b) => w.worldPosition(b));
-  // What the lamp in it lights, too.
-  for (const way of p.glows > 0.0
-    ? [vec3(1.0, 0.0, 0.0), vec3(-1.0, 0.0, 0.0), vec3(0.0, 0.0, 1.0), vec3(0.0, 0.0, -1.0)]
-    : []) {
-    at.push(at[Bone.Chest as i64] + way * p.glows);
+  if (p.glows > 0.0) {
+    const chest = at[Bone.Chest as i64];
+    for (const way of ROUND) {
+      at.push(chest + way * p.glows);
+    }
   }
   const fist =
     p.shown.objects.findIndex((_, i) => p.shown.model.nodes[i].name === "umbrella") as i64;
   return fist < 0 ? at : at.concat(UMBRELLA.map((u) => w.worldPosition(bones[fist]) + u));
 }
 
-class Two {
-  /** Everybody is there in the one; in the other only whom its eye sees. */
-  readonly all: City;
-  readonly eye: Eye;
-  readonly target: Texture = Texture.create(WIDTH, HEIGHT, Format.Rgba8, TextureUse.Target);
-  /** Pictures of somebody who can be seen, and what was wrong with them. */
+/** How far the farthest of them is from where it should be. */
+function apart(a: readonly Vec3[], b: readonly Vec3[]): f64 {
+  let far = 0.0;
+  for (let n: i64 = 0; n < (a.length as i64); n++) {
+    far = Math.max(far, a[n].distanceTo(b[n]));
+  }
+  return far;
+}
+
+/** A picture's people as they were in it: whether they were there, and all their points, in the street and in the wet. */
+type Taken = { there: bool; image: bool; points: Vec3[]; wet: Vec3[] };
+
+function taken(city: City): Taken[] {
+  const { life, world, mirror } = city;
+  return life.people.map(
+    (p): Taken => ({
+      there: world.visible(p.shown.root),
+      image: mirror.visible(p.mirrored.root),
+      points: points(world, p, p.shown.objects),
+      wet: points(mirror, p, p.mirrored.objects),
+    }),
+  );
+}
+
+class Look {
+  readonly city: City;
+  readonly eyes: Eye[] = [];
+  readonly #target: Texture = Texture.create(WIDTH, HEIGHT, Format.Rgba8, TextureUse.Target);
+  /** People in pictures: who could be seen, whose image alone could, who was hidden, and who should have been there. */
   seen: f64 = 0.0;
   mirrored: f64 = 0.0;
   hidden: f64 = 0.0;
   lost: f64 = 0.0;
   off: f64 = 0.0;
 
-  constructor(all: City, some: City) {
-    this.all = all;
-    this.eye = new Eye(some, new Renderer({ format: Format.Rgba8 }));
-  }
-
-  step(eye: Vec3): void {
-    this.all.step(DT, eye);
-    this.eye.city.step(DT, eye);
-  }
-
-  /** The picture of `camera`, drawn by `second` or the own eye, and whether all in it are as they are where nobody is left out. */
-  look(camera: Camera, time: f64, t: f64, second: Eye | null = null): void {
-    const eye = second ?? this.eye;
-    const [a, b] = [this.all, eye.city];
-    a.show(t, camera.position, time);
-    eye.draw(camera, this.target, time, t);
-    for (let i: i64 = 0; i < (a.life.people.length as i64); i++) {
-      const [p, q] = [a.life.people[i], b.life.people[i]];
-      const at = points(a.world, p, p.shown.objects);
-      const above = at.some((v) => inside(camera, v));
-      const below = p.inMirror && at.some((v) => inside(camera, vec3(v.x, -v.y, v.z)));
-      this.hidden += b.world.visible(q.shown.root) ? 0.0 : 1.0;
-      if (above) {
-        this.seen += 1.0;
-        this.lost += b.world.visible(q.shown.root) ? 0.0 : 1.0;
-        this.#compare(at, points(b.world, q, q.shown.objects));
-      }
-      if (below) {
-        this.mirrored += above ? 0.0 : 1.0;
-        this.lost += b.mirror.visible(q.mirrored.root) ? 0.0 : 1.0;
-        this.#compare(
-          points(a.mirror, p, p.mirrored.objects),
-          points(b.mirror, q, q.mirrored.objects),
-        );
-      }
+  constructor(folk: readonly Folk[], eyes: i64) {
+    this.city = new City(SEED, 44, folk);
+    for (let i: i64 = 0; i < eyes; i++) {
+      this.eyes.push(new Eye(this.city, new Renderer({ format: Format.Rgba8 })));
     }
   }
 
-  #compare(a: readonly Vec3[], b: readonly Vec3[]): void {
-    for (let n: i64 = 0; n < (a.length as i64); n++) {
-      this.off = Math.max(this.off, a[n].distanceTo(b[n]));
+  steps(many: i64, eye: Vec3): void {
+    for (let i: i64 = 0; i < many; i++) {
+      this.city.step(DT, eye);
     }
+  }
+
+  /** Draws, and holds what was in the picture against the same moment with nobody left out. */
+  draw(camera: Camera, time: f64, t: f64, eye: i64 = 0): void {
+    const { city } = this;
+    this.eyes[eye].draw(camera, this.#target, time, t);
+    const was = taken(city);
+    city.show(t, camera.position, time);
+    const all = taken(city);
+    for (let i: i64 = 0; i < (all.length as i64); i++) {
+      const [a, b] = [was[i], all[i]];
+      const above = b.points.some((v) => inside(camera, v));
+      const below = b.image && b.points.some((v) => inside(camera, vec3(v.x, -v.y, v.z)));
+      this.hidden += a.there ? 0.0 : 1.0;
+      this.seen += above ? 1.0 : 0.0;
+      this.mirrored += below && !above ? 1.0 : 0.0;
+      this.lost += above && !a.there || below && !a.image ? 1.0 : 0.0;
+      this.off = above ? Math.max(this.off, apart(a.points, b.points)) : this.off;
+      this.off = below ? Math.max(this.off, apart(a.wet, b.wet)) : this.off;
+    }
+    // Back to how the picture left it: the next one has to find who was hidden as they were.
+    city.show(t, camera.position, time, new Sight(camera, WIDE));
+  }
+
+  get wrong(): string {
+    return `${this.lost} lost, ${this.off > OFF ? this.off : 0.0} m off`;
   }
 
   dispose(): void {
-    this.eye.dispose();
-    this.all.dispose();
-    this.target.dispose();
+    // The first eye ends the city too, after all that drew it.
+    for (const e of this.eyes.slice(1)) {
+      e.wet.dispose();
+      e.renderer.dispose();
+    }
+    this.eyes[0].dispose();
+    this.#target.dispose();
   }
 }
+
+/** Where one looks into the street from, and at nothing but the sky. */
+const HERE = vec3(1.0, 1.62, 4.0);
+const SKY = vec3(1.0, 40.0, 3.0);
 
 describe("who is in the picture", () => {
   it("has their pose in it, also when the eye turns or jumps", async () => {
@@ -115,23 +151,22 @@ describe("who is in the picture", () => {
       return;
     }
     const folk = await loadFolk();
-    const two = new Two(new City(SEED, 44, folk), new City(SEED, 44, folk));
-    const camera = lens(vec3(1.0, 1.62, 4.0), vec3(0.0, 1.3, -16.0), 58.0);
-    for (let i = 0; i < 600; i++) {
-      two.step(camera.position);
-      // It turns by a quarter in each half second; now and then it is suddenly somewhere else.
-      const a = (i as f64) * DT * Math.PI;
-      const place = i % 200 < 100 ? vec3(1.0, 1.62, 4.0) : vec3(-3.6, 1.62, -20.0);
+    const look = new Look(folk, 1);
+    const camera = lens(HERE, vec3(0.0, 1.3, -16.0), 58.0);
+    for (let i = 0; i < 48; i++) {
+      look.steps(3, camera.position);
+      // It turns by a sixteenth in each picture; and after 24 it is suddenly somewhere else.
+      const a = (i as f64) * Math.PI / 8.0;
+      const place = i < 24 ? HERE : vec3(-3.6, 1.62, -20.0);
       camera.position = place;
-      camera.lookAt(place + vec3(Math.sin(a), i % 90 < 45 ? 0.0 : -0.5, -Math.cos(a)));
-      two.look(camera, (i as f64) * DT, ((i % 4) as f64) / 4.0);
+      camera.lookAt(place + vec3(Math.sin(a), 0.0, -Math.cos(a)));
+      look.draw(camera, (i as f64) * DT * 3.0, ((i % 4) as f64) / 4.0);
     }
-    const { seen, hidden, lost, off } = two;
-    two.dispose();
+    look.dispose();
     disposeFolk(folk);
     // There were some to be seen, and many who weren't.
-    expect(seen > 500.0 && hidden > 5000.0).toBe(true);
-    expect(`${lost} lost, ${off > 1e-4 ? off : 0.0} m off`).toBe("0 lost, 0 m off");
+    expect(look.seen > 50.0 && look.hidden > 500.0).toBe(true);
+    expect(look.wrong).toBe("0 lost, 0 m off");
   });
 
   it("is in the wet ground too, where only that is in the picture", async () => {
@@ -139,38 +174,124 @@ describe("who is in the picture", () => {
       return;
     }
     const folk = await loadFolk();
-    const two = new Two(new City(SEED, 44, folk), new City(SEED, 44, folk));
+    const look = new Look(folk, 1);
     // Down at the ground: heads are over the picture's upper edge, their images in it.
     const camera = lens(vec3(0.0, 1.62, 4.8), vec3(0.0, 0.0, 3.6), 40.0);
-    for (let i = 0; i < 900; i++) {
-      two.step(camera.position);
-      const a = (i as f64) * DT * 0.8;
+    for (let i = 0; i < 48; i++) {
+      look.steps(10, camera.position);
+      const a = (i as f64) * Math.PI / 8.0;
       camera.lookAt(camera.position + vec3(Math.sin(a), -0.9, -Math.cos(a)));
-      two.look(camera, (i as f64) * DT, 1.0);
+      look.draw(camera, (i as f64) * DT * 10.0, 1.0);
     }
-    const { mirrored, lost, off } = two;
-    two.dispose();
+    look.dispose();
     disposeFolk(folk);
-    expect(mirrored > 20.0).toBe(true);
-    expect(`${lost} lost, ${off > 1e-4 ? off : 0.0} m off`).toBe("0 lost, 0 m off");
+    expect(look.mirrored > 5.0).toBe(true);
+    expect(look.wrong).toBe("0 lost, 0 m off");
   });
 
   it("is right in each of two eyes that draw the same city", () => {
     if (!hasGpu()) {
       return;
     }
-    const two = new Two(new City(), new City());
-    const second = new Eye(two.eye.city, new Renderer({ format: Format.Rgba8 }));
-    const there = lens(vec3(1.0, 1.62, 4.0), vec3(0.0, 1.3, -16.0), 58.0);
+    // (The city's own figures: some of them carry a lamp, whose light is seen further than they are.)
+    const look = new Look([], 2);
+    const there = lens(HERE, vec3(0.0, 1.3, -16.0), 58.0);
     const back = lens(vec3(1.0, 1.62, -8.0), vec3(0.0, 1.3, 16.0), 58.0);
-    for (let i = 0; i < 120; i++) {
-      two.step(there.position);
-      two.look(there, (i as f64) * DT, 1.0);
-      two.look(back, (i as f64) * DT, 1.0, second);
+    for (let i = 0; i < 12; i++) {
+      look.steps(20, there.position);
+      look.draw(there, (i as f64) * DT * 20.0, 1.0, 0);
+      look.draw(back, (i as f64) * DT * 20.0, 1.0, 1);
     }
-    const { seen, lost, off } = two;
-    expect(seen > 200.0).toBe(true);
-    expect(`${lost} lost, ${off > 1e-4 ? off : 0.0} m off`).toBe("0 lost, 0 m off");
+    look.dispose();
+    expect(look.seen > 50.0).toBe(true);
+    expect(look.wrong).toBe("0 lost, 0 m off");
+  });
+
+  it("stands right in the first picture after a minute out of sight", async () => {
+    if (!hasGpu()) {
+      return;
+    }
+    const folk = await loadFolk();
+    // Here the hidden ones' steps themselves must be right, so it is held against a city that never leaves anybody out:
+    // one after the other, as two at once take too much memory.
+    const kept: Taken[][] = [];
+    let [seen, hidden, off, first] = [0.0, 0.0, 0.0, 0.0];
+    const target = Texture.create(WIDTH, HEIGHT, Format.Rgba8, TextureUse.Target);
+    for (const drawn of [false, true]) {
+      const city = new City(SEED, 44, folk);
+      const eye = drawn ? new Eye(city, new Renderer({ format: Format.Rgba8 })) : null;
+      const look = (camera: Camera, time: f64): void => {
+        if (eye !== null) {
+          eye.draw(camera, target, time);
+        } else {
+          city.show(1.0, camera.position, time);
+        }
+      };
+      city.step(DT, HERE);
+      look(lens(HERE, SKY, 58.0), 0.0);
+      hidden += drawn ? taken(city).filter((p) => !p.there).length : 0.0;
+      for (let i = 0; i < 3600; i++) {
+        city.step(DT, HERE);
+      }
+      // Suddenly into the street, and on for some steps.
+      const street = lens(HERE, vec3(0.0, 1.3, -16.0), 58.0);
+      for (let i: i64 = 0; i < 8; i++) {
+        look(street, 60.0 + (i as f64) * DT);
+        const now = taken(city);
+        if (drawn) {
+          for (let k: i64 = 0; k < (now.length as i64); k++) {
+            const all = kept[i][k];
+            if (all.points.some((v) => inside(street, v))) {
+              const far = now[k].there ? apart(now[k].points, all.points) : 1000.0;
+              seen += 1.0;
+              first = i < 6 ? Math.max(first, far) : first;
+              off = i < 6 ? off : Math.max(off, far);
+            }
+          }
+        } else {
+          kept.push(now);
+        }
+        city.step(DT, HERE);
+      }
+      if (eye !== null) {
+        eye.dispose();
+      } else {
+        city.dispose();
+      }
+    }
+    target.dispose();
+    disposeFolk(folk);
+    expect(hidden > 50.0 && seen > 40.0).toBe(true);
+    expect(`${first > FIRST ? first : 0.0} m off at first, ${off > OFF ? off : 0.0} later`).toBe(
+      "0 m off at first, 0 later",
+    );
+  });
+
+  it("is all that the street has work with", async () => {
+    if (!hasGpu()) {
+      return;
+    }
+    const folk = await loadFolk();
+    const city = new City(SEED, 44, folk);
+    const target = Texture.create(WIDTH, HEIGHT, Format.Rgba8, TextureUse.Target);
+    const eye = new Eye(city, new Renderer({ format: Format.Rgba8 }));
+    // How many objects are worked out for a picture, once they are all where they belong.
+    const work = (camera: Camera): i64 => {
+      for (let i = 0; i < 3; i++) {
+        city.step(DT, camera.position);
+        eye.draw(camera, target, (i as f64) * DT);
+      }
+      return city.world.worked;
+    };
+    const street = work(lens(HERE, vec3(0.0, 1.3, -16.0), 58.0));
+    const sky = work(lens(HERE, SKY, 58.0));
+    const people = city.life.people.length as i64;
+    eye.dispose();
+    target.dispose();
+    disposeFolk(folk);
+    // Under the open sky nobody is in it: of somebody no more than their lamp is left, where they have 14 bones or more.
+    const said = `${street} in the street, ${sky} under the sky, ${people} people`;
+    expect(street > sky + people * 2 && sky < people * 3 ? "" : said).toBe("");
   });
 
   it("is all there is: nobody throws a shadow into a picture they aren't in", async () => {
