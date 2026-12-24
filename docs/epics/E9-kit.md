@@ -549,10 +549,101 @@ of text, which is wrapped anew at each width, and 1.9 to 2.1 between the two. Tw
 From core: `Border`, all this without looks. Looks: `splitLine`. Not there yet: right to left (`Style` has no writing direction), a
 word for a reader whether a separator stands or lies (E10), and the corner of two borders dragged at once.
 
+### `Calendar`, `DateField`
+
+A day, or the days from one to another. `zero` has none, so names and form are ours.
+
+```tsx
+<Calendar label="Due" model={() => state.due} min={today()} dayDisabled={(d) => Days.weekday(d) === 0} />
+<RangeCalendar label="Your stay" model={() => state.stay} />
+
+<Field.Root required validate={() => state.born === null ? "Please say when." : null}>
+  <Field.Label>Born</Field.Label>
+  <DateField model={() => state.born} max={today()} />
+  <Field.Error />
+</Field.Root>
+<DateRangeField label="Your stay" model={() => state.stay} />
+
+const SWEDISH: DateLocale = { ...ENGLISH_DATES, months: ["januari", …], order: "ymd", separator: "-" };
+<LocaleProvider dates={SWEDISH}>…</LocaleProvider>
+```
+
+**A day is `Day`, `{ year, month, day }`**, the month from 1: a struct, compared by its value, which `persist` keeps. It is no moment, so no
+time zone moves it. `Days` has its arithmetic: `add`, `addMonths` (31 January and a month is the last of February), `weekday` (0 is Sunday, as in
+`Date`), `lengthOf` a month, `isLeap`, `weekOf`, `compare`, `between`, `number` and `from` (days since 1970), `text` and `parse` ("2026-12-24").
+Only `today()` asks the clock. A range is `DayRange`, `{ from, to }`, both in it. No choice is `null`.
+
+| Props | Of | |
+|---|---|---|
+| `model`, `defaultValue`, `onValueChange` | all | `Day \| null`, or `DayRange \| null` |
+| `min`, `max`, `dayDisabled` | all | Days that can't be chosen. No range goes over one of them |
+| `weekNumbers` | all | The number of each week before it |
+| `today` | all | The day with the mark; the clock's when not said |
+| `disabled`, `readOnly`, `label`, `color`, `size`, `style` | all | As the other controls have them |
+| `invalid`, `required`, `autoFocus`; `placement`, `defaultOpen`, `onOpenChange` | the fields | As `Input` and as `Select` |
+
+Two names for one day and for several, as JSX takes no props that depend on each other (velt #6455, #6456).
+
+**The calendar** shows one month in six weeks, always, so that nothing below it moves from month to month. The days before and after it are
+there, faint, and can be chosen, which goes to their month. Of a range the first press is one end, the second the other, whichever comes
+first; between the two what it would be is seen under the pointer or the focus. The model changes with the second.
+
+| On a day | |
+|---|---|
+| the arrows | a day, or a week, also into the next month |
+| Home, End | the first and last day of the week |
+| Page Up, Page Down | a month; with Shift a year |
+| Enter, Space | choose it; of a range one end, then the other |
+| Escape | while a range has one end only: gives that up. Else it is the popover's |
+| Tab | comes by once: at the day chosen, else today, else the first that can be; the two arrows of the month come before it |
+
+A day that can't be chosen gets the focus all the same, or nobody could hear that it can't; beyond `min` and `max` the focus doesn't go.
+When these or the model change from outside, the day in question goes along, and the focus with it. A range whose first end
+can't be chosen any more begins anew. With `min` after `max` all days are to be seen and none to be chosen. At the last month
+there is, the focus goes from its arrow to the day. Two months on from 31 January is 28 March: it goes from the day it is on.
+
+While a range waits for its other end, `dayDisabled` is asked at each month for all days from the first end on, a year away 365
+of them: another answer for any day is heard at once.
+
+Nobody hears the clock, so after midnight the mark stays until something else changes: an app that stays open gives `today`
+from a signal, and `min` too. A calendar keeps its width in a narrower box, and stands out of it: 238 points for `md`, a column
+more with `weekNumbers`.
+
+**The field** has three parts, in the order the locale says, and a button that opens the calendar in a `Popover`.
+
+| In a part | |
+|---|---|
+| digits | fill it; when no further digit fits, the next part has the focus |
+| `.` `/` `-` Space | the next part |
+| Left, Right | the part before, the next |
+| Up, Down | one less or more, round; an empty one begins at today's |
+| Home, End | its least, its most |
+| Backspace, Delete | empties it; an empty one: the part before |
+| Alt+Down | opens the calendar |
+| Enter | what is typed counts now, as when the focus leaves the field |
+
+**What is typed gets to the model** when the focus leaves the field, by Enter, or when its `Field` is asked to `validate()`; the arrows count at once
+while it is a whole day. **The model never holds a day that can't be chosen**: 30 February, a half date, or one beyond `max` stays written, is marked
+as invalid, and the model is `null`. (`NumberInput` takes the nearest number instead; a date that somebody typed and that quietly became another
+one is a mistake nobody sees.) A year of two digits is taken as it stands, 0026, and so mostly invalid: no guess at a century. A `validate` is given
+the day as a text, "2026-12-24"; a range as "2026-12-24/2026-12-31".
+
+**Names and orders are the app's**: `DateLocale` has the months and weekdays, long and short, the `order` ("dmy", "mdy", "ymd"), the `separator`, `firstWeekday`,
+how many days of a year its first week has at least (4 as ISO 8601 has it, or 1), and the words a reader hears ("Next month"). `ENGLISH_DATES`, the default, is day, month,
+year with "/", and weeks from Monday, the first with 4 days. One with names missing is an error that says so. Not said by the system: that is a question for the C headers of three systems, for later.
+
+**For a reader** the month is a `status`, so a new one is told; the days a `grid` of `row`s with `columnheader`s, each a `gridcell` called "Thursday 24 December
+2026", chosen or not; the parts of the field are `spinbutton`s ("Month, December") in a `group`.
+
+From core: `Day`, `Days`, and `Dates`, which day has the focus, what is chosen, and the keys, without looks. Of the data grid (`core/data-grid`) nothing fits: its focus is on
+rows, and it is made for many. Nor is a grid layout needed: seven equal columns are a row of `grow`. Looks: `calendar`, `calendarDay`; the field's box is an `input`.
+
+Not there yet: times of the day, several months side by side, other calendars than the Gregorian one, a choice of months and years by the pointer
+(until then: Shift+Page, or the field), dragging a range, pasting a date.
+
 ### Later
 
 `Accordion`, `ToggleGroup`, `Breadcrumbs`, `Pagination`, `Alert`, `Avatar`, `Skeleton`, `Kbd`: small, made of what is there.
-Date fields: `zero` has none, so their names are ours to choose.
 
 ## Slots, props and models
 

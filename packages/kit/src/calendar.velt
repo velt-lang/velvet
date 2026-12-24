@@ -1,0 +1,524 @@
+// kit: `Calendar` and `RangeCalendar`, a month to choose a day from, or the days from one to another.
+
+import {
+  component,
+  computed,
+  Dates,
+  Day,
+  DayRange,
+  Days,
+  Define,
+  Style,
+  today,
+  UiEvent,
+} from "velvet";
+import { Button } from "./button";
+import { useControl } from "./control";
+import {
+  faint,
+  Hue,
+  ink,
+  ring,
+  Size,
+  soft,
+  SOFT,
+  SOFT_HOVER,
+  SOFT_PRESSED,
+  step,
+  textSize,
+} from "./hue";
+import { DateLocale, fullOf, titleOf, useDateLocale } from "./locale";
+import { Look, over, Skin, useSkin } from "./skin";
+
+/** Which days there are to choose from. */
+export type DayRules = {
+  /** The first day that can be chosen, and the last. */
+  min?: Day;
+  max?: Day;
+  /** One between them that can't be. No range goes over it. */
+  dayDisabled?: (day: Day) => bool;
+  /** The day with the mark: the clock's when not said. */
+  today?: Day;
+  /** Each week has its number before it. */
+  weekNumbers?: bool;
+};
+
+export type CalendarLook = {
+  disabled?: bool;
+  /** The focus moves, and nothing is chosen. */
+  readOnly?: bool;
+  /** What it is about, when no text beside it says. */
+  label?: string;
+  /** "primary" when not said. */
+  color?: Hue;
+  /** "md" when not said. */
+  size?: Size;
+  style?: Style;
+};
+
+export type CalendarProps = DayRules & CalendarLook & Define.Model<Day | null> & {
+  /** At first, without a `model`. */
+  defaultValue?: Day;
+  onValueChange?: (day: Day) => void;
+};
+
+export type RangeCalendarProps = DayRules & CalendarLook & Define.Model<DayRange | null> & {
+  /** At first, without a `model`. */
+  defaultValue?: DayRange;
+  /** Once both ends are chosen. */
+  onValueChange?: (days: DayRange) => void;
+};
+
+/** What a day is, for its look: in one number with the day, so that only those that change render. */
+const [
+  STOP,
+  CHOSEN,
+  FIRST,
+  LAST,
+  OFF,
+  BEYOND,
+  OTHER,
+  NOW,
+]: [i64, i64, i64, i64, i64, i64, i64, i64] = [1, 2, 4, 8, 16, 32, 64, 128];
+const WAITS: i64 = 256;
+const MARKS: i64 = 512;
+
+function sideOf(look: Look): f64 {
+  return look.theme.unit * step(look.size, [6.0, 7.0, 8.5, 10.0, 12.0]);
+}
+
+function boardOf(skin: Skin, look: Look): Style {
+  return skin.style(`calendar ${look.size}`, (t, looks) => {
+    const base: Style = {
+      gap: t.space * 0.75,
+      alignSelf: "start",
+      shrink: 0.0,
+      fontSize: textSize(t, look.size),
+      disabled: { opacity: faint(t) },
+    };
+    return looks.calendar?.(base, look) ?? base;
+  });
+}
+
+/** What the pointer takes: the days of a week stand side by side, so that a range is one band. */
+function dayOf(skin: Skin, look: Look, mark: i64, column: i64): Style {
+  const has = (what: i64): bool => (mark & what) !== 0;
+  const [chosen, first, last] = [has(CHOSEN), has(FIRST), has(LAST)];
+  const [off, other] = [has(OFF), has(OTHER)];
+  const seen = mark & (CHOSEN | FIRST | LAST | OFF | OTHER);
+  // The band of a range is round where it ends, and at the ends of a week.
+  const [left, right] = [first || !chosen || column === 0, last || !chosen || column === 6];
+  const name = `calendar day ${look.color} ${look.size} ${seen} ${left} ${right}`;
+  return skin.style(name, (t, looks) => {
+    const [c, side] = [ink(t, look.color), sideOf(look)];
+    const end = first || last;
+    const [before, after] = [left ? t.radius : 0.0, right ? t.radius : 0.0];
+    const base: Style = {
+      width: side,
+      height: side,
+      align: "center",
+      justify: "center",
+      radius: { topLeft: before, bottomLeft: before, topRight: after, bottomRight: after },
+      background: chosen && !(first && last) ? soft(t, c.fill, SOFT) : undefined,
+      color: other && !end ? t.muted : t.text,
+      opacity: off ? faint(t) : undefined,
+      hover: off || end ? undefined : { background: soft(t, c.fill, SOFT_HOVER) },
+      pressed: off || end ? undefined : { background: soft(t, c.fill, SOFT_PRESSED) },
+      focus: { shadow: ring(t) },
+    };
+    return looks.calendarDay?.(base, look) ?? base;
+  });
+}
+
+/** The number; filled at an end of what is chosen. */
+function numberOf(skin: Skin, look: Look, end: bool): Style {
+  return skin.style(`calendar number ${look.color} ${look.size} ${end}`, (t) => {
+    const [c, side] = [ink(t, look.color), sideOf(look)];
+    return {
+      width: side,
+      height: side,
+      align: "center",
+      justify: "center",
+      radius: t.radius,
+      background: end ? c.fill : undefined,
+      color: end ? c.on : undefined,
+      fontWeight: end ? 600 : undefined,
+    };
+  });
+}
+
+/** Under today's number. */
+function dotOf(skin: Skin, look: Look, end: bool): Style {
+  return skin.style(`calendar today ${look.color} ${look.size} ${end}`, (t) => {
+    const [c, side] = [ink(t, look.color), t.unit];
+    return {
+      position: "absolute",
+      bottom: side * 0.75,
+      width: side,
+      height: side,
+      radius: side / 2.0,
+      background: end ? c.on : c.text,
+    };
+  });
+}
+
+/** What stands over the days and before the weeks. */
+function besideOf(skin: Skin, look: Look): Style {
+  return skin.style(`calendar beside ${look.size}`, (t) => {
+    const side = sideOf(look);
+    return {
+      width: side,
+      height: side * 0.8,
+      alignSelf: "center",
+      align: "center",
+      justify: "center",
+      color: t.muted,
+      fontSize: step(look.size, [t.textXs, t.textXs, t.textXs, t.textSm, t.fontSize]),
+    };
+  });
+}
+
+function headOf(skin: Skin, look: Look): Style {
+  return skin.style(
+    `calendar head ${look.size}`,
+    (t) => ({ direction: "row", align: "center", justify: "between", gap: t.space }),
+  );
+}
+
+/** Two borders, turned: to the month before, or to the next. */
+function arrowOf(skin: Skin, look: Look, next: bool): Style {
+  return skin.style(`calendar arrow ${look.size} ${next}`, (t) => {
+    const side = t.unit * step(look.size, [1.25, 1.5, 1.75, 2.0, 2.25]);
+    return {
+      width: side,
+      height: side,
+      borderWidth: { right: 1.5, bottom: 1.5 },
+      borderColor: t.text,
+      rotate: next ? -45.0 : 135.0,
+      // The point is what one sees: its middle is beside the square's.
+      translate: { x: side * (next ? -0.2 : 0.2) },
+    };
+  });
+}
+
+const ROW: Style = { direction: "row" };
+/** Between the weeks: the bands of a range that goes on don't touch. */
+const WEEK: Style = { direction: "row", marginTop: 2.0 };
+const TITLE: Style = { fontWeight: 600, textWrap: "nowrap" };
+
+/** What the 42 days have in common. (An object of a class: a struct as a prop is looked through in every picture.) */
+class Board {
+  readonly dates: Dates;
+  readonly look: () => Look;
+  readonly now: () => Day;
+
+  constructor(dates: Dates, look: () => Look, now: () => Day) {
+    this.dates = dates;
+    this.look = look;
+    this.now = now;
+  }
+}
+
+/** One of the 42 places. */
+const Cell = component<{ board: Board; place: i64 }>(({ props }) => {
+  const skin = useSkin();
+  const locale = useDateLocale();
+  const [board, place] = [props.board, props.place];
+  const dates = board.dates;
+  /** The day it is, and its marks. */
+  const all = computed((): i64 => {
+    const d = dates.dayAt(place);
+    const bit = (is: bool, mark: i64): i64 => is ? mark : 0;
+    return Days.number(d) * MARKS +
+      bit(d === dates.at, STOP) +
+      bit(dates.chosen(d), CHOSEN) +
+      bit(dates.begins(d), FIRST) +
+      bit(dates.finishes(d), LAST) +
+      bit(dates.off(d), OFF) +
+      bit(dates.beyond(d), BEYOND) +
+      bit(d.month !== dates.month.month, OTHER) +
+      bit(d === board.now(), NOW) +
+      bit(dates.waits(d), WAITS);
+  });
+  const day = (): Day => dates.dayAt(place);
+  return () => {
+    const [s, look, l] = [skin.value, board.look(), locale()];
+    const [d, mark] = [dates.dayAt(place), all.value];
+    const has = (what: i64): bool => (mark & what) !== 0;
+    const end = has(FIRST) || has(LAST);
+    const more =
+      (has(NOW) ? `, ${l.today}` : "") +
+      (has(OFF) ? `, ${l.unavailable}` : "") +
+      (has(WAITS) ? `, ${l.firstEnd}` : "");
+    return (
+      <view
+        ref={dates.boxes[place]}
+        role="gridcell"
+        label={fullOf(l, d) + more}
+        style={dayOf(s, look, mark, place % 7)}
+        focusable={has(STOP)}
+        selected={has(CHOSEN)}
+        disabled={has(BEYOND)}
+        onPointerEnter={() => dates.over(day())}
+        onPress={() => dates.press(day())}
+      >
+        <view style={numberOf(s, look, end)}>
+          <text>{d.day}</text>
+          {has(NOW) && <view style={dotOf(s, look, end)} />}
+        </view>
+      </view>
+    );
+  };
+});
+
+const SEVEN: i64[] = [0, 1, 2, 3, 4, 5, 6];
+const SIX: i64[] = [0, 1, 2, 3, 4, 5];
+
+export type MonthProps = CalendarLook & {
+  dates: Dates;
+  many: bool;
+  /** Which day has the mark. */
+  now: () => Day;
+  weekNumbers: bool;
+};
+
+/** (For the date fields too.) The month of `dates`, with its days and the way to the ones beside it. */
+export const Month = component<MonthProps>(
+  ({ props }) => {
+    const skin = useSkin();
+    const locale = useDateLocale();
+    const looks = (): Look => ({
+      theme: skin.value.theme,
+      color: props.color ?? "primary",
+      variant: "solid",
+      size: props.size ?? "md",
+    });
+    const board = new Board(props.dates, looks, () => props.now());
+    return () => {
+      const [s, look] = [skin.value, looks()];
+      const [dates, l] = [props.dates, locale()];
+      const month = dates.month;
+      const turn = (by: i64) => (
+        <Button
+          iconOnly
+          variant="ghost"
+          color="neutral"
+          size={look.size}
+          label={by > 0 ? l.nextMonth : l.previousMonth}
+          disabled={!dates.turns(by)}
+          onPress={() => {
+            dates.turn(by);
+            if (!dates.turns(by)) {
+              // The last month there is: this button can't be pressed any more, and would take the focus with it.
+              dates.focus();
+            }
+          }}
+        >
+          <view style={arrowOf(s, look, by > 0)} />
+        </Button>
+      );
+      const beside = besideOf(s, look);
+      return (
+        <view
+          role="group"
+          label={props.label}
+          style={over(boardOf(s, look), props.style)}
+          disabled={props.disabled}
+          onKey={(e: UiEvent) => dates.escape(e)}
+        >
+          <view style={headOf(s, look)}>
+            {turn(-1)}
+            <view role="status">
+              <text style={TITLE}>{titleOf(l, month.year, month.month)}</text>
+            </view>
+            {turn(1)}
+          </view>
+          <view
+            role="grid"
+            label={titleOf(l, month.year, month.month)}
+            multiple={props.many ? true : undefined}
+            onKey={(e: UiEvent) => dates.key(e)}
+            onPointerLeave={() => dates.over(null)}
+            onFocusIn={() => dates.holds(true)}
+            onFocusOut={() => dates.holds(false)}
+          >
+            <view role="row" style={ROW}>
+              {props.weekNumbers && <view role="columnheader" label={l.week} style={beside} />}
+              {SEVEN.map((i) => {
+                const weekday = (l.firstWeekday + i as i64) % 7;
+                return (
+                  <view key={`${i}`} role="columnheader" label={l.weekdays[weekday]} style={beside}>
+                    <text>{l.weekdaysShort[weekday]}</text>
+                  </view>
+                );
+              })}
+            </view>
+            {SIX.map((row) => {
+              const first = row as i64 * 7;
+              const week =
+                props.weekNumbers
+                  ? Days.weekOf(dates.dayAt(first), l.firstWeekday, l.firstWeekDays)
+                  : 0;
+              return (
+                <view key={`${row}`} role="row" style={WEEK}>
+                  {props.weekNumbers && (
+                    <view role="rowheader" label={`${l.week} ${week}`} style={beside}>
+                      <text>{week}</text>
+                    </view>
+                  )}
+                  {SEVEN.map((i) => (
+                    <Cell key={`${i}`} board={board} place={first + i as i64} />
+                  ))}
+                </view>
+              );
+            })}
+          </view>
+        </view>
+      );
+    };
+  },
+  { name: "Calendar.Month" },
+);
+
+/** A range as a field's `validate` is given it. */
+export function rangeText(r: DayRange | null): string | null {
+  return r === null ? null : `${Days.text(r.from)}/${Days.text(r.to)}`;
+}
+
+/**
+ * A month to choose a day from:
+ *
+ * ```tsx
+ * <Calendar label="Due" model={() => state.due} min={today()} dayDisabled={(d) => Days.weekday(d) === 0} />
+ * ```
+ *
+ * `due` is a `Day | null`. The arrows go from day to day, Page Up and Down from month to month, with Shift from year to
+ * year, and Enter or Space chooses. A day that can't be chosen gets the focus all the same, and says so.
+ *
+ * Nobody hears the clock: after midnight the mark is on the day before until something else changes. An app that stays open
+ * gives `today` from a signal of its own.
+ */
+export const Calendar = component<CalendarProps>(
+  ({ props, signal }) => {
+    const control = useControl();
+    const locale = useDateLocale();
+    const now = (): Day => props.today ?? today();
+    const own = signal<Day | null>(props.defaultValue ?? null);
+    const value = (): Day | null => {
+      const model = props.model;
+      return model === undefined ? own.value : model.value;
+    };
+    const dates = new Dates(
+      () => ({
+        min: props.min,
+        max: props.max,
+        disabled: (d) => props.dayDisabled?.(d) ?? false,
+        first: locale().firstWeekday,
+        many: false,
+        still: control.readOnly(props.readOnly),
+      }),
+      props.today,
+      () => {
+        const d = value();
+        return d === null ? null : { from: d, to: d };
+      },
+      (range) => {
+        const [next, was, model] = [range.from, value(), props.model];
+        if (was !== null && was === next) {
+          return;
+        }
+        if (model === undefined) {
+          own.value = next;
+        } else {
+          model.value = next;
+        }
+        props.onValueChange?.(next);
+      },
+    );
+    if (control.inField) {
+      const text = (): string | null => {
+        const d = value();
+        return d === null ? null : Days.text(d);
+      };
+      control.tells(text, () => props.disabled, () => dates.focus());
+    }
+    return () => (
+      <Month
+        dates={dates}
+        many={false}
+        now={now}
+        weekNumbers={props.weekNumbers ?? false}
+        disabled={control.disabled(props.disabled)}
+        label={props.label}
+        color={props.color}
+        size={control.size(props.size)}
+        style={props.style}
+      />
+    );
+  },
+  { name: "Calendar" },
+);
+
+/**
+ * A month to choose the days from one to another:
+ *
+ * ```tsx
+ * <RangeCalendar label="Your stay" model={() => state.stay} />
+ * ```
+ *
+ * `stay` is a `DayRange | null`. The first press is one end, the second the other, whichever is first; the model changes
+ * with the second. Escape gives up a range that has one end only.
+ */
+export const RangeCalendar = component<RangeCalendarProps>(
+  ({ props, signal }) => {
+    const control = useControl();
+    const locale = useDateLocale();
+    const now = (): Day => props.today ?? today();
+    const own = signal<DayRange | null>(props.defaultValue ?? null);
+    const value = (): DayRange | null => {
+      const model = props.model;
+      return model === undefined ? own.value : model.value;
+    };
+    const dates = new Dates(
+      () => ({
+        min: props.min,
+        max: props.max,
+        disabled: (d) => props.dayDisabled?.(d) ?? false,
+        first: locale().firstWeekday,
+        many: true,
+        still: control.readOnly(props.readOnly),
+      }),
+      props.today,
+      value,
+      (next) => {
+        const [was, model] = [value(), props.model];
+        if (was !== null && was === next) {
+          return;
+        }
+        if (model === undefined) {
+          own.value = next;
+        } else {
+          model.value = next;
+        }
+        props.onValueChange?.(next);
+      },
+    );
+    if (control.inField) {
+      control.tells(() => rangeText(value()), () => props.disabled, () => dates.focus());
+    }
+    return () => (
+      <Month
+        dates={dates}
+        many={true}
+        now={now}
+        weekNumbers={props.weekNumbers ?? false}
+        disabled={control.disabled(props.disabled)}
+        label={props.label}
+        color={props.color}
+        size={control.size(props.size)}
+        style={props.style}
+      />
+    );
+  },
+  { name: "RangeCalendar" },
+);
