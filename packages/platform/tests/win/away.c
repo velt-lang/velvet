@@ -91,6 +91,77 @@ static void as_large_as_it_was(void) {
   vui_window_close(w);
 }
 
+// What VUI_MAXIMISED said last, and whether the last size told is the window's own; -1: neither came.
+static int large, own;
+static void heard(void) {
+  large = own = -1;
+  for (vui_event e; (e = vui_next_event()).kind;) {
+    if (e.kind == VUI_MAXIMISED) large = e.a;
+    if (e.kind == VUI_RESIZE) own = e.a;
+  }
+}
+static void opens_as_large(int flags) {
+  vui_window *w = vui_window_open("opens", 40, 50, 300, 200, flags ? 2 : 0, flags);
+  RECT small = place(w);
+  vui_window_set_maximised(w, 1);
+  HOLDS(!shown(w) && !IsZoomed(of(w))); // not before it is shown
+  heard();
+  vui_window_set_visible(w, 1);
+  heard();
+  HOLDS(shown(w) && IsZoomed(of(w)) && large == 1 && own == 0);
+  if (flags) {
+    // The task bar stays to be seen.
+    MONITORINFO on = {.cbSize = sizeof on};
+    GetMonitorInfoW(MonitorFromWindow(of(w), MONITOR_DEFAULTTONEAREST), &on);
+    HOLDS(same(place(w), on.rcWork));
+  }
+  RECT all = place(w);
+
+  vui_window_set_maximised(w, 0);
+  heard();
+  HOLDS(same(place(w), small) && large == 0 && own == 1);
+
+  // Asked for while it is hidden: seen to when it is shown.
+  vui_window_set_visible(w, 0);
+  vui_window_set_maximised(w, 1);
+  HOLDS(!shown(w));
+  vui_window_set_visible(w, 1);
+  HOLDS(IsZoomed(of(w)) && same(place(w), all));
+  vui_window_set_visible(w, 0);
+  vui_window_set_maximised(w, 0);
+  vui_window_set_visible(w, 1);
+  HOLDS(!IsZoomed(of(w)) && same(place(w), small));
+
+  // In the task bar: for the way back.
+  vui_window_minimise(w);
+  vui_window_set_maximised(w, 1);
+  HOLDS(IsIconic(of(w)));
+  vui_window_set_visible(w, 1);
+  HOLDS(IsZoomed(of(w)) && same(place(w), all));
+  vui_window_minimise(w);
+  vui_window_set_maximised(w, 0);
+  vui_window_set_visible(w, 1);
+  HOLDS(!IsZoomed(of(w)) && same(place(w), small));
+
+  // Full screen says nothing of it, and it is as large as before afterwards.
+  vui_window_set_maximised(w, 1);
+  heard();
+  vui_window_set_full_screen(w, 1);
+  heard();
+  HOLDS(w->full && large == -1 && own == 0);
+  vui_window_set_full_screen(w, 0);
+  heard();
+  HOLDS(!w->full && large == -1 && own == 0 && same(place(w), all));
+  // Changed in full screen: at its end.
+  vui_window_set_full_screen(w, 1);
+  vui_window_set_maximised(w, 0);
+  HOLDS(w->full && !same(place(w), small));
+  vui_window_set_full_screen(w, 0);
+  heard();
+  HOLDS(large == 0 && same(place(w), small));
+  vui_window_close(w);
+}
+
 int main(void) {
   HDESK own = CreateDesktopW(L"velvet away", NULL, NULL, 0, GENERIC_ALL, NULL);
   if (!own || !SetThreadDesktop(own)) return printf("no desktop: %lu\n", GetLastError()), 1;
@@ -98,6 +169,8 @@ int main(void) {
   comes_and_goes(0);
   comes_and_goes(VUI_WINDOW_CLEAR);
   as_large_as_it_was();
+  opens_as_large(0);
+  opens_as_large(VUI_WINDOW_CLEAR);
   vui_end();
   return wrong;
 }
