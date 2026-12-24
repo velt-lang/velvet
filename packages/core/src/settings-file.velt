@@ -1,0 +1,128 @@
+// core (internal): the file of an app's settings (docs/epics/E7-settings.md): reading it whatever is in it, and putting into
+// it what changed. A write goes to a second file that takes the first one's place, so nobody ever finds half of one.
+
+import {
+  closeSync,
+  existsSync,
+  fsyncSync,
+  lock,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  removeSync,
+  renameSync,
+  unlockSync,
+  writeSync,
+} from "velt/fs";
+import { pid } from "velt/process";
+import { AbortSignal } from "velt/task";
+
+/** So long a write waits for another program of the same app that writes, in milliseconds. */
+const PATIENCE: i64 = 2000;
+
+/** The fields to put into the file: each one's name and its JSON; null: it isn't there any more. */
+export type Change = { name: string; json: string | null };
+
+/** What is in the file: null when there is none, or it is no object of JSON. */
+export type Found = { fields: JsonValue | null; broken: bool; text: string };
+
+export function fileIn(folder: string): string {
+  return `${folder}/settings.json`;
+}
+
+/** Never throws: what can't be read is as if it weren't there. */
+export function look(folder: string): Found {
+  let text = "";
+  try {
+    text = readFileSync(fileIn(folder));
+  } catch {
+    return { fields: null, broken: false, text };
+  }
+  try {
+    const all = JSON.parseValue(text);
+    if (all.isObject()) {
+      return { fields: all, broken: false, text };
+    }
+  } catch {
+    // Half written by a program that knows no better, or changed by hand.
+  }
+  return { fields: null, broken: true, text };
+}
+
+/**
+ * Puts `changes` into the file in `folder`, which is made if it isn't there; `order`: the fields the app knows, which come
+ * first. What else is in the file stays. A broken one is put aside first. Throws what the system says, and leaves the file as
+ * it was.
+ */
+export async function put(folder: string, order: string[], changes: Change[]): Promise<void> {
+  mkdirSync(folder, { recursive: true });
+  // (A file of its own: another takes the settings' place while the lock is held.)
+  const guard = openSync(`${folder}/settings.lock`, "a");
+  try {
+    await lock(guard, { signal: AbortSignal.timeout(PATIENCE) });
+    try {
+      replace(folder, order, changes);
+    } finally {
+      unlockSync(guard);
+    }
+  } finally {
+    closeSync(guard);
+  }
+}
+
+function replace(folder: string, order: string[], changes: Change[]): void {
+  const file = fileIn(folder);
+  const was = look(folder);
+  const fields = new Map<string, JsonValue>();
+  if (was.fields !== null) {
+    for (const name of was.fields.keys()) {
+      const value = was.fields.get(name);
+      if (value !== null) {
+        fields.set(name, value);
+      }
+    }
+  }
+  for (const { name, json } of changes) {
+    if (json === null) {
+      fields.delete(name);
+    } else {
+      fields.set(name, JSON.parseValue(json));
+    }
+  }
+  const text = written(order, fields);
+  if (text === was.text) {
+    return;
+  }
+  if (was.broken) {
+    renameSync(file, `${folder}/settings.broken.json`);
+  }
+  const next = `${folder}/settings.${pid()}.tmp`;
+  try {
+    const fd = openSync(next, "w");
+    try {
+      writeSync(fd, text);
+      // On the disk before it has the name: after a power cut there is the old file or the new one.
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+    renameSync(next, file);
+  } catch (e) {
+    if (existsSync(next)) {
+      removeSync(next);
+    }
+    throw e;
+  }
+}
+
+/** The file's text: those of `order` first, the others as they were. */
+function written(order: string[], fields: Map<string, JsonValue>): string {
+  const all = JSON.parseValue("{}");
+  for (const name of [...order, ...fields.keys()]) {
+    const value = fields.get(name);
+    if (value !== undefined) {
+      all.set(name, value);
+    }
+  }
+  return `${JSON.stringify(all, null, 2)}\n`;
+}
