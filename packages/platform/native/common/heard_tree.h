@@ -75,7 +75,7 @@ heard_range heard_unit_at(const heard_tree *t, int64_t id, long at, int unit);
 // Which line that is, from 0; and where one is. 0: there is none.
 long heard_line_number(const heard_tree *t, int64_t id, long at);
 int heard_line_range(const heard_tree *t, int64_t id, long number, heard_range *r);
-// The text there, never NULL, from malloc. No letter is cut in two.
+// The text there, never NULL, from malloc; none for a range that runs backwards. No letter is cut in two.
 char *heard_text_in(const heard_tree *t, int64_t id, heard_range r);
 // Where that is in the window: four numbers for each line, from malloc. An empty range is a caret, with a width of 0. As wide
 // as the paragraph where nobody told the places of its letters.
@@ -86,6 +86,14 @@ long heard_letter_at(const heard_tree *t, int64_t id, double x, double y);
 // What a combobox shows that one can't write in: what its value is said as, or else the text in it. NULL: nothing, or it is no
 // combobox. It lives until the next update. (One that can be written in has its text as a field: `heard_field`.)
 const char *heard_shows(const heard_tree *t, int64_t id);
+
+// Keys as HEARD_KEYS has them (`keys`, may be NULL), written for a reader: each name that is in `words` becomes the other one,
+// the rest stays. Or `back`. From malloc, NULL for NULL. `words` ends with one of NULLs, and has no name twice, on neither side,
+// nor one with a space or a plus in it.
+typedef struct {
+  const char *web, *here;
+} heard_key_word;
+char *heard_keys(const char *keys, const heard_key_word *words, int back);
 
 // Where it is, x, y, width and height in points from the window's corner.
 void heard_box(const heard_tree *t, int64_t id, double box[4]);
@@ -112,6 +120,7 @@ typedef struct {
   const char *role;
   const char *name, *text, *placeholder, *said, *description, *active; // NULL or "": not said
   const char *popup, *sorted, *turned, *live;                          // the words of JSX, or NULL
+  const char *keys;                                                    // as in HEARD_KEYS, or NULL
   int checked, expanded, selected;                                     // as in `states`
   int has_value, has_min, has_max, has_step, has_level, has_index, has_count, has_selection;
   double value, min, max, step;

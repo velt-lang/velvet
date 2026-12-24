@@ -44,8 +44,25 @@ class Print {
   }
 }
 
-/** Plays the level to its end, and says what was wrong on the way. */
-function run(wrong: string[]): [Play, string] {
+/** Where the pilot gets to, and after how many seconds. */
+const TIMES: [string, f64][] = [
+  ["the first beacon", 2.3],
+  ["the garden", 9.0],
+  ["the second beacon", 16.5],
+  ["across it", 21.4],
+  ["back", 35.4],
+  ["the third beacon", 38.1],
+  ["the yard", 44.9],
+  ["the fourth beacon", 59.2],
+  ["the tower", 67.5],
+  ["the stairs", 73.2],
+  ["the top", 88.7],
+];
+/** It may be so many seconds earlier or later: a wheel or a raft that was missed is waited for. */
+const ROOM: f64 = 8.0;
+
+/** Plays the level to its end, and says what was wrong on the way; `times`: when it was through with each order. */
+function run(wrong: string[], times: Map<string, f64> = new Map<string, f64>()): [Play, string] {
   const [play, pilot, print] = [new Play(), new Pilot(), new Print()];
   const note = (what: string) => {
     if (wrong.length < 10) {
@@ -56,7 +73,11 @@ function run(wrong: string[]): [Play, string] {
   let last = play.camera.position;
   let cuts = 0;
   while (!pilot.done && play.time < 300.0) {
+    const doing = pilot.doing;
     const wish = pilot.step(play, DT);
+    if (pilot.doing !== doing) {
+      times.set(doing, play.time);
+    }
     play.step(wish, DT);
     const aside = pilot.look(play, DT);
     play.follow.turn(aside);
@@ -97,7 +118,15 @@ function run(wrong: string[]): [Play, string] {
 describe("the level", () => {
   it("can be finished without a fall, and nothing is where it can't be", () => {
     const wrong: string[] = [];
-    const [play, first] = run(wrong);
+    const times = new Map<string, f64>();
+    const [play, first] = run(wrong, times);
+    for (const [place, usual] of TIMES) {
+      const at = times.get(place);
+      if (at === undefined || Math.abs(at - usual) > ROOM) {
+        const when = at === undefined ? "never" : `after ${at.toFixed(1)} s`;
+        wrong.push(`${place}: ${when}, not after ${usual.toFixed(1)} s, ${ROOM} more or less`);
+      }
+    }
     expect(wrong.join("\n")).toBe("");
     expect(play.won).toBe(true);
     expect(play.found).toBe(play.level.wisps.length);
@@ -120,6 +149,99 @@ describe("the level", () => {
     const [_, second] = run([]);
     expect(second).toBe(first);
   });
+
+  it("has a bridge that holds together and rests, and carries who runs over it", () => {
+    const [play, pilot] = [new Play(), new Pilot()];
+    const [{ planks, joints }, bodies] = [play.level.bridges[0], play.stage.bodies];
+    const last = planks.length as i64;
+    /** How far the planks have parted, in the mean and at most. */
+    const apart = (): [f64, f64] => {
+      let [sum, most] = [0.0, 0.0];
+      for (let k: i64 = 0; k <= last; k++) {
+        const j = joints[k].index;
+        // At both ends it hangs on the world, which is the hinge's `a`.
+        const [a, b] = [
+          k === 0 || k === last ? null : planks[k - 1],
+          planks[k === last ? k - 1 : k],
+        ];
+        const [onA, onB] = [bodies.joints.onA[j].o, bodies.joints.onB[j].o];
+        const here = a === null ? onA : bodies.position(a) + bodies.rotation(a).rotate(onA);
+        const gap = here.distanceTo(bodies.position(b) + bodies.rotation(b).rotate(onB));
+        sum += gap;
+        most = Math.max(most, gap);
+      }
+      return [sum / (joints.length as f64), most];
+    };
+    let [alone, crossed, sum, rests] = [0.0, 0.0, 0.0, -1.0];
+    let on = 0;
+    while (play.time < 30.0 && pilot.doing !== "the wheel") {
+      const wish = pilot.step(play, DT);
+      play.step(wish, DT);
+      const [mean, most] = apart();
+      if (pilot.doing === "across it") {
+        crossed = Math.max(crossed, most);
+        sum += mean;
+        on += 1;
+      } else if (on === 0) {
+        alone = Math.max(alone, most);
+        rests = rests < 0.0 && !bodies.isAwake(planks[0]) ? play.time : rests;
+      }
+    }
+    expect(joints.length).toBe(planks.length + 1);
+    expect(on > 60).toBe(true);
+    // In metres. Planks on two balls side by side parted by 0.013 at rest, which came after 14 s.
+    const told = `alone ${alone.toFixed(4)}, rests after ${rests.toFixed(1)} s, crossed ${(sum / on).toFixed(4)} in the mean and ${crossed.toFixed(3)} at most`;
+    console.log(told);
+    expect(alone < 0.002 && rests > 0.0 && rests < 3.0 ? "" : told).toBe("");
+    expect(sum / on < 0.001 && crossed < 0.03 ? "" : told).toBe("");
+  });
+
+  it("has a bridge that one leaves at both ends without a jump", () => {
+    for (const to of [Place.Garden, Place.Quarry]) {
+      const play = new Play();
+      // The gate before it is open.
+      play.level.wake(1);
+      const { planks } = play.level.bridges[0];
+      const middle = play.stage.position(planks[(planks.length as i64) >> 1]);
+      play.player.put(middle + vec3(0.0, 0.3, 0.0));
+      const far = (): f64 => Math.hypot(play.player.feet.x - to.x, play.player.feet.z - to.z);
+      const way = vec3(to.x - middle.x, 0.0, to.z - middle.z).normalized();
+      while (far() > 7.6 && play.time < 6.0) {
+        play.step({ way, jump: false, hold: false }, DT);
+      }
+      expect(`${far() <= 7.6} ${play.falls}`).toBe("true 0");
+    }
+  });
+
+  it(
+    "has nothing in the camera's way, and room for it, whichever way one looks between walls and trees",
+    () => {
+      const room = physics.Shape.sphere(Feel.room * 0.9);
+      const wrong: string[] = [];
+      const play = new Play();
+      const ruin = Place.Garden + vec3(-3.6, 0.0, -3.4);
+      const shed = Place.Yard + vec3(4.4, 0.0, -4.2);
+      for (const at of [Place.Landing, ruin, shed, Place.Tower + vec3(3.4, 0.0, 4.6)]) {
+        const y = play.stage.ground(at.x, at.z, at.y + 1.5);
+        play.player.put(vec3(at.x, y + 0.05, at.z));
+        for (let i = 0; i < 32; i++) {
+          play.follow.yaw = (i as f64) * Math.PI / 16.0;
+          for (let n = 0; n < 30; n++) {
+            play.step(STILL, DT);
+            play.draw(1.0, DT);
+          }
+          // From what it looks at, right over the robot, nothing is in the way.
+          const [eye, solid] = [play.camera.position, { mask: Layer.Solid }];
+          const [back, far] = [play.camera.rotation.rotate(vec3(0.0, 0.0, 1.0)), play.follow.far];
+          const hidden = play.stage.bodies.raycast(eye - back * far, back, far, solid) !== null;
+          if (hidden || touches(play, room, eye)) {
+            wrong.push(`at ${at.x.toFixed(1)}, ${at.z.toFixed(1)}, looking ${i} / 16 of pi`);
+          }
+        }
+      }
+      expect(wrong.join("\n")).toBe("");
+    },
+  );
 
   it("puts who falls back where it stood, with its lights", () => {
     const [play, pilot] = [new Play(), new Pilot()];

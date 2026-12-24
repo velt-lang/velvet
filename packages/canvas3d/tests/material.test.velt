@@ -1,0 +1,184 @@
+// canvas3d: `<material>`: what it says, by itself and by signals, and the app's own shader in it.
+
+import { describe, expect, it } from "velt/test";
+import { ref, signal, Stage } from "velvet-core";
+import { Color, Geometry, Material, rgb, Shader } from "velvet-scene3d";
+import { ValueBind } from "../src/bind";
+import { Element3D, MaterialElement } from "../src/lib";
+
+const BOX = Geometry.box(1.0, 1.0, 1.0);
+const box = { width: 100.0, height: 80.0 };
+const RED = rgb(0xff0000);
+const BLUE = rgb(0x0000ff);
+
+function stage(app: () => JSX.Element): Stage {
+  const s = new Stage(300.0, 200.0, 1.0, app);
+  s.clock = () => 1.0;
+  s.frame();
+  return s;
+}
+
+function same(a: Color | undefined, b: Color): bool {
+  return a !== undefined && a.r === b.r && a.g === b.g && a.b === b.b && a.a === b.a;
+}
+
+describe("a <material>", () => {
+  it("is what its mesh wears, in place of the mesh's own, and changes by signals", () => {
+    const [color, there, rough] = [signal(RED), signal(true), signal(0.25)];
+    const [mesh, own, below] = [ref<Element3D>(), ref<MaterialElement>(), new Material()];
+    const s = stage(() => (
+      <canvas3d style={box}>
+        <mesh ref={mesh} geometry={BOX} material={below}>
+          {there.value && (
+            <material ref={own} color={color} roughness={rough.value} transparent={true} />
+          )}
+        </mesh>
+      </canvas3d>
+    ));
+    const e = mesh.current as Element3D;
+    const worn = () => e.world.material(e.object);
+    const m = own.current?.material;
+    expect(worn() === m).toBe(true);
+    expect(same(m?.color, RED)).toBe(true);
+    expect(m?.roughness).toBe(0.25);
+    expect(m?.options.transparent).toBe(true);
+    color.value = BLUE;
+    s.frame();
+    expect(same(m?.color, BLUE)).toBe(true);
+    expect(m?.roughness).toBe(0.25);
+    rough.value = 0.75;
+    s.frame();
+    expect(`${m?.roughness} ${same(m?.color, BLUE)}`).toBe("0.75 true");
+    there.value = false;
+    s.frame();
+    expect(worn() === below).toBe(true);
+    s.dispose();
+  });
+
+  it("has a shader of the app's, whose values are signals, and whose time goes on", () => {
+    const light = `fn light(s: Surface, p: Pixel, my: Values) -> vec3f {
+      return my.tint.rgb * my.bright * fract(time);
+    }`;
+    const shader = new Shader({ name: "glow", values: { tint: RED, bright: 1.0 }, light });
+    const [bright, own, mesh] = [signal(0.5), ref<MaterialElement>(), ref<Element3D>()];
+    const [moves, tint] = [signal(true), signal(BLUE)];
+    const s = stage(() => (
+      <canvas3d style={box}>
+        <mesh ref={mesh} geometry={BOX}>
+          {moves.value && (
+            <material ref={own} shader={shader} values={{ bright, tint: () => tint.value }} />
+          )}
+        </mesh>
+      </canvas3d>
+    ));
+    const world = (mesh.current as Element3D).world;
+    const row = (): string => {
+      const out = new Array<f32>(16).fill(0.0);
+      own.current?.material.writeValues(out, 0);
+      return out.slice(0, 5).join(" ");
+    };
+    expect(row()).toBe("0 0 1 1 0.5");
+    bright.value = 2.0;
+    s.frame();
+    expect(row()).toBe("0 0 1 1 2");
+    tint.value = RED;
+    s.frame();
+    expect(row()).toBe("1 0 0 1 2");
+    for (let i: i64 = 1; i <= 30; i++) {
+      expect(s.update()).toBe(true);
+      const now = 1.0 + (i as f64) / 60.0;
+      s.clock = () => now;
+      s.frame();
+    }
+    expect(Math.abs(world.time - 0.5) < 1e-9 ? "" : `${world.time}`).toBe("");
+    // A world that stands still stops the time of its shaders too, and asks for no picture.
+    const canvas = mesh.current?.canvas;
+    if (canvas !== undefined) {
+      canvas.speed = 0.0;
+      s.clock = () => 2.5;
+      s.frame();
+      expect(s.update()).toBe(false);
+      canvas.step(0.25);
+      s.frame();
+    }
+    expect(Math.abs(world.time - 0.75) < 1e-9 ? "" : `${world.time}`).toBe("");
+    moves.value = false;
+    s.frame();
+    s.frame();
+    expect(s.update()).toBe(false);
+    s.dispose();
+  });
+
+  it("gives another shader the values that stayed the same", () => {
+    const light =
+      "fn light(s: Surface, p: Pixel, my: Values) -> vec3f { return vec3f(my.bright); }";
+    const all = [
+      new Shader({ name: "one", values: { bright: 1.0 }, light }),
+      new Shader({ name: "two", values: { dark: 0.25, bright: 1.0 }, light }),
+      new Shader({ name: "three", values: { bright: 1.0 }, light }),
+    ];
+    const [which, own] = [signal<i64>(0), ref<MaterialElement>()];
+    // (The same object for two of them: another one, though equal, would be told anew by itself.)
+    const half: Record<string, ValueBind> = { bright: 0.5 };
+    const values: Record<string, ValueBind>[] = [half, half, {}];
+    const s = stage(() => (
+      <canvas3d style={box}>
+        <mesh geometry={BOX}>
+          <material ref={own} values={values[which.value]} shader={all[which.value]} />
+        </mesh>
+      </canvas3d>
+    ));
+    const row = (): string => {
+      const out = new Array<f32>(16).fill(0.0);
+      own.current?.material.writeValues(out, 0);
+      return out.slice(0, 2).join(" ");
+    };
+    expect(row()).toBe("0.5 0");
+    which.value = 1;
+    s.frame();
+    expect(row()).toBe("0.25 0.5");
+    // Not one that isn't said any more.
+    which.value = 2;
+    s.frame();
+    expect(row()).toBe("1 0");
+    s.dispose();
+  });
+
+  it("keeps its images when a render changes nothing but its values", () => {
+    const light =
+      "fn light(s: Surface, p: Pixel, my: Values) -> vec3f { return vec3f(my.bright); }";
+    const shader = new Shader({ name: "bright", values: { bright: 1.0 }, light });
+    const [bright, rough, own] = [signal(0.5), signal(0.25), ref<MaterialElement>()];
+    const s = stage(() => (
+      <canvas3d style={box}>
+        <mesh geometry={BOX}>
+          <material
+            ref={own}
+            shader={shader}
+            roughness={rough.value}
+            values={{ bright: bright.value }}
+          />
+        </mesh>
+      </canvas3d>
+    ));
+    const m = (own.current as MaterialElement).material;
+    const [images, values] = [m.imagesVersion, m.valuesVersion];
+    bright.value = 0.75;
+    s.frame();
+    expect(`${m.imagesVersion === images} ${m.valuesVersion === values}`).toBe("true false");
+    rough.value = 0.5;
+    s.frame();
+    expect(`${m.imagesVersion === images} ${m.roughness}`).toBe("false 0.5");
+    s.dispose();
+  });
+
+  it("belongs in a <mesh>", () => {
+    expect(
+      () => stage(() => (
+        <canvas3d style={box}>
+          <material color={RED} />
+        </canvas3d>
+      )),
+    ).toThrow("has to be in a <mesh>");
+  });
+});

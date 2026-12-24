@@ -1,0 +1,396 @@
+// scene3d (internal): `Shader`, WGSL of the app's own for surfaces, and what a pipeline's text has of it.
+
+import { Buffer, checkShader, ShaderError, shaderPart, Texture } from "velvet-gpu";
+import { Vec3, Vec4 } from "velvet-math";
+import { Color, linear, within } from "./color";
+
+/** A number, a colour (linear in the shader), a direction, or four numbers. */
+export type ShaderValue = f64 | Color | Vec3 | Vec4;
+
+export type ShaderOptions = {
+  /** What its mistakes are called. */
+  name: string;
+  /** The fields of `Values`: what holds if a material says nothing, and with it their types. 16 numbers at most. */
+  values?: Record<string, ShaderValue>;
+  /** Up to 4, by the names the WGSL has for them: "2d", "array" or "cube". */
+  textures?: Record<string, string>;
+  /** Up to 2 storage buffers, only read, and their types: "array<vec4f>". */
+  buffers?: Record<string, string>;
+  /** How many metres `vertex` may move a corner. Too small, and things vanish at the picture's edge. */
+  reach?: f64;
+  /** `fn vertex(v: Vertex, my: Values) -> Vertex` */
+  vertex?: string;
+  /** `fn surface(s: Surface, p: Pixel, my: Values) -> Surface` */
+  surface?: string;
+  /** `fn light(s: Surface, p: Pixel, my: Values) -> vec3f`: in place of all lights. */
+  light?: string;
+  /** WGSL that more than one of the three uses. */
+  functions?: string;
+};
+
+/** Numbers a material has for its shader. */
+export const VALUES: i64 = 16;
+/** More shaders than these don't fit into a batch's key (batches.velt). */
+const MOST: i64 = 255;
+
+/** Where a value is in a material's row: its first number, and how many; `color`: they are to be linear. */
+type Slot = { readonly at: i64; readonly size: i64; readonly color: bool };
+
+/** Each by its number, for good: pipelines last as long as the program too. Number 0 is none. */
+const all: (Shader | null)[] = [null];
+const byText: Map<string, i64> = new Map<string, i64>();
+/** The app's texts, by the names they are included with. */
+const parts: Map<string, string> = new Map<string, string>();
+
+/** Makes a part of the text, and gives its name, which is what its mistakes are called: another for another text. */
+export function partOf(name: string, what: string, wgsl: string): string {
+  let part = `${name} (${what})`;
+  for (let n = 2; (parts.get(part) ?? wgsl) !== wgsl; n++) {
+    part = `${name}, ${n} (${what})`;
+  }
+  parts.set(part, wgsl);
+  shaderPart(part, wgsl);
+  return part;
+}
+
+/** Whether shadows are its own: it moves the corners, or says where the holes are of what has `holes`. */
+export function castsOwn(shader: Shader, holes: bool): bool {
+  return shader.moves || (holes && shader.cuts);
+}
+
+/** The shader with a number from a `Look`. */
+export function shaderAt(n: i64): Shader | null {
+  return all[n];
+}
+
+/** The values of a shader or an effect: their types, and where each is in a row of `VALUES` numbers. */
+export class Fields {
+  /** What a row is before anybody says anything. */
+  readonly start: f32[];
+  readonly #owner: string;
+  readonly #slots: Map<string, Slot> = new Map<string, Slot>();
+
+  constructor(owner: string, values: Record<string, ShaderValue>) {
+    this.#owner = owner;
+    const row = new Array<f32>(VALUES as f64).fill(0.0);
+    let at: i64 = 0;
+    for (const [name, value] of Object.entries(values)) {
+      const [size, color] = kindOf(value);
+      if (at + size > VALUES) {
+        throw new RangeError(`scene3d: the values of "${owner}" are more than ${VALUES} numbers`);
+      }
+      this.#slots.set(name, { at, size, color });
+      this.write(row, name, value);
+      at += size;
+    }
+    this.start = row;
+  }
+
+  /** `Values`, and `values_of` that reads it: `number` says how to get to one of the row. */
+  text(parameter: string, first: string, number: (i: i64) => string): string {
+    const [types, reads]: [string[], string[]] = [[], []];
+    for (const [name, { at, size }] of this.#slots.entries()) {
+      const type = size === 1 ? "f32" : `vec${size}f`;
+      types.push(`${name}: ${type}`);
+      const numbers: string[] = [];
+      for (let i: i64 = 0; i < size; i++) {
+        numbers.push(number(at + i));
+      }
+      reads.push(size === 1 ? numbers[0] : `${type}(${numbers.join(", ")})`);
+    }
+    const none = types.length === 0;
+    return `struct Values { ${none ? "none: f32" : types.join(", ")} }
+fn values_of(${parameter}) -> Values {
+  ${none ? "" : first}
+  return Values(${none ? "0.0" : reads.join(", ")});
+}`;
+  }
+
+  /** Puts a value where it is in `row`. Throws for one that isn't there, or is of another type. */
+  write(row: f32[], name: string, value: ShaderValue): void {
+    const slot = this.#slots.get(name);
+    if (slot === undefined) {
+      const names = [...this.#slots.keys()].join(", ");
+      throw new TypeError(
+        `scene3d: "${this.#owner}" has no value "${name}"; it has ${names === "" ? "none" : names}`,
+      );
+    }
+    const k = slot.at;
+    if (typeof value === "number") {
+      this.#same(name, slot, 1, false);
+      row[k] = value as f32;
+    } else if ("r" in value) {
+      this.#same(name, slot, 4, true);
+      const c = value as Color;
+      row[k] = linear(c.r) as f32;
+      row[k + 1] = linear(c.g) as f32;
+      row[k + 2] = linear(c.b) as f32;
+      row[k + 3] = c.a as f32;
+    } else if ("w" in value) {
+      this.#same(name, slot, 4, false);
+      const v = value as Vec4;
+      row[k] = v.x as f32;
+      row[k + 1] = v.y as f32;
+      row[k + 2] = v.z as f32;
+      row[k + 3] = v.w as f32;
+    } else {
+      this.#same(name, slot, 3, false);
+      const v = value as Vec3;
+      row[k] = v.x as f32;
+      row[k + 1] = v.y as f32;
+      row[k + 2] = v.z as f32;
+    }
+  }
+
+  #same(name: string, slot: Slot, size: i64, color: bool): void {
+    if (slot.size !== size || slot.color !== color) {
+      const [is, should] = [nameOf(size, color), nameOf(slot.size, slot.color)];
+      throw new TypeError(`scene3d: "${name}" of "${this.#owner}" is ${should}, not ${is}`);
+    }
+  }
+}
+
+/** What the app wrote, as WGSL: which function of the shader it is, and its text. */
+type Code = { readonly what: string; readonly wgsl: string };
+
+/** The one place that knows in what form `ShaderOptions` has them; all below goes on with their text. */
+function codeOf(options: ShaderOptions): Code[] {
+  const all: Code[] = [];
+  const take = (what: string, wgsl: string | undefined): void => {
+    if (wgsl !== undefined) {
+      all.push({ what, wgsl });
+    }
+  };
+  take("functions", options.functions);
+  take("vertex", options.vertex);
+  take("surface", options.surface);
+  take("light", options.light);
+  return all;
+}
+
+/**
+ * A kind of surface that says only what differs from ours, in WGSL. Materials are made of it (`MaterialOptions.shader`).
+ * The text is checked here: what is wrong is a `ShaderError` with the line in the text it was given.
+ */
+export class Shader {
+  readonly name: string;
+  /** Its number in `Look`; shaders with the same text have the same (this package only, so all below). */
+  readonly number: i64;
+  readonly reach: f64;
+  /** Whether it reads the time. */
+  readonly timed: bool;
+  readonly moves: bool;
+  readonly cuts: bool;
+  readonly lights: bool;
+  readonly textures: readonly string[];
+  readonly shapes: readonly string[];
+  readonly buffers: readonly string[];
+  readonly fields: Fields;
+  #declared: string;
+  #parts: string[] = [];
+
+  constructor(options: ShaderOptions) {
+    const { name } = options;
+    const code = codeOf(options);
+    const has = (what: string): bool => code.some((c) => c.what === what);
+    this.name = name;
+    this.reach = within(options.reach ?? 0.0, 0.0, 1e9);
+    this.moves = has("vertex");
+    this.cuts = has("surface");
+    this.lights = has("light");
+    if (!this.moves && !this.cuts && !this.lights) {
+      throw new TypeError(
+        `scene3d: the shader "${name}" has no \`vertex\`, \`surface\` or \`light\``,
+      );
+    }
+    if (this.moves && options.reach === undefined) {
+      throw new TypeError(
+        `scene3d: the shader "${name}" moves corners: say with \`reach\` how many metres at most`,
+      );
+    }
+    this.timed = code.some((c) => readsTime(c.wgsl));
+    const textures = Object.entries(options.textures ?? {});
+    const buffers = Object.entries(options.buffers ?? {});
+    if (textures.length > 4 || buffers.length > 2) {
+      throw new RangeError(`scene3d: the shader "${name}" can have 4 textures and 2 buffers`);
+    }
+    this.textures = textures.map((t) => t[0]);
+    this.shapes = textures.map((t) => t[1]);
+    this.buffers = buffers.map((b) => b[0]);
+    this.fields = new Fields(name, options.values ?? {});
+    const values = this.fields.text("m: u32", "let at = m * 16u;", (i) => `owns[at + ${i}u]`);
+    this.#declared = declared(name, values, textures, buffers);
+    // Those of one name but other texts each keep their own.
+    const text = [this.#declared, ...code.map((c) => `${c.what}\u0000${c.wgsl}`)].join("\u0000");
+    const key = `${name}\u0000${this.reach}\u0000${text}`;
+    const have = byText.get(key);
+    for (const { what, wgsl } of code) {
+      this.#parts.push(what, partOf(name, what, wgsl));
+    }
+    if (have !== undefined) {
+      this.number = have;
+      return;
+    }
+    if ((all.length as i64) > MOST) {
+      throw new RangeError(`scene3d: a program can have ${MOST} shaders of its own`);
+    }
+    this.number = all.length as i64;
+    all.push(this);
+    try {
+      checks.forEach((check) => check(this));
+    } catch (e) {
+      all.pop();
+      throw e;
+    }
+    byText.set(key, this.number);
+  }
+
+  /** The WGSL it stands on, for the group `group`; with `light` if that is what it is for. */
+  text(group: i64, light: bool): string {
+    const lines = [this.#declared.replaceAll("GROUP", `${group}`)];
+    for (let i = 0; i < this.#parts.length; i += 2) {
+      if (light || this.#parts[i] !== "light") {
+        lines.push(`#include "${this.#parts[i + 1]}"`);
+      }
+    }
+    return lines.join("\n");
+  }
+}
+
+/** What looks at a new shader: the pipelines' texts are made elsewhere (shader.velt), of this. */
+const checks: ((shader: Shader) => void)[] = [];
+
+export function checkShadersWith(check: (shader: Shader) => void): void {
+  checks.length = 0;
+  checks.push(check);
+}
+
+const FORMS = [
+  "fn vertex(v: Vertex, my: Values) -> Vertex",
+  "fn surface(s: Surface, p: Pixel, my: Values) -> Surface",
+  "fn light(s: Surface, p: Pixel, my: Values) -> vec3f",
+];
+
+export function checkOwn(shader: Shader, wgsl: string): void {
+  checkText(shader.name, wgsl, FORMS);
+}
+
+/**
+ * Compiles `wgsl`, a pipeline's whole text with the app's in it. When what is wrong isn't in the app's own part, it is
+ * how that fits into ours: one of its `forms` isn't there.
+ */
+export function checkText(name: string, wgsl: string, forms: readonly string[]): void {
+  const used = `${name}, as it is used`;
+  try {
+    checkShader(wgsl, used);
+  } catch (e) {
+    if (e instanceof ShaderError && (e as ShaderError).file === used) {
+      const all = forms.map((f) => `\n  ${f}`).join("");
+      throw new TypeError(
+        `scene3d: "${name}" doesn't have the functions it should:${all}\n${(e as ShaderError).message}`,
+      );
+    }
+    throw e;
+  }
+}
+
+function kindOf(value: ShaderValue): [i64, bool] {
+  if (typeof value === "number") {
+    return [1, false];
+  }
+  return "r" in value ? [4, true] : "w" in value ? [4, false] : [3, false];
+}
+
+function nameOf(size: i64, color: bool): string {
+  return color ? "a colour" : size === 1 ? "a number" : `a direction or place of ${size} numbers`;
+}
+
+/** WGSL without its comments. */
+function plain(wgsl: string): string {
+  return wgsl.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/\/\/[^\n]*/g, " ");
+}
+
+const TYPES: Record<string, string> = {
+  "2d": "texture_2d<f32>",
+  array: "texture_2d_array<f32>",
+  cube: "texture_cube<f32>",
+};
+const READS: Record<string, string> = {
+  "2d": "vec2f(0.0), 0.0",
+  array: "vec2f(0.0), 0, 0.0",
+  cube: "vec3f(1.0, 0.0, 0.0), 0.0",
+};
+
+/** Those of an effect: they come after its picture and the samplers. */
+export function declaredTextures(names: readonly string[]): string {
+  return names.map((n, i) => `@group(0) @binding(${i + 4}) var ${n}: ${TYPES["2d"]};`).join("\n");
+}
+
+/** Whether the app's text names the `time`. */
+export function readsTime(wgsl: string): bool {
+  return /\btime\b/.test(plain(wgsl));
+}
+
+/** What the app's text can read: the time, its values, textures and buffers. `own_all` uses each, or a pipeline had none of it. */
+function declared(
+  shader: string,
+  fields: string,
+  textures: [string, string][],
+  buffers: [string, string][],
+): string {
+  const lines = ["@group(GROUP) @binding(0) var<uniform> time: f32;"];
+  lines.push("@group(GROUP) @binding(1) var<storage, read> owns: array<f32>;", fields);
+  const uses = ["time", "owns[0]"];
+  let slot = 2;
+  if (textures.length > 0) {
+    lines.push("@group(GROUP) @binding(2) var repeating: sampler;");
+    lines.push("@group(GROUP) @binding(3) var clamped: sampler;");
+    slot = 4;
+    for (const [i, [name, shape]] of textures.entries()) {
+      const type = TYPES[shape];
+      if (type === undefined) {
+        throw new TypeError(
+          `scene3d: the texture "${name}" of the shader "${shader}" can be "2d", "array" or "cube"`,
+        );
+      }
+      lines.push(`@group(GROUP) @binding(${slot}) var ${name}: ${type};`);
+      uses.push(`textureSampleLevel(${name}, repeating, ${READS[shape]}).x`);
+      if (i === 0) {
+        uses.push(`textureSampleLevel(${name}, clamped, ${READS[shape]}).x`);
+      }
+      slot += 1;
+    }
+  }
+  for (const [name, type] of buffers) {
+    lines.push(`@group(GROUP) @binding(${slot}) var<storage, read> ${name}: ${type};`);
+    uses.push(`f32(arrayLength(&${name}))`);
+    slot += 1;
+  }
+  lines.push(`fn own_all() -> f32 { return ${uses.join(" + ")}; }`);
+  return lines.join("\n");
+}
+
+/** What a material brings for its shader; throws when something is missing or too much. */
+export function checkGiven(
+  shader: Shader,
+  textures: Record<string, Texture>,
+  buffers: Record<string, Buffer>,
+): void {
+  for (const [what, needs, has] of [
+    ["texture", shader.textures, Object.keys(textures)],
+    ["buffer", shader.buffers, Object.keys(buffers)],
+  ] as [string, readonly string[], string[]][]) {
+    for (const name of needs) {
+      if (!has.includes(name)) {
+        throw new TypeError(
+          `scene3d: a material of the shader "${shader.name}" needs the ${what} "${name}"`,
+        );
+      }
+    }
+    for (const name of has) {
+      if (!needs.includes(name)) {
+        throw new TypeError(`scene3d: the shader "${shader.name}" has no ${what} "${name}"`);
+      }
+    }
+  }
+}

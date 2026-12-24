@@ -11,8 +11,9 @@
 set -uo pipefail
 cd "$(dirname "$0")/.."; source scripts/env.sh
 export ROOT=$PWD WORK; WORK=$(mktemp -d); trap 'rm -rf "$WORK"' EXIT
-# A log of `velt test` with its files named from the repo's folder on, and with /, as they are in every copy.
-short() { perl -pe 's{^(running|FAILED) (?:/|[A-Za-z]:).*[/\\]((?:packages|apps)[/\\]\S+\.velt)}{my ($w, $f) = ($1, $2); $f =~ tr|\\|/|; "$w $f"}e' "$1"; }
+# A log of `velt test` with its files named from the repo's folder on, and with /, as they are in every copy; also those that
+# didn't build and of which it says nothing (silent.pl).
+short() { perl "$ROOT/scripts/silent.pl" "$1" | perl -pe 's{^(running|FAILED) (?:/|[A-Za-z]:).*[/\\]((?:packages|apps)[/\\]\S+\.velt)}{my ($w, $f) = ($1, $2); $f =~ tr|\\|/|; "$w $f"}e'; }
 # What failed in a log of `velt test`, sorted: "<file>: <test>", or the file alone where it ended before its tests or left
 # something behind. Without what only failed to build.
 failed() {

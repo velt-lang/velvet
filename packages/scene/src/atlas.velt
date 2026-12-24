@@ -6,8 +6,12 @@ import { rasterize } from "velvet-text";
 import { Image } from "./image";
 import { Place, Shelves } from "./shelves";
 
-/** A page's side in pixels. */
+/**
+ * A page's side in pixels when it is full-grown, and when it is new: a full-grown one in colour takes 16 MB, and most apps
+ * show a few letters and icons.
+ */
 const SIZE: i32 = 2048;
+const SMALL: i32 = 512;
 /**
  * The pages of a kind that one draw call reaches (the shader's), called a set. The first set is all
  * there is, unless the glyphs of one frame alone need more.
@@ -55,16 +59,48 @@ type Pixels = { width: i32; height: i32; left: i32; top: i32; color: bool; pixel
 
 type Room = { page: i64; place: Place };
 
+/** They are read when they grow. */
+const USE: i32 = TextureUse.Sampled | TextureUse.Read;
+
+/** A texture `side` pixels wide and high with all of `from` in its upper left; null when it can't be made. */
+function enlarged(from: Texture, side: i32): Texture | null {
+  let made: Texture | null = null;
+  try {
+    made = Texture.create(side, side, from.format, USE);
+    made.writeTexture(from);
+    return made;
+  } catch {
+    made?.dispose();
+    return null;
+  }
+}
+
 class Page {
-  readonly texture: Texture;
+  texture: Texture;
   readonly shelves: Shelves;
   /** Made for one glyph that is larger than a page. */
   readonly single: bool;
 
   constructor(width: i32, height: i32, format: i32, single: bool) {
-    this.texture = Texture.create(width, height, format, TextureUse.Sampled);
+    this.texture = Texture.create(width, height, format, USE);
     this.shelves = new Shelves(width, height);
     this.single = single;
+  }
+
+  /**
+   * Makes it `side` pixels wide and high. What is on it stays where it is, so nobody has to know. False when there is no memory
+   * for the larger one: then it is as it was.
+   */
+  grow(side: i32): bool {
+    const had = this.texture;
+    const larger = enlarged(had, side);
+    if (larger === null) {
+      return false;
+    }
+    this.texture = larger;
+    had.dispose();
+    this.shelves.grow(side, side);
+    return true;
   }
 }
 
@@ -135,6 +171,7 @@ const FONTS: i64 = 1024;
 
 export class Atlas {
   #size: i32;
+  #small: i32;
   #masks: Sheet = new Sheet(Format.R8, MASK_PAGES);
   #colors: Sheet = new Sheet(Format.Rgba8, COLOR_PAGES);
   #slots: Map<i64, Slot> = new Map<i64, Slot>();
@@ -147,11 +184,14 @@ export class Atlas {
   #added: i64 = 0;
   #left: i64 = 0;
   #made: i64 = 0;
+  #grown: i64 = 0;
   /** The device the pages were made with; -1: none yet. */
   #device: i32 = -1;
 
-  constructor(size: i32 = SIZE) {
+  /** Its pages are `size` pixels wide and high at most, and `small` when they are new. */
+  constructor(size: i32 = SIZE, small: i32 = SMALL) {
     this.#size = size;
+    this.#small = small;
   }
 
   /** Glyphs and images put in so far, one that left and came back counted again. */
@@ -167,6 +207,11 @@ export class Atlas {
   /** Pages made so far. */
   get made(): i64 {
     return this.#made;
+  }
+
+  /** How often one of them grew. */
+  get grown(): i64 {
+    return this.#grown;
   }
 
   /** Pages there are now. */
@@ -290,6 +335,13 @@ export class Atlas {
         return { page, place };
       }
     }
+    // One that isn't full-grown comes before what costs more: glyphs that leave, or another page.
+    for (let page: i64 = 0; page < sheet.pages.length; page++) {
+      const place = this.#grow(sheet.pages[page], w, h);
+      if (place !== null) {
+        return { page, place };
+      }
+    }
     if (sheet.hole(0) >= sheet.set) {
       for (let s = this.#oldest(sheet); s !== null; s = this.#oldest(sheet)) {
         this.#slots.delete(s.key);
@@ -304,10 +356,32 @@ export class Atlas {
         }
       }
     }
-    const page = new Page(this.#size, this.#size, sheet.format, false);
+    let side = this.#small;
+    while (side < w || side < h) {
+      side *= 2;
+    }
+    side = side < this.#size ? side : this.#size;
+    const page = new Page(side, side, sheet.format, false);
     const index = sheet.hole(0);
     sheet.grew = sheet.grew || index >= sheet.set;
     return this.#newPage(sheet, index, page, w, h);
+  }
+
+  /** A place in a page that is made larger until there is one; null when it can't be. */
+  #grow(p: Page | null, w: i32, h: i32): Place | null {
+    if (p === null || p.single) {
+      return null;
+    }
+    let place: Place | null = null;
+    while (place === null && p.texture.width < this.#size) {
+      const twice = p.texture.width * 2;
+      if (!p.grow(twice < this.#size ? twice : this.#size)) {
+        return null;
+      }
+      this.#grown += 1;
+      place = p.shelves.take(w, h);
+    }
+    return place;
   }
 
   #newPage(sheet: Sheet, index: i64, page: Page, w: i32, h: i32): Room {

@@ -209,6 +209,23 @@ const char *heard_shows(const heard_tree *t, int64_t id) {
   }
   return text;
 }
+char *heard_keys(const char *keys, const heard_key_word *words, int back) {
+  heard_words out = {0};
+  if (!keys) return NULL;
+  while (*keys) {
+    const size_t length = strcspn(keys, "+ ");
+    const char *other = NULL;
+    for (const heard_key_word *w = words; w->web && !other; w++) {
+      const char *name = back ? w->here : w->web;
+      if (strlen(name) == length && !memcmp(keys, name, length)) other = back ? w->web : w->here;
+    }
+    if (other) heard_write(&out, other);
+    else append(&out, keys, length);
+    keys += length;
+    if (*keys) append(&out, keys++, 1);
+  }
+  return given(&out);
+}
 char *heard_field(const heard_tree *t, int64_t id) {
   heard_words out = {0};
   const heard_node *n = heard_get(t, id);
@@ -301,15 +318,15 @@ static int part_differs(const heard_node *a, const heard_node *b, uint32_t part)
   const char *pa = heard_part(a, part), *pb = heard_part(b, part);
   // Each part ends where the next begins, or the node does.
   uint32_t next = part << 1;
-  while (next <= HEARD_PLACES && !(a->parts & next)) next <<= 1;
-  const char *ea = next <= HEARD_PLACES ? heard_part(a, next) : (const char *)a + a->size;
+  while (next <= HEARD_LAST && !(a->parts & next)) next <<= 1;
+  const char *ea = next <= HEARD_LAST ? heard_part(a, next) : (const char *)a + a->size;
   next = part << 1;
-  while (next <= HEARD_PLACES && !(b->parts & next)) next <<= 1;
-  const char *eb = next <= HEARD_PLACES ? heard_part(b, next) : (const char *)b + b->size;
+  while (next <= HEARD_LAST && !(b->parts & next)) next <<= 1;
+  const char *eb = next <= HEARD_LAST ? heard_part(b, next) : (const char *)b + b->size;
   return ea - pa != eb - pb || memcmp(pa, pb, (size_t)(ea - pa)) != 0;
 }
 static int any_differs(const heard_node *a, const heard_node *b, uint32_t parts) {
-  for (uint32_t part = 1; part <= HEARD_PLACES; part <<= 1) {
+  for (uint32_t part = 1; part <= HEARD_LAST; part <<= 1) {
     if ((parts & part) && part_differs(a, b, part)) return 1;
   }
   return 0;
@@ -335,7 +352,7 @@ static uint32_t changes_of(const heard_node *a, const heard_node *b) {
   const uint32_t others = ~((1u << HEARD_BUSY) - 1);
   const uint32_t numbers = HEARD_PLACEHOLDER | HEARD_MIN | HEARD_MAX | HEARD_STEP | HEARD_LEVEL | HEARD_COUNT | HEARD_INDEX;
   if ((a->states & others) != (b->states & others) || a->role != b->role || a->can != b->can ||
-      any_differs(a, b, numbers | HEARD_ACTIONS)) c |= HEARD_NEW_STATE;
+      any_differs(a, b, numbers | HEARD_ACTIONS | HEARD_KEYS)) c |= HEARD_NEW_STATE;
   const uint32_t places = HEARD_SCROLL | HEARD_LETTERS | HEARD_WORDS | HEARD_LINES | HEARD_TOPS | HEARD_PLACES;
   if (a->x != b->x || a->y != b->y || a->width != b->width || a->height != b->height || any_differs(a, b, places)) c |= HEARD_NEW_PLACE;
   return c;
@@ -610,6 +627,7 @@ void heard_line(heard_words *out, int indent, const heard_said *s) {
     heard_write(out, " opens ");
     heard_write(out, s->popup);
   }
+  say_text(out, "keys", s->keys);
   say(out, s->sorted != NULL, s->sorted);
   say(out, s->turned != NULL, s->turned);
   say(out, s->busy, "busy");
@@ -723,6 +741,7 @@ static void line_of(const heard_tree *t, int64_t id, int indent, heard_words *ou
   s.placeholder = heard_text(n, HEARD_PLACEHOLDER, &bytes);
   s.said = heard_text(n, HEARD_VALUE_TEXT, &bytes);
   s.popup = heard_popup_word(HEARD_STATE(n, POPUP));
+  s.keys = heard_text(n, HEARD_KEYS, &bytes);
   s.sorted = word_of(HEARD_STATE(n, SORTED), sorts);
   s.turned = word_of(HEARD_STATE(n, TURNED), turns);
   s.live = word_of(HEARD_STATE(n, LIVE), lives);

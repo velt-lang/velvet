@@ -1,0 +1,122 @@
+// particles (internal): the WGSL that draws them: sheets that face the eye, or streaks along their way.
+
+import { TYPES } from "./step";
+
+/** `f32`s in `Dress`. */
+export const DRESS: i64 = 40;
+
+const PICTURE = `
+#include "PART"
+${TYPES}
+struct Dress {
+  colors: array<vec4f, 4>,  // over a life: light, and alpha
+  sizes: vec4f,
+  right: vec4f,       // of the camera; w: seconds of its way that a streak shows
+  up: vec4f,          // w: how far the picture is from the step before to the last
+  turns: vec2f,       // radians a second, least and most
+  soft: f32,          // metres before something solid in which it fades
+  lit: f32,
+  image: vec4f,       // columns, rows, 1: they are a film over its life; else each has one
+}
+@group(1) @binding(0) var<uniform> kind: Kind;
+@group(1) @binding(1) var<storage, read> grains: array<Grain>;
+@group(1) @binding(2) var<uniform> dress: Dress;
+IMAGE
+
+struct V {
+  @builtin(position) pos: vec4f,
+  @location(0) at: vec3f,
+  @location(1) uv: vec2f,
+  @location(2) @interpolate(flat) color: vec4f,
+  @location(3) image: vec2f,
+}
+@vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> V {
+  let used = drawn_all() + kind.life.x;
+  let g = grains[WHICH];
+  let age = g.age - (1.0 - dress.up.w) / 60.0;
+  let t = age / max(g.life, 1e-6);
+  // One that died in the last step is still on its way there.
+  if (t < 0.0 || t >= 1.0) {
+    return V(vec4f(2.0, 2.0, 2.0, 1.0), vec3f(0.0), vec2f(0.0), vec4f(0.0), vec2f(0.0));
+  }
+  let at = mix(g.before, g.at, dress.up.w);
+  let stop = t * 3.0;
+  let k = min(u32(stop), 2u);
+  var color = mix(dress.colors[k], dress.colors[k + 1u], stop - f32(k));
+  let half = 0.5 * mix(dress.sizes[k], dress.sizes[k + 1u], stop - f32(k));
+  // Thinner than a pixel it would flicker: it is as wide as one then, and as much paler.
+  let wide = max(half, pixel_at(at) * 0.5);
+  color.a *= half / wide;
+  let corner = vec2f(f32((0x16u >> v) & 1u), f32((0x34u >> v) & 1u)) * 2.0 - 1.0;
+  var place = at;
+  let way = (g.at - g.before) * 60.0 * dress.right.w;
+  let long = length(way);
+  if (dress.right.w > 0.0 && long > 1e-6) {
+    let to = way / long;
+    let eye = select(view.eye.xyz, view.eye.xyz - at, view.eye.w == 1.0);
+    let side = direction(cross(to, eye), dress.right.xyz);
+    place += side * corner.x * wide + to * corner.y * max(long * 0.5, wide);
+  } else {
+    // Each begins turned some way.
+    let turn = chance(g.luck, 8u) * 6.2831853 + mix(dress.turns.x, dress.turns.y, chance(g.luck, 9u)) * age;
+    let c = cos(turn);
+    let s = sin(turn);
+    let q = vec2f(corner.x * c - corner.y * s, corner.x * s + corner.y * c) * wide;
+    place += dress.right.xyz * q.x + dress.up.xyz * q.y;
+  }
+  if (dress.lit == 1.0) {
+    color = vec4f(color.rgb * light_at(at), color.a);
+  }
+  let many = dress.image.x * dress.image.y;
+  let one = floor(min(select(chance(g.luck, 10u), t, dress.image.z == 1.0), 0.99999) * many);
+  let cell = vec2f(one % dress.image.x, floor(one / dress.image.x));
+  let image = (cell + vec2f(corner.x, -corner.y) * 0.5 + 0.5) / dress.image.xy;
+  return V(view.to_clip * vec4f(place, 1.0), place, corner, color, image);
+}
+
+@fragment fn fs(in: V) -> @location(0) vec4f {
+  var c = in.color;
+  SHAPE
+  FADE
+  return shown(vec4f(c.rgb * c.a, c.a), in.at, ADDS);
+}
+`;
+
+const ROUND = `
+  let edge = max(vec2f(1.0) - in.uv * in.uv, vec2f(0.0));
+  if (dress.right.w > 0.0) {
+    c.a *= edge.x * edge.y;
+  } else {
+    let r = max(1.0 - dot(in.uv, in.uv), 0.0);
+    c.a *= r * r;
+  }`;
+const IMAGE = `
+@group(1) @binding(3) var film: texture_2d<f32>;
+@group(1) @binding(4) var over: sampler;`;
+/** (`Sorter.order`.) */
+const ORDER = "@group(1) @binding(NEXT) var<storage, read> order: array<vec2u>;";
+const FROM_IMAGE = "c *= textureSample(film, over, in.image);";
+const FADE = `
+  let room = room_behind(in.pos, in.at);
+  if (room <= 0.0) {
+    discard;
+  }
+  c.a *= clamp(room / max(dress.soft, 1e-4), 0.0, 1.0);`;
+
+export struct Picture {
+  readonly part: string;
+  readonly adds: bool;
+  readonly soft: bool;
+  readonly image: bool;
+}
+
+export function pictureShader(p: Picture): string {
+  // Those that add their light need no order: the sum is the same.
+  const order = p.adds ? "" : ORDER.replace("NEXT", p.image ? "5" : "3");
+  return PICTURE.replace("PART", p.part)
+    .replace("IMAGE", `${p.image ? IMAGE : ""}\n${order}`)
+    .replace("WHICH", p.adds ? "i" : "order[i].y")
+    .replace("SHAPE", p.image ? FROM_IMAGE : ROUND)
+    .replace("FADE", p.soft ? FADE : "")
+    .replace("ADDS", p.adds ? "true" : "false");
+}

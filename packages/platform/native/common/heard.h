@@ -11,7 +11,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define HEARD_VERSION 2
+#define HEARD_VERSION 3
 
 // Then `nodes` nodes, whole ones, new or changed; then `gone` ids, int64_t each. `root` and `focus` may be 0: none.
 // `number`: which update it is, 1, 2 and so on, after 2147483647 comes 1 again. The program counts, not the adapter.
@@ -75,7 +75,13 @@ enum {
   HEARD_WORDS = 1 << 20,       // list of int32_t: where each word does
   HEARD_LINES = 1 << 21,       // list of int32_t: where each line does
   HEARD_TOPS = 1 << 22,        // list of float: each line's top and height, in the node's box
-  HEARD_PLACES = 1 << 23       // list of float: each letter's left edge and width; none far from what is seen
+  HEARD_PLACES = 1 << 23,      // list of float: each letter's left edge and width; none far from what is seen
+  // text: the keys that do the same, as the web's aria-keyshortcuts has them: "Control+C", "Alt+Shift+ArrowLeft"; several
+  // with a space between. First Control, Alt, Shift and Meta, in that order, then one key: a capital letter, a digit, a sign
+  // or its name on the web (Space, Enter, Escape, Backspace, PageUp, F1). They are the keys of this system: Meta is Command
+  // on a Mac. How a reader wants them written is the adapter's: `heard_keys`.
+  HEARD_KEYS = 1 << 24,
+  HEARD_LAST = HEARD_KEYS
 };
 
 // The bits of `can`: what may be asked of it, with VUI_ASK.
@@ -134,7 +140,7 @@ static inline size_t heard_text_size(const char *at) { return (4 + (size_t) * (c
 // Where a part begins, or NULL when the node has none.
 static inline const char *heard_part(const heard_node *n, uint32_t part) {
   if (!(n->parts & part)) return NULL;
-  const uint32_t texts = HEARD_LABEL | HEARD_DESCRIPTION | HEARD_PLACEHOLDER | HEARD_VALUE_TEXT | HEARD_TEXT;
+  const uint32_t texts = HEARD_LABEL | HEARD_DESCRIPTION | HEARD_PLACEHOLDER | HEARD_VALUE_TEXT | HEARD_TEXT | HEARD_KEYS;
   const uint32_t ids = HEARD_CHILDREN | HEARD_LABELLED_BY | HEARD_DESCRIBED_BY;
   const uint32_t small = HEARD_LETTERS | HEARD_WORDS | HEARD_LINES | HEARD_TOPS | HEARD_PLACES;
   const char *at = (const char *)(n + 1);

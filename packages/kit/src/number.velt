@@ -1,0 +1,253 @@
+// kit: `NumberInput`, a number that is typed, or stepped by keys and two buttons.
+
+import {
+  Amount,
+  AmountProps,
+  CLEAR,
+  component,
+  decimal,
+  Define,
+  effect,
+  Key,
+  mainModifier,
+  Mods,
+  PointerButton,
+  rangeOf,
+  ref,
+  Repeat,
+  Style,
+  UiElement,
+  UiEvent,
+  useLater,
+} from "velvet";
+import { useControl } from "./control";
+import { faint, soft, SOFT_HOVER, SOFT_PRESSED, step } from "./hue";
+import { Look, over, Skin, useSkin } from "./skin";
+import { boxOf, TextHandle, textOf, TextProps } from "./textbox";
+
+export type NumberInputProps = TextProps & AmountProps & Define.Expose<TextHandle>;
+
+/** One of the two buttons: a part of the box, parted by a line. */
+function stepperOf(skin: Skin, look: Look): Style {
+  return skin.style(`number step ${look.size}`, (t, looks) => {
+    const base: Style = {
+      width: t.unit * step(look.size, [5.0, 6.0, 7.0, 9.0, 10.0]),
+      shrink: 0.0,
+      align: "center",
+      justify: "center",
+      background: CLEAR,
+      borderWidth: { left: 1.0 },
+      borderColor: t.line,
+      transition: { properties: ["background"], duration: t.quick },
+      hover: { background: soft(t, t.neutral, SOFT_HOVER) },
+      pressed: { background: soft(t, t.neutral, SOFT_PRESSED) },
+      disabled: { opacity: faint(t) },
+    };
+    return looks.numberStep?.(base, look) ?? base;
+  });
+}
+
+/** A bar; two of them, one upright, are a plus. */
+function barOf(skin: Skin, look: Look, upright: bool): Style {
+  return skin.style(`number bar ${look.size} ${upright}`, (t) => {
+    const [long, line] = [t.unit * step(look.size, [2.0, 2.25, 2.5, 3.0, 3.5]), 1.5];
+    return {
+      position: upright ? "absolute" : undefined,
+      width: upright ? line : long,
+      height: upright ? long : line,
+      radius: line / 2.0,
+      background: t.text,
+    };
+  });
+}
+
+const STEPPERS: Style = { direction: "row", align: "stretch", shrink: 0.0 };
+
+/**
+ * The focus stays where it is, also by a press on one that is at its end: a finger isn't to bring up the keyboard
+ * for a step.
+ */
+function stays(e: UiEvent): void {
+  e.stop();
+}
+
+/** `up`: more. `off`: the box is disabled, and looks it. */
+const Stepper = component<{ amount: Amount; up: bool; look: Look; still: bool; off: bool }>((
+  { props },
+) => {
+  const skin = useSkin();
+  const may = (): bool => !props.still && !props.off && props.amount.may(props.up);
+  const repeat = new Repeat(useLater(), () => {
+    if (may()) {
+      props.amount.move(props.up);
+    }
+    return may();
+  });
+  // At its end, or when it became disabled or read only while it is held: then nobody tells it that it is let go.
+  effect(() => {
+    if (!may()) {
+      repeat.end();
+    }
+  });
+  const down = (e: UiEvent) => {
+    if (e.button === PointerButton.Main) {
+      e.capture();
+      repeat.begin();
+    }
+  };
+  return () => {
+    const s = skin.value;
+    return (
+      <view
+        style={stepperOf(s, props.look)}
+        disabled={props.still || !props.amount.may(props.up)}
+        onPointerDown={down}
+        onPointerUp={() => repeat.end()}
+      >
+        <view style={barOf(s, props.look, false)} />
+        {props.up && <view style={barOf(s, props.look, true)} />}
+      </view>
+    );
+  };
+});
+
+/** With Command or Control they are about the text itself: they move in it, delete, copy, paste, undo. */
+const EDITING: i32[] = [
+  Key.Left,
+  Key.Right,
+  Key.Up,
+  Key.Down,
+  Key.Home,
+  Key.End,
+  Key.PageUp,
+  Key.PageDown,
+  Key.Backspace,
+  Key.Insert,
+  Key.Delete,
+  Key.A,
+  Key.C,
+  Key.V,
+  Key.X,
+  Key.Y,
+  Key.Z,
+];
+/** And these with Control where shortcuts have Command: a Mac's text fields know them. */
+const EDITING_TOO: i32[] = [Key.B, Key.D, Key.E, Key.F, Key.H, Key.K, Key.N, Key.O, Key.P, Key.T];
+
+/** The key may be an app's shortcut, such as one that saves. */
+function isShortcut(e: UiEvent): bool {
+  const main = (e.mods & mainModifier()) !== 0;
+  if (!main && (e.mods & Mods.Control) === 0) {
+    return false;
+  }
+  // (Command or Control going down is a key too, the first of any shortcut.)
+  const alone = e.key >= Key.LeftShift && e.key <= Key.RightSuper;
+  return !alone && !EDITING.includes(e.key) && (main || !EDITING_TOO.includes(e.key));
+}
+
+/**
+ * A number that is known: typed, or stepped by the arrows, with Shift ten at once, and by its two buttons.
+ *
+ * ```tsx
+ * <NumberInput label="Quantity" min={0.0} max={99.0} model={() => state.quantity} />
+ * <NumberInput label="Price" step={0.05} model={() => state.price} format={(v) => `${v.toFixed(2)} €`} parse={priceOf} />
+ * ```
+ *
+ * An empty field is `null`, not 0: so `quantity` is an `f64 | null`. What is typed gets to the model when the focus
+ * leaves, and by Enter: brought to the nearest value that it takes, and what is no number is forgotten. A shortcut finds
+ * it there too, when it is taken as it stands.
+ */
+export const NumberInput = component<NumberInputProps>(
+  ({ props, signal, expose }) => {
+    const skin = useSkin();
+    const control = useControl();
+    const amount = new Amount(
+      props.defaultValue ?? null,
+      () => props.model,
+      () => rangeOf(props.min, props.max, props.step, props.largeStep),
+      (value) => {
+        props.onValueChange?.(value);
+      },
+      (value) => props.format?.(value) ?? `${value}`,
+      (text) => {
+        const parse = props.parse;
+        return parse === undefined ? decimal(text) : parse(text);
+      },
+    );
+    const read = () => amount.text;
+    const box = ref<UiElement>();
+    const focus = () => box.current?.focus();
+    /** What was typed counts now; or it is forgotten, when the number isn't to change any more. */
+    const settle = () => {
+      if (control.disabled(props.disabled) || control.readOnly(props.readOnly)) {
+        amount.forget();
+      } else {
+        amount.commit();
+      }
+    };
+    if (control.inField) {
+      control.tells(() => amount.value, () => props.disabled, focus, focus, settle);
+    }
+    const focused = signal(false);
+    expose(new TextHandle(focus));
+    return () => {
+      const s = skin.value;
+      const look: Look = {
+        theme: s.theme,
+        color: props.color ?? "primary",
+        variant: "outline",
+        size: control.size(props.size),
+      };
+      const invalid = control.invalid(props.invalid) || amount.outside;
+      const [still, off] = [control.readOnly(props.readOnly), control.disabled(props.disabled)];
+      return (
+        <view
+          style={over(boxOf(s, look, focused.value, invalid, still), props.style)}
+          disabled={off}
+        >
+          <input
+            ref={box}
+            role="spinbutton"
+            style={textOf(s, look)}
+            label={props.label}
+            model={read}
+            placeholder={props.placeholder}
+            readOnly={still}
+            autoFocus={props.autoFocus}
+            disabled={off}
+            invalid={invalid ? true : undefined}
+            required={control.required(props.required) ? true : undefined}
+            onInput={() => amount.typed()}
+            onKey={(e) => {
+              if (e.key === Key.Enter) {
+                // Before anybody hears of it: they may send the number, and disable this while they do.
+                settle();
+              } else if (isShortcut(e) && !still && !off) {
+                amount.keep();
+              }
+              const _ = props.onKey?.(e);
+              if (!e.stopped && !still) {
+                amount.key(e);
+              }
+            }}
+            onFocus={(e) => {
+              focused.value = true;
+              return props.onFocus?.(e);
+            }}
+            onBlur={(e) => {
+              focused.value = false;
+              // (It hears of this also when it lost the focus by being disabled.)
+              settle();
+              return props.onBlur?.(e);
+            }}
+          />
+          <view style={STEPPERS} onPointerDown={stays}>
+            <Stepper amount={amount} up={false} look={look} still={still} off={off} />
+            <Stepper amount={amount} up={true} look={look} still={still} off={off} />
+          </view>
+        </view>
+      );
+    };
+  },
+  { name: "NumberInput" },
+);

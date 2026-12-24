@@ -1,0 +1,358 @@
+// hearth: the deck: what is dropped on it plays, one after the other, and what is heard of it. Nothing is audible.
+
+import { mkdirSync, rmSync, writeFileSync } from "velt/fs";
+import { Stage } from "velvet-core";
+import { Mixer } from "velvet-sound";
+import { describe, expect, it } from "velt/test";
+import { Deck } from "../src/deck";
+import { Sign } from "../src/icons";
+import { named } from "../src/song";
+import { folder, pass, settle, song, write } from "./songs";
+
+const near = (a: f64, b: f64): bool => Math.abs(a - b) < 0.06;
+
+/** Three songs of 1, 1.5 and 2.5 seconds, and beside them what is none. */
+async function album(name: string): Promise<string> {
+  const at = folder(name);
+  mkdirSync(`${at}/more/deep`, { recursive: true });
+  const _a = await song(`${at}/02 - Ash - Second.wav`, 1.5);
+  const _b = await song(`${at}/01 - Ash - First.wav`, 1.0);
+  const _c = await song(`${at}/more/deep/Third_one.WAV`, 2.5);
+  await write(`${at}/cover.jpg`, [1, 2, 3]);
+  await write(`${at}/.hidden.wav`, [1, 2, 3]);
+  return at;
+}
+
+describe("a song's name", () => {
+  it("is what its file is called, without a number", () => {
+    const said = (p: string): string => {
+      const { title, by } = named(p);
+      return `${title}|${by}`;
+    };
+    expect(said("/a/03 - Ash - Low Tide.flac")).toBe("Low Tide|Ash");
+    expect(said("/a/03. Low_Tide.mp3")).toBe("Low Tide|");
+    expect(said("99 Lamps.wav")).toBe("Lamps|");
+    expect(said("1999.wav")).toBe("1999|");
+    expect(said("07 .wav")).toBe("07 |");
+  });
+});
+
+describe("the deck", () => {
+  it("takes files and folders, in the order of their names, and plays the first", async () => {
+    const at = await album("takes");
+    const deck = new Deck(new Mixer());
+    deck.add([at]);
+    expect(deck.songs.value.map((s) => s.title).join()).toBe("First,Second,Third one");
+    // (Hidden files, as macOS leaves one beside each song, are none that can't be played.)
+    expect(deck.note.value).toBe("");
+    expect(deck.songs.value.map((s) => s.seconds)).toEqual([1.0, 1.5, 2.5]);
+    expect(`${deck.current.value} ${deck.playing.value} ${deck.song?.by}`).toBe("0 true Ash");
+    // More of them are put behind, and don't disturb what plays.
+    pass(deck, 0.5);
+    deck.add([`${at}/01 - Ash - First.wav`, `${at}/cover.jpg`, `${at}/gone.wav`]);
+    expect(`${deck.songs.value.length} ${deck.current.value} ${near(deck.time, 0.5)}`).toBe(
+      "4 0 true",
+    );
+    deck.dispose();
+  });
+
+  it("opens a large folder by and by, and plays its first song meanwhile", async () => {
+    const at = folder("large");
+    for (let i = 10; i < 40; i++) {
+      const _ = await song(`${at}/${i} - Song ${i}.wav`, 0.05);
+    }
+    await write(`${at}/50.wav`, [1, 2, 3]);
+    const deck = new Deck(new Mixer());
+    deck.add([at]);
+    expect(`${deck.songs.value.length} ${deck.playing.value} ${deck.opens}`).toBe("4 true true");
+    let most: i64 = 0;
+    let pictures: i64 = 0;
+    while (deck.opens && pictures < 100) {
+      const was = deck.songs.value.length as i64;
+      deck.tick(1.0 / 60.0);
+      const more = (deck.songs.value.length as i64) - was;
+      most = more > most ? more : most;
+      pictures += 1;
+    }
+    expect(`${pictures} ${most <= 4} ${deck.songs.value.length}`).toBe("7 true 30");
+    expect(deck.songs.value.every((s, i) => s.title === `Song ${i + 10}`)).toBe(true);
+    expect(new Set<i64>(deck.songs.value.map((s) => s.id)).size as i64).toBe(30);
+    expect(deck.note.value).toBe("1 of 31 can't be played");
+    // What is dropped next is counted by itself.
+    deck.add([`${at}/50.wav`]);
+    expect(deck.note.value).toBe("Nothing to play in that");
+    deck.dispose();
+  });
+
+  it(
+    "looks through a folder of other things by and by, too, and after what was dropped before",
+    async () => {
+      const [at, then] = [folder("other"), folder("then")];
+      for (let i = 0; i < 250; i++) {
+        writeFileSync(`${at}/${i}.txt`, "");
+      }
+      const _a = await song(`${at}/z.wav`, 0.5);
+      const _b = await song(`${then}/a.wav`, 0.5);
+      const deck = new Deck(new Mixer());
+      deck.add([at]);
+      expect(`${deck.songs.value.length} ${deck.opens}`).toBe("0 true");
+      deck.add([then]);
+      let pictures: i64 = 0;
+      while (deck.opens && pictures < 100) {
+        deck.follow();
+        pictures += 1;
+      }
+      expect(`${pictures} ${deck.songs.value.map((s) => s.title).join()} ${deck.song?.title}`).toBe(
+        "1 z,a z",
+      );
+      deck.dispose();
+    },
+  );
+
+  it("passes a folder by that can't be read when its turn comes, and says so", async () => {
+    const at = folder("shut");
+    // So much that the folder is seen at once and read later.
+    for (let i = 0; i < 6; i++) {
+      const _ = await song(`${at}/${i}.wav`, 0.05);
+    }
+    mkdirSync(`${at}/last/inside`, { recursive: true });
+    const deck = new Deck(new Mixer());
+    deck.add([at, `${at}/never`]);
+    expect(deck.opens).toBe(true);
+    rmSync(`${at}/last`, { recursive: true });
+    settle(deck);
+    expect(`${deck.songs.value.length} ${deck.note.value}`).toBe("6 2 of 8 can't be played");
+    deck.dispose();
+  });
+
+  it("goes on past songs whose files are gone, and says which", async () => {
+    const at = folder("gone");
+    for (const name of ["A", "B", "C", "D"]) {
+      const _ = await song(`${at}/${name}.wav`, 0.5);
+    }
+    const deck = new Deck(new Mixer());
+    deck.add([at]);
+    settle(deck);
+    rmSync(`${at}/B.wav`);
+    rmSync(`${at}/C.wav`);
+    pass(deck, 0.7);
+    expect(`${deck.song?.title} ${deck.playing.value} ${deck.note.value}`).toBe(
+      "D true B and 1 more can't be played",
+    );
+    // By hand it stays with the one that was asked for.
+    deck.play(1);
+    expect(`${deck.song?.title} ${deck.playing.value} ${deck.note.value}`).toBe(
+      "B false B can't be played",
+    );
+    // When none of the others plays it rests, and doesn't begin from the front.
+    deck.play(0);
+    rmSync(`${at}/D.wav`);
+    pass(deck, 0.7);
+    expect(`${deck.song?.title} ${deck.playing.value} ${deck.note.value}`).toBe(
+      "A false B and 2 more can't be played",
+    );
+    pass(deck, 0.5);
+    expect(deck.playing.value).toBe(false);
+    deck.dispose();
+  });
+
+  it("moves songs in its list, and what plays goes on", async () => {
+    const at = await album("moves");
+    const deck = new Deck(new Mixer());
+    deck.add([at]);
+    deck.play(1, 0.2);
+    pass(deck, 0.1);
+    const say = (): string => `${deck.songs.value.map((s) => s.title[0]).join("")} ${deck.current.value} ${deck.song?.title}`;
+    const moved = (from: i64, to: i64): string => {
+      deck.move(from, to);
+      return say();
+    };
+    expect(moved(1, 2)).toBe("FTS 2 Second");
+    expect(moved(0, 2)).toBe("TSF 1 Second");
+    expect(moved(2, 0)).toBe("FTS 2 Second");
+    expect(moved(0, 1)).toBe("TFS 2 Second");
+    expect(moved(2, 0)).toBe("STF 0 Second");
+    expect(moved(0, 3)).toBe("STF 0 Second");
+    expect(moved(-1, 0)).toBe("STF 0 Second");
+    expect(deck.playing.value && near(deck.time, 0.3)).toBe(true);
+    deck.dispose();
+  });
+
+  it("takes songs out: the next one plays if it was that, and nothing after the last", async () => {
+    const at = await album("removes");
+    const deck = new Deck(new Mixer());
+    deck.add([at, at]);
+    const removed = (i: i64): string => {
+      deck.remove(i);
+      const all = deck.songs.value.map((s) => s.title[0]).join("");
+      return `${all} ${deck.current.value} ${deck.playing.value}`;
+    };
+    deck.play(1, 0.2);
+    pass(deck, 0.1);
+    expect(removed(0)).toBe("STFST 0 true");
+    expect(removed(3)).toBe("STFT 0 true");
+    expect(near(deck.time, 0.3)).toBe(true);
+    expect(removed(0)).toBe("TFT 0 true");
+    expect(`${deck.song?.title} ${near(deck.time, 0.0)}`).toBe("Third one true");
+    expect(removed(7)).toBe("TFT 0 true");
+    // While it is paused the one after it is only chosen.
+    deck.pause();
+    deck.add([at]);
+    deck.pause();
+    deck.play(3);
+    deck.pause();
+    expect(removed(3)).toBe("TFTST 3 false");
+    deck.remove(4);
+    deck.remove(3);
+    deck.play(2);
+    expect(removed(2)).toBe("TF 1 false");
+    expect(removed(1)).toBe("T 0 false");
+    expect(removed(0)).toBe(" -1 false");
+    deck.press("play");
+    expect(deck.playing.value).toBe(false);
+    deck.dispose();
+  });
+
+  it("says what it can't play, and goes on with the rest", async () => {
+    const at = folder("bad");
+    await write(`${at}/a.wav`, [1, 2, 3]);
+    const deck = new Deck(new Mixer());
+    deck.add([at]);
+    expect(`${deck.songs.value.length} ${deck.playing.value} ${deck.note.value}`).toBe(
+      "0 false Nothing to play in that",
+    );
+    const _ = await song(`${at}/b.wav`, 1.0);
+    deck.add([at]);
+    expect(`${deck.songs.value.length} ${deck.playing.value} ${deck.note.value}`).toBe(
+      "1 true 1 of 2 can't be played",
+    );
+    deck.dispose();
+  });
+
+  it("goes from song to song, and rests after the last", async () => {
+    const at = await album("goes");
+    const deck = new Deck(new Mixer());
+    deck.add([at]);
+    pass(deck, 0.9);
+    expect(deck.current.value).toBe(0);
+    pass(deck, 0.3);
+    expect(`${deck.current.value} ${deck.playing.value}`).toBe("1 true");
+    pass(deck, 1.6);
+    expect(deck.current.value).toBe(2);
+    pass(deck, 1.2);
+    expect(deck.second.value).toBe(1);
+    pass(deck, 1.6);
+    expect(`${deck.current.value} ${deck.playing.value} ${deck.time}`).toBe("2 false 0");
+    // The bars and the fire come down, and then nothing of it moves.
+    pass(deck, 1.5);
+    expect(deck.moves).toBe(false);
+    deck.press("play");
+    pass(deck, 0.2);
+    expect(`${deck.current.value} ${deck.playing.value} ${deck.moves}`).toBe("2 true true");
+    deck.dispose();
+  });
+
+  it("does what its keys say", async () => {
+    const at = await album("keys");
+    const deck = new Deck(new Mixer());
+    for (const sign of ["play", "stop", "next", "previous"] as Sign[]) {
+      deck.press(sign);
+    }
+    expect(`${deck.current.value} ${deck.playing.value}`).toBe("-1 false");
+    deck.add([at]);
+    pass(deck, 0.5);
+    deck.press("play");
+    pass(deck, 0.5);
+    expect(`${deck.playing.value} ${near(deck.time, 0.5)}`).toBe("false true");
+    deck.press("play");
+    pass(deck, 0.25);
+    expect(`${deck.playing.value} ${near(deck.time, 0.75)}`).toBe("true true");
+    deck.press("stop");
+    expect(`${deck.current.value} ${deck.playing.value} ${deck.time}`).toBe("0 false 0");
+    // While nothing plays another song is only chosen.
+    deck.press("previous");
+    expect(`${deck.current.value} ${deck.playing.value}`).toBe("2 false");
+    deck.press("next");
+    expect(deck.current.value).toBe(0);
+    deck.press("play");
+    deck.press("next");
+    expect(`${deck.current.value} ${deck.playing.value}`).toBe("1 true");
+    deck.dispose();
+  });
+
+  it("goes back to the song's beginning first, once that is some seconds ago", async () => {
+    const at = folder("long");
+    const _a = await song(`${at}/a.wav`, 6.0);
+    const _b = await song(`${at}/b.wav`, 6.0);
+    const deck = new Deck(new Mixer());
+    deck.add([at]);
+    deck.play(1, 4.0);
+    pass(deck, 0.2);
+    expect(near(deck.time, 4.2)).toBe(true);
+    deck.press("previous");
+    expect(`${deck.current.value} ${near(deck.time, 0.0)}`).toBe("1 true");
+    deck.press("previous");
+    expect(deck.current.value).toBe(0);
+    deck.seek(3.5);
+    pass(deck, 0.1);
+    expect(`${near(deck.time, 3.6)} ${deck.second.value}`).toBe("true 3");
+    // Neither before its beginning nor past its end.
+    deck.seek(-5.0);
+    expect(near(deck.time, 0.0)).toBe(true);
+    deck.seek(100.0);
+    expect(`${deck.current.value} ${near(deck.time, 5.95)}`).toBe("0 true");
+    deck.press("play");
+    deck.seek(2.5);
+    expect(`${deck.playing.value} ${deck.time} ${deck.second.value}`).toBe("false 2.5 2");
+    deck.dispose();
+  });
+
+  it("hears low notes and high ones, at once, and loses them by and by", async () => {
+    const at = folder("notes");
+    const _a = await song(`${at}/a.wav`, 1.0, 70.0);
+    const _b = await song(`${at}/b.wav`, 1.0, 3600.0);
+    const deck = new Deck(new Mixer());
+    deck.add([at]);
+    pass(deck, 0.5);
+    const m = deck.music;
+    expect(m.low > m.high && m.loud > 0.3 && m.open === 1.0).toBe(true);
+    const low = deck.bands.indexOf(Math.max(...deck.bands));
+    deck.press("next");
+    pass(deck, 0.9);
+    expect(m.high > m.low).toBe(true);
+    expect(deck.bands.indexOf(Math.max(...deck.bands)) > low + 8).toBe(true);
+    const was = Math.max(...deck.bands);
+    deck.press("play");
+    pass(deck, 0.1);
+    const now = Math.max(...deck.bands);
+    expect(now < was && now > 0.0).toBe(true);
+    expect(m.open < 1.0).toBe(true);
+    pass(deck, 2.0);
+    expect([Math.max(...deck.bands), m.loud, m.low, m.high]).toEqual([0.0, 0.0, 0.0, 0.0]);
+    deck.dispose();
+  });
+
+  it("is as loud as the knob says, never more than all or less than nothing", () => {
+    const deck = new Deck(new Mixer());
+    deck.volume = 0.5;
+    expect(deck.mixer.all.volume).toBe(0.25);
+    deck.volume = 1.7;
+    expect(deck.volume).toBe(1.0);
+    deck.volume = -0.2;
+    expect(deck.volume).toBe(0.0);
+    deck.dispose();
+  });
+});
+
+describe("the list of songs", () => {
+  it("tells who reads it that it is another one", () => {
+    const deck = new Deck(new Mixer());
+    const stage = new Stage(100.0, 100.0, 1.0, () => <text>{`${deck.songs.value.length}`}</text>);
+    stage.frame();
+    deck.songs.value = [{ id: 1, path: "a.wav", title: "A", by: "", seconds: 1.0 }];
+    stage.frame();
+    expect(stage.dump()).toBe("text(1)");
+    stage.dispose();
+    deck.dispose();
+  });
+});

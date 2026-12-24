@@ -58,11 +58,12 @@ static int grow(void) {
 
 void vui_push(vui_event e) {
   if (count > 0) {
-    // Only the newest position or size matters while nothing else happened since.
+    // Only the newest position or size matters while nothing else happened since. (The window's own isn't swallowed by one
+    // that it has for a while.)
     vui_event *last = &queue[(head + count - 1) % size];
     if (last->window == e.window && last->kind == e.kind &&
-        (e.kind == VUI_MOUSE_MOVE || e.kind == VUI_RESIZE || e.kind == VUI_FRAME ||
-         e.kind == VUI_MOVE)) {
+        (e.kind == VUI_MOUSE_MOVE || e.kind == VUI_FRAME ||
+         ((e.kind == VUI_RESIZE || e.kind == VUI_MOVE) && e.a == last->a))) {
       *last = e;
       return;
     }

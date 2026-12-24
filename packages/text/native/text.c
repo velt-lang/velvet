@@ -1,4 +1,4 @@
-// text.h but for its layouts (lines.c): faces, the marks in a text, and pictures of glyphs.
+// text.h but for its layouts (kept.c): faces, the marks in a text, and pictures of glyphs.
 #include "text.h"
 
 #include <math.h>
