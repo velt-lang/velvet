@@ -33,6 +33,7 @@ step "file sizes are checked" scripts/file-sizes-test.sh
 step limits scripts/limit-test.sh
 step "what doesn't build" scripts/dev-test.sh
 if [ "$(uname -s)" = Linux ]; then step "what isn't packed" scripts/package-test.sh; fi
+step "what is packed for Windows" scripts/package-windows-test.sh
 step tests scripts/dev.sh test
 step builds scripts/dev.sh build hello bench
 [ "${1:-}" = --full ] && step mutations scripts/mutate.sh
