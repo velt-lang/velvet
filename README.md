@@ -68,7 +68,7 @@ Early, and moving fast: names change without notice, and nothing is released yet
 | Scrolling, lists of any length | `core` | works |
 | Text fields, menus, dialogs, popovers, tooltips | `core` | works |
 | Transforms, blur and glass, springs and transitions | `core`, `scene` | works |
-| Layout (flexbox), text, 2D drawing, PNG and JPEG pictures | `layout`, `text`, `scene`, `media` | works |
+| Layout (flexbox and grid), text, 2D drawing, PNG and JPEG pictures | `layout`, `text`, `scene`, `media` | works |
 | 3D: lamps, shadows, fog, bloom, sky, glTF with animation | `scene3d` | works |
 | Physics: bodies, joints, characters, cars, landscapes | `physics` | works |
 | Games: actions for keys, mouse and gamepads, cameras, a steady loop | `game` | works |
