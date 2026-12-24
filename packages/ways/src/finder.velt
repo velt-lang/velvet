@@ -21,6 +21,9 @@ const NEAR: f64 = 2.0;
 /** What is shorter, in cells or in parts of a side, is nothing. */
 const TINY: f64 = 1.0e-9;
 
+/** Places nearer to each other than this, in cells, are one. */
+const NEARBY: f64 = 1.0e-6;
+
 /** What waits to be looked at: the best first, of two alike the one with the lower number. */
 struct Open {
   readonly cost: f64;
@@ -48,7 +51,7 @@ struct Node {
   readonly by: i32;
   /** The way over a link by which one came to the root, or -1. */
   readonly link: i32;
-  /** The root's name, when it is a corner, or -1. */
+  /** The root's name, by which it is known what the best way there costs, or -1. */
   readonly name: i32;
   /** The goal is in the piece, and the root is where the way there bends last. */
   readonly last: bool;
@@ -71,6 +74,9 @@ export class Finder {
   #direct: bool = false;
   #busy: bool = false;
   #looked: i64 = 0;
+  /** More stretches than any search needs, by how much ground there is; and what is said when one comes there. */
+  #most: i64 = 0;
+  #fault: string = "";
   /** The node that the way ends with, or -1. */
   #end: i32 = NONE;
 
@@ -116,6 +122,7 @@ export class Finder {
     this.#nodes.length = 0;
     this.#looked = 0;
     this.#end = NONE;
+    this.#fault = "";
     this.#search += 1;
     const size = (ground.gateRows as i64) * 5;
     while ((this.#best.length as i64) < size) {
@@ -136,6 +143,7 @@ export class Finder {
     this.#goalZ = this.#goal.at.z / ground.cell;
     const { x, z } = this.#start.at;
     this.#inside(x / ground.cell, z / ground.cell, 0.0, start, NONE, NONE, NONE);
+    this.#most = (ground.rows as i64) * 100 + 1000;
   }
 
   /** The ground nearest to `at`, of the part that piece `like` is in, unless that is NONE. */
@@ -164,6 +172,12 @@ export class Finder {
         continue;
       }
       looked += 1;
+      if (this.#looked + looked > this.#most) {
+        this.#fault = `the search from ${this.#start.at} to ${this.#goal.at} came to no end: a mistake of velvet-ways`;
+        console.error(this.#fault);
+        this.#busy = false;
+        break;
+      }
       this.#leave(next.node, node);
     }
     this.#looked += looked;
@@ -171,7 +185,16 @@ export class Finder {
   }
 
   /** The root is in piece `row` itself: one sees all its sides. */
-  #inside(x: f64, z: f64, cost: f64, row: i32, back: i32, by: i32, link: i32): void {
+  #inside(
+    x: f64,
+    z: f64,
+    cost: f64,
+    row: i32,
+    back: i32,
+    by: i32,
+    link: i32,
+    name: i32 = NONE,
+  ): void {
     const node: Node = {
       x,
       z,
@@ -186,7 +209,7 @@ export class Finder {
       back,
       by,
       link,
-      name: NONE,
+      name,
       last: false,
     };
     this.#put(node, cost + this.#far(x, z, this.#goalX, this.#goalZ));
@@ -235,10 +258,35 @@ export class Finder {
         this.#cross(n, node, g, to, price, ax, az, alongX, alongZ);
         continue;
       }
-      // Going out through a side its `a` is to the right and its `b` to the left. From `low` to `high` of it are seen.
-      const low = cut(node.x, node.z, node.rightX, node.rightZ, ax, az, alongX, alongZ, 0.0);
-      const high = cut(node.x, node.z, node.leftX, node.leftZ, ax, az, alongX, alongZ, 1.0);
-      if (high - low > TINY) {
+      // Going out through a side its `a` is to the right and its `b` to the left. From `low` to `high` of it are seen; all of
+      // one that the root itself is an end of, also when it lies in one line with that by which one came.
+      const { x: rootX, z: rootZ } = node;
+      const own = same(rootX, rootZ, ax, az) || same(rootX, rootZ, ax + alongX, az + alongZ);
+      const { leftX, leftZ, rightX, rightZ } = node;
+      const low = own ? 0.0 : cut(rootX, rootZ, rightX, rightZ, ax, az, alongX, alongZ, 0.0);
+      const high = own ? 1.0 : cut(rootX, rootZ, leftX, leftZ, ax, az, alongX, alongZ, 1.0);
+      if (!own && inLine(rootX, rootZ, ax, az, alongX, alongZ)) {
+        // Along the side itself: one gets to its nearer end, unless that is hidden.
+        const t = nearer(rootX, rootZ, ax, az, alongX, alongZ);
+        if (this.#shows(node, ax + alongX * t, az + alongZ * t)) {
+          this.#stretch(
+            n,
+            node,
+            g,
+            to,
+            rootX,
+            rootZ,
+            node.cost,
+            node.name,
+            0.0,
+            1.0,
+            ax,
+            az,
+            alongX,
+            alongZ,
+          );
+        }
+      } else if (high - low > TINY) {
         this.#stretch(
           n,
           node,
@@ -304,6 +352,13 @@ export class Finder {
     }
   }
 
+  /** Whether one sees a place in the piece behind a node from its root. */
+  #shows(node: Node, x: f64, z: f64): bool {
+    return touches(node) ||
+      side(node.x, node.z, node.leftX, node.leftZ, x, z) <= NEARBY &&
+        side(node.x, node.z, node.rightX, node.rightZ, x, z) >= -NEARBY;
+  }
+
   /** What the way to an end of a stretch costs, when a way can bend there and none that is known is better; else Infinity. */
   #around(node: Node, corner: i32, x: f64, z: f64, price: f64): f64 {
     if (corner === NONE || !this.#net.bends(this.ground, corner, node.back)) {
@@ -333,6 +388,28 @@ export class Finder {
     if (high - low <= TINY) {
       return;
     }
+    if (inLine(x, z, ax, az, alongX, alongZ)) {
+      // The root is in one line with the side: from its nearer end one sees all that is behind it, from here nothing.
+      const t = nearer(x, z, ax, az, alongX, alongZ);
+      if (t < low - TINY || t > high + TINY) {
+        return;
+      }
+      const [endX, endZ] = [ax + alongX * t, az + alongZ * t];
+      const there = cost + this.#far(x, z, endX, endZ) * this.ground.price(node.row);
+      // By the corner's name, the same for all sides that end there: from one of its pieces one gets to the others.
+      const corner = g * 2 + (t as i32);
+      if (!this.#net.bends(this.ground, corner, node.row)) {
+        // All around it is ground: then there are other ways past it that are as short.
+        return;
+      }
+      const known = this.#net.name(corner);
+      const place = this.ground.gateRows * 2 + known / 2 * 3 + known % 2;
+      if (this.#first(place, there)) {
+        const by = this.#root(n, node, x, z, cost);
+        this.#inside(endX, endZ, there, to, node.row, by, NONE, place);
+      }
+      return;
+    }
     const isA = low <= TINY;
     const isB = high >= 1.0 - TINY;
     const next: Node = {
@@ -353,7 +430,7 @@ export class Finder {
       last: false,
     };
     const { leftX, leftZ, rightX, rightZ } = next;
-    if ((leftX === x && leftZ === z || rightX === x && rightZ === z) && this.#been(n, to, x, z)) {
+    if ((same(leftX, leftZ, x, z) || same(rightX, rightZ, x, z)) && this.#been(n, to, x, z)) {
       return;
     }
     this.#put(next, cost + this.#least(next));
@@ -362,7 +439,7 @@ export class Finder {
   /** Whether from the same root one was in piece `row` already: round and round a root that is a corner of all of them. */
   #been(n: i32, row: i32, x: f64, z: f64): bool {
     let k = n;
-    while (k !== NONE && this.#nodes[k].x === x && this.#nodes[k].z === z) {
+    while (k !== NONE && same(this.#nodes[k].x, this.#nodes[k].z, x, z)) {
       if (this.#nodes[k].row === row) {
         return true;
       }
@@ -371,14 +448,39 @@ export class Finder {
     return false;
   }
 
+  /** A node with this root, for the next one to come from: `n` itself, when it is its own. */
+  #root(n: i32, node: Node, x: f64, z: f64, cost: f64): i32 {
+    if (same(node.x, node.z, x, z)) {
+      return n;
+    }
+    const ends = { leftX: x, leftZ: z, rightX: x, rightZ: z };
+    this.#nodes.push({ ...node, ...ends, x, z, cost, by: n, link: NONE, name: NONE });
+    return (this.#nodes.length - 1) as i32;
+  }
+
+  /** Whether a way to place `name` on a side is better than all before. */
+  #first(name: i32, cost: f64): bool {
+    if (this.#when[name] === this.#search && cost >= this.#best[name] - TINY) {
+      return false;
+    }
+    this.#when[name] = this.#search;
+    this.#best[name] = cost;
+    return true;
+  }
+
   /** How long a way from a node's root through its stretch to the goal is at least. */
   #least(node: Node): f64 {
     const { x, z, leftX, leftZ, rightX, rightZ } = node;
     const [alongX, alongZ] = [leftX - rightX, leftZ - rightZ];
     let [goalX, goalZ] = [this.#goalX, this.#goalZ];
+    if (touches(node)) {
+      return this.#far(x, z, goalX, goalZ);
+    }
     const own = alongX * (z - rightZ) - alongZ * (x - rightX);
     const other = alongX * (goalZ - rightZ) - alongZ * (goalX - rightX);
-    if (own * other > 0.0) {
+    const long = Math.sqrt(alongX * alongX + alongZ * alongZ);
+    // (A root on the line itself is on both sides, whatever rounding makes of the 0.)
+    if (own * other > 0.0 && Math.abs(own) > NEARBY * long) {
       // Both on one side: there and back is as long as to the goal in the mirror.
       const k = other * 2.0 / (alongX * alongX + alongZ * alongZ);
       goalX += alongZ * k;
@@ -399,26 +501,15 @@ export class Finder {
   /** What the way to a place in the piece behind node `n` costs. When it goes round an end, that becomes a node: `#via`. */
   #to(n: i32, node: Node, x: f64, z: f64, price: f64): f64 {
     this.#via = n;
-    const left = side(node.x, node.z, node.leftX, node.leftZ, x, z) > TINY;
-    const right = !left && side(node.x, node.z, node.rightX, node.rightZ, x, z) < -TINY;
+    const own = touches(node);
+    const left = !own && side(node.x, node.z, node.leftX, node.leftZ, x, z) > TINY;
+    const right = !own && !left && side(node.x, node.z, node.rightX, node.rightZ, x, z) < -TINY;
     if (!left && !right) {
       return node.cost + this.#far(node.x, node.z, x, z) * price;
     }
     const [bendX, bendZ] = [left ? node.leftX : node.rightX, left ? node.leftZ : node.rightZ];
     const cost = node.cost + this.#far(node.x, node.z, bendX, bendZ) * price;
-    this.#via = this.#nodes.length as i32;
-    this.#nodes.push({
-      ...node,
-      x: bendX,
-      z: bendZ,
-      cost,
-      leftX: bendX,
-      leftZ: bendZ,
-      rightX: bendX,
-      rightZ: bendZ,
-      by: n,
-      link: NONE,
-    });
+    this.#via = this.#root(n, node, bendX, bendZ, cost);
     return cost + this.#far(bendX, bendZ, x, z) * price;
   }
 
@@ -451,11 +542,9 @@ export class Finder {
       const [x, z] = [ax + alongX * t, az + alongZ * t];
       const cost = this.#to(n, node, x, z, price);
       // (Names after those of all corners.)
-      const name = this.ground.gateRows * 2 + g * 3 + k;
-      if (this.#when[name] !== this.#search || cost < this.#best[name] - TINY) {
-        this.#when[name] = this.#search;
-        this.#best[name] = cost;
-        this.#inside(x, z, cost, to, node.row, this.#via, NONE);
+      const place = this.ground.gateRows * 2 + g * 3 + k;
+      if (this.#first(place, cost)) {
+        this.#inside(x, z, cost, to, node.row, this.#via, NONE, place);
       }
     }
   }
@@ -464,7 +553,8 @@ export class Finder {
   finish(way: Way): void {
     way.clear();
     way.looked = this.#looked;
-    if (this.#start.row === NONE) {
+    way.fault = this.#fault;
+    if (this.#start.row === NONE || this.#fault !== "") {
       return;
     }
     const nodes = this.#nodes;
@@ -476,7 +566,7 @@ export class Finder {
       let least = Infinity;
       for (let i: i32 = 0; (i as i64) < (nodes.length as i64); i++) {
         const at = this.ground.onto(nodes[i].row, this.#goal.at);
-        const far = at.distanceTo(this.#goal.at);
+        const far = this.ground.apart(at, this.#goal.at);
         if (far < least) {
           least = far;
           n = i;
@@ -519,7 +609,7 @@ export class Finder {
       } else {
         const before = this.#nodes[node.by];
         // (A root is written once, by the first of the nodes that have it.)
-        if (before.x !== node.x || before.z !== node.z) {
+        if (!same(before.x, before.z, node.x, node.z)) {
           way.back(at, NONE);
         }
       }
@@ -585,6 +675,37 @@ function across(way: i32): i32 {
   return way % 2 === 0 ? way + 1 : way - 1;
 }
 
+/**
+ * Whether two places are one. A corner is where whole numbers of cells meet, but who stands there is so many metres from the
+ * origin, and 1.5 / 0.1 is less than 15. All that asks whether a place is a corner asks this.
+ */
+function same(ax: f64, az: f64, bx: f64, bz: f64): bool {
+  return Math.abs(ax - bx) + Math.abs(az - bz) < NEARBY;
+}
+
+/** Whether a place is in one line with a side, but not on it. */
+function inLine(x: f64, z: f64, ax: f64, az: f64, alongX: f64, alongZ: f64): bool {
+  const long = alongX * alongX + alongZ * alongZ;
+  const off = alongX * (z - az) - alongZ * (x - ax);
+  if (off * off > NEARBY * NEARBY * long) {
+    return false;
+  }
+  const along = (x - ax) * alongX + (z - az) * alongZ;
+  return along < -NEARBY * long || along > long * (1.0 + NEARBY);
+}
+
+/** Which end of a side is nearer to a place: 0 its beginning, 1 its end. */
+function nearer(x: f64, z: f64, ax: f64, az: f64, alongX: f64, alongZ: f64): f64 {
+  const along = (x - ax) * alongX + (z - az) * alongZ;
+  return along * 2.0 > alongX * alongX + alongZ * alongZ ? 1.0 : 0.0;
+}
+
+/** Whether the root is an end of the stretch: it is in the piece itself then, and sees all of it. */
+function touches(node: Node): bool {
+  return same(node.x, node.z, node.leftX, node.leftZ) ||
+    same(node.x, node.z, node.rightX, node.rightZ);
+}
+
 /** Whether a place is to the left (over 0) of the way from `a` to `b`, or to its right. */
 function side(ax: f64, az: f64, bx: f64, bz: f64, x: f64, z: f64): f64 {
   return (bx - ax) * (z - az) - (bz - az) * (x - ax);
@@ -607,7 +728,7 @@ function cut(
 ): f64 {
   const wayX = endX - x;
   const wayZ = endZ - z;
-  if (Math.abs(wayX) + Math.abs(wayZ) < TINY) {
+  if (same(endX, endZ, x, z)) {
     return whole;
   }
   // How far each end of the side is to the left of the line.
