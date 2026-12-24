@@ -481,6 +481,12 @@ first; between the two what it would be is seen under the pointer or the focus. 
 | Tab | comes by once: at the day chosen, else today, else the first that can be; the two arrows of the month come before it |
 
 A day that can't be chosen gets the focus all the same, or nobody could hear that it can't; beyond `min` and `max` the focus doesn't go.
+When these or the model change from outside, the day in question goes along, and the focus with it; a range whose first end can't be chosen any more
+begins anew. With `min` after `max` all days are to be seen and none to be chosen. At the last month there is, the focus goes from its arrow to the day.
+Two months on from 31 January is 28 March: it goes from the day it is on, not from the one it came from.
+
+Nobody hears the clock, so after midnight the mark stays until something else changes: an app that stays open gives `today` from a signal, and `min` too. A calendar
+keeps its width in a narrower box, and stands out of it: 238 points for `md`, a column more with `weekNumbers`.
 
 **The field** has three parts, in the order the locale says, and a button that opens the calendar in a `Popover`.
 
@@ -503,7 +509,7 @@ the day as a text, "2026-12-24"; a range as "2026-12-24/2026-12-31".
 
 **Names and orders are the app's**: `DateLocale` has the months and weekdays, long and short, the `order` ("dmy", "mdy", "ymd"), the `separator`, `firstWeekday`,
 how many days of a year its first week has at least (4 as ISO 8601 has it, or 1), and the words a reader hears ("Next month"). `ENGLISH_DATES`, the default, is day, month,
-year with "/", and weeks from Monday, the first with 4 days. Not said by the system: that is a question for the C headers of three systems, for later.
+year with "/", and weeks from Monday, the first with 4 days. One with names missing is an error that says so. Not said by the system: that is a question for the C headers of three systems, for later.
 
 **For a reader** the month is a `status`, so a new one is told; the days a `grid` of `row`s with `columnheader`s, each a `gridcell` called "Thursday 24 December
 2026", chosen or not; the parts of the field are `spinbutton`s ("Month, December") in a `group`.

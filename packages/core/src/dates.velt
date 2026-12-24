@@ -1,7 +1,7 @@
 // core: `Dates`, a month whose days are chosen by the pointer and the keys, one or from one to another: what a calendar
 // does, without looks.
 
-import { Computed, computed, effect, Signal, signal } from "velvet-reactive";
+import { Computed, computed, effect, Signal, signal, untrack } from "velvet-reactive";
 import { Key, Mods } from "velvet-platform";
 import { Day, DayRange, Days, today } from "./day";
 import { UiEvent } from "./event";
@@ -27,6 +27,24 @@ export const SHOWN: i64 = 42;
 const FIRST: Day = { year: 1, month: 1, day: 1 };
 const LAST: Day = { year: 9999, month: 12, day: 31 };
 
+/** The later of the two, and the earlier. */
+const later = (a: Day, b: Day): Day => Days.compare(a, b) < 0 ? b : a;
+const earlier = (a: Day, b: Day): Day => Days.compare(a, b) < 0 ? a : b;
+
+/** `min` is after `max`, or both are where no days are: none can be chosen, and all can be looked at. */
+function crossed(rule: DatesRule): bool {
+  return Days.compare(later(rule.min ?? FIRST, FIRST), earlier(rule.max ?? LAST, LAST)) > 0;
+}
+
+/** The first day there is to go to, and the last. */
+function least(rule: DatesRule): Day {
+  return crossed(rule) ? FIRST : later(rule.min ?? FIRST, FIRST);
+}
+
+function most(rule: DatesRule): Day {
+  return crossed(rule) ? LAST : earlier(rule.max ?? LAST, LAST);
+}
+
 /** Days by their numbers, both in it; none when `to` is before `from`. (A class: a struct in a computed value is looked
  * through in every picture. So the signals here hold numbers too.) */
 class Span {
@@ -41,6 +59,20 @@ class Span {
 
 const NONE = new Span(0, -1);
 
+/** How far a range may go from its first end, as far as was looked: it is kept from month to month. */
+class Reach {
+  from: i64;
+  to: i64;
+  /** The next day on that side can't be chosen. */
+  low: bool = false;
+  high: bool = false;
+
+  constructor(begun: i64) {
+    this.from = begun;
+    this.to = begun;
+  }
+}
+
 /**
  * Made in a setup. `chosen` is what the parent keeps, one day as a range of one, and `choose` changes it. Its 42 days
  * have a place each that never goes, so the focus goes from place to place while months come and go.
@@ -49,14 +81,24 @@ export class Dates {
   readonly #rule: () => DatesRule;
   readonly #chosen: () => DayRange | null;
   readonly #choose: (range: DayRange) => void;
-  /** The day in question: Tab comes by it, the keys go from it, and its month is the one that is seen. */
-  readonly #at: Signal<i64>;
+  /** Where one went last. */
+  readonly #went: Signal<i64>;
+  /**
+   * The day in question: Tab comes by it, the keys go from it, and its month is the one that is seen. It is where one went, as
+   * far as `min` and `max` let it now: they may have moved since.
+   */
+  readonly #at: Computed<i64>;
+  /** The focus is on a day. */
+  #held: bool = false;
+  /** The day in question as the focus knows it. */
+  #seen: i64;
   /** The first end of a range that has no other yet. */
   readonly #anchor: Signal<i64 | null> = signal<i64 | null>(null);
   /** The day that would be the other end: under the pointer, or where the keys went. */
   readonly #over: Signal<i64 | null> = signal<i64 | null>(null);
   readonly #month: Computed<i64>;
   readonly #start: Computed<i64>;
+  readonly #reach: Computed<Reach | null>;
   readonly #fence: Computed<Span>;
   readonly #span: Computed<Span>;
   /** What was chosen last, as this knows it: another one comes from outside. */
@@ -79,12 +121,23 @@ export class Dates {
     }
     const has = chosen();
     this.#known = has;
-    this.#at = signal<i64>(Days.number(this.#within(has?.from ?? now ?? today())));
+    this.#went = signal<i64>(Days.number(has?.from ?? now ?? today()));
+    this.#at = computed(() => Days.number(this.#within(Days.from(this.#went.value))));
+    this.#seen = untrack(() => this.#at.value);
     this.#month = computed(() => {
       const { year, month } = this.at;
       return year * 12 + month - 1;
     });
     this.#start = computed(() => Days.number(Days.weekStart(this.month, this.#rule().first)));
+    this.#reach = computed(() => {
+      const anchor = this.#anchor.value;
+      if (anchor === null) {
+        return null;
+      }
+      // Asked here for what the app's function reads: another answer of it begins this anew.
+      const _ = this.#rule().disabled(Days.from(anchor));
+      return new Reach(anchor);
+    });
     this.#fence = computed(() => this.#fenceNow());
     this.#span = computed(() => this.#spanNow());
     effect(() => {
@@ -93,7 +146,24 @@ export class Dates {
         this.#known = next;
         this.#anchor.value = null;
         if (next !== null) {
-          this.#go(next.from);
+          this.#went.value = Days.number(next.from);
+        }
+      }
+    });
+    effect(() => {
+      // Its first end can't be chosen any more, or nothing can: so there is no range to come.
+      const anchor = this.#anchor.value;
+      if (anchor !== null && (this.#rule().still || this.#no(Days.from(anchor)))) {
+        const _ = this.giveUp();
+      }
+    });
+    effect(() => {
+      // The place that has the focus has another day now, by no key and no press: the focus goes along.
+      const [at, _] = [this.#at.value, this.#start.value];
+      if (at !== this.#seen) {
+        this.#seen = at;
+        if (this.#held) {
+          this.focus();
         }
       }
     });
@@ -122,13 +192,17 @@ export class Dates {
 
   /** It is before `min` or after `max`: the focus doesn't go there. */
   beyond(d: Day): bool {
-    const { min, max } = this.#rule();
-    return Days.compare(d, min ?? FIRST) < 0 || Days.compare(d, max ?? LAST) > 0;
+    const [min, max] = [least(this.#rule()), most(this.#rule())];
+    return Days.compare(d, min) < 0 || Days.compare(d, max) > 0;
+  }
+
+  #no(d: Day): bool {
+    return this.beyond(d) || crossed(this.#rule()) || this.#rule().disabled(d);
   }
 
   /** It can't be chosen: as the other end of a range neither when one between the two can't be. */
   off(d: Day): bool {
-    if (this.beyond(d) || this.#rule().disabled(d)) {
+    if (this.#no(d)) {
       return true;
     }
     const n = Days.number(d);
@@ -157,34 +231,36 @@ export class Dates {
 
   /** To `d`, as far as `min` and `max` let it. */
   #go(d: Day): void {
-    this.#at.value = Days.number(this.#within(d));
+    this.#went.value = Days.number(this.#within(d));
+    this.#seen = this.#went.peek();
   }
 
   #within(d: Day): Day {
-    const { min, max } = this.#rule();
-    if (Days.compare(d, min ?? FIRST) < 0) {
-      return min ?? FIRST;
+    const [min, max] = [least(this.#rule()), most(this.#rule())];
+    if (Days.compare(d, min) < 0) {
+      return min;
     }
-    return Days.compare(d, max ?? LAST) > 0 ? max ?? LAST : d;
+    return Days.compare(d, max) > 0 ? max : d;
   }
 
   /** How far a range may go from its first end, as far as is seen. */
   #fenceNow(): Span {
-    const anchor = this.#anchor.value;
-    const disabled = this.#rule().disabled;
-    if (anchor === null) {
+    const reach = this.#reach.value;
+    if (reach === null) {
       return NONE;
     }
-    const [first, begun]: [i64, i64] = [this.#start.value, anchor];
+    const disabled = this.#rule().disabled;
+    const first = this.#start.value;
     const last = first + SHOWN - 1;
-    let [from, to] = [begun, begun];
-    while (from > first && !disabled(Days.from(from - 1))) {
-      from -= 1;
+    while (reach.from > first && !reach.low) {
+      reach.low = disabled(Days.from(reach.from - 1));
+      reach.from -= reach.low ? 0 : 1;
     }
-    while (to < last && !disabled(Days.from(to + 1))) {
-      to += 1;
+    while (reach.to < last && !reach.high) {
+      reach.high = disabled(Days.from(reach.to + 1));
+      reach.to += reach.high ? 0 : 1;
     }
-    return new Span(from, to);
+    return new Span(reach.from, reach.to);
   }
 
   #spanNow(): Span {
@@ -197,7 +273,7 @@ export class Dates {
     return other < anchor ? new Span(other, anchor) : new Span(anchor, other);
   }
 
-  /** `d` is pressed. */
+  /** `d` is pressed: it has the focus, where it is now, as one of another month has moved. */
   press(d: Day): void {
     if (this.beyond(d)) {
       return;
@@ -206,7 +282,9 @@ export class Dates {
     const off = this.off(d);
     this.#over.value = null;
     const n = Days.number(d);
-    this.#at.value = n;
+    this.#go(d);
+    // (Before anybody hears of the choice: they may want the focus elsewhere.)
+    this.focus();
     if (still || off) {
       return;
     }
@@ -221,6 +299,16 @@ export class Dates {
     this.#known = next;
     this.#anchor.value = null;
     this.#choose(next);
+  }
+
+  /** `d` is the first end of a range that waits for the other. */
+  waits(d: Day): bool {
+    return this.#anchor.value === Days.number(d);
+  }
+
+  /** The focus came to one of the days, or left them. */
+  holds(now: bool): void {
+    this.#held = now;
   }
 
   /** The pointer is on `d` now, or on none: a range that waits for its other end shows how it would be. */
@@ -256,16 +344,17 @@ export class Dates {
     this.boxes[place].current?.focus(options);
   }
 
+  /** A key, with the focus on anything of the calendar: Escape gives up a range that has one end only. */
+  escape(e: UiEvent): void {
+    if (e.key === Key.Escape && e.mods === 0 && this.giveUp()) {
+      e.stop();
+    }
+  }
+
   /** A key, with the focus on a day. (Enter and Space press it by themselves.) */
   key(e: UiEvent): void {
     const [at, shift] = [this.at, (e.mods & Mods.Shift) !== 0];
     if ((e.mods & ~Mods.Shift) !== 0) {
-      return;
-    }
-    if (e.key === Key.Escape) {
-      if (this.giveUp()) {
-        e.stop();
-      }
       return;
     }
     const to = this.#goes(e.key, at, shift);
