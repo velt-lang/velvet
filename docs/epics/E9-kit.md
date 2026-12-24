@@ -253,7 +253,8 @@ wants none.
 
 A choice adds an item or takes it away, and the list stays open. Escape, Tab and a press elsewhere close it and undo nothing.
 What is chosen and isn't among the `items` any more, as when a server filters them, stays chosen. A `Field`'s `validate` is
-given their keys with commas, or null.
+given their keys with commas, or null. A value that the app's array has twice is shown once; the array stays as it is until that one
+is taken away, which takes both.
 
 A closed `MultiSelect` shows the labels with commas, or what the slot `value` draws. A letter opens it at the item that it finds:
 choosing what one doesn't see might take it away. Alt+Up only closes it. For a reader the box has the labels as its value.

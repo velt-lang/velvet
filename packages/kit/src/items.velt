@@ -102,14 +102,14 @@ export struct Pick {
 
 /** What is done with a list of several, by who knows its type. An array of the app's is never changed in place. */
 export struct Several {
-  /** What is in it, in the order it was chosen. */
+  /** What is in it, in the order it was chosen; what is in it twice, once. */
   readonly of: (value: any) => Pick[];
   /** With the item at its end, or without it when it was in it. */
   readonly turned: (value: any, item: i64) => any;
   /** An empty one. */
   readonly none: () => any;
-  /** Without the one at this place. */
-  readonly without: (value: any, at: i64) => any;
+  /** Without the one with this key, however often it was in it. */
+  readonly without: (value: any, key: string) => any;
   /** What is chosen as the app draws it in a `MultiSelect`, or null: the texts. */
   readonly drawn: ((value: any) => Element) | null;
 }
@@ -162,35 +162,87 @@ export function itemsOf<T, V>(p: EitherProps<T, V>, many: bool): Items {
   };
 }
 
-/** `value`: what a model holds of an item; `rowOf`: the row of that. */
+/** So many may be chosen until their rows are looked up by what they say. */
+const FEW: i64 = 8;
+
+/** `rowOf`: the row of what a model holds of an item. */
 function severalOf<T, V>(
   p: EitherProps<T, V>,
   rows: Row[],
   labelOf: (item: T) => string,
   rowOf: (value: any) => i64,
 ): Several {
-  const [items, valueOf, keyOf] = [p.items, p.itemValue, p.itemKey];
+  const [items, valueOf, keyOf, show] = [p.items, p.itemValue, p.itemKey, p.slots?.value];
   const listOf = (value: any): V[] => value === null || value === undefined ? [] : value as V[];
-  const show = p.slots?.value;
+  const says = (v: V): string => {
+    if (valueOf !== undefined) {
+      return `${v}`;
+    }
+    const item = v as any as T;
+    return keyOf !== undefined ? keyOf(item) : labelOf(item);
+  };
+  // The first row that says so. Only made for many: looking through all rows for each of them takes long.
+  const byText: Map<string, i64>[] = [];
+  const looksUp = (list: V[]): void => {
+    if (list.length <= FEW || byText.length > 0) {
+      return;
+    }
+    const all = new Map<string, i64>();
+    rows.forEach((r, at) => {
+      if (r.item >= 0) {
+        const text = valueOf === undefined ? r.key : `${valueOf(items[r.item])}`;
+        if (!all.has(text)) {
+          all.set(text, at as i64);
+        }
+      }
+    });
+    byText.push(all);
+  };
+  const find = (v: V, said: string): i64 => {
+    if (byText.length === 0) {
+      return rowOf(v);
+    }
+    const at = byText[0].get(said);
+    if (at === undefined) {
+      return -1;
+    }
+    // Two that aren't the same may say the same.
+    const known = valueOf === undefined && keyOf !== undefined;
+    const held: any = valueOf === undefined ? items[rows[at].item] : valueOf(items[rows[at].item]);
+    return known || held === v ? at : rowOf(v);
+  };
+  const keyFor = (v: V): string => {
+    const said = says(v);
+    const row = find(v, said);
+    return row >= 0 ? rows[row].key : `gone ${said}`;
+  };
+  const without = (list: V[], key: string): V[] => {
+    looksUp(list);
+    return list.filter((v) => keyFor(v) !== key);
+  };
   return {
-    of: (value) => listOf(value).map((v): Pick => {
-      const row = rowOf(v);
-      const said =
-        valueOf !== undefined
-          ? `${v}`
-          : keyOf !== undefined ? keyOf(v as any as T) : labelOf(v as any as T);
-      return row >= 0
-        ? { row, key: rows[row].key, text: rows[row].text, said }
-        : {
-          row,
-          key: `gone ${said}`,
-          text: valueOf !== undefined ? said : labelOf(v as any as T),
-          said,
-        };
-    }),
+    of: (value) => {
+      const list = listOf(value);
+      looksUp(list);
+      const had = new Set<string>();
+      const picks: Pick[] = [];
+      for (const v of list) {
+        const said = says(v);
+        const row = find(v, said);
+        const key = row >= 0 ? rows[row].key : `gone ${said}`;
+        if (!had.has(key)) {
+          had.add(key);
+          const text =
+            row >= 0 ? rows[row].text : valueOf !== undefined ? said : labelOf(v as any as T);
+          picks.push({ row, key, text, said });
+        }
+      }
+      return picks;
+    },
     turned: (value, item) => {
-      const [list, at] = [listOf(value), rows.findIndex((r) => r.item === item) as i64];
-      const left = list.filter((v) => rowOf(v) !== at);
+      const list = listOf(value);
+      const row = rows.find((r) => r.item === item);
+      const left = without(list, row?.key ?? "");
       if (left.length === list.length) {
         left.push(valueOf === undefined ? items[item] as any as V : valueOf(items[item]));
       }
@@ -200,7 +252,7 @@ function severalOf<T, V>(
       const none: V[] = [];
       return none;
     },
-    without: (value, at) => listOf(value).filter((_, i) => i !== at),
+    without: (value, key) => without(listOf(value), key),
     drawn: show === undefined ? null : (value) => show(listOf(value)),
   };
 }
@@ -248,8 +300,8 @@ export class Chosen {
   readonly #model: () => Model<any> | undefined;
   readonly #items: () => Items;
   readonly #picks: Computed<Pick[]>;
-  /** The texts of what was chosen while it was among the items: `said` and text by turns. */
-  #known: string[] = [];
+  /** The texts of what was chosen while it was among the items, by what is `said` of it. */
+  #known: Map<string, string> = new Map<string, string>();
 
   constructor(first: any, model: () => Model<any> | undefined, items: () => Items) {
     this.#own = signal<Held>(new Held(first));
@@ -270,10 +322,14 @@ export class Chosen {
     }
     const known = this.#known;
     const all = several.of(this.value).map((p): Pick => {
-      const at = known.indexOf(p.said);
-      return p.row >= 0 || at < 0 ? p : { ...p, text: known[at + 1] };
+      const text = p.row >= 0 ? undefined : known.get(p.said);
+      return text === undefined ? p : { ...p, text };
     });
-    this.#known = all.flatMap((p) => [p.said, p.text]);
+    const texts = new Map<string, string>();
+    for (const p of all) {
+      texts.set(p.said, p.text);
+    }
+    this.#known = texts;
     return all;
   }
 
@@ -316,7 +372,7 @@ export class Chosen {
 
   /** Of several: the one at this place isn't chosen any more. */
   drop(at: i64): void {
-    this.#write(this.#items().several!.without(this.value, at));
+    this.#write(this.#items().several!.without(this.value, this.picks[at].key));
   }
 
   /** Nothing is, any more. */
