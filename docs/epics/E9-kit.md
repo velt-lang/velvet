@@ -29,6 +29,7 @@ The names are those of SignalX's `zero`, which splits things as we do: behaviour
 - **An app changes a look in three steps, each only if the one before isn't enough:** a theme of its own
   (`{ ...LIGHT, primary, radius: 2.0 }`), then `looks` on `ThemeProvider` for all of a kind, then `style` on one. For
   something else altogether it takes core's behaviour and draws it itself.
+- **A `Look` can't be changed in place:** it is a struct. Another one is `{ ...look, size: "sm" }`.
 
 ## Names, and where we differ from `zero`
 
