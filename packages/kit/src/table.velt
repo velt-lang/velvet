@@ -14,6 +14,7 @@ import {
   Key,
   mainModifier,
   mix,
+  Model,
   Mods,
   Ref,
   ref,
@@ -23,7 +24,8 @@ import {
   UiElement,
   UiEvent,
 } from "velvet";
-import { Hue, ink, ring, Size, SOFT, SOFT_HOVER, step, textSize } from "./hue";
+import { Hue, ink, ring, Size, SOFT, soft, SOFT_HOVER, SOFT_PRESSED, step, textSize } from "./hue";
+import { chevronOf } from "./select";
 import { Look, over, Skin, useSkin } from "./skin";
 
 export type TableColumn<T> = {
@@ -33,6 +35,8 @@ export type TableColumn<T> = {
   /** In points. */
   width: f64;
   align?: "start" | "center" | "end";
+  /** A press on its title, or a key there, asks for the rows in its order: `model:sort`. */
+  sortable?: bool;
   /** What stands in it: a text, which costs least, or any element. */
   text?: (item: T, row: i64) => string;
   cell?: (item: T, row: i64) => Element;
@@ -49,6 +53,9 @@ export function isChosen(chosen: TableChosen, key: string): bool {
   return chosen.keys.includes(key) !== chosen.all;
 }
 
+/** The column the rows are in the order of, and which way. */
+export type TableSort = { key: string; direction: "ascending" | "descending" };
+
 /** How many rows can be chosen. */
 export type TableSelection = "none" | "one" | "many";
 
@@ -59,6 +66,10 @@ type LookProps = {
   selection?: TableSelection;
   color?: Hue;
   size?: Size;
+  /** From "descending" a title goes to "ascending" again ("two", when not said), or first to none ("three"). */
+  sortCycle?: "two" | "three";
+  /** What the row of titles is called, for a reader: "Titles" when not said. */
+  titlesLabel?: string;
   /** The table's name, for a reader. */
   label?: string;
   /** It needs a size: its own, or by `grow` or what it is in. */
@@ -78,6 +89,19 @@ export type TableProps<T> = LookProps & {
    */
   onRowPress?: (item: T) => void;
   onValueChange?: (chosen: TableChosen) => void;
+  /**
+   * In which order the rows are asked for; null: as they are. The table never sorts: the app gives it `items` in that order,
+   * from a `computed` of what it has and the order, so that it sorts once and not in each render:
+   *
+   * ```tsx
+   * const sorted = computed(() => state.sort === null ? orders : orders.toSorted(byColumn(state.sort)));
+   * ```
+   *
+   * That holds the window up while it runs: a million rows take about 0.3 seconds by a number and 0.8 by a text (release, on a
+   * Linux server), ten thousand a few milliseconds.
+   */
+  "model:sort"?: () => TableSort | null;
+  onSortChange?: (sort: TableSort | null) => void;
 };
 
 /** The rows without the type of their items. */
@@ -125,6 +149,21 @@ function titleOf(skin: Skin, look: Look): Style {
   return skin.style(`table title ${look.size}`, (t, looks) => {
     const base: Style = { color: t.muted, fontWeight: 600, textWrap: "nowrap", maxLines: 1 };
     return looks.tableTitle?.(base, look) ?? base;
+  });
+}
+
+/** The chevron of a `Select` turned round: the smallest is at the top. */
+const UPWARDS: Style = { rotate: 225.0, translate: { y: 1.0 } };
+
+function sorterOf(skin: Skin, look: Look): Style {
+  return skin.style(`table sorter ${look.color} ${look.size}`, (t) => {
+    const fill = ink(t, look.color).fill;
+    return {
+      gap: t.space,
+      alignSelf: "stretch",
+      hover: { background: soft(t, fill, SOFT) },
+      pressed: { background: soft(t, fill, SOFT_PRESSED) },
+    };
   });
 }
 
@@ -291,9 +330,104 @@ function rowAfter(key: i32, row: i64, count: i64, page: i64): i64 {
   return -1;
 }
 
+/** The titles that sort, and the one that is meant while the head has the focus. */
+class Sorting {
+  /** The keys of the columns that can be sorted by. */
+  keys: string[] = [];
+  cycle: "two" | "three" = "two";
+  name: string = "Titles";
+  /** Brings a title into view: the columns that aren't seen don't exist. */
+  show: (key: string) => void = (_) => {};
+  readonly meant: Signal<string | null> = signal<string | null>(null);
+  /** The head has the focus by a key: then the title that is meant shows. */
+  readonly shows: Signal<bool> = signal(false);
+  readonly title: Ref<UiElement> = ref<UiElement>();
+  readonly #read: () => TableSort | null;
+  readonly #write: (sort: TableSort | null) => void;
+
+  constructor(read: () => TableSort | null, write: (sort: TableSort | null) => void) {
+    [this.#read, this.#write] = [read, write];
+  }
+
+  of(key: string): "ascending" | "descending" | null {
+    const now = this.#read();
+    return now !== null && now.key === key ? now.direction : null;
+  }
+
+  press(key: string): void {
+    this.meant.value = key;
+    switch (this.of(key)) {
+      case null:
+        this.#write({ key, direction: "ascending" });
+        break;
+      case "ascending":
+        this.#write({ key, direction: "descending" });
+        break;
+      case "descending":
+        this.#write(this.cycle === "three" ? null : { key, direction: "ascending" });
+        break;
+    }
+  }
+
+  focus(inside: bool, shows: bool): void {
+    this.shows.value = inside && shows;
+    const meant = this.meant.peek();
+    if (inside && (meant === null || !this.keys.includes(meant)) && this.keys.length > 0) {
+      this.meant.value = this.keys[0];
+    }
+    const now = this.meant.peek();
+    if (inside && shows && now !== null) {
+      this.show(now);
+    }
+  }
+
+  key(e: UiEvent): void {
+    const at: i64 = this.keys.indexOf(this.meant.peek() ?? "") as i64;
+    const last = (this.keys.length as i64) - 1;
+    let to: i64 = -1;
+    if (at < 0 || e.mods !== 0) {
+      return;
+    }
+    switch (e.key) {
+      case Key.Left:
+        to = at > 0 ? at - 1 : 0;
+        break;
+      case Key.Right:
+        to = at < last ? at + 1 : last;
+        break;
+      case Key.Home:
+        to = 0;
+        break;
+      case Key.End:
+        to = last;
+        break;
+      case Key.Space:
+      case Key.Enter:
+        this.press(this.keys[at]);
+        break;
+      default:
+        return;
+    }
+    if (to >= 0) {
+      this.meant.value = this.keys[to];
+      this.show(this.keys[to]);
+    }
+    e.stop();
+  }
+}
+
+class HeldSort {
+  readonly value: TableSort | null;
+
+  constructor(value: TableSort | null) {
+    this.value = value;
+  }
+}
+
 /** What the grid is given to look and act as a table. */
 class Drawing {
   readonly choice: Choice;
+  readonly sorting: Sorting;
   readonly handle: Ref<DataGridHandle> = ref<DataGridHandle>();
   /** The row that is meant, for a reader. */
   readonly meant: Ref<UiElement> = ref<UiElement>();
@@ -303,8 +437,15 @@ class Drawing {
   /** The box itself has the focus, and nothing in a row. */
   #focused: bool = false;
 
-  constructor(choice: Choice, skin: Computed<Skin>, chosen: Computed<Marked>, look: Look) {
-    [this.choice, this.#skin, this.#chosen, this.look] = [choice, skin, chosen, look];
+  constructor(
+    choice: Choice,
+    sorting: Sorting,
+    skin: Computed<Skin>,
+    chosen: Computed<Marked>,
+    look: Look,
+  ) {
+    [this.choice, this.sorting] = [choice, sorting];
+    [this.#skin, this.#chosen, this.look] = [skin, chosen, look];
   }
 
   get high(): f64 {
@@ -325,6 +466,56 @@ class Drawing {
 
   cellLook(align: "start" | "center" | "end"): Style {
     return cellOf(this.#skin.value, this.look, align);
+  }
+
+  /** The box of a title that sorts. (In the head's own render: when it changes, no row renders.) */
+  sorter(key: string, text: string, style: Style): Element {
+    const { sorting, look } = this;
+    const skin = this.#skin.value;
+    const [direction, meant] = [sorting.of(key), sorting.meant.value === key];
+    const arrow = chevronOf(skin, look);
+    const sign = direction !== null && (
+      <view key="sign" style={direction === "ascending" ? over(arrow, UPWARDS) : arrow} />
+    );
+    // Before a title at the end of its column: that stays above what is under it.
+    const atEnd = style.justify === "end";
+    return (
+      <view
+        key={key}
+        ref={meant ? sorting.title : undefined}
+        sorted={direction ?? undefined}
+        focusable={false}
+        onPress={() => sorting.press(key)}
+        style={over(over(style, sorterOf(skin, look)), {
+          background:
+            meant && sorting.shows.value
+              ? soft(look.theme, ink(look.theme, look.color).fill, SOFT_HOVER)
+              : undefined,
+        })}
+      >
+        {atEnd && sign}
+        {this.title(text)}
+        {!atEnd && sign}
+      </view>
+    );
+  }
+
+  /** The box of the heads. */
+  heads(cells: Element, style: Style): Element {
+    const sorting = this.sorting;
+    return (
+      <view
+        style={style}
+        focusable={sorting.keys.length > 0}
+        label={sorting.keys.length > 0 ? sorting.name : undefined}
+        activeItem={sorting.title}
+        onFocus={(e) => sorting.focus(true, e.focusVisible)}
+        onBlur={() => sorting.focus(false, false)}
+        onKey={(e) => sorting.key(e)}
+      >
+        {cells}
+      </view>
+    );
   }
 
   title(text: string): Element {
@@ -476,6 +667,13 @@ const Fast = component<{ drawing: Drawing; name: string; base: Style }>(
 );
 
 type UntypedProps = LookProps & Define.Model<TableChosen> & {
+  // (`Define.Model<"sort", TableSort | null>`: Velt can't take that apart yet, velt #934.)
+  "model:sort"?: () => TableSort | null;
+  sort?: Model<TableSort | null>;
+  /** The keys of all columns, and of those that sort. */
+  names: string[];
+  sortable: string[];
+  onSortChange?: (sort: TableSort | null) => void;
   rows: Rows;
   grid: (d: Drawing) => Element;
   onValueChange?: (chosen: TableChosen) => void;
@@ -495,16 +693,45 @@ const Untyped = component<UntypedProps>(
       }
       props.onValueChange?.(chosen);
     });
+    const ownSort = signal<HeldSort>(new HeldSort(null));
+    const sorting = new Sorting(
+      () => {
+        const model = props.sort;
+        return model === undefined ? ownSort.value.value : model.value;
+      },
+      (sort) => {
+        const model = props.sort;
+        if (model === undefined) {
+          ownSort.value = new HeldSort(sort);
+        } else {
+          model.value = sort;
+        }
+        props.onSortChange?.(sort);
+      },
+    );
     const lookNow = (): Look => ({
       theme: skin.value.theme,
       color: props.color ?? "primary",
       variant: "soft",
       size: props.size ?? "md",
     });
-    const drawing = new Drawing(choice, skin, computed(() => new Marked(read())), lookNow());
+    const drawing = new Drawing(
+      choice,
+      sorting,
+      skin,
+      computed(() => new Marked(read())),
+      lookNow(),
+    );
     return () => {
       drawing.look = lookNow();
       choice.rows = props.rows;
+      sorting.keys = props.sortable;
+      sorting.cycle = props.sortCycle ?? "two";
+      sorting.name = props.titlesLabel ?? "Titles";
+      const names = props.names;
+      sorting.show = (key) => {
+        drawing.handle.current?.scrollToColumn(names.indexOf(key) as i64);
+      };
       choice.selection = props.selection ?? "none";
       return props.grid(drawing);
     };
@@ -528,6 +755,9 @@ const Untyped = component<UntypedProps>(
  *   style={{ grow: 1.0 }}
  * />
  * ```
+ *
+ * A title that is `sortable` sorts by a press, or by Space and Enter: Tab comes by the titles once, and Left, Right, Home and End
+ * go from one to another.
  *
  * Up, Down, Page Up, Page Down, Home and End go from row to row, Left and Right a column on. Space chooses, with "many" one more
  * or one less; with Shift the keys choose all from where one began. Control and A (Command on a Mac) chooses all, Escape none.
@@ -555,13 +785,21 @@ export function Table<T>(p: TableProps<T>): Element {
                 text: c.text,
                 cell: c.cell,
                 style: draw.cellLook(c.align ?? "start"),
-                head: c.title === undefined ? undefined : () => draw.title(c.title ?? ""),
+                head:
+                  c.title === undefined || c.sortable === true
+                    ? undefined
+                    : () => draw.title(c.title ?? ""),
+                renderHead:
+                  c.sortable === true
+                    ? (style) => draw.sorter(c.key, c.title ?? c.key, style)
+                    : undefined,
               }) as DataGridColumn<T>,
           )}
           fixed={p.fixedColumns}
           itemSize={draw.high}
           renderRow={(_, row, cells, style) => draw.row(row, cells, style)}
           renderFixed={(_, row, cells, style) => draw.fast(row, cells, style)}
+          renderHeads={(cells, style) => draw.heads(cells, style)}
           headStyle={draw.headLook}
           fixedStyle={draw.stays}
           style={draw.box(p.style)}
@@ -576,6 +814,12 @@ export function Table<T>(p: TableProps<T>): Element {
         />
       )}
       selection={p.selection}
+      names={columns.map((c) => c.key)}
+      titlesLabel={p.titlesLabel}
+      sortable={columns.filter((c) => c.sortable === true).map((c) => c.key)}
+      sortCycle={p.sortCycle}
+      model:sort={p["model:sort"]}
+      onSortChange={p.onSortChange}
       color={p.color}
       size={p.size}
       model={p.model}
