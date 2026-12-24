@@ -50,6 +50,11 @@ static int counted(Display *d, Window of_it, Atom name, long from, long most, Bo
   answers++;
   return real(d, of_it, name, from, most, gone_then, type, is, bits, n, left, all);
 }
+static __typeof__(XTranslateCoordinates) *really;
+static int counted_place(Display *d, Window from, Window to, int x, int y, int *x_there, int *y_there, Window *child) {
+  answers++;
+  return really(d, from, to, x, y, x_there, y_there, child);
+}
 static int states_of(vui_window *w) {
   unsigned long n;
   unsigned long *all = longs(of(w)->window, atoms[NET_WM_STATE], XA_ATOM, &n);
@@ -93,6 +98,7 @@ int main(void) {
 
   // In the lower right corner, as large as its content: with the frame it would hang out. It asks how large that is, and is
   // moved once, before it is seen.
+  __typeof__(XSendEvent) *send = x_XSendEvent;
   x_XSendEvent = heard;
   vui_window *w = vui_window_open("one", 600, 470, 200, 100, 0, 0), *bare = vui_window_open("two", 600, 470, 200, 100, 2, 0);
   vui_window *middle = vui_window_open("three", NAN, NAN, 200, 100, 0, 0);
@@ -165,6 +171,19 @@ int main(void) {
   }
   HOLDS(vui_window_x(middle) == 97 && vui_window_width(middle) == 299);
   if (answers) wrong = 1, printf("asked %d times in 100 steps\n", answers);
+  // Moved by the window manager, which says so itself.
+  really = x_XTranslateCoordinates;
+  x_XTranslateCoordinates = counted_place;
+  places();
+  for (int i = 0; i < 100; i++) {
+    XEvent e = {.xconfigure = {.type = ConfigureNotify, .display = display, .event = of(middle)->window,
+                               .window = of(middle)->window, .x = 300 + i, .y = 450, .width = 299, .height = 100}};
+    send(display, of(middle)->window, False, StructureNotifyMask, &e);
+    settle_all();
+  }
+  PLACES("at 397,50; ");
+  if (answers) wrong = 1, printf("asked %d times in 100 moves\n", answers);
+  x_XTranslateCoordinates = really;
   x_XGetWindowProperty = real;
 
   vui_window_close(middle);

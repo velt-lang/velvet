@@ -314,12 +314,15 @@ static void on_raw(XIRawEvent *e) {
 
 // --- what the window manager says
 
+static void is_at(vui_window *w, int x, int y) {
+  if (of(w)->mapped) vui_told_place(w, (x - of(w)->left) / scale, (y - of(w)->top) / scale);
+}
 static void look_at_place(vui_window *w) {
   Window child;
   int x = 0, y = 0;
-  if (of(w)->mapped) x_XTranslateCoordinates(display, of(w)->window, root, 0, 0, &x, &y, &child);
-  else return;
-  vui_told_place(w, (x - of(w)->left) / scale, (y - of(w)->top) / scale);
+  if (!of(w)->mapped) return;
+  x_XTranslateCoordinates(display, of(w)->window, root, 0, 0, &x, &y, &child);
+  is_at(w, x, y);
 }
 void vui_x11_corner(vui_window *w, double *x, double *y) {
   *x = w->x + of(w)->left / scale;
@@ -477,7 +480,10 @@ static void on_event(XEvent *e) {
       look_at_area();
       if (changed && may_be_large(w, of(w)->wide, of(w)->high)) look_at_state(w); // whether this is its own size
       vui_told_size(w, e->xconfigure.width / scale, e->xconfigure.height / scale, scale);
-      look_at_place(w);
+      // The window manager's own word has the place on the screen, which is all that comes while a window is dragged. The
+      // server's is counted from the frame around the window.
+      if (e->xconfigure.send_event) is_at(w, e->xconfigure.x, e->xconfigure.y);
+      else look_at_place(w);
       if (changed) turned(w, 0);
       break;
     case PropertyNotify:
