@@ -66,6 +66,9 @@ dev test elsewhere; is "one without a test for this system is well" 0 '^elsewher
 dev check unbuilt; is "a package that doesn't build" 1 '^FAIL check unbuilt'
 "$work/scripts/mutate.sh" packages/names > "$work/out" 2>&1; code=$?
 is "a break that doesn't build" 1 '^STALE names: ""a" \+ b" does not compile' '^ok    names: "a \+ b" -> "a - b" is noticed'
+echo 'command() { [ "${2:-}" != rsync ] && builtin command "$@"; }' > "$work/bare"
+BASH_ENV=$work/bare "$work/scripts/mutate.sh" packages/clean > "$work/out" 2>&1; code=$?
+is "mutate.sh without rsync says so" 1 '^mutate\.sh: it needs rsync'
 "$work/scripts/mutate.sh" packages/clean > "$work/out" 2>&1; code=$?
 is "breaks that are all noticed and leave nothing" 0 '^ok    clean: "a \+ b" -> "a - b" is noticed'
 # On Windows neither is seen yet (limit-windows.cs).

@@ -9,6 +9,7 @@
 # tests pass is refused, and a break that leaves a program running is bad (LEFT), also when it is noticed.
 # $JOBS (3) at once; $LIMIT gives each run another time than 60 s unchanged and 90 s with a break.
 set -uo pipefail
+command -v rsync > /dev/null || { echo "mutate.sh: it needs rsync, which isn't here: install it first" >&2; exit 1; }
 cd "$(dirname "$0")/.."; source scripts/env.sh
 export ROOT=$PWD WORK; WORK=$(mktemp -d); trap 'rm -rf "$WORK"' EXIT
 # A log of `velt test` with its files named from the repo's folder on, and with /, as they are in every copy; also those that
