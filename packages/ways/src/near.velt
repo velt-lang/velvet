@@ -29,11 +29,17 @@ export class Near {
   /** The first in each square, by a number made of its place; and the next in the same. */
   readonly #first: i32[] = [];
   readonly #next: i32[] = [];
+  /** The square each is in. */
+  readonly #inX: i32[] = [];
+  readonly #inZ: i32[] = [];
+  #turn: i64 = 0;
+  #rows: i64 = -1;
   readonly #count: i32[] = [];
   readonly #near: i32[] = [];
   readonly #far: f64[] = [];
 
-  fill(all: readonly Walker[], rounds: readonly Round[], height: f64): void {
+  /** `rows`: another number when somebody came or went, or was put elsewhere. */
+  fill(all: readonly Walker[], rounds: readonly Round[], height: f64, rows: i64): void {
     const walkers = all.length as i64;
     const size = walkers + (rounds.length as i64);
     while ((this.x.length as i64) < size) {
@@ -50,10 +56,11 @@ export class Near {
       this.walks.push(false);
       this.#away.push(false);
       this.#next.push(-1);
+      this.#inX.push(0);
+      this.#inZ.push(0);
     }
     while ((this.#count.length as i64) < walkers) {
       this.#count.push(0);
-      this.#far.push(0.0);
       for (let n: i64 = 0; n < NEAREST; n++) {
         this.#near.push(-1);
         this.#far.push(0.0);
@@ -84,7 +91,11 @@ export class Near {
       this.wantX[i] = r.velocity.x;
       this.wantZ[i] = r.velocity.z;
     }
-    for (let i: i64 = 0; i < walkers; i++) {
+    // Of each every other step: who is near changes slowly, and where they are is read anew. All of them when the rows are others'.
+    this.#turn = 1 - this.#turn;
+    const whole = this.#rows !== rows;
+    this.#rows = rows;
+    for (let i = whole ? 0 : this.#turn; i < walkers; i += whole ? 1 : 2) {
       this.#around(i, height);
     }
   }
@@ -99,7 +110,9 @@ export class Near {
     this.yields[i] = yields;
     this.moved[i] = moved;
     this.#away[i] = away;
-    const s = this.#square(Math.floor(at.x / RANGE) as i64, Math.floor(at.z / RANGE) as i64);
+    this.#inX[i] = Math.floor(at.x / RANGE) as i32;
+    this.#inZ[i] = Math.floor(at.z / RANGE) as i32;
+    const s = this.#square(this.#inX[i], this.#inZ[i]);
     this.#next[i] = this.#first[s];
     this.#first[s] = i as i32;
   }
@@ -110,9 +123,9 @@ export class Near {
     this.z[i] = at.z;
   }
 
-  #square(x: i64, z: i64): i64 {
+  #square(x: i32, z: i32): i64 {
     // (Two large odd numbers, so that squares beside each other are far apart; the length is a power of 2.)
-    return (x * 73856093 ^ z * 19349663) & ((this.#first.length as i64) - 1);
+    return ((x as i64) * 73856093 ^ (z as i64) * 19349663) & ((this.#first.length as i64) - 1);
   }
 
   /** The nearest around walker `i`, the nearest first; of two alike the one with the lower number. */
@@ -121,51 +134,58 @@ export class Near {
     if (!this.yields[i]) {
       return;
     }
-    const [x, z] = [this.x[i], this.z[i]];
-    const [squareX, squareZ] = [Math.floor(x / RANGE) as i64, Math.floor(z / RANGE) as i64];
+    // (This runs for thousands of pairs in a step: the arrays by name, and no root and no `floor` for each.)
+    const placeX = this.x;
+    const placeY = this.y;
+    const placeZ = this.z;
+    const away = this.#away;
+    const inX = this.#inX;
+    const inZ = this.#inZ;
+    const next = this.#next;
+    const near = this.#near;
+    const all = this.#far;
+    const x = placeX[i];
+    const y = placeY[i];
+    const z = placeZ[i];
     const begin = i * NEAREST;
+    const half = height * 0.5;
     let count: i64 = 0;
-    for (let dz: i64 = -1; dz <= 1; dz++) {
-      for (let dx: i64 = -1; dx <= 1; dx++) {
-        for (
-          let k = this.#first[this.#square(squareX + dx, squareZ + dz)]; k >= 0; k = this.#next[k]
-        ) {
-          if ((k as i64) === i || this.#away[k] || Math.abs(this.y[k] - this.y[i]) > height * 0.5) {
+    let least = RANGE * RANGE;
+    for (let squareZ = inZ[i] - 1; squareZ <= inZ[i] + 1; squareZ++) {
+      for (let squareX = inX[i] - 1; squareX <= inX[i] + 1; squareX++) {
+        let k = this.#first[this.#square(squareX, squareZ)];
+        for (; k >= 0; k = next[k]) {
+          const ox = placeX[k] - x;
+          const oz = placeZ[k] - z;
+          const far = ox * ox + oz * oz;
+          if (far > least || (k as i64) === i || away[k] || Math.abs(placeY[k] - y) > half) {
             continue;
           }
-          // (Another square with the same number: they are looked at when it is that one's turn, or are too far.)
-          if (
-            (Math.floor(this.x[k] / RANGE) as i64) !== squareX + dx ||
-            (Math.floor(this.z[k] / RANGE) as i64) !== squareZ + dz
-          ) {
-            continue;
-          }
-          const [ox, oz] = [this.x[k] - x, this.z[k] - z];
-          const far = Math.sqrt(ox * ox + oz * oz) - this.radius[k];
-          if (far > RANGE) {
+          if (inX[k] !== squareX || inZ[k] !== squareZ) {
+            // Another square with the same number.
             continue;
           }
           let n = count;
-          while (n > 0 && this.#before(far, k, begin + n - 1)) {
+          while (
+            n > 0 &&
+            (far < all[begin + n - 1] || far === all[begin + n - 1] && k < near[begin + n - 1])
+          ) {
             if (n < NEAREST) {
-              this.#near[begin + n] = this.#near[begin + n - 1];
-              this.#far[begin + n] = this.#far[begin + n - 1];
+              near[begin + n] = near[begin + n - 1];
+              all[begin + n] = all[begin + n - 1];
             }
             n -= 1;
           }
           if (n < NEAREST) {
-            this.#near[begin + n] = k;
-            this.#far[begin + n] = far;
+            near[begin + n] = k;
+            all[begin + n] = far;
             count = count < NEAREST ? count + 1 : count;
+            least = count === NEAREST ? all[begin + NEAREST - 1] : least;
           }
         }
       }
     }
     this.#count[i] = count as i32;
-  }
-
-  #before(far: f64, k: i32, at: i64): bool {
-    return far < this.#far[at] || far === this.#far[at] && k < this.#near[at];
   }
 
   /** How many are around walker `i`, and the `n`-th of them. */

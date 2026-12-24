@@ -49,6 +49,8 @@ export class Walkers {
   readonly #all: Walker[] = [];
   readonly #rounds: Round[] = [];
   #leaving: bool = false;
+  /** Counts who comes, goes and is put elsewhere. */
+  #rows: i64 = 0;
   /** Who waits for a way, by their place in `#all`: from `#head` on. */
   readonly #queue: i32[] = [];
   #head: i64 = 0;
@@ -76,6 +78,7 @@ export class Walkers {
   add(options: WalkerOptions): Walker {
     const w = new Walker(options, this.ground.radius);
     this.#all.push(w);
+    this.#rows += 1;
     return w;
   }
 
@@ -83,6 +86,7 @@ export class Walkers {
   round(at: Vec3, radius: f64, velocity: Vec3 = ZERO): Round {
     const r = new Round(at, radius, velocity);
     this.#rounds.push(r);
+    this.#rows += 1;
     return r;
   }
 
@@ -113,12 +117,14 @@ export class Walkers {
     // One tile in a step: what a wall that falls costs.
     this.ground.work(1);
     const count = this.#all.length as i32;
+    let jumped = false;
     for (let i: i32 = 0; i < count; i++) {
-      this.#find(this.#all[i], dt);
+      jumped = this.#find(this.#all[i], dt) || jumped;
     }
+    this.#rows += jumped ? 1 : 0;
     this.#ask();
     this.#search();
-    this.#near.fill(this.#all, this.#rounds, this.ground.height);
+    this.#near.fill(this.#all, this.#rounds, this.ground.height, this.#rows);
     for (let i: i32 = 0; i < count; i++) {
       this.#steer(i, dt);
     }
@@ -137,6 +143,7 @@ export class Walkers {
       return;
     }
     this.#leaving = false;
+    this.#rows += 1;
     // Where each one is afterwards, for the queue.
     const to: i32[] = [];
     let n: i32 = 0;
@@ -159,8 +166,8 @@ export class Walkers {
     this.#rounds.push(...rounds);
   }
 
-  /** Which piece of ground `w` is on, and how fast it came there. */
-  #find(w: Walker, dt: f64): void {
+  /** Which piece of ground `w` is on, and how fast it came there. True: it was put elsewhere. */
+  #find(w: Walker, dt: f64): bool {
     const { own, at } = w;
     const { ground } = this;
     own.before = w.moved ? own.last : at;
@@ -170,7 +177,7 @@ export class Walkers {
       own.velocity = near ? (at - own.last) * (1.0 / dt) : ZERO;
     }
     if (same && at.distanceTo(own.last) === 0.0) {
-      return;
+      return false;
     }
     // One that is moved may be a little off the ground, against a wall: it stays on the piece that is nearest.
     const place =
@@ -179,6 +186,7 @@ export class Walkers {
         : ground.nearest(at, Infinity);
     own.row = place.row;
     own.version = ground.version;
+    return !near;
   }
 
   /** Whose way is no longer there asks again; and who asks comes to the end of the queue. */
@@ -332,6 +340,7 @@ export class Walkers {
       left += flat(from, points[n]);
       from = points[n];
     }
+    own.left = left;
     const to = points[own.next];
     if (
       looks &&
@@ -341,7 +350,7 @@ export class Walkers {
       // Others have pushed it round a corner.
       own.asks = true;
     }
-    if (own.next === last && (flat(at, to) < THERE * 0.5 || this.#stands(i, w, to))) {
+    if (own.next === last && this.#there(i, w, to)) {
       own.state = "arrived";
       if (own.back) {
         // (Nobody needs to hear again that it is there.)
@@ -355,6 +364,13 @@ export class Walkers {
       }
     }
     return left;
+  }
+
+  /** Whether `w` is where its way ends, or as near as others let it. */
+  #there(i: i32, w: Walker, to: Vec3): bool {
+    const far = flat(w.at, to);
+    // (The second: many who all want to be at one place, and nobody gets quite there.)
+    return far < THERE * 0.5 || far < w.radius * 2.0 && w.own.still > 1.0 || this.#stands(i, w, to);
   }
 
   /** Whether others stand where `w` wants to, and it is beside them. */
@@ -465,7 +481,9 @@ export class Walkers {
   #part(): void {
     const near = this.#near;
     const count = this.#all.length as i32;
-    for (let round = 0; round < 2; round++) {
+    let any = true;
+    for (let round = 0; any && round < 2; round++) {
+      any = false;
       for (let i: i32 = 0; i < count; i++) {
         near.put(i, this.#all[i].at);
       }
@@ -490,6 +508,7 @@ export class Walkers {
           }
         }
         if (x !== 0.0 || z !== 0.0) {
+          any = true;
           this.#slide(w, { x: w.at.x + x, y: w.at.y, z: w.at.z + z });
         }
       }
@@ -552,13 +571,7 @@ export class Walkers {
       this.#return(i, w, dt);
       return;
     }
-    const { points } = own.way;
-    let left = 0.0;
-    let from = w.at;
-    for (let n = own.next; n < (points.length as i64); n++) {
-      left += flat(from, points[n]);
-      from = points[n];
-    }
+    const { left } = own;
     if (left < own.least - 0.1) {
       own.least = left;
       own.still = 0.0;
