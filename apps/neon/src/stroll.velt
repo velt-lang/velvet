@@ -1,0 +1,365 @@
+// saltlight (internal): `Stroll`, where people go: to a window, a machine or the kerb, where they stay for a while, or to one
+// of the streets' ends. The ways, and going round each other, are velvet-ways'; how somebody comes along is their own.
+
+import { Vec3, vec3, ZERO } from "velvet-math";
+import { Finder, Ground, Round, Walker, Walkers, Way } from "velvet-ways";
+import { angle, Chance, clamp, turned } from "./chance";
+import { ROOM } from "./ground";
+import { Person } from "./life";
+import { Spot, SPOTS } from "./spots";
+import { Doing } from "./steps";
+import { Drive } from "./stir";
+import { KERB } from "./street";
+
+/** The streets' ends, where one comes about again. */
+const ENDS: readonly Vec3[] = [
+  vec3(4.4, KERB, -78.0),
+  vec3(-4.4, KERB, -78.0),
+  vec3(33.0, KERB, -4.75),
+  vec3(-33.0, KERB, -4.75),
+  vec3(33.0, KERB, 4.75),
+  vec3(-33.0, KERB, 4.75),
+  vec3(4.4, KERB, 21.0),
+  vec3(-4.4, KERB, 21.0),
+];
+/** So often one stops somewhere on the way, and how far one goes for that. */
+const STOPS = 0.85;
+const NEAR = 30.0;
+/** From so far away one comes straight at what one wants to see. */
+const BEFORE = 1.1;
+/** A step into standing takes them that far. */
+const STEP = 1.05;
+/** Who stands turns so fast, in radians a second, and sets off when no more than that is left. */
+const TURN = 1.7;
+const AHEAD = 0.7;
+/** So far beside the ground one may come: `ROOM` is more than that. */
+const BESIDE = 0.12;
+/** Two who look alike keep so far from each other, in metres; that is looked at for so many seconds from now. */
+const APART = 6.0;
+const FORESEES = 40.0;
+/** Every so many steps they look whether that still holds. */
+const LOOKS: i64 = 60;
+/** The middle of the crossings over the street where cars drive, and how far from there one is on them. */
+const CROSSING = 4.4;
+const WIDE = 1.4;
+const CROSS = 3.5;
+
+/** What somebody does. */
+export const Does = { Walks: 0 as i32, Waits: 1 as i32, Stays: 2 as i32 };
+
+/** Somebody with somewhere to go. */
+export class Goer {
+  readonly person: Person;
+  readonly walker: Walker;
+  does: i32 = Does.Walks;
+  goal: Vec3;
+  /** Where they will stop, if they do; `close`: they come straight at it now; `ends`: with the next step into standing. */
+  spot: Spot | null = null;
+  close: bool = false;
+  ends: bool = false;
+  /** How long they stay. */
+  left: f64 = 0.0;
+  /** How often they stopped somewhere, and waited for the car. (Tests.) */
+  stops: i64 = 0;
+  waits: i64 = 0;
+
+  constructor(person: Person, walker: Walker) {
+    this.person = person;
+    this.walker = walker;
+    this.goal = person.at;
+  }
+}
+
+export class Stroll {
+  readonly all: Goer[] = [];
+  readonly ground: Ground;
+  readonly #crowd: Walkers;
+  readonly #eye: Round;
+  readonly #chance: Chance;
+  /** For ways that are only thought of. */
+  readonly #finder: Finder;
+  readonly #way: Way = new Way();
+  #tick: i64 = 0;
+
+  /** Those of `people` who don't stay where they are; round the others they go. */
+  constructor(ground: Ground, people: readonly Person[], seed: i64) {
+    this.ground = ground;
+    this.#crowd = new Walkers(ground);
+    this.#finder = new Finder(ground);
+    this.#chance = new Chance(seed + 57);
+    this.#eye = this.#crowd.round(vec3(0.0, -100.0, 0.0), 0.35);
+    for (const p of people) {
+      if (p.cruise > 0.0) {
+        p.at = ground.nearest(p.at, Infinity).at;
+        const walker = this.#crowd.add({ at: p.at, speed: p.cruise, moved: true });
+        this.all.push(new Goer(p, walker));
+      } else {
+        const _ = this.#crowd.round(p.at, ROOM);
+      }
+    }
+    for (let i: i64 = 0; i < (this.all.length as i64); i++) {
+      this.#next(i, 0.35);
+    }
+  }
+
+  /** A step of `seconds`. `eye`: whom they go round; `car`: whom they let by. */
+  step(seconds: f64, eye: Vec3, car: Drive | null): void {
+    if (seconds <= 0.0) {
+      return;
+    }
+    // (Who flies above them is in nobody's way.)
+    this.#eye.at = eye.y < 2.6 ? vec3(eye.x, 0.0, eye.z) : vec3(0.0, -100.0, 0.0);
+    for (const g of this.all) {
+      g.walker.at = g.person.at;
+    }
+    this.#crowd.step(seconds);
+    for (let i: i64 = 0; i < (this.all.length as i64); i++) {
+      this.#go(i, seconds, car);
+      if ((this.#tick + i * 7) % LOOKS === 0) {
+        this.#avoid(i);
+      }
+    }
+    this.#tick += 1;
+  }
+
+  #go(i: i64, seconds: f64, car: Drive | null): void {
+    const g = this.all[i];
+    const p = g.person;
+    if (g.does === Does.Stays) {
+      this.#stay(i, seconds);
+      return;
+    }
+    if (g.does === Does.Waits) {
+      p.speed = ZERO;
+      if (car === null || !car.comes(p.at.x > 0.0 ? CROSSING : -CROSSING)) {
+        g.does = Does.Walks;
+        g.walker.goTo(g.goal);
+      }
+      return;
+    }
+    this.#arrive(i);
+    const wanted = g.walker.wish;
+    const kerb = Math.abs(p.at.z) - CROSS;
+    const waits =
+      car !== null &&
+      kerb > -0.05 &&
+      kerb < 1.7 &&
+      Math.abs(Math.abs(p.at.x) - CROSSING) < WIDE &&
+      wanted.z * p.at.z < 0.0 &&
+      Math.abs(wanted.z) > Math.abs(wanted.x) &&
+      car.comes(p.at.x > 0.0 ? CROSSING : -CROSSING);
+    const from = p.at;
+    if (p.steps === null) {
+      const halts = g.ends || (waits && kerb < 0.6);
+      const to = halts ? ZERO : wanted;
+      p.speed = p.speed + (to - p.speed) * (1.0 - Math.exp(-seconds * 5.0));
+    } else {
+      // A step from the kerb they stand still at once, and else with the next step that ends in it.
+      const now = waits && kerb < 0.45 && p.steps.doing === Doing.Walks;
+      p.speed = stride(p, seconds, wanted, g.ends || waits, now);
+    }
+    this.#put(p, p.at + p.speed * seconds, seconds);
+    // What a wall stopped is no speed: the feet would run on it.
+    p.speed = vec3((p.at.x - from.x) / seconds, 0.0, (p.at.z - from.z) / seconds);
+    const stands = p.steps === null ? p.speed.length() < 0.12 : p.steps.doing === Doing.Stands;
+    if (stands && (g.ends || waits)) {
+      p.speed = ZERO;
+      g.walker.stop();
+      g.does = g.ends ? Does.Stays : Does.Waits;
+      if (g.ends) {
+        // Others have to go round them now.
+        g.walker.speed = 0.0;
+        g.stops += 1;
+      } else {
+        g.waits += 1;
+      }
+    }
+    if (p.steps === null) {
+      this.#feet(p, seconds);
+    }
+  }
+
+  /** Sees how near they are to where they want to be, and what comes next. */
+  #arrive(i: i64): void {
+    const g = this.all[i];
+    const { person: p, walker, spot } = g;
+    const far = Math.hypot(p.at.x - g.goal.x, p.at.z - g.goal.z);
+    const { state } = walker;
+    if (state === "stuck") {
+      this.#next(i, 0.0);
+    } else if (spot === null) {
+      if (far < 1.5 || state === "arrived") {
+        this.#next(i, STOPS);
+      }
+    } else if (!g.close) {
+      if (far < 0.7 || state === "arrived") {
+        g.close = true;
+        g.goal = spot.at;
+        walker.goTo(g.goal);
+      }
+    } else if (state === "arrived" || (p.steps !== null && far < STEP)) {
+      g.ends = true;
+      g.left = this.#chance.number(spot.least, spot.most);
+    }
+  }
+
+  /** They stand before something, and turn to it. */
+  #stay(i: i64, seconds: f64): void {
+    const g = this.all[i];
+    const { person: p, spot } = g;
+    p.speed = ZERO;
+    g.left -= seconds;
+    if (g.left <= 0.0) {
+      g.walker.speed = p.cruise;
+      p.sees = null;
+      g.does = Does.Walks;
+      this.#next(i, 0.4);
+    } else if (spot !== null) {
+      p.sees = spot.sees;
+      p.yaw += clamp(angle(spot.yaw - p.yaw), -TURN * seconds, TURN * seconds);
+    }
+    if (p.steps === null) {
+      this.#feet(p, seconds);
+    }
+  }
+
+  /** Puts somebody to `at`, or as near to that as there is room: beside the ground they may be a little, as it keeps away from walls. */
+  #put(p: Person, at: Vec3, seconds: f64): void {
+    const { ground } = this;
+    let [x, z] = [at.x, at.z];
+    if (ground.under(at) < 0) {
+      const near = ground.nearest(at, Infinity).at;
+      const far = Math.hypot(x - near.x, z - near.z);
+      const k = Math.min(BESIDE / Math.max(far, 1e-6), 1.0);
+      [x, z] = [near.x + (x - near.x) * k, near.z + (z - near.z) * k];
+    }
+    const high = Math.abs(x) < 3.2 || Math.abs(z) < CROSS ? 0.0 : KERB;
+    p.at = vec3(x, p.at.y + (high - p.at.y) * (1.0 - Math.exp(-seconds * 12.0)), z);
+  }
+
+  /** The city's own figures look where they go, and their feet go as fast as the ground. */
+  #feet(p: Person, seconds: f64): void {
+    const now = Math.hypot(p.speed.x, p.speed.z);
+    if (now > 0.15) {
+      p.yaw = turned(p.yaw, Math.atan2(-p.speed.x, -p.speed.z), 1.0 - Math.exp(-seconds * 9.0));
+    }
+    const walks = p.walks ? now > 0.18 : now > 0.35;
+    if (walks !== p.walks) {
+      p.walks = walks;
+      const [going, still] = p.clips;
+      p.animator.play(walks ? going : still, { fade: 0.35 });
+    }
+    // As fast as it goes to where they look: a step to the side is a small one.
+    const ahead = -Math.sin(p.yaw) * p.speed.x - Math.cos(p.yaw) * p.speed.z;
+    for (const c of p.animator.playing) {
+      if (c.clip.name === p.clips[0]) {
+        c.speed = Math.max(ahead, 0.3) / (p.cast.pace * p.size);
+      }
+    }
+  }
+
+  /** Somewhere else to go to: so often (`stops`) one of the places where one stays, else an end of the streets. */
+  #next(i: i64, stops: f64): void {
+    const g = this.all[i];
+    const p = g.person;
+    const c = this.#chance;
+    const last = g.spot;
+    const free = SPOTS.filter((s) => {
+      const far = s.at.distanceTo(p.at);
+      return s !== last && far > 4.0 && far < NEAR && !this.all.some((o) => o.spot === s);
+    });
+    const stay = c.happens(stops) && free.length > 0;
+    // Nobody should meet their double: some are looked at, and the first counts that leads far enough from that one.
+    let [best, most]: [i64, f64] = [0, -1.0];
+    const many = stay ? free.length as i64 : ENDS.length as i64;
+    for (let n = 0; n < 6 && most < APART; n++) {
+      const k = c.below(many);
+      const at = stay ? free[k].at : ENDS[k];
+      this.#finder.find(p.at, at, this.#way);
+      const near = at.distanceTo(p.at) < 4.0;
+      const room = near ? -0.5 : this.#room(i, this.#way.points);
+      if (room > most) {
+        [best, most] = [k, room];
+      }
+    }
+    g.spot = stay ? free[best] : null;
+    g.close = false;
+    g.ends = false;
+    if (g.spot === null) {
+      // Not all of them to the very same place.
+      g.goal = ENDS[best] + vec3(c.number(-0.6, 0.6), 0.0, c.number(-0.6, 0.6));
+    } else {
+      const { at, yaw } = g.spot;
+      g.goal = at + vec3(Math.sin(yaw), 0.0, Math.cos(yaw)) * BEFORE;
+    }
+    g.walker.goTo(g.goal);
+  }
+
+  /** How near somebody comes to one who looks alike when they go along `way`, in metres. */
+  #room(i: i64, way: readonly Vec3[]): f64 {
+    const p = this.all[i].person;
+    let room = 1000.0;
+    for (const o of this.all) {
+      const q = o.person;
+      if (q === p || p.cast.name === "" || q.cast.name !== p.cast.name) {
+        continue;
+      }
+      const theirs = [
+        q.at,
+        ...(o.does === Does.Stays ? [] : o.walker.way.points.slice(o.walker.next)),
+      ];
+      for (let t = 0.0; t <= FORESEES; t += 1.0) {
+        room = Math.min(room, along(way, t * p.cruise).distanceTo(along(theirs, t * q.cruise)));
+      }
+    }
+    return room;
+  }
+
+  /** Who will meet somebody who looks alike goes somewhere else. */
+  #avoid(i: i64): void {
+    const g = this.all[i];
+    if (g.does !== Does.Walks || g.close || g.walker.state !== "walking") {
+      return;
+    }
+    const { way, next } = g.walker;
+    const [p, points] = [g.person, way.points];
+    const room = this.#room(i, [p.at, ...points.slice(next)]);
+    if (room < APART * 0.6 && room < this.#room(i, [p.at]) - 0.5) {
+      this.#next(i, STOPS);
+    }
+  }
+}
+
+/** The place `far` along a way, or its end. */
+function along(way: readonly Vec3[], far: f64): Vec3 {
+  let left = far;
+  for (let i: i64 = 1; i < (way.length as i64); i++) {
+    const long = way[i - 1].distanceTo(way[i]);
+    if (left < long) {
+      return way[i - 1].lerp(way[i], left / long);
+    }
+    left -= long;
+  }
+  return way[(way.length as i64) - 1];
+}
+
+/** How fast, and where to, somebody goes who does it step by step: only ahead, and round a bend. */
+function stride(p: Person, seconds: f64, wanted: Vec3, halt: bool, now: bool): Vec3 {
+  const steps = p.steps;
+  if (steps === null) {
+    return ZERO;
+  }
+  const fast = Math.hypot(wanted.x, wanted.z);
+  const bend = fast > 0.05 ? angle(Math.atan2(-wanted.x, -wanted.z) - p.yaw) : 0.0;
+  let ahead = fast * Math.max(Math.cos(bend), 0.5);
+  if (steps.doing === Doing.Stands && !halt) {
+    // First they turn to where they will go.
+    p.yaw += clamp(bend, -TURN * seconds, TURN * seconds);
+    // (Between others who stand one sets off slowly, and never at all when only a fast start counts.)
+    ahead = Math.abs(bend) < AHEAD && fast > 0.1 ? Math.max(ahead, p.cruise * 0.5) : 0.0;
+  } else {
+    p.yaw += steps.turn(seconds, bend);
+  }
+  const gone = steps.go(seconds, now ? 0.0 : ahead, halt, now) / seconds;
+  return vec3(-Math.sin(p.yaw) * gone, 0.0, -Math.cos(p.yaw) * gone);
+}
