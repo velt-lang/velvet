@@ -4,7 +4,8 @@
 # the machine's $VELVET_SLOTS (3) places, which all worktrees share, in the order they came; the wait
 # doesn't count as time. With VELVET_FIRST=1 it goes before all who wait: for the integrator's full check.
 # A program of the group that takes more than $VELVET_MEMORY (1.5) GB ends it too (exit 125), before the whole machine
-# stands still; a compiler may take 8. On Windows limit-windows.cs does the looking and the ending.
+# stands still; a compiler may take 8. Nor may anything the command started be there when it ended: what is still in the
+# group a second later is named and ended (exit 126, whatever the command's was). On Windows limit-windows.cs does the looking and the ending.
 use strict; use warnings; use Digest::SHA 'sha1_hex'; use Fcntl ':flock'; use IPC::Open2; use POSIX ':sys_wait_h'; use Time::HiRes 'time';
 $SIG{CHLD} = 'DEFAULT'; # a caller that ignores it would leave nothing to wait for
 $SIG{PIPE} = 'IGNORE';
@@ -32,10 +33,22 @@ if ($told) {
   print $tell "done\n"; close $tell;
   if ((<$told> // '') =~ /^large (\d+) (.*\S)/) { say_large($1, $2); $code = 125 }
 }
+elsif (my @left = left()) { print STDERR "limit: left running: $_\n" for @left; end(); $code = 126 }
 exit $code;
 
 sub end { close $tell if $tell; kill 'KILL', -$pid }
 sub say_large { my ($mb, $name) = @_; print STDERR "limit: killed, too large: $mb MB ($name): @ARGV\n" }
+
+# Who is in the group though the command ended, and doesn't go in a second. One that ended and that nobody asked about, as in
+# a container without an init, is there no longer.
+sub left {
+  for (my $until = time + 1; kill 0, -$pid; select undef, undef, undef, 0.05) {
+    my @left = map { /^\s*(\d+)\s+(\d+)\s+([^Z\s]\S*)\s+(\S+)\s+(.*\S)/ && $1 == $pid ? "$2, for $4, $5" : () }
+      `ps -axo pgid=,pid=,stat=,etime=,command= 2>/dev/null` or return;
+    return @left if time > $until;
+  }
+  return;
+}
 
 # limit-windows, built once for each of its versions.
 sub helper {

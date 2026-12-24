@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# scripts/dev-test.sh: what dev.sh and mutate.sh say of tests that don't build, on packages made for it, and what they keep.
+# scripts/dev-test.sh: what dev.sh and mutate.sh say of tests that don't build and of programs left running, on packages
+# made for it, and what they keep.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
@@ -27,6 +28,23 @@ for p in silent names; do
 done
 # Nor of one that has no test for this system, which is well.
 package elsewhere 'a + b'; printf 'import { it } from "velt/test";\n\nif (false) {\n  it("is elsewhere", () => {});\n}\n' > "$work/packages/elsewhere/tests/none.test.velt"
+# One whose break leaves a program running, in its group or out of it.
+package leaves 'a + b'
+cat > "$work/packages/leaves/tests/other.test.velt" << 'END'
+import { expect, it } from "velt/test";
+import { spawn } from "velt/process/child";
+import { sum } from "../src/lib";
+
+it("starts one", () => {
+  const n = sum(2, 3);
+  if (n !== 5) {
+    const own = n < 0 ? "setpgrp;" : "";
+    const _ = spawn("perl", ["-e", `${own} sleep 60`, process.argv[0]], { stdout: "ignore", stderr: "ignore" });
+  }
+  expect(n).toBe(5);
+});
+END
+printf 'packages/leaves/src/lib.velt | a + b | %s\n' 'a - b' 'b - a' > "$work/packages/leaves/mutations.txt"
 bad=0
 # <name> <exit code wanted> <lines it says, a pattern each …>, of what is in $work/out with exit code $code.
 is() {
@@ -46,6 +64,12 @@ dev test elsewhere; is "one without a test for this system is well" 0 '^elsewher
 dev check unbuilt; is "a package that doesn't build" 1 '^FAIL check unbuilt'
 "$work/scripts/mutate.sh" packages/names > "$work/out" 2>&1; code=$?
 is "a break that doesn't build" 1 '^STALE names: ""a" \+ b" does not compile' '^ok    names: "a \+ b" -> "a - b" is noticed'
+# On Windows neither is seen yet (limit-windows.cs).
+case "$(uname -s)" in MINGW*|MSYS*) ;; *)
+  "$work/scripts/mutate.sh" packages/leaves > "$work/out" 2>&1; code=$?
+  is "a break that leaves a program running" 1 '^LEFT  leaves: "a \+ b" -> "b - a": left running: [0-9]+, for [0-9:]+, perl -e  sleep 60' '^LEFT  [0-9]+, perl -e setpgrp; sleep 60'
+  if ps -axo command= | grep -F ' sleep 60 ' | grep -qF '/tests/other_test'; then echo "FAIL it still runs"; bad=1; else echo "ok   none of them still runs"; fi ;;
+esac
 keeps() { if grep -qE -- "$2" "$work/target/logs/$1" 2> /dev/null; then echo "ok   keeps $1"; else echo "FAIL keeps no $1 with $2"; bad=1; fi; }
 keeps test-whole.log '^ok adds'; keeps test-silent.log 'error: mismatched types'; keeps check-unbuilt.log 'error: mismatched types'
 exit $bad
