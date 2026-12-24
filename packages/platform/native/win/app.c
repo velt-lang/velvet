@@ -25,7 +25,7 @@ static LRESULT CALLBACK hub(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
       vui_turn_now();
       return 0;
     case VUI_TICK:
-      vui_tick(vui_now(), (double)lp / 1e9);
+      vui_tick((vui_clock *)wp, vui_now(), (double)lp / 1e9);
       return 0;
     case VUI_PADS_NEW:
       vui_pads_look();

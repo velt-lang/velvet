@@ -93,6 +93,9 @@ static LRESULT CALLBACK proc(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
       vui_turn_now();
       return 0;
     }
+    case WM_DISPLAYCHANGE:
+      vui_screens_changed();
+      break;
     case WM_SETTINGCHANGE:
     case WM_DWMCOLORIZATIONCOLORCHANGED:
       vui_told_wishes();
