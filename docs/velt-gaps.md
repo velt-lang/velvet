@@ -122,11 +122,6 @@ package, never file by file):
 - A function taken out of an `any` is called through a converter, 4 to 5 times slower, once an object with a method that
   throws is given to an `any` (velt #5958). Give such a function the whole loop, not one element.
 - `Map.delete` keeps the key alive until the map tidies itself up (velt #5942): no leak, but it looks like one.
-- From velt #5728 on, `list.length = 0` gives the list's memory back, so filling it again takes memory anew, when its
-  elements are or hold objects of a class, or `any`, and the program has a `[Symbol.dispose]` or a generator anywhere, on
-  whatever class. `pop()` keeps it: gpu's `function.velt`, scene's batches and platform's `Inbox` are emptied that way, as
-  that is in every picture. Lists of numbers and strings keep theirs either way. A list of a union of plain values, as the
-  `Inbox`'s, loses it in a program that draws a picture and keeps it in one that doesn't; why isn't known.
 - What is inlined hangs on the whole program: a small function that gets more callers may become a real call everywhere.
   So **versions that are compared for speed get a program each**, and run in turns: side by side in one program they
   slow each other down. A small function of a hot loop can be marked `@inline("always")` (`velt/compiler`).
