@@ -1,5 +1,5 @@
 # (internal) What the systems' parts of scripts/package.sh share: sourced by them. They get from it $root, $source (the commit's
-# files, where it was built), $built (the program), $out, $app, $name, $version, $about, $title, $category and $opens.
+# files, where it was built), $built (the program), $out, $app, $name, $version, $about, $title, $id, $category and $opens.
 
 # Refuses a program that names a folder of the machine it was built on: such a path tells who made it.
 names_no_folder() {

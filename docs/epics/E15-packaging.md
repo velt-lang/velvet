@@ -95,6 +95,19 @@ target/release/velt-kit build --target $host --lld ../kit/lib/velt/lld --out ../
 velt toolchain link velvet-kit "$PWD/../kit"
 ```
 
+## Making one on a Mac
+
+`scripts/package.sh hello`, then `scripts/package/try-mac.sh target/package/Hello-0.1.0-macos-arm64.dmg`. **Written without a Mac, so no app has been
+packed there yet.** What is still to be seen there:
+
+- It takes the system's linker, as Velt's own can't link a large program for a Mac (velt #4905), and asks it for macOS 11
+  (`MACOSX_DEPLOYMENT_TARGET`). A program that needs a newer one is refused.
+- `try-mac.sh` sees that the program opens a window, on the screen for a moment, but not what is in it: one program sees another's windows
+  only by the user's leave.
+- What an app opens isn't told to macOS until `platform` takes the event for it (task 6).
+- `VELVET_SIGN` names a Developer ID; without it the app is signed for itself only, as `scripts/app.sh` does. That one stays until
+  this one has made a package, and the apps that use it have an `app.txt`.
+
 ## Making one on Windows
 
 In Git Bash, `scripts/package.sh hello`, then `scripts/package/try-windows.sh target/package/Hello-0.1.0-windows-x64.zip`. **Written without a
