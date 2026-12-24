@@ -746,9 +746,31 @@ From core: nothing; both walk by `Choice`. Looks: `accordionItem`, `accordionTri
 
 Looks: `alert`, `avatar`, `avatarDot`, `skeleton`, `kbd`.
 
-### Later
+### 2g: `Breadcrumbs`, `Pagination`
 
-`Breadcrumbs`, `Pagination`: small, made of what is there.
+```tsx
+<Breadcrumbs items={path} itemLabel={(folder) => folder.name} onSelect={(folder) => open(folder)} />
+<Pagination count={20.0} model={() => state.page} withEdges />
+```
+
+- `Breadcrumbs`: what has no room goes into a menu at its place, those after the first one first; it follows when the room
+  changes. The last item is where one is, and can't be pressed. The one that was just pressed is the last one then, and keeps
+  the focus until that goes on.
+- `Pagination`: the row has as many places whatever page is open, and is as wide, so nothing moves under the pointer. It knows
+  no narrow box: what has no room sticks out. Give it fewer pages beside and at the ends there, or put it in what scrolls. At
+  the first and the last page the buttons that go no further look faint and do nothing, but aren't `disabled`: they would lose
+  the focus with the very press that got there.
+- **For a reader** both are a `navigation` with a name; the way is a `list` of `link`s, a page a `button` called "Page 3", or "Page 3,
+  current": there is no `aria-current` yet.
+
+| `zero` | Here | Why |
+|---|---|---|
+| `Breadcrumbs.List`, `.Item`, `.Link`, `.Separator`, `.Ellipsis` … | `Breadcrumbs` with `items` | It has to know them all to know which have no room, as a `Select` does |
+| `maxItems`, `itemsBeforeCollapse`, `itemsAfterCollapse`, `model:expanded` | as many as there is room for, the others in a menu | A window has any width |
+| `Pagination.Root` | `Pagination`, with the same props | One part needs no name |
+| `getPageHref`, `href` | `onSelect`, `onPageChange` | There are no addresses |
+
+Looks: `crumb`; the buttons of `Pagination` are `button`s.
 
 ## Slots, props and models
 
