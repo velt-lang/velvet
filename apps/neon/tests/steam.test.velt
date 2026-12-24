@@ -3,11 +3,14 @@
 
 import { vec3 } from "velvet-math";
 import { Format, Texture, TextureUse } from "velvet-gpu";
+import { Air } from "velvet-particles";
 import { BLACK, Camera, linear, Renderer, ToneMap, World } from "velvet-scene3d";
 import { describe, expect, it } from "velt/test";
 import { layout, SEED } from "../src/city";
+import { lens } from "../src/eye";
 import { clouds } from "../src/skins";
 import { CARRIED, Source, Steam } from "../src/steam";
+import { Wake } from "../src/wake";
 import { withGpu } from "./left-out";
 
 const SIZE: i64 = 80;
@@ -18,9 +21,10 @@ const METRES = 6.0;
 type Seen = { light: f64; x: f64; y: f64; red: f64; green: f64 };
 
 /** Steam before nothing. */
-class Air {
+class Sky {
   readonly world: World = new World();
   readonly steam: Steam;
+  readonly air: Air = new Air();
   readonly #renderer: Renderer = new Renderer({ format: Format.Rgba8 });
   readonly #target: Texture;
   readonly #camera: Camera;
@@ -28,7 +32,7 @@ class Air {
 
   constructor(source: Source) {
     this.world.background = BLACK;
-    this.steam = new Steam(this.world, clouds(), source, 7);
+    this.steam = new Steam(this.world, clouds(), source, this.air, 7);
     const use = TextureUse.Target | TextureUse.Read;
     this.#target = Texture.create(SIZE as i32, SIZE as i32, Format.Rgba8, use);
     const middle = source.at + vec3(0.0, METRES * 0.5 - 0.5, 0.0);
@@ -104,7 +108,7 @@ describe("steam", () => {
   });
 
   withGpu("is there from the first picture on, and never beats", () => {
-    const air = new Air(COVER);
+    const air = new Sky(COVER);
     const first = seen(air.after(0.0)).light;
     const all = air.watch(24).map((p) => seen(p));
     const usual = mean(all, (s) => s.light);
@@ -115,7 +119,7 @@ describe("steam", () => {
   });
 
   withGpu("rises, leans with the rain's wind and thins out", () => {
-    const all = new Air(COVER).watch(16);
+    const all = new Sky(COVER).watch(16);
     const [low, high, top] = [
       all.map((p) => seen(p, 0.0, 1.0)),
       all.map((p) => seen(p, 1.8, 3.2)),
@@ -129,7 +133,7 @@ describe("steam", () => {
   });
 
   withGpu("moves: a second later it is another picture", () => {
-    const air = new Air(COVER);
+    const air = new Sky(COVER);
     const [a, b] = [air.after(0.0), air.after(1.0)];
     let [other, light] = [0.0, 0.0];
     for (let i: i64 = 0; i < (a.length as i64); i += 4) {
@@ -141,20 +145,70 @@ describe("steam", () => {
   });
 
   withGpu("has its lamp's colour", () => {
-    const [magenta, amber] = [seen(new Air(COVER).after(1.0)), seen(new Air(POT).after(1.0))];
+    const [magenta, amber] = [seen(new Sky(COVER).after(1.0)), seen(new Sky(POT).after(1.0))];
     expect(magenta.red > magenta.green * 2.0).toBe(true);
     expect(amber.green > magenta.green * 1.3).toBe(true);
   });
 
   withGpu("is smaller and thinner over a pot", () => {
-    const [cover, pot] = [new Air(COVER).watch(6), new Air(POT).watch(6)];
+    const [cover, pot] = [new Sky(COVER).watch(6), new Sky(POT).watch(6)];
     const [large, small] = [cover.map((p) => seen(p)), pot.map((p) => seen(p))];
     expect(mean(small, (s) => s.light) < mean(large, (s) => s.light) * 0.5).toBe(true);
     expect(mean(small, (s) => s.y) < mean(large, (s) => s.y) * 0.75).toBe(true);
   });
 
+  withGpu(
+    "is pushed along by who walks through it, and not by an eye high above or put elsewhere",
+    () => {
+      /** How far to the right the steam's middle is when an eye has gone from left to right, `high` over the road. */
+      const after = (high: f64, metre: f64): f64 => {
+        const sky = new Sky(COVER);
+        const wake = new Wake([COVER], sky.air);
+        sky.after(0.0);
+        let sum = 0.0;
+        for (let i = 0; i <= 20; i++) {
+          wake.show(0.1, vec3(-1.3 + i * metre, high, 0.0), []);
+          const s = seen(sky.after(0.1), 0.3, 2.5);
+          sum += i > 10 ? s.x / 10.0 : 0.0;
+        }
+        return sum;
+      };
+      const still = after(1.7, 0.0);
+      expect(after(1.7, 0.13) > still + 0.2).toBe(true);
+      expect(Math.abs(after(2.7, 0.13) - still) < 0.02).toBe(true);
+      // Farther in a tenth of a second than anybody goes.
+      expect(Math.abs(after(1.7, 1.3) - still) < 0.02).toBe(true);
+    },
+  );
+
+  withGpu(
+    "goes softly when one walks through it: no puff is gone from one picture to the next",
+    () => {
+      const sky = new Sky(COVER);
+      const target = Texture.create(80, 50, Format.Rgba8, TextureUse.Target | TextureUse.Read);
+      const renderer = new Renderer({ format: Format.Rgba8 });
+      let [before, jump, most] = [0.0, 0.0, 0.0];
+      for (let i = 0; i < 150; i++) {
+        const from = vec3(-0.2, 1.7, 2.0 - i * 1.4 / 60.0);
+        sky.world.time = i / 60.0;
+        renderer.render(sky.world, lens(from, from + vec3(0.0, 0.1, -10.0), 58.0), target);
+        const pixels = target.read();
+        let sum = 0.0;
+        for (let k: i64 = 0; k < 4000; k++) {
+          sum += (pixels[k * 4] as f64) / 4000.0;
+        }
+        jump = i === 0 ? 0.0 : Math.max(jump, Math.abs(sum - before));
+        most = Math.max(most, sum);
+        before = sum;
+      }
+      // It was thick there. Without the fade one picture was darker than the last by half of all.
+      expect(most > 40.0).toBe(true);
+      expect(jump < most * 0.1).toBe(true);
+    },
+  );
+
   withGpu("is the same in two runs", () => {
-    const [one, two] = [new Air(COVER).after(3.0), new Air(COVER).after(3.0)];
+    const [one, two] = [new Sky(COVER).after(3.0), new Sky(COVER).after(3.0)];
     let other = 0;
     for (let i: i64 = 0; i < (one.length as i64); i++) {
       other += one[i] === two[i] ? 0 : 1;
