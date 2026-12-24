@@ -76,9 +76,12 @@ A search that never ended would stop a whole game. So each has a bound, 400 stre
 ends there without a way and with an error that says from where to where. `packages/ways/bench/check.velt` compares thousands of
 ways between corners and other places with the slow search: run it after each change of `finder.velt`.
 
-Measured: ways of 40 m across the two streets take 5.2 µs by the median (9.6 when turned by 30°), 95 % of them at most 28 (169) µs, the
-dearest 95 (372) µs; in a small yard full of things 11, 118 and 827 µs. (400 ways each, the best of five runs of each way;
-Cranelift, the same cloud machine, `packages/ways/bench/ways.velt`.)
+Measured: ways of 40 m across the two streets take 3.8 µs by the median (7.1 when turned by 30°), 95 % of them at most 20 (121) µs,
+the dearest 87 (253) µs; in a small yard full of things 10, 122 and 723 µs. (400 ways each, the best of five runs of each way; LLVM,
+the same cloud machine, `packages/ways/bench/ways.velt`; by Cranelift about 1.6 times as long.) A zone that costs 1.5 to 10 times as much in the
+middle of such a yard has a search look at 408 to 712 stretches by the average and 11,440 at most, against 96 and 1,261 without
+one; the ways are as cheap as those of a search that leaves nothing out and looks at nine times as many (360 ways for each cost,
+`packages/ways/bench/dear.velt`). So of the 1,000 stretches of a step such a way takes most, and the dearest takes twelve steps.
 
 **4. Walking.** Three layers, each usable alone: `Ground` finds, `Walkers` steers, `Crowd` is the `Part`.
 - `Walkers` gives everybody a `wish`, a speed over the ground: towards the next corner, slower before the end. Those near
