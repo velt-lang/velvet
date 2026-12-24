@@ -67,7 +67,7 @@ reached and used by keyboard, and motion never stutters.
 - **In a text field** a tap puts the caret, a second one selects the word, and one on what is selected keeps that. Moving
   scrolls the field, then what is around it. Held, it selects the word, and more words as it moves on.
 - For later: `onPinch` for two fingers and trackpads; an element that says which way it is dragged, so that a slider in a list
-  lets the other way scroll; a magnifier, and a menu for fingers to copy and paste.
+  lets the other way scroll; a magnifier.
 
 ## Layers: what was decided (task 7)
 
@@ -133,14 +133,13 @@ reached and used by keyboard, and motion never stutters.
 - Not there: dragging a selection elsewhere, a context menu, checking the spelling,
   text of several looks (E9 or later).
 
-## Fingers in a text field: the menu (a plan) and the handles
+## Fingers in a text field: the menu and the handles
 
-What there is: a tap puts the caret, a second one or a held finger selects the word, moving scrolls. What is missing is
-to change the selection's ends, and to cut, copy and paste without a keyboard. The parts below are what layers, the
-field and `Touches` have already, and three small new things.
+A tap puts the caret, a second one or a held finger selects the word, moving scrolls. With the handles a finger changes
+the selection's ends, with the menu it cuts, copies and pastes. The mouse's right button opens the same menu.
 
-**The menu.** Core has no words and no looks, so it is a component whose parts an app (or E9) fills. One for a window,
-as one field has the focus; fields need nothing:
+**The menu** (`editmenu.velt`, and `editing.velt` for what the fields tell it). Core has no words and no looks, so it is
+a component whose parts an app (or E9) fills. One for a window, as one field has the focus; fields need nothing:
 
 ```tsx
 <EditMenu.Popup style={bar}>
@@ -151,21 +150,24 @@ as one field has the focus; fields need nothing:
 </EditMenu.Popup>
 ```
 
-- It opens when a finger is lifted that was held or moved a handle, with a tap on what is selected, and with a tap where
-  the caret was already. It goes while a finger scrolls or drags, and comes back after that. It closes with typing, with
+- It opens when a finger is lifted that was held or moved a handle, with the second tap on a word, with a tap on what is
+  selected or on a handle, and with one where the caret was already; another such tap closes it. The tap that gives the
+  field its focus doesn't open it. It is away while a finger scrolls or drags or what it scrolled glides on. It closes with typing, with
   each edit but "select all", with a press elsewhere, with Escape, and when the focus or the window's keyboard goes.
 - An item is there when it can do something: cut and copy with a selection, cut and paste where one may write, "select
   all" while not all is. Paste is always there: whether the clipboard holds text can't be known without reading it,
   and reading may make the system ask the user. An empty one pastes nothing.
 - In a password only pasting and "select all" are there, as its keys do no more.
-- An item does what its key does (`Stage.edit`), so undo, `onKey`'s rules and pasting's late answer are the same.
+- An item does what its key does (`Field.edit`), so undo and pasting's late answer are the same. There is no key, so an
+  app's `onKey` isn't asked.
+- A press in it counts as one in the field (`Layer.belongs`), so a popover that the field is in stays open.
 - It never takes the focus (`Layer.focus` "none", as a tooltip), or the field would lose its selection's colour, and on
   systems that have one the keyboard on the screen would go.
 - It goes above the lines that are selected and seen, else below them, the handles left free.
 
-**The handles** (built: `handles.velt`) are at both ends of a selection that a finger made; the mouse, a key and typing take them away. Each is
-a `<view layer>` that the field's own component writes, so they lie over the field's border, are hit first, and belong to
-the popover or dialog that the field is in. They are round, 20 points wide, in `caretColor`, below their line, and
+**The handles** (`handles.velt`) are at both ends of a selection that a finger made; the
+mouse, a key and typing take them away. Each is a `<view layer>` that the field's own component writes, so they lie over
+the field's border, are hit first, and belong to the popover or dialog that the field is in. They are round, 20 points wide, in `caretColor`, below their line, and
 44 points around them take the finger; between two that are close the nearer one does. Where the window ends they are above
 their line. A tap on what the mouse or a key selected brings them too.
 
@@ -173,23 +175,23 @@ their line. A tap on what the mouse or a key selected brings them too.
 - They stop one letter before each other. Beyond the field's edge it scrolls, as with the mouse.
 - One whose end is scrolled away isn't seen (`inView`, with that part of the field).
 
-**New in core for it**
+**In core for it**
 
 1. `Layer.follow: (() => Box | null) | null`: the place it goes beside, asked for after each layout and scroll; null
    hides it. `at` is a place that stays. A list of suggestions at the caret needs the same.
 2. `Field.seatAt(last)`: an end of the selection in the window, or null when that isn't seen; `Field.grab(last, x, y)`,
-   then `drag` and `up` as for the mouse; `Field.handles`, a signal: there are handles.
-3. A signal of the stage for the menu: which field, what can be done there, and whether the menu is wanted.
+   then `drag` as for the mouse, and `drop`; `Field.handles`, a signal: there are handles.
+3. `Editing.state`, a signal of the stage for the menu: whether it shows, and what can be done in the field.
 
-**Order:** 1 with its tests; the handles; the menu; pictures of both; then E9 gives them their looks. Each is a commit
-of its own. Tests send fingers to a `Stage` and compare with the same selection made by the mouse; at random too: whatever
+**To come:** their looks, from E9. Tests send fingers to a `Stage` and compare with the same selection made by the mouse; at random too: whatever
 is dragged where, the selection is never empty and the other end stays.
 
 **Decided**
 
-- The right button of the mouse opens the same menu at the pointer, on every system: the last step. A press on what is
-  selected keeps the selection, one elsewhere puts the caret there first. An app's own handler for that button goes
-  first, and without an `EditMenu` a field does nothing with it, as today.
+- The right button of the mouse opens the same menu at the pointer, on every system. A press on what is selected keeps
+  the selection, one elsewhere puts the caret there first, and the field has the focus. An `onContextMenu` of the field's
+  own goes first, and `e.stop()` in it keeps ours away; one of what the field is in isn't asked. Without an `EditMenu` a
+  field does nothing with that button.
 - No handle at the caret alone: a tap puts it anywhere already.
 - Not in it: a magnifier (the page painted twice), selecting in a `<text>` (core has no such selection yet), and what a
   pen does, which counts as a mouse for now. On a Mac nothing of it is seen: it has no touch screen.

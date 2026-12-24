@@ -159,6 +159,31 @@ int main(void) {
   settle();
   HOLDS(!vui_window_flags(top) && !changes());
 
+  // Minimised by the window manager, which hears of it and says when it is so; shown by the program it is back.
+  while (o_XPending(other)) {
+    XEvent e;
+    o_XNextEvent(other, &e);
+  }
+  vui_window_minimise(below);
+  settle();
+  int asked = 0;
+  while (o_XPending(other)) {
+    XEvent e;
+    o_XNextEvent(other, &e);
+    asked += e.type == ClientMessage && e.xclient.message_type == named("WM_CHANGE_STATE") &&
+             e.xclient.window == window_in(below) && e.xclient.data.l[0] == 3 /* iconic */;
+  }
+  HOLDS(asked == 1 && vui_window_visible(below)); // not yet
+  Atom hidden = named("_NET_WM_STATE_HIDDEN");
+  o_XChangeProperty(other, window_in(below), named("_NET_WM_STATE"), XA_ATOM, 32, PropModeReplace, (unsigned char *)&hidden, 1);
+  settle();
+  HOLDS(!vui_window_visible(below));
+  vui_window_set_visible(below, 1);
+  HOLDS(vui_window_visible(below));
+  o_XDeleteProperty(other, window_in(below), named("_NET_WM_STATE"));
+  settle();
+  HOLDS(vui_window_visible(below));
+
   vui_window_close(top);
   vui_window_close(w);
   vui_window_close(below);
