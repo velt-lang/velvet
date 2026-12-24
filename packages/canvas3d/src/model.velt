@@ -107,6 +107,15 @@ export class ModelElement extends Element3D {
   #fade: f64 = 0.3;
   #loop: bool = true;
   #casts: bool = true;
+  /** The clip that was started last. */
+  #playing: Playing | null = null;
+  /** Between the first attribute of a render and `applied`: what depends on several waits, as they come in any order. */
+  #rendering: bool = false;
+  /** Another model is to be shown, this one, or another clip is to play. */
+  #otherModel: bool = false;
+  #wanted: Model | null = null;
+  #otherClip: bool = false;
+  #otherLoop: bool = false;
   #onLoad: ((e: ModelElement) => unknown) | null = null;
   #onError: ((e: Error) => unknown) | null = null;
 
@@ -124,6 +133,7 @@ export class ModelElement extends Element3D {
 
   override set(name: string, value: any): bool {
     const b = this.bindings;
+    this.#rendering = true;
     switch (name) {
       case "src":
         if (value === undefined || value === null || value instanceof Model) {
@@ -138,14 +148,17 @@ export class ModelElement extends Element3D {
         return true;
       case "clip":
         b.set<string | null>(name, value, null, (to) => {
+          // (A function written in the tag is another one in each render.)
+          this.#otherClip = this.#otherClip || to !== this.#clip;
           this.#clip = to;
-          this.#play(this.#fade);
+          this.#settle();
         });
         return true;
       case "speed":
         b.set<f64>(name, value, 1.0, (to) => {
+          const now = to !== this.#speed ? this.animator?.playing ?? [] : [];
           this.#speed = to;
-          for (const p of this.animator?.playing ?? []) {
+          for (const p of now) {
             p.speed = to;
           }
         });
@@ -157,17 +170,20 @@ export class ModelElement extends Element3D {
         return true;
       case "loop":
         b.set<bool>(name, value, true, (to) => {
+          this.#otherLoop = this.#otherLoop || to !== this.#loop;
           this.#loop = to;
+          this.#settle();
         });
         return true;
       case "castShadow":
         b.set<bool>(name, value, true, (to) => {
-          const other = to !== this.#casts;
+          const [other, now] = [to !== this.#casts, this.instance];
           this.#casts = to;
-          const now = this.instance;
-          if (other && now !== null) {
-            this.#show(now.model);
+          if (other && now !== null && !this.#otherModel) {
+            this.#otherModel = true;
+            this.#wanted = now.model;
           }
+          this.#settle();
         });
         return true;
       case "onLoad":
@@ -182,6 +198,38 @@ export class ModelElement extends Element3D {
     return super.set(name, value);
   }
 
+  override applied(): void {
+    this.#rendering = false;
+    this.#settle();
+  }
+
+  /** Does what the attributes say by now, once all of a render are there; a signal's change at once. */
+  #settle(): void {
+    if (this.#rendering) {
+      return;
+    }
+    const [model, clip, loop] = [this.#otherModel, this.#otherClip, this.#otherLoop];
+    const wanted = this.#wanted;
+    [this.#otherModel, this.#otherClip, this.#otherLoop] = [false, false, false];
+    this.#wanted = null;
+    if (model) {
+      const [same, at] = [wanted === this.instance?.model && !clip, this.#playing?.time];
+      this.#show(wanted);
+      const now = this.#playing;
+      // The same with another shadow goes on where it was.
+      if (same && now !== null && at !== undefined) {
+        now.time = at;
+      }
+    } else if (clip) {
+      this.#play(this.#fade);
+    }
+    // (Not one that fades away: it goes on as it was.)
+    const now = this.#playing;
+    if (loop && now !== null) {
+      now.loop = this.#loop;
+    }
+  }
+
   #from(path: string | null, model: Model | null): void {
     if (path !== null && path === this.#path) {
       return;
@@ -193,8 +241,13 @@ export class ModelElement extends Element3D {
     if (path !== null) {
       // What was there stays until this one is.
       const _ = this.#load(path, this.#asked);
+      // A model that was said before it in this render isn't shown any more.
+      this.#otherModel = false;
+      this.#wanted = null;
     } else {
-      this.#show(model);
+      this.#otherModel = true;
+      this.#wanted = model;
+      this.#settle();
     }
     // After the other was taken: that may be the same file's.
     if (before !== null) {
@@ -241,6 +294,7 @@ export class ModelElement extends Element3D {
     }
     this.instance = null;
     this.#dance.animator = null;
+    this.#playing = null;
     if (model !== null) {
       const made = model.addTo(world, { parent: this.object, castsShadow: this.#casts });
       this.instance = made;
@@ -254,10 +308,11 @@ export class ModelElement extends Element3D {
     if (animator === null) {
       return;
     }
+    this.#playing = null;
     if (clip === null) {
       animator.stop(fade);
     } else {
-      const _ = animator.play(clip, { fade, speed: this.#speed, loop: this.#loop });
+      this.#playing = animator.play(clip, { fade, speed: this.#speed, loop: this.#loop });
     }
   }
 
