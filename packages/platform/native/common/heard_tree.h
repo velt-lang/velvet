@@ -75,7 +75,7 @@ heard_range heard_unit_at(const heard_tree *t, int64_t id, long at, int unit);
 // Which line that is, from 0; and where one is. 0: there is none.
 long heard_line_number(const heard_tree *t, int64_t id, long at);
 int heard_line_range(const heard_tree *t, int64_t id, long number, heard_range *r);
-// The text there, never NULL, from malloc. No letter is cut in two.
+// The text there, never NULL, from malloc; none for a range that runs backwards. No letter is cut in two.
 char *heard_text_in(const heard_tree *t, int64_t id, heard_range r);
 // Where that is in the window: four numbers for each line, from malloc. An empty range is a caret, with a width of 0. As wide
 // as the paragraph where nobody told the places of its letters.

@@ -1,0 +1,307 @@
+// core: `Amount`, a number that one types or steps, and `Repeat`, what goes on while a button is held: without looks.
+
+import { effect, onCleanup, Signal, signal } from "velvet-reactive";
+import { Key, Mods } from "velvet-platform";
+import { Define } from "./component";
+import { UiEvent } from "./event";
+import { Later } from "./later";
+import { Model } from "./model";
+import { digits } from "./slide";
+
+/** What such a component takes, whatever it looks like. */
+export type AmountProps = Define.Model<f64 | null> & {
+  /** At first, without a `model`; empty when not said. */
+  defaultValue?: f64 | null;
+  /** Null: it is empty. */
+  onValueChange?: (value: f64 | null) => void;
+  min?: f64;
+  max?: f64;
+  /** It takes only values that are so many of these from `min`, or from 0; 1 when not said. */
+  step?: f64;
+  /** What Page Up, Page Down and an arrow with Shift go; ten steps when not said. */
+  largeStep?: f64;
+  /** How it is written while nobody types; and what was typed, as a number again, or null when it is none. */
+  format?: (value: f64) => string;
+  parse?: (text: string) => f64 | null;
+};
+
+/** What an `Amount` reads of such props, as they are now. */
+export struct Range {
+  readonly min: f64 | null;
+  readonly max: f64 | null;
+  readonly step: f64;
+  readonly large: f64;
+}
+
+export function rangeOf(min?: f64, max?: f64, step?: f64, large?: f64): Range {
+  // (A step of nothing would divide by it.)
+  const by = step !== undefined && step > 0.0 ? step : 1.0;
+  return { min: min ?? null, max: max ?? null, step: by, large: large ?? by * 10.0 };
+}
+
+const DECIMAL = /^[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?$/i;
+
+/** "12", "-0.5", "1e3", and nothing else: `Number` also takes "0x10". */
+export function decimal(text: string): f64 | null {
+  return DECIMAL.test(text) ? Number(text) : null;
+}
+
+/** From here on (2^53) a number has no fraction. */
+const WHOLE: f64 = 9007199254740992.0;
+
+/** `q` to so many parts of 1. (Times `by` and back a very large one would be another, or infinite.) */
+function rounded(q: f64, by: f64): f64 {
+  return Math.abs(q) >= WHOLE ? q : Math.round(q * by) / by;
+}
+
+/** `q` without what dividing left: 0.3 / 0.1 is 2.9999999999999996. */
+function even(q: f64): f64 {
+  return rounded(q, 1e9);
+}
+
+/**
+ * The number, kept by the parent in a `model`, or by itself when there is none. Made in a setup.
+ *
+ * What is typed is a draft: `-` and `1e` are no numbers yet. It counts once the focus leaves, by Enter, or when it
+ * is stepped from; what is no number then is forgotten.
+ */
+export class Amount {
+  readonly #own: Signal<f64 | null>;
+  readonly #model: () => Model<f64 | null> | undefined;
+  readonly #range: () => Range;
+  readonly #changed: (value: f64 | null) => void;
+  readonly #format: (value: f64) => string;
+  readonly #parse: (text: string) => f64 | null;
+  readonly #text: Signal<string> = signal("");
+  #typing: bool = false;
+  /** The number that `keep` wrote of what is still being typed. */
+  #kept: f64 | null = null;
+
+  constructor(
+    first: f64 | null,
+    model: () => Model<f64 | null> | undefined,
+    range: () => Range,
+    changed: (value: f64 | null) => void,
+    format: (value: f64) => string = (v) => `${v}`,
+    parse: (text: string) => f64 | null = decimal,
+  ) {
+    this.#own = signal<f64 | null>(first);
+    this.#model = model;
+    this.#range = range;
+    this.#changed = changed;
+    this.#format = format;
+    this.#parse = parse;
+    effect(() => {
+      const shown = this.#shown();
+      if (this.#kept !== null && this.value !== this.#kept) {
+        // Somebody else has changed it since, as a form that is emptied when it is saved: what was typed is over.
+        this.#typing = false;
+      }
+      if (!this.#typing) {
+        this.#text.value = shown;
+      }
+    });
+  }
+
+  get value(): f64 | null {
+    const model = this.#model();
+    return model === undefined ? this.#own.value : model.value;
+  }
+
+  /** What stands in the field: for `<input model={() => amount.text}>`, which writes there too. */
+  get text(): string {
+    return this.#text.value;
+  }
+
+  /** What is written is out of its range: the program put it there. */
+  get outside(): bool {
+    const [v, { min, max }] = [this.value, this.#range()];
+    return v !== null && ((min !== null && v < min) || (max !== null && v > max));
+  }
+
+  /** (`onInput`.) It is being typed: the number waits. */
+  typed(): void {
+    this.#typing = true;
+    this.#kept = null;
+  }
+
+  /** (`onBlur`.) What was typed counts now. */
+  commit(): void {
+    if (!this.#typing) {
+      return;
+    }
+    this.#typing = false;
+    const text = this.#text.peek().trim();
+    if (text === "") {
+      this.#put(null);
+    } else {
+      const parse = this.#parse;
+      const typed = parse(text);
+      if (typed !== null && Number.isFinite(typed)) {
+        this.#put(this.#settled(typed));
+      }
+    }
+    // As it is written, which it may not be: "7." or "abc".
+    this.#text.value = this.#shown();
+  }
+
+  /**
+   * What was typed counts now, if it is a number that is taken as it stands, and it is still being typed: the text stays
+   * as it is, under the caret. For a shortcut that may save it.
+   */
+  keep(): void {
+    if (!this.#typing) {
+      return;
+    }
+    const parse = this.#parse;
+    const typed = parse(this.#text.peek().trim());
+    if (typed !== null && Number.isFinite(typed) && this.#settled(typed) === typed) {
+      this.#kept = typed;
+      this.#put(typed);
+    }
+  }
+
+  /** What is being typed is forgotten: it isn't to change any more. */
+  forget(): void {
+    this.#typing = false;
+    this.#text.value = this.#shown();
+  }
+
+  /** It isn't at that end. */
+  may(up: bool): bool {
+    const [v, { min, max }] = [this.value, this.#range()];
+    return v === null || (up ? max === null || v < max : min === null || v > min);
+  }
+
+  /** One step up or down, or a large one. From between two of its values it goes to the next of them. */
+  move(up: bool, large: bool = false): void {
+    this.commit();
+    const [v, range] = [this.value, this.#range()];
+    const from = range.min ?? 0.0;
+    if (v === null) {
+      // The first step comes to where it begins.
+      this.#go(this.#settled(from));
+      return;
+    }
+    const by = large ? range.large : range.step;
+    const q = even((v - from) / range.step);
+    const whole = Math.floor(q) === q;
+    const near = (up ? Math.ceil(q) : Math.floor(q)) * range.step + from;
+    // Coming there was the first step of them.
+    const [at, rest] = whole ? [v, by] : [near, Math.max(0.0, by - range.step)];
+    this.#go(this.#settled(up ? at + rest : at - rest));
+  }
+
+  /** The focus is on it. A key that is about the number is stopped. */
+  key(e: UiEvent): void {
+    const large = (e.mods & Mods.Shift) !== 0;
+    const { min, max } = this.#range();
+    switch (e.key) {
+      case Key.Up:
+        this.move(true, large);
+        break;
+      case Key.Down:
+        this.move(false, large);
+        break;
+      case Key.PageUp:
+        this.move(true, true);
+        break;
+      case Key.PageDown:
+        this.move(false, true);
+        break;
+      case Key.Home:
+      case Key.End:
+        const end = e.key === Key.Home ? min : max;
+        if (end === null || large) {
+          // The caret's, as in any text.
+          return;
+        }
+        this.#typing = false;
+        this.#go(end);
+        break;
+      case Key.Enter:
+        // Whoever waits for Enter gets it too, with the number as it is now.
+        this.commit();
+        return;
+      default:
+        return;
+    }
+    e.stop();
+  }
+
+  /** To the nearest value it takes. */
+  #settled(v: f64): f64 {
+    const { min, max, step } = this.#range();
+    if (max !== null && v >= max) {
+      // Its end is always one of them, wherever the steps come to.
+      return max;
+    }
+    const from = min ?? 0.0;
+    const [a, b] = [digits(from), digits(step)];
+    // (0.1 + 0.2 is to be 0.3.)
+    const by = Math.pow(10.0, (a > b ? a : b) as f64);
+    const n = rounded(Math.round(even((v - from) / step)) * step + from, by);
+    // (Counted in small steps, 1e308 is too many of them.)
+    const near = Number.isFinite(n) ? n : v;
+    return Math.min(Math.max(near, min ?? near), max ?? Infinity);
+  }
+
+  #go(v: f64): void {
+    this.#put(v);
+    this.#text.value = this.#shown();
+  }
+
+  #put(v: f64 | null): void {
+    if (v === this.value) {
+      return;
+    }
+    const model = this.#model();
+    if (model === undefined) {
+      this.#own.value = v;
+    } else {
+      model.value = v;
+    }
+    this.#changed(v);
+  }
+
+  #shown(): string {
+    const v = this.value;
+    const format = this.#format;
+    return v === null ? "" : format(v);
+  }
+}
+
+/** How long (s) a button is held before it goes on by itself, and from one time to the next. */
+const [WAIT, EACH]: [f64, f64] = [0.4, 0.064];
+
+/** Does something at once, and again and again for as long as the button is held. Made in a setup. */
+export class Repeat {
+  readonly #later: Later;
+  /** Does it once more; false: that was the last time. */
+  readonly #act: () => bool;
+  #next: i64 = 0;
+
+  constructor(later: Later, act: () => bool) {
+    this.#later = later;
+    this.#act = act;
+    onCleanup(() => this.end());
+  }
+
+  /** The button went down. */
+  begin(): void {
+    this.end();
+    this.#go(WAIT);
+  }
+
+  /** It is up again. */
+  end(): void {
+    this.#later.cancel(this.#next);
+  }
+
+  #go(wait: f64): void {
+    const [act, later] = [this.#act, this.#later];
+    if (act()) {
+      this.#next = later.after(wait, () => this.#go(EACH));
+    }
+  }
+}
