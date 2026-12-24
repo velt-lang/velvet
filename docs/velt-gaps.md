@@ -6,6 +6,8 @@ All of it, in order of weight and with what is no gap, is in the tracking issue 
 
 | Gap | What we do | Filed |
 |---|---|---|
+| JSX passes by the overloads of a function and takes the types of its implementation; a call takes them. | Components of their own: `MultiSelect` and `MultiCombobox` beside `Select` and `Combobox`. | velt #6455 |
+| JSX refuses a component whose props are a union; a call takes it. | The same: `MultiSelect`, `MultiCombobox`. | velt #6456 |
 | `let [a, b] = [0.0, 0.0]`, changed in a loop, is 3 to 4 times slower than two `let`s with Cranelift. | Two `let`s in hot code. | velt #5569 (comment) |
 | `for (const d of [a, b])` takes memory each time it is reached, in debug and with Cranelift, not with LLVM. | In code that runs in each step or picture a function called once for `a` and once for `b`. | not yet |
 | `{ ...state }` of an object signal ends the program where nothing says the copy's type: "the value is not a (…) => void (it is undefined)". The type has `$set`, which isn't among the names that the signal lists. | Apps write the type: `const copy: State = { ...state, name: "b" }`. | no fault of Velt's |

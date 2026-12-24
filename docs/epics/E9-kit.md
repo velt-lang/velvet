@@ -249,11 +249,44 @@ wants none.
 | `filter` gets the item and the text, or is `false` | the same | |
 | `autoHighlight` | always: Enter takes the first that fits | |
 | `virtual` | always | A `List` |
-| `multiple`, `clearable`, `allowCustom`, `inlineComplete`, `loading`, `trigger` | later | `multiple` first |
+| `multiple` | `MultiSelect`, `MultiCombobox` | The model is another type, and in JSX Velt passes by the overloads that `zero` tells them apart with |
+| `clearable`, `allowCustom`, `inlineComplete`, `loading`, `trigger` | later | |
 | `model:open`, `model:inputValue` | `defaultOpen`, `onOpenChange`, `onInputValueChange` | later, if an app has to open it |
 
+**Several**: the model is an array, in the order they were chosen, and each change gives it a new one.
+
+```tsx
+<MultiSelect items={countries} itemValue={(c) => c.code} itemLabel={(c) => c.name}
+  model={() => state.codes} slots={{ value: (codes) => <text>{codes.length} countries</text> }} />
+<MultiCombobox items={countries} itemKey={(c) => c.code} itemLabel={(c) => c.name} model={() => state.countries} />
+```
+
+A choice adds an item or takes it away, and the list stays open. Escape, Tab and a press elsewhere close it and undo nothing.
+What is chosen and isn't among the `items` any more, as when a server filters them, stays chosen. A `Field`'s `validate` is
+given their keys with commas, or null.
+
+A closed `MultiSelect` shows the labels with commas, or what the slot `value` draws. A letter opens it at the item that it finds:
+choosing what one doesn't see might take it away. Alt+Up only closes it. For a reader the box has the labels as its value.
+
+In a `MultiCombobox` each is a tag before the text, and the box grows by lines. A choice empties the text, and so does leaving.
+
+| On a tag | |
+|---|---|
+| (from an empty text) Backspace, Left | to the last tag. A Backspace that is held goes no further than the text |
+| Left, Right, Home | from one to the next; from the last back to the text |
+| End, Escape | to the text |
+| Down, Up | to the text, and open the list |
+| Backspace, Delete | take it away; the focus goes to the one before, or to the one that takes its place |
+| A letter | goes on in the text |
+
+| `zero` | Here | Why |
+|---|---|---|
+| Left at the start of a text goes to the tags | only when the text is empty | The text is dropped when the focus leaves it; it isn't to be lost by an arrow |
+| `Combobox.Tag`, `.TagLabel`, `.TagRemove`, the slot `tag` | later | The look is `looks.tag` |
+| `label` of `TagRemove` | `removeLabel` | "Remove", before the tag's text |
+
 From core: `Picker` (the list beside a field, without looks: open, the one in question, the keys) and `Finder` (typing finds
-by how a name begins, as in a menu). Looks: `listbox`, `listboxItem`; the box is an `input`.
+by how a name begins, as in a menu). Looks: `listbox`, `listboxItem`, `tag`; the box is an `input`.
 
 ### 2c: `Toast`
 
