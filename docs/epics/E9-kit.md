@@ -217,11 +217,25 @@ Looks: `input` (the box, for all three), `inputText`, `numberStep`, `fieldLabel`
   model={() => state.country} emptyText="No match" slots={{ item: (c) => <Flag of={c} /> }} />
 ```
 
-The model holds the item, as in `zero`; `itemValue` says otherwise. The popup is a `List`, so 10,000 items are no matter.
-Parts by hand (`Select.Trigger`, `.Popup`, `.Item`) when an app needs them.
-From core: a popup as wide as what it is beside; typing to find, as for menus; an item that is shown as the one in question
-while the focus stays in the field. To try first in a small program: a component for any type of item, whose `model`
-holds one. Looks: `select`, `listbox`, `listboxItem`.
+The model holds the item, as in `zero`; `itemValue` says otherwise, and null is none. `itemGroup` gives headings, the slot
+`item` draws one's own rows. The popup is a `List`, so 10,000 items are no matter.
+
+The focus stays in the field while the keys move on in the list. What each key does is one table for each of the two, in
+`packages/kit/tests/select.test.velt`, with what SignalX and the web's pattern have there and why ours is as it is. In short:
+one chooses only by Enter, Space or a press; Escape and Tab leave everything as it was; who empties a `Combobox` and leaves it
+wants none.
+
+| `zero` | Here | Why |
+|---|---|---|
+| `Select.Root`, `.Trigger`, `.Value`, `.Popup`, `.Item` … | `Select` | It takes data; parts by hand when an app needs them |
+| `filter` gets the item and the text, or is `false` | the same | |
+| `autoHighlight` | always: Enter takes the first that fits | |
+| `virtual` | always | A `List` |
+| `multiple`, `clearable`, `allowCustom`, `inlineComplete`, `loading`, `trigger` | later | `multiple` first |
+| `model:open`, `model:inputValue` | `defaultOpen`, `onOpenChange`, `onInputValueChange` | later, if an app has to open it |
+
+From core: `Picker` (the list beside a field, without looks: open, the one in question, the keys) and `Finder` (typing finds
+by how a name begins, as in a menu). Looks: `listbox`, `listboxItem`; the box is an `input`.
 
 ### 2c: `Toast`
 
