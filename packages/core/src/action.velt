@@ -1,0 +1,159 @@
+// core (internal): `useAction`, what a user does that takes a while: save, export, calculate.
+
+import { hand, onCleanup, reporter, Signal, signal, untrack } from "velvet-reactive";
+import { AsyncStateName, MatchArms } from "./data";
+import { Element } from "./jsx-runtime";
+
+/** Of a run that a newer `run` or a `reset` replaced, or that the component's end overtook: its answer changed nothing. */
+export class SupersededError extends Error {
+  constructor() {
+    super("useAction: a newer run, a reset or the component's end came before this answer");
+    this.name = "SupersededError";
+  }
+}
+
+/** How a run went: `const r = await save.run(doc); if (r.ok) { … r.value … } else { … r.error … }`. */
+export type RunResult<T> = { ok: true; value: T } | { ok: false; error: Error };
+
+/** What `useAction` gives. Read it in the render: that follows it. */
+export class AsyncAction<T, In> {
+  /** One for all of it: each step changes the state. */
+  readonly #steps: Signal<i64> = signal<i64>(0);
+  readonly #fn: (input: In) => T | Promise<T>;
+  #state: AsyncStateName = "idle";
+  #value: T | null = null;
+  #has: bool = false;
+  #error: Error | null = null;
+  /** The run whose answer counts. */
+  #turn: i64 = 0;
+  /** The last run's input, for `retry`; null before the first. */
+  #input: In | null = null;
+  #ended: bool = false;
+
+  constructor(fn: (input: In) => T | Promise<T>) {
+    this.#fn = fn;
+  }
+
+  /** "idle", "pending", "ready" or "errored". */
+  get state(): AsyncStateName {
+    const _ = this.#steps.value;
+    return this.#state;
+  }
+
+  /** What the last run that went well gave: it stays during a new run and after an error. */
+  get value(): T | null {
+    const _ = this.#steps.value;
+    hand(this.#value);
+    return this.#value;
+  }
+
+  /** Whether a run went well since the start or the last `reset`: what it gave may be null. */
+  get hasValue(): bool {
+    const _ = this.#steps.value;
+    return this.#has;
+  }
+
+  /** Why the last run failed; null once there is a new one. */
+  get error(): Error | null {
+    const _ = this.#steps.value;
+    return this.#error;
+  }
+
+  /** It runs: `disabled={save.loading}` keeps a second press away. */
+  get loading(): bool {
+    return this.state === "pending";
+  }
+
+  /** As `useData`'s; while it runs again, `ready` shows the last value. `retry` runs the last input again. */
+  match(arms: MatchArms<T>): Element {
+    switch (this.state) {
+      case "idle":
+        return arms.idle !== undefined ? arms.idle() : arms.pending?.();
+      case "pending":
+        return this.#has ? arms.ready(this.value as T) : arms.pending?.();
+      case "errored": {
+        const error = this.#error ?? new Error("useAction: no error");
+        const input = this.#input as In;
+        const retry = () => {
+          const work = this.run(input);
+        };
+        if (arms.error !== undefined) {
+          return arms.error(error, retry, this.value);
+        }
+        reporter()(error);
+        return undefined;
+      }
+      default:
+        return arms.ready(this.value as T);
+    }
+  }
+
+  /** Starts it. Never throws: a failure is in what it gives, and in `error`. What runs already isn't stopped. */
+  async run(input: In): Promise<RunResult<T>> {
+    this.#turn += 1;
+    const turn = this.#turn;
+    this.#input = input;
+    this.#step("pending", null);
+    try {
+      const value = await untrack(() => this.#fn(input));
+      if (this.#ended || turn !== this.#turn) {
+        return { ok: false, error: new SupersededError() };
+      }
+      this.#value = value;
+      this.#has = true;
+      this.#step("ready", null);
+      return { ok: true, value };
+    } catch (e) {
+      if (this.#ended || turn !== this.#turn) {
+        return { ok: false, error: new SupersededError() };
+      }
+      const error = e as Error;
+      this.#step("errored", error);
+      return { ok: false, error };
+    }
+  }
+
+  /** As before the first run: no value, no error, and what runs still changes nothing. */
+  reset(): void {
+    this.#turn += 1;
+    this.#input = null;
+    this.#value = null;
+    this.#has = false;
+    this.#step("idle", null);
+  }
+
+  /** No answer counts any more, of a later run neither. */
+  end(): void {
+    this.#ended = true;
+  }
+
+  #step(state: AsyncStateName, error: Error | null): void {
+    if (this.#ended) {
+      return;
+    }
+    this.#state = state;
+    this.#error = error;
+    this.#steps.value = this.#steps.peek() + 1;
+  }
+}
+
+/**
+ * In a setup, for what is done when the user says so, where `useData` loads by itself:
+ *
+ * ```tsx
+ * const save = useAction((doc: Doc) => upload(doc));
+ *
+ * <Button disabled={save.loading} onPress={() => save.run(doc)}>Save</Button>
+ * {save.error !== null && <text>{save.error.message}</text>}
+ * ```
+ *
+ * Only the newest run's answer counts, whatever the order they come in, and none does once the component
+ * ended. A run is never stopped: what was sent is sent.
+ */
+export function useAction<T, In = void>(fn: (input: In) => T | Promise<T>): AsyncAction<T, In> {
+  const action = new AsyncAction<T, In>(fn);
+  onCleanup(() => {
+    action.end();
+  });
+  return action;
+}
