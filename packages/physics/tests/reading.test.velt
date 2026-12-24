@@ -1,0 +1,323 @@
+// physics (internal): what a world tells of its bodies, colliders, joints and contacts, and what may be done meanwhile.
+
+import { Body, Contact, Joint, Quat, Shape, vec3, World } from "../src/lib";
+import { DT, floor, near, run } from "./help";
+import { describe, expect, it } from "velt/test";
+
+const NONE = vec3(0.0, 0.0, 0.0);
+const Z = vec3(0.0, 0.0, 1.0);
+const BOX = Shape.box(1.0, 1.0, 1.0);
+
+function contacts(w: World): Contact[] {
+  const all: Contact[] = [];
+  w.eachContact((c) => all.push(c));
+  return all;
+}
+
+function bodies(w: World): Body[] {
+  const all: Body[] = [];
+  w.eachBody((b) => all.push(b));
+  return all;
+}
+
+describe("what there is", () => {
+  it(
+    "is each body, collider and joint, once, without the one that the world holds joints with",
+    () => {
+      const w = new World();
+      const a = w.add({ shape: BOX });
+      const gone = w.add({ shape: BOX, position: vec3(5.0, 0.0, 0.0) });
+      const b = w.add({
+        colliders: [
+          { shape: Shape.sphere(0.5), friction: 0.1, restitution: 0.3 },
+          { shape: BOX, position: vec3(2.0, 0.0, 0.0), friction: 0.9, trigger: true },
+        ],
+        position: vec3(9.0, 0.0, 0.0),
+      });
+      const j = w.addJoint({ kind: "ball", a });
+      const k = w.addJoint({ kind: "hinge", a, b, axis: Z });
+      w.remove(gone);
+      expect(bodies(w).map((x) => x.index).join(" ")).toBe(`${a.index} ${b.index}`);
+      expect(bodies(w).every((x) => w.has(x))).toBe(true);
+      const joints: Joint[] = [];
+      w.eachJoint((x) => joints.push(x));
+      expect(joints.map((x) => `${x.index}/${x.stamp}`).join(" ")).toBe(
+        `${j.index}/${j.stamp} ${k.index}/${k.stamp}`,
+      );
+      const said: string[] = [];
+      w.eachCollider(b, (c) => {
+        said.push(`${w.isTrigger(c)} ${w.friction(c)} ${w.restitution(c)} ${w.shape(c) === BOX}`);
+      });
+      expect(said.join(", ")).toBe("true 0.9 0 true, false 0.1 0.3 false");
+      expect(new World().count).toBe(0);
+      expect(bodies(new World()).length).toBe(0);
+    },
+  );
+
+  it("is where a collider is, between two steps", () => {
+    const w = new World({ gravity: NONE });
+    const b = w.add({
+      colliders: [{ shape: BOX, position: vec3(2.0, 0.0, 0.0) }],
+      position: vec3(1.0, 1.0, 0.0),
+      velocity: vec3(6.0, 0.0, 0.0),
+      canSleep: false,
+    });
+    w.setRotation(b, Quat.fromAxisAngle(Z, Math.PI / 2.0));
+    const c = w.colliders(b)[0];
+    w.step(DT);
+    for (const t of [0.0, 0.5, 1.0]) {
+      const { position, rotation } = w.between(b, t);
+      const at = w.colliderPlace(c, t);
+      expect(at.o.distanceTo(position + rotation.rotate(vec3(2.0, 0.0, 0.0))) < 1.0e-9).toBe(true);
+      expect(at.x.distanceTo(vec3(0.0, 1.0, 0.0)) < 1.0e-6).toBe(true);
+    }
+    w.removeCollider(c);
+    expect(() => w.colliderPlace(c, 1.0)).toThrow("this collider isn't in this world");
+    expect(() => w.friction(c)).toThrow("this collider isn't in this world");
+  });
+
+  it("is what a body was given to fall and to slow down", () => {
+    const w = new World();
+    const b = w.add({ shape: BOX, gravityScale: 0.5, linearDamping: 0.25, angularDamping: 0.75 });
+    const said = () => `${w.gravityScale(b)} ${w.linearDamping(b)} ${w.angularDamping(b)}`;
+    expect(said()).toBe("0.5 0.25 0.75");
+    w.setDamping(b, 1.5, 2.5);
+    w.setGravityScale(b, -1.0);
+    expect(said()).toBe("-1 1.5 2.5");
+  });
+});
+
+describe("contacts", () => {
+  it("are none before the first step, then those that hold a body up with its weight", () => {
+    const w = new World();
+    floor(w);
+    const b = w.add({ shape: BOX, position: vec3(0.0, 0.5, 0.0), mass: 10.0, canSleep: false });
+    expect(contacts(w).length).toBe(0);
+    run(w, 1.0);
+    const all = contacts(w);
+    expect(all.length).toBe(4);
+    const force = all.reduce((sum, c) => sum + c.force * Math.abs(c.normal.y), 0.0);
+    expect(near(force, 98.1, 0.5)).toBe(true);
+    for (const c of all) {
+      expect(near(c.point.y, 0.0, 0.02) && Math.abs(c.depth) < 0.02).toBe(true);
+      // Out of `a`, into `b`, whichever the box is.
+      expect(near(c.normal.y, c.b.index === b.index ? 1.0 : -1.0, 1.0e-6)).toBe(true);
+      expect(w.has(c.a) && w.has(c.b)).toBe(true);
+    }
+    w.remove(b);
+    expect(contacts(w).length).toBe(0);
+  });
+
+  it("stay as they were of what sleeps, and leave out what only overlaps, or is only near", () => {
+    const w = new World();
+    floor(w);
+    const b = w.add({ shape: BOX, position: vec3(0.0, 0.5, 0.0), mass: 10.0 });
+    w.add({ type: "fixed", shape: BOX, position: vec3(0.0, 0.5, 0.0), trigger: true });
+    w.add({ type: "kinematic", shape: BOX, position: vec3(1.01, 0.6, 0.0) });
+    run(w, 3.0);
+    expect(w.isAwake(b)).toBe(false);
+    const all = contacts(w);
+    expect(all.length).toBe(4);
+    expect(near(all.reduce((sum, c) => sum + c.force, 0.0), 98.1, 2.0)).toBe(true);
+  });
+});
+
+describe("a joint", () => {
+  it("says what it was given and what was changed", () => {
+    const w = new World({ gravity: NONE });
+    const [a, b] = [w.add({ shape: BOX }), w.add({ shape: BOX, position: vec3(2.0, 0.0, 0.0) })];
+    const hinge = w.addJoint({
+      kind: "hinge",
+      a,
+      b,
+      axis: Z,
+      min: -0.5,
+      max: 0.75,
+      motorSpeed: 2.0,
+      motorForce: 3.0,
+      breakForce: 1000.0,
+      breakTorque: 2000.0,
+      collide: true,
+      exact: true,
+    });
+    const h = w.joint(hinge);
+    expect(`${h.kind} ${h.a?.index} ${h.b.index} ${h.min} ${h.max}`).toBe(
+      `hinge ${a.index} ${b.index} -0.5 0.75`,
+    );
+    expect(`${h.motorSpeed} ${h.motorForce} ${h.breakForce} ${h.breakTorque}`).toBe(
+      "2 3 1000 2000",
+    );
+    expect(`${h.collide} ${h.exact} ${h.driveMost}`).toBe("true true 0");
+    w.setLimits(hinge, -0.1, 0.2);
+    w.setDrive(hinge, { frequency: 5.0, damping: 0.5, most: 7.0 });
+    const d = w.joint(hinge);
+    expect(
+      `${d.min} ${d.max} ${d.driveFrequency} ${d.driveDamping} ${d.driveMost} ${d.motorForce}`,
+    ).toBe("-0.1 0.2 5 0.5 7 0");
+    const ball = w.addJoint({ kind: "ball", a: b, twistMin: -0.3, twistMax: 0.4 });
+    const { a: holds, b: held, twistMin, twistMax, max, collide } = w.joint(ball);
+    expect(`${holds === null} ${held.index} ${twistMin} ${twistMax} ${max} ${collide}`).toBe(
+      `true ${b.index} -0.3 0.4 Infinity false`,
+    );
+    w.removeJoint(ball);
+    expect(() => w.joint(ball)).toThrow("this joint isn't in this world");
+    expect(() => w.jointFrames(ball, 1.0)).toThrow("this joint isn't in this world");
+  });
+
+  it("is where both bodies have it, between two steps", () => {
+    const w = new World({ gravity: NONE });
+    const a = w.add({ type: "fixed", shape: BOX });
+    const b = w.add({
+      colliders: [{ shape: BOX, position: vec3(0.5, 0.0, 0.0) }],
+      position: vec3(1.0, 0.0, 0.0),
+      angularVelocity: vec3(0.0, 0.0, 3.0),
+      canSleep: false,
+    });
+    const j = w.addJoint({ kind: "hinge", a, b, anchor: vec3(1.0, 0.0, 0.0), axis: Z });
+    run(w, 0.25);
+    const f = w.jointFrames(j, 1.0);
+    expect(f.a.o.distanceTo(vec3(1.0, 0.0, 0.0)) < 1.0e-9).toBe(true);
+    expect(f.b.o.distanceTo(f.a.o) < 0.01 && f.a.x.distanceTo(Z) < 1.0e-9).toBe(true);
+    const turned = Math.atan2(f.b.y.dot(f.a.z), f.b.y.dot(f.a.y));
+    expect(near(turned, w.jointPosition(j), 1.0e-9) && turned > 0.3).toBe(true);
+    const before = w.jointFrames(j, 0.0);
+    expect(Math.atan2(before.b.y.dot(f.a.z), before.b.y.dot(f.a.y)) < turned - 0.01).toBe(true);
+  });
+
+  it("that is a ball has another limit for its twist, and holds to it", () => {
+    const w = new World({ gravity: NONE });
+    const a = w.add({ type: "fixed", shape: BOX });
+    const b = w.add({ shape: BOX, position: vec3(0.0, 2.0, 0.0), mass: 1.0 });
+    const j = w.addJoint({ kind: "ball", a, b, twistMin: -2.0, twistMax: 2.0 });
+    run(w, 2.0);
+    expect(w.isAwake(b)).toBe(false);
+    w.setTwist(j, -0.2, 0.3);
+    expect(w.isAwake(b)).toBe(true);
+    w.setAngularVelocity(b, vec3(0.0, 4.0, 0.0));
+    let most = 0.0;
+    for (let i = 0; i < 60; i++) {
+      w.step(DT);
+      const { a: own, b: other } = w.jointFrames(j, 1.0);
+      most = Math.max(most, Math.atan2(other.y.dot(own.z), other.y.dot(own.y)));
+    }
+    expect(most > 0.2 && most < 0.4).toBe(true);
+    expect(() => w.setTwist(j, 1.0, 0.5)).toThrow("setTwist: max is less than min");
+    expect(`${w.joint(j).twistMin} ${w.joint(j).twistMax}`).toBe("-0.2 0.3");
+    const hinge = w.addJoint({ kind: "hinge", a, b });
+    expect(() => w.setTwist(hinge, 0.0, 0.5)).toThrow("setTwist: only a ball");
+  });
+
+  it(
+    "that is a spring is changed, what isn't said stays, and nothing when one number is wrong",
+    () => {
+      const w = new World({ gravity: NONE });
+      const a = w.add({ type: "fixed", shape: BOX });
+      const b = w.add({ shape: BOX, position: vec3(3.0, 0.0, 0.0) });
+      const j = w.addJoint({ kind: "spring", a, b, length: 3.0, frequency: 2.0, damping: 1.0 });
+      run(w, 2.0);
+      expect(w.isAwake(b)).toBe(false);
+      w.setSpring(j, { length: 2.0 });
+      run(w, 4.0);
+      expect(near(w.position(b).x, 2.0, 0.01)).toBe(true);
+      const said = () => `${w.joint(j).length} ${w.joint(j).frequency} ${w.joint(j).damping}`;
+      expect(said()).toBe("2 2 1");
+      expect(() => w.setSpring(j, { length: 5.0, damping: -1.0 })).toThrow("damping is -1");
+      expect(said()).toBe("2 2 1");
+      w.setSpring(j, { frequency: 4.0, damping: 0.5 });
+      expect(said()).toBe("2 4 0.5");
+      const ball = w.addJoint({ kind: "ball", a, b });
+      expect(() => w.setSpring(ball, { length: 1.0 })).toThrow("setSpring: this joint is none");
+    },
+  );
+});
+
+describe("while a world is gone through", () => {
+  it("nothing comes, goes or steps: that throws and has done nothing; the rest may be done", () => {
+    const w = new World();
+    floor(w);
+    const a = w.add({ shape: BOX, position: vec3(0.0, 0.5, 0.0) });
+    const b = w.add({ shape: BOX, position: vec3(3.0, 0.5, 0.0) });
+    const j = w.addJoint({ kind: "spring", a, b });
+    const c = w.colliders(a)[0];
+    run(w, 0.5);
+    const how = () => {
+      const { position, rotation } = w.between(a, 1.0);
+      return `${w.count} ${w.colliders(a).length} ${w.hasJoint(j)} ${w.type(a)} ${position} ${rotation}`;
+    };
+    const before = how();
+    const refused: [string, () => void][] = [
+      [
+        "add",
+        () => {
+          w.add({ shape: BOX });
+        },
+      ],
+      [
+        "remove",
+        () => {
+          w.remove(a);
+        },
+      ],
+      [
+        "addCollider",
+        () => {
+          w.addCollider(a, { shape: BOX });
+        },
+      ],
+      [
+        "removeCollider",
+        () => {
+          w.removeCollider(c);
+        },
+      ],
+      ["setShape", () => w.setShape(c, Shape.sphere(0.5))],
+      ["setType", () => w.setType(a, "fixed")],
+      ["setLayers", () => w.setLayers(a, 2)],
+      [
+        "addJoint",
+        () => {
+          w.addJoint({ kind: "ball", a, b });
+        },
+      ],
+      [
+        "removeJoint",
+        () => {
+          w.removeJoint(j);
+        },
+      ],
+      ["step", () => w.step(DT)],
+    ];
+    const each: [string, (f: () => void) => void][] = [
+      ["eachBody", (f) => w.eachBody((_) => f())],
+      ["eachCollider", (f) => w.eachCollider(a, (_) => f())],
+      ["eachJoint", (f) => w.eachJoint((_) => f())],
+      ["eachContact", (f) => w.eachContact((_) => f())],
+    ];
+    for (const [name, go] of each) {
+      for (const [what, call] of refused) {
+        expect(() => go(call)).toThrow(`${what}: not from within an each`);
+        expect(`${name} ${what} ${how()}`).toBe(`${name} ${what} ${before}`);
+      }
+    }
+    // Also one in another, and what throws leaves the world free again.
+    // (Functions made before: one written there that changes the world itself is refused by the compiler, where nobody else
+    // has that world.)
+    const change: ((x: Body) => void)[] = [
+      (x) => {
+        w.setFriction(x, 0.7);
+        w.wake(x);
+      },
+      (_) => w.step(DT),
+    ];
+    const inner: ((x: Body) => void)[] = [
+      (x) => {
+        w.eachCollider(x, (_) => change[0](x));
+        expect(() => change[1](x)).toThrow("step: not from within");
+      },
+    ];
+    w.eachBody((x) => inner[0](x));
+    expect(`${w.friction(c)} ${w.isAwake(b)}`).toBe("0.7 true");
+    w.step(DT);
+    expect(w.remove(a)).toBe(true);
+  });
+});

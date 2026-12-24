@@ -3,8 +3,9 @@
 import { Box3, Frame, Quat, Vec3, ZERO } from "velvet-math";
 import { Contacts } from "./contacts";
 import { Body, Collider, ContactEvent, Joint } from "./handles";
-import { DriveOptions, JointOptions, Joints } from "./joints";
+import { BALL, DriveOptions, JointOptions, Joints, SPRING } from "./joints";
 import { Met, Query, Who } from "./query";
+import { Contact, contactsOf, framesOf, JointFrames, JointState, stateOf } from "./reading";
 import { Rest } from "./rest";
 import { Seams } from "./seams";
 import { Shape, SURFACE } from "./shape";
@@ -159,6 +160,10 @@ export class World {
   #anchor: i32 = NONE;
   /** Groups given so far: below 0, so that none is one that somebody chose. */
   #groups: i32 = 0;
+  /** How many `each…` are at work. */
+  #reading: i64 = 0;
+  /** Seconds that a small step of the last step took. */
+  #small: f64 = 0.0;
 
   constructor(options: WorldOptions = {}) {
     this.#gravity = finite("gravity", options.gravity ?? { x: 0.0, y: -9.81, z: 0.0 });
@@ -199,6 +204,7 @@ export class World {
   }
 
   add(options: BodyOptions = {}): Body {
+    this.#still("add");
     const s = this.store;
     const kind = kindOf(options.type ?? "dynamic");
     const position = finite("position", options.position ?? ZERO);
@@ -276,6 +282,7 @@ export class World {
 
   /** Takes a body and its joints out; false when it is gone already. */
   remove(body: Body): bool {
+    this.#still("remove");
     if (!this.has(body)) {
       return false;
     }
@@ -311,6 +318,7 @@ export class World {
 
   /** Another shape for a body. Unless it was given a mass, that is worked out again from the densities. */
   addCollider(body: Body, options: ColliderOptions): Collider {
+    this.#still("addCollider");
     const b = this.row(body);
     check(options, this.store.kind[b]);
     const c = this.#attach(b, options);
@@ -320,6 +328,7 @@ export class World {
   }
 
   removeCollider(collider: Collider): bool {
+    this.#still("removeCollider");
     const [s, c] = [this.store, collider.index];
     if (!this.#hasCollider(collider)) {
       return false;
@@ -337,6 +346,7 @@ export class World {
    * met again, and no events tell of it, when both are of one kind, like two capsules; else they do.
    */
   setShape(collider: Collider, shape: Shape): void {
+    this.#still("setShape");
     const [s, c] = [this.store, collider.index];
     if (!this.#hasCollider(collider)) {
       throw new Error("this collider isn't in this world (any more)");
@@ -364,6 +374,125 @@ export class World {
       out.push({ index: c, stamp: s.colliderStamp[c] });
     }
     return out;
+  }
+
+  // What there is. Each of these calls `f` for one after the other and takes no memory itself. `f` may ask for anything and
+  // change how something moves or what it is made of; but what adds, takes out, gives another type, shape or layers, or lets
+  // time go by throws there, and has done nothing.
+
+  /** Calls `f` with each body, in no order that counts. */
+  eachBody(f: (body: Body) => void): void {
+    this.#reading += 1;
+    try {
+      for (let b: i32 = 0; (b as i64) < (this.store.stamp.length as i64); b++) {
+        if (this.store.stamp[b] !== 0 && b !== this.#anchor) {
+          f(this.bodyAt(b));
+        }
+      }
+    } finally {
+      this.#reading -= 1;
+    }
+  }
+
+  /** Calls `f` with each collider of a body, the one added last first. */
+  eachCollider(body: Body, f: (collider: Collider) => void): void {
+    const s = this.store;
+    this.#reading += 1;
+    try {
+      for (let c = s.collider[this.row(body)]; c !== NONE; c = s.next[c]) {
+        f({ index: c, stamp: s.colliderStamp[c] });
+      }
+    } finally {
+      this.#reading -= 1;
+    }
+  }
+
+  /** Calls `f` with each joint. */
+  eachJoint(f: (joint: Joint) => void): void {
+    this.#reading += 1;
+    try {
+      for (let j: i32 = 0; (j as i64) < (this.joints.stamp.length as i64); j++) {
+        if (this.joints.stamp[j] !== 0) {
+          f({ index: j, stamp: this.joints.stamp[j] });
+        }
+      }
+    } finally {
+      this.#reading -= 1;
+    }
+  }
+
+  /**
+   * Calls `f` with each point where two bodies touched in the last step, up to four for each side that they lie on each
+   * other with; of what sleeps, those of the step in which it fell asleep. There are none before the first step, and none of
+   * a body that was taken out since. What only overlaps, as a trigger does, isn't among them: `events` tells of that.
+   */
+  eachContact(f: (contact: Contact) => void): void {
+    this.#reading += 1;
+    try {
+      contactsOf(this, this.#small, f);
+    } finally {
+      this.#reading -= 1;
+    }
+  }
+
+  /** What would pull away the rows that `f` is called for. */
+  #still(what: string): void {
+    if (this.#reading > 0) {
+      throw new Error(`${what}: not from within an each…; remember it, and do it afterwards`);
+    }
+  }
+
+  /** The row of a collider. */
+  #colliderRow(collider: Collider): i32 {
+    if (!this.#hasCollider(collider)) {
+      throw new Error("this collider isn't in this world (any more)");
+    }
+    return collider.index;
+  }
+
+  shape(collider: Collider): Shape {
+    const shape = this.store.shape[this.#colliderRow(collider)];
+    if (shape === null) {
+      throw new Error("this collider has no shape");
+    }
+    return shape;
+  }
+
+  /** Whether it only tells what comes in and goes out: `ColliderOptions.trigger`. */
+  isTrigger(collider: Collider): bool {
+    return this.store.trigger[this.#colliderRow(collider)];
+  }
+
+  /** Of this one collider: those of a body may differ. */
+  friction(collider: Collider): f64 {
+    return this.store.friction[this.#colliderRow(collider)];
+  }
+
+  restitution(collider: Collider): f64 {
+    return this.store.restitution[this.#colliderRow(collider)];
+  }
+
+  /** Where it is, as `between` has it for its body. */
+  colliderPlace(collider: Collider, t: f64): Frame {
+    const [s, c] = [this.store, this.#colliderRow(collider)];
+    return this.#middle(s.body[c], t).holding(s.own[c]);
+  }
+
+  /** The body at row `b`, as a frame around the middle of its mass. */
+  #middle(b: i32, t: f64): Frame {
+    const s = this.store;
+    return Frame.of(s.placeBefore[b].lerp(s.place[b], t), s.turnBefore[b].nlerp(s.turn[b], t));
+  }
+
+  /** The same around its own origin. */
+  frameAt(b: i32, t: f64): Frame {
+    const f = this.#middle(b, t);
+    return { o: f.o - f.turn(this.store.middle[b]), x: f.x, y: f.y, z: f.z };
+  }
+
+  /** It is the body that joints without a second one hang on. */
+  isHook(b: i32): bool {
+    return b === this.#anchor;
   }
 
   // Where bodies are.
@@ -633,6 +762,7 @@ export class World {
    * events tell of an end and a beginning.
    */
   setType(body: Body, to: BodyKind): void {
+    this.#still("setType");
     const [s, b] = [this.store, this.row(body)];
     const kind = kindOf(to);
     if (kind === s.kind[b]) {
@@ -676,6 +806,18 @@ export class World {
     this.#wakeAround(b);
   }
 
+  gravityScale(body: Body): f64 {
+    return this.store.gravity[this.row(body)];
+  }
+
+  linearDamping(body: Body): f64 {
+    return this.store.damping[this.row(body)];
+  }
+
+  angularDamping(body: Body): f64 {
+    return this.store.spinDamping[this.row(body)];
+  }
+
   setDamping(body: Body, linear: f64, angular: f64): void {
     const b = this.row(body);
     this.store.damping[b] = within("linearDamping", linear, 0.0, 1.0e6);
@@ -684,6 +826,7 @@ export class World {
 
   /** Sets the layers of all colliders of a body, and which ones they meet. */
   setLayers(body: Body, layers: i32, mask: i32 = -1): void {
+    this.#still("setLayers");
     const [s, b] = [this.store, this.row(body)];
     for (let c = s.collider[b]; c !== NONE; c = s.next[c]) {
       s.layers[c] = layers;
@@ -717,6 +860,7 @@ export class World {
   // Joints.
 
   addJoint(options: JointOptions): Joint {
+    this.#still("addJoint");
     const s = this.store;
     const first = this.row(options.a);
     const other = options.b;
@@ -763,6 +907,7 @@ export class World {
   }
 
   removeJoint(joint: Joint): bool {
+    this.#still("removeJoint");
     if (!this.hasJoint(joint)) {
       return false;
     }
@@ -786,6 +931,16 @@ export class World {
       throw new Error("this joint isn't in this world (any more)");
     }
     return joint.index;
+  }
+
+  /** What it was given, and what was changed since. */
+  joint(joint: Joint): JointState {
+    return stateOf(this, this.#jointRow(joint));
+  }
+
+  /** Where it is, `t` of the way from the last step but one to the last, as `between` has it. */
+  jointFrames(joint: Joint, t: f64): JointFrames {
+    return framesOf(this, this.#jointRow(joint), t);
   }
 
   /** How far a hinge is turned, a slider moved or a spring drawn out. */
@@ -882,6 +1037,39 @@ export class World {
     this.#wakeAround(this.joints.b[j]);
   }
 
+  /** From where to where `b` of a ball may turn around its own axis: `JointOptions.twistMin` and `twistMax`. */
+  setTwist(joint: Joint, min: f64, max: f64): void {
+    const j = this.#jointRow(joint);
+    if (this.joints.kind[j] !== BALL) {
+      throw new Error("setTwist: only a ball has a limit for that");
+    }
+    if (!(min <= max)) {
+      throw new RangeError("setTwist: max is less than min, or one is not a number");
+    }
+    this.joints.twistMin[j] = min;
+    this.joints.twistMax[j] = max;
+    this.#wakeAround(this.joints.a[j]);
+    this.#wakeAround(this.joints.b[j]);
+  }
+
+  /** Changes a spring; what isn't said stays: as in `JointOptions`. */
+  setSpring(joint: Joint, options: { length?: f64; frequency?: f64; damping?: f64 }): void {
+    const j = this.#jointRow(joint);
+    const all = this.joints;
+    if (all.kind[j] !== SPRING) {
+      throw new Error("setSpring: this joint is none");
+    }
+    // (All are looked at before one is changed.)
+    const length = within("length", options.length ?? all.length[j], 0.0, 1.0e9);
+    const frequency = within("frequency", options.frequency ?? all.frequency[j], 0.0, 1.0e6);
+    const damping = within("damping", options.damping ?? all.damping[j], 0.0, 1.0e6);
+    all.length[j] = length;
+    all.frequency[j] = frequency;
+    all.damping[j] = damping;
+    this.#wakeAround(all.a[j]);
+    this.#wakeAround(all.b[j]);
+  }
+
   // Time.
 
   /**
@@ -889,6 +1077,7 @@ export class World {
    * like 1 / 60: more small steps are better than one large one.
    */
   step(dt: f64): void {
+    this.#still("step");
     const s = this.store;
     this.events.length = 0;
     this.broken.length = 0;
@@ -906,6 +1095,7 @@ export class World {
     }
     // Not one more for a rounding error.
     const steps = Math.max(Math.ceil(time * 60.0 * (this.#substeps as f64) - 0.01), 1.0) as i64;
+    this.#small = time / (steps as f64);
     this.contacts.findPairs(s);
     this.contacts.update(s, time);
     this.#seams.run(s, this.contacts);
