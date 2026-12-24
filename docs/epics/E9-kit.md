@@ -365,6 +365,9 @@ out of existence can't take the focus along. Tab comes by twice: once for the ro
 | Tab, Shift+Tab | out of the table; from something in a row to the next in it, then out | to the rows; out |
 | Alt+Left, Right | | makes the column narrower or wider, by 10 points |
 
+**When a row goes** the next one that is still there is meant, else the last before it. When something in it had the focus, a
+button that deletes it say, the table has the focus then, and the keys go on. `DataGrid` with `focusable` and `TreeView` do the same.
+
 The table takes only keys that what has the focus left alone: a text field in a cell keeps its arrows, its Space, its Ctrl+A and
 its Escape.
 
