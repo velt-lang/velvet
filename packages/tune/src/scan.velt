@@ -1,0 +1,581 @@
+// tune (internal): `scan`, the tags of a source file and where their values stand in it. Not Velt's grammar: only as much as tells
+// a tag from everything else. What it isn't sure of is an error, and nothing is done with the file then. It goes when Velt says
+// where a tag is (docs/epics/E23-editor.md, the appendix).
+
+/** From one letter of the file to before another. */
+export struct Span {
+  readonly from: i64;
+  readonly to: i64;
+}
+
+/**
+ * What is written as a value. "share": a number of something that is worked out, `t.space * 2.0`, of which the number can be changed.
+ * "other": worked out by the program, so it is shown and not changed.
+ */
+export type Kind = "number" | "share" | "text" | "flag" | "color" | "other";
+
+export type Value = {
+  readonly kind: Kind;
+  /** All of it; of a colour its six digits with their `0x`, of a text what is between its quotes, of a share its number. */
+  readonly at: Span;
+  /** Of a colour, how much covers: it is written behind the digits. */
+  readonly alpha?: f64;
+  /** Of a share, what it is of: "t.space". */
+  readonly of?: string;
+};
+
+/** One value of a tag, called as the tools call it: "gap", "style.gap", and "#text" for what stands between its tags. */
+export type Field = { readonly name: string; readonly value: Value };
+
+/** A tag, or a constant with a style, `const line: Style = { … }`, that tags name. */
+export type Tag = {
+  readonly name: string;
+  /** The declaration it is in, and its number there: "Buttons:7". Of a constant its name: "=line". */
+  readonly place: string;
+  /** The place of the tag around it; "" for none in the same declaration. */
+  readonly parent: string;
+  readonly at: Span;
+  /** Behind its name: where an attribute can be put. */
+  readonly named: i64;
+  readonly fields: Field[];
+};
+
+/** It isn't sure. */
+export class Unsure extends Error {}
+
+const OPENS = "([{";
+const CLOSES = ")]}";
+/** After one of these words an expression begins. */
+const BEFORE = [
+  "return",
+  "case",
+  "yield",
+  "await",
+  "typeof",
+  "in",
+  "of",
+  "else",
+  "do",
+  "void",
+  "delete",
+];
+const DECLARES = ["const", "let", "var", "function", "class"];
+
+function isLetter(c: string): bool {
+  return (c >= "a" && c <= "z") || (c >= "A" && c <= "Z") || c === "_" || c === "$";
+}
+
+function isDigit(c: string): bool {
+  return c >= "0" && c <= "9";
+}
+
+function isSpace(c: string): bool {
+  return c === " " || c === "\n" || c === "\t" || c === "\r";
+}
+
+/** A tag while it is read. */
+type Open = { place: string; fields: Field[] };
+
+class Scanner {
+  readonly #s: string;
+  #i: i64 = 0;
+  readonly tags: Tag[] = [];
+  /** The declaration at the top of the file that it is in, and how many tags that had. */
+  #declared: string = "";
+  #count: i64 = 0;
+  #depth: i64 = 0;
+  readonly #around: string[] = [];
+
+  constructor(source: string) {
+    this.#s = source;
+  }
+
+  #at(i: i64): string {
+    return i < this.#s.length ? this.#s[i] : "";
+  }
+
+  #unsure(why: string): Unsure {
+    const line = this.#s.slice(0, this.#i).split("\n").length;
+    return new Unsure(`line ${line}: ${why}`);
+  }
+
+  #space(): void {
+    this.#i = behindSpace(this.#s, this.#i, this.#s.length as i64);
+  }
+
+  #string(quote: string): void {
+    this.#i += 1;
+    for (;;) {
+      const c = this.#at(this.#i);
+      if (c === "" || c === "\n") {
+        throw this.#unsure("a text without an end");
+      }
+      this.#i += c === "\\" ? 2 : 1;
+      if (c === quote) {
+        return;
+      }
+    }
+  }
+
+  #template(): void {
+    this.#i += 1;
+    for (;;) {
+      const c = this.#at(this.#i);
+      if (c === "") {
+        throw this.#unsure("a template without an end");
+      }
+      if (c === "$" && this.#at(this.#i + 1) === "{") {
+        this.#i += 2;
+        this.#code("}");
+        this.#i += 1;
+      } else {
+        this.#i += c === "\\" ? 2 : 1;
+        if (c === "`") {
+          return;
+        }
+      }
+    }
+  }
+
+  #word(): string {
+    const from = this.#i;
+    while (isLetter(this.#at(this.#i)) || isDigit(this.#at(this.#i))) {
+      this.#i += 1;
+    }
+    return this.#s.slice(from, this.#i);
+  }
+
+  /** `/ … /`, with sets in brackets, in which a `/` is a letter. */
+  #pattern(): void {
+    this.#i += 1;
+    let set = false;
+    for (;;) {
+      const c = this.#at(this.#i);
+      if (c === "" || c === "\n") {
+        throw this.#unsure("a pattern without an end");
+      }
+      this.#i += c === "\\" ? 2 : 1;
+      if (c === "[") {
+        set = true;
+      } else if (c === "]") {
+        set = false;
+      } else if (c === "/" && !set) {
+        return;
+      }
+    }
+  }
+
+  /** `<T>(…) => …` and `<T,>`, which are no tags. */
+  #isGeneric(): bool {
+    let i = this.#i + 1;
+    while (isLetter(this.#at(i)) || isDigit(this.#at(i))) {
+      i += 1;
+    }
+    const c = this.#at(i);
+    return c === "," ||
+      (c === ">" && this.#at(i + 1) === "(" && i > this.#i + 1) ||
+      this.#s.slice(i, i + 9) === " extends ";
+  }
+
+  /** Reads code up to `end`, a closing bracket, or "" for the end of the file, and stops before it. */
+  #code(end: string): void {
+    // Whether an expression may begin here: then `<` begins a tag, and `/` a pattern.
+    let begins = true;
+    for (;;) {
+      this.#space();
+      const c = this.#at(this.#i);
+      if (c === "") {
+        if (end !== "") {
+          throw this.#unsure(`no "${end}"`);
+        }
+        return;
+      }
+      if (c === end) {
+        return;
+      }
+      if (CLOSES.includes(c)) {
+        throw this.#unsure(`a "${c}" too many`);
+      }
+      if (OPENS.includes(c)) {
+        this.#i += 1;
+        this.#depth += 1;
+        this.#code(CLOSES[OPENS.indexOf(c) as i64]);
+        this.#depth -= 1;
+        this.#i += 1;
+        // Behind a block a tag can't follow, and behind an object neither.
+        begins = false;
+      } else if (c === '"' || c === "'") {
+        this.#string(c);
+        begins = false;
+      } else if (c === "`") {
+        this.#template();
+        begins = false;
+      } else if (isLetter(c)) {
+        const word = this.#word();
+        if (this.#depth === 0 && DECLARES.includes(word)) {
+          this.#declare();
+        }
+        begins = BEFORE.includes(word);
+      } else if (isDigit(c)) {
+        while (isLetter(this.#at(this.#i)) || isDigit(this.#at(this.#i))) {
+          this.#i += 1;
+        }
+        begins = false;
+      } else if (c === "<" && begins) {
+        const next = this.#at(this.#i + 1);
+        if ((isLetter(next) || next === ">") && !this.#isGeneric()) {
+          this.#tag();
+          begins = false;
+        } else {
+          this.#i += 1;
+        }
+      } else if (c === "/" && begins) {
+        this.#pattern();
+        begins = false;
+      } else {
+        this.#i += 1;
+        begins = c !== "." && !(c === "!" && !begins);
+        if ((c === "+" || c === "-") && this.#at(this.#i) === c) {
+          this.#i += 1;
+          begins = false;
+        }
+      }
+    }
+  }
+
+  #declare(): void {
+    this.#space();
+    const c = this.#at(this.#i);
+    this.#declared = isLetter(c) ? this.#word() : "";
+    this.#count = 0;
+  }
+
+  /** Behind a tag's name, or an attribute's: letters, digits and `-`, and of a tag `.` too. */
+  #name(dots: bool): string {
+    const from = this.#i;
+    for (;;) {
+      const c = this.#at(this.#i);
+      if (!(isLetter(c) || isDigit(c) || c === "-" || c === ":" || (dots && c === "."))) {
+        return this.#s.slice(from, this.#i);
+      }
+      this.#i += 1;
+    }
+  }
+
+  /** At `<`: the whole tag and all in it. */
+  #tag(): void {
+    const from = this.#i;
+    this.#i += 1;
+    const name = this.#name(true);
+    if (this.#at(this.#i) === "<") {
+      this.#types();
+    }
+    const open: Open = { place: "", fields: [] };
+    const named = this.#i;
+    // Its number comes before those of the tags in it.
+    let index: i64 = -1;
+    if (name !== "") {
+      open.place = `${this.#declared}:${this.#count}`;
+      this.#count += 1;
+      index = this.tags.length as i64;
+      const parent = this.#around.at(-1) ?? "";
+      this.tags.push({
+        name,
+        place: open.place,
+        parent,
+        at: { from, to: from },
+        named,
+        fields: open.fields,
+      });
+      this.#around.push(open.place);
+    }
+    if (this.#attributes(open.fields)) {
+      this.#children(name, open.fields);
+    }
+    if (index >= 0) {
+      const _ = this.#around.pop();
+      const t = this.tags[index];
+      this.tags[index] = { ...t, at: { from, to: this.#i } };
+    }
+  }
+
+  /** At the `<` of `<Select<Fruit, string> …>`: behind its `>`. */
+  #types(): void {
+    let depth: i64 = 0;
+    do {
+      const c = this.#at(this.#i);
+      if (c === "" || c === ";") {
+        throw this.#unsure("types without an end");
+      }
+      if (c === "<") {
+        depth += 1;
+      } else if (c === ">" && this.#at(this.#i - 1) !== "=") {
+        depth -= 1;
+      }
+      this.#i += 1;
+    } while (depth > 0);
+  }
+
+  /** Reads them up to behind `>`: true, or `/>`: false. */
+  #attributes(fields: Field[]): bool {
+    for (;;) {
+      this.#space();
+      const c = this.#at(this.#i);
+      if (c === ">") {
+        this.#i += 1;
+        return true;
+      }
+      if (c === "/" && this.#at(this.#i + 1) === ">") {
+        this.#i += 2;
+        return false;
+      }
+      if (c === "{") {
+        // `{...spread}`: what it gives isn't known here.
+        this.#braces();
+        continue;
+      }
+      const name = this.#name(false);
+      if (name === "") {
+        throw this.#unsure(`"${c}" in a tag`);
+      }
+      const end = this.#i;
+      this.#space();
+      if (this.#at(this.#i) !== "=") {
+        this.#i = end;
+        // Without a value it is `true`, and there is nothing to change.
+        fields.push({ name, value: { kind: "other", at: { from: end, to: end } } });
+        continue;
+      }
+      this.#i += 1;
+      this.#space();
+      const quote = this.#at(this.#i);
+      if (quote === '"' || quote === "'") {
+        const from = this.#i + 1;
+        const close = this.#s.indexOf(quote, from) as i64;
+        if (close < 0) {
+          throw this.#unsure("a text without an end");
+        }
+        this.#i = close + 1;
+        const plain = !hasEntity(this.#s.slice(from, close));
+        fields.push({ name, value: { kind: plain ? "text" : "other", at: { from, to: close } } });
+      } else if (quote === "{") {
+        const inside = this.#braces();
+        this.#value(name, inside, fields);
+      } else {
+        throw this.#unsure(`what "${name}" is`);
+      }
+    }
+  }
+
+  /** At `{`: what is between it and its `}`, without the space around. */
+  #braces(): Span {
+    this.#i += 1;
+    this.#space();
+    const from = this.#i;
+    this.#depth += 1;
+    this.#code("}");
+    this.#depth -= 1;
+    let to = this.#i;
+    this.#i += 1;
+    while (to > from && isSpace(this.#at(to - 1))) {
+      to -= 1;
+    }
+    return { from, to };
+  }
+
+  /** What `name` is, and of an object each of its fields. */
+  #value(name: string, at: Span, fields: Field[]): void {
+    if (this.#at(at.from) === "{" && name === "style") {
+      for (const f of fieldsOf(this.#s, at)) {
+        fields.push({ name: `${name}.${f.name}`, value: f.value });
+      }
+    } else {
+      fields.push({ name, value: valueOf(this.#s, at) });
+    }
+  }
+
+  /** Up to behind `</name>`. */
+  #children(name: string, fields: Field[]): void {
+    const from = this.#i;
+    let alone = true;
+    for (;;) {
+      const c = this.#at(this.#i);
+      if (c === "") {
+        throw this.#unsure(`<${name}> without an end`);
+      }
+      if (c === "{") {
+        const _ = this.#braces();
+        alone = false;
+      } else if (c === "<" && this.#at(this.#i + 1) === "/") {
+        const to = this.#i;
+        this.#i += 2;
+        if (this.#name(true) !== name || this.#at(this.#i) !== ">") {
+          throw this.#unsure(`not the end of <${name}>`);
+        }
+        this.#i += 1;
+        if (alone) {
+          const text = textIn(this.#s, { from, to });
+          if (text !== null) {
+            fields.push({ name: TEXT, value: { kind: "text", at: text } });
+          }
+        }
+        return;
+      } else if (c === "<") {
+        this.#tag();
+        alone = false;
+      } else {
+        this.#i += 1;
+      }
+    }
+  }
+
+  all(): Tag[] {
+    this.#code("");
+    return this.tags;
+  }
+}
+
+/** What the text between a tag and its end is called. */
+export const TEXT = "#text";
+
+/** `&amp;`, `&#38;`: letters that stand for another. */
+function hasEntity(s: string): bool {
+  return /&(\w+|#\w+);/.test(s);
+}
+
+/** The text between two tags, when it is one line and nothing else. */
+function textIn(s: string, at: Span): Span | null {
+  let [from, to] = [at.from, at.to];
+  while (from < to && isSpace(s[from])) {
+    from += 1;
+  }
+  while (to > from && isSpace(s[to - 1])) {
+    to -= 1;
+  }
+  const text = s.slice(from, to);
+  return text === "" || text.includes("\n") || hasEntity(text) ? null : { from, to };
+}
+
+/** What a piece of code is, when it is a value as it stands. */
+export function valueOf(s: string, at: Span): Value {
+  const code = s.slice(at.from, at.to);
+  if (/^-?\d+(\.\d+)?$/.test(code)) {
+    return { kind: "number", at };
+  }
+  if (code === "true" || code === "false") {
+    return { kind: "flag", at };
+  }
+  if (/^"[^"\\\n]*"$/.test(code)) {
+    return { kind: "text", at: { from: at.from + 1, to: at.to - 1 } };
+  }
+  if (/^rgb\(0x[0-9a-fA-F]{6}(, [\d.]+)?\)$/.test(code)) {
+    const alpha = code.length > 13 ? parseFloat(code.slice(13)) : 1.0;
+    return { kind: "color", at: { from: at.from + 4, to: at.from + 12 }, alpha };
+  }
+  const share = /^([A-Za-z_][\w.]*) \* (\d+(\.\d+)?)$/.exec(code);
+  if (share !== null && parseFloat(share[2] ?? "0") > 0.0) {
+    const of = share[1] ?? "";
+    return { kind: "share", at: { from: at.from + (of.length as i64) + 3, to: at.to }, of };
+  }
+  return { kind: "other", at };
+}
+
+/** The fields of an object that is written there, `{ … }`; those of an object in it aren't told apart. */
+function fieldsOf(s: string, at: Span): Field[] {
+  const all: Field[] = [];
+  let i = at.from + 1;
+  const end = at.to - 1;
+  while (i < end) {
+    const to = pieceEnd(s, i, end);
+    const from = behindSpace(s, i, to);
+    let last = to;
+    while (last > from && isSpace(s[last - 1])) {
+      last -= 1;
+    }
+    const piece = s.slice(from, last);
+    const m = /^([A-Za-z_]\w*)\s*:\s*/.exec(piece);
+    if (m !== null) {
+      const value = valueOf(s, { from: from + (m[0].length as i64), to: last });
+      all.push({ name: m[1] ?? "", value });
+    } else if (piece !== "") {
+      // `...line`, or a short form.
+      all.push({ name: piece, value: { kind: "other", at: { from, to: last } } });
+    }
+    i = to + 1;
+  }
+  return all;
+}
+
+/** Behind white space and comments, no further than `end`. */
+function behindSpace(s: string, from: i64, end: i64): i64 {
+  let i = from;
+  for (;;) {
+    if (i < end && isSpace(s[i])) {
+      i += 1;
+      continue;
+    }
+    const two = s.slice(i, i + 2);
+    if (i >= end || (two !== "//" && two !== "/*")) {
+      return i < end ? i : end;
+    }
+    const close = s.indexOf(two === "//" ? "\n" : "*/", i) as i64;
+    i = close < 0 ? end : close + (two === "//" ? 1 : 2);
+  }
+}
+
+/** Where the piece that begins at `from` ends: at a comma that is in no bracket and no text; `whole`: at the bracket around all of it. (The scanner went over it: it is whole.) */
+function pieceEnd(s: string, from: i64, end: i64, whole: bool = false): i64 {
+  let depth: i64 = 0;
+  let quote = "";
+  for (let i = from; i < end; i++) {
+    const c = s[i];
+    if (quote !== "") {
+      if (c === "\\") {
+        i += 1;
+      } else if (c === quote) {
+        quote = "";
+      }
+    } else if (c === '"' || c === "'" || c === "`") {
+      quote = c;
+    } else if (c === "/") {
+      const behind = behindSpace(s, i, end);
+      i = behind > i ? behind - 1 : i;
+    } else if (OPENS.includes(c)) {
+      depth += 1;
+    } else if (CLOSES.includes(c)) {
+      if (depth === 0) {
+        return i;
+      }
+      depth -= 1;
+    } else if (c === "," && depth === 0 && !whole) {
+      return i;
+    }
+  }
+  return end;
+}
+
+/** The constants that are an object as it stands, and whose name is declared once in the file. */
+function constants(s: string): Tag[] {
+  const all: Tag[] = [];
+  for (const m of s.matchAll(/\bconst ([A-Za-z_]\w*)(: \w+)? = \{/g)) {
+    const [name, from] = [m[1] ?? "", (m.index + m[0].length - 1.0) as i64];
+    if ((s.match(new RegExp(`\\b(const|let|function) ${name}\\b`, "g"))?.length ?? 0) !== 1) {
+      continue;
+    }
+    const to = pieceEnd(s, from + 1, s.length as i64, true) + 1;
+    const fields: Field[] = [];
+    for (const { name: own, value } of fieldsOf(s, { from, to })) {
+      fields.push({ name: `${STYLE}${own}`, value });
+    }
+    all.push({ name, place: `=${name}`, parent: "", at: { from, to }, named: from, fields });
+  }
+  return all;
+}
+
+/** What the fields of a tag's `style` are called before their own name. */
+export const STYLE = "style.";
+
+/** All tags of `source`, in the order they are written, and then the constants with a style. Throws `Unsure`. */
+export function scan(source: string): Tag[] {
+  return [...new Scanner(source).all(), ...constants(source)];
+}

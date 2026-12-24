@@ -1,0 +1,165 @@
+// tune: the reader of tags, and writing one value of a file.
+import { existsSync, mkdirSync, readFileSync, removeSync, writeFileSync } from "velt/fs";
+import { describe, expect, it } from "velt/test";
+import { marked, unmarked } from "../src/marks";
+import { scan, Tag } from "../src/scan";
+import { change, Sources } from "../src/sources";
+
+const PAGE = `// A <view> in a comment, and 'half a text.
+import { component } from "velvet";
+const LOOK = { gap: 12.0 };
+type Box<T> = { of: T };
+const few = signal<i64>(0), less = (a: i64) => a < few.value && a > 1;
+export const Page = component<{ wide: f64 }>(({ props }) => {
+  const parts = "a/b".split(/[/"<]/);
+  return () => (
+    <>
+      <view style={{ ...LOOK, gap: 12.0, /* its room */ padding: t.space * 2.0, background: rgb(0x112233, 0.5) }}>
+        <text>Don't "panic"</text>
+        <text>{parts.length} left</text>
+        <text>Salt &amp; pepper</text>
+        {props.wide > 3.0 && <Button disabled size="md" loading={false} label={"Go"}>Save it</Button>}
+        {parts.map((p) => <ui.Card<string, () => void> key={p} width={-3} onPress={() => { less(2); }} />)}
+      </view>
+    </>
+  );
+});
+function Other() { return <text>${"`"}</text>; }
+`;
+
+function shown(source: string, tags: Tag[]): string {
+  return tags
+    .map(
+      (t) =>
+        `${t.place} ${t.name} (${t.parent}) ` +
+        t.fields
+          .map((f) => `${f.name}:${f.value.kind}=${source.slice(f.value.at.from, f.value.at.to)}`)
+          .join("|"),
+    )
+    .join("\n");
+}
+
+const [FOLDER, COPY] = ["target/tune-test/src", "target/tune-test/copy"];
+
+/** The page in a folder, with `now` as what stands there by now. */
+function files(copy: string, now: string): Sources {
+  mkdirSync(FOLDER, { recursive: true });
+  mkdirSync(COPY, { recursive: true });
+  writeFileSync(`${FOLDER}/page.velt`, now);
+  writeFileSync(`${COPY}/page.velt`, marked("page.velt", copy));
+  return new Sources(FOLDER, COPY);
+}
+
+const VIEW = "page.velt#Page:0";
+const read = (): string => readFileSync(`${FOLDER}/page.velt`);
+
+describe("the reader", () => {
+  it("finds the tags and what can be changed in them", () => {
+    expect(shown(PAGE, scan(PAGE))).toBe(
+      [
+        "Page:0 view () style....LOOK:other=...LOOK|style.gap:number=12.0|style.padding:share=2.0|style.background:color=0x112233",
+        "Page:1 text (Page:0) #text:text=Don't \"panic\"",
+        "Page:2 text (Page:0) ",
+        "Page:3 text (Page:0) ",
+        "Page:4 Button (Page:0) disabled:other=|size:text=md|loading:flag=false|label:text=Go|#text:text=Save it",
+        "Page:5 ui.Card (Page:0) key:other=p|width:number=-3|onPress:other=() => { less(2); }",
+        "Other:0 text () #text:text=`",
+        "=LOOK LOOK () style.gap:number=12.0",
+      ].join("\n"),
+    );
+    expect(scan(PAGE)[0].fields[3].value.alpha).toBe(0.5);
+  });
+
+  it("does nothing with what it isn't sure of", () => {
+    for (const s of [
+      "const a = <view>",
+      "const a = <view></text>;",
+      'const a = "',
+      "const a = (1;",
+      "const a = <view gap=3 />;",
+    ]) {
+      expect(() => scan(s)).toThrow();
+    }
+  });
+
+  it("puts marks in, and out again", () => {
+    const all = marked("page.velt", PAGE);
+    expect(all).toContain('<view data-at="page.velt#Page:0" style=');
+    expect(all).toContain('<ui.Card<string, () => void> data-at="page.velt#Page:5" key=');
+    expect(unmarked(all)).toBe(PAGE);
+  });
+});
+
+describe("constants", () => {
+  it("are found in the file and in one beside it, and who has their values", () => {
+    const s = files(PAGE, PAGE);
+    writeFileSync(`${COPY}/other.velt`, marked("other.velt", `import { LOOK, B } from "./page";
+const two = { gap: 1.0 }; function f() { const two = { gap: 2.0 }; }
+const X = <view style={LOOK}><text style={two} /><text style={{ ...LOOK, gap: 2.0 }} /></view>;
+`));
+    expect(s.constants(VIEW).join()).toBe("page.velt#=LOOK");
+    expect(s.constants("other.velt#X:0").join()).toBe("page.velt#=LOOK");
+    // Two have that name.
+    expect(s.constants("other.velt#X:1").length).toBe(0);
+    // Two of the three say another gap themselves.
+    expect(s.users("page.velt#=LOOK", "style.gap").join()).toBe("other.velt#X:0");
+    expect(s.write("page.velt#=LOOK", "style.gap", "12.0", "9.0")).toBe("");
+    expect(read()).toBe(PAGE.replace("LOOK = { gap: 12.0", "LOOK = { gap: 9.0"));
+  });
+});
+
+describe("writing", () => {
+  it("changes that value and no other letter, whatever ends the lines", () => {
+    for (const page of [PAGE, PAGE.replaceAll("\n", "\r\n"), `\uFEFF${PAGE}`]) {
+      const s = files(page, page);
+      expect(s.write(VIEW, "style.gap", "12.0", "16.0")).toBe("");
+      expect(s.write(VIEW, "style.background", "0x112233", "0xff0000")).toBe("");
+      expect(s.write("page.velt#Page:4", "#text", "Save it", "Keep & go")).toBe("");
+      const want = page
+        .replace("gap: 12.0, /*", "gap: 16.0, /*")
+        .replace("0x112233", "0xff0000")
+        .replace("Save it", "Keep & go");
+      expect(read()).toBe(want);
+      expect(existsSync(`${FOLDER}/page.velt.tune`)).toBe(false);
+    }
+  });
+
+  it("writes nothing that would be read as something else", () => {
+    const tags = scan(PAGE);
+    for (const text of ["a < b", "{b}", "", " a", "&amp;", "a\nb"]) {
+      expect(change(PAGE, tags, 4, "#text", "Save it", text)).toBe(null);
+    }
+    expect(change(PAGE, tags, 4, "size", "md", 'a" b="c')).toBe(null);
+    expect(change(PAGE, tags, 0, "style.gap", "12.0", "12.0, x: 3.0")).toBe(null);
+    expect(change(PAGE, tags, 0, "style.gap", "13.0", "14.0")).toBe(null);
+    expect(change(PAGE, tags, 0, "style....LOOK", "...LOOK", "3.0")).toBe(null);
+    expect(change(PAGE, tags, 0, "style.padding", "2.0", "2.5") ?? "").toContain("t.space * 2.5,");
+  });
+
+  it("finds a tag again when somebody else wrote in the file", () => {
+    const now = PAGE.replace("    <>\n", "    <>\n      <text>New</text>\n");
+    const s = files(PAGE, now);
+    expect(s.write(VIEW, "style.gap", "12.0", "16.0")).toBe("");
+    expect(read()).toBe(now.replace("gap: 12.0, /*", "gap: 16.0, /*"));
+    // What the tool wrote it knows: the next one is found as well.
+    expect(s.write(VIEW, "style.gap", "16.0", "20.0")).toBe("");
+    expect(read()).toBe(now.replace("gap: 12.0, /*", "gap: 20.0, /*"));
+  });
+
+  it("writes nothing when two tags are the same, or the tag is another", () => {
+    const same = PAGE.replace("    <>\n", '    <>\n      <text>Don\'t "panic"</text>\n');
+    const s = files(PAGE, same);
+    expect(s.write("page.velt#Page:1", "#text", "Don't \"panic\"", "Hello")).toContain(
+      "isn't sure",
+    );
+    expect(read()).toBe(same);
+    const other = PAGE.replace("Don't", "Do");
+    const o = files(PAGE, other);
+    expect(o.write("page.velt#Page:1", "#text", "Don't \"panic\"", "Hello")).toContain(
+      "isn't sure",
+    );
+    expect(read()).toBe(other);
+    removeSync("target/tune-test", { recursive: true });
+    expect(o.write(VIEW, "style.gap", "12.0", "16.0")).toContain("There is no");
+  });
+});

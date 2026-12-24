@@ -1,0 +1,391 @@
+// tune (internal): `Panel`, beside the app: what is chosen, its values, and what was done.
+
+import { component, effect, Key, rgb, Style, UiEvent } from "velvet";
+import { Button, Input, Select, Slider, Switch, useTheme } from "velvet-kit";
+import { TEXT } from "./scan";
+import { Row, Tuner } from "./tuner";
+import { dragged, fromHsl, Hsl, toHsl, typed, wordsFor } from "./values";
+
+/** In points. */
+export const WIDE: f64 = 300.0;
+
+const line: Style = { direction: "row", align: "center", gap: 8.0, shrink: 0.0 };
+const name: Style = { width: 96.0, shrink: 0.0, maxLines: 1 };
+
+type LineProps = { tuner: Tuner; row: Row };
+
+/** A text field whose text counts at once, and is written when the focus leaves it or by Enter. */
+const Typed = component<LineProps & { reads: (text: string) => string | null }>(
+  ({ props, signal }) => {
+    const state = signal({ text: props.row.text });
+    // What it was before somebody began to type; null: nobody does. Half a number stands in the field meanwhile.
+    let before: string | null = null;
+    effect(() => {
+      const text = props.row.text;
+      if (before === null) {
+        state.text = text;
+      }
+    });
+    const show = (text: string) => {
+      const { tuner, row } = props;
+      before = before ?? row.text;
+      const value = props.reads(text);
+      if (value !== null) {
+        tuner.show(row.mark, row.name, value);
+      }
+    };
+    const settle = () => {
+      if (before !== null) {
+        const { tuner, row } = props;
+        const from = before;
+        before = null;
+        const now = tuner.text(row.mark, row.name);
+        state.text = now;
+        tuner.set(row.mark, row.name, from, now);
+      }
+    };
+    return () => (
+      <Input
+        size="sm"
+        label={props.row.name}
+        style={{ grow: 1.0, minWidth: 0.0 }}
+        model={() => state.text}
+        onValueChange={show}
+        onBlur={settle}
+        onKey={(e) => {
+          if (e.key === Key.Enter) {
+            settle();
+          }
+        }}
+      />
+    );
+  },
+  { name: "Typed" },
+);
+
+/** Yes or no, as it is given: a `model` is a field that the switch writes to. */
+const Flag = component<{ label: string; on: bool; set: (on: bool) => void }>(
+  ({ props, slots, signal }) => {
+    const state = signal({ on: props.on });
+    effect(() => {
+      state.on = props.on;
+    });
+    return () => (
+      <Switch
+        size="sm"
+        label={props.label}
+        model={() => state.on}
+        onCheckedChange={(on) => props.set(on)}
+      >
+        {slots.default?.()}
+      </Switch>
+    );
+  },
+  { name: "Flag" },
+);
+
+const Word = component<{ label: string; words: string[]; word: string; set: (to: string) => void }>(
+  ({ props, signal }) => {
+    const state = signal<{ word: string | null }>({ word: props.word });
+    effect(() => {
+      state.word = props.word;
+    });
+    return () => (
+      <Select
+        size="sm"
+        label={props.label}
+        items={props.words}
+        itemKey={(w) => w}
+        itemLabel={(w) => w}
+        model={() => state.word}
+        onValueChange={(w) => {
+          if (w !== null) {
+            props.set(w);
+          }
+        }}
+      />
+    );
+  },
+  { name: "Word" },
+);
+
+type SlideProps = { label: string; max: f64; at: f64; show: (to: f64) => void; settle: () => void };
+
+const Slide = component<SlideProps>(
+  ({ props, signal }) => {
+    const state = signal({ at: props.at });
+    effect(() => {
+      state.at = props.at;
+    });
+    return () => (
+      <Slider
+        size="xs"
+        label={props.label}
+        max={props.max}
+        model={() => state.at}
+        onValueChange={(to) => props.show(to)}
+        onValueCommit={() => props.settle()}
+      />
+    );
+  },
+  { name: "Slide" },
+);
+
+/** A number: its name is dragged to both sides, or it is typed. */
+const NumberLine = component<LineProps>(
+  ({ props }) => {
+    let before = "";
+    return () => {
+      const { tuner, row } = props;
+      return (
+        <view style={line}>
+          <view
+            label={`Drag ${row.name}`}
+            style={{ ...name, cursor: "ew-resize", direction: "row", gap: 4.0 }}
+            onDragStart={() => {
+              before = row.text;
+            }}
+            onDrag={(e) => tuner.show(row.mark, row.name, dragged(row.kind, before, e.deltaX))}
+            onDragEnd={(e) => {
+              tuner.set(
+                row.mark,
+                row.name,
+                before,
+                e.cancelled ? before : dragged(row.kind, before, e.deltaX),
+              );
+            }}
+          >
+            <text style={{ maxLines: 1 }}>{`↔ ${called(row.name)}`}</text>
+          </view>
+          {row.of !== "" && <text style={{ shrink: 0.0 }}>{`${row.of} ×`}</text>}
+          <Typed tuner={tuner} row={row} reads={(t) => typed(row.text, t)} />
+        </view>
+      );
+    };
+  },
+  { name: "NumberLine" },
+);
+
+/** A colour: its hue, how strong and how light it is; or its digits. */
+const ColorLine = component<LineProps>(
+  ({ props }) => {
+    let before: string | null = null;
+    // Grey has no hue, and black neither: what the sliders said is kept while the colour is the one they made.
+    let kept: { text: string; hsl: Hsl } = { text: "", hsl: { h: 0.0, s: 0.0, l: 0.0 } };
+    const now = (): Hsl => kept.text === props.row.text ? kept.hsl : toHsl(props.row.text);
+    const show = (hsl: Hsl) => {
+      const { tuner, row } = props;
+      before = before ?? row.text;
+      const text = fromHsl(hsl);
+      kept = { text, hsl };
+      tuner.show(row.mark, row.name, text);
+    };
+    const settle = () => {
+      const { tuner, row } = props;
+      if (before !== null) {
+        const from = before;
+        before = null;
+        tuner.set(row.mark, row.name, from, tuner.text(row.mark, row.name));
+      }
+    };
+    return () => {
+      const t = useTheme()();
+      const { tuner, row } = props;
+      const hsl = now();
+      const slide = (what: string, max: f64, at: f64, change: (to: f64) => Hsl) => (
+        <Slide
+          key={what}
+          label={`${row.name} ${what}`}
+          max={max}
+          at={at}
+          show={(to) => show(change(to))}
+          settle={settle}
+        />
+      );
+      return (
+        <view style={{ gap: 6.0, shrink: 0.0 }}>
+          <view style={line}>
+            <text style={name}>{called(row.name)}</text>
+            <view
+              style={{
+                width: 20.0,
+                height: 20.0,
+                shrink: 0.0,
+                radius: 5.0,
+                background: rgb(parseInt(row.text.slice(2), 16) as i64),
+                borderWidth: 1.0,
+                borderColor: t.line,
+              }}
+            />
+            <Typed
+              tuner={tuner}
+              row={row}
+              reads={(text) => /^0x[0-9a-fA-F]{6}$/.test(text) ? text : null}
+            />
+          </view>
+          {slide("hue", 359.0, hsl.h, (h) => ({ ...hsl, h }))}
+          {slide("strength", 100.0, hsl.s, (s) => ({ ...hsl, s }))}
+          {slide("lightness", 100.0, hsl.l, (l) => ({ ...hsl, l }))}
+        </view>
+      );
+    };
+  },
+  { name: "ColorLine" },
+);
+
+function called(field: string): string {
+  return field === TEXT ? "text" : field.startsWith("style.") ? field.slice(6) : field;
+}
+
+const Line = component<LineProps>(
+  ({ props }) => {
+    const theme = useTheme();
+    return () => {
+      const { tuner, row } = props;
+      if (row.kind === "number" || row.kind === "share") {
+        return <NumberLine tuner={tuner} row={row} />;
+      }
+      if (row.kind === "color") {
+        return <ColorLine tuner={tuner} row={row} />;
+      }
+      const words = row.kind === "text" ? wordsFor(row.name, row.text) : [];
+      const set = (to: string) => tuner.set(row.mark, row.name, row.text, to);
+      return (
+        <view style={line}>
+          <text style={name}>{called(row.name)}</text>
+          {row.kind === "flag" ? (
+            <Flag
+              label={row.name}
+              on={row.text === "true"}
+              set={(on) => set(on ? "true" : "false")}
+            />
+          ) : words.length > 0 ? (
+            <Word label={row.name} words={words} word={row.text} set={set} />
+          ) : row.kind === "text" ? (
+            <Typed tuner={tuner} row={row} reads={(t) => t} />
+          ) : (
+            <text style={{ color: theme().muted, maxLines: 1, shrink: 1.0 }}>
+              {row.text === "" ? "true" : row.text}
+            </text>
+          )}
+        </view>
+      );
+    };
+  },
+  { name: "Line" },
+);
+
+export type PanelProps = {
+  tuner: Tuner;
+  /** A press on the app chooses; else the app has it. */
+  choosing: bool;
+  onChoosing: (on: bool) => void;
+};
+
+export const Panel = component<PanelProps>(
+  ({ props }) => {
+    const theme = useTheme();
+    return () => {
+      const [t, { tuner }] = [theme(), props];
+      const [_, mark, { history }] = [tuner.turn, tuner.mark, tuner];
+      const [rows, unwritten] = [tuner.rows, tuner.unwritten];
+      return (
+        <view
+          role="region"
+          label="Tune"
+          style={{
+            width: WIDE,
+            grow: 1.0,
+            shrink: 0.0,
+            padding: 16.0,
+            gap: 12.0,
+            background: t.surface,
+            borderWidth: { left: 1.0 },
+            borderColor: t.line,
+            fontSize: t.textSm,
+          }}
+        >
+          <Flag label="A press chooses" on={props.choosing} set={(on) => props.onChoosing(on)}>
+            A press chooses
+          </Flag>
+          {mark === "" ? (
+            <text style={{ color: t.muted }}>Press on something in the app.</text>
+          ) : (
+            <>
+              <view style={{ direction: "row", wrap: true, gap: 4.0, shrink: 0.0 }}>
+                {tuner.path.map((p) => (
+                  <Button
+                    key={`${p.index}`}
+                    size="xs"
+                    variant={p.chosen ? "soft" : "ghost"}
+                    color={p.chosen ? "primary" : "neutral"}
+                    onPress={() => tuner.outwards(p.index)}
+                  >
+                    {p.name}
+                  </Button>
+                ))}
+              </view>
+              <text style={{ color: t.muted, shrink: 0.0 }}>{tuner.where}</text>
+              <view style={{ scroll: "y", gap: 8.0, shrink: 1.0, minHeight: 0.0 }}>
+                {rows.map((row, i) => (
+                  <view key={`${row.mark} ${row.name}`} style={{ gap: 8.0, shrink: 0.0 }}>
+                    {row.from !== "" &&
+                    (i === 0 || rows[i - 1].from !== row.from) && (
+                      <text style={{ color: t.muted }}>{`From ${row.from}`}</text>
+                    )}
+                    <Line tuner={tuner} row={row} />
+                  </view>
+                ))}
+              </view>
+            </>
+          )}
+          <view style={{ grow: 1.0 }} />
+          {history.problem !== "" && (
+            <text role="alert" style={{ color: t.errorText }}>
+              {history.problem}
+            </text>
+          )}
+          {unwritten > 0 && (
+            <text style={{ color: t.errorText, fontWeight: 600 }}>
+              {`Not in the source: ${unwritten}`}
+            </text>
+          )}
+          <view style={line}>
+            <Button
+              label="Undo"
+              size="sm"
+              disabled={history.done === 0}
+              onPress={() => tuner.undo()}
+            >
+              Undo
+            </Button>
+            <Button
+              label="Redo"
+              size="sm"
+              disabled={history.undone === 0}
+              onPress={() => tuner.redo()}
+            >
+              Redo
+            </Button>
+            <text style={{ color: t.muted, maxLines: 1, shrink: 1.0 }}>{history.last}</text>
+          </view>
+        </view>
+      );
+    };
+  },
+  { name: "Panel" },
+);
+
+/** Undo and redo by keys. True: it was one of them. */
+export function undoes(tuner: Tuner, e: UiEvent, main: i32, shift: i32): bool {
+  if (e.key !== Key.Z || (e.mods & main) === 0) {
+    return false;
+  }
+  if ((e.mods & shift) === 0) {
+    tuner.undo();
+  } else {
+    tuner.redo();
+  }
+  e.stop();
+  return true;
+}
