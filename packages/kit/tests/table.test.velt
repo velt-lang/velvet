@@ -1,6 +1,6 @@
 // kit: `Table`: what its keys and a press do, and what is chosen and meant after them.
 
-import { elements, Key, Mods, renderer, signal } from "velvet";
+import { elements, Key, Mods, renderer, Signal, signal } from "velvet";
 import { mainModifier } from "velvet-platform";
 import {
   isChosen,
@@ -95,6 +95,24 @@ function send(p: Page, key: i32, mods: i32 = 0): void {
   p.s.keyDown(key, false, mods);
   p.s.keyUp();
   p.pass(0.05);
+}
+
+/** The table with a field beside it, and what changes its rows. */
+class Changing {
+  readonly p: Page;
+  readonly items: Signal<Order[]>;
+  readonly chosen: () => string;
+
+  constructor(p: Page, items: Signal<Order[]>, chosen: () => string) {
+    [this.p, this.items, this.chosen] = [p, items, chosen];
+  }
+
+  /** Which row is meant when there are these. */
+  to(items: Order[]): string {
+    this.items.value = items;
+    this.p.pass(0.05);
+    return meant(this.p);
+  }
 }
 
 describe("a Table", () => {
@@ -510,8 +528,9 @@ describe("a Table", () => {
     },
   );
 
-  it("means the row that stands there now when the one that was meant is gone", () => {
-    const items = signal(orders(20));
+  function changing(fn: (c: Changing) => void): void {
+    const items = signal(orders(0));
+    const state = signal<{ chosen: TableChosen }>({ chosen: { all: false, keys: [] } });
     within(
       () => (
         <view>
@@ -520,41 +539,121 @@ describe("a Table", () => {
             items={items.value}
             itemKey={(o) => o.id}
             columns={COLUMNS}
-            selection="one"
+            selection="many"
+            model={() => state.chosen}
             style={{ width: 300.0, height: 290.0 }}
           />
           <view label="beside" focusable style={{ height: 10.0 }} />
         </view>
       ),
-      (p) => {
-        const without = (gone: string[]): string => {
-          items.value = orders(20).filter((o) => !gone.includes(o.id));
-          p.pass(0.05);
-          return meant(p);
-        };
+      (p) => fn(new Changing(p, items, () => words(state.chosen))),
+    );
+  }
+
+  /** `count` orders, but for some of them. */
+  function without(count: i64, ...gone: i64[]): Order[] {
+    return orders(count).filter((o) => !gone.some((n) => o.id === `o${n}`));
+  }
+
+  it(
+    "means the next row that is still there when the one that was meant is gone, else the last before it",
+    () => {
+      changing((c) => {
+        const p = c.p;
         p.key(Key.Tab);
+        // They come while the keys are here already.
+        expect(`${p.focused} ${meant(p)} ${c.to(orders(20))}`).toBe("t - o0");
         for (let i = 0; i < 3; i++) {
           send(p, Key.Down);
         }
         // It goes with its row while that is there.
-        expect(`${meant(p)} ${without(["o1"])}`).toBe("o3 o3");
-        expect(without(["o1", "o3"])).toBe("o4");
+        expect(`${meant(p)} ${c.to(without(20, 1))}`).toBe("o3 o3");
+        expect(c.to(without(20, 1, 3))).toBe("o4");
+        // Rows above it go as well: not what has its number now.
+        expect(c.to(orders(100).filter((o) => o.id === "o0" || o.id.endsWith("7")))).toBe("o7");
         send(p, Key.End);
-        expect(without(["o17", "o18", "o19"])).toBe("o16");
-        items.value = orders(0);
-        p.pass(0.05);
-        expect(meant(p)).toBe("-");
-        // They are there again, from the top: it is the same row, out of sight until a key.
-        without([]);
-        send(p, Key.Up);
-        expect(meant(p)).toBe("o15");
-        // Without the focus nothing is meant again until it comes.
+        expect(meant(p)).toBe("o97");
+        expect(c.to([orders(100)[17], orders(100)[7]])).toBe("o17");
+        expect(c.to(orders(0))).toBe("-");
+        // Quite others: the first.
+        expect(
+          c.to([
+            { id: "x", sum: 1 },
+            { id: "y", sum: 1 },
+          ]),
+        ).toBe("x");
+      });
+    },
+  );
+
+  it("sees to that without the focus too, and shows the row when the focus comes by a key", () => {
+    changing((c) => {
+      const p = c.p;
+      c.to(orders(200));
+      p.key(Key.Tab);
+      send(p, Key.End);
+      p.key(Key.Tab);
+      expect(p.focused).toBe("beside");
+      const some = orders(200).filter((o) => o.sum % 2 === 0);
+      c.to(some);
+      // Scrolled away meanwhile.
+      p.s.scrolled({
+        x: 100.0,
+        y: 100.0,
+        dx: 0.0,
+        dy: 90000.0,
+        precise: false,
+        phase: "wheel",
+        mods: 0,
+        time: p.now,
+      });
+      p.pass(0.5);
+      expect(meant(p)).toBe("-");
+      p.s.keyDown(Key.Tab, false, Mods.Shift);
+      p.pass(0.1);
+      expect(`${p.focused} ${meant(p)}`).toBe("t o198");
+    });
+  });
+
+  it("goes on with a range when an end of it is taken out", () => {
+    changing((c) => {
+      const p = c.p;
+      c.to(orders(20));
+      p.key(Key.Tab);
+      for (let i = 0; i < 3; i++) {
+        send(p, Key.Down);
+      }
+      send(p, Key.Down, Mods.Shift);
+      send(p, Key.Down, Mods.Shift);
+      expect(c.chosen()).toBe("o3 o4 o5");
+      c.to(without(20, 5));
+      send(p, Key.Down, Mods.Shift);
+      expect(c.chosen()).toBe("o3 o4 o6 o7");
+      c.to(without(20, 5, 3));
+      send(p, Key.Down, Mods.Shift);
+      expect(c.chosen()).toBe("o4 o6 o7 o8");
+    });
+  });
+
+  it("bears a list that the app itself has made shorter", () => {
+    const [items, turn] = [orders(20), signal(0)];
+    within(
+      () => (
+        <Table
+          label={turn.value >= 0 ? "t" : ""}
+          items={items}
+          itemKey={(o) => o.id}
+          columns={COLUMNS}
+          style={{ width: 300.0, height: 290.0 }}
+        />
+      ),
+      (p) => {
         p.key(Key.Tab);
-        expect(p.focused).toBe("beside");
-        expect(without(["o15"])).toBe("-");
-        p.s.keyDown(Key.Tab, false, Mods.Shift);
+        send(p, Key.End);
+        items.length = 3;
+        turn.value = 1;
         p.pass(0.05);
-        expect(`${p.focused} ${meant(p)}`).toBe("t o16");
+        expect(meant(p)).toBe("o2");
       },
     );
   });
