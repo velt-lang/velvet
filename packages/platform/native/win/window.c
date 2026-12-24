@@ -67,6 +67,13 @@ static LRESULT CALLBACK proc(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
       RECT r = vui_outer(w, w->min_width, w->min_height);
       i->ptMinTrackSize = (POINT){r.right - r.left, r.bottom - r.top};
       i->ptMaxTrackSize = (POINT){32767, 32767};
+      MONITORINFO on = {.cbSize = sizeof on};
+      if ((w->flags & VUI_WINDOW_CLEAR) && GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &on)) {
+        // Maximised, one without a frame would cover the task bar.
+        const RECT *room = &on.rcWork;
+        i->ptMaxPosition = (POINT){room->left - on.rcMonitor.left, room->top - on.rcMonitor.top};
+        i->ptMaxSize = (POINT){room->right - room->left, room->bottom - room->top};
+      }
       return 0;
     }
     case WM_SIZE:
@@ -74,7 +81,8 @@ static LRESULT CALLBACK proc(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
         vui_told_minimised(w, 1);
         return 0;
       }
-      vui_told_maximised(w, wp == SIZE_MAXIMIZED && (GetWindowLongW(hwnd, GWL_STYLE) & WS_THICKFRAME));
+      // (Full screen is no change of it: Windows still counts one as maximised that was.)
+      if (!w->full && !w->changing) vui_told_maximised(w, wp == SIZE_MAXIMIZED);
       sized(w, hwnd);
       if (vui_win_from(hwnd) && w->minimised) vui_told_minimised(w, 0);
       return 0;
@@ -197,7 +205,11 @@ static void win_show(vui_window *w, int visible) {
   win_window *o = w->own;
   vui_ours++;
   // Without the keyboard, and as large as it was: SHOWNOACTIVATE would make a maximised one small again.
-  ShowWindow(o->hwnd, !visible ? SW_HIDE : IsIconic(o->hwnd) ? SW_SHOWNOACTIVATE : SW_SHOWNA);
+  // (Windows has no way to show one maximised for the first time that leaves the keyboard where it is.)
+  int other = !w->full && !IsIconic(o->hwnd) && !!w->want_max != !!IsZoomed(o->hwnd);
+  if (visible && IsIconic(o->hwnd) && w->want_max != w->maximised) vui_win_maximise(w, w->want_max);
+  int as_is = IsIconic(o->hwnd) ? SW_SHOWNOACTIVATE : SW_SHOWNA;
+  ShowWindow(o->hwnd, !visible ? SW_HIDE : !other ? as_is : w->want_max ? SW_SHOWMAXIMIZED : SW_SHOWNOACTIVATE);
   if (visible) SetWindowPos(o->hwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
   vui_ours--;
   if (visible && o->asking) vui_frame_ask(w);
@@ -236,6 +248,7 @@ static int win_has_bar(vui_window *w) { return !vui_no_bar(w); }
 
 const vui_system vui_win = {.open = win_open, .close = win_close, .show = win_show, .focus = win_focus,
                             .minimise = win_minimise, .title = win_title, .size = win_size, .limits = win_limits,
+                            .maximise = vui_win_maximise, .screens = vui_win_screens, .around = vui_win_around,
                             .place = vui_place,
                             .full = vui_full, .drag = win_drag, .cursor = vui_cursor, .frame = vui_frame_ask,
                             .lock = vui_lock, .surface = win_surface, .has_bar = win_has_bar, .parts = vui_parts,

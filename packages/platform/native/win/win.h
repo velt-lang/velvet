@@ -70,6 +70,9 @@ void vui_tick(double time, double interval);
 RECT vui_outer(vui_window *w, double width, double height); // the window's size around such a content
 void vui_place(vui_window *w, double x, double y);
 void vui_moved(vui_window *w);
+int32_t vui_win_screens(vui_screen *all, int32_t most);
+void vui_win_around(int32_t title_bar, double sides[4]);
+void vui_win_maximise(vui_window *w, int on);
 void vui_full(vui_window *w, int on);
 // title.c
 int vui_no_bar(vui_window *w); // the content goes up to the window's top

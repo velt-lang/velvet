@@ -77,6 +77,9 @@ struct vui_window {
   double x, y;
   // Full screen: is it, should it be, is it on its way; `hide`: off the screen once it is out.
   int full, want_full, changing, hide;
+  // Maximised, AppKit's "zoomed": as the program was told, should it be, is it on its way, and where to.
+  int maximised, want_max, zooming;
+  NSRect goal;
   int flags; // VUI_WINDOW_…, as they hold
   // `vui_window_set_solid`: parts of x, y, width, height; `solids` below 0: all of it.
   double *solid;
@@ -108,6 +111,16 @@ vui_event vui_event_of(vui_window *w, int32_t kind);
 NSCursor *vui_cursor_of(const char *name);
 // place.m: the window's frame may have changed; full screen begins or ends; what is left to do of it.
 void vui_moved(vui_window *w);
+// Whether its size and place are its own: what it goes back to. Whether it is maximised is looked at anew: AppKit gives no
+// notice of it. `ended`: a zoom or a live resize is over.
+int32_t vui_own(vui_window *w);
+void vui_look_zoomed(vui_window *w, int ended);
+void vui_push_size(vui_window *w);
+NSWindowStyleMask vui_style_of(int32_t title_bar);
+// The height that AppKit's places are counted up from: the main display's.
+double vui_main_height(void);
+// test.m: the screens that ghosts play being on; -1: there are no ghosts.
+int32_t vui_played_screens(vui_screen *all, int32_t most);
 void vui_full_screen_starts(vui_window *w, int on);
 void vui_full_screen_ends(vui_window *w, int on);
 void vui_settle(vui_window *w);

@@ -25,10 +25,11 @@ typedef struct {
   void (*prepare)(void);
   // After it waited: takes the events in. `ready`: the fd has some.
   void (*read)(int ready);
-  void (*maximise)(vui_window *w, int on);
 } linux_system;
 extern const linux_system vui_wayland, vui_x11;
 
+// x11_screens.c: `vui_system`'s, in pixels; `area` is cut out of each: the part without panels, x, y, width, height.
+int32_t vui_x11_screens(vui_screen *all, int32_t most, const long area[4]);
 // x11.c: where a window's content is on the screen, in points.
 void vui_x11_corner(vui_window *w, double *x, double *y);
 

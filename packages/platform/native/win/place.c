@@ -59,11 +59,81 @@ void vui_full(vui_window *w, int on) {
                  SWP_FRAMECHANGED | SWP_NOACTIVATE);
   } else {
     SetWindowLongPtrW(o->hwnd, GWL_STYLE, (style & ~(LONG_PTR)WS_POPUP) | o->style);
-    if (w->hide) o->before.showCmd = SW_HIDE;
+    if (w->hide) o->before.showCmd = SW_HIDE; // `win_show` makes it maximised again
+    else if (w->want_max != w->maximised) o->before.showCmd = w->want_max ? SW_SHOWMAXIMIZED : SW_SHOWNOACTIVATE;
     SetWindowPlacement(o->hwnd, &o->before);
     SetWindowPos(o->hwnd, NULL, 0, 0, 0, 0,
                  SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
   }
   vui_ours--;
+  if (!on && !w->hide) vui_told_maximised(w, IsZoomed(o->hwnd)); // before the end is told: is its size its own?
   vui_told_full(w, on);
+}
+
+// How large a point is on a display, by Windows' own word (from 8.1 on).
+static double scale_of(HMONITOR m) {
+  typedef HRESULT(WINAPI * ask)(HMONITOR, int, UINT *, UINT *);
+  static ask dpi_of;
+  static int looked;
+  if (!looked) {
+    HMODULE lib = LoadLibraryW(L"shcore.dll");
+    dpi_of = lib ? (ask)(void *)GetProcAddress(lib, "GetDpiForMonitor") : NULL;
+    looked = 1;
+  }
+  UINT x = 0, y = 0;
+  return dpi_of && SUCCEEDED(dpi_of(m, 0, &x, &y)) && x ? x / 96.0 : vui_main_scale();
+}
+typedef struct {
+  vui_screen *all;
+  int32_t most, count;
+} found;
+static BOOL CALLBACK one_screen(HMONITOR m, HDC dc, LPRECT r, LPARAM to) {
+  (void)dc; (void)r;
+  found *f = (found *)to;
+  MONITORINFO i = {.cbSize = sizeof i};
+  if (!GetMonitorInfoW(m, &i)) return TRUE;
+  double main = vui_main_scale();
+  vui_screen s = {i.rcWork.left / main, i.rcWork.top / main, (i.rcWork.right - i.rcWork.left) / main,
+                  (i.rcWork.bottom - i.rcWork.top) / main, scale_of(m) / main};
+  int32_t at = f->count++;
+  if (i.dwFlags & MONITORINFOF_PRIMARY && at && f->most > 0) {
+    // The main one is the first.
+    if (at < f->most) f->all[at] = f->all[0];
+    at = 0;
+  }
+  if (at < f->most) f->all[at] = s;
+  return TRUE;
+}
+int32_t vui_win_screens(vui_screen *all, int32_t most) {
+  found f = {.all = all, .most = most};
+  EnumDisplayMonitors(NULL, NULL, one_screen, (LPARAM)&f);
+  return f.count;
+}
+
+// What is seen of it: places are of that, too (`unseen`).
+void vui_win_around(int32_t title_bar, double sides[4]) {
+  double scale = vui_main_scale();
+  UINT dpi = (UINT)lround(scale * 96);
+  RECT r = {0};
+  if (!AdjustWindowRectExForDpi(&r, WS_OVERLAPPEDWINDOW, FALSE, 0, dpi)) return;
+  int hidden = GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi) - 1;
+  sides[0] = (-r.left - hidden) / scale;
+  sides[1] = title_bar ? 0 : -r.top / scale; // see WM_NCCALCSIZE
+  sides[2] = (r.right - hidden) / scale;
+  sides[3] = (r.bottom - hidden) / scale;
+}
+
+// WM_SIZE tells of it. In full screen the wish waits for its end, in the task bar for the way back.
+void vui_win_maximise(vui_window *w, int on) {
+  HWND hwnd = vui_win_of(w)->hwnd;
+  if (w->full || w->changing) return;
+  if (!IsIconic(hwnd)) {
+    ShowWindow(hwnd, on ? SW_MAXIMIZE : SW_RESTORE);
+    return;
+  }
+  WINDOWPLACEMENT p = {.length = sizeof p};
+  GetWindowPlacement(hwnd, &p);
+  p.flags = on ? WPF_RESTORETOMAXIMIZED : 0;
+  p.showCmd = SW_SHOWMINNOACTIVE;
+  SetWindowPlacement(hwnd, &p);
 }
