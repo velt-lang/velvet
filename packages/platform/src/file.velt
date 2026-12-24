@@ -1,0 +1,66 @@
+// platform: files that are kept whole whatever happens, for one who writes at a time: `replaceFile`, `whileLocked`. All of
+// it works on any thread, and before `App.run`.
+
+import { byteLength, CString } from "velt/ffi";
+import { utf8Decode } from "velt/encoding";
+import * as c from "./native";
+
+/** Between two looks whether the lock is free, in milliseconds. */
+const LOOKS: i64 = 10;
+
+/** What the system says of a number of its own. */
+function said(error: i32): string {
+  const text = new Array<u8>(256).fill(0);
+  // SAFETY: it writes no more than there is, with a 0 at its end.
+  unsafe {
+    c.vui_file_error(error, text, 256);
+  }
+  return utf8Decode(text.slice(0, text.indexOf(0)));
+}
+
+/**
+ * Puts `text` in the place of the file at `path`, or makes it: who reads finds the old file or the new one, never half, also
+ * after a power cut. It waits for the disk, for some milliseconds or tens of them: not on the thread that draws. Throws what
+ * the system says; the old file is as it was then. In the place of a link the file itself is put.
+ *
+ * One at a time for a file: see `whileLocked`.
+ */
+export function replaceFile(path: string, text: string): void {
+  const name = new CString(path);
+  const size = byteLength(text) as u64;
+  // SAFETY: the size is the text's own, and nothing of either is kept.
+  const error = unsafe { c.vui_file_replace(name, text, size) };
+  if (error !== 0) {
+    throw new Error(`${path} can't be written: ${said(error)}`);
+  }
+}
+
+/**
+ * Runs `fn` while nobody else has the lock at `path`, neither in this program nor in another: a file of its own, which is made
+ * if it isn't there, and stays. Waits for at most `patience` milliseconds, then throws. A program that ends lets go of it.
+ */
+export async function whileLocked(path: string, patience: f64, fn: () => void): Promise<void> {
+  const [name, end, error] = [new CString(path), performance.now() + patience, [0] as i32[]];
+  for (;;) {
+    // SAFETY: `error` takes one number.
+    const guard = unsafe { c.vui_file_lock(name, error) };
+    if (guard !== null) {
+      try {
+        fn();
+      } finally {
+        // SAFETY: it is ours, and let go once.
+        unsafe {
+          c.vui_file_unlock(guard);
+        }
+      }
+      return;
+    }
+    if (error[0] !== 0) {
+      throw new Error(`${path} can't be locked: ${said(error[0])}`);
+    }
+    if (performance.now() > end) {
+      throw new Error(`${path} is locked by another for more than ${patience} ms`);
+    }
+    await sleep(LOOKS);
+  }
+}

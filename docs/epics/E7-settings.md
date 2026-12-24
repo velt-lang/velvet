@@ -64,12 +64,14 @@ set is in it, so a default that a newer version changes is seen by all who never
 | a field is missing | its default |
 | a field doesn't fit its type | its default; the file keeps the old value until the app sets that field |
 | the app doesn't know a field | it stays in the file, unread: a newer version finds it again |
+| it is there and can't be read (no right, another program has it for itself) | tried for a tenth of a second, then the defaults and one line on the error output; nothing takes its place. Each later write looks again, and when it can be read what changed here goes into it |
 | it can't be written (full disk, no right) | the app goes on; one line on the error output, and another try with the next change |
 
-**A write** reads the file again, puts in the fields that changed here, writes `settings.<process>.tmp` beside it, has the system
-put that on the disk, and renames it over the first. So a crash or a power cut leaves the old file or the new one, never half of
+**A write** reads the file again, puts in the fields that changed here, writes `settings.json.new` beside it, has the system put that on the
+disk, and gives it the first one's name. So a crash or a power cut leaves the old file or the new one, never half of
 one, and of two programs of the same app each keeps what the
-other changed (a lock, which `velt/fs` has, lets one of them write at a time).
+other changed (a lock on `settings.lock` lets one of them write at a time). `velt/fs` has file descriptors on Linux and
+macOS only, so both are platform's: `replaceFile` and `whileLocked`, over four functions in `vui.h` that each system has.
 
 **When.** Half a second after the last change, and at the latest two seconds after the first, so that a slider that is dragged
 writes a few times and not sixty a second. And when `run` is over, before it gives back. A value set to what it was, or changed
