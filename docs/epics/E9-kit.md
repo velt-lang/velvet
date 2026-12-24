@@ -392,9 +392,39 @@ out; `*` opens all at that level; letters find; Enter and Space choose. Ticks, a
 **The order of the work**, each a pull request of its own: `sticks` in core; `count`, `index` and `sorted`, for all tags and for
 `List`; `Grid`, with a page that shows how fast it scrolls; the kit's table with its focus and its choosing; widths that are dragged; `TreeView`.
 
+### 2f: `Alert`, `Avatar`, `Skeleton`, `Kbd`
+
+```tsx
+<Alert.Root color="warning" model={() => state.warns}>
+  <Alert.Title>Nearly full</Alert.Title>
+  <Alert.Description>You have used 92 % of your space.</Alert.Description>
+  <Alert.Close />
+</Alert.Root>
+<Avatar name={user.name} image={photo.value} present />
+<Skeleton loading={user.loading}><text>{user.value?.name ?? "Somebody"}</text></Skeleton>
+<Kbd keys="mod+shift+k" />
+```
+
+- `Alert` stays until it is closed; `Toast` is what comes and goes. It is an `alert` for a reader, with `live="polite"` a `status`.
+- `Avatar` shows a picture that the app has loaded (`useData`), and the initials while that is null.
+- `Skeleton`: what is in it holds the room, out of reach of pointer, keys and readers, and shows once `loading` is false. A reader
+  hears "Loading"; of several, all but one are `decorative`. With less motion wanted it stands still.
+- `Kbd` writes the keys as core's `keysLabel` does: "⇧⌘K" on a Mac, "Ctrl+Shift+K" elsewhere.
+
+| `zero` | Here | Why |
+|---|---|---|
+| `Alert.Icon` | a child like any other | It says nothing to a reader there either |
+| `Alert.Root finalFocus` gives an element | is called when it closes | One brings the focus where one wants by a `ref` |
+| `Avatar.Root`, `.Image src`, `.Fallback delay` | `Avatar` with `name` and `image` | There is no `<img>` that loads by itself; the initials follow from the name |
+| — | `Avatar present` | |
+| `Skeleton.Root model` | `loading` | Nothing in it ever changes that |
+| `Kbd` around a text | `keys`, or a text in it | One text for what is shown and what works |
+
+Looks: `alert`, `avatar`, `avatarDot`, `skeleton`, `kbd`.
+
 ### Later
 
-`Accordion`, `ToggleGroup`, `Breadcrumbs`, `Pagination`, `Alert`, `Avatar`, `Skeleton`, `Kbd`: small, made of what is there.
+`Accordion`, `ToggleGroup`, `Breadcrumbs`, `Pagination`: small, made of what is there.
 Split panes and date fields: `zero` has none, so their names are ours to choose.
 
 ## Slots, props and models

@@ -138,7 +138,7 @@ the field shows, its dots, never the real one. And packages/a11y puts a "•" in
 given of a secret field and of all in it, says that it is one word, and leaves out a number as its value.
 
 **What speaks by itself.** A node with `live` is spoken when it appears or its text changes: "polite" waits, "assertive"
-interrupts. `Field.Error` and a toast bring it along. A toast's time stops while the reader is on it, as SignalX's does
+interrupts. What is in a window's first tree isn't spoken: it was there when the window came, as with a page that loads. `Field.Error` and a toast bring it along. A toast's time stops while the reader is on it, as SignalX's does
 for the pointer and the focus. For what isn't on the screen there is one function:
 
 ```tsx
