@@ -7,14 +7,18 @@ import {
   Format,
   gpuGeneration,
   Pipeline,
+  Resource,
   Sampler,
+  Shape,
   Texture,
   TextureUse,
 } from "velvet-gpu";
 import { Material, MaterialOptions } from "./material";
+import { Shader, VALUES } from "./own";
 import { BONE, Skins } from "./skins";
 import { Sky } from "./sky";
 import { Surroundings } from "./surroundings";
+import { Uniforms } from "./uniforms";
 import { BLOCK, OBJECT, World } from "./world";
 
 /** Changed blocks with fewer unchanged ones between them are sent in one piece. */
@@ -28,6 +32,15 @@ const SWEEP: i64 = 16;
 
 /** A material's images, bound for a pipeline. */
 type Images = { version: i64; pipeline: Pipeline; bindings: Bindings };
+
+/** What a shader of the app's reads, bound for a pipeline: a material's, or that of all without textures. */
+type Owned = {
+  readonly material: Material | null;
+  version: i64;
+  epoch: i64;
+  readonly pipeline: Pipeline;
+  bindings: Bindings;
+};
 
 let epochs: i64 = 0;
 
@@ -52,6 +65,13 @@ export class Memory {
   sent: i64 = 0;
   #materialVersion: i64 = -1;
   #lightVersion: i64 = -1;
+  /** For shaders of the app's: what materials say, and the time. */
+  #owns: Buffer | null = null;
+  #time: Uniforms | null = null;
+  #ownVersion: i64 = -1;
+  #clamped: Sampler | null = null;
+  #owned: Owned[] = [];
+  #standIns: Map<string, Texture> = new Map<string, Texture>();
   /** By material, as there may be hundreds; each is drawn by one or two pipelines. */
   #drawn: i64 = 0;
   /** `world.materials.gone` at the last look for images. */
@@ -79,8 +99,104 @@ export class Memory {
       this.#lightVersion = world.lightVersion;
       this.lights = this.#all(world.lightData, this.lights);
     }
+    if (world.batches.own) {
+      this.#syncOwn(world);
+    }
     this.#syncBones(world.skins);
     this.surroundings.show(sky);
+  }
+
+  #syncOwn(world: World): void {
+    let time = this.#time;
+    if (time === null) {
+      time = new Uniforms(4);
+      this.#time = time;
+    }
+    time.data[0] = world.time as f32;
+    const before = time.sent;
+    time.send();
+    this.sent += time.sent - before;
+    const [data, had] = [world.ownData, this.#owns];
+    const length = data.length as i64;
+    if (had === null || length * 4 > had.size) {
+      had?.dispose();
+      this.epoch = nextEpoch();
+      this.#owns = new Buffer(length < 32 ? 256 : length * 8, BufferUse.Storage);
+      [world.ownFrom, world.ownEnd] = [0, length / VALUES];
+    }
+    const [from, count] = [world.ownFrom * VALUES, (world.ownEnd - world.ownFrom) * VALUES];
+    if (count > 0) {
+      this.#owns?.writePart(data, from, count);
+      this.sent += count * 4;
+      world.ownFrom = 0;
+      world.ownEnd = 0;
+    }
+  }
+
+  /**
+   * What a shader of the app's reads, for the group `group` of `pipeline`: the same for all materials without
+   * textures or buffers.
+   */
+  own(material: Material | null, shader: Shader, group: i32, pipeline: Pipeline): Bindings {
+    const version = material?.imagesVersion ?? 0;
+    const o = this.#owned.find((x) => x.material === material && x.pipeline === pipeline);
+    if (o !== undefined) {
+      if (o.version !== version || o.epoch !== this.epoch) {
+        const fresh = this.#bindOwn(material, shader, group, pipeline);
+        o.bindings.dispose();
+        o.bindings = fresh;
+        o.version = version;
+        o.epoch = this.epoch;
+      }
+      return o.bindings;
+    }
+    const bindings = this.#bindOwn(material, shader, group, pipeline);
+    this.#owned.push({ material, version, epoch: this.epoch, pipeline, bindings });
+    return bindings;
+  }
+
+  #bindOwn(material: Material | null, shader: Shader, group: i32, pipeline: Pipeline): Bindings {
+    const [time, owns] = [this.#time, this.#owns];
+    if (time === null || owns === null) {
+      throw new Error("scene3d: a shader's values aren't on the GPU");
+    }
+    const all: Resource[] = [time.buffer, owns];
+    const o = material === null || material.imagesLost ? null : material.options;
+    if (shader.textures.length > 0) {
+      const clamped = this.#clamped ?? new Sampler({ smoothMips: true });
+      this.#clamped = clamped;
+      all.push(this.#again, clamped);
+      for (const [i, name] of shader.textures.entries()) {
+        all.push(o?.textures?.[name] ?? this.#standIn(shader.shapes[i]));
+      }
+    }
+    for (const name of shader.buffers) {
+      all.push(o?.buffers?.[name] ?? owns);
+    }
+    return pipeline.bind(group, all);
+  }
+
+  /** What stands for a texture that went with a lost GPU: white, or nothing where that has layers. */
+  #standIn(shape: string): Texture {
+    if (shape === "2d") {
+      return this.#white;
+    }
+    const have = this.#standIns.get(shape);
+    if (have !== undefined) {
+      return have;
+    }
+    const layers = shape === "cube" ? 6 : 1;
+    const t = Texture.make({
+      width: 1,
+      height: 1,
+      format: Format.Rgba8,
+      use: TextureUse.Sampled,
+      shape: shape === "cube" ? Shape.Cube : shape === "array" ? Shape.Array : Shape.Flat,
+      layers: layers as i32,
+      name: "scene3d/nothing",
+    });
+    this.#standIns.set(shape, t);
+    return t;
   }
 
   #syncBones(skins: Skins): void {
@@ -195,6 +311,14 @@ export class Memory {
       }
       this.#images.delete(m);
     }
+    // (Without a closure or another array: this is done again and again, mostly for nothing.)
+    for (let i = (this.#owned.length as i64) - 1; i >= 0; i--) {
+      const { material, bindings } = this.#owned[i];
+      if (material !== null && !world.materials.has(material)) {
+        bindings.dispose();
+        this.#owned.splice(i, 1);
+      }
+    }
   }
 
   #bind(material: Material, pipeline: Pipeline, alone: bool): Bindings {
@@ -220,6 +344,16 @@ export class Memory {
       }
     }
     this.#images.clear();
+    for (const o of this.#owned) {
+      o.bindings.dispose();
+    }
+    this.#owned.length = 0;
+    this.#owns?.dispose();
+    this.#time?.dispose();
+    this.#clamped?.dispose();
+    for (const t of this.#standIns.values()) {
+      t.dispose();
+    }
     this.objects.dispose();
     this.materials.dispose();
     this.lights.dispose();
