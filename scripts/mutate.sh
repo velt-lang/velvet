@@ -44,10 +44,11 @@ one() {
 }
 # Ends what still runs by a path in our own folder: limit.pl sees no program that left its group. Not on Windows.
 stray() {
-  local pid command
+  local all pid command
+  all=$(ps -axo pid=,command= 2> /dev/null) # first, or the grep below would be in it
   while read -r pid command; do
     echo "LEFT  $pid, $command: it left its group, so nobody ended it"; kill -KILL "$pid"; touch "$WORK/bad"
-  done < <(ps -axo pid=,command= 2> /dev/null | grep -F "/${WORK##*/}/")
+  done < <(grep -F "/${WORK##*/}/" <<< "$all")
 }
 export -f one failed short
 [ $# = 0 ] && set -- packages/* apps/*

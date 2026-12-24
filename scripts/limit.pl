@@ -5,7 +5,8 @@
 # doesn't count as time. With VELVET_FIRST=1 it goes before all who wait: for the integrator's full check.
 # A program of the group that takes more than $VELVET_MEMORY (1.5) GB ends it too (exit 125), before the whole machine
 # stands still; a compiler may take 8. Nor may anything the command started be there when it ended: what is still in the
-# group a second later is named and ended (exit 126, whatever the command's was). On Windows limit-windows.cs does the looking and the ending.
+# group a second later is named and ended (exit 126, whatever the command's was). On Windows limit-windows.cs does the
+# looking and the ending.
 use strict; use warnings; use Digest::SHA 'sha1_hex'; use Fcntl ':flock'; use IPC::Open2; use POSIX ':sys_wait_h'; use Time::HiRes 'time';
 $SIG{CHLD} = 'DEFAULT'; # a caller that ignores it would leave nothing to wait for
 $SIG{PIPE} = 'IGNORE';

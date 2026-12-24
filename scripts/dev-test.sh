@@ -30,6 +30,8 @@ done
 package elsewhere 'a + b'; printf 'import { it } from "velt/test";\n\nif (false) {\n  it("is elsewhere", () => {});\n}\n' > "$work/packages/elsewhere/tests/none.test.velt"
 # One whose break leaves a program running, in its group or out of it.
 package leaves 'a + b'
+# And one whose break is noticed and leaves nothing.
+package clean 'a + b'; echo 'packages/clean/src/lib.velt | a + b | a - b' > "$work/packages/clean/mutations.txt"
 cat > "$work/packages/leaves/tests/other.test.velt" << 'END'
 import { expect, it } from "velt/test";
 import { spawn } from "velt/process/child";
@@ -64,6 +66,8 @@ dev test elsewhere; is "one without a test for this system is well" 0 '^elsewher
 dev check unbuilt; is "a package that doesn't build" 1 '^FAIL check unbuilt'
 "$work/scripts/mutate.sh" packages/names > "$work/out" 2>&1; code=$?
 is "a break that doesn't build" 1 '^STALE names: ""a" \+ b" does not compile' '^ok    names: "a \+ b" -> "a - b" is noticed'
+"$work/scripts/mutate.sh" packages/clean > "$work/out" 2>&1; code=$?
+is "breaks that are all noticed and leave nothing" 0 '^ok    clean: "a \+ b" -> "a - b" is noticed'
 # On Windows neither is seen yet (limit-windows.cs).
 case "$(uname -s)" in MINGW*|MSYS*) ;; *)
   "$work/scripts/mutate.sh" packages/leaves > "$work/out" 2>&1; code=$?

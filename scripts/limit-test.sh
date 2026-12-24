@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # scripts/limit-test.sh [file]: what limit.pl promises, on every system: its limits of time and memory end all that a
-# command started, nothing it started is there when it ended, and an ordinary command is left alone. `file`: another limit.pl to look at.
+# command started, nothing it started is there when it ended, and an ordinary command is left alone. `file`: another
+# limit.pl to look at.
 set -uo pipefail
 cd "$(dirname "$0")/.."; limit=${1:-scripts/limit.pl}
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
