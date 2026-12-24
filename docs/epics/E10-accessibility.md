@@ -23,7 +23,7 @@ are kept, without the `aria-`. Where ARIA wants an `id`, a `ref` stands: Velvet 
 | `description` | `aria-description` | more than the name: a hint |
 | `labelledBy`, `describedBy` | the same | a `ref`, or several |
 | `level` | `aria-level` | headings from 1, rows of a tree |
-| `count`, `index` | `aria-setsize`, `aria-posinset` | `count` on the list, `index` on the row, from 0 as in `renderItem`. A `List` says both by itself, as a `list` of `listitem`s, unless its `role` is "none" |
+| `count`, `index` | `aria-setsize`, `aria-posinset` | `count` on the list, `index` on the row, from 0 as in `renderItem`. A `List` is a `list` of `listitem`s, unless its `role` is "none". Its rows have no attributes for that, which would cost each that comes into view: `elements.roleOf` and `saysOf` ask the list |
 | `sorted` | `aria-sort` | "ascending", "descending" |
 | `multiple` | `aria-multiselectable` | several of what is in it may be chosen |
 | `popup` | `aria-haspopup` | "menu", "listbox", "dialog", "tree", "grid" |
