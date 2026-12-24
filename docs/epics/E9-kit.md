@@ -505,10 +505,50 @@ out; `*` opens all at that level; letters find; Enter and Space choose. Ticks, a
 **The order of the work**, each a pull request of its own: `sticks` in core; `count`, `index` and `sorted`, for all tags and for
 `List`; `DataGrid`, with a page of times (`bench grid`); the kit's table with its focus and its choosing; widths that are dragged; `TreeView`.
 
+### `Split`
+
+Areas beside or above each other, whose borders are dragged. `zero` has none, so names and form are ours.
+
+```tsx
+<Split.Root>
+  <Split.Pane label="Files" model={() => kept.files} model:open={() => kept.filesOpen} min={160.0} foldable>…</Split.Pane>
+  <Split.Fill min={240.0}>…</Split.Fill>
+  <Split.Pane label="Outline" defaultSize={200.0}>…</Split.Pane>
+</Split.Root>
+```
+
+**A border belongs to its pane.** One `Fill` takes the room that is left; every `Pane`, before or after it, has one border, on its
+side towards the fill, which sets the size of that pane and of nothing else. No handles are placed, so none is forgotten, and one
+that comes or goes brings its own. One `Split` may stand in another.
+
+**Sizes are points**: a side bar keeps its width when the window grows. `share` counts from 0 to 1 of all the room instead, for two
+areas that grow together; `min` and `max` are points either way. When there is too little room the fill gives way first, down to its
+`min`, then the panes together, none below theirs. The models stay as they are, so all is back when there is room again.
+
+**Folding**, with `foldable`: dragged below half its `min` a pane folds to nothing, or to `foldedSize`, and comes out in the same
+drag. Its border stays at the edge with all that takes the pointer inside the window. Its size and the state of what is in it are kept.
+
+| On a border | |
+|---|---|
+| the pointer | takes it up to 4 points beside the line; it goes along exactly; Escape gives back the size, and whether it was open |
+| two presses | its `defaultSize`, when it has one |
+| the arrows of its direction | 10 points the way they point, with Shift 50. On a folded one: what makes it larger opens it |
+| Home, End | the pane's least, and its most: no more than its `max`, and what the fill's `min` and the other panes leave |
+| Enter | folds it, or opens it as it was |
+
+A reader is told of a `separator` with the pane's `label`: its value, least and most in points, or per cent with `share`.
+
+**What a drag costs** (`apps/bench`, page `split`; release with cranelift, a busy Linux machine, a window of 1,200 by 800; each move to
+the scene of its frame, median of 300): 0.1 ms with nothing in the areas, 0.7 to 0.9 beside a list of 100,000 rows, 1.4 to 1.9 beside a page
+of text, which is wrapped anew at each width, and 1.9 to 2.1 between the two. Two small components render, nothing in the areas does.
+
+From core: `Border`, all this without looks. Looks: `splitLine`. Not there yet: right to left (`Style` has no writing direction), a
+word for a reader whether a separator stands or lies (E10), and the corner of two borders dragged at once.
+
 ### Later
 
 `Accordion`, `ToggleGroup`, `Breadcrumbs`, `Pagination`, `Alert`, `Avatar`, `Skeleton`, `Kbd`: small, made of what is there.
-Split panes and date fields: `zero` has none, so their names are ours to choose.
+Date fields: `zero` has none, so their names are ours to choose.
 
 ## Slots, props and models
 
