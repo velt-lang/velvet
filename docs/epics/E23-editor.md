@@ -1,0 +1,339 @@
+# E23: a visual editor for scenes and for pages
+
+**Status:** a plan. Nothing is built; what was tried is told where it counts.
+
+**In ten lines.**
+1. The editor is tools inside the running app, for development only: press on something, see its values, change them.
+2. What one drags is seen in the next picture. When one lets go, that number is changed in the source, and nothing else.
+3. So there is one truth, the code. Whoever likes to type goes on typing, and both can work on the same page.
+4. Pages and 3D scenes are the same tags in Velvet, so it is one tool for both. That is the answer to the question asked.
+5. Game levels, with hundreds of things, go into a data file, as code is the wrong place for them.
+6. After step 1: in the gallery one presses on a component, drags a gap or a colour, and finds the change in the source.
+7. After step 3 things in a 3D scene are moved, turned and scaled with handles; after step 5 a level is built that way.
+8. An app that is shipped has nothing of it inside.
+9. It needs a few things from the Velt compiler, two for step 1, after its version 0.7.0. Till then we mark tags by hand.
+10. **The owner decides:** whether to begin; pages or 3D first (we advise pages, see 7); may Lamplight's level be a file?
+
+```
+ ┌ Tree ───────────┬ light · 360 ───────┬ dark · 360 ────────┬ Values ───────────────────┐
+ │ ▾ Example       │ ┌────────────────┐ │ ┌────────────────┐ │ view      buttons.velt:45 │
+ │   ▾ view      ● │ │ [Save] [More…] │ │ │ [Save] [More…] │ │ gap        ◂ 12 ▸         │
+ │     Button      │ │ [Disabled]     │ │ │ [Disabled]     │ │ padding    ◂ 20 ▸         │
+ │     Button      │ └────────────────┘ │ └────────────────┘ │ background ■ surface    ▾ │
+ │     map × 5     ├ light · 720 ───────┴────────────────────┤ width      = props.wide 🔒 │
+ │                 │ [Save] [Disabled] [Loading] [More…]     │ State  ▾ hover            │
+ └─────────────────┴─────────────────────────────────────────┴─ 3 changes · Undo ────────┘
+```
+🔒: worked out by the program, so it is shown and not changed here. A press on it opens the line in one's text editor.
+
+## 1. Where a scene or a page is kept
+
+**Recommended: both. What is written once stays in the source: pages, small scenes. What is placed by the hundred is a data
+file.**
+
+Counted with Velt's own parser, on round 33:
+
+| | Tags | Of them always there | Values written plainly | A constant of the file | Worked out |
+|---|---|---|---|---|---|
+| Gallery, all of it | 369 | 321 (87 %), 47 in a `map` | 371 (67 %) | 17 (3 %) | 165 (30 %) |
+| Its page of buttons | 14 | 11 | 15 | 0 | 7 |
+| Hearth, `face.velt` | 22 | 20 | 51 | 0 | 53 |
+| `apps/dolls`, its room | **0** | | 16 of 38 places | | 22 |
+| Lamplight, `level.velt` | **0** | | 91 of 123 places | | 32 |
+
+- **Pages: the source works.** Two thirds of the values can be changed safely, and most of the rest is a theme's size times a
+  number.
+- **No app of ours has its 3D scene in tags.** `<canvas3d>` has all the tags, but only a bench and tests build a scene of them;
+  dolls, Lamplight and the neon city make theirs by code. An editor of tags has no scene of ours to open yet.
+- **A level can't be edited in its code.** 91 places are plain numbers, but they are counted from an island, or from the ground
+  whose height is asked while the program runs. A tool finds the number and doesn't know what it means.
+- **Nor should a level become tags.** 400 components in one function already stopped the release build (docs/spikes/RESULTS.md,
+  S4).
+
+| In the source | The editor |
+|---|---|
+| A number, text, colour, `true`, `vec3(1.0, 0.5, 0.0)`, each field of a `style={{ … }}` | changes it |
+| A constant of the same file, `material={RED}` | changes it there, and says how many tags use it |
+| `t.space * 2.0` | shows it; offers the theme's `space`, which all follow, or a number of its own in its place |
+| Tags in a `map` | changes all of them, as they are one line of code. The tree says "× 5" |
+| Tags behind `&&` or `?:` | changes them while they are there |
+| `props.wide`, a signal, a call, a `{...spread}`, a handler | shows it, and opens the line |
+
+### The level's file
+
+```json
+{ "format": "velvet-level 1", "things": [
+{ "id": "k3f9", "kind": "tree", "at": [1.5, 0, -3.2], "seed": 7 },
+{ "id": "p7aa", "kind": "door", "at": [4, 0, 2], "turn": 90, "opens": "k3f9" }
+] }
+```
+```ts
+const Door = kind("door", { opens: null as Id | null, seconds: 1.2 }, (level, thing) => new DoorPart(level, thing));
+```
+
+- **A kind** is a name, its values with their defaults, and what makes it, in Velt. The panel is made from the defaults' types.
+  Each field is read by itself and checked, as `persist` does (`E7-settings.md`). An unknown kind is kept in the file and shown
+  as a grey box.
+- **An id** is a short random word made once, when the thing is. Nothing else ever gets it, and its place in the list means
+  nothing. Others name it by that, so renaming and moving break no link. (Godot had to add such ids later, in 4.6.)
+- **A value left at its default isn't in the file.** So a better default reaches all who never touched it.
+- **`at`** is from the parent (`in`), or with `"stands": true` from the ground below: what Lamplight's `on(…)` does today.
+- **One thing a line,** in an order that never changes by itself, so git shows one line for one change and joins two people's
+  work.
+- **A level made by code** writes the same file through the same `kind`s: `level.write()`. It can be made again or edited, not
+  both: the first change by hand asks, and then the file is the truth.
+- **A saved game** is the same form against a level: `{ "level": "yard", "things": [{ "id": "p7aa", "open": true }], "gone":
+  ["k3f9"], "new": [] }`. Each kind says which of its values are saved.
+
+## 2. Reading and writing the source
+
+**Recommended: Velt's parser says where each value stands; the editor replaces those letters and no others.**
+
+Tried: a program of 120 lines on Velt's parser changed a value or added an attribute in 0.3 to 3.7 ms. Only the changed tag's
+lines were different afterwards, also after `velt fmt`, which leaves a file of ours alone except for what it must wrap. So the
+editor runs `velt fmt` only on files that were in that form before. If somebody else changed the file meanwhile, it looks for
+the tag again, and does nothing when it isn't sure.
+
+| Velt has | Good for this? |
+|---|---|
+| Its parser, with the place of each tag, attribute and value | Yes, but only from Rust, inside the compiler |
+| Its language server: names, hover, completion, rename, "go to" | For opening a line. It says nothing of tags and values |
+| Source generators: a function sees a type's fields while it is compiled | Yes, for the panel: a component's props, their types, which may be left out |
+
+**What to ask Velt for,** the smallest things, in this order. Velt calls 1, 2 and 4 possible, after 0.7.0, and promises nothing yet:
+
+1. **The place of a tag, told to the TSX runtime, in `velt dev` only,** as TypeScript's `jsx-dev-runtime` gets it. Best is no
+   line but the declaration and the tag's number in it (`buttons.velt#Buttons:7`): then a moved line changes nothing below it.
+   *For step 1.*
+2. **A query for the tags of a file:** `velt syntax tags --json <file>`: each tag's place, its attributes and texts, and for
+   each plain value where it stands. Not the whole tree. *For step 1.*
+3. **`velt dev` tells the program that new code is in.** Today it can't know, and shows it only when it happens to render. *For
+   step 2.*
+4. **A text carried over a new start.** *For step 2.*
+5. **A reload of the gallery that works, and a quicker one.** The crash is known to Velt and being mended. *For step 2.*
+
+Exactly what we ask in 1, 2 and 4 is in the appendix. 4 is enough for us, though state by module would be better: Velt doesn't plan it.
+
+## 3. Seeing a change at once
+
+**The rule: a changed value is seen in the next picture, two at most, while one drags. It never waits for a build.**
+
+Each tag goes through the TSX runtime, `jsx(tag, names, values, children)`. The development runtime looks there whether the
+tools have put another value over this place in the source, and gives that on. It reads a signal of that place, so exactly the
+components with tags from there render again. Setup doesn't run again, and nothing is lost.
+
+Tried by hand, with a mark on the tag instead of its place: a wrapper of 100 lines and no change in core. Linux, 4 shared
+cores, no graphics card, cranelift release:
+
+| Dragged | From the move to the scene: best, median, 95 % | Picture drawn, median |
+|---|---|---|
+| In a page with 200 rows, all at once: a colour, a gap, a text, the padding of every row (one `map`) | 2.0, 2.7, 4.0 ms | 8.8 ms |
+| A ball's place in a `<canvas3d>` | 0.4, 0.8, 1.7 ms | 38 ms, as the processor draws the 3D |
+
+Each of the 100 moves was in the very next picture; setups: 1. On a 60 Hz screen there are 16 ms.
+
+| Case | What happens |
+|---|---|
+| A tag in a `map` | All its rows change: they are one place in the source. For one row alone the code has to say so |
+| `t.space * 2.0` | The theme's `space` is put over in the same way, and all that use it follow at once |
+| A constant of the file | Put over at every tag that names it |
+| Something from `new Material({ … })` at the top of a file | Its setters are called; they exist for colour, roughness, light and more |
+| A prop that setup reads once | Its component is mounted again (step 2). Until then the panel says "seen after a restart" |
+| One lets go | The source is written beside it, and `velt dev` builds. The value stays put over until the new code is in |
+| The new code comes with the same value | The renderer compares, finds nothing different and touches nothing: no flicker. Then the override is dropped |
+| The build fails | The old program goes on with the override, and the panel shows the error |
+
+**Not at once, and shown as such in the editor:** another handler, a new condition or loop, a new import, a new prop, a changed
+type, a shape worked out from numbers when making it takes longer than a picture. A tag of the kit that is added, taken out or
+moved among its siblings can be shown at once, as the runtime has the list of children: step 4.
+
+### What a build costs, and what `velt dev` can do today
+
+Tried with the pinned Velt (15aca88c98) on the same slow machine. In December's first trial, on a busy Mac with an older Velt
+and less code, a swap took 1.4 to 2 s; it has to be measured there again.
+
+| | `apps/hello` | `apps/gallery` | Six tags in a `<canvas3d>` |
+|---|---|---|---|
+| `velt dev` until it runs | 55 s | 112 s | 84 s |
+| An edit in a render | swapped in 38 and 39 s; seen at the next render; state kept | the compiler crashes (2 of 2), a restart, 131 s | swapped in 71 s, not seen, as nothing in it renders again |
+| An edit in a setup | swapped in 44 s, not seen: setup runs once | | |
+| An edit of a constant at the top of a file | swapped in 48 s, then our app ends in a panic (2 of 2) | | |
+| A field added to a type, a closure added before others | a restart, as Velt's design says | | |
+| Memory of `velt dev` | 3 to 5 GB | up to 4.8 GB | |
+
+Nearly all of it is Velt compiling our packages and its own library again. Its mode that doesn't (`VELT_DEV_WARM=1`) is off by
+default and fell back to the whole build for these edits. Its aim is under 0.1 s (velt #2621).
+
+**So: values (colours, gaps, places, texts) change at once and without a build; `velt dev` is for changed code only.** The
+editor is good even if swaps stay slow, and every edit that needs one gets better when Velt does.
+
+### In the app's process, or in one of its own?
+
+**Recommended: in the app's own, with `velt dev` around it as the one that starts it again.** Then a value is at once, choosing
+by a press is a call, and it is the same picture as the user gets. A crash takes the tools along, and it costs little: each
+change is in the source when one lets go, and the tools keep what was open and chosen in a file (`persist`). An editor in a
+process of its own would need the program's picture handed over through shared textures, on three systems, which `wgpu-native`
+doesn't offer.
+
+## 4. What is there, and what is missing
+
+| | Pages | 3D |
+|---|---|---|
+| Choosing by a press | exists: `hit` gives the element. *Small:* its place in the source | exists: `World.pick`, and bodies, joints, bones in `ViewTools` |
+| Tree of all there is | *small:* the elements' tree is there; `TreeView` is planned (E9) | the same |
+| Panel of values | *small* by the written values; *large* by all a component could have, made from types | *small:* `Inspector`, rows and fields exist (E20) |
+| Handles | *large:* sizes, room inside, gaps | *large:* move, turn, scale; the lines over the picture exist (`addOver`, `Pen`) |
+| Reorder | *large:* in a row, a column, from one to another | in the tree only: *small* |
+| Snapping | *small:* to the theme's steps, to neighbours' edges | *small:* grid and angle. *Large:* onto surfaces |
+| Undo | *small,* if it is there from step 1: a list of changes to files, each with before and after | the same list |
+| Copying, taking out | *small:* the tag's text, with a new `key` where one is needed | *small* |
+| Several chosen | *small* for values, *large* for handles | the same |
+| Files with previews | *large.* Images and models can be read; the drawing of small pictures and the watching of folders are missing | the same |
+| Drag from a list into it | *large:* dragging inside a window exists, not between lists and a page | *large* |
+| Saving | *small:* step 1 writes a value. *Large:* tags moved between files | the level's file: *small* |
+
+Undo goes the way of a change: put over, then written.
+
+## 5. For pages
+
+- **By the layout as it is.** Rows, columns, gaps, `grow`, and the grid when it is there (E5). Nothing is placed freely by
+  points: that breaks with the first longer word or narrower window. What one drags is the gap, the room inside and the size; a
+  size snaps to "as its content", "all there is" or a number. `position: "absolute"` can be edited where the code has it
+  already.
+- **The kit's components** with their props: a list for `variant`, a switch for `disabled`, a field for a text. Which there are
+  comes from the type.
+- **`<Preview>`:** a component as in a window of its own: its size, its theme, its own focus. Several beside each other: light
+  and dark, 360, 720 and 1,200 points. A `Stage` without a window does that already for tests; the tag puts one into the page.
+- **States:** hover, pressed, focus and disabled are held by a menu (the elements know these states). Loading or an error is a
+  prop, or an example.
+- **Examples:** a short list for each component, as TSX in a file beside it. They are what the preview shows, and the gallery's
+  pages can be made of them.
+- **The live preview the owner asked about** is this tag, a list of examples, and mounting again with the signals kept (E11:
+  the setup's signals get their old values by their order, if their number and types are the same; else it begins anew). In the
+  app's own process it costs a texture for each. A process for each costs `velt dev`'s start and 3 GB each time: not worth it.
+
+## 6. For games
+
+```
+ ┌ Level: yard ────┬──────────────────────────────────────────┬ door p7aa ────────────────┐
+ │ ▾ island        │  ▶ Play  ⏸  ⏭      Move Turn Scale  ⌗ 0.5 │ at      4.0   0.0   2.0   │
+ │     tree k3f9   │                 ↑ y                      │ turn    ◂ 90° ▸           │
+ │   ● door p7aa   │            ┌────┼──┐                     │ opens   tree k3f9  ⌖      │
+ │     crate × 12  │            │ door  ├──→ x                │ seconds 1.2 (as the kind) │
+ │ Kinds           │            └───╱───┘        ♣            │                           │
+ │ tree door crate │              z↙                          │ Put into the kind   Reset │
+ └─────────────────┴──────────────────────────────────────────┴───────────────────────────┘
+```
+
+- **Placing:** a kind is dragged from the list; it stands on what is under the pointer (`pick`), and snaps to the grid.
+- **Bodies and joints seen:** exists (`SceneTools`, `ViewTools`). New is only that a number which came from the file goes back
+  there.
+- **Lights and sky:** values as all others, seen at once. A sun is turned by dragging it across the sky.
+- **Particles tuned live:** rate, wind and colours change while they run; what is fixed when they are made (`capacity`,
+  `emitter`) makes them anew at each change, and `prewarm` hides that.
+- **Play and stop:** play makes the world from the file, stop throws it away and makes it again from the file, with the
+  editor's camera and choice kept. What is edited is always the file's thing and never the played one, so nothing leaks from
+  one into the other. A number that was found while playing has a button "keep". This needs a game that can be ended and made
+  anew; `Part.dispose` promises it, and dolls does it with R.
+- **Prefabs:** a kind is one already: changed in code or by its defaults, it changes everywhere. Several things together become
+  a kind by "make a kind of these": a file of things with an own list of values that may differ. *No* overriding of any inner
+  value from outside: that is where other engines' prefabs became hard to understand.
+- **What code makes** (dolls' room, the city) can be chosen, moved and measured. The panel says "made by code" and gives the
+  number to copy.
+
+## 7. The order
+
+Pages come first though 3D was asked for first: the gallery has 369 tags to try it on, and no 3D scene of ours has any.
+Choosing, panel, override, undo and writing are the same code for both, so 3D loses nothing.
+
+| Step | What | Shown to the owner | One could stop here |
+|---|---|---|---|
+| **0** | Ask Velt for 1 and 2 of section 2; report its faults | | |
+| **1. Tune** (a week, two sessions) | The development runtime with overrides; choosing in a page; a panel of plain values and texts; writing; undo; `<Preview>` light, dark and in three widths, for the gallery | A gap, a colour and a text dragged and typed on the button page, then `git diff` | Yes: finer work on every page we have |
+| **2. New code live** (needs 3 to 5 from Velt) | A changed component mounts again with its signals; examples beside components | A component edited in a text editor, seen without a restart | Yes: it is E11's core |
+| **3. Scenes** | The same panel for `<canvas3d>`; handles to move, turn, scale; grid; constants such as materials | A small room in tags, a new scene for the showcase, furnished by mouse | Yes: small scenes in apps |
+| **4. Build pages** | Tags of the kit added, taken out, reordered; sizes and gaps dragged on the page; all props from the types | A settings page made by mouse, its code read aloud | Yes: that is a page editor |
+| **5. Levels** | The level's file, `kind`, play and stop; Lamplight's second island moved into it first, all of it if that is good | The island rebuilt, played, stopped, played | Yes: a level editor |
+| **6. More hands** | Groups as kinds, several chosen, files with previews, particles and sky by hand | A new island nobody wrote code for | |
+
+Each step has tests as everything here has: a stage without a window, events sent, the file compared letter by letter. A limit
+for step 1: 100 moves, each in the next picture, on the gallery's largest page.
+
+**Till Velt has 1 and 2 (after 0.7.0)** step 1 is built with marks written on the tags by hand, as in the trial: choosing, the
+panel, dragging, undo and the preview work on the marked pages. Only the writing waits, and the panel says which number to
+type.
+
+**Left out on purpose:** free placing by points; editing handlers and logic by boxes and lines; modelling and painting of
+shapes; animation curves; an editor for people who have no checkout; working together live; a code editor of our own; importing
+from design programs.
+
+## 8. Risks
+
+- **Nobody uses it,** as whoever writes the code is quicker by keyboard. So step 1 is for what is slow by keyboard: finding the
+  right gap, colour or place by eye. If the owner and the sessions haven't used it for real work four weeks after step 1, we
+  stop.
+- **It writes ugly code,** and people switch it off. It changes a value where it stands, or offers the theme's step first, and
+  never writes a file anew.
+- **It depends on Velt:** two wishes before step 1 can write, after 0.7.0, and faults in `velt dev` that end our apps. Reported with this
+  plan.
+- **Overrides lie:** the screen shows a value that the source doesn't have, because writing failed. The panel counts what isn't
+  written, in a colour nobody misses, and a restart shows the truth.
+- **What others learnt.** *Unity:* changes made while playing are lost at stop, scene files conflict in git, and nested prefabs
+  with overrides on overrides confuse people and the merge tool. Hence "keep", one line a thing, and no inner overrides.
+  *Godot:* names as links broke when something was renamed. Hence ids. *Flutter's* property editor does our step 1 for plain
+  values and leaves complex ones to the text editor: a sign that this much is useful alone. *Old form builders:* points that
+  fit one window only, and generated code nobody dared to touch. Hence the layout as it is, and no generated code.
+- **An app that doesn't use it pays nothing.** The tools are a package of their own; `velt build` never takes the development
+  runtime. The proof is a test, as in E20: hello is built with and without the package in its workspace, and no name of it is
+  in the program, and its size is the same. The level's reader is a small package that only games with such levels import.
+
+## Appendix: what we ask of Velt, exactly
+
+### 1. A tag's place, in `velt dev`
+
+One more argument for `jsx` and `jsxComponent` in the development runtime, a constant text: the file, the declaration at its top
+that the tag is in, and the tag's number there in the order of the source, `"src/buttons.velt#Buttons:7"`.
+
+- An edit above changes no argument. A tag added or taken out changes only those after it in the same declaration, which is
+  compiled again anyway. For us it is better, too: what was put over a tag stays there when lines move.
+- `fileName`, `lineNumber` and `columnNumber`, as TypeScript gives them, would do as well.
+- `velt build` takes `jsx-runtime` as today: nothing of this is in a shipped program.
+
+### 2. The tags of a file: `velt syntax tags --json <file>`
+
+Parsing only: no types, no other files. All tags of the file as a flat list. `at` is from and to, in bytes of UTF-8, the end not
+included.
+
+```json
+{ "file": "src/buttons.velt", "tags": [
+  { "place": "Buttons:7", "name": "view", "parent": "Buttons:6", "at": [1204, 1391], "nameAt": [1205, 1209],
+    "within": "always",
+    "attributes": [
+      { "name": "style", "at": [1210, 1262], "value": { "kind": "object", "at": [1217, 1261], "fields": [
+        { "name": "gap", "at": [1219, 1228], "value": { "kind": "number", "at": [1224, 1228] } },
+        { "name": "color", "at": [1230, 1251], "value": { "kind": "call", "at": [1237, 1251], "name": "rgb",
+          "args": [{ "kind": "number", "at": [1241, 1249] }] } }] } }],
+    "texts": [{ "at": [1263, 1267] }] }] }
+```
+
+- `within`: `"always"`; `"choice"`, in `?:`, `&&`, `||` or `??`; `"loop"`, in a function that is given to a call, as `map`'s is.
+- `kind`: `number` with its sign, `string` with its quotes, `bool`, `null`, `absent` (an attribute without a value), `object`,
+  `array`, `call` (a plain name and its `args`), `name`, `spread`, and `other`: a function, arithmetic, `props.x`. Of `other` only
+  the place is needed. A `name` that is a `const` at the top of the same file has `declared`, its value in the same form.
+- A file that doesn't parse: exit 1, and the diagnostics as `velt check --json` gives them.
+- Aim: under 50 ms a file. Reading from the standard input would be good, for a file that isn't saved.
+- Not asked: writing. We replace from `at` to `at` ourselves, then run `velt fmt`.
+
+### 3. The hook for a new start
+
+Some edits can't be swapped, and one of a constant at the top of a file, as our styles often are, lets the state of *all* modules
+begin anew. What the hook must give, in `velt/dev`:
+
+- `onRestart(save: () => string)`: called on the main thread between two events, for *every* new start (a changed type or `main`,
+  too), with time to answer. `carried(): string | null` gives that text to the next version, once.
+- For a program that has asked for this, "all modules begin anew" is a new start as well: a new process, `main` from its
+  beginning. In the same process the old `main`, its timers and its window would go on beside the new tables, which is today's
+  panic.
+- What we put in: the window's place and size, what was scrolled and focused, and the signals' values, by component and order,
+  as far as JSON has them. The tree is made anew from that. What isn't JSON, a texture or a song that plays, begins again. The
+  window closes and opens at the same place: a blink, no loss.
