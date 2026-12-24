@@ -29,7 +29,7 @@ void uia_listen(vui_window *w, HWND hwnd, int ours);
 void uia_ignore(vui_window *w);
 HWND uia_window(vui_window *w); // NULL: nobody listens
 char *uia_notices(void);        // since the last call, from malloc: `heard_notice`'s lines
-long uia_said(void);            // how many announcements were sent, ever
+long uia_said(void);            // how many announcements were sent, ever; for tests each has its number as its activity
 long uia_objects(void);         // how many there are
 IRawElementProviderFragmentRoot *uia_top(vui_window *w); // the window's, to be released; somebody listens
 

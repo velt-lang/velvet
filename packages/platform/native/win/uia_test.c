@@ -81,11 +81,13 @@ static int begin_reader(void) {
 }
 static int has_reader(void) { return uia_only_tests() && begin_reader(); }
 
-// --- What is announced comes on a thread of UI Automation's.
+// --- What is announced comes on threads of UI Automation's: in any order, and at times twice though it was sent once. So
+// each has a number. The adapter's own second one would have another.
 
 static SRWLOCK lock = SRWLOCK_INIT;
-static heard_words spoken;
-static long heard_of, before; // how many came, and how many the adapter had sent when we began
+enum { MOST = 256 };
+static char *spoken[MOST]; // by their numbers
+static long told_of;       // up to this one all were asked for
 
 static HRESULT STDMETHODCALLTYPE ear_ask(IUIAutomationNotificationEventHandler *p, REFIID id, void **out) {
   static const GUID unknown = {0, 0, 0, {0xC0, 0, 0, 0, 0, 0, 0, 0x46}},
@@ -96,15 +98,17 @@ static HRESULT STDMETHODCALLTYPE ear_ask(IUIAutomationNotificationEventHandler *
 static ULONG STDMETHODCALLTYPE ear_count(IUIAutomationNotificationEventHandler *p) { return (void)p, 1; }
 static HRESULT STDMETHODCALLTYPE ear_hears(IUIAutomationNotificationEventHandler *p, IUIAutomationElement *from,
                                            enum NotificationKind kind, enum NotificationProcessing how, BSTR text, BSTR id) {
-  (void)p, (void)from, (void)kind, (void)id;
+  (void)p, (void)from, (void)kind;
   char *words = vui_narrow(text ? text : L"", text ? (int)SysStringLen(text) : 0);
-  AcquireSRWLockExclusive(&lock);
-  if (spoken.length) heard_write(&spoken, "\n");
-  if (how == NotificationProcessing_ImportantAll) heard_write(&spoken, "! ");
-  heard_write(&spoken, words);
-  heard_of++;
-  ReleaseSRWLockExclusive(&lock);
+  heard_words line = {0};
+  if (how == NotificationProcessing_ImportantAll) heard_write(&line, "! ");
+  heard_write(&line, words);
   free(words);
+  long which = id ? wcstol(id, NULL, 10) : 0;
+  AcquireSRWLockExclusive(&lock);
+  if (which > 0 && which < MOST && !spoken[which]) spoken[which] = line.text;
+  else free(line.text);
+  ReleaseSRWLockExclusive(&lock);
   SetEvent(came);
   return S_OK;
 }
@@ -247,6 +251,7 @@ static int look(IUIAutomationElement *e, int depth, const char *role, int around
     case ToggleState_On: s.checked = 2; break;
     case ToggleState_Indeterminate: s.checked = 3; break;
   }
+  int both = radio && s.checked;
   if (get(e, UIA_SelectionItemIsSelectedPropertyId, &v)) chosen = v.boolVal != VARIANT_FALSE;
   *(radio ? &s.checked : &s.selected) = chosen + 1;
   s.expanded = open == ExpandCollapseState_Expanded ? 2 : open == ExpandCollapseState_Collapsed ? 1 : 0;
@@ -272,6 +277,7 @@ static int look(IUIAutomationElement *e, int depth, const char *role, int around
   if (s.has_index && size != around) heard_write(&now.out, " BUT ANOTHER SIZE OF THE SET");
   if (!strcmp(role, "heading") && heading != NO_HEADING + s.level) heard_write(&now.out, " BUT ANOTHER LEVEL");
   if (multiple != s.multiple) heard_write(&now.out, " BUT ANOTHER SELECTION");
+  if (both) heard_write(&now.out, " BUT ALSO A SWITCH");
   if (modal != s.modal) heard_write(&now.out, " BUT NOT AS MODAL");
   if (!number(e, UIA_ControlTypePropertyId, 0)) heard_write(&now.out, " BUT NO TYPE");
   free(name), free(value), free(help), free(more), free(attributes), free(active);
@@ -426,12 +432,7 @@ void vui_test_reader(vui_window *w, int32_t on) {
   if (!now.done) fprintf(stderr, "velvet: the test's reader can't listen\n");
   // Nothing is left over from a window before.
   free(uia_notices());
-  AcquireSRWLockExclusive(&lock);
-  free(spoken.text);
-  spoken = (heard_words){0};
-  heard_of = 0;
-  before = uia_said();
-  ReleaseSRWLockExclusive(&lock);
+  told_of = uia_said();
 }
 static const char *hears(vui_window *w, int boxes) {
   if (!has_reader()) return NULL;
@@ -450,23 +451,27 @@ const char *vui_test_notices(vui_window *w) {
   return last = uia_notices();
 }
 const char *vui_test_announced(vui_window *w) {
-  static char *last;
+  static heard_words last;
   (void)w;
   if (!has_reader()) return NULL;
-  // As many as were sent have to come.
-  for (double until = vui_now() + 10;;) {
+  free(last.text);
+  last = (heard_words){0};
+  // Each that was sent has to come.
+  double until = vui_now() + 10;
+  while (told_of < uia_said()) {
+    long next = told_of + 1;
     AcquireSRWLockShared(&lock);
-    int all_here = heard_of >= uia_said() - before;
+    const char *line = next < MOST ? spoken[next] : "MORE THAN THE TEST'S READER CAN KEEP";
     ReleaseSRWLockShared(&lock);
-    if (all_here || vui_now() > until) break;
-    wait_for(came, 1);
+    if (!line && vui_now() < until) {
+      wait_for(came, 1);
+      continue;
+    }
+    if (last.length) heard_write(&last, "\n");
+    heard_write(&last, line ? line : "NEVER CAME");
+    told_of = next;
   }
-  free(last);
-  AcquireSRWLockExclusive(&lock);
-  last = spoken.text;
-  spoken = (heard_words){0};
-  ReleaseSRWLockExclusive(&lock);
-  return last ? last : "";
+  return last.text ? last.text : "";
 }
 int32_t vui_test_ask(vui_window *w, int64_t id, int32_t what, int32_t which, double x, double y, const char *text) {
   (void)y;

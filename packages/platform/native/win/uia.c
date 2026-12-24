@@ -11,6 +11,7 @@
 #include "uia.h"
 
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -145,7 +146,8 @@ static thing *thing_at(vui_window *w, int64_t id) {
   if (id && id == heard_root(h->tree)) return h->top;
   void **keeps = heard_skin(h->tree, id);
   if (!keeps) return NULL;
-  if (!*keeps) *keeps = new_thing(w, id, 0);
+  // While the window closes Windows may ask for one that was let go of already.
+  if (!*keeps && !h->closes) *keeps = new_thing(w, id, 0);
   return *keeps;
 }
 // One reference more for whom it is given to, through that face.
@@ -814,7 +816,9 @@ static void tell_children(vui_window *w, int64_t id) {
 static void announce(vui_window *w, const char *text, int urgent) {
   heard *h = w->heard;
   if (!uia.notice) return;
-  BSTR words = uia_text(text), kind = SysAllocString(L"velvet");
+  wchar_t which[32] = L"velvet";
+  if (only_tests) _snwprintf(which, 31, L"%ld", said + 1);
+  BSTR words = uia_text(text), kind = SysAllocString(which);
   // The urgent one is said at once, the other when what is being said is over; none pushes out another.
   HRESULT done = uia.notice(simple_of(h->top), NotificationKind_Other,
                             urgent ? NotificationProcessing_ImportantAll : NotificationProcessing_All, words, kind);

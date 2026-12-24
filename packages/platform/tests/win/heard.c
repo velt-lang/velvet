@@ -122,13 +122,13 @@ static int objects_become(long many) {
   return 0;
 }
 
-enum { TOP = 1, LIST, FIRST, SECOND, COUNTER, BOX, AWAY = 7, BIG = 1LL << 40 | 8 };
+enum { TOP = 1, LIST, FIRST, SECOND, COUNTER, BOX, AWAY, GROUP, BIG = 1LL << 40 | 9 };
 #define STATE(name, value) ((uint32_t)(value) << HEARD_##name)
 static void list(int second) {
   node(LIST, HEARD_ROLE_listbox, 0, HEARD_CAN_SCROLL);
   put((float[]){0, 0, 0, 300}, 16), part(HEARD_SCROLL);
   text(HEARD_LABEL, "Fruits");
-  IDS(HEARD_CHILDREN, FIRST, SECOND, AWAY);
+  IDS(HEARD_CHILDREN, FIRST, SECOND, GROUP);
   node(FIRST, HEARD_ROLE_option, STATE(SELECTED, second ? 1 : 2), HEARD_CAN_PRESS);
   text(HEARD_LABEL, "Pear");
   node(SECOND, HEARD_ROLE_option, STATE(SELECTED, second ? 2 : 1), HEARD_CAN_PRESS);
@@ -141,8 +141,11 @@ static void whole_tree(void) {
   text(HEARD_LABEL, "Shop");
   IDS(HEARD_CHILDREN, LIST, COUNTER, BOX, BIG);
   list(0);
+  node(GROUP, HEARD_ROLE_group, 0, 0);
+  last()->x = last()->y = 0;
+  IDS(HEARD_CHILDREN, AWAY);
   node(AWAY, HEARD_ROLE_option, STATE(SELECTED, 1), HEARD_CAN_PRESS | HEARD_CAN_SHOW);
-  last()->y = 250;
+  last()->y = 90; // below the list's edge, not the window's
   text(HEARD_LABEL, "Quince");
   node(COUNTER, HEARD_ROLE_spinbutton, 0, HEARD_CAN_STEP);
   last()->x = 160;
@@ -211,7 +214,7 @@ static void the_places(void) {
     static const GUID face = {0xd6dd68d1, 0x86fd, 0x4332, {0x86, 0x66, 0x9a, 0xbe, 0xde, 0xa2, 0xd2, 0x4c}};
     VARIANT name;
     VariantInit(&name);
-    IRawElementProviderFragmentRoot_ElementProviderFromPoint(top, at.x + 250, at.y + 60, &there);
+    IRawElementProviderFragmentRoot_ElementProviderFromPoint(top, at.x + 320, at.y + 60, &there);
     if (there) IRawElementProviderFragment_QueryInterface(there, &face, (void **)&simple);
     if (simple) IRawElementProviderSimple_GetPropertyValue(simple, UIA_NamePropertyId, &name);
     HOLDS(name.vt == VT_BSTR && !wcscmp(name.bstrVal, L"Copies"));
@@ -232,6 +235,7 @@ static void the_places(void) {
 static void what_is_selected(void) {
   IS(property(LIST, UIA_SelectionSelectionPropertyId), "Pear, ");
   IS(property(SECOND, UIA_SelectionItemSelectionContainerPropertyId), "Fruits, ");
+  IS(property(AWAY, UIA_SelectionItemSelectionContainerPropertyId), "Fruits, "); // through the group it is in
   IS(property(BOX, UIA_ControllerForPropertyId), "Plum, ");
   told();
   HOLDS(asks(SECOND, VUI_ASK_PRESS, 0, 0));
@@ -250,7 +254,7 @@ static void what_is_asked(void) {
   IS(told(), "");
   // The ids are of 64 bits.
   HOLDS(asks(BIG, VUI_ASK_PRESS, 0, 0));
-  IS(told(), "ask 1 0 of 1099511627784 x 0; ");
+  IS(told(), "ask 1 0 of 1099511627785 x 0; ");
   // It scrolls down, not to the side.
   HOLDS(asks(LIST, VUI_ASK_SCROLL, VUI_EDIT_PAGE_DOWN, 0) && !asks(LIST, VUI_ASK_SCROLL, VUI_EDIT_RIGHT, 0));
   IS(told(), "ask 2048 12 of 2 x 0; ");
