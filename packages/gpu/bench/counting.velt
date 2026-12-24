@@ -1,0 +1,184 @@
+// gpu (a trial, not for main): many runs that add to the same few numbers on the graphics card: is any lost, and what does it
+// cost beside runs that each write their own? The shaders are as a newer Velt prints them for `counts[k] += 1` in a `@gpu`
+// function (counting-text.velt). From the root, on a machine that does nothing else:
+//   velt build --release --backend cranelift packages/gpu/bench/counting.velt -o <file> && scripts/limit.pl 120 <file>
+
+import {
+  adapterName,
+  Buffer,
+  BufferUse,
+  ComputePass,
+  hasGpu,
+  Pipeline,
+  submit,
+  takeGpuTimes,
+  timeGpu,
+  waitForGpu,
+} from "../src/lib";
+import { BITS, COUNT, OWN, PULL } from "./counting-text";
+
+const MANY: i64 = 1000000;
+const GROUP: i64 = 64;
+/** Passes of one sort, each a million runs. An odd number: what is turned over each time ends turned over. */
+const PASSES: i64 = 31;
+/** All of it so often: each time from zero, and checked. */
+const TIMES: i64 = 5;
+const CELLS: i64[] = [1, 2, 3, 16, 64];
+
+/** The same million numbers everywhere. */
+function numbers(): u32[] {
+  const all: u32[] = [];
+  let x: u32 = 2463534242;
+  for (let i: i64 = 0; i < MANY; i++) {
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    all.push(x);
+  }
+  return all;
+}
+
+type Sort = {
+  name: string;
+  text: string;
+  starts: u32[];
+  right: (xs: u32[], cells: i64) => i64[][];
+};
+
+const zeros = (n: i64): i64[] => new Array<i64>(n).fill(0);
+const LOW: i64 = 4294967295;
+
+/** What has to be in each buffer after all passes, by one thread with wide numbers; the lowest 32 bits count. */
+function counted(xs: u32[], cells: i64): i64[][] {
+  const all = zeros(cells);
+  for (const x of xs) {
+    all[(x as i64) % cells] += PASSES;
+  }
+  return [all];
+}
+
+function pulled(xs: u32[], cells: i64): i64[][] {
+  const all = zeros(cells);
+  for (const x of xs) {
+    const by = ((x >> 8) as i64) - 8000000;
+    all[(x as i64) % cells] += by * PASSES;
+    all[((x / 64) as i64) % cells] -= by * PASSES;
+  }
+  return [all];
+}
+
+function marked(xs: u32[], cells: i64): i64[][] {
+  const [some, all, odd] = [zeros(cells), zeros(cells).map((_) => LOW), zeros(cells)];
+  for (const x of xs) {
+    const k = (x as i64) % cells;
+    some[k] |= (x & (x >> 9) & (x >> 17)) as i64;
+    all[k] &= (x | (x >> 7) | (x >> 13)) as i64;
+    odd[k] ^= x as i64;
+  }
+  return [some, all, odd];
+}
+
+function owned(xs: u32[], cells: i64): i64[][] {
+  return [xs.map((x) => (x as i64) % cells * PASSES)];
+}
+
+/** `COUNT` as if nothing were the matter with adding at once: it has to lose, or this program sees nothing. */
+function careless(): string {
+  return COUNT.replaceAll("atomic<u32>", "u32").replace(
+    /atomicAdd\(&(\S+\[.*\]), 1u\);/,
+    "$1 = $1 + 1u;",
+  );
+}
+
+const SORTS: Sort[] = [
+  { name: "own", text: OWN, starts: [0], right: owned },
+  { name: "count", text: COUNT, starts: [0], right: counted },
+  { name: "pull", text: PULL, starts: [0], right: pulled },
+  { name: "bits", text: BITS, starts: [0, 4294967295, 0], right: marked },
+  { name: "careless", text: careless(), starts: [0], right: counted },
+];
+
+const name = (s: Sort, cells: i64): string => `${s.name} ${cells}`;
+
+async function main() {
+  if (!hasGpu()) {
+    throw new Error("no graphics card");
+  }
+  console.log(adapterName());
+  const timed = timeGpu(true);
+  console.log(timed ? "times: the card's own clock" : "times: none, this card gives no timestamps");
+  const xs = numbers();
+  const input = new Buffer(MANY * 4, BufferUse.Storage);
+  input.writeU32(xs);
+  const times: Map<string, f64[]> = new Map<string, f64[]>();
+  let bad = false;
+  for (const s of SORTS) {
+    const p = Pipeline.compute(s.text, "gpu_main", s.name);
+    for (const cells of CELLS) {
+      const right = s.right(xs, cells);
+      const block = new Buffer(16, BufferUse.Uniform);
+      block.writeU32([cells as u32, MANY as u32, 0, 0]);
+      const outs = right.map(
+        (r) => new Buffer((r.length as i64) * 4, BufferUse.Storage | BufferUse.Read),
+      );
+      const bound = [p.bind(0, [...outs, input]), p.bind(1, [block])];
+      let [wrong, off]: [i64, i64] = [0, 0];
+      const ms: f64[] = [];
+      for (let t: i64 = 0; t < TIMES; t++) {
+        for (let b: i64 = 0; b < (outs.length as i64); b++) {
+          outs[b].writeU32(right[b].map((_) => s.starts[b]));
+        }
+        for (let k: i64 = 0; k < PASSES; k++) {
+          const pass = new ComputePass(name(s, cells));
+          pass.run(p, bound, ((MANY + GROUP - 1) / GROUP) as i32);
+          pass.end();
+        }
+        submit();
+        waitForGpu();
+        for (const one of takeGpuTimes()) {
+          if (one.name === name(s, cells)) {
+            ms.push(one.ms);
+          }
+        }
+        for (let b: i64 = 0; b < (outs.length as i64); b++) {
+          const seen = await outs[b].readU32Async(right[b].length as i64);
+          for (let i: i64 = 0; i < (seen.length as i64); i++) {
+            const gap = (right[b][i] - (seen[i] as i64)) & LOW;
+            wrong += gap === 0 ? 0 : 1;
+            off += gap;
+          }
+        }
+      }
+      times.set(name(s, cells), ms);
+      const sorted = ms.toSorted((a, b) => a - b);
+      const [n, base] = [sorted.length as i64, times.get(`own ${cells}`) ?? []];
+      const half = n === 0 ? 0.0 : sorted[n / 2];
+      const other =
+        base.length === 0 ? 0.0 : base.toSorted((a, b) => a - b)[(base.length as i64) / 2];
+      const cost =
+        n === 0
+          ? ""
+          : `best ${sorted[0].toFixed(3)} ms, half ${half.toFixed(3)} ms (${n} passes), ${(half / other).toFixed(2)} x own`;
+      const lost =
+        s.name === "careless" && wrong > 0
+          ? `, ${((off as f64) / ((MANY * PASSES * TIMES) as f64) * 100.0).toFixed(1)} % lost`
+          : "";
+      console.log(
+        `${name(s, cells).padEnd(12)} ${wrong === 0 ? "exact" : `${wrong} WRONG${lost}`}  ${cost}`,
+      );
+      if (s.name !== "careless" && wrong > 0) {
+        bad = true;
+      }
+      for (const b of [...outs, block]) {
+        b.dispose();
+      }
+    }
+  }
+  const all = (SORTS.length - 1) * CELLS.length;
+  console.log(
+    bad ? "FAILED: numbers were lost" : `all ${all} exact, each ${MANY * PASSES * TIMES} runs`,
+  );
+  console.log("(careless adds without atomics: it should be WRONG, else this shows nothing)");
+}
+
+await main();
