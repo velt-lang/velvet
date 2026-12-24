@@ -394,7 +394,7 @@ The third is the one in doubt: it is 420 new texts in 2 ms. So it is measured fi
 **`TreeView`** after it, on `List` alone: the open branches as one list of rows, each of which knows how deep it is. `itemChildren`
 is asked for each node of an open branch, closed ones too, as only it tells a branch from a leaf; never for what is in a closed one. Its keys are `zero`'s, which are the web's pattern: Right opens, then goes in; Left closes, then goes
 out; `*` opens all at that level; letters find; Enter and Space choose. `all` is every node there is, and only Ctrl+A writes it: a range has the keys of what is to
-be seen. Indents take half of a narrow tree at most. Later: ticks, and children that load, as in `zero`.
+be seen. Indents take two fifths of a narrow tree at most. Later: ticks, and children that load, as in `zero`.
 
 **The order of the work**, each a pull request of its own: `sticks` in core; `count`, `index` and `sorted`, for all tags and for
 `List`; `DataGrid`, with a page of times (`bench grid`); the kit's table with its focus and its choosing; widths that are dragged; `TreeView`.
