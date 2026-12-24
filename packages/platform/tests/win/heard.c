@@ -86,6 +86,7 @@ static void look_up(void) {
   VariantInit(&v);
   now.done = e && SUCCEEDED(IUIAutomationElement_GetCurrentPropertyValue(e, wanted, &v));
   if (now.done && v.vt == VT_BOOL) strcpy(found, v.boolVal ? "yes" : "no");
+  if (now.done && v.vt == VT_BSTR) snprintf(found, sizeof found, "%ls", v.bstrVal);
   if (now.done && v.vt == VT_UNKNOWN && v.punkVal) {
     static const GUID element = {0xd22108aa, 0x8ac5, 0x49a5, {0x83, 0x7b, 0x37, 0xbb, 0xb3, 0xd7, 0x59, 0x1e}},
                       array = {0x14314595, 0xb4bc, 0x4055, {0x95, 0xf2, 0x58, 0xf2, 0xe4, 0x2c, 0x98, 0x55}};
@@ -445,6 +446,24 @@ static void what_changes(void) {
   w->focused = had;
 }
 
+// The keys that do the same, as Windows' menus have them. That they come back as the header's is the common test's.
+static void what_keys(void) {
+  static const char *const all[][2] = {{"Control+C", "Ctrl+C"},
+                                       {"Alt+Shift+ArrowLeft", "Alt+Shift+Left"},
+                                       {"Meta+Escape", "Windows+Esc"},
+                                       {"Control+C Control+Insert", "Ctrl+C Ctrl+Insert"},
+                                       {"Control+Plus", "Ctrl+Plus"},
+                                       {NULL, ""}};
+  for (int i = 0; i < 6; i++) {
+    begin(TOP, BOX);
+    node(SECOND, HEARD_ROLE_option, STATE(SELECTED, 2) | STATE(DISABLED, i == 1), HEARD_CAN_PRESS);
+    text(HEARD_LABEL, "Plum");
+    if (all[i][0]) text(HEARD_KEYS, all[i][0]);
+    give();
+    IS(property(SECOND, UIA_AcceleratorKeyPropertyId), all[i][1]);
+  }
+}
+
 static void what_is_gone(void) {
   long before = uia_objects();
   HOLDS(!strcmp(property(COUNTER, UIA_IsEnabledPropertyId), "yes"));
@@ -486,6 +505,7 @@ int main(int count, char **given) {
   what_is_selected();
   what_is_asked();
   what_changes();
+  what_keys();
   what_is_gone();
   the_end();
   HOLDS(!IsWindowVisible(hwnd));
