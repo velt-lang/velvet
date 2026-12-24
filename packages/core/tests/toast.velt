@@ -1,0 +1,432 @@
+// `Toasts` by a clock of the test's own, and `Toast`, where they stand and what the keys and the pointer do there.
+import {
+  Dialog,
+  elements,
+  Key,
+  Menu,
+  signal,
+  Stage,
+  Style,
+  Toast,
+  ToastReason,
+  Toasts,
+} from "../src/lib";
+import { NONE } from "velvet-layout";
+import { describe, expect, it } from "velt/test";
+import { find, leavesNothing } from "./help";
+
+const STYLE: Style = { width: 100.0, height: 20.0 };
+
+/** An app with a button and a viewport, and a clock. */
+class Page {
+  now: f64 = 100.0;
+  readonly s: Stage;
+  readonly toasts: Toasts;
+  readonly log: string[] = [];
+
+  constructor(toasts: Toasts, placement: "top" | "bottom-end" = "bottom-end") {
+    this.toasts = toasts;
+    this.s = new Stage(400.0, 300.0, 1.0, () => (
+      <view>
+        <view label="app" onPress={() => {}} style={STYLE} />
+        <view label="other" onPress={() => {}} style={STYLE} />
+        <Toast.Viewport toasts={toasts} placement={placement} style={{ gap: 10.0 }} />
+      </view>
+    ));
+    this.s.clock = () => this.now;
+    this.pass(0.0);
+  }
+
+  /** So many seconds, in frames of a tenth. */
+  pass(seconds: f64): void {
+    const steps = Math.round(seconds * 10.0);
+    for (let i = 0; i <= steps; i++) {
+      this.now += i === 0 ? 0.0 : 0.1;
+      if (this.s.update()) {
+        this.s.frame();
+      }
+    }
+  }
+
+  say(name: string, duration: f64 | undefined = undefined): string {
+    return this.toasts.create(
+      () => (
+        <Toast.Root label={name} style={{ width: 100.0, height: 40.0 }}>
+          <Toast.Action
+            label={`${name}'s action`}
+            style={{ width: 20.0, height: 20.0 }}
+            onPress={(e) => {
+              this.log.push(`does ${name}`);
+              if (name === "stays") {
+                e.stop();
+              }
+            }}
+          />
+          <Toast.Close label={`${name}'s close`} style={{ width: 20.0, height: 20.0 }} />
+        </Toast.Root>
+      ),
+      { id: name, duration, onDismiss: (why) => this.log.push(`${name} ${why}`) },
+    );
+  }
+
+  /** Those there are, from the top down. */
+  get seen(): string {
+    return elements.role
+      .map((r, id) => ({ r, id }))
+      .filter((e) => e.r === "status" || e.r === "alert")
+      .map((e) => ({ y: elements.origin(e.id as i32)[1], name: elements.label[e.id] }))
+      .toSorted((a, b) => a.y - b.y)
+      .map((e) => e.name)
+      .join();
+  }
+
+  get focused(): string {
+    const id = this.s.focused;
+    return id === NONE ? "-" : elements.label[id];
+  }
+
+  key(key: i32, mods: i32 = 0): void {
+    this.s.keyDown(key, false, mods);
+    this.pass(0.0);
+  }
+
+  at(label: string): [f64, f64] {
+    const id = find(this.s, label);
+    const [x, y] = elements.origin(id);
+    return [x + elements.tree.width[id] / 2.0, y + elements.tree.height[id] / 2.0];
+  }
+
+  over(label: string): void {
+    const [x, y] = this.at(label);
+    this.s.pointerMoved(x, y, 0);
+    this.pass(0.0);
+  }
+
+  click(label: string): void {
+    this.over(label);
+    const [x, y] = this.at(label);
+    this.s.pointerButton(true, x, y, 0);
+    this.pass(0.0);
+    this.s.pointerButton(false, x, y, 0);
+    this.pass(0.0);
+  }
+
+  said(): string {
+    const all = this.log.join("; ");
+    this.log.length = 0;
+    return all;
+  }
+}
+
+describe("toasts", () => {
+  it("go when their time is over, each by itself; one for ever doesn't", () => {
+    const p = new Page(new Toasts({ duration: 2000.0 }));
+    p.say("a");
+    p.pass(1.0);
+    p.say("b");
+    p.say("short", 500.0);
+    p.say("ever", Infinity);
+    p.pass(0.0);
+    expect(p.seen).toBe("a,b,short,ever");
+    p.pass(0.6);
+    expect(p.seen).toBe("a,b,ever");
+    p.pass(0.5);
+    expect(p.seen).toBe("b,ever");
+    p.pass(1.0);
+    expect(p.seen).toBe("ever");
+    p.pass(100.0);
+    expect(p.seen).toBe("ever");
+    expect(p.said()).toBe("short timeout; a timeout; b timeout");
+    p.s.dispose();
+  });
+
+  it("are so many at once; the others wait, and their time begins when they come", () => {
+    const p = new Page(new Toasts({ duration: 2000.0, max: 2 }));
+    for (const name of ["a", "b", "c", "d"]) {
+      p.say(name);
+    }
+    p.pass(1.9);
+    expect(`${p.seen} ${p.toasts.count}`).toBe("a,b 4");
+    p.pass(0.2);
+    expect(`${p.seen} ${p.toasts.count}`).toBe("c,d 2");
+    p.pass(1.7);
+    expect(p.seen).toBe("c,d");
+    p.pass(0.5);
+    expect(p.seen).toBe("");
+    // One that waits can go too, and none is no number.
+    const none = new Toasts({ max: 0 });
+    none.create(() => null, { id: "x" });
+    none.create(() => null, { id: "y" });
+    none.dismiss("y");
+    expect(`${none.shown.length} ${none.count}`).toBe("1 1");
+    p.s.dispose();
+  });
+
+  it("stand still for the pointer, and go on with what was left, a second at least", () => {
+    const p = new Page(new Toasts({ duration: 3000.0 }));
+    p.say("a");
+    p.pass(1.0);
+    p.over("a");
+    p.pass(10.0);
+    expect(p.seen).toBe("a");
+    p.over("app");
+    p.pass(1.8);
+    expect(p.seen).toBe("a");
+    // Two tenths are left: a second it is.
+    p.over("a");
+    p.pass(5.0);
+    p.over("app");
+    p.pass(0.9);
+    expect(p.seen).toBe("a");
+    p.pass(0.2);
+    expect(p.seen).toBe("");
+    p.s.dispose();
+  });
+
+  it(
+    "stay no longer than they say after they stood still, and don't wait for a pointer that was on one that is gone",
+    () => {
+      const p = new Page(new Toasts({ duration: 300.0 }));
+      p.say("a");
+      p.pass(0.0);
+      p.over("a");
+      p.pass(2.0);
+      p.over("app");
+      p.pass(0.5);
+      expect(p.seen).toBe("");
+      p.say("b");
+      p.pass(0.0);
+      p.click("b's close");
+      p.say("c");
+      p.pass(0.0);
+      p.toasts.dismiss();
+      p.over("app");
+      p.say("d");
+      p.pass(0.5);
+      expect(p.seen).toBe("");
+      p.s.dispose();
+    },
+  );
+
+  it("stand still while the window hasn't the keyboard", () => {
+    const p = new Page(new Toasts({ duration: 1000.0 }));
+    p.s.active = false;
+    p.say("a");
+    p.pass(5.0);
+    expect(p.seen).toBe("a");
+    p.s.active = true;
+    p.pass(1.1);
+    expect(p.seen).toBe("");
+    p.s.dispose();
+  });
+
+  it("change by their id: only a duration begins the time anew", () => {
+    const toasts = new Toasts({ duration: 2000.0 });
+    const p = new Page(toasts);
+    p.say("a");
+    p.pass(1.0);
+    const other = () => <Toast.Root label="other a" />;
+    expect(toasts.create(other, { id: "a", role: "alert" })).toBe("a");
+    p.pass(0.0);
+    expect(`${p.seen} ${elements.role[find(p.s, "other a")]}`).toBe("other a alert");
+    toasts.update("a", other, { duration: 2000.0 });
+    p.pass(1.9);
+    expect(p.seen).toBe("other a");
+    toasts.update("a", other);
+    p.pass(0.2);
+    expect(p.seen).toBe("");
+    // Nobody is called so any more.
+    toasts.update("a", other);
+    toasts.dismiss("a");
+    expect(toasts.count).toBe(0);
+    p.s.dispose();
+  });
+
+  it("go all at once, those that wait too, and each says why once", () => {
+    const p = new Page(new Toasts({ max: 1 }));
+    p.say("a");
+    p.say("b");
+    p.toasts.dismiss();
+    p.pass(0.0);
+    expect(`${p.seen}|${p.toasts.count}|${p.said()}`).toBe("|0|a program; b program");
+    p.s.dispose();
+  });
+});
+
+describe("the stack of toasts", () => {
+  it("has the newest at its edge, in the corner it is given", () => {
+    const p = new Page(new Toasts());
+    p.say("a");
+    p.say("b");
+    p.pass(0.0);
+    // 16 from the edges; 40 high with 10 between them.
+    expect(`${p.at("b").join()} ${p.at("a").join()}`).toBe("334,264 334,214");
+    p.s.dispose();
+    const top = new Page(new Toasts(), "top");
+    top.say("a");
+    top.say("b");
+    top.pass(0.0);
+    expect(`${top.at("b").join()} ${top.at("a").join()}`).toBe("200,36 200,86");
+    top.s.dispose();
+  });
+
+  it("gets the focus by F8 alone, which goes on to the older ones; the time stands still", () => {
+    const p = new Page(new Toasts({ duration: 1000.0 }));
+    p.click("app");
+    p.key(Key.F8);
+    expect(p.focused).toBe("app");
+    p.say("a");
+    p.say("b");
+    p.pass(0.0);
+    expect(p.focused).toBe("app");
+    const way: string[] = [];
+    for (let i = 0; i < 3; i++) {
+      p.key(Key.F8);
+      way.push(p.focused);
+    }
+    expect(way.join()).toBe("b,a,b");
+    p.pass(5.0);
+    expect(p.seen).toBe("a,b");
+    p.key(Key.Tab);
+    expect(p.focused).toBe("b's action");
+    p.key(Key.F8);
+    expect(p.focused).toBe("a");
+    p.click("other");
+    p.pass(1.1);
+    expect(p.seen).toBe("");
+    p.s.dispose();
+  });
+
+  it(
+    "Escape closes the one with the focus, which goes to the next, and at last to where it was",
+    () => {
+      const p = new Page(new Toasts());
+      for (const name of ["a", "b", "c"]) {
+        p.say(name);
+      }
+      p.pass(0.0);
+      p.key(Key.Escape);
+      expect(p.seen).toBe("a,b,c");
+      // It was elsewhere when they came.
+      p.click("app");
+      p.click("other");
+      p.key(Key.F8);
+      p.key(Key.F8);
+      const way: string[] = [p.focused];
+      for (let i = 0; i < 3; i++) {
+        p.key(Key.Escape);
+        p.pass(0.1);
+        way.push(p.focused);
+      }
+      expect(`${way.join()} ${p.said()}`).toBe("b,c,a,other b escape; c escape; a escape");
+      p.s.dispose();
+    },
+  );
+
+  it("the action does what it does and closes; with e.stop() it stays; the cross closes", () => {
+    const p = new Page(new Toasts());
+    for (const name of ["a", "stays", "c"]) {
+      p.say(name);
+    }
+    p.pass(0.0);
+    p.click("app");
+    p.click("a's action");
+    p.click("stays's action");
+    p.click("c's close");
+    // Whoever types goes on.
+    expect(p.focused).toBe("app");
+    expect(`${p.seen} ${p.said()}`).toBe("stays does a; a action; does stays; c close");
+    // The one the pointer was on is gone, and the others stand still until it is elsewhere.
+    p.pass(6.0);
+    expect(p.seen).toBe("stays");
+    p.over("other");
+    p.pass(5.1);
+    expect(p.seen).toBe("");
+    p.s.dispose();
+  });
+
+  it("is over a modal dialog that came later, can be pressed there, and leaves it the keys", () => {
+    const toasts = new Toasts();
+    const open = signal(false);
+    let now = 100.0;
+    const s = new Stage(400.0, 300.0, 1.0, () => (
+      <view>
+        <Toast.Viewport toasts={toasts} />
+        <Dialog.Root model={() => open.value}>
+          <Dialog.Popup label="dialog" style={{ width: 400.0, height: 300.0 }}>
+            <view label="in it" onPress={() => {}} style={STYLE} />
+          </Dialog.Popup>
+        </Dialog.Root>
+      </view>
+    ));
+    s.clock = () => now;
+    const step = () => {
+      now += 0.01;
+      if (s.update()) {
+        s.frame();
+      }
+    };
+    toasts.create(() => (
+      <Toast.Root label="toast" style={{ width: 100.0, height: 40.0 }}>
+        <Toast.Close label="close" style={{ width: 100.0, height: 40.0 }} />
+      </Toast.Root>
+    ));
+    step();
+    open.value = true;
+    step();
+    step();
+    s.keyDown(Key.F8, false, 0);
+    step();
+    expect(elements.label[s.focused]).toBe("in it");
+    s.pointerButton(true, 334.0, 264.0, 0);
+    s.pointerButton(false, 334.0, 264.0, 0);
+    step();
+    expect(`${toasts.count} ${open.value}`).toBe("0 true");
+    s.dispose();
+  });
+
+  it("is under the menu that one of them opens", () => {
+    const toasts = new Toasts();
+    let chosen = 0;
+    const s = new Stage(400.0, 300.0, 1.0, () => <Toast.Viewport toasts={toasts} />);
+    toasts.create(() => (
+      <Toast.Root label="toast" style={{ width: 200.0, height: 200.0 }}>
+        <Menu.Root defaultOpen>
+          <Menu.Trigger label="more" style={STYLE} />
+          <Menu.Popup>
+            <Menu.Item
+              label="item"
+              style={STYLE}
+              onSelect={() => {
+                chosen += 1;
+              }}
+            />
+          </Menu.Popup>
+        </Menu.Root>
+      </Toast.Root>
+    ));
+    for (let i = 0; i < 3; i++) {
+      if (s.update()) {
+        s.frame();
+      }
+    }
+    const id = find(s, "item");
+    const [x, y] = elements.origin(id);
+    s.pointerButton(true, x + 5.0, y + 5.0, 0);
+    s.pointerButton(false, x + 5.0, y + 5.0, 0);
+    expect(chosen).toBe(1);
+    s.dispose();
+  });
+
+  it("leaves nothing behind, and no time goes by without a window", () => {
+    const toasts = new Toasts({ duration: 1000.0 });
+    leavesNothing(() => {
+      const p = new Page(toasts);
+      p.say("a");
+      p.pass(0.5);
+      p.s.dispose();
+      expect(toasts.count).toBe(1);
+      toasts.dismiss();
+    });
+  });
+});

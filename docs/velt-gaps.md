@@ -51,6 +51,7 @@ All of it, in order of weight and with what is no gap, is in the tracking issue 
 | `const [x, y] = f()[0]`, an element of an array that the call just made, reads it after the array was freed: the first number is another one, in release builds both, silently. The same with `{ x, y }`, with an assignment, and with a condition that is nothing but such a read, `if (f()[0].ok)`, also of `while` and `for`; the program is below. | Name the array first: `const all = f(); const [x, y] = all[0];`. | velt #6017, mended by velt #6023 |
 | A component's type parameter doesn't take its default (`function Select<T, V = T>`) in an element, though a plain call does: "cannot infer type parameter `V` of component". | `<Select<string, string> …>` where neither `defaultValue`, `itemValue` nor `model` says it. | velt #6199 |
 | `signal<any>(…)`: "`null \| undefined` alone as a type is not supported yet", as a conditional type of `any` is both its branches. | The value in a class of its own (`Held` in the kit's `items.velt`). | velt #6200 |
+| A method `draw(): Element` of one class forbids every property of the type `() => Element` whose value isn't written in the literal, in the whole program: "it has the type of method `draw`, which may use `this`, so it is not supported yet". | No method of a type that props have: a getter gives the function (`ToastItem.drawing`). | not yet |
 
 **Read after it was freed, velt #6017**: the pinned compiler prints `0 9`, then a number near 0 and 19, and nothing more.
 

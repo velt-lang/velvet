@@ -269,7 +269,8 @@ others, the pointer, the focus and the keys. The kit has `Toaster` with titles, 
 | `create` with an `id` that is there | changes that one | the same |
 | What came, what goes | enters and leaves by its style; the others glide to their new places; with less motion at once | the design's |
 
-**Its keys and presses.** The focus never comes by itself: whoever types goes on typing.
+**Its keys and presses.** The focus never comes by itself, nor by a press on a button of
+a toast: whoever types goes on typing.
 
 | | On one of them, or in it | Elsewhere |
 |---|---|---|
@@ -279,7 +280,7 @@ others, the pointer, the focus and the keys. The kit has `Toaster` with titles, 
 | Enter, Space | on a button its press; on the toast nothing | |
 | A press on the action | its `onPress`, then it closes; `e.stop()` keeps it. `zero` leaves it open, though "Undo" has been done then | |
 | A press on the cross | closes it | |
-| A press beside them | | not theirs: it closes no toast, and one on a toast closes no menu or dialog below |
+| A press beside them | | not theirs: it closes no toast. One on a toast closes a menu or popover below, as any beside those does, and no modal dialog |
 | Dragged to its side of the window | goes with 50 points or by a quick flick, and glides back otherwise. The other way it gives a little. A press on a button is no drag | |
 
 **Where the focus goes** when the one that has it closes: to the next in the stack, else to the one before, and from the last
@@ -289,7 +290,7 @@ back to where it was before it came to them.
 "program" (`zero`: "programmatic").
 
 **Over a modal dialog** a toast is seen, also one that came after it, and can be pressed, which closes nothing below. Its keys stay
-the dialog's.
+the dialog's. The stack is the only layer that is over all others; a menu or tooltip that a toast opens goes over the toast.
 
 **For a reader**: the stack is a `region` called "Notifications". A toast is a `status`, which waits until one has read on, or with
 `role: "alert"` an `alert`, which interrupts. Its time is to stand still while the reader is on it, too: when E10 can tell.
