@@ -59,6 +59,10 @@ What can't be is refused by the compiler: a share as the least of a `minmax`, `"
 - In a grid that scrolls, what is centred or at the end starts where the box does, or it would be out of reach.
 - `autoFill` stands alone: CSS lets columns of a size stand beside it. In a list a second one could be written, which is wrong.
 - An absolute child goes by the grid's edges, also when it names a cell.
+- `autoFill` and `autoFit` make no more than 1,000, and nothing goes over more than 1,000 columns or rows, or begins beyond the
+  10,000th.
+- Where grids with aspect ratios are in each other, only the four innermost size their columns a second time: each more would double
+  the work.
 
 **Left out:** named areas and lines (text that is only looked at when it runs; a constant does the same), dense packing (children
 would no longer stand in the order of the tree, which the keyboard and a screen reader follow), subgrid (a change deep in a child
@@ -71,7 +75,7 @@ where a child's width follows from its height (an aspect ratio), both once more.
 those of flexbox, so a change goes up as far as something else follows from it, and no further.
 
 **How it is proven**
-- `packages/layout/cases` lays out 737 grids in a browser: 337 written by hand, all the same to half a point, and 400 made by
+- `packages/layout/cases` lays out 761 grids in a browser: 361 written by hand, all the same to half a point, and 400 made by
   chance with flexboxes in them, of which 5 differ (`KNOWN` in `tests/cases.test.velt`). Of 4,000 more made by chance, those without
   aspect ratios are the same in 99.7 %, those with in 97.6 %.
 - `tests/bound.test.velt` changes random trees of grids and flexboxes, and lays them out in part and from nothing: every box the same
@@ -79,8 +83,9 @@ those of flexbox, so a change goes up as far as something else follows from it, 
 
 **What it costs** (`packages/layout/bench`, release with Cranelift, a cloud machine with 4 cores, best and median of three runs'
 medians): a grid of 1,000 cards of a text each, as many in a row as fit, 0.64 and 0.65 ms from nothing; one text changed that stays as
-high, 0.0003 ms; one that makes its card higher or lower, 0.18 and 0.20 ms, as all rows below move. A tree without a grid takes 0.4 %
-more instructions than before there were any.
+high, 0.0003 ms; one that makes its card higher or lower, 0.18 and 0.20 ms, as all rows below move. A tree without a grid
+pays for them too: 0.4 % more instructions for this bench's changes and 1.2 % for those of a tree with rows that wrap and flexible
+columns; 1.5 to 5 % more to make a tree and lay it out the first time, and up to 5 % more memory at that.
 
 **What still differs from the browser**, all of it rare; each was made as small as it goes:
 - Rows that grow to a limit, where one item is in several of them: the browser serves a row that is alone first, and leaves a little of
