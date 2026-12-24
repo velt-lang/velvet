@@ -128,6 +128,9 @@ package, never file by file):
   whatever class. `pop()` keeps it: gpu's `function.velt`, scene's batches and platform's `Inbox` are emptied that way, as
   that is in every picture. Lists of numbers and strings keep theirs either way. A list of a union of plain values, as the
   `Inbox`'s, loses it in a program that draws a picture and keeps it in one that doesn't; why isn't known.
+- **A chain of calls, `a.f().g().h()`, takes twice as long to check with each link** in a program with a `Proxy`, which every app
+  of ours is: 20 links take 16 s, 10 half a second, in each round of the check. Not filed yet. At most six or so in a row, then
+  a name: `surfaceShader` in scene3d's `shader.velt` had 16, and that was a quarter of the check of a program with the engine.
 - What is inlined hangs on the whole program: a small function that gets more callers may become a real call everywhere.
   So **versions that are compared for speed get a program each**, and run in turns: side by side in one program they
   slow each other down. A small function of a hot loop can be marked `@inline("always")` (`velt/compiler`).
