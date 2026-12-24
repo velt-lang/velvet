@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # scripts/limit-test.sh [file]: what limit.pl promises, on every system: its limits of time and memory end all that a
-# command started, and an ordinary command is left alone. `file`: another limit.pl to look at.
+# command started, nothing it started is there when it ended, and an ordinary command is left alone. `file`: another
+# limit.pl to look at.
 set -uo pipefail
 cd "$(dirname "$0")/.."; limit=${1:-scripts/limit.pl}
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
@@ -35,6 +36,16 @@ case "$(uname -s)" in
     left() { kill -0 "$(cat "$work/pid")" 2> /dev/null; }
     end() { kill "$(cat "$work/pid")"; } ;;
 esac
-for _ in 1 2 3 4 5 6 7 8 9 10; do left || break; sleep 0.2; done
-if left; then echo "FAIL a child outlived it"; bad=1; end; else echo "ok   none outlived it"; fi
+gone() {
+  for _ in 1 2 3 4 5 6 7 8 9 10; do left || break; sleep 0.2; done
+  if left; then echo "FAIL $1"; bad=1; end; else echo "ok   none outlived it"; fi
+}
+gone "a child outlived it"
+# Windows' own part of it (limit-windows.cs) doesn't look at that yet.
+case "$(uname -s)" in MINGW*|MSYS*) exit $bad ;; esac
+is "what a command leaves behind is named and ended" 126 'left running: [0-9]+, for [0-9:]+, sleep 60$' perl "$limit" 40 sh -c 'sleep 60 & echo $! > "$0"' "$work/pid"
+gone "a program that a command left outlived it"
+is "also when the command failed" 126 'left running' perl "$limit" 40 sh -c 'sleep 60 & echo $! > "$0"; exit 7' "$work/pid"
+gone "a program that a failed command left outlived it"
+is "one that ends within the second is well" 0 '' perl "$limit" 40 sh -c 'sleep 0.5 &'
 exit $bad
