@@ -1,6 +1,6 @@
 # Velt gaps
 
-What we met in Velt (main at `3187572aa8`), what we do instead, and where it is filed. Remove a
+What we met in Velt (main at `15aca88c98`), what we do instead, and where it is filed. Remove a
 workaround when its issue is closed and the pinned compiler has the fix.
 All of it, in order of weight and with what is no gap, is in the tracking issue velt #5676, kept by the integrator.
 
@@ -27,13 +27,9 @@ All of it, in order of weight and with what is no gap, is in the tracking issue 
 | `velt test --filter` passes a file by that doesn't import `it` itself. | A program of many test files imports it, unused (`tests/all.test.velt`). | velt #5666 |
 | A turn of the event loop doesn't tell how many tasks it polled. | Each turn looks at the objects and arrays in the state, also one with only a mouse move (core's `turn.velt`): 0.1 ms for 1,000 objects. | velt #5668 |
 | Reading `props.children` in `component` itself crashes a component that uses itself. | A generic function of its own reads it (`childrenOf` in core's `component.velt`). | velt #5570, fixed in 0.7.0 |
-| A field of a literal type (`filter: "all" \| "done"`) can't be written through `any`: the program ends. | An object signal keeps its fields in a map (reactive's `object.velt`), and the object it was made from is only its start. | velt #924 |
-| `raw[key as keyof T] = value as T[keyof T]` crashes (exit 139) when `T` is a `Record`, and in a program with a `Proxy` for the first field of a `T` whose fields all have one type. | Not used, for the same map. | velt #5654 |
-| The same in an object further in, and it ends the program before anything is thrown. | `model={() => row.kind}` can't set it: `attempt.velt` asks first, with `catchPanic` and the value that is there, and the component's `errorScope` gets an error with the field's name (Velt prints the panic too). Give the value and a handler, `onPick={(kind) => { row.kind = kind; }}`. | velt #924 |
-| A function that gives a literal type or an enum can't be called through `any`. | `Define.Model<"a" \| "b">` tells the `errorScope` so. `Define.Model<string>` takes `() => state.kind`, and what the type doesn't allow is refused. | velt #924 |
+| `raw[key as keyof T] = value as T[keyof T]` crashes (exit 139) when `T` is a `Record`, and in a program with a `Proxy` for the first field of a `T` whose fields all have one type. | Not used: an object signal keeps its fields in a map (reactive's `object.velt`). | velt #5654 |
+| A write through `any` of a value that the field's type doesn't hold (`"cc"` in `"aa" \| "bb"`) ends the program; it isn't thrown. | `attempt.velt` asks first, with `catchPanic` and the value that is there, and the component's `errorScope` gets an error with the field's name (Velt prints the panic too). | tried on 2026-12-24 with velt `ab864d8133` |
 | A write through a cast of an object's type to `Record<string, any>` stores garbage in number fields. | Never done; we only read that way. | velt #5655, fixed in 0.7.0 |
-| An enum field can't be read through `any`: the program ends; through `as Record<string, any>` it is `undefined`. | `contents.velt` reads that way where a field is empty or an enum. An array of enums can't be read at all: keep those out of the state. | velt #5653 |
-| Setting an enum field in place, in an object of a type that a signal holds or a `Proxy` has, crashes the compiler ("ICE: expected a struct/class definition"); reading one from a `Proxy` ends the program. | `lamps.value[0] = { ...lamp, mode: Mode.On }`, or a literal type, `"on" \| "off"`. No enums in props or as a field of `signal({ … })`. | velt #5653 |
 | A function that can throw, with a struct in the union it gives, read back through `any` with its own type, panics ("the value is not a () => Element (it is a function)"). | Our JSX functions can throw (`MOST` in core's `node.velt`). | velt #5687 |
 | `keyof` of a struct or class is refused, and no type says "struct". | `[Readonly<T>] extends [T]` holds for object types only (`SignalOf` in reactive's `signal.velt`). | velt #5165 |
 | `JSON.stringify(state)` of an object signal is refused: its type has `$set`, a function, which JS leaves out. | `const plain: State = state;` first. | velt #5558 (comment) |
@@ -45,7 +41,7 @@ All of it, in order of weight and with what is no gap, is in the tracking issue 
 | A package can't ship a prebuilt library. | wgpu is opened with `dlopen`. | velt #2473 |
 | A closure turned into `any` that changes what it captured is refused ("closure modifies captured") as soon as a promise anywhere in the program brings a value from another thread in which there may be an `any`: an `Error` has one, its `cause`. | What such a promise gives is plain data: scene3d decodes images into `Decoded \| string`, not `Error` (`gltf/materials.velt`). | not yet |
 | `this.#all.push(null)` on a `readonly #all: (Item \| null)[]` can leave the field's array as it was, whatever is pushed, and a loop until it is long enough takes all memory. Seen in one place, canvas3d's `addElement`; what else it takes isn't known yet. | The array gets a name first (`const all = this.#all`), and the length is checked after it (`canvas.velt`). | told Velt |
-| "This closure modifies captured … it is sent on a channel here", for closures that no thread but the first ever sees, once a program awaits certain promises: `exists(…)`, or one of its own that brings an object with functions somewhere in it. It depends on the types of the whole program, so an edit elsewhere brings it or takes it away. `velt check` passes; `velt test` and `velt build` say it. | `existsSync` in scene3d's `gltf.velt`; `loadInto`, whose promise brings nothing, for canvas3d's `<model>`. | told Velt |
+| "This closure modifies captured … it is sent on a channel here", for closures that no thread but the first ever sees, once a program awaits certain promises: `exists(…)`, or one of its own that brings an object with functions somewhere in it. It depends on the types of the whole program, so an edit elsewhere brings it or takes it away. `velt check` passes; `velt test` and `velt build` say it. | `existsSync` in scene3d's `gltf.velt`; `loadInto`, whose promise brings nothing, for canvas3d's `<model>`. On Windows `openWrite` is such a promise too: golden writes with C's `fwrite` (`golden/src/write.velt`). | told Velt |
 | A cast from `any` to a class with a type argument is exact (a `Signal<f64>` is no `Signal<Vec3 \| f64>`), and its fields can't be read through `any`: "not supported for this value yet". | An attribute of canvas3d takes a signal of one type only: `Bind<Vec3> \| f64`. | velt #924 |
 | The `constructor` of a std error such as `IoError` can't be read through `any`: "not supported yet". The walk over what the signals hold does that, so an error in a signal ends the program at the next turn. | No `Error` in a signal: canvas3d's `<model>` keeps a count there, and the error in a field. | velt #926 |
 | `const [x, y] = f()[0]`, an element of an array that the call just made, reads it after the array was freed: the first number is another one, in release builds both, silently. The same with `{ x, y }`, with an assignment, and with a condition that is nothing but such a read, `if (f()[0].ok)`, also of `while` and `for`; the program is below. | Name the array first: `const all = f(); const [x, y] = all[0];`. | velt #6017, mended by velt #6023 |
@@ -119,6 +115,11 @@ package, never file by file):
 - A function taken out of an `any` is called through a converter, 4 to 5 times slower, once an object with a method that
   throws is given to an `any` (velt #5958). Give such a function the whole loop, not one element.
 - `Map.delete` keeps the key alive until the map tidies itself up (velt #5942): no leak, but it looks like one.
+- From velt #5728 on, `list.length = 0` gives the list's memory back, so filling it again takes memory anew, when its
+  elements are or hold objects of a class, or `any`, and the program has a `[Symbol.dispose]` or a generator anywhere, on
+  whatever class. `pop()` keeps it: gpu's `function.velt`, scene's batches and platform's `Inbox` are emptied that way, as
+  that is in every picture. Lists of numbers and strings keep theirs either way. A list of a union of plain values, as the
+  `Inbox`'s, loses it in a program that draws a picture and keeps it in one that doesn't; why isn't known.
 - What is inlined hangs on the whole program: a small function that gets more callers may become a real call everywhere.
   So **versions that are compared for speed get a program each**, and run in turns: side by side in one program they
   slow each other down. A small function of a hot loop can be marked `@inline("always")` (`velt/compiler`).
