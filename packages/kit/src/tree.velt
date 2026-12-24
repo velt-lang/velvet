@@ -25,6 +25,7 @@ import {
 import { Choice, Held, Marked, NOT_TAKEN, Rows, TableChosen, TableSelection } from "./choosing";
 import { Hue, ink, ring, Size, SOFT, soft, SOFT_HOVER, step, textSize } from "./hue";
 import { chevronOf } from "./select";
+import { Open, openOf } from "./open";
 import { Look, over, Skin, useSkin } from "./skin";
 
 type LookProps = {
@@ -45,7 +46,10 @@ export type TreeViewProps<T> = LookProps & {
   itemKey: (item: T) => string;
   /** What is shown, and found by typing. */
   itemLabel: (item: T) => string;
-  /** What is in a node: null when it is no branch. Asked of those that are to be seen, not of all there are. */
+  /**
+   * What is in a node: null when it is no branch. Asked of every node whose branch is open, also when it is closed itself, to
+   * know what is a branch, and again whenever something opens or closes: so give a list that is there, and read no folder here.
+   */
   itemChildren: (item: T) => T[] | null;
   /**
    * What is chosen, at first `{ all: false, keys: [] }`. `all` means every node there is, also in branches that are closed. A
@@ -63,52 +67,6 @@ export type TreeViewProps<T> = LookProps & {
   slots?: { item?: (item: T) => Element };
 };
 
-/** The nodes that aren't in a closed branch, from the top down, without their type. */
-class Open {
-  readonly keys: string[] = [];
-  readonly deep: i64[] = [];
-  /** Which it is of those beside it, and how many those are. */
-  readonly at: i64[] = [];
-  readonly of: i64[] = [];
-  /** The row of the branch it is in; -1: none. */
-  readonly parent: i64[] = [];
-  readonly branch: bool[] = [];
-  readonly open: bool[] = [];
-  textOf: (row: i64) => string = (_) => "";
-  shown: (row: i64) => Element = (_) => null;
-  press: ((row: i64) => void) | null = null;
-}
-
-function openOf<T>(p: TreeViewProps<T>, open: Set<string>): Open {
-  const { itemKey, itemLabel, itemChildren, onItemPress } = p;
-  const [all, items] = [new Open(), [] as T[]];
-  const add = (some: T[], deep: i64, parent: i64): void => {
-    const of: i64 = some.length;
-    for (let i: i64 = 0; i < of; i++) {
-      const [item, row] = [some[i], items.length as i64];
-      const [key, inside] = [itemKey(item), itemChildren(item)];
-      const isOpen = inside !== null && open.has(key);
-      items.push(item);
-      all.keys.push(key);
-      all.deep.push(deep);
-      all.at.push(i);
-      all.of.push(of);
-      all.parent.push(parent);
-      all.branch.push(inside !== null);
-      all.open.push(isOpen);
-      if (isOpen && inside !== null) {
-        add(inside, deep + 1, row);
-      }
-    }
-  };
-  add(p.items, 0, -1);
-  const item = p.slots?.item;
-  all.textOf = (row) => itemLabel(items[row]);
-  all.shown = (row) => item === undefined ? <text>{itemLabel(items[row])}</text> : item(items[row]);
-  all.press = onItemPress === undefined ? null : (row) => onItemPress(items[row]);
-  return all;
-}
-
 function heightOf(look: Look): f64 {
   return Math.round(look.theme.unit * step(look.size, [5.0, 6.0, 7.0, 8.0, 9.0]));
 }
@@ -124,11 +82,8 @@ function boxOf(skin: Skin, look: Look): Style {
   });
 }
 
-function nodeOf(skin: Skin, look: Look, deep: i64, chosen: bool, meant: bool): Style {
-  return skin.style(`tree item ${look.color} ${look.size} ${deep} ${chosen} ${meant}`, (
-    t,
-    looks,
-  ) => {
+function nodeOf(skin: Skin, look: Look, chosen: bool, meant: bool): Style {
+  return skin.style(`tree item ${look.color} ${look.size} ${chosen} ${meant}`, (t, looks) => {
     const fill = ink(t, look.color).fill;
     const by = (chosen ? SOFT : 0.0) + (meant ? SOFT_HOVER * 0.5 : 0.0);
     const base: Style = {
@@ -136,8 +91,7 @@ function nodeOf(skin: Skin, look: Look, deep: i64, chosen: bool, meant: bool): S
       align: "center",
       gap: t.space,
       height: heightOf(look),
-      paddingLeft: t.space + (deep as f64) * t.space * 2.0,
-      paddingRight: t.space,
+      paddingX: t.space,
       radius: t.radius,
       background: by > 0.0 ? soft(t, fill, by) : undefined,
       hover: chosen || meant ? undefined : { background: soft(t, fill, SOFT * 0.5) },
@@ -145,6 +99,14 @@ function nodeOf(skin: Skin, look: Look, deep: i64, chosen: bool, meant: bool): S
     };
     return looks.treeItem?.(base, look) ?? base;
   });
+}
+
+/** What a node is further in than the outermost. In a narrow tree at most a half of it, so that its text can be read. */
+function indentOf(skin: Skin, deep: i64): Style {
+  return skin.style(
+    `tree indent ${deep}`,
+    (t) => ({ width: (deep as f64) * t.space * 2.0 - t.space, maxWidth: "50%", shrink: 0.0 }),
+  );
 }
 
 /** Where the sign of a branch stands, and as much room before a leaf. */
@@ -191,6 +153,37 @@ class Tree {
   ) {
     [this.choice, this.skin, this.#chosen, this.#finder] = [choice, skin, chosen, finder];
     [this.look, this.expanded, this.#write] = [look, expanded, write];
+  }
+
+  /**
+   * The nodes that are to be seen from now on. When the one that is meant isn't among them any more, as the app has closed a
+   * branch or taken it away, the nearest branch around it is meant, or else what stood after it, or before.
+   */
+  take(open: Open, rows: Rows): void {
+    const [choice, old, row] = [this.choice, this.open, this.choice.row];
+    [this.open, choice.rows] = [open, rows];
+    if (choice.row >= 0 || open.keys.length === 0) {
+      return;
+    }
+    if (row < 0) {
+      // There was nothing yet, and the keys are here.
+      if (this.#focused) {
+        choice.mean(0);
+      }
+      return;
+    }
+    const there = new Set(open.keys);
+    let to = old.parent[row];
+    while (to >= 0 && !there.has(old.keys[to])) {
+      to = old.parent[to];
+    }
+    for (let i = row + 1; to < 0 && i < (old.keys.length as i64); i++) {
+      to = there.has(old.keys[i]) ? i : -1;
+    }
+    for (let i = row - 1; to < 0 && i >= 0; i--) {
+      to = there.has(old.keys[i]) ? i : -1;
+    }
+    choice.mean(to < 0 ? 0 : open.keys.indexOf(old.keys[to]) as i64);
   }
 
   isChosen(name: string): bool {
@@ -313,8 +306,9 @@ const Twig = component<{ tree: Tree; name: string; row: i64; open: Open }>(
           selected={tree.choice.selection === "none" ? undefined : chosen.value}
           focusable={false}
           onPress={(e) => tree.press(row, e)}
-          style={nodeOf(s, look, open.deep[row], chosen.value, meant.value)}
+          style={nodeOf(s, look, chosen.value, meant.value)}
         >
+          {open.deep[row] > 0 && <view style={indentOf(s, open.deep[row])} />}
           {branch ? (
             <view style={signOf(s, look)} silent focusable={false} onPress={() => tree.toggle(row)}>
               <view style={open.open[row] ? arrow : over(arrow, CLOSED)} />
@@ -353,6 +347,8 @@ const Untyped = component<UntypedProps>(
       }
       props.onValueChange?.(chosen);
     });
+    // What is in closed branches isn't among the rows.
+    choice.whole = false;
     const ownOpen = signal<string[]>(props.first);
     const expanded = (): string[] => props.expanded?.value ?? ownOpen.value;
     const lookNow = (): Look => ({
@@ -380,8 +376,8 @@ const Untyped = component<UntypedProps>(
     );
     return () => {
       const open = props.open(new Set(expanded()));
-      [tree.look, tree.open] = [lookNow(), open];
-      choice.rows = new Rows(open.keys.length, (row) => open.keys[row], open.press);
+      tree.look = lookNow();
+      tree.take(open, new Rows(open.keys.length, (row) => open.keys[row], open.press));
       choice.selection = props.selection ?? "none";
       return (
         <view
