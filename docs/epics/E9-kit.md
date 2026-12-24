@@ -334,6 +334,8 @@ for a grid whose rows are chosen.
 - A reader is told rows and cells by their numbers, which they don't carry: the grid is asked (E10).
 - A million items stand outside of a `signal`, with a small one that says when they are others: what is in a signal is looked
   through for changes. That takes 2 ms in each picture and 4 in one that a row comes into (release, Linux).
+- Nor are they a prop of a component of one's own: props are compared too, a million numbers took 150 ms a picture (debug,
+  Linux). Hand on the object that has them, as `apps/scroll` does. (`DataGrid` and `List` take them as they are.)
 
 **Widths:** points; `"1fr"`, a share of what is left, and `minWidth` (40 when not said) before that, so that a narrow window
 scrolls; `"content"`, as wide as the title and the rows first seen, once, when the first ones come (a table is often empty while it
