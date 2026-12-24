@@ -1,0 +1,300 @@
+// devtools (internal): `BodyLines`, the bodies and joints of velvet-physics as lines.
+//
+// The physics has no public way yet to go through its bodies and joints without taking memory. So this file, and no
+// other, reads its tables (`World.store`, `World.joints`). It writes nothing there. tests/scene/tables.velt compares what it
+// reads with what the physics says itself, so that a change of the tables is noticed there first.
+
+import { Frame, Vec3, ZERO } from "velvet-math";
+import { Shape, World } from "velvet-physics";
+import { onArc, Strokes } from "./strokes";
+
+/** What `Store.kind` and `Joints.kind` say, and `Shape.kind`. */
+const FIXED: u8 = 0;
+const KINEMATIC: u8 = 1;
+const BALL: i32 = 1;
+const HINGE: i32 = 2;
+const SLIDER: i32 = 3;
+const SPRING: i32 = 4;
+const SPHERE: i32 = 0;
+const CAPSULE: i32 = 1;
+
+export const COLORS = {
+  Awake: 0x4be07a as i32,
+  Asleep: 0x8a94a6 as i32,
+  /** Moved by hand: `kinematic`. */
+  Moved: 0x4aa3ff as i32,
+  Fixed: 0xffffff as i32,
+  Joint: 0xc58bff as i32,
+  Limit: 0xf5c542 as i32,
+  Past: 0xff3b30 as i32,
+};
+
+/** Rays along a cone. */
+const RAYS: i64 = 8;
+
+/** Where a joint is, `t` of the way between the last two steps, and by how much it is past its limits. */
+export struct JointNow {
+  /** Its axes as its first body has them, and as its second: `x` is the joint's own. */
+  readonly own: Frame;
+  readonly other: Frame;
+  /** A hinge's angle, how far a ball's axis leans, how far a slider went, a spring's length. */
+  readonly at: f64;
+  /** Over 0: past the limits, in radians or metres. */
+  readonly past: f64;
+}
+
+export class BodyLines {
+  readonly #world: World;
+  /** Joints past their limits by more than the tolerance in the last picture, and the worst of them in radians. */
+  past: i64 = 0;
+  worst: f64 = 0.0;
+
+  constructor(world: World) {
+    this.#world = world;
+  }
+
+  /** The lines of all within `reach` of `eye`; `t` as for `World.between`; `tolerance`: so much past a limit is still fine. */
+  write(into: Strokes, t: f64, eye: Vec3, reach: f64, tolerance: f64): void {
+    const s = this.#world.store;
+    for (let b: i32 = 0; (b as i64) < (s.stamp.length as i64); b++) {
+      if (s.stamp[b] !== 0) {
+        this.#body(into, b, t, eye, reach);
+      }
+    }
+    this.past = 0;
+    this.worst = 0.0;
+    const j = this.#world.joints;
+    for (let i: i32 = 0; (i as i64) < (j.stamp.length as i64); i++) {
+      if (j.stamp[i] !== 0) {
+        this.#joint(into, i, t, eye, reach, tolerance);
+      }
+    }
+    into.plain();
+  }
+
+  /** Where the middle of a body's mass is, and how it is turned. */
+  #middle(b: i32, t: f64): Frame {
+    const s = this.#world.store;
+    return Frame.of(s.placeBefore[b].lerp(s.place[b], t), s.turnBefore[b].nlerp(s.turn[b], t));
+  }
+
+  #body(into: Strokes, b: i32, t: f64, eye: Vec3, reach: f64): void {
+    const s = this.#world.store;
+    const f = this.#middle(b, t);
+    const fixed = s.kind[b] === FIXED;
+    const color =
+      fixed
+        ? COLORS.Fixed
+        : s.kind[b] === KINEMATIC ? COLORS.Moved : s.slot[b] >= 0 ? COLORS.Awake : COLORS.Asleep;
+    into.plain();
+    into.width = fixed ? 1.0 : into.width;
+    into.strength = fixed ? 0.5 : 1.0;
+    for (let c = s.collider[b]; c >= 0; c = s.next[c]) {
+      const shape = s.shape[c];
+      if (shape === null) {
+        continue;
+      }
+      const at = f.holding(s.own[c]);
+      if (!near(shape, at, eye, reach)) {
+        continue;
+      }
+      into.dash = s.trigger[c] ? 4.0 : 0.0;
+      outline(into, shape, at, color);
+    }
+  }
+
+  /** What joint `j` is doing. */
+  now(j: i32, t: f64): JointNow {
+    const [s, all] = [this.#world.store, this.#world.joints];
+    const [a, b] = [all.a[j], all.b[j]];
+    // A joint is kept against a body's origin, not against the middle of its mass.
+    const own = origin(this.#middle(a, t), s.middle[a]).holding(all.onA[j]);
+    const other = origin(this.#middle(b, t), s.middle[b]).holding(all.onB[j]);
+    const kind = all.kind[j];
+    let at = 0.0;
+    if (kind === HINGE) {
+      at = Math.atan2(other.y.dot(own.z), other.y.dot(own.y));
+    } else if (kind === BALL) {
+      at = Math.acos(Math.min(Math.max(own.x.dot(other.x), -1.0), 1.0));
+    } else if (kind === SLIDER) {
+      at = (other.o - own.o).dot(own.x);
+    } else if (kind === SPRING) {
+      at = other.o.distanceTo(own.o);
+    }
+    const limited = kind === HINGE || kind === BALL || kind === SLIDER;
+    const past = limited ? Math.max(all.min[j] - at, at - all.max[j], 0.0) : 0.0;
+    return { own, other, at, past };
+  }
+
+  #joint(into: Strokes, j: i32, t: f64, eye: Vec3, reach: f64, tolerance: f64): void {
+    const all = this.#world.joints;
+    const [a, b, kind] = [all.a[j], all.b[j], all.kind[j]];
+    const now = this.now(j, t);
+    const [own, other] = [now.own, now.other];
+    const turns = kind === HINGE || kind === BALL;
+    const past = now.past > (turns ? tolerance : 0.01);
+    if (past) {
+      this.past += 1;
+      this.worst = turns ? Math.max(this.worst, now.past) : this.worst;
+    }
+    if (own.o.distanceTo(eye) > reach) {
+      return;
+    }
+    into.plain();
+    into.strength = 0.6;
+    const s = this.#world.store;
+    const end = this.#middle(b, t).o;
+    // (What hangs on the world has no first body.)
+    if (s.collider[a] >= 0) {
+      into.line(this.#middle(a, t).o, own.o, COLORS.Joint);
+    }
+    into.line(end, other.o, COLORS.Joint);
+    into.strength = 1.0;
+    // Pulled apart, or a spring.
+    if (kind !== SLIDER && own.o.distanceTo(other.o) > 1.0e-3) {
+      into.width = 2.5;
+      into.line(own.o, other.o, kind === SPRING ? COLORS.Limit : COLORS.Past);
+      into.width = 1.5;
+    }
+    const radius = Math.min(Math.max(end.distanceTo(other.o) * 0.6, 0.05), 1.0);
+    const color = past ? COLORS.Past : COLORS.Limit;
+    if (kind === HINGE) {
+      hinge(into, own, now.at, all.min[j], all.max[j], radius, color);
+    } else if (kind === BALL) {
+      cone(into, own, other.x, all.max[j], radius, color);
+    } else if (kind === SLIDER) {
+      slider(into, own, now.at, all.min[j], all.max[j], color);
+    }
+    if (past && turns) {
+      const tip = kind === BALL ? own.o + other.x * radius : onArc(own, radius, now.at);
+      into.width = 2.0;
+      into.degrees(tip, now.past, COLORS.Past);
+    }
+  }
+}
+
+/** A body's own frame, from the one around the middle of its mass, which is at `middle` in it. */
+function origin(f: Frame, middle: Vec3): Frame {
+  return { o: f.o - f.turn(middle), x: f.x, y: f.y, z: f.z };
+}
+
+function near(shape: Shape, at: Frame, eye: Vec3, reach: f64): bool {
+  if (shape.surface === null) {
+    return at.o.distanceTo(eye) - shape.outer <= reach;
+  }
+  const box = shape.bounds(at);
+  const inside: Vec3 = {
+    x: Math.min(Math.max(eye.x, box.min.x), box.max.x),
+    y: Math.min(Math.max(eye.y, box.min.y), box.max.y),
+    z: Math.min(Math.max(eye.z, box.min.z), box.max.z),
+  };
+  return inside.distanceTo(eye) <= reach;
+}
+
+/** The edges of a shape at `f`; of what is round three circles; of a mesh or a height field its box. */
+function outline(into: Strokes, shape: Shape, f: Frame, color: i32): void {
+  const whole = Math.PI * 2.0;
+  const r = shape.radius;
+  if (shape.kind === SPHERE) {
+    into.arc(f, r, 0.0, whole, color);
+    into.arc({ o: f.o, x: f.y, y: f.z, z: f.x }, r, 0.0, whole, color);
+    into.arc({ o: f.o, x: f.z, y: f.x, z: f.y }, r, 0.0, whole, color);
+    return;
+  }
+  if (shape.kind === CAPSULE) {
+    const up = f.y * shape.half.y;
+    const [top, low] = [f.o + up, f.o - up];
+    into.arc({ o: top, x: f.y, y: f.z, z: f.x }, r, 0.0, whole, color);
+    into.arc({ o: low, x: f.y, y: f.z, z: f.x }, r, 0.0, whole, color);
+    into.arc({ o: top, x: f.z, y: f.x, z: f.y }, r, 0.0, Math.PI, color);
+    into.arc({ o: low, x: f.z, y: f.x, z: f.y }, r, Math.PI, whole, color);
+    into.arc({ o: top, x: f.x, y: f.z, z: f.y }, r, 0.0, Math.PI, color);
+    into.arc({ o: low, x: f.x, y: f.z, z: f.y }, r, Math.PI, whole, color);
+    into.line(top + f.x * r, low + f.x * r, color);
+    into.line(top - f.x * r, low - f.x * r, color);
+    into.line(top + f.z * r, low + f.z * r, color);
+    into.line(top - f.z * r, low - f.z * r, color);
+    return;
+  }
+  const hull = shape.facets;
+  if (hull !== null) {
+    for (let e: i64 = 0; e < (hull.edgeFrom.length as i64); e++) {
+      const [a, b] = [hull.points[hull.edgeFrom[e]], hull.points[hull.edgeTo[e]]];
+      into.line(f.place(a), f.place(b), color);
+    }
+    return;
+  }
+  const box = shape.surface?.bounds() ?? null;
+  if (box !== null) {
+    // Each edge from the corner that is less along it.
+    for (let i = 0; i < 4; i++) {
+      const [p, q] = [i % 2 === 0, i < 2];
+      const x = p ? box.min.x : box.max.x;
+      const y = p ? box.min.y : box.max.y;
+      const [y2, z] = [q ? box.min.y : box.max.y, q ? box.min.z : box.max.z];
+      into.line(f.place({ x: box.min.x, y, z }), f.place({ x: box.max.x, y, z }), color);
+      into.line(f.place({ x, y: box.min.y, z }), f.place({ x, y: box.max.y, z }), color);
+      into.line(f.place({ x, y: y2, z: box.min.z }), f.place({ x, y: y2, z: box.max.z }), color);
+    }
+  }
+}
+
+/** The arc that a hinge may turn through, and where it is. */
+function hinge(
+  into: Strokes,
+  f: Frame,
+  at: f64,
+  min: f64,
+  max: f64,
+  radius: f64,
+  color: i32,
+): void {
+  into.line(f.o - f.x * (radius * 0.4), f.o + f.x * (radius * 0.4), COLORS.Joint);
+  const free = min === -Infinity && max === Infinity;
+  const [from, to] = [Math.max(min, -Math.PI), Math.min(max, Math.PI)];
+  into.arc(f, radius, from, to, color);
+  if (!free) {
+    into.line(f.o, onArc(f, radius, from), color);
+    into.line(f.o, onArc(f, radius, to), color);
+  }
+  into.width = 2.5;
+  into.line(f.o, onArc(f, radius, at), color);
+  into.width = 1.5;
+}
+
+/** The cone in which the axis of a ball joint may lean, and where it is. */
+function cone(into: Strokes, f: Frame, axis: Vec3, most: f64, radius: f64, color: i32): void {
+  if (most < Math.PI) {
+    const ring: Frame = { o: f.o + f.x * (Math.cos(most) * radius), x: f.x, y: f.y, z: f.z };
+    const wide = Math.sin(most) * radius;
+    into.arc(ring, wide, 0.0, Math.PI * 2.0, color);
+    into.strength = 0.5;
+    for (let i: i64 = 0; i < RAYS; i++) {
+      into.line(f.o, onArc(ring, wide, (i as f64) / (RAYS as f64) * Math.PI * 2.0), color);
+    }
+    into.strength = 1.0;
+  }
+  into.width = 2.5;
+  into.line(f.o, f.o + axis * radius, color);
+  into.width = 1.5;
+}
+
+/** The way of a slider with a stop at each end, and where it is. */
+function slider(into: Strokes, f: Frame, at: f64, min: f64, max: f64, color: i32): void {
+  const [from, to] = [Math.max(min, at - 1.0), Math.min(max, at + 1.0)];
+  into.line(f.o + f.x * from, f.o + f.x * to, color);
+  if (min > -Infinity) {
+    cross(into, f, f.o + f.x * min, color);
+  }
+  if (max < Infinity) {
+    cross(into, f, f.o + f.x * max, color);
+  }
+  into.width = 4.0;
+  into.line(f.o + f.x * (at - 0.02), f.o + f.x * (at + 0.02), color);
+  into.width = 1.5;
+}
+
+function cross(into: Strokes, f: Frame, at: Vec3, color: i32): void {
+  into.line(at - f.y * 0.08, at + f.y * 0.08, color);
+  into.line(at - f.z * 0.08, at + f.z * 0.08, color);
+}

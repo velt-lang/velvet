@@ -5,6 +5,7 @@ import { flush, provide, scope, Scope, signal, unseen, untrack } from "velvet-re
 import { across, layout, leftOf, NONE, topOf } from "velvet-layout";
 import { CLEAR, Clip, Corners, fade, Glass, GroupOptions, reachOf, Scene } from "velvet-scene";
 import { Cursor, EditCommand, Key, Mods, TextRange, TouchPhase } from "velvet-platform";
+import { AppWindow, WINDOW } from "./app-window";
 import { drawn, inner, linesOf } from "./border";
 import { around, aroundIn, bubble, call } from "./dispatch";
 import { Customs } from "./customs";
@@ -21,6 +22,7 @@ import {
   WHEEL,
 } from "./element";
 import { PointerButton, UiEvent } from "./event";
+import { Editing, EDITING } from "./editing";
 import { Clip as Clipboard, Field, TextInput } from "./field";
 import { Focus } from "./focus";
 import { Later, LATER } from "./later";
@@ -37,6 +39,7 @@ import { renderer } from "./render";
 import { Scrolling, Wheel } from "./scroll";
 import { Touches } from "./touch";
 import { Axis } from "./scroller";
+import { Solid } from "./solid";
 import { cutsOff } from "./style";
 
 /** The keys that press what has the focus. */
@@ -51,6 +54,8 @@ const MOST_ROUNDS: i64 = 50;
  */
 export class Stage {
   readonly scene: Scene = new Scene();
+  /** What `useWindow` gives the app in it. */
+  readonly window: AppWindow;
   readonly root: i32;
   #app: i32 = NONE;
   #scope: Scope;
@@ -65,6 +70,9 @@ export class Stage {
   readonly #customs: Customs;
   #touches: Touches;
   #later: Later = new Later();
+  readonly #solid: Solid = new Solid();
+  /** `elements.pressables` when it was looked at. */
+  #pressables: i64 = -1;
   /** How many elements the last frame painted, and (counted on) how many it looked at for that (tests, tools). */
   painted: i64 = 0;
   looked: i64 = 0;
@@ -89,8 +97,7 @@ export class Stage {
   /** A key that went to a field, until it is known whether that does something with it. */
   #waiting: { key: i32; mods: i32 } | null = null;
   #active: bool = true;
-  /** What fields copy to and paste from: one in memory, until the window gives its own. */
-  clipboard: Clipboard = inMemory();
+  readonly #editing: Editing = new Editing(inMemory());
   /** The time in seconds, from anywhere (tests have their own). */
   get clock(): () => f64 {
     return this.#later.clock;
@@ -101,7 +108,14 @@ export class Stage {
   }
 
   /** `app` renders what the stage shows: `() => <App />`. What fails in it at first is thrown here. */
-  constructor(width: f64, height: f64, scale: f64, app: Render) {
+  constructor(
+    width: f64,
+    height: f64,
+    scale: f64,
+    app: Render,
+    window: AppWindow = new AppWindow(),
+  ) {
+    this.window = window;
     this.#width = width;
     this.#height = height;
     this.#scale = scale;
@@ -128,10 +142,13 @@ export class Stage {
     this.#scrolling = new Scrolling(this.root);
     this.#customs = new Customs(this.root);
     this.#touches = new Touches(this.#pointer, this.#scrolling, this.#layers);
-    const [mounts, later] = [this.#mounts, this.#later];
+    const [mounts, later, editing] = [this.#mounts, this.#later, this.#editing];
+    editing.high = height;
     this.#app = this.#scope.run(() => {
       provide(MOUNTS, mounts);
       provide(LATER, later);
+      provide(EDITING, editing);
+      provide(WINDOW, window);
       return renderer.root(app);
     });
     renderer.begin(this.#app);
@@ -144,11 +161,21 @@ export class Stage {
     }
   }
 
+  /** What fields copy to and paste from: one in memory, until the window gives its own. */
+  get clipboard(): Clipboard {
+    return this.#editing.clipboard;
+  }
+
+  set clipboard(clip: Clipboard) {
+    this.#editing.clipboard = clip;
+  }
+
   resize(width: f64, height: f64, scale: f64): void {
     if (width !== this.#width || height !== this.#height || scale !== this.#scale) {
       this.#width = width;
       this.#height = height;
       this.#scale = scale;
+      this.#editing.high = height;
       elements.dirty = true;
       this.#resized = true;
     }
@@ -171,6 +198,7 @@ export class Stage {
       motions.active ||
       this.#any(elements.turned) ||
       this.#any(elements.recoloured) ||
+      (this.window.transparent && this.#pressables !== elements.pressables) ||
       now >= this.#dueAt(now) ||
       this.#customs.changed(this.paintings);
   }
@@ -209,6 +237,7 @@ export class Stage {
     this.#later.tick(now);
     this.#pointer.tick(now);
     this.#touches.step(now);
+    this.#rest();
     this.#scrolling.swing(now);
     this.#customs.tick(now, this.paintings);
     this.#flush();
@@ -648,6 +677,19 @@ export class Stage {
     return this.#layers.hit(x, y);
   }
 
+  /**
+   * For a window of its own shape, after `frame`: the parts that take the pointer, `x`, `y`, `width` and `height` of
+   * each, one after the other, in a list that stays the stage's. Null: they are as they were when it was last asked;
+   * `anew` gives them also then.
+   */
+  solid(anew: bool = false): f64[] | null {
+    if (anew) {
+      this.#solid.forget();
+    }
+    this.#pressables = elements.pressables;
+    return this.#solid.look(this.root, this.#layers, this.#width, this.#height);
+  }
+
   /** The element with the focus, or NONE. */
   get focused(): i32 {
     return this.#focus.id;
@@ -783,6 +825,13 @@ export class Stage {
     const now = this.#now();
     motions.tell(time);
     this.#touches.tell(finger, phase, x, y, mods, time, now);
+    this.#rest();
+  }
+
+  /** Whether a finger is at something else than the fields' menu, which would be in its way. */
+  #rest(): void {
+    const t = this.#touches;
+    this.#editing.busy = t.gliding || (t.busy && !this.#editing.has(t.on));
   }
 
   /**

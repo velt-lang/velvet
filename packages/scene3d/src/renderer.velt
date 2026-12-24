@@ -39,6 +39,7 @@ import {
 } from "./shader";
 import { ShadowMap } from "./shadows";
 import { Page } from "./store";
+import { prepareSurroundings } from "./surroundings";
 import { Uniforms } from "./uniforms";
 import { View } from "./view";
 import { World } from "./world";
@@ -193,13 +194,8 @@ class Kit {
     bindings.dispose();
     this.finish = Pipeline.render(finishShader(samples, false), finishOptions(format));
     this.sky = Pipeline.render(SKY_SHADER, skyOptions(samples));
-    this.surfaces = new Pipelines((look: i64) => {
-      return { shader: surfaceShader(look, samples), options: surfaceOptions(look, samples) };
-    });
-    this.plain = new Pipelines((look: i64) => {
-      const shader = plainShader((look & Look.Bones) !== 0);
-      return { shader, options: surfaceOptions(Look.BothSides, samples) };
-    });
+    this.surfaces = new Pipelines((look: i64) => surfaceOf(look, samples));
+    this.plain = new Pipelines((look: i64) => plainOf(look, samples));
   }
 
   dispose(): void {
@@ -242,6 +238,20 @@ function surfaceOptions(look: i64, samples: i32): PipelineOptions {
     samples,
     name: "scene3d/surface",
   };
+}
+
+function surfaceOf(look: i64, samples: i32): Recipe {
+  return { shader: surfaceShader(look, samples), options: surfaceOptions(look, samples) };
+}
+
+/** What stands in for a surface whose own shader isn't ready. */
+function plainOf(look: i64, samples: i32): Recipe {
+  const shader = plainShader((look & Look.Bones) !== 0);
+  return { shader, options: surfaceOptions(Look.BothSides, samples) };
+}
+
+function aside(recipe: Recipe): Promise<Pipeline> {
+  return Pipeline.renderAsync(recipe.shader, recipe.options);
 }
 
 /** What draws a shadow map: the same for all kinds of materials but those with holes. Bones bend shadows too. */
@@ -407,9 +417,18 @@ export class Renderer {
         casters.add(casterLook(look));
       }
     }
-    // A pipeline is made once for the program: these are what a kit then finds.
+    // All are asked for at once, so that they are made beside each other. A pipeline is made once for the program:
+    // these are what the kit, made after them, then finds.
     const bloom = (camera?.bloom ?? null) !== null;
+    const plain =
+      this.#unready === Unready.Plain
+        ? [...new Set<i64>([...looks].map((l) => l & Look.Bones))]
+        : [];
     await Promise.all([
+      ...[...looks].map((l) => aside(surfaceOf(l, samples))),
+      ...[...casters].map((l) => aside(casterOf(l))),
+      ...plain.map((l) => aside(plainOf(l, samples))),
+      ...(world.sky === null ? [] : prepareSurroundings()),
       Pipeline.renderAsync(finishShader(samples, false), finishOptions(format)),
       Pipeline.renderAsync(SKY_SHADER, skyOptions(samples)),
       Pipeline.computeAsync(SPLIT_SHADER, "main", "scene3d/split"),
@@ -420,13 +439,11 @@ export class Renderer {
       return;
     }
     const kit = this.#ready();
-    const all = [...looks].map((l) => kit.surfaces.prepare(l));
-    all.push(...[...casters].map((l) => kit.casters.prepare(l)));
-    if (this.#unready === Unready.Plain) {
-      const plain = new Set<i64>([...looks].map((l) => l & Look.Bones));
-      all.push(...[...plain].map((l) => kit.plain.prepare(l)));
-    }
-    await Promise.all(all);
+    await Promise.all([
+      ...[...looks].map((l) => kit.surfaces.prepare(l)),
+      ...[...casters].map((l) => kit.casters.prepare(l)),
+      ...plain.map((l) => kit.plain.prepare(l)),
+    ]);
   }
 
   #ready(): Kit {
