@@ -2,7 +2,7 @@
 #ifndef VUI_WORDS_H
 #define VUI_WORDS_H
 
-#include "../common/heard.h"
+#include "../common/heard_tree.h"
 
 // AT-SPI's numbers that more than words.c needs (at-spi2-core, atspi-constants.h).
 enum {
@@ -27,6 +27,11 @@ const char *words_role_name(uint32_t role); // AT-SPI's own name of its number, 
 // What the node says of itself. What only its window knows isn't in it: FOCUSED, ACTIVE, SHOWING.
 states words_states(const heard_node *n);
 const char *words_state_name(int state); // as StateChanged has it; NULL: it is never told
+
+// The keys that do the same as it, as GetKeyBinding gives them for the first action: "mnemonic;path;keys", of which we have
+// the last, ";;Ctrl+Shift+C". This is what Orca says; the attribute `keyshortcuts` it reads in web pages only. From malloc,
+// "" when there are none.
+char *words_keys(const heard_node *n);
 
 // What AT-SPI has no word for, by the names that browsers give a page's: readers know many of them. Calls `tell` for each.
 void words_attributes(const heard_node *n, void (*tell)(void *context, const char *name, const char *value),

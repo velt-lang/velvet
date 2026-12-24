@@ -356,6 +356,42 @@ static void switches(void) {
   }
   heard_close(t, NULL, NULL);
 }
+// A menu item with keys, which are the last part: they are written as each system wants them, and back, and are no new name
+// when they change.
+static void shortcuts(void) {
+  static const heard_key_word words[] = {{"Control", "Ctrl"}, {"ArrowLeft", "Left"}, {"Meta", "Command"}, {NULL, NULL}};
+  static const char *const both[][2] = {
+      {"Control+C", "Ctrl+C"}, {"Alt+ArrowLeft Meta+Shift+K", "Alt+Left Command+Shift+K"}, {"F1", "F1"}, {"Control+,", "Ctrl+,"}};
+  for (int i = 0; i < 4; i++) {
+    char *there = heard_keys(both[i][0], words, 0), *back = heard_keys(both[i][1], words, 1);
+    check(!strcmp(there, both[i][1]) && !strcmp(back, both[i][0]), "keys written another way", 0);
+    free(there), free(back);
+  }
+  char *part = heard_keys("Controls+Met", words, 0);
+  check(!strcmp(part, "Controls+Met") && !heard_keys(NULL, words, 0), "what is no name stays, and nothing", 0);
+  free(part);
+  heard_tree *t = heard_open();
+  static bytes b;
+  for (int round = 0; round < 3; round++) {
+    begin(&b);
+    size_t start = b.length;
+    heard_node n = {.id = 1, .role = HEARD_ROLE_menuitem, .parts = HEARD_LABEL};
+    put(&b, &n, sizeof n);
+    put_text(&b, "Copy");
+    if (round) n.parts |= HEARD_KEYS, put_text(&b, round == 1 ? "Control+C" : "Control+D");
+    n.size = (uint32_t)(b.length - start);
+    memcpy(b.all + start, &n, sizeof n);
+    finish(&b, 1, 1, 0);
+    memset(of, 0, sizeof of);
+    check(heard_take(t, b.all, b.length, changed, NULL, NULL), "an item with keys is taken", 0);
+    if (round) check(of[1] == HEARD_NEW_STATE, "other keys", 0);
+    char *line = heard_lines(t);
+    static const char *const lines[] = {"menuitem \"Copy\"", "menuitem \"Copy\" keys \"Control+C\"", "menuitem \"Copy\" keys \"Control+D\""};
+    check(!strcmp(line, lines[round]), "its keys are said, and not as its name", 0);
+    free(line);
+  }
+  heard_close(t, NULL, NULL);
+}
 // A combobox that shows the text in it; from round 2 on what its value is said as, whatever that text is.
 static void shows(void) {
   heard_tree *t = heard_open();
@@ -507,6 +543,7 @@ int main(void) {
   reads();
   shows();
   switches();
+  shortcuts();
   tables();
   speaks();
 }
