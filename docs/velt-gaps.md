@@ -65,6 +65,9 @@ package, never file by file):
 - A function taken out of an `any` is called through a converter, 4 to 5 times slower, once an object with a method that
   throws is given to an `any` (velt #5958). Give such a function the whole loop, not one element.
 - `Map.delete` keeps the key alive until the map tidies itself up (velt #5942): no leak, but it looks like one.
+- **A chain of calls, `a.f().g().h()`, takes twice as long to check with each link** in a program with a `Proxy`, which every app
+  of ours is: 20 links take 16 s, 10 half a second, in each round of the check. Not filed yet. At most six or so in a row, then
+  a name: `surfaceShader` in scene3d's `shader.velt` had 16, and that was a quarter of the check of a program with the engine.
 - What is inlined hangs on the whole program: a small function that gets more callers may become a real call everywhere.
   So **versions that are compared for speed get a program each**, and run in turns: side by side in one program they
   slow each other down. A small function of a hot loop can be marked `@inline("always")` (`velt/compiler`).
