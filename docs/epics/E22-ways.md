@@ -54,11 +54,12 @@ outlines are straightened and cut into pieces, and each piece knows its neighbou
 - One `Ground` is for one size of body, and smaller ones may use it. A giant gets a second one.
 
 **2. When: at the start of the program, in tiles of 8 m.** So it always fits the scene, and there is no file that can be out of
-date. `build()` makes all; `work(tiles)` makes some, for a loading picture. If a real scene takes longer than 0.5 s, a
-later piece keeps the ground as bytes. After `changed(box)` the tiles it touches, with the body's width around them, are made
-anew, one a step, the oldest call first. Until then the old one counts; afterwards only ways that lead through it are asked for
-again. A **door** is a zone, whose edges are pieces' edges from the beginning: opening it changes one flag. What forces
-move is no ground and no wall: walkers go round it as round each other.
+date. `build()` makes all, a tile in about 2.5 ms; more than 20,000 tiles are refused, `within` says which part of a large floor counts.
+If a real scene takes longer than 0.5 s, a later piece keeps the ground as bytes. After `changed(box)` the tiles it touches, with the body's
+width around them, are made anew, one a step, the oldest call first. Until then the old one counts; afterwards only ways that lead
+through it are asked for again. A **door** is a zone, whose edges are pieces' edges from the beginning: opening it changes one flag. Where
+zones lie over each other the place is shut when any of them is; else the last one says the cost. Who stands where a door shuts or
+a wall is put walks out by the nearest side. What forces move is no ground and no wall: walkers go round it as round each other.
 
 **3. The way: the shortest there is,** found by looking at stretches of the pieces' sides and the corner from which each is seen
 (Polyanya). *Against A\* from piece to piece and a funnel,* which was built first: it goes by one place on each side, and of 144 ways in
@@ -68,8 +69,12 @@ is only nearly the best. A goal off the ground means the nearest ground to it. I
 place that can be reached, and `reached` is false. Which parts hang together is known beforehand, so an unreachable goal doesn't
 cost a search through everything, unless links lead one way only.
 
-Measured: ways of 40 m across the two streets take 4.6 µs by the median (8.0 when turned by 30°), 95 % of them at most 26 (151) µs, the
-dearest 93 (316) µs; in a small yard full of things 9.8, 115 and 721 µs. (400 ways each, the best of five runs of each way;
+A search that never ended would stop a whole game. So each has a bound, some hundred times what it needs, and ends there without a way and with
+an error that says from where to where. `packages/ways/bench/check.velt` compares thousands of ways between corners and other
+places with the slow search: run it after each change of `finder.velt`.
+
+Measured: ways of 40 m across the two streets take 5.2 µs by the median (9.6 when turned by 30°), 95 % of them at most 28 (169) µs, the
+dearest 95 (372) µs; in a small yard full of things 11, 118 and 827 µs. (400 ways each, the best of five runs of each way;
 Cranelift, the same cloud machine, `packages/ways/bench/ways.velt`.)
 
 **4. Walking.** Three layers, each usable alone: `Ground` finds, `Walkers` steers, `Crowd` is the `Part`.
@@ -84,6 +89,8 @@ Cranelift, the same cloud machine, `packages/ways/bench/ways.velt`.)
   arrive shut in the last. One with `speed: 0` stays.
 - A goal that others who want the same stand around counts as reached beside them, or a crowd would push for ever. Who gets no
   nearer for 2 s asks again, and the third time stops with the state `"stuck"`; behind others who walk it has ten times the patience.
+  Being told (nearly) the same goal in each step doesn't renew it. Where many want through one door from both sides a few may end stuck (4 of 96 at
+  a door of 1.2 m, six against six): the game asks again, or lets them wait their turn.
 - `crowd.round(at, radius, velocity)` is what all go round and what goes round nobody: the player, a car.
 
 **5. Links** join two places that no ground joins: `"jump"`, `"ladder"` or a name of the game's own. At its beginning the walker gets the state
@@ -91,7 +98,8 @@ Cranelift, the same cloud machine, `packages/ways/bench/ways.velt`.)
 walker crosses in a straight line at its own speed.
 
 **6. Many askers:** one queue, in the order of asking. A step looks at `most` stretches all in all, a search goes on in the next step
-where it stopped, and until its answer comes a walker keeps its old way or stands. The budget is a count and never a time, or
+where it stopped, and until its answer comes a walker keeps its old way or stands. Who asks again meanwhile, as one who chases the player does in
+each step, gets the way that was begun, and the new goal waits behind the others. The budget is a count and never a time, or
 a slower computer would play another game.
 
 **7. Seeing it (key T in Lamplight):** `Crowd.inspect` gives lines and numbers through `Inspector`, so the tools need nothing new:
