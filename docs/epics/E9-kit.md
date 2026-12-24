@@ -197,6 +197,9 @@ set, and rows that say the same share one style. What one costs beside the `<vie
 | `Row` with a `style` | 72,100, the `<view>` 50,100 | 52,100, the `<view>` 30,300 | 4 |
 | `Spacer` | 36,700, the `<view>` 26,200 | 20,000, the `<view>` 19,700 | none |
 
+A `Row` with a `style` puts the two into one at each render. Where thousands are drawn, write a `<view>` with one constant
+style instead.
+
 `Stack`, whose children lie over each other, comes with the layout grid (E5).
 
 ### 2a: `Input`, `Textarea`, `NumberInput`, `Field`
