@@ -585,10 +585,16 @@ static void configure(void *data, struct xdg_surface *s, uint32_t serial) {
   land *l = of(w);
   xdg_surface_ack_configure(s, serial);
   w->resizing = l->asks_resize;
-  if (!l->full && !w->full && l->wide <= 0) sized(w, w->width, w->height);
+  int was = w->maximised;
+  vui_told_maximised(w, l->maximised); // before the size that comes with it
+  if (!is_open(w, number)) return;
+  w->elsewhere = l->full;
+  // Without a size it is the window's to choose: it stays as it is, and back from maximised or full screen it has its own.
+  if (!l->full && !w->full && (l->maximised || !was) && l->wide <= 0) sized(w, w->width, w->height);
   else sized(w, l->wide > 0 ? l->wide : l->own_width, l->high > 0 ? l->high : l->own_height);
   // The program drew the new size in a turn if the user drags an edge, and may have closed the window in it.
   if (!is_open(w, number)) return;
+  w->elsewhere = 0;
   if (!l->full && !w->full && !l->maximised) {
     l->own_width = w->width;
     l->own_height = w->height;
@@ -605,7 +611,6 @@ static void configure(void *data, struct xdg_surface *s, uint32_t serial) {
     l->away = 0;
     vui_told_minimised(w, 0);
   }
-  vui_told_maximised(w, l->maximised);
   if (l->full != w->full && (!w->changing || l->full == w->want_full)) vui_told_full(w, l->full);
 }
 static const struct xdg_surface_listener on_shell = {.configure = configure};
@@ -735,6 +740,7 @@ static void show(vui_window *w, int visible) {
   l->top = xdg_surface_get_toplevel(l->shell);
   xdg_toplevel_add_listener(l->top, &on_top, w);
   xdg_toplevel_set_app_id(l->top, program_invocation_short_name);
+  if (w->want_max) xdg_toplevel_set_maximized(l->top);
   if (bars) {
     l->bar = zxdg_decoration_manager_v1_get_toplevel_decoration(bars, l->top);
     zxdg_toplevel_decoration_v1_add_listener(l->bar, &on_bar, w);
@@ -824,8 +830,8 @@ static void lock(vui_window *w, int on) {
 const linux_system vui_wayland = {
     .windows = {.open = open, .close = close_window, .show = show, .focus = focus, .minimise = minimise, .title = title, .size = size,
                 .limits = limits, .place = place, .full = full, .drag = drag, .cursor = point, .frame = frame,
-                .lock = lock, .surface = surface, .has_bar = has_bar, .parts = parts, .solid = solid,
+                .lock = lock, .surface = surface, .has_bar = has_bar, .maximise = maximise, .parts = parts, .solid = solid,
                 .files = vui_wayland_drop_changed,
                 .text = vui_wayland_text, .set_clipboard = vui_wayland_clip_set,
                 .ask_clipboard = vui_wayland_clip_ask, .clipboard_over = vui_clip_over},
-    .start = start, .fd = file, .prepare = prepare, .read = take, .maximise = maximise};
+    .start = start, .fd = file, .prepare = prepare, .read = take};

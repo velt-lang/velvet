@@ -14,8 +14,6 @@ static double held_x, held_y;
 static int32_t last_over, last_down;
 static vui_window *last_in;
 
-static const linux_system *of(vui_window *w) { return (const linux_system *)w->on; }
-
 static void say(vui_window *w, int32_t over, int32_t down) {
   if (over == VUI_CAPTION) over = VUI_BUTTON_NONE;
   if (last_in == w && over == last_over && down == last_down) return;
@@ -69,7 +67,7 @@ static int pressed(vui_window *w, int32_t who, int32_t button, int down, double 
     if (at != held) return 1;
     if (at == VUI_BUTTON_CLOSE) vui_told_close(w);
     if (at == VUI_BUTTON_MINIMISE) w->on->minimise(w);
-    if (at == VUI_BUTTON_MAXIMISE) of(w)->maximise(w, !w->maximised);
+    if (at == VUI_BUTTON_MAXIMISE) w->on->maximise(w, !w->maximised);
     return 1;
   }
   if (!down) return !w->buttons[button & (VUI_BUTTONS - 1)]; // the end of what the program was told of is told
@@ -81,7 +79,7 @@ static int pressed(vui_window *w, int32_t who, int32_t button, int down, double 
   held_x = x;
   held_y = y;
   if (at != VUI_CAPTION) say(w, at, 1);
-  else if (clicks == 2) of(w)->maximise(w, !w->maximised);
+  else if (clicks == 2) w->on->maximise(w, !w->maximised);
   return 1;
 }
 

@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "../native/common/heard_table.h"
 #include "heard_bytes.h"
 
 static void check(int fine, const char *what, unsigned seed) {
@@ -230,6 +231,13 @@ static void reads(void) {
   check(!strcmp(s, "b \xF0\x9F\x98\x80 cd\n\nx"), "the text in a range", 0);
   check(!strcmp(half, "\xF0\x9F\x98\x80 "), "a letter isn't cut", 0);
   free(s), free(half);
+  // Backwards within a paragraph, from one to another, and from beyond the end.
+  static const heard_range wrong_way[] = {{5, 4}, {7, 0}, {11, 3}, {99, 1}, {5, -1}};
+  for (int i = 0; i < 5; i++) {
+    char *nothing = heard_text_in(t, 1, wrong_way[i]);
+    check(!*nothing, "no text in a range that runs backwards", 0);
+    free(nothing);
+  }
   box_is(t, 1, 7, 2, (double[]){15, 0, 40, 20, 5, 20, 10, 20}, "a selection over two lines");
   box_is(t, 6, 9, 1, (double[]){5, 20, 20, 20}, "a line with its newline");
   box_is(t, 6, 6, 1, (double[]){5, 20, 0, 20}, "a caret where the line begins");
@@ -377,6 +385,51 @@ static void shows(void) {
   check(!heard_shows(t, 3) && !heard_shows(t, 1) && !heard_shows(t, 9), "nothing else shows anything", 0);
   heard_close(t, NULL, NULL);
 }
+// One of a table by hand: how many are in it and which it is; -1: it doesn't say.
+static void counted(bytes *b, int64_t id, uint32_t role, int32_t count, int32_t index, const int64_t *in, uint32_t many) {
+  size_t start = b->length;
+  heard_node n = {.id = id, .role = role};
+  put(b, &n, sizeof n);
+  if (count >= 0) n.parts |= HEARD_COUNT, put(b, (int32_t[]){count, 0}, 8);
+  if (index >= 0) n.parts |= HEARD_INDEX, put(b, (int32_t[]){index, 0}, 8);
+  if (many) n.parts |= HEARD_CHILDREN, put(b, (uint32_t[]){many, 0}, 8), put(b, in, 8 * many);
+  n.size = (uint32_t)(b->length - start);
+  memcpy(b->all + start, &n, sizeof n);
+}
+// A table with a group of rows, rows and cells that don't say which they are, and another table within.
+static void tables(void) {
+  heard_tree *t = heard_open();
+  static bytes b;
+  for (int round = 0; round < 2; round++) {
+    begin(&b);
+    counted(&b, 1, HEARD_ROLE_table, round ? -1 : 20, -1, (int64_t[]){2, 6, 12}, 3);
+    counted(&b, 2, HEARD_ROLE_rowgroup, -1, -1, (int64_t[]){3, 9}, 2);
+    counted(&b, 3, HEARD_ROLE_row, -1, -1, (int64_t[]){4, 5}, 2);
+    counted(&b, 4, HEARD_ROLE_columnheader, -1, -1, NULL, 0);
+    counted(&b, 5, HEARD_ROLE_columnheader, -1, -1, NULL, 0);
+    counted(&b, 6, HEARD_ROLE_row, round ? -1 : 6, 7, (int64_t[]){7, 8}, 2);
+    counted(&b, 7, HEARD_ROLE_cell, -1, 2, NULL, 0);
+    counted(&b, 8, HEARD_ROLE_cell, -1, -1, NULL, 0);
+    counted(&b, 9, HEARD_ROLE_grid, 90, -1, (int64_t[]){10}, 1);
+    counted(&b, 10, HEARD_ROLE_row, 90, 80, (int64_t[]){11}, 1);
+    counted(&b, 11, HEARD_ROLE_gridcell, -1, 80, NULL, 0);
+    counted(&b, 12, HEARD_ROLE_row, -1, -1, (int64_t[]){13}, 1);
+    counted(&b, 13, HEARD_ROLE_rowheader, -1, -1, NULL, 0);
+    finish(&b, 13, 1, 0);
+    check(heard_take(t, b.all, b.length, NULL, NULL, NULL), "a table is taken", 0);
+    table_grid g = table_read(t, 1);
+    check(g.rows == (round ? 9 : 20) && g.columns == (round ? 4 : 6), "how many rows and columns", 0);
+    static const int32_t at[][3] = {{4, 0, 0}, {5, 0, 1}, {7, 7, 2}, {8, 7, 3}, {13, 8, 0}};
+    check(g.many == 5, "the cells of its own", 0);
+    for (int i = 0; i < 5; i++) {
+      const table_cell *c = table_find(&g, at[i][0]);
+      check(c && c->row == at[i][1] && c->column == at[i][2] && table_at(&g, c->row, c->column) == c, "where a cell is", 0);
+    }
+    check(!table_find(&g, 11) && !table_at(&g, 1, 0) && table_find(&g, 8)->row_id == 6, "what isn't there", 0);
+    free(g.cells);
+  }
+  heard_close(t, NULL, NULL);
+}
 // A window with a log, a notice and one that is busy.
 static void speaks(void) {
   enum { WINDOW = 1, LOG, STATUS, FIRST, SAVED, SECOND, WARNING, DEEP };
@@ -454,5 +507,6 @@ int main(void) {
   reads();
   shows();
   switches();
+  tables();
   speaks();
 }
