@@ -211,6 +211,9 @@ export class Shader {
     this.timed = code.some((c) => readsTime(c.wgsl));
     const textures = Object.entries(options.textures ?? {});
     const buffers = Object.entries(options.buffers ?? {});
+  /** Whether `vertex` asks for `place`, and for `turned`: who doesn't has nothing of them. */
+  readonly places: bool;
+  readonly turns: bool;
     if (textures.length > 4 || buffers.length > 2) {
       throw new RangeError(`scene3d: the shader "${name}" can have 4 textures and 2 buffers`);
     }
@@ -239,6 +242,8 @@ export class Shader {
     try {
       checks.forEach((check) => check(this));
     } catch (e) {
+    this.places = asks(name, code, "place");
+    this.turns = asks(name, code, "turned");
       all.pop();
       throw e;
     }
@@ -369,6 +374,30 @@ function declared(
   lines.push(`fn own_all() -> f32 { return ${uses.join(" + ")}; }`);
   return lines.join("\n");
 }
+/**
+ * Whether `vertex` calls our function `what`, by itself or in `functions`. One of the app's own with that name is the
+ * app's, and there is no matrix in a pixel.
+ */
+function asks(shader: string, code: readonly Code[], what: string): bool {
+  const own = new RegExp(`\\bfn\\s+${what}\\b`);
+  if (code.some((c) => own.test(plain(c.wgsl)))) {
+    return false;
+  }
+  const call = new RegExp(`(?:^|[^.\\w])${what}\\s*\\(`);
+  let found = false;
+  for (const c of code) {
+    if (call.test(plain(c.wgsl))) {
+      if (c.what === "surface" || c.what === "light" || !code.some((v) => v.what === "vertex")) {
+        throw new TypeError(
+          `scene3d: the shader "${shader}" calls \`${what}\` in \`${c.what}\`: only its \`vertex\` can, which gives it on in \`custom\``,
+        );
+      }
+      found = true;
+    }
+  }
+  return found;
+}
+
 
 /** What a material brings for its shader; throws when something is missing or too much. */
 export function checkGiven(
@@ -394,3 +423,45 @@ export function checkGiven(
     }
   }
 }
+/** What a `vertex` may ask about the object, bones and all: only in the text of a shader that does. */
+const OWN_PLACE = `
+var<private> own_rows: mat3x4f;
+// Where a place of the shape is in the world.
+fn place(p: vec3f) -> vec3f {
+  return vec4f(p, 1.0) * own_rows;
+}
+`;
+const OWN_TURNED = `
+var<private> own_across: mat3x3f;
+// Where a surface of the shape faces in the world, right for uneven and mirroring scales too: 1 long.
+fn turned(way: vec3f) -> vec3f {
+  return direction(way * own_across, vec3f(0.0));
+}
+`;
+
+export function matrixOf(own: Shader): string {
+  return `${own.places ? OWN_PLACE : ""}${own.turns ? OWN_TURNED : ""}`;
+}
+
+/** The step in a vertex shader that has the corner in `uv`, `color`, and the variables named `at` and `n`. */
+export function movedBy(own: Shader, at: string, n: string): string {
+  const all = "  let used = own_all();\n  var custom = vec4f(0.0);";
+  // (The normal of a mirrored object is inside out here, for `fs`. Beside those of `turned` it has to be right.)
+  const [side, out, back] =
+    own.turns
+      ? [
+        "\n  let own_side = select(1.0, -1.0, dot(o.x.xyz, across[0]) < 0.0);\n  own_across = across * own_side;",
+        `${n} * own_side`,
+        "moved.normal * own_side",
+      ]
+      : ["", n, "moved.normal"];
+  const rows = own.places ? "\n  own_rows = mat3x4f(o.x, o.y, o.z);" : "";
+  return !own.moves ? all : `${all}${rows}${side}
+  let moved = vertex(Vertex(${at}, ${out}, uv, color, p.xyz, custom, vec2f(o.spare_z, o.spare_w)), values_of(u32(o.material)));
+  ${at} = moved.position;
+  ${n} = direction(${back}, vec3f(0.0));
+  uv = moved.uv;
+  color = moved.color;
+  custom = moved.custom;`;
+}
+
