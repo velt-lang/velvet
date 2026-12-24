@@ -1,6 +1,7 @@
 // platform (internal): `Window`, a desktop window and its events.
 
 import { CString, Ptr, readCString } from "velt/ffi";
+import { Frame, placed, placeOf, Screen, WindowPlace } from "./place";
 import * as c from "./native";
 import { askNumber, scrollNumber } from "./convert";
 import { Ask, Cursor, DropPhase, Event, ScrollPhase, TitleButton, TouchPhase } from "./event";
@@ -11,6 +12,8 @@ import { ImeCallForTest, queueIme, Rect, setInput, TextContext } from "./text_in
 
 /** The largest side of a window, in points. */
 const MAX_SIZE: f64 = 16384.0;
+/** More screens than anybody has. */
+const MOST: i32 = 16;
 /** The farthest place of a window, in points: AppKit ends the process some way beyond. */
 const MAX_PLACE: f64 = 1000000.0;
 /** More than the largest `Key`. */
@@ -58,6 +61,11 @@ export type WindowOptions = {
   transparent?: bool;
   alwaysOnTop?: bool;
   takesFiles?: bool;
+  /**
+   * Where a window was (`window.place`), maybe in a file: it opens there again, whole on a screen that there is, whatever the
+   * place says. It counts before `x`, `y`, `width` and `height`; null: a first start.
+   */
+  place?: WindowPlace | null;
 };
 
 /**
@@ -75,6 +83,10 @@ export class Window {
   #scale: f64;
   #x: f64;
   #y: f64;
+  /** Its own size and place, as of the last event read: what it goes back to. */
+  #own: Rect;
+  #maximized: bool = false;
+  readonly #frame: Frame;
   #focused: bool = false;
   #fullScreen: bool = false;
   #pointerLocked: bool = false;
@@ -85,8 +97,8 @@ export class Window {
     onFirst("App.openWindow");
     const [minWidth, minHeight] = [options.minWidth ?? 0.0, options.minHeight ?? 0.0];
     checkMinimum("App.openWindow", minWidth, minHeight);
-    const width = Math.max(options.width ?? 640.0, minWidth);
-    const height = Math.max(options.height ?? 480.0, minHeight);
+    let width = Math.max(options.width ?? 640.0, minWidth);
+    let height = Math.max(options.height ?? 480.0, minHeight);
     checkSize("App.openWindow", width, height);
     checkPlace("App.openWindow", options.x ?? 0.0, options.y ?? 0.0);
     const title = options.title ?? "";
@@ -97,7 +109,17 @@ export class Window {
     }
     const flags =
       (clear ? c.VUI_WINDOW_CLEAR : 0) | ((options.alwaysOnTop ?? false) ? c.VUI_WINDOW_ON_TOP : 0);
-    const [x, y, name] = [options.x ?? NaN, options.y ?? NaN, new CString(title)];
+    const name = new CString(title);
+    let [x, y] = [options.x ?? NaN, options.y ?? NaN];
+    this.#frame = frameOf(bar);
+    const was = options.place ?? null;
+    if (was !== null) {
+      const o = placed(was, { width, height, minWidth, minHeight }, this.#frame, screens());
+      [width, height] = [o.width, o.height];
+      if (o.at !== null) {
+        [x, y] = [o.at.x, o.at.y];
+      }
+    }
     // SAFETY: on the first thread, between `vui_begin` and `vui_end` (the app runs).
     const handle = unsafe { c.vui_window_open(name, x, y, width, height, bar, flags) };
     if (handle === null) {
@@ -118,6 +140,10 @@ export class Window {
     // SAFETY: as above.
     unsafe {
       c.vui_window_set_min_size(handle, minWidth, minHeight);
+    }
+    this.#own = { x: this.#x, y: this.#y, width, height };
+    if (was !== null && was.maximized) {
+      this.setMaximized(true);
     }
     if (options.takesFiles ?? false) {
       this.setTakesFiles(true);
@@ -157,9 +183,17 @@ export class Window {
       this.#width = e.width;
       this.#height = e.height;
       this.#scale = e.scale;
+      if (e.own) {
+        this.#own = { ...this.#own, width: e.width, height: e.height };
+      }
     } else if (e.kind === "move") {
       this.#x = e.x;
       this.#y = e.y;
+      if (e.own) {
+        this.#own = { ...this.#own, x: e.x, y: e.y };
+      }
+    } else if (e.kind === "maximized") {
+      this.#maximized = e.on;
     } else if (e.kind === "focus") {
       this.#focused = e.focused;
     } else if (e.kind === "fullScreen") {
@@ -240,6 +274,29 @@ export class Window {
   /** Where the window's top edge is, in points from the main display's, as of the last event read. */
   get y(): f64 {
     return this.#y;
+  }
+
+  /**
+   * Where the window is, how large, and whether it is maximized, to open it there again at the next start
+   * (`WindowOptions.place`). While it is maximized or in full screen: where it goes back to.
+   */
+  get place(): WindowPlace {
+    const { x, y, width, height } = this.#own;
+    return placeOf(x, y, width, height, this.#maximized, this.#frame, screens());
+  }
+
+  /** Whether it is as large as its screen, as of the last event read. */
+  get maximized(): bool {
+    return this.#maximized;
+  }
+
+  /** Makes it as large as its screen, or as it was; a `maximized` event follows where the system can. */
+  setMaximized(on: bool): void {
+    const h = this.#live("Window.setMaximized");
+    // SAFETY: a live window, on the first thread.
+    unsafe {
+      c.vui_window_set_maximised(h, on ? 1 : 0);
+    }
   }
 
   /** Moves the window's top left corner there; a `move` event follows if it was elsewhere. */
@@ -893,4 +950,30 @@ function checkMinimum(what: string, width: f64, height: f64): void {
   if (!(width >= 0.0 && width <= MAX_SIZE && height >= 0.0 && height <= MAX_SIZE)) {
     throw new RangeError(`${what}: a minimum of ${width}x${height}: each side is 0 to ${MAX_SIZE}`);
   }
+}
+
+/** The parts of the screens that windows may have, the main one first; none: the system doesn't say where windows are. */
+export function screens(): Screen[] {
+  const all = new Array<c.vui_screen>(MOST).fill({
+    x: 0.0,
+    y: 0.0,
+    width: 0.0,
+    height: 0.0,
+    point: 1.0,
+  });
+  // SAFETY: it writes no more than there are; on the first thread.
+  const count = unsafe { c.vui_screens(all, MOST) };
+  return all
+    .slice(0, Math.min(count, MOST) as i64)
+    .map((s) => ({ area: { x: s.x, y: s.y, width: s.width, height: s.height }, point: s.point }));
+}
+
+/** What the system puts around a window's content; `bar` as `vui_window_open` has it. */
+function frameOf(bar: i32): Frame {
+  const sides: f64[] = [0.0, 0.0, 0.0, 0.0];
+  // SAFETY: it writes four; on the first thread.
+  unsafe {
+    c.vui_frame_around(bar, sides);
+  }
+  return { width: sides[0] + sides[2], height: sides[1] + sides[3] };
 }

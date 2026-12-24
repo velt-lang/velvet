@@ -22,7 +22,9 @@ enum {
   // x, y: the offsets in points; z: when, in seconds; a: 1 when precise (a trackpad); b: a VUI_PHASE;
   // c: mods; at_x, at_y: where the pointer is.
   VUI_SCROLL = 5,
-  VUI_RESIZE = 6,       // x, y: the new size; z: the scale (pixels per point)
+  // x, y: the new size; z: the scale (pixels per point); a: 1 it is the window's own, 0 it has it only while it is maximised or in
+  // full screen, or on the way there or back
+  VUI_RESIZE = 6,
   VUI_FOCUS = 7,        // a: 1 gained, 0 lost
   // The close button: the program decides. Also once for every window when the display server goes (Linux): that one can't
   // be refused, nothing is drawn after it, and the program should save what it can and end.
@@ -33,7 +35,7 @@ enum {
   // it is being converted, c to d of the program's text gives way to it (-1: no such part).
   VUI_COMPOSE = 11,
   VUI_COMMIT = 12,      // text: typed as one; c to d of the program's text gives way (-1: none)
-  VUI_MOVE = 13,        // x, y: as `vui_window_x` and `_y`; none where the system doesn't tell
+  VUI_MOVE = 13,        // x, y: as `vui_window_x` and `_y`; a: as for VUI_RESIZE; none where the system doesn't tell
   VUI_FULL_SCREEN = 14, // a: 1 it is now, 0 no longer
   VUI_POINTER_LOCK = 15, // a: 1 the pointer is locked now, 0 no longer
   // The mouse moved while the pointer is locked. x, y: how far, as the pointer would have; z, w: as the
@@ -47,7 +49,7 @@ enum {
   // For a title bar that the program draws (`vui_window_set_title_parts`): the mouse over its buttons is the
   // OS's, and makes no VUI_MOUSE_*. a: the button it is over (a VUI_BUTTON), b: 1 while that is pressed
   VUI_TITLE_PART = 21,
-  VUI_MAXIMISED = 22, // a: 1 it is now, 0 no longer: its maximise button then shows "restore"
+  VUI_MAXIMISED = 22, // a: 1 it is now, 0 no longer: its maximise button then shows "restore". Of every window
   // What a key means to whoever edits text, or an item of the Mac's menu Edit (whose shortcut makes no VUI_KEY then).
   // a: a VUI_EDIT_…; right after its VUI_KEY and before any text, only while text input is on. One key may make several (a binding of the user's own). Those the system knows but
   // that aren't here make none.
@@ -219,6 +221,21 @@ void vui_window_set_min_size(vui_window *w, double width, double height);
 double vui_window_x(vui_window *w);
 double vui_window_y(vui_window *w);
 void vui_window_set_position(vui_window *w, double x, double y);
+// Makes it as large as its screen, or as it was. Before it is shown: it opens so, on the screen it is placed on. VUI_MAXIMISED
+// tells. No effect where the system has no such thing.
+void vui_window_set_maximised(vui_window *w, int32_t on);
+// What the system puts around the content of a window with that title bar (as for `vui_window_open`): left, top, right, bottom,
+// in points. All 0 where it isn't known before the window is there (X11, which then moves a window that was given a place onto
+// its screen by itself, once the frame is known).
+void vui_frame_around(int32_t title_bar, double sides[4]);
+// The parts of the screens that windows may have (without task bars, docks and menus), the main one first. Each is x, y, width
+// and height as positions are counted (`vui_window_x`), and how long a point of a window's size is there in that count: 1, but on
+// Windows where screens have several scales. Gives how many there are, of which at most `most` are written; 0: the system
+// doesn't say where windows are (Wayland, or no display). On the first thread, also before a window is open.
+typedef struct {
+  double x, y, width, height, point;
+} vui_screen;
+int32_t vui_screens(vui_screen *all, int32_t most);
 // Shows it in front of the app's others, without the keyboard, or hides it.
 void vui_window_set_visible(vui_window *w, int32_t visible);
 // 0 while it is minimised too. Not when the user did that on Wayland, where nobody tells the program: it counts as
