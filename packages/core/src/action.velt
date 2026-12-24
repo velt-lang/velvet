@@ -1,6 +1,7 @@
 // core (internal): `useAction`, what a user does that takes a while: save, export, calculate.
 
 import { hand, onCleanup, reporter, Signal, signal, untrack } from "velvet-reactive";
+import { Background, Work } from "./background";
 import { AsyncStateName, MatchArms } from "./data";
 import { Element } from "./jsx-runtime";
 
@@ -19,7 +20,7 @@ export type RunResult<T> = { ok: true; value: T } | { ok: false; error: Error };
 export class AsyncAction<T, In> {
   /** One for all of it: each step changes the state. */
   readonly #steps: Signal<i64> = signal<i64>(0);
-  readonly #fn: (input: In) => T | Promise<T>;
+  readonly #work: Work<In, T> | Background<In, T>;
   #state: AsyncStateName = "idle";
   #value: T | null = null;
   #has: bool = false;
@@ -29,9 +30,11 @@ export class AsyncAction<T, In> {
   /** The last run's input, for `retry`; null before the first. */
   #input: In | null = null;
   #ended: bool = false;
+  /** Of the run in the background whose answer counts. */
+  #abort: AbortController | null = null;
 
-  constructor(fn: (input: In) => T | Promise<T>) {
-    this.#fn = fn;
+  constructor(work: Work<In, T> | Background<In, T>) {
+    this.#work = work;
   }
 
   /** "idle", "pending", "ready" or "errored". */
@@ -88,17 +91,18 @@ export class AsyncAction<T, In> {
     }
   }
 
-  /** Starts it. Never throws: a failure is in what it gives, and in `error`. What runs already isn't stopped. */
+  /** Starts it. Never throws: a failure is in what it gives, and in `error`. */
   async run(input: In): Promise<RunResult<T>> {
-    this.#turn += 1;
+    this.#stop();
     const turn = this.#turn;
     this.#input = input;
     this.#step("pending", null);
     try {
-      const value = await untrack(() => this.#fn(input));
+      const value = await untrack(() => this.#start(input));
       if (this.#ended || turn !== this.#turn) {
         return { ok: false, error: new SupersededError() };
       }
+      this.#abort = null;
       this.#value = value;
       this.#has = true;
       this.#step("ready", null);
@@ -107,15 +111,35 @@ export class AsyncAction<T, In> {
       if (this.#ended || turn !== this.#turn) {
         return { ok: false, error: new SupersededError() };
       }
+      this.#abort = null;
       const error = e as Error;
       this.#step("errored", error);
       return { ok: false, error };
     }
   }
 
+  #start(input: In): T | Promise<T> throws Error {
+    const [work, abort] = [this.#work, new AbortController()];
+    if (work instanceof Background) {
+      if (!this.#ended) {
+        this.#abort = abort;
+      }
+      return work.start(input, abort.signal);
+    }
+    return work(input, { signal: abort.signal });
+  }
+
+  /** The answer of what runs counts no more; in the background it is asked to stop. */
+  #stop(): void {
+    this.#turn += 1;
+    const abort = this.#abort;
+    this.#abort = null;
+    abort?.abort();
+  }
+
   /** As before the first run: no value, no error, and what runs still changes nothing. */
   reset(): void {
-    this.#turn += 1;
+    this.#stop();
     this.#input = null;
     this.#value = null;
     this.#has = false;
@@ -124,6 +148,7 @@ export class AsyncAction<T, In> {
 
   /** No answer counts any more, of a later run neither. */
   end(): void {
+    this.#stop();
     this.#ended = true;
   }
 
@@ -147,11 +172,13 @@ export class AsyncAction<T, In> {
  * {save.error !== null && <text>{save.error.message}</text>}
  * ```
  *
+ * (A function with a name of its own goes in one that says the input's type: `(doc: Doc) => upload(doc)`.)
+ *
  * Only the newest run's answer counts, whatever the order they come in, and none does once the component
- * ended. A run is never stopped: what was sent is sent.
+ * ended. A run is never stopped, as what was sent is sent; only one in the `background` is asked to.
  */
-export function useAction<T, In = void>(fn: (input: In) => T | Promise<T>): AsyncAction<T, In> {
-  const action = new AsyncAction<T, In>(fn);
+export function useAction<T, In = void>(work: Work<In, T> | Background<In, T>): AsyncAction<T, In> {
+  const action = new AsyncAction<T, In>(work);
   onCleanup(() => {
     action.end();
   });

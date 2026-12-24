@@ -1,0 +1,74 @@
+// core (internal): `background`, a function of `useAction` or `useData` that runs on another thread.
+
+import { currentWorker, workerCount } from "velt/task";
+import { FetchContext } from "./data";
+
+/** What runs there, given the input of `run` or the key. */
+export type Work<In, T> = (input: In, context: FetchContext) => T | Promise<T> throws Error;
+
+const turns = shared(new Atomic<i64>(0));
+
+/** What `background` gives. */
+export class Background<In, T> {
+  readonly #work: Work<In, T>;
+
+  constructor(work: Work<In, T>) {
+    this.#work = work;
+  }
+
+  /** Runs it with what it captured as that is now. */
+  start(input: In, signal: AbortSignal): Promise<T, Error> {
+    return spawn(there<In, T>(this.#work, input, signal), { worker: elsewhere() });
+  }
+}
+
+async function there<In, T>(work: Work<In, T>, input: In, signal: AbortSignal): Promise<T, Error> {
+  return await work(input, { signal });
+}
+
+/** The threads take turns, but for this one: it draws. */
+function elsewhere(): i64 {
+  const n = workerCount();
+  return n > 1 ? (currentWorker() + 1 + turns.add(1) % (n - 1)) % n : 0;
+}
+
+/**
+ * Around the function of a `useAction` or `useData` that computes for longer than a picture may take: it
+ * runs on another thread, and the window goes on.
+ *
+ * ```tsx
+ * const count = useAction(background((text: string) => words(text)));
+ * const chart = useData(() => file.value, background((file: string) => chartOf(file)));
+ * ```
+ *
+ * It works on a copy, made as each run begins, of its input and of what it uses from around it. So what it
+ * changes there would be lost, and the compiler refuses it:
+ *
+ *     this closure modifies captured `total`, so it must stay on the task that created it
+ *
+ * Give it back instead, and set it here: `const r = await count.run(text); if (r.ok) { total.value = r.value; }`.
+ *
+ * What the compiler doesn't see:
+ * - `.value` of a signal, a field of an object signal, and a `let` or a list that changes at the top of a module: whoever uses one keeps all
+ *   other threads from them until it is through, and after each `await` again. THE WINDOW STANDS STILL
+ *   for as long. Read it before and give it to `run`, or read a signal with `peek()`. Constants are fine.
+ * - A component's `props`, a `computed`, and any object of a class with `[Symbol.dispose]` and no `clone()` can't be
+ *   copied. The program ends as it runs: "panic: cannot copy a function value that captured a `File` for another
+ *   task: the function value is still used here, and it owns a resource ([Symbol.dispose]) without a clone()
+ *   method"; for `props`, "panic: cannot copy an interface value …". Give `run` what it needs of them,
+ *   `count.run(props.text)`, and open a file in the function.
+ *
+ * `(input, { signal }) => …`: `signal.aborted` is true once nobody wants the answer any more: a newer run or
+ * key, a `reset` or `refresh`, the component's end. That only asks. One that doesn't look runs to its end, and
+ * its answer is dropped; one that writes a file or sends something shouldn't stop halfway through that.
+ *
+ * What it throws is in `error`, as from any other. On a computer with one thread it holds up the window after all.
+ */
+export function background<In, T>(work: Work<In, T>): Background<In, T> {
+  if (workerCount() < 0) {
+    // Never: it is for the compiler, which lets nothing into `shared` that changes what it captured. The
+    // run isn't made of it, as that one would keep what was captured in the setup.
+    const _ = shared(work.clone());
+  }
+  return new Background<In, T>(work);
+}

@@ -1,5 +1,18 @@
 // core: `useAction`: what a user does, runs that overtake each other, errors, its end.
-import { AsyncAction, component, Element, RunResult, signal, Stage, SupersededError, useAction } from "../src/lib";
+import {
+  AsyncAction,
+  AsyncState,
+  background,
+  component,
+  Element,
+  RunResult,
+  signal,
+  Stage,
+  SupersededError,
+  useAction,
+  useData,
+} from "../src/lib";
+import { isFirstThread, workerCount } from "velt/task";
 import { describe, expect, it } from "velt/test";
 import { leavesNothing, press } from "./help";
 
@@ -38,11 +51,17 @@ function show(a: AsyncAction<string, string>): Element {
 }
 
 function told<T>(r: RunResult<T>): string {
-  return r.ok ? `ok ${r.value}` : `${r.error.name} ${r.error instanceof SupersededError ? "" : r.error.message}`;
+  return r.ok
+    ? `ok ${r.value}`
+    : `${r.error.name} ${r.error instanceof SupersededError ? "" : r.error.message}`;
 }
 
 /** A stage with one action, and what it shows after an update. */
-function begin(answers: Answers): { s: Stage; action: AsyncAction<string, string>; shows: () => string } {
+function begin(answers: Answers): {
+  s: Stage;
+  action: AsyncAction<string, string>;
+  shows: () => string;
+} {
   const got: AsyncAction<string, string>[] = [];
   const C = component(() => {
     const action = useAction((input: string) => answers.run(input));
@@ -132,7 +151,7 @@ describe("useAction", () => {
   });
 
   it("without an input, and a value that is null", async () => {
-    const got: AsyncAction<string | null>[] = [];
+    const got: AsyncAction<string | null, void>[] = [];
     const C = component(() => {
       const clear = useAction(async (): Promise<string | null> => null);
       got.push(clear);
@@ -188,6 +207,25 @@ describe("useAction", () => {
     s.dispose();
   });
 
+  it("shows what changes in the value it gave", async () => {
+    type User = { name: string };
+    const given: User = { name: "ada" };
+    const got: AsyncAction<User, void>[] = [];
+    const C = component(() => {
+      const load = useAction(async (): Promise<User> => given);
+      got.push(load);
+      return () => <text>{load.value?.name ?? "-"}</text>;
+    });
+    const s = new Stage(300.0, 100.0, 1.0, () => <C />);
+    const _ = await got[0].run();
+    s.update();
+    expect(s.dump()).toBe("text(ada)");
+    given.name = "bo";
+    s.update();
+    expect(s.dump()).toBe("text(bo)");
+    s.dispose();
+  });
+
   it("what the function reads is not followed", () => {
     const [other, answers] = [signal<i64>(0), new Answers()];
     let renders = 0;
@@ -229,5 +267,221 @@ describe("useAction", () => {
     answers.no(1, "late");
     expect(told(await late)).toBe("SupersededError ");
     expect(got[0].error === null).toBe(true);
+  });
+});
+
+/** Until `done`, for 10 s at most; says whether it came. */
+async function until(done: () => bool): Promise<bool> {
+  const end = performance.now() + 10000.0;
+  while (!done() && performance.now() < end) {
+    await sleep(1);
+  }
+  return done();
+}
+
+class Full extends Error {
+  left: i64;
+
+  constructor(left: i64) {
+    super("full");
+    this.left = left;
+  }
+}
+
+/** What a run in the background tells, and hears: every thread has the same. */
+type Counts = { begun: shared<Atomic<i64>>; told: shared<Atomic<i64>> };
+
+function counts(): Counts {
+  return { begun: shared(new Atomic<i64>(0)), told: shared(new Atomic<i64>(0)) };
+}
+
+describe("background", () => {
+  // With one thread there is no other to run on.
+  if (workerCount() < 2) {
+    console.log("skipped (there is one thread) background");
+    return;
+  }
+
+  it("the window has its pictures while an action works on another thread", async () => {
+    const PICTURES: i64 = 30;
+    const drawn = shared(new Atomic<i64>(0));
+    const count = drawn.clone();
+    const got: AsyncAction<string, i64>[] = [];
+    const C = component(() => {
+      // It works until it has seen so many pictures: on the first thread there would be none.
+      const heavy = useAction(
+        background((wanted: i64) => {
+          const end = performance.now() + 10000.0;
+          let sum = 0.0;
+          while (count.load() < wanted && performance.now() < end) {
+            sum += Math.sqrt(sum + 1.0);
+          }
+          return `${count.load() >= wanted ? "all" : "too few"}, first thread: ${isFirstThread()}`;
+        }),
+      );
+      got.push(heavy);
+      return () => <text>{heavy.loading ? `works ${drawn.load()}` : (heavy.value ?? "-")}</text>;
+    });
+    const s = new Stage(300.0, 100.0, 1.0, () => <C />);
+    const run = got[0].run(PICTURES);
+    while (got[0].loading) {
+      s.update();
+      s.frame();
+      drawn.add(1);
+      await sleep(1);
+    }
+    expect(told(await run)).toBe("ok all, first thread: false");
+    s.update();
+    expect(s.dump()).toBe("text(all, first thread: false)");
+    s.dispose();
+  });
+
+  it("each run has what the function uses as it is then, not as it was in the setup", async () => {
+    const doc = { name: "a" };
+    const [factor, state] = [signal<i64>(2), signal({ town: "x" })];
+    const got: AsyncAction<string, i64>[] = [];
+    const C = component(() => {
+      const action = useAction(
+        background((n: i64) => `${doc.name} ${state.town} ${factor.peek() * n}`),
+      );
+      got.push(action);
+      return () => <text>{factor.value}</text>;
+    });
+    const s = new Stage(300.0, 100.0, 1.0, () => <C />);
+    expect(told(await got[0].run(10))).toBe("ok a x 20");
+    doc.name = "b";
+    factor.value = 3;
+    state.town = "y";
+    s.update();
+    expect(told(await got[0].run(10))).toBe("ok b y 30");
+    s.dispose();
+  });
+
+  it("an error of one's own class arrives as it was thrown", async () => {
+    const got: AsyncAction<i64, i64>[] = [];
+    const C = component(() => {
+      got.push(
+        useAction(
+          background((n: i64): i64 => {
+            throw new Full(n);
+          }),
+        ),
+      );
+      return () => <text>x</text>;
+    });
+    const s = new Stage(300.0, 100.0, 1.0, () => <C />);
+    const r = await got[0].run(7);
+    expect(r.ok).toBe(false);
+    const e = got[0].error;
+    expect(e instanceof Full ? e.left : -1).toBe(7);
+    s.dispose();
+  });
+
+  it(
+    "is asked to stop by a newer run, a reset and the component's end, not when it is through",
+    async () => {
+      const c = counts();
+      const [begun, told] = [c.begun.clone(), c.told.clone()];
+      const got: AsyncAction<i64, bool>[] = [];
+      const C = component(() => {
+        const action = useAction(
+          background((waits: bool, { signal }) => {
+            begun.add(1);
+            const end = performance.now() + 10000.0;
+            while (waits && !signal.aborted && performance.now() < end) {}
+            if (signal.aborted) {
+              told.add(1);
+            }
+            return begun.load();
+          }),
+        );
+        got.push(action);
+        return () => <text>x</text>;
+      });
+      const s = new Stage(300.0, 100.0, 1.0, () => <C />);
+      const action = got[0];
+      const one = action.run(true);
+      expect(await until(() => c.begun.load() === 1)).toBe(true);
+      const two = action.run(false);
+      expect((await one).ok).toBe(false);
+      expect(c.told.load()).toBe(1);
+      expect((await two).ok).toBe(true);
+      const three = action.run(true);
+      expect(await until(() => c.begun.load() === 3)).toBe(true);
+      action.reset();
+      expect((await three).ok).toBe(false);
+      expect(c.told.load()).toBe(2);
+      expect(action.state).toBe("idle");
+      const four = action.run(true);
+      expect(await until(() => c.begun.load() === 4)).toBe(true);
+      s.dispose();
+      expect((await four).ok).toBe(false);
+      expect(c.told.load()).toBe(3);
+    },
+  );
+
+  it("on the first thread nothing is asked to stop: what was sent is sent", async () => {
+    const signals: AbortSignal[] = [];
+    const answers = new Answers();
+    const got: AsyncAction<string, string>[] = [];
+    const C = component(() => {
+      const action = useAction((input: string, { signal }) => {
+        signals.push(signal);
+        return answers.run(input);
+      });
+      got.push(action);
+      return () => <text>x</text>;
+    });
+    const s = new Stage(300.0, 100.0, 1.0, () => <C />);
+    const runs = [got[0].run("a"), got[0].run("b")];
+    got[0].reset();
+    runs.push(got[0].run("c"));
+    s.dispose();
+    expect(signals.map((signal) => signal.aborted).join()).toBe("false,false,false");
+    for (let i = 0; i < 3; i++) {
+      answers.yes(i, "x");
+      expect((await runs[i]).ok).toBe(false);
+    }
+  });
+
+  it("useData loads there too, and another key asks it to stop", async () => {
+    const c = counts();
+    const [begun, told] = [c.begun.clone(), c.told.clone()];
+    const key = signal("slow");
+    const got: AsyncState<string>[] = [];
+    const C = component(() => {
+      const data = useData(
+        () => key.value,
+        background((key: string, { signal }) => {
+          begun.add(1);
+          const end = performance.now() + 10000.0;
+          while (key === "slow" && !signal.aborted && performance.now() < end) {}
+          if (signal.aborted) {
+            told.add(1);
+          }
+          if (key === "bad") {
+            throw new Full(3);
+          }
+          return `${key}, first thread: ${isFirstThread()}`;
+        }),
+      );
+      got.push(data);
+      return () => <text>{data.error?.message ?? data.value ?? "-"}</text>;
+    });
+    const s = new Stage(300.0, 100.0, 1.0, () => <C />);
+    const shows = async (text: string) => {
+      const came = await until(() => {
+        s.update();
+        return s.dump() === `text(${text})`;
+      });
+      expect(came ? text : s.dump()).toBe(text);
+    };
+    expect(await until(() => c.begun.load() === 1)).toBe(true);
+    key.value = "fast";
+    await shows("fast, first thread: false");
+    expect(await until(() => c.told.load() === 1)).toBe(true);
+    key.value = "bad";
+    await shows("full");
+    s.dispose();
   });
 });
