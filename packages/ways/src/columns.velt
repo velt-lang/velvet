@@ -1,0 +1,402 @@
+// ways (internal): `Columns`, solid things cut into upright columns: over each cell of a grid, from where to where
+// something is, and whether one can stand on it.
+//
+// What a cell gets depends on that cell and on what lies over it alone, never on which part of the world is worked out: so
+// two parts that overlap agree to the last bit where they do.
+
+import { Vec3 } from "velvet-math";
+
+/** Pieces that are nearer to each other than this, in metres, are one. */
+const TOUCH: f64 = 1.0e-4;
+/** Of two tops that differ by no more, the one that can be stood on counts: the side of a kerb ends at its top. */
+const SAME: f64 = 0.01;
+/** So much of a cell something may reach into it by rounding. */
+const EDGE: f64 = 1.0e-6;
+/** What is steeper has no inside when seen from above. */
+const UPRIGHT: f64 = 1.0e-3;
+
+export class Columns {
+  /** The size of a cell in metres, and how many there are along each side. */
+  readonly cell: f64;
+  readonly across: i32;
+  /** The number, in the world, of the first cell along x and along z. */
+  x: i32 = 0;
+  z: i32 = 0;
+  /** The lowest piece over each cell, or -1. */
+  readonly first: i32[] = [];
+  // The pieces: from where to where, where one stands on it in the cell's middle, and whether one can.
+  readonly low: f64[] = [];
+  readonly high: f64[] = [];
+  readonly floor: f64[] = [];
+  readonly flat: bool[] = [];
+  /** The next one above it, or -1. */
+  readonly next: i32[] = [];
+  /** Pieces that were joined to others. */
+  #free: i32 = -1;
+
+  // The solid that is being cut: one piece for each cell, however many faces it has there.
+  readonly #solidLow: f64[] = [];
+  readonly #solidHigh: f64[] = [];
+  readonly #solidFloor: f64[] = [];
+  readonly #solidFlat: bool[] = [];
+  readonly #solidThere: bool[] = [];
+  readonly #solidCells: i32[] = [];
+
+  // The face that is being cut, a strip of it, and what of that is over one cell.
+  readonly #face: Outline = new Outline();
+  readonly #strip: Outline = new Outline();
+  readonly #piece: Outline = new Outline();
+  readonly #half: Outline = new Outline();
+
+  constructor(cell: f64, across: i32) {
+    this.cell = cell;
+    this.across = across;
+    const all = (across as i64) * (across as i64);
+    for (let i: i64 = 0; i < all; i++) {
+      this.first.push(-1);
+      this.#solidLow.push(0.0);
+      this.#solidHigh.push(0.0);
+      this.#solidFloor.push(0.0);
+      this.#solidFlat.push(false);
+      this.#solidThere.push(false);
+    }
+  }
+
+  /** Empties it, and puts it somewhere else. */
+  begin(x: i32, z: i32): void {
+    this.x = x;
+    this.z = z;
+    this.first.fill(-1);
+    this.low.length = 0;
+    this.high.length = 0;
+    this.floor.length = 0;
+    this.flat.length = 0;
+    this.next.length = 0;
+    this.#free = -1;
+  }
+
+  /** Begins a face with straight edges, seen from above in either direction; its corners follow by `corner`. */
+  face(): void {
+    this.#face.clear();
+  }
+
+  corner(p: Vec3): void {
+    this.#face.add(p.x, p.y, p.z);
+  }
+
+  /**
+   * The face is whole: cuts it. `normal`: its own; `flat`: one can stand on it. `solid`: it is a side of a solid with no
+   * dents, whose pieces `close` joins; else it is a thin sheet of its own, from `deep` below it on.
+   */
+  cut(normal: Vec3, flat: bool, solid: bool, deep: f64): void {
+    const face = this.#face;
+    const c = this.cell;
+    const upright = Math.abs(normal.y) < UPRIGHT;
+    if (solid && upright) {
+      // Its edges are those of the faces above and below it.
+      return;
+    }
+    let [least, most] = [Infinity, -Infinity];
+    for (let i: i64 = 0; i < face.count; i++) {
+      least = Math.min(least, face.z[i]);
+      most = Math.max(most, face.z[i]);
+    }
+    const from = firstCell(least, c);
+    const to = lastCell(most, c, from, solid);
+    const [low, high] = [Math.max(from, this.z), Math.min(to, this.z + this.across - 1)];
+    const alongX = upright ? 0.0 : -normal.x / normal.y;
+    const alongZ = upright ? 0.0 : -normal.z / normal.y;
+    const at = face.y[0] - alongX * face.x[0] - alongZ * face.z[0];
+    for (let j = low; j <= high; j++) {
+      // (Always from the whole face, so that a strip doesn't depend on where one began.)
+      const begin = (j as f64) * c;
+      const end = ((j + 1) as f64) * c;
+      const strip = this.#strip;
+      face.over(2, begin, this.#half);
+      this.#half.under(2, end, strip);
+      if (strip.count > 0) {
+        this.#row(j, begin, end, upright, flat, solid, deep, alongX, alongZ, at);
+      }
+    }
+  }
+
+  #row(
+    j: i32,
+    begin: f64,
+    end: f64,
+    upright: bool,
+    flat: bool,
+    solid: bool,
+    deep: f64,
+    alongX: f64,
+    alongZ: f64,
+    at: f64,
+  ): void {
+    const strip = this.#strip;
+    const c = this.cell;
+    let least = Infinity;
+    let most = -Infinity;
+    // From where to where it reaches through the whole strip: what is within both of its long sides.
+    let a0 = Infinity;
+    let a1 = -Infinity;
+    let b0 = Infinity;
+    let b1 = -Infinity;
+    for (let i: i64 = 0; i < strip.count; i++) {
+      const x = strip.x[i];
+      const z = strip.z[i];
+      least = Math.min(least, x);
+      most = Math.max(most, x);
+      if (z <= begin) {
+        a0 = Math.min(a0, x);
+        a1 = Math.max(a1, x);
+      }
+      if (z >= end) {
+        b0 = Math.min(b0, x);
+        b1 = Math.max(b1, x);
+      }
+    }
+    const from = firstCell(least, c);
+    const to = lastCell(most, c, from, solid);
+    const wholeFrom = Math.max(a0, b0);
+    const wholeTo = Math.min(a1, b1);
+    const z = ((j as f64) + 0.5) * c;
+    // What the face rises and falls from a cell's middle to its corners.
+    const lift = (Math.abs(alongX) + Math.abs(alongZ)) * c * 0.5;
+    const start = Math.max(from, this.x);
+    const last = Math.min(to, this.x + this.across - 1);
+    for (let i = start; i <= last; i++) {
+      const left = (i as f64) * c;
+      const right = ((i + 1) as f64) * c;
+      const middle = at + alongX * (((i as f64) + 0.5) * c) + alongZ * z;
+      const k = (j - this.z) * this.across + (i - this.x);
+      if (!upright && left >= wholeFrom && right <= wholeTo) {
+        this.#put(k, middle - lift, middle + lift, middle, flat, solid, deep);
+        continue;
+      }
+      const piece = this.#piece;
+      strip.over(0, left, this.#half);
+      this.#half.under(0, right, piece);
+      if (piece.count === 0) {
+        continue;
+      }
+      let bottom = Infinity;
+      let top = -Infinity;
+      for (let n: i64 = 0; n < piece.count; n++) {
+        bottom = Math.min(bottom, piece.y[n]);
+        top = Math.max(top, piece.y[n]);
+      }
+      const stand = upright ? top : Math.min(Math.max(middle, bottom), top);
+      this.#put(k, bottom, top, stand, flat, solid, deep);
+    }
+  }
+
+  #put(k: i32, low: f64, high: f64, floor: f64, flat: bool, solid: bool, deep: f64): void {
+    if (solid) {
+      this.#gather(k, low, high, floor, flat);
+    } else {
+      this.add(k, low - deep, high, floor, flat);
+    }
+  }
+
+  /** A ball, as a part of the solid that `close` ends. `steep`: the least upwards part of the normal of ground. */
+  ball(center: Vec3, radius: f64, steep: f64): void {
+    const c = this.cell;
+    const fromX = Math.max(firstCell(center.x - radius, c), this.x);
+    const fromZ = Math.max(firstCell(center.z - radius, c), this.z);
+    const toX = Math.min(firstCell(center.x + radius, c), this.x + this.across - 1);
+    const toZ = Math.min(firstCell(center.z + radius, c), this.z + this.across - 1);
+    const all = radius * radius;
+    for (let j = fromZ; j <= toZ; j++) {
+      const z = Math.abs(((j as f64) + 0.5) * c - center.z);
+      const nearZ = Math.max(z - c * 0.5, 0.0);
+      for (let i = fromX; i <= toX; i++) {
+        const x = Math.abs(((i as f64) + 0.5) * c - center.x);
+        const nearX = Math.max(x - c * 0.5, 0.0);
+        const left = all - nearX * nearX - nearZ * nearZ;
+        if (!(left > 0.0)) {
+          continue;
+        }
+        const reach = Math.sqrt(left);
+        const inner = all - x * x - z * z;
+        const up = inner > 0.0 ? Math.sqrt(inner) : 0.0;
+        const k = (j - this.z) * this.across + (i - this.x);
+        const flat = inner > 0.0 && up >= steep * radius;
+        this.#gather(k, center.y - reach, center.y + reach, flat ? center.y + up : center.y + reach, flat);
+      }
+    }
+  }
+
+  /** The solid is whole. */
+  close(): void {
+    const cells = this.#solidCells;
+    for (let n: i64 = 0; n < (cells.length as i64); n++) {
+      const k = cells[n];
+      this.#solidThere[k] = false;
+      this.add(
+        k,
+        this.#solidLow[k],
+        this.#solidHigh[k],
+        this.#solidFloor[k],
+        this.#solidFlat[k],
+      );
+    }
+    cells.length = 0;
+  }
+
+  #gather(k: i32, low: f64, high: f64, floor: f64, flat: bool): void {
+    if (!this.#solidThere[k]) {
+      this.#solidThere[k] = true;
+      this.#solidCells.push(k);
+      this.#solidLow[k] = low;
+      this.#solidHigh[k] = high;
+      this.#solidFloor[k] = floor;
+      this.#solidFlat[k] = flat;
+      return;
+    }
+    const top = this.#solidHigh[k];
+    if (over(high, flat, top, this.#solidFlat[k])) {
+      this.#solidFloor[k] = floor;
+      this.#solidFlat[k] = flat;
+    }
+    this.#solidLow[k] = Math.min(this.#solidLow[k], low);
+    this.#solidHigh[k] = Math.max(top, high);
+  }
+
+  /** Something over cell `k` from `low` to `high`: joined to all that it touches. */
+  add(k: i32, low: f64, high: f64, floor: f64, flat: bool): void {
+    let bottom = low;
+    let top = high;
+    let stand = floor;
+    let stands = flat;
+    let before: i32 = -1;
+    let s = this.first[k];
+    while (s >= 0) {
+      const after = this.next[s];
+      if (this.high[s] < bottom - TOUCH) {
+        before = s;
+      } else if (this.low[s] > top + TOUCH) {
+        break;
+      } else {
+        if (over(this.high[s], this.flat[s], top, stands)) {
+          stand = this.floor[s];
+          stands = this.flat[s];
+        }
+        bottom = Math.min(bottom, this.low[s]);
+        top = Math.max(top, this.high[s]);
+        // Out of the list.
+        if (before < 0) {
+          this.first[k] = after;
+        } else {
+          this.next[before] = after;
+        }
+        this.next[s] = this.#free;
+        this.#free = s;
+      }
+      s = after;
+    }
+    let made = this.#free;
+    if (made >= 0) {
+      this.#free = this.next[made];
+      this.low[made] = bottom;
+      this.high[made] = top;
+      this.floor[made] = stand;
+      this.flat[made] = stands;
+      this.next[made] = s;
+    } else {
+      made = this.low.length as i32;
+      this.low.push(bottom);
+      this.high.push(top);
+      this.floor.push(stand);
+      this.flat.push(stands);
+      this.next.push(s);
+    }
+    if (before < 0) {
+      this.first[k] = made;
+    } else {
+      this.next[before] = made;
+    }
+  }
+}
+
+/** Whether of two that are joined the first one's top is what one stands on. */
+function over(high: f64, flat: bool, other: f64, otherFlat: bool): bool {
+  if (Math.abs(high - other) <= SAME && flat !== otherFlat) {
+    return flat;
+  }
+  return high > other;
+}
+
+/** The first cell that something reaches into which begins at `from`. */
+function firstCell(from: f64, cell: f64): i32 {
+  return Math.floor(from / cell + EDGE) as i32;
+}
+
+/** The last one; a sheet without a width along this axis is in one cell, and a solid's face in none. */
+function lastCell(to: f64, cell: f64, first: i32, solid: bool): i32 {
+  const last = (Math.ceil(to / cell - EDGE) - 1.0) as i32;
+  return last < first && !solid ? first : last;
+}
+
+/** The corners of a face with no dents. */
+class Outline {
+  count: i64 = 0;
+  readonly x: f64[] = [];
+  readonly y: f64[] = [];
+  readonly z: f64[] = [];
+
+  clear(): void {
+    this.count = 0;
+  }
+
+  add(x: f64, y: f64, z: f64): void {
+    const n = this.count;
+    if (n < (this.x.length as i64)) {
+      this.x[n] = x;
+      this.y[n] = y;
+      this.z[n] = z;
+    } else {
+      this.x.push(x);
+      this.y.push(y);
+      this.z.push(z);
+    }
+    this.count = n + 1;
+  }
+
+  /** What of it is at `least` or more along x (`axis` 0) or z (2). */
+  over(axis: i32, least: f64, into: Outline): void {
+    this.#side(axis, 1.0, least, into);
+  }
+
+  under(axis: i32, most: f64, into: Outline): void {
+    this.#side(axis, -1.0, most, into);
+  }
+
+  #side(axis: i32, way: f64, at: f64, into: Outline): void {
+    into.clear();
+    const n = this.count;
+    if (n === 0) {
+      return;
+    }
+    const along = axis === 0 ? this.x : this.z;
+    let before = n - 1;
+    let was = (along[before] - at) * way;
+    for (let i: i64 = 0; i < n; i++) {
+      const now = (along[i] - at) * way;
+      if (was < 0.0 && now > 0.0 || was > 0.0 && now < 0.0) {
+        // From the inside out, so that two faces with this edge cut it at the same place.
+        const inside = was > 0.0 ? before : i;
+        const outside = was > 0.0 ? i : before;
+        const t = Math.abs(was > 0.0 ? was : now) / (Math.abs(was) + Math.abs(now));
+        const x = this.x[inside] + (this.x[outside] - this.x[inside]) * t;
+        const y = this.y[inside] + (this.y[outside] - this.y[inside]) * t;
+        const z = this.z[inside] + (this.z[outside] - this.z[inside]) * t;
+        into.add(axis === 0 ? at : x, y, axis === 0 ? z : at);
+      }
+      if (now >= 0.0) {
+        into.add(this.x[i], this.y[i], this.z[i]);
+      }
+      before = i;
+      was = now;
+    }
+  }
+}

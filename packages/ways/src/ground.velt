@@ -1,0 +1,426 @@
+// ways: `Ground`, where people can walk: made from what stands still, in tiles, each of rectangles.
+
+import { Box3, degrees, Quat, Vec3 } from "velvet-math";
+import { Body, Shape, World } from "velvet-physics";
+import { Border, Cutter, EVEN, SIDES, TILE } from "./cutter";
+import { Gate, Patch, Zone, ZoneOptions } from "./patch";
+import { Solids } from "./solids";
+
+/** No row. */
+const NONE: i32 = -1;
+
+export type GroundOptions = {
+  /** Of the body it is for: smaller ones may walk on it too. The defaults are a `Character`'s: 0.3 and 1.8. */
+  radius?: f64;
+  height?: f64;
+  /** The steepest ground it walks on, in radians. Default: 45°. */
+  maxSlope?: f64;
+  /** The highest step it climbs. Default: 0.35. */
+  stepHeight?: f64;
+  /** Nothing outside this box is looked at. Default: all there is. */
+  within?: Box3;
+};
+
+/** A square of the world, `TILE` cells long. */
+class Tile {
+  readonly x: i32;
+  readonly z: i32;
+  /** The rows of its rectangles. */
+  readonly patches: i32[] = [];
+  /** Where they touch the next tiles: `Border.patch` is a row here. */
+  readonly outer: Border[] = [];
+  /** It is to be made, or made anew. */
+  due: bool = false;
+
+  constructor(x: i32, z: i32) {
+    this.x = x;
+    this.z = z;
+  }
+}
+
+/**
+ * Where a body of one size can walk. It is made of everything that is fixed:
+ *
+ *     const ground = new Ground({ radius: 0.3, height: 1.8 });
+ *     ground.read(bodies);
+ *     ground.build();
+ *
+ * Its rectangles are where the *middle* of the body may be, so they end the body's radius before each wall. A gap between
+ * two walls is surely found when it is as wide as the body and two cells more; a cell is a third of the radius. Of a drop
+ * the middle may come one cell nearer than of a wall.
+ */
+export class Ground {
+  readonly radius: f64;
+  readonly height: f64;
+  readonly maxSlope: f64;
+  readonly stepHeight: f64;
+  /** How long a cell is, in metres. */
+  readonly cell: f64;
+  readonly #within: Box3 | null;
+  readonly #cutter: Cutter;
+  readonly #solids: Solids = new Solids();
+  readonly #zones: Zone[] = [];
+  /** What the worlds have fixed may be another now. */
+  #stale: bool = true;
+
+  // Rectangles are rows, and one that is gone leaves its row to the next. The first gate of each, and the tile it is in.
+  readonly #patches: Patch[] = [];
+  readonly #first: i32[] = [];
+  readonly #tileOf: i32[] = [];
+  readonly #freePatches: i32[] = [];
+  readonly #gates: Gate[] = [];
+  readonly #nextGate: i32[] = [];
+  #freeGate: i32 = NONE;
+
+  readonly #tiles: Tile[] = [];
+  readonly #byPlace: Map<i64, i32> = new Map<i64, i32>();
+  /** Tiles to be made, the first call's first, from `#done` on. */
+  readonly #due: i32[] = [];
+  #done: i64 = 0;
+  #version: i64 = 0;
+
+  constructor(options: GroundOptions = {}) {
+    const radius = options.radius ?? 0.3;
+    const height = options.height ?? 1.8;
+    const slope = options.maxSlope ?? degrees(45.0);
+    const step = options.stepHeight ?? 0.35;
+    if (!(radius >= 0.01 && radius < 1.0e3 && height > 0.0 && height < 1.0e4)) {
+      throw new RangeError(`a body ${height} high with a radius of ${radius} can't walk`);
+    }
+    // (Floors over each other must be told apart by their heights.)
+    if (!(slope >= 0.0 && slope < degrees(80.0) && step >= 0.0 && step <= height * 0.4)) {
+      throw new RangeError("the ground's maxSlope is under 80°, its stepHeight up to 0.4 of its height");
+    }
+    this.radius = radius;
+    this.height = height;
+    this.maxSlope = slope;
+    this.stepHeight = step;
+    this.cell = radius / 3.0;
+    this.#within = options.within ?? null;
+    const steep = Math.cos(slope) - 1.0e-6;
+    this.#cutter = new Cutter(this.cell, { radius, height, steep, step });
+  }
+
+  /** All that is fixed in `world` counts, or of that what `only` says. Triggers don't. */
+  read(world: World, only: (body: Body) => bool = (_) => true): void {
+    this.#solids.read(world, only);
+    this.#stale = true;
+  }
+
+  /** A shape that stands still, for a game without a world of physics. Gives the number to `remove` it by. */
+  add(shape: Shape, position: Vec3, rotation: Quat = Quat.none): i32 {
+    return this.#solids.add(shape, position, rotation);
+  }
+
+  /** Takes out what `add` put in, and has the ground there made anew; false when it is gone already. */
+  remove(added: i32): bool {
+    const box = this.#solids.take(added);
+    if (box !== null) {
+      this.changed(box);
+    }
+    return box !== null;
+  }
+
+  /**
+   * A box in which ways cost more, or which is shut and opened. Put them in before `build`, or call `changed` with its box:
+   * the ground's rectangles end at its sides. Later its cost and whether it is open may change at any time. For a zone
+   * that is given `open` the box is that of the door: nobody comes so near that they would stand in it.
+   */
+  zone(box: Box3, options: ZoneOptions = {}): Zone {
+    const by = options.open === undefined ? 0.0 : this.radius;
+    const [a, b] = [box.min, box.max];
+    const reach: Box3 = {
+      min: { x: a.x - by, y: a.y - this.stepHeight, z: a.z - by },
+      max: { x: b.x + by, y: b.y, z: b.z + by },
+    };
+    const zone = new Zone(box, reach, options);
+    this.#zones.push(zone);
+    return zone;
+  }
+
+  /** Makes all of it. */
+  build(): void {
+    this.#solids.look();
+    this.#stale = false;
+    this.#ask(this.#solids.bounds());
+    this.work(this.left);
+  }
+
+  /** Something in `box` moved, came or went: the ground there is made anew, by `work`. For what moved both boxes. */
+  changed(box: Box3): void {
+    this.#stale = true;
+    this.#ask(box);
+  }
+
+  /** How many tiles are to be made. */
+  get left(): i64 {
+    return (this.#due.length as i64) - this.#done;
+  }
+
+  /** Another number after each tile that was made. */
+  get version(): i64 {
+    return this.#version;
+  }
+
+  /** Makes up to `most` tiles, those asked for first before the others. Until then the old ones stay. */
+  work(most: i64): void {
+    if (this.left > 0 && this.#stale) {
+      this.#solids.look();
+      this.#stale = false;
+    }
+    for (let n: i64 = 0; n < most && this.left > 0; n++) {
+      const t = this.#due[this.#done];
+      this.#done += 1;
+      this.#make(t);
+    }
+    if (this.left === 0) {
+      this.#due.length = 0;
+      this.#done = 0;
+    }
+  }
+
+  /** Asks for the tiles that something in `box` has a say in. */
+  #ask(box: Box3): void {
+    if (box.isEmpty()) {
+      return;
+    }
+    const long = this.cell * (TILE as f64);
+    const by = this.#cutter.reach;
+    let [min, max] = [box.min, box.max];
+    const within = this.#within;
+    const far: Box3 = { min: { x: -1.0e6, y: 0.0, z: -1.0e6 }, max: { x: 1.0e6, y: 0.0, z: 1.0e6 } };
+    const limit = within ?? far;
+    const fromX = Math.floor(Math.max(min.x - by, limit.min.x) / long) as i32;
+    const fromZ = Math.floor(Math.max(min.z - by, limit.min.z) / long) as i32;
+    const toX = (Math.ceil(Math.min(max.x + by, limit.max.x) / long) - 1.0) as i32;
+    const toZ = (Math.ceil(Math.min(max.z + by, limit.max.z) / long) - 1.0) as i32;
+    for (let z = fromZ; z <= toZ; z++) {
+      for (let x = fromX; x <= toX; x++) {
+        const t = this.#tile(x, z);
+        const tile = this.#tiles[t];
+        if (!tile.due) {
+          tile.due = true;
+          this.#due.push(t);
+        }
+      }
+    }
+  }
+
+  #tile(x: i32, z: i32): i32 {
+    const found = this.#find(x, z);
+    if (found !== NONE) {
+      return found;
+    }
+    const t = this.#tiles.length as i32;
+    this.#tiles.push(new Tile(x, z));
+    this.#byPlace.set(key(x, z), t);
+    return t;
+  }
+
+  #find(x: i32, z: i32): i32 {
+    return this.#byPlace.get(key(x, z)) ?? NONE;
+  }
+
+  #make(t: i32): void {
+    const tile = this.#tiles[t];
+    tile.due = false;
+    this.#clear(t);
+    const cutter = this.#cutter;
+    cutter.run(tile.x, tile.z, this.#solids, this.#zones);
+    for (const p of cutter.patches) {
+      tile.patches.push(this.#row(p, t));
+    }
+    for (const b of cutter.borders) {
+      const patch = tile.patches[b.patch];
+      if (b.other >= 0) {
+        this.#join(patch, { to: tile.patches[b.other], side: b.side, low: b.from, high: b.to });
+      } else {
+        tile.outer.push({ patch, other: NONE, side: b.side, from: b.from, to: b.to });
+      }
+    }
+    for (let d: i32 = 0; d < SIDES; d++) {
+      const n = this.#beside(tile, d);
+      if (n !== NONE) {
+        this.#meet(tile, this.#tiles[n], d);
+      }
+    }
+    this.#version += 1;
+  }
+
+  /** The tile on side `d`, or NONE. */
+  #beside(tile: Tile, d: i32): i32 {
+    const x = tile.x + (d === 0 ? 1 : d === 2 ? -1 : 0);
+    const z = tile.z + (d === 1 ? 1 : d === 3 ? -1 : 0);
+    return this.#find(x, z);
+  }
+
+  /** Joins the rectangles of two tiles, of which `b` is on side `d` of `a`. */
+  #meet(a: Tile, b: Tile, d: i32): void {
+    const back = (d + 2) % SIDES;
+    for (const p of a.outer) {
+      if (p.side !== d) {
+        continue;
+      }
+      for (const q of b.outer) {
+        const low = Math.max(p.from, q.from);
+        const high = Math.min(p.to, q.to);
+        if (q.side === back && low < high && this.#level(p.patch, q.patch, d, low, high)) {
+          this.#join(p.patch, { to: q.patch, side: d, low, high });
+          this.#join(q.patch, { to: p.patch, side: back, low, high });
+        }
+      }
+    }
+  }
+
+  /** Whether two rectangles that touch at side `d` of the first are one floor there, and not one above the other. */
+  #level(a: i32, b: i32, d: i32, low: i32, high: i32): bool {
+    const [p, q] = [this.#patches[a], this.#patches[b]];
+    const middle = ((low + high) as f64) * 0.5;
+    const line = (d === 0 ? p.x1 : d === 1 ? p.z1 : d === 2 ? p.x0 : p.z0) as f64;
+    const way = d < 2 ? 0.5 : -0.5;
+    const one = d % 2 === 0 ? p.height(line - way, middle) : p.height(middle, line - way);
+    const other = d % 2 === 0 ? q.height(line + way, middle) : q.height(middle, line + way);
+    return Math.abs(one - other) <= this.stepHeight + EVEN * 2.0 + 1.0e-6;
+  }
+
+  /** Takes out all that a tile has, and what leads to it. */
+  #clear(t: i32): void {
+    const tile = this.#tiles[t];
+    for (let d: i32 = 0; d < SIDES; d++) {
+      const n = this.#beside(tile, d);
+      if (n !== NONE) {
+        for (const b of this.#tiles[n].outer) {
+          if (b.side === (d + 2) % SIDES) {
+            this.#part(b.patch, t);
+          }
+        }
+      }
+    }
+    for (const p of tile.patches) {
+      let g = this.#first[p];
+      while (g !== NONE) {
+        const next = this.#nextGate[g];
+        this.#nextGate[g] = this.#freeGate;
+        this.#freeGate = g;
+        g = next;
+      }
+      this.#first[p] = NONE;
+      this.#tileOf[p] = NONE;
+      this.#freePatches.push(p);
+    }
+    tile.patches.length = 0;
+    tile.outer.length = 0;
+  }
+
+  /** Takes out the gates of rectangle `p` that lead into tile `t`. */
+  #part(p: i32, t: i32): void {
+    let before = NONE;
+    let g = this.#first[p];
+    while (g !== NONE) {
+      const next = this.#nextGate[g];
+      if (this.#tileOf[this.#gates[g].to] === t) {
+        if (before === NONE) {
+          this.#first[p] = next;
+        } else {
+          this.#nextGate[before] = next;
+        }
+        this.#nextGate[g] = this.#freeGate;
+        this.#freeGate = g;
+      } else {
+        before = g;
+      }
+      g = next;
+    }
+  }
+
+  #row(p: Patch, tile: i32): i32 {
+    const free = this.#freePatches.pop();
+    if (free !== undefined) {
+      this.#patches[free] = p;
+      this.#tileOf[free] = tile;
+      return free;
+    }
+    this.#patches.push(p);
+    this.#first.push(NONE);
+    this.#tileOf.push(tile);
+    return (this.#patches.length - 1) as i32;
+  }
+
+  #join(p: i32, gate: Gate): void {
+    let g = this.#freeGate;
+    if (g !== NONE) {
+      this.#freeGate = this.#nextGate[g];
+      this.#gates[g] = gate;
+      this.#nextGate[g] = this.#first[p];
+    } else {
+      g = this.#gates.length as i32;
+      this.#gates.push(gate);
+      this.#nextGate.push(this.#first[p]);
+    }
+    this.#first[p] = g;
+  }
+
+  // What there is.
+
+  /** How many rectangles there are. */
+  get patches(): i64 {
+    return (this.#patches.length - this.#freePatches.length) as i64;
+  }
+
+  /** Calls `f` with each rectangle and its row. */
+  eachPatch(f: (patch: Patch, row: i32) => void): void {
+    for (let p: i32 = 0; (p as i64) < (this.#patches.length as i64); p++) {
+      if (this.#tileOf[p] !== NONE) {
+        f(this.#patches[p], p);
+      }
+    }
+  }
+
+  /** Calls `f` with each gate of the rectangle at `row`. */
+  eachGate(row: i32, f: (gate: Gate) => void): void {
+    for (let g = this.#first[row]; g !== NONE; g = this.#nextGate[g]) {
+      f(this.#gates[g]);
+    }
+  }
+
+  /** The rectangle at a row. */
+  patch(row: i32): Patch {
+    return this.#patches[row];
+  }
+
+  /** The row of the rectangle that the middle of a body with its feet at `at` is over, or -1. */
+  under(at: Vec3): i32 {
+    const [x, z] = [at.x / this.cell, at.z / this.cell];
+    const t = this.#find(Math.floor(x / (TILE as f64)) as i32, Math.floor(z / (TILE as f64)) as i32);
+    if (t === NONE) {
+      return NONE;
+    }
+    let [best, least] = [NONE, this.height * 0.5];
+    const rows = this.#tiles[t].patches;
+    for (let n: i64 = 0; n < (rows.length as i64); n++) {
+      const p = this.#patches[rows[n]];
+      if (x >= (p.x0 as f64) && x < (p.x1 as f64) && z >= (p.z0 as f64) && z < (p.z1 as f64)) {
+        const off = Math.abs(p.height(x, z) - at.y);
+        if (off < least) {
+          best = rows[n];
+          least = off;
+        }
+      }
+    }
+    return best;
+  }
+
+  /** About how much memory what is kept of the ground takes, in bytes: without the shapes and what `work` needs. */
+  get bytes(): i64 {
+    // A rectangle is 48 bytes and two rows of 4; a gate 16 and one row; a border 20.
+    let all = (this.#patches.length as i64) * 56 + (this.#gates.length as i64) * 20;
+    for (const t of this.#tiles) {
+      all += 64 + (t.patches.length as i64) * 4 + (t.outer.length as i64) * 20;
+    }
+    return all;
+  }
+}
+
+function key(x: i32, z: i32): i64 {
+  return (x as i64) * 4294967296 + (z as i64);
+}
