@@ -507,24 +507,38 @@ more with `weekNumbers`.
 | Enter | what is typed counts now, as when the focus leaves the field |
 | Escape | takes back what was typed since; else it isn't the field's |
 
-The focus is on the field, not on a part, so a `Field` around it hears only once that it was left; the parts are told as its `activeItem`. The button
-is no stop for Tab: Alt+Down does the same.
+The focus is on the field, not on a part, so a `Field` around it hears only once that it was left; the parts are told as its
+`activeItem`. The button is no stop for Tab: Alt+Down does the same. The calendar belongs to the field: who goes there and
+back hasn't left it, and who goes on from there with Tab has, which closes the calendar. So does a field that becomes
+disabled or read only.
 
-**What is typed gets to the model** when the focus leaves the field, by Enter, or when its `Field` is asked to `validate()`; the arrows count at once
-while it is a day that can be chosen. **The model never holds another one**: 30 February, half a date, a year of fewer than four digits, or a day after `max` stays
-written, is marked as invalid, and the model is `null`. (`NumberInput` takes the nearest number instead; a date that somebody typed and that quietly became
-another one is a mistake nobody sees.) Its `Field` says what is wrong with words of the `DateLocale`, and `validate()` fails until it is mended or emptied, also where nothing is
-`required`: that `null` isn't "left empty". The app's own `validate` is given the day as a text, "2026-12-24", a range as "2026-12-24/2026-12-31".
+**What is typed gets to the model** when the focus leaves the field, by Enter, or when its `Field` is asked to `validate()`;
+the arrows count at once while it is a day that can be chosen. **The model never holds another one**: 30 February, half a
+date, a year of fewer than four digits, or a day after `max` stays written, is marked as invalid, and the model is `null`.
+(`NumberInput` takes the nearest number instead; a date that somebody typed and that quietly became another one is a mistake
+nobody sees.) Its `Field` says what is wrong with words of the `DateLocale` as it is left, whatever `validateOn` says, and
+`validate()` fails until it is mended or emptied, also where nothing is `required`: that `null` isn't "left empty". The app's
+own `validate` is given the day as a text, "2026-12-24", a range as "2026-12-24/2026-12-31".
 
-**Names and orders are the app's**: `DateLocale` has the months and weekdays, long and short, the `order` ("dmy", "mdy", "ymd"), the `separator`, `firstWeekday`,
-how many days of a year its first week has at least (4 as ISO 8601 has it, or 1), what is wrong with a date ("There is no such day."), and the words a reader hears ("Next month"). `title` and `full` write a month and a day otherwise than in English. `ENGLISH_DATES`, the default, is day, month,
-year with "/", and weeks from Monday, the first with 4 days. One with names missing is an error that says so. Not said by the system: that is a question for the C headers of three systems, for later.
+Setting the model to `null` empties no field in which something wrong is written, as it is `null` already: `clear()` of the
+field's `ref` does, or `reset()` of the `Field`'s. What was wrong stays so when `min`, `max` or `dayDisabled` change, until
+somebody was in the field again: a model doesn't change by itself. A range asks `dayDisabled` for each of its days.
 
-**For a reader** the month is a `status`, so a new one is told; the days a `grid` of `row`s with `columnheader`s, each a `gridcell` called "Thursday 24 December
-2026", chosen or not; the parts of the field are `spinbutton`s ("Month, December"; in a range "From: Month") in a `group`.
+**Names and orders are the app's**: `DateLocale` has the months and weekdays, long and short, the `order` ("dmy", "mdy",
+"ymd"), the `separator`, `firstWeekday`, how many days of a year its first week has at least (4 as ISO 8601 has it, or 1),
+what is wrong with a date ("There is no such day."), and the words a reader hears ("Next month"). `title` and `full` write a
+month and a day otherwise than in English. `ENGLISH_DATES`, the default, is day, month, year with "/", and weeks from Monday,
+the first with 4 days. One with names missing is an error that says so. Not said by the system: that is a question for the C
+headers of three systems, for later.
 
-From core: `Day`, `Days`, `Dates` (which day has the focus, what is chosen, and the keys) and `TypedDate` (a date by its parts), both without looks. Of the data grid (`core/data-grid`) nothing fits: its focus is on
-rows, and it is made for many. Nor is a grid layout needed: seven equal columns are a row of `grow`. Looks: `calendar`, `calendarDay`, `datePart`; the field's box is an `input`.
+**For a reader** the month is a `status`, so a new one is told; the days a `grid` of `row`s with `columnheader`s, each a
+`gridcell` called "Thursday 24 December 2026", chosen or not; the parts of the field are `spinbutton`s ("Month, December"; in
+a range "From: Month") in a `group`.
+
+From core: `Day`, `Days`, `Dates` (which day has the focus, what is chosen, and the keys) and `TypedDate` (a date by its
+parts), both without looks. Of the data grid (`core/data-grid`) nothing fits: its focus is on rows, and it is made for many.
+Nor is a grid layout needed: seven equal columns are a row of `grow`. Looks: `calendar`, `calendarDay`, `datePart`; the
+field's box is an `input`.
 
 Not there yet: times of the day, several months side by side, other calendars than the Gregorian one, a choice of months and years by the pointer
 (until then: Shift+Page, or the field), dragging a range, pasting a date.
