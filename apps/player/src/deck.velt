@@ -1,0 +1,347 @@
+// hearth (internal): `Deck`, what plays: the songs, which of them, where in it, and what is heard of it for the fire and the
+// bars. It knows no window and nothing of how it looks.
+
+import { Signal, signal } from "velvet";
+import { Mixer, Spectrum, Track, Voice } from "velvet-sound";
+import { Sign } from "./icons";
+import { Music } from "./music";
+import { Song, songOf, Walk } from "./song";
+
+/** Bars, and what they fall by in a second. */
+export const BANDS: i64 = 24;
+const FALLS = 1.6;
+/** What the fire hears goes down as slowly as a flame does. */
+const SINKS = 1.1;
+/** "Previous" goes to the song's beginning after so many seconds. */
+const AGAIN = 3.0;
+/** Files that are opened at once, and then before each picture: a folder of thousands holds up nothing. */
+const FEW: i64 = 4;
+/** And so much is looked at to find them: files that are none, and folders. */
+const LOOKS: i64 = 100;
+
+export class Deck {
+  readonly mixer: Mixer;
+  readonly songs: Signal<Song[]> = signal<Song[]>([]);
+  /** Which of them, -1 without any. */
+  readonly current: Signal<i64> = signal<i64>(-1);
+  readonly playing: Signal<bool> = signal(false);
+  /** Whole seconds, so that it changes once in each. */
+  readonly second: Signal<i64> = signal<i64>(0);
+  /** What there is to say, instead of a song's name: "" as a rule. */
+  readonly note: Signal<string> = signal("");
+  readonly music: Music = new Music();
+  /** How high each bar is, 0 to 1: always the same list. */
+  readonly bands: f64[] = new Array<f64>(BANDS).fill(0.0);
+  readonly #volume: Signal<f64> = signal(0.7);
+  readonly #spectrum: Spectrum;
+  #voice: Voice | null = null;
+  /** Where it goes on while no voice has it. */
+  #at: f64 = 0.0;
+  #low: f64 = 0.0;
+  /** Through what was dropped; it met `#met` songs so far, and `#bad` of them are none. */
+  readonly #walk: Walk = new Walk();
+  #opening: bool = false;
+  #met: i64 = 0;
+  #bad: i64 = 0;
+  /** Opened, and not in `songs` yet. */
+  #found: Song[] = [];
+  /** The first of them plays. */
+  #eager: bool = false;
+  /** The next song's number. */
+  #id: i64 = 1;
+
+  /** `mixer`: started or not; one that isn't is heard by nobody. */
+  constructor(mixer: Mixer) {
+    this.mixer = mixer;
+    this.#spectrum = new Spectrum(mixer);
+    this.music.open = 0.45;
+    this.volume = this.#volume.peek();
+  }
+
+  /** 0 to 1, as the knob is turned. */
+  get volume(): f64 {
+    return this.#volume.value;
+  }
+
+  set volume(to: f64) {
+    const v = Math.min(Math.max(to, 0.0), 1.0);
+    this.#volume.value = v;
+    // The ear's steps are equal parts of what there is, not equal amounts.
+    this.mixer.all.volume = v * v;
+  }
+
+  /** Seconds into the song. */
+  get time(): f64 {
+    const v = this.#voice;
+    return v !== null && v.playing ? v.time : this.#at;
+  }
+
+  get song(): Song | null {
+    const i = this.current.value;
+    return i < 0 ? null : this.songs.value[i];
+  }
+
+  /** Files, and folders of them. The first plays at once if nothing does; the others come by and by. */
+  add(paths: readonly string[]): void {
+    this.#walk.add(paths);
+    this.#opening = true;
+    this.#eager = this.#eager || !this.playing.peek();
+    this.#open();
+  }
+
+  /** There are files that wait to be opened. */
+  get opens(): bool {
+    return this.#opening;
+  }
+
+  #open(): void {
+    let [looks, opened]: [i64, i64] = [0, 0];
+    while (looks < LOOKS && opened < FEW && !this.#walk.over) {
+      const met = this.#walk.step();
+      looks += 1;
+      if (met === "nothing") {
+        continue;
+      }
+      opened += 1;
+      this.#met += 1;
+      const song = met === "song" ? songOf(this.#walk.path, this.#id) : null;
+      this.#id += 1;
+      if (song === null) {
+        this.#bad += 1;
+      } else {
+        this.#found.push(song);
+      }
+    }
+    const [over, first] = [this.#walk.over, this.songs.peek().length as i64];
+    const found = this.#found.length as i64;
+    // (A long list isn't copied for each few of them.)
+    if (found > 0 && (over || this.#eager || found >= first / 8)) {
+      this.songs.value = [...this.songs.peek(), ...this.#found];
+      this.#found = [];
+      if (this.#eager && !this.playing.peek()) {
+        this.play(first);
+      }
+      this.#eager = false;
+    }
+    if (over) {
+      this.note.value =
+        this.#bad === this.#met
+          ? "Nothing to play in that"
+          : this.#bad > 0 ? `${this.#bad} of ${this.#met} can't be played` : "";
+      [this.#opening, this.#eager] = [false, false];
+      this.#met = 0;
+      this.#bad = 0;
+    }
+  }
+
+  /** Puts a song at another place in the list; what plays goes on. */
+  move(from: i64, to: i64): void {
+    const all = this.songs.peek().slice();
+    const last = (all.length as i64) - 1;
+    if (from === to || from < 0 || to < 0 || from > last || to > last) {
+      return;
+    }
+    const now = this.current.peek();
+    const one = all.splice(from, 1);
+    all.splice(to, 0, ...one);
+    this.songs.value = all;
+    this.current.value =
+      now === from
+        ? to
+        : now > from && now <= to ? now - 1 : now < from && now >= to ? now + 1 : now;
+  }
+
+  /** Takes a song out of the list. If it played, the one after it does. */
+  remove(i: i64): void {
+    const [now, was] = [this.current.peek(), this.playing.peek()];
+    const left = this.songs.peek().filter((_, k) => (k as i64) !== i);
+    if (left.length === this.songs.peek().length) {
+      return;
+    }
+    if (i === now) {
+      this.press("stop");
+    }
+    const last = (left.length as i64) - 1;
+    const next = i < now ? now - 1 : now > last ? last : now;
+    // (First the number, when it goes down: there is no moment at which it is past the list's end.)
+    this.current.value = next;
+    this.songs.value = left;
+    if (i === now && was && i <= last) {
+      this.play(i);
+    }
+  }
+
+  /** Song number `i`, from its beginning or from `at` on. False: its file can't be played, and nothing does. */
+  play(i: i64, at: f64 = 0.0): bool {
+    const all = this.songs.peek();
+    if (i < 0 || i >= (all.length as i64)) {
+      return false;
+    }
+    this.#end();
+    this.current.value = i;
+    this.#at = at;
+    this.second.value = Math.floor(at) as i64;
+    try {
+      this.#voice = this.mixer.play(new Track(all[i].path), { from: at });
+      this.playing.value = true;
+      this.note.value = "";
+    } catch {
+      // (The file is gone, or another one by now.)
+      this.playing.value = false;
+      this.note.value = `${all[i].title} can't be played`;
+    }
+    this.#mood();
+    return this.playing.peek();
+  }
+
+  /** The song is over: the next one that can be played, and which were passed by. After the last it rests. */
+  #next(): void {
+    const all = this.songs.peek();
+    const [was, count] = [this.current.peek(), all.length as i64];
+    let i = was + 1;
+    while (i < count && !this.play(i)) {
+      i += 1;
+    }
+    const passed = i - was - 1;
+    if (i >= count) {
+      this.#end();
+      this.current.value = was;
+      [this.#at, this.second.value, this.playing.value] = [0.0, 0, false];
+      this.#mood();
+    }
+    if (passed > 0) {
+      const more = passed > 1 ? ` and ${passed - 1} more` : "";
+      this.note.value = `${all[was + 1].title}${more} can't be played`;
+    }
+  }
+
+  pause(): void {
+    if (this.playing.peek()) {
+      this.#at = this.time;
+      this.#end();
+      this.playing.value = false;
+      this.#mood();
+    }
+  }
+
+  /** Goes to `at` seconds in the song that it has. */
+  seek(at: f64): void {
+    const i = this.current.peek();
+    if (i < 0) {
+      return;
+    }
+    const long = this.songs.peek()[i].seconds;
+    const to = Math.max(long > 0.0 ? Math.min(at, long - 0.05) : at, 0.0);
+    if (this.playing.peek()) {
+      this.play(i, to);
+    } else {
+      this.#at = to;
+      this.second.value = Math.floor(to) as i64;
+    }
+  }
+
+  press(sign: Sign): void {
+    const [i, last] = [this.current.peek(), (this.songs.peek().length as i64) - 1];
+    if (last < 0) {
+      return;
+    }
+    if (sign === "play" || sign === "pause") {
+      if (this.playing.peek()) {
+        this.pause();
+      } else {
+        this.play(i < 0 ? 0 : i, this.#at);
+      }
+    } else if (sign === "stop") {
+      this.pause();
+      this.seek(0.0);
+    } else if (sign === "next") {
+      this.#go(i < last ? i + 1 : 0);
+    } else if (sign === "previous") {
+      this.#go(this.time > AGAIN ? i : i > 0 ? i - 1 : last);
+    }
+  }
+
+  /** Another song: it plays if one did. */
+  #go(i: i64): void {
+    if (this.playing.peek()) {
+      this.play(i);
+    } else {
+      this.current.value = i;
+      this.#at = 0.0;
+      this.second.value = 0;
+    }
+  }
+
+  #end(): void {
+    this.#voice?.stop(0.02);
+    this.#voice = null;
+  }
+
+  #mood(): void {
+    this.music.open = this.playing.peek() ? 1.0 : 0.45;
+  }
+
+  /** Something of it still moves: `tick` it before each picture. */
+  get moves(): bool {
+    const { low, high, loud } = this.music;
+    return this.playing.peek() ||
+      this.opens ||
+      this.bands.some((b) => b > 0.0) ||
+      low + high + loud > 0.0;
+  }
+
+  /** Before each picture: `passed` seconds have gone by. */
+  tick(passed: f64): void {
+    this.follow();
+    this.#hear(passed);
+  }
+
+  /** Sees where the song is, and plays the next one after it. A window that nobody sees has no pictures: call it then too. */
+  follow(): void {
+    if (this.opens) {
+      this.#open();
+    }
+    const v = this.#voice;
+    if (v !== null && !v.playing) {
+      this.#next();
+    } else if (v !== null) {
+      const now = Math.floor(v.time) as i64;
+      if (now !== this.second.peek() && now >= 0) {
+        this.second.value = now;
+      }
+    }
+  }
+
+  /** What is loud shows at once, and goes down by and by. */
+  #hear(passed: f64): void {
+    const on = this.playing.peek();
+    if (on) {
+      this.#spectrum.look();
+    }
+    const heard = this.#spectrum.bands;
+    let [low, high] = [0.0, 0.0];
+    for (let i: i64 = 0; i < BANDS; i++) {
+      const now = on ? heard[i] as f64 : 0.0;
+      this.bands[i] = Math.max(now, this.bands[i] - passed * FALLS, 0.0);
+      // (The loudest of them, not all by the head: a drum is in few bands, a cymbal too.)
+      low = i < 5 ? Math.max(low, now) : low;
+      high = i >= 16 ? Math.max(high, now) : high;
+    }
+    const m = this.music;
+    const down = (was: f64, now: f64): f64 => Math.max(now, was - passed * SINKS, 0.0);
+    // (The scale is one of decibels: what is half as high is hardly heard. The fire takes the upper part of it. High
+    // notes are quieter than low ones in all music.)
+    const upper = (x: f64, from: f64): f64 => Math.min(Math.max((x - from) / 0.5, 0.0), 1.0);
+    // A beat: the low notes are suddenly much louder than just before.
+    m.beat = low - this.#low > 0.15 ? 1.0 : m.beat * Math.exp(-passed * 7.0);
+    this.#low += (low - this.#low) * Math.min(passed * 9.0, 1.0);
+    m.low = down(m.low, upper(low, 0.35));
+    m.high = down(m.high, upper(high, 0.15));
+    m.loud = down(m.loud, on ? upper(this.#spectrum.loudness, 0.35) : 0.0);
+  }
+
+  dispose(): void {
+    this.#end();
+    this.mixer.close();
+  }
+}

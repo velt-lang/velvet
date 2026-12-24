@@ -1,0 +1,157 @@
+// hearth (tool): the fire by itself with a made-up music, off the screen. From the root:
+//   scripts/limit.pl 170 velt run --release --backend cranelift apps/player/tools/fire.velt <folder> [mood …]
+// draws each mood 4.1 s in, over black, white and a ground like a photograph, and says what it costs the graphics card.
+// With `film` for a mood it draws ten seconds, each picture a file: a quiet beginning, a beat, a loud part, a pause.
+// STEPS=30 in the environment: so many steps and pictures a second, instead of 60.
+
+import { mkdir, openWrite, readFileSync } from "velt/fs";
+import { encodePng } from "velvet-golden";
+import { Format, takeGpuTimes, Texture, TextureUse, timeGpu, waitForGpu } from "velvet-gpu";
+import { Blaze } from "../src/blaze";
+import { FLAMES } from "../src/flames";
+import { HEIGHT, outline, ROOM, WIDTH } from "../src/shape";
+
+const SCALE = 2.0;
+/** Of a film's picture only this much: what lies below the player is empty. */
+const FILMED = 330.0;
+
+/** What is heard `t` seconds in: low, loud, high, beat. */
+type Heard = { low: f64; loud: f64; high: f64; beat: f64; open: f64; pace: f64 };
+
+function heard(name: string, t: f64): Heard {
+  const drum = Math.exp(-(t % 0.5) * 7.0);
+  const pace = 1.0;
+  switch (name) {
+    case "quiet":
+      return { low: 0.12, loud: 0.3, high: 0.2, beat: 0.0, open: 0.8, pace };
+    case "drum": {
+      const [low, loud] = [0.25 + 0.7 * drum, 0.4 + 0.3 * drum];
+      return { low, loud, high: 0.1, beat: drum, open: 1.0, pace };
+    }
+    case "loud":
+      return { low: 0.8 + 0.2 * drum, loud: 0.95, high: 0.8, beat: 0.6 * drum, open: 1.0, pace };
+    case "film": {
+      if (t < 2.0) {
+        return heard("quiet", t);
+      }
+      if (t < 7.0) {
+        return heard(t < 4.5 ? "drum" : "loud", t);
+      }
+      // Paused: down softly, then slower and slower, as the element does it.
+      const [was, now] = [heard("loud", 7.4), heard("paused", t)];
+      const k = Math.exp(-(t - 7.0) * 3.0);
+      const slow = 1.0 - Math.min(Math.max((t - 9.0) / 1.0, 0.0), 1.0);
+      return {
+        low: now.low + (was.low - now.low) * k,
+        loud: now.loud + (was.loud - now.loud) * k,
+        high: was.high * k,
+        beat: 0.0,
+        open: now.open + (1.0 - now.open) * k,
+        pace: slow * slow,
+      };
+    }
+    default:
+      return { low: 0.0, loud: 0.1, high: 0.0, beat: 0.0, open: 0.45, pace };
+  }
+}
+
+/** A colour behind it: black, white, or something like hills in the evening. */
+function ground(k: i64, x: f64, y: f64): [f64, f64, f64] {
+  if (k < 2) {
+    return [k as f64, k as f64, k as f64];
+  }
+  const hill = 0.55 + 0.12 * Math.sin(x * 7.0) + 0.05 * Math.sin(x * 17.0 + 1.0);
+  if (y > hill) {
+    const g = 0.5 + 0.5 * Math.sin(x * 90.0) * Math.sin(y * 70.0);
+    return [0.16 + 0.05 * g, 0.24 + 0.10 * g, 0.18 + 0.04 * g];
+  }
+  return [0.45 + 0.4 * y, 0.62 + 0.15 * y, 0.85 - 0.2 * y];
+}
+
+async function save(path: string, width: i64, height: i64, pixels: u8[]) {
+  const f = await openWrite(path);
+  await f.writeBytes(encodePng({ width, height, pixels }));
+  await f.close();
+}
+
+/** What is there of `seen` over each of these grounds, side by side; `high` rows of it. */
+function over(seen: u8[], w: i64, high: i64, grounds: readonly i64[]): u8[] {
+  const wide = w * (grounds.length as i64);
+  const all = new Array<u8>(wide * high * 4).fill(255);
+  for (let k: i64 = 0; k < (grounds.length as i64); k++) {
+    for (let y: i64 = 0; y < high; y++) {
+      for (let x: i64 = 0; x < w; x++) {
+        const from = (y * w + x) * 4;
+        const to = (y * wide + k * w + x) * 4;
+        const [r, g, b] = ground(grounds[k], (x as f64) / (w as f64), (y as f64) / (high as f64));
+        const left = 255.0 - (seen[from + 3] as f64);
+        all[to] = Math.min((seen[from] as f64) + r * left, 255.0) as u8;
+        all[to + 1] = Math.min((seen[from + 1] as f64) + g * left, 255.0) as u8;
+        all[to + 2] = Math.min((seen[from + 2] as f64) + b * left, 255.0) as u8;
+      }
+    }
+  }
+  return all;
+}
+
+function half(all: f64[]): f64 {
+  const sorted = all.toSorted((a, b) => a - b);
+  return sorted.length === 0 ? 0.0 : sorted[(sorted.length as i64) / 2];
+}
+
+async function main() {
+  const folder = process.argv[2] ?? ".";
+  const names =
+    process.argv.length > 3 ? process.argv.slice(3) : ["quiet", "drum", "loud", "paused"];
+  const own = process.env.SHADER;
+  const shader = own === undefined ? FLAMES : readFileSync(own);
+  const rate = parseFloat(process.env.STEPS ?? "60");
+  const [w, h] = [(WIDTH * SCALE) as i32, (HEIGHT * SCALE) as i32];
+  const target = Texture.create(w, h, Format.Rgba8, TextureUse.Target | TextureUse.Read);
+  await mkdir(folder, { recursive: true });
+  for (const name of names) {
+    const film = name === "film";
+    const body = outline(0.0);
+    const fire = new Blaze({ width: WIDTH, height: HEIGHT, room: ROOM, body }, shader);
+    timeGpu(!film);
+    const [steps, pictures]: [f64[], f64[]] = [[], []];
+    const many = (film ? 10.0 : 4.1) * rate;
+    // (A film begins with a fire that burns.)
+    for (let i = film ? -rate : 0.0; i < many; i++) {
+      const at = heard(name, Math.max(i / rate, 0.0));
+      [fire.low, fire.loud, fire.high] = [at.low, at.loud, at.high];
+      [fire.beat, fire.open] = [at.beat, at.open];
+      if (at.pace > 0.0) {
+        fire.step(at.pace / rate);
+      }
+      if (film && i < 0.0) {
+        continue;
+      }
+      fire.draw(target, SCALE);
+      if (film) {
+        const high = (FILMED * SCALE) as i64;
+        const file = `${folder}/${`${i as i64}`.padStart(4, "0")}.png`;
+        await save(file, w as i64, high, over(target.read(), w as i64, high, [0]));
+        continue;
+      }
+      waitForGpu();
+      for (const p of takeGpuTimes()) {
+        // The first few make the pipelines.
+        if (i > 20.0) {
+          (p.name.includes("a step") ? steps : pictures).push(p.ms);
+        }
+      }
+    }
+    if (!film) {
+      const all = over(target.read(), w as i64, h as i64, [0, 1, 2]);
+      await save(`${folder}/fire-${name}.png`, (w as i64) * 3, h as i64, all);
+      const [a, b] = [half(steps), half(pictures)];
+      console.log(
+        `${name}: ${a.toFixed(3)} ms of the GPU for a step, ${b.toFixed(3)} for a picture (half were quicker)`,
+      );
+    }
+    fire.dispose();
+  }
+}
+
+await main();
