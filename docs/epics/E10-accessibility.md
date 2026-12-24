@@ -23,12 +23,14 @@ are kept, without the `aria-`. Where ARIA wants an `id`, a `ref` stands: Velvet 
 | `description` | `aria-description` | more than the name: a hint |
 | `labelledBy`, `describedBy` | the same | a `ref`, or several |
 | `level` | `aria-level` | headings from 1, rows of a tree |
-| `count`, `index` | `aria-setsize`, `aria-posinset` | `count` on the list, `index` on the row, from 0 as in `renderItem` |
+| `count`, `index` | `aria-setsize`, `aria-posinset` | `count` on the list, `index` on the row, from 0 as in `renderItem`. A `List` is a `list` of `listitem`s, unless its `role` is "none". Its rows have no attributes for that, which would cost each that comes into view: `elements.roleOf` and `saysOf` ask the list |
 | `sorted` | `aria-sort` | "ascending", "descending" |
-| `popup` | `aria-haspopup` | "menu", "listbox", "dialog" |
-| `activeItem` | `aria-activedescendant` | a `ref`: the item in question while the focus stays in the field |
+| `multiple` | `aria-multiselectable` | several of what is in it may be chosen |
+| `popup` | `aria-haspopup` | "menu", "listbox", "dialog", "tree", "grid" |
+| `activeItem` | `aria-activedescendant` | a `ref`: the item in question while the focus stays in the field. What has it is looked up when a reader is told, so a `ref` that moves from item to item will do |
 | `live` | `aria-live` | "polite", "assertive"; the roles `status`, `log` and `alert` bring it along |
 | `silent` | `aria-hidden` | it and all in it are for the eye only |
+| `keyShortcuts` | `aria-keyshortcuts` | the keys that do the same, as `keys` takes them: "mod+c". `Menu.Shortcut` gives them to its item, and is `silent` |
 
 **One spelling: `readOnly`,** in core and in the kit. SignalX has both: `readOnly` on its tags, `readonly` on its kit's
 controls, beside `maxlength`. Ours are written `maxLength`, `autoFocus`, `iconOnly`, so `readOnly` is the one that fits, and
@@ -46,6 +48,8 @@ the kit's `RadioGroup`, and who uses them. The old spelling is then an error of 
 // One's own drawing:
 <view role="button" label="Red" onPress={() => pick(RED)} style={swatch(RED)} />
 ```
+
+For later: that a reader can ask for row n of a list or table that doesn't exist yet.
 
 **A table** needs no names of its own: its `count` is its rows, a row's `index` is which one, a row's `count` is its columns
 and a cell's `index` is its column. So rows and columns that don't exist yet are counted too.
@@ -104,6 +108,9 @@ people pay for the tree than those who hear it, and the goals below matter for a
 those nodes anew, compares each with what it sent last, and sends the ones that differ in one call. Boxes count from the
 node around them, so scrolling changes one node and not each row. Ids carry the element's generation: a freed id used again
 is another node.
+
+**Who collects the nodes asks `elements.roleOf(id)` and `elements.saysOf(id)`,** never `role[id]` or `says.of(id)`: a list's
+rows carry neither, and would be silent. Nobody collects them yet.
 
 **100,000 rows of which 30 exist** are 30 nodes. The `List` says `count`, each row its `index`, and the reader "row 412 of
 100,000". `List` gets a `role` ("list" when not said; `Table` and `TreeView` give theirs) and its rows the fitting one. One
@@ -211,7 +218,7 @@ stage.act("button", "Delete", "press");
 | | How it asks | Permission |
 |---|---|---|
 | Mac | calls the `NSAccessibility` methods of our own view, in the test's process | none; VoiceOver stays off |
-| Windows | a UI Automation client on a second thread. *To find out: does it see a window that is hidden?* | none |
+| Windows | a UI Automation client on a second thread. It sees a window that is hidden. And one in another process, as real readers are | none |
 | Linux | a D-Bus session of the test's own with the AT-SPI registry, asked as Zed's test does | none |
 
 **One list of expectations, so that the three can't drift apart.** `packages/a11y` has one tree written by hand, with every
@@ -266,7 +273,10 @@ Tasks 4 to 6 don't wait for core or for each other: the tree written by hand is 
   takes drops; it has to come before the first object too. The calls come while the thread takes messages, so perhaps in the
   middle of a turn: they read the copy and never call Velt.
 - *Notices* only while `UiaClientsAreListening`: focus, changed properties, changed structure, and
-  `UiaRaiseNotificationEvent` for `announce`.
+  `UiaRaiseNotificationEvent` for `announce`. That function stays true when the last reader has gone, so a window is kept up
+  to date until it closes.
+- *Shortcuts,* once `heard.h` has them (version 3): `AcceleratorKey` will get the text as the web has it (`Control+C`), as
+  the W3C's mappings tell browsers. `AccessKey` stays empty. How Narrator reads it a person has still to hear.
 - *Fields:* `ITextProvider` and a range object of our own, `ITextRangeProvider`, the largest part of the work.
 - *Rows that don't exist yet:* the list answers `IItemContainerProvider` with a stand-in for the row, which has
   `IVirtualizedItemProvider`; its `Realize` becomes our action "show it". Asked for the next one (property 0), that works at

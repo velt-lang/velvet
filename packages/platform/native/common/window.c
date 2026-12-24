@@ -23,8 +23,11 @@ static void to_front(vui_window *w) {
   vui_windows = w;
 }
 
+// Its size and place are its own: what it goes back to.
+static int32_t own(const vui_window *w) { return !(w->elsewhere || w->maximised || w->full || w->changing); }
 static void push_size(vui_window *w) {
   vui_event e = vui_event_of(w, VUI_RESIZE);
+  e.a = own(w);
   e.x = w->width;
   e.y = w->height;
   e.z = w->scale;
@@ -40,6 +43,7 @@ void vui_told_size(vui_window *w, double width, double height, double scale) {
   w->height = height;
   w->scale = scale;
   push_size(w);
+  vui_os_heard(w, VUI_HEARD_PLACE);
   if (w->resizing) vui_turn_now(); // the new edge shows once this returns: draw first
   else vui_wake(NULL);
 }
@@ -48,9 +52,11 @@ void vui_told_place(vui_window *w, double x, double y) {
   w->x = x;
   w->y = y;
   vui_event e = vui_event_of(w, VUI_MOVE);
+  e.a = own(w);
   e.x = x;
   e.y = y;
   vui_push(e);
+  vui_os_heard(w, VUI_HEARD_PLACE);
   vui_wake(NULL);
 }
 void vui_told_close(vui_window *w) {
@@ -88,10 +94,12 @@ vui_window *vui_window_open(const char *title, double x, double y, double width,
   if (isnan(w->y)) w->y = 0;
   push_size(w);
   vui_pads_greet(w);
+  vui_os_heard(w, VUI_HEARD_OPENED);
   vui_wake(NULL);
   return w;
 }
 void vui_window_close(vui_window *w) {
+  vui_os_heard(w, VUI_HEARD_CLOSED);
   vui_input_closed(w);
   vui_never(w);
   vui_clipboard_closed(w);
@@ -109,6 +117,7 @@ void vui_window_set_title(vui_window *w, const char *title) {
   free(w->title);
   w->title = copy(title);
   w->on->title(w);
+  vui_os_heard(w, VUI_HEARD_TITLE);
 }
 void vui_window_set_size(vui_window *w, double width, double height) {
   w->on->size(w, fmax(width, w->min_width), fmax(height, w->min_height));
@@ -128,12 +137,26 @@ int32_t vui_window_visible(vui_window *w) { return w->visible && !w->minimised; 
 int32_t vui_window_resizing(vui_window *w) { return w->resizing; }
 void *vui_window_surface(vui_window *w) { return w->on->surface(w); }
 void vui_window_set_position(vui_window *w, double x, double y) { w->on->place(w, x, y); }
+void vui_window_set_maximised(vui_window *w, int32_t on) {
+  w->want_max = !!on;
+  if (w->visible && w->on->maximise && w->maximised != w->want_max) w->on->maximise(w, w->want_max);
+}
+void vui_frame_around(int32_t title_bar, double sides[4]) {
+  const vui_system *on = vui_system_now();
+  sides[0] = sides[1] = sides[2] = sides[3] = 0;
+  if (on && on->around) on->around(title_bar, sides);
+}
+int32_t vui_screens(vui_screen *all, int32_t most) {
+  const vui_system *on = vui_system_now();
+  return on && on->screens ? on->screens(all, most) : 0;
+}
 
 static void settle(vui_window *w);
 static void show(vui_window *w, int visible) {
   w->visible = visible;
   if (!visible) vui_touch_cancel(w);
   w->on->show(w, visible);
+  vui_os_heard(w, VUI_HEARD_SHOWN);
 }
 void vui_window_set_visible(vui_window *w, int32_t visible) {
   w->hide = !visible;
@@ -190,6 +213,7 @@ void vui_told_full(vui_window *w, int on) {
 void vui_told_minimised(vui_window *w, int on) {
   w->minimised = on;
   if (on) vui_touch_cancel(w);
+  vui_os_heard(w, VUI_HEARD_SHOWN);
   settle(w); // full screen may have been asked for meanwhile
 }
 
@@ -319,7 +343,7 @@ int32_t vui_part_at(vui_window *w, double x, double y) {
 }
 void vui_told_maximised(vui_window *w, int on) {
   if (w->maximised == !!on) return;
-  w->maximised = !!on;
+  w->maximised = w->want_max = !!on;
   vui_event e = vui_event_of(w, VUI_MAXIMISED);
   e.a = w->maximised;
   vui_push(e);

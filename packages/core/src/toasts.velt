@@ -1,0 +1,369 @@
+// core: `Toasts`, short messages that come, wait a while and go: which there are, how long each stays, and why one went.
+// What one shows is no matter here: it is given as a function that draws it. `Toast` shows them.
+
+import { signal, Signal } from "velvet-reactive";
+import { Element } from "./jsx-runtime";
+import { Later } from "./later";
+import { Ref, ref, UiElement } from "./ref";
+
+/** What ended one: its time, `Toast.Close`, `Toast.Action`, Escape on it, that it was dragged away, or the program. */
+export type ToastReason = "timeout" | "close" | "action" | "escape" | "swipe" | "program";
+
+/** To who can't see it: "status" waits until one has read on, "alert" interrupts. */
+export type ToastRole = "status" | "alert";
+
+export type ToastOptions = {
+  /** One of the program's own: `create` with that of one that is there changes that one. */
+  id?: string;
+  /** Milliseconds: as long as `Toasts` says when not said. `Infinity`: until it is closed. */
+  duration?: f64;
+  /** "status" when not said. */
+  role?: ToastRole;
+  /** Once, as it goes. */
+  onDismiss?: (why: ToastReason) => void;
+};
+
+export type ToastsOptions = {
+  /** Milliseconds that one stays: 5000 when not said. */
+  duration?: f64;
+  /** So many are seen at once, and the others wait: 5 when not said. */
+  max?: i64;
+};
+
+/** Seconds that one stays at least when the time goes on. */
+const LEAST: f64 = 1.0;
+
+/** `ms` when that is a time, else `other`. */
+function timeOr(ms: f64 | undefined, other: f64): f64 {
+  return ms === undefined || Number.isNaN(ms) ? other : ms;
+}
+
+/** One of them. */
+export class ToastItem {
+  readonly id: string;
+  /** No other of the program has it: an `id` may be used again. */
+  readonly serial: i64;
+  static #made: i64 = 0;
+  /** Milliseconds. */
+  duration: f64;
+  onDismiss: ((why: ToastReason) => void) | undefined = undefined;
+  /** (Core's own.) Its box, once it is shown. */
+  readonly box: Ref<UiElement> = ref<UiElement>();
+  /** Seconds: what is left of its time, and while the time runs, when that is over. */
+  left: f64;
+  ends: f64 = Infinity;
+  #draw: () => Element;
+  #role: ToastRole = "status";
+  /** That it is drawn another way, or says it another way. */
+  readonly #changes: Signal<i64> = signal<i64>(0);
+
+  constructor(id: string, duration: f64, draw: () => Element) {
+    this.id = id;
+    ToastItem.#made += 1;
+    this.serial = ToastItem.#made;
+    this.duration = duration;
+    this.left = duration / 1000.0;
+    this.#draw = draw;
+  }
+
+  get role(): ToastRole {
+    const _ = this.#changes.value;
+    return this.#role;
+  }
+
+  /** What draws it: for a render. (A method that does it would forbid functions of that type as props: docs/velt-gaps.md.) */
+  get drawing(): () => Element {
+    const _ = this.#changes.value;
+    return this.#draw;
+  }
+
+  change(draw: () => Element, role: ToastRole): void {
+    this.#draw = draw;
+    this.#role = role;
+    this.#changes.value = this.#changes.peek() + 1;
+  }
+}
+
+/** Why the time stands still: the pointer is on one, the focus is in one, a finger holds one, the window isn't used. */
+export type ToastHold = "pointer" | "focus" | "drag" | "window";
+
+/**
+ * One place that can show them: a viewport in one window. Of all that a `Toasts` has, one does: that in the window which was
+ * used last. When it is gone another takes over.
+ */
+export class ToastStack {
+  /** The clock of its window. */
+  readonly later: Later;
+  /** Why the time stands still there. */
+  holds: ToastHold[] = [];
+  /** The one that the focus is in. */
+  on: ToastItem | null = null;
+  /** One is about to go. (Given the stack: a function of its own that knew it would keep both for ever.) */
+  readonly leaves: (stack: ToastStack, item: ToastItem) => void;
+  /** Hears what a handler of the app's throws. */
+  readonly fail: (error: Error) => void;
+
+  constructor(
+    later: Later,
+    leaves: (stack: ToastStack, item: ToastItem) => void,
+    fail: (error: Error) => void,
+  ) {
+    this.later = later;
+    this.leaves = leaves;
+    this.fail = fail;
+  }
+}
+
+export class Toasts {
+  readonly serial: i64;
+  static #made: i64 = 0;
+  /** Milliseconds that one stays that doesn't say. */
+  readonly duration: f64;
+  readonly #max: i64;
+  /** The oldest first. */
+  readonly #shown: Signal<ToastItem[]> = signal<ToastItem[]>([]);
+  #waiting: ToastItem[] = [];
+  #serial: i64 = 0;
+  #wakes: i64 = 0;
+  /** Those that can show them. */
+  #stacks: ToastStack[] = [];
+  /** The one that does: null while there is none, and no time goes by. */
+  readonly #front: Signal<ToastStack | null> = signal<ToastStack | null>(null);
+
+  constructor(options: ToastsOptions = {}) {
+    Toasts.#made += 1;
+    this.serial = Toasts.#made;
+    this.duration = timeOr(options.duration, 5000.0);
+    const max = options.max ?? 5;
+    this.#max = max < 1 ? 1 : max;
+  }
+
+  /** Those that are seen, the oldest first. */
+  get shown(): ToastItem[] {
+    return this.#shown.value;
+  }
+
+  /** With those that wait. */
+  get count(): i64 {
+    return (this.#shown.value.length as i64) + (this.#waiting.length as i64);
+  }
+
+  /** Shows what `draw` gives, which is asked in a render. Gives its id. */
+  create(draw: () => Element, options: ToastOptions = {}): string {
+    const known = options.id === undefined ? null : this.#find(options.id);
+    if (known !== null) {
+      this.update(known.id, draw, options);
+      return known.id;
+    }
+    this.#serial += 1;
+    const item = new ToastItem(
+      options.id ?? `toast ${this.#serial}`,
+      timeOr(options.duration, this.duration),
+      draw,
+    );
+    item.onDismiss = options.onDismiss;
+    item.change(draw, options.role ?? "status");
+    this.#waiting.push(item);
+    this.#admit();
+    return item.id;
+  }
+
+  /** Another look for one that is there. With a `duration` its time begins anew. */
+  update(id: string, draw: () => Element, options: ToastOptions = {}): void {
+    const item = this.#find(id);
+    if (item === null) {
+      return;
+    }
+    item.change(draw, options.role ?? item.role);
+    item.onDismiss = options.onDismiss ?? item.onDismiss;
+    if (options.duration !== undefined) {
+      item.duration = timeOr(options.duration, this.duration);
+      item.left = item.duration / 1000.0;
+      item.ends =
+        this.#runs && this.#shown.peek().includes(item) ? this.#now + item.left : Infinity;
+      this.#wake();
+    }
+  }
+
+  has(id: string): bool {
+    return this.#find(id) !== null;
+  }
+
+  /** It goes; all of them when no `id` is given. */
+  dismiss(id: string | null = null, why: ToastReason = "program"): void {
+    if (id === null) {
+      // (Each that goes makes room for one that waits, whose turn comes then.)
+      for (const item of [...this.#shown.peek(), ...this.#waiting]) {
+        this.#end(item, why);
+      }
+      return;
+    }
+    const item = this.#find(id);
+    if (item !== null) {
+      this.#end(item, why);
+    }
+  }
+
+  /** (Of `stack`.) The time stands still for all while there is a reason, and then goes on with what was left. */
+  hold(stack: ToastStack, why: ToastHold, on: bool): void {
+    if (stack.holds.includes(why) === on) {
+      return;
+    }
+    this.#stop();
+    stack.holds = on ? [...stack.holds, why] : stack.holds.filter((h) => h !== why);
+    this.#go();
+  }
+
+  /** (In a render.) Is `stack` the one that shows them? */
+  isIn(stack: ToastStack): bool {
+    return this.#front.value === stack;
+  }
+
+  /** `stack` can show them. */
+  enter(stack: ToastStack): void {
+    this.#stacks = [...this.#stacks, stack];
+    if (this.#front.peek() === null) {
+      this.#show(stack);
+    }
+  }
+
+  /** `stack` is in the window that is used now. */
+  take(stack: ToastStack): void {
+    if (this.#front.peek() !== stack) {
+      this.#show(stack);
+    }
+  }
+
+  /** `stack` ends. */
+  leave(stack: ToastStack): void {
+    this.#stacks = this.#stacks.filter((s) => s !== stack);
+    if (this.#front.peek() === stack) {
+      this.#show(this.#stacks.at(-1) ?? null);
+    }
+  }
+
+  #show(stack: ToastStack | null): void {
+    this.#stop();
+    const old = this.#front.peek();
+    if (old !== null) {
+      // Nothing of them is there any more that a pointer could be on.
+      old.holds = old.holds.filter((h) => h === "window");
+      old.on = null;
+    }
+    this.#front.value = stack;
+    this.#go();
+  }
+
+  get #runs(): bool {
+    return this.#front.peek()?.holds.length === 0;
+  }
+
+  get #now(): f64 {
+    return this.#front.peek()?.later.now ?? 0.0;
+  }
+
+  #find(id: string): ToastItem | null {
+    return this.#shown.peek().find((i) => i.id === id) ??
+      this.#waiting.find((i) => i.id === id) ??
+      null;
+  }
+
+  /** Those that wait come, as far as there is room. */
+  #admit(): void {
+    const shown = this.#shown.peek().slice();
+    while (this.#waiting.length > 0 && (shown.length as i64) < this.#max) {
+      const item = this.#waiting[0];
+      this.#waiting = this.#waiting.slice(1);
+      item.ends = this.#runs ? this.#now + item.left : Infinity;
+      shown.push(item);
+    }
+    if (shown.length !== this.#shown.peek().length) {
+      this.#shown.value = shown;
+      this.#wake();
+    }
+  }
+
+  #end(item: ToastItem, why: ToastReason): void {
+    const shown = this.#shown.peek();
+    if (this.#waiting.includes(item)) {
+      this.#waiting = this.#waiting.filter((i) => i !== item);
+    } else if (!shown.includes(item)) {
+      // Who heard that another one goes has closed this one meanwhile.
+      return;
+    } else {
+      const front = this.#front.peek();
+      if (front !== null) {
+        front.leaves(front, item);
+      }
+      this.#shown.value = shown.filter((i) => i !== item);
+      this.#admit();
+      this.#wake();
+    }
+    const told = item.onDismiss;
+    try {
+      told?.(why);
+    } catch (e) {
+      const front = this.#front.peek();
+      if (front === null) {
+        throw e;
+      }
+      front.fail(e);
+    }
+  }
+
+  #stop(): void {
+    if (this.#runs) {
+      const now = this.#now;
+      for (const item of this.#shown.peek()) {
+        item.left = item.ends - now;
+        item.ends = Infinity;
+      }
+    }
+    this.#sleep();
+  }
+
+  #go(): void {
+    if (this.#runs) {
+      const now = this.#now;
+      for (const item of this.#shown.peek()) {
+        // (One that is shorter than that by itself stays no longer than it says.)
+        const least = Math.min(LEAST, item.duration / 1000.0);
+        item.ends = now + Math.max(item.left, least);
+      }
+      this.#wake();
+    }
+  }
+
+  #sleep(): void {
+    if (this.#wakes !== 0) {
+      this.#front.peek()?.later.cancel(this.#wakes);
+      this.#wakes = 0;
+    }
+  }
+
+  /** Once, when the next one's time is over. */
+  #wake(): void {
+    this.#sleep();
+    let next = Infinity;
+    for (const item of this.#shown.peek()) {
+      next = Math.min(next, item.ends);
+    }
+    const later = this.#front.peek()?.later;
+    if (later !== undefined && next < Infinity) {
+      this.#wakes = later.after(next - later.now, () => {
+        this.#wakes = 0;
+        this.#over();
+      });
+    }
+  }
+
+  #over(): void {
+    const now = this.#now;
+    for (const item of this.#shown.peek()) {
+      if (item.ends <= now) {
+        this.#end(item, "timeout");
+      }
+    }
+    this.#wake();
+  }
+}

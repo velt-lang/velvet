@@ -1,0 +1,183 @@
+// scene3d: passes of the app's own at the end of a picture, on its light and on its colours; and light as it is.
+
+import { describe, expect, it } from "velt/test";
+import { Format, Texture, TextureUse } from "velvet-gpu";
+import {
+  Bloom,
+  Camera,
+  Effect,
+  Geometry,
+  Material,
+  Renderer,
+  rgb,
+  ToneMap,
+  vec3,
+  Watch,
+  World,
+} from "../src/lib";
+import { Canvas, pixel, solid } from "./canvas";
+
+function eye(...after: Effect[]): Camera {
+  const position = vec3(0.0, 0.0, 5.0);
+  return new Camera({ height: 2.0, position, toneMap: ToneMap.None, after });
+}
+
+/** A wall of one light, `much` times white. */
+function glowing(much: f64, width: f64 = 2.0): World {
+  const world = new World();
+  const material = new Material({
+    color: rgb(0x000000),
+    unlit: false,
+    emissive: rgb(0xffffff),
+    emissiveIntensity: much,
+    roughness: 1.0,
+  });
+  world.sky = null;
+  world.add({ geometry: Geometry.plane(width, 2.0), material });
+  return world;
+}
+
+const HALF =
+  "fn effect(uv: vec2f, my: Values) -> vec4f { return textureSample(picture, clamped, uv) * my.much; }";
+/** The same, but it covers as much as before. */
+const LESS = HALF.replace("* my.much", "* vec4f(vec3f(my.much), 1.0)");
+
+describe("an effect", () => {
+  it("is on light, which can be over white, or on the colours of the screen", () => {
+    const [world, canvas] = [glowing(2.0), new Canvas(8)];
+    const at = (...after: Effect[]) => pixel(canvas.picture(world, eye(...after)), 4, 4);
+    expect(at()).toBe("255,255,255,255");
+    const of = (on: "light" | "picture", much: f64): Effect => {
+      return new Effect({ name: "less", on, values: { much }, wgsl: LESS });
+    };
+    // Of 2 there is 0.3 left, which is 149 of 255; 0.4 of the colour white is 102.
+    expect(at(of("light", 0.15))).toBe("149,149,149,255");
+    expect(at(of("picture", 0.4))).toBe("102,102,102,255");
+    // Both, and more than one of each, in their order.
+    expect(at(of("light", 0.5), of("picture", 0.4), of("light", 0.5))).toBe("75,75,75,255");
+    expect(at(of("picture", 0.4), of("picture", 0.5))).toBe("51,51,51,255");
+    expect(at()).toBe("255,255,255,255");
+  });
+
+  it("has values that change without a new pipeline, the time, its size and textures", () => {
+    const world = glowing(0.0);
+    const shows = (code: string, name: string = "shows") => new Effect({
+      name,
+      values: { a: 0.25, tint: rgb(0x808080) },
+      textures: { green: solid(0, 255, 0) },
+      wgsl: `fn effect(uv: vec2f, my: Values) -> vec4f { return vec4f(${code}, 1.0); }`,
+    });
+    const canvas = new Canvas(8);
+    const at = (e: Effect) => pixel(canvas.picture(world, eye(e)), 4, 4);
+    const e = shows("vec3f(my.a, my.tint.g, 0.0)");
+    expect(at(e)).toBe("64,55,0,255");
+    e.setValue("a", 1.0);
+    expect(at(e)).toBe("255,55,0,255");
+    expect(() => e.setValue("b", 1.0)).toThrow('has no value "b"');
+    expect(at(shows("textureSample(green, repeating, uv).rgb"))).toBe("0,255,0,255");
+    expect(at(shows("vec3f(vec2f(size == vec2f(8.0)), 1.0)"))).toBe("255,255,255,255");
+    // (Not a half: that lies between 127 and 128, and cards take the one or the other.)
+    world.time = 0.4;
+    expect(at(shows("vec3f(time)"))).toBe("102,102,102,255");
+    expect(() => shows("nothing")).toThrow("shows, ");
+    expect(() => shows("nothing", "new")).toThrow("new (effect):1:");
+    const none = () => new Effect({ name: "none", wgsl: "fn other() {}" });
+    expect(none).toThrow("fn effect(uv: vec2f, my: Values) -> vec4f");
+  });
+
+  it("goes with bloom, with a smaller picture, and with a target that takes light", () => {
+    const world = glowing(1.0);
+    const on = (k: "light" | "picture", much: f64) => new Effect({
+      name: "less",
+      on: k,
+      values: { much },
+      wgsl: LESS,
+    });
+    // Bloom adds nothing in the middle of an even wall but what it spreads: with it the light is more.
+    const canvas = new Canvas(64);
+    const at = (camera: Camera): i64 => {
+      const p = canvas.picture(world, camera);
+      return p.pixels[(32 * 64 + 32) * 4] as i64;
+    };
+    const camera = eye(on("light", 0.3));
+    const without = at(camera);
+    camera.bloom = new Bloom({ strength: 0.5, threshold: 0.0 });
+    expect(`${without} ${at(camera) > without + 20}`).toBe("149 true");
+    camera.after = [on("picture", 0.4)];
+    expect(at(camera)).toBe(102);
+    canvas.renderer.scale = 0.5;
+    expect(at(camera)).toBe(102);
+    const target = Texture.create(8, 8, Format.Rgba8Srgb, TextureUse.Target | TextureUse.Read);
+    const renderer = new Renderer({ format: Format.Rgba8Srgb });
+    renderer.render(world, eye(on("picture", 0.4)), target);
+    expect(target.read()[0]).toBe(102);
+  });
+
+  it("keeps what it runs in for cameras in turn, until nobody uses it", () => {
+    const [world, canvas] = [glowing(1.0), new Canvas(8)];
+    const of = (much: f64): Effect => new Effect({ name: "less", values: { much }, wgsl: LESS });
+    // A screen in three parts: two with effects of their own, one without.
+    const [a, b, none] = [eye(of(0.4)), eye(of(0.2), of(0.6)), eye()];
+    const at = (camera: Camera): string => pixel(canvas.picture(world, camera), 4, 4);
+    for (let i = 0; i < 6; i++) {
+      expect(`${at(a)} ${at(b)} ${at(none)}`).toBe("102,102,102,255 31,31,31,255 255,255,255,255");
+    }
+    // (One that was used once goes when the next but one is made, so the first two may be made twice.)
+    expect(canvas.renderer.chainsMade <= 4).toBe(true);
+    const made = canvas.renderer.chainsMade;
+    at(a);
+    at(b);
+    expect(canvas.renderer.chainsMade).toBe(made);
+    for (let i = 0; i < 600; i++) {
+      canvas.draw(world, a);
+    }
+    at(b);
+    expect(canvas.renderer.chainsMade).toBe(made + 1);
+  });
+
+  it("draws again when it changed, and with the time if it reads that", () => {
+    const wgsl = "fn effect(uv: vec2f, my: Values) -> vec4f { return vec4f(my.much TIME); }";
+    for (const reads of [false, true]) {
+      const e = new Effect({
+        name: "watched",
+        values: { much: 0.5 },
+        wgsl: wgsl.replace("TIME", reads ? "* time" : ""),
+      });
+      const [world, camera, watch] = [glowing(1.0), eye(e), new Watch()];
+      const draws = (): bool => {
+        const now = watch.changed(world, camera);
+        watch.drawn(world, camera);
+        return now;
+      };
+      expect(`${draws()} ${draws()}`).toBe("true false");
+      e.setValue("much", 0.25);
+      expect(draws()).toBe(true);
+      world.time += 1.0;
+      expect(draws()).toBe(reads);
+      camera.after = [];
+      expect(`${draws()} ${draws()}`).toBe("true false");
+    }
+  });
+});
+
+describe("a linear renderer", () => {
+  it("gives light as it is, over white too, and before its background", () => {
+    const use = TextureUse.Target | TextureUse.Read;
+    const target = Texture.create(8, 8, Format.Rgba16f, use);
+    const renderer = new Renderer({ linear: true });
+    const world = glowing(4.0, 1.0);
+    world.background = rgb(0x808080);
+    const camera = eye();
+    camera.toneMap = ToneMap.Film;
+    renderer.render(world, camera, target);
+    const bytes = target.read();
+    // Half floats: 4 is 0x4400, 1 is 0x3c00; the background as light is 0.2158.
+    const at = (x: i64) => {
+      const i = (4 * 8 + x) * 8;
+      return `${bytes[i + 1]} ${bytes[i]} ${bytes[i + 7]}`;
+    };
+    expect(at(4)).toBe("68 0 60");
+    expect(at(0).startsWith("50 ")).toBe(true);
+    expect(() => new Renderer({ linear: true, format: Format.Bgra8 })).toThrow("Rgba16f");
+  });
+});

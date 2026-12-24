@@ -1,4 +1,4 @@
-// As much of WGSL as a pipeline's description must agree with (none.c): its functions, its resources, and
+// As much of WGSL as a pipeline's description must agree with (none/): its functions, its resources, and
 // which functions use which. Types, expressions and names inside functions are not looked at.
 #ifndef VGPU_WGSL_H
 #define VGPU_WGSL_H

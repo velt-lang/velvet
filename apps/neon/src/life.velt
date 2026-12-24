@@ -12,6 +12,7 @@ import {
   Material,
   Model,
   ModelInstance,
+  ModelNode,
   Object3D,
   rgb,
   World,
@@ -24,6 +25,7 @@ import { Kit, Lamp } from "./kit";
 import { Mould } from "./mould";
 import { COATS, DOMES, HAIR, SKINS, umbrella } from "./people";
 import { Shine } from "./shine";
+import { Sight } from "./sight";
 import { Doing, Steps } from "./steps";
 import { Drive } from "./stir";
 import { KERB } from "./street";
@@ -84,6 +86,9 @@ const TALL = 1.74;
 /** How heads turn: all models look along -z. */
 const LOOKS: LookAtOptions = { limit: 1.1, speed: 2.4, front: vec3(0.0, 0.0, -1.0) };
 
+/** How far a lamp in an umbrella shines. */
+const GLOWS = 1.8;
+
 /** How much light of the place is all over somebody, and how bright the lamp is that draws their edge. */
 const FILL = 0.16;
 const EDGE = 1.1;
@@ -91,10 +96,19 @@ const EDGE = 1.1;
 /** One of the city's own figures. */
 function own(model: Model, clips: [string, string]): Cast {
   const looks = [Bone.Head as i64];
-  return { name: "", model, clips, pace: PACE, bones: 14, looks, start: null, stops: [] };
+  return { name: "", model, clips, pace: PACE, looks, start: null, stops: [] };
+}
+
+/** Only a model's bones, to be moved where nobody looks. */
+function bare(model: Model): Model {
+  const nodes = model.nodes.map((n): ModelNode => ({ ...n, parts: [], skin: -1 }));
+  return new Model(nodes, model.clips);
 }
 
 export class Person {
+  /** Where they are and move, on the stage: a world that is never drawn, so nothing there is worked out for a picture. */
+  readonly acts: ModelInstance;
+  /** The same one in the street, as it was in the last picture that they were in. */
   readonly shown: ModelInstance;
   /** The same one in the world that the wet ground shows. */
   readonly mirrored: ModelInstance;
@@ -119,6 +133,10 @@ export class Person {
   /** Turns neck and head to whom they look at. */
   readonly looks: LookAt;
   inMirror: bool = true;
+  /** Whether the last picture could have any of them in it. */
+  seen: bool = true;
+  /** How far the lamp in their umbrella shines, if it has one: hidden with them it would go out. */
+  glows: f64 = 0.0;
   /** Materials that nobody else wears: they take the colour of the place. */
   readonly worn: readonly Material[];
   /** Stands beside them where most of the light comes from, a little behind: it draws their edge. */
@@ -132,6 +150,7 @@ export class Person {
   constructor(
     number: i64,
     cast: Cast,
+    stage: World,
     world: World,
     mirror: World,
     at: Vec3,
@@ -149,7 +168,8 @@ export class Person {
     this.number = number;
     this.shown = model.addTo(world, { position: at, rotation, scale, castsShadow: false });
     this.mirrored = model.addTo(mirror, { position: at, rotation, scale, castsShadow: false });
-    this.animator = new Animator(world, this.shown);
+    this.acts = bare(model).addTo(stage, { position: at, rotation, scale });
+    this.animator = new Animator(stage, this.acts);
     this.looks = this.animator.add(new LookAt(cast.looks, LOOKS));
     this.at = at;
     this.yaw = yaw;
@@ -163,6 +183,12 @@ export class Person {
 
 export class Life {
   readonly people: Person[] = [];
+  /**
+   * Where all of them move; it is never drawn. In the street it would cost: an Animator that was told where its model stands
+   * puts the root there in each step, as its layers look from there, and the world then works out all the bones and the skin
+   * below it, also of somebody hidden and also in the same place.
+   */
+  readonly #stage: World = new World();
   readonly #world: World;
   readonly #mirror: World;
   readonly #chance: Chance;
@@ -258,10 +284,11 @@ export class Life {
         const rod = who !== null ? poles : glows ? sticks[k] : plain;
         this.#carry(p, on, rod, glows ? kit.tubes : kit.steel);
         if (glows) {
+          p.glows = GLOWS;
           const light = Light.point({
             color: rgb([Hue.teal, Hue.magenta, Hue.cyan][k]),
             intensity: 0.5,
-            range: 1.8,
+            range: GLOWS,
           });
           world.add({ light, position: (grip + peak) * 0.5, parent: p.shown.objects[on] });
         }
@@ -310,7 +337,19 @@ export class Life {
     worn: readonly Material[],
   ): Person {
     const n = this.people.length as i64;
-    const p = new Person(n, cast, this.#world, this.#mirror, at, yaw, size, cruise, beside, worn);
+    const p = new Person(
+      n,
+      cast,
+      this.#stage,
+      this.#world,
+      this.#mirror,
+      at,
+      yaw,
+      size,
+      cruise,
+      beside,
+      worn,
+    );
     this.people.push(p);
     return p;
   }
@@ -399,11 +438,15 @@ export class Life {
     }
   }
 
-  /** Puts all into the worlds, `t` of the way from the last step but one to the last, `seconds` after the last picture. */
-  show(t: f64, seconds: f64, eye: Vec3): void {
+  /**
+   * Puts all into the worlds, `t` of the way from the last step but one to the last, `seconds` after the last picture.
+   * `sight`: the one picture that is drawn next, from both worlds; nobody who isn't in it gets their bones written, and
+   * they are hidden. null: any may be drawn, so all are there.
+   */
+  show(t: f64, seconds: f64, eye: Vec3, sight: Sight | null = null): void {
     this.#picture += 1;
     for (let i: i64 = 0; i < (this.people.length as i64); i++) {
-      this.#show(i, t, seconds, eye);
+      this.#show(i, t, seconds, eye, sight);
     }
   }
 
@@ -594,24 +637,43 @@ export class Life {
     p.animator.advance(seconds);
   }
 
-  #show(i: i64, t: f64, seconds: f64, eye: Vec3): void {
+  #show(i: i64, t: f64, seconds: f64, eye: Vec3, sight: Sight | null): void {
     const p = this.people[i];
-    const [w, m] = [this.#world, this.#mirror];
-    p.animator.show(t);
-    const at = w.position(p.shown.root);
+    const [s, w, m] = [this.#stage, this.#world, this.#mirror];
+    // Nobody here throws a shadow (`castsShadow: false`), so who is in neither the picture nor the wet ground is nowhere.
+    // Should they throw some one day, whose shadow falls into the picture counts as seen.
+    const wet = (p.at - eye).length() < NEAR + 1.0;
+    const seen = sight === null || sight.sees(p.at, p.glows) || (wet && sight.mirrors(p.at));
+    const was = p.seen;
+    if (seen !== was) {
+      p.seen = seen;
+      // Hidden, as their old pose would be in another place than they are.
+      w.setVisible(p.shown.root, seen);
+    }
+    if (seen) {
+      p.animator.show(t);
+    }
+    const [at, turn] = [s.position(p.acts.root), s.rotation(p.acts.root)];
+    if (seen) {
+      w.setPlace(p.shown.root, at, turn);
+      for (let n: i64 = 0; n < (p.acts.objects.length as i64); n++) {
+        const o = p.acts.objects[n];
+        w.setPlace(p.shown.objects[n], s.position(o), s.rotation(o));
+      }
+    }
     const far = (at - eye).length();
     this.#lighten(i, at, seconds, eye, far);
-    const near = far < NEAR;
+    const near = seen && far < NEAR && (sight === null || sight.mirrors(p.at));
     if (near !== p.inMirror) {
       p.inMirror = near;
       m.setVisible(p.mirrored.root, near);
     }
     if (near) {
-      // What the wet ground shows is the same moment.
-      m.setPlace(p.mirrored.root, at, w.rotation(p.shown.root));
-      for (let n: i64 = 0; n < p.cast.bones; n++) {
-        const o = p.shown.objects[n];
-        m.setPlace(p.mirrored.objects[n], w.position(o), w.rotation(o));
+      // What the wet ground shows is the same moment, of all of them: which nodes move is another in each file.
+      m.setPlace(p.mirrored.root, at, turn);
+      for (let n: i64 = 0; n < (p.acts.objects.length as i64); n++) {
+        const o = p.acts.objects[n];
+        m.setPlace(p.mirrored.objects[n], s.position(o), s.rotation(o));
       }
     }
   }

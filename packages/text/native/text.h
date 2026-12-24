@@ -1,5 +1,5 @@
 // The text layer's C API, for Velt: a string becomes glyphs in lines, and a glyph becomes pixels. Common code for every OS
-// (text.c, lines.c), over what each OS gives (system.h, which also says what a point, a face and a grapheme are). Any
+// (text.c, kept.c), over what each OS gives (system.h, which also says what a point, a face and a grapheme are). Any
 // thread may call it.
 #ifndef VTEXT_H
 #define VTEXT_H
