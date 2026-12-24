@@ -109,21 +109,10 @@ the tag again, and does nothing when it isn't sure.
    each plain value where it stands. Not the whole tree. *For step 1.*
 3. **`velt dev` tells the program that new code is in.** Today it can't know, and shows it only when it happens to render. *For
    step 2.*
-4. **A text carried over a new start** (below). *For step 2.*
+4. **A text carried over a new start.** *For step 2.*
 5. **A reload of the gallery that works, and a quicker one.** The crash is known to Velt and being mended. *For step 2.*
 
-**The new start.** Some edits can't be swapped, and one of a constant at the top of a file, as our styles often are, lets the
-state of *all* modules begin anew. State by module would be best and isn't planned; Velt offers a hook that runs before. **Is
-that enough? Yes, if it gives this:**
-
-- `onRestart(save: () => string)` from `velt/dev`: called on the main thread between two events, for *every* new start (a
-  changed type or `main` too), with time to answer. `carried(): string | null` gives the text to the next version, once.
-- For a program that has asked for this, "all modules begin anew" is a new start as well: a new process, `main` from its
-  beginning. In the same process the old `main`, its timers and its window would go on beside the new tables, which is today's
-  panic.
-- What we put in: the window's place and size, what was scrolled and focused, and the signals' values, by component and order,
-  as far as JSON has them. The tree is made anew from that. What isn't JSON, a texture or a song that plays, begins again. The
-  window closes and opens at the same place: a blink, no loss.
+Exactly what we ask in 1, 2 and 4 is in the appendix. 4 is enough for us, though state by module would be better: Velt doesn't plan it.
 
 ## 3. Seeing a change at once
 
@@ -297,3 +286,54 @@ from design programs.
 - **An app that doesn't use it pays nothing.** The tools are a package of their own; `velt build` never takes the development
   runtime. The proof is a test, as in E20: hello is built with and without the package in its workspace, and no name of it is
   in the program, and its size is the same. The level's reader is a small package that only games with such levels import.
+
+## Appendix: what we ask of Velt, exactly
+
+### 1. A tag's place, in `velt dev`
+
+One more argument for `jsx` and `jsxComponent` in the development runtime, a constant text: the file, the declaration at its top
+that the tag is in, and the tag's number there in the order of the source, `"src/buttons.velt#Buttons:7"`.
+
+- An edit above changes no argument. A tag added or taken out changes only those after it in the same declaration, which is
+  compiled again anyway. For us it is better, too: what was put over a tag stays there when lines move.
+- `fileName`, `lineNumber` and `columnNumber`, as TypeScript gives them, would do as well.
+- `velt build` takes `jsx-runtime` as today: nothing of this is in a shipped program.
+
+### 2. The tags of a file: `velt syntax tags --json <file>`
+
+Parsing only: no types, no other files. All tags of the file as a flat list. `at` is from and to, in bytes of UTF-8, the end not
+included.
+
+```json
+{ "file": "src/buttons.velt", "tags": [
+  { "place": "Buttons:7", "name": "view", "parent": "Buttons:6", "at": [1204, 1391], "nameAt": [1205, 1209],
+    "within": "always",
+    "attributes": [
+      { "name": "style", "at": [1210, 1262], "value": { "kind": "object", "at": [1217, 1261], "fields": [
+        { "name": "gap", "at": [1219, 1228], "value": { "kind": "number", "at": [1224, 1228] } },
+        { "name": "color", "at": [1230, 1251], "value": { "kind": "call", "at": [1237, 1251], "name": "rgb",
+          "args": [{ "kind": "number", "at": [1241, 1249] }] } }] } }],
+    "texts": [{ "at": [1263, 1267] }] }] }
+```
+
+- `within`: `"always"`; `"choice"`, in `?:`, `&&`, `||` or `??`; `"loop"`, in a function that is given to a call, as `map`'s is.
+- `kind`: `number` with its sign, `string` with its quotes, `bool`, `null`, `absent` (an attribute without a value), `object`,
+  `array`, `call` (a plain name and its `args`), `name`, `spread`, and `other`: a function, arithmetic, `props.x`. Of `other` only
+  the place is needed. A `name` that is a `const` at the top of the same file has `declared`, its value in the same form.
+- A file that doesn't parse: exit 1, and the diagnostics as `velt check --json` gives them.
+- Aim: under 50 ms a file. Reading from the standard input would be good, for a file that isn't saved.
+- Not asked: writing. We replace from `at` to `at` ourselves, then run `velt fmt`.
+
+### 3. The hook for a new start
+
+Some edits can't be swapped, and one of a constant at the top of a file, as our styles often are, lets the state of *all* modules
+begin anew. What the hook must give, in `velt/dev`:
+
+- `onRestart(save: () => string)`: called on the main thread between two events, for *every* new start (a changed type or `main`,
+  too), with time to answer. `carried(): string | null` gives that text to the next version, once.
+- For a program that has asked for this, "all modules begin anew" is a new start as well: a new process, `main` from its
+  beginning. In the same process the old `main`, its timers and its window would go on beside the new tables, which is today's
+  panic.
+- What we put in: the window's place and size, what was scrolled and focused, and the signals' values, by component and order,
+  as far as JSON has them. The tree is made anew from that. What isn't JSON, a texture or a song that plays, begins again. The
+  window closes and opens at the same place: a blink, no loss.
