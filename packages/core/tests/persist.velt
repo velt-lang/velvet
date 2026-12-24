@@ -227,25 +227,29 @@ describe("persist", () => {
     "writes half a second after the last change, and two after the first at the latest",
     async () => {
       await within(async (root) => {
-        const [clock, after] = [pace.now, pace.after];
+        const clock = pace.now;
+        const after = pace.after;
         let now = 100.0;
-        const timers: { at: f64; fn: () => void }[] = [];
+        // There is one timer at a time; less than 0: none.
+        let due = -1.0;
+        let fire = (): void => {};
         pace.now = () => now;
         pace.after = (ms, fn) => {
-          timers.push({ at: now + ms, fn: () => fn() });
+          expect(due < 0.0).toBe(true);
+          due = now + ms;
+          fire = fn;
+          return () => {
+            due = -1.0;
+          };
         };
         const life = scope();
         const s = life.run(() => persist<Settings>("app", defaults(), { folder: root }));
-        /** Goes on to `to`, with all timers on the way. */
+        /** Goes on to `to`, with the timers on the way. */
         const go = async (to: f64): Promise<string> => {
-          for (;;) {
-            const next = timers.findIndex((t) => t.at <= to);
-            if (next < 0) {
-              break;
-            }
-            const [t] = timers.splice(next, 1);
-            now = Math.max(now, t.at);
-            t.fn();
+          while (due >= 0.0 && due <= to) {
+            now = Math.max(now, due);
+            due = -1.0;
+            fire();
           }
           now = to;
           // (What it began to write is done when nothing is on its way.)
@@ -263,7 +267,8 @@ describe("persist", () => {
           flush();
           seen.push(await go(700.0 + (i as f64) * 100.0));
         }
-        [pace.now, pace.after] = [clock, after];
+        pace.now = clock;
+        pace.after = after;
         life.dispose();
         await saved();
         const distinct = seen.filter((t, i) => i === 0 || seen[i - 1] !== t);
@@ -271,6 +276,92 @@ describe("persist", () => {
       });
     },
   );
+
+  it("writes one after the other, also when several ask at once", async () => {
+    await within(async (root) => {
+      const write = pace.write;
+      const [ends, wrote]: [(() => void)[], string[]] = [[], []];
+      let [running, together] = [0, 0];
+      pace.write = async (_folder, _order, changes) => {
+        running += 1;
+        together = Math.max(together, running) as i32;
+        wrote.push(changes.map((c) => `${c.name} ${c.json}`).join());
+        await new Promise<void>((resolve) => {
+          ends.push(() => resolve());
+        });
+        running -= 1;
+        return "";
+      };
+      const life = scope();
+      const s = life.run(() => persist<Settings>("app", defaults(), { folder: root }));
+      const turns = async (n: i64): Promise<void> => {
+        for (let i: i64 = 0; i < n; i++) {
+          await new Promise<void>((resolve) => {
+            setTimeout(() => resolve(), 1);
+          });
+        }
+      };
+      s.count = 11;
+      const all = [saved(), saved(), saved()];
+      // While the first is written, another change, and several that ask.
+      await turns(3);
+      s.count = 12;
+      all.push(saved(), saved(), saved());
+      // Each write ends only when all that could begin beside it has.
+      for (let n = 0; n < 6; n++) {
+        await turns(3);
+        const end = ends.shift();
+        if (end !== undefined) {
+          end();
+        }
+      }
+      await Promise.all(all);
+      pace.write = write;
+      life.dispose();
+      expect(`${together} at once: ${wrote.join("; ")}`).toBe("1 at once: count 11; count 12");
+    });
+  });
+
+  it("has null again where that isn't the default", async () => {
+    await within(async (root) => {
+      type Some = { a: f64 | null; b: string };
+      const seen: string[] = [];
+      for (const sets of [true, false]) {
+        const life = scope();
+        const s = life.run(() => persist<Some>("app", { a: 0.5, b: "b" }, { folder: root }));
+        seen.push(`${s.a}`);
+        if (sets) {
+          s.a = null;
+        }
+        await saved();
+        life.dispose();
+      }
+      expect(seen.join()).toBe("0.5,null");
+      expect(JSON.parseValue(readFileSync(file(root))).stringify()).toBe(`{"a":null}`);
+    });
+  });
+
+  it("leaves no timer behind once all is written", async () => {
+    await within(async (root) => {
+      const after = pace.after;
+      let set = 0;
+      pace.after = (_ms, _fn) => {
+        set += 1;
+        return () => {
+          set -= 1;
+        };
+      };
+      const life = scope();
+      const s = life.run(() => persist<Settings>("app", defaults(), { folder: root }));
+      s.count = 4;
+      flush();
+      const before = set;
+      await saved();
+      pace.after = after;
+      life.dispose();
+      expect(`${before} ${set}`).toBe("1 0");
+    });
+  });
 
   it(
     "gives what was set last to one that comes right after, and refuses a second beside it",

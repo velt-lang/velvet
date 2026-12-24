@@ -8,12 +8,26 @@ import { Change, put } from "./settings-file";
 const SOON: f64 = 500.0;
 const LATEST: f64 = 2000.0;
 
-/** The clock and the timer that all keepers go by. Tests have their own. */
+/** Puts them into the file; gives what went wrong, or "". */
+async function tried(folder: string, order: string[], changes: Change[]): Promise<string> {
+  try {
+    // Elsewhere: having the system put a file on the disk may take longer than a picture.
+    await spawn(put(folder, order, changes), { worker: workerCount() - 1 });
+    return "";
+  } catch (e) {
+    return (e as Error).message;
+  }
+}
+
+/** The clock and the timer that all keepers go by, and who writes. Tests have their own. */
 export class Pace {
   now: () => f64 = () => performance.now();
-  after: (ms: f64, fn: () => void) => void = (ms, fn) => {
-    const _ = setTimeout(fn, Math.ceil(ms) as i64);
+  /** Gives what takes the timer back. */
+  after: (ms: f64, fn: () => void) => () => void = (ms, fn) => {
+    const timer = setTimeout(fn, Math.ceil(ms) as i64);
+    return () => clearTimeout(timer);
   };
+  write: (folder: string, order: string[], changes: Change[]) => Promise<string> = tried;
 }
 
 export const pace: Pace = new Pace();
@@ -43,7 +57,8 @@ export class Keeper {
   /** When the first and the last change came that no write has taken yet; less than 0: there is none. */
   #first: f64 = -1.0;
   #last: f64 = 0.0;
-  #waits: bool = false;
+  /** Takes back the timer that is set, if one is. */
+  #unset: (() => void) | null = null;
   #writing: Promise<void> | null = null;
   /** What was said last about a write that failed or a value that can't be kept: it isn't said each time. */
   #said: string = "";
@@ -69,15 +84,11 @@ export class Keeper {
   }
 
   #wait(): void {
-    if (this.#waits) {
+    if (this.#unset !== null) {
       return;
     }
-    this.#waits = true;
-    pace.after(Math.max(this.#due() - pace.now(), 0.0), () => {
-      this.#waits = false;
-      if (this.#first < 0.0) {
-        return;
-      }
+    this.#unset = pace.after(Math.max(this.#due() - pace.now(), 0.0), () => {
+      this.#unset = null;
       if (pace.now() < this.#due()) {
         this.#wait();
       } else {
@@ -88,15 +99,19 @@ export class Keeper {
 
   /** Resolves once all that is other than in the file is written, or could not be. Never throws. */
   async save(): Promise<void> {
-    await this.idle();
-    const changes = this.#changes();
-    this.#first = -1.0;
-    if (changes.length === 0) {
-      return;
+    // (Here, and not by `idle`: whoever comes out of this wait goes on at once, so of several that wait one writes.)
+    while (this.#writing !== null) {
+      await this.#writing;
     }
-    this.#writing = this.#write(changes);
-    await this.#writing;
-    this.#writing = null;
+    // A timer would keep the program from ending, for nothing.
+    this.#unset?.();
+    this.#unset = null;
+    this.#first = -1.0;
+    const changes = this.#changes();
+    if (changes.length > 0) {
+      this.#writing = this.#write(changes);
+      await this.#writing;
+    }
   }
 
   /** Resolves once no write is on its way. */
@@ -107,20 +122,20 @@ export class Keeper {
   }
 
   async #write(changes: Change[]): Promise<void> {
-    try {
-      // Elsewhere: having the system put a file on the disk may take longer than a picture.
-      await spawn(put(this.folder, this.#names, changes), { worker: workerCount() - 1 });
-      for (const { name, json } of changes) {
-        if (json === null) {
-          this.#known.delete(name);
-        } else {
-          this.#known.set(name, json);
-        }
-      }
-      this.#said = "";
-    } catch (e) {
+    const wrong = await pace.write(this.folder, this.#names, changes);
+    this.#writing = null;
+    if (wrong !== "") {
       // It is tried again with the next change, and at the end.
-      this.#say(`they can't be written: ${(e as Error).message}`);
+      this.#say(`they can't be written: ${wrong}`);
+      return;
+    }
+    this.#said = "";
+    for (const { name, json } of changes) {
+      if (json === null) {
+        this.#known.delete(name);
+      } else {
+        this.#known.set(name, json);
+      }
     }
   }
 
