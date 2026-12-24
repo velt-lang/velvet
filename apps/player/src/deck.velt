@@ -31,6 +31,8 @@ export class Deck {
   /** What there is to say, instead of a song's name: "" as a rule. */
   readonly note: Signal<string> = signal("");
   readonly music: Music = new Music();
+  /** How often the user changed the list; not by what comes back of last time (`restore`). */
+  readonly changes: Signal<i64> = signal<i64>(0);
   /** How high each bar is, 0 to 1: always the same list. */
   readonly bands: f64[] = new Array<f64>(BANDS).fill(0.0);
   readonly #volume: Signal<f64> = signal(0.7);
@@ -43,11 +45,19 @@ export class Deck {
   readonly #walk: Walk = new Walk();
   #opening: bool = false;
   #met: i64 = 0;
+  /** Something was dropped that isn't looked through yet. */
+  #asked: bool = false;
   #bad: i64 = 0;
   /** Opened, and not in `songs` yet. */
   #found: Song[] = [];
   /** The first of them plays. */
   #eager: bool = false;
+  /** The files of last time that wait yet, the last first; and which of all was the one it was at: -1 when it is there. */
+  #back: string[] = [];
+  #wanted: i64 = -1;
+  #count: i64 = 0;
+  /** The list was changed while files wait to be opened. */
+  #changed: bool = false;
   /** The next song's number. */
   #id: i64 = 1;
 
@@ -82,9 +92,23 @@ export class Deck {
     return i < 0 ? null : this.songs.value[i];
   }
 
+  /**
+   * The songs of last time, of which it was at number `at`: they come by and by before the pictures, and nothing plays. Those
+   * whose file is gone are left out without a word.
+   */
+  restore(files: readonly string[], at: i64): void {
+    this.#back = files.toReversed();
+    this.#wanted = at < 0 ? 0 : at;
+    this.#count = 0;
+    this.#opening = files.length > 0;
+  }
+
   /** Files, and folders of them. The first plays at once if nothing does; the others come by and by. */
   add(paths: readonly string[]): void {
+    // (Before the rest of last time's: who drops a song wants to hear it.)
+    this.#publish();
     this.#walk.add(paths);
+    this.#asked = true;
     this.#opening = true;
     this.#eager = this.#eager || !this.playing.peek();
     this.#open();
@@ -97,7 +121,15 @@ export class Deck {
 
   #open(): void {
     let [looks, opened]: [i64, i64] = [0, 0];
-    while (looks < LOOKS && opened < FEW && !this.#walk.over) {
+    while (looks < LOOKS && opened < FEW && !(this.#walk.over && this.#back.length === 0)) {
+      if (this.#walk.over) {
+        if (this.#asked) {
+          break;
+        }
+        this.#again();
+        opened += 1;
+        continue;
+      }
       const met = this.#walk.step();
       looks += 1;
       if (met === "nothing") {
@@ -111,27 +143,78 @@ export class Deck {
         this.#bad += 1;
       } else {
         this.#found.push(song);
+        this.#changed = true;
       }
     }
-    const [over, first] = [this.#walk.over, this.songs.peek().length as i64];
+    const [over, first] = [
+      this.#walk.over && this.#back.length === 0,
+      this.songs.peek().length as i64,
+    ];
     const found = this.#found.length as i64;
     // (A long list isn't copied for each few of them.)
     if (found > 0 && (over || this.#eager || found >= first / 8)) {
-      this.songs.value = [...this.songs.peek(), ...this.#found];
-      this.#found = [];
+      this.#publish();
       if (this.#eager && !this.playing.peek()) {
         this.play(first);
       }
       this.#eager = false;
     }
-    if (over) {
+    if (this.#asked && this.#walk.over) {
       this.note.value =
         this.#bad === this.#met
           ? "Nothing to play in that"
           : this.#bad > 0 ? `${this.#bad} of ${this.#met} can't be played` : "";
-      [this.#opening, this.#eager] = [false, false];
+      [this.#asked, this.#eager] = [false, false];
       this.#met = 0;
       this.#bad = 0;
+    }
+    if (over) {
+      this.#opening = false;
+      if (this.#wanted >= 0) {
+        // It is gone, and there is none after it.
+        this.#wanted = -1;
+        if (this.current.peek() < 0) {
+          this.current.value = (this.songs.peek().length as i64) - 1;
+        }
+      }
+      if (this.#changed) {
+        this.#changes();
+      }
+    }
+  }
+
+  /** Opens the next one of last time. */
+  #again(): void {
+    const path = this.#back.pop();
+    const song = path === undefined ? null : songOf(path, this.#id);
+    this.#id += 1;
+    if (song !== null) {
+      this.#found.push(song);
+      if (this.#wanted >= 0 && this.#count >= this.#wanted) {
+        // The one it was at, or the next that is there. If the user has begun with another by now, that one stays.
+        this.#publish();
+        if (this.current.peek() < 0) {
+          this.current.value = (this.songs.peek().length as i64) - 1;
+        }
+        this.#wanted = -1;
+      }
+    }
+    this.#count += 1;
+  }
+
+  /** Those that were found are in the list from now on. */
+  #publish(): void {
+    if (this.#found.length > 0) {
+      this.songs.value = [...this.songs.peek(), ...this.#found];
+      this.#found = [];
+    }
+  }
+
+  /** The user has another list. While files wait it isn't whole yet: that is told at their end. */
+  #changes(): void {
+    this.#changed = this.#opening;
+    if (!this.#opening) {
+      this.changes.value += 1;
     }
   }
 
@@ -150,6 +233,7 @@ export class Deck {
       now === from
         ? to
         : now > from && now <= to ? now - 1 : now < from && now >= to ? now + 1 : now;
+    this.#changes();
   }
 
   /** Takes a song out of the list. If it played, the one after it does. */
@@ -167,6 +251,7 @@ export class Deck {
     // (First the number, when it goes down: there is no moment at which it is past the list's end.)
     this.current.value = next;
     this.songs.value = left;
+    this.#changes();
     if (i === now && was && i <= last) {
       this.play(i);
     }

@@ -1,0 +1,242 @@
+// hearth: it starts as it was left: closed and opened again in a window that nobody sees, on played screens, with its settings
+// in a folder of the test's own. Nothing is audible.
+
+import { elements, SignalOf, Stage, saved, scope, Window } from "velvet-core";
+import { Mixer } from "velvet-sound";
+import { mkdirSync, renameSync, writeFileSync } from "velt/fs";
+import { describe, expect, it } from "velt/test";
+import { Deck } from "../src/deck";
+import { keep, Kept } from "../src/kept";
+import { Look, LOOKS } from "../src/look";
+import { open, Start } from "../src/open";
+import { HEIGHT, WIDTH } from "../src/shape";
+import { folder, settle, song } from "./songs";
+
+/** Waits for it; at most 10 seconds. */
+async function until(done: () => bool): Promise<bool> {
+  for (let i = 0; i < 2000 && !done(); i++) {
+    await sleep(5);
+  }
+  return done();
+}
+
+/** One run of it, with the settings in `root`; `use` has the player once all of last time is there. */
+async function run(
+  root: string,
+  use: (win: Window, stage: Stage, deck: Deck, kept: SignalOf<Kept>) => Promise<void>,
+  start: Start = {},
+): Promise<void> {
+  const deck = new Deck(new Mixer());
+  const life = scope();
+  const kept = life.run(() => keep(root));
+  const { songs, look } = start;
+  const wrong = shared(new Mutex<string[]>([]));
+  await open(deck, kept, {
+    songs,
+    look,
+    ghost: true,
+    onReady: async (win, stage) => {
+      try {
+        expect(await until(() => !deck.opens)).toBe(true);
+        await use(win, stage, deck, kept);
+      } catch (e) {
+        const said = (e as Error).message;
+        wrong.with((l) => {
+          l.push(said);
+        });
+      }
+      win.sendCloseForTest();
+    },
+  });
+  life.dispose();
+  await saved();
+  deck.dispose();
+  expect(wrong.with((l) => l.join("\n"))).toBe("");
+}
+
+/** A folder for the settings, new, and one with songs of these names. */
+async function setUp(name: string, songs: string[]): Promise<[string, string]> {
+  const [root, at] = [folder(`${name}-kept`), folder(`${name}-songs`)];
+  for (const s of songs) {
+    const _ = await song(`${at}/${s}.wav`, 9.0);
+  }
+  return [root, at];
+}
+
+function press(stage: Stage, key: string): void {
+  stage.keyDown(key.codePointAt(0) as i32, false, 0);
+  stage.keyUp();
+}
+
+const titles = (deck: Deck): string => deck.songs.value.map((s) => s.title).join("");
+
+/** Which look its keys have now, and whether the songs' glass is there. */
+function seen(stage: Stage): string {
+  const t = elements.tree;
+  let [look, list]: [string, string] = ["none", "in"];
+  const visit = (id: i32): void => {
+    if (elements.label[id] === "Songs") {
+      list = "out";
+    }
+    if (elements.label[id] === "Next") {
+      const tint = elements.style[t.first[id]].tint;
+      look = LOOKS.find((l) => tint !== undefined && near(l, tint.r, tint.b))?.name ?? "another";
+    }
+    for (let c = t.first[id]; c >= 0; c = t.next[c]) {
+      visit(c);
+    }
+  };
+  visit(stage.root);
+  return `${look} ${list}`;
+}
+
+function near(l: Look, r: f64, b: f64): bool {
+  return Math.abs(l.sign.r - r) + Math.abs(l.sign.b - b) < 0.001;
+}
+
+/** All else of how it was left. */
+function state(win: Window, deck: Deck): string {
+  const song = `${deck.song?.title ?? "none"} ${deck.playing.value ? "plays" : "silent"} ${Math.floor(deck.time)}`;
+  return `${win.x},${win.y} ${win.width}x${win.height} ${Math.round(deck.volume * 100.0)} ${titles(deck)} ${song}`;
+}
+
+/** Where it is left, and as large as it is. */
+const PLACE = `1700,300 ${WIDTH}x${HEIGHT}`;
+
+describe("the player at its next start", () => {
+  it("is as it was left, and silent", async () => {
+    const [root, at] = await setUp("all", ["A", "B", "C"]);
+    await run(root, async (win, stage, deck, _) => {
+      expect(`${titles(deck)} ${deck.current.value} ${seen(stage)}`).toBe(" -1 iron in");
+      deck.add([at]);
+      await until(() => !deck.opens);
+      deck.move(2, 0);
+      deck.play(2, 4.0);
+      deck.volume = 0.25;
+      press(stage, "L");
+      press(stage, "K");
+      win.setPosition(1700.0, 300.0);
+      await until(() => win.x === 1700.0 && win.y === 300.0);
+      expect(state(win, deck)).toBe(`${PLACE} 25 CAB B plays 4`);
+    });
+    await run(root, async (win, stage, deck, _) => {
+      expect(state(win, deck)).toBe(`${PLACE} 25 CAB B silent 0`);
+      expect(seen(stage)).toBe("brass out");
+      press(stage, "L");
+      press(stage, "K");
+      deck.remove(0);
+      deck.press("next");
+    });
+    await run(root, async (win, stage, deck, _) => {
+      expect(state(win, deck)).toBe(`${PLACE} 25 AB A silent 0`);
+      expect(seen(stage)).toBe("steel in");
+    });
+  });
+
+  it("leaves out what is gone, and has it again when that is back", async () => {
+    const [root, at] = await setUp("gone", ["A", "B", "C", "D"]);
+    await run(root, async (_win, _stage, deck, _) => {
+      deck.add([at]);
+      await until(() => !deck.opens);
+      deck.play(1);
+    });
+    const away = `${at}-away`;
+    mkdirSync(away, { recursive: true });
+    const put = (name: string, from: string, to: string): void => renameSync(
+      `${from}/${name}.wav`,
+      `${to}/${name}.wav`,
+    );
+    put("B", at, away);
+    await run(root, async (_win, _stage, deck, _) => {
+      // The next one that is there, and not a word.
+      expect(`${titles(deck)} ${deck.song?.title} "${deck.note.value}"`).toBe('ACD C ""');
+    });
+    put("C", at, away);
+    put("D", at, away);
+    await run(root, async (_win, _stage, deck, _) => {
+      expect(`${titles(deck)} ${deck.song?.title}`).toBe("A A");
+      // A volume isn't a change of the list.
+      deck.volume = 0.5;
+    });
+    put("A", at, away);
+    await run(root, async (_win, _stage, deck, _) => {
+      expect(`${titles(deck)} ${deck.current.value} ${deck.note.value}`).toBe(" -1 ");
+    });
+    for (const name of ["A", "B", "C", "D"]) {
+      put(name, away, at);
+    }
+    await run(root, async (_win, _stage, deck, _) => {
+      expect(titles(deck)).toBe("ABCD");
+    });
+  });
+
+  it("is a new one whatever is in the file", async () => {
+    const [root, _] = await setUp("odd", []);
+    mkdirSync(`${root}/hearth`, { recursive: true });
+    for (const text of [
+      "no JSON",
+      `{"look":"ice","volume":"loud","list":3,"songs":["a"],"current":null,"window":{"width":1}}`,
+      `{"look":"","volume":-7,"songs":"\\n\\n/nowhere.wav\\n/tmp","current":"/nowhere","window":{"width":0,"height":1e9,"maximized":true,"at":null}}`,
+    ]) {
+      writeFileSync(`${root}/hearth/settings.json`, text);
+      await run(root, async (win, stage, deck, _) => {
+        expect(`${seen(stage)} ${titles(deck)} ${win.width}x${win.height} ${win.maximized}`).toBe(
+          `iron in  ${WIDTH}x${HEIGHT} false`,
+        );
+        expect(deck.volume).toBe(text.includes("-7") ? 0.0 : 0.7);
+      });
+    }
+  });
+
+  it("plays what it is started with, in the look that it is told, and keeps neither", async () => {
+    const [root, at] = await setUp("told", ["A", "B"]);
+    await run(root, async (_win, _stage, deck, _) => {
+      deck.add([`${at}/A.wav`]);
+    });
+    await run(
+      root,
+      async (_win, stage, deck, _) => {
+        expect(`${titles(deck)} ${deck.playing.value} ${seen(stage)}`).toBe("B true steel in");
+      },
+      { look: LOOKS[2], songs: [`${at}/B.wav`] },
+    );
+    await run(root, async (_win, stage, deck, _) => {
+      expect(`${titles(deck)} ${deck.playing.value} ${seen(stage)}`).toBe("A false iron in");
+    });
+  });
+});
+
+describe("a list of last time", () => {
+  it("opens nothing before the first picture, and a few for each", async () => {
+    const [_, at] = await setUp("many", ["A"]);
+    const deck = new Deck(new Mixer());
+    deck.restore(Array.from({ length: 50 }, () => `${at}/A.wav`), 20);
+    expect(`${deck.opens} ${deck.songs.value.length}`).toBe("true 0");
+    deck.follow();
+    const first = deck.songs.value.length;
+    expect(first > 0 && first <= 4).toBe(true);
+    expect(deck.current.value).toBe(-1);
+    settle(deck);
+    expect(`${deck.songs.value.length} ${deck.current.value} ${deck.changes.value}`).toBe(
+      "50 20 0",
+    );
+    deck.dispose();
+  });
+
+  it("gives way to what is dropped meanwhile, and to a song that is begun", async () => {
+    const [_, at] = await setUp("dropped", ["A", "B"]);
+    const deck = new Deck(new Mixer());
+    deck.restore(Array.from({ length: 50 }, () => `${at}/A.wav`), 40);
+    deck.follow();
+    deck.add([`${at}/B.wav`]);
+    expect(`${deck.song?.title} ${deck.playing.value}`).toBe("B true");
+    const playing = deck.current.value;
+    settle(deck);
+    expect(`${deck.songs.value.length} ${deck.song?.title}`).toBe("51 B");
+    // The whole list is another one by now, and is kept once.
+    expect(`${deck.current.value === playing} ${deck.changes.value} ${deck.note.value}`).toBe(
+      "true 1 ",
+    );
+    deck.dispose();
+  });
+});
