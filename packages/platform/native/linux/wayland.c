@@ -585,10 +585,12 @@ static void configure(void *data, struct xdg_surface *s, uint32_t serial) {
   land *l = of(w);
   xdg_surface_ack_configure(s, serial);
   w->resizing = l->asks_resize;
+  int was = w->maximised;
   vui_told_maximised(w, l->maximised); // before the size that comes with it
   if (!is_open(w, number)) return;
   w->elsewhere = l->full;
-  if (!l->full && !w->full && l->wide <= 0) sized(w, w->width, w->height);
+  // Without a size it is the window's to choose: it stays as it is, and back from maximised or full screen it has its own.
+  if (!l->full && !w->full && (l->maximised || !was) && l->wide <= 0) sized(w, w->width, w->height);
   else sized(w, l->wide > 0 ? l->wide : l->own_width, l->high > 0 ? l->high : l->own_height);
   // The program drew the new size in a turn if the user drags an edge, and may have closed the window in it.
   if (!is_open(w, number)) return;
