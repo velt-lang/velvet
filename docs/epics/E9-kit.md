@@ -392,9 +392,53 @@ out; `*` opens all at that level; letters find; Enter and Space choose. Ticks, a
 **The order of the work**, each a pull request of its own: `sticks` in core; `count`, `index` and `sorted`, for all tags and for
 `List`; `Grid`, with a page that shows how fast it scrolls; the kit's table with its focus and its choosing; widths that are dragged; `TreeView`.
 
+### 2e: `Accordion`, `ToggleGroup`, `MultiToggleGroup`
+
+```tsx
+<Accordion.Root model={() => state.open} multiple>
+  <Accordion.Item value="cost">
+    <Accordion.Trigger>What does it cost?</Accordion.Trigger>
+    <Accordion.Panel>Nothing.</Accordion.Panel>
+  </Accordion.Item>
+</Accordion.Root>
+
+<ToggleGroup.Root model={() => state.align} label="Alignment">
+  <ToggleGroup.Item value="left">Left</ToggleGroup.Item>
+  <ToggleGroup.Item value="right">Right</ToggleGroup.Item>
+</ToggleGroup.Root>
+<MultiToggleGroup.Root model={() => state.marks} label="Style">…</MultiToggleGroup.Root>
+```
+
+What is open is a `string[]`, with one at a time too. `collapsible={false}` keeps the last one open. Nothing of a closed panel
+is there: what is typed in one and should last belongs in the app's state. While it opens and closes, only the room for it
+changes; what is in it is as large all the while.
+
+| Key | `Accordion` | `ToggleGroup`, `MultiToggleGroup` |
+|---|---|---|
+| Tab | each trigger | once: the first that is on, else the first |
+| Down, Up | the next, the one before; round at the ends unless `loop` is false | the same with `orientation="vertical"` |
+| Right, Left | the panel's own | the next, the one before |
+| Home, End | the first, the last | the first, the last |
+| Enter, Space | opens, closes | on, off |
+
+**For a reader**: a trigger is a `button` with `expanded` in a `heading` of `level`, 3 when not said. A panel is a `region` when it
+has a `label`: that the trigger names it can't be said yet, and a region without a name is noise. A toggle is a `button` with
+`checked`: the web's `aria-pressed`.
+
+| `zero` | Here | Why |
+|---|---|---|
+| `ToggleGroup.Root multiple` | `MultiToggleGroup.Root` | Another type of model, and Velt's JSX takes no overloads (velt #6455, #6456) |
+| `Accordion.Indicator`, `ToggleGroup.ItemIndicator` | the trigger brings its mark; a child of the item | As `Tabs.Tab` does |
+| `Accordion.Root orientation` | not there | Until somebody has headings side by side |
+| `Accordion.Root regions` | a `label` on the panel | See above |
+| — | `Accordion.Root level` | The web's pattern wants a heading, `zero` leaves it to the app |
+| `name`, `required` of `ToggleGroup` | not there | There is no `<form>` to be sent |
+
+From core: nothing; both walk by `Choice`. Looks: `accordionItem`, `accordionTrigger`, `accordionPanel`; `toggleGroup`, `toggleItem`.
+
 ### Later
 
-`Accordion`, `ToggleGroup`, `Breadcrumbs`, `Pagination`, `Alert`, `Avatar`, `Skeleton`, `Kbd`: small, made of what is there.
+`Breadcrumbs`, `Pagination`, `Alert`, `Avatar`, `Skeleton`, `Kbd`: small, made of what is there.
 Split panes and date fields: `zero` has none, so their names are ours to choose.
 
 ## Slots, props and models
