@@ -40,6 +40,43 @@ export class Held {
   }
 }
 
+/**
+ * Refs for what comes and goes, an element each, in one list that stays the same: who was given the list needn't render again for
+ * them. One that nobody has is no element for a reader. (No signals: what is in one is looked through in every picture.)
+ */
+export class Places {
+  #refs: Ref<UiElement>[] = [ref<UiElement>(), ref<UiElement>()];
+  /** A bit for each that somebody has. */
+  #taken: i64 = 0;
+  /** There were more than it had, so the list is another one: seldom. */
+  readonly #grew: () => void;
+
+  constructor(grew: () => void) {
+    this.#grew = grew;
+  }
+
+  get all(): Ref<UiElement>[] {
+    return this.#refs;
+  }
+
+  /** (In a setup.) The first that nobody has, for as long as that lasts. */
+  take(): Ref<UiElement> {
+    let at: i64 = 0;
+    while (((this.#taken >> at) & 1) === 1) {
+      at += 1;
+    }
+    this.#taken |= 1 << at;
+    onCleanup(() => {
+      this.#taken &= ~(1 << at);
+    });
+    if (at === this.#refs.length) {
+      this.#refs = [...this.#refs, ref<UiElement>()];
+      this.#grew();
+    }
+    return this.#refs[at];
+  }
+}
+
 /** What a field gives to all that stands in it. Its functions are read in renders. */
 export class Labelled {
   readonly disabled: () => bool;
@@ -51,10 +88,12 @@ export class Labelled {
   readonly heard: (value: FieldValue, off: bool) => void;
   /**
    * The control's name, and what says more about it: hints, and what is wrong, in the order they came. One that shows
-   * nothing has no `current`. (For the attributes `labelledBy` and `describedBy`, once core has them.)
+   * nothing has no `current`.
    */
   readonly labelledBy: Ref<UiElement> = ref<UiElement>();
-  readonly #described: Signal<Ref<UiElement>[]> = signal<Ref<UiElement>[]>([]);
+  /** Another control is the first one now, as that went, or there are more hints than there were places for. */
+  readonly #turn: Signal<i64> = signal<i64>(0);
+  readonly #described: Places = new Places(() => this.#next());
   /** The controls in it, while they are there. (One that takes another's place comes before that one goes.) */
   #all: Held[] = [];
 
@@ -79,18 +118,24 @@ export class Labelled {
     return this.#all.at(0) ?? null;
   }
 
+  /** (In a render.) Whether the field is about `held`. */
+  isAbout(held: Held | null): bool {
+    const _ = this.#turn.value;
+    return held !== null && this.control === held;
+  }
+
+  #next(): void {
+    this.#turn.value = this.#turn.peek() + 1;
+  }
+
+  /** (After `isAbout`, which follows what changes it.) */
   get describedBy(): Ref<UiElement>[] {
-    return this.#described.value;
+    return this.#described.all;
   }
 
   /** (In the setup of what says more about the control.) The `ref` of its element, one for each. */
   describes(): Ref<UiElement> {
-    const own = ref<UiElement>();
-    this.#described.value = [...this.#described.peek(), own];
-    onCleanup(() => {
-      this.#described.value = this.#described.peek().filter((r) => r !== own);
-    });
-    return own;
+    return this.#described.take();
   }
 
   add(held: Held): void {
@@ -98,7 +143,11 @@ export class Labelled {
   }
 
   drop(held: Held): void {
+    const first = this.control === held;
     this.#all = this.#all.filter((h) => h !== held);
+    if (first) {
+      this.#next();
+    }
   }
 }
 
@@ -107,9 +156,35 @@ export const useLabelled = defineInjectable<Labelled | null>(() => null);
 /** What a control's own props say, or those of the field around it do. */
 export class Control {
   readonly #field: Labelled | null;
+  /** What the field knows of it, once it told that. */
+  #held: Held | null = null;
 
   constructor(field: Labelled | null) {
     this.#field = field;
+  }
+
+  /** The field is about this one, and not about another before it in it. */
+  get #named(): Labelled | null {
+    const field = this.#field;
+    return field !== null && field.isAbout(this.#held) ? field : null;
+  }
+
+  /** (In a render.) What a reader calls it when it has no `label`: the field's. `own`: a text of its own in it is its name. */
+  labelledBy(own: bool = false): Ref<UiElement> | undefined {
+    return own ? undefined : this.#named?.labelledBy;
+  }
+
+  /**
+   * (In a render.) The field's hints, and what is wrong while something is. `own`: it has a name of its own, a `label` or its
+   * text. Then the field's label is the first thing that describes it.
+   */
+  describedBy(own: bool = false): Ref<UiElement>[] | undefined {
+    const field = this.#named;
+    if (field === null) {
+      return undefined;
+    }
+    const more = field.describedBy;
+    return own ? [field.labelledBy, ...more] : more;
   }
 
   get inField(): bool {
@@ -165,6 +240,7 @@ export class Control {
     };
     const held = new Held(value, off, focus, pressed, settle, wrong, forget);
     field.add(held);
+    this.#held = held;
     effect(() => {
       const now = value();
       const asleep = off();

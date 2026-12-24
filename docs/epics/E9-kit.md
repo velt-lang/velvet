@@ -20,7 +20,7 @@ The names are those of SignalX's `zero`, which splits things as we do: behaviour
 - **Behaviour without looks is core's**, as the layers are. The kit gives it looks, and nothing else.
 - **Theme roles only.** No colour, size of text or length of its own in a component; what isn't a role is worked out
   from one, in one place (`skin.velt`).
-- **By keyboard alone.** Each has a role and a name for assistive technology, a focus ring that only the keyboard shows,
+- **By keyboard alone.** Each has a role and a name for assistive technology (as text in `tests/heard.velt`), a focus ring that only the keyboard shows,
   and looks for disabled and for less motion. Text has a contrast of 4.5 to what is behind it, the edge or mark of a
   control 3: a test works that out for both themes.
 - **A change of theme is seen at once**, in everything, also halfway through a motion.
