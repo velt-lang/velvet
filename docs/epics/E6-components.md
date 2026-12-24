@@ -51,6 +51,11 @@ export const Todos = component(({ signal }) => {
    that passes it on, `onPress={props.onPress}`, runs again for it, as in SignalX. `<Inner {...props} />` passes on
    all that the component is given now, and hears when that is more or less. What stands between its tags isn't among
    them, nor are its `slots` and `ref`: give those on by themselves, `<Inner {...props}>{slots.default?.()}</Inner>`.
+   What a prop holds may be changed in place, `user.name = "Ada"`, and is still seen: so in each turn every object, array and
+   `Map` in the props of all components is compared with what it was, five blocks for an object of three fields, twice in a
+   picture. **What goes to many rows is a struct or an object of a class.** A struct can't change, it is another one then, and
+   isn't looked at (an array in it is); an object of a class keeps its own state, in signals. A literal, `{ from, to }` of a
+   `type`, is fine for one or two.
 5. **Slots:** what stands between a component's tags is `slots.default?.()`; named ones and ones with a value
    are given with `slots={{ row: (n) => … }}`. An absent one is `undefined`.
 6. **Names are SignalX's:** `component(setup, { name })`, `signal` in the context and imported, `onMounted`,
