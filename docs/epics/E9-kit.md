@@ -27,7 +27,8 @@ The names are those of SignalX's `zero`, which splits things as we do: behaviour
 - **Nothing changes, nothing is spent.** The style of a kind of button is one object, shared by all of them. No timers;
   hover and press are states of a style where they can be, and render one small component where they can't.
 - **An app changes a look in three steps, each only if the one before isn't enough:** a theme of its own
-  (`{ ...LIGHT, primary, radius: 2.0 }`), then `looks` on `ThemeProvider` for all of a kind, then `style` on one. For
+  (`{ ...LIGHT, primary, radius: 2.0 }`), then `looks` on `ThemeProvider` for all of a kind, then `style` on one.
+  Looks may be made of others by a spread (`{ ...LOOKS, card }`), best as constants: they are known by the object they are. For
   something else altogether it takes core's behaviour and draws it itself.
 
 ## Names, and where we differ from `zero`
