@@ -12,7 +12,8 @@ here=$(cd "$(dirname "$0")" && pwd)
 [ $# = 1 ] && [ ! -e "$1" ] || { echo "usage: build.sh <a folder that isn't there yet>" >&2; exit 2; }
 version=v29.0.1.1 commit=6aed50955d934ac36049ba8d002034841633ae02
 headers=673658bc2bd70ec39fc55ebe6bb0173cf6d0a603
-image=quay.io/pypa/manylinux_2_28_x86_64 glibc=2.28
+# (By its sum: its name gets newer images, with other tools in them.)
+image=quay.io/pypa/manylinux_2_28_x86_64@sha256:70ef1f19865cfe172f19bc340a8937d119f29a00822803ae3f1880a6e5ae4de7 glibc=2.28
 export RUSTUP_TOOLCHAIN=1.93.1 # what the published library names
 export WGPU_NATIVE_VERSION=$version # the library tells it when it is asked
 unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_TARGET
@@ -75,9 +76,14 @@ cp "$built" "$pack/lib/"
 cp ffi/webgpu-headers/webgpu.h ffi/wgpu.h "$pack/include/webgpu/"
 cp LICENSE.MIT LICENSE.APACHE "$here/small-blocks.patch" "$pack/"
 echo "wgpu-native $version ($commit) with small-blocks.patch, made by $(rustc --version)" > "$pack/VERSION"
+# The same library makes the same archive, whoever packs it: an archive holds each file's time and mode, and their order.
+when=$(git log -1 --format=%ct)
 cd "$pack"
-if command -v zip > /dev/null; then zip -q -X -r "../$archive" *
-else "$SYSTEMROOT/System32/tar.exe" -a -c -f "../$archive" *; fi # Windows' own; Git Bash has no zip
+export TZ=UTC
+find . -type f -exec chmod 644 {} + -exec touch -d "@$when" {} +
+files=$(find . -type f | sed 's|^\./||' | LC_ALL=C sort) # (no name has a space)
+if command -v zip > /dev/null; then zip -q -X -D "../$archive" $files
+else "$SYSTEMROOT/System32/tar.exe" -a -c -f "../$archive" $files; fi # Windows' own; Git Bash has no zip
 cd "$out"
 ls -l "pack/lib/$lib" "$archive"
 sha256sum "pack/lib/$lib" "$archive"
