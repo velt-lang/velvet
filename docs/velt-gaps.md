@@ -174,9 +174,9 @@ Where names are needed, `Object.keys(p as Record<string, any>)` is allowed.
   verification failed: … invalid projection Field(1) on Ptr"). So core's tests with a `WeakRef` (`leaks.velt`) are a
   part of the small test program, not of the big one.
 
-- A closure that holds on to more than one thing from outside takes memory each time it is made, also when it is only called
-  and never kept; one that holds a single object takes none. What runs in each picture passes `(b) => this.#one(b)`
-  (`velvet-physics`' `each…`).
+- A method that changes its object, and is given a function that uses the same object, takes memory for that function at each
+  call, also when it only calls it and never keeps it. One that changes nothing takes none. So `World.eachBody` and its like
+  (`velvet-physics`) count who goes through a world outside of it, in the module.
 
 **Wish: a typed array that is a `Proxy`, and `{ ...todo }` of a typed one** (velt #823). In SignalX all objects and
 arrays in the state are proxies. Here only the object that `signal({ … })` gives is one; what is in it, or in any
