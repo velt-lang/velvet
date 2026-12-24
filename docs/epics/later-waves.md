@@ -10,7 +10,7 @@ Briefs with task lists are written when a wave starts, from what the wave before
 - **E11 Dev tools:** a changed component mounts again with its signals kept (hot swap works today, but setup
   doesn't run again), inspector, frame profiler, project template. *Done when an edit shows without losing state.*
 - **E13 Windows, E14 Linux:** wait for a git remote and machines.
-- **E15 Packaging:** `.app` with the GPU library inside, signing; later MSI and AppImage.
+- **E15 Packaging:** `E15-packaging.md`.
 - **E16 Media:** image decoding, SVG, video as a texture.
 - **E19 Engine:** `E19-engine.md`: parts that plug in, poses with layers, ragdolls, people.
 - **E18 Effects and simulation:** packages of their own, so that only who uses one pays for it. In this order, as each

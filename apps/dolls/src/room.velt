@@ -1,0 +1,249 @@
+// dolls (internal): `Room`, a floor with walls, stairs and boxes, the people in it, and what one can do to them.
+
+import { dressed } from "./people";
+import { Figure, FigureKind, Figures } from "velvet-figure";
+import { Part } from "velvet-game";
+import { degrees, Quat, Ray, UP, Vec3, vec3, ZERO } from "velvet-math";
+import * as physics from "velvet-physics";
+import {
+  Camera,
+  Color,
+  Geometry,
+  Light,
+  Material,
+  Object3D,
+  rgb,
+  Sky,
+  World,
+} from "velvet-scene3d";
+
+/** Half as wide and as deep as the floor. */
+const [WIDE, DEEP] = [7.0, 5.5];
+/** The stairs: how many steps, how high and deep each is, how wide they are, and where the lowest begins. */
+export const STAIRS = { steps: 11 as i64, high: 0.18, deep: 0.29, wide: 1.9, x: -4.6, z: 1.4 };
+/** Layers of the physics: what one sees, and walls that one doesn't, through which a click goes. */
+const [SEEN, UNSEEN]: [i32, i32] = [1, 2];
+/** How hard a click pushes, in newton seconds: somebody of 70 kg then goes over. */
+const PUSH: f64 = 190.0;
+
+/** Somebody who goes from one place to the next, and round again; one place: stands there. */
+type Round = { figure: Figure; places: readonly Vec3[]; next: i64; speed: f64 };
+
+type Loose = { body: physics.Body; object: Object3D };
+
+/** Sends somebody on to where their round goes next. */
+function lead(r: Round): void {
+  if (r.places.length < 2) {
+    return;
+  }
+  const left = r.places[r.next] - r.figure.position;
+  const far = Math.hypot(left.x, left.z);
+  if (far < 0.35) {
+    r.next = (r.next + 1) % (r.places.length as i64);
+  }
+  r.figure.walk(vec3(left.x, 0.0, left.z).normalized() * r.speed);
+}
+
+export class Room extends Part {
+  readonly scene: World = new World();
+  readonly bodies: physics.World = new physics.World();
+  readonly camera: Camera = new Camera({ fov: degrees(46.0) });
+  readonly people: Figures;
+  readonly #kinds: readonly FigureKind[];
+  readonly #rounds: Round[] = [];
+  readonly #loose: Loose[] = [];
+  /** The one who was dropped down the stairs last: they are told apart by nothing else. */
+  #dropped: i64 = 0;
+  /** Where the camera looks from: around `middle`. */
+  yaw: f64 = 0.42;
+  pitch: f64 = 0.36;
+  away: f64 = 10.5;
+  middle: Vec3 = vec3(-0.6, 0.7, 0.0);
+  /** What is done to the people in the next step. */
+  readonly #pushes: Ray[] = [];
+  #limps: bool = false;
+  #drops: i64 = 0;
+
+  /** `kinds`: who may walk here; without them dummies do. */
+  constructor(kinds: readonly FigureKind[] = []) {
+    super();
+    this.#kinds = kinds.length > 0 ? kinds : dressed();
+    const { scene } = this;
+    scene.sky = new Sky({
+      zenith: rgb(0xb9c6d8),
+      horizon: rgb(0xe9e4da),
+      ground: rgb(0x9a8f82),
+      intensity: 0.75,
+      sunSize: 0.0,
+      glowIntensity: 0.0,
+    });
+    scene.add({
+      light: Light.sun({ intensity: 2.6, shadows: true, shadowDistance: 32.0 }),
+      position: vec3(4.0, 9.0, 5.0),
+      lookAt: ZERO,
+    });
+    this.#build();
+    this.people = new Figures(this.scene, this.bodies);
+    this.#fill();
+    this.look();
+  }
+
+  #fixed(size: Vec3, at: Vec3, material: Material, seen: bool = true): void {
+    this.bodies.add({
+      type: "fixed",
+      shape: physics.Shape.box(size.x, size.y, size.z),
+      position: at,
+      friction: 0.75,
+      layers: seen ? SEEN : UNSEEN,
+    });
+    if (seen) {
+      const geometry = Geometry.box(size.x, size.y, size.z);
+      this.scene.add({ geometry, material, position: at });
+    }
+  }
+
+  #build(): void {
+    const paint = (color: Color): Material => new Material({ color, roughness: 0.9 });
+    const floor = paint(rgb(0xb8aa96));
+    const wall = paint(rgb(0xe3ddd2));
+    const steps = [paint(rgb(0x8f7a63)), paint(rgb(0x9c866d))];
+    this.#fixed(vec3(WIDE * 2.0, 1.0, DEEP * 2.0), vec3(0.0, -0.5, 0.0), floor);
+    // Low where one looks over them, but nobody falls off the floor.
+    this.#fixed(vec3(WIDE * 2.0 + 0.4, 3.2, 0.2), vec3(0.0, 1.1, -DEEP - 0.1), wall);
+    this.#fixed(vec3(0.2, 3.2, DEEP * 2.0), vec3(-WIDE - 0.1, 1.1, 0.0), wall);
+    this.#fixed(vec3(0.2, 0.75, DEEP * 2.0), vec3(WIDE + 0.1, -0.125, 0.0), wall);
+    this.#fixed(vec3(WIDE * 2.0 + 0.4, 0.75, 0.2), vec3(0.0, -0.125, DEEP + 0.1), wall);
+    this.#fixed(vec3(0.2, 6.0, DEEP * 2.0), vec3(WIDE + 0.1, 3.0, 0.0), wall, false);
+    this.#fixed(vec3(WIDE * 2.0, 6.0, 0.2), vec3(0.0, 3.0, DEEP + 0.1), wall, false);
+    // Up to a landing at the back wall.
+    const s = STAIRS;
+    for (let i: i64 = 0; i < s.steps; i++) {
+      const [n, high] = [i as f64, ((i + 1) as f64) * s.high];
+      const z = s.z - (n + 0.5) * s.deep;
+      this.#fixed(vec3(s.wide, high, s.deep), vec3(s.x, high * 0.5, z), steps[i % 2]);
+    }
+    const top = (s.steps as f64) * s.high;
+    const back = s.z - (s.steps as f64) * s.deep;
+    this.#fixed(
+      vec3(s.wide, top, back + DEEP),
+      vec3(s.x, top * 0.5, (back - DEEP) * 0.5),
+      steps[0],
+    );
+    const crate = paint(rgb(0xc08a4a));
+    for (const [x, y, z, size] of [
+      [3.9, 0.3, -3.3, 0.6],
+      [4.65, 0.3, -3.5, 0.6],
+      [4.25, 0.85, -3.4, 0.5],
+      [1.0, 0.25, 2.9, 0.5],
+    ] as [f64, f64, f64, f64][]) {
+      const geometry = Geometry.box(size, size, size);
+      const position = vec3(x, y, z);
+      const shape = physics.Shape.box(size, size, size);
+      const body = this.bodies.add({ shape, position, mass: 9.0 * size / 0.5, friction: 0.6 });
+      this.#loose.push({ body, object: this.scene.add({ geometry, material: crate, position }) });
+    }
+  }
+
+  /** Those who are there from the start. */
+  #fill(): void {
+    this.#put(
+      [vec3(-1.6, 0.0, 3.4), vec3(4.6, 0.0, 3.4), vec3(4.6, 0.0, 0.4), vec3(-1.6, 0.0, 0.4)],
+      1.25,
+    );
+    this.#put(
+      [vec3(2.4, 0.0, -1.0), vec3(-2.2, 0.0, -1.0), vec3(-2.2, 0.0, -3.6), vec3(2.4, 0.0, -3.6)],
+      1.05,
+    );
+    this.#put([vec3(0.2, 0.0, 1.9)], 0.0, 0.4);
+    this.#put([vec3(1.3, 0.0, 1.7)], 0.0, -1.9);
+    this.#put([vec3(3.2, 0.0, -2.0)], 0.0, 2.6);
+  }
+
+  #put(places: readonly Vec3[], speed: f64, facing: f64 = 0.0): Figure {
+    const kind = this.#kinds[this.people.all.length % this.#kinds.length];
+    const figure = this.people.add(kind, { position: places[0], facing });
+    this.#rounds.push({ figure, places, next: 1 % (places.length as i64), speed });
+    return figure;
+  }
+
+  /** A click: whoever is met there is pushed away from the eye. */
+  push(ray: Ray): void {
+    this.#pushes.push(ray);
+  }
+
+  /** All go limp. */
+  limp(): void {
+    this.#limps = true;
+  }
+
+  /** One more comes, and falls down the stairs. */
+  drop(): void {
+    this.#drops += 1;
+  }
+
+  override before(_dt: f64): void {
+    for (const r of this.#rounds) {
+      lead(r);
+    }
+    for (let i = 0; i < this.#pushes.length; i++) {
+      this.#pushAt(this.#pushes[i]);
+    }
+    this.#pushes.length = 0;
+    if (this.#limps) {
+      this.#limps = false;
+      for (const f of this.people.all) {
+        f.fall();
+      }
+    }
+    for (; this.#drops > 0; this.#drops--) {
+      this.#dropOne();
+    }
+  }
+
+  #pushAt({ origin, direction }: Ray): void {
+    const hit = this.bodies.raycast(origin, direction, 60.0, { mask: SEEN });
+    if (hit === null) {
+      return;
+    }
+    const flat = vec3(direction.x, 0.0, direction.z).normalized();
+    const figure = this.people.of(hit.body);
+    if (figure !== null) {
+      figure.hit(hit.point, flat * PUSH + UP * (PUSH * 0.12));
+    } else {
+      this.bodies.applyImpulse(hit.body, flat * (PUSH * 0.2), hit.point);
+    }
+  }
+
+  #dropOne(): void {
+    // There are no more than so many of them: the first makes room.
+    if (this.#rounds.length > 9) {
+      const [first] = this.#rounds.splice(5, 1);
+      const _ = this.people.remove(first.figure);
+    }
+    const s = STAIRS;
+    this.#dropped += 1;
+    const aside = ((this.#dropped % 3) as f64 - 1.0) * 0.35;
+    const top = (s.steps as f64) * s.high;
+    const at = vec3(s.x + aside, top + 0.02, s.z - (s.steps as f64) * s.deep - 0.15);
+    // It looks down the stairs, and is pushed in the back.
+    const figure = this.#put([at], 0.0, Math.PI);
+    figure.fall();
+    figure.doll.hit(figure.kind.plan.part("chest"), at + UP * 1.3, vec3(0.0, 15.0, 230.0));
+  }
+
+  /** The camera where `yaw`, `pitch` and `away` say, around `middle`. */
+  look(): void {
+    const turn =
+      Quat.fromAxisAngle(UP, this.yaw) * Quat.fromAxisAngle(vec3(1.0, 0.0, 0.0), -this.pitch);
+    this.camera.position = this.middle + turn.rotate(vec3(0.0, 0.0, this.away));
+    this.camera.rotation = turn;
+  }
+
+  override draw(t: f64, _seconds: f64): void {
+    this.look();
+    for (const { body, object } of this.#loose) {
+      const { position, rotation } = this.bodies.between(body, t);
+      this.scene.setPlace(object, position, rotation);
+    }
+  }
+}

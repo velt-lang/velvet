@@ -27,7 +27,7 @@ import { Drawn, Sight } from "./drawn";
 import { Chain, Effect } from "./effect";
 import { Kept } from "./kept";
 import { DRAW, DrawList } from "./list";
-import { Look, shaderIn } from "./material";
+import { Look, shaderIn, used } from "./material";
 import { castsOwn, shaderAt } from "./own";
 import { Memory } from "./memory";
 import { Pipelines, Recipe } from "./pipelines";
@@ -296,7 +296,7 @@ function surfaceOptions(look: i64, samples: i32): PipelineOptions {
 }
 
 function surfaceOf(look: i64, samples: i32): Recipe {
-  return { shader: surfaceShader(look, samples), options: surfaceOptions(look, samples) };
+  return { shader: surfaceShader(used(look), samples), options: surfaceOptions(look, samples) };
 }
 
 /** What stands in for a surface whose own shader isn't ready. */
@@ -327,7 +327,7 @@ function casterOf(look: i64): Recipe {
     depthWrite: true,
     name: "scene3d/shadow",
   };
-  return { shader: casterShader(look), options };
+  return { shader: casterShader(used(look)), options };
 }
 
 /** How long the longest of the ways right, up and back is once `m` has made it another. */
@@ -444,6 +444,8 @@ export class Renderer {
   /** The first `#drawnCount` of them are this picture's, as with `#steps`. */
   #drawns: Overlay[] = [];
   #drawnCount: i64 = 0;
+  /** How many of them read the depth. */
+  #soft: i64 = 0;
 
   constructor(options: RendererOptions = {}) {
     this.#linear = options.linear ?? false;
@@ -496,11 +498,7 @@ export class Renderer {
     const around = world.sky;
     memory.sync(world, around);
     const sky = world.background === null ? around : null;
-    let read = this.#keepDepth;
-    for (let i: i64 = 0; i < world.drawns; i++) {
-      read = read || (world.drawnAt(i)?.soft ?? false);
-    }
-    const stage = this.#stage(kit, target, read);
+    const stage = this.#stage(kit, target, world.reads || this.#keepDepth);
     this.#kept = this.#keepDepth ? stage : null;
     view.prepare(target, stage.light, memory, sky);
     this.#gather(kit, world, view, memory, stage);
@@ -652,6 +650,7 @@ export class Renderer {
   #gather(kit: Kit, world: World, view: View, memory: Memory, stage: Stage): void {
     const all = this.#drawns;
     this.#drawnCount = 0;
+    this.#soft = 0;
     const { eye, turn, frustum } = view.sight;
     for (let i: i64 = 0; i < world.drawns; i++) {
       const drawn = world.drawnAt(i);
@@ -695,36 +694,23 @@ export class Renderer {
       s.kit = kit;
       s.stage = stage;
       this.#drawnCount = n + 1;
+      this.#soft += soft ? 1 : 0;
     }
     for (let i: i64 = 0; i < this.#drawnCount; i++) {
       all[i].drawn.prepare(all[i].sight);
     }
   }
 
-  /** Draws those that are `soft`, or the others, over the picture. */
-  #overlay(stage: Stage, soft: bool): void {
+  /** Has those that are `soft`, or the others, draw themselves into `pass`. */
+  #ownWay(pass: Pass, soft: bool): void {
     const all = this.#drawns;
-    const n = this.#drawnCount;
-    let some = false;
-    for (let i: i64 = 0; i < n; i++) {
-      some = some || all[i].sight.soft === soft;
-    }
-    if (!some) {
-      return;
-    }
-    const pass = this.#begin(
-      soft
-        ? { name: "scene3d/drawn", color: stage.light }
-        : { name: "scene3d/drawn", color: stage.light, depth: stage.depth, dropDepth: !stage.read },
-    );
-    for (let i: i64 = 0; i < n; i++) {
+    for (let i: i64 = 0; i < this.#drawnCount; i++) {
       const { drawn, sight } = all[i];
       if (sight.soft === soft) {
         drawn.draw(pass, sight);
         this.stats.draws += 1;
       }
     }
-    pass.end();
   }
 
   /** Draws what a light sees. */
@@ -851,9 +837,9 @@ export class Renderer {
       depth: stage.depth,
       clear: { r: 0.0, g: 0.0, b: 0.0, a: 0.0 },
       clearDepth: 0.0,
-      // The sky and what is seen through are drawn in this pass too: only things that draw themselves come after it,
-      // and who asked for the depth.
-      dropDepth: !stage.read && this.#drawnCount === 0,
+      // All that isn't after reading the depth is drawn in this pass: another one over the whole picture, with all its
+      // samples, costs the GPU more than most of what would be drawn in it.
+      dropDepth: !stage.read,
     });
     const steps = this.#steps;
     this.#run(pass, steps, 0, plan.solid);
@@ -864,9 +850,14 @@ export class Renderer {
       pass.draw(3);
     }
     this.#run(pass, steps, plan.solid, plan.steps);
+    this.#ownWay(pass, false);
     pass.end();
-    this.#overlay(stage, false);
-    this.#overlay(stage, true);
+    if (this.#soft > 0) {
+      // Without the depth, as they read it.
+      const over = this.#begin({ name: "scene3d/drawn", color: stage.light });
+      this.#ownWay(over, true);
+      over.end();
+    }
     chain?.runLight();
     glare?.run();
     const same = stage.light.width === target.width && stage.light.height === target.height;

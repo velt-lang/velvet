@@ -1,0 +1,266 @@
+// figure (internal): `Stance`, a person's pose in few numbers, and `Stances`, which works out the bones of any model that a
+// `RagdollPlan` knows: hands and feet are where the numbers say, knees and elbows follow.
+
+import { Quat, UP, Vec3, vec3, ZERO } from "velvet-math";
+import { RagdollPlan } from "velvet-ragdoll";
+import { Between, Clip, Moves, Track } from "velvet-scene3d";
+
+/**
+ * Lengths are in metres of somebody 1.77 m tall, and as much longer or shorter for others; places are to the right, up, and to
+ * the front, from the floor under the root. Angles are in degrees.
+ */
+export type Stance = {
+  /** The hips' joint, and how they are turned: forwards (90 lies face down), to the left, and leant to the right. */
+  hips: [f64, f64, f64];
+  tilt: f64;
+  turn: f64;
+  lean: f64;
+  /** Bent forwards against the hips, all of the back, and the head against that. */
+  back: f64;
+  twist: f64;
+  head: f64;
+  /** Left, then right: the ankle, how far the toes point down, and where the knee points: to the front, up, outwards. */
+  feet: [Foot, Foot];
+  hands: [Hand, Hand];
+};
+
+export type Foot = { at: [f64, f64, f64]; toes: f64; knee: [f64, f64, f64] };
+/** The wrist; which way the fingers and the palm point, right, up, front, for the right hand; where the elbow points. */
+export type Hand = {
+  at: [f64, f64, f64];
+  fingers: [f64, f64, f64];
+  palm: [f64, f64, f64];
+  elbow: [f64, f64, f64];
+};
+
+/** The person that lengths are for: from the ankles to the head's joint. */
+const TALL: f64 = 1.48;
+
+function degrees(d: f64): f64 {
+  return d * Math.PI / 180.0;
+}
+
+/** A limb of two bones, in the model's space as it was made. */
+type Limb = {
+  upper: i64;
+  lower: i64;
+  /** Hand or foot, or -1. */
+  end: i64;
+  /** What the first hangs on, and the three joints. */
+  on: i64;
+  from: Vec3;
+  middle: Vec3;
+  tip: Vec3;
+  /** What the second turns around. */
+  axis: Vec3;
+};
+
+/** Three directions at right angles as a turn: `a`, and what of `n` is across it. */
+function framed(a: Vec3, n: Vec3): Quat {
+  const x = a.normalized();
+  const z = (n - x * n.dot(x)).normalized();
+  return Quat.fromAxes(x, z.cross(x), z);
+}
+
+export class Stances {
+  readonly #plan: RagdollPlan;
+  /** By node, in the model's own pose. */
+  readonly #places: Vec3[] = [];
+  readonly #turns: Quat[] = [];
+  readonly #scales: Vec3[] = [];
+  /** By node: how it is turned from there, and where it is. */
+  readonly #now: Quat[] = [];
+  readonly right: Vec3;
+  readonly front: Vec3;
+  /** So long is one of the numbers' metres in the model's units. */
+  readonly metre: f64;
+  readonly #hips: i64;
+  readonly #spine: i64[] = [];
+  readonly #head: i64;
+  readonly #legs: Limb[] = [];
+  readonly #arms: Limb[] = [];
+
+  constructor(plan: RagdollPlan) {
+    const { model, parts } = plan;
+    this.#plan = plan;
+    for (const { parent, position, rotation, scale } of model.nodes) {
+      const root = parent < 0;
+      const outer = root ? Quat.none : this.#turns[parent];
+      const size = root ? vec3(1.0, 1.0, 1.0) : this.#scales[parent];
+      this.#places.push((root ? ZERO : this.#places[parent]) + outer.rotate(position.scale(size)));
+      this.#turns.push((outer * rotation).normalized());
+      this.#scales.push(scale.scale(size));
+      this.#now.push(Quat.none);
+    }
+    const node = (name: string): i64 => parts[plan.part(name)].node;
+    this.#hips = node("hips");
+    this.#head = node("head");
+    for (const { name, node: n } of parts) {
+      if (name === "belly" || name === "chest") {
+        this.#spine.push(n);
+      }
+    }
+    const over = this.#places[node("right thigh")] - this.#places[node("left thigh")];
+    this.right = vec3(over.x, 0.0, over.z).normalized();
+    this.front = UP.cross(this.right);
+    this.metre = plan.metre;
+    for (const side of ["left", "right"]) {
+      this.#legs.push(this.#limb(`${side} thigh`, `${side} shin`, `${side} foot`));
+      this.#arms.push(this.#limb(`${side} upper arm`, `${side} forearm`, `${side} hand`));
+    }
+  }
+
+  #limb(upper: string, lower: string, end: string): Limb {
+    const { parts } = this.#plan;
+    const [a, b] = [parts[this.#plan.part(upper)], parts[this.#plan.part(lower)]];
+    const e = parts.find((p) => p.name === end);
+    const [from, middle] = [this.#places[a.node], this.#places[b.node]];
+    const long = middle - from;
+    const tip = e === undefined ? middle + long : this.#places[e.node];
+    const axis = this.#turns[a.node].rotate(b.joint?.axis ?? this.right);
+    const on = parts[a.parent].node;
+    return { upper: a.node, lower: b.node, end: e?.node ?? -1, on, from, middle, tip, axis };
+  }
+
+  /** From right, up, front, in metres, to the model's space. */
+  #place([x, y, z]: [f64, f64, f64]): Vec3 {
+    return this.way([x, y, z]) * this.metre;
+  }
+
+  way([x, y, z]: [f64, f64, f64]): Vec3 {
+    return this.right * x + UP * y + this.front * z;
+  }
+
+  /** Where a point that hangs on `node` in the model's own pose is now, when that node stands at `at`. */
+  #moved(point: Vec3, node: i64, at: Vec3): Vec3 {
+    return at + this.#now[node].rotate(point - this.#places[node]);
+  }
+
+  /** The turns of all nodes in the model's space, and the hips' place, for a stance. */
+  work(s: Stance): { turns: readonly Quat[]; hips: Vec3 } {
+    const { nodes } = this.#plan.model;
+    const forwards = (by: f64): Quat => Quat.fromAxisAngle(this.right, degrees(-by));
+    const base =
+      Quat.fromAxisAngle(UP, degrees(s.turn)) *
+      forwards(s.tilt) *
+      Quat.fromAxisAngle(this.front, degrees(-s.lean));
+    const set = (node: i64, turn: Quat) => {
+      // What lies between two parts goes with the one above.
+      this.#now[node] = turn;
+    };
+    const own = new Array<bool>(nodes.length).fill(false);
+    own[this.#hips] = true;
+    set(this.#hips, base);
+    const share = 1.0 / (this.#spine.length as f64);
+    let turn = base;
+    const back = Quat.fromAxisAngle(UP, degrees(s.twist * share)) * forwards(s.back * share);
+    for (const n of this.#spine) {
+      turn = turn * back;
+      set(n, turn);
+      own[n] = true;
+    }
+    set(this.#head, turn * forwards(s.head));
+    own[this.#head] = true;
+    const places = this.#places.slice();
+    const hips = this.#place(s.hips);
+    // Down the tree: a parent comes before its children.
+    const settle = (n: i64) => {
+      const { parent } = nodes[n];
+      if (parent < 0) {
+        if (n === this.#hips) {
+          places[n] = hips;
+        }
+        return;
+      }
+      if (!own[n]) {
+        this.#now[n] = this.#now[parent];
+      }
+      places[n] = n === this.#hips ? hips : this.#moved(this.#places[n], parent, places[parent]);
+    };
+    for (let n: i64 = 0; n < (nodes.length as i64); n++) {
+      settle(n);
+    }
+    for (const [i, side] of [-1.0, 1.0].entries()) {
+      const { at, toes, knee } = s.feet[i];
+      const leg = this.#legs[i];
+      const start = places[leg.upper];
+      const pole = this.way([knee[0] * side, knee[1], knee[2]]);
+      this.#bend(leg, start, this.#place([at[0], at[1], at[2]]), pole, own);
+      if (leg.end >= 0) {
+        this.#now[leg.end] = Quat.fromAxisAngle(UP, degrees(s.turn)) * forwards(toes);
+        own[leg.end] = true;
+      }
+      const { at: wrist, fingers, palm, elbow } = s.hands[i];
+      const arm = this.#arms[i];
+      const out = this.way([elbow[0] * side, elbow[1], elbow[2]]);
+      this.#bend(arm, places[arm.upper], this.#place([wrist[0], wrist[1], wrist[2]]), out, own);
+      if (arm.end >= 0) {
+        const along = (arm.tip - arm.middle).normalized();
+        const inner = along.cross(this.front) * -side;
+        const to = framed(
+          this.way([fingers[0] * side, fingers[1], fingers[2]]),
+          this.way([palm[0] * side, palm[1], palm[2]]),
+        );
+        this.#now[arm.end] = to * framed(along, inner).inverse();
+        own[arm.end] = true;
+      }
+    }
+    for (let n: i64 = 0; n < (nodes.length as i64); n++) {
+      if (!own[n] && nodes[n].parent >= 0) {
+        this.#now[n] = this.#now[nodes[n].parent];
+      }
+    }
+    return { turns: this.#now, hips };
+  }
+
+  /** Turns the two bones of a limb so that it reaches from `start` to `tip`, bent towards `pole`. */
+  #bend(l: Limb, start: Vec3, tip: Vec3, pole: Vec3, own: bool[]): void {
+    const [a, b] = [l.from.distanceTo(l.middle), l.middle.distanceTo(l.tip)];
+    const way = tip - start;
+    const far = Math.min(Math.max(way.length(), Math.abs(a - b) + 1e-3), (a + b) * 0.9995);
+    const x = way.normalized();
+    const y = (pole - x * pole.dot(x)).normalized();
+    const along = (a * a + far * far - b * b) / (2.0 * far);
+    const out = Math.sqrt(Math.max(a * a - along * along, 0.0));
+    const [u, v] = [x * along + y * out, x * (far - along) - y * out];
+    // The bones lie in the plane of `x` and `y`, and what the joint turns around stands on it.
+    const n = x.cross(y) * -1.0;
+    const turned = (d: Vec3, to: Vec3): Quat => framed(to, n) * framed(d, l.axis).inverse();
+    this.#now[l.upper] = turned(l.middle - l.from, u);
+    this.#now[l.lower] = turned(l.tip - l.middle, v);
+    own[l.upper] = true;
+    own[l.lower] = true;
+  }
+
+  /** Keys at even times. `last`: the last is the first again, for a clip that loops. */
+  clip(name: string, seconds: f64, keys: i64, pose: (t: f64) => Stance, loops: bool = false): Clip {
+    const { nodes } = this.#plan.model;
+    const times: f32[] = [];
+    const places: f32[] = [];
+    const moved = this.#plan.parts.map((p) => p.node);
+    const values: f32[][] = moved.map((_): f32[] => []);
+    for (let i: i64 = 0; i <= keys; i++) {
+      const t = seconds * (i as f64) / (keys as f64);
+      times.push(t as f32);
+      const { turns, hips } = this.work(pose(loops && i === keys ? 0.0 : t));
+      const above = nodes[this.#hips].parent;
+      const size = above < 0 ? vec3(1.0, 1.0, 1.0) : this.#scales[above];
+      const seen =
+        above < 0 ? hips : this.#turns[above].inverse().rotate(hips - this.#places[above]);
+      places.push((seen.x / size.x) as f32, (seen.y / size.y) as f32, (seen.z / size.z) as f32);
+      for (const [k, n] of moved.entries()) {
+        const up = nodes[n].parent;
+        const outer =
+          up < 0 ? Quat.none : (n === this.#hips ? Quat.none : turns[up]) * this.#turns[up];
+        const { x, y, z, w } = (outer.inverse() * turns[n] * this.#turns[n]).normalized();
+        values[k].push(x as f32, y as f32, z as f32, w as f32);
+      }
+    }
+    const between = Between.Straight;
+    const tracks = moved.map((node, k): Track => {
+      return { node, moves: Moves.Rotation, between, times, values: values[k] };
+    });
+    tracks.push({ node: this.#hips, moves: Moves.Position, between, times, values: places });
+    return new Clip(name, tracks);
+  }
+}

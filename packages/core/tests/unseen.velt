@@ -1,56 +1,294 @@
-// core: motions while nobody sees the window. Its loop finds out by itself that there is nothing to draw to, and says so.
+// core: motion without an end takes no pictures while nobody can see what it moves, and goes on where one can.
 
-import { motions, run, spring } from "../src/lib";
+import {
+  BLACK,
+  effect,
+  elements,
+  ref,
+  scope,
+  signal,
+  Spring,
+  spring,
+  Style,
+  UiElement,
+} from "../src/lib";
 import { describe, expect, it } from "velt/test";
+import { find } from "./help";
+import { Show } from "./timed";
 
-/** Waits for `done`, at most 5 seconds; false when it never came. */
-async function until(done: () => bool): Promise<bool> {
-  for (let i = 0; i < 500; i++) {
-    if (done()) {
-      return true;
-    }
-    await sleep(10);
+const ROUND = { duration: 1.0, curve: "linear" as const, repeat: true };
+const box: Style = { width: 20.0, height: 20.0, shrink: 0.0 };
+
+/** How many pictures are asked for in half a second, once all had time to come to rest. */
+function asked(show: Show): i64 {
+  show.run(2.2);
+  let n: i64 = 0;
+  for (let i = 0; i < 60; i++) {
+    n += show.step() ? 1 : 0;
   }
-  return done();
+  return n;
 }
 
-describe("a window that nobody sees", () => {
-  it("asks for no frames for what moves without an end, while what has one arrives", async () => {
-    const seen = shared(new Mutex<string[]>([]));
-    await run(
-      {
-        ghost: true,
-        width: 100.0,
-        height: 100.0,
-        onReady: async (win, stage) => {
-          const note = (what: string, held: bool) => {
-            seen.with((l) => {
-              l.push(`${what} ${held}`);
-            });
-          };
-          const [turn, go] = [spring(0.0), spring(0.0)];
-          turn.to(360.0, { duration: 1.0, curve: "linear", repeat: true });
-          note("goes", await until(() => turn.value > 0.0));
-          // A Mac that is locked, or whose display is off, shows a ghost to nobody from the start.
-          const before = motions.active;
-          win.minimize();
-          note("rests", await until(() => !motions.active));
-          go.to(1.0, { duration: 0.1 });
-          note("arrives", await until(() => go.value === 1.0 && !motions.active));
-          // It looks again now and then whether it is seen, by a frame that comes by itself.
-          const was = turn.value;
-          note("looks again", await until(() => turn.value !== was));
-          note("rests still", await until(() => !motions.active));
-          win.setVisible(true);
-          note("is as before", await until(() => motions.active === before));
-          turn.stop();
-          win.sendCloseForTest();
-        },
-      },
-      () => <view />,
-    );
-    expect(seen.with((l) => l.join())).toBe(
-      "goes true,rests true,arrives true,looks again true,rests still true,is as before true",
-    );
+/** A box that `x` moves, below a thousand points of nothing, in what scrolls. */
+function far(x: Spring, look: Style = {}): Show {
+  const list = ref<UiElement>();
+  scrolls = list;
+  return new Show(() => (
+    <view ref={list} style={{ height: 200.0, scroll: "y" }}>
+      <view style={{ height: 1000.0, shrink: 0.0 }} />
+      <view label="box" style={{ ...box, translate: { x }, ...look }} />
+    </view>
+  ));
+}
+
+let scrolls = ref<UiElement>();
+
+describe("motion without an end", () => {
+  it(
+    "rests while it is scrolled out of view, and goes on in the picture that brings it back",
+    () => {
+      const x = spring(0.0);
+      const show = far(x);
+      x.to(100.0, ROUND);
+      expect(asked(show)).toBe(0);
+      // (To read its value would wake it.)
+      const stood = x.shown;
+      scrolls.current?.scrollTo({ top: 900.0 });
+      expect(show.step()).toBe(true);
+      // It is where it stood, and moves on from there with the next one, without anything else happening.
+      expect(Math.abs(show.x("box") - stood) < 5.0).toBe(true);
+      const before = show.x("box");
+      expect(show.step(0.1)).toBe(true);
+      expect(Math.abs(show.x("box") - before - 10.0) < 0.5).toBe(true);
+      expect(asked(show) >= 59).toBe(true);
+      scrolls.current?.scrollTo({ top: 0.0 });
+      // (The scroll bar goes first, which has an end.)
+      show.run(3.0);
+      expect(asked(show)).toBe(0);
+      show.s.dispose();
+    },
+  );
+
+  it("wakes when the window grows, what is before it goes, or what it is in is shown", () => {
+    const x = spring(0.0);
+    const state = signal({ tall: 1000.0, there: true });
+    const show = new Show(() => (
+      <view>
+        <view style={{ height: state.tall, shrink: 0.0 }} />
+        <view use:show={state.there}>
+          <view label="box" style={{ ...box, translate: { x } }} />
+        </view>
+      </view>
+    ));
+    x.to(100.0, ROUND);
+    expect(asked(show)).toBe(0);
+    show.s.resize(400.0, 1200.0, 1.0);
+    expect(asked(show) >= 59).toBe(true);
+    show.s.resize(400.0, 400.0, 1.0);
+    expect(asked(show)).toBe(0);
+    state.tall = 10.0;
+    expect(asked(show) >= 59).toBe(true);
+    state.there = false;
+    expect(asked(show)).toBe(0);
+    state.there = true;
+    expect(asked(show) >= 59).toBe(true);
+    show.s.dispose();
+  });
+
+  it("with an end it gets there, seen or not", () => {
+    const x = spring(0.0);
+    const show = far(x);
+    x.to(50.0, { duration: 0.5 });
+    show.run(0.6);
+    expect(`${x.value} ${x.moving}`).toBe("50 false");
+    show.s.dispose();
+  });
+
+  it("goes on for an effect that reads it, and for who looks at it in each picture", () => {
+    const x = spring(0.0);
+    const show = far(x);
+    const all = scope();
+    let heard: i64 = 0;
+    all.run(() => {
+      effect(() => {
+        heard += x.value >= 0.0 ? 1 : 0;
+      });
+    });
+    x.to(100.0, ROUND);
+    expect(asked(show) >= 59).toBe(true);
+    expect(heard > 100).toBe(true);
+    const _ = all.end();
+    expect(asked(show)).toBe(0);
+    // As a canvas or a `useFrame` does: without following it.
+    const pictures = (): i64 => {
+      let n: i64 = 0;
+      for (let i = 0; i < 120; i++) {
+        const _ = x.peek();
+        n += show.step() ? 1 : 0;
+      }
+      return n;
+    };
+    expect(pictures() >= 119).toBe(true);
+    show.s.dispose();
+  });
+
+  it("goes on when it moves something out of view by itself, as that comes back", () => {
+    // It begins outside of the window on the left, and leaves it on the right.
+    const x = spring(-50.0);
+    const show = new Show(() => <view label="box" style={{ ...box, translate: { x } }} />);
+    x.to(3000.0, { ...ROUND, duration: 4.0 });
+    show.run(2.0);
+    expect(show.x("box") > 400.0).toBe(true);
+    expect(asked(show) >= 59).toBe(true);
+    show.s.dispose();
+  });
+
+  it("goes on when only a corner, a shadow, a child or a larger size of it can be seen", () => {
+    const seen = (style: (x: Spring) => Style, child: Style | null = null): bool => {
+      const x = spring(0.0);
+      const show = new Show(() => (
+        <view style={{ paddingTop: 420.0 }}>
+          <view label="box" style={{ ...box, ...style(x) }}>
+            {child !== null && <view style={{ ...box, ...child }} />}
+          </view>
+        </view>
+      ));
+      x.to(1.0, ROUND);
+      const n = asked(show);
+      show.s.dispose();
+      expect(n === 0 || n >= 59).toBe(true);
+      return n > 0;
+    };
+    // The window ends 20 points above it.
+    expect(seen((x) => ({ opacity: x }))).toBe(false);
+    expect(seen((x) => ({ opacity: x, shadow: { color: BLACK, spread: 30.0 } }))).toBe(true);
+    expect(seen((x) => ({ opacity: x }), { translate: { y: -30.0 } })).toBe(true);
+    expect(seen((x) => ({ rotate: x, width: 100.0 }))).toBe(true);
+    expect(seen((x) => ({ rotate: x }))).toBe(false);
+    expect(seen((x) => ({ opacity: x, scale: 6.0 }))).toBe(true);
+    expect(seen((x) => ({ opacity: x, translate: { y: -25.0 } }))).toBe(true);
+  });
+
+  it("a curve that goes beyond its ends may be anywhere", () => {
+    const y = spring(0.0);
+    const show = new Show(() => (
+      <view style={{ paddingTop: 420.0 }}>
+        <view label="box" style={{ ...box, translate: { y } }} />
+      </view>
+    ));
+    y.to(1.0, { duration: 1.0, curve: [0.3, -30.0, 0.7, 1.0], repeat: true });
+    expect(asked(show) >= 59).toBe(true);
+    show.s.dispose();
+  });
+
+  it("what one spring moves in two places goes on while either can be seen", () => {
+    const x = spring(0.0);
+    const near = signal(true);
+    const show = new Show(() => (
+      <view>
+        {near.value && <view label="near" style={{ ...box, translate: { x } }} />}
+        <view style={{ height: 1000.0, shrink: 0.0 }} />
+        <view label="box" style={{ ...box, translate: { x } }} />
+      </view>
+    ));
+    x.to(100.0, ROUND);
+    expect(asked(show) >= 59).toBe(true);
+    near.value = false;
+    expect(asked(show)).toBe(0);
+    expect(find(show.s, "box") >= 0 && elements.tree.live > 0).toBe(true);
+    show.s.dispose();
+  });
+
+  it("sent somewhere else at rest it goes there", () => {
+    const x = spring(0.0);
+    const show = far(x);
+    x.to(100.0, ROUND);
+    expect(asked(show)).toBe(0);
+    x.to(7.0, { duration: 0.2 });
+    show.run(0.4);
+    expect(`${x.value} ${x.moving}`).toBe("7 false");
+    show.s.dispose();
+  });
+
+  it("has forgotten its rest when it is sent off again where one can see it", () => {
+    const x = spring(0.0);
+    const show = far(x);
+    x.to(100.0, ROUND);
+    expect(asked(show)).toBe(0);
+    // It gets there out of view, so nothing wakes it; nor does the scrolling, as it stands.
+    x.to(7.0, { duration: 0.2 });
+    show.run(0.4);
+    expect(x.moving).toBe(false);
+    scrolls.current?.scrollTo({ top: 900.0 });
+    show.run(3.0);
+    x.to(100.0, ROUND);
+    expect(x.rests).toBe(false);
+    expect(asked(show) >= 59).toBe(true);
+    show.s.dispose();
+  });
+
+  it("wakes when another motion brings what it is in into view", () => {
+    // A page of its own that slides in and out, with nothing painted anew for it.
+    const [x, slide] = [spring(0.0), spring(0.0)];
+    const show = new Show(() => (
+      <view label="page" style={{ width: 100.0, height: 100.0, translate: { x: slide } }}>
+        <view label="box" style={{ ...box, translate: { x } }} />
+      </view>
+    ));
+    x.to(10.0, ROUND);
+    slide.value = 1000.0;
+    expect(asked(show)).toBe(0);
+    slide.to(0.0, { duration: 1.0, curve: "linear" });
+    show.run(0.8);
+    expect(x.rests).toBe(false);
+    expect(asked(show) >= 59).toBe(true);
+    show.s.dispose();
+  });
+
+  it("wakes in the very picture in which something else is moved into view", () => {
+    // Only what is painted whole is moved without a painting: a page that is there, and not much larger than the window.
+    const [x, slide] = [spring(0.0), spring(0.0)];
+    const show = new Show(() => (
+      <view style={{ direction: "row", width: 600.0, height: 100.0, translate: { x: slide } }}>
+        <view style={{ width: 500.0, shrink: 0.0 }} />
+        <view label="box" style={{ ...box, translate: { x } }} />
+      </view>
+    ));
+    x.to(10.0, ROUND);
+    expect(asked(show)).toBe(0);
+    // The first picture looks at all, as the last look is long ago. The second is painted anew, for what moves again and again.
+    for (const at of [-1.0, -2.0]) {
+      slide.value = at;
+      expect(show.step()).toBe(true);
+      expect(x.rests).toBe(true);
+    }
+    // The third only moves the page.
+    const patches = show.s.patches;
+    slide.value = -300.0;
+    expect(show.step()).toBe(true);
+    expect(show.s.patches - patches).toBe(1);
+    expect(x.rests).toBe(false);
+    show.s.dispose();
+  });
+
+  it("wakes in the very picture that is painted anew with it in view", () => {
+    const x = spring(0.0);
+    const above = signal(1000.0);
+    const show = new Show(() => (
+      <view>
+        <view style={{ height: above.value, shrink: 0.0 }} />
+        <view label="box" style={{ ...box, translate: { x } }} />
+      </view>
+    ));
+    x.to(10.0, ROUND);
+    expect(asked(show)).toBe(0);
+    // (As above: the first one looks at all.)
+    above.value = 900.0;
+    expect(show.step()).toBe(true);
+    expect(x.rests).toBe(true);
+    above.value = 10.0;
+    expect(show.step()).toBe(true);
+    expect(x.rests).toBe(false);
+    show.s.dispose();
   });
 });

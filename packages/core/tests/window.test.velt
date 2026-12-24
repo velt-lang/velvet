@@ -4,8 +4,10 @@
 import {
   component,
   Define,
+  effect,
   elements,
   errorScope,
+  meter,
   motions,
   persist,
   run,
@@ -18,10 +20,10 @@ import { scope } from "velvet-reactive";
 import { existsSync, readFileSync, removeSync } from "velt/fs";
 import { tmpdir } from "velt/os";
 import { pid } from "velt/process";
+import { ForeignLoop } from "velt/task";
 import { describe, expect, it } from "velt/test";
 import { pace } from "../src/keeper";
 import { find, press } from "./help";
-import "./leaks";
 import "./own-window";
 import "./told";
 import "./unseen";
@@ -179,6 +181,239 @@ it("shows what a timer changed through a variable that a setup kept", async () =
     () => <App />,
   );
   expect(seen.with((l) => l.join())).toBe("text(bo 1)");
+});
+
+/** The ways in which a change comes after the code that brought it about, and in what that code runs. */
+const LATER = ["microtask", "then"];
+const FROM = [
+  "handler",
+  "handler and more",
+  "setup",
+  "mounted",
+  "timer",
+  "effect",
+  "worker",
+  "sleep",
+];
+
+it("shows what a microtask and a then change, whatever they came from", async () => {
+  const seen = shared(new Mutex<string[]>([]));
+  const state = signal({ names: ["a"] });
+  const [turn, names] = [signal(""), state.names];
+  // Changes `names` once the code that called it is done.
+  const later = (how: string, name: string): void => {
+    if (how === "then") {
+      const _ = Promise.resolve(name).then((n) => {
+        names.push(n);
+      });
+    } else {
+      queueMicrotask(() => {
+        names.push(name);
+      });
+    }
+  };
+  let [next, pressed] = ["", ""];
+  const Comes = component<{ how: string }>(({ props, onMounted }) => {
+    const [from, how] = [props.how.split(" ")[0], props.how.split(" ")[1]];
+    if (from === "setup") {
+      later(how, props.how);
+    }
+    onMounted(() => {
+      if (from === "mounted") {
+        later(how, props.how);
+      }
+    });
+    return () => <text>{props.how}</text>;
+  });
+  const comes = signal("");
+  const App = component(() => {
+    effect(() => {
+      if (turn.value !== "") {
+        later(turn.value, `effect ${turn.value}`);
+      }
+    });
+    return () => (
+      <view>
+        <view
+          style={{ height: 10.0, width: 10.0 }}
+          onPress={() => {
+            later(next, `${pressed} ${next}`);
+          }}
+        />
+        <text>{state.names.map((n) => `[${n}]`).join(",")}</text>
+        {comes.value !== "" && <Comes key={comes.value} how={comes.value} />}
+      </view>
+    );
+  });
+  await run(
+    {
+      ghost: true,
+      width: 200.0,
+      height: 100.0,
+      onReady: async (win, stage) => {
+        await until(() => stage.paintings > 0);
+        for (const from of FROM) {
+          for (const how of LATER) {
+            const name = `${from} ${how}`;
+            switch (from) {
+              case "handler":
+              case "handler and more":
+                [next, pressed] = [how, from];
+                win.sendMouseForTest(0, true, 5.0, 5.0);
+                win.sendMouseForTest(0, false, 5.0, 5.0);
+                if (from === "handler and more") {
+                  // Events of the same turn: what the handler did is looked at before each, and what it left for later
+                  // runs after them all.
+                  win.sendMouseForTest(1, true, 50.0, 50.0);
+                  win.sendMouseForTest(1, false, 50.0, 50.0);
+                }
+                break;
+              case "setup":
+              case "mounted":
+                comes.value = name;
+                break;
+              case "timer": {
+                const _ = setTimeout(() => later(how, name), 30);
+                break;
+              }
+              case "effect": {
+                const _ = setTimeout(
+                  () => {
+                    turn.value = how;
+                  },
+                  30,
+                );
+                break;
+              }
+              case "worker": {
+                const _ = spawn(async () => performance.now()).then(() => later(how, name));
+                break;
+              }
+              default: {
+                const _ = sleep(30).then(() => later(how, name));
+                break;
+              }
+            }
+            // This task sleeps meanwhile: when it wakes that counts, but only after it has looked here.
+            await sleep(250);
+            const there = stage.dump().includes(`[${name}]`);
+            seen.with((l) => {
+              l.push(`${name}: ${there ? "shown" : names.includes(name) ? "UNSEEN" : "never ran"}`);
+            });
+          }
+        }
+        win.sendCloseForTest();
+      },
+    },
+    () => <App />,
+  );
+  const wrong = seen.with((l) => l.filter((s) => !s.endsWith(": shown")).join("; "));
+  expect(wrong).toBe("");
+  expect(seen.with((l) => l.length)).toBe(16);
+});
+
+it("shows what a timer changed that is due just as a frame comes", async () => {
+  const seen = shared(new Mutex<string[]>([]));
+  const state = signal({ names: ["a"], far: false });
+  const names = state.names;
+  const App = component(
+    () => () => (
+      <view>
+        <text>{state.names.map((n) => `[${n}]`).join("")}</text>
+        <view
+          style={{
+            width: 10.0,
+            height: 10.0,
+            translate: { x: state.far ? 100.0 : 0.0, y: 0.0 },
+            transition: { duration: 0.6 },
+          }}
+        />
+      </view>
+    ),
+  );
+  await run(
+    {
+      ghost: true,
+      width: 200.0,
+      height: 100.0,
+      onReady: async (win, stage) => {
+        await until(() => stage.paintings > 0);
+        // What moves has a frame every 16 ms: some of so many timers fall into the same run as one.
+        for (let i = 0; i < 60; i++) {
+          if (i % 5 === 0) {
+            state.far = !state.far;
+          }
+          const name = `timer ${i}`;
+          const wait = 3 + ((i * 7) % 20) as i64;
+          const _ = setTimeout(
+            () => {
+              names[0] = name;
+            },
+            wait,
+          );
+          // This task sleeps meanwhile: when it wakes that counts, but only after it has looked here.
+          await sleep(80);
+          if (!stage.dump().includes(`[${name}]`)) {
+            seen.with((l) => {
+              l.push(names[0] === name ? `${name} unseen` : `${name} never ran`);
+            });
+          }
+        }
+        win.sendCloseForTest();
+      },
+    },
+    () => <App />,
+  );
+  expect(seen.with((l) => l.join("; "))).toBe("");
+});
+
+it("sets no timer for each frame of what moves", async () => {
+  const frames = shared(new Atomic<i64>(0));
+  const seen = shared(new Mutex<string[]>([]));
+  const far = signal(false);
+  const App = component(
+    () => () => (
+      <view
+        style={{
+          width: 10.0,
+          height: 10.0,
+          translate: { x: far.value ? 100.0 : 0.0, y: 0.0 },
+          transition: { duration: 0.8 },
+        }}
+      />
+    ),
+  );
+  await run(
+    {
+      ghost: true,
+      width: 200.0,
+      height: 100.0,
+      onReady: async (win, stage) => {
+        await until(() => stage.paintings > 0);
+        far.value = true;
+        await sleep(100);
+        meter.listen({
+          begin: () => {
+            frames.add(1);
+          },
+          end: () => {},
+          ask: () => {},
+        });
+        const before = ForeignLoop.polls();
+        await sleep(400);
+        // The window's loop runs once for a frame. A timer would be one run more for each.
+        const [ran, drawn] = [ForeignLoop.polls() - before, frames.load()];
+        meter.listen(null);
+        seen.with((l) => {
+          l.push(drawn > 5 ? "moves" : `${drawn} frames`);
+          l.push(ran * 2 < drawn * 3 ? "once" : `${ran} runs for ${drawn} frames`);
+        });
+        win.sendCloseForTest();
+      },
+    },
+    () => <App />,
+  );
+  expect(seen.with((l) => l.join())).toBe("moves,once");
 });
 
 type Row = { name: string; kind: "aa" | "bb" };

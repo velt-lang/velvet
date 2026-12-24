@@ -1,6 +1,8 @@
 // layout (internal): lengths, and how wide a node's content wants to be.
 
+import { inline } from "velt/compiler";
 import { columnsWidth } from "./columns";
+import { gridWidth } from "./grid";
 import { FIT, LEAST_WIDE, Memo, MOST_WIDE, Past } from "./memo";
 import { MOST, size } from "./sane";
 import { Dim, LayoutStyle } from "./style";
@@ -69,7 +71,15 @@ export function memo(t: Tree, id: i32): Memo {
 }
 
 /** `n`, or the first box after it in `id` when `n` has none: contents nodes are opened up, lifted ones left out. */
+// (Inlined always: each child of each box is asked for by it, and with grids it has so many callers that the
+// compiler no longer does it by itself.)
+@inline("always")
 function box(t: Tree, id: i32, from: i32): i32 {
+  return from === NONE || !t.contents[from] && !t.lifted[from] ? from : opened(t, id, from);
+}
+
+/** The same, for one that has none. */
+function opened(t: Tree, id: i32, from: i32): i32 {
   let n = from;
   while (n !== NONE && (t.contents[n] || t.lifted[n])) {
     if (t.lifted[n]) {
@@ -169,6 +179,7 @@ export function textSize(t: Tree, id: i32, width: f64, measure: Measure): [f64, 
     m.keep(p);
   }
   t.visits += 1;
+  t.unbroken[id] = false;
   const [wide, tall] = measure(id, room);
   const [w, h] = [size(wide), size(tall)];
   m.bLow = m.aLow;
@@ -176,11 +187,13 @@ export function textSize(t: Tree, id: i32, width: f64, measure: Measure): [f64, 
   m.bWide = m.aWide;
   m.bTall = m.aTall;
   m.bBase = m.aBase;
+  m.bUnbroken = m.aUnbroken;
   m.aLow = Math.min(w, room);
   m.aHigh = room;
   m.aWide = w;
   m.aTall = h;
   m.aBase = t.baseline[id];
+  m.aUnbroken = t.unbroken[id];
   return [w + pads, h + high];
 }
 
@@ -191,37 +204,53 @@ export function textSize(t: Tree, id: i32, width: f64, measure: Measure): [f64, 
 export function contentWidth(t: Tree, id: i32, most: bool, within: f64, measure: Measure): f64 {
   const m = memo(t, id);
   if (m.leans && m.within !== within) {
-    keepWidth(m, MOST_WIDE, m.most);
-    keepWidth(m, LEAST_WIDE, m.least);
-    m.least = -1.0;
-    m.most = -1.0;
+    // The one that doesn't lean is as right as before.
+    if (m.mostLeans) {
+      keepWidth(m, MOST_WIDE, m.most);
+      m.most = -1.0;
+    }
+    if (m.leastLeans) {
+      keepWidth(m, LEAST_WIDE, m.least);
+      m.least = -1.0;
+    }
+    m.mostLeans = false;
+    m.leastLeans = false;
     m.leans = false;
   }
   const known = most ? m.most : m.least;
   if (known >= 0.0) {
     return known;
   }
+  // (Only what leans is kept there.)
   const past = m.pastWidth(most ? MOST_WIDE : LEAST_WIDE, within);
   if (past >= 0.0) {
     m.leans = true;
     m.within = within;
     if (most) {
       m.most = past;
+      m.mostLeans = true;
     } else {
       m.least = past;
+      m.leastLeans = true;
     }
     return past;
   }
+  const other = m.leans;
+  m.leans = false;
   t.visits += 1;
   const s = t.style[id];
   let w = 0.0;
   if (t.measured[id]) {
+    t.unbroken[id] = false;
     const [wide, high] = measure(id, most ? Infinity : 0.0);
     w = size(wide);
     if (most) {
       m.mostTall = size(high);
       m.mostBase = t.baseline[id];
+      m.mostUnbroken = t.unbroken[id];
     }
+  } else if (s.grid !== null) {
+    w = gridWidth(t, id, most, within, measure);
   } else if (most && !s.row && (s.wrap || s.wrapReverse)) {
     m.leans = true;
     w = columnsWidth(t, id, within, measure);
@@ -252,9 +281,12 @@ export function contentWidth(t: Tree, id: i32, most: bool, within: f64, measure:
   w += across(s);
   if (most) {
     m.most = w;
+    m.mostLeans = m.leans;
   } else {
     m.least = w;
+    m.leastLeans = m.leans;
   }
+  m.leans = m.leans || other;
   m.within = within;
   return w;
 }
@@ -289,21 +321,40 @@ function share(
     h = h >= 0.0 ? heightOf(s, h, within) : h;
     w = widthAt(t, k, h, within, most, measure);
     ratio = s.aspect > 0.0 && h >= 0.0 ? w : -1.0;
-    if (s.aspect > 0.0 || t.memo[k].leans) {
+    if (
+      ratio >= 0.0 && t.style[id].row && s.basis.unit === 0 && s.minWidth.unit === 0 && !cuts(s)
+    ) {
+      // As in the row itself: no narrower than its content.
+      w = Math.max(w, contentWidth(t, k, false, Math.max(0.0, h - down(s)), measure));
+    }
+    if (s.aspect > 0.0 || (most ? t.memo[k].mostLeans : t.memo[k].leastLeans)) {
       t.memo[id].leans = true;
     }
   }
-  if (t.style[id].row && s.basis.unit === 1 && (most || !wraps)) {
+  const based = t.style[id].row && s.basis.unit === 1 && (most || !wraps);
+  let least = 0.0;
+  if (based && s.minWidth.unit === 0 && !cuts(s)) {
+    least = ratio >= 0.0 ? ratio : contentWidth(t, k, false, -1.0, measure);
+  }
+  return shareWithin(s, w, least, based) + margins;
+}
+
+/**
+ * The width `w` of a child as its style lets it be. `based`: its basis in points counts; `least`: its content's least width,
+ * for that. Never less for a larger `w` or `least` (bound.velt builds on it).
+ */
+export function shareWithin(s: LayoutStyle, width: f64, least: f64, based: bool): f64 {
+  let w = width;
+  if (based) {
     // Not larger than its basis unless it grows, not smaller unless it shrinks.
     w = s.grow === 0.0 ? Math.min(w, s.basis.value) : w;
     w = s.shrink === 0.0 ? Math.max(w, s.basis.value) : w;
     if (s.minWidth.unit === 0 && !cuts(s)) {
-      const least = ratio >= 0.0 ? ratio : contentWidth(t, k, false, -1.0, measure);
       w = Math.max(w, s.width.unit === 1 ? Math.min(least, s.width.value) : least);
     }
   }
   w = clamp(w, resolve(s.minWidth, -1.0), resolve(s.maxWidth, -1.0));
-  return Math.max(w, across(s)) + margins;
+  return Math.max(w, across(s));
 }
 
 /** `w` within `s`'s limits, `whole` being the width its parent has inside. */

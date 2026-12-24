@@ -1,0 +1,94 @@
+// bench/air: what `air` costs in the steps of 20,000 particles, and what `near` saves with the camera in their middle.
+//   scripts/limit.pl 90 velt run --release --backend cranelift packages/particles/bench/air.velt
+// `air <width> <height> <pictures>`: 2880, 1800 and 200 without. Those with and without take turns, picture by picture; the
+// first fifth doesn't count. Best and median of the card's own times, ms.
+
+import { Format, takeGpuTimes, Texture, TextureUse, timeGpu, waitForGpu } from "velvet-gpu";
+import { Camera, degrees, Renderer, rgb, vec3, World } from "velvet-scene3d";
+import { Air, Particles } from "../src/lib";
+
+const [WIDTH, HEIGHT, PICTURES] = [
+  parseInt(process.argv[2] ?? "2880") as i32,
+  parseInt(process.argv[3] ?? "1800") as i32,
+  parseInt(process.argv[4] ?? "200") as i64,
+];
+const target = Texture.create(WIDTH, HEIGHT, Format.Bgra8, TextureUse.Target);
+
+/** A cloud of 20,000 around the middle, and four who walk through it if there is `air`. */
+class Side {
+  readonly name: string;
+  readonly times: f64[] = [];
+  readonly #world: World = new World();
+  readonly #renderer: Renderer = new Renderer();
+  readonly #air: Air | undefined;
+
+  constructor(name: string, air: Air | undefined, near: f64) {
+    this.name = name;
+    this.#air = air;
+    const cloud = new Particles({
+      capacity: 20000,
+      life: 600.0,
+      emitter: { box: vec3(8.0, 2.5, 8.0) },
+      speed: 0.02,
+      spread: 3.0,
+      drag: 1.0,
+      size: 0.4,
+      color: rgb(0xffffff, 0.05),
+      always: true,
+      air,
+      near,
+    });
+    cloud.burst(20000);
+    this.#world.add({ drawn: cloud });
+  }
+
+  /** One picture; how long the pass that is asked for took goes to `times` if it `counts`. */
+  picture(i: i64, camera: Camera, pass: string, counts: bool): void {
+    const t = (i as f64) / 60.0;
+    this.#world.time = t;
+    for (let k: i64 = 0; k < 4; k++) {
+      const [z, a] = [(k as f64) * 1.5 - 2.25, t * 0.5 + (k as f64)];
+      const speed = vec3(Math.cos(a) * 1.5, 0.0, 0.0);
+      this.#air?.push(k, vec3(Math.sin(a) * 3.0, 0.0, z), 0.45, speed);
+    }
+    this.#renderer.render(this.#world, camera, target);
+    waitForGpu();
+    let sum = 0.0;
+    for (const p of takeGpuTimes()) {
+      sum += p.name === pass ? p.ms : 0.0;
+    }
+    if (counts) {
+      this.times.push(sum);
+    }
+  }
+}
+
+function compare(pass: string, sides: Side[]): void {
+  const camera = new Camera({
+    position: vec3(0.0, 0.0, 0.0),
+    lookAt: vec3(0.0, 0.0, -1.0),
+    fov: degrees(58.0),
+    near: 0.02,
+  });
+  for (let i: i64 = 0; i < PICTURES; i++) {
+    for (const s of sides) {
+      s.picture(i, camera, pass, i >= PICTURES / 5);
+    }
+  }
+  for (const s of sides) {
+    const all = s.times.toSorted((a, b) => a - b);
+    const [best, middle] = [all[0], all[Math.floor(all.length / 2.0)]];
+    console.log(`${s.name.padEnd(36)} best ${best.toFixed(3)}  median ${middle.toFixed(3)} ms`);
+  }
+}
+
+timeGpu(true);
+compare("particles/step", [
+  new Side("20,000, a step", undefined, 0.0),
+  new Side("the same in air with 4 balls", new Air(), 0.0),
+]);
+// (They read no depth, so they are drawn in the world's pass, which has nothing else here.)
+compare("scene3d/world", [
+  new Side("20,000 from their middle, drawn", undefined, 0.0),
+  new Side("the same with near 1.5", undefined, 1.5),
+]);

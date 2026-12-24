@@ -4,6 +4,7 @@ import {
   component,
   effect,
   Element,
+  elements,
   Key,
   Picker,
   PointerButton,
@@ -15,13 +16,29 @@ import {
   UiEvent,
 } from "velvet";
 import { useControl } from "./control";
-import { Chosen, Items, itemsOf, ItemsProps, PickingProps, Row, UntypedProps } from "./items";
+import {
+  Chosen,
+  EitherProps,
+  Fixed,
+  Items,
+  itemsOf,
+  ManyProps,
+  OneProps,
+  PickingProps,
+  Row,
+  UntypedProps,
+} from "./items";
+import { Clear } from "./clear";
 import { Listbox } from "./listbox";
 import { chevronOf } from "./select";
 import { Look, over, Skin, useSkin } from "./skin";
+import { heightOf, Tag, Tags } from "./tags";
 import { besideText, boxOf, textOf } from "./textbox";
 
-export type ComboboxProps<T, V> = PickingProps & ItemsProps<T, V> & {
+export type ComboboxProps<T, V> = FindingProps<T> & OneProps<T, V>;
+export type MultiComboboxProps<T, V> = FindingProps<T> & ManyProps<T, V>;
+
+type FindingProps<T> = PickingProps & {
   /** Shown when nothing fits what was typed: "No match" when not said. */
   emptyText?: string;
   /**
@@ -31,10 +48,13 @@ export type ComboboxProps<T, V> = PickingProps & ItemsProps<T, V> & {
   filter?: ((item: T, query: string) => bool) | false;
   /** What is typed, with each letter. */
   onInputValueChange?: (text: string) => void;
+  /** Of several: what the cross of a tag does, for a reader, before its text. "Remove" when not said. */
+  removeLabel?: string;
 };
 
 type UntypedCombobox = UntypedProps & {
   emptyText: string;
+  removeLabel: string;
   /** (Asked by the row's item, and its text.) */
   fits: (item: i64, label: string, query: string) => bool;
   onInputValueChange: ((text: string) => void) | undefined;
@@ -44,6 +64,33 @@ function buttonOf(skin: Skin, look: Look): Style {
   return skin.style(
     `combobox button ${look.size}`,
     () => ({ justify: "center", shrink: 0.0, paddingRight: besideText(look) }),
+  );
+}
+
+/** The box around tags and text, which go on in more lines: as much room between those as above the first. */
+function linesOf(skin: Skin, look: Look, empty: bool): Style {
+  return skin.style(`combobox lines ${look.size} ${empty}`, (t) => {
+    const room = t.unit * 0.75;
+    return {
+      direction: "row",
+      wrap: true,
+      grow: 1.0,
+      basis: 0.0,
+      minWidth: 0.0,
+      gap: t.unit,
+      paddingY: room,
+      // (The text alone has its own.)
+      paddingLeft: empty ? 0.0 : room,
+    };
+  });
+}
+
+/** The text after the tags has a line of its own when less than this is left. */
+function lastOf(skin: Skin, look: Look): Style {
+  const text = textOf(skin, look);
+  return skin.style(
+    `combobox last ${look.size}`,
+    (t) => ({ ...text, basis: t.unit * 15.0, minHeight: heightOf(look) }),
   );
 }
 
@@ -58,7 +105,8 @@ class Typing {
 
   constructor(chosen: Chosen, items: () => Items) {
     effect(() => {
-      const [row, { rows }] = [chosen.row, items()];
+      const { rows, several } = items();
+      const row = several === null ? chosen.row : -1;
       const shown = row < 0 ? "" : rows[row].text;
       if (!this.#typing.value) {
         this.#text.value = shown;
@@ -123,13 +171,21 @@ const Untyped = component<UntypedCombobox>(
     let rows: Row[] = [];
     /** Others fit than before: the row in question is the first of them. */
     let anew = false;
+    /** Of several: the item that was just chosen or taken away. The list goes on from there. */
+    let last: string | null = null;
+    /** Its row is to be the one in question: there may be others than when it was chosen. */
+    let goesOn = false;
+    /** The row of what is chosen, or of the last one of several: -1 when it isn't there. */
+    let here: i64 = -1;
+    const tags = new Tags();
     const picker = new Picker(
       props.defaultOpen ?? false,
       () => undefined,
       (open, why) => {
         if (!open) {
           // Escape takes back what was typed, also that it was emptied.
-          if (typing.blank && why !== "escape" && !control.disabled(props.disabled) && !still()) {
+          const empties = typing.blank && why !== "escape" && usable();
+          if (props.of.several === null && empties) {
             chosen.choose(-1);
           }
           typing.end();
@@ -137,7 +193,14 @@ const Untyped = component<UntypedCombobox>(
         props.onOpenChange?.(open);
       },
       (row) => {
-        chosen.choose(rows[row].item);
+        const { item, key } = rows[row];
+        if (props.of.several === null) {
+          chosen.choose(item);
+        } else {
+          chosen.turn(item);
+          last = key;
+          goesOn = true;
+        }
         typing.end();
       },
     );
@@ -150,7 +213,12 @@ const Untyped = component<UntypedCombobox>(
     }
     const focused = signal(false);
     const still = (): bool => control.readOnly(props.readOnly);
+    const usable = (): bool => !control.disabled(props.disabled) && !still();
     onUpdated(() => {
+      if (goesOn) {
+        goesOn = false;
+        picker.at(here);
+      }
       if (anew) {
         anew = false;
         // Who emptied it looks for nothing: Enter isn't to choose the first of all.
@@ -166,6 +234,12 @@ const Untyped = component<UntypedCombobox>(
       }
     });
     const key = (e: UiEvent) => {
+      const back = e.key === Key.Backspace || e.key === Key.Left;
+      // (Not while it is held: who empties the text with it isn't to go on with the tags.)
+      if (back && !e.repeat && typing.text === "" && tags.focus(tags.count - 1)) {
+        e.stop();
+        return;
+      }
       if (still()) {
         return;
       }
@@ -179,6 +253,29 @@ const Untyped = component<UntypedCombobox>(
       }
       picker.key(e, true);
     };
+    /** From a tag to the text, with a key that is the list's or without one. */
+    const back = (e: UiEvent | null): void => {
+      focus();
+      if (e !== null && !still()) {
+        picker.key(e, true);
+      }
+    };
+    const remove = (at: i64): void => chosen.drop(at);
+    const clear = (): void => {
+      chosen.clear();
+      typing.end();
+      last = null;
+      anew = true;
+      focus();
+    };
+    const type = (text: string): void => {
+      // (A focus that shows would select what is typed here, and the next letter take its place.)
+      field.current?.focus({ focusVisible: false });
+      const at = field.current?.place;
+      if (at !== undefined) {
+        elements.fieldIn(at.id)?.type(text);
+      }
+    };
     return () => {
       const s = skin.value;
       const look: Look = {
@@ -187,11 +284,16 @@ const Untyped = component<UntypedCombobox>(
         variant: "outline",
         size: control.size(props.size),
       };
-      const [items, query, at] = [props.of, typing.query, chosen.row];
+      const [items, query] = [props.of, typing.query];
+      const several = items.several !== null;
+      const picks = chosen.picks;
+      const at = several ? -1 : chosen.row;
+      tags.shows(picks);
+      picker.stays = several;
       rows = query === null ? items.rows : filtered(items.rows, query, props.fits);
       const now = rows;
-      const item = at < 0 ? -1 : items.rows[at].item;
-      const here = item < 0 ? -1 : now.findIndex((r) => r.item === item) as i64;
+      const about = several ? last : at < 0 ? null : items.rows[at].key;
+      here = about === null ? -1 : now.findIndex((r) => r.item >= 0 && r.key === about) as i64;
       picker.shows(
         {
           count: now.length,
@@ -204,39 +306,67 @@ const Untyped = component<UntypedCombobox>(
       );
       const [invalid, open] = [control.invalid(props.invalid), picker.open];
       const off = control.disabled(props.disabled);
+      const text = (
+        <input
+          key="text"
+          ref={field}
+          role="combobox"
+          style={several ? lastOf(s, look) : textOf(s, look)}
+          label={props.label}
+          model={read}
+          placeholder={picks.length === 0 ? props.placeholder : undefined}
+          readOnly={still()}
+          disabled={off}
+          expanded={open}
+          invalid={invalid ? true : undefined}
+          required={control.required(props.required) ? true : undefined}
+          onInput={(e) => {
+            anew = true;
+            typing.typed();
+            picker.show();
+            props.onInputValueChange?.(e.text);
+          }}
+          onKey={key}
+          onFocus={() => {
+            focused.value = true;
+          }}
+          onBlur={() => {
+            focused.value = false;
+            picker.close();
+          }}
+        />
+      );
       return (
         <view
           ref={box}
-          style={over(boxOf(s, look, focused.value, invalid, still()), props.style)}
+          style={over(boxOf(s, look, focused.value, invalid, still(), several), props.style)}
           disabled={off}
         >
-          <input
-            ref={field}
-            role="combobox"
-            style={textOf(s, look)}
-            label={props.label}
-            model={read}
-            placeholder={props.placeholder}
-            readOnly={still()}
-            disabled={off}
-            expanded={open}
-            invalid={invalid ? true : undefined}
-            required={control.required(props.required) ? true : undefined}
-            onInput={(e) => {
-              anew = true;
-              typing.typed();
-              picker.show();
-              props.onInputValueChange?.(e.text);
-            }}
-            onKey={key}
-            onFocus={() => {
-              focused.value = true;
-            }}
-            onBlur={() => {
-              focused.value = false;
-              picker.close();
-            }}
-          />
+          {several ? (
+            <view style={linesOf(s, look, picks.length === 0)}>
+              {picks.map((p, i) => (
+                <Tag
+                  key={p.key}
+                  look={look}
+                  text={p.text}
+                  at={i as i64}
+                  tags={tags}
+                  still={off || still()}
+                  removeLabel={props.removeLabel}
+                  remove={remove}
+                  back={back}
+                  type={type}
+                />
+              ))}
+              {text}
+            </view>
+          ) : text}
+          {props.clearable === true &&
+          !off &&
+          !still() &&
+          (query !== null || at >= 0 || picks.length > 0) && (
+            <Clear look={look} label={props.clearLabel ?? "Clear"} clear={clear} />
+          )}
           <view
             style={buttonOf(s, look)}
             onPointerDown={(e: UiEvent) => {
@@ -257,8 +387,11 @@ const Untyped = component<UntypedCombobox>(
               picker={picker}
               look={look}
               of={items}
-              rows={now}
+              rows={query === null ? items.fixed : new Fixed(now)}
               chosen={here}
+              picked={several
+                ? new Fixed(picks.map((p) => p.row < 0 ? -1 : items.rows[p.row].item))
+                : undefined}
               empty={props.emptyText}
               label={props.label}
             />
@@ -282,6 +415,22 @@ const Untyped = component<UntypedCombobox>(
  * the field without choosing leaves it as it was; who emptied it, with nothing chosen.
  */
 export function Combobox<T, V>(p: ComboboxProps<T, V>): Element {
+  return combobox<T, V>(p, false);
+}
+
+/**
+ * A `Combobox` of several: a choice adds an item, which is a tag before the text then, or takes it away; the text is emptied,
+ * and the list stays open. Backspace in an empty text, or Left, goes to the tags: there Backspace and Delete take one away.
+ *
+ * ```tsx
+ * <MultiCombobox items={countries} itemKey={(c) => c.code} itemLabel={(c) => c.name} model={() => state.countries} />
+ * ```
+ */
+export function MultiCombobox<T, V>(p: MultiComboboxProps<T, V>): Element {
+  return combobox<T, V>(p, true);
+}
+
+function combobox<T, V>(p: FindingProps<T> & EitherProps<T, V>, many: bool): Element {
   const [items, filter] = [p.items, p.filter];
   const fits = (item: i64, label: string, query: string): bool => {
     if (filter === undefined) {
@@ -291,10 +440,11 @@ export function Combobox<T, V>(p: ComboboxProps<T, V>): Element {
   };
   return (
     <Untyped
-      of={itemsOf<T, V>(p)}
+      of={itemsOf<T, V>(p, many)}
       first={p.defaultValue}
       model={p.model}
       emptyText={p.emptyText ?? "No match"}
+      removeLabel={p.removeLabel ?? "Remove"}
       fits={fits}
       onInputValueChange={p.onInputValueChange}
       placeholder={p.placeholder}
@@ -302,6 +452,8 @@ export function Combobox<T, V>(p: ComboboxProps<T, V>): Element {
       readOnly={p.readOnly}
       invalid={p.invalid}
       required={p.required}
+      clearable={p.clearable}
+      clearLabel={p.clearLabel}
       label={p.label}
       color={p.color}
       size={p.size}

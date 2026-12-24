@@ -1,0 +1,125 @@
+// ragdoll: which bones a plan finds, by any of the usual names, and what it makes of them.
+
+import { describe, expect, it } from "velt/test";
+import { Quat, vec3 } from "velvet-math";
+import { Model, ModelNode } from "velvet-scene3d";
+import { dummy, RagdollPlan } from "../src/lib";
+
+/** The dummy with other names, "" for a bone that is left as it is. */
+function renamed(names: readonly string[]): Model {
+  const own = dummy();
+  const nodes = own.nodes.map((n, i): ModelNode => {
+    return i < names.length && names[i] !== "" ? { ...n, name: names[i] } : n;
+  });
+  return new Model(nodes, [], own.skins);
+}
+
+const PARTS =
+  "hips, belly, chest, head, left upper arm, left forearm, left hand, right upper arm, right forearm, right hand, " +
+  "left thigh, left shin, left foot, right thigh, right shin, right foot";
+
+function parts(plan: RagdollPlan): string {
+  return plan.parts.map((p) => p.name).join(", ");
+}
+
+describe("RagdollPlan.humanoid", () => {
+  it("finds the bones of Mixamo, of a Biped, and with the side at the end, by their names", () => {
+    const mixamo =
+      "Hips Spine Spine1 Neck Head LeftShoulder LeftArm LeftForeArm LeftHand RightShoulder RightArm RightForeArm " +
+      "RightHand LeftUpLeg LeftLeg LeftFoot RightUpLeg RightLeg RightFoot";
+    const biped =
+      "Pelvis|Spine|Spine1|Neck|Head|L Clavicle|L UpperArm|L Forearm|L Hand|R Clavicle|R UpperArm|R Forearm|" +
+      "R Hand|L Thigh|L Calf|L Foot|R Thigh|R Calf|R Foot";
+    const sided =
+      "hips spine chest neck head shoulder.L upper_arm.L forearm.L hand.L shoulder.R upper_arm.R forearm.R " +
+      "hand.R thigh.L shin.L foot.L thigh.R shin.R foot.R";
+    const all: string[][] = [
+      mixamo.split(" ").map((n) => `mixamorig:${n}`),
+      biped.split("|").map((n) => `Bip01 ${n}`),
+      sided.split(" "),
+      [],
+    ];
+    const numbers = RagdollPlan.humanoid(dummy()).parts.map((p) => p.node).join(" ");
+    for (const names of all) {
+      const plan = RagdollPlan.humanoid(renamed(names));
+      expect(parts(plan)).toBe(PARTS);
+      expect(plan.parts.map((p) => p.node).join(" ")).toBe(numbers);
+    }
+  });
+
+  it("says which bone it misses, and which names there are", () => {
+    const names = dummy().nodes.map((n) => n.name);
+    names[14] = "stick";
+    let said = "";
+    try {
+      const _ = RagdollPlan.humanoid(renamed(names));
+    } catch (e) {
+      said = `${e}`;
+    }
+    expect(said).toContain("no bone for left shin;");
+    expect(said).toContain(`"stick"`);
+  });
+
+  it("measures the shapes in the skin", () => {
+    const plan = RagdollPlan.humanoid(dummy());
+    const size = (name: string) => plan.parts[plan.part(name)].shape.size;
+    // Of dummy.velt: the thigh is 0.42 long and some 0.07 thick, the chest 0.35 wide, a shoe 0.25 long.
+    const thigh = size("left thigh");
+    expect(thigh.x).toBeCloseTo(0.07, 1);
+    expect(thigh.x).toBeGreaterThan(0.055);
+    expect(thigh.x).toBeLessThan(0.09);
+    expect(thigh.y + thigh.x).toBeCloseTo(0.42, 2);
+    expect(size("chest").x).toBeGreaterThan(0.25);
+    expect(size("chest").x).toBeLessThan(0.38);
+    expect(size("right foot").z).toBeGreaterThan(0.18);
+    expect(size("right foot").z).toBeLessThan(0.28);
+  });
+
+  it("is the same for both sides, but mirrored", () => {
+    const plan = RagdollPlan.humanoid(dummy());
+    for (const p of plan.parts.filter((q) => q.name.startsWith("left "))) {
+      const other = plan.parts[plan.part(p.name.replace("left ", "right "))];
+      const [a, b] = [p.joint, other.joint];
+      if (a === null || b === null) {
+        throw new Error("a limb without a joint");
+      }
+      expect(other.shape.size.distanceTo(p.shape.size)).toBeLessThan(0.005);
+      // What a hinge turns around is no direction, but a turn: that has its sign the other way round.
+      const mirrored =
+        a.kind === "hinge"
+          ? vec3(b.axis.x, -b.axis.y, -b.axis.z)
+          : vec3(-b.axis.x, b.axis.y, b.axis.z);
+      expect(mirrored.distanceTo(a.axis)).toBeLessThan(0.02);
+    }
+  });
+
+  it("does without hands when it is told to", () => {
+    const plan = RagdollPlan.humanoid(dummy(), { hands: false });
+    expect(plan.parts.length).toBe(14);
+    expect(plan.limb("left arm").parts.length).toBe(2);
+    // The hand's skin is the forearm's then.
+    const whole = RagdollPlan.humanoid(dummy());
+    expect(plan.part("right thigh")).toBe(whole.part("right thigh") - 2);
+  });
+});
+
+describe("a plan written by hand", () => {
+  const model = dummy();
+  const whole = RagdollPlan.humanoid(model);
+
+  it("must hang together", () => {
+    expect(() => new RagdollPlan(model, [])).toThrow();
+    // The second alone: its joint hangs on nobody.
+    expect(() => new RagdollPlan(model, [whole.parts[1]])).toThrow();
+    // The head on the hips' shin.
+    const wrong = whole.parts.map((p) => (p.name === "head" ? { ...p, node: 16 as i64 } : p));
+    expect(() => new RagdollPlan(model, wrong)).toThrow();
+    expect(new RagdollPlan(model, whole.parts).parts.length).toBe(16);
+  });
+
+  it("says what there is when it is asked for something else", () => {
+    expect(() => whole.limb("tail")).toThrow("no limb \"tail\"");
+    expect(() => whole.part("tail")).toThrow("no part \"tail\"");
+    expect(whole.parts[0].shape.rotation.dot(Quat.none)).toBeCloseTo(1.0, 3);
+  });
+});
