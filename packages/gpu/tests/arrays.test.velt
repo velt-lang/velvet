@@ -1,0 +1,221 @@
+// gpu (a trial): the particles' step on arrays of structs, `Grain[]` and `Step[]`: put into buffers by the offsets that
+// `gpuCode` describes, run on the graphics card, and held against the same step on flat lists.
+
+import { Buffer, BufferUse, ComputePass, GpuArray, GpuType, Pipeline } from "../src/lib";
+import { groupsOf, Module } from "../src/module";
+import { describe, expect, it } from "velt/test";
+import { advance as flat, GRAIN, KIND, STEP } from "./flat";
+import { ADVANCE, advance, Grain, Step, Vec } from "./step";
+
+const ROOM: u32 = 600;
+/** So many calls of so many steps, with so many born in each step. */
+const CALLS: u32 = 30;
+const MANY: u32 = 4;
+const BORN: u32 = 9;
+
+/** A kind of particles: numbers at their places in `kind`. */
+function kindOf(parts: [i64, f64[]][]): f32[] {
+  const all = new Array<f32>(KIND).fill(0.0);
+  for (const [at, some] of [
+    [0, [0.5, 1.5]],
+    [4, [0.0, 1.0, 0.0]],
+    [32, [7.0]],
+    ...parts,
+  ] as [i64, f64[]][]) {
+    for (let k: i64 = 0; k < some.length; k++) {
+      all[at + k] = some[k] as f32;
+    }
+  }
+  return all;
+}
+
+/** Sparks out of a ball that whirl and jump: on a floor, a ball and a box, which are at 36, 44 and 52. */
+const SPARKS = kindOf([
+  [2, [2.0, 5.0]],
+  [4, [0.6, 0.8, 0.0, 0.7]],
+  [8, [0.2, 0.2, 0.2, 1.0]],
+  [12, [0.0, -9.8, 0.0, 0.4]],
+  [16, [0.3, 0.0, -0.2, 3.0]],
+  [20, [0.8, 1.5, 1.0, 0.5]],
+  [36, [0.0, 0.0, -0.5, 0.0]],
+  [44, [1.0, 1.2, 0.2, 0.0, 0.6]],
+  [52, [2.0, -1.0, 0.0, 0.0, 0.4, 0.5, 0.4]],
+]);
+
+/** Rain in a box of 4 x 3 x 2 m, that comes in again on the other side. */
+const RAIN = kindOf([
+  [0, [5.0, 5.0]],
+  [2, [6.0, 8.0]],
+  [4, [0.0, -1.0, 0.0, 0.01]],
+  [8, [2.0, 1.5, 1.0, 0.0]],
+  [16, [1.0, 0.0, 0.0, 0.0]],
+  [24, [2.0, 1.5, 1.0]],
+]);
+
+/** Snow from a round, that stays on the floor. */
+const SNOW = kindOf([
+  [0, [5.0, 5.0]],
+  [2, [1.0, 1.5]],
+  [4, [0.0, -1.0, 0.0, 0.1]],
+  [8, [1.0, 0.0, 1.0, 2.0]],
+  [16, [0.0, 0.0, 0.0, 1.0]],
+  [22, [2.0]],
+  [36, [0.0, 0.0, -0.3, 0.0]],
+]);
+
+/** The rows of a call: the emitter goes along x and is turned a little around y. */
+function rows(call: u32): f32[] {
+  const all = new Array<f32>(((MANY + 1) * STEP) as i64).fill(0.0);
+  for (let s: u32 = 0; s <= MANY; s++) {
+    const [at, number] = [(s * STEP) as i64, call * MANY + s];
+    const [cos, sin] = [Math.cos(0.3), Math.sin(0.3)];
+    const row = [cos, 0.0, sin, (number as f64) * 0.002, 0.0, 1.0, 0.0, 0.5, -sin, 0.0, cos, 0.0];
+    for (let k: i64 = 0; k < 12; k++) {
+      all[at + k] = row[k] as f32;
+    }
+    all[at + 12] = ((number * BORN) % ROOM) as f32;
+    all[at + 13] = BORN as f32;
+    all[at + 15] = number as f32;
+  }
+  return all;
+}
+
+const NOTHING: Vec = { x: 0.0, y: 0.0, z: 0.0 };
+const DEAD: Grain = { at: NOTHING, age: 0.0, before: NOTHING, life: 0.0, speed: NOTHING, luck: 0 };
+
+function stepsOf(call: u32): Step[] {
+  const r = rows(call);
+  const all: Step[] = [];
+  for (let k: i64 = 0; k < r.length; k += 16) {
+    const v = (i: i64): Vec => ({ x: r[k + i], y: r[k + i + 1], z: r[k + i + 2] });
+    const [px, py, pz] = [r[k + 3], r[k + 7], r[k + 11]];
+    const [first, count, spare, number] = [r[k + 12], r[k + 13], r[k + 14], r[k + 15]];
+    all.push({ x: v(0), px, y: v(4), py, z: v(8), pz, first, count, spare, number });
+  }
+  return all;
+}
+
+/** Where the number `path` ("speed.y") is in a struct, in numbers of 4 bytes, by the description alone. */
+function placeOf(type: GpuType, path: string): i64 {
+  let [at, t]: [i64, GpuType] = [0, type];
+  for (const name of path.split(".")) {
+    const f = t.fields.find((x) => x.name === name);
+    if (f === undefined || f.offset !== f.memoryOffset) {
+      throw new Error(`${t.name} has no ${name}, or it lies elsewhere in memory`);
+    }
+    at += f.offset;
+    t = f.type;
+  }
+  return at / 4;
+}
+
+const VEC = (n: string): string[] => [`${n}.x`, `${n}.y`, `${n}.z`];
+const GRAINS: string[] = [...VEC("at"), "age", ...VEC("before"), "life", ...VEC("speed"), "luck"];
+const STEPS: string[] = [
+  ...VEC("x"),
+  "px",
+  ...VEC("y"),
+  "py",
+  ...VEC("z"),
+  "pz",
+  "first",
+  "count",
+  "spare",
+  "number",
+];
+
+function numbers(g: Grain): u32[] {
+  const v = (a: Vec): u32[] => [a.x.toBits(), a.y.toBits(), a.z.toBits()];
+  return [...v(g.at), g.age.toBits(), ...v(g.before), g.life.toBits(), ...v(g.speed), g.luck];
+}
+
+function called(kind: readonly f32[]): Grain[] {
+  const grains = new Array<Grain>(ROOM as i64).fill(DEAD);
+  for (let c: u32 = 0; c < CALLS; c++) {
+    advance(grains, kind, stepsOf(c), 0, ROOM, MANY, ROOM);
+  }
+  return grains;
+}
+
+function flatly(kind: readonly f32[]): u32[] {
+  const grains = new Array<u32>((ROOM * GRAIN) as i64).fill(0);
+  for (let c: u32 = 0; c < CALLS; c++) {
+    flat(grains, kind, rows(c), 0, ROOM, MANY, ROOM);
+  }
+  return grains;
+}
+
+/** On the graphics card, every buffer laid out by the description. Gives the particles' numbers in `GRAINS`' order. */
+async function there(kind: f32[]): Promise<u32[]> {
+  const m = new Module(ADVANCE.symbol, ADVANCE.params, ADVANCE.items);
+  const p = Pipeline.compute(m.text, "gpu_main", "arrays");
+  const [grain, step] = [m.buffers[0].type, m.buffers[2].type];
+  const grains = new GpuArray<u32>((ROOM as i64) * (grain.stride / 4));
+  const block = new Buffer(m.block.size, BufferUse.Uniform);
+  block.writeU32([0, ROOM, MANY, ROOM, ROOM]);
+  for (let c: u32 = 0; c < CALLS; c++) {
+    const flat = new Array<f32>((MANY as i64 + 1) * (step.stride / 4)).fill(0.0);
+    const r = rows(c);
+    for (let s: i64 = 0; s <= (MANY as i64); s++) {
+      for (let k: i64 = 0; k < STEPS.length; k++) {
+        flat[s * (step.stride / 4) + placeOf(step, STEPS[k])] = r[s * 16 + k];
+      }
+    }
+    const pass = new ComputePass("arrays");
+    const [x, y] = groupsOf(ROOM as i64);
+    const bound = p.bind(0, [grains, new GpuArray<f32>(kind), new GpuArray<f32>(flat)]);
+    pass.run(p, [bound, p.bind(1, [block])], x as i32, y as i32);
+    pass.end();
+  }
+  const all = await grains.read();
+  const out: u32[] = [];
+  for (let i: i64 = 0; i < (ROOM as i64); i++) {
+    for (const path of GRAINS) {
+      out.push(all[i * (grain.stride / 4) + placeOf(grain, path)]);
+    }
+  }
+  return out;
+}
+
+describe("arrays of structs", () => {
+  it("are described as they lie in the shader that draws them", () => {
+    const [grain, step] = [ADVANCE.params[0].type, ADVANCE.params[2].type];
+    console.log(
+      ADVANCE.params
+        .map(
+          (
+            p,
+          ) => `${p.name}: ${p.kind} ${p.type.name} ${p.type.stride} ${p.type.sameInMemory} written ${p.written} perRun ${p.perRun}`,
+        )
+        .join("\n"),
+    );
+    expect(
+      `${grain.size} ${grain.stride} ${grain.sameInMemory} ${GRAINS.map((p) => placeOf(grain, p)).join()}`,
+    ).toBe("48 48 true 0,1,2,3,4,5,6,7,8,9,10,11");
+    expect(`${step.size} ${step.stride} ${STEPS.map((p) => placeOf(step, p)).join()}`).toBe(
+      "64 64 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15",
+    );
+  });
+
+  for (const [name, kind] of [
+    ["sparks", SPARKS],
+    ["rain", RAIN],
+    ["snow", SNOW],
+  ] as [string, f32[]][]) {
+    it(`give the same to the bit as flat lists on the processor: ${name}`, () => {
+      expect(called(kind).flatMap((g) => numbers(g)).join()).toBe(flatly(kind).join());
+    });
+
+    it(`give nearly the same on the graphics card: ${name}`, async () => {
+      const [a, b] = [await there(kind), flatly(kind)];
+      let [far, others] = [0.0, 0];
+      for (let i: i64 = 0; i < b.length; i += 12) {
+        const n = (l: u32[], k: i64): f64 => f32.fromBits(l[i + k]) as f64;
+        far = Math.max(far, Math.hypot(n(a, 0) - n(b, 0), n(a, 1) - n(b, 1), n(a, 2) - n(b, 2)));
+        others += a[i + 11] !== b[i + 11] || Math.abs(n(a, 7) - n(b, 7)) > 1e-5 ? 1 : 0;
+      }
+      console.log(`FARTHEST ${name} ${far.toFixed(7)} m, others ${others}`);
+      expect(far < 0.001 && others === 0 && b.some((x) => x !== 0)).toBe(true);
+    });
+  }
+});

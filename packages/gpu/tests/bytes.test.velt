@@ -1,0 +1,135 @@
+// gpu (a trial): a Velt list of structs, copied byte for byte into a buffer, changed on the graphics card by a function that
+// takes the list itself, and copied back the same way.
+
+import {
+  Buffer,
+  BufferUse,
+  ComputePass,
+  gpu,
+  GpuArray,
+  gpuCode,
+  Pipeline,
+  submit,
+} from "../src/lib";
+import { groupsOf, Module } from "../src/module";
+import * as c from "../src/native";
+import { Ptr } from "velt/ffi";
+import { expect, it } from "velt/test";
+
+declare c struct Vec {
+  x: f32;
+  y: f32;
+  z: f32;
+}
+
+declare c struct Grain {
+  at: Vec;
+  age: f32;
+  before: Vec;
+  life: f32;
+  speed: Vec;
+  luck: u32;
+}
+
+declare c("vgpu") function vgpu_buffer_write_from$grains(
+  b: Ptr<c.vgpu_buffer>,
+  offset: u64,
+  data: readonly Grain[],
+  skip: u64,
+  size: u64,
+): i32;
+declare c("vgpu") function vgpu_read_take$grains(
+  r: Ptr<c.vgpu_read>,
+  into: Grain[],
+  size: u64,
+): i32;
+
+const plus = (a: Vec, b: Vec, k: f32): Vec => ({
+  x: a.x + b.x * k,
+  y: a.y + b.y * k,
+  z: a.z + b.z * k,
+});
+
+@gpu
+function fly(all: Grain[], dt: f32): void {
+  for (let i = 0; i < all.length; i++) {
+    const g = all[i];
+    const next: Grain = { ...g, at: plus(g.at, g.speed, dt), before: g.at, age: g.age + dt };
+    all[i] = next.age < next.life ? next : { ...next, luck: next.luck * 1664525 + 1 };
+  }
+}
+
+const N: i64 = 1000;
+
+function made(): Grain[] {
+  const all: Grain[] = [];
+  for (let i: i64 = 0; i < N; i++) {
+    const k = i as f32;
+    // (Whole numbers and quarters: an f32 holds each step of them exactly, on both sides.)
+    const speed: Vec = { x: k, y: -k, z: 0.25 };
+    all.push({
+      at: { x: k, y: k * 2.0, z: k * 0.25 },
+      age: 0.0,
+      before: { x: -1.0, y: -2.0, z: -3.0 },
+      life: (i % 3) as f32,
+      speed,
+      luck: 4000000000 + (i as u32),
+    });
+  }
+  return all;
+}
+
+it("is the same after a way to the graphics card and back, byte for byte", async () => {
+  const code = gpuCode(fly);
+  const [here, there] = [made(), made()];
+  const m = new Module(code.symbol, code.params, code.items);
+  const p = Pipeline.compute(m.text, "gpu_main", "bytes");
+  const stride = m.buffers[0].type.stride;
+  expect(stride).toBe(48);
+  const bytes = N * stride;
+  const buffer = new Buffer(bytes, BufferUse.Storage | BufferUse.Read);
+  const target = buffer.ptr;
+  // SAFETY: a live buffer of `bytes`, and a list of as many.
+  expect(unsafe { vgpu_buffer_write_from$grains(target, 0, there, 0, bytes as u64) }).toBe(0);
+  const block = new Buffer(m.block.size, BufferUse.Uniform);
+  block.writeU32([(0.5 as f32).toBits(), N as u32]);
+  const [x, y] = groupsOf(N);
+  for (let k = 0; k < 5; k++) {
+    const pass = new ComputePass("bytes");
+    pass.run(p, [p.bind(0, [buffer]), p.bind(1, [block])], x as i32, y as i32);
+    pass.end();
+    fly(here, 0.5);
+  }
+  submit();
+  // SAFETY: as above.
+  const r = unsafe { c.vgpu_buffer_read_start(target, 0, bytes as u64) };
+  if (r === null) {
+    throw new Error("nothing to read");
+  }
+  // SAFETY: a reading that was begun; it is freed once, after its bytes were taken.
+  const [waited, taken] = unsafe {
+    [c.vgpu_read_wait(r), vgpu_read_take$grains(r, there, bytes as u64)]
+  };
+  // SAFETY: as above.
+  unsafe {
+    c.vgpu_read_free(r);
+  }
+  expect(`${waited} ${taken}`).toBe("1 0");
+  let other = 0;
+  for (let i: i64 = 0; i < N; i++) {
+    const [a, b] = [here[i], there[i]];
+    const same = (v: Vec, w: Vec): bool => v.x === w.x && v.y === w.y && v.z === w.z;
+    other +=
+      same(a.at, b.at) &&
+        same(a.before, b.before) &&
+        same(a.speed, b.speed) &&
+        a.age === b.age &&
+        a.life === b.life &&
+        a.luck === b.luck
+        ? 0
+        : 1;
+  }
+  console.log(`LAST ${JSON.stringify(there[N - 1])}, ${other} others`);
+  expect(other).toBe(0);
+  expect(there[7].at.x).toBe(24.5);
+});

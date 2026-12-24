@@ -1,0 +1,347 @@
+// gpu tests (internal): the step of the particles (issue #75: packages/particles, there a shader in WGSL) as one function with
+// an ordinary loop: born along the emitter's way, moved by the air, stopped or thrown back by what they hit. The memory is that
+// of the shader, so what draws and sorts them there can read what this wrote. Without what lets others be born by a hit: they
+// are counted together, which takes an atomic.
+
+import { gpu, GpuCode, gpuCode } from "../src/lib";
+
+/** What one takes in `grains`, by the bits of each `f32`: at, age, before, life, speed, luck. */
+export const GRAIN: u32 = 12;
+const AGE: u32 = 3;
+const BEFORE: u32 = 4;
+const LIFE: u32 = 7;
+const SPEED: u32 = 8;
+const LUCK: u32 = 11;
+
+/** A row of `steps`: three of a matrix, with the emitter's place at the end of each; first, count, nothing, number. */
+export const STEP: u32 = 16;
+
+/** What `kind` holds, by its places: see `Kind` in the shader. */
+export const KIND: i64 = 100;
+const WAY: u32 = 4;
+const SPREAD: u32 = 7;
+const ROOM: u32 = 8;
+const SHAPE: u32 = 11;
+const GRAVITY: u32 = 12;
+const DRAG: u32 = 15;
+const WIND: u32 = 16;
+const SHAPES: u32 = 19;
+const SWIRL: u32 = 20;
+const THEN: u32 = 22;
+const BOUNCE: u32 = 23;
+const WRAP: u32 = 24;
+const CENTER: u32 = 28;
+const SEED: u32 = 32;
+const HITS: u32 = 36;
+
+const DT: f32 = 0.016666668;
+const PI: f32 = 3.1415927;
+const TURN: f32 = 6.2831855;
+/** The speed of one that stays where it hit something. */
+const STUCK: f32 = 1e20;
+const NONE: f32 = 2.0;
+
+const mix = (a: f32, b: f32, t: f32): f32 => a * (1.0 - t) + b * t;
+const clamp = (x: f32, low: f32, high: f32): f32 => Math.min(Math.max(x, low), high);
+/** A sine is exact near 0 only: the angle comes into its first turn. */
+const wave = (x: f32): f32 => Math.sin(x - TURN * Math.floor(x / TURN + 0.5));
+
+struct Vec {
+  x: f32;
+  y: f32;
+  z: f32;
+
+  [Symbol.add](o: Vec): Vec {
+    return { x: this.x + o.x, y: this.y + o.y, z: this.z + o.z };
+  }
+
+  [Symbol.sub](o: Vec): Vec {
+    return { x: this.x - o.x, y: this.y - o.y, z: this.z - o.z };
+  }
+
+  times(k: f32): Vec {
+    return { x: this.x * k, y: this.y * k, z: this.z * k };
+  }
+
+  dot(o: Vec): f32 {
+    return this.x * o.x + this.y * o.y + this.z * o.z;
+  }
+
+  normalized(): Vec {
+    return this.times(1.0 / Math.sqrt(this.dot(this)));
+  }
+}
+
+const vec = (x: f32, y: f32, z: f32): Vec => ({ x, y, z });
+const vecOf = (all: readonly f32[], at: u32): Vec => vec(all[at], all[at + 1], all[at + 2]);
+
+/** One of them: `at` and `before` after the last step and the one before. Dead when `age` isn't less than `life`. */
+struct Grain {
+  at: Vec;
+  age: f32;
+  before: Vec;
+  life: f32;
+  speed: Vec;
+  luck: u32;
+}
+
+function mixed(x: u32): u32 {
+  const s: u32 = x * 747796405 + 2891336453;
+  const w: u32 = ((s >> ((s >> 28) + 4)) ^ s) * 277803737;
+  return (w >> 22) ^ w;
+}
+
+/** 0 to 1 for each `luck` and `n`: the same to the bit on both sides. */
+const chance = (luck: u32, n: u32): f32 =>
+  ((mixed(luck + n * 2654435769) >> 8) as f32) / 16777216.0;
+
+const get = (grains: readonly u32[], at: u32): Vec => vec(
+  f32.fromBits(grains[at]),
+  f32.fromBits(grains[at + 1]),
+  f32.fromBits(grains[at + 2]),
+);
+
+function put(grains: u32[], at: u32, v: Vec): void {
+  grains[at] = v.x.toBits();
+  grains[at + 1] = v.y.toBits();
+  grains[at + 2] = v.z.toBits();
+}
+
+/** `v` by the emitter's turn, whose rows begin at `row`. */
+const turned = (steps: readonly f32[], row: u32, v: Vec): Vec => vec(
+  vecOf(steps, row).dot(v),
+  vecOf(steps, row + 4).dot(v),
+  vecOf(steps, row + 8).dot(v),
+);
+
+/** Where the emitter is in the step at `row`. */
+const placeOf = (steps: readonly f32[], row: u32): Vec => vec(
+  steps[row + 3],
+  steps[row + 7],
+  steps[row + 11],
+);
+
+/** `v` by the turn that takes +y to `up`. */
+function raised(up: Vec, v: Vec): Vec {
+  const s: f32 = up.z >= 0.0 ? 1.0 : -1.0;
+  const a: f32 = -1.0 / (s + up.z);
+  const b: f32 = up.x * up.y * a;
+  return {
+    x: (1.0 + s * up.x * up.x * a) * v.x + up.x * v.y + b * v.z,
+    y: s * b * v.x + up.y * v.y + (s + up.y * up.y * a) * v.z,
+    z: -s * up.x * v.x + up.z * v.y - up.y * v.z,
+  };
+}
+
+/** Somewhere in the emitter: a box, a ball or a flat round. */
+function placeIn(kind: readonly f32[], luck: u32): Vec {
+  const p = vec(
+    chance(luck, 3) * 2.0 - 1.0,
+    chance(luck, 4) * 2.0 - 1.0,
+    chance(luck, 5) * 2.0 - 1.0,
+  );
+  const [cos, sin]: [f32, f32] = [Math.cos(p.x * PI), Math.sin(p.x * PI)];
+  if (kind[SHAPE] === 1.0) {
+    const flat: f32 = Math.sqrt(Math.max(1.0 - p.y * p.y, 0.0));
+    return vec(cos * flat, p.y, sin * flat).times(
+      Math.pow(chance(luck, 5), 0.33333334) * kind[ROOM],
+    );
+  }
+  if (kind[SHAPE] === 2.0) {
+    return vec(cos, 0.0, sin).times(Math.sqrt(chance(luck, 5)) * kind[ROOM]);
+  }
+  return vec(p.x * kind[ROOM], p.y * kind[ROOM + 1], p.z * kind[ROOM + 2]);
+}
+
+/** One that is born when `share` of the step at `row` has passed. */
+function newborn(
+  kind: readonly f32[],
+  steps: readonly f32[],
+  row: u32,
+  luck: u32,
+  share: f32,
+): Grain {
+  const round: f32 = chance(luck, 1) * TURN;
+  const c: f32 = 1.0 - chance(luck, 2) * kind[SPREAD];
+  const r: f32 = Math.sqrt(Math.max(1.0 - c * c, 0.0));
+  const way = raised(vecOf(kind, WAY), vec(Math.cos(round) * r, c, Math.sin(round) * r));
+  const from = placeOf(steps, row - STEP).times(1.0 - share) + placeOf(steps, row).times(share);
+  const at = from + turned(steps, row, placeIn(kind, luck));
+  const speed = turned(steps, row, way).times(mix(kind[2], kind[3], chance(luck, 6)));
+  const life = mix(kind[0], kind[1], chance(luck, 7));
+  return { at, age: 0.0, before: at, life, speed, luck };
+}
+
+/** Air that whirls: no more flows into a place than out of it. */
+function whirl(p: Vec, t: f32): Vec {
+  return {
+    x: wave(p.y + t) + 0.5 * wave(p.z * 2.1 - t * 1.7),
+    y: wave(p.z + t * 1.3) + 0.5 * wave(p.x * 2.1 + t),
+    z: wave(p.x + t * 0.7) + 0.5 * wave(p.y * 2.1 - t * 1.1),
+  };
+}
+
+/** Where on a way something is met, 0 to 1, or more: not at all; and the way out of it there. */
+struct Hit {
+  share: f32;
+  up: Vec;
+}
+
+const nothing = (): Hit => ({ share: NONE, up: vec(0.0, 1.0, 0.0) });
+
+/** Where the way from `a` by `d` gets between two sides of a box, and where out again; `side`: which way out is nearest. */
+struct Slab {
+  into: f32;
+  out: f32;
+  side: f32;
+}
+
+function slab(a: f32, d: f32, middle: f32, half: f32): Slab {
+  const safe: f32 = Math.abs(d) < 1e-9 ? 1e-9 : d;
+  const [one, two]: [f32, f32] = [(middle - half - a) / safe, (middle + half - a) / safe];
+  return { into: Math.min(one, two), out: Math.max(one, two), side: d < 0.0 ? 1.0 : -1.0 };
+}
+
+/** What the way from `a` by `d` meets of the shape at `s` of `kind`. */
+function met(kind: readonly f32[], s: u32, a: Vec, d: Vec): Hit {
+  const middle = vecOf(kind, s + 1);
+  if (kind[s] === 0.0) {
+    if (a.y + d.y >= middle.y) {
+      return nothing();
+    }
+    const share = clamp((a.y - middle.y) / Math.max(-d.y, 1e-9), 0.0, 1.0);
+    return { ...nothing(), share };
+  }
+  if (kind[s] === 1.0) {
+    const rel = a - middle;
+    const half = rel.dot(d);
+    const long: f32 = Math.max(d.dot(d), 1e-12);
+    const c: f32 = rel.dot(rel) - kind[s + 4] * kind[s + 4];
+    const root: f32 = half * half - long * c;
+    if (root < 0.0 || (c > 0.0 && half >= 0.0)) {
+      return nothing();
+    }
+    const share: f32 = c <= 0.0 ? 0.0 : Math.max((-half - Math.sqrt(root)) / long, 0.0);
+    return { share, up: (rel + d.times(share) + vec(0.0, 1e-9, 0.0)).normalized() };
+  }
+  const x = slab(a.x, d.x, middle.x, kind[s + 4]);
+  const y = slab(a.y, d.y, middle.y, kind[s + 5]);
+  const z = slab(a.z, d.z, middle.z, kind[s + 6]);
+  const into: f32 = Math.max(x.into, Math.max(y.into, z.into));
+  const out: f32 = Math.min(x.out, Math.min(y.out, z.out));
+  if (into > out || out < 0.0) {
+    return nothing();
+  }
+  const up = vec(
+    x.into === into ? x.side : 0.0,
+    (y.into === into ? y.side : 0.0) + 1e-9,
+    z.into === into ? z.side : 0.0,
+  );
+  return { share: Math.max(into, 0.0), up: up.normalized() };
+}
+
+/** How far one that got to `to` goes to come round in its room, along one axis. */
+function comes(kind: readonly f32[], axis: u32, to: f32): f32 {
+  if (kind[WRAP] <= 0.0) {
+    return 0.0;
+  }
+  const size: f32 = kind[WRAP + axis] * 2.0;
+  return -Math.floor((to - kind[CENTER + axis]) / size + 0.5) * size;
+}
+
+/** `g` after `passed` seconds of the step with this number. */
+function moved(g: Grain, kind: readonly f32[], number: u32, passed: f32): Grain {
+  if (g.age >= g.life) {
+    // It was shown on its last way: from now on it is past that too.
+    return { ...g, age: g.life + 1.0 };
+  }
+  if (g.age < -0.5 * DT) {
+    return { ...g, age: g.age + DT };
+  }
+  let age: f32 = g.age + passed;
+  if (g.speed.x > STUCK) {
+    return { ...g, age, before: g.at };
+  }
+  // Its speed is that through the air, which itself moves.
+  let speed = g.speed.times(Math.exp(-kind[DRAG] * passed)) + vecOf(kind, GRAVITY).times(passed);
+  let air = vecOf(kind, WIND);
+  if (kind[SWIRL] > 0.0) {
+    const around = g.at.times(TURN / Math.max(kind[SWIRL + 1], 0.001));
+    air = air + whirl(around, ((number % 36000) as f32) * DT).times(kind[SWIRL]);
+  }
+  const way = (speed + air).times(passed);
+  let hit = nothing();
+  for (let k: u32 = 0; k < (kind[SHAPES] as u32); k++) {
+    const h = met(kind, HITS + k * 8, g.at, way);
+    if (h.share < hit.share) {
+      hit = h;
+    }
+  }
+  let to = g.at + way;
+  if (hit.share <= 1.0) {
+    to = g.at + way.times(hit.share) + hit.up.times(0.001);
+    if (kind[THEN] === 0.0) {
+      age = g.life;
+    } else if (kind[THEN] === 1.0) {
+      const whole = speed + air;
+      speed = (whole - hit.up.times(whole.dot(hit.up) * 2.0)).times(kind[BOUNCE]) - air;
+    } else {
+      speed = { ...speed, x: STUCK * 2.0 };
+    }
+  }
+  // The same to both places: it hasn't flown across the room.
+  const back = vec(comes(kind, 0, to.x), comes(kind, 1, to.y), comes(kind, 2, to.z));
+  return { ...g, at: to + back, age, before: g.at + back, speed };
+}
+
+/**
+ * Lets `count` of the ring's `capacity`, from `first` on, make `many` steps: those of the rows 1 to `many` of `steps`. Row 0 is
+ * where the emitter was before.
+ */
+@gpu
+export function advance(
+  grains: u32[],
+  kind: readonly f32[],
+  steps: readonly f32[],
+  first: u32,
+  count: u32,
+  many: u32,
+  capacity: u32,
+): void {
+  for (let i: u32 = 0; i < capacity; i++) {
+    if ((i + capacity - first) % capacity >= count) {
+      continue;
+    }
+    const me = i * GRAIN;
+    let g: Grain = {
+      at: get(grains, me),
+      age: f32.fromBits(grains[me + AGE]),
+      before: get(grains, me + BEFORE),
+      life: f32.fromBits(grains[me + LIFE]),
+      speed: get(grains, me + SPEED),
+      luck: grains[me + LUCK],
+    };
+    for (let step: u32 = 1; step <= many; step++) {
+      const row = step * STEP;
+      // How far on in this step it is born: they are spread along the emitter's way.
+      let passed: f32 = DT;
+      const nth: u32 = (i + capacity - (steps[row + 12] as u32)) % capacity;
+      const number: u32 = steps[row + 15] as u32;
+      if (nth < (steps[row + 13] as u32)) {
+        const luck = mixed(i ^ mixed(number ^ mixed(kind[SEED] as u32)));
+        const share: f32 = ((nth as f32) + chance(luck, 0)) / steps[row + 13];
+        g = newborn(kind, steps, row, luck, share);
+        passed = (1.0 - share) * DT;
+      }
+      g = moved(g, kind, number, passed);
+    }
+    put(grains, me, g.at);
+    grains[me + AGE] = g.age.toBits();
+    put(grains, me + BEFORE, g.before);
+    grains[me + LIFE] = g.life.toBits();
+    put(grains, me + SPEED, g.speed);
+    grains[me + LUCK] = g.luck;
+  }
+}
+
+export const ADVANCE: GpuCode<typeof advance> = gpuCode(advance);

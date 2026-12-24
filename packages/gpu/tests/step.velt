@@ -5,17 +5,6 @@
 
 import { gpu, GpuCode, gpuCode } from "../src/lib";
 
-/** What one takes in `grains`, by the bits of each `f32`: at, age, before, life, speed, luck. */
-export const GRAIN: u32 = 12;
-const AGE: u32 = 3;
-const BEFORE: u32 = 4;
-const LIFE: u32 = 7;
-const SPEED: u32 = 8;
-const LUCK: u32 = 11;
-
-/** A row of `steps`: three of a matrix, with the emitter's place at the end of each; first, count, nothing, number. */
-export const STEP: u32 = 16;
-
 /** What `kind` holds, by its places: see `Kind` in the shader. */
 export const KIND: i64 = 100;
 const WAY: u32 = 4;
@@ -46,7 +35,7 @@ const clamp = (x: f32, low: f32, high: f32): f32 => Math.min(Math.max(x, low), h
 /** A sine is exact near 0 only: the angle comes into its first turn. */
 const wave = (x: f32): f32 => Math.sin(x - TURN * Math.floor(x / TURN + 0.5));
 
-struct Vec {
+export struct Vec {
   x: f32;
   y: f32;
   z: f32;
@@ -75,8 +64,8 @@ struct Vec {
 const vec = (x: f32, y: f32, z: f32): Vec => ({ x, y, z });
 const vecOf = (all: readonly f32[], at: u32): Vec => vec(all[at], all[at + 1], all[at + 2]);
 
-/** One of them: `at` and `before` after the last step and the one before. Dead when `age` isn't less than `life`. */
-struct Grain {
+/** One of them, as the shaders that draw and sort them read it: 48 bytes. `at` and `before` after the last step and the one before. Dead when `age` isn't less than `life`. */
+export struct Grain {
   at: Vec;
   age: f32;
   before: Vec;
@@ -95,31 +84,22 @@ function mixed(x: u32): u32 {
 const chance = (luck: u32, n: u32): f32 =>
   ((mixed(luck + n * 2654435769) >> 8) as f32) / 16777216.0;
 
-const get = (grains: readonly u32[], at: u32): Vec => vec(
-  f32.fromBits(grains[at]),
-  f32.fromBits(grains[at + 1]),
-  f32.fromBits(grains[at + 2]),
-);
-
-function put(grains: u32[], at: u32, v: Vec): void {
-  grains[at] = v.x.toBits();
-  grains[at + 1] = v.y.toBits();
-  grains[at + 2] = v.z.toBits();
+/** The emitter in one step: its matrix by rows, and which of the ring it lets be born; `number`: of the step. 64 bytes. */
+export struct Step {
+  x: Vec;
+  px: f32;
+  y: Vec;
+  py: f32;
+  z: Vec;
+  pz: f32;
+  first: f32;
+  count: f32;
+  spare: f32;
+  number: f32;
 }
 
-/** `v` by the emitter's turn, whose rows begin at `row`. */
-const turned = (steps: readonly f32[], row: u32, v: Vec): Vec => vec(
-  vecOf(steps, row).dot(v),
-  vecOf(steps, row + 4).dot(v),
-  vecOf(steps, row + 8).dot(v),
-);
-
-/** Where the emitter is in the step at `row`. */
-const placeOf = (steps: readonly f32[], row: u32): Vec => vec(
-  steps[row + 3],
-  steps[row + 7],
-  steps[row + 11],
-);
+const turned = (s: Step, v: Vec): Vec => vec(s.x.dot(v), s.y.dot(v), s.z.dot(v));
+const placeOf = (s: Step): Vec => vec(s.px, s.py, s.pz);
 
 /** `v` by the turn that takes +y to `up`. */
 function raised(up: Vec, v: Vec): Vec {
@@ -154,20 +134,14 @@ function placeIn(kind: readonly f32[], luck: u32): Vec {
 }
 
 /** One that is born when `share` of the step at `row` has passed. */
-function newborn(
-  kind: readonly f32[],
-  steps: readonly f32[],
-  row: u32,
-  luck: u32,
-  share: f32,
-): Grain {
+function newborn(kind: readonly f32[], before: Step, now: Step, luck: u32, share: f32): Grain {
   const round: f32 = chance(luck, 1) * TURN;
   const c: f32 = 1.0 - chance(luck, 2) * kind[SPREAD];
   const r: f32 = Math.sqrt(Math.max(1.0 - c * c, 0.0));
   const way = raised(vecOf(kind, WAY), vec(Math.cos(round) * r, c, Math.sin(round) * r));
-  const from = placeOf(steps, row - STEP).times(1.0 - share) + placeOf(steps, row).times(share);
-  const at = from + turned(steps, row, placeIn(kind, luck));
-  const speed = turned(steps, row, way).times(mix(kind[2], kind[3], chance(luck, 6)));
+  const from = placeOf(before).times(1.0 - share) + placeOf(now).times(share);
+  const at = from + turned(now, placeIn(kind, luck));
+  const speed = turned(now, way).times(mix(kind[2], kind[3], chance(luck, 6)));
   const life = mix(kind[0], kind[1], chance(luck, 7));
   return { at, age: 0.0, before: at, life, speed, luck };
 }
@@ -295,14 +269,14 @@ function moved(g: Grain, kind: readonly f32[], number: u32, passed: f32): Grain 
 }
 
 /**
- * Lets `count` of the ring's `capacity`, from `first` on, make `many` steps: those of the rows 1 to `many` of `steps`. Row 0 is
- * where the emitter was before.
+ * Lets `count` of the ring's `capacity`, from `first` on, make `many` steps: `steps[1]` to `steps[many]`. The one before says
+ * where the emitter was.
  */
 @gpu
 export function advance(
-  grains: u32[],
+  grains: Grain[],
   kind: readonly f32[],
-  steps: readonly f32[],
+  steps: readonly Step[],
   first: u32,
   count: u32,
   many: u32,
@@ -312,35 +286,21 @@ export function advance(
     if ((i + capacity - first) % capacity >= count) {
       continue;
     }
-    const me = i * GRAIN;
-    let g: Grain = {
-      at: get(grains, me),
-      age: f32.fromBits(grains[me + AGE]),
-      before: get(grains, me + BEFORE),
-      life: f32.fromBits(grains[me + LIFE]),
-      speed: get(grains, me + SPEED),
-      luck: grains[me + LUCK],
-    };
-    for (let step: u32 = 1; step <= many; step++) {
-      const row = step * STEP;
+    let g = grains[i];
+    for (let k: u32 = 1; k <= many; k++) {
+      const s = steps[k];
       // How far on in this step it is born: they are spread along the emitter's way.
       let passed: f32 = DT;
-      const nth: u32 = (i + capacity - (steps[row + 12] as u32)) % capacity;
-      const number: u32 = steps[row + 15] as u32;
-      if (nth < (steps[row + 13] as u32)) {
-        const luck = mixed(i ^ mixed(number ^ mixed(kind[SEED] as u32)));
-        const share: f32 = ((nth as f32) + chance(luck, 0)) / steps[row + 13];
-        g = newborn(kind, steps, row, luck, share);
+      const nth: u32 = (i + capacity - (s.first as u32)) % capacity;
+      if (nth < (s.count as u32)) {
+        const luck = mixed(i ^ mixed((s.number as u32) ^ mixed(kind[SEED] as u32)));
+        const share: f32 = ((nth as f32) + chance(luck, 0)) / s.count;
+        g = newborn(kind, steps[k - 1], s, luck, share);
         passed = (1.0 - share) * DT;
       }
-      g = moved(g, kind, number, passed);
+      g = moved(g, kind, s.number as u32, passed);
     }
-    put(grains, me, g.at);
-    grains[me + AGE] = g.age.toBits();
-    put(grains, me + BEFORE, g.before);
-    grains[me + LIFE] = g.life.toBits();
-    put(grains, me + SPEED, g.speed);
-    grains[me + LUCK] = g.luck;
+    grains[i] = g;
   }
 }
 
