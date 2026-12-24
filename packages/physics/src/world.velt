@@ -22,14 +22,6 @@ const SENT: i32 = ARRIVED | TARGET;
 /** The longest step, in seconds. */
 const LONGEST: f64 = 0.1;
 
-/** How many worlds there were. */
-let worlds: i64 = 0;
-/**
- * The worlds that are gone through now, by their numbers. Not kept in the world: a call that changes the world it belongs to
- * takes memory for each function given to it that uses the same world, as nearly all do.
- */
-const reading: i64[] = [];
-
 export type WorldOptions = {
   /** Default: 9.81 m/s² down. */
   gravity?: Vec3;
@@ -168,14 +160,16 @@ export class World {
   #anchor: i32 = NONE;
   /** Groups given so far: below 0, so that none is one that somebody chose. */
   #groups: i32 = 0;
-  /** Its number among all worlds: for `reading`. */
-  readonly #id: i64;
+  /**
+   * How many `each…` go through it now. An `Atomic`, though one thread at a time has a world: were it a plain number, those
+   * calls would change the world, and memory would be taken for each function given to them that uses it. And not in the
+   * module: a world that steps on a thread of its own would then hold up all others (docs/velt-gaps.md has both).
+   */
+  readonly #reading: Atomic<i64> = new Atomic<i64>(0);
   /** Seconds that a small step of the last step took. */
   #small: f64 = 0.0;
 
   constructor(options: WorldOptions = {}) {
-    worlds += 1;
-    this.#id = worlds;
     this.#gravity = finite("gravity", options.gravity ?? { x: 0.0, y: -9.81, z: 0.0 });
     const steps = options.substeps ?? 4;
     this.#substeps = steps < 1 ? 1 : steps > 64 ? 64 : steps;
@@ -392,7 +386,7 @@ export class World {
 
   /** Calls `f` with each body, in no order that counts. */
   eachBody(f: (body: Body) => void): void {
-    reading.push(this.#id);
+    this.#reading.add(1);
     try {
       for (let b: i32 = 0; (b as i64) < (this.store.stamp.length as i64); b++) {
         if (this.store.stamp[b] !== 0 && b !== this.#anchor) {
@@ -400,26 +394,26 @@ export class World {
         }
       }
     } finally {
-      const _ = reading.pop();
+      this.#reading.sub(1);
     }
   }
 
   /** Calls `f` with each collider of a body, the one added last first. */
   eachCollider(body: Body, f: (collider: Collider) => void): void {
     const s = this.store;
-    reading.push(this.#id);
+    this.#reading.add(1);
     try {
       for (let c = s.collider[this.row(body)]; c !== NONE; c = s.next[c]) {
         f({ index: c, stamp: s.colliderStamp[c] });
       }
     } finally {
-      const _ = reading.pop();
+      this.#reading.sub(1);
     }
   }
 
   /** Calls `f` with each joint. */
   eachJoint(f: (joint: Joint) => void): void {
-    reading.push(this.#id);
+    this.#reading.add(1);
     try {
       for (let j: i32 = 0; (j as i64) < (this.joints.stamp.length as i64); j++) {
         if (this.joints.stamp[j] !== 0) {
@@ -427,7 +421,7 @@ export class World {
         }
       }
     } finally {
-      const _ = reading.pop();
+      this.#reading.sub(1);
     }
   }
 
@@ -437,17 +431,17 @@ export class World {
    * a body that was taken out since. What only overlaps, as a trigger does, isn't among them: `events` tells of that.
    */
   eachContact(f: (contact: Contact) => void): void {
-    reading.push(this.#id);
+    this.#reading.add(1);
     try {
       contactsOf(this, this.#small, f);
     } finally {
-      const _ = reading.pop();
+      this.#reading.sub(1);
     }
   }
 
   /** What would pull away the rows that `f` is called for. */
   #still(what: string): void {
-    if (reading.includes(this.#id)) {
+    if (this.#reading.load() > 0) {
       throw new Error(`${what}: not from within an each…; remember it, and do it afterwards`);
     }
   }
