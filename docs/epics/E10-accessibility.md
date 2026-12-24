@@ -48,6 +48,8 @@ the kit's `RadioGroup`, and who uses them. The old spelling is then an error of 
 <view role="button" label="Red" onPress={() => pick(RED)} style={swatch(RED)} />
 ```
 
+For later: that a reader can ask for row n of a list or table that doesn't exist yet.
+
 **A table** needs no names of its own: its `count` is its rows, a row's `index` is which one, a row's `count` is its columns
 and a cell's `index` is its column. So rows and columns that don't exist yet are counted too.
 

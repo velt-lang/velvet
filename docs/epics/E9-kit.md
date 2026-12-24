@@ -302,24 +302,95 @@ the dialog's. The stack is the only layer that is over all others; a menu or too
 pictures; dragging; `toast.promise(p, { loading, success, error })`, one toast that says how a promise went.
 Later, if somebody asks: a stack that lies in cards until the pointer comes, other directions to drag in.
 
-### 2d: `Table`, `TreeView`
+### 2d: `Table`, then `TreeView`
 
 ```tsx
-<Table items={orders.value} itemKey={(o) => o.id} model:sort={() => state.sort}
+<Table items={orders.value} itemKey={(o) => o.id} label="Orders" fixedColumns={1}
+  model:sort={() => state.sort} selection="many" model={() => state.chosen}
   columns={[
-    { key: "name", title: "Name", grow: 1.0, cell: (o) => o.name },
-    { key: "sum", title: "Sum", width: 90.0, align: "end", sortable: true, cell: (o) => o.sum.toFixed(2) },
+    { key: "name", title: "Name", width: "2fr", minWidth: 120.0, text: (o) => o.name },
+    { key: "sum", title: "Sum", width: 90.0, align: "end", sortable: true, text: (o) => o.sum.toFixed(2) },
+    { key: "state", title: "State", width: "content", cell: (o) => <Badge>{o.state}</Badge> },
   ]} />
-<TreeView items={files.value} itemKey={(f) => f.path} itemLabel={(f) => f.name} itemChildren={(f) => f.inside}
-  model={() => state.open} model:expandedValues={() => state.expanded} />
 ```
 
-**Both take data (`items`, `columns`), on purpose, where `zero` has them written out in parts.** Only so can a `List` make
-just the rows one sees, and 100,000 of them cost no more than 50: rows written between the tags would all be made before
-anything could leave them out. It is the largest difference from `zero`. A `Table` written out (`Table.Row`, `Table.Cell`)
-is for later, if somebody asks.
-From core: scrolling sideways together with a head that stays; in `Says`: the level, the place among how many, sorted.
-Looks: `table`, `tableHead`, `tableRow`, `treeRow`.
+**Where it follows `zero`, and where not.** The same: `model:sort` with the column and "ascending" or "descending", `sortCycle`
+"two" or "three", and the table never sorts: the app does, by the model. Not the same: it takes data, where `zero` has rows and
+cells written out. Only so can what isn't seen not exist: written between the tags, a million rows would all be made before
+anything could leave them out. And `zero`'s rows aren't chosen by keys and have no focus; that is ours, after the web's pattern
+for a grid whose rows are chosen.
+
+**Core: `Grid`, a list in both directions.** It is what `Table` stands on, without looks.
+- The rows are `List`'s own (`Rows`, `Sums`): any height, learnt as they are seen, and what is seen stays in place by the row.
+- The columns are a second plan in the same step, not a second round after it. Their widths are never learnt from rows that come
+  and go, or a wider column would make rows lower, those bring others, and so on.
+- Rows exist 3 beyond what is seen, columns 1. A row that has the focus stays, with all that is in it.
+- **What stays at an edge is a new style of core's, `sticks: "top" | "left" | "both"`**: the head, the first columns, and the
+  corner. It is painted and hit where it stands, and nothing is rendered or laid out for it as one scrolls. It stays at the
+  edge of the nearest box that scrolls that way, and within its own parent: where that ends it goes along. It is over its
+  neighbours, and the corner over both edges. What is scrolled into view, by a key or a handle, never ends up under it.
+- The handle: `scrollToCell(row, column)`, `scrollBy(x, y)`, and `view` for both axes, as `List`'s.
+
+**Widths:** points; `"1fr"`, a share of what is left, and `minWidth` (40 when not said) before that, so that a narrow window
+scrolls; `"content"`, as wide as the title and the rows first seen, once, when the first ones come (a table is often empty while it
+loads), and then it stays. With `resizable` the edge in the
+head is dragged, and `onColumnResize` tells the app; two presses there are "content" again.
+
+**A cell** is `text`, a string, or `cell`, any element. A text cell is one `<text>` with a style that all of its column share: no
+component, no handler. If that is still too much (below), the row paints its texts itself; to be measured before anything is built
+for it.
+
+**The focus is on a row**, never on a cell, and Tab comes by twice: once for the head, once for the rows.
+
+| | On a row | In the head |
+|---|---|---|
+| Up, Down | the row before, the next | Down: to the rows |
+| Page Up and Down, Home, End | so many as are seen; the first, the last | Home, End: the first and last title |
+| Right | to the next in the row that takes the focus, among the columns seen; when there is none, one column on | the next title |
+| Left | the same way back: to the one before, from the first to the row, and from the row a column back | the title before |
+| Space | chooses the row; with "many" it adds it or takes it away | sorts |
+| Enter | `onRowPress`; without one as Space | sorts |
+| Shift+Up, Down, Page, Home, End | "many": from where one began to there | |
+| Ctrl+A (Command on a Mac) | "many": all | |
+| Escape | from something in the row to the row; on the row: none is chosen any more | |
+| Tab, Shift+Tab | out of the table; from something in a row to the next in it, then out | to the rows; out |
+| Alt+Left, Right | | makes the column narrower or wider, by 10 points |
+
+The table takes only keys that what has the focus left alone: a text field in a cell keeps its arrows, its Space, its Ctrl+A and
+its Escape.
+
+A press chooses the row alone; with Ctrl it adds it or takes it away, with Shift it goes from the last one to there. A press on
+something in the row that takes it is that one's alone. The `model` holds keys, one or a list. A row
+looks its own up in a set, made when the model changes. All of a million is a million keys: we measure what that costs, and
+Space on one row of them, and say so.
+
+**Its times:** none of its own. A press on a title sorts when it is let go; a list that is held at its edge while one drags is for later.
+
+**The kit's:** the looks `table`, `tableHead`, `tableCell`, `tableRow` (under the pointer, chosen, with the focus, every second one
+with `striped`), the arrow of the sort, `size`, the empty text, a line that says it loads.
+
+**For a reader** the roles are there (`grid`, `row`, `columnheader`, `rowheader`, `gridcell`), and all three adapters know
+`count`, `index` and `sorted`: rows and columns out of how many. **Missing:** core's elements can't say those three yet (E10,
+section 1), which comes first and by itself, with a name for that several may be chosen. A reader finds only rows that exist,
+30 of a million, unless the keys go on: that it could ask for row n is for later.
+
+**What it may cost** (release, a million rows by 50 columns, about 35 by 12 seen; `apps/bench`, page `table`):
+
+| | |
+|---|---|
+| A picture while it scrolls and nothing new comes in | under 0.5 ms, and no memory taken (`heapcount`) |
+| One row or one column comes in | under 1 ms |
+| All of it is new in each picture, at full speed | under 2 ms |
+| The first frame; another sort | under 30 ms, without the app's sorting |
+
+The third is the one in doubt: it is 420 new texts in 2 ms. So it is measured first, with the plainest rows there can be.
+
+**`TreeView`** after it, on `List` alone: the open branches as one list of rows, each of which knows how deep it is. `itemChildren`
+is asked only for what is open. Its keys are `zero`'s, which are the web's pattern: Right opens, then goes in; Left closes, then goes
+out; `*` opens all at that level; letters find; Enter and Space choose. Ticks, and children that load, as in `zero`.
+
+**The order of the work**, each a pull request of its own: `sticks` in core; `count`, `index` and `sorted`, for all tags and for
+`List`; `Grid`, with a page that shows how fast it scrolls; the kit's table with its focus and its choosing; widths that are dragged; `TreeView`.
 
 ### Later
 

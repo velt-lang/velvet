@@ -1,0 +1,214 @@
+// core (internal): `Sticky`, what stays in sight at an edge while what it is in scrolls: `sticks` in a style.
+//
+// Its place in the layout is moved there after each layout and scroll, and back before the next one. So whoever asks where
+// it is, the pointer or a screen reader, is told where it is seen. It is painted after its neighbours, and hit before them.
+
+import { NONE } from "velvet-layout";
+import { linesOf } from "./border";
+import { elements, Place } from "./element";
+import { Scroller } from "./scroller";
+import { Sticks } from "./style";
+
+/** One that sticks. */
+class Stuck {
+  readonly place: Place;
+  readonly how: Sticks;
+  /** Where the layout put it, and how far it is moved from there. */
+  x: f64 = 0.0;
+  y: f64 = 0.0;
+  byX: f64 = 0.0;
+  byY: f64 = 0.0;
+  /** The nearest box it is in, which it doesn't leave. */
+  box: i32 = NONE;
+  /** How many elements it is in. */
+  deep: i64 = 0;
+
+  constructor(place: Place, how: Sticks) {
+    this.place = place;
+    this.how = how;
+  }
+}
+
+/** What scrolls, down or across, that `id` is in: the nearest one. */
+function around(id: i32, down: bool): Scroller | null {
+  const t = elements.tree;
+  for (let n = t.parent[id]; n !== NONE; n = t.parent[n]) {
+    const s = elements.scroller(n);
+    if (s !== null && (down ? s.y.on : s.x.on)) {
+      return s;
+    }
+    if (t.lifted[n]) {
+      return null;
+    }
+  }
+  return null;
+}
+
+function isIn(id: i32, box: i32): bool {
+  let n = id;
+  while (n !== NONE && n !== box) {
+    n = elements.tree.parent[n];
+  }
+  return n !== NONE;
+}
+
+export class Sticky {
+  /** Those in more elements after those in fewer: where one is seen follows from what it is in. */
+  #all: Stuck[] = [];
+  #moved: bool = false;
+  /** How often they were held, and by element the last time that something in it was. */
+  #held: i64 = 0;
+  readonly #marks: i64[] = [];
+
+  get size(): i64 {
+    return this.#all.length;
+  }
+
+  /** `place` sticks so from now on, or no more. */
+  set(place: Place, how: Sticks | undefined): void {
+    const was = this.#all.find((s) => s.place === place);
+    if (was !== undefined) {
+      if (elements.alive(place) && (was.byX !== 0.0 || was.byY !== 0.0)) {
+        // It is where the layout put it, if there is none before the next painting.
+        [elements.tree.x[place.id], elements.tree.y[place.id]] = [was.x, was.y];
+      }
+      this.#all = this.#all.filter((s) => s !== was);
+    }
+    if (how !== undefined) {
+      this.#all.push(new Stuck(place, how));
+    }
+  }
+
+  /** The element `id` is no more: its number may soon be another's. */
+  forget(id: i32): void {
+    this.#all = this.#all.filter((s) => s.place.id !== id);
+  }
+
+  /** Does something stick in the box `id`? As of the last `hold`. */
+  isBox(id: i32): bool {
+    return this.#marks.length > (id as f64) && this.#marks[id] === this.#held;
+  }
+
+  /** The `i`th when it is in the box `id`, and at both edges or not as `corners` says; else NONE. */
+  at(i: i64, id: i32, corners: bool): i32 {
+    const s = this.#all[i];
+    return s.box === id && (s.how === "both") === corners ? s.place.id : NONE;
+  }
+
+  /** Before a layout: each is where the last one put it. */
+  release(): void {
+    if (!this.#moved) {
+      return;
+    }
+    this.#moved = false;
+    const t = elements.tree;
+    for (const s of this.#all) {
+      if (s.byX !== 0.0 || s.byY !== 0.0) {
+        [t.x[s.place.id], t.y[s.place.id]] = [s.x, s.y];
+        [s.byX, s.byY] = [0.0, 0.0];
+      }
+    }
+  }
+
+  /** After a layout, once all is scrolled: each goes to its edge, by whole pixels, as what scrolls is painted. */
+  hold(scale: f64): void {
+    if (this.#all.length === 0) {
+      return;
+    }
+    this.release();
+    const t = elements.tree;
+    this.#held += 1;
+    for (const s of this.#all) {
+      const id = s.place.id;
+      [s.x, s.y, s.deep, s.box] = [t.x[id], t.y[id], 0, NONE];
+      for (let n = t.parent[id]; n !== NONE; n = t.parent[n]) {
+        s.box = s.box === NONE && !t.contents[n] ? n : s.box;
+        s.deep += 1;
+      }
+      if (s.box !== NONE) {
+        while (this.#marks.length <= (s.box as f64)) {
+          this.#marks.push(0);
+        }
+        this.#marks[s.box] = this.#held;
+      }
+    }
+    this.#order();
+    for (const s of this.#all) {
+      if (elements.unseen(s.place.id) || s.box === NONE) {
+        continue;
+      }
+      s.byX = s.how === "top" ? 0.0 : this.#by(s, false, scale);
+      s.byY = s.how === "left" ? 0.0 : this.#by(s, true, scale);
+      if (s.byX !== 0.0 || s.byY !== 0.0) {
+        this.#moved = true;
+        [t.x[s.place.id], t.y[s.place.id]] = [s.x + s.byX, s.y + s.byY];
+      }
+    }
+  }
+
+  /** Those in fewer elements first. They nearly always are: one is put into the list after what it is in. */
+  #order(): void {
+    const all = this.#all;
+    for (let i: i64 = 1; i < all.length; i++) {
+      const s = all[i];
+      let at = i;
+      for (; at > 0 && all[at - 1].deep > s.deep; at--) {
+        all[at] = all[at - 1];
+      }
+      all[at] = s;
+    }
+  }
+
+  /** How far `s` has to go to be at the edge, and no further than to the end of its box. */
+  #by(s: Stuck, down: bool, scale: f64): f64 {
+    const id = s.place.id;
+    const scroller = around(id, down);
+    if (scroller === null) {
+      return 0.0;
+    }
+    const t = elements.tree;
+    const [places, sizes] = down ? [t.y, t.height] : [t.x, t.width];
+    let start = 0.0;
+    for (let n = id; n !== scroller.place.id; n = t.parent[n]) {
+      start += places[n];
+    }
+    const axis = down ? scroller.y : scroller.x;
+    const l = linesOf(elements.style[scroller.place.id]);
+    const line = Math.round(axis.shown * scale) / scale + (down ? l.top : l.left);
+    if (line <= start) {
+      return 0.0;
+    }
+    const b = t.style[s.box];
+    // In what scrolls itself, its box goes on as far as that does.
+    const long = s.box === scroller.place.id ? axis.view + axis.most : sizes[s.box];
+    const end = long - (down ? b.paddingBottom + b.borderBottom : b.paddingRight + b.borderRight);
+    const room = end - (down ? s.y : s.x) - sizes[id];
+    return Math.max(0.0, Math.min(line - start, room));
+  }
+
+  /**
+   * How much of what `scroller` shows is under what sticks there, for `id`: that is in the same box as it, or further in.
+   * NONE: for anything.
+   */
+  covers(scroller: Scroller, id: i32, down: bool): f64 {
+    let most = 0.0;
+    for (const s of this.#all) {
+      const at = s.place.id;
+      if (
+        s.how !== (down ? "left" : "top") &&
+        s.box !== NONE &&
+        !elements.unseen(at) &&
+        (id === NONE || (isIn(id, s.box) && !isIn(id, at))) &&
+        around(at, down) === scroller
+      ) {
+        most = Math.max(most, down ? elements.tree.height[at] : elements.tree.width[at]);
+      }
+    }
+    return most;
+  }
+
+  /** `id` is in something that sticks that way: it is seen wherever that is scrolled to. */
+  holds(id: i32, down: bool): bool {
+    return this.#all.some((s) => s.how !== (down ? "left" : "top") && isIn(id, s.place.id));
+  }
+}
