@@ -1,0 +1,213 @@
+// layout (internal): which cells of a grid its children are in (css-grid-1, section 8.5): those they name, and for
+// the others the next free ones, in the order of the tree.
+
+import { Item } from "./memo";
+import { CellStyle, GridStyle } from "./style";
+import { Tree } from "./tree";
+
+/** How many columns and rows there are. */
+export struct Extent {
+  readonly columns: i64;
+  readonly rows: i64;
+}
+
+/** (`Math.max` is for numbers with a point.) */
+export function larger(a: i64, b: i64): i64 {
+  return a > b ? a : b;
+}
+
+const PLACE = new CellStyle();
+
+/** All that name no cell are in the first one. */
+const STACK: i32 = 2;
+
+/** Not said yet. */
+const FREE: i64 = -1;
+
+/**
+ * Gives the items from `from` to `to` their cells in a grid that names `columns` by `rows` tracks. There are more when an
+ * item is beyond them.
+ */
+export function placeCells(
+  t: Tree,
+  g: GridStyle,
+  from: i64,
+  to: i64,
+  columns: i64,
+  rows: i64,
+): Extent {
+  const down = g.flow === 1;
+  let plain = true;
+  for (let i = from; i < to; i++) {
+    const it = t.items[i];
+    const c = t.style[it.id].cell ?? PLACE;
+    it.justify = c.justifySelf >= 0 ? c.justifySelf : g.justifyItems;
+    it.column = first(c.column, c.columnSpan, columns);
+    it.row = first(c.row, c.rowSpan, rows);
+    if (g.flow === STACK) {
+      it.column = larger(it.column, 0);
+      it.row = larger(it.row, 0);
+    }
+    it.columns = c.columnSpan > 0 ? c.columnSpan as i64 : larger(1, columns - it.column);
+    it.rows = c.rowSpan > 0 ? c.rowSpan as i64 : larger(1, rows - it.row);
+    if (down) {
+      turn(it);
+    }
+    plain = plain && it.column < 0 && it.row < 0 && it.rows === 1;
+  }
+  const across = down ? rows : columns;
+  const wide = plain ? inOrder(t, from, to, across) : around(t, from, to, across);
+  let c = down ? columns : wide;
+  let r = down ? wide : rows;
+  for (let i = from; i < to; i++) {
+    const it = t.items[i];
+    if (down) {
+      turn(it);
+    }
+    c = larger(c, it.column + it.columns);
+    r = larger(r, it.row + it.rows);
+  }
+  return { columns: c, rows: r };
+}
+
+/** The track that `at` names, from 0, or FREE. */
+function first(at: i32, span: i32, named: i64): i64 {
+  if (at === 0) {
+    return span === 0 ? 0 : FREE;
+  }
+  return at > 0 ? (at as i64) - 1 : larger(0, named + (at as i64));
+}
+
+/** Its columns for its rows. */
+function turn(it: Item): void {
+  const [at, span] = [it.column, it.columns];
+  it.column = it.row;
+  it.columns = it.rows;
+  it.row = at;
+  it.rows = span;
+}
+
+/** Nobody names a cell or is higher than a row: one after the other. Returns how many columns there are. */
+function inOrder(t: Tree, from: i64, to: i64, columns: i64): i64 {
+  let wide = larger(columns, 1);
+  for (let i = from; i < to; i++) {
+    wide = larger(wide, t.items[i].columns as i64);
+  }
+  let c: i64 = 0;
+  let r: i64 = 0;
+  for (let i = from; i < to; i++) {
+    const it = t.items[i];
+    if ((c + it.columns) > wide) {
+      c = 0;
+      r += 1;
+    }
+    it.column = c;
+    it.row = r;
+    c += it.columns;
+  }
+  return wide;
+}
+
+/** First who names both, then who names a row, then the rest in order, around those. Returns how many columns there are. */
+function around(t: Tree, from: i64, to: i64, columns: i64): i64 {
+  let wide = larger(columns, 1);
+  let more: i64 = 0;
+  let open: i64 = 0;
+  for (let i = from; i < to; i++) {
+    const it = t.items[i];
+    wide = larger(wide, larger(it.column, 0) + it.columns);
+    more += it.column < 0 && it.row >= 0 ? it.columns : 0;
+    open += it.column < 0 || it.row < 0 ? 1 : 0;
+  }
+  if (open === 0) {
+    return wide;
+  }
+  // (Who names a row may go beyond the last column.)
+  const stride = wide + more;
+  t.taken.length = 0;
+  for (let i = from; i < to; i++) {
+    const it = t.items[i];
+    if (it.column >= 0 && it.row >= 0) {
+      take(t, it, stride);
+    }
+  }
+  if (more > 0) {
+    for (let i = from; i < to; i++) {
+      const it = t.items[i];
+      if (it.column < 0 && it.row >= 0) {
+        // After the last one placed so in its row.
+        let c: i64 = 0;
+        for (let k = i - 1; k >= from; k--) {
+          const o = t.items[k];
+          if (o.lineUp === IN_ROW && o.row === it.row) {
+            c = o.column + o.columns;
+            break;
+          }
+        }
+        while (!fits(t, it, c, it.row, stride)) {
+          c += 1;
+        }
+        it.column = c;
+        it.lineUp = IN_ROW;
+        take(t, it, stride);
+        wide = larger(wide, c + it.columns);
+      } else {
+        it.lineUp = 0.0;
+      }
+    }
+  }
+  let c: i64 = 0;
+  let r: i64 = 0;
+  for (let i = from; i < to; i++) {
+    const it = t.items[i];
+    if (it.row >= 0) {
+      continue;
+    }
+    if (it.column >= 0) {
+      r += it.column < c ? 1 : 0;
+      c = it.column;
+      while (!fits(t, it, c, r, stride)) {
+        r += 1;
+      }
+    } else {
+      while ((c + it.columns) > wide || !fits(t, it, c, r, stride)) {
+        c += 1;
+        if ((c + it.columns) > wide) {
+          c = 0;
+          r += 1;
+        }
+      }
+      it.column = c;
+    }
+    it.row = r;
+    take(t, it, stride);
+  }
+  return wide;
+}
+
+/** In `lineUp`, which nobody uses yet: it named only its row. */
+const IN_ROW: f64 = 1.0;
+
+function fits(t: Tree, it: Item, column: i64, row: i64, stride: i64): bool {
+  for (let r = row; r < (row + it.rows); r++) {
+    for (let c = column; c < (column + it.columns); c++) {
+      const at = r * stride + c;
+      if (at < t.taken.length && t.taken[at]) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+function take(t: Tree, it: Item, stride: i64): void {
+  const end = (it.row + it.rows) * stride;
+  while (t.taken.length < end) {
+    t.taken.push(false);
+  }
+  for (let r = it.row; r < (it.row + it.rows); r++) {
+    for (let c = it.column; c < (it.column + it.columns); c++) {
+      t.taken[r * stride + c] = true;
+    }
+  }
+}
