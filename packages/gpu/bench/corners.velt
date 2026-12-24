@@ -1,0 +1,242 @@
+// gpu (a trial, not for main): what a corner costs whose thing has its matrix as the graphics card's own `mat4x4<f32>`, and one
+// whose thing has the same matrix as 16 numbers. The functions are as a newer Velt prints them for velt/gpu's `Mat4f`
+// (corners-text.velt); beside them the three rows that scene3d has. From the root, on a machine that does nothing else:
+//   velt build --release --backend cranelift packages/gpu/bench/corners.velt -o <file> && scripts/limit.pl 120 <file>
+// A number behind it makes all of it so many times smaller, for a slow one.
+
+import {
+  adapterName,
+  Bindings,
+  Buffer,
+  BufferUse,
+  ComputePass,
+  Format,
+  hasGpu,
+  Pass,
+  Pipeline,
+  submit,
+  takeGpuTimes,
+  Texture,
+  TextureUse,
+  timeGpu,
+  waitForGpu,
+} from "../src/lib";
+import { NUMBERS, WHOLE } from "./corners-text";
+
+/** Numbers of a thing: 80 bytes in each of the three. */
+const THING: i64 = 20;
+/** Pictures of each kind, by turns; the first few of each aren't counted. */
+const PASSES: i64 = 40;
+const FIRST: i64 = 9;
+
+/** Three rows and what else a thing has, as scene3d's shaders read it. */
+const ROWS = `struct Thing { x: vec4f, y: vec4f, z: vec4f, color: vec4f, rest: vec4f }
+@group(0) @binding(0) var<storage, read> things: array<Thing>;
+struct Block { camera: mat4x4f }
+@group(0) @binding(1) var<uniform> gpu_block: Block;
+fn corner(at: vec3f, which: u32) -> vec4f {
+  let o = things[which];
+  let p = vec4f(at, 1.0);
+  return gpu_block.camera * vec4f(dot(o.x, p), dot(o.y, p), dot(o.z, p), 1.0) + vec4f(o.color.xyz, 0.0);
+}`;
+
+/** Drawn: all of it lies behind what is seen, so nothing but the corners costs anything. And computed, to be read back. */
+const ROUND = `
+@group(0) @binding(2) var<storage, read> corners: array<f32>;
+fn corner_at(v: u32) -> vec3f { return vec3f(corners[v * 3u], corners[v * 3u + 1u], corners[v * 3u + 2u]); }
+@vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> @builtin(position) vec4f {
+  let p = corner(corner_at(v), i);
+  return vec4f(p.xy, abs(p.z) + abs(p.w) + 2.0, 1.0);
+}
+@fragment fn fs() -> @location(0) vec4f { return vec4f(1.0); }
+`;
+const COMPUTED = `
+@group(0) @binding(3) var<storage, read_write> out: array<vec4f>;
+@compute @workgroup_size(64) fn main(@builtin(global_invocation_id) id: vec3u) {
+  let n = arrayLength(&corners) / 3u;
+  if (id.x < arrayLength(&out)) { out[id.x] = corner(corner_at(id.x % n), id.x / n); }
+}
+`;
+
+const CAMERA: f64[] = [
+  1.2,
+  0.1,
+  0.0,
+  0.0,
+  -0.2,
+  1.5,
+  0.3,
+  0.2,
+  0.1,
+  -0.3,
+  -1.1,
+  -1.0,
+  0.5,
+  -2.0,
+  6.0,
+  7.0,
+];
+
+/** The matrix of thing `i`, column by column. */
+function placeOf(i: i64): f64[] {
+  const [a, s] = [(i as f64) * 0.37, 1.0 + ((i % 5) as f64) * 0.1];
+  const [c, d] = [Math.cos(a) * s, Math.sin(a) * s];
+  const at = [(i % 40) as f64 - 20.0, ((i / 40) % 40) as f64 - 20.0, -((i / 1600) as f64)];
+  return [c, 0.0, -d, 0.0, 0.0, s, 0.0, 0.0, d, 0.0, c, 0.0, ...at, 1.0];
+}
+
+const colorOf = (i: i64): f64[] => [((i % 3) as f64) * 0.1, ((i % 7) as f64) * 0.05, 0.25];
+
+const cornerOf = (v: i64): f64[] => [
+  Math.sin(v as f64),
+  ((v % 11) as f64) * 0.1 - 0.5,
+  Math.cos((v as f64) * 1.3),
+];
+
+/** By each kind's own order of the same numbers. */
+function numbersOf(kind: string, i: i64): f64[] {
+  const [m, c] = [placeOf(i), colorOf(i)];
+  if (kind === "whole") {
+    return [...m, ...c, 0.0];
+  }
+  if (kind === "numbers") {
+    return [0.0, ...m, ...c];
+  }
+  const row = (r: i64): f64[] => [m[r], m[r + 4], m[r + 8], m[r + 12]];
+  return [...row(0), ...row(1), ...row(2), ...c, 0.0, 0.0, 0.0, 0.0, 0.0];
+}
+
+const times = (m: f64[], v: f64[]): f64[] => [0, 1, 2, 3].map(
+  (r) => m[r] * v[0] + m[r + 4] * v[1] + m[r + 8] * v[2] + m[r + 12] * v[3],
+);
+
+/** What corner `v` of thing `i` has to come out as. */
+function right(i: i64, v: i64): f64[] {
+  const p = times(CAMERA, times(placeOf(i), [...cornerOf(v), 1.0]));
+  const c = colorOf(i);
+  return [p[0] + c[0], p[1] + c[1], p[2] + c[2], p[3]];
+}
+
+type Kind = {
+  name: string;
+  draws: Pipeline;
+  computes: Pipeline;
+  bound: Bindings;
+  computed: Bindings;
+  out: Buffer;
+};
+
+function made(
+  name: string,
+  text: string,
+  things: i64,
+  corners: Buffer,
+  camera: Buffer,
+  checked: i64,
+): Kind {
+  const data = new Array<f32>(things * THING).fill(0.0);
+  for (let i: i64 = 0; i < things; i++) {
+    const n = numbersOf(name, i);
+    for (let k: i64 = 0; k < THING; k++) {
+      data[i * THING + k] = n[k] as f32;
+    }
+  }
+  const all = new Buffer(things * THING * 4, BufferUse.Storage);
+  all.write(data);
+  const out = new Buffer(checked * 16, BufferUse.Storage | BufferUse.Read);
+  const draws = Pipeline.render(text + ROUND, { name, format: Format.Rgba8 });
+  const computes = Pipeline.compute(text + ROUND + COMPUTED, "main", name);
+  return {
+    name,
+    draws,
+    computes,
+    bound: draws.bind(0, [all, camera, corners]),
+    computed: computes.bind(0, [all, camera, corners, out]),
+    out,
+  };
+}
+
+async function shape(things: i64, count: i64, timed: bool): Promise<void> {
+  const corners = new Buffer(count * 12, BufferUse.Storage);
+  const list: f32[] = [];
+  for (let v: i64 = 0; v < count; v++) {
+    for (const n of cornerOf(v)) {
+      list.push(n as f32);
+    }
+  }
+  corners.write(list);
+  const camera = new Buffer(64, BufferUse.Uniform);
+  camera.write(CAMERA.map((n) => n as f32));
+  const checked: i64 = things * count < 200000 ? things * count : 200000;
+  const kinds = [
+    ["whole", WHOLE],
+    ["numbers", NUMBERS],
+    ["rows", ROWS],
+  ].map(([name, text]) => made(name, text, things, corners, camera, checked));
+  console.log(`${things} things of ${count} corners:`);
+  for (const k of kinds) {
+    const pass = new ComputePass("check");
+    pass.run(k.computes, [k.computed], ((checked + 63) / 64) as i32);
+    pass.end();
+    const there = await k.out.readAsync(checked * 4);
+    let most = 0.0;
+    for (let i: i64 = 0; i < checked; i += 97) {
+      const r = right(i / count, i % count);
+      for (let c: i64 = 0; c < 4; c++) {
+        most = Math.max(most, Math.abs(r[c] - (there[i * 4 + c] as f64)));
+      }
+    }
+    if (most > 1e-3) {
+      throw new Error(`${k.name}: a corner is off by ${most}: the kinds don't do the same`);
+    }
+  }
+  const target = Texture.create(16, 16, Format.Rgba8, TextureUse.Target);
+  const _ = takeGpuTimes();
+  const all: f64[][] = kinds.map((_): f64[] => []);
+  for (let n: i64 = 0; n < PASSES; n++) {
+    for (const k of kinds) {
+      const pass = new Pass({ color: target, name: k.name });
+      pass.pipeline(k.draws);
+      pass.bind(0, k.bound);
+      pass.draw(count as i32, things as i32);
+      pass.end();
+    }
+    submit();
+    waitForGpu();
+    for (const t of takeGpuTimes()) {
+      const at = kinds.findIndex((k) => k.name === t.name);
+      if (n >= FIRST && at >= 0) {
+        all[at].push(t.ms);
+      }
+    }
+  }
+  let base = 0.0;
+  for (let i = 0; i < kinds.length; i++) {
+    const t = all[i].toSorted((a, b) => a - b);
+    if (!timed || t.length === 0) {
+      console.log(`  ${kinds[i].name}: right, no times`);
+      continue;
+    }
+    const half = t[(t.length as i64) / 2];
+    base = i === 0 ? half : base;
+    const each = half * 1e6 / ((things * count) as f64);
+    console.log(
+      `  ${kinds[i].name.padEnd(8)} best ${t[0].toFixed(3)} ms, half ${half.toFixed(3)} ms (${t.length}), ${each.toFixed(3)} ns a corner, ${(half / base).toFixed(2)} x whole`,
+    );
+  }
+  target.dispose();
+}
+
+async function main() {
+  if (!hasGpu()) {
+    throw new Error("no graphics card");
+  }
+  console.log(adapterName());
+  const timed = timeGpu(true);
+  const less = parseInt(process.argv[2] ?? "1") as i64;
+  // A few large ones, whose thing is read again and again, and many small ones, each with another.
+  await shape(1000, 3000 / less, timed);
+  await shape(80000 / less, 36, timed);
+}
+
+await main();
