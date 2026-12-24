@@ -1,9 +1,9 @@
-// Tables by row and column, and what is selected in a list or a table, from the tree (table.c). Of a long one only the rows
+// Tables by row and column, and what is selected in a list or a table, from the tree (heard_table.c). Of a long one only the rows
 // near what is seen are there; they are counted by what the tree says, so a row's number is its own among all.
-#ifndef VUI_TABLE_H
-#define VUI_TABLE_H
+#ifndef VUI_HEARD_TABLE_H
+#define VUI_HEARD_TABLE_H
 
-#include "../common/heard_tree.h"
+#include "heard_tree.h"
 
 int table_is(const heard_node *n);
 int table_is_cell(const heard_node *n);

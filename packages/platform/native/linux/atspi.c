@@ -14,8 +14,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "../common/heard_table.h"
 #include "field.h"
-#include "table.h"
 #include "words.h"
 
 #define ACCESSIBLE "/org/a11y/atspi/accessible"

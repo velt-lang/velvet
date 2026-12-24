@@ -149,6 +149,7 @@ int heard_may_replace(const heard_tree *t, int64_t id, long from, long to) {
   return !cuts(t, id, from) && !cuts(t, id, to);
 }
 char *heard_text_in(const heard_tree *t, int64_t id, heard_range r) {
+  if (r.to < r.from) r.to = r.from; // a reader may ask for anything
   heard_words out = {0};
   heard_write(&out, "");
   uint32_t i = 0, bytes;

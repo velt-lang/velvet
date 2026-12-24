@@ -1,5 +1,5 @@
-// Tables by row and column, and what is selected in a list or a table (table.h).
-#include "table.h"
+// Tables by row and column, and what is selected in a list or a table (heard_table.h).
+#include "heard_table.h"
 
 #include <stdlib.h>
 
