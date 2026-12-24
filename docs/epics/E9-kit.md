@@ -335,18 +335,20 @@ for a grid whose rows are chosen.
 - A million items stand outside of a `signal`, with a small one that says when they are others: what is in a signal is looked
   through for changes. That takes 2 ms in each picture and 4 in one that a row comes into (release, Linux).
 
-**Widths:** points; `"1fr"`, a share of what is left, and `minWidth` (40 when not said) before that, so that a narrow window
-scrolls; `"content"`, as wide as the title and the rows first seen, once, when the first ones come (a table is often empty while it
-loads), and then it stays. With `resizable` the edge in the
-head is dragged, and `onColumnResize` tells the app; two presses there are "content" again.
+**Widths:** points, and with `resizable` an edge at each title that is dragged, down to `minWidth` (40 when not said); Escape puts
+it back. Two presses there: as wide as the title and the cells that exist need (`widest` of the handle). `model:widths` holds
+`{ key, width }` of those columns that somebody changed, and only those: a list to keep (`persist`). One of a column that is gone
+is not used and stays in the list, as the column may come back. To come: `"1fr"`, a share of what is left and `minWidth` before
+that, so that a narrow window scrolls; `"content"`, as wide as the title and the rows first seen, once, when the first ones come (a
+table is often empty while it loads), and then it stays.
 
 **A cell** is `text`, a string, or `cell`, any element. A text cell is one `<text>` with a style that all of its column share: no
 component, no handler. If that is still too much (below), the row paints its texts itself; to be measured before anything is built
 for it.
 
 **The box of the rows has the focus and means a row** (`activeItem`, as the listbox does), never a cell. So a row that is scrolled
-out of existence can't take the focus along. Tab comes by twice: once for the rows, once for the titles that sort,
-where a title is meant in the same way.
+out of existence can't take the focus along. Tab comes by twice: once for the rows, once for the titles that sort
+(all titles in a table that is `resizable`), where a title is meant in the same way.
 
 | | On a row | In the head |
 |---|---|---|
