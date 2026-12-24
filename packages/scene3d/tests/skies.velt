@@ -1,0 +1,100 @@
+// scene3d tests (internal): what a surface gets from the sky around it, read from cube maps, and how the blurred images of that
+// sky are worked out: from packages/scene3d/src/shader.velt. A trial of a newer Velt, never merged.
+
+import { gpu, gpuCode, Mat4f, vec2f, vec3f, vec4f, Vec2f, Vec3f, Vec4f } from "velt/gpu";
+import type { GpuCode, Sampler, TextureCube } from "velt/gpu";
+
+/** What `light_from` has of the view for this. */
+export struct Around {
+  readonly tints: Mat4f;
+  readonly levels: f32;
+}
+
+/** The light from all sides, and what is mirrored, both by the sky's four colours; `roughness` picks the level. */
+@gpu
+export function surroundings(
+  scattered: TextureCube,
+  mirrored: TextureCube,
+  smoothly: Sampler,
+  view: Around,
+  roughness: f32,
+  n: Vec3f,
+  v: Vec3f,
+): Vec4f {
+  const around = view.tints * scattered.sampleLevel(smoothly, n, 0.0);
+  const back = view.tints * mirrored.sampleLevel(smoothly, (-v).reflect(n), roughness * view.levels);
+  return vec4f(around.xyz * 0.7 + back.xyz * 0.3, mirrored.size(1).x as f32);
+}
+
+/** Without a level: what a sky is looked at with. */
+@gpu
+export function looked(mirrored: TextureCube, smoothly: Sampler, d: Vec3f): Vec4f {
+  return mirrored.sample(smoothly, d);
+}
+
+export struct Sky {
+  readonly zenith: Vec4f;
+  readonly horizon: Vec4f;
+  readonly ground: Vec4f;
+  readonly sun: Vec4f;
+  readonly glow: Vec4f;
+}
+
+const PI: f32 = 3.14159265;
+
+function partsAt(sky: Sky, d: Vec3f): Vec4f {
+  const up = (1.0 - Math.exp(-3.5 * Math.max(d.y, 0.0))) / 0.9698;
+  const down = 1.0 - Math.exp(-9.0 * Math.max(-d.y, 0.0));
+  const near = Math.max(d.dot(sky.sun.xyz), 0.0);
+  const glow = 0.25 * Math.pow(near, sky.horizon.w * 0.125) + 0.75 * Math.pow(near, sky.horizon.w);
+  return vec4f(vec3f(up, 1.0 - up, 0.0) * (1.0 - down) + vec3f(0.0, 0.0, down), glow * (1.0 - down));
+}
+
+/** WGSL has `reverseBits`; Velt has none for a card, so the bits change places in five steps. */
+function turned(bits: u32): u32 {
+  let x = (bits << 16) | (bits >> 16);
+  x = ((x & 0x00ff00ff) << 8) | ((x & 0xff00ff00) >> 8);
+  x = ((x & 0x0f0f0f0f) << 4) | ((x & 0xf0f0f0f0) >> 4);
+  x = ((x & 0x33333333) << 2) | ((x & 0xcccccccc) >> 2);
+  return ((x & 0x55555555) << 1) | ((x & 0xaaaaaaaa) >> 1);
+}
+
+function spread(i: u32, n: u32): Vec2f {
+  return vec2f(((i as f32) + 0.5) / (n as f32), (turned(i) as f32) * 2.3283064365386963e-10);
+}
+
+function mirrorAt(p: Vec2f, a: f32): Vec3f {
+  const c = Math.sqrt((1.0 - p.y) / (1.0 + (a * a - 1.0) * p.y));
+  const s = Math.sqrt(Math.max(1.0 - c * c, 0.0));
+  return vec3f(Math.cos(2.0 * PI * p.x) * s, Math.sin(2.0 * PI * p.x) * s, c);
+}
+
+function around(n: Vec3f, v: Vec3f): Vec3f {
+  const up = Math.abs(n.y) > 0.9 ? vec3f(1.0, 0.0, 0.0) : vec3f(0.0, 1.0, 0.0);
+  const x = up.cross(n).normalize();
+  return x * v.x + n.cross(x) * v.y + n * v.z;
+}
+
+/** One pixel of the mirrored sky for a roughness: `mirror` of the shader, its 256 looks. */
+@gpu
+export function mirror(sky: Sky, roughness: f32, n: Vec3f): Vec4f {
+  // (`squared` of the shader.)
+  const r = Math.max(roughness, 0.045);
+  const a = r * r;
+  let sum = vec4f(0.0);
+  let all: f32 = 0.0;
+  for (let i: u32 = 0; i < 256; i++) {
+    const h = around(n, mirrorAt(spread(i, 256), a));
+    const l = (-n).reflect(h);
+    const nol = n.dot(l);
+    if (nol > 0.0) {
+      sum += partsAt(sky, l) * nol;
+      all += nol;
+    }
+  }
+  return sum / Math.max(all, 1e-6);
+}
+
+export const SURROUNDINGS: GpuCode<typeof surroundings> = gpuCode(surroundings);
+export const LOOKED: GpuCode<typeof looked> = gpuCode(looked);
+export const MIRROR: GpuCode<typeof mirror> = gpuCode(mirror);

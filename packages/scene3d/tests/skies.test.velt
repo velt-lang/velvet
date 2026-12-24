@@ -1,0 +1,217 @@
+// scene3d (a trial): what surfaces take from the sky's cube maps, and one pixel of its blurred image: by our own text and by the
+// same in Velt, on the card and on the processor.
+
+import { mat4f, TextureCube, vec3f, vec4f, Vec4f } from "velt/gpu";
+import {
+  Blend,
+  Buffer,
+  BufferUse,
+  Format,
+  hasGpu,
+  Pass,
+  Pipeline,
+  Resource,
+  Sampler,
+  Shape,
+  Texture,
+  TextureUse,
+} from "velvet-gpu";
+import { describe, expect, it } from "velt/test";
+import { shaderParts } from "../src/shader";
+import { Around, LOOKED, MIRROR, mirror, Sky, SURROUNDINGS, surroundings } from "./skies";
+import { apart, around, bytes, colours, floats, ours, textOf } from "./trial";
+
+const [W, H]: i32[] = [96, 64];
+const VS = `
+@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+  return vec4f(vec2f(f32((i << 1u) & 2u), f32(i & 2u)) * 2.0 - 1.0, 0.0, 1.0);
+}`;
+/** Every direction there is, over the picture. */
+const TURN = `
+  let turn = pos.x / 96.0 * 6.2831853;
+  let tall = pos.y / 64.0 * 2.0 - 1.0;
+  let wide = sqrt(1.0 - tall * tall);
+  let n = vec3f(cos(turn) * wide, tall, sin(turn) * wide);`;
+
+async function drawn(text: string, bound: Resource[]): Promise<f32[]> {
+  const color = Texture.create(W, H, Format.Rgba32f, TextureUse.Target | TextureUse.Read);
+  const p = Pipeline.render(text, { format: Format.Rgba32f, blend: Blend.None, name: "skies", fragment: "fs" });
+  const b = p.bind(0, bound);
+  const pass = new Pass({ color, clear: { r: 0.0, g: 0.0, b: 0.0, a: 0.0 } });
+  pass.pipeline(p);
+  pass.bind(0, b);
+  pass.draw(3);
+  pass.end();
+  const seen = await color.readFloatsAsync();
+  color.dispose();
+  return seen;
+}
+
+/** A cube with other images on each face and level, and the same for the processor. */
+function cube(wide: i32, levels: i32, seed: i32): [Texture, TextureCube] {
+  const t = Texture.make({ width: wide, height: wide, format: Format.Rgba8, layers: 6, mips: levels, shape: Shape.Cube, use: TextureUse.Sampled });
+  const all: Vec4f[][][] = [];
+  for (let k: i32 = 0; k < levels; k++) {
+    const faces: Vec4f[][] = [];
+    for (let f: i32 = 0; f < 6; f++) {
+      const view = t.view({ mip: k, layer: f });
+      const some = bytes(view.width, view.height, (seed + k * 7 + f * 31) as u32);
+      view.write(0, 0, view.width, view.height, some);
+      view.dispose();
+      faces.push(colours(some));
+    }
+    all.push(faces);
+  }
+  return [t, TextureCube.of(wide, all[0], all.slice(1))];
+}
+
+function uniform(all: f32[]): Buffer {
+  const b = new Buffer((all.length as i64) * 4, BufferUse.Uniform);
+  b.write(all);
+  return b;
+}
+
+const at = (x: i32, y: i32): [f32, f32, f32] => {
+  const [turn, tall] = [((x as f64) + 0.5) / 96.0 * 6.2831853, ((y as f64) + 0.5) / 64.0 * 2.0 - 1.0];
+  const wide = Math.sqrt(1.0 - tall * tall);
+  return [(Math.cos(turn) * wide) as f32, tall as f32, (Math.sin(turn) * wide) as f32];
+};
+
+describe("our sky in the newer Velt", () => {
+  it("gives a surface the same light from all sides, at each roughness", async () => {
+    if (!hasGpu()) {
+      return;
+    }
+    const [scattered, scatteredHere] = cube(8, 1, 11);
+    const [mirrored, mirroredHere] = cube(32, 5, 90);
+    const by = new Sampler({ smoothMips: true });
+    const tints = [
+      vec4f(0.2, 0.4, 0.9, 0.0),
+      vec4f(0.8, 0.8, 0.7, 0.0),
+      vec4f(0.3, 0.25, 0.2, 0.0),
+      vec4f(1.0, 0.9, 0.6, 0.0),
+    ];
+    for (const roughness of [0.0, 0.3, 0.55, 1.0] as f32[]) {
+      const block = uniform([...floats(tints), 4.0, roughness, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+      const own = await drawn(`
+struct Block { tints: mat4x4f, levels: f32, roughness: f32 }
+@group(0) @binding(0) var<uniform> view: Block;
+@group(0) @binding(1) var scattered: texture_cube<f32>;
+@group(0) @binding(2) var mirrored: texture_cube<f32>;
+@group(0) @binding(3) var smoothly: sampler;
+${VS}
+@fragment fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f { ${TURN}
+  let v = normalize(n + vec3f(0.3, 0.2, -0.4));
+  let around = (view.tints * textureSampleLevel(scattered, smoothly, n, 0.0)).rgb;
+  let back = (view.tints * textureSampleLevel(mirrored, smoothly, reflect(-v, n), view.roughness * view.levels)).rgb;
+  return vec4f(around * 0.7 + back * 0.3, 16.0);
+}`, [block, scattered, mirrored, by]);
+      const [more, call, free] = around(textOf(SURROUNDINGS), { n: "n", v: "v", roughness: "0.0" });
+      if (roughness === 0.0) {
+        console.log(free.map((p) => `${p.name}: ${p.kind} ${p.type.name}`).join(", "));
+      }
+      // (The roughness comes as a constant, so that only the struct is in the block.)
+      const theirs = await drawn(`${more}
+${VS}
+@fragment fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f { ${TURN}
+  let v = normalize(n + vec3f(0.3, 0.2, -0.4));
+  return ${call.replace("0.0", roughness.toFixed(3))};
+}`, [block, scattered, mirrored, by]);
+      const [far, count] = apart(own, theirs);
+      let [off, over]: [f64, i64] = [0.0, 0];
+      const view: Around = { tints: mat4f(tints[0], tints[1], tints[2], tints[3]), levels: 4.0 };
+      for (let y: i32 = 0; y < H; y++) {
+        for (let x: i32 = 0; x < W; x++) {
+          const [a, b, c] = at(x, y);
+          const n = vec3f(a, b, c);
+          const v = (n + vec3f(0.3, 0.2, -0.4)).normalize();
+          const s = surroundings(scatteredHere, mirroredHere, { between: "linear" }, view, roughness, n, v);
+          const i = ((y * W + x) * 4) as i64;
+          const d = Math.max(Math.abs(s.x - theirs[i]), Math.abs(s.y - theirs[i + 1]), Math.abs(s.z - theirs[i + 2]));
+          off = Math.max(off, d);
+          over += d > 0.01 ? 1 : 0;
+        }
+      }
+      console.log(`roughness ${roughness.toFixed(2)}: ${count} of ${own.length} numbers differ on the card, farthest ${far}; the processor ${off.toFixed(4)} off, ${over} pixels more than 0.01`);
+      expect(far <= 1e-6).toBe(true);
+      expect(over < 123).toBe(true);
+    }
+  });
+
+  it("is looked at without a level, by the pixels beside each other", async () => {
+    if (!hasGpu()) {
+      return;
+    }
+    expect(LOOKED.pixelOnly).toBe(true);
+    const [mirrored, _] = cube(64, 6, 5);
+    const by = new Sampler({ smoothMips: true });
+    // Four times around, so that smaller levels come in.
+    const many = TURN.replace("6.2831853", "25.132741");
+    const own = await drawn(`
+@group(0) @binding(0) var mirrored: texture_cube<f32>;
+@group(0) @binding(1) var smoothly: sampler;
+${VS}
+@fragment fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f { ${many}
+  return textureSample(mirrored, smoothly, n);
+}`, [mirrored, by]);
+    const [more, call, _f] = around(textOf(LOOKED), { d: "n" });
+    const theirs = await drawn(`${more}
+${VS}
+@fragment fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f { ${many}
+  return ${call};
+}`, [mirrored, by]);
+    const [far, count] = apart(own, theirs);
+    console.log(`looked at: ${count} of ${own.length} numbers differ, farthest ${far}`);
+    expect(count).toBe(0);
+  });
+
+  it("is blurred the same for each roughness, 256 looks a pixel", async () => {
+    if (!hasGpu()) {
+      return;
+    }
+    shaderParts();
+    const sky: Sky = {
+      zenith: vec4f(0.1, 0.3, 0.8, 0.0),
+      horizon: vec4f(0.8, 0.8, 0.7, 40.0),
+      ground: vec4f(0.3, 0.2, 0.2, 0.1),
+      sun: vec4f(0.48, 0.6, 0.64, 0.01),
+      glow: vec4f(1.0, 0.9, 0.6, 20.0),
+    };
+    const all = ours("src/shader.velt", "export const SURROUNDINGS_SHADER = `");
+    const loop = all.slice(all.indexOf("  let a = squared(job.how.x);"), all.indexOf("  textureStore(into, id.xy, id.z, sum / max(all, 1e-6));"));
+    expect(loop.includes("i < 256u")).toBe(true);
+    for (const roughness of [0.02, 0.4, 1.0] as f32[]) {
+      const numbers = floats([sky.zenith, sky.horizon, sky.ground, sky.sun, sky.glow]);
+      const own = await drawn(`
+#include "scene3d/brdf"
+#include "scene3d/sampling"
+#include "scene3d/sky"
+struct Job { how: vec4f, sky: Sky }
+@group(0) @binding(0) var<uniform> job: Job;
+${VS}
+@fragment fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f { ${TURN}
+${loop}
+  return sum / max(all, 1e-6);
+}`, [uniform([roughness, 0.0, 0.0, 0.0, ...numbers])]);
+      const [more, call, _] = around(textOf(MIRROR), { n: "n", roughness: roughness.toFixed(3) });
+      const theirs = await drawn(`${more}
+${VS}
+@fragment fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f { ${TURN}
+  return ${call};
+}`, [uniform(numbers)]);
+      const [far, count] = apart(own, theirs);
+      let off = 0.0;
+      for (let y: i32 = 0; y < H; y += 5) {
+        for (let x: i32 = 0; x < W; x += 5) {
+          const [a, b, c] = at(x, y);
+          const s = mirror(sky, roughness, vec3f(a, b, c));
+          const i = ((y * W + x) * 4) as i64;
+          off = Math.max(off, Math.abs(s.x - theirs[i]), Math.abs(s.y - theirs[i + 1]), Math.abs(s.z - theirs[i + 2]), Math.abs(s.w - theirs[i + 3]));
+        }
+      }
+      console.log(`blurred ${roughness.toFixed(2)}: ${count} of ${own.length} numbers differ on the card, farthest ${far}; the processor ${off}`);
+      expect(far <= 1e-5).toBe(true);
+      expect(off <= 1e-3).toBe(true);
+    }
+  });
+});
