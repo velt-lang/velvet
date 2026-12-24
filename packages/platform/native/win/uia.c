@@ -289,7 +289,7 @@ static void put_text(VARIANT *v, const char *text) {
 }
 // `text` is from malloc. An empty one isn't said: Windows then looks elsewhere.
 static void put_given(VARIANT *v, char *text) {
-  if (text[0]) put_text(v, text);
+  if (text && text[0]) put_text(v, text);
   free(text);
 }
 static SAFEARRAY *things(vui_window *w, const int64_t *all, uint32_t many) {
@@ -339,6 +339,7 @@ static void property_of(const node *o, PROPERTYID id, VARIANT *v) {
       if (text) put_text(v, text);
       break;
     }
+    case UIA_AcceleratorKeyPropertyId: put_given(v, uia_keys(n)); break;
     case UIA_AriaRolePropertyId: put_text(v, heard_role_name(n->role)); break;
     case UIA_AriaPropertiesPropertyId: put_given(v, uia_attributes(n)); break;
     case UIA_FrameworkIdPropertyId: put_text(v, "Velvet"); break;

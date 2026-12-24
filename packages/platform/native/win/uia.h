@@ -19,6 +19,10 @@ CONTROLTYPEID uia_type(const heard_node *n);
 LANDMARKTYPEID uia_landmark(const heard_node *n); // 0: none
 // What UI Automation has no property for, as the web's attributes: "haspopup=menu;busy=true". From malloc.
 char *uia_attributes(const heard_node *n);
+// The keys that do the same, as Windows' own menus have them: "Ctrl+C"; several with a space between. From malloc, NULL:
+// none. Tests: `uia_keys_back` makes the header's of them again.
+char *uia_keys(const heard_node *n);
+char *uia_keys_back(const char *keys);
 BSTR uia_text(const char *text); // from UTF-8; for SysFreeString
 
 // uia.c

@@ -236,6 +236,7 @@ static int look(IUIAutomationElement *e, int depth, const char *role, int around
   char *name = words(e, UIA_NamePropertyId), *value = words(e, UIA_ValueValuePropertyId);
   char *help = words(e, UIA_HelpTextPropertyId), *more = words(e, UIA_FullDescriptionPropertyId);
   char *attributes = words(e, UIA_AriaPropertiesPropertyId), *active = active_in(e);
+  char *written = words(e, UIA_AcceleratorKeyPropertyId), *keys = uia_keys_back(written);
   int chosen = -1, open = number(e, UIA_ExpandCollapseExpandCollapseStatePropertyId, -1);
   int radio = !strcmp(role, "radio") || !strcmp(role, "menuitemradio");
   VARIANT v;
@@ -244,6 +245,7 @@ static int look(IUIAutomationElement *e, int depth, const char *role, int around
   s.placeholder = help;
   s.description = more;
   s.active = active;
+  s.keys = keys;
   if (!strcmp(role, "textbox") || !strcmp(role, "searchbox")) s.text = value;
   else s.said = value;
   switch (number(e, UIA_ToggleToggleStatePropertyId, -1)) {
@@ -280,7 +282,7 @@ static int look(IUIAutomationElement *e, int depth, const char *role, int around
   if (both) heard_write(&now.out, " BUT ALSO A SWITCH");
   if (modal != s.modal) heard_write(&now.out, " BUT NOT AS MODAL");
   if (!number(e, UIA_ControlTypePropertyId, 0)) heard_write(&now.out, " BUT NO TYPE");
-  free(name), free(value), free(help), free(more), free(attributes), free(active);
+  free(name), free(value), free(help), free(more), free(attributes), free(active), free(written), free(keys);
   return s.has_count ? s.count : -1;
 }
 static void walk(IUIAutomationElement *e, int depth, int around) {
