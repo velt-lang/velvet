@@ -13,7 +13,8 @@ export class Mark {}
 /** What runs there, given the input of `run`. (`mark` is nothing to use: leave it out.) */
 export type Elsewhere<In, T> = (input: In, context: FetchContext, mark: Mark) => T | Promise<T> throws Error;
 
-const turns = shared(new Atomic<i64>(0));
+/** By a thread's number: how many runs it has, under way or waiting. The first thread asks, and each run counts itself out. */
+const taken: shared<Atomic<i64>>[] = [];
 
 /** What `background` gives. */
 export class Background<In, T> {
@@ -25,7 +26,10 @@ export class Background<In, T> {
 
   /** Runs it with what it captured as that is now. */
   start(input: In, signal: AbortSignal): Promise<T, Error> {
-    return spawn(there<In, T>(this.#work, input, signal), { worker: elsewhere() });
+    const worker = elsewhere();
+    const runs = taken[worker];
+    runs.add(1);
+    return spawn(there<In, T>(this.#work, input, signal, runs.clone()), { worker });
   }
 }
 
@@ -33,14 +37,37 @@ async function there<In, T>(
   work: Elsewhere<In, T>,
   input: In,
   signal: AbortSignal,
+  runs: shared<Atomic<i64>>,
 ): Promise<T, Error> {
-  return await work(input, { signal }, new Mark());
+  try {
+    if (signal.aborted) {
+      // It was replaced while it waited for the thread.
+      throw new Error("background: nobody wants the answer any more");
+    }
+    return await work(input, { signal }, new Mark());
+  } finally {
+    runs.add(-1);
+  }
 }
 
-/** The threads take turns, but for this one: it draws. */
+/**
+ * The thread that has the fewest runs. Not this one: it draws. Nor the last, when there is another: sound reads its music and
+ * settings are written there, and a run may keep a thread for long.
+ */
 function elsewhere(): i64 {
-  const n = workerCount();
-  return n > 1 ? (currentWorker() + 1 + turns.add(1) % (n - 1)) % n : 0;
+  const [here, n] = [currentWorker(), workerCount()];
+  while (taken.length < n) {
+    taken.push(shared(new Atomic<i64>(0)));
+  }
+  let best = n > 1 ? (here + 1) % n : here;
+  let fewest: i64 = -1;
+  for (let i: i64 = 0; i < (n > 2 ? n - 1 : n); i++) {
+    const runs = taken[i].load();
+    if (i !== here && (fewest < 0 || runs < fewest)) {
+      [best, fewest] = [i, runs];
+    }
+  }
+  return best;
 }
 
 /**
@@ -79,11 +106,20 @@ function elsewhere(): i64 {
  *   copied. `background` tries that at once, so the program ends in the setup, each time, and not at a user's first
  *   press: "panic: cannot copy a function value that captured a `File`: it owns a resource ([Symbol.dispose])
  *   without a clone() method"; for `props`, "panic: cannot copy an interface value holding a …". Give `run` what
- *   it needs of them, `count.run(props.text)`, and open a file in the function.
+ *   it needs of them, `count.run(props.text)`, and open a file in the function. As an input such an object can't be
+ *   seen before: that ends the program at the run.
  *
  * `(input, { signal }) => …`: `signal.aborted` is true once nobody wants the answer any more: a newer run, a
  * `reset`, the component's end. That only asks. One that doesn't look runs to its end, and its answer is dropped;
- * one that writes a file or sends something shouldn't stop halfway through that.
+ * one that writes a file or sends something shouldn't stop halfway through that. A run whose answer counts no more before
+ * it began, or that begins after the component's end, isn't made at all.
+ *
+ * The copy is made on the first thread: 64 MB of bytes take it 13 to 30 ms, an object with 200,000 lines of text 5. What is
+ * so large is better read or made in the function.
+ *
+ * Each run goes to the thread that has the fewest, and never to the last one, where music is read and settings are
+ * written. On a computer with two threads there is no other: there a long function has to look up now and then,
+ * `await yieldNow()`, or music stops after a second or so.
  *
  * If the compiler refuses such a handler without a signal here: somewhere there is a function with three arguments,
  * the last of a type parameter (`<A, B, C>(a: A, b: B, c: C) => …`), which it takes for one that runs here. Write that
