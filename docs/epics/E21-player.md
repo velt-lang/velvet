@@ -21,6 +21,12 @@ would, and lights the iron: with each flare the rim glows, and the metal below i
 - **List:** a plate that hangs from two hinges under the bar and folds in. It is part of the same outline.
 - **Colours:** iron, black glass, and one colour of light, the fire's. Nothing else is coloured.
 
+Its name and all its colours, the fire's too, are in `apps/player/src/look.velt`: another look is some twenty colours there.
+There are three to choose from (`main.velt --look brass`). Iron, as above, is the one it has; brass and steel:
+
+![Of brass, with the same fire](../images/hearth-brass.png)
+![Of pale steel, with a gas flame](../images/hearth-steel.png)
+
 ## What it does
 
 | | How |
@@ -67,6 +73,18 @@ not how it starts.
 
 **Checked by** a tool that draws it at a fixed time and fixed music (quiet, a drum, loud, paused) over black, white and a
 landscape. The same steps give the same fire, so there are golden pictures.
+
+## What it needs of each system
+
+Nothing new in C. The window that is seen through, its solid parts (the rest lets a click pass), `dragsWindow`, `onDrop`, and
+tracks with their spectrum are all in the headers now. What differs is what a system allows:
+
+- **macOS, Windows:** all of it. To be looked at on a real desktop: a click beside the metal, and one through the fire.
+- **Linux, X11:** all of it with a compositor; without one the window has its background round the player.
+- **Linux, Wayland:** no program may stay on top or say where its window is; all else is there.
+
+Its window is larger than the player, as the flames need room above it and the list below. A window that grew with the list would
+need less, but would have to grow and be drawn in the same picture, which no system promises.
 
 ## In this order
 
