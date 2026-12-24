@@ -1,11 +1,12 @@
 // scene3d (a trial): what surfaces take from the sky's cube maps, and one pixel of its blurred image: by our own text and by the
 // same in Velt, on the card and on the processor.
 
-import { mat4f, TextureCube, vec3f, vec4f, Vec4f } from "velt/gpu";
+import { mat4f, TextureCube, vec3f, vec4f, Vec4f, WritableTexture2DArray } from "velt/gpu";
 import {
   Blend,
   Buffer,
   BufferUse,
+  ComputePass,
   Format,
   hasGpu,
   Pass,
@@ -18,7 +19,7 @@ import {
 } from "velvet-gpu";
 import { describe, expect, it } from "velt/test";
 import { shaderParts } from "../src/shader";
-import { Around, LOOKED, MIRROR, mirror, Sky, SURROUNDINGS, surroundings } from "./skies";
+import { Around, LOOKED, MIRROR, mirror, SCATTER, scatter, Sky, SURROUNDINGS, surroundings } from "./skies";
 import { apart, around, bytes, colours, floats, ours, textOf } from "./trial";
 
 const [W, H]: i32[] = [96, 64];
@@ -213,5 +214,53 @@ ${VS}
       expect(far <= 1e-5).toBe(true);
       expect(off <= 1e-3).toBe(true);
     }
+  });
+
+  it("has its six faces written in one pass", async () => {
+    if (!hasGpu()) {
+      return;
+    }
+    shaderParts();
+    const sky: Sky = {
+      zenith: vec4f(0.1, 0.3, 0.8, 0.0),
+      horizon: vec4f(0.8, 0.8, 0.7, 40.0),
+      ground: vec4f(0.3, 0.2, 0.2, 0.1),
+      sun: vec4f(0.48, 0.6, 0.64, 0.01),
+      glow: vec4f(1.0, 0.9, 0.6, 20.0),
+    };
+    const numbers = floats([sky.zenith, sky.horizon, sky.ground, sky.sun, sky.glow]);
+    const [more, call, free] = around(textOf(SCATTER), {});
+    console.log(`${free.map((p) => p.type.name).join()}; ${SCATTER.loop?.symbol ?? ""}, ${SCATTER.loop?.row ?? ""}, ${SCATTER.loop?.layer ?? ""}`);
+    const theirs = `${more}
+@compute @workgroup_size(8, 8) fn scatter_all(@builtin(global_invocation_id) id: vec3u) { ${call}; }`;
+    const images: f32[][] = [];
+    for (const [text, entry, block] of [
+      [ours("src/shader.velt", "export const SURROUNDINGS_SHADER = `"), "scatter", [0.0, 0.0, 0.0, 0.0, ...numbers]],
+      [theirs, "scatter_all", numbers],
+    ] as [string, string, f32[]][]) {
+      const into = Texture.make({ width: 8, height: 8, format: Format.Rgba16f, layers: 6, shape: Shape.Array, use: TextureUse.Storage | TextureUse.Read });
+      const p = Pipeline.compute(text, entry, "scatter");
+      const pass = new ComputePass("scatter");
+      pass.run(p, [p.bind(0, [uniform(block), into])], 1, 1, 6);
+      pass.end();
+      const all: f32[] = [];
+      for (let f: i32 = 0; f < 6; f++) {
+        all.push(...await into.view({ layer: f }).readFloatsAsync());
+      }
+      images.push(all);
+    }
+    const [far, count] = apart(images[0], images[1]);
+    const here = WritableTexture2DArray.of(8, 8, 6);
+    scatter(here, sky);
+    let off = 0.0;
+    for (let f: i32 = 0; f < 6; f++) {
+      const c = here.texture().load({ x: 3, y: 5 }, f, 0);
+      const i = ((f * 64 + 5 * 8 + 3) * 4) as i64;
+      off = Math.max(off, Math.abs(c.x - images[1][i]), Math.abs(c.y - images[1][i + 1]), Math.abs(c.z - images[1][i + 2]));
+    }
+    console.log(`six faces: ${count} of ${images[0].length} numbers differ, farthest ${far}; the processor ${off}`);
+    expect(images[0].filter((v) => v > 0.01).length > 500).toBe(true);
+    expect(far <= 0.001).toBe(true);
+    expect(off <= 0.002).toBe(true);
   });
 });
