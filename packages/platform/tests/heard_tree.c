@@ -356,6 +356,22 @@ static void switches(void) {
   }
   heard_close(t, NULL, NULL);
 }
+// A button with a text and a password in it: its dots are no part of the name.
+static void secrets(void) {
+  heard_tree *t = heard_open();
+  static bytes b;
+  begin(&b);
+  one(&b, 5, HEARD_ROLE_paragraph, 0, "\u2022\u2022", NULL, 0);
+  one(&b, 4, HEARD_ROLE_textbox, 1u << HEARD_SECRET, NULL, (int64_t[]){5}, 1);
+  one(&b, 3, HEARD_ROLE_text, 0, "Send", NULL, 0);
+  one(&b, 1, HEARD_ROLE_button, 0, NULL, (int64_t[]){3, 4}, 2);
+  finish(&b, 4, 1, 0);
+  check(heard_take(t, b.all, b.length, changed, NULL, NULL), "a button with a password is taken", 0);
+  char *name = heard_name(t, 1);
+  check(!strcmp(name, "Send"), "a password is no part of a name", 0);
+  free(name);
+  heard_close(t, NULL, NULL);
+}
 // A menu item with keys, which are the last part: they are written as each system wants them, and back, and are no new name
 // when they change.
 static void shortcuts(void) {
@@ -498,6 +514,7 @@ static void speaks(void) {
 
 int main(void) {
   for (unsigned seed = 1; seed <= 300; seed++) follow(seed);
+  secrets();
   check(spoken > 0, "something was spoken", 0);
   heard_tree *t = heard_open();
   heard_update u = {.version = HEARD_VERSION + 1};

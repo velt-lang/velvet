@@ -147,7 +147,7 @@ enum { DEEP = 200 }; // no tree of ours is as deep: bytes that went wrong end he
 static void text_in(const heard_tree *t, const heard_node *n, heard_words *out, int depth) {
   uint32_t many, bytes;
   const int64_t *in = heard_list(n, HEARD_CHILDREN, &many);
-  for (uint32_t i = 0; i < many && depth < DEEP; i++) {
+  for (uint32_t i = 0; i < many && depth < DEEP && !HEARD_STATE(n, SECRET); i++) { // a password's dots are nobody's name
     const heard_node *c = heard_get(t, in[i]);
     if (!c) continue;
     const char *text = heard_text(c, HEARD_LABEL, &bytes);

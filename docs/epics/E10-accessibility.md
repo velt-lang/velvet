@@ -55,6 +55,8 @@ and a cell's `index` is its column. So rows and columns that don't exist yet are
 
 **Rules, so that authors need not think of it:**
 - A `<text>` is text. A `<view>` without a role, a label or a press is left out, and what is in it moves up.
+- One that can be scrolled is a node too, whatever it says: boxes count from there. Not a list whose `role` is "none".
+- What has a label and is one thing, a button, an option, a slider, is told without the text in it: that would be said twice.
 - What can be pressed and has no role is a `button`. Buttons, tabs, items, cells and the like take their name from the text
   in them; a combobox never does, as in SignalX.
 - `role` becomes a union of the names we know. A misspelt one is an error of the compiler, not silence.
