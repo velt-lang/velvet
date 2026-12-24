@@ -1,0 +1,209 @@
+// scene3d (a trial): pixels without a colour, by our text and by Velt's `null`: the colour and the depth that were there stay,
+// and the processor gives `null` at the same pixels.
+
+import { Texture2D, vec2f, vec4f, Vec4f } from "velt/gpu";
+import { Blend, Buffer, BufferUse, Compare, Format, hasGpu, Pass, Pipeline, Resource, Sampler, Texture, TextureUse } from "velvet-gpu";
+import { describe, expect, it } from "velt/test";
+import { LEAF, leaf, SOFT, soft, STEPS, steps } from "./nulls";
+import { apart, around, bytes, colours, Text, textOf } from "./trial";
+
+const [W, H]: i32[] = [96, 64];
+const BEFORE = { r: 0.125, g: 0.25, b: 0.375, a: 0.5 };
+const VS = `
+@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+  return vec4f(vec2f(f32((i << 1u) & 2u), f32(i & 2u)) * 2.0 - 1.0, 0.25, 1.0);
+}`;
+
+/** The colours and the depths, drawn over a ground that is there: depth 0.75. */
+async function drawn(text: string, bound: Resource[]): Promise<[f32[], f32[]]> {
+  const color = Texture.create(W, H, Format.Rgba32f, TextureUse.Target | TextureUse.Read);
+  const depth = Texture.create(W, H, Format.Depth32f, TextureUse.Target | TextureUse.Read);
+  const p = Pipeline.render(text, {
+    format: Format.Rgba32f,
+    blend: Blend.None,
+    name: "nulls",
+    fragment: "fs",
+    depthFormat: Format.Depth32f,
+    depthCompare: Compare.Less,
+    depthWrite: true,
+  });
+  const b = p.bind(0, bound);
+  const pass = new Pass({ color, depth, clear: BEFORE, clearDepth: 0.75 });
+  pass.pipeline(p);
+  pass.bind(0, b);
+  pass.draw(3);
+  pass.end();
+  const all: [f32[], f32[]] = [await color.readFloatsAsync(), await depth.readFloatsAsync()];
+  color.dispose();
+  depth.dispose();
+  return all;
+}
+
+type Case = {
+  name: string;
+  /** Our text before the entry point, and what stands in it. */
+  own: string;
+  body: string;
+  bound: Resource[];
+  /** What the entry point has beside the block, and what the function gets of it. */
+  head: string;
+  given: Record<string, string>;
+  here: (x: f32, y: f32) => Vec4f | null;
+  within: f64;
+  /** How far the processor's number is from the one that decides, where that is one with an image. */
+  edge?: (x: f32, y: f32) => f64;
+};
+
+async function both(code: Text, c: Case): Promise<void> {
+  const entry = (body: string): string =>
+    `${VS}\n@fragment fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f { ${c.head} ${body} }`;
+  const [color, depth] = await drawn(`${c.own}\n${entry(c.body)}`, c.bound);
+  const [more, call, _] = around(code, c.given);
+  const [theirs, deep] = await drawn(`${more}\n${entry(`return ${call};`)}`, c.bound);
+  const [far, count] = apart(color, theirs);
+  let [none, wrong, kept]: i64[] = [0, 0, 0];
+  let [off, nearest] = [0.0, 0.0];
+  for (let y: i32 = 0; y < H; y++) {
+    for (let x: i32 = 0; x < W; x++) {
+      const i = (y * W + x) as i64;
+      const gone = deep[i] === 0.75;
+      none += gone ? 1 : 0;
+      kept += gone && theirs[i * 4] === 0.125 && theirs[i * 4 + 1] === 0.25 && theirs[i * 4 + 2] === 0.375 && theirs[i * 4 + 3] === 0.5 ? 1 : 0;
+      const here = c.here((x as f32) + 0.5, (y as f32) + 0.5);
+      if ((here === null) !== gone) {
+        wrong += 1;
+        nearest = Math.max(nearest, c.edge?.((x as f32) + 0.5, (y as f32) + 0.5) ?? 1.0);
+      } else if (here !== null) {
+        const all = [here.x, here.y, here.z, here.w];
+        for (let k: i64 = 0; k < 4; k++) {
+          off = Math.max(off, Math.abs((all[k] as f64) - (theirs[i * 4 + k] as f64)));
+        }
+      }
+    }
+  }
+  const [, depths] = apart(depth, deep);
+  console.log(`${c.name}: ${count} colours (farthest ${far}) and ${depths} depths differ from our text; ${none} of ${deep.length} pixels have none, ${kept} of them kept their colour; the processor disagrees at ${wrong}, all within ${nearest.toFixed(5)} of the cut, farthest ${off}`);
+  expect([count, depths].join()).toBe("0,0");
+  expect(none > 200 && none < deep.length - 200).toBe(true);
+  expect(kept).toBe(none);
+  // (A card may round the place in an image to 1/256 of a texel: right at the edge that decides.)
+  expect(nearest <= 1.0 / 256.0).toBe(true);
+  expect(off <= c.within).toBe(true);
+}
+
+function numbers(all: f32[]): Buffer {
+  const b = new Buffer((all.length as i64) * 4, BufferUse.Uniform);
+  b.write(all);
+  return b;
+}
+
+describe("a pixel without a colour", () => {
+  it("is one by `null` as by our `discard`: the leaf, whose second image is read after it", async () => {
+    if (!hasGpu()) {
+      return;
+    }
+    console.log(`discards ${LEAF.discards}, for pixels only ${LEAF.pixelOnly}\n${LEAF.items.map((i) => i.text).join("\n")}`);
+    expect(LEAF.discards && LEAF.pixelOnly).toBe(true);
+    // Levels that differ much: a level of the wrong size would show.
+    const map = Texture.make({ width: 32, height: 32, format: Format.Rgba8, mips: 6, use: TextureUse.Sampled });
+    for (let k: i32 = 0; k < 6; k++) {
+      const view = map.view({ mip: k });
+      const some = bytes(view.width, view.height, (k * 31 + 7) as u32);
+      view.write(0, 0, view.width, view.height, some.map((b, i) => i % 4 === 3 ? b : ((b as i32) / 6 + k * 40) as u8));
+      view.dispose();
+    }
+    const by = new Sampler({ repeat: true, smoothMips: true });
+    // One texel is five pixels or more, for the first image: level 0 on both sides.
+    const UV = "let uv = pos.xy / 160.0;";
+    const own = `
+struct Block { color: vec4f, cut: f32 }
+@group(0) @binding(0) var<uniform> b: Block;
+@group(0) @binding(1) var map: texture_2d<f32>;
+@group(0) @binding(2) var by: sampler;`;
+    const flat = bytes(32, 32, 7).map((b, i) => i % 4 === 3 ? b : ((b as i32) / 6) as u8);
+    const image = Texture2D.of(32, 32, colours(flat));
+    const color = vec4f(1.0, 0.9, 0.8, 1.0);
+    await both(textOf(LEAF), {
+      name: "leaf",
+      own,
+      head: UV,
+      body: `let c = b.color * textureSample(map, by, uv);
+  if (c.w < b.cut) { discard; }
+  let fine = textureSample(map, by, uv * 7.3);
+  return vec4f(c.rgb * fine.rgb, c.w);`,
+      bound: [numbers([1.0, 0.9, 0.8, 1.0, 0.45, 0.0, 0.0, 0.0]), map, by],
+      given: { uv: "uv" },
+      here: (x, y) => leaf(image, { wrap: "repeat" }, color, 0.45, vec2f(x / 160.0, y / 160.0)),
+      edge: (x, y) => Math.abs((image.sample({ wrap: "repeat" }, vec2f(x / 160.0, y / 160.0)).w as f64) - 0.45),
+      // (The processor reads level 0 for the second one: only which pixels have none is compared.)
+      within: 1.0,
+    });
+  });
+
+  it("is one at a particle's edge", async () => {
+    if (!hasGpu()) {
+      return;
+    }
+    const room: f32[] = [];
+    for (let i = 0; i < W * H; i++) {
+      room.push((Math.sin((i % W) as f64 * 0.17) + Math.cos(Math.floor((i as f64) / (W as f64)) * 0.21)) as f32);
+    }
+    const behind = new Buffer((room.length as i64) * 4, BufferUse.Storage);
+    behind.write(room);
+    const raw = bytes(32, 32, 9);
+    const film = Texture.create(32, 32, Format.Rgba8, TextureUse.Sampled);
+    film.write(0, 0, 32, 32, raw);
+    const by = new Sampler();
+    const image = Texture2D.of(32, 32, colours(raw));
+    await both(textOf(SOFT), {
+      name: "particle",
+      own: `
+struct Block { color: vec4f, dress: vec4f }
+@group(0) @binding(0) var<uniform> b: Block;
+@group(0) @binding(1) var film: texture_2d<f32>;
+@group(0) @binding(2) var over: sampler;
+@group(0) @binding(3) var<storage, read> behind: array<f32>;`,
+      head: "let uv = pos.xy / vec2f(96.0, 64.0);",
+      body: `var c = b.color;
+  c *= textureSample(film, over, uv);
+  let room = behind[u32(i32(pos.y) * i32(b.dress.y) + i32(pos.x))];
+  if (room <= 0.0) { discard; }
+  c.a *= clamp(room / max(b.dress.x, 1e-4), 0.0, 1.0);
+  return vec4f(c.rgb * c.a, c.a);`,
+      bound: [numbers([1.0, 0.7, 0.4, 0.9, 0.5, 96.0, 0.0, 0.0]), film, by, behind],
+      given: { uv: "uv", pos: "pos.xy" },
+      here: (x, y) =>
+        soft(image, { between: "linear" }, room, vec4f(1.0, 0.7, 0.4, 0.9), vec4f(0.5, 96.0, 0.0, 0.0), vec2f(x / 96.0, y / 64.0), vec2f(x, y)),
+      within: 0.02,
+    });
+  });
+
+  it("is one out of a loop, and at its end", async () => {
+    if (!hasGpu()) {
+      return;
+    }
+    for (const end of [0.0, 1.0] as f32[]) {
+      const field = vec4f(0.35, 0.9, 0.93, end);
+      await both(textOf(STEPS), {
+        name: `loop, ${end === 0.0 ? "a colour" : "none"} at its end`,
+        own: `
+struct Block { field: vec4f }
+@group(0) @binding(0) var<uniform> b: Block;`,
+        head: "let uv = pos.xy / 48.0 - vec2f(0.5, 0.3);",
+        body: `var at = uv;
+  for (var i = 0; i < 12; i++) {
+    let d = length(at) - b.field.x;
+    if (d > b.field.y) { discard; }
+    if (d < 0.0) { return vec4f(at, f32(i) / 12.0, 1.0); }
+    at = at * b.field.z;
+  }
+  if (b.field.w > 0.0) { discard; }
+  return vec4f(at, 0.0, 1.0);`,
+        bound: [numbers([0.35, 0.9, 0.93, end])],
+        given: { uv: "uv" },
+        here: (x, y) => steps(field, vec2f(x / 48.0 - 0.5, y / 48.0 - 0.3)),
+        within: 1e-5,
+      });
+    }
+  });
+});
