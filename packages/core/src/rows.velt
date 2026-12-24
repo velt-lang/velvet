@@ -10,6 +10,7 @@ import { Key } from "velvet-platform";
 import { elements, Place, ScrollBlock } from "./element";
 import { firstIn } from "./focus";
 import { Element } from "./jsx-runtime";
+import { Names } from "./names";
 import { placed, Scroller } from "./scroller";
 import { Sums, UNKNOWN } from "./sums";
 
@@ -24,15 +25,27 @@ const HAIR: f64 = 0.001;
 /** A row's height when nobody says. */
 const GUESS: f64 = 40.0;
 
+/** Of a `List`'s last frame. */
+export struct ListView {
+  /** The rows that are seen, wholly or in part, from and to (this one not). */
+  readonly from: i64;
+  readonly to: i64;
+  /** How many exist: a few more than are seen. */
+  readonly made: i64;
+  /** How many of those seen don't exist: their places are empty. 0, or something is wrong. */
+  readonly missing: i64;
+  /** Points above what is seen, and of all. Rows that nobody has seen yet count as high as the others are on average. */
+  readonly top: f64;
+  readonly height: f64;
+}
+
 /** A list's items without their type. Each render of the list's parent makes a new one. */
 export class Source {
   readonly count: i64;
-  /**
-   * The items as they were when the list took them, once it did: the app may change its array itself, and then
-   * nothing else would know what was there. (100,000 of them: see E7's figures.)
-   */
+  /** The items as they were when the list took them (`Items`), once it did. */
   kept: any = null;
-  readonly copy: () => any;
+  /** `kept` for it, from what `old` kept: that one's is changed, but for the first `front` and the last `back`. */
+  readonly keep: (old: Source, front: i64, back: i64) => any;
   readonly render: (row: i64) => Element;
   /** Null: rows are the same while their items are. */
   readonly key: ((row: i64) => string) | null;
@@ -44,7 +57,7 @@ export class Source {
 
   constructor(
     count: i64,
-    copy: () => any,
+    keep: (old: Source, front: i64, back: i64) => any,
     render: (row: i64) => Element,
     key: ((row: i64) => string) | null,
     front: (old: Source) => i64,
@@ -52,7 +65,7 @@ export class Source {
     keysOf: (old: Source) => (row: i64) => string,
   ) {
     this.count = count;
-    this.copy = copy;
+    this.keep = keep;
     this.render = render;
     this.key = key;
     this.front = front;
@@ -62,7 +75,15 @@ export class Source {
 }
 
 function nothing(): Source {
-  return new Source(0, () => null, (_) => null, null, (_) => 0, (_, _2) => 0, (_) => (_2) => "");
+  return new Source(
+    0,
+    (_, _2, _3) => null,
+    (_) => null,
+    null,
+    (_) => 0,
+    (_, _2) => 0,
+    (_) => (_2) => "",
+  );
 }
 
 /** A row that exists, or the room of those between two that do. */
@@ -120,9 +141,8 @@ export class Rows {
   ended: () => void = () => {};
   threshold: i64 = 0;
   /** The number of a row that has no key, by row: it goes with the item. */
-  #names: i64[] = [];
-  #next: i64 = 0;
-  #sums: Sums = new Sums([], GUESS);
+  readonly #names: Names = new Names();
+  readonly #sums: Sums = new Sums([], GUESS);
   /** How many sizes are to be known before the guess is made anew. */
   #enough: i64 = 1;
   /** The element that scrolls, and the one that has the rows. */
@@ -141,6 +161,8 @@ export class Rows {
   #offset: f64 = 0.0;
   /** There are other items since the last `arrange`, which `#at` doesn't count: `#target` does. */
   #taken: bool = false;
+  /** So many points further, once it is where it is to go. */
+  #by: f64 = 0.0;
   /** It is to go to the end from there. */
   #toEnd: bool = false;
   /** The row it is to go to from there, -1: none. */
@@ -212,7 +234,7 @@ export class Rows {
   /** What tells the row at `row` from others. */
   keyOf(row: i64): string {
     const key = this.source.key;
-    return key === null ? `${this.#names[row]}` : key(row);
+    return key === null ? `${this.#names.of(row)}` : key(row);
   }
 
   goTo(row: i64, block: ScrollBlock): void {
@@ -221,6 +243,26 @@ export class Rows {
     this.#ahead = true;
     this.#block = block;
     elements.dirty = true;
+  }
+
+  goBy(points: f64): void {
+    this.#by += points;
+    elements.dirty = true;
+  }
+
+  /** (By the places, not by what was planned: so that it notices what `arrange` left out.) */
+  get view(): ListView {
+    const [sums, y] = [this.#sums, this.#at - this.#head];
+    const height = this.#rest + sums.total;
+    const some = this.source.count > 0 && y + this.#view > 0.0 && y < sums.total;
+    const from: i64 = some ? sums.find(y + HAIR) : 0;
+    const to: i64 = some ? sums.find(y + this.#view - HAIR) + 1 : 0;
+    let [made, missing]: i64[] = [0, to - from];
+    for (const p of this.parts) {
+      made += p.row >= 0 ? 1 : 0;
+      missing -= p.row >= from && p.row < to ? 1 : 0;
+    }
+    return { from, to, made, missing, top: this.#at, height };
   }
 
   goToEnd(): void {
@@ -271,11 +313,12 @@ export class Rows {
     this.#carry(old, source.count, to);
     this.#taken = true;
     this.source = source;
-    source.kept = source.copy();
+    source.kept = source.keep(old, front, back);
+    old.kept = null;
     if (source.key === null) {
       this.#rename(front, was, is);
     }
-    this.#sums = this.#sums.replaced(front, was, between);
+    this.#sums.replace(front, was, between);
     if (!left) {
       // All are others: so may their sizes be, and their end hasn't been reached.
       this.#enough = 1;
@@ -335,14 +378,11 @@ export class Rows {
       return;
     }
     // (None yet if the rows had keys until now.)
-    const has = (this.#names.length as i64) - was === this.source.count - is;
-    const named: i64[] = [];
-    for (let i: i64 = has ? front : 0; i < (has ? is : this.source.count); i++) {
-      named.push(this.#next);
-      this.#next += 1;
+    if (this.#names.length - was === this.source.count - is) {
+      this.#names.replace(front, was, is - front);
+    } else {
+      this.#names.replace(0, this.#names.length, this.source.count);
     }
-    this.#names =
-      !has ? named : [...this.#names.slice(0, front), ...named, ...this.#names.slice(was)];
   }
 
   // — Where it is —
@@ -500,6 +540,10 @@ export class Rows {
     if (body === null || !elements.alive(body)) {
       return false;
     }
+    if (this.#by !== 0.0 && this.#goal < 0 && !this.#toEnd) {
+      s.y.go(s.y.at + this.#by);
+      this.#by = 0.0;
+    }
     this.#follow();
     this.#taken = false;
     this.#view = this.#seen(s);
@@ -548,6 +592,11 @@ export class Rows {
       s.y.go(at);
     }
     this.#at = s.y.at;
+    if (this.#by !== 0.0) {
+      // It is where it was to go: from there so many points further.
+      this.#arrived();
+      return true;
+    }
     s.unfinished = this.#jumped && this.source.count > 0;
     this.#jumped = false;
     this.#rested = this.#at;
