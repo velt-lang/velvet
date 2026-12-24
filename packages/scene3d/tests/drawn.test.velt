@@ -1,0 +1,121 @@
+// scene3d: things that draw themselves, in the world's pass or over it: the same picture both ways, in the same order.
+
+import { describe, expect, it } from "velt/test";
+import {
+  errorCount,
+  Format,
+  lastError,
+  loseGpuForTest,
+  reopenGpu,
+  Texture,
+  TextureUse,
+} from "velvet-gpu";
+import { BLACK, Camera, Geometry, Material, Renderer, rgb, ToneMap, vec3, World } from "../src/lib";
+import { Sheet } from "./sheet";
+
+const SIDE: i64 = 64;
+
+/** A box at the left whose front is at 1, a sheet of glass at 3 below, and whatever `more` adds. */
+function world(more: (w: World) => void): World {
+  const w = new World();
+  w.background = BLACK;
+  const red = new Material({ color: rgb(0xff0000), unlit: true });
+  w.add({ geometry: Geometry.box(2.0, 4.0, 1.0), material: red, position: vec3(-1.0, 0.0, 0.5) });
+  const glass = new Material({ color: rgb(0x0000ff, 0.5), unlit: true, transparent: true });
+  w.add({ geometry: Geometry.plane(4.0, 1.0), material: glass, position: vec3(0.0, -1.5, 3.0) });
+  more(w);
+  return w;
+}
+
+class Canvas {
+  readonly target: Texture = Texture.create(
+    SIDE as i32,
+    SIDE as i32,
+    Format.Rgba8,
+    TextureUse.Target | TextureUse.Read,
+  );
+  readonly renderer: Renderer;
+
+  constructor(samples: i32) {
+    this.renderer = new Renderer({ format: Format.Rgba8, samples });
+  }
+
+  picture(w: World): u8[] {
+    const camera = new Camera({
+      position: vec3(0.0, 0.0, 10.0),
+      height: 4.0,
+      toneMap: ToneMap.None,
+    });
+    const before = errorCount();
+    this.renderer.render(w, camera, this.target);
+    expect(errorCount() === before ? "" : lastError()).toBe("");
+    return this.target.read();
+  }
+}
+
+/** The colour at a place, in metres. */
+function at(p: readonly u8[], x: f64, y: f64): string {
+  const [column, row] = [((x + 2.0) * 16.0) as i64, ((2.0 - y) * 16.0) as i64];
+  const i = (row * SIDE + column) * 4;
+  return `${p[i]} ${p[i + 1]} ${p[i + 2]}`;
+}
+
+describe("what draws itself", () => {
+  it("is the same picture by the depth test as when it reads the depth itself", () => {
+    for (const samples of [1, 4] as i32[]) {
+      // Behind the box's front, and before it.
+      for (const z of [0.5, 2.0]) {
+        const [one, two] = [false, true].map(
+          (soft) => new Canvas(samples).picture(
+            world((w) => {
+              const drawn = new Sheet(1.0, [0.0, 1.0, 0.0, 0.5], soft);
+              w.add({ drawn, position: vec3(0.0, 0.3, z) });
+            }),
+          ),
+        );
+        let far = 0.0;
+        for (let i: i64 = 0; i < (one.length as i64); i++) {
+          far = Math.max(far, Math.abs((one[i] as f64) - (two[i] as f64)));
+        }
+        expect(far <= 1.0).toBe(true);
+        // It is there at the right, and at the left only before the box.
+        expect(at(one, 0.5, 0.5)).toBe(at(two, 0.5, 0.5));
+        expect(at(one, 0.5, 0.5) === "0 0 0").toBe(false);
+        expect(at(one, -0.5, 0.5) === "255 0 0").toBe(z < 1.0);
+      }
+    }
+  });
+
+  it("comes after all that is seen through, and what reads the depth after the others", () => {
+    // Each covers all that is under it: the last one is what one sees.
+    const green = new Sheet(0.5, [0.0, 1.0, 0.0, 1.0], false);
+    const white = new Sheet(0.5, [1.0, 1.0, 1.0, 1.0], true);
+    const canvas = new Canvas(4);
+    const place = vec3(1.0, -1.5, 3.5);
+    const only = world((w) => {
+      w.add({ drawn: green, position: place });
+    });
+    expect(at(canvas.picture(only), 1.0, -1.5)).toBe("0 255 0");
+    const both = world((w) => {
+      // (Not in the order in which they are added; and the white one is farther away.)
+      w.add({ drawn: white, position: place - vec3(0.0, 0.0, 0.3) });
+      w.add({ drawn: green, position: place });
+    });
+    expect(at(canvas.picture(both), 1.0, -1.5)).toBe("255 255 255");
+    // And the picture's figures count both.
+    expect(canvas.renderer.stats.draws).toBe(4);
+  });
+
+  it("is there again after a lost GPU, in the world's pass and over it", () => {
+    const canvas = new Canvas(4);
+    const w = world((w) => {
+      w.add({ drawn: new Sheet(0.4, [0.0, 1.0, 0.0, 1.0], false), position: vec3(0.5, 0.5, 2.0) });
+      w.add({ drawn: new Sheet(0.4, [1.0, 1.0, 1.0, 1.0], true), position: vec3(1.5, 0.5, 2.0) });
+    });
+    const before = canvas.picture(w);
+    expect(`${at(before, 0.5, 0.5)}, ${at(before, 1.5, 0.5)}`).toBe("0 255 0, 255 255 255");
+    loseGpuForTest();
+    reopenGpu();
+    expect(new Canvas(4).picture(w)).toEqual(before);
+  });
+});

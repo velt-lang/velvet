@@ -1,0 +1,103 @@
+// scene3d: how many passes a picture takes, without a GPU: what draws itself is drawn in the world's own, and only what reads
+// the depth takes one more.
+
+import { setEnv } from "velt/process";
+import { beforeAll, describe, expect, it } from "velt/test";
+import { Format, takeGpuCalls, Texture, TextureUse } from "velvet-gpu";
+import { Camera, Geometry, Material, Renderer, vec3, World } from "../src/lib";
+import { Sheet } from "./sheet";
+
+beforeAll(() => {
+  setEnv("VELVET_GPU", "none");
+});
+
+/** The passes since the last `takeGpuCalls`, and how many draw calls are in each. */
+function told(): string {
+  const out: string[] = [];
+  let draws = 0;
+  for (const call of takeGpuCalls()) {
+    if (call.startsWith("pass ")) {
+      const name = call.replace(", depth dropped", "").split(" ").at(-1) ?? "";
+      out.push(
+        `${name}${call.includes("depth dropped") ? "" : name.endsWith("world") ? " keeps its depth" : ""}`,
+      );
+      draws = 0;
+    } else if (call.startsWith("draw")) {
+      draws += 1;
+      const last = out.pop() ?? "";
+      out.push(`${last.split(":")[0]}: ${draws}`);
+    }
+  }
+  return out.join(", ");
+}
+
+/** What a second picture of a box and one sheet for each of `soft` says to the GPU: its passes, and the draw calls in them. */
+function passes(
+  soft: bool[],
+  samples: i32 = 4,
+  keepDepth: bool = false,
+  away: bool = false,
+): string {
+  const [world, renderer] = [new World(), new Renderer({ samples, keepDepth })];
+  world.add({ geometry: Geometry.box(1.0, 1.0, 1.0), material: new Material() });
+  const x = away ? 500.0 : 0.0;
+  for (const s of soft) {
+    world.add({ drawn: new Sheet(0.5, [1.0, 1.0, 1.0, 0.5], s), position: vec3(x, 0.0, 1.0) });
+  }
+  const target = Texture.create(64, 64, Format.Bgra8, TextureUse.Target);
+  const camera = new Camera({ position: vec3(0.0, 0.0, 5.0), lookAt: vec3(0.0, 0.0, 0.0) });
+  renderer.render(world, camera, target);
+  takeGpuCalls();
+  renderer.render(world, camera, target);
+  const out = told();
+  renderer.dispose();
+  return out;
+}
+
+describe("a picture's passes", () => {
+  it("are the world's and the finish for things that draw themselves by the depth test", () => {
+    for (const samples of [1, 4] as i32[]) {
+      expect(passes([], samples)).toBe("scene3d/world: 1, scene3d/finish: 1");
+      expect(passes([false], samples)).toBe("scene3d/world: 2, scene3d/finish: 1");
+      expect(passes([false, false], samples)).toBe("scene3d/world: 3, scene3d/finish: 1");
+    }
+  });
+
+  it("are one more for all that read the depth, also beside others", () => {
+    for (const samples of [1, 4] as i32[]) {
+      expect(passes([true, true], samples)).toBe(
+        "scene3d/world keeps its depth: 1, scene3d/drawn: 2, scene3d/finish: 1",
+      );
+      expect(passes([true, false, true], samples)).toBe(
+        "scene3d/world keeps its depth: 2, scene3d/drawn: 2, scene3d/finish: 1",
+      );
+    }
+  });
+
+  it("are none more for what can't be seen", () => {
+    expect(passes([false], 4, false, true)).toBe("scene3d/world: 1, scene3d/finish: 1");
+    expect(passes([true], 4, false, true)).toBe(
+      "scene3d/world keeps its depth: 1, scene3d/finish: 1",
+    );
+  });
+
+  it("keep the depth for who asked for it", () => {
+    expect(passes([false], 4, true)).toBe("scene3d/world keeps its depth: 2, scene3d/finish: 1");
+  });
+
+  it("are one less again when what reads the depth is hidden", () => {
+    const [world, renderer] = [new World(), new Renderer()];
+    const object = world.add({ drawn: new Sheet(0.5, [1.0, 1.0, 1.0, 0.5], true) });
+    const target = Texture.create(64, 64, Format.Bgra8, TextureUse.Target);
+    const camera = new Camera({ position: vec3(0.0, 0.0, 5.0), lookAt: vec3(0.0, 0.0, 0.0) });
+    const picture = (): string => {
+      takeGpuCalls();
+      renderer.render(world, camera, target);
+      return told();
+    };
+    picture();
+    expect(picture()).toContain("scene3d/drawn: 1");
+    world.setVisible(object, false);
+    expect(picture().includes("scene3d/drawn")).toBe(false);
+  });
+});
