@@ -338,7 +338,8 @@ for a grid whose rows are chosen.
 **Widths:** points, and with `resizable` an edge at each title that is dragged, down to `minWidth` (40 when not said); Escape puts
 it back. Two presses there: as wide as the title and the cells that exist need (`widest` of the handle). `model:widths` holds
 `{ key, width }` of those columns that somebody changed, and only those: a list to keep (`persist`). One of a column that is gone
-is not used and stays in the list, as the column may come back. To come: `"1fr"`, a share of what is left and `minWidth` before
+is not used and stays in the list, as the column may come back. To come: a reader is told the new width (by keys nothing says a
+number yet; it needs a value on a column's head in all three adapters); `"1fr"`, a share of what is left and `minWidth` before
 that, so that a narrow window scrolls; `"content"`, as wide as the title and the rows first seen, once, when the first ones come (a
 table is often empty while it loads), and then it stays.
 
