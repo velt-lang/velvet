@@ -75,7 +75,7 @@ where a child's width follows from its height (an aspect ratio), both once more.
 those of flexbox, so a change goes up as far as something else follows from it, and no further.
 
 **How it is proven**
-- `packages/layout/cases` lays out 761 grids in a browser: 361 written by hand, all the same to half a point, and 400 made by
+- `packages/layout/cases` lays out 762 grids in a browser: 362 written by hand, all the same to half a point, and 400 made by
   chance with flexboxes in them, of which 5 differ (`KNOWN` in `tests/cases.test.velt`). Of 4,000 more made by chance, those without
   aspect ratios are the same in 99.7 %, those with in 97.6 %.
 - `tests/bound.test.velt` changes random trees of grids and flexboxes, and lays them out in part and from nothing: every box the same
