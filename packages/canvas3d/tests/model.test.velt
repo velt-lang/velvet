@@ -1,0 +1,307 @@
+// canvas3d: `<model>`: read once however often it is shown, moved by its clips, and gone with its element.
+
+import { describe, expect, it } from "velt/test";
+import { mkdir, rm, writeFile } from "velt/fs";
+import { component, errorScope, ref, signal, Stage, Style } from "velvet-core";
+import {
+  Between,
+  Camera,
+  Clip,
+  Geometry,
+  Material,
+  Model,
+  ModelNode,
+  ModelPart,
+  Moves,
+  Quat,
+  vec3,
+} from "velvet-scene3d";
+import { MeshEvent, ModelElement } from "../src/lib";
+import { filesInUse, filesRead } from "../src/model";
+
+const box: Style = { width: 200.0, height: 200.0 };
+const FLAT = new Camera({ position: vec3(0.0, 0.0, 10.0), height: 4.0 });
+
+function stage(app: () => JSX.Element): Stage {
+  const s = new Stage(400.0, 400.0, 1.0, app);
+  s.clock = () => 1.0;
+  s.frame();
+  return s;
+}
+
+/** Runs frames for so many seconds, one each sixtieth, and gives how many were due. */
+function run(s: Stage, seconds: f64): i64 {
+  let due: i64 = 0;
+  for (let i = 0; i < Math.round(seconds * 60.0); i++) {
+    const at = s.clock() + 1.0 / 60.0;
+    s.clock = () => at;
+    if (s.update()) {
+      s.frame();
+      due += 1;
+    }
+  }
+  return due;
+}
+
+/** A box of two metres, with a clip that moves it up by a metre in a second, and one to the right. */
+function lift(): Model {
+  const parts: ModelPart[] = [{ geometry: Geometry.box(2.0, 2.0, 2.0), material: new Material() }];
+  const [position, scale] = [vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0)];
+  const node: ModelNode = {
+    name: "box",
+    parent: -1,
+    position,
+    rotation: Quat.none,
+    scale,
+    parts,
+    light: null,
+    skin: -1,
+  };
+  const clip = (name: string, values: f32[]) => new Clip(name, [
+    { node: 0, moves: Moves.Position, times: [0.0, 1.0], values, between: Between.Straight },
+  ]);
+  return new Model(
+    [node],
+    [clip("up", [0.0, 0.0, 0.0, 0.0, 1.0, 0.0]), clip("right", [0.0, 0.0, 0.0, 1.0, 0.0, 0.0])],
+  );
+}
+
+function placeOf(e: ModelElement | null): string {
+  const o = e?.instance?.objects[0];
+  if (e === null || o === undefined) {
+    return "nothing";
+  }
+  const { x, y } = e.world.position(o);
+  return `${x.toFixed(2)} ${y.toFixed(2)}`;
+}
+
+describe("<model>", () => {
+  it("plays the clip that is said, and rests when there is none", () => {
+    const [clip, it] = [signal<string | null>(null), ref<ModelElement>()];
+    const model = lift();
+    const s = stage(() => (
+      <canvas3d style={box} camera={FLAT}>
+        <model ref={it} src={model} clip={clip} fade={0.5} loop={false} />
+      </canvas3d>
+    ));
+    run(s, 0.1);
+    expect(run(s, 0.5)).toBe(0);
+    clip.value = "up";
+    run(s, 0.25);
+    const half = placeOf(it.current);
+    // Half faded in, a quarter up: an eighth, a frame more or less.
+    expect(/^0.00 0.1[0-4]$/.test(half) ? "" : half).toBe("");
+    run(s, 1.0);
+    expect(placeOf(it.current)).toBe("0.00 1.00");
+    // At its end it stays, and nothing is drawn.
+    expect(run(s, 0.5)).toBe(0);
+    clip.value = "right";
+    run(s, 2.0);
+    expect(placeOf(it.current)).toBe("1.00 0.00");
+    clip.value = null;
+    expect(run(s, 2.0) < 40).toBe(true);
+    expect(placeOf(it.current)).toBe("0.00 0.00");
+    s.dispose();
+  });
+
+  it("goes home at once without a fade, also from the end of its clip", () => {
+    const [clip, it] = [signal<string | null>("up"), ref<ModelElement>()];
+    const model = lift();
+    const s = stage(() => (
+      <canvas3d style={box} camera={FLAT}>
+        <model ref={it} src={model} fade={0.0} loop={false} clip={clip} />
+      </canvas3d>
+    ));
+    run(s, 1.5);
+    expect(placeOf(it.current)).toBe("0.00 1.00");
+    expect(run(s, 0.5)).toBe(0);
+    clip.value = null;
+    run(s, 0.1);
+    expect(placeOf(it.current)).toBe("0.00 0.00");
+    expect(run(s, 0.5)).toBe(0);
+    s.dispose();
+  });
+
+  it("reads no file that a signal says which its `src` was before", () => {
+    const [path, named] = [signal("target/none.gltf"), signal(true)];
+    const model = lift();
+    const s = stage(() => (
+      <canvas3d style={box}>
+        <model src={named.value ? path : model} onError={(_: Error) => {}} />
+      </canvas3d>
+    ));
+    expect(filesInUse()).toBe(1);
+    named.value = false;
+    s.update();
+    expect(filesInUse()).toBe(0);
+    path.value = "target/other.gltf";
+    s.update();
+    expect(filesInUse()).toBe(0);
+    s.dispose();
+  });
+
+  it("is pressed like a mesh, and gone with its element", () => {
+    const [on, said] = [signal(true), [] as string[]];
+    const it = ref<ModelElement>();
+    const model = lift();
+    const s = stage(() => (
+      <canvas3d style={box} camera={FLAT} onPress={() => said.push("canvas")}>
+        {on.value && (
+          <model
+            ref={it}
+            src={model}
+            position-x={1.0}
+            onPress={(e: MeshEvent) => {
+              said.push(`model ${e.point.x.toFixed(1)}`);
+              e.stop();
+            }}
+          />
+        )}
+      </canvas3d>
+    ));
+    const world = it.current?.world;
+    const press = () => {
+      s.pointerMoved(160.0, 100.0, 0);
+      s.pointerButton(true, 160.0, 100.0, 0);
+      s.pointerButton(false, 160.0, 100.0, 0);
+    };
+    press();
+    expect(world?.count ?? 0).toBe(3);
+    on.value = false;
+    s.frame();
+    press();
+    expect(said.join()).toBe("model 1.2,canvas");
+    expect(world?.count ?? -1).toBe(0);
+    expect(it.current === null).toBe(true);
+    s.dispose();
+  });
+
+  it("reads a file once for all that show it, and says when it can't", async () => {
+    const folder = "target/canvas3d-model";
+    await mkdir(folder, { recursive: true });
+    const path = `${folder}/a.gltf`;
+    await writeFile(path, '{"asset":{"version":"2.0"},"nodes":[{"name":"one"},{"name":"two"}]}');
+    const [src, count, said] = [signal(path), signal<i64>(3), [] as string[]];
+    const ends = signal<i64>(0);
+    const Alone = component(() => {
+      errorScope({
+        fallback: () => <group />,
+        onError: (e) => {
+          said.push(e.message.includes("none.gltf") ? "its component" : e.message);
+          ends.value += 1;
+        },
+      });
+      return () => <model src={`${folder}/none.gltf`} />;
+    });
+    const s = stage(() => (
+      <canvas3d style={box}>
+        {Array.from({ length: count.value }, (_, i) => (
+          <model
+            key={`${i}`}
+            src={src}
+            onLoad={(e: ModelElement) => {
+              said.push(`${e.instance?.objects.length}`);
+              ends.value += 1;
+            }}
+            onError={(e: Error) => {
+              said.push(e.message.includes("none.gltf") ? "none" : e.message);
+              ends.value += 1;
+            }}
+          />
+        ))}
+      </canvas3d>
+    ));
+    const until = async (n: i64) => {
+      for (let i = 0; i < 2000 && ends.value < n; i++) {
+        await new Promise<void>((done) => setTimeout(() => done(), 5.0));
+        s.update();
+      }
+    };
+    expect(filesInUse()).toBe(1);
+    await until(3);
+    expect(said.join()).toBe("2,2,2");
+    src.value = `${folder}/none.gltf`;
+    s.update();
+    await until(6);
+    expect(said.slice(3).join()).toBe("none,none,none");
+    // The others still show it when one goes.
+    count.value = 2;
+    s.frame();
+    expect(filesInUse()).toBe(1);
+    count.value = 0;
+    s.frame();
+    expect(filesInUse()).toBe(0);
+    s.dispose();
+    const t = stage(() => (
+      <canvas3d style={box}>
+        <Alone />
+      </canvas3d>
+    ));
+    for (let i = 0; i < 2000 && ends.value < 7; i++) {
+      await new Promise<void>((done) => setTimeout(() => done(), 5.0));
+      t.update();
+    }
+    expect(said.slice(6).join()).toBe("its component");
+    t.dispose();
+    await rm(folder, { recursive: true, force: true });
+  });
+
+  it("shows the file that was said last, once, whichever is read first", async () => {
+    const folder = "target/canvas3d-turns";
+    await mkdir(folder, { recursive: true });
+    // The one names many files, which are read after each other: the other, though asked for later, is there before.
+    const [slow, quick] = [`${folder}/slow.gltf`, `${folder}/quick.gltf`];
+    const beside: string[] = [];
+    for (let i = 0; i < 60; i++) {
+      await writeFile(`${folder}/${i}.bin`, "1234");
+      beside.push(`{"uri":"${i}.bin","byteLength":4}`);
+    }
+    const head = '{"asset":{"version":"2.0"},"nodes":';
+    await writeFile(slow, `${head}[{"name":"one"}],"buffers":[${beside.join()}]}`);
+    await writeFile(quick, `${head}[{"name":"one"},{"name":"two"}]}`);
+    const [src, said, it] = [signal(slow), [] as string[], ref<ModelElement>()];
+    const s = stage(() => (
+      <canvas3d style={box}>
+        <model
+          ref={it}
+          src={src}
+          onLoad={(e: ModelElement) => said.push(`${e.instance?.objects.length}`)}
+        />
+      </canvas3d>
+    ));
+    let before = filesRead();
+    /** Until so many more are read, with no turn of the stage between. */
+    const read = async (more: i64) => {
+      const end = Date.now() + 20000.0;
+      while (filesRead() < before + more && Date.now() < end) {
+        await new Promise<void>((done) => setTimeout(() => done(), 1.0));
+      }
+      expect(filesRead() - before).toBe(more);
+      before = filesRead();
+      // Who waits for them hears of it in this turn's rest.
+      await new Promise<void>((done) => setTimeout(() => done(), 1.0));
+      s.update();
+      s.frame();
+    };
+    src.value = quick;
+    s.update();
+    await read(2);
+    expect(said.join()).toBe("2");
+    expect(it.current?.instance?.objects.length).toBe(2);
+    // There and back, before the first is read.
+    said.length = 0;
+    for (const path of [slow, quick, slow]) {
+      src.value = path;
+      s.update();
+    }
+    await read(3);
+    expect(said.join()).toBe("1");
+    expect(it.current?.instance?.objects.length).toBe(1);
+    // The one shown before has left the world: there are the element, the model's root and its one node.
+    expect(it.current?.world.count).toBe(3);
+    expect(filesInUse()).toBe(1);
+    s.dispose();
+    expect(filesInUse()).toBe(0);
+    await rm(folder, { recursive: true, force: true });
+  });
+});

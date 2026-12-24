@@ -1,9 +1,10 @@
 // core (internal): `run`, an app in a window.
 
-import { App, Cursor, now, Window } from "velvet-platform";
+import { App, Cursor, now, Rect, TitleBar, Window } from "velvet-platform";
 import { onSchedule } from "velvet-reactive";
 import { DeviceLostError, reopenGpu, Surface } from "velvet-gpu";
-import { Color, Renderer, WHITE } from "velvet-scene";
+import { CLEAR, Color, Renderer, WHITE } from "velvet-scene";
+import { AppWindow } from "./app-window";
 import { Render } from "./component";
 import { elements } from "./element";
 import { TextInput } from "./field";
@@ -16,7 +17,28 @@ export type RunOptions = {
   title?: string;
   width?: f64;
   height?: f64;
-  /** Behind the elements, where none covers it. */
+  /** No smaller than this, for the user nor for the app. */
+  minWidth?: f64;
+  minHeight?: f64;
+  /**
+   * Where its top left corner is, in points from the main display's; else in the middle. Linux under Wayland lets no
+   * program say it.
+   */
+  x?: f64;
+  y?: f64;
+  /** The system's own, only its buttons over the content (`overlay`), or `none`. */
+  titleBar?: TitleBar;
+  /**
+   * What is behind the window is seen where nothing is painted, so it may have any shape. It has no title bar then: close
+   * it by `useWindow().close()`, and move it by an element with `dragsWindow`.
+   */
+  transparent?: bool;
+  /** Above the windows of other programs, where the system lets a program do that (`useWindow().alwaysOnTop`). */
+  alwaysOnTop?: bool;
+  /**
+   * Behind the elements, where none covers it: white when nothing is said. A `transparent` window has none then, but
+   * white too while the system can't show what is behind it.
+   */
   background?: Color;
   /** Called once the window is open, beside its events (tests drive the window from here). */
   onReady?: (window: Window, stage: Stage) => Promise<void>;
@@ -25,25 +47,39 @@ export type RunOptions = {
 };
 
 /**
- * The app `run` is about to show (one runs at a time). It goes to the app's task this way, and not as
- * a capture: that would be a copy, and the compiler refuses one that effects may change.
+ * The app `run` is about to show (one runs at a time), and how. They go to the app's task this way, and not as
+ * captures: those would be copies, and the compiler refuses one that effects may change.
  */
 let starting: Render | null = null;
+let asked: RunOptions | null = null;
 
 /** Opens a window showing `app`, and resolves once it closed. */
 export async function run(options: RunOptions, app: Render): Promise<void> {
-  starting = app;
+  [starting, asked] = [app, options];
   await App.run(async (host) => {
-    const show = starting;
+    const [show, options] = [starting, asked];
     starting = null;
-    if (show === null) {
+    asked = null;
+    if (show === null || options === null) {
       throw new Error("run: another app is starting");
     }
-    const { title, width, height } = options;
+    const { title, width, height, minWidth, minHeight, x, y, alwaysOnTop, transparent } = options;
+    const titleBar = options.titleBar ?? (transparent === true ? "none" : "standard");
     if (options.ghost === true) {
       host.ghostsForTest();
     }
-    const win = host.openWindow({ title, width, height });
+    const win = host.openWindow({
+      title,
+      width,
+      height,
+      minWidth,
+      minHeight,
+      x,
+      y,
+      titleBar,
+      alwaysOnTop,
+      transparent,
+    });
     // Also when something in the app threw: it may go on without this window, or open another.
     try {
       const surface = new Surface(win.surfaceHandle);
@@ -68,11 +104,14 @@ async function live(
 ): Promise<void> {
   const renderer = new Renderer();
   try {
-    const stage = new Stage(win.width, win.height, win.scale, app);
+    // This stays before the stage is made. Making it runs the app's setups, and one may send a spring off: it must know
+    // by then that the user wants less motion. No test would notice the other order: the platform forgets what a test
+    // says the user wants when an app begins, and this is the first moment after that.
+    motions.less(host.lessMotion);
+    const stage = new Stage(win.width, win.height, win.scale, app, ownOf(win));
     try {
       // Frames and input say when they are by this one.
       stage.clock = now;
-      motions.calm = host.lessMotion;
       stage.clipboard = {
         set: (text) => {
           host.clipboard.setText(text);
@@ -89,6 +128,8 @@ async function live(
         }
       });
       const late = new Late();
+      const outline = new Outline(win);
+      const [open, plain] = [behind(options.background, true), behind(options.background, false)];
       inTurns(true);
       host.onTurn(() => {
         turned(win, stage, late);
@@ -97,7 +138,8 @@ async function live(
       try {
         await events(win, stage, late, (at) => {
           try {
-            draw(win, surface, stage, renderer, options.background ?? WHITE, at);
+            const background = stage.window.transparent ? open : plain;
+            draw(win, surface, stage, renderer, outline, background, at);
           } catch (e) {
             if (!(e instanceof DeviceLostError)) {
               throw e;
@@ -120,6 +162,30 @@ async function live(
   } finally {
     renderer.dispose();
   }
+}
+
+/** What the app in `win` gets of it. A component may ask for something when the window is closed already. */
+function ownOf(win: Window): AppWindow {
+  const { title, alwaysOnTop, transparent } = win;
+  return new AppWindow(
+    {
+      close: () => {
+        win.close();
+      },
+      minimize: () => {
+        if (win.open) {
+          win.minimize();
+        }
+      },
+      setTitle: (title) => {
+        if (win.open) {
+          win.setTitle(title);
+        }
+      },
+      setAlwaysOnTop: (on) => win.open && win.setAlwaysOnTop(on),
+    },
+    { title, alwaysOnTop, transparent },
+  );
 }
 
 function ask(win: Window): void {
@@ -146,22 +212,34 @@ function turned(win: Window, stage: Stage, late: Late): void {
   }
 }
 
+/** What is painted before the elements of a window that is transparent now, or isn't. */
+export function behind(asked: Color | undefined, transparent: bool): Color {
+  return asked ?? (transparent ? CLEAR : WHITE);
+}
+
 /** `at`: when it will be seen. */
 function draw(
   win: Window,
   surface: Surface,
   stage: Stage,
   r: Renderer,
+  outline: Outline,
   background: Color,
   at: f64,
 ): void {
   const [w, h] = [Math.round(win.width * win.scale), Math.round(win.height * win.scale)];
-  surface.configure(Math.max(w, 1.0) as i32, Math.max(h, 1.0) as i32);
+  const transparent = stage.window.transparent;
+  surface.configure(Math.max(w, 1.0) as i32, Math.max(h, 1.0) as i32, { transparent });
   // Before the drawable is asked for: a covered window's elements still get their places, and the
   // drawable is held for the drawing only.
   stage.frame(at);
+  if (!win.open) {
+    return;
+  }
+  outline.set(stage, transparent && background.a === 0.0);
   const was = meter.enter(Part.Wait);
   const target = surface.acquire();
+  motions.shown(target !== null);
   meter.to(target === null ? was : Part.HandOver);
   if (target === null) {
     // Hidden or covered: the next change, or the window's focus, asks again.
@@ -212,6 +290,36 @@ class Alarm {
       this.#timer = null;
     }
     this.#at = Infinity;
+  }
+}
+
+/** Tells the window which parts of it take the pointer, when it has a shape of its own. */
+class Outline {
+  readonly #win: Window;
+  #told: bool = false;
+
+  constructor(win: Window) {
+    this.#win = win;
+  }
+
+  /** `own`: something behind the window is seen now. */
+  set(stage: Stage, own: bool): void {
+    if (!own) {
+      if (this.#told) {
+        this.#told = false;
+        this.#win.setSolid(null);
+      }
+      return;
+    }
+    const parts = stage.solid(!this.#told);
+    this.#told = true;
+    if (parts !== null) {
+      const all: Rect[] = [];
+      for (let i: i64 = 0; i < parts.length; i += 4) {
+        all.push({ x: parts[i], y: parts[i + 1], width: parts[i + 2], height: parts[i + 3] });
+      }
+      this.#win.setSolid(all);
+    }
   }
 }
 
@@ -296,7 +404,7 @@ async function each(
     if (e === null || e.kind === "close") {
       return;
     }
-    if (handle(e, stage)) {
+    if (handle(e, stage) && win.open) {
       draw(e.kind === "frame" ? e.time : now());
     }
     meter.end(false);

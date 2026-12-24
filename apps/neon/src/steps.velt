@@ -1,0 +1,166 @@
+// saltlight (internal): `Steps`, how somebody from a file goes: a step out of standing, the walk, a step into standing, and
+// turning no faster than one does. Each step was recorded with the way it covers: the way moves them, so no foot slides.
+
+import { Animator, Clip, Playing } from "velvet-scene3d";
+import { Cast } from "./folk";
+
+/** What they do. */
+export const Doing = { Stands: 0 as i32, Starts: 1 as i32, Walks: 2 as i32, Stops: 3 as i32 };
+
+/** So fast one turns at most, in radians a second. */
+const TURN = 2.2;
+
+/** What of a movement has the way it covers: how far one has come at each of its times. */
+export type Stride = {
+  readonly clip: Clip;
+  readonly times: readonly f64[];
+  readonly gone: readonly f64[];
+  /** Of a stop: at how many seconds of the walk it begins. */
+  readonly leaves: f64;
+};
+
+function way(s: Stride, time: f64): f64 {
+  const last = (s.times.length as i64) - 1;
+  let i: i64 = 1;
+  while (i < last && s.times[i] < time) {
+    i += 1;
+  }
+  const k = (time - s.times[i - 1]) / (s.times[i] - s.times[i - 1]);
+  return s.gone[i - 1] + (s.gone[i] - s.gone[i - 1]) * Math.min(Math.max(k, 0.0), 1.0);
+}
+
+export class Steps {
+  doing: i32 = Doing.Walks;
+  /** How often they started and stopped. */
+  starts: i64 = 0;
+  stops: i64 = 0;
+  /** How often they stood still in the middle of a step. */
+  halts: i64 = 0;
+  readonly #cast: Cast;
+  readonly #animator: Animator;
+  readonly #size: f64;
+  /** How fast the movements are played: when they go at their own speed, and now. */
+  readonly #own: f64;
+  #rate: f64;
+  /** Where in the movement they are. */
+  #time: f64;
+  #step: Stride | null = null;
+  #now: Playing | null = null;
+
+  /** `from`: where in the walk they begin. */
+  constructor(cast: Cast, animator: Animator, size: f64, cruise: f64, from: f64) {
+    this.#cast = cast;
+    this.#animator = animator;
+    this.#size = size;
+    this.#own = cruise / (cast.pace * size);
+    this.#rate = this.#own;
+    this.#time = from;
+    this.#play(cast.clips[0]);
+  }
+
+  /** Shows this movement; from now on `#time` is where in it they are. */
+  #play(which: string | Clip, fade: f64 = 0.0): void {
+    // (A step ends in its last pose: for somebody far away the Animator looks further ahead than it lasts.)
+    const p = this.#animator.play(which, { fade, loop: typeof which === "string" });
+    p.time = this.#time;
+    this.#now = p;
+  }
+
+  /** How much they turn in that time when they want to by `angle`. */
+  turn(seconds: f64, angle: f64): f64 {
+    // Who stands or stops turns when they go.
+    const most = this.doing === Doing.Stands || this.doing === Doing.Stops ? 0.0 : TURN;
+    const wanted = angle * (1.0 - Math.exp(-seconds * 5.0));
+    return Math.min(Math.max(wanted, -most * seconds), most * seconds);
+  }
+
+  /**
+   * `seconds` go by, before the Animator's `advance`: how far they come ahead. `wanted`: how fast they would like to;
+   * `halt`: to stand with the next step that ends in it; `now`: at once, though that makes the feet slide.
+   */
+  go(seconds: f64, wanted: f64, halt: bool, now: bool = false): f64 {
+    const gone = this.#go(seconds, wanted, halt, now) * this.#size;
+    if (this.#now !== null && this.doing !== Doing.Stands) {
+      // Where it was before this step, and how fast it goes: `advance` brings it to `#time`, or further for one who is
+      // worked out ahead.
+      this.#now.speed = this.#rate;
+      this.#now.time = this.#time - seconds * this.#rate;
+    }
+    return gone;
+  }
+
+  /** The same for one of the size of the file. */
+  #go(seconds: f64, wanted: f64, halt: bool, now: bool): f64 {
+    const { start, stops, clips, pace } = this.#cast;
+    const most = pace * this.#size;
+    const step = this.#step;
+    if (this.doing === Doing.Stands) {
+      if (halt || wanted < most * 0.4 || start === null) {
+        return 0.0;
+      }
+      this.starts += 1;
+      this.doing = Doing.Starts;
+      this.#step = start;
+      this.#rate = this.#own;
+      this.#time = seconds * this.#rate;
+      this.#play(start.clip, 0.25);
+      return way(start, this.#time);
+    }
+    if (this.doing !== Doing.Walks && step !== null) {
+      const before = way(step, this.#time);
+      this.#time += seconds * this.#rate;
+      const over = this.#time - step.clip.duration;
+      const gone = way(step, this.#time) - before;
+      if (over < 0.0) {
+        return gone;
+      }
+      this.#step = null;
+      this.#time = over;
+      if (this.doing === Doing.Stops) {
+        this.#stand(0.0);
+        return gone;
+      }
+      this.doing = Doing.Walks;
+      this.#play(clips[0]);
+      return gone + over * pace;
+    }
+    const ends = halt || wanted < most * 0.25;
+    // Who wants to stand goes on to where a step into it begins: nobody stands in mid-stride.
+    const to = ends && !now ? Math.max(wanted / most, 0.6) : Math.max(wanted / most, 0.0);
+    const rate = this.#rate + (to - this.#rate) * (1.0 - Math.exp(-seconds * (now ? 6.0 : 3.0)));
+    this.#rate = rate;
+    if (now && rate < 0.12) {
+      // On the spot, whatever the feet do.
+      this.halts += 1;
+      this.#time = 0.0;
+      this.#stand(0.35);
+      return 0.0;
+    }
+    const long = this.#now === null ? 1.0 : this.#now.clip.duration;
+    const next = this.#time + seconds * rate;
+    for (const s of ends && !now ? stops : []) {
+      // The moment of the walk at which it begins, now or after the walk has begun again.
+      const at = s.leaves < this.#time ? s.leaves + long : s.leaves;
+      if (next < at) {
+        continue;
+      }
+      const gone = (at - this.#time) * pace;
+      this.stops += 1;
+      this.doing = Doing.Stops;
+      this.#step = s;
+      this.#time = next - at;
+      this.#play(s.clip);
+      return gone + way(s, next - at);
+    }
+    this.#time = next % long;
+    return seconds * rate * pace;
+  }
+
+  #stand(fade: f64): void {
+    this.doing = Doing.Stands;
+    this.#play(this.#cast.clips[1], fade);
+    if (this.#now !== null) {
+      this.#now.speed = 1.0;
+    }
+  }
+}

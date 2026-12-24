@@ -40,7 +40,30 @@ All of it, in order of weight and with what is no gap, is in the tracking issue 
 | `cond ? [] : [...xs]` inside a spread is an array of `never`. | The branches swapped. | velt #5737 |
 | On Linux a debug build loses the system `links` of a C library built from `sources`: the program doesn't start ("undefined symbol"). | `native/linux` opens Wayland's and X11's libraries with `dlopen`, which it wants anyway. | velt #5712 |
 | A task that touches a module's state, a constant list among it, holds one lock for the whole program until its next `await` (Velt's `semantics.md`, "Module state"). Long work on another thread then stops the window's. | Such work touches plain numbers only at a module's top level (media's `png.velt`). | velt #1487 |
+| An object type has its whole text in the name of all that is made for it. An optional field of functions that take such types makes that a million letters, and macOS' linker takes none so long; hello's debug build is mostly names. | The kit's `Looks` is a `struct`, which has only its own name. `Style` can't be one: it has itself in it. | velt #5969 |
 | A package can't ship a prebuilt library. | wgpu is opened with `dlopen`. | velt #2473 |
+| A closure turned into `any` that changes what it captured is refused ("closure modifies captured") as soon as a promise anywhere in the program brings a value from another thread in which there may be an `any`: an `Error` has one, its `cause`. | What such a promise gives is plain data: scene3d decodes images into `Decoded \| string`, not `Error` (`gltf/materials.velt`). | not yet |
+| `this.#all.push(null)` on a `readonly #all: (Item \| null)[]` can leave the field's array as it was, whatever is pushed, and a loop until it is long enough takes all memory. Seen in one place, canvas3d's `addElement`; what else it takes isn't known yet. | The array gets a name first (`const all = this.#all`), and the length is checked after it (`canvas.velt`). | told Velt |
+| "This closure modifies captured … it is sent on a channel here", for closures that no thread but the first ever sees, once a program awaits certain promises: `exists(…)`, or one of its own that brings an object with functions somewhere in it. It depends on the types of the whole program, so an edit elsewhere brings it or takes it away. `velt check` passes; `velt test` and `velt build` say it. | `existsSync` in scene3d's `gltf.velt`; `loadInto`, whose promise brings nothing, for canvas3d's `<model>`. | told Velt |
+| A cast from `any` to a class with a type argument is exact (a `Signal<f64>` is no `Signal<Vec3 \| f64>`), and its fields can't be read through `any`: "not supported for this value yet". | An attribute of canvas3d takes a signal of one type only: `Bind<Vec3> \| f64`. | velt #924 |
+| The `constructor` of a std error such as `IoError` can't be read through `any`: "not supported yet". The walk over what the signals hold does that, so an error in a signal ends the program at the next turn. | No `Error` in a signal: canvas3d's `<model>` keeps a count there, and the error in a field. | velt #926 |
+| `const [x, y] = f()[0]`, an element of an array that the call just made, reads it after the array was freed: the first number is another one, in release builds both, silently. The same with `{ x, y }`, with an assignment, and with a condition that is nothing but such a read, `if (f()[0].ok)`, also of `while` and `for`; the program is below. | Name the array first: `const all = f(); const [x, y] = all[0];`. | velt #6017, mended by velt #6023 |
+
+**Read after it was freed, velt #6017**: the pinned compiler prints `0 9`, then a number near 0 and 19, and nothing more.
+
+```ts
+const pairs = (n: f64): [f64, f64][] => [1.0, 2.0, 3.0].map((i): [f64, f64] => [n + i, n - i]);
+const flags = (): { ok: bool }[] => [1, 2, 3, 4, 5, 6, 7, 8, 9].map((_) => ({ ok: true }));
+
+const [x, y] = pairs(10.0)[0];
+console.log(x, y);                                        // 11 9
+let [a, b] = [0.0, 0.0];
+[a, b] = pairs(20.0)[0];
+console.log(a, b);                                        // 21 19
+if (flags()[0].ok) {
+  console.log("right");
+}
+```
 
 **Wrong memory in safe code, velt #5596** (a regression, to be fixed before 0.7.0): a closure whose result is a
 union, converted to one with a wider union, loses what it captured. A debug build crashes when it is called; a
@@ -80,8 +103,18 @@ package, never file by file):
 
 - **A `[f64, f64]` that a function returns is on the heap** in a program that writes to one somewhere, or casts an `any`
   to a type with one in it, as core does with props (velt #5970). Code that runs in each picture returns a `struct`.
+- **A list that is taken apart at once is made on the heap in two forms**: when it is of `f64` numbers written out only,
+  set again later or not, `let [cos, sin] = [1.0, 0.0]`, and when `?:` chooses it, `const [x, y] = down ? [a, b] : [b, a]`,
+  of any type. Counted with heapcount: 100 in 100 calls in a program of its own, debug and Cranelift, 0 by LLVM; the first
+  form 200 in a program with core, debug. One variable in it, `[x, 1.0]`, or `i64` numbers, `[0 as i64, 1 as i64]`: 0. In
+  code that runs in each picture or with each move of the pointer: a line for each.
+- **`Math.hypot(x, y)`**: 100 in 100 calls in a program with core, debug, and 0 in one of its own. Cause open. core has
+  `lengthOf(x, y)`; elsewhere `Math.sqrt(x * x + y * y)`.
 - The functions made for a `type` have its whole text in their names, up to where macOS' linker gives up ("Assertion
   failed: (name.size() <= maxLength)", velt #5969). A type that has functions of large types in it is a `struct`.
+- With a timer or a task in the program each lookup of a module's variables costs about 15 ns by Cranelift, 1 to 2 ns by
+  LLVM, and a function that uses several in the order in which they are declared looks up each (velt #6010). In hot code
+  take them into locals first, the last declared one first. Not worth looking for: what ships is built by LLVM.
 - A function taken out of an `any` is called through a converter, 4 to 5 times slower, once an object with a method that
   throws is given to an `any` (velt #5958). Give such a function the whole loop, not one element.
 - `Map.delete` keeps the key alive until the map tidies itself up (velt #5942): no leak, but it looks like one.

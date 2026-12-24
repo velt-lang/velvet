@@ -19,8 +19,12 @@ export function onTurn(fn: (() => void) | null): void {
   turned = fn;
 }
 
-/** Runs until `state.quit`; every window is then destroyed and its inbox closed. */
-export function eventLoop(state: shared<Hosted>): void {
+/**
+ * Runs until `state.quit`; every window is then closed for the program, and nobody sees it any more. The result is
+ * those windows: what is made from one, as a GPU's surface, is freed before it is destroyed, and only the app's body
+ * knows of that. So they wait for the body (`destroy`).
+ */
+export function eventLoop(state: shared<Hosted>): u64[] {
   // A mutex because the callback's closure may be called from any thread as far as its type
   // says; only the first thread calls it, so nothing ever waits for it.
   const routes = shared(new Mutex(new Map<u64, Inbox>()));
@@ -30,6 +34,24 @@ export function eventLoop(state: shared<Hosted>): void {
   // SAFETY: on the first thread, after `vui_begin`; the callback outlives the loop.
   unsafe {
     c.vui_run(turn.fn, turn.context);
+  }
+  return routes.with((r) => {
+    const left: u64[] = [];
+    for (const [window, _] of r) {
+      left.push(window);
+    }
+    return left;
+  });
+}
+
+/** Destroys the windows that `eventLoop` left. */
+export function destroy(windows: readonly u64[]): void {
+  for (const window of windows) {
+    // SAFETY: a window the program opened and has not closed (closing takes its route away), on the first thread,
+    // before `vui_end`; `ended` keeps its `Window` from using it again.
+    unsafe {
+      c.vui_window_close(Ptr.at<c.vui_window>(window as usize));
+    }
   }
 }
 
@@ -58,18 +80,20 @@ function step(state: shared<Hosted>, routes: shared<Mutex<Routes>>): void {
   }
 }
 
-/** The app's end: every window still open is destroyed, and its inbox closed. */
+/** The app's end: every inbox is closed. Windows that wait for the body are hidden; the others go at once. */
 function end(state: shared<Hosted>, routes: Routes): void {
   state.ended.store(true);
   for (const [window, events] of routes) {
     events.close();
+    if (state.done.load()) {
+      continue;
+    }
     // SAFETY: a window the program opened and has not closed (closing takes its route away), on
-    // the first thread; `ended` keeps its `Window` from using it again.
+    // the first thread.
     unsafe {
-      c.vui_window_close(Ptr.at<c.vui_window>(window as usize));
+      c.vui_window_set_visible(Ptr.at<c.vui_window>(window as usize), 0);
     }
   }
-  routes.clear();
 }
 
 /** The windows opened and closed since the last turn. */

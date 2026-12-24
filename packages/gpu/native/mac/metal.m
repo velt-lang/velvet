@@ -40,6 +40,10 @@ int32_t vgpu_os_visible(void *layer) {
   return 1;
 }
 int32_t vgpu_os_one_surface(void) { return 0; }
+int32_t vgpu_os_second_surface(const char *driver) {
+  (void)driver;
+  return 1;
+}
 int32_t vgpu_os_presentable(void *layer, char *why, size_t size) {
   (void)layer, (void)why, (void)size;
   return 1;
@@ -49,6 +53,8 @@ int32_t vgpu_os_presentable(void *layer, char *why, size_t size) {
 // a window just covered) that is for ever; now it gives up after a second, which `vgpu_surface_acquire`
 // gives as NULL.
 void vgpu_os_configured(void *layer) { ((CAMetalLayer *)layer).allowsNextDrawableTimeout = YES; }
+// A layer's drawables have the size they are given, whatever its own is.
+void vgpu_os_sizing(void *layer, int32_t width, int32_t height) { (void)layer, (void)width, (void)height; }
 
 void *vgpu_test_layer(void) { return [[CAMetalLayer alloc] init]; }
 int32_t vgpu_test_opaque(void *layer) { return ((CAMetalLayer *)layer).opaque; }

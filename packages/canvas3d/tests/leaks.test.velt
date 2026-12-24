@@ -1,0 +1,172 @@
+// canvas3d: what canvases hold on the GPU, and that it goes with them. Without a GPU (VELVET_GPU=none) each buffer and
+// texture is counted to the byte, so this is the same on every system.
+
+import { setEnv } from "velt/process";
+import { beforeAll, describe, expect, it } from "velt/test";
+import { component, signal, Signal, Stage, WHITE } from "velvet-core";
+import { Format, gpuMemory, Texture, TextureUse, waitForGpu } from "velvet-gpu";
+import { Renderer } from "velvet-scene";
+import { Geometry, vec3, World } from "velvet-scene3d";
+import { useCanvas } from "../src/lib";
+
+beforeAll(() => {
+  setEnv("VELVET_GPU", "none");
+});
+
+/** (Kept here: a shape's memory goes with the last that has it, and that isn't what is asked.) */
+const BOX = Geometry.box();
+
+/** What the GPU holds once it has done all it was given. */
+function held(): i64 {
+  waitForGpu();
+  return gpuMemory();
+}
+
+/** Gives a test the world of the canvas it is in. */
+const Spy = component<{ tell: (w: World) => void }>(({ props }) => {
+  props.tell(useCanvas().world);
+  return () => null;
+});
+
+/** A page whose canvas comes and goes, is as wide and has as many samples as is said. */
+class Page {
+  readonly shown: Signal<bool> = signal(false);
+  readonly wide: Signal<f64> = signal(100.0);
+  readonly samples: Signal<i32> = signal<i32>(4);
+  readonly stage: Stage;
+  readonly #window: Renderer = new Renderer(Format.Rgba8);
+  readonly #target: Texture = Texture.create(300, 200, Format.Rgba8, TextureUse.Target);
+
+  constructor(world: World | null = null, tell: (w: World) => void = () => {}) {
+    const [shown, wide, samples] = [this.shown, this.wide, this.samples];
+    this.stage = new Stage(300.0, 200.0, 1.0, () => (
+      <view>
+        {shown.value && (
+          <canvas3d
+            style={{ width: wide.value, height: 80.0 }}
+            samples={samples.value}
+            world={world ?? undefined}
+          >
+            <Spy tell={tell} />
+            <directionalLight position={vec3(1.0, 2.0, 3.0)} castShadow />
+            <mesh geometry={BOX} onPress={(e) => e.stop()} />
+          </canvas3d>
+        )}
+      </view>
+    ));
+    this.stage.clock = () => 1.0;
+    this.draw();
+  }
+
+  /** As a window does it: the stage, then what it painted. */
+  draw(): void {
+    this.stage.update();
+    this.stage.frame();
+    this.#window.render(this.stage.scene, this.#target, WHITE);
+  }
+
+  /** Shows the canvas and takes it away. */
+  turn(): void {
+    this.shown.value = true;
+    this.draw();
+    this.shown.value = false;
+    this.draw();
+  }
+}
+
+describe("the GPU's memory", () => {
+  it("is what it was when a canvas has gone, its window staying, once and fifty times", () => {
+    const page = new Page();
+    // (The window's own renderer keeps what it needed for the first.)
+    page.turn();
+    const before = held();
+    page.shown.value = true;
+    page.draw();
+    // Four samples of light and depth, and the picture.
+    expect(held() - before > 100 * 80 * 4 * 12).toBe(true);
+    page.shown.value = false;
+    page.draw();
+    expect(held()).toBe(before);
+    for (let i = 0; i < 50; i++) {
+      page.turn();
+    }
+    expect(held()).toBe(before);
+    page.stage.dispose();
+    expect(held()).toBe(before);
+  });
+
+  it("goes with a canvas whose world somebody still names", () => {
+    const [kept, keeps]: [World[], Signal<bool>] = [[], signal(false)];
+    const page = new Page(null, (w) => {
+      if (keeps.value) {
+        kept.push(w);
+      }
+    });
+    page.turn();
+    const before = held();
+    keeps.value = true;
+    page.turn();
+    expect(kept.length).toBe(1);
+    expect(held()).toBe(before);
+    page.stage.dispose();
+  });
+
+  it("goes with a stage whose canvas is still shown", () => {
+    const page = new Page();
+    page.turn();
+    const before = held();
+    page.shown.value = true;
+    page.draw();
+    page.stage.dispose();
+    // (The window's renderer names the picture it drew last until it draws another.)
+    const rest = held() - before;
+    expect(rest <= 100 * 80 * 4 ? "" : `${rest} bytes`).toBe("");
+  });
+
+  it("is that of the size and the samples a canvas has now, whatever it had", () => {
+    const page = new Page();
+    page.shown.value = true;
+    page.draw();
+    const settle = (): i64 => {
+      // A renderer keeps a size for some pictures more: it may come again.
+      for (let i = 0; i < 200; i++) {
+        page.wide.value = i % 2 === 0 ? 100.5 : 100.0;
+        page.draw();
+      }
+      return held();
+    };
+    const before = settle();
+    for (let i = 0; i < 40; i++) {
+      page.wide.value = 101.0 + i;
+      page.draw();
+    }
+    page.wide.value = 100.0;
+    page.draw();
+    expect(settle()).toBe(before);
+    page.samples.value = 1;
+    page.draw();
+    expect(held() < before).toBe(true);
+    page.samples.value = 4;
+    page.draw();
+    expect(settle()).toBe(before);
+    page.stage.dispose();
+  });
+
+  it("stays with a world that was given, and goes when that is let go", () => {
+    const world = new World();
+    world.add({ geometry: BOX });
+    const page = new Page(world);
+    const other = new Page();
+    other.turn();
+    const before = held();
+    page.turn();
+    const more = held() - before;
+    expect(more > 0).toBe(true);
+    page.turn();
+    expect(held() - before).toBe(more);
+    world[Symbol.dispose]();
+    expect(held()).toBe(before);
+    page.stage.dispose();
+    other.stage.dispose();
+  });
+});
