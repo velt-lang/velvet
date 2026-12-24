@@ -3,7 +3,8 @@
 **Goal:** people and enemies walk around things to where they want to be, many at once, without shaking and without walking
 through each other. The six rules of `E19-engine.md` hold.
 
-**Status:** a plan, nothing is built. Names and figures are proposals; each is settled by the piece that builds it.
+**Status:** piece 1, the ground, is built (`packages/ways`). The rest is a plan: its names and figures are proposals, each settled
+by the piece that builds it.
 
 ```ts
 const ground = new Ground({ radius: 0.3, height: 1.8, maxSlope: degrees(45.0), stepHeight: 0.35 });
@@ -28,29 +29,40 @@ ground.changed(box);                                    // a wall fell: this par
 
 ## Decisions
 
-**1. What ways are found on: flat rectangles, made from the solid shapes.** The shapes are cut into columns of 0.1 m (a third
-of the body's radius). Whatever is flat enough, has room above it, and is as far from walls and drops as the body is wide, is
-ground. Neighbours no more than a step apart belong together. They are then joined into the largest rectangles that lie within 5 cm of a
-plane, and each knows its neighbours and the stretch through which one gets there.
-- *Against a grid:* the search looks at a few rectangles and not at thousands of cells, and the cells needn't be kept.
-- *Against polygons with free edges:* these fit slanting walls better, but simplifying outlines can cut into walls or cross
-  itself. Rectangles come from whole numbers: exact, the same everywhere, and a part can be made anew without a seam.
-  Along a slanting wall a way is up to one cell off, which walking smooths.
-- A column holds many floors, so a bridge and the ground under it are two rectangles that don't touch.
-- The distance is counted from the far side of the cells, so a way is never nearer to a wall than the radius. The price: an
-  opening is surely found only when it is two cells wider than the body, 0.8 m for a radius of 0.3.
+**1. What ways are found on: flat pieces without dents, made from the solid shapes.** The shapes are cut into columns of 0.1 m
+(a third of the body's radius). Whatever is flat enough, has room above it, and is as far from walls as the body is wide, is
+ground. Neighbours no more than a step apart belong together, and those within 5 cm of a plane are one region. The regions'
+outlines are straightened and cut into pieces, and each piece knows its neighbours and the side through which one gets there.
+- *Against a grid:* the search looks at a few pieces and not at thousands of cells, and the cells needn't be kept.
+- *Against rectangles,* which were built first: along a slanting wall, and along each slanting kerb, they are a staircase. Measured
+  with two streets as large as those of `apps/neon`, turned:
+
+  | Turned by | Rectangles | Kept | Pieces now | Kept | All made, median | One tile, median |
+  |---|---|---|---|---|---|---|
+  | 0° | 131 | 47 KB | 156 | 65 KB | 136 ms | 2.5 ms |
+  | 15° | 2,438 | 650 KB | 400 | 143 KB | 172 ms | 2.5 ms |
+  | 30° | 4,217 | 1,139 KB | 537 | 169 KB | 178 ms | 3.0 ms |
+  | 45° | 5,598 | 1,548 KB | 238 | 90 KB | 177 ms | 2.5 ms |
+
+  (Without the pieces on roofs, but their memory is in it. Cranelift, a shared cloud machine with 4 cores, `packages/ways/bench/ground.velt`.)
+- An outline at a wall only moves into the ground, by at most a cell and a half. Two regions share one line between them. A line
+  that would cross another keeps its cells there. All corners are corners of cells, so all is asked in whole numbers.
+- A column holds many floors, so a bridge and the ground under it are two pieces that don't touch.
+- The distance to a wall is that to what is really in its cell and not to the cell, so a way is never nearer to a wall than the
+  radius, and a door 0.9 m wide is open for a radius of 0.3 at any angle; along an axis 0.8 m are enough. Of a drop the middle
+  may come one cell nearer.
 - One `Ground` is for one size of body, and smaller ones may use it. A giant gets a second one.
 
 **2. When: at the start of the program, in tiles of 8 m.** So it always fits the scene, and there is no file that can be out of
 date. `build()` makes all; `work(tiles)` makes some, for a loading picture. If a real scene takes longer than 0.5 s, a
 later piece keeps the ground as bytes. After `changed(box)` the tiles it touches, with the body's width around them, are made
 anew, one a step, the oldest call first. Until then the old one counts; afterwards only ways that lead through it are asked for
-again. A **door** is a zone, whose edges are rectangles' edges from the beginning: opening it changes one flag. What forces
+again. A **door** is a zone, whose edges are pieces' edges from the beginning: opening it changes one flag. What forces
 move is no ground and no wall: walkers go round it as round each other.
 
-**3. The way: A\* from rectangle to rectangle, then pulled straight** through the stretches between them (the funnel).
+**3. The way: A\* from piece to piece, then pulled straight** through the stretches between them (the funnel).
 A search counts from the place in each stretch that is nearest to the straight line. That can miss the very shortest way
-where zones or many small rectangles meet, so the test says by how much. A goal off the ground means the nearest ground to it.
+where zones or many small pieces meet, so the test says by how much. A goal off the ground means the nearest ground to it.
 If nothing leads there the walker goes to the nearest place that can be reached, and `reached` is false. Which parts hang
 together is known beforehand, so an unreachable goal doesn't cost a search through everything, unless links lead one way only.
 
@@ -71,12 +83,12 @@ together is known beforehand, so an unreachable goal doesn't cost a search throu
 `"link"` and stands in `crowd.events`; the game plays the jump and calls `walker.over()`. Unless it is told otherwise, a plain
 walker crosses in a straight line at its own speed.
 
-**6. Many askers:** one queue, in the order of asking. A step looks at `most` rectangles all in all, a search goes on in the next step
+**6. Many askers:** one queue, in the order of asking. A step looks at `most` pieces all in all, a search goes on in the next step
 where it stopped, and until its answer comes a walker keeps its old way or stands. The budget is a count and never a time, or
 a slower computer would play another game.
 
 **7. Seeing it (key T in Lamplight):** `Crowd.inspect` gives lines and numbers through `Inspector`, so the tools need nothing new:
-rectangles within reach of the walkers, closed zones red, links as arcs, each walker's way and wish; walkers, those waiting, rectangles
+pieces within reach of the walkers, closed zones red, links as arcs, each walker's way and wish; walkers, those waiting, pieces
 looked at, tiles left. A `Ground` without a crowd has `lines(into)`.
 
 **8. Packages:** `packages/ways` (`Ground`, `Walkers`) over `velvet-physics` and `velvet-math`, without a window or a graphics card. `Part`
@@ -85,7 +97,8 @@ physics only has to stay as it is: shapes already show their corners and triangl
 
 ## What it may cost
 
-Release build, a quiet machine, best and median. None of it is measured yet: these are limits to hold, not results.
+Release build, a quiet machine, best and median. These are limits to hold; what is measured so far is in the table above. The steps
+count without the `Character`s' own `move`.
 
 | What | At most |
 |---|---|
@@ -93,7 +106,7 @@ Release build, a quiet machine, best and median. None of it is measured yet: the
 | A step with 1,000 walkers | 2.0 ms |
 | The ground of `apps/neon` (about 2,000 m²), kept | 1 MB |
 | The same, made at the start | 250 ms |
-| One tile made anew | 2 ms |
+| One tile made anew | 3 ms (aim: 2) |
 | Allocations in a step once settled | 0, counted in `packages/heapcount` |
 
 A `Character`'s own `move` comes on top and is measured beside it: far away, people can be plain ones.
@@ -110,5 +123,5 @@ A `Character`'s own `move` comes on top and is measured beside it: far away, peo
 | 6 Lines | Pictures on Linux, looked at |
 | 7 Use | Recommended: the people of `apps/neon`. Its table of ways, its list of things to go round and its own pushing apart go out; crossings become zones. |
 
-**Learned from** (descriptions only, no code): Mikko Mononen's on Recast and Detour (columns, tiles, the funnel);
+**Learned from** (descriptions only, no code): Mikko Mononen's on Recast and Detour (columns, tiles, outlines, the funnel);
 Hart, Nilsson and Raphael (A\*); van den Berg, Guy, Lin and Manocha, "Reciprocal n-body collision avoidance" (ORCA).
