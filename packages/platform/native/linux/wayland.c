@@ -30,7 +30,9 @@ typedef struct {
   struct wl_callback *frame;
   struct zwp_locked_pointer_v1 *locked;
   vui_handle handle;
-  int configured, full, maximised, asks_resize;
+  int configured, full, maximised, asks_resize, active;
+  int stays;      // the compositor has nowhere to minimise it to
+  int away, left; // it was minimised; and hasn't been the active one since
   uint32_t on; // the displays it shows on, by `output.bit`
   uint32_t mode; // the bar's, as the compositor has it
   int32_t wide, high; // of the last configure; 0: ours to choose
@@ -450,7 +452,7 @@ static void there_is(void *data, struct wl_registry *r, uint32_t name, const cha
   else if (IS(zwp_text_input_manager_v3)) vui_wayland_text_start(r, name);
   else if (IS(zwp_pointer_constraints_v1)) constraints = BIND(zwp_pointer_constraints_v1, 1);
   else if (IS(xdg_wm_base)) {
-    base = BIND(xdg_wm_base, 2);
+    base = BIND(xdg_wm_base, 5);
     xdg_wm_base_add_listener(base, &on_base, NULL);
   } else if (IS(wl_seat) && !seat) {
     seat = BIND(wl_seat, 8);
@@ -547,19 +549,31 @@ static void top_configure(void *data, struct xdg_toplevel *t, int32_t width, int
   land *l = of(data);
   l->wide = width;
   l->high = height;
-  l->full = l->maximised = l->asks_resize = 0;
+  l->full = l->maximised = l->asks_resize = l->active = 0;
   uint32_t *s;
   wl_array_for_each(s, states) {
     if (*s == XDG_TOPLEVEL_STATE_FULLSCREEN) l->full = 1;
     if (*s == XDG_TOPLEVEL_STATE_MAXIMIZED) l->maximised = 1;
     if (*s == XDG_TOPLEVEL_STATE_RESIZING) l->asks_resize = 1;
+    if (*s == XDG_TOPLEVEL_STATE_ACTIVATED) l->active = 1;
   }
 }
 static void top_close(void *data, struct xdg_toplevel *t) {
   (void)t;
   vui_told_close(data);
 }
-static const struct xdg_toplevel_listener on_top = {.configure = top_configure, .close = top_close};
+static void top_bounds(void *data, struct xdg_toplevel *t, int32_t width, int32_t height) {
+  (void)data; (void)t; (void)width; (void)height;
+}
+static void top_can(void *data, struct xdg_toplevel *t, struct wl_array *all) {
+  (void)t;
+  land *l = of(data);
+  l->stays = 1;
+  uint32_t *can;
+  wl_array_for_each(can, all) if (*can == XDG_TOPLEVEL_WM_CAPABILITIES_MINIMIZE) l->stays = 0;
+}
+static const struct xdg_toplevel_listener on_top = {
+    .configure = top_configure, .close = top_close, .configure_bounds = top_bounds, .wm_capabilities = top_can};
 
 static int is_open(const vui_window *was, int64_t number) {
   for (vui_window *w = vui_windows; w; w = w->next) if (w == was && w->number == number) return 1;
@@ -585,6 +599,12 @@ static void configure(void *data, struct xdg_surface *s, uint32_t serial) {
     l->handle.shown = 1;
     vui_told_size_again(w);
   }
+  if (!l->active) {
+    l->left = 1;
+  } else if (l->away && l->left) {
+    l->away = 0;
+    vui_told_minimised(w, 0);
+  }
   vui_told_maximised(w, l->maximised);
   if (l->full != w->full && (!w->changing || l->full == w->want_full)) vui_told_full(w, l->full);
 }
@@ -603,7 +623,16 @@ static void parts(vui_window *w) {
                                                        : ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE);
 }
 static int has_bar(vui_window *w) { return of(w)->mode == ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE; }
-static void minimise(vui_window *w) { if (of(w)->top) xdg_toplevel_set_minimized(of(w)->top); }
+// The compositor never says that a window is minimised, only that it is or isn't the active one: it counts as away once it
+// is asked for, and as back when it is active again. (One that says nothing of what it can do is believed to do it.)
+static void minimise(vui_window *w) {
+  land *l = of(w);
+  if (!l->top || l->stays) return;
+  xdg_toplevel_set_minimized(l->top);
+  l->away = 1;
+  l->left = !l->active;
+  vui_told_minimised(w, 1);
+}
 static void maximise(vui_window *w, int on) {
   if (!of(w)->top) return;
   if (on) xdg_toplevel_set_maximized(of(w)->top);
@@ -654,7 +683,7 @@ static void hide(vui_window *w) {
   l->bar = NULL;
   l->top = NULL;
   l->shell = NULL;
-  l->configured = 0;
+  l->configured = l->active = l->stays = l->away = 0;
   l->handle.shown = 0;
   wl_surface_attach(l->surface, NULL, 0, 0);
   wl_surface_commit(l->surface);
@@ -699,6 +728,7 @@ static void show(vui_window *w, int visible) {
     hide(w);
     return;
   }
+  if (l->away) hide(w); // no program may take it back: it comes as a new one
   if (l->top || gone) return;
   l->shell = xdg_wm_base_get_xdg_surface(base, l->surface);
   xdg_surface_add_listener(l->shell, &on_shell, w);
@@ -792,10 +822,10 @@ static void lock(vui_window *w, int on) {
 }
 
 const linux_system vui_wayland = {
-    .windows = {.open = open, .close = close_window, .show = show, .focus = focus, .title = title, .size = size,
+    .windows = {.open = open, .close = close_window, .show = show, .focus = focus, .minimise = minimise, .title = title, .size = size,
                 .limits = limits, .place = place, .full = full, .drag = drag, .cursor = point, .frame = frame,
                 .lock = lock, .surface = surface, .has_bar = has_bar, .parts = parts, .solid = solid,
                 .files = vui_wayland_drop_changed,
                 .text = vui_wayland_text, .set_clipboard = vui_wayland_clip_set,
                 .ask_clipboard = vui_wayland_clip_ask, .clipboard_over = vui_clip_over},
-    .start = start, .fd = file, .prepare = prepare, .read = take, .minimise = minimise, .maximise = maximise};
+    .start = start, .fd = file, .prepare = prepare, .read = take, .maximise = maximise};

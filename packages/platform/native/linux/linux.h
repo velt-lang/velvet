@@ -25,7 +25,6 @@ typedef struct {
   void (*prepare)(void);
   // After it waited: takes the events in. `ready`: the fd has some.
   void (*read)(int ready);
-  void (*minimise)(vui_window *w);
   void (*maximise)(vui_window *w, int on);
 } linux_system;
 extern const linux_system vui_wayland, vui_x11;
