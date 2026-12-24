@@ -38,6 +38,17 @@ export type TableColumn<T> = {
   cell?: (item: T, row: i64) => Element;
 };
 
+/**
+ * Which rows are chosen: those with these keys, or with `all` every one but them. So all of a million are two words, whatever
+ * comes to them later.
+ */
+export type TableChosen = { all: bool; keys: string[] };
+
+/** Is the row with that key among them? */
+export function isChosen(chosen: TableChosen, key: string): bool {
+  return chosen.keys.includes(key) !== chosen.all;
+}
+
 /** How many rows can be chosen. */
 export type TableSelection = "none" | "one" | "many";
 
@@ -55,14 +66,18 @@ type LookProps = {
 };
 
 export type TableProps<T> = LookProps & {
-  /** The keys of the rows that are chosen: of "one" it is one at most. */
-  model?: () => string[];
+  /** What is chosen, at first `{ all: false, keys: [] }`. With "one" it is one key at most, and never `all`. */
+  model?: () => TableChosen;
   items: T[];
-  /** What tells a row from the others. The `model` holds these keys of what is chosen. */
+  /** What tells a row from the others: the `model` holds these. */
   itemKey: (item: T) => string;
   columns: TableColumn<T>[];
+  /**
+   * A press on a row, and Enter. The press chooses the row as well, where rows can be chosen; with Control or Shift it only
+   * chooses. To open a row while several are chosen, Enter does, or a button in a cell: a press on that is its own.
+   */
   onRowPress?: (item: T) => void;
-  onValueChange?: (keys: string[]) => void;
+  onValueChange?: (chosen: TableChosen) => void;
 };
 
 /** The rows without the type of their items. */
@@ -151,10 +166,10 @@ class Choice {
   #from: string | null = null;
   /** Where they stood last: nearly always they still do. */
   readonly #near: i64[] = [0, 0];
-  readonly #read: () => string[];
-  readonly #write: (keys: string[]) => void;
+  readonly #read: () => TableChosen;
+  readonly #write: (chosen: TableChosen) => void;
 
-  constructor(read: () => string[], write: (keys: string[]) => void) {
+  constructor(read: () => TableChosen, write: (chosen: TableChosen) => void) {
     [this.#read, this.#write] = [read, write];
   }
 
@@ -188,7 +203,8 @@ class Choice {
       this.#from = this.#from ?? this.meant.peek() ?? key;
       const from = this.#find(this.#from, 1);
       const [a, b] = from < 0 ? [row, row] : from < row ? [from, row] : [row, from];
-      this.#write(this.#keys(a, b + 1));
+      const all = a === 0 && b === this.rows.count - 1;
+      this.#write({ all, keys: all ? [] : this.#keys(a, b + 1) });
     } else {
       this.#from = null;
     }
@@ -210,24 +226,48 @@ class Choice {
       return;
     }
     const key = this.rows.keyOf(row);
-    if (!more || this.selection === "one") {
-      this.#write([key]);
-      return;
+    const { all, keys } = this.#read();
+    if (more && this.selection === "many") {
+      this.#write({
+        all,
+        keys: keys.includes(key) ? keys.filter((k) => k !== key) : [...keys, key],
+      });
+    } else if (all || keys.length !== 1 || keys[0] !== key) {
+      this.#write({ all: false, keys: [key] });
     }
-    const now = this.#read();
-    this.#write(now.includes(key) ? now.filter((k) => k !== key) : [...now, key]);
   }
 
-  /** All, or none. False: it was so already. */
+  /** All, or none. False: it was so already, or can't be. */
   all(chosen: bool): bool {
-    if (this.selection === "none" || (chosen && this.selection === "one")) {
+    const now = this.#read();
+    if (this.selection !== "many" && (chosen || this.selection === "none")) {
       return false;
     }
-    if (!chosen && this.#read().length === 0) {
+    if (now.all === chosen && now.keys.length === 0) {
       return false;
     }
-    this.#write(chosen ? this.#keys(0, this.rows.count) : []);
+    this.#write({ all: chosen, keys: [] });
     return true;
+  }
+}
+
+/** What is chosen, to look a row up in. */
+class Marked {
+  readonly all: bool;
+  readonly keys: Set<string>;
+
+  constructor(chosen: TableChosen) {
+    this.all = chosen.all;
+    this.keys = new Set(chosen.keys);
+  }
+}
+
+/** (A signal of an object is that object: this keeps it one value.) */
+class Held {
+  readonly value: TableChosen;
+
+  constructor(value: TableChosen) {
+    this.value = value;
   }
 }
 
@@ -258,13 +298,12 @@ class Drawing {
   /** The row that is meant, for a reader. */
   readonly meant: Ref<UiElement> = ref<UiElement>();
   readonly #skin: Computed<Skin>;
-  /** The keys of what is chosen, to look a row up in. */
-  readonly #chosen: Computed<Set<string>>;
+  readonly #chosen: Computed<Marked>;
   look: Look;
   /** The box itself has the focus, and nothing in a row. */
   #focused: bool = false;
 
-  constructor(choice: Choice, skin: Computed<Skin>, chosen: Computed<Set<string>>, look: Look) {
+  constructor(choice: Choice, skin: Computed<Skin>, chosen: Computed<Marked>, look: Look) {
     [this.choice, this.#skin, this.#chosen, this.look] = [choice, skin, chosen, look];
   }
 
@@ -309,7 +348,8 @@ class Drawing {
   }
 
   isChosen(name: string): bool {
-    return this.#chosen.value.has(name);
+    const { all, keys } = this.#chosen.value;
+    return keys.has(name) !== all;
   }
 
   lineOf(chosen: bool, meant: bool): Style {
@@ -435,25 +475,25 @@ const Fast = component<{ drawing: Drawing; name: string; base: Style }>(
   { name: "Table fixed cells" },
 );
 
-type UntypedProps = LookProps & Define.Model<string[]> & {
+type UntypedProps = LookProps & Define.Model<TableChosen> & {
   rows: Rows;
   grid: (d: Drawing) => Element;
-  onValueChange?: (keys: string[]) => void;
+  onValueChange?: (chosen: TableChosen) => void;
 };
 
 const Untyped = component<UntypedProps>(
   ({ props }) => {
     const skin = useSkin();
-    const own = signal<string[]>([]);
-    const read = (): string[] => props.model?.value ?? own.value;
-    const choice = new Choice(read, (keys) => {
+    const own = signal<Held>(new Held({ all: false, keys: [] }));
+    const read = (): TableChosen => props.model?.value ?? own.value.value;
+    const choice = new Choice(read, (chosen) => {
       const model = props.model;
       if (model === undefined) {
-        own.value = keys;
+        own.value = new Held(chosen);
       } else {
-        model.value = keys;
+        model.value = chosen;
       }
-      props.onValueChange?.(keys);
+      props.onValueChange?.(chosen);
     });
     const lookNow = (): Look => ({
       theme: skin.value.theme,
@@ -461,7 +501,7 @@ const Untyped = component<UntypedProps>(
       variant: "soft",
       size: props.size ?? "md",
     });
-    const drawing = new Drawing(choice, skin, computed(() => new Set(read())), lookNow());
+    const drawing = new Drawing(choice, skin, computed(() => new Marked(read())), lookNow());
     return () => {
       drawing.look = lookNow();
       choice.rows = props.rows;
