@@ -1,0 +1,230 @@
+// scene3d tests (internal): all that comes from a surface towards the eye (`light_from` in packages/scene3d/src/shader.velt), as a
+// function in Velt: the sky, the loop over the lamps of a pixel's cell, and their shadows. A trial, never merged.
+
+import {
+  CompareSampler,
+  DepthTexture2DArray,
+  fract,
+  gpu,
+  gpuCode,
+  GpuCode,
+  Mat4f,
+  Sampler,
+  Texture2D,
+  TextureCube,
+  Vec2f,
+  vec2f,
+  Vec3f,
+  vec3f,
+  Vec4f,
+  vec4f,
+} from "velt/gpu";
+import { fifth, squared, unhidden } from "../src/sampling";
+import { Surface } from "../src/lib";
+import { Shadow, spotReaches, sunReaches } from "./depths";
+
+const PI: f32 = 3.14159265;
+// (lamps.velt has them as i64, which a function for a card can't read.)
+const COLUMNS: u32 = 24;
+const ROWS: u32 = 16;
+const SLICES: u32 = 48;
+const CELLS: u32 = 18432;
+
+export struct View {
+  readonly toClip: Mat4f;
+  readonly lens: Mat4f;
+  readonly eye: Vec4f;
+  readonly lights: f32;
+  readonly levels: f32;
+  readonly exposure: f32;
+  readonly lamps: f32;
+  readonly ahead: Vec4f;
+  readonly cells: Vec4f;
+  readonly air: Vec4f;
+  readonly fog: Vec4f;
+  readonly tints: Mat4f;
+}
+
+export struct Light {
+  readonly at: Vec3f;
+  readonly end: f32;
+  readonly color: Vec3f;
+  readonly kind: f32;
+  readonly back: Vec4f;
+  readonly slope: f32;
+  readonly start: f32;
+  readonly shadow: f32;
+  readonly spare: f32;
+}
+
+struct Side {
+  readonly normal: Vec3f;
+  readonly toward: Vec3f;
+  readonly nov: f32;
+  readonly a: f32;
+  readonly f0: Vec3f;
+  readonly many: Vec3f;
+  readonly share: Vec3f;
+  readonly inside: Vec3f;
+}
+
+function mirrors(a: f32, noh: f32): f32 {
+  const k = a / (1.0 - noh * noh + noh * noh * a * a);
+  return k * k / PI;
+}
+
+function surfaceOf(
+  n: Vec3f,
+  v: Vec3f,
+  color: Vec3f,
+  metal: f32,
+  roughness: f32,
+  split: Vec2f,
+): Side {
+  const f0 = vec3f(0.04).mix(color, metal);
+  const many = f0 * (1.0 / Math.max(split.x + split.y, 1e-3) - 1.0) + 1.0;
+  const share = ((f0 * split.x + split.y) * many).min(vec3f(1.0));
+  const inside = color * (1.0 - metal) * (vec3f(1.0) - share);
+  return {
+    normal: n,
+    toward: v,
+    nov: Math.max(n.dot(v), 1e-4),
+    a: squared(roughness),
+    f0,
+    many,
+    share,
+    inside,
+  };
+}
+
+function clamped(x: f32): f32 {
+  return Math.min(Math.max(x, 0.0), 1.0);
+}
+
+function thrown(s: Side, l: Vec3f, shine: f32): Vec3f {
+  const nol = s.normal.dot(l);
+  const h = (l + s.toward).normalize();
+  const f = s.f0 + (vec3f(1.0) - s.f0) * fifth(1.0 - clamped(s.toward.dot(h)));
+  const mirror = f * mirrors(s.a, clamped(s.normal.dot(h))) * unhidden(s.a, s.nov, nol) * s.many;
+  return (s.inside / PI + mirror * shine) * nol;
+}
+
+function litBy(
+  view: View,
+  light: Light,
+  shadows: readonly Shadow[],
+  sunMaps: DepthTexture2DArray,
+  spotMaps: DepthTexture2DArray,
+  nearer: CompareSampler,
+  s: Side,
+  at: Vec3f,
+  n: Vec3f,
+): Vec3f {
+  if (light.end < 0.0) {
+    const to = light.back.xyz;
+    if (s.normal.dot(to) <= 0.0) {
+      return vec3f(0.0);
+    }
+    let reach: f32 = 1.0;
+    if (light.shadow === 1.0) {
+      reach = sunReaches(shadows, sunMaps, nearer, at, n);
+    }
+    if (fract(view.lights) > 0.0) {
+      return s.inside / PI * s.normal.dot(to) * light.color * reach;
+    }
+    return thrown(s, to, 1.0 - 2.0 * fract(light.kind)) * light.color * reach;
+  }
+  const d = light.at - at;
+  const far = d.dot(d);
+  const past = far * light.end * light.end;
+  if (past >= 1.0) {
+    return vec3f(0.0);
+  }
+  const to = d / Math.sqrt(Math.max(far, 1e-12));
+  const nol = s.normal.dot(to);
+  if (nol <= 0.0) {
+    return vec3f(0.0);
+  }
+  const left = clamped(1.0 - past * past);
+  let reach: f32 = left * left / Math.max(far, 1e-4);
+  if (light.kind >= 2.0) {
+    const off = to - light.back.xyz;
+    const cone = clamped(light.start - 0.5 * off.dot(off) * light.slope);
+    reach *= cone * cone;
+    if (reach <= 0.0) {
+      return vec3f(0.0);
+    }
+  }
+  if (light.shadow > 1.0) {
+    const number = light.shadow as u32;
+    reach *= spotReaches(shadows, number - 1, spotMaps, nearer, (number as i32) - 2, at, n, to);
+  }
+  if (fract(light.kind) > 0.0) {
+    return s.inside / PI * nol * light.color * reach;
+  }
+  return thrown(s, to, 1.0) * light.color * reach;
+}
+
+/** The number of the cell that a pixel's place is in. */
+function cellOf(view: View, pixel: Vec2f, at: Vec3f): u32 {
+  const depth = view.ahead.xyz.dot(at) + view.ahead.w;
+  const along = view.eye.w === 1.0 ? Math.log2(Math.max(depth, 1e-30)) : depth;
+  const slice = Math.min(Math.max(along * view.cells.z + view.cells.w, 0.0), 47.0) as u32;
+  const tile = pixel * view.cells.xy;
+  const x = Math.min(tile.x, 23.0) as u32;
+  const y = Math.min(tile.y, 15.0) as u32;
+  return (slice * ROWS + y) * COLUMNS + x;
+}
+
+@gpu
+export function lightFrom(
+  views: readonly View[],
+  lights: readonly Light[],
+  cells: readonly u32[],
+  shadows: readonly Shadow[],
+  sunMaps: DepthTexture2DArray,
+  spotMaps: DepthTexture2DArray,
+  nearer: CompareSampler,
+  mirrored: TextureCube,
+  scattered: TextureCube,
+  split: Texture2D,
+  smoothly: Sampler,
+  l: Surface,
+  flatN: Vec3f,
+  bend: f32,
+  v: Vec3f,
+  at: Vec3f,
+  pixel: Vec2f,
+): Vec4f {
+  const view = views[0];
+  const roughness = Math.min(Math.max(l.roughness, 0.045) + bend, 1.0);
+  const n = l.normal;
+  const nov = clamped(n.dot(v));
+  const s = surfaceOf(
+    n,
+    v,
+    l.color.xyz,
+    l.metalness,
+    roughness,
+    split.sampleLevel(smoothly, vec2f(nov, roughness), 0.0).xy,
+  );
+  const around = (view.tints * scattered.sampleLevel(smoothly, n, 0.0)).xyz;
+  const back =
+    (view.tints * mirrored.sampleLevel(smoothly, (-v).reflect(n), roughness * view.levels)).xyz;
+  let light = (s.inside * around + s.share * back) * l.occlusion + l.emissive;
+  const forAll = view.lights as u32;
+  let first: u32 = 0;
+  let count = forAll;
+  if (view.lamps === 1.0) {
+    const cell = cellOf(view, pixel, at);
+    first = cells[cell];
+    count += cells[cell + 1] - first;
+  }
+  for (let i: u32 = 0; i < count; i++) {
+    const number = cells[i < forAll ? CELLS + 1 + i : first + i - forAll];
+    light += litBy(view, lights[number], shadows, sunMaps, spotMaps, nearer, s, at, flatN);
+  }
+  return vec4f(light, count as f32);
+}
+
+export const LIGHT_FROM: GpuCode<typeof lightFrom> = gpuCode(lightFrom);

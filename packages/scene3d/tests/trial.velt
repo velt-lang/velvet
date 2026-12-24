@@ -1,0 +1,161 @@
+// scene3d tests (internal): what the trials of a newer Velt share: a function of Velt's with what a library writes around it,
+// drawn, and compared with our own text. Never merged.
+
+import { readFileSync } from "velt/fs";
+import {
+  gpuBlock,
+  gpuUniformArray,
+  GpuCode,
+  GpuItem,
+  GpuLoop,
+  GpuParam,
+  vec4f,
+  Vec4f,
+} from "velt/gpu";
+import { Blend, Format, Pass, Pipeline, Resource, Texture, TextureUse } from "velvet-gpu";
+import { expect } from "velt/test";
+
+/** The template that begins after `mark` in a file of ours. */
+export function ours(file: string, mark: string): string {
+  const all = readFileSync(file);
+  const from = (all.indexOf(mark) as i64) + (mark.length as i64);
+  return all
+    .slice(from, all.indexOf("`;", from))
+    .replaceAll("\\`", "`")
+    .replace("${RANGE.toFixed(1)}", "24.0");
+}
+
+export type Text = {
+  name: string;
+  symbol: string;
+  params: readonly GpuParam[];
+  items: readonly GpuItem[];
+  loop: GpuLoop | null;
+  pixelOnly: bool;
+};
+
+export function textOf<F>(c: GpuCode<F>): Text {
+  const { name, symbol, params, items, loop, pixelOnly } = c;
+  return { name, symbol, params, items, loop, pixelOnly };
+}
+
+/** The `f32` with the bits of a small whole number: a buffer of values takes only those. */
+export function bitsOf(n: u32): f32 {
+  return new Float32Array(new Uint32Array([n]).buffer)[0] as f32;
+}
+
+/** What stands round a function, all in group 0; the call; and what has to be bound, the block of values first. */
+export function around(
+  code: Text,
+  given: Record<string, string>,
+  uniform: Record<string, u32> = {},
+): [string, string, GpuParam[]] {
+  const free = code.params.filter((p) => p.kind !== "value");
+  const b = gpuBlock(code.params.filter((p) => p.kind === "value" && given[p.name] === undefined));
+  const first = b.size > 0 ? 1 : 0;
+  const lines = free.map((p, i) => {
+    const at = `@group(0) @binding(${i + first})`;
+    const many = uniform[p.name];
+    if (many !== undefined) {
+      return `${at} var<uniform> ${p.symbol}: ${gpuUniformArray(p, many)};`;
+    }
+    return p.kind === "buffer"
+      ? `${at} var<storage, read> ${p.symbol}: array<${p.type.stored}>;`
+      : `${at} var ${p.symbol}: ${p.type.name.replace("{format}", "rgba16float")};`;
+  });
+  if (b.size > 0) {
+    lines.push(
+      `struct Block {\n${b.members}}`,
+      "@group(0) @binding(0) var<uniform> gpu_block: Block;",
+    );
+  }
+  const values = code.params
+    .filter((p) => p.kind === "value")
+    .map((p) => given[p.name] ?? (b.fields.find((f) => f.param.name === p.name)?.value ?? ""));
+  const loop = code.loop;
+  if (loop !== null) {
+    values.push("id.x", "id.y");
+    if (loop.layer !== null) {
+      values.push("id.z");
+    }
+  }
+  lines.push(...code.items.map((i) => i.text));
+  return [lines.join("\n"), `${code.symbol}(${values.join(", ")})`, free];
+}
+
+export function apart(a: readonly f32[], b: readonly f32[]): [f64, i64] {
+  let [most, count]: [f64, i64] = [0.0, 0];
+  for (let i: i64 = 0; i < a.length; i++) {
+    const off = Math.abs((a[i] as f64) - (b[i] as f64));
+    most = off > most || off !== off ? off : most;
+    count += off === 0.0 ? 0 : 1;
+  }
+  return [most, count];
+}
+
+export async function drawn(
+  text: string,
+  fragment: string,
+  bound: Resource[],
+  w: i32,
+  h: i32,
+): Promise<f32[]> {
+  const target = Texture.create(w, h, Format.Rgba32f, TextureUse.Target | TextureUse.Read);
+  const p = Pipeline.render(text, {
+    format: Format.Rgba32f,
+    blend: Blend.None,
+    name: "wishes",
+    fragment,
+  });
+  const b = p.bind(0, bound);
+  const pass = new Pass({ color: target, clear: { r: 0.0, g: 0.0, b: 0.0, a: 0.0 } });
+  pass.pipeline(p);
+  pass.bind(0, b);
+  pass.draw(3);
+  pass.end();
+  const seen = await target.readFloatsAsync();
+  target.dispose();
+  return seen;
+}
+
+export function same(name: string, own: f32[], theirs: f32[], within: f64): void {
+  const [most, count] = apart(own, theirs);
+  const some = own.filter((v) => v !== 0.0).length;
+  console.log(
+    `${name}: ${count} of ${own.length} numbers differ (${some} aren't 0), farthest ${most}`,
+  );
+  expect(most <= within ? "" : `${name}: ${most}`).toBe("");
+  expect(some * 10 > own.length).toBe(true);
+}
+
+export const floats = (all: Vec4f[]): f32[] => all.flatMap((v) => [v.x, v.y, v.z, v.w]);
+
+export const VS = `
+@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+  return vec4f(vec2f(f32((i << 1u) & 2u), f32(i & 2u)) * 2.0 - 1.0, 0.0, 1.0);
+}`;
+
+export function bytes(w: i32, h: i32, seed: u32): u8[] {
+  const all: u8[] = [];
+  let noise = seed;
+  for (let y: i32 = 0; y < h; y++) {
+    for (let x: i32 = 0; x < w; x++) {
+      for (let k: i32 = 0; k < 4; k++) {
+        noise = noise * 1664525 + 1013904223;
+        const wave =
+          128.0 + 90.0 * Math.sin((x as f64) * 0.4 + (k as f64)) * Math.cos((y as f64) * 0.3);
+        all.push(Math.min(Math.max(wave + ((noise >> 26) as f64) - 32.0, 0.0), 255.0) as u8);
+      }
+    }
+  }
+  return all;
+}
+
+export const colours = (b: u8[]): Vec4f[] => {
+  const all: Vec4f[] = [];
+  for (let i: i64 = 0; i < b.length; i += 4) {
+    const c = (k: i64): f32 => (b[i + k] as f32) / 255.0;
+    all.push(vec4f(c(0), c(1), c(2), c(3)));
+  }
+  return all;
+};

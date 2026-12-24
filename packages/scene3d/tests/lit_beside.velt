@@ -1,0 +1,291 @@
+// scene3d tests (internal): the engine's own light on a surface, sky, lamps and shadows, and the same in Velt, as shaders that
+// fill a picture over the same tables. A trial, never merged.
+
+import { vec4f, Vec4f } from "velt/gpu";
+import {
+  Buffer,
+  BufferUse,
+  Compare,
+  ComputePass,
+  Format,
+  GpuFunction,
+  Pass,
+  Pipeline,
+  Resource,
+  Sampler,
+  Shape,
+  Texture,
+  TextureUse,
+} from "velvet-gpu";
+import { rgb } from "../src/color";
+import { MIRROR, SCATTER, skyLight, SPLIT } from "../src/sampling";
+import { shaderParts, surfaceShader } from "../src/shader";
+import { Sky } from "../src/sky";
+import { vec3 } from "../src/lib";
+import { LIGHT_FROM } from "./lit";
+import { around, floats, textOf, VS } from "./trial";
+
+const SIDE: i32 = 64;
+const COLUMNS: i64 = 24;
+const ROWS: i64 = 16;
+const CELLS: i64 = 18432;
+
+function depths(layers: string[]): Texture {
+  const n = layers.length as i32;
+  const use = TextureUse.Target | TextureUse.Sampled;
+  const map = Texture.make({
+    width: SIDE,
+    height: SIDE,
+    format: Format.Depth32f,
+    layers: n,
+    shape: Shape.Array,
+    use,
+  });
+  for (let i: i32 = 0; i < n; i++) {
+    const p = Pipeline.render(`${VS}
+@fragment fn fs(@builtin(position) pos: vec4f) -> @builtin(frag_depth) f32 { let uv = pos.xy / ${SIDE}.0; return ${layers[i]}; }`, { fragment: "fs", format: Format.None, depthFormat: Format.Depth32f, depthCompare: Compare.Always, depthWrite: true, name: "depths" });
+    const pass = new Pass({ depth: map.view({ layer: i }), clearDepth: 1.0 });
+    pass.pipeline(p);
+    pass.draw(3);
+    pass.end();
+  }
+  return map;
+}
+
+function uniform(all: f32[], use: i32 = BufferUse.Uniform): Buffer {
+  const b = new Buffer((all.length as i64) * 4, use);
+  b.write(all);
+  return b;
+}
+
+const v = (a: f64, b: f64, c: f64, d: f64): Vec4f => vec4f(a as f32, b as f32, c as f32, d as f32);
+
+/** Two shadows: the sun's, whose four maps are in one another, and a spot's. */
+function shadowed(): f32[] {
+  const map = (half: f64): Vec4f => v(0.1, -0.1, 1.0 / half, 2.0 * half / (SIDE as f64));
+  const [deep, zero] = [v(-2.0, 0.25, 0.0, 0.0), v(0.0, 0.0, 0.0, 0.0)];
+  return floats([
+    v(1.0, 0.0, 0.0, 0.6),
+    v(0.0, 1.0, 0.0, 0.0),
+    v(0.0, 0.0, 1.0, 0.0),
+    zero,
+    map(0.8),
+    deep,
+    map(1.5),
+    deep,
+    map(2.2),
+    deep,
+    map(2.9),
+    deep,
+    v(1.6, 0.0, 0.0, 0.0),
+    v(0.0, 1.6, 0.0, 0.0),
+    v(0.0, 0.0, -2.0, 5.0),
+    v(0.0, 0.0, -1.0, 5.0),
+    v(2.0 / 1.6 / (SIDE as f64), 0.6, 0.0, 0.0),
+    zero,
+    zero,
+    zero,
+    zero,
+    zero,
+    zero,
+    zero,
+  ]);
+}
+
+/** A sun and a spot that throw shadows, for all; then lamps of each kind, near what is lit. */
+function lit(lamps: i64): f32[] {
+  const all: f32[] = [];
+  const add = (at: f64[], end: f64, color: f64[], kind: f64, back: f64[], rest: f64[]): void => {
+    all.push(...[...at, end, ...color, kind, ...back, 0.0, ...rest, 0.0].map((x) => x as f32));
+  };
+  add([0.0, 0.0, 0.0], -1.0, [2.0, 1.8, 1.5], 0.0, [0.0, 0.0, 1.0], [0.0, 0.0, 1.0]);
+  add([0.0, 0.0, 5.0], 0.1, [9.0, 12.0, 20.0], 2.0, [0.0, 0.0, 1.0], [10.0, 1.2, 2.0]);
+  for (let i: i64 = 0; i < lamps; i++) {
+    const [x, y] = [((i * 37) % 60) as f64 / 10.0 - 3.0, ((i * 23) % 60) as f64 / 10.0 - 3.0];
+    const kind = [1.0, 2.0, 1.5, 2.5][i % 4];
+    const color = [1.0 + ((i % 3) as f64), 1.0 + ((i % 5) as f64) * 0.5, 2.0];
+    add([x, y, 0.9 + ((i % 7) as f64) * 0.1], 0.4, color, kind, [0.6, 0.0, 0.8], [4.0, 1.1, 0.0]);
+  }
+  return all;
+}
+
+/** What a pixel asks: the same in both languages. Bumps, so that \`n\` isn't \`flat_n\`. */
+const placeIn = (w: i32, h: i32): string => `
+  let u = pos.xy / vec2f(${w}.0, ${h}.0) * 2.0 - 1.0;
+  let at = vec3f(u * 3.0, 0.3 + 0.2 * u.x * u.y);
+  let flat_n = normalize(vec3f(u.y * 0.6, u.x * 0.4, 1.0));
+  let n = normalize(flat_n + vec3f(0.3 * sin(u.x * 20.0), 0.2 * cos(u.y * 17.0), 0.0));
+  let v = normalize(vec3f(1.0, 0.5, 5.0) - at);
+  let color = vec4f(0.5 + 0.5 * sin(u.x * 5.0), 0.6, 0.5 + 0.4 * cos(u.y * 4.0), 1.0);
+  let metal = step(0.0, sin(u.x * 11.0));
+  let rough = 0.5 + 0.5 * sin(u.y * 9.0);`;
+
+const SURFACE = "color, metal, rough, vec3f(0.01, 0.02, 0.03), n, 0.8";
+
+/** What each pixel is lit by: our text, Velt's function, and what both are bound to. */
+export type Beside = { own: string; theirs: string; bound: Resource[] };
+
+export function beside(w: i32, h: i32): Beside {
+  const PLACE = placeIn(w, h);
+  shaderParts();
+  const maps = depths(
+    [0, 1, 2, 3].map((i) => `0.58 + 0.${i + 1} * 0.2 * sin(uv.x * 9.0) * cos(uv.y * 7.0)`),
+  );
+  const spots = depths(["0.93 + 0.04 * sin(uv.x * 11.0 + uv.y * 5.0)"]);
+  const sky = new Sky({ zenith: rgb(0x3060c0), horizon: rgb(0xe0c0a0), sun: vec3(0.5, 0.4, -0.7) });
+  const use = TextureUse.Storage | TextureUse.Sampled;
+  const cube = (side: i32, mips: i32): Texture => Texture.make({
+    width: side,
+    height: side,
+    format: Format.Rgba16f,
+    shape: Shape.Cube,
+    mips,
+    use,
+  });
+  const [mirrored, scattered] = [cube(32, 4), cube(8, 1)];
+  const mirror = new GpuFunction(MIRROR, { format: Format.Rgba16f });
+  for (let mip: i32 = 0; mip < 4; mip++) {
+    const into = mirrored.view({ mip, layers: 6, shape: Shape.Array });
+    mirror.run([into, skyLight(sky.data), (mip as f32) / 3.0]);
+  }
+  new GpuFunction(SCATTER, { format: Format.Rgba16f }).run([
+    scattered.view({ layers: 6, shape: Shape.Array }),
+    skyLight(sky.data),
+  ]);
+  const split = Texture.create(64, 64, Format.Rgba16f, use);
+  new GpuFunction(SPLIT, { format: Format.Rgba16f }).run([split]);
+
+  const [LAMPS, EACH]: i64[] = [200, 24];
+  const lights = uniform(lit(LAMPS), BufferUse.Storage);
+  // Each cell has other lamps, up to EACH; the first two lights are everybody's.
+  const many = (c: i64): i64 => (c * 7) % (EACH + 1);
+  const cells: u32[] = [];
+  let next = CELLS + 3;
+  for (let c: i64 = 0; c < CELLS; c++) {
+    cells.push(next as u32);
+    next += many(c);
+  }
+  cells.push(next as u32, 0, 1);
+  for (let c: i64 = 0; c < CELLS; c++) {
+    for (let k: i64 = 0; k < many(c); k++) {
+      cells.push((2 + (c + k * 13) % LAMPS) as u32);
+    }
+  }
+  const listed = new Buffer((cells.length as i64) * 4, BufferUse.Storage);
+  listed.writeU32(cells);
+  const zero = v(0.0, 0.0, 0.0, 0.0);
+  const tints = [
+    v(0.05, 0.1, 0.3, 0.0),
+    v(0.6, 0.5, 0.4, 0.0),
+    v(0.1, 0.1, 0.08, 0.0),
+    v(1.0, 0.8, 0.5, 0.0),
+  ];
+  const cellsBy = v((COLUMNS as f64) / (w as f64), (ROWS as f64) / (h as f64), 60.0, -110.0);
+  const view = floats([
+    zero,
+    zero,
+    zero,
+    zero,
+    zero,
+    zero,
+    zero,
+    zero,
+    v(1.0, 0.5, 5.0, 1.0),
+    v(2.0, 3.0, 1.0, 1.0),
+    v(0.0, 0.0, -1.0, 5.0),
+    cellsBy,
+    zero,
+    zero,
+    ...tints,
+  ]);
+  const smoothly = new Sampler({ linear: true });
+  const nearer = new Sampler({ linear: true, compare: Compare.LessEqual });
+  const shadows = shadowed();
+  // Our own: the part of the surfaces' shader that needs no more than these.
+  const all = surfaceShader(0, 1);
+  const cut = (from: string, to: string): string => {
+    const at = all.indexOf(from) as i64;
+    return all.slice(at, all.indexOf(to, at));
+  };
+  const own = `
+#include "scene3d/brdf"
+#include "scene3d/tables"
+@group(0) @binding(0) var<uniform> view: View;
+@group(0) @binding(1) var<storage, read> lights: array<Light>;
+@group(0) @binding(2) var<storage, read> cells: array<u32>;
+@group(0) @binding(3) var<uniform> shadows: array<Shadow, 2>;
+@group(0) @binding(4) var sun_maps: texture_depth_2d_array;
+@group(0) @binding(5) var spot_maps: texture_depth_2d_array;
+@group(0) @binding(6) var nearer: sampler_comparison;
+@group(0) @binding(7) var mirrored: texture_cube<f32>;
+@group(0) @binding(8) var scattered: texture_cube<f32>;
+@group(0) @binding(9) var split: texture_2d<f32>;
+@group(0) @binding(10) var smoothly: sampler;
+#include "scene3d/shade"
+#include "scene3d/around"
+${cut("// What its shadow leaves of it.", "fn object_of")}
+${cut("// All that comes from a surface", "  return light;")}  return light;
+}
+${VS}
+@fragment fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f { ${PLACE}
+  let cell = cell_of(pos.xy, at);
+  return vec4f(light_from(Surface(${SURFACE}), flat_n, 0.05, v, at, pos.xy), f32(2u + cells[cell + 1u] - cells[cell]));
+}`;
+  const params = LIGHT_FROM.params;
+  const surface = params.find((p) => p.name === "l")?.type;
+  if (surface === undefined) {
+    throw new Error("no surface");
+  }
+  const values: Record<string, string> = {
+    color: "color",
+    metalness: "metal",
+    roughness: "rough",
+    emissive: "vec3f(0.01, 0.02, 0.03)",
+    normal: "n",
+    occlusion: "0.8",
+  };
+  const made = surface.fields.map((f) => {
+    const e = values[f.name] ?? "";
+    return f.type.stored === "velt_vec3f"
+      ? `velt_store3(${e})`
+      : f.type.stored === "velt_vec4f" ? `velt_store4(${e})` : e;
+  });
+  const given: Record<string, string> = {
+    l: `${surface.name}(${made.join(", ")})`,
+    flatN: "flat_n",
+    bend: "0.05",
+    v: "v",
+    at: "at",
+    pixel: "pos.xy",
+  };
+  const [more, call] = around(textOf(LIGHT_FROM), given, { views: 1, shadows: 2 });
+  const stores = ["velt_store3", "velt_store4"]
+    .map((name) => {
+      const n = name.slice(-1);
+      const letters = n === "3" ? "v.x, v.y, v.z" : "v.x, v.y, v.z, v.w";
+      return made.join().includes(name) && !more.includes(`fn ${name}(`)
+        ? `fn ${name}(v: vec${n}f) -> velt_vec${n}f { return velt_vec${n}f(${letters}); }`
+        : "";
+    })
+    .join("\n");
+  const theirs = `${more}
+${stores}
+${VS}
+@fragment fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f { ${PLACE}
+  return ${call};
+}`;
+  const bound: Resource[] = [
+    uniform(view),
+    lights,
+    listed,
+    uniform(shadows),
+    maps,
+    spots,
+    nearer,
+    mirrored,
+    scattered,
+    split,
+    smoothly,
+  ];
+  return { own, theirs, bound };
+}
