@@ -37,3 +37,7 @@ Written as in SignalX (https://github.com/signalxjs/core): setup returns `() => 
 ## Style
 - Every file starts with a comment: its package, `(internal)` when not exported, and what it is.
 - Comments say why, or what a caller must know. British spelling in prose.
+- A source file aims for fewer than 400 lines and has 800 at most, a test 1000 (`scripts/file-sizes.pl`; the files over that are in
+  `scripts/long-files.txt`, a list that only gets shorter). Past that, split it by concern.
+- One concern for each file, named after what it does, never `utils`, `misc` or `helpers`; at most one exported class, with its
+  small companions, is the aim. Functions aim for fewer than 60 lines. No dead or commented-out code.
