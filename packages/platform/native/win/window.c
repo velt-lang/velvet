@@ -34,6 +34,7 @@ static LRESULT CALLBACK proc(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
   vui_window *w = vui_win_from(hwnd);
   if (!w) return DefWindowProcW(hwnd, m, wp, lp);
   LRESULT result = 0;
+  if (m == WM_GETOBJECT && uia_message(w, hwnd, wp, lp, &result)) return result;
   if (m == WM_NCHITTEST && (w->flags & VUI_WINDOW_CLEAR)) return vui_clear_part(w, lp);
   if (vui_title_message(w, m, wp, lp, &result) || vui_text_message(w, m, wp, lp, &result) ||
       vui_input_message(w, m, wp, lp, &result) || vui_touch_message(w, m, wp))

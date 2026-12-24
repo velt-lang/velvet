@@ -36,8 +36,9 @@ import {
   Sheet,
 } from "./group";
 import { Image, ImageOptions, placeOf } from "./image";
+import { empty } from "./list";
 import { inverse, longerOf, Matrix, reachOf, soundOf } from "./matrix";
-import { Spaces } from "./space";
+import { Shown, Spaces } from "./space";
 
 /** Numbers an item takes in the buffer (shader.velt `Item`). */
 export const INSTANCE: i64 = 24;
@@ -131,8 +132,11 @@ export class Scene {
   /** The items that changed since, one after the other. */
   readonly changed: i64[] = [];
   /** The groups from number 1 on, and the textures their layers are in: after `finish`. */
-  groups: Group[] = [];
-  sheets: Sheet[] = [];
+  readonly groups: Group[] = [];
+  readonly sheets: Sheet[] = [];
+  /** Those there were in any picture so far, the ones of now first: used again. */
+  readonly #groups: Group[] = [];
+  readonly #sheets: Sheet[] = [];
   #count: i64 = 0;
   #first: i64 = 0;
   /** What the items since `#first` need: a texture, sets of the atlas's pages. */
@@ -158,8 +162,8 @@ export class Scene {
   /** Where a gradient's stops are, while they are written. */
   readonly #stops: f64[] = [];
   /** The groups not ended yet. */
-  #open: i64[] = [];
-  #blobs: Blob[] = [];
+  readonly #open: i64[] = [];
+  readonly #blobs: Blob[] = [];
   /** A text's glyphs are painted now: they count as one thing; and one of them was noted already. */
   #writing: bool = false;
   #joined: bool = false;
@@ -213,7 +217,7 @@ export class Scene {
   #empty(scale: f64): void {
     this.data.length = 0;
     this.more.length = 0;
-    this.batches.length = 0;
+    empty(this.batches);
     this.changed.length = 0;
     this.version += 1;
     this.#count = 0;
@@ -227,12 +231,10 @@ export class Scene {
     this.#places.length = 0;
     this.#set({ ...NO_PLACE, scale, clip: this.#window, cull: this.#window });
     this.#spaces.begin();
-    if (this.groups.length > 0) {
-      this.groups = [];
-      this.sheets = [];
-      this.#open = [];
-      this.#blobs = [];
-    }
+    empty(this.groups);
+    empty(this.sheets);
+    this.#open.length = 0;
+    this.#blobs.length = 0;
   }
 
   #set(p: Place): void {
@@ -277,10 +279,10 @@ export class Scene {
     const groups = this.groups;
     if (groups.length > 0) {
       regions(groups, this.#blobs, spaces);
-      this.sheets = arrange(groups, this.#window.right);
+      arrange(groups, this.#window.right, this.sheets, this.#sheets);
       this.#pictures();
     }
-    spaces.write(this.more, (target) => {
+    spaces.write(this.more, (target): Shown => {
       const g = groups[target];
       return { x: g.x - g.region.left, y: g.y - g.region.top, region: g.region };
     });
@@ -301,14 +303,15 @@ export class Scene {
         const r = g.region;
         const at = g.item * INSTANCE;
         // One that can't be seen is far away: other items are drawn with it.
-        const now: f64[] =
-          isEmpty(r) ? [-1e6, -1e6, 0.0, 0.0] : [r.left, r.top, r.right - r.left, r.bottom - r.top];
-        let other = false;
-        for (let k: i64 = 0; k < 4; k++) {
-          other = other || d[at + k] !== now[k] as f32;
-          d[at + k] = now[k] as f32;
-        }
-        if (other) {
+        const none = isEmpty(r);
+        const [x, y] = [(none ? -1e6 : r.left) as f32, (none ? -1e6 : r.top) as f32];
+        const w = (none ? 0.0 : r.right - r.left) as f32;
+        const h = (none ? 0.0 : r.bottom - r.top) as f32;
+        if (d[at] !== x || d[at + 1] !== y || d[at + 2] !== w || d[at + 3] !== h) {
+          d[at] = x;
+          d[at + 1] = y;
+          d[at + 2] = w;
+          d[at + 3] = h;
           this.changed.push(g.item);
         }
         // The rest (where it is in its texture) is the renderer's.
@@ -450,7 +453,7 @@ export class Scene {
   pushGroup(options: GroupOptions): i64 {
     if (this.groups.length === 0) {
       // Numbers start at 1.
-      this.groups.push(new Group(0, 0, EVERYWHERE, 1.0, 0.0, null, 0, 0, 0));
+      this.#group().begin(0, 0, EVERYWHERE, 1.0, 0.0, null, 0, 0, 0);
     }
     this.#save();
     if (this.#live) {
@@ -466,6 +469,7 @@ export class Scene {
     }
     const clip = this.#clip;
     const number: i64 = this.groups.length;
+    const group = this.#group();
     let backdrop: Backdrop | null = null;
     const b = options.behind;
     if (b !== undefined) {
@@ -473,7 +477,8 @@ export class Scene {
       const [l, t, w, h] = [p.x, p.y, p.width, p.height];
       const edges: Clip = { left: l, top: t, right: l + w, bottom: t + h };
       if (w > 0.0 && h > 0.0) {
-        backdrop = new Backdrop(0, edges, (this.more.length as i64) / 4, b, this.#s);
+        backdrop = group.glass;
+        backdrop.begin(0, edges, (this.more.length as i64) / 4, b, this.#s);
         this.more.push(0.0, 0.0, 0.0, 0.0);
         this.more.push(1.0, backdrop.brightness as f32, backdrop.saturate as f32, 0.0);
         this.more.push(0.0, 0.0, 0.0, 0.0);
@@ -493,7 +498,7 @@ export class Scene {
       this.#clip = EVERYWHERE;
       this.#cull = both(grown(this.#cull, blur * REACH), EVERYWHERE);
     }
-    const group = new Group(
+    group.begin(
       space,
       outer,
       clip,
@@ -505,7 +510,6 @@ export class Scene {
       this.#blobs.length,
     );
     group.moving = options.moving ?? false;
-    this.groups.push(group);
     this.#open.push(number);
     if (backdrop !== null) {
       backdrop.space = space;
@@ -532,6 +536,17 @@ export class Scene {
       );
     }
     return number;
+  }
+
+  /** The next group of this picture, which is to `begin`. */
+  #group(): Group {
+    const n: i64 = this.groups.length;
+    if (n === this.#groups.length) {
+      this.#groups.push(new Group());
+    }
+    const g = this.#groups[n];
+    this.groups.push(g);
+    return g;
   }
 
   popGroup(): void {
@@ -584,7 +599,8 @@ export class Scene {
     this.more.push(0.0, 0.0, 0.0, 0.0);
     if (shines && !g.through) {
       this.more.push(g.opacity as f32, own.brightness as f32, own.saturate as f32, 0.0);
-      [own.brightness, own.saturate] = [1.0, 1.0];
+      own.brightness = 1.0;
+      own.saturate = 1.0;
     } else {
       this.more.push(g.opacity as f32, 1.0, 1.0, 0.0);
     }
@@ -596,11 +612,8 @@ export class Scene {
       this.#enter(g.outer);
       this.#clip = EVERYWHERE;
     }
-    // (It is no thing of its own among those the groups around it compare.)
-    const open = this.#open;
-    this.#open = [];
+    // (It has no size yet, so it is no thing of its own among those the groups around it compare.)
     this.#item(0.0, 0.0, 0.0, 0.0, WHITE, CLEAR, GROUP, 0.0, 0.0, 0.0, g.params as f64, 0.0);
-    this.#open = open;
     this.#restore("popGroup");
   }
 
@@ -630,7 +643,12 @@ export class Scene {
     // (A picture or a glass is the first of its batch.)
     const rest: Batch = { ...b, first: g.firstItem, count, picture: 0, glass: 0 };
     this.batches[at] = { ...b, count: before };
-    this.batches.splice(at + 1, 0, rest);
+    // (Not by `splice`, which gives a list.)
+    this.batches.push(rest);
+    for (let i: i64 = this.batches.length - 1; i > at + 1; i--) {
+      this.batches[i] = this.batches[i - 1];
+    }
+    this.batches[at + 1] = rest;
     g.firstBatch = at + 1;
     // Those in it that began at a later item are one further. (Else an image of `g`'s would count as one of theirs,
     // and they would be drawn anew when it is another.)

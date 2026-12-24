@@ -15,12 +15,14 @@ export out cmd
 printf '%s\n' "${names[@]}" | xargs -P "${JOBS:-3}" -I{} bash -c \
   's=$SECONDS; if scripts/limit.pl "${LIMIT:-90}" velt $cmd -p {} > "$out/{}" 2>&1; then echo "ok   $cmd {} $((SECONDS-s))s"; else echo "FAIL $cmd {} $((SECONDS-s))s"; touch "$out/failed"; fi'
 if [ -e "$out/failed" ]; then
-  for f in "$out"/*; do grep -qE 'error|FAIL|panic|limit:' "$f" 2>/dev/null && { echo "== ${f##*/}"; awk '/^FAILED/ { on = 1 } /^(ok|running|skipped|test result)/ { on = 0 } on' "$f" | cut -c1-300 | head -60; tail -n "${LINES_SHOWN:-60}" "$f"; }; done
+  for f in "$out"/*; do grep -qE 'error|FAIL|panic|limit:' "$f" 2>/dev/null && { echo "== ${f##*/}"; awk '/^FAILED/ { on = 1 } /^(ok|running|skipped|did nothing|test result)/ { on = 0 } on' "$f" | cut -c1-300 | head -60; tail -n "${LINES_SHOWN:-60}" "$f"; }; done
   exit 1
 fi
-# What was left out, and why ("skipped (why) test"): it must not count as passed.
+# What was left out, and why: "skipped (why) what" of what `velt test` didn't count, "did nothing (why) what" of a test that
+# found that out while it ran. `velt test` counts that one as passed, and here it isn't.
 for f in "$out"/*; do
   result=$(grep "test result" "$f" | tail -1) || continue
-  left=$(sed -n 's/^skipped[ :]*(\([^)]*\)).*/\1/p' "$f" | sort | uniq -c | sed 's/^ *\([0-9]*\) \(.*\)/; \1 LEFT OUT: \2/' | tr -d '\n')
+  left=$(sed -n -E 's/^(skipped|did nothing) \(([^)]*)\).*/\2/p' "$f" | sort | uniq -c | sed 's/^ *\([0-9]*\) \(.*\)/; \1 LEFT OUT: \2/' | tr -d '\n')
+  result=$(N=$(grep -c '^did nothing (' "$f") perl -pe 's/(\d+)(?= passed)/$1 - $ENV{N}/e' <<< "$result")
   echo "${f##*/}: ${result#test result: }$left"
 done
