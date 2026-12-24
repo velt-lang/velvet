@@ -1,6 +1,6 @@
 // scene3d (internal): `Shader`, WGSL of the app's own for surfaces, and what a pipeline's text has of it.
 
-import { Buffer, checkShader, ShaderError, shaderPart, Texture } from "velvet-gpu";
+import { Buffer, checkShader, gpuLost, ShaderError, shaderPart, Texture } from "velvet-gpu";
 import { Vec3, Vec4 } from "velvet-math";
 import { Color, linear, within } from "./color";
 
@@ -150,6 +150,34 @@ fn values_of(${parameter}) -> Values {
   }
 }
 
+/** What is known of a text of the app's: it is looked at once, and a mistake stays one. */
+export class Checked {
+  #right: bool = false;
+  #wrong: Error | null = null;
+
+  /** Lets `look` find what is wrong and throws that, now and each time after. */
+  once(look: () => void): void {
+    const wrong = this.#wrong;
+    if (wrong !== null) {
+      throw wrong;
+    }
+    if (this.#right) {
+      return;
+    }
+    try {
+      look();
+    } catch (e) {
+      // (That there is no graphics card is no mistake of the text.)
+      if (e instanceof ShaderError || e instanceof TypeError) {
+        this.#wrong = e as Error;
+      }
+      throw e;
+    }
+    // (A lost graphics card finds nothing.)
+    this.#right = !gpuLost();
+  }
+}
+
 /** What the app wrote, as WGSL: which function of the shader it is, and its text. */
 type Code = { readonly what: string; readonly wgsl: string };
 
@@ -170,7 +198,8 @@ function codeOf(options: ShaderOptions): Code[] {
 
 /**
  * A kind of surface that says only what differs from ours, in WGSL. Materials are made of it (`MaterialOptions.shader`).
- * The text is checked here: what is wrong is a `ShaderError` with the line in the text it was given.
+ * No graphics card is asked for it until it is first drawn, or `check` is called: what is wrong with the text is a
+ * `ShaderError` then, with the line in the text it was given.
  */
 export class Shader {
   readonly name: string;
@@ -182,12 +211,16 @@ export class Shader {
   readonly moves: bool;
   readonly cuts: bool;
   readonly lights: bool;
+  /** Whether `vertex` asks for `place`, and for `turned`: who doesn't has nothing of them. */
+  readonly places: bool;
+  readonly turns: bool;
   readonly textures: readonly string[];
   readonly shapes: readonly string[];
   readonly buffers: readonly string[];
   readonly fields: Fields;
   #declared: string;
   #parts: string[] = [];
+  readonly #checked: Checked = new Checked();
 
   constructor(options: ShaderOptions) {
     const { name } = options;
@@ -209,11 +242,10 @@ export class Shader {
       );
     }
     this.timed = code.some((c) => readsTime(c.wgsl));
+    this.places = asks(name, code, "place");
+    this.turns = asks(name, code, "turned");
     const textures = Object.entries(options.textures ?? {});
     const buffers = Object.entries(options.buffers ?? {});
-  /** Whether `vertex` asks for `place`, and for `turned`: who doesn't has nothing of them. */
-  readonly places: bool;
-  readonly turns: bool;
     if (textures.length > 4 || buffers.length > 2) {
       throw new RangeError(`scene3d: the shader "${name}" can have 4 textures and 2 buffers`);
     }
@@ -239,15 +271,21 @@ export class Shader {
     }
     this.number = all.length as i64;
     all.push(this);
-    try {
-      checks.forEach((check) => check(this));
-    } catch (e) {
-    this.places = asks(name, code, "place");
-    this.turns = asks(name, code, "turned");
-      all.pop();
-      throw e;
-    }
     byText.set(key, this.number);
+  }
+
+  /**
+   * Throws what is wrong with its text: a `ShaderError` with the line in it. The first picture with it does so by itself,
+   * and `Renderer.prepare`; this is for a test, or a program that wants to know at its start. It opens the graphics card.
+   */
+  check(): void {
+    // One with the same text knows it already.
+    const one = all[this.number] ?? this;
+    if (one !== this) {
+      one.check();
+      return;
+    }
+    this.#checked.once(() => checks.forEach((check) => check(this)));
   }
 
   /** The WGSL it stands on, for the group `group`; with `light` if that is what it is for. */
@@ -262,7 +300,7 @@ export class Shader {
   }
 }
 
-/** What looks at a new shader: the pipelines' texts are made elsewhere (shader.velt), of this. */
+/** What looks at a shader before it is first used: the pipelines' texts are made elsewhere (shader.velt), of this. */
 const checks: ((shader: Shader) => void)[] = [];
 
 export function checkShadersWith(check: (shader: Shader) => void): void {
@@ -336,6 +374,30 @@ export function readsTime(wgsl: string): bool {
   return /\btime\b/.test(plain(wgsl));
 }
 
+/**
+ * Whether `vertex` calls our function `what`, by itself or in `functions`. One of the app's own with that name is the
+ * app's, and there is no matrix in a pixel.
+ */
+function asks(shader: string, code: readonly Code[], what: string): bool {
+  const own = new RegExp(`\\bfn\\s+${what}\\b`);
+  if (code.some((c) => own.test(plain(c.wgsl)))) {
+    return false;
+  }
+  const call = new RegExp(`(?:^|[^.\\w])${what}\\s*\\(`);
+  let found = false;
+  for (const c of code) {
+    if (call.test(plain(c.wgsl))) {
+      if (c.what === "surface" || c.what === "light" || !code.some((v) => v.what === "vertex")) {
+        throw new TypeError(
+          `scene3d: the shader "${shader}" calls \`${what}\` in \`${c.what}\`: only its \`vertex\` can, which gives it on in \`custom\``,
+        );
+      }
+      found = true;
+    }
+  }
+  return found;
+}
+
 /** What the app's text can read: the time, its values, textures and buffers. `own_all` uses each, or a pipeline had none of it. */
 function declared(
   shader: string,
@@ -374,55 +436,7 @@ function declared(
   lines.push(`fn own_all() -> f32 { return ${uses.join(" + ")}; }`);
   return lines.join("\n");
 }
-/**
- * Whether `vertex` calls our function `what`, by itself or in `functions`. One of the app's own with that name is the
- * app's, and there is no matrix in a pixel.
- */
-function asks(shader: string, code: readonly Code[], what: string): bool {
-  const own = new RegExp(`\\bfn\\s+${what}\\b`);
-  if (code.some((c) => own.test(plain(c.wgsl)))) {
-    return false;
-  }
-  const call = new RegExp(`(?:^|[^.\\w])${what}\\s*\\(`);
-  let found = false;
-  for (const c of code) {
-    if (call.test(plain(c.wgsl))) {
-      if (c.what === "surface" || c.what === "light" || !code.some((v) => v.what === "vertex")) {
-        throw new TypeError(
-          `scene3d: the shader "${shader}" calls \`${what}\` in \`${c.what}\`: only its \`vertex\` can, which gives it on in \`custom\``,
-        );
-      }
-      found = true;
-    }
-  }
-  return found;
-}
 
-
-/** What a material brings for its shader; throws when something is missing or too much. */
-export function checkGiven(
-  shader: Shader,
-  textures: Record<string, Texture>,
-  buffers: Record<string, Buffer>,
-): void {
-  for (const [what, needs, has] of [
-    ["texture", shader.textures, Object.keys(textures)],
-    ["buffer", shader.buffers, Object.keys(buffers)],
-  ] as [string, readonly string[], string[]][]) {
-    for (const name of needs) {
-      if (!has.includes(name)) {
-        throw new TypeError(
-          `scene3d: a material of the shader "${shader.name}" needs the ${what} "${name}"`,
-        );
-      }
-    }
-    for (const name of has) {
-      if (!needs.includes(name)) {
-        throw new TypeError(`scene3d: the shader "${shader.name}" has no ${what} "${name}"`);
-      }
-    }
-  }
-}
 /** What a `vertex` may ask about the object, bones and all: only in the text of a shader that does. */
 const OWN_PLACE = `
 var<private> own_rows: mat3x4f;
@@ -465,3 +479,27 @@ export function movedBy(own: Shader, at: string, n: string): string {
   custom = moved.custom;`;
 }
 
+/** What a material brings for its shader; throws when something is missing or too much. */
+export function checkGiven(
+  shader: Shader,
+  textures: Record<string, Texture>,
+  buffers: Record<string, Buffer>,
+): void {
+  for (const [what, needs, has] of [
+    ["texture", shader.textures, Object.keys(textures)],
+    ["buffer", shader.buffers, Object.keys(buffers)],
+  ] as [string, readonly string[], string[]][]) {
+    for (const name of needs) {
+      if (!has.includes(name)) {
+        throw new TypeError(
+          `scene3d: a material of the shader "${shader.name}" needs the ${what} "${name}"`,
+        );
+      }
+    }
+    for (const name of has) {
+      if (!needs.includes(name)) {
+        throw new TypeError(`scene3d: the shader "${shader.name}" has no ${what} "${name}"`);
+      }
+    }
+  }
+}
