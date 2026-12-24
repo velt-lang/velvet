@@ -42,7 +42,22 @@ static void set(Window of_it, int atom, Atom type, const unsigned long *all, int
 static void states(vui_window *w, int n) {
   set(of(w)->window, NET_WM_STATE, XA_ATOM, (unsigned long[]){atoms[MAX_VERT], atoms[MAX_HORZ]}, n);
 }
+// How often the server is asked for what it keeps, which is a wait for its answer.
+static int answers;
+static __typeof__(XGetWindowProperty) *real;
+static int counted(Display *d, Window of_it, Atom name, long from, long most, Bool gone_then, Atom type, Atom *is, int *bits,
+                   unsigned long *n, unsigned long *left, unsigned char **all) {
+  answers++;
+  return real(d, of_it, name, from, most, gone_then, type, is, bits, n, left, all);
+}
+static int states_of(vui_window *w) {
+  unsigned long n;
+  unsigned long *all = longs(of(w)->window, atoms[NET_WM_STATE], XA_ATOM, &n);
+  if (all) x_XFree(all);
+  return (int)n;
+}
 static int screen_is(double x, double y, double wide, double high) {
+  settle_all();
   vui_screen s = {0};
   return vui_screens(&s, 1) == 1 && s.x == x && s.y == y && s.width == wide && s.height == high && s.point == 1;
 }
@@ -60,6 +75,12 @@ int main(void) {
   set(root, NET_SUPPORTING_WM_CHECK, XA_WINDOW, &root, 1);
   set(root, NET_SUPPORTED, XA_ATOM, (unsigned long[]){atoms[NET_REQUEST_FRAME_EXTENTS], atoms[MAX_VERT]}, 2);
   set(root, NET_WORKAREA, XA_CARDINAL, (unsigned long[]){0, 30, 800, 540, 0, 0, 800, 600}, 8);
+  HOLDS(screen_is(0, 30, 800, 540));
+  // Each desktop has its own: that of the shown one counts.
+  set(root, NET_WORKAREA, XA_CARDINAL, (unsigned long[]){0, 30, 800, 540, 0, 10, 800, 580}, 8);
+  set(root, NET_CURRENT_DESKTOP, XA_CARDINAL, (unsigned long[]){1}, 1);
+  HOLDS(screen_is(0, 10, 800, 580));
+  set(root, NET_CURRENT_DESKTOP, XA_CARDINAL, (unsigned long[]){7}, 1); // there is none
   HOLDS(screen_is(0, 30, 800, 540));
   double before = scale;
   scale = 2;
@@ -108,9 +129,43 @@ int main(void) {
   asked[0] = 0;
   vui_window_set_maximised(bare, 1); // it is
   HOLDS(!asked[0]);
+  // Hidden it has no states, and is maximised all the same when it is shown again.
+  vui_window_set_visible(bare, 0);
+  states(bare, 0);
+  PLACES("");
+  vui_window_set_visible(bare, 1);
+  HOLDS(states_of(bare) == 2);
+  PLACES("");
   // Only as high as the screen isn't maximised.
   states(bare, 1);
   PLACES("maximised 0; ");
+  // The user's word counts from then on, not what the program wanted before.
+  vui_window_set_visible(bare, 0);
+  states(bare, 0);
+  vui_window_set_visible(bare, 1);
+  HOLDS(states_of(bare) == 0);
+  PLACES("");
+  // The window manager's size first, its word after.
+  states(bare, 0);
+  x_XMoveResizeWindow(display, of(bare)->window, 10, 40, 300, 200);
+  PLACES("300x200; at 10,40; ");
+  x_XMoveResizeWindow(display, of(bare)->window, 0, 30, 800, 540);
+  states(bare, 2);
+  PLACES("maximised 1; ~800x540; ~at 0,30; ");
+
+  // Dragged and resized by the user, step by step, with its place asked for at each: nothing is asked for again.
+  vui_window_set_visible(middle, 1);
+  settle_all();
+  real = x_XGetWindowProperty;
+  x_XGetWindowProperty = counted;
+  for (int i = 0; i < 100; i++) {
+    x_XMoveResizeWindow(display, of(middle)->window, i, 40, 200 + i, 100);
+    settle_all();
+    HOLDS(vui_screens(NULL, 0) == 1);
+  }
+  HOLDS(vui_window_x(middle) == 97 && vui_window_width(middle) == 299);
+  if (answers) wrong = 1, printf("asked %d times in 100 steps\n", answers);
+  x_XGetWindowProperty = real;
 
   vui_window_close(middle);
   vui_window_close(bare);

@@ -24,6 +24,8 @@ await run({ title: "Hearth", width: 900.0, height: 600.0, place: kept.window }, 
 - `win.place` is a signal: where the window is when it is neither maximised nor in full screen nor in the task bar, how large, and
   whether it is maximised. An app keeps it as it is, and need not know what is in it.
 - `place: null` is a first start: `width`, `height`, `x` and `y` hold, as today. A place that is given wins over them.
+- An app of a fixed size keeps the corner and says the size itself, or a new version with another size would open in the old one's:
+  `place: kept.window && { ...kept.window, width: WIDTH, height: HEIGHT }`.
 - The app never asks which system it is on. Under Wayland no program is told where its window is: `win.place` has its size and whether
   it is maximised, and no `x` and `y`; at the next start the desktop puts it where it likes, in that size.
 
