@@ -1,0 +1,145 @@
+// devtools (internal): `Pen`, which draws `Strokes` over a picture, in a pass of its own.
+
+import {
+  Bindings,
+  Buffer,
+  BufferUse,
+  Format,
+  gpuGeneration,
+  Pass,
+  Pipeline,
+  Texture,
+} from "velvet-gpu";
+import { Mat4 } from "velvet-math";
+import { STROKE, Strokes } from "./strokes";
+
+/** A line is a rectangle of pixels around it, thick a pixel larger on each side for a smooth edge. */
+const SHADER = `
+struct View { matrix: mat4x4f, size: vec2f, scale: f32, rest: f32 }
+struct Line { a: vec4f, b: vec4f, color: vec4f, moved: vec4f }
+@group(0) @binding(0) var<uniform> view: View;
+@group(0) @binding(1) var<storage, read> lines: array<Line>;
+struct Out {
+  @builtin(position) at: vec4f,
+  @location(0) @interpolate(flat) color: vec4f,
+  @location(1) @interpolate(flat) shape: vec3f,
+  @location(2) @interpolate(linear) here: vec2f,
+}
+const NEAR = 1e-3;
+@vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> Out {
+  let l = lines[i];
+  var a = view.matrix * vec4f(l.a.xyz, 1.0);
+  var b = view.matrix * vec4f(l.b.xyz, 1.0);
+  var out: Out;
+  out.at = vec4f(2.0, 2.0, 0.0, 1.0);
+  if (a.w < NEAR && b.w < NEAR) { return out; }
+  // What is behind the camera is cut off, or the line would come back on the other side.
+  if (a.w < NEAR) { a = mix(a, b, (NEAR - a.w) / (b.w - a.w)); }
+  if (b.w < NEAR) { b = mix(b, a, (NEAR - b.w) / (a.w - b.w)); }
+  let p = a.xy / a.w * view.size * 0.5 + l.moved.xy * view.scale;
+  let q = b.xy / b.w * view.size * 0.5 + l.moved.zw * view.scale;
+  let long = distance(p, q);
+  let along = select(vec2f(1.0, 0.0), (q - p) / long, long > 1e-3);
+  let thick = l.a.w * view.scale * 0.5;
+  let x = select(-thick - 0.5, long + thick + 0.5, (v & 1u) == 1u);
+  let y = select(-thick - 0.5, thick + 0.5, v >= 2u);
+  let at = p + along * x + vec2f(-along.y, along.x) * y;
+  out.at = vec4f(at / view.size * 2.0, 0.0, 1.0);
+  out.color = l.color;
+  out.shape = vec3f(thick, long, l.b.w * view.scale);
+  out.here = vec2f(x, y);
+  return out;
+}
+@fragment fn fs(in: Out) -> @location(0) vec4f {
+  let thick = in.shape.x;
+  let past = max(-in.here.x, in.here.x - in.shape.y);
+  var a = clamp(thick + 0.5 - abs(in.here.y), 0.0, 1.0) * clamp(thick + 0.5 - past, 0.0, 1.0);
+  if (in.shape.z > 0.0 && fract(in.here.x / (in.shape.z * 2.0)) > 0.5) { a = 0.0; }
+  a *= in.color.a;
+  return vec4f(in.color.rgb * a, a);
+}
+`;
+
+export class Pen {
+  readonly device: i32 = gpuGeneration();
+  readonly #view: Buffer = new Buffer(96, BufferUse.Uniform, "devtools/lines");
+  readonly #numbers: f32[] = new Array<f32>(24).fill(0.0);
+  #lines: Buffer | null = null;
+  #room: i64 = 0;
+  #pipeline: Pipeline | null = null;
+  #bindings: Bindings | null = null;
+  #format: i32 = Format.None;
+  #pass: Pass | null = null;
+
+  /** Draws `strokes` over what is in `target`. `matrix`: from beside the camera to the picture; `scale`: pixels a point. */
+  draw(strokes: Strokes, matrix: Mat4, target: Texture, scale: f64): void {
+    if (strokes.count === 0) {
+      return;
+    }
+    const numbers = this.#numbers;
+    column(numbers, 0, matrix.x.x, matrix.x.y, matrix.x.z, matrix.x.w);
+    column(numbers, 4, matrix.y.x, matrix.y.y, matrix.y.z, matrix.y.w);
+    column(numbers, 8, matrix.z.x, matrix.z.y, matrix.z.z, matrix.z.w);
+    column(numbers, 12, matrix.w.x, matrix.w.y, matrix.w.z, matrix.w.w);
+    column(numbers, 16, target.width as f64, target.height as f64, scale, 0.0);
+    this.#view.write(numbers);
+    const bindings = this.#ready(strokes, target.format);
+    const pipeline = this.#pipeline;
+    if (pipeline === null) {
+      return;
+    }
+    let pass = this.#pass;
+    if (pass === null) {
+      pass = new Pass({ name: "devtools/lines", color: target });
+      this.#pass = pass;
+    } else {
+      pass.again({ name: "devtools/lines", color: target });
+    }
+    pass.pipeline(pipeline);
+    pass.bind(0, bindings);
+    pass.draw(4, strokes.count as i32);
+    pass.end();
+  }
+
+  /** Sends the lines, to a buffer twice as large when they don't fit. */
+  #ready(strokes: Strokes, format: i32): Bindings {
+    const need = strokes.count * STROKE;
+    let [lines, bindings, pipeline] = [this.#lines, this.#bindings, this.#pipeline];
+    if (lines === null || need > this.#room) {
+      lines?.dispose();
+      this.#room = Math.max(need as f64, (this.#room as f64) * 2.0, 4096.0) as i64;
+      lines = new Buffer(this.#room * 4, BufferUse.Storage, "devtools/lines");
+      this.#lines = lines;
+      bindings?.dispose();
+      bindings = null;
+    }
+    if (pipeline === null || this.#format !== format) {
+      pipeline = Pipeline.render(SHADER, { name: "devtools/lines", format, strip: true });
+      this.#pipeline = pipeline;
+      this.#format = format;
+      bindings?.dispose();
+      bindings = null;
+    }
+    lines.write(strokes.data, 0, need);
+    if (bindings === null) {
+      bindings = pipeline.bind(0, [this.#view, lines]);
+      this.#bindings = bindings;
+    }
+    return bindings;
+  }
+
+  dispose(): void {
+    this.#bindings?.dispose();
+    this.#lines?.dispose();
+    this.#view.dispose();
+    this.#bindings = null;
+    this.#lines = null;
+  }
+}
+
+function column(d: f32[], o: i64, x: f64, y: f64, z: f64, w: f64): void {
+  d[o] = x as f32;
+  d[o + 1] = y as f32;
+  d[o + 2] = z as f32;
+  d[o + 3] = w as f32;
+}

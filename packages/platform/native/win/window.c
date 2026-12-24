@@ -204,6 +204,8 @@ static void win_show(vui_window *w, int visible) {
 }
 // Windows lets only the app in front, or one it just started, do this; else the taskbar's button blinks.
 static void win_focus(vui_window *w) { SetForegroundWindow(vui_win_of(w)->hwnd); }
+// As its own button: the keyboard goes to the next window. WM_SIZE tells of it.
+static void win_minimise(vui_window *w) { ShowWindow(vui_win_of(w)->hwnd, SW_MINIMIZE); }
 static void win_title(vui_window *w) {
   wchar_t *name = vui_wide(w->title);
   SetWindowTextW(vui_win_of(w)->hwnd, name);
@@ -232,7 +234,8 @@ static void *win_surface(vui_window *w) { return vui_win_of(w)->hwnd; }
 static int win_has_bar(vui_window *w) { return !vui_no_bar(w); }
 
 const vui_system vui_win = {.open = win_open, .close = win_close, .show = win_show, .focus = win_focus,
-                            .title = win_title, .size = win_size, .limits = win_limits, .place = vui_place,
+                            .minimise = win_minimise, .title = win_title, .size = win_size, .limits = win_limits,
+                            .place = vui_place,
                             .full = vui_full, .drag = win_drag, .cursor = vui_cursor, .frame = vui_frame_ask,
                             .lock = vui_lock, .surface = win_surface, .has_bar = win_has_bar, .parts = vui_parts,
                             .top = win_top, .solid = vui_holes, .files = vui_files,
