@@ -1,8 +1,9 @@
 // scene (internal): groups. What fades as one, or is blurred, is a `Group`. It is drawn into a texture of its
 // own, a layer, only if it has to be: when things in it lie over each other, or it is blurred itself.
 
-import { around, both, Clip, grown, isEmpty, NOWHERE, overlap } from "./clip";
+import { around, both, Clip, EVERYWHERE, grown, isEmpty, NOWHERE, overlap } from "./clip";
 import { Corners } from "./box";
+import { empty } from "./list";
 import { reachOf, sizeOf } from "./matrix";
 import { Spaces } from "./space";
 
@@ -30,12 +31,12 @@ export type Glass = Effects & { x: f64; y: f64; width: f64; height: f64; radius?
  * Something painted: its edges in the pixels of a space. What is in a layer is one with all else in that layer,
  * `of`, to what is around; and it reaches further by the blurs it is in. 0: it is in none.
  */
-export type Blob = {
+export struct Blob {
   readonly space: i64;
   readonly edges: Clip;
   readonly of: i64;
   readonly reach: f64;
-};
+}
 
 /** More than so many things in a group aren't compared with each other: it gets a layer. */
 const MOST: i64 = 48;
@@ -53,21 +54,34 @@ const WIDEST: f64 = 4096.0;
 const HIGHEST: f64 = 8192.0;
 
 /** The layers of one height in the tree of layers go in one texture, or in more when they don't fit. */
-export type Sheet = { height: i64; width: f64; tall: f64; groups: i64[] };
+export class Sheet {
+  width: f64 = 0.0;
+  tall: f64 = 0.0;
+  readonly groups: i64[] = [];
 
+  begin(): void {
+    this.width = 0.0;
+    this.tall = 0.0;
+    this.groups.length = 0;
+  }
+}
+
+/** One is used again for another group of a later picture: `begin` sets all it has. */
 export class Group {
   /** Its own space, and the window's space for its picture; 0: none is needed. */
-  readonly space: i64;
-  readonly outer: i64;
+  space: i64 = 0;
+  outer: i64 = 0;
   /** What of the window's pixels its picture may show on, when `outer` is 0. */
-  readonly clip: Clip;
-  opacity: f64;
+  clip: Clip = EVERYWHERE;
+  opacity: f64 = 1.0;
   /** In pixels of its space. */
-  blur: f64;
-  readonly behind: Backdrop | null;
-  readonly firstItem: i64;
-  firstBatch: i64;
-  readonly firstBlob: i64;
+  blur: f64 = 0.0;
+  /** Its glass, if it has one: `glass`. */
+  behind: Backdrop | null = null;
+  readonly glass: Backdrop = new Backdrop();
+  firstItem: i64 = 0;
+  firstBatch: i64 = 0;
+  firstBlob: i64 = 0;
   endBlob: i64 = 0;
   /** Its opacity may change until the next painting. */
   moving: bool = false;
@@ -90,12 +104,11 @@ export class Group {
   /** What of the window it shows, in whole pixels; and how much more of it is drawn, for the blur. */
   region: Clip = NOWHERE;
   sigma: f64 = 0.0;
-  /** The sheet it is in, -1 for a texture of its own, and its place there. */
-  sheet: i64 = -1;
+  /** Its place in its sheet; a late one has a texture of its own. */
   x: f64 = 0.0;
   y: f64 = 0.0;
 
-  constructor(
+  begin(
     space: i64,
     outer: i64,
     clip: Clip,
@@ -105,7 +118,7 @@ export class Group {
     firstItem: i64,
     firstBatch: i64,
     firstBlob: i64,
-  ) {
+  ): void {
     this.space = space;
     this.outer = outer;
     this.clip = clip;
@@ -115,6 +128,18 @@ export class Group {
     this.firstItem = firstItem;
     this.firstBatch = firstBatch;
     this.firstBlob = firstBlob;
+    this.endBlob = 0;
+    this.moving = false;
+    this.layered = false;
+    this.through = false;
+    this.item = -1;
+    this.params = 0;
+    this.height = 1;
+    this.target = 0;
+    this.region = NOWHERE;
+    this.sigma = 0.0;
+    this.x = 0.0;
+    this.y = 0.0;
   }
 
   /** Its picture needs what is behind it first, so it can't be drawn before that. */
@@ -123,27 +148,29 @@ export class Group {
   }
 }
 
-/** What is seen through a group's glass. */
+/** What is seen through a group's glass. `begin` sets all of it, as for a group. */
 export class Backdrop {
   /** Of its item. */
-  space: i64;
-  readonly edges: Clip;
-  blur: f64;
-  brightness: f64;
-  saturate: f64;
+  space: i64 = 0;
+  edges: Clip = NOWHERE;
+  blur: f64 = 0.0;
+  brightness: f64 = 1.0;
+  saturate: f64 = 1.0;
   /** The place of what its item needs in `more`. */
-  readonly params: i64;
+  params: i64 = 0;
   /** What of the window is needed for it, and how much it is blurred, in pixels. */
   region: Clip = NOWHERE;
   sigma: f64 = 0.0;
 
-  constructor(space: i64, edges: Clip, params: i64, how: Effects, scale: f64) {
+  begin(space: i64, edges: Clip, params: i64, how: Effects, scale: f64): void {
     this.space = space;
     this.edges = edges;
     this.params = params;
     this.blur = least(how.blur, 0.0) * scale;
     this.brightness = least(how.brightness, 1.0);
     this.saturate = least(how.saturate, 1.0);
+    this.region = NOWHERE;
+    this.sigma = 0.0;
   }
 }
 
@@ -286,9 +313,12 @@ function seenOf(g: Group, spaces: Spaces): Clip {
   return g.outer === 0 ? g.clip : spaces.at(g.outer).bounds;
 }
 
-/** Puts the layers side by side: as few textures, and so passes, as there are heights. */
-export function arrange(groups: readonly Group[], wide: f64): Sheet[] {
-  const sheets: Sheet[] = [];
+/**
+ * Puts the layers side by side: as few textures, and so passes, as there are heights. They go into `sheets`,
+ * instead of what is there; `all` has those of earlier pictures, to be used again.
+ */
+export function arrange(groups: readonly Group[], wide: f64, sheets: Sheet[], all: Sheet[]): void {
+  empty(sheets);
   const most = Math.max(Math.min(wide, WIDEST), 256.0);
   let highest: i64 = 0;
   for (const g of groups) {
@@ -296,28 +326,39 @@ export function arrange(groups: readonly Group[], wide: f64): Sheet[] {
   }
   for (let height: i64 = 1; height <= highest; height++) {
     let sheet: Sheet | null = null;
-    let [x, y, row] = [0.0, 0.0, 0.0];
+    // (Each by itself: three together that change are a list, which takes memory.)
+    let x = 0.0;
+    let y = 0.0;
+    let row = 0.0;
     for (let i: i64 = 1; i < groups.length; i++) {
       const g = groups[i];
       if (!g.layered || g.height !== height) {
         continue;
       }
-      g.sheet = -1;
-      [g.x, g.y] = [0.0, 0.0];
+      g.x = 0.0;
+      g.y = 0.0;
       if (g.late || isEmpty(g.region)) {
         continue;
       }
       const [w, h] = [g.region.right - g.region.left, g.region.bottom - g.region.top];
       if (x > 0.0 && x + w > most) {
-        [x, y, row] = [0.0, y + row, 0.0];
+        x = 0.0;
+        y += row;
+        row = 0.0;
       }
       if (sheet === null || y + h > HIGHEST) {
-        sheet = { height, width: 0.0, tall: 0.0, groups: [] };
+        if (sheets.length === all.length) {
+          all.push(new Sheet());
+        }
+        sheet = all[sheets.length];
+        sheet.begin();
         sheets.push(sheet);
-        [x, y, row] = [0.0, 0.0, 0.0];
+        x = 0.0;
+        y = 0.0;
+        row = 0.0;
       }
-      g.sheet = sheets.length - 1;
-      [g.x, g.y] = [x, y];
+      g.x = x;
+      g.y = y;
       sheet.groups.push(i);
       x += w;
       row = Math.max(row, h);
@@ -325,5 +366,4 @@ export function arrange(groups: readonly Group[], wide: f64): Sheet[] {
       sheet.tall = Math.max(sheet.tall, y + h);
     }
   }
-  return sheets;
 }
