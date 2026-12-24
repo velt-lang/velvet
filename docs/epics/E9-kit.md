@@ -345,7 +345,8 @@ component, no handler. If that is still too much (below), the row paints its tex
 for it.
 
 **The box of the rows has the focus and means a row** (`activeItem`, as the listbox does), never a cell. So a row that is scrolled
-out of existence can't take the focus along. Tab comes by twice: once for the head, once for the rows.
+out of existence can't take the focus along. Tab comes by twice: once for the rows, once for the titles that sort,
+where a title is meant in the same way.
 
 | | On a row | In the head |
 |---|---|---|
