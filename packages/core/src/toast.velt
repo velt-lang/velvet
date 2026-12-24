@@ -36,17 +36,37 @@ export type ToastViewportProps = {
   style?: Style;
 };
 
+/** So far (points) one is dragged to go, or by a flick: at least so far, and so fast (points in a second). */
+const [FAR, SOME, FAST]: [f64, f64, f64] = [50.0, 10.0, 110.0];
+/** The other way it gives a little, and never so much. */
+const GIVES: f64 = 24.0;
+
+/** Which way one is dragged out of the window: to the side it stands at. */
+function wayOf(placement: ToastPlacement): [f64, f64] {
+  return placement.endsWith("-end")
+    ? [1.0, 0.0]
+    : placement.endsWith("-start") ? [-1.0, 0.0] : [0.0, placement === "top" ? -1.0 : 1.0];
+}
+
 /** What the parts have of the one they are in. */
 class Shown {
   readonly toasts: Toasts;
   item: ToastItem;
   /** The focus is in it, or left it. */
   readonly focused: (item: ToastItem, on: bool) => void;
+  /** (`wayOf`.) */
+  readonly way: () => [f64, f64];
 
-  constructor(toasts: Toasts, item: ToastItem, focused: (item: ToastItem, on: bool) => void) {
+  constructor(
+    toasts: Toasts,
+    item: ToastItem,
+    focused: (item: ToastItem, on: bool) => void,
+    way: () => [f64, f64],
+  ) {
     this.toasts = toasts;
     this.item = item;
     this.focused = focused;
+    this.way = way;
   }
 
   end(why: ToastReason): void {
@@ -61,9 +81,10 @@ const Drawn = component<{
   toasts: Toasts;
   item: ToastItem;
   focused: (item: ToastItem, on: bool) => void;
+  placement: ToastPlacement;
 }>(
   ({ props }) => {
-    const shown = new Shown(props.toasts, props.item, props.focused);
+    const shown = new Shown(props.toasts, props.item, props.focused, () => wayOf(props.placement));
     defineProvide(useShown, () => shown);
     return () => {
       const draw = props.item.drawing;
@@ -110,6 +131,8 @@ const Viewport = component<ToastViewportProps>(
       const at = all.indexOf(item);
       const next = all.at(at + 1) ?? (at > 0 ? all[at - 1] : null);
       on = null;
+      // (Nobody hears that the focus left what is gone.)
+      toasts.hold("focus", false);
       next?.box.current?.focus();
     };
     const focused = (item: ToastItem, inside: bool) => {
@@ -130,15 +153,6 @@ const Viewport = component<ToastViewportProps>(
     };
     attention.listen(hotkey);
     effect(() => toasts.hold("window", !attention.active.value));
-    effect(() => {
-      if (toasts.shown.length === 0) {
-        // Nobody hears that the pointer or the focus left what is gone.
-        on = null;
-        toasts.hold("pointer", false);
-        toasts.hold("focus", false);
-        toasts.hold("drag", false);
-      }
-    });
     onUnmounted(() => {
       attention.forget(hotkey);
       toasts.onLeave = null;
@@ -161,7 +175,13 @@ const Viewport = component<ToastViewportProps>(
           onPointerLeave={() => toasts.hold("pointer", false)}
         >
           {all.map((item) => (
-            <Drawn key={item.id} toasts={toasts} item={item} focused={focused} />
+            <Drawn
+              key={item.id}
+              toasts={toasts}
+              item={item}
+              focused={focused}
+              placement={props.placement ?? "bottom-end"}
+            />
           ))}
         </view>
       );
@@ -170,16 +190,55 @@ const Viewport = component<ToastViewportProps>(
   { name: "Toast.Viewport" },
 );
 
-/** The box of one, in what `Toasts.create` was given to draw. */
+/** The box of one, in what `Toasts.create` was given to draw. It can be dragged to its side of the window, and is gone then. */
 const Root = component<PartProps>(
-  ({ props, slots }) => {
-    const shown = useShown();
+  ({ props, slots, signal, onUnmounted }) => {
+    const [shown, later] = [useShown(), inject(LATER)];
+    /** So far it is dragged that way; null: nobody drags it. */
+    const dragged = signal<f64 | null>(null);
+    let [start, since] = [0.0, 0.0];
+    const along = (e: UiEvent): f64 => {
+      const [x, y] = shown.way();
+      return e.deltaX * x + e.deltaY * y;
+    };
+    const drag = (e: UiEvent) => {
+      const by = along(e);
+      dragged.value = by >= 0.0 ? by : by / (1.0 - by / GIVES);
+    };
+    const drop = (e: UiEvent) => {
+      const by = along(e);
+      const fast = by >= SOME && by - start >= FAST * (later.now - since);
+      shown.toasts.hold("drag", false);
+      if (!e.cancelled && (by >= FAR || fast)) {
+        // It leaves from where it is.
+        shown.end("swipe");
+      } else {
+        dragged.value = null;
+      }
+    };
+    onUnmounted(() => {
+      if (dragged.peek() !== null) {
+        shown.toasts.hold("drag", false);
+      }
+    });
+    /** At once under the finger, and back as its style says. */
+    const moved = (by: f64): Style => {
+      const [x, y] = shown.way();
+      return { ...props.style, translate: { x: x * by, y: y * by }, transition: undefined };
+    };
     return () => (
       <view
         ref={shown.item.box}
         role={shown.item.role}
         label={props.label}
-        style={props.style}
+        style={dragged.value === null ? props.style : moved(dragged.value)}
+        onDragStart={(e) => {
+          [start, since] = [along(e), later.now];
+          shown.toasts.hold("drag", true);
+          drag(e);
+        }}
+        onDrag={drag}
+        onDragEnd={drop}
         onKey={(e) => {
           if (e.key === Key.Escape && e.mods === 0) {
             e.stop();

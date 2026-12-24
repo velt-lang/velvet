@@ -281,7 +281,7 @@ a toast: whoever types goes on typing.
 | A press on the action | its `onPress`, then it closes; `e.stop()` keeps it. `zero` leaves it open, though "Undo" has been done then | |
 | A press on the cross | closes it | |
 | A press beside them | | not theirs: it closes no toast. One on a toast closes a menu or popover below, as any beside those does, and no modal dialog |
-| Dragged to its side of the window | goes with 50 points or by a quick flick, and glides back otherwise. The other way it gives a little. A press on a button is no drag | |
+| Dragged to its side of the window | goes with 50 points or by a quick flick, and glides back otherwise. The other way it gives a little. One that begins on a button presses nothing, as with all that can be dragged | |
 
 **Where the focus goes** when the one that has it closes: to the next in the stack, else to the one before, and from the last
 back to where it was before it came to them.
