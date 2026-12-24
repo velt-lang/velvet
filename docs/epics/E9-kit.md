@@ -160,7 +160,7 @@ From core: nothing; `Choice` (one of several) and `Slide` (a number by pointer a
 From core: typing finds an item, and a safe way across the corner to a menu in a menu. Looks: `menu`, `menuItem`,
 `dialog`, `popover`, `tooltip`; what opens or closes is a `button`.
 
-### 1d: `Row`, `Column`, `Spacer`, `Center`
+### 1d: `Row`, `Column`, `Stack`, `Spacer`, `Center`
 
 ```tsx
 <Row gap={12.0} align="center">
@@ -169,12 +169,14 @@ From core: typing finds an item, and a safe way across the corner to a menu in a
   <Button>Open</Button>
 </Row>
 <Column gap={8.0} style={{ padding: 16.0 }}>…</Column>
+<Stack align="end" justify="end"><Photo /><Badge>New</Badge></Stack>
 <Center><Spinner label="Loads" /></Center>
 ```
 
 | | Its own props | Is the same as |
 |---|---|---|
 | `Row`, `Column` | `gap`, `align`, `justify`, `wrap`, with a style's words and defaults | `<view style={{ direction: "row", gap: 12.0, align: "center" }}>` |
+| `Stack` | `align` up and down, `justify` across: "stretch" when not said | `<view style={{ flow: "stack", align: "end", justifyItems: "end" }}>` |
 | `Spacer` | none: all the room that is left | `<view style={{ grow: 1.0, basis: 0.0 }} />` |
 | | `size`: so many points, along whatever it is in, and none given up | `<view style={{ basis: 24.0, shrink: 0.0 }} />` |
 | `Center` | none | `<view style={{ align: "center", justify: "center", grow: 1.0 }}>` |
@@ -182,6 +184,8 @@ From core: typing finds an item, and a safe way across the corner to a menu in a
 - **`Row` centres nothing by itself.** As in a `<view>` what is in it is as high as the row; `align="center"` centres it.
 - **`Center` takes the room that is left** in what it is in, or it would be as high as its child, with no middle to go to. Beside
   others in a `Row` it moves them aside; `style={{ grow: 0.0 }}` undoes that.
+- **`Stack` lays its children over each other**, later ones on top, and is as large as the largest each way. One of them goes
+  elsewhere by its own `alignSelf` and `justifySelf`; an absolute one counts for nothing in the size.
 - A `Spacer` in a row with a `gap` has that on both sides of it.
 - Each takes all that a `<view>` takes, `ref`, `role` and the handlers too. Its `style` wins over the short props.
 - They need no `ThemeProvider`, and there is no word for them in `looks`: they have no look.
@@ -199,8 +203,6 @@ set, and rows that say the same share one style. What one costs beside the `<vie
 
 A `Row` with a `style` puts the two into one at each render. Where thousands are drawn, write a `<view>` with one constant
 style instead.
-
-`Stack`, whose children lie over each other, comes with the layout grid (E5).
 
 ### 2a: `Input`, `Textarea`, `NumberInput`, `Field`
 
