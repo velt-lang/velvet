@@ -211,7 +211,7 @@ stage.act("button", "Delete", "press");
 | | How it asks | Permission |
 |---|---|---|
 | Mac | calls the `NSAccessibility` methods of our own view, in the test's process | none; VoiceOver stays off |
-| Windows | a UI Automation client on a second thread. It sees a window that is hidden | none |
+| Windows | a UI Automation client on a second thread. It sees a window that is hidden. And one in another process, as real readers are | none |
 | Linux | a D-Bus session of the test's own with the AT-SPI registry, asked as Zed's test does | none |
 
 **One list of expectations, so that the three can't drift apart.** `packages/a11y` has one tree written by hand, with every
@@ -268,8 +268,8 @@ Tasks 4 to 6 don't wait for core or for each other: the tree written by hand is 
 - *Notices* only while `UiaClientsAreListening`: focus, changed properties, changed structure, and
   `UiaRaiseNotificationEvent` for `announce`. That function stays true when the last reader has gone, so a window is kept up
   to date until it closes.
-- *Shortcuts:* `AcceleratorKey` gets the text as the web has it (`Control+C`), as the W3C's mappings tell browsers.
-  `AccessKey` stays empty. How Narrator reads it a person has still to hear.
+- *Shortcuts,* once `heard.h` has them (version 3): `AcceleratorKey` will get the text as the web has it (`Control+C`), as
+  the W3C's mappings tell browsers. `AccessKey` stays empty. How Narrator reads it a person has still to hear.
 - *Fields:* `ITextProvider` and a range object of our own, `ITextRangeProvider`, the largest part of the work.
 - *Rows that don't exist yet:* the list answers `IItemContainerProvider` with a stand-in for the row, which has
   `IVirtualizedItemProvider`; its `Realize` becomes our action "show it". Asked for the next one (property 0), that works at

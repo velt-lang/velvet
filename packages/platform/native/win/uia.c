@@ -529,7 +529,12 @@ static HRESULT press_unless(void *p, int is) {
 }
 CALL item_select(ISelectionItemProvider *p) { return press_unless(p, 1); }
 CALL item_add(ISelectionItemProvider *p) { return press_unless(p, 1); }
-CALL item_remove(ISelectionItemProvider *p) { return press_unless(p, 0); }
+// Of those of which one is always chosen, only another one can be.
+CALL item_remove(ISelectionItemProvider *p) {
+  FITTING(o, ITEM);
+  int one_is = is_radio(o.n) || o.n->role == HEARD_ROLE_tab;
+  return one_is && is_selected(o.n) ? UIA_E_INVALIDOPERATION : press_unless(p, 0);
+}
 CALL item_is(ISelectionItemProvider *p, BOOL *to) {
   FITTING(o, ITEM);
   *to = is_selected(o.n);
@@ -1002,6 +1007,9 @@ void uia_ignore(vui_window *w) {
 IRawElementProviderFragmentRoot *uia_top(vui_window *w) { return give(((heard *)w->heard)->top, TOP); }
 int uia_message(vui_window *w, HWND hwnd, WPARAM wp, LPARAM lp, LRESULT *result) {
   if ((DWORD)lp != (DWORD)UiaRootObjectId || (only_tests && !w->heard) || !load()) return 0;
+  // One that closes takes messages yet, and a new object would outlive it.
+  win_window *o = vui_win_of(w);
+  if ((o && o->closes) || (w->heard && ((heard *)w->heard)->closes)) return 0;
   // The first question is answered with an empty window: the program can't be called now. The tree follows in this turn.
   uia_listen(w, hwnd, 0);
   heard *h = w->heard;
@@ -1011,6 +1019,8 @@ int uia_message(vui_window *w, HWND hwnd, WPARAM wp, LPARAM lp, LRESULT *result)
 }
 void vui_os_heard(vui_window *w, int32_t what) {
   heard *h = w->heard;
+  win_window *o = vui_win_of(w);
+  if (o && what == VUI_HEARD_CLOSED) o->closes = 1;
   if (!h) return;
   if (what == VUI_HEARD_CLOSED) return ignore(w);
   if (!heard_root(h->tree) || !uia.listening()) return;

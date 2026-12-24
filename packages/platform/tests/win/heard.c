@@ -1,8 +1,12 @@
 // platform (internal): native/win/uia.c with a reader of the test's own on a real window that is never shown: the first
 // question, where things are in the screen's pixels, what is asked for in other ways than the common test does, and that
-// nothing is left of a node or a window that is gone. What a whole tree sounds like is the common test's.
+// nothing is left of a node or a window that is gone. And the same with a reader in another process, as real ones are: this
+// program, started once more. What a whole tree sounds like is the common test's.
 // win.test.velt builds and runs it, with all of native/common and native/win.
 #include "../../native/win/uia_test.c"
+
+#include <fcntl.h>
+#include <io.h>
 
 static int wrong;
 #define HOLDS(what) ((what) ? (void)0 : (void)(wrong = 1, printf("line %d: not %s\n", __LINE__, #what)))
@@ -122,7 +126,7 @@ static int objects_become(long many) {
   return 0;
 }
 
-enum { TOP = 1, LIST, FIRST, SECOND, COUNTER, BOX, AWAY, GROUP, BIG = 1LL << 40 | 9 };
+enum { TOP = 1, LIST, FIRST, SECOND, COUNTER, BOX, AWAY, GROUP, TAB, BIG = 1LL << 40 | 9 };
 #define STATE(name, value) ((uint32_t)(value) << HEARD_##name)
 static void list(int second) {
   node(LIST, HEARD_ROLE_listbox, 0, HEARD_CAN_SCROLL);
@@ -139,7 +143,7 @@ static void whole_tree(void) {
   node(TOP, HEARD_ROLE_window, 0, 0);
   last()->x = last()->y = 0, last()->width = 300, last()->height = 200;
   text(HEARD_LABEL, "Shop");
-  IDS(HEARD_CHILDREN, LIST, COUNTER, BOX, BIG);
+  IDS(HEARD_CHILDREN, LIST, COUNTER, BOX, TAB, BIG);
   list(0);
   node(GROUP, HEARD_ROLE_group, 0, 0);
   last()->x = last()->y = 0;
@@ -156,6 +160,9 @@ static void whole_tree(void) {
   text(HEARD_LABEL, "Fruit");
   int64_t active = SECOND;
   put(&active, 8), part(HEARD_ACTIVE);
+  node(TAB, HEARD_ROLE_tab, STATE(SELECTED, 2), HEARD_CAN_PRESS);
+  last()->x = 10, last()->y = 100;
+  text(HEARD_LABEL, "Front");
   node(BIG, HEARD_ROLE_button, 0, HEARD_CAN_PRESS);
   last()->x = 150, last()->y = 150;
   text(HEARD_LABEL, "Buy");
@@ -170,12 +177,152 @@ static int wait_as_a_program(HANDLE what) {
   }
   return 0;
 }
+// --- The reader in another process. It reads a line, does it, and writes what came of it, with a zero after it.
+
+static long came_in; // every announcement that is delivered, each time
+static HRESULT STDMETHODCALLTYPE far_hears(IUIAutomationNotificationEventHandler *p, IUIAutomationElement *from,
+                                           enum NotificationKind kind, enum NotificationProcessing how, BSTR what, BSTR id) {
+  (void)p, (void)from, (void)kind, (void)how, (void)id;
+  if (what && !wcscmp(what, L"Two are left")) InterlockedIncrement(&came_in), SetEvent(came);
+  return S_OK;
+}
+static int be_the_reader(HWND of) {
+  static IUIAutomationNotificationEventHandlerVtbl does = {ear_ask, ear_count, ear_count, far_hears};
+  static IUIAutomationNotificationEventHandler far_ear = {&does};
+  char line[128];
+  _setmode(_fileno(stdout), _O_BINARY);
+  CoInitializeEx(NULL, COINIT_MULTITHREADED);
+  came = CreateEventW(NULL, FALSE, FALSE, NULL);
+  CoCreateInstance(&client_class, NULL, CLSCTX_INPROC_SERVER, &client_face, (void **)&client);
+  if (!client) return 2;
+  IUIAutomation5_get_RawViewWalker(client, &walker);
+  IUIAutomation5_put_AutoSetFocus(client, FALSE);
+  now.hwnd = of;
+  now.scale = 1;
+  while (fgets(line, sizeof line, stdin)) {
+    long long id = 0;
+    free(now.out.text);
+    now.out = (heard_words){0};
+    now.done = 0;
+    if (!strcmp(line, "walk\n")) walk_all();
+    if (!strcmp(line, "listen\n")) {
+      IUIAutomationElement *top = window_element();
+      now.done = top && SUCCEEDED(IUIAutomation5_AddNotificationEventHandler(client, top, TreeScope_Subtree, NULL, &far_ear));
+      if (top) IUIAutomationElement_Release(top);
+      heard_write(&now.out, now.done ? "yes" : "no");
+    }
+    if (!strcmp(line, "wait\n")) heard_write(&now.out, came_in || !WaitForSingleObject(came, 10000) ? "it came" : "nothing");
+    if (sscanf(line, "press %lld", &id) == 1) {
+      now.id = id, now.what = VUI_ASK_PRESS;
+      ask_one();
+      heard_write(&now.out, now.done ? "yes" : "no");
+    }
+    if (sscanf(line, "name %lld", &id) == 1) {
+      IUIAutomationElement *e = held(id);
+      BSTR name = NULL;
+      now.done = e && SUCCEEDED(IUIAutomationElement_get_CurrentName(e, &name));
+      char *said_name = name ? vui_narrow(name, (int)SysStringLen(name)) : NULL;
+      heard_write(&now.out, now.done ? said_name ? said_name : "" : "refused");
+      free(said_name);
+      SysFreeString(name);
+    }
+    fputs(now.out.text ? now.out.text : "", stdout);
+    fputc(0, stdout);
+    fflush(stdout);
+  }
+  return 0;
+}
+
+static HANDLE far_process, to_far, from_far;
+static int start_far(void) {
+  SECURITY_ATTRIBUTES goes_on = {sizeof goes_on, NULL, TRUE};
+  HANDLE in, out_of;
+  wchar_t path[MAX_PATH], command[MAX_PATH + 64];
+  if (!CreatePipe(&in, &to_far, &goes_on, 0) || !CreatePipe(&from_far, &out_of, &goes_on, 0)) return 0;
+  SetHandleInformation(to_far, HANDLE_FLAG_INHERIT, 0);
+  SetHandleInformation(from_far, HANDLE_FLAG_INHERIT, 0);
+  GetModuleFileNameW(NULL, path, MAX_PATH);
+  swprintf(command, MAX_PATH + 64, L"\"%ls\" reader %lld", path, (long long)(intptr_t)hwnd);
+  STARTUPINFOW how = {.cb = sizeof how, .dwFlags = STARTF_USESTDHANDLES, .hStdInput = in, .hStdOutput = out_of};
+  how.hStdError = GetStdHandle(STD_ERROR_HANDLE);
+  PROCESS_INFORMATION is;
+  int began = CreateProcessW(path, command, NULL, NULL, TRUE, CREATE_NO_WINDOW, NULL, NULL, &how, &is);
+  CloseHandle(in);
+  CloseHandle(out_of);
+  if (!began) return 0;
+  CloseHandle(is.hThread);
+  far_process = is.hProcess;
+  return 1;
+}
+// Tells it a line and gives its answer. This thread takes its messages meanwhile, as the program's loop does.
+static const char *far_says(const char *line) {
+  static char answer[1 << 14];
+  size_t length = 0;
+  DWORD n;
+  WriteFile(to_far, line, (DWORD)strlen(line), &n, NULL);
+  for (double until = vui_now() + 30; vui_now() < until;) {
+    while (PeekNamedPipe(from_far, NULL, 0, NULL, &n, NULL) && n && length < sizeof answer) {
+      if (!ReadFile(from_far, answer + length, 1, &n, NULL) || !n) break;
+      if (!answer[length++]) return answer;
+    }
+    MsgWaitForMultipleObjects(0, NULL, FALSE, 5, QS_ALLINPUT);
+    for (MSG m; PeekMessageW(&m, NULL, 0, 0, PM_REMOVE);) DispatchMessageW(&m);
+  }
+  return "NO ANSWER";
+}
+static int open_window(void) {
+  w = vui_window_open("Shop", 40, 50, 300, 200, 1, 0);
+  if (!w) return 0;
+  hwnd = vui_window_surface(w);
+  HOLDS(IsWindow(hwnd) && !IsWindowVisible(hwnd));
+  told();
+  return 1;
+}
+static void the_far_reader(void) {
+  if (!open_window() || !start_far()) return (void)(wrong = 1, printf("no reader in another process\n"));
+  IS(far_says("walk\n"), ""); // the first question: an empty window
+  IS(told(), "heard 1; ");
+  whole_tree();
+  const char *all = far_says("walk\n");
+  HOLDS(strstr(all, "window \"Shop\"\n  listbox \"Fruits\"") == all && strstr(all, "\n  button \"Buy\""));
+  char line[64];
+  snprintf(line, sizeof line, "press %lld\n", (long long)BIG);
+  IS(far_says(line), "yes");
+  IS(told(), "ask 1 0 of 1099511627785 x 0; ");
+  IS(far_says("listen\n"), "yes");
+  vui_window_announce(w, "Two are left", 0);
+  IS(far_says("wait\n"), "it came");
+  // A node that is gone, and then the window: it holds on to both, and nothing is left of them here.
+  snprintf(line, sizeof line, "name %d\n", (int)COUNTER);
+  IS(far_says(line), "Copies");
+  long before = uia_objects();
+  begin(TOP, LIST);
+  gone(COUNTER);
+  give();
+  IS(far_says(line), "refused");
+  HOLDS(objects_become(before - 1));
+  // Between its end for readers and its own a window takes messages yet: it doesn't begin again.
+  vui_os_heard(w, VUI_HEARD_CLOSED);
+  HOLDS(!w->heard);
+  SendMessageW(hwnd, WM_GETOBJECT, 0, (LPARAM)(DWORD)UiaRootObjectId);
+  HOLDS(!w->heard);
+  vui_window_close(w);
+  HOLDS(objects_become(0));
+  snprintf(line, sizeof line, "name %d\n", (int)SECOND);
+  IS(far_says(line), "refused");
+  CloseHandle(to_far); // it ends
+  HOLDS(wait_as_a_program(far_process));
+  CloseHandle(from_far);
+  CloseHandle(far_process);
+  told();
+}
+
 static void the_first_question(void) {
   // Nobody asked: nothing is kept, whatever the program says.
   HOLDS(!w->heard && uia_objects() == 0);
   whole_tree();
   vui_window_announce(w, "Nobody listens", 0);
-  HOLDS(!w->heard && uia_objects() == 0 && uia_said() == 0);
+  HOLDS(!w->heard && uia_objects() == 0 && uia_said() == 1); // the one before
   // Another question than UI Automation's.
   SendMessageW(hwnd, WM_GETOBJECT, 0, (LPARAM)(DWORD)OBJID_CLIENT);
   HOLDS(!w->heard);
@@ -232,6 +379,13 @@ static void the_places(void) {
   w->visible = 0;
 }
 
+static void take_out(void) {
+  IUIAutomationSelectionItemPattern *of = NULL;
+  IUIAutomationElement *e = held(now.id);
+  if (e) IUIAutomationElement_GetCurrentPatternAs(e, UIA_SelectionItemPatternId, &of_item, (void **)&of);
+  now.done = of && SUCCEEDED(IUIAutomationSelectionItemPattern_RemoveFromSelection(of));
+  if (of) IUIAutomationSelectionItemPattern_Release(of);
+}
 static void what_is_selected(void) {
   IS(property(LIST, UIA_SelectionSelectionPropertyId), "Pear, ");
   IS(property(SECOND, UIA_SelectionItemSelectionContainerPropertyId), "Fruits, ");
@@ -240,6 +394,14 @@ static void what_is_selected(void) {
   told();
   HOLDS(asks(SECOND, VUI_ASK_PRESS, 0, 0));
   IS(told(), "ask 1 0 of 4 x 0; ");
+  now.id = FIRST;
+  do_it(take_out);
+  HOLDS(now.done);
+  IS(told(), "ask 1 0 of 3 x 0; ");
+  now.id = TAB; // one tab always is: only another can be chosen
+  do_it(take_out);
+  HOLDS(!now.done);
+  IS(told(), "");
   HOLDS(asks(FIRST, VUI_ASK_PRESS, 0, 0)); // it is already
   IS(told(), "");
 }
@@ -289,7 +451,7 @@ static void what_is_gone(void) {
   begin(TOP, BOX);
   node(TOP, HEARD_ROLE_window, 0, 0);
   text(HEARD_LABEL, "Shop");
-  IDS(HEARD_CHILDREN, LIST, BOX, BIG);
+  IDS(HEARD_CHILDREN, LIST, BOX, TAB, BIG);
   gone(COUNTER);
   give();
   // The reader holds on to it, and is told that it isn't there; then nothing of it is left.
@@ -300,7 +462,7 @@ static void what_is_gone(void) {
   HOLDS(objects_become(before - 1));
   // The tree's root becomes another: the window's object stays.
   begin(LIST, LIST);
-  gone(TOP), gone(BOX), gone(BIG);
+  gone(TOP), gone(BOX), gone(TAB), gone(BIG);
   give();
   const char *all = vui_test_hears(w);
   HOLDS(strstr(all, "listbox \"Fruits\"") == all);
@@ -314,13 +476,11 @@ static void the_end(void) {
   do_it(let_go_of_all);
 }
 
-int main(void) {
+int main(int count, char **given) {
+  if (count == 3 && !strcmp(given[1], "reader")) return be_the_reader((HWND)(intptr_t)atoll(given[2]));
   HOLDS(vui_begin() == 0);
-  w = vui_window_open("Shop", 40, 50, 300, 200, 1, 0);
-  if (!w) return printf("no window\n"), 1;
-  hwnd = vui_window_surface(w);
-  HOLDS(IsWindow(hwnd) && !IsWindowVisible(hwnd));
-  told();
+  the_far_reader();
+  if (!open_window()) return printf("no window\n"), 1;
   the_first_question();
   the_places();
   what_is_selected();

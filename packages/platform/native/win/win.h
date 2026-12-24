@@ -49,6 +49,7 @@ typedef struct {
   vui_span again;             // what the input method converts once more; from -1: nothing
   int through, looking;       // the pointer goes through it, over a hole; `vui_holes` is on its way
   void *target;               // OLE's, while it takes files
+  int closes;                 // no screen reader begins with it any more
 } win_window;
 
 // app.c
