@@ -1,0 +1,295 @@
+// devtools (internal): `Board`, the panel of the tools for a scene over a game's picture: a stage of its own, what it is
+// told of the mouse and the keys, and when its numbers are asked for.
+
+import { DARK, Key, meter, Mods, Part, scope, Scope, Signal, signal, Stage } from "velvet";
+import { Format, gpuGeneration, Texture } from "velvet-gpu";
+import { EditCommand, Event } from "velvet-platform";
+import { CLEAR, Renderer } from "velvet-scene";
+import { heightOf, Picture } from "./picture";
+import { Section, Sheet, WIDE } from "./sheet";
+import { Steering } from "./steering";
+
+/** Seconds from one look at the numbers to the next. */
+const EACH: f64 = 0.25;
+/** In points: from the picture's edges, and how high it is at most. */
+const AWAY: f64 = 12.0;
+const HIGH: f64 = 560.0;
+
+/** What the panel shows; its stage has this and not the `Board`, which has the stage. */
+class Told {
+  time: string = "";
+  byHand: bool = false;
+  sections: Section[] = [];
+  high: f64 = HIGH;
+  /** A row was changed since somebody asked. */
+  touched: bool = false;
+}
+
+/**
+ * What a key does in a number's field. The tools don't know the window, so they can't ask the system for text input
+ * (`Window.setTextInput`), and without that no `edit` comes: these few are the same everywhere.
+ */
+function editOf(key: i32, mods: i32): EditCommand | null {
+  const more = (mods & Mods.Shift) !== 0;
+  switch (key) {
+    case Key.Backspace:
+      return "deleteBack";
+    case Key.Delete:
+      return "deleteForward";
+    case Key.Left:
+      return more ? "selectLeft" : "left";
+    case Key.Right:
+      return more ? "selectRight" : "right";
+    case Key.Home:
+      return more ? "selectLineStart" : "lineStart";
+    case Key.End:
+      return more ? "selectLineEnd" : "lineEnd";
+    case Key.A:
+      return (mods & (Mods.Control | Mods.Super)) !== 0 ? "selectAll" : null;
+    default:
+      return null;
+  }
+}
+
+export class Board {
+  readonly #scope: Scope = scope();
+  /** Counts what changed: the stage's render follows it. */
+  readonly #version: Signal<i64>;
+  readonly #told: Told = new Told();
+  #stage: Stage | null = null;
+  #renderer: Renderer | null = null;
+  #picture: Picture | null = null;
+  /** The stage may have something new to show. */
+  #stale: bool = true;
+  /**
+   * When it has something to do by itself, in its clock's seconds: a caret that blinks. Asked for only after it was brought
+   * up to date, as nothing else changes it, and as each time takes memory.
+   */
+  #due: f64 = Infinity;
+  /** Since the numbers were asked for. */
+  #since: f64 = EACH;
+  /** Where the panel is in the last picture, in points, and how large that was. */
+  #left: f64 = 0.0;
+  #high: f64 = 0.0;
+  width: f64 = 0.0;
+  height: f64 = 0.0;
+  /** A button went down on the panel, and isn't up yet. */
+  #held: bool = false;
+  /** One went down on the game: until it is up the mouse is the game's, wherever it goes. */
+  #away: bool = false;
+  #over: bool = false;
+  /** How often it was drawn anew. */
+  drawn: i64 = 0;
+
+  constructor() {
+    this.#version = this.#scope.run(() => signal<i64>(0));
+  }
+
+  /** What it shows, once it was painted (tests). */
+  get stage(): Stage | null {
+    return this.#stage;
+  }
+
+  /** Whether a place of the picture is on it. */
+  #on(x: f64, y: f64): bool {
+    return x >= this.#left && x < this.#left + WIDE && y >= AWAY && y < AWAY + this.#high;
+  }
+
+  get #typing(): bool {
+    const stage = this.#stage;
+    return stage !== null && stage.textInput !== null;
+  }
+
+  /** `sections`: what it shows from now on. */
+  show(sections: Section[]): void {
+    this.#told.sections = sections;
+    this.#since = EACH;
+    this.#change();
+  }
+
+  /** Whether a number was changed since this was last asked. */
+  touched(): bool {
+    const was = this.#told.touched;
+    this.#told.touched = false;
+    return was;
+  }
+
+  /** The numbers are asked for in the next picture, however long ago the last time was. */
+  hurry(): void {
+    this.#since = EACH;
+  }
+
+  #change(): void {
+    this.#version.value += 1;
+    this.#stale = true;
+  }
+
+  /** In each picture. `seconds` since the last one; `steering`: null when the tools don't steer the game. */
+  look(seconds: f64, steering: Steering | null, byHand: bool): void {
+    this.#since += seconds;
+    // (A hair less, as so many sixtieths of a second don't add up to a quarter.)
+    if (this.#since < EACH - 1.0e-6) {
+      return;
+    }
+    this.#since = 0.0;
+    const told = this.#told;
+    const time = steering?.says ?? "";
+    let other = told.time !== time || told.byHand !== byHand;
+    told.time = time;
+    told.byHand = byHand;
+    for (const s of told.sections) {
+      for (const r of s.rows.all) {
+        other = r.look() || other;
+      }
+    }
+    if (other) {
+      this.#change();
+    }
+  }
+
+  /** True: it was for the panel, and is for nobody else. */
+  event(e: Event): bool {
+    const stage = this.#stage;
+    if (stage === null) {
+      return false;
+    }
+    const taken = this.#give(e, stage);
+    if (taken) {
+      this.#stale = true;
+    }
+    return taken;
+  }
+
+  #give(e: Event, stage: Stage): bool {
+    const typing = this.#typing;
+    switch (e.kind) {
+      case "mouseMove":
+        const over = this.#held || (!this.#away && this.#on(e.x, e.y));
+        if (over) {
+          stage.pointerMoved(e.x - this.#left, e.y - AWAY, e.mods);
+        } else if (this.#over) {
+          stage.pointerLeft();
+          this.#stale = true;
+        }
+        this.#over = over;
+        return over;
+      case "mouseButton":
+        if (e.pressed ? this.#away || !this.#on(e.x, e.y) : !this.#held) {
+          this.#away = e.pressed;
+          if (e.pressed && typing) {
+            // What was typed counts.
+            stage.pointerButton(true, -1.0, -1.0, e.mods, e.button, e.clicks);
+            stage.pointerButton(false, -1.0, -1.0, e.mods, e.button, e.clicks);
+            this.#stale = true;
+          }
+          return false;
+        }
+        this.#held = e.pressed;
+        const [x, y] = [e.x - this.#left, e.y - AWAY];
+        stage.pointerButton(e.pressed, x, y, e.mods, e.button, e.clicks);
+        return true;
+      case "scroll":
+        if (!this.#on(e.x, e.y)) {
+          return false;
+        }
+        const { dx, dy, precise, phase, mods, time } = e;
+        const at = { x: e.x - this.#left, y: e.y - AWAY };
+        stage.scrolled({ x: at.x, y: at.y, dx, dy, precise, phase, mods, time });
+        return true;
+      case "key":
+        if (!typing) {
+          return false;
+        }
+        if (e.pressed) {
+          stage.keyDown(e.key, e.repeat, e.mods);
+          const command = editOf(e.key, e.mods);
+          if (command !== null) {
+            stage.edit(command);
+          }
+        } else {
+          stage.keyUp();
+        }
+        return true;
+      case "text":
+        if (typing) {
+          stage.text(e.text);
+        }
+        return typing;
+      case "edit":
+        // (A game that asked for text input itself: the key has done it.)
+        return typing;
+      default:
+        return false;
+    }
+  }
+
+  /** Over what is in `target`; `scale`: pixels a point. The caller submits it. */
+  paint(target: Texture, scale: f64): void {
+    const was = meter.enter(Part.Tool);
+    this.width = (target.width as f64) / scale;
+    this.height = (target.height as f64) / scale;
+    const high = Math.max(Math.min(this.height - 2.0 * AWAY, HIGH), 40.0);
+    let picture = this.#picture;
+    if (
+      picture === null ||
+      picture.scale !== scale ||
+      this.#told.high !== high ||
+      picture.device !== gpuGeneration()
+    ) {
+      this.#picture?.dispose();
+      picture = new Picture(WIDE, high, scale);
+      this.#picture = picture;
+      this.#told.high = high;
+      this.#stage?.resize(WIDE, high, scale);
+      this.#change();
+    }
+    let stage = this.#stage;
+    if (stage === null) {
+      const [told, version] = [this.#told, this.#version];
+      const done = (taken: bool) => {
+        told.touched = told.touched || taken;
+        told.byHand = told.byHand || taken;
+        version.value += 1;
+      };
+      stage = new Stage(WIDE, high, scale, () => {
+        return (
+          <Sheet
+            version={version.value}
+            time={told.time}
+            byHand={told.byHand}
+            sections={told.sections}
+            high={told.high}
+            theme={DARK}
+            done={done}
+          />
+        );
+      });
+      this.#stage = stage;
+    }
+    if (this.#stale || stage.clock() >= this.#due) {
+      this.#stale = false;
+      if (stage.update() || this.drawn === 0) {
+        stage.frame();
+        const renderer = this.#renderer ?? new Renderer(Format.Rgba8);
+        this.#renderer = renderer;
+        renderer.render(stage.scene, picture.texture, CLEAR);
+        this.#high = heightOf(stage);
+        this.drawn += 1;
+      }
+      this.#due = stage.due;
+    }
+    this.#left = Math.max(this.width - AWAY - WIDE, 0.0);
+    picture.put(target, Math.round(this.#left * scale), Math.round(AWAY * scale));
+    meter.to(was);
+  }
+
+  dispose(): void {
+    this.#stage?.dispose();
+    this.#renderer?.dispose();
+    this.#picture?.dispose();
+    this.#stage = null;
+    this.#picture = null;
+    this.#told.sections = [];
+    this.#scope.dispose();
+  }
+}

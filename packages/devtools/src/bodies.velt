@@ -5,7 +5,8 @@
 // reads with what the physics says itself, so that a change of the tables is noticed there first.
 
 import { Frame, Vec3, ZERO } from "velvet-math";
-import { Shape, World } from "velvet-physics";
+import { Body, Joint, JointKind, Shape, World } from "velvet-physics";
+import { Aim } from "./aim";
 import { onArc, Strokes } from "./strokes";
 
 /** What `Store.kind` and `Joints.kind` say, and `Shape.kind`. */
@@ -29,6 +30,12 @@ export const COLORS = {
   Past: 0xff3b30 as i32,
 };
 
+/** By `Joints.kind`. */
+const KINDS: readonly JointKind[] = ["fixed", "ball", "hinge", "slider", "spring"];
+
+/** How wide the lines are of what the panel shows. */
+const CHOSEN: f64 = 3.0;
+
 /** Rays along a cone. */
 const RAYS: i64 = 8;
 
@@ -43,8 +50,78 @@ export struct JointNow {
   readonly past: f64;
 }
 
+/** What a joint was given, as `World.addJoint` and the calls that change it have it. */
+export struct JointSays {
+  readonly kind: JointKind;
+  /** Null: the world holds it. */
+  readonly a: Body | null;
+  readonly b: Body;
+  readonly min: f64;
+  readonly max: f64;
+  readonly twistMin: f64;
+  readonly twistMax: f64;
+  readonly motorSpeed: f64;
+  readonly motorForce: f64;
+  /** A spring's. */
+  readonly length: f64;
+  readonly frequency: f64;
+  readonly damping: f64;
+  readonly driveFrequency: f64;
+  readonly driveDamping: f64;
+  /** Over 0: it has a drive. */
+  readonly driveMost: f64;
+}
+
+/** What a body was given: that of its colliders as the first of them has it. */
+export struct BodySays {
+  readonly friction: f64;
+  readonly restitution: f64;
+  readonly gravityScale: f64;
+  readonly linearDamping: f64;
+  readonly angularDamping: f64;
+}
+
+/** Of a joint that is there (`World.hasJoint`). */
+export function jointSays(w: World, joint: Joint): JointSays {
+  const [all, j] = [w.joints, joint.index];
+  const [a, b] = [all.a[j], all.b[j]];
+  return {
+    kind: KINDS[all.kind[j]],
+    a: w.store.collider[a] >= 0 ? w.bodyAt(a) : null,
+    b: w.bodyAt(b),
+    min: all.min[j],
+    max: all.max[j],
+    twistMin: all.twistMin[j],
+    twistMax: all.twistMax[j],
+    motorSpeed: all.motorSpeed[j],
+    motorForce: all.motorForce[j],
+    length: all.length[j],
+    frequency: all.frequency[j],
+    damping: all.damping[j],
+    driveFrequency: all.driveFrequency[j],
+    driveDamping: all.driveDamping[j],
+    driveMost: all.driveMost[j],
+  };
+}
+
+/** Of a body that is there (`World.has`). */
+export function bodySays(w: World, body: Body): BodySays {
+  const [s, b] = [w.store, body.index];
+  const c = s.collider[b];
+  return {
+    friction: c >= 0 ? s.friction[c] : 0.0,
+    restitution: c >= 0 ? s.restitution[c] : 0.0,
+    gravityScale: s.gravity[b],
+    linearDamping: s.damping[b],
+    angularDamping: s.spinDamping[b],
+  };
+}
+
 export class BodyLines {
   readonly #world: World;
+  /** What the panel shows, by its row: its lines are wider. -1: none. */
+  body: i32 = -1;
+  joint: i32 = -1;
   /** Joints past their limits by more than the tolerance in the last picture, and the worst of them in radians. */
   past: i64 = 0;
   worst: f64 = 0.0;
@@ -87,8 +164,8 @@ export class BodyLines {
         ? COLORS.Fixed
         : s.kind[b] === KINEMATIC ? COLORS.Moved : s.slot[b] >= 0 ? COLORS.Awake : COLORS.Asleep;
     into.plain();
-    into.width = fixed ? 1.0 : into.width;
-    into.strength = fixed ? 0.5 : 1.0;
+    into.width = b === this.body ? CHOSEN : fixed ? 1.0 : into.width;
+    into.strength = fixed && b !== this.body ? 0.5 : 1.0;
     for (let c = s.collider[b]; c >= 0; c = s.next[c]) {
       const shape = s.shape[c];
       if (shape === null) {
@@ -101,6 +178,30 @@ export class BodyLines {
       into.dash = s.trigger[c] ? 4.0 : 0.0;
       outline(into, shape, at, color);
     }
+  }
+
+  /** The joint whose lines are nearest to where `aim` is, at most `off` points away and within `reach` of `eye`; or null. */
+  nearest(aim: Aim, t: f64, off: f64, eye: Vec3, reach: f64): { joint: Joint; off: f64 } | null {
+    const [s, all] = [this.#world.store, this.#world.joints];
+    let [best, least] = [-1 as i32, off];
+    for (let j: i32 = 0; (j as i64) < (all.stamp.length as i64); j++) {
+      if (all.stamp[j] === 0) {
+        continue;
+      }
+      const now = this.now(j, t);
+      if (now.own.o.distanceTo(eye) > reach) {
+        continue;
+      }
+      let far = aim.off(this.#middle(all.b[j], t).o, now.other.o);
+      if (s.collider[all.a[j]] >= 0) {
+        far = Math.min(far, aim.off(this.#middle(all.a[j], t).o, now.own.o));
+      }
+      if (far <= least) {
+        best = j;
+        least = far;
+      }
+    }
+    return best < 0 ? null : { joint: { index: best, stamp: all.stamp[best] }, off: least };
   }
 
   /** What joint `j` is doing. */
@@ -141,7 +242,8 @@ export class BodyLines {
       return;
     }
     into.plain();
-    into.strength = 0.6;
+    into.strength = j === this.joint ? 1.0 : 0.6;
+    into.width = j === this.joint ? CHOSEN : into.width;
     const s = this.#world.store;
     const end = this.#middle(b, t).o;
     // (What hangs on the world has no first body.)
@@ -149,7 +251,7 @@ export class BodyLines {
       into.line(this.#middle(a, t).o, own.o, COLORS.Joint);
     }
     into.line(end, other.o, COLORS.Joint);
-    into.strength = 1.0;
+    into.plain();
     // Pulled apart, or a spring.
     if (kind !== SLIDER && own.o.distanceTo(other.o) > 1.0e-3) {
       into.width = 2.5;
