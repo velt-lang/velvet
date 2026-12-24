@@ -78,6 +78,16 @@ and changed back, writes nothing: what would be written is compared with what is
 All of a write is on another worker, also having the system put it on the disk, which takes from under one to some tens of
 milliseconds. On the thread that draws, a change costs 0.03 ms (`bench/persist`, Linux); 100 ms of work over there didn't hold it up.
 
+Each field is made JSON by itself, and only when it changed: a volume beside something long costs no more than one alone. A **long
+list** is better kept as one text (`paths.join("\n")`), as what is in arrays is looked through at each turn. 20,000 paths, on the thread
+that draws (`bench/persist-long`, Linux):
+
+| | as a list | as one text |
+|---|---|---|
+| the volume is set | 3.3 ms | 0.03 ms |
+| a turn in which nothing is set | 1.1 ms | 0.004 ms |
+| all of them are set | 9.2 ms | 1.7 ms |
+
 A program that is killed loses the last half second. So does one on Windows whose user logs off: platform doesn't hear of that yet.
 
 ## The folder: one function more in `vui.h`
