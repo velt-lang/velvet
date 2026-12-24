@@ -1,0 +1,140 @@
+// tune: every page of the gallery is tuned: a card's padding is dragged for 100 moves, each of which is in the next picture. It
+// needs the copy with the marks, so `scripts/tune.sh test` runs it and not `velt test`.
+import { mkdirSync, readDirSync, readFileSync, writeFileSync } from "velt/fs";
+import { describe, expect, it } from "velt/test";
+import { elements, handle, Key, mainModifier, Stage } from "velvet";
+import { NONE } from "velvet-layout";
+import { Tune } from "velvet-tune";
+import { Gallery } from "../target/pages/gallery";
+
+/** The gallery's own files, where the test may write. */
+const SOURCES = "target/test-src";
+/** All that the gallery has, by its own list: a new page is dragged on without a word here. */
+const PAGES: string[] = [];
+for (const m of readFileSync("target/pages/gallery.velt").matchAll(/\{ name: "([^"]*)", show:/g)) {
+  PAGES.push(m[1] ?? "");
+}
+
+function find(is: (id: i32) => bool, from: i32): i32 {
+  if (is(from)) {
+    return from;
+  }
+  for (let c = elements.tree.first[from]; c !== NONE; c = elements.tree.next[c]) {
+    const inside = find(is, c);
+    if (inside !== NONE) {
+      return inside;
+    }
+  }
+  return NONE;
+}
+
+/** Where the layout has each box of the app, from the one around it, and how large: a spinner turns, and stays where it is. */
+function boxesOf(stage: Stage): string[] {
+  const all: string[] = [];
+  const add = (id: i32): void => {
+    const t = elements.tree;
+    if (!t.contents[id]) {
+      const box = [t.x[id], t.y[id], t.width[id], t.height[id]].map((v) => v.toFixed(2)).join(" ");
+      all.push(`${elements.label[id]} ${box}`);
+    }
+    for (let c = t.first[id]; c !== NONE; c = t.next[c]) {
+      add(c);
+    }
+  };
+  add(find((id) => elements.custom[id] !== null, stage.root));
+  return all;
+}
+
+describe("the gallery", () => {
+  it("shows each of 100 moves in the next picture, on every page", () => {
+    mkdirSync(SOURCES, { recursive: true });
+    for (const file of readDirSync("../gallery/src")) {
+      writeFileSync(`${SOURCES}/${file}`, readFileSync(`../gallery/src/${file}`));
+    }
+    const part = readFileSync(`${SOURCES}/part.velt`);
+    expect(PAGES.length >= 14).toBe(true);
+    // (Motions know one time, which never goes back.)
+    let now = 0.0;
+    for (const page of PAGES) {
+      const start = (): Stage => {
+        const made = new Stage(1340.0, 720.0, 2.0, () => (
+          <Tune sources={SOURCES} copy="target/pages" open>
+            <Gallery page={page} />
+          </Tune>
+        ));
+        made.clock = () => now;
+        return made;
+      };
+      const stage = start();
+      const frame = () => {
+        now += 0.02;
+        const _ = stage.update();
+        stage.frame();
+      };
+      const button = (down: bool, x: f64, y: f64) => {
+        stage.pointerMoved(x, y, 0);
+        const _ = handle(
+          { kind: "mouseButton", pressed: down, button: 0, clicks: 1, x, y, mods: 0, time: now },
+          stage,
+        );
+        frame();
+      };
+      frame();
+      // The first card: it has a border and round corners, and its padding is `t.space * 2.5`.
+      const card = find(
+        (id) => elements.style[id].padding === 20.0 && elements.style[id].borderWidth === 1.0,
+        stage.root,
+      );
+      expect(`${page}: ${card === NONE}`).toBe(`${page}: false`);
+      const [left, top] = elements.origin(card);
+      button(true, left + 5.0, top + 5.0);
+      button(false, left + 5.0, top + 5.0);
+      const drag = find((id) => elements.label[id] === "Drag style.padding", stage.root);
+      expect(`${page}: ${drag === NONE}`).toBe(`${page}: false`);
+      const [x, y] = elements.origin(drag).map((v) => v + 5.0);
+      button(true, x, y);
+      stage.pointerMoved(x + 6.0, y, 0);
+      frame();
+      const times: f64[] = [];
+      for (let i: i64 = 1; i <= 100; i++) {
+        const began = performance.now();
+        now += 0.02;
+        stage.pointerMoved(x + 6.0 + (i as f64) * 3.0, y, 0);
+        const due = stage.update();
+        stage.frame();
+        times.push(performance.now() - began);
+        const want = 8.0 * (2.6 + (i as f64) * 0.05);
+        const is = elements.style[card].padding as f64;
+        expect(`${page} ${i}: ${due} ${Math.abs(is - want) < 0.001}`).toBe(
+          `${page} ${i}: true true`,
+        );
+      }
+      const end = x + 306.0;
+      button(false, end, y);
+      expect(readFileSync(`${SOURCES}/part.velt`)).toBe(
+        part.replace("t.space * 2.5,", "t.space * 7.6,"),
+      );
+      // All of the page is where it is when the app starts with that value: nothing stayed behind on the way.
+      const fresh = start();
+      for (let i = 0; i < 40; i++) {
+        frame();
+        const _ = fresh.update();
+        fresh.frame();
+      }
+      const [here, there] = [boxesOf(stage), boxesOf(fresh)];
+      fresh.dispose();
+      expect(`${page}: ${here.length}`).toBe(`${page}: ${there.length}`);
+      expect(here.filter((b, i) => b !== there[i]).join("\n")).toBe("");
+      // Back again, in the picture and in the file: what is put over a value stays for the next page, too.
+      stage.keyDown(Key.Z, false, mainModifier());
+      frame();
+      expect(`${page}: ${elements.style[card].padding}`).toBe(`${page}: 20`);
+      expect(readFileSync(`${SOURCES}/part.velt`)).toBe(part);
+      times.sort((a, b) => a - b);
+      console.log(
+        `${page.padEnd(20)} ${here.length} boxes, median ${times[50].toFixed(1)}, 95 % ${times[95].toFixed(1)} ms`,
+      );
+      stage.dispose();
+    }
+  });
+});

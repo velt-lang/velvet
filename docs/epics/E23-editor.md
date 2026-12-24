@@ -1,6 +1,6 @@
 # E23: a visual editor for scenes and for pages
 
-**Status:** a plan. Nothing is built; what was tried is told where it counts.
+**Status:** a plan, of which step 1 is being built (`packages/tune`, `scripts/tune.sh`); what was tried is told where it counts.
 
 **In ten lines.**
 1. The editor is tools inside the running app, for development only: press on something, see its values, change them.
@@ -202,8 +202,14 @@ Undo goes the way of a change: put over, then written.
   already.
 - **The kit's components** with their props: a list for `variant`, a switch for `disabled`, a field for a text. Which there are
   comes from the type.
-- **`<Preview>`:** a component as in a window of its own: its size, its theme, its own focus. Several beside each other: light
-  and dark, 360, 720 and 1,200 points. A `Stage` without a window does that already for tests; the tag puts one into the page.
+- **`<Preview>`:** a component as in a window of its own: its size, its theme, its own focus, menus and dialogs. What
+  opens some needs a `height`, and the editor gives one. Several beside each other: light and dark, 360, 720 and 1,200 points. A `Stage` without a window does that already for tests; the tag puts one into the page.
+  What it costs (`packages/tune/bench/previews.velt`, the page of buttons light and dark in those three widths, 686 elements,
+  LLVM, without a card): core's work for a picture in which one of the six changes is 1.1 ms in the median and 1.8 at worst,
+  1.1 and 5.0 when only the app beside them does, and 0.2 for a turn in which nothing happens. In each picture all six are laid
+  out and painted again, as stages share one word for "something is to be laid out" (`elements.dirty`), and each compares its
+  numbers with the last ones: only one that shows something else is drawn. A word for each stage would touch some 35 places in
+  core and save five sixths of that millisecond at most: not built. With thirty previews at once it is to be asked again.
 - **States:** hover, pressed, focus and disabled are held by a menu (the elements know these states). Loading or an error is a
   prop, or an example.
 - **Examples:** a short list for each component, as TSX in a file beside it. They are what the preview shows, and the gallery's

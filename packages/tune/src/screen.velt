@@ -1,0 +1,353 @@
+// tune (internal): `Screen`, a stage that is shown in another one: laid out as in a window of its own, drawn into a texture when
+// what it shows is another. And `<tune-screen>`, the element that has the texture.
+
+import {
+  Custom,
+  customElement,
+  Element,
+  elements,
+  meter,
+  onCleanup,
+  Owner,
+  Painting,
+  Part,
+  Place,
+  Render,
+  scope,
+  Stage,
+  Style,
+  Tag,
+} from "velvet";
+import { Format, gpuGeneration, Texture, TextureUse } from "velvet-gpu";
+import { NONE } from "velvet-layout";
+import { CLEAR, Renderer, Scene } from "velvet-scene";
+
+/** Larger textures no GPU has to have. */
+const MOST: f64 = 8192.0;
+
+/** All screens are drawn by one, which goes with the last of them. */
+let drawer: Renderer | null = null;
+/** All there are, the oldest first. */
+export const screens: Screen[] = [];
+
+/** The numbers of a painted scene, to know whether the next one is the same picture. */
+class Seen {
+  readonly #data: f32[] = [];
+  readonly #more: f32[] = [];
+  #whole: bool = false;
+
+  /** Whether `scene` shows what the last one did, for sure; it is the last one from now on. */
+  same(scene: Scene): bool {
+    // (As for being drawn, which may happen again and again: then its numbers say how its layers and what turns look too.)
+    scene.finish();
+    // What is in a texture may be another picture though its numbers are the same. (Glass has more of them: it isn't looked at.)
+    const whole =
+      scene.batches.every((b) => b.texture === null) &&
+      scene.groups.every((g) => g.behind === null);
+    const [data, more] = [equal(scene.data, this.#data), equal(scene.more, this.#more)];
+    const same = whole && this.#whole && data && more;
+    this.#whole = whole;
+    if (!data) {
+      copy(scene.data, this.#data);
+    }
+    if (!more) {
+      copy(scene.more, this.#more);
+    }
+    return same;
+  }
+}
+
+function equal(a: readonly f32[], b: readonly f32[]): bool {
+  if (a.length !== b.length) {
+    return false;
+  }
+  for (let i: i64 = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function copy(from: readonly f32[], to: f32[]): void {
+  while (to.length > from.length) {
+    const _ = to.pop();
+  }
+  for (let i: i64 = 0; i < from.length; i++) {
+    if (i < to.length) {
+      to[i] = from[i];
+    } else {
+      to.push(from[i]);
+    }
+  }
+}
+
+export class Screen {
+  readonly stage: Stage;
+  readonly #seen: Seen = new Seen();
+  /** In points, as what is in it sees it. */
+  #width: f64;
+  /** Null: as high as what is in it. */
+  #height: f64 | null;
+  #high: f64;
+  /** Pixels a point. */
+  #scale: f64 = 1.0;
+  #texture: Texture | null = null;
+  #device: i32 = -1;
+  /** What is painted isn't in the texture. */
+  #stale: bool = true;
+  /** Size, scale or time of the stage: it is to be painted. */
+  #asked: bool = true;
+  #ended: bool = false;
+  readonly #tall: (height: f64) => void;
+  /** How often it was painted, and drawn on the card (tests, figures). */
+  painted: i64 = 0;
+  drawn: i64 = 0;
+
+  /** `owner`: whose it is. `clock`: of the stage around it. `tall` hears how high it is, each time it is another. */
+  constructor(
+    owner: Owner,
+    width: f64,
+    height: f64 | null,
+    clock: () => f64,
+    app: Render,
+    tall: (height: f64) => void,
+  ) {
+    [this.#width, this.#height, this.#high, this.#tall] = [width, height, height ?? 1.0, tall];
+    this.stage = keeping(() => owner.run(() => new Stage(width, height ?? 1.0, 1.0, app)));
+    this.stage.clock = clock;
+    // What a component owns ends before its `onUnmounted`, the newest first. A stage whose own scope has ended leaves its
+    // elements and its scene behind: so this comes after it, to end it as a whole.
+    owner.run(() => {
+      const guard = scope();
+      guard.run(() => onCleanup(() => this.dispose()));
+    });
+    screens.push(this);
+  }
+
+  get width(): f64 {
+    return this.#width;
+  }
+
+  get high(): f64 {
+    return this.#high;
+  }
+
+  /** What is in it is laid out in so much room. */
+  size(width: f64, height: f64 | null): void {
+    if (width !== this.#width || height !== this.#height) {
+      [this.#width, this.#height, this.#asked] = [width, height, true];
+      this.#high = height ?? this.#high;
+    }
+  }
+
+  /** It has something to do now. Asked several times a turn: so only when something may be is the stage itself. */
+  get due(): bool {
+    return this.#asked ||
+      elements.dirty ||
+      this.stage.due <= this.stage.clock() ||
+      // What is only moved or faded in there is told to its own stage alone, and so is a canvas in it.
+      (
+        (elements.turned.length > 0 || elements.recoloured.length > 0 || others()) &&
+        this.stage.update(false)
+      );
+  }
+
+  /** How large its texture is (tests). */
+  get pixels(): string {
+    const t = this.#texture;
+    return t === null ? "none" : `${t.width} x ${t.height}`;
+  }
+
+  get stale(): bool {
+    return this.#stale;
+  }
+
+  /** Something happened in it: a press, a key. */
+  touched(): void {
+    this.#asked = true;
+  }
+
+  /** Lays it out and paints it, if anything may be another. */
+  bring(): void {
+    const { stage } = this;
+    const before = this.#high;
+    keeping(() => {
+      if (!stage.update(false) && !this.#asked) {
+        return;
+      }
+      // Its height may follow from the width, and the place of what is over it from the height.
+      for (let i = 0; i < 2; i++) {
+        this.#asked = false;
+        stage.resize(this.#width, this.#high, this.#scale);
+        const patches = stage.patches;
+        stage.frame();
+        if (this.#ended) {
+          // What is in it took it out, by a timer or an `onMounted`.
+          return;
+        }
+        this.painted += 1;
+        if (stage.patches !== patches || !this.#seen.same(stage.scene)) {
+          this.#stale = true;
+        }
+        const high = this.#height ?? heightOf(stage);
+        if (high === this.#high) {
+          return;
+        }
+        this.#high = high;
+        this.#tall(high);
+      }
+    });
+    if (this.#high !== before) {
+      // The second round rendered what is around it too, and laid out its own stage only.
+      elements.dirty = true;
+    }
+  }
+
+  /** The texture, as large as `width` and `height` in pixels, with what is shown now. */
+  show(width: i32, height: i32): Texture {
+    const scale = (width as f64) / this.#width;
+    if (scale !== this.#scale) {
+      [this.#scale, this.#asked] = [scale, true];
+    }
+    let texture = this.#texture;
+    if (
+      texture === null ||
+      this.#device !== gpuGeneration() ||
+      texture.width !== width ||
+      texture.height !== height
+    ) {
+      texture?.dispose();
+      texture = Texture.create(width, height, Format.Bgra8, TextureUse.Target | TextureUse.Sampled);
+      [this.#texture, this.#device, this.#stale] = [texture, gpuGeneration(), true];
+    }
+    if (this.#asked) {
+      this.bring();
+    }
+    if (this.#stale) {
+      this.#stale = false;
+      const renderer = drawer ?? new Renderer(Format.Bgra8);
+      drawer = renderer;
+      renderer.render(this.stage.scene, texture, CLEAR);
+      this.drawn += 1;
+    }
+    return texture;
+  }
+
+  /** What it shows now, in the texture that is on the screen already. False: there is none it could be in. */
+  redraw(): bool {
+    const texture = this.#texture;
+    if (texture === null || this.#device !== gpuGeneration()) {
+      return false;
+    }
+    const _ = this.show(texture.width, texture.height);
+    return true;
+  }
+
+  dispose(): void {
+    this.#ended = true;
+    screens.splice(screens.indexOf(this) as i64, 1);
+    this.#texture?.dispose();
+    this.#texture = null;
+    keeping(() => this.stage.dispose());
+    if (screens.length === 0) {
+      drawer?.dispose();
+      drawer = null;
+    }
+  }
+}
+
+/** `fn` with another stage's frame in it: that takes the word that something is to be laid out, which is for all of them. */
+function keeping<T>(fn: () => T): T {
+  const [was, part] = [elements.dirty, meter.enter(Part.Other)];
+  elements.dirty = was;
+  try {
+    return fn();
+  } finally {
+    elements.dirty = elements.dirty || was;
+    meter.to(part);
+  }
+}
+
+/** Whether there are elements of other packages than screens, which may be in one. */
+function others(): bool {
+  return elements.customs.length > screens.length;
+}
+
+/** How high what a stage shows is, in points. */
+function heightOf(stage: Stage): f64 {
+  const t = elements.tree;
+  const first = elements.firstBox(t.first[stage.root]);
+  return first === NONE ? 0.0 : t.height[first];
+}
+
+class ScreenElement extends Custom {
+  #screen: Screen | null = null;
+
+  constructor(place: Place) {
+    super(place);
+  }
+
+  override set(name: string, value: any): bool {
+    if (name === "screen") {
+      this.#screen = value === undefined ? null : value as Screen;
+      return true;
+    }
+    return false;
+  }
+
+  override ticks(): bool {
+    return this.#screen?.due ?? false;
+  }
+
+  override tick(now: f64, passed: f64): void {
+    this.#screen?.bring();
+  }
+
+  override changed(): bool {
+    // (One that has something to do says so in `ticks`.)
+    return this.#screen?.stale ?? false;
+  }
+
+  override paint(on: Painting): void {
+    const screen = this.#screen;
+    if (screen === null) {
+      return;
+    }
+    if (this.ticked < 0.0) {
+      // It wasn't seen, or had nothing to do: nobody asked it since, and what it shows may be another.
+      screen.touched();
+    }
+    // On whole pixels, and as large as the texture: else each of its pixels would be spread over several.
+    const at = (points: f64): f64 => Math.round(points * on.scale) / on.scale;
+    const [wide, high] = [
+      Math.max(1.0, Math.round(on.width * on.scale)),
+      Math.max(1.0, Math.round(on.height * on.scale)),
+    ];
+    // One that is too large for a texture is a little less sharp, and has its shape.
+    const by = Math.min(1.0, Math.min(MOST / wide, MOST / high));
+    const side = (pixels: f64): i32 => Math.max(1.0, Math.round(pixels * by)) as i32;
+    const texture = screen.show(side(wide), side(high));
+    on.scene.layer(texture, at(on.x), at(on.y), wide / on.scale, high / on.scale);
+  }
+
+  override redraw(): bool {
+    return this.#screen?.redraw() ?? true;
+  }
+
+  override end(): void {
+    this.#screen = null;
+  }
+}
+
+const SCREEN = new Tag("tune-screen", (place: Place) => new ScreenElement(place));
+
+/** The element that shows `screen`. */
+export function screenElement(
+  screen: Screen,
+  style: Style,
+  names: string[],
+  values: any[],
+): Element {
+  return customElement(SCREEN, ["screen", "style", ...names], [screen, style, ...values], [], null);
+}

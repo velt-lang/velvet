@@ -1,0 +1,216 @@
+// tune (internal): `Tuner`, what is chosen and what is done with its values. The panel shows it, and the overlay chooses.
+
+import { Box, elements, Place, Signal, signal, UiElement } from "velvet";
+import { NONE } from "velvet-layout";
+import { History } from "./history";
+import { Marked, marksAround } from "./marked";
+import { apart } from "./marks";
+import { Overs, Times } from "./overs";
+import { Field, Kind, Tag } from "./scan";
+import { Sources } from "./sources";
+import { valueOf } from "./values";
+
+/** One value of what is chosen, for a line of the panel. */
+export type Row = {
+  /** The tag's that has it, or the constant's. */
+  readonly mark: string;
+  /** The constant it comes from, "line, part.velt:5"; "" when the tag has it itself. */
+  readonly from: string;
+  /** Of a share, what of: "t.space". */
+  readonly of: string;
+  readonly name: string;
+  readonly kind: Kind;
+  readonly text: string;
+};
+
+export class Tuner {
+  readonly #sources: Sources;
+  readonly #overs: Overs;
+  readonly #history: History = new History();
+  /** Counts what changed: who shows any of this reads it. */
+  readonly #turn: Signal<i64> = signal<i64>(0);
+  /** What is chosen, and the marked tags around it, from the inside out. */
+  #chosen: Marked | null = null;
+  #around: Marked[] = [];
+  /** What a value is now, by mark and name, where the source may say something else. */
+  readonly #now: Map<string, string> = new Map<string, string>();
+  /** What the program was built with, of those that were changed. */
+  readonly #built: Map<string, string> = new Map<string, string>();
+
+  constructor(sources: Sources, overs: Overs) {
+    this.#sources = sources;
+    this.#overs = overs;
+  }
+
+  #changed(): void {
+    this.#turn.value += 1;
+  }
+
+  /** Reads as changed whenever something is another. */
+  get turn(): i64 {
+    return this.#turn.value;
+  }
+
+  get history(): History {
+    return this.#history;
+  }
+
+  /** The element `id` was pressed on; its innermost tag with a mark is chosen, or nothing. */
+  choose(id: i32): void {
+    const around = id === NONE ? [] : marksAround(id);
+    this.#around = around;
+    this.#chosen = around.at(0) ?? null;
+    this.#changed();
+  }
+
+  /** The `i`th tag around what was pressed on is chosen instead: 0 is the innermost. */
+  outwards(i: i64): void {
+    this.#chosen = this.#around[i];
+    this.#changed();
+  }
+
+  /** The marks of what was pressed on, from the outside in, by what they are called. */
+  get path(): { name: string; index: i64; chosen: bool }[] {
+    const all: { name: string; index: i64; chosen: bool }[] = [];
+    for (let i = (this.#around.length as i64) - 1; i >= 0; i--) {
+      const m = this.#around[i];
+      const name = this.#sources.tag(m.mark)?.name ?? "?";
+      all.push({ name, index: i, chosen: m === this.#chosen });
+    }
+    return all;
+  }
+
+  /** The element of what is chosen. */
+  get place(): Place | null {
+    return this.#chosen?.place ?? null;
+  }
+
+  /** The mark of what is chosen; "" for nothing, or when it has gone. */
+  get mark(): string {
+    const c = this.#chosen;
+    return c === null || !elements.alive(c.place) ? "" : c.mark;
+  }
+
+  get tag(): Tag | null {
+    return this.mark === "" ? null : this.#sources.tag(this.mark);
+  }
+
+  /** "buttons.velt:45" */
+  get where(): string {
+    return this.mark === "" ? "" : this.#line(this.mark);
+  }
+
+  #line(mark: string): string {
+    return `${apart(mark)[0]}:${this.#sources.line(mark)}`;
+  }
+
+  /** What it takes of the window; null when nothing is chosen or it isn't seen. */
+  get box(): Box | null {
+    const c = this.#chosen;
+    if (c === null || !elements.alive(c.place)) {
+      return null;
+    }
+    const id = elements.firstBox(c.place.id);
+    return id < 0 ? null : new UiElement(elements.named(id)).box();
+  }
+
+  #written(mark: string, name: string): string {
+    const field = this.#field(mark, name);
+    return field === null ? "" : this.#sources.text(mark, field);
+  }
+
+  #field(mark: string, name: string): Field | null {
+    return this.#sources.tag(mark)?.fields.find((f) => f.name === name) ?? null;
+  }
+
+  /** What the value is now, as it would be written. */
+  text(mark: string, name: string): string {
+    return this.#now.get(`${mark} ${name}`) ?? this.#written(mark, name);
+  }
+
+  /** The values of what is chosen, then those that it has from constants. */
+  get rows(): Row[] {
+    const { mark } = this;
+    const all: Row[] = [];
+    if (mark === "") {
+      return all;
+    }
+    for (const m of [mark, ...this.#sources.constants(mark)]) {
+      const from = m === mark ? "" : `${apart(m)[1].slice(1)}, ${this.#line(m)}`;
+      for (const f of this.#sources.tag(m)?.fields ?? []) {
+        if (m !== mark && all.some((r) => r.name === f.name)) {
+          continue;
+        }
+        const { kind, of } = f.value;
+        all.push({ mark: m, from, name: f.name, kind, of: of ?? "", text: this.text(m, f.name) });
+      }
+    }
+    return all;
+  }
+
+  /** While one drags: it is seen, and not yet written. */
+  show(mark: string, name: string, text: string): void {
+    const field = this.#field(mark, name);
+    if (field === null || field.value.kind === "other" || text === this.text(mark, name)) {
+      return;
+    }
+    const key = `${mark} ${name}`;
+    const built = this.#built.get(key) ?? this.text(mark, name);
+    this.#built.set(key, built);
+    this.#now.set(key, text);
+    const { kind, alpha } = field.value;
+    const value: any =
+      kind === "share"
+        ? new Times(parseFloat(text) / parseFloat(built))
+        : valueOf(kind, text, alpha);
+    // (A constant is put over in all the tags that have it.)
+    for (const m of apart(mark)[1].startsWith("=") ? this.#sources.users(mark, name) : [mark]) {
+      this.#overs.put(m, name, value);
+    }
+    this.#changed();
+  }
+
+  /** It is let go: a step that can be undone, from `before` to `text`. */
+  set(mark: string, name: string, before: string, text: string): void {
+    if (before === text) {
+      this.show(mark, name, text);
+      return;
+    }
+    this.#history.do({
+      says: `${name} ${before} to ${text}`,
+      show: (done) => this.show(mark, name, done ? text : before),
+      write: (done) => this.#write(mark, name, done ? text : before),
+    });
+    this.#changed();
+  }
+
+  #write(mark: string, name: string, text: string): string {
+    const from = this.#written(mark, name);
+    const why = from === text ? "" : this.#sources.write(mark, name, from, text);
+    return why === "" ? "" : `${why} To write it yourself: ${name} ${text}, ${this.#line(mark)}.`;
+  }
+
+  undo(): void {
+    if (this.#history.undo()) {
+      this.#changed();
+    }
+  }
+
+  redo(): void {
+    if (this.#history.redo()) {
+      this.#changed();
+    }
+  }
+
+  /** How many values are seen and don't stand in the source. */
+  get unwritten(): i64 {
+    let all: i64 = 0;
+    for (const [key, text] of this.#now) {
+      const i = key.indexOf(" ");
+      if (this.#written(key.slice(0, i), key.slice(i + 1)) !== text) {
+        all += 1;
+      }
+    }
+    return all;
+  }
+}
