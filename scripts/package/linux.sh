@@ -4,6 +4,7 @@
 #   bin/<name>  lib/libwgpu_native.so  share/<name>.desktop, .png  share/LICENCES.txt  install.sh
 set -euo pipefail
 here=$root/scripts/package
+source "$here/common.sh"
 folder=$title-$version-linux-x86_64 made=$out/$title-$version-linux-x86_64
 
 # The oldest system it must run on is Ubuntu 22.04; what every desktop has beside glibc is opened at run time.
@@ -18,9 +19,7 @@ fits() {
 }
 fits "$built"
 fits "$source/third_party/bin/libwgpu_native.so"
-for path in "$root/" "$HOME/"; do
-  if grep -qaF -e "$path" "$built"; then echo "package: the program names a folder of this machine: $path" >&2; exit 1; fi
-done
+names_no_folder
 
 # Our words for what an app is and opens, as freedesktop.org has them. Not here: m4a, which nothing decodes on Linux yet.
 case "$category" in
@@ -56,23 +55,17 @@ install -m 644 "$source/apps/$app/icon.png" "$made/share/$name.png"
 sed "s/@NAME@/$name/g; s/@TITLE@/$title/g" "$here/install.sh" > "$made/install.sh"
 chmod 755 "$made/install.sh"
 
-part() { printf '\n%s\n%s\n\n' "$(printf '=%.0s' {1..80})" "$1"; }
+licences "$made/share/LICENCES.txt"
 {
-  echo "$title is made with Velvet, https://github.com/velt-lang/velvet: MIT or Apache 2.0. These are its licence and those of"
-  echo "what is inside it."
-  part Velvet; cat "$source/LICENSE-MIT"; echo; cat "$source/LICENSE-APACHE"
-  part Velt; cat "$here/licences/velt.txt"
-  part wgpu-native; cat "$here/licences/wgpu-native.txt"
   part "Wayland's protocols"
   for f in "$source"/packages/platform/native/linux/protocols/*.c; do echo "${f##*/}:"; sed -n '/^\/\*$/,/^ \*\/$/p' "$f"; done
-  if grep -q '"velvet-sound"' "$source/apps/$app/package.velt"; then
-    part "dr_libs, https://github.com/mackron/dr_libs"; cat "$source/packages/sound/native/common/dr_libs/LICENSE"
-  fi
-} > "$made/share/LICENCES.txt"
+} >> "$made/share/LICENCES.txt"
 
 tar -C "$out" --owner=0 --group=0 --sort=name -czf "$made.tar.gz" "$folder"
 
-if ! command -v mksquashfs > /dev/null; then
+if [ -n "${VELVET_NO_APPIMAGE:-}" ]; then
+  : # (scripts/package-test.sh, which has no program to start)
+elif ! command -v mksquashfs > /dev/null; then
   echo "package: no AppImage: this machine has no mksquashfs (squashfs-tools)"
 else
   # Its start program is https://github.com/AppImage/type2-runtime's (MIT, with parts under other licences, which it names).

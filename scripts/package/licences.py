@@ -67,7 +67,9 @@ def write(name, head, own, crates):
 
 def main():
     wgpu, velt = (pathlib.Path(a) for a in sys.argv[1:3])
-    write("wgpu-native", "wgpu-native, https://github.com/gfx-rs/wgpu-native: MIT or Apache 2.0. It holds these crates:",
+    tag = subprocess.run(["git", "describe", "--tags", "--exact-match"], cwd=wgpu, check=True, stdout=subprocess.PIPE, text=True)
+    # (scripts/package/common.sh holds the version against that of the library that goes along.)
+    write("wgpu-native", f"wgpu-native {tag.stdout.strip()}, https://github.com/gfx-rs/wgpu-native: MIT or Apache 2.0. It holds these crates:",
           texts(wgpu), inside(wgpu, "wgpu-native"))
     runtime = inside(velt, "velt_support")
     write("velt", "Velt's runtime and standard library, https://github.com/velt-lang/velt: MIT or Apache 2.0. They hold these crates:",
