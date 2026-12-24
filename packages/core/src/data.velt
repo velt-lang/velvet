@@ -5,16 +5,16 @@ import { Element } from "./jsx-runtime";
 
 export type AsyncStateName = "idle" | "pending" | "ready" | "refreshing" | "errored";
 
-/** What `match` shows in each state. */
-export type MatchArms<T> = {
+/** What `match` gives in each state: something to show, or another value. */
+export type MatchArms<T, R = Element> = {
   /** There is no key yet. As `pending` when not given. */
-  idle?: () => Element;
+  idle?: () => R;
   /** There is nothing to show yet. */
-  pending?: () => Element;
+  pending?: () => R;
   /** It failed. `stale` is the last value of this key. Without this arm the `errorScope` has it. */
-  error?: (error: Error, retry: () => void, stale: T | null) => Element;
+  error?: (error: Error, retry: () => void, stale: T | null) => R;
   /** There is a value, maybe while a newer one is loaded. */
-  ready: (value: T) => Element;
+  ready: (value: T) => R;
 };
 
 export type FetchContext = {
@@ -122,7 +122,11 @@ export class AsyncState<T> {
     return this.state === "pending";
   }
 
-  match(arms: MatchArms<T>): Element {
+  /** What the arm for its state gives; `undefined` when there is none. */
+  match<R>(arms: MatchArms<T, R>): R | undefined;
+  /** The same for arms that give different kinds of what can be shown. */
+  match(arms: MatchArms<T>): Element;
+  match<R>(arms: MatchArms<T, R>): R | undefined {
     switch (this.state) {
       case "idle":
         return arms.idle !== undefined ? arms.idle() : arms.pending?.();
@@ -226,40 +230,100 @@ export class AsyncState<T> {
 /** What says which data it is: text, or a function that gives it. Anything but text is no key yet. */
 export type DataKey = string | (() => string | bool | null | undefined);
 
+/** A part of a key that has several. */
+export type KeyPart = string | f64 | i64 | i32 | bool | null | undefined;
+
+/** Gives no key yet. */
+type Falsy = null | undefined | false | "";
+
+type Fetch<T, K> = (key: K, context: FetchContext) => Promise<T, Error>;
+
+/** What a key is made of: its text, or its parts; nothing when there is none yet. */
+function partsOf(key: any): any[] {
+  if (typeof key === "string") {
+    return key === "" ? [] : [key];
+  }
+  const parts: any[] = [];
+  if (Array.isArray(key)) {
+    for (let i: i64 = 0; i < key.length; i++) {
+      parts.push(key[i]);
+    }
+  }
+  return parts;
+}
+
+/** `key` is made of `parts`. (Those of one `useData` are always as many. Each look into it takes memory: one for each.) */
+function isOf(key: any, parts: any[]): bool {
+  if (!Array.isArray(key)) {
+    return typeof key === "string" && key !== ""
+      ? parts.length === 1 && key === parts[0]
+      : parts.length === 0;
+  }
+  for (let i: i64 = 0; i < parts.length; i++) {
+    const part: any = key[i];
+    // (NaN is no other part than NaN.)
+    if (part !== parts[i] && !Object.is(part, parts[i])) {
+      return false;
+    }
+  }
+  return parts.length > 0;
+}
+
+/** Its name among all loads: no two keys that differ have the same, a text beside parts neither. */
+function nameOf(parts: any[]): string {
+  if (parts.length === 1) {
+    return `text ${parts[0]}`;
+  }
+  return parts
+    .map((part) => typeof part === "string" ? `${part.length}:${part}` : `${part}`)
+    .join(" ");
+}
+
 /**
- * In a setup: `const user = useData(() => `user ${props.id}`, () => fetchUser(props.id))`; in the render
+ * In a setup: `const user = useData(() => ["user", props.id], ([, id]) => fetchUser(id))`; in the render
  *
  * ```tsx
  * user.match({ pending: () => <Spinner />, ready: (u) => <text>{u.name}</text> })
+ * const name = user.match({ ready: (u) => u.name }) ?? "nobody yet";
  * ```
  *
  * The key names the data for the whole program: whoever wants the same key while it is loaded gets that
- * load's answer. So say what it is, `user 7`, not `7` alone. An answer isn't kept: a later component
- * loads again.
+ * load's answer. So say what it is, `["user", 7]` or `user 7`, not `7` alone. It is a text, or two to four parts:
+ * texts, numbers, `true` and `false`, or nothing. An answer isn't kept: a later component loads again.
  *
- * It loads now, and again when the key is another one. While there is no key (`() => on.value && id.value`,
- * `null`, an empty text) nothing is loaded. What `fetch` reads is not followed: what it needs belongs
+ * It loads now, and again when the key is another one. While there is no key (`null`, `false`, an empty text) nothing is
+ * loaded: `() => id.value !== null ? ["user", id.value] : null`. What `fetch` reads is not followed: what it needs belongs
  * in the key. Only the newest load's answer counts, whatever the order they come in, and none does
  * once the component ended.
  */
-export function useData<T>(
-  key: DataKey,
-  fetch: (key: string, context: FetchContext) => Promise<T, Error>,
-): AsyncState<T> {
+export function useData<T, A extends KeyPart, B extends KeyPart>(
+  key: () => [A, B] | Falsy,
+  fetch: Fetch<T, [A, B]>,
+): AsyncState<T>;
+export function useData<T, A extends KeyPart, B extends KeyPart, C extends KeyPart>(
+  key: () => [A, B, C] | Falsy,
+  fetch: Fetch<T, [A, B, C]>,
+): AsyncState<T>;
+export function useData<T, A extends KeyPart, B extends KeyPart, C extends KeyPart, D extends KeyPart>(
+  key: () => [A, B, C, D] | Falsy,
+  fetch: Fetch<T, [A, B, C, D]>,
+): AsyncState<T>;
+export function useData<T>(key: DataKey, fetch: Fetch<T, string>): AsyncState<T>;
+export function useData<T>(key: any, fetch: Fetch<T, any>): AsyncState<T> {
   const cell = new AsyncState<T>();
   onCleanup(() => {
     cell.end();
   });
-  let last: string | null = null;
+  let last: any[] = [];
   effect(() => {
-    const now = typeof key === "string" ? key : key();
-    const wanted = typeof now === "string" && now !== "" ? now : null;
-    if (wanted === last) {
+    const now: any = typeof key === "string" ? key : key();
+    if (isOf(now, last)) {
       return;
     }
-    last = wanted;
+    last = partsOf(now);
+    const name = nameOf(last);
     untrack(() => {
-      cell.point(wanted ?? "", wanted === null ? null : (context) => fetch(wanted, context));
+      cell.point(name, last.length === 0 ? null : (context) => fetch(now, context));
     });
   });
   return cell;

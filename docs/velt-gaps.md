@@ -28,13 +28,6 @@ All of it, in order of weight and with what is no gap, is in the tracking issue 
 | A closure that changes an object it captured, by a method of that object, takes a block of memory more when it is made (since velt #5962). A checkbox and a switch of the kit take six to seven blocks more for that. | Nothing: `packages/heapcount/tests/controls.test.velt` allows them, and its limits come down again with the mend. | velt #6408, mended by velt #6431 (in review) |
 | A method that takes a `NativeHandle`, reached through `any`, ends the compiler: "ICE: expected a function definition". Since 15aca88c98 that is also so where a function in an `any` gives an object of that class, or one that leads to it, and is called: a component's prop `deck: () => Deck`, whose mixer leads to `Group.numberIn`. | Such an object is no prop, and no prop gives it: the component is made for it (`playerOf(deck)` in `apps/player/src/player.velt`). | being mended in Velt, no number yet |
 
-Since closures keep what they captured when their type is converted (velt #5596), `useData` can come nearer to SignalX, in
-core's `data.velt`:
-- A key is text only. SignalX's may be a tuple too, `useData(() => ["user", id], ([, id]) => …)`, with the key's
-  type inferred: `useData<T, K>(key: () => K | Falsy, fetch: (key: K, …) => …)`. Velt takes `["user", id]` for an array of
-  a union, not for a tuple, unless the function says what it gives: `(): [string, i64] => ["user", id]`.
-- `match` gives an `Element`; in SignalX it gives what its arms give, `match<R>(arms: MatchArms<T, R>): R | undefined`.
-
 Not filed, because no small program shows it yet:
 
 - One function with 400 of our components took LLVM more than 7 minutes. The same shape without our
