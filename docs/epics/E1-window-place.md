@@ -1,6 +1,6 @@
 # E1: A window comes back where it was
 
-**Status:** agreed; the calculation is there (`src/place.velt`), the systems' part and `run` are not yet. **Folder:** `packages/platform`, and `run` and `useWindow` in `packages/core`. **First user:** the
+**Status:** written. Run on Linux (X11 and Wayland); Windows' and macOS' parts wait for their first run. **Folder:** `packages/platform`, and `run` and `useWindow` in `packages/core`. **First user:** the
 player, with `persist` (E7-settings).
 
 ## How an app writes it
@@ -50,8 +50,8 @@ is there again at 200 %, or with another resolution, where the same points would
 One function in Velt, the same for all systems, that opens no window and asks nothing:
 
 ```ts
-/** Where a window with that place goes among `screens`; null: nobody knows, or there are none. */
-export function placed(place: WindowPlace, screens: Screen[]): Rect | null
+/** Where a window with that place goes among `screens`; no `at`: nobody knows, or there are none. */
+export function placed(place: WindowPlace, sizes: Sizes, frame: Frame, screens: readonly Screen[]): Opening
 ```
 
 1. **The screen:** the one whose top left corner is nearest to where the old one had it; with one as large, before others. If the
@@ -78,16 +78,17 @@ int32_t vui_screens(vui_screen *all, int32_t most);
 void vui_window_set_maximised(vui_window *w, int32_t on);
 
 // What the system puts around the content of a window with that title bar (as for vui_window_open): left, top, right, bottom, in
-// points. All 0 where it isn't known before the window is there.
+// points. All 0 where it isn't known before the window is there (X11).
 void vui_frame_around(int32_t title_bar, double sides[4]);
 ```
 
 Positions are of the frame, and sizes of the content: without the last one a window low on the screen would hang out below by its title
-bar. X11 tells the frame only once a window is there, so there it is 0, when a place is kept and when it is used: the same place again on
-the same screen, and on a smaller one a bottom edge that may be a title bar's height too low. The bar itself is always on the screen.
+bar. X11 tells the frame only once a window is there, so there it is 0, when a place is kept and when it is used, and the C side puts it
+right: it asks the desktop for the frame before the window is shown (`_NET_REQUEST_FRAME_EXTENTS`), and moves a window that was given a
+place onto its screen once, when it knows. A desktop that doesn't answer that tells it with the window, and it is moved right after.
 
-`VUI_MAXIMISED` has to come for every window then. Today it comes where the program draws the title bar, and macOS doesn't tell it at
-all.
+`VUI_MAXIMISED` comes for every window then. (Before, it came where the program drew the title bar, and never on macOS.) A window that is
+in full screen keeps what it was: asked to be maximised there, it is so when it comes out.
 
 | | Screens | Maximise |
 |---|---|---|
