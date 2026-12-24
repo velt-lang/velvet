@@ -1,0 +1,409 @@
+// gpu (internal): `Runs`, what a `GpuFunction` and a `GpuPixels` do with the arguments of a run: they take them apart, say
+// what is wrong with them, and bind them, to what was bound before where that is the same.
+
+import { entryCount, entryValue } from "velt/reflect";
+import * as c from "./native";
+import { Buffer } from "./buffer";
+import { openGpu } from "./device";
+import { Groups, stampOf, use } from "./groups";
+import { GpuMemory, submits } from "./memory";
+import { Module } from "./module";
+import { Bindings, Pipeline, Resource } from "./pipeline";
+import { Source } from "./shader";
+import { hold, release, Stamp } from "./stamp";
+import { Sampler, Texture } from "./texture";
+import { BufferUse, Format, TextureUse } from "./types";
+import { blockSize, numbersInto, ValueMemory, what } from "./value";
+import { GpuParam, GpuType } from "velt/gpu";
+
+/** The values of one run. Those of another in the same submit need a place of their own: writing goes before all of it. */
+type Block = {
+  /** For each of the module's `values`, its numbers and their buffer; the buffer of a `GpuValue` isn't among them. */
+  numbers: u32[][];
+  buffers: Buffer[];
+  written: bool[];
+  /** Of all that is bound with them, a `GpuValue` too; null: the buffer above. */
+  stamps: (Stamp | null)[];
+  bindings: Bindings | null;
+  /** What `hold` gave for them. */
+  id: i64;
+};
+
+const NOTHING: Resource[] = [];
+
+export class Runs {
+  readonly name: string;
+  readonly module: Module;
+  readonly #params: GpuParam[];
+  /** The format of the textures it writes; `Format.None` without one. */
+  readonly #format: i32;
+  /** By parameter: its place in the module's `values`; the numbers' is 0. */
+  readonly #place: i64[];
+  readonly #groups: Groups = new Groups();
+  /** Of the runs since the last submit, `#next` are taken. */
+  #blocks: Block[] = [];
+  #next: i64 = 0;
+  #sent: i64 = -1;
+  /** Of the run that is being made, the same arrays again and again: what is bound to group 0, */
+  #bound: Resource[] = [];
+  /** which of those are arrays, */
+  readonly arrays: GpuMemory[] = [];
+  /** the numbers of each of the module's `values`, */
+  readonly #numbers: u32[][];
+  /** and what was given instead of a struct. */
+  readonly #kept: (ValueMemory | null)[];
+  readonly #groupsBound: Bindings[] = [];
+
+  /** `params` are those that a run is given: without the pixel. */
+  constructor(name: string, module: Module, params: GpuParam[], format: i32) {
+    this.name = name;
+    this.module = module;
+    this.#params = params;
+    this.#format = format;
+    this.#place = params.map((_, i) => {
+      const at = module.values.findIndex((v) => v.param === i as i64);
+      return at < 0 ? 0 : at as i64;
+    });
+    this.#numbers = module.values.map((_): u32[] => []);
+    this.#kept = module.values.map((_): ValueMemory | null => null);
+  }
+
+  /** How many there are, which are as many as it takes. */
+  counted(args: any): i64 {
+    const given = entryCount(args);
+    if (given !== this.#params.length) {
+      const names = this.#params.map((p) => p.name).join(", ");
+      throw new TypeError(
+        `gpu: ${this.name} takes ${this.#params.length} arguments (${names}), not ${given}`,
+      );
+    }
+    return given;
+  }
+
+  /**
+   * Takes the arguments apart, and says what is wrong with them. `count`: the turns of a loop over an array; -1 without one.
+   * False: an array is empty.
+   */
+  take(count: i64, args: any): bool {
+    const given = this.counted(args);
+    let [some, arrays, bound, numbers]: [bool, i64, i64, i64] = [true, 0, 0, 0];
+    for (let i: i64 = 0; i < given; i++) {
+      const [p, v] = [this.#params[i], entryValue(args, i)];
+      if (p.kind === "value") {
+        if (p.type.fields.length > 0) {
+          this.#struct(this.#place[i], p, v);
+        } else {
+          const _ = numbersInto(this.#numbers[0], numbers, p.type, this.name, p.name, v);
+          numbers += 1;
+        }
+        continue;
+      }
+      let r: Resource;
+      if (p.kind === "buffer") {
+        const a = this.#array(p, v);
+        const needed = count < 0 ? 0 : count * (p.perRun as i64);
+        if (a.length < needed) {
+          const each = p.perRun === 1 ? "" : `, ${p.perRun} for each`;
+          throw new RangeError(
+            `gpu: ${this.name}: ${p.name} has ${a.length} numbers, and ${count} turns need ${needed}${each}`,
+          );
+        }
+        some = some && a.length > 0;
+        put(this.arrays, arrays, a);
+        arrays += 1;
+        r = a;
+      } else if (p.kind === "texture") {
+        r = this.#texture(p, v);
+      } else if (v instanceof Sampler) {
+        r = v;
+      } else {
+        throw new TypeError(`gpu: ${this.name}: ${p.name} is a sampler, not ${what(v)}`);
+      }
+      put(this.#bound, bound, r);
+      bound += 1;
+    }
+    if (count >= 0) {
+      put(this.#numbers[0], numbers, count as u32);
+    }
+    this.#alone();
+    return some;
+  }
+
+  #struct(at: i64, p: GpuParam, v: any): void {
+    if (v instanceof ValueMemory) {
+      this.#kept[at] = v;
+      return;
+    }
+    this.#kept[at] = null;
+    const _ = numbersInto(this.#numbers[at], 0, p.type, this.name, p.name, v);
+  }
+
+  #array(p: GpuParam, v: any): GpuMemory {
+    if (!(v instanceof GpuMemory)) {
+      throw new TypeError(
+        `gpu: ${this.name}: ${p.name} is an array: give it a GpuArray<${p.type.name}>, not ${what(v)}`,
+      );
+    }
+    if (v.kind !== p.type.name) {
+      throw new TypeError(
+        `gpu: ${this.name}: ${p.name} takes a GpuArray<${p.type.name}>, not a GpuArray<${v.kind}>`,
+      );
+    }
+    return v;
+  }
+
+  #texture(p: GpuParam, v: any): Texture {
+    if (!(v instanceof Texture)) {
+      throw new TypeError(`gpu: ${this.name}: ${p.name} is a texture, not ${what(v)}`);
+    }
+    if (p.written && v.format !== this.#format) {
+      throw new TypeError(
+        `gpu: ${this.name}: ${p.name} has another Format (${v.format}) than the option format says (${this.#format})`,
+      );
+    }
+    const wanted = p.written ? TextureUse.Storage : TextureUse.Sampled;
+    if ((v.use & wanted) === 0) {
+      const use =
+        p.written
+          ? "written: make it with TextureUse.Storage"
+          : "read: make it with TextureUse.Sampled";
+      throw new TypeError(`gpu: ${this.name}: ${p.name} can't be ${use}`);
+    }
+    return v;
+  }
+
+  /** What is written must not be another parameter too: nobody could say which one is read when. */
+  #alone(): void {
+    const all = this.module.bound;
+    for (let i: i64 = 0; i < all.length; i++) {
+      for (let k: i64 = 0; k < i; k++) {
+        if (this.#bound[i] === this.#bound[k] && (all[i].written || all[k].written)) {
+          const [a, b] = [all[k], all[i]];
+          const written = a.written ? a.name : b.name;
+          const same = a.kind === "buffer" ? "GpuArray" : "Texture";
+          throw new TypeError(
+            `gpu: ${this.name}: ${a.name} and ${b.name} are the same ${same}, and ${written} is written: give one a copy`,
+          );
+        }
+      }
+    }
+  }
+
+  /** What was taken, bound for `p`: by group. The same array every time. */
+  bind(p: Pipeline): Bindings[] {
+    const [all, { group, bound, values }] = [this.#groupsBound, this.module];
+    if (values.length === 0) {
+      put(all, 0, this.#groups.of(p, this.#bound));
+    } else if (group === 0) {
+      put(all, 0, this.#withValues(p, this.#bound));
+    } else {
+      put(all, 0, this.#groups.of(p, this.#bound));
+      put(all, 1, this.#withValues(p, NOTHING));
+    }
+    return all;
+  }
+
+  /** What was taken, bound to group 0 of `p` for good, with buffers of its own for the values, which go to `own`. */
+  fixed(p: Pipeline, own: Buffer[]): Bindings {
+    const all = this.#bound.slice();
+    for (let i: i64 = 0; i < this.#kept.length; i++) {
+      const kept = this.#kept[i];
+      if (kept !== null) {
+        const _ = kept.use(this.#typeAt(i));
+        all.push(kept);
+      } else {
+        const buffer = this.#buffer(i);
+        buffer.writeU32(this.#numbers[i]);
+        own.push(buffer);
+        all.push(buffer);
+      }
+    }
+    return p.bind(0, all);
+  }
+
+  /** What was taken isn't kept by who ran with it last, or tried to. */
+  leave(): void {
+    empty(this.arrays);
+    empty(this.#bound);
+    for (let i: i64 = 0; i < this.#kept.length; i++) {
+      this.#kept[i] = null;
+    }
+  }
+
+  /** `others` and behind them the values, in a place no other run of this submit has. */
+  #withValues(p: Pipeline, others: Resource[]): Bindings {
+    const sent = submits();
+    if (sent !== this.#sent) {
+      [this.#sent, this.#next] = [sent, 0];
+    }
+    if (this.#next === this.#blocks.length) {
+      this.#blocks.push(this.#fresh());
+    }
+    const b = this.#blocks[this.#next];
+    this.#next += 1;
+    use(others);
+    const had = b.bindings;
+    let same = had !== null;
+    for (let i: i64 = 0; i < others.length; i++) {
+      same = this.#still(b, i, stampOf(others[i])) && same;
+    }
+    for (let i: i64 = 0; i < this.#kept.length; i++) {
+      const kept = this.#kept[i];
+      let stamp: Stamp | null = null;
+      if (kept !== null) {
+        const _ = kept.use(this.#typeAt(i));
+        stamp = kept.stamp;
+      } else {
+        write(b, i, this.#numbers[i]);
+      }
+      same = this.#still(b, others.length + i, stamp) && same;
+    }
+    if (had !== null && same) {
+      return had;
+    }
+    release(b.id);
+    const all = others.slice();
+    for (let i: i64 = 0; i < b.buffers.length; i++) {
+      all.push(this.#kept[i] ?? b.buffers[i]);
+    }
+    const now = new Bindings(p.bound(this.module.group, all));
+    const by: Stamp[] = [];
+    for (const s of b.stamps) {
+      if (s !== null) {
+        by.push(s);
+      }
+    }
+    b.id = hold(now, by);
+    b.bindings = now;
+    return now;
+  }
+
+  /** Whether `stamp` was at `i` the last time; from now on it is. */
+  #still(b: Block, i: i64, stamp: Stamp | null): bool {
+    const same = i < b.stamps.length && b.stamps[i] === stamp;
+    put(b.stamps, i, stamp);
+    return same;
+  }
+
+  #typeAt(i: i64): GpuType {
+    return this.#params[this.module.values[i].param].type;
+  }
+
+  #buffer(i: i64): Buffer {
+    const size = blockSize(this.module.values[i].block.size);
+    return new Buffer(size, BufferUse.Uniform, this.name);
+  }
+
+  #fresh(): Block {
+    const b: Block = { numbers: [], buffers: [], written: [], stamps: [], bindings: null, id: 0 };
+    for (let i: i64 = 0; i < this.#kept.length; i++) {
+      b.numbers.push(new Array<u32>(this.module.values[i].block.size / 4).fill(0));
+      b.buffers.push(this.#buffer(i));
+      b.written.push(false);
+    }
+    return b;
+  }
+
+  /** The text, whose errors are put back to the function's lines. */
+  source(): Source {
+    const [source, module] = [new Source(this.module.text, this.name), this.module];
+    source.written((line) => {
+      const p = module.place(line);
+      return p === null ? null : { file: p.file, line: p.line as i32 };
+    });
+    return source;
+  }
+
+  /** Throws when the graphics card has too few places for its arrays. */
+  fits(): void {
+    openGpu();
+    const wanted = this.module.bound.filter((p) => p.kind === "buffer").length as i64;
+    // SAFETY: the device is open.
+    const most = unsafe { c.vgpu_most_buffers() } as i64;
+    if (wanted > most) {
+      throw new RangeError(
+        `gpu: ${this.name} has ${wanted} arrays, and this graphics card takes ${most} in one function: put some together, make two functions of it, or run it on the processor (option on)`,
+      );
+    }
+  }
+
+  /** What was recorded writes to its arrays. */
+  changed(): void {
+    let at: i64 = 0;
+    for (const p of this.module.bound) {
+      if (p.kind === "buffer") {
+        if (p.written) {
+          this.arrays[at].changedThere();
+        }
+        at += 1;
+      }
+    }
+  }
+
+  /** `forget`, in the middle of a run. */
+  again(): void {
+    this.#forget();
+  }
+
+  /** Frees what it keeps for its runs. */
+  forget(): void {
+    this.leave();
+    this.#forget();
+  }
+
+  #forget(): void {
+    empty(this.#groupsBound);
+    this.#groups.forget();
+    for (const b of this.#blocks) {
+      release(b.id);
+      for (const buffer of b.buffers) {
+        buffer.dispose();
+      }
+    }
+    this.#blocks = [];
+    this.#next = 0;
+  }
+}
+
+/** Only what is another than the last time in that place. */
+function write(b: Block, i: i64, numbers: u32[]): void {
+  const had = b.numbers[i];
+  let same = b.written[i];
+  for (let k: i64 = 0; k < numbers.length; k++) {
+    same = same && had[k] === numbers[k];
+    had[k] = numbers[k];
+  }
+  if (!same) {
+    b.buffers[i].writeU32(had);
+    b.written[i] = true;
+  }
+}
+
+/** The format that the option `format` has to say; and says what is wrong when it doesn't. */
+export function formatOf(name: string, params: readonly GpuParam[], format: i32 | undefined): i32 {
+  const into = params.find((p) => p.kind === "texture" && p.written);
+  if (into === undefined) {
+    return Format.None;
+  }
+  if (format === undefined) {
+    throw new TypeError(
+      `gpu: ${name} writes the texture ${into.name}: say its Format in the options, as in { format: Format.Rgba16f }`,
+    );
+  }
+  return format;
+}
+
+export function put<T>(all: T[], at: i64, one: T): void {
+  if (at < all.length) {
+    all[at] = one;
+  } else {
+    all.push(one);
+  }
+}
+
+/** Not by `length = 0`: with objects in it, that gives the list's memory back (docs/velt-gaps.md). */
+export function empty<T>(all: T[]): void {
+  while (all.length > 0) {
+    const _ = all.pop();
+  }
+}
