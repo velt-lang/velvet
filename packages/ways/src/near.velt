@@ -1,0 +1,179 @@
+// ways (internal): `Near`, who is around whom: everybody in a grid of squares, and of each the nearest few.
+
+import { Vec3 } from "velvet-math";
+import { Round, Walker } from "./walker";
+
+/** Of so many one takes notice, the nearest. */
+export const NEAREST: i64 = 8;
+
+/** How far away one takes notice of others, in metres: the size of a square. */
+const RANGE: f64 = 3.0;
+
+export class Near {
+  // Everybody, as they were when the step began: first the walkers, then what all go round.
+  readonly x: f64[] = [];
+  readonly y: f64[] = [];
+  readonly z: f64[] = [];
+  readonly vx: f64[] = [];
+  readonly vz: f64[] = [];
+  /** The speed they would like. */
+  readonly wantX: f64[] = [];
+  readonly wantZ: f64[] = [];
+  readonly radius: f64[] = [];
+  /** Whether they go round others, and whether somebody else moves them. */
+  readonly yields: bool[] = [];
+  readonly moved: bool[] = [];
+  readonly walks: bool[] = [];
+  /** Not to be met: on a link. */
+  readonly #away: bool[] = [];
+  /** The first in each square, by a number made of its place; and the next in the same. */
+  readonly #first: i32[] = [];
+  readonly #next: i32[] = [];
+  readonly #count: i32[] = [];
+  readonly #near: i32[] = [];
+  readonly #far: f64[] = [];
+
+  fill(all: readonly Walker[], rounds: readonly Round[], height: f64): void {
+    const walkers = all.length as i64;
+    const size = walkers + (rounds.length as i64);
+    while ((this.x.length as i64) < size) {
+      this.x.push(0.0);
+      this.y.push(0.0);
+      this.z.push(0.0);
+      this.vx.push(0.0);
+      this.vz.push(0.0);
+      this.wantX.push(0.0);
+      this.wantZ.push(0.0);
+      this.radius.push(0.0);
+      this.yields.push(false);
+      this.moved.push(false);
+      this.walks.push(false);
+      this.#away.push(false);
+      this.#next.push(-1);
+    }
+    while ((this.#count.length as i64) < walkers) {
+      this.#count.push(0);
+      this.#far.push(0.0);
+      for (let n: i64 = 0; n < NEAREST; n++) {
+        this.#near.push(-1);
+        this.#far.push(0.0);
+      }
+    }
+    // (At least twice as many as there are, so that few squares share a number.)
+    let squares = Math.max(this.#first.length, 64.0) as i64;
+    while (squares < size * 2) {
+      squares *= 2;
+    }
+    while ((this.#first.length as i64) < squares) {
+      this.#first.push(-1);
+    }
+    this.#first.fill(-1);
+    for (let i: i64 = 0; i < walkers; i++) {
+      const w = all[i];
+      const { state, velocity } = w.own;
+      const away = state === "link";
+      this.#one(i, w.at, w.radius, velocity, !away && w.speed > 0.0, w.moved, away);
+      this.walks[i] = state === "walking" || state === "waiting";
+      this.wantX[i] = w.own.wanted.x;
+      this.wantZ[i] = w.own.wanted.z;
+    }
+    for (let i = walkers; i < size; i++) {
+      const r = rounds[i - walkers];
+      this.#one(i, r.at, r.radius, r.velocity, false, true, false);
+      this.walks[i] = false;
+      this.wantX[i] = r.velocity.x;
+      this.wantZ[i] = r.velocity.z;
+    }
+    for (let i: i64 = 0; i < walkers; i++) {
+      this.#around(i, height);
+    }
+  }
+
+  #one(i: i64, at: Vec3, radius: f64, v: Vec3, yields: bool, moved: bool, away: bool): void {
+    this.x[i] = at.x;
+    this.y[i] = at.y;
+    this.z[i] = at.z;
+    this.vx[i] = v.x;
+    this.vz[i] = v.z;
+    this.radius[i] = radius;
+    this.yields[i] = yields;
+    this.moved[i] = moved;
+    this.#away[i] = away;
+    const s = this.#square(Math.floor(at.x / RANGE) as i64, Math.floor(at.z / RANGE) as i64);
+    this.#next[i] = this.#first[s];
+    this.#first[s] = i as i32;
+  }
+
+  /** Another place for one of them, for `x` and `z` alone. */
+  put(i: i32, at: Vec3): void {
+    this.x[i] = at.x;
+    this.z[i] = at.z;
+  }
+
+  #square(x: i64, z: i64): i64 {
+    // (Two large odd numbers, so that squares beside each other are far apart; the length is a power of 2.)
+    return (x * 73856093 ^ z * 19349663) & ((this.#first.length as i64) - 1);
+  }
+
+  /** The nearest around walker `i`, the nearest first; of two alike the one with the lower number. */
+  #around(i: i64, height: f64): void {
+    this.#count[i] = 0;
+    if (!this.yields[i]) {
+      return;
+    }
+    const [x, z] = [this.x[i], this.z[i]];
+    const [squareX, squareZ] = [Math.floor(x / RANGE) as i64, Math.floor(z / RANGE) as i64];
+    const begin = i * NEAREST;
+    let count: i64 = 0;
+    for (let dz: i64 = -1; dz <= 1; dz++) {
+      for (let dx: i64 = -1; dx <= 1; dx++) {
+        for (
+          let k = this.#first[this.#square(squareX + dx, squareZ + dz)]; k >= 0; k = this.#next[k]
+        ) {
+          if ((k as i64) === i || this.#away[k] || Math.abs(this.y[k] - this.y[i]) > height * 0.5) {
+            continue;
+          }
+          // (Another square with the same number: they are looked at when it is that one's turn, or are too far.)
+          if (
+            (Math.floor(this.x[k] / RANGE) as i64) !== squareX + dx ||
+            (Math.floor(this.z[k] / RANGE) as i64) !== squareZ + dz
+          ) {
+            continue;
+          }
+          const [ox, oz] = [this.x[k] - x, this.z[k] - z];
+          const far = Math.sqrt(ox * ox + oz * oz) - this.radius[k];
+          if (far > RANGE) {
+            continue;
+          }
+          let n = count;
+          while (n > 0 && this.#before(far, k, begin + n - 1)) {
+            if (n < NEAREST) {
+              this.#near[begin + n] = this.#near[begin + n - 1];
+              this.#far[begin + n] = this.#far[begin + n - 1];
+            }
+            n -= 1;
+          }
+          if (n < NEAREST) {
+            this.#near[begin + n] = k;
+            this.#far[begin + n] = far;
+            count = count < NEAREST ? count + 1 : count;
+          }
+        }
+      }
+    }
+    this.#count[i] = count as i32;
+  }
+
+  #before(far: f64, k: i32, at: i64): bool {
+    return far < this.#far[at] || far === this.#far[at] && k < this.#near[at];
+  }
+
+  /** How many are around walker `i`, and the `n`-th of them. */
+  count(i: i32): i64 {
+    return this.#count[i] as i64;
+  }
+
+  at(i: i32, n: i64): i32 {
+    return this.#near[(i as i64) * NEAREST + n];
+  }
+}

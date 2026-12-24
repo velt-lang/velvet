@@ -1,0 +1,606 @@
+// ways: `Walkers`, who go where they are told to, and round each other.
+//
+// In each step all is worked out from where everybody was before it, so it doesn't matter who comes first. Only the questions
+// for ways are in an order: that of asking.
+
+import { Vec3, ZERO } from "velvet-math";
+import { Avoid } from "./avoid";
+import { Finder } from "./finder";
+import { Ground, NONE } from "./ground";
+import { Near } from "./near";
+import { Sight } from "./sight";
+import { Round, Walker, WalkerOptions } from "./walker";
+
+/** For so many seconds nobody is to meet anybody. */
+const AHEAD: f64 = 2.0;
+/** How fast speeds change, in m/s², and how fast one slows down before the end. */
+const PUSH: f64 = 12.0;
+const BRAKE: f64 = 2.5;
+/** So near to a point of its way, in metres, one is there. */
+const THERE: f64 = 0.08;
+/** So many seconds without getting nearer are too many; so many times it tries another way. */
+const PATIENCE: f64 = 2.0;
+const TRIES: i32 = 3;
+/** Every so many steps one looks whether one sees where one goes to. */
+const LOOKS: i64 = 8;
+/** So near, in metres between their sides, one stands by another. */
+const BESIDE: f64 = 0.25;
+
+export type WalkersOptions = {
+  /** How many stretches (`Finder.go`) all searches of a step together look at. Default: 1000. */
+  most?: i64;
+};
+
+export type WalkerEvent = {
+  readonly walker: Walker;
+  /** What it is now: "arrived", "link" or "stuck". */
+  readonly what: "arrived" | "link" | "stuck";
+};
+
+export class Walkers {
+  readonly ground: Ground;
+  /** As in `WalkersOptions`. */
+  most: i64;
+  /** What happened in the last step. */
+  readonly events: WalkerEvent[] = [];
+  /** How many stretches the last step looked at. */
+  looked: i64 = 0;
+  readonly #finder: Finder;
+  readonly #all: Walker[] = [];
+  readonly #rounds: Round[] = [];
+  #leaving: bool = false;
+  /** Who waits for a way, by their place in `#all`: from `#head` on. */
+  readonly #queue: i32[] = [];
+  #head: i64 = 0;
+  #changes: i64 = -1;
+  #tick: i64 = 0;
+  readonly #sight: Sight = new Sight();
+  readonly #avoid: Avoid = new Avoid();
+  readonly #near: Near = new Near();
+
+  constructor(ground: Ground, options: WalkersOptions = {}) {
+    this.ground = ground;
+    this.most = options.most ?? 1000;
+    this.#finder = new Finder(ground);
+  }
+
+  /** How many there are, and how many of them wait for a way. */
+  get count(): i64 {
+    return this.#all.length as i64;
+  }
+
+  get waiting(): i64 {
+    return (this.#queue.length as i64) - this.#head;
+  }
+
+  add(options: WalkerOptions): Walker {
+    const w = new Walker(options, this.ground.radius);
+    this.#all.push(w);
+    return w;
+  }
+
+  /** Something that everybody goes round and that goes round nobody. */
+  round(at: Vec3, radius: f64, velocity: Vec3 = ZERO): Round {
+    const r = new Round(at, radius, velocity);
+    this.#rounds.push(r);
+    return r;
+  }
+
+  /** From the next step on it isn't there any more. */
+  remove(who: Walker | Round): void {
+    if (who instanceof Walker) {
+      who.own.gone = true;
+    } else {
+      who.gone = true;
+    }
+    this.#leaving = true;
+  }
+
+  each(f: (walker: Walker) => void): void {
+    for (let i: i64 = 0; i < (this.#all.length as i64); i++) {
+      f(this.#all[i]);
+    }
+  }
+
+  /** Lets `dt` seconds go by. After it, `at` and `wish` are new. */
+  step(dt: f64): void {
+    if (!(dt > 0.0)) {
+      return;
+    }
+    this.#tick += 1;
+    this.events.length = 0;
+    this.#leave();
+    // One tile in a step: what a wall that falls costs.
+    this.ground.work(1);
+    const count = this.#all.length as i32;
+    for (let i: i32 = 0; i < count; i++) {
+      this.#find(this.#all[i], dt);
+    }
+    this.#ask();
+    this.#search();
+    this.#near.fill(this.#all, this.#rounds, this.ground.height);
+    for (let i: i32 = 0; i < count; i++) {
+      this.#steer(i, dt);
+    }
+    for (let i: i32 = 0; i < count; i++) {
+      this.#move(this.#all[i], dt);
+    }
+    this.#part();
+    for (let i: i32 = 0; i < count; i++) {
+      this.#end(i, this.#all[i], dt);
+    }
+  }
+
+  /** Lets go of those that were removed. */
+  #leave(): void {
+    if (!this.#leaving) {
+      return;
+    }
+    this.#leaving = false;
+    // Where each one is afterwards, for the queue.
+    const to: i32[] = [];
+    let n: i32 = 0;
+    for (const w of this.#all) {
+      to.push(w.own.gone ? NONE : n);
+      n += w.own.gone ? 0 : 1;
+    }
+    const left = this.#queue.slice(this.#head as f64).map((i) => to[i]);
+    if (left.length > 0 && left[0] !== this.#queue[this.#head]) {
+      this.#finder.stop();
+    }
+    this.#queue.length = 0;
+    this.#queue.push(...left.filter((i) => i !== NONE));
+    this.#head = 0;
+    const all = this.#all.filter((w) => !w.own.gone);
+    this.#all.length = 0;
+    this.#all.push(...all);
+    const rounds = this.#rounds.filter((r) => !r.gone);
+    this.#rounds.length = 0;
+    this.#rounds.push(...rounds);
+  }
+
+  /** Which piece of ground `w` is on, and how fast it came there. */
+  #find(w: Walker, dt: f64): void {
+    const { own, at } = w;
+    const { ground } = this;
+    own.before = w.moved ? own.last : at;
+    const same = own.version === ground.version && own.row !== NONE && ground.open(own.row);
+    const near = at.distanceTo(own.last) < 1.0;
+    if (w.moved) {
+      own.velocity = near ? (at - own.last) * (1.0 / dt) : ZERO;
+    }
+    if (same && at.distanceTo(own.last) === 0.0) {
+      return;
+    }
+    // One that is moved may be a little off the ground, against a wall: it stays on the piece that is nearest.
+    const place =
+      same && near
+        ? this.#sight.slide(ground, own.row, own.last, at)
+        : ground.nearest(at, Infinity);
+    own.row = place.row;
+    own.version = ground.version;
+  }
+
+  /** Whose way is no longer there asks again; and who asks comes to the end of the queue. */
+  #ask(): void {
+    const changes = this.#finder.look();
+    const changed = changes !== this.#changes;
+    this.#changes = changes;
+    for (let i: i32 = 0; (i as i64) < (this.#all.length as i64); i++) {
+      const { own } = this.#all[i];
+      if (changed && own.state === "walking" && !own.asks) {
+        // (Who didn't reach the goal may now.)
+        own.asks = !own.way.reached && !own.back || !this.ground.keeps(own.way, own.found);
+      }
+      if (own.asks && !own.queued) {
+        own.queued = true;
+        this.#queue.push(i);
+      }
+    }
+  }
+
+  #search(): void {
+    const finder = this.#finder;
+    this.looked = 0;
+    while (this.#head < (this.#queue.length as i64) && this.looked < this.most) {
+      const w = this.#all[this.#queue[this.#head]];
+      const { own } = w;
+      if (own.state === "standing") {
+        // It was told to stop.
+        finder.stop();
+      } else {
+        if (own.asks || !finder.began || finder.look() !== finder.beganAt) {
+          own.asks = false;
+          finder.begin(w.at, own.back ? own.rest : own.goal);
+          own.found = this.ground.version;
+        }
+        this.looked += finder.go(this.most - this.looked);
+        if (finder.busy) {
+          return;
+        }
+        finder.finish(own.way);
+        finder.stop();
+        this.#begin(w);
+      }
+      own.queued = false;
+      this.#head += 1;
+    }
+    // The rest moves up. (Without `slice`, which takes memory.)
+    const left = (this.#queue.length as i64) - this.#head;
+    for (let i: i64 = 0; i < left; i++) {
+      this.#queue[i] = this.#queue[this.#head + i];
+    }
+    this.#queue.length = left as f64;
+    this.#head = 0;
+  }
+
+  /** `w` has a way. */
+  #begin(w: Walker): void {
+    const { own } = w;
+    own.next = 0;
+    own.least = Infinity;
+    own.still = 0.0;
+    if (own.state === "link") {
+      return;
+    }
+    own.state = own.way.found ? "walking" : "stuck";
+    if (own.state === "stuck") {
+      this.events.push({ walker: w, what: "stuck" });
+    }
+  }
+
+  /** Works out what `#all[i]` wants. */
+  #steer(i: i32, dt: f64): void {
+    const w = this.#all[i];
+    const { own } = w;
+    if (own.state === "link") {
+      this.#cross(w, dt);
+      return;
+    }
+    if (own.state !== "walking" || own.row === NONE) {
+      // It makes room for those who come by.
+      own.wanted = ZERO;
+      own.wish = this.#slower(own.wish, this.#yield(i, w, ZERO, AHEAD * 0.5, dt), dt);
+      return;
+    }
+    const left = this.#follow(i, w);
+    if (own.state !== "walking") {
+      own.wish = ZERO;
+      return;
+    }
+    const to = own.way.points[own.next];
+    const x = to.x - w.at.x;
+    const z = to.z - w.at.z;
+    const far = Math.max(Math.sqrt(x * x + z * z), 1.0e-9);
+    // Slower before the end, so that it stops there; and never beyond a corner, but onto it.
+    const last = own.next === (own.way.points.length as i64) - 1;
+    const fast = Math.min(
+      w.speed,
+      Math.sqrt(left * BRAKE * 2.0),
+      last || !w.moved ? far / dt : w.speed,
+    );
+    const wanted: Vec3 = { x: x / far * fast, y: 0.0, z: z / far * fast };
+    own.wanted = wanted;
+    const ahead = Math.min(AHEAD, left / Math.max(w.speed, 0.1) + 0.3);
+    own.wish = this.#slower(own.wish, this.#yield(i, w, wanted, ahead, dt), dt);
+  }
+
+  /** From one speed towards another, as fast as speeds change. */
+  #slower(from: Vec3, to: Vec3, dt: f64): Vec3 {
+    const by = to - from;
+    const long = by.length();
+    return long <= PUSH * dt ? to : from + by * (PUSH * dt / long);
+  }
+
+  /** Goes on to the next point when one is reached or seen; gives how much of the way is left. */
+  #follow(i: i32, w: Walker): f64 {
+    const { own, at } = w;
+    const { ground } = this;
+    const { points, links } = own.way;
+    const last = (points.length as i64) - 1;
+    const c = ground.cell;
+    const looks = (this.#tick + (i as i64)) % LOOKS === 0;
+    for (;;) {
+      const to = points[own.next];
+      const near = flat(at, to) < THERE + own.velocity.length() * 0.02;
+      if (links[own.next] >= 0) {
+        if (near) {
+          own.state = "link";
+          own.link = ground.links[links[own.next]];
+          this.events.push({ walker: w, what: "link" });
+          return 0.0;
+        }
+        break;
+      }
+      if (own.next >= last) {
+        break;
+      }
+      const after = points[own.next + 1];
+      const price = ground.price(own.row);
+      const sees =
+        (looks || near) &&
+        this.#sight.free(ground, own.row, at.x / c, at.z / c, after.x / c, after.z / c, price);
+      // (One that is moved may be off the ground a little, and gets around the corner all the same.)
+      if (!sees && !(near && w.moved)) {
+        break;
+      }
+      own.next += 1;
+    }
+    let left = 0.0;
+    let from = at;
+    for (let n = own.next; n <= last; n++) {
+      left += flat(from, points[n]);
+      from = points[n];
+    }
+    const to = points[own.next];
+    if (
+      looks &&
+      !own.queued &&
+      !this.#sight.free(ground, own.row, at.x / c, at.z / c, to.x / c, to.z / c)
+    ) {
+      // Others have pushed it round a corner.
+      own.asks = true;
+    }
+    if (own.next === last && (flat(at, to) < THERE * 0.5 || this.#stands(i, w, to))) {
+      own.state = "arrived";
+      if (own.back) {
+        // (Nobody needs to hear again that it is there.)
+        own.back = false;
+      } else {
+        // Among others who wanted the same it stays; at a place that somebody has only for now it waits for that.
+        own.rest = own.shares ? at : to;
+        own.wait = 1.0;
+        own.reached = own.way.reached;
+        this.events.push({ walker: w, what: "arrived" });
+      }
+    }
+    return left;
+  }
+
+  /** Whether others stand where `w` wants to, and it is beside them. */
+  #stands(i: i32, w: Walker, goal: Vec3): bool {
+    const near = this.#near;
+    const own = flat(w.at, goal);
+    w.own.shares = false;
+    for (let n: i64 = 0; n < near.count(i); n++) {
+      const k = near.at(i, n);
+      if (k >= (this.#all.length as i32)) {
+        continue;
+      }
+      const other = this.#all[k];
+      // One who wanted there too, or whoever stands right there and has no room to make.
+      const same = flat(other.own.way.end, goal) < w.radius;
+      const taken = flat(other.at, goal) < w.radius + other.radius && w.own.still > 0.5;
+      const between = flat(w.at, other.at) - w.radius - other.radius;
+      const stands = other.own.state === "arrived" && (same || taken);
+      if (stands && between < BESIDE && flat(other.at, goal) < own) {
+        w.own.shares = same;
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** The speed nearest to `wanted` with which `w` meets nobody for `ahead` seconds. */
+  #yield(i: i32, w: Walker, wanted: Vec3, ahead: f64, dt: f64): Vec3 {
+    const [near, avoid] = [this.#near, this.#avoid];
+    const count = near.count(i);
+    if (count === 0) {
+      return wanted;
+    }
+    avoid.clear();
+    const { x: vx, z: vz } = w.own.velocity;
+    let front = false;
+    const walks = near.walks[i];
+    for (let n: i64 = 0; n < count; n++) {
+      const k = near.at(i, n);
+      const x = near.x[k] - w.at.x;
+      const z = near.z[k] - w.at.z;
+      // Who stands asks where the others want to go: one who waits for room before them doesn't move.
+      const wx = vx - (walks ? near.vx[k] : near.wantX[k]);
+      const wz = vz - (walks ? near.vz[k] : near.wantZ[k]);
+      // Who stands, or goes round nobody, does nothing for it.
+      const share = near.yields[k] ? 0.5 : 1.0;
+      avoid.other(x, z, near.radius[k] + w.radius, vx, vz, wx, wz, ahead, dt, share);
+      front = front || wx * x + wz * z > 0.0 && wanted.x * x + wanted.z * z > 0.0;
+    }
+    // Somebody is ahead: a little to the right, or two who come straight at each other would both only wait.
+    const aside = front ? 0.08 : 0.0;
+    avoid.solve(wanted.x - wanted.z * aside, wanted.z + wanted.x * aside, w.speed);
+    return { x: avoid.x, y: 0.0, z: avoid.z };
+  }
+
+  /** Over a link: by itself, or until the game says that it is over. */
+  #cross(w: Walker, dt: f64): void {
+    const { own } = w;
+    const next = own.next + 1;
+    if (own.link === null || next >= (own.way.points.length as i64)) {
+      own.state = "walking";
+      own.asks = true;
+      return;
+    }
+    const to = own.way.points[next];
+    let over = own.over;
+    if (w.crosses && !over) {
+      const by = to - w.at;
+      const far = by.length();
+      const step = w.speed * dt;
+      over = far <= step;
+      own.wish = far > 0.0 ? by * (w.speed / far) : ZERO;
+      w.at = over ? to : w.at + by * (step / far);
+      own.velocity = own.wish;
+    } else {
+      own.wish = ZERO;
+    }
+    if (over) {
+      own.over = false;
+      own.link = null;
+      own.state = "walking";
+      own.next = next;
+      own.least = Infinity;
+      own.row = this.ground.nearest(w.at, Infinity).row;
+      own.version = this.ground.version;
+    }
+  }
+
+  #move(w: Walker, dt: f64): void {
+    const { own } = w;
+    if (w.moved || own.state === "link" || own.row === NONE) {
+      return;
+    }
+    if (own.wish.x === 0.0 && own.wish.z === 0.0) {
+      own.velocity = ZERO;
+      return;
+    }
+    this.#slide(w, w.at + own.wish * dt);
+  }
+
+  #slide(w: Walker, to: Vec3): void {
+    const place = this.#sight.slide(this.ground, w.own.row, w.at, to);
+    w.at = place.at;
+    w.own.row = place.row;
+  }
+
+  /** Who is in another goes out of them again: both half, or the one who can the whole way. */
+  #part(): void {
+    const near = this.#near;
+    const count = this.#all.length as i32;
+    for (let round = 0; round < 2; round++) {
+      for (let i: i32 = 0; i < count; i++) {
+        near.put(i, this.#all[i].at);
+      }
+      for (let i: i32 = 0; i < count; i++) {
+        const w = this.#all[i];
+        if (!near.yields[i] || w.moved || w.own.row === NONE) {
+          continue;
+        }
+        let x = 0.0;
+        let z = 0.0;
+        for (let n: i64 = 0; n < near.count(i); n++) {
+          const k = near.at(i, n);
+          const dx = near.x[i] - near.x[k];
+          const dz = near.z[i] - near.z[k];
+          const far = Math.sqrt(dx * dx + dz * dz);
+          const deep = w.radius + near.radius[k] - far;
+          if (deep > 0.0) {
+            const by = deep * (near.yields[k] && !near.moved[k] ? 0.5 : 1.0);
+            // (Two at the very same place part by who came first.)
+            x += far > 1.0e-6 ? dx / far * by : i < k ? by : -by;
+            z += far > 1.0e-6 ? dz / far * by : 0.0;
+          }
+        }
+        if (x !== 0.0 || z !== 0.0) {
+          this.#slide(w, { x: w.at.x + x, y: w.at.y, z: w.at.z + z });
+        }
+      }
+    }
+  }
+
+  /** Who had to make room goes back to where they stood, once nobody comes by any more. */
+  #return(i: i32, w: Walker, dt: f64): void {
+    const { own } = w;
+    if (
+      own.state !== "arrived" || flat(w.at, own.rest) < (own.shares ? w.radius * 3.0 : THERE * 2.0)
+    ) {
+      own.still = 0.0;
+      return;
+    }
+    const near = this.#near;
+    let alone = true;
+    for (let n: i64 = 0; n < near.count(i); n++) {
+      alone = alone && !near.walks[near.at(i, n)];
+    }
+    own.still = alone ? own.still + dt : 0.0;
+    if (own.still > own.wait) {
+      // (Longer the next time, should somebody else stand there now.)
+      own.wait = Math.min(own.wait * 2.0, 60.0);
+      own.still = 0.0;
+      own.back = true;
+      own.asks = true;
+      own.state = "waiting";
+    }
+  }
+
+  /** Whether somebody who walks is right before `w`. */
+  #queues(i: i32, w: Walker): bool {
+    const near = this.#near;
+    const { x, z } = w.own.facing;
+    for (let n: i64 = 0; n < near.count(i); n++) {
+      const k = near.at(i, n);
+      const [dx, dz] = [near.x[k] - w.at.x, near.z[k] - w.at.z];
+      const between = Math.sqrt(dx * dx + dz * dz) - w.radius - near.radius[k];
+      if (near.walks[k] && between < BESIDE * 2.0 && dx * x + dz * z > 0.0) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** What came of it: its speed, where it looks, and whether it gets nearer at all. */
+  #end(i: i32, w: Walker, dt: f64): void {
+    const { own } = w;
+    if (!w.moved && own.state !== "link") {
+      own.velocity = (w.at - own.before) * (1.0 / dt);
+    }
+    own.last = w.at;
+    const { x, z } = own.wish;
+    const fast = Math.sqrt(x * x + z * z);
+    if (fast > 0.1) {
+      own.facing = turned(own.facing, x / fast, z / fast, Math.min(dt * 9.0, 1.0));
+    }
+    if (own.state !== "walking") {
+      this.#return(i, w, dt);
+      return;
+    }
+    const { points } = own.way;
+    let left = 0.0;
+    let from = w.at;
+    for (let n = own.next; n < (points.length as i64); n++) {
+      left += flat(from, points[n]);
+      from = points[n];
+    }
+    if (left < own.least - 0.1) {
+      own.least = left;
+      own.still = 0.0;
+      own.again = left < own.mark - 1.0 ? 0 : own.again;
+      return;
+    }
+    // Slower behind others who walk: one waits for one's turn.
+    own.still += this.#queues(i, w) ? dt * 0.1 : dt;
+    if (own.still < PATIENCE) {
+      return;
+    }
+    own.still = 0.0;
+    if (own.back) {
+      // Somebody else stands there now: later, or among those who all want the same, here.
+      own.back = false;
+      own.rest = own.shares ? w.at : own.rest;
+      own.state = "arrived";
+      return;
+    }
+    own.again += 1;
+    own.mark = left;
+    if (own.again >= TRIES) {
+      own.state = "stuck";
+      this.events.push({ walker: w, what: "stuck" });
+    } else {
+      own.asks = true;
+    }
+  }
+}
+
+/** How far two places are from each other, seen from above. */
+function flat(a: Vec3, b: Vec3): f64 {
+  return Math.sqrt((a.x - b.x) * (a.x - b.x) + (a.z - b.z) * (a.z - b.z));
+}
+
+/** A direction, `k` of the way turned to another. */
+function turned(from: Vec3, x: f64, z: f64, k: f64): Vec3 {
+  // Straight behind it: round to the right.
+  const back = from.x * x + from.z * z < -0.99;
+  const toX = back ? -from.z : x;
+  const toZ = back ? from.x : z;
+  const [dx, dz] = [from.x + (toX - from.x) * k, from.z + (toZ - from.z) * k];
+  const long = Math.sqrt(dx * dx + dz * dz);
+  return long > 1.0e-9 ? { x: dx / long, y: 0.0, z: dz / long } : { x, y: 0.0, z };
+}
