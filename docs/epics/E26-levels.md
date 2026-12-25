@@ -188,12 +188,17 @@ const level = await openLevel("levels/garden", { game: yard, kinds: [DOOR, OAK, 
 - **The order of a `many` is a level's that was just made,** lines first as they stand and then what is sown. With `swap` it isn't kept
   while one edits, so nothing in the game may hang on it.
 - **A kind that throws** ends with its own thing: that is told with file, line and id, left out, and let go if `make` was through.
-- **`needs`** names models, images and sounds; names, not paths: where the bytes come from is the packs' concern (#314). Everything a
-  cell needs is asked for before any of its things is made. Until there are packs, `level.needs` only lists it.
-- **What is needed may come late or never.** `make` waits for it, for each thing by itself: the others of the cell appear. A kind may
-  say `meanwhile`, something plain that stands there until then, which a door that blocks the way should have. When it fails, the level
-  says so once, `meanwhile` stays (without one a grey box in development, nothing in a shipped game), and `level.retry()` asks again. A
-  game that can't go on without a cell asks `level.ready(place)` and shows its own curtain.
+- **`needs`** names models, images and sounds; names, not paths: where the bytes come from is the packs' concern (#314). In a level of
+  cells (`plan.world`, `openShipped`) the game may say `need: (name) => Promise` and `leave: (name) => …`. Everything a cell needs is
+  asked for before any of its things is made, each name once for all cells, and left once, when the last cell that needs it has gone.
+  Without `need`, and in a level that is opened whole, nothing waits: `level.needs` lists the names, and each kind opens its files.
+- **What is needed may come late or never.** `make` waits for it, for each thing by itself: the others of the cell appear, and what
+  hangs on the thing waits with it. When the names come, it is made within the budget as anything else. A kind may say `meanwhile`,
+  something plain that stands there until then, which a door that blocks the way should have; `find` doesn't give that. Land that
+  waits is no ground yet: nothing comes that stands on it.
+- **When it fails,** the level says so once and `meanwhile` stays. `level.ready(x, z, radius)` stays false, `level.missing(x, z, radius)`
+  says that waiting doesn't help, and `level.retry()` asks again, also for cells that couldn't be read. A game that can't go on without
+  a place asks these two and shows its own curtain.
 - **Names of a package's kinds** begin with the package's: `plants/oak`. Two of one name in the list are an error at the start.
 
 **Errors** name the file, the line, the id and the value: `garden.level.json:3: p7aahd: "look" is "lava": expected one of "wood", "iron":
@@ -228,10 +233,12 @@ program of five lines that calls it without a window. `list`, `join` and `update
   - *Told or refused:* a head that is damaged, or built for kinds with other defaults, opens no level, as nothing right could come. A
     cell that can't be read is told once in `level.wrong`, and nothing of it comes, nor of the cells over it where it is land: nothing
     stands without its ground. There `holds` and `ready` stay false, and `level.missing(x, z, radius)` says that waiting doesn't help.
-    It is read again when somebody has been away. Counts and lengths in the files are held against the bytes that are there before
+    `level.retry()` reads it again, and so does coming back. Counts and lengths in the files are held against the bytes that are there before
     anything is made of them.
   - *`ship` reads back what it writes,* as a game does: a thing that couldn't be read is told with its file and line and left out.
-  - *Not yet:* reading and its columns on another thread, asking ahead of the way one goes, and trying again when a disk didn't answer.
+  - *Read aside:* at most 32 cells are read at once, the nearest first, and what lies ahead as if it were an eighth of the view nearer.
+    What was read is checked and made into columns on another thread, and comes to the game as columns. Nothing beyond the view is read
+    before its time: at 400 m and 50 m/s a disk that takes 100 ms costs 5 m of it.
   - *Measured* (Linux, release by Cranelift, `packages/levels/bench/ship.velt`; 2 x 2 km, cells of 64 m, files that are in memory
     already): some 100,000 sown things of different sizes are 2.1 MB, 21 bytes each, with a head of 50 KB; 5,000 placed by hand are 244
     KB, 49 bytes each, from 516 KB of text, with a head of 16 KB. A head is opened in 0.4 ms (median of 20). In a flight that sees 250 m,
