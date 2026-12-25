@@ -8,6 +8,7 @@ import { within } from "./color";
 import { Mirror } from "./mirror";
 import { begunAt, behind } from "./mirrored";
 import { REFLECTION_HALF } from "./shader_mirror";
+import { Shadows } from "./shadows";
 import { Watch } from "./watch";
 import { World } from "./world";
 
@@ -15,10 +16,21 @@ import { World } from "./world";
 const LEVELS: i32 = 6;
 const NAME = "scene3d/reflection";
 
+/** Makes the shader for the smaller images without keeping the thread. */
+export function preparePicture(): Promise<Pipeline> {
+  return Pipeline.computeAsync(REFLECTION_HALF, "main", NAME);
+}
+
 /** What tells a renderer that it draws a mirror's picture. */
 export type Glass = {
-  /** Nothing behind it is in the picture. */
+  /** Nothing behind it is in the picture, */
   plane: Plane;
+  /** nor what wears it. */
+  mirror: Mirror;
+  /** The shadow maps to use, which are drawn already; null: its own. */
+  shadows: Shadows | null;
+  /** Without the sky, for what has it already where nothing else is. */
+  bare: bool;
 };
 
 /** A picture of one size and its smaller images, all light as it is, with how much is covered as alpha. */
@@ -77,6 +89,8 @@ class Picture {
 export class Reflection {
   readonly mirror: Mirror;
   readonly eye: Camera;
+  /** It has no sky in it. */
+  readonly bare: bool;
   /** Where the picture is taken from. */
   readonly camera: Camera = new Camera({ toneMap: ToneMap.None });
   #picture: Picture | null = null;
@@ -84,8 +98,11 @@ export class Reflection {
   /** Where the picture begins, and did when it was drawn. */
   #begin: Plane = Plane.through(ZERO, vec3(0.0, 1.0, 0.0));
   #drawn: Plane | null = null;
+  /** The mirror's, that it was drawn with. */
+  #version: i64 = 0;
 
-  constructor(mirror: Mirror, eye: Camera) {
+  constructor(mirror: Mirror, eye: Camera, bare: bool) {
+    this.bare = bare;
     this.mirror = mirror;
     this.eye = eye;
   }
@@ -98,8 +115,16 @@ export class Reflection {
     const [eye, camera] = [this.eye, this.camera];
     const from = eye.placeIn(world);
     const before = plane.distanceTo(from.position);
-    // (Without perspective some rays may start before it though the middle doesn't: `begunAt` knows.)
-    if (eye.height === null && !(before > 0.0)) {
+    const lens = eye.projection((width as f64) / (height as f64));
+    // Without perspective some of the eye's rays may start before it though the middle one doesn't.
+    const [n, turn] = [plane.normal, from.rotation];
+    const beside =
+      eye.height === null
+        ? 0.0
+        : Math.abs(n.dot(turn.rotate(vec3(1.0 / lens.x.x, 0.0, 0.0)))) +
+          Math.abs(n.dot(turn.rotate(vec3(0.0, 1.0 / lens.y.y, 0.0)))) +
+          n.dot(turn.rotate(vec3(0.0, 0.0, -eye.near)));
+    if (!(before + beside > 0.0)) {
       return false;
     }
     // Not from where the eye is, or beyond: depth would mean nothing there.
@@ -113,7 +138,7 @@ export class Reflection {
     camera.height = eye.height;
     camera.near = eye.near;
     camera.far = eye.far;
-    return begunAt(eye.projection((width as f64) / (height as f64)), at, plane) !== null;
+    return begunAt(lens, at, plane) !== null;
   }
 
   /** The picture, so large; what was in another one is gone. */
@@ -139,6 +164,7 @@ export class Reflection {
     // (A mirror and an eye may move so that the camera stays where it was.)
     const [was, now] = [this.#drawn, this.#begin];
     return was === null ||
+      this.#version !== this.mirror.version ||
       was.offset !== now.offset ||
       was.normal.x !== now.normal.x ||
       was.normal.y !== now.normal.y ||
@@ -149,11 +175,17 @@ export class Reflection {
   /** Its picture is that of now; `whole` false: something is missing in it. */
   drawn(world: World, whole: bool): void {
     this.#drawn = this.#begin;
+    this.#version = this.mirror.version;
     if (whole) {
       this.#watch.drawn(world, this.camera);
     } else {
       this.#watch.forget();
     }
+  }
+
+  /** Its picture, if there is one. */
+  get texture(): Texture | null {
+    return this.#picture?.texture ?? null;
   }
 
   dispose(): void {

@@ -1,0 +1,551 @@
+// scene3d: materials that wear a flat mirror.
+
+import {
+  Format,
+  loseGpuForTest,
+  pipelinesWaitedFor,
+  reopenGpu,
+  Texture,
+  TextureUse,
+} from "velvet-gpu";
+import { describe, expect, it } from "velt/test";
+import {
+  Camera,
+  Fog,
+  Geometry,
+  Light,
+  Material,
+  MaterialOptions,
+  Mirror,
+  Object3D,
+  Quat,
+  Renderer,
+  rgb,
+  Shader,
+  Sky,
+  ToneMap,
+  Unready,
+  vec3,
+  World,
+} from "../src/lib";
+import { solid } from "./canvas";
+
+const WIDE: i64 = 96;
+const HIGH: i64 = 64;
+const ACROSS = Quat.fromAxisAngle(vec3(1.0, 0.0, 0.0), -Math.PI / 2.0);
+
+async function drawn(renderer: Renderer, world: World, camera: Camera): Promise<f32[]> {
+  const use = TextureUse.Target | TextureUse.Read;
+  const target = Texture.create(WIDE as i32, HIGH as i32, Format.Rgba16f, use);
+  renderer.render(world, camera, target);
+  const all = await target.readFloatsAsync();
+  target.dispose();
+  return all;
+}
+
+/** The red, green and blue of a pixel. */
+function at(all: readonly f32[], x: i64, y: i64): f64[] {
+  const i = (y * WIDE + x) * 4;
+  return [all[i] as f64, all[i + 1] as f64, all[i + 2] as f64];
+}
+
+function others(a: readonly f32[], b: readonly f32[], by: f64): i64 {
+  let n: i64 = 0;
+  for (let i: i64 = 0; i < (a.length as i64); i += 4) {
+    let far = 0.0;
+    for (let k: i64 = 0; k < 3; k++) {
+      far = Math.max(far, Math.abs((a[i + k] - b[i + k]) as f64));
+    }
+    n += far > by ? 1 : 0;
+  }
+  return n;
+}
+
+/** Glowing red, over the floor's middle. */
+function lamp(world: World): Object3D {
+  const material = new Material({ color: rgb(0x000000), emissive: rgb(0xff0000), roughness: 1.0 });
+  return world.add({
+    geometry: Geometry.box(1.0, 1.0, 1.0),
+    material,
+    position: vec3(0.0, 2.0, 0.0),
+  });
+}
+
+function floor(world: World, options: MaterialOptions): Material {
+  const material = new Material({ color: rgb(0xffffff), metalness: 1.0, ...options });
+  world.add({ geometry: Geometry.plane(12.0, 12.0), material, rotation: ACROSS });
+  return material;
+}
+
+/** Sees the floor's middle, and the lamp over it at the top. */
+function eye(): Camera {
+  return new Camera({
+    position: vec3(0.0, 2.0, 6.0),
+    lookAt: vec3(0.0, 0.4, 0.0),
+    fov: 0.8,
+    toneMap: ToneMap.None,
+  });
+}
+
+function shiny(): Renderer {
+  return new Renderer({ linear: true, samples: 1 });
+}
+
+/** Where in its picture something at (0, `y`, 0) is, from the top. */
+function row(y: f64): i64 {
+  const p = eye().projection((WIDE as f64) / (HIGH as f64));
+  const place = eye().placeIn(new World());
+  const seen = place.rotation.inverse().rotate(vec3(0.0, y, 0.0) - place.position);
+  return Math.floor((0.5 - (p.y.y * seen.y) / -seen.z / 2.0) * (HIGH as f64)) as i64;
+}
+
+describe("a material that wears a mirror", () => {
+  it("shows what is over it where that is seen turned over", async () => {
+    using renderer = shiny();
+    const world = new World();
+    lamp(world);
+    floor(world, { roughness: 0.0, mirror: new Mirror({ size: 1.0 }) });
+    const all = await drawn(renderer, world, eye());
+    const seen = at(all, WIDE / 2, row(-2.0));
+    expect(seen[0] > 0.9).toBe(true);
+    expect(seen[1] < 0.01).toBe(true);
+    // Beside it there is nothing.
+    expect(at(all, 8, row(-2.0))[0] < 0.01).toBe(true);
+    expect(renderer.stats.mirrors.pictures).toBe(1);
+  });
+
+  it("is as without one where the mirror has nothing, be it rough or not", async () => {
+    for (const roughness of [0.0, 0.25, 0.6, 1.0]) {
+      using renderer = shiny();
+      const seen = async (mirror?: Mirror): Promise<f32[]> => {
+        const world = new World();
+        world.sky = new Sky({});
+        world.add({ light: Light.sun({ intensity: 1.0 }), rotation: ACROSS });
+        floor(world, { roughness, mirror });
+        return await drawn(renderer, world, eye());
+      };
+      const [plain, worn] = [await seen(), await seen(new Mirror())];
+      expect(others(worn, plain, 0.002)).toBe(0);
+    }
+  });
+
+  it("has the fog of the sky in it", async () => {
+    using renderer = shiny();
+    // So thick that all that is left of the lamp in the mirror is the fog, which is as light as the sky there.
+    const seen = async (visibility: f64): Promise<f64[]> => {
+      const world = new World();
+      world.sky = new Sky({});
+      world.fog = new Fog({ visibility });
+      lamp(world);
+      const mirror = new Mirror({ size: 1.0 });
+      floor(world, { roughness: 0.0, fog: false, mirror });
+      return at(await drawn(renderer, world, eye()), WIDE / 2, row(-2.0));
+    };
+    const [thick, clear] = [await seen(0.5), await seen(1e6)];
+    expect(clear[2] < 0.05).toBe(true);
+    expect(thick[2] > 0.1).toBe(true);
+  });
+
+  it("is one whose picture isn't drawn when it is out of sight", async () => {
+    using renderer = shiny();
+    const world = new World();
+    lamp(world);
+    floor(world, { mirror: new Mirror() });
+    const camera = eye();
+    camera.lookAt(vec3(0.0, 9.0, 0.0));
+    await drawn(renderer, world, camera);
+    expect(renderer.stats.mirrors.pictures).toBe(0);
+    camera.lookAt(vec3(0.0, 0.0, 0.0));
+    await drawn(renderer, world, camera);
+    expect(renderer.stats.mirrors.pictures).toBe(1);
+  });
+
+  it("uses the shadows the eye has, or draws its own", async () => {
+    for (const [ownShadows, wanted] of [
+      [false, 0],
+      [true, 1],
+    ] as [bool, i64][]) {
+      using renderer = shiny();
+      const world = new World();
+      lamp(world);
+      const spot = Light.spot({ intensity: 30.0, range: 12.0, angle: 0.6, shadows: true });
+      const rotation = Quat.lookAlong(vec3(0.0, -1.0, -0.1));
+      world.add({ light: spot, position: vec3(0.0, 6.0, 0.6), rotation });
+      const [mirror, camera] = [new Mirror({ ownShadows }), eye()];
+      floor(world, { mirror });
+      await drawn(renderer, world, camera);
+      expect(renderer.stats.shadows).toBe(1);
+      expect(renderer.stats.mirrors.shadows).toBe(wanted);
+      // And when it is told otherwise while all stands still.
+      mirror.ownShadows = !ownShadows;
+      await drawn(renderer, world, camera);
+      expect(renderer.stats.mirrors.pictures).toBe(1);
+      expect(renderer.stats.mirrors.shadows).toBe(1 - wanted);
+    }
+  });
+
+  it("is each its own, when several are in a picture", async () => {
+    using renderer = shiny();
+    // A wall at the back that faces the lamp and the eye, and is of the same kind in all but what it shows.
+    const seen = async (low?: Mirror, back?: Mirror): Promise<f32[]> => {
+      const world = new World();
+      lamp(world);
+      floor(world, { roughness: 0.0, mirror: low });
+      const metal = { color: rgb(0xffffff), metalness: 1.0, roughness: 0.0 };
+      world.add({
+        geometry: Geometry.plane(12.0, 12.0),
+        material: new Material({ ...metal, mirror: back }),
+        position: vec3(0.0, 6.0, -5.0),
+        rotation: Quat.fromAxisAngle(vec3(0.0, 1.0, 0.0), 0.3),
+      });
+      return await drawn(renderer, world, eye());
+    };
+    const mirror = (): Mirror => new Mirror({ size: 1.0 });
+    const [both, low, back] = [
+      await seen(mirror(), mirror()),
+      await seen(mirror()),
+      await seen(undefined, mirror()),
+    ];
+    // In a mirror the other one shows nothing: so each looks as if it were alone.
+    const none = await seen();
+    let [sum, one, other]: [i64, i64, i64] = [0, 0, 0];
+    for (let i: i64 = 0; i < (none.length as i64); i += 4) {
+      const [a, b, c, d] = [both[i] as f64, low[i] as f64, back[i] as f64, none[i] as f64];
+      sum += Math.abs(a - d - (b - d) - (c - d)) > 0.01 ? 1 : 0;
+      one += Math.abs(b - d) > 0.1 ? 1 : 0;
+      other += Math.abs(c - d) > 0.1 ? 1 : 0;
+    }
+    expect(one > 20 && other > 20).toBe(true);
+    expect(sum).toBe(0);
+  });
+
+  it("isn't in the way of what it shows itself", async () => {
+    using renderer = shiny();
+    const world = new World();
+    lamp(world);
+    // With an overlap it would be in the picture, and from below it is seen as well.
+    const mirror = new Mirror({ size: 1.0, overlap: 0.3 });
+    floor(world, { roughness: 0.0, doubleSided: true, mirror });
+    expect(at(await drawn(renderer, world, eye()), WIDE / 2, row(-2.0))[0] > 0.9).toBe(true);
+  });
+
+  it("keeps the pictures of all that are seen", async () => {
+    using renderer = shiny();
+    const [world, camera] = [new World(), eye()];
+    lamp(world);
+    // Tiles beside each other, each with a mirror of its own.
+    const tile = (x: f64): Material => {
+      const mirror = new Mirror({ size: 1.0 });
+      const material = new Material({ metalness: 1.0, roughness: 0.0, mirror });
+      const [geometry, position] = [Geometry.plane(1.0, 12.0), vec3(x, 0.0, 0.0)];
+      world.add({ geometry, material, position, rotation: ACROSS });
+      return material;
+    };
+    const all = [tile(-2.0), tile(-1.0), tile(0.0), tile(1.0), tile(2.0)];
+    await drawn(renderer, world, camera);
+    expect(renderer.stats.mirrors.pictures).toBe(5);
+    await drawn(renderer, world, camera);
+    expect(renderer.stats.mirrors.pictures).toBe(0);
+    // Another one in the same place has none yet. (How long the old one's stays: reflections.test.velt.)
+    all[0].mirror = new Mirror({ size: 1.0 });
+    await drawn(renderer, world, camera);
+    expect(renderer.stats.mirrors.pictures > 0).toBe(true);
+  });
+
+  it("gets one and loses it again, with an image or without", async () => {
+    for (const map of [undefined, solid(255, 255, 255)] as (Texture | undefined)[]) {
+      using renderer = shiny();
+      const [world, mirror] = [new World(), new Mirror({ size: 1.0 })];
+      lamp(world);
+      const material = floor(world, { roughness: 0.0, map });
+      const seen = async (): Promise<bool> =>
+        at(await drawn(renderer, world, eye()), WIDE / 2, row(-2.0))[0] > 0.9;
+      expect(await seen()).toBe(false);
+      material.mirror = mirror;
+      expect(await seen()).toBe(true);
+      material.mirror = null;
+      expect(await seen()).toBe(false);
+      expect(renderer.stats.mirrors.pictures).toBe(0);
+    }
+  });
+
+  it("follows what it shows", async () => {
+    using renderer = shiny();
+    const world = new World();
+    const box = lamp(world);
+    floor(world, { roughness: 0.0, mirror: new Mirror({ size: 1.0 }) });
+    const camera = eye();
+    const seen = async (): Promise<bool> =>
+      at(await drawn(renderer, world, camera), WIDE / 2, row(-2.0))[0] > 0.9;
+    expect(await seen()).toBe(true);
+    world.setPosition(box, vec3(3.0, 2.0, 0.0));
+    expect(await seen()).toBe(false);
+    expect(renderer.stats.mirrors.pictures).toBe(1);
+    await seen();
+    expect(renderer.stats.mirrors.pictures).toBe(0);
+  });
+
+  it("is drawn again when it is told something else, or moves with the eye", async () => {
+    using renderer = shiny();
+    const [world, other] = [new World(), new World()];
+    lamp(other);
+    const spot = Light.spot({ intensity: 30.0, range: 12.0, angle: 0.6, shadows: true });
+    other.add({ light: spot, position: vec3(0.0, 6.0, 0.6), lookAt: vec3(0.0, 0.0, 0.0) });
+    // It shows another world, in which nothing changes.
+    const mirror = new Mirror({ size: 1.0, world: other });
+    const material = new Material({ metalness: 1.0, roughness: 0.0, mirror });
+    // (It lies without being turned, so that no number is rounded.)
+    const ground = world.add({ geometry: Geometry.ground(12.0, 12.0), material });
+    const camera = eye();
+    const drawnAgain = async (): Promise<i64> => {
+      await drawn(renderer, world, camera);
+      return renderer.stats.mirrors.pictures;
+    };
+    expect(await drawnAgain()).toBe(1);
+    expect(await drawnAgain()).toBe(0);
+    mirror.samples = 4;
+    expect(await drawnAgain()).toBe(1);
+    // The camera of the mirror stays where it was, as the eye goes up twice as far.
+    world.setPosition(ground, vec3(0.0, 0.25, 0.0));
+    camera.position = camera.position + vec3(0.0, 0.5, 0.0);
+    expect(await drawnAgain()).toBe(1);
+    expect(await drawnAgain()).toBe(0);
+  });
+
+  it("softens more what is further from it, and what is rougher", async () => {
+    // How bright the pixel is at the middle of the lamp's image, and how many have something of it.
+    const spread = async (roughness: f64, distance: f64): Promise<i64> => {
+      using renderer = shiny();
+      const world = new World();
+      lamp(world);
+      floor(world, { roughness, mirror: new Mirror({ size: 1.0, distance }) });
+      const all = await drawn(renderer, world, eye());
+      let n: i64 = 0;
+      for (let y = row(0.0); y < HIGH; y++) {
+        for (let x: i64 = 0; x < WIDE; x++) {
+          n += at(all, x, y)[0] > 0.02 ? 1 : 0;
+        }
+      }
+      return n;
+    };
+    const [sharp, soft, softer] = [
+      await spread(0.0, 2.0),
+      await spread(0.3, 2.0),
+      await spread(0.5, 2.0),
+    ];
+    expect(sharp > 20).toBe(true);
+    expect(soft > sharp).toBe(true);
+    expect(softer > soft).toBe(true);
+    expect((await spread(0.3, 4.0)) > soft).toBe(true);
+  });
+
+  it("is read by a shader of the app's, that has nothing without a mirror", async () => {
+    using renderer = shiny();
+    const shader = new Shader({
+      name: "worn",
+      surface: `fn surface(s: Surface, p: Pixel, v: Values) -> Surface {
+        var out = s;
+        out.color = vec4f(0.0, 0.0, 0.0, 1.0);
+        out.emissive = vec3f(0.0, reflected(p, reflect(-p.toEye, p.normal), 0.0).r, 0.0);
+        return out;
+      }`,
+    });
+    const seen = async (mirror?: Mirror): Promise<f64[]> => {
+      const world = new World();
+      lamp(world);
+      floor(world, { roughness: 1.0, metalness: 0.0, shader, mirror });
+      return at(await drawn(renderer, world, eye()), WIDE / 2, row(-2.0));
+    };
+    expect((await seen(new Mirror({ size: 1.0 })))[1] > 0.9).toBe(true);
+    expect((await seen())[1] < 0.01).toBe(true);
+  });
+
+  it("has its shaders made by prepare, and no picture waits", async () => {
+    for (const ready of [true, false]) {
+      using renderer = new Renderer({ format: Format.Rgba16f, samples: 1 });
+      const world = new World();
+      // (A bright corner in the shader's text: no other test has made this one.)
+      const shader = new Shader({
+        name: `ready ${ready}`,
+        surface: `fn surface(s: Surface, p: Pixel, v: Values) -> Surface {
+          var out = s;
+          out.emissive = vec3f(${ready ? 0.125 : 0.25});
+          return out;
+        }`,
+      });
+      // What only the mirror's picture takes: this shader with 4 samples.
+      world.setMaterial(lamp(world), new Material({ shader }));
+      floor(world, { mirror: new Mirror({ samples: 4 }) });
+      if (ready) {
+        await renderer.prepare(world, eye());
+      }
+      const before = pipelinesWaitedFor();
+      await drawn(renderer, world, eye());
+      expect(renderer.stats.mirrors.pictures).toBe(1);
+      expect(pipelinesWaitedFor() > before).toBe(!ready);
+    }
+  });
+
+  it("has those of another world that a mirror shows made by prepare, too", async () => {
+    using renderer = shiny();
+    const [world, other] = [new World(), new World()];
+    const shader = new Shader({
+      name: "ready elsewhere",
+      surface: `fn surface(s: Surface, p: Pixel, v: Values) -> Surface {
+        var out = s;
+        out.emissive = vec3f(0.0625);
+        return out;
+      }`,
+    });
+    other.setMaterial(lamp(other), new Material({ shader }));
+    floor(world, { mirror: new Mirror({ world: other }) });
+    await renderer.prepare(world, eye());
+    const before = pipelinesWaitedFor();
+    await drawn(renderer, world, eye());
+    expect(renderer.stats.mirrors.draws).toBe(1);
+    expect(pipelinesWaitedFor()).toBe(before);
+  });
+
+  it("has those that `reflect` needs made by prepareReflect", async () => {
+    for (const ready of [true, false]) {
+      using renderer = new Renderer({ format: Format.Rgba16f, samples: 4 });
+      const world = new World();
+      const shader = new Shader({
+        name: `reflect ${ready}`,
+        surface: `fn surface(s: Surface, p: Pixel, v: Values) -> Surface {
+          var out = s;
+          out.emissive = vec3f(${ready ? 0.375 : 0.5});
+          return out;
+        }`,
+      });
+      world.add({
+        geometry: Geometry.box(1.0, 1.0, 1.0),
+        material: new Material({ shader }),
+        position: vec3(0.0, 2.0, 0.0),
+      });
+      const [position, normal] = [vec3(0.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0)];
+      const mirror = new Mirror({ samples: 1, position, normal });
+      if (ready) {
+        await renderer.prepareReflect(world, mirror);
+      }
+      const before = pipelinesWaitedFor();
+      expect(renderer.reflect(world, eye(), mirror, 40, 30) === null).toBe(false);
+      expect(pipelinesWaitedFor() > before).toBe(!ready);
+    }
+  });
+
+  it("may be seen through, too", async () => {
+    using renderer = shiny();
+    const seen = async (mirror?: Mirror): Promise<f64[]> => {
+      const world = new World();
+      lamp(world);
+      // Something blue under the water.
+      const bottom = new Material({ color: rgb(0x000000), emissive: rgb(0x0000ff) });
+      const [geometry, position] = [Geometry.plane(12.0, 12.0), vec3(0.0, -0.5, 0.0)];
+      world.add({ geometry, material: bottom, position, rotation: ACROSS });
+      floor(world, { color: rgb(0xffffff, 0.5), roughness: 0.0, mirror });
+      return at(await drawn(renderer, world, eye()), WIDE / 2, row(-2.0));
+    };
+    const [glass, plain] = [await seen(new Mirror({ size: 1.0 })), await seen()];
+    expect(glass[0] > plain[0] + 0.3).toBe(true);
+    expect(glass[2] > 0.3).toBe(true);
+    expect(Math.abs(glass[2] - plain[2]) < 0.01).toBe(true);
+  });
+
+  it("has as many samples as it says", async () => {
+    using renderer = new Renderer({ linear: true, samples: 4 });
+    // How many pixels have a part of the lamp at the edges of what the mirror shows, but not all of it.
+    const soft = async (samples?: i32): Promise<i64> => {
+      const world = new World();
+      const box = lamp(world);
+      world.setRotation(box, Quat.fromAxisAngle(vec3(0.0, 0.0, 1.0), 0.4));
+      floor(world, {});
+      const mirror = new Mirror({ size: 1.0, position: vec3(0.0, 0.0, 0.0), samples });
+      mirror.normal = vec3(0.0, 1.0, 0.0);
+      const t = renderer.reflect(world, eye(), mirror, WIDE as i32, HIGH as i32);
+      const all = t === null ? [] : await t.readFloatsAsync();
+      let n: i64 = 0;
+      for (let i: i64 = 0; i < (all.length as i64); i += 4) {
+        n += all[i] > 0.1 && all[i] < 0.9 ? 1 : 0;
+      }
+      return n;
+    };
+    expect((await soft()) > 10).toBe(true);
+    expect((await soft(4)) > 10).toBe(true);
+    expect(await soft(1)).toBe(0);
+    expect(() => new Mirror({ samples: 2 })).toThrow("1 or 4");
+  });
+
+  it("needs to be flat, or to be told where the mirror is", async () => {
+    using renderer = shiny();
+    const world = new World();
+    const mirror = new Mirror();
+    const material = new Material({ mirror });
+    world.add({ geometry: Geometry.sphere(1.0), material });
+    let said = "";
+    try {
+      await drawn(renderer, world, eye());
+    } catch (e) {
+      said = `${e}`;
+    }
+    expect(said).toContain("isn't flat");
+    mirror.position = vec3(0.0, 0.0, 0.0);
+    mirror.normal = vec3(0.0, 1.0, 0.0);
+    await drawn(renderer, world, eye());
+    expect(renderer.stats.mirrors.pictures).toBe(1);
+  });
+
+  it("is drawn again once the eye's shadow maps have all in them", async () => {
+    using renderer = new Renderer({ linear: true, samples: 1, unready: Unready.LeaveOut });
+    const world = new World();
+    // It moves its corners, so that its shadow takes a shader that nothing else has.
+    const shader = new Shader({
+      name: "late shadow",
+      vertex: `fn vertex(v: Vertex, my: Values) -> Vertex {
+        var to = v;
+        to.position.x += 0.0625;
+        return to;
+      }`,
+      reach: 0.1,
+    });
+    world.setMaterial(lamp(world), new Material({ shader }));
+    floor(world, { mirror: new Mirror() });
+    await renderer.prepare(world, eye());
+    const spot = Light.spot({ intensity: 30.0, range: 12.0, angle: 0.6, shadows: true });
+    world.add({ light: spot, position: vec3(0.0, 6.0, 0.6), lookAt: vec3(0.0, 0.0, 0.0) });
+    const target = Texture.create(WIDE as i32, HIGH as i32, Format.Rgba16f, TextureUse.Target);
+    renderer.render(world, eye(), target);
+    // Only shadows are missing.
+    expect(renderer.stats.waiting > 0).toBe(true);
+    expect(renderer.stats.mirrors.waiting).toBe(0);
+    const camera = eye();
+    renderer.render(world, camera, target);
+    const end = performance.now() + 20000.0;
+    while (renderer.stats.waiting > 0 && performance.now() < end) {
+      await new Promise<void>((go) => {
+        setTimeout(go, 1);
+      });
+      renderer.render(world, camera, target);
+    }
+    expect(renderer.stats.waiting).toBe(0);
+    expect(renderer.stats.mirrors.pictures).toBe(1);
+    renderer.render(world, camera, target);
+    expect(renderer.stats.mirrors.pictures).toBe(0);
+    target.dispose();
+  });
+
+  it("shows the same once a lost card is back", async () => {
+    using renderer = shiny();
+    const world = new World();
+    lamp(world);
+    floor(world, { roughness: 0.0, mirror: new Mirror({ size: 1.0 }) });
+    const camera = eye();
+    const before = await drawn(renderer, world, camera);
+    loseGpuForTest();
+    reopenGpu();
+    const after = await drawn(renderer, world, camera);
+    expect(renderer.stats.mirrors.pictures).toBe(1);
+    expect(at(after, WIDE / 2, row(-2.0))[0] > 0.9).toBe(true);
+    expect(others(after, before, 0.0005)).toBe(0);
+  });
+});

@@ -3,8 +3,10 @@
 import { shaderPart } from "velvet-gpu";
 import { CELLS, COLUMNS, ROWS, SLICES } from "./lamps";
 import { Look, lookOf, shaderIn } from "./material";
-import { checkOwn, checkShadersWith, matrixOf, movedBy, Shader, shaderAt } from "./own";
+import { checkOwn, checkShadersWith, movedBy, Shader, shaderAt } from "./own";
 import { shade } from "./shade";
+import { glassPart, sentTo } from "./shader_mirror";
+import { givenTo } from "./shader_own";
 import { Kind } from "./surfaces";
 import { SHADOWS } from "./world";
 
@@ -183,7 +185,7 @@ struct Material {
   opaque: f32,
   bumpy: f32,      // 1: it has a normal map
   clear: f32,      // 1: it isn't in the fog
-  spare: f32,
+  away: f32,       // how far things are that its mirror shows
 }
 struct Light {
   at: vec3f,
@@ -488,7 +490,7 @@ PIXEL
 MAPS
 
 @fragment fn fs(in: V, @builtin(front_facing) front: bool) -> P {
-  let m = materials[in.material];
+  let m = materials[in.material];WORN
   let v = direction(view.eye.xyz - in.at * view.eye.w, vec3f(0.0, 0.0, 1.0));
   LEANS
   let l = LOOKS;
@@ -516,7 +518,7 @@ fn light_from(l: Surface, flat_n: vec3f, bend: f32, v: vec3f, at: vec3f, pixel: 
   let s = surface_of(n, v, l.color.rgb, l.metalness, roughness, textureSampleLevel(split, smoothly, vec2f(nov, roughness), 0.0).xy);
 
   let around = (view.tints * textureSampleLevel(scattered, smoothly, n, 0.0)).rgb;
-  let back = (view.tints * textureSampleLevel(mirrored, smoothly, reflect(-v, n), roughness * view.levels)).rgb;
+  let back = SENT;
   var light = (s.inside * around + s.share * back) * l.occlusion + l.emissive;
   // First those that reach all, then the cell's. In one loop: \`lit_by\` has all of the shadows' code in it, and
   // Windows' compiler takes seconds for each place that calls it.
@@ -606,6 +608,7 @@ export function surfaceShader(look: i64, samples: i32, kind: i64 = 0): string {
   const mine = own?.lights ?? false ? "own_shine(l, in.material)" : null;
   const unlit = (look & Look.Unlit) !== 0;
   const seen = !unlit || own !== null;
+  const worn = (look & Look.Glass) !== 0;
   const shades = (kind & Kind.SoftShadows) !== 0 ? "scene3d/shade_sized" : "scene3d/shade";
   const turned = SURFACE.replace("scene3d/shade", shades)
     .replace("MAPS", (look & Look.Maps) !== 0 ? MAPPED : PLAIN)
@@ -617,11 +620,13 @@ export function surfaceShader(look: i64, samples: i32, kind: i64 = 0): string {
     .replace("MORE", own === null ? "" : OWN_MORE)
     .replace("MOVED", own === null ? "" : movedBy(own, "at", "n"))
     .replace(" BESIDES", own === null ? "" : ", custom, p.xyz, vec2f(o.spare_z, o.spare_w)")
-    .replace("OWN", own === null ? "" : ownSurface(own, ownGroupOf(look)))
+    .replace("OWN", own === null ? "" : ownSurface(own, ownGroupOf(look), worn))
     .replace("LOOKS", own === null ? looks : `owned(${looks}, in, v, flat_n, bend)`);
   return owned
     .replace("SHINES", mine ?? "light_from(l, flat_n, bend, v, in.at, in.pos.xy)")
-    .replace("PIXEL", holes ? HOLED : WHOLE)
+    .replace("SENT", sentTo(worn))
+    .replace("WORN", worn ? "\n  glass_far = m.away;" : "")
+    .replace("PIXEL", `${holes ? HOLED : WHOLE}${worn ? glassPart(14) : ""}`)
     .replace("OBJECT", objectOf((look & Look.Bones) !== 0, 14))
     .replace("UNLIT", unlit ? "true" : "false")
     .replaceAll("ADDS", (look & Look.Adds) !== 0 ? "true" : "false")
@@ -694,31 +699,13 @@ export function ownGroupOf(look: i64): i32 {
   return (look & Look.Maps) !== 0 ? 3 : 2;
 }
 
-/** What both kinds of pipelines have of a shader of the app's. (Its own text is last: a name that is taken is its mistake.) */
-const OWN_TYPES = `
-// A corner on its way: in the world, but for \`local\`, its place in the shape. \`custom\` goes to the pixels.
-struct Vertex { position: vec3f, normal: vec3f, uv: vec2f, color: vec4f, local: vec3f, custom: vec4f, object: vec2f }
-struct Pixel {
-  position: vec3f,
-  normal: vec3f,    // without bumps, to the eye's side
-  tangent: vec4f,
-  uv: vec2f,
-  color: vec4f,
-  local: vec3f,
-  custom: vec4f,
-  toEye: vec3f,
-  distance: f32,
-  screen: vec2f,    // 0 to 1, from the top left
-  object: vec2f,    // World.setCustom
-}
-`;
 const OWN_MORE = `  @location(7) custom: vec4f,
   @location(8) local: vec3f,
   @location(9) @interpolate(flat) object: vec2f,`;
 
-function ownSurface(own: Shader, group: i32): string {
+function ownSurface(own: Shader, group: i32, worn: bool): string {
   const ask = own.cuts ? "surface(s, own_pixel, values_of(in.material))" : "s";
-  return `${OWN_TYPES}
+  return `${givenTo(own, worn)}
 var<private> own_pixel: Pixel;
 var<private> own_bend: f32;
 var<private> own_place: vec2f;
@@ -731,7 +718,7 @@ fn owned(s: Surface, in: V, v: vec3f, n: vec3f, bend: f32) -> Surface {
   own_place = in.pos.xy;
   return ${ask};
 }
-${own.lights ? OWN_LIGHT : ""}${matrixOf(own)}
+${own.lights ? OWN_LIGHT : ""}
 ${own.text(group as i64, true)}`;
 }
 
@@ -837,7 +824,7 @@ function ownCaster(own: Shader, look: i64): string {
     .replace("PIXELS", holes ? OWN_HOLES : "")
     .replace("MAP", mapped ? "textureSample(color_map, again, in.uv)" : "1.0")
     .replace("ASKED", own.cuts ? "surface(s, p, values_of(in.material))" : "s")
-    .replace("OWN", `${OWN_TYPES}${matrixOf(own)}${own.text(ownGroupOf(look) as i64, false)}`);
+    .replace("OWN", `${givenTo(own, false)}${own.text(ownGroupOf(look) as i64, false)}`);
 }
 
 const OWN_CASTER = `

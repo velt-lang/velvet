@@ -32,6 +32,9 @@ const TINT: readonly i64[] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 16, 17, 18, 
 /** Where the camera is, how it is turned, and what it sees. */
 export type Standpoint = { readonly eye: Vec3; readonly turn: Quat; readonly frustum: Frustum };
 
+/** What is bound for those that wear a mirror with this picture; `used`: since the last one began. */
+type Glassed = { readonly glass: Texture; readonly bound: Bound; used: bool };
+
 /** Kept from frame to frame: when neither the world nor the camera changed, its list is still right. */
 export class View {
   readonly world: World;
@@ -52,6 +55,8 @@ export class View {
   #ownVersion: i64 = -1;
   #time: f64 = 0.0;
   readonly shadows: Shadows = new Shadows();
+  /** Those that it is drawn with: its own, or the eye's in a mirror. */
+  #from: Shadows = this.shadows;
   #sight: Standpoint = { eye: ZERO, turn: Quat.none, frustum: Frustum.of(Mat4.identity) };
   #drawnBound: Bound = new Bound();
   #softBound: Bound = new Bound();
@@ -59,6 +64,8 @@ export class View {
   #seen: Seen = new Seen();
   #bound: Bound = new Bound();
   #plainBound: Bound = new Bound();
+  /** By what a mirror shows. */
+  #glasses: Glassed[] = [];
   /** Another number when the lamps' buffer is another. */
   #lampsEpoch: i64 = 0;
   #behindBound: Bindings | null = null;
@@ -90,6 +97,7 @@ export class View {
   ): void {
     const [camera, world] = [this.camera, this.world];
     const [width, height] = [light.width as f64, light.height as f64];
+    this.#sweepGlasses();
     const at = camera.placeIn(world);
     const { position, rotation: turn } = at;
     const forward = turn.rotate(vec3(0.0, 0.0, -1.0));
@@ -140,9 +148,19 @@ export class View {
     const holes = this.#materialVersion !== world.materialVersion;
     this.#materialVersion = world.materialVersion;
     const time = world.batches.timed ? world.time : 0.0;
-    const own = this.#ownVersion !== world.ownVersion || this.#time !== time;
+    const moved = this.#ownVersion !== world.ownVersion || this.#time !== time;
     [this.#ownVersion, this.#time] = [world.ownVersion, time];
-    if (changed || others || holes || own || this.#version !== world.version) {
+    const from = glass?.shadows ?? this.shadows;
+    const another = from !== this.#from;
+    if (another) {
+      this.#from = from;
+      this.#bound.dispose();
+      this.#sweepGlasses();
+    }
+    const own = from === this.shadows;
+    if (
+      own && (another || changed || others || holes || moved || this.#version !== world.version)
+    ) {
       this.shadows.prepare(world, sight, within(camera.far, near, Infinity));
     }
     if (changed || this.#version !== world.version) {
@@ -217,9 +235,59 @@ export class View {
 
   /** What every surface's shader reads, for the group 0 of `p`; if it is `bent`, the bones too. */
   bindings(p: Pipeline, memory: Memory, split: Texture, smoothly: Sampler, bent: bool): Bindings {
+    return this.#bindings(this.#bound, p, memory, split, smoothly, bent ? memory.bones : null);
+  }
+
+  /** The same for one that wears a flat mirror, which shows `glass`. */
+  glassy(glass: Texture, p: Pipeline, memory: Memory, split: Texture, smoothly: Sampler): Bindings {
+    let have: Glassed | null = null;
+    for (const g of this.#glasses) {
+      if (g.glass === glass) {
+        have = g;
+        break;
+      }
+    }
+    const g: Glassed = have ?? { glass, bound: new Bound(), used: true };
+    if (have === null) {
+      this.#glasses.push(g);
+    }
+    g.used = true;
+    return this.#bindings(g.bound, p, memory, split, smoothly, glass);
+  }
+
+  /** Lets go of what is bound with pictures that weren't in the last one: they may be gone. */
+  #sweepGlasses(): void {
+    const all = this.#glasses;
+    if (all.length === 0) {
+      return;
+    }
+    let n: i64 = 0;
+    for (let i: i64 = 0; i < (all.length as i64); i++) {
+      const g = all[i];
+      if (g.used) {
+        g.used = false;
+        all[n] = g;
+        n += 1;
+      } else {
+        g.bound.dispose();
+      }
+    }
+    all.length = n as f64;
+  }
+
+  /** `last`: the bones, or a mirror's picture. */
+  #bindings(
+    bound: Bound,
+    p: Pipeline,
+    memory: Memory,
+    split: Texture,
+    smoothly: Sampler,
+    last: Resource | null,
+  ): Bindings {
+    const shadows = this.#from;
     // Each only grows, so no two sets of buffers have one sum.
-    const epoch = memory.epoch + this.#seen.epoch + this.#lampsEpoch + this.shadows.epoch;
-    const have = this.#bound.get(p, epoch);
+    const epoch = memory.epoch + this.#seen.epoch + this.#lampsEpoch + shadows.epoch;
+    const have = bound.get(p, epoch);
     if (have !== null) {
       return have;
     }
@@ -235,12 +303,12 @@ export class View {
       split,
       smoothly,
       this.#lamps.buffer,
-      this.shadows.table.buffer,
-      this.shadows.sunMaps,
-      this.shadows.spotMaps,
-      this.shadows.nearer,
+      shadows.table.buffer,
+      shadows.sunMaps,
+      shadows.spotMaps,
+      shadows.nearer,
     ];
-    return this.#bound.keep(p, p.bind(0, bent ? [...all, memory.bones] : all));
+    return bound.keep(p, p.bind(0, last === null ? all : [...all, last]));
   }
 
   /** What `PLAIN_SHADER` reads, for the group 0 of `p`. */
@@ -305,6 +373,10 @@ export class View {
 
   dispose(): void {
     this.#bound.dispose();
+    for (const g of this.#glasses) {
+      g.bound.dispose();
+    }
+    this.#glasses = [];
     this.#plainBound.dispose();
     this.#drawnBound.dispose();
     this.#softBound.dispose();
