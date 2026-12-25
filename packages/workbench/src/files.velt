@@ -1,10 +1,13 @@
 // workbench (internal): `OpenFiles`, the documents of files that were opened: each is there once, however many tabs show it.
 
-import { writeFileSync } from "velt/fs";
+import { existsSync, writeFileSync } from "velt/fs";
 import { Signal, signal } from "velvet";
 import { CodeDocument } from "velvet-code";
 import { chooseThread } from "velvet-threads";
 import { reading, WasRead } from "./reading";
+import { Safekeep } from "./safekeep";
+
+const BOM = "\uFEFF";
 
 export function nameOf(path: string): string {
   return path.split("/").at(-1) ?? path;
@@ -18,8 +21,12 @@ export class OpenFiles {
   /** By a file's path and its first line. */
   readonly #languageOf: (path: string, first: string) => string;
 
-  constructor(languageOf: (path: string, first: string) => string) {
+  /** Where texts that aren't saved have copies; null: nowhere. */
+  readonly #keep: Safekeep | null;
+
+  constructor(languageOf: (path: string, first: string) => string, keep: Safekeep | null = null) {
     this.#languageOf = languageOf;
+    this.#keep = keep;
   }
 
   get(path: string): CodeDocument | null {
@@ -48,16 +55,55 @@ export class OpenFiles {
       const { worker, runs } = chooseThread();
       const { text, wrong }: WasRead = await spawn(reading(path, runs), { worker });
       if (wrong === "") {
-        const newline = text.indexOf("\n");
-        const first = newline < 0 ? text : text.slice(0, newline);
-        const language = this.#languageOf(path, first);
-        this.#open.set(path, new CodeDocument(text, { language, uri: `file://${path}` }));
-        this.arrived.value = this.arrived.peek() + 1;
+        const _ = this.#make(path, text, text);
       }
       return wrong;
     } catch (e) {
       return `${e}`;
     }
+  }
+
+  /** `like`: whose first line and newlines it has. */
+  #make(path: string, text: string, like: string): CodeDocument {
+    const newline = like.indexOf("\n");
+    const first = newline < 0 ? like : like.slice(0, newline);
+    const language = this.#languageOf(path, first);
+    const eol = first.endsWith("\r") ? "\r\n" : "\n";
+    const document = new CodeDocument(text, { language, uri: `file://${path}`, eol });
+    const keep = this.#keep;
+    if (keep !== null) {
+      // (By its path: a document that is held by its own listener would never go.)
+      const _ = document.onChange((_) => {
+        const now = this.get(path);
+        if (now !== null) {
+          keep.changed(path, now);
+        }
+      });
+    }
+    this.#open.set(path, document);
+    this.arrived.value = this.arrived.peek() + 1;
+    return document;
+  }
+
+  /**
+   * Opens the file with `text` in it, which isn't saved: undo gives what is on the disk. It needn't be there any more. Gives why it
+   * can't be; "": it is there.
+   */
+  async bring(path: string, text: string): Promise<string> {
+    const wrong = await this.open(path);
+    if (wrong !== "" && existsSync(path)) {
+      return wrong;
+    }
+    const marked = text.startsWith(BOM);
+    const document = this.get(path) ?? this.#make(path, marked ? BOM : "", text);
+    if (document.saved === text) {
+      this.#keep?.drop(path);
+    } else {
+      const _ = document.edit([
+        { from: 0, to: document.length, text: marked ? text.slice(1) : text },
+      ]);
+    }
+    return "";
   }
 
   /** Throws when it can't be written. */
@@ -67,11 +113,13 @@ export class OpenFiles {
       // (Not `text`: with the newlines it came with.)
       writeFileSync(path, document.saved);
       document.markSaved();
+      this.#keep?.drop(path);
     }
   }
 
   /** What isn't saved is lost: ask first. */
   forget(path: string): void {
     const _ = this.#open.delete(path);
+    this.#keep?.drop(path);
   }
 }

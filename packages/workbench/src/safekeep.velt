@@ -1,0 +1,261 @@
+// workbench (internal): `Safekeep`, copies of the texts that aren't saved, in a folder of the app's: a program that is ended from
+// outside, or a computer without power, takes at most the last two seconds with it. The next start finds them.
+//
+//   <folder>/<name>/lock     held by the editor that runs, and by nobody once it is over, however that came
+//   <folder>/<name>/1.copy   a line of JSON that says of which file it is, then the text as it would be saved
+
+import { mkdirSync, readDirSync, readFileSync, rmSync } from "velt/fs";
+import { uuidv4 } from "velt/random/uuid";
+import { held, replaceFile } from "velvet-platform";
+import { lastThread } from "velvet-threads";
+import { CodeDocument } from "velvet-code";
+
+/** So long after a change it is written, in milliseconds, and so long after the first of many at the latest. */
+const SOON: f64 = 500.0;
+const LATEST: f64 = 2000.0;
+
+const COPY = ".copy";
+
+type Head = { readonly path: string };
+
+/** A text that a program had when it ended. */
+export type Left = { readonly path: string; readonly text: string };
+
+/** (Elsewhere than on the thread that draws: it waits for the disk.) Gives what went wrong, or "". */
+async function put(file: string, text: string): Promise<string> {
+  try {
+    replaceFile(file, text);
+    return "";
+  } catch (e) {
+    return `${e}`;
+  }
+}
+
+/** Null: it is no copy, or can't be read. It stays then, for whoever can. */
+function read(file: string): Left | null {
+  try {
+    const all = readFileSync(file);
+    const end = all.indexOf("\n");
+    const { path } = JSON.parse<Head>(all.slice(0, end));
+    return end < 0 ? null : { path, text: all.slice(end + 1) };
+  } catch {
+    return null;
+  }
+}
+
+function copiesIn(folder: string): string[] {
+  try {
+    return readDirSync(folder).filter((n) => n.endsWith(COPY)).map((n) => `${folder}/${n}`);
+  } catch {
+    return [];
+  }
+}
+
+export class Safekeep {
+  readonly #folder: string;
+  /** Says once that copies can't be written. */
+  readonly #tell: (why: string) => void;
+  /** This editor's own folder; "": it needed none yet. */
+  #own: string = "";
+  #serial: i64 = 0;
+  /** What lets go of each folder that is held. */
+  readonly #holds: Map<string, () => void> = new Map<string, () => void>();
+  /** By the path of its file, where each copy is. */
+  readonly #copies: Map<string, string> = new Map<string, string>();
+  /** Those that changed since their copy was made. */
+  readonly #changed: Map<string, CodeDocument> = new Map<string, CodeDocument>();
+  #first: f64 = -1.0;
+  #timer: Timer | null = null;
+  #writing: Promise<void> | null = null;
+  /** Saved or given up while copies were written: theirs go after that. */
+  #late: string[] = [];
+  #failed: bool = false;
+
+  constructor(folder: string, tell: (why: string) => void) {
+    this.#folder = folder;
+    this.#tell = tell;
+  }
+
+  /**
+   * The texts that editors left which are over. From now on they are this one's: each copy stays until its file is saved or given
+   * up here. Of two of one file the second stays where it is, for the next start.
+   */
+  take(): Left[] {
+    const all: Left[] = [];
+    let names: string[] = [];
+    try {
+      names = readDirSync(this.#folder);
+    } catch {
+      // There is none yet.
+    }
+    for (const name of names) {
+      const folder = `${this.#folder}/${name}`;
+      const letGo = this.#hold(folder);
+      if (letGo === null) {
+        continue;
+      }
+      let mine = false;
+      for (const file of copiesIn(folder)) {
+        const left = read(file);
+        if (left !== null && !this.#copies.has(left.path)) {
+          this.#copies.set(left.path, file);
+          all.push(left);
+          mine = true;
+        }
+      }
+      if (mine) {
+        this.#holds.set(folder, letGo);
+      } else {
+        this.#leave(folder, letGo);
+      }
+    }
+    return all;
+  }
+
+  #hold(folder: string): (() => void) | null {
+    try {
+      return held(`${folder}/lock`);
+    } catch {
+      // A file among the folders, or one that nobody may write in.
+      return null;
+    }
+  }
+
+  /** Lets go of a folder, and takes it away when nothing is in it but its lock. */
+  #leave(folder: string, letGo: () => void): void {
+    const empty = copiesIn(folder).length === 0;
+    letGo();
+    if (empty) {
+      // (Whoever holds it just now finds no copy either, and wants the same.)
+      rmSync(folder, { recursive: true, force: true });
+    }
+  }
+
+  /** `document` is another now: its copy is made soon, or goes when it is as it was saved. */
+  changed(path: string, document: CodeDocument): void {
+    if (!document.dirty) {
+      this.drop(path);
+      return;
+    }
+    this.#changed.set(path, document);
+    const now = performance.now();
+    this.#first = this.#first < 0.0 ? now : this.#first;
+    if (this.#timer !== null) {
+      clearTimeout(this.#timer);
+    }
+    const wait = Math.max(Math.min(SOON, this.#first + LATEST - now), 0.0);
+    this.#timer = setTimeout(
+      () => {
+        this.#timer = null;
+        const _ = this.write();
+      },
+      Math.ceil(wait) as i64,
+    );
+  }
+
+  /** The copy of `path` stays as it is, for the next start: here its text can't be shown. */
+  leave(path: string): void {
+    const _ = this.#copies.delete(path);
+  }
+
+  /** It is saved, or given up. */
+  drop(path: string): void {
+    const _ = this.#changed.delete(path);
+    if (this.#writing !== null) {
+      this.#late.push(path);
+      return;
+    }
+    const file = this.#copies.get(path);
+    if (file !== undefined) {
+      const _c = this.#copies.delete(path);
+      rmSync(file, { force: true });
+    }
+  }
+
+  /** Resolves when each text that isn't saved has its copy, or can't have one. */
+  async write(): Promise<void> {
+    while (this.#writing !== null) {
+      await this.#writing;
+    }
+    if (this.#timer !== null) {
+      clearTimeout(this.#timer);
+      this.#timer = null;
+    }
+    this.#first = -1.0;
+    if (this.#changed.size > 0) {
+      this.#writing = this.#writeAll();
+      await this.#writing;
+      // (Not in there: one that fails at once is over before it is known here.)
+      this.#writing = null;
+      this.#dropLate();
+    }
+  }
+
+  async #writeAll(): Promise<void> {
+    const all = [...this.#changed];
+    this.#changed.clear();
+    let wrong = "";
+    for (const [path, document] of all) {
+      const head: Head = { path };
+      let said = "";
+      try {
+        const file = this.#fileOf(path);
+        const text = `${JSON.stringify(head)}\n${document.saved}`;
+        said = await spawn(put(file, text), { worker: lastThread() });
+      } catch (e) {
+        said = `${e}`;
+      }
+      if (said !== "" && !this.#late.includes(path)) {
+        wrong = said;
+        // It is tried again with the next change, and at the end.
+        this.#changed.set(path, document);
+      }
+    }
+    if (wrong !== "" && !this.#failed) {
+      this.#tell(wrong);
+    }
+    this.#failed = wrong !== "";
+  }
+
+  #dropLate(): void {
+    const late = this.#late;
+    this.#late = [];
+    for (const path of late) {
+      // (Written in again since then: that has its own copy soon.)
+      if (!this.#changed.has(path)) {
+        this.drop(path);
+      }
+    }
+  }
+
+  #fileOf(path: string): string {
+    const had = this.#copies.get(path);
+    if (had !== undefined) {
+      return had;
+    }
+    if (this.#own === "") {
+      const own = `${this.#folder}/${uuidv4()}`;
+      mkdirSync(own, { recursive: true });
+      const letGo = held(`${own}/lock`);
+      if (letGo === null) {
+        throw new Error(`${own} is held by another`);
+      }
+      this.#holds.set(own, letGo);
+      this.#own = own;
+    }
+    this.#serial += 1;
+    const file = `${this.#own}/${this.#serial}${COPY}`;
+    this.#copies.set(path, file);
+    return file;
+  }
+
+  /** The app is over. What still has a copy keeps it: the next start finds it. */
+  async end(): Promise<void> {
+    await this.write();
+    for (const [folder, letGo] of this.#holds) {
+      this.#leave(folder, letGo);
+    }
+    this.#holds.clear();
+    this.#own = "";
+  }
+}
