@@ -241,9 +241,21 @@ program of five lines that calls it without a window. `list`, `join` and `update
     before its time: at 400 m and 50 m/s a disk that takes 100 ms costs 5 m of it.
   - *Measured* (Linux, release by Cranelift, `packages/levels/bench/ship.velt`; 2 x 2 km, cells of 64 m, files that are in memory
     already): some 100,000 sown things of different sizes are 2.1 MB, 21 bytes each, with a head of 50 KB; 5,000 placed by hand are 244
-    KB, 49 bytes each, from 516 KB of text, with a head of 16 KB. A head is opened in 0.4 ms (median of 20). In a flight that sees 250 m,
-    with 1 and 0.5 ms a picture, the dearest of 1,500 pictures cost 1.5 ms, reading and all. **But reading isn't in the budget yet:**
-    whoever is put somewhere at once pays for all that is near in one picture, 1.5 ms with 250 m and 5.0 ms with 500 m, beside it.
+    KB, 49 bytes each, from 516 KB of text, with a head of 16 KB. A head is opened in 0.4 ms (median of 20).
+  - *Measured as it comes* (`packages/levels/bench/cells.velt`, the sown level, 1 and 0.5 ms a picture, a picture every 8 ms, medians of 10
+    jumps; how long the game's thread was held in one go has 1.2 ms of the timer's in it, also where nothing comes):
+
+    | | Nothing more | A read takes 20 ms | 100 ms |
+    |---|---|---|---|
+    | 1,000 pictures at 50 m/s: `around`, dearest | 0.8 ms | 0.7 ms | 0.7 ms |
+    | In how many something within 225 of the 250 m was missing | 0 | 0 | 0 |
+    | Put down, 250 m around: all is there after | 61 ms | 113 ms | 349 ms |
+    | Put down, 500 m around: all is there after | 186 ms | 332 ms | 962 ms |
+    | Then the thread was held for at most (median) | 1.8 ms | 3.1 ms | 3.5 ms |
+
+  - *A larger world:* the head is loaded whole, and grows with the cells: 50 KB for 2 x 2 km, some 125 MB for 100 x 100 km. Then it has to
+    be split: a head of heads, with a box, place, length and sum for each square of 64 x 64 cells, whose part is read as a cell is and
+    kept while one is near. The form has a version for that, and `openShipped` stays as it is.
 
 ## 4. Large worlds
 
