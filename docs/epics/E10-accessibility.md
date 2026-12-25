@@ -154,12 +154,12 @@ field, and `activeItem` says which item is meant.
 they make of the mark. A popup that isn't modal stands right after its trigger, wherever it is painted. What is closing and
 only fades is out at once. A tooltip describes what it belongs to.
 
-**3D.** A `<canvas3d>` with a `label` is one picture (`img`). Things in it that have a `label` are in the tree too, each in the one
-it stands in, with the box they cover in the picture, as far as that shows it; those without are not. What stands behind something
-else is told all the same. Pressed by a reader, a thing hears its `onPress` with a `MeshEvent` about itself, whatever is in front of
-it. While something moves the boxes are looked at four times a second at most, and once more when it rests; one that shifts by less
-than a point is no news. All of that only while somebody listens. What can be pressed and has no `label` stands in
-`stage.unnamed()`, and `<ViewTools>` warns of it.
+**3D.** A `<canvas3d>` with a `label` is one picture (`img`). Things in it that have a `label` are in the tree too, each in the
+one it stands in, with the box they cover in the picture, as far as that shows it; those without are not, nor is what is
+hidden, itself or by a group around it. What stands behind something else is told all the same. Pressed by a reader, a thing
+hears its `onPress` with a `MeshEvent` about itself, whatever is in front of it. While something moves the boxes are looked at
+four times a second at most, and once more when it rests; one that shifts by less than a point is no news. All of that only
+while somebody listens. What can be pressed and has no `label` stands in `stage.unnamed()`, and `<ViewTools>` warns of it.
 
 ```tsx
 <canvas3d label="The harbour, from above">
