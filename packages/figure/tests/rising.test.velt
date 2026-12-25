@@ -1,0 +1,195 @@
+// figure: who gets up keeps knees and ankles over what they lay on, however they lay.
+
+import { Quat, UP, Vec3, vec3, ZERO } from "velvet-math";
+import * as physics from "velvet-physics";
+import { describe, expect, it } from "velt/test";
+import { DT, KIND, Room } from "./help";
+
+const JOINTS = ["left shin", "left foot", "right shin", "right foot"].map((n) => KIND.plan.part(n));
+const NONE: i64[] = [];
+/** So long the blend has a say: after that the clip stands as it stands on level ground. */
+const BLENDS: f64 = 0.35;
+
+/** Always the same numbers from -1 to 1. */
+class Dice {
+  #s: i64;
+
+  constructor(seed: i64) {
+    this.#s = seed * 7919 + 17;
+  }
+
+  next(): f64 {
+    this.#s = this.#s * 48271 % 2147483647;
+    return (this.#s as f64) / 1073741823.5 - 1.0;
+  }
+
+  vector(most: f64): Vec3 {
+    const _ = this.next();
+    return vec3(this.next(), this.next(), this.next()) * most;
+  }
+}
+
+type Falls = { got: i64; under: i64; worst: f64; jumps: f64; told: string };
+
+/** One who was thrown, the `k`-th time, and is about to get up. */
+function thrown(k: i64, scale: f64, ground: (bodies: physics.World) => void): Room {
+  const dice = new Dice(k + 1);
+  const r = new Room({ position: vec3(0.0, 1.2, 0.0), facing: dice.next() * 3.0, scale });
+  ground(r.bodies);
+  r.one.fall();
+  r.step();
+  for (const part of ["chest", "head", "left shin", "right shin"]) {
+    const n = KIND.plan.part(part);
+    r.one.doll.hit(
+      n,
+      r.one.doll.position(n),
+      dice.vector((part === "chest" ? 200.0 : 25.0) * scale),
+    );
+  }
+  for (let i = 0; i < 900 && r.one.state !== "rising"; i++) {
+    r.step();
+  }
+  return r;
+}
+
+/** Somebody is thrown from 1.2 m again and again, tumbling; how deep a knee or an ankle gets under the ground while they get up. */
+function falls(
+  count: i64,
+  ground: (bodies: physics.World) => void,
+  until: f64,
+  scale: f64 = 1.0,
+  slack: f64 = 0.02,
+): Falls {
+  const all: Falls = { got: 0, under: 0, worst: 0.0, jumps: 0.0, told: "" };
+  for (let k: i64 = 0; k < count; k++) {
+    const r = thrown(k, scale, ground);
+    let worst = 0.0;
+    for (let i = 0; r.one.state === "rising"; i++) {
+      for (const n of i * DT < until ? JOINTS : NONE) {
+        const { shape, name } = KIND.plan.parts[n];
+        // Of a foot also the toes, which bend when somebody pushes off with them: 2 cm more for that.
+        const foot =
+          name.endsWith("foot")
+            ? r.one.doll.rotation(n).rotate(shape.position * 2.0 * scale)
+            : ZERO;
+        const joint = r.one.doll.position(n);
+        const at = joint + UP * Math.min(foot.y + 0.02 * scale, 0.0);
+        const mask = { ignoreGroup: r.one.doll.group };
+        const all = r.bodies.raycastAll(at + UP * 0.6, -UP, 3.0, mask);
+        const hit = all.find((h) => r.bodies.type(h.body) !== "dynamic");
+        worst = Math.max(worst, (hit?.point.y ?? -9.0) - at.y);
+      }
+      r.seen();
+    }
+    all.got += r.one.state === "falling" ? 0 : 1;
+    all.under += worst > slack * scale ? 1 : 0;
+    all.worst = Math.max(all.worst, worst);
+    all.jumps = Math.max(all.jumps, r.worst);
+  }
+  all.told = `of ${count} ${all.got} got up, ${all.under} with a joint over ${slack * 100.0} cm in the ground, ${(all.worst * 100.0).toFixed(1)} cm at most; a bone went aside by ${(all.jumps * 100.0).toFixed(1)} cm`;
+  console.log(all.told);
+  return all;
+}
+
+describe("who gets up", () => {
+  it("has no knee and no ankle under the floor", () => {
+    const { got, under, jumps, told } = falls(60, (_) => {}, 5.0);
+    expect(got === 60 && under === 0 && jumps < 0.025 ? "" : told).toBe("");
+  });
+
+  it("nor in a slope", () => {
+    const slope = (bodies: physics.World) => {
+      const shape = physics.Shape.box(60.0, 2.0, 60.0);
+      const rotation = Quat.fromAxisAngle(vec3(0.0, 0.0, 1.0), 0.17);
+      bodies.add({
+        type: "fixed",
+        shape,
+        position: vec3(0.0, -0.95, 0.0),
+        rotation,
+        friction: 1.0,
+      });
+    };
+    const { got, under, jumps, told } = falls(30, slope, BLENDS);
+    expect(got === 30 && under === 0 && jumps < 0.05 ? "" : told).toBe("");
+  });
+
+  it("nor under what can be pushed", () => {
+    const board = (bodies: physics.World) => {
+      bodies.add({ shape: physics.Shape.box(6.0, 0.02, 6.0), position: vec3(0.0, 0.01, 0.0) });
+    };
+    const { got, under, jumps, told } = falls(30, board, BLENDS);
+    expect(got === 30 && under === 0 && jumps < 0.05 ? "" : told).toBe("");
+  });
+
+  it("nor on a lift that goes up", () => {
+    const lift = (bodies: physics.World) => {
+      const shape = physics.Shape.box(8.0, 0.4, 8.0);
+      const velocity = UP * 1.5;
+      bodies.add({ type: "kinematic", shape, position: vec3(0.0, -0.1, 0.0), velocity });
+    };
+    // (It is 2.5 cm further up than when the legs were held over it.)
+    const { got, under, told } = falls(30, lift, BLENDS, 1.0, 0.045);
+    expect(got > 24 && under === 0 ? "" : told).toBe("");
+  });
+
+  it("nor one of another size", () => {
+    const { got, under, jumps, told } = falls(30, (_) => {}, 5.0, 1.8);
+    expect(got === 30 && under === 0 && jumps < 0.05 ? "" : told).toBe("");
+  });
+
+  it("keeps the legs under a bench that they lie under", () => {
+    const r = new Room();
+    r.one.fall();
+    r.until(() => r.one.doll.asleep || r.one.state === "rising", 8.0);
+    r.one.rests = Infinity;
+    const [left, right] = [r.one.doll.position(JOINTS[1]), r.one.doll.position(JOINTS[3])];
+    const [middle, top] = [(left + right) * 0.5, 0.36];
+    const shape = physics.Shape.box(0.9, 0.04, 0.9);
+    r.bodies.add({ type: "fixed", shape, position: vec3(middle.x, top - 0.02, middle.z) });
+    expect(r.one.rise()).toBe(true);
+    let high = 0.0;
+    for (let i = 0; i < 20; i++) {
+      r.seen();
+      for (const n of [JOINTS[1], JOINTS[3]]) {
+        high = Math.max(high, r.one.doll.position(n).y);
+      }
+    }
+    // (The fade alone lifts one so far. Put on top of it they come to 41 cm.)
+    expect(high).toBeLessThan(0.39);
+    expect(r.worst).toBeLessThan(0.05);
+  });
+
+  it("and who is hit then isn't flung by the legs", () => {
+    let worst = 0.0;
+    for (let k: i64 = 0; k < 40; k++) {
+      const r = thrown(k, 1.0, (_) => {});
+      for (let i: i64 = 0; i < 5 + k % 11; i++) {
+        r.step();
+      }
+      const before = JOINTS.map((n) => r.one.doll.position(n));
+      r.step();
+      const goes = JOINTS.map((n, i) => (r.one.doll.position(n) - before[i]) * (1.0 / DT));
+      r.one.fall();
+      expect(r.one.state).toBe("falling");
+      r.step();
+      for (const [i, n] of JOINTS.entries()) {
+        const body = r.one.doll.body(n);
+        if (body !== null) {
+          worst = Math.max(worst, r.bodies.velocity(body).distanceTo(goes[i]));
+        }
+      }
+    }
+    console.log(`hit while rising: a leg is ${worst.toFixed(1)} m/s off its way at most`);
+    expect(worst).toBeLessThan(6.0);
+  });
+
+  // (A leg that is drawn against a step from the side is in its edge for a moment, now and then: 29 of 120 before.)
+  it("and seldom in a step", () => {
+    const step = (bodies: physics.World) => {
+      const shape = physics.Shape.box(4.0, 0.15, 4.0);
+      bodies.add({ type: "fixed", shape, position: vec3(2.0, 0.075, 0.0) });
+    };
+    const { got, under, jumps, told } = falls(60, step, BLENDS);
+    expect(got === 60 && under <= 3 && jumps < 0.05 ? "" : told).toBe("");
+  });
+});
