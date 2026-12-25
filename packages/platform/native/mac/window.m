@@ -84,7 +84,6 @@ void vui_push_size(vui_window *w) {
 
 - (void)frame:(CADisplayLink *)link {
   link.paused = YES;
-  w->unseen = 0;
   [self frameAt:link.targetTimestamp every:link.duration];
 }
 - (void)frameAt:(double)time every:(double)interval {
@@ -113,7 +112,6 @@ static double late(vui_window *w) { return w->ghost && vui_window_visible(w) ? 1
                      return;
                    }
                    self->w->link.paused = YES;
-                   self->w->unseen = late(self->w) == LATE;
                    [self frameAt:CACurrentMediaTime() every:late(self->w)];
                  });
 }

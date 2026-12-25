@@ -152,7 +152,6 @@ void vui_window_set_visible(vui_window *w, int32_t visible) {
       }
       zoom_as_wanted(w); // before it is seen
       [w->window orderFront:nil];
-      if (w->unseen) vui_window_request_frame(w);
     } else if (w->full || w->changing) {
       // A window hidden in full screen would leave its empty space behind.
       w->want_full = 0;

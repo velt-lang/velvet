@@ -64,7 +64,6 @@ struct vui_window {
   CADisplayLink *link;
   double asked_at;  // when a frame was asked for (CACurrentMediaTime); see `watch`
   int watched;
-  int unseen; // its last frame came without the display, as nobody saw it
   int resizing;
   // Down, as the program was told: keys by the OS's code, mouse buttons by number (input.m).
   uint8_t keys[256], buttons[VUI_BUTTONS];
