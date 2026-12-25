@@ -1,0 +1,113 @@
+// plants (internal): `Form`, one tree that a forest shows many times: grown by another thread when somebody wants to see it, and
+// given back when nobody does.
+
+import { Geometry, WHITE } from "velvet-scene3d";
+import { chooseThread } from "velvet-threads";
+import { drawFar, FarImage } from "./far_image";
+import { grownOf } from "./grown";
+import { imagesFor } from "./images";
+import { Rules } from "./kind";
+import { LeafImage } from "./leaf_image";
+import { MeshData } from "./skin";
+
+type Shape = { readonly wood: MeshData; readonly leaves: MeshData | null };
+
+async function shapeThere(rules: Rules, seed: i64, detail: i64): Promise<Shape> {
+  // (Without the places of the leaves: nobody asks here.)
+  const { wood, leaves } = grownOf(rules, seed, detail);
+  return { wood, leaves };
+}
+
+async function farThere(
+  rules: Rules,
+  seed: i64,
+  bark: LeafImage,
+  twig: LeafImage | null,
+): Promise<FarImage> {
+  const { wood, leaves } = grownOf(rules, seed, 0);
+  return drawFar(wood, leaves, bark, twig, rules.leaf?.color ?? WHITE);
+}
+
+/** The pictures of the tree `seed` of a kind for its card, drawn on another thread. */
+export async function farAside(rules: Rules, seed: i64): Promise<FarImage> {
+  const { bark, twig } = await imagesFor(rules);
+  const { worker, runs } = chooseThread();
+  try {
+    return await spawn(farThere(rules, seed, bark, twig), { worker });
+  } finally {
+    runs.add(-1);
+  }
+}
+
+export class Form {
+  readonly #rules: Rules;
+  readonly #seed: i64;
+  readonly #detail: i64;
+  #growing: Promise<void> | null = null;
+  #grown: Shape | null = null;
+  wood: Geometry | null = null;
+  leaves: Geometry | null = null;
+  /** How many trees show it, and for how many seconds none has. */
+  users: i64 = 0;
+  idle: f64 = 0.0;
+
+  constructor(rules: Rules, seed: i64, detail: i64) {
+    this.#rules = rules;
+    this.#seed = seed;
+    this.#detail = detail;
+  }
+
+  /** Whether it can be shown. */
+  get ready(): bool {
+    return this.wood !== null && this.#grown === null;
+  }
+
+  get growing(): Promise<void> | null {
+    return this.#growing;
+  }
+
+  /** Has it grown, if it isn't; the promise is kept until it is. */
+  grow(): Promise<void> | null {
+    this.idle = 0.0;
+    if (this.#growing === null && this.#grown === null && this.wood === null) {
+      this.#growing = this.#aside();
+    }
+    return this.#growing;
+  }
+
+  async #aside(): Promise<void> {
+    const { worker, runs } = chooseThread();
+    try {
+      const all = shapeThere(this.#rules, this.#seed, this.#detail);
+      this.#grown = await spawn(all, { worker });
+    } finally {
+      runs.add(-1);
+      this.#growing = null;
+    }
+  }
+
+  /** Makes one geometry of what is grown, if there is one to make: that takes a millisecond or two, so not two in a picture. */
+  make(): bool {
+    const grown = this.#grown;
+    if (grown === null) {
+      return false;
+    }
+    if (this.wood === null) {
+      this.wood = new Geometry(grown.wood);
+      this.#grown = grown.leaves === null ? null : grown;
+    } else {
+      this.leaves = grown.leaves === null ? null : new Geometry(grown.leaves);
+      this.#grown = null;
+    }
+    return true;
+  }
+
+  /** Gives its memory back, here and on the graphics card. */
+  forget(): void {
+    this.wood?.[Symbol.dispose]();
+    this.leaves?.[Symbol.dispose]();
+    this.wood = null;
+    this.leaves = null;
+    this.#grown = null;
+  }
+}
