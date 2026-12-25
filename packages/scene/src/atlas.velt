@@ -169,12 +169,22 @@ struct Sized {
 /** So many fonts have a number at once. */
 const FONTS: i64 = 1024;
 
+/** So many slots are found without the map: a power of two. */
+const NEAR: i64 = 1024;
+
+/** By the glyph and its place between pixels, and the font: letters beside each other don't take each other's. */
+function nearOf(key: i64): i64 {
+  return ((key >> 14) ^ (key >> 35)) & (NEAR - 1);
+}
+
 export class Atlas {
   #size: i32;
   #small: i32;
   #masks: Sheet = new Sheet(Format.R8, MASK_PAGES);
   #colors: Sheet = new Sheet(Format.Rgba8, COLOR_PAGES);
   #slots: Map<i64, Slot> = new Map<i64, Slot>();
+  /** Of the slots those asked for last, each at the place that its key gives it (`nearOf`): a picture has the same letters again. */
+  readonly #near: (Slot | null)[] = new Array<Slot | null>(NEAR).fill(null);
   /** The numbers of fonts, how many were given out so far, and the last one looked up. */
   #fonts: Map<Sized, i64> = new Map<Sized, i64>();
   #given: i64 = 0;
@@ -250,14 +260,22 @@ export class Atlas {
    * picture: with another `quarter` than 0 its slot has a colour and no size, and it is to be asked for with 0.
    */
   glyph(face: i32, size: f32, glyph: i32, scale: f64, quarter: i32): Slot {
+    const last = this.#font;
+    const font = face === last.face && size === last.size ? this.#number : this.#fontOf(face, size);
     const key =
-      (this.#fontOf(face, size) << 40) |
+      (font << 40) |
       ((glyph as i64) << 16) |
       ((quarter as i64) << 14) |
       (Math.round(scale * 64.0) as i64);
+    const near = this.#near[nearOf(key)];
+    if (near !== null && near.key === key) {
+      near.used = this.#frame;
+      return near;
+    }
     const have = this.#slots.get(key);
     if (have !== undefined) {
       have.used = this.#frame;
+      this.#near[nearOf(key)] = have;
       return have;
     }
     const i = rasterize(face, size as f64, glyph, scale, quarter);
@@ -270,9 +288,14 @@ export class Atlas {
   #sweep(): void {
     for (const s of [...this.#slots.values()]) {
       if (s.place === null && s.used + PATIENCE_EMPTY < this.#frame) {
-        this.#slots.delete(s.key);
+        this.#leave(s);
       }
     }
+  }
+
+  #leave(s: Slot): void {
+    this.#slots.delete(s.key);
+    this.#near[nearOf(s.key)] = null;
   }
 
   /** What is remembered, with pixels or without (tests). */
@@ -280,21 +303,19 @@ export class Atlas {
     return this.#slots.size;
   }
 
-  /** A number for a face at a size, never given to another. */
+  /** A number for a face at a size, never given to another; for one that isn't the last one asked for. */
   #fontOf(face: i32, size: f32): i64 {
-    if (face !== this.#font.face || size !== this.#font.size) {
-      this.#font = { face, size };
-      const have = this.#fonts.get(this.#font);
-      if (have === undefined) {
-        // Of a text that grows step by step each size is one: what they were called is forgotten at times.
-        if (this.#fonts.size >= FONTS) {
-          this.#fonts.clear();
-        }
-        this.#given += 1;
-        this.#fonts.set(this.#font, this.#given);
+    this.#font = { face, size };
+    const have = this.#fonts.get(this.#font);
+    if (have === undefined) {
+      // Of a text that grows step by step each size is one: what they were called is forgotten at times.
+      if (this.#fonts.size >= FONTS) {
+        this.#fonts.clear();
       }
-      this.#number = have ?? this.#given;
+      this.#given += 1;
+      this.#fonts.set(this.#font, this.#given);
     }
+    this.#number = have ?? this.#given;
     return this.#number;
   }
 
@@ -344,7 +365,7 @@ export class Atlas {
     }
     if (sheet.hole(0) >= sheet.set) {
       for (let s = this.#oldest(sheet); s !== null; s = this.#oldest(sheet)) {
-        this.#slots.delete(s.key);
+        this.#leave(s);
         this.#left += 1;
         const [shelves, was] = [sheet.pages[s.page]?.shelves, s.place];
         if (shelves !== undefined && was !== null) {
@@ -476,7 +497,7 @@ export class Atlas {
       sheet.old = [];
       for (const s of [...this.#slots.values()]) {
         if (s.place !== null && s.color === (sheet === this.#colors) && gone.has(s.page)) {
-          this.#slots.delete(s.key);
+          this.#leave(s);
         }
       }
     }
@@ -507,5 +528,6 @@ export class Atlas {
     this.#masks = new Sheet(Format.R8, MASK_PAGES);
     this.#colors = new Sheet(Format.Rgba8, COLOR_PAGES);
     this.#slots.clear();
+    this.#near.fill(null);
   }
 }
