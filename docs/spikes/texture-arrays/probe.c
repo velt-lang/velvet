@@ -2,7 +2,9 @@
 // works on it. `run.sh` builds and runs it. It opens no window, and asks wgpu for the same backend as velvet-gpu does.
 //
 // It draws the same picture twice, N squares with a texture each: with a bind group and a draw call for each, and with one of
-// both, where the shader picks the texture by the square's number. The pictures must be the same byte for byte, and right.
+// both, where the shader picks the texture by the square's number. Then a third way: textures of one size are layers of a few large
+// ones, and the array holds these, beside some that are alone. A layer can be filled while all is in use, with no new bind group;
+// and without arrays of textures each large one is a draw call. All pictures must be the same byte for byte, and right.
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -38,7 +40,7 @@ FUNCTIONS(FIELD)
 static WGPUBool (*DevicePoll)(WGPUDevice, WGPUBool, const WGPUSubmissionIndex *);
 static float (*QueueGetTimestampPeriod)(WGPUQueue);
 
-enum { SIDE = 1024, FRAMES = 41, IMAGE = 64 };
+enum { SIDE = 1024, FRAMES = 41, IMAGE = 64, LAYERS = 256, ALONE = 8, CALLS = 50 };
 static WGPUAdapter adapter;
 static WGPUDevice device;
 static WGPUQueue queue;
@@ -110,12 +112,12 @@ static WGPURenderPipeline pipeline(int across, const char *rest, WGPUBindGroupLa
   return p;
 }
 // Without a layout wgpu makes one from the shader, but never one for an array: this is what it needs.
-static WGPUBindGroupLayout layout_with(uint32_t textures) { // 0: a single one
+static WGPUBindGroupLayout layout_with(uint32_t textures, WGPUTextureViewDimension shape) { // 0: a single one
   WGPUBindGroupLayoutEntryExtras many = {
       .chain = {.sType = (WGPUSType)WGPUSType_BindGroupLayoutEntryExtras}, .count = textures};
   WGPUBindGroupLayoutEntry e[2] = {
       {.nextInChain = textures ? &many.chain : NULL, .binding = 0, .visibility = WGPUShaderStage_Fragment,
-       .texture = {.sampleType = WGPUTextureSampleType_Float, .viewDimension = WGPUTextureViewDimension_2D}},
+       .texture = {.sampleType = WGPUTextureSampleType_Float, .viewDimension = shape}},
       {.binding = 1, .visibility = WGPUShaderStage_Fragment, .sampler = {.type = WGPUSamplerBindingType_Filtering}}};
   return DeviceCreateBindGroupLayout(device, &(WGPUBindGroupLayoutDescriptor){.entryCount = 2, .entries = e});
 }
@@ -128,11 +130,12 @@ static WGPUBindGroup group_of(WGPUBindGroupLayout l, const WGPUTextureView *view
   return DeviceCreateBindGroup(device, &(WGPUBindGroupDescriptor){.layout = l, .entryCount = 2, .entries = e});
 }
 
-// Draws FRAMES pictures and leaves the last in `picture`. `groups` > 1: a draw call for each, else one for all.
-// `again`: how often one draw call's group is bound.
+// Draws FRAMES pictures and leaves the last in `picture`: `calls` draw calls with as many squares each (0: LAYERS in each), and before each the next
+// of the `count` groups is bound.
 static void frames(const char *name, WGPURenderPipeline p, const WGPUBindGroup *groups, uint32_t count, uint32_t squares,
-                   int again, uint8_t *picture) {
+                   uint32_t calls, uint8_t *picture) {
   double cpu[FRAMES], gpu[FRAMES];
+  int timed = 0;
   double tick = clocks ? QueueGetTimestampPeriod(queue) / 1e3 : 0;
   for (int f = 0; f < FRAMES; f++) {
     double from = now_us();
@@ -143,23 +146,13 @@ static void frames(const char *name, WGPURenderPipeline p, const WGPUBindGroup *
     WGPURenderPassEncoder pass = CommandEncoderBeginRenderPass(e, &(WGPURenderPassDescriptor){
         .colorAttachmentCount = 1, .colorAttachments = &a, .timestampWrites = clocks ? &t : NULL});
     RenderPassEncoderSetPipeline(pass, p);
-    if (count > 1) {
-      for (uint32_t i = 0; i < count; i++) {
-        RenderPassEncoderSetBindGroup(pass, 0, groups[i], 0, NULL);
-        RenderPassEncoderDraw(pass, 4, 1, 0, i);
-      }
-    } else {
-      for (int i = 0; i < again; i++) {
-        RenderPassEncoderSetBindGroup(pass, 0, groups[0], 0, NULL);
-        RenderPassEncoderDraw(pass, 4, squares, 0, 0);
-      }
+    uint32_t each = calls ? (squares + calls - 1) / calls : LAYERS;
+    for (uint32_t i = 0; i * each < squares; i++) {
+      RenderPassEncoderSetBindGroup(pass, 0, groups[i % count], 0, NULL);
+      RenderPassEncoderDraw(pass, 4, squares - i * each < each ? squares - i * each : each, 0, i * each);
     }
     RenderPassEncoderEnd(pass);
     RenderPassEncoderRelease(pass);
-    if (clocks) {
-      CommandEncoderResolveQuerySet(e, clocks, 0, 2, resolved, 0);
-      CommandEncoderCopyBufferToBuffer(e, resolved, 0, read_times, 0, 16);
-    }
     CommandEncoderCopyTextureToBuffer(
         e, &(WGPUTexelCopyTextureInfo){.texture = target},
         &(WGPUTexelCopyBufferInfo){.layout = {.bytesPerRow = SIDE * 4, .rowsPerImage = SIDE}, .buffer = read_picture},
@@ -169,20 +162,28 @@ static void frames(const char *name, WGPURenderPipeline p, const WGPUBindGroup *
     cpu[f] = now_us() - from;
     CommandBufferRelease(c);
     CommandEncoderRelease(e);
-    gpu[f] = 0;
-    if (clocks) {
-      const uint64_t *at = mapped(read_times, 16);
-      if (at) gpu[f] = (double)(at[1] - at[0]) * tick;
-      BufferUnmap(read_times);
-    }
     const void *all = mapped(read_picture, SIDE * SIDE * 4); // (and waits for the card, so that pictures don't queue)
     if (all) memcpy(picture, all, SIDE * SIDE * 4);
     BufferUnmap(read_picture);
+    if (!clocks) continue;
+    // Only now that the pass is done: Metal writes its end later than a copy in the same commands would read it.
+    e = DeviceCreateCommandEncoder(device, NULL);
+    CommandEncoderResolveQuerySet(e, clocks, 0, 2, resolved, 0);
+    CommandEncoderCopyBufferToBuffer(e, resolved, 0, read_times, 0, 16);
+    c = CommandEncoderFinish(e, NULL);
+    QueueSubmit(queue, 1, &c);
+    CommandBufferRelease(c);
+    CommandEncoderRelease(e);
+    const uint64_t *at = mapped(read_times, 16);
+    if (at && at[1] > at[0]) gpu[timed++] = (double)(at[1] - at[0]) * tick;
+    BufferUnmap(read_times);
   }
   qsort(cpu, FRAMES, sizeof *cpu, by_size);
-  qsort(gpu, FRAMES, sizeof *gpu, by_size);
-  printf("  %s: processor %.0f us (best %.0f), card %.0f us (best %.0f)%s\n", name, cpu[FRAMES / 2], cpu[0], gpu[FRAMES / 2],
-         gpu[0], clocks ? "" : ": it can't be timed");
+  qsort(gpu, (size_t)timed, sizeof *gpu, by_size);
+  printf("  %s: processor %.0f us (best %.0f), ", name, cpu[FRAMES / 2], cpu[0]);
+  if (timed) printf("card %.0f us (best %.0f)", gpu[timed / 2], gpu[0]);
+  else printf("card not timed");
+  printf(clocks && timed < FRAMES ? "; %d of %d pictures ended before they began, by the card's clock\n" : "\n", FRAMES - timed, FRAMES);
 }
 
 // How many squares haven't the colour of their texture in the middle.
@@ -229,8 +230,84 @@ static void many_slots(uint32_t count, const WGPUTextureView *views, WGPUSampler
          errors != before ? "FAILED" : wrong(picture, count, across) ? "WRONG PICTURE" : "right");
 }
 
+static WGPUTexture texture_of(uint32_t layers) {
+  return DeviceCreateTexture(device, &(WGPUTextureDescriptor){
+      .usage = WGPUTextureUsage_TextureBinding | WGPUTextureUsage_CopyDst, .dimension = WGPUTextureDimension_2D,
+      .size = {IMAGE, IMAGE, layers}, .format = WGPUTextureFormat_RGBA8Unorm, .mipLevelCount = 1, .sampleCount = 1});
+}
+// Gives a layer the colour of square `i`.
+static void fill(WGPUTexture t, uint32_t layer, uint32_t i) {
+  static uint8_t pixels[IMAGE * IMAGE * 4];
+  for (int k = 0; k < IMAGE * IMAGE; k++) memcpy(pixels + k * 4, (uint8_t[]){(uint8_t)i, (uint8_t)(i >> 8), 77, 255}, 4);
+  QueueWriteTexture(queue, &(WGPUTexelCopyTextureInfo){.texture = t, .origin = {0, 0, layer}}, pixels, sizeof pixels,
+                    &(WGPUTexelCopyBufferLayout){.bytesPerRow = IMAGE * 4, .rowsPerImage = IMAGE}, &(WGPUExtent3D){IMAGE, IMAGE, 1});
+}
+static WGPUTextureView layers_of(WGPUTexture t, uint32_t layers) {
+  return TextureCreateView(t, &(WGPUTextureViewDescriptor){.dimension = WGPUTextureViewDimension_2DArray, .mipLevelCount = 1,
+                                                           .arrayLayerCount = layers});
+}
+static int told(const char *name, const uint8_t *picture, const uint8_t *one, uint32_t squares, int across, int before) {
+  uint32_t off = wrong(picture, squares, across);
+  int same = !memcmp(one, picture, SIDE * SIDE * 4);
+  printf("  %s: %s, %s\n", name, errors != before ? "FAILED" : off ? "WRONG PICTURE" : "right",
+         same ? "the same picture byte for byte" : "ANOTHER PICTURE than one by one");
+  return errors != before || off || !same;
+}
+// The squares' textures as layers of large ones. Gives how much was wrong.
+static uint32_t layers(uint32_t squares, int across, int arrays, WGPUSampler sampler, const uint8_t *one, uint8_t *picture) {
+  uint32_t pages = (squares + LAYERS - 1) / LAYERS, bad = 0;
+  int before = errors;
+  WGPUTexture page[64], alone[ALONE];
+  WGPUTextureView views[64 + ALONE];
+  WGPUBindGroup groups[64];
+  for (uint32_t p = 0; p < pages; p++) views[p] = layers_of(page[p] = texture_of(LAYERS), LAYERS);
+  for (uint32_t i = 0; i < squares; i++) fill(page[i / LAYERS], i % LAYERS, i);
+  printf("the same as layers of %u textures:\n", pages);
+  WGPUBindGroupLayout single = layout_with(0, WGPUTextureViewDimension_2DArray);
+  WGPURenderPipeline p = pipeline(across,
+      "@group(0) @binding(0) var page: texture_2d_array<f32>;\n@group(0) @binding(1) var s: sampler;\n"
+      "@fragment fn fs(in: V) -> @location(0) vec4f { return textureSample(page, s, in.uv, in.which % 256u); }", single,
+      "a draw call for each, no arrays");
+  for (uint32_t i = 0; i < pages; i++) groups[i] = group_of(single, &views[i], 1, 0, sampler);
+  // (Whole pages in each call, so there are as many as pages.)
+  frames("a draw call for each, no arrays", p, groups, pages, squares, 0, picture);
+  bad += (uint32_t)told("a draw call for each, no arrays", picture, one, squares, across, before);
+  if (!arrays) return bad;
+
+  // The first squares' textures are alone, as an app's own are.
+  for (uint32_t i = 0; i < ALONE; i++) {
+    alone[i] = texture_of(1);
+    fill(alone[i], 0, i);
+    fill(page[0], i, 9999); // (seen if it is read all the same)
+    views[pages + i] = layers_of(alone[i], 1);
+  }
+  static char rest[640];
+  snprintf(rest, sizeof rest,
+           "@group(0) @binding(0) var images: binding_array<texture_2d_array<f32>, %u>;\n@group(0) @binding(1) var s: sampler;\n"
+           "@fragment fn fs(in: V) -> @location(0) vec4f {\n  let alone = in.which < %uu;\n"
+           "  let page = select(in.which / 256u, %uu + in.which, alone);\n"
+           "  return textureSample(images[page], s, in.uv, select(in.which %% 256u, 0u, alone));\n}", pages + ALONE, ALONE, pages);
+  WGPUBindGroupLayout array = layout_with(pages + ALONE, WGPUTextureViewDimension_2DArray);
+  p = pipeline(across, rest, array, "an array of them");
+  double from = now_us();
+  WGPUBindGroup g = group_of(array, views, pages + ALONE, 1, sampler);
+  printf("  an array of them: a group of %u made in %.0f us\n", pages + ALONE, now_us() - from);
+  frames("an array of them, 1 draw call", p, &g, 1, squares, 1, picture);
+  bad += (uint32_t)told("an array of them", picture, one, squares, across, before);
+  // A layer that all this uses gets another image, and the same group is drawn with.
+  uint32_t i = squares - 1;
+  fill(page[i / LAYERS], i % LAYERS, 4321);
+  frames("a layer filled anew, the same group", p, &g, 1, squares, 1, picture);
+  int x = (int)(((double)(i % (uint32_t)across) + 0.5) * SIDE / across), y = (int)(((double)(i / (uint32_t)across) + 0.5) * SIDE / across);
+  const uint8_t *at = picture + (y * SIDE + x) * 4;
+  int there = at[0] == (4321 & 255) && at[1] == 4321 >> 8 && wrong(picture, squares, across) == 1;
+  printf("  a layer filled anew: %s\n", errors != before ? "FAILED" : there ? "right" : "WRONG PICTURE");
+  return bad + !there;
+}
+
 int main(int argc, char **argv) {
-  if (argc < 2) return printf("probe <the library> [how many textures]\n"), 2;
+  if (argc < 2) return printf("probe <the library> [how many textures] [low]\n"), 2;
+  int low = argc > 3 && !strcmp(argv[3], "low"); // the card that takes less power, where there are two
   uint32_t squares = argc > 2 ? (uint32_t)atoi(argv[2]) : 1000;
   if (squares < 64 || squares > 16384) return printf("64 to 16384 textures\n"), 2;
   void *lib = library(argv[1]);
@@ -243,11 +320,12 @@ int main(int argc, char **argv) {
 
   WGPUInstanceExtras which = {.chain = {.sType = (WGPUSType)WGPUSType_InstanceExtras}, .backends = BACKENDS};
   WGPUInstance instance = CreateInstance(&(WGPUInstanceDescriptor){.nextInChain = &which.chain});
-  InstanceRequestAdapter(instance, &(WGPURequestAdapterOptions){.powerPreference = WGPUPowerPreference_HighPerformance},
+  InstanceRequestAdapter(instance, &(WGPURequestAdapterOptions){.powerPreference = low ? WGPUPowerPreference_LowPower : WGPUPowerPreference_HighPerformance},
                          (WGPURequestAdapterCallbackInfo){.mode = WGPUCallbackMode_AllowSpontaneous, .callback = on_adapter});
   if (!adapter) return 1;
   WGPUAdapterInfo info = {0};
   AdapterGetInfo(adapter, &info);
+  if (info.adapterType == WGPUAdapterType_CPU) printf("(no card: the processor draws)\n");
   static const char *const backends[] = {"?", "null", "WebGPU", "D3D11", "D3D12", "Metal", "Vulkan", "OpenGL", "OpenGL ES"};
   printf("card: %.*s; driver: %.*s; %s\n", (int)info.device.length, info.device.data, (int)info.description.length,
          info.description.data, (uint32_t)info.backendType < 9 ? backends[info.backendType] : "?");
@@ -309,15 +387,9 @@ int main(int argc, char **argv) {
 
   WGPUTextureView *views = calloc(squares, sizeof *views);
   WGPUBindGroup *groups = calloc(squares, sizeof *groups);
-  static uint8_t pixels[IMAGE * IMAGE * 4];
   for (uint32_t i = 0; i < squares; i++) {
-    for (int k = 0; k < IMAGE * IMAGE; k++) memcpy(pixels + k * 4, (uint8_t[]){(uint8_t)i, (uint8_t)(i >> 8), 77, 255}, 4);
-    WGPUTexture t = DeviceCreateTexture(device, &(WGPUTextureDescriptor){
-        .usage = WGPUTextureUsage_TextureBinding | WGPUTextureUsage_CopyDst, .dimension = WGPUTextureDimension_2D,
-        .size = {IMAGE, IMAGE, 1}, .format = WGPUTextureFormat_RGBA8Unorm, .mipLevelCount = 1, .sampleCount = 1});
-    QueueWriteTexture(queue, &(WGPUTexelCopyTextureInfo){.texture = t}, pixels, sizeof pixels,
-                      &(WGPUTexelCopyBufferLayout){.bytesPerRow = IMAGE * 4, .rowsPerImage = IMAGE},
-                      &(WGPUExtent3D){IMAGE, IMAGE, 1});
+    WGPUTexture t = texture_of(1);
+    fill(t, 0, i);
     views[i] = TextureCreateView(t, NULL);
   }
   uint8_t *one = malloc(SIDE * SIDE * 4), *all = malloc(SIDE * SIDE * 4);
@@ -328,17 +400,18 @@ int main(int argc, char **argv) {
   int across = 1;
   while ((uint32_t)(across * across) < squares) across++;
   printf("%u squares with a texture each:\n", squares);
-  WGPUBindGroupLayout single = layout_with(0);
+  WGPUBindGroupLayout single = layout_with(0, WGPUTextureViewDimension_2D);
   WGPURenderPipeline p1 = pipeline(across,
       "@group(0) @binding(0) var image: texture_2d<f32>;\n@group(0) @binding(1) var s: sampler;\n"
       "@fragment fn fs(in: V) -> @location(0) vec4f { return textureSample(image, s, in.uv); }", single, "one by one");
   double from = now_us();
   for (uint32_t i = 0; i < squares; i++) groups[i] = group_of(single, &views[i], 1, 0, sampler);
   printf("  one by one: %u groups made in %.0f us\n", squares, now_us() - from);
-  frames("one by one", p1, groups, squares, squares, 1, one);
+  frames("one by one", p1, groups, squares, squares, squares, one);
   uint32_t bad = wrong(one, squares, across);
   printf("  one by one: %s\n", errors ? "FAILED" : bad ? "WRONG PICTURE" : "right");
-  if (!arrays) return printf("no array of them on this card\n"), errors || bad;
+  bad += layers(squares, across, arrays, sampler, one, all);
+  if (!arrays) return printf("no array of them on this card\n%d errors\n", errors), errors || bad;
 
   // Room for four times as many where an array needn't be full, as an app would have it.
   uint32_t places = can[2] ? room : squares;
@@ -346,7 +419,7 @@ int main(int argc, char **argv) {
   snprintf(rest, sizeof rest,
            "@group(0) @binding(0) var images: binding_array<texture_2d<f32>, %u>;\n@group(0) @binding(1) var s: sampler;\n"
            "@fragment fn fs(in: V) -> @location(0) vec4f { return textureSample(images[in.which], s, in.uv); }", places);
-  WGPUBindGroupLayout array = layout_with(places);
+  WGPUBindGroupLayout array = layout_with(places, WGPUTextureViewDimension_2D);
   WGPURenderPipeline p2 = pipeline(across, rest, array, "one array");
   double made[11];
   WGPUBindGroup g = NULL;
@@ -360,11 +433,12 @@ int main(int argc, char **argv) {
   printf("  one array: a group with %u of %u places made in %.0f us (best %.0f)\n", squares, places, made[5], made[0]);
   if (errors) return printf("  one array: FAILED\n"), 1;
   frames("one array, 1 draw call", p2, &g, 1, squares, 1, all);
-  bad += wrong(all, squares, across);
+  uint32_t off = wrong(all, squares, across);
+  bad += off;
   int same = !memcmp(one, all, SIDE * SIDE * 4);
-  printf("  one array: %s, %s\n", errors ? "FAILED" : bad ? "WRONG PICTURE" : "right",
+  printf("  one array: %s, %s\n", errors ? "FAILED" : off ? "WRONG PICTURE" : "right",
          same ? "the same picture byte for byte" : "ANOTHER PICTURE than one by one");
-  frames("one array, bound for each of 50 draw calls", p2, &g, 1, squares, 50, all);
+  frames("one array, 50 draw calls, bound for each", p2, &g, 1, squares, CALLS, all);
   printf("%d errors\n", errors);
   return errors || bad || !same;
 }

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# What this machine's card gives of textures (probe.c): run.sh [how many textures]. Some seconds, no window. On Windows from Git
-# Bash. It needs clang and the library that scripts/fetch-native.sh fetches; VELVET_WGPU_LIB names another.
+# What this machine's card gives of textures (probe.c): run.sh [how many textures [low]]; `low`: the card that
+# takes less power, where there are two. Some seconds, no window. On Windows from Git Bash, which has no clang on its PATH: add the
+# bin folder of LLVM first. It needs the library that scripts/fetch-native.sh fetches; VELVET_WGPU_LIB names another.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../../.." && pwd)
