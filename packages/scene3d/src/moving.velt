@@ -1,0 +1,172 @@
+// scene3d (internal): images of models are moved together on the card, so that pages that have mostly empty layers go (layers.velt).
+
+import { gpuGeneration, gpuLost, Texture } from "velvet-gpu";
+import {
+  claim,
+  hasMoved,
+  layerChanges,
+  layerOf,
+  less,
+  Page,
+  pagesByKind,
+  smallerPage,
+  Spot,
+} from "./layers";
+
+/** An image on its way. Both layers have it as a user meanwhile. */
+type Move = {
+  readonly from: Spot;
+  readonly to: Spot;
+  /** The size that is copied next, from the smallest to the whole. */
+  mip: i32;
+};
+
+let device: i32 = -1;
+/** The page whose images are moved. One at a time. */
+let closing: Page | null = null;
+let move: Move | null = null;
+/** `layerChanges` when there was nothing to do. */
+let quiet: i64 = -1;
+
+/**
+ * Goes on with it: about `most` bytes, but one size of one image at least, and one image at most. Called after each picture. A world
+ * shows an image where it was until its next `update`.
+ */
+export function moveTogether(most: i64): void {
+  if (gpuLost()) {
+    return;
+  }
+  const now = gpuGeneration();
+  if (now !== device) {
+    // All that was there went with the last one.
+    device = now;
+    closing = null;
+    move = null;
+    quiet = -1;
+  }
+  if (move === null) {
+    // (Mostly for nothing: then it is one number that is compared.)
+    if (quiet === layerChanges()) {
+      return;
+    }
+    move = next();
+    if (move === null) {
+      quiet = layerChanges();
+      return;
+    }
+  }
+  copy(move, most);
+}
+
+function copy(m: Move, most: i64): void {
+  const { from, to } = m;
+  let sent: i64 = 0;
+  while (m.mip >= 0) {
+    const [a, b] = [
+      from.page.whole.view({ mip: m.mip, layer: from.layer }),
+      to.page.whole.view({ mip: m.mip, layer: to.layer }),
+    ];
+    const bytes = (a.width as i64) * (a.height as i64) * a.pixelBytes;
+    const fits = sent === 0 || sent + bytes <= most;
+    if (fits) {
+      b.writeTexture(a);
+      m.mip -= 1;
+      sent += bytes;
+    }
+    a.dispose();
+    b.dispose();
+    if (!fits) {
+      return;
+    }
+  }
+  move = null;
+  finish(from, to);
+}
+
+/** The image is whole in `to`: its texture is that now, and worlds hear of it. */
+function finish(from: Spot, to: Spot): void {
+  // (With no user but the move the image was let go of meanwhile.)
+  if (from.page.users[from.layer] > 1) {
+    const lent = from.page.lent[from.layer];
+    if (lent !== null) {
+      lent.texture.moveTo(layerOf(to.page, to.layer));
+      [lent.page, lent.layer] = [to.page, to.layer];
+      from.page.lent[from.layer] = null;
+      to.page.lent[to.layer] = lent;
+      to.page.users[to.layer] += 1;
+      less(from.page, from.layer);
+    }
+    hasMoved(from.page, from.layer, to);
+  } else {
+    less(to.page, to.layer);
+  }
+  less(from.page, from.layer);
+}
+
+/** The next image to move, both of its layers taken. */
+function next(): Move | null {
+  // (What was moved goes when the last world hears of it: one that isn't drawn holds up nothing else.)
+  let layer: i32 = closing === null ? -1 : unmoved(closing);
+  if (layer < 0) {
+    closing = emptiest();
+    layer = closing === null ? -1 : unmoved(closing);
+  }
+  const page = closing;
+  if (page === null || layer < 0) {
+    return null;
+  }
+  // (The last first: a smaller page that was made for them.)
+  const others = pagesByKind().get(page.kind) ?? [];
+  const into = others.findLast((p) => !p.closing && p.free.length > 0);
+  if (into === undefined) {
+    // Others took the room. There may be some again.
+    return null;
+  }
+  page.users[layer] += 1;
+  const to: Spot = { page: into, layer: claim(into) };
+  return { from: { page, layer }, to, mip: page.whole.mips - 1 };
+}
+
+function unmoved(page: Page): i32 {
+  return page.users.findIndex((n, i) => n > 0 && page.moved[i] === null) as i32;
+}
+
+/**
+ * Closes a page whose images have room in the others of its kind: that with the most empty layers. When there is none, but not a
+ * quarter of a kind's layers is used, it gets a smaller page first. So after all is moved at most three quarters are empty.
+ */
+function emptiest(): Page | null {
+  for (const all of pagesByKind().values()) {
+    let [room, used, held]: [i64, i64, i64] = [0, 0, 0];
+    for (const p of all) {
+      if (!p.closing) {
+        room += p.free.length as i64;
+        used += full(p);
+        held += p.users.length as i64;
+      }
+    }
+    if (held > used * 4 && all.some((p) => mayGo(p))) {
+      room += smallerPage(all[0], used * 2);
+    }
+    let best: Page | null = null;
+    for (const p of all) {
+      if (mayGo(p) && room - (p.free.length as i64) >= full(p)) {
+        best = best === null || p.free.length > best.free.length ? p : best;
+      }
+    }
+    if (best !== null) {
+      best.closing = true;
+      return best;
+    }
+  }
+  return null;
+}
+
+/** Whether it has images, and all that it has are there. */
+function mayGo(p: Page): bool {
+  return !p.closing && p.filling === 0 && full(p) > 0;
+}
+
+function full(p: Page): i64 {
+  return (p.users.length - p.free.length) as i64;
+}

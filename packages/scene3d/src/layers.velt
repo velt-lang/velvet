@@ -10,15 +10,39 @@ const PAGE: i64 = 32 << 20;
 /** What the layers of a page have in common. */
 export type LayerKind = { readonly width: i32; readonly height: i32; readonly format: i32 };
 
-type Page = {
+export type Page = {
   readonly whole: Texture;
   readonly kind: string;
   /** Of each layer: who has it. A material in a world is one, and the texture that was given for it. */
   readonly users: i64[];
   /** Layers that nobody has. The last one goes first. */
   readonly free: i32[];
+  /** Of each layer: the texture that was given for it, until that is disposed. */
+  readonly lent: (Lent | null)[];
+  /** Of each layer: where its image lies now, for worlds that show this one still (moving.velt). */
+  readonly moved: (Spot | null)[];
+  /** How many layers are being filled. */
+  filling: i64;
+  /** Its images are moved to others: nobody gets a layer of it any more, also when one is free. */
+  closing: bool;
   readonly bytes: i64;
 };
+
+export type Spot = { readonly page: Page; readonly layer: i32 };
+
+/** A texture that was given for a layer, and which that is. */
+export class Lent {
+  readonly texture: Texture;
+  page: Page;
+  layer: i32;
+  full: bool = false;
+
+  constructor(texture: Texture, page: Page, layer: i32) {
+    this.texture = texture;
+    this.page = page;
+    this.layer = layer;
+  }
+}
 
 /** All of the program: worlds share their models' images. */
 const kinds: Map<string, Page[]> = new Map<string, Page[]>();
@@ -26,6 +50,9 @@ const byTexture: Map<Texture, Page> = new Map<Texture, Page>();
 let device: i32 = -1;
 let bytes: i64 = 0;
 let limit: i64 = 0;
+/** Another number when a layer was taken or let go of, and when an image was moved. */
+let changes: i64 = 0;
+let moves: i64 = 0;
 
 /** How much of the card's memory the images of models may take, and take. (Not textures that an app makes itself.) */
 export const imageMemory = {
@@ -82,29 +109,55 @@ export function takeLayer(kind: LayerKind, more: i64 = 1): Texture | null {
   begin();
   const key = `${kind.width} ${kind.height} ${kind.format}`;
   const all = kinds.get(key) ?? [];
-  let page = all.find((p) => p.free.length > 0) ?? null;
+  let page = all.find((p) => p.free.length > 0 && !p.closing) ?? null;
   if (page === null) {
     page = pageOf(kind, key, more, (all.at(-1)?.users.length ?? 0) as i64);
     if (page === null) {
       return null;
     }
     kinds.set(key, [...all, page]);
-  } else {
-    // What is recorded may still show what was in the layer, and what is written goes before it.
-    submit();
   }
-  const [layer, { whole }] = [page.free.at(-1)!, page];
-  const made = whole.view({ layer, mips: whole.mips });
+  const made = layerOf(page, page.free.at(-1)!);
   // (Only now: the view may fail.)
-  page.free.pop();
-  page.users[layer] = 1;
-  const [of, from] = [page, device];
+  const layer = claim(page);
+  const lent = new Lent(made, page, layer);
+  page.lent[layer] = lent;
+  page.filling += 1;
+  const from = device;
   made.whenGone(() => {
     if (from === gpuGeneration()) {
-      less(of, layer);
+      lent.page.lent[lent.layer] = null;
+      lent.page.filling -= lent.full ? 0 : 1;
+      less(lent.page, lent.layer);
     }
   });
   return made;
+}
+
+/** What `takeLayer` gave has its image now, all sizes of it. Only then may that be moved. */
+export function layerIsFull(t: Texture): void {
+  const { whole, layer } = t.lies();
+  const lent = byTexture.get(whole)?.lent[layer] ?? null;
+  if (lent !== null && !lent.full) {
+    lent.full = true;
+    lent.page.filling -= 1;
+    changes += 1;
+  }
+}
+
+/** Layer `layer` of a page, with all its sizes. */
+export function layerOf({ whole }: Page, layer: i32): Texture {
+  return whole.view({ layer, mips: whole.mips });
+}
+
+/** Takes the last free layer of `page` for one user. */
+export function claim(page: Page): i32 {
+  // What is recorded may still show what was in it, and what is written goes before that.
+  submit();
+  const layer = page.free.pop()!;
+  page.users[layer] = 1;
+  changes += 1;
+  return layer;
 }
 
 /** A new page: twice as large as the `last` of its kind, so at most half is empty as long as only more come. */
@@ -122,7 +175,8 @@ function pageOf(kind: LayerKind, key: string, more: i64, last: i64): Page | null
     return null;
   }
   const { width, height, format } = kind;
-  const use = TextureUse.Sampled | TextureUse.Target;
+  // (Read: what is moved is copied from it.)
+  const use = TextureUse.Sampled | TextureUse.Target | TextureUse.Read;
   const name = "scene3d/images";
   const whole = Texture.make({ width, height, format, use, mips: 0, layers: layers as i32, name });
   const users = new Array<i64>(layers).fill(0);
@@ -130,10 +184,37 @@ function pageOf(kind: LayerKind, key: string, more: i64, last: i64): Page | null
   for (let i = (layers as i32) - 1; i >= 0; i--) {
     free.push(i);
   }
-  const made: Page = { whole, kind: key, users, free, bytes: each * layers };
+  const made: Page = {
+    whole,
+    kind: key,
+    users,
+    free,
+    lent: new Array<Lent | null>(layers).fill(null),
+    moved: new Array<Spot | null>(layers).fill(null),
+    filling: 0,
+    closing: false,
+    bytes: each * layers,
+  };
   byTexture.set(whole, made);
   bytes += made.bytes;
   return made;
+}
+
+/**
+ * Makes an empty page of `layers` layers beside `like`, or none where there is no room for all of it; gives how many it has. For who
+ * fills it at once: a page goes with its last image, not before the first.
+ */
+export function smallerPage(like: Page, layers: i64): i64 {
+  const { width, height, format } = like.whole;
+  if (limit > 0 && layers > (limit - bytes) / bytesOf({ width, height, format })) {
+    return 0;
+  }
+  const made = pageOf({ width, height, format }, like.kind, layers, 0);
+  if (made === null) {
+    return 0;
+  }
+  kinds.set(like.kind, [...(kinds.get(like.kind) ?? []), made]);
+  return made.users.length as i64;
 }
 
 /** A material of a world shows this layer of `whole`, which may be any texture. */
@@ -152,10 +233,18 @@ export function dropLayer(whole: Texture, layer: i32): void {
   }
 }
 
-function less(page: Page, layer: i32): void {
+/** One user less of a layer, which is free with the last. */
+export function less(page: Page, layer: i32): void {
   page.users[layer] -= 1;
   if (page.users[layer] > 0) {
     return;
+  }
+  changes += 1;
+  const to = page.moved[layer];
+  if (to !== null) {
+    // (Held for those that had this one still.)
+    page.moved[layer] = null;
+    less(to.page, to.layer);
   }
   page.free.push(layer);
   if (page.free.length < page.users.length) {
@@ -170,4 +259,31 @@ function less(page: Page, layer: i32): void {
   byTexture.delete(page.whole);
   bytes -= page.bytes;
   page.whole.dispose();
+}
+
+/** All pages, by what their layers have in common. */
+export function pagesByKind(): Map<string, Page[]> {
+  begin();
+  return kinds;
+}
+
+/** Another number when a layer was taken, filled or let go of. */
+export function layerChanges(): i64 {
+  return changes;
+}
+
+/** How many images were moved so far. */
+export function layerMoves(): i64 {
+  return moves;
+}
+
+/** The image of layer `layer` of `page` lies in `to` now: whoever has the old one is told so, and `to` is kept until nobody has. */
+export function hasMoved(page: Page, layer: i32, to: Spot): void {
+  page.moved[layer] = to;
+  moves += 1;
+}
+
+/** Where the image went that was in this layer of `whole`, or null. */
+export function movedTo(whole: Texture, layer: i32): Spot | null {
+  return byTexture.get(whole)?.moved[layer] ?? null;
 }

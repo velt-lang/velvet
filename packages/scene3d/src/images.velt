@@ -12,7 +12,7 @@ import {
   Texture,
   TextureUse,
 } from "velvet-gpu";
-import { dropLayer, useLayer } from "./layers";
+import { dropLayer, layerMoves, movedTo, useLayer } from "./layers";
 import { hasMaps, IMAGES_AT, Material, MATERIAL, MaterialOptions } from "./material";
 
 /** Images a material has: colour, bumps, metal and roughness, how open, glow; in this order everywhere. */
@@ -62,6 +62,8 @@ export class Images {
   readonly #setsFound: Map<string, i32> = new Map<string, i32>();
   readonly #setsFree: i32[] = [];
   readonly #stamps: Set<i64> = new Set<i64>();
+  /** `layerMoves` at the last look. */
+  #moves: i64 = 0;
   /** How many sets went. */
   setsGone: i64 = 0;
 
@@ -132,14 +134,55 @@ export class Images {
       this.#drop(k);
     }
     this.#dropSet(set);
-    if (this.listed && (this.#pages.length as i64) > (mostInArray() as i64)) {
-      this.listed = false;
-      for (let i: i32 = 0; i < (this.sets.length as i32); i++) {
-        this.sets[i] = this.#setFor(i);
-      }
+    return !this.#past();
+  }
+
+  /** Goes over to sets when there are more pages than one array takes now. */
+  #past(): bool {
+    if (!this.listed || (this.#pages.length as i64) <= (mostInArray() as i64)) {
       return false;
     }
+    this.listed = false;
+    for (let i: i32 = 0; i < (this.sets.length as i32); i++) {
+      this.sets[i] = this.#setFor(i);
+    }
     return true;
+  }
+
+  /**
+   * Shows images that were moved to other layers where they are now (moving.velt), with their new numbers in `data`. `rows`: some
+   * were; `sets`: so all objects have to be sorted anew.
+   */
+  follow(data: f32[]): { rows: bool; sets: bool } {
+    let [rows, sets] = [false, false];
+    if (this.#moves === layerMoves()) {
+      return { rows, sets };
+    }
+    this.#moves = layerMoves();
+    for (let n: i32 = 0; n < (this.sets.length as i32); n++) {
+      let some = false;
+      for (let i: i64 = 0; i < MAPS; i++) {
+        const k = this.numbers[(n as i64) * MAPS + i];
+        const key = k <= FLAT ? null : this.#pages[k >> LAYER_BITS].key;
+        const to = key === null ? null : movedTo(key, k & ((1 << LAYER_BITS) - 1));
+        if (to !== null) {
+          const now = this.#show(to.page.whole, to.layer);
+          this.numbers[(n as i64) * MAPS + i] = now;
+          data[(n as i64) * MATERIAL + IMAGES_AT + i] = now as f32;
+          this.#drop(k);
+          some = true;
+        }
+      }
+      rows = rows || some;
+      if (some && !this.listed) {
+        const set = this.sets[n];
+        this.sets[n] = this.#setFor(n);
+        this.#dropSet(set);
+        sets = true;
+      }
+    }
+    const past = this.#past();
+    return { rows, sets: sets || past };
   }
 
   /** Material `n` is gone. */
@@ -229,27 +272,32 @@ export class Images {
     }
     try {
       const { whole, layer } = t.lies();
-      let page = this.#found.get(whole) ?? -1;
-      if (page < 0) {
-        const view = whole.view({ shape: Shape.Array, layers: whole.layers, mips: whole.mips });
-        const made: Page = { key: whole, view, users: 0 };
-        page = this.#free.pop() ?? (this.#pages.length as i32);
-        if (page === (this.#pages.length as i32)) {
-          this.#pages.push(made);
-        } else {
-          this.#pages[page] = made;
-        }
-        this.#found.set(whole, page);
-        this.version += 1;
-      }
-      this.#pages[page].users += 1;
-      useLayer(whole, layer);
-      return (page << LAYER_BITS) | layer;
+      return this.#show(whole, layer);
     } catch (e) {
       // It may be out of sight: told when something is drawn with it.
       this.broken.set(n, `${(e as Error).message}`);
       return none;
     }
+  }
+
+  /** The number of a layer of `whole`, which has one user more. */
+  #show(whole: Texture, layer: i32): i32 {
+    let page = this.#found.get(whole) ?? -1;
+    if (page < 0) {
+      const view = whole.view({ shape: Shape.Array, layers: whole.layers, mips: whole.mips });
+      const made: Page = { key: whole, view, users: 0 };
+      page = this.#free.pop() ?? (this.#pages.length as i32);
+      if (page === (this.#pages.length as i32)) {
+        this.#pages.push(made);
+      } else {
+        this.#pages[page] = made;
+      }
+      this.#found.set(whole, page);
+      this.version += 1;
+    }
+    this.#pages[page].users += 1;
+    useLayer(whole, layer);
+    return (page << LAYER_BITS) | layer;
   }
 
   #drop(number: i32): void {
