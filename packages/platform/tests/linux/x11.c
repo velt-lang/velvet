@@ -30,7 +30,7 @@ static void raw(int device, double x, double y, double raw_x, double raw_y) {
 static void turn(void *context) {
   (void)context;
   take_told();
-  if (strstr(told, "close")) vui_stop();
+  if (strstr(told, "close") || strstr(told, "lost")) vui_stop();
 }
 
 int main(void) {
@@ -106,7 +106,7 @@ int main(void) {
     HOLDS(!vui_window_open("three", 0, 0, 200, 100, 0, 0));
     prepare();
     take_told();
-    HOLDS(!strstr(told, "close"));
+    HOLDS(!strstr(told, "lost"));
   }
   vui_window_close(other);
   vui_window_close(w);

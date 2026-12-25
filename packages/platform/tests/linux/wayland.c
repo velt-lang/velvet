@@ -50,7 +50,7 @@ static void turn(void *context) {
   if (closes) vui_window_close(closes);
   closes = NULL;
   take_told();
-  if (strstr(told, "close")) vui_stop();
+  if (strstr(told, "close") || strstr(told, "lost")) vui_stop();
 }
 
 int main(void) {
