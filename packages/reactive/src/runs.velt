@@ -1,0 +1,215 @@
+// reactive (internal): what a change marks, and how what was marked runs: effects, views and computed values.
+
+import { disposeOwned, enter, forgetSources, leave } from "./ends";
+import { report } from "./flush";
+import { CHECK, CLEAN, COMPUTED, DIRTY, EFFECT, FREE, g, SCOPE, VIEW } from "./graph";
+import { NONE } from "./tables";
+
+/** How often one effect or view may run in one flush before that stops as an endless loop. */
+const MAX_RUNS: i64 = 100;
+
+/**
+ * What an effect changes itself while it runs is no reason to run it again, as in SignalX: it would go
+ * round for ever.
+ */
+function deafTo(id: i32): bool {
+  return (g.kind[id] === EFFECT && g.held[id] > 0) || id === g.deaf;
+}
+
+/** Runs `fn`; what it finds changed isn't told to what runs now. */
+export function deafen(fn: () => void): void {
+  const outer = g.deaf;
+  g.deaf = g.current;
+  try {
+    fn();
+  } finally {
+    g.deaf = outer;
+  }
+}
+
+export function mark(id: i32, state: u8): void {
+  for (let e = g.firstReader[id]; e !== NONE; e = g.nextReader[e]) {
+    const r = g.reader[e];
+    if (deafTo(r)) {
+      g.untold += 1;
+      continue;
+    }
+    const was = g.state[r];
+    if (was >= state) {
+      continue;
+    }
+    g.state[r] = state;
+    if (was === CLEAN) {
+      if (g.kind[r] === EFFECT) {
+        g.queue.push(r);
+      } else if (g.kind[r] === VIEW) {
+        g.views.push(r);
+      } else {
+        mark(r, CHECK);
+      }
+    }
+  }
+}
+
+/**
+ * Lets the owners above `id` that wait run first, the outermost before the others; not one that has ended: a write in its cleanups
+ * marks it, but it never runs. False when `id` must not run: it ended by that, or an owner that has to run again anyway read it.
+ */
+function settle(id: i32): bool {
+  const generation = g.generation[id];
+  for (;;) {
+    let top: i32 = NONE;
+    let n = g.owner[id];
+    // Up to the run that wants `id` now, if there is one: what is above that had its turn.
+    while (n !== NONE && !g.asking[n] && !(g.held[n] > 0 && g.kind[n] !== SCOPE)) {
+      if (g.state[n] !== CLEAN && g.kind[n] !== FREE) {
+        top = n;
+      }
+      n = g.owner[n];
+    }
+    if (top === NONE) {
+      return true;
+    }
+    if (n !== NONE && g.asking[n]) {
+      g.state[n] = DIRTY;
+      return false;
+    }
+    if (g.kind[top] === EFFECT || g.kind[top] === VIEW) {
+      runEffect(top);
+    } else {
+      refresh(top);
+    }
+    if (g.generation[id] !== generation) {
+      return false;
+    }
+  }
+}
+
+/** Brings a computed value up to date before it is read; `first`: it was never worked out. */
+export function update(id: i32, first: bool): void {
+  if ((first || g.state[id] !== CLEAN) && settle(id)) {
+    if (first) {
+      execute(id);
+    } else {
+      refresh(id);
+    }
+  }
+}
+
+/** Runs an effect that waits, if a source of it did change. */
+export function runEffect(id: i32): void {
+  if (!settle(id) || g.state[id] === CLEAN) {
+    return;
+  }
+  g.ran += 1;
+  g.times[id] = g.lastFlush[id] === g.flushes ? g.times[id] + 1 : 1;
+  g.lastFlush[id] = g.flushes;
+  g.endless = g.endless || g.times[id] > MAX_RUNS;
+  const generation = g.generation[id];
+  try {
+    refresh(id);
+  } catch (e) {
+    // One that ended itself is in no handler's reach any more.
+    report(g.generation[id] === generation ? id : NONE, e);
+  }
+}
+
+/** Runs a computed value or effect whose owners have settled, only when a source changed. */
+function refresh(id: i32): void {
+  if (g.state[id] === CHECK) {
+    const [generation, dropped] = [g.generation[id], g.dropped];
+    g.asking[id] = true;
+    let e = g.firstSource[id];
+    while (e !== NONE && g.state[id] === CHECK) {
+      const s = g.source[e];
+      e = g.nextSource[e];
+      if (g.kind[s] === COMPUTED) {
+        update(s, false);
+        if (g.dropped !== dropped && g.generation[id] === generation) {
+          // A source ended by that, maybe the next one here.
+          g.state[id] = DIRTY;
+        }
+      }
+    }
+    g.asking[id] = false;
+    if (g.generation[id] !== generation) {
+      return;
+    }
+  }
+  if (g.state[id] === DIRTY) {
+    execute(id);
+  } else {
+    g.state[id] = CLEAN;
+  }
+}
+
+/** Runs a computed value's or effect's function, recording what it reads. */
+export function execute(id: i32): void {
+  const run = g.run[id];
+  if (run === null) {
+    return;
+  }
+  const generation = g.generation[id];
+  if (g.kind[id] !== VIEW) {
+    const broken = disposeOwned(id);
+    if (broken !== null) {
+      report(id, broken);
+    }
+    if (g.generation[id] !== generation) {
+      return;
+    }
+  }
+  forgetSources(id);
+  g.state[id] = CLEAN;
+  const [current, tracking, parent] = [g.current, g.tracking, g.parent];
+  enter(id);
+  const [serial, untold] = [g.serial, g.untold];
+  g.runs += 1;
+  g.serial = g.runs;
+  g.current = id;
+  g.tracking = true;
+  let differs = false;
+  try {
+    g.looked = false;
+    differs = run();
+  } finally {
+    if (g.untold !== untold && g.kind[id] === EFFECT) {
+      settleSources(id);
+    }
+    if (g.kind[id] !== COMPUTED && !g.looked) {
+      if (g.kind[id] === EFFECT) {
+        g.toLook = true;
+      } else {
+        g.drew = true;
+      }
+    }
+    g.looked = false;
+    g.serial = serial;
+    g.current = current;
+    g.tracking = tracking;
+    leave(id, parent);
+  }
+  if (differs && g.generation[id] === generation) {
+    for (let e = g.firstReader[id]; e !== NONE; e = g.nextReader[e]) {
+      if (!deafTo(g.reader[e])) {
+        g.state[g.reader[e]] = DIRTY;
+      }
+    }
+  }
+}
+
+/**
+ * The computed values that `id`, an effect at its end, read are worked out again if it changed what they
+ * read: one that waits already would not tell it of the next change.
+ */
+function settleSources(id: i32): void {
+  const dropped = g.dropped;
+  let e = g.firstSource[id];
+  while (e !== NONE && g.dropped === dropped) {
+    const s = g.source[e];
+    e = g.nextSource[e];
+    if (g.kind[s] === COMPUTED) {
+      update(s, false);
+    }
+  }
+}
