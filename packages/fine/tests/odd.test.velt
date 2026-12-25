@@ -1,0 +1,155 @@
+// fine: meshes that are no simple surface, broken or hardly there.
+
+import { describe, expect, it } from "velt/test";
+import { vec3 } from "velvet-math";
+import { cutAt, fineFromBytes, fineToBytes, Mesh, prepare, trianglesOf } from "../src/lib";
+import { cracks } from "./closed";
+import { Random } from "./random";
+import { hills, ring } from "./shapes";
+
+async function said(mesh: Mesh): Promise<string> {
+  try {
+    await prepare(mesh);
+    return "";
+  } catch (e) {
+    return e.message;
+  }
+}
+
+/** Cracks of the cuts at many errors, and how many triangles the coarsest has. */
+async function tried(mesh: Mesh): Promise<{ cracks: i64; least: i64 }> {
+  const model = await prepare(mesh);
+  let bad: i64 = 0;
+  const errors = model.pieces.map((p) => p.error);
+  errors.sort();
+  for (let i = 0; i < errors.length; i += Math.max(1, Math.floor(errors.length / 20.0))) {
+    bad += cracks(model.positions, trianglesOf(model, cutAt(model, errors[i])));
+  }
+  expect(fineFromBytes(fineToBytes(model)).pieces.length).toBe(model.pieces.length);
+  return { cracks: bad, least: (trianglesOf(model, cutAt(model, 1e30)).length as i64) / 3 };
+}
+
+const CORNERS: f32[] = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+
+describe("what isn't a mesh", () => {
+  it("is refused, by name", async () => {
+    expect(await said({ positions: [0.0, 1.0], indices: [] })).toBe(
+      "fine: 2 numbers are no positions: three make one",
+    );
+    expect(await said({ positions: CORNERS.slice(), indices: [0, 1] })).toBe(
+      "fine: 2 corners don't make triangles",
+    );
+    expect(await said({ positions: CORNERS.slice(), indices: [0, 1, 3] })).toBe(
+      "fine: triangle 0 has corner 3 of 3",
+    );
+    expect(await said({ positions: CORNERS.slice(), uvs: [0.0], indices: [0, 1, 2] })).toBe(
+      "fine: 1 numbers of uvs, not 6",
+    );
+    const none = CORNERS.slice();
+    none[4] = NaN as f32;
+    expect(await said({ positions: none, indices: [0, 1, 2] })).toBe(
+      "fine: corner 1 has no number in its positions: NaN",
+    );
+    none[4] = Infinity as f32;
+    expect(await said({ positions: none, indices: [0, 1, 2] })).toContain("Infinity");
+  });
+});
+
+describe("a mesh with little in it", () => {
+  it("is a model with little in it", async () => {
+    const nothing = await prepare({ positions: [], indices: [] });
+    expect(nothing.pieces.length).toBe(0);
+    expect(fineFromBytes(fineToBytes(nothing)).pieces.length).toBe(0);
+    const one = await prepare({ positions: CORNERS.slice(), indices: [0, 1, 2] });
+    expect(trianglesOf(one, cutAt(one, 0.0)).join(" ")).toBe("0 1 2");
+    expect(trianglesOf(one, cutAt(one, 1e30)).join(" ")).toBe("0 1 2");
+  });
+
+  it("may have triangles without a surface", async () => {
+    // Every third one is a line, and a whole sheet stands at one place.
+    const flat = ring(40);
+    const n = flat.indices.length as i64;
+    for (let i: i64 = 0; i < n; i += 9) {
+      flat.indices.push(flat.indices[i], flat.indices[i], flat.indices[i + 1]);
+    }
+    expect((await tried(flat)).cracks).toBe(0);
+    const point = ring(20);
+    point.positions.fill(0.25);
+    expect((await tried(point)).cracks).toBe(0);
+  });
+});
+
+describe("a mesh that is no simple surface", () => {
+  it("has no cracks where many triangles share an edge", async () => {
+    const random = new Random(7);
+    for (let round = 0; round < 12; round++) {
+      // Any triangles between a few points, each with its back: so each edge is there as often forth as back.
+      const many: i64 = 60 + random.index(300);
+      const [positions, indices]: [f32[], u32[]] = [[], []];
+      for (let i: i64 = 0; i < many; i++) {
+        const p = random.vector();
+        positions.push(p.x as f32, p.y as f32, p.z as f32);
+      }
+      for (let i = 0; i < 1500; i++) {
+        const [a, b, c] = [random.index(many), random.index(many), random.index(many)];
+        indices.push(a as u32, b as u32, c as u32, a as u32, c as u32, b as u32);
+      }
+      expect((await tried({ positions, indices })).cracks).toBe(0);
+    }
+  });
+
+  it("has none where two surfaces meet at a point or an edge", async () => {
+    // A ring twice, the second so far to the side that they touch along a line of points; and one turned inside out.
+    const one = ring(48);
+    const n = (one.positions.length as i64) / 3;
+    const both: Mesh = { positions: one.positions.slice(), indices: one.indices.slice() };
+    for (let i: i64 = 0; i < n; i++) {
+      const [x, y, z] = [one.positions[i * 3], one.positions[i * 3 + 1], one.positions[i * 3 + 2]];
+      // (Some of its points are the first one's.)
+      both.positions.push(Math.floor(y as f64 * 8.0) % 2.0 === 0.0 ? x : x + 0.5, y, z);
+    }
+    for (let i: i64 = 0; i < (one.indices.length as i64); i += 3) {
+      both.indices.push(
+        ((one.indices[i] as i64) + n) as u32,
+        ((one.indices[i + 2] as i64) + n) as u32,
+        ((one.indices[i + 1] as i64) + n) as u32,
+      );
+    }
+    expect((await tried(both)).cracks).toBe(0);
+  });
+
+  it("of loose parts is one model still", async () => {
+    // 600 small rings, none near enough to touch another.
+    const [positions, indices]: [f32[], u32[]] = [[], []];
+    const small = ring(6);
+    for (let k: i64 = 0; k < 600; k++) {
+      const off = vec3((k % 10) as f64 * 4.0, (k / 10 % 10) as f64 * 4.0, (k / 100) as f64 * 4.0);
+      const first = (positions.length as i64) / 3;
+      for (let i: i64 = 0; i < (small.positions.length as i64); i += 3) {
+        positions.push(
+          (small.positions[i] as f64 + off.x) as f32,
+          (small.positions[i + 1] as f64 + off.y) as f32,
+          (small.positions[i + 2] as f64 + off.z) as f32,
+        );
+      }
+      for (const i of small.indices) {
+        indices.push(((i as i64) + first) as u32);
+      }
+    }
+    const { cracks: bad, least } = await tried({ positions, indices });
+    expect(bad).toBe(0);
+    // (A ring can't have fewer than 14 triangles: whole rings went, and that is in the error.)
+    expect(least <= 128).toBe(true);
+  });
+
+  it("keeps its size far from the origin", async () => {
+    const near = await prepare(hills(40));
+    const far = hills(40);
+    for (let i: i64 = 0; i < (far.positions.length as i64); i += 3) {
+      far.positions[i] += 4096.0;
+    }
+    const model = await prepare(far);
+    const count = (m: typeof near) => trianglesOf(m, cutAt(m, 0.02)).length / 3;
+    expect(Math.abs(count(model) - count(near)) < count(near) * 0.2).toBe(true);
+  });
+});
