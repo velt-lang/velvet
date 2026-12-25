@@ -253,7 +253,10 @@ static NSWindow *ghost_key;
 // Whether AppKit would bring it back by this alone is not relied on.
 - (void)orderFront:(id)sender {
   if (!away) {
+    BOOL was = self.visible;
     [super orderFront:sender];
+    // Behind another window it is news to nobody but us: see `occlusionState`.
+    if (!was) [self.delegate windowDidChangeOcclusionState:[NSNotification notificationWithName:@"ghost" object:self]];
   }
 }
 - (void)miniaturize:(id)sender {
