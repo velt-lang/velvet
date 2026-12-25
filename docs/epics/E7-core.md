@@ -70,6 +70,10 @@ reached and used by keyboard, and motion never stutters.
   `onPointerUp` with `cancelled`. What calls `e.capture()`, also in `onLongPress`, has the finger alone.
 - The focus moves with a press, not when a finger comes down: scrolling a page doesn't take it from a field. Where something
   may scroll, what is under the finger looks pressed only after 0.1 s; a shorter press is seen for a moment after it.
+- **When what has the focus goes**, is hidden or disabled, nobody is given it, but its place is kept: Tab goes to the first
+  after that place, Shift+Tab to the last before it, in the trap or the modal layer it was in. One that is only disabled or
+  hidden has the focus again when it can be used. A click elsewhere, or a focus somebody is given, ends the place. What a
+  layer does as it closes comes first; a part whose next place is plain (the next row, the field) gives the focus itself.
 - **The glide** is made here, as no system makes one of a finger: the speed of the last 0.1 s, of which 0.998 is left after
   each thousandth. A finger that stops it presses nothing. `onWheel` isn't told of a finger.
 - Two fingers scroll by their mean. A finger hovers over nothing. It and the mouse don't mix: the first has the stage.

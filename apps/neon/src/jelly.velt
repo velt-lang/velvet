@@ -1,0 +1,233 @@
+// saltlight (internal): how the light of the ghost moves: a shader that knows of each corner which part it is of and
+// how far along, so that the graphics card bends the whole creature and nothing of it is made anew.
+
+import { Vec3, vec3 } from "velvet-math";
+import { Shader } from "velvet-scene3d";
+
+/** From its middle to its rim, in metres. */
+export const RADIUS = 12.5;
+
+/** How its bell is shaped: how far round it goes out and down to its rim, how flat it is, and how much the rim waves. */
+const ROUND = 1.9;
+const DEEP = 1.75;
+const FLAT = 0.82;
+const WAVES = 8.0;
+const [OUT, UP] = [0.045, 0.05];
+
+/** The shape of its bell at rest. `t`: 0 at the top, 1 at the rim, which waves; `a`: the angle round the middle. */
+export function bell(t: f64, a: f64): Vec3 {
+  const wave = 1.0 + OUT * t * Math.sin(a * WAVES);
+  const r = Math.sin(Math.min(t * ROUND, Math.PI * 0.5 + 0.35)) * RADIUS * wave;
+  const y = Math.cos(t * DEEP) * RADIUS * FLAT + UP * RADIUS * t * Math.cos(a * WAVES);
+  return vec3(Math.sin(a) * r, y, Math.cos(a) * r);
+}
+
+/** Its rim without the waves, for the shader: how far out and how high, in radii. */
+const RIM_OUT = Math.sin(Math.min(ROUND, Math.PI * 0.5 + 0.35));
+const RIM_UP = Math.cos(DEEP) * FLAT;
+
+/** What a corner is of: the whole number in its `uv.x`. The fraction is where round the middle that hangs. */
+export enum Kind {
+  Line = 0,
+  Skin = 1,
+  Heart = 2,
+  Arm = 3,
+  Thread = 4,
+}
+
+/** Between two beats, in seconds: on average, and how much sooner or later than that each may fall. */
+export const PERIOD = 3.4;
+export const EARLY = 0.3;
+
+/** How long a beat still lifts it. With the time a wave takes to the tips that is less than three of the shortest. */
+const LIFTS = 6.0;
+const GOES = 0.9;
+
+function soft(low: f64, high: f64, x: f64): f64 {
+  const t = Math.min(Math.max((x - low) / (high - low), 0.0), 1.0);
+  return t * t * (3.0 - 2.0 * t);
+}
+
+/** How much of its lift is left so long after a beat, 0 to 1: as `rise` in the shader, which lets the arms lag. */
+export function rise(age: f64): f64 {
+  return soft(0.0, GOES, age) * (1.0 - soft(GOES, LIFTS, age));
+}
+
+/** How many metres a strong beat lifts it. */
+export const LIFT = 1.5;
+
+/** Metres a second to metres that something trails for each second it is late. */
+const TRAILS = 2.4;
+
+/** Its colour at `time`: 0 cyan, 1 magenta. The shader has it later the farther along (`HUE`). */
+export function hueAt(time: f64): f64 {
+  return 0.5 - 0.5 * Math.cos(time * HUE - 0.6);
+}
+
+const HUE = 0.3;
+
+/** How much light is left of a beat's pulse so long after it: as in the shader. */
+export function pulse(age: f64): f64 {
+  return soft(-0.12, 0.05, age) * Math.exp(-3.2 * Math.max(age, 0.0));
+}
+
+/**
+ * The shader; the same one each time. Made when a `Kit` is, not as the program loads: it is checked at once, and that opens
+ * the graphics card. `reach`: how many metres a corner may move by a beat, by trailing and by turning.
+ */
+export function jelly(reach: f64 = 12.0): Shader {
+  return new Shader({
+    name: "ghost",
+    values: {
+      // How long ago the last three beats were, and which way it faces.
+      beats: { x: 9.0, y: 9.0, z: 9.0, w: 0.0 },
+      // How strong they were, and how far its arms are open, 0 to 1.
+      force: { x: 0.0, y: 0.0, z: 0.0, w: 0.0 },
+      // How fast it goes, in metres a second.
+      drift: vec3(0.0, 0.0, 0.0),
+      // How many metres its lines tear sideways, which of them do, and how much of its light is there.
+      fault: vec3(0.0, 0.0, 1.0),
+      // Which way it leans over the ground: together, as x and z, they are as long as the sine of how much.
+      leanX: 0.0,
+      leanZ: 0.0,
+    },
+    reach,
+    functions: `
+    const R = ${RADIUS.toFixed(1)};
+    // Fast in, slowly out, a little wider than at rest, and nothing after that.
+    fn squeeze(age: vec3f) -> vec3f {
+      let wider = smoothstep(vec3f(1.6), vec3f(2.4), age) * (1.0 - smoothstep(vec3f(2.4), vec3f(3.5), age));
+      return smoothstep(vec3f(0.0), vec3f(0.55), age) * (1.0 - smoothstep(vec3f(0.55), vec3f(2.3), age)) -
+        0.17 * wider;
+    }
+    // Light that a beat sends out: there at once, gone slowly.
+    fn pulse(age: vec3f) -> vec3f { return smoothstep(vec3f(-0.12), vec3f(0.05), age) * exp(-3.2 * max(age, vec3f(0.0))); }
+    fn chance(x: f32) -> f32 { return fract(sin(x * 12.9898) * 43758.547); }
+    fn rise(age: vec3f) -> vec3f {
+      return smoothstep(vec3f(0.0), vec3f(${GOES.toFixed(1)}), age) *
+        (1.0 - smoothstep(vec3f(${GOES.toFixed(1)}), vec3f(${LIFTS.toFixed(1)}), age));
+    }`,
+    vertex: `
+    fn drawn(my: Values, late: f32) -> f32 { return dot(my.force.xyz, squeeze(my.beats.xyz - late)); }
+    fn risen(my: Values, late: f32) -> f32 {
+      return ${LIFT.toFixed(1)} * dot(my.force.xyz, rise(my.beats.xyz - late));
+    }
+    // A place of the bell when all of it leans: the top goes that way, and the rim there goes down.
+    fn leant(p: vec3f, lean: vec2f) -> vec3f {
+      let much = length(lean);
+      if (much < 1e-4) {
+        return p;
+      }
+      let way = lean / much;
+      let along = dot(p.xz, way);
+      let c = sqrt(1.0 - much * much);
+      let to = (along * c + p.y * much - along) * way;
+      return vec3f(p.x + to.x, p.y * c - along * much, p.z + to.y);
+    }
+    fn vertex(v: Vertex, my: Values) -> Vertex {
+      var to = v;
+      var p = v.local;
+      let kind = floor(v.uv.x);
+      let turn = fract(v.uv.x) * 6.2831853;
+      let out = vec3f(sin(turn), 0.0, cos(turn));
+      let s = v.uv.y;
+      // When what a beat does gets here, and how much brighter that makes it.
+      var late = 0.28 * s;
+      var gain = 0.35 + 2.2 * smoothstep(0.96, 1.0, s);
+      // Where that hangs which hangs, and how much of its leaning gets here.
+      var root = vec3f(0.0);
+      var leans = 1.0;
+      // How many seconds of its way it is ahead or behind.
+      var trails = 0.0;
+      if (kind <= ${Kind.Skin}.0) {
+        // The bell: its top goes up and its rim in and down, a little later.
+        let q = drawn(my, late);
+        let much = s * s * (3.0 - 2.0 * s);
+        p.x *= 1.0 - 0.32 * q * much;
+        p.z *= 1.0 - 0.32 * q * much;
+        p.y += R * q * (0.11 * (1.0 - s) - 0.05 * s);
+        trails = 1.6 * v.local.y / R;
+      } else if (kind == ${Kind.Heart}.0) {
+        late = 0.0;
+        gain = 1.6;
+        let q = drawn(my, late);
+        p = vec3f(p.x * (1.0 - 0.2 * q), p.y + 0.07 * R * q, p.z * (1.0 - 0.2 * q));
+        trails = 1.6 * v.local.y / R;
+      } else {
+        let thread = kind == ${Kind.Thread}.0;
+        late = select(0.1 + 1.9 * s, 0.28 + 2.1 * s, thread);
+        gain = select(5.0, 2.4, thread);
+        let q = drawn(my, late);
+        // What hangs is still where the bell was: below it. A thread's root isn't, as the rim isn't either.
+        p.y -= risen(my, select(0.0, 0.28 * (1.0 - s), thread)) - risen(my, late);
+        trails = -${TRAILS.toFixed(1)} * (late - 0.1) * s;
+        if (thread) {
+          // Its root is a place of the rim, and does what that does.
+          let rim = ${RIM_OUT.toFixed(6)} * R * (1.0 + ${OUT.toFixed(3)} * sin(${WAVES.toFixed(1)} * turn));
+          let high = R * (${UP.toFixed(3)} * cos(${WAVES.toFixed(1)} * turn) + (${RIM_UP.toFixed(6)}));
+          p -= out * (0.32 * rim * q * (1.0 - 0.45 * s));
+          p.y -= 0.05 * R * q * (1.0 - s);
+          let r = drawn(my, 0.28);
+          root = vec3f(0.0, high - 0.05 * R * r, 0.0) + out * (rim * (1.0 - 0.32 * r));
+          trails += 1.6 * high / R;
+        } else {
+          p += out * (R * 0.24 * q * s * (1.3 - 0.6 * s));
+          p.y += 0.07 * R * q * (1.0 - s);
+          p += out * (R * 0.40 * my.force.w * s * (1.4 - 0.4 * s));
+          root = vec3f(0.0, 0.25 * R, 0.0) + out * (0.16 * R);
+        }
+        leans = 1.0 - 0.6 * s;
+        // And it sways by itself, each in its own time.
+        let own = turn * 7.0 + 5.0 * s;
+        p += vec3f(sin(own - time * 0.9), 0.0, cos(own * 0.8 - time * 0.7)) * (0.05 * R * s);
+      }
+      if (kind != ${Kind.Skin}.0 && kind != ${Kind.Arm}.0) {
+        p += v.normal * 0.025;
+      }
+      let c = cos(my.beats.w);
+      let n = sin(my.beats.w);
+      p = vec3f(p.x * c + p.z * n, p.y, p.z * c - p.x * n);
+      // After it is turned: which way it goes has nothing to do with which way it faces.
+      p += my.drift * trails;
+      let lean = vec2f(my.leanX, my.leanZ);
+      if (kind <= ${Kind.Heart}.0) {
+        p = leant(p, lean);
+      } else {
+        // Leaning moves the root, and what hangs there goes along, not turned: it is heavy.
+        let above = vec3f(root.x * c + root.z * n, root.y, root.z * c - root.x * n);
+        p += (leant(above, lean) - above) * leans;
+      }
+      // The object isn't turned itself: so what is left of the place in the world is where it is.
+      to.position += p - v.local;
+      // A tear: some of its stripes, a metre and a half high, are beside where they should be.
+      let stripe = floor(p.y / 1.5) + my.fault.y;
+      to.position.x += my.fault.x * step(0.62, chance(stripe)) * (2.0 * chance(stripe + 0.5) - 1.0);
+      to.custom.x = gain * dot(my.force.xyz, pulse(my.beats.xyz - late));
+      // Its colours change over some twenty seconds, from the top down.
+      to.custom.y = 0.5 - 0.5 * cos(time * ${HUE.toFixed(2)} - 1.3 * select(s, 0.4, kind == ${Kind.Heart}.0));
+      return to;
+    }`,
+    surface: `
+    fn surface(s: Surface, p: Pixel, my: Values) -> Surface {
+      var to = s;
+      let kind = floor(p.uv.x);
+      // (The arms are thin, and hang where all else is.)
+      var bright = select(0.72, 1.2, kind == ${Kind.Arm}.0);
+      if (kind == ${Kind.Skin}.0 || kind == ${Kind.Arm}.0) {
+        // Drawn line by line, as far as the eye can tell them apart.
+        let at = p.uv.y * select(300.0, 200.0, kind == ${Kind.Arm}.0);
+        let clear = 1.0 - smoothstep(1.0, 3.0, fwidth(at));
+        bright += 0.6 * sin(at) * clear;
+      }
+      // The other colour of cyan is magenta, and that of magenta cyan.
+      let c = s.color.rgb;
+      let other = vec3f(c.g, min(c.r, c.b), max(c.b, c.r));
+      // From far away a line is thinner than a pixel, and shows only a part of its light: so it has more there.
+      let far = select(clamp(p.distance / 32.0, 1.0, 3.6), 1.7, kind == ${Kind.Skin}.0);
+      let light = mix(c, other, p.custom.y) * (bright * far * (1.1 + 0.3 * my.force.w + p.custom.x));
+      // What a beat lights up gets whiter as well.
+      to.color = vec4f((light + 0.10 * p.custom.x * max(c.g, c.b)) * my.fault.z, 1.0);
+      return to;
+    }`,
+  });
+}

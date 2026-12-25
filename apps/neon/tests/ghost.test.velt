@@ -1,0 +1,655 @@
+// saltlight: the ghost swims: by the time alone, without entering a house, and whole at the picture's edge too.
+
+import { Quat, Vec3, vec3 } from "velvet-math";
+import { Format, Texture, TextureUse } from "velvet-gpu";
+import { golden, Picture } from "velvet-golden";
+import { BLACK, Camera, Material, Renderer, Shader, WHITE, World } from "velvet-scene3d";
+import { describe, expect, it } from "velt/test";
+import { Chance } from "../src/chance";
+import { City, layout, SEED, TOWERS } from "../src/city";
+import { lens } from "../src/eye";
+import { Ghost, ghost } from "../src/ghost";
+import { jelly, Kind } from "../src/jelly";
+import { Parts, Piece } from "../src/kit";
+import { Page } from "../src/page";
+import { Sight } from "../src/sight";
+import { withGpu } from "./left-out";
+
+/** It alone in the dark. */
+class Tank {
+  readonly world: World = new World();
+  readonly it: Ghost;
+  readonly material: Material;
+  readonly #mirror: World = new World();
+  readonly #renderer: Renderer = new Renderer({ format: Format.Rgba8 });
+  readonly #target: Texture;
+
+  /** `of`: only the corners that it says yes to, by their kind and how far along they are. */
+  constructor(
+    size: i64,
+    shader: Shader = jelly(),
+    of: (kind: i64, s: f64) => bool = (_, _s) => true,
+  ) {
+    const parts = new Parts(new Page(SEED));
+    this.world.background = BLACK;
+    ghost(parts, new Chance(10));
+    this.material = new Material({
+      color: WHITE,
+      unlit: true,
+      additive: true,
+      doubleSided: true,
+      shader,
+    });
+    const material = this.material;
+    const { uvs, indices } = parts.ghost;
+    const all = indices.splice(0, indices.length);
+    for (let i: i64 = 0; i < (all.length as i64); i += 3) {
+      const three = [all[i], all[i + 1], all[i + 2]];
+      if (three.every((k) => of(Math.floor(uvs[k * 2] as f64) as i64, uvs[k * 2 + 1] as f64))) {
+        indices.push(...three);
+      }
+    }
+    const here = this.world.add({ geometry: parts.ghost.geometry(), material, castsShadow: false });
+    const pieces: Piece[] = [{ at: vec3(0.0, 0.0, 0.0), here, mirrored: null }];
+    this.it = new Ghost(pieces, material, SEED);
+    const use = TextureUse.Target | TextureUse.Read;
+    this.#target = Texture.create(size as i32, size as i32, Format.Rgba8, use);
+  }
+
+  picture(time: f64, camera: Camera): u8[] {
+    this.world.time = time;
+    this.it.show(time, this.world, this.#mirror);
+    return this.again(camera);
+  }
+
+  /** As it is now. */
+  again(camera: Camera): u8[] {
+    this.#renderer.render(this.world, camera, this.#target);
+    return this.#target.read();
+  }
+}
+
+/** How many pixels have light. */
+function lit(pixels: readonly u8[]): i64 {
+  let n: i64 = 0;
+  for (let i: i64 = 0; i < (pixels.length as i64); i += 4) {
+    n += (pixels[i + 1] as i64) > 8 ? 1 : 0;
+  }
+  return n;
+}
+
+/** All the green light, or that of another channel. */
+function sum(pixels: readonly u8[], channel: i64 = 1): f64 {
+  let all = 0.0;
+  for (let i = channel; i < (pixels.length as i64); i += 4) {
+    all += pixels[i] as f64;
+  }
+  return all;
+}
+
+function same(a: readonly u8[], b: readonly u8[]): bool {
+  for (let i: i64 = 0; i < (a.length as i64); i++) {
+    if (a[i] !== b[i]) {
+      return false;
+    }
+  }
+  return a.length === b.length;
+}
+
+/** From x and z to x and z, and how high. */
+type Block = [f64, f64, f64, f64, f64];
+
+/** The houses are what a city's plan begins with. */
+const HOUSES = 14;
+
+/** Where houses stand, with what hangs on their walls. */
+function houses(): Block[] {
+  return layout(SEED).parts.slice(0, HOUSES).map((p): Block => {
+    let [x0, z0, x1, z1, high] = [1e9, 1e9, -1e9, -1e9, 0.0];
+    const all = p.concrete.positions;
+    for (let i: i64 = 0; i < (all.length as i64); i += 3) {
+      const [x, y, z] = [all[i] as f64, all[i + 1] as f64, all[i + 2] as f64];
+      [x0, x1] = [Math.min(x0, x), Math.max(x1, x)];
+      [z0, z1] = [Math.min(z0, z), Math.max(z1, z)];
+      high = Math.max(high, y);
+    }
+    return [x0, z0, x1, z1, high];
+  });
+}
+
+/** From a place to the nearest of a block, over the ground. */
+function away(at: Vec3, b: Block): f64 {
+  const [x0, z0, x1, z1, _] = b;
+  return Math.hypot(Math.max(x0 - at.x, at.x - x1, 0.0), Math.max(z0 - at.z, at.z - z1, 0.0));
+}
+
+/** Within an hour the moments when it is nearest to a block, each some time from the others. */
+function nearest(b: Block): f64[] {
+  const it = new Ghost([], new Material({ shader: jelly() }), SEED);
+  const times = Array.from({ length: 1200 }, (_, i) => (i as f64) * 3.0 + 0.37 * ((i % 9) as f64));
+  const all = times.toSorted((a, c) => away(Ghost.way(a), b) - away(Ghost.way(c), b));
+  // And when it tears.
+  return [...all.slice(0, 6), ...all.filter((t) => it.fault(t).x > 0.8).slice(0, 2)];
+}
+
+describe("the ghost", () => {
+  it("has a beat about every 3.4 seconds, none like the other", () => {
+    const parts: Piece[] = [];
+    const it = new Ghost(parts, new Material({ shader: jelly() }), SEED);
+    const seen: f64[] = [];
+    const forces: f64[] = [];
+    let before = it.ages(0.0).x;
+    for (let t = 0.02; t < 200.0; t += 0.02) {
+      const age = it.ages(t);
+      expect(age.x >= 0.0 && age.y > age.x && age.z > age.y).toBe(true);
+      if (age.x < before) {
+        // What was the last is the one before now.
+        expect(Math.abs(age.y - before - 0.02) < 1e-6).toBe(true);
+        seen.push(age.y - age.x);
+        forces.push(it.forces(t).x);
+      }
+      before = age.x;
+    }
+    expect(seen.length > 55 && seen.length < 62).toBe(true);
+    expect(Math.min(...seen) >= 2.8 && Math.max(...seen) <= 4.0).toBe(true);
+    expect(Math.max(...seen) - Math.min(...seen) > 0.5).toBe(true);
+    expect(new Set(forces.map((f) => f.toFixed(4))).size > 50).toBe(true);
+  });
+
+  it("goes without a jump", () => {
+    const it = new Ghost([], new Material({ shader: jelly() }), SEED);
+    let [at, most, way] = [it.place(0.0), 0.0, 0.0];
+    for (let t = 0.02; t < 300.0; t += 0.02) {
+      const next = it.place(t);
+      most = Math.max(most, next.distanceTo(at));
+      way = Math.max(way, next.distanceTo(it.place(0.0)));
+      at = next;
+    }
+    // 4 m a second at most, when a beat lifts it.
+    expect(most < 0.08).toBe(true);
+    expect(way > 8.0).toBe(true);
+  });
+
+  withGpu("moves, and is the same at the same time, whatever was before", () => {
+    const [a, b] = [new Tank(200), new Tank(200)];
+    const camera = lens(vec3(0.0, 35.0, -10.0), vec3(0.0, 33.0, -100.0), 45.0);
+    const one = a.picture(40.0, camera);
+    const two = a.picture(40.5, camera);
+    expect(lit(one) > 2000).toBe(true);
+    expect(same(one, two)).toBe(false);
+    // The other comes from later, and by another way.
+    b.picture(300.0, camera);
+    b.picture(39.9, camera);
+    expect(same(one, b.picture(40.0, camera))).toBe(true);
+  });
+
+  withGpu("draws its bell together with each beat, and the threads later the lower", () => {
+    const size: i64 = 600;
+    const metres = 60.0;
+    const tank = new Tank(size);
+    // How wide it is so many metres below its middle.
+    const wide = (pixels: readonly u8[], below: f64): f64 => {
+      const y = Math.round((30.0 - 18.0 + below) / metres * (size as f64)) as i64;
+      let [first, last]: [i64, i64] = [size, 0];
+      for (let x: i64 = 0; x < size; x++) {
+        if ((pixels[(y * size + x) * 4 + 1] as i64) > 8) {
+          [first, last] = [x < first ? x : first, x];
+        }
+      }
+      return (last - first) as f64 * metres / (size as f64);
+    };
+    // The beat after 60 seconds, from its beginning.
+    let start = 60.0;
+    while (tank.it.ages(start).x > 0.02 && start < 70.0) {
+      start += 0.01;
+    }
+    const heights = [4.0, 14.0];
+    const narrow = heights.map((_) => 1e9);
+    const when = heights.map((_) => 0.0);
+    const rest = heights.map((_) => 0.0);
+    for (let i = 0; i < 36; i++) {
+      const time = start + (i as f64) * 0.08;
+      const at = tank.it.place(time) + vec3(0.0, -18.0, 0.0);
+      const position = at + vec3(0.0, 0.0, 100.0);
+      const pixels = tank.picture(time, new Camera({ position, lookAt: at, height: metres }));
+      for (let k = 0; k < 2; k++) {
+        const w = wide(pixels, heights[k]);
+        rest[k] = i === 0 ? w : rest[k];
+        if (w < narrow[k]) {
+          [narrow[k], when[k]] = [w, time - start];
+        }
+      }
+    }
+    expect(narrow[0] < rest[0] * 0.85).toBe(true);
+    expect(when[0] > 0.4 && when[0] < 1.1).toBe(true);
+    expect(narrow[1] < rest[1] * 0.92 && when[1] > when[0] + 0.5).toBe(true);
+  });
+
+  withGpu("trails behind itself whichever way it faces", () => {
+    const size: i64 = 400;
+    const tank = new Tank(size);
+    const at = tank.it.place(60.0) + vec3(0.0, -14.0, 0.0);
+    const camera = new Camera({ position: at + vec3(0.0, 0.0, 100.0), lookAt: at, height: 80.0 });
+    tank.picture(60.0, camera);
+    tank.material.setValue("force", { x: 0.0, y: 0.0, z: 0.0, w: 0.0 });
+    // Where the middle of the light is between two rows, from the left, in metres.
+    const middle = (pixels: readonly u8[], from: i64, to: i64): f64 => {
+      let [all, sum] = [0.0, 0.0];
+      for (let i = from * size; i < to * size; i++) {
+        const light = pixels[i * 4 + 1] as f64;
+        all += light;
+        sum += light * ((i % size) as f64);
+      }
+      return sum / all * 80.0 / (size as f64);
+    };
+    for (const w of [0.0, 1.0, 1.5708, 3.1416, 4.5]) {
+      tank.material.setValue("beats", { x: 9.0, y: 9.0, z: 9.0, w });
+      const [top, ends]: [f64[], f64[]] = [[], []];
+      for (const goes of [0.0, 2.0]) {
+        tank.material.setValue("drift", vec3(goes, 0.0, 0.0));
+        const pixels = tank.again(camera);
+        top.push(middle(pixels, 85, 110));
+        ends.push(middle(pixels, 300, 380));
+      }
+      // Its top leans ahead, and what hangs is late.
+      expect(top[1] - top[0] > 1.0).toBe(true);
+      expect(ends[1] - ends[0] < -7.0).toBe(true);
+    }
+  });
+
+  withGpu("holds its threads at the rim all through a beat", () => {
+    const [size, metres]: [i64, f64] = [800, 32.0];
+    const threads = new Tank(size, jelly(), (kind, _) => kind === (Kind.Thread as i64));
+    const rim = new Tank(size, jelly(), (kind, s) => kind === (Kind.Line as i64) && s > 0.99);
+    let start = 60.0;
+    while (threads.it.ages(start).x > 0.02 && start < 70.0) {
+      start += 0.01;
+    }
+    const metre = (size as f64) / metres;
+    for (const after of [0.0, 0.3, 0.6, 0.9, 1.6]) {
+      const time = start + after;
+      const at = threads.it.place(time) + vec3(0.0, -4.0, 0.0);
+      const camera = new Camera({
+        position: at + vec3(0.0, 0.0, 100.0),
+        lookAt: at,
+        height: metres,
+      });
+      const [hang, holds] = [threads.picture(time, camera), rim.picture(time, camera)];
+      const light = (pixels: readonly u8[], x: i64, y: i64): bool =>
+        x >= 0 && x < size && y >= 0 && (pixels[(y * size + x) * 4 + 1] as i64) > 20;
+      let [roots, loose] = [0, 0.0];
+      for (let y: i64 = 0; y < size; y++) {
+        for (let x: i64 = 0; x < size; x++) {
+          // A root: a thread, and nothing of one above it.
+          let over = false;
+          for (let k: i64 = -4; k <= 4; k++) {
+            over = over || light(hang, x + k, y - 1) || light(hang, x + k, y - 3);
+          }
+          if (!light(hang, x, y) || over || light(hang, x - 1, y)) {
+            continue;
+          }
+          // From there up to the rim.
+          let up: i64 = 0;
+          while (up < 60 && !light(holds, x, y - up) && !light(holds, x + 1, y - up)) {
+            up += 1;
+          }
+          roots += 1;
+          loose = Math.max(loose, (up as f64) / metre);
+        }
+      }
+      expect(roots > 8).toBe(true);
+      expect(loose < 0.2 ? "" : `${loose} m under the rim ${after} s after a beat`).toBe("");
+    }
+  });
+
+  withGpu("has no pixel of another part than its corners", () => {
+    // White where a pixel's kind isn't that of its corners, else nearly black.
+    const kinds = new Shader({
+      name: "kinds",
+      values: { much: 1.0 },
+      reach: 1.0,
+      vertex: `fn vertex(v: Vertex, my: Values) -> Vertex {
+        var to = v;
+        to.custom.x = floor(v.uv.x) + 0.5;
+        return to;
+      }`,
+      surface: `fn surface(s: Surface, p: Pixel, my: Values) -> Surface {
+        var to = s;
+        to.color = vec4f(vec3f(select(0.0, my.much, floor(p.uv.x) != floor(p.custom.x))), 1.0);
+        return to;
+      }`,
+    });
+    const parts = new Parts(new Page(SEED));
+    ghost(parts, new Chance(10));
+    const material = new Material({ color: WHITE, unlit: true, doubleSided: true, shader: kinds });
+    const world = new World();
+    world.background = BLACK;
+    world.add({ geometry: parts.ghost.geometry(), material, castsShadow: false });
+    const renderer = new Renderer({ format: Format.Rgba8 });
+    const target = Texture.create(400, 400, Format.Rgba8, TextureUse.Target | TextureUse.Read);
+    let wrong: i64 = 0;
+    for (let k = 0; k < 12; k++) {
+      const a = k * 0.55;
+      const from = vec3(Math.sin(a) * 30.0, k * 3.0 - 30.0, Math.cos(a) * 30.0);
+      renderer.render(world, lens(from, vec3(0.0, -10.0, 0.0), 50.0), target);
+      wrong += lit(target.read());
+    }
+    expect(wrong).toBe(0);
+  });
+
+  withGpu("looks as it did, through one beat", async () => {
+    const size: i64 = 240;
+    const tank = new Tank(size);
+    const picture: Picture = { width: size * 8, height: size, pixels: [] };
+    const all = Array.from({ length: 8 }, (_, i) => {
+      const time = 10.2 + (i as f64) * 0.42;
+      const at = Ghost.way(time) + vec3(0.0, -13.0, 0.0);
+      return tank.picture(time, lens(at + vec3(0.0, 0.0, 85.0), at, 40.0));
+    });
+    for (let y: i64 = 0; y < size; y++) {
+      for (const one of all) {
+        picture.pixels.push(...one.slice(y * size * 4, (y + 1) * size * 4));
+      }
+    }
+    expect(await golden("tests/golden/beat.png", picture)).toBe("");
+  });
+
+  it("fails for a moment now and then", () => {
+    const it = new Ghost([], new Material({ shader: jelly() }), SEED);
+    let [failing, times, was] = [0.0, 0, false];
+    let [light, dimmed] = [1.0, 0];
+    for (let t = 0.0; t < 3600.0; t += 0.05) {
+      const now = it.fault(t).x > 0.0;
+      failing += now ? 0.05 : 0.0;
+      times += now && !was ? 1 : 0;
+      was = now;
+      const left = it.fault(t).z;
+      dimmed += left !== light ? 1 : 0;
+      light = left;
+    }
+    expect(times > 80 && times < 150).toBe(true);
+    // Down and up once each: never a flicker of its brightness.
+    expect(dimmed).toBe(times * 2);
+    expect(failing < 3600.0 * 0.025).toBe(true);
+  });
+
+  it("dims the light in the air around it when it fails, and brings it back", () => {
+    const [glow, m] = [new Material({ color: WHITE }), new Material({ shader: jelly() })];
+    const it = new Ghost([], m, SEED, glow);
+    const [world, mirror] = [new World(), new World()];
+    let failed = 0;
+    for (let t = 0.0; t < 300.0; t += 0.1) {
+      it.show(t, world, mirror);
+      const { r, g, b } = glow.color;
+      const left = it.fault(t).z;
+      failed += left < 1.0 ? 1 : 0;
+      expect(r === left && g === left && b === left).toBe(true);
+    }
+    expect(failed > 5).toBe(true);
+  });
+
+  withGpu("tears its lines when it fails, and is dimmer", () => {
+    const tank = new Tank(300);
+    let time = 100.0;
+    while (tank.it.fault(time).z > 0.8 && time < 300.0) {
+      time += 0.05;
+    }
+    const at = tank.it.place(time) + vec3(0.0, -10.0, 0.0);
+    const camera = lens(at + vec3(0.0, 0.0, 85.0), at, 45.0);
+    const torn = tank.picture(time, camera);
+    tank.material.setValue("fault", vec3(0.0, 0.0, 1.0));
+    const whole = tank.again(camera);
+    tank.material.setValue("fault", vec3(1.5, 3.0, 1.0));
+    const beside = tank.again(camera);
+    expect(sum(torn) < sum(whole) * 0.93).toBe(true);
+    // As much light, but elsewhere. (Where lines lie over each other some of it is cut off at white.)
+    expect(Math.abs(sum(beside) / sum(whole) - 1.0) < 0.08).toBe(true);
+    let other = 0;
+    for (let i: i64 = 1; i < (whole.length as i64); i += 4) {
+      other += Math.abs((whole[i] as f64) - (beside[i] as f64)) > 40.0 ? 1 : 0;
+    }
+    expect(other > 500).toBe(true);
+  });
+
+  withGpu("sends light down its arms with each beat", () => {
+    const size: i64 = 300;
+    const tank = new Tank(size);
+    let start = 60.0;
+    while (tank.it.ages(start).x > 0.02 && start < 70.0) {
+      start += 0.01;
+    }
+    // Between the threads, so many metres below the middle: when it is brightest there.
+    const heights = [2.0, 9.0, 16.0];
+    const most = heights.map((_) => 0.0);
+    const when = heights.map((_) => 0.0);
+    for (let i = 0; i < 40; i++) {
+      const time = start + (i as f64) * 0.06;
+      const at = tank.it.place(time) + vec3(0.0, -10.0, 0.0);
+      const position = at + vec3(0.0, 0.0, 100.0);
+      const pixels = tank.picture(time, new Camera({ position, lookAt: at, height: 30.0 }));
+      for (let k = 0; k < 3; k++) {
+        const middle = Math.round((15.0 - 10.0 + heights[k]) * 10.0) as i64;
+        const part = pixels.slice((middle - 8) * size * 4, (middle + 8) * size * 4);
+        const light = sum(part);
+        if (light > most[k]) {
+          [most[k], when[k]] = [light, time - start];
+        }
+      }
+    }
+    expect(when[1] > when[0] + 0.2 && when[2] > when[1] + 0.2).toBe(true);
+  });
+
+  it("beats faster for who looks at it, leans towards them, and loses interest", () => {
+    const eye = vec3(-20.0, 1.6, 5.0);
+    const material = new Material({ shader: jelly() });
+    const [it, calm] = [new Ghost([], material, SEED), new Ghost([], material, SEED)];
+    const to = (Ghost.way(0.0) - eye).normalized();
+    // How many beats more than one that nobody looks at has, in 12 seconds.
+    let time = 100.0;
+    it.notice(time, eye, to * -1.0);
+    const beats = (way: Vec3): i64 => {
+      let [n, before, others, last] = [0, it.ages(time).x, calm.ages(time).x, it.lean];
+      for (let i = 0; i < 720; i++) {
+        time += 1.0 / 60.0;
+        it.notice(time, eye, way);
+        const age = it.ages(time).x;
+        n += age < before ? 1 : 0;
+        before = age;
+        const other = calm.ages(time).x;
+        n -= other < others ? 1 : 0;
+        others = other;
+        // Never a jerk.
+        expect(it.lean.distanceTo(last) < 0.008).toBe(true);
+        last = it.lean;
+      }
+      return n;
+    };
+    expect(beats(to * -1.0)).toBe(0);
+    expect(it.curious).toBe(0.0);
+    expect(it.lean.length()).toBe(0.0);
+    expect(beats(to) >= 1).toBe(true);
+    expect(it.curious).toBe(1.0);
+    // Towards the eye, over the ground.
+    const over = vec3(-to.x, 0.0, -to.z).normalized();
+    expect(it.lean.dot(over) > 0.30).toBe(true);
+    // Nor when the eye is suddenly on the other side.
+    const last = it.lean;
+    time += 1.0 / 60.0;
+    it.notice(time, vec3(20.0, 1.6, -200.0), to);
+    expect(it.lean.distanceTo(last) < 0.03).toBe(true);
+    // It has seen enough, whoever still looks.
+    beats(to);
+    beats(to);
+    expect(it.curious).toBe(0.0);
+    expect(it.lean.length() < 0.05).toBe(true);
+  });
+
+  withGpu("notices who looks at it in the city", () => {
+    const city = new City(SEED, 0);
+    const [eye, there] = [vec3(-1.5, 1.6, 5.8), vec3(1.0, 44.0, -100.0)];
+    const at = (to: Vec3): Sight => new Sight(lens(eye, to, 58.0), 1.6);
+    // The eye's own two ways: with a picture that knows where it looks, or without.
+    const pass = (from: f64, sight: Sight): f64 => {
+      for (let i = 1; i <= 80; i++) {
+        const time = from + i * 0.1;
+        city.live(eye, time);
+        city.show(1.0, eye, time, sight);
+      }
+      return city.ghost.curious;
+    };
+    expect(pass(0.0, at(vec3(0.0, 1.6, -20.0)))).toBe(0.0);
+    expect(pass(8.0, at(there))).toBe(1.0);
+    city.dispose();
+  });
+
+  withGpu("leans with all that hangs on it, and opens its arms", () => {
+    const size: i64 = 300;
+    const tank = new Tank(size);
+    const time = 60.0;
+    const at = tank.it.place(time) + vec3(0.0, -8.0, 0.0);
+    const camera = new Camera({ position: at + vec3(0.0, 0.0, 100.0), lookAt: at, height: 40.0 });
+    // Pixels to a metre, and where its middle is in the picture, from the left and from above.
+    const [metre, x0, y0] = [(size as f64) / 40.0, 20.0, 12.0];
+    // How high the highest light is, in metres over its middle, so far to the right.
+    const top = (pixels: readonly u8[], right: f64): f64 => {
+      const x = Math.round((x0 + right) * metre) as i64;
+      for (let y: i64 = 0; y < size; y++) {
+        if ((pixels[(y * size + x) * 4 + 1] as i64) > 40) {
+          return y0 - (y as f64) / metre;
+        }
+      }
+      return -100.0;
+    };
+    // Which part of the light between two heights is within 3 m of its middle.
+    const inner = (pixels: readonly u8[]): f64 => {
+      let [all, near] = [0.0, 0.0];
+      const [first, end] = [Math.round(18.0 * metre) as i64, Math.round(26.0 * metre) as i64];
+      for (let i = first * size; i < end * size; i++) {
+        const light = pixels[i * 4 + 1] as f64;
+        all += light;
+        near += Math.abs(((i % size) as f64) / metre - x0) < 3.0 ? light : 0.0;
+      }
+      return near / all;
+    };
+    const straight = tank.picture(time, camera);
+    // As somebody far to the right makes it.
+    tank.material.setValue("leanX", 0.36);
+    const leant = tank.again(camera);
+    // It was level, and now it is lower on that side.
+    expect(Math.abs(top(straight, -9.0) - top(straight, 9.0)) < 0.5).toBe(true);
+    expect(top(leant, -9.0) - top(leant, 9.0) > 1.7).toBe(true);
+    tank.material.setValue("leanX", 0.0);
+    const { x, y, z } = tank.it.forces(time);
+    tank.material.setValue("force", { x, y, z, w: 1.0 });
+    const open = tank.again(camera);
+    // It is brighter then: its bell, which the arms don't reach.
+    const high = Math.round(8.0 * metre) as i64;
+    const bells = (pixels: readonly u8[]): f64 => sum(pixels.slice(0, high * size * 4));
+    expect(bells(open) > bells(straight) * 1.02).toBe(true);
+    expect(inner(open) < inner(straight) * 0.9).toBe(true);
+  });
+
+  withGpu("leans less the lower it hangs", () => {
+    const size: i64 = 400;
+    const tank = new Tank(size, jelly(), (kind, _) => kind === (Kind.Arm as i64));
+    const at = tank.it.place(60.0) + vec3(0.0, -20.0, 0.0);
+    const camera = new Camera({ position: at + vec3(0.0, 0.0, 100.0), lookAt: at, height: 50.0 });
+    // Where the ends are on the whole, from the left, in metres.
+    const ends = (pixels: readonly u8[]): f64 => {
+      let [all, right] = [0.0, 0.0];
+      // From 14 to 22 metres under its middle.
+      for (let i = 152 * size; i < 216 * size; i++) {
+        const light = pixels[i * 4 + 1] as f64;
+        all += light;
+        right += light * ((i % size) as f64);
+      }
+      return right / all * 50.0 / (size as f64);
+    };
+    const straight = ends(tank.picture(60.0, camera));
+    tank.material.setValue("leanX", 0.36);
+    const moved = Math.abs(ends(tank.again(camera)) - straight);
+    // Its arms hang 3 m over its middle: that place goes by more than a metre.
+    expect(moved > 0.3 && moved < 0.8 ? "" : `${moved} m`).toBe("");
+  });
+
+  withGpu("goes from cyan to magenta and back", () => {
+    const tank = new Tank(200);
+    const share = Array.from({ length: 11 }, (_, i) => {
+      const time = 21.0 + (i as f64) * 2.1;
+      const at = tank.it.place(time) + vec3(0.0, 4.0, 0.0);
+      const pixels = tank.picture(time, lens(at + vec3(0.0, 0.0, 85.0), at, 20.0));
+      return sum(pixels, 0) / sum(pixels, 1);
+    });
+    const most = share.indexOf(Math.max(...share));
+    expect(share[0] < 1.0 && share[10] < 1.0 && share[most] > 1.3).toBe(true);
+    expect(most > 3 && most < 9).toBe(true);
+  });
+
+  withGpu("never enters a house or a tower", () => {
+    const size: i64 = 800;
+    const metres = 80.0;
+    const tank = new Tank(size);
+    // It is as curious as it gets, and its arms are open.
+    for (let i = 0; i < 80; i++) {
+      tank.it.notice((i + 1) * 0.1, vec3(0.0, 40.0, -70.0), vec3(0.0, 0.0, -1.0));
+    }
+    expect(tank.it.curious).toBe(1.0);
+    const middle = vec3(0.0, 0.0, -100.0);
+    let [inside, seen]: [i64, i64] = [0, 0];
+    const blocks: Block[] = [...houses(), ...TOWERS];
+    for (const b of blocks) {
+      const [x0, z0, x1, z1, high] = b;
+      const times = nearest(b);
+      if (away(Ghost.way(times[0]), b) > 40.0) {
+        continue;
+      }
+      // From above, without perspective, only what is lower than its roof.
+      const camera = new Camera({
+        position: vec3(middle.x, high, middle.z),
+        // Down, and the picture's top is -z.
+        rotation: Quat.fromAxisAngle(vec3(1.0, 0.0, 0.0), -Math.PI * 0.5),
+        height: metres,
+        near: 0.0,
+        far: high,
+      });
+      const pixel = metres / (size as f64);
+      const place = (x: f64): i64 =>
+        Math.min(Math.max(Math.round((x + metres * 0.5) / pixel), 0.0), size as f64) as i64;
+      const [left, right] = [place(x0 - middle.x), place(x1 - middle.x)];
+      const [top, bottom] = [place(z0 - middle.z), place(z1 - middle.z)];
+      for (const t of times) {
+        const pixels = tank.picture(t, camera);
+        seen += lit(pixels) > 500 ? 1 : 0;
+        for (let y = top; y < bottom; y++) {
+          for (let x = left; x < right; x++) {
+            inside += (pixels[(y * size + x) * 4 + 1] as i64) > 8 ? 1 : 0;
+          }
+        }
+      }
+    }
+    expect(seen > 20).toBe(true);
+    expect(inside).toBe(0);
+  });
+
+  withGpu("is whole at the edge of the picture", () => {
+    // One that is never left out.
+    const [ours, always] = [new Tank(120), new Tank(120, jelly(1e6))];
+    let edges = 0;
+    for (let i = 0; i < 60; i++) {
+      const time = 20.0 + (i as f64) * 1.7;
+      const at = Ghost.way(time) + vec3(0.0, -16.0, 0.0);
+      // Out of the picture on each side by turns, a little more each time.
+      const off = (i % 4 < 2 ? 22.0 : 34.0) + Math.floor(i / 4.0);
+      const side =
+        [vec3(1.0, 0.0, 0.0), vec3(-1.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0), vec3(0.0, -1.0, 0.0)][i %
+          4];
+      const to = at + side * off;
+      const camera = new Camera({ position: to + vec3(0.0, 0.0, 100.0), lookAt: to, height: 40.0 });
+      const [a, b] = [ours.picture(time, camera), always.picture(time, camera)];
+      expect(same(a, b)).toBe(true);
+      const n = lit(b);
+      edges += n > 0 && n < 400 ? 1 : 0;
+    }
+    expect(edges > 15).toBe(true);
+  });
+});

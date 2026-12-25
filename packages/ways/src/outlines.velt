@@ -1,0 +1,465 @@
+// ways (internal): `Outlines`, the lines around the regions of a tile, straightened.
+//
+// A line is made once for the two regions that share it, so nothing opens between them. At a wall it only moves into the
+// ground. Where straightened lines would cross each other, they go along their cells there. All its corners are corners of
+// cells, and all is asked in whole numbers.
+
+import { Cells, SIDES, TILE } from "./cells";
+
+/** What is on the other side of a line, when it is no region: a wall, or the next tile on side `OUT - n`. */
+export const WALL: i32 = -1;
+const OUT: i32 = -2;
+
+/** A corner of cells, counted from the tile's own first one. */
+export struct Corner {
+  readonly x: i32;
+  readonly z: i32;
+}
+
+/** One line: its points from `from` up to, not including, `to` in `points`; and what is on its right. */
+struct Line {
+  readonly from: i32;
+  readonly to: i32;
+  readonly other: i32;
+}
+
+/** Twice the area of the triangle, over 0 when `c` is to the left of the way from `a` to `b`. */
+export function turn(a: Corner, b: Corner, c: Corner): i64 {
+  return ((b.x - a.x) as i64) * ((c.z - a.z) as i64) - ((b.z - a.z) as i64) * ((c.x - a.x) as i64);
+}
+
+/** Whether `p`, on the line through `a` and `b`, is between them or one of them. */
+export function amid(a: Corner, b: Corner, p: Corner): bool {
+  return (p.x >= a.x && p.x <= b.x || p.x <= a.x && p.x >= b.x) &&
+    (p.z >= a.z && p.z <= b.z || p.z <= a.z && p.z >= b.z);
+}
+
+export function same(a: Corner, b: Corner): bool {
+  return a.x === b.x && a.z === b.z;
+}
+
+/** Whether two sides of outlines meet elsewhere than with their ends. */
+export function crosses(a: Corner, b: Corner, c: Corner, d: Corner): bool {
+  const abc = turn(a, b, c);
+  const abd = turn(a, b, d);
+  const cda = turn(c, d, a);
+  const cdb = turn(c, d, b);
+  if ((abc > 0 && abd < 0 || abc < 0 && abd > 0) && (cda > 0 && cdb < 0 || cda < 0 && cdb > 0)) {
+    return true;
+  }
+  // An end of one on the other, unless it is an end of that as well.
+  return abc === 0 && amid(a, b, c) && !same(a, c) && !same(b, c) ||
+    abd === 0 && amid(a, b, d) && !same(a, d) && !same(b, d) ||
+    cda === 0 && amid(c, d, a) && !same(c, a) && !same(d, a) ||
+    cdb === 0 && amid(c, d, b) && !same(c, b) && !same(d, b) ||
+    same(a, c) && same(b, d) ||
+    same(a, d) && same(b, c);
+}
+
+export class Outlines {
+  readonly #cells: Cells;
+  readonly points: Corner[] = [];
+  /** Which of the points are left. */
+  readonly #kept: bool[] = [];
+  readonly lines: Line[] = [];
+  /** The lines around the regions, one ring after the other, as twice the line's row, and one more: backwards. */
+  readonly ring: i32[] = [];
+  /** Where each ring begins in `ring`, and its region. */
+  readonly rings: i32[] = [];
+  readonly regionOf: i32[] = [];
+  /** For each side of each piece: the line that begins there, as in `ring`, or -1; and whether a ring was there. */
+  readonly #begins: i32[] = [];
+  readonly #been: bool[] = [];
+
+  // The ring that is walked: the pieces' sides, where each begins, and whether a line ends there.
+  readonly #sides: i32[] = [];
+  readonly #corners: Corner[] = [];
+  readonly #ends: bool[] = [];
+  /** Stretches that are yet to be straightened. */
+  readonly #left: i32[] = [];
+  readonly #right: i32[] = [];
+  /** The sides of the regions' outlines that were straightened: line and first point, second point. */
+  readonly #sideLine: i32[] = [];
+  readonly #sideA: i32[] = [];
+  readonly #sideB: i32[] = [];
+
+  constructor(cells: Cells) {
+    this.#cells = cells;
+  }
+
+  run(): void {
+    this.points.length = 0;
+    this.#kept.length = 0;
+    this.lines.length = 0;
+    this.ring.length = 0;
+    this.rings.length = 0;
+    this.regionOf.length = 0;
+    const cells = this.#cells;
+    while (this.#been.length < cells.beside.length) {
+      this.#begins.push(-1);
+      this.#been.push(false);
+    }
+    this.#begins.fill(-1);
+    this.#been.fill(false);
+    const { first, next } = cells.columns;
+    // Region by region wouldn't help: whichever has a line first makes it.
+    for (let j = cells.margin; j < cells.margin + TILE; j++) {
+      for (let i = cells.margin; i < cells.margin + TILE; i++) {
+        for (let s = first[j * cells.across + i]; s >= 0; s = next[s]) {
+          for (let d: i32 = 0; d < SIDES; d++) {
+            if (
+              cells.region[s] >= 0 &&
+              !this.#been[s * SIDES + d] &&
+              this.#other(s, d) !== cells.region[s]
+            ) {
+              this.#walk(s, d);
+            }
+          }
+        }
+      }
+    }
+    this.rings.push(this.ring.length as i32);
+    for (let l: i64 = 0; l < (this.lines.length as i64); l++) {
+      this.#straighten(this.lines[l]);
+    }
+    // Each time some points come back, so it ends: at the latest with the cells' own outlines, which never cross.
+    while (this.#untangle()) {}
+  }
+
+  /** What is on side `d` of piece `s`: a region, a wall or the next tile. */
+  #other(s: i32, d: i32): i32 {
+    const cells = this.#cells;
+    const t = cells.beside[s * SIDES + d];
+    return cells.ground(t) ? this.#label(t) : WALL;
+  }
+
+  /** The region of ground `t`, or the tile it is in. */
+  #label(t: i32): i32 {
+    const cells = this.#cells;
+    if (cells.region[t] >= 0) {
+      return cells.region[t];
+    }
+    const x = cells.cellOf[t] % cells.across - cells.margin;
+    const z = cells.cellOf[t] / cells.across - cells.margin;
+    return OUT - (x >= TILE ? 0 : x < 0 ? 2 : z >= TILE ? 1 : 3);
+  }
+
+  /** Walks around a region, which stays to the left, from side `d` of piece `s`. */
+  #walk(s: i32, d: i32): void {
+    const cells = this.#cells;
+    const [sides, corners, ends] = [this.#sides, this.#corners, this.#ends];
+    sides.length = 0;
+    corners.length = 0;
+    ends.length = 0;
+    const region = cells.region[s];
+    let t = s;
+    let e = d;
+    do {
+      this.#been[t * SIDES + e] = true;
+      sides.push(t * SIDES + e);
+      const x = cells.cellOf[t] % cells.across - cells.margin;
+      const z = cells.cellOf[t] / cells.across - cells.margin;
+      // Where side `e` ends, with the cell to its left.
+      corners.push({ x: e === 0 || e === 3 ? x + 1 : x, z: e === 0 || e === 1 ? z + 1 : z });
+      ends.push(this.#meets(t, e));
+      e = (e + 1) % SIDES;
+      while (this.#other(t, e) === region) {
+        t = cells.beside[t * SIDES + e];
+        e = (e + 3) % SIDES;
+      }
+    } while (t !== s || e !== d);
+    this.regionOf.push(region);
+    this.rings.push(this.ring.length as i32);
+    this.#part();
+  }
+
+  /** Whether more than two sides of outlines meet where side `d` of `s` ends: every line ends there. */
+  #meets(s: i32, d: i32): bool {
+    // Around that corner, first one way as far as there is ground, then the other: so all who are around it say the same.
+    let count = 0;
+    let t = s;
+    let e = (d + 1) % SIDES;
+    let seen = 0;
+    while (seen < 4) {
+      const u = this.#cells.beside[t * SIDES + e];
+      seen += 1;
+      if (!this.#cells.ground(u)) {
+        count += 1;
+        break;
+      }
+      count += this.#label(u) !== this.#label(t) ? 1 : 0;
+      t = u;
+      e = (e + 3) % SIDES;
+    }
+    t = s;
+    e = d;
+    while (seen < 4) {
+      const u = this.#cells.beside[t * SIDES + e];
+      seen += 1;
+      if (!this.#cells.ground(u)) {
+        count += 1;
+        break;
+      }
+      count += this.#label(u) !== this.#label(t) ? 1 : 0;
+      t = u;
+      e = (e + 1) % SIDES;
+    }
+    return count > 2;
+  }
+
+  /** Parts the ring that was walked into lines. */
+  #part(): void {
+    const [sides, corners, ends] = [this.#sides, this.#corners, this.#ends];
+    const n = sides.length as i64;
+    let begin: i64 = -1;
+    for (let i: i64 = 0; i < n && begin < 0; i++) {
+      begin = ends[i] ? i : -1;
+    }
+    if (begin < 0) {
+      // One line all around: two corners that both who share it find are its ends.
+      let least: i64 = 0;
+      let most: i64 = 0;
+      for (let i: i64 = 1; i < n; i++) {
+        least = before(corners[i], corners[least]) ? i : least;
+        most = before(corners[most], corners[i]) ? i : most;
+      }
+      ends[least] = true;
+      ends[most] = true;
+      begin = least;
+    }
+    let from = begin;
+    for (let k: i64 = 1; k <= n; k++) {
+      const i = (begin + k) % n;
+      if (ends[i]) {
+        this.#line(from, i);
+        from = i;
+      }
+    }
+  }
+
+  /** The line from where side `from` of the ring ends to where side `to` does. */
+  #line(from: i64, to: i64): void {
+    const [sides, corners] = [this.#sides, this.#corners];
+    const n = sides.length as i64;
+    const first = sides[(from + 1) % n];
+    const known = this.#begins[first];
+    if (known >= 0) {
+      this.ring.push(known);
+      return;
+    }
+    const start = this.points.length as i32;
+    let i = from;
+    do {
+      this.points.push(corners[i]);
+      this.#kept.push(false);
+      i = (i + 1) % n;
+    } while (i !== to);
+    this.points.push(corners[to]);
+    this.#kept.push(false);
+    const other = this.#other(first / SIDES, first % SIDES);
+    const row = this.lines.length as i32;
+    this.lines.push({ from: start, to: this.points.length as i32, other });
+    this.ring.push(row * 2);
+    if (other >= 0) {
+      // Who is on the other side comes from its end.
+      const last = sides[to];
+      const across = this.#cells.beside[last];
+      this.#begins[across * SIDES + (last % SIDES + 2) % SIDES] = row * 2 + 1;
+    }
+  }
+
+  #straighten(line: Line): void {
+    const { from, to, other } = line;
+    const kept = this.#kept;
+    kept[from] = true;
+    kept[to - 1] = true;
+    if (other <= OUT) {
+      return;
+    }
+    // From end to end first; where that is too far off, by way of the point that is farthest from it.
+    const [left, right] = [this.#left, this.#right];
+    left.length = 0;
+    right.length = 0;
+    left.push(from);
+    right.push(to - 1);
+    while (left.length > 0) {
+      const a = left.pop() ?? 0;
+      const b = right.pop() ?? 0;
+      const k = this.#farthest(a, b, other === WALL);
+      if (k > a) {
+        kept[k] = true;
+        left.push(a, k);
+        right.push(k, b);
+      }
+    }
+  }
+
+  /**
+   * The point between two through which the outline has to go, or -1: it may go straight from `i` to `j`. All points between
+   * must be within a cell and a half of that, as the ends of a slanted line may be a cell off already; at a wall also to its
+   * right: it only moves into the ground.
+   */
+  #farthest(i: i32, j: i32, wall: bool): i32 {
+    const points = this.points;
+    const a = points[i];
+    const b = points[j];
+    const x = (b.x - a.x) as i64;
+    const z = (b.z - a.z) as i64;
+    const long = x * x + z * z;
+    let best: i32 = -1;
+    if (long === 0) {
+      let far: i64 = 0;
+      for (let k = i + 1; k < j; k++) {
+        const p = points[k];
+        const off =
+          ((p.x - a.x) as i64) * ((p.x - a.x) as i64) + ((p.z - a.z) as i64) * ((p.z - a.z) as i64);
+        best = off > far ? k : best;
+        far = off > far ? off : far;
+      }
+      return best;
+    }
+    let right: i64 = 0;
+    let left: i64 = 0;
+    let atRight: i32 = -1;
+    let atLeft: i32 = -1;
+    for (let k = i + 1; k < j; k++) {
+      const off = turn(a, b, points[k]);
+      if (off > left) {
+        left = off;
+        atLeft = k;
+      } else if (-off > right) {
+        right = -off;
+        atRight = k;
+      }
+    }
+    if (wall) {
+      if (right * right * 4 > long * 9) {
+        return atRight;
+      }
+      return atLeft;
+    }
+    best = left > right ? atLeft : atRight;
+    const most = left > right ? left : right;
+    return most * most * 4 > long * 9 ? best : -1;
+  }
+
+  /** Brings back the points of sides that cross others of the same region's outline. False: there was nothing to do. */
+  #untangle(): bool {
+    let any = false;
+    const count = this.regionOf.length as i64;
+    let done: i32 = -1;
+    for (let r: i64 = 0; r < count; r++) {
+      const region = this.regionOf[r];
+      if (region <= done) {
+        continue;
+      }
+      done = region;
+      this.#sideLine.length = 0;
+      this.#sideA.length = 0;
+      this.#sideB.length = 0;
+      for (let q = r; q < count; q++) {
+        if (this.regionOf[q] === region) {
+          this.#gather(q);
+        }
+      }
+      any = this.#compare() || any;
+    }
+    return any;
+  }
+
+  /** The sides of ring `r`. */
+  #gather(r: i64): void {
+    for (let i = this.rings[r]; i < this.rings[r + 1]; i++) {
+      const row = this.ring[i] / 2;
+      const { from, to } = this.lines[row];
+      let a = from;
+      for (let k = from + 1; k < to; k++) {
+        if (this.#kept[k]) {
+          this.#sideLine.push(row);
+          this.#sideA.push(a);
+          this.#sideB.push(k);
+          a = k;
+        }
+      }
+    }
+  }
+
+  #compare(): bool {
+    const [first, second, points] = [this.#sideA, this.#sideB, this.points];
+    const n = first.length as i64;
+    let any = false;
+    for (let i: i64 = 0; i < n; i++) {
+      const [a, b] = [points[first[i]], points[second[i]]];
+      const lowX = Math.min(a.x, b.x);
+      const highX = Math.max(a.x, b.x);
+      const lowZ = Math.min(a.z, b.z);
+      const highZ = Math.max(a.z, b.z);
+      for (let j = i + 1; j < n; j++) {
+        const [c, d] = [points[first[j]], points[second[j]]];
+        const away =
+          c.x < lowX && d.x < lowX ||
+          c.x > highX && d.x > highX ||
+          c.z < lowZ && d.z < lowZ ||
+          c.z > highZ && d.z > highZ;
+        if (!away && crosses(a, b, c, d)) {
+          any = this.#restore(first[i], second[i]) || any;
+          any = this.#restore(first[j], second[j]) || any;
+        }
+      }
+    }
+    return any;
+  }
+
+  /** The points between two come back. False: there was none. */
+  #restore(from: i32, to: i32): bool {
+    let any = false;
+    for (let k = from + 1; k < to; k++) {
+      any = any || !this.#kept[k];
+      this.#kept[k] = true;
+    }
+    return any;
+  }
+
+  /**
+   * Writes the corners of ring `r` into `into`, and beside each in `tags` the side that begins there: the line's row times
+   * 65536 and the number of its point, the same for both regions of a line.
+   */
+  read(r: i64, into: Corner[], tags: i64[]): void {
+    for (let i = this.rings[r]; i < this.rings[r + 1]; i++) {
+      const code = this.ring[i];
+      const { from, to } = this.lines[code / 2];
+      const row = ((code / 2) as i64) * 65536;
+      if (code % 2 === 0) {
+        for (let k = from; k < to - 1; k++) {
+          if (this.#kept[k]) {
+            into.push(this.points[k]);
+            tags.push(row + ((k - from) as i64));
+          }
+        }
+        continue;
+      }
+      let last = to - 1;
+      for (let k = to - 2; k >= from; k--) {
+        if (this.#kept[k]) {
+          into.push(this.points[last]);
+          tags.push(row + ((k - from) as i64));
+          last = k;
+        }
+      }
+    }
+  }
+
+  /** What is on the other side of a side with this tag, when it isn't this tile's: `WALL`, or its number less `OUT`. */
+  beyond(tag: i64): i32 {
+    return this.lines[tag / 65536].other;
+  }
+}
+
+function before(a: Corner, b: Corner): bool {
+  return a.x < b.x || a.x === b.x && a.z < b.z;
+}
+
+/** On which side of the tile what a line's `other` says is, or -1: nowhere. */
+export function sideOf(other: i32): i32 {
+  return other <= OUT ? OUT - other : -1;
+}

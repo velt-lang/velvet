@@ -4,6 +4,7 @@ import { component, Define } from "./component";
 import { elements, Place, ScrollBlock } from "./element";
 import { NONE } from "velvet-layout";
 import { Columns } from "./columns";
+import { Handler } from "./event";
 import { Element } from "./jsx-runtime";
 import { Body, sourceOf } from "./list";
 import { Ref, ref, Told, UiElement } from "./ref";
@@ -23,6 +24,8 @@ export type DataGridColumn<T> = {
   /** Of its cells; its width is the column's. */
   style?: Style;
   head?: () => Element;
+  /** The whole box of the head in place of a plain one: one element, no component, with `style` and the column's `key`. */
+  renderHead?: (style: Style) => Element;
 };
 
 /** What there is of a grid, as of the last frame. */
@@ -40,6 +43,17 @@ export class DataGridHandle {
 
   constructor(rows: Rows, columns: Columns) {
     [this.#rows, this.#columns] = [rows, columns];
+  }
+
+  /** Scrolls down or up to a row, and stays where it is across. */
+  scrollToRow(row: i64, options: { align?: ScrollBlock } = {}): void {
+    this.#rows.goTo(row, options.align ?? "nearest");
+  }
+
+  /** Scrolls across to a column, one that isn't fixed; before the first and after the last is as far as it goes. */
+  scrollToColumn(column: i64, options: { align?: ScrollBlock } = {}): void {
+    this.#columns.goTo(column < 0 ? 0 : column, options.align ?? "nearest");
+    elements.dirty = true;
   }
 
   /** Scrolls to a cell, whether it exists or not, in the next frame. As little as possible when `align` isn't said. */
@@ -76,6 +90,26 @@ export type DataGridProps<T> = {
   fixedStyle?: Style;
   /** Of the row of heads. */
   headStyle?: Style;
+  /**
+   * The box of a row, or of the heads, in place of a plain one: `<view style={style} …>{cells}</view>`, one element with all of
+   * `style`, for a row that can be pressed or looks chosen.
+   */
+  renderRow?: (item: T, row: i64, cells: Element, style: Style) => Element;
+  renderHeads?: (cells: Element, style: Style) => Element;
+  /** The same for the box of a row's fixed cells: it hides what goes under it, so it has to look chosen by itself. */
+  renderFixed?: (item: T, row: i64, cells: Element, style: Style) => Element;
+  /** Its box takes the focus and hears keys; `activeItem` is the row or cell that is meant while it has the focus. */
+  focusable?: bool;
+  activeItem?: Ref<UiElement>;
+  onKey?: Handler;
+  onFocusIn?: Handler;
+  onFocusOut?: Handler;
+  /** Several of its rows may be chosen. */
+  multiple?: bool;
+  /** More is on its way. */
+  busy?: bool;
+  /** What stands under the heads while there are no rows. */
+  empty?: () => Element;
   /** The grid's box. It needs a size: its own, or by `grow` or its parent. */
   style?: Style;
   label?: string;
@@ -89,6 +123,9 @@ class Across {
   readonly head: ((column: i64) => Element) | null;
   readonly cell: (row: i64, column: i64) => Element;
   readonly high: (row: i64) => f64;
+  readonly line: ((row: i64, cells: Element, style: Style) => Element) | null;
+  readonly top: ((cells: Element, style: Style) => Element) | null;
+  readonly fast: ((row: i64, cells: Element, style: Style) => Element) | null;
   /** Of a row, of the box of its fixed cells, and of the row of heads. */
   readonly row: Style;
   readonly stays: Style;
@@ -100,9 +137,13 @@ class Across {
     head: ((column: i64) => Element) | null,
     cell: (row: i64, column: i64) => Element,
     high: (row: i64) => f64,
+    line: ((row: i64, cells: Element, style: Style) => Element) | null,
+    top: ((cells: Element, style: Style) => Element) | null,
+    fast: ((row: i64, cells: Element, style: Style) => Element) | null,
     looks: [Style, Style, Style],
   ) {
     [this.widths, this.fixed, this.head, this.cell, this.high] = [widths, fixed, head, cell, high];
+    [this.line, this.top, this.fast] = [line, top, fast];
     [this.row, this.stays, this.heads] = looks;
   }
 }
@@ -118,11 +159,15 @@ function boxOf(style: Style | undefined, width: f64): Style {
 export function DataGrid<T>(p: DataGridProps<T>): Element {
   const [items, columns, size] = [p.items, p.columns, p.itemSize];
   const boxes = columns.map((c) => boxOf(c.style, c.width));
-  const head = (column: i64): Element => (
-    <view key={columns[column].key} style={boxes[column]}>
-      {columns[column].head?.()}
-    </view>
-  );
+  const head = (column: i64): Element => {
+    const [c, style] = [columns[column], boxes[column]];
+    const whole = c.renderHead;
+    return whole !== undefined ? whole(style) : (
+      <view key={c.key} style={style}>
+        {c.head?.()}
+      </view>
+    );
+  };
   const cell = (row: i64, column: i64): Element => {
     const c = columns[column];
     const text = c.text;
@@ -136,12 +181,16 @@ export function DataGrid<T>(p: DataGridProps<T>): Element {
       </view>
     );
   };
+  const [drawn, fixed] = [p.renderRow, p.renderFixed];
   const across = new Across(
     columns.map((c) => c.width),
     p.fixed ?? 0,
-    columns.some((c) => c.head !== undefined) ? head : null,
+    columns.some((c) => c.head !== undefined || c.renderHead !== undefined) ? head : null,
     cell,
     (row) => typeof size === "number" ? size : size(items[row], row),
+    drawn === undefined ? null : (row, cells, style) => drawn(items[row], row, cells, style),
+    p.renderHeads ?? null,
+    fixed === undefined ? null : (row, cells, style) => fixed(items[row], row, cells, style),
     [
       over(PLAIN_ROW, p.rowStyle),
       over(over(PLAIN_ROW, p.fixedStyle), { sticks: "left" }),
@@ -155,6 +204,14 @@ export function DataGrid<T>(p: DataGridProps<T>): Element {
       across={across}
       style={p.style ?? NOTHING}
       label={p.label}
+      focusable={p.focusable}
+      activeItem={p.activeItem}
+      multiple={p.multiple}
+      busy={p.busy}
+      empty={p.empty ?? null}
+      onKey={p.onKey}
+      onFocusIn={p.onFocusIn}
+      onFocusOut={p.onFocusOut}
       ref={p.ref}
     />
   );
@@ -167,6 +224,14 @@ const Gridded = component<{
   across: Across;
   style: Style;
   label: string | undefined;
+  focusable: bool | undefined;
+  activeItem: Ref<UiElement> | undefined;
+  multiple: bool | undefined;
+  busy: bool | undefined;
+  empty: (() => Element) | null;
+  onKey: Handler | undefined;
+  onFocusIn: Handler | undefined;
+  onFocusOut: Handler | undefined;
 } & Define.Expose<DataGridHandle>>(({ props, onMounted, onUnmounted, expose }) => {
   const [rows, columns] = [new Rows(), new Columns()];
   const [box, body] = [ref<UiElement>(), ref<UiElement>()];
@@ -205,12 +270,20 @@ const Gridded = component<{
         role="grid"
         count={source.count}
         label={props.label}
+        focusable={props.focusable}
+        activeItem={props.activeItem}
+        multiple={props.multiple}
+        busy={props.busy}
+        onKey={props.onKey}
+        onFocusIn={props.onFocusIn}
+        onFocusOut={props.onFocusOut}
         style={over(props.style, { scroll: "both" })}
       >
-        <view style={{ width: columns.total, shrink: 0.0 }}>
+        <view style={{ width: columns.total, minWidth: "100%", shrink: 0.0 }}>
           {across.head !== null && <Heads across={across} columns={columns} />}
           <Body rows={rows} source={source} place={body} />
         </view>
+        {source.count === 0 && props.empty?.()}
       </view>
     );
   };
@@ -266,7 +339,7 @@ function around(id: i32): i32 {
  */
 function memberOf(rows: Rows, columns: Columns, id: i32): Member | null {
   const [styles, count] = [elements.style, columns.count];
-  const row = rows.rowOf(id);
+  const row = rows.rowOf(around(id));
   if (row >= 0 || styles[id].sticks === "top") {
     return { role: "row", index: row < 0 ? null : row, count };
   }
@@ -294,7 +367,12 @@ function widest(place: Place): f64 {
   return t.width[root];
 }
 
-function line(columns: Columns, stays: Style, cell: (column: i64) => Element): Element {
+/** The cells of a line that are there. `fast`: draws the box of the fixed ones. */
+function line(
+  columns: Columns,
+  cell: (column: i64) => Element,
+  fast: (cells: Element) => Element,
+): Element {
   const _ = columns.version.value;
   const fixed: Element[] = [];
   for (let c: i64 = 0; c < columns.fixed; c++) {
@@ -303,7 +381,7 @@ function line(columns: Columns, stays: Style, cell: (column: i64) => Element): E
   let rooms: i64 = 0;
   return (
     <>
-      {fixed.length > 0 && <view style={stays}>{fixed}</view>}
+      {fixed.length > 0 && fast(<>{fixed}</>)}
       {columns.parts.map((p) => {
         if (p.row < 0) {
           rooms += 1;
@@ -317,22 +395,24 @@ function line(columns: Columns, stays: Style, cell: (column: i64) => Element): E
 
 const Heads = component<{ across: Across; columns: Columns }>(
   ({ props }) => () => {
-    const head = props.across.head;
-    return (
-      <view style={props.across.heads}>
-        {head !== null && line(props.columns, props.across.stays, head)}
-      </view>
-    );
+    const { head, heads, stays, top } = props.across;
+    const cells =
+      head === null ? null : line(props.columns, head, (c) => <view style={stays}>{c}</view>);
+    return top === null ? <view style={heads}>{cells}</view> : top(cells, heads);
   },
 );
 
 const Cells = component<{ across: Across; columns: Columns; row: i64 }>(
   ({ props }) => () => {
     const [across, row] = [props.across, props.row];
-    return (
-      <view style={over(across.row, { height: across.high(row) })}>
-        {line(props.columns, across.stays, (column) => across.cell(row, column))}
-      </view>
+    const [fast, stays] = [across.fast, across.stays];
+    const cells = line(
+      props.columns,
+      (column) => across.cell(row, column),
+      (c) => fast === null ? <view style={stays}>{c}</view> : fast(row, c, stays),
     );
+    const style = over(across.row, { height: across.high(row) });
+    const drawn = across.line;
+    return drawn === null ? <view style={style}>{cells}</view> : drawn(row, cells, style);
   },
 );

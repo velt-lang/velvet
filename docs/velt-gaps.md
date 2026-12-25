@@ -6,18 +6,20 @@ All of it, in order of weight and with what is no gap, is in the tracking issue 
 
 | Gap | What we do | Filed |
 |---|---|---|
+| `{ ...ROUND, duration: 4.0 }`, given to a function, where `ROUND` is a constant of the module with a `"linear" as const` in it: `velt check` of core's tests takes 154 s of processor time instead of 59, and warns of a `catch` in another file because of "mismatched types" here. A small program doesn't show it. | Write the fields out (core's `unseen.velt`). | not yet |
 | JSX passes by the overloads of a function and takes the types of its implementation; a call takes them. | Components of their own: `MultiSelect` and `MultiCombobox` beside `Select` and `Combobox`. | velt #6455 |
 | JSX refuses a component whose props are a union; a call takes it. | The same: `MultiSelect`, `MultiCombobox`. | velt #6456 |
 | A component whose model is a pair, `Define.Model<[f64, f64]>`, makes every other control of the program take more memory: a checkbox that is drawn again 157 blocks in place of 129, a switch 374 in place of 317. | A struct: `SliderRange` of `RangeSlider`. | no small program shows it yet |
 | `let [a, b] = [0.0, 0.0]`, changed in a loop, is 3 to 4 times slower than two `let`s with Cranelift. | Two `let`s in hot code. | velt #5569 (comment) |
-| `for (const d of [a, b])` takes memory each time it is reached, in debug and with Cranelift, not with LLVM. | In code that runs in each step or picture a function called once for `a` and once for `b`. | not yet |
+| `for (const d of [a, b])` takes memory each time it is reached, in debug and with Cranelift, not with LLVM. | In code that runs in each step or picture a function called once for `a` and once for `b`. | velt #6661 |
 | `{ ...state }` of an object signal ends the program where nothing says the copy's type: "the value is not a (…) => void (it is undefined)". The type has `$set`, which isn't among the names that the signal lists. | Apps write the type: `const copy: State = { ...state, name: "b" }`. | no fault of Velt's |
 | `ForeignLoop.polls()` says how many tasks ran in a turn of the event loop, but microtasks and what stands in a `.then` aren't among them. | Each turn looks at the objects and arrays in the state, also one with only a mouse move (core's `turn.velt`): 0.1 ms for 1,000 objects. | velt #5668 |
 | A write through `any` of a value that the field's type doesn't hold (`"cc"` in `"aa" \| "bb"`) ends the program; it isn't thrown. | `attempt.velt` asks first, with `catchPanic` and the value that is there, and the component's `errorScope` gets an error with the field's name (Velt prints the panic too). | tried on 2026-12-24 with velt `ab864d8133` |
+| A task that touches a module's state (a `let`, a list or map that changes, so also a signal's `.value`) holds one lock for the whole program until its next `await`, and takes it again after each `await`, whether it still needs it or not. Long work on another thread then stops the window's. Constants, lists of them too, take no lock. | Such work gets what it needs as its input: `useAction`'s docs say so, and media's `png.velt` does. | velt #1487 |
 | No type says "struct". | `[Readonly<T>] extends [T]` holds for object types only (`SignalOf` in reactive's `signal.velt`). | velt #5165 |
-| A task that touches a module's state, a constant list among it, holds one lock for the whole program until its next `await` (Velt's `semantics.md`, "Module state"). Long work on another thread then stops the window's. | Such work touches plain numbers only at a module's top level (media's `png.velt`). | velt #1487 |
 | A package can't ship a prebuilt library. | wgpu is opened with `dlopen`. | velt #2473 |
 | A closure turned into `any` that changes what it captured is refused ("closure modifies captured") as soon as a promise anywhere in the program brings a value from another thread in which there may be an `any`: an `Error` has one, its `cause`. | What such a promise gives is plain data: scene3d decodes images into `Decoded \| string`, not `Error` (`gltf/materials.velt`). | not yet |
+| A function of a generic type that goes to another thread by `spawn` or `shared` makes the compiler refuse closures that never do ("this closure modifies captured …, so it must stay on the task that created it"), all over the program. So does a `spawn` whose promise is what a `useData` waits for: other async closures are refused then, in core's tests. `velt check` passes; `velt build` and `velt test` say it. | Core takes no function of an app's to another thread. In a `useAction` an app's own `spawn` of an async function with plain data does no such harm (core's `action.velt`). | told Velt |
 | "This closure modifies captured … it is sent on a channel here", for closures that no thread but the first ever sees, once a program awaits certain promises: `exists(…)`, or one of its own that brings an object with functions somewhere in it. It depends on the types of the whole program, so an edit elsewhere brings it or takes it away. `velt check` passes; `velt test` and `velt build` say it. | `existsSync` in scene3d's `gltf.velt`; `loadInto`, whose promise brings nothing, for canvas3d's `<model>`. On Windows `openWrite` is such a promise too, with Velt `15aca88c98` as before: golden and Hearth's tests write with `writeFileSync`. | told Velt |
 | A cast from `any` to a class with a type argument is exact (a `Signal<f64>` is no `Signal<Vec3 \| f64>`); its fields can be read through `any`. | An attribute of canvas3d takes a signal of one type only: `Bind<Vec3> \| f64`. | velt #924 |
 | The `constructor` of a std error such as `IoError` can't be read through `any`: "not supported yet". The walk over what the signals hold does that, so an error in a signal ends the program at the next turn. | No `Error` in a signal: canvas3d's `<model>` keeps a count there, and the error in a field. | velt #926 |
@@ -26,13 +28,8 @@ All of it, in order of weight and with what is no gap, is in the tracking issue 
 | `velt check` of a whole package says that a constant "is read before its initializer runs", in modules that `src/lib.velt` doesn't reach: it takes those by name, not after what they import. Programs start in the right order. Seen in `packages/heapcount`. | Nothing: it is to be passed over there. `velt check <file>` is right. | velt #6346 |
 | A closure that changes an object it captured, by a method of that object, takes a block of memory more when it is made (since velt #5962). A checkbox and a switch of the kit take six to seven blocks more for that. | Nothing: `packages/heapcount/tests/controls.test.velt` allows them, and its limits come down again with the mend. | velt #6408, mended by velt #6431 (in review) |
 | A method that takes a `NativeHandle`, reached through `any`, ends the compiler: "ICE: expected a function definition". Since 15aca88c98 that is also so where a function in an `any` gives an object of that class, or one that leads to it, and is called: a component's prop `deck: () => Deck`, whose mixer leads to `Group.numberIn`. | Such an object is no prop, and no prop gives it: the component is made for it (`playerOf(deck)` in `apps/player/src/player.velt`). | being mended in Velt, no number yet |
-
-Since closures keep what they captured when their type is converted (velt #5596), `useData` can come nearer to SignalX, in
-core's `data.velt`:
-- A key is text only. SignalX's may be a tuple too, `useData(() => ["user", id], ([, id]) => …)`, with the key's
-  type inferred: `useData<T, K>(key: () => K | Falsy, fetch: (key: K, …) => …)`. Velt takes `["user", id]` for an array of
-  a union, not for a tuple, unless the function says what it gives: `(): [string, i64] => ["user", id]`.
-- `match` gives an `Element`; in SignalX it gives what its arms give, `match<R>(arms: MatchArms<T, R>): R | undefined`.
+| What more is in a program can change how the rest of it is compiled: which small functions are put inline, and with that how often it takes memory. With the kit's `Table`, on a page without one, each control took two blocks more to be drawn again (`packages/heapcount/tests/controls.test.velt`: a checkbox 131 for 129). Another type in it took them away, and `TreeView` brought them back. | Its three limits for that are 2 higher. | no: no small program |
+| Once `forEach` is called on an `any` somewhere, and an object becomes an `any` whose type leads to a `Map` or a `Set` by names that can be read from outside, every `for … of` over any map or set in the whole program takes a block of memory, one a loop. Core always has the first: reactive's `contents.velt` reads what is in a map that way, and by `keys()`, `entries()` or `next()` it is the same; `for … of` and `Array.from` don't take an `any`. For the second a public getter from `Stage` to a `Map` was enough, and so was a component's prop that is a function with a `Set` as its parameter, which nobody need call. In the same programs an object written out as a field of another in a call, `begin({ clear: { r, g, b, a } })`, can be on the heap too: found by a debugger, the reason isn't known. | What scrolls is a list beside its map (`Scrollers`), as each picture and `stage.due` go through it; scene3d's passes share one constant. heapcount's `with-kit` hears of the loop; the constant is ahead of need: no program here takes a block without it yet, so no test guards it. | the loops: mended by velt #6842, with the next pin |
 
 Not filed, because no small program shows it yet:
 
@@ -53,11 +50,13 @@ package, never file by file):
 
 - **A `[f64, f64]` that a function returns is on the heap** in a program that writes to one somewhere, or casts an `any`
   to a type with one in it, as core does with props (velt #5970). Code that runs in each picture returns a `struct`.
-- **A list that is taken apart at once is made on the heap in two forms**: when it is of `f64` numbers written out only,
-  set again later or not, `let [cos, sin] = [1.0, 0.0]`, and when `?:` chooses it, `const [x, y] = down ? [a, b] : [b, a]`,
-  of any type. Counted with heapcount: 100 in 100 calls in a program of its own, debug and Cranelift, 0 by LLVM; the first
-  form 200 in a program with core, debug. One variable in it, `[x, 1.0]`, or `i64` numbers, `[0 as i64, 1 as i64]`: 0. In
-  code that runs in each picture or with each move of the pointer: a line for each.
+- **A list that is taken apart at once is made on the heap in three forms**: when it is of `f64` numbers written out
+  only, set again later or not, `let [cos, sin] = [1.0, 0.0]`, when `?:` chooses it, `const [x, y] = down ? [a, b] : [b,
+  a]`, of any type, and when it is said to be an array, `const [a, b]: i64[] = [x, y]`. It cost each box six blocks and
+  more when the width of its window changed (heapcount's `width.test.velt`). Counted with heapcount: 100 in 100 calls in
+  a program of its own, debug and Cranelift, 0 by LLVM; the first form 200 in a program with core, debug. One variable
+  in it, `[x, 1.0]`, or `i64` numbers, `[0 as i64, 1 as i64]`: 0. In code that runs in each picture or with each move of
+  the pointer: a line for each.
 - **`Math.hypot(x, y)`, and each function with a rest that is empty**: once two objects anywhere in the program share one
   `f64[]`, 100 in 100 calls, debug, and 0 without that, in a program of its own; `velt build --emit vir` shows the empty
   rest go to the heap. By LLVM 0 there, but 100 in a program with core, why is open. core has `lengthOf(x, y)`; elsewhere
