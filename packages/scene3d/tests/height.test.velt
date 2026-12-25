@@ -18,6 +18,7 @@ import {
   Light,
   Material,
   MaterialOptions,
+  Quat,
   Shader,
   Sky,
   Vec3,
@@ -263,6 +264,72 @@ fn surface(s: Surface, p: Pixel, my: Values) -> Surface {
     expect(others(at(0, 0.8), flat, 0) > 50).toBe(true);
   });
 
+  it("is as deep at a flat angle however the camera is rolled", () => {
+    const [map, one] = [fields(), vec3(1.0, 1.0, 1.0)];
+    const position = vec3(0.0, -4.0, 0.7);
+    const level = new Camera({ position, lookAt: HERE });
+    for (const roll of [0.0, 20.0, 45.0, 70.0]) {
+      const rotation = level.rotation * Quat.fromAxisAngle(vec3(0.0, 0.0, 1.0), degrees(roll));
+      const camera = new Camera({ position, rotation, fov: degrees(30.0) });
+      // Three pixels of the picture deep: all of it is to be seen.
+      const flat = picture(sheet(PLAIN, 0.0, one, { map }), camera, 128);
+      const lower = picture(sheet(PLAIN, 0.06, one, { map }), camera, 128);
+      const options: MaterialOptions = { map, heightMap: solid(0, 0, 0), heightScale: 0.06 };
+      const seen = picture(sheet(PLAIN, 0.0, one, options), camera, 128);
+      const [all, left] = [others(flat, lower, 0), others(seen, lower, 0)];
+      expect(`${roll}: ${all > 300 && left * 6 < all} ${all} ${left}`).toBe(
+        `${roll}: true ${all} ${left}`,
+      );
+    }
+  });
+
+  it("shows a flat top up to its far edge", () => {
+    // Bars that are white and red on top, with grooves between them.
+    const top = (v: f64): bool => (v * 32.0) % 1.0 < 0.7;
+    const heights = image(512, Format.R8, (_, v) => [top(v) ? 1.0 : 0.0]);
+    const map = image(
+      512,
+      Format.Rgba8,
+      (_, v) => (top(v) ? [0.5, 0.0, 0.0, 1.0] : [0.0, 0.0, 0.5, 1.0]),
+    );
+    const camera = new Camera({ position: vec3(0.0, -3.0, 0.6), lookAt: HERE, fov: degrees(20.0) });
+    const one = vec3(1.0, 1.0, 1.0);
+    const flat = picture(sheet(PLAIN, 0.0, one, { map }), camera, 160);
+    const seen = picture(
+      sheet(PLAIN, 0.0, one, { map, heightMap: heights, heightScale: 0.15 }),
+      camera,
+      160,
+    );
+    // (Some of the edge is lost by the image alone, which is read smaller there and so softer.)
+    let [tops, lost] = [0, 0];
+    for (let i: i64 = 0; i < (flat.pixels.length as i64); i += 4) {
+      // Red to the last: no edge goes through this pixel.
+      if (flat.pixels[i] > 170 && flat.pixels[i + 2] < 20) {
+        tops += 1;
+        lost += seen.pixels[i + 2] > 60 ? 1 : 0;
+      }
+    }
+    expect(`${tops > 8000 && lost * 100 < tops * 8} ${lost} of ${tops}`).toBe(
+      `true ${lost} of ${tops}`,
+    );
+  });
+
+  it("leaves an own shader its names", () => {
+    const shader = new Shader({ name: "names", functions: `
+fn facing(a: f32) -> f32 { return a; }
+fn height_at(a: vec2f) -> f32 { return a.x; }
+fn along_u(a: f32) -> f32 { return a; }
+fn sunk(a: f32) -> f32 { return a; }
+fn sloped(a: f32) -> f32 { return a; }`, surface: `
+fn surface(s: Surface, p: Pixel, my: Values) -> Surface {
+  var out = s;
+  out.color.r = sloped(sunk(along_u(facing(0.0)))) + height_at(vec2f(1.0));
+  return out;
+}` });
+    const world = sheet(PLAIN, 0.0, vec3(1.0, 1.0, 1.0), { shader, heightMap: solid(0, 0, 0) });
+    expect(picture(world, LEANING, 16).pixels[0] > 200).toBe(true);
+  });
+
   it("lights the slope of the heights, where no image says the bumps", () => {
     const world = (options: MaterialOptions): World => {
       const w = new World();
@@ -315,11 +382,9 @@ fn surface(s: Surface, p: Pixel, my: Values) -> Surface {
 
   it("costs nobody else anything: neither shader nor image has a word of it", () => {
     for (const look of [0, Look.Maps, Look.Maps | Look.Holes | Look.Bones, Look.Unlit]) {
-      expect(
-        /height|sunk|uv_right|facing: f32;|textureSampleGrad/.test(surfaceShader(look, 4)),
-      ).toBe(false);
+      expect(/height|deep_|textureSampleGrad/.test(surfaceShader(look, 4))).toBe(false);
     }
-    expect(surfaceShader(Look.Maps | Look.Height, 4).includes("sunk(m, in")).toBe(true);
+    expect(surfaceShader(Look.Maps | Look.Height, 4).includes("deep_uv(m, in")).toBe(true);
     const shadow = Look.Maps | Look.Holes;
     expect(casterShader(shadow).includes("height")).toBe(false);
     expect(new Material({ normalMap: solid(128, 128, 255) }).look & Look.Height).toBe(0);
@@ -370,6 +435,57 @@ fn surface(s: Surface, p: Pixel, my: Values) -> Surface {
       expect(count()).toBe(0);
     },
   );
+
+  it(
+    "makes one for many materials that were told their images by set, as in TSX, and all see it anew",
+    () => {
+      const [map, bumps] = [fields(), solid(128, 128, 255)];
+      const heights = image(16, Format.R8, () => [0.0]);
+      const [world, canvas] = [new World(), new Canvas(96)];
+      const all: Material[] = [];
+      for (let i: i64 = 0; i < 5; i++) {
+        const material = new Material();
+        material.set({ map, normalMap: bumps, heightMap: heights, heightScale: 0.25, unlit: true });
+        // Beside each other: all are seen.
+        const position = vec3(0.0, (i as f64) * 0.5 - 1.0, 0.0);
+        world.add({ geometry: Geometry.plane(4.0, 0.5), material, position });
+        all.push(material);
+      }
+      const deep = canvas.picture(world, LEANING);
+      expect(world.memory?.heights.made).toBe(1);
+      heights.write(0, 0, 16, 16, new Array<u8>(256).fill(255));
+      generateMips(heights);
+      // One is told: the image is the same for all, so all are flat now.
+      all[1].set({ heightMap: heights });
+      const flat = canvas.picture(world, LEANING);
+      expect(world.memory?.heights.made).toBe(2);
+      for (const m of all) {
+        m.set({ heightMap: solid(255, 255, 255) });
+      }
+      const white = canvas.picture(world, LEANING);
+      expect(others(deep, white, 0) > 500 && others(flat, white, 0) < 10).toBe(true);
+    },
+  );
+
+  it("keeps what was made ahead until it is drawn", async () => {
+    const [world, canvas] = [new World(), new Canvas(32)];
+    const bumps = solid(128, 128, 255);
+    const of = () => new Material({ normalMap: bumps, heightMap: solid(0, 0, 0) });
+    const first = of();
+    world.add({ geometry: Geometry.plane(4.0, 4.0), material: first });
+    canvas.draw(world, LEANING);
+    // A second one, made ahead and not drawn yet, while the first gets another image.
+    const geometry = Geometry.plane(1.0, 1.0);
+    const o = world.add({ geometry, material: of(), position: vec3(0.0, 0.0, 90.0) });
+    await canvas.renderer.prepare(world, LEANING);
+    expect(world.memory?.heights.made).toBe(2);
+    first.set({ heightMap: solid(9, 9, 9) });
+    canvas.draw(world, LEANING);
+    expect(world.memory?.heights.made).toBe(3);
+    world.setPosition(o, vec3(0.0, 0.0, 0.1));
+    canvas.draw(world, LEANING);
+    expect(world.memory?.heights.made).toBe(3);
+  });
 
   it("is drawn flat after a lost GPU, and deep again with images made anew", () => {
     const make = (): MaterialOptions => ({ map: fields(), heightMap: solid(0, 0, 0) });

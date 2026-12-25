@@ -4,7 +4,7 @@
 //   until it is under the image's surface, and what it finds is what it shows. The shape and its depth stay as they are.
 // - The height is in the alpha of the image with the bumps, so it takes none of the 16 textures that a shader may have on
 //   every card. (Should such images be compressed on the card one day: the usual formats for bumps, BC5 and EAC, have two
-//   channels and no alpha. Then the height has to go elsewhere, and `height_at` is all that reads it.)
+//   channels and no alpha. Then the height has to go elsewhere, and `deep_height` is all that reads it.)
 // - Only a material with a height has any of this in its shader (`Look.Height`).
 
 import {
@@ -24,22 +24,24 @@ const MOST_STEPS: i64 = 32;
 const LEAST_STEPS: i64 = 4;
 
 const SEARCH = `
+// (All of it begins with deep_, as an app's own shader may have any other name.)
 // How the image lies there, found once for a pixel: how its place changes to the next pixel right and down, and which
 // way it goes along the surface, for each metre.
-var<private> uv_right: vec2f;
-var<private> uv_down: vec2f;
-var<private> along_u: vec3f;
-var<private> along_v: vec3f;
-var<private> facing: f32;  // -1: seen from behind, where a hill is a hollow
-fn height_at(uv: vec2f, level: f32) -> f32 {
+var<private> deep_right: vec2f;
+var<private> deep_down: vec2f;
+var<private> deep_u: vec3f;
+var<private> deep_v: vec3f;
+var<private> deep_most: f32;  // how many pixels of the image the longest way across this one is
+var<private> deep_side: f32;  // -1: seen from behind, where a hill is a hollow
+fn deep_height(uv: vec2f, level: f32) -> f32 {
   let h = textureSampleLevel(normal_map, again, uv, level).a;
-  return select(1.0 - h, h, facing > 0.0);
+  return select(1.0 - h, h, deep_side > 0.0);
 }
 // Where in the image a line of sight ends. \`v\`: to the eye; \`n\`: the surface's way up. (\`m.spare_x\`: how deep, in metres.)
-fn sunk(m: Material, in: V, v: vec3f, n: vec3f, side: f32) -> vec2f {
-  facing = side;
-  uv_right = dpdx(in.uv);
-  uv_down = dpdy(in.uv);
+fn deep_uv(m: Material, in: V, v: vec3f, n: vec3f, side: f32) -> vec2f {
+  deep_side = side;
+  deep_right = dpdx(in.uv);
+  deep_down = dpdy(in.uv);
   let right = dpdx(in.at);
   let down = dpdy(in.at);
   let px = cross(down, n);
@@ -49,34 +51,44 @@ fn sunk(m: Material, in: V, v: vec3f, n: vec3f, side: f32) -> vec2f {
   if (!(abs(area) > 1e-24)) {
     return in.uv;
   }
-  along_u = (px * uv_right.x + py * uv_down.x) / area;
-  along_v = (px * uv_right.y + py * uv_down.y) / area;
+  deep_u = (px * deep_right.x + py * deep_down.x) / area;
+  deep_v = (px * deep_right.y + py * deep_down.y) / area;
   // How many pixels of the picture all of the depth could move something. Where that is less than one nobody sees it: it
   // fades out before, and is left out.
   let nov = dot(n, v);
   let aside = n * nov - v;
-  let pixel = sqrt(max(min(dot(right, right), dot(down, down)), 1e-20));
+  // (What a pixel covers of the surface, seen as small as it is from there: however the picture is turned.)
+  let pixel = sqrt(max(abs(area) * max(nov, 0.0), 1e-20));
   let deep = m.spare_x * smoothstep(0.5, 2.0, m.spare_x * length(aside) / pixel);
   // At a flat angle the way gets no longer than at 6 degrees.
   let way = aside * (deep / max(nov, 0.1));
-  let go = vec2f(dot(along_u, way), dot(along_v, way));
+  let go = vec2f(dot(deep_u, way), dot(deep_v, way));
   // The level that a pixel would read, as sharp as its sampler makes it at a slant; and for a long way one so coarse that the
   // steps miss nothing. One for all of the way: from step to step there is no next pixel to ask.
   let size = vec2f(textureDimensions(normal_map, 0));
-  let a = length(uv_right * size);
-  let b = length(uv_down * size);
+  let a = deep_right * size;
+  let b = deep_down * size;
+  // The longest and the shortest way across what the pixel covers of the image.
+  let sum = dot(a, a) + dot(b, b);
+  let both = abs(a.x * b.y - a.y * b.x);
+  deep_most = sqrt(0.5 * (sum + sqrt(max(sum * sum - 4.0 * both * both, 0.0))));
+  let least = both / max(deep_most, 1e-20);
   let whole = length(go * size);
-  let level = log2(max(max(max(min(a, b), max(a, b) * 0.125), 1.0), whole / ${MOST_STEPS}.0));
+  let level = log2(max(max(max(least, deep_most * 0.125), 1.0), whole / ${MOST_STEPS}.0));
   if (!(deep > 0.0 && whole > 0.0 && whole < 1e9)) {
     return in.uv;
   }
   let steps = i32(clamp(ceil(whole / exp2(level)), ${LEAST_STEPS}.0, ${MOST_STEPS}.0));
   let part = 1.0 / f32(steps);
   // How far over the image's surface the line is: at a step, and at the one before.
-  var before = 1.0 - height_at(in.uv, level);
+  var before = 1.0 - deep_height(in.uv, level);
+  if (before <= 0.0) {
+    // It is on a highest place: a step may already be over what is behind it.
+    return in.uv;
+  }
   for (var i = 1; i <= steps; i++) {
     let at = f32(i) * part;
-    let over = 1.0 - at - height_at(in.uv + go * at, level);
+    let over = 1.0 - at - deep_height(in.uv + go * at, level);
     if (over <= 0.0) {
       // Between the two, where a straight line from one to the other goes through.
       return in.uv + go * (at - part * over / min(over - before, -1e-6));
@@ -86,17 +98,17 @@ fn sunk(m: Material, in: V, v: vec3f, n: vec3f, side: f32) -> vec2f {
   return in.uv + go;
 }
 // The way up that the heights make, for a material without an image of bumps.
-fn sloped(m: Material, n: vec3f, bumped: vec3f, uv: vec2f) -> vec3f {
+fn deep_slope(m: Material, n: vec3f, bumped: vec3f, uv: vec2f) -> vec3f {
   if (m.bumpy == 1.0) {
     return bumped;
   }
   let size = vec2f(textureDimensions(normal_map, 0));
-  let level = log2(max(max(length(uv_right * size), length(uv_down * size)), 1.0));
+  let level = log2(max(deep_most, 1.0));
   let next = exp2(level) / size;
-  let here = height_at(uv, level);
-  let du = (height_at(uv + vec2f(next.x, 0.0), level) - here) / next.x;
-  let dv = (height_at(uv + vec2f(0.0, next.y), level) - here) / next.y;
-  return direction(n - (along_u * du + along_v * dv) * (m.spare_x * m.bumps), n);
+  let here = deep_height(uv, level);
+  let du = (deep_height(uv + vec2f(next.x, 0.0), level) - here) / next.x;
+  let dv = (deep_height(uv + vec2f(0.0, next.y), level) - here) / next.y;
+  return direction(n - (deep_u * du + deep_v * dv) * (m.spare_x * m.bumps), n);
 }`;
 
 /**
@@ -106,9 +118,9 @@ fn sloped(m: Material, n: vec3f, bumped: vec3f, uv: vec2f) -> vec3f {
 export function sunken(shader: string): string {
   return shader
     .replaceAll("textureSample(", "textureSampleGrad(")
-    .replaceAll(", again, in.uv)", ", again, in.uv, uv_right, uv_down)")
-    .replace("let dx = dpdx(in.uv);", "let dx = uv_right;")
-    .replace("let dy = dpdy(in.uv);", "let dy = uv_down;")
+    .replaceAll(", again, in.uv)", ", again, in.uv, deep_right, deep_down)")
+    .replace("let dx = dpdx(in.uv);", "let dx = deep_right;")
+    .replace("let dy = dpdy(in.uv);", "let dy = deep_down;")
     .replace("fn fs(in: V,", "fn fs(given: V,")
     .replace(
       "let m = materials[in.material];",
@@ -119,7 +131,7 @@ export function sunken(shader: string): string {
 
 /** After a surface's `LEANS`: from there on the pixel is where its line of sight ends. */
 export const SINKS = `
-  in.uv = sunk(m, in, v, flat_n, select(-in.side, in.side, front));`;
+  in.uv = deep_uv(m, in, v, flat_n, select(-in.side, in.side, front));`;
 
 const PACK = `
 @group(0) @binding(0) var bumps: texture_2d<f32>;
@@ -137,7 +149,7 @@ struct V { @builtin(position) pos: vec4f, @location(0) uv: vec2f }
 type Packed = {
   readonly bumps: Texture | null;
   readonly heights: Texture;
-  made: Texture;
+  readonly made: Texture;
   /** `Material.heightsVersion` of the last material that asked for it. */
   version: i64;
 };
@@ -145,7 +157,7 @@ type Packed = {
 /** The images of bumps and heights in one, made once for each pair of them. */
 export class Heights {
   #all: Packed[] = [];
-  /** How many were made (tests). */
+  /** How many times one was drawn (tests). */
   made: i64 = 0;
 
   /**
@@ -161,19 +173,14 @@ export class Heights {
       const p = this.#all[i];
       if (p.bumps === bumps && p.heights === heights) {
         if (p.version < version) {
-          p.made.dispose();
-          p.made = this.#pack(bumps ?? flat, heights);
+          // Into the image that is there: all materials with these two have it.
+          this.#draw(bumps ?? flat, heights, p.made);
           p.version = version;
         }
         return p.made;
       }
     }
-    const made = this.#pack(bumps ?? flat, heights);
-    this.#all.push({ bumps, heights, made, version });
-    return made;
-  }
-
-  #pack(from: Texture, heights: Texture): Texture {
+    const from = bumps ?? flat;
     const made = Texture.make({
       width: heights.width > from.width ? heights.width : from.width,
       height: heights.height > from.height ? heights.height : from.height,
@@ -182,6 +189,12 @@ export class Heights {
       mips: 0,
       name: "scene3d/heights",
     });
+    this.#draw(from, heights, made);
+    this.#all.push({ bumps, heights, made, version });
+    return made;
+  }
+
+  #draw(from: Texture, heights: Texture, made: Texture): void {
     const p = Pipeline.render(PACK, {
       format: Format.Rgba8,
       blend: Blend.None,
@@ -204,7 +217,6 @@ export class Heights {
     color.dispose();
     again.dispose();
     this.made += 1;
-    return made;
   }
 
   /** Lets go of those that `used` says no to. */
