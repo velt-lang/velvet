@@ -154,9 +154,12 @@ field, and `activeItem` says which item is meant.
 they make of the mark. A popup that isn't modal stands right after its trigger, wherever it is painted. What is closing and
 only fades is out at once. A tooltip describes what it belongs to.
 
-**3D.** A `<canvas3d>` is one picture with a name. Things in it that have a `label` are in the tree too, with the box they
-cover on the screen; those without are not. Their boxes are looked at again ten times a second at most, and only while
-somebody listens.
+**3D.** A `<canvas3d>` with a `label` is one picture (`img`). Things in it that have a `label` are in the tree too, each in the one
+it stands in, with the box they cover in the picture, as far as that shows it; those without are not. What stands behind something
+else is told all the same. Pressed by a reader, a thing hears its `onPress` with a `MeshEvent` about itself, whatever is in front of
+it. While something moves the boxes are looked at ten times a second at most, and once more when it rests; one that shifts by less
+than a point is no news. All of that only while somebody listens. What can be pressed and has no `label` stands in
+`stage.unnamed()`, and `<ViewTools>` warns of it.
 
 ```tsx
 <canvas3d label="The harbour, from above">
@@ -165,8 +168,23 @@ somebody listens.
 ```
 
 A game's menus and displays are normal elements, and `announce("Two enemies to the left")` says what only happens in its
-world. A custom element that draws many things itself, a chart for example, gives nodes of its own through a new method of
-`Custom`, which gives none unless overridden.
+world. A custom element that draws many things itself gives nodes of its own through `Custom.parts`, which gives none unless overridden.
+Each is a box in the element, and what is there:
+
+```ts
+class Chart extends Custom {
+  override parts(): readonly CustomPart[] {
+    // Asked only while somebody listens. `key` says which it is: the same number is the same bar, wherever it stands by now.
+    return this.bars.map((b, i) => ({
+      key: b.id, x: this.wide * i, y: this.high - b.high, width: this.wide, height: b.high,
+      role: "button", label: b.name, value: b.value, onPress: () => this.open(b.id),
+    }));
+  }
+}
+```
+
+One that has elements without a box in it, as a canvas has meshes, gives their `place` and the box, and all else comes from the
+element.
 
 ## 5. Actions
 
@@ -257,7 +275,7 @@ What no test shows is how it sounds. That is tried by hand with the owner: the g
 | 6a | **Linux: nodes,** as 5a | `native/linux` | 1, 2 | 3, 4, 5 | **done** (#109), tried with Orca |
 | 6b | **Linux: fields,** then **6c long lists** and tables | `native/linux` | 6a | 3, 4, 5 | **done** (#113, which came in with #134), tried with Orca |
 | 7 | **The kit:** each component's `heard()` test, and what it shows to be wrong | `packages/kit`; core's layers and `List` | 3 | 8 | **half**: the parts say their role, name and state, and some tests look at single ones; no `heard()` test, as 3 lacks it |
-| 8 | **3D and custom elements** | core's `custom`, `packages/canvas3d` | 3 | 7 | not begun |
+| 8 | **3D and custom elements** | core's `custom`, `packages/canvas3d` | 3 | 7 | **half**: `Custom.parts`, `<canvas3d>` and what is in it. Missing: the tree of a stage that a custom element shows in itself (tune's preview) |
 | 9 | **By hand** with VoiceOver, Narrator, NVDA and Orca | – | all | – | not begun |
 
 Tasks 4 to 6 don't wait for core or for each other: the tree written by hand is enough to begin with.
