@@ -1,0 +1,205 @@
+// ragdoll (internal): `Footing`, keeps the legs over the ground while the clips take over from the bodies.
+
+import { PartShape, RagdollPlan } from "./plan";
+import { Quat, UP, Vec3, vec3, ZERO } from "velvet-math";
+import { Stand } from "./stand";
+import { Pose } from "velvet-scene3d";
+
+/** How high the ground is under a point of the world, in its y; null: there is none that counts. */
+export type Ground = (at: Vec3) => f64 | null;
+
+/** From here on, as a part of the fade that is left, it lets go: the clips know where they stand. */
+const LETS_GO: f64 = 0.25;
+
+/** How far a bone that would be in the ground goes outwards for as much as it is lifted. */
+const OUTWARDS: f64 = 1.5;
+
+/** So fast the ground under a limb may rise or sink, in metres a second: over a step's edge it does so at once. */
+const RISES: f64 = 1.5;
+
+/** From here on a leg lies across, as a part of its length. */
+const ACROSS: f64 = 0.15;
+
+/** A leg: two bones and a foot. The nodes, and how thick the lower bone is; `side`: from the hips to it, as the model is made. */
+type Reach = { upper: i64; lower: i64; end: i64; shape: PartShape; thick: f64; side: Vec3 };
+
+/**
+ * Between how somebody lies and how a clip has them each bone turns by itself, the shortest way. For somebody who lies on
+ * their own legs that way leads through the floor: the bodies are gone, and nothing else knows of one. So each bone that
+ * would get into the ground is swung up onto it, first the upper, then the lower one, and the deeper it would be the
+ * further outwards: a leg that has to get from the front to the back is drawn around sideways, as one does it.
+ */
+export class Footing {
+  readonly #limbs: Reach[] = [];
+  readonly #metre: f64;
+  #ground: Ground | null = null;
+  /** By limb, first the knee, then the ankle: how high the ground is after the last step, in the model's units, and how far over it they stay. */
+  readonly #high: f64[] = [];
+  readonly #over: f64[] = [];
+  /** The first after the step before, and where the two are held after the last. */
+  readonly #highBefore: f64[] = [];
+  readonly #held: Vec3[] = [];
+  /** By leg: which way round it goes, this time. */
+  readonly #out: Vec3[] = [];
+  #begun: bool = false;
+
+  constructor(plan: RagdollPlan) {
+    const { parts } = plan;
+    this.#metre = plan.metre;
+    for (const end of parts) {
+      const lower = end.parent < 0 ? parts[0] : parts[end.parent];
+      // (Arms hang on the chest.)
+      if (lower.joint?.kind !== "hinge" || parts[lower.parent].parent !== 0) {
+        continue;
+      }
+      const thick = lower.shape.size.x * (lower.shape.kind === "box" ? 0.5 : 1.0);
+      const upper = parts[lower.parent].node;
+      const across = placed(plan, upper) - placed(plan, parts[0].node);
+      const side = vec3(across.x, 0.0, across.z).normalized();
+      this.#limbs.push({ upper, lower: lower.node, end: end.node, shape: end.shape, thick, side });
+      this.#out.push(side);
+      this.#high.push(0.0, 0.0);
+      this.#over.push(0.0, 0.0);
+      this.#held.push(ZERO, ZERO);
+      this.#highBefore.push(0.0, 0.0);
+    }
+  }
+
+  /** From now on over this ground; null: over none. */
+  begin(ground: Ground | null): void {
+    this.#ground = ground;
+    this.#begun = false;
+  }
+
+  /** A step of the fade, of which `left` is left, 1 to 0. */
+  advance(pose: Pose, stand: Stand, left: f64, dt: f64): void {
+    const ground = this.#ground;
+    if (ground === null) {
+      return;
+    }
+    const up = stand.turn.inverse().rotate(UP);
+    if (!this.#begun) {
+      for (const [i, l] of this.#limbs.entries()) {
+        this.#held[i * 2] = pose.modelPlace(l.lower).position;
+        this.#held[i * 2 + 1] = pose.modelPlace(l.end).position;
+        // One that lies across goes round on that side: against its own way there would be none.
+        const lies =
+          this.#held[i * 2] + this.#held[i * 2 + 1] - pose.modelPlace(l.upper).position * 2.0;
+        this.#out[i] = lies.dot(l.side) < -ACROSS * lies.length() ? l.side * -1.0 : l.side;
+      }
+    }
+    const most = RISES * this.#metre * dt;
+    for (const [n, at] of this.#held.entries()) {
+      // Where they were held in the last step: under where the fade has them there may be other ground.
+      const y = ground(stand.at + stand.turn.rotate(at * stand.size));
+      // None is far below.
+      const own = at.dot(up);
+      const high = y === null ? own - this.#metre : (y - stand.at.y) / stand.size;
+      this.#highBefore[n] = this.#begun ? this.#high[n] : high;
+      if (this.#begun) {
+        this.#high[n] = Math.min(Math.max(high, this.#high[n] - most), this.#high[n] + most);
+      } else {
+        this.#high[n] = high;
+        // No higher than it lies, or it would jump.
+        this.#over[n] = Math.min(Math.max(own - high, 0.0), this.#limbs[(n / 2) as i64].thick);
+      }
+    }
+    this.#begun = true;
+    this.#all(pose, stand, left, 1.0, true);
+  }
+
+  /** The same for a picture, `t` of the way from the step before to the last. */
+  show(pose: Pose, stand: Stand, left: f64, t: f64): void {
+    if (this.#ground !== null && this.#begun) {
+      this.#all(pose, stand, left, t, false);
+    }
+  }
+
+  #all(pose: Pose, stand: Stand, left: f64, t: f64, steps: bool): void {
+    const up = stand.turn.inverse().rotate(UP);
+    const part = Math.min(left / LETS_GO, 1.0);
+    for (const [i, l] of this.#limbs.entries()) {
+      this.#hold(pose, l, up, i as i64, part, t, steps);
+    }
+  }
+
+  #hold(pose: Pose, l: Reach, up: Vec3, i: i64, part: f64, t: f64, steps: bool): void {
+    const [n, out] = [i * 2, this.#out[i]];
+    const [under, underEnd] = [this.#highAt(n, t), this.#highAt(n + 1, t)];
+    const [upper, lower, end] = [
+      pose.modelPlace(l.upper),
+      pose.modelPlace(l.lower),
+      pose.modelPlace(l.end),
+    ];
+    const hip = upper.position;
+    const [thigh, shin] = [lower.position - hip, end.position - lower.position];
+    const first = lifted(thigh, up, out, under + this.#over[n] - hip.dot(up), part);
+    const knee = hip + first.rotate(thigh);
+    // The knee stays bent as it is, if it can.
+    const goes = first.rotate(shin);
+    const needs = underEnd + this.#over[n + 1] - knee.dot(up);
+    const second = lifted(goes, up, out, needs, part) * first;
+    const ankle = knee + second.rotate(shin);
+    if (steps) {
+      this.#held[n] = knee;
+      this.#held[n + 1] = ankle;
+    }
+    let turn = end.rotation;
+    // The toes. (Twice: then another corner may be the lowest.)
+    for (let k = 0; k < 2; k++) {
+      const low = lowest(l.shape, turn, up);
+      turn = lifted(low, up, out, underEnd - ankle.dot(up), part) * turn;
+    }
+    pose.setModelPlace(l.upper, hip, first * upper.rotation);
+    pose.setModelPlace(l.lower, knee, second * lower.rotation);
+    pose.setModelPlace(l.end, ankle, turn);
+  }
+
+  #highAt(n: i64, t: f64): f64 {
+    return this.#highBefore[n] + (this.#high[n] - this.#highBefore[n]) * t;
+  }
+}
+
+/** Where a node is in the model's own pose. */
+function placed(plan: RagdollPlan, node: i64): Vec3 {
+  const { nodes } = plan.model;
+  let at = ZERO;
+  for (let n = node; n >= 0; n = nodes[n].parent) {
+    const { position, rotation, scale } = nodes[n];
+    at = position + rotation.rotate(at.scale(scale));
+  }
+  return at;
+}
+
+/** The turn that brings the tip of `bone` up to `needs` over its beginning, `part` of the way; none if it is there. */
+function lifted(bone: Vec3, up: Vec3, out: Vec3, needs: f64, part: f64): Quat {
+  const long = bone.length();
+  const now = bone.dot(up);
+  const lacks = (Math.min(needs, long * 0.99) - now) * part;
+  if (!(lacks > 0.0)) {
+    return Quat.none;
+  }
+  const high = now + lacks;
+  const flat = (bone - up * now + out * (lacks * OUTWARDS)).normalized();
+  return Quat.between(bone, flat * Math.sqrt(long * long - high * high) + up * high);
+}
+
+/** The lowest corner of a part that is turned so, seen from its bone. */
+function lowest(shape: PartShape, turn: Quat, up: Vec3): Vec3 {
+  const { size, position, rotation } = shape;
+  if (shape.kind !== "box") {
+    const half = shape.kind === "capsule" ? size.y * 0.5 : 0.0;
+    const line = turn.rotate(rotation.rotate(vec3(0.0, half, 0.0)));
+    return turn.rotate(position) + line * (line.dot(up) > 0.0 ? -1.0 : 1.0) - up * size.x;
+  }
+  let at = turn.rotate(position);
+  for (const side of [
+    vec3(size.x * 0.5, 0.0, 0.0),
+    vec3(0.0, size.y * 0.5, 0.0),
+    vec3(0.0, 0.0, size.z * 0.5),
+  ]) {
+    const line = turn.rotate(rotation.rotate(side));
+    at = at + line * (line.dot(up) > 0.0 ? -1.0 : 1.0);
+  }
+  return at;
+}
