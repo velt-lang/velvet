@@ -1,0 +1,355 @@
+// ragdoll (internal): `humanoid`, the plan of a person. How far the joints go are the usual figures of people, somewhat rounded.
+
+import { Fit } from "./fit";
+import { Chain, findBones } from "./names";
+import { JointPlan, Limb, PartPlan, PartShape } from "./plan";
+import { Quat, UP, Vec3, vec3 } from "velvet-math";
+import { Model } from "velvet-scene3d";
+
+export type HumanoidOptions = {
+  /** Without this the arms have hands of their own, where the model has bones for them. */
+  hands?: bool;
+};
+
+export type Made = { parts: PartPlan[]; limbs: Limb[]; metre: f64 };
+
+/** From the ankles to the head's joint, in metres, of the person that the torques here are for. */
+const TALL: f64 = 1.48;
+
+/** What a joint is like, before it is known how the model's bones are turned. */
+type Range = {
+  /** Where the part points in the model's own pose, and the middle of where it can. */
+  along: Vec3;
+  middle: Vec3;
+  lean: f64;
+  twist: f64;
+  brake: f64;
+  muscle: f64;
+};
+
+class Maker {
+  readonly fit: Fit;
+  readonly parts: PartPlan[] = [];
+  readonly nodes: readonly i64[];
+
+  constructor(fit: Fit, nodes: readonly i64[]) {
+    this.fit = fit;
+    this.nodes = nodes;
+  }
+
+  add(
+    name: string,
+    node: i64,
+    parent: i64,
+    shape: PartShape,
+    weight: f64,
+    inertia: f64,
+    joint: JointPlan | null,
+  ): i64 {
+    this.parts.push({ name, node, parent, shape, weight, inertia, joint });
+    return (this.parts.length as i64) - 1;
+  }
+
+  /** A joint like a shoulder for `node` on part `parent`. */
+  ball(node: i64, parent: i64, r: Range): JointPlan {
+    const back = this.fit.turns[this.parts[parent].node].inverse();
+    const turned = Quat.between(r.along, r.middle) * this.fit.turns[node];
+    return {
+      kind: "ball",
+      axis: back.rotate(r.middle.normalized()),
+      rest: (back * turned).normalized(),
+      lean: r.lean,
+      min: -r.twist,
+      max: r.twist,
+      brake: r.brake,
+      muscle: r.muscle,
+    };
+  }
+
+  /** One like a knee: from `above` to where it lies in one line with it, it bends towards `to`, up to `max`. */
+  hinge(
+    node: i64,
+    parent: i64,
+    above: Vec3,
+    along: Vec3,
+    to: Vec3,
+    max: f64,
+    brake: f64,
+    muscle: f64,
+  ): JointPlan {
+    const back = this.fit.turns[this.parts[parent].node].inverse();
+    // As the model's own pose bends it, if it does so clearly and the right way.
+    const own = above.cross(along);
+    const guess = above.cross(to).normalized();
+    const axis = own.length() > 0.12 && own.dot(guess) > 0.0 ? own.normalized() : guess;
+    const straight = Quat.between(along, above) * this.fit.turns[node];
+    return {
+      kind: "hinge",
+      axis: back.rotate(axis),
+      rest: (back * straight).normalized(),
+      lean: 0.0,
+      min: 0.0,
+      max,
+      brake,
+      muscle,
+    };
+  }
+}
+
+export function humanoid(model: Model, options: HumanoidOptions): Made {
+  const bones = findBones(model);
+  const fit = new Fit(model);
+  const at = fit.places;
+  const { hips, spine, neck, arms, legs } = bones;
+  // Two joints in the back where there are the bones for them; what is above the second goes with it.
+  const belly: i64 = spine.length > 1 ? spine[0] : -1;
+  const chest = spine.length > 1 ? spine[1] : spine[0];
+  const head = neck < 0 ? bones.head : neck;
+  const hands = options.hands ?? true;
+  const nodes = [hips, belly, chest, head];
+  for (const { upper, lower, end } of [...arms, ...legs]) {
+    nodes.push(upper, lower, end);
+  }
+  if (!hands) {
+    for (const { end } of arms) {
+      nodes.splice(nodes.indexOf(end), 1);
+    }
+  }
+  const m = new Maker(fit, nodes.filter((n) => n >= 0));
+
+  const over = at[legs[1].upper] - at[legs[0].upper];
+  const right = vec3(over.x, 0.0, over.z).normalized();
+  const front = UP.cross(right);
+  // What sizes go by where there is no skin: from the feet to the head, about.
+  const sole = Math.min(...legs.map((l) => at[l.end < 0 ? l.lower : l.end].y));
+  const tall = at[bones.head].y - sole;
+  const wide = over.length();
+  const box = (node: i64, to: Vec3, w: f64, deep: f64): PartShape => {
+    const size = vec3(w, Math.max(at[node].distanceTo(to), tall * 0.06), deep);
+    return fit.box(node, m.nodes, right, UP, (at[node] + to) * 0.5, size);
+  };
+
+  const first = belly < 0 ? chest : belly;
+  const pelvis = m.add(
+    "hips",
+    hips,
+    -1,
+    box(hips, at[first], wide * 1.9, tall * 0.12),
+    10.0,
+    1.5,
+    null,
+  );
+  let trunk = pelvis;
+  const bend = belly < 0 ? 0.65 : 0.45;
+  if (belly >= 0) {
+    const joint = m.ball(belly, trunk, {
+      along: UP,
+      middle: (UP + front * 0.25).normalized(),
+      lean: bend,
+      twist: 0.3,
+      brake: 5.0,
+      muscle: 200.0,
+    });
+    trunk = m.add(
+      "belly",
+      belly,
+      trunk,
+      box(belly, at[chest], wide * 1.7, tall * 0.11),
+      9.0,
+      2.5,
+      joint,
+    );
+  }
+  trunk = m.add(
+    "chest",
+    chest,
+    trunk,
+    box(chest, at[head], wide * 1.9, tall * 0.13),
+    17.0,
+    1.5,
+    m.ball(chest, trunk, {
+      along: UP,
+      middle: (UP + front * 0.25).normalized(),
+      lean: bend,
+      twist: 0.35,
+      brake: 5.0,
+      muscle: 200.0,
+    }),
+  );
+  const top = at[head] + UP * (tall * 0.16);
+  const skull = m.add(
+    "head",
+    head,
+    trunk,
+    round(box(head, top, tall * 0.1, tall * 0.12)),
+    5.0,
+    2.5,
+    m.ball(head, trunk, {
+      along: UP,
+      middle: UP,
+      lean: 0.75,
+      twist: 0.9,
+      brake: 1.2,
+      muscle: 40.0,
+    }),
+  );
+  const limbs = [
+    new Limb("hips", [pelvis]),
+    new Limb("trunk", upTo(skull)),
+    new Limb("head", [skull]),
+  ];
+  for (const [i, side] of ["left", "right"].entries()) {
+    const out = right * (i === 0 ? -1.0 : 1.0);
+    limbs.push(arm(m, arms[i], side, trunk, out, front, tall, hands));
+  }
+  for (const [i, side] of ["left", "right"].entries()) {
+    const out = right * (i === 0 ? -1.0 : 1.0);
+    limbs.push(leg(m, legs[i], side, pelvis, out, right, front, tall));
+  }
+  return { parts: m.parts, limbs, metre: tall / TALL };
+}
+
+function upTo(last: i64): i64[] {
+  const all: i64[] = [];
+  for (let i: i64 = 1; i < last; i++) {
+    all.push(i);
+  }
+  return all;
+}
+
+/** A capsule in the place of a box, upright in it: a head rolls. */
+function round(b: PartShape): PartShape {
+  const radius = (b.size.x + b.size.z) * 0.25;
+  const long = Math.max(b.size.y - radius * 2.0, radius * 0.1);
+  return { ...b, kind: "capsule", size: vec3(radius, long, 0.0) };
+}
+
+function arm(
+  m: Maker,
+  { upper, lower, end }: Chain,
+  side: string,
+  chest: i64,
+  out: Vec3,
+  front: Vec3,
+  tall: f64,
+  hands: bool,
+): Limb {
+  const at = m.fit.places;
+  const above = (at[lower] - at[upper]).normalized();
+  const has = end >= 0;
+  const wrist = has ? at[end] : at[lower] + above * at[lower].distanceTo(at[upper]);
+  const along = (wrist - at[lower]).normalized();
+  const shoulder = m.ball(upper, chest, {
+    along: above,
+    middle: (out * 0.75 + front * 0.45 - UP * 0.5).normalized(),
+    lean: 1.9,
+    twist: 1.5,
+    brake: 1.0,
+    muscle: 70.0,
+  });
+  const a = m.add(
+    `${side} upper arm`,
+    upper,
+    chest,
+    m.fit.capsule(upper, at[lower], m.nodes, 0.16),
+    2.2,
+    4.0,
+    shoulder,
+  );
+  const elbow = m.hinge(lower, a, above, along, front, 2.45, 0.5, 45.0);
+  const b = m.add(
+    `${side} forearm`,
+    lower,
+    a,
+    m.fit.capsule(lower, wrist, m.nodes, 0.14),
+    1.4,
+    5.0,
+    elbow,
+  );
+  if (!has || !hands) {
+    return new Limb(`${side} arm`, [a, b]);
+  }
+  const long = tall * 0.09;
+  // Across the palm, about: a hand is so nearly as deep as wide in the physics that it matters little.
+  const across = sideOf(along, front);
+  const hand = m.add(
+    `${side} hand`,
+    end,
+    b,
+    m.fit.box(
+      end,
+      m.nodes,
+      across,
+      along,
+      wrist + along * (long * 0.5),
+      vec3(long * 0.5, long, long * 0.3),
+    ),
+    0.6,
+    8.0,
+    m.ball(end, b, { along, middle: along, lean: 0.9, twist: 0.6, brake: 0.2, muscle: 12.0 }),
+  );
+  return new Limb(`${side} arm`, [a, b, hand]);
+}
+
+function leg(
+  m: Maker,
+  { upper, lower, end }: Chain,
+  side: string,
+  hips: i64,
+  out: Vec3,
+  right: Vec3,
+  front: Vec3,
+  tall: f64,
+): Limb {
+  const at = m.fit.places;
+  const above = (at[lower] - at[upper]).normalized();
+  const has = end >= 0;
+  const ankle = has ? at[end] : at[lower] + above * at[lower].distanceTo(at[upper]);
+  const along = (ankle - at[lower]).normalized();
+  const a = m.add(
+    `${side} thigh`,
+    upper,
+    hips,
+    m.fit.capsule(upper, at[lower], m.nodes, 0.17),
+    8.0,
+    1.5,
+    m.ball(upper, hips, {
+      along: above,
+      middle: (front * 0.6 - UP * 0.75 + out * 0.2).normalized(),
+      lean: 1.25,
+      twist: 0.6,
+      brake: 5.0,
+      muscle: 250.0,
+    }),
+  );
+  const b = m.add(
+    `${side} shin`,
+    lower,
+    a,
+    m.fit.capsule(lower, ankle, m.nodes, 0.13),
+    3.6,
+    3.0,
+    m.hinge(lower, a, above, along, front * -1.0, 2.4, 2.0, 180.0),
+  );
+  if (!has) {
+    return new Limb(`${side} leg`, [a, b]);
+  }
+  const middle = ankle + front * (tall * 0.04) - UP * (tall * 0.03);
+  const size = vec3(tall * 0.055, tall * 0.045, tall * 0.15);
+  const foot = m.add(
+    `${side} foot`,
+    end,
+    b,
+    m.fit.box(end, m.nodes, right, UP, middle, size),
+    1.0,
+    10.0,
+    m.ball(end, b, { along, middle: along, lean: 0.7, twist: 0.45, brake: 0.6, muscle: 70.0 }),
+  );
+  return new Limb(`${side} leg`, [a, b, foot]);
+}
+
+/** At a right angle to `along`, as near to `to` as can be. */
+function sideOf(along: Vec3, to: Vec3): Vec3 {
+  const v = to - along * to.dot(along);
+  return v.length() > 1e-3 ? v.normalized() : Quat.between(UP, along).rotate(vec3(1.0, 0.0, 0.0));
+}

@@ -27,11 +27,9 @@ Written as in SignalX (https://github.com/signalxjs/core): setup returns `() => 
 - Structs are written as object literals with a known type; `new` is for classes; `instanceof` works on classes only.
 - No cycle collector: objects that refer to each other leak. Trees and graphs are tables of indices (`Elements`, `Tree`, the reactive graph).
 - In code that runs in each picture return a `struct`, never a `[f64, f64]`: in an app with components a pair is on the heap (velt #5970).
-- Never take apart an element of an array that a call just made: `const [a, b] = pairs()[0]` gives wrong numbers. Give the
-  array a name first.
 - A union can't tell function types apart: every function in JSX is one type (`Fn`), and `IntrinsicElements` gives the exact one.
 - A closure given to C can't change what it captures: use `shared(new Mutex(…))`.
-- `unsafe` needs a `// SAFETY:` comment on the line before. `velt fmt` may wrap a long line and part the two: keep the call short, with its arguments in constants.
+- `unsafe` needs a `// SAFETY:` comment on the line before.
 - Objective-C is compiled without ARC.
 
 ## Style

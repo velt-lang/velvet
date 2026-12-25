@@ -1,0 +1,219 @@
+// scene3d: `place` and `turned`: a shader's `vertex` follows its object, however that is turned, scaled, mirrored or bent.
+
+import { describe, expect, it } from "velt/test";
+import { Picture } from "velvet-golden";
+import {
+  BLACK,
+  Camera,
+  Geometry,
+  Light,
+  Material,
+  Object3D,
+  Quat,
+  Shader,
+  Skin,
+  Sky,
+  ToneMap,
+  Vec3,
+  vec3,
+  World,
+} from "../src/lib";
+import { lookOf } from "../src/material";
+import { casterShader, surfaceShader } from "../src/shader";
+import { Canvas } from "./canvas";
+import { inverses, tube } from "./tube";
+
+/** What a `vertex` with this `body` is made of; `light`: it shows `custom` as light. */
+function moves(name: string, body: string, light: bool = false): Shader {
+  return new Shader({
+    name,
+    values: { by: vec3(0.0, 0.0, 0.0) },
+    reach: 3.0,
+    vertex: `fn vertex(v: Vertex, my: Values) -> Vertex {
+      var to = v;
+      ${body}
+      return to;
+    }`,
+    ...(
+      light
+        ? { light: "fn light(s: Surface, p: Pixel, my: Values) -> vec3f { return p.custom.xyz; }" }
+        : {}
+    ),
+  });
+}
+
+/** Turned about no axis of its own, and hung on something that is turned and scaled itself. */
+const TURN = Quat.fromAxisAngle(vec3(0.6, 0.0, 0.8), 0.7);
+
+function put(
+  world: World,
+  geometry: Geometry,
+  material: Material,
+  scale: Vec3,
+  at: Vec3,
+): Object3D {
+  const parent = world.add({
+    rotation: Quat.fromAxisAngle(vec3(0.0, 0.0, 1.0), 0.4),
+    scale: vec3(1.2, 1.2, 1.2),
+  });
+  return world.add({ geometry, material, parent, rotation: TURN, scale, position: at });
+}
+
+/** Three metres high, from the front. */
+function eye(): Camera {
+  const position = vec3(0.0, 0.0, 6.0);
+  return new Camera({ height: 3.0, position, toneMap: ToneMap.None });
+}
+
+/** One lit from above, before a floor that takes its shadow. */
+function lit(material: Material, scale: Vec3, at: Vec3 = vec3(0.0, 0.0, 0.0)): Picture {
+  const world = new World();
+  world.background = BLACK;
+  world.sky = new Sky();
+  world.add({
+    light: Light.sun({ intensity: 2.0, shadows: true }),
+    position: vec3(1.0, 2.0, 1.5),
+    lookAt: vec3(0.0, 0.0, 0.0),
+  });
+  world.add({ geometry: Geometry.plane(8.0, 8.0), position: vec3(0.0, 0.0, -1.5) });
+  put(world, Geometry.sphere(0.5, 32), material, scale, at);
+  return new Canvas(96).picture(world, eye());
+}
+
+/** How many parts of the pixels differ by more than `by`. */
+function apart(a: Picture, b: Picture, by: f64): i64 {
+  let n: i64 = 0;
+  for (let i = 0; i < a.pixels.length; i++) {
+    n += Math.abs((a.pixels[i] as f64) - (b.pixels[i] as f64)) > by ? 1 : 0;
+  }
+  return n;
+}
+
+/** The brightest there is of red, green and blue. */
+function most(p: Picture): string {
+  const out = [0, 0, 0];
+  for (let i = 0; i < p.pixels.length; i++) {
+    const c = i % 4;
+    if (c < 3) {
+      out[c] = Math.max(out[c], p.pixels[i] as f64);
+    }
+  }
+  return out.join();
+}
+
+const UNEVEN = vec3(1.6, 0.5, 0.9);
+const MIRRORED = vec3(-1.6, 0.5, 0.9);
+
+describe("place", () => {
+  it("is where the object puts a place of the shape, in the picture and in the shadow", () => {
+    const by = vec3(0.3, 0.7, -0.2);
+    const material = new Material({
+      shader: moves("beside", "to.position = place(v.local + my.by);"),
+      values: { by },
+    });
+    // The same, by an object that stands there itself.
+    const there = TURN.rotate(vec3(by.x * UNEVEN.x, by.y * UNEVEN.y, by.z * UNEVEN.z));
+    const [is, should] = [lit(material, UNEVEN), lit(new Material(), UNEVEN, there)];
+    expect(apart(is, should, 2.0)).toBe(0);
+    expect(apart(is, lit(new Material(), UNEVEN), 2.0) > 1000).toBe(true);
+  });
+
+  it("goes with the bones, each corner with its own", () => {
+    const world = new World();
+    world.background = BLACK;
+    const bones: Object3D[] = [];
+    for (let i: i64 = 0; i < 3; i++) {
+      const position = vec3(0.0, i === 0 ? -1.4 : 1.0, 0.0);
+      const rotation = Quat.fromAxisAngle(vec3(0.0, 0.0, 1.0), 0.5);
+      bones.push(world.add({ position, rotation, parent: i === 0 ? undefined : bones[i - 1] }));
+    }
+    // Red where it isn't what the corner's own place is, green where the normal isn't.
+    const shader = moves(
+      "bones",
+      `to.custom = vec4f(f32(distance(place(v.local), v.position) > 1e-4),
+        f32(distance(turned(vec3f(0.0, 0.0, 1.0)), vec3f(0.0, 0.0, 1.0)) > 1e-3), 1.0, 0.0);`,
+      true,
+    );
+    const geometry = new Geometry(tube(3));
+    const skin = new Skin(bones, inverses(3));
+    world.add({ geometry, material: new Material({ shader }), skin });
+    expect(most(new Canvas(96).picture(world, eye()))).toBe("0,0,255");
+  });
+});
+
+describe("turned", () => {
+  // The way out of a ball is the way to its place.
+  const out = "turned(normalize(v.local))";
+
+  it("is the normal of the surface, right for uneven and mirroring scales", () => {
+    // Blue where a way out of the shape is one out of the object too, `v.normal` with it.
+    const shader = moves("normals", `let middle = place(vec3f(0.0));
+      to.custom = vec4f(f32(distance(${out}, v.normal) > 2e-3), f32(abs(length(${out}) - 1.0) > 1e-4),
+        f32(dot(${out}, v.position - middle) > 0.0 && dot(v.normal, v.position - middle) > 0.0), 0.0);`, true);
+    for (const scale of [vec3(1.0, 1.0, 1.0), UNEVEN, MIRRORED]) {
+      const world = new World();
+      world.background = BLACK;
+      put(world, Geometry.sphere(0.5, 32), new Material({ shader }), scale, vec3(0.0, 0.0, 0.0));
+      const p = new Canvas(96).picture(world, eye());
+      expect(`${scale.x}: ${most(p)}`).toBe(`${scale.x}: 0,0,255`);
+      // Blue all over: nowhere is it less.
+      let less: i64 = 0;
+      for (let i = 0; i < p.pixels.length; i += 4) {
+        less += p.pixels[i + 2] > 0 && p.pixels[i + 2] < 255 ? 1 : 0;
+      }
+      // (But for the edge, whose pixels are part of the background.)
+      expect(less < 400 ? "" : `${scale.x}: ${less} are less`).toBe("");
+    }
+  });
+
+  it("gives a surface the light that it has without", () => {
+    const shader = moves("same light", `to.normal = ${out};`);
+    for (const scale of [UNEVEN, MIRRORED]) {
+      const [is, should] = [lit(new Material({ shader }), scale), lit(new Material(), scale)];
+      expect(`${scale.x}: ${apart(is, should, 3.0)}`).toBe(`${scale.x}: 0`);
+    }
+    // As a way that is only turned and scaled it would be another.
+    const wrong = moves("wrong", "to.normal = normalize(place(v.local) - place(vec3f(0.0)));");
+    const seen = lit(new Material({ shader: wrong }), UNEVEN);
+    expect(apart(seen, lit(new Material(), UNEVEN), 3.0) > 500).toBe(true);
+  });
+});
+
+describe("a shader without them", () => {
+  const all = (
+    s: Shader,
+  ): string => `${surfaceShader(lookOf(s.number), 4)}${casterShader(lookOf(s.number))}`;
+
+  it("has nothing of them in its text", () => {
+    const none = all(moves("none", "to.position.y += 0.1; /* place( turned( */"));
+    expect(none).not.toContain("own_rows");
+    expect(none).not.toContain("own_across");
+    const one = all(moves("one", "to.position = place(v.local);"));
+    expect(one).toContain("own_rows");
+    expect(one).not.toContain("own_across");
+  });
+
+  it("may have functions of its own with these names", () => {
+    const functions = "fn place(x: f32) -> f32 { return x; }";
+    const vertex =
+      "fn vertex(v: Vertex, my: Values) -> Vertex { var to = v; to.position.y += place(0.5); return to; }";
+    const shader = new Shader({ name: "its own", reach: 1.0, functions, vertex });
+    expect(all(shader)).not.toContain("own_rows");
+    expect(
+      apart(lit(new Material({ shader }), UNEVEN), lit(new Material(), UNEVEN), 2.0) > 500,
+    ).toBe(true);
+  });
+
+  it("can't ask in a pixel, where there is no object", () => {
+    const light = "fn light(s: Surface, p: Pixel, my: Values) -> vec3f { return place(p.local); }";
+    expect(() => new Shader({ name: "late", light })).toThrow(
+      "calls `place` in `light`: only its `vertex` can",
+    );
+    const surface = "fn surface(s: Surface, p: Pixel, my: Values) -> Surface { return up(s); }";
+    const functions =
+      "fn up(s: Surface) -> Surface { var o = s; o.normal = turned(s.normal); return o; }";
+    expect(() => new Shader({ name: "late", surface, functions })).toThrow(
+      "`turned` in `functions`",
+    );
+  });
+});

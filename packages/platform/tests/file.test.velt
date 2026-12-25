@@ -10,7 +10,7 @@ import {
   writeFileSync,
 } from "velt/fs";
 import { platform, tmpdir } from "velt/os";
-import { exit, pid } from "velt/process";
+import { exit, pid, readAll } from "velt/process";
 import { exec, spawn as start } from "velt/process/child";
 import { workerCount } from "velt/task";
 import { CString } from "velt/ffi";
@@ -64,16 +64,13 @@ async function reads(path: string, over: shared<Mutex<bool>>): Promise<[i64, i64
   return [all, halves];
 }
 
-/** It ends by itself, too, should nobody be left to end it: when the test's folder is gone, and after 20 seconds. */
+/** It ends with its input, which the one who started it holds, however that one ends. */
 async function hold(): Promise<void> {
   // SAFETY: the array takes one number; the lock goes with the program.
   const guard = unsafe { c.vui_file_lock(new CString(holds), [0]) };
   if (guard !== null) {
     writeFileSync(`${holds}.has`, "");
-    const end = performance.now() + 20000.0;
-    while (performance.now() < end && existsSync(holds)) {
-      await sleep(20);
-    }
+    const _ = await readAll();
   }
   exit(0);
 }
@@ -184,30 +181,38 @@ function tests(): void {
       });
     });
 
-    it("is had by another program until that ends in any way", async () => {
-      await within("other", async (folder) => {
-        const lock = `${folder}/x.lock`;
-        const other = start(process.argv[0], [], {
-          env: new Map([["VELVET_TEST_HOLDS", lock]]),
-          stdout: "ignore",
-          stderr: "ignore",
+    for (const how of ["is ended", "loses who started it"]) {
+      it(`is had by another program until that ${how}`, async () => {
+        await within("other", async (folder) => {
+          const lock = `${folder}/x.lock`;
+          const other = start(process.argv[0], [], {
+            env: new Map([["VELVET_TEST_HOLDS", lock]]),
+            stdin: "pipe",
+            stdout: "ignore",
+            stderr: "ignore",
+          });
+          try {
+            expect(await until(() => existsSync(`${lock}.has`))).toBe(true);
+            expect(await wrong(() => whileLocked(lock, 50.0, () => {}))).toContain(
+              "is locked by another",
+            );
+            if (how === "is ended") {
+              other.kill();
+            } else {
+              await other.closeStdin();
+            }
+            let mine = false;
+            await whileLocked(lock, 10000.0, () => {
+              mine = true;
+            });
+            expect(mine).toBe(true);
+          } finally {
+            other.kill();
+          }
+          const _ = await other.wait();
         });
-        try {
-          expect(await until(() => existsSync(`${lock}.has`))).toBe(true);
-          expect(await wrong(() => whileLocked(lock, 50.0, () => {}))).toContain(
-            "is locked by another",
-          );
-        } finally {
-          other.kill();
-        }
-        let mine = false;
-        await whileLocked(lock, 10000.0, () => {
-          mine = true;
-        });
-        expect(mine).toBe(true);
-        const _ = await other.wait();
       });
-    });
+    }
   });
 }
 

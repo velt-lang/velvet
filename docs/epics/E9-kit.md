@@ -27,7 +27,8 @@ The names are those of SignalX's `zero`, which splits things as we do: behaviour
 - **Nothing changes, nothing is spent.** The style of a kind of button is one object, shared by all of them. No timers;
   hover and press are states of a style where they can be, and render one small component where they can't.
 - **An app changes a look in three steps, each only if the one before isn't enough:** a theme of its own
-  (`{ ...LIGHT, primary, radius: 2.0 }`), then `looks` on `ThemeProvider` for all of a kind, then `style` on one. For
+  (`{ ...LIGHT, primary, radius: 2.0 }`), then `looks` on `ThemeProvider` for all of a kind, then `style` on one.
+  Looks may be made of others by a spread (`{ ...LOOKS, card }`), best as constants: they are known by the object they are. For
   something else altogether it takes core's behaviour and draws it itself.
 
 ## Names, and where we differ from `zero`
@@ -37,9 +38,13 @@ The names are those of SignalX's `zero`, which splits things as we do: behaviour
 | `color`, `variant` (`solid`, `outline`, `soft`, `ghost`), `size` (`xs` … `xl`), `loading`, `disabled` | the same | |
 | `model`, `defaultChecked`, `onCheckedChange`; `defaultValue`, `onValueChange`, `onValueCommit` | the same | |
 | `<Button.Root>`, `<Checkbox.Root>`, `<Slider.Root>` with its track and thumb, `<Progress.Root>` | `<Button>`, `<Slider>`, `<Progress>`; `RadioGroup.Root` and `.Item`, `Tabs.Root`, `.List`, `.Tab`, `.Panel`, `Card.Root` … where there are parts to place | One part needs no name |
-| `<Slider>` with several values | one value | Until somebody needs a range |
+| `<Slider>` with several values | `RangeSlider`, with `{ low, high }` | Another type of model, and in JSX Velt passes by the overloads that would tell them apart (velt #6455). Two is what is asked for. A struct, not a pair: a model that is one makes all controls take more memory |
+| `Slider.Thumb label` | `labels={["Lowest price", "Highest price"]}` | The thumbs are no parts to place |
+| `marks`, `Slider.ThumbValue` | later | |
 | `Tabs.Indicator` | each `Tabs.Tab` brings it | It goes from tab to tab by itself |
-| `Menu.CheckboxItem`, `Menu.RadioItem`, `Dialog.Cancel`, arrows of a popup | not there yet | |
+| `Menu.CheckboxItem`, `Menu.RadioGroup`, `Menu.RadioItem` | the same; a `CheckboxItem` needs no `value`, and the slot `mark` draws another mark | As with our `Menu.Item`: `value` is for the root's `onSelect` |
+| `Dialog.Cancel`, `role="alertdialog"` of `Dialog.Root` | the same | |
+| Arrows of a popup | not there yet | |
 | `Badge.Dot`, `Divider.Label` | what stands between the tags | |
 | `Divider` | the same, not `Separator` | |
 | `onClick` | `onPress` | Core's name: a key does it too |
@@ -109,6 +114,7 @@ From core: nothing. Looks: `button`; `checkbox`, `checkboxControl`; `switch`, `s
 </Tabs.Root>
 
 <Slider label="Volume" max={11.0} step={0.5} model={() => state.volume} onValueCommit={(v) => save(v)} />
+<RangeSlider label="Price" labels={["Lowest price", "Highest price"]} model={() => state.price} />
 <Progress label="Files" value={done.value} max={all.value} />
 <Spinner label="Loads" />
 
@@ -121,7 +127,12 @@ From core: nothing. Looks: `button`; `checkbox`, `checkboxControl`; `switch`, `s
 <Divider>or</Divider>
 ```
 
-From core: nothing; `Choice` (one of several) and `Slide` (a number by pointer and keys) came with this step. Looks: `radio`,
+The two thumbs of a `RangeSlider` never pass each other, and keep `minStepsBetweenThumbs` steps between them. Each is a
+slider of its own for Tab and for a reader, whose least and most are how far the other one lets it go; Home and End go there.
+A press takes the nearer one, and where both stand on one spot, the one that can go the way the pointer goes. Two in the
+wrong order, or beyond `min` and `max`, is shown within them, and nothing is written until the user moves a thumb.
+
+From core: nothing; `Choice` (one of several), `Slide` (a number by pointer and keys) and `SlidePair` (two of them) came with this step. Looks: `radio`,
 `radioControl`; `tab`, `tabIndicator`; `slider`, `sliderTrack`, `sliderThumb`; `progress`, `progressRange`; `card`; `badge`.
 
 ### 1c: the looks of `Menu`, `Dialog`, `Popover`, `Tooltip`
@@ -136,11 +147,11 @@ From core: nothing; `Choice` (one of several) and `Slide` (a number by pointer a
   </Menu.Popup>
 </Menu.Root>
 
-<Dialog.Root model={() => state.asks} onClose={(why, value) => { if (value === "yes") remove(); }}>
+<Dialog.Root role="alertdialog" model={() => state.asks} onClose={(why, value) => { if (value === "yes") remove(); }}>
   <Dialog.Popup label="Delete the file?">
     <Dialog.Title>Delete the file?</Dialog.Title>
     <Dialog.Footer>
-      <Dialog.Close>Keep it</Dialog.Close>
+      <Dialog.Cancel>Keep it</Dialog.Cancel>
       <Dialog.Close value="yes" color="error" variant="solid">Delete</Dialog.Close>
     </Dialog.Footer>
   </Dialog.Popup>
@@ -157,8 +168,68 @@ From core: nothing; `Choice` (one of several) and `Slide` (a number by pointer a
 </Tooltip.Root>
 ```
 
+A menu can hold choices too, which leave it open, so that one can set several; `closeOnSelect` on the item closes it, and the
+root's says nothing about them. The arrows only move, also from one `RadioItem` to the next. A `RadioItem` that is chosen
+already and is pressed tells the root's `onSelect`, and no `onValueChange`.
+
+```tsx
+<Menu.CheckboxItem model={() => state.grid}>Show the grid</Menu.CheckboxItem>
+<Menu.RadioGroup model={() => state.sort} label="Sort by">
+  <Menu.RadioItem value="name">Name</Menu.RadioItem>
+  <Menu.RadioItem value="date">Date</Menu.RadioItem>
+</Menu.RadioGroup>
+```
+
+The mark, a tick or a dot, keeps its room when there is none, so these texts are in line; plain items beside them aren't
+moved in, as in `zero`.
+
+A dialog with `role="alertdialog"` interrupts, to ask before something is lost: a press beside it doesn't close it, and
+`Dialog.Cancel`, the answer that changes nothing, has the focus first, so that Enter does no harm. `onClose` is told "cancel".
+
 From core: typing finds an item, and a safe way across the corner to a menu in a menu. Looks: `menu`, `menuItem`,
 `dialog`, `popover`, `tooltip`; what opens or closes is a `button`.
+
+### 1d: `Row`, `Column`, `Spacer`, `Center`
+
+```tsx
+<Row gap={12.0} align="center">
+  <text>Report.pdf</text>
+  <Spacer />
+  <Button>Open</Button>
+</Row>
+<Column gap={8.0} style={{ padding: 16.0 }}>…</Column>
+<Center><Spinner label="Loads" /></Center>
+```
+
+| | Its own props | Is the same as |
+|---|---|---|
+| `Row`, `Column` | `gap`, `align`, `justify`, `wrap`, with a style's words and defaults | `<view style={{ direction: "row", gap: 12.0, align: "center" }}>` |
+| `Spacer` | none: all the room that is left | `<view style={{ grow: 1.0, basis: 0.0 }} />` |
+| | `size`: so many points, along whatever it is in, and none given up | `<view style={{ basis: 24.0, shrink: 0.0 }} />` |
+| `Center` | none | `<view style={{ align: "center", justify: "center", grow: 1.0 }}>` |
+
+- **`Row` centres nothing by itself.** As in a `<view>` what is in it is as high as the row; `align="center"` centres it.
+- **`Center` takes the room that is left** in what it is in, or it would be as high as its child, with no middle to go to. Beside
+  others in a `Row` it moves them aside; `style={{ grow: 0.0 }}` undoes that.
+- A `Spacer` in a row with a `gap` has that on both sides of it.
+- Each takes all that a `<view>` takes, `ref`, `role` and the handlers too. Its `style` wins over the short props.
+- They need no `ThemeProvider`, and there is no word for them in `looks`: they have no look.
+- A row begins at the left: a style has no direction of writing yet.
+
+They are plain functions that give a `<view>`: no component, no element of their own. `viewOf` (`view.velt`) hands on what was
+set, and rows that say the same share one style. What one costs beside the `<view>`, both with two children, in instructions
+(release with Cranelift, Linux) and in blocks of memory (`packages/heapcount/tests/rows.test.velt` has the limits):
+
+| | Made | Rendered again | Blocks more |
+|---|---|---|---|
+| `Row` | 61,800, the `<view>` 50,000 | 30,600, the `<view>` 29,100 | 2 |
+| `Row` with a `style` | 72,100, the `<view>` 50,100 | 52,100, the `<view>` 30,300 | 4 |
+| `Spacer` | 36,700, the `<view>` 26,200 | 20,000, the `<view>` 19,700 | none |
+
+A `Row` with a `style` puts the two into one at each render. Where thousands are drawn, write a `<view>` with one constant
+style instead.
+
+`Stack`, whose children lie over each other, comes with the layout grid (E5).
 
 ### 2a: `Input`, `Textarea`, `NumberInput`, `Field`
 
@@ -223,7 +294,7 @@ The model holds the item, as in `zero`; `itemValue` says otherwise, and null is 
 `item` draws one's own rows. The popup is a `List`, so 10,000 items are no matter.
 
 The focus stays in the field while the keys move on in the list. What each key does is one table for each of the two, in
-`packages/kit/tests/select.test.velt`, with what SignalX and the web's pattern have there and why ours is as it is. In short:
+`packages/kit/tests/select.velt`, with what SignalX and the web's pattern have there and why ours is as it is. In short:
 one chooses only by Enter, Space or a press; Escape and Tab leave everything as it was; who empties a `Combobox` and leaves it
 wants none.
 
@@ -233,11 +304,47 @@ wants none.
 | `filter` gets the item and the text, or is `false` | the same | |
 | `autoHighlight` | always: Enter takes the first that fits | |
 | `virtual` | always | A `List` |
-| `multiple`, `clearable`, `allowCustom`, `inlineComplete`, `loading`, `trigger` | later | `multiple` first |
+| `multiple` | `MultiSelect`, `MultiCombobox` | The model is another type, and in JSX Velt passes by the overloads that `zero` tells them apart with |
+| `clearable`, with `Select.ClearTrigger`, `Combobox.ClearTrigger` and their `label` | `clearable`, `clearLabel` | One part needs no name |
+| Tab comes by the cross of a `Select` | Delete and Backspace on the closed one do the same | One stop for one control, as with the tags |
+| `allowCustom`, `inlineComplete`, `loading`, `trigger` | later | |
 | `model:open`, `model:inputValue` | `defaultOpen`, `onOpenChange`, `onInputValueChange` | later, if an app has to open it |
 
+**Several**: the model is an array, in the order they were chosen, and each change gives it a new one.
+
+```tsx
+<MultiSelect items={countries} itemValue={(c) => c.code} itemLabel={(c) => c.name}
+  model={() => state.codes} slots={{ value: (codes) => <text>{codes.length} countries</text> }} />
+<MultiCombobox items={countries} itemKey={(c) => c.code} itemLabel={(c) => c.name} model={() => state.countries} />
+```
+
+A choice adds an item or takes it away, and the list stays open. Escape, Tab and a press elsewhere close it and undo nothing.
+What is chosen and isn't among the `items` any more, as when a server filters them, stays chosen. A `Field`'s `validate` is
+given their keys with commas, or null. A value that the app's array has twice is shown once; the array stays as it is until that one
+is taken away, which takes both.
+
+A closed `MultiSelect` shows the labels with commas, or what the slot `value` draws. A letter opens it at the item that it finds:
+choosing what one doesn't see might take it away. Alt+Up only closes it. For a reader the box has the labels as its value.
+
+In a `MultiCombobox` each is a tag before the text, and the box grows by lines. A choice empties the text, and so does leaving.
+
+| On a tag | |
+|---|---|
+| (from an empty text) Backspace, Left | to the last tag. A Backspace that is held goes no further than the text |
+| Left, Right, Home | from one to the next; from the last back to the text |
+| End, Escape | to the text |
+| Down, Up | to the text, and open the list |
+| Backspace, Delete | take it away; the focus goes to the one before, or to the one that takes its place |
+| A letter | goes on in the text |
+
+| `zero` | Here | Why |
+|---|---|---|
+| Left at the start of a text goes to the tags | only when the text is empty | The text is dropped when the focus leaves it; it isn't to be lost by an arrow |
+| `Combobox.Tag`, `.TagLabel`, `.TagRemove`, the slot `tag` | later | The look is `looks.tag` |
+| `label` of `TagRemove` | `removeLabel` | "Remove", before the tag's text |
+
 From core: `Picker` (the list beside a field, without looks: open, the one in question, the keys) and `Finder` (typing finds
-by how a name begins, as in a menu). Looks: `listbox`, `listboxItem`; the box is an `input`.
+by how a name begins, as in a menu). Looks: `listbox`, `listboxItem`, `tag`, `clear`; the box is an `input`.
 
 ### 2c: `Toast`
 
@@ -320,16 +427,22 @@ cells written out. Only so can what isn't seen not exist: written between the ta
 anything could leave them out. And `zero`'s rows aren't chosen by keys and have no focus; that is ours, after the web's pattern
 for a grid whose rows are chosen.
 
-**Core: `Grid`, a list in both directions.** It is what `Table` stands on, without looks.
-- The rows are `List`'s own (`Rows`, `Sums`): any height, learnt as they are seen, and what is seen stays in place by the row.
-- The columns are a second plan in the same step, not a second round after it. Their widths are never learnt from rows that come
-  and go, or a wider column would make rows lower, those bring others, and so on.
-- Rows exist 3 beyond what is seen, columns 1. A row that has the focus stays, with all that is in it.
-- **What stays at an edge is a new style of core's, `sticks: "top" | "left" | "both"`**: the head, the first columns, and the
-  corner. It is painted and hit where it stands, and nothing is rendered or laid out for it as one scrolls. It stays at the
-  edge of the nearest box that scrolls that way, and within its own parent: where that ends it goes along. It is over its
-  neighbours, and the corner over both edges. What is scrolled into view, by a key or a handle, never ends up under it.
+**Core: `DataGrid`, a list in both directions.** It is what `Table` stands on, without looks. (`Grid` is the layout's.)
+- The rows are `List`'s own (`Rows`, `Sums`). None is measured: all are as high as `itemSize`, or each as the app says it. So
+  nothing jumps when one scrolls sideways and other cells come, and it costs less.
+- The columns are a second plan in the same step (`Columns`), not a second round after it. Their widths are given.
+- Rows exist 3 beyond what is seen, columns 1. A cell that has the focus stays, whichever way it is scrolled away.
+- The head sticks at the top, the first columns at the left (`sticks`, below), all of a row in one box. The corner needs nothing:
+  what sticks at the left in a head goes with it.
+- **What stays at an edge is a style of core's, `sticks: "top" | "left" | "both"`.** It is painted and hit where it stands, and
+  nothing is rendered or laid out for it as one scrolls. What is scrolled into view, by a key or a handle, never ends up under it.
+- A cell is a `text` of the item, one element and no component, or any element by `cell`.
 - The handle: `scrollToCell(row, column)`, `scrollBy(x, y)`, and `view` for both axes, as `List`'s.
+- A reader is told rows and cells by their numbers, which they don't carry: the grid is asked (E10).
+- A million items stand outside of a `signal`, with a small one that says when they are others: what is in a signal is looked
+  through for changes. That takes 2 ms in each picture and 4 in one that a row comes into (release, Linux).
+- Nor are they a prop of a component of one's own: props are compared too, a million numbers took 150 ms a picture (debug,
+  Linux). Hand on the object that has them, as `apps/scroll` does. (`DataGrid` and `List` take them as they are.)
 
 **Widths:** points; `"1fr"`, a share of what is left, and `minWidth` (40 when not said) before that, so that a narrow window
 scrolls; `"content"`, as wide as the title and the rows first seen, once, when the first ones come (a table is often empty while it
@@ -340,7 +453,8 @@ head is dragged, and `onColumnResize` tells the app; two presses there are "cont
 component, no handler. If that is still too much (below), the row paints its texts itself; to be measured before anything is built
 for it.
 
-**The focus is on a row**, never on a cell, and Tab comes by twice: once for the head, once for the rows.
+**The box of the rows has the focus and means a row** (`activeItem`, as the listbox does), never a cell. So a row that is scrolled
+out of existence can't take the focus along. Tab comes by twice: once for the head, once for the rows.
 
 | | On a row | In the head |
 |---|---|---|
@@ -378,7 +492,7 @@ section 1), which comes first and by itself, with a name for that several may be
 
 | | |
 |---|---|
-| A picture while it scrolls and nothing new comes in | under 0.5 ms, and no memory taken (`heapcount`) |
+| A picture while it scrolls and nothing new comes in | under 0.5 ms, and no memory taken for a cell (`heapcount`) |
 | One row or one column comes in | under 1 ms |
 | All of it is new in each picture, at full speed | under 2 ms |
 | The first frame; another sort | under 30 ms, without the app's sorting |
@@ -390,7 +504,7 @@ is asked only for what is open. Its keys are `zero`'s, which are the web's patte
 out; `*` opens all at that level; letters find; Enter and Space choose. Ticks, and children that load, as in `zero`.
 
 **The order of the work**, each a pull request of its own: `sticks` in core; `count`, `index` and `sorted`, for all tags and for
-`List`; `Grid`, with a page that shows how fast it scrolls; the kit's table with its focus and its choosing; widths that are dragged; `TreeView`.
+`List`; `DataGrid`, with a page of times (`bench grid`); the kit's table with its focus and its choosing; widths that are dragged; `TreeView`.
 
 ### Later
 

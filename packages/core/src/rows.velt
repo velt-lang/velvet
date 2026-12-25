@@ -27,7 +27,7 @@ const GUESS: f64 = 40.0;
 
 /** Of a `List`'s last frame. */
 export struct ListView {
-  /** The rows that are seen, wholly or in part, from and to (this one not). */
+  /** The rows that are seen, wholly or in part, from and to (this one not): none that is all under what sticks at the top. */
   readonly from: i64;
   readonly to: i64;
   /** How many exist: a few more than are seen. */
@@ -46,7 +46,7 @@ export class Source {
   kept: any = null;
   /** `kept` for it, from what `old` kept: that one's is changed, but for the first `front` and the last `back`. */
   readonly keep: (old: Source, front: i64, back: i64) => any;
-  readonly render: (row: i64) => Element;
+  render: (row: i64) => Element = (_) => null;
   /** Null: rows are the same while their items are. */
   readonly key: ((row: i64) => string) | null;
   /** How many at the start are the same as in `old`, and how many at the end, but for the first `front`. */
@@ -58,7 +58,6 @@ export class Source {
   constructor(
     count: i64,
     keep: (old: Source, front: i64, back: i64) => any,
-    render: (row: i64) => Element,
     key: ((row: i64) => string) | null,
     front: (old: Source) => i64,
     back: (old: Source, front: i64) => i64,
@@ -66,7 +65,6 @@ export class Source {
   ) {
     this.count = count;
     this.keep = keep;
-    this.render = render;
     this.key = key;
     this.front = front;
     this.back = back;
@@ -75,15 +73,7 @@ export class Source {
 }
 
 function nothing(): Source {
-  return new Source(
-    0,
-    (_, _2, _3) => null,
-    (_) => null,
-    null,
-    (_) => 0,
-    (_, _2) => 0,
-    (_) => (_2) => "",
-  );
+  return new Source(0, (_, _2, _3) => null, null, (_) => 0, (_, _2) => 0, (_) => (_2) => "");
 }
 
 /** A row that exists, or the room of those between two that do. */
@@ -132,6 +122,10 @@ export class Rows {
   readonly version: Signal<i64> = signal<i64>(0);
   /** Starts at the end, and stays there while it is there. */
   sticky: bool = false;
+  /** False: all are as high as `estimate` says. */
+  measures: bool = true;
+  /** How high a row is that hasn't been seen, where the app knows. */
+  sizes: ((row: i64) => f64) | null = null;
   /** Its rows are the items of a list to assistive technology. */
   listed: bool = false;
   /**
@@ -205,17 +199,20 @@ export class Rows {
       this.#hold = this.sticky ? "end" : "start";
       s.arrange = (s, focused, held) => this.#arrange(s, focused, held);
       s.key = (focused, key) => this.#key(focused, key);
-      s.rowOf = (id) => this.listed ? this.#rowOf(id) : -1;
+      s.tells = (id) => {
+        const index: i64 = this.listed ? this.rowOf(id) : -1;
+        return index < 0 ? null : { role: "listitem", index, count: null };
+      };
       elements.dirty = true;
     }
   }
 
   /** Which row the element `id` shows. Only looked up: a row that comes into view tells nobody, as nearly always nobody asks. */
-  #rowOf(id: i32): i64 {
+  rowOf(id: i32): i64 {
     const [body, t] = [this.#body, elements.tree];
     // (They are in a group, which is no box.)
     const group = t.parent[id];
-    if (body === null || !t.contents[group] || t.parent[group] !== body.id) {
+    if (body === null || group === NONE || !t.contents[group] || t.parent[group] !== body.id) {
       return -1;
     }
     let i: i64 = 0;
@@ -252,11 +249,14 @@ export class Rows {
 
   /** (By the places, not by what was planned: so that it notices what `arrange` left out.) */
   get view(): ListView {
-    const [sums, y] = [this.#sums, this.#at - this.#head];
+    const [sums, [near, far]] = [this.#sums, this.#covered];
     const height = this.#rest + sums.total;
-    const some = this.source.count > 0 && y + this.#view > 0.0 && y < sums.total;
-    const from: i64 = some ? sums.find(y + HAIR) : 0;
-    const to: i64 = some ? sums.find(y + this.#view - HAIR) + 1 : 0;
+    // What is seen of the rows: not what the border covers, nor what sticks over them.
+    const top = this.#at - this.#head + near;
+    const end = this.#at - this.#head + this.#view - far;
+    const some = this.source.count > 0 && top < end && end > 0.0 && top < sums.total;
+    const from: i64 = some ? sums.find(top + HAIR) : 0;
+    const to: i64 = some ? sums.find(end - HAIR) + 1 : 0;
     let [made, missing]: i64[] = [0, to - from];
     for (const p of this.parts) {
       made += p.row >= 0 ? 1 : 0;
@@ -303,8 +303,12 @@ export class Rows {
     const [was, is] = [old.count - back, source.count - back];
     const between = new Array<f64>(is - front).fill(UNKNOWN);
     let left = front > 0 || back > 0;
+    const sizes = this.sizes;
+    for (let i = front; i < is && sizes !== null; i++) {
+      between[i - front] = sizes(i);
+    }
     for (let i = front; i < was; i++) {
-      const row = this.#sums.isKnown(i) ? to(i) : -1;
+      const row = sizes === null && this.#sums.isKnown(i) ? to(i) : -1;
       if (row >= 0) {
         between[row - front] = this.#sums.size(i);
         left = true;
@@ -561,7 +565,9 @@ export class Rows {
         break;
       }
       if (p.row >= 0) {
-        this.#sums.set(p.row, t.height[c]);
+        if (this.measures) {
+          this.#sums.set(p.row, t.height[c]);
+        }
         if (focused !== NONE && holds(c, focused)) {
           this.#focused = p.row;
         }
@@ -781,7 +787,7 @@ function holds(id: i32, inside: i32): bool {
   return n !== NONE;
 }
 
-function sameParts(a: Part[], b: Part[]): bool {
+export function sameParts(a: Part[], b: Part[]): bool {
   if (a.length !== b.length) {
     return false;
   }

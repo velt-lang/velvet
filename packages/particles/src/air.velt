@@ -1,0 +1,118 @@
+// particles: `Air`, what moves through the air that particles fly in, and pushes it aside.
+
+import { Buffer, BufferUse, gpuGeneration } from "velvet-gpu";
+import { Vec3 } from "velvet-math";
+
+/** Balls that one air can have. */
+const BALLS: i64 = 4;
+/** `f32`s of one: its place, 1 over its radius squared; its speed, 1 over its radius. */
+const BALL: i64 = 8;
+/** `f32`s in all: the balls, and how many to look at. */
+const ALL: i64 = BALLS * BALL + 4;
+
+/**
+ * Air with up to four balls that move in it: people who walk through steam, a car through leaves. It gives way before them
+ * and streams back behind them, and what flies in it swirls on after they are past. Give one to as many kinds of
+ * particles as you like (`ParticlesOptions.air`), and say before each picture where the balls are.
+ */
+export class Air {
+  readonly #numbers: f32[] = new Array<f32>(ALL).fill(0.0);
+  #buffer: Buffer | null = null;
+  #device: i32 = -1;
+  /** Something was said since it was sent. */
+  #due: bool = true;
+  /** How many kinds fly in it now, drawn at least once. */
+  #kinds: i64 = 0;
+
+  /**
+   * Ball `i`, 0 to 3, is at `at` in the world now, `radius` metres large, and goes at `speed`, in metres a second: one that
+   * stands moves no air. A radius of 0 takes it away. Cheap enough for each picture.
+   */
+  push(i: i64, at: Vec3, radius: f64, speed: Vec3): void {
+    if (!(i >= 0 && i < BALLS)) {
+      throw new RangeError(`particles: ball ${i} of the air: there are 0 to ${BALLS - 1}`);
+    }
+    const [n, k, there] = [this.#numbers, i * BALL, radius > 0.0];
+    const over = there ? 1.0 / Math.max(radius, 1e-3) : 0.0;
+    n[k] = at.x as f32;
+    n[k + 1] = at.y as f32;
+    n[k + 2] = at.z as f32;
+    n[k + 3] = (over * over) as f32;
+    n[k + 4] = there ? speed.x as f32 : 0.0;
+    n[k + 5] = there ? speed.y as f32 : 0.0;
+    n[k + 6] = there ? speed.z as f32 : 0.0;
+    n[k + 7] = over as f32;
+    let many: i64 = 0;
+    for (let j: i64 = 0; j < BALLS; j++) {
+      many = n[j * BALL + 7] > 0.0 ? j + 1 : many;
+    }
+    n[BALLS * BALL] = many as f32;
+    this.#due = true;
+  }
+
+  /** One kind more flies in it, or (`leave`) one less: its buffer goes with the last (this package only, so all below). */
+  enter(): void {
+    this.#kinds += 1;
+  }
+
+  leave(): void {
+    this.#kinds -= 1;
+    if (this.#kinds === 0) {
+      this.#buffer?.dispose();
+      this.#buffer = null;
+    }
+  }
+
+  /** Its numbers on the GPU, sent if they are others: once, for all that fly in it. */
+  sent(): Buffer {
+    let buffer = this.#buffer;
+    if (buffer === null || this.#device !== gpuGeneration()) {
+      buffer?.dispose();
+      buffer = new Buffer(ALL * 4, BufferUse.Uniform);
+      this.#buffer = buffer;
+      this.#device = gpuGeneration();
+      this.#due = true;
+    }
+    if (this.#due) {
+      buffer.write(this.#numbers);
+      this.#due = false;
+    }
+    return buffer;
+  }
+}
+
+/** What the steps have of it, for the binding `NEXT`. */
+export const AIR = `
+struct Ball { at: vec3f, small: f32, speed: vec3f, over: f32 }  // small, over: 1 / radius^2, 1 / radius; 0, as its speed: it isn't there
+struct Balls { all: array<Ball, ${BALLS}>, many: vec4f }
+@group(0) @binding(NEXT) var<uniform> balls: Balls;
+// The speed \`v\` of one at \`p\` once the balls' air has drawn on it for \`passed\` seconds. \`left\`: seconds until the last step.
+fn drawn_on(v: vec3f, p: vec3f, left: f32, passed: f32) -> vec3f {
+  var flow = vec3f(0.0);
+  var curl = vec3f(0.0);
+  for (var i = 0u; i < u32(balls.many.x); i++) {
+    let b = balls.all[i];
+    // Where it was at this step: between two pictures it goes on evenly.
+    let d = p - (b.at - b.speed * left);
+    let far = dot(d, d) * b.small;
+    if (far >= 9.0) {
+      continue;
+    }
+    // The flow around a ball, which no air comes out of or goes into; in the ball it goes along. It ends at 3 radii.
+    let n = d * inverseSqrt(max(dot(d, d), 1e-12));
+    let away = max(far, 1.0);
+    let round = (n * dot(n, b.speed) * 3.0 - b.speed) * 0.5 / (away * sqrt(away));
+    let edge = 1.0 - far / 9.0;
+    let one = select(round, b.speed, far < 1.0) * edge * edge;
+    flow += one;
+    let q = p * b.over * 3.0;
+    curl += vec3f(sin(q.y), sin(q.z), sin(q.x)) * length(one) * 0.6;
+  }
+  let much = length(flow);
+  if (much <= 0.0) {
+    return v;
+  }
+  // What is faster than the air there is drawn along less: rain falls on.
+  let hold = much / (much + length(v));
+  return mix(flow + curl, v, exp(-8.0 * hold * passed));
+}`;
