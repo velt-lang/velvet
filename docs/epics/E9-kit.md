@@ -20,7 +20,7 @@ The names are those of SignalX's `zero`, which splits things as we do: behaviour
 - **Behaviour without looks is core's**, as the layers are. The kit gives it looks, and nothing else.
 - **Theme roles only.** No colour, size of text or length of its own in a component; what isn't a role is worked out
   from one, in one place (`skin.velt`).
-- **By keyboard alone.** Each has a role and a name for assistive technology, a focus ring that only the keyboard shows,
+- **By keyboard alone.** Each has a role and a name for assistive technology (as text in `tests/heard.velt`), a focus ring that only the keyboard shows,
   and looks for disabled and for less motion. Text has a contrast of 4.5 to what is behind it, the edge or mark of a
   control 3: a test works that out for both themes.
 - **A change of theme is seen at once**, in everything, also halfway through a motion.
@@ -452,18 +452,21 @@ for a grid whose rows are chosen.
 - Nor are they a prop of a component of one's own: props are compared too, a million numbers took 150 ms a picture (debug,
   Linux). Hand on the object that has them, as `apps/scroll` does. (`DataGrid` and `List` take them as they are.)
 
-**Widths:** points; `"1fr"`, a share of what is left, and `minWidth` (40 when not said) before that, so that a narrow window
-scrolls; `"content"`, as wide as the title and the rows first seen, once, when the first ones come (a table is often empty while it
-loads), and then it stays. With `resizable` the edge in the
-head is dragged, and `onColumnResize` tells the app; two presses there are "content" again.
+**Widths:** points, and with `resizable` an edge at each title that is dragged, down to `minWidth` (40 when not said); Escape puts
+it back. Two presses there: as wide as the title and the cells that exist need (`widest` of the handle). `model:widths` holds
+`{ key, width }` of those columns that somebody changed, and only those: a list to keep (`persist`). One of a column that is gone
+is not used and stays in the list, as the column may come back. To come: a reader is told the new width (by keys nothing says a
+number yet; it needs a value on a column's head in all three adapters); `"1fr"`, a share of what is left and `minWidth` before
+that, so that a narrow window scrolls; `"content"`, as wide as the title and the rows first seen, once, when the first ones come (a
+table is often empty while it loads), and then it stays.
 
 **A cell** is `text`, a string, or `cell`, any element. A text cell is one `<text>` with a style that all of its column share: no
 component, no handler. If that is still too much (below), the row paints its texts itself; to be measured before anything is built
 for it.
 
 **The box of the rows has the focus and means a row** (`activeItem`, as the listbox does), never a cell. So a row that is scrolled
-out of existence can't take the focus along. Tab comes by twice: once for the rows, once for the titles that sort,
-where a title is meant in the same way.
+out of existence can't take the focus along. Tab comes by twice: once for the rows, once for the titles that sort
+(all titles in a table that is `resizable`), where a title is meant in the same way.
 
 | | On a row | In the head |
 |---|---|---|
@@ -493,8 +496,9 @@ Space on one row of them, and say so.
 with `striped`), the arrow of the sort, `size`, the empty text, a line that says it loads.
 
 **For a reader** the roles are there (`grid`, `row`, `columnheader`, `rowheader`, `gridcell`), and all three adapters know
-`count`, `index` and `sorted`: rows and columns out of how many. **Missing:** core's elements can't say those three yet (E10,
-section 1), which comes first and by itself, with a name for that several may be chosen. A reader finds only rows that exist,
+`count`, `index` and `sorted`: rows and columns out of how many. Core says them, so of a million rows each
+is told with its place. **Missing:** while the head has the focus, which title is meant, and a row's name, which is to be its
+cells (both core's). A reader finds only rows that exist,
 30 of a million, unless the keys go on: that it could ask for row n is for later.
 
 **What it may cost** (release, a million rows by 50 columns, about 35 by 12 seen; `apps/bench`, page `table`):
@@ -656,8 +660,11 @@ the first with 4 days. One with names missing is an error that says so. Not said
 headers of three systems, for later.
 
 **For a reader** the month is a `status`, so a new one is told; the days a `grid` of `row`s with `columnheader`s, each a
-`gridcell` called "Thursday 24 December 2026", chosen or not; the parts of the field are `spinbutton`s ("Month, December"; in
-a range "From: Month") in a `group`.
+`gridcell` called "Thursday 24 December 2026", chosen or not; one outside `min` and `max` is `disabled`, one that
+`dayDisabled` takes is called "not available", as it can have the focus. The date field is a `group` that says its date as
+one, "Thursday 24 December 2026", or both ends of a range; its parts are `spinbutton`s ("Month, December"; in a range
+"From: Month"), and the signs between them aren't told. In a `Field` both have its label, its hint and what is wrong.
+While a part is being changed that date is the one from before, as it is for the app.
 
 From core: `Day`, `Days`, `Dates` (which day has the focus, what is chosen, and the keys) and `TypedDate` (a date by its
 parts), both without looks. Of the data grid (`core/data-grid`) nothing fits: its focus is on rows, and it is made for many.
@@ -667,9 +674,148 @@ field's box is an `input`.
 Not there yet: times of the day, several months side by side, other calendars than the Gregorian one, a choice of months and years by the pointer
 (until then: Shift+Page, or the field), dragging a range, pasting a date.
 
-### Later
+### `ColorPicker`, `ColorArea`, `ColorSlider`, `ColorField`, `ColorSwatches`
 
-`Accordion`, `ToggleGroup`, `Breadcrumbs`, `Pagination`, `Alert`, `Avatar`, `Skeleton`, `Kbd`: small, made of what is there.
+```tsx
+<ColorField model={() => state.tint} label="Tint" alpha swatches={BRAND} />
+<ColorPicker model={() => state.tint} alpha swatches={BRAND} />
+<ColorPicker model={() => state.tint}>
+  <ColorArea />
+  <ColorSlider channel="hue" />
+</ColorPicker>
+<ColorSwatches colors={BRAND} model={() => state.tint} />
+```
+
+- `zero` has none: the names are those of React Aria. The `model` is a `Color`. `onValueChange` tells each move, `onValueCommit` the end
+  of a drag and each key, as in `Slider`; Escape in a drag takes it back.
+- **Grey keeps its hue**, and black its strength too. The parts in one `ColorPicker` share what was chosen last; it counts for as
+  long as the model has the colour that was made of it, also when the app keeps that with 8 bits a part. So an area and a slider
+  that belong together stand in a `ColorPicker`.
+- `ColorField`: digits as people write them, "#36f", "3366ff", "0x3366ff80"; they count at Enter and when the focus goes. What is no colour
+  stays there and is wrong, until it is one, or Escape takes it back. The sample beside them opens the picker, and so does Alt+Down.
+- Each part is 24 points or more to hit, in all sizes.
+- **Drawn by gradients**: white to clear over the hue, clear to black over that. Nothing new in the scene.
+- **From core**: `ColorChoice`, `hexOf`, `readHex`, `sameHex`, without looks.
+
+| Key | `ColorArea` | `ColorSlider` |
+|---|---|---|
+| Right, Left | stronger, weaker by 1 %, with Shift 10 % | up, down, as in `Slider` |
+| Up, Down | brighter, darker, the same steps | the same |
+| Page Up, Page Down | brighter, darker by 10 % | by a large step |
+| Home, End | no strength, all of it | the first, the last |
+
+**For a reader** the area is one `slider`, whose text says both: there is no role for two directions. In a `Field` a picker has its
+label, and its parts keep their names; a part that stands there alone is called as the field. A swatch is a `radio` with its
+`colorLabel`, or its digits.
+
+Not in it: a pipette, a wheel, other notations than digits.
+
+Looks: `colorArea`, `colorTrack`, `colorThumb`, `colorSwatch`; the field is an `input`.
+
+### 2e: `Accordion`, `ToggleGroup`, `MultiToggleGroup`
+
+```tsx
+<Accordion.Root model={() => state.open} multiple>
+  <Accordion.Item value="cost">
+    <Accordion.Trigger>What does it cost?</Accordion.Trigger>
+    <Accordion.Panel>Nothing.</Accordion.Panel>
+  </Accordion.Item>
+</Accordion.Root>
+
+<ToggleGroup.Root model={() => state.align} label="Alignment">
+  <ToggleGroup.Item value="left">Left</ToggleGroup.Item>
+  <ToggleGroup.Item value="right">Right</ToggleGroup.Item>
+</ToggleGroup.Root>
+<MultiToggleGroup.Root model={() => state.marks} label="Style">…</MultiToggleGroup.Root>
+```
+
+What is open is a `string[]`, with one at a time too. `collapsible={false}` keeps the last one open. Nothing of a closed panel
+is there: what is typed in one and should last belongs in the app's state. While it opens and closes, only the room for it
+changes; what is in it is as large all the while. When the panel that has the focus closes, its trigger gets it.
+
+The toggle groups take over what their field says, as any control does. They are as wide as their items: in a narrow box they
+neither wrap nor scroll.
+
+| Key | `Accordion` | `ToggleGroup`, `MultiToggleGroup` |
+|---|---|---|
+| Tab | each trigger | once: the first that is on, else the first |
+| Down, Up | the next, the one before; round at the ends unless `loop` is false | the same with `orientation="vertical"` |
+| Right, Left | the panel's own | the next, the one before |
+| Home, End | the first, the last | the first, the last |
+| Enter, Space | opens, closes | on, off |
+
+**For a reader**: a trigger is a `button` with `expanded` in a `heading` of `level`, 3 when not said. A panel is a `region` when it
+has a `label`: one for each panel would be noise, as its heading stands right before it. A toggle is a `button` with
+`checked`: the web's `aria-pressed`.
+
+| `zero` | Here | Why |
+|---|---|---|
+| `ToggleGroup.Root multiple` | `MultiToggleGroup.Root` | Another type of model, and Velt's JSX takes no overloads (velt #6455, #6456) |
+| `Accordion.Indicator`, `ToggleGroup.ItemIndicator` | the trigger brings its mark; a child of the item | As `Tabs.Tab` does |
+| `Accordion.Root orientation` | not there | Until somebody has headings side by side |
+| `Accordion.Root regions` | a `label` on the panel | See above |
+| — | `Accordion.Root level` | The web's pattern wants a heading, `zero` leaves it to the app |
+| `name` of `ToggleGroup` | not there | There is no `<form>` to be sent |
+
+From core: nothing; both walk by `Choice`. Looks: `accordionItem`, `accordionTrigger`, `accordionPanel`; `toggleGroup`, `toggleItem`.
+
+### 2f: `Alert`, `Avatar`, `Skeleton`, `Kbd`
+
+```tsx
+<Alert.Root color="warning" model={() => state.warns}>
+  <Alert.Title>Nearly full</Alert.Title>
+  <Alert.Description>You have used 92 % of your space.</Alert.Description>
+  <Alert.Close />
+</Alert.Root>
+<Avatar name={user.name} image={photo.value} present />
+<Skeleton loading={user.loading}><text>{user.value?.name ?? "Somebody"}</text></Skeleton>
+<Kbd keys="mod+shift+k" />
+```
+
+- `Alert` stays until it is closed; `Toast` is what comes and goes. It is an `alert` for a reader, with `live="polite"` a `status`.
+- `Avatar` shows a picture that the app has loaded (`useData`), and the initials while that is null: the first letters of the first and
+  the last word, without what is in brackets.
+- `Skeleton`: what is in it holds the room, out of reach of pointer, keys and readers, and shows once `loading` is false. A reader
+  hears "Loading"; of several, all but one are `decorative`. With less motion wanted it stands still. Of one that loads again
+  while the focus is in it the focus is lost, and isn't given back.
+- `Kbd` writes the keys as core's `keysLabel` does: "⇧⌘K" on a Mac, "Ctrl+Shift+K" elsewhere.
+
+| `zero` | Here | Why |
+|---|---|---|
+| `Alert.Icon` | a child like any other | It says nothing to a reader there either |
+| `Alert.Root finalFocus` gives an element | is called when it closes | One brings the focus where one wants by a `ref` |
+| `Avatar.Root`, `.Image src`, `.Fallback delay` | `Avatar` with `name` and `image` | There is no `<img>` that loads by itself; the initials follow from the name |
+| — | `Avatar present` | |
+| `Skeleton.Root model` | `loading` | Nothing in it ever changes that |
+| `Kbd` around a text | `keys`, or a text in it | One text for what is shown and what works |
+
+Looks: `alert`, `avatar`, `avatarDot`, `skeleton`, `kbd`.
+
+### 2g: `Breadcrumbs`, `Pagination`
+
+```tsx
+<Breadcrumbs items={path} itemLabel={(folder) => folder.name} onSelect={(folder) => open(folder)} />
+<Pagination count={20.0} model={() => state.page} withEdges />
+```
+
+- `Breadcrumbs`: what has no room goes into a menu at its place, those after the first one first; it follows when the room
+  changes. The last item is where one is, and can't be pressed. The one that was just pressed is the last one then, and keeps
+  the focus until that goes on.
+- `Pagination`: the row has as many places whatever page is open, and is as wide, so nothing moves under the pointer. It knows
+  no narrow box: what has no room sticks out. Give it fewer pages beside and at the ends there, or put it in what scrolls. At
+  the first and the last page the buttons that go no further look faint and do nothing, but aren't `disabled`: they would lose
+  the focus with the very press that got there.
+- **For a reader** both are a `navigation` with a name; the way is a `list` of `link`s, a page a `button` called "Page 3", or "Page 3,
+  current": there is no `aria-current` yet.
+
+| `zero` | Here | Why |
+|---|---|---|
+| `Breadcrumbs.List`, `.Item`, `.Link`, `.Separator`, `.Ellipsis` … | `Breadcrumbs` with `items` | It has to know them all to know which have no room, as a `Select` does |
+| `maxItems`, `itemsBeforeCollapse`, `itemsAfterCollapse`, `model:expanded` | as many as there is room for, the others in a menu | A window has any width |
+| `Pagination.Root` | `Pagination`, with the same props | One part needs no name |
+| `getPageHref`, `href` | `onSelect`, `onPageChange` | There are no addresses |
+
+Looks: `crumb`; the buttons of `Pagination` are `button`s.
 
 ## Slots, props and models
 

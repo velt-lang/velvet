@@ -1,6 +1,7 @@
 // core (internal): `useAction`, what a user does that takes a while: save, export, calculate.
 
 import { hand, onCleanup, reporter, Signal, signal, untrack } from "velvet-reactive";
+import { Background } from "./background";
 import { AsyncStateName, FetchContext, MatchArms } from "./data";
 import { Element } from "./jsx-runtime";
 
@@ -22,7 +23,7 @@ export type RunResult<T> = { ok: true; value: T } | { ok: false; error: Error };
 export class AsyncAction<T, In> {
   /** One for all of it: each step changes the state. */
   readonly #steps: Signal<i64> = signal<i64>(0);
-  readonly #work: Work<In, T>;
+  readonly #work: Work<In, T> | Background<In, T>;
   #state: AsyncStateName = "idle";
   #value: T | null = null;
   #has: bool = false;
@@ -32,8 +33,10 @@ export class AsyncAction<T, In> {
   /** The last run's input, for `retry`; null before the first. */
   #input: In | null = null;
   #ended: bool = false;
+  /** Of the run in the background whose answer counts. */
+  #abort: AbortController | null = null;
 
-  constructor(work: Work<In, T>) {
+  constructor(work: Work<In, T> | Background<In, T>) {
     this.#work = work;
   }
 
@@ -95,16 +98,16 @@ export class AsyncAction<T, In> {
 
   /** Starts it. Never throws: a failure is in what it gives, and in `error`. */
   async run(input: In): Promise<RunResult<T>> {
-    this.#turn += 1;
+    this.#stop();
     const turn = this.#turn;
     this.#input = input;
     this.#step("pending", null);
     try {
-      const context = { signal: new AbortController().signal };
-      const value = await untrack(() => this.#work(input, context));
+      const value = await untrack(() => this.#start(input));
       if (this.#ended || turn !== this.#turn) {
         return { ok: false, error: new SupersededError() };
       }
+      this.#abort = null;
       this.#value = value;
       this.#has = true;
       this.#step("ready", null);
@@ -113,15 +116,36 @@ export class AsyncAction<T, In> {
       const counts = turn === this.#turn && !this.#ended;
       const error = counts ? e as Error : new SupersededError();
       if (counts) {
+        this.#abort = null;
         this.#step("errored", error);
       }
       return { ok: false, error };
     }
   }
 
+  #start(input: In): T | Promise<T> throws Error {
+    const [work, abort] = [this.#work, new AbortController()];
+    if (work instanceof Background) {
+      if (this.#ended) {
+        abort.abort();
+      }
+      this.#abort = abort;
+      return work.start(input, abort.signal);
+    }
+    return work(input, { signal: abort.signal });
+  }
+
+  /** The answer of what runs counts no more; in the background it is asked to stop. */
+  #stop(): void {
+    this.#turn += 1;
+    const abort = this.#abort;
+    this.#abort = null;
+    abort?.abort();
+  }
+
   /** As before the first run: no value, no error, and what runs still changes nothing. */
   reset(): void {
-    this.#turn += 1;
+    this.#stop();
     this.#input = null;
     this.#value = null;
     this.#has = false;
@@ -130,6 +154,7 @@ export class AsyncAction<T, In> {
 
   /** No answer counts any more, of a later run neither. */
   end(): void {
+    this.#stop();
     this.#ended = true;
   }
 
@@ -158,20 +183,10 @@ export class AsyncAction<T, In> {
  * Only the newest run's answer counts, whatever the order they come in, and none does once the component
  * ended. A run is never stopped, as what was sent is sent: its `signal` is there as for `useData`, and never aborted.
  *
- * What computes for longer than a picture may take holds up the window. Velt's `spawn` has an async function run on
- * another thread:
- *
- * ```tsx
- * async function words(text: string): Promise<i64> { … }
- * const count = useAction((text: string) => spawn(words(text), { worker: workerCount() - 1 }));
- * ```
- *
- * It works on a copy of what it is given, so it gives back what it found, and changes nothing here. It must not
- * touch a signal, nor a `let` or a list that changes at the top of a module: then all other threads wait for it,
- * and THE WINDOW STANDS STILL for as long. Give it what it needs. A component's `props` can't be given to it,
- * `props.text` can.
+ * What computes for longer than a picture may take goes in `background`, and the window goes on:
+ * `useAction(background((text: string) => words(text)))`. Such a run is asked to stop when its answer counts no more.
  */
-export function useAction<T, In = void>(work: Work<In, T>): AsyncAction<T, In> {
+export function useAction<T, In = void>(work: Work<In, T> | Background<In, T>): AsyncAction<T, In> {
   const action = new AsyncAction<T, In>(work);
   onCleanup(() => {
     action.end();

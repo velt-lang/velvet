@@ -147,7 +147,7 @@ enum { DEEP = 200 }; // no tree of ours is as deep: bytes that went wrong end he
 static void text_in(const heard_tree *t, const heard_node *n, heard_words *out, int depth) {
   uint32_t many, bytes;
   const int64_t *in = heard_list(n, HEARD_CHILDREN, &many);
-  for (uint32_t i = 0; i < many && depth < DEEP; i++) {
+  for (uint32_t i = 0; i < many && depth < DEEP && !HEARD_STATE(n, SECRET); i++) { // a password's dots are nobody's name
     const heard_node *c = heard_get(t, in[i]);
     if (!c) continue;
     const char *text = heard_text(c, HEARD_LABEL, &bytes);
@@ -426,7 +426,7 @@ static int fits(const heard_update *u, size_t length) {
 }
 
 // Those that are called what the text in them says have a new name when that changed, and a field a new value. They are added to `ids` when the
-// update hasn't them; there is room for as many again. Gives how many there are then.
+// update hasn't them; there is room for all there are. Gives how many there are then.
 // The one whose value `p` is, or is a part of: a field's paragraph, the text that a combobox shows. NULL: nobody.
 static place *valued(heard_tree *t, place *p) {
   if (is_field(p->node)) return p;
@@ -451,12 +451,11 @@ static uint32_t add_named(heard_tree *t, int64_t *ids, uint32_t many) {
     }
     for (int depth = 0; id && depth < DEEP; depth++) {
       place *n = find(t, id);
-      if (!n) break;
-      if (named_by_text(n->node->role)) {
-        if (n->changes & HEARD_IS_NEW || n->node->parts & (HEARD_LABEL | HEARD_LABELLED_BY)) break;
+      // What has a label is called that alone, also in the name of what it is in: a cell in its row.
+      if (!n || n->changes & HEARD_IS_NEW || HEARD_STATE(n->node, SECRET) || (n != p && n->node->parts & HEARD_LABEL)) break;
+      if (named_by_text(n->node->role) && !(n->node->parts & (HEARD_LABEL | HEARD_LABELLED_BY))) {
         if (!n->changes) ids[all++] = id;
         n->changes |= HEARD_NEW_NAME;
-        break;
       }
       id = n->parent;
     }
@@ -476,7 +475,7 @@ int heard_take(heard_tree *t, const void *bytes, size_t length, heard_told told,
   if (!fits(u, length)) return 0;
   int first = !t->count;
   t->number = (int32_t)u->number;
-  int64_t *ids = malloc((2 * (size_t)u->nodes + 1) * sizeof *ids);
+  int64_t *ids = malloc((2 * (size_t)u->nodes + t->count + 1) * sizeof *ids);
   if (!ids) abort();
   const char *from = (const char *)(u + 1);
   for (uint32_t i = 0; i < u->nodes; i++, from += ((const heard_node *)from)->size) {

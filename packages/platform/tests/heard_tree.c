@@ -356,6 +356,66 @@ static void switches(void) {
   }
   heard_close(t, NULL, NULL);
 }
+// A row is called by its cells: when one changes, it has a new name too, and so once. Not when a label hides the change.
+static void rows(void) {
+  heard_tree *t = heard_open();
+  static bytes b;
+  begin(&b);
+  one(&b, 7, HEARD_ROLE_text, 0, "Ann", NULL, 0);
+  one(&b, 8, HEARD_ROLE_text, 0, "40", NULL, 0);
+  one(&b, 3, HEARD_ROLE_cell, 0, NULL, (int64_t[]){7}, 1);
+  one(&b, 4, HEARD_ROLE_cell, 0, NULL, (int64_t[]){8}, 1);
+  one(&b, 2, HEARD_ROLE_row, 0, NULL, (int64_t[]){3, 4}, 2);
+  one(&b, 1, HEARD_ROLE_table, 0, NULL, (int64_t[]){2}, 1);
+  finish(&b, 6, 1, 0);
+  memset(of, 0, sizeof of);
+  check(heard_take(t, b.all, b.length, changed, NULL, NULL), "a table is taken", 0);
+  begin(&b);
+  one(&b, 7, HEARD_ROLE_text, 0, "Bo", NULL, 0);
+  one(&b, 8, HEARD_ROLE_text, 0, "41", NULL, 0);
+  finish(&b, 2, 1, 0);
+  memset(of, 0, sizeof of);
+  check(heard_take(t, b.all, b.length, changed, NULL, NULL), "two cells' texts are taken", 0);
+  check(of[3] == HEARD_NEW_NAME && of[4] == HEARD_NEW_NAME && of[2] == HEARD_NEW_NAME, "a cell's text is its row's name too", 0);
+  check(!of[1], "a table has no name by that", 0);
+  char *name = heard_name(t, 2);
+  check(!strcmp(name, "Bo 41"), "the row's new name", 0);
+  free(name);
+  // The cell gets a label, which is the row's word then; after that its text is nobody's name any more.
+  for (int round = 0; round < 2; round++) {
+    begin(&b);
+    if (!round) {
+      heard_node n = {.id = 4, .role = HEARD_ROLE_cell, .parts = HEARD_LABEL | HEARD_CHILDREN};
+      size_t start = b.length;
+      put(&b, &n, sizeof n);
+      put_text(&b, "forty");
+      put(&b, (uint32_t[]){1, 0}, 8), put(&b, (int64_t[]){8}, 8);
+      n.size = (uint32_t)(b.length - start);
+      memcpy(b.all + start, &n, sizeof n);
+    } else one(&b, 8, HEARD_ROLE_text, 0, "42", NULL, 0);
+    finish(&b, 1, 1, 0);
+    memset(of, 0, sizeof of);
+    check(heard_take(t, b.all, b.length, changed, NULL, NULL), "a cell with a label is taken", 0);
+    check(round ? !of[2] && !of[4] : of[2] == HEARD_NEW_NAME, "a cell's label is its row's word", 0);
+  }
+  heard_close(t, NULL, NULL);
+}
+// A button with a text and a password in it: its dots are no part of the name.
+static void secrets(void) {
+  heard_tree *t = heard_open();
+  static bytes b;
+  begin(&b);
+  one(&b, 5, HEARD_ROLE_paragraph, 0, "\u2022\u2022", NULL, 0);
+  one(&b, 4, HEARD_ROLE_textbox, 1u << HEARD_SECRET, NULL, (int64_t[]){5}, 1);
+  one(&b, 3, HEARD_ROLE_text, 0, "Send", NULL, 0);
+  one(&b, 1, HEARD_ROLE_button, 0, NULL, (int64_t[]){3, 4}, 2);
+  finish(&b, 4, 1, 0);
+  check(heard_take(t, b.all, b.length, changed, NULL, NULL), "a button with a password is taken", 0);
+  char *name = heard_name(t, 1);
+  check(!strcmp(name, "Send"), "a password is no part of a name", 0);
+  free(name);
+  heard_close(t, NULL, NULL);
+}
 // A menu item with keys, which are the last part: they are written as each system wants them, and back, and are no new name
 // when they change.
 static void shortcuts(void) {
@@ -498,6 +558,8 @@ static void speaks(void) {
 
 int main(void) {
   for (unsigned seed = 1; seed <= 300; seed++) follow(seed);
+  secrets();
+  rows();
   check(spoken > 0, "something was spoken", 0);
   heard_tree *t = heard_open();
   heard_update u = {.version = HEARD_VERSION + 1};

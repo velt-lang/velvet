@@ -1,5 +1,6 @@
 // Windows on X11: where there is no Wayland. The window manager is asked by the rules that all of them follow (EWMH);
 // where there is none (tests) a window has the keyboard and full screen by our own doing.
+#define _GNU_SOURCE
 #include <X11/XKBlib.h>
 #include <X11/Xatom.h>
 #include <X11/Xcursor/Xcursor.h>
@@ -7,6 +8,8 @@
 #include <X11/Xresource.h>
 #include <X11/Xutil.h>
 #include <dlfcn.h>
+#include <errno.h>
+#include <limits.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -602,6 +605,13 @@ static int open(vui_window *w) {
   x_XSetWMProtocols(display, made, (Atom[]){atoms[WM_DELETE_WINDOW], atoms[NET_WM_PING]}, 2);
   long pid = getpid();
   x_XChangeProperty(display, made, atoms[NET_WM_PID], XA_CARDINAL, 32, PropModeReplace, (unsigned char *)&pid, 1);
+  // Which program it is of (its instance and its class, a zero after each): by it a desktop finds the icon in the .desktop
+  // file of that name. The same name as on Wayland.
+  char class[2 * NAME_MAX + 2];
+  int all = snprintf(class, sizeof class, "%s%c%s", program_invocation_short_name, 0, program_invocation_short_name) + 1;
+  if (all <= (int)sizeof class) {
+    x_XChangeProperty(display, made, XA_WM_CLASS, XA_STRING, 8, PropModeReplace, (unsigned char *)class, all);
+  }
   vui_x11_touch_opened(display, made);
   title(w);
   limits(w);

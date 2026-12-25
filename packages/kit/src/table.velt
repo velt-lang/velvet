@@ -14,6 +14,7 @@ import {
   Key,
   mix,
   Model,
+  Mods,
   Ref,
   ref,
   Signal,
@@ -27,6 +28,7 @@ import { Hue, ink, ring, Size, SOFT, soft, SOFT_HOVER, SOFT_PRESSED, step, textS
 import { chevronOf } from "./select";
 import { Look, over, Skin, useSkin } from "./skin";
 import { Spinner } from "./spinner";
+import { LEAST, Sized, TableWidth, Widths } from "./widths";
 
 export type TableColumn<T> = {
   /** What tells it from the others. */
@@ -34,6 +36,8 @@ export type TableColumn<T> = {
   title?: string;
   /** In points. */
   width: f64;
+  /** Nobody makes it narrower than that: 40 when not said, or its `width` when that is less. */
+  minWidth?: f64;
   align?: "start" | "center" | "end";
   /** A press on its title, or a key there, asks for the rows in its order: `model:sort`. */
   sortable?: bool;
@@ -94,6 +98,18 @@ export type TableProps<T> = LookProps & {
    */
   "model:sort"?: () => TableSort | null;
   onSortChange?: (sort: TableSort | null) => void;
+  /**
+   * The columns can be made wider and narrower: at the edge of a title, which goes with the pointer (Escape puts it back), and
+   * by Alt with Left and Right on the title that is meant. Two presses on the edge: as wide as the title and the cells that
+   * are there need. (In a table that is scrolled to its right end, the columns before it move as well: there is less to scroll.)
+   */
+  resizable?: bool;
+  /**
+   * The widths that were changed, and only those: a list to keep, by `persist` say. A column that has its `width` again isn't
+   * in it; those of columns that are gone stay.
+   */
+  "model:widths"?: () => TableWidth[];
+  onWidthsChange?: (widths: TableWidth[]) => void;
 };
 
 function heightOf(look: Look): f64 {
@@ -151,6 +167,31 @@ function emptyOf(skin: Skin, look: Look): Style {
 /** The chevron of a `Select` turned round: the smallest is at the top. */
 const UPWARDS: Style = { rotate: 225.0, translate: { y: 1.0 } };
 
+/** As high as the row of titles, and its edge with it. */
+const WHOLE: Style = { alignSelf: "stretch" };
+
+/** How much a key makes a column wider or narrower. */
+const STEP = 10.0;
+
+/** At the end of a title: where a column is made wider and narrower. */
+function edgeOf(skin: Skin, look: Look): Style {
+  return skin.style(`table edge ${look.color}`, (t) => {
+    const fill = ink(t, look.color).fill;
+    return {
+      position: "absolute",
+      top: 0.0,
+      bottom: 0.0,
+      right: 0.0,
+      width: 8.0,
+      borderWidth: { right: 1.0 },
+      borderColor: t.line,
+      cursor: "ew-resize",
+      hover: { borderColor: fill, background: soft(t, fill, SOFT_HOVER) },
+      pressed: { borderColor: fill, background: soft(t, fill, SOFT_PRESSED) },
+    };
+  });
+}
+
 function sorterOf(skin: Skin, look: Look): Style {
   return skin.style(`table sorter ${look.color} ${look.size}`, (t) => {
     const fill = ink(t, look.color).fill;
@@ -192,10 +233,13 @@ function rowOf(skin: Skin, look: Look, chosen: bool, meant: bool): Style {
   });
 }
 
-/** The titles that sort, and the one that is meant while the head has the focus. */
+/** The titles that sort or whose columns can be made wider, and the one that is meant while the head has the focus. */
 class Sorting {
   /** The keys of the columns that can be sorted by. */
   keys: string[] = [];
+  /** Those of the titles that the keys go to. */
+  stops: string[] = [];
+  readonly widths: Widths;
   cycle: "two" | "three" = "two";
   name: string = "Titles";
   /** Brings a title into view: the columns that aren't seen don't exist. */
@@ -207,8 +251,12 @@ class Sorting {
   readonly #read: () => TableSort | null;
   readonly #write: (sort: TableSort | null) => void;
 
-  constructor(read: () => TableSort | null, write: (sort: TableSort | null) => void) {
-    [this.#read, this.#write] = [read, write];
+  constructor(
+    read: () => TableSort | null,
+    write: (sort: TableSort | null) => void,
+    widths: Widths,
+  ) {
+    [this.#read, this.#write, this.widths] = [read, write, widths];
   }
 
   of(key: string): "ascending" | "descending" | null {
@@ -234,8 +282,8 @@ class Sorting {
   focus(inside: bool, shows: bool): void {
     this.shows.value = inside && shows;
     const meant = this.meant.peek();
-    if (inside && (meant === null || !this.keys.includes(meant)) && this.keys.length > 0) {
-      this.meant.value = this.keys[0];
+    if (inside && (meant === null || !this.stops.includes(meant)) && this.stops.length > 0) {
+      this.meant.value = this.stops[0];
     }
     const now = this.meant.peek();
     if (inside && shows && now !== null) {
@@ -244,10 +292,20 @@ class Sorting {
   }
 
   key(e: UiEvent): void {
-    const at: i64 = this.keys.indexOf(this.meant.peek() ?? "") as i64;
-    const last = (this.keys.length as i64) - 1;
+    const at: i64 = this.stops.indexOf(this.meant.peek() ?? "") as i64;
+    const last = (this.stops.length as i64) - 1;
     let to: i64 = -1;
-    if (at < 0 || e.mods !== 0) {
+    if (at < 0) {
+      return;
+    }
+    const side = e.key === Key.Right ? STEP : e.key === Key.Left ? -STEP : 0.0;
+    if (this.widths.on && e.mods === Mods.Alt && side !== 0.0) {
+      const key = this.stops[at];
+      this.widths.set(key, this.widths.of(key) + side);
+      e.stop();
+      return;
+    }
+    if (e.mods !== 0) {
       return;
     }
     switch (e.key) {
@@ -265,16 +323,26 @@ class Sorting {
         break;
       case Key.Space:
       case Key.Enter:
-        this.press(this.keys[at]);
+        if (this.keys.includes(this.stops[at])) {
+          this.press(this.stops[at]);
+        }
         break;
       default:
         return;
     }
     if (to >= 0) {
-      this.meant.value = this.keys[to];
-      this.show(this.keys[to]);
+      this.meant.value = this.stops[to];
+      this.show(this.stops[to]);
     }
     e.stop();
+  }
+}
+
+class HeldWidths {
+  readonly value: TableWidth[];
+
+  constructor(value: TableWidth[]) {
+    this.value = value;
   }
 }
 
@@ -330,8 +398,8 @@ class Drawing {
     return cellOf(this.#skin.value, this.look, align);
   }
 
-  /** The box of a title that sorts. (In the head's own render: when it changes, no row renders.) */
-  sorter(key: string, text: string, style: Style): Element {
+  /** The box of a title that sorts, or whose column can be made wider. (In the head's own render: when it changes, no row renders.) */
+  heading(key: string, text: string, sorts: bool, style: Style): Element {
     const { sorting, look } = this;
     const skin = this.#skin.value;
     const [direction, meant] = [sorting.of(key), sorting.meant.value === key];
@@ -347,8 +415,15 @@ class Drawing {
         ref={meant ? sorting.title : undefined}
         sorted={direction ?? undefined}
         focusable={false}
-        onPress={() => sorting.press(key)}
-        style={over(over(style, sorterOf(skin, look)), {
+        onPress={sorts
+          ? (e) => {
+            // (Two on its edge are for the width.)
+            if (!e.heard) {
+              sorting.press(key);
+            }
+          }
+          : undefined}
+        style={over(over(style, sorts ? sorterOf(skin, look) : WHOLE), {
           background:
             meant && sorting.shows.value
               ? soft(look.theme, ink(look.theme, look.color).fill, SOFT_HOVER)
@@ -358,7 +433,28 @@ class Drawing {
         {atEnd && sign}
         {this.title(text)}
         {!atEnd && sign}
+        {sorting.widths.on && this.#edge(key)}
       </view>
+    );
+  }
+
+  #edge(key: string): Element {
+    const widths = this.sorting.widths;
+    return (
+      <view
+        key="edge"
+        silent
+        focusable={false}
+        style={edgeOf(this.#skin.value, this.look)}
+        onDragStart={() => widths.start(key)}
+        onDrag={(e) => widths.drag(key, e.deltaX)}
+        onDragEnd={(e) => widths.drop(key, e.cancelled)}
+        onPress={(e) => {
+          if (e.clicks === 2) {
+            widths.set(key, this.handle.current?.widest(widths.at(key)) ?? 0.0);
+          }
+        }}
+      />
     );
   }
 
@@ -382,8 +478,8 @@ class Drawing {
     return (
       <view
         style={style}
-        focusable={sorting.keys.length > 0}
-        label={sorting.keys.length > 0 ? sorting.name : undefined}
+        focusable={sorting.stops.length > 0}
+        label={sorting.stops.length > 0 ? sorting.name : undefined}
         activeItem={sorting.title}
         onFocus={(e) => sorting.focus(true, e.focusVisible)}
         onBlur={() => sorting.focus(false, false)}
@@ -430,6 +526,14 @@ class Drawing {
 
   focus(e: UiEvent, inside: bool): void {
     this.#focused = inside && e.about === e.current;
+    this.begin();
+    if (this.#focused && e.focusVisible) {
+      this.handle.current?.scrollToRow(this.choice.row);
+    }
+  }
+
+  /** Where the keys are a row is meant, as soon as there is one. */
+  begin(): void {
     if (this.#focused && this.choice.row < 0 && this.choice.rows.count > 0) {
       this.choice.mean(0);
     }
@@ -501,9 +605,14 @@ type UntypedProps = LookProps & Define.Model<TableChosen> & {
   // (`Define.Model<"sort", TableSort | null>`: Velt can't take that apart yet, velt #934.)
   "model:sort"?: () => TableSort | null;
   sort?: Model<TableSort | null>;
-  /** The keys of all columns, and of those that sort. */
-  names: string[];
+  "model:widths"?: () => TableWidth[];
+  widths?: Model<TableWidth[]>;
+  onWidthsChange?: (widths: TableWidth[]) => void;
+  resizable?: bool;
+  /** All columns, the keys of those that sort, and of those whose titles the keys go to. */
+  sized: Sized[];
   sortable: string[];
+  stops: string[];
   onSortChange?: (sort: TableSort | null) => void;
   rows: Rows;
   grid: (d: Drawing) => Element;
@@ -524,6 +633,19 @@ const Untyped = component<UntypedProps>(
       }
       props.onValueChange?.(chosen);
     });
+    const ownWidths = signal<HeldWidths>(new HeldWidths([]));
+    const widths = new Widths(
+      () => props.widths?.value ?? ownWidths.value.value,
+      (list) => {
+        const model = props.widths;
+        if (model === undefined) {
+          ownWidths.value = new HeldWidths(list);
+        } else {
+          model.value = list;
+        }
+        props.onWidthsChange?.(list);
+      },
+    );
     const ownSort = signal<HeldSort>(new HeldSort(null));
     const sorting = new Sorting(
       () => {
@@ -539,6 +661,7 @@ const Untyped = component<UntypedProps>(
         }
         props.onSortChange?.(sort);
       },
+      widths,
     );
     const lookNow = (): Look => ({
       theme: skin.value.theme,
@@ -555,13 +678,15 @@ const Untyped = component<UntypedProps>(
     );
     return () => {
       drawing.look = lookNow();
-      choice.rows = props.rows;
+      choice.take(props.rows);
+      drawing.begin();
       sorting.keys = props.sortable;
       sorting.cycle = props.sortCycle ?? "two";
       sorting.name = props.titlesLabel ?? "Titles";
-      const names = props.names;
+      sorting.stops = props.stops;
+      [widths.on, widths.columns] = [props.resizable ?? false, props.sized];
       sorting.show = (key) => {
-        drawing.handle.current?.scrollToColumn(names.indexOf(key) as i64);
+        drawing.handle.current?.scrollToColumn(widths.at(key));
       };
       choice.selection = props.selection ?? "none";
       return props.grid(drawing);
@@ -588,7 +713,8 @@ const Untyped = component<UntypedProps>(
  * ```
  *
  * A title that is `sortable` sorts by a press, or by Space and Enter: Tab comes by the titles once, and Left, Right, Home and End
- * go from one to another.
+ * go from one to another. In a table that is `resizable` they go to every title, and with Alt, Left and Right make its column
+ * narrower and wider.
  *
  * Up, Down, Page Up, Page Down, Home and End go from row to row, Left and Right a column on. Space chooses, with "many" one more
  * or one less; with Shift the keys choose all from where one began. Control and A (Command on a Mac) chooses all, Escape none.
@@ -596,9 +722,12 @@ const Untyped = component<UntypedProps>(
  */
 export function Table<T>(p: TableProps<T>): Element {
   const { items, itemKey, columns, onRowPress } = p;
+  const resizable = p.resizable ?? false;
+  const heads = (c: TableColumn<T>): bool =>
+    c.sortable === true || (resizable && c.title !== undefined);
   const rows = new Rows(
     items.length,
-    (row) => itemKey(items[row]),
+    (row) => row < items.length ? itemKey(items[row]) : "",
     onRowPress === undefined ? null : (row) => onRowPress(items[row]),
   );
   return (
@@ -612,16 +741,14 @@ export function Table<T>(p: TableProps<T>): Element {
             const column =
               ({
                 key: c.key,
-                width: c.width,
+                width: draw.sorting.widths.of(c.key),
                 cell: c.cell,
                 style: draw.cellLook(c.align ?? "start"),
                 head:
-                  c.title === undefined || c.sortable === true
-                    ? undefined
-                    : () => draw.title(c.title ?? ""),
+                  c.title === undefined || heads(c) ? undefined : () => draw.title(c.title ?? ""),
                 renderHead:
-                  c.sortable === true
-                    ? (style) => draw.sorter(c.key, c.title ?? c.key, style)
+                  heads(c)
+                    ? (style) => draw.heading(c.key, c.title ?? c.key, c.sortable === true, style)
                     : undefined,
               }) as DataGridColumn<T>;
             // (Not in the literal: with another `text` in the program, as in core's `Days`, that doesn't compile.)
@@ -651,7 +778,13 @@ export function Table<T>(p: TableProps<T>): Element {
         />
       )}
       selection={p.selection}
-      names={columns.map((c) => c.key)}
+      sized={columns.map(
+        (c) => ({ key: c.key, width: c.width, least: c.minWidth ?? Math.min(LEAST, c.width) }),
+      )}
+      stops={columns.filter((c) => heads(c)).map((c) => c.key)}
+      resizable={p.resizable}
+      model:widths={p["model:widths"]}
+      onWidthsChange={p.onWidthsChange}
       titlesLabel={p.titlesLabel}
       sortable={columns.filter((c) => c.sortable === true).map((c) => c.key)}
       sortCycle={p.sortCycle}

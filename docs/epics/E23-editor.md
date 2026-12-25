@@ -1,6 +1,6 @@
 # E23: a visual editor for scenes and for pages
 
-**Status:** a plan. Nothing is built; what was tried is told where it counts.
+**Status:** a plan, of which steps 1 and 4a are being built (`packages/tune`, `scripts/tune.sh`); what was tried is told where it counts.
 
 **In ten lines.**
 1. The editor is tools inside the running app, for development only: press on something, see its values, change them.
@@ -202,8 +202,14 @@ Undo goes the way of a change: put over, then written.
   already.
 - **The kit's components** with their props: a list for `variant`, a switch for `disabled`, a field for a text. Which there are
   comes from the type.
-- **`<Preview>`:** a component as in a window of its own: its size, its theme, its own focus. Several beside each other: light
-  and dark, 360, 720 and 1,200 points. A `Stage` without a window does that already for tests; the tag puts one into the page.
+- **`<Preview>`:** a component as in a window of its own: its size, its theme, its own focus, menus and dialogs. What
+  opens some needs a `height`, and the editor gives one. Several beside each other: light and dark, 360, 720 and 1,200 points. A `Stage` without a window does that already for tests; the tag puts one into the page.
+  What it costs (`packages/tune/bench/previews.velt`, the page of buttons light and dark in those three widths, 686 elements,
+  LLVM, without a card): core's work for a picture in which one of the six changes is 1.1 ms in the median and 1.8 at worst,
+  1.1 and 5.0 when only the app beside them does, and 0.2 for a turn in which nothing happens. In each picture all six are laid
+  out and painted again, as stages share one word for "something is to be laid out" (`elements.dirty`), and each compares its
+  numbers with the last ones: only one that shows something else is drawn. A word for each stage would touch some 35 places in
+  core and save five sixths of that millisecond at most: not built. With thirty previews at once it is to be asked again.
 - **States:** hover, pressed, focus and disabled are held by a menu (the elements know these states). Loading or an error is a
   prop, or an example.
 - **Examples:** a short list for each component, as TSX in a file beside it. They are what the preview shows, and the gallery's
@@ -286,6 +292,102 @@ from design programs.
 - **An app that doesn't use it pays nothing.** The tools are a package of their own; `velt build` never takes the development
   runtime. The proof is a test, as in E20: hello is built with and without the package in its workspace, and no name of it is
   in the program, and its size is the same. The level's reader is a small package that only games with such levels import.
+
+## Step 4: a component is dragged into the page
+
+**Status:** 4a is being built, in `packages/tune`; the rest is a plan.
+
+**What one does:** the panel has a list of components, each as a small picture. One is dragged over the page. A line shows
+between which two things it will stand, and around what box. Let go, it is there in the next picture, chosen, with its values
+in the panel, and the tag stands in the source with its import. Undo takes back both.
+
+```
+ │ [ Values ] [ Add ]      │        ┌ view · row ──────────────────────────┐
+ │ find: but               │        │ [Save]  [Disabled] ┃ [Loading]  […]  │
+ │  Button     [Save]    ⠿ │   ➜    └────────────────────┃────────────────┘
+ │  Button     [⋯]       ⠿ │          into view, buttons.velt:49, before Button "Loading"
+```
+
+### Where the list comes from
+
+**Recommended: a file of pieces in TSX, `pieces.velt`:** one for the kit, and one an app may have for its own components.
+
+```tsx
+export const PIECES: Piece[] = [
+  { name: "Button", group: "Press", show: () => <Button onPress={() => {}}>Save</Button> },
+  { name: "Card", group: "Boxes", show: () => <Card style={{ padding: 20.0 }}><text>Text</text></Card> },
+];
+```
+
+The program runs `show` for the picture and for the page. The reader of step 1 takes the text between its tags from the same
+file for the source, and the imports from its top. So what is seen and what is written can't differ, and a piece that doesn't
+compile is found by the compiler. A list made from the kit's types would know every prop and no sensible first look. Rules for
+a piece, which a test checks for all: one tag around it, plain values only, nothing that is declared elsewhere in the file. So
+it compiles wherever it is put.
+
+### Where it lands
+
+- **Into which parent:** the innermost tag under the pointer that has children in the source: a `<view>`, a `Row`, a `Card`.
+  With Alt the one around it. Its frame is shown, and its name and line are in the panel.
+- **Between which:** by the parent's direction, before the child whose middle the pointer hasn't passed. Only a tag of the
+  source counts as a child. Beside one that comes from a `map` or a `?:` it stands before or behind all of that `{ … }`, never
+  in it.
+- **A parent in a `map`** gets it in each of its rows: it is one place in the source. The panel says "in 5 places" before one
+  lets go.
+- **Not into:** a `<text>`, a list that makes its rows itself (`Table`, `List`), or a component whose children aren't between
+  its tags in the source. The pointer then shows that it can't.
+
+### Into the source
+
+- Before the child's line, with its indentation; as the last one before `</view>`; `<view />` becomes `<view>…</view>`. Then
+  `velt fmt`, if the file was in that form before.
+- The import: the name goes into the `import { … } from "velvet-kit"` that is there, or a new line comes below the last import.
+  If the file has another thing of that name, nothing is written, and the panel says so.
+- The same care as for a value: the file is read again, the parent must be there for sure, and afterwards the reader must find
+  every other tag with its values as before, and one more.
+- **What step 1 has to learn:** tags are counted, so one more shifts the numbers of those behind it, while the running program
+  still has the old marks. `Sources` therefore keeps for each tag the mark that the program knows, and a new one gets a mark of
+  its own.
+
+### At once, and what only a build brings
+
+| At once, in the next picture | With the next build |
+|---|---|
+| The component in its place, with the page's theme, all its looks, hover and focus | What it does: a handler that somebody writes |
+| Its plain values changed in the panel, as those of any tag | A value from the page's state, a `model`, a condition around it |
+| Undo and redo; moving and taking out a tag that is there | A component that isn't in this program: it needs an import that isn't compiled in |
+
+The runtime can already put a child more into a tag and take it out (`Overs.add`). The list shows the pieces themselves, in
+the light theme. `<Preview>` was tried for them: all previews are laid out again with each change, so with 18 of them a move of the
+pointer took 13.7 ms in place of 3.9 (a debug build), and the line has to follow in each picture.
+
+**What Velt's reload has to do:** nothing for seeing it. When the new code comes, the program has to be told ("new code is in",
+wish 3 of section 2), so that the piece put in by the tools goes in the same moment as the one of the source comes. Until Velt
+tells us, the piece of the tools stays until the program is started again. It must never be there twice: that is a test.
+
+**A restart before that build:** the piece is in the source, so it is simply there: `scripts/tune.sh` makes the copy with the
+marks and builds it anew each time. What the tools had put in ends with the program. Only a program started again without a
+build would lack it: so the tools compare the source with the copy as they start, and when it is newer they say "Built from
+older files: start scripts/tune.sh".
+
+**Undo:** a step with two sides, as for a value: shown (put in, or taken out) and written (the tag and its import, or neither).
+If somebody changed the new tag by hand meanwhile, undo takes it out of the picture only. The panel says how many things stand in
+the source and aren't seen, or are seen and don't stand there, until that is settled; it looks into the files once a second.
+
+### The pieces of the work
+
+| | What | How large |
+|---|---|---|
+| 4a | The list for some 15 pieces of the kit, dropping, shown at once, written, undo | the most of it: about as much as step 1 |
+| 4b | Tags that are there: moved within their parent or into another one, taken out, copied | half of that |
+| 4c | An app's own pieces; all of the kit | small |
+| 4d | Sizes and gaps dragged on the page itself | as in the table of section 7 |
+
+A tag is moved into another declaration only if all in it is plain: else it may name something that isn't there (`t.space`,
+`props`).
+
+**For the owner to decide,** after trying step 1: whether 4a is next, or taking out and moving (4b) before the list. A dropped
+component comes with its filled-in example.
 
 ## Appendix: what we ask of Velt, exactly
 
