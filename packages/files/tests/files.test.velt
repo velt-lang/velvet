@@ -1,0 +1,222 @@
+// files: things by name, of a folder and of folders laid over each other.
+import { mkdirSync, removeSync, symlinkSync, writeFileSync } from "velt/fs";
+import { tmpdir } from "velt/os";
+import { currentWorker, workerCount } from "velt/task";
+import { afterAll, describe, expect, it } from "velt/test";
+import { bytesOf, Files, Folder, Layers, Piece, ReadOptions } from "../src/lib";
+
+const HERE = `${tmpdir()}/velvet-files-${process.pid}`;
+
+function put(name: string, text: string): void {
+  const path = `${HERE}/${name}`;
+  mkdirSync(path.slice(0, path.lastIndexOf("/")), { recursive: true });
+  writeFileSync(path, text);
+}
+
+const text = (bytes: readonly u8[]): string => String.fromCharCode(
+  ...bytes.map((b) => b as number),
+);
+
+async function wrong(work: Promise<u8[]>): Promise<string> {
+  try {
+    await work;
+    return "nothing was wrong";
+  } catch (e) {
+    return (e as Error).message;
+  }
+}
+
+put("base/levels/garden.json", "0123456789");
+put("base/levels/yard.json", "yard");
+put("base/note.txt", "base");
+put("base/empty", "");
+put("base/.hidden/a", "a");
+put("base/.DS_Store", "x");
+put("winter/note.txt", "winter");
+put("winter/snow/flake.png", "flake");
+
+afterAll(() => {
+  removeSync(HERE, { recursive: true });
+});
+
+/** Files that take a name away from those below, as an update can. */
+class Without implements Files {
+  readonly place: string = "an update";
+  at(name: string): Piece | null {
+    return null;
+  }
+  async read(name: string, options?: ReadOptions): Promise<u8[]> {
+    return [];
+  }
+  list(under?: string): string[] {
+    return [];
+  }
+  takesAway(name: string): bool {
+    return name === "note.txt";
+  }
+}
+
+async function there(piece: Piece): Promise<string> {
+  return `${currentWorker()} ${text(await bytesOf(piece, { at: 2, length: 3 }))}`;
+}
+
+describe("a folder", () => {
+  const files = new Folder(`${HERE}/base`);
+
+  it("gives a file's bytes, all or a part", async () => {
+    expect(text(await files.read("levels/garden.json"))).toBe("0123456789");
+    expect(text(await files.read("levels/garden.json", { at: 3 }))).toBe("3456789");
+    expect(text(await files.read("levels/garden.json", { at: 3, length: 4 }))).toBe("3456");
+    expect((await files.read("levels/garden.json", { at: 10 })).length).toBe(0);
+    expect((await files.read("empty")).length).toBe(0);
+  });
+
+  it("refuses a part that isn't there, and more than is allowed", async () => {
+    const name = "levels/garden.json";
+    expect(await wrong(files.read(name, { at: 8, length: 3 }))).toContain(
+      "has 10 bytes, not 3 from 8 on",
+    );
+    expect(await wrong(files.read(name, { at: 11 }))).toContain("has 10 bytes");
+    expect(await wrong(files.read(name, { at: -1 }))).toContain("has 10 bytes");
+    expect(await wrong(files.read(name, { length: -1 }))).toContain("has 10 bytes");
+    expect(await wrong(files.read(name, { most: 9 }))).toContain("more than the 9 allowed");
+    expect((await files.read(name, { most: 10 })).length).toBe(10);
+  });
+
+  it("says where it looked for what isn't there", async () => {
+    expect(files.at("levels/none.json") === null).toBe(true);
+    expect(files.at("levels") === null).toBe(true);
+    expect(files.at("note.txt/more") === null).toBe(true);
+    expect(await wrong(files.read("levels/none.json"))).toBe(
+      `files: there is no "levels/none.json" in ${HERE}/base`,
+    );
+    let said = "";
+    try {
+      const _ = new Folder(`${HERE}/nowhere`);
+    } catch (e) {
+      said = (e as Error).message;
+    }
+    expect(said).toContain("there is no folder");
+  });
+
+  it("asks for the capitals a file has, on every system", () => {
+    expect(files.at("note.txt") === null).toBe(false);
+    expect(files.at("Note.txt") === null).toBe(true);
+    expect(files.at("Levels/garden.json") === null).toBe(true);
+  });
+
+  it("finds a name with accents, however it or the file is spelled", async () => {
+    put("accents/sj\u00f6.txt", "one sign");
+    put("accents/a\u030angstro\u0308m.txt", "two signs");
+    const own = new Folder(`${HERE}/accents`);
+    expect(text(await own.read("sjo\u0308.txt"))).toBe("one sign");
+    expect(text(await own.read("\u00e5ngstr\u00f6m.txt"))).toBe("two signs");
+    expect(own.list().join()).toBe("sj\u00f6.txt,\u00e5ngstr\u00f6m.txt");
+    expect(own.list("a\u030a").join()).toBe("\u00e5ngstr\u00f6m.txt");
+  });
+
+  it("lists names in order, by how they begin, without what begins with a point", () => {
+    expect(files.list().join()).toBe("empty,levels/garden.json,levels/yard.json,note.txt");
+    expect(files.list("levels/").join()).toBe("levels/garden.json,levels/yard.json");
+    expect(files.list("levels/y").join()).toBe("levels/yard.json");
+    expect(files.list("lev").length).toBe(2);
+    expect(files.list("levels/garden.json/").length).toBe(0);
+  });
+
+  it("has what changed, came later or went", async () => {
+    put("live/a", "first");
+    const live = new Folder(`${HERE}/live`);
+    expect(text(await live.read("a"))).toBe("first");
+    put("live/a", "second, longer");
+    expect(text(await live.read("a"))).toBe("second, longer");
+    expect(live.at("b") === null).toBe(true);
+    put("live/b", "b");
+    expect(text(await live.read("b"))).toBe("b");
+    removeSync(`${HERE}/live/a`);
+    expect(live.at("a") === null).toBe(true);
+  });
+
+  it("tells of a file that got shorter after it was asked for", async () => {
+    put("short/a", "0123456789");
+    const piece = new Folder(`${HERE}/short`).at("a");
+    put("short/a", "0123");
+    expect(piece === null ? "" : await wrong(bytesOf(piece))).toContain("cut short: 4 bytes of 10");
+  });
+
+  it("follows links, and none for ever", () => {
+    put("links/in/a", "a");
+    try {
+      symlinkSync(`${HERE}/links`, `${HERE}/links/in/round`);
+      symlinkSync(`${HERE}/base/levels`, `${HERE}/links/levels`);
+    } catch {
+      console.log("did nothing (this system makes no links here) follows links, and none for ever");
+      return;
+    }
+    const names = new Folder(`${HERE}/links`).list().join();
+    expect(names).toBe("in/a,levels/garden.json,levels/yard.json");
+  });
+});
+
+describe("a piece", () => {
+  it("can be read by any thread", async () => {
+    const piece = new Folder(`${HERE}/base`).at("levels/garden.json");
+    if (piece === null) {
+      throw new Error("it isn't there");
+    }
+    expect(piece.size).toBe(10);
+    for (let worker: i64 = 0; worker < workerCount(); worker++) {
+      expect(await spawn(there(piece), { worker })).toBe(`${worker} 234`);
+    }
+  });
+
+  it("may begin anywhere in a file", async () => {
+    const path = `${HERE}/base/levels/garden.json`;
+    const piece: Piece = { name: "inner", size: 5, path, from: 4 };
+    expect(text(await bytesOf(piece))).toBe("45678");
+    expect(text(await bytesOf(piece, { at: 1, length: 2 }))).toBe("56");
+    expect(await wrong(bytesOf(piece, { at: 1, length: 5 }))).toContain("has 5 bytes");
+  });
+
+  it("is read whole when it is large", async () => {
+    const bytes = new Array<u8>(3000001).fill(0);
+    for (let i: i64 = 0; i < (bytes.length as i64); i++) {
+      bytes[i] = (i * 7 % 251) as u8;
+    }
+    writeFileSync(`${HERE}/large`, bytes);
+    const piece: Piece = { name: "large", size: 3000000, path: `${HERE}/large`, from: 1 };
+    const got = await bytesOf(piece);
+    expect(got.length).toBe(3000000);
+    expect(got.findIndex((b, i) => b !== bytes[(i as i64) + 1])).toBe(-1);
+  });
+});
+
+describe("layers", () => {
+  const [base, winter] = [new Folder(`${HERE}/base`), new Folder(`${HERE}/winter`)];
+
+  it("give the last one's, and else what lies below", async () => {
+    const files = new Layers([base, winter]);
+    expect(text(await files.read("note.txt"))).toBe("winter");
+    expect(text(await files.read("levels/yard.json"))).toBe("yard");
+    expect(text(await files.read("snow/flake.png"))).toBe("flake");
+    expect(files.list().join()).toBe(
+      "empty,levels/garden.json,levels/yard.json,note.txt,snow/flake.png",
+    );
+    expect(await wrong(files.read("none"))).toBe(
+      `files: there is no "none" in ${HERE}/base, ${HERE}/winter`,
+    );
+  });
+
+  it("can take away what lies below, and one above bring it again", async () => {
+    const less = new Layers([base, new Without()]);
+    expect(less.at("note.txt") === null).toBe(true);
+    expect(less.list().join()).toBe("empty,levels/garden.json,levels/yard.json");
+    expect(less.takesAway("note.txt")).toBe(true);
+    expect(less.takesAway("levels/yard.json")).toBe(false);
+    const again = new Layers([base, new Without(), winter]);
+    expect(text(await again.read("note.txt"))).toBe("winter");
+    expect(again.list("note").join()).toBe("note.txt");
+    expect(again.takesAway("note.txt")).toBe(false);
+    // Laid over others as one, it takes away as well.
+    expect(new Layers([base, less]).at("note.txt") === null).toBe(true);
+  });
+});

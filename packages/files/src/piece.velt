@@ -1,0 +1,92 @@
+// files (internal): `Piece`, where the bytes of a thing lie, and `bytesOf`, which reads them.
+
+import { openRead } from "velt/fs";
+import { chooseThread } from "velvet-threads";
+import { quoted } from "./name";
+
+/** Bytes that are read at once unless more is asked for: a wrong size mustn't fill the memory. */
+const MOST: i64 = 1073741824;
+
+/** Where a thing lies. It is only told, nothing is open: it may be kept, and sent to another thread. */
+export type Piece = {
+  readonly name: string;
+  /** Bytes. */
+  readonly size: i64;
+  /** The file they are in, and from which byte on: for code that reads by itself, such as a player of music. */
+  readonly path: string;
+  readonly from: i64;
+};
+
+/**
+ * What of a thing is read. A way to give a read up, and one to say which is wanted first, come in here when worlds are loaded by
+ * distance: a large read goes in steps, and between two of them it can look.
+ */
+export type ReadOptions = {
+  /** From this byte of the thing on; 0 without it. */
+  at?: i64;
+  /** So many bytes; all that are left without it. */
+  length?: i64;
+  /** More bytes than this are an error, before there is memory for them; 1 GB without it. */
+  most?: i64;
+};
+
+/**
+ * The bytes of a piece, or a part of them. Reading holds no thread; what is to be done with the bytes is done on the thread that calls
+ * this, so on the one that draws `Files.read` is right. Throws when they can't be read, or aren't all there.
+ */
+export async function bytesOf(piece: Piece, options: ReadOptions = {}): Promise<u8[]> {
+  const at = options.at ?? 0;
+  const length = options.length ?? piece.size - at;
+  if (at < 0 || length < 0 || at > piece.size || length > piece.size - at) {
+    throw new RangeError(
+      `files: ${quoted(piece.name)} has ${piece.size} bytes, not ${length} from ${at} on`,
+    );
+  }
+  const most = options.most ?? MOST;
+  if (length > most) {
+    throw new RangeError(
+      `files: ${length} bytes of ${quoted(piece.name)} are more than the ${most} allowed`,
+    );
+  }
+  const bytes = await rangeOf(piece.path, piece.from + at, length);
+  if ((bytes.length as i64) !== length) {
+    throw new Error(
+      `files: ${quoted(piece.name)} is cut short: ${bytes.length} bytes of ${length}, in ${piece.path}`,
+    );
+  }
+  return bytes;
+}
+
+/** `bytesOf` on a thread that has little to do, never the one that draws. */
+export async function bytesAside(piece: Piece, options: ReadOptions): Promise<u8[]> {
+  const { worker, runs } = chooseThread();
+  try {
+    return await spawn(bytesOf(piece, options), { worker });
+  } finally {
+    runs.add(-1);
+  }
+}
+
+/**
+ * Bytes of a file from a place on; fewer when it ends before. The one place that reads: the file is opened for each piece, as Velt
+ * reads from a place of an open file on two of three systems only.
+ */
+async function rangeOf(path: string, from: i64, length: i64): Promise<u8[]> {
+  if (length === 0) {
+    return [];
+  }
+  const file = await openRead(path, { start: from as u64, end: (from + length - 1) as u64 });
+  try {
+    const all = await file.read(length as u64);
+    while ((all.length as i64) < length) {
+      const more = await file.read((length - (all.length as i64)) as u64);
+      if (more.length === 0) {
+        break;
+      }
+      all.push(...more);
+    }
+    return all;
+  } finally {
+    file.close();
+  }
+}
