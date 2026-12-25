@@ -1,0 +1,144 @@
+// levels (internal): all lines of a level, from its file and the parts that file names.
+
+import { utf8Decode } from "velt/encoding";
+import { LevelFile } from "./level-file";
+import { Limits } from "./limits";
+import { Line, lineOf } from "./line";
+import { said, short, Wrong, Wrongs } from "./wrong";
+
+const ENDING: string = ".level.json";
+
+type Read = (name: string) => Promise<readonly u8[]>;
+
+/** The lines of the level `name`: its own, then those of its parts. Of two things with one id the later one is told and left out. */
+export async function readLines(
+  name: string,
+  read: Read,
+  limits: Limits,
+  wrong: Wrongs,
+): Promise<Line[]> {
+  const lines: Line[] = [];
+  const files = await readFiles(name, read, limits, wrong);
+  const known = new Map<string, Line>();
+  for (const file of files) {
+    for (const thing of file.things) {
+      const line = lineOf(file.name, thing, wrong);
+      if (line == null) {
+        continue;
+      }
+      const other = known.get(line.id);
+      if (other != null) {
+        wrong.add(
+          new Wrong(
+            line.file,
+            line.line,
+            line.id,
+            "",
+            `${other.file}:${other.line} has this id already`,
+          ),
+        );
+        continue;
+      }
+      if (lines.length === limits.things) {
+        wrong.add(
+          new Wrong(
+            line.file,
+            line.line,
+            line.id,
+            "",
+            `the level has more than ${limits.things} things`,
+          ),
+        );
+        return lines;
+      }
+      known.set(line.id, line);
+      lines.push(line);
+    }
+  }
+  return lines;
+}
+
+/** The files of the level `name`, itself first: what can't be read is told and left out. */
+export async function readFiles(
+  name: string,
+  read: Read,
+  limits: Limits,
+  wrong: Wrongs,
+): Promise<LevelFile[]> {
+  const first = await open(name + ENDING, read, limits, wrong);
+  if (first == null) {
+    return [];
+  }
+  const files = [first];
+  // Its parts are beside it.
+  const folder = name.slice(0, name.lastIndexOf("/") + 1);
+  for (const part of partsOf(first, limits, wrong)) {
+    const file =
+      files.some((f) => f.name === folder + part)
+        ? null
+        : await open(folder + part, read, limits, wrong);
+    if (file == null) {
+      continue;
+    }
+    if (file.head?.has("parts") ?? false) {
+      wrong.add(
+        new Wrong(
+          file.name,
+          1,
+          "",
+          "parts",
+          "stands in a file that is a part itself: these are not read",
+        ),
+      );
+    }
+    files.push(file);
+  }
+  return files;
+}
+
+function partsOf(file: LevelFile, limits: Limits, wrong: Wrongs): string[] {
+  const parts = file.head?.get("parts") ?? null;
+  if (parts == null) {
+    return [];
+  }
+  const tell = (says: string): void => wrong.add(new Wrong(file.name, 1, "", "parts", says));
+  if (!parts.isArray()) {
+    tell("is no list of files");
+    return [];
+  }
+  if (parts.len() > limits.parts) {
+    tell(`names ${parts.len()} files, and only the first ${limits.parts} are read`);
+  }
+  const out: string[] = [];
+  for (let i: i64 = 0; i < parts.len() && i < limits.parts; i++) {
+    const text = parts.at(i)?.asString() ?? "";
+    // A name and no path: a level from somebody else reads nothing but what is beside it.
+    if (text.endsWith(ENDING) && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(text)) {
+      out.push(text);
+    } else {
+      tell(
+        `has ${short(parts.at(i)?.stringify() ?? "null")}, which is no name of a file "….level.json" beside this one`,
+      );
+    }
+  }
+  return out;
+}
+
+async function open(
+  name: string,
+  read: Read,
+  limits: Limits,
+  wrong: Wrongs,
+): Promise<LevelFile | null> {
+  let text = "";
+  try {
+    const bytes = await read(name);
+    text = utf8Decode(bytes.slice());
+  } catch (e) {
+    wrong.add(new Wrong(name, 0, "", "", `can't be read: ${said(e)}`));
+    return null;
+  }
+  const file = LevelFile.parse(name, text, limits);
+  wrong.addAll(file.wrong);
+  return file;
+}

@@ -1,0 +1,271 @@
+// levels (tests): two versions of one level joined: nothing is lost, and only the same value of the same thing is asked about.
+
+import { describe, expect, it } from "velt/test";
+import { join, Joined } from "../src/join";
+import { LevelFile } from "../src/level-file";
+import { sidesOf } from "../src/sides";
+import { Chance } from "./chance";
+
+const TREE: string = '{ "id": "tree", "kind": "tree", "size": 1, "at": [1, 2, 3] }';
+const DOOR: string = '{ "id": "door", "kind": "door",  "look": "wood" }';
+const LAMP: string = '{ "id": "lamp", "kind": "lamp" }';
+
+function text(things: readonly string[], head: string = ""): string {
+  return `{ "format": "velvet-level 1", ${head}"things": [\n${things.join(",\n")}\n] }\n`;
+}
+
+function joined(base: string | null, ours: string, theirs: string): Joined {
+  const old = base == null ? null : LevelFile.parse("base", base);
+  return join(old, LevelFile.parse("ours", ours), LevelFile.parse("theirs", theirs));
+}
+
+describe("joining", () => {
+  it("takes what each changed, and leaves all other letters", () => {
+    const base = text([TREE, DOOR, LAMP]);
+    const ours = text([TREE.replace('"size": 1', '"size": 2.50'), DOOR, LAMP]);
+    const theirs = text([
+      TREE.replace("[1, 2, 3]", "[4,5,6]"),
+      DOOR.replace(" }", ', "note": "ä" }'),
+      '{ "id": "new1", "kind": "x" }',
+      LAMP,
+      '{"id":"new2"}',
+    ]);
+    const j = joined(base, ours, theirs);
+    expect(j.asked.length + j.told.length).toBe(0);
+    expect(j.text).toBe(
+      text([
+        '{ "id": "tree", "kind": "tree", "size": 2.50, "at": [4,5,6] }',
+        DOOR.replace(" }", ', "note": "ä" }'),
+        '{ "id": "new1", "kind": "x" }',
+        LAMP,
+        '{"id":"new2"}',
+      ]),
+    );
+    expect(joined(base, base, theirs).text).toBe(theirs);
+    expect(joined(base, ours, base).text).toBe(ours);
+    expect(joined(base, ours, ours).text).toBe(ours);
+  });
+
+  it("takes out what either took out, and values too", () => {
+    const base = text([TREE, DOOR, LAMP]);
+    expect(joined(base, text([DOOR, LAMP]), text([TREE, DOOR])).text).toBe(text([DOOR]));
+    const bare = TREE.replace(', "size": 1', "");
+    const j = joined(
+      base,
+      text([TREE.replace("[1, 2, 3]", "[0, 0, 0]"), DOOR, LAMP]),
+      text([bare, DOOR, LAMP]),
+    );
+    expect(j.text).toBe(text([bare.replace("[1, 2, 3]", "[0, 0, 0]"), DOOR, LAMP]));
+  });
+
+  it("asks where both gave the same value something else", () => {
+    const [ours, theirs] = [
+      TREE.replace('"size": 1', '"size": 2'),
+      TREE.replace('"size": 1', '"size": 3'),
+    ];
+    const j = joined(
+      text([TREE, DOOR]),
+      text([ours, DOOR]),
+      text([theirs.replace("[1, 2, 3]", "[7, 7, 7]"), DOOR]),
+    );
+    expect(j.asked.join()).toBe('tree: "size"');
+    // The place that only they changed is in both already.
+    const [a, b] = [
+      ours.replace("[1, 2, 3]", "[7, 7, 7]"),
+      theirs.replace("[1, 2, 3]", "[7, 7, 7]"),
+    ];
+    expect(j.text).toBe(
+      `{ "format": "velvet-level 1", "things": [\n<<<<<<< ours\n${a},\n=======\n${b},\n>>>>>>> theirs\n${DOOR}\n] }\n`,
+    );
+    expect(sidesOf(j.text)?.ours ?? "").toBe(text([a, DOOR]));
+    expect(sidesOf(j.text)?.theirs ?? "").toBe(text([b, DOOR]));
+    // One had it taken out, and the other changed it: a value is asked about, a thing stays.
+    const without = joined(text([TREE]), text([ours]), text([TREE.replace(', "size": 1', "")]));
+    expect(without.asked.join()).toBe('tree: "size"');
+    const gone = joined(text([TREE, DOOR]), text([DOOR]), text([ours, DOOR]));
+    expect(gone.text).toBe(text([ours, DOOR]));
+    expect(gone.told.join()).toBe("tree: ours took it out and theirs changed it: it stays");
+    expect(joined(text([TREE, DOOR]), text([ours, DOOR]), text([DOOR])).told.join()).toBe(
+      "tree: theirs took it out and ours changed it: it stays",
+    );
+  });
+
+  it("tells of a thing that hangs on one that was taken out", () => {
+    const hung = '{ "id": "nest", "kind": "nest", "in": "tree" }';
+    const j = joined(text([TREE, DOOR]), text([DOOR]), text([TREE, DOOR, hung]));
+    expect(j.text).toBe(text([DOOR, hung]));
+    expect(j.told.join()).toBe("nest: it hangs on tree, which was taken out");
+  });
+
+  it("joins what stands around the things as well", () => {
+    const base = text([TREE], '"level": "a", ');
+    const j = joined(
+      base,
+      text([TREE], '"level": "a", "parts": ["x"], '),
+      text([TREE], '"level": "b", '),
+    );
+    expect(j.asked.length).toBe(0);
+    const head = LevelFile.parse("j", j.text).head;
+    expect(
+      `${head?.get("level")?.stringify() ?? ""} ${head?.get("parts")?.stringify() ?? ""}`,
+    ).toBe('"b" ["x"]');
+    const both = joined(base, text([TREE], '"level": "c", '), text([TREE], '"level": "b", '));
+    expect(both.asked.join()).toBe('"level" of the level');
+    expect(sidesOf(both.text)?.ours ?? "").toBe(text([TREE], '"level": "c", '));
+    expect(sidesOf(both.text)?.theirs ?? "").toBe(text([TREE], '"level": "b", '));
+  });
+
+  it("loses nothing without what both began with", () => {
+    const j = joined(
+      null,
+      text([TREE, DOOR]),
+      text([LAMP, DOOR.replace(" }", ', "shut": true }')]),
+    );
+    expect(j.text).toBe(text([LAMP, TREE, DOOR.replace(" }", ', "shut": true }')]));
+    expect(j.asked.length).toBe(0);
+  });
+
+  it("puts marks around all where one can't be read", () => {
+    const [ours, theirs] = [text([TREE, "{"]), text([TREE, DOOR])];
+    const j = joined(text([TREE]), ours, theirs);
+    expect(j.asked.length).toBe(1);
+    expect(j.asked[0]).toContain("ours:3: this thing can't be read");
+    expect(sidesOf(j.text)?.ours ?? "").toBe(ours);
+    expect(sidesOf(j.text)?.theirs ?? "").toBe(theirs);
+  });
+});
+
+describe("git's marks", () => {
+  it("are taken apart, with what both began with where it is there", () => {
+    const marked = "a\n<<<<<<< HEAD\nb\n||||||| 123\nc\n=======\nd\n>>>>>>> x\ne";
+    const s = sidesOf(marked);
+    expect(`${s?.ours ?? ""}|${s?.theirs ?? ""}|${s?.base ?? ""}`).toBe("a\nb\ne|a\nd\ne|a\nc\ne");
+    expect(sidesOf(marked.replace("||||||| 123\nc\n", ""))?.base ?? "none").toBe("none");
+    for (const lost of ["<<<<<<< HEAD\n", "=======\n", ">>>>>>> x\n"]) {
+      expect(sidesOf(marked.replace(lost, "")) == null).toBe(true);
+    }
+  });
+});
+
+/** Things as a table: "<id> <name of a value>" to the value's text. */
+type Table = Map<string, string>;
+
+const KEYS: readonly string[] = ["size", "note", "in"];
+
+function tableOf(text: string): Table {
+  const file = LevelFile.parse("by chance", text);
+  if (file.wrong.length > 0) {
+    throw new Error(`${file.wrong[0].toString()}\n${text}`);
+  }
+  const out: Table = new Map();
+  for (const { id, json } of file.things) {
+    for (const key of json.keys()) {
+      out.set(`${id} ${key}`, json.get(key)?.stringify() ?? "");
+    }
+  }
+  return out;
+}
+
+/** `file` with some lines and values changed, taken out and added. */
+function changed(chance: Chance, base: string, who: string): string {
+  const file = LevelFile.parse("base", base);
+  for (let i = chance.index(10); i > 0; i--) {
+    const ids = file.things.map((t) => t.id);
+    const what = chance.index(5);
+    if (what === 0 || ids.length === 0) {
+      const after = ids.length === 0 || chance.index(3) === 0 ? null : chance.of(ids);
+      file.add(JSON.parseValue(`{ "id": "${who}${i}", "size": ${chance.index(4)} }`), after);
+      continue;
+    }
+    const id = chance.of(ids);
+    const json = file.get(id)?.json.clone();
+    if (what === 1 || json == null) {
+      file.remove(id);
+      continue;
+    }
+    const key = chance.of(KEYS);
+    if (chance.index(4) === 0) {
+      const _ = json.delete(key);
+    } else {
+      const _ = json.set(key, JSON.parseValue(`${chance.index(9)}`));
+    }
+    file.set(id, json);
+  }
+  return file.write();
+}
+
+/** What has to come out, worked out value by value: in the first table for ours, in the second for theirs. */
+function wanted(base: Table, ours: Table, theirs: Table): [Table, Table, string[]] {
+  const [a, b, asked]: [Table, Table, string[]] = [new Map(), new Map(), []];
+  const says = (t: Table, id: string): string => [...t.keys()]
+    .filter((k) => k.startsWith(`${id} `))
+    .toSorted()
+    .map((k) => k + (t.get(k) ?? ""))
+    .join();
+  const keys = new Set<string>([...base.keys(), ...ours.keys(), ...theirs.keys()]);
+  for (const key of keys) {
+    const id = key.split(" ")[0];
+    const there = (t: Table): bool => t.has(`${id} id`);
+    let [o, x, y] = [base.get(key), ours.get(key), theirs.get(key)];
+    if (!there(ours) || !there(theirs)) {
+      // One doesn't have the thing: it is as the other has it, unless that one left it as it was.
+      const other = there(ours) ? ours : theirs;
+      const gone = !there(other) || (there(base) && says(base, id) === says(other, id));
+      x = gone ? undefined : other.get(key);
+      y = x;
+    }
+    const mine = x === o ? y : x;
+    const other = y === o ? x : y;
+    if (mine != null) {
+      a.set(key, mine);
+    }
+    if (other != null) {
+      b.set(key, other);
+    }
+    if (mine !== other) {
+      asked.push(key);
+    }
+  }
+  return [a, b, asked];
+}
+
+function told(t: Table): string {
+  return [...t.entries()].map((e) => `${e[0]}=${e[1]}`).toSorted().join("\n");
+}
+
+describe("a thousand joins by chance", () => {
+  it("lose no change, and ask only about the same value of the same thing", () => {
+    const chance = new Chance(4);
+    let [asking, order]: [i64, i64] = [0, 0];
+    for (let i: i64 = 0; i < 1000; i++) {
+      const lines: string[] = [];
+      for (let n = chance.index(7); n > 0; n--) {
+        lines.push(`{ "id": "t${n}", "size": ${chance.index(4)}, "note": 7 }`);
+      }
+      const nl = chance.of(["\n", "\r\n"]);
+      const base = `{ "format": "velvet-level 1", "things": [${lines.map((l) => nl + l).join(",")}${nl}] }${nl}`;
+      const [ours, theirs] = [changed(chance, base, "o"), changed(chance, base, "x")];
+      const j = joined(base, ours, theirs);
+      const [a, b, asked] = wanted(tableOf(base), tableOf(ours), tableOf(theirs));
+      const sides = sidesOf(j.text);
+      const got = `${told(tableOf(sides?.ours ?? ""))}\n\n${told(tableOf(sides?.theirs ?? ""))}`;
+      const said = j.asked.map((s) => s.replace(": ", " ").replaceAll('"', "")).toSorted().join();
+      if (got !== `${told(a)}\n\n${told(b)}` || said !== asked.toSorted().join()) {
+        throw new Error(
+          `the ${i}th:\n${base}\n${ours}\n${theirs}\n${j.text}\nasked ${said}, not ${asked.join()}`,
+        );
+      }
+      asking += asked.length > 0 ? 1 : 0;
+      // The lines that ours has stand as they stood there.
+      const ids = LevelFile.parse("joined", sides?.ours ?? "").things.map((t) => t.id);
+      const before = LevelFile.parse("ours", ours).things.map((t) => t.id);
+      expect(ids.filter((id) => before.includes(id)).join()).toBe(
+        before.filter((id) => ids.includes(id)).join(),
+      );
+      order += ids.length > before.length ? 1 : 0;
+    }
+    // Many of each sort were among them.
+    expect(asking).toBeGreaterThan(100);
+    expect(order).toBeGreaterThan(200);
+  });
+});
