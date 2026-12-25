@@ -1,0 +1,420 @@
+// code-json (internal): `Check`, which holds a document against a schema: one run, with all that it finds.
+//
+// The order of things, which of several wrong alternatives is told about, and what counts for that, are those of
+// vscode-json-languageservice (MIT). Instead of a list for each rule there is one list of problems for the run: what an
+// alternative added is taken off it again when another one fits better.
+
+import { ARRAY, DIGITS, JsonTree, NONE, OBJECT, PROPERTY, TEXT } from "../syntax/tree";
+import { checkArray } from "./check-array";
+import { checkObject } from "./check-object";
+import { checkNumber, checkString } from "./check-scalar";
+import { choose } from "./choose";
+import {
+  DEPRECATED,
+  Fit,
+  Found,
+  Met,
+  NOT_CONST,
+  NOT_IN_ENUM,
+  NOT_THAT,
+  TOO_DEEP,
+  WRONG_TYPE,
+} from "./found";
+import {
+  ABOUT_ALL,
+  ABOUT_ARRAYS,
+  ABOUT_NUMBERS,
+  ABOUT_OBJECTS,
+  ABOUT_STRINGS,
+  INTEGER,
+  Rule,
+} from "./rule";
+import { same } from "./same";
+import { JsonSchema } from "./schema";
+import { DRAFT_4 } from "./drafts";
+
+/** What a rule must be about to say more than a type of a node of each kind. */
+const ABOUT: readonly i64[] = [
+  ABOUT_ALL | ABOUT_OBJECTS,
+  ABOUT_ALL,
+  ABOUT_ALL | ABOUT_ARRAYS,
+  ABOUT_ALL | ABOUT_STRINGS,
+  ABOUT_ALL | ABOUT_NUMBERS,
+  ABOUT_ALL,
+  ABOUT_ALL,
+  ABOUT_ALL,
+];
+
+/** So many rules within one another are checked. The stack of a thread holds that many, and no document meant for people has them. */
+const DEEPEST: i64 = 1200;
+/** So many of them on one value before it is looked whether they go in a circle. */
+const MANY: i64 = 40;
+
+/** What a run is for. */
+export type Looking = {
+  /** Only what is at this place matters, but for alternatives. NONE: all. */
+  readonly focus?: i64;
+  /** A node that isn't looked at: the value that is just typed. */
+  readonly without?: i64;
+  /** The rules that meet a node are taken down: of this one, or of all. */
+  readonly meets?: i64 | "all" | "colors";
+  /** Whether formats are rules; when left out, the schema's draft says. */
+  readonly formats?: bool;
+};
+
+export class Check {
+  readonly tree: JsonTree;
+  readonly schema: JsonSchema;
+  readonly found: Found[] = [];
+  readonly met: Met[] = [];
+  /** Lists of values that several alternatives take together, as they are said. */
+  readonly values: string[] = [];
+  /** The properties and items that rules saw, of the values that are checked now, the innermost last. */
+  readonly seen: i64[] = [];
+  readonly formats: bool | null;
+  /** For each name in the document its number in the schema, NONE for one that no rule names. */
+  readonly names: i64[] = [];
+  /** The document has a key twice in an object. */
+  readonly doubles: bool;
+  readonly #focus: i64;
+  readonly #without: i64;
+  readonly meets: i64 | "all" | "colors" | null;
+  /** The resources through which the rule was reached, the outermost first. */
+  readonly #way: i64[] = [];
+  /** The rules that are being checked, and from where on they are about the same node. */
+  readonly #rules: i64[] = [];
+  #node: i64 = NONE;
+  #from: i64 = 0;
+  /** In how many choices between alternatives this is. */
+  choices: i64 = 0;
+  /** In how many rules of which every part is looked at, whatever the focus. */
+  whole: i64 = 0;
+  /** Nobody asks which rules are met. */
+  quiet: i64 = 0;
+  #tooDeep: bool = false;
+  readonly #matching: Map<i64, bool> = new Map();
+  /** Shared by all that only have a type, or nothing to say. */
+  readonly good: Fit = new Fit();
+  readonly #bad: Fit = new Fit();
+
+  constructor(tree: JsonTree, schema: JsonSchema, looking: Looking = {}) {
+    this.tree = tree;
+    this.schema = schema;
+    this.#focus = looking.focus ?? NONE;
+    this.#without = looking.without ?? NONE;
+    this.meets = looking.meets ?? null;
+    this.formats = looking.formats ?? null;
+    this.#bad.bad = true;
+    this.doubles = tree.errors.some((e) => e.code === "duplicateKey");
+    for (const name of tree.names) {
+      this.names.push(schema.names.get(name) ?? NONE);
+    }
+  }
+
+  run(): this {
+    if (this.tree.root >= 0) {
+      const _ = this.check(this.tree.root, this.schema.root);
+    }
+    return this;
+  }
+
+  say(what: i64, node: i64, rule: i64, which: i64 = NONE, more: i64 = NONE): void {
+    this.found.push({ what, node, rule, which, more, values: NONE });
+  }
+
+  #meet(node: i64, rule: i64): void {
+    const meets = this.meets;
+    if (meets === null || this.quiet > 0) {
+      return;
+    }
+    const wanted =
+      meets === "all" ||
+      (meets === "colors" ? this.schema.rules[rule].format.startsWith("color") : meets === node);
+    if (wanted) {
+      this.met.push({ node, rule, inverted: false });
+    }
+  }
+
+  /** How `node` fits rule `id`. (What it gives is not to be changed: it may be shared.) */
+  check(node: i64, id: i64): Fit {
+    const rule = this.schema.rules[id];
+    if (
+      node === this.#without ||
+      (this.#focus >= 0 && this.whole === 0 && !this.tree.contains(node, this.#focus, true))
+    ) {
+      return this.good;
+    }
+    if (rule.never) {
+      this.say(NOT_THAT, node, id);
+      return this.#bad;
+    }
+    const kind = this.tree.kinds[node];
+    const right = rule.types === 0 || this.#isOf(node, rule);
+    if (!right) {
+      this.say(WRONG_TYPE, node, id);
+    }
+    if ((rule.about & ABOUT[kind]) === 0) {
+      this.#meet(node, id);
+      return right ? this.good : this.#bad;
+    }
+    return this.#enter(node, id, rule, right);
+  }
+
+  #isOf(node: i64, rule: Rule): bool {
+    const kind = this.tree.kinds[node];
+    if ((rule.types & (1 << (kind as i64))) !== 0) {
+      return true;
+    }
+    if (kind !== DIGITS || (rule.types & INTEGER) === 0) {
+      return false;
+    }
+    const n = this.tree.number(node);
+    // Since draft 6 a number like 1.0 is whole. One that is too large for an `f64` counts by how it is written.
+    return Number.isInteger(n)
+      ? rule.draft > DRAFT_4 || !this.tree.hasPoint(node)
+      : !Number.isFinite(n) && !Number.isNaN(n) && !this.tree.hasPoint(node);
+  }
+
+  #enter(node: i64, id: i64, rule: Rule, right: bool): Fit {
+    const rules = this.#rules;
+    const [nodeBefore, fromBefore]: i64[] = [this.#node, this.#from];
+    if (node !== nodeBefore) {
+      this.#node = node;
+      this.#from = rules.length as i64;
+    }
+    const fit = new Fit();
+    if (rules.length >= DEEPEST) {
+      if (!this.#tooDeep) {
+        this.#tooDeep = true;
+        this.say(TOO_DEEP, node, id);
+      }
+    } else if ((rules.length as i64) - this.#from < MANY || !this.#circles(id)) {
+      rules.push(id);
+      const winds = this.schema.winds && this.#way.at(-1) !== rule.resource;
+      if (winds) {
+        this.#way.push(rule.resource);
+      }
+      fit.bad = !right;
+      const [met, seen]: i64[] = [this.met.length as i64, this.seen.length as i64];
+      this.#refer(node, rule, fit);
+      const referred = (this.met.length as i64) - met;
+      this.#all(node, id, rule, fit, seen);
+      // What a `$ref` leads to comes behind what stands beside it: a description there is the more exact one.
+      const behind = referred > 0 ? this.met.splice(met, referred) : [];
+      this.#meet(node, id);
+      this.met.push(...behind);
+      if (winds) {
+        const _ = this.#way.pop();
+      }
+      const _ = rules.pop();
+    }
+    this.#node = nodeBefore;
+    this.#from = fromBefore;
+    return fit;
+  }
+
+  /** The rules on this value lead back to rule `id`, again and again: `{ "$ref": "#" }`. */
+  #circles(id: i64): bool {
+    let times: i64 = 0;
+    for (let i = this.#from; i < this.#rules.length; i++) {
+      times += this.#rules[i] === id ? 1 : 0;
+    }
+    return times > 2;
+  }
+
+  /** `start`: what was seen of this value by this rule, and those it refers to, is from there on in `seen`. */
+  #all(node: i64, id: i64, rule: Rule, fit: Fit, start: i64): void {
+    if ((rule.about & ABOUT_ALL) !== 0) {
+      this.#general(node, id, rule, fit);
+    }
+    const kind = this.tree.kinds[node];
+    if (kind === OBJECT) {
+      if ((rule.about & ABOUT_OBJECTS) !== 0) {
+        checkObject(this, node, id, rule, fit, start);
+      }
+    } else if (kind === TEXT) {
+      if ((rule.about & ABOUT_STRINGS) !== 0) {
+        checkString(this, node, id, rule, fit);
+      }
+    } else if (kind === DIGITS) {
+      if ((rule.about & ABOUT_NUMBERS) !== 0) {
+        checkNumber(this, node, id, rule, fit);
+      }
+    } else if (kind === ARRAY && (rule.about & ABOUT_ARRAYS) !== 0) {
+      checkArray(this, node, id, rule, fit, start);
+    }
+  }
+
+  // — Rules for any value —
+
+  #refer(node: i64, rule: Rule, fit: Fit): void {
+    if (rule.ref >= 0) {
+      fit.add(this.check(node, rule.ref));
+    }
+    if (rule.recursiveRef >= 0) {
+      fit.add(this.check(node, this.#recursive(rule)));
+    }
+    if (rule.dynamicRef >= 0) {
+      fit.add(this.check(node, this.#dynamic(rule)));
+    }
+  }
+
+  #general(node: i64, id: i64, rule: Rule, fit: Fit): void {
+    for (let i: i64 = 0; i < rule.allOf.length; i++) {
+      this.beside(node, rule.allOf[i], fit);
+    }
+    if (rule.not >= 0) {
+      this.#not(node, id, rule.not, fit);
+    }
+    if (rule.anyOf.length > 0) {
+      choose(this, node, id, rule.anyOf, rule.anyBy, false, fit);
+    }
+    if (rule.oneOf.length > 0) {
+      choose(this, node, id, rule.oneOf, rule.oneBy, true, fit);
+    }
+    if (rule.if >= 0) {
+      this.#branch(node, rule, fit);
+    }
+    if (rule.enum >= 0) {
+      this.#listed(node, id, rule, fit);
+    }
+    if (rule.const >= 0) {
+      fit.listed = same(this.tree, node, this.schema.trees[rule.source], rule.const);
+      fit.only = true;
+      fit.of = id;
+      if (!fit.listed) {
+        fit.bad = true;
+        this.say(NOT_CONST, node, id);
+      }
+    }
+    if (rule.deprecated !== "") {
+      // (It is said of a value that fits, too: so the value isn't bad by that.)
+      const up = this.tree.parent(node);
+      this.say(DEPRECATED, this.tree.is(up, PROPERTY) ? up : node, id);
+    }
+  }
+
+  /** The outermost resource on the way here that has `$recursiveAnchor`, if the one in which this is written has it. */
+  #recursive(rule: Rule): i64 {
+    const { resources } = this.schema;
+    if (resources[rule.resource].recursive >= 0) {
+      for (const r of this.#way) {
+        if (resources[r].recursive >= 0) {
+          return resources[r].recursive;
+        }
+      }
+    }
+    return rule.recursiveRef;
+  }
+
+  #dynamic(rule: Rule): i64 {
+    if (rule.dynamicName !== "") {
+      for (const r of this.#way) {
+        const found = this.schema.resources[r].dynamic.get(rule.dynamicName);
+        if (found !== undefined) {
+          return found;
+        }
+      }
+    }
+    return rule.dynamicRef;
+  }
+
+  /** Another rule for the same value, all of which is looked at. */
+  beside(node: i64, id: i64, fit: Fit): void {
+    this.whole += 1;
+    fit.add(this.check(node, id));
+    this.whole -= 1;
+  }
+
+  /** Whether `node` fits rule `id`: nothing is said, and no rule met. */
+  fits(node: i64, id: i64): bool {
+    const [found, seen]: i64[] = [this.found.length as i64, this.seen.length as i64];
+    this.quiet += 1;
+    this.whole += 1;
+    const fit = this.check(node, id);
+    this.whole -= 1;
+    this.quiet -= 1;
+    this.found.length = found as number;
+    this.seen.length = seen as number;
+    return !fit.bad;
+  }
+
+  /** How a property's value or an item fits; what was seen in it is forgotten. */
+  part(node: i64, id: i64): Fit {
+    const seen = this.seen.length as i64;
+    const fit = this.check(node, id);
+    this.seen.length = seen as number;
+    return fit;
+  }
+
+  /** Whether name `name` of the document matches a pattern of the schema: each pair is tried once. */
+  matches(pattern: i64, name: i64): bool {
+    const key = pattern * 4294967296 + name;
+    const known = this.#matching.get(key);
+    if (known !== undefined) {
+      return known;
+    }
+    const yes = this.schema.patterns[pattern]?.test(this.tree.names[name]) ?? false;
+    this.#matching.set(key, yes);
+    return yes;
+  }
+
+  #not(node: i64, id: i64, not: i64, fit: Fit): void {
+    const [found, seen, met]: i64[] = [
+      this.found.length as i64,
+      this.seen.length as i64,
+      this.met.length as i64,
+    ];
+    this.whole += 1;
+    this.choices += 1;
+    const inner = this.check(node, not);
+    this.choices -= 1;
+    this.whole -= 1;
+    this.found.length = found as number;
+    this.seen.length = seen as number;
+    if (!inner.bad) {
+      fit.bad = true;
+      this.say(NOT_THAT, node, id);
+    }
+    for (let i = met; i < this.met.length; i++) {
+      const m = this.met[i];
+      this.met[i] = { ...m, inverted: !m.inverted };
+    }
+  }
+
+  #branch(node: i64, rule: Rule, fit: Fit): void {
+    const [found, seen]: i64[] = [this.found.length as i64, this.seen.length as i64];
+    this.whole += 1;
+    this.choices += 1;
+    const yes = !this.check(node, rule.if).bad;
+    this.choices -= 1;
+    this.whole -= 1;
+    this.found.length = found as number;
+    if (!yes) {
+      this.seen.length = seen as number;
+    }
+    const next = yes ? rule.then : rule.else;
+    if (next >= 0) {
+      this.beside(node, next, fit);
+    }
+  }
+
+  #listed(node: i64, id: i64, rule: Rule, fit: Fit): void {
+    const texts = rule.enumTexts;
+    const tree = this.schema.trees[rule.source];
+    if (texts !== null) {
+      fit.listed = this.tree.is(node, TEXT) && texts.has(this.tree.string(node));
+    } else {
+      fit.listed = false;
+      for (let e = tree.first(rule.enum); e >= 0 && !fit.listed; e = tree.next(e)) {
+        fit.listed = same(this.tree, node, tree, e);
+      }
+    }
+    fit.only = tree.after(rule.enum) === rule.enum + 2;
+    fit.of = id;
+    if (!fit.listed) {
+      fit.bad = true;
+      this.say(NOT_IN_ENUM, node, id);
+    }
+  }
+}
