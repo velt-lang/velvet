@@ -1,0 +1,332 @@
+// code-json (internal): `Scanner`, which takes a text apart into JSON's tokens, comments among them, and never stops at an error.
+//
+// It reads the bytes of the text's UTF-8 and says places in UTF-16 units: `#wide` is by how much the one is ahead of the
+// other. The tokens are those of jsonc-parser (MIT), so that errors are found where VS Code finds them: a word that is
+// nothing in JSON is one token up to the next sign that is one, and a string ends with its line.
+
+import { utf8ByteAt, utf8Length, utf8Substring } from "velt/encoding";
+import { u8x16 } from "velt/simd";
+
+export const END: u8 = 0;
+export const OPEN_BRACE: u8 = 1;
+export const CLOSE_BRACE: u8 = 2;
+export const OPEN_BRACKET: u8 = 3;
+export const CLOSE_BRACKET: u8 = 4;
+export const COMMA: u8 = 5;
+export const COLON: u8 = 6;
+export const STRING: u8 = 7;
+export const NUMBER: u8 = 8;
+export const TRUE: u8 = 9;
+export const FALSE: u8 = 10;
+export const NULL: u8 = 11;
+/** What isn't JSON. */
+export const WORD: u8 = 12;
+export const LINE_COMMENT: u8 = 13;
+export const BLOCK_COMMENT: u8 = 14;
+
+/** What is wrong with a token. */
+export const FINE: u8 = 0;
+export const STRING_ENDS: u8 = 1;
+export const BAD_SIGN: u8 = 2;
+export const BAD_ESCAPE: u8 = 3;
+export const BAD_UNICODE: u8 = 4;
+export const NUMBER_ENDS: u8 = 5;
+export const COMMENT_ENDS: u8 = 6;
+
+const QUOTE: u8 = 34;
+const BACKSLASH: u8 = 92;
+const SLASH: u8 = 47;
+const STAR: u8 = 42;
+
+function isDigit(b: u8): bool {
+  return b >= 48 && b <= 57;
+}
+
+export function isHex(b: u8): bool {
+  return isDigit(b) || (b >= 65 && b <= 70) || (b >= 97 && b <= 102);
+}
+
+/** Whether `b` goes on with a word that is nothing in JSON. */
+function inWord(b: u8): bool {
+  return !(
+    b === 32 ||
+    (b >= 9 && b <= 10) ||
+    b === 13 ||
+    b === QUOTE ||
+    b === SLASH ||
+    b === 44 ||
+    b === 58 ||
+    b === 91 ||
+    b === 93 ||
+    b === 123 ||
+    b === 125
+  );
+}
+
+export class Scanner {
+  readonly text: string;
+  readonly #end: i64;
+  #at: i64 = 0;
+  #wide: i64 = 0;
+  /** The token that was read last, in units and in bytes. */
+  token: u8 = END;
+  from: i64 = 0;
+  to: i64 = 0;
+  fromByte: i64 = 0;
+  toByte: i64 = 0;
+  wrong: u8 = FINE;
+  /** The string has a backslash in it. */
+  escaped: bool = false;
+  /** How many newlines there are between the token before and this one. "\r\n" is one. */
+  newlines: i64 = 0;
+
+  constructor(text: string) {
+    this.text = text;
+    this.#end = utf8Length(text) as i64;
+    // A byte order mark is no part of the value.
+    if (text.charCodeAt(0) === 0xfeff) {
+      this.#at = 3;
+      this.#wide = 2;
+    }
+  }
+
+  /** The text has as many units as bytes. */
+  get isAscii(): bool {
+    return this.#end === (this.text.length as i64);
+  }
+
+  /** Goes to a place that was a token's `to` and `toByte`, or `from` and `fromByte`. */
+  seek(unit: i64, byte: i64): void {
+    this.#at = byte;
+    this.#wide = byte - unit;
+  }
+
+  #byte(at: i64): u8 {
+    return at < this.#end ? utf8ByteAt(this.text, at as usize) : 0;
+  }
+
+  /** The next token that is no comment. */
+  next(): u8 {
+    let token = this.scan();
+    while (token >= LINE_COMMENT) {
+      token = this.scan();
+    }
+    return token;
+  }
+
+  /** The next token. */
+  scan(): u8 {
+    const [text, end] = [this.text, this.#end];
+    let at = this.#at;
+    let lines: i64 = 0;
+    let b: u8 = 0;
+    while (at < end) {
+      b = utf8ByteAt(text, at as usize);
+      if (b === 10) {
+        lines += 1;
+      } else if (b === 13) {
+        lines += this.#byte(at + 1) === 10 ? 0 : 1;
+      } else if (b !== 32 && b !== 9) {
+        break;
+      }
+      at += 1;
+    }
+    this.newlines = lines;
+    this.fromByte = at;
+    this.from = at - this.#wide;
+    this.wrong = FINE;
+    this.#at = at;
+    this.token = at >= end ? END : this.#read(b);
+    this.toByte = this.#at;
+    this.to = this.#at - this.#wide;
+    return this.token;
+  }
+
+  #read(b: u8): u8 {
+    switch (b as i64) {
+      case 34:
+        this.#string();
+        return STRING;
+      case 44:
+        this.#at += 1;
+        return COMMA;
+      case 58:
+        this.#at += 1;
+        return COLON;
+      case 123:
+        this.#at += 1;
+        return OPEN_BRACE;
+      case 125:
+        this.#at += 1;
+        return CLOSE_BRACE;
+      case 91:
+        this.#at += 1;
+        return OPEN_BRACKET;
+      case 93:
+        this.#at += 1;
+        return CLOSE_BRACKET;
+      case 47:
+        return this.#comment();
+      default:
+        return isDigit(b) || (b === 45 && isDigit(this.#byte(this.#at + 1)))
+          ? this.#number()
+          : this.#word();
+    }
+  }
+
+  #string(): void {
+    const text = this.text;
+    const [quote, back, first] = [u8x16.splat(QUOTE), u8x16.splat(BACKSLASH), u8x16.splat(32)];
+    // (What is below a space or above ASCII, in one comparison: a space less, it is above 95.)
+    const most = u8x16.splat(95);
+    let at = this.#at + 1;
+    this.escaped = false;
+    while (true) {
+      const sixteen = u8x16.loadString(text, at as usize);
+      const stops = sixteen.eq(quote).or(sixteen.eq(back)).or(sixteen.sub(first).gt(most));
+      if (!stops.any()) {
+        at += 16;
+        continue;
+      }
+      at += stops.first() as i64;
+      if (at >= this.#end) {
+        at = this.#end;
+        this.wrong = STRING_ENDS;
+        break;
+      }
+      const b = utf8ByteAt(text, at as usize);
+      if (b === QUOTE) {
+        at += 1;
+        break;
+      }
+      if (b === BACKSLASH) {
+        this.escaped = true;
+        at = this.#escape(at + 1);
+      } else if (b === 10 || b === 13) {
+        this.wrong = STRING_ENDS;
+        break;
+      } else {
+        at += 1;
+        if (b < 32) {
+          this.wrong = BAD_SIGN;
+        } else {
+          this.#widen(b);
+          for (let more = this.#byte(at); more >= 0x80; more = this.#byte(at)) {
+            this.#widen(more);
+            at += 1;
+          }
+        }
+      }
+    }
+    this.#at = at;
+  }
+
+  /** Counts byte `b` of a sign that isn't ASCII: all but one of its bytes are more than its units, but two for four bytes. */
+  #widen(b: u8): void {
+    this.#wide += b >= 0xf0 ? -1 : b < 0xc0 && b >= 0x80 ? 1 : 0;
+  }
+
+  /** What is behind a backslash; gives the byte after it. */
+  #escape(from: i64): i64 {
+    if (from >= this.#end) {
+      this.wrong = STRING_ENDS;
+      return from;
+    }
+    const b = this.#byte(from);
+    if (b === 117) {
+      let at = from + 1;
+      while (at < from + 5 && isHex(this.#byte(at))) {
+        at += 1;
+      }
+      this.wrong = at < from + 5 ? BAD_UNICODE : this.wrong;
+      return at;
+    }
+    if (
+      b === QUOTE ||
+      b === BACKSLASH ||
+      b === SLASH ||
+      b === 98 ||
+      b === 102 ||
+      b === 110 ||
+      b === 114 ||
+      b === 116
+    ) {
+      return from + 1;
+    }
+    this.wrong = BAD_ESCAPE;
+    // (A newline ends the string, and one that isn't ASCII is counted like any other.)
+    return b === 10 || b === 13 || b >= 0x80 ? from : from + 1;
+  }
+
+  #digits(from: i64): i64 {
+    let at = from;
+    while (isDigit(this.#byte(at))) {
+      at += 1;
+    }
+    return at;
+  }
+
+  #number(): u8 {
+    let at = this.#at + (this.#byte(this.#at) === 45 ? 1 : 0);
+    at = this.#byte(at) === 48 ? at + 1 : this.#digits(at);
+    if (this.#byte(at) === 46) {
+      const last = this.#digits(at + 1);
+      if (last === at + 1) {
+        this.wrong = NUMBER_ENDS;
+        this.#at = last;
+        return NUMBER;
+      }
+      at = last;
+    }
+    const e = this.#byte(at);
+    if (e === 69 || e === 101) {
+      const sign = this.#byte(at + 1);
+      const first = at + (sign === 43 || sign === 45 ? 2 : 1);
+      at = this.#digits(first);
+      this.wrong = at === first ? NUMBER_ENDS : FINE;
+    }
+    this.#at = at;
+    return NUMBER;
+  }
+
+  #comment(): u8 {
+    const second = this.#byte(this.#at + 1);
+    if (second !== SLASH && second !== STAR) {
+      this.#at += 1;
+      return WORD;
+    }
+    let at = this.#at + 2;
+    while (at < this.#end) {
+      const b = this.#byte(at);
+      if (second === SLASH) {
+        if (b === 10 || b === 13) {
+          break;
+        }
+      } else if (b === STAR && this.#byte(at + 1) === SLASH) {
+        this.#at = at + 2;
+        return BLOCK_COMMENT;
+      }
+      this.#widen(b);
+      at += 1;
+    }
+    this.#at = at;
+    this.wrong = second === STAR ? COMMENT_ENDS : FINE;
+    return second === SLASH ? LINE_COMMENT : BLOCK_COMMENT;
+  }
+
+  #word(): u8 {
+    const from = this.#at;
+    let at = from;
+    while (at < this.#end && inWord(this.#byte(at))) {
+      this.#widen(this.#byte(at));
+      at += 1;
+    }
+    this.#at = at;
+    const n = at - from;
+    if (n === 4 || n === 5) {
+      const word = utf8Substring(this.text, from as usize, at as usize);
+      return word === "true" ? TRUE : word === "false" ? FALSE : word === "null" ? NULL : WORD;
+    }
+    return WORD;
+  }
+}
