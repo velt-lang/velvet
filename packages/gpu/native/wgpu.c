@@ -1582,6 +1582,9 @@ void vgpu_pass_draw_indexed(int32_t indices, int32_t instances, int32_t first_in
   w.RenderPassEncoderDrawIndexed(pass, (uint32_t)indices, (uint32_t)instances, (uint32_t)first_index, base_vertex,
                                  (uint32_t)first_instance);
 }
+void vgpu_pass_draw_indexed_indirect(vgpu_buffer *b, int64_t offset) {
+  if (pass && !spoils(b->buffer)) w.RenderPassEncoderDrawIndexedIndirect(pass, b->buffer, (uint64_t)offset);
+}
 void vgpu_pass_end(void) {
   if (!pass) return;
   w.RenderPassEncoderEnd(pass);
@@ -1603,6 +1606,9 @@ void vgpu_compute_bind(int32_t group, vgpu_bindings *b) {
 }
 void vgpu_compute_dispatch(int32_t x, int32_t y, int32_t z) {
   if (compute) w.ComputePassEncoderDispatchWorkgroups(compute, (uint32_t)x, (uint32_t)y, (uint32_t)z);
+}
+void vgpu_compute_dispatch_indirect(vgpu_buffer *b, int64_t offset) {
+  if (compute && !spoils(b->buffer)) w.ComputePassEncoderDispatchWorkgroupsIndirect(compute, b->buffer, (uint64_t)offset);
 }
 void vgpu_compute_end(void) {
   if (!compute) return;

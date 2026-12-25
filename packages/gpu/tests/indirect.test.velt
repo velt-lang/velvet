@@ -1,0 +1,175 @@
+// gpu: draws and dispatches whose numbers a shader wrote do what the same numbers from the processor do.
+import {
+  Buffer,
+  BufferUse,
+  ComputePass,
+  errorCount,
+  Format,
+  lastError,
+  Pass,
+  Pipeline,
+  submit,
+  Texture,
+  TextureUse,
+} from "../src/lib";
+import { describe, expect, it } from "velt/test";
+import { checkUndrawn, drawn } from "./helpers";
+
+const [SIDE, CELLS]: [i32, i64] = [16, 16];
+
+/** A square of 4 by 4 pixels for each six indices, by the index alone; how it is coloured says which corner numbers came. */
+const SQUARES = `
+struct V { @builtin(position) at: vec4f, @location(0) color: vec4f }
+@vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> V {
+  let cell = v / 4u;
+  let p = vec2f(f32(cell % 4u + (v & 1u)), f32(cell / 4u + ((v >> 1u) & 1u))) / 2.0 - 1.0;
+  return V(vec4f(p.x, -p.y, 0.0, 1.0), vec4f(f32(cell) / 15.0, 1.0 - f32(cell) / 15.0, f32(i), 1.0));
+}
+@fragment fn fs(in: V) -> @location(0) vec4f { return in.color; }`;
+
+/** Writes the numbers of three draws, one behind the other after 8 bytes of something else, and those of a dispatch. */
+const WRITES = `
+@group(0) @binding(0) var<storage, read_write> draws: array<u32>;
+@group(0) @binding(1) var<storage, read_write> work: array<u32>;
+@compute @workgroup_size(3) fn main(@builtin(global_invocation_id) id: vec3u) {
+  let o = 2u + id.x * 5u;
+  draws[o] = 6u * (id.x + 1u);
+  draws[o + 1u] = 1u;
+  draws[o + 2u] = 6u * id.x * 5u;
+  draws[o + 3u] = 0u;
+  draws[o + 4u] = 0u;
+  work[1u + id.x] = id.x + 2u;
+}`;
+
+const COUNTS = `
+@group(0) @binding(0) var<storage, read_write> met: array<atomic<u32>>;
+@compute @workgroup_size(1) fn main(@builtin(global_invocation_id) id: vec3u) {
+  atomicAdd(&met[id.x + id.y * 4u + id.z * 16u], 1u);
+}`;
+
+function indicesOfSquares(): Buffer {
+  const all: u32[] = [];
+  for (let i: i64 = 0; i < CELLS; i++) {
+    for (const k of [0, 1, 2, 2, 1, 3] as i64[]) {
+      all.push((i * 4 + k) as u32);
+    }
+  }
+  const b = new Buffer((all.length as i64) * 4, BufferUse.Index);
+  b.writeU32(all);
+  return b;
+}
+
+/** What `draws` draws into an empty picture. */
+function picture(draws: (pass: Pass) => void): string {
+  const use = TextureUse.Target | TextureUse.Read;
+  const target = Texture.create(SIDE, SIDE, Format.Rgba8, use);
+  const pass = new Pass({ color: target, clear: { r: 0.0, g: 0.0, b: 0.0, a: 0.0 } });
+  pass.pipeline(Pipeline.render(SQUARES, { format: Format.Rgba8 }));
+  pass.indices(indicesOfSquares());
+  draws(pass);
+  pass.end();
+  return target.read().join(" ");
+}
+
+type Written = { draws: Buffer; work: Buffer };
+
+/** By a shader, in a pass that isn't submitted yet. */
+function written(): Written {
+  const use = BufferUse.Indirect | BufferUse.Storage;
+  const [draws, work] = [new Buffer(17 * 4, use), new Buffer(4 * 4, use)];
+  const p = Pipeline.compute(WRITES);
+  const pass = new ComputePass();
+  pass.run(p, [p.bind(0, [draws, work])], 1);
+  pass.end();
+  return { draws, work };
+}
+
+function said(f: () => void): string {
+  try {
+    f();
+    return "nothing";
+  } catch (e) {
+    return e.message;
+  }
+}
+
+describe("numbers that a shader wrote", () => {
+  drawn("draw what the processor's do", () => {
+    const { draws } = written();
+    for (const [i, count, first] of [
+      [0, 6, 0],
+      [1, 12, 30],
+      [2, 18, 60],
+    ] as [i64, i32, i32][]) {
+      const theirs = picture((pass) => pass.drawIndexedIndirect(draws, 8 + i * 20));
+      const ours = picture((pass) => pass.drawIndexed(count, 1, first));
+      expect(theirs === ours).toBe(true);
+      expect(theirs !== picture((_) => {})).toBe(true);
+    }
+    const all = picture((pass) => {
+      for (let i: i64 = 0; i < 3; i++) {
+        pass.drawIndexedIndirect(draws, 8 + i * 20);
+      }
+    });
+    const same = picture((pass) => {
+      pass.drawIndexed(6);
+      pass.drawIndexed(12, 1, 30);
+      pass.drawIndexed(18, 1, 60);
+    });
+    expect(all === same).toBe(true);
+  });
+
+  drawn("start as many workgroups as the processor's do", () => {
+    const { work } = written();
+    const p = Pipeline.compute(COUNTS);
+    const met = (run: (pass: ComputePass, buffer: Buffer) => void): string => {
+      const buffer = new Buffer(64 * 4, BufferUse.Storage | BufferUse.Read);
+      buffer.writeU32(new Array<u32>(64).fill(0));
+      const pass = new ComputePass();
+      run(pass, buffer);
+      pass.end();
+      // (Whole numbers, read as others: which places are 0 is told all the same, and they differ where the counts do.)
+      return buffer.read(64).join(" ");
+    };
+    const theirs = met((pass, b) => pass.runIndirect(p, [p.bind(0, [b])], work, 4));
+    const ours = met((pass, b) => pass.run(p, [p.bind(0, [b])], 2, 3, 4));
+    expect(theirs).toBe(ours);
+    expect(theirs === met((pass, b) => pass.run(p, [p.bind(0, [b])], 4, 3, 2))).toBe(false);
+  });
+
+  it("are refused where they can't be, and what was recorded stays good", () => {
+    const { draws, work } = written();
+    const before = errorCount();
+    const plain = new Buffer(64, BufferUse.Storage);
+    picture2((pass) => {
+      expect(said(() => pass.drawIndexedIndirect(plain))).toContain("BufferUse.Indirect");
+      expect(said(() => pass.drawIndexedIndirect(draws, 52))).toContain("20 bytes at 52");
+      expect(said(() => pass.drawIndexedIndirect(draws, 6))).toContain("multiples of 4");
+      expect(said(() => pass.drawIndexedIndirect(draws, -4))).toContain("at -4");
+      pass.drawIndexedIndirect(draws, 48);
+    });
+    const p = Pipeline.compute(COUNTS);
+    const met = new Buffer(64 * 4, BufferUse.Storage);
+    const pass = new ComputePass();
+    const bound = [p.bind(0, [met])];
+    expect(said(() => pass.runIndirect(p, bound, plain))).toContain("BufferUse.Indirect");
+    expect(said(() => pass.runIndirect(p, bound, work, 8))).toContain("12 bytes at 8");
+    pass.runIndirect(p, bound, work, 4);
+    pass.end();
+    draws.dispose();
+    submit();
+    expect(errorCount() === before ? "" : lastError()).toBe("");
+  });
+});
+
+/** `picture`, without reading it. */
+function picture2(draws: (pass: Pass) => void): void {
+  const target = Texture.create(SIDE, SIDE, Format.Rgba8, TextureUse.Target);
+  const pass = new Pass({ color: target });
+  pass.pipeline(Pipeline.render(SQUARES, { format: Format.Rgba8 }));
+  pass.indices(indicesOfSquares());
+  draws(pass);
+  pass.end();
+}
+
+checkUndrawn();

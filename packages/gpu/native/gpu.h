@@ -221,11 +221,20 @@ void vgpu_pass_index(vgpu_buffer *b, int32_t wide); // wide: 32-bit indices, els
 void vgpu_pass_draw(int32_t vertices, int32_t instances, int32_t first_vertex, int32_t first_instance);
 void vgpu_pass_draw_indexed(int32_t indices, int32_t instances, int32_t first_index, int32_t base_vertex,
                             int32_t first_instance);
+// The same with its five numbers, 32 bits each and in that order, read from `b` (made with VGPU_BUFFER_INDIRECT) at byte
+// `offset`, a multiple of 4, when the GPU gets there: so a shader may have written them.
+// - `base_vertex` and `first_instance` are 0: what a shader sees of another value isn't the same on every system.
+// - No pass both writes a buffer and draws by it: the dispatch that fills it is in a compute pass before.
+// - Nobody checks what the GPU wrote (wgpu's own check is off, as it costs a pass). Whoever writes the numbers keeps them
+//   within the index buffer.
+void vgpu_pass_draw_indexed_indirect(vgpu_buffer *b, int64_t offset);
 void vgpu_pass_end(void);
 void vgpu_compute_begin(void);
 void vgpu_compute_pipeline(vgpu_pipeline *p);
 void vgpu_compute_bind(int32_t group, vgpu_bindings *b);
 void vgpu_compute_dispatch(int32_t x, int32_t y, int32_t z);
+// The same with x, y and z read from `b`, as above, at most 65535 each.
+void vgpu_compute_dispatch_indirect(vgpu_buffer *b, int64_t offset);
 void vgpu_compute_end(void);
 // 0, or 1: what was recorded is not valid, and was dropped; 2: a pass is open, nothing was done.
 int32_t vgpu_submit(void);
