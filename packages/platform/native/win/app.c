@@ -109,6 +109,8 @@ void vui_stop(void) { stopped = 1; }
 
 void vui_wake(void *context) {
   (void)context;
+  // Without a window the message would go to the calling thread, which says yes: `waking` stayed 1, and no wake came any more.
+  if (!vui_hub) return;
   if (__atomic_exchange_n(&waking, 1, __ATOMIC_SEQ_CST)) return;
   if (!PostMessageW(vui_hub, VUI_WAKE, 0, 0)) __atomic_store_n(&waking, 0, __ATOMIC_SEQ_CST);
 }

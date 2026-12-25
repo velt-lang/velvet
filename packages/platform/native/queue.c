@@ -1,5 +1,5 @@
 // The queue of input events, every platform's: filled by the OS's callbacks and read by the Velt
-// side on the same thread, so it needs no lock.
+// side on the same thread, so it needs no lock. The number of swaps is the exception: any thread counts it, so it is atomic.
 #include "vui.h"
 
 #include <stdlib.h>
@@ -162,6 +162,15 @@ int64_t vui_dropped(void) {
   dropped = 0;
   return n;
 }
+
+static int64_t swaps;
+
+void vui_swapped(void) {
+  // First the number: the turn that comes of the wake must see it.
+  __atomic_fetch_add(&swaps, 1, __ATOMIC_SEQ_CST);
+  vui_wake(NULL);
+}
+int64_t vui_swaps(void) { return __atomic_load_n(&swaps, __ATOMIC_SEQ_CST); }
 
 void vui_test_event(vui_window *w, int32_t kind, int32_t a, int32_t b) {
   vui_push((vui_event){.kind = kind, .a = a, .b = b, .window = w});

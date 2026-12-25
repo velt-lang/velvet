@@ -10,7 +10,8 @@ static int missed;
 static vui_turn turn_fn;
 static void *turn_context;
 // Written before the loop runs and kept for the process's life: `vui_wake` reads it on any thread.
-static CFRunLoopSourceRef source;
+// Any thread wakes the loop, also while the first one makes this.
+static _Atomic(CFRunLoopSourceRef) source;
 
 static void perform(void *info) {
   (void)info;
@@ -107,8 +108,9 @@ int32_t vui_begin(void) {
     if (!source) {
       CFRunLoopSourceContext context = {0};
       context.perform = perform;
-      source = CFRunLoopSourceCreate(NULL, 0, &context);
-      CFRunLoopAddSource(CFRunLoopGetMain(), source, kCFRunLoopCommonModes);
+      CFRunLoopSourceRef made = CFRunLoopSourceCreate(NULL, 0, &context);
+      CFRunLoopAddSource(CFRunLoopGetMain(), made, kCFRunLoopCommonModes);
+      source = made;
       NSApp.delegate = [[VuiAppDelegate alloc] init];
       [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
       make_menu();
@@ -159,7 +161,11 @@ void vui_stop(void) {
 
 void vui_wake(void *context) {
   (void)context;
-  CFRunLoopSourceSignal(source);
+  CFRunLoopSourceRef made = source;
+  if (!made) {
+    return;
+  }
+  CFRunLoopSourceSignal(made);
   CFRunLoopWakeUp(CFRunLoopGetMain());
 }
 
