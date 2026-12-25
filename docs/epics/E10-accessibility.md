@@ -128,6 +128,10 @@ Goals (release, quiet Mac), to be measured in the first task:
 | A slider moves, the focus moves | 0.1 ms |
 | A list of 100,000 rows scrolls | 0.3 ms a picture |
 
+The last one isn't met where rows are wide: a list of rows with 12 cells each takes 0.65 ms a picture for what is told (release by
+Cranelift, a Linux server), 535 nodes with the page more on both sides, and took 0.32 ms without that page. What could help: rows
+that only move are told a few times a second, and once more at rest, as is done with what is in a custom element.
+
 ## 4. Text, what speaks by itself, focus, 3D
 
 **Text fields.** The adapter holds a copy of the field's text with its lines and the caret and selection, so that it answers
