@@ -3,8 +3,8 @@
 import { LeftOut } from "./left-out";
 import { Line } from "./line";
 import { Placed } from "./placed";
-import { Stand } from "./placing";
-import { Thing, Things } from "./things";
+import { Places, Stand } from "./placing";
+import { Columns, Thing, Things } from "./things";
 import { ValueReader } from "./values";
 import { said, Wrong, Wrongs } from "./wrong";
 
@@ -41,22 +41,25 @@ export type ManyOptions<G, V, P> = {
 /** (This package's own.) What was made of some lines: of one, or by `many` of all. */
 export type Made = { readonly placed: Placed; readonly stands: readonly Stand[] };
 
-/** (This package's own.) Lines whose values are read, and that wait for what they need. */
+/** (This package's own.) What the lines that are made say of where they are, and who takes down what goes wrong: anew for each level. */
+export type Making = { readonly places: Places; readonly left: LeftOut; readonly wrong: Wrongs };
+
+/** (This package's own.) Lines whose values are read. They can be made as often as one likes: nothing is kept of it here. */
 export type Batch<G> = {
   readonly needs: readonly string[];
-  readonly make: (game: G, left: LeftOut) => Made[];
+  readonly make: (game: G, making: Making) => Made[];
 };
 
 /** One kind for games of the type `G`. Only it knows the type of its values, so kinds with different ones stand in one list. */
 export class Kind<G> {
   readonly name: string;
   /** (This package's own.) Reads the values of lines that are all of this kind. */
-  readonly read: (stands: readonly Stand[], left: LeftOut, wrong: Wrongs) => Batch<G>;
+  readonly read: (lines: readonly Line[], left: LeftOut, wrong: Wrongs) => Batch<G>;
 
   /** (`kind` and `many` make one.) */
   constructor(
     name: string,
-    read: (stands: readonly Stand[], left: LeftOut, wrong: Wrongs) => Batch<G>,
+    read: (lines: readonly Line[], left: LeftOut, wrong: Wrongs) => Batch<G>,
   ) {
     this.name = name;
     this.read = read;
@@ -75,21 +78,28 @@ export function kind<G, V, P extends Placed>(
   const values = new ValueReader<V>(name, defaults);
   const [make, needs] = [options.make, options.needs];
   return new Kind<G>(name, (all, left, wrong) => {
-    const list = values.list(all.map((s) => s.line), wrong);
-    const asked = needsOf(all, list, needs, left, wrong);
+    const { lines, names } = needsOf(all, values, needs, left, wrong);
+    const list = values.list(lines, wrong);
     return {
-      needs: asked.names,
-      make: (game, left) => {
+      needs: names,
+      make: (game, making) => {
         const out: Made[] = [];
-        for (let i: i64 = 0; i < all.length; i++) {
-          if (asked.fine[i] && left.allows(all[i].line)) {
-            const thing = thingOf(all[i], list[i]);
-            const placed = attempt(all[i].line, "it can't be made", wrong, () => make(game, thing));
-            if (placed != null) {
-              out.push({ placed, stands: [all[i]] });
-            } else {
-              left.add(all[i].line);
-            }
+        for (let i: i64 = 0; i < lines.length; i++) {
+          const stand = placeOf(lines[i], making);
+          if (stand == null) {
+            continue;
+          }
+          const thing = thingOf(stand, list[i]);
+          const placed = attempt(
+            lines[i],
+            "it can't be made",
+            making.wrong,
+            () => make(game, thing),
+          );
+          if (placed != null) {
+            out.push({ placed, stands: [stand] });
+          } else {
+            making.left.add(lines[i]);
           }
         }
         return out;
@@ -107,43 +117,43 @@ export function many<G, V, P extends Placed>(
   const values = new ValueReader<V>(name, defaults);
   const [make, needs] = [options.make, options.needs];
   return new Kind<G>(name, (all, left, wrong) => {
-    let [stands, names]: [readonly Stand[], readonly string[]] = [all, []];
-    // Two tellings of the same values: these are read a second time, as columns, below.
-    if (needs != null) {
-      const asked = needsOf(
-        all,
-        values.list(all.map((s) => s.line), new Wrongs()),
-        needs,
-        left,
-        wrong,
-      );
-      stands = all.filter((_, i) => asked.fine[i]);
-      names = asked.names;
-    }
-    const things = thingsOf(stands, values, wrong);
+    const { lines, names } = needsOf(all, values, needs, left, wrong);
+    const columns = values.columns(lines, wrong);
     return {
       needs: names,
-      make: (game, left) => {
-        const there = stands.filter((s) => left.allows(s.line));
-        if (there.length === 0) {
+      make: (game, making) => {
+        const stands: Stand[] = [];
+        for (const line of lines) {
+          const stand = placeOf(line, making);
+          if (stand != null) {
+            stands.push(stand);
+          }
+        }
+        if (stands.length === 0) {
           return [];
         }
-        // Its values were told of already.
-        const given =
-          there.length === stands.length ? things : thingsOf(there, values, new Wrongs());
+        const there = stands.map((s) => s.line);
+        // (Where some are left out: what is wrong in their values was told when they were read.)
+        const given = there.length === lines.length ? columns : values.columns(there, new Wrongs());
         const which =
           there.length === 1
             ? "it can't be made"
             : `it can't be made, nor the ${there.length - 1} others of "${name}" with it`;
-        const placed = attempt(there[0].line, which, wrong, () => make(game, given));
+        const all = thingsOf<V>(stands, given);
+        const placed = attempt(there[0], which, making.wrong, () => make(game, all));
         if (placed == null) {
-          there.forEach((s) => left.add(s.line));
+          there.forEach((l) => making.left.add(l));
           return [];
         }
-        return [{ placed, stands: there }];
+        return [{ placed, stands }];
       },
     };
   });
+}
+
+/** Where `line` is made; null when it is left out, or what it hangs on is. */
+function placeOf(line: Line, making: Making): Stand | null {
+  return making.left.allows(line) ? making.places.of(line.id) : null;
 }
 
 /** What `work` gives; null when it threw, and that is told of `line`. */
@@ -156,29 +166,32 @@ export function attempt<T>(line: Line, what: string, wrong: Wrongs, work: () => 
   }
 }
 
-type Asked = { readonly names: readonly string[]; readonly fine: readonly bool[] };
+type Asked = { readonly lines: readonly Line[]; readonly names: readonly string[] };
 
+/** What `all` need, and those of them that could say it. */
 function needsOf<V>(
-  all: readonly Stand[],
-  list: readonly V[],
+  all: readonly Line[],
+  values: ValueReader<V>,
   needs: ((values: V) => readonly string[]) | undefined,
   left: LeftOut,
   wrong: Wrongs,
 ): Asked {
-  const names: string[] = [];
-  const fine: bool[] = [];
-  for (let i: i64 = 0; i < all.length; i++) {
-    const its =
-      needs == null
-        ? []
-        : attempt(all[i].line, "what it needs can't be told", wrong, () => needs(list[i]));
-    fine.push(its != null);
-    if (its == null) {
-      left.add(all[i].line);
-    }
-    names.push(...(its ?? []));
+  if (needs == null) {
+    return { lines: all, names: [] };
   }
-  return { names, fine };
+  const [lines, names]: [Line[], string[]] = [[], []];
+  // (What is wrong in the values is told where they are read to be used.)
+  const list = values.list(all, new Wrongs());
+  for (let i: i64 = 0; i < all.length; i++) {
+    const its = attempt(all[i], "what it needs can't be told", wrong, () => needs(list[i]));
+    if (its == null) {
+      left.add(all[i]);
+    } else {
+      lines.push(all[i]);
+      names.push(...its);
+    }
+  }
+  return { lines, names };
 }
 
 function thingOf<V>(stand: Stand, values: V): Thing<V> {
@@ -186,16 +199,15 @@ function thingOf<V>(stand: Stand, values: V): Thing<V> {
   return { id: line.id, at, rotation, scale, parent: line.parent, values };
 }
 
-function thingsOf<V>(stands: readonly Stand[], values: ValueReader<V>, wrong: Wrongs): Things<V> {
-  const lines = stands.map((s) => s.line);
+function thingsOf<V>(stands: readonly Stand[], values: Columns<V>): Things<V> {
   return new Things<V>(
-    lines.map((l) => l.id),
+    stands.map((s) => s.line.id),
     stands.map((s) => s.at.x),
     stands.map((s) => s.at.y),
     stands.map((s) => s.at.z),
     stands.map((s) => s.rotation),
     stands.map((s) => s.scale),
-    lines.map((l) => l.parent),
-    values.columns(lines, wrong),
+    stands.map((s) => s.line.parent),
+    values,
   );
 }
