@@ -82,13 +82,16 @@ A file of things that is used many times is a group, and is used as a kind is: `
 ] }
 ```
 
-- Its user, a level or a group, names it: `"groups": ["ruin.group.json"]`. `"group"` is the file's name, and no kind of the game's.
+- Its user, a level or a group, names it: `"groups": ["ruin.group.json"]`. `"group"` is what it is called: no kind of the
+  game's may be, and when the file is called otherwise, that is told, and the group used all the same.
 - `"=height"` takes the group's value, `not` its opposite, but not for `id` and `kind`. No arithmetic, or it becomes a language.
   `"=/d4"` is the whole id of the thing beside it (which texts are links the package can't know), `"==x"` the text `=x`.
 - Its line is a thing that nobody sees, land if it says so, and what in the group has no `in` hangs on it. (On itself: told, as anywhere.)
 - Nothing else inside can be changed from outside, nor by `level.put`. Whoever needs that gives the group a value more, or copies it.
 - From outside a thing in it is `"r2m6vs/d4"`, for links and the book of section 5. Groups may use groups, to a depth of 8; a ring is
-  told with its way, `a > b > a`, any mistake with who put it there: `ruin.group.json:3: … (put there by garden.level.json:9)`.
+  told with its way, `a > b > a`. A mistake says who put it there, `ruin.group.json:3: … (put there by garden.level.json:9)`: once for
+  all when the file itself is wrong, for each line when it is a kind or a place that tells. What groups bring counts as things and
+  letters of the level; a line for which there is no room is empty, and told.
 
 ### Things by the ten thousand
 

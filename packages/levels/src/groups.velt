@@ -1,7 +1,7 @@
 // levels (internal): `Groups`, files of things that a level uses as it uses a kind: each line of a group becomes what is in it.
 
 import { FileThing } from "./file-parts";
-import { asks, Filling, IN } from "./fill";
+import { asks, Filling, IN, readFilled } from "./fill";
 import { LevelFile } from "./level-file";
 import { Limits } from "./limits";
 import { GROUP, Line, lineOf, WORDS, wrongAt } from "./line";
@@ -22,6 +22,7 @@ type Used = {
   readonly use: Line;
   readonly lines: readonly Line[];
   readonly wrong: readonly Wrong[];
+  readonly letters: i64;
 };
 
 /** The groups of a level, and what each line that uses one becomes. A line that stayed the same is worked out once. */
@@ -30,8 +31,11 @@ export class Groups {
   readonly #limits: Limits;
   /** By the ids of the lines that use one. */
   #used: Map<string, Used> = new Map();
-  /** How many things there may be still. */
+  /** How many things there may be still, and how many letters they may have in all. */
   #room: i64 = 0;
+  #letters: i64 = 0;
+  /** How many things a group brings, by its name and how deep it is in others. */
+  readonly #counts: Map<string, i64> = new Map();
 
   /**
    * `files`: those that the level names. What is wrong with them as a whole goes into `wrong`; with their things, `LevelFile` says.
@@ -112,6 +116,7 @@ export class Groups {
       return lines;
     }
     this.#room = this.#limits.things - lines.length;
+    this.#letters = this.#limits.bytes;
     const used = new Map<string, Used>();
     const told = new Set<string>();
     const out: Line[] = [];
@@ -119,8 +124,17 @@ export class Groups {
       out.push(this.shown(line));
       if (this.#groups.has(line.kind)) {
         const one = this.#usedBy(line);
+        if (one == null) {
+          // (Not kept: there may be room the next time.)
+          const { things, bytes } = this.#limits;
+          const too = `the level had more than ${things} things or ${bytes} letters: it is empty`;
+          const says = `is ${short(JSON.stringify(line.kind))}, and with all in it ${too}`;
+          wrong.add(wrongAt(line, "kind", says));
+          continue;
+        }
         used.set(line.id, one);
-        this.#room -= one.lines.length;
+        this.#room -= this.#count(line.kind, 1);
+        this.#letters -= one.letters;
         for (const l of one.lines) {
           out.push(l);
         }
@@ -138,33 +152,68 @@ export class Groups {
     return out;
   }
 
-  #usedBy(line: Line): Used {
+  /** Null when it is too much. How many things it brings is known before one is made, so that costs nothing. */
+  #usedBy(line: Line): Used | null {
+    if (this.#count(line.kind, 1) > this.#room) {
+      return null;
+    }
     const before = this.#used.get(line.id);
-    if (before != null && before.lines.length <= this.#room && still(before.use, line)) {
+    if (before != null && before.letters <= this.#letters && still(before.use, line)) {
       return before;
     }
     const [lines, told]: [Line[], Wrongs] = [[], new Wrongs()];
-    if (this.#fill(line, [line.kind], lines, told)) {
-      return { use: line, lines, wrong: told.list };
+    const letters = this.#fill(line, [line.kind], this.#letters, lines, told);
+    if (letters > this.#letters) {
+      // (And nothing after it has any room, or each would be filled up to here only to be thrown away.)
+      this.#letters = -1;
+      return null;
     }
-    const most = this.#limits.things;
-    const says = `is ${short(JSON.stringify(line.kind))}, and with all in it the level had more than ${most} things: it is empty`;
-    return { use: line, lines: [], wrong: [wrongAt(line, "kind", says)] };
+    return { use: line, lines, wrong: told.list, letters };
   }
 
-  /** Puts what `use` brings into `out`. `way`: the groups that lead there, its own last. False: there are too many things. */
-  #fill(use: Line, way: readonly string[], out: Line[], wrong: Wrongs): bool {
+  /**
+   * How many things `kind` brings as the `depth`th group in another, with all that is in them, and also those that turn out to be none:
+   * no more than the first number that is too many. One that leads back to itself counts as deep as groups may be.
+   */
+  #count(kind: string, depth: i64): i64 {
+    const group = this.#groups.get(kind);
+    if (group == null || depth > this.#limits.groups) {
+      return 0;
+    }
+    const key = `${depth} ${kind}`;
+    const known = this.#counts.get(key);
+    if (known != null) {
+      return known;
+    }
+    const most = this.#limits.things + 1;
+    let count: i64 = group.things.length;
+    for (const { json } of group.things) {
+      if (count >= most) {
+        break;
+      }
+      count += this.#count(json.get("kind")?.asString() ?? "", depth + 1);
+    }
+    count = count < most ? count : most;
+    this.#counts.set(key, count);
+    return count;
+  }
+
+  /**
+   * Puts what `use` brings into `out`, and gives how many letters it has, or, once they are more than `most`, some number above that.
+   * `way`: the groups that lead there, its own last.
+   */
+  #fill(use: Line, way: readonly string[], most: i64, out: Line[], wrong: Wrongs): i64 {
     const group = this.#groups.get(use.kind);
     if (group == null) {
-      return true;
+      return 0;
     }
-    const filling = new Filling(use.id, valuesOf(use, group.defaults, wrong));
+    const { defaults } = group;
+    const own = valuesOf(use, defaults, wrong);
+    const filling = new Filling(use.id, own, defaults, this.#limits.thing);
+    let letters: i64 = 0;
     const by = `${use.file}:${use.line}${use.by === "" ? "" : `, ${use.by}`}`;
     const file = group.file.name;
     for (const thing of group.things) {
-      if (out.length >= this.#room) {
-        return false;
-      }
       const id = use.id + IN + thing.id;
       const tell = (value: string, says: string): void => wrong.add(
         new Wrong(file, thing.line, id, value, says, by),
@@ -174,7 +223,15 @@ export class Groups {
         tell("kind", `is ${short(JSON.stringify(named))}, and what kind it is can't be a value`);
         continue;
       }
-      const json = filling.thing(thing.json, tell);
+      const text = filling.thing(thing.json, tell);
+      letters += text.length;
+      if (letters > most) {
+        return letters;
+      }
+      const json = readFilled(text, tell);
+      if (json == null) {
+        continue;
+      }
       const line = lineOf(file, { line: thing.line, id, json }, wrong, by);
       if (line == null) {
         continue;
@@ -195,12 +252,13 @@ export class Groups {
         );
       } else {
         out.push(this.shown(inside));
-        if (!this.#fill(inside, way.concat([inside.kind]), out, wrong)) {
-          return false;
+        letters += this.#fill(inside, way.concat([inside.kind]), most - letters, out, wrong);
+        if (letters > most) {
+          return letters;
         }
       }
     }
-    return true;
+    return letters;
   }
 
   /** What a thing in a group hangs on: one beside it, one that a value says, or else the line that uses the group. */
@@ -246,12 +304,9 @@ function defaultsOf(
   return out;
 }
 
-/** The values that `use` gives to a group with these `defaults`. */
+/** The values that `use` itself gives to a group with these `defaults`. */
 function valuesOf(use: Line, defaults: Map<string, string>, wrong: Wrongs): Map<string, string> {
   const out = new Map<string, string>();
-  for (const [key, text] of defaults) {
-    out.set(key, text);
-  }
   for (const key of use.json.keys()) {
     if (WORDS.includes(key)) {
       continue;

@@ -52,13 +52,21 @@ function mistakes(wrong: readonly Wrong[]): string {
   return wrong.map((w) => w.toString()).toSorted().join("\n");
 }
 
-async function follow(yard: Yard, files: Files): Promise<FollowedLevel<Yard>> {
-  return await followLevel("l", {
-    game: yard,
-    kinds: KINDS,
-    read: async (name, _most) => bytes(files, name),
-    ground: (x, _z, _near) => yard.ground(x),
-  });
+async function follow(
+  yard: Yard,
+  files: Files,
+  limits: Limits = LIMITS,
+): Promise<FollowedLevel<Yard>> {
+  return await followLevel(
+    "l",
+    {
+      game: yard,
+      kinds: KINDS,
+      read: async (name, _most) => bytes(files, name),
+      ground: (x, _z, _near) => yard.ground(x),
+    },
+    limits,
+  );
 }
 
 /** A ruin with a door, and a court with two of them. */
@@ -241,9 +249,68 @@ describe("a mistake in a group", () => {
     expect(deep.split("\n").length).toBe(3);
     const [_, many] = await made(files, { ...LIMITS, things: 100 });
     expect(many).toContain(
-      'l.level.json:2: u: "kind" is "g0", and with all in it the level had more than 100 things: it is empty',
+      'l.level.json:2: u: "kind" is "g0", and with all in it the level had more than 100 things or ',
     );
     expect(many).not.toContain("9th");
+  });
+
+  it("is a value that grows from group to group, or is too deep", async () => {
+    /** Groups in one another, each of which gives the next its value as `list` says. */
+    const nested = (list: string, use: string): Files => {
+      const files: Files = {
+        "l.level.json": level('"g0.group.json"', [`{ "id": "u", "kind": "g0", "v": ${use} }`]),
+      };
+      for (let i: i64 = 0; i < 8; i++) {
+        const next = i < 7 ? `g${i + 1}` : "post";
+        files[`g${i}.group.json`] = group(
+          `g${i}`,
+          `"groups": [${i < 7 ? `"g${i + 1}.group.json"` : ""}], "values": { "v": [] }, `,
+          [`{ "id": "x", "kind": "${next}", "v": ${list} }`],
+        );
+      }
+      return files;
+    };
+    // Ten times as much in each of eight.
+    const ten = `[${new Array<string>(10).fill('"=v"').join(", ")}]`;
+    const [_, large] = await made(nested(ten, "[1]"), { ...LIMITS, thing: 20_000 });
+    expect(large).toContain("its default counts (put there by g");
+    expect(large).toContain("with it the values bring more than 20000 letters into this thing");
+    // All together, where each by itself is allowed.
+    const [none, full] = await made(nested(ten, "[1]"), { ...LIMITS, bytes: 30_000 });
+    expect(`${none}|${full}`).toContain(
+      "|l.level.json:2: u: \"kind\" is \"g0\", and with all in it",
+    );
+    const deep = `${"[".repeat(30)}"=v"${"]".repeat(30)}`;
+    const [_, wrong] = await made(nested(deep, "[1]"));
+    expect(wrong).toContain("can't be read with the values it is given: ");
+    const yard = new Yard();
+    const followed = await follow(yard, nested(deep, "[1]"));
+    expect(mistakes(followed.wrong)).toBe(wrong);
+  });
+
+  it("costs no time when it is too much, however many lines use it", async () => {
+    const lines: string[] = [];
+    for (let i: i64 = 0; i < 2000; i++) {
+      lines.push(`{ "id": "u${i}", "kind": "g0" }`);
+    }
+    // Ten in ten in ten, and so on: with what is no thing in the last.
+    const files: Files = { "l.level.json": level('"g0.group.json"', lines) };
+    for (let i: i64 = 0; i < 8; i++) {
+      const things: string[] = [];
+      for (let k: i64 = 0; k < 10; k++) {
+        things.push(`{ "id": "x${k}"${i < 7 ? `, "kind": "g${i + 1}"` : ""} }`);
+      }
+      files[`g${i}.group.json`] = group(
+        `g${i}`,
+        i < 7 ? `"groups": ["g${i + 1}.group.json"], ` : "",
+        things,
+      );
+    }
+    const start = performance.now();
+    const [world, wrong] = await made(files);
+    expect(performance.now() - start).toBeLessThan(5000.0);
+    expect(world).toBe("");
+    expect(wrong).toContain("had more than 4000000 things");
   });
 
   it("is a file that is none, or has another's name", async () => {
@@ -278,6 +345,18 @@ describe("a mistake in a group", () => {
     expect(wrong).toBe(
       'post.group.json:1: "group" is "post", and this game has a kind of that name: the group isn\'t used',
     );
+    // A part that is a group in truth brings nothing, nor do the groups that it names: followed or not.
+    const part: Files = {
+      "l.level.json": level("", ['{ "id": "u", "kind": "post" }']).replace(
+        "{",
+        '{ "parts": ["p.level.json"],',
+      ),
+      "p.level.json": group("p", '"groups": ["g.group.json"], ', []),
+      "g.group.json": group("other", "", []),
+    };
+    const [_, both] = await made(part);
+    expect(both).toBe('p.level.json:1: "format" is a group, and named as a level');
+    expect(mistakes((await follow(new Yard(), part)).wrong)).toBe(both);
     // And a group that is named as a level.
     const [nothing, format] = await made({
       "l.level.json": group("l", "", ['{ "id": "a", "kind": "post" }']),
@@ -382,6 +461,25 @@ describe("a group that is followed", () => {
     expect(yard.faults.join()).toBe("");
   });
 
+  it("is there again once there is room for it", async () => {
+    const yard = new Yard();
+    const all = files();
+    const limits: Limits = { ...LIMITS, things: 8 };
+    const text = all["l.level.json"] ?? "";
+    const level = await follow(yard, all, limits);
+    // Three lines, and three things for each of two: one too many.
+    expect(yard.there.has("one/wall") && !yard.there.has("two/wall")).toBe(true);
+    expect(mistakes(level.wrong)).toContain("l.level.json:3: two: ");
+    const less = text.replace(',\n{ "id": "d", "kind": "door" }', "");
+    expect(level.change("l.level.json", less)).toBe(true);
+    expect(yard.there.has("two/wall")).toBe(true);
+    expect(mistakes(level.wrong)).toBe("");
+    // And empty anew when there is none.
+    expect(level.change("l.level.json", text)).toBe(true);
+    expect(yard.there.has("two/wall")).toBe(false);
+    expect(yard.faults.join()).toBe("");
+  });
+
   it("says who put a mistake there by the line that it has now", async () => {
     const all = files();
     all["ruin.group.json"] = RUIN.replace('"id": "r",', '"id": "r", "x": 1,');
@@ -447,8 +545,14 @@ describe("a group that is followed", () => {
     expect(yard.faults.join()).toBe("");
   });
 
-  it("is after each of 500 changes what would be made anew", async () => {
-    const chance = new Chance(11);
+  it("is after each of 500 changes what would be made anew", async () => await changed(11, LIMITS));
+
+  it("is so too when now and then it is more than there may be", async () => {
+    await changed(12, { ...LIMITS, things: 12 });
+  });
+
+  async function changed(seed: i64, limits: Limits): Promise<void> {
+    const chance = new Chance(seed);
     const names = ["ruin", "court"];
     const texts: Files = { "l.level.json": "", "ruin.group.json": "", "court.group.json": "" };
     /** A thing of the level, or of a group, which may use those that come after it. */
@@ -491,8 +595,9 @@ describe("a group that is followed", () => {
       texts[name] = write(i as i64);
     });
     const yard = new Yard();
-    const followed = await follow(yard, texts);
+    const followed = await follow(yard, texts, limits);
     let largest: i64 = 0;
+    let refused: i64 = 0;
     for (let n: i64 = 0; n < 500; n++) {
       const which = chance.index(3);
       const before = texts[all[which]];
@@ -504,14 +609,16 @@ describe("a group that is followed", () => {
             .replace(/"at": \[\d+/, `"at": [${chance.index(20)}`)
             .replace(/"w": \d+/, `"w": ${chance.index(15)}`);
       const _ = followed.change(all[which], texts[all[which]]);
-      const [world, wrong] = await made(texts);
+      const [world, wrong] = await made(texts, limits);
       if (yard.text !== world || yard.faults.length > 0 || mistakes(followed.wrong) !== wrong) {
         throw new Error(
           `the ${n}th, ${all[which]}:\n${yard.faults.join("\n")}\n${all.map((a) => texts[a]).join("\n")}\nis\n${yard.text}\n${mistakes(followed.wrong)}\nnot\n${world}\n${wrong}`,
         );
       }
+      refused += wrong.includes("it is empty") ? 1 : 0;
       largest = Math.max(largest as f64, yard.there.size as f64) as i64;
     }
-    expect(largest).toBeGreaterThan(15);
-  });
+    expect(largest).toBeGreaterThan(limits.things < 100 ? 5 : 15);
+    expect(refused > 20 && refused < 450).toBe(limits.things < 100);
+  }
 });
