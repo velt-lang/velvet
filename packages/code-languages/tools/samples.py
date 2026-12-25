@@ -17,7 +17,7 @@ FOLDER = 'extensions/vscode-colorize-tests/test'
 # Of each sample so many letters, to the end of a line.
 LETTERS = 140
 # Those for one mistake that was once made; the others show a whole language.
-FOR_ONE_MISTAKE = re.compile(r'issue|freeze|^\d|^test\d|^test-(?!brackets|jsdoc)|_off|\.mm$|regexp')
+FOR_ONE_MISTAKE = re.compile(r'issue|freeze|^\d|^test\d|^test-(?!brackets|jsdoc)|_off|regexp')
 
 
 def read(root, *path):

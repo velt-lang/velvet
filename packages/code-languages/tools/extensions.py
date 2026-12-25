@@ -84,7 +84,7 @@ class Extensions:
                 self.themes.append((texts[said['label'].strip('%')], said['uiTheme'], joined(folder, said['path'])))
 
     def add(self, path, raw, targets):
-        """A grammar that no extension has, which goes into those of `targets`."""
+        """A grammar that no extension has, or instead of the one that it has; it goes into those of `targets`."""
         self.grammars[raw['scopeName']] = Grammar(raw['scopeName'], path, raw)
         self._inject(raw['scopeName'], targets)
 
@@ -107,9 +107,9 @@ class Extensions:
             language.config = checkout.json(joined(folder, said['configuration']))
 
     def scopes_injected(self, scope):
-        """Those that go into the grammar of `scope`: an injection into `text.html` is one into `text.html.markdown` too."""
+        """Those that go into the grammar of `scope`, each once: an injection into `text.html` is one into `text.html.markdown` too."""
         parts = scope.split('.')
-        return [s for i in range(len(parts)) for s in self.injected.get('.'.join(parts[:i + 1]), [])]
+        return list(dict.fromkeys(s for i in range(len(parts)) for s in self.injected.get('.'.join(parts[:i + 1]), [])))
 
     def scopes_needed(self, language, full=False):
         """The scope of the language's own grammar, those that go into it, and all that they include, but of what Markdown does only
