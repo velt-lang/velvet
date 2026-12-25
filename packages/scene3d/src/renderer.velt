@@ -26,13 +26,23 @@ import { Camera } from "./camera";
 import { linear, within } from "./color";
 import { Drawn, Sight } from "./drawn";
 import { Chain, Effect } from "./effect";
-import { asChosen, chooseAll, CHOSEN, chosenByCard, drawnLook, reachOf } from "./fine";
+import {
+  asChosen,
+  cardChooses,
+  chooseAll,
+  CHOSEN,
+  drawnLook,
+  looksOf,
+  piecesFor,
+  planFine,
+  prepareFine,
+} from "./fine";
 import { nameOf } from "./formats";
 import { Kept } from "./kept";
 import { Runs } from "./levels";
 import { DRAW, DrawList } from "./list";
 import { Look, shaderIn, used } from "./material";
-import { castsOwn, shaderAt } from "./own";
+import { casterLook, shaderAt } from "./own";
 import { Memory } from "./memory";
 import { Pipelines, Recipe } from "./pipelines";
 import {
@@ -94,6 +104,8 @@ export type RendererOptions = {
   fineError?: f64;
   /** False: the processor chooses what is drawn of fine models, not the card. */
   fineOnCard?: bool;
+  /** Bytes on the card for the triangles it chooses in a pass: 100 MB without it, 8 million triangles. With less they are coarser. */
+  fineMemory?: f64;
 };
 
 /** What the last `render` did. */
@@ -323,14 +335,6 @@ function aside(recipe: Recipe): Promise<Pipeline> {
   return Pipeline.renderAsync(recipe.shader, recipe.options);
 }
 
-/** What draws a shadow map: the same for all kinds of materials but those with holes. Bones bend shadows too. */
-function casterLook(look: i64): i64 {
-  const holes = (look & Look.Holes) !== 0;
-  const shader = shaderAt(shaderIn(look));
-  const own = shader !== null && castsOwn(shader, holes) ? ~(Look.Own - 1) : 0;
-  return look & (own | (holes ? Look.Holes | Look.Maps | Look.Bones : Look.Bones));
-}
-
 function casterOf(look: i64): Recipe {
   const holes = (look & Look.Holes) !== 0;
   const options: PipelineOptions = {
@@ -435,7 +439,8 @@ export class Renderer {
   /** `RendererOptions.fineError`: change it as you like. */
   fineError: f64;
   readonly #runs: Runs = new Runs();
-  readonly #fineOnCard: bool;
+  /** For so many pieces there is room in a pass that the card chooses for; 0: the processor does. */
+  readonly #finePieces: i64;
   #kit: Kit | null = null;
   #frame: i64 = 0;
   /** The same one for all, so that a picture takes no memory. */
@@ -456,7 +461,7 @@ export class Renderer {
     this.#keepDepth = options.keepDepth ?? false;
     this.scale = options.scale ?? 1.0;
     this.fineError = options.fineError ?? 1.0;
-    this.#fineOnCard = options.fineOnCard ?? true;
+    this.#finePieces = piecesFor(options);
     if (this.#samples !== 1 && this.#samples !== 4) {
       throw new RangeError(`scene3d: ${this.#samples} samples a pixel: there can be 1 or 4`);
     }
@@ -547,15 +552,7 @@ export class Renderer {
     shaderParts();
     world.update();
     const [format, samples] = [this.#format, this.#samples];
-    const [looks, casters] = [new Set<i64>(), new Set<i64>()];
-    for (const b of world.batches.order) {
-      const look = world.batches.look[b];
-      const card = this.#fineOnCard && chosenByCard(world, b, 1);
-      looks.add(drawnLook(world, b, card));
-      if (world.hasShadows && (look & Look.Blend) === 0) {
-        casters.add(casterLook(look) + (card ? CHOSEN : 0));
-      }
-    }
+    const { looks, casters } = looksOf(world, this.#finePieces > 0);
     // All are asked for at once, so that they are made beside each other. A pipeline is made once for the program:
     // these are what the kit, made after them, then finds.
     const bloom = (camera?.bloom ?? null) !== null;
@@ -571,6 +568,7 @@ export class Renderer {
       Pipeline.renderAsync(lastShader(samples, this.#linear), finishOptions(format)),
       Pipeline.renderAsync(SKY_SHADER, skyOptions(samples)),
       Pipeline.computeAsync(SPLIT_SHADER, "main", "scene3d/split"),
+      ...prepareFine(looks),
       ...(this.scale < 1.0 ? [Pipeline.renderAsync(ENLARGE_SHADER, enlargeOptions(format))] : []),
       ...(bloom ? prepareBloom(samples, finishOptions(format)) : []),
     ]);
@@ -743,7 +741,7 @@ export class Renderer {
     const [batches, draws] = [world.batches, list.draws];
     let [n, solid, triangles]: [i64, i64, i64] = [0, 0, 0];
     const wait = this.#unready === Unready.Wait;
-    seenBy.fine.begin();
+    planFine(world, list, seenBy.fine, kit.device, this.#finePieces);
     for (let i: i64 = 0; i < (draws.length as i64); i += DRAW) {
       const [b, first, count] = [draws[i], draws[i + 1], draws[i + 2]];
       const geometry = world.geometries.items[batches.geometry[b]];
@@ -752,7 +750,8 @@ export class Renderer {
       }
       const look = batches.look[b];
       const caster = seenBy instanceof ShadowMap;
-      const card = this.#fineOnCard && chosenByCard(world, b, count);
+      let chosen = seenBy.fine.at(b);
+      const card = chosen !== null;
       let pipeline =
         caster
           ? kit.casters.get(casterLook(look) | (card ? CHOSEN : 0), wait)
@@ -768,9 +767,7 @@ export class Renderer {
       }
       const levels = geometry.levels;
       // (What stands in for a shader that isn't ready takes the processor's choice.)
-      const tables =
-        card && !plain && levels !== null ? levels.tables(geometry.packed, kit.device) : null;
-      const chosen = tables === null ? null : seenBy.fine.of(b, tables, count as i64);
+      chosen = plain ? null : chosen;
       const spot = chosen === null ? geometry.spot(kit.device) : null;
       const m = batches.images[b];
       const [holes, bent] = [(look & Look.Holes) !== 0, (look & Look.Bones) !== 0];
@@ -785,7 +782,7 @@ export class Renderer {
           : plain
             ? seenBy.plainly(pipeline, memory, bent)
             : seenBy.bindings(pipeline, memory, kit.split, kit.smoothly, bent, chosen);
-      const corners = tables?.corners(pipeline) ?? spot!.page.bindings(pipeline, bent);
+      const corners = chosen?.tables.corners(pipeline) ?? spot!.page.bindings(pipeline, bent);
       const images =
         material === null || !mapped ? null : memory.images(material, pipeline, caster);
       const own =
@@ -796,16 +793,7 @@ export class Renderer {
       const runs = this.#runs;
       runs.clear();
       if (chosen !== null) {
-        const by = seenBy.glance;
-        chosen.run(
-          memory.objects,
-          memory.epoch,
-          seenBy.seen,
-          first as i64,
-          count as i64,
-          reachOf(world, b),
-          by,
-        );
+        cardChooses(world, b, chosen, memory, seenBy.seen, first, count, seenBy.glance);
         runs.add(0, 0, first, count);
       } else if (levels !== null) {
         chooseAll(world, levels, list.seen, first, count, seenBy.glance, runs);

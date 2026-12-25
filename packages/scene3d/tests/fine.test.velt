@@ -1,9 +1,17 @@
 // scene3d: fine models are drawn with few triangles, and look, throw shadows and are picked as their source is.
 
 import { describe, expect, it } from "velt/test";
-import { Piece } from "velvet-fine";
+import { Piece, prepare } from "velvet-fine";
 import { Picture } from "velvet-golden";
-import { Format, Texture, TextureUse } from "velvet-gpu";
+import {
+  Format,
+  gpuGeneration,
+  loseGpuForTest,
+  pipelinesWaitedFor,
+  reopenGpu,
+  Texture,
+  TextureUse,
+} from "velvet-gpu";
 import {
   Camera,
   Geometry,
@@ -69,10 +77,26 @@ function apart(a: Picture, b: Picture, by: f64 = 24.0): f64 {
   return n / (a.pixels.length / 4.0) * 1000.0;
 }
 
+/** Pixels of `have` that show the red behind it where `want` has none at or beside them. */
+function holes(want: Picture, have: Picture): i64 {
+  const red = (p: Picture, x: i64, y: i64): bool => p.pixels[(y * p.width + x) * 4] > 128;
+  let n: i64 = 0;
+  for (let y: i64 = 1; y < want.height - 1; y++) {
+    for (let x: i64 = 1; x < want.width - 1; x++) {
+      let near = false;
+      for (let k: i64 = 0; k < 9 && red(have, x, y); k++) {
+        near = near || red(want, x + k % 3 - 1, y + k / 3 - 1);
+      }
+      n += red(have, x, y) && !near ? 1 : 0;
+    }
+  }
+  return n;
+}
+
 describe("a fine model", () => {
   it("looks as its source does, with fewer triangles the farther it is", async () => {
     const { fine, plain } = await ring();
-    const canvas = new Canvas(240, 240, 4, false);
+    const canvas = new Canvas(240, 240, 4, { fineOnCard: false });
     let before: i64 = 1 << 40;
     for (const [far, most] of [
       [2.5, 0.5],
@@ -94,32 +118,25 @@ describe("a fine model", () => {
   it("has no hole, from anywhere", async () => {
     // Red behind it, and it is green and gives light by itself: a crack would be a red pixel where the source has none around.
     const { fine, plain } = await ring();
-    const [canvas, camera] = [new Canvas(160, 160, 1), from(vec3(0.0, 0.0, 1.0))];
-    for (let i = 0; i < 24; i++) {
-      camera.position = vec3(0.0, 0.0, 1.7 * 1.13 ** i);
-      const [want, have] = [plain, fine].map((geometry) => {
-        const world = new World();
-        world.background = rgb(0xff0000);
-        const rotation = Quat.fromAxisAngle(vec3(1.0, 0.3 * i, 0.2), i as f64);
-        world.add({
-          geometry,
-          material: new Material({ color: rgb(0x00ff00), unlit: true }),
-          rotation,
-        });
-        return canvas.picture(world, camera);
-      });
-      const red = (p: Picture, x: i64, y: i64): bool => p.pixels[(y * p.width + x) * 4] > 128;
-      let holes = 0;
-      for (let y: i64 = 1; y < want.height - 1; y++) {
-        for (let x: i64 = 1; x < want.width - 1; x++) {
-          let near = false;
-          for (let k: i64 = 0; k < 9 && red(have, x, y); k++) {
-            near = near || red(want, x + k % 3 - 1, y + k / 3 - 1);
-          }
-          holes += red(have, x, y) && !near ? 1 : 0;
-        }
+    const camera = from(vec3(0.0, 0.0, 1.0));
+    // Also where there is room for so few pieces that they have to be chosen again, in each first picture there is: with 150 not
+    // much of the shape is lost, so what is missing would show.
+    for (const fineMemory of [100e6, 150.0 * 1536.0]) {
+      const usual = new Canvas(160, 160, 1);
+      for (let i = 0; i < 24; i++) {
+        camera.position = vec3(0.0, 0.0, 1.7 * 1.13 ** i);
+        const shown = (geometry: Geometry): Picture => {
+          const world = new World();
+          world.background = rgb(0xff0000);
+          const rotation = Quat.fromAxisAngle(vec3(1.0, 0.3 * i, 0.2), i as f64);
+          const material = new Material({ color: rgb(0x00ff00), unlit: true });
+          world.add({ geometry, material, rotation });
+          const canvas = fineMemory > 1e6 ? usual : new Canvas(160, 160, 1, { fineMemory });
+          return canvas.picture(world, camera);
+        };
+        const n = holes(shown(plain), shown(fine));
+        expect(n <= (fineMemory > 1e6 ? 0 : 8)).toBe(true);
       }
-      expect(holes).toBe(0);
     }
   });
 
@@ -157,7 +174,7 @@ describe("a fine model", () => {
       canvas.draw(scene(fine), by);
       return canvas.renderer.stats.triangles;
     };
-    const canvas = new Canvas(240, 240, 4, false);
+    const canvas = new Canvas(240, 240, 4, { fineOnCard: false });
     const one = count(canvas, camera);
     canvas.renderer.fineError = 4.0;
     expect((count(canvas, camera) as f64) < 0.7 * (one as f64)).toBe(true);
@@ -174,7 +191,7 @@ describe("a fine model", () => {
 
   it("is chosen by its size in the world, and without perspective too", async () => {
     const { fine } = await ring();
-    const canvas = new Canvas(200, 200, 4, false);
+    const canvas = new Canvas(200, 200, 4, { fineOnCard: false });
     const triangles = (scale: f64, camera: Camera): i64 => {
       const world = new World();
       world.add({ geometry: fine, scale: vec3(scale, scale, scale) });
@@ -198,7 +215,7 @@ describe("a fine model", () => {
       const position = vec3((i % 10) as f64 * 4.0 - 18.0, (i / 10) as f64 * 4.0 - 18.0, 0.0);
       world.add({ geometry: fine, material, position });
     }
-    const canvas = new Canvas(200, 200, 4, false);
+    const canvas = new Canvas(200, 200, 4, { fineOnCard: false });
     canvas.draw(world, from(vec3(0.0, 0.0, 900.0)));
     const { draws, objects, triangles } = canvas.renderer.stats;
     expect(`${draws} for ${objects}`).toBe("1 for 100");
@@ -264,7 +281,7 @@ describe("a fine model", () => {
 
   it("is chosen anew for each camera in turn", async () => {
     const { fine } = await ring();
-    const [world, canvas] = [scene(fine), new Canvas(160, 160, 4, false)];
+    const [world, canvas] = [scene(fine), new Canvas(160, 160, 4, { fineOnCard: false })];
     const [near, far] = [from(vec3(0.0, 2.0, 3.0)), from(vec3(9.0, 9.0, 9.0))];
     const count = (camera: Camera): i64 => {
       canvas.draw(world, camera);
@@ -305,7 +322,7 @@ describe("a fine model", () => {
       vertex: `fn vertex(v: Vertex, my: Values) -> Vertex {
         var to = v; to.position.y += sin(v.position.x * 3.0) * 0.3; return to; }`,
     });
-    const [card, processor] = [new Canvas(200), new Canvas(200, 200, 4, false)];
+    const [card, processor] = [new Canvas(200), new Canvas(200, 200, 4, { fineOnCard: false })];
     for (const options of [
       {},
       { map: holes, alphaTest: 0.5 },
@@ -339,13 +356,79 @@ describe("a fine model", () => {
     holes.dispose();
   });
 
+  it(
+    "is drawn whole by the processor where the card has no room even for the coarsest",
+    async () => {
+      const { fine } = await ring();
+      const world = scene(fine);
+      for (let i = 0; i < 12; i++) {
+        const position = vec3(i * 2.6 - 14.0, 0.4, -4.0);
+        world.add({ geometry: fine, material: new Material({ color: rgb(0x4080c0) }), position });
+      }
+      const camera = from(vec3(0.0, 4.0, 14.0));
+      const processor = new Canvas(200, 200, 4, { fineOnCard: false });
+      const want = processor.picture(world, camera);
+      // They are one kind of draw call and need a piece each.
+      expect(processor.renderer.stats.objects > 7).toBe(true);
+      for (const pieces of [5.0, 0.0]) {
+        const canvas = new Canvas(200, 200, 4, { fineMemory: pieces * 1536.0 });
+        for (let k = 0; k < 2; k++) {
+          const have = canvas.picture(world, camera);
+          expect(apart(want, have, 0.0)).toBe(0.0);
+        }
+        const { triangles } = canvas.renderer.stats;
+        expect(triangles).toBe(processor.renderer.stats.triangles);
+      }
+    },
+  );
+
+  it("may be so small that it has no levels", async () => {
+    const small = Geometry.sphere(1.0, 8);
+    const mesh = { positions: small.positions.slice(), indices: small.indices.slice() };
+    const fine = Geometry.fine(await prepare(mesh));
+    const canvas = new Canvas(120);
+    const camera = from(vec3(0.0, 2.0, 4.0));
+    expect(fine.triangles < 128).toBe(true);
+    const want = canvas.picture(scene(small), camera);
+    expect(apart(want, canvas.picture(scene(Geometry.box(0.01, 0.01, 0.01)), camera)) > 100.0).toBe(
+      true,
+    );
+    expect(apart(want, canvas.picture(scene(fine), camera)) < 10.0).toBe(true);
+  });
+
   it("is ready after `prepare`", async () => {
     const { fine } = await ring();
     const world = scene(fine, { roughness: 0.31 });
     const camera = from(vec3(0.0, 2.0, 4.0));
+    // On a card that has no shader yet.
+    loseGpuForTest();
+    reopenGpu();
     const canvas = new Canvas(64);
     await canvas.renderer.prepare(world, camera);
+    const before = pipelinesWaitedFor();
     canvas.draw(world, camera);
     expect(canvas.renderer.held).toBe(0);
+    expect(pipelinesWaitedFor()).toBe(before);
+  });
+
+  it("gives back what it has on the card", async () => {
+    const { model } = await ring();
+    const fine = Geometry.fine(model);
+    new Canvas(64).draw(scene(fine), from(vec3(0.0, 2.0, 4.0)));
+    const tables = fine.levels!.tables(fine.packed, gpuGeneration());
+    tables.vertices.writeU32([0]);
+    fine[Symbol.dispose]();
+    for (const b of [tables.vertices, tables.groups, tables.pieces, tables.triangles]) {
+      expect(() => b.writeU32([0])).toThrow("disposed");
+    }
+  });
+
+  it("is there again after a lost card", async () => {
+    const { fine } = await ring();
+    const [world, camera] = [scene(fine), from(vec3(0.0, 2.0, 4.0))];
+    const want = new Canvas(160).picture(world, camera);
+    loseGpuForTest();
+    reopenGpu();
+    expect(apart(want, new Canvas(160).picture(world, camera), 4.0)).toBe(0.0);
   });
 });

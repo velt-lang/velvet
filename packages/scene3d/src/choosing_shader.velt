@@ -2,6 +2,17 @@
 // steps. Each group of each object is asked once whether what comes of it is good enough, and all its pieces read that one answer:
 // so no rounding can open a hole between two levels.
 
+/**
+ * How often pieces are chosen for a picture, until there is room for them: each time coarser, and the last time only the coarsest
+ * there are. Where they fit at once, as nearly always, the others are dispatches of no workgroups.
+ */
+export const TRIES: i64 = 7;
+/**
+ * The error is made no more than so many times as large. It takes that much where the eye is close, as pieces grow fewer slowly there;
+ * and with more it would take long to come back: from here it is a dozen pictures.
+ */
+const MOST_COARSER = 4096.0;
+
 /** Numbers of a group, and of a piece, in their buffers (`Levels.groupTable`, `pieceTable`). */
 export const GROUP: i64 = 8;
 export const PIECE: i64 = 12;
@@ -22,12 +33,18 @@ struct Job {
   pieces: u32,
   room: u32,                // for so many pieces there is room
   wide: u32,                // workgroups in a row of a dispatch
+  base: u32,                // so many pieces of others come before in the index buffer
+  spare: u32,
+  again: vec4u,             // workgroups, in a row and rows, of the first step and of the second
 }
+// Of this picture: how many were chosen, how often it was tried, and whether it is told.
+struct Count { chosen: u32, tries: u32, told: u32, spare: u32 }
 struct Object { x: vec4f, y: vec4f, z: vec4f, material: f32, bones: f32, spare_z: f32, spare_w: f32 }
 struct Group { ball: vec4f, error: f32, spare_a: f32, spare_b: f32, spare_c: f32 }
 struct Piece { ball: vec4f, made: u32, group: u32, corner: u32, triangle: u32, triangles: u32, spare_a: u32, spare_b: u32, spare_c: u32 }
 struct Chosen { object: u32, corner: u32, triangle: u32, triangles: u32 }
 const NONE = 0xffffffffu;
+const LAST = ${TRIES - 1}u;
 @group(0) @binding(0) var<uniform> job: Job;`;
 
 const PLACES = `
@@ -53,9 +70,15 @@ export const JUDGE = `${TYPES}${PLACES}
 @group(0) @binding(3) var<storage, read> groups: array<Group>;
 @group(0) @binding(4) var<storage, read_write> fine: array<u32>;
 @group(0) @binding(5) var<storage, read> coarser: f32;
+@group(0) @binding(6) var<storage, read> count: Count;
 @compute @workgroup_size(64) fn main(@builtin(workgroup_id) w: vec3u, @builtin(local_invocation_index) l: u32) {
   let i = (w.y * job.wide + w.x) * 64u + l;
   if (i >= job.objects * job.groups) {
+    return;
+  }
+  if (count.tries == LAST) {
+    // The coarsest of all, for which there is room.
+    fine[i] = 1u;
     return;
   }
   // (0 in a new buffer.)
@@ -102,30 +125,39 @@ export const CHOOSE = `${TYPES}${PLACES}
 }`;
 
 /**
- * 3. How much is to be written and drawn: never more than there is room for. When there was too little, the next picture is chosen
- * coarser, and finer again as soon as there is plenty.
+ * 3. How much is to be written and drawn, if there is room for it. If not, nothing of it, and the first two steps are done again, coarser;
+ * the pictures that follow begin so, and go back to finer ones as soon as there is plenty.
  */
 export const TELL = `${TYPES}
-@group(0) @binding(1) var<storage, read_write> count: u32;
-@group(0) @binding(2) var<storage, read_write> calls: array<u32, 8>;
+@group(0) @binding(1) var<storage, read_write> count: Count;
+@group(0) @binding(2) var<storage, read_write> calls: array<u32, 14>;
 @group(0) @binding(3) var<storage, read_write> coarser: f32;
 @compute @workgroup_size(1) fn main() {
-  let n = min(count, job.room);
-  if (count > job.room) {
-    coarser = max(coarser, 1.0) * max(f32(count) / f32(job.room), 1.2);
-  } else if (count < job.room / 2u) {
-    coarser = max(coarser / 1.1, 1.0);
+  if (count.told == 1u) {
+    return;
   }
-  // x, y and z of the last step's dispatch; then a draw's indices, instances, first index, 0 and 0.
-  calls = array<u32, 8>(n, 1u, 1u, n * ${ROOM * 3}u, 1u, 0u, 0u, 0u);
+  if (count.chosen > job.room && count.tries < LAST) {
+    let much = max(f32(count.chosen) / f32(job.room), 1.1) * (1.0 + 0.5 * f32(count.tries));
+    coarser = min(max(coarser, 1.0) * much, ${MOST_COARSER.toFixed(1)});
+    count.tries += 1u;
+    count.chosen = 0u;
+    calls = array<u32, 14>(0u, 1u, 1u, 0u, 1u, 0u, 0u, 0u, job.again.x, job.again.y, 1u, job.again.z, job.again.w, 1u);
+    return;
+  }
+  if (count.tries == 0u && count.chosen < job.room / 4u * 3u) {
+    coarser = max(coarser / select(1.1, 2.0, count.chosen < job.room / 4u), 1.0);
+  }
+  count.told = 1u;
+  let n = min(count.chosen, job.room);
+  // x, y and z of the last step's dispatch; a draw's indices, instances, first index, 0 and 0; the first two steps' dispatches.
+  calls = array<u32, 14>(n, 1u, 1u, n * ${ROOM * 3}u, 1u, job.base * ${ROOM * 3}u, 0u, 0u, 0u, 1u, 1u, 0u, 1u, 1u);
 }`;
 
 /** 4. The indices: each says which of the chosen it belongs to, and which of that one's corners it is. */
-export const WRITE = `
-struct Chosen { object: u32, corner: u32, triangle: u32, triangles: u32 }
-@group(0) @binding(0) var<storage, read> chosen: array<Chosen>;
-@group(0) @binding(1) var<storage, read> triangles: array<u32>;
-@group(0) @binding(2) var<storage, read_write> indices: array<u32>;
+export const WRITE = `${TYPES}
+@group(0) @binding(1) var<storage, read> chosen: array<Chosen>;
+@group(0) @binding(2) var<storage, read> triangles: array<u32>;
+@group(0) @binding(3) var<storage, read_write> indices: array<u32>;
 @compute @workgroup_size(${ROOM}) fn main(@builtin(workgroup_id) w: vec3u, @builtin(local_invocation_index) t: u32) {
   let first = w.x << 8u;
   var three = vec3u(first);
@@ -133,7 +165,7 @@ struct Chosen { object: u32, corner: u32, triangle: u32, triangles: u32 }
     let c = triangles[chosen[w.x].triangle + t];
     three = first + vec3u(c & 255u, (c >> 8u) & 255u, (c >> 16u) & 255u);
   }
-  let o = (w.x * ${ROOM}u + t) * 3u;
+  let o = ((job.base + w.x) * ${ROOM}u + t) * 3u;
   indices[o] = three.x;
   indices[o + 1u] = three.y;
   indices[o + 2u] = three.z;

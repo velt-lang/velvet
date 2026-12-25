@@ -50,6 +50,17 @@ function byProcessor(levels: Levels, places: readonly Mat4[], by: Glance): strin
   return out;
 }
 
+const BASE: i64 = 7;
+
+function indicesOf(pieces: i64): Buffer {
+  return new Buffer(pieces * 1536, BufferUse.Storage | BufferUse.Index | BufferUse.Read);
+}
+
+/** Nothing here looks at the corners. */
+function tablesOf(levels: Levels): FineTables {
+  return new FineTables(levels, new Array<u32>(121 * 121 * 8).fill(0), gpuGeneration());
+}
+
 type Told = { triangles: string[]; count: i64; calls: u32[]; chosen: u32[]; indices: u32[] };
 
 async function byCard(
@@ -58,20 +69,21 @@ async function byCard(
   by: Glance,
   room: i64,
 ): Promise<Told> {
-  const corners = new Array<u32>(121 * 121 * 8).fill(0);
-  const tables = new FineTables(levels, corners, gpuGeneration());
+  const tables = tablesOf(levels);
   const n0 = places.length as i64;
-  const choosing = new Choosing(tables, n0, room);
+  const [choosing, indices] = [new Choosing(tables, n0, room), indicesOf(room + BASE)];
+  // (So many pieces of others come before.)
+  choosing.place(indices, BASE, room);
   const seen = new Seen();
   // Two of something else stand before them in the list.
   seen.send([0.0, 0.0, ...places.map((_, i) => i as f32)], n0 + 2);
   choosing.run(table(places), 0, seen, 2, n0, 0.0, by);
   submit();
   const count = (await choosing.count.readU32Async(1))[0] as i64;
-  const calls = await choosing.calls.readU32Async(8);
+  const calls = await choosing.calls.readU32Async(14);
   const n = calls[0] as i64;
   const chosen = await choosing.chosen.readU32Async(n * 4);
-  const indices = await choosing.indices.readU32Async(n * 384);
+  const written = await indices.readU32Async(n * 384, BASE * 1536);
   const triangles: string[] = [];
   for (let i: i64 = 0; i < n; i++) {
     for (let t: u32 = 0; t < chosen[i * 4 + 3]; t++) {
@@ -80,7 +92,7 @@ async function byCard(
   }
   choosing.dispose();
   tables.dispose();
-  return { triangles, count, calls, chosen, indices };
+  return { triangles, count, calls, chosen, indices: written };
 }
 
 let made: FineModel | null = null;
@@ -141,7 +153,7 @@ describe("the card's choice", () => {
         glance(vec3(0.0, 1.0, 2.2), 1.0),
         4096,
       );
-      expect(calls.join(" ")).toBe(`${count} 1 1 ${count * 384} 1 0 0 0`);
+      expect(calls.join(" ")).toBe(`${count} 1 1 ${count * 384} 1 ${7 * 384} 0 0 0 1 1 0 1 1`);
       const packed = levels.triangleTable();
       let wrong = 0;
       for (let i: i64 = 0; i < count; i++) {
@@ -158,30 +170,99 @@ describe("the card's choice", () => {
     },
   );
 
-  it("keeps to the room there is, and says how much it would have taken", async () => {
-    const levels = new Levels(await model());
-    const by = glance(vec3(0.0, 1.0, 2.2), 1.0);
-    const all = new Set<string>((await byCard(levels, PLACES, by, 4096)).triangles);
-    const few = await byCard(levels, PLACES, by, 10);
-    expect(few.calls.join(" ")).toBe(`10 1 1 ${10 * 384} 1 0 0 0`);
-    expect(few.count > 100).toBe(true);
-    expect(few.triangles.every((t) => all.has(t))).toBe(true);
-  });
+  it(
+    "is made again, coarser, when there is too little room, and shows all in any case",
+    async () => {
+      const fine = await model();
+      const levels = new Levels(fine);
+      const by = glance(vec3(0.0, 1.0, 2.2), 1.0);
+      const all = (await byCard(levels, PLACES, by, 4096)).count;
+      // With hardly any room there are the coarsest pieces at last, for which there is always.
+      for (const room of [all, all - 1, all / 2, all / 5, all / 20, levels.least(3)] as i64[]) {
+        const { count, triangles, calls } = await byCard(levels, PLACES, by, room);
+        expect(count > 0 && count <= room).toBe(true);
+        // And not far coarser than it has to be. (With less there is nothing between: close pieces hardly grow fewer.)
+        expect(room < all / 5 || count * 2 > room).toBe(true);
+        expect((count === all) === (room === all)).toBe(true);
+        expect(calls.join(" ")).toBe(`${count} 1 1 ${count * 384} 1 ${7 * 384} 0 0 0 1 1 0 1 1`);
+        // Whole: every object is a closed surface still, none has a part twice.
+        for (let k: i64 = 0; k < 3; k++) {
+          expect(open(fine, levels, triangles, k, by)).toBe(0);
+        }
+      }
+    },
+  );
 
-  it("is coarser in the next pictures when there was too little room, until it fits", async () => {
-    const levels = new Levels(await model());
-    const corners = new Array<u32>(121 * 121 * 8).fill(0);
-    const tables = new FineTables(levels, corners, gpuGeneration());
-    const [choosing, seen, objects] = [new Choosing(tables, 3, 60), new Seen(), table(PLACES)];
+  it("is as fine as before some pictures after there was too little room", async () => {
+    const tables = tablesOf(new Levels(await model()));
+    const by = glance(vec3(0.0, 1.0, 2.2), 1.0);
+    const [choosing, indices] = [new Choosing(tables, 3, 4096), indicesOf(4096)];
+    const [objects, seen] = [table(PLACES), new Seen()];
     seen.send([0.0, 1.0, 2.0], 3);
-    const counts: i64[] = [];
-    for (let i = 0; i < 16; i++) {
-      choosing.run(objects, 0, seen, 0, 3, 0.0, glance(vec3(0.0, 1.0, 2.2), 1.0));
-      counts.push((await choosing.count.readU32Async(1))[0] as i64);
-    }
-    expect(counts[0] > 100).toBe(true);
-    expect(counts[15] <= 60).toBe(true);
+    const count = async (room: i64, pictures: i64): Promise<i64> => {
+      choosing.place(indices, 0, room);
+      for (let i: i64 = 0; i < pictures; i++) {
+        choosing.run(objects, 0, seen, 0, 3, 0.0, by);
+        submit();
+      }
+      return (await choosing.count.readU32Async(1))[0] as i64;
+    };
+    const all = await count(4096, 1);
+    expect(await count(3, 200)).toBe(3);
+    expect((await count(4096, 1)) < all).toBe(true);
+    expect(await count(4096, 13)).toBe(all);
     choosing.dispose();
     tables.dispose();
   });
+
+  it("is of a model that has but one piece, and of none", async () => {
+    const one = await prepare({
+      positions: [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+      indices: [0, 1, 2],
+    });
+    const by = glance(vec3(0.0, 1.0, 5.0), 1.0);
+    expect((await byCard(new Levels(one), [Mat4.identity], by, 4)).triangles.join(" ")).toBe("0 0");
+    // Each object shows one piece at the least, so of more than can be listed some would never be there.
+    expect([65535, 65536].map((n) => new Levels(one).fitCard(n as i64)).join(" ")).toBe(
+      "true false",
+    );
+  });
 });
+
+/** Edges of object `k` among these triangles that only one of them has; those at the edge of what is in sight don't count. */
+function open(
+  model: FineModel,
+  levels: Levels,
+  triangles: readonly string[],
+  k: i64,
+  by: Glance,
+): i64 {
+  const ways = new Map<string, i64>();
+  const place = PLACES[k];
+  const p = model.positions;
+  const name = (c: u32): string => {
+    const i = (c as i64) * 3;
+    return `${p[i] + 0.0} ${p[i + 1] + 0.0} ${p[i + 2] + 0.0}`;
+  };
+  for (const t of triangles) {
+    const [object, number] = t.split(" ").map((x) => Number(x) as i64);
+    if (object !== k) {
+      continue;
+    }
+    for (let e: i64 = 0; e < 3; e++) {
+      const [a, b] = [
+        name(levels.indices[number * 3 + e]),
+        name(levels.indices[number * 3 + (e + 1) % 3]),
+      ];
+      const key = a < b ? `${a},${b}` : `${b},${a}`;
+      ways.set(key, (ways.get(key) ?? 0) + (a < b ? 1 : -1));
+    }
+  }
+  let n: i64 = 0;
+  for (const [key, sum] of ways) {
+    const [x, y, z] = key.split(",")[0].split(" ").map((v) => Number(v));
+    const center = place.transformPoint({ x, y, z });
+    n += sum !== 0 && by.frustum.touchesSphere({ center, radius: -0.02 }) ? 1 : 0;
+  }
+  return n;
+}

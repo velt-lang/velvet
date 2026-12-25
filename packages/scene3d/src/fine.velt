@@ -1,8 +1,16 @@
 // scene3d (internal): what is other for a fine model (velvet-fine) than for a plain geometry when it is drawn: which triangles, and
 // where its light is asked.
 
+import { Pipeline } from "velvet-gpu";
+import { Choosing, Choosings, FineTables, PIECE_BYTES, prepareChoosing, Wanted } from "./choosing";
+import { within } from "./color";
 import { Glance, Levels, Runs } from "./levels";
+import { DRAW, DrawList } from "./list";
 import { FINE, Look, shaderIn } from "./material";
+import { Memory } from "./memory";
+import { casterLook } from "./own";
+import { RendererOptions } from "./renderer";
+import { Seen } from "./seen";
 import { World } from "./world";
 
 /** As `FINE`, with it: the card chose the pieces, so a corner's number says which of the chosen it belongs to, and which it is there. */
@@ -14,15 +22,101 @@ export function drawnLook(world: World, b: i32, card: bool): i64 {
   return world.batches.look[b] | (fine ? FINE : 0) | (card ? CHOSEN : 0);
 }
 
+/** For how many pieces a pass has room on the card; 0: the processor chooses. */
+export function piecesFor(options: RendererOptions): i64 {
+  const bytes =
+    (options.fineOnCard ?? true) ? within(options.fineMemory ?? 100e6, 0.0, 256e6) : 0.0;
+  return (bytes / (PIECE_BYTES as f64)) as i64;
+}
+
+/** What the objects of `world` are drawn with, and what their shadows are. `card`: where it can, the card chooses. */
+export function looksOf(world: World, card: bool): { looks: Set<i64>; casters: Set<i64> } {
+  const [looks, casters] = [new Set<i64>(), new Set<i64>()];
+  for (const b of world.batches.order) {
+    const look = world.batches.look[b];
+    const chosen = card && forCard(world, b);
+    looks.add(drawnLook(world, b, chosen));
+    if (world.hasShadows && (look & Look.Blend) === 0) {
+      casters.add(casterLook(look) | (chosen ? CHOSEN : 0));
+    }
+  }
+  return { looks, casters };
+}
+
+/** Has made beside the thread what the card chooses with, if one of `looks` needs it. */
+export function prepareFine(looks: Set<i64>): Promise<Pipeline>[] {
+  return [...looks].some((l) => (l & CHOSEN) !== 0) ? prepareChoosing() : [];
+}
+
+/** Has the card choose, before the pass, for the `count` objects of batch `b` from `first` on in `seen`. */
+export function cardChooses(
+  world: World,
+  b: i32,
+  chosen: Choosing,
+  memory: Memory,
+  seen: Seen,
+  first: i32,
+  count: i32,
+  by: Glance,
+): void {
+  const { objects, epoch } = memory;
+  chosen.run(objects, epoch, seen, first as i64, count as i64, reachOf(world, b), by);
+}
+
+/** What the card is to choose in the pass that is planned; the list stays, so that filling it again takes no memory. */
+const wanted: Wanted[] = [];
+
 /**
- * Whether the card is to choose for the `count` objects of batch `b`. Not what is seen through, whose order counts, and not what is
- * too large for one of its buffers.
+ * Parts the room for `limit` pieces among the kinds of draw call in `list` for which the card can choose. Not what is seen through,
+ * whose order counts, and not what is too large for one of its buffers.
  */
-export function chosenByCard(world: World, b: i32, count: i32): bool {
+export function planFine(
+  world: World,
+  list: DrawList,
+  into: Choosings,
+  device: i32,
+  limit: i64,
+): void {
+  into.begin();
+  if (limit === 0) {
+    return;
+  }
+  let n: i64 = 0;
+  for (let i: i64 = 0; i < list.solid * DRAW; i += DRAW) {
+    const [b, count] = [list.draws[i], list.draws[i + 2] as i64];
+    const geometry = world.geometries.items[world.batches.geometry[b]];
+    const levels = geometry?.levels ?? null;
+    if (geometry === null || levels === null || !levels.fitCard(count)) {
+      continue;
+    }
+    let tables: FineTables | null = null;
+    try {
+      tables = levels.tables(geometry.packed, device);
+    } catch {
+      // The card has no memory for it.
+    }
+    if (tables === null) {
+      continue;
+    }
+    const [least, most] = [levels.least(count), levels.most(count)];
+    if (n === (wanted.length as i64)) {
+      wanted.push({ b, count, tables, least, most });
+    }
+    const w = wanted[n];
+    w.b = b;
+    w.count = count;
+    w.tables = tables;
+    w.least = least;
+    w.most = most;
+    n += 1;
+  }
+  into.share(wanted, n, limit);
+}
+
+/** Whether the card can choose for an object of batch `b`: for what is made before the first picture. */
+function forCard(world: World, b: i32): bool {
   const levels = world.geometries.items[world.batches.geometry[b]]?.levels ?? null;
-  return levels !== null &&
-    (world.batches.look[b] & Look.Blend) === 0 &&
-    levels.fitCard(count as i64);
+  return levels !== null && (world.batches.look[b] & Look.Blend) === 0 && levels.fitCard(1);
 }
 
 /** The name of the shaders' part `scene3d/frame` for these. */
