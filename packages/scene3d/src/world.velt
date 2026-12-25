@@ -14,12 +14,15 @@ import { Light, LIGHT } from "./light";
 import { Look, Material, MATERIAL } from "./material";
 import { VALUES } from "./own";
 import { Memory } from "./memory";
+import { CastsShadow, Object3D, ObjectOptions } from "./object";
 import { Hit, pick, PickOptions } from "./pick";
 import { Shared } from "./shared";
 import { Skin } from "./skin";
 import { Skins } from "./skins";
 import { Sky } from "./sky";
 import { Throwers } from "./throwers";
+
+export { CastsShadow, Object3D, ObjectOptions } from "./object";
 
 /** Numbers an object takes in the GPU's memory (shader.velt `Object`): three rows of its matrix, then more. */
 export const OBJECT: i64 = 16;
@@ -58,40 +61,18 @@ const Is = {
   Bone: 64 as i32,
   /** Bones bend what is drawn with it. */
   Bent: 128 as i32,
+  /** Lights see it, eyes don't. */
+  Unseen: 256 as i32,
 };
-
-/**
- * An object of a world. It is a number and a stamp no other object ever has, so once the object is removed,
- * or in another world, using it throws instead of reaching something else.
- */
-export struct Object3D {
-  readonly index: i32;
-  readonly stamp: i64;
-}
 
 let stamps: i64 = 0;
 
-export type ObjectOptions = {
-  /** What it is drawn with; without one it only holds others. */
-  geometry?: Geometry;
-  /** Without one: white, neither rough nor smooth. */
-  material?: Material;
-  light?: Light;
-  /** Another package's, that draws itself: particles. */
-  drawn?: Drawn;
-  /** Bones that bend the geometry, which must have `joints` and `weights`. */
-  skin?: Skin;
-  position?: Vec3;
-  rotation?: Quat;
-  scale?: Vec3;
-  /** Turns its -z to this place in the world, also when it has a `parent`; instead of `rotation`. */
-  lookAt?: Vec3;
-  /** It moves, turns, grows and hides with this one. */
-  parent?: Object3D;
-  visible?: bool;
-  /** Whether it throws a shadow in lights with `shadows` (true without it). What is seen through never does. */
-  castsShadow?: bool;
-};
+/** The bits that say it. */
+const THROWS: i32 = Is.Casts | Is.Unseen;
+
+function throwing(shadow: CastsShadow): i32 {
+  return shadow === "only" ? THROWS : shadow === true ? Is.Casts : 0;
+}
 
 /**
  * Objects in tables of numbers. Their places are relative to their parents'; what that means in the world is
@@ -195,6 +176,8 @@ export class World {
   #reaches: f32[] = [];
   /** Whether any did so far: else `#reachOut` has nothing to do. */
   #reaching: bool = false;
+  /** Something in it was once to throw a shadow alone. */
+  #hiding: bool = false;
   #versions: i64[] = [];
   #looks: i64[] = [];
   #seenChange: i64 = -1;
@@ -205,8 +188,9 @@ export class World {
     const s = this.#room();
     stamps += 1;
     this.#stamp[s] = stamps;
+    this.#hiding = this.#hiding || options.castsShadow === "only";
     this.#state[s] =
-      (options.visible ?? true ? Is.Visible : 0) | (options.castsShadow ?? true ? Is.Casts : 0);
+      (options.visible ?? true ? Is.Visible : 0) | throwing(options.castsShadow ?? true);
     this.#count += 1;
     this.#link(s, parent);
     const object: Object3D = { index: s, stamp: stamps };
@@ -355,14 +339,16 @@ export class World {
     }
   }
 
-  castsShadow(object: Object3D): bool {
-    return (this.#state[this.#slot(object)] & Is.Casts) !== 0;
+  castsShadow(object: Object3D): CastsShadow {
+    const state = this.#state[this.#slot(object)];
+    return (state & Is.Unseen) !== 0 ? "only" : (state & Is.Casts) !== 0;
   }
 
-  setCastsShadow(object: Object3D, to: bool): void {
+  setCastsShadow(object: Object3D, to: CastsShadow): void {
     const s = this.#slot(object);
+    this.#hiding = this.#hiding || to === "only";
     const state = this.#state[s];
-    this.#state[s] = to ? state | Is.Casts : state & ~Is.Casts;
+    this.#state[s] = (state & ~THROWS) | throwing(to);
     this.#move(s);
   }
 
@@ -579,6 +565,9 @@ export class World {
       if (this.#bonesMoved) {
         this.#bonesMoved = false;
         this.#workBones();
+      }
+      if (this.#hiding) {
+        this.#hide();
       }
       moved.length = 0;
       this.version += 1;
@@ -827,6 +816,16 @@ export class World {
       if (this.#workedAt[s] === next && this.#geometry[s] >= 0) {
         this.sphereR[s] += this.#reaches[this.#material[s]];
         this.#cast(s);
+      }
+    }
+  }
+
+  /** Takes from the eyes what only throws a shadow, once lights have its sphere: apart, so a world without such pays nothing. */
+  #hide(): void {
+    const next = this.version + 1;
+    for (let s: i32 = 0; s < (this.changedAt.length as i32); s++) {
+      if (this.changedAt[s] === next && (this.#state[s] & Is.Unseen) !== 0) {
+        this.sphereR[s] = -Infinity as f32;
       }
     }
   }
