@@ -1,0 +1,147 @@
+// workbench (internal): looks for a text in all files, on another thread. It tells what it has bit by bit, and drops the question as
+// soon as there is another one.
+
+import { readFileSync, statSync } from "velt/fs";
+import { Channel } from "velt/sync";
+import { Query } from "velvet-code/find/query";
+import { CodeDocument } from "velvet-code/text/document";
+import { least } from "../least";
+import { Known, walk } from "./walk";
+
+/** Files that are larger are left out, and lines are told of only so far. */
+const LARGE = 4000000;
+const WIDE: i64 = 300;
+/** So many places are told of in all, and in one file. */
+const MOST: i64 = 5000;
+const IN_ONE: i64 = 500;
+/** So long (ms) it looks before it tells what it has. */
+const TURN: f64 = 40.0;
+
+export type Question = {
+  readonly serial: i64;
+  /** "": nothing is looked for. */
+  readonly text: string;
+  readonly matchCase: bool;
+  readonly wholeWord: bool;
+  readonly regex: bool;
+};
+
+/** A place where it stands. */
+export type Hit = {
+  readonly path: string;
+  readonly name: string;
+  readonly folder: string;
+  /** From 0. `text`: the line without its indent, of which `at` to `at + length` was found. */
+  readonly line: i64;
+  readonly column: i64;
+  readonly length: i64;
+  readonly text: string;
+  readonly at: i64;
+};
+
+export type Hits = {
+  readonly serial: i64;
+  /** Those that are new since it told last. */
+  readonly hits: Hit[];
+  /** How many files it has looked through. */
+  readonly files: i64;
+  readonly over: bool;
+  /** There are more than it tells of. */
+  readonly more: bool;
+  /** What is wrong with the question; "": nothing. */
+  readonly error: string;
+};
+
+function hitsIn({ path, name, folder }: Known, query: Query, most: i64): Hit[] {
+  const hits: Hit[] = [];
+  if (statSync(path).size > LARGE) {
+    return hits;
+  }
+  const text = readFileSync(path);
+  if (text.slice(0, 1000).includes("\0")) {
+    return hits;
+  }
+  const document = new CodeDocument(text);
+  const { from, to } = query.all(document, 0, document.length, most);
+  for (let i = 0; i < from.length; i++) {
+    const { line, column } = document.positionAt(from[i]);
+    const whole = document.line(line);
+    const indent = (whole.length - whole.trimStart().length) as i64;
+    // (What was found may begin in the indent.)
+    const left = least(indent, column);
+    // A line that is too long is told of from shortly before what was found.
+    const start = column - left > WIDE / 2 ? column - WIDE / 4 : left;
+    hits.push({
+      path,
+      name,
+      folder,
+      line,
+      column,
+      length: to[i] - from[i],
+      text: whole.slice(start, start + WIDE),
+      at: column - start,
+    });
+  }
+  return hits;
+}
+
+/** Goes on until `asks` is closed. */
+export async function searcher(
+  roots: string[],
+  asks: Channel<Question>,
+  tells: Channel<Hits>,
+  runs: shared<Atomic<i64>>,
+): Promise<void> {
+  runs.add(-1);
+  try {
+    let ask = await asks.receive();
+    while (ask !== null) {
+      for (let more = asks.tryReceive(); more !== null; more = asks.tryReceive()) {
+        ask = more;
+      }
+      const next = look(roots, ask, asks, tells);
+      ask = next ?? await asks.receive();
+    }
+  } finally {
+    tells.close();
+  }
+}
+
+/** Gives the question that came meanwhile, for which it left this one. */
+function look(
+  roots: readonly string[],
+  ask: Question,
+  asks: Channel<Question>,
+  tells: Channel<Hits>,
+): Question | null {
+  const { serial, text, matchCase, wholeWord, regex } = ask;
+  const query = new Query(text, { matchCase, wholeWord, regex });
+  let [hits, count, files]: [Hit[], i64, i64] = [[], 0, 0];
+  if (text !== "" && query.error === "") {
+    let told = performance.now();
+    for (const file of walk(roots)) {
+      const other = asks.tryReceive();
+      if (other !== null) {
+        return other;
+      }
+      try {
+        const found = hitsIn(file, query, least(IN_ONE, MOST - count));
+        count += found.length as i64;
+        hits.push(...found);
+      } catch {
+        // It went meanwhile, or is no text.
+      }
+      files += 1;
+      if (count >= MOST) {
+        break;
+      }
+      if (performance.now() - told > TURN && hits.length > 0) {
+        tells.trySend({ serial, hits, files, over: false, more: false, error: "" });
+        hits = [];
+        told = performance.now();
+      }
+    }
+  }
+  tells.trySend({ serial, hits, files, over: true, more: count >= MOST, error: query.error });
+  return null;
+}

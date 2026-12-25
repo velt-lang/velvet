@@ -1,0 +1,266 @@
+// workbench: `search`, the plugin with the panel in which a text is looked for in all files.
+
+import { Channel, channel } from "velt/sync";
+import { component, Element, fade, Fn, keys, List, signal, Signal } from "velvet";
+import { chooseThread } from "velvet-threads";
+import { FileBadge } from "../badge";
+import { Bench } from "../bench";
+import { Plugin } from "../plugin";
+import { Hit, Hits, Question, searcher } from "./grep";
+
+/** A file's name over what was found in it, or one of these places. */
+type Row = { readonly key: string; readonly hit: Hit; readonly head: bool; readonly count: i64 };
+
+/** What is looked for, and what was found: it stays while the panel is closed. */
+class Searching {
+  readonly text: Signal<string> = signal("");
+  readonly matchCase: Signal<bool> = signal<bool>(false);
+  readonly wholeWord: Signal<bool> = signal<bool>(false);
+  readonly regex: Signal<bool> = signal<bool>(false);
+  readonly rows: Signal<Row[]> = signal<Row[]>([]);
+  readonly said: Signal<string> = signal("");
+  readonly #asks: Channel<Question> = channel<Question>();
+  #serial: i64 = 0;
+  #count: i64 = 0;
+  #files: i64 = 0;
+
+  constructor(roots: readonly string[]) {
+    const tells = channel<Hits>();
+    const { worker, runs } = chooseThread();
+    const _ = spawn(searcher([...roots], this.#asks, tells, runs), { worker });
+    const _2 = this.#listen(tells);
+  }
+
+  ask(): void {
+    this.#serial += 1;
+    this.#asks.trySend({
+      serial: this.#serial,
+      text: this.text.peek(),
+      matchCase: this.matchCase.peek(),
+      wholeWord: this.wholeWord.peek(),
+      regex: this.regex.peek(),
+    });
+  }
+
+  end(): void {
+    this.#asks.close();
+  }
+
+  async #listen(tells: Channel<Hits>): Promise<void> {
+    let shown: i64 = 0;
+    for (;;) {
+      const told = await tells.receive();
+      if (told === null) {
+        return;
+      }
+      if (told.serial !== this.#serial) {
+        continue;
+      }
+      if (shown !== told.serial) {
+        // (What was found before stays until there is something of this question.)
+        shown = told.serial;
+        this.rows.value = [];
+        this.#count = 0;
+        this.#files = 0;
+      }
+      this.#take(told);
+    }
+  }
+
+  #take({ hits, over, more, error }: Hits): void {
+    const rows = [...this.rows.peek()];
+    let at = 0;
+    while (at < hits.length) {
+      const { path } = hits[at];
+      let to = at;
+      while (to < hits.length && hits[to].path === path) {
+        to += 1;
+      }
+      this.#files += 1;
+      rows.push({ key: path, hit: hits[at], head: true, count: (to - at) as i64 });
+      for (const hit of hits.slice(at, to)) {
+        rows.push({ key: `${path}:${hit.line}:${hit.column}`, hit, head: false, count: 0 });
+      }
+      this.#count += (to - at) as i64;
+      at = to;
+    }
+    this.rows.value = rows;
+    this.said.value =
+      error !== ""
+        ? error
+        : this.text.peek() === ""
+          ? ""
+          : `${this.#count}${more ? "+" : ""} in ${this.#files} files${over ? "" : " …"}`;
+  }
+}
+
+const SearchPanel = component<{ bench: Bench; searching: Searching }>(({ props }) => {
+  const { bench, searching } = props;
+  const option = (name: string, label: string, of: Signal<bool>): Element => {
+    const t = bench.look.value;
+    return (
+      <view
+        key={label}
+        role="button"
+        label={label}
+        checked={of.value}
+        focusable={false}
+        onPress={() => {
+          of.value = !of.value;
+          searching.ask();
+        }}
+        style={{
+          width: 24.0,
+          height: 22.0,
+          radius: 5.0,
+          align: "center",
+          justify: "center",
+          background: of.value ? fade(t.primary, 0.3) : undefined,
+          color: of.value ? t.primaryText : t.muted,
+          hover: of.value ? undefined : { background: fade(t.text, 0.08) },
+        }}
+      >
+        <text style={{ fontSize: 11.0, fontWeight: 600 }}>{name}</text>
+      </view>
+    );
+  };
+  const row = (r: Row): Element => {
+    const t = bench.look.value;
+    const { hit } = r;
+    if (r.head) {
+      return (
+        <view style={{ direction: "row", align: "center", gap: 7.0, height: 26.0, paddingX: 6.0 }}>
+          <FileBadge name={hit.name} light={t.name.includes("light")} />
+          <text style={{ fontWeight: 600, textWrap: "nowrap", shrink: 0.0 }}>{hit.name}</text>
+          <text style={{ color: t.muted, fontSize: 11.0, maxLines: 1, grow: 1.0, basis: 0.0 }}>
+            {hit.folder}
+          </text>
+          <text style={{ color: t.muted, fontSize: 11.0 }}>{`${r.count}`}</text>
+        </view>
+      );
+    }
+    const end = hit.at + hit.length;
+    return (
+      <view
+        role="button"
+        label={`Line ${hit.line + 1}: ${hit.text}`}
+        focusable={false}
+        onPress={() => {
+          const _ = bench.openAt(hit.path, hit.line, hit.column, hit.length);
+        }}
+        style={{
+          direction: "row",
+          align: "center",
+          height: 22.0,
+          paddingLeft: 31.0,
+          paddingRight: 6.0,
+          radius: 6.0,
+          clip: true,
+          color: t.muted,
+          fontSize: 12.0,
+          textWrap: "nowrap",
+          hover: { background: fade(t.text, 0.07) },
+        }}
+      >
+        <text style={{ shrink: 0.0 }}>{hit.text.slice(0, hit.at)}</text>
+        <text
+          style={{ shrink: 0.0, color: t.text, background: fade(t.primary, 0.32), radius: 3.0 }}
+        >
+          {hit.text.slice(hit.at, end)}
+        </text>
+        <text style={{ shrink: 0.0 }}>{hit.text.slice(end)}</text>
+      </view>
+    );
+  };
+  const inField: Record<string, Fn> = { enter: () => searching.ask(), escape: () => bench.focus() };
+  const byKeys = keys(inField);
+  return () => {
+    const t = bench.look.value;
+    return (
+      <view style={{ grow: 1.0, minHeight: 0.0, paddingX: 8.0, gap: 6.0 }}>
+        <view
+          style={{
+            direction: "row",
+            align: "center",
+            height: 30.0,
+            shrink: 0.0,
+            radius: 8.0,
+            paddingRight: 4.0,
+            background: fade(t.text, 0.07),
+          }}
+        >
+          <input
+            autoFocus
+            label="Search in all files"
+            placeholder="Search"
+            value={searching.text.value}
+            onInput={(e) => {
+              searching.text.value = e.text;
+              searching.ask();
+            }}
+            onKey={byKeys}
+            style={{
+              grow: 1.0,
+              basis: 0.0,
+              height: 30.0,
+              paddingX: 10.0,
+              paddingY: 6.0,
+              fontSize: 12.5,
+              color: t.text,
+              caretColor: t.primaryText,
+              placeholderColor: t.muted,
+            }}
+          />
+          {option("Aa", "Match case", searching.matchCase)}
+          {option("ab", "Whole words", searching.wholeWord)}
+          {option(".*", "Regular expression", searching.regex)}
+        </view>
+        <text style={{ color: t.muted, fontSize: 11.0, paddingX: 6.0, minHeight: 14.0 }}>
+          {searching.said.value}
+        </text>
+        <List
+          label="Found"
+          items={searching.rows.value}
+          keyExtractor={(r) => r.key}
+          estimatedItemSize={22.0}
+          renderItem={(r) => row(r)}
+          style={{ grow: 1.0, basis: 0.0 }}
+        />
+      </view>
+    );
+  };
+});
+
+export const search: Plugin = {
+  id: "velvet.search",
+  name: "Search in files",
+  about: "Looks for a text or an expression in all files, on another thread",
+  setup: (host) => {
+    const { bench } = host;
+    const searching = new Searching(bench.roots);
+    host.onEnd(() => searching.end());
+    host.panel({
+      id: "velvet.search",
+      title: "Search",
+      sign: "⌕",
+      side: "left",
+      view: () => <SearchPanel bench={bench} searching={searching} />,
+    });
+    host.commands([
+      {
+        id: "workbench.action.findInFiles",
+        title: "Search in Files",
+        keys: [{ keys: "mod+shift+f" }],
+        run: (b) => {
+          // What is selected in one line is looked for.
+          const chosen = b.editor?.session.selected ?? "";
+          if (chosen !== "" && !chosen.includes("\n")) {
+            searching.text.value = chosen;
+            searching.ask();
+          }
+          b.left.value = "velvet.search";
+        },
+      },
+    ]);
+  },
+};
