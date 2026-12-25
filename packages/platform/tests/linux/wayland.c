@@ -162,11 +162,11 @@ int main(void) {
 
   // The compositor stands still: a window that shows waits for it a moment only, and is drawn once it answers.
   vui_window *late_one = vui_window_open("late", 0, 0, 200, 100, 0, 0);
-  kill(server, SIGSTOP);
+  send_to(server, SIGSTOP);
   began = vui_now();
   vui_window_set_visible(late_one, 1);
   HOLDS(vui_now() - began > 0.9 && vui_now() - began < 3 && !of(late_one)->handle.shown);
-  kill(server, SIGCONT);
+  send_to(server, SIGCONT);
   wait_for(&of(late_one)->configured, 5);
   HOLDS(of(late_one)->handle.shown);
   vui_window_close(late_one);
@@ -174,7 +174,7 @@ int main(void) {
   told[0] = 0;
 
   // The compositor goes: the window is told, and the loop goes on.
-  kill(server, SIGKILL);
+  send_to(server, SIGKILL);
   vui_after(5, NULL, stop_loop, 0);
   vui_run(turn, NULL);
   TOLD("close; ");

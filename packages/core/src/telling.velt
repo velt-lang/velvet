@@ -1,0 +1,408 @@
+// core (internal): `Telling`, which tells whoever listens to a window what is in its stage: all of it first, and then what
+// changed. It is there only while somebody listens.
+//
+// Elements note who changed (`Noted`). Of some nobody says so, and they are few: the window, the rows of a list, whose
+// numbers follow from what is before them, what scrolls (a field's box does), and what has its name or its popup from
+// elsewhere. Those are looked at each time. A layout moves boxes and says nothing of it either: each node's is compared.
+
+import { Heard, Sender } from "velvet-a11y";
+import { NONE } from "velvet-layout";
+import { unseen } from "velvet-reactive";
+import { elements } from "./element";
+import { elementOf, Hearing, nodeOf } from "./heard";
+import { Laid } from "./laid";
+import { Later } from "./later";
+import { Noted } from "./noted";
+import { Paragraphs } from "./paragraphs";
+import { clientIn, TextClient } from "./text-client";
+import { turns } from "./turned";
+
+/** So long, in seconds, a custom element isn't asked again for what is in it. */
+const OFTEN: f64 = 0.25;
+/** Times are added up. */
+const HAIR: f64 = 0.000001;
+
+/** How many nodes were looked at so far (tests). */
+export let looked: i64 = 0;
+/** How many boxes were compared with those told last (tests). */
+export let compared: i64 = 0;
+
+/** Where a node was when it was told last, and how far it was scrolled. */
+class Spot {
+  readonly node: i64;
+  readonly id: i32;
+  x: f64 = 0.0;
+  y: f64 = 0.0;
+  width: f64 = 0.0;
+  height: f64 = 0.0;
+  scrollX: f64 = 0.0;
+  scrollY: f64 = 0.0;
+  mostX: f64 = 0.0;
+  mostY: f64 = 0.0;
+  /** It can be elsewhere without a layout (`Hearing.place`): until that was asked, too. */
+  moves: bool = true;
+
+  constructor(node: i64, id: i32) {
+    this.node = node;
+    this.id = id;
+  }
+
+  /** Takes over where `h` is. */
+  take(h: Heard): void {
+    this.x = h.x;
+    this.y = h.y;
+    this.width = h.width;
+    this.height = h.height;
+    this.scrollX = h.scrollX;
+    this.scrollY = h.scrollY;
+    this.mostX = h.mostX;
+    this.mostY = h.mostY;
+  }
+
+  is(h: Heard): bool {
+    return this.x === h.x &&
+      this.y === h.y &&
+      this.width === h.width &&
+      this.height === h.height &&
+      this.scrollX === h.scrollX &&
+      this.scrollY === h.scrollY &&
+      this.mostX === h.mostX &&
+      this.mostY === h.mostY;
+  }
+}
+
+export class Telling {
+  readonly #root: i32;
+  readonly #hearing: Hearing;
+  readonly #sender: Sender = new Sender();
+  readonly #noted: Noted = new Noted();
+  /** The nodes that were told, without the window and the paragraphs of texts. */
+  readonly #spots: Map<i64, Spot> = new Map<i64, Spot>();
+  /** Those to look at each time. */
+  readonly #always: Set<i64> = new Set<i64>();
+  readonly #there: Heard = new Heard();
+  /** What can be done with a node beside the rest, by name, as it was told: of the few that have any. */
+  readonly #actions: Map<i64, string[]> = new Map<i64, string[]>();
+  readonly #paragraphs: Paragraphs = new Paragraphs();
+  /** An ask was refused: something is told again. */
+  #again: bool = false;
+  /** The layers that were seen then, and what each opened from. */
+  #opened: i32[] = [];
+  /** How many frames there were then, and how often elements had been touched, or the window's title. */
+  #frames: i64 = -1;
+  #touched: i64 = -1;
+  /** Where the layout had all, and how often something had begun to be moved or turned. */
+  readonly #laid: Laid = new Laid();
+  #turns: i64 = -1;
+  /** The element with the focus when it was told last. */
+  #focus: i32 = NONE;
+
+  readonly #later: Later;
+  /** When the custom elements were asked for their parts last, and what asks them again though nothing else happens; 0: none. */
+  #asked: f64 = -Infinity;
+  #asks: i64 = 0;
+
+  constructor(root: i32, hearing: Hearing, later: Later) {
+    this.#root = root;
+    this.#hearing = hearing;
+    this.#later = later;
+    elements.noted.push(this.#noted);
+  }
+
+  get hearing(): Hearing {
+    return this.#hearing;
+  }
+
+  /** Nobody listens any more. */
+  end(): void {
+    elements.noted.splice(elements.noted.indexOf(this.#noted), 1);
+    this.#later.cancel(this.#asks);
+  }
+
+  /** Something was said to have changed since the last call. Of a change like a new title no picture comes. */
+  get news(): bool {
+    return this.#noted.any ||
+      this.#again ||
+      elements.touched !== this.#touched ||
+      this.#hearing.focus !== this.#focus;
+  }
+
+  /** There is news, or there may be after the next frame. */
+  get waits(): bool {
+    return this.news || elements.dirty || unseen();
+  }
+
+  /** What action `which` of `node` was called when that was told last; "": there was none. */
+  actionOf(node: i64, which: i32): string {
+    return this.#actions.get(node)?.at(which as i64) ?? "";
+  }
+
+  /** `Paragraphs.isOld`. */
+  isOld(text: TextClient, number: i32): bool {
+    return this.#paragraphs.isOld(text, number);
+  }
+
+  /** What the `text` in `id` says is told once more: the reader takes it for changed, and isn't what they asked for. */
+  again(id: i32, text: TextClient): void {
+    this.#again = true;
+    this.#sender.again(nodeOf(id));
+    for (const node of this.#hearing.lines.linesIn(text)) {
+      this.#sender.again(node);
+    }
+  }
+
+  /**
+   * What changed since the last call, for `Window.hear`; null when nothing can have. The next call writes over it.
+   * `frames`: how many there were.
+   */
+  update(frames: i64): (readonly u8[]) | null {
+    // Asked after each event, a mouse that moves too: so it takes no memory (a tuple would).
+    if (frames === this.#frames && !this.news) {
+      return null;
+    }
+    this.#frames = frames;
+    this.#again = false;
+    this.#touched = elements.touched;
+    this.#mark();
+    let failed: Error | null = null;
+    const look = (node: i64, into: Heard): bool => {
+      try {
+        return this.#look(node, into);
+      } catch (e) {
+        failed = e;
+        return false;
+      }
+    };
+    // (Caught in here: velt #6778.)
+    const bytes = this.#sender.update(nodeOf(this.#root), this.#hearing.focused(), look);
+    if (failed !== null) {
+      throw failed;
+    }
+    return bytes;
+  }
+
+  #look(node: i64, into: Heard): bool {
+    looked += 1;
+    if (!this.#hearing.look(node, into)) {
+      return false;
+    }
+    const id = elementOf(node);
+    if (id === NONE) {
+      this.#hearing.lines.lineTold(node, this.#paragraphs);
+    }
+    if (id === NONE || id === this.#root) {
+      return true;
+    }
+    const text = clientIn(id);
+    if (text !== null) {
+      this.#paragraphs.telling(text, this.#hearing.lines.toldOf(text), this.#sender.number);
+    }
+    const spot = this.#spots.get(node) ?? new Spot(node, id);
+    spot.take(into);
+    if (into.actions.length > 0) {
+      this.#actions.set(node, into.actions.slice());
+    } else if (this.#actions.size > 0) {
+      this.#actions.delete(node);
+    }
+    if (elements.tree.contents[id] && into.actions.length === 0) {
+      // It is where the custom element said, until that is asked again.
+      this.#spots.delete(node);
+    } else {
+      this.#spots.set(node, spot);
+    }
+    if (into.describedBy.length > 0 || this.#hearing.followsOthers(id)) {
+      this.#always.add(node);
+    }
+    return true;
+  }
+
+  #mark(): void {
+    this.#sender.mark(nodeOf(this.#root));
+    const others = this.#hearing.renew();
+    for (let i: i64 = 0; i < others.length; i++) {
+      this.#changed(others[i]);
+    }
+    const now = this.#hearing.focus;
+    if (now !== this.#focus) {
+      for (const id of [this.#focus, now]) {
+        this.#changed(id);
+        this.#near(id);
+      }
+      this.#focus = now;
+    }
+    let all = false;
+    const { ids, whole } = this.#noted;
+    for (let i: i64 = 0; i < ids.length; i++) {
+      this.#changed(ids[i]);
+      // It may be a node now, or none any more: then what is in it counts from elsewhere.
+      this.#near(ids[i]);
+      // It may stick to an edge from now on.
+      this.#placed(ids[i]);
+    }
+    for (let i: i64 = 0; i < whole.length; i++) {
+      this.#all(whole[i]);
+    }
+    ids.length = 0;
+    whole.length = 0;
+    // What is opened by something stands beside that, and a tooltip says more of what is in it.
+    const opened = this.#hearing.opened();
+    if (opened.length !== this.#opened.length || opened.some((id, i) => id !== this.#opened[i])) {
+      for (const id of [...this.#opened, ...opened]) {
+        this.#changed(id);
+        this.#all(id);
+      }
+      all = true;
+      this.#opened = opened;
+    }
+    // What scrolls is a node as long as there is more of it than is seen.
+    for (const s of elements.scrollers.all) {
+      const id = s.place.id;
+      this.#changed(id);
+      const is = this.#hearing.isNode(id);
+      if (is !== this.#spots.has(nodeOf(id))) {
+        if (!is) {
+          // It may be one again later: then what is in it counts from it again.
+          this.#spots.delete(nodeOf(id));
+        }
+        this.#near(id);
+      }
+    }
+    // (Each loop over a set or a map may take memory, and a page has seldom any of these.)
+    if (this.#always.size > 0) {
+      for (const node of this.#always) {
+        if (!this.#sender.mark(node)) {
+          this.#always.delete(node);
+        }
+      }
+    }
+    if (this.#hearing.lines.hasLines) {
+      const [hearing, sender, paragraphs] = [this.#hearing, this.#sender, this.#paragraphs];
+      hearing.lines.lines(paragraphs, sender.number, (node) => {
+        const _ = sender.mark(node);
+      });
+    }
+    this.#askParts();
+    for (const id of this.#laid.changes()) {
+      if (this.#hearing.isNode(id)) {
+        this.#placed(id);
+      } else {
+        this.#near(id);
+      }
+    }
+    this.#boxes(all || turns !== this.#turns);
+    this.#turns = turns;
+  }
+
+  /**
+   * What is in a custom element may move in each frame. So it is asked four times a second at most, and once more when it has come
+   * to rest: a frame is due then.
+   */
+  #askParts(): void {
+    const parts = this.#hearing.parts;
+    if (!parts.asked) {
+      return;
+    }
+    const [later, now] = [this.#later, this.#later.now];
+    const rest = this.#asked + OFTEN - now;
+    later.cancel(this.#asks);
+    if (rest > HAIR) {
+      this.#asks = later.after(rest, () => {});
+      return;
+    }
+    this.#asked = now;
+    parts.again(
+      (node) => {
+        const _ = this.#sender.mark(node);
+      },
+      (id) => {
+        this.#changed(id);
+      },
+    );
+  }
+
+  /** `id` may say something else, be a node now or none any more, or have others in it: so the node around it may too. */
+  #changed(id: i32): void {
+    for (let n = id; n !== NONE; n = this.#hearing.outside(n)) {
+      const told = this.#sender.mark(nodeOf(n));
+      if (told && n !== id && this.#hearing.isNode(n)) {
+        return;
+      }
+    }
+  }
+
+  #all(id: i32): void {
+    if (id === NONE) {
+      return;
+    }
+    const _ = this.#sender.mark(nodeOf(id));
+    for (let c = elements.tree.first[id]; c !== NONE; c = elements.tree.next[c]) {
+      this.#all(c);
+    }
+    this.#all(this.#hearing.innerAt(id)?.stage.root ?? NONE);
+  }
+
+  /** The nodes in `id` that are in no other one there: `id` was laid out elsewhere, or they count from another one now. */
+  #near(id: i32): void {
+    if (id === NONE) {
+      return;
+    }
+    for (let c = elements.tree.first[id]; c !== NONE; c = elements.tree.next[c]) {
+      if (this.#hearing.isNode(c)) {
+        this.#placed(c);
+      } else {
+        this.#near(c);
+      }
+    }
+  }
+
+  /** Marks `id` if it is elsewhere than it was told. */
+  #placed(id: i32): void {
+    const spot = this.#spots.get(nodeOf(id));
+    if (spot !== undefined) {
+      this.#compare(spot);
+    }
+  }
+
+  #compare(spot: Spot): void {
+    const { node, id } = spot;
+    const h = this.#there;
+    compared += 1;
+    h.clear();
+    spot.moves = this.#hearing.place(id, h);
+    if (!spot.is(h) && !this.#sender.mark(node)) {
+      this.#spots.delete(node);
+      this.#actions.delete(node);
+    }
+  }
+
+  /** Marks who is elsewhere now, and forgets who is gone. Not `all`: only who can have moved though nothing was laid out. */
+  #boxes(all: bool): void {
+    const h = this.#there;
+    for (const spot of this.#spots.values()) {
+      if (nodeOf(spot.id) !== spot.node) {
+        this.#spots.delete(spot.node);
+        this.#actions.delete(spot.node);
+      } else if (all || spot.moves) {
+        this.#compare(spot);
+      }
+    }
+    // What is in a custom element moves with it: one look for all of them.
+    if (!this.#hearing.parts.asked) {
+      return;
+    }
+    for (const given of this.#hearing.parts.given) {
+      if (!elements.alive(given.owner)) {
+        continue;
+      }
+      compared += 1;
+      h.clear();
+      this.#hearing.origin(given.owner.id, h);
+      if (h.x !== given.x || h.y !== given.y) {
+        [given.x, given.y] = [h.x, h.y];
+        for (const held of given.all) {
+          const _ = this.#sender.mark(held.node);
+        }
+      }
+    }
+  }
+}

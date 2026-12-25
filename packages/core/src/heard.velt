@@ -2,41 +2,36 @@
 // which, and what each says. The rules: docs/epics/E10-accessibility.md, section 1. It looks at one node at a time, as
 // velvet-a11y's `Sender` asks, and keeps nothing of the elements.
 
-import { Heard, isRole, Live, liveOf, namedByText, Popup, Reader, Role, Sender } from "velvet-a11y";
+import {
+  Can,
+  Heard,
+  isRole,
+  Live,
+  liveOf,
+  namedByText,
+  Popup,
+  Reader,
+  Role,
+  Sender,
+} from "velvet-a11y";
 import { NONE } from "velvet-layout";
-import { lettersIn } from "./count";
+import { canOf } from "./can";
 import { isOff } from "./dispatch";
-import { elements, Place, PRESS } from "./element";
-import { Field } from "./field";
+import { elements, PRESS, SET_VALUE, TOGGLE } from "./element";
 import { Focus } from "./focus";
+import { Inner, InnerStages } from "./inner-stages";
 import { Layers } from "./layers";
+import { elementOf, nodeOf } from "./node-number";
+import { fillParagraph } from "./paragraphs";
+import { Held, Parts } from "./parts";
 import { Ref, UiElement } from "./ref";
 import { Says } from "./says";
 import { DISABLED } from "./style";
-import { CustomText, customTextIn } from "./text-client";
+import { clientIn, TextClient } from "./text-client";
+import { TextNodes } from "./text-nodes";
 
-/** What is shown for each letter of a password. */
-const DOT = "\u2022";
-
-/** No text has more paragraphs. */
-const MANY: i64 = 1 << 40;
-
-/** One paragraph of a text that is edited: such a node has no element. */
-struct Line {
-  readonly field: i64;
-  readonly row: i64;
-}
-
-/** The number of `id`'s node: no element that comes to the same place of the table later has it. 0 is nobody's. */
-export function nodeOf(id: i32): i64 {
-  return (id as i64 + 1) | ((elements.named(id).generation as i64) << 32);
-}
-
-/** The element of a node, NONE when it has ended. */
-function elementOf(node: i64): i32 {
-  const place: Place = { id: ((node & 0xffffffff) - 1) as i32, generation: (node >> 32) as i32 };
-  return elements.alive(place) ? place.id : NONE;
-}
+export { heardText, inWindow, unnamedIn } from "./heard-text";
+export { elementOf, nodeOf } from "./node-number";
 
 /** What `id` says that it is; "": nothing that anybody knows. */
 function saidRole(id: i32): Role | "none" | "" {
@@ -47,6 +42,12 @@ function saidRole(id: i32): Role | "none" | "" {
 /** One can do something with it. */
 function used(id: i32): bool {
   return elements.handler(id, PRESS) !== null || elements.focusable[id] === true;
+}
+
+/** It has something that only a reader can ask for. */
+function offers(id: i32): bool {
+  return elements.handles(id, ((1 as i32) << SET_VALUE) | ((1 as i32) << TOGGLE)) ||
+    (elements.says.of(id)?.actions ?? null) !== null;
 }
 
 /** There is more in it than is seen. */
@@ -64,7 +65,7 @@ function says(id: i32): bool {
   if (elements.isText[id]) {
     return elements.text(id) !== "" || elements.label[id] !== "";
   }
-  return role !== "" || elements.label[id] !== "" || used(id) || scrolls(id);
+  return role !== "" || elements.label[id] !== "" || used(id) || scrolls(id) || offers(id);
 }
 
 function roleOf(id: i32): Role {
@@ -121,13 +122,22 @@ export class Hearing {
   readonly #focus: Focus;
   /** What the window is called. */
   readonly #title: () => string;
-  /** The nodes of each field's paragraphs, by the field's own number, and what each of them is. */
-  readonly #lines: Map<i64, i64[]> = new Map<i64, i64[]>();
-  readonly #lineOf: Map<i64, Line> = new Map<i64, Line>();
-  /** The same of texts of other packages, of which only some paragraphs are told: by the text's number and the paragraph's. */
-  readonly #rows: Map<i64, i64> = new Map<i64, i64>();
+  /** What is in the custom elements, and the paragraphs of the fields: also of the stages in this one. */
+  readonly parts: Parts;
+  readonly lines: TextNodes;
+  /** The stages that elements in here show. What is asked of something in one of them that one's `Hearing` says. */
+  readonly #inner: InnerStages;
 
-  constructor(root: i32, layers: Layers, focus: Focus, title: () => string) {
+  constructor(
+    root: i32,
+    layers: Layers,
+    focus: Focus,
+    title: () => string,
+    parts: Parts = new Parts(nodeOf),
+    lines: TextNodes = new TextNodes(),
+  ) {
+    [this.parts, this.lines] = [parts, lines];
+    this.#inner = new InnerStages(root, parts, lines);
     this.#root = root;
     this.#layers = layers;
     this.#focus = focus;
@@ -165,7 +175,11 @@ export class Hearing {
         at = elements.tree.parent[n];
       }
     }
-    if (at !== NONE && at !== this.#root && !this.#isNode(at)) {
+    const within = at === id ? this.#inner.at(id)?.hearing.focused() ?? 0 : 0;
+    if (within !== 0) {
+      return within;
+    }
+    if (at !== NONE && at !== this.#root && !this.isNode(at)) {
       at = this.#around(at);
     }
     return at === NONE || at === this.#root ? 0 : nodeOf(at);
@@ -175,28 +189,197 @@ export class Hearing {
    * `id` has a node of its own. What is in one that hasn't counts as in the node around it. What has the focus always has
    * one, or a reader would be told that nothing has it.
    */
-  #isNode(id: i32): bool {
-    return says(id) || (id === this.#focus.id && !elements.tree.contents[id]);
+  isNode(id: i32): bool {
+    if (elements.tree.contents[id]) {
+      return elements.label[id] !== "" &&
+        elements.custom[id] !== null &&
+        this.parts.of(id) !== null;
+    }
+    return says(id) || id === this.#focus.id;
+  }
+
+  /**
+   * What `id` says now. Null: it is no node, or in none that a reader comes to, as one below a modal dialog. It asks only those
+   * around it, up to the window.
+   */
+  reach(id: i32): Heard | null {
+    if (id === NONE || id === this.#root) {
+      return null;
+    }
+    for (let n = id; n !== NONE; n = elements.tree.parent[n]) {
+      if (elements.custom[n] !== null && !elements.tree.contents[n]) {
+        // It says which of those in it are nodes.
+        const _ = this.parts.in(n);
+      }
+    }
+    const around = new Heard();
+    for (let n = id; n !== this.#root;) {
+      const outer = this.#around(n);
+      around.clear();
+      if (!this.look(nodeOf(outer), around) || !around.children.includes(nodeOf(n))) {
+        return null;
+      }
+      n = outer;
+    }
+    const own = new Heard();
+    return this.look(nodeOf(id), own) ? own : null;
+  }
+
+  /** The same of what is only drawn. */
+  reachPart(node: i64): Held | null {
+    const held = this.parts.at(node);
+    if (held === null || !elements.alive(held.owner)) {
+      return null;
+    }
+    return this.#holds(held.owner.id, node) ? held : null;
+  }
+
+  /** The element with the focus, NONE when nothing has it. Of one that shows a stage the one that has it in there. */
+  get focus(): i32 {
+    const id = this.#focus.id;
+    const within = this.#inner.at(id)?.hearing.focus ?? NONE;
+    return within === NONE ? id : within;
+  }
+
+  // — A stage in this one —
+
+  /** The stage in here that `node` is in, itself or in one that is in that; null: none. */
+  innerOf(node: i64): Inner | null {
+    if (!this.#inner.any) {
+      return null;
+    }
+    const line = this.lines.at(node);
+    const id = elementOf(line?.field ?? node);
+    return this.#inner.of(id === NONE ? this.parts.at(node)?.owner.id ?? NONE : id);
+  }
+
+  /** The stage that the element `id` shows. */
+  innerAt(id: i32): Inner | null {
+    return this.#inner.at(id);
+  }
+
+  /** The element that `id` is in; of the root of a stage in here, who shows that. */
+  outside(id: i32): i32 {
+    const up = elements.tree.parent[id];
+    return up !== NONE || id === this.#root ? up : this.#inner.showing(id);
+  }
+
+  /** What is asked from now on is about another picture (whoever keeps this says so): the elements that show another stage in it. */
+  renew(): readonly i32[] {
+    return this.#inner.renew();
+  }
+
+  #within(id: i32): Inner | null {
+    return this.#inner.any ? this.#inner.of(id) : null;
+  }
+
+  /** The outermost node that `node` is in, itself when it is in none. */
+  outermost(node: i64): i64 {
+    const line = this.lines.at(node);
+    const of = line?.field ?? node;
+    const inner = this.innerOf(of);
+    const held = this.parts.at(of);
+    // Who has it, when it is no element of this stage.
+    const by = inner?.place.id ?? (of < 0 ? held?.owner.id ?? NONE : NONE);
+    let n = by === NONE ? elementOf(of) : this.isNode(by) ? by : this.#around(by);
+    if (n === this.#root) {
+      return inner?.hearing.outermost(of) ?? of;
+    }
+    for (let a = this.#around(n); a !== this.#root; a = this.#around(n)) {
+      n = a;
+    }
+    return nodeOf(n);
+  }
+
+  /** `node`, one that `owner` has in it, is told now. */
+  #holds(owner: i32, node: i64): bool {
+    const around = this.isNode(owner) ? owner : this.#around(owner);
+    const h = new Heard();
+    return this.look(nodeOf(around), h) &&
+      h.children.includes(node) &&
+      (around === this.#root || this.reach(around) !== null);
+  }
+
+  /** A reader comes to `inner`, and to `node` in it as far as that is this stage's to say. */
+  reaches(inner: Inner, node: i64): bool {
+    return this.#holds(inner.place.id, inner.hearing.outermost(node));
+  }
+
+  /** What `inner` says of `node` as it is in this stage: smaller, maybe, and counted from the node around it here. */
+  #bringOut(inner: Inner, node: i64, into: Heard): void {
+    inner.fit(into);
+    into.disabled = into.disabled || ((into.can & ~Can.Show) !== 0 && isOff(inner.place.id));
+    if (inner.hearing.outermost(node) === node) {
+      const from = new Heard();
+      this.origin(inner.place.id, from);
+      into.x += from.x;
+      into.y += from.y;
+    }
+  }
+
+  /**
+   * What `id` says follows from others that don't tell: which row of a list it is, or who has a `ref` now. (A field's caret
+   * moves without a word too, but its box scrolls, and all that does is looked at each time.)
+   */
+  followsOthers(id: i32): bool {
+    if (elements.role[id] === "" && elements.roleOf(id) !== "") {
+      return true;
+    }
+    const says = elements.says.of(id);
+    return says !== null &&
+      (says.labelledBy !== null || says.describedBy !== null || says.activeItem !== null);
+  }
+
+  /** The layers that are seen, and what each opened from. */
+  opened(): i32[] {
+    const all: i32[] = [];
+    for (let i: i64 = 0; i < this.#layers.count; i++) {
+      const layer = this.#layers.shownAt(i);
+      if (layer !== NONE) {
+        all.push(layer, this.#openerOf(layer));
+      }
+    }
+    for (const inner of this.#inner.all) {
+      all.push(...inner.hearing.opened());
+    }
+    return all;
   }
 
   /** What `Sender` asks: fills in what a node says. False: it is none any more. */
   look(node: i64, into: Heard): bool {
-    const line = this.#lineOf.get(node);
-    if (line !== undefined) {
-      return this.#line(line, into);
+    const inner = this.innerOf(node);
+    if (inner !== null) {
+      const there = inner.hearing.look(node, into);
+      if (there) {
+        this.#bringOut(inner, node, into);
+      }
+      return there;
+    }
+    const line = this.lines.at(node);
+    if (line !== null) {
+      const text = this.lines.textOf(line);
+      if (text !== null) {
+        into.role = "paragraph";
+        fillParagraph(elementOf(line.field), text, line.row, into);
+      }
+      return text !== null;
     }
     const id = elementOf(node);
     if (id === NONE) {
-      return false;
+      const held = node < 0 ? this.parts.at(node) : null;
+      if (held !== null) {
+        this.#drawn(held, into);
+      }
+      return held !== null;
     }
     if (id === this.#root) {
       into.role = "window";
       into.label = this.#title();
       [into.width, into.height] = [elements.tree.width[id], elements.tree.height[id]];
-      this.#top(into.children);
+      this.top(into.children);
       return true;
     }
-    if (!this.#isNode(id)) {
+    if (!this.isNode(id)) {
       return false;
     }
     this.#fill(id, into);
@@ -213,14 +396,15 @@ export class Hearing {
     if (says !== null) {
       this.#say(says, into);
     }
-    this.#place(id, into);
+    into.can = canOf(id, role, says);
+    for (const one of says?.actions ?? []) {
+      into.actions.push(one.label);
+    }
+    const _ = this.place(id, into);
     this.#tips(id, into.describedBy);
-    const field = elements.fieldIn(id);
-    const text = customTextIn(id);
-    if (field !== null) {
-      this.#field(id, field, into);
-    } else if (text !== null) {
-      this.#custom(id, text, into);
+    const text = clientIn(id);
+    if (text !== null) {
+      this.#text(id, text, into);
     } else if (!elements.isText[id]) {
       this.#inside(id, into.children, label !== "" && isOneThing(role));
     } else if (role === "text") {
@@ -229,6 +413,48 @@ export class Hearing {
     } else if (label === "") {
       // A heading, say. There is no other element that could have its text.
       into.label = elements.text(id);
+    }
+  }
+
+  /** What `held`, which is no element, says. */
+  #drawn(held: Held, into: Heard): void {
+    const { role, label, value, onPress } = held.part;
+    const presses = onPress !== undefined;
+    into.role = role ?? (presses ? "button" : "text");
+    if (into.role === "text") {
+      into.text = label ?? "";
+    } else {
+      into.label = label ?? "";
+    }
+    into.value = value ?? null;
+    into.can = presses ? Can.Show | Can.Press : Can.Show;
+    into.disabled = presses && isOff(held.owner.id);
+    this.#placePart(held, into);
+  }
+
+  /** Where it is, counted from the node around it. */
+  #placePart(held: Held, into: Heard): void {
+    const [part, owner] = [held.part, held.owner.id];
+    [into.x, into.y, into.width, into.height] = [part.x, part.y, part.width, part.height];
+    const place = held.place;
+    const around = place === null ? NONE : this.#around(place.id);
+    const outer = around === NONE ? null : this.parts.of(around);
+    if (outer !== null) {
+      // Both count from the same corner.
+      into.x -= outer.part.x;
+      into.y -= outer.part.y;
+    } else {
+      const from = new Heard();
+      this.origin(owner, from);
+      into.x += from.x;
+      into.y += from.y;
+    }
+  }
+
+  /** From where the boxes count of what is in the custom element `owner`: its own corner, unless it is no node itself. */
+  origin(owner: i32, into: Heard): void {
+    if (!this.isNode(owner)) {
+      const _ = this.place(owner, into);
     }
   }
 
@@ -259,7 +485,7 @@ export class Hearing {
     this.#refs(says.labelledBy, into.labelledBy);
     this.#refs(says.describedBy, into.describedBy);
     const active = says.activeItem?.current?.place ?? null;
-    if (active !== null && elements.alive(active) && this.#isNode(active.id) && isTold(active.id)) {
+    if (active !== null && elements.alive(active) && this.isNode(active.id) && isTold(active.id)) {
       into.active = nodeOf(active.id);
     }
   }
@@ -277,7 +503,7 @@ export class Hearing {
   // — What is in what —
 
   /** Those in the window. Below a modal layer there is nothing: only that one, and what is over it. */
-  #top(into: i64[]): void {
+  top(into: i64[]): void {
     const modal = this.#layers.modal;
     if (modal === NONE) {
       this.#inside(this.#root, into, false);
@@ -311,6 +537,7 @@ export class Hearing {
   /** The nodes in `id`. `silent`: without its texts. */
   #inside(id: i32, into: i64[], silent: bool): void {
     const t = elements.tree;
+    const parts = elements.custom[id] === null ? null : this.parts.in(id);
     for (let c = t.first[id]; c !== NONE; c = t.next[c]) {
       if (elements.untouchable(c) || (elements.says.of(c)?.silent ?? false)) {
         continue;
@@ -322,11 +549,20 @@ export class Hearing {
       }
       this.#opened(c, into);
     }
+    if (parts !== null) {
+      // (Those that are elements were met on the way.)
+      for (const h of parts) {
+        if (h.place === null) {
+          into.push(h.node);
+        }
+      }
+      this.#inner.at(id)?.hearing.top(into);
+    }
   }
 
   /** `id`, or what is in it when it has no node. */
   #add(id: i32, into: i64[], silent: bool): void {
-    if (!this.#isNode(id)) {
+    if (!this.isNode(id)) {
       this.#inside(id, into, silent);
     } else if (!silent || roleOf(id) !== "text" || id === this.#focus.id) {
       into.push(nodeOf(id));
@@ -343,7 +579,7 @@ export class Hearing {
     }
   }
 
-  /** `id` is a layer that is seen, and none that shuts out the rest: those are in the window itself (`#top`). */
+  /** `id` is a layer that is seen, and none that shuts out the rest: those are in the window itself (`top`). */
   #shows(id: i32): bool {
     if (elements.leaves(id) || (elements.layers.get(id)?.modal ?? true)) {
       return false;
@@ -392,198 +628,95 @@ export class Hearing {
   /** The element whose node `id`'s is in. */
   #around(id: i32): i32 {
     const t = elements.tree;
+    const modal = this.#layers.modal;
     let n = id;
     while (n !== this.#root) {
+      if (modal !== NONE && t.lifted[n] && !this.#isIn(n, modal)) {
+        // Over the modal one all stand in the window itself (`top`), wherever they opened from.
+        return this.#root;
+      }
       const layer = t.lifted[n] ? elements.layers.get(n) ?? null : null;
       const opener = layer === null ? NONE : this.#openerOf(n);
       n = layer?.modal ?? false ? this.#root : opener === NONE ? t.parent[n] : t.parent[opener];
       if (n === NONE) {
         return this.#root;
       }
-      if (n !== this.#root && this.#isNode(n)) {
+      if (n !== this.#root && this.isNode(n)) {
         return n;
       }
     }
     return n;
   }
 
-  /** Its box, counted from the node around it before that one scrolled; and how far it is scrolled itself. */
-  #place(id: i32, into: Heard): void {
+  /**
+   * Its box, counted from the node around it before that one scrolled; and how far it is scrolled itself. True: it can be elsewhere
+   * without a layout, as something on the way is moved, turned or sticks to an edge, or is a layer.
+   */
+  place(id: i32, into: Heard): bool {
+    const within = this.#within(id);
+    if (within !== null) {
+      const _ = within.hearing.place(id, into);
+      this.#bringOut(within, nodeOf(id), into);
+      return true;
+    }
+    const held = elements.tree.contents[id] ? this.parts.of(id) : null;
+    if (held !== null) {
+      this.#placePart(held, into);
+      return true;
+    }
+    // (No pairs in here, which would be on the heap: every node comes by after each layout.)
     const t = elements.tree;
     const around = this.#around(id);
-    [into.width, into.height] = [t.width[id], t.height[id]];
+    into.width = t.width[id];
+    into.height = t.height[id];
     const s = elements.scroller(id);
     if (s !== null) {
-      [into.scrollX, into.scrollY] = [s.x.shown, s.y.shown];
-      [into.mostX, into.mostY] = [s.x.most, s.y.most];
+      into.scrollX = s.x.shown;
+      into.scrollY = s.y.shown;
+      into.mostX = s.x.most;
+      into.mostY = s.y.most;
     }
-    let [x, y] = [0.0, 0.0];
+    let x = 0.0;
+    let y = 0.0;
     let n = id;
+    let moves = false;
     // (Added up, a place in a list stays the same number while the list scrolls.)
     while (n !== around && n !== NONE && !t.lifted[n] && !(elements.look[n]?.turns ?? false)) {
+      moves = moves || elements.look[n] !== null || elements.style[n].sticks !== undefined;
       const inner = n === id ? null : elements.scroller(n);
+      // (One that scrolls and is no node: what is in it counts from further out.)
+      moves = moves || inner !== null;
       x += t.x[n] - (inner?.x.shown ?? 0.0);
       y += t.y[n] - (inner?.y.shown ?? 0.0);
       n = t.parent[n];
     }
     if (n !== around) {
-      const [here, there] = [elements.placeOf(id), elements.placeOf(around)];
+      moves = true;
+      const here = elements.placeOf(id);
+      const there = elements.placeOf(around);
       const outer = elements.scroller(around);
       x = here.x - there.x + (outer?.x.shown ?? 0.0);
       y = here.y - there.y + (outer?.y.shown ?? 0.0);
     }
-    [into.x, into.y] = [x, y];
+    into.x = x;
+    into.y = y;
+    return moves;
   }
 
-  // — Fields —
+  // — What one types into —
 
-  #field(id: i32, field: Field, into: Heard): void {
-    const e = field.editor;
-    into.placeholder = field.placeholder;
-    into.readOnly = field.readOnly;
-    into.multiline = e.many;
-    into.secret = field.secret;
-    const nodes = this.#lines.get(field.id) ?? [];
-    this.#lines.set(field.id, nodes);
-    for (let row: i64 = nodes.length; row < e.rows; row++) {
-      nodes.push(this.#newLine(id, row));
-    }
-    into.children.push(...nodes.slice(0, e.rows));
-    if (this.#focus.id === id) {
-      const [from, to] = [e.spot(e.anchor), e.spot(e.head)];
-      into.anchor = nodes[from.row];
-      into.anchorAt = placeIn(field, from.row, from.at);
-      into.caret = nodes[to.row];
-      into.caretAt = placeIn(field, to.row, to.at);
-    }
-  }
-
-  /** A node for paragraph `row` of the text in `id`. */
-  #newLine(id: i32, row: i64): i64 {
-    // Below 0 there are no elements.
-    const node = -1 - (this.#lineOf.size as i64);
-    this.#lineOf.set(node, { field: nodeOf(id), row });
-    return node;
-  }
-
-  /** The node of paragraph `row` of another package's `text`, which is in `id`. */
-  #rowNode(id: i32, text: i64, row: i64): i64 {
-    const key = text * MANY - row;
-    const node = this.#rows.get(key) ?? this.#newLine(id, row);
-    this.#rows.set(key, node);
-    return node;
-  }
-
-  /** A text of another package: only those of its paragraphs that it tells of. */
-  #custom(id: i32, text: CustomText, into: Heard): void {
+  #text(id: i32, text: TextClient, into: Heard): void {
     into.placeholder = text.placeholder;
     into.readOnly = text.readOnly;
     into.multiline = text.multiline;
-    const [anchor, head] = [text.anchorPlace, text.headPlace];
-    for (const { from, to } of text.told) {
-      for (let row = from; row < to; row++) {
-        const node = this.#rowNode(id, text.id, row);
-        into.children.push(node);
-        if (this.#focus.id === id && row === anchor.row) {
-          [into.anchor, into.anchorAt] = [node, anchor.at as i32];
-        }
-        if (this.#focus.id === id && row === head.row) {
-          [into.caret, into.caretAt] = [node, head.at as i32];
-        }
-      }
+    into.secret = text.secret;
+    this.lines.fill(id, text, into.children);
+    if (this.#focus.id === id) {
+      const [from, to] = [text.anchorPlace, text.headPlace];
+      into.anchor = this.lines.nodeAt(text, from.row);
+      into.anchorAt = from.at as i32;
+      into.caret = this.lines.nodeAt(text, to.row);
+      into.caretAt = to.at as i32;
     }
-  }
-
-  #line(line: Line, into: Heard): bool {
-    const id = elementOf(line.field);
-    const custom = customTextIn(id);
-    if (custom !== null) {
-      if (!custom.told.some((r) => line.row >= r.from && line.row < r.to)) {
-        return false;
-      }
-      into.role = "paragraph";
-      into.text = custom.row(line.row);
-      return true;
-    }
-    const field = id === NONE ? null : elements.fieldIn(id);
-    if (field === null || line.row >= field.editor.rows) {
-      return false;
-    }
-    const text = field.editor.row(line.row);
-    into.role = "paragraph";
-    // Never what is really there: of a password only how many letters it has.
-    into.text = field.secret ? DOT.repeat(lettersIn(text) as f64) : text;
-    return true;
-  }
-}
-
-/** Where the place `at` of paragraph `row` is in what is told of that. */
-function placeIn(field: Field, row: i64, at: i64): i32 {
-  return (field.secret ? lettersIn(field.editor.row(row).slice(0, at)) : at) as i32;
-}
-
-/** `all` as text. */
-export function heardText(all: Reader): string {
-  const wrong = all.wrong();
-  if (wrong !== "") {
-    throw new Error(`core: a screen reader can't be told this: ${wrong}`);
-  }
-  return inWindow(all.text());
-}
-
-/** The lines of a tree without the window's own around them. */
-export function inWindow(lines: string): string {
-  return lines.split("\n").slice(1).map((line) => line.slice(2)).join("\n");
-}
-
-/** What can be used or has to be told apart, and has no name: its role, and what it is in. */
-export function unnamedIn(all: Reader): string[] {
-  const found: string[] = [];
-  const search = (node: i64, around: string): void => {
-    const h = all.nodes.get(node);
-    if (h === undefined) {
-      return;
-    }
-    const name = all.name(node);
-    if (name === "" && needsName(h.role)) {
-      found.push(around === "" ? h.role : `${h.role} in ${around}`);
-    }
-    const here = name === "" || h.role === "window" ? around : `${h.role} "${name}"`;
-    for (const child of h.children) {
-      search(child, here);
-    }
-  };
-  search(all.root, "");
-  return found;
-}
-
-function needsName(role: Role): bool {
-  switch (role) {
-    case "alertdialog":
-    case "button":
-    case "checkbox":
-    case "combobox":
-    case "dialog":
-    case "img":
-    case "link":
-    case "listbox":
-    case "menuitem":
-    case "menuitemcheckbox":
-    case "menuitemradio":
-    case "meter":
-    case "option":
-    case "progressbar":
-    case "radio":
-    case "radiogroup":
-    case "searchbox":
-    case "slider":
-    case "spinbutton":
-    case "switch":
-    case "tab":
-    case "textbox":
-    case "treeitem":
-      return true;
-    default:
-      return false;
   }
 }

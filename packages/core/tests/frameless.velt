@@ -1,0 +1,183 @@
+// A window that somebody listens to and that gets no frames, by a stand-in: they are told all the same, once for each change,
+// and the picture that was never drawn is drawn when a frame comes.
+import { motions, ref, signal, spring, Stage, UiElement } from "../src/lib";
+import { Reader } from "velvet-a11y";
+import { describe, expect, it } from "velt/test";
+import { Frameless, Listened, patience } from "../src/frameless";
+import { heardText } from "../src/heard";
+
+/** Who listens to a window that is never seen. */
+class Unseen {
+  times: i64 = 0;
+  readonly reader: Reader = new Reader();
+
+  hear(bytes: readonly u8[]): void {
+    this.reader.take(bytes);
+    this.times += bytes.length > 0 ? 1 : 0;
+  }
+
+  get text(): string {
+    return heardText(this.reader);
+  }
+}
+
+/** Waits for `done`, at most 5 seconds; false when it never came. */
+async function until(done: () => bool): Promise<bool> {
+  for (let i = 0; i < 500; i++) {
+    if (done()) {
+      return true;
+    }
+    await sleep(10);
+  }
+  return done();
+}
+
+const label = signal("one");
+const turn = spring(0.0);
+const off = signal(false);
+
+describe("a window without frames", () => {
+  it("owes a picture that was lost, and asks for one more frame each time, not for ever", () => {
+    const s = new Stage(10.0, 10.0, 1.0, () => <view />);
+    const to: Listened = { open: () => true, hear: (_) => {} };
+    const frameless = new Frameless(to, s, (_) => {});
+    expect(frameless.came()).toBe(false);
+    expect(`${frameless.lost()} ${frameless.came()}`).toBe("true true");
+    // That one was lost as well: it rests, and still owes.
+    expect(`${frameless.lost()} ${frameless.came()}`).toBe("false true");
+    // Later it seemed to be seen, and was lost again; and one that was drawn begins anew.
+    expect(frameless.lost()).toBe(true);
+    frameless.drawn();
+    expect(frameless.came()).toBe(false);
+    expect(frameless.lost()).toBe(true);
+    s.dispose();
+  });
+
+  it("asks for none where a motion without an end looks by itself", () => {
+    const round = spring(0.0);
+    const s = new Stage(100.0, 100.0, 1.0, () => <view style={{ height: 10.0, rotate: round }} />);
+    const frameless = new Frameless({ open: () => true, hear: (_) => {} }, s, (_) => {});
+    s.frame();
+    round.to(360.0, { duration: 1.0, curve: "linear", repeat: true });
+    s.update();
+    s.frame();
+    motions.shown(false);
+    expect(s.due < Infinity).toBe(true);
+    expect(`${frameless.lost()} ${frameless.came()}`).toBe("false true");
+    round.stop();
+    motions.shown(true);
+    s.dispose();
+  });
+
+  it(
+    "tells of a change once, though something in it moves without an end, and owes a picture then",
+    async () => {
+      const usual = patience.wait;
+      patience.wait = 20;
+      const [win, failed] = [new Unseen(), [] as string[]];
+      const s = new Stage(100.0, 100.0, 1.0, () => (
+        <view>
+          <view role="button" label={label.value} style={{ height: 10.0 }} />
+          <view style={{ height: 10.0, rotate: turn }} />
+        </view>
+      ));
+      s.frame();
+      const to: Listened = { open: () => true, hear: (bytes) => win.hear(bytes) };
+      const frameless = new Frameless(to, s, (e) => {
+        failed.push(e.message);
+      });
+      label.value = "nobody listens";
+      s.update();
+      expect(s.waitsToTell).toBe(false);
+      s.listened(true);
+      s.frame();
+      win.hear(s.told() ?? []);
+      turn.to(360.0, { duration: 1.0, curve: "linear", repeat: true });
+      s.update();
+      s.frame();
+      win.hear(s.told() ?? []);
+      const before = win.times;
+      // It moves, so a frame is due all the time; there is nothing to tell of for that.
+      expect(`${s.update()} ${s.waitsToTell} ${frameless.came()}`).toBe("true false false");
+
+      label.value = "two";
+      s.update();
+      expect(s.waitsToTell).toBe(true);
+      const angle = turn.value;
+      frameless.turned();
+      frameless.turned();
+      expect(await until(() => win.text === 'button "two"')).toBe(true);
+      expect(win.times).toBe(before + 1);
+      // The motion went on by the clock, and doesn't keep this going.
+      expect(turn.value !== angle).toBe(true);
+      expect(`${s.update()} ${s.waitsToTell}`).toBe("true false");
+
+      // A frame comes: the picture is owed until one is on the screen, and nothing is told again.
+      expect(`${frameless.came()} ${frameless.came()}`).toBe("true true");
+      s.frame();
+      expect((s.told() ?? []).length).toBe(0);
+      frameless.drawn();
+      expect(frameless.came()).toBe(false);
+
+      // One that comes in time leaves nothing to do.
+      label.value = "three";
+      s.update();
+      frameless.turned();
+      s.frame();
+      win.hear(s.told() ?? []);
+      expect(frameless.came()).toBe(false);
+      expect(win.times).toBe(before + 2);
+      expect(failed.join()).toBe("");
+      frameless.end();
+      turn.stop();
+      s.dispose();
+      patience.wait = usual;
+    },
+  );
+
+  it("tells of a change that no picture comes of", async () => {
+    const usual = patience.wait;
+    patience.wait = 20;
+    const win = new Unseen();
+    const [one, two] = [ref<UiElement>(), ref<UiElement>()];
+    const s = new Stage(100.0, 100.0, 1.0, () => (
+      <view>
+        <view disabled={off.value} role="group" label="Tools" style={{ height: 10.0 }} />
+        <view ref={one} focusable role="group" label="One" style={{ height: 10.0 }} />
+        <view ref={two} focusable role="group" label="Two" style={{ height: 10.0 }} />
+      </view>
+    ));
+    const frameless = new Frameless({ open: () => true, hear: (bytes) => win.hear(bytes) }, s, (
+      e,
+    ) => {
+      throw e;
+    });
+    s.listened(true);
+    s.frame();
+    win.hear(s.told() ?? []);
+    const [tools, first, second] = ['group "Tools"', 'group "One"', 'group "Two"'];
+    expect(win.text).toBe(`${tools}\n${first}\n${second}`);
+    expect(s.waitsToTell).toBe(false);
+    off.value = true;
+    expect(`${s.update()} ${s.waitsToTell}`).toBe("false true");
+    frameless.turned();
+    expect(await until(() => win.text === `${tools} disabled\n${first}\n${second}`)).toBe(true);
+    expect(s.waitsToTell).toBe(false);
+
+    // The app gives the focus, which goes there with the next layout; then a press does, which looks like nothing.
+    one.current?.focus({ focusVisible: false });
+    frameless.turned();
+    expect(await until(() => win.text === `${tools} disabled\n${first} focused\n${second}`)).toBe(
+      true,
+    );
+    s.pointerButton(true, 5.0, 25.0, 0);
+    s.pointerButton(false, 5.0, 25.0, 0);
+    s.update();
+    expect(s.waitsToTell).toBe(true);
+    win.hear(s.told() ?? []);
+    expect(win.text).toBe(`${tools} disabled\n${first}\n${second} focused`);
+    frameless.end();
+    s.dispose();
+    patience.wait = usual;
+  });
+});

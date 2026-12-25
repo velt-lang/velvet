@@ -2,69 +2,11 @@
 
 import { Place, Ref, signal, Signal } from "velvet-core";
 import { reporter } from "velvet-reactive";
-import { Animator, loadInto, Model, ModelFile, ModelInstance, Playing } from "velvet-scene3d";
+import { Animator, Model, ModelInstance, Playing } from "velvet-scene3d";
 import { Canvas3D } from "./canvas";
 import { Moving } from "./controls";
 import { Element3D } from "./element";
-
-/** A file that is read, and by how many. */
-class Shared {
-  readonly file: ModelFile;
-  error: Error | null = null;
-  /** When it is read, or can't be. It brings nothing: `loadInto` says why. */
-  done: Promise<void> | null = null;
-  users: i64 = 1;
-
-  constructor(path: string) {
-    this.file = new ModelFile(path);
-  }
-}
-
-/** Those in use, by their paths: a model that stands in ten places is read once, and forgotten with the last. */
-const files: Map<string, Shared> = new Map<string, Shared>();
-
-let done: i64 = 0;
-
-/** How many files were read, or couldn't be, since the program began (tests). */
-export function filesRead(): i64 {
-  return done;
-}
-
-async function read(shared: Shared): Promise<void> {
-  try {
-    await loadInto(shared.file);
-  } catch (e) {
-    shared.error = e instanceof Error ? e as Error : new Error(`${e}`);
-  }
-  done += 1;
-}
-
-function take(path: string): Shared {
-  const have = files.get(path);
-  if (have !== undefined) {
-    have.users += 1;
-    return have;
-  }
-  const made = new Shared(path);
-  files.set(path, made);
-  made.done = read(made);
-  return made;
-}
-
-function giveBack(path: string): void {
-  const have = files.get(path);
-  if (have !== undefined) {
-    have.users -= 1;
-    if (have.users === 0) {
-      files.delete(path);
-    }
-  }
-}
-
-/** How many files are in use (tests). */
-export function filesInUse(): i64 {
-  return files.size as i64;
-}
+import { giveBack, hasLeft, Shared, take } from "./files";
 
 /** Keeps the pictures coming while a clip plays. */
 class Dance extends Moving {
@@ -89,16 +31,21 @@ function goesOn(p: Playing): bool {
 
 /** Named by a `ref` on the tag, it has what a program may want to do itself: `instance` and `animator`. */
 export class ModelElement extends Element3D {
-  /** What is there of it now; null until it is read. */
+  /**
+   * What is there of it now; null until it is read. A file's model has its images as long as a `<model>` names the file: who
+   * wants to show it later, or elsewhere, reads it with `loadGltf` and frees it with `disposeImages`.
+   */
   instance: ModelInstance | null = null;
   readonly #dance: Dance = new Dance();
   readonly #fail: (error: Error) => void = reporter();
-  /** The file that is read or shown. */
-  #path: string | null = null;
+  /** The file that is wanted, read or not. */
+  #file: Shared | null = null;
+  /** The one whose model is in the world. */
+  #shown: Shared | null = null;
   /** How often another `src` was said: a file asked for before the last time isn't wanted any more. */
   #asked: i64 = 0;
-  /** The wanted file, once it is read and until it is shown. */
-  #read: Shared | null = null;
+  /** The wanted file is read, and not shown yet. */
+  #read: bool = false;
   /** How many were read: a signal, so that a window that sleeps wakes when one is there. */
   readonly #reads: Signal<i64> = signal<i64>(0);
   #ref: Ref<ModelElement> | null = null;
@@ -214,7 +161,8 @@ export class ModelElement extends Element3D {
     this.#wanted = null;
     if (model) {
       const [same, at] = [wanted === this.instance?.model && !clip, this.#playing?.time];
-      this.#show(wanted);
+      const file = [this.#file, this.#shown].find((f) => f !== null && f.model === wanted);
+      this.#show(wanted, wanted === null ? null : file ?? null);
       const now = this.#playing;
       // The same with another shadow goes on where it was.
       if (same && now !== null && at !== undefined) {
@@ -231,19 +179,21 @@ export class ModelElement extends Element3D {
   }
 
   #from(path: string | null, model: Model | null): void {
-    if (path !== null && path === this.#path) {
+    const before = this.#file;
+    if (path !== null && path === before?.file.path) {
       return;
     }
-    const before = this.#path;
-    this.#path = path;
+    const file = path === null ? null : take(path);
+    this.#file = file;
     this.#asked += 1;
-    this.#read = null;
-    if (path !== null) {
-      // What was there stays until this one is.
-      const _ = this.#load(path, this.#asked);
-      // A model that was said before it in this render isn't shown any more.
-      this.#otherModel = false;
-      this.#wanted = null;
+    this.#read = false;
+    if (file !== null) {
+      // One that is read already is shown in this picture. Else what was there stays until this one is, and a model that was
+      // said before it in this render isn't shown any more.
+      this.#otherModel = file.model !== null;
+      this.#wanted = file.model;
+      const _ = this.#load(file, this.#asked);
+      this.#settle();
     } else {
       this.#otherModel = true;
       this.#wanted = model;
@@ -255,29 +205,31 @@ export class ModelElement extends Element3D {
     }
   }
 
-  async #load(path: string, asked: i64): Promise<void> {
-    const shared = take(path);
+  async #load(shared: Shared, asked: i64): Promise<void> {
     await shared.done;
     // (Not by its path: that may have been said twice, with another between.)
     if (asked !== this.#asked) {
       return;
     }
-    this.#read = shared;
+    this.#read = true;
     this.#reads.value += 1;
   }
 
   #arrived(): void {
-    const read = this.#read;
-    if (read === null) {
+    const file = this.#file;
+    if (!this.#read || file === null) {
       return;
     }
-    this.#read = null;
-    const [model, error] = [read.file.model, read.error];
+    this.#read = false;
+    const [model, error] = [file.model, file.error];
     if (model !== null) {
-      this.#show(model);
+      // (It may be there since it was asked for.)
+      if (this.#shown !== file) {
+        this.#show(model, file);
+      }
       const _ = this.#onLoad?.(this);
     } else if (error !== null) {
-      this.#show(null);
+      this.#show(null, null);
       const fn = this.#onError;
       if (fn === null) {
         this.#fail(error);
@@ -287,10 +239,19 @@ export class ModelElement extends Element3D {
     }
   }
 
-  #show(model: Model | null): void {
-    const [world, before] = [this.world, this.instance];
+  /** `file`: whose model it is; null: a program's own, or none. */
+  #show(model: Model | null, file: Shared | null): void {
+    const [world, before, shown] = [this.world, this.instance, this.#shown];
+    if (file !== null) {
+      file.users += 1;
+    }
+    this.#shown = file;
     if (before !== null && world.has(before.root)) {
       world.remove(before.root);
+      hasLeft(world);
+    }
+    if (shown !== null) {
+      giveBack(shown);
     }
     this.instance = null;
     this.#dance.animator = null;
@@ -330,14 +291,18 @@ export class ModelElement extends Element3D {
 
   override end(): void {
     this.#asked += 1;
-    this.#read = null;
+    this.#read = false;
     this.#name(null);
     this.canvas.dropMoving(this.#dance);
-    const path = this.#path;
-    this.#path = null;
-    if (path !== null) {
-      giveBack(path);
-    }
     super.end();
+    hasLeft(this.world);
+    // Now that what it showed has left the world.
+    for (const file of [this.#file, this.#shown]) {
+      if (file !== null) {
+        giveBack(file);
+      }
+    }
+    this.#file = null;
+    this.#shown = null;
   }
 }

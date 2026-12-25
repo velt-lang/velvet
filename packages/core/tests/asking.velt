@@ -1,0 +1,561 @@
+// What a reader asks of a node does what a key or the pointer does, and nothing when it comes too late.
+import {
+  Dialog,
+  elements,
+  Key,
+  Layer,
+  Popover,
+  ref,
+  signal,
+  Stage,
+  UiElement,
+  UiEvent,
+} from "../src/lib";
+import { NONE } from "velvet-layout";
+import { Ask } from "velvet-platform";
+import { describe, expect, it } from "velt/test";
+import { PointerButton } from "../src/event";
+import { nodeOf } from "../src/heard";
+import { Element } from "../src/jsx-runtime";
+import { handle } from "../src/turn";
+import { find, leavesNothing } from "./help";
+
+/** What the app's handlers were called with, one after the other. */
+const calls: string[] = [];
+
+const says = (who: string) => (e: UiEvent) => {
+  calls.push(
+    `${who} key ${e.key} clicks ${e.clicks} mods ${e.mods} at ${e.x},${e.y}/${e.offsetX},${e.offsetY}${e.heard ? " heard" : ""}`,
+  );
+};
+
+/** What came of `then`, in a stage of its own with `app`. */
+function came(app: () => Element, then: (s: Stage) => void): string {
+  calls.length = 0;
+  leavesNothing(() => {
+    const s = new Stage(200.0, 200.0, 1.0, app);
+    s.frame();
+    then(s);
+    s.update();
+    s.frame();
+    calls.push(`then ${s.heard()}`);
+    s.dispose();
+  });
+  return calls.join("\n");
+}
+
+/** Of `app` made anew: `ask` of `role` `name` is to do just what `byHand` does. */
+function same(
+  app: () => () => Element,
+  role: string,
+  name: string,
+  ask: Ask,
+  byHand: (s: Stage) => void,
+): void {
+  const hand = came(app(), byHand);
+  const asked = came(app(), (s) => {
+    expect(s.act(role, name, ask)).toBe(true);
+  });
+  expect(asked).toBe(hand);
+  // (Two that both do nothing are the same too.)
+  expect(hand.split("\n").length > 1).toBe(true);
+}
+
+/** Without the focus, which a key needs there and an ask doesn't move. */
+function pressed(s: Stage, name: string, key: i32): void {
+  s.act("button", name, "focus");
+  s.keyDown(key, false, 0);
+  calls.splice(0, calls.length, ...calls.filter((c) => !c.includes("onKey")));
+}
+
+const row = { height: 20.0 };
+
+describe("what a reader asks", () => {
+  it("presses as Enter does: from the inside out, until one stops it", () => {
+    const app = () => () => (
+      <view onPress={says("around")}>
+        <view role="button" label="goes on" onPress={says("one")} style={row} />
+        <view
+          role="button"
+          label="stops"
+          onPress={(e) => {
+            says("two")(e);
+            e.stop();
+          }}
+          style={row}
+        />
+      </view>
+    );
+    for (const name of ["goes on", "stops"]) {
+      const hand = came(app(), (s) => pressed(s, name, Key.Enter));
+      const asked = came(app(), (s) => {
+        expect(s.act("button", name, "press")).toBe(true);
+        expect(s.focused).toBe(NONE);
+      });
+      expect(asked).toBe(hand.replace(" focused", ""));
+    }
+    expect(calls.length).toBe(2);
+  });
+
+  it("steps by the arrow keys, given to that element and those around it", () => {
+    const app = () => () => (
+      <view onKey={says("around")}>
+        <view role="slider" label="size" value={1.0} focusable onKey={says("slider")} style={row} />
+      </view>
+    );
+    for (const [which, key] of [
+      [1, Key.Up],
+      [-1, Key.Down],
+    ] as [i32, i32][]) {
+      const hand = came(app(), (s) => {
+        s.act("slider", "size", "focus");
+        s.keyDown(key, false, 0);
+      });
+      const asked = came(app(), (s) => {
+        expect(s.act("slider", "size", "step", { which })).toBe(true);
+      });
+      expect(asked).toBe(hand.replace(" focused", ""));
+      expect(asked.includes(`slider key ${key}`)).toBe(true);
+    }
+  });
+
+  it("opens a context menu in its middle, as the right button there does", () => {
+    same(
+      () => () => (
+        <view onContextMenu={says("around")}>
+          <view
+            role="button"
+            label="file"
+            onContextMenu={says("file")}
+            style={{ ...row, width: 60.0, scale: 0.5 }}
+          />
+        </view>
+      ),
+      "button",
+      "file",
+      "menu",
+      (s) => {
+        s.pointerMoved(30.0, 10.0, 0);
+        s.pointerButton(true, 30.0, 10.0, 0, PointerButton.Right, 0);
+        s.pointerButton(false, 30.0, 10.0, 0, PointerButton.Right, 0);
+      },
+    );
+  });
+
+  it("dismisses a layer as Escape does, which whoever hears it may stop", () => {
+    for (const stops of [false, true]) {
+      same(
+        () => {
+          const open = signal(true);
+          return () => (
+            <view
+              onKey={(e) => {
+                says("around")(e);
+                if (stops) {
+                  e.stop();
+                }
+              }}
+            >
+              <Popover.Root
+                model={() => open.value}
+                onOpenChange={(on) => {
+                  calls.push(`open ${on}`);
+                }}
+              >
+                <Popover.Trigger label="more" />
+                <Popover.Popup label="box">
+                  <view role="button" label="in it" onPress={() => {}} />
+                </Popover.Popup>
+              </Popover.Root>
+            </view>
+          );
+        },
+        "dialog",
+        "box",
+        "dismiss",
+        (s) => {
+          s.keyDown(Key.Escape, false, 0);
+        },
+      );
+      expect(calls.includes("open false")).toBe(!stops);
+    }
+  });
+
+  it("sets a number between the limits, and none that is no number", () => {
+    const fixed = signal(false);
+    leavesNothing(() => {
+      const values: f64[] = [];
+      const s = new Stage(200.0, 200.0, 1.0, () => (
+        <view
+          role="slider"
+          label="size"
+          value={1.0}
+          min={0.0}
+          max={10.0}
+          readOnly={fixed.value}
+          onSetValue={(e) => {
+            values.push(e.value);
+          }}
+        />
+      ));
+      s.frame();
+      for (const x of [4.5, -3.0, 99.0]) {
+        expect(s.act("slider", "size", "setNumber", { x })).toBe(true);
+      }
+      for (const x of [NaN, Infinity, -Infinity]) {
+        expect(s.act("slider", "size", "setNumber", { x })).toBe(false);
+      }
+      fixed.value = true;
+      s.update();
+      expect(s.act("slider", "size", "setNumber", { x: 2.0 })).toBe(false);
+      expect(values.join()).toBe("4.5,0,10");
+      s.dispose();
+    });
+  });
+
+  it("opens and closes only what isn't so yet, by its own way or a press", () => {
+    for (const own of [true, false]) {
+      const open = signal(false);
+      leavesNothing(() => {
+        let times = 0;
+        const turn = () => {
+          times += 1;
+          open.value = !open.value;
+        };
+        const s = new Stage(200.0, 200.0, 1.0, () => (
+          <view
+            role="treeitem"
+            label="folder"
+            expanded={open.value}
+            onToggle={own ? turn : undefined}
+            onPress={own
+              ? () => {
+                times += 100;
+              }
+              : turn}
+          />
+        ));
+        s.frame();
+        const ask = (what: Ask): string => {
+          const done = s.act("treeitem", "folder", what);
+          s.update();
+          return `${done} ${open.value} ${times}`;
+        };
+        expect(ask("close")).toBe("false false 0");
+        expect(ask("open")).toBe("true true 1");
+        expect(ask("open")).toBe("false true 1");
+        expect(ask("close")).toBe("true false 2");
+        s.dispose();
+      });
+    }
+  });
+
+  it("gives the focus, shows what is disabled too, and scrolls by a page", () => {
+    leavesNothing(() => {
+      const area = ref<UiElement>();
+      const s = new Stage(100.0, 100.0, 1.0, () => (
+        <view ref={area} role="group" label="area" style={{ height: 100.0, scroll: "y" }}>
+          <view role="button" label="first" onPress={says("first")} style={row} />
+          <view style={{ height: 400.0, shrink: 0.0 }} />
+          <view
+            disabled
+            role="button"
+            label="last"
+            onPress={says("last")}
+            style={{ height: 20.0, shrink: 0.0 }}
+          />
+        </view>
+      ));
+      s.frame();
+      const top = (): f64 => {
+        s.update();
+        s.frame();
+        return area.current?.scrollTop ?? -1.0;
+      };
+      expect(s.act("button", "first", "focus")).toBe(true);
+      expect(s.focused).toBe(find(s, "first"));
+      expect(top()).toBe(0.0);
+      expect(s.act("group", "area", "scroll", { y: -1.0 })).toBe(false);
+      expect(s.act("group", "area", "scroll", { x: 1.0 })).toBe(false);
+      expect(s.act("group", "area", "scroll", { y: 1.0 })).toBe(true);
+      const page = top();
+      expect(page > 40.0 && page < 100.0).toBe(true);
+      calls.length = 0;
+      for (const ask of ["press", "focus"] as Ask[]) {
+        expect(s.act("button", "last", ask)).toBe(false);
+      }
+      expect(s.update()).toBe(false);
+      expect(s.act("button", "last", "show")).toBe(true);
+      // A frame is asked for.
+      expect(s.update()).toBe(true);
+      expect(top()).toBe(340.0);
+      expect(calls.length).toBe(0);
+      // What gets the focus is brought there too.
+      expect(s.act("button", "first", "focus")).toBe(true);
+      expect(top()).toBe(0.0);
+      s.dispose();
+    });
+  });
+
+  it("does what else an element says it can, by its place among those", () => {
+    const more = signal(true);
+    leavesNothing(() => {
+      const s = new Stage(100.0, 100.0, 1.0, () => (
+        <view
+          role="listitem"
+          label="song"
+          actions={more.value
+            ? [
+              { label: "Move up", onPress: (e) => says("up")(e) },
+              { label: "Move down", onPress: (e) => says("down")(e) },
+            ]
+            : [{ label: "Move up", onPress: (e) => says("up")(e) }]}
+        />
+      ));
+      s.frame();
+      calls.length = 0;
+      expect(s.act("listitem", "song", "named", { which: 1 })).toBe(true);
+      expect(calls.join().startsWith("down")).toBe(true);
+      more.value = false;
+      s.update();
+      for (const which of [1, -1, 7]) {
+        expect(s.act("listitem", "song", "named", { which: which as i32 })).toBe(false);
+      }
+      expect(calls.length).toBe(1);
+      s.dispose();
+    });
+  });
+
+  it("does the action that was heard, or none when another one stands there", () => {
+    const names = signal(["Up", "Down"]);
+    leavesNothing(() => {
+      const s = new Stage(100.0, 100.0, 1.0, () => (
+        <view
+          label="song"
+          actions={names.value.map((label) => ({ label, onPress: (e: UiEvent) => says(label)(e) }))}
+        />
+      ));
+      s.frame();
+      s.listened(true);
+      s.told();
+      const node = nodeOf(find(s, "song"));
+      const ask = (which: i32): string => {
+        calls.length = 0;
+        const done = s.ask(node, "named", { which });
+        return `${done} ${calls.map((c) => c.split(" ")[0]).join()}`;
+      };
+      expect(ask(0)).toBe("true Up");
+      names.value = ["Delete", "Down"];
+      s.update();
+      expect(ask(0)).toBe("false ");
+      expect(ask(1)).toBe("true Down");
+      s.frame();
+      s.told();
+      expect(ask(0)).toBe("true Delete");
+      names.value = [];
+      s.update();
+      s.frame();
+      s.told();
+      expect(ask(0)).toBe("false ");
+      s.dispose();
+    });
+  });
+
+  it("finds what has only something to ask for, and says that it has no name", () => {
+    const more = signal(false);
+    leavesNothing(() => {
+      const s = new Stage(100.0, 100.0, 1.0, () => (
+        <view>
+          <view onSetValue={more.value ? says("set") : undefined} />
+          <view
+            actions={more.value ? [{ label: "Up", onPress: (e) => says("up")(e) }] : undefined}
+          />
+          <view
+            role="treeitem"
+            label="branch"
+            expanded={false}
+            onToggle={() => {}}
+            onPress={() => {}}
+          />
+          <view role="treeitem" label="other" expanded={false} onToggle={() => {}} />
+        </view>
+      ));
+      s.frame();
+      const items = 'treeitem "branch" not expanded\ntreeitem "other" not expanded';
+      expect(s.heard()).toBe(items);
+      expect(s.act("treeitem", "other", "focus")).toBe(false);
+      expect(s.act("treeitem", "other", "open")).toBe(true);
+      more.value = true;
+      s.update();
+      s.frame();
+      expect(s.heard()).toBe(`group\ngroup actions "Up"\n${items}`);
+      expect(s.unnamed().join()).toBe("group,group");
+      s.dispose();
+    });
+  });
+
+  it("calls what the app gave last, though it is called as before", () => {
+    const round = signal(1);
+    leavesNothing(() => {
+      const s = new Stage(100.0, 100.0, 1.0, () => {
+        const now = round.value;
+        return (
+          <view label="song" actions={[{ label: "Up", onPress: (e) => says(`up${now}`)(e) }]} />
+        );
+      });
+      s.frame();
+      round.value = 2;
+      s.update();
+      calls.length = 0;
+      expect(s.act("group", "song", "named", { which: 0 })).toBe(true);
+      expect(calls[0].split(" ")[0]).toBe("up2");
+      s.dispose();
+    });
+  });
+
+  it("reaches what opened over a dialog from below it, and tells where that is", () => {
+    const [button, over] = [ref<UiElement>(), new Layer()];
+    over.anchor = button;
+    over.focus = "none";
+    const [dialog, tip] = [signal(true), signal(false)];
+    leavesNothing(() => {
+      const s = new Stage(200.0, 200.0, 1.0, () => (
+        <view style={{ padding: 30.0 }}>
+          <view role="group" label="page">
+            <view ref={button} role="button" label="below" style={row} />
+          </view>
+          <Dialog.Root model={() => dialog.value}>
+            <Dialog.Popup label="sure?" style={row} />
+          </Dialog.Root>
+          {tip.value && (
+            <view layer={over}>
+              <view
+                role="button"
+                label="over"
+                onPress={says("over")}
+                style={{ width: 50.0, height: 10.0 }}
+              />
+            </view>
+          )}
+        </view>
+      ));
+      s.frame();
+      tip.value = true;
+      s.update();
+      s.frame();
+      const box = elements.origin(find(s, "over"));
+      expect(s.heardBoxes().split("\n").at(-1)).toBe(
+        `button "over" at ${box[0]}, ${box[1]} is 50 x 10`,
+      );
+      expect(s.act("button", "over", "press")).toBe(true);
+      s.dispose();
+    });
+  });
+
+  it("isn't done in a stage that has ended, whoever has its places now", () => {
+    leavesNothing(() => {
+      const app = () => <view role="button" label="ok" onPress={says("ok")} />;
+      const old = new Stage(100.0, 100.0, 1.0, app);
+      old.dispose();
+      const s = new Stage(100.0, 100.0, 1.0, app);
+      s.frame();
+      calls.length = 0;
+      expect(old.act("button", "ok", "press")).toBe(false);
+      expect(old.ask(nodeOf(find(s, "ok")), "press")).toBe(false);
+      expect(`${old.heard()}${old.heardBoxes()}${old.unnamed().join()}`).toBe("");
+      old.listened(true);
+      expect(elements.noted.length + calls.length).toBe(0);
+      expect(s.act("button", "ok", "press")).toBe(true);
+      s.dispose();
+    });
+  });
+
+  it(
+    "is refused when it comes too late: a dialog opened, or its node is disabled, gone, or can't any more",
+    () => {
+      const [state, dialog] = [signal("as told"), signal(false)];
+      const kept = new Layer();
+      kept.modal = true;
+      const lost = new Layer();
+      [lost.modal, lost.anchor] = [true, ref<UiElement>()];
+      leavesNothing(() => {
+        const s = new Stage(200.0, 200.0, 1.0, () => (
+          <view>
+            {state.value !== "gone" && (
+              <view disabled={state.value === "off"}>
+                <view
+                  role="slider"
+                  label="it"
+                  value={1.0}
+                  expanded={false}
+                  focusable
+                  onPress={state.value === "less" ? undefined : says("press")}
+                  onKey={state.value === "less" ? undefined : says("key")}
+                  onToggle={state.value === "less" ? undefined : says("toggle")}
+                  onSetValue={state.value === "less" ? undefined : says("value")}
+                  onContextMenu={state.value === "less" ? undefined : says("menu")}
+                  actions={state.value === "less"
+                    ? undefined
+                    : [{ label: "a", onPress: (e) => says("named")(e) }]}
+                  style={row}
+                />
+              </view>
+            )}
+            <view layer={kept} use:show={false} role="dialog" label="kept, and not open" />
+            <view layer={lost} role="dialog" label="beside nobody" />
+            <Dialog.Root model={() => dialog.value}>
+              <Dialog.Popup label="sure?">
+                <view role="button" label="yes" onPress={() => {}} />
+              </Dialog.Popup>
+            </Dialog.Root>
+          </view>
+        ));
+        s.frame();
+        const node = nodeOf(find(s, "it"));
+        /** The asks as they come from the window, all in one turn. */
+        const all = (): i64 => {
+          calls.length = 0;
+          for (const ask of ["press", "step", "setNumber", "open", "menu", "named"] as Ask[]) {
+            handle({ kind: "ask", id: node, ask, which: 0, x: 1.0, y: 0.0, text: "" }, s);
+          }
+          return calls.length;
+        };
+        expect(all()).toBe(6);
+        for (const late of ["off", "less"]) {
+          state.value = late;
+          expect(`${late} ${all()}`).toBe(`${late} 0`);
+          state.value = "as told";
+          expect(all()).toBe(6);
+        }
+        dialog.value = true;
+        expect(all()).toBe(0);
+        expect(s.ask(node, "focus")).toBe(false);
+        expect(s.ask(node, "show")).toBe(false);
+        dialog.value = false;
+        s.update();
+        s.frame();
+        expect(all()).toBe(6);
+        state.value = "gone";
+        expect(all()).toBe(0);
+        expect(s.ask(0, "press")).toBe(false);
+        expect(s.ask(-5, "press")).toBe(false);
+        s.dispose();
+      });
+    },
+  );
+
+  it("says in a test what there is, when there isn't just one of that name", () => {
+    leavesNothing(() => {
+      const s = new Stage(100.0, 100.0, 1.0, () => <view role="button" label="Save" />);
+      s.frame();
+      let said = "";
+      try {
+        s.act("button", "Safe", "press");
+      } catch (e) {
+        said = e.message;
+      }
+      expect(said).toBe('core: there are 0 of button "Safe", and not one, in\nbutton "Save"');
+      s.dispose();
+    });
+  });
+});

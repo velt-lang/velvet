@@ -1,15 +1,30 @@
 // tune (internal): `Tuner`, what is chosen and what is done with its values. The panel shows it, and the overlay chooses.
 
-import { Box, Element, elements, Place, Signal, signal, UiElement } from "velvet";
+import {
+  Box,
+  Color,
+  Element,
+  elements,
+  hexOf,
+  LIGHT,
+  Place,
+  Signal,
+  signal,
+  Theme,
+  UiElement,
+} from "velvet";
 import { NONE } from "velvet-layout";
+import { Addable, addableTo, withField } from "./adding";
+import { colorOf } from "./colors";
 import { History } from "./history";
 import { Piece } from "./insert";
 import { Landing, landingAt } from "./landing";
 import { Marked, marksAround, shownAs } from "./marked";
 import { apart } from "./marks";
-import { Overs, Times } from "./overs";
-import { Field, Kind, Tag, TEXT } from "./scan";
-import { Added, Sources } from "./sources";
+import { Overs, Themed, Times } from "./overs";
+import { Field, Kind, STYLE, Tag, TEXT } from "./scan";
+import { Added, Sources, Wrote } from "./sources";
+import { HOOKED, themeColorOf } from "./themes";
 import { valueOf } from "./values";
 
 /** One value of what is chosen, for a line of the panel. */
@@ -23,6 +38,8 @@ export type Row = {
   readonly name: string;
   readonly kind: Kind;
   readonly text: string;
+  /** What is to be said of it: a `{...spread}` behind it may have another. */
+  readonly note: string;
 };
 
 /** One of the list: what it is written as, what it gives, and the marks of its tags in that. */
@@ -140,6 +157,30 @@ export class Tuner {
     return this.mark === "" ? null : this.#sources.tag(this.mark);
   }
 
+  /** The theme that the component of what is chosen has; LIGHT when nothing is. */
+  get theme(): Theme {
+    const _ = this.#turn.value;
+    return this.#chosen?.theme ?? LIGHT;
+  }
+
+  /** What gives the theme to the tag `mark`, as it is written there: "t", or what will once `asksIn` is written; "" for nothing. */
+  themeOf(mark: string): string {
+    const own = this.#sources.theme(mark);
+    return own !== "" || this.themeless(mark) !== "" ? own : HOOKED;
+  }
+
+  /** Why nothing can give it to that tag; "" when something does or can. */
+  themeless(mark: string): string {
+    return this.#sources.themeless(mark);
+  }
+
+  /** The component of the tag `mark`, if a colour of the theme there writes `useTheme` into it as well; else "". */
+  asksIn(mark: string): string {
+    return this.#sources.theme(mark) !== "" || this.themeless(mark) !== ""
+      ? ""
+      : this.#sources.tag(mark)?.place.split(":")[0] ?? "";
+  }
+
   /** "buttons.velt:45" */
   get where(): string {
     return this.mark === "" ? "" : this.#line(this.mark);
@@ -187,11 +228,66 @@ export class Tuner {
         if (m !== mark && all.some((r) => r.name === f.name)) {
           continue;
         }
-        const { kind, of } = f.value;
-        all.push({ mark: m, from, name: f.name, kind, of: of ?? "", text: this.text(m, f.name) });
+        const text = this.text(m, f.name);
+        const { of } = f.value;
+        const spread = this.#spread(m, f);
+        // What isn't seen after the next build isn't to be changed; a constant's is, in the other tags that name it.
+        const locked = spread === "wins" && m === mark;
+        const kind: Kind = locked ? "other" : kindNow(f.value.kind, text);
+        const note =
+          spread === "none"
+            ? ""
+            : spread === "may"
+              ? "A spread behind it may have another, which would count after the next build."
+              : locked
+                ? "A spread behind it has another, and that one counts."
+                : "A spread behind it has another here: after the next build only other tags with this constant are changed.";
+        all.push({ mark: m, from, name: f.name, kind, of: of ?? "", text, note });
       }
     }
     return all;
+  }
+
+  /**
+   * Whether what a spread behind the value `f` has is there instead, in the chosen tag; `from`: the tag, or the constant of its style
+   * that has the value. It "wins" when the running tag has another than is written. "may": that can't be told, as of a share the
+   * program knows only the product.
+   */
+  #spread(from: string, { name, value }: Field): "none" | "wins" | "may" {
+    const [{ mark }, tag] = [this, this.tag];
+    if (tag === null || value.kind === "other" || name === TEXT) {
+      return "none";
+    }
+    const inStyle = name.startsWith(STYLE);
+    const stands = from === mark ? name : `${STYLE}...${apart(from)[1].slice(1)}`;
+    const own = tag.fields.findIndex((f) => f.name === stands);
+    const inside =
+      inStyle && own >= 0 && tag.fields.some((f, i) => i > own && f.name.startsWith(`${STYLE}...`));
+    const at = inStyle ? tag.style?.from ?? 0 : value.at.from;
+    // (What was changed here is over all that the program gives.)
+    if (!(inside || tag.spread > at) || this.#now.has(`${from} ${name}`)) {
+      return "none";
+    }
+    if (value.kind === "share") {
+      return "may";
+    }
+    const gave = this.#overs.gave(mark, name);
+    return gave === null || this.#isSame(value.kind, this.text(from, name), gave.value)
+      ? "none"
+      : "wins";
+  }
+
+  /** Whether `is`, which a tag was given, is what `text` says. */
+  #isSame(kind: Kind, text: string, is: any): bool {
+    if (kind === "color" || kind === "theme") {
+      // (It may be a colour for each side.)
+      return typeof is === "object" &&
+        is !== null &&
+        typeof is.r === "number" &&
+        hexOf(is as Color, true) === hexOf(colorOf(text, this.theme), true);
+    }
+    const written = valueOf(kind, text);
+    return kind === "number" ? `${is}` === `${written}` : is === written;
   }
 
   /** Something may be dragged soon. */
@@ -293,11 +389,11 @@ export class Tuner {
     const built = this.#built.get(key) ?? this.text(mark, name);
     this.#built.set(key, built);
     this.#now.set(key, text);
-    const { kind, alpha } = field.value;
+    const { kind } = field.value;
     const value: any =
       kind === "share"
         ? new Times(parseFloat(text) / parseFloat(built))
-        : valueOf(kind, text, alpha);
+        : shownOf(kindNow(kind, text), text);
     // (A constant is put over in all the tags that have it.)
     for (const m of apart(mark)[1].startsWith("=") ? this.#sources.users(mark, name) : [mark]) {
       this.#overs.put(m, name, value);
@@ -311,18 +407,65 @@ export class Tuner {
       this.show(mark, name, text);
       return;
     }
+    const wrote = new Wrote();
     this.#history.do({
       says: `${name} ${before} to ${text}`,
       show: (done) => this.show(mark, name, done ? text : before),
-      write: (done) => this.#write(mark, name, done ? text : before),
+      write: (done) => this.#write(mark, name, done ? text : before, wrote, !done),
     });
     this.look();
     this.#changed();
   }
 
-  #write(mark: string, name: string, text: string): string {
+  /** What the tag that is chosen can have and doesn't; `rows`: what it has. */
+  addable(rows: Row[]): Addable[] {
+    const [{ mark }, tag] = [this, this.tag];
+    return tag === null
+      ? []
+      : addableTo(
+        tag,
+        this.#sources.styleOf(mark),
+        rows.map((r) => r.name),
+        this.#sources.isKits(mark, tag.name.split(".")[0]),
+      );
+  }
+
+  /** One of those is added to it, with its first value: seen at once, and written. One step, that takes all of it back. */
+  add({ name, first }: Addable): void {
+    const { mark } = this;
+    const value = first(this.themeOf(mark));
+    const from = this.#sources.styleOf(mark);
+    const to = withField(from, name, value);
+    if (to === null) {
+      return;
+    }
+    const [field, key, wrote] = [`${STYLE}${name}`, `${mark} ${STYLE}${name}`, new Wrote()];
+    this.#history.do({
+      says: `${name} ${value} added`,
+      show: (done) => {
+        if (done) {
+          this.#now.set(key, value);
+          this.#built.set(key, value);
+          this.#overs.put(mark, field, shownOf(kindOf(value), value));
+        } else {
+          const _ = this.#now.delete(key);
+          const _b = this.#built.delete(key);
+          this.#overs.take(mark, field);
+        }
+      },
+      write: (done) => {
+        const [was, is] = done ? [from, to] : [to, from];
+        const why = this.#sources.restyle(mark, was, is, value, wrote, !done);
+        return why === "" ? "" : `${why} To write it yourself: style ${is}, ${this.#line(mark)}.`;
+      },
+    });
+    this.look();
+    this.#changed();
+  }
+
+  #write(mark: string, name: string, text: string, wrote: Wrote, back: bool): string {
     const from = this.#written(mark, name);
-    const why = from === text ? "" : this.#sources.write(mark, name, from, text);
+    const why = from === text ? "" : this.#sources.write(mark, name, from, text, wrote, back);
     return why === "" ? "" : `${why} To write it yourself: ${name} ${text}, ${this.#line(mark)}.`;
   }
 
@@ -390,4 +533,24 @@ export class Tuner {
       this.#changed();
     }
   }
+}
+
+/** A colour is digits or the theme's, whatever stands in the source yet. */
+function kindNow(kind: Kind, text: string): Kind {
+  return kind !== "color" && kind !== "theme"
+    ? kind
+    : themeColorOf(text) === null ? "color" : "theme";
+}
+
+/** The kind of a value that is added: a number or a colour. */
+function kindOf(text: string): Kind {
+  return /^\d/.test(text) ? "number" : kindNow("color", text);
+}
+
+/** What `text` is in the running program, where a number stands for itself. */
+function shownOf(kind: Kind, text: string): any {
+  const own = kind === "theme" ? themeColorOf(text) : null;
+  return own !== null
+    ? new Themed(own.role, own.covers === "" ? 1.0 : parseFloat(own.covers))
+    : kind === "color" ? colorOf(text, LIGHT) : valueOf(kind, text);
 }

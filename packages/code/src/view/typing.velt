@@ -4,11 +4,13 @@
 import {
   Box,
   Clip,
-  CustomText,
   elements,
   nextTextId,
+  RowBox,
+  RowLines,
   RowPlace,
   Rows,
+  TextClient,
   TextInput,
 } from "velvet-core";
 import { EditCommand, TextRange } from "velvet-platform";
@@ -19,6 +21,7 @@ import { Pairs } from "../edit/pairs";
 import { Session } from "../edit/session";
 import { Edit } from "../text/change";
 import { go, placeFrom } from "./moves";
+import { ReadLines, toldOf } from "./read-lines";
 import { CARET, EditorView } from "./view";
 
 /** What an input method is told of the text to each side of the caret, and of the selection at most. */
@@ -30,11 +33,13 @@ let wholeLines = "";
 /** What a key that deletes to an end took away last. */
 let killed = "";
 
-export class Typing implements CustomText {
+export class Typing implements TextClient {
   readonly id: i64 = nextTextId();
   readonly #view: EditorView;
   placeholder: string = "";
   readonly multiline: bool = true;
+  readonly secret: bool = false;
+  readonly #read: ReadLines = new ReadLines();
   /** The document's version at each time the clipboard was asked and hasn't answered. */
   #asks: i64[] = [];
   /** What brackets and quotes do beside being written; null: nothing. */
@@ -325,22 +330,72 @@ export class Typing implements CustomText {
     return { rect, context: { text, start, selection: { start: from, end: to } } };
   }
 
+  get composes(): bool {
+    return this.#view.composing !== null;
+  }
+
+  // — For who reads it (`TextClient`) —
+
+  get edits(): i64 {
+    return this.#session.document.version;
+  }
+
+  get rows(): i64 {
+    return this.#session.document.lineCount;
+  }
+
   /** The lines in view, and those where the selection begins and ends. */
   get told(): readonly Rows[] {
-    const { heights, scrolled, page } = this.#view;
-    const first = heights.lineAt(scrolled);
-    const last = first + page + 1;
-    const all: Rows[] = [{ from: first, to: last < heights.count ? last : heights.count }];
-    for (const { row } of [this.anchorPlace, this.headPlace]) {
-      if (!all.some((r) => row >= r.from && row < r.to)) {
-        all.push({ from: row, to: row + 1 });
-      }
-    }
-    return all.sort((a, b) => (a.from - b.from) as f64);
+    const { heights, scrolled, seen } = this.#view;
+    return toldOf(heights, scrolled, seen.height, [this.anchorPlace, this.headPlace]);
   }
 
   row(row: i64): string {
     return this.#session.document.line(row);
+  }
+
+  /** (One that is folded away has no height.) */
+  boxOf(row: i64): RowBox {
+    const { content: p, heights } = this.#view;
+    if (p === null || !elements.alive(p)) {
+      return { x: 0.0, y: 0.0, width: 0.0, height: 0.0 };
+    }
+    const t = elements.tree;
+    const height = heights.isHidden(row) ? 0.0 : (heights.rows(row) as f64) * heights.lineHeight;
+    return { x: t.x[p.id], y: t.y[p.id] + heights.top(row), width: t.width[p.id], height };
+  }
+
+  /** Null where something is put into the line that isn't in the text, as what is being composed. */
+  linesOf(row: i64): RowLines | null {
+    const view = this.#view;
+    const { layout } = view.lines.at(row);
+    return layout.inserts.length > 0 ? null : this.#read.of(row, layout, view.type.lineHeight);
+  }
+
+  selectAt(from: RowPlace, to: RowPlace): void {
+    this.#session.select(this.#indexOf(from), this.#indexOf(to));
+    this.#changed();
+  }
+
+  replaceAt(from: RowPlace, to: RowPlace, text: string): bool {
+    const { document } = this.#session;
+    const [start, end, edits] = [this.#indexOf(from), this.#indexOf(to), document.version];
+    const same = document.slice(start, end) === text;
+    // (Not by `type`, which would close a bracket.)
+    if (!this.readOnly) {
+      this.finish();
+      this.#session.select(start, end);
+      const _ = this.#session.insert(text);
+      this.#changed();
+    }
+    return same || document.version !== edits;
+  }
+
+  #indexOf({ row, at }: RowPlace): i64 {
+    const { document } = this.#session;
+    const index = document.startOf(row) + at;
+    const end = document.endOf(row);
+    return index < end ? index : end;
   }
 
   get anchorPlace(): RowPlace {

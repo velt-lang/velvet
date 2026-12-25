@@ -2,6 +2,7 @@
 
 import { FigureKind } from "./kind";
 import { LIES_BACK, LIES_FRONT } from "./moves";
+import { Stumble } from "./stumble";
 import { Part } from "velvet-game";
 import { Quat, UP, Vec3, vec3, ZERO } from "velvet-math";
 import * as physics from "velvet-physics";
@@ -9,7 +10,7 @@ import { Limb, Ragdoll } from "velvet-ragdoll";
 import { Animator, Clip, ModelInstance, Playing, World } from "velvet-scene3d";
 
 /**
- * `walking`: goes, or stands. `staggering`: was hit, and is still on their feet. `falling`: the physics have them, until they
+ * `walking`: goes, or stands. `staggering`: was hit or bumped into, and is still on their feet. `falling`: the physics have them, until they
  * have lain still for a moment. `rising`: gets up.
  */
 export type FigureState = "walking" | "staggering" | "falling" | "rising";
@@ -21,7 +22,10 @@ export type FigureOptions = {
   /** Where the feet are, in the world, and where it looks: radians around y, 0 is along -z. */
   position?: Vec3;
   facing?: f64;
-  /** How large it is beside the model. */
+  /**
+   * How large it is beside the model. Who is smaller falls sooner: without `falls` that goes with the root of their height, as
+   * how fast one can walk does, so that a bump sends everybody equally far for their size.
+   */
   scale?: f64;
   /** In kilograms. Without this 70. */
   mass?: f64;
@@ -29,7 +33,8 @@ export type FigureOptions = {
   turnSpeed?: f64;
   /**
    * A hit that would make all of it so many metres a second faster makes it stagger, and one like this throws it over; what
-   * comes in the same second counts together. Without these 0.35 and 1.6.
+   * comes in the same second counts together. The same for the speed of a `bump`. Without these 0.35 and, for
+   * somebody 1.77 m tall, 1.6.
    */
   staggers?: f64;
   falls?: f64;
@@ -84,6 +89,12 @@ export class Figure {
   readonly #carries: Limb[];
   /** And these have their muscles. */
   readonly #gives: Limb[];
+  /** `FigureOptions.falls`, or what is usual for its size. */
+  readonly #falls: f64;
+  /** The steps after a bump: a layer before the doll. */
+  readonly #stumble: Stumble;
+  /** It was hit, and the doll is on for that. */
+  #struck: bool = false;
   /** For rays: not itself. */
   readonly #others: physics.QueryOptions;
   readonly #scale: f64;
@@ -120,7 +131,13 @@ export class Figure {
     this.animator = new Animator(scene, this.instance);
     const { mass } = this;
     const { layers, mask } = options;
-    this.doll = this.animator.add(new Ragdoll(bodies, kind.plan, { mass, layers, mask }));
+    this.#falls = options.falls ?? 1.6 * Math.sqrt(metre);
+    const group = bodies.newGroup();
+    this.#others = { ignoreGroup: group, mask: mask ?? -1 };
+    this.#stumble = this.animator.add(
+      new Stumble(kind.plan, { bodies, others: this.#others }, scale, this.#falls),
+    );
+    this.doll = this.animator.add(new Ragdoll(bodies, kind.plan, { mass, layers, mask, group }));
     this.character = new physics.Character(bodies, {
       position,
       radius: this.radius,
@@ -133,7 +150,6 @@ export class Figure {
     });
     this.#carries = ["hips", "left leg", "right leg"].map((n) => kind.plan.limb(n));
     this.#gives = kind.plan.limbs.filter((l) => !this.#carries.some((c) => c === l));
-    this.#others = { ignoreGroup: this.doll.group, mask: mask ?? -1 };
     this.#playing = this.animator.play(kind.stand);
   }
 
@@ -193,6 +209,8 @@ export class Figure {
       throw new RangeError(`figure: ${position}, looking to ${facing}, is no place`);
     }
     this.doll.dispose();
+    this.#stumble.stop();
+    this.#struck = false;
     this.character.position = position;
     if (this.#state === "falling") {
       this.#solid();
@@ -218,7 +236,7 @@ export class Figure {
       throw new RangeError(`figure: a hit of ${impulse} at ${point} is none`);
     }
     this.#shaken += impulse.length() / this.mass;
-    const [staggers, falls] = [this.#options.staggers ?? 0.35, this.#options.falls ?? 1.6];
+    const [staggers, falls] = [this.#options.staggers ?? 0.35, this.#falls];
     // Who gets up has no firm stand: what else makes one stagger is enough.
     const over = this.#shaken >= (this.#state === "rising" ? Math.min(staggers, falls) : falls);
     if (this.#state === "falling" || over) {
@@ -229,8 +247,9 @@ export class Figure {
     if (this.#shaken < staggers || this.#state === "rising") {
       return;
     }
-    if (this.#state !== "staggering") {
-      this.#state = "staggering";
+    this.#state = "staggering";
+    if (!this.#struck) {
+      this.#struck = true;
       this.doll.drive(WEAK);
       for (const limb of this.#carries) {
         this.doll.follow(limb);
@@ -239,6 +258,47 @@ export class Figure {
     this.#since = 0.0;
     this.#shoved = this.#shoved + vec3(impulse.x, 0.0, impulse.z) * (1.5 / this.mass);
     this.doll.hit(this.doll.nearest(point), point, impulse);
+  }
+
+  /**
+   * Somebody or something bumps into it: all of it goes `speed` metres a second faster along `way`, a direction over the ground.
+   * It steps that way to stay on its feet, or falls: at `falls` at once; slower, when the ground goes down so steeply that it
+   * can't stop, or there is none where a foot has to come down. What is less than `staggers` it doesn't feel.
+   */
+  bump(way: Vec3, speed: f64): void {
+    const flat = vec3(way.x, 0.0, way.z);
+    const far = flat.length();
+    const hard = speed * this.mass;
+    if (!(speed >= 0.0 && hard < Infinity && far > 1.0e-9 && far < Infinity)) {
+      throw new RangeError(`figure: a bump along ${way} at ${speed} m/s is none`);
+    }
+    if (!this.character.exists) {
+      throw new Error("figure: nobody can bump into somebody who was taken out");
+    }
+    const along = flat * (1.0 / far);
+    this.#shaken += speed;
+    const [staggers, falls] = [this.#options.staggers ?? 0.35, this.#falls];
+    const over = this.#shaken >= (this.#state === "rising" ? Math.min(staggers, falls) : falls);
+    if (this.#state === "falling" || over) {
+      this.fall();
+      for (const name of ["hips", "chest"]) {
+        const part = this.kind.plan.part(name);
+        this.doll.hit(part, this.#middle(part), along * (hard * 0.5));
+      }
+      return;
+    }
+    if (this.#shaken < staggers || this.#state === "rising") {
+      return;
+    }
+    this.#state = "staggering";
+    this.#stumble.start(along, speed);
+  }
+
+  /** Where a part is, or about where it will be when the doll begins. */
+  #middle(part: i64): Vec3 {
+    return this.doll.body(part) === null
+      ? this.character.position + UP * (0.55 * this.height)
+      : this.doll.position(part);
   }
 
   /** Goes limp where it is, with the speed it has. Again: it gets the time to rest once more. */
@@ -251,6 +311,8 @@ export class Figure {
     }
     this.#state = "falling";
     this.#shoved = ZERO;
+    this.#struck = false;
+    this.#stumble.drop();
     this.doll.limp();
     // It is in nobody's way any more; its bodies are.
     this.#bodies.setLayers(this.character.body, 0, 0);
@@ -358,7 +420,9 @@ export class Figure {
 
   #place(): void {
     const turn = Quat.fromAxisAngle(UP, this.#facing) * this.kind.ahead;
-    this.animator.moveTo(this.character.position - UP * HOVERS, turn);
+    const at = this.character.position - UP * HOVERS;
+    [this.#stumble.root, this.#stumble.turn] = [at, turn];
+    this.animator.moveTo(at, turn);
   }
 
   #play(walks: bool, speed: f64): void {
@@ -375,8 +439,12 @@ export class Figure {
   }
 
   before(dt: f64): void {
+    if (this.#stumble.over) {
+      // (Not in the step in which that came out: its pictures still show the feet.)
+      this.fall();
+    }
     this.#since += dt;
-    this.#shaken = Math.max(this.#shaken - dt * (this.#options.falls ?? 1.6), 0.0);
+    this.#shaken = Math.max(this.#shaken - dt * (this.#falls), 0.0);
     switch (this.#state) {
       case "walking":
       case "staggering":
@@ -398,44 +466,94 @@ export class Figure {
     this.animator.every = this.doll.gone ? every : 1;
     this.animator.advance(dt);
     this.animator.every = every;
+    if (this.#state === "falling" && this.#stumble.on && this.doll.body(0) !== null) {
+      this.#stumble.stop();
+    }
   }
 
   #go(dt: f64): void {
     let way = this.#way;
+    const steps = this.#stumble.on && !this.#stumble.ending;
     if (this.#state === "staggering") {
-      const back = Math.min(this.#since / STAGGER, 1.0);
-      way = way * (0.3 + 0.7 * back) + this.#shoved;
-      this.#shoved = this.#shoved * Math.max(1.0 - 4.0 * dt, 0.0);
-      this.#strengthen(back);
-      if (back >= 1.0) {
-        this.#state = "walking";
-        this.#shoved = ZERO;
-        this.doll.stop(0.25);
-      }
+      way = this.#stagger(way, dt, steps);
     }
     const wants = this.#way.length();
-    if (wants > 0.05) {
+    // (Not on feet that stand still.)
+    if (wants > 0.05 && !steps) {
       const left = round(Math.atan2(-this.#way.x, -this.#way.z) - this.#facing);
       const most = (this.#options.turnSpeed ?? 6.0) * dt;
       this.#facing = round(this.#facing + Math.min(Math.max(left, -most), most));
       // Who has to turn round does that first.
       way = way * Math.max(Math.cos(Math.min(Math.abs(left), Math.PI * 0.5)), 0.15);
     }
+    const [stood, from] = [this.character.onGround, this.character.position];
     this.character.move(way, dt);
     this.#facing = round(this.#facing + this.character.turned);
-    const { velocity } = this.character;
+    const { velocity, onGround } = this.character;
+    if (this.#stumble.on) {
+      // Its feet go along with the ground, and in the air with the body.
+      const goes = this.character.position - from - (onGround ? velocity * dt : ZERO);
+      this.#stumble.carry(from, goes, onGround ? this.character.turned : 0.0);
+      this.#stumble.stands = onGround;
+    }
     if (!this.character.onGround && velocity.y < -(this.#options.drops ?? 5.0)) {
       this.fall();
       return;
     }
     // (`Math.hypot` takes memory at each call.)
     const speed = Math.sqrt(velocity.x * velocity.x + velocity.z * velocity.z);
-    if (speed > 0.12) {
+    if (steps && stood && onGround) {
+      this.#checked(way, velocity);
+    }
+    if (speed > 0.12 && !steps) {
       this.#play(true, speed / (this.kind.pace * this.#scale));
     } else {
       this.#stand();
     }
     this.#place();
+  }
+
+  /** Where it goes while it staggers, of the `way` it wants to. */
+  #stagger(way: Vec3, dt: f64, steps: bool): Vec3 {
+    const back = this.#struck ? Math.min(this.#since / STAGGER, 1.0) : 1.0;
+    let goes = way * (0.3 + 0.7 * back);
+    if (steps) {
+      const { shove } = this.#stumble;
+      goes = goes * Math.max(1.0 - 1.6 * shove.length() / this.#falls, 0.3);
+      this.#stumble.goes = goes;
+      goes = goes + shove;
+    }
+    goes = goes + this.#shoved;
+    if (this.#struck) {
+      this.#shoved = this.#shoved * Math.max(1.0 - 4.0 * dt, 0.0);
+      this.#strengthen(back);
+      if (back >= 1.0) {
+        this.#struck = false;
+        this.#shoved = ZERO;
+        this.doll.stop(0.25);
+      }
+    }
+    if (!this.#struck && !steps) {
+      this.#state = "walking";
+    }
+    return goes;
+  }
+
+  /** It wanted along `way`, and got `got`: a wall holds it up, and over something low it falls. */
+  #checked(way: Vec3, got: Vec3): void {
+    const { shove } = this.#stumble;
+    const speed = shove.length();
+    if (speed < 0.19 * this.#falls || got.dot(shove) > 0.4 * way.dot(shove)) {
+      return;
+    }
+    const chest = this.character.position + UP * (0.7 * this.height);
+    const wall =
+      this.#free(chest, shove, this.radius + 0.25 * this.height) < this.radius + 0.25 * this.height;
+    if (wall || speed < 0.5 * (this.#falls)) {
+      this.#stumble.held();
+    } else {
+      this.fall();
+    }
   }
 
   /** While it staggers the muscles come back. */

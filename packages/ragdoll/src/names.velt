@@ -1,5 +1,6 @@
 // ragdoll (internal): `findBones`, which bone of a model is which, by their names.
 
+import { Quat, Vec3, vec3 } from "velvet-math";
 import { Model } from "velvet-scene3d";
 
 /** A bone's name in small words: "mixamorig:LeftUpLeg" is left, up, leg; "Bip01 L Thigh" is l, thigh. */
@@ -80,9 +81,43 @@ export type Bones = {
   legs: Chain[];
 };
 
+/** `n` and all that it hangs on, from there to the root. */
+function above(model: Model, n: i64): i64[] {
+  const all: i64[] = [];
+  for (let up = n; up >= 0; up = model.nodes[up].parent) {
+    all.push(up);
+  }
+  return all;
+}
+
+/** How high each node is in the pose that the model was made in. */
+function heights(model: Model): f64[] {
+  const places: Vec3[] = [];
+  const turns: Quat[] = [];
+  const sizes: Vec3[] = [];
+  for (const { parent, position, rotation, scale } of model.nodes) {
+    const root = parent < 0;
+    const [turn, size] = [
+      root ? Quat.none : turns[parent],
+      root ? vec3(1.0, 1.0, 1.0) : sizes[parent],
+    ];
+    const from = root ? vec3(0.0, 0.0, 0.0) : places[parent];
+    places.push(from + turn.rotate(position.scale(size)));
+    turns.push((turn * rotation).normalized());
+    sizes.push(scale.scale(size));
+  }
+  return places.map((p) => p.y);
+}
+
 /** Throws when one is missing that a person can't be without, and says which, and what names there are. */
 export function findBones(model: Model): Bones {
-  const all = model.nodes.map((n) => named(n.name));
+  // A rig that Blender's Rigify made has "DEF-" bones for the skin, and others with the same names to work with.
+  const rigged = model.nodes.some((n) => {
+    return n.name.startsWith("DEF-") && THIGH.includes(named(n.name).what);
+  });
+  const all = model.nodes.map(
+    (n): Named => rigged && !n.name.startsWith("DEF-") ? { side: "", what: "" } : named(n.name),
+  );
   const missing: string[] = [];
   const find = (names: readonly string[], side: string, needed: bool = true): i64 => {
     const at = all.findIndex((n) => n.side === side && names.includes(n.what));
@@ -91,18 +126,57 @@ export function findBones(model: Model): Bones {
     }
     return at as i64;
   };
-  const hips = find(HIPS, "");
-  const head = find(HEAD, "");
-  const neck = find(NECK, "", false);
+  const isSpine = (n: i64): bool => all[n].side === "" && SPINE.includes(all[n].what);
+  /** The bone of the back on which both of these hang, the nearest one; -1: none. */
+  const joins = (names: readonly string[]): i64 => {
+    const [left, right] = [find(names, "left", false), find(names, "right", false)];
+    const other = above(model, right);
+    return above(model, left).find((n) => other.includes(n) && isSpine(n)) ?? -1;
+  };
+  let hips = find(HIPS, "", false);
+  let head = find(HEAD, "", false);
+  let neck = find(NECK, "", false);
+  /** The back's last bone below the neck. */
+  let top = head;
+  // Rigify's own people have one back from the hips to the head, "spine", "spine.001" and so on: the legs hang on the hips, the
+  // arms on the chest, and what goes on from there is the neck and, last, the head.
+  if (hips < 0) {
+    hips = joins(THIGH);
+  }
+  if (head < 0) {
+    top = joins(UPPER_ARM);
+    // What is highest, of all that goes on from there: a cape, or hair, may be called so, too.
+    const high = heights(model);
+    const goesOn: bool[] = [];
+    for (const [i, { parent }] of model.nodes.entries()) {
+      const called = isSpine(i as i64) || (all[i].side === "" && NECK.includes(all[i].what));
+      const on = parent >= 0 && (parent === top || goesOn[parent]) && called;
+      goesOn.push(on);
+      if (on && (head < 0 || high[i] > high[head])) {
+        head = i as i64;
+      }
+    }
+    if (neck < 0 && head >= 0) {
+      const way = above(model, head);
+      const first = way[way.indexOf(top) - 1];
+      neck = first === head ? -1 : first;
+    }
+  }
+  if (hips < 0) {
+    missing.push(HIPS[0]);
+  }
+  if (head < 0) {
+    missing.push(top < 0 ? HEAD[0] : "head over the arms");
+  }
   const spine: i64[] = [];
-  // From the head down, so that only what lies between counts.
-  for (let n = head; n >= 0; n = model.nodes[n].parent) {
-    if (all[n].side === "" && SPINE.includes(all[n].what)) {
+  // Down from there, so that only what lies between counts.
+  for (let n = top; n >= 0 && n !== hips; n = model.nodes[n].parent) {
+    if (isSpine(n)) {
       spine.unshift(n);
     }
   }
   if (spine.length === 0 && head >= 0) {
-    missing.push("spine");
+    missing.push("spine between the hips and the head");
   }
   const arms: Chain[] = [];
   const legs: Chain[] = [];
@@ -116,8 +190,13 @@ export function findBones(model: Model): Bones {
   }
   if (missing.length > 0) {
     const names = model.nodes.map((n) => `"${n.name}"`).join(", ");
+    // (Rigify's "DEF-" bones hang on others that don't move the skin, unless it was told to keep them together.)
+    const loose =
+      rigged
+        ? ` It is Rigify's: its "DEF-" bones must hang on each other as those of its metarig do.`
+        : "";
     throw new Error(
-      `ragdoll: no bone for ${missing.join(", ")}; the model has ${names}. Write the plan by hand: new RagdollPlan(…)`,
+      `ragdoll: no bone for ${missing.join(", ")}; the model has ${names}.${loose} Write the plan by hand: new RagdollPlan(…)`,
     );
   }
   return { hips, spine, neck, head, arms, legs };

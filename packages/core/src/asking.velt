@@ -1,0 +1,284 @@
+// core (internal): `Asking`, what a screen reader asks of a node, done the way that keys and the pointer go, so that an app
+// has nothing to add. The rules: docs/epics/E10-accessibility.md, section 5.
+
+import { Can, Heard } from "velvet-a11y";
+import { NONE } from "velvet-layout";
+import { Ask, Key } from "velvet-platform";
+import { isLow } from "./around-caret";
+import { CustomPart } from "./custom";
+import { around, aroundIn, bubble, call, isOff } from "./dispatch";
+import { CONTEXT_MENU, elements, KEY, Place, PRESS, SET_VALUE, TOGGLE } from "./element";
+import { UiEvent } from "./event";
+import { Focus } from "./focus";
+import { elementOf, Hearing } from "./heard";
+import { Layers } from "./layers";
+import { Held } from "./parts";
+import { renderer } from "./render";
+import { Scrolling } from "./scroll";
+import { clientIn, RowPlace, Rows, TextClient } from "./text-client";
+
+export { Ask } from "velvet-platform";
+
+/** What is asked, beside of whom: as `Event`'s `ask` has it. */
+export type Wish = { which?: i32; x?: f64; y?: f64; text?: string };
+
+function bitOf(ask: Ask): i32 {
+  switch (ask) {
+    case "press":
+      return Can.Press;
+    case "focus":
+      return Can.Focus;
+    case "step":
+      return Can.Step;
+    case "setNumber":
+      return Can.SetNumber;
+    case "open":
+      return Can.Open;
+    case "close":
+      return Can.Close;
+    case "show":
+      return Can.Show;
+    case "dismiss":
+      return Can.Dismiss;
+    case "menu":
+      return Can.Menu;
+    case "scroll":
+      return Can.Scroll;
+    case "setText":
+    case "replace":
+      return Can.SetText;
+    case "select":
+      return Can.Select;
+    default:
+      return 0;
+  }
+}
+
+/** `text`, or what is told of it, is another one now than in update `number`. Undefined, as a test may leave it: than now, so never. */
+type IsOld = (text: TextClient, number: i32 | undefined) => bool;
+
+/** What the reader had heard when they asked. */
+export type Then = {
+  /** What the action is called that they want, when it is one of those; null: nobody listens. */
+  readonly action: string | null;
+  readonly isOld: IsOld;
+};
+
+export class Asking {
+  readonly #focus: Focus;
+  readonly #layers: Layers;
+  readonly #scrolling: Scrolling;
+
+  constructor(focus: Focus, layers: Layers, scrolling: Scrolling) {
+    this.#focus = focus;
+    this.#layers = layers;
+    this.#scrolling = scrolling;
+  }
+
+  /**
+   * Does what is asked of `node`. False: it is refused. The adapter looked already, but at what the reader had heard: by now the
+   * node may be gone or disabled, or a modal dialog may be open, below which there are no nodes.
+   */
+  run(hearing: Hearing, node: i64, ask: Ask, by: Wish, now: f64, then: Then): bool {
+    const id = elementOf(node);
+    if (id === NONE) {
+      const drawn = hearing.reachPart(node);
+      return drawn !== null && (by.which ?? 0) === 0 && this.#drawn(drawn, ask);
+    }
+    // (Below a modal dialog nothing is reached, from the turn on in which it opens.)
+    const h = hearing.reach(id);
+    const held = hearing.parts.at(node);
+    // (Who can't see what is disabled has to find it as others do.)
+    if (h === null || (ask !== "show" && isOff(id))) {
+      return false;
+    }
+    if (ask === "named") {
+      return this.#named(id, by.which ?? 0, then.action);
+    }
+    if ((h.can & bitOf(ask)) === 0) {
+      return false;
+    }
+    const e = new UiEvent();
+    if (held !== null) {
+      // Nothing points there: who hears it knows by this what is meant, whatever is in front of it.
+      e.about = elements.named(id);
+      [e.x, e.y] = middleOf(held.owner.id, held.part);
+    }
+    switch (ask) {
+      case "press":
+        return bubble(aroundIn(id), PRESS, e);
+      case "focus":
+        this.#focus.set(id);
+        this.#focus.reveal();
+        return true;
+      case "step":
+        e.key = (by.which ?? 1) < 0 ? Key.Down : Key.Up;
+        return bubble(around(id), KEY, e);
+      case "setNumber":
+        return this.#setNumber(id, by.x ?? NaN, e);
+      case "open":
+      case "close":
+        // (It isn't so already, or it couldn't.)
+        return elements.handler(id, TOGGLE) !== null
+          ? call(elements.named(id), TOGGLE, e)
+          : bubble(aroundIn(id), PRESS, e);
+      case "show":
+        return this.#show(id, h, by.which ?? 0, held);
+      case "dismiss":
+        return this.#dismiss(id, e);
+      case "menu":
+        [e.x, e.y] = middleOf(id, held?.part);
+        return bubble(aroundIn(id), CONTEXT_MENU, e);
+      case "scroll":
+        return this.#scrolling.pageBy(id, by.x ?? 0.0, by.y ?? 0.0, now);
+      case "setText":
+      case "select":
+      case "replace": {
+        const text = clientIn(id);
+        return text !== null && inText(text, ask, by, then.isOld);
+      }
+      default:
+        return false;
+    }
+  }
+
+  /** `row`: 0 is the element itself, else one of the rows that it has, from 1: it is there after the next picture. */
+  #show(id: i32, h: Heard, row: i32, held: Held | null): bool {
+    if (row !== 0) {
+      // (Of a node that says how many rows there are, and is the list itself: else nobody knows which one is meant.)
+      const goes = h.count === null ? null : elements.scroller(id)?.goes ?? null;
+      return goes !== null && goes(row as i64 - 1);
+    }
+    show(held?.owner ?? elements.named(id));
+    return true;
+  }
+
+  /** The same of what is only drawn. */
+  #drawn(held: Held, ask: Ask): bool {
+    const { owner, part } = held;
+    if (ask === "show") {
+      show(owner);
+      return true;
+    }
+    // (As it is now: that one may be gone.)
+    const now = elements.custom[owner.id]
+      ?.parts()
+      .find((p) => p.place === undefined && p.key === part.key);
+    const press = now?.onPress;
+    if (now === undefined || press === undefined || ask !== "press" || isOff(owner.id)) {
+      return false;
+    }
+    const e = new UiEvent();
+    [e.x, e.y] = middleOf(owner.id, now);
+    [e.offsetX, e.offsetY] = [now.x + now.width / 2.0, now.y + now.height / 2.0];
+    renderer.call(owner.id, press, e);
+    return true;
+  }
+
+  /** Escape, for this one: whoever hears that key may stop it. */
+  #dismiss(id: i32, e: UiEvent): bool {
+    const place = elements.named(id);
+    e.key = Key.Escape;
+    bubble(around(id), KEY, e);
+    if (e.stopped) {
+      return true;
+    }
+    const leave = new UiEvent();
+    leave.key = Key.Escape;
+    return this.#layers.dismiss(place, leave);
+  }
+
+  #setNumber(id: i32, to: f64, e: UiEvent): bool {
+    if (!Number.isFinite(to)) {
+      return false;
+    }
+    const says = elements.saysOf(id);
+    e.value = Math.max(says?.min ?? -Infinity, Math.min(says?.max ?? Infinity, to));
+    return call(elements.named(id), SET_VALUE, e);
+  }
+
+  /** `told`: what the reader heard that action is called, when one listens. Another one by now is another one. */
+  #named(id: i32, which: i32, told: string | null): bool {
+    const all = elements.saysOf(id)?.actions ?? [];
+    if (which < 0 || which >= all.length || (told !== null && told !== all[which].label)) {
+      return false;
+    }
+    renderer.call(id, all[which].onPress, new UiEvent());
+    return true;
+  }
+}
+
+/** What is asked of a text. The places are of what is told of it: those paragraphs, with a newline between each two. */
+function inText(text: TextClient, ask: Ask, by: Wish, isOld: IsOld): bool {
+  const came = by.text ?? "";
+  if (ask === "setText") {
+    // Who heard only a part of it can't say what all of it is to be.
+    const [told, last] = [text.told, text.rows - 1];
+    return told.length === 1 &&
+      told[0].from === 0 &&
+      told[0].to > last &&
+      text.replaceAt({ row: 0, at: 0 }, { row: last, at: text.row(last).length }, came);
+  }
+  const [x, y] = [by.x ?? -1.0, by.y ?? -1.0];
+  const [from, to] = [placeAt(text, x), placeAt(text, y)];
+  // What an input method is at stands in between, and would move the places or be lost. The user's word comes first.
+  if (from === null || to === null || text.composes) {
+    return false;
+  }
+  if (!isUnbroken(text.told, from.row, to.row)) {
+    // They don't know of what is between: that would go with it, or with what is typed over the selection.
+    return false;
+  }
+  if (ask === "select") {
+    // (0: the adapter doesn't say what they had heard.)
+    if ((by.which ?? 0) !== 0 && isOld(text, by.which)) {
+      return false;
+    }
+    text.selectAt(from, to);
+    return true;
+  }
+  return x <= y && !isOld(text, by.which) && text.replaceAt(from, to, came);
+}
+
+/** All paragraphs from one of `a` and `b` to the other are told. */
+function isUnbroken(told: readonly Rows[], a: i64, b: i64): bool {
+  const [first, last] = a < b ? [a, b] : [b, a];
+  for (let i: i64 = 1; i < told.length; i++) {
+    if (first < told[i].from && last >= told[i].from && told[i].from > told[i - 1].to) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** The place `index` of what is told of `text`; null: there is none, or it is between the halves of a letter of two units. */
+function placeAt(text: TextClient, index: f64): RowPlace | null {
+  if (!(index >= 0.0)) {
+    return null;
+  }
+  let at = index as i64;
+  for (const { from, to } of text.told) {
+    for (let row = from; row < to; row++) {
+      const shown = text.row(row);
+      if (at <= shown.length) {
+        return at < shown.length && isLow(shown.charCodeAt(at)) ? null : { row, at };
+      }
+      at -= shown.length + 1;
+    }
+  }
+  return null;
+}
+
+/** Scrolls all that `place` is in until it is seen. */
+function show(place: Place): void {
+  elements.asked.push({ place, view: "nearest" });
+  elements.dirty = true;
+}
+
+/** The middle of `id`, or of this `part` of it, where it is shown in the window. */
+function middleOf(id: i32, part?: CustomPart): [f64, f64] {
+  const m = elements.placeOf(id);
+  const x = part === undefined ? elements.tree.width[id] / 2.0 : part.x + part.width / 2.0;
+  const y = part === undefined ? elements.tree.height[id] / 2.0 : part.y + part.height / 2.0;
+  return [m.a * x + m.c * y + m.x, m.b * x + m.d * y + m.y];
+}

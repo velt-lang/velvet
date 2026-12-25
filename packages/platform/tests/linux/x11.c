@@ -94,7 +94,7 @@ int main(void) {
 
   // The server goes: each window is told once, and the loop goes on.
   if (x_XSetIOErrorExitHandler) {
-    kill(server, SIGKILL);
+    send_to(server, SIGKILL);
     vui_after(5, NULL, stop_loop, 0);
     vui_run(turn, NULL);
     TOLD("close; close; ");

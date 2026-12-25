@@ -39,7 +39,7 @@ void heard_close(heard_tree *t, heard_told told, void *context);
 int heard_take(heard_tree *t, const void *bytes, size_t length, heard_told told, heard_speak speak, void *context);
 
 int64_t heard_root(const heard_tree *t);
-// That of the update taken last (heard.h); 0: none was. It goes into `b` of each VUI_ASK_REPLACE.
+// That of the update taken last (heard.h); 0: none was. It goes into `b` of each VUI_ASK_REPLACE and VUI_ASK_SELECT.
 int32_t heard_number(const heard_tree *t);
 int64_t heard_focus(const heard_tree *t);
 size_t heard_size(const heard_tree *t);
