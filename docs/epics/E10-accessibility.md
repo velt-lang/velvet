@@ -128,6 +128,10 @@ Goals (release, quiet Mac), to be measured in the first task:
 | A slider moves, the focus moves | 0.1 ms |
 | A list of 100,000 rows scrolls | 0.3 ms a picture |
 
+Where things are is looked at only when it can be another place: after a layout those that it moved, at each picture those that are
+moved, turned or stick to an edge. So a list that scrolls, rows of 12 cells, 288 nodes, takes 0.12 ms a picture for what is told
+(release by Cranelift, a Linux server).
+
 ## 4. Text, what speaks by itself, focus, 3D
 
 **Text fields.** The adapter holds a copy of the field's text with its lines and the caret and selection, so that it answers
