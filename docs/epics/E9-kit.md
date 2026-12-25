@@ -704,7 +704,9 @@ Not there yet: times of the day, several months side by side, other calendars th
 | Page Up, Page Down | brighter, darker by 10 % | by a large step |
 | Home, End | no strength, all of it | the first, the last |
 
-**For a reader** the area is one `slider`, whose text says both: there is no role for two directions.
+**For a reader** the area is one `slider`, whose text says both: there is no role for two directions. In a `Field` a picker has its
+label, and its parts keep their names; a part that stands there alone is called as the field. A swatch is a `radio` with its
+`colorLabel`, or its digits.
 
 Not in it: a pipette, a wheel, other notations than digits.
 
