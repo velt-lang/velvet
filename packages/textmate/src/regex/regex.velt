@@ -1,0 +1,114 @@
+// textmate: `Regex`, a pattern in Oniguruma's syntax by itself, for searches as well as for grammars.
+
+import { RegexError } from "./error";
+import { Pool } from "./pool";
+import { Scanner } from "./scanner";
+import { Text } from "./text";
+
+/** What a `Regex` has found. */
+export class RegexMatch {
+  /** Where each group begins and ends, two numbers for each, -1 for one that matched nothing; group 0 is the whole match. */
+  readonly ranges: readonly i32[];
+  readonly #text: string;
+  readonly #names: readonly string[];
+
+  constructor(text: string, ranges: readonly i32[], names: readonly string[]) {
+    this.#text = text;
+    this.ranges = ranges;
+    this.#names = names;
+  }
+
+  get start(): i32 {
+    return this.ranges[0];
+  }
+
+  get end(): i32 {
+    return this.ranges[1];
+  }
+
+  /** The text of group `which`, a number or a name; null where it matched nothing. */
+  group(which: i32 | string): string | null {
+    const g = typeof which === "string" ? this.#named(which) : which;
+    if (g < 0 || 2 * g >= this.ranges.length || this.ranges[2 * g] < 0) {
+      return null;
+    }
+    return this.#text.slice(this.ranges[2 * g] as i64, this.ranges[2 * g + 1] as i64);
+  }
+
+  /** The last group of that name that has matched. */
+  #named(name: string): i32 {
+    for (let g = (this.#names.length - 1) as i32; g > 0; g--) {
+      if (this.#names[g] === name && this.ranges[2 * g] >= 0) {
+        return g;
+      }
+    }
+    return -1;
+  }
+}
+
+/**
+ * A pattern in the syntax of Oniguruma, which the grammars of TextMate and VS Code use. Indices are those of a string: units of
+ * UTF-16. It belongs to the thread that made it.
+ */
+export class Regex {
+  readonly source: string;
+  /** How often a search may go back and try another way before it is given up, and finds nothing. */
+  budget: i64 = 10000000;
+  readonly #pool = new Pool();
+  readonly #scanner: Scanner;
+
+  /** Throws a `RegexError` where `source` is no pattern. */
+  constructor(source: string) {
+    this.source = source;
+    const id = this.#pool.add(source);
+    this.#pool.ready(id);
+    const error = this.#pool.errors.get(id);
+    if (error !== undefined) {
+      throw error;
+    }
+    this.#scanner = new Scanner(this.#pool, [id]);
+  }
+
+  /** The first match in `text` that begins at `from` or later. */
+  match(text: string, from: i32 = 0): RegexMatch | null {
+    const t = this.#pool.text(text);
+    return this.#search(text, t, t.byteAt(from));
+  }
+
+  test(text: string): bool {
+    return this.match(text) !== null;
+  }
+
+  /** All matches in `text`, none of which overlap. */
+  matchAll(text: string): RegexMatch[] {
+    const t = this.#pool.text(text);
+    const all: RegexMatch[] = [];
+    let at: i32 = 0;
+    while (at <= t.length) {
+      const m = this.#search(text, t, at);
+      if (m === null) {
+        break;
+      }
+      all.push(m);
+      const end = t.byteAt(m.end);
+      at = end > t.byteAt(m.start) ? end : t.byteAt(m.end + 1) + (end === t.length ? 1 : 0);
+    }
+    return all;
+  }
+
+  #search(text: string, t: Text, from: i32): RegexMatch | null {
+    const matcher = this.#pool.matcher;
+    matcher.fuel = this.budget;
+    if (this.#scanner.find(t, from, from, 0) < 0) {
+      return null;
+    }
+    const names = this.#pool.names[0];
+    const ranges: i32[] = [];
+    for (let i: i64 = 0; i < 2 * names.length; i += 2) {
+      const [start, end] = [matcher.registers[i], matcher.registers[i + 1]];
+      const isSet = start >= 0 && end >= 0;
+      ranges.push(isSet ? t.unitAt(start) : -1, isSet ? t.unitAt(end) : -1);
+    }
+    return new RegexMatch(text, ranges, names);
+  }
+}

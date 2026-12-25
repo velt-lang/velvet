@@ -1,0 +1,156 @@
+// textmate (internal): `Pool`, the patterns that share one program: each is compiled once, however often it is asked for.
+
+import { inline } from "velt/compiler";
+import { aheadOf } from "./ahead";
+import { CharSet } from "./char_set";
+import { compile } from "./compile";
+import { RegexError } from "./error";
+import { firstOf } from "./first";
+import { ANYTHING, FINAL_ANYTHING, First, NOTHING } from "./first_set";
+import { Matcher } from "./match";
+import { Tree } from "./node";
+import { LONG, ONCE_IN_SHORT, onceOf } from "./once";
+import { parse } from "./parse";
+import { beforeOf, neededBy } from "./peek";
+import { Program } from "./program";
+import { simplify } from "./simplify";
+import { Cut, Text } from "./text";
+import { Unicode } from "./unicode";
+
+export class Pool {
+  readonly unicode = new Unicode();
+  readonly program = new Program();
+  readonly matcher: Matcher;
+  readonly #ids = new Map<string, i32>();
+  readonly #isReady: bool[] = [];
+  // By pattern:
+  readonly source: string[] = [];
+  /** Where its instructions begin; -1 for one that is wrong, and matches nowhere. */
+  readonly start: i32[] = [];
+  /** Its groups, the whole match counted. */
+  readonly groups: i32[] = [];
+  readonly locals: i32[] = [];
+  /** What a match can begin with, what can stand before it (`ENDING`: nothing), and what its line has to have. */
+  readonly first: First[] = [];
+  readonly before: First[] = [];
+  readonly needs: First[] = [];
+  /** What has to come where a match begins or after it: one of these. */
+  readonly ahead: First[] = [];
+  /** The last place of one of those in the text with this stamp. */
+  readonly #lastAhead: i32[] = [];
+  readonly #lastStamp: i32[] = [];
+  readonly names: string[][] = [];
+  /** At which places it is tried: a number of once.velt. */
+  readonly once: i32[] = [];
+  /** What is wrong with each pattern that `ready` couldn't read. */
+  readonly errors = new Map<i32, RegexError>();
+  #stamp: i32 = 0;
+
+  constructor() {
+    const word = this.unicode.property("word") ?? new CharSet();
+    this.matcher = new Matcher(this.program, this.unicode, this.program.setRow(word));
+  }
+
+  /** The number of the pattern `source`. It is compiled when `ready` first asks for it: many of a grammar's are never used. */
+  add(source: string): i32 {
+    const known = this.#ids.get(source);
+    if (known !== undefined) {
+      return known;
+    }
+    const id = this.source.length as i32;
+    this.#ids.set(source, id);
+    this.source.push(source);
+    this.#isReady.push(false);
+    this.start.push(-1);
+    this.groups.push(1);
+    this.locals.push(0);
+    this.first.push(NOTHING);
+    this.before.push(NOTHING);
+    this.needs.push(NOTHING);
+    this.ahead.push(ANYTHING);
+    this.#lastAhead.push(-1);
+    this.#lastStamp.push(-1);
+    this.names.push([""]);
+    this.once.push(0);
+    return id;
+  }
+
+  /** Compiles pattern `id` where it isn't yet, and has to be called before it is used. A wrong one gets an entry in `errors`. */
+  ready(id: i32): void {
+    if (this.#isReady[id]) {
+      return;
+    }
+    this.#isReady[id] = true;
+    try {
+      this.#compile(id, parse(this.source[id], this.unicode));
+    } catch (e) {
+      if (e instanceof RegexError) {
+        this.errors.set(id, e);
+      } else {
+        throw e;
+      }
+    }
+  }
+
+  #compile(id: i32, t: Tree): void {
+    const needs = neededBy(t, t.root);
+    const ahead = aheadOf(t, t.root);
+    const once = onceOf(t, !needs.isEmpty);
+    t.root = simplify(t, t.root);
+    const first = firstOf(t, t.root, FINAL_ANYTHING);
+    const before = beforeOf(t, t.root, FINAL_ANYTHING);
+    const made = compile(t, this.program);
+    this.start[id] = made.start;
+    this.groups[id] = t.groupNodes.length as i32;
+    this.locals[id] = made.locals;
+    this.first[id] = first;
+    this.before[id] = before;
+    this.needs[id] = needs;
+    this.ahead[id] = ahead;
+    this.names[id] = t.groupNames;
+    this.once[id] = once;
+  }
+
+  text(line: string): Text {
+    this.#stamp++;
+    return new Text(line, this.#stamp);
+  }
+
+  cut(text: Text, end: i32): Cut {
+    this.#stamp++;
+    return text.cut(end, this.#stamp);
+  }
+
+  /** Whether `text` has all the characters that every match of `id` has. */
+  @inline
+  canBeIn(id: i32, text: Text): bool {
+    const needs = this.needs[id];
+    return (needs.low & ~text.has.low) === 0 && (needs.high & ~text.has.high) === 0;
+  }
+
+  /** Whether what every match of `id` needs is still to come at byte `at` of `text`. */
+  @inline
+  isAhead(id: i32, text: Text, at: i32): bool {
+    if (this.#lastStamp[id] !== text.stamp) {
+      this.#lastStamp[id] = text.stamp;
+      this.#lastAhead[id] = text.lastOf(this.ahead[id]);
+    }
+    return at <= this.#lastAhead[id];
+  }
+
+  /** Whether pattern `id` is tried at byte `at` of `text` in a search from byte `from` on. */
+  @inline
+  isTriedAt(id: i32, text: Text, at: i32, from: i32): bool {
+    const once = this.once[id];
+    if (once === 0 || at === from) {
+      return true;
+    }
+    return once === ONCE_IN_SHORT && text.length >= LONG || text.bytes[at - 1] === 0x0a;
+  }
+
+  /** Matches pattern `id` at byte `at` alone: the end of the match, or -1. */
+  @inline
+  matchAt(id: i32, text: Text, at: i32): i32 {
+    return this.matcher.run(this.start[id], this.groups[id], this.locals[id], text, at);
+  }
+}

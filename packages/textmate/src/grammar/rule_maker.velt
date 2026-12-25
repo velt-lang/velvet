@@ -1,0 +1,230 @@
+// textmate (internal): `RuleMaker`, which makes a grammar's rules from the files: from its own, and from those that it includes.
+// The order in which it goes through them gives the rules their numbers, so that every thread has the same.
+
+import { NO_LIST, RawGrammar } from "./raw";
+import { BEGIN_END, BEGIN_WHILE, CAPTURE, MATCH, NO_RULE, RULES, Rules } from "./rules";
+
+/** The names that `#name` can mean at one place: those of the file, and over them those of rules around that have their own. */
+class Repository {
+  /** Which of the included files the names' rows belong to. */
+  readonly file: i32;
+  readonly names: ReadonlyMap<string, i32> | null;
+  readonly outer: Repository | null;
+  /** The file that `$self` means. */
+  readonly self: i32;
+
+  constructor(file: i32, names: ReadonlyMap<string, i32> | null, outer: Repository | null) {
+    this.file = file;
+    this.names = names;
+    this.outer = outer;
+    this.self = outer?.self ?? file;
+  }
+}
+
+/** A file as this grammar includes it: its rules are made once for each grammar. */
+class Included {
+  readonly raw: RawGrammar;
+  readonly repository: Repository;
+  /** The file that `$base` means in it. */
+  readonly base: i32;
+  /** For each row of the file the rule that was made of it. */
+  readonly made: i32[] = [];
+
+  constructor(raw: RawGrammar, repository: Repository, base: i32) {
+    this.raw = raw;
+    this.repository = repository;
+    this.base = base;
+    for (const _ of raw.name) {
+      this.made.push(NO_RULE);
+    }
+  }
+}
+
+export class RuleMaker {
+  readonly #rules: Rules;
+  readonly #load: (scope: string) => RawGrammar | null;
+  readonly #files: Included[] = [];
+  /** The files that were included, by scope. The grammar's own is not among them, so that one that includes itself by its
+   * scope has its rules twice, as in vscode-textmate. */
+  readonly #byScope = new Map<string, i32>();
+  /** Rules of which nothing is left, since all that they include is missing. */
+  readonly #isHollow: bool[] = [];
+
+  constructor(rules: Rules, load: (scope: string) => RawGrammar | null) {
+    this.#rules = rules;
+    this.#load = load;
+  }
+
+  /** The rule that is all of `raw`, the grammar's own file. */
+  root(raw: RawGrammar): i32 {
+    const file = this.#include(raw, -1);
+    return this.#rootOf(file, this.#files[file].repository);
+  }
+
+  /** The rule of the grammar's own injection number `i`. */
+  injection(i: i64): i32 {
+    return this.#rule(0, this.#files[0].raw.injectionRules[i], this.#files[0].repository);
+  }
+
+  /** The rule that is the whole file of `scope`, to be injected; NO_RULE where there is no such file. */
+  whole(scope: string): i32 {
+    const file = this.#fileOf(scope, -1);
+    return file < 0
+      ? NO_RULE
+      : this.#rule(file, this.#files[file].raw.whole, this.#files[file].repository);
+  }
+
+  #include(raw: RawGrammar, base: i32): i32 {
+    const file = this.#files.length as i32;
+    const repository = new Repository(file, raw.repository[raw.whole], null);
+    this.#files.push(new Included(raw, repository, base < 0 ? file : base));
+    return file;
+  }
+
+  /** The number of the file of `scope`, for a file whose `$base` is `base`; -1 where there is none. */
+  #fileOf(scope: string, base: i32): i32 {
+    const known = this.#byScope.get(scope);
+    if (known !== undefined) {
+      return known;
+    }
+    const raw = this.#load(scope);
+    if (raw === null) {
+      return -1;
+    }
+    const file = this.#include(raw, base);
+    this.#byScope.set(scope, file);
+    return file;
+  }
+
+  #rule(file: i32, row: i32, repository: Repository): i32 {
+    const known = this.#files[file].made[row];
+    if (known !== NO_RULE) {
+      return known;
+    }
+    const rules = this.#rules;
+    const raw = this.#files[file].raw;
+    const id = rules.add();
+    this.#files[file].made[row] = id;
+    if (raw.match[row] !== "") {
+      rules.setNames(id, raw.name[row], "");
+      rules.setBegin(id, raw.match[row]);
+      rules.beginCaptures[id] = this.#captures(file, raw.captures[row], repository);
+      rules.kind[id] = MATCH;
+      return id;
+    }
+    rules.setNames(id, raw.name[row], raw.contentName[row]);
+    if (!raw.hasBegin[row]) {
+      const own = raw.repository[row];
+      const around = own === null ? repository : new Repository(file, own, repository);
+      const isInclude = raw.patterns[row] === NO_LIST && raw.include[row] !== "";
+      rules.inside[id] =
+        isInclude ? this.#inside(id, file, [row], around) : this.#insideOf(id, file, row, around);
+      rules.kind[id] = RULES;
+      return id;
+    }
+    const isWhile = raw.whileSource[row] !== "";
+    const begins = raw.beginCaptures[row] !== NO_LIST ? raw.beginCaptures[row] : raw.captures[row];
+    const own = isWhile ? raw.whileCaptures[row] : raw.endCaptures[row];
+    rules.setBegin(id, raw.begin[row]);
+    rules.beginCaptures[id] = this.#captures(file, begins, repository);
+    rules.setEnd(id, isWhile ? raw.whileSource[row] : raw.end[row]);
+    rules.endCaptures[id] = this.#captures(
+      file,
+      own !== NO_LIST ? own : raw.captures[row],
+      repository,
+    );
+    rules.endLast[id] = raw.endLast[row];
+    rules.inside[id] = this.#insideOf(id, file, row, repository);
+    rules.kind[id] = isWhile ? BEGIN_WHILE : BEGIN_END;
+    return id;
+  }
+
+  /** A list with a rule for each group from 0 on, NO_RULE for those that the file doesn't name. */
+  #captures(file: i32, list: i32, repository: Repository): i32 {
+    if (list === NO_LIST) {
+      return 0;
+    }
+    const raw = this.#files[file].raw;
+    const all: i32[] = [];
+    for (let i: i32 = 0; i < raw.lists[list]; i++) {
+      const group = raw.lists[list + 1 + 2 * i];
+      const row = raw.lists[list + 2 + 2 * i];
+      const over = raw.patterns[row] === NO_LIST ? NO_RULE : this.#rule(file, row, repository);
+      const id = this.#rules.add();
+      this.#rules.setNames(id, raw.name[row], raw.contentName[row]);
+      this.#rules.over[id] = over;
+      this.#rules.kind[id] = CAPTURE;
+      while (all.length <= group) {
+        all.push(NO_RULE);
+      }
+      all[group] = id;
+    }
+    return this.#rules.list(all);
+  }
+
+  #insideOf(id: i32, file: i32, row: i32, repository: Repository): i32 {
+    const raw = this.#files[file].raw;
+    const rows: i32[] = [];
+    const list = raw.patterns[row];
+    for (let i: i32 = 1; list !== NO_LIST && i <= raw.lists[list]; i++) {
+      rows.push(raw.lists[list + i]);
+    }
+    return this.#inside(id, file, rows, repository);
+  }
+
+  #inside(id: i32, file: i32, rows: readonly i32[], repository: Repository): i32 {
+    const all: i32[] = [];
+    for (const row of rows) {
+      const include = this.#files[file].raw.include[row];
+      const rule =
+        include === "" ? this.#rule(file, row, repository) : this.#included(include, repository);
+      if (rule !== NO_RULE && !(rule < this.#isHollow.length && this.#isHollow[rule])) {
+        all.push(rule);
+      }
+    }
+    while (this.#isHollow.length <= id) {
+      this.#isHollow.push(false);
+    }
+    this.#isHollow[id] = rows.length > 0 && all.length === 0;
+    return this.#rules.list(all);
+  }
+
+  /** The rule that `include` means: `$self`, `$base`, `#name`, `scope` or `scope#name`; NO_RULE where there is none. */
+  #included(include: string, repository: Repository): i32 {
+    const base = this.#files[repository.self].base;
+    if (include === "$self") {
+      return this.#rootOf(repository.self, repository);
+    }
+    if (include === "$base") {
+      return this.#rootOf(base, repository);
+    }
+    const sharp = (include.indexOf("#") as i64);
+    if (sharp === 0) {
+      return this.#named(include.slice(1, include.length), repository);
+    }
+    const other = this.#fileOf(sharp < 0 ? include : include.slice(0, sharp), base);
+    if (other < 0) {
+      return NO_RULE;
+    }
+    const names = this.#files[other].repository;
+    return sharp < 0
+      ? this.#rootOf(other, names)
+      : this.#named(include.slice(sharp + 1, include.length), names);
+  }
+
+  #named(name: string, repository: Repository): i32 {
+    let r: Repository | null = repository;
+    while (r !== null) {
+      const row = r.names?.get(name);
+      if (row !== undefined) {
+        return this.#rule(r.file, row, repository);
+      }
+      r = r.outer;
+    }
+    return NO_RULE;
+  }
+
+  #rootOf(file: i32, repository: Repository): i32 {
+    return this.#rule(file, this.#files[file].raw.root, repository);
+  }
+}

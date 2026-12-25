@@ -1,0 +1,121 @@
+// textmate (internal): `Text`, a line as the matcher reads it: its UTF-8, a byte of its own at the end, and the way back to
+// indices of UTF-16.
+
+import { utf8Encode } from "velt/encoding";
+import { ENDING, First, NOTHING, WIDE } from "./first_set";
+import { END_BYTE } from "./program";
+
+/** What `Text.cut` has taken away. */
+export struct Cut {
+  length: i32;
+  byte: u8;
+  stamp: i32;
+}
+
+export class Text {
+  /** The text's UTF-8, and `END_BYTE` behind it. */
+  readonly bytes: u8[];
+  /** Bytes in it, without the last one. */
+  length: i32;
+  /** Every character is one of ASCII: then a byte's index is a character's. */
+  readonly isAscii: bool;
+  /** The characters of ASCII that are in it. */
+  readonly has: First;
+  /** For each byte the index in UTF-16 of the character it belongs to; empty where `isAscii`. */
+  readonly #units: i32[] = [];
+  /** Differs from every other text's that the same pool has read. */
+  stamp: i32;
+
+  constructor(text: string, stamp: i32) {
+    const bytes = utf8Encode(text);
+    this.length = bytes.length as i32;
+    this.isAscii = bytes.length === text.length;
+    this.stamp = stamp;
+    let low: u64 = 0;
+    let high: u64 = 0;
+    for (const b of bytes) {
+      if (b < 64) {
+        low |= (1 as u64) << (b as u64);
+      } else if (b < 128) {
+        high |= (1 as u64) << ((b - 64) as u64);
+      }
+    }
+    this.has = { low, high, more: NOTHING.more | WIDE | ENDING };
+    bytes.push(END_BYTE as u8);
+    this.bytes = bytes;
+    if (!this.isAscii) {
+      this.#countUnits();
+    }
+  }
+
+  #countUnits(): void {
+    // Counted where the next character begins: a byte inside one, 10xxxxxx, belongs to the one before.
+    let unit: i32 = 0;
+    let size: i32 = 0;
+    for (const b of this.bytes) {
+      if ((b & 0xc0) !== 0x80) {
+        unit += size;
+        size = b >= 0xf0 ? 2 : 1;
+      }
+      this.#units.push(unit);
+    }
+  }
+
+  /** The last byte of a character that is in `first`, the end for one that has that; -1 where there is none. */
+  lastOf(first: First): i32 {
+    if ((first.more & ENDING) !== 0) {
+      return this.length;
+    }
+    const has = this.has;
+    if ((first.low & has.low) === 0 && (first.high & has.high) === 0 && this.isAscii) {
+      return -1;
+    }
+    let at = this.length - 1;
+    while (at >= 0) {
+      const b = this.bytes[at] as i64;
+      if (b >= 128 ? (first.more & WIDE) !== 0 : first.has(b)) {
+        break;
+      }
+      at--;
+    }
+    return at;
+  }
+
+  /** Ends the text at byte `end` for a while; `uncut` takes what this gives. `stamp` is the shorter text's. */
+  cut(end: i32, stamp: i32): Cut {
+    const cut: Cut = { length: this.length, byte: this.bytes[end], stamp: this.stamp };
+    this.bytes[end] = END_BYTE as u8;
+    this.length = end;
+    this.stamp = stamp;
+    return cut;
+  }
+
+  uncut(cut: Cut): void {
+    this.bytes[this.length] = cut.byte;
+    this.length = cut.length;
+    this.stamp = cut.stamp;
+  }
+
+  /** The index in UTF-16 of byte `at`. */
+  unitAt(at: i32): i32 {
+    return this.isAscii ? at : this.#units[at];
+  }
+
+  /** The byte of index `unit` in UTF-16; the end of the text for one past it. */
+  byteAt(unit: i32): i32 {
+    if (this.isAscii) {
+      return Math.min(unit, this.length) as i32;
+    }
+    let low: i32 = 0;
+    let high = this.length;
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      if (this.#units[middle] < unit) {
+        low = middle + 1;
+      } else {
+        high = middle;
+      }
+    }
+    return low;
+  }
+}
