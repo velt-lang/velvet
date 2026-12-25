@@ -27,6 +27,7 @@ kit | packages/kit | tests/all.test.velt | - | packages/kit/src/spinner.velt | c
 gallery | apps/gallery | - | - | apps/gallery/src/motion.velt | const DOT: f64 = 24.0; | const DOT: f64 = 25.0; |
 core | packages/core | tests/all.test.velt | - | packages/core/tests/solid.velt | const SIDE: f64 = 200.0; | const SIDE: f64 = 201.0; |
 hearth-release | apps/player | - | - | apps/player/src/deck.velt | const AGAIN = 3.0; | const AGAIN = 3.5; | --release --backend llvm
+gallery-release | apps/gallery | - | - | apps/gallery/src/motion.velt | const DOT: f64 = 24.0; | const DOT: f64 = 25.0; | --release --backend llvm
 END
 }
 core='packages/core/src/field.velt | const BLINK: f64 = 0.53; | const BLINK: f64 = 0.54;'
