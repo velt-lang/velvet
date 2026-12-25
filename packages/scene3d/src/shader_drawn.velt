@@ -1,0 +1,83 @@
+// scene3d (internal): what the shaders of things that draw themselves (`Drawn`) have of ours.
+
+import { CELLS, COLUMNS, ROWS } from "./lamps";
+import { AROUND_NAME, BEYOND } from "./shader_mirror";
+
+/** What things that draw themselves can read (drawn.velt). `SOFT` is for those that read the depth. */
+const DRAWN = `
+#include "scene3d/tables"
+@group(0) @binding(0) var<uniform> view: View;
+@group(0) @binding(1) var<storage, read> lights: array<Light>;
+@group(0) @binding(2) var<storage, read> cells: array<u32>;
+@group(0) @binding(3) var mirrored: texture_cube<f32>;
+@group(0) @binding(4) var scattered: texture_cube<f32>;
+@group(0) @binding(5) var smoothly: sampler;
+#include "scene3d/around"
+SOFT
+// A vertex shader must call it: what a pipeline's shaders don't use it doesn't have, and could not be bound.
+fn drawn_all() -> f32 {
+  let up = vec3f(0.0, 1.0, 0.0);
+  return view.eye.x + lights[0].end + f32(cells[0]) + textureSampleLevel(mirrored, smoothly, up, 0.0).x +
+    textureSampleLevel(scattered, smoothly, up, 0.0).x ALSO;
+}
+// The light that a small thing at a place gets from all sides, for something in the air: no shadows.
+fn light_at(at: vec3f) -> vec3f {
+  var sum = vec3f(0.0);
+  let sides = array(vec3f(0.0, 1.0, 0.0), vec3f(0.0, -1.0, 0.0));
+  for (var i = 0; i < 2; i++) {
+    sum += (view.tints * textureSampleLevel(scattered, smoothly, sides[i], 0.0)).rgb * 0.5;
+  }
+  // A ball takes a quarter of what a flat thing takes that is turned to the light.
+  for (var i = 0u; i < u32(view.lights); i++) {
+    let n = cells[${CELLS + 1}u + i];
+    sum += lights[n].color * (falling(n, at).w * 0.25 / 3.14159265);
+  }
+  if (view.lamps == 1.0) {
+    let to = view.to_clip * vec4f(at, 1.0);
+    let on = to.xy / max(to.w, 1e-6) * vec2f(0.5, -0.5) + 0.5;
+    let cell = cell_of(clamp(on, vec2f(0.0), vec2f(1.0)) * vec2f(${COLUMNS}.0, ${ROWS}.0) / view.cells.xy, at);
+    let end = cells[cell + 1u];
+    for (var i = cells[cell]; i < end; i++) {
+      sum += lights[cells[i]].color * (falling(cells[i], at).w * 0.25 / 3.14159265);
+    }
+  }
+  return sum;
+}
+// How many metres a pixel is at a place.
+fn pixel_at(at: vec3f) -> f32 {
+  let depth = max(dot(view.ahead.xyz, at) + view.ahead.w, 1e-4);
+  let tall = length(vec3f(view.to_clip[0].y, view.to_clip[1].y, view.to_clip[2].y));
+  return select(1.0, depth, view.eye.w == 1.0) * 2.0 * view.cells.y / (tall * ${ROWS}.0);
+}
+// \`c\`: light, times its alpha. \`adds\`: it covers nothing (Blend.Add).
+fn shown(c: vec4f, at: vec3f, adds: bool) -> vec4f {
+  if (dot(view.lens[1].xyz, at) + view.lens[1].w < 0.0) {
+    return vec4f(0.0);  // behind the mirror that shows it; without one nothing is
+  }
+  var d = c;
+  if (view.fog.w > 0.0) {
+    d = fogged(c, at, direction(view.eye.xyz - at * view.eye.w, vec3f(0.0, 0.0, 1.0)), adds);
+  }
+  let bright = min(max(d.rgb * view.exposure, vec3f(0.0)), vec3f(6e4));
+  return vec4f(bright, select(d.a, min(max(max(bright.r, bright.g), bright.b), 1.0), adds));
+}
+`;
+const SOFT = `
+@group(0) @binding(6) var solid: TEXTURE;
+// How many metres it is, in the camera's direction, from a pixel of ours to what is solid behind it; less than 0: before.
+fn room_behind(pos: vec4f, at: vec3f) -> f32 {
+  let z = textureLoad(solid, vec2i(pos.xy), 0);
+  let lens = view.lens[0];
+  let perspective = lens.y / max(z + lens.x, 1e-9);
+  let far = select((lens.y - z) / max(lens.x, 1e-9), perspective, view.eye.w == 1.0);
+  return far - (dot(view.ahead.xyz, at) + view.ahead.w);
+}`;
+
+/** Its text for one that is `soft`, or isn't; `beyond`: for a mirror's picture of a world with fog. */
+export function drawnText(soft: bool, samples: i32, beyond: bool): string {
+  const texture = samples > 1 ? "texture_depth_multisampled_2d" : "texture_depth_2d";
+  const text = beyond ? DRAWN.replace(AROUND_NAME, AROUND_NAME + BEYOND) : DRAWN;
+  return text
+    .replace("SOFT", soft ? SOFT.replace("TEXTURE", texture) : "")
+    .replace(" ALSO", soft ? " + textureLoad(solid, vec2i(0), 0)" : "");
+}
