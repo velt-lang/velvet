@@ -49,6 +49,47 @@ function eolOf(text: string, other: Eol): Eol {
   return lines === 0 ? other : both * 2 > lines ? "\r\n" : "\n";
 }
 
+/** How far two texts are looked at together, before letter by letter. */
+const STRETCH: i64 = 4096;
+
+/** So many units both begin with; never half a letter. */
+function sameStart(a: string, b: string): i64 {
+  const [n, m] = [a.length as i64, b.length as i64];
+  const most = n < m ? n : m;
+  let at: i64 = 0;
+  while (at + STRETCH <= most && a.slice(at, at + STRETCH) === b.slice(at, at + STRETCH)) {
+    at += STRETCH;
+  }
+  while (at < most && a.charCodeAt(at) === b.charCodeAt(at)) {
+    at += 1;
+  }
+  return at > 0 && isHigh(a.charCodeAt(at - 1)) ? at - 1 : at;
+}
+
+/** And end with, `most` at most. */
+function sameEnd(a: string, b: string, most: i64): i64 {
+  const [n, m] = [a.length as i64, b.length as i64];
+  let by: i64 = 0;
+  while (
+    by + STRETCH <= most && a.slice(n - by - STRETCH, n - by) === b.slice(m - by - STRETCH, m - by)
+  ) {
+    by += STRETCH;
+  }
+  while (by < most && a.charCodeAt(n - by - 1) === b.charCodeAt(m - by - 1)) {
+    by += 1;
+  }
+  return by > 0 && isLow(a.charCodeAt(n - by)) ? by - 1 : by;
+}
+
+/** The first half of a letter that takes two units, and the second. */
+function isHigh(unit: f64): bool {
+  return unit >= 0xd800 && unit < 0xdc00;
+}
+
+function isLow(unit: f64): bool {
+  return unit >= 0xdc00 && unit < 0xe000;
+}
+
 export class CodeDocument {
   readonly uri: string;
   /** Between its lines when it is saved. In here, and in all places, a newline is one unit. */
@@ -297,15 +338,42 @@ export class CodeDocument {
     this.#tell(change);
   }
 
+  /**
+   * The file was read anew and is `text`: what differs is changed in one step, so carets stay where nothing did, and undo gives the
+   * text that was here. It counts as saved.
+   */
+  reread(text: string): void {
+    const now = this.text;
+    this.#bom = text.startsWith(BOM);
+    this.eol = eolOf(text, this.eol);
+    const next = normal(this.#bom ? text.slice(1) : text);
+    const from = sameStart(now, next);
+    const [n, m] = [(now.length as i64) - from, (next.length as i64) - from];
+    const end = sameEnd(now, next, n < m ? n : m);
+    this.seal();
+    const _ = this.edit([{ from, to: from + n - end, text: next.slice(from, from + m - end) }]);
+    this.markSaved();
+  }
+
+  /** Which text it is: the same number again after an undo. For `markSaved`. */
+  get state(): i64 {
+    return this.#history.mark;
+  }
+
   /** It differs from what was saved last. Undoing back to that makes this false again. */
   get dirty(): bool {
     return this.#saved !== this.#history.mark;
   }
 
-  /** What it is now is saved. */
-  markSaved(): void {
-    this.#saved = this.#history.mark;
+  /** What it is now is saved, or what it was at `state`: it may have been written in since the file was begun. */
+  markSaved(state: i64 = this.#history.mark): void {
+    this.#saved = state;
     this.#history.seal();
+  }
+
+  /** Nothing of it is saved any more: its file is gone. */
+  markLost(): void {
+    this.#saved = -1;
   }
 
   /** Calls `listener` after each change. What it gives takes the listener away. */
