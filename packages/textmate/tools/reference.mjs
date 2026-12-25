@@ -2,7 +2,7 @@
 //   node packages/textmate/tools/reference.mjs <folder with vscode-textmate> <languages.json> <theme.json> <out.json> <file> …
 // What the tests have was made with the files of tests/samples, from the root:
 //   node packages/textmate/tools/reference.mjs <folder> packages/textmate/tests/grammars/languages.json \
-//     packages/textmate/tests/themes/dark_plus.json packages/textmate/tests/fixtures/samples.json packages/textmate/tests/samples/*
+//     packages/textmate/tests/themes/dark_plus.json packages/textmate/tests/fixtures/samples.json packages/textmate/tests/samples/*.txt
 
 import { closeSync, openSync, writeSync } from "node:fs";
 import { dirname, relative } from "node:path";
@@ -14,7 +14,8 @@ const { INITIAL, languages, registry, grammar } = await engine(modules, language
 const made = openSync(out, "w");
 let separator = "[\n";
 for (const file of files) {
-  const scope = scopeFor(languages, file);
+  // The samples end with .txt, so that nothing takes them for code of ours.
+  const scope = scopeFor(languages, file.replace(/\.txt$/, ""));
   const g = scope === null ? null : await grammar(scope);
   if (g === null) {
     console.log(`${file}: no grammar`);

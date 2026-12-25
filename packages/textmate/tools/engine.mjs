@@ -68,12 +68,17 @@ export function readTheme(file) {
   return { name: "theme", settings: plain };
 }
 
-/** `modules` is a folder in which `vscode-textmate` and `vscode-oniguruma` are installed. */
+/**
+ * `modules` is a folder in which `vscode-textmate` and `vscode-oniguruma` are installed. `kind` can be `vscode-textmate/wasm`,
+ * which has all of it in WebAssembly.
+ */
 export async function engine(modules, languagesFile, themePath, kind = "vscode-textmate") {
   const require = createRequire(resolve(modules, "x.js"));
   const languages = JSON.parse(readFileSync(languagesFile, "utf8"));
   const byScope = new Map(languages.map((l) => [l.scope, l]));
-  const { INITIAL, Registry, parseRawGrammar } = require(kind);
+  const { INITIAL, Registry, parseRawGrammar } = kind.endsWith("/wasm")
+    ? await require(kind).loadWASM(readFileSync(require.resolve(kind).replace("main.js", "vscode-textmate.wasm")))
+    : require(kind);
   const oniguruma = require("vscode-oniguruma");
   await oniguruma.loadWASM(readFileSync(require.resolve("vscode-oniguruma/release/onig.wasm")).buffer);
   const registry = new Registry({
