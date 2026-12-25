@@ -17,6 +17,7 @@ Of 45 cases 39 are the same (20 on d68460818), where the function uses the words
 | What | By hand | In Velt | What to write instead |
 |---|---|---|---|
 | `Math.pow` with an odd constant, where the compiler doesn't see that the base is 0 or more | 1 | 5 | `pow` of `velt/gpu` |
+| `Math.pow` with an exponent that isn't constant, the base 0 or more | 1 | 3 | the same |
 | `Math.round` | 1 | 5 | `roundEven`, where a half may go either way |
 | `1.0 / Math.sqrt(x)`, `x >= edge ? 1.0 : 0.0` | 1 | 2 | `inverseSqrt`, `step` |
 | `smoothstep` of a vector written out | 1 | 7 | `v.smoothstep(low, high)` |
