@@ -65,6 +65,7 @@ struct vui_window {
   // Full screen: is it, should it be, is it on its way; `hide`: off the screen once it is out.
   int full, want_full, changing, hide;
   int frame_asked, watched; // window.c `late`
+  int unseen; // its last frame came without the display: the display's next one is given, asked for or not
   double asked_at;
   // Down, as the program was told: keys by the OS's code, mouse buttons by number.
   uint8_t keys[VUI_KEYS], buttons[VUI_BUTTONS];
