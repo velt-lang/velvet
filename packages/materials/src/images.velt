@@ -24,7 +24,7 @@ import { Rock, rock, rockAt, RockOptions } from "./rock";
 import { boardAt, Wood, wood, WoodOptions } from "./wood";
 
 export type ImageOptions = {
-  /** How many pixels the images are wide and high (1024). Three images with their smaller sizes: 16 MB, and at 512 4 MB. */
+  /** How many pixels the images are wide and high (1024). Three images with their smaller sizes: 16 MB, and at 512 4 MB; 4096 at most. */
   pixels?: i32;
   /**
    * How many metres they show (1), and then again from the beginning. Seen from far that shows: what helps is a larger piece, two
@@ -33,7 +33,13 @@ export type ImageOptions = {
   across?: f64;
 };
 
-/** A material's images on the graphics card. Whoever made them disposes of them, when no material has them any longer. */
+/**
+ * A material's images on the graphics card. Whoever made them disposes of them, when no material has them any longer. Each ask makes
+ * new ones: many rocks have one material, and share its images.
+ *
+ * They go with a lost graphics card. Once there is another (`Material.imagesLost`) make them again, and `set` them all at once:
+ * `material.set(rockImages(options).material)`.
+ */
 export class MaterialImages {
   /** The colour. */
   readonly map: Texture;
@@ -46,24 +52,8 @@ export class MaterialImages {
   readonly deep: f64;
 
   /** (`woodImages` and the others make them.) */
-  constructor(size: i32, across: f64, deep: f64, name: string) {
-    if (size < 1 || size > 8192) {
-      throw new RangeError(
-        `materials: images of ${name} ${size} pixels wide: 1 to 8192 can be made`,
-      );
-    }
-    const use = TextureUse.Target | TextureUse.Sampled | TextureUse.Read;
-    const one = (format: i32): Texture => Texture.make({
-      name,
-      width: size,
-      height: size,
-      format,
-      use,
-      mips: 0,
-    });
-    this.map = one(Format.Rgba8Srgb);
-    this.normalMap = one(Format.Rgba8);
-    this.surfaceMap = one(Format.Rgba8);
+  constructor(textures: readonly Texture[], across: f64, deep: f64) {
+    [this.map, this.normalMap, this.surfaceMap] = [textures[0], textures[1], textures[2]];
     this.across = across;
     this.deep = deep;
   }
@@ -102,7 +92,7 @@ function painted(m: Made, deep: f32): Painted {
   const n = vec3f(-m.slope.x, -m.slope.y, 1.0).normalize() * 0.5 + 0.5;
   return {
     color: vec4f(m.color, 1.0),
-    normal: vec4f(n, 1.0 + m.height / deep),
+    normal: vec4f(n, deep > 0.0 ? 1.0 + m.height / deep : 1.0),
     surface: vec4f(m.occlusion, m.roughness, 0.0, 1.0),
   };
 }
@@ -143,7 +133,10 @@ const BARK: GpuCode<typeof barkPixel> = gpuCode(barkPixel);
 const ROCK: GpuCode<typeof rockPixel> = gpuCode(rockPixel);
 const MOSS: GpuCode<typeof mossPixel> = gpuCode(mossPixel);
 
-/** Images as `o` says; `draw` draws one pass, for which it gets how many metres a pixel has. */
+/** As many as one draw may have: twice as wide, rock would keep a slow card longer than Windows lets it, which then takes it away. */
+const MOST: i32 = 4096;
+
+/** Images as `o` says; `draw` draws one pass, for which it gets how many metres a pixel has. When that throws nothing is left. */
 function drawn(
   name: string,
   o: ImageOptions,
@@ -153,20 +146,36 @@ function drawn(
   const size = o.pixels ?? 1024;
   const across = o.across ?? 1.0;
   const metres = sizeOf(name, "across", across);
-  const images = new MaterialImages(size, across, deep as f64, name);
-  const all = [images.map, images.normalMap, images.surfaceMap];
-  const views = all.map((texture) => texture.view({ mip: 0 }));
-  const pass = new Pass({
-    targets: views.map((texture) => ({ texture })),
-    name: `materials/${name}`,
-  });
-  draw(pass, metres / (size as f32));
-  pass.end();
-  for (const [i, t] of all.entries()) {
-    views[i].dispose();
-    generateMips(t);
+  if (size < 1 || size > MOST) {
+    throw new RangeError(
+      `materials: images of ${name} ${size} pixels wide: 1 to ${MOST} can be made`,
+    );
   }
-  return images;
+  const use = TextureUse.Target | TextureUse.Sampled | TextureUse.Read;
+  const [all, views]: [Texture[], Texture[]] = [[], []];
+  try {
+    for (const { format } of HOW.targets ?? []) {
+      const texture = Texture.make({ name, width: size, height: size, format, use, mips: 0 });
+      all.push(texture);
+      views.push(texture.view({ mip: 0 }));
+    }
+    const pass = new Pass({
+      targets: views.map((texture) => ({ texture })),
+      name: `materials/${name}`,
+    });
+    try {
+      draw(pass, metres / (size as f32));
+    } finally {
+      pass.end();
+    }
+    all.forEach((t) => generateMips(t));
+    return new MaterialImages(all, across, deep as f64);
+  } catch (e) {
+    all.forEach((t) => t.dispose());
+    throw e;
+  } finally {
+    views.forEach((v) => v.dispose());
+  }
 }
 
 /** Makes the shaders of all of them without keeping the thread: those that come after it wait for nothing. */
@@ -178,49 +187,48 @@ export async function prepareImages(): Promise<void> {
 
 /**
  * Boards side by side, along `v`: `new Material({ ...woodImages({ ring: 0.005 }).material })`. As all images they are recorded like
- * a pass, so no other may be open, and are there with the next picture. The first of a kind waits for its shader (`prepareImages`).
+ * a pass, and are there with the next picture. The first of a kind waits for its shader (`prepareImages`).
+ * Not to be called within a pass: it throws, and that one ends too.
  */
 export function woodImages(o: WoodOptions & ImageOptions = {}): MaterialImages {
   const my = wood(o, o.across ?? 1.0);
   const deep = boardAt(MIDDLE, 1.0, my).deep;
   const pixels = new GpuPixels(WOOD, HOW);
-  const images = drawn("wood", o, deep, (pass, step) => pixels.draw(pass, [my, step, deep]));
-  pixels.dispose();
-  return images;
+  try {
+    return drawn("wood", o, deep, (pass, step) => pixels.draw(pass, [my, step, deep]));
+  } finally {
+    pixels.dispose();
+  }
 }
 
 /** Bark, along `v`. */
 export function barkImages(o: BarkOptions & ImageOptions = {}): MaterialImages {
   const my = bark(o, o.across ?? 1.0);
   const pixels = new GpuPixels(BARK, HOW);
-  const images = drawn(
-    "bark",
-    o,
-    my.depth,
-    (pass, step) => pixels.draw(pass, [my, step, my.depth]),
-  );
-  pixels.dispose();
-  return images;
+  try {
+    return drawn("bark", o, my.depth, (pass, step) => pixels.draw(pass, [my, step, my.depth]));
+  } finally {
+    pixels.dispose();
+  }
 }
 
 export function rockImages(o: RockOptions & ImageOptions = {}): MaterialImages {
   const my = rock(o, o.across ?? 1.0);
   const deep = rockAt(MIDDLE, 1.0, my).deep;
   const pixels = new GpuPixels(ROCK, HOW);
-  const images = drawn("rock", o, deep, (pass, step) => pixels.draw(pass, [my, step, deep]));
-  pixels.dispose();
-  return images;
+  try {
+    return drawn("rock", o, deep, (pass, step) => pixels.draw(pass, [my, step, deep]));
+  } finally {
+    pixels.dispose();
+  }
 }
 
 export function mossImages(o: MossOptions & ImageOptions = {}): MaterialImages {
   const my = moss(o, o.across ?? 1.0);
   const pixels = new GpuPixels(MOSS, HOW);
-  const images = drawn(
-    "moss",
-    o,
-    my.depth,
-    (pass, step) => pixels.draw(pass, [my, step, my.depth]),
-  );
-  pixels.dispose();
-  return images;
+  try {
+    return drawn("moss", o, my.depth, (pass, step) => pixels.draw(pass, [my, step, my.depth]));
+  } finally {
+    pixels.dispose();
+  }
 }

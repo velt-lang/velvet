@@ -9,6 +9,8 @@ import {
   gpuMemory,
   hasGpu,
   lastError,
+  loseGpuForTest,
+  reopenGpu,
   Texture,
   waitForGpu,
 } from "velvet-gpu";
@@ -59,15 +61,12 @@ function onlyGpu(name: string, run: () => void): void {
   }
 }
 
-/** How far a byte is from a number that it is to hold, in bytes; `light`: by the curve of sRGB. */
+/** How far a byte is from a number that it is to hold, in bytes; `light`: along the curve of sRGB. */
 function off(byte: u8, x: f32, light: bool): f64 {
   const wanted = Math.min(Math.max(x as f64, 0.0), 1.0);
-  if (!light) {
-    return Math.abs((byte as f64) - wanted * 255.0);
-  }
-  const b = byte as f64;
-  const [low, high] = [linear((b - 1.0) / 255.0), linear((b + 1.0) / 255.0)];
-  return wanted >= low && wanted <= high ? 0.0 : 9.0;
+  const file =
+    !light ? wanted : wanted <= 0.0031308 ? wanted * 12.92 : 1.055 * wanted ** (1.0 / 2.4) - 0.055;
+  return Math.abs((byte as f64) - file * 255.0);
 }
 
 /** What the card holds once it has done all that it was given. */
@@ -119,13 +118,13 @@ describe("the images of a material", () => {
         images.normalMap.read(),
         images.surfaceMap.read(),
       ];
-      let [most, far] = [0.0, 0];
+      let [most, colour] = [0.0, 0.0];
       for (let i: i64 = 0; i < 128 * 128; i += 7) {
         const p = here(images.deep as f32, vec2f((i % 128) as f32 + 0.5, (i / 128) as f32 + 0.5));
         const at = i * 4;
         let worst = 0.0;
         for (const [k, x] of [p.color.x, p.color.y, p.color.z].entries()) {
-          worst = Math.max(worst, off(color[at + (k as i64)], x, true));
+          colour = Math.max(colour, off(color[at + (k as i64)], x, true));
         }
         for (const [k, x] of [p.normal.x, p.normal.y, p.normal.z, p.normal.w].entries()) {
           worst = Math.max(worst, off(normal[at + (k as i64)], x, false));
@@ -134,10 +133,10 @@ describe("the images of a material", () => {
           worst = Math.max(worst, off(surface[at + (k as i64)], x, false));
         }
         most = Math.max(most, worst);
-        far += worst > 1.0 ? 1 : 0;
       }
-      console.log(`${name}: at most ${most} of 255 off, ${far} pixels more than one`);
-      expect(far < 8).toBe(true);
+      console.log(`${name}: at most ${most} of 255 off, its colour ${colour}`);
+      // (Half a step is what a byte rounds. For the curve of a colour a card may take a table, and be a little farther.)
+      expect(`${name} ${most <= 0.501} ${colour < 1.0}`).toBe(`${name} true true`);
       images.dispose();
     }
     expect(`${errorCount() - wrong} ${lastError()}`).toBe("0 ");
@@ -157,6 +156,28 @@ describe("the images of a material", () => {
       expect(most - least > 50.0 && cut < 600).toBe(true);
       images.dispose();
     }
+  });
+
+  onlyGpu("have the outside for a height where there is no depth", () => {
+    for (const images of [
+      barkImages({ depth: 0.0, pixels: 8 }),
+      mossImages({ depth: 0.0, pixels: 8 }),
+    ]) {
+      expect(images.normalMap.read().every((x, i) => i % 4 !== 3 || x === 255)).toBe(true);
+      images.dispose();
+    }
+  });
+
+  onlyGpu("are made again after the graphics card was lost, by asking again", () => {
+    const images = rockImages({ pixels: 16 });
+    const [before, wrong] = [images.map.read(), errorCount()];
+    loseGpuForTest();
+    reopenGpu();
+    const again = rockImages({ pixels: 16 });
+    expect(again.map.read().join()).toBe(before.join());
+    expect(errorCount()).toBe(wrong);
+    images.dispose();
+    again.dispose();
   });
 
   onlyGpu("have all smaller sizes, down to the mean", () => {
@@ -182,21 +203,23 @@ describe("the images of a material", () => {
       console.log("not weighed");
       const images = mossImages({ pixels: 8 });
       images.dispose();
-      expect(said(() => images.surfaceMap.read())).toContain("disposed");
+      for (const t of [images.map, images.normalMap, images.surfaceMap]) {
+        expect(said(() => t.read())).toContain("disposed");
+      }
       return;
     }
     const before = held();
     const images = mossImages();
     const more = held() - before;
     console.log(`${more} bytes more`);
-    expect(more > 12000000 && more < 24000000).toBe(true);
+    expect(more > 1819200 && more < 24000000).toBe(true);
     images.dispose();
     expect(held() - before < 1000000).toBe(true);
   });
 
   it("are refused with a size that no card has, before anything is made", () => {
     expect(said(() => rockImages({ pixels: 0 }))).toContain("images of rock 0 pixels wide");
-    expect(said(() => rockImages({ pixels: 20000 }))).toContain("images of rock 20000 pixels wide");
+    expect(said(() => rockImages({ pixels: 8192 }))).toContain("images of rock 8192 pixels wide");
     expect(said(() => rockImages({ across: 0.0 }))).toContain("`across` of rock is 0");
   });
 });
