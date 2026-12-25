@@ -1,0 +1,120 @@
+// scene3d (internal): what the pipelines of surfaces, and of their shadows, are made of; and `Surfaces`, those of each kind.
+
+import { Blend, Compare, Cull, Format, Pipeline, PipelineOptions } from "velvet-gpu";
+import { Camera } from "./camera";
+import { Look, shaderIn, used } from "./material";
+import { castsOwn, shaderAt } from "./own";
+import { Pipelines, Recipe } from "./pipelines";
+import { casterShader, plainShader, surfaceShader } from "./shader";
+import { World } from "./world";
+
+/**
+ * What all surfaces of a picture have in their shader besides their own `Look` (bits). A picture without any of it is
+ * drawn by the shaders that it would have if there were none of these: who doesn't use them pays nothing.
+ */
+export const Kind = {
+  /** A light that throws shadows has a size: their edges are wide or narrow. */
+  SoftShadows: 1 as i64,
+  /** Corners and creases get less of the light from all around. */
+  Occlusion: 2 as i64,
+};
+
+/** The kind that `world` is drawn with, after its `update`, as `camera` sees it. */
+export function kindOf(world: World, _camera: Camera | null): i64 {
+  return world.throwers.soft ? Kind.SoftShadows : 0;
+}
+
+/** The pipelines of surfaces: for each kind those that its pictures needed. */
+export class Surfaces {
+  readonly #samples: i32;
+  #kinds: Map<i64, Pipelines> = new Map<i64, Pipelines>();
+
+  constructor(samples: i32) {
+    this.#samples = samples;
+  }
+
+  of(kind: i64): Pipelines {
+    const have = this.#kinds.get(kind);
+    if (have !== undefined) {
+      return have;
+    }
+    const samples = this.#samples;
+    const made = new Pipelines((look: i64) => surfaceOf(look, samples, kind));
+    this.#kinds.set(kind, made);
+    return made;
+  }
+
+  /**
+   * What stands in for one of another kind until it is made: that of no kind, if there is one, or else that for soft
+   * shadows, which draws sharp ones rightly too. So when a light gets a size while a game runs, or the last one with a
+   * size goes, nothing is left out. (Not any kind: others may need what such a picture doesn't have.)
+   */
+  standIn(look: i64): Pipeline | null {
+    const none = this.#kinds.get(0)?.ready(look) ?? null;
+    return none ?? this.#kinds.get(Kind.SoftShadows)?.ready(look) ?? null;
+  }
+
+  /** `Pipelines.held`, of all kinds. */
+  get held(): i64 {
+    let sum: i64 = 0;
+    for (const p of this.#kinds.values()) {
+      sum += p.held;
+    }
+    return sum;
+  }
+}
+
+function surfaceOptions(look: i64, samples: i32): PipelineOptions {
+  const through = (look & Look.Blend) !== 0;
+  const mirrored = (look & Look.Mirrored) !== 0;
+  return {
+    format: Format.Rgba16f,
+    blend: (look & Look.Adds) !== 0 ? Blend.Add : through ? Blend.Over : Blend.None,
+    depthFormat: Format.Depth32f,
+    depthCompare: Compare.Greater,
+    depthWrite: !through,
+    cull: (look & Look.BothSides) !== 0 ? Cull.None : mirrored ? Cull.Front : Cull.Back,
+    samples,
+    name: "scene3d/surface",
+  };
+}
+
+/** `kind`: of `Kind`. */
+export function surfaceOf(look: i64, samples: i32, kind: i64): Recipe {
+  return {
+    shader: surfaceShader(used(look), samples, kind),
+    options: surfaceOptions(look, samples),
+  };
+}
+
+/** What stands in for a surface whose own shader isn't ready. */
+export function plainOf(look: i64, samples: i32): Recipe {
+  const shader = plainShader((look & Look.Bones) !== 0);
+  return { shader, options: surfaceOptions(Look.BothSides, samples) };
+}
+
+/** Makes one beside the thread. */
+export function aside(recipe: Recipe): Promise<Pipeline> {
+  return Pipeline.renderAsync(recipe.shader, recipe.options);
+}
+
+/** What draws a shadow map: the same for all kinds of materials but those with holes. Bones bend shadows too. */
+export function casterLook(look: i64): i64 {
+  const holes = (look & Look.Holes) !== 0;
+  const shader = shaderAt(shaderIn(look));
+  const own = shader !== null && castsOwn(shader, holes) ? ~(Look.Own - 1) : 0;
+  return look & (own | (holes ? Look.Holes | Look.Maps | Look.Bones : Look.Bones));
+}
+
+export function casterOf(look: i64): Recipe {
+  const holes = (look & Look.Holes) !== 0;
+  const options: PipelineOptions = {
+    format: Format.None,
+    fragment: holes ? "fs" : undefined,
+    depthFormat: Format.Depth32f,
+    depthCompare: Compare.Greater,
+    depthWrite: true,
+    name: "scene3d/shadow",
+  };
+  return { shader: casterShader(used(look)), options };
+}
