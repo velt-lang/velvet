@@ -27,10 +27,28 @@ const LEVEL_COLOURS = {
   light: ["#316bcd", "#cd9731", "#cd3131", "#800080"],
 };
 
+/** `#rgb` as `#RRGGBB`, without an alpha that says nothing, as VS Code writes colours before vscode-textmate sees them. */
+function normalised(colour) {
+  if (typeof colour !== "string" || !/^#([0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(colour)) {
+    return undefined;
+  }
+  const long = colour.length < 6 ? "#" + [...colour.slice(1)].map((c) => c + c).join("") : colour;
+  return long.toUpperCase().replace(/^(#.{6})FF$/, "$1");
+}
+
+/** Dark or light: what the file says, else how bright its background is. */
+function isLightTheme(type, background) {
+  if (type !== undefined) {
+    return type === "light";
+  }
+  const [r, g, b] = [1, 3, 5].map((i) => parseInt((normalised(background) ?? "#000000").slice(i, i + 2), 16));
+  return r * 0.299 + g * 0.587 + b * 0.114 > 127;
+}
+
 /** A theme as VS Code gives it to vscode-textmate: rules without a scope are left out for the editor's own colours. */
 export function readTheme(file) {
   const { type, colors, rules } = themeFile(file);
-  const isLight = type === "light";
+  const isLight = isLightTheme(type, colors["editor.background"]);
   const settings = [{
     settings: {
       foreground: colors["editor.foreground"] ?? (isLight ? "#333333" : "#BBBBBB"),
@@ -43,7 +61,11 @@ export function readTheme(file) {
       settings.push({ scope: `token.${l}-token`, settings: { foreground } });
     });
   }
-  return { name: "theme", settings };
+  const plain = settings.map((r) => {
+    const { fontStyle, foreground, background } = r.settings;
+    return { ...r, settings: { fontStyle, foreground: normalised(foreground), background: normalised(background) } };
+  });
+  return { name: "theme", settings: plain };
 }
 
 /** `modules` is a folder in which `vscode-textmate` and `vscode-oniguruma` are installed. */
