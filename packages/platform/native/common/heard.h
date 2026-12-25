@@ -48,7 +48,7 @@ enum { HEARD_ROLES(HEARD_ROLE) HEARD_ROLE_COUNT };
 // Those that without a label are called what the text in them says. Not a combobox: that is what is chosen.
 #define HEARD_NAMED_BY_TEXT(X) \
   X(button) X(cell) X(checkbox) X(columnheader) X(gridcell) X(heading) X(link) X(menuitem) X(menuitemcheckbox) \
-  X(menuitemradio) X(option) X(radio) X(rowheader) X(switch) X(tab) X(tooltip) X(treeitem)
+  X(menuitemradio) X(option) X(radio) X(row) X(rowheader) X(switch) X(tab) X(tooltip) X(treeitem)
 
 // The bits of `parts`, and what each part is. They follow the node in this order.
 enum {
