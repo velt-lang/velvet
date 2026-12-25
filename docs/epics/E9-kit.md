@@ -231,8 +231,10 @@ set, and rows that say the same share one style. What one costs beside the `<vie
 | `Row` with a `style` | 72,100, the `<view>` 50,100 | 52,100, the `<view>` 30,300 | 4 |
 | `Spacer` | 36,700, the `<view>` 26,200 | 20,000, the `<view>` 19,700 | none |
 
-A `Row` with a `style` puts the two into one at each render. Where thousands are drawn, write a `<view>` with one constant
-style instead.
+A `style` that never changes belongs outside the render, a constant beside the component: `const WIDE: Style = { … }` and
+`<Row style={WIDE}>`. The kit keeps what comes of its own style and such a one (`over.velt`). One written in the render is
+another object each time, and the two are put into one anew. 1,000 of each rendered again (release, Linux): `Row` 4.1 ms with
+a constant and 8.0 with a written one, `Button` 11.9 and 21.8.
 
 ### 2a: `Input`, `Textarea`, `NumberInput`, `Field`
 
