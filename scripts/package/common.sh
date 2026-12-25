@@ -18,6 +18,7 @@ part() { printf '\n%s\n%s\n\n' "$(printf '=%.0s' {1..80})" "$1"; }
 licences() {
   local texts=$root/scripts/package/licences has made
   has=$(cat "$source/third_party/bin/VERSION")
+  has=${has%-small-blocks} # (Our build of it holds the same crates: docs/wgpu-native.md.)
   made=$(sed -n '1s/^wgpu-native \([^,]*\),.*/\1/p' "$texts/wgpu-native.txt")
   [ "$has" = "$made" ] || { echo "package: the licences are those of wgpu-native $made, and $has goes along: run scripts/package/licences.py" >&2; exit 1; }
   {
