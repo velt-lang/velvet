@@ -69,6 +69,10 @@ Costly, and decided for the whole program, so a package's own tests may not show
   a program of its own, debug and Cranelift, 0 by LLVM; the first form 200 in a program with core, debug. One variable
   in it, `[x, 1.0]`, or `i64` numbers, `[0 as i64, 1 as i64]`: 0. In code that runs in each picture or with each move of
   the pointer: a line for each.
+- **`options: Options = {}` is a new object for each call that gives none**, and a pair from a function that a lock's `with` runs,
+  `const [a, b] = q.with((q) => […])`, is a new list. By itself a small program takes nothing for the first and a block for the
+  second; with a `Stage` in it, as in every app, a block and two, also by LLVM. In what runs in each picture or for each event: a
+  constant that is only read, and a number (`scene.velt`, `inbox.velt`).
 - **`Math.hypot(x, y)`, and each function with a rest that is empty**: once two objects anywhere in the program share one
   `f64[]`, 100 in 100 calls, debug, and 0 without that, in a program of its own; `velt build --emit vir` shows the empty
   rest go to the heap. By LLVM 0 there, but 100 in a program with core, why is open. core has `lengthOf(x, y)`; elsewhere
