@@ -1,0 +1,268 @@
+// saltlight (internal): `Errands`, where people go next: one of the places where one stays for a while, or an end of the
+// streets; on a way on which they don't meet somebody who looks like them. Some are thought of, a little in each
+// step, or one in which somebody wants to know would take several times as long as the others.
+
+import { Vec3, vec3 } from "velvet-math";
+import { Finder, Ground, Way } from "velvet-ways";
+import { Chance, long } from "./chance";
+import { Does, Goer } from "./goer";
+import { Person } from "./life";
+import { Spot, SPOTS } from "./spots";
+import { KERB } from "./street";
+
+/** The streets' ends, where one comes about again. */
+const ENDS: readonly Vec3[] = [
+  vec3(4.4, KERB, -78.0),
+  vec3(-4.4, KERB, -78.0),
+  vec3(33.0, KERB, -4.75),
+  vec3(-33.0, KERB, -4.75),
+  vec3(33.0, KERB, 4.75),
+  vec3(-33.0, KERB, 4.75),
+  vec3(4.4, KERB, 21.0),
+  vec3(-4.4, KERB, 21.0),
+];
+/** So often one stops somewhere on the way, and how far one goes for that. */
+const STOPS = 0.85;
+const NEAR = 30.0;
+/** From so far away one comes straight at what one wants to see. */
+const BEFORE = 1.1;
+/** So near to the eye nobody stops: one would see the inside of a head. */
+export const EYE = 1.2;
+/** Two who look alike keep so far from each other, in metres; that is looked at for so many seconds from now. */
+const APART = 7.0;
+const FORESEES = 40.0;
+/** So many places they think of, of each kind. */
+const TRIES = 4;
+/** So many stretches (`Finder.go`) one looks at in a step, for a place that is only thought of: a way over the city has some 300. */
+export const LOOKED: i64 = 140;
+const NOWHERE: readonly Vec3[] = [];
+
+export class Errands {
+  readonly #all: readonly Goer[];
+  /** Of each of them those who look alike: who goes, and who stays for good. */
+  readonly #doubles: Goer[][] = [];
+  readonly #fixed: Person[][] = [];
+  readonly #chance: Chance;
+  /** So many stretches the last step looked at. */
+  looked: i64 = 0;
+  readonly #finder: Finder;
+  readonly #way: Way = new Way();
+  /** Who wants to know, from `#head` on, and how likely they want to stop somewhere. */
+  readonly #queue: i64[] = [];
+  readonly #stops: f64[] = [];
+  #head: i64 = 0;
+  /** Of the first of them: how many places were thought of, and the best up to now. */
+  #tried: i64 = 0;
+  #stay: bool = false;
+  #spot: Spot | null = null;
+  #end: Vec3 = ENDS[0];
+  #most: f64 = -1.0;
+  /** The place that is thought of now, whether it is too near, and whether the way there is being looked for. */
+  #maybe: Spot | null = null;
+  #to: Vec3 = ENDS[0];
+  #near: bool = false;
+  #searches: bool = false;
+  /** Those of `SPOTS` that they might go to. */
+  readonly #free: i64[] = [];
+  /** Where nobody is to stop. */
+  #eye: Vec3 | null = null;
+
+  constructor(ground: Ground, all: readonly Goer[], fixed: readonly Person[], chance: Chance) {
+    this.#all = all;
+    this.#finder = new Finder(ground);
+    this.#chance = chance;
+    const alike = (p: Person, q: Person): bool => {
+      return p !== q && p.cast.name !== "" && p.cast.name === q.cast.name;
+    };
+    for (const { person: p } of all) {
+      const mine: Goer[] = [];
+      for (const o of all) {
+        if (alike(p, o.person)) {
+          mine.push(o);
+        }
+      }
+      this.#doubles.push(mine);
+      this.#fixed.push(fixed.filter((q) => alike(p, q)));
+    }
+  }
+
+  /** The `i`th wants to know where to go now; so often (`stops`) to one of the places where one stays. */
+  ask(i: i64, stops: f64 = STOPS): void {
+    const g = this.#all[i];
+    if (!g.asks) {
+      g.asks = true;
+      this.#queue.push(i);
+      this.#stops.push(stops);
+    }
+  }
+
+  /** How many still want to know. */
+  get waiting(): i64 {
+    return (this.#queue.length as i64) - this.#head;
+  }
+
+  /** Thinks on for the first who asks, for as long as looking at `most` stretches takes. `eye`: near that nobody is to stop. */
+  think(eye: Vec3 | null, most: i64 = LOOKED): void {
+    this.#eye = eye;
+    this.looked = 0;
+    if (this.waiting === 0) {
+      return;
+    }
+    const i = this.#queue[this.#head];
+    const g = this.#all[i];
+    if (!this.#searches) {
+      this.#propose(g);
+      this.#searches = true;
+    }
+    if (this.#near) {
+      this.#weigh(g, -0.5);
+      return;
+    }
+    this.looked = this.#finder.go(most);
+    if (!this.#finder.busy) {
+      this.#finder.finish(this.#way);
+      this.#weigh(g, this.#room(i, this.#way.points, 1));
+    }
+  }
+
+  /** Thinks of a place, and begins to look for the way there. */
+  #propose(g: Goer): void {
+    const p = g.person;
+    const c = this.#chance;
+    if (this.#tried === 0) {
+      this.#look(g);
+      this.#stay = c.happens(this.#stops[this.#head]) && this.#free.length > 0;
+      this.#spot = null;
+      this.#most = -1.0;
+    }
+    // When none of the kind they would like leads far enough from their double, one of the other.
+    const one = (this.#stay === this.#tried < TRIES) && this.#free.length > 0;
+    this.#maybe = one ? SPOTS[this.#free[c.below(this.#free.length as i64)]] : null;
+    this.#to = this.#maybe?.at ?? ENDS[c.below(ENDS.length as i64)];
+    this.#near = this.#to.distanceTo(p.at) < 4.0;
+    if (!this.#near) {
+      this.#finder.begin(p.at, this.#to);
+    }
+  }
+
+  /** The place that was thought of keeps them so far from their double: the first counts for which that is enough. */
+  #weigh(g: Goer, room: f64): void {
+    this.#searches = false;
+    if (room > this.#most) {
+      this.#spot = this.#maybe;
+      this.#end = this.#to;
+      this.#most = room;
+    }
+    this.#tried += 1;
+    if (this.#most >= APART || this.#tried >= TRIES * 2) {
+      this.#tried = 0;
+      this.#head += 1;
+      if (this.waiting === 0) {
+        this.#queue.length = 0;
+        this.#stops.length = 0;
+        this.#head = 0;
+      }
+      this.#send(g);
+    }
+  }
+
+  /** Whether nobody is to stop at `at`, as the eye is there. */
+  tooNear(at: Vec3): bool {
+    const eye = this.#eye;
+    return eye !== null && long(eye.x - at.x, eye.z - at.z) < EYE;
+  }
+
+  /** The places that somebody may go to: not far, nobody else's, and not where the eye is. */
+  #look(g: Goer): void {
+    this.#free.length = 0;
+    for (let k: i64 = 0; k < (SPOTS.length as i64); k++) {
+      const s = SPOTS[k];
+      const far = s.at.distanceTo(g.person.at);
+      let free = s !== g.spot && far > 4.0 && far < NEAR && !this.tooNear(s.at);
+      for (let n: i64 = 0; free && n < (this.#all.length as i64); n++) {
+        free = this.#all[n].spot !== s;
+      }
+      if (free) {
+        this.#free.push(k);
+      }
+    }
+  }
+
+  /** What was found is where they go. */
+  #send(g: Goer): void {
+    const c = this.#chance;
+    const spot = this.#spot;
+    g.asks = false;
+    g.spot = spot;
+    g.close = false;
+    g.ends = false;
+    if (spot === null) {
+      // Not all of them to the very same place.
+      g.goal = this.#end + vec3(c.number(-0.6, 0.6), 0.0, c.number(-0.6, 0.6));
+    } else {
+      const { at, yaw } = spot;
+      g.goal = at + vec3(Math.sin(yaw), 0.0, Math.cos(yaw)) * BEFORE;
+    }
+    if (g.does === Does.Stays) {
+      g.does = Does.Walks;
+      g.person.sees = null;
+      g.walker.speed = g.person.cruise;
+      g.mark = g.person.at;
+      g.idle = 0.0;
+    }
+    // (Who waits for the car sets off when it is gone.)
+    if (g.does === Does.Walks) {
+      g.walker.goTo(g.goal);
+    }
+  }
+
+  /** Who will meet somebody who looks alike goes somewhere else. */
+  avoid(i: i64): void {
+    const g = this.#all[i];
+    if (g.does !== Does.Walks || g.close || g.asks || g.walker.state !== "walking") {
+      return;
+    }
+    const room = this.#room(i, g.walker.way.points, g.walker.next);
+    if (room < APART * 0.7 && room < this.#room(i, NOWHERE, 0) - 0.5) {
+      this.ask(i);
+    }
+  }
+
+  /** How near the `i`th comes to one who looks alike when they go along `way`, from its point `next` on, in metres. */
+  #room(i: i64, way: readonly Vec3[], next: i64): f64 {
+    const p = this.#all[i].person;
+    const [doubles, fixed] = [this.#doubles[i], this.#fixed[i]];
+    let room = 1000.0;
+    if (doubles.length === 0 && fixed.length === 0) {
+      return room;
+    }
+    for (let t = 0.0; t <= FORESEES; t += 1.0) {
+      const here = along(p.at, way, next, t * p.cruise);
+      for (let k: i64 = 0; k < (fixed.length as i64); k++) {
+        room = Math.min(room, here.distanceTo(fixed[k].at));
+      }
+      for (let k: i64 = 0; k < (doubles.length as i64); k++) {
+        const o = doubles[k];
+        const q = o.person;
+        const stays = o.does === Does.Stays;
+        const there = stays ? q.at : along(q.at, o.walker.way.points, o.walker.next, t * q.cruise);
+        room = Math.min(room, here.distanceTo(there));
+      }
+    }
+    return room;
+  }
+}
+
+/** The place that is `far` along a way that goes from `at` over its points from `next` on, or its end. */
+function along(at: Vec3, way: readonly Vec3[], next: i64, far: f64): Vec3 {
+  let [left, from] = [far, at];
+  for (let i = next; i < (way.length as i64); i++) {
+    const by = from.distanceTo(way[i]);
+    if (left < by) {
+      return from.lerp(way[i], left / by);
+    }
+    left -= by;
+    from = way[i];
+  }
+  return from;
+}
