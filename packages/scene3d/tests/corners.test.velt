@@ -1,0 +1,348 @@
+// scene3d: ambient occlusion in a picture: what darkens, what is darkened, and what stays as it is.
+
+import { describe, expect, it } from "velt/test";
+import { Texture } from "velvet-gpu";
+import { golden, Picture } from "velvet-golden";
+import {
+  AmbientOcclusion,
+  BLACK,
+  Camera,
+  Color,
+  Geometry,
+  Light,
+  Material,
+  MaterialOptions,
+  Mat4,
+  Object3D,
+  Quat,
+  rgb,
+  Shader,
+  Skin,
+  Sky,
+  ToneMap,
+  Vec3,
+  vec3,
+  World,
+} from "../src/lib";
+import { beside, Canvas, picture, solid } from "./canvas";
+import { pool } from "./pool";
+import { inverses, tube } from "./tube";
+
+/** The same light from all sides. */
+function even(color: Color): Sky {
+  return new Sky({ zenith: color, horizon: color, ground: color });
+}
+
+/** A grey floor under an even sky, and what `add` puts there. */
+function floor(
+  add: (world: World) => void,
+  options: MaterialOptions = {},
+  sky: Color = rgb(0xffffff),
+): World {
+  const world = new World();
+  world.background = BLACK;
+  world.sky = even(sky);
+  const material = new Material({ color: rgb(0x909090), roughness: 1.0, ...options });
+  world.add({ geometry: Geometry.ground(8.0, 8.0), material });
+  add(world);
+  return world;
+}
+
+function eye(on: bool): Camera {
+  return new Camera({
+    position: vec3(0.0, 2.4, 3.2),
+    lookAt: vec3(0.0, 0.2, 0.0),
+    toneMap: ToneMap.None,
+    ambientOcclusion: on ? new AmbientOcclusion() : undefined,
+  });
+}
+
+/** How bright, 0 to 255, `p` is at a place of the world. */
+function at(p: Picture, camera: Camera, place: Vec3): f64 {
+  const [w, h] = [p.width as f64, p.height as f64];
+  const on = (camera.projection(w / h) * camera.view()).transformPoint(place);
+  const [x, y] = [
+    Math.floor((on.x + 1.0) * 0.5 * w) as i64,
+    Math.floor((1.0 - on.y) * 0.5 * h) as i64,
+  ];
+  return p.pixels[(y * p.width + x) * 4 + 1] as f64;
+}
+
+/** A box of a metre that stands on the floor, 1 cm of it. */
+function box(material: Material): (world: World) => void {
+  return (world) => {
+    const _ = world.add({
+      geometry: Geometry.box(1.0, 1.0, 1.0),
+      material,
+      position: vec3(0.0, 0.5, 0.0),
+    });
+  };
+}
+
+const FOOT = vec3(0.0, 0.0, 0.54);
+const AWAY = vec3(0.0, 0.0, 1.4);
+const WHITE = new Material({ color: rgb(0xb0b0b0), roughness: 1.0 });
+
+/** How much darker the floor is before the box with ambient occlusion: 0.8 is a fifth. */
+function left(
+  world: World,
+  place: Vec3 = FOOT,
+  on: Camera = eye(true),
+  off: Camera = eye(false),
+): f64 {
+  const canvas = new Canvas(320, 240);
+  return at(canvas.picture(world, on), on, place) / at(canvas.picture(world, off), off, place);
+}
+
+/** By how many steps of 255 a picture of `world` is another one with it, where it is most. (One is rounding: light is added up in another order.) */
+function most(world: World): f64 {
+  const canvas = new Canvas(160, 120);
+  const [a, b] = [
+    canvas.picture(world, eye(true)).pixels,
+    canvas.picture(world, eye(false)).pixels,
+  ];
+  let most = 0.0;
+  for (let i = 0; i < a.length; i++) {
+    most = Math.max(most, Math.abs((a[i] as f64) - (b[i] as f64)));
+  }
+  return most;
+}
+
+/** A corner with two walls, two balls and a box. */
+function room(): World {
+  return floor(
+    (world) => {
+      const wall = new Material({ color: rgb(0xc8b8a0), roughness: 0.9 });
+      const _ = world.add({
+        geometry: Geometry.box(6.0, 3.0, 0.1),
+        material: wall,
+        position: vec3(0.0, 1.5, -1.0),
+      });
+      const _ = world.add({
+        geometry: Geometry.box(0.1, 3.0, 6.0),
+        material: wall,
+        position: vec3(-1.4, 1.5, 0.0),
+      });
+      const ball = new Material({ color: rgb(0xb03028), roughness: 0.4 });
+      const _ = world.add({
+        geometry: Geometry.sphere(0.35),
+        material: ball,
+        position: vec3(-0.7, 0.35, -0.3),
+      });
+      const metal = new Material({ color: rgb(0xd0d0d8), metalness: 1.0, roughness: 0.1 });
+      const _ = world.add({
+        geometry: Geometry.sphere(0.3),
+        material: metal,
+        position: vec3(0.2, 0.3, 0.3),
+      });
+      const _ = world.add({
+        geometry: Geometry.box(0.7, 0.7, 0.7),
+        material: WHITE,
+        position: vec3(0.9, 0.35, -0.5),
+      });
+    },
+    {},
+    rgb(0xc0c8d8),
+  );
+}
+
+describe("ambient occlusion", () => {
+  it("darkens the floor where a box stands on it, and not away from there", () => {
+    const world = floor(box(WHITE));
+    const [foot, away] = [left(world), left(world, AWAY)];
+    expect(foot < 0.88 && away === 1.0 ? "" : `${foot} ${away}`).toBe("");
+  });
+
+  it("is the same with 1 sample, in a picture with odd sides and without perspective", () => {
+    const world = floor(box(WHITE));
+    const all: f64[] = [];
+    for (const [width, height, samples] of [
+      [640, 480, 4],
+      [640, 480, 1],
+      [637, 479, 4],
+      [321, 243, 1],
+    ] as [i32, i32, i32][]) {
+      const camera = eye(true);
+      all.push(at(new Canvas(width, height, samples).picture(world, camera), camera, FOOT));
+    }
+    const camera = eye(true);
+    camera.height = 3.4;
+    all.push(at(new Canvas(640, 480).picture(world, camera), camera, FOOT));
+    expect(Math.max(...all) - Math.min(...all) <= 8.0 ? "" : all.join(" ")).toBe("");
+  });
+
+  it("leaves the light of the sun, of lamps and of what glows", () => {
+    const add = (world: World): void => {
+      box(new Material({ color: rgb(0x808080), emissive: rgb(0x402000) }))(world);
+      const _ = world.add({
+        light: Light.sun({ intensity: 1.0, shadows: true }),
+        position: vec3(1.0, 2.0, 1.0),
+        lookAt: vec3(0.0, 0.0, 0.0),
+      });
+      const _ = world.add({
+        light: Light.point({ intensity: 3.0 }),
+        position: vec3(-1.0, 1.0, 1.0),
+      });
+    };
+    expect(most(floor(add, {}, BLACK))).toBe(0.0);
+    // (And that a sky would have shown it.)
+    expect(most(floor(add)) > 5.0).toBe(true);
+  });
+
+  it("isn't thrown by what is seen through, nor on it", () => {
+    const glass = new Material({ color: { ...rgb(0x88aacc), a: 0.5 } });
+    expect(most(floor(box(glass))) <= 1.0).toBe(true);
+  });
+
+  it("is thrown by what shows its colour alone, but not on it", () => {
+    const world = floor(box(new Material({ color: rgb(0x808080), unlit: true })));
+    const [foot, side] = [left(world), left(world, vec3(0.0, 0.03, 0.5))];
+    expect(foot < 0.88 && side === 1.0 ? "" : `${foot} ${side}`).toBe("");
+  });
+
+  it("isn't thrown by the back of a surface that isn't seen from there", () => {
+    // A wall before the box's place, that faces away from the camera.
+    const wall = (doubleSided: bool): World => floor((world) => {
+      const material = new Material({ color: rgb(0xb0b0b0), roughness: 1.0, doubleSided });
+      const _ = world.add({
+        geometry: Geometry.plane(2.0, 0.3),
+        material,
+        position: vec3(0.0, 0.15, 0.5),
+        rotation: Quat.fromAxisAngle(vec3(0.0, 1.0, 0.0), Math.PI),
+      });
+    });
+    expect(most(wall(false)) <= 1.0).toBe(true);
+    expect(left(wall(true)) < 0.95).toBe(true);
+  });
+
+  it("goes through holes", () => {
+    const wall = (alpha: i64): World => floor((world) => {
+      const image = solid(200, 200, 200);
+      image.write(0, 0, 1, 1, [200, 200, 200, alpha as u8]);
+      box(new Material({ map: image, alphaTest: 0.5, roughness: 1.0 }))(world);
+    });
+    expect(most(wall(0)) <= 1.0).toBe(true);
+    expect(left(wall(255)) < 0.88).toBe(true);
+  });
+
+  it("goes with what an app's `vertex` and bones do to a shape", () => {
+    const lift = new Shader({
+      name: "lift",
+      values: { by: 0.0 },
+      reach: 4.0,
+      vertex: `fn vertex(v: Vertex, my: Values) -> Vertex {
+        var to = v;
+        to.position.y += my.by;
+        return to;
+      }`,
+    });
+    const moved = (by: f64): f64 => left(
+      floor(box(new Material({ color: rgb(0xb0b0b0), shader: lift, values: { by } }))),
+    );
+    const [stays, gone] = [moved(0.0), moved(3.0)];
+    expect(stays < 0.88 && gone === 1.0 ? "" : `${stays} ${gone}`).toBe("");
+    const arm = (by: f64): f64 => left(
+      floor((world) => {
+        const bones: Object3D[] = [];
+        for (let i = 0; i < 2; i++) {
+          const position = vec3(0.0, i === 0 ? by : 1.0, 0.0);
+          bones.push(world.add({ position, parent: i === 0 ? undefined : bones[0] }));
+        }
+        const geometry = new Geometry(tube(2, 0.5));
+        const _ = world.add({ geometry, material: WHITE, skin: new Skin(bones, inverses(2)) });
+      }),
+    );
+    const [stands, lifted] = [arm(0.0), arm(3.0)];
+    expect(stands < 0.92 && lifted === 1.0 ? "" : `${stands} ${lifted}`).toBe("");
+  });
+
+  it("counts once where a model's image says the same: the darker one", () => {
+    const [half, open] = [solid(128, 0, 0), solid(255, 0, 0)];
+    const foot = (occlusionMap: Texture): f64 => {
+      const [world, camera] = [floor(box(WHITE), { occlusionMap }), eye(true)];
+      return at(new Canvas(320, 240).picture(world, camera), camera, FOOT);
+    };
+    const [camera, plain] = [eye(false), floor(box(WHITE), { occlusionMap: half })];
+    const alone = at(new Canvas(320, 240).picture(plain, camera), camera, FOOT);
+    // (The foot is more than half open.)
+    expect(foot(half)).toBe(alone);
+    expect(foot(open) > alone).toBe(true);
+  });
+
+  it("is gone at once when its strength, its radius or it itself is", () => {
+    const world = floor(box(WHITE));
+    const [canvas, camera] = [new Canvas(160, 120), eye(true)];
+    const on = canvas.picture(world, camera).pixels.join();
+    const off = canvas.picture(world, eye(false)).pixels.join();
+    expect(on !== off).toBe(true);
+    camera.ambientOcclusion = new AmbientOcclusion({ strength: 0.0 });
+    expect(canvas.picture(world, camera).pixels.join() === off).toBe(true);
+    camera.ambientOcclusion = new AmbientOcclusion({ radius: 0.0 });
+    expect(canvas.picture(world, camera).pixels.join() === off).toBe(true);
+    camera.ambientOcclusion = new AmbientOcclusion();
+    expect(canvas.picture(world, camera).pixels.join() === on).toBe(true);
+    camera.ambientOcclusion = null;
+    expect(canvas.picture(world, camera).pixels.join() === off).toBe(true);
+  });
+
+  it("stays the same at each place while the camera moves by parts of a pixel", () => {
+    const [world, canvas] = [room(), new Canvas(400, 400)];
+    const places = [
+      vec3(-1.2, 0.0, 1.0),
+      vec3(0.4, 0.0, -0.8),
+      vec3(-1.35, 0.6, 0.0),
+      vec3(0.0, 0.1, -0.95),
+      vec3(0.2, 0.0, 0.62),
+      vec3(-0.6, 0.0, 0.05),
+    ];
+    const seen = places.map((_): f64[] => []);
+    for (let i = 0; i < 8; i++) {
+      const camera = eye(true);
+      const turn = Quat.fromAxisAngle(vec3(0.6, 0.8, 0.0), (i / 8.0) * (camera.fov / 400.0));
+      camera.rotation = camera.rotation * turn;
+      const p = canvas.picture(world, camera);
+      for (const [k, place] of places.entries()) {
+        seen[k].push(at(p, camera, place));
+      }
+    }
+    const unrest = seen.map((all) => Math.max(...all) - Math.min(...all));
+    expect(Math.max(...unrest) <= 2.0 ? "" : unrest.join(" ")).toBe("");
+  });
+
+  it("goes softly from a place when what darkens it leaves the picture", () => {
+    // The camera looks down, more by a pixel each time: the box goes out at the top, and the place at its foot last.
+    const [world, canvas] = [floor(box(WHITE)), new Canvas(300, 300)];
+    const place = vec3(0.0, 0.0, 0.6);
+    const all: f64[] = [];
+    for (let i = 0; i < 220; i++) {
+      const camera = eye(true);
+      const turn = Quat.fromAxisAngle(
+        vec3(1.0, 0.0, 0.0),
+        -0.2 - (i as f64) * (camera.fov / 300.0),
+      );
+      camera.rotation = camera.rotation * turn;
+      if ((camera.projection(1.0) * camera.view()).transformPoint(place).y > 0.99) {
+        break;
+      }
+      all.push(at(canvas.picture(world, camera), camera, place));
+    }
+    const step = Math.max(...all.slice(1).map((v, i) => Math.abs(v - all[i])));
+    expect(all[0] < 139.0 && all[all.length - 1] > 145.0 && step <= 4.0 ? "" : all.join(" ")).toBe(
+      "",
+    );
+  });
+
+  it("darkens the corner of a room and what stands in it", async () => {
+    const world = room();
+    const all = [false, true].map((on) => picture(world, eye(on), 400, 400));
+    expect(await golden("tests/golden/corners.png", beside(all))).toBe("");
+  });
+
+  it("darkens the gaps of a pool's deck and the feet of its railing", async () => {
+    const { world, camera } = pool();
+    camera.ambientOcclusion = new AmbientOcclusion();
+    expect(await golden("tests/golden/pool-corners.png", picture(world, camera, 720, 450))).toBe(
+      "",
+    );
+  });
+});

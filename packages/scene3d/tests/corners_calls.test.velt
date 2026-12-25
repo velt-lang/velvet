@@ -1,0 +1,149 @@
+// scene3d: what ambient occlusion has the GPU do, without a GPU: two passes more with it, and nothing at all without.
+
+import { setEnv } from "velt/process";
+import { beforeAll, describe, expect, it } from "velt/test";
+import {
+  Format,
+  gpuMemory,
+  pipelinesWaitedFor,
+  takeGpuCalls,
+  Texture,
+  TextureUse,
+  waitForGpu,
+} from "velvet-gpu";
+import {
+  AmbientOcclusion,
+  Camera,
+  Geometry,
+  Material,
+  Renderer,
+  rgb,
+  Sky,
+  vec3,
+  World,
+} from "../src/lib";
+import { Kind } from "../src/kind";
+import { Look } from "../src/material";
+import { surfaceShader } from "../src/shader";
+
+beforeAll(() => {
+  setEnv("VELVET_GPU", "none");
+});
+
+/** Ten boxes and a pane before them. */
+function boxes(sky: bool = true): World {
+  const world = new World();
+  world.sky = sky ? new Sky() : null;
+  const [box, wood] = [Geometry.box(1.0, 1.0, 1.0), new Material({ color: rgb(0xa87c50) })];
+  for (let i: i64 = 0; i < 10; i++) {
+    const _ = world.add({
+      geometry: box,
+      material: wood,
+      position: vec3((i as f64) - 5.0, 0.0, 0.0),
+    });
+  }
+  const glass = new Material({ color: { ...rgb(0x88aacc), a: 0.5 } });
+  const _ = world.add({
+    geometry: Geometry.plane(2.0, 2.0),
+    material: glass,
+    position: vec3(0.0, 0.0, 2.0),
+  });
+  return world;
+}
+
+const eye = (how?: AmbientOcclusion): Camera => new Camera({
+  position: vec3(0.0, 2.0, 9.0),
+  ambientOcclusion: how,
+});
+const target = (): Texture => Texture.create(128, 128, Format.Bgra8, TextureUse.Target);
+
+/** What the GPU is told for a second picture. */
+function told(world: World, camera: Camera): string {
+  const [renderer, into] = [new Renderer(), target()];
+  renderer.render(world, camera, into);
+  takeGpuCalls();
+  renderer.render(world, camera, into);
+  const calls = takeGpuCalls();
+  renderer.dispose();
+  return calls.join("\n");
+}
+
+const LOOKS =
+  [0, Look.Maps, Look.Maps | Look.OpenMap, Look.Holes, Look.Bones, Look.Blend, Look.Unlit] as i64[];
+
+it("has all its shaders after `prepare`, so that no picture waits", async () => {
+  // (The first here: what one test has made is there for the next.)
+  const [renderer, world, camera] = [new Renderer(), boxes(), eye(new AmbientOcclusion())];
+  await renderer.prepare(world, camera);
+  const before = pipelinesWaitedFor();
+  renderer.render(world, camera, target());
+  expect(pipelinesWaitedFor() - before).toBe(0);
+  expect(renderer.held).toBe(0);
+});
+
+describe("a camera without ambient occlusion", () => {
+  it(
+    "has the GPU told the same as if there were none, also with a strength of 0 or without a sky",
+    () => {
+      const plain = told(boxes(), eye());
+      expect(
+        plain.includes("scene3d/world") &&
+          !plain.includes("depth\n") &&
+          !plain.includes("occlusion"),
+      ).toBe(true);
+      expect(told(boxes(), eye(new AmbientOcclusion({ strength: 0.0 })))).toBe(plain);
+      const dark = told(boxes(false), eye());
+      expect(told(boxes(false), eye(new AmbientOcclusion()))).toBe(dark);
+    },
+  );
+
+  it("has nothing of it in its shaders, nor has what is seen through with it", () => {
+    for (const look of LOOKS) {
+      const plain = surfaceShader(look, 4);
+      expect(/openness|OPENNESS|SURROUNDED/.test(plain)).toBe(false);
+      expect(
+        plain.includes(
+          "var light = (s.inside * around + s.share * back) * l.occlusion + l.emissive;",
+        ),
+      ).toBe(true);
+      const through = (look & (Look.Blend | Look.Unlit)) !== 0;
+      expect(surfaceShader(look, 4, Kind.Occlusion) === plain).toBe(through);
+    }
+  });
+});
+
+describe("ambient occlusion", () => {
+  it("takes a pass for the depth, of what isn't seen through, and one to work it out", () => {
+    const passes: string[] = [];
+    for (const call of told(boxes(), eye(new AmbientOcclusion())).split("\n")) {
+      const name = /scene3d\/\w+/.exec(call)?.[0] ?? "";
+      if (name !== "" && /^(pass|compute)/.test(call)) {
+        passes.push(name);
+      } else if (call.startsWith("draw") || call.startsWith("dispatch")) {
+        passes.push(call.split(" ")[0]);
+      }
+    }
+    expect(passes.join(" ")).toBe(
+      "scene3d/depth draw scene3d/occlusion dispatch dispatch scene3d/world draw draw draw scene3d/finish draw",
+    );
+  });
+
+  it("gives its textures back when it isn't used for a while, and with the renderer", () => {
+    const [renderer, into, world, camera] = [new Renderer(), target(), boxes(), eye()];
+    renderer.render(world, camera, into);
+    waitForGpu();
+    const before = gpuMemory();
+    camera.ambientOcclusion = new AmbientOcclusion();
+    renderer.render(world, camera, into);
+    waitForGpu();
+    // Half as wide and high: 4 bytes a pixel of depth, 4 of what was found, 8 of what is read; and its numbers.
+    const more = gpuMemory() - before;
+    expect(more >= 64 * 64 * 16 && more < 64 * 64 * 16 + 1000 ? "" : `${more}`).toBe("");
+    camera.ambientOcclusion = null;
+    for (let i = 0; i < 70; i++) {
+      renderer.render(world, camera, into);
+    }
+    waitForGpu();
+    expect(gpuMemory() - before).toBe(0);
+  });
+});

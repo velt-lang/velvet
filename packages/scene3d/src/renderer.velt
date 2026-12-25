@@ -24,16 +24,18 @@ import { Glare, levelsOf, prepareBloom } from "./bloom";
 import { Camera } from "./camera";
 import { linear, within } from "./color";
 import { Drawn, Sight } from "./drawn";
-import { Chain, Effect } from "./effect";
+import { Chain } from "./effect";
+import { ENLARGE_SHADER } from "./enlarge";
 import { Kept } from "./kept";
+import { isOccluded, Kind } from "./kind";
 import { DRAW, DrawList } from "./list";
 import { Look, shaderIn } from "./material";
+import { AmbientOcclusion, Occlusion, prepareOcclusion } from "./occlusion";
 import { shaderAt } from "./own";
 import { Memory } from "./memory";
 import { Pipelines } from "./pipelines";
 import {
   drawnPart,
-  ENLARGE_SHADER,
   finishShader,
   ownGroupOf,
   resolveShader,
@@ -43,11 +45,21 @@ import {
 } from "./shader";
 import { ShadowMap } from "./shadows";
 import { Page } from "./store";
-import { aside, casterLook, casterOf, kindOf, plainOf, surfaceOf, Surfaces } from "./surfaces";
+import {
+  aside,
+  casterLook,
+  casterOf,
+  depthLook,
+  depthOf,
+  kindOf,
+  plainOf,
+  surfaceOf,
+  Surfaces,
+} from "./surfaces";
+import { enlargeOptions, finishOptions, Stage } from "./stage";
 import { prepareSurroundings } from "./surroundings";
-import { Uniforms } from "./uniforms";
 import { View } from "./view";
-import { Object3D, World } from "./world";
+import { World } from "./world";
 
 /** The side of the table of `split_at`. */
 const SPLIT: i32 = 64;
@@ -55,8 +67,6 @@ const SPLIT: i32 = 64;
 const EMPTY: Clear = { r: 0.0, g: 0.0, b: 0.0, a: 0.0 };
 /** Pictures between two looks for what is no longer used. */
 const SWEEP: i64 = 16;
-/** Pictures without bloom until its textures go. */
-const IDLE: i64 = 60;
 
 /** What to do with an object whose shader isn't there yet: making one can take longer than a picture. */
 export const Unready = {
@@ -102,123 +112,6 @@ export type Stats = {
   waiting: i64;
 };
 
-/** A finished picture smaller than its target. */
-class Small {
-  readonly texture: Texture;
-  readonly pipeline: Pipeline;
-  readonly bindings: Bindings;
-
-  constructor(width: i32, height: i32, format: i32) {
-    const use = TextureUse.Target | TextureUse.Sampled;
-    this.texture = Texture.create(width, height, format, use);
-    this.pipeline = Pipeline.render(ENLARGE_SHADER, enlargeOptions(format));
-    this.bindings = this.pipeline.bind(0, [this.texture]);
-  }
-
-  dispose(): void {
-    this.bindings.dispose();
-    this.texture.dispose();
-  }
-}
-
-/** Stages made in this program. */
-let stagesEver: i64 = 0;
-
-/** What a picture of one size is made in. */
-class Stage {
-  readonly read: bool;
-  /** Its own for good. */
-  readonly number: i64;
-  /** Of effects, made so far. */
-  chainsMade: i64 = 0;
-  readonly light: Texture;
-  readonly depth: Texture;
-  readonly uniforms: Uniforms = new Uniforms(16);
-  readonly bindings: Bindings;
-  #glare: Glare | null = null;
-  #small: Small | null = null;
-  readonly #chains: Kept<Chain> = new Kept<Chain>((c) => c.dispose());
-
-  /** `read`: something reads its depth. */
-  constructor(width: i32, height: i32, samples: i32, finish: Pipeline, read: bool) {
-    const use = TextureUse.Target;
-    this.read = read;
-    stagesEver += 1;
-    this.number = stagesEver;
-    this.light = Texture.create(width, height, Format.Rgba16f, use | TextureUse.Sampled, samples);
-    const deep = read ? use | TextureUse.Sampled : use;
-    this.depth = Texture.create(width, height, Format.Depth32f, deep, samples);
-    this.bindings = finish.bind(0, [this.uniforms.buffer, this.light]);
-  }
-
-  /** What bloom takes, made when it is first asked for. */
-  glare(samples: i32, format: i32): Glare {
-    const have = this.#glare;
-    if (have !== null) {
-      return have;
-    }
-    const made = new Glare(this.light, this.uniforms.buffer, samples, finishOptions(format));
-    this.#glare = made;
-    return made;
-  }
-
-  /** What the app's `effects` run in, for a target of `format`; null without any. */
-  chain(effects: readonly Effect[], samples: i32, format: i32): Chain | null {
-    if (effects.length === 0) {
-      return null;
-    }
-    // (Cameras with one size of picture may each have others.)
-    const all = this.#chains;
-    for (let i: i64 = 0; i < all.length; i++) {
-      if (all.at(i).is(effects)) {
-        return all.use(i);
-      }
-    }
-    this.chainsMade += 1;
-    return all.add(new Chain(effects, this.light, samples, this.uniforms, finishOptions(format)));
-  }
-
-  /** Lets go of what was not used for long. */
-  sweep(): void {
-    this.#chains.sweep();
-  }
-
-  /** What the picture is before it is enlarged, made when it is first asked for. */
-  small(format: i32): Small {
-    const have = this.#small;
-    if (have !== null) {
-      return have;
-    }
-    const made = new Small(this.light.width, this.light.height, format);
-    this.#small = made;
-    return made;
-  }
-
-  /** A picture without bloom. */
-  plain(): void {
-    const g = this.#glare;
-    if (g !== null) {
-      g.idle += 1;
-      if (g.idle > IDLE) {
-        g.dispose();
-        this.#glare = null;
-      }
-    }
-  }
-
-  dispose(): void {
-    this.#glare?.dispose();
-    this.#glare = null;
-    this.#small?.dispose();
-    this.#small = null;
-    this.#chains.dispose();
-    this.bindings.dispose();
-    this.uniforms.dispose();
-    this.light.dispose();
-    this.depth.dispose();
-  }
-}
-
 /** What it has on a GPU; a new one when the GPU was lost. */
 class Kit {
   readonly device: i32 = gpuGeneration();
@@ -228,6 +121,7 @@ class Kit {
   readonly sky: Pipeline;
   readonly surfaces: Surfaces;
   readonly casters: Pipelines = new Pipelines(casterOf);
+  readonly depths: Pipelines = new Pipelines(depthOf);
   readonly plain: Pipelines;
   readonly views: Kept<View> = new Kept<View>((v: View) => v.dispose());
   readonly stages: Kept<Stage> = new Kept<Stage>((s: Stage) => s.dispose());
@@ -261,14 +155,6 @@ function lastShader(samples: i32, linear: bool): string {
   return linear ? resolveShader(samples, false) : finishShader(samples, false);
 }
 
-function finishOptions(format: i32): PipelineOptions {
-  return { format, blend: Blend.None, name: "scene3d/finish" };
-}
-
-function enlargeOptions(format: i32): PipelineOptions {
-  return { format, blend: Blend.None, name: "scene3d/enlarge" };
-}
-
 function skyOptions(samples: i32): PipelineOptions {
   return {
     format: Format.Rgba16f,
@@ -286,6 +172,15 @@ function longest(m: Mat4): f64 {
   const most = Math.max(x.x * x.x + x.y * x.y + x.z * x.z, y.x * y.x + y.y * y.y + y.z * y.z);
   return Math.sqrt(Math.max(most, z.x * z.x + z.y * z.y + z.z * z.z));
 }
+
+/** What `#plan` gets draw calls ready for. */
+const For = {
+  Picture: 0 as i32,
+  /** How far away things are from a light, */
+  Shadow: 1 as i32,
+  /** or from the camera: only what hides what is behind it. */
+  Depth: 2 as i32,
+};
 
 /** What `#plan` got ready. */
 struct Plan {
@@ -364,7 +259,7 @@ export class Renderer {
   /** Shaders for whose making `render` kept the thread since it has this device (tests). */
   get held(): i64 {
     const kit = this.#kit;
-    return kit === null ? 0 : kit.surfaces.held + kit.casters.held;
+    return kit === null ? 0 : kit.surfaces.held + kit.casters.held + kit.depths.held;
   }
 
   /**
@@ -464,14 +359,16 @@ export class Renderer {
         this.#shade(kit, map, world, memory);
       }
     }
-    const pipelines = kit.surfaces.of(kindOf(world, camera));
-    const plan = this.#plan(kit, world, view.list, memory, view, pipelines);
+    const kind = kindOf(world, camera);
+    const how = (kind & Kind.Occlusion) !== 0 ? camera.ambientOcclusion : null;
+    const deep = this.#occlude(kit, stage, view, world, memory, how, camera.height === null);
+    const plan = this.#plan(kit, world, view.list, memory, view, For.Picture, kind);
     this.stats.draws = plan.steps;
     this.stats.triangles = plan.triangles;
     this.stats.objects = view.list.count;
     this.#draw(kit, stage, chain, glare, view, sky !== null, target, plan);
     // (By itself: `velt check` of all of heapcount says else that the sum may replace `stats`.)
-    const all = memory.sent + view.sent - sent + more;
+    const all = memory.sent + view.sent - sent + more + deep;
     this.stats.sent = all;
     this.stats.searched = view.filled !== filled;
     memory.sweep(world);
@@ -485,7 +382,7 @@ export class Renderer {
   /**
    * Makes the shaders that `world`, as it is now, is drawn with, without keeping the thread: after it the
    * first picture is not late. It is no use to a world whose materials come later: then call it again.
-   * `camera`: one that has bloom.
+   * `camera`: one that has bloom or ambient occlusion.
    */
   async prepare(world: World, camera?: Camera): Promise<void> {
     openGpu();
@@ -496,12 +393,16 @@ export class Renderer {
     world.update();
     const [format, samples] = [this.#format, this.#samples];
     const kind = kindOf(world, camera ?? null);
-    const [looks, casters] = [new Set<i64>(), new Set<i64>()];
+    const [looks, casters, depths] = [new Set<i64>(), new Set<i64>(), new Set<i64>()];
+    const occlusion = (kind & Kind.Occlusion) !== 0;
     for (const b of world.batches.order) {
       const look = world.batches.look[b];
       looks.add(look);
       if (world.hasShadows && (look & Look.Blend) === 0) {
         casters.add(casterLook(look));
+      }
+      if (occlusion && (look & Look.Blend) === 0) {
+        depths.add(depthLook(look));
       }
     }
     // All are asked for at once, so that they are made beside each other. A pipeline is made once for the program:
@@ -514,6 +415,8 @@ export class Renderer {
     await Promise.all([
       ...[...looks].map((l) => aside(surfaceOf(l, samples, kind))),
       ...[...casters].map((l) => aside(casterOf(l))),
+      ...[...depths].map((l) => aside(depthOf(l))),
+      ...(occlusion ? prepareOcclusion() : []),
       ...plain.map((l) => aside(plainOf(l, samples))),
       ...(world.sky === null ? [] : prepareSurroundings()),
       Pipeline.renderAsync(lastShader(samples, this.#linear), finishOptions(format)),
@@ -529,6 +432,7 @@ export class Renderer {
     await Promise.all([
       ...[...looks].map((l) => kit.surfaces.of(kind).prepare(l)),
       ...[...casters].map((l) => kit.casters.prepare(l)),
+      ...[...depths].map((l) => kit.depths.prepare(l)),
       ...plain.map((l) => kit.plain.prepare(l)),
     ]);
   }
@@ -674,14 +578,39 @@ export class Renderer {
       return;
     }
     const waiting = this.stats.waiting;
-    const casters = kit.casters;
-    const { steps } = this.#plan(kit, world, map.list, memory, map, casters);
+    const { steps } = this.#plan(kit, world, map.list, memory, map, For.Shadow);
     const pass = this.#begin({ name: "scene3d/shadow", depth, clearDepth: 0.0 });
     this.#run(pass, this.#steps, 0, steps);
     pass.end();
     // Something isn't in it yet: again next time.
     map.due = this.stats.waiting !== waiting;
     this.stats.shadows += 1;
+  }
+
+  /** Works out how open all places of the picture are, if `how` is there; gives how many bytes it sent. */
+  #occlude(
+    kit: Kit,
+    stage: Stage,
+    view: View,
+    world: World,
+    memory: Memory,
+    how: AmbientOcclusion | null,
+    perspective: bool,
+  ): i64 {
+    if (how === null) {
+      stage.open();
+      view.opens(null);
+      return 0;
+    }
+    const occlusion = stage.occlusion();
+    const sent = occlusion.send(how, view.lens, perspective);
+    const { steps } = this.#plan(kit, world, view.list, memory, view, For.Depth);
+    const pass = this.#begin({ name: "scene3d/depth", depth: occlusion.depth, clearDepth: 0.0 });
+    this.#run(pass, this.#steps, 0, steps);
+    pass.end();
+    occlusion.run();
+    view.opens(occlusion.open);
+    return sent;
   }
 
   /**
@@ -693,21 +622,28 @@ export class Renderer {
     list: DrawList,
     memory: Memory,
     seenBy: View | ShadowMap,
-    pipelines: Pipelines,
+    goal: i32,
+    kind: i64 = 0,
   ): Plan {
     const steps = this.#steps;
     const [batches, draws] = [world.batches, list.draws];
     let [n, solid, triangles]: [i64, i64, i64] = [0, 0, 0];
     const wait = this.#unready === Unready.Wait;
-    for (let i: i64 = 0; i < (draws.length as i64); i += DRAW) {
+    const pipelines =
+      goal === For.Picture ? kit.surfaces.of(kind) : goal === For.Depth ? kit.depths : kit.casters;
+    // What is seen through hides nothing: it comes last, and isn't in the depth.
+    const end = goal === For.Depth ? list.solid * DRAW : draws.length as i64;
+    for (let i: i64 = 0; i < end; i += DRAW) {
       const [b, first, count] = [draws[i], draws[i + 1], draws[i + 2]];
       const geometry = world.geometries.items[batches.geometry[b]];
       if (geometry === null) {
         continue;
       }
       const look = batches.look[b];
-      const caster = seenBy instanceof ShadowMap;
-      const drawn = caster ? casterLook(look) : look;
+      // (Only its depth is drawn, be it for a light or for the camera.)
+      const caster = goal !== For.Picture;
+      const drawn =
+        goal === For.Picture ? look : goal === For.Depth ? depthLook(look) : casterLook(look);
       let pipeline = pipelines.get(drawn, wait);
       let plain = false;
       if (pipeline === null) {
@@ -728,9 +664,18 @@ export class Renderer {
       const frame =
         seenBy instanceof ShadowMap
           ? seenBy.bindings(pipeline, memory, holes, bent)
-          : plain
-            ? seenBy.plainly(pipeline, memory, bent)
-            : seenBy.bindings(pipeline, memory, kit.split, kit.smoothly, bent);
+          : caster
+            ? seenBy.deep(pipeline, memory, holes, bent)
+            : plain
+              ? seenBy.plainly(pipeline, memory, bent)
+              : seenBy.bindings(
+                pipeline,
+                memory,
+                kit.split,
+                kit.smoothly,
+                bent,
+                isOccluded(look, kind),
+              );
       const corners = spot.page.bindings(pipeline, bent);
       const images =
         material === null || !mapped ? null : memory.images(material, pipeline, caster);
