@@ -1,0 +1,175 @@
+// code: `diffTexts` and `diffDocuments`, what changed from one text to another, for a person to read.
+//
+// First the lines are laid side by side, then each stretch that differs is compared letter by letter, and both are made to
+// read well. The steps and their rules are those of VS Code's "advanced" algorithm (its defaultLinesDiffComputer, MIT), so the
+// result looks as people know it. Nothing is kept from one call to the next: it can run on any thread.
+
+import { Range } from "../text/change";
+import { CodeDocument } from "../text/document";
+import { aligned } from "./align";
+import { Budget } from "./budget";
+import { Exact } from "./exact";
+import { Diff, DiffHunk, DiffPart, hunksOf } from "./hunks";
+import { Extent, Letters, partOf } from "./letters";
+import { Lines } from "./lines";
+import { numberLines } from "./numbers";
+import { settled } from "./shift";
+import { shortest } from "./shortest";
+import { Span } from "./spans";
+import { tidied, withoutShortLines } from "./tidy";
+
+export type DiffOptions = {
+  /** Lines that differ only in the white space at their start and their end are the same. */
+  ignoreSpace?: bool;
+  /** After so many milliseconds it gives a coarser answer: 5000 when left out, 0 for never. */
+  time?: f64;
+};
+
+const TIME = 5000.0;
+
+/** Two stretches with fewer letters than this together are compared pair by pair, as VS Code does. */
+const SHORT: i64 = 500;
+
+/**
+ * What to change in `original` to get `modified`. A newline is "\n" and nothing else, as in a `CodeDocument`. With `ignoreSpace`
+ * the lines outside of all hunks may differ in the white space around them.
+ */
+export function diffTexts(original: string, modified: string, options: DiffOptions = {}): Diff {
+  return compared(
+    original,
+    modified,
+    options.ignoreSpace ?? false,
+    new Budget(options.time ?? TIME),
+  );
+}
+
+/**
+ * The same for two documents as they are now. For a comparison on another thread take their `text`s there: a document may
+ * change meanwhile.
+ */
+export function diffDocuments(
+  original: CodeDocument,
+  modified: CodeDocument,
+  options: DiffOptions = {},
+): Diff {
+  return diffTexts(original.text, modified.text, options);
+}
+
+/** (Internal: tests bring their own budget.) */
+export function compared(
+  original: string,
+  modified: string,
+  ignoreSpace: bool,
+  budget: Budget,
+): Diff {
+  if (original === modified) {
+    return { hunks: [], coarse: false };
+  }
+  const [a, b] = [new Lines(original), new Lines(modified)];
+  const numbers = numberLines(a, b);
+  if (isEmpty(a) || isEmpty(b)) {
+    // No line of a text stands beside the only one of an empty text, not even an empty one.
+    const same = a.count === b.count && a.elements[0] === b.elements[0];
+    return { hunks: same && ignoreSpace ? [] : [whole(a, b)], coarse: false };
+  }
+  const parts = new Comparison(a, b, ignoreSpace, budget).run(numbers);
+  return { hunks: hunksOf(parts, a, b), coarse: budget.spent };
+}
+
+class Comparison {
+  readonly #a: Lines;
+  readonly #b: Lines;
+  readonly #ignoreSpace: bool;
+  readonly #budget: Budget;
+  readonly #exact: Exact = new Exact();
+  readonly #parts: DiffPart[] = [];
+
+  constructor(a: Lines, b: Lines, ignoreSpace: bool, budget: Budget) {
+    this.#a = a;
+    this.#b = b;
+    this.#ignoreSpace = ignoreSpace;
+    this.#budget = budget;
+  }
+
+  run(numbers: i64): DiffPart[] {
+    const [a, b] = [this.#a, this.#b];
+    const spans = withoutShortLines(a, settled(a, b, aligned(a, b, numbers, this.#budget)));
+    let old: i64 = 0;
+    let now: i64 = 0;
+    for (const s of spans) {
+      this.#spaces(old, now, s.oldFrom - old);
+      this.#letters(s);
+      old = s.oldTo;
+      now = s.newTo;
+    }
+    this.#spaces(old, now, a.count - old);
+    return this.#parts;
+  }
+
+  /** Of `count` lines that stand side by side, those that differ in the white space around them. */
+  #spaces(old: i64, now: i64, count: i64): void {
+    if (this.#ignoreSpace) {
+      return;
+    }
+    for (let i: i64 = 0; i < count; i++) {
+      const [x, y] = [old + i, now + i];
+      if (!this.#a.sameAs(x, this.#b, y)) {
+        this.#letters({ oldFrom: x, oldTo: x + 1, newFrom: y, newTo: y + 1 });
+      }
+    }
+  }
+
+  /** Compares the letters of lines that differ. */
+  #letters(lines: Span): void {
+    const [before, after] = this.#extents(lines);
+    const a = new Letters(this.#a, before, this.#ignoreSpace);
+    const b = new Letters(this.#b, after, this.#ignoreSpace);
+    const [x, y] = [a.elements, b.elements];
+    const spans =
+      a.length + b.length < SHORT
+        ? this.#exact.compare(x, 0, a.length, y, 0, b.length, this.#budget, (_, _2) => 1.0)
+        : shortest(x, 0, a.length, y, 0, b.length, this.#budget);
+    for (const s of tidied(a, b, settled(a, b, spans))) {
+      this.#parts.push(partOf(a, b, s));
+    }
+  }
+
+  /** Lines with their newlines: those after them, or, where the texts end, those before them. */
+  #extents(s: Span): [Extent, Extent] {
+    if (s.oldTo < this.#a.count && s.newTo < this.#b.count) {
+      return [
+        { first: s.oldFrom, fromEnd: false, last: s.oldTo, toStart: true },
+        { first: s.newFrom, fromEnd: false, last: s.newTo, toStart: true },
+      ];
+    }
+    if (s.oldFrom < s.oldTo && s.newFrom < s.newTo) {
+      return [
+        { first: s.oldFrom, fromEnd: false, last: s.oldTo - 1, toStart: false },
+        { first: s.newFrom, fromEnd: false, last: s.newTo - 1, toStart: false },
+      ];
+    }
+    // (There is a line before them: were these the first ones, all of the other text's would be new, and it has at least one.)
+    return [
+      { first: s.oldFrom - 1, fromEnd: true, last: s.oldTo - 1, toStart: false },
+      { first: s.newFrom - 1, fromEnd: true, last: s.newTo - 1, toStart: false },
+    ];
+  }
+}
+
+function isEmpty(lines: Lines): bool {
+  return lines.count === 1 && lines.unitsOf(0) === 0;
+}
+
+/** All of the one became all of the other. */
+function whole(a: Lines, b: Lines): DiffHunk {
+  return {
+    original: { from: 0, to: a.count },
+    modified: { from: 0, to: b.count },
+    parts: [{ original: allOf(a), modified: allOf(b) }],
+  };
+}
+
+function allOf(lines: Lines): Range {
+  const last = lines.count - 1;
+  return { start: { line: 0, column: 0 }, end: { line: last, column: lines.unitsOf(last) } };
+}
