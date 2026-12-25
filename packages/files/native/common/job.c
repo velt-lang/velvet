@@ -26,7 +26,9 @@ vfiles_job *vfiles_begin(const char *path, int64_t at, int64_t count) {
   return job;
 }
 void vfiles_run(vfiles_job *job) {
-  vfiles_file *f = vfiles_open(job->path);
+  int32_t why = VFILES_FAILS;
+  vfiles_file *f = vfiles_open(job->path, &why);
+  job->got = why;
   if (f) {
     const int64_t got = vfiles_read(f, job->at, job->bytes, job->count);
     job->got = got < 0 ? VFILES_FAILS : got;
