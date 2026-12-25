@@ -17,6 +17,12 @@ export function divide(shape: Geometry, side: f64): GeometryData {
   return parts.done();
 }
 
+/**
+ * Far from 0 numbers are coarse, and a middle lies on one of the ends, or nearly: a side is cut only if both parts are
+ * shorter than this much of it, or it would never end.
+ */
+const LESS = 0.75;
+
 class Parts {
   readonly #positions: f32[];
   readonly #normals: f32[] = [];
@@ -119,16 +125,23 @@ class Parts {
     if (have !== undefined) {
       return have;
     }
+    const half = (p + q) * 0.5;
+    const middle = vec3((half.x as f32) as f64, (half.y as f32) as f64, (half.z as f32) as f64);
+    if (Math.max(middle.distanceTo(p), middle.distanceTo(q)) > d.length() * LESS) {
+      return -1;
+    }
     const made = this.#count;
     fitsGpu(made + 1, this.#indices.length as i64);
     this.#middles.set(key, made);
-    push(this.#positions, (p + q) * 0.5);
-    push(this.#normals, at(this.#normals, a, 3) + at(this.#normals, b, 3));
+    push(this.#positions, middle);
+    // (Not made 1 long, here and below: then the next middle would count one of its ends for more than it is.)
+    push(this.#normals, (at(this.#normals, a, 3) + at(this.#normals, b, 3)) * 0.5);
     mean(this.#uvs, a, b, 2);
     mean(this.#colors, a, b, 4);
     if (this.#tangents.length > 0) {
-      push(this.#tangents, at(this.#tangents, a, 4) + at(this.#tangents, b, 4));
-      this.#tangents.push(this.#tangents[a * 4 + 3]);
+      push(this.#tangents, (at(this.#tangents, a, 4) + at(this.#tangents, b, 4)) * 0.5);
+      // (Which side it is on can't be halved: that of the corner that was there first.)
+      this.#tangents.push(this.#tangents[(a < b ? a : b) * 4 + 3]);
     }
     if (this.#joints.length > 0) {
       this.#hang(a, b);
@@ -152,10 +165,15 @@ class Parts {
     }
     // (Those that hold alike by their number, or it would matter which end came first.)
     all.sort((x, y) => (y[1] !== x[1] ? y[1] - x[1] : (x[0] as f64) - (y[0] as f64)));
+    let sum = 0.0;
+    for (let k: i64 = 0; k < 4 && k < (all.length as i64); k++) {
+      sum += all[k][1];
+    }
     for (let k: i64 = 0; k < 4; k++) {
       const [bone, much]: [u32, f64] = k < (all.length as i64) ? all[k] : [0, 0.0];
       this.#joints.push(bone);
-      this.#weights.push(much as f32);
+      // All it hangs on is 1 again, or it would count for less than another corner at the next middle.
+      this.#weights.push((much / sum) as f32);
     }
   }
 
@@ -174,16 +192,19 @@ class Parts {
   }
 }
 
+/** A normal shorter than this is what rounding left of two that face opposite ways: it says nothing. */
+const NO_WAY = 1e-3;
+
 /** How far apart two places of an image are still the same. */
 const SAME = 1e-5;
 
 /**
  * Notes in `packed` which corners have to stay when an image moves the others along their normals: where parts of a
  * shape meet, there are two corners at one place, and if they face different ways or see different places of the image
- * each would go its own way, and a gap open. It is the lowest bit of the normal's second half, so that no corner takes more
- * memory: a direction that is off by a five-hundredth of a degree.
+ * each would go its own way, and a gap open. One that faces no way at all stays too. It is the lowest bit of the normal's
+ * second half, so that no corner takes more memory: a direction that is off by a five-hundredth of a degree.
  */
-export function noteStays(positions: readonly f32[], packed: u32[]): void {
+export function noteStays(positions: readonly f32[], normals: readonly f32[], packed: u32[]): void {
   const count = (positions.length as i64) / 3;
   // The first corner at the same place; and by the first ones, whether all there are alike.
   const first = new Array<i64>(count).fill(-1);
@@ -201,6 +222,7 @@ export function noteStays(positions: readonly f32[], packed: u32[]): void {
       before[i] = last.get(key) ?? -1;
       last.set(key, i);
       first[i] = i;
+      parted[i] = at(normals, i, 3).length() < NO_WAY;
       continue;
     }
     first[i] = f;
