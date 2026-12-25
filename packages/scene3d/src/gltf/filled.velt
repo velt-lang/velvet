@@ -7,8 +7,8 @@ import { Images } from "./pictures";
 
 /** Bytes that are written at a time, but whole rows. */
 const BAND: i64 = 1 << 20;
-/** What making the smaller sizes of an image counts for in a turn, in bytes. */
-const HALVING: i64 = 1 << 18;
+/** What an image counts for in a turn beside its bytes, however small it is. */
+const EACH: i64 = 1 << 16;
 
 /** An image, and whether it is a colour. */
 export type Want = { readonly image: i64; readonly isColor: bool };
@@ -20,6 +20,9 @@ export class Filled {
   readonly #made: Map<string, Texture> = new Map<string, Texture>();
   /** Those with all their pixels. */
   readonly #whole: Set<string> = new Set<string>();
+  /** `aside` was through: what isn't there now has no room. */
+  #tried: bool = false;
+  #over: bool = false;
 
   /** `wanted`: as the file has them. */
   constructor(images: Images, wanted: readonly Want[]) {
@@ -35,51 +38,75 @@ export class Filled {
     return [...this.#made.values()];
   }
 
-  /** Lets go of all. */
+  /** Lets go of all, and makes no more: `aside` ends before its next piece. */
   dispose(): void {
-    for (const t of this.#made.values()) {
-      t.dispose();
+    this.#over = true;
+    for (const [key, t] of this.#made) {
+      // (What is being written is `aside`'s.)
+      if (this.#whole.has(key)) {
+        t.dispose();
+      }
     }
-    this.#made.clear();
-    this.#whole.clear();
   }
 
-  /** The texture of `w`, if it is on the card, all of it. */
-  made(w: Want): Texture | null {
-    return this.#whole.has(keyOf(w)) ? this.#made.get(keyOf(w)) ?? null : null;
+  /** Bytes of pixels in the program's memory. */
+  get kept(): i64 {
+    return this.#images.kept;
   }
 
-  /** The texture of `w`, made now if it isn't there. Null: there is no room for it. `where`: who asks, for an error. */
+  /** The program's memory of the file goes, but for the pixels of what isn't on the card. */
+  leaveFile(): void {
+    this.#images.leaveFile();
+  }
+
+  /**
+   * The texture of `w`; null: there was no room for it. Made now, all of it, if nothing was made `aside`. `where`: who asks, for an
+   * error.
+   */
   get(w: Want, where: string): Texture | null {
-    const have = this.#made.get(keyOf(w));
-    if (have !== undefined) {
-      return have;
+    const key = keyOf(w);
+    const have = this.#whole.has(key) ? this.#made.get(key) : undefined;
+    if (have !== undefined || this.#tried) {
+      return have ?? null;
     }
     const { height } = this.#images.get(w.image, where);
     const made = this.#take(w, where);
     if (made !== null) {
-      this.#write(w, made, 0, height);
-      this.#finish(w, made);
+      try {
+        this.#write(w, made, 0, height);
+        this.#finish(w, made);
+      } catch (e) {
+        this.#drop(w, made);
+        throw e;
+      }
     }
     return made;
   }
 
-  /** Makes all that are wanted and that there is room for, some with each picture. Their pixels are there already. */
-  async aside(): Promise<void> {
+  /**
+   * Makes all that aren't there and that there is room for, some with each picture. Their pixels are there already. `then` is told of
+   * each as soon as it is whole.
+   */
+  async aside(then: (w: Want, t: Texture) => void): Promise<void> {
     for (const w of [...this.#wanted.values()]) {
-      const made = this.#made.has(keyOf(w)) ? null : this.#take(w, "a texture");
+      const made = this.#over || this.#made.has(keyOf(w)) ? null : this.#take(w, "a texture");
       if (made === null) {
         continue;
       }
       try {
         await this.#fill(w, made);
       } catch (e) {
-        // (The card is lost, or the memory of the program's is out: whoever asks again begins anew.)
-        this.#made.delete(keyOf(w));
-        made.dispose();
+        // (The card is lost, say: whoever asks again begins anew with this one.)
+        this.#drop(w, made);
         throw e;
       }
+      if (this.#over) {
+        this.#drop(w, made);
+        return;
+      }
+      then(w, made);
     }
+    this.#tried = true;
   }
 
   async #fill(w: Want, made: Texture): Promise<void> {
@@ -88,10 +115,22 @@ export class Filled {
     for (let y: i64 = 0; y < height; y += rows) {
       const count = rows < height - y ? rows : height - y;
       await turnFor(count * width * 4);
+      if (this.#over) {
+        return;
+      }
       this.#write(w, made, y, count);
     }
-    await turnFor(HALVING);
-    this.#finish(w, made);
+    // The smaller sizes read all of it once more.
+    await turnFor(EACH + width * height * 4);
+    if (!this.#over) {
+      this.#finish(w, made);
+    }
+  }
+
+  #drop(w: Want, made: Texture): void {
+    this.#made.delete(keyOf(w));
+    this.#whole.delete(keyOf(w));
+    made.dispose();
   }
 
   /** Its smaller sizes. */
@@ -99,6 +138,11 @@ export class Filled {
     generateMips(made);
     submit();
     this.#whole.add(keyOf(w));
+    // The pixels aren't needed any more, unless the image is wanted in the other way too.
+    const other = keyOf({ image: w.image, isColor: !w.isColor });
+    if (!this.#wanted.has(other) || this.#whole.has(other)) {
+      this.#images.leave(w.image);
+    }
   }
 
   #take(w: Want, where: string): Texture | null {
