@@ -1,0 +1,270 @@
+// bench/fine_ways: two ways for the card to draw the pieces of fine models that it chose itself, before one of them is built
+// (docs/epics/E27-fine-models.md). 2880 by 1800 pixels, 1 and 4 samples. From the root:
+//   scripts/limit.pl 300 velt run --release --backend cranelift packages/scene3d/bench/fine_ways.velt [squares a side, 708] [pictures, 60]
+//
+//   plain       the same triangles from an index buffer that is there already: what neither way can beat
+//   indices     a compute shader writes an index buffer each picture; an index says its piece and the corner in it
+//   instances   nothing is written; each piece is an instance, and each corner of each triangle is worked out by itself
+//
+// "write": the compute pass, "draw": the pass that draws; best and median, ms. Pieces are what a camera sees of the model within a
+// pixel, and that 2, 4 and 8 times over at different places. Nothing but a normal as a colour is worked out for a pixel.
+
+import { cutBy, FineModel, prepare } from "velvet-fine";
+import {
+  Buffer,
+  BufferUse,
+  Compare,
+  ComputePass,
+  Format,
+  Pass,
+  Pipeline,
+  PipelineOptions,
+  submit,
+  takeGpuTimes,
+  Texture,
+  TextureUse,
+  timeGpu,
+  waitForGpu,
+} from "velvet-gpu";
+import { Camera, vec3 } from "../src/lib";
+import { dentedMesh } from "../tests/dented";
+
+const SIDE = parseInt(process.argv[2] ?? "708") as i64;
+const PICTURES = parseInt(process.argv[3] ?? "60") as i64;
+const WARM: i64 = 5;
+const [WIDTH, HEIGHT]: [i32, i32] = [2880, 1800];
+/** Triangles, and indices, that each piece has room for. */
+const ROOM: i64 = 128;
+
+const TYPES = `
+struct Piece { corner: u32, triangle: u32, triangles: u32, copy: u32 }
+struct Corner { x: f32, y: f32, z: f32, nx: f32, ny: f32, nz: f32, spare_a: f32, spare_b: f32 }`;
+
+const SHOW = `
+struct Lens { to_clip: mat4x4f }
+struct V { @builtin(position) pos: vec4f, @location(0) color: vec3f }
+@group(0) @binding(0) var<uniform> lens: Lens;
+@group(0) @binding(1) var<storage, read> corners: array<Corner>;
+fn shown(c: Corner, copy: u32) -> V {
+  let at = vec3f(c.x + (f32(copy % 3u) - 1.0) * 0.9 * f32(min(copy, 1u)), c.y, c.z - f32(copy / 3u) * 0.9);
+  return V(lens.to_clip * vec4f(at, 1.0), vec3f(c.nx, c.ny, c.nz) * 0.5 + 0.5);
+}
+@fragment fn fs(in: V) -> @location(0) vec4f { return vec4f(normalize(in.color), 1.0); }`;
+
+const PIECES = `
+@group(0) @binding(2) var<storage, read> pieces: array<Piece>;
+@group(0) @binding(3) var<storage, read> own: array<u32>;`;
+
+const PLAIN = `${TYPES}${SHOW}
+@vertex fn vs(@builtin(vertex_index) v: u32) -> V { return shown(corners[v & 0xffffffu], v >> 24u); }`;
+
+const INDICES = `${TYPES}${SHOW}${PIECES}
+@vertex fn vs(@builtin(vertex_index) v: u32) -> V {
+  let piece = pieces[v >> 8u];
+  return shown(corners[own[piece.corner + (v & 255u)]], piece.copy);
+}`;
+
+const INSTANCES = `${TYPES}${SHOW}${PIECES}
+@group(0) @binding(4) var<storage, read> triangles: array<u32>;
+@vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> V {
+  let piece = pieces[i];
+  let t = v / 3u;
+  if (t >= piece.triangles) {
+    return V(vec4f(0.0), vec3f(0.0));
+  }
+  let c = (triangles[piece.triangle + t] >> (v % 3u * 8u)) & 255u;
+  return shown(corners[own[piece.corner + c]], piece.copy);
+}`;
+
+/** One workgroup writes a piece; what it has no triangle for gets three times the same corner. */
+const WRITE = `${TYPES}
+@group(0) @binding(0) var<storage, read> pieces: array<Piece>;
+@group(0) @binding(1) var<storage, read> triangles: array<u32>;
+@group(0) @binding(2) var<storage, read_write> indices: array<u32>;
+@compute @workgroup_size(${ROOM}) fn main(@builtin(workgroup_id) w: vec3u, @builtin(local_invocation_index) t: u32) {
+  let piece = pieces[w.x];
+  let first = w.x << 8u;
+  var three = vec3u(first);
+  if (t < piece.triangles) {
+    let c = triangles[piece.triangle + t];
+    three = first + vec3u(c & 255u, (c >> 8u) & 255u, (c >> 16u) & 255u);
+  }
+  let o = (w.x * ${ROOM}u + t) * 3u;
+  indices[o] = three.x;
+  indices[o + 1u] = three.y;
+  indices[o + 2u] = three.z;
+}`;
+
+function filled(numbers: readonly u32[], use: i32): Buffer {
+  const b = new Buffer((numbers.length as i64) * 4, use);
+  b.writeU32(numbers);
+  return b;
+}
+
+/** The model on the card, and what is chosen of it, `copies` times. */
+class Scene {
+  readonly corners: Buffer;
+  readonly own: Buffer;
+  readonly triangles: Buffer;
+  readonly pieces: Buffer;
+  readonly plain: Buffer;
+  readonly lens: Buffer;
+  readonly many: i64;
+  readonly shown: i64;
+
+  constructor(model: FineModel, chosen: readonly i64[], camera: Camera, copies: i64) {
+    const [firstCorner, firstTriangle]: [i64[], i64[]] = [[], []];
+    const [own, triangles, numbers]: [u32[], u32[], f32[]] = [[], [], []];
+    for (const p of model.pieces) {
+      firstCorner.push(own.length as i64);
+      firstTriangle.push(triangles.length as i64);
+      for (const c of p.corners) {
+        own.push(c);
+      }
+      const t = p.triangles;
+      for (let i: i64 = 0; i < (t.length as i64); i += 3) {
+        triangles.push((t[i] as u32) | ((t[i + 1] as u32) << 8) | ((t[i + 2] as u32) << 16));
+      }
+    }
+    for (let i: i64 = 0; i < (model.positions.length as i64); i += 3) {
+      const [p, n] = [model.positions, model.normals];
+      numbers.push(p[i], p[i + 1], p[i + 2], n[i], n[i + 1], n[i + 2], 0.0, 0.0);
+    }
+    const [pieces, plain]: [u32[], u32[]] = [[], []];
+    for (let copy: i64 = 0; copy < copies; copy++) {
+      for (const i of chosen) {
+        const p = model.pieces[i];
+        const n = (p.triangles.length as i64) / 3;
+        pieces.push(firstCorner[i] as u32, firstTriangle[i] as u32, n as u32, copy as u32);
+        for (const c of p.triangles) {
+          plain.push(p.corners[c] | ((copy as u32) << 24));
+        }
+      }
+    }
+    const { Storage, Index, Uniform } = BufferUse;
+    this.corners = new Buffer((numbers.length as i64) * 4, Storage);
+    this.corners.write(numbers);
+    this.own = filled(own, Storage);
+    this.triangles = filled(triangles, Storage);
+    this.pieces = filled(pieces, Storage);
+    this.plain = filled(plain, Index);
+    this.many = (pieces.length as i64) / 4;
+    this.shown = (plain.length as i64) / 3;
+    const m = camera.projection((WIDTH as f64) / (HEIGHT as f64)) * camera.view();
+    const lens: f32[] = [];
+    for (const c of [m.x, m.y, m.z, m.w]) {
+      lens.push(c.x as f32, c.y as f32, c.z as f32, c.w as f32);
+    }
+    this.lens = new Buffer(64, Uniform);
+    this.lens.write(lens);
+  }
+
+  dispose(): void {
+    for (const b of [this.corners, this.own, this.triangles, this.pieces, this.plain, this.lens]) {
+      b.dispose();
+    }
+  }
+}
+
+/** The last one drawn the plain way, with 1 sample. */
+let picture: u8[] = [];
+
+function figures(times: f64[]): string {
+  if (times.length === 0) {
+    return "-";
+  }
+  const t = times.toSorted((a, b) => a - b);
+  return `${t[0].toFixed(3)} ${t[Math.floor(t.length / 2.0)].toFixed(3)}`;
+}
+
+function options(samples: i32): PipelineOptions {
+  const [depthFormat, depthCompare] = [Format.Depth32f, Compare.Greater];
+  return { format: Format.Rgba16f, depthFormat, depthCompare, depthWrite: true, samples };
+}
+
+/** Draws pictures one of the ways and prints what they took. */
+function measure(way: string, scene: Scene, samples: i32): void {
+  const { lens, corners, pieces, own, triangles, many } = scene;
+  const text = way === "plain" ? PLAIN : way === "indices" ? INDICES : INSTANCES;
+  const draws = Pipeline.render(text, options(samples));
+  const all = way === "plain" ? [lens, corners] : [lens, corners, pieces, own];
+  const bound = draws.bind(0, way === "instances" ? [...all, triangles] : [...all]);
+  const { Storage, Index, Indirect } = BufferUse;
+  const written = new Buffer(way === "indices" ? many * ROOM * 12 : 16, Storage | Index);
+  const writes = Pipeline.compute(WRITE);
+  const job = way === "indices" ? writes.bind(0, [pieces, triangles, written]) : null;
+  // For instances the indices only count: 0, 1, 2 …
+  const counting = filled(Array.from({ length: (ROOM * 3) as number }, (_, i) => i as u32), Index);
+  const [indices, instances] = way === "indices" ? [many * ROOM * 3, 1 as i64] : [ROOM * 3, many];
+  const calls = filled([indices as u32, instances as u32, 0, 0, 0], Indirect);
+  const use = samples === 1 ? TextureUse.Target | TextureUse.Read : TextureUse.Target;
+  const light = Texture.create(WIDTH, HEIGHT, Format.Rgba16f, use, samples);
+  const depth = Texture.create(WIDTH, HEIGHT, Format.Depth32f, TextureUse.Target, samples);
+  const [write, draw]: [f64[], f64[]] = [[], []];
+  const timed = timeGpu(true);
+  for (let i: i64 = 0; i < WARM + PICTURES; i++) {
+    if (job !== null) {
+      const pass = new ComputePass("write");
+      pass.run(writes, [job], many as i32);
+      pass.end();
+    }
+    const clear = { r: 0.0, g: 0.0, b: 0.0, a: 1.0 };
+    const pass = new Pass({ name: "draw", color: light, depth, clear, clearDepth: 0.0 });
+    pass.pipeline(draws);
+    pass.bind(0, bound);
+    if (way === "plain") {
+      pass.indices(scene.plain);
+      pass.drawIndexed((scene.shown * 3) as i32);
+    } else {
+      pass.indices(way === "indices" ? written : counting);
+      pass.drawIndexedIndirect(calls);
+    }
+    pass.end();
+    submit();
+    waitForGpu();
+    for (const t of takeGpuTimes()) {
+      if (i >= WARM && timed) {
+        (t.name === "write" ? write : draw).push(t.ms);
+      }
+    }
+  }
+  timeGpu(false);
+  const size = `${(scene.shown as f64 / 1e6).toFixed(2)} million in ${many} pieces`;
+  console.log(`${size} | ${way.padEnd(9)} | ${samples} | ${figures(write)} | ${figures(draw)}`);
+  if (samples === 1) {
+    // The times say something only if all ways draw the same.
+    const now = light.read();
+    let other: i64 = 0;
+    for (let i: i64 = 0; i < (now.length as i64); i += 8) {
+      other += way !== "plain" && (now[i] !== picture[i] || now[i + 1] !== picture[i + 1]) ? 1 : 0;
+    }
+    if (other > 0) {
+      console.log(`  ANOTHER PICTURE: ${other} pixels differ from plain`);
+    }
+    picture = way === "plain" ? now : picture;
+  }
+  for (const b of [written, counting, calls]) {
+    b.dispose();
+  }
+  light.dispose();
+  depth.dispose();
+}
+
+const model = await prepare(dentedMesh(SIDE));
+const camera = new Camera({ position: vec3(0.0, 2.0, 2.6), lookAt: vec3(0.0, 0.0, 0.0) });
+const pixels = camera.projection(1.6).y.y * (HEIGHT as f64) * 0.5;
+const chosen = cutBy(
+  model,
+  (error, ball) =>
+    error * pixels <= Math.max(camera.position.distanceTo(ball.center()) - ball.r, 0.01),
+);
+console.log("triangles | way | samples | write | draw");
+for (const copies of [1, 2, 4, 8] as i64[]) {
+  const scene = new Scene(model, chosen, camera, copies);
+  for (const samples of [1, 4] as i32[]) {
+    for (const way of ["plain", "indices", "instances"]) {
+      measure(way, scene, samples);
+    }
+  }
+  scene.dispose();
+}
