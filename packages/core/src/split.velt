@@ -1,0 +1,241 @@
+// core: `Border`, the size of an area beside another one, which the pointer and the keys set at the border between the two:
+// what split panes do, without looks.
+
+import { Signal, signal } from "velvet-reactive";
+import { Key, Mods } from "velvet-platform";
+import { UiEvent } from "./event";
+import { Model } from "./model";
+
+/** So many points go with an arrow key, and with Shift. */
+const [STEP, FAR]: [f64, f64] = [10.0, 50.0];
+
+/** How an area lies, and how large it may be, in points. */
+export struct Bounds {
+  readonly min: f64;
+  readonly max: f64;
+  /** What it folds to; null: it doesn't fold. */
+  readonly folded: f64 | null;
+  /** The areas are above each other. */
+  readonly down: bool;
+  /** It is after what takes the room that is left: it grows when its border goes to the left, or up. */
+  readonly after: bool;
+  /** What its size is counted in: 1 for points, or all the room for shares of it. */
+  readonly whole: f64;
+}
+
+/** What it is and what the pointer began with. */
+struct State {
+  readonly size: f64;
+  readonly open: bool;
+}
+
+/** Made in a setup. Size and `open` are kept by the parent in a model each, or here when there is none. */
+export class Border {
+  readonly #size: Signal<f64>;
+  readonly #open: Signal<bool>;
+  readonly #sizeModel: () => Model<f64> | undefined;
+  readonly #openModel: () => Model<bool> | undefined;
+  readonly #bounds: () => Bounds;
+  readonly #sized: (size: f64) => void;
+  readonly #opened: (open: bool) => void;
+  readonly #committed: (size: f64) => void;
+  readonly #held: Signal<bool> = signal(false);
+  #before: State = { size: 0.0, open: true };
+  /** How far the pointer is from where the border would be, along the way it goes. */
+  #grip: f64 = 0.0;
+  /** The most it may grow to until it is let go: what is beside it keeps its least. */
+  #room: f64 = Infinity;
+
+  constructor(
+    size: f64,
+    open: bool,
+    sizeModel: () => Model<f64> | undefined,
+    openModel: () => Model<bool> | undefined,
+    bounds: () => Bounds,
+    sized: (size: f64) => void,
+    opened: (open: bool) => void,
+    committed: (size: f64) => void,
+  ) {
+    this.#size = signal(size);
+    this.#open = signal(open);
+    this.#sizeModel = sizeModel;
+    this.#openModel = openModel;
+    this.#bounds = bounds;
+    this.#sized = sized;
+    this.#opened = opened;
+    this.#committed = committed;
+  }
+
+  /** As the model has it, in what that counts in, whatever it is. */
+  get raw(): f64 {
+    const model = this.#sizeModel();
+    return model === undefined ? this.#size.value : model.value;
+  }
+
+  /** How large it is when it is open, in points. */
+  get size(): f64 {
+    const { min, max, whole } = this.#bounds();
+    return Math.min(Math.max(this.raw * whole, min), max);
+  }
+
+  get open(): bool {
+    if (this.#bounds().folded === null) {
+      return true;
+    }
+    const model = this.#openModel();
+    return model === undefined ? this.#open.value : model.value;
+  }
+
+  set open(next: bool) {
+    if (next === this.open || this.#bounds().folded === null) {
+      return;
+    }
+    const model = this.#openModel();
+    if (model === undefined) {
+      this.#open.value = next;
+    } else {
+      model.value = next;
+    }
+    this.#opened(next);
+  }
+
+  /** How large it is now, in points. */
+  get shown(): f64 {
+    return this.open ? this.size : this.#bounds().folded ?? 0.0;
+  }
+
+  /** The pointer has the border. */
+  get held(): bool {
+    return this.#held.value;
+  }
+
+  #put(raw: f64): void {
+    if (raw === this.raw) {
+      return;
+    }
+    const model = this.#sizeModel();
+    if (model === undefined) {
+      this.#size.value = raw;
+    } else {
+      model.value = raw;
+    }
+    this.#sized(raw);
+  }
+
+  /** To `points`, as far as it goes. `room`: no larger than that, but never below its least for it. */
+  #to(points: f64, room: f64): void {
+    const { min, max, whole } = this.#bounds();
+    const most = Math.max(min, Math.min(max, room));
+    this.#put(Math.min(Math.max(points, min), most) / whole);
+  }
+
+  /** The place of the pointer, more towards where the area grows. */
+  #along(e: UiEvent): f64 {
+    const { down, after } = this.#bounds();
+    const at = down ? e.y : e.x;
+    return after ? -at : at;
+  }
+
+  /** The button went down on the border. `now`: how large the area is laid out, `room`: the most that it can have. */
+  down(e: UiEvent, now: f64, room: f64): void {
+    if (e.button !== 0) {
+      return;
+    }
+    e.capture();
+    this.#before = { size: this.raw, open: this.open };
+    this.#grip = this.#along(e) - now;
+    this.#room = room;
+    this.#held.value = true;
+  }
+
+  move(e: UiEvent): void {
+    if (!this.#held.peek()) {
+      return;
+    }
+    const points = this.#along(e) - this.#grip;
+    const { min, folded } = this.#bounds();
+    if (folded !== null) {
+      // Half way between the two.
+      this.open = points >= (min + folded) / 2.0;
+    }
+    if (this.open) {
+      this.#to(points, this.#room);
+    }
+  }
+
+  /** The button is up again. Escape takes all back. */
+  up(e: UiEvent): void {
+    if (!this.#held.peek()) {
+      return;
+    }
+    this.#held.value = false;
+    const { size, open } = this.#before;
+    if (e.cancelled) {
+      this.open = open;
+      this.#put(size);
+    }
+    this.#commit(size);
+  }
+
+  /** To that size, as the model counts it, at once: two presses give it its first one again. */
+  reset(raw: f64): void {
+    const before = this.raw;
+    this.open = true;
+    this.#put(raw);
+    this.#commit(before);
+  }
+
+  /** The focus is on the border. `now` and `room` as in `down`. */
+  key(e: UiEvent, now: f64, room: f64): void {
+    const { min, max, folded, down, after } = this.#bounds();
+    const before = this.raw;
+    const by = (e.mods & Mods.Shift) !== 0 ? FAR : STEP;
+    const more = after ? -by : by;
+    let to = now;
+    switch (e.key) {
+      case Key.Left:
+      case Key.Right:
+      case Key.Up:
+      case Key.Down: {
+        if ((e.key === Key.Up || e.key === Key.Down) !== down) {
+          return;
+        }
+        to = now + (e.key === Key.Right || e.key === Key.Down ? more : -more);
+        break;
+      }
+      case Key.Home:
+        to = min;
+        break;
+      case Key.End:
+        to = max;
+        break;
+      case Key.Enter:
+        if (folded === null) {
+          return;
+        }
+        e.stop();
+        this.open = !this.open;
+        return;
+      default:
+        return;
+    }
+    e.stop();
+    if (!this.open) {
+      // A folded one is opened by what makes it larger, and stays folded for the rest.
+      if (to <= now) {
+        return;
+      }
+      this.open = true;
+      to = this.size;
+    }
+    this.#to(to, room);
+    this.#commit(before);
+  }
+
+  #commit(before: f64): void {
+    const now = this.raw;
+    if (now !== before) {
+      this.#committed(now);
+    }
+  }
+}

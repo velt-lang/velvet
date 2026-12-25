@@ -1,0 +1,317 @@
+// tune (internal): `Sources`, the files of the app that is tuned: what is written there, and changing one value of it. It changes
+// nothing that it isn't sure of, and says why.
+
+import {
+  copyFileSync,
+  existsSync,
+  readFileBytesSync,
+  readDirEntriesSync,
+  readFileSync,
+  realpathSync,
+  removeSync,
+  renameSync,
+  writeFileSync,
+} from "velt/fs";
+import { apart, unmarked } from "./marks";
+import { Field, isAlone, read, scan, STYLE, Tag } from "./scan";
+
+const SPREAD = `${STYLE}...`;
+const LOST =
+  "The file was changed, and it isn't sure any more which tag this is. Nothing was written.";
+
+/** A file as it was when the copy with the marks was made, but for what was changed here since: by it a mark's number counts. */
+class Known {
+  text: string;
+  tags: Tag[];
+  /** Without its comments and texts. */
+  readonly code: string;
+
+  constructor(text: string) {
+    this.text = text;
+    const { tags, code } = read(text);
+    this.tags = tags;
+    this.code = code;
+  }
+}
+
+export class Sources {
+  readonly #folder: string;
+  readonly #copy: string;
+  readonly #known: Map<string, Known> = new Map<string, Known>();
+  /** What `#find` and `users` found: a value that is written changes nothing of it. */
+  readonly #constants: Map<string, string> = new Map<string, string>();
+  readonly #users: Map<string, string[]> = new Map<string, string[]>();
+
+  /** `folder`: where the app's files are. `copy`: those with the marks, that this program was built from. */
+  constructor(folder: string, copy: string) {
+    this.#folder = folder;
+    this.#copy = copy;
+  }
+
+  #of(file: string): Known | null {
+    const have = this.#known.get(file);
+    if (have !== undefined) {
+      return have;
+    }
+    try {
+      const made = new Known(unmarked(readFileSync(`${this.#copy}/${file}`)));
+      this.#known.set(file, made);
+      return made;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /** The tag with that mark, as it is written; null when that isn't known. */
+  tag(mark: string): Tag | null {
+    const [file, place] = apart(mark);
+    return this.#of(file)?.tags.find((t) => t.place === place) ?? null;
+  }
+
+  #constant(file: string, code: string): string {
+    const key = `${file} ${code}`;
+    const have = this.#constants.get(key);
+    if (have !== undefined) {
+      return have;
+    }
+    const found = this.#find(file, code);
+    this.#constants.set(key, found);
+    return found;
+  }
+
+  /** The mark of the constant that `code` names in `file`: its own, or one that it imports from a file beside it. "": none. */
+  #find(file: string, code: string): string {
+    const own = this.#of(file);
+    if (own === null || !/^[A-Za-z_]\w*$/.test(code)) {
+      return "";
+    }
+    if (own.tags.some((t) => t.place === `=${code}`)) {
+      return `${file}#=${code}`;
+    }
+    if (!isAlone(own.code, code)) {
+      return "";
+    }
+    const folder = file.slice(0, file.lastIndexOf("/") + 1.0);
+    for (const m of own.code.matchAll(/\bimport \{([^}]*)\} from "/g)) {
+      const names = (m[1] ?? "").split(",").map((n) => n.trim());
+      const path = /^\.\/([\w\/-]+)";/.exec(own.text.slice(m.index + m[0].length));
+      const other = `${folder}${path?.[1] ?? ""}.velt`;
+      if (
+        path !== null &&
+        names.includes(code) &&
+        this.#of(other)?.tags.some((t) => t.place === `=${code}`) === true
+      ) {
+        return `${other}#=${code}`;
+      }
+    }
+    return "";
+  }
+
+  /** The marks of the constants whose fields a tag's style has: `style={line}`, `style={{ ...line, gap: 3.0 }}`. */
+  constants(mark: string): string[] {
+    const [file, _] = apart(mark);
+    const all: string[] = [];
+    for (const f of this.tag(mark)?.fields ?? []) {
+      if (f.name === "style" || f.name.startsWith(SPREAD)) {
+        const text = this.text(mark, f);
+        const found = this.#constant(file, text.startsWith("...") ? text.slice(3) : text);
+        if (found !== "") {
+          all.push(found);
+        }
+      }
+    }
+    return all;
+  }
+
+  /** The marks of the tags whose value `name` comes from the constant `mark`. */
+  users(mark: string, name: string): string[] {
+    const have = this.#users.get(`${mark} ${name}`);
+    if (have !== undefined) {
+      return have;
+    }
+    const all: string[] = [];
+    this.#users.set(`${mark} ${name}`, all);
+    for (const file of filesIn(this.#copy, "")) {
+      for (const t of this.#of(file)?.tags ?? []) {
+        const one = `${file}#${t.place}`;
+        if (!t.fields.some((f) => f.name === name) && this.constants(one).includes(mark)) {
+          all.push(one);
+        }
+      }
+    }
+    return all;
+  }
+
+  /** What is written for one of its values. */
+  text(mark: string, field: Field): string {
+    const [file, _] = apart(mark);
+    const { from, to } = field.value.at;
+    return this.#of(file)?.text.slice(from, to) ?? "";
+  }
+
+  /** Which line of its file it begins in. */
+  line(mark: string): i64 {
+    const [file, _] = apart(mark);
+    const [known, tag] = [this.#of(file), this.tag(mark)];
+    return known === null || tag === null
+      ? 0
+      : known.text.slice(0, tag.at.from).split("\n").length as i64;
+  }
+
+  /** Writes `to` where `from` stands as the value `name` of a tag, and nothing else. "" when it did, else why not. */
+  write(mark: string, name: string, from: string, to: string): string {
+    const [file, place] = apart(mark);
+    const known = this.#of(file);
+    if (known === null) {
+      return "Its file isn't known.";
+    }
+    const index = known.tags.findIndex((t) => t.place === place) as i64;
+    if (index < 0) {
+      return "Its tag isn't known.";
+    }
+    const then = change(known.text, known.tags, index, name, from, to);
+    if (then === null) {
+      return "The new value can't be written there as it is.";
+    }
+    try {
+      const path = `${this.#folder}/${file}`;
+      if (!existsSync(path)) {
+        return `There is no ${path}.`;
+      }
+      const real = realpathSync(path);
+      const now = readFileSync(real);
+      if (!sameBytes(readFileBytesSync(real), now)) {
+        return "The file has letters that aren't UTF-8.";
+      }
+      let next: string | null = then;
+      if (now !== known.text) {
+        // Somebody else wrote in it: the tag is where the whole of its old text stands, if that is in one place only; and it was
+        // in no other before, or that one may be the only one left.
+        const { at } = known.tags[index];
+        const old = known.text.slice(at.from, at.to);
+        const tags = scan(now);
+        const found = having(now, tags, old);
+        if (found.length !== 1 || having(known.text, known.tags, old).length !== 1) {
+          return LOST;
+        }
+        // Or its neighbour was changed to look like it: so it is in the same declaration, and when no tag was added or taken
+        // out, it has the same number.
+        const there = tags[found[0]].place;
+        if (there.split(":")[0] !== place.split(":")[0]) {
+          return LOST;
+        }
+        if (tags.length === known.tags.length && there !== place) {
+          return LOST;
+        }
+        next = change(now, tags, found[0], name, from, to);
+      }
+      if (next === null) {
+        return LOST;
+      }
+      // In a copy of the file, which has its rights, and then in its place: nobody ever sees half of it.
+      const aside = `${real}.tune`;
+      copyFileSync(real, aside);
+      writeFileSync(aside, next);
+      if (readFileSync(real) !== now) {
+        removeSync(aside);
+        return "The file was changed just now. Nothing was written.";
+      }
+      renameSync(aside, real);
+      known.text = then;
+      known.tags = scan(then);
+      return "";
+    } catch (e) {
+      return e instanceof Error ? e.message : "It can't be written.";
+    }
+  }
+}
+
+/** Which of `tags` are written as `old`, all of them. */
+function having(text: string, tags: Tag[], old: string): i64[] {
+  const all: i64[] = [];
+  for (let i: i64 = 0; i < tags.length; i++) {
+    if (text.slice(tags[i].at.from, tags[i].at.to) === old) {
+      all.push(i);
+    }
+  }
+  return all;
+}
+
+/** The source files in `folder` and the folders in it, as they are called from there. */
+function filesIn(folder: string, inside: string): string[] {
+  const all: string[] = [];
+  for (const e of readDirEntriesSync(`${folder}/${inside}`)) {
+    if (e.isDirectory()) {
+      all.push(...filesIn(folder, `${inside}${e.name}/`));
+    } else if (e.name.endsWith(".velt")) {
+      all.push(`${inside}${e.name}`);
+    }
+  }
+  return all;
+}
+
+/** Whether `text` written as UTF-8 is `bytes`: else writing it would change more than one means to. */
+function sameBytes(bytes: u8[], text: string): bool {
+  const again = new TextEncoder().encode(text);
+  if (again.length !== bytes.length) {
+    return false;
+  }
+  for (let i: i64 = 0; i < bytes.length; i++) {
+    if (again[i] !== bytes[i]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * `text` with `to` for `from` as the value `name` of its tag `index`. Null when `from` doesn't stand there, or when the
+ * tags of what comes out don't say the same as before but for that one value.
+ */
+export function change(
+  text: string,
+  tags: Tag[],
+  index: i64,
+  name: string,
+  from: string,
+  to: string,
+): string | null {
+  const field = tags[index].fields.find((f) => f.name === name);
+  if (field === undefined || field.value.kind === "other") {
+    return null;
+  }
+  const { at, kind } = field.value;
+  if (text.slice(at.from, at.to) !== from) {
+    return null;
+  }
+  const next = text.slice(0, at.from) + to + text.slice(at.to);
+  let after: Tag[] = [];
+  try {
+    after = scan(next);
+  } catch (_) {
+    return null;
+  }
+  if (after.length !== tags.length) {
+    return null;
+  }
+  for (let i: i64 = 0; i < tags.length; i++) {
+    const [a, b] = [tags[i], after[i]];
+    if (a.name !== b.name || a.place !== b.place || a.fields.length !== b.fields.length) {
+      return null;
+    }
+    for (let k: i64 = 0; k < a.fields.length; k++) {
+      const [x, y] = [a.fields[k], b.fields[k]];
+      const mine = i === index && x === field;
+      const old = mine ? to : text.slice(x.value.at.from, x.value.at.to);
+      // A tag's text may be in another's value, as in `slots={{ … }}`: that one holds it, and is another then.
+      const holds = x.value.at.from <= at.from && x.value.at.to >= at.to && !mine;
+      if (x.name !== y.name || x.value.kind !== y.value.kind || (mine && y.value.kind !== kind)) {
+        return null;
+      }
+      if (!holds && next.slice(y.value.at.from, y.value.at.to) !== old) {
+        return null;
+      }
+    }
+  }
+  return next;
+}

@@ -1,0 +1,159 @@
+// bench/previews: six previews of a page of buttons beside each other, light and dark in three widths: what a picture costs
+// while nothing happens, while something moves in one, and when something changes beside them. From packages/tune:
+//   ../../scripts/limit.pl 60 velt run --release --backend cranelift bench/previews.velt [picture.png]
+// With a name it draws the page into that and measures nothing.
+import { component, DARK, elements, LIGHT, signal, Stage, Style } from "velvet";
+import { Button, Hue, Row, Size, Spinner, Variant } from "velvet-kit";
+import { Format, Texture, TextureUse, waitForGpu } from "velvet-gpu";
+import { encodePng } from "velvet-testkit";
+import { Renderer, WHITE } from "velvet-scene";
+import { writeFileSync } from "velt/fs";
+import { Preview } from "../src/preview";
+import { screens } from "../src/screen";
+
+const HUES: Hue[] = ["primary", "neutral", "info", "success", "warning", "error"];
+const KINDS: Variant[] = ["solid", "soft", "outline", "ghost"];
+const SIZES: Size[] = ["xs", "sm", "md", "lg", "xl"];
+const line: Style = { direction: "row", wrap: true, gap: 12.0, align: "center" };
+
+const moves = signal(false);
+const beside = signal<i64>(0);
+const within = signal<i64>(0);
+
+/** As the gallery's page of `Button`: each colour in each kind, the sizes, those that wait. */
+const Buttons = component<{ first: bool }>(
+  ({ props }) => () => (
+    <view style={{ padding: 20.0, gap: 16.0 }}>
+      <text style={{ fontSize: 24.0, fontWeight: 700 }}>
+        {props.first ? `Button ${within.value}` : "Button"}
+      </text>
+      {KINDS.map((variant) => (
+        <view key={variant} style={line}>
+          {HUES.map((color) => (
+            <Button key={color} variant={variant} color={color}>
+              {color}
+            </Button>
+          ))}
+        </view>
+      ))}
+      <view style={line}>
+        {SIZES.map((size) => (
+          <Button key={size} size={size}>
+            {size}
+          </Button>
+        ))}
+        <Button disabled>disabled</Button>
+        {props.first && moves.value ? <Spinner /> : <view style={{ width: 16.0, height: 16.0 }} />}
+      </view>
+    </view>
+  ),
+);
+
+const WIDTHS: f64[] = [360.0, 720.0, 1200.0];
+
+const Page = component(
+  () => () => (
+    <view style={{ padding: 16.0, gap: 16.0 }}>
+      <text>{`beside them ${beside.value}`}</text>
+      {[LIGHT, DARK].map((theme, i) => (
+        <Row key={theme.name} gap={16.0}>
+          {WIDTHS.map((width) => (
+            <Preview
+              key={`${width}`}
+              width={width}
+              fit={400.0}
+              theme={theme}
+              label={`${theme.name}, ${width}`}
+            >
+              <Buttons first={i === 0 && width === 360.0} />
+            </Preview>
+          ))}
+        </Row>
+      ))}
+    </view>
+  ),
+);
+
+let now = 0.0;
+const target = Texture.create(2560, 1800, Format.Bgra8, TextureUse.Target | TextureUse.Read);
+const renderer = new Renderer(Format.Bgra8);
+const stage = new Stage(1280.0, 900.0, 2.0, () => <Page />);
+stage.clock = () => now;
+
+function drawn(): i64 {
+  return screens.reduce((sum, s) => sum + s.drawn, 0 as i64);
+}
+
+function told(all: f64[]): string {
+  const by = all.toSorted((a, b) => a - b);
+  return `median ${by[by.length >> 1].toFixed(3)}, worst ${by[by.length - 1].toFixed(3)}`;
+}
+
+/**
+ * Two hundred turns of a window's loop with `change` before each. Core's work: bringing up to date, layout, painting, and handing
+ * over what is drawn; the card's: from then until all is drawn.
+ */
+function measure(what: string, change: () => void): void {
+  const [core, card]: f64[][] = [[], []];
+  const [before, painted] = [drawn(), screens.reduce((sum, s) => sum + s.painted, 0 as i64)];
+  let pictures: i64 = 0;
+  for (let i = 0; i < 200; i++) {
+    now += 0.016;
+    change();
+    const start = performance.now();
+    if (stage.update()) {
+      stage.frame();
+      renderer.render(stage.scene, target, WHITE);
+      pictures += 1;
+    }
+    const handed = performance.now();
+    waitForGpu();
+    core.push(handed - start);
+    card.push(performance.now() - handed);
+  }
+  const all = screens.reduce((sum, s) => sum + s.painted, 0 as i64) - painted;
+  console.log(
+    `${what}: core ${told(core)} ms; card ${told(card)} ms; ${pictures} pictures, previews painted ${all}, drawn ${
+      drawn() - before
+    }`,
+  );
+}
+
+for (let i = 0; i < 20; i++) {
+  now += 0.1;
+  if (stage.update()) {
+    stage.frame();
+    renderer.render(stage.scene, target, WHITE);
+  }
+}
+waitForGpu();
+console.log(`${elements.tree.live} elements, ${screens.length} previews`);
+const file = process.argv.length > 2 ? process.argv[2] : undefined;
+if (file !== undefined) {
+  renderer.render(stage.scene, target, WHITE);
+  const pixels = target.read();
+  for (let i: i64 = 0; i < pixels.length; i += 4) {
+    [pixels[i], pixels[i + 2]] = [pixels[i + 2], pixels[i]];
+  }
+  writeFileSync(file, encodePng({ width: 2560, height: 1800, pixels }));
+} else {
+  measure("nothing happens", () => {});
+  moves.value = true;
+  measure("something moves in one", () => {});
+  moves.value = false;
+  for (let i = 0; i < 20; i++) {
+    now += 0.1;
+    if (stage.update()) {
+      stage.frame();
+    }
+  }
+  measure("a text beside them changes", () => {
+    beside.value += 1;
+  });
+  measure("a text in one changes", () => {
+    within.value += 1;
+  });
+}
+stage.dispose();
+renderer.dispose();
+target.dispose();

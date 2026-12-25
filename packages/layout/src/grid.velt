@@ -1,0 +1,368 @@
+// layout (internal): a grid as CSS has it (css-grid-1): lays out a node's children in cells of columns and rows, and
+// its absolute children. The columns are sized first, then the rows by how high everything is in its columns.
+
+import { Extent, placeCells } from "./cells";
+import { place } from "./box";
+import { placeLoose } from "./flex";
+import { collect, LEANS, LOOSE } from "./items";
+import { spread } from "./lines";
+import { NO_BASE } from "./memo";
+import {
+  across,
+  boxParent,
+  clamp,
+  cuts,
+  down,
+  firstBox,
+  leftOf,
+  Measure,
+  nextBox,
+  resolve,
+  topOf,
+} from "./size";
+import { CLOSED, GridStyle, LayoutStyle, ONCE, POINTS } from "./style";
+import {
+  addLanes,
+  areaOf,
+  Axis,
+  firstOf,
+  GIVEN_ROOM,
+  LEAST_ROOM,
+  MOST_ROOM,
+  namedIn,
+  openLanes,
+  sizeLanes,
+  span,
+} from "./tracks";
+import { NONE, Tree } from "./tree";
+import {
+  bringWidths,
+  someUnknown,
+  askNarrow,
+  bringHeights,
+  lineUp,
+  sizeCell,
+  DONE,
+  NOT,
+  TURNING,
+} from "./bring";
+
+/** `justify`: columns by their content take what is left. */
+const STRETCH: i32 = 6;
+
+/** What `flex` does, for a grid. */
+export function grid(
+  t: Tree,
+  id: i32,
+  width: f64,
+  height: f64,
+  whole: f64,
+  min: f64,
+  max: f64,
+  final: bool,
+  measure: Measure,
+): void {
+  t.visits += 1;
+  t.forget(id); // Its children get their places anew.
+  const s = t.style[id];
+  const g = s.grid!;
+  const m = t.memo[id];
+  m.width = -1.0;
+  t.runs += 1;
+  m.run = t.runs;
+  if (height < 0.0) {
+    m.autoWidth = -1.0;
+  }
+  m.lost = m.lost && m.autoWidth >= 0.0;
+  const [padX, padY] = [across(s), down(s)];
+  const innerW = Math.max(0.0, width - padX);
+  const innerH = height >= 0.0 ? Math.max(0.0, height - padY) : -1.0;
+  const least = Math.max(0.0, min - padY);
+  const most = max >= 0.0 ? Math.max(least, max - padY) : -1.0;
+  const from = t.used;
+  const lanes = t.lanesUsed;
+  const found = collect(t, id);
+  const to = t.used;
+
+  // Which cells, then the columns, then how high everything is in them, then the rows.
+  const columnGap = s.columnGap >= 0.0 ? s.columnGap : s.gap;
+  const rowGap = s.rowGap >= 0.0 ? s.rowGap : s.gap;
+  const highest =
+    innerH >= 0.0 && whole >= 0.0
+      ? innerH
+      : most >= 0.0 ? most : inside(s, resolve(s.maxHeight, -1.0));
+  const lowest = Math.max(least, inside(s, resolve(s.minHeight, -1.0)));
+  const columns = namedIn(g.columns, g.manyColumns, innerW, 0.0, columnGap);
+  const rows = namedIn(g.rows, g.manyRows, highest, lowest, rowGap);
+  const all = placeCells(t, g, from, to, columns, rows);
+  const x = columnsOf(t, g, from, to, columns, all, columnGap);
+  const y = rowsOf(t, g, from, to, rows, all, rowGap);
+  const how = innerH >= 0.0 ? GIVEN_ROOM : MOST_ROOM;
+  let tall = 0.0;
+  let turned = false;
+  for (let again = false;; again = true) {
+    // (Grids in rows in grids that each try and fail would lay out what is in them once more for each: only the outermost does.)
+    let hang = bringWidths(t, x, y, again, GIVEN_ROOM, !t.trying, measure);
+    // Each time round some more were asked; mostly nobody is.
+    while (true) {
+      const _ = sizeLanes(t, x, innerW, GIVEN_ROOM, 0.0, -1.0, s.justify === STRETCH);
+      setPlaces(t, x, innerW, s.justify, s.scrollX);
+      const more = someUnknown(t, x) ? askNarrow(t, x, y, again, measure) : DONE;
+      if (more === DONE) {
+        break;
+      }
+      hang = more > hang ? more : hang;
+    }
+    bringHeights(t, x, y, measure);
+    const now = sizeLanes(
+      t,
+      y,
+      again && innerH < 0.0 ? clamp(tall, least, most) : innerH,
+      how,
+      least,
+      most,
+      s.alignContent === 0,
+    );
+    // (Its own height stays that of the first time.)
+    tall = again ? tall : now;
+    setPlaces(
+      t,
+      y,
+      innerH >= 0.0 ? innerH : clamp(tall, least, most),
+      s.alignContent - 1,
+      s.scrollY,
+    );
+    // What is stretched to its rows' height may have another width for it: once more, now that they are known.
+    if (again || hang !== TURNING || tooDeep(t, id)) {
+      turned = hang === TURNING;
+      break;
+    }
+  }
+  const high = innerH >= 0.0 ? innerH : clamp(tall, least, most);
+
+  // Where they go, and in each cell its items.
+  let leans = (found & LEANS) !== 0 || g.manyRows !== ONCE;
+  for (let k = y.first; k < y.end; k++) {
+    const lane = t.lanes[k];
+    const fixed = lane.least === POINTS && lane.most === POINTS && lane.mostSize <= lane.leastSize;
+    leans = leans || !fixed;
+  }
+  let [placed, base, based] = [true, NO_BASE, false];
+  for (let i = from; i < to; i++) {
+    const it = t.items[i];
+    sizeCell(t, it, areaOf(t, x, it), areaOf(t, y, it), measure);
+  }
+  lineUp(t, y, true, measure);
+  let farX = 0.0;
+  let farY = 0.0;
+  let firstRow: i64 = -1;
+  let firstColumn: i64 = 0;
+  for (let i = from; i < to; i++) {
+    const it = t.items[i];
+    const kid = it.id;
+    const ks = t.style[kid];
+    const roomX = areaOf(t, x, it);
+    const roomY = areaOf(t, y, it);
+    const row = t.lanes[firstOf(y, it)];
+    const freeX = roomX - it.before - it.main - it.after;
+    const freeY = roomY - it.over - it.cross - it.under;
+    const left =
+      ks.autoLeft || ks.autoRight
+        ? ks.autoLeft && freeX > 0.0 ? freeX / (ks.autoRight ? 2.0 : 1.0) : 0.0
+        : inCell(it.justify, freeX);
+    const top =
+      ks.autoTop || ks.autoBottom
+        ? ks.autoTop && freeY > 0.0 ? freeY / (ks.autoBottom ? 2.0 : 1.0) : 0.0
+        : it.align === 4 ? row.up - it.up : inCell(it.align, freeY);
+    t.x[kid] = leftOf(s) + t.lanes[firstOf(x, it)].at + it.before + left;
+    t.y[kid] = topOf(s) + row.at + it.over + top;
+    place(t, kid, it.main, it.cross, it.whole, final, measure);
+    const km = t.memo[kid];
+    placed = placed && km.width >= 0.0;
+    leans = leans || km.leans || km.leansHeight;
+    // The baseline of its first row, wherever that is, and there of an item aligned by it.
+    const aligned = it.align === 4;
+    const before = firstRow < 0 || it.row < firstRow;
+    const same = it.row === firstRow;
+    if (before || same && (aligned && !based || aligned === based && it.column < firstColumn)) {
+      base = t.y[kid] + (km.base !== NO_BASE ? km.base : it.cross);
+      based = aligned;
+      firstRow = it.row;
+      firstColumn = it.column;
+    }
+    farX = Math.max(farX, t.x[kid] + it.main);
+    farY = Math.max(farY, t.y[kid] + it.cross);
+  }
+  t.used = from;
+  t.lanesUsed = lanes;
+  m.height = high + padY;
+  m.whole = whole;
+  m.leansHeight = leans;
+  m.content = tall + padY;
+  m.base = base !== NO_BASE && cuts(s) ? Math.min(Math.max(base, 0.0), m.height) : base;
+  if (height < 0.0) {
+    m.autoContent = m.content;
+    m.autoHeight = m.height;
+  }
+  // Its tracks, also those that nobody fills, and what sticks out of them.
+  const right = leftOf(s) + endOf(t, x) + s.paddingRight;
+  const bottom = topOf(s) + endOf(t, y) + s.paddingBottom;
+  t.contentWidth[id] = Math.max(farX, right) + s.borderRight;
+  t.contentHeight[id] = Math.max(farY, bottom) + s.borderBottom;
+  if ((found & LOOSE) !== 0) {
+    placed = placeLoose(t, id, width, m.height, final, measure) && placed;
+  }
+  // How deep the ratios are in it decided something, and no answer of its children says that.
+  m.lost = m.lost || turned;
+  m.width = placed ? width : -1.0;
+}
+
+/** Grids in each other that size their columns twice would do so twice as often with each level: only this many do. */
+const DEEPEST: i32 = 4;
+
+/** There are more grids than that in each other from `id` down to some aspect ratio. */
+function tooDeep(t: Tree, id: i32): bool {
+  return around(t, id) > DEEPEST;
+}
+
+/**
+ * How many grids there are around the aspect ratio in `id` that has most, itself among them; -1: there is no ratio. (By the tree
+ * alone: the same whatever was laid out before. It stops where it knows enough.)
+ */
+function around(t: Tree, id: i32): i32 {
+  let most: i32 = -1;
+  for (let k = firstBox(t, id); k !== NONE && most < DEEPEST; k = nextBox(t, id, k)) {
+    const own: i32 = t.style[k].aspect > 0.0 ? 0 : -1;
+    const n = t.measured[k] ? own : around(t, k);
+    most = n > most ? n : most;
+    most = own > most ? own : most;
+  }
+  return most >= 0 && t.style[id].grid !== null ? most + 1 : most;
+}
+
+/** What the columns of the grid `id` take together, given as much room as they like (`most`) or as little as they can do with. */
+export function gridWidth(
+  t: Tree,
+  id: i32,
+  most: bool,
+  within: f64,
+  room: f64,
+  measure: Measure,
+): f64 {
+  const s = t.style[id];
+  const g = s.grid!;
+  const from = t.used;
+  const lanes = t.lanesUsed;
+  const _ = collect(t, id);
+  const to = t.used;
+  const columnGap = s.columnGap >= 0.0 ? s.columnGap : s.gap;
+  const rowGap = s.rowGap >= 0.0 ? s.rowGap : s.gap;
+  const [wideMost, wideLeast] = [resolve(s.maxWidth, room), resolve(s.minWidth, room)];
+  const roomX = wideMost >= 0.0 ? Math.max(0.0, wideMost - across(s)) : -1.0;
+  // (`within` may be no more than what its content needed: how high it may get says more.)
+  const limit = s.height.unit === 0 ? inside(s, resolve(s.maxHeight, -1.0)) : -1.0;
+  const roomY =
+    limit >= 0.0 ? limit : within >= 0.0 ? within : inside(s, resolve(s.maxHeight, -1.0));
+  const leastX = Math.max(0.0, wideLeast - across(s));
+  const columns = namedIn(g.columns, g.manyColumns, roomX, leastX, columnGap);
+  const rows = namedIn(g.rows, g.manyRows, roomY, inside(s, resolve(s.minHeight, -1.0)), rowGap);
+  const all = placeCells(t, g, from, to, columns, rows);
+  const x = columnsOf(t, g, from, to, columns, all, columnGap);
+  const how = most ? MOST_ROOM : LEAST_ROOM;
+  const hang = bringWidths(t, x, x, false, how, false, measure);
+  let w = sizeLanes(t, x, -1.0, how, 0.0, -1.0, false);
+  // (As many rows as fit in its height: that decides who is in which column.)
+  t.memo[id].leans = t.memo[id].leans || hang !== NOT || g.manyRows !== ONCE;
+  if (hang === TURNING && !tooDeep(t, id)) {
+    // This places what is in the children for sizes they won't have (as in columns.velt).
+    for (let n = id; n !== NONE && t.memo[n].width >= 0.0; n = boxParent(t, n)) {
+      t.memo[n].width = -1.0;
+    }
+    const y = rowsOf(t, g, from, to, rows, all, rowGap);
+    setPlaces(t, x, w, 0, false);
+    bringHeights(t, x, y, measure);
+    const known = within >= 0.0 ? GIVEN_ROOM : MOST_ROOM;
+    const tall = sizeLanes(t, y, within, known, 0.0, -1.0, s.alignContent === 0);
+    setPlaces(t, y, within >= 0.0 ? within : tall, s.alignContent - 1, s.scrollY);
+    const _ = bringWidths(t, x, y, true, how, false, measure);
+    w = sizeLanes(t, x, -1.0, how, 0.0, -1.0, false);
+  }
+  t.used = from;
+  t.lanesUsed = lanes;
+  return w;
+}
+
+/** The height inside of a box `high`, or -1. */
+function inside(s: LayoutStyle, high: f64): f64 {
+  return high >= 0.0 ? Math.max(0.0, high - down(s)) : -1.0;
+}
+
+function columnsOf(
+  t: Tree,
+  g: GridStyle,
+  from: i64,
+  to: i64,
+  named: i64,
+  all: Extent,
+  gap: f64,
+): Axis {
+  const first = t.lanesUsed;
+  addLanes(t, g.columns, g.manyColumns, named, g.autoColumns, all.columns);
+  const a: Axis = { first, end: t.lanesUsed, from, to, across: true, gap };
+  if (g.manyColumns === CLOSED) {
+    openLanes(t, a);
+  }
+  return a;
+}
+
+function rowsOf(
+  t: Tree,
+  g: GridStyle,
+  from: i64,
+  to: i64,
+  named: i64,
+  all: Extent,
+  gap: f64,
+): Axis {
+  const first = t.lanesUsed;
+  addLanes(t, g.rows, g.manyRows, named, g.autoRows, all.rows);
+  const a: Axis = { first, end: t.lanesUsed, from, to, across: false, gap };
+  if (g.manyRows === CLOSED) {
+    openLanes(t, a);
+  }
+  return a;
+}
+
+/** Where a box goes in its cell with `free` room: 0 stretch, 1 start, 2 center, 3 end. */
+function inCell(how: i32, free: f64): f64 {
+  return how === 2 ? free / 2.0 : how === 3 ? free : 0.0;
+}
+
+/** Sets where the lanes start in `room`, `how` as `justify` has it (-1: stretched). */
+function setPlaces(t: Tree, a: Axis, room: f64, how: i32, scrolls: bool): void {
+  const size = span(t, a.first, a.end, a.gap);
+  let live = 0.0;
+  for (let k = a.first; k < a.end; k++) {
+    live += t.lanes[k].gone ? 0.0 : 1.0;
+  }
+  const left = room - size;
+  const free = scrolls && left < 0.0 ? 0.0 : left;
+  let [at, between] = how < 0 || how === STRETCH ? [0.0, 0.0] : spread(how, free, live, false);
+  for (let k = a.first; k < a.end; k++) {
+    const lane = t.lanes[k];
+    lane.at = at;
+    if (!lane.gone) {
+      at += lane.size + a.gap + between;
+    }
+  }
+}
+
+/** Where the last lane ends that is there. */
+function endOf(t: Tree, a: Axis): f64 {
+  for (let k = a.end - 1; k >= a.first; k--) {
+    if (!t.lanes[k].gone) {
+      return t.lanes[k].at + t.lanes[k].size;
+    }
+  }
+  return 0.0;
+}

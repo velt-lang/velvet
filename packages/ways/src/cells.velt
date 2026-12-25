@@ -1,0 +1,391 @@
+// ways (internal): `Cells`, which of the cells of one tile are ground, which of them are beside each other, and level regions
+// of them.
+
+import { Box3 } from "velvet-math";
+import { Columns } from "./columns";
+import { Zones } from "./patch";
+import { Solids } from "./solids";
+
+/** Cells along each side of a tile. */
+export const TILE: i32 = 80;
+
+/** How far a region's plane may be from its cells' middles, in metres. */
+export const EVEN: f64 = 0.05;
+/** Two floors that are a step apart by this much more, in metres, are still one step apart. */
+const SLACK: f64 = 1.0e-6;
+
+/** The sides: +x, +z, -x, -z. The one across from `d` is `(d + 2) % 4`. */
+export const SIDES: i32 = 4;
+
+/** What is on side `d` is so much farther along x, and along z. */
+export function besideX(d: i32): i32 {
+  return d === 0 ? 1 : d === 2 ? -1 : 0;
+}
+
+export function besideZ(d: i32): i32 {
+  return d === 1 ? 1 : d === 3 ? -1 : 0;
+}
+
+/** A body the ground is for. */
+export struct Size {
+  readonly radius: f64;
+  readonly height: f64;
+  /** The least upwards part of the normal of ground. */
+  readonly steep: f64;
+  readonly step: f64;
+}
+
+/** A plane over the cells: how high it is over the middle of cell `x`, `z`, and how much it rises for each cell. */
+export struct Level {
+  readonly x: i32;
+  readonly z: i32;
+  readonly y: f64;
+  readonly alongX: f64;
+  readonly alongZ: f64;
+  readonly zone: i32;
+}
+
+/** A cell, seen from one that stops a body. */
+struct Off {
+  readonly x: i32;
+  readonly z: i32;
+}
+
+export class Cells {
+  readonly cell: f64;
+  readonly #size: Size;
+  /** Cells around the tile that have a say in it. */
+  readonly margin: i32;
+  readonly across: i32;
+  readonly columns: Columns;
+  readonly #around: Off[] = [];
+  /** How much higher or lower the ground can be within the body's width. */
+  readonly #rise: f64;
+
+  // For each piece of the columns, of which there are so many:
+  #count: i32 = 0;
+  readonly cellOf: i32[] = [];
+  readonly #ceiling: f64[] = [];
+  readonly #open: bool[] = [];
+  readonly #near: bool[] = [];
+  readonly zone: i32[] = [];
+  /** The region it is in: only ground of the tile itself has one, else it is -1. */
+  readonly region: i32[] = [];
+  /** The one beside it to each side, a step or less away; -1: a wall or a drop. */
+  readonly beside: i32[] = [];
+  readonly levels: Level[] = [];
+  readonly #left: i32[] = [];
+
+  constructor(cell: f64, size: Size) {
+    this.cell = cell;
+    this.#size = size;
+    const reach = Math.ceil(size.radius / cell - SLACK) as i32;
+    this.margin = reach + 3;
+    this.across = TILE + this.margin * 2;
+    this.columns = new Columns(cell, this.across);
+    this.#rise = size.step + size.radius * Math.sqrt(1.0 / (size.steep * size.steep) - 1.0);
+    // Between two full cells is what is between their nearest sides.
+    const all = size.radius * size.radius * (1.0 - SLACK);
+    for (let z = -reach; z <= reach; z++) {
+      for (let x = -reach; x <= reach; x++) {
+        const gapX = Math.max(Math.abs(x as f64) - 1.0, 0.0) * cell;
+        const gapZ = Math.max(Math.abs(z as f64) - 1.0, 0.0) * cell;
+        if (gapX * gapX + gapZ * gapZ < all) {
+          this.#around.push({ x, z });
+        }
+      }
+    }
+  }
+
+  /** Finds the ground of the tile at `x`, `z`, counted in tiles. False: there is nothing. */
+  run(x: i32, z: i32, solids: Solids, zones: Zones): bool {
+    const startX = x * TILE - this.margin;
+    const startZ = z * TILE - this.margin;
+    const columns = this.columns;
+    columns.begin(startX, startZ);
+    this.levels.length = 0;
+    const c = this.cell;
+    const long = (this.across as f64) * c;
+    const box: Box3 = {
+      min: { x: (startX as f64) * c, y: -Infinity, z: (startZ as f64) * c },
+      max: { x: (startX as f64) * c + long, y: Infinity, z: (startZ as f64) * c + long },
+    };
+    if (!solids.cut(columns, box, this.#size.steep)) {
+      return false;
+    }
+    this.#rooms(zones);
+    this.#neighbours();
+    this.#shrink();
+    this.#divide();
+    return this.levels.length > 0;
+  }
+
+  /** Which pieces have enough room above them, and the zones they are in. */
+  #rooms(zones: Zones): void {
+    const { first, next, low, floor, flat } = this.columns;
+    const count = floor.length as i64;
+    this.#count = count as i32;
+    // (They stay as long as they ever were.)
+    while ((this.cellOf.length as i64) < count) {
+      this.cellOf.push(-1);
+      this.#ceiling.push(Infinity);
+      this.#open.push(false);
+      this.#near.push(false);
+      this.zone.push(-1);
+      this.region.push(-1);
+      this.beside.push(-1, -1, -1, -1);
+    }
+    this.#open.fill(false);
+    this.#near.fill(false);
+    this.zone.fill(-1);
+    this.region.fill(-1);
+    this.beside.fill(-1);
+    const cells = first.length as i32;
+    const height = this.#size.height;
+    for (let k: i32 = 0; k < cells; k++) {
+      for (let s = first[k]; s >= 0; s = next[s]) {
+        const above = next[s];
+        const ceiling = above < 0 ? Infinity : low[above];
+        this.cellOf[s] = k;
+        this.#ceiling[s] = ceiling;
+        this.#open[s] = flat[s] && ceiling - floor[s] >= height;
+      }
+    }
+    for (let n: i64 = 0; n < (zones.all.length as i64); n++) {
+      this.#mark(zones, n as i32);
+    }
+  }
+
+  /** What is in the box of zone `n` is in that as well. */
+  #mark(zones: Zones, n: i32): void {
+    const box: Box3 = zones.all[n].reach;
+    const { first, next, floor, x, z } = this.columns;
+    const c = this.cell;
+    const most = this.across - 1;
+    const fromX = Math.max(Math.ceil(box.min.x / c - 0.5), x as f64) as i32;
+    const fromZ = Math.max(Math.ceil(box.min.z / c - 0.5), z as f64) as i32;
+    const toX = Math.min(Math.floor(box.max.x / c - 0.5), (x + most) as f64) as i32;
+    const toZ = Math.min(Math.floor(box.max.z / c - 0.5), (z + most) as f64) as i32;
+    for (let j = fromZ; j <= toZ; j++) {
+      for (let i = fromX; i <= toX; i++) {
+        for (let s = first[(j - z) * this.across + (i - x)]; s >= 0; s = next[s]) {
+          if (floor[s] >= box.min.y && floor[s] <= box.max.y) {
+            this.zone[s] = zones.with(this.zone[s], n);
+          }
+        }
+      }
+    }
+  }
+
+  #neighbours(): void {
+    const across = this.across;
+    for (let j: i32 = 0; j < across; j++) {
+      for (let i: i32 = 0; i < across; i++) {
+        const k = j * across + i;
+        if (i + 1 < across) {
+          this.#join(k, k + 1, 0);
+        }
+        if (j + 1 < across) {
+          this.#join(k, k + across, 1);
+        }
+      }
+    }
+  }
+
+  /** Joins what is over cell `a` to what is over `b`, which is on side `d` of it. */
+  #join(a: i32, b: i32, d: i32): void {
+    const { first, next, floor } = this.columns;
+    const [open, ceiling] = [this.#open, this.#ceiling];
+    const size = this.#size;
+    for (let s = first[a]; s >= 0; s = next[s]) {
+      if (!open[s]) {
+        continue;
+      }
+      for (let t = first[b]; t >= 0; t = next[t]) {
+        if (!open[t] || Math.abs(floor[s] - floor[t]) > size.step + SLACK) {
+          continue;
+        }
+        if (Math.min(ceiling[s], ceiling[t]) - Math.max(floor[s], floor[t]) >= size.height) {
+          // (At most one: floors over each other are a body's height apart, and a step is less.)
+          this.beside[s * SIDES + d] = t;
+          this.beside[t * SIDES + d + 2] = s;
+        }
+        break;
+      }
+    }
+  }
+
+  /** Takes away what is nearer to a wall or a drop than the body is wide. */
+  #shrink(): void {
+    const across = this.across;
+    const count = this.#count;
+    for (let s: i32 = 0; s < count; s++) {
+      if (!this.#open[s]) {
+        continue;
+      }
+      const k = this.cellOf[s];
+      const x = k % across;
+      const z = k / across;
+      for (let d: i32 = 0; d < SIDES; d++) {
+        const wallX = x + besideX(d);
+        const wallZ = z + besideZ(d);
+        // (What is not known is too far away to count.)
+        const known = wallX >= 0 && wallZ >= 0 && wallX < across && wallZ < across;
+        if (known && this.beside[s * SIDES + d] < 0) {
+          this.#keepOff(wallX, wallZ, this.columns.floor[s]);
+        }
+      }
+    }
+  }
+
+  /** Cell `x`, `z` stops a body whose feet are at `y`: by what is in it, or all of it when there is nothing. */
+  #keepOff(x: i32, z: i32, y: f64): void {
+    const { firstPart, parts } = this.columns;
+    const [low, high] = [y + this.#size.step + SLACK, y + this.#size.height - SLACK];
+    let any = false;
+    let p = firstPart[z * this.across + x];
+    while (p >= 0) {
+      const part = parts[p];
+      if (part.high > low && part.low < high) {
+        this.#push(x, z, y, part.outline);
+        any = true;
+      }
+      p = part.next;
+    }
+    if (!any) {
+      this.#push(x, z, y, -1);
+    }
+  }
+
+  /** Marks the ground about as high as `y` that is too near to an outline in cell `x`, `z`; -1: to all of the cell. */
+  #push(x: i32, z: i32, y: f64, outline: i32): void {
+    const { first, next, floor } = this.columns;
+    const across = this.across;
+    const around = this.#around;
+    for (let n: i64 = 0; n < (around.length as i64); n++) {
+      const off = around[n];
+      const i = x + off.x;
+      const j = z + off.z;
+      if (i < 0 || j < 0 || i >= across || j >= across) {
+        continue;
+      }
+      if (outline >= 0 && this.#clear(off.x, off.z, outline)) {
+        continue;
+      }
+      for (let t = first[j * across + i]; t >= 0; t = next[t]) {
+        if (Math.abs(floor[t] - y) <= this.#rise) {
+          this.#near[t] = true;
+        }
+      }
+    }
+  }
+
+  /** Whether the cell `x`, `z` farther is the radius away from an outline. */
+  #clear(x: i32, z: i32, outline: i32): bool {
+    if (x >= -1 && x <= 1 && z >= -1 && z <= 1) {
+      // (The radius is three cells.)
+      return false;
+    }
+    const { outlines, outlineX, outlineZ } = this.columns;
+    const c = this.cell;
+    const half = c * 0.5;
+    const middleX = (x as f64) * c;
+    const middleZ = (z as f64) * c;
+    const least = this.#size.radius * this.#size.radius * (1.0 - SLACK);
+    const from = outlines[outline];
+    const to = outlines[outline + 1];
+    // The nearest of the cell is one of its corners or a corner of the outline.
+    let beforeX = outlineX[to - 1];
+    let beforeZ = outlineZ[to - 1];
+    for (let k = from; k < to; k++) {
+      const px = outlineX[k];
+      const pz = outlineZ[k];
+      const gapX = Math.max(Math.abs(px - middleX) - half, 0.0);
+      const gapZ = Math.max(Math.abs(pz - middleZ) - half, 0.0);
+      if (gapX * gapX + gapZ * gapZ < least) {
+        return false;
+      }
+      const alongX = px - beforeX;
+      const alongZ = pz - beforeZ;
+      const long = alongX * alongX + alongZ * alongZ;
+      for (let n = 0; long > 0.0 && n < 4; n++) {
+        const cornerX = middleX + (n % 2 === 0 ? half : -half) - beforeX;
+        const cornerZ = middleZ + (n < 2 ? half : -half) - beforeZ;
+        const t = Math.min(Math.max((cornerX * alongX + cornerZ * alongZ) / long, 0.0), 1.0);
+        const offX = cornerX - alongX * t;
+        const offZ = cornerZ - alongZ * t;
+        if (offX * offX + offZ * offZ < least) {
+          return false;
+        }
+      }
+      beforeX = px;
+      beforeZ = pz;
+    }
+    return true;
+  }
+
+  /** Whether piece `s` is ground. */
+  ground(s: i32): bool {
+    return s >= 0 && this.#open[s] && !this.#near[s];
+  }
+
+  /** Whether it is a cell of the tile, and not one of the margin. */
+  inside(s: i32): bool {
+    const k = this.cellOf[s];
+    const x = k % this.across - this.margin;
+    const z = k / this.across - this.margin;
+    return x >= 0 && z >= 0 && x < TILE && z < TILE;
+  }
+
+  /** Parts the tile's ground into regions, each in one zone and near one plane. */
+  #divide(): void {
+    const { first, next } = this.columns;
+    for (let j = this.margin; j < this.margin + TILE; j++) {
+      for (let i = this.margin; i < this.margin + TILE; i++) {
+        for (let s = first[j * this.across + i]; s >= 0; s = next[s]) {
+          if (this.region[s] < 0 && this.ground(s)) {
+            this.#spread(s);
+          }
+        }
+      }
+    }
+  }
+
+  #spread(from: i32): void {
+    const n = this.levels.length as i32;
+    const { floor } = this.columns;
+    const across = this.across;
+    const [x, z] = [this.cellOf[from] % across, this.cellOf[from] / across];
+    const [y, zone] = [floor[from], this.zone[from]];
+    const [alongX, alongZ] = [this.#slope(from, 0), this.#slope(from, 1)];
+    this.levels.push({ x: x + this.columns.x, z: z + this.columns.z, y, alongX, alongZ, zone });
+    const left = this.#left;
+    left.length = 0;
+    left.push(from);
+    this.region[from] = n;
+    while (left.length > 0) {
+      const s = left.pop() ?? -1;
+      for (let d: i32 = 0; d < SIDES; d++) {
+        const t = this.beside[s * SIDES + d];
+        if (!this.ground(t) || this.region[t] >= 0 || this.zone[t] !== zone || !this.inside(t)) {
+          continue;
+        }
+        const k = this.cellOf[t];
+        const plane = y + alongX * ((k % across - x) as f64) + alongZ * ((k / across - z) as f64);
+        if (Math.abs(floor[t] - plane) <= EVEN) {
+          this.region[t] = n;
+          left.push(t);
+        }
+      }
+    }
+  }
+
+  /** How the ground rises from piece `s` to side `d`, for a cell; 0 over a step. */
+  #slope(s: i32, d: i32): f64 {
+    const t = this.beside[s * SIDES + d];
+    const { floor } = this.columns;
+    const steepest = this.cell * Math.sqrt(1.0 / (this.#size.steep * this.#size.steep) - 1.0);
+    const by = t < 0 ? 0.0 : floor[t] - floor[s];
+    return Math.abs(by) > steepest + SLACK ? 0.0 : by;
+  }
+}

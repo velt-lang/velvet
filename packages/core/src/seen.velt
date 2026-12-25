@@ -1,9 +1,13 @@
-// core (internal): `inView`, whether an element can be seen where everything is scrolled, moved and turned to now.
+// core (internal): `inView`, whether an element can be seen where everything is scrolled, moved and turned to now, and
+// `canShow`, whether it can come into view by the springs without an end that move it.
 
 import { NONE } from "velvet-layout";
 import { Clip, reachOf } from "velvet-scene";
 import { linesOf } from "./border";
 import { elements, Place } from "./element";
+import { Span } from "./path";
+import { Spring } from "./spring";
+import { Length } from "./style";
 
 /**
  * Whether something of `p`, or of a `part` of it, is left once all it is in cut off what is outside of them, and the
@@ -14,15 +18,31 @@ export function inView(p: Place | null, wide: f64, high: f64, part: Clip | null 
     return false;
   }
   const t = elements.tree;
-  let r: Clip = part ?? { left: 0.0, top: 0.0, right: t.width[p.id], bottom: t.height[p.id] };
+  const r: Clip = part ?? { left: 0.0, top: 0.0, right: t.width[p.id], bottom: t.height[p.id] };
   // (One without a width is seen where it is, a mark in a text say.)
-  const [thin, flat] = [r.right <= r.left, r.bottom <= r.top];
-  for (let n = p.id;; n = t.parent[n]) {
-    const s = n === p.id ? null : elements.scroller(n);
+  const thin: Thin = { across: r.right <= r.left, down: r.bottom <= r.top };
+  return left(p.id, p.id, r, thin, wide, high);
+}
+
+/** What has no width, or no height, and is seen all the same. */
+struct Thin {
+  readonly across: bool;
+  readonly down: bool;
+}
+
+/**
+ * Whether something of `r` is left, a part of what is in `from`, once `from` and all it is in cut off what is outside of
+ * them. `own`: `r` is a part of that element itself, which neither cuts it off nor scrolls it.
+ */
+function left(from: i32, own: i32, part: Clip, thin: Thin, wide: f64, high: f64): bool {
+  const t = elements.tree;
+  let r = part;
+  for (let n = from;; n = t.parent[n]) {
+    const s = n === own ? null : elements.scroller(n);
     if (s !== null) {
       r = moved(r, -s.x.shown, -s.y.shown);
     }
-    if (n !== p.id && elements.cuts(n)) {
+    if (n !== own && elements.cuts(n)) {
       const l = linesOf(elements.style[n]);
       r = {
         left: Math.max(r.left, l.left),
@@ -30,8 +50,8 @@ export function inView(p: Place | null, wide: f64, high: f64, part: Clip | null 
         right: Math.min(r.right, t.width[n] - l.right),
         bottom: Math.min(r.bottom, t.height[n] - l.bottom),
       };
-      const cut = thin ? r.left > r.right : r.left >= r.right;
-      if (cut || (flat ? r.top > r.bottom : r.top >= r.bottom)) {
+      const cut = thin.across ? r.left > r.right : r.left >= r.right;
+      if (cut || (thin.down ? r.top > r.bottom : r.top >= r.bottom)) {
         return false;
       }
     }
@@ -41,12 +61,95 @@ export function inView(p: Place | null, wide: f64, high: f64, part: Clip | null 
     }
     r = moved(r, t.x[n], t.y[n]);
     if (t.parent[n] === NONE || t.lifted[n]) {
-      const across = r.left < wide && (thin ? r.right >= 0.0 : r.right > 0.0);
-      return across && r.top < high && (flat ? r.bottom >= 0.0 : r.bottom > 0.0);
+      const across = r.left < wide && (thin.across ? r.right >= 0.0 : r.right > 0.0);
+      return across && r.top < high && (thin.down ? r.bottom >= 0.0 : r.bottom > 0.0);
     }
   }
 }
 
 function moved(r: Clip, x: f64, y: f64): Clip {
   return { left: r.left + x, top: r.top + y, right: r.right + x, bottom: r.bottom + y };
+}
+
+/** So far away nothing is. (Not Infinity, whose sums may be no number.) */
+const FAR: f64 = 1.0e7;
+
+/**
+ * Whether anybody may see `p`, or what is in it, while nothing but its own springs without an end move it: wherever they
+ * bring it. In doubt it is yes.
+ */
+export function canShow(p: Place): bool {
+  if (!elements.alive(p)) {
+    return false;
+  }
+  const t = elements.tree;
+  const id = p.id;
+  let top = id;
+  for (let n = id; n !== NONE; n = t.parent[n]) {
+    if (elements.unseen(n)) {
+      return false;
+    }
+    top = n;
+  }
+  const look = elements.look[id];
+  if (look === null || t.width[id] < 0.0 || look.glideX !== 0.0 || look.glideY !== 0.0) {
+    // It has no place yet, or is on its way to another.
+    return true;
+  }
+  const s = elements.style[id];
+  const all = elements.extents.laid(elements, id);
+  const glow = all.glow + 3.0 * spanOf(s.blur, 0.0).high;
+  let r: Clip = {
+    left: all.left - glow,
+    top: all.top - glow,
+    right: all.right + glow,
+    bottom: all.bottom + glow,
+  };
+  const scale = s.scale;
+  const both = typeof scale === "number" || scale instanceof Spring ? spanOf(scale, 1.0) : null;
+  const [x, y] = [
+    both ?? (typeof scale === "object" && !(scale instanceof Spring) ? spanOf(scale.x, 1.0) : ONE),
+    both ?? (typeof scale === "object" && !(scale instanceof Spring) ? spanOf(scale.y, 1.0) : ONE),
+  ];
+  const by = Math.max(-x.low, x.high, -y.low, y.high);
+  const turn = spanOf(s.rotate, 0.0);
+  if (turn.low !== 0.0 || turn.high !== 0.0 || by !== 1.0 || x.low !== 1.0 || y.low !== 1.0) {
+    // Turned and made larger it stays in a circle around its origin.
+    const cx = t.x[id] + look.originX + look.originShareX * t.width[id];
+    const cy = t.y[id] + look.originY + look.originShareY * t.height[id];
+    const [dx, dy] = [Math.max(cx - r.left, r.right - cx), Math.max(cy - r.top, r.bottom - cy)];
+    const far = Math.min(Math.sqrt(dx * dx + dy * dy) * by, FAR);
+    r = { left: cx - far, top: cy - far, right: cx + far, bottom: cy + far };
+  }
+  const [alongX, alongY] = [
+    wayOf(s.translate?.x, look.x + look.shareX * t.width[id]),
+    wayOf(s.translate?.y, look.y + look.shareY * t.height[id]),
+  ];
+  r = {
+    left: Math.max(r.left + alongX.low, -FAR),
+    top: Math.max(r.top + alongY.low, -FAR),
+    right: Math.min(r.right + alongX.high, FAR),
+    bottom: Math.min(r.bottom + alongY.high, FAR),
+  };
+  const [wide, high] = [t.width[top], t.height[top]];
+  if (t.parent[id] === NONE || t.lifted[id]) {
+    return r.left <= wide && r.right >= 0.0 && r.top <= high && r.bottom >= 0.0;
+  }
+  return left(t.parent[id], NONE, r, FLAT, wide, high);
+}
+
+const ONE: Span = { low: 1.0, high: 1.0 };
+/** (What has no size may have children, or a shadow, that are seen.) */
+const FLAT: Thin = { across: true, down: true };
+
+function spanOf(v: f64 | Spring | undefined, none: f64): Span {
+  if (v === undefined) {
+    return { low: none, high: none };
+  }
+  return typeof v === "number" ? { low: v, high: v } : v.span;
+}
+
+/** Where a spring brings it, or that it is at `now`. */
+function wayOf(v: Length | Spring | undefined, now: f64): Span {
+  return v instanceof Spring ? v.span : { low: now, high: now };
 }

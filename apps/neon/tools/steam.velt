@@ -1,0 +1,140 @@
+// saltlight (tool): the steam of the city. From the root, with
+//   velt build --release --backend cranelift apps/neon/tools/steam.velt -o <file>
+// <file> strip <file.png> <seconds between> <x,y,z,x,y,z[,fov]>: eight pictures side by side, from there to there.
+// <file> count: how much of a picture its puffs cover, each counted by itself, for places in the street.
+
+import { openWrite } from "velt/fs";
+import { encodePng } from "velvet-golden";
+import { Format, Texture, TextureUse } from "velvet-gpu";
+import { Air } from "velvet-particles";
+import { BLACK, Color, linear, Renderer, ToneMap, vec3, Vec3, World } from "velvet-scene3d";
+import { City, layout, SEED } from "../src/city";
+import { Eye, lens } from "../src/eye";
+import { Steam } from "../src/steam";
+import { VIEWS } from "../src/views";
+
+const WIDTH: i64 = 300;
+const HEIGHT: i64 = 400;
+const COUNT: i64 = 8;
+/** More steps than ten are not made up: so far apart pictures may be. */
+const STEP = 0.15;
+const USE: i32 = TextureUse.Target | TextureUse.Read;
+
+async function strip(file: string, between: f64, where: readonly f64[]): Promise<void> {
+  const target = Texture.create(WIDTH as i32, HEIGHT as i32, Format.Rgba8, USE);
+  const eye = new Eye(new City(SEED, 0), new Renderer({ format: Format.Rgba8 }));
+  const from = vec3(where[0], where[1], where[2]);
+  const camera = lens(from, vec3(where[3], where[4], where[5]), where.length > 6 ? where[6] : 52.0);
+  const wide = WIDTH * COUNT;
+  const all = new Array<u8>((wide * HEIGHT * 4) as f64).fill(0);
+  let time = 3.7;
+  for (let i: i64 = 0; i < COUNT; i++) {
+    const until = 3.7 + (i as f64) * between;
+    while (time < until - 1e-6) {
+      time = Math.min(time + STEP, until);
+      eye.city.live(from, time);
+      eye.draw(camera, target, time);
+    }
+    eye.draw(camera, target, time);
+    const pixels = target.read();
+    for (let y: i64 = 0; y < HEIGHT; y++) {
+      for (let x: i64 = 0; x < WIDTH * 4; x++) {
+        all[(y * wide + i * WIDTH) * 4 + x] = pixels[y * WIDTH * 4 + x];
+      }
+    }
+  }
+  const f = await openWrite(file);
+  await f.writeBytes(encodePng({ width: wide, height: HEIGHT, pixels: all }));
+  await f.close();
+}
+
+/** Each layer adds so much. */
+const LAYER = 0.02;
+
+/** Pictures' worth of puffs from `from`, on average over some seconds, and the most. */
+function covered(
+  steams: readonly Steam[],
+  world: World,
+  from: Vec3,
+  to: Vec3,
+  fov: f64,
+): [f64, f64] {
+  const [width, height]: [i64, i64] = [160, 100];
+  const target = Texture.create(width as i32, height as i32, Format.Rgba8, USE);
+  const renderer = new Renderer({ format: Format.Rgba8 });
+  const camera = lens(from, to, fov);
+  camera.bloom = null;
+  camera.exposure = 1.0;
+  camera.toneMap = ToneMap.None;
+  let [sum, most, n] = [0.0, 0.0, 0.0];
+  for (let i = 0; i < 60; i++) {
+    world.time += STEP;
+    renderer.render(world, camera, target);
+    if (i % 6 === 5) {
+      const pixels = target.read();
+      let light = 0.0;
+      for (let k: i64 = 0; k < width * height; k++) {
+        light += linear((pixels[k * 4] as f64) / 255.0) / LAYER;
+      }
+      const layers = light / ((width * height) as f64);
+      sum += layers;
+      most = Math.max(most, layers);
+      n += 1.0;
+    }
+  }
+  renderer.dispose();
+  target.dispose();
+  return [sum / n, most];
+}
+
+function count(): void {
+  const world = new World();
+  world.background = BLACK;
+  // Whole sheets, all alike: what the card works out, seen or not.
+  const white = Texture.create(1, 1, Format.Rgba8, TextureUse.Sampled);
+  const air = new Air();
+  const steams = layout(SEED)
+    .parts.flatMap((p) => p.steams)
+    .map((s) => new Steam(world, white, s, air, 1));
+  white.write(0, 0, 1, 1, [255, 255, 255, 255]);
+  for (const s of steams) {
+    const grey: Color = { r: 1.0, g: 1.0, b: 1.0, a: LAYER };
+    s.puffs.set({ color: grey, soft: 0.0 });
+  }
+  const say = (name: string, from: Vec3, to: Vec3, fov: f64): void => {
+    const [mean, most] = covered(steams, world, from, to, fov);
+    console.log(`${name.padEnd(46)} mean ${mean.toFixed(3)}  most ${most.toFixed(3)} pictures`);
+  };
+  for (const v of VIEWS) {
+    say(v.name, v.from, v.to, v.fov);
+  }
+  // Towards each cover and away from it, from as near as one gets.
+  const covers = layout(SEED).parts.flatMap((p) => p.steams).filter((s) => s.from === "cover");
+  for (const { at } of covers) {
+    for (const far of [0.3, 1.0, 2.0, 3.0, 5.0]) {
+      for (const way of [-1.0, 1.0]) {
+        const from = vec3(at.x, 1.7, at.z - way * far);
+        const side = way < 0.0 ? "looking down the street" : "looking back";
+        say(
+          `${far.toFixed(1)} m, cover at ${at.z}, ${side}`,
+          from,
+          from + vec3(0.0, 0.2, way * 10.0),
+          58.0,
+        );
+      }
+    }
+  }
+  say("a guest at the stall", vec3(-3.2, 1.7, -7.8), vec3(-5.3, 1.6, -7.6), 58.0);
+}
+
+async function main() {
+  const what = process.argv[2] ?? "count";
+  if (what === "strip") {
+    const where = process.argv[5].split(",").map((s) => parseFloat(s));
+    await strip(process.argv[3], parseFloat(process.argv[4]), where);
+  } else {
+    count();
+  }
+}
+
+await main();

@@ -11,8 +11,7 @@ union; the contracts of section 7. The sources, looked up on the same day, are a
 
 **There today**, in core's element table and `Says`: `role`, `label`, `checked` (also "mixed"), `selected`, `expanded`,
 `busy`, `disabled`, `value`, `min`, `max`, `valueText`, and that a field is a password. The kit sets them on its buttons,
-switches, sliders, tabs and layers. Nobody hears them: no system is told. Two holes to close at once: the trigger of a
-`Menu` or a `Popover` never sets `expanded`, and a `List` has no role, nor its rows.
+switches, sliders, tabs and layers. Nobody hears them: no system is told (section 7 has the state of each step).
 
 **New**, for every tag. SignalX writes the web's `aria-*` and its kit has `label`, `invalid` and `required`, so those names
 are kept, without the `aria-`. Where ARIA wants an `id`, a `ref` stands: Velvet has no ids.
@@ -40,8 +39,8 @@ the kit's `RadioGroup`, and who uses them. The old spelling is then an error of 
 ```tsx
 // The kit does this by itself:
 <Field.Root invalid={state.wrong}>
-  <Field.Label>E-mail</Field.Label>
-  <Input model={() => state.mail} />               {/* textbox "E-mail" invalid, described by the error */}
+  <Field.Label>E-mail</Field.Label>                {/* text; it is no button, as the control is there itself */}
+  <Input model={() => state.mail} />               {/* textbox "E-mail" invalid, described by the hint and the error */}
   <Field.Error>There is no @ in it.</Field.Error>  {/* spoken when it appears */}
 </Field.Root>
 
@@ -140,7 +139,7 @@ the field shows, its dots, never the real one. And packages/a11y puts a "•" in
 given of a secret field and of all in it, says that it is one word, and leaves out a number as its value.
 
 **What speaks by itself.** A node with `live` is spoken when it appears or its text changes: "polite" waits, "assertive"
-interrupts. `Field.Error` and a toast bring it along. A toast's time stops while the reader is on it, as SignalX's does
+interrupts. What is in a window's first tree isn't spoken: it was there when the window came, as with a page that loads. `Field.Error` and a toast bring it along. A toast's time stops while the reader is on it, as SignalX's does
 for the pointer and the focus. For what isn't on the screen there is one function:
 
 ```tsx
@@ -230,23 +229,31 @@ three. Then the same again after random changes, against the text that `packages
 word for stands in one table beside the tree, by system and with the reason. A hole is thus written down, and one that
 closes fails the test until its line is taken out.
 
+**The kit** has such a test for each component (`packages/kit/tests/heard.velt`), and the gallery one that nothing on its pages is
+without a name. A new component gets a line there, beside its pictures. What the kit does by itself:
+- A control in a `Field` is called as its label. One with words of its own is called by them, and the label describes it.
+- `Dialog` and `Popover` are called by their `Title` and described by their `Description`; a popover or menu without a name by what
+  opened it.
+- The list of a `Select` or `Combobox` tells which option the keys are on, and a page of `Tabs` is called as its tab.
+- `Card.Title` is a heading of level 3, or as its `level` says; in a popup of 2.
+
 What no test shows is how it sounds. That is tried by hand with the owner: the gallery page by page, then the showcase.
 
 ## 7. The order of the work
 
-| | Task | Files | Needs | At the same time as |
-|---|---|---|---|---|
-| 1 | **The format:** node, roles, comparing, as bytes and as text. No other package needed. | `packages/a11y` | – | 2 |
-| 2 | **The contract:** the functions and events below, a stand-in that keeps the bytes for tests | `vui.h`, `native/common` | – | 1 |
-| 3 | **The tree from core:** new attributes, notes of what changed, `heard()`, actions, `announce` | core: `says`, `element`, `stage`, new `heard.velt` | 1 | 4, 5, 6 |
-| 4 | **Mac:** nodes (4a), then fields (4b), then long lists and tables (4c) | `native/mac` | 1, 2 | 3, 5, 6 |
-| 5a | **Windows: nodes.** Names, roles, states, focus, actions, notices: buttons and menus can be heard | `native/win` | 1, 2 | 3, 4, 6 |
-| 5b | **Windows: fields,** then **5c long lists** and tables | `native/win` | 5a | 3, 4, 6 |
-| 6a | **Linux: nodes,** as 5a | `native/linux` | 1, 2 | 3, 4, 5 |
-| 6b | **Linux: fields,** then **6c long lists** and tables | `native/linux` | 6a | 3, 4, 5 |
-| 7 | **The kit:** each component's `heard()` test, and what it shows to be wrong | `packages/kit`; core's layers and `List` | 3 | 8 |
-| 8 | **3D and custom elements** | core's `custom`, `packages/canvas3d` | 3 | 7 |
-| 9 | **By hand** with VoiceOver, Narrator, NVDA and Orca | – | all | – |
+| | Task | Files | Needs | At the same time as | State, 24 December 2026 |
+|---|---|---|---|---|---|
+| 1 | **The format:** node, roles, comparing, as bytes and as text. No other package needed. | `packages/a11y` | – | 2 | **done** (#120) |
+| 2 | **The contract:** the functions and events below, a stand-in that keeps the bytes for tests | `vui.h`, `native/common` | – | 1 | **done** (#120; version 3 with the keys: #134) |
+| 3 | **The tree from core:** new attributes, notes of what changed, `heard()`, actions, `announce` | core: `says`, `element`, `stage`, new `heard.velt` | 1 | 4, 5, 6 | **half**: the names of section 1 are there (#134, #163), but for `description`, `labelledBy`, `describedBy`, `live` and `actions`, and `role` is still any text. Nothing collects the nodes yet: no `heard()`, `act`, `unnamed()`, `announce`, and no ask is answered. So no app is heard on any system |
+| 4 | **Mac:** nodes (4a), then fields (4b), then long lists and tables (4c) | `native/mac` | 1, 2 | 3, 5, 6 | **half**: the adapter is written on the branch `a11y/plan`, and has no pull request yet; in the main branch the Mac's functions do nothing |
+| 5a | **Windows: nodes.** Names, roles, states, focus, actions, notices: buttons and menus can be heard | `native/win` | 1, 2 | 3, 4, 6 | **done** (#120, the keys: #134); not tried with a real reader |
+| 5b | **Windows: fields,** then **5c long lists** and tables | `native/win` | 5a | 3, 4, 6 | nothing pushed yet |
+| 6a | **Linux: nodes,** as 5a | `native/linux` | 1, 2 | 3, 4, 5 | **done** (#109), tried with Orca |
+| 6b | **Linux: fields,** then **6c long lists** and tables | `native/linux` | 6a | 3, 4, 5 | **done** (#113, which came in with #134), tried with Orca |
+| 7 | **The kit:** each component's `heard()` test, and what it shows to be wrong | `packages/kit`; core's layers and `List` | 3 | 8 | **half**: the parts say their role, name and state, and some tests look at single ones; no `heard()` test, as 3 lacks it |
+| 8 | **3D and custom elements** | core's `custom`, `packages/canvas3d` | 3 | 7 | not begun |
+| 9 | **By hand** with VoiceOver, Narrator, NVDA and Orca | – | all | – | not begun |
 
 Tasks 4 to 6 don't wait for core or for each other: the tree written by hand is enough to begin with.
 

@@ -1,0 +1,154 @@
+// ways (internal): `Cutter`, which makes one tile of ground: pieces without dents, and where they touch.
+
+import { Carver, INNER, key, size } from "./carver";
+import { Cells, Level, Size, TILE } from "./cells";
+import { Corner, Outlines, sideOf, WALL } from "./outlines";
+import { Zones } from "./patch";
+import { Solids } from "./solids";
+
+/** Twice nine cells: the radius is three of them. */
+const CRUMB: i64 = 18;
+
+/** A piece of a level: its corners are those from `from` up to, not including, `to` in `Cutter.corners`. */
+export struct Flat {
+  readonly level: i32;
+  readonly from: i32;
+  readonly to: i32;
+}
+
+/** The side from `a` to `b` of a piece, with another behind it, or the next tile, on `side`, where `other` is -1. */
+export struct Border {
+  readonly patch: i32;
+  readonly other: i32;
+  readonly side: i32;
+  readonly a: Corner;
+  readonly b: Corner;
+}
+
+export class Cutter {
+  readonly #cells: Cells;
+  readonly #outlines: Outlines;
+  readonly #carver: Carver = new Carver();
+  readonly #known: Map<i64, Border> = new Map<i64, Border>();
+
+  /** What came out. The corners are in cells, counted from the world's origin. */
+  readonly flats: Flat[] = [];
+  readonly corners: Corner[] = [];
+  readonly borders: Border[] = [];
+
+  constructor(cell: f64, size: Size) {
+    this.#cells = new Cells(cell, size);
+    this.#outlines = new Outlines(this.#cells);
+  }
+
+  /** How far around a tile things change it, in metres. */
+  get reach(): f64 {
+    return (this.#cells.margin as f64) * this.#cells.cell;
+  }
+
+  get levels(): readonly Level[] {
+    return this.#cells.levels;
+  }
+
+  /** How often a region couldn't be cut whole. */
+  get odd(): i64 {
+    return this.#carver.odd;
+  }
+
+  /** Makes the tile at `x`, `z`, counted in tiles: what came out is there until the next call. */
+  run(x: i32, z: i32, solids: Solids, zones: Zones): void {
+    this.flats.length = 0;
+    this.corners.length = 0;
+    this.borders.length = 0;
+    this.#known.clear();
+    if (!this.#cells.run(x, z, solids, zones)) {
+      return;
+    }
+    const outlines = this.#outlines;
+    outlines.run();
+    const count = this.#cells.levels.length as i64;
+    // The rings of each region.
+    const rings: i64[][] = [];
+    for (let n: i64 = 0; n < count; n++) {
+      rings.push([]);
+    }
+    for (let r: i64 = 0; r < (outlines.regionOf.length as i64); r++) {
+      const list = rings[outlines.regionOf[r]];
+      list.push(r);
+    }
+    for (let n: i64 = 0; n < count; n++) {
+      const corners: Corner[][] = [];
+      const tags: i64[][] = [];
+      for (const r of rings[n]) {
+        const [own, names]: [Corner[], i64[]] = [[], []];
+        outlines.read(r, own, names);
+        corners.push(own);
+        tags.push(names);
+      }
+      if (this.#lost(corners, tags)) {
+        continue;
+      }
+      this.#carver.run(corners, tags);
+      this.#keep(n as i32, x * TILE, z * TILE);
+    }
+  }
+
+  /** Whether it is only a crumb that nothing leads to: smaller than the square of the radius. */
+  #lost(corners: Corner[][], tags: i64[][]): bool {
+    let all: i64 = 0;
+    for (let r: i64 = 0; r < (corners.length as i64); r++) {
+      all += size(corners[r]);
+      if (tags[r].some((t) => this.#outlines.beyond(t) !== WALL)) {
+        return false;
+      }
+    }
+    return all < CRUMB;
+  }
+
+  /** Writes down the pieces of level `n`. */
+  #keep(n: i32, x: i32, z: i32): void {
+    // (Names inside a region are below 0, and no other region has them.)
+    const region = -1099511627776 * (n as i64) - 1;
+    for (let k: i64 = 0; k < (this.#carver.pieces.length as i64); k++) {
+      const piece = this.#carver.pieces[k];
+      const count = piece.corners.length as i64;
+      if (count === 0) {
+        continue;
+      }
+      const own = this.flats.length as i32;
+      const from = this.corners.length as i32;
+      for (let i: i64 = 0; i < count; i++) {
+        const [p, q] = [piece.corners[i], piece.corners[(i + 1) % count]];
+        const [a, b]: [Corner, Corner] = [
+          { x: p.x + x, z: p.z + z },
+          { x: q.x + x, z: q.z + z },
+        ];
+        this.corners.push(a);
+        const tag = piece.tags[i];
+        const border: Border = { patch: own, other: -1, side: -1, a, b };
+        if (tag === INNER) {
+          this.#pair(region - key(q, p), region - key(p, q), border);
+          continue;
+        }
+        const beyond = this.#outlines.beyond(tag);
+        if (beyond >= 0) {
+          this.#pair(tag, tag, border);
+        } else if (beyond !== WALL) {
+          this.borders.push({ patch: own, other: -1, side: sideOf(beyond), a, b });
+        }
+      }
+      this.flats.push({ level: n, from, to: this.corners.length as i32 });
+    }
+  }
+
+  /** Two pieces that have a side in common are known by it: the second one finds the first. */
+  #pair(look: i64, name: i64, border: Border): void {
+    const other = this.#known.get(look);
+    if (other === undefined) {
+      this.#known.set(name, border);
+      return;
+    }
+    this.borders.push({ ...border, other: other.patch });
+    this.borders.push({ ...other, other: border.patch });
+  }
+}
