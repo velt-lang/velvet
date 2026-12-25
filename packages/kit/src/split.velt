@@ -1,0 +1,556 @@
+// kit: `Split`, areas beside or above each other whose borders are dragged.
+
+import {
+  Border,
+  Bounds,
+  component,
+  computed,
+  Computed,
+  Define,
+  defineInjectable,
+  defineProvide,
+  Element,
+  elements,
+  PointerButton,
+  Ref,
+  ref,
+  Signal,
+  signal,
+  Style,
+  UiElement,
+  UiEvent,
+} from "velvet";
+import { NONE } from "velvet-layout";
+import { onCleanup } from "velvet-reactive";
+import { over, Skin, useSkin } from "./skin";
+
+export type SplitRootProps = {
+  /** "row", beside each other, when not said; "column": above each other. */
+  direction?: "row" | "column";
+  style?: Style;
+};
+
+export type SplitFillProps = {
+  /** In points: it gives way to the others down to that. 0 when not said. */
+  min?: f64;
+  style?: Style;
+};
+
+export type SplitPaneProps = Define.Model<f64> & Define.Model<"open", bool> & {
+  /** What it is, for a reader: its border is named by that. */
+  label: string;
+  /** At first, without a `model`, and when its border is pressed twice. 200 points when not said, or a quarter. */
+  defaultSize?: f64;
+  /** Its size counts in shares of all the room, 0 to 1, and grows with that. `min` and `max` are points all the same. */
+  share?: bool;
+  /** In points. 80 when not said. */
+  min?: f64;
+  max?: f64;
+  /** Made smaller than half its `min` it folds to nothing, or to `foldedSize`, and Enter folds it too. */
+  foldable?: bool;
+  /** What is left of it then, in points: a strip of icons. */
+  foldedSize?: f64;
+  /** Without a `model:open`: true when not said. */
+  defaultOpen?: bool;
+  onOpenChange?: (open: bool) => void;
+  /** With each move, in what the size counts in. */
+  onValueChange?: (size: f64) => void;
+  /** Once when the border is let go, and after each key. */
+  onValueCommit?: (size: f64) => void;
+  style?: Style;
+};
+
+/** So wide is what takes the pointer around the line, on each side of it. */
+const REACH: f64 = 4.0;
+const LINE: f64 = 1.0;
+/** While the pointer or the keyboard has it, it is so much wider on each side. */
+const GLOW: f64 = 1.5;
+
+type Mark = "" | "lit" | "ring";
+
+/** What the root knows of one of its areas. */
+class Area {
+  readonly serial: i64;
+  readonly box: Ref<UiElement>;
+  readonly min: () => f64;
+  /** Null: it is the one that takes the room that is left. */
+  readonly edge: Edge | null;
+
+  constructor(serial: i64, box: Ref<UiElement>, min: () => f64, edge: Edge | null) {
+    this.serial = serial;
+    this.box = box;
+    this.min = min;
+    this.edge = edge;
+  }
+}
+
+/** (A class: `reactive` doesn't look through one for what an app changed.) */
+class Areas {
+  readonly all: Area[];
+
+  constructor(all: Area[]) {
+    this.all = all;
+  }
+}
+
+/** What an area could have: as it is laid out, and what the fill can give it besides. */
+struct Room {
+  readonly now: f64;
+  readonly most: f64;
+}
+
+/** The border of a pane, for all that takes the pointer for it. */
+class Edge {
+  readonly border: Border;
+  readonly line: Ref<UiElement> = ref<UiElement>();
+  /** The most that the others leave the pane, when somebody last looked. */
+  readonly most: Signal<f64> = signal(Infinity);
+  readonly over: Signal<bool> = signal(false);
+  /** The keyboard has it. */
+  readonly rings: Signal<bool> = signal(false);
+  /** There is nothing of the pane to be seen. (By itself: who asks only this doesn't render with each move.) */
+  readonly gone: Computed<bool>;
+  /** What two presses give it, or null. */
+  readonly #first: () => f64 | null;
+  readonly #room: () => Room;
+
+  constructor(border: Border, first: () => f64 | null, room: () => Room) {
+    this.border = border;
+    this.gone = computed(() => border.shown < REACH);
+    this.#first = first;
+    this.#room = room;
+  }
+
+  /** (Once it is laid out, and when the focus comes: a reader is told how far it goes.) */
+  look(): Room {
+    const room = this.#room();
+    this.most.value = room.most;
+    return room;
+  }
+
+  down(e: UiEvent): void {
+    if (e.button !== PointerButton.Main) {
+      return;
+    }
+    this.rings.value = false;
+    const { now, most } = this.look();
+    const first = this.#first();
+    if (e.clicks === 2 && first !== null) {
+      this.border.reset(first);
+    } else {
+      this.border.down(e, now, most);
+    }
+  }
+
+  /** How it shows: "" at rest. */
+  get mark(): Mark {
+    return this.rings.value ? "ring" : this.over.value || this.border.held ? "lit" : "";
+  }
+
+  key(e: UiEvent): void {
+    this.rings.value = true;
+    const { now, most } = this.look();
+    this.border.key(e, now, most);
+  }
+}
+
+/** What the areas have in common. A pane is known by its `Area`, which goes when the pane does: so nothing holds itself. */
+class Frame {
+  readonly box: Ref<UiElement> = ref<UiElement>();
+  readonly down: () => bool;
+  /** In the order they stand: another list when that changes. */
+  readonly areas: Signal<Areas> = signal<Areas>(new Areas([]));
+  #serial: i64 = 0;
+
+  constructor(down: () => bool) {
+    this.down = down;
+  }
+
+  join(box: Ref<UiElement>, min: () => f64, edge: Edge | null): i64 {
+    this.#serial += 1;
+    const serial = this.#serial;
+    this.areas.value = new Areas([...this.areas.peek().all, new Area(serial, box, min, edge)]);
+    onCleanup(() => {
+      this.areas.value = new Areas(this.areas.peek().all.filter((a) => a.serial !== serial));
+    });
+    return serial;
+  }
+
+  /** (`onMounted` of each.) One that came later may stand before the others. */
+  settle(): void {
+    const root = this.box.current?.place;
+    if (root === undefined) {
+      return;
+    }
+    const order = boxesIn(root.id);
+    const placeOf = (a: Area): i64 => {
+      const box = a.box.current?.place;
+      return box === undefined ? -1 : order.indexOf(box.id);
+    };
+    const old = this.areas.peek().all;
+    if (old.some((a, i) => i > 0 && placeOf(old[i - 1]) > placeOf(a))) {
+      this.areas.value = new Areas(old.toSorted((a, b) => (placeOf(a) - placeOf(b)) as f64));
+    }
+  }
+
+  /** The border at the start of the area `serial`: of the pane before it, or its own after the fill. Null: it is the first. */
+  edgeAt(serial: i64): Edge | null {
+    const all = this.areas.value.all;
+    const at = all.findIndex((a) => a.serial === serial) as i64;
+    if (at <= 0) {
+      return null;
+    }
+    return at <= this.#fill ? all[at - 1].edge : all[at].edge;
+  }
+
+  /** It stands after the fill. */
+  after(serial: i64): bool {
+    const all = this.areas.value.all;
+    return all.findIndex((a) => a.serial === serial) as i64 > this.#fill;
+  }
+
+  /** Which one takes the room that is left: past the last while there is none. */
+  get #fill(): i64 {
+    const all = this.areas.value.all;
+    const at = all.findIndex((a) => a.edge === null) as i64;
+    return at < 0 ? all.length : at;
+  }
+
+  /** How long `box` is laid out, the way the areas go. */
+  long(box: Ref<UiElement>): f64 {
+    const at = box.current?.box() ?? null;
+    return at === null ? 0.0 : this.down() ? at.height : at.width;
+  }
+
+  /** The area `serial`, and what it could have if the fill had its least: the other panes keep what they have. */
+  room(serial: i64): Room {
+    let [now, spare]: f64[] = [0.0, 0.0];
+    for (const a of this.areas.peek().all) {
+      if (a.serial === serial) {
+        now = this.long(a.box);
+      } else if (a.edge === null) {
+        spare = Math.max(0.0, this.long(a.box) - a.min());
+      }
+    }
+    return { now, most: now + spare };
+  }
+}
+
+/** The elements in `id`, in their order; of what is no box, those in it. */
+function boxesIn(id: i32): i32[] {
+  const all: i32[] = [];
+  const t = elements.tree;
+  for (let c = t.first[id]; c !== NONE; c = t.next[c]) {
+    if (t.contents[c]) {
+      all.push(...boxesIn(c));
+    } else {
+      all.push(c);
+    }
+  }
+  return all;
+}
+
+const useFrame = defineInjectable<Frame>("Split.Root");
+
+const Root = component<SplitRootProps>(
+  ({ props, slots }) => {
+    const frame = new Frame(() => props.direction === "column");
+    defineProvide(useFrame, () => frame);
+    return () => (
+      <view ref={frame.box} style={over(frame.down() ? DOWN : ACROSS, props.style)}>
+        {slots.default?.()}
+      </view>
+    );
+  },
+  { name: "Split.Root" },
+);
+
+const DOWN: Style = { direction: "column", grow: 1.0, minWidth: 0.0, minHeight: 0.0, clip: true };
+const ACROSS: Style = { ...DOWN, direction: "row" };
+
+function shapeOf(down: bool): Style["cursor"] {
+  return down ? "ns-resize" : "ew-resize";
+}
+
+/** What takes the pointer beside the line, `wide` to that side of it. (An area lies over the ones before it, so half of it is there.) */
+const Strip = component<{ edge: Edge; down: bool; wide: f64 }>(
+  ({ props }) => {
+    const skin = useSkin();
+    return () => {
+      const { edge, down, wide } = props;
+      const mark = edge.mark;
+      return (
+        <view
+          style={{
+            position: "absolute",
+            left: 0.0,
+            top: 0.0,
+            right: down ? 0.0 : undefined,
+            bottom: down ? undefined : 0.0,
+            width: down ? undefined : wide,
+            height: down ? wide : undefined,
+            cursor: shapeOf(down),
+          }}
+          onPointerDown={(e) => {
+            // It isn't a press on what is below it.
+            e.stop();
+            edge.down(e);
+            edge.line.current?.focus({ focusVisible: false });
+          }}
+          onPointerMove={(e) => edge.border.move(e)}
+          onPointerUp={(e) => edge.border.up(e)}
+          onHover={(e) => {
+            edge.over.value = e.inside;
+          }}
+        >
+          {mark !== "" && <view style={glowOf(skin.value, down, mark)} />}
+        </view>
+      );
+    };
+  },
+  { name: "Split.Strip" },
+);
+
+/** The line, with what takes the pointer before it. */
+const Line = component<{
+  edge: Edge;
+  down: bool;
+  label: string;
+  /** What a reader is told: the size, its least and its most. */
+  value: f64;
+  min: f64;
+  max: f64;
+  /** So far before the line the pointer is taken. */
+  before: f64;
+}>(
+  ({ props, onMounted }) => {
+    const skin = useSkin();
+    onMounted(() => {
+      props.edge.look();
+    });
+    return () => {
+      const { edge, down, before } = props;
+      return (
+        <view
+          ref={edge.line}
+          role="separator"
+          label={props.label}
+          value={props.value}
+          min={props.min}
+          max={props.max}
+          style={lineOf(skin.value, down, edge.mark)}
+          focusable
+          onPointerDown={(e) => edge.down(e)}
+          onPointerMove={(e) => edge.border.move(e)}
+          onPointerUp={(e) => edge.border.up(e)}
+          onKey={(e) => edge.key(e)}
+          onFocus={(e) => {
+            edge.rings.value = e.focusVisible;
+            edge.look();
+          }}
+          onBlur={() => {
+            edge.rings.value = false;
+          }}
+          onHover={(e) => {
+            edge.over.value = e.inside;
+          }}
+        >
+          <view
+            style={{
+              position: "absolute",
+              left: down ? 0.0 : -before,
+              top: down ? -before : 0.0,
+              right: 0.0,
+              bottom: 0.0,
+            }}
+          />
+        </view>
+      );
+    };
+  },
+  { name: "Split.Line" },
+);
+
+/** The half of the mark that is over the area after the line, which would hide it. */
+function glowOf(skin: Skin, down: bool, mark: Mark): Style {
+  return skin.style(
+    `split glow ${down} ${mark}`,
+    (t) => ({
+      position: "absolute",
+      left: 0.0,
+      top: 0.0,
+      right: down ? 0.0 : undefined,
+      bottom: down ? undefined : 0.0,
+      width: down ? undefined : GLOW,
+      height: down ? GLOW : undefined,
+      background: mark === "ring" ? t.focus : t.primary,
+    }),
+  );
+}
+
+function lineOf(skin: Skin, down: bool, mark: Mark): Style {
+  return skin.style(`split line ${down} ${mark}`, (t, looks) => {
+    const color = mark === "ring" ? t.focus : mark === "lit" ? t.primary : t.line;
+    const base: Style = {
+      width: down ? undefined : LINE,
+      height: down ? LINE : undefined,
+      alignSelf: "stretch",
+      shrink: 0.0,
+      background: color,
+      shadow: mark === "" ? undefined : { color, spread: GLOW },
+      cursor: shapeOf(down),
+    };
+    return (
+      looks.splitLine?.(base, { theme: t, color: "primary", variant: "solid", size: "md" }) ?? base
+    );
+  });
+}
+
+/** How an area lies: `basis` along the way, no less than `min`, no more than `max`. */
+function areaOf(down: bool, basis: f64 | string, min: f64, max: f64 | undefined, grow: f64): Style {
+  return {
+    basis,
+    grow,
+    shrink: 1.0,
+    clip: true,
+    minWidth: down ? 0.0 : min,
+    maxWidth: down ? undefined : max,
+    minHeight: down ? min : 0.0,
+    maxHeight: down ? max : undefined,
+  };
+}
+
+const Fill = component<SplitFillProps>(
+  ({ props, slots, onMounted }) => {
+    const frame = useFrame();
+    const box = ref<UiElement>();
+    const serial = frame.join(box, () => props.min ?? 0.0, null);
+    onMounted(() => frame.settle());
+    return () => {
+      const down = frame.down();
+      return (
+        <view
+          ref={box}
+          style={over(areaOf(down, 0.0, props.min ?? 0.0, undefined, 1.0), props.style)}
+        >
+          {slots.default?.()}
+          {stripOf(frame, serial)}
+        </view>
+      );
+    };
+  },
+  { name: "Split.Fill" },
+);
+
+/** (In a render.) What takes the pointer for the border at the start of an area. */
+function stripOf(frame: Frame, serial: i64): Element | null {
+  const edge = frame.edgeAt(serial);
+  if (edge === null) {
+    return null;
+  }
+  // Of one that is folded away at the window's edge, all of it is on this side.
+  const wide = edge.gone.value ? REACH * 2.0 : REACH;
+  return <Strip key="strip" edge={edge} down={frame.down()} wide={wide} />;
+}
+
+const Pane = component<SplitPaneProps>(
+  ({ props, slots, onMounted }) => {
+    const frame = useFrame();
+    const box = ref<UiElement>();
+    const least = (): f64 => props.min ?? 80.0;
+    const folded = (): f64 | null => props.foldable === true ? props.foldedSize ?? 0.0 : null;
+    // (The border's functions are asked once it has its number.)
+    let serial: i64 = 0;
+    const bounds = (): Bounds => ({
+      min: least(),
+      max: Math.max(least(), props.max ?? Infinity),
+      folded: folded(),
+      down: frame.down(),
+      after: frame.after(serial),
+      whole: props.share === true ? Math.max(1.0, frame.long(frame.box)) : 1.0,
+    });
+    const border = new Border(
+      props.defaultSize ?? (props.share === true ? 0.25 : 200.0),
+      props.defaultOpen ?? true,
+      () => props.model,
+      () => props.open,
+      bounds,
+      (size) => {
+        props.onValueChange?.(size);
+      },
+      (open) => {
+        props.onOpenChange?.(open);
+      },
+      (size) => {
+        props.onValueCommit?.(size);
+      },
+    );
+    const edge = new Edge(border, () => props.defaultSize ?? null, () => frame.room(serial));
+    serial = frame.join(box, () => border.open ? least() : folded() ?? 0.0, edge);
+    onMounted(() => {
+      frame.settle();
+    });
+    return () => {
+      const [down, open, after] = [frame.down(), border.open, frame.after(serial)];
+      const [min, max] = [least(), Math.max(least(), props.max ?? Infinity)];
+      const small = folded() ?? 0.0;
+      const share = props.share === true;
+      const area =
+        open
+          ? areaOf(
+            down,
+            share ? `${border.raw * 100.0}%` : border.size,
+            min,
+            max === Infinity ? undefined : max,
+            0.0,
+          )
+          : areaOf(down, small, small, undefined, 0.0);
+      const whole = share ? Math.max(1.0, frame.long(frame.box)) / 100.0 : 1.0;
+      const line = (
+        <Line
+          key="line"
+          edge={edge}
+          down={down}
+          label={props.label}
+          value={Math.round(border.shown / whole)}
+          min={Math.round((folded() ?? min) / whole)}
+          max={Math.round(Math.max(min, Math.min(max, edge.most.value)) / whole)}
+          before={after && edge.gone.value ? REACH * 2.0 : REACH}
+        />
+      );
+      return (
+        <>
+          {after && line}
+          <view key="area" ref={box} style={over(area, props.style)}>
+            <view key="inside" use:show={open || small > 0.0} style={INSIDE}>
+              {slots.default?.()}
+            </view>
+            {stripOf(frame, serial)}
+          </view>
+          {!after && line}
+        </>
+      );
+    };
+  },
+  { name: "Split.Pane" },
+);
+
+const INSIDE: Style = { grow: 1.0, minWidth: 0.0, minHeight: 0.0 };
+
+/**
+ * Areas beside each other, or above each other with `direction="column"`, whose borders are dragged:
+ *
+ * ```tsx
+ * <Split.Root>
+ *   <Split.Pane label="Files" model={() => kept.files} model:open={() => kept.filesOpen} min={160.0} foldable>…</Split.Pane>
+ *   <Split.Fill min={240.0}>…</Split.Fill>
+ *   <Split.Pane label="Outline" defaultSize={200.0}>…</Split.Pane>
+ * </Split.Root>
+ * ```
+ *
+ * One `Fill` takes the room that is left; each `Pane`, before or after it, has a size of its own and one border, on its side
+ * towards the fill. When the window gets too small the fill gives way first, then the panes together, and what the models
+ * hold stays as it is. Tab comes by each border: the arrows move it, with Shift further, Home and End go to its ends, and Enter
+ * folds a `foldable` pane or opens it. Two presses give a pane its `defaultSize` again.
+ */
+export const Split = { Root, Pane, Fill };

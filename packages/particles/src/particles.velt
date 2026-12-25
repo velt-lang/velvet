@@ -4,6 +4,7 @@ import {
   Bindings,
   Blend,
   Buffer,
+  BufferPart,
   BufferUse,
   Compare,
   ComputePass,
@@ -34,6 +35,7 @@ import {
   writeKind,
   writeStops,
 } from "./kind";
+import { Numbers, sendNumbers } from "./numbers";
 import { DRESS, Picture, pictureShader } from "./picture";
 import { Sorter } from "./sort";
 import { GRAIN, GROUP, KIND, SHAPES, STEP, stepShader } from "./step";
@@ -100,7 +102,10 @@ export type ParticlesOptions = {
   additive?: bool;
   /** The world's lights shine on it, all but their shadows. */
   lit?: bool;
-  /** Metres before something solid in which it fades, so that no edge shows. */
+  /**
+   * Metres before something solid in which it fades, so that no edge shows. All that are soft are drawn in one pass more,
+   * after the world's: on a large picture that costs more than some large ones do. Without it they are in the world's.
+   */
   soft?: f64;
   /**
    * Nearer to the eye than so many metres it fades, and in the first quarter of that it isn't drawn at all: a cloud that
@@ -134,28 +139,38 @@ type Shown = {
   readonly bindings: Bindings;
 };
 
+/** Rows of the steps' table that are sent with all the other numbers: enough for eight pictures a second. */
+const ROWS: i64 = 8;
+/** The blocks of what is sent for each picture (`Numbers`). */
+const At = { Kind: 0 as i64, Table: 2 as i64, Dress: 4 as i64, Pieces: 5 as i64, All: 7 as i64 };
+
 /** What they have on the GPU. */
 class Store {
   readonly device: i32 = gpuGeneration();
   readonly grains: Buffer;
-  readonly kind: Buffer = new Buffer(KIND * 4, BufferUse.Uniform);
-  readonly dress: Buffer = new Buffer(DRESS * 4, BufferUse.Uniform);
+  /** What changes from picture to picture. */
+  readonly numbers: Numbers = new Numbers(At.All);
+  readonly kind: BufferPart = this.numbers.part(At.Kind, KIND * 4);
+  readonly #dress: BufferPart = this.numbers.part(At.Dress, DRESS * 4);
   /** How many were born by hits. */
   readonly born: Buffer = new Buffer(16, BufferUse.Storage);
-  readonly pieces: Buffer[] = [
-    new Buffer(16, BufferUse.Uniform),
-    new Buffer(16, BufferUse.Uniform),
+  readonly #pieces: BufferPart[] = [
+    this.numbers.part(At.Pieces, 16),
+    this.numbers.part(At.Pieces + 1, 16),
   ];
-  readonly #table: Buffer;
+  readonly #table: BufferPart = this.numbers.part(At.Table, ROWS * STEP * 4);
+  /** For more steps than there are rows in `#table`: made when it is so. */
+  #long: Buffer | null = null;
   #step: Pipeline;
   /** Whether its solids can go with the object. */
   #carries: bool;
   readonly #sampler: Sampler = new Sampler({ smoothMips: true });
   /** What the steps of the first and the second piece of the ring read. */
   #runs: Bindings[][];
+  #longRuns: Bindings[][] = [];
   #air: Air | null;
   readonly #emits: bool;
-  readonly #reads: Resource[];
+  readonly #other: Store | null;
   readonly #mark: u32[] = [0, 0, 0, 0];
   readonly #pictures: Shown[] = [];
   #pass: ComputePass | null = null;
@@ -163,24 +178,26 @@ class Store {
 
   constructor(capacity: i64, other: Store | null, carries: bool, air: Air | null) {
     this.grains = new Buffer(capacity * GRAIN * 4, BufferUse.Storage, "particles");
-    this.#table = new Buffer((WARM + 1) * STEP * 4, BufferUse.Storage);
-    const all: Resource[] = [this.kind, this.grains, this.#table];
-    if (other !== null) {
-      all.push(other.kind, other.grains, other.born);
-    }
-    this.#reads = all;
+    this.#other = other;
     this.#emits = other !== null;
     this.#carries = carries;
     this.#air = air;
     air?.enter();
     this.#step = stepOf(this.#emits, carries, air !== null);
-    this.#runs = this.#bound(this.#step);
+    this.#runs = this.#bound(this.#table);
   }
 
-  #bound(step: Pipeline): Bindings[][] {
-    const air = this.#air;
-    const main = step.bind(0, air === null ? this.#reads : [...this.#reads, air.sent()]);
-    return this.pieces.map((p) => [main, step.bind(1, [p])]);
+  #bound(table: Resource): Bindings[][] {
+    const [step, other, air] = [this.#step, this.#other, this.#air];
+    const all: Resource[] = [this.kind, this.grains, table];
+    if (other !== null) {
+      all.push(other.kind, other.grains, other.born);
+    }
+    if (air !== null) {
+      all.push(air.sent());
+    }
+    const main = step.bind(0, all);
+    return this.#pieces.map((p) => [main, step.bind(1, [p])]);
   }
 
   /** Makes the steps those of particles whose solids go with the object or stand still, in this air; all that fly go on. */
@@ -192,29 +209,45 @@ class Store {
       this.#air?.leave();
       this.#air = air;
       this.#step = stepOf(this.#emits, carries, air !== null);
-      this.#runs = this.#bound(this.#step);
+      this.#runs = this.#bound(this.#table);
     }
   }
 
   #unbind(): void {
-    for (const run of this.#runs) {
+    for (const run of [...this.#runs, ...this.#longRuns]) {
       for (const b of run) {
         b.dispose();
       }
     }
     this.#runs = [];
+    this.#longRuns = [];
+  }
+
+  /** The steps' rows, in the long table when there are too many for the other: seldom, and then in a write of its own. */
+  #told(table: readonly f32[], rows: i64): Bindings[][] {
+    if (rows <= ROWS) {
+      this.numbers.write(At.Table, table, rows * STEP);
+      return this.#runs;
+    }
+    const long = this.#long ?? new Buffer((WARM + 1) * STEP * 4, BufferUse.Storage);
+    this.#long = long;
+    long.write(table, 0, rows * STEP);
+    if (this.#longRuns.length === 0) {
+      this.#longRuns = this.#bound(long);
+    }
+    return this.#longRuns;
   }
 
   /** Lets those of `range` make `steps` steps, whose rows are in `table`, and one more if the object `jumped`. */
   run(range: Range, capacity: i64, table: readonly f32[], steps: i64, jumped: bool): void {
-    this.#table.write(table, 0, (steps + (jumped ? 2 : 1)) * STEP);
+    const runs = this.#told(table, steps + (jumped ? 2 : 1));
     const mark = this.#mark;
     mark[2] = steps as u32;
     for (let i: i64 = 0; i < 2; i++) {
       const { first, count } = piece(range, capacity, i === 1);
       if (count > 0) {
         [mark[0], mark[1]] = [first as u32, count as u32];
-        this.pieces[i].writeU32(mark);
+        this.numbers.writeU32(At.Pieces + i, mark);
       }
     }
     const pass = this.#pass ?? new ComputePass("particles/step");
@@ -225,7 +258,7 @@ class Store {
     for (let i: i64 = 0; i < 2; i++) {
       const { count } = piece(range, capacity, i === 1);
       if (count > 0) {
-        pass.run(this.#step, this.#runs[i], ((count + GROUP - 1) / GROUP) as i32);
+        pass.run(this.#step, runs[i], ((count + GROUP - 1) / GROUP) as i32);
       }
     }
     pass.end();
@@ -268,7 +301,7 @@ class Store {
       name: "particles",
       ...(how.soft ? {} : { depthFormat: Format.Depth32f, depthCompare: Compare.Greater }),
     });
-    const reads: Resource[] = [this.kind, this.grains, this.dress];
+    const reads: Resource[] = [this.kind, this.grains, this.#dress];
     if (texture !== null) {
       reads.push(texture, this.#sampler);
     }
@@ -301,9 +334,12 @@ class Store {
     this.#air?.leave();
     this.#air = null;
     this.#sampler.dispose();
-    for (const b of [this.grains, this.kind, this.dress, this.born, this.#table, ...this.pieces]) {
+    for (const b of [this.grains, this.born]) {
       b.dispose();
     }
+    this.#long?.dispose();
+    this.#long = null;
+    this.numbers.dispose();
   }
 }
 
@@ -412,11 +448,17 @@ export class Particles extends Drawn {
   /**
    * Their object was put elsewhere and didn't move there, as at a respawn or through a door: say it before the next
    * picture. Then nobody is born along the way, and solids that go with the object hit nothing on it; what stays on such a
-   * solid is put there with it. After a pause (unseen, or time stood still for long) it is so by itself.
+   * solid is put there with it. After a pause (unseen, or time stood still for long), and when they are given to another
+   * object, it is so by itself.
    */
   jumped(): void {
     this.#jumped = true;
     this.#changed();
+  }
+
+  /** (Another object's now.) */
+  override given(): void {
+    this.jumped();
   }
 
   #changed(): void {
@@ -569,7 +611,7 @@ export class Particles extends Drawn {
     this.#jumped = this.#jumped || this.#clock.paused;
     const center = vec3(place[3], place[7], place[11]);
     writeCenter(this.#numbers, center, this.capacity);
-    store.kind.write(this.#numbers);
+    store.numbers.write(At.Kind, this.#numbers, KIND);
     const other = this.#o.onHit?.emit;
     if (other !== undefined) {
       other.#ready(center);
@@ -580,6 +622,11 @@ export class Particles extends Drawn {
     this.#wear(store, sight, this.#clock.between);
   }
 
+  /** The numbers of all particles in the picture, at once: the first that hears it sends them. */
+  override prepared(): void {
+    sendNumbers();
+  }
+
   /** Those that may be alive. */
   #there(): Range {
     return this.#emitted ? { first: 0, count: this.capacity } : this.#ring.alive;
@@ -588,7 +635,7 @@ export class Particles extends Drawn {
   /** For those that a hit lets be born: their kind has to be there before the others make their steps. */
   #ready(center: Vec3): void {
     writeCenter(this.#numbers, center, this.capacity);
-    this.#storeNow().kind.write(this.#numbers);
+    this.#storeNow().numbers.write(At.Kind, this.#numbers, KIND);
   }
 
   #go(store: Store, steps: i64): void {
@@ -649,7 +696,7 @@ export class Particles extends Drawn {
     const up = sight.turn.rotate(vec3(0.0, 1.0, 0.0));
     [d[20], d[21], d[22]] = [right.x as f32, right.y as f32, right.z as f32];
     [d[24], d[25], d[26], d[27]] = [up.x as f32, up.y as f32, up.z as f32, between as f32];
-    store.dress.write(d);
+    store.numbers.write(At.Dress, d, DRESS);
     if (!(o.additive ?? false)) {
       store.sort(this.#there(), this.capacity, sight, between);
     }

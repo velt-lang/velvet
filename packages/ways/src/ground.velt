@@ -1,0 +1,693 @@
+// ways: `Ground`, where people can walk: made from what stands still, in tiles, each of flat pieces.
+
+import { Box3, degrees, Frame, Quat, Vec3 } from "velvet-math";
+import { Body, Shape, World } from "velvet-physics";
+import { besideX, besideZ, EVEN, SIDES, TILE } from "./cells";
+import { Border, Cutter } from "./cutter";
+import { Link, LinkOptions, Net } from "./net";
+import { Corner } from "./outlines";
+import { Gate, Patch, Zone, ZoneOptions, Zones } from "./patch";
+import { Place } from "./place";
+import { Solids } from "./solids";
+import { Way } from "./way";
+
+/** No row. */
+export const NONE: i32 = -1;
+
+/** See `Ground.nearest`. */
+const STEEP: f64 = 4.0;
+
+/** So many tiles at most in one call: more is a floor as large as a country, and not meant. */
+const TILES: f64 = 20000.0;
+
+export type GroundOptions = {
+  /** Of the body it is for: smaller ones may walk on it too. The defaults are a `Character`'s: 0.3 and 1.8. */
+  radius?: f64;
+  height?: f64;
+  /** The steepest ground it walks on, in radians. Default: 45°. */
+  maxSlope?: f64;
+  /** The highest step it climbs. Default: 0.35. */
+  stepHeight?: f64;
+  /**
+   * Nothing outside this box is looked at. Default: all there is, which must be no more than 20,000 tiles, a square of about
+   * 1.1 km for a radius of 0.3: that takes a minute to make.
+   */
+  within?: Box3;
+};
+
+/** A square of the world, `TILE` cells long. */
+class Tile {
+  readonly x: i32;
+  readonly z: i32;
+  /** The rows of its pieces, and their corners. */
+  readonly patches: i32[] = [];
+  corners: Corner[] = [];
+  /** Where they touch the next tiles: `Border.patch` is a row here. */
+  readonly outer: Border[] = [];
+  /** The ground's version when it was last made. */
+  version: i64 = 0;
+  /** It is to be made, or made anew. */
+  due: bool = false;
+
+  constructor(x: i32, z: i32) {
+    this.x = x;
+    this.z = z;
+  }
+}
+
+/** What shut ground costs whoever is on it. */
+const SHUT: f64 = 100.0;
+
+/**
+ * Where a body of one size can walk. It is made of everything that is fixed:
+ *
+ *     const ground = new Ground({ radius: 0.3, height: 1.8 });
+ *     ground.read(bodies);
+ *     ground.build();
+ *
+ * Its pieces are where the *middle* of the body may be, so they end the body's radius before each wall. A gap between
+ * two walls is surely found when it is as wide as the body and two cells more; a cell is a third of the radius. Of a drop
+ * the middle may come one cell nearer than of a wall.
+ */
+export class Ground {
+  readonly radius: f64;
+  readonly height: f64;
+  readonly maxSlope: f64;
+  readonly stepHeight: f64;
+  /** How long a cell is, in metres. */
+  readonly cell: f64;
+  readonly #within: Box3 | null;
+  readonly #cutter: Cutter;
+  readonly #solids: Solids = new Solids();
+  /** (The package's own.) */
+  readonly zones: Zones = new Zones();
+  /** What `link` made; one is shut by its `open`. */
+  readonly links: Link[] = [];
+  /** What the worlds have fixed may be another now. */
+  #stale: bool = true;
+  #built: bool = false;
+
+  // Pieces are rows, and one that is gone leaves its row to the next. The first gate of each, and the tile it is in.
+  readonly #patches: Patch[] = [];
+  readonly #first: i32[] = [];
+  readonly #tileOf: i32[] = [];
+  readonly #freePatches: i32[] = [];
+  readonly #gates: Gate[] = [];
+  readonly #nextGate: i32[] = [];
+  #freeGate: i32 = NONE;
+
+  readonly #tiles: Tile[] = [];
+  readonly #byPlace: Map<i64, i32> = new Map<i64, i32>();
+  /** Tiles to be made, the first call's first, from `#done` on. */
+  readonly #due: i32[] = [];
+  #done: i64 = 0;
+  #version: i64 = 0;
+
+  constructor(options: GroundOptions = {}) {
+    const radius = options.radius ?? 0.3;
+    const height = options.height ?? 1.8;
+    const slope = options.maxSlope ?? degrees(45.0);
+    const step = options.stepHeight ?? 0.35;
+    if (!(radius >= 0.01 && radius < 1.0e3 && height > 0.0 && height < 1.0e4)) {
+      throw new RangeError(`a body ${height} high with a radius of ${radius} can't walk`);
+    }
+    // (Floors over each other must be told apart by their heights.)
+    if (!(slope >= 0.0 && slope < degrees(80.0) && step >= 0.0 && step <= height * 0.4)) {
+      throw new RangeError(
+        "the ground's maxSlope is under 80°, its stepHeight up to 0.4 of its height",
+      );
+    }
+    this.radius = radius;
+    this.height = height;
+    this.maxSlope = slope;
+    this.stepHeight = step;
+    this.cell = radius / 3.0;
+    this.#within = options.within ?? null;
+    const steep = Math.cos(slope) - 1.0e-6;
+    this.#cutter = new Cutter(this.cell, { radius, height, steep, step });
+  }
+
+  /** All that is fixed in `world` counts, or of that what `only` says. Triggers don't. */
+  read(world: World, only: (body: Body) => bool = (_) => true): void {
+    this.#solids.read(world, only);
+    this.#stale = true;
+  }
+
+  /**
+   * A shape that stands still, for a game without a world of physics. Gives the number to `remove` it by. After `build` the
+   * ground there is made anew by `work`, as with `changed`.
+   */
+  add(shape: Shape, position: Vec3, rotation: Quat = Quat.none): i32 {
+    const added = this.#solids.add(shape, position, rotation);
+    if (this.#built) {
+      this.changed(shape.bounds(Frame.of(position, rotation)));
+    }
+    return added;
+  }
+
+  /** Takes out what `add` put in, and has the ground there made anew; false when it is gone already. */
+  remove(added: i32): bool {
+    const box = this.#solids.take(added);
+    if (box !== null) {
+      this.changed(box);
+    }
+    return box !== null;
+  }
+
+  /**
+   * A box in which ways cost more, or which is shut and opened. Put them in before `build`, or call `changed` with its box:
+   * the ground's pieces end at its sides. Later its cost and whether it is open may change at any time. For a zone
+   * that is given `open` the box is that of the door: nobody comes so near that they would stand in it. Who is on ground that is
+   * shut leaves it by the way that there is, over shut ground, but not through walls; nobody gets onto it.
+   * Where several lie over each other the place is shut when any of them is; else the cost is that of the one made last.
+   */
+  zone(box: Box3, options: ZoneOptions = {}): Zone {
+    const by = options.open === undefined ? 0.0 : this.radius;
+    const [a, b] = [box.min, box.max];
+    const reach: Box3 = {
+      min: { x: a.x - by, y: a.y - this.stepHeight, z: a.z - by },
+      max: { x: b.x + by, y: b.y, z: b.z + by },
+    };
+    const zone = new Zone(box, reach, options);
+    this.zones.all.push(zone);
+    return zone;
+  }
+
+  /**
+   * Joins two places that no ground joins, or a shorter way between two: a jump, a ladder. Each end is the ground nearest to
+   * it, three radii away at most. At any time.
+   */
+  link(from: Vec3, to: Vec3, options: LinkOptions = {}): Link {
+    const link = new Link(from, to, options);
+    this.links.push(link);
+    return link;
+  }
+
+  /** Makes all of it. */
+  build(): void {
+    this.#solids.look();
+    this.#stale = false;
+    this.#built = true;
+    this.#ask(this.#solids.bounds());
+    this.work(this.left);
+  }
+
+  /** Something in `box` moved, came or went: the ground there is made anew, by `work`. For what moved both boxes. */
+  changed(box: Box3): void {
+    this.#stale = true;
+    this.#ask(box);
+  }
+
+  /** How many tiles are to be made. */
+  get left(): i64 {
+    return (this.#due.length as i64) - this.#done;
+  }
+
+  /** Another number after each tile that was made. */
+  get version(): i64 {
+    return this.#version;
+  }
+
+  /** Makes up to `most` tiles, those asked for first before the others. Until then the old ones stay. */
+  work(most: i64): void {
+    if (this.left > 0 && this.#stale) {
+      this.#solids.look();
+      this.#stale = false;
+    }
+    for (let n: i64 = 0; n < most && this.left > 0; n++) {
+      const t = this.#due[this.#done];
+      this.#done += 1;
+      this.#make(t);
+    }
+    if (this.left === 0) {
+      this.#due.length = 0;
+      this.#done = 0;
+    }
+  }
+
+  /** Asks for the tiles that something in `box` has a say in. */
+  #ask(box: Box3): void {
+    if (box.isEmpty()) {
+      return;
+    }
+    const long = this.cell * (TILE as f64);
+    const by = this.#cutter.reach;
+    let [min, max] = [box.min, box.max];
+    const within = this.#within;
+    if (within !== null) {
+      min = min.max(within.min);
+      max = max.min(within.max);
+      if (min.x > max.x || min.z > max.z) {
+        return;
+      }
+    }
+    const tiles = ((max.x - min.x) / long + 1.0) * ((max.z - min.z) / long + 1.0);
+    const most = Math.max(Math.abs(min.x), Math.abs(min.z), Math.abs(max.x), Math.abs(max.z));
+    if (!(tiles <= TILES && most < this.cell * 1.0e9)) {
+      throw new RangeError(
+        `the ground from ${min} to ${max} is ${tiles.toFixed(0)} tiles of ${long} m, more than ${TILES}, or too far away: ` +
+          "say with `within` which part of it people walk on",
+      );
+    }
+    const fromX = Math.floor((min.x - by) / long) as i32;
+    const fromZ = Math.floor((min.z - by) / long) as i32;
+    const toX = (Math.ceil((max.x + by) / long) - 1.0) as i32;
+    const toZ = (Math.ceil((max.z + by) / long) - 1.0) as i32;
+    for (let z = fromZ; z <= toZ; z++) {
+      for (let x = fromX; x <= toX; x++) {
+        const t = this.#tile(x, z);
+        const tile = this.#tiles[t];
+        if (!tile.due) {
+          tile.due = true;
+          this.#due.push(t);
+        }
+      }
+    }
+  }
+
+  #tile(x: i32, z: i32): i32 {
+    const found = this.#find(x, z);
+    if (found !== NONE) {
+      return found;
+    }
+    const t = this.#tiles.length as i32;
+    this.#tiles.push(new Tile(x, z));
+    this.#byPlace.set(key(x, z), t);
+    return t;
+  }
+
+  #find(x: i32, z: i32): i32 {
+    return this.#byPlace.get(key(x, z)) ?? NONE;
+  }
+
+  #make(t: i32): void {
+    const tile = this.#tiles[t];
+    tile.due = false;
+    this.#clear(t);
+    const cutter = this.#cutter;
+    cutter.run(tile.x, tile.z, this.#solids, this.zones);
+    tile.corners = cutter.corners.slice();
+    for (const { level, from, to } of cutter.flats) {
+      const { x, z, y, alongX, alongZ, zone } = cutter.levels[level];
+      tile.patches.push(this.#row({ x, z, y, alongX, alongZ, zone, tile: t, from, to }, t));
+    }
+    for (const b of cutter.borders) {
+      const patch = tile.patches[b.patch];
+      if (b.other >= 0) {
+        this.#join(patch, { to: tile.patches[b.other], a: b.a, b: b.b });
+      } else {
+        tile.outer.push({ ...b, patch });
+      }
+    }
+    for (let d: i32 = 0; d < SIDES; d++) {
+      const n = this.#beside(tile, d);
+      if (n !== NONE) {
+        this.#meet(t, n, d);
+      }
+    }
+    this.#version += 1;
+    tile.version = this.#version;
+  }
+
+  /** The tile on side `d`, or NONE. */
+  #beside(tile: Tile, d: i32): i32 {
+    return this.#find(tile.x + besideX(d), tile.z + besideZ(d));
+  }
+
+  /** Joins the pieces of two tiles, of which `b` is on side `d` of `a`. */
+  #meet(a: i32, b: i32, d: i32): void {
+    const back = (d + 2) % SIDES;
+    for (let i: i64 = 0; i < (this.#tiles[a].outer.length as i64); i++) {
+      const p = this.#tiles[a].outer[i];
+      if (p.side !== d) {
+        continue;
+      }
+      for (let k: i64 = 0; k < (this.#tiles[b].outer.length as i64); k++) {
+        const q = this.#tiles[b].outer[k];
+        if (q.side !== back) {
+          continue;
+        }
+        // Both go around their own piece, so one of them goes down the line.
+        const up = p.b.x > p.a.x || p.b.z > p.a.z;
+        const [from, to] =
+          up
+            ? [far(p.a, q.b, true), far(p.b, q.a, false)]
+            : [far(p.a, q.b, false), far(p.b, q.a, true)];
+        const left = up ? from.x < to.x || from.z < to.z : from.x > to.x || from.z > to.z;
+        if (left && this.#level(p.patch, q.patch, d, from, to)) {
+          this.#join(p.patch, { to: q.patch, a: from, b: to });
+          this.#join(q.patch, { to: p.patch, a: to, b: from });
+        }
+      }
+    }
+  }
+
+  /** Whether two pieces that touch at side `d` of the first are one floor there, and not one above the other. */
+  #level(p: i32, q: i32, d: i32, from: Corner, to: Corner): bool {
+    const x = ((from.x + to.x) as f64) * 0.5;
+    const z = ((from.z + to.z) as f64) * 0.5;
+    const [alongX, alongZ] = [(besideX(d) as f64) * 0.5, (besideZ(d) as f64) * 0.5];
+    const one = this.#patches[p].height(x - alongX, z - alongZ);
+    const other = this.#patches[q].height(x + alongX, z + alongZ);
+    return Math.abs(one - other) <= this.stepHeight + EVEN * 2.0 + 1.0e-6;
+  }
+
+  /** Takes out all that a tile has, and what leads to it. */
+  #clear(t: i32): void {
+    const tile = this.#tiles[t];
+    for (let d: i32 = 0; d < SIDES; d++) {
+      const n = this.#beside(tile, d);
+      if (n !== NONE) {
+        for (let i: i64 = 0; i < (this.#tiles[n].outer.length as i64); i++) {
+          const b = this.#tiles[n].outer[i];
+          if (b.side === (d + 2) % SIDES) {
+            this.#part(b.patch, t);
+          }
+        }
+      }
+    }
+    for (const p of tile.patches) {
+      let g = this.#first[p];
+      while (g !== NONE) {
+        const next = this.#nextGate[g];
+        this.#nextGate[g] = this.#freeGate;
+        this.#freeGate = g;
+        g = next;
+      }
+      this.#first[p] = NONE;
+      this.#tileOf[p] = NONE;
+      this.#freePatches.push(p);
+    }
+    tile.patches.length = 0;
+    tile.outer.length = 0;
+  }
+
+  /** Takes out the gates of piece `p` that lead into tile `t`. */
+  #part(p: i32, t: i32): void {
+    let before = NONE;
+    let g = this.#first[p];
+    while (g !== NONE) {
+      const next = this.#nextGate[g];
+      if (this.#tileOf[this.#gates[g].to] === t) {
+        if (before === NONE) {
+          this.#first[p] = next;
+        } else {
+          this.#nextGate[before] = next;
+        }
+        this.#nextGate[g] = this.#freeGate;
+        this.#freeGate = g;
+      } else {
+        before = g;
+      }
+      g = next;
+    }
+  }
+
+  #row(p: Patch, tile: i32): i32 {
+    const free = this.#freePatches.pop();
+    if (free !== undefined) {
+      this.#patches[free] = p;
+      this.#tileOf[free] = tile;
+      return free;
+    }
+    this.#patches.push(p);
+    this.#first.push(NONE);
+    this.#tileOf.push(tile);
+    return (this.#patches.length - 1) as i32;
+  }
+
+  #join(p: i32, gate: Gate): void {
+    let g = this.#freeGate;
+    if (g !== NONE) {
+      this.#freeGate = this.#nextGate[g];
+      this.#gates[g] = gate;
+      this.#nextGate[g] = this.#first[p];
+    } else {
+      g = this.#gates.length as i32;
+      this.#gates.push(gate);
+      this.#nextGate.push(this.#first[p]);
+    }
+    this.#first[p] = g;
+  }
+
+  // What there is.
+
+  /** How many pieces there are. */
+  get patches(): i64 {
+    return (this.#patches.length - this.#freePatches.length) as i64;
+  }
+
+  /** Calls `f` with each piece and its row. */
+  eachPatch(f: (patch: Patch, row: i32) => void): void {
+    for (let p: i32 = 0; (p as i64) < (this.#patches.length as i64); p++) {
+      if (this.#tileOf[p] !== NONE) {
+        f(this.#patches[p], p);
+      }
+    }
+  }
+
+  /** Calls `f` with each gate of the piece at `row`. */
+  eachGate(row: i32, f: (gate: Gate) => void): void {
+    for (let g = this.#first[row]; g !== NONE; g = this.#nextGate[g]) {
+      f(this.#gates[g]);
+    }
+  }
+
+  /** The piece at a row. */
+  patch(row: i32): Patch {
+    return this.#patches[row];
+  }
+
+  /** How many corners the piece at a row has (0: the row is free), and one of them, in cells; they go around it with the piece to their left. */
+  corners(row: i32): i32 {
+    if (this.#tileOf[row] === NONE) {
+      return 0;
+    }
+    return this.#patches[row].to - this.#patches[row].from;
+  }
+
+  corner(row: i32, n: i32): Corner {
+    const p = this.#patches[row];
+    return this.#tiles[p.tile].corners[p.from + n];
+  }
+
+  /** How often ground was lost since no way was found to cut it into pieces: 0, as far as is known. */
+  get odd(): i64 {
+    return this.#cutter.odd;
+  }
+
+  /** The row of the piece that the middle of a body with its feet at `at` is over, or -1. */
+  under(at: Vec3): i32 {
+    const [x, z] = [at.x / this.cell, at.z / this.cell];
+    const t = this.#find(
+      Math.floor(x / (TILE as f64)) as i32,
+      Math.floor(z / (TILE as f64)) as i32,
+    );
+    if (t === NONE) {
+      return NONE;
+    }
+    let [best, least] = [NONE, this.height * 0.5];
+    const rows = this.#tiles[t].patches;
+    for (let n: i64 = 0; n < (rows.length as i64); n++) {
+      const p = this.#patches[rows[n]];
+      if (holds(this.#tiles[t].corners, p, x, z)) {
+        const off = Math.abs(p.height(x, z) - at.y);
+        // (On a side that two pieces share: the one that is open.)
+        const opens =
+          off < least + 1.0e-6 && best !== NONE && !this.open(best) && this.open(rows[n]);
+        if (off < least || opens) {
+          best = rows[n];
+          least = off;
+        }
+      }
+    }
+    return best;
+  }
+
+  // For the search, by rows and without a function: it runs in each step.
+
+  /** How many rows of pieces and of gates there are, with those that are free. */
+  get rows(): i32 {
+    return this.#patches.length as i32;
+  }
+
+  get gateRows(): i32 {
+    return this.#gates.length as i32;
+  }
+
+  firstGate(row: i32): i32 {
+    return this.#first[row];
+  }
+
+  nextGate(gate: i32): i32 {
+    return this.#nextGate[gate];
+  }
+
+  gate(row: i32): Gate {
+    return this.#gates[row];
+  }
+
+  /** Whether one gets onto the piece at a row now. */
+  open(row: i32): bool {
+    const { zone } = this.#patches[row];
+    return this.#tileOf[row] !== NONE && this.zones.open(zone);
+  }
+
+  /** Whether a way that was found at a version is still there: no tile was made anew, and no door on it was shut. */
+  keeps(way: Way, version: i64): bool {
+    for (let i: i64 = 0; i < (way.tiles.length as i64); i++) {
+      if (this.#tiles[way.tiles[i]].version > version) {
+        return false;
+      }
+    }
+    for (let i: i64 = 0; i < (way.rows.length as i64); i++) {
+      if (!this.open(way.rows[i])) {
+        return false;
+      }
+    }
+    for (let i: i64 = 0; i < (way.links.length as i64); i++) {
+      if (way.links[i] >= 0 && !this.links[way.links[i]].open) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /** Whether one gets from one piece onto the next: onto shut ground only from such, to leave it. */
+  leads(from: i32, to: i32): bool {
+    return this.open(to) || this.#tileOf[to] !== NONE && !this.open(from);
+  }
+
+  /** The zones the piece at a row is in, those that were made first before the others. */
+  zonesOf(row: i32): Zone[] {
+    const { zone } = this.#patches[row];
+    return zone < 0 ? [] : this.zones.sets[zone].map((n) => this.zones.all[n]);
+  }
+
+  /** How much longer than it is a way over the piece at a row seems. Ground that is shut is only left, by the shortest way. */
+  price(row: i32): f64 {
+    const { zone } = this.#patches[row];
+    return this.zones.open(zone) ? this.zones.cost(zone) : SHUT;
+  }
+
+  /**
+   * The nearest place on the ground to `at`, `reach` metres away at most and open. Its row is -1 when there is none. What is more
+   * than a step higher or lower counts as `STEEP` times as far: the ground beside a wall is nearer than the roof over it.
+   * (`net`, `like`: the package's own: only of the part that piece `like` is in, unless that is -1.)
+   */
+  nearest(at: Vec3, reach: f64, net: Net | null = null, like: i32 = NONE): Place {
+    const part = net === null || like === NONE ? NONE : net.part(like);
+    let best: Place = { row: NONE, at, far: reach };
+    let least = Infinity;
+    const long = this.cell * (TILE as f64);
+    for (let t: i64 = 0; t < (this.#tiles.length as i64); t++) {
+      const tile = this.#tiles[t];
+      const gapX = Math.max(
+        (tile.x as f64) * long - at.x,
+        at.x - ((tile.x + 1) as f64) * long,
+        0.0,
+      );
+      const gapZ = Math.max(
+        (tile.z as f64) * long - at.z,
+        at.z - ((tile.z + 1) as f64) * long,
+        0.0,
+      );
+      const gap = gapX * gapX + gapZ * gapZ;
+      if (gap > least * least || gap > reach * reach) {
+        continue;
+      }
+      for (let n: i64 = 0; n < (tile.patches.length as i64); n++) {
+        const row = tile.patches[n];
+        const on = this.onto(row, at);
+        const far = on.distanceTo(at);
+        const seems = this.apart(on, at);
+        // (Of two alike the first one: on a side that two pieces share.)
+        if (
+          seems < least &&
+          far <= reach &&
+          this.open(row) &&
+          (part === NONE || net !== null && net.part(row) === part)
+        ) {
+          best = { row, at: on, far };
+          least = seems;
+        }
+      }
+    }
+    return best;
+  }
+
+  /** How far two places seem to be from each other when `nearest` asks. */
+  apart(a: Vec3, b: Vec3): f64 {
+    const [x, y, z] = [a.x - b.x, Math.abs(a.y - b.y), a.z - b.z];
+    const high = y + Math.max(y - this.stepHeight, 0.0) * (STEEP - 1.0);
+    return Math.sqrt(x * x + high * high + z * z);
+  }
+
+  /** The place on the piece at `row` that is nearest to `at`, seen from above. */
+  onto(row: i32, at: Vec3): Vec3 {
+    const p = this.#patches[row];
+    const x = at.x / this.cell;
+    const z = at.z / this.cell;
+    const corners = this.#tiles[p.tile].corners;
+    let bestX = x;
+    let bestZ = z;
+    let least = Infinity;
+    let a = corners[p.to - 1];
+    for (let i = p.from; i < p.to; i++) {
+      const b = corners[i];
+      const ax = a.x as f64;
+      const az = a.z as f64;
+      const alongX = (b.x as f64) - ax;
+      const alongZ = (b.z as f64) - az;
+      if (alongX * (z - az) - alongZ * (x - ax) < 0.0) {
+        // Outside of this side: the nearest is on one of those that this is so for.
+        const t = ((x - ax) * alongX + (z - az) * alongZ) / (alongX * alongX + alongZ * alongZ);
+        const k = Math.min(Math.max(t, 0.0), 1.0);
+        const px = ax + alongX * k;
+        const pz = az + alongZ * k;
+        const off = (px - x) * (px - x) + (pz - z) * (pz - z);
+        if (off < least) {
+          least = off;
+          bestX = px;
+          bestZ = pz;
+        }
+      }
+      a = b;
+    }
+    return { x: bestX * this.cell, y: p.height(bestX, bestZ), z: bestZ * this.cell };
+  }
+
+  /** About how much memory what is kept of the ground takes, in bytes: without the shapes and what `work` needs. */
+  get bytes(): i64 {
+    // A piece is 48 bytes and two rows of 4; a gate 20 and one row; a border 28; a corner 8.
+    let all = (this.#patches.length as i64) * 56 + (this.#gates.length as i64) * 24;
+    for (const t of this.#tiles) {
+      all += 96 + (t.patches.length as i64) * 4 + (t.outer.length as i64) * 28;
+      all += (t.corners.length as i64) * 8;
+    }
+    return all;
+  }
+}
+
+function key(x: i32, z: i32): i64 {
+  return (x as i64) * 4294967296 + (z as i64);
+}
+
+/** Whether a place, in cells, is on a piece or its edge. */
+function holds(corners: readonly Corner[], p: Patch, x: f64, z: f64): bool {
+  let a = corners[p.to - 1];
+  for (let i = p.from; i < p.to; i++) {
+    const b = corners[i];
+    const [ax, az] = [a.x as f64, a.z as f64];
+    if (((b.x as f64) - ax) * (z - az) - ((b.z as f64) - az) * (x - ax) < 0.0) {
+      return false;
+    }
+    a = b;
+  }
+  return true;
+}
+
+/** Of two corners on a line along an axis the farther one, or the nearer. */
+function far(a: Corner, b: Corner, farther: bool): Corner {
+  return (a.x > b.x || a.z > b.z) === farther ? a : b;
+}

@@ -1,0 +1,225 @@
+// core (internal): `Telling`, which tells whoever listens to a window what is in its stage: all of it first, and then what
+// changed. It is there only while somebody listens.
+//
+// Elements note who changed (`Noted`). Of some nobody says so, and they are few: the window, the rows of a list, whose
+// numbers follow from what is before them, what scrolls (a field's box does), and what has its name or its popup from
+// elsewhere. Those are looked at each time. A layout moves boxes and says nothing of it either: each node's is compared.
+
+import { Heard, Sender } from "velvet-a11y";
+import { NONE } from "velvet-layout";
+import { unseen } from "velvet-reactive";
+import { elements } from "./element";
+import { elementOf, Hearing, nodeOf } from "./heard";
+import { Noted } from "./noted";
+
+/** How many nodes were looked at so far (tests). */
+export let looked: i64 = 0;
+
+/** Where a node was when it was told last, and how far it was scrolled. */
+class Spot {
+  readonly node: i64;
+  readonly id: i32;
+  x: f64 = 0.0;
+  y: f64 = 0.0;
+  width: f64 = 0.0;
+  height: f64 = 0.0;
+  scrollX: f64 = 0.0;
+  scrollY: f64 = 0.0;
+  mostX: f64 = 0.0;
+  mostY: f64 = 0.0;
+
+  constructor(node: i64, id: i32) {
+    this.node = node;
+    this.id = id;
+  }
+
+  /** Takes over where `h` is. */
+  take(h: Heard): void {
+    this.x = h.x;
+    this.y = h.y;
+    this.width = h.width;
+    this.height = h.height;
+    this.scrollX = h.scrollX;
+    this.scrollY = h.scrollY;
+    this.mostX = h.mostX;
+    this.mostY = h.mostY;
+  }
+
+  is(h: Heard): bool {
+    return this.x === h.x &&
+      this.y === h.y &&
+      this.width === h.width &&
+      this.height === h.height &&
+      this.scrollX === h.scrollX &&
+      this.scrollY === h.scrollY &&
+      this.mostX === h.mostX &&
+      this.mostY === h.mostY;
+  }
+}
+
+export class Telling {
+  readonly #root: i32;
+  readonly #hearing: Hearing;
+  readonly #sender: Sender = new Sender();
+  readonly #noted: Noted = new Noted();
+  /** The nodes that were told, without the window and the lines of fields. */
+  readonly #spots: Map<i64, Spot> = new Map<i64, Spot>();
+  /** Those to look at each time. */
+  readonly #always: Set<i64> = new Set<i64>();
+  readonly #there: Heard = new Heard();
+  /** The layers that were seen then, and what each opened from. */
+  #opened: i32[] = [];
+  /** How many frames there were then, and how often elements had been touched, or the window's title. */
+  #frames: i64 = -1;
+  #touched: i64 = -1;
+  /** The element with the focus when it was told last. */
+  #focus: i32 = NONE;
+
+  constructor(root: i32, hearing: Hearing) {
+    this.#root = root;
+    this.#hearing = hearing;
+    elements.noted.push(this.#noted);
+  }
+
+  /** Nobody listens any more. */
+  end(): void {
+    elements.noted.splice(elements.noted.indexOf(this.#noted), 1);
+  }
+
+  /** Something was said to have changed since the last call. Of a change like a new title no picture comes. */
+  get news(): bool {
+    return this.#noted.any ||
+      elements.touched !== this.#touched ||
+      this.#hearing.focus !== this.#focus;
+  }
+
+  /** There is news, or there may be after the next frame. */
+  get waits(): bool {
+    return this.news || elements.dirty || unseen();
+  }
+
+  /**
+   * What changed since the last call, for `Window.hear`; null when nothing can have. The next call writes over it.
+   * `frames`: how many there were.
+   */
+  update(frames: i64): (readonly u8[]) | null {
+    // Asked after each event, a mouse that moves too: so it takes no memory (a tuple would).
+    if (frames === this.#frames && !this.news) {
+      return null;
+    }
+    this.#frames = frames;
+    this.#touched = elements.touched;
+    this.#mark();
+    let failed: Error | null = null;
+    const look = (node: i64, into: Heard): bool => {
+      try {
+        return this.#look(node, into);
+      } catch (e) {
+        failed = e;
+        return false;
+      }
+    };
+    // (Caught in here: velt #6778.)
+    const bytes = this.#sender.update(nodeOf(this.#root), this.#hearing.focused(), look);
+    if (failed !== null) {
+      throw failed;
+    }
+    return bytes;
+  }
+
+  #look(node: i64, into: Heard): bool {
+    looked += 1;
+    if (!this.#hearing.look(node, into)) {
+      return false;
+    }
+    const id = elementOf(node);
+    if (id === NONE || id === this.#root) {
+      return true;
+    }
+    const spot = this.#spots.get(node) ?? new Spot(node, id);
+    spot.take(into);
+    this.#spots.set(node, spot);
+    if (into.describedBy.length > 0 || this.#hearing.followsOthers(id)) {
+      this.#always.add(node);
+    }
+    return true;
+  }
+
+  #mark(): void {
+    this.#sender.mark(nodeOf(this.#root));
+    const now = this.#hearing.focus;
+    if (now !== this.#focus) {
+      this.#changed(this.#focus);
+      this.#changed(now);
+      this.#focus = now;
+    }
+    const { ids, whole } = this.#noted;
+    for (let i: i64 = 0; i < ids.length; i++) {
+      this.#changed(ids[i]);
+    }
+    for (let i: i64 = 0; i < whole.length; i++) {
+      this.#all(whole[i]);
+    }
+    ids.length = 0;
+    whole.length = 0;
+    // What is opened by something stands beside that, and a tooltip says more of what is in it.
+    const opened = this.#hearing.opened();
+    if (opened.length !== this.#opened.length || opened.some((id, i) => id !== this.#opened[i])) {
+      for (const id of [...this.#opened, ...opened]) {
+        this.#changed(id);
+        this.#all(id);
+      }
+      this.#opened = opened;
+    }
+    // What scrolls is a node as long as there is more of it than is seen.
+    for (const s of elements.scrollers.all) {
+      this.#changed(s.place.id);
+    }
+    for (const node of this.#always) {
+      if (!this.#sender.mark(node)) {
+        this.#always.delete(node);
+      }
+    }
+    for (const line of this.#hearing.lines()) {
+      const _ = this.#sender.mark(line);
+    }
+    this.#boxes();
+  }
+
+  /** `id` may say something else, be a node now or none any more, or have others in it: so the node around it may too. */
+  #changed(id: i32): void {
+    for (let n = id; n !== NONE; n = elements.tree.parent[n]) {
+      const told = this.#sender.mark(nodeOf(n));
+      if (told && n !== id && this.#hearing.isNode(n)) {
+        return;
+      }
+    }
+  }
+
+  #all(id: i32): void {
+    if (id === NONE) {
+      return;
+    }
+    const _ = this.#sender.mark(nodeOf(id));
+    for (let c = elements.tree.first[id]; c !== NONE; c = elements.tree.next[c]) {
+      this.#all(c);
+    }
+  }
+
+  /** Marks who is elsewhere now, and forgets who is gone. */
+  #boxes(): void {
+    const h = this.#there;
+    for (const spot of this.#spots.values()) {
+      const { node, id } = spot;
+      if (nodeOf(id) !== node) {
+        this.#spots.delete(node);
+        continue;
+      }
+      h.clear();
+      this.#hearing.place(id, h);
+      if (!spot.is(h) && !this.#sender.mark(node)) {
+        this.#spots.delete(node);
+      }
+    }
+  }
+}

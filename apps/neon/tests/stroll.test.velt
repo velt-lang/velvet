@@ -1,0 +1,434 @@
+// saltlight: where people go: over the ground there is, round all that stands on it, to windows and the kerb, where they
+// stay a while; and the same city goes the same way again. Without a graphics card.
+
+import { setEnv } from "velt/process";
+import { beforeAll, describe, expect, it } from "velt/test";
+import { Vec3, vec3 } from "velvet-math";
+import { Finder, Ground } from "velvet-ways";
+import { City, layout, SEED } from "../src/city";
+import { angle } from "../src/chance";
+import { loadFolk } from "../src/files";
+import { disposeFolk } from "../src/folk";
+import { Groundwork } from "../src/ground";
+import { growCity } from "../src/grow";
+import { Person } from "../src/life";
+import { BESIDE } from "../src/ground";
+import { SPOTS } from "../src/spots";
+import { Doing } from "../src/steps";
+import { Does, Goer } from "../src/goer";
+import { LOOKED } from "../src/errands";
+import { MOST, Stroll } from "../src/stroll";
+import { withPeople } from "./left-out";
+
+const DT = 1.0 / 60.0;
+const EYE = vec3(-1.4, 1.62, 8.0);
+
+beforeAll(() => {
+  setEnv("VELVET_GPU", "none");
+});
+
+function strollOf(city: City): Stroll {
+  const s = city.life.stroll;
+  if (s === null) {
+    throw new Error("nobody walks");
+  }
+  return s;
+}
+
+/** Corners of all that is drawn between the knee and the neck and doesn't move, by squares of 0.5 m. */
+function corners(): Map<string, Vec3[]> {
+  const all = new Map<string, Vec3[]>();
+  for (const p of layout(SEED).parts) {
+    // Counters, stools, posts, crates, cars: what the houses are made of is mostly large, with few corners.
+    for (const m of p.moves === null ? [p.wet, p.steel, p.dull, p.metal] : []) {
+      for (let i: i64 = 0; i < (m.positions.length as i64); i += 3) {
+        const at = vec3(
+          m.positions[i] as f64,
+          m.positions[i + 1] as f64,
+          m.positions[i + 2] as f64,
+        );
+        if (at.y > 0.6 && at.y < 1.5) {
+          const key = `${Math.floor(at.x * 2.0)} ${Math.floor(at.z * 2.0)}`;
+          const list = all.get(key) ?? [];
+          list.push(at);
+          all.set(key, list);
+        }
+      }
+    }
+  }
+  return all;
+}
+
+function nearestCorner(all: Map<string, Vec3[]>, at: Vec3): f64 {
+  let far = 1.0;
+  for (let x = -1.0; x <= 1.0; x += 1.0) {
+    for (let z = -1.0; z <= 1.0; z += 1.0) {
+      for (const c of all.get(`${Math.floor(at.x * 2.0) + x} ${Math.floor(at.z * 2.0) + z}`) ??
+        []) {
+        far = Math.min(far, Math.hypot(c.x - at.x, c.z - at.z));
+      }
+    }
+  }
+  return far;
+}
+
+/** Seen from above. */
+function far(a: Vec3, b: Vec3): f64 {
+  return Math.hypot(a.x - b.x, a.z - b.z);
+}
+
+/** How many pairs of those who look alike are within 3 m of each other. */
+function alike(people: readonly Person[]): f64 {
+  let count = 0.0;
+  for (let a: i64 = 0; a < (people.length as i64); a++) {
+    for (let b: i64 = 0; b < a; b++) {
+      const same = people[a].cast.name !== "" && people[a].cast.name === people[b].cast.name;
+      count += same && people[a].at.distanceTo(people[b].at) < 3.0 ? 1.0 : 0.0;
+    }
+  }
+  return count;
+}
+
+describe("people in the streets", () => {
+  it("keep to the ground, off the road where cars drive, and out of what stands there", () => {
+    const city = new City(SEED, 44);
+    const { all, ground } = strollOf(city);
+    const things = corners();
+    let [off, road, most, wall] = [0.0, 0, 0.0, 1.0];
+    for (let i = 0; i < 60 * 90; i++) {
+      const was = all.map((g) => g.person.at);
+      city.step(DT, EYE);
+      for (const [k, g] of all.entries()) {
+        const { at } = g.person;
+        const near = ground.nearest(at, 1.0).at;
+        off = Math.max(off, Math.hypot(at.x - near.x, at.z - near.z));
+        const crossing = Math.abs(Math.abs(at.x) - 4.4) < 1.7;
+        road += Math.abs(at.z) < 3.3 && !crossing ? 1 : 0;
+        most = Math.max(most, Math.hypot(at.x - was[k].x, at.z - was[k].z));
+        wall = i % 6 === 0 ? Math.min(wall, nearestCorner(things, at)) : wall;
+      }
+    }
+    city.dispose();
+    expect(off < BESIDE + 0.01 ? "" : `${off} m beside it`).toBe("");
+    expect(road).toBe(0);
+    expect(wall > 0.1 ? "" : `${wall} m from something`).toBe("");
+    // Nobody jumps: 4 cm is 2.4 m/s.
+    expect(most < 0.04 ? "" : `${most} m in a step`).toBe("");
+  });
+
+  it("stop before what they came for, each somewhere else, look at it, and go on", () => {
+    const city = new City(SEED, 44);
+    const { all } = strollOf(city);
+    // For how long each has stayed, and how often one went on after that.
+    const since = all.map((_) => 0.0);
+    let [far, beside, twice, seen, on] = [0.0, 0.0, 0, 0, 0];
+    for (let i = 0; i < 60 * 120; i++) {
+      city.step(DT, EYE);
+      for (const [k, g] of all.entries()) {
+        const { spot, person: p } = g;
+        if (g.does !== Does.Stays || spot === null) {
+          on += since[k] > 5.0 ? 1 : 0;
+          since[k] = 0.0;
+          continue;
+        }
+        since[k] += DT;
+        // (After two and a half seconds they have turned to it.)
+        if (since[k] > 2.5) {
+          seen += 1;
+          far = Math.max(far, Math.hypot(p.at.x - spot.at.x, p.at.z - spot.at.z));
+          beside = Math.max(beside, Math.abs(angle(p.yaw - spot.yaw)));
+          twice += all.filter((o) => o.spot === spot).length === 1 ? 0 : 1;
+        }
+      }
+    }
+    const stops = all.reduce((n: i64, g: Goer) => n + g.stops, 0 as i64);
+    city.dispose();
+    expect(seen > 600 && on > 10 && stops > 30 ? "" : `${seen} ${on} ${stops}`).toBe("");
+    expect(far < 0.6 ? "" : `${far} m from it`).toBe("");
+    expect(beside < 0.05 ? "" : `${beside} beside it`).toBe("");
+    expect(twice).toBe(0);
+  });
+
+  it("wait at the kerb while the car comes, and go round who stands in their way", () => {
+    const city = new City(SEED, 44);
+    const { all } = strollOf(city);
+    // On the pavement by the machines.
+    const inWay = vec3(4.3, 1.76, -12.4);
+    let [waits, near, past] = [0, 10.0, 0];
+    for (let i = 0; i < 60 * 150; i++) {
+      const was = all.map((g) => g.person.at.z);
+      city.step(DT, inWay);
+      for (const [k, g] of all.entries()) {
+        const { at, speed } = g.person;
+        if (g.does === Does.Waits) {
+          waits += 1;
+          expect(Math.abs(at.z) > 3.4 && speed.length() === 0.0).toBe(true);
+        }
+        near = i > 120 ? Math.min(near, Math.hypot(at.x - inWay.x, at.z - inWay.z)) : near;
+        past += (was[k] - inWay.z) * (at.z - inWay.z) < 0.0 && at.x > 2.0 ? 1 : 0;
+      }
+    }
+    city.dispose();
+    expect(waits > 60 && past > 3 ? "" : `${waits} ${past}`).toBe("");
+    expect(near > 0.4 ? "" : `${near} m from the eye`).toBe("");
+  });
+
+  it("go the same way again, to the last bit", () => {
+    const text = (): string => {
+      const city = new City(SEED, 44);
+      for (let i = 0; i < 60 * 20; i++) {
+        city.step(DT, vec3(-1.4 + Math.sin(i * 0.01) * 4.0, 1.62, 8.0 - i * 0.02));
+      }
+      const all = city.life.people.map((p) => `${p.at} ${p.yaw}`).join();
+      city.dispose();
+      return all;
+    };
+    expect(text()).toBe(text());
+  });
+
+  it(
+    "have the same ground when it is made in many pictures, and walk only when it is there",
+    async () => {
+      const whole = new City(SEED, 44);
+      const text = (g: Ground): string => {
+        const all: string[] = [];
+        g.eachPatch((p, row) => {
+          const corners: string[] = [];
+          for (let i: i32 = 0; i < g.corners(row); i++) {
+            corners.push(`${g.corner(row, i).x} ${g.corner(row, i).z}`);
+          }
+          all.push(`${row} ${corners.join()} ${p.height(0.0, 0.0)} ${g.price(row)}`);
+        });
+        return all.join("\n");
+      };
+      const at = (city: City): string => city.life.people.map((p) => `${p.at} ${p.yaw}`).join();
+      const first = text(strollOf(whole).ground);
+      expect(first.length > 1000).toBe(true);
+      for (let i = 0; i < 600; i++) {
+        whole.step(DT, EYE);
+      }
+      // By a clock that goes on by so much at each piece, so many fit into a picture: 8 ms, and one at least.
+      for (const [piece, fit] of [
+        [3.0, 3.0],
+        [20.0, 1.0],
+      ] as [f64, f64][]) {
+        let [asked, time, pictures, last, back] = [0.0, 0.0, 0.0, 0.0, 0.0];
+        const parts = await growCity(
+          SEED,
+          44,
+          [],
+          async (done) => {
+            pictures += 1.0;
+            back += done < last ? 1.0 : 0.0;
+            last = done;
+          },
+          () => {
+            asked += 1.0;
+            time += piece;
+            return time;
+          },
+        );
+        // (The clock is asked once for each picture and once after each piece, but not after the last of all.)
+        const pieces = asked - pictures;
+        const right = pieces > 200.0 && Math.abs(pieces / pictures - fit) < 0.2;
+        expect(`${back} times back, to ${last}`).toBe("0 times back, to 1");
+        expect(right ? "" : `${pieces} pieces in ${pictures} pictures`).toBe("");
+        expect(text(strollOf(parts).ground) === first).toBe(true);
+        // Everybody knows where to go before the first step.
+        expect(`${parts.left} ${strollOf(parts).unsettled}`).toBe("0 0");
+        for (let i = 0; i < 600; i++) {
+          parts.step(DT, EYE);
+        }
+        expect(at(parts)).toBe(at(whole));
+        parts.dispose();
+      }
+      whole.dispose();
+    },
+  );
+
+  it("have what stands on their ground made ready in several goes", () => {
+    const work = new Groundwork(layout(SEED).parts, [], []);
+    work.next();
+    // (All 14,633 triangles at once take 24 ms.)
+    expect(work.left - work.ground.left).toBe(4);
+  });
+
+  it("can get to each place where one stops, from each other one", () => {
+    const city = new City(SEED, 1);
+    const { ground } = strollOf(city);
+    const finder = new Finder(ground);
+    const wrong: string[] = [];
+    for (const s of SPOTS) {
+      const far = Math.hypot(
+        ground.nearest(s.at, 5.0).at.x - s.at.x,
+        ground.nearest(s.at, 5.0).at.z - s.at.z,
+      );
+      if (
+        far > 0.25 ||
+        !finder.find(SPOTS[0].at, s.at).reached ||
+        !finder.find(s.at, SPOTS[0].at).reached
+      ) {
+        wrong.push(`${s.at.x} ${s.at.z}: ${far.toFixed(2)}`);
+      }
+    }
+    city.dispose();
+    expect(wrong.join("; ")).toBe("");
+  });
+
+  withPeople(
+    "from files stop where there is room, in time, and stay clear of their doubles",
+    async () => {
+      const folk = await loadFolk();
+      const city = new City(SEED, 44, folk);
+      const { all, ground } = strollOf(city);
+      const { people } = city.life;
+      const did = all.map((g) => g.person.steps?.doing);
+      const halted = all.map((_) => 0 as i64);
+      let [near, tight, halts] = [0.0, 0, 0];
+      for (let i = 0; i < 60 * 240; i++) {
+        city.step(DT, EYE);
+        for (const [k, g] of all.entries()) {
+          const { at, yaw, steps } = g.person;
+          const doing = steps?.doing;
+          // (At a crossing they stop for the car, wherever they are.)
+          if (doing === Doing.Stops && did[k] === Doing.Walks && !g.ends && Math.abs(at.z) > 6.0) {
+            const ahead = vec3(-Math.sin(yaw), 0.0, -Math.cos(yaw)) * 0.75;
+            tight += ground.under(at + ahead) < 0 ? 1 : 0;
+          }
+          // (Who has no room to go on stands still at once.)
+          const now = steps?.halts ?? 0;
+          halts += now > halted[k] && !g.pauses ? 1 : 0;
+          halted[k] = now;
+          did[k] = doing;
+        }
+        if (i % 6 === 0) {
+          near += alike(people) * 0.1;
+        }
+      }
+      city.dispose();
+      disposeFolk(folk);
+      console.log(`${tight} tight stops, ${halts} halts, doubles near for ${near.toFixed(1)} s`);
+      expect(tight <= 1 ? "" : `${tight} stopped with no room for it`).toBe("");
+      // On the spot, whatever the feet do.
+      expect(halts <= 3 ? "" : `${halts} halts in the middle of a step`).toBe("");
+      expect(near < 2.0 ? "" : `doubles near each other for ${near} s`).toBe("");
+    },
+  );
+
+  withPeople("never walk on the spot for long, nor stop in the one who looks", async () => {
+    const folk = await loadFolk();
+    // Ten minutes each: from the crossing, and from two of the places where one stops.
+    const [spots, long, near]: [i64[], f64[], f64[]] = [[], [], []];
+    let looked: i64 = 0;
+    let doubles = 0.0;
+    for (const eye of [
+      EYE,
+      SPOTS[0].at + vec3(0.0, 1.62, 0.0),
+      SPOTS[2].at + vec3(0.0, 1.62, 0.0),
+    ]) {
+      const city = new City(SEED, 44, folk);
+      const stroll = strollOf(city);
+      const { all } = stroll;
+      const mark = all.map((g) => g.person.at);
+      const [since, stays] = [all.map((_) => 0.0), all.map((_) => 0.0)];
+      let count: i64 = 0;
+      let [most, beside] = [0.0, 0.0];
+      for (let i = 0; i < 60 * 600; i++) {
+        city.step(DT, eye);
+        looked = stroll.looked > looked ? stroll.looked : looked;
+        doubles += i % 6 === 0 ? alike(city.life.people) * 0.1 : 0.0;
+        for (let k: i64 = 0; k < (all.length as i64); k++) {
+          const g = all[k];
+          const { at } = g.person;
+          const on = far(at, mark[k]) > 0.4 || g.does !== Does.Walks;
+          mark[k] = on ? at : mark[k];
+          since[k] = on ? 0.0 : since[k] + DT;
+          count += Math.abs(since[k] - 4.0) < DT * 0.5 ? 1 : 0;
+          most = Math.max(most, since[k]);
+          stays[k] = g.does === Does.Stays && far(at, eye) < 1.0 ? stays[k] + DT : 0.0;
+          beside = Math.max(beside, stays[k]);
+        }
+      }
+      city.dispose();
+      spots.push(count);
+      long.push(most);
+      near.push(beside);
+    }
+    disposeFolk(folk);
+    const all = spots.reduce((n: i64, s: i64) => n + s, 0 as i64);
+    console.log(
+      `in 30 minutes ${all} times over 4 s on the spot, at most ${Math.max(...long).toFixed(1)} s; beside the eye ${Math.max(...near).toFixed(2)} s; doubles near for ${doubles.toFixed(1)} s`,
+    );
+    // However many want to know where to go, no step looks for that longer than the others.
+    expect(looked > 100 && looked <= LOOKED + MOST ? "" : `${looked} looked at`).toBe("");
+    // (It was 27 s once, when nobody looked whether they came on.)
+    expect(all <= 6 && Math.max(...long) < 6.0 ? "" : `${spots.join()} ${long.join()}`).toBe("");
+    expect(doubles < 10.0 ? "" : `doubles near each other for ${doubles} s`).toBe("");
+    expect(Math.max(...near) < 0.5 ? "" : `${near.join()} s`).toBe("");
+  });
+
+  withPeople("make room for the one who looks, who comes to where they stand", async () => {
+    const folk = await loadFolk();
+    const city = new City(SEED, 44, folk);
+    const { all } = strollOf(city);
+    let eye = EYE;
+    let who: i64 = -1;
+    let [since, longest, times] = [0.0, 0.0, 0];
+    for (let i = 0; i < 60 * 900; i++) {
+      // Always to somebody who looks at something and would do so for some time yet.
+      if (who < 0) {
+        who = all.findIndex((g) => g.does === Does.Stays && !g.pauses && g.left > 6.0) as i64;
+        if (who >= 0) {
+          eye = all[who].person.at + vec3(0.3, 1.62, 0.0);
+          [since, times] = [0.0, times + 1];
+        }
+      }
+      city.step(DT, eye);
+      if (who >= 0) {
+        since += DT;
+        longest = Math.max(longest, since);
+        who = far(all[who].person.at, eye) > 1.0 ? -1 : who;
+      }
+    }
+    city.dispose();
+    disposeFolk(folk);
+    console.log(`${times} times, gone after ${longest.toFixed(1)} s at most`);
+    expect(times > 200 ? "" : `only ${times} times`).toBe("");
+    // (Between a wall and the eye they once stayed for good, walking on the spot.)
+    expect(longest < 12.0 ? "" : `${longest} s`).toBe("");
+  });
+
+  withPeople("stand still when the one who looks keeps them where they are", async () => {
+    const folk = await loadFolk();
+    const city = new City(SEED, 44, folk);
+    const { all } = strollOf(city);
+    let [eye, mark] = [EYE, EYE];
+    let who: i64 = -1;
+    let [came, since, longest, times] = [0.0, 0.0, 0.0, 0];
+    for (let i = 0; i < 60 * 300; i++) {
+      if (who < 0) {
+        who = all.findIndex((g) => g.does === Does.Stays && !g.pauses && g.left > 6.0) as i64;
+        if (who >= 0) {
+          // (From this side it happened after a minute already, at a wall.)
+          eye = all[who].person.at + vec3(0.303, 1.47, 0.175);
+          [came, since, times] = [0.0, 0.0, times + 1];
+        }
+      }
+      city.step(DT, eye);
+      if (who >= 0) {
+        const { person: p } = all[who];
+        const on = far(p.at, mark) > 0.3 || p.steps?.doing !== Doing.Walks;
+        mark = on ? p.at : mark;
+        since = on ? 0.0 : since + DT;
+        longest = Math.max(longest, since);
+        came += DT;
+        who = far(p.at, eye) > 1.0 || came > 20.0 ? -1 : who;
+      }
+    }
+    city.dispose();
+    disposeFolk(folk);
+    console.log(`${times} times kept, on the spot for ${longest.toFixed(1)} s at most`);
+    expect(times > 50 ? "" : `only ${times} times`).toBe("");
+    expect(longest < 5.5 ? "" : `${longest} s on the spot`).toBe("");
+  });
+});

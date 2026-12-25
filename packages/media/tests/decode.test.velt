@@ -1,6 +1,8 @@
 // media: files become the pixels that are in them, and broken ones an error.
 
 import { decodePng } from "../src/png";
+import { chooseThread } from "velvet-threads";
+import { workerCount } from "velt/task";
 import { describe, expect, it } from "velt/test";
 import { deflate } from "velt/compress";
 import { readFileBytes } from "velt/fs";
@@ -212,6 +214,8 @@ describe("a PNG that isn't as it should be", () => {
 
 /** Anything at a module's top level: tasks take turns at it. */
 let turns: i64 = 0;
+/** More turns than a thread gets that a decoder holds, which is one; a free one gets one about each millisecond. */
+const ENOUGH: i64 = 4;
 
 describe("a file decoded on another thread", () => {
   it("is the same, also many at a time, and what is wrong with it comes back", async () => {
@@ -238,25 +242,40 @@ describe("a file decoded on another thread", () => {
   });
 
   it("leaves this one free, also what the other tasks share", async () => {
+    if (workerCount() < 2) {
+      console.log("did nothing (one thread) leaves this one free, also what the other tasks share");
+      return;
+    }
     // Large enough to take a while, in little space.
     const packed = deflate(new Array<u8>(3000 * 12001).fill(0));
     const file = png(3000, 3000, 8, RGBA, [], [], packed.length > 0 ? packed : null);
-    let [most, last, done] = [0.0, performance.now(), false];
-    const start = last;
-    const _ = (async () => {
-      const p = await decodeAside(file);
-      done = p.width === 3000;
-    })();
-    while (!done && last - start < 20000.0) {
-      await sleep(1);
-      turns += 1;
-      const now = performance.now();
-      most = Math.max(most, now - last);
-      last = now;
+    // How many turns this thread had while a picture was under way: one when the decoding holds it, however fast
+    // the machine is. On a busy one a free thread may get as few beside one picture, so others follow until it had enough.
+    // (The pixels are copied on this thread at the end: how long that holds it isn't measured here.)
+    let [most, same]: [i64, bool] = [0, true];
+    const until = performance.now() + 10000.0;
+    while (most < ENOUGH && same && performance.now() < until) {
+      let done = false;
+      const before = turns;
+      const under = (async () => {
+        try {
+          return await decodeAside(file);
+        } finally {
+          done = true;
+        }
+      })();
+      while (!done && performance.now() < until) {
+        await sleep(0);
+        turns += 1;
+      }
+      if (turns - before > most) {
+        most = turns - before;
+      }
+      // (One that doesn't end isn't waited for.)
+      same = done && (await under).width === 3000;
     }
-    const took = last - start;
-    // (Held all along it would be nearly all of it. The pixels are copied on this thread at the end.)
-    expect(done && most < took * 0.7 ? "" : `${done}: held for ${most} of ${took} ms`).toBe("");
+    expect(same).toBe(true);
+    expect(most >= ENOUGH ? "" : `${most} turns at most while a picture was decoded`).toBe("");
   });
 });
 
@@ -393,5 +412,50 @@ describe("the size a file says it has", () => {
       expect(() => sizeOf(file)).toThrow("damaged");
     }
     expect(() => sizeOf([1, 2, 3])).toThrow("neither a PNG nor a JPEG");
+  });
+});
+
+/** Keeps its thread until it is told to go, for 10 s at most; whether it was told. */
+async function stays(begun: shared<Atomic<bool>>, go: shared<Atomic<bool>>): Promise<bool> {
+  begun.store(true);
+  const end = performance.now() + 10000.0;
+  while (!go.load() && performance.now() < end) {}
+  return go.load();
+}
+
+describe("pictures that are decoded aside", () => {
+  it("leave the last thread to others, however many there are", async () => {
+    const n = workerCount();
+    if (n < 3) {
+      console.log("did nothing (there is no other thread) leave the last thread to others");
+      return;
+    }
+    const [begun, go] = [shared(new Atomic<bool>(false)), shared(new Atomic<bool>(false))];
+    const other = spawn(stays(begun.clone(), go.clone()), { worker: n - 1 });
+    const end = performance.now() + 10000.0;
+    while (!begun.load() && performance.now() < end) {
+      await sleep(1);
+    }
+    // One that went there would have to wait for it.
+    const file = png(2, 1, 8, RGB, [[1, 2, 3, 250, 128, 0]]);
+    const all = await Promise.all(new Array<i64>(3 * n).fill(0).map((_) => decodeAside(file)));
+    go.store(true);
+    expect(all.every((p) => p.width === 2)).toBe(true);
+    expect(await other).toBe(true);
+  });
+  it("count as over when they are decoded", async () => {
+    if (workerCount() < 4) {
+      console.log("did nothing (fewer than four threads) count as over when they are decoded");
+      return;
+    }
+    const free = (): i64 => {
+      const { worker, runs } = chooseThread();
+      runs.add(-1);
+      return worker;
+    };
+    const before = free();
+    const file = png(2, 1, 8, RGB, [[1, 2, 3, 250, 128, 0]]);
+    const _ = await decodeAside(file);
+    expect(free()).toBe(before);
   });
 });

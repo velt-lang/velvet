@@ -1,0 +1,119 @@
+// saltlight (internal): `raise`, from a window to the city's first picture, behind a curtain.
+
+import { Format, Surface, Texture, TextureUse, waitForGpu } from "velvet-gpu";
+import { Event, Window } from "velvet-platform";
+import { Camera, Renderer } from "velvet-scene3d";
+import { SEED } from "./city";
+import { Curtain } from "./curtain";
+import { Eye } from "./eye";
+import { disposeFolk } from "./folk";
+import { growCity } from "./grow";
+import { prepareKit } from "./kit";
+import { ShowOptions } from "./show";
+
+/** So many walk about. */
+const PEOPLE: i64 = 44;
+
+/** The window was closed, or the app is ending: nobody waits for the city any more. */
+class Gone extends Error {}
+
+export type Stage = {
+  win: Window;
+  surface: Surface | null;
+  camera: Camera;
+  options: ShowOptions;
+  /** Gets the window's events, for who comes after this. */
+  early: Event[];
+  /** Gets what frees each thing that is still needed after this. */
+  ends: (() => void)[];
+};
+
+/**
+ * Reads the people and makes the city, while the window shows how far that is; and its first picture, which nobody needs to wait
+ * for. The curtain comes before anything that takes time. Null: the window was closed meanwhile; then nothing is left of it.
+ */
+export async function raise(stage: Stage): Promise<Eye | null> {
+  const { win, surface, options, early } = stage;
+  const curtain = new Curtain();
+  let closed = false;
+  // Who waits for the next picture.
+  const waiting: (() => void)[] = [];
+  const draw = (): void => {
+    for (let e = win.poll(); e !== null; e = win.poll()) {
+      closed = closed || e.kind === "close";
+      early.push(e);
+    }
+    if (surface !== null && win.open && !closed) {
+      const pixels = (points: f64): i32 => Math.max(Math.round(points * win.scale), 1.0) as i32;
+      curtain.draw(surface, pixels(win.width), pixels(win.height), win.scale);
+    }
+    for (const go of waiting.splice(0, waiting.length)) {
+      go();
+    }
+  };
+  const stay = (): void => {
+    if (closed || !win.open) {
+      throw new Gone("the window is closed");
+    }
+  };
+  draw();
+  const beat = setInterval(draw, 16);
+  try {
+    options.curtain?.(win);
+    return await make(stage, curtain, stay, () => new Promise<void>((go) => waiting.push(go)));
+  } catch (e) {
+    if (e instanceof Gone) {
+      return null;
+    }
+    throw e;
+  } finally {
+    clearInterval(beat);
+    curtain.dispose();
+  }
+}
+
+/** `stay` throws when nobody waits any more; `due` gives back when the curtain's next picture is drawn. */
+async function make(
+  stage: Stage,
+  curtain: Curtain,
+  stay: () => void,
+  due: () => Promise<void>,
+): Promise<Eye> {
+  const { win, camera, options, ends } = stage;
+  const people = options.people;
+  const folk =
+    people === undefined
+      ? []
+      : await people(async (done) => {
+        curtain.goal = 0.4 * done;
+        await due();
+        stay();
+      });
+  // They go after the eye: the city's worlds are gone then.
+  ends.push(() => disposeFolk(folk));
+  stay();
+  await prepareKit((n, of) => {
+    curtain.goal = 0.4 + 0.3 * n / of;
+  });
+  const city = await growCity(SEED, PEOPLE, folk, async (done) => {
+    curtain.goal = 0.7 + 0.2 * done;
+    await due();
+    stay();
+  });
+  const eye = new Eye(city, new Renderer());
+  try {
+    const pixels = (points: f64): i32 => Math.max(Math.round(points * win.scale), 1.0) as i32;
+    const [width, height] = [pixels(win.width), pixels(win.height)];
+    await eye.prepare(camera, width, height);
+    stay();
+    curtain.goal = 1.0;
+    const first = Texture.create(width, height, Format.Bgra8, TextureUse.Target);
+    eye.draw(camera, first, 0.0);
+    waitForGpu();
+    first.dispose();
+  } catch (e) {
+    eye.dispose();
+    throw e;
+  }
+  return eye;
+}

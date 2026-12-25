@@ -1,0 +1,393 @@
+// tune (internal): `Tuner`, what is chosen and what is done with its values. The panel shows it, and the overlay chooses.
+
+import { Box, Element, elements, Place, Signal, signal, UiElement } from "velvet";
+import { NONE } from "velvet-layout";
+import { History } from "./history";
+import { Piece } from "./insert";
+import { Landing, landingAt } from "./landing";
+import { Marked, marksAround, shownAs } from "./marked";
+import { apart } from "./marks";
+import { Overs, Times } from "./overs";
+import { Field, Kind, Tag, TEXT } from "./scan";
+import { Added, Sources } from "./sources";
+import { valueOf } from "./values";
+
+/** One value of what is chosen, for a line of the panel. */
+export type Row = {
+  /** The tag's that has it, or the constant's. */
+  readonly mark: string;
+  /** The constant it comes from, "line, part.velt:5"; "" when the tag has it itself. */
+  readonly from: string;
+  /** Of a share, what of: "t.space". */
+  readonly of: string;
+  readonly name: string;
+  readonly kind: Kind;
+  readonly text: string;
+};
+
+/** One of the list: what it is written as, what it gives, and the marks of its tags in that. */
+export type Dropped = {
+  readonly name: string;
+  readonly group: string;
+  readonly written: Piece;
+  readonly marks: string[];
+  readonly show: () => Element;
+};
+
+/** Something that was put in: whether it is shown, and whether it is in the file. Both, or neither, unless something went wrong. */
+type Put = { added: Added; shown: bool; written: bool };
+
+export class Tuner {
+  readonly #sources: Sources;
+  readonly #overs: Overs;
+  readonly #history: History = new History();
+  /** Counts what changed: who shows any of this reads it. */
+  readonly #turn: Signal<i64> = signal<i64>(0);
+  /** What is chosen, and the marked tags around it, from the inside out. */
+  #chosen: Marked | null = null;
+  #around: Marked[] = [];
+  /** A tag that was put in and is to be chosen, as soon as it is there. */
+  #wanted: string = "";
+  readonly #pieces: Dropped[];
+  /** Which of them is dragged, and where it would stand now. */
+  #dragged: i64 = -1;
+  #landing: Landing | null = null;
+  readonly #puts: Put[] = [];
+  /** How many of those, and of the values, the app shows and the files don't have; and what they have and it doesn't show. */
+  #missing: i64 = 0;
+  #left: i64 = 0;
+  /** What a value is now, by mark and name, where the source may say something else. */
+  readonly #now: Map<string, string> = new Map<string, string>();
+  /** What the program was built with, of those that were changed. */
+  readonly #built: Map<string, string> = new Map<string, string>();
+
+  /** The app was built from other files than those that were there when the tools started. */
+  readonly older: bool;
+
+  constructor(sources: Sources, overs: Overs, pieces: Dropped[] = []) {
+    this.#sources = sources;
+    this.#overs = overs;
+    this.#pieces = pieces;
+    this.older = sources.older;
+  }
+
+  #changed(): void {
+    this.#turn.value += 1;
+  }
+
+  /** Reads as changed whenever something is another. */
+  get turn(): i64 {
+    return this.#turn.value;
+  }
+
+  get history(): History {
+    return this.#history;
+  }
+
+  /** The element `id` was pressed on; its innermost tag with a mark is chosen, or nothing. */
+  choose(id: i32): void {
+    const around = id === NONE ? [] : marksAround(id);
+    this.#wanted = "";
+    this.#around = around;
+    this.#chosen = around.at(0) ?? null;
+    this.#changed();
+  }
+
+  /** The `i`th tag around what was pressed on is chosen instead: 0 is the innermost. */
+  outwards(i: i64): void {
+    this.#chosen = this.#around[i];
+    this.#changed();
+  }
+
+  /** The marks of what was pressed on, from the outside in, by what they are called. */
+  get path(): { name: string; index: i64; chosen: bool }[] {
+    const all: { name: string; index: i64; chosen: bool }[] = [];
+    for (let i = (this.#around.length as i64) - 1; i >= 0; i--) {
+      const m = this.#around[i];
+      const name = this.#sources.tag(m.mark)?.name ?? "?";
+      all.push({ name, index: i, chosen: m === this.#chosen });
+    }
+    return all;
+  }
+
+  /** The element of what is chosen. */
+  get place(): Place | null {
+    this.#find();
+    return this.#chosen?.place ?? null;
+  }
+
+  /** What was put in is chosen, once it is there. */
+  #find(): void {
+    const made = this.#wanted === "" ? null : shownAs(this.#wanted).at(0) ?? null;
+    if (made !== null) {
+      this.#wanted = "";
+      this.#around = marksAround(made.place.id);
+      this.#chosen = made;
+    }
+  }
+
+  /** The mark of what is chosen; "" for nothing, or when it has gone. */
+  get mark(): string {
+    this.#find();
+    if (this.#wanted !== "") {
+      return this.#wanted;
+    }
+    const c = this.#chosen;
+    return c === null || !elements.alive(c.place) ? "" : c.mark;
+  }
+
+  get tag(): Tag | null {
+    return this.mark === "" ? null : this.#sources.tag(this.mark);
+  }
+
+  /** "buttons.velt:45" */
+  get where(): string {
+    return this.mark === "" ? "" : this.#line(this.mark);
+  }
+
+  #line(mark: string): string {
+    return `${apart(mark)[0]}:${this.#sources.line(mark)}`;
+  }
+
+  /** What it takes of the window; null when nothing is chosen or it isn't seen. */
+  get box(): Box | null {
+    this.#find();
+    const c = this.#chosen;
+    if (c === null || !elements.alive(c.place)) {
+      return null;
+    }
+    const id = elements.firstBox(c.place.id);
+    return id < 0 ? null : new UiElement(elements.named(id)).box();
+  }
+
+  #written(mark: string, name: string): string {
+    const field = this.#field(mark, name);
+    return field === null ? "" : this.#sources.text(mark, field);
+  }
+
+  #field(mark: string, name: string): Field | null {
+    return this.#sources.tag(mark)?.fields.find((f) => f.name === name) ?? null;
+  }
+
+  /** What the value is now, as it would be written. */
+  text(mark: string, name: string): string {
+    return this.#now.get(`${mark} ${name}`) ?? this.#written(mark, name);
+  }
+
+  /** The values of what is chosen, then those that it has from constants. */
+  get rows(): Row[] {
+    const { mark } = this;
+    const all: Row[] = [];
+    if (mark === "") {
+      return all;
+    }
+    for (const m of [mark, ...this.#sources.constants(mark)]) {
+      const from = m === mark ? "" : `${apart(m)[1].slice(1)}, ${this.#line(m)}`;
+      for (const f of this.#sources.tag(m)?.fields ?? []) {
+        if (m !== mark && all.some((r) => r.name === f.name)) {
+          continue;
+        }
+        const { kind, of } = f.value;
+        all.push({ mark: m, from, name: f.name, kind, of: of ?? "", text: this.text(m, f.name) });
+      }
+    }
+    return all;
+  }
+
+  /** Something may be dragged soon. */
+  ready(): void {
+    this.#sources.ready();
+  }
+
+  /** What is dragged is over the element `id` now; `outer`: it is meant for the tag around the one there. */
+  over(piece: i64, id: i32, x: f64, y: f64, outer: bool): void {
+    const [was, before] = [this.#landing, this.#dragged];
+    this.#dragged = piece;
+    this.#landing = landingAt(this.#sources, id, x, y, outer);
+    if (
+      before !== piece || was?.says !== this.#landing?.says || was?.mark !== this.#landing?.mark
+    ) {
+      this.#changed();
+    }
+  }
+
+  /** Where it would stand; null: nothing is dragged, or it can't be let go there. */
+  get landing(): Landing | null {
+    return this.#landing;
+  }
+
+  get dragging(): bool {
+    return this.#dragged >= 0;
+  }
+
+  /** The drag ends, and nothing is done. */
+  leave(): void {
+    this.#dragged = -1;
+    this.#landing = null;
+    this.#changed();
+  }
+
+  /** It is let go where `over` said: it stands there, is chosen, and is written. False: it isn't there. */
+  drop(): bool {
+    const [landing, piece] = [
+      this.#landing,
+      this.#dragged < 0 ? null : this.#pieces[this.#dragged],
+    ];
+    this.leave();
+    if (landing === null || piece === null) {
+      return false;
+    }
+    const { mark, item } = landing;
+    const added = this.#sources.add(mark, item, piece.written);
+    if (typeof added === "string") {
+      this.#history.problem = added;
+      this.#changed();
+      return false;
+    }
+    // (So that no name of it is another's: what its tags are called in the list, and what in the page.)
+    const names = new Map<string, string>();
+    piece.marks.forEach((m, i) => names.set(m, added.marks[i]));
+    let out: (() => void) | null = null;
+    const it: Put = { added, shown: true, written: true };
+    this.#puts.push(it);
+    const show = (done: bool): void => {
+      out?.();
+      out = done ? this.#overs.add(mark, added.before, piece.show, added.nth, names) : null;
+      it.shown = done;
+      this.#chosen = null;
+      this.#around = [];
+      this.#wanted = done ? added.marks[0] : "";
+    };
+    show(true);
+    this.#history.did({
+      says: `${piece.name} ${landing.says}`,
+      show,
+      write: (done) => {
+        if (!done) {
+          const why = this.#sources.take(it.added);
+          it.written = why !== "";
+          return why;
+        }
+        // (It may be there still, as it couldn't be taken out.)
+        const again =
+          it.written ? it.added : this.#sources.add(mark, item, piece.written, it.added);
+        if (typeof again === "string") {
+          return again;
+        }
+        [it.added, it.written] = [again, true];
+        return "";
+      },
+    });
+    this.look();
+    this.#changed();
+    return true;
+  }
+
+  /** While one drags: it is seen, and not yet written. */
+  show(mark: string, name: string, text: string): void {
+    const field = this.#field(mark, name);
+    if (field === null || field.value.kind === "other" || text === this.text(mark, name)) {
+      return;
+    }
+    const key = `${mark} ${name}`;
+    const built = this.#built.get(key) ?? this.text(mark, name);
+    this.#built.set(key, built);
+    this.#now.set(key, text);
+    const { kind, alpha } = field.value;
+    const value: any =
+      kind === "share"
+        ? new Times(parseFloat(text) / parseFloat(built))
+        : valueOf(kind, text, alpha);
+    // (A constant is put over in all the tags that have it.)
+    for (const m of apart(mark)[1].startsWith("=") ? this.#sources.users(mark, name) : [mark]) {
+      this.#overs.put(m, name, value);
+    }
+    this.#changed();
+  }
+
+  /** It is let go: a step that can be undone, from `before` to `text`. */
+  set(mark: string, name: string, before: string, text: string): void {
+    if (before === text) {
+      this.show(mark, name, text);
+      return;
+    }
+    this.#history.do({
+      says: `${name} ${before} to ${text}`,
+      show: (done) => this.show(mark, name, done ? text : before),
+      write: (done) => this.#write(mark, name, done ? text : before),
+    });
+    this.look();
+    this.#changed();
+  }
+
+  #write(mark: string, name: string, text: string): string {
+    const from = this.#written(mark, name);
+    const why = from === text ? "" : this.#sources.write(mark, name, from, text);
+    return why === "" ? "" : `${why} To write it yourself: ${name} ${text}, ${this.#line(mark)}.`;
+  }
+
+  undo(): void {
+    if (this.#history.undo()) {
+      this.look();
+      this.#changed();
+    }
+  }
+
+  redo(): void {
+    if (this.#history.redo()) {
+      this.look();
+      this.#changed();
+    }
+  }
+
+  /** How many values and components are seen and don't stand in the source. */
+  get missing(): i64 {
+    return this.#missing;
+  }
+
+  /** How many components stand in the source and aren't seen. */
+  get left(): i64 {
+    return this.#left;
+  }
+
+  /** Looks into the files whether they still have what was done here: somebody may have written in them. */
+  look(): void {
+    let [missing, left]: [i64, i64] = [0, 0];
+    for (const [key, text] of this.#now) {
+      const i = key.indexOf(" ");
+      const [mark, name] = [key.slice(0, i), key.slice(i + 1)];
+      // (It may be of a component that was taken out again.)
+      if (
+        this.#sources.tag(mark) !== null &&
+        (this.#written(mark, name) !== text || !this.#sources.stands(mark, name === TEXT))
+      ) {
+        missing += 1;
+      }
+    }
+    // Of several alike that were taken out, as many as came back.
+    const back = new Map<string, i64>();
+    for (const it of this.#puts) {
+      const mark = it.added.marks[0];
+      if (it.written && !it.shown && this.#sources.gone(mark)) {
+        this.#sources.forget(it.added);
+        it.written = false;
+      }
+      if (it.shown && !(it.written && this.#sources.stands(mark, true))) {
+        missing += 1;
+      } else if (it.written && !it.shown) {
+        left += 1;
+      } else if (!it.shown) {
+        const key = `${apart(mark)[0]} ${it.added.written}`;
+        const counted = back.get(key) ?? 0;
+        if (this.#sources.more(it.added) > counted) {
+          back.set(key, counted + 1);
+          left += 1;
+        }
+      }
+    }
+    if (missing !== this.#missing || left !== this.#left) {
+      [this.#missing, this.#left] = [missing, left];
+      this.#changed();
+    }
+  }
+}

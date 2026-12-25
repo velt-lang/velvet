@@ -1,0 +1,212 @@
+// tune (internal): `landingAt`, where a component that is dragged over the page would stand: in which tag, before which of the things
+// in that, and the line that shows it.
+
+import { Box, elements, UiElement } from "velvet";
+import { NONE } from "velvet-layout";
+import { Marked, marksAround, shownAs } from "./marked";
+import { apart } from "./marks";
+import { Tag } from "./scan";
+import { Sources } from "./sources";
+
+export type Landing = {
+  /** The tag it would be in, and before which of the things in its source. */
+  readonly mark: string;
+  readonly item: i64;
+  /** What that tag takes of the window, and the line where the new one would stand. */
+  readonly frame: Box;
+  readonly line: Box;
+  /** "into Row, rows.velt:21, before Button" */
+  readonly says: string;
+};
+
+/** Tags whose children are what stands in them, side by side. */
+const BOXES = ["", "view", "Row", "Column", "Stack", "Center"];
+/** Parts of the kit's components that hold anything; the others hold parts of theirs. */
+const PARTS = /^(Dialog|Popover)\.(Popup|Footer|Header|Body)$|^(Split\.(Pane|Fill)|Tabs\.Panel|Card\.\w+)$/;
+/** So thick is the line, and so near to the edge of a box one means beside it. */
+const [LINE, EDGE]: [f64, f64] = [3.0, 8.0];
+
+/** Whether a tag can take one more: an own component when there are tags in it already. */
+function takes(tag: Tag, sources: Sources, mark: string): bool {
+  if (BOXES.includes(tag.name) || PARTS.test(tag.name)) {
+    return true;
+  }
+  return !tag.name.includes(".") &&
+    /^[A-Z]/.test(tag.name) &&
+    !sources.isKits(mark, tag.name) &&
+    tag.items.some((i) => i.kind === "tag");
+}
+
+/** What `id` takes of the window: without a box of its own, what is in it does. */
+function boxIn(id: i32): Box | null {
+  const t = elements.tree;
+  if (!t.contents[id]) {
+    return t.lifted[id] ? null : new UiElement(elements.named(id)).box();
+  }
+  let all: Box | null = null;
+  for (let c = t.first[id]; c !== NONE; c = t.next[c]) {
+    all = around(all, boxIn(c));
+  }
+  return all;
+}
+
+function around(a: Box | null, b: Box | null): Box | null {
+  if (a === null || b === null) {
+    return a ?? b;
+  }
+  const [x, y] = [Math.min(a.x, b.x), Math.min(a.y, b.y)];
+  const [right, bottom] = [
+    Math.max(a.x + a.width, b.x + b.width),
+    Math.max(a.y + a.height, b.y + b.height),
+  ];
+  return { x, y, width: right - x, height: bottom - y };
+}
+
+/** One of the things in the tag, that is seen. */
+type Seen = { item: i64; box: Box; id: i32 };
+
+/** The things in `parent` that are seen, in the order of the source. */
+function seenIn(parent: Marked, sources: Sources): Seen[] {
+  const all: Seen[] = [];
+  const look = (id: i32): void => {
+    for (let c = elements.tree.first[id]; c !== NONE; c = elements.tree.next[c]) {
+      const own = elements.custom[c];
+      const item = own instanceof Marked ? sources.itemOf(parent.mark, (own as Marked).mark) : -1;
+      if (item < 0) {
+        look(c);
+        continue;
+      }
+      const box = boxIn(c);
+      if (box === null) {
+        continue;
+      }
+      const i = all.findIndex((s) => s.item === item);
+      if (i < 0) {
+        all.push({ item, box, id: c });
+      } else {
+        all[i] = { ...all[i], box: around(all[i].box, box) ?? box };
+      }
+    }
+  };
+  look(parent.place.id);
+  return all.toSorted((a, b) => (a.item - b.item) as f64);
+}
+
+function distance(b: Box, x: f64, y: f64): f64 {
+  const dx = Math.max(b.x - x, 0.0, x - b.x - b.width);
+  const dy = Math.max(b.y - y, 0.0, y - b.y - b.height);
+  return dx * dx + dy * dy;
+}
+
+/** Whether they stand beside each other and not one below the other. */
+function sideBySide(a: Box, b: Box): bool {
+  const both = Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y);
+  return both > Math.min(a.height, b.height) / 2.0 &&
+    (a.x + a.width <= b.x + 0.5 || b.x + b.width <= a.x + 0.5);
+}
+
+/** Whether the box that `id` stands in lays out from left to right. */
+function inRow(id: i32): bool {
+  const t = elements.tree;
+  let n = t.parent[id];
+  while (n !== NONE && t.contents[n]) {
+    n = t.parent[n];
+  }
+  return n !== NONE && (elements.style[n].direction ?? "column").startsWith("row");
+}
+
+/** Whether `x`, `y` is so near to an end of `box` that what is beside it is meant, in the direction that `id` stands in. */
+function atEdge(id: i32, box: Box, x: f64, y: f64): bool {
+  const [at, from, size] = inRow(id) ? [x, box.x, box.width] : [y, box.y, box.height];
+  const near = Math.min(EDGE, size / 4.0);
+  return at < from + near || at > from + size - near;
+}
+
+/** Where something let go at `x`, `y` over the element `id` would stand. `outer`: in the one around that. Null: nowhere. */
+export function landingAt(sources: Sources, id: i32, x: f64, y: f64, outer: bool): Landing | null {
+  // The innermost that can take it; the one around that is for its edges, and for `outer`.
+  let inner: Landing | null = null;
+  for (const m of id === NONE ? [] : marksAround(id)) {
+    const tag = sources.tag(m.mark);
+    if (tag === null) {
+      continue;
+    }
+    if (!takes(tag, sources, m.mark)) {
+      if (tag.name.includes(".") && !PARTS.test(tag.name)) {
+        // Among the parts of a menu, or of tabs, nothing else has a place.
+        return inner;
+      }
+      continue;
+    }
+    const frame = boxIn(m.place.id);
+    if (frame === null) {
+      continue;
+    }
+    const here = landing(sources, m, tag, frame, x, y);
+    if (inner !== null || !(outer || atEdge(m.place.id, frame, x, y))) {
+      return here;
+    }
+    inner = here;
+  }
+  return inner;
+}
+
+function landing(sources: Sources, m: Marked, tag: Tag, frame: Box, x: f64, y: f64): Landing {
+  const seen = seenIn(m, sources);
+  const says = (item: i64): string => {
+    const next = item < (tag.items.length as i64) ? sources.itemName(m.mark, item) : "";
+    const what = tag.name === "" ? "<>" : tag.name;
+    // One in a `map`, or in a component that is used several times: it gets it in each of them.
+    const many = shownAs(m.mark).length;
+    return `into ${what}, ${apart(m.mark)[0]}:${sources.line(m.mark)}${many > 1 ? `, in ${many} places` : ""}${next === "" ? ", at its end" : `, before ${next}`}`;
+  };
+  if (seen.length === 0) {
+    const item = tag.items.length as i64;
+    const line: Box = {
+      x: frame.x + 4.0,
+      y: frame.y + 4.0,
+      width: LINE,
+      height: Math.max(frame.height - 8.0, 8.0),
+    };
+    return { mark: m.mark, item, frame, line, says: says(item) };
+  }
+  // In one line only the way along it counts, as a narrow one of them can be far to the side of the pointer.
+  const beside = (i: i64): bool => sideBySide(seen[i - 1].box, seen[i].box);
+  let [rows, columns] = [true, true];
+  for (let i: i64 = 1; i < seen.length; i++) {
+    [rows, columns] = [rows && beside(i), columns && !beside(i)];
+  }
+  const far = (b: Box): f64 =>
+    rows === columns ? distance(b, x, y) : rows ? distance(b, x, b.y) : distance(b, b.x, y);
+  let near = 0 as i64;
+  for (let i: i64 = 1; i < seen.length; i++) {
+    if (far(seen[i].box) < far(seen[near].box)) {
+      near = i;
+    }
+  }
+  const { box, id, item } = seen[near];
+  const row =
+    seen.some((s) => s.item !== item && sideBySide(s.box, box)) || (seen.length === 1 && inRow(id));
+  const behind = row ? x > box.x + box.width / 2.0 : y > box.y + box.height / 2.0;
+  const at = behind ? item + 1 : item;
+  // In the middle of the room to the one on the other side, if that is in the same line.
+  const other = seen.at((behind ? near + 1 : near - 1) as f64);
+  const across =
+    other !== undefined && (behind || near > 0) && sideBySide(other.box, box) === row
+      ? other.box
+      : null;
+  const [start, end] = row ? [box.x, box.x + box.width] : [box.y, box.y + box.height];
+  const edge = behind ? end : start;
+  const next =
+    across === null
+      ? edge + (behind ? 6.0 : -6.0)
+      : row
+        ? (behind ? across.x : across.x + across.width)
+        : behind ? across.y : across.y + across.height;
+  const middle = (edge + next) / 2.0 - LINE / 2.0;
+  const line: Box =
+    row
+      ? { x: middle, y: box.y, width: LINE, height: box.height }
+      : { x: box.x, y: middle, width: box.width, height: LINE };
+  return { mark: m.mark, item: at, frame, line, says: says(at) };
+}

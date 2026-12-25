@@ -1,0 +1,429 @@
+// ways (internal): walkers get where they are told to, round each other, the same way each time.
+
+import { Box3, vec3, Vec3 } from "velvet-math";
+import { Shape, World } from "velvet-physics";
+import { describe, expect, it } from "velt/test";
+import { Ground, Walker, Walkers } from "../src/lib";
+import { Faults, floor, Random, scatter, village } from "./help";
+import { flat } from "./slow";
+
+const DT: f64 = 1.0 / 60.0;
+
+/** A floor, with a wall along z at x = 0 and an opening in it from z = `from` to `to`. */
+function parted(from: f64, to: f64, wide: f64 = 24.0): Ground {
+  const ground = new Ground();
+  ground.add(Shape.box(wide, 1.0, 24.0), vec3(0.0, -0.5, 0.0));
+  const [low, high] = [from + 12.0, 12.0 - to];
+  if (low > 0.0) {
+    ground.add(Shape.box(0.4, 3.0, low), vec3(0.0, 1.5, from - low * 0.5));
+  }
+  if (high > 0.0) {
+    ground.add(Shape.box(0.4, 3.0, high), vec3(0.0, 1.5, to + high * 0.5));
+  }
+  ground.build();
+  return ground;
+}
+
+function box(a: Vec3, b: Vec3): Box3 {
+  return { min: a, max: b };
+}
+
+/** What went on in a crowd: the deepest two were in each other, in parts of a radius, and how often somebody turned back. */
+class Watch {
+  deepest: f64 = 0.0;
+  turns: f64 = 0.0;
+  readonly #before: Vec3[] = [];
+
+  look(all: Walker[]): void {
+    for (let i: i64 = 0; i < (all.length as i64); i++) {
+      const a = all[i];
+      for (let k = i + 1; k < (all.length as i64); k++) {
+        const b = all[k];
+        if (Math.abs(a.at.y - b.at.y) < 1.0) {
+          this.deepest = Math.max(
+            this.deepest,
+            (a.radius + b.radius - flat(a.at, b.at)) / a.radius,
+          );
+        }
+      }
+      const v = (a.between(1.0) - a.between(0.0)) * (1.0 / DT);
+      if ((this.#before.length as i64) <= i) {
+        this.#before.push(v);
+      }
+      const was = this.#before[i];
+      this.turns += v.dot(was) < 0.0 && v.length() > 0.1 && was.length() > 0.1 ? 1.0 : 0.0;
+      this.#before[i] = v;
+    }
+  }
+}
+
+/** Steps until nobody walks or waits for five seconds, or `most` seconds are over; gives when that began. */
+function run(crowd: Walkers, all: Walker[], most: f64, watch: Watch | null = null): f64 {
+  let t = 0.0;
+  let still = 0.0;
+  while (t < most && still < 5.0) {
+    crowd.step(DT);
+    t += DT;
+    watch?.look(all);
+    still =
+      all.some((w) => w.state === "walking" || w.state === "waiting" || w.state === "link")
+        ? 0.0
+        : still + DT;
+  }
+  return t - still;
+}
+
+describe("somebody who walks", () => {
+  it("goes around the wall, at their speed, and stops at the goal", () => {
+    const crowd = new Walkers(parted(7.0, 9.0));
+    const w = crowd.add({ at: vec3(-5.0, 0.0, 0.0), speed: 1.5 });
+    w.goTo(vec3(5.0, 0.0, 0.0));
+    let [fast, last] = [0.0, 0.0];
+    let t = 0.0;
+    const heard: string[] = [];
+    while (t < 30.0 && w.state !== "arrived") {
+      crowd.step(DT);
+      t += DT;
+      const now = flat(w.between(0.0), w.between(1.0)) / DT;
+      fast = Math.max(fast, now);
+      last = flat(w.at, vec3(5.0, 0.0, 0.0)) < 0.15 ? Math.max(last, now) : last;
+      heard.push(...crowd.events.map((e) => e.what));
+      expect(crowd.ground.under(w.at) >= 0).toBe(true);
+    }
+    expect(w.reached && flat(w.at, vec3(5.0, 0.0, 0.0)) < 0.1).toBe(true);
+    expect(fast < 1.501 && t < w.way.length / 1.5 + 1.5).toBe(true);
+    // Not at a run into standing.
+    expect(last > 0.0 && last < 1.1).toBe(true);
+    expect(heard.join(" ")).toBe("arrived");
+    expect(w.facing.x > 0.0 && w.facing.z < 0.0).toBe(true);
+    const at = w.at;
+    crowd.step(DT);
+    expect(flat(w.at, at)).toBe(0.0);
+  });
+
+  it("stands at the nearest place when nothing leads there, and goes on when a door opens", () => {
+    const ground = parted(7.0, 9.0);
+    const door = ground.zone(box(vec3(-0.2, -0.1, 7.0), vec3(0.2, 2.0, 9.0)), { open: false });
+    ground.build();
+    const crowd = new Walkers(ground);
+    const w = crowd.add({ at: vec3(-5.0, 0.0, 3.0) });
+    const goal = vec3(5.0, 0.0, 0.0);
+    w.goTo(goal);
+    run(crowd, [w], 20.0);
+    expect(w.state === "arrived" && !w.reached && flat(w.at, vec3(-0.5, 0.0, 0.0)) < 0.1).toBe(
+      true,
+    );
+    // One who is still on the way there hears of it by itself.
+    const late = crowd.add({ at: vec3(-9.0, 0.0, 3.0) });
+    late.goTo(goal);
+    for (let i = 0; i < 60; i++) {
+      crowd.step(DT);
+    }
+    door.open = true;
+    run(crowd, [late], 30.0);
+    expect(late.reached && flat(late.at, goal) < 0.1).toBe(true);
+  });
+
+  it("looks for another way when a door is shut or a wall is put before it", () => {
+    const ground = parted(-3.0, 3.0);
+    const crowd = new Walkers(ground);
+    const w = crowd.add({ at: vec3(-6.0, 0.0, 0.0) });
+    w.goTo(vec3(6.0, 0.0, 0.0));
+    for (let i = 0; i < 60; i++) {
+      crowd.step(DT);
+    }
+    expect(w.way.points.length).toBe(2);
+    ground.add(Shape.box(0.4, 3.0, 4.6), vec3(0.0, 1.5, 0.8));
+    ground.changed(box(vec3(-0.2, 0.0, -1.5), vec3(0.2, 3.0, 3.1)));
+    for (let i = 0; i < 100 && ground.left > 0; i++) {
+      crowd.step(DT);
+    }
+    expect(ground.left).toBe(0);
+    // In the very step in which the ground is another.
+    expect(w.way.points.length > 2).toBe(true);
+    run(crowd, [w], 30.0);
+    // Only by the gap that is left is there a way.
+    expect(w.reached && flat(w.at, vec3(6.0, 0.0, 0.0)) < 0.1 && w.way.points.length > 2).toBe(
+      true,
+    );
+  });
+
+  it("goes over a link by itself, or waits until the game has brought it over", () => {
+    for (const moved of [false, true]) {
+      const ground = parted(0.0, 0.0);
+      ground.link(vec3(-0.5, 0.0, 0.0), vec3(0.5, 0.0, 0.0), { kind: "climb" });
+      const crowd = new Walkers(ground);
+      const w = crowd.add({ at: vec3(-3.0, 0.0, 1.0), moved });
+      w.goTo(vec3(3.0, 0.0, 1.0));
+      let [climbs, waited] = [0, 0];
+      for (let i = 0; i < 1200 && w.state !== "arrived"; i++) {
+        crowd.step(DT);
+        climbs +=
+          crowd.events.filter((e) => e.what === "link" && e.walker.link?.kind === "climb").length;
+        if (moved && w.state === "link") {
+          waited += 1;
+          if (waited === 30) {
+            w.at = vec3(0.5, 0.0, 0.0);
+            w.over();
+          }
+        } else if (moved) {
+          w.at = w.at + w.wish * DT;
+        }
+      }
+      expect(climbs).toBe(1);
+      expect(w.reached && flat(w.at, vec3(3.0, 0.0, 1.0)) < 0.1).toBe(true);
+    }
+  });
+
+  it("makes room for a cart that turns for nobody, standing or walking", () => {
+    const crowd = new Walkers(parted(-12.0, 12.0));
+    const cart = crowd.round(vec3(-8.0, 0.0, 0.05), 0.5, vec3(2.0, 0.0, 0.0));
+    const all = [crowd.add({ at: vec3(0.0, 0.0, 0.0) }), crowd.add({ at: vec3(8.0, 0.0, 0.0) })];
+    all[1].goTo(vec3(-8.0, 0.0, 0.0));
+    let least = Infinity;
+    for (let i = 0; i < 480; i++) {
+      cart.at = cart.at + cart.velocity * DT;
+      crowd.step(DT);
+      for (const w of all) {
+        least = Math.min(least, flat(w.at, cart.at) - 0.8);
+      }
+    }
+    expect(least > -0.02 && least < 0.3).toBe(true);
+  });
+
+  it("takes no notice of who is on a bridge over it", () => {
+    const ground = new Ground();
+    ground.add(Shape.box(24.0, 1.0, 24.0), vec3(0.0, -0.5, 0.0));
+    ground.add(Shape.box(2.0, 0.2, 8.0), vec3(0.0, 2.2, 0.0));
+    ground.build();
+    const crowd = new Walkers(ground);
+    const above = crowd.add({ at: vec3(0.0, 2.3, 0.0) });
+    const w = crowd.add({ at: vec3(-4.0, 0.0, 0.0) });
+    w.goTo(vec3(4.0, 0.0, 0.0));
+    let off = 0.0;
+    for (let i = 0; i < 1200 && w.state !== "arrived"; i++) {
+      crowd.step(DT);
+      off = Math.max(off, Math.abs(w.at.z));
+    }
+    expect(w.state).toBe("arrived");
+    expect(off < 1.0e-9 && flat(above.at, vec3(0.0, 0.0, 0.0)) === 0.0).toBe(true);
+  });
+
+  it("says that it is stuck when something that yields to nobody stands in the only door", () => {
+    const crowd = new Walkers(parted(-0.6, 0.6));
+    const cart = crowd.round(vec3(0.0, 0.0, 0.0), 0.6);
+    const w = crowd.add({ at: vec3(-4.0, 0.0, 0.0) });
+    w.goTo(vec3(4.0, 0.0, 0.0));
+    const t = run(crowd, [w], 30.0);
+    expect(w.state).toBe("stuck");
+    expect(t > 6.0 && t < 14.0).toBe(true);
+    crowd.remove(cart);
+    w.goTo(vec3(4.0, 0.0, 0.0));
+    run(crowd, [w], 30.0);
+    expect(w.state).toBe("arrived");
+  });
+});
+
+describe("many who walk", () => {
+  it("ask for ways in turn, so many looks a step", () => {
+    const w = new World();
+    const random = new Random(340);
+    floor(w);
+    village(w, random);
+    scatter(w, random, 30);
+    const ground = new Ground();
+    ground.read(w);
+    ground.build();
+    const crowd = new Walkers(ground, { most: 50 });
+    const all: Walker[] = [];
+    for (let i = 0; i < 30; i++) {
+      const at = ground.nearest(
+        vec3(random.number(-11.0, 11.0), 0.0, random.number(-11.0, 11.0)),
+        9.0,
+      );
+      all.push(crowd.add({ at: at.at }));
+      all[i].goTo(vec3(random.number(-11.0, 11.0), 0.0, random.number(-11.0, 11.0)));
+    }
+    const order: f64[] = [];
+    let steps = 0;
+    while (order.length < 30 && steps < 1000) {
+      crowd.step(DT);
+      steps += 1;
+      expect(crowd.looked <= 50).toBe(true);
+      for (let i = 0; i < 30; i++) {
+        if (all[i].state !== "waiting" && !order.includes(i)) {
+          order.push(i);
+        }
+      }
+    }
+    expect(order.join(" ")).toBe(all.map((_, i) => i).join(" "));
+    expect(steps > 10).toBe(true);
+  });
+
+  it("do the same, bit for bit, the second time", () => {
+    const traces: string[] = [];
+    for (let again = 0; again < 2; again++) {
+      const w = new World();
+      const random = new Random(77);
+      floor(w);
+      village(w, random);
+      scatter(w, random, 15);
+      const ground = new Ground();
+      ground.read(w);
+      ground.build();
+      const crowd = new Walkers(ground, { most: 200 });
+      const all: Walker[] = [];
+      for (let i = 0; i < 60; i++) {
+        const at = ground.nearest(
+          vec3(random.number(-11.0, 11.0), 0.0, random.number(-11.0, 11.0)),
+          9.0,
+        );
+        all.push(crowd.add({ at: at.at, speed: random.number(1.0, 2.0) }));
+      }
+      const trace: string[] = [];
+      for (let i = 0; i < 900; i++) {
+        for (const one of all) {
+          if (one.state !== "walking" && one.state !== "waiting") {
+            one.goTo(vec3(random.number(-11.0, 11.0), 0.0, random.number(-11.0, 11.0)));
+          }
+        }
+        crowd.step(DT);
+        if (i % 90 === 89) {
+          trace.push(all.map((one) => one.at.toString()).join(" "));
+        }
+      }
+      traces.push(trace.join("\n"));
+    }
+    expect(traces[0] === traces[1]).toBe(true);
+  });
+
+  it("go through each other as two streams, change sides in a ring, and queue at a door", () => {
+    const [faults, text]: [Faults, string[]] = [new Faults(), []];
+    for (const scene of ["streams", "ring", "door"]) {
+      const crowd = new Walkers(scene === "door" ? parted(-0.6, 0.6) : parted(-12.0, 12.0));
+      const [all, goals]: [Walker[], Vec3[]] = [[], []];
+      const random = new Random(9);
+      const jitter = () => random.number(-0.1, 0.1);
+      if (scene === "streams") {
+        for (let i = 0; i < 40; i++) {
+          const side = i % 2 === 0 ? 1.0 : -1.0;
+          const [row, at] = [Math.floor(i / 2.0) % 4.0, Math.floor(i / 8.0)];
+          const from = vec3(side * (5.0 + at * 1.0) + jitter(), 0.0, (row - 1.5) * 1.0 + jitter());
+          all.push(crowd.add({ at: from }));
+          goals.push(vec3(-from.x, 0.0, from.z));
+        }
+      } else if (scene === "ring") {
+        for (let i = 0; i < 24; i++) {
+          const a = i / 24.0 * Math.PI * 2.0;
+          const from = vec3(Math.cos(a) * 7.0, 0.0, Math.sin(a) * 7.0);
+          all.push(crowd.add({ at: from }));
+          goals.push(-from);
+        }
+      } else {
+        for (let i = 0; i < 24; i++) {
+          const from = vec3(
+            -3.0 - Math.floor(i / 6.0) + jitter(),
+            0.0,
+            (i % 6 - 2.5) * 0.9 + jitter(),
+          );
+          all.push(crowd.add({ at: from }));
+          goals.push(vec3(-from.x, 0.0, from.z));
+        }
+      }
+      for (let i: i64 = 0; i < (all.length as i64); i++) {
+        all[i].goTo(goals[i]);
+      }
+      const watch = new Watch();
+      const t = run(crowd, all, 60.0, watch);
+      const there =
+        all.filter((w, i) => w.state === "arrived" && flat(w.at, goals[i]) < 1.0).length;
+      text.push(
+        `${scene}: ${there} of ${all.length} there after ${t.toFixed(1)} s, at most ${(watch.deepest * 100.0).toFixed(1)} % ` +
+          `of a radius in each other, turned back ${watch.turns} times`,
+      );
+      faults.check(there === all.length, () => `${scene}: ${there} there after ${t} s`);
+      faults.check(watch.deepest < 0.05, () => `${scene}: ${watch.deepest} deep`);
+      faults.check(watch.turns < 10.0, () => `${scene}: turned back ${watch.turns} times`);
+    }
+    console.log(text.join("\n"));
+    expect(faults.text).toBe("");
+  });
+
+  it("stand still around one goal", () => {
+    const crowd = new Walkers(parted(-12.0, 12.0));
+    const all: Walker[] = [];
+    const random = new Random(4);
+    for (let i = 0; i < 30; i++) {
+      all.push(crowd.add({ at: vec3(random.number(-9.0, 9.0), 0.0, random.number(-9.0, 9.0)) }));
+      all[i].goTo(vec3(0.0, 0.0, 0.0));
+    }
+    const watch = new Watch();
+    const t = run(crowd, all, 60.0, watch);
+    const far = all.reduce((most, w) => Math.max(most, flat(w.at, vec3(0.0, 0.0, 0.0))), 0.0);
+    const state = all
+      .map((w) => w.state)
+      .filter((s) => s !== "arrived")
+      .join(" ");
+    console.log(
+      `one goal: ${t.toFixed(1)} s, the farthest ${far.toFixed(1)} m from it, ${watch.deepest.toFixed(3)}, ${watch.turns}; ${state}`,
+    );
+    expect(state).toBe("");
+    // 30 in a circle, with some room between them.
+    expect(far < 4.0 && t < 45.0 && watch.deepest < 0.05).toBe(true);
+    const at = all.map((w) => w.at);
+    for (let i = 0; i < 60; i++) {
+      crowd.step(DT);
+    }
+    expect(all.every((w, i) => flat(w.at, at[i]) === 0.0)).toBe(true);
+  });
+
+  it("go through a door to one goal, and don't stand in line behind it", () => {
+    const ground = new Ground();
+    ground.add(Shape.box(24.0, 1.0, 16.0), vec3(0.0, -0.5, 0.0));
+    ground.add(Shape.box(0.3, 2.0, 7.0), vec3(0.0, 1.0, -4.5));
+    ground.add(Shape.box(0.3, 2.0, 7.5), vec3(0.0, 1.0, 4.25));
+    ground.build();
+    const crowd = new Walkers(ground);
+    const goal = vec3(5.0, 0.0, 1.0);
+    const all: Walker[] = [];
+    for (let i = 0; i < 40; i++) {
+      const at = vec3(-10.0 + i % 8 * 0.95, 0.0, -2.0 + Math.floor(i / 8.0) * 0.85);
+      all.push(crowd.add({ at, speed: 1.5 }));
+      all[i].goTo(goal);
+    }
+    const watch = new Watch();
+    const t = run(crowd, all, 90.0, watch);
+    const far = all.reduce((most, w) => Math.max(most, flat(w.at, goal)), 0.0);
+    console.log(
+      `40 through a door to one goal: ${t.toFixed(1)} s, the farthest ${far.toFixed(1)} m`,
+    );
+    expect(all.every((w) => w.state === "arrived")).toBe(true);
+    expect(far < 4.5 && t < 60.0).toBe(true);
+  });
+
+  it("stand along a corridor when the goal is at its end, and nobody gives up", () => {
+    // (Of 60 the last ones find no more room in it.)
+    for (const [many, most] of [
+      [24.0, 30.0],
+      [60.0, 120.0],
+    ] as [f64, f64][]) {
+      const ground = new Ground();
+      ground.add(Shape.box(24.0, 1.0, 24.0), vec3(0.0, -0.5, 0.0));
+      ground.add(Shape.box(12.0, 2.0, 0.2), vec3(5.0, 1.0, 0.85));
+      ground.add(Shape.box(12.0, 2.0, 0.2), vec3(5.0, 1.0, -0.85));
+      ground.add(Shape.box(0.2, 2.0, 1.9), vec3(11.0, 1.0, 0.0));
+      ground.build();
+      const crowd = new Walkers(ground);
+      const all: Walker[] = [];
+      for (let i = 0; i < many; i++) {
+        const at = vec3(-10.5 + i % 6 * 0.9, 0.0, -9.0 + Math.floor(i / 6.0) * 0.9);
+        all.push(crowd.add({ at }));
+        all[i].goTo(vec3(10.4, 0.0, 0.0));
+      }
+      const t = run(crowd, all, 150.0, new Watch());
+      console.log(`${many} to the end of a corridor: ${t.toFixed(1)} s`);
+      expect(all.filter((w) => w.state !== "arrived").length).toBe(0);
+      expect(t < most).toBe(true);
+    }
+  });
+});

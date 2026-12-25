@@ -1,0 +1,193 @@
+// saltlight (internal): where people can walk: the pavements, the crossings, and the lane where they must, round all that
+// stands there. It is made from the same triangles that are drawn, so nobody walks through a stool that somebody put there.
+
+import { Box3, Vec3, vec3 } from "velvet-math";
+import { Shape } from "velvet-physics";
+import { Ground } from "velvet-ways";
+import { Lamp, Parts, reaches } from "./kit";
+import { KERB } from "./street";
+
+/** Half as wide as somebody is. */
+export const ROOM = 0.28;
+/** How far the streets are walked. */
+const AREA: Box3 = { min: vec3(-35.0, -1.0, -80.5), max: vec3(35.0, 3.0, 23.0) };
+/** So far beside the ground one may come: `ROOM` is more than that. */
+export const BESIDE = 0.16;
+/** So much of a lamp may reach somebody: nearer it burns out a face. */
+const GLARE = 13.0;
+/** What stands higher than a step and lower than a head is in the way. */
+const [LOW, HIGH] = [0.4, 1.85];
+/** Triangles with no side as long as that are left out. */
+const SMALL = 0.12;
+/** Half the lane, half the street across, and from the middle to behind the fronts of the houses. */
+const [LANE, CROSS, BEHIND] = [3.2, 3.5, 6.6];
+/** Walking in the lane seems so many times as long: one does where the pavement is full, or for a short cut. */
+const DEAR = 2.5;
+
+/** So many triangles are made ready at a time, which takes 6 ms or so. */
+const MANY: i64 = 4000;
+
+/** The ground while it is made, in parts that are done one by one: first what stands on it is gathered, then `Ground`'s own work. */
+export class Groundwork {
+  readonly ground: Ground = new Ground({ radius: ROOM, height: 1.75, within: AREA });
+  /** What is still to be looked through; empty: that is done. */
+  #parts: readonly Parts[];
+  /** The corners of all triangles that are in the way, one after another, and how many of them the ground has. */
+  #corners: f32[] = [];
+  #added: i64 = 0;
+
+  /** `standing`: where people stand for good. */
+  constructor(parts: readonly Parts[], lamps: readonly Lamp[], standing: readonly Vec3[]) {
+    this.#parts = parts;
+    streets(this.ground);
+    for (const l of lamps) {
+      const far = glares(l);
+      if (far > 0.0) {
+        // (The ground ends `ROOM` before it, and people come `BESIDE` it.)
+        const wide = Math.max(far - ROOM + BESIDE, 0.05) * 2.0;
+        this.ground.add(Shape.box(wide, 1.7, wide), vec3(l.at.x, 0.99, l.at.z));
+      }
+    }
+    for (const at of standing) {
+      this.ground.add(Shape.box(0.4, 1.7, 0.4), at + vec3(0.0, 0.85, 0.0));
+    }
+    this.ground.changed(AREA);
+  }
+
+  /** How many parts are still to be made. (Before the first it is not known how many triangles there are.) */
+  get left(): i64 {
+    const rest = (this.#corners.length as i64) / 9 - this.#added;
+    return (this.#parts.length > 0 ? 1 : 0) + (rest + MANY - 1) / MANY + this.ground.left;
+  }
+
+  /** Makes the next one. */
+  next(): void {
+    const corners = this.#corners;
+    if (this.#parts.length > 0) {
+      solids(this.#parts, corners);
+      this.#parts = [];
+    } else if (this.#added < (corners.length as i64) / 9) {
+      const from = this.#added;
+      const all = (corners.length as i64) / 9;
+      this.#added = from + MANY < all ? from + MANY : all;
+      const indices = Array.from({ length: (this.#added - from) * 3 }, (_, i) => i as u32);
+      const some = corners.slice(from * 9, this.#added * 9);
+      this.ground.add(Shape.mesh(some, indices), vec3(0.0, 0.0, 0.0));
+      if (this.#added === all) {
+        this.#corners = [];
+        this.#added = 0;
+      }
+    } else {
+      this.ground.work(1);
+    }
+  }
+}
+
+/** The pavements, the lane and the crossings, with nothing on them. */
+function streets(ground: Ground): void {
+  const floor = (x0: f64, z0: f64, x1: f64, z1: f64, y: f64): void => {
+    const size = vec3(x1 - x0, 1.0, z1 - z0);
+    ground.add(Shape.box(size.x, size.y, size.z), vec3(x0 + x1, y * 2.0 - 1.0, z0 + z1) * 0.5);
+  };
+  // (Each a little into the next, so that no seam is between them.)
+  for (const [from, to] of [
+    [-90.0, -CROSS],
+    [CROSS, 30.0],
+  ] as [f64, f64][]) {
+    floor(-LANE, from, LANE, to, 0.0);
+    floor(LANE, from, BEHIND, to, KERB);
+    floor(-BEHIND, from, -LANE, to, KERB);
+    const lane: Box3 = { min: vec3(-LANE, -0.2, from), max: vec3(LANE, 1.0, to) };
+    ground.zone(lane, { cost: DEAR });
+  }
+  for (const [from, to] of [
+    [-40.0, -BEHIND + 0.1],
+    [BEHIND - 0.1, 40.0],
+  ] as [f64, f64][]) {
+    floor(from, -7.0, to, -CROSS, KERB);
+    floor(from, CROSS, to, 7.0, KERB);
+  }
+  // Over the street across, where cars drive, only here.
+  floor(LANE - 0.4, -CROSS - 0.1, 5.6, CROSS + 0.1, 0.0);
+  floor(-5.6, -CROSS - 0.1, -LANE + 0.4, CROSS + 0.1, 0.0);
+}
+
+/** How near to a lamp somebody would be too bright, in metres over the ground; 0: nowhere. */
+function glares(l: Lamp): f64 {
+  if (l.at.y > 3.0) {
+    return 0.0;
+  }
+  for (let far = 1.2; far > 0.0; far -= 0.05) {
+    for (let way = 0.0; way < 8.0; way += 1.0) {
+      const a = way * Math.PI * 0.25;
+      const [x, z] = [l.at.x + Math.sin(a) * far, l.at.z + Math.cos(a) * far];
+      // From the knee to the top of the head.
+      for (let y = 0.6; y <= 1.9; y += 0.1) {
+        if (reaches(l, vec3(x, y, z)) > GLARE) {
+          return far + 0.05;
+        }
+      }
+    }
+  }
+  return 0.0;
+}
+
+/** Adds to `into` the corners of the triangles that are in somebody's way, of all that stands still and isn't light, paint or air. */
+function solids(parts: readonly Parts[], into: f32[]): void {
+  for (const p of parts) {
+    if (p.moves !== null) {
+      continue;
+    }
+    const all = [
+      p.concrete,
+      p.metal,
+      p.shutter,
+      p.tiles,
+      p.dull,
+      p.wet,
+      p.steel,
+      p.cloth,
+      p.felt,
+      p.rooms,
+      ...p.fronts,
+    ];
+    for (const { positions, indices } of all) {
+      const corner = (k: i64): Vec3 => vec3(
+        positions[k] as f64,
+        positions[k + 1] as f64,
+        positions[k + 2] as f64,
+      );
+      for (let i: i64 = 0; i < (indices.length as i64); i += 3) {
+        const a = (indices[i] as i64) * 3;
+        const b = (indices[i + 1] as i64) * 3;
+        const c = (indices[i + 2] as i64) * 3;
+        // (Most are above all heads: for those this is enough.)
+        const [y0, y1, y2] = [positions[a + 1], positions[b + 1], positions[c + 1]];
+        if (y0 >= HIGH && y1 >= HIGH && y2 >= HIGH) {
+          continue;
+        }
+        if (inTheWay(corner(a), corner(b), corner(c))) {
+          for (let k: i64 = 0; k < 3; k++) {
+            into.push(positions[a + k]);
+          }
+          for (let k: i64 = 0; k < 3; k++) {
+            into.push(positions[b + k]);
+          }
+          for (let k: i64 = 0; k < 3; k++) {
+            into.push(positions[c + k]);
+          }
+        }
+      }
+    }
+  }
+}
+
+function inTheWay(a: Vec3, b: Vec3, c: Vec3): bool {
+  const [low, high] = [Math.min(a.y, b.y, c.y), Math.max(a.y, b.y, c.y)];
+  // In the lane with its pavements, or in the street across with those: the rest is inside the houses.
+  const lane = Math.min(a.x, b.x, c.x) < BEHIND && Math.max(a.x, b.x, c.x) > -BEHIND;
+  const across = Math.min(a.z, b.z, c.z) < 7.0 && Math.max(a.z, b.z, c.z) > -7.0;
+  // (Fruit, bottles and rivets are on something that is in the way itself.)
+  const large = Math.max(a.distanceTo(b), b.distanceTo(c), c.distanceTo(a)) > SMALL;
+  return high > LOW && low < HIGH && large && (lane || across);
+}

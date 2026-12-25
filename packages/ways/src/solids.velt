@@ -1,0 +1,178 @@
+// ways (internal): `Solids`, all that stands still, and how each shape is cut into columns.
+
+import { Box3, Frame, Quat, Vec3 } from "velvet-math";
+import { Body, Shape, World } from "velvet-physics";
+import { Columns } from "./columns";
+
+/** What `Shape.kind` says. */
+const CAPSULE: i32 = 1;
+
+/** How deep what a height field is the top of goes down. */
+const DEEP: f64 = 1.0e6;
+
+/** One shape and where it is. */
+class Solid {
+  readonly shape: Shape;
+  readonly frame: Frame;
+  readonly box: Box3;
+
+  constructor(shape: Shape, frame: Frame) {
+    this.shape = shape;
+    this.frame = frame;
+    this.box = shape.bounds(frame);
+  }
+}
+
+/** A world of physics, and which of its bodies count. */
+class Source {
+  readonly world: World;
+  readonly only: (body: Body) => bool;
+
+  constructor(world: World, only: (body: Body) => bool) {
+    this.world = world;
+    this.only = only;
+  }
+}
+
+export class Solids {
+  readonly #own: (Solid | null)[] = [];
+  readonly #sources: Source[] = [];
+  /** What the worlds had when they were last looked at. */
+  #read: Solid[] = [];
+  readonly #triangles: i32[] = [];
+
+  /** Gives the number to `take` it out by. */
+  add(shape: Shape, position: Vec3, rotation: Quat): i32 {
+    const own = this.#own;
+    own.push(new Solid(shape, Frame.of(position, rotation)));
+    return (own.length - 1) as i32;
+  }
+
+  /** Takes one out again, and gives the box it was in; null when it is gone already. */
+  take(n: i32): Box3 | null {
+    const own = this.#own;
+    if (n < 0 || (n as i64) >= (own.length as i64)) {
+      return null;
+    }
+    const solid = own[n];
+    own[n] = null;
+    return solid === null ? null : solid.box;
+  }
+
+  read(world: World, only: (body: Body) => bool): void {
+    this.#sources.push(new Source(world, only));
+  }
+
+  /** Looks at the worlds again: what is fixed there now, and where. */
+  look(): void {
+    const found: Solid[] = [];
+    for (const { world, only } of this.#sources) {
+      const bodies: Body[] = [];
+      world.eachBody((b) => bodies.push(b));
+      for (const b of bodies) {
+        if (world.type(b) !== "fixed" || !only(b)) {
+          continue;
+        }
+        for (const c of world.colliders(b)) {
+          if (!world.isTrigger(c)) {
+            found.push(new Solid(world.shape(c), world.colliderPlace(c, 1.0)));
+          }
+        }
+      }
+    }
+    this.#read = found;
+  }
+
+  /** The box around all. */
+  bounds(): Box3 {
+    let box = Box3.empty;
+    for (const s of this.#own) {
+      box = s === null ? box : box.union(s.box);
+    }
+    for (const s of this.#read) {
+      box = box.union(s.box);
+    }
+    return box;
+  }
+
+  /** Cuts all that is in `box` into `into`. False: there is nothing. */
+  cut(into: Columns, box: Box3, steep: f64): bool {
+    let any = false;
+    const own = this.#own;
+    for (let i: i64 = 0; i < (own.length as i64); i++) {
+      const s = own[i];
+      if (s !== null && s.box.touches(box)) {
+        this.#cut(into, s, box, steep);
+        any = true;
+      }
+    }
+    const read = this.#read;
+    for (let i: i64 = 0; i < (read.length as i64); i++) {
+      if (read[i].box.touches(box)) {
+        this.#cut(into, read[i], box, steep);
+        any = true;
+      }
+    }
+    return any;
+  }
+
+  #cut(into: Columns, solid: Solid, box: Box3, steep: f64): void {
+    const shape = solid.shape;
+    const f = solid.frame;
+    const hull = shape.facets;
+    if (hull !== null) {
+      for (let n: i64 = 0; n < hull.faces; n++) {
+        const normal = f.turn(hull.normals[n]);
+        into.face();
+        for (let i = hull.starts[n] as i64; i < (hull.starts[n + 1] as i64); i++) {
+          into.corner(f.place(hull.points[hull.corners[i]]));
+        }
+        into.cut(normal, normal.y >= steep, true, 0.0);
+      }
+      into.close();
+      return;
+    }
+    const surface = shape.surface;
+    if (surface !== null) {
+      const deep = surface.isGround() ? DEEP : 0.0;
+      surface.near(seen(f, box, solid.box), this.#triangles);
+      for (let i: i64 = 0; i < (this.#triangles.length as i64); i++) {
+        const t = surface.triangle(this.#triangles[i]);
+        const normal = f.turn(t.normal);
+        into.face();
+        into.corner(f.place(t.a));
+        into.corner(f.place(t.b));
+        into.corner(f.place(t.c));
+        into.cut(normal, normal.y >= steep, false, deep);
+      }
+      return;
+    }
+    if (shape.kind === CAPSULE) {
+      // Balls along its line, so near to each other, and so much larger, that nothing of it is left out.
+      const from = f.place(shape.points[0]);
+      const to = f.place(shape.points[1]);
+      const pieces = Math.ceil(from.distanceTo(to) / (into.cell * 0.5));
+      const gap = from.distanceTo(to) / pieces * 0.5;
+      const radius = Math.sqrt(shape.radius * shape.radius + gap * gap);
+      for (let i = 0.0; i <= pieces; i += 1.0) {
+        into.ball(from.lerp(to, i / pieces), radius, steep);
+      }
+    } else {
+      into.ball(f.o, shape.radius, steep);
+    }
+    into.close();
+  }
+}
+
+/** `box` from bottom to top of `whole`, as `f` has it. */
+function seen(f: Frame, box: Box3, whole: Box3): Box3 {
+  let out = Box3.empty;
+  for (let i = 0; i < 8; i++) {
+    const x = i % 2 === 0 ? box.min.x : box.max.x;
+    const y = i % 4 < 2 ? whole.min.y : whole.max.y;
+    const z = i < 4 ? box.min.z : box.max.z;
+    out = out.with(f.placeBack({ x, y, z }));
+  }
+  // (A little more for what is lost by rounding.)
+  return out.grown(1.0e-6);
+}

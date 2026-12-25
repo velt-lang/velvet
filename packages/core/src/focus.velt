@@ -2,6 +2,7 @@
 
 import { NONE } from "velvet-layout";
 import { elements, Place, PRESS } from "./element";
+import { Stood } from "./place";
 import { DISABLED, FOCUSED } from "./style";
 
 export class Focus {
@@ -9,6 +10,12 @@ export class Focus {
   #on: Place | null = null;
   /** The keyboard moved it last: then it shows (`focus` in a style). */
   #shows: bool = false;
+  /** Where that is, or was when it ended or can't be used now: Tab goes on from there. */
+  readonly #stood: Stood = new Stood();
+  /** Tab or a press gives it now: that says itself where it goes in a stage that is shown there. */
+  #led: bool = false;
+  /** Who had it when it went to rest. */
+  #rested: Place | null = null;
   readonly #tell: (p: Place, inside: bool, shows: bool) => void;
 
   /** `tell` hears of an element that gets the focus (true) or has lost it, and whether it shows. */
@@ -44,6 +51,7 @@ export class Focus {
     const old = this.#on;
     this.#shows = byKeys;
     const next = id === NONE ? null : elements.named(id);
+    this.#stood.put(id, next?.generation ?? 0, false);
     if (old === next) {
       this.#show(id, byKeys);
       return;
@@ -57,6 +65,50 @@ export class Focus {
     if (next !== null && this.#on === next && elements.alive(next)) {
       this.#show(id, byKeys);
       this.#tell(next, true, byKeys);
+    }
+  }
+
+  get led(): bool {
+    return this.#led;
+  }
+
+  #lead(id: i32, byKeys: bool): void {
+    this.#led = true;
+    this.set(id, byKeys);
+    this.#led = false;
+  }
+
+  /** Nobody has it until it comes back: to the one that has it now, if that is there still and nobody else was given it. */
+  rest(): void {
+    const id = this.id;
+    this.#rested = id === NONE ? null : elements.named(id);
+    this.set(NONE);
+  }
+
+  comeBack(): void {
+    const to = this.#rested;
+    this.#rested = null;
+    if (to !== null && this.id === NONE && elements.alive(to) && usable(to.id)) {
+      this.set(to.id);
+    }
+  }
+
+  /** What scrolls around it is to show it. */
+  reveal(): void {
+    const id = this.id;
+    if (id !== NONE) {
+      elements.asked.push({ place: elements.named(id), view: "nearest", ring: true });
+      elements.dirty = true;
+    }
+  }
+
+  /** To a layer, so that somebody hears the keys, as what had it in there can't: Tab goes on from where that was. */
+  keep(id: i32): void {
+    const { id: at, generation, past } = this.#stood;
+    this.set(id);
+    // (Who heard of that may have moved it on.)
+    if (this.id === id && this.#stood.id === id) {
+      this.#stood.put(at, generation, past);
     }
   }
 
@@ -77,13 +129,17 @@ export class Focus {
       // A tooltip never takes it, by a press on it neither.
       return;
     }
-    this.set(n, false);
+    this.#lead(n, false);
   }
 
   /** To the next element, or the one before; from the last to the first, and never out of a trap. */
   move(back: bool, modal: i32 = NONE): void {
     const order: i32[] = [];
     const now = this.id;
+    if (this.#stood.id !== now) {
+      this.#goOn(back, modal);
+      return;
+    }
     collect(this.#trap(now, modal), order, true, now);
     if (order.length === 0 || (order.length === 1 && order[0] === now && !takes(now))) {
       return;
@@ -91,7 +147,53 @@ export class Focus {
     const at = order.indexOf(now) as i64;
     const last = (order.length as i64) - 1;
     const to: i64 = back ? (at <= 0 ? last : at - 1) : at === last ? 0 : at + 1;
-    this.set(order[to], true);
+    this.#lead(order[to], true);
+  }
+
+  /** Whether `move` finds one further on, and doesn't go round: always in a trap or a modal layer, which nobody leaves by Tab. */
+  goesOn(back: bool, modal: i32 = NONE): bool {
+    const now = this.id;
+    const within = this.#stood.id === now ? this.#trap(now, modal) : this.#trapHere(modal);
+    const order: i32[] = [];
+    collect(within, order, true, now);
+    if (within !== this.#root) {
+      return order.length > 0;
+    }
+    const at = order.indexOf(now) as i64;
+    return at < 0 ? order.length > 0 : back ? at > 0 : at < (order.length as i64) - 1;
+  }
+
+  /** The same from where the focus was. */
+  #goOn(back: bool, modal: i32): void {
+    const order: i32[] = [];
+    collect(this.#trapHere(modal), order, true);
+    const count = order.length as i64;
+    if (count === 0) {
+      return;
+    }
+    // The first after the place, by halving: `order` is as in the tree, and among many siblings each question is a walk.
+    let at: i64 = 0;
+    let end = count;
+    while (at < end) {
+      const middle = (at + end) / 2;
+      if (this.#stood.before(elements.tree, order[middle])) {
+        end = middle;
+      } else {
+        at = middle + 1;
+      }
+    }
+    this.#lead(order[back ? (at + count - 1) % count : at % count], true);
+  }
+
+  /** What Tab stays in from there: as below, but no trap that can't be used now, and none outside of `modal`. */
+  #trapHere(modal: i32): i32 {
+    let trap = NONE;
+    let n = this.#stood.id;
+    while (n !== NONE && n !== modal) {
+      trap = trap === NONE && elements.trap[n] && usable(n) ? n : trap;
+      n = elements.tree.parent[n];
+    }
+    return trap !== NONE && n === modal ? trap : n !== NONE ? n : this.#trap(NONE, modal);
   }
 
   /**
@@ -164,7 +266,7 @@ function collect(id: i32, into: i32[], layers: bool, now: i32 = NONE): void {
 }
 
 function lastTrap(id: i32): i32 {
-  if (elements.untouchable(id)) {
+  if (elements.inState(id, DISABLED) || elements.untouchable(id)) {
     return NONE;
   }
   const t = elements.tree;
