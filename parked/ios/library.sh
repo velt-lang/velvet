@@ -10,7 +10,10 @@ headers=673658bc2bd70ec39fc55ebe6bb0173cf6d0a603
 mkdir -p "$1"; out=$(cd "$1" && pwd)
 export RUSTUP_HOME=$out/rustup CARGO_HOME=$out/cargo CARGO_TARGET_DIR=$out/target
 export RUSTUP_TOOLCHAIN=1.93.1 WGPU_NATIVE_VERSION=$version IPHONEOS_DEPLOYMENT_TARGET=17.0
-unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_TARGET
+unset RUSTFLAGS CARGO_BUILD_TARGET
+# Nothing of the machine is to be in the library: not the folders it was made in, and its own name is one that an app gives it.
+s=$'\x1f'
+export CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$CARGO_HOME=/cargo$s--remap-path-prefix=$RUSTUP_HOME=/rustup$s--remap-path-prefix=$out=/build$s-Clink-arg=-Wl,-install_name,@rpath/libwgpu_native.dylib"
 source=$out/source
 git -c advice.detachedHead=false clone -q --depth 1 --branch $version https://github.com/gfx-rs/wgpu-native "$source"
 cd "$source"
@@ -23,6 +26,10 @@ rustup target add aarch64-apple-ios-sim aarch64-apple-ios
 for target in aarch64-apple-ios-sim aarch64-apple-ios; do
   cargo build --release --locked -j "${JOBS:-4}" --target $target
   ls -l "$out/target/$target/release/"libwgpu_native.*
+  for made in "$out/target/$target/release/"libwgpu_native.{a,dylib}; do
+    ! LC_ALL=C grep -aqF -e "$out" -e "$HOME" "$made" || { echo "library.sh: $made names a folder of this machine" >&2; exit 1; }
+  done
+  xcrun otool -D "$out/target/$target/release/libwgpu_native.dylib"
   xcrun vtool -show-build "$out/target/$target/release/libwgpu_native.dylib"
 done
 du -sh "$out" "$RUSTUP_HOME" "$CARGO_HOME"
