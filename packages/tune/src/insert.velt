@@ -1,0 +1,406 @@
+// tune (internal): putting a tag into the text of a file, with what it needs imported, and taking it out again. Nothing else in the
+// text changes by a letter; where that isn't sure, the answer is null.
+
+import { Read, read, Span, Tag, TEXT } from "./scan";
+
+/** A name and the module that it comes from, as "Button" of "velvet-kit". */
+export type Need = { readonly name: string; readonly from: string };
+
+/** What is put in: the text of one tag, as it stands at the left edge, and what that needs. */
+export type Piece = { readonly text: string; readonly needs: readonly Need[] };
+
+export type Inserted = {
+  readonly text: string;
+  /** What `read` says of it. */
+  readonly tags: Tag[];
+  readonly code: string;
+  /** Where the tag stands in it. */
+  readonly at: Span;
+  /** What wasn't imported before. */
+  readonly added: readonly Need[];
+  /** How the tag that it is in ended when there was nothing in it: "/>"; "" when there was something. */
+  readonly end: string;
+};
+
+type Put = { at: i64; text: string };
+
+export type Import = {
+  readonly from: string;
+  readonly names: string[]; /** Between its braces. */
+  readonly list: Span;
+  readonly end: i64;
+};
+
+const UNSURE = "It isn't sure that all the rest would stay as it is.";
+
+/** The longest line that `velt fmt` leaves as it is. */
+const WIDE: i64 = 100;
+
+export function importsOf(text: string, code: string): Import[] {
+  const all: Import[] = [];
+  for (const m of code.matchAll(/^import \{([^}]*)\} from "( *)";/gm)) {
+    const at = m.index as i64;
+    const [open, end] = [at + 8, at + (m[0].length as i64)];
+    const close = open + ((m[1] ?? "").length as i64);
+    const names = text
+      .slice(open, close)
+      .split(",")
+      .map((n) => n.trim())
+      .filter((n) => n !== "");
+    const from = text.slice(end - 2 - ((m[2] ?? "").length as i64), end - 2);
+    all.push({ from, names, list: { from: open, to: close }, end });
+  }
+  return all;
+}
+
+/** An import of these names, in the form of `velt fmt`. */
+function importOf(names: string[], from: string): string {
+  const short = `import { ${names.join(", ")} } from "${from}";`;
+  return short.length <= WIDE
+    ? short
+    : `import {\n${names.map((n) => `  ${n},\n`).join("")}} from "${from}";`;
+}
+
+/** What the lines of `text` end with; of both, what most of them do. */
+function endOf(text: string): string {
+  const [lines, returns] = [text.split("\n").length, text.split("\r\n").length];
+  return (returns - 1) * 2 > lines - 1 ? "\r\n" : "\n";
+}
+
+/**
+ * Whether `name` may be something else than what is imported by that name: it stands somewhere where it is neither a tag nor called.
+ */
+function isOther(code: string, imports: Import[], name: string): bool {
+  for (const m of code.matchAll(new RegExp(`(</?|\\w+ +|)\\b${name}\\b(\\(?)`, "g"))) {
+    const at = m.index as i64;
+    if (imports.some((i) => at >= i.list.from - 1 && at < i.list.to)) {
+      continue;
+    }
+    const before = m[1] ?? "";
+    const isTag = before.startsWith("<");
+    const isCall = m[2] === "(" && (before === "" || before.startsWith("return "));
+    if (!isTag && !isCall) {
+      return true;
+    }
+  }
+  return new RegExp(
+    `\\b(const|let|var|function|class|type|enum|struct|interface) +${name}\\b`,
+  ).test(code);
+}
+
+/** What `needs` take at the top of the file; else why they can't be brought. */
+function bring(text: string, code: string, needs: readonly Need[]): {
+  puts: { at: Span; text: string }[];
+  added: Need[];
+} | string {
+  const end = endOf(text);
+  const imports = importsOf(text, code);
+  const puts: { at: Span; text: string }[] = [];
+  const added: Need[] = [];
+  const modules = new Map<string, string[]>();
+  for (const need of needs) {
+    const have = imports.find((i) => i.names.includes(need.name));
+    const uses = new RegExp(`\\b${need.name}\\b`).test(code);
+    if (have === undefined ? uses : have.from !== need.from || isOther(code, imports, need.name)) {
+      return `${need.name} may be something else there.`;
+    }
+    if (have === undefined) {
+      added.push(need);
+      const names = modules.get(need.from) ?? [];
+      names.push(need.name);
+      modules.set(need.from, names);
+    }
+  }
+  const last = imports.at(-1);
+  for (const [from, names] of modules) {
+    const there = imports.find((i) => i.from === from);
+    const own = `import { ${names.join(", ")} } from "${from}";`;
+    if (there !== undefined) {
+      const { list } = there;
+      if (text.slice(list.from, list.to) !== code.slice(list.from, list.to)) {
+        return `There is a comment in the import from "${from}": write ${names.join(", ")} into it yourself.`;
+      }
+      const all = [...there.names];
+      for (const n of names) {
+        const at = all.findIndex((o) => o.toLowerCase() > n.toLowerCase());
+        const _ = all.splice(at < 0 ? all.length : at, 0, n);
+      }
+      const line = code.lastIndexOf("import", there.list.from) as i64;
+      const put = importOf(all, from).replaceAll("\n", end);
+      puts.push({ at: { from: line, to: there.end }, text: put });
+    } else if (last !== undefined) {
+      // Behind what is said of the last one, too.
+      const line = /^[^\r\n]*/.exec(text.slice(last.end))?.[0] ?? "";
+      const at = last.end + (line.length as i64);
+      const put = importOf(names.toSorted(), from).replaceAll("\n", end);
+      puts.push({ at: { from: at, to: at }, text: `${end}${put}` });
+    } else {
+      return `There is no import that this one could stand behind: write ${own} yourself.`;
+    }
+  }
+  return { puts, added };
+}
+
+/** The white space that the line of `at` begins with, when nothing else stands before `at` in it; else null. */
+function indentAt(text: string, at: i64): string | null {
+  const line = text.lastIndexOf("\n", (at - 1) as f64) as i64 + 1;
+  const before = text.slice(line, at);
+  return /^[ \t]*$/.test(before) ? before : null;
+}
+
+/** `piece` with each line but the first behind `indent`; `end`: what the file's lines end with. */
+function indented(piece: string, indent: string, end: string): string {
+  return piece
+    .split("\n")
+    .map((l, i) => i === 0 || l === "" ? l : `${indent}${l}`)
+    .join(end);
+}
+
+/** What stands at `before`, and how: `text` with the tag in it, and where in that it begins. */
+function place(text: string, parent: Tag, before: i64, piece: string): {
+  at: Span;
+  text: string;
+  skip: i64;
+} | null {
+  const end = endOf(text);
+  const { inside, items } = parent;
+  if (inside === null) {
+    // `<view />` gets an end of its own.
+    let from = parent.at.to - 2;
+    while (text[from - 1] === " ") {
+      from -= 1;
+    }
+    const own = indentAt(text, parent.at.from);
+    if (parent.name === "" || text.slice(parent.at.to - 2, parent.at.to) !== "/>") {
+      return null;
+    }
+    const close = `</${/^<([\w.-]+)/.exec(text.slice(parent.at.from, parent.at.to))?.[1] ?? ""}>`;
+    if (own === null) {
+      return {
+        at: { from, to: parent.at.to },
+        text: `>${indented(piece, "", end)}${close}`,
+        skip: 1,
+      };
+    }
+    const open = `>${end}${own}  `;
+    return {
+      at: { from, to: parent.at.to },
+      text: `${open}${indented(piece, `${own}  `, end)}${end}${own}${close}`,
+      skip: open.length as i64,
+    };
+  }
+  if (items.length === 0) {
+    const own = indentAt(text, parent.at.from);
+    if (own === null) {
+      return {
+        at: { from: inside.from, to: inside.from },
+        text: indented(piece, "", end),
+        skip: 0,
+      };
+    }
+    const open = `${end}${own}  `;
+    const many = text.slice(inside.from, inside.to).includes("\n");
+    return {
+      at: { from: inside.from, to: inside.from },
+      text: `${open}${indented(piece, `${own}  `, end)}${many ? "" : `${end}${own}`}`,
+      skip: open.length as i64,
+    };
+  }
+  if (before < (items.length as i64)) {
+    const { from } = items[before].at;
+    const indent = indentAt(text, from);
+    return {
+      at: { from, to: from },
+      text:
+        indent === null
+          ? indented(piece, "", end)
+          : `${indented(piece, indent, end)}${end}${indent}`,
+      skip: 0,
+    };
+  }
+  const last = items[items.length - 1].at;
+  const indent = indentAt(text, last.from);
+  const open = indent === null ? "" : `${end}${indent}`;
+  return {
+    at: { from: last.to, to: last.to },
+    text: `${open}${indented(piece, indent ?? "", end)}`,
+    skip: open.length as i64,
+  };
+}
+
+/**
+ * `piece` as the `before`th thing in the tag `index` of `text`; behind the last when there are no more. Else why it can't be.
+ * `known`: what `read` says of the text. Reading is most of the time that this takes, and somebody waits for it.
+ */
+export function insert(
+  text: string,
+  index: i64,
+  before: i64,
+  piece: Piece,
+  known: Read = read(text),
+): Inserted | string {
+  const { tags, code } = known;
+  const brought = bring(text, code, piece.needs);
+  const put = place(text, tags[index], before, piece.text);
+  if (typeof brought === "string") {
+    return brought;
+  }
+  if (put === null) {
+    return UNSURE;
+  }
+  // From the end on, so that what is before stays where it is.
+  let next = text.slice(0, put.at.from) + put.text + text.slice(put.at.to);
+  let from = put.at.from + put.skip;
+  for (const p of brought.puts.toSorted((a, b) => (b.at.from - a.at.from) as f64)) {
+    next = next.slice(0, p.at.from) + p.text + next.slice(p.at.to);
+    from += (p.text.length as i64) - (p.at.to - p.at.from);
+  }
+  const lines = indented(piece.text, indentOf(put.text, put.skip, text, put.at.from), endOf(text));
+  const at: Span = { from, to: from + (lines.length as i64) };
+  if (next.slice(at.from, at.to) !== lines) {
+    return UNSURE;
+  }
+  try {
+    const { tags: after, code: then } = read(next);
+    const own = after.filter((t) => isIn(t, at) && !t.place.startsWith("="));
+    const want = read(`const a = ${piece.text};`).tags.length;
+    // One tag, and it is in the one that it was meant for.
+    if (own.length !== want || own[0].at.from !== at.from || own[0].at.to !== at.to) {
+      return UNSURE;
+    }
+    const rest = after.filter((t) => !isIn(t, at));
+    if (rest[index].place === own[0].parent && isSame(text, tags, next, rest, index)) {
+      const { inside, items, at: of } = tags[index];
+      const end =
+        items.length > 0 ? "" : text.slice(inside === null ? put.at.from : inside.from - 1, of.to);
+      return { text: next, tags: after, code: then, at, added: brought.added, end };
+    }
+  } catch (_) {
+    return UNSURE;
+  }
+  return UNSURE;
+}
+
+function indentOf(put: string, skip: i64, text: string, at: i64): string {
+  return (skip > 0 ? indentAt(put, skip) : indentAt(text, at)) ?? "";
+}
+
+function isIn(t: Tag, at: Span): bool {
+  return t.at.from >= at.from && t.at.to <= at.to;
+}
+
+/**
+ * Takes the tag `index` out again, with the lines it had alone, and of `added` what nothing else in the file names. `end`: how the
+ * tag around it is to end if there is nothing in it then.
+ */
+export function remove(
+  text: string,
+  index: i64,
+  added: readonly Need[],
+  end: string = "",
+): string | null {
+  const { tags } = read(text);
+  const { at } = tags[index];
+  const parent = tags.findIndex((t) => t.place === tags[index].parent) as i64;
+  const alone = indentAt(text, at.from) !== null && /^[ \t]*\r?\n/.test(text.slice(at.to));
+  let [from, to] = [at.from, at.to];
+  if (alone) {
+    from = text.lastIndexOf("\n", (from - 1) as f64) as i64 + 1;
+    to = text.indexOf("\n", to as f64) as i64 + 1;
+  }
+  const around = tags[parent];
+  let next = text.slice(0, from) + text.slice(to);
+  const { inside } = around;
+  // Only when nothing is left in it but what was there before: a comment may have been written beside the tag.
+  const left = inside === null ? "" : text.slice(inside.from, from) + text.slice(to, inside.to);
+  const was = end.startsWith(">") ? end.slice(1, end.lastIndexOf("</")) : "";
+  if (end !== "" && inside !== null && around.items.length === 1 && left.trim() === was.trim()) {
+    next = text.slice(0, inside.from - 1) + end + text.slice(around.at.to);
+  }
+  for (const need of added) {
+    const { code } = read(next);
+    const have = importsOf(next, code).find(
+      (i) => i.from === need.from && i.names.includes(need.name),
+    );
+    const uses = code.match(new RegExp(`\\b${need.name}\\b`, "g"))?.length ?? 0;
+    if (have === undefined || uses !== 1) {
+      continue;
+    }
+    const line = code.lastIndexOf("import", have.list.from) as i64;
+    const names = have.names.filter((n) => n !== need.name);
+    next =
+      names.length > 0
+        ? next.slice(0, line) +
+          importOf(names, need.from).replaceAll("\n", endOf(text)) +
+          next.slice(have.end)
+        : next.slice(0, line) + next.slice(next.indexOf("\n", have.end) + 1.0);
+  }
+  try {
+    const rest = tags.filter((t) => !isIn(t, at));
+    const own = rest.findIndex((t) => t.at.from === tags[parent].at.from) as i64;
+    return isSame(text, rest, next, read(next).tags, own) ? next : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+/** Whether the tags of two texts say the same, but for what `parent` has in it. */
+function isSame(a: string, before: Tag[], b: string, after: Tag[], parent: i64): bool {
+  if (before.length !== after.length) {
+    return false;
+  }
+  const around = before[parent].at;
+  for (let i: i64 = 0; i < before.length; i++) {
+    const [x, y] = [before[i], after[i]];
+    // A text that was alone in the parent isn't any more, or is again.
+    const own = (t: Tag) => i === parent ? t.fields.filter((f) => f.name !== TEXT) : t.fields;
+    const [f, g] = [own(x), own(y)];
+    if (x.name !== y.name || f.length !== g.length) {
+      return false;
+    }
+    for (let k: i64 = 0; k < f.length; k++) {
+      const [v, w] = [f[k].value, g[k].value];
+      const holds = v.at.from <= around.from && v.at.to >= around.to;
+      if (
+        f[k].name !== g[k].name ||
+        v.kind !== w.kind ||
+        (!holds && a.slice(v.at.from, v.at.to) !== b.slice(w.at.from, w.at.to))
+      ) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+/** The tags of a file of pieces, in their order: what is written for each, and what it needs. Throws `Unsure`. */
+export function piecesOf(source: string): Piece[] {
+  const { tags, code } = read(source);
+  const imports = importsOf(source, code);
+  const all: Piece[] = [];
+  for (const t of tags) {
+    if (t.parent !== "" || t.place.startsWith("=")) {
+      continue;
+    }
+    const { from, to } = t.at;
+    // As far to the left as its first line is.
+    const line = source.lastIndexOf("\n", from as f64) as i64 + 1;
+    const indent = /^[ \t]*/.exec(source.slice(line))?.[0] ?? "";
+    const text = source
+      .slice(from, to)
+      .split("\n")
+      .map((l) => l.startsWith(indent) ? l.slice(indent.length) : l)
+      .join("\n");
+    const own = code.slice(from, to);
+    const needs: Need[] = [];
+    for (const { names, from: module } of imports) {
+      for (const name of names) {
+        if (new RegExp(`\\b${name}\\b`).test(own)) {
+          needs.push({ name, from: module });
+        }
+      }
+    }
+    all.push({ text, needs });
+  }
+  return all;
+}

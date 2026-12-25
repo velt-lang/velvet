@@ -1,0 +1,170 @@
+// tune: every piece is dragged into every page of the gallery, and stays while the next ones come: each is there in the next picture,
+// and the file has all its other tags as before. At the end of a page all of it is undone. What the files were with everything in
+// them is in target/dropped, where `scripts/tune.sh test` lets the compiler check it.
+import { existsSync, mkdirSync, readDirSync, readFileSync, writeFileSync } from "velt/fs";
+import { describe, expect, it } from "velt/test";
+import { elements, handle, Key, mainModifier, Stage } from "velvet";
+import { NONE } from "velvet-layout";
+import { Tune } from "velvet-tune";
+import { scan } from "../../../packages/tune/src/scan";
+import { Gallery } from "../target/pages/gallery";
+import { PIECES } from "../target/pieces/kit";
+import { find, PAGES } from "./look";
+
+const SOURCES = "target/test-drops";
+const DROPPED = "target/dropped";
+const FILES: string[] = [];
+for (const file of readDirSync("../gallery/src")) {
+  if (file.endsWith(".velt")) {
+    FILES.push(file);
+  }
+}
+
+const read = (file: string): string => readFileSync(`${SOURCES}/${file}`);
+const all = (): string[] => FILES.map((f) => read(f));
+
+/** The tags of a file and their values, in its order. */
+function tagsOf(source: string): string[] {
+  return scan(source).filter((t) => !t.place.startsWith("=")).map((t) => {
+    // (A tag that had a text alone has it among others now: `textsOf`.)
+    const values = t.fields
+      .filter((f) => f.name !== "#text")
+      .map((f) => `${f.name}=${source.slice(f.value.at.from, f.value.at.to)}`);
+    return `${t.name} ${values.join(" ")}`;
+  });
+}
+
+function textsOf(source: string): string[] {
+  const texts: string[] = [];
+  for (const t of scan(source)) {
+    const text = t.fields.find((f) => f.name === "#text");
+    if (text !== undefined) {
+      texts.push(source.slice(text.value.at.from, text.value.at.to));
+    }
+  }
+  return texts;
+}
+
+/** Whether `now` is `was` with something more in one place. */
+function hasMore(was: string[], now: string[]): bool {
+  const more = (now.length - was.length) as i64;
+  let i: i64 = 0;
+  while (i < was.length && was[i] === now[i]) {
+    i += 1;
+  }
+  return more > 0 && was.slice(i).every((t, k) => t === now[(i + more) as f64 + k]);
+}
+
+function sizeOf(id: i32): i64 {
+  let n: i64 = 1;
+  for (let c = elements.tree.first[id]; c !== NONE; c = elements.tree.next[c]) {
+    n += sizeOf(c);
+  }
+  return n;
+}
+
+function line(name: string, times: f64[]): string {
+  const s = times.toSorted((a, b) => a - b);
+  const at = (part: f64): string => s[Math.floor((s.length - 1.0) * part)].toFixed(1);
+  return `${name} ${at(0.0)}, ${at(0.5)}, ${at(1.0)} ms`;
+}
+
+describe("the gallery", () => {
+  it("takes every piece on every page", () => {
+    for (const folder of [SOURCES, DROPPED]) {
+      mkdirSync(folder, { recursive: true });
+      for (const file of FILES) {
+        writeFileSync(`${folder}/${file}`, readFileSync(`../gallery/src/${file}`));
+      }
+    }
+    const first = all();
+    let [now, seed] = [0.0, 7 as i64];
+    const some = (from: f64, to: f64): f64 => {
+      seed = (seed * 16807) % 2147483647;
+      return from + (to - from) * (seed as f64) / 2147483647.0;
+    };
+    const [everyMove, everyDrop]: [f64[], f64[]] = [[], []];
+    for (const page of PAGES) {
+      const pieces = { list: PIECES, copy: "target/pieces/kit.velt" };
+      // (So high that all of the list is seen.)
+      const stage = new Stage(1340.0, 2200.0, 1.0, () => (
+        <Tune sources={SOURCES} copy="target/pages" pieces={pieces} open>
+          <Gallery page={page} />
+        </Tune>
+      ));
+      stage.clock = () => now;
+      const frame = (): bool => {
+        now += 0.02;
+        const due = stage.update();
+        stage.frame();
+        return due;
+      };
+      const button = (pressed: bool, x: f64, y: f64) => {
+        const _ = handle(
+          { kind: "mouseButton", pressed, button: 0, clicks: 1, x, y, mods: 0, time: now },
+          stage,
+        );
+      };
+      const labelled = (label: string): i32 => find(
+        (id) => elements.label[id] === label,
+        stage.root,
+      );
+      const says = (text: string): bool =>
+        find((id) => elements.isText[id] && elements.text(id) === text, stage.root) !== NONE;
+      frame();
+      const app = elements.tree.parent[find((id) => elements.custom[id] !== null, stage.root)];
+      const [moves, drops]: [f64[], f64[]] = [[], []];
+      for (const piece of PIECES) {
+        if (labelled(`Add ${piece.name}`) === NONE) {
+          const [ax, ay] = elements.origin(labelled("Add"));
+          stage.pointerMoved(ax + 5.0, ay + 5.0, 0);
+          button(true, ax + 5.0, ay + 5.0);
+          button(false, ax + 5.0, ay + 5.0);
+          frame();
+          frame();
+        }
+        const [px, py] = elements.origin(labelled(`Add ${piece.name}`)).map((v) => v + 4.0);
+        stage.pointerMoved(px, py, 0);
+        button(true, px, py);
+        frame();
+        let [x, y] = [px, py];
+        // On until it can stand somewhere, and ten moves at least.
+        for (let i: i64 = 0; i < 10 || says("It can't stand there."); i++) {
+          expect(i < 300).toBe(true);
+          [x, y] = [some(260.0, 1030.0), some(20.0, 1000.0)];
+          const began = performance.now();
+          stage.pointerMoved(x, y, 0);
+          frame();
+          moves.push(performance.now() - began);
+        }
+        expect(says("Drag one into the app. Alt: into the tag around.")).toBe(false);
+        const [was, size] = [all(), sizeOf(app)];
+        const began = performance.now();
+        button(false, x, y);
+        const due = frame();
+        drops.push(performance.now() - began);
+        const what = `${page}, ${piece.name} at ${x.toFixed(0)} ${y.toFixed(0)}`;
+        expect(`${what}: ${due} ${sizeOf(app) > size}`).toBe(`${what}: true true`);
+        const changed = FILES.map((f, i) => i as i64).filter((i) => read(FILES[i]) !== was[i]);
+        expect(`${what}: ${changed.length}`).toBe(`${what}: 1`);
+        const file = changed[0];
+        const next = read(FILES[file]);
+        expect(`${what}: ${hasMore(tagsOf(was[file]), tagsOf(next))}`).toBe(`${what}: true`);
+        expect(textsOf(was[file]).filter((text) => !next.includes(text)).join("|")).toBe("");
+        writeFileSync(`${DROPPED}/${FILES[file]}`, next);
+      }
+      for (const _ of PIECES) {
+        stage.keyDown(Key.Z, false, mainModifier());
+        frame();
+      }
+      const left = all();
+      expect(FILES.filter((_, i) => left[i] !== first[i]).join(" ")).toBe("");
+      stage.dispose();
+      console.log(`${page.padEnd(20)} ${line("a move", moves)}; ${line("let go", drops)}`);
+      everyMove.push(...moves);
+      everyDrop.push(...drops);
+    }
+    console.log(`best, median, worst: ${line("a move", everyMove)}; ${line("let go", everyDrop)}`);
+    expect(existsSync(`${DROPPED}/gallery.velt`)).toBe(true);
+  });
+});

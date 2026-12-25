@@ -27,10 +27,21 @@ export type Value = {
 /** One value of a tag, called as the tools call it: "gap", "style.gap", and "#text" for what stands between its tags. */
 export type Field = { readonly name: string; readonly value: Value };
 
+/** One of the things between a tag and its end. The program has them in this order, as the children it is given. */
+export type Item = {
+  /** "code": `{ … }`, whatever comes of it. */
+  readonly kind: "tag" | "code" | "text";
+  readonly at: Span;
+};
+
 /** A tag, or a constant with a style, `const line: Style = { … }`, that tags name. */
 export type Tag = {
+  /** "" for `<>`. */
   readonly name: string;
-  /** The declaration it is in, and its number there: "Buttons:7". Of a constant its name: "=line". */
+  /**
+   * The declaration it is in, and its number there: "Buttons:7". `<>` has a number of its own, "Buttons:<0". Of a constant its
+   * name: "=line".
+   */
   readonly place: string;
   /** The place of the tag around it; "" for none in the same declaration. */
   readonly parent: string;
@@ -38,6 +49,9 @@ export type Tag = {
   /** Behind its name: where an attribute can be put. */
   readonly named: i64;
   readonly fields: Field[];
+  /** Between `>` and `</`; null when it ends with `/>`. */
+  readonly inside: Span | null;
+  readonly items: Item[];
 };
 
 /** It isn't sure. */
@@ -84,6 +98,7 @@ class Scanner {
   /** The declaration at the top of the file that it is in, and how many tags that had. */
   #declared: string = "";
   #count: i64 = 0;
+  #groups: i64 = 0;
   #depth: i64 = 0;
   readonly #around: string[] = [];
   /** Comments and texts: no code stands there. */
@@ -261,6 +276,7 @@ class Scanner {
     }
     this.#declared = this.#word();
     this.#count = 0;
+    this.#groups = 0;
     this.#i = from;
   }
 
@@ -287,30 +303,32 @@ class Scanner {
     const open: Open = { place: "", fields: [] };
     const named = this.#i;
     // Its number comes before those of the tags in it.
-    let index: i64 = -1;
-    if (name !== "") {
+    if (name === "") {
+      open.place = `${this.#declared}:<${this.#groups}`;
+      this.#groups += 1;
+    } else {
       open.place = `${this.#declared}:${this.#count}`;
       this.#count += 1;
-      index = this.tags.length as i64;
-      const parent = this.#around.at(-1) ?? "";
-      this.tags.push({
-        name,
-        place: open.place,
-        parent,
-        at: { from, to: from },
-        named,
-        fields: open.fields,
-      });
-      this.#around.push(open.place);
     }
+    const index = this.tags.length as i64;
+    const tag: Tag = {
+      name,
+      place: open.place,
+      parent: this.#around.at(-1) ?? "",
+      at: { from, to: from },
+      named,
+      fields: open.fields,
+      inside: null,
+      items: [],
+    };
+    this.tags.push(tag);
+    this.#around.push(open.place);
+    let inside: Span | null = null;
     if (this.#attributes(open.fields)) {
-      this.#children(name, open.fields);
+      inside = this.#children(name, open.fields, tag.items);
     }
-    if (index >= 0) {
-      const _ = this.#around.pop();
-      const t = this.tags[index];
-      this.tags[index] = { ...t, at: { from, to: this.#i } };
-    }
+    const _ = this.#around.pop();
+    this.tags[index] = { ...tag, at: { from, to: this.#i }, inside };
   }
 
   /** At the `<` of `<Select<Fruit, string> …>`: behind its `>`. */
@@ -411,8 +429,16 @@ class Scanner {
   }
 
   /** Up to behind `</name>`. */
-  #children(name: string, fields: Field[]): void {
+  #children(name: string, fields: Field[], items: Item[]): Span {
     const from = this.#i;
+    // Where the text that is read began.
+    let text = from;
+    const end = (): void => {
+      const at = trimmed(this.#s, { from: text, to: this.#i });
+      if (at.to > at.from) {
+        items.push({ kind: "text", at });
+      }
+    };
     let alone = true;
     for (;;) {
       const c = this.#at(this.#i);
@@ -420,9 +446,17 @@ class Scanner {
         throw this.#unsure(`<${name}> without an end`);
       }
       if (c === "{") {
-        const _ = this.#braces();
+        end();
+        const begin = this.#i;
+        const code = this.#braces();
+        // (`{}` and `{/* … */}` are no child.)
+        if (behindSpace(this.#s, code.from, code.to) < code.to) {
+          items.push({ kind: "code", at: { from: begin, to: this.#i } });
+        }
+        text = this.#i;
         alone = false;
       } else if (c === "<" && this.#at(this.#i + 1) === "/") {
+        end();
         const to = this.#i;
         this.#i += 2;
         if (this.#name(true) !== name || this.#at(this.#i) !== ">") {
@@ -435,9 +469,13 @@ class Scanner {
             fields.push({ name: TEXT, value: { kind: "text", at: text } });
           }
         }
-        return;
+        return { from, to };
       } else if (c === "<") {
+        end();
+        const begin = this.#i;
         this.#tag();
+        items.push({ kind: "tag", at: { from: begin, to: this.#i } });
+        text = this.#i;
         alone = false;
       } else {
         this.quiet.push({ from: this.#i, to: this.#i + 1 });
@@ -460,8 +498,8 @@ function hasEntity(s: string): bool {
   return /&(\w+|#\w+);/.test(s);
 }
 
-/** The text between two tags, when it is one line and nothing else. */
-function textIn(s: string, at: Span): Span | null {
+/** Without the white space at its ends. */
+function trimmed(s: string, at: Span): Span {
   let [from, to] = [at.from, at.to];
   while (from < to && isSpace(s[from])) {
     from += 1;
@@ -469,6 +507,12 @@ function textIn(s: string, at: Span): Span | null {
   while (to > from && isSpace(s[to - 1])) {
     to -= 1;
   }
+  return { from, to };
+}
+
+/** The text between two tags, when it is one line and nothing else. */
+function textIn(s: string, at: Span): Span | null {
+  const { from, to } = trimmed(s, at);
   const text = s.slice(from, to);
   // (Velt takes no `>` and no `}` there, and says so.)
   return text === "" || /[\n>}]/.test(text) || hasEntity(text) ? null : { from, to };
@@ -586,7 +630,16 @@ function constants(s: string, code: string): Tag[] {
     for (const { name: own, value } of fieldsOf(s, { from, to })) {
       fields.push({ name: `${STYLE}${own}`, value });
     }
-    all.push({ name, place: `=${name}`, parent: "", at: { from: begin, to }, named: from, fields });
+    all.push({
+      name,
+      place: `=${name}`,
+      parent: "",
+      at: { from: begin, to },
+      named: from,
+      fields,
+      inside: null,
+      items: [],
+    });
   }
   return all;
 }
@@ -619,7 +672,7 @@ export function isAlone(code: string, name: string): bool {
   return declared === 1 && all === 0;
 }
 
-/** A file's tags, and its text with a space for each letter of its comments and texts. */
+/** A file's tags, and its text with a space for each letter of its comments and texts; the ends of lines stay. */
 export type Read = { readonly tags: Tag[]; readonly code: string };
 
 /** All tags of `source`, in the order they are written, and then the constants with a style. Throws `Unsure`. */
@@ -633,16 +686,23 @@ export function read(source: string): Read {
     }
     places.add(t.place);
   }
-  let [code, end] = ["", 0 as i64];
-  // (They come in the order in which they were passed, but for what a declaration looked at twice.)
+  // Those that touch are one. (They come in the order in which they were passed, but for what a declaration looked at twice.)
+  const quiet: Span[] = [];
   for (const q of s.quiet.toSorted((a, b) => (a.from - b.from) as f64)) {
-    if (q.to > end) {
-      const from = q.from > end ? q.from : end;
-      code += source.slice(end, from) + " ".repeat((q.to - from) as f64);
-      end = q.to;
+    const last = quiet.at(-1);
+    if (last === undefined || q.from > last.to) {
+      quiet.push(q);
+    } else if (q.to > last.to) {
+      quiet[quiet.length - 1] = { from: last.from, to: q.to };
     }
   }
-  code += source.slice(end);
+  const parts: string[] = [];
+  let end: i64 = 0;
+  for (const { from, to } of quiet) {
+    parts.push(source.slice(end, from), source.slice(from, to).replace(/[^\r\n]/g, " "));
+    end = to;
+  }
+  const code = parts.join("") + source.slice(end);
   return { tags: [...tags, ...constants(source, code)], code };
 }
 
