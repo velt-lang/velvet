@@ -1,0 +1,173 @@
+// levels: `shipLevel`, a level as a game ships it: with all heights worked out, cut into cells.
+
+import { CellLeaver } from "./cell-leaver";
+import { CellMaker } from "./cell-maker";
+import { Plot, Ways } from "./cell-work";
+import { sumOf } from "./bytes";
+import { Stand } from "./placing";
+import { Kind } from "./kind";
+import { GROUP, Line, ownText, SOW } from "./line";
+import {
+  From,
+  Head,
+  HeadCell,
+  headBytes,
+  middleOf,
+  pieceBytes,
+  PieceLine,
+  PieceRound,
+  PieceRows,
+  PieceSown,
+} from "./ship-form";
+import { Wrong, Wrongs } from "./wrong";
+
+/** A shipped level: two files. */
+export type Shipped = {
+  /** Loaded whole. */
+  readonly head: readonly u8[];
+  /** All cells one after the other, those near each other near each other: read in parts. */
+  readonly cells: readonly u8[];
+  /** The mistakes in its files, and what couldn't be put anywhere: a build ends with them. */
+  readonly wrong: readonly Wrong[];
+};
+
+/** (This package's own.) Writes `plots`. Only the land is made for it, as the ground is asked how high it is. */
+export function shipPlots<G>(
+  plots: readonly Plot[],
+  side: f64,
+  kinds: readonly Kind<G>[],
+  needs: readonly string[],
+  ways: Ways<G>,
+  told: () => readonly Wrong[],
+): Shipped {
+  const lands = plots.filter((p) => p.cell.land);
+  for (const p of lands) {
+    const maker = new CellMaker<G>(p, ways);
+    while (maker.slice() !== "through") {}
+  }
+  const names = kinds.map((k) => k.name);
+  const files: string[] = [];
+  const order = plots.toSorted((a, b) => along(a, side) - along(b, side));
+  const numbers = new Map<Plot, i64>();
+  order.forEach((p, n) => numbers.set(p, n as i64));
+  const fromOf = (line: Line): From => {
+    let file = files.indexOf(line.file) as i64;
+    if (file < 0) {
+      file = files.length as i64;
+      files.push(line.file);
+    }
+    return { file, line: line.line, id: line.id, parent: line.parent };
+  };
+  const pieces: u8[] = [];
+  const cells: HeadCell[] = [];
+  for (const p of order) {
+    const rounds: PieceRound[] = [];
+    const deepest = p.sown.reduce(
+      (d, s) => (s.depth + 1 > d ? s.depth + 1 : d),
+      p.cell.rounds.length as i64,
+    );
+    for (let depth: i64 = 0; depth < deepest; depth++) {
+      const lines: PieceLine[] = [];
+      for (const line of depth < p.cell.rounds.length ? p.cell.rounds[depth] : []) {
+        const kind = names.indexOf(line.kind) as i64;
+        if (kind < 0 || !kinds[kind].able(line)) {
+          continue;
+        }
+        const stand = ways.places.of(line.id) ?? found(line, ways);
+        if (stand != null) {
+          const own = line.kind === SOW || line.kind === GROUP ? "{}" : `{${ownText(line.json)}}`;
+          const { at, rotation, scale } = stand;
+          lines.push({
+            from: fromOf(line),
+            kind,
+            carries: ways.carries(line),
+            at,
+            rotation,
+            scale,
+            values: own,
+          });
+        }
+      }
+      const sown: PieceSown[] = [];
+      for (const part of p.sown) {
+        if (part.depth !== depth) {
+          continue;
+        }
+        const rows: PieceRows[] = [];
+        for (const [name, all] of part.at) {
+          const { spread } = part;
+          const at = all.filter((i) => spread.stands(i));
+          if (at.length > 0) {
+            rows.push({
+              kind: names.indexOf(name) as i64,
+              x: at.map((i) => spread.x[i]),
+              y: at.map((i) => spread.y[i]),
+              z: at.map((i) => spread.z[i]),
+              rotations: at.map((i) => spread.rotations[i]),
+              scales: at.map((i) => spread.scales[i]),
+              seeds: at.map((i) => spread.all.seeds[i]),
+            });
+          }
+        }
+        if (rows.length > 0) {
+          sown.push({ from: fromOf(part.line), rows });
+        }
+      }
+      rounds.push({ lines, sown });
+    }
+    const bytes = pieceBytes(rounds, middleOf(side, p.cell.grid, p.cell.i, p.cell.k));
+    const { grid, i, k, land, x0, z0, x1, z1 } = p.cell;
+    cells.push({
+      grid,
+      i,
+      k,
+      land,
+      box: [x0, z0, x1, z1],
+      at: pieces.length as i64,
+      length: bytes.length as i64,
+      sum: sumOf(bytes, 0),
+      lands: p.lands.map((l) => numbers.get(l) ?? 0),
+    });
+    for (const b of bytes) {
+      pieces.push(b);
+    }
+  }
+  for (const p of lands) {
+    const leaver = new CellLeaver<G>(p, ways);
+    while (leaver.slice() !== "through") {}
+  }
+  const head: Head = {
+    side,
+    kinds: kinds.map((k): [string, string] => [k.name, k.defaults]),
+    files,
+    needs,
+    cells,
+  };
+  return { head: headBytes(head), cells: pieces, wrong: told() };
+}
+
+/** Where a line that isn't land is, on the ground that is there now. */
+function found<G>(line: Line, ways: Ways<G>): Stand | null {
+  const told = new Wrongs();
+  const stand = ways.places.find(line, told);
+  ways.tell(told);
+  if (stand != null) {
+    ways.places.put(stand);
+  }
+  return stand;
+}
+
+/** The how many-th a cell is on a way over the ground that keeps neighbours together: the bits of both squares in turn. */
+function along(p: Plot, side: f64): f64 {
+  const [x, z] = middleOf(side, p.cell.grid, p.cell.i, p.cell.k);
+  const [i, k] = [Math.floor(x / side) + 1.0e6, Math.floor(z / side) + 1.0e6];
+  let [n, bit]: [f64, f64] = [0.0, 1.0];
+  let [a, b] = [Math.max(0.0, i) as i64, Math.max(0.0, k) as i64];
+  for (let s: i64 = 0; s < 24; s++) {
+    n += bit * (((a & 1) + 2 * (b & 1)) as f64);
+    a = a >> 1;
+    b = b >> 1;
+    bit *= 4.0;
+  }
+  return n;
+}

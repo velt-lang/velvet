@@ -1,0 +1,219 @@
+// levels: `openShipped`, a level from the form a game ships it in: its cells are read as somebody comes near.
+
+import { Quat } from "velvet-math";
+import { BytesError, sumOf } from "./bytes";
+import { Cell } from "./cells";
+import { Plot, SownPart, Ways } from "./cell-work";
+import { Spread } from "./crop";
+import { Kind, withUnseen } from "./kind";
+import { Limits, LIMITS } from "./limits";
+import { Line } from "./line";
+import { Sower } from "./placing";
+import { namesOf } from "./plan";
+import { Head, HeadCell, headFrom, middleOf, pieceFrom, PieceRows } from "./ship-form";
+import { Thrown } from "./sow";
+import { unload, WorldLevel } from "./world";
+import { LevelError, said, Wrong, Wrongs } from "./wrong";
+
+export type ShippedOptions<G> = {
+  kinds: readonly Kind<G>[];
+  game: G;
+  /** Bytes of a file by its name: `length` from `at` on, or all of it. `Files.read` of `velvet-files` is one. */
+  read: (name: string, part: { at: i64; length: i64 } | null) => Promise<readonly u8[]>;
+};
+
+/** What a level is shipped as: `levels/garden.head` and `levels/garden.cells`. */
+export const [HEAD, CELLS]: [string, string] = [".head", ".cells"];
+
+/** So much farther than the box says a thing may be, for what 32 bits leave out. */
+const NEARLY: f64 = 0.1;
+
+/**
+ * Opens a level that `LevelPlan.ship` has made. Throws when its head can't be read, or was made for other kinds: nothing could come. A cell
+ * that can't be read later is told in `Level.wrong`, and all others come.
+ */
+export async function openShipped<G>(
+  name: string,
+  options: ShippedOptions<G>,
+  limits: Limits = LIMITS,
+): Promise<WorldLevel<G>> {
+  const { game, kinds, read } = options;
+  const _ = namesOf(kinds);
+  const file = name + HEAD;
+  let head: Head;
+  try {
+    head = headFrom(await read(file, null), limits);
+  } catch (e) {
+    throw new LevelError(`${file} can't be read: ${said(e)}`);
+  }
+  const all = withUnseen(kinds, null);
+  for (const [kind, defaults] of head.kinds) {
+    if (all.find((k) => k.name === kind)?.defaults !== defaults) {
+      throw new LevelError(
+        `${file} was built for another "${kind}" than this game has: build it anew`,
+      );
+    }
+  }
+  const plots = head.cells.map((c) => plotOf(c));
+  const byPlot = new Map<Plot, HeadCell>();
+  head.cells.forEach((c, n) => {
+    byPlot.set(plots[n], c);
+    c.lands.forEach((l) => plots[n].lands.push(plots[l]));
+  });
+  const fetch = (plot: Plot, ways: Ways<G>): void => {
+    const cell = byPlot.get(plot);
+    if (cell != null) {
+      const _ = load(name + CELLS, plot, cell, head, ways, read, limits);
+    }
+  };
+  return new WorldLevel<G>(
+    file,
+    head.needs,
+    limits.slices,
+    new Wrongs(),
+    game,
+    all,
+    null,
+    head.side,
+    plots,
+    new Set(),
+    fetch,
+  );
+}
+
+function plotOf(c: HeadCell): Plot {
+  const cell = new Cell(c.grid, c.i, c.k, c.land);
+  [cell.x0, cell.z0, cell.x1, cell.z1] = [c.box[0], c.box[1], c.box[2], c.box[3]];
+  const plot = new Plot(cell);
+  plot.loaded = "no";
+  return plot;
+}
+
+/** Reads what is in a cell. When it can't be, that is told, and the cell is there with nothing in it. */
+async function load<G>(
+  file: string,
+  plot: Plot,
+  cell: HeadCell,
+  head: Head,
+  ways: Ways<G>,
+  read: (name: string, part: { at: i64; length: i64 } | null) => Promise<readonly u8[]>,
+  limits: Limits,
+): Promise<void> {
+  try {
+    const { at, length } = cell;
+    const bytes = length === 0 ? [] : await read(file, { at, length });
+    if (!plot.wanted) {
+      plot.loaded = "no";
+      return;
+    }
+    if (bytes.length !== length || sumOf(bytes, 0) !== cell.sum) {
+      throw new BytesError("it is damaged: its length or its sum is another");
+    }
+    fill(plot, bytes, head, ways, limits);
+  } catch (e) {
+    unload(plot);
+    const told = new Wrongs();
+    const says = `the cell at ${plot.cell.i}, ${plot.cell.k} of grid ${plot.cell.grid} can't be read, and nothing of it is there: ${said(e)}`;
+    told.add(new Wrong(file, 0, "", "", says));
+    ways.tell(told);
+  }
+  plot.loaded = "yes";
+}
+
+function fill<G>(
+  plot: Plot,
+  bytes: readonly u8[],
+  head: Head,
+  ways: Ways<G>,
+  limits: Limits,
+): void {
+  const { cell } = plot;
+  const rounds = pieceFrom(bytes, head, middleOf(head.side, cell.grid, cell.i, cell.k), limits);
+  const inside = (x: f64, z: f64): void => {
+    if (cell.distance(x, z) > NEARLY) {
+      throw new BytesError(`it has a thing at ${x}, ${z}, outside of it`);
+    }
+  };
+  // (All of it first: of a piece with a mistake nothing stands.)
+  for (const { lines, sown } of rounds) {
+    lines.forEach((l) => inside(l.at.x, l.at.z));
+    sown.forEach((s) => s.rows.forEach((r) => r.x.forEach((x, i) => inside(x, r.z[i]))));
+  }
+  rounds.forEach(({ lines, sown }, d) => {
+    const depth = d as i64;
+    for (const l of lines) {
+      const line = lineOf(
+        l.from,
+        head,
+        head.kinds[l.kind][0],
+        cell.land,
+        JSON.parseValue(l.values),
+      );
+      cell.add(line, depth);
+      plot.given.set(line.id, { line, at: l.at, rotation: l.rotation, scale: l.scale });
+      if (l.carries) {
+        ways.carry(line.id);
+      }
+    }
+    for (const { from, rows } of sown) {
+      const line = lineOf(from, head, "", false, JSON.parseValue("{}"));
+      for (const r of rows) {
+        const part: SownPart = { line, spread: spreadOf(r), depth, at: new Map() };
+        part.at.set(head.kinds[r.kind][0], r.x.map((_, i) => i as i64));
+        plot.sown.push(part);
+      }
+    }
+  });
+}
+
+function lineOf(
+  from: {
+    readonly file: i64;
+    readonly line: i64;
+    readonly id: string;
+    readonly parent: string | null;
+  },
+  head: Head,
+  kind: string,
+  land: bool,
+  json: JsonValue,
+): Line {
+  const { id, line, parent } = from;
+  return {
+    file: head.files[from.file],
+    line,
+    by: "",
+    id,
+    kind,
+    parent,
+    at: { x: 0.0, y: 0.0, z: 0.0 },
+    rotation: Quat.none,
+    scale: 1.0,
+    stands: false,
+    land,
+    json,
+  };
+}
+
+function spreadOf(r: PieceRows): Spread {
+  const all: Thrown = {
+    kinds: [],
+    which: [],
+    x: [],
+    z: [],
+    turns: [],
+    sizes: [],
+    seeds: r.seeds.slice(),
+    keys: [],
+    chosen: true,
+    steep: Infinity,
+    room: 100.0,
+  };
+  const base: Sower = {
+    at: { x: 0.0, y: 0.0, z: 0.0 },
+    rotation: Quat.none,
+    scale: 1.0,
+    lift: 0.0,
+  };
+  return new Spread(all, base, null, r);
+}
