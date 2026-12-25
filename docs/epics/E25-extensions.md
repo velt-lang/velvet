@@ -1,6 +1,6 @@
 # E25: where extensions plug in
 
-**Status:** a contract to be agreed on. Nothing of it is built. What it says of today is read from the code, not measured.
+**Status:** agreed on in its decisions (at the end); nothing of it is built. What it says of today is read from the code, not measured.
 
 **In eight lines.**
 1. An app's plugin (`Plugin`) adds things to the app; its editor extension (`Extension`) adds things to each text editor.
@@ -8,6 +8,7 @@
 3. An extension says what there is, as plain data. The editor paints it, moves it with the text, and hears the pointer.
 4. Whoever is asked for something answers later, in parts, or never. The question names the version of the text.
 5. No extension is called between a letter and its picture, but by a command or a drag that the user does with it.
+   What draws over the text runs in the picture, while it moves.
 6. What throws is caught where it is called. What is late isn't waited for.
 7. All changes are ordinary edits of the document, so there is one undo.
 8. It isn't a wall: code in the app's own process can hang the app. Only a process of its own can't, and this leaves room for that.
@@ -28,10 +29,11 @@ many listeners, marks, places, commands and asked ones as before.
 
 | It | What happens |
 |---|---|
-| throws | Caught at each call, said once. After three times in a row it is switched off for this editor, and the status bar says so |
+| throws | Caught at each call, said once. After three times in a row it is switched off, and the status bar says so. A command starts it again, here as below |
+| edits each time it hears of an edit | Its own edits aren't told to it. Two that answer each other: after five pictures in a row with such edits and nothing done by the user, both are switched off |
 | waits (a server, a disk, another thread) | Nobody waits for it. The others' answers are shown meanwhile |
 | never answers | Its question is called off after 10 s, or as soon as another one takes its place |
-| calculates for long on the window's thread | The letter's picture is out already. The one after it is late. The host measures: more than 8 ms three times in ten calls, and it is switched off and named |
+| calculates for long on the window's thread | The letter's picture is out already. The one after it is late. The host measures. **More than 8 ms: it is named** in the status bar, with a command to switch it off. **100 ms or more, three times in ten seconds of use: it is switched off**, and said so. Never in a debug build, and a call during which the computer slept or the app was behind others doesn't count |
 | never comes back from a call | **The window hangs.** Nothing in the same process can end it. That is what a process of its own is for |
 
 A tab is shown before any extension is set up for a new editor: that happens after its first picture. A tab that was open keeps its
@@ -79,8 +81,16 @@ interface EditorHost {
   edit(edits: readonly Edit[], version: i64, joined?: bool): bool;
   select(from: i64, to: i64): void;
 
-  /** After the picture that shows it, once however much happened: the text is another, or the carets are elsewhere. */
+  /** Holds these letters, to put others there again and again, as a colour's field does. All of it is one step for undo. */
+  grip(from: i64, to: i64): Grip;
+
+  /**
+   * After the picture that shows it, once however much happened: the text is another, or the carets are elsewhere. Not for its own
+   * edits alone.
+   */
   follow(told: (what: Followed) => void): void;
+  /** Draws over the text. */
+  layer(layer: Layer): void;
   commands(all: readonly EditorCommand[]): void;
   /** Asked for the lines in sight and some beside them. */
   places(from: Asks<InText>): void;
@@ -95,7 +105,67 @@ interface EditorHost {
 }
 ```
 
-`PluginHost.editor(extension)` stays the one way from a plugin to the editors. `velvet-code` alone, without the workbench, has all of this.
+```ts
+type Followed = {
+  /** The version it was told of last, and that of now. The same: only the carets are elsewhere. */
+  readonly from: i64;
+  readonly version: i64;
+  /** All between the two, in order, its own edits too. Null: more than the document keeps. Read all of it again. */
+  readonly changes: readonly Change[] | null;
+  /** What was typed at the carets, letter by letter; "": it came in another way. */
+  readonly typed: string;
+  readonly carets: bool;
+};
+
+interface Grip {
+  /** At once, in the call. False: somebody else changed these letters, or it is over. */
+  put(text: string): bool;
+  /** As it is now. Also when the card goes, or the extension. */
+  done(): void;
+  /** As it was before: Escape. */
+  leave(): void;
+}
+```
+
+The name `settings` is kept free on both hosts. `PluginHost.editor(extension)` stays the one way from a plugin to the editors. `velvet-code` alone, without the workbench, has all of this.
+
+### Documents, for a plugin of the app
+
+An editor's host knows one editor. Who has to know each file once, however many tabs show it or none, asks the app:
+
+```ts
+/** `PluginHost.documents(told)`. Those that are open already are told of at once. */
+type Documents = {
+  readonly opened?: (document: ReadText) => void;
+  /** As `follow`, after the picture of the editors that show it. */
+  readonly changed?: (document: ReadText, what: Followed) => void;
+  readonly saved?: (document: ReadText) => void;
+  readonly closed?: (uri: string) => void;
+};
+```
+
+Saving waits for none of them.
+
+### Over the text
+
+For what moves while one types. Built when the first such effect comes.
+
+```ts
+type Layer = {
+  /** Something moves: another picture is wanted. False: it isn't painted, and asks for none. */
+  readonly moves: () => bool;
+  readonly paint: (on: Painting, sight: Sight) => void;
+};
+
+/** Where a letter is now, from the corner of the text; null: it isn't in sight. */
+interface Sight {
+  placeOf(at: i64): LinePlace | null;
+  readonly lineHeight: f64;
+}
+```
+
+It takes no pointer. It is the one call that is inside of a picture, so it is measured there, and it runs only while `moves` says so. What
+was typed, and where, comes by `follow`: an effect begins in the picture after the letter's.
 
 ### Asking somebody
 
@@ -160,12 +230,16 @@ type InText = {
 
 - **As wide as whole letters**: a swatch takes two cells. So a line in a font of one width stays arithmetic, and is as cheap as now.
 - **It isn't in the text**: the caret steps over it, copying leaves it out, and columns are the document's.
+- **Lines in sight don't move by themselves.** The lines beside the sight are asked for before they come, so while one scrolls slowly none
+  changes in view; and a row that comes above the sight leaves what is in it where it is. Both are tested.
 - It is kept by its place in the document and not by line and column, so that it moves with a letter typed before it. `Lines` asks for
   those of a line when it lays that out; what an input method composes goes among them.
 - **`over` takes the pointer only with the main key held**, as links do: a number stays text that can be selected. A pointer over one shows a
   line under it while the key is held.
-- While one drags, the editor makes the edits, and the place grows and shrinks with its letters. Answers for places that come meanwhile wait
-  for the end of the drag.
+- **By the keyboard too**: the commands "one more" and "one less" at the caret call the same `drag`, with the width of a letter for each
+  press, and "open" calls `press`. They go together into one step as typed letters do.
+- While one drags, the editor makes the edits, through a `Grip`, and the place grows and shrinks with its letters. Answers for places that come meanwhile wait
+  for the end of the drag. So they do while an input method composes: nothing moves under what is being written.
 
 ### Problems
 
@@ -200,6 +274,9 @@ type Card = {
 
 type CardPart = { readonly text: string; /** Code of this language. */ readonly language?: string };
 ```
+
+A field in a card changes the text while one drags in it: its extension takes a `grip` at the first move, calls `put` at each, and `done` when
+it is let go. In the same call it sends the value on, as `drag` does, so the app has it without waiting for a picture of the editor.
 
 One card at a time, with the parts of all who answered. It is in a guard of its own, as each panel is.
 
@@ -236,7 +313,8 @@ filtered after the letter's picture, and shown in the next one.
 
 `Command.where`, words that all have to be true, beside `when`, which stays for the app's own:
 `{ id: …, keys: …, where: ["text", "offers"] }`. The words are said by whoever has the keyboard: `text`, `offers`, `snippet`, `find`,
-`readOnly`, `language:typescript`, `panel:velvet.files`, `view:<viewer>`. From the inside out: the list at the caret, the snippet, the
+`readOnly`, `language:typescript`, `panel:velvet.files`, `view:<viewer>`. An extension may say words of its own, as `vim:normal`. Whether
+one may take a letter before it is typed is open; modal editing would need that. From the inside out: the list at the caret, the snippet, the
 editor, the tab's view, the app. A command that throws is caught in the editor as it is in the app.
 
 ### What is chosen
@@ -257,15 +335,30 @@ type Chosen = {
 `bench.chosen`, null when nothing is. Set after the picture, once for each. A panel that reads it in its render follows it; one that
 doesn't, pays nothing. `bench.reveal(chosen)` goes there.
 
+## Not now, and where each will go
+
+| What | The same `Asks`? |
+|---|---|
+| Definition, references | Yes: asked by a key or a press, answers are places in files. Dropped when the text is another |
+| Another name for a thing in all files | Two questions: may it be, and the edits. These are in many files: `Bench.together` |
+| A fix for a problem | Yes: asked for the problem at the caret, answers are a title and edits. Shown in its card |
+| Format on save | A question that saving waits for, with a limit of a second; then it is saved as it is. One that fails there never hinders saving |
+| Colours by meaning | Yes: for what is in sight, moved along. They go over the grammar's in `Paints` |
+| Folds | Yes: for the whole text, moved along. `FoldSource` is there and has one owner |
+| Signs beside the line numbers: a breakpoint, a test to run, changed lines | Yes, moved along by line. **Of many owners**: each has a column of its own, or lies on a shared one in a set order. The gutter has the folds' arrows only today |
+| A row between lines: who calls this, a change's old text | Yes, moved along. **Of many owners**: `heights.gaps` becomes the sum of a list for each, in the order of the extensions; `Gap.id` says whose it is |
+
+The last two need nothing now but that no step takes a place for one owner again.
+
 ## After the picture
 
 `After`, one for each editor, holds what extensions are to hear. Painting starts it; it runs before the next frame is begun. If a letter came
-in between that has no picture yet, it waits for that one, at most four times. All in it has 4 ms for each picture; what doesn't fit goes on
-in the next one. So a letter is painted with what was known before it: places and marks move with the text at once, by arithmetic of the
+in between that has no picture yet, it waits for that one, at most four times. All in it has a quarter of a picture's time, 4 ms
+at 60 pictures a second and 2 at 120, by the shortest distance between the last ones; what doesn't fit goes on in the next one. So a letter is painted with what was known before it: places and marks move with the text at once, by arithmetic of the
 editor, without the extension.
 
-Two calls are made at once, as the user does them with the extension: a command's `run`, and `drag` and `press` of a place. They are
-measured like the others.
+Three things aren't: a layer, which is in the picture, and two calls that are made at once, as the user does them with the extension: a
+command's `run`, and `drag` and `press` of a place. They are measured like the others.
 
 ## What it costs
 
@@ -319,8 +412,9 @@ So the names can be fixed as drafted, and `"text" | "none" | ((name, bytes) => �
 faults in `docs/velt-gaps.md` didn't show. They hang on what else is in a program, so each step builds the app too. Not tried: a release
 build, and an `Editor` or a document inside a `signal`, which is known to fail: `Held` stays for those.
 
-
 ## Order
+
+Each a pull request of its own, measured before and after.
 
 1. The host, `After`, `Round`, and what catches; the app's one extension moved over. Measured.
 2. Places in the text, with a swatch and a number to drag as test extensions. Measured.
@@ -331,9 +425,9 @@ build, and an `Editor` or a document inside a `signal`, which is known to fail: 
 
 Language servers come after these, as a plugin.
 
-## To be decided
+## Decided
 
-1. **`setup` gets a host in place of the `Editor`.** Proposed: yes, now, as there is one extension. Else nothing of the four answers holds.
-2. **A number is dragged with the main key held.** Proposed: yes. The other way is a small handle before each number, which moves the text.
-3. **Switching off what is slow** (8 ms, three times in ten). Proposed: yes, and said in the status bar, with a command to start it again.
-4. **Settings for extensions**, what a user can choose for each: not in here. It has no file yet that it could stand in.
+1. `setup` gets a host in place of the `Editor`, now, as there is one extension.
+2. A number is dragged with the main key held, and by the keyboard. A handle before each number would move the text.
+3. What is slow is named, and switched off only at a length that no busy computer explains, as the table at the top says.
+4. Settings for extensions aren't in here. They have no file yet that they could stand in.
