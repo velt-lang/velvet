@@ -16,10 +16,15 @@ const LATEST: f64 = 2000.0;
 
 const COPY = ".copy";
 
-type Head = { readonly path: string };
+type Head = { readonly path: string; readonly print: string };
 
 /** A text that a program had when it ended. */
-export type Left = { readonly path: string; readonly text: string };
+export type Left = {
+  readonly path: string;
+  readonly text: string;
+  readonly print: string;
+  readonly older: i64;
+};
 
 /** (Elsewhere than on the thread that draws: it waits for the disk.) Gives what went wrong, or "". */
 async function put(file: string, text: string): Promise<string> {
@@ -36,8 +41,8 @@ function read(file: string): Left | null {
   try {
     const all = readFileSync(file);
     const end = all.indexOf("\n");
-    const { path } = JSON.parse<Head>(all.slice(0, end));
-    return end < 0 ? null : { path, text: all.slice(end + 1) };
+    const { path, print } = JSON.parse<Head>(all.slice(0, end));
+    return end < 0 ? null : { path, print, older: 0, text: all.slice(end + 1) };
   } catch {
     return null;
   }
@@ -64,8 +69,10 @@ export class Safekeep {
   readonly #copies: Map<string, string> = new Map<string, string>();
   /** Those that changed since their copy was made. */
   readonly #changed: Map<string, CodeDocument> = new Map<string, CodeDocument>();
+  readonly #prints: Map<string, string> = new Map<string, string>();
   #first: f64 = -1.0;
-  #timer: Timer | null = null;
+  /** Takes the timer back. (A timer itself has a lock in it, and nothing that a component is given may hold one.) */
+  #timer: (() => void) | null = null;
   #writing: Promise<void> | null = null;
   /** Saved or given up while copies were written: theirs go after that. */
   #late: string[] = [];
@@ -132,7 +139,8 @@ export class Safekeep {
   }
 
   /** `document` is another now: its copy is made soon, or goes when it is as it was saved. */
-  changed(path: string, document: CodeDocument): void {
+  changed(path: string, document: CodeDocument, print: string): void {
+    this.#prints.set(path, print);
     if (!document.dirty) {
       this.drop(path);
       return;
@@ -141,16 +149,17 @@ export class Safekeep {
     const now = performance.now();
     this.#first = this.#first < 0.0 ? now : this.#first;
     if (this.#timer !== null) {
-      clearTimeout(this.#timer);
+      this.#timer();
     }
     const wait = Math.max(Math.min(SOON, this.#first + LATEST - now), 0.0);
-    this.#timer = setTimeout(
+    const timer = setTimeout(
       () => {
         this.#timer = null;
         const _ = this.write();
       },
       Math.ceil(wait) as i64,
     );
+    this.#timer = () => clearTimeout(timer);
   }
 
   /** The copy of `path` stays as it is, for the next start: here its text can't be shown. */
@@ -178,7 +187,7 @@ export class Safekeep {
       await this.#writing;
     }
     if (this.#timer !== null) {
-      clearTimeout(this.#timer);
+      this.#timer();
       this.#timer = null;
     }
     this.#first = -1.0;
@@ -196,7 +205,7 @@ export class Safekeep {
     this.#changed.clear();
     let wrong = "";
     for (const [path, document] of all) {
-      const head: Head = { path };
+      const head: Head = { path, print: this.#prints.get(path) ?? "" };
       let said = "";
       try {
         const file = this.#fileOf(path);
@@ -250,12 +259,16 @@ export class Safekeep {
   }
 
   /** The app is over. What still has a copy keeps it: the next start finds it. */
-  async end(): Promise<void> {
+  async end(): Promise<string> {
     await this.write();
+    if (this.#failed) {
+      return "a copy can't be written";
+    }
     for (const [folder, letGo] of this.#holds) {
       this.#leave(folder, letGo);
     }
     this.#holds.clear();
     this.#own = "";
+    return "";
   }
 }
