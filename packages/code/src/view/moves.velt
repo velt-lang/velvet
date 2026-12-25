@@ -1,0 +1,121 @@
+// code (internal): where a caret goes from where it is, for each of the system's moves ("up", "wordLeft", "lineEnd"). As in VS
+// Code: left is always back, also in a script that is read from the right.
+
+import { caretAt, Cursor, Cursors, fromOf, isEmpty, selection, toOf } from "../edit/cursors";
+import { leading } from "./line";
+import { EditorView, Found } from "./view";
+
+/** Where a cursor went, and whether it stands at the end of a row there. */
+struct Gone {
+  readonly cursor: Cursor;
+  readonly upstream: bool;
+}
+
+/** Moves all carets; `select`: the selections' other ends stay. */
+export function go(view: EditorView, move: string, select: bool): void {
+  const { session } = view;
+  const was = session.cursors;
+  const next: Cursor[] = [];
+  let upstream = false;
+  for (let i: i64 = 0; i < (was.all.length as i64); i++) {
+    const main = i === was.main;
+    const gone = goneBy(view, was.all[i], move, select, main && view.upstream);
+    next.push(gone.cursor);
+    upstream = main ? gone.upstream : upstream;
+  }
+  session.cursors = new Cursors(next, was.main);
+  view.upstream = upstream;
+  view.reveal();
+}
+
+function goneBy(view: EditorView, c: Cursor, move: string, select: bool, upstream: bool): Gone {
+  const up = move === "up" || move === "pageUp";
+  if (up || move === "down" || move === "pageDown") {
+    // (From a selection it goes on from the end that way.)
+    const head = select || isEmpty(c) ? c.head : up ? fromOf(c) : toOf(c);
+    const goal = c.goal >= 0.0 ? c.goal : view.standing(head, upstream).x;
+    const rows = move === "up" || move === "down" ? 1 as i64 : view.page - 1;
+    const to = rowsFrom(view, head, upstream, up ? -rows : rows, goal);
+    const anchor = select ? c.anchor : to.at;
+    return { cursor: { anchor, head: to.at, goal }, upstream: to.upstream };
+  }
+  const near = move === "left" || move === "right" || move === "back" || move === "forward";
+  if (near && !select && !isEmpty(c)) {
+    const at = move === "left" || move === "back" ? fromOf(c) : toOf(c);
+    return { cursor: caretAt(at), upstream: false };
+  }
+  const to = placeFrom(view, c.head, upstream, move);
+  const cursor = select ? selection(c.anchor, to.at) : caretAt(to.at);
+  return { cursor, upstream: to.upstream };
+}
+
+/** So many rows further down, over what is folded away; past an end of the text that end. */
+export function rowsFrom(view: EditorView, at: i64, upstream: bool, by: i64, goal: f64): Found {
+  const { heights, lines, session } = view;
+  let { line, row } = view.standing(at, upstream);
+  let left = by;
+  while (left !== 0) {
+    const step: i64 = left > 0 ? 1 : -1;
+    row += step;
+    if (row < 0) {
+      if (line === 0) {
+        return { at: 0, upstream: false };
+      }
+      line = heights.shownTo(line - 1);
+      row = lines.at(line).layout.rows - 1;
+    } else if (row >= lines.at(line).layout.rows) {
+      const next = heights.shownFrom(line + 1);
+      if (next >= heights.count) {
+        return { at: session.document.length, upstream: false };
+      }
+      line = next;
+      row = 0;
+    }
+    left -= step;
+  }
+  return view.findIn(line, row, goal);
+}
+
+/** Where one of the other moves goes. */
+export function placeFrom(view: EditorView, at: i64, upstream: bool, move: string): Found {
+  const { session } = view;
+  const { document } = session;
+  const there = (to: i64): Found => ({ at: to, upstream: false });
+  switch (move) {
+    case "left":
+    case "back":
+      return there(session.back(at));
+    case "right":
+    case "forward":
+      return there(session.forward(at));
+    case "wordLeft":
+      return there(session.wordBack(at));
+    case "wordRight":
+      return there(session.wordForward(at));
+    case "documentStart":
+      return there(0);
+    case "documentEnd":
+      return there(document.length);
+  }
+  const line = document.lineAt(at);
+  const start = document.startOf(line);
+  const { layout } = view.lines.at(line);
+  const { row } = view.standing(at, upstream);
+  switch (move) {
+    case "paragraphStart":
+      return there(start);
+    case "paragraphEnd":
+      return there(document.endOf(line));
+    case "lineStart": {
+      if (row > 0 && at !== start + layout.start(row)) {
+        return there(start + layout.start(row));
+      }
+      // To where the line's text begins; from there to the line's own start, and back.
+      const text = start + leading(layout.text);
+      return there(at === text ? start : text);
+    }
+    case "lineEnd":
+      return { at: start + layout.end(row), upstream: row + 1 < layout.rows };
+  }
+  return there(at);
+}

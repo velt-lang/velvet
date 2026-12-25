@@ -1,0 +1,128 @@
+// code (internal): `Lines`, the layouts of the lines that were seen last. An edit costs those it touched: the others go up or down
+// with their layouts.
+
+import { Delta } from "../text/change";
+import { CodeDocument } from "../text/document";
+import { Insert, LineLayout, NO_WRAP, PlainLine, Wrap } from "./line";
+import { Run, ShapedLine } from "./shaped";
+import { isPlain, Typeface } from "./typeface";
+
+/** So many are kept: a few windows full. */
+const MOST: i64 = 600;
+
+const PLAIN: readonly Run[] = [{ start: 0, look: 0, style: 0 }];
+
+/** Says which letters of a line are of which kind. */
+export interface Paints {
+  /** In their order, the first from 0 on; at least one. */
+  runs(line: i64): readonly Run[];
+}
+
+/** One line, and what its letters look like. */
+export type Laid = { readonly layout: LineLayout; readonly runs: readonly Run[] };
+
+export class Lines {
+  readonly #document: CodeDocument;
+  #type: Typeface;
+  #tab: i64 = 4;
+  #wrap: Wrap = NO_WRAP;
+  #kept: Map<i64, Laid> = new Map<i64, Laid>();
+  /** What is put into lines that isn't in the text, by line, each in the order of their columns. */
+  #inserts: Map<i64, readonly Insert[]> = new Map<i64, readonly Insert[]>();
+  /** Who says the letters' kinds; null: all are plain. */
+  #paints: Paints | null = null;
+  /** How many were made (tests, tools). */
+  made: i64 = 0;
+
+  constructor(document: CodeDocument, type: Typeface) {
+    this.#document = document;
+    this.#type = type;
+  }
+
+  get type(): Typeface {
+    return this.#type;
+  }
+
+  /** Other letters, tab stops or width: all are laid out anew. */
+  shape(type: Typeface, tab: i64, wrap: Wrap): void {
+    [this.#type, this.#tab, this.#wrap] = [type, tab, wrap];
+    this.#kept.clear();
+  }
+
+  set paints(to: Paints | null) {
+    this.#paints = to;
+    this.#kept.clear();
+  }
+
+  /** The letters of these lines are of other kinds than they were. */
+  repaint(from: i64, to: i64): void {
+    if (to - from > MOST) {
+      this.#kept.clear();
+      return;
+    }
+    for (let i = from; i < to; i++) {
+      const _ = this.#kept.delete(i);
+    }
+  }
+
+  /** What is put into `line`; none: nothing. */
+  put(line: i64, inserts: readonly Insert[]): void {
+    if (inserts.length > 0) {
+      this.#inserts.set(line, inserts);
+    } else if (!this.#inserts.delete(line)) {
+      return;
+    }
+    const _ = this.#kept.delete(line);
+  }
+
+  at(line: i64): Laid {
+    const have = this.#kept.get(line);
+    if (have !== undefined) {
+      return have;
+    }
+    if (this.#kept.size >= MOST) {
+      this.#kept.clear();
+    }
+    const text = this.#document.line(line);
+    const runs = this.#paints?.runs(line) ?? PLAIN;
+    const inserts = this.#inserts.get(line) ?? [];
+    const type = this.#type;
+    const simple =
+      type.even && !type.ligatures && isPlain(text) && inserts.every((i) => isPlain(i.text));
+    const layout: LineLayout =
+      simple
+        ? new PlainLine(text, type.advance, this.#tab, this.#wrap, inserts)
+        : new ShapedLine(text, type, this.#tab, this.#wrap, inserts, runs);
+    const laid: Laid = { layout, runs };
+    this.#kept.set(line, laid);
+    this.made += 1;
+    return laid;
+  }
+
+  /** The document was changed. */
+  follow(deltas: readonly Delta[]): void {
+    for (let i = (deltas.length as i64) - 1; i >= 0; i--) {
+      const { start, end, newlines } = deltas[i];
+      const by = newlines - (end.line - start.line);
+      if (by === 0 && start.line === end.line) {
+        const _ = this.#kept.delete(start.line);
+        continue;
+      }
+      this.#kept = shifted(this.#kept, start.line, end.line, by);
+      this.#inserts = shifted(this.#inserts, start.line, end.line, by);
+    }
+  }
+}
+
+/** Without the lines from `from` to `to`, and those after them `by` further on. */
+function shifted<T>(all: Map<i64, T>, from: i64, to: i64, by: i64): Map<i64, T> {
+  const next = new Map<i64, T>();
+  all.forEach((value, line) => {
+    if (line < from) {
+      next.set(line, value);
+    } else if (line > to) {
+      next.set(line + by, value);
+    }
+  });
+  return next;
+}
