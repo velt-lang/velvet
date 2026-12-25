@@ -229,6 +229,21 @@ program of five lines that calls it without a window. `list`, `join` and `update
 - What hangs on another by `in`, and the things of a group, go to that one's cell. What a door *opens* does not.
 - Cells of 64 m to begin with; the game may choose per level, and says how far it wants to see, `level.around(eye, 400)`. What is loaded
   is let go 20 % further out than it came, or a walk along an edge would load and drop for ever.
+- **Built so far** (`LevelPlan.world`, on a level that is read from its text): `level.around(eye, 400, { make: 1.0, release: 0.5 })` once a
+  picture. The budgets come with each call, so that one day one can be shared with whatever else loads. One cell is made at a time, the
+  nearest first, slice by slice; a thing is found once it is whole, and from the moment its cell begins to go no more.
+- **Land first:** all land that a cell meets is there before it and goes after it. For what moves, `level.holds(x, z)` says whether the
+  ground that belongs under a place is there. Where it isn't the game makes a body `fixed` until it is, and then `dynamic` again: it
+  waits instead of falling. `level.ready(x, z, radius)` says whether all is there: before a jump ends, or a curtain goes up.
+- **A `many` with `swap` stands once for all cells.** So a forest grows its few forms once, and numbers that are free are used again:
+  there are never more than things stood at once. Nothing is lost by it in drawing, as `scene3d` looks at each object's sphere by itself,
+  whatever its number: of 100,000 the same 14,405 are seen, in one call and 0.5 ms, with numbers mixed or cell by cell. A kind that
+  melts many into one shape has no `swap`, and stands once for each cell.
+- **Measured** (Linux, no graphics card, release by Cranelift; 100,000 stones over 4 x 4 km, a body each, 400 m seen, a minute at 50 m/s):
+  the dearest of 3,600 pictures cost 1.6 ms, 99 % less than 1.0, half of them nothing. Standing still: nothing.
+- **How far out places are exact:** `physics` counts with 64 bits, a card with 32. There two places beside each other are 0.24 mm apart at
+  4 km from the middle, 1 mm at 16 km and 8 mm at 131 km. Up to some 16 km nobody sees it. A larger world has to move its middle along
+  with the eye; nothing here stands in the way of that, as only the game knows what the card is given.
 - **`stands`, across cells:** the tool works the height out, so a shipped cell needs no ground from its neighbour.
 - **A link** is an id. `level.find(link)` gives the `Placed`, or null while its cell isn't there, and the type says so. A link never
   loads a cell: in Unreal things that refer to each other are put together, and one far reference moves a whole group to a coarse grid.
