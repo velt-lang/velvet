@@ -13,6 +13,9 @@ import { Button, Checkbox, Switch, ThemeProvider } from "velvet-kit";
 <Switch model={() => state.wifi} onCheckedChange={(on) => connect(on)}>Wi-Fi</Switch>
 ```
 
+**A smaller app:** `import { Split } from "velvet-kit/split"` brings that component and what it needs, `"velvet-kit"` all of them. The
+code editor's app, which uses three, went from 116 to 95 MB so (release, Cranelift, macOS). Velt #7196 will make this needless.
+
 The names are those of SignalX's `zero`, which splits things as we do: behaviour in one library, looks in another on top.
 
 ## Rules
