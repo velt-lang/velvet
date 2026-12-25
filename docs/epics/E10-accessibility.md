@@ -157,7 +157,7 @@ only fades is out at once. A tooltip describes what it belongs to.
 **3D.** A `<canvas3d>` with a `label` is one picture (`img`). Things in it that have a `label` are in the tree too, each in the one
 it stands in, with the box they cover in the picture, as far as that shows it; those without are not. What stands behind something
 else is told all the same. Pressed by a reader, a thing hears its `onPress` with a `MeshEvent` about itself, whatever is in front of
-it. While something moves the boxes are looked at ten times a second at most, and once more when it rests; one that shifts by less
+it. While something moves the boxes are looked at four times a second at most, and once more when it rests; one that shifts by less
 than a point is no news. All of that only while somebody listens. What can be pressed and has no `label` stands in
 `stage.unnamed()`, and `<ViewTools>` warns of it.
 
