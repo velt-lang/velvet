@@ -5,7 +5,8 @@
 #
 # For each program, one after the other: a FIRST build, with an empty VELT_HOME and no target folder; the same AGAIN; one after a
 # changed line of its OWN; one after a changed line of CORE; and `velt check` alone. The first build $RUNS (3) times, what comes after
-# it twice where that took less than $TWICE (120) seconds and once otherwise. The table has the best and the median.
+# it twice where that took less than $TWICE (120) seconds and once otherwise. The table has the best and the median. $STEPS names
+# those wanted after the first ("again own core check").
 #
 # $TREE (this checkout) is the repository whose commit $COMMIT (HEAD) is built, in a copy: nothing is changed in it. The copies and
 # their VELT_HOME are in a folder of our own in $TMPDIR, which goes at the end. The C compiler that Velt would fetch into an empty
@@ -23,6 +24,7 @@ table | packages/kit | tests/table.velt | src/table.velt | packages/kit/src/tabl
 hearth | apps/player | - | - | apps/player/src/deck.velt | const AGAIN = 3.0; | const AGAIN = 3.5; |
 saltlight | apps/neon | - | - | apps/neon/src/aura.velt | const LATE = 0.5; | const LATE = 0.6; |
 kit | packages/kit | tests/all.test.velt | - | packages/kit/src/spinner.velt | const TURN: f64 = 0.8; | const TURN: f64 = 0.9; |
+gallery | apps/gallery | - | - | apps/gallery/src/motion.velt | const DOT: f64 = 24.0; | const DOT: f64 = 25.0; |
 core | packages/core | tests/all.test.velt | - | packages/core/tests/solid.velt | const SIDE: f64 = 200.0; | const SIDE: f64 = 201.0; |
 hearth-release | apps/player | - | - | apps/player/src/deck.velt | const AGAIN = 3.0; | const AGAIN = 3.5; | --release --backend llvm
 END
@@ -44,6 +46,7 @@ change() {
   FROM=$2 TO=$3 perl -0pi -e '$n = s/\Q$ENV{FROM}\E/$ENV{TO}/g; END { exit($n == 1 ? 0 : 9) }' "$1" ||
     { echo "build-times: no \"$2\", or more than one, in ${1#"$copy"/}" >&2; exit 1; }
 }
+steps=" ${STEPS-again own core check} "; wanted() { [[ $steps == *" $1 "* ]]; }
 # <step> <argument of velt …>: runs it in the program's folder and adds its line to $out.
 step() {
   local name=$1 log=$work/log from to; shift
@@ -67,10 +70,10 @@ for program in "$@"; do
     build=(build ${file:+"$file"} --timings ${more[@]+"${more[@]}"}); began=$SECONDS
     step first "${build[@]}"; took=$((SECONDS - began))
     if [ $run = 1 ] || { [ $run = 2 ] && [ $took -lt "${TWICE:-120}" ]; }; then
-      step again "${build[@]}"
-      change "$copy/$(part "$line" 5)" "$(part "$line" 6)" "$(part "$line" 7)"; step own "${build[@]}"
-      change "$copy/$(part "$core" 1)" "$(part "$core" 2)" "$(part "$core" 3)"; step core "${build[@]}"
-      [ ${#more[@]} -gt 0 ] || step check check ${checked:+"$checked"} -v
+      ! wanted again || step again "${build[@]}"
+      change "$copy/$(part "$line" 5)" "$(part "$line" 6)" "$(part "$line" 7)"; ! wanted own || step own "${build[@]}"
+      change "$copy/$(part "$core" 1)" "$(part "$core" 2)" "$(part "$core" 3)"; ! wanted core || step core "${build[@]}"
+      [ ${#more[@]} -gt 0 ] || ! wanted check || step check check ${checked:+"$checked"} -v
     fi
     rm -rf "$copy" "$VELT_HOME"
   done
