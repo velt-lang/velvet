@@ -1,0 +1,170 @@
+// levels (internal): `Keeper`, between a level's things and its book: what is written of a thing before it is made, and what it leaves behind.
+
+import { ALL, Book } from "./book";
+import { Plot } from "./cell-work";
+import { Kind, Made } from "./kind";
+import { Line } from "./line";
+import { valueOf } from "./object-text";
+import { said, Wrong, Wrongs } from "./wrong";
+
+/** (This package's own.) What of a kind's things stays, as its options say. */
+export type Staying = {
+  /** All values that a line gives, written the same way. */
+  readonly values: (line: Line) => ReadonlyMap<string, string>;
+  /** Whether a value may be this. */
+  readonly fits: (name: string, json: string) => bool;
+  /** Names of values that belong together. */
+  readonly whole: readonly (readonly string[])[];
+  readonly ages: bool;
+  /** Whether it says anything by `keep`. */
+  readonly keeps: bool;
+};
+
+/** Where a line's thing is, or would be, and the line as the level has it. */
+export type Home = { readonly plot: Plot; readonly line: Line };
+
+export class Keeper<G> {
+  readonly book: Book;
+  readonly #clock: () => f64;
+  readonly #kinds: Map<string, Kind<G>> = new Map();
+  readonly #homes: Map<string, Home> = new Map();
+  readonly #tell: (wrong: Wrong) => void;
+
+  constructor(
+    book: Book,
+    clock: () => f64,
+    kinds: readonly Kind<G>[],
+    tell: (wrong: Wrong) => void,
+  ) {
+    [this.book, this.#clock, this.#tell] = [book, clock, tell];
+    kinds.forEach((k) => this.#kinds.set(k.name, k));
+    this.any = kinds.some((k) => k.staying.keeps || k.staying.ages);
+  }
+
+  /** Whether any kind has something that stays. */
+  readonly any: bool;
+
+  /** Where the thing `id` is, while its cell is there. */
+  home(id: string): Home | null {
+    return this.#homes.get(id) ?? null;
+  }
+
+  settle(line: Line, plot: Plot): void {
+    this.#homes.set(line.id, { line, plot });
+  }
+
+  leave(id: string): void {
+    const _ = this.#homes.delete(id);
+  }
+
+  /** `line`, which is the level's, with what the book says; null when the thing is gone. */
+  line(line: Line): Line | null {
+    const entry = this.book.of(line.id);
+    if (entry == null || !this.#counts(line)) {
+      return line;
+    }
+    if (entry.gone) {
+      return null;
+    }
+    const kind = this.#kinds.get(line.kind);
+    const left = entry.left;
+    const away =
+      left != null && (kind?.staying.ages ?? false) ? Math.max(0.0, this.#clock() - left) : 0.0;
+    const now = new Map<string, string>();
+    for (const [name, json] of entry.set) {
+      if (kind?.staying.fits(name, json) ?? false) {
+        now.set(name, json);
+      } else {
+        const says = "is written so that it no longer fits: the level's own counts";
+        this.#tell(new Wrong("book", 0, line.id, name, says));
+      }
+    }
+    if (now.size === 0) {
+      return { ...line, away };
+    }
+    for (const name of line.json.keys()) {
+      if (!now.has(name)) {
+        now.set(name, valueOf(line.json, name));
+      }
+    }
+    const parts = [...now].map(([name, json]) => `${JSON.stringify(name)}:${json}`);
+    return { ...line, away, json: JSON.parseValue(`{${parts.join(",")}}`) };
+  }
+
+  /** Writes what the `i`th thing of `made` leaves behind, but not the values `but`: these the game has just written. */
+  keep(made: Made, i: i64, now: Line, but: ReadonlySet<string> = new Set()): void {
+    const kind = this.#kinds.get(now.kind);
+    const own = this.#homes.get(now.id)?.line ?? null;
+    if (
+      kind == null || own == null || but.has(ALL) || (this.book.gone(now.id) && this.#counts(own))
+    ) {
+      return;
+    }
+    const { staying } = kind;
+    const told = new Wrongs();
+    const values = made.keep(i, now, told);
+    told.list.forEach((w) => this.#tell(w));
+    if ((values == null && !staying.ages) || !this.#known(now.id)) {
+      return;
+    }
+    const other = values == null ? null : this.#other(own, values, staying);
+    const fresh = !this.#counts(own);
+    try {
+      this.book.change(now.id, (e) => {
+        if (fresh) {
+          // (That was of a thing of another kind.)
+          e.clear();
+        }
+        for (const [name, json] of values ?? new Map<string, string>()) {
+          if (but.has(name)) {
+            continue;
+          }
+          if (!staying.fits(name, json)) {
+            const says = "can't be kept as it is now: what was written before counts";
+            this.#tell(new Wrong(own.file, own.line, own.id, name, says));
+          } else if (other?.has(name) ?? false) {
+            e.set.set(name, json);
+          } else {
+            const _ = e.set.delete(name);
+          }
+        }
+        if (staying.ages) {
+          e.left = this.#clock();
+        }
+        e.of = now.kind;
+      });
+    } catch (e) {
+      this.#tell(new Wrong("book", 0, "", "", said(e)));
+    }
+  }
+
+  /** Which of `values` are other than the level's, or belong together with one that is. */
+  #other(own: Line, values: ReadonlyMap<string, string>, staying: Staying): Set<string> {
+    const level = staying.values(own);
+    const other = new Set<string>();
+    for (const [name, json] of values) {
+      if (level.get(name) !== json) {
+        const _ = other.add(name);
+      }
+    }
+    for (const names of staying.whole) {
+      if (names.some((n) => other.has(n))) {
+        names.forEach((n) => {
+          const _ = other.add(n);
+        });
+      }
+    }
+    return other;
+  }
+
+  /** Whether what is written of `line`'s thing was of the same kind. */
+  #counts(line: Line): bool {
+    const of = this.book.of(line.id)?.of ?? "";
+    return (of === "" || of === line.kind) && this.#known(line.id);
+  }
+
+  /** Whether the entry's values are of the version that this program's kinds have: 1, for all of them. Another is left as it is. */
+  #known(id: string): bool {
+    return this.book.versionOf(this.book.of(id)?.of ?? "") === 1;
+  }
+}

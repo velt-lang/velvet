@@ -1,0 +1,545 @@
+// levels (tests): a level of cells and its book: what a thing has become while somebody was near, set from afar, gone, and saved.
+
+import { utf8Encode } from "velt/encoding";
+import { describe, expect, it } from "velt/test";
+import { Book } from "../src/book";
+import { Kind, kind, many } from "../src/kind";
+import { Placed } from "../src/placed";
+import { LevelPlan, readLevel } from "../src/plan";
+import { openShipped } from "../src/shipped";
+import { Thing, Things } from "../src/things";
+import { Budget, Supply, WorldLevel } from "../src/world";
+import { Chance } from "./chance";
+
+const SLICE: Budget = { make: 0.0, release: 0.0 };
+const ALL: Budget = { make: Infinity, release: Infinity };
+
+type State = { open: bool; hits: f64; wide: f64; high: f64; list: f64[] };
+
+const PLAIN: State = { open: false, hits: 0.0, wide: 1.0, high: 1.0, list: [] };
+
+/** One thing of the game, that changes while it stands there. */
+class Unit {
+  readonly id: string;
+  readonly parent: string | null;
+  readonly away: f64;
+  now: State;
+
+  constructor(t: Thing<State>) {
+    [this.id, this.parent, this.away, this.now] = [t.id, t.parent, t.away, { ...t.values }];
+  }
+
+  get text(): string {
+    const { open, hits, wide, high, list } = this.now;
+    return `${this.id} ${open} ${hits} ${wide}x${high} [${list.join()}]`;
+  }
+}
+
+class Town {
+  readonly there: Map<string, Unit> = new Map();
+  readonly faults: string[] = [];
+  made: i64 = 0;
+  changed: i64 = 0;
+
+  come(u: Unit): Unit {
+    if (this.there.has(u.id)) {
+      this.faults.push(`${u.id} is there twice`);
+    }
+    if (u.parent != null && !this.there.has(u.parent)) {
+      this.faults.push(`${u.id} comes before ${u.parent}`);
+    }
+    this.there.set(u.id, u);
+    this.made++;
+    return u;
+  }
+
+  go(u: Unit): void {
+    for (const other of this.there.values()) {
+      if (other.parent === u.id) {
+        this.faults.push(`${u.id} goes before ${other.id}`);
+      }
+    }
+    if (this.there.get(u.id) !== u || !this.there.delete(u.id)) {
+      this.faults.push(`${u.id} goes, and isn't there`);
+    }
+  }
+
+  unit(id: string): Unit {
+    const u = this.there.get(id);
+    if (u == null) {
+      throw new Error(`${id} isn't there`);
+    }
+    return u;
+  }
+
+  get text(): string {
+    return [...this.there.values()]
+      .map((u) => u.text)
+      .toSorted((a, b) => (a < b ? -1.0 : 1.0))
+      .join("; ");
+  }
+}
+
+class One extends Placed {
+  readonly town: Town;
+  unit: Unit;
+
+  constructor(town: Town, unit: Unit) {
+    super();
+    [this.town, this.unit] = [town, town.come(unit)];
+  }
+
+  override release(): bool {
+    this.town.go(this.unit);
+    return true;
+  }
+}
+
+/** Many, by their numbers. */
+class Some extends Placed {
+  readonly town: Town;
+  readonly units: (Unit | null)[] = [];
+
+  constructor(town: Town, units: readonly Unit[]) {
+    super();
+    this.town = town;
+    units.forEach((u) => this.units.push(town.come(u)));
+  }
+
+  swap(gone: readonly i64[], come: readonly Unit[], numbers: readonly i64[]): bool {
+    for (const n of gone) {
+      const old = this.units[n];
+      if (old != null) {
+        this.town.go(old);
+      }
+      this.units[n] = null;
+    }
+    if (come.some((u) => u.now.hits === 13.0)) {
+      return false;
+    }
+    come.forEach((u, i) => {
+      while (this.units.length <= numbers[i]) {
+        this.units.push(null);
+      }
+      this.units[numbers[i]] = this.town.come(u);
+    });
+    return true;
+  }
+
+  override release(): bool {
+    for (const u of this.units) {
+      if (u != null) {
+        this.town.go(u);
+      }
+    }
+    return true;
+  }
+}
+
+function unitsOf(all: Things<State>): Unit[] {
+  const units: Unit[] = [];
+  const { open, hits, wide, high, list } = all.values;
+  for (let i: i64 = 0; i < all.count; i++) {
+    const { at, rotation, scale } = all.place(i);
+    const values = {
+      open: open[i],
+      hits: hits[i],
+      wide: wide[i],
+      high: high[i],
+      list: list[i].slice(),
+    };
+    const [id, parent, away] = [all.ids[i], all.parents[i], all.away(i)];
+    units.push(new Unit({ id, at, rotation, scale, parent, land: all.land, away, values }));
+  }
+  return units;
+}
+
+const KINDS: readonly Kind<Town>[] = [
+  kind("isle", PLAIN, {
+    size: (_) => 8.0,
+    make: (town: Town, t) => new One(town, new Unit(t)),
+    keep: (one: One, _) => one.unit.now,
+  }),
+  kind("door", PLAIN, {
+    limits: { hits: [0.0, 100.0] },
+    make: (town: Town, t) => new One(town, new Unit(t)),
+    keep: (one: One, _) => one.unit.now,
+    whole: [["wide", "high"]],
+    ages: true,
+  }),
+  // Takes other values as it stands.
+  kind("gate", PLAIN, {
+    make: (town: Town, t) => new One(town, new Unit(t)),
+    keep: (one: One, _) => one.unit.now,
+    change: (one: One, t) => {
+      one.unit.now = { ...t.values };
+      one.town.changed++;
+      return true;
+    },
+  }),
+  // Nothing of it stays by itself.
+  kind("post", PLAIN, { make: (town: Town, t) => new One(town, new Unit(t)) }),
+  // Each cell's together.
+  many("lamp", PLAIN, {
+    make: (town: Town, all) => new Some(town, unitsOf(all)),
+    keep: (some: Some, i, v) => some.units[i]?.now ?? v,
+  }),
+  // All cells' together.
+  many("bush", PLAIN, {
+    make: (town: Town, all) => new Some(town, unitsOf(all)),
+    swap: (some: Some, gone, come, numbers) => some.swap(gone, unitsOf(come), numbers),
+    keep: (some: Some, i, v) => some.units[i]?.now ?? v,
+  }),
+];
+
+const HERE = { x: 0.0, z: 0.0 };
+const AWAY = { x: 5000.0, z: 0.0 };
+
+function thing(id: string, kind: string, x: f64, more: string = ""): string {
+  return `{ "id": "${id}", "kind": "${kind}", "at": [${x}, 0, 4]${more} }`;
+}
+
+async function planOf(things: readonly string[]): Promise<LevelPlan<Town>> {
+  const text = `{ "format": "velvet-level 1", "things": [\n${things.join(",\n")}\n] }`;
+  return readLevel<Town>("l", { kinds: KINDS, read: async (_, _most) => utf8Encode(text) });
+}
+
+async function world(
+  town: Town,
+  things: readonly string[],
+  supply: Supply = {},
+): Promise<WorldLevel<Town>> {
+  return (await planOf(things)).world(town, { ...supply, cell: 16.0 });
+}
+
+const EACH = ["door", "gate", "lamp", "bush"];
+
+describe("what stays", () => {
+  it("is there again when its cell is, for each sort of kind", async () => {
+    for (const kind of EACH) {
+      const town = new Town();
+      const level = await world(town, [
+        thing("a", kind, 4.0),
+        thing("b", kind, 6.0, ', "hits": 3'),
+      ]);
+      level.around(HERE, 40.0, ALL);
+      expect(level.book.count).toBe(0);
+      town.unit("a").now.open = true;
+      town.unit("b").now.list = [1.0, 2.0];
+      const before = town.text;
+      level.around(AWAY, 40.0, ALL);
+      expect(
+        `${town.text}: ${level.book.get("a", "open")?.asBool()} ${level.book.get("b", "hits") == null}`,
+      ).toBe(": true true");
+      level.around(HERE, 40.0, ALL);
+      expect(`${kind}: ${town.text}`).toBe(`${kind}: ${before}`);
+      // As the level says again: nothing is written of it.
+      town.unit("a").now.open = false;
+      town.unit("b").now.list = [];
+      level.around(AWAY, 40.0, ALL);
+      expect(`${level.book.get("a", "open") == null} ${level.book.get("b", "list") == null}`).toBe(
+        "true true",
+      );
+      expect(level.book.count).toBe(kind === "door" ? 2 : 0);
+      expect(`${town.faults.join()} ${level.wrong.length}`).toBe(" 0");
+    }
+  });
+
+  it(
+    "is written before a game is saved, and a new start has it, from the text or shipped",
+    async () => {
+      const lines = EACH.map((k, i) => thing(k, k, (i as f64) * 3.0));
+      const town = new Town();
+      const level = await world(town, lines);
+      level.around(HERE, 40.0, ALL);
+      for (const k of EACH) {
+        town.unit(k).now.hits = 7.5;
+      }
+      town.unit("door").now.wide = 0.1;
+      level.keep();
+      const saved = level.book.text;
+      // (High is as the level says, and belongs to wide.)
+      expect(saved).toContain('"set": { "high": 1, "hits": 7.5, "wide": 0.1 }');
+      expect(level.book.count).toBe(4);
+      const again = new Town();
+      const next = await world(again, lines, { book: Book.from(saved) });
+      next.around(HERE, 40.0, ALL);
+      expect(again.text).toBe(town.text);
+      const shipped = (await planOf(lines)).ship(new Town(), { cell: 16.0 });
+      const third = new Town();
+      const last = await openShipped<Town>("l", {
+        kinds: KINDS,
+        game: third,
+        book: Book.from(saved),
+        read: async (_, part) =>
+          part == null ? shipped.head : shipped.cells.slice(part.at, part.at + part.length),
+      });
+      const start = performance.now();
+      do {
+        last.around(HERE, 40.0, ALL);
+        await new Promise<void>((done) => {
+          setTimeout(async () => done(), 0);
+        });
+      } while (last.busy && performance.now() - start < 20000.0);
+      expect(third.text).toBe(town.text);
+      last.keep();
+      expect(last.book.text).toBe(saved);
+    },
+  );
+
+  it(
+    "is set from far away, and from near in the next picture, without what else has become of it",
+    async () => {
+      for (const kind of EACH) {
+        const town = new Town();
+        const level = await world(town, [thing("a", kind, 4.0), thing("b", kind, 5.0)]);
+        level.book.set("a", "open", true);
+        level.around(HERE, 40.0, ALL);
+        expect(town.unit("a").now.open).toBe(true);
+        town.unit("a").now.hits = 5.0;
+        town.unit("b").now.hits = 6.0;
+        town.unit("a").now.open = true;
+        level.book.set("a", "open", false);
+        level.book.set("a", "wide", 3.0);
+        expect(level.busy).toBe(true);
+        const made = town.made;
+        level.around(HERE, 40.0, ALL);
+        expect(level.busy).toBe(false);
+        expect(`${kind}: ${town.text}`).toBe(`${kind}: a false 5 3x1 []; b false 6 1x1 []`);
+        expect(`${kind} ${town.made - made} ${town.changed}`).toBe(
+          `${kind} ${kind === "gate" ? 0 : kind === "lamp" ? 2 : 1} ${kind === "gate" ? 1 : 0}`,
+        );
+        expect(`${level.find("a") != null} ${level.ready(4.0, 4.0, 9.0)} ${level.count}`).toBe(
+          "true true 2",
+        );
+        expect(`${town.faults.join()} ${level.wrong.length}`).toBe(" 0");
+      }
+    },
+  );
+
+  it("goes for good, with what hangs on it, and comes again when it is restored", async () => {
+    for (const kind of EACH) {
+      const town = new Town();
+      const level = await world(town, [
+        thing("a", kind, 4.0),
+        thing("b", kind, 5.0),
+        thing("c", "door", 1.0, ', "in": "a"'),
+        thing("d", "bush", 1.0, ', "in": "c"'),
+      ]);
+      level.around(HERE, 40.0, ALL);
+      town.unit("b").now.hits = 6.0;
+      town.unit("d").now.hits = 2.0;
+      level.book.remove("a");
+      level.around(HERE, 40.0, ALL);
+      expect(`${kind}: ${town.text}`).toBe(`${kind}: b false 6 1x1 []`);
+      expect(
+        `${level.busy} ${level.ready(4.0, 4.0, 9.0)} ${level.find("d") == null} ${level.count}`,
+      ).toBe("false true true 1");
+      level.around(AWAY, 40.0, ALL);
+      level.around(HERE, 40.0, ALL);
+      expect(`${kind}: ${town.text}`).toBe(`${kind}: b false 6 1x1 []`);
+      level.book.restore("a");
+      level.around(HERE, 40.0, ALL);
+      expect(`${kind}: ${town.text}`).toBe(
+        `${kind}: a false 0 1x1 []; b false 6 1x1 []; c false 0 1x1 []; d false 2 1x1 []`,
+      );
+      level.dispose();
+      expect(`${town.text} ${town.faults.join()} ${level.count}`).toBe("  0");
+    }
+  });
+
+  it("tells how long nobody was near, by the game's clock", async () => {
+    const town = new Town();
+    let now = 100.0;
+    const level = await world(town, [thing("a", "door", 4.0), thing("b", "gate", 4.0)], {
+      clock: () => now,
+    });
+    level.around(HERE, 40.0, ALL);
+    expect(town.unit("a").away).toBe(0.0);
+    now = 130.0;
+    level.around(AWAY, 40.0, ALL);
+    now = 172.5;
+    level.around(HERE, 40.0, ALL);
+    expect(`${town.unit("a").away} ${town.unit("b").away}`).toBe("42.5 0");
+    level.around(AWAY, 40.0, ALL);
+    // A clock that has gone back.
+    now = 10.0;
+    level.around(HERE, 40.0, ALL);
+    expect(town.unit("a").away).toBe(0.0);
+    expect(`${level.book.left("a")} ${level.book.left("b") == null}`).toBe("172.5 true");
+  });
+
+  it("counts against another level than it was written for as far as it fits", async () => {
+    const book = Book.from(`{ "book": 1, "kinds": { "gate": 2 }, "things": {
+      "a": { "of": "door", "set": { "hits": 500, "open": true, "list": "x", "none": 1 } },
+      "b": { "of": "post", "set": { "open": true } },
+      "c": { "of": "gate", "set": { "open": true } },
+      "d": { "of": "post", "gone": true },
+      "nobody": { "of": "door", "set": { "open": true } } } }`);
+    const text = book.text;
+    const town = new Town();
+    const level = await world(
+      town,
+      [
+        thing("a", "door", 4.0, ', "hits": 9, "list": [1]'),
+        thing("b", "lamp", 5.0),
+        thing("c", "gate", 6.0),
+        thing("d", "door", 7.0),
+      ],
+      { book },
+    );
+    level.around(HERE, 40.0, ALL);
+    expect(town.text).toBe(
+      "a true 9 1x1 [1]; b false 0 1x1 []; c false 0 1x1 []; d false 0 1x1 []",
+    );
+    expect(
+      level.wrong
+        .map((w) => w.value)
+        .toSorted((a, b) => (a < b ? -1.0 : 1.0))
+        .join(),
+    ).toBe("hits,list,none");
+    expect(book.text).toBe(text);
+    town.unit("b").now.hits = 1.0;
+    town.unit("c").now.hits = 1.0;
+    level.keep();
+    // Another kind's entry is replaced, one of another version stays as it is.
+    expect(book.text).toContain('"b": { "of": "lamp", "set": { "hits": 1 } }');
+    expect(book.text).toContain('"c": { "of": "gate", "set": { "open": true } }');
+    expect(book.text).toContain('"nobody": { "of": "door", "set": { "open": true } }');
+    expect(book.gone("d")).toBe(false);
+  });
+
+  it("tells what can't be kept, and keeps what was written before", async () => {
+    const town = new Town();
+    const level = await world(town, [thing("a", "door", 4.0)]);
+    level.book.set("a", "hits", 5.0);
+    level.around(HERE, 40.0, ALL);
+    town.unit("a").now.hits = NaN;
+    town.unit("a").now.open = true;
+    level.keep();
+    expect(
+      `${level.book.get("a", "hits")?.asNumber()} ${level.book.get("a", "open")?.asBool()}`,
+    ).toBe("5 true");
+    expect(level.wrong.length).toBe(1);
+    expect(level.wrong[0].toString()).toContain('l.level.json:2: a: "hits" can\'t be kept');
+  });
+
+  it("stays as it was written while its thing isn't whole", async () => {
+    const waiting: (() => void)[] = [];
+    const book = Book.from(
+      '{ "book": 1, "things": { "a": { "of": "door", "set": { "open": true } }, "b": { "of": "door", "set": { "open": true } } } }',
+    );
+    const text = book.text;
+    const chance = new Chance(4);
+    for (let n: i64 = 0; n < 60; n++) {
+      const town = new Town();
+      const level = await world(
+        town,
+        [thing("a", "gate", 4.0), thing("b", "bush", 60.0), thing("c", "lamp", 5.0)],
+        {
+          book: Book.from(
+            '{ "book": 1, "things": { "a": { "set": { "open": true } }, "b": { "set": { "open": true } } } }',
+          ),
+        },
+      );
+      for (let k: i64 = 0; k < chance.index(30); k++) {
+        level.around(chance.index(3) === 0 ? AWAY : HERE, 80.0, SLICE);
+        level.keep();
+        expect(
+          `${level.book.get("a", "open")?.asBool()} ${level.book.get("b", "open")?.asBool()} ${level.book.count}`,
+        ).toBe("true true 2");
+      }
+      level.dispose();
+      expect(
+        `${level.book.get("a", "open")?.asBool()} ${level.book.get("b", "open")?.asBool()} ${town.text}`,
+      ).toBe("true true ");
+    }
+    expect(`${waiting.length} ${book.text === text}`).toBe("0 true");
+  });
+
+  it("outlives that all bushes are made anew, as one can't come by itself", async () => {
+    const town = new Town();
+    const level = await world(town, [
+      thing("a", "bush", 4.0),
+      thing("b", "bush", 60.0, ', "hits": 13'),
+    ]);
+    level.around(HERE, 40.0, ALL);
+    town.unit("a").now.open = true;
+    level.around({ x: 30.0, z: 0.0 }, 40.0, ALL);
+    expect(town.text).toBe("a true 0 1x1 []; b false 13 1x1 []");
+    expect(town.faults.join()).toBe("");
+  });
+
+  it(
+    "is the same as in a level that is all there, whatever happens and wherever one goes",
+    async () => {
+      for (const seed of [1, 2, 3, 4, 5] as i64[]) {
+        const chance = new Chance(seed);
+        const lines: string[] = [];
+        const parents = new Map<string, string>();
+        for (let i: i64 = 0; i < 60; i++) {
+          const hangs = i > 0 && chance.index(3) === 0;
+          const parent = `t${hangs ? chance.index(i) : 0}`;
+          if (hangs) {
+            parents.set(`t${i}`, parent);
+          }
+          lines.push(
+            thing(
+              `t${i}`,
+              chance.of(EACH),
+              chance.index(hangs ? 5 : 200) as f64,
+              hangs ? `, "in": "${parent}"` : "",
+            ),
+          );
+        }
+        const [a, b] = [new Town(), new Town()];
+        const all = await world(a, lines);
+        all.around(HERE, Infinity, ALL);
+        expect(a.there.size).toBe(60);
+        let level = await world(b, lines);
+        let x = 100.0;
+        for (let n: i64 = 0; n < 400; n++) {
+          x =
+            chance.index(40) === 0 ? chance.index(200) as f64 : x + (chance.index(9) as f64) - 4.0;
+          level.around({ x, z: 0.0 }, 30.0, chance.index(2) === 0 ? ALL : SLICE);
+          const id = `t${chance.index(60)}`;
+          const what = chance.index(12);
+          if (what < 3) {
+            const hits = chance.index(100) as f64;
+            all.book.set(id, "hits", hits);
+            level.book.set(id, "hits", hits);
+          } else if (what === 3) {
+            all.book.remove(id);
+            level.book.remove(id);
+          } else if (what === 4) {
+            all.book.restore(id);
+            level.book.restore(id);
+          } else if (what < 9) {
+            // Something happens to one that both have, and that nobody has written of just now.
+            const [one, other] = [a.there.get(id), b.there.get(id)];
+            if (one != null && other != null && !level.busy && !all.busy) {
+              one.now.wide = n as f64;
+              other.now.wide = n as f64;
+            }
+          } else if (what === 9 && !level.busy) {
+            // Saved, and begun again.
+            level.keep();
+            const saved = level.book.text;
+            level.dispose();
+            expect(level.book.text).toBe(saved);
+            level = await world(b, lines, { book: Book.from(saved) });
+          }
+          all.around(HERE, Infinity, ALL);
+          const faults = a.faults.concat(b.faults);
+          if (faults.length > 0) {
+            throw new Error(`${seed}, step ${n}: ${faults.join()}`);
+          }
+        }
+        level.around(HERE, Infinity, ALL);
+        expect(`${seed} ${level.busy} ${all.busy}`).toBe(`${seed} false false`);
+        expect(`${seed}: ${b.text}`).toBe(`${seed}: ${a.text}`);
+        expect(b.there.size).toBeGreaterThan(5);
+      }
+    },
+  );
+});
