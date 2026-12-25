@@ -1,0 +1,414 @@
+// workbench: nothing is lost without a question: tabs and the window that close, files that others change, and how a file is written.
+
+import {
+  existsSync,
+  lstatSync,
+  readDirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "velt/fs";
+import { tmpdir } from "velt/os";
+import { describe, expect, it } from "velt/test";
+import { Stage } from "velvet";
+import { CodeDocument } from "velvet-code";
+import { Bench } from "../src/lib";
+import { App, click, hit, until } from "./fixture";
+
+const README = "# Shop\n";
+
+function documentOf(bench: Bench, path: string): CodeDocument {
+  const document = bench.files.get(path);
+  if (document === null) {
+    throw new Error(`${path} isn't open`);
+  }
+  return document;
+}
+
+/** Opens a file and types into it. */
+async function write(s: Stage, bench: Bench, path: string, text: string): Promise<void> {
+  expect(await bench.open(path)).toBe(true);
+  s.frame();
+  s.frame();
+  s.text(text);
+  s.frame();
+}
+
+function type(s: Stage, text: string): void {
+  s.text(text);
+  s.frame();
+}
+
+const QUESTION = "Save changes to";
+
+describe("a tab that is closed", () => {
+  it("goes at once when nothing was changed, and else asks: Enter saves", async () => {
+    const app = new App("enter");
+    const { bench } = app;
+    const s = app.stage();
+    const [path, other] = [app.path("README.md"), app.path("package.json")];
+    expect(await bench.open(other)).toBe(true);
+    const at = bench.close(bench.group.value, other);
+    expect(bench.group.value.tabs.value).toEqual([]);
+    expect(await at).toBe(true);
+    await write(s, bench, path, "x");
+    hit(s, "mod+w");
+    expect(s.heard()).toContain("Save changes to README.md?");
+    expect(bench.group.value.tabs.value).toEqual([path]);
+    // What is typed now isn't for the text.
+    type(s, "y");
+    hit(s, "enter");
+    await until(s, () => bench.group.value.tabs.value.length === 0);
+    expect(readFileSync(path)).toBe(`x${README}`);
+    expect(bench.files.get(path)).toBe(null);
+    s.dispose();
+    app.end();
+  });
+
+  it("stays with Escape, the keyboard in its text, and is lost only by that answer", async () => {
+    const app = new App("lose");
+    const { bench } = app;
+    const s = app.stage();
+    const path = app.path("README.md");
+    await write(s, bench, path, "x");
+    const closing = bench.close(bench.group.value, path);
+    s.frame();
+    hit(s, "escape");
+    expect(await closing).toBe(false);
+    s.frame();
+    expect(s.heard().includes(QUESTION)).toBe(false);
+    type(s, "y");
+    expect(documentOf(bench, path).text).toBe(`xy${README}`);
+    hit(s, "mod+w");
+    click(s, 'button "Don\'t Save"');
+    await until(s, () => bench.group.value.tabs.value.length === 0);
+    expect(readFileSync(path)).toBe(README);
+    s.dispose();
+    app.end();
+  });
+
+  it("asks only when no other group shows its file", async () => {
+    const app = new App("two");
+    const { bench } = app;
+    const s = app.stage();
+    const path = app.path("README.md");
+    await write(s, bench, path, "x");
+    bench.split();
+    const [one, two] = [bench.groups.value[0], bench.groups.value[1]];
+    expect(await bench.close(two, path)).toBe(true);
+    const last = bench.close(one, path);
+    s.frame();
+    expect(s.heard()).toContain(QUESTION);
+    bench.asked.answer("");
+    expect(await last).toBe(false);
+    expect(documentOf(bench, path).dirty).toBe(true);
+    s.dispose();
+    app.end();
+  });
+
+  it("stays when its file can't be written, and says why", async () => {
+    const app = new App("unwritable");
+    const { bench } = app;
+    const s = app.stage();
+    const path = app.path("src/parts/window.ts");
+    await write(s, bench, path, "x");
+    // (Not by its rights: some machines run tests as one who may do everything.)
+    rmSync(app.path("src/parts"), { recursive: true });
+    const closing = bench.close(bench.group.value, path);
+    bench.asked.answer("save");
+    expect(await closing).toBe(false);
+    expect(bench.said.value).toContain("window.ts can't be saved: ");
+    expect(bench.group.value.tabs.value).toEqual([path]);
+    expect(documentOf(bench, path).dirty).toBe(true);
+    s.dispose();
+    app.end();
+  });
+});
+
+describe("the window that is to go", () => {
+  it("asks once for all files, saves them, and goes then", async () => {
+    const app = new App("leave");
+    const { bench } = app;
+    const s = app.stage();
+    const [one, two] = [app.path("README.md"), app.path("package.json")];
+    let gone = 0;
+    const go = () => {
+      gone += 1;
+    };
+    expect(bench.leave(go)).toBe(true);
+    expect(s.window.mayClose()).toBe(true);
+    await write(s, bench, one, "x");
+    await write(s, bench, two, " ");
+    expect(s.window.mayClose()).toBe(false);
+    await until(s, () => s.heard().includes("Save changes to 2 files?"));
+    expect(s.heard()).toContain("README.md");
+    hit(s, "escape");
+    await until(s, () => !s.heard().includes(QUESTION));
+    expect(readFileSync(one)).toBe(README);
+    expect(bench.leave(go)).toBe(false);
+    // (Asked again meanwhile it is the same question.)
+    expect(bench.leave(go)).toBe(false);
+    await until(s, () => s.heard().includes(QUESTION));
+    expect(gone).toBe(0);
+    hit(s, "enter");
+    await until(s, () => gone > 0);
+    expect(readFileSync(one)).toBe(`x${README}`);
+    expect(readFileSync(two).startsWith(" {")).toBe(true);
+    expect(gone).toBe(1);
+    s.dispose();
+    app.end();
+  });
+
+  it("takes the place of a tab's question, and leaves no copies of what nobody wants", async () => {
+    const keeps = `${tmpdir()}/velvet-workbench-${process.pid}-keeps-unwanted`;
+    const app = new App("unwanted", keeps);
+    const { bench } = app;
+    const s = app.stage();
+    const path = app.path("README.md");
+    await write(s, bench, path, "x");
+    await until(s, () => existsSync(keeps));
+    const closing = bench.close(bench.group.value, path);
+    let gone = false;
+    expect(
+      bench.leave(() => {
+        gone = true;
+      }),
+    ).toBe(false);
+    expect(await closing).toBe(false);
+    await until(s, () => s.heard().includes(QUESTION));
+    bench.asked.answer("lose");
+    await until(s, () => gone);
+    expect(readDirSync(keeps)).toEqual([]);
+    expect(readFileSync(path)).toBe(README);
+    s.dispose();
+    app.end();
+    rmSync(keeps, { recursive: true, force: true });
+  });
+});
+
+describe("a file that is saved", () => {
+  it("stays what a link leads to", async () => {
+    const app = new App("link");
+    const { bench } = app;
+    const s = app.stage();
+    const [file, link] = [app.path("README.md"), app.path("link.md")];
+    try {
+      symlinkSync(file, link);
+    } catch {
+      // (Windows lets only some users make one.)
+      s.dispose();
+      app.end();
+      return;
+    }
+    await write(s, bench, link, "x");
+    expect(await bench.save()).toBe(true);
+    expect(lstatSync(link).isSymbolicLink()).toBe(true);
+    expect(readFileSync(file)).toBe(`x${README}`);
+    s.dispose();
+    app.end();
+  });
+
+  it("isn't saved with what was typed while it was written", async () => {
+    const app = new App("while");
+    const { bench } = app;
+    const s = app.stage();
+    const path = app.path("README.md");
+    await write(s, bench, path, "x");
+    const saving = bench.save();
+    type(s, "y");
+    expect(await saving).toBe(true);
+    const document = documentOf(bench, path);
+    expect(readFileSync(path)).toBe(`x${README}`);
+    expect(document.text).toBe(`xy${README}`);
+    expect(document.dirty).toBe(true);
+    s.edit("undo");
+    expect(document.text).toBe(`x${README}`);
+    expect(document.dirty).toBe(false);
+    s.dispose();
+    app.end();
+  });
+});
+
+describe("a file that others change", () => {
+  it(
+    "is read anew where nothing was changed here, the caret at its place, and undo goes back",
+    async () => {
+      const app = new App("anew");
+      const { bench } = app;
+      const s = app.stage();
+      const path = app.path("README.md");
+      expect(await bench.open(path)).toBe(true);
+      s.frame();
+      s.frame();
+      bench.editor?.session.select(4, 4);
+      writeFileSync(path, "More\n# Shop\n");
+      await bench.files.look();
+      s.frame();
+      const document = documentOf(bench, path);
+      expect(document.text).toBe("More\n# Shop\n");
+      expect(document.dirty).toBe(false);
+      type(s, "|");
+      expect(document.text).toBe("More\n# Sh|op\n");
+      s.edit("undo");
+      s.edit("undo");
+      expect(document.text).toBe(README);
+      expect(document.dirty).toBe(true);
+      s.dispose();
+      app.end();
+    },
+  );
+
+  it("is looked at by itself while the app is open", async () => {
+    const app = new App("itself");
+    const { bench } = app;
+    const s = app.stage();
+    const path = app.path("README.md");
+    expect(await bench.open(path)).toBe(true);
+    writeFileSync(path, "Another\n");
+    await until(s, () => documentOf(bench, path).text === "Another\n");
+    s.dispose();
+    app.end();
+  });
+
+  it("asks nobody when its text is the same again", async () => {
+    const app = new App("same");
+    const { bench } = app;
+    const s = app.stage();
+    const path = app.path("README.md");
+    await write(s, bench, path, "x");
+    // As it was; then as it is here.
+    writeFileSync(path, "in between");
+    writeFileSync(path, README);
+    await bench.files.look();
+    expect(bench.files.other(path)).toBe(null);
+    expect(documentOf(bench, path).dirty).toBe(true);
+    writeFileSync(path, `x${README}`);
+    await bench.files.look();
+    expect(bench.files.other(path)).toBe(null);
+    expect(documentOf(bench, path).dirty).toBe(false);
+    s.dispose();
+    app.end();
+  });
+
+  it("is never written over without a question", async () => {
+    const app = new App("over");
+    const { bench } = app;
+    const s = app.stage();
+    const path = app.path("README.md");
+    await write(s, bench, path, "x");
+    writeFileSync(path, "Theirs\n");
+    // (Nobody has looked yet: the save itself does.)
+    const saving = bench.save();
+    await until(s, () => s.heard().includes("README.md is another on the disk now"));
+    hit(s, "escape");
+    expect(await saving).toBe(false);
+    expect(readFileSync(path)).toBe("Theirs\n");
+    const again = bench.save();
+    await until(s, () => s.heard().includes('button "Save Mine"'));
+    click(s, 'button "Save Mine"');
+    expect(await again).toBe(true);
+    expect(readFileSync(path)).toBe(`x${README}`);
+    s.dispose();
+    app.end();
+  });
+
+  it("and that was changed here too has a bar: the one or the other counts", async () => {
+    const app = new App("bar");
+    const { bench } = app;
+    const s = app.stage();
+    const path = app.path("README.md");
+    await write(s, bench, path, "x");
+    const document = documentOf(bench, path);
+    writeFileSync(path, "Theirs\n");
+    await bench.files.look();
+    s.frame();
+    expect(document.text).toBe(`x${README}`);
+    click(s, 'button "Reload"');
+    expect(document.text).toBe("Theirs\n");
+    expect(document.dirty).toBe(false);
+    s.edit("undo");
+    s.frame();
+    expect(document.text).toBe(`x${README}`);
+    writeFileSync(path, "Others\n");
+    await bench.files.look();
+    s.frame();
+    click(s, 'button "Keep Mine"');
+    expect(s.heard().includes("another on the disk")).toBe(false);
+    expect(document.text).toBe(`x${README}`);
+    expect(await bench.save()).toBe(true);
+    expect(readFileSync(path)).toBe(`x${README}`);
+    s.dispose();
+    app.end();
+  });
+
+  it("counts as not saved when it is gone, and as saved when it is there again", async () => {
+    const app = new App("away");
+    const { bench } = app;
+    const s = app.stage();
+    const path = app.path("README.md");
+    expect(await bench.open(path)).toBe(true);
+    s.frame();
+    rmSync(path);
+    await bench.files.look();
+    s.frame();
+    const document = documentOf(bench, path);
+    expect(document.text).toBe(README);
+    expect(s.heard()).toContain("README.md, not saved");
+    // As others write files: the old one goes first. Nothing was changed here, so nobody is asked.
+    writeFileSync(path, "New\n");
+    await bench.files.look();
+    expect(document.text).toBe("New\n");
+    expect(document.dirty).toBe(false);
+    rmSync(path);
+    await bench.files.look();
+    expect(await bench.save()).toBe(true);
+    expect(readFileSync(path)).toBe("New\n");
+    s.dispose();
+    app.end();
+  });
+});
+
+describe("a copy that comes back", () => {
+  it("asks when its file is another than it was made from, also at the next start", async () => {
+    const keeps = `${tmpdir()}/velvet-workbench-${process.pid}-keeps-prints`;
+    const names = ["README.md", "package.json"];
+    const one = new App("prints", keeps);
+    const s = one.stage();
+    for (const name of names) {
+      await write(s, one.bench, one.path(name), "x");
+    }
+    expect(await one.bench.rest()).toBe("");
+    s.dispose();
+    one.end();
+    for (const _ of [1, 2]) {
+      const next = new App("prints", keeps);
+      const { bench } = next;
+      const [changed, same] = [next.path(names[0]), next.path(names[1])];
+      writeFileSync(changed, "Theirs\n");
+      await bench.restore();
+      expect(bench.files.other(changed)?.text).toBe("Theirs\n");
+      expect(documentOf(bench, changed).text).toBe(`x${README}`);
+      expect(bench.files.other(same)).toBe(null);
+      expect(await bench.rest()).toBe("");
+      next.end();
+    }
+    rmSync(keeps, { recursive: true });
+  });
+
+  it("leaves what was typed before it came for undo", async () => {
+    const app = new App("early");
+    const { bench } = app;
+    const s = app.stage();
+    const path = app.path("README.md");
+    await write(s, bench, path, "typed ");
+    expect(await bench.files.bring({ path, text: "The copy\n", print: "", older: 0 })).toBe("");
+    const document = documentOf(bench, path);
+    expect(document.text).toBe("The copy\n");
+    expect(bench.files.other(path)?.text).toBe(README);
+    s.edit("undo");
+    expect(document.text).toBe(`typed ${README}`);
+    s.dispose();
+    app.end();
+  });
+});
