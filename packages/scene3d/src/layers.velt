@@ -17,14 +17,21 @@ export type Page = {
   readonly users: i64[];
   /** Layers that nobody has. The last one goes first. */
   readonly free: i32[];
+  /**
+   * Layers whose image was moved away: nobody gets them again, as an app may have bound the image's texture itself, and that shows
+   * what is in them.
+   */
+  readonly left: i32[];
   /** Of each layer: the texture that was given for it, until that is disposed. */
   readonly lent: (Lent | null)[];
   /** Of each layer: where its image lies now, for worlds that show this one still (moving.velt). */
   readonly moved: (Spot | null)[];
   /** How many layers are being filled. */
   filling: i64;
-  /** Its images are moved to others: nobody gets a layer of it any more, also when one is free. */
+  /** Its images are moved to others: nobody gets a layer of it, unless there is no other and no room for a page. */
   closing: bool;
+  /** Its images couldn't be moved. */
+  stays: bool;
   readonly bytes: i64;
 };
 
@@ -73,6 +80,7 @@ export const imageMemory = {
       throw new RangeError(`scene3d: images can't have ${most} bytes at most`);
     }
     limit = most;
+    changes += 1;
   },
 };
 
@@ -112,10 +120,15 @@ export function takeLayer(kind: LayerKind, more: i64 = 1): Texture | null {
   let page = all.find((p) => p.free.length > 0 && !p.closing) ?? null;
   if (page === null) {
     page = pageOf(kind, key, more, (all.at(-1)?.users.length ?? 0) as i64);
-    if (page === null) {
-      return null;
+    if (page !== null) {
+      kinds.set(key, [...all, page]);
+    } else {
+      page = all.find((p) => p.free.length > 0) ?? null;
+      if (page === null) {
+        return null;
+      }
+      page.closing = false;
     }
-    kinds.set(key, [...all, page]);
   }
   const made = layerOf(page, page.free.at(-1)!);
   // (Only now: the view may fail.)
@@ -189,10 +202,12 @@ function pageOf(kind: LayerKind, key: string, more: i64, last: i64): Page | null
     kind: key,
     users,
     free,
+    left: [],
     lent: new Array<Lent | null>(layers).fill(null),
     moved: new Array<Spot | null>(layers).fill(null),
     filling: 0,
     closing: false,
+    stays: false,
     bytes: each * layers,
   };
   byTexture.set(whole, made);
@@ -201,20 +216,20 @@ function pageOf(kind: LayerKind, key: string, more: i64, last: i64): Page | null
 }
 
 /**
- * Makes an empty page of `layers` layers beside `like`, or none where there is no room for all of it; gives how many it has. For who
+ * Makes an empty page of `layers` layers beside `like`, which has more; false where there is no room for it. For who
  * fills it at once: a page goes with its last image, not before the first.
  */
-export function smallerPage(like: Page, layers: i64): i64 {
+export function smallerPage(like: Page, layers: i64): bool {
   const { width, height, format } = like.whole;
   if (limit > 0 && layers > (limit - bytes) / bytesOf({ width, height, format })) {
-    return 0;
+    return false;
   }
   const made = pageOf({ width, height, format }, like.kind, layers, 0);
   if (made === null) {
-    return 0;
+    return false;
   }
   kinds.set(like.kind, [...(kinds.get(like.kind) ?? []), made]);
-  return made.users.length as i64;
+  return true;
 }
 
 /** A material of a world shows this layer of `whole`, which may be any texture. */
@@ -233,6 +248,11 @@ export function dropLayer(whole: Texture, layer: i32): void {
   }
 }
 
+/** How many layers somebody has. */
+export function imagesOf(page: Page): i64 {
+  return (page.users.length - page.free.length - page.left.length) as i64;
+}
+
 /** One user less of a layer, which is free with the last. */
 export function less(page: Page, layer: i32): void {
   page.users[layer] -= 1;
@@ -245,9 +265,11 @@ export function less(page: Page, layer: i32): void {
     // (Held for those that had this one still.)
     page.moved[layer] = null;
     less(to.page, to.layer);
+    page.left.push(layer);
+  } else {
+    page.free.push(layer);
   }
-  page.free.push(layer);
-  if (page.free.length < page.users.length) {
+  if (imagesOf(page) > 0) {
     return;
   }
   const left = (kinds.get(page.kind) ?? []).filter((p) => p !== page);
@@ -285,5 +307,14 @@ export function hasMoved(page: Page, layer: i32, to: Spot): void {
 
 /** Where the image went that was in this layer of `whole`, or null. */
 export function movedTo(whole: Texture, layer: i32): Spot | null {
-  return byTexture.get(whole)?.moved[layer] ?? null;
+  let to = byTexture.get(whole)?.moved[layer] ?? null;
+  // (And from there, before this was asked.)
+  while (to !== null) {
+    const on = to.page.moved[to.layer];
+    if (on === null) {
+      return to;
+    }
+    to = on;
+  }
+  return null;
 }

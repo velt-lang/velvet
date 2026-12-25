@@ -4,6 +4,7 @@ import { gpuGeneration, gpuLost, Texture } from "velvet-gpu";
 import {
   claim,
   hasMoved,
+  imagesOf,
   layerChanges,
   layerOf,
   less,
@@ -28,13 +29,28 @@ let move: Move | null = null;
 /** `layerChanges` when there was nothing to do. */
 let quiet: i64 = -1;
 
+/** Bytes in a millisecond, and in one go: 4 MB with each picture, however many worlds that has. */
+const RATE: f64 = 524288.0;
+const MOST: i64 = 4 << 20;
+
+/** When what was copied has had its time. */
+let free: f64 = 0.0;
+
+/** `moveTogether` for whoever has drawn a picture. */
+export function moveAfterPicture(): void {
+  const now = performance.now();
+  if (now >= free) {
+    free = now + (moveTogether(MOST) as f64) / RATE;
+  }
+}
+
 /**
- * Goes on with it: about `most` bytes, but one size of one image at least, and one image at most. Called after each picture. A world
- * shows an image where it was until its next `update`.
+ * Goes on with it: about `most` bytes, but one size of one image at least, and one image at most. Gives how many. A world shows an
+ * image where it was until its next `update`.
  */
-export function moveTogether(most: i64): void {
+export function moveTogether(most: i64): i64 {
   if (gpuLost()) {
-    return;
+    return 0;
   }
   const now = gpuGeneration();
   if (now !== device) {
@@ -47,18 +63,30 @@ export function moveTogether(most: i64): void {
   if (move === null) {
     // (Mostly for nothing: then it is one number that is compared.)
     if (quiet === layerChanges()) {
-      return;
+      return 0;
     }
     move = next();
     if (move === null) {
       quiet = layerChanges();
-      return;
+      return 0;
     }
   }
-  copy(move, most);
+  const m = move;
+  try {
+    return copy(m, most);
+  } catch {
+    // The images are right where they are. (What is wrong is `lastError`.)
+    move = null;
+    const { from, to } = m;
+    from.page.closing = false;
+    from.page.stays = true;
+    less(to.page, to.layer);
+    less(from.page, from.layer);
+    return 0;
+  }
 }
 
-function copy(m: Move, most: i64): void {
+function copy(m: Move, most: i64): i64 {
   const { from, to } = m;
   let sent: i64 = 0;
   while (m.mip >= 0) {
@@ -76,11 +104,12 @@ function copy(m: Move, most: i64): void {
     a.dispose();
     b.dispose();
     if (!fits) {
-      return;
+      return sent;
     }
   }
   move = null;
   finish(from, to);
+  return sent;
 }
 
 /** The image is whole in `to`: its texture is that now, and worlds hear of it. */
@@ -106,7 +135,8 @@ function finish(from: Spot, to: Spot): void {
 /** The next image to move, both of its layers taken. */
 function next(): Move | null {
   // (What was moved goes when the last world hears of it: one that isn't drawn holds up nothing else.)
-  let layer: i32 = closing === null ? -1 : unmoved(closing);
+  // (And one that is open again was needed.)
+  let layer: i32 = closing === null || !closing.closing ? -1 : unmoved(closing);
   if (layer < 0) {
     closing = emptiest();
     layer = closing === null ? -1 : unmoved(closing);
@@ -132,8 +162,9 @@ function unmoved(page: Page): i32 {
 }
 
 /**
- * Closes a page whose images have room in the others of its kind: that with the most empty layers. When there is none, but not a
- * quarter of a kind's layers is used, it gets a smaller page first. So after all is moved at most three quarters are empty.
+ * Closes a page whose images have room in the others of its kind. When there is none, but not a quarter of a kind's layers is used, one
+ * of its pages gets a smaller one in its place first. So after all is moved at most three quarters are empty. And it comes to an end:
+ * with each page that goes less is held.
  */
 function emptiest(): Page | null {
   for (const all of pagesByKind().values()) {
@@ -141,18 +172,14 @@ function emptiest(): Page | null {
     for (const p of all) {
       if (!p.closing) {
         room += p.free.length as i64;
-        used += full(p);
+        used += imagesOf(p);
         held += p.users.length as i64;
       }
     }
-    if (held > used * 4 && all.some((p) => mayGo(p))) {
-      room += smallerPage(all[0], used * 2);
-    }
-    let best: Page | null = null;
-    for (const p of all) {
-      if (mayGo(p) && room - (p.free.length as i64) >= full(p)) {
-        best = best === null || p.free.length > best.free.length ? p : best;
-      }
+    let best = mostEmpty(all, (p) => room - (p.free.length as i64) >= imagesOf(p));
+    if (best === null && held > used * 4) {
+      best = mostEmpty(all, (p) => imagesOf(p) * 2 < (p.users.length as i64));
+      best = best !== null && smallerPage(best, imagesOf(best) * 2) ? best : null;
     }
     if (best !== null) {
       best.closing = true;
@@ -162,11 +189,18 @@ function emptiest(): Page | null {
   return null;
 }
 
-/** Whether it has images, and all that it has are there. */
-function mayGo(p: Page): bool {
-  return !p.closing && p.filling === 0 && full(p) > 0;
+/** Of those pages that have images, all of them there, and that `may` go: the one with the most layers for nothing. */
+function mostEmpty(all: Page[], may: (p: Page) => bool): Page | null {
+  let best: Page | null = null;
+  for (const p of all) {
+    const could = !p.closing && !p.stays && p.filling === 0 && imagesOf(p) > 0;
+    if (could && may(p) && (best === null || empty(p) > empty(best))) {
+      best = p;
+    }
+  }
+  return best;
 }
 
-function full(p: Page): i64 {
-  return (p.users.length - p.free.length) as i64;
+function empty(p: Page): i64 {
+  return (p.users.length as i64) - imagesOf(p);
 }

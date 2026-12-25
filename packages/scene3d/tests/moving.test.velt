@@ -21,8 +21,8 @@ import {
   World,
 } from "../src/lib";
 import { describe, expect, it } from "velt/test";
-import { layerIsFull, takeLayer } from "../src/layers";
-import { moveTogether } from "../src/moving";
+import { layerIsFull, layerMoves, takeLayer } from "../src/layers";
+import { moveAfterPicture, moveTogether } from "../src/moving";
 import { Canvas } from "./canvas";
 
 const SIDE: i32 = 4;
@@ -31,7 +31,7 @@ const ONE: i64 = 21 * 4;
 
 /** One of a colour that tells `i`, in all its sizes. */
 function image(i: i64, more: i64 = 1, full: bool = true): Texture {
-  const t = takeLayer({ width: SIDE, height: SIDE, format: Format.Rgba8Srgb }, more)!;
+  const t = takeLayer(kindOf(SIDE), more)!;
   fill(t, i);
   if (full) {
     layerIsFull(t);
@@ -55,12 +55,19 @@ function colorOf(i: i64): u8[] {
   return [(i * 53 % 256) as u8, (i * 97 % 256) as u8, (i * 31 % 256) as u8, 255];
 }
 
-const places = (all: Texture[]): string => all.map((t) => t.lies().layer).join();
+const kindOf = (side: i32) => ({ width: side, height: side, format: Format.Rgba8Srgb });
+
+/** One that nobody looks at. */
+function large(side: i32): Texture {
+  const t = takeLayer(kindOf(side))!;
+  layerIsFull(t);
+  return t;
+}
 
 /** Until nothing is moved any more. */
 function settle(world: World | null): void {
   for (let i = 0; i < 100; i++) {
-    moveTogether(1 << 30);
+    const _ = moveTogether(1 << 30);
     world?.update();
   }
 }
@@ -105,8 +112,105 @@ describe("a page with few images", () => {
     all[1].dispose();
     settle(null);
     expect(imageMemory.held).toBe(6 * ONE);
+    // More room is enough to try again.
     imageMemory.limit = 0;
+    settle(null);
+    expect(imageMemory.held).toBe(2 * ONE);
     all[0].dispose();
+    expect(imageMemory.held).toBe(0);
+  });
+
+  it("goes only for less, also where a page has room for few: then all rests", () => {
+    // Six to a page of 32 MB.
+    const all = Array.from({ length: 30 }, () => large(1024));
+    const each = imageMemory.held / 30;
+    // One in each page, and one more in two.
+    const left = all.filter((_, i) => i % 6 === 0 || i === 1 || i === 7);
+    for (const t of all) {
+      if (!left.includes(t)) {
+        t.dispose();
+      }
+    }
+    const before = layerMoves();
+    settle(null);
+    const moved = layerMoves() - before;
+    expect(moved).toBeGreaterThan(0);
+    expect(moved).toBeLessThan(8);
+    expect(imageMemory.held).toBeLessThan(13 * each);
+    settle(null);
+    expect(layerMoves() - before).toBe(moved);
+    for (const t of left) {
+      t.dispose();
+    }
+    expect(imageMemory.held).toBe(0);
+  });
+
+  it("is open again when others need its room", () => {
+    const all = Array.from({ length: 8 }, (_, i) => image(i as i64, 8 - (i as i64)));
+    for (const t of all.slice(1)) {
+      t.dispose();
+    }
+    imageMemory.limit = 10 * ONE;
+    const _ = moveTogether(1);
+    expect(imageMemory.held).toBe(10 * ONE);
+    const more = Array.from({ length: 6 }, () => takeLayer(kindOf(SIDE)));
+    expect(more.every((t) => t !== null)).toBe(true);
+    settle(null);
+    for (const t of [all[0], ...more]) {
+      t?.dispose();
+    }
+    imageMemory.limit = 0;
+    expect(imageMemory.held).toBe(0);
+  });
+
+  it("goes when a world hears of two moves at once", () => {
+    const world = new World();
+    const first = image(0);
+    const two = [image(1), image(2)];
+    const _ = world.add({ geometry: Geometry.plane(), material: new Material({ map: first }) });
+    world.update();
+    two[0].dispose();
+    settle(null);
+    expect(first.lies().whole === two[1].lies().whole).toBe(true);
+    const four = [image(3), image(4), image(5)];
+    two[1].dispose();
+    settle(null);
+    expect(first.lies().whole === four[0].lies().whole).toBe(true);
+    expect(imageMemory.held).toBeGreaterThan(4 * ONE);
+    world.update();
+    expect(imageMemory.held).toBe(4 * ONE);
+    for (const t of [first, ...four]) {
+      t.dispose();
+    }
+    world[Symbol.dispose]();
+    expect(imageMemory.held).toBe(0);
+  });
+
+  it("stays, and nothing throws, when it can't be copied", () => {
+    const all = [image(0), image(1), image(2)];
+    all[1].dispose();
+    const { whole } = all[0].lies();
+    whole.dispose();
+    settle(null);
+    expect(imageMemory.held).toBe(3 * ONE);
+    all[0].dispose();
+    all[2].dispose();
+    expect(imageMemory.held).toBe(0);
+  });
+
+  it("is copied in the time there is, however often that is asked", () => {
+    const all = [large(1024), large(1024), large(1024)];
+    all[1].dispose();
+    const before = layerMoves();
+    const from = performance.now();
+    while (layerMoves() === before && performance.now() - from < 20000.0) {
+      moveAfterPicture();
+    }
+    expect(layerMoves()).toBe(before + 1);
+    // All sizes but the whole are 1.33 MB: that is 2.5 ms at 4 MB in 8 ms.
+    expect(performance.now() - from).toBeGreaterThan(2.4);
+    all[0].dispose();
+    all[2].dispose();
     expect(imageMemory.held).toBe(0);
   });
 
@@ -135,7 +239,7 @@ describe("a page with few images", () => {
     // Page of 4 full, page of 8 with one: room for it in the first.
     b.dispose();
     // One size at a time: not the whole of it.
-    moveTogether(1);
+    const _ = moveTogether(1);
     const held = imageMemory.held;
     a.dispose();
     settle(null);
@@ -150,9 +254,9 @@ describe("a page with few images", () => {
   it("is forgotten with a lost card, in the middle of a way too", () => {
     const all = Array.from({ length: 5 }, (_, i) => image(i as i64, i === 0 ? 4 : 1));
     all[0].dispose();
-    moveTogether(1);
+    const _ = moveTogether(1);
     loseGpuForTest();
-    moveTogether(1);
+    const _ = moveTogether(1);
     reopenGpu();
     const fresh = image(1);
     settle(null);
@@ -252,6 +356,13 @@ function run(seed: i64): string {
   for (let i = 0; i < 60; i++) {
     canvas.draw(world, EYE);
   }
+  const moved = layerMoves();
+  for (let i = 0; i < 20; i++) {
+    canvas.draw(world, EYE);
+  }
+  if (layerMoves() !== moved) {
+    return `seed ${seed}: it doesn't come to rest`;
+  }
   const left = shown.filter((s) => s !== null).length as i64;
   const held = imageMemory.held / ONE;
   for (const s of shown) {
@@ -269,6 +380,21 @@ function run(seed: i64): string {
 let kept: u8[] = [];
 
 describe("worlds whose images are moved", () => {
+  it("may be updated while the card is lost", () => {
+    const world = new World();
+    const all = [image(0), image(1), image(2)];
+    const _ = world.add({ geometry: Geometry.plane(), material: new Material({ map: all[0] }) });
+    world.update();
+    all[1].dispose();
+    settle(null);
+    loseGpuForTest();
+    world.update();
+    reopenGpu();
+    world.update();
+    expect(imageMemory.held).toBe(0);
+    world[Symbol.dispose]();
+  });
+
   for (const least of [false, true]) {
     it(`show each its own in every picture, ${least ? "without arrays" : "as the card is"}`, () => {
       leastGpuForTest(least);
