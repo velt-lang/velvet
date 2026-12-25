@@ -26,6 +26,7 @@ import {
   SEQ,
   SET,
   Tree,
+  Width,
 } from "./node";
 import { glance, setOf } from "./peek";
 import {
@@ -68,12 +69,14 @@ import {
   TEXT_BACK,
   ZERO,
 } from "./program";
-import { canBeEmpty, Width, widthOf } from "./width";
+import { canBeEmpty, widthOf } from "./width";
 
 /** The locals that CALL_AT itself uses. */
 const OWN_LOCALS: i32 = 2;
 /** A repeated piece of more nodes than this, all times together, is counted instead of written out. */
 const WRITTEN_OUT: i64 = 60;
+/** After so many nodes without a loop comes a jump: instructions cost the matcher nothing, but a jump does. */
+const STRAIGHT: i64 = 200;
 
 export struct Compiled {
   start: i32;
@@ -87,6 +90,11 @@ export function compile(t: Tree, p: Program): Compiled {
   return { start, locals: c.locals };
 }
 
+/** `size`, or a number just above WRITTEN_OUT where it is above it: counts in counts are more than any number holds. */
+function atMost(size: i64): i64 {
+  return size > WRITTEN_OUT ? WRITTEN_OUT + 1 : size;
+}
+
 class Compiler {
   readonly #t: Tree;
   readonly #p: Program;
@@ -97,6 +105,8 @@ class Compiler {
   /** The CALL_ATs whose target isn't known yet, and the group of each. */
   readonly #calls: i32[] = [];
   readonly #callGroups: i32[] = [];
+  /** The nodes that were written since the last jump of STRAIGHT. */
+  #straight: i64 = 0;
 
   constructor(t: Tree, p: Program) {
     this.#t = t;
@@ -167,6 +177,8 @@ class Compiler {
 
   #node(n: i32, after: First): void {
     const t = this.#t;
+    t.effort.spend(1);
+    this.#straight++;
     const [a, b] = [t.a[n], t.b[n]];
     switch (t.kind[n]) {
       case CHAR:
@@ -287,6 +299,10 @@ class Compiler {
         i += run;
         continue;
       }
+      if (this.#straight > STRAIGHT) {
+        this.#straight = 0;
+        this.#emit(JUMP, this.#here() + 2);
+      }
       this.#node(t.kids[first + i], afters[count - 1 - i]);
       i++;
     }
@@ -371,9 +387,13 @@ class Compiler {
   ): void {
     const at: i32[] = [];
     const ends: i32[] = [];
+    const isUsed = new Array<bool>(count as i64).fill(false);
+    for (const i of holeOf) {
+      isUsed[i] = true;
+    }
     for (let i: i32 = 0; i < count; i++) {
       at.push(this.#here());
-      if (!holeOf.includes(i)) {
+      if (!isUsed[i]) {
         continue;
       }
       this.#node(this.#t.kids[first + i], after);
@@ -509,6 +529,7 @@ class Compiler {
     this.#land(exit);
   }
 
+  /** The nodes in node `n`, repeated ones each time; where they are more than WRITTEN_OUT, just some number above it. */
   #sizeOf(n: i32): i64 {
     const t = this.#t;
     const [a, b, c] = [t.a[n], t.b[n], t.c[n]];
@@ -516,21 +537,24 @@ class Compiler {
       case SEQ:
       case ALT: {
         let size: i64 = 1;
-        for (let i: i32 = 0; i < b; i++) {
+        for (let i: i32 = 0; i < b && size <= WRITTEN_OUT; i++) {
           size += this.#sizeOf(t.kids[a + i]);
         }
         return size;
       }
       case REPEAT:
-        return 1 + this.#sizeOf(a) * (Math.max(b, c, 1) as i64);
+        return atMost(1 + this.#sizeOf(a) * (Math.max(b, c, 1) as i64));
       case GROUP:
       case ATOMIC:
       case LOOK:
-        return 1 + this.#sizeOf(a);
+        return atMost(1 + this.#sizeOf(a));
       case IF_GROUP:
-        return 1 + this.#sizeOf(b) + this.#sizeOf(c);
-      case IF_MATCH:
-        return 1 + this.#sizeOf(a) + this.#sizeOf(b) + this.#sizeOf(c);
+      case IF_MATCH: {
+        // Conditions of a name that several groups have share what is in them: they are as many ways as can't be gone.
+        let size: i64 = t.kind[n] === IF_MATCH ? 1 + this.#sizeOf(a) : 1;
+        size += size <= WRITTEN_OUT ? this.#sizeOf(b) : 0;
+        return size <= WRITTEN_OUT ? size + this.#sizeOf(c) : size;
+      }
       default:
         return 1;
     }

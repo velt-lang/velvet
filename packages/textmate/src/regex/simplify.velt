@@ -16,28 +16,35 @@ import {
   Tree,
 } from "./node";
 
+/** Beginnings in each other that are taken together, at most: what has more stays as it is, and matches the same. */
+const DEEPEST: i64 = 100;
+
 /** Node `n`, changed or another one. */
 export function simplify(t: Tree, n: i32): i32 {
+  t.effort.spend(1);
   switch (t.kind[n]) {
     case GROUP:
     case ATOMIC:
     case LOOK:
     case REPEAT:
       t.a[n] = simplify(t, t.a[n]);
+      t.measure(n);
       return n;
     case IF_MATCH:
       t.a[n] = simplify(t, t.a[n]);
       t.b[n] = simplify(t, t.b[n]);
       t.c[n] = simplify(t, t.c[n]);
+      t.measure(n);
       return n;
     case IF_GROUP:
       t.b[n] = simplify(t, t.b[n]);
       t.c[n] = simplify(t, t.c[n]);
+      t.measure(n);
       return n;
     case SEQ:
       return t.list(SEQ, flat(t, n));
     case ALT:
-      return alternatives(t, flat(t, n));
+      return alternatives(t, flat(t, n), 0);
     default:
       return n;
   }
@@ -66,31 +73,31 @@ function isOne(t: Tree, n: i32): bool {
   return t.kind[n] === CHAR || t.kind[n] === SET;
 }
 
-/** The character that alternative `n` begins with; -1 where it isn't one. */
-function head(t: Tree, n: i32): i32 {
+/** Character number `at` of alternative `n`; -1 where it isn't one, or it has fewer pieces. */
+function characterAt(t: Tree, n: i32, at: i32): i32 {
   if (t.kind[n] === CHAR) {
-    return t.a[n];
+    return at === 0 ? t.a[n] : -1;
   }
-  if (t.kind[n] === SEQ) {
-    const first = t.kids[t.a[n]];
-    return t.kind[first] === CHAR ? t.a[first] : -1;
+  if (t.kind[n] === SEQ && at < t.b[n]) {
+    const one = t.kids[t.a[n] + at];
+    return t.kind[one] === CHAR ? t.a[one] : -1;
   }
   return -1;
 }
 
-/** Alternative `n` without its first character. */
-function tail(t: Tree, n: i32): i32 {
+/** Alternative `n` without its first `count` characters. */
+function tail(t: Tree, n: i32, count: i32): i32 {
   if (t.kind[n] === CHAR) {
     return t.add(EMPTY);
   }
   const rest: i32[] = [];
-  for (let i: i32 = 1; i < t.b[n]; i++) {
+  for (let i = count; i < t.b[n]; i++) {
     rest.push(t.kids[t.a[n] + i]);
   }
   return t.list(SEQ, rest);
 }
 
-function alternatives(t: Tree, all: readonly i32[]): i32 {
+function alternatives(t: Tree, all: readonly i32[], depth: i64): i32 {
   if (all.every((n) => isOne(t, n))) {
     const set = new CharSet();
     for (const n of all) {
@@ -102,11 +109,14 @@ function alternatives(t: Tree, all: readonly i32[]): i32 {
     }
     return t.set(set);
   }
+  if (depth >= DEEPEST) {
+    return t.list(ALT, all);
+  }
   const out: i32[] = [];
   let i: i64 = 0;
   while (i < all.length) {
     let end = i;
-    while (end < all.length && head(t, all[end]) >= 0) {
+    while (end < all.length && characterAt(t, all[end], 0) >= 0) {
       end++;
     }
     if (end - i < 2) {
@@ -114,23 +124,40 @@ function alternatives(t: Tree, all: readonly i32[]): i32 {
       i++;
       continue;
     }
-    byHead(t, all.slice(i, end), out);
+    byHead(t, all.slice(i, end), out, depth);
     i = end;
   }
   return t.list(ALT, out);
+}
+
+/** With how many same characters all of `group` begin, of which the first is known to be one. Something is left of each. */
+function sameFrom(t: Tree, group: readonly i32[]): i32 {
+  let count: i32 = 1;
+  while (true) {
+    t.effort.spend(group.length);
+    const c = characterAt(t, group[0], count);
+    for (const n of group) {
+      if (c < 0 || characterAt(t, n, count) !== c || count + 1 >= t.b[n]) {
+        return count;
+      }
+    }
+    count++;
+  }
 }
 
 /**
  * `foo|bar|for` as `fo(?:o|r)|bar`: of alternatives that each begin with a character, those with different ones never match at
  * one place, so their order among each other doesn't matter.
  */
-function byHead(t: Tree, run: readonly i32[], out: i32[]): void {
+function byHead(t: Tree, run: readonly i32[], out: i32[], depth: i64): void {
   const heads: i32[] = [];
+  const places = new Map<i32, i64>();
   const groups: i32[][] = [];
   for (const n of run) {
-    const c = head(t, n);
-    const at = heads.indexOf(c);
-    if (at < 0) {
+    const c = characterAt(t, n, 0);
+    const at = places.get(c);
+    if (at === undefined) {
+      places.set(c, groups.length);
       heads.push(c);
       groups.push([n]);
     } else {
@@ -143,8 +170,12 @@ function byHead(t: Tree, run: readonly i32[], out: i32[]): void {
       out.push(group[0]);
       continue;
     }
-    const rest = alternatives(t, group.map((n) => tail(t, n)));
+    const count = sameFrom(t, group);
+    const rest = alternatives(t, group.map((n) => tail(t, n, count)), depth + 1);
     const nodes: i32[] = [t.add(CHAR, heads[g])];
+    for (let k: i32 = 1; k < count; k++) {
+      nodes.push(t.add(CHAR, characterAt(t, group[0], k)));
+    }
     if (t.kind[rest] === SEQ) {
       for (let k: i32 = 0; k < t.b[rest]; k++) {
         nodes.push(t.kids[t.a[rest] + k]);

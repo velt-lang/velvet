@@ -16,6 +16,12 @@ import { RowIndex } from "./row_index";
 import { kindOfScope, languageOfScope, NO_KIND } from "./scope_kinds";
 import { parseSelectors, Selector } from "./selector";
 
+/** So many of the innermost scopes a theme and a selector ask, and the outermost one: all of them in any text that is one. */
+const NEAR: i64 = 500;
+/** Rows, and letters in all names, at most: 200 MB or so each. */
+const MOST_ROWS: i32 = 5_000_000;
+const MOST_LETTERS: i64 = 100_000_000;
+
 /** No stack: below the outermost scope. */
 export const NO_SCOPE: i32 = -1;
 
@@ -36,6 +42,9 @@ export class Scopes {
   readonly injections: i32[] = [];
   /** The metadata of text outside all scopes. */
   outside: i32 = 0;
+  /** What the rows have cost that were made since `takeWork`. */
+  #work: i64 = 0;
+  #letters: i64 = 0;
   readonly #language: i32;
   readonly #embedded: ReadonlyMap<string, i32>;
   readonly #kindSelectors: Selector[] = [];
@@ -89,10 +98,23 @@ export class Scopes {
     }
     const id = this.#names.length as i32;
     this.#nameIds.set(name, id);
+    this.#letters += name.length;
     this.#names.push(name);
     this.#kinds.push(kindOfScope(name));
     this.#languages.push(languageOfScope(name, this.#embedded));
     return id;
+  }
+
+  /** There is no room for more of them. */
+  get isFull(): bool {
+    return this.#index.count > MOST_ROWS || this.#letters > MOST_LETTERS;
+  }
+
+  /** What was done since it was last asked for, in steps of the matcher. */
+  takeWork(): i64 {
+    const work = this.#work;
+    this.#work = 0;
+    return work;
   }
 
   /** The stack `below` with the scope `name` on it. */
@@ -104,6 +126,7 @@ export class Scopes {
       this.#metadata.push(0);
       this.emitted.push(0);
       this.injections.push(-1);
+      this.#work += 4;
       this.#paint(row);
     }
     return row;
@@ -127,6 +150,28 @@ export class Scopes {
     return all;
   }
 
+  /** Those that a selector is asked with: the outermost one and the NEAR innermost. */
+  namesNear(row: i32): string[] {
+    const all: string[] = [];
+    let r = row;
+    while (r !== NO_SCOPE && all.length < NEAR) {
+      all.push(this.name(r));
+      r = this.below(r);
+    }
+    if (r !== NO_SCOPE) {
+      // The first row is that of the grammar's own scope, which all others are inside.
+      all.push(this.name(0));
+    }
+    all.reverse();
+    this.#work += (all.length >> 3) as i64;
+    return all;
+  }
+
+  /** `work` that was done with names, in names that were compared. */
+  addWork(work: i64): void {
+    this.#work += work >> 3;
+  }
+
   #paint(row: i32): void {
     const below = this.below(row);
     const name = this.#index.cells[2 * row + 1];
@@ -145,7 +190,12 @@ export class Scopes {
   #styleOf(row: i32): Style {
     let at: i64 = 0;
     let around = this.below(row);
-    return this.#theme.styleOf(this.name(row), (i) => {
+    let looked: i64 = 0;
+    const style = this.#theme.styleOf(this.name(row), (i) => {
+      if (i >= NEAR) {
+        return null;
+      }
+      looked++;
       while (at < i && around !== NO_SCOPE) {
         around = this.below(around);
         at++;
@@ -161,12 +211,14 @@ export class Scopes {
       }
       return around === NO_SCOPE ? null : this.name(around);
     });
+    this.#work += looked >> 2;
+    return style;
   }
 
   #withOptions(row: i32, metadata: i32): i32 {
     const asksNames =
       this.#kindSelectors.length + this.#balanced.length + this.#unbalanced.length > 0;
-    const names = asksNames ? this.namesOf(row) : [];
+    const names = asksNames ? this.namesNear(row) : [];
     let m = metadata;
     for (let i: i64 = 0; i < this.#kindSelectors.length; i++) {
       if (this.#kindSelectors[i].matches(names)) {

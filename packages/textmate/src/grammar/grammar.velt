@@ -8,7 +8,7 @@ import { RawGrammar } from "./raw";
 import { RuleMaker } from "./rule_maker";
 import { NO_RULE, Rules } from "./rules";
 import { NO_SCOPE, Scopes } from "./scopes";
-import { parseSelectors } from "./selector";
+import { parseSelectors, Selector } from "./selector";
 import { restoredState, SavedState, savedState, START, State } from "./state";
 import { States } from "./states";
 import { Tokenizer } from "./tokenizer";
@@ -57,6 +57,7 @@ export class Grammar {
   readonly #states = new States();
   readonly #tokenizer: Tokenizer;
   readonly #first: State;
+  readonly #refused: string[] = [];
 
   /** (internal) `load` gives the files of scopes, `injected` the scopes whose files are injected into this grammar. */
   constructor(
@@ -75,14 +76,14 @@ export class Grammar {
     const injections = new Injections();
     for (let i: i64 = 0; i < raw.injections.length; i++) {
       const rule = maker.injection(i);
-      for (const selector of parseSelectors(raw.injections[i])) {
+      for (const selector of this.#selectors(raw.injections[i])) {
         injections.add(selector, rule);
       }
     }
     for (const scope of injected) {
       const file = load(scope);
       const rule = file === null || file.injectionSelector === "" ? NO_RULE : maker.whole(scope);
-      for (const selector of parseSelectors(
+      for (const selector of this.#selectors(
         rule === NO_RULE ? "" : file?.injectionSelector ?? "",
       )) {
         injections.add(selector, rule);
@@ -92,6 +93,20 @@ export class Grammar {
     this.#tokenizer = new Tokenizer(this.#rules, this.#scopes, injections);
     const scopes = this.#scopes.push(NO_SCOPE, this.#scopes.nameId(raw.scope));
     this.#first = this.#states.push(START, root, -1, 0, scopes, scopes);
+  }
+
+  /** The selectors in `text`; where it has none that can be read, `errors` says so. */
+  #selectors(text: string): Selector[] {
+    const all = parseSelectors(text);
+    if (all.length === 0 && text.trim() !== "") {
+      this.#refused.push(`${text.slice(0, 100)}: the selector can't be read`);
+    }
+    return all;
+  }
+
+  /** There is no room for what more lines would bring: text and rules can make scopes and patterns without end. */
+  get #isFull(): bool {
+    return this.#scopes.isFull || this.#states.isFull || this.#rules.pool.isFull;
   }
 
   /** The line that was read last was left off because of `until`: what it gave isn't its own. */
@@ -106,7 +121,7 @@ export class Grammar {
 
   /** The tokens of `line`, which has no newline at its end. `state` is that of the line before, START for the first. */
   tokenizeLine(line: string, state: State): Line {
-    if (line.length > this.longest) {
+    if (line.length > this.longest || this.#isFull) {
       return { tokens: [0, this.#scopes.outside], state, isCutShort: true };
     }
     const tokens = this.#run(line, state, false);
@@ -115,7 +130,7 @@ export class Grammar {
 
   /** The same line with the names of its scopes, for an inspector; tokens that look alike are not joined here. */
   scopesOfLine(line: string, state: State): ScopedLine {
-    if (line.length > this.longest) {
+    if (line.length > this.longest || this.#isFull) {
       return { tokens: [{ start: 0, scopes: [this.scope] }], state, isCutShort: true };
     }
     const pairs = this.#run(line, state, true);
@@ -131,6 +146,7 @@ export class Grammar {
     pool.until = this.until;
     pool.isLate = false;
     pool.hasMade = false;
+    this.#rules.checkScanners();
     this.#tokenizer.stack.load(this.#states, state === START ? this.#first : state);
     return this.#tokenizer.run(line, state === START, asScopes, this.steps);
   }
@@ -152,13 +168,20 @@ export class Grammar {
   /** The state that another Registry's grammar of this scope has saved; START where it is none of this grammar's. */
   restore(saved: SavedState): State {
     return saved.scope === this.scope
-      ? restoredState(saved, this.#states, this.#scopes, this.#rules)
+      ? restoredState(
+        saved,
+        this.#states,
+        this.#scopes,
+        this.#rules,
+        this.#states.rule(this.#first),
+      )
       : START;
   }
 
-  /** The patterns that were needed until now and couldn't be read, with what is wrong with each. They match nowhere. */
+  /** The patterns that were needed until now and couldn't be read, with what is wrong with each, and selectors of injections. They
+   * match nowhere. */
   get errors(): string[] {
-    const all: string[] = [];
+    const all: string[] = this.#refused.slice();
     for (const [id, e] of this.#rules.pool.errors) {
       all.push(`${this.#rules.pool.source[id]}: ${e.message}`);
     }

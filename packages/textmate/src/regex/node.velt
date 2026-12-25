@@ -1,6 +1,8 @@
 // textmate (internal): `Tree`, a pattern as it was read: rows of a table that name each other by their number.
 
 import { CharSet } from "./char_set";
+import { Effort } from "./effort";
+import { RegexError } from "./error";
 import { First } from "./first_set";
 
 /** Nothing: it matches where it is. */
@@ -60,11 +62,20 @@ export const NOT_AT_WORD_EDGE: i32 = 7;
 export const AT_ASCII_WORD_EDGE: i32 = 8;
 export const NOT_AT_ASCII_WORD_EDGE: i32 = 9;
 
+/** Nodes in each other, at most: what goes over a tree calls itself, and the stack of a thread has an end. */
+const HIGHEST: i32 = 5000;
+
 /** What a node begins with where `after` comes behind it; `before` is the entry that its node had before, or -1. */
 export struct KnownFirst {
   after: First;
   first: First;
   before: i64;
+}
+
+/** How many characters a node matches. */
+export struct Width {
+  least: i32;
+  most: i32;
 }
 
 export class Tree {
@@ -73,6 +84,9 @@ export class Tree {
   readonly b: i32[] = [];
   readonly c: i32[] = [];
   readonly d: i32[] = [];
+  /** How many nodes are in each other from this one down. */
+  readonly #height: i32[] = [];
+  readonly effort = new Effort();
   readonly kids: i32[] = [];
   readonly sets: CharSet[] = [];
   root: i32 = 0;
@@ -82,23 +96,65 @@ export class Tree {
   readonly groupNames: string[] = [""];
   /** The groups that something calls. */
   readonly called: bool[] = [false];
+  /** The groups whose text a back-reference asks for. */
+  readonly isAsked: bool[] = [false];
   /** What first.velt has worked out: for each node, the number of its last entry in `firsts`. */
   readonly lastFirsts = new Map<i64, i64>();
   readonly firsts: KnownFirst[] = [];
+  /** What width.velt has worked out, by node and by how deep in calls it is. */
+  readonly widths = new Map<i64, Width>();
 
   add(kind: i32, a: i32 = 0, b: i32 = 0, c: i32 = 0, d: i32 = 0): i32 {
+    this.effort.spend(1);
     this.kind.push(kind);
     this.a.push(a);
     this.b.push(b);
     this.c.push(c);
     this.d.push(d);
-    return (this.kind.length - 1) as i32;
+    this.#height.push(0);
+    const n = (this.kind.length - 1) as i32;
+    this.measure(n);
+    return n;
+  }
+
+  /** Has to be called when node `n` was given another one inside it. Throws a `RegexError` where too many are in each other. */
+  measure(n: i32): void {
+    const [a, b, c] = [this.a[n], this.b[n], this.c[n]];
+    let inside: i32 = 0;
+    switch (this.kind[n]) {
+      case SEQ:
+      case ALT:
+        for (let i: i32 = 0; i < b; i++) {
+          inside = Math.max(inside, this.#height[this.kids[a + i]]) as i32;
+        }
+        break;
+      case REPEAT:
+      case GROUP:
+      case LOOK:
+      case ATOMIC:
+        inside = this.#height[a];
+        break;
+      case IF_GROUP:
+        inside = Math.max(this.#height[b], this.#height[c]) as i32;
+        break;
+      case IF_MATCH:
+        inside = Math.max(this.#height[a], this.#height[b], this.#height[c]) as i32;
+        break;
+      default:
+        break;
+    }
+    if (inside >= HIGHEST) {
+      throw new RegexError("too much of the pattern is in each other", 0);
+    }
+    this.#height[n] = inside + 1;
   }
 
   set(s: CharSet): i32 {
     if (s.ranges.length === 2 && s.ranges[0] === s.ranges[1]) {
       return this.add(CHAR, s.ranges[0]);
     }
+    // A set may be as large as all of Unicode.
+    this.effort.spend((s.ranges.length >> 3) as i64);
     this.sets.push(s);
     return this.add(SET, (this.sets.length - 1) as i32);
   }
@@ -111,6 +167,7 @@ export class Tree {
     if (nodes.length === 0) {
       return this.add(EMPTY);
     }
+    this.effort.spend((nodes.length >> 2) as i64);
     const first = this.kids.length as i32;
     for (const n of nodes) {
       this.kids.push(n);
