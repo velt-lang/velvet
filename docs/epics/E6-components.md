@@ -40,6 +40,10 @@ export const Todos = component(({ signal }) => {
    live in tables that are used again from render to render, not one object each. Children given to a
    component are such nodes, so nothing exists before it is shown, context is right, and showing them
    twice or not at all is harmless.
+   A style is an object of 2 KB, made, compared field by field and freed for each `style={{ … }}` that a render meets.
+   For `<view>` and `<text>`, one that never changes is a constant beside the component, `const ROW: Style = { … }` and
+   `style={ROW}`: the same object needs no look. 1,000 rows of two styles rendered again take 5.6 ms with them written in
+   the row, 1.7 ms as constants.
 3. **Who is the same:** same place among its siblings (or same `key`), and same tag or component. Then the
    element or component stays, with its state; else the old one ends and a new one starts. Keyed lists move
    the fewest elements. `null`, `undefined`, `false` and `true` show nothing but keep their place, so
