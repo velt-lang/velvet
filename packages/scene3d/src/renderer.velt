@@ -30,7 +30,7 @@ import { shaderAt } from "./own";
 import { Memory } from "./memory";
 import { enlargeOptions, Small } from "./small";
 import { Mirror } from "./mirror";
-import { Mirrors, MirrorStats, noMirrors, samplesOf } from "./mirrors";
+import { Mirrors, MirrorStats, noMirrors, shownIn } from "./mirrors";
 import { Overlays } from "./overlays";
 import { Pipelines } from "./pipelines";
 import { Glass, preparePicture } from "./reflection";
@@ -336,8 +336,6 @@ export class Renderer {
   #mirrors: Mirrors | null = null;
   /** and what draws that. */
   readonly #inner: Renderer[] = [];
-  /** It is one of these. */
-  #inMirror: bool = false;
   /** The mirror that this is the picture of. */
   #glass: Mirror | null = null;
 
@@ -403,7 +401,6 @@ export class Renderer {
     if (gpuLost()) {
       return null;
     }
-    this.#ready();
     world.update();
     return this.#reflecting().show(
       world,
@@ -482,17 +479,25 @@ export class Renderer {
   /**
    * Makes the shaders that `world`, as it is now, is drawn with, without keeping the thread: after it the
    * first picture is not late. It is no use to a world whose materials come later: then call it again.
-   * `camera`: one that has bloom. What `reflect` alone needs isn't among them.
+   * `camera`: one that has bloom. What `reflect` alone needs: `prepareReflect`.
    */
   async prepare(world: World, camera?: Camera): Promise<void> {
     openGpu();
     if (gpuLost()) {
       return;
     }
-    shaderParts();
     world.update();
+    await Promise.all([
+      this.#prepareOwn(world, camera ?? null),
+      ...shownIn(world, this.#samples).map((s) => this.#prepareWithin(s.world, s.samples)),
+    ]);
+  }
+
+  /** `prepare` without what the mirrors in `world` take. */
+  async #prepareOwn(world: World, camera: Camera | null): Promise<void> {
+    shaderParts();
     const [format, samples] = [this.#format, this.#samples];
-    const kind = kindOf(world, camera ?? null);
+    const kind = kindOf(world, camera);
     const [looks, casters] = [new Set<i64>(), new Set<i64>()];
     for (const b of world.batches.order) {
       const look = world.batches.look[b];
@@ -519,9 +524,6 @@ export class Renderer {
       ...(this.scale < 1.0 ? [Pipeline.renderAsync(ENLARGE_SHADER, enlargeOptions(format))] : []),
       ...(bloom ? prepareBloom(samples, finishOptions(format)) : []),
     ]);
-    // (One that draws what a mirror shows draws no mirrors in it.)
-    const within = this.#inMirror ? [] : samplesOf(world, samples);
-    await Promise.all(within.map((n) => this.#prepareWithin(world, n)));
     if (gpuLost()) {
       return;
     }
@@ -535,14 +537,20 @@ export class Renderer {
 
   /** The same for `reflect` with this `mirror`. */
   async prepareReflect(world: World, mirror: Mirror): Promise<void> {
-    await this.#prepareWithin(mirror.world ?? world, mirror.samples ?? this.#samples);
+    openGpu();
+    if (gpuLost()) {
+      return;
+    }
+    const shown = mirror.world ?? world;
+    await this.#prepareWithin(shown, mirror.samples ?? this.#samples);
   }
 
   async #prepareWithin(world: World, samples: i32): Promise<void> {
-    await Promise.all([
-      Renderer.#within(this.#inner, samples, this.#unready).prepare(world),
-      preparePicture(),
-    ]);
+    world.update();
+    const inner = Renderer.#within(this.#inner, samples, this.#unready);
+    const picture = preparePicture();
+    await inner.#prepareOwn(world, null);
+    await picture;
   }
 
   /** Of `all`, what draws a mirror's picture with so many samples; a new one if there is none. */
@@ -552,7 +560,6 @@ export class Renderer {
       return have;
     }
     const made = new Renderer({ linear: true, samples, unready });
-    made.#inMirror = true;
     all.push(made);
     return made;
   }
@@ -563,7 +570,6 @@ export class Renderer {
       return have;
     }
     have?.dispose();
-    this.#mirrors?.dispose();
     this.#kept = null;
     const made = new Kit(this.#format, this.#samples, this.#linear);
     this.#kit = made;
@@ -572,9 +578,10 @@ export class Renderer {
 
   #reflecting(): Mirrors {
     const have = this.#mirrors;
-    if (have !== null) {
+    if (have !== null && !have.lost) {
       return have;
     }
+    have?.dispose();
     const [inners, own, unready] = [this.#inner, this.#samples, this.#unready];
     const made = new Mirrors((told, world, camera, into, glass) => {
       const samples = told ?? own;
