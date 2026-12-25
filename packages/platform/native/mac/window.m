@@ -84,6 +84,7 @@ void vui_push_size(vui_window *w) {
 
 - (void)frame:(CADisplayLink *)link {
   link.paused = YES;
+  w->unseen = 0;
   [self frameAt:link.targetTimestamp every:link.duration];
 }
 - (void)frameAt:(double)time every:(double)interval {
@@ -112,6 +113,7 @@ static double late(vui_window *w) { return w->ghost && vui_window_visible(w) ? 1
                      return;
                    }
                    self->w->link.paused = YES;
+                   self->w->unseen = late(self->w) == LATE;
                    [self frameAt:CACurrentMediaTime() every:late(self->w)];
                  });
 }
@@ -308,6 +310,10 @@ static int32_t phase_of(NSEvent *e) {
 - (void)windowDidEndSheet:(NSNotification *)n {
   w->covered = 0;
   vui_keyboard(w);
+}
+// It came into sight: a picture may have been lost while macOS showed it to nobody.
+- (void)windowDidChangeOcclusionState:(NSNotification *)n {
+  if (w->window.occlusionState & NSWindowOcclusionStateVisible) vui_window_request_frame(w);
 }
 - (void)windowDidMove:(NSNotification *)n {
   vui_look_zoomed(w, 0); // dragged away it is no longer
