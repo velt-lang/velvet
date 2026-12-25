@@ -1,0 +1,111 @@
+// textmate (internal): `onceOf`, which patterns Oniguruma tries at the start of a search and after newlines alone: those whose
+// first character is a `.*`. Where `x.*` fails, `.*` fails from the next character on too; but Oniguruma forgets that something
+// like `(?=x)` may stand before the `.*`, and so finds nothing in places where there is a match. Grammars are written for what
+// it does.
+
+import {
+  ALT,
+  ATOMIC,
+  BEHIND,
+  CALL,
+  GREEDY,
+  GROUP,
+  IF_GROUP,
+  IF_MATCH,
+  LOOK,
+  NO_END,
+  NOT_AHEAD,
+  REPEAT,
+  SEQ,
+  SET,
+  Tree,
+} from "./node";
+import { widthOf } from "./width";
+
+/** Tried everywhere. */
+export const EVERYWHERE: i32 = 0;
+/** Tried at the start of the search and after a newline; in texts of a thousand bytes and more, where Oniguruma takes another
+ * way, everywhere. */
+export const ONCE_IN_SHORT: i32 = 1;
+/** Tried at the start of the search and after a newline. */
+export const ONCE: i32 = 2;
+
+/** The bytes from which on a text is long for vscode-oniguruma. */
+export const LONG: i32 = 1000;
+
+struct Leads {
+  /** What it begins with is a `.*`, whose `.` isn't one that takes newlines. */
+  dots: bool;
+  /** A look behind, or a look ahead that says no, stands at its begin. */
+  looks: bool;
+}
+
+const NO_LEADS: Leads = { dots: false, looks: false };
+
+/** `hasNeeds`: the pattern has a character that every match has, for which Oniguruma looks first. */
+export function onceOf(t: Tree, hasNeeds: bool): i32 {
+  const l = leads(t, t.root, true, 0, new Map<i64, Leads>());
+  if (l.dots) {
+    return hasNeeds && !l.looks ? ONCE : ONCE_IN_SHORT;
+  }
+  return EVERYWHERE;
+}
+
+/** How deep calls of groups are followed. */
+const CALLS: i64 = 4;
+
+/** `first`: nothing before node `n` can take a character. `known` has what calls have led to. */
+function leads(t: Tree, n: i32, first: bool, calls: i64, known: Map<i64, Leads>): Leads {
+  t.effort.spend(1);
+  const [a, b, c] = [t.a[n], t.b[n], t.c[n]];
+  switch (t.kind[n]) {
+    case SEQ: {
+      let all = NO_LEADS;
+      let isFirst = first;
+      let isFirstHere = true;
+      for (let i: i32 = 0; i < b && isFirstHere; i++) {
+        const kid = t.kids[a + i];
+        const l = leads(t, kid, isFirst, calls, known);
+        all = { dots: all.dots || l.dots, looks: all.looks || l.looks };
+        const takes = widthOf(t, kid).most > 0;
+        isFirst = isFirst && !takes;
+        isFirstHere = !takes;
+      }
+      return all;
+    }
+    case ALT: {
+      let all = leads(t, t.kids[a], first, calls, known);
+      for (let i: i32 = 1; i < b; i++) {
+        const l = leads(t, t.kids[a + i], first, calls, known);
+        all = { dots: all.dots && l.dots, looks: all.looks && l.looks };
+      }
+      return all;
+    }
+    case REPEAT: {
+      const l = b > 0 && c !== 0 ? leads(t, a, first, calls, known) : NO_LEADS;
+      const dots = first && c === NO_END && t.d[n] === GREEDY && t.kind[a] === SET && t.b[a] === 1;
+      return { dots: dots || l.dots, looks: l.looks };
+    }
+    case GROUP: {
+      const l = leads(t, a, first, calls, known);
+      return t.isAsked[b] ? { dots: false, looks: l.looks } : l;
+    }
+    case ATOMIC:
+      return leads(t, a, first, calls, known);
+    case CALL: {
+      if (a === 0 || calls >= CALLS) {
+        return NO_LEADS;
+      }
+      const key = 2 * ((a as i64) * CALLS + calls) + (first ? 1 : 0);
+      const l = known.get(key) ?? leads(t, t.groupNodes[a], first, calls + 1, known);
+      known.set(key, l);
+      return l;
+    }
+    case LOOK:
+      return { dots: false, looks: b === BEHIND || b === NOT_AHEAD };
+    case IF_GROUP:
+    case IF_MATCH:
+    default:
+      return NO_LEADS;
+  }
+}

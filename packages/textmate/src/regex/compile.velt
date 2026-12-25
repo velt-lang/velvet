@@ -1,0 +1,744 @@
+// textmate (internal): `compile`, which writes a pattern's instructions into a `Program`.
+
+import { CharSet } from "./char_set";
+import { firstOf } from "./first";
+import { ANYTHING, FINAL_ANYTHING, First, NOTHING } from "./first_set";
+import {
+  ALT,
+  ANCHOR,
+  ATOMIC,
+  BACK,
+  BEHIND,
+  CALL,
+  CHAR,
+  EMPTY,
+  GROUP,
+  IF_GROUP,
+  IF_MATCH,
+  KEEP,
+  LAZY,
+  LOOK,
+  NEVER,
+  NO_END,
+  NOT_AHEAD,
+  NOT_BEHIND,
+  REPEAT,
+  SEQ,
+  SET,
+  Tree,
+  Width,
+} from "./node";
+import { glance, setOf } from "./peek";
+import {
+  AGAIN,
+  ANCHORS,
+  AT_MARK,
+  BRANCH,
+  BYTE,
+  CALL_AT,
+  COST,
+  COUNT,
+  CUT,
+  DISPATCH,
+  FAIL,
+  IF_NO_GROUP,
+  IF_STILL,
+  JUMP,
+  LAZY_BRANCH,
+  LIMIT,
+  LOOK_END,
+  MARK,
+  MATCH,
+  NOT,
+  NOT_END,
+  NOTE,
+  ONE,
+  PEEK,
+  PEEK_BACK,
+  Program,
+  RETURN,
+  SAME,
+  SAVE,
+  SAVE_BOTH,
+  SPAN,
+  SPAN_BACK,
+  SPAN_LAZY,
+  SPLIT,
+  STEP,
+  STEP_RANGE,
+  TEXT,
+  TEXT_BACK,
+  ZERO,
+} from "./program";
+import { canBeEmpty, widthOf } from "./width";
+
+/** The locals that CALL_AT itself uses. */
+const OWN_LOCALS: i32 = 2;
+/** A repeated piece of more nodes than this, all times together, is counted instead of written out. */
+const WRITTEN_OUT: i64 = 60;
+/** After so many nodes on its way through a pattern a match comes to a COST of as many steps: most instructions cost nothing by themselves. */
+const STRAIGHT: i32 = 32;
+
+export struct Compiled {
+  start: i32;
+  /** Locals that a run needs. */
+  locals: i32;
+}
+
+export function compile(t: Tree, p: Program): Compiled {
+  const c = new Compiler(t, p);
+  const start = c.pattern();
+  return { start, locals: c.locals };
+}
+
+/** `size`, or a number just above WRITTEN_OUT where it is above it: counts in counts are more than any number holds. */
+function atMost(size: i64): i64 {
+  return size > WRITTEN_OUT ? WRITTEN_OUT + 1 : size;
+}
+
+class Compiler {
+  readonly #t: Tree;
+  readonly #p: Program;
+  readonly #code: i32[];
+  locals: i32 = OWN_LOCALS;
+  /** Something calls a group: then a group can be in itself, and is noted at its end alone. */
+  readonly #hasCalls: bool;
+  /** The CALL_ATs whose target isn't known yet, and the group of each. */
+  readonly #calls: i32[] = [];
+  readonly #callGroups: i32[] = [];
+  /** The nodes on the longest way from the last COST, or the begin, to here. */
+  #straight: i32 = 0;
+
+  constructor(t: Tree, p: Program) {
+    this.#t = t;
+    this.#p = p;
+    this.#code = p.code;
+    this.#hasCalls = t.called.includes(true);
+  }
+
+  pattern(): i32 {
+    const t = this.#t;
+    const start = this.#here();
+    if (t.called[0]) {
+      this.#call(0);
+    } else {
+      this.#node(t.root, FINAL_ANYTHING);
+    }
+    this.#emit(MATCH);
+    const at: i32[] = [];
+    for (let g: i64 = 0; g < t.called.length; g++) {
+      at.push(this.#here());
+      if (t.called[g]) {
+        this.#groupToCall(g as i32);
+      }
+    }
+    for (let i: i64 = 0; i < this.#calls.length; i++) {
+      this.#code[this.#calls[i]] = at[this.#callGroups[i]];
+    }
+    return start;
+  }
+
+  #groupToCall(g: i32): void {
+    this.#straight = 0;
+    if (g === 0) {
+      this.#node(this.#t.root, ANYTHING);
+    } else {
+      const r = this.#local(1);
+      this.#emit(NOTE, r);
+      this.#node(this.#t.a[this.#t.groupNodes[g]], ANYTHING);
+      this.#emit(SAVE_BOTH, g, r);
+    }
+    this.#emit(RETURN);
+  }
+
+  #call(g: i32): void {
+    this.#emit(CALL_AT, 0);
+    this.#calls.push(this.#here() - 1);
+    this.#callGroups.push(g);
+  }
+
+  /** Before an instruction that goes over `length` characters by itself, of which `each` are worth a step. */
+  #cost(length: i32, each: i32): void {
+    if (length >= 2 * each) {
+      // More than any line has are gone over by none.
+      this.#emit(COST, Math.min(length / each, 5000) as i32);
+    }
+  }
+
+  #here(): i32 {
+    return this.#code.length as i32;
+  }
+
+  #emit(...words: i32[]): void {
+    for (const w of words) {
+      this.#code.push(w);
+    }
+  }
+
+  /** The last operand of the instruction written last is where the code goes on from now. */
+  #land(operand: i32): void {
+    this.#code[operand] = this.#here();
+  }
+
+  #local(count: i32): i32 {
+    this.locals += count;
+    return this.locals - count;
+  }
+
+  #node(n: i32, after: First): void {
+    const t = this.#t;
+    t.effort.spend(1);
+    this.#straight++;
+    if (this.#straight > STRAIGHT) {
+      this.#straight = 0;
+      this.#emit(COST, STRAIGHT);
+    }
+    const [a, b] = [t.a[n], t.b[n]];
+    switch (t.kind[n]) {
+      case CHAR:
+        this.#text(String.fromCodePoint(a), 0);
+        break;
+      case SET:
+        this.#emit(ONE, this.#p.setRow(t.sets[a]));
+        break;
+      case SEQ:
+        this.#sequence(a, b, after);
+        break;
+      case ALT:
+        this.#alternatives(a, b, after);
+        break;
+      case REPEAT: {
+        const before = this.#straight;
+        this.#repeat(n, after);
+        if (b === 0) {
+          // It may be gone past, and with it the COST that is in it.
+          this.#straight = Math.max(before, this.#straight) as i32;
+        }
+        break;
+      }
+      case GROUP:
+        this.#group(n, after);
+        break;
+      case LOOK:
+        this.#look(a, b);
+        break;
+      case ATOMIC: {
+        const r = this.#local(2);
+        this.#emit(MARK, r);
+        const from = this.#here();
+        this.#node(a, FINAL_ANYTHING);
+        this.#emit(CUT, r);
+        this.#dropMark(from);
+        break;
+      }
+      case ANCHOR:
+        this.#emit(ANCHORS + a);
+        break;
+      case BACK:
+        this.#emit(SAME, a, b);
+        break;
+      case CALL:
+        this.#call(a);
+        break;
+      case IF_GROUP:
+      case IF_MATCH:
+        this.#condition(n, after);
+        break;
+      case KEEP:
+        this.#emit(SAVE, 0);
+        break;
+      case NEVER:
+        this.#emit(FAIL);
+        break;
+      case EMPTY:
+      default:
+        break;
+    }
+  }
+
+  /** An atomic group that is one SPAN has no ways back to drop: `from` is behind its MARK, and its CUT was just written. */
+  #dropMark(from: i32): void {
+    const code = this.#code;
+    if (code[from] !== SPAN || code.length !== ((from + 6) as i64)) {
+      return;
+    }
+    const [row, least, most] = [code[from + 1], code[from + 2], code[from + 3]];
+    code.truncate((from - 2) as i64);
+    this.#emit(SPAN, row, least, most);
+  }
+
+  /** `text` is next; or, by `behind`, it stands before (1) or doesn't (2). */
+  #text(text: string, behind: i32): void {
+    const start = this.#p.text(text);
+    const bytes = this.#textLength(text);
+    this.#cost(bytes, 32);
+    if (behind > 0) {
+      this.#emit(TEXT_BACK, start, bytes, behind - 1);
+    } else if (bytes === 1) {
+      this.#emit(BYTE, this.#p.literals[start] as i32);
+    } else {
+      this.#emit(TEXT, start, bytes);
+    }
+  }
+
+  #textLength(text: string): i32 {
+    let n: i32 = 0;
+    for (const c of text) {
+      const code = c.codePointAt(0) ?? 0;
+      n += code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
+    }
+    return n;
+  }
+
+  /** The text that `count` nodes from `first` on are; `""` where one isn't a character. */
+  #textOf(first: i32, count: i32): string {
+    let s = "";
+    for (let i: i32 = 0; i < count; i++) {
+      const n = this.#t.kids[first + i];
+      if (this.#t.kind[n] !== CHAR) {
+        return "";
+      }
+      s += String.fromCodePoint(this.#t.a[n]);
+    }
+    return s;
+  }
+
+  #sequence(first: i32, count: i32, after: First): void {
+    const t = this.#t;
+    const afters: First[] = [after];
+    for (let i = count - 1; i > 0; i--) {
+      afters.push(firstOf(t, t.kids[first + i], afters[afters.length - 1]));
+    }
+    let i: i32 = 0;
+    while (i < count) {
+      let run: i32 = 0;
+      while (i + run < count && t.kind[t.kids[first + i + run]] === CHAR) {
+        run++;
+      }
+      if (run > 1) {
+        this.#text(this.#textOf(first + i, run), 0);
+        i += run;
+        continue;
+      }
+      this.#node(t.kids[first + i], afters[count - 1 - i]);
+      i++;
+    }
+  }
+
+  /** Each alternative once, and before them a jump by the next character to those that can begin with it. */
+  #alternatives(first: i32, count: i32, after: First): void {
+    const t = this.#t;
+    const firsts: First[] = [];
+    for (let i: i32 = 0; i < count; i++) {
+      firsts.push(firstOf(t, t.kids[first + i], after));
+    }
+    // For each symbol the alternatives that are possible, as a key; equal ones are one number.
+    const numbers = new Map<string, i32>();
+    const lists: i32[][] = [];
+    const ofSymbol: i32[] = [];
+    for (let s: i64 = 0; s < 130; s++) {
+      const list: i32[] = [];
+      for (let i: i32 = 0; i < count; i++) {
+        if (firsts[i].has(s)) {
+          list.push(i);
+        }
+      }
+      const key = list.join(",");
+      let number = numbers.get(key);
+      if (number === undefined) {
+        number = lists.length as i32;
+        numbers.set(key, number);
+        lists.push(list);
+      }
+      ofSymbol.push(number);
+    }
+    const single = lists.length === 1;
+    if (!single) {
+      this.#emit(DISPATCH, this.#p.numberRow((s) => ofSymbol[s] as u8));
+    }
+    const table = this.#here();
+    if (!single) {
+      for (const _ of lists) {
+        this.#emit(-1);
+      }
+    }
+    // The ways through the alternatives, and where each names one.
+    const holes: i32[] = [];
+    const holeOf: i32[] = [];
+    for (let l: i64 = 0; l < lists.length; l++) {
+      const list = lists[l];
+      if (list.length === 0) {
+        if (single) {
+          this.#emit(FAIL);
+        }
+        continue;
+      }
+      if (!single) {
+        this.#code[table + (l as i32)] = this.#here();
+      }
+      if (list.length === 1 && !single) {
+        holes.push(table + (l as i32));
+        holeOf.push(list[0]);
+        continue;
+      }
+      for (let k: i64 = 0; k < list.length; k++) {
+        const last = k === list.length - 1;
+        // SPLIT goes on right behind it and comes back to the next one.
+        this.#emit(last ? JUMP : SPLIT, last ? 0 : this.#here() + 4);
+        if (!last) {
+          this.#emit(JUMP, 0);
+        }
+        holes.push(this.#here() - 1);
+        holeOf.push(list[k]);
+      }
+    }
+    this.#bodies(first, count, after, holes, holeOf);
+  }
+
+  #bodies(
+    first: i32,
+    count: i32,
+    after: First,
+    holes: readonly i32[],
+    holeOf: readonly i32[],
+  ): void {
+    const at: i32[] = [];
+    const ends: i32[] = [];
+    const isUsed = new Array<bool>(count as i64).fill(false);
+    for (const i of holeOf) {
+      isUsed[i] = true;
+    }
+    const before = this.#straight;
+    let longest = before;
+    for (let i: i32 = 0; i < count; i++) {
+      at.push(this.#here());
+      if (!isUsed[i]) {
+        continue;
+      }
+      this.#straight = before;
+      this.#node(this.#t.kids[first + i], after);
+      if (i < count - 1) {
+        this.#emit(JUMP, 0);
+        ends.push(this.#here() - 1);
+      }
+      longest = Math.max(longest, this.#straight) as i32;
+    }
+    this.#straight = longest;
+    for (let h: i64 = 0; h < holes.length; h++) {
+      this.#code[holes[h]] = at[holeOf[h]];
+    }
+    for (const e of ends) {
+      this.#land(e);
+    }
+  }
+
+  #group(n: i32, after: First): void {
+    const g = this.#t.b[n];
+    if (this.#t.called[g]) {
+      this.#call(g);
+      return;
+    }
+    if (this.#hasCalls) {
+      const r = this.#local(1);
+      this.#emit(NOTE, r);
+      this.#node(this.#t.a[n], after);
+      this.#emit(SAVE_BOTH, g, r);
+      return;
+    }
+    this.#emit(SAVE, 2 * g);
+    this.#node(this.#t.a[n], after);
+    this.#emit(SAVE, 2 * g + 1);
+  }
+
+  #repeat(n: i32, after: First): void {
+    const t = this.#t;
+    const [body, least, most] = [t.a[n], t.b[n], t.c[n]];
+    const lazy = t.d[n] === LAZY;
+    if (most === 0) {
+      return;
+    }
+    const set = setOf(t, body);
+    if (set !== null) {
+      this.#span(set, n, after);
+      return;
+    }
+    const own = firstOf(t, body, NOTHING);
+    const more = firstOf(t, body, own.or(after));
+    const row = this.#p.numberRow((s) => (more.has(s) ? 1 : 0) + (after.has(s) ? 2 : 0));
+    const branch = lazy ? LAZY_BRANCH : BRANCH;
+    if (most === 1) {
+      this.#emit(branch, row, 0);
+      const exit = this.#here() - 1;
+      this.#node(body, after);
+      this.#land(exit);
+      return;
+    }
+    if (most === NO_END && least <= 1) {
+      this.#loop(body, least, own.or(after), branch, row);
+      return;
+    }
+    const size = this.#sizeOf(body);
+    const times = Math.max(least, most) as i64;
+    if (size * times > WRITTEN_OUT) {
+      this.#counted(body, least, most, lazy, own.or(after));
+      return;
+    }
+    for (let i: i32 = 0; i < least; i++) {
+      this.#node(body, own.or(after));
+    }
+    if (most === NO_END) {
+      this.#loop(body, 0, own.or(after), branch, row);
+      return;
+    }
+    const exits: i32[] = [];
+    for (let i = least; i < most; i++) {
+      this.#emit(branch, row, 0);
+      exits.push(this.#here() - 1);
+      this.#node(body, own.or(after));
+    }
+    for (const e of exits) {
+      this.#land(e);
+    }
+  }
+
+  /** `x*` and, where `least` is 1, `x+`. */
+  #loop(body: i32, least: i32, after: First, branch: i32, row: i32): void {
+    let skip: i32 = -1;
+    if (least > 0) {
+      this.#emit(JUMP, 0);
+      skip = this.#here() - 1;
+    }
+    const start = this.#here();
+    this.#emit(branch, row, 0);
+    const exit = this.#here() - 1;
+    if (skip >= 0) {
+      this.#land(skip);
+    }
+    const empty = canBeEmpty(this.#t, body);
+    const r = empty ? this.#local(1) : 0;
+    if (empty) {
+      this.#emit(NOTE, r);
+    }
+    this.#node(body, after);
+    if (empty) {
+      this.#emit(IF_STILL, r, this.#here() + 5);
+    }
+    this.#emit(JUMP, start);
+    this.#land(exit);
+  }
+
+  #counted(body: i32, least: i32, most: i32, lazy: bool, after: First): void {
+    const r = this.#local(1);
+    this.#emit(ZERO, r);
+    const start = this.#here();
+    this.#emit(COUNT, r, least, most, lazy ? 1 : 0, 0);
+    const exit = this.#here() - 1;
+    // Without a most, a round that takes nothing would be followed by more of the same for ever.
+    const still = most === NO_END && canBeEmpty(this.#t, body) ? this.#local(1) : 0;
+    let leave: i32 = -1;
+    if (still > 0) {
+      this.#emit(NOTE, still);
+    }
+    this.#node(body, after);
+    if (still > 0) {
+      this.#emit(IF_STILL, still, 0);
+      leave = this.#here() - 1;
+    }
+    this.#emit(AGAIN, r, start);
+    if (leave >= 0) {
+      this.#land(leave);
+    }
+    this.#land(exit);
+  }
+
+  /** The nodes in node `n`, repeated ones each time; where they are more than WRITTEN_OUT, just some number above it. */
+  #sizeOf(n: i32): i64 {
+    const t = this.#t;
+    const [a, b, c] = [t.a[n], t.b[n], t.c[n]];
+    switch (t.kind[n]) {
+      case SEQ:
+      case ALT: {
+        let size: i64 = 1;
+        for (let i: i32 = 0; i < b && size <= WRITTEN_OUT; i++) {
+          size += this.#sizeOf(t.kids[a + i]);
+        }
+        return size;
+      }
+      case REPEAT:
+        return atMost(1 + this.#sizeOf(a) * (Math.max(b, c, 1) as i64));
+      case GROUP:
+      case ATOMIC:
+      case LOOK:
+        return atMost(1 + this.#sizeOf(a));
+      case IF_GROUP:
+      case IF_MATCH: {
+        // Conditions of a name that several groups have share what is in them: they are as many ways as can't be gone.
+        let size: i64 = t.kind[n] === IF_MATCH ? 1 + this.#sizeOf(a) : 1;
+        size += size <= WRITTEN_OUT ? this.#sizeOf(b) : 0;
+        return size <= WRITTEN_OUT ? size + this.#sizeOf(c) : size;
+      }
+      default:
+        return 1;
+    }
+  }
+
+  /** A repeated set of characters. */
+  #span(set: CharSet, n: i32, after: First): void {
+    const t = this.#t;
+    const [least, most] = [t.b[n], t.c[n]];
+    const row = this.#p.setRow(set);
+    if (t.d[n] === LAZY) {
+      this.#emit(SPAN_LAZY, row, least, most, this.#p.filterRow(after));
+      return;
+    }
+    const own = firstOf(t, t.a[n], NOTHING);
+    if (after.isFinal || own.and(after).isEmpty) {
+      this.#emit(SPAN, row, least, most);
+      return;
+    }
+    this.#emit(SPAN_BACK, row, least, most, this.#p.filterRow(after));
+  }
+
+  #look(a: i32, which: i32): void {
+    const not = which === NOT_AHEAD || which === NOT_BEHIND;
+    if (which === BEHIND || which === NOT_BEHIND) {
+      this.#behind(a, not);
+      return;
+    }
+    const one = glance(this.#t, a);
+    const set = setOf(this.#t, a);
+    if (one.exact || set !== null) {
+      this.#emit(
+        PEEK,
+        set !== null ? this.#p.setRow(set) : this.#p.filterRow(one.first),
+        not ? 1 : 0,
+      );
+      return;
+    }
+    const r = this.#local(2);
+    this.#emit(not ? NOT : MARK, r);
+    if (not) {
+      this.#emit(0);
+    }
+    const go = this.#here() - 1;
+    this.#node(a, FINAL_ANYTHING);
+    this.#emit(not ? NOT_END : LOOK_END, r);
+    if (not) {
+      this.#land(go);
+    }
+  }
+
+  /** Alternatives of a look behind are each looked for by themselves, where each has but one length. */
+  #behind(a: i32, not: bool): void {
+    const t = this.#t;
+    if (t.kind[a] !== ALT || !this.#allFixed(a)) {
+      this.#oneBehind(a, not);
+      return;
+    }
+    if (not) {
+      for (let i: i32 = 0; i < t.b[a]; i++) {
+        this.#oneBehind(t.kids[t.a[a] + i], true);
+      }
+      return;
+    }
+    const r = this.#local(2);
+    const ends: i32[] = [];
+    this.#emit(MARK, r);
+    for (let i: i32 = 0; i < t.b[a]; i++) {
+      const last = i === t.b[a] - 1;
+      if (!last) {
+        this.#emit(SPLIT, 0);
+      }
+      const other = this.#here() - 1;
+      this.#oneBehind(t.kids[t.a[a] + i], false);
+      if (!last) {
+        this.#emit(JUMP, 0);
+        ends.push(this.#here() - 1);
+        this.#land(other);
+      }
+    }
+    for (const e of ends) {
+      this.#land(e);
+    }
+    this.#emit(CUT, r);
+  }
+
+  #allFixed(list: i32): bool {
+    const t = this.#t;
+    for (let i: i32 = 0; i < t.b[list]; i++) {
+      const width = widthOf(t, t.kids[t.a[list] + i]);
+      if (width.least !== width.most) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  #oneBehind(n: i32, not: bool): void {
+    const t = this.#t;
+    const set = setOf(t, n);
+    if (set !== null) {
+      this.#emit(PEEK_BACK, this.#p.setRow(set), not ? 1 : 0);
+      return;
+    }
+    const text = t.kind[n] === SEQ ? this.#textOf(t.a[n], t.b[n]) : "";
+    if (text !== "") {
+      this.#text(text, not ? 2 : 1);
+      return;
+    }
+    if (t.kind[n] === ANCHOR && !not) {
+      this.#node(n, ANYTHING);
+      return;
+    }
+    const width: Width = widthOf(t, n);
+    const fixed = width.least === width.most;
+    const r = this.#local(2);
+    this.#emit(not ? NOT : MARK, r);
+    if (not) {
+      this.#emit(0);
+    }
+    const go = this.#here() - 1;
+    if (fixed) {
+      if (width.least > 0) {
+        this.#cost(width.least, 8);
+        this.#emit(STEP, width.least);
+      }
+      this.#node(n, FINAL_ANYTHING);
+    } else {
+      this.#cost(width.least, 8); // so many at least
+      this.#emit(LIMIT);
+      this.#emit(STEP_RANGE, width.least, width.most);
+      this.#node(n, ANYTHING);
+      this.#emit(AT_MARK, r);
+    }
+    this.#emit(not ? NOT_END : LOOK_END, r);
+    if (not) {
+      this.#land(go);
+    }
+  }
+
+  #condition(n: i32, after: First): void {
+    const t = this.#t;
+    let hole: i32 = 0;
+    if (t.kind[n] === IF_GROUP) {
+      this.#emit(IF_NO_GROUP, t.a[n], 0);
+      hole = this.#here() - 1;
+    } else {
+      const r = this.#local(2);
+      this.#emit(MARK, r, SPLIT, 0);
+      hole = this.#here() - 1;
+      this.#node(t.a[n], FINAL_ANYTHING);
+      this.#emit(CUT, r);
+    }
+    const before = this.#straight;
+    this.#node(t.b[n], after);
+    const longest = this.#straight;
+    this.#emit(JUMP, 0);
+    const end = this.#here() - 1;
+    this.#land(hole);
+    this.#straight = before;
+    this.#node(t.c[n], after);
+    this.#straight = Math.max(longest, this.#straight) as i32;
+    this.#land(end);
+  }
+}

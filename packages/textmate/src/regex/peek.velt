@@ -1,0 +1,217 @@
+// textmate (internal): which looks ahead, looks behind and edges a glance at one character settles, and what must stand before a
+// match and somewhere in its line: the tests that come before any attempt.
+
+import { CharSet } from "./char_set";
+import { firstOf } from "./first";
+import { ANYTHING, ENDING, First, firstOfSet, NOTHING, WIDE } from "./first_set";
+import {
+  AHEAD,
+  ALT,
+  ANCHOR,
+  AT_LINE_END,
+  AT_LINE_START,
+  AT_START,
+  AT_WORD_EDGE,
+  ATOMIC,
+  BEHIND,
+  CHAR,
+  GROUP,
+  LOOK,
+  NOT_AHEAD,
+  REPEAT,
+  SEQ,
+  SET,
+  Tree,
+} from "./node";
+import { widthOf } from "./width";
+
+export struct Glance {
+  /** False where one character doesn't settle it, and `first` says nothing. */
+  exact: bool;
+  first: First;
+}
+
+const NO_GLANCE: Glance = { exact: false, first: NOTHING };
+
+/** The set of a node that is one character; null where it is something else. */
+export function setOf(t: Tree, n: i32): CharSet | null {
+  if (t.kind[n] === CHAR) {
+    return CharSet.of(t.a[n], t.a[n]);
+  }
+  return t.kind[n] === SET ? t.sets[t.a[n]] : null;
+}
+
+/** What the next character is, exactly where node `n` matches: a set, `$`, or some of them as alternatives. */
+export function glance(t: Tree, n: i32): Glance {
+  const set = setOf(t, n);
+  if (set !== null) {
+    const r = set.ranges;
+    const last = r.length - 2;
+    const isWhole = last >= 0 && r[last] <= 0x80 && r[last + 1] >= 0x10ffff;
+    const first = firstOfSet(set);
+    return { exact: isWhole || (first.more & WIDE) === 0, first };
+  }
+  if (t.kind[n] === ANCHOR && t.a[n] === AT_LINE_END) {
+    return { exact: true, first: { low: 0x400, high: 0, more: ENDING } };
+  }
+  if (t.kind[n] !== ALT) {
+    return NO_GLANCE;
+  }
+  let all = NOTHING;
+  for (let i: i32 = 0; i < t.b[n]; i++) {
+    const one = glance(t, t.kids[t.a[n] + i]);
+    if (!one.exact) {
+      return NO_GLANCE;
+    }
+    all = all.or(one.first);
+  }
+  return { exact: true, first: all };
+}
+
+/** All but `first`; it may say yes to a character past ASCII that isn't. */
+function allBut(first: First): First {
+  return ANYTHING.minus(first).and({
+    low: ANYTHING.low,
+    high: ANYTHING.high,
+    more: WIDE | ((first.more & ENDING) !== 0 ? 0 : ENDING),
+  });
+}
+
+const START_OR_NEWLINE: First = { low: 0x400, high: 0, more: ENDING };
+const ONLY_START: First = { low: 0, high: 0, more: ENDING };
+/** `0-9`, `A-Z`, `a-z` and `_`. */
+const WORD: First = { low: 0x03ff000000000000, high: 0x07fffffe87fffffe, more: 0 };
+
+/**
+ * What the character before can be where node `n` is to match with `after` behind it. `ENDING` stands for the start of the text,
+ * before which there is none.
+ */
+export function beforeOf(t: Tree, n: i32, after: First): First {
+  const [a, b] = [t.a[n], t.b[n]];
+  switch (t.kind[n]) {
+    case SEQ: {
+      let before = ANYTHING;
+      const firsts: First[] = [];
+      let next = after;
+      for (let i = b - 1; i >= 0; i--) {
+        firsts.push(next);
+        next = firstOf(t, t.kids[a + i], next);
+      }
+      for (let i: i32 = 0; i < b; i++) {
+        const kid = t.kids[a + i];
+        before = before.and(beforeOf(t, kid, firsts[b - 1 - i]));
+        if (widthOf(t, kid).most > 0) {
+          break;
+        }
+      }
+      return before;
+    }
+    case ALT: {
+      let before = NOTHING;
+      for (let i: i32 = 0; i < b; i++) {
+        before = before.or(beforeOf(t, t.kids[a + i], after));
+      }
+      return before;
+    }
+    case GROUP:
+    case ATOMIC:
+      return beforeOf(t, a, after);
+    case REPEAT:
+      return b > 0 ? beforeOf(t, a, ANYTHING) : ANYTHING;
+    case LOOK:
+      return beforeLook(t, a, b);
+    case ANCHOR:
+      if (a === AT_LINE_START) {
+        return START_OR_NEWLINE;
+      }
+      if (a === AT_START) {
+        return ONLY_START;
+      }
+      // Where a letter follows, there is an edge only after what is no letter.
+      return a === AT_WORD_EDGE && after.minus(WORD).isEmpty ? allBut(WORD) : ANYTHING;
+    default:
+      return ANYTHING;
+  }
+}
+
+function beforeLook(t: Tree, a: i32, which: i32): First {
+  if (which === AHEAD) {
+    return beforeOf(t, a, ANYTHING);
+  }
+  if (which === NOT_AHEAD) {
+    return ANYTHING;
+  }
+  const alternatives: i32[] = [];
+  if (t.kind[a] === ALT) {
+    for (let i: i32 = 0; i < t.b[a]; i++) {
+      alternatives.push(t.kids[t.a[a] + i]);
+    }
+  } else {
+    alternatives.push(a);
+  }
+  let first = which === BEHIND ? NOTHING : ANYTHING;
+  for (const n of alternatives) {
+    if (which === BEHIND) {
+      first = first.or(lastOf(t, n));
+    } else if (glance(t, n).exact && t.kind[n] !== ANCHOR) {
+      first = first.and(allBut(glance(t, n).first));
+    } else if (t.kind[n] === ANCHOR && t.a[n] === AT_LINE_START) {
+      first = first.and(allBut(START_OR_NEWLINE));
+    }
+  }
+  return first;
+}
+
+/** What the last character of a match of node `n` can be; the start of the text where that is nothing. */
+function lastOf(t: Tree, n: i32): First {
+  switch (t.kind[n]) {
+    case CHAR:
+    case SET:
+      return firstOfSet(setOf(t, n) ?? new CharSet());
+    case SEQ: {
+      const last = t.kids[t.a[n] + t.b[n] - 1];
+      return widthOf(t, last).least > 0 ? lastOf(t, last) : ANYTHING;
+    }
+    case GROUP:
+    case ATOMIC:
+      return lastOf(t, t.a[n]);
+    case ANCHOR:
+      return t.a[n] === AT_LINE_START
+        ? START_OR_NEWLINE
+        : t.a[n] === AT_START ? ONLY_START : ANYTHING;
+    default:
+      return ANYTHING;
+  }
+}
+
+/** The characters of ASCII that are in every match of node `n`, or around it: a line without them has none. */
+export function neededBy(t: Tree, n: i32): First {
+  const [a, b] = [t.a[n], t.b[n]];
+  switch (t.kind[n]) {
+    case CHAR:
+      return a < 128 ? firstOfSet(CharSet.of(a, a)) : NOTHING;
+    case SEQ: {
+      let all = NOTHING;
+      for (let i: i32 = 0; i < b; i++) {
+        all = all.or(neededBy(t, t.kids[a + i]));
+      }
+      return all;
+    }
+    case ALT: {
+      let all = neededBy(t, t.kids[a]);
+      for (let i: i32 = 1; i < b; i++) {
+        all = all.and(neededBy(t, t.kids[a + i]));
+      }
+      return all;
+    }
+    case GROUP:
+    case ATOMIC:
+      return neededBy(t, a);
+    case REPEAT:
+      return b > 0 ? neededBy(t, a) : NOTHING;
+    case LOOK:
+      return b === AHEAD || b === BEHIND ? neededBy(t, a) : NOTHING;
+    default:
+      return NOTHING;
+  }
+}

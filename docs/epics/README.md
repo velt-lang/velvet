@@ -24,6 +24,7 @@ How the work is split. Contracts: `docs/contracts/README.md`. Rules for agents: 
 | E15 | Packaging | `scripts/package`, `apps/*/app.txt` | E12 | 4 |
 | E20 | Tools to look into a running scene | `packages/devtools` | E8, E17, E19's `Part` | 4 |
 | E24 | iPhone, iPad, then Android (a plan) | `native/ios` folders | Velt's targets for them | later |
+| E25 | Code editor | `packages/textmate`; its other parts follow | E7, E9 | 4 |
 | E26 | Levels as data files (a plan) | `packages/levels` | E17, E19 | later |
 
 The goal (2026-12-22): the best GUI framework for Velt, for UIs and 3D games, with best-class

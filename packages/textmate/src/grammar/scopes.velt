@@ -1,0 +1,237 @@
+// textmate (internal): `Scopes`, the stacks of scopes that a grammar has met: a row for each, which names the one below it and
+// the scope on top. Equal stacks are one row.
+
+import { NO_STYLE, Style } from "../theme/trie";
+import { Theme } from "../theme/theme";
+import {
+  BALANCED,
+  withBackground,
+  withFontStyle,
+  withForeground,
+  withKind,
+  withLanguage,
+} from "./metadata";
+import { GrammarOptions } from "./options";
+import { RowIndex } from "./row_index";
+import { kindOfScope, languageOfScope, NO_KIND } from "./scope_kinds";
+import { parseSelectors, Selector } from "./selector";
+
+/** So many of the innermost scopes a theme and a selector ask, and the outermost one: all of them in any text that is one. */
+const NEAR: i64 = 500;
+/** Rows, and letters in all names, at most: 200 MB or so each. */
+const MOST_ROWS: i32 = 5_000_000;
+const MOST_LETTERS: i64 = 100_000_000;
+
+/** No stack: below the outermost scope. */
+export const NO_SCOPE: i32 = -1;
+
+export class Scopes {
+  /** Two numbers for each row: the row below, and the name. */
+  readonly #index = new RowIndex(2);
+  readonly #names: string[] = [];
+  readonly #nameIds = new Map<string, i32>();
+  // By name:
+  readonly #kinds: i32[] = [];
+  readonly #languages: i32[] = [];
+  // By row:
+  /** What the scopes say together. */
+  readonly #metadata: i32[] = [];
+  /** The same with what the options say of the whole stack: what tokens carry. */
+  readonly emitted: i32[] = [];
+  /** Which of the grammar's injections apply, a number that the grammar gives; -1 until it has looked. */
+  readonly injections: i32[] = [];
+  /** The metadata of text outside all scopes. */
+  outside: i32 = 0;
+  /** What the rows have cost that were made since the tokenizer has set it to 0, in steps of the matcher. */
+  work: i64 = 0;
+  #letters: i64 = 0;
+  readonly #language: i32;
+  readonly #embedded: ReadonlyMap<string, i32>;
+  readonly #kindSelectors: Selector[] = [];
+  readonly #kindsOfSelectors: i32[] = [];
+  readonly #balanced: Selector[] = [];
+  readonly #unbalanced: Selector[] = [];
+  #isBalancedAnywhere: bool = false;
+  #theme: Theme;
+
+  constructor(options: GrammarOptions, theme: Theme) {
+    this.#language = options.language ?? 0;
+    this.#embedded = options.embedded ?? new Map<string, i32>();
+    this.#theme = theme;
+    for (const [text, kind] of options.kinds ?? new Map<string, i32>()) {
+      for (const s of parseSelectors(text)) {
+        this.#kindSelectors.push(s);
+        this.#kindsOfSelectors.push(kind);
+      }
+    }
+    for (const text of options.balanced ?? []) {
+      if (text === "*") {
+        this.#isBalancedAnywhere = true;
+      } else {
+        this.#balanced.push(...parseSelectors(text));
+      }
+    }
+    for (const text of options.unbalanced ?? []) {
+      this.#unbalanced.push(...parseSelectors(text));
+    }
+    this.setTheme(theme);
+  }
+
+  /** Gives all rows the colours of `theme`; they stay what they are. */
+  setTheme(theme: Theme): void {
+    this.#theme = theme;
+    const d = theme.defaults;
+    this.outside = withBackground(
+      withForeground(withFontStyle(withLanguage(0, this.#language), d.fontStyle), d.foreground),
+      d.background,
+    );
+    // A row is made after the one below it.
+    for (let row: i32 = 0; row < this.#metadata.length; row++) {
+      this.#paint(row);
+    }
+  }
+
+  nameId(name: string): i32 {
+    const known = this.#nameIds.get(name);
+    if (known !== undefined) {
+      return known;
+    }
+    const id = this.#names.length as i32;
+    this.#nameIds.set(name, id);
+    this.#letters += name.length;
+    this.#names.push(name);
+    this.#kinds.push(kindOfScope(name));
+    this.#languages.push(languageOfScope(name, this.#embedded));
+    return id;
+  }
+
+  /** There is no room for more of them. */
+  get isFull(): bool {
+    return this.#index.count > MOST_ROWS || this.#letters > MOST_LETTERS;
+  }
+
+  /** The stack `below` with the scope `name` on it. */
+  push(below: i32, name: i32): i32 {
+    const cells = this.#index.cells;
+    cells.push(below, name);
+    const row = this.#index.intern();
+    if (row === this.#metadata.length) {
+      this.#metadata.push(0);
+      this.emitted.push(0);
+      this.injections.push(-1);
+      this.work += 4;
+      this.#paint(row);
+    }
+    return row;
+  }
+
+  below(row: i32): i32 {
+    return this.#index.cells[2 * row];
+  }
+
+  name(row: i32): string {
+    return this.#names[this.#index.cells[2 * row + 1]];
+  }
+
+  /** The names, the outermost first. */
+  namesOf(row: i32): string[] {
+    const all: string[] = [];
+    for (let r = row; r !== NO_SCOPE; r = this.below(r)) {
+      all.push(this.name(r));
+    }
+    all.reverse();
+    return all;
+  }
+
+  /** Those that a selector is asked with: the outermost one and the NEAR innermost. */
+  namesNear(row: i32): string[] {
+    const all: string[] = [];
+    let r = row;
+    while (r !== NO_SCOPE && all.length < NEAR) {
+      all.push(this.name(r));
+      r = this.below(r);
+    }
+    if (r !== NO_SCOPE) {
+      // The first row is that of the grammar's own scope, which all others are inside.
+      all.push(this.name(0));
+    }
+    all.reverse();
+    this.work += (all.length >> 3) as i64;
+    return all;
+  }
+
+  /** `work` that was done with names, in names that were compared. */
+  addWork(work: i64): void {
+    this.work += work >> 3;
+  }
+
+  #paint(row: i32): void {
+    const below = this.below(row);
+    const name = this.#index.cells[2 * row + 1];
+    let metadata = below === NO_SCOPE ? this.outside : this.#metadata[below];
+    if (this.#languages[name] !== 0) {
+      metadata = withLanguage(metadata, this.#languages[name]);
+    }
+    if (this.#kinds[name] !== NO_KIND) {
+      metadata = withKind(metadata, this.#kinds[name]);
+    }
+    metadata = painted(metadata, this.#styleOf(row));
+    this.#metadata[row] = metadata;
+    this.emitted[row] = this.#withOptions(row, metadata);
+  }
+
+  #styleOf(row: i32): Style {
+    let at: i64 = 0;
+    let around = this.below(row);
+    let looked: i64 = 0;
+    const style = this.#theme.styleOf(this.name(row), (i) => {
+      if (i >= NEAR) {
+        return null;
+      }
+      looked++;
+      while (at < i && around !== NO_SCOPE) {
+        around = this.below(around);
+        at++;
+      }
+      if (i < at) {
+        // Each rule begins again with the innermost scope.
+        at = 0;
+        around = this.below(row);
+        while (at < i && around !== NO_SCOPE) {
+          around = this.below(around);
+          at++;
+        }
+      }
+      return around === NO_SCOPE ? null : this.name(around);
+    });
+    this.work += looked >> 2;
+    return style;
+  }
+
+  #withOptions(row: i32, metadata: i32): i32 {
+    const asksNames =
+      this.#kindSelectors.length + this.#balanced.length + this.#unbalanced.length > 0;
+    const names = asksNames ? this.namesNear(row) : [];
+    let m = metadata;
+    for (let i: i64 = 0; i < this.#kindSelectors.length; i++) {
+      if (this.#kindSelectors[i].matches(names)) {
+        m = withKind(m, this.#kindsOfSelectors[i]);
+      }
+    }
+    const isBalanced =
+      !this.#unbalanced.some((s) => s.matches(names)) &&
+      (this.#isBalancedAnywhere || this.#balanced.some((s) => s.matches(names)));
+    return isBalanced ? m | BALANCED : m;
+  }
+}
+
+function painted(metadata: i32, style: Style): i32 {
+  let m = metadata;
+  if (style.fontStyle !== NO_STYLE) {
+    m = withFontStyle(m, style.fontStyle);
+  }
+  if (style.foreground !== 0) {
+    m = withForeground(m, style.foreground);
+  }
+  return style.background !== 0 ? withBackground(m, style.background) : m;
+}

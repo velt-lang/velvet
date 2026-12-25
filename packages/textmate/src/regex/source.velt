@@ -1,0 +1,185 @@
+// textmate (internal): `Source`, a pattern as it is read character by character, and the characters that escapes stand for.
+
+import { Effort } from "./effort";
+import { RegexError } from "./error";
+
+/** What `Source.peek` gives at the end. */
+export const NO_CHAR: i32 = -1;
+
+/** The largest number in decimal: so often something may be repeated. */
+export const MOST_TIMES: i64 = 100_000;
+
+export const BACKSLASH: i32 = 0x5c;
+
+export class Source {
+  readonly #chars: i32[] = [];
+  at: i64 = 0;
+
+  readonly effort: Effort;
+
+  constructor(pattern: string, effort: Effort) {
+    this.effort = effort;
+    for (const c of pattern) {
+      this.#chars.push((c.codePointAt(0) ?? 0) as i32);
+    }
+  }
+
+  get done(): bool {
+    return this.at >= this.#chars.length;
+  }
+
+  peek(ahead: i64 = 0): i32 {
+    const i = this.at + ahead;
+    return i < this.#chars.length ? this.#chars[i] : NO_CHAR;
+  }
+
+  next(): i32 {
+    if (this.done) {
+      throw new RegexError("the pattern ends too soon", this.at);
+    }
+    this.at++;
+    return this.#chars[this.at - 1];
+  }
+
+  /** Takes `c` if it is next. */
+  take(c: i32): bool {
+    if (this.peek() !== c) {
+      return false;
+    }
+    this.at++;
+    return true;
+  }
+
+  text(from: i64, to: i64): string {
+    let s = "";
+    for (let i = from; i < to; i++) {
+      s += String.fromCodePoint(this.#chars[i]);
+    }
+    return s;
+  }
+
+  fail(message: string): never {
+    throw new RegexError(message, this.at);
+  }
+
+  /** A number in decimal; -1 where there is no digit. */
+  decimal(): i32 {
+    const start = this.at;
+    let n: i64 = 0;
+    while (this.peek() >= 0x30 && this.peek() <= 0x39) {
+      n = n * 10 + ((this.next() - 0x30) as i64);
+      if (n > MOST_TIMES) {
+        this.fail("a number is too large");
+      }
+    }
+    return this.at === start ? -1 : n as i32;
+  }
+
+  /** At most `most` digits of base `base`; 0 where there is none. */
+  digits(base: i32, most: i64): i32 {
+    let n: i64 = 0;
+    for (let i: i64 = 0; i < most; i++) {
+      const d = digitOf(this.peek());
+      if (d < 0 || d >= base) {
+        break;
+      }
+      n = n * (base as i64) + (d as i64);
+      this.at++;
+    }
+    if (n > 0x10ffff) {
+      this.fail("there is no such character");
+    }
+    return n as i32;
+  }
+
+  /**
+   * The bytes that `\xHH` and `\ooo` stand for, of which the first was read: past ASCII they are the UTF-8 of one character, one
+   * escape for each byte.
+   */
+  crude(first: i32): i32 {
+    if (first < 0x80) {
+      return first;
+    }
+    const more: i32 = first >= 0xf0 ? 3 : first >= 0xe0 ? 2 : first >= 0xc0 ? 1 : -1;
+    if (more < 0) {
+      this.fail("too short a multibyte string");
+    }
+    let c = first & (0x3f >> more);
+    for (let i: i32 = 0; i < more; i++) {
+      if (this.peek() !== BACKSLASH || this.peek(1) !== 0x78) {
+        this.fail("too short a multibyte string");
+      }
+      this.at += 2;
+      c = c << 6 | this.digits(16, 2) & 0x3f;
+    }
+    if (c > 0x10ffff) {
+      this.fail("there is no such character");
+    }
+    return c;
+  }
+
+  /** What an escape stands for that has no meaning of its own: `c` was read, after the backslash. */
+  escaped(c: i32): i32 {
+    switch (c) {
+      case 0x6e:
+        // n
+        return 0x0a;
+      case 0x74:
+        // t
+        return 0x09;
+      case 0x72:
+        // r
+        return 0x0d;
+      case 0x66:
+        // f
+        return 0x0c;
+      case 0x61:
+        // a
+        return 0x07;
+      case 0x62:
+        // b, in a class
+        return 0x08;
+      case 0x65:
+        // e
+        return 0x1b;
+      case 0x76:
+        // v
+        return 0x0b;
+      case 0x63:
+        // c
+        return this.#control();
+      case 0x43:
+        // C-
+        if (!this.take(0x2d)) {
+          this.fail("\\C goes on with -");
+        }
+        return this.#control();
+      case 0x4d: {
+        // M-
+        if (!this.take(0x2d)) {
+          this.fail("\\M goes on with -");
+        }
+        const of = this.next();
+        return (of === BACKSLASH ? this.escaped(this.next()) : of) & 0xff | 0x80;
+      }
+      default:
+        return c;
+    }
+  }
+
+  #control(): i32 {
+    const c = this.next();
+    if (c === 0x3f) {
+      return 0x7f;
+    }
+    return (c === BACKSLASH ? this.escaped(this.next()) : c) & 0x9f;
+  }
+}
+
+function digitOf(c: i32): i32 {
+  if (c >= 0x30 && c <= 0x39) {
+    return c - 0x30;
+  }
+  const low = c | 0x20;
+  return low >= 0x61 && low <= 0x66 ? low - 0x61 + 10 : -1;
+}
