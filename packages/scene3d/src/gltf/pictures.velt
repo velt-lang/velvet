@@ -1,0 +1,180 @@
+// scene3d (internal): a glTF file's images as they are in the program's memory: which there are, and their pixels.
+
+import { decode, decodeAside, Decoded, sizeOf } from "velvet-media";
+import { Want } from "./filled";
+import { Doc } from "./format";
+import { most, Numbers, pick } from "./numbers";
+
+/**
+ * What is wrong is given as text. (Whatever a promise brings from another thread must not have an `any` in it, as an
+ * `Error` and `Images` have: no handler of the program could change a variable around it then, docs/velt-gaps.md.)
+ */
+async function aside(file: readonly u8[]): Promise<Decoded | string> {
+  try {
+    return await decodeAside(file);
+  } catch (e) {
+    return (e as Error).message;
+  }
+}
+
+export type Size = { readonly width: i64; readonly height: i64 };
+
+/**
+ * The images of a file that are shown. How large they are is known, and that all together aren't too much, before
+ * the first is decoded. Those with the same bytes are one.
+ */
+export class Images {
+  /** What it reads them from, until `leaveFile`. */
+  #from: { readonly doc: Doc; readonly numbers: Numbers } | null;
+  /** Each image that is shown, and the first one with the same bytes. */
+  readonly #first: Map<i64, i64> = new Map<i64, i64>();
+  /** Of those first ones: the size they say they have, and the pixels once they are decoded. */
+  readonly #sizes: Map<i64, Size> = new Map<i64, Size>();
+  readonly #pixels: Map<i64, Decoded> = new Map<i64, Decoded>();
+
+  constructor(doc: Doc, numbers: Numbers, shown: readonly Want[]) {
+    this.#from = { doc, numbers };
+    const byBytes = new Map<string, i64>();
+    let total: i64 = 0;
+    for (const { image: i } of shown) {
+      if (this.#first.has(i)) {
+        continue;
+      }
+      const key = sourceOf(doc, i);
+      const first = byBytes.get(key);
+      this.#first.set(i, first ?? i);
+      if (first !== undefined) {
+        continue;
+      }
+      byBytes.set(key, i);
+      try {
+        const { width, height } = sizeOf(imageFile(doc, numbers, i, "a texture"));
+        // (Each side is below 2 to the 32nd: one that alone is too many is enough.)
+        const size = width > most.pixels || height > most.pixels ? most.pixels + 1 : width * height;
+        this.#sizes.set(i, { width, height });
+        if (size <= most.pixels && (width > SIDE || height > SIDE)) {
+          const is = `${width}x${height}`;
+          throw new Error(`it is ${is} pixels, and no more than ${SIDE} along a side can be shown`);
+        }
+        total += size;
+      } catch (e) {
+        throw named(e as Error, i);
+      }
+      if (total > most.pixels) {
+        throw new Error(
+          `gltf: images[${i}]: with it the file's images have more than ${most.pixels} pixels`,
+        );
+      }
+    }
+  }
+
+  /** The first image with the bytes of image `i`. */
+  first(i: i64): i64 {
+    return this.#first.get(i) ?? i;
+  }
+
+  /** How large image `i`, a `first`, says it is; null when it isn't one of these. */
+  sizeOf(i: i64): Size | null {
+    return this.#sizes.get(i) ?? null;
+  }
+
+  /** The pixels of image `i`, a `first`, are not needed any more. */
+  leave(i: i64): void {
+    this.#pixels.delete(i);
+  }
+
+  /** Bytes of pixels it has. */
+  get kept(): i64 {
+    let sum: i64 = 0;
+    for (const p of this.#pixels.values()) {
+      sum += p.pixels.length as i64;
+    }
+    return sum;
+  }
+
+  /** Lets go of the file, once all that will be asked for is decoded. */
+  leaveFile(): void {
+    this.#from = null;
+  }
+
+  #file(i: i64, where: string): readonly u8[] {
+    const from = this.#from;
+    if (from === null) {
+      throw new Error(`gltf: images[${i}] was let go of`);
+    }
+    return imageFile(from.doc, from.numbers, i, where);
+  }
+
+  /** Decodes them all, beside the thread and each other. */
+  async decodeAside(): Promise<void> {
+    const all = [...this.#sizes.keys()];
+    const files = all.map((i) => this.#file(i, "a texture"));
+    const made = await Promise.all(files.map((f) => aside(f)));
+    for (const [k, i] of all.entries()) {
+      const one = made[k];
+      try {
+        if (typeof one === "string") {
+          throw new Error(one as string);
+        }
+        this.#pixels.set(i, this.#honest(i, one as Decoded));
+      } catch (e) {
+        throw named(e as Error, i);
+      }
+    }
+  }
+
+  /** The pixels of image `i`, a `first`. */
+  get(i: i64, where: string): Decoded {
+    const have = this.#pixels.get(i);
+    if (have !== undefined) {
+      return have;
+    }
+    try {
+      const made = this.#honest(i, decode(this.#file(i, where)));
+      this.#pixels.set(i, made);
+      return made;
+    } catch (e) {
+      throw named(e as Error, i);
+    }
+  }
+
+  /** `made`, when it is as large as the file said. */
+  #honest(i: i64, made: Decoded): Decoded {
+    const said = this.#sizes.get(i);
+    if (said === undefined || made.width !== said.width || made.height !== said.height) {
+      throw new Error("the image has another size than its file says");
+    }
+    return made;
+  }
+}
+
+/** The same for images with the same bytes. */
+function sourceOf(doc: Doc, i: i64): string {
+  const { uri, bufferView } = pick(doc.images, i, "a texture", "image");
+  if (uri !== undefined || bufferView === undefined) {
+    return `${uri}`;
+  }
+  const v = pick(doc.bufferViews, bufferView, `images[${i}]`, "bufferView");
+  return `${v.buffer} ${v.byteOffset ?? 0} ${v.byteLength}`;
+}
+
+/** Pixels along a side that every GPU takes (WebGPU's own limit). */
+const SIDE: i64 = 8192;
+
+function named(e: Error, i: i64): Error {
+  return e.message.startsWith("gltf: ") ? e : new Error(`gltf: images[${i}]: ${e.message}`);
+}
+
+/** The bytes of image `i`, a PNG or JPEG file. */
+function imageFile(doc: Doc, numbers: Numbers, i: i64, where: string): readonly u8[] {
+  const { uri, bufferView } = pick(doc.images, i, where, "image");
+  const at = `images[${i}]`;
+  if (uri !== undefined) {
+    return numbers.file(uri, at);
+  }
+  if (bufferView === undefined) {
+    throw new Error(`gltf: ${at} has neither a uri nor a bufferView`);
+  }
+  const { bytes, start, length } = numbers.piece(bufferView, at);
+  return bytes.slice(start, start + length);
+}
