@@ -11,15 +11,18 @@ root=$(cd "$(dirname "$0")/.." && pwd); cd "$root"
 app=$1
 case "$(uname -s)" in
   Linux) system=linux work=/tmp/velvet-package exe= ;;
+  # The system's linker, as Velt's own can't link a large program for a Mac yet (velt #4905).
+  Darwin) system=mac work=/tmp/velvet-package exe= VELVET_PACKAGE_LINKER=${VELVET_PACKAGE_LINKER:-system}
+    export MACOSX_DEPLOYMENT_TARGET=11.0 ;;
   MINGW*|MSYS*) system=win work=/c/velvet-package exe=.exe ;; # (Git Bash's /tmp is in the user's own folder)
-  *) echo "package: not on this system yet; for a Mac there is scripts/app.sh" >&2; exit 1 ;;
+  *) echo "package: not on this system yet" >&2; exit 1 ;;
 esac
 # What the app says of itself: a line of app.txt, a text of package.velt.
 says() { sed -n "s/^$1: *//p" "apps/$app/app.txt"; }
 named() { sed -n "s/^  $1: \"\(.*\)\",\$/\1/p" "apps/$app/package.velt" | head -n 1; }
 name=$(named name) version=$(named version) about=$(named description)
-title=$(says title) category=$(says category) opens=$(says opens)
-for it in name version about title category; do
+title=$(says title) id=$(says id) category=$(says category) opens=$(says opens)
+for it in name version about title id category; do
   [ -n "${!it}" ] || { echo "package: apps/$app doesn't say its $it (app.txt, package.velt)" >&2; exit 1; }
 done
 [ -z "$(git status --porcelain)" ] || echo "package: what isn't committed doesn't go along"
@@ -44,5 +47,5 @@ built=$work/$name$exe
 
 out=$root/target/package
 mkdir -p "$out"
-export root source built out app name version about title category opens
+export root source built out app name version about title id category opens
 "scripts/package/$system.sh"

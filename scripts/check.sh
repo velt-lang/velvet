@@ -36,6 +36,7 @@ step "what breaks tell" scripts/mutate-test.sh
 step "what doesn't build" scripts/dev-test.sh
 if [ "$(uname -s)" = Linux ]; then step "what isn't packed" scripts/package-test.sh; fi
 step "what is packed for Windows" scripts/package-windows-test.sh
+step "what is packed for a Mac" scripts/package-mac-test.sh
 step tests scripts/dev.sh test
 step builds scripts/dev.sh build hello bench gallery
 step "the gallery tuned" scripts/tune.sh test
