@@ -1,6 +1,6 @@
 // plants: `Forest`, many trees in a world: near ones with all their twigs, far ones as cards, and only a few grown for all of them.
 
-import { gpuGeneration } from "velvet-gpu";
+import { gpuGeneration, gpuLost } from "velvet-gpu";
 import { Vec3, vec3 } from "velvet-math";
 import { Object3D, World } from "velvet-scene3d";
 import { Cells } from "./cells";
@@ -21,13 +21,19 @@ export type ForestOptions = {
    * anew in each picture; or "none". Cards for far trees throw none.
    */
   shadows?: "still" | "moving" | "none";
-  /** Up to so many metres a tree 10 m high has all its twigs (35), and up to so many it is a tree and no card (140). */
+  /**
+   * Up to so many metres a tree 10 m high has all its twigs (35), and up to so many it is a tree and no card (140; `Infinity`:
+   * always, and then all trees are looked at).
+   */
   near?: f64;
   middle?: f64;
 };
 
 export type PlantOptions = {
-  /** How many times as large as it grew. */
+  /**
+   * How many times as large as it grew. A single giant costs all: from as far as it is a tree and no card, the forest looks at
+   * everybody around the eye, also after it was felled.
+   */
   size?: f64;
   /** Around its trunk, in radians. */
   turn?: f64;
@@ -89,15 +95,19 @@ export class Forest {
     }
     this.world = world;
     this.#kinds = [...kinds];
-    this.#near = options.near ?? 35.0;
-    this.#middle = Math.max(options.middle ?? 140.0, this.#near);
+    const [near, middle] = [options.near ?? 35.0, options.middle ?? 140.0];
+    if (!(near >= 0.0 && middle > 0.0)) {
+      throw new RangeError(`plants: near is ${near} and middle ${middle}, not metres above 0`);
+    }
+    this.#near = near;
+    this.#middle = Math.max(middle, near);
     this.#windy = wind !== undefined;
     const shadows = options.shadows ?? "still";
     const still = this.#windy && shadows === "still";
     this.#stage = new Stage(world, still, shadows !== "none" && !still);
     this.#species = kinds.map((k) => new Species(k, forms, options.seed ?? 1, wind));
     for (const s of this.#species) {
-      const _ = s.draw();
+      s.draw();
     }
   }
 
@@ -148,6 +158,12 @@ export class Forest {
       throw new RangeError(`plants: form is ${form}, not from 0 to ${forms - 1}`);
     }
     const planted = this.#species[species];
+    const [size, turn] = [options.size ?? 1.0, options.turn ?? 0.0];
+    if (!(size > 0.0 && size < 1.0e6 && Number.isFinite(turn) && position.isFinite())) {
+      throw new RangeError(
+        `plants: a tree of size ${size}, turned by ${turn}, at ${position.x}, ${position.y}, ${position.z}`,
+      );
+    }
     let index = this.#free.pop() ?? -1;
     if (index < 0) {
       index = this.#trees.length as i32;
@@ -159,8 +175,8 @@ export class Forest {
     t.species = planted;
     t.forms = planted.forms[form];
     t.position = position;
-    t.size = options.size ?? 1.0;
-    t.turn = options.turn ?? 0.0;
+    t.size = size;
+    t.turn = turn;
     t.look = -1;
     this.#largest = Math.max(this.#largest, t.scale);
     this.#cells.add(index, position.x, position.z);
@@ -211,10 +227,15 @@ export class Forest {
    */
   update(eye: Vec3, seconds: f64): void {
     this.#walked = 0;
-    if (this.#gone) {
+    // (Without a graphics card nothing can be made: all goes on with the next one.)
+    if (this.#gone || gpuLost()) {
       return;
     }
     this.#checkDevice();
+    for (const s of this.#species) {
+      // (Only if there is no card, and none on its way.)
+      s.draw();
+    }
     // (Who has changed may have come nearer or gone since.)
     this.#again = this.#stage.fade(seconds) || this.#again;
     this.#rest(seconds);
@@ -227,13 +248,17 @@ export class Forest {
     }
   }
 
-  /** Until all that is seen from `eye` is there as it should be, or it is disposed: for a loading screen, or after a jump. */
+  /**
+   * Until all that is seen from `eye` is there as it should be, or it is disposed, or the graphics card is lost: for a loading
+   * screen, or after a jump.
+   */
   async ready(eye: Vec3): Promise<void> {
-    while (!this.#gone) {
+    while (!this.#gone && !gpuLost()) {
       this.#checkDevice();
       const pending: Promise<void>[] = [];
       for (const s of this.#species) {
-        const drawing = s.draw();
+        s.draw();
+        const drawing = s.drawing;
         if (drawing !== null) {
           pending.push(drawing);
         }
@@ -335,7 +360,7 @@ export class Forest {
     }
     for (const s of this.#species) {
       s.lost();
-      const _ = s.draw();
+      s.draw();
     }
     this.#again = true;
   }
@@ -402,12 +427,12 @@ export class Forest {
     // The middle one throws the shadow.
     const lent = !this.#stage.still || middle.ready;
     if (!lent) {
-      const _ = middle.grow();
+      middle.grow();
     }
     if (form.ready && lent) {
       return want;
     }
-    const _ = form.grow();
+    form.grow();
     return want === 0 && t.level === FAR && middle.ready ? 1 : t.level;
   }
 
@@ -416,7 +441,7 @@ export class Forest {
     for (const s of this.#species) {
       for (const all of s.forms) {
         for (const form of all) {
-          form.idle = form.users > 0 ? 0.0 : form.idle + seconds;
+          form.idle = form.users > 0 || form.busy ? 0.0 : form.idle + seconds;
           if (form.idle > REST) {
             form.forget();
           }
