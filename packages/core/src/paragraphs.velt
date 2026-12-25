@@ -1,0 +1,144 @@
+// core (internal): what a reader is told of the paragraphs of a field: their letters, words, lines and where those are. And
+// `Paragraphs`, which knows of each what was told last: a field may have thousands, and most stay as they are.
+
+import { after, Heard, isLater } from "velvet-a11y";
+import { NONE } from "velvet-layout";
+import { Breaks, TextLayout } from "velvet-text";
+import { elements } from "./element";
+import { Field } from "./field";
+
+/** Fills in what paragraph `row` of `field` says beside its role. `text`: what is shown of it, a password's dots. */
+export function fillParagraph(field: Field, row: i64, text: string, into: Heard): void {
+  into.text = text;
+  const [breaks, end] = [new Breaks(text), text.length as i32];
+  for (let i: i32 = 0; i < end; i = breaks.nextGrapheme(i)) {
+    into.letters.push(i);
+  }
+  if (field.secret && end > 0) {
+    // All of it is one: where they begin says where the spaces are.
+    into.words.push(0);
+  }
+  for (let i = breaks.nextWordStart(-1); i < end; i = breaks.nextWordStart(i)) {
+    into.words.push(i);
+  }
+  const inside = field.inside;
+  if (inside === null || !elements.alive(inside)) {
+    return;
+  }
+  const t = elements.tree;
+  into.x = t.x[inside.id];
+  into.y = t.y[inside.id] + field.topOf(row);
+  into.width = t.width[inside.id];
+  into.height = field.highOf(row);
+  const l = field.linesOf(row);
+  if (l === null) {
+    // Nobody saw it so far: to the reader it is one line.
+    return;
+  }
+  for (const r of l.rows) {
+    into.lines.push(r.start);
+    into.tops.push(r.top, r.height);
+  }
+  if (isNear(field, row)) {
+    const by = field.shift(l);
+    for (let i: i64 = 0; i < into.letters.length; i++) {
+      const to = i + 1 < into.letters.length ? into.letters[i + 1] : end;
+      const box = l.rects(into.letters[i], to).at(0);
+      into.places.push((box?.x ?? l.caret(into.letters[i]).x) + by, box?.width ?? 0.0);
+    }
+  }
+}
+
+/** Something of paragraph `row` is seen in the field, or would be a page further on or back. */
+function isNear(field: Field, row: i64): bool {
+  const [box, inside] = [field.box, field.inside];
+  const s = box !== null && elements.alive(box) ? elements.scroller(box.id) : null;
+  if (s === null || inside === null) {
+    return true;
+  }
+  const top = elements.tree.y[inside.id] + field.topOf(row) - s.y.shown;
+  return top + field.highOf(row) > -s.y.view && top < 2.0 * s.y.view;
+}
+
+/** One as it was told last. */
+class Told {
+  text: string = "";
+  layout: TextLayout | null = null;
+  x: f64 = -1.0;
+  y: f64 = -1.0;
+  width: f64 = -1.0;
+  height: f64 = -1.0;
+  near: bool = false;
+}
+
+/** A field's text as it was told last. */
+struct Since {
+  /** `Editor.edits` then. */
+  readonly edits: i64;
+  /** The number of the update that told of it. */
+  readonly number: i32;
+}
+
+export class Paragraphs {
+  readonly #told: Map<i64, Told> = new Map<i64, Told>();
+  /** By the field's own number. */
+  readonly #texts: Map<i64, Since> = new Map<i64, Since>();
+
+  /** Whether `node`, paragraph `row` of `field`, has something else to say than when this was last asked. */
+  changed(node: i64, field: Field, row: i64): bool {
+    const was = this.#told.get(node) ?? new Told();
+    this.#told.set(node, was);
+    const [t, inside] = [elements.tree, field.inside?.id ?? NONE];
+    const [text, layout, near] = [field.editor.row(row), field.linesOf(row), isNear(field, row)];
+    const x = inside === NONE ? 0.0 : t.x[inside];
+    const y = (inside === NONE ? 0.0 : t.y[inside]) + field.topOf(row);
+    const width = inside === NONE ? 0.0 : t.width[inside];
+    const height = field.highOf(row);
+    if (
+      was.text === text &&
+      was.layout === layout &&
+      was.near === near &&
+      was.x === x &&
+      was.y === y &&
+      was.width === width &&
+      was.height === height
+    ) {
+      return false;
+    }
+    [was.text, was.layout, was.near] = [text, layout, near];
+    [was.x, was.y, was.width, was.height] = [x, y, width, height];
+    return true;
+  }
+
+  /** `node` is gone. */
+  forget(node: i64): void {
+    this.#told.delete(node);
+  }
+
+  /** An update tells of `field` now, the one after number `last`. */
+  telling(field: Field, last: i32): void {
+    if (this.#texts.get(field.id)?.edits !== field.editor.edits) {
+      // (Also when no letter of it goes out: another password as long as the last one.)
+      this.#texts.set(field.id, { edits: field.editor.edits, number: after(last) });
+    }
+  }
+
+  /** The text of `field` is another one now than in update `number`: places in that one mean nothing here. */
+  isOld(field: Field, number: i32): bool {
+    const since = this.#texts.get(field.id);
+    return since === undefined ||
+      since.edits !== field.editor.edits ||
+      isLater(since.number, number);
+  }
+
+  /** Only those fields are still there. */
+  keep(fields: Set<i64>): void {
+    if (this.#texts.size > fields.size) {
+      for (const id of this.#texts.keys()) {
+        if (!fields.has(id)) {
+          this.#texts.delete(id);
+        }
+      }
+    }
+  }
+}

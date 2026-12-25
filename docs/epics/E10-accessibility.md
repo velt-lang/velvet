@@ -179,10 +179,10 @@ an ask that was under way when the dialog opened is refused by core in the turn.
 | The reader asks | Core does |
 |---|---|
 | press | what Enter does: `onPress`, bubbling, without moving the focus |
-| up or down a step | the arrow key, given to that element: a slider written for keys just works |
-| set a value | a field: selects all and types; the kit's `Slider`: the value, then `onValueCommit` |
+| up or down a step | the arrow key, given to that element: a slider written for keys just works. Of a `slider` and a `spinbutton` with `onKey` |
+| set a value | a field: selects all and types; else `onSetValue`, with the number between `min` and `max` in `e.value`: the kit's `Slider` does with it what a key does that ends there, `onValueCommit` too |
 | replace a part of a text | what typing over that part does: `onInput`, `maxLength`, one step of undo, the caret after it |
-| open, close | presses the trigger if it isn't so already; in a tree the right or left arrow |
+| open, close | `onToggle`, or where there is none a press, and only when it isn't so already: asked twice to open, it stays open |
 | show it | `scrollIntoView`; in a `List` also to a row that doesn't exist yet |
 | focus, select text | `focus()`; the field's selection |
 | dismiss | Escape, given to that element: closes one layer |
@@ -198,7 +198,12 @@ window counts, or each clock would refuse dictation. Core never moves the range.
 there is a dot for each unit, but only core can see whether a letter is cut. The text that comes in is the real one: it goes
 into the field, never into the bytes or a log.
 
-What only works by dragging needs another way: `actions={[{ label: "Move up", onPress: up }]}`, which the reader lists.
+What only works by dragging needs another way: `actions={[{ label: "Move up", onPress: () => up() }]}`, which the reader lists.
+
+**What an app writes for this and nothing else:** `onSetValue`, `onToggle` and `actions`. No key and no pointer calls them, so each
+does what the key or the press does that comes to the same: the same callbacks, in the same order. Most need none: a press, a
+step, a menu, Escape and the focus go the ways that are there. In tests `stage.act("slider", "Volume", "setNumber", { x: 40.0 })` asks
+as a reader does.
 
 ## 6. Tests that need no reader
 
@@ -245,7 +250,7 @@ What no test shows is how it sounds. That is tried by hand with the owner: the g
 |---|---|---|---|---|---|
 | 1 | **The format:** node, roles, comparing, as bytes and as text. No other package needed. | `packages/a11y` | – | 2 | **done** (#120) |
 | 2 | **The contract:** the functions and events below, a stand-in that keeps the bytes for tests | `vui.h`, `native/common` | – | 1 | **done** (#120; version 3 with the keys: #134) |
-| 3 | **The tree from core:** new attributes, notes of what changed, `heard()`, actions, `announce` | core: `says`, `element`, `stage`, new `heard.velt` | 1 | 4, 5, 6 | **half**: the names of section 1 are there (#134, #163), but for `description`, `labelledBy`, `describedBy`, `live` and `actions`, and `role` is still any text. Nothing collects the nodes yet: no `heard()`, `act`, `unnamed()`, `announce`, and no ask is answered. So no app is heard on any system |
+| 3 | **The tree from core:** new attributes, notes of what changed, `heard()`, actions, `announce` | core: `says`, `element`, `stage`, new `heard.velt` | 1 | 4, 5, 6 | **half**: the attributes of section 1, `heard()`, `unnamed()`, what changed told to who listens, fields letter by letter, and all asks, `act()` for tests among them. Missing: `announce`, lists that make a page more while somebody listens, and a row that doesn't exist yet |
 | 4 | **Mac:** nodes (4a), then fields (4b), then long lists and tables (4c) | `native/mac` | 1, 2 | 3, 5, 6 | **half**: the adapter is written on the branch `a11y/plan`, and has no pull request yet; in the main branch the Mac's functions do nothing |
 | 5a | **Windows: nodes.** Names, roles, states, focus, actions, notices: buttons and menus can be heard | `native/win` | 1, 2 | 3, 4, 6 | **done** (#120, the keys: #134); not tried with a real reader |
 | 5b | **Windows: fields,** then **5c long lists** and tables | `native/win` | 5a | 3, 4, 6 | nothing pushed yet |

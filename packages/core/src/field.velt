@@ -9,6 +9,7 @@ import { EditCommand, TextRange } from "velvet-platform";
 import { signal, Signal } from "velvet-reactive";
 import { Clip as Reach, Color, fade, reachOf, rgb, Scene } from "velvet-scene";
 import { layoutSpans, Span, TextLayout, TextLine } from "velvet-text";
+import { aroundCaret, Context } from "./around-caret";
 import { linesOf } from "./border";
 import { endOf, fitting, lettersIn } from "./count";
 import { Editor, Kind } from "./editor";
@@ -31,9 +32,6 @@ const BLINK: f64 = 0.53;
 const CARET: f64 = 2.0;
 /** So many paragraphs are laid out at once, though nobody sees them: their height is right from the start. */
 const FEW: i64 = 64;
-/** What an input method is told of the text around the caret, to each side; and of the selection at most. */
-const AROUND: i64 = 1000;
-const TOLD: i64 = 20000;
 /** How often a selection that is drawn out of the box goes on, and by how much of the way out. */
 const STEP: f64 = 1.0 / 60.0;
 const PULL: f64 = 0.15;
@@ -72,10 +70,7 @@ struct Caret {
 }
 
 /** What the input method is told (`Window.setTextInput`). */
-export type TextInput = {
-  readonly rect: Box;
-  readonly context?: { text: string; start: i64; selection: { start: i64; end: i64 } };
-};
+export type TextInput = { readonly rect: Box; readonly context?: Context };
 
 /** What fields copy to and paste from. */
 export type Clip = {
@@ -86,11 +81,6 @@ export type Clip = {
 
 /** What a key that deletes to an end took away last, in whichever field. */
 let killed = "";
-
-/** Is it the second half of a letter that has two? (The first ones are 0x400 less.) */
-function low(c: f64): bool {
-  return c >= 0xdc00 && c < 0xe000;
-}
 
 let fields: i64 = 0;
 
@@ -433,7 +423,7 @@ export class Field {
   }
 
   /** What is before the lines of `l` when there is only one, which the box leaves room beside. */
-  #shift(l: TextLayout): f64 {
+  shift(l: TextLayout): f64 {
     const id = this.inside?.id ?? NONE;
     if (this.#many || id === NONE) {
       return 0.0;
@@ -444,6 +434,27 @@ export class Field {
     return align === "center"
       ? room / 2.0
       : align === "right" || (align === "end" && !rtl) || (align === "start" && rtl) ? room : 0.0;
+  }
+
+  /** An input method is at a word here. (Whole and public it made each pair of numbers in the program a block: velt-gaps.md.) */
+  get composes(): bool {
+    return this.#composing !== null;
+  }
+
+  /** Paragraph `row` in lines; null when nobody needed them so far, or something is being composed in it. */
+  linesOf(row: i64): TextLayout | null {
+    this.#follow();
+    const composes = this.#composing !== null && this.editor.spot(this.editor.head).row === row;
+    return composes ? null : this.#laid[row];
+  }
+
+  /** Where it begins, and how high it is or is taken to be. */
+  topOf(row: i64): f64 {
+    return this.#heights.start(row);
+  }
+
+  highOf(row: i64): f64 {
+    return this.#heights.size(row);
   }
 
   // — Places —
@@ -473,7 +484,7 @@ export class Field {
     // no scrolling would show it.
     const tall = Math.min(height, high);
     return {
-      x: x + this.#shift(l),
+      x: x + this.shift(l),
       y: start + Math.max(top, Math.min(y, top + high - tall)),
       height: tall,
       row,
@@ -559,7 +570,7 @@ export class Field {
 
   #findIn(row: i64, x: f64, y: f64): Found {
     const l = this.#layout(row);
-    const { index, upstream } = l.indexAt(x - this.#shift(l), y);
+    const { index, upstream } = l.indexAt(x - this.shift(l), y);
     let at: i64 = index as i64;
     const c = this.#composing;
     const caret = this.editor.spot(this.editor.head);
@@ -679,7 +690,7 @@ export class Field {
     const c = this.#composing;
     if (length === 0 && c === null && this.placeholder !== "") {
       const l = this.#hintLayout();
-      s.text(l, left + this.#shift(l), top, this.placeholderColor ?? fade(color, HINT));
+      s.text(l, left + this.shift(l), top, this.placeholderColor ?? fade(color, HINT));
     }
     const view = s.view;
     let row = this.#heights.find(view.top - top);
@@ -687,7 +698,7 @@ export class Field {
     const chosen = this.#active ? this.selectionColor ?? SELECTED : SELECTED_AWAY;
     while (row < this.#laid.length && y < view.bottom) {
       const l = this.#layout(row);
-      const x = left + this.#shift(l);
+      const x = left + this.shift(l);
       const start = this.editor.startOf(row);
       const end = start + (this.editor.row(row).length as i64);
       if (this.#on && !empty && c === null && from <= end && to >= start) {
@@ -754,25 +765,8 @@ export class Field {
       width: CARET,
       height: c.height,
     };
-    const e = this.editor;
-    const [from, to] = [e.from, e.to];
-    if (this.secret || to - from > TOLD) {
-      return { rect };
-    }
-    let start: i64 = from > AROUND ? from - AROUND : 0;
-    let text = e.slice(start, to + AROUND < e.length ? to + AROUND : e.length);
-    // No halves of letters at its ends.
-    if (start > 0 && low(text.charCodeAt(0))) {
-      text = text.slice(1);
-      start += 1;
-    }
-    if (low(text.charCodeAt((text.length as i64) - 1) + 0x400)) {
-      text = text.slice(0, -1);
-    }
-    return { rect, context: { text, start, selection: { start: from, end: to } } };
+    return { rect, context: aroundCaret(this.editor) ?? undefined };
   }
-
-  // — What is done to it —
 
   /** It got the focus; `byKeys`: by Tab. */
   focus(byKeys: bool): void {
@@ -921,6 +915,12 @@ export class Field {
       return came;
     }
     return fitting(came, e.slice(0, from), e.slice(to, e.length), most);
+  }
+
+  /** From `from` to `to` is selected, where the caret then is. */
+  choose(from: i64, to: i64): void {
+    this.editor.select(from, to);
+    this.#moved();
   }
 
   /** `replace`: in place of that part, not of the selection. */

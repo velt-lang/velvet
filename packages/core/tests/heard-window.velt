@@ -1,0 +1,161 @@
+// An app in a window, as the system's own interface for screen readers has it. No reader runs for it.
+import { elements, Key, meter, run, signal } from "../src/lib";
+import { platform } from "velt/os";
+import { describe, expect, it } from "velt/test";
+import { patience } from "../src/frameless";
+
+/** Waits for `done`, at most 5 seconds; false when it never came. */
+async function until(done: () => bool): Promise<bool> {
+  for (let i = 0; i < 500; i++) {
+    if (done()) {
+      return true;
+    }
+    await sleep(10);
+  }
+  return done();
+}
+
+const label = signal("Save");
+const extra = signal(false);
+/** Pictures that came on the screen. */
+const drawn = signal<i64>(0);
+
+describe("a window with a screen reader", () => {
+  it(
+    "gives the system what is in it once somebody listens, then what changes, and nothing after",
+    async () => {
+      const told = shared(new Mutex<string[]>([]));
+      await run(
+        {
+          ghost: true,
+          title: "Heard",
+          width: 200.0,
+          height: 100.0,
+          onReady: async (win, stage) => {
+            const now = () => win.hearsForTest() ?? "";
+            const has = async (text: string) => {
+              const _ = await until(() => now() === text);
+              const last = now();
+              const line = last === text ? "right" : `not ${text}\nbut ${last}`;
+              told.with((l) => {
+                l.push(line);
+              });
+            };
+            await until(() => elements.tree.width[stage.root] === 200.0);
+            if (win.hearsForTest() === null) {
+              told.with((l) => {
+                l.push("no adapter");
+              });
+              win.sendCloseForTest();
+              return;
+            }
+            await has("");
+            win.readerForTest(true);
+            await has('window "Heard"\n  button "Save"\n  textbox "Name" text "Ann"');
+            label.value = "Keep";
+            extra.value = true;
+            await has(
+              'window "Heard"\n  button "Keep"\n  textbox "Name" text "Ann"\n  text "more"',
+            );
+            win.sendKeyForTest(Key.Tab, "", true);
+            win.sendKeyForTest(Key.Tab, "", false);
+            await has(
+              'window "Heard"\n  button "Keep" focused\n  textbox "Name" text "Ann"\n  text "more"',
+            );
+            // Nobody sees the window now, and nothing is drawn: who listens is told all the same.
+            win.minimize();
+            label.value = "Hidden";
+            await has(
+              'window "Heard"\n  button "Hidden" focused\n  textbox "Name" text "Ann"\n  text "more"',
+            );
+            // A new name of the window comes from no event, and no picture comes of it.
+            stage.window.title = "Named";
+            await has(
+              'window "Named"\n  button "Hidden" focused\n  textbox "Name" text "Ann"\n  text "more"',
+            );
+            win.readerForTest(false);
+            label.value = "Gone";
+            await has("");
+            win.sendCloseForTest();
+          },
+        },
+        () => (
+          <view>
+            <view onPress={() => {}}>
+              <text>{label.value}</text>
+            </view>
+            <input label="Name" value="Ann" />
+            {extra.value && <text>more</text>}
+          </view>
+        ),
+      );
+      const all = told.with((l) => l.join(", "));
+      if (all === "no adapter") {
+        console.log(
+          `did nothing (no adapter for screen readers on ${platform()} yet) an app in a window`,
+        );
+        return;
+      }
+      expect(all).toBe("right, right, right, right, right, right, right");
+    },
+  );
+
+  it("draws when a frame comes, though all was laid out and told without one", async () => {
+    const usual = patience.wait;
+    // Now the frame is always the later one.
+    patience.wait = 0;
+    const told = shared(new Mutex<string[]>([]));
+    drawn.value = 0;
+    meter.listen({
+      begin: (_at, _interval) => {},
+      end: (shown) => {
+        drawn.value += shown ? 1 : 0;
+      },
+      ask: (_) => {},
+    });
+    await run(
+      {
+        ghost: true,
+        width: 100.0,
+        height: 50.0,
+        onReady: async (win, stage) => {
+          if (win.hearsForTest() === null) {
+            // Nobody can listen here, so nothing is ever laid out without a frame.
+            told.with((l) => {
+              l.push("no adapter");
+            });
+            win.sendCloseForTest();
+            return;
+          }
+          const note = (what: string, held: bool) => {
+            told.with((l) => {
+              l.push(`${what} ${held}`);
+            });
+          };
+          note("opens", await until(() => drawn.value > 0));
+          win.readerForTest(true);
+          label.value = "first";
+          note(
+            "rests",
+            await until(() => stage.heard() === 'button "first"' && stage.due === Infinity),
+          );
+          const before = drawn.value;
+          label.value = "second";
+          note("draws", await until(() => drawn.value > before));
+          win.sendCloseForTest();
+        },
+      },
+      () => <view role="button" label={label.value} style={{ height: 10.0 }} />,
+    );
+    meter.listen(null);
+    patience.wait = usual;
+    const all = told.with((l) => l.join());
+    if (all === "no adapter") {
+      console.log(
+        `did nothing (no adapter for screen readers on ${platform()} yet) a late frame draws`,
+      );
+      return;
+    }
+    expect(all).toBe("opens true,rests true,draws true");
+  });
+});

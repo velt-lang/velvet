@@ -2,14 +2,27 @@
 // which, and what each says. The rules: docs/epics/E10-accessibility.md, section 1. It looks at one node at a time, as
 // velvet-a11y's `Sender` asks, and keeps nothing of the elements.
 
-import { Heard, isRole, Live, liveOf, namedByText, Popup, Reader, Role, Sender } from "velvet-a11y";
+import {
+  Can,
+  Heard,
+  isRole,
+  Live,
+  liveOf,
+  namedByText,
+  Popup,
+  Reader,
+  Role,
+  Sender,
+} from "velvet-a11y";
 import { NONE } from "velvet-layout";
+import { canOf } from "./can";
 import { lettersIn } from "./count";
 import { isOff } from "./dispatch";
-import { elements, Place, PRESS } from "./element";
+import { elements, Place, PRESS, SET_VALUE, TOGGLE } from "./element";
 import { Field } from "./field";
 import { Focus } from "./focus";
 import { Layers } from "./layers";
+import { fillParagraph, Paragraphs } from "./paragraphs";
 import { Ref, UiElement } from "./ref";
 import { Says } from "./says";
 import { DISABLED } from "./style";
@@ -28,8 +41,11 @@ export function nodeOf(id: i32): i64 {
   return (id as i64 + 1) | ((elements.named(id).generation as i64) << 32);
 }
 
-/** The element of a node, NONE when it has ended. */
-function elementOf(node: i64): i32 {
+/** The element of a node, NONE when it has ended or the node is a line of a field. */
+export function elementOf(node: i64): i32 {
+  if (node <= 0) {
+    return NONE;
+  }
   const place: Place = { id: ((node & 0xffffffff) - 1) as i32, generation: (node >> 32) as i32 };
   return elements.alive(place) ? place.id : NONE;
 }
@@ -43,6 +59,12 @@ function saidRole(id: i32): Role | "none" | "" {
 /** One can do something with it. */
 function used(id: i32): bool {
   return elements.handler(id, PRESS) !== null || elements.focusable[id] === true;
+}
+
+/** It has something that only a reader can ask for. */
+function offers(id: i32): bool {
+  return elements.handles(id, ((1 as i32) << SET_VALUE) | ((1 as i32) << TOGGLE)) ||
+    (elements.says.of(id)?.actions ?? null) !== null;
 }
 
 /** There is more in it than is seen. */
@@ -60,7 +82,7 @@ function says(id: i32): bool {
   if (elements.isText[id]) {
     return elements.text(id) !== "" || elements.label[id] !== "";
   }
-  return role !== "" || elements.label[id] !== "" || used(id) || scrolls(id);
+  return role !== "" || elements.label[id] !== "" || used(id) || scrolls(id) || offers(id);
 }
 
 function roleOf(id: i32): Role {
@@ -119,7 +141,10 @@ export class Hearing {
   readonly #title: () => string;
   /** The nodes of each field's paragraphs, by the field's own number, and what each of them is. */
   readonly #lines: Map<i64, i64[]> = new Map<i64, i64[]>();
+  /** The fields that `lines` met, by their own numbers: always the same set. */
+  readonly #fields: Set<i64> = new Set<i64>();
   readonly #lineOf: Map<i64, Line> = new Map<i64, Line>();
+  #made: i64 = 0;
 
   constructor(root: i32, layers: Layers, focus: Focus, title: () => string) {
     this.#root = root;
@@ -159,7 +184,7 @@ export class Hearing {
         at = elements.tree.parent[n];
       }
     }
-    if (at !== NONE && at !== this.#root && !this.#isNode(at)) {
+    if (at !== NONE && at !== this.#root && !this.isNode(at)) {
       at = this.#around(at);
     }
     return at === NONE || at === this.#root ? 0 : nodeOf(at);
@@ -169,8 +194,108 @@ export class Hearing {
    * `id` has a node of its own. What is in one that hasn't counts as in the node around it. What has the focus always has
    * one, or a reader would be told that nothing has it.
    */
-  #isNode(id: i32): bool {
+  isNode(id: i32): bool {
     return says(id) || (id === this.#focus.id && !elements.tree.contents[id]);
+  }
+
+  /**
+   * What `id` says now. Null: it is no node, or in none that a reader comes to, as one below a modal dialog. It asks only those
+   * around it, up to the window.
+   */
+  reach(id: i32): Heard | null {
+    if (id === NONE || id === this.#root) {
+      return null;
+    }
+    const around = new Heard();
+    for (let n = id; n !== this.#root;) {
+      const outer = this.#around(n);
+      around.clear();
+      if (!this.look(nodeOf(outer), around) || !around.children.includes(nodeOf(n))) {
+        return null;
+      }
+      n = outer;
+    }
+    const own = new Heard();
+    return this.look(nodeOf(id), own) ? own : null;
+  }
+
+  /** The element with the focus, NONE when nothing has it. */
+  get focus(): i32 {
+    return this.#focus.id;
+  }
+
+  /** There are paragraphs of fields. */
+  get hasLines(): bool {
+    return this.#lineOf.size > 0;
+  }
+
+  /** Marks the nodes of the fields' paragraphs that changed since `told`, and puts down what is told now. */
+  lines(told: Paragraphs, last: i32, mark: (node: i64) => void): void {
+    // (Asked at each change. Emptying a set takes memory, also when nothing is in it.)
+    const there = this.#fields;
+    if (there.size > 0) {
+      there.clear();
+    }
+    for (const [node, line] of this.#lineOf) {
+      const id = elementOf(line.field);
+      const field = id === NONE ? null : elements.fieldIn(id);
+      if (field === null) {
+        this.#lineOf.delete(node);
+        told.forget(node);
+        continue;
+      }
+      if (!there.has(field.id)) {
+        there.add(field.id);
+        told.telling(field, last);
+      }
+      if (line.row >= field.editor.rows) {
+        told.forget(node);
+        mark(node);
+      } else if (told.changed(node, field, line.row)) {
+        mark(node);
+      }
+    }
+    told.keep(there);
+  }
+
+  /** The paragraph `node` is told now. */
+  lineTold(node: i64, told: Paragraphs): void {
+    const line = this.#lineOf.get(node);
+    const id = line === undefined ? NONE : elementOf(line.field);
+    const field = id === NONE ? null : elements.fieldIn(id);
+    if (line !== undefined && field !== null) {
+      const _ = told.changed(node, field, line.row);
+    }
+  }
+
+  /** The nodes of the paragraphs in `field`. */
+  linesIn(field: Field): readonly i64[] {
+    return this.#lines.get(field.id) ?? [];
+  }
+
+  /**
+   * What `id` says follows from others that don't tell: which row of a list it is, or who has a `ref` now. (A field's caret
+   * moves without a word too, but its box scrolls, and all that does is looked at each time.)
+   */
+  followsOthers(id: i32): bool {
+    if (elements.role[id] === "" && elements.roleOf(id) !== "") {
+      return true;
+    }
+    const says = elements.says.of(id);
+    return says !== null &&
+      (says.labelledBy !== null || says.describedBy !== null || says.activeItem !== null);
+  }
+
+  /** The layers that are seen, and what each opened from. */
+  opened(): i32[] {
+    const all: i32[] = [];
+    for (let i: i64 = 0; i < this.#layers.count; i++) {
+      const layer = this.#layers.shownAt(i);
+      if (layer !== NONE) {
+        all.push(layer, this.#openerOf(layer));
+      }
+    }
+    return all;
   }
 
   /** What `Sender` asks: fills in what a node says. False: it is none any more. */
@@ -190,7 +315,7 @@ export class Hearing {
       this.#top(into.children);
       return true;
     }
-    if (!this.#isNode(id)) {
+    if (!this.isNode(id)) {
       return false;
     }
     this.#fill(id, into);
@@ -207,7 +332,11 @@ export class Hearing {
     if (says !== null) {
       this.#say(says, into);
     }
-    this.#place(id, into);
+    into.can = canOf(id, role, says);
+    for (const one of says?.actions ?? []) {
+      into.actions.push(one.label);
+    }
+    this.place(id, into);
     this.#tips(id, into.describedBy);
     const field = elements.fieldIn(id);
     if (field !== null) {
@@ -250,7 +379,7 @@ export class Hearing {
     this.#refs(says.labelledBy, into.labelledBy);
     this.#refs(says.describedBy, into.describedBy);
     const active = says.activeItem?.current?.place ?? null;
-    if (active !== null && elements.alive(active) && this.#isNode(active.id) && isTold(active.id)) {
+    if (active !== null && elements.alive(active) && this.isNode(active.id) && isTold(active.id)) {
       into.active = nodeOf(active.id);
     }
   }
@@ -317,7 +446,7 @@ export class Hearing {
 
   /** `id`, or what is in it when it has no node. */
   #add(id: i32, into: i64[], silent: bool): void {
-    if (!this.#isNode(id)) {
+    if (!this.isNode(id)) {
       this.#inside(id, into, silent);
     } else if (!silent || roleOf(id) !== "text" || id === this.#focus.id) {
       into.push(nodeOf(id));
@@ -383,15 +512,20 @@ export class Hearing {
   /** The element whose node `id`'s is in. */
   #around(id: i32): i32 {
     const t = elements.tree;
+    const modal = this.#layers.modal;
     let n = id;
     while (n !== this.#root) {
+      if (modal !== NONE && t.lifted[n] && !this.#isIn(n, modal)) {
+        // Over the modal one all stand in the window itself (`#top`), wherever they opened from.
+        return this.#root;
+      }
       const layer = t.lifted[n] ? elements.layers.get(n) ?? null : null;
       const opener = layer === null ? NONE : this.#openerOf(n);
       n = layer?.modal ?? false ? this.#root : opener === NONE ? t.parent[n] : t.parent[opener];
       if (n === NONE) {
         return this.#root;
       }
-      if (n !== this.#root && this.#isNode(n)) {
+      if (n !== this.#root && this.isNode(n)) {
         return n;
       }
     }
@@ -399,16 +533,21 @@ export class Hearing {
   }
 
   /** Its box, counted from the node around it before that one scrolled; and how far it is scrolled itself. */
-  #place(id: i32, into: Heard): void {
+  place(id: i32, into: Heard): void {
+    // (No pairs in here, which would be on the heap: every node comes by after each layout.)
     const t = elements.tree;
     const around = this.#around(id);
-    [into.width, into.height] = [t.width[id], t.height[id]];
+    into.width = t.width[id];
+    into.height = t.height[id];
     const s = elements.scroller(id);
     if (s !== null) {
-      [into.scrollX, into.scrollY] = [s.x.shown, s.y.shown];
-      [into.mostX, into.mostY] = [s.x.most, s.y.most];
+      into.scrollX = s.x.shown;
+      into.scrollY = s.y.shown;
+      into.mostX = s.x.most;
+      into.mostY = s.y.most;
     }
-    let [x, y] = [0.0, 0.0];
+    let x = 0.0;
+    let y = 0.0;
     let n = id;
     // (Added up, a place in a list stays the same number while the list scrolls.)
     while (n !== around && n !== NONE && !t.lifted[n] && !(elements.look[n]?.turns ?? false)) {
@@ -418,12 +557,14 @@ export class Hearing {
       n = t.parent[n];
     }
     if (n !== around) {
-      const [here, there] = [elements.placeOf(id), elements.placeOf(around)];
+      const here = elements.placeOf(id);
+      const there = elements.placeOf(around);
       const outer = elements.scroller(around);
       x = here.x - there.x + (outer?.x.shown ?? 0.0);
       y = here.y - there.y + (outer?.y.shown ?? 0.0);
     }
-    [into.x, into.y] = [x, y];
+    into.x = x;
+    into.y = y;
   }
 
   // — Fields —
@@ -438,7 +579,8 @@ export class Hearing {
     this.#lines.set(field.id, nodes);
     for (let row: i64 = nodes.length; row < e.rows; row++) {
       // Below 0 there are no elements.
-      const node = -1 - (this.#lineOf.size as i64);
+      this.#made += 1;
+      const node = -this.#made;
       nodes.push(node);
       this.#lineOf.set(node, { field: nodeOf(id), row });
     }
@@ -461,7 +603,8 @@ export class Hearing {
     const text = field.editor.row(line.row);
     into.role = "paragraph";
     // Never what is really there: of a password only how many letters it has.
-    into.text = field.secret ? DOT.repeat(lettersIn(text) as f64) : text;
+    const shown = field.secret ? DOT.repeat(lettersIn(text) as f64) : text;
+    fillParagraph(field, line.row, shown, into);
     return true;
   }
 }
@@ -494,7 +637,8 @@ export function unnamedIn(all: Reader): string[] {
       return;
     }
     const name = all.name(node);
-    if (name === "" && needsName(h.role)) {
+    const offers = h.actions.length > 0 || (h.can & (Can.SetNumber | Can.Open | Can.Close)) !== 0;
+    if (name === "" && (needsName(h.role) || offers)) {
       found.push(around === "" ? h.role : `${h.role} in ${around}`);
     }
     const here = name === "" || h.role === "window" ? around : `${h.role} "${name}"`;
