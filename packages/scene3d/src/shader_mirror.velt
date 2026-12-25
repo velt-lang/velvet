@@ -56,10 +56,11 @@ export function sentTo(worn: bool): string {
  * What a surface that wears a mirror reads of it (after `scene3d/around`). Its picture is `glass`, at `binding` of group 0:
  * nobody but `glass_at` reads it, and its number is written nowhere else. With all its own images and four of the app's
  * such a surface reads 15 textures, of the 16 that every card has.
+ * `deep`: the mirror has `depth`, and in a second layer of the picture how far things are (`farShader`).
  */
-export function glassPart(binding: i64): string {
+export function glassPart(binding: i64, deep: bool): string {
   return `
-@group(0) @binding(${binding}) var glass: texture_2d<f32>;
+@group(0) @binding(${binding}) var glass: ${deep ? "texture_2d_array<f32>" : "texture_2d<f32>"};${deep ? LAYER : ""}
 // How far away things are that the mirror shows; \`fs\` says it.
 var<private> glass_far: f32;
 // What the mirror's picture has at a place of the world that the eye sees there turned over; \`wide\`: over so many metres.
@@ -71,7 +72,7 @@ fn glass_at(image: vec3f, wide: f32) -> vec4f {
   let uv = to.xy / max(to.w, 1e-6) * 0.5 + 0.5;
   let tall = length(vec3f(view.to_clip[0].y, view.to_clip[1].y, view.to_clip[2].y));
   let pixel = max(to.w, 1e-6) * 2.0 / (tall * size.y);
-  return textureSampleLevel(glass, smoothly, uv, max(log2(wide / pixel), 0.0));
+  return textureSampleLevel(glass, smoothly, uv, ${deep ? "glass_layer, " : ""}max(log2(wide / pixel), 0.0));
 }
 // The light that comes to \`at\` along \`way\`, off a flat surface that faces \`n\`.
 fn glass_along(at: vec3f, n: vec3f, way: vec3f, wide: f32) -> vec4f {
@@ -80,7 +81,7 @@ fn glass_along(at: vec3f, n: vec3f, way: vec3f, wide: f32) -> vec4f {
   let to = up * glass_far;
   return glass_at(at + to - n * (2.0 * dot(to, n)), wide);
 }
-fn glass_over(sky: vec3f, seen: vec4f) -> vec3f {
+${deep ? DEEP : ""}fn glass_over(sky: vec3f, seen: vec4f) -> vec3f {
   return sky * (1.0 - seen.a) + seen.rgb;
 }
 // What a surface as rough as this sends to the eye of what the mirror shows. \`n\`: with its bumps; \`flat_n\`: the mirror's own.
@@ -89,7 +90,7 @@ fn glass_seen(at: vec3f, v: vec3f, n: vec3f, flat_n: vec3f, roughness: f32) -> v
   if (a < 0.004) {
     return glass_along(at, flat_n, reflect(-v, n), 0.0);
   }
-  // Eight of the tiny mirrors that a rough surface is made of, at places that stay with the surface: so nothing crawls and
+${deep ? "  glass_measure(at, flat_n, reflect(-v, n), 1.2 * a);\n" : ""}  // Eight of the tiny mirrors that a rough surface is made of, at places that stay with the surface: so nothing crawls and
   // there is no grain; what lies between them the smaller images fill in.
   let x = across(n);
   let y = cross(n, x);
@@ -106,13 +107,88 @@ fn glass_seen(at: vec3f, v: vec3f, n: vec3f, flat_n: vec3f, roughness: f32) -> v
 `;
 }
 
-/** For a shader of the app's own, if it asks; `worn`: the surface wears a mirror. */
-export function reflectedPart(own: Shader, worn: bool): string {
+const LAYER = `
+// 0: the light. 1: 1 / (how far + NEAR), times how much there is, which is in a.
+var<private> glass_layer: i32;`;
+
+/** Added to how far something is before it is turned over, in metres: so much counts as nothing. */
+const NEAR = 0.05;
+
+// Things weigh the more the nearer they are to the mirror: so at the edge of a near thing before a far one the near one decides,
+// and isn't smeared over what is behind it. Two looks, each over all that the last guess is blurred over, are close to what 600
+// rays for each pixel say (a third of the error of one distance for all; tests/deep.test.velt).
+const DEEP = `// Sets \`glass_far\` to how far what is seen along \`way\` is; \`spread\`: metres that it is blurred over for each metre.
+fn glass_measure(at: vec3f, n: vec3f, way: vec3f, spread: f32) {
+  glass_layer = 1;
+  for (var i = 0; i < 2; i++) {
+    let seen = glass_along(at, n, way, 2.0 * spread * glass_far);
+    // The guess counts as a little that is there: where hardly anything is, one goes over into the other without a step.
+    let guess = 0.02 / (glass_far + ${NEAR});
+    glass_far = max((seen.a + 0.02) / (seen.r + guess) - ${NEAR}, 0.0);
+  }
+  glass_layer = 0;
+}
+fn glass_one(at: vec3f, n: vec3f, way: vec3f, spread: f32) -> vec4f {
+  glass_measure(at, n, way, spread);
+  return glass_along(at, n, way, spread * glass_far);
+}
+`;
+
+/**
+ * How far the things in a mirror's picture are from where the mirror throws them to the eye, for each pixel, of that
+ * picture's `depth`: what `glass_measure` reads. (Of the first of four samples: it is for what is blurred.)
+ */
+export function farShader(samples: i32): string {
+  return `
+#include "scene3d/tables"
+@group(0) @binding(0) var<uniform> view: View;
+@group(0) @binding(1) var solid: ${samples > 1 ? "texture_depth_multisampled_2d" : "texture_depth_2d"};
+@group(0) @binding(2) var into: texture_storage_2d<rgba16float, write>;
+@compute @workgroup_size(8, 8) fn main(@builtin(global_invocation_id) id: vec3u) {
+  let size = textureDimensions(into);
+  if (id.x >= size.x || id.y >= size.y) {
+    return;
+  }
+  let z = textureLoad(solid, vec2i(id.xy), 0);
+  if (z <= 0.0) {
+    textureStore(into, id.xy, vec4f(0.0));
+    return;
+  }
+  let on = ((vec2f(id.xy) + 0.5) / vec2f(size) * 2.0 - 1.0) * vec2f(1.0, -1.0);
+  // The ways to the right and up, of which one is as far as from the picture's middle to its edge a metre away.
+  let c = view.to_clip;
+  let across = vec3f(c[0].x, c[1].x, c[2].x);
+  let high = vec3f(c[0].y, c[1].y, c[2].y);
+  let x = across / dot(across, across);
+  let y = high / dot(high, high);
+  let lens = view.lens[0];
+  var way = view.ahead.xyz;
+  var there: vec3f;
+  if (view.eye.w == 1.0) {
+    way += x * on.x + y * on.y;
+    there = view.eye.xyz + way * (lens.y / max(z + lens.x, 1e-9));
+  } else {
+    let far = (lens.y - z) / max(lens.x, 1e-9);
+    there = x * (on.x - c[3].x) + y * (on.y - c[3].y) + way * (far - view.ahead.w);
+  }
+  // Its height over the mirror, and so the way from there.
+  let height = max(dot(view.lens[1].xyz, there) + view.lens[1].w - lens.w, 0.0);
+  let far = height * length(way) / max(dot(view.lens[1].xyz, way), 1e-4);
+  textureStore(into, id.xy, vec4f(1.0 / (far + ${NEAR}), 0.0, 0.0, 1.0));
+}`;
+}
+
+/** For a shader of the app's own, if it asks; `worn`: the surface wears a mirror, `deep`: one with `depth`. */
+export function reflectedPart(own: Shader, worn: bool, deep: bool): string {
+  const seen =
+    deep
+      ? "glass_one(p.position, p.normal, way, 1.7 * squared(roughness))"
+      : "glass_along(p.position, p.normal, way, 1.7 * squared(roughness) * glass_far)";
   return !own.reflects ? "" : `
 // What the flat mirror that the surface wears shows in a direction from there, as one that rough sees it: light, times how much
 // there is (a). 0 without a mirror, or when that isn't in the picture.
 fn reflected(p: Pixel, way: vec3f, roughness: f32) -> vec4f {
-  return ${worn ? "glass_along(p.position, p.normal, way, 1.7 * squared(roughness) * glass_far)" : "vec4f(0.0)"};
+  return ${worn ? seen : "vec4f(0.0)"};
 }
 `;
 }

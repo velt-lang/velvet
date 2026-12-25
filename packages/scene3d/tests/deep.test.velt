@@ -1,0 +1,281 @@
+// scene3d: `Mirror.depth`: on a rough mirror things are softer the farther they are from it.
+
+import { errorCount, Format, Texture, TextureUse } from "velvet-gpu";
+import { describe, expect, it } from "velt/test";
+import {
+  Camera,
+  Geometry,
+  Material,
+  Mirror,
+  MirrorOptions,
+  Quat,
+  Renderer,
+  rgb,
+  Sky,
+  ToneMap,
+  Vec3,
+  vec3,
+  World,
+} from "../src/lib";
+import { Look } from "../src/material";
+import { surfaceShader } from "../src/shader";
+
+const WIDE: i64 = 200;
+const HIGH: i64 = 120;
+const ROUGH = 0.4;
+
+/** A box from `low` to `high` that shines. */
+struct Post {
+  readonly low: Vec3;
+  readonly high: Vec3;
+  readonly light: f64;
+}
+
+function camera(): Camera {
+  const position = vec3(0.0, 1.6, 4.0);
+  return new Camera({ position, lookAt: vec3(0.0, 0.0, 0.6), fov: 0.75, toneMap: ToneMap.None });
+}
+
+/** What a floor of metal shows of `posts`, by itself: the light of each pixel. */
+async function floor(
+  posts: readonly Post[],
+  depth: bool,
+  samples: i32,
+  c: Camera,
+  more: MirrorOptions = {},
+  roughness: f64 = ROUGH,
+): Promise<f32[]> {
+  using renderer = new Renderer({ linear: true, samples });
+  const [world, shown] = [new World(), new World()];
+  for (const { low, high, light } of posts) {
+    const size = high - low;
+    const material = new Material({ color: rgb(light > 0.0 ? 0xffffff : 0x000000), unlit: true });
+    const position = (low + high) * 0.5;
+    shown.add({ geometry: Geometry.box(size.x, size.y, size.z), material, position });
+  }
+  const mirror = new Mirror({ size: 1.0, world: shown, depth, ...more });
+  const material = new Material({ metalness: 1.0, roughness, mirror });
+  world.add({ geometry: Geometry.ground(40.0, 40.0), material });
+  const use = TextureUse.Target | TextureUse.Read;
+  const target = Texture.create(WIDE as i32, HIGH as i32, Format.Rgba16f, use);
+  renderer.render(world, c, target);
+  const all = await target.readFloatsAsync();
+  target.dispose();
+  return all;
+}
+
+/** Whether a ray meets a box, and how far away. */
+function meets(from: Vec3, way: Vec3, p: Post): f64 {
+  let [near, far] = [0.0, Infinity];
+  for (const [o, d, a, b] of [
+    [from.x, way.x, p.low.x, p.high.x],
+    [from.y, way.y, p.low.y, p.high.y],
+    [from.z, way.z, p.low.z, p.high.z],
+  ]) {
+    const [s, t] = [(a - o) / d, (b - o) / d];
+    near = Math.max(near, Math.min(s, t));
+    far = Math.min(far, Math.max(s, t));
+  }
+  return near <= far ? near : Infinity;
+}
+
+/** The light that 4,096 tiny mirrors at a pixel's place on the floor send to the eye, each looked at by itself. */
+function truth(posts: readonly Post[], x: i64, y: i64, c: Camera): f64 {
+  const turn = c.rotation;
+  const lens = c.projection((WIDE as f64) / (HIGH as f64));
+  const [u, v] = [
+    (((x as f64) + 0.5) / (WIDE as f64)) * 2.0 - 1.0,
+    1.0 - (((y as f64) + 0.5) / (HIGH as f64)) * 2.0,
+  ];
+  const [side, deep] = [vec3(u / lens.x.x, v / lens.y.y, 0.0), vec3(0.0, 0.0, -1.0)];
+  const flat = c.height !== null;
+  const from = c.position + (flat ? turn.rotate(side) : vec3(0.0, 0.0, 0.0));
+  const way = turn.rotate(flat ? deep : side + deep);
+  const at = from + way * (from.y / -way.y);
+  const ahead = way * (1.0 / way.length());
+  const a = ROUGH * ROUGH;
+  let sum = 0.0;
+  for (let i = 0; i < 4096; i++) {
+    const p = (i + 0.5) / 4096.0;
+    const [lean, angle] = [a * Math.sqrt(p / (1.0 - p)), i * 2.3999632];
+    const m = vec3(Math.cos(angle) * lean, 1.0, Math.sin(angle) * lean);
+    const n = m * (1.0 / m.length());
+    const off = ahead - n * (2.0 * ahead.dot(n));
+    const up = vec3(off.x, Math.abs(off.y), off.z);
+    let [nearest, light] = [Infinity, 0.0];
+    for (const post of posts) {
+      const t = meets(at, up, post);
+      if (t < nearest) {
+        [nearest, light] = [t, post.light];
+      }
+    }
+    sum += light;
+  }
+  return sum / 4096.0;
+}
+
+/**
+ * How much light is at another place than it should be, in some rows from the foot of `posts` on towards the eye: without depth, and
+ * with it.
+ */
+async function misplaced(posts: readonly Post[], samples: i32, c: Camera): Promise<[f64, f64]> {
+  // What the floor sends back of all that comes to it, by the row.
+  const even = await floor([ALL], false, 1, c);
+  const [flat, deep] = [
+    await floor(posts, false, samples, c),
+    await floor(posts, true, samples, c),
+  ];
+  let [without, within] = [0.0, 0.0];
+  for (const y of [52, 60, 72, 90] as i64[]) {
+    const k = (even[(y * WIDE + WIDE / 2) * 4] as f64) / truth([ALL], WIDE / 2, y, c);
+    for (let x: i64 = 0; x < WIDE; x += 4) {
+      const [i, should] = [(y * WIDE + x) * 4, truth(posts, x, y, c)];
+      without += Math.abs((flat[i] as f64) / k - should);
+      within += Math.abs((deep[i] as f64) / k - should);
+    }
+  }
+  return [without, within];
+}
+
+const ALL: Post = { low: vec3(-900.0, 0.0, -800.0), high: vec3(900.0, 900.0, -500.0), light: 1.0 };
+const THIN: Post = { low: vec3(-0.1, 0.0, -0.1), high: vec3(0.1, 3.0, 0.1), light: 1.0 };
+const [LEFT, TALL] = [vec3(-1.0, 0.0, -0.1), vec3(0.0, 3.0, 0.1)];
+const [BACK, TOP] = [vec3(-30.0, 0.0, -9.0), vec3(30.0, 30.0, -8.0)];
+
+describe("a rough mirror with depth", () => {
+  it("is close to what a rough surface shows, where it was far off without", async () => {
+    // By itself, and before something that is far behind it.
+    const scenes: [Post[], f64][] = [
+      [[THIN], 0.6],
+      [
+        [
+          { low: LEFT, high: TALL, light: 1.0 },
+          { low: BACK, high: TOP, light: 0.0 },
+        ],
+        0.6,
+      ],
+      [
+        [
+          { low: LEFT, high: TALL, light: 0.0 },
+          { low: BACK, high: TOP, light: 1.0 },
+        ],
+        0.75,
+      ],
+    ];
+    for (const [posts, most] of scenes) {
+      for (const samples of [1, 4] as i32[]) {
+        const [without, within] = await misplaced(posts, samples, camera());
+        expect(within < without * most ? "" : `${within} of ${without}, ${samples}`).toBe("");
+      }
+    }
+  });
+
+  it("is so without perspective, too, and with an overlap", async () => {
+    const c = camera();
+    c.height = 4.0;
+    const [without, within] = await misplaced([THIN], 1, c);
+    expect(within < without * 0.6 ? "" : `${within} of ${without}`).toBe("");
+    const [plain, over] = [
+      await floor([THIN], true, 1, camera()),
+      await floor([THIN], true, 1, camera(), { overlap: 5.0 }),
+    ];
+    expect(plain.every((x, i) => Math.abs((x - over[i]) as f64) < 0.01)).toBe(true);
+  });
+
+  it("changes nothing on a smooth floor", async () => {
+    const [flat, deep] = [
+      await floor([THIN], false, 1, camera(), {}, 0.0),
+      await floor([THIN], true, 1, camera(), {}, 0.0),
+    ];
+    expect(flat.some((x) => x > 0.5)).toBe(true);
+    expect(flat.findIndex((x, i) => x !== deep[i])).toBe(-1);
+  });
+
+  it("may be asked for and left again, and gives an app the light alone", async () => {
+    using renderer = new Renderer({ linear: true, samples: 1 });
+    const [world, one] = [new World(), camera()];
+    world.add({ geometry: Geometry.box(1.0, 1.0, 1.0), position: vec3(0.0, 1.0, 0.0) });
+    const [position, normal] = [vec3(0.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0)];
+    const mirror = new Mirror({ size: 1.0, position, normal });
+    const pictures: f32[][] = [];
+    for (const depth of [false, true, false]) {
+      mirror.depth = depth;
+      await renderer.prepareReflect(world, mirror);
+      const t = renderer.reflect(world, one, mirror, 60, 40);
+      expect([t?.layers ?? 0, t?.mips ?? 0]).toEqual([1, 6]);
+      pictures.push(t === null ? [] : await t.readFloatsAsync());
+    }
+    expect(pictures[0].some((x) => x > 0.0)).toBe(true);
+    expect(pictures[1]).toEqual(pictures[0]);
+    expect(pictures[2]).toEqual(pictures[0]);
+  });
+
+  it("is seen at once where it is worn, when it is asked for and when it is left", async () => {
+    using renderer = new Renderer({ linear: true, samples: 1 });
+    // (One camera: for another the mirror would have another picture anyway.)
+    const [world, one] = [new World(), camera()];
+    const mirror = new Mirror({ size: 1.0 });
+    const material = new Material({ metalness: 1.0, roughness: ROUGH, mirror });
+    world.add({ geometry: Geometry.ground(8.0, 8.0), material });
+    const white = new Material({ color: rgb(0xffffff), unlit: true });
+    world.add({
+      geometry: Geometry.box(0.2, 3.0, 0.2),
+      material: white,
+      position: vec3(0.0, 1.5, 0.0),
+    });
+    const use = TextureUse.Target | TextureUse.Read;
+    const target = Texture.create(120, 80, Format.Rgba16f, use);
+    const pictures: f32[][] = [];
+    const before = errorCount();
+    for (const depth of [false, true, false, true]) {
+      mirror.depth = depth;
+      renderer.render(world, one, target);
+      pictures.push(await target.readFloatsAsync());
+    }
+    expect(errorCount() - before).toBe(0);
+    expect(pictures[2]).toEqual(pictures[0]);
+    expect(pictures[3]).toEqual(pictures[1]);
+    expect(pictures[0].some((x, i) => Math.abs((x - pictures[1][i]) as f64) > 0.1)).toBe(true);
+    target.dispose();
+  });
+
+  it("may be worn by what another mirror shows, where it is the sky's as ever", async () => {
+    const picture = async (depth: bool): Promise<f32[]> => {
+      using renderer = new Renderer({ linear: true, samples: 1 });
+      const world = new World();
+      const other = new Material({
+        metalness: 1.0,
+        roughness: ROUGH,
+        mirror: new Mirror({ depth }),
+      });
+      const floor = new Material({ metalness: 1.0, roughness: 0.0, mirror: new Mirror() });
+      world.background = rgb(0x406080);
+      world.sky = new Sky({});
+      world.add({ geometry: Geometry.ground(8.0, 8.0), material: floor });
+      const position = vec3(0.0, 1.0, -1.0);
+      // It faces down, so that only the floor's picture has it.
+      const rotation = Quat.fromAxisAngle(vec3(1.0, 0.0, 0.0), Math.PI);
+      world.add({ geometry: Geometry.ground(3.0, 2.0), material: other, position, rotation });
+      const use = TextureUse.Target | TextureUse.Read;
+      const target = Texture.create(60, 40, Format.Rgba16f, use);
+      renderer.render(world, camera(), target);
+      const before = errorCount();
+      renderer.render(world, camera(), target);
+      expect(errorCount() - before).toBe(0);
+      const all = await target.readFloatsAsync();
+      target.dispose();
+      return all;
+    };
+    expect(await picture(true)).toEqual(await picture(false));
+  });
+
+  it("has a shader of its own, and leaves the other's as it was", () => {
+    const [flat, deep] = [Look.Glass, Look.Glass | Look.Deep].map((l) => surfaceShader(l, 4));
+    expect(deep.includes("texture_2d_array<f32>") && deep.includes("glass_measure")).toBe(true);
+    // (The maps of shadows are arrays too, but of depths.)
+    expect(
+      ["glass_layer", "glass_measure", "glass: texture_2d_array"].some((t) => flat.includes(t)),
+    ).toBe(false);
+    expect(flat.includes("var glass: texture_2d<f32>;")).toBe(true);
+  });
+});
