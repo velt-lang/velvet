@@ -73,21 +73,22 @@ list garden --by place`. Real work on a large level needs the editor.
 
 ### Groups
 
-A file of things that is used many times is a group, and is used as a kind is. It says which of its values may differ, and where they
-go:
+A file of things that is used many times is a group, and is used as a kind is: `{ "kind": "ruin", "height": 3, … }`.
 
 ```json
 { "format": "velvet-group 1", "group": "ruin", "values": { "height": 2.5, "shut": true }, "things": [
 { "id": "d4", "kind": "door", "at": [-0.7, 0, 1.9], "open": { "not": "=shut" } },
-{ "id": "w1", "kind": "wall", "at": [-1.9, 0, 0], "high": "=height" }
+{ "id": "w1", "kind": "wall", "at": [-1.9, 0, 0], "high": "=height", "rings": "=/d4" }
 ] }
 ```
 
-- `"=height"` takes the group's value. That and `not` are all: no arithmetic, or it becomes a language. A text that begins with `=` is
-  written `"=="…`.
-- Nothing else inside can be changed from outside. Whoever needs that gives the group one value more, or makes a copy.
-- From outside a thing in it is `"r2m6vs/d4"`: a link may name it, and so does the book of section 5. Groups may use groups, to a depth
-  of 8.
+- Its user, a level or a group, names it: `"groups": ["ruin.group.json"]`. `"group"` is the file's name, and no kind of the game's.
+- `"=height"` takes the group's value, `not` its opposite, but not for `id` and `kind`. No arithmetic, or it becomes a language.
+  `"=/d4"` is the whole id of the thing beside it (which texts are links the package can't know), `"==x"` the text `=x`.
+- Its line is a thing that nobody sees, land if it says so, and what in the group has no `in` hangs on it. (On itself: told, as anywhere.)
+- Nothing else inside can be changed from outside, nor by `level.put`. Whoever needs that gives the group a value more, or copies it.
+- From outside a thing in it is `"r2m6vs/d4"`, for links and the book of section 5. Groups may use groups, to a depth of 8; a ring is
+  told with its way, `a > b > a`, any mistake with who put it there: `ruin.group.json:3: … (put there by garden.level.json:9)`.
 
 ### Things by the ten thousand
 
@@ -237,11 +238,11 @@ the start all at once behind a curtain. Cells come nearest first, and those ahea
   is put down again. So **the game's ground counts land alone** (`Thing.land`), or a gate that is moved climbs upon its own beam.
 - **Measured** (Linux, no graphics card): in Lamplight 114 ms from the save to the picture, 126 at 95 %, 40 of them for drawing. One value
   while somebody drags it: 0.13 ms among 10,000 things, 3 to 4 ms in Lamplight, 8 for its whole island. A new text of 10,000 lines in
-  which only the inside of one is other: 0.7 ms, as only that one is read; any other new text: 26 ms.
-- **Held by a test:** after each of 1,000 changes by chance the same world and the same mistakes as a level made anew.
-- **The game goes on.** From step 5 on what a player did stays, by the book, unless the file changes just that value.
-- A file that can't be read (saved half, a comma too many) changes nothing, and `level.trouble` says why: a game shows it.
-- **A changed kind is code:** that is `velt dev`'s, and slower (E23, section 3).
+  which only the inside of one is other: 0.7 ms, as only that one is read; any other: 26. A group that 2,500 lines
+  use: one dragged 6 ms, with another value 14; another place in the group itself, so in all: 69.
+- **Held by a test:** after each of 1,000 changes by chance the same world and mistakes as a level made anew. From step 5
+  on what a player did stays, by the book, unless the file changes just that value.
+- A file that can't be read (saved half) changes nothing, and `level.trouble` says why. A changed kind is code, and `velt dev`'s (E23).
 - **For the editor** (E23, step 5): while one drags, `level.put(id, json)` with all that the line says, in each picture; on letting go
   `LevelFile.set` and `write`, which leave all else to the letter, and the file is saved. Beside a text: `level.change(file, text)` at
   each letter. The next `level.step()` tells the game. Still to come: `level.pick(object)`, which gives the id.
@@ -277,7 +278,7 @@ step is a pull request.
 | **1. Reader and kinds** | The text, parts, `in`, `kind` and `many`, `Placed`, errors, `write()`, `list`, `join` | `list` prints a level; 10,000 things read and made: 63 ms | Read, written and read again: the same letters. 10,000 random files and as many broken ones, a fixed seed: never an end, never more than the limits. Each error names its place. 1,000 joins by chance: no change lost, asked only for the same value | the words of a line, ids, `kind` and `many` |
 | **2. Lamplight's second island** | `stands`, `land`; the island, its trees, ruin, door, crate, gate, beacon and lights as lines; the bridge and the raft stay code | The island from its file, played; the lines beside today's code | The same goldens to the last pixel, the pilot's run to the end in the same time | |
 | **3. Live** | Watching, comparing by id, `change`, the message over the picture | A tree moved in a text editor beside the running game; from the save to the picture: best and median | 1,000 random changes: the same world as one made anew from the file. Broken halves change nothing | |
-| **4. Groups and sowing** | Group files, `sow`, painted maps | The ruin as a group, three of them; a forest from one line | The same places on three systems, by a sum | how a sown thing is named |
+| **4. Groups and sowing** | Group files, `sow`, painted maps | The ruin as a group, three of them; a forest from one line | 500 random changes of a level and its groups, as in step 3. The same places on three systems, by a sum | how a sown thing is named |
 | **5. The shipped form and cells** | The tool, columns, `around`, slices, the book, links across cells | The table of section 4, flying through 4 × 4 km | Text and shipped form give the same things. Walks by chance: no thing twice, none missing, nothing left on the card or in the physics | that cells aren't in the text |
 | **6. Saved games** | The book as a file, `version` and `from` | A door that is still open after a new start and with a newer level | Old files kept as test data, one for each version | the book's form |
 | **7. Far cells** | Coarse forms | A view over the world, triangles and ms | Goldens near the border | |
