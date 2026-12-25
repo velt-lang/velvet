@@ -128,8 +128,9 @@ const level = await openLevel("levels/garden", { game: yard, kinds: [DOOR, OAK, 
 - **`kind` makes one thing, `many` all of one cell in one call,** as columns: `all.count`, `all.x[i]`, `all.rotations[i]`,
   `all.values.seed[i]`, `all.ids[i]`. 50,000 trees are one forest and not 50,000 objects.
 - **Places are the world's,** whatever a thing hangs on; `scale` is one number, as an uneven one would shear what hangs on it.
-- **Order:** what a thing hangs on is made before it and let go after it. Among things that hang equally deep, kinds come as the game
-  lists them, and in a kind as the lines stand. What a kind is given it may keep: nobody changes it any more.
+- **Order:** what a thing hangs on is there: made before it, let go after it, and where it can't be made, nothing that hangs on it is.
+  Among things that hang equally deep, kinds come as the game lists them, and in a kind as the lines stand. What a kind is given it may
+  keep: nobody changes it any more.
 - **Letting go is half of a kind.** What `make` gives is a `Placed`, a class that a kind's own extends: `goOn()` makes one slice more of
   what `make` began, `release()` gives back one slice of its bodies, objects and sounds, and both say true when nothing is left. A
   `many` with 5,000 bodies gives them back over several pictures (at 0.8 µs each, 4 ms in one). A test counts bodies, objects and
