@@ -128,9 +128,10 @@ Goals (release, quiet Mac), to be measured in the first task:
 | A slider moves, the focus moves | 0.1 ms |
 | A list of 100,000 rows scrolls | 0.3 ms a picture |
 
-The last one isn't met where rows are wide: a list of rows with 12 cells each takes 0.65 ms a picture for what is told (release by
-Cranelift, a Linux server), 535 nodes with the page more on both sides, and took 0.32 ms without that page. What could help: rows
-that only move are told a few times a second, and once more at rest, as is done with what is in a custom element.
+Where things are is looked at only when it can be another place: after a layout those that it moved, at each picture those that are
+moved, turned or stick to an edge. So a list that scrolls, rows of 12 cells, 535 nodes with the page more on both sides, takes 0.10 ms
+a picture for what is told (release by Cranelift, a Linux server; it was 0.65). One picture in twenty takes 0.38 ms, over the goal:
+those that bring new rows. What could help there: rows that are far from what is seen are told later.
 
 ## 4. Text, what speaks by itself, focus, 3D
 
