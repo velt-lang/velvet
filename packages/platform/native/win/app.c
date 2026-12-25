@@ -57,9 +57,11 @@ int32_t vui_os_begin(void) {
   HINSTANCE us = GetModuleHandleW(NULL);
   WNDCLASSEXW c = {.cbSize = sizeof c, .lpfnWndProc = hub, .hInstance = us, .lpszClassName = L"velvet loop"};
   RegisterClassExW(&c); // again: it is there already
-  vui_hub = CreateWindowExW(0, c.lpszClassName, L"", 0, 0, 0, 0, 0, HWND_MESSAGE, NULL, us, NULL);
-  if (vui_hub) vui_unseen_start();
-  return vui_hub != NULL;
+  // Any thread may ask for it just now (`vui_wake`).
+  HWND made = CreateWindowExW(0, c.lpszClassName, L"", 0, 0, 0, 0, 0, HWND_MESSAGE, NULL, us, NULL);
+  __atomic_store_n(&vui_hub, made, __ATOMIC_SEQ_CST);
+  if (made) vui_unseen_start();
+  return made != NULL;
 }
 const vui_system *vui_os_system(void) { return &vui_win; }
 
@@ -110,8 +112,9 @@ void vui_stop(void) { stopped = 1; }
 void vui_wake(void *context) {
   (void)context;
   // Without a window the message would go to the calling thread, which says yes: `waking` stayed 1, and no wake came any more.
-  if (!vui_hub) return;
+  HWND to = __atomic_load_n(&vui_hub, __ATOMIC_SEQ_CST);
+  if (!to) return;
   if (__atomic_exchange_n(&waking, 1, __ATOMIC_SEQ_CST)) return;
-  if (!PostMessageW(vui_hub, VUI_WAKE, 0, 0)) __atomic_store_n(&waking, 0, __ATOMIC_SEQ_CST);
+  if (!PostMessageW(to, VUI_WAKE, 0, 0)) __atomic_store_n(&waking, 0, __ATOMIC_SEQ_CST);
 }
 void *vui_wake_fn(void) { return (void *)vui_wake; }

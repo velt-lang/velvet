@@ -9,8 +9,7 @@ static int in_turn;
 static int missed;
 static vui_turn turn_fn;
 static void *turn_context;
-// Written before the loop runs and kept for the process's life: `vui_wake` reads it on any thread.
-// Any thread wakes the loop, also while the first one makes this.
+// Made by the first `vui_begin` and kept for the process's life. Atomic, as `vui_wake` reads it on any thread, maybe just then.
 static _Atomic(CFRunLoopSourceRef) source;
 
 static void perform(void *info) {

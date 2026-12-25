@@ -6,6 +6,10 @@ import { workerCount } from "velt/task";
 import { describe, expect, it } from "velt/test";
 
 const LAST = workerCount() - 1;
+/** So often another thread is asked for something: at least once the loop waits by then, and only a wake helps. */
+const ROUNDS: i64 = 50;
+/** In ms. A timer makes a turn as well, so what comes after this one came by no wake. */
+const DEADLINE = 3000;
 
 describe("new code in the program", () => {
   it("is counted before an app runs, and the app wakes afterwards all the same", async () => {
@@ -15,48 +19,72 @@ describe("new code in the program", () => {
     expect(swaps() - before).toBe(2);
     const got = await App.run(async (app) => {
       const win = app.openWindow({ visible: false });
-      const ch = channel<i64>(1);
+      const [ask, answer] = [channel<i64>(1), channel<i64>(1)];
       spawn(
         async () => {
-          await sleep(50);
-          await ch.send(42);
+          for await (const n of ask) {
+            await answer.send(n);
+          }
         },
         { worker: LAST },
       );
-      return `${await ch.receive()} ${win.open}`;
+      let late = false;
+      const deadline = setTimeout(
+        () => {
+          late = true;
+        },
+        DEADLINE,
+      );
+      let sum: i64 = 0;
+      for (let i: i64 = 0; i < ROUNDS && !late; i++) {
+        await ask.send(1);
+        sum += await answer.receive() ?? 0;
+      }
+      clearTimeout(deadline);
+      ask.close();
+      return `${sum} ${late ? "late" : "in time"} ${win.open}`;
     });
-    expect(got).toBe("42 true");
+    expect(got).toBe("50 in time true");
   });
 
   it("makes a turn of the loop, which sees the number", async () => {
-    const seen = await App.run(async (app) => {
+    const got = await App.run(async (app) => {
       const _w = app.openWindow({ visible: false });
-      const known = swaps();
-      // The deadline makes a turn as well: then it was late.
-      let late = false;
+      const ask = channel<i64>(1);
+      spawn(
+        async () => {
+          for await (const _ of ask) {
+            swapped();
+          }
+        },
+        { worker: LAST },
+      );
+      let [late, known, turns] = [false, swaps(), 0 as i64];
       return await new Promise<string>((done) => {
         const deadline = setTimeout(
           () => {
             late = true;
           },
-          3000,
+          DEADLINE,
         );
         app.onTurn(() => {
-          if (swaps() !== known) {
-            clearTimeout(deadline);
-            app.onTurn(null);
-            done(`${swaps() - known} ${late ? "late" : "at once"}`);
+          if (swaps() === known && !late) {
+            return;
           }
+          known = swaps();
+          turns += 1;
+          if (turns < ROUNDS && !late) {
+            const _ = ask.trySend(1);
+            return;
+          }
+          clearTimeout(deadline);
+          app.onTurn(null);
+          ask.close();
+          done(`${turns} ${late ? "late" : "in time"}`);
         });
-        spawn(
-          async () => {
-            await sleep(100);
-            swapped();
-          },
-          { worker: LAST },
-        );
+        const _ = ask.trySend(1);
       });
     });
-    expect(seen).toBe("1 at once");
+    expect(got).toBe("50 in time");
   });
 });
