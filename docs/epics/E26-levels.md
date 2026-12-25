@@ -229,6 +229,10 @@ program of five lines that calls it without a window. `list`, `join` and `update
     cell that can't be read is told once in `level.wrong` and stands empty, and all others come. Counts and lengths in the files are held
     against the bytes that are there before anything is made of them.
   - *Not yet:* reading and its columns on another thread, asking ahead of the way one goes, and trying again when a disk didn't answer.
+  - *Measured* (Linux, release by Cranelift, `packages/levels/bench/ship.velt`; 2 x 2 km, cells of 64 m): some 100,000 sown things of
+    different sizes are 2.1 MB, 21 bytes each, with a head of 50 KB; 5,000 placed by hand are 244 KB, 49 bytes each, from 516 KB of text,
+    with a head of 16 KB. A head is opened in 0.4 ms (median of 20). In a flight that sees 250 m, with 1 and 0.5 ms a picture and files that
+    are in memory already, the dearest of 1,500 pictures cost 1.5 ms, reading and all.
 
 ## 4. Large worlds
 
