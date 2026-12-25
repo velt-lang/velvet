@@ -1,0 +1,227 @@
+// textmate: `Theme`, a colour theme of VS Code: the colours of tokens by their scopes, and those of the editor.
+
+import { isBelow } from "../grammar/selector";
+import { ThemeFile, TokenRule } from "./theme_file";
+import { NO_STYLE, ScopeTrie, Style, TrieRule } from "./trie";
+
+struct Rule {
+  scope: string;
+  parents: readonly string[];
+  /** The entry's place among the others. */
+  index: i32;
+  fontStyle: i32;
+  foreground: string;
+  background: string;
+}
+
+/** What VS Code adds for the levels of a log where a theme says nothing of them: information, warning, error, debug. */
+const LEVELS: readonly string[] = [
+  "token.info-token",
+  "token.warn-token",
+  "token.error-token",
+  "token.debug-token",
+];
+const LEVELS_DARK: readonly string[] = ["#6796e6", "#cd9731", "#f44747", "#b267e6"];
+const LEVELS_LIGHT: readonly string[] = ["#316bcd", "#cd9731", "#cd3131", "#800080"];
+const LEVELS_CONTRAST_DARK: readonly string[] = ["#6796e6", "#008000", "#FF0000", "#b267e6"];
+const LEVELS_CONTRAST_LIGHT: readonly string[] = ["#316bcd", "#cd9731", "#b5200d", "#800080"];
+
+/** A theme belongs to one Registry at a time: it keeps what it has looked up. */
+export class Theme {
+  readonly name: string;
+  /** `dark`, `light`, `hcDark` or `hcLight`. */
+  readonly type: string;
+  /** The colours that tokens name by their index, from 1 on, in capitals: `#D4D4D4`. The first two are the editor's own. */
+  readonly palette: readonly string[];
+  /** The style of a token that no rule is for. */
+  readonly defaults: Style;
+  readonly #palette: string[] = [""];
+  readonly #colors: Map<string, string>;
+  readonly #trie: ScopeTrie;
+  readonly #known = new Map<string, TrieRule[]>();
+
+  /**
+   * Reads a theme's JSON, in which comments and commas too many are allowed. `load` gives the text of a file that it includes,
+   * by the path in it. Throws a `JsonError` where the text is no JSON.
+   */
+  static parse(text: string, load: (path: string) => string | null = () => null): Theme {
+    const file = new ThemeFile();
+    file.read(text, load);
+    return new Theme(file);
+  }
+
+  private constructor(file: ThemeFile) {
+    this.name = file.name;
+    this.#colors = file.colors;
+    const isLight = file.type === "light" || file.type === "hcLight";
+    const isContrast = file.type.startsWith("hc");
+    this.type = file.type === "" ? "dark" : file.type;
+    const foreground =
+      file.colors.get("editor.foreground") ??
+      (isContrast ? (isLight ? "#292929" : "#FFFFFF") : isLight ? "#333333" : "#BBBBBB");
+    const background =
+      file.colors.get("editor.background") ??
+      (isContrast ? (isLight ? "#FFFFFF" : "#000000") : isLight ? "#FFFFFF" : "#1E1E1E");
+    const rules = rulesOf(withLevels(file.rules, isLight, isContrast));
+    this.defaults = {
+      fontStyle: 0,
+      foreground: this.#colour(normalised(foreground)),
+      background: this.#colour(normalised(background)),
+    };
+    this.#trie = new ScopeTrie(
+      new TrieRule(0, [], { fontStyle: NO_STYLE, foreground: 0, background: 0 }),
+      [],
+    );
+    for (const r of rules) {
+      this.#trie.insert(r.scope, r.parents, {
+        fontStyle: r.fontStyle,
+        foreground: this.#colour(normalised(r.foreground)),
+        background: this.#colour(normalised(r.background)),
+      });
+    }
+    this.palette = this.#palette;
+  }
+
+  /** One of the editor's colours, `editor.background` for instance, as the file writes it; null where it says none. */
+  color(key: string): string | null {
+    return this.#colors.get(key) ?? null;
+  }
+
+  /** What the theme says for a scope inside others: `around(0)` is the name of the one right around it, `null` past the last. */
+  styleOf(scope: string, around: (i: i64) => string | null): Style {
+    let rules = this.#known.get(scope);
+    if (rules === undefined) {
+      rules = this.#trie.rules(scope);
+      this.#known.set(scope, rules);
+    }
+    for (const r of rules) {
+      if (isAround(r.parents, around)) {
+        return r.style;
+      }
+    }
+    return { fontStyle: NO_STYLE, foreground: 0, background: 0 };
+  }
+
+  #colour(colour: string): i32 {
+    if (colour === "") {
+      return 0;
+    }
+    const at = this.#palette.indexOf(colour, 1);
+    if (at >= 0) {
+      return at as i32;
+    }
+    this.#palette.push(colour);
+    return (this.#palette.length - 1) as i32;
+  }
+}
+
+/** In capitals, and in full: `#rgb` as `#RRGGBB`, without an alpha that says nothing. */
+function normalised(colour: string): string {
+  let c = colour.toUpperCase();
+  if (c.length === 4 || c.length === 5) {
+    let long = "#";
+    for (const digit of c.slice(1)) {
+      long += digit + digit;
+    }
+    c = long;
+  }
+  return c.length === 9 && c.endsWith("FF") ? c.slice(0, 7) : c;
+}
+
+function withLevels(rules: readonly TokenRule[], isLight: bool, isContrast: bool): TokenRule[] {
+  const all = rules.slice();
+  if (rules.some((r) => r.scopes.length === 1 && r.scopes[0] === "token.info-token")) {
+    return all;
+  }
+  const colours =
+    isContrast
+      ? (isLight ? LEVELS_CONTRAST_LIGHT : LEVELS_CONTRAST_DARK)
+      : isLight ? LEVELS_LIGHT : LEVELS_DARK;
+  for (let i: i64 = 0; i < LEVELS.length; i++) {
+    all.push({ scopes: [LEVELS[i]], fontStyle: NO_STYLE, foreground: colours[i], background: "" });
+  }
+  return all;
+}
+
+/** A rule for each selector, in the order in which a trie takes them: by name, by the names around, by place. */
+function rulesOf(entries: readonly TokenRule[]): Rule[] {
+  const all: Rule[] = [];
+  for (let i: i64 = 0; i < entries.length; i++) {
+    const e = entries[i];
+    for (const selector of e.scopes) {
+      const segments = selector.trim().split(" ");
+      const scope = segments[segments.length - 1];
+      // VS Code takes the editor's own colours for what names no scope, and forgets such entries.
+      if (scope === "") {
+        continue;
+      }
+      const parents = segments.slice(0, segments.length - 1);
+      parents.reverse();
+      all.push({
+        scope,
+        parents,
+        index: i as i32,
+        fontStyle: e.fontStyle,
+        foreground: e.foreground,
+        background: e.background,
+      });
+    }
+  }
+  all.sort((a, b) => {
+    const byName = compared(a.scope, b.scope);
+    if (byName !== 0) {
+      return byName;
+    }
+    const byParents = comparedLists(a.parents, b.parents);
+    return byParents !== 0 ? byParents : (a.index - b.index) as i64;
+  });
+  return all;
+}
+
+function compared(a: string, b: string): i64 {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+/** Shorter lists first. */
+function comparedLists(a: readonly string[], b: readonly string[]): i64 {
+  if (a.length !== b.length) {
+    return a.length - b.length;
+  }
+  for (let i: i64 = 0; i < a.length; i++) {
+    const order = compared(a[i], b[i]);
+    if (order !== 0) {
+      return order;
+    }
+  }
+  return 0;
+}
+
+/** Whether the scopes `parents`, the innermost first, are around in this order; one behind a `>` right around the one before. */
+function isAround(parents: readonly string[], around: (i: i64) => string | null): bool {
+  let at: i64 = 0;
+  let i: i64 = 0;
+  while (i < parents.length) {
+    const isNext = parents[i] === ">";
+    if (isNext) {
+      i++;
+      if (i === parents.length) {
+        return false;
+      }
+    }
+    while (true) {
+      const scope = around(at);
+      if (scope === null) {
+        return false;
+      }
+      at++;
+      if (isBelow(scope, parents[i])) {
+        break;
+      }
+      if (isNext) {
+        return false;
+      }
+    }
+    i++;
+  }
+  return true;
+}
