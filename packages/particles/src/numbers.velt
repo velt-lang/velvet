@@ -1,0 +1,149 @@
+// particles (internal): `Numbers`, what the GPU is told anew for each picture, of all particles in one buffer: it is written
+// once a picture, however many they are, as each write costs the same however short it is.
+
+import { Buffer, BufferPart, BufferUse, gpuGeneration } from "velvet-gpu";
+
+/** `f32`s of a block: what a shader is given begins with one (`BufferPart`). */
+const BLOCK: i64 = 64;
+/** Blocks of a page: some forty kinds that are sorted, or seventy that aren't. More take another page, and a write more. */
+const BLOCKS: i64 = 512;
+
+/** The numbers of many, here and on the GPU. */
+class Page {
+  readonly device: i32 = gpuGeneration();
+  readonly buffer: Buffer = new Buffer(
+    BLOCKS * BLOCK * 4,
+    BufferUse.Uniform | BufferUse.Storage,
+    "particles",
+  );
+  readonly #all: f32[] = new Array<f32>(BLOCKS * BLOCK).fill(0.0);
+  readonly #taken: bool[] = new Array<bool>(BLOCKS).fill(false);
+  /** How many have a place in it. */
+  #users: i64 = 0;
+  /** What was written here and not sent: from, and up to. */
+  #from: i64 = BLOCKS * BLOCK;
+  #to: i64 = 0;
+
+  /** The first of `count` free blocks beside each other, which are taken then; -1: there are none. */
+  take(count: i64): i64 {
+    let free: i64 = 0;
+    for (let i: i64 = 0; i < BLOCKS; i++) {
+      free = this.#taken[i] ? 0 : free + 1;
+      if (free === count) {
+        this.#mark(i + 1 - count, count, true);
+        this.#users += 1;
+        return i + 1 - count;
+      }
+    }
+    return -1;
+  }
+
+  /** True: nobody has a place in it any more, and its buffer is gone. */
+  leave(first: i64, count: i64): bool {
+    this.#mark(first, count, false);
+    this.#users -= 1;
+    if (this.#users > 0) {
+      return false;
+    }
+    this.buffer.dispose();
+    return true;
+  }
+
+  #mark(first: i64, count: i64, taken: bool): void {
+    for (let i: i64 = 0; i < count; i++) {
+      this.#taken[first + i] = taken;
+    }
+  }
+
+  write(at: i64, data: readonly f32[], count: i64): void {
+    const all = this.#all;
+    for (let i: i64 = 0; i < count; i++) {
+      all[at + i] = data[i];
+    }
+    this.#wrote(at, count);
+  }
+
+  writeU32(at: i64, data: readonly u32[]): void {
+    const all = this.#all;
+    for (let i: i64 = 0; i < data.length; i++) {
+      all[at + i] = f32.fromBits(data[i]);
+    }
+    this.#wrote(at, data.length);
+  }
+
+  #wrote(at: i64, count: i64): void {
+    this.#from = at < this.#from ? at : this.#from;
+    this.#to = at + count > this.#to ? at + count : this.#to;
+  }
+
+  /** In one piece, with what lies between and is the same as before. */
+  send(): void {
+    if (this.#to > this.#from) {
+      this.buffer.writePart(this.#all, this.#from, this.#to - this.#from);
+      [this.#from, this.#to] = [BLOCKS * BLOCK, 0];
+    }
+  }
+}
+
+/** Those that somebody has a place in. */
+const pages: Page[] = [];
+
+function pageWith(blocks: i64): { page: Page; first: i64 } {
+  for (const page of pages) {
+    const first = page.device === gpuGeneration() ? page.take(blocks) : -1;
+    if (first >= 0) {
+      return { page, first };
+    }
+  }
+  const page = new Page();
+  pages.push(page);
+  return { page, first: page.take(blocks) };
+}
+
+/** The place of one kind of particles, or whatever else tells the GPU something for each picture. */
+export class Numbers {
+  readonly #page: Page;
+  readonly #first: i64;
+  readonly #blocks: i64;
+
+  /** Room for `blocks` times 256 bytes. */
+  constructor(blocks: i64) {
+    const { page, first } = pageWith(blocks);
+    this.#page = page;
+    this.#first = first;
+    this.#blocks = blocks;
+  }
+
+  /** For a shader: `bytes` from the beginning of its block `block` on. */
+  part(block: i64, bytes: i64): BufferPart {
+    return new BufferPart(this.#page.buffer, (this.#first + block) * BLOCK * 4, bytes);
+  }
+
+  /** The first `count` of `data`, from the beginning of `block` on. The GPU has them after `sendNumbers`. */
+  write(block: i64, data: readonly f32[], count: i64): void {
+    this.#page.write((this.#first + block) * BLOCK, data, count);
+  }
+
+  writeU32(block: i64, data: readonly u32[]): void {
+    this.#page.writeU32((this.#first + block) * BLOCK, data);
+  }
+
+  dispose(): void {
+    if (this.#page.leave(this.#first, this.#blocks)) {
+      const _ = pages.splice(pages.indexOf(this.#page), 1);
+    }
+  }
+}
+
+/**
+ * Sends what was written since the last time. Whatever is recorded by then and not submitted reads it too: so once, when all
+ * of a picture have written theirs, is enough.
+ */
+export function sendNumbers(): void {
+  for (let i: i64 = 0; i < pages.length; i++) {
+    const page = pages[i];
+    if (page.device === gpuGeneration()) {
+      page.send();
+    }
+  }
+}
