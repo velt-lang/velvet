@@ -240,8 +240,9 @@ program of five lines that calls it without a window. `list`, `join` and `update
   whatever its number: of 100,000 the same 14,405 are seen, in one call and 0.5 ms, with numbers mixed or cell by cell. A kind that
   melts many into one shape has no `swap`, and stands once for each cell.
 - **When a kind throws or refuses:** what it has in common for all cells is let go and made anew in one picture, with the new ones,
-  and without them when that fails too. So one bad thing takes nothing else along. What others hang on never goes into what is
-  common: it is made for its cell, or they would lose it then.
+  and without them when that fails too. So one bad thing takes along only those of its kind that come with it in its cell. A game
+  asks `find` anew each time, and keeps nothing of it. What others hang on never goes into what is common: it is made for its cell,
+  or they would lose it then.
 - **Not yet:** a kind that `asks` for what is around it, as Lamplight's grass does for the ruin, is refused in a level of cells. It
   would have to wait for its neighbours' cells, and be made anew when these are other: a step of its own after the shipped form.
   That a wood finds no ground anywhere is told only when a level is opened whole.
