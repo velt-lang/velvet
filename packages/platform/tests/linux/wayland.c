@@ -177,7 +177,7 @@ int main(void) {
   send_to(server, SIGKILL);
   vui_after(5, NULL, stop_loop, 0);
   vui_run(turn, NULL);
-  TOLD("close; ");
+  TOLD("lost; ");
   vui_window_close(w);
   vui_end();
   return wrong;

@@ -1,0 +1,270 @@
+// core: who closes a window, and who may say no: `useWindow().beforeClose`.
+
+import { component, elements, persist, run, signal, Stage, useWindow } from "../src/lib";
+import { readFileSync, rmSync } from "velt/fs";
+import { tmpdir } from "velt/os";
+import { pid } from "velt/process";
+import { describe, expect, it } from "velt/test";
+import { press } from "./help";
+
+/** Has something to save until "save" is pressed, and asks for it when somebody closes the window. */
+const Letter = component(({ onUnmounted }) => {
+  const win = useWindow();
+  const [changed, asks] = [signal(true), signal(false)];
+  onUnmounted(
+    win.beforeClose(() => {
+      asks.value = changed.value;
+      return !changed.value;
+    }),
+  );
+  return () => (
+    <view style={{ width: 100.0, height: 100.0 }}>
+      <view label="save" style={{ height: 10.0 }} onPress={() => (changed.value = false)} />
+      <view label="leave" style={{ height: 10.0 }} onPress={() => win.close()} />
+      <text>{asks.value ? "Save it?" : "A letter"}</text>
+    </view>
+  );
+});
+
+describe("beforeClose", () => {
+  it("is asked where there is no window too, until it is taken away", () => {
+    const shown = signal(true);
+    const s = new Stage(100.0, 100.0, 1.0, () => <view>{shown.value && <Letter />}</view>);
+    s.frame();
+    expect(s.window.mayClose()).toBe(false);
+    s.frame();
+    expect(s.dump()).toContain("Save it?");
+    press(s, "save");
+    expect(s.window.mayClose()).toBe(true);
+    shown.value = false;
+    s.frame();
+    // The letter that comes now has changes again.
+    shown.value = true;
+    s.frame();
+    expect(s.window.mayClose()).toBe(false);
+    shown.value = false;
+    s.frame();
+    expect(s.window.mayClose()).toBe(true);
+    s.dispose();
+  });
+
+  it("asks the last one first, and none after a no", () => {
+    const s = new Stage(10.0, 10.0, 1.0, () => <view />);
+    const [asked, says] = [signal(""), signal(false)];
+    const one = s.window.beforeClose(() => {
+      asked.value += "one ";
+      return true;
+    });
+    const two = s.window.beforeClose(() => {
+      asked.value += "two ";
+      return says.value;
+    });
+    expect(`${s.window.mayClose()} ${asked.value}`).toBe("false two ");
+    says.value = true;
+    expect(`${s.window.mayClose()} ${asked.value}`).toBe("true two two one ");
+    two();
+    two();
+    expect(`${s.window.mayClose()} ${asked.value}`).toBe("true two two one one ");
+    one();
+    s.dispose();
+  });
+
+  it("takes away one of two that are the same, however often it is told", () => {
+    const s = new Stage(10.0, 10.0, 1.0, () => <view />);
+    const no = (): bool => false;
+    const [one, two] = [s.window.beforeClose(no), s.window.beforeClose(no)];
+    one();
+    one();
+    expect(s.window.mayClose()).toBe(false);
+    two();
+    expect(s.window.mayClose()).toBe(true);
+    s.dispose();
+  });
+
+  it("is asked by what came in the same turn, and brings a minimised window back", async () => {
+    const said = shared(new Mutex<string[]>([]));
+    const shown = signal(false);
+    await run(
+      {
+        width: 100.0,
+        height: 100.0,
+        ghost: true,
+        onReady: async (window, stage) => {
+          const note = (s: string) => {
+            said.with((l) => {
+              l.push(s);
+            });
+          };
+          const asked = async (): Promise<bool> => {
+            const until = performance.now() + 5000.0;
+            while (!stage.dump().includes("Save it?") && window.open && performance.now() < until) {
+              await sleep(5);
+            }
+            return window.open && stage.dump().includes("Save it?");
+          };
+          while (elements.tree.width[stage.root] !== 100.0) {
+            await sleep(5);
+          }
+          // A press makes what wants to be asked, and the close comes right behind it.
+          window.sendMouseForTest(0, true, 50.0, 50.0);
+          window.sendMouseForTest(0, false, 50.0, 50.0);
+          window.sendCloseForTest();
+          note(`${await asked()}`);
+          window.minimize();
+          note(`${window.visible}`);
+          window.sendCloseForTest();
+          const until = performance.now() + 5000.0;
+          while (!window.visible && performance.now() < until) {
+            await sleep(5);
+          }
+          note(`${window.visible}`);
+          window.close();
+        },
+      },
+      () => (
+        <view style={{ width: 100.0, height: 100.0 }} onPress={() => (shown.value = true)}>
+          {shown.value && <Letter />}
+        </view>
+      ),
+    );
+    expect(said.with((l) => l.join())).toBe("true,false,true");
+  });
+
+  it(
+    "can keep no window whose display has gone, but is asked, and what it writes is kept",
+    async () => {
+      const folder = `${tmpdir()}/velvet-close-${pid()}`;
+      const kept = persist("closed", { texts: ["one"] }, { folder });
+      const late = shared(new Atomic<bool>(false));
+      const asked = shared(new Atomic<i64>(0));
+      await run(
+        {
+          width: 100.0,
+          height: 100.0,
+          ghost: true,
+          onReady: async (window, stage) => {
+            const _ = stage.window.beforeClose(() => {
+              asked.add(1);
+              kept.texts.push("two");
+              return false;
+            });
+            window.sendLostForTest();
+            const _t = setTimeout(
+              () => {
+                late.store(window.open);
+                window.close();
+              },
+              5000,
+            );
+          },
+        },
+        () => <view />,
+      );
+      expect(`${late.load()} ${asked.load()}`).toBe("false 1");
+      expect(readFileSync(`${folder}/closed/settings.json`)).toContain("two");
+      rmSync(folder, { recursive: true, force: true });
+    },
+  );
+
+  it("may write what is kept, and say yes", async () => {
+    const folder = `${tmpdir()}/velvet-close-yes-${pid()}`;
+    const kept = persist("closed", { texts: ["one"] }, { folder });
+    await run(
+      {
+        width: 100.0,
+        height: 100.0,
+        ghost: true,
+        onReady: async (window, stage) => {
+          const _ = stage.window.beforeClose(() => {
+            kept.texts.push("written as it was closed");
+            return true;
+          });
+          window.sendCloseForTest();
+          const _t = setTimeout(() => window.close(), 5000);
+        },
+      },
+      () => <view />,
+    );
+    expect(readFileSync(`${folder}/closed/settings.json`)).toContain("as it was closed");
+    rmSync(folder, { recursive: true, force: true });
+  });
+
+  it("gives what is thrown there to who called run", async () => {
+    let said = "";
+    try {
+      await run(
+        {
+          width: 100.0,
+          height: 100.0,
+          ghost: true,
+          onReady: async (window, stage) => {
+            const _ = stage.window.beforeClose(() => {
+              throw new Error("no idea");
+            });
+            window.sendCloseForTest();
+            const _t = setTimeout(() => window.close(), 5000);
+          },
+        },
+        () => <view />,
+      );
+    } catch (e) {
+      said = (e as Error).message;
+    }
+    expect(said).toBe("no idea");
+  });
+
+  it("keeps a window open whose button is pressed, and shows the question", async () => {
+    const said = shared(new Mutex<string[]>([]));
+    const note = (s: string) => {
+      said.with((l) => {
+        l.push(s);
+      });
+    };
+    await run(
+      {
+        width: 100.0,
+        height: 100.0,
+        ghost: true,
+        onReady: async (window, stage) => {
+          window.sendCloseForTest();
+          const until = performance.now() + 5000.0;
+          while (!stage.dump().includes("Save it?") && performance.now() < until) {
+            await sleep(5);
+          }
+          note(`${window.open} ${stage.dump().includes("Save it?")}`);
+          // The program itself isn't asked.
+          press(stage, "leave");
+          note(`${window.open}`);
+        },
+      },
+      () => <Letter />,
+    );
+    expect(said.with((l) => l.join())).toBe("true true,false");
+  });
+
+  it("lets a window go whose button is pressed when nobody minds", async () => {
+    const late = shared(new Atomic<bool>(false));
+    await run(
+      {
+        width: 100.0,
+        height: 100.0,
+        ghost: true,
+        onReady: async (window, stage) => {
+          stage.frame();
+          press(stage, "save");
+          window.sendCloseForTest();
+          // (`run` closes it once this is over.)
+          const _ = setTimeout(
+            () => {
+              late.store(window.open);
+              window.close();
+            },
+            5000,
+          );
+        },
+      },
+      () => <Letter />,
+    );
+    expect(late.load()).toBe(false);
+  });
+});

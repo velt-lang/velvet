@@ -97,7 +97,7 @@ int main(void) {
     send_to(server, SIGKILL);
     vui_after(5, NULL, stop_loop, 0);
     vui_run(turn, NULL);
-    TOLD("close; close; ");
+    TOLD("lost; lost; ");
     vui_window_set_title(w, "saved");
     vui_window_set_visible(other, 1);
     vui_window_set_full_screen(w, 1);
