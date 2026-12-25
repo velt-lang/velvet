@@ -1,0 +1,230 @@
+// workbench: `Bench`, the app as its plugins see it: what they added, the files that are open and where, the theme, and what the
+// palette and the panels show. It draws nothing: that is `<Workbench>`.
+
+import { computed, Computed, Signal, signal, Theme, UiElement } from "velvet";
+import { Commands, Editor, Extension, LanguagePack, ThemePack } from "velvet-code";
+import { OpenFiles } from "./files";
+import { Group } from "./group";
+import { Held } from "./held";
+import { PluginHost } from "./host";
+import { lookOf } from "./look";
+import { BenchCommand, Panel, Picker, Plugin, StatusItem, Viewer } from "./plugin";
+import { Registry } from "./registry";
+
+/** What a bench without a theme of any plugin looks like. */
+const PLAIN: ThemePack = { id: "plain", name: "Plain", type: "dark", text: "{}" };
+
+export type BenchOptions = {
+  /** The folders and files it is about. */
+  readonly roots: readonly string[];
+  /** By a file's path and its first line; "plaintext" for others. */
+  readonly languageOf: (path: string, first: string) => string | null;
+};
+
+export class Bench {
+  readonly roots: readonly string[];
+  readonly files: OpenFiles;
+  readonly panels: Registry<Panel> = new Registry<Panel>();
+  readonly pickers: Registry<Picker> = new Registry<Picker>();
+  readonly status: Registry<StatusItem> = new Registry<StatusItem>();
+  readonly viewers: Registry<Viewer> = new Registry<Viewer>();
+  readonly languages: Registry<LanguagePack> = new Registry<LanguagePack>();
+  readonly themes: Registry<ThemePack> = new Registry<ThemePack>();
+  readonly extensions: Registry<Extension> = new Registry<Extension>();
+  readonly groups: Held<Group[]> = new Held<Group[]>([new Group(1)]);
+  /** The group that was used last. */
+  readonly group: Held<Group>;
+  /** The theme's id. */
+  readonly theme: Signal<string> = signal("");
+  readonly themePack: Computed<ThemePack>;
+  readonly look: Computed<Theme>;
+  /** By side, the panel that is open there; "": none. */
+  readonly left: Signal<string> = signal("");
+  readonly right: Signal<string> = signal("");
+  readonly bottom: Signal<string> = signal("");
+  /** What the palette opened with; null: it is closed. */
+  readonly asking: Signal<string | null> = signal<string | null>(null);
+  /** Said once, in the status bar, until something else is. */
+  readonly said: Signal<string> = signal("");
+  /** Counts what changes with typing and moving carets: what shows such a thing reads it. */
+  readonly stirs: Signal<i64> = signal<i64>(0);
+  /** The element around all of the app, once it is there. */
+  home: UiElement | null = null;
+  readonly #commands: Commands<Bench> = new Commands<Bench>();
+  #hosts: PluginHost[] = [];
+  #serial: i64 = 1;
+
+  constructor(options: BenchOptions) {
+    this.roots = options.roots;
+    const { languageOf } = options;
+    this.files = new OpenFiles((path, first) => languageOf(path, first) ?? "plaintext");
+    this.group = new Held<Group>(this.groups.peek()[0]);
+    const { theme, themes } = this;
+    const pack = computed((): ThemePack => {
+      const all = themes.all;
+      return all.find((t) => t.id === theme.value) ?? all.at(0) ?? PLAIN;
+    });
+    this.themePack = pack;
+    this.look = computed(() => lookOf(pack.value));
+  }
+
+  /** Switches a plugin on. One that throws is switched off again, and said to have failed. */
+  use(plugin: Plugin): void {
+    if (this.#hosts.some((h) => h.plugin.id === plugin.id)) {
+      return;
+    }
+    const host = new PluginHost(this, plugin);
+    this.#hosts.push(host);
+    try {
+      plugin.setup(host);
+    } catch (e) {
+      this.drop(plugin.id);
+      this.said.value = `${plugin.name} doesn't work: ${e}`;
+    }
+  }
+
+  /** Switches it off, and takes away all it added. */
+  drop(id: string): void {
+    const host = this.#hosts.find((h) => h.plugin.id === id);
+    this.#hosts = this.#hosts.filter((h) => h.plugin.id !== id);
+    host?.end();
+  }
+
+  get plugins(): Plugin[] {
+    return this.#hosts.map((h) => h.plugin);
+  }
+
+  addCommands(all: readonly BenchCommand[]): () => void {
+    return this.#commands.add(all);
+  }
+
+  get commands(): BenchCommand[] {
+    return this.#commands.all;
+  }
+
+  /** The keys of a command as the system's menus write them. */
+  keysOf(id: string): string {
+    return this.#commands.label(id);
+  }
+
+  /** Does a command of the app; false when there is none, or it can't now. */
+  run(id: string): bool {
+    return this.#commands.run(id, this);
+  }
+
+  /** A key that no editor used. True: it is used up. */
+  key(key: i32, mods: i32): bool {
+    return this.#commands.press(key, mods, this) !== "no";
+  }
+
+  /** Of the group that was used last; null: it shows none. */
+  get editor(): Editor | null {
+    return this.group.value.editor;
+  }
+
+  /** Shows a file, in the group that was used last. False: it can't be opened, and that is said. */
+  open(path: string): bool {
+    if (!this.viewers.all.some((v) => v.fits(path))) {
+      try {
+        const _ = this.files.open(path);
+      } catch (e) {
+        this.said.value = `${path} can't be opened: ${e}`;
+        return false;
+      }
+    }
+    this.group.value.show(path);
+    this.said.value = "";
+    return true;
+  }
+
+  save(): void {
+    const path = this.group.value.shown.value;
+    if (this.files.get(path) === null) {
+      return;
+    }
+    try {
+      this.files.save(path);
+      this.said.value = "Saved";
+    } catch (e) {
+      this.said.value = `It can't be saved: ${e}`;
+    }
+    this.stir();
+  }
+
+  /** Closes a tab. False: its file has changes that no other tab shows, and stays open. */
+  close(group: Group, path: string): bool {
+    const last = !this.groups.value.some((g) => g !== group && g.tabs.value.includes(path));
+    if (last && (this.files.get(path)?.dirty ?? false)) {
+      this.said.value = "It isn't saved yet: save it first, or undo what was changed";
+      return false;
+    }
+    group.close(path);
+    if (last) {
+      this.files.forget(path);
+    }
+    if (group.tabs.value.length === 0 && this.groups.value.length > 1) {
+      this.groups.value = this.groups.value.filter((g) => g !== group);
+      if (this.group.value === group) {
+        this.group.value = this.groups.value[0];
+      }
+    }
+    if (this.group.value.shown.value === "") {
+      this.focus();
+    }
+    return true;
+  }
+
+  /** Another group beside this one, with the same file. */
+  split(): void {
+    const from = this.group.value;
+    if (from.shown.value === "") {
+      return;
+    }
+    this.#serial += 1;
+    const made = new Group(this.#serial);
+    made.show(from.shown.value);
+    const at = this.groups.value.indexOf(from) + 1;
+    this.groups.value = [...this.groups.value.slice(0, at), made, ...this.groups.value.slice(at)];
+    this.group.value = made;
+  }
+
+  /** Opens a panel, or closes it when it is open. */
+  toggle(id: string): void {
+    const panel = this.panels.all.find((p) => p.id === id);
+    if (panel === undefined) {
+      return;
+    }
+    const at =
+      panel.side === "left" ? this.left : panel.side === "right" ? this.right : this.bottom;
+    at.value = at.value === id ? "" : id;
+  }
+
+  /** Opens the palette with `text` in it: a picker's prefix. */
+  ask(text: string): void {
+    this.asking.value = text;
+  }
+
+  /** The palette goes, and the keyboard is the text's again. */
+  answered(): void {
+    this.asking.value = null;
+    this.focus();
+  }
+
+  /** Gives the keyboard to the text, or, where there is none, to the app itself: its keys work with nothing open too. */
+  focus(): void {
+    const box = this.group.value.shown.value === "" ? this.home : this.editor?.box ?? this.home;
+    box?.focus({ focusVisible: false });
+  }
+
+  stir(): void {
+    this.stirs.value = this.stirs.peek() + 1;
+  }
+
+  /** The app is over: all plugins go, the last one first. */
+  end(): void {
+    for (const host of this.#hosts.toReversed()) {
+      host.end();
+    }
+    this.#hosts = [];
+  }
+}
