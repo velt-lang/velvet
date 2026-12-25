@@ -670,6 +670,42 @@ field's box is an `input`.
 Not there yet: times of the day, several months side by side, other calendars than the Gregorian one, a choice of months and years by the pointer
 (until then: Shift+Page, or the field), dragging a range, pasting a date.
 
+### `ColorPicker`, `ColorArea`, `ColorSlider`, `ColorField`, `ColorSwatches`
+
+```tsx
+<ColorField model={() => state.tint} label="Tint" alpha swatches={BRAND} />
+<ColorPicker model={() => state.tint} alpha swatches={BRAND} />
+<ColorPicker model={() => state.tint}>
+  <ColorArea />
+  <ColorSlider channel="hue" />
+</ColorPicker>
+<ColorSwatches colors={BRAND} model={() => state.tint} />
+```
+
+- `zero` has none: the names are those of React Aria. The `model` is a `Color`. `onValueChange` tells each move, `onValueCommit` the end
+  of a drag and each key, as in `Slider`; Escape in a drag takes it back.
+- **Grey keeps its hue**, and black its strength too. The parts in one `ColorPicker` share what was chosen last; it counts for as
+  long as the model has the colour that was made of it, also when the app keeps that with 8 bits a part. So an area and a slider
+  that belong together stand in a `ColorPicker`.
+- `ColorField`: digits as people write them, "#36f", "3366ff", "0x3366ff80"; they count at Enter and when the focus goes. What is no colour
+  stays there and is wrong, until it is one, or Escape takes it back. The sample beside them opens the picker, and so does Alt+Down.
+- Each part is 24 points or more to hit, in all sizes.
+- **Drawn by gradients**: white to clear over the hue, clear to black over that. Nothing new in the scene.
+- **From core**: `ColorChoice`, `hexOf`, `readHex`, `sameHex`, without looks.
+
+| Key | `ColorArea` | `ColorSlider` |
+|---|---|---|
+| Right, Left | stronger, weaker by 1 %, with Shift 10 % | up, down, as in `Slider` |
+| Up, Down | brighter, darker, the same steps | the same |
+| Page Up, Page Down | brighter, darker by 10 % | by a large step |
+| Home, End | no strength, all of it | the first, the last |
+
+**For a reader** the area is one `slider`, whose text says both: there is no role for two directions.
+
+Not in it: a pipette, a wheel, other notations than digits.
+
+Looks: `colorArea`, `colorTrack`, `colorThumb`, `colorSwatch`; the field is an `input`.
+
 ### 2e: `Accordion`, `ToggleGroup`, `MultiToggleGroup`
 
 ```tsx
