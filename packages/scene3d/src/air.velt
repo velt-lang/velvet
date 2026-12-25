@@ -1,0 +1,284 @@
+// scene3d (internal): `Air`, the light in a world's haze: worked out in cells before the camera, and added up from the eye on.
+//
+// - The cells lie over the picture and into its depth. Each holds what light comes from the air up to its far end, and
+//   how much is left of the light behind. A pixel takes that at its own depth, where it takes the fog.
+// - They are at the end of the lamps' buffer (lamps.velt), which all that takes fog reads already: no binding more.
+// - No picture is mixed with the one before: a cell looks into the shadows' maps at some places and the pixels of the map
+//   are about half as large as the cell. So one picture is right by itself, and none has to come after.
+
+import { Bindings, ComputePass, Pipeline, Resource } from "velvet-gpu";
+import { Vec3 } from "velvet-math";
+import { Haze } from "./haze";
+import { CELLS, COLUMNS, ROWS, Sight } from "./lamps";
+import { SHADOWS } from "./world";
+
+/** How many cells across, down and into the depth. */
+const [WIDE, HIGH, DEEP]: [i64, i64, i64] = [160, 100, 64];
+/** Numbers before the cells: where the camera is, and the haze. */
+const HEAD: i64 = 32;
+/** What it needs in the lamps' buffer, in numbers of 4 bytes. */
+export const AIR: i64 = HEAD + 2 * WIDE * HIGH * DEEP;
+/** Slices are even up to about 1 over this many metres, and then thicker and thicker. */
+const BEND = 0.5;
+
+/** For all that takes the air before it: it has `view`, `lights`, `cells`, `scattered` and `smoothly`. */
+export const HAZE_PART = `
+fn haze_at(i: u32) -> u32 {
+  return u32(view.lens[0].z) + i;
+}
+fn haze_number(i: u32) -> f32 {
+  return bitcast<f32>(cells[haze_at(i)]);
+}
+fn haze_three(i: u32) -> vec3f {
+  return vec3f(haze_number(i), haze_number(i + 1u), haze_number(i + 2u));
+}
+// How deep the place is that is \`t\` of the way through the slices, and back.
+fn haze_depth(t: f32, far: f32) -> f32 {
+  return (exp2(t * log2(1.0 + ${BEND.toFixed(3)} * far)) - 1.0) / ${BEND.toFixed(3)};
+}
+fn haze_slice(depth: f32, far: f32) -> f32 {
+  return log2(1.0 + ${BEND.toFixed(3)} * max(depth, 0.0)) / log2(1.0 + ${BEND.toFixed(3)} * far);
+}
+// Of the light that meets haze, how much goes on towards the eye (Henyey and Greenstein). \`c\`: the cosine between both ways.
+fn haze_forward(c: f32, g: f32) -> f32 {
+  let d = 1.0 + g * g - 2.0 * g * c;
+  return (1.0 - g * g) / (4.0 * 3.14159265 * d * sqrt(d));
+}
+// How much of the air is in the way from \`a\` to \`b\`: it is as thick as e to the height says, so there is an exact sum.
+fn haze_between(a: vec3f, b: vec3f) -> f32 {
+  let thin = haze_number(17u);
+  let up = (b.y - a.y) * thin;
+  let even = select((1.0 - exp(-clamp(up, -60.0, 60.0))) / up, 1.0 - 0.5 * up, abs(up) < 1e-3);
+  return haze_number(16u) * length(b - a) * even * exp(min((haze_number(18u) - a.y) * thin, 60.0));
+}
+// The sky's light in the haze.
+fn haze_around() -> vec3f {
+  let up = vec3f(0.0, 1.0, 0.0);
+  return (view.tints * (textureSampleLevel(scattered, smoothly, up, 0.0) + textureSampleLevel(scattered, smoothly, -up, 0.0))).rgb * 0.5;
+}
+// The world's first sun, or as many lights as there are.
+fn haze_sun() -> u32 {
+  let many = u32(view.lights);
+  for (var i = 0u; i < many; i++) {
+    let n = cells[${CELLS + 1}u + i];
+    if (lights[n].end < 0.0) {
+      return n;
+    }
+  }
+  return arrayLength(&lights);
+}`;
+
+/** For pixels: \`haze_before\` and \`hazed\`. */
+export const HAZE_PIXEL = `
+fn haze_cell(x: u32, y: u32, z: i32) -> vec4f {
+  if (z < 0) {
+    return vec4f(0.0, 0.0, 0.0, 1.0);
+  }
+  let k = haze_at(${HEAD}u + 2u * (x + ${WIDE}u * (y + ${HIGH}u * u32(z))));
+  return vec4f(unpack2x16float(cells[k]), unpack2x16float(cells[k + 1u]));
+}
+fn haze_row(x: vec2u, y: u32, z: i32, f: f32) -> vec4f {
+  return mix(haze_cell(x.x, y, z), haze_cell(x.y, y, z), f);
+}
+// The air between the eye and a place that is at \`pixel\`: the light it adds, and how much it leaves.
+fn haze_before(at: vec3f, pixel: vec2f) -> vec4f {
+  let far = haze_number(23u);
+  let depth = dot(view.ahead.xyz, at) + view.ahead.w;
+  let on = pixel * view.cells.xy / vec2f(${COLUMNS}.0, ${ROWS}.0) * vec2f(${WIDE}.0, ${HIGH}.0) - 0.5;
+  let last = vec2f(${WIDE - 1}.0, ${HIGH - 1}.0);
+  let low = clamp(floor(on), vec2f(0.0), last);
+  let f = clamp(on - low, vec2f(0.0), vec2f(1.0));
+  let x = vec2u(u32(low.x), u32(min(low.x + 1.0, last.x)));
+  let y = vec2u(u32(low.y), u32(min(low.y + 1.0, last.y)));
+  let deep = haze_slice(min(depth, far), far) * ${DEEP}.0;
+  // A cell holds the sum to its far end.
+  let z = min(i32(deep), ${DEEP - 1});
+  let near = mix(haze_row(x, y.x, z - 1, f.x), haze_row(x, y.y, z - 1, f.x), f.y);
+  let next = mix(haze_row(x, y.x, z, f.x), haze_row(x, y.y, z, f.x), f.y);
+  let sum = mix(near, next, deep - f32(z));
+  if (depth <= far) {
+    return sum;
+  }
+  // Farther away without shadows.
+  let eye = select(at - view.ahead.xyz * depth, view.eye.xyz, view.eye.w == 1.0);
+  let begins = eye + (at - eye) * (far / depth);
+  let left = exp(-haze_between(begins, at));
+  var light = haze_around();
+  let sun = haze_sun();
+  if (sun < arrayLength(&lights)) {
+    light += lights[sun].color * haze_forward(dot(normalize(at - eye), lights[sun].back.xyz), haze_number(19u));
+  }
+  return vec4f(sum.rgb + sum.a * (1.0 - left) * light * haze_three(20u), sum.a * left);
+}
+// \`c\`, already times its \`a\`, with the haze before it.
+fn hazed(c: vec4f, at: vec3f, pixel: vec2f, adds: bool) -> vec4f {
+  let air = haze_before(at, pixel);
+  return vec4f(c.rgb * air.a + select(air.rgb * c.a, vec3f(0.0), adds), c.a);
+}`;
+
+/** Fills the cells: one call for each column of them, from the eye on. */
+const AIR_SHADER = `
+#include "scene3d/tables"
+@group(0) @binding(0) var<uniform> view: View;
+@group(0) @binding(1) var<storage, read> lights: array<Light>;
+@group(0) @binding(2) var<storage, read_write> cells: array<u32>;
+@group(0) @binding(3) var<uniform> shadows: array<Shadow, ${SHADOWS - 1}>;
+@group(0) @binding(4) var sun_maps: texture_depth_2d_array;
+@group(0) @binding(5) var nearer: sampler_comparison;
+@group(0) @binding(6) var scattered: texture_cube<f32>;
+@group(0) @binding(7) var smoothly: sampler;
+${HAZE_PART}
+// The place at a point of the grid across the picture, so deep.
+fn place_at(on: vec2f, depth: f32) -> vec3f {
+  let p = on / vec2f(${WIDE}.0, ${HIGH}.0) * vec2f(2.0, -2.0) + vec2f(-1.0, 1.0);
+  let across = haze_three(8u) * p.x + haze_three(12u) * p.y;
+  return haze_three(0u) + haze_three(4u) * depth + across * select(1.0, depth, haze_number(3u) == 1.0);
+}
+// Whether the sun gets to a place. One look, into the first map with it whose pixels aren't much smaller than half a cell.
+fn sun_gets(at: vec3f, cell: f32) -> f32 {
+  let p = vec3f(dot(shadows[0].x.xyz, at), dot(shadows[0].y.xyz, at), dot(shadows[0].z.xyz, at));
+  for (var i = 0; i < 4; i++) {
+    let map = shadows[0].parts[2 * i];
+    let deep = shadows[0].parts[2 * i + 1];
+    let q = (p.xy - map.xy) * map.z;
+    if (max(abs(q.x), abs(q.y)) < 0.99 && p.z >= deep.x && (i == 3 || map.w * 4.0 > cell)) {
+      return textureSampleCompareLevel(sun_maps, nearer, q * vec2f(0.5, -0.5) + 0.5, i, clamp((p.z - deep.x) * deep.y, 0.0, 1.0));
+    }
+  }
+  return 1.0;
+}
+@compute @workgroup_size(8, 8) fn main(@builtin(global_invocation_id) id: vec3u) {
+  if (id.x >= ${WIDE}u || id.y >= ${HIGH}u) {
+    return;
+  }
+  let far = haze_number(23u);
+  let on = vec2f(id.xy);
+  let color = haze_three(20u);
+  let around = haze_around();
+  let way = normalize(place_at(on + 0.5, 2.0) - place_at(on + 0.5, 1.0));
+  let number = haze_sun();
+  var sun = vec3f(0.0);
+  var shadow = false;
+  if (number < arrayLength(&lights)) {
+    sun = lights[number].color * haze_forward(dot(way, lights[number].back.xyz), haze_number(19u));
+    shadow = lights[number].shadow == 1.0;
+  }
+  var sum = vec3f(0.0);
+  var left = 1.0;
+  var begin = 0.0;
+  for (var k = 0u; k < ${DEEP}u; k++) {
+    let end = haze_depth(f32(k + 1u) / ${DEEP}.0, far);
+    let long = end - begin;
+    var lit = 1.0;
+    if (shadow) {
+      let cell = length(place_at(on + vec2f(1.0, 0.0), end) - place_at(on, end));
+      lit = 0.25 * (sun_gets(place_at(on + vec2f(0.375, 0.125), begin + long * 0.125), cell) +
+        sun_gets(place_at(on + vec2f(0.875, 0.375), begin + long * 0.375), cell) +
+        sun_gets(place_at(on + vec2f(0.125, 0.625), begin + long * 0.625), cell) +
+        sun_gets(place_at(on + vec2f(0.625, 0.875), begin + long * 0.875), cell));
+    }
+    // What this slice leaves, and the light from all along it, less what the rest of it holds back.
+    let leaves = exp(-haze_between(place_at(on + 0.5, begin), place_at(on + 0.5, end)));
+    sum += left * (1.0 - leaves) * (around + sun * lit) * color;
+    left *= leaves;
+    let at = haze_at(${HEAD}u + 2u * (id.x + ${WIDE}u * (id.y + ${HIGH}u * k)));
+    let most = min(sum, vec3f(6e4));
+    cells[at] = pack2x16float(most.xy);
+    cells[at + 1u] = pack2x16float(vec2f(most.z, left));
+    begin = end;
+  }
+}`;
+
+/** The numbers before the cells, and when the cells are to be worked out again. */
+export class Air {
+  readonly head: f32[] = new Array<f32>(HEAD).fill(0.0);
+  /** How often they were (tests). */
+  made: i64 = 0;
+  #was: f32[] = new Array<f32>(HEAD).fill(0.0);
+  #key: i64 = -1;
+  #pass: ComputePass | null = null;
+  #bindings: Bindings | null = null;
+  #epoch: i64 = -1;
+
+  /** Takes where the camera is and how the haze is. True when that is another than before. */
+  look(haze: Haze, sight: Sight): bool {
+    const h = this.head;
+    const [ahead, x, y] = [vectorOf(sight, 2), vectorOf(sight, 0), vectorOf(sight, 1)];
+    three(h, 0, sight.eye);
+    h[3] = sight.perspective ? 1.0 : 0.0;
+    three(h, 4, ahead);
+    three(h, 8, x);
+    three(h, 12, y);
+    haze.write(h, 16);
+    let other = false;
+    for (let i: i64 = 0; i < HEAD; i++) {
+      other = other || h[i] !== this.#was[i];
+      this.#was[i] = h[i];
+    }
+    return other;
+  }
+
+  /** Whether something is other than when the cells were last worked out: `key` is another number then. */
+  due(key: i64): bool {
+    const other = key !== this.#key;
+    this.#key = key;
+    return other;
+  }
+
+  /** Whether the bindings are to be made again, as `epoch` is another. */
+  stale(epoch: i64): bool {
+    return this.#bindings === null || epoch !== this.#epoch;
+  }
+
+  bind(p: Pipeline, epoch: i64, all: readonly Resource[]): void {
+    this.#bindings?.dispose();
+    this.#bindings = p.bind(0, [...all]);
+    this.#epoch = epoch;
+  }
+
+  /** Works the cells out. */
+  run(p: Pipeline): void {
+    const b = this.#bindings;
+    if (b === null) {
+      return;
+    }
+    const pass = this.#pass ?? new ComputePass("scene3d/haze");
+    if (this.#pass !== null) {
+      pass.again("scene3d/haze");
+    }
+    this.#pass = pass;
+    pass.run(p, [b], (WIDE / 8) as i32, ((HIGH + 7) / 8) as i32);
+    pass.end();
+    this.made += 1;
+  }
+
+  dispose(): void {
+    this.#bindings?.dispose();
+    this.#bindings = null;
+  }
+}
+
+/** The pipeline that fills the cells. */
+export function airPipeline(): Pipeline {
+  return Pipeline.compute(AIR_SHADER, "main", "scene3d/haze");
+}
+
+export function prepareAir(): Promise<Pipeline> {
+  return Pipeline.computeAsync(AIR_SHADER, "main", "scene3d/haze");
+}
+
+/** From the picture's middle to its right or upper edge a metre ahead (0, 1), or a metre ahead (2). */
+function vectorOf(sight: Sight, which: i64): Vec3 {
+  const v: Vec3 = {
+    x: which === 0 ? 1.0 / sight.wide : 0.0,
+    y: which === 1 ? 1.0 / sight.high : 0.0,
+    z: which === 2 ? -1.0 : 0.0,
+  };
+  return sight.turn.rotate(v);
+}
+
+function three(out: f32[], at: i64, v: Vec3): void {
+  out[at] = v.x as f32;
+  out[at + 1] = v.y as f32;
+  out[at + 2] = v.z as f32;
+}

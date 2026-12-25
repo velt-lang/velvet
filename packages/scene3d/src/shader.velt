@@ -1,6 +1,7 @@
 // scene3d (internal): the shaders. Parts first, by the names other shaders `#include` them with.
 
 import { shaderPart } from "velvet-gpu";
+import { HAZE_PART, HAZE_PIXEL } from "./air";
 import { CELLS, COLUMNS, ROWS, SLICES } from "./lamps";
 import { Look, lookOf, shaderIn } from "./material";
 import { checkOwn, checkShadersWith, matrixOf, movedBy, Shader, shaderAt } from "./own";
@@ -536,6 +537,15 @@ fn light_from(l: Surface, flat_n: vec3f, bend: f32, v: vec3f, at: vec3f, pixel: 
 }
 OWN`;
 
+const AROUND_PART = `#include "scene3d/around"`;
+/** Where a surface gets the fog before it, and the haze after that. */
+const FOGGED = `    c = fogged(c, in.at, v, ADDS);
+  }`;
+const HAZED = `
+  if (m.clear < 1.0) {
+    c = hazed(c, in.at, in.pos.xy, ADDS);
+  }`;
+
 /** How a surface stands to the eye. */
 const LEANS = `let flat_n = direction(in.normal, v) * select(-1.0, 1.0, front);
   // Where the surface bends within a pixel, its highlight is spread, or it would sparkle.
@@ -607,7 +617,11 @@ export function surfaceShader(look: i64, samples: i32, kind: i64 = 0): string {
   const unlit = (look & Look.Unlit) !== 0;
   const seen = !unlit || own !== null;
   const shades = (kind & Kind.SoftShadows) !== 0 ? "scene3d/shade_sized" : "scene3d/shade";
-  const turned = SURFACE.replace("scene3d/shade", shades)
+  const hazy = (kind & Kind.Haze) !== 0;
+  const surface = hazy ? SURFACE.replace(FOGGED, `${FOGGED}${HAZED}`) : SURFACE;
+  const turned = surface
+    .replace("scene3d/shade", shades)
+    .replace(AROUND_PART, hazy ? `${AROUND_PART}\n#include "scene3d/haze"` : AROUND_PART)
     .replace("MAPS", (look & Look.Maps) !== 0 ? MAPPED : PLAIN)
     .replace("LEANS", seen ? LEANS : NO_LEANS)
     .replace("BENT", seen ? "bent(m, n, vec3f(bump.xy * m.bumps, bump.z), in, facing)" : "n")
@@ -910,6 +924,29 @@ struct V { @builtin(position) pos: vec4f, @location(0) at: vec2f }
   let d = normalize(far.xyz / far.w - near.xyz / near.w);
   let c = (sky_at(behind.sky, d) + sun_at(behind.sky, d, behind.ahead.xyz)) * behind.ahead.w;
   return vec4f(min(c, vec3f(6e4)), 1.0);
+}
+`;
+
+/** The sky behind haze: the air up to very far away. */
+export const HAZY_SKY_SHADER = `
+#include "scene3d/drawn"
+#include "scene3d/haze"
+#include "scene3d/sky"
+struct Behind { from_clip: mat4x4f, ahead: vec4f, sky: Sky }
+@group(0) @binding(6) var<uniform> behind: Behind;
+struct V { @builtin(position) pos: vec4f, @location(0) at: vec2f, @location(1) @interpolate(flat) all: f32 }
+@vertex fn vs(@builtin(vertex_index) i: u32) -> V {
+  let p = vec2f(f32((i << 1u) & 2u), f32(i & 2u)) * 2.0 - 1.0;
+  return V(vec4f(p, 0.0, 1.0), p, drawn_all());
+}
+@fragment fn fs(in: V) -> @location(0) vec4f {
+  let near = behind.from_clip * vec4f(in.at, 1.0, 1.0);
+  let far = behind.from_clip * vec4f(in.at, 0.5, 1.0);
+  let d = normalize(far.xyz / far.w - near.xyz / near.w);
+  let c = sky_at(behind.sky, d) + sun_at(behind.sky, d, behind.ahead.xyz);
+  let eye = select(-view.ahead.xyz * view.ahead.w, view.eye.xyz, view.eye.w == 1.0);
+  let h = hazed(vec4f(c, 1.0), eye + d * 2e4, in.pos.xy, false);
+  return vec4f(min(h.rgb * behind.ahead.w, vec3f(6e4)), 1.0);
 }
 `;
 
@@ -1269,6 +1306,7 @@ export function shaderParts(): void {
     shaderPart("scene3d/shade", shade(false));
     shaderPart("scene3d/shade_sized", shade(true));
     shaderPart("scene3d/around", AROUND);
+    shaderPart("scene3d/haze", `${HAZE_PART}${HAZE_PIXEL}`);
     shaderPart("scene3d/drawn", drawnText(false, 4));
     shaderPart("scene3d/soft", drawnText(true, 4));
     shaderPart("scene3d/soft1", drawnText(true, 1));

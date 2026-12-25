@@ -20,6 +20,7 @@ import {
   TextureUse,
 } from "velvet-gpu";
 import { Mat4, Quat, Vec3 } from "velvet-math";
+import { airPipeline } from "./air";
 import { Glare, levelsOf, prepareBloom } from "./bloom";
 import { Camera } from "./camera";
 import { linear, within } from "./color";
@@ -35,6 +36,7 @@ import {
   drawnPart,
   ENLARGE_SHADER,
   finishShader,
+  HAZY_SKY_SHADER,
   ownGroupOf,
   resolveShader,
   shaderParts,
@@ -98,6 +100,8 @@ export type Stats = {
   searched: bool;
   /** The shadow maps drawn: of the sun and the spots, those in which something moved. */
   shadows: i64;
+  /** 1 if the light in the haze was worked out anew. */
+  air: i64;
   /** Draw calls left out or drawn plainly, as their shaders weren't ready: draw again soon. */
   waiting: i64;
 };
@@ -226,6 +230,9 @@ class Kit {
   readonly smoothly: Sampler = new Sampler({ smoothMips: true });
   readonly finish: Pipeline;
   readonly sky: Pipeline;
+  /** What fills the haze with light, and the sky behind it; once a world has some. */
+  air: Pipeline | null = null;
+  hazySky: Pipeline | null = null;
   readonly surfaces: Surfaces;
   readonly casters: Pipelines = new Pipelines(casterOf);
   readonly plain: Pipelines;
@@ -285,6 +292,11 @@ function longest(m: Mat4): f64 {
   const { x, y, z } = m;
   const most = Math.max(x.x * x.x + x.y * x.y + x.z * x.z, y.x * y.x + y.y * y.y + y.z * y.z);
   return Math.sqrt(Math.max(most, z.x * z.x + z.y * z.y + z.z * z.z));
+}
+
+struct Behind {
+  readonly pipeline: Pipeline;
+  readonly bindings: Bindings;
 }
 
 /** What `#plan` got ready. */
@@ -359,6 +371,7 @@ export class Renderer {
     sent: 0,
     searched: false,
     shadows: 0,
+    air: 0,
     waiting: 0,
   };
   /** Shaders for whose making `render` kept the thread since it has this device (tests). */
@@ -458,18 +471,25 @@ export class Renderer {
     const more = chain?.send(world.time) ?? 0;
     const glare = this.#finish(stage, chain, world, camera);
     this.stats.shadows = 0;
+    this.stats.air = 0;
     this.stats.waiting = 0;
     for (const map of view.shadows.maps) {
       if (map.used && map.due) {
         this.#shade(kit, map, world, memory);
       }
     }
+    if (world.haze !== null) {
+      const p = kit.air ?? airPipeline();
+      kit.air = p;
+      this.stats.air = view.fillAir(p, memory, kit.smoothly, this.stats.shadows > 0) ? 1 : 0;
+    }
     const pipelines = kit.surfaces.of(kindOf(world, camera));
     const plan = this.#plan(kit, world, view.list, memory, view, pipelines);
     this.stats.draws = plan.steps;
     this.stats.triangles = plan.triangles;
     this.stats.objects = view.list.count;
-    this.#draw(kit, stage, chain, glare, view, sky !== null, target, plan);
+    const behind = sky === null ? null : this.#behind(kit, world, view, memory);
+    this.#draw(kit, stage, chain, glare, behind, target, plan);
     // (By itself: `velt check` of all of heapcount says else that the sum may replace `stats`.)
     const all = memory.sent + view.sent - sent + more;
     this.stats.sent = all;
@@ -781,17 +801,25 @@ export class Renderer {
     return { steps: n, solid, triangles };
   }
 
+  /** What draws the sky. */
+  #behind(kit: Kit, world: World, view: View, memory: Memory): Behind {
+    if (world.haze === null) {
+      return { pipeline: kit.sky, bindings: view.behind(kit.sky) };
+    }
+    const pipeline = kit.hazySky ?? Pipeline.render(HAZY_SKY_SHADER, skyOptions(this.#samples));
+    kit.hazySky = pipeline;
+    return { pipeline, bindings: view.hazyBehind(pipeline, memory, kit.smoothly) };
+  }
+
   #draw(
     kit: Kit,
     stage: Stage,
     chain: Chain | null,
     glare: Glare | null,
-    view: View,
-    sky: bool,
+    behind: Behind | null,
     target: Texture,
     plan: Plan,
   ): void {
-    const behind = sky ? view.behind(kit.sky) : null;
     const pass = this.#begin({
       name: "scene3d/world",
       color: stage.light,
@@ -806,8 +834,8 @@ export class Renderer {
     this.#run(pass, steps, 0, plan.solid);
     if (behind !== null) {
       // After what hides it, before what it is seen through.
-      pass.pipeline(kit.sky);
-      pass.bind(0, behind);
+      pass.pipeline(behind.pipeline);
+      pass.bind(0, behind.bindings);
       pass.draw(3);
     }
     this.#run(pass, steps, plan.solid, plan.steps);
