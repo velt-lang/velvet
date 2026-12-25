@@ -6,7 +6,16 @@
 // - No picture is mixed with the one before: a cell looks into the shadows' maps at some places and the pixels of the map
 //   are about half as large as the cell. So one picture is right by itself, and none has to come after.
 
-import { Bindings, ComputePass, Pipeline, Resource } from "velvet-gpu";
+import {
+  Bindings,
+  ComputePass,
+  Format,
+  Pipeline,
+  Resource,
+  Shape,
+  Texture,
+  TextureUse,
+} from "velvet-gpu";
 import { Vec3 } from "velvet-math";
 import { Haze } from "./haze";
 import { CELLS, COLUMNS, ROWS, Sight } from "./lamps";
@@ -116,6 +125,32 @@ fn hazed(c: vec4f, at: vec3f, pixel: vec2f, adds: bool) -> vec4f {
   return vec4f(c.rgb * air.a + select(air.rgb * c.a, vec3f(0.0), adds), c.a);
 }`;
 
+/** To be measured: the same from a texture of \`DEEP\` layers, two looks with the card's own filter. It takes a binding. */
+export const HAZE_TEXTURE = `
+@group(0) @binding(14) var haze_map: texture_2d_array<f32>;
+fn haze_look(uv: vec2f, z: i32) -> vec4f {
+  return select(vec4f(0.0, 0.0, 0.0, 1.0), textureSampleLevel(haze_map, smoothly, uv, max(z, 0), 0.0), z >= 0);
+}`;
+const FROM = HAZE_PIXEL.indexOf("  let on = pixel");
+const TO = HAZE_PIXEL.indexOf("  let sum = mix(near");
+export const HAZE_PIXEL_TEXTURE = `${HAZE_TEXTURE}${HAZE_PIXEL.slice(0.0, FROM as f64)}
+  let uv = pixel * view.cells.xy / vec2f(${COLUMNS}.0, ${ROWS}.0);
+  let deep = haze_slice(min(depth, far), far) * ${DEEP}.0;
+  let z = min(i32(deep), ${DEEP - 1});
+  let near = haze_look(uv, z - 1);
+  let next = haze_look(uv, z);
+${HAZE_PIXEL.slice(TO as f64)}`;
+let textured = false;
+
+/** The bench's: from now on, for renderers and worlds made after it. */
+export function hazeFromTexture(on: bool): void {
+  textured = on;
+}
+
+export function hazeIsTexture(): bool {
+  return textured;
+}
+
 /** Fills the cells: one call for each column of them, from the eye on. */
 const AIR_SHADER = `
 #include "scene3d/tables"
@@ -127,6 +162,7 @@ const AIR_SHADER = `
 @group(0) @binding(5) var nearer: sampler_comparison;
 @group(0) @binding(6) var scattered: texture_cube<f32>;
 @group(0) @binding(7) var smoothly: sampler;
+@group(0) @binding(8) var into: texture_storage_2d_array<rgba16float, write>;
 ${HAZE_PART}
 // The place at a point of the grid across the picture, so deep.
 fn place_at(on: vec2f, depth: f32) -> vec3f {
@@ -185,12 +221,22 @@ fn sun_gets(at: vec3f, cell: f32) -> f32 {
     let most = min(sum, vec3f(6e4));
     cells[at] = pack2x16float(most.xy);
     cells[at + 1u] = pack2x16float(vec2f(most.z, left));
+    textureStore(into, id.xy, k, vec4f(most, left));
     begin = end;
   }
 }`;
 
 /** The numbers before the cells, and when the cells are to be worked out again. */
 export class Air {
+  readonly map: Texture = Texture.make({
+    width: WIDE as i32,
+    height: HIGH as i32,
+    format: Format.Rgba16f,
+    use: TextureUse.Storage | TextureUse.Sampled,
+    shape: Shape.Array,
+    layers: DEEP as i32,
+    name: "scene3d/haze",
+  });
   readonly head: f32[] = new Array<f32>(HEAD).fill(0.0);
   /** How often they were (tests). */
   made: i64 = 0;
