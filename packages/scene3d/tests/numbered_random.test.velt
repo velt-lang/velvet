@@ -1,0 +1,196 @@
+// scene3d: materials' images, materials and objects come and go at random, with holes, shadows and a shader of the app's own: each
+// picture is that of a new world with the same in it. On the card there is, and on one without arrays of textures.
+import {
+  Format,
+  leastGpuForTest,
+  loseGpuForTest,
+  reopenGpu,
+  Texture,
+  TextureUse,
+} from "velvet-gpu";
+import {
+  Camera,
+  Geometry,
+  Light,
+  Material,
+  MaterialOptions,
+  Object3D,
+  Quat,
+  Shader,
+  ToneMap,
+  vec3,
+  World,
+} from "../src/lib";
+import { describe, expect, it } from "velt/test";
+import { Canvas } from "./canvas";
+
+const RUNS: i64 = 8;
+/** Pictures of a run, and objects at most. */
+const STEPS: i64 = 14;
+const PLACES: i64 = 12;
+/** Images there are: some are layers of one texture, the others each a texture. Every third is a hole. */
+const IMAGES: i64 = 24;
+const LAYERS: i64 = 9;
+
+const OWN = new Shader({
+  name: "tinted",
+  textures: { tint: "2d" },
+  surface:
+    "fn surface(s: Surface, p: Pixel, my: Values) -> Surface { var o = s; o.color = s.color * textureSampleLevel(tint, repeating, vec2f(0.5), 0.0); return o; }",
+});
+const EYE = new Camera({
+  height: 6.0,
+  position: vec3(0.0, 6.0, 8.0),
+  near: 0.1,
+  far: 40.0,
+  toneMap: ToneMap.None,
+});
+EYE.rotation = Quat.fromAxisAngle(vec3(1.0, 0.0, 0.0), -0.64);
+let state: i64 = 1;
+
+/** A number by chance from 0 on, less than `n`. */
+function below(n: i64): i64 {
+  state = (state * 1103515245 + 12345) % 2147483648;
+  return (state / 65536) % n;
+}
+
+/** Which image a material has for what, -1: none; and what kind it is: holes, a shader of the app's own, unlit. */
+type Has = { map: i64; bump: i64; glow: i64; kind: i64 };
+type Slot = { material: Material; has: Has };
+
+/** What is wrong with a run, or "". */
+function run(seed: i64): string {
+  state = seed;
+  const rgba = (i: i64): u8[] => [
+    (i * 53 % 256) as u8,
+    (i * 97 % 256) as u8,
+    (i * 31 % 256) as u8,
+    (i % 3 === 0 ? 0 : 255) as u8,
+  ];
+  const all: Texture[] = [];
+  const page = Texture.make({
+    width: 1,
+    height: 1,
+    format: Format.Rgba8,
+    use: TextureUse.Sampled,
+    layers: LAYERS as i32,
+  });
+  for (let i: i64 = 0; i < IMAGES; i++) {
+    const t =
+      i < LAYERS
+        ? page.view({ layer: i as i32 })
+        : Texture.create(1, 1, Format.Rgba8, TextureUse.Sampled);
+    t.write(0, 0, 1, 1, rgba(i));
+    all.push(t);
+  }
+  const white = Texture.create(1, 1, Format.Rgba8, TextureUse.Sampled);
+  white.write(0, 0, 1, 1, [255, 255, 255, 255]);
+  const image = (n: i64): Texture | undefined => n < 0 ? undefined : all[n];
+  const optionsOf = (h: Has): MaterialOptions => {
+    const o: MaterialOptions = {
+      map: image(h.map),
+      normalMap: image(h.bump),
+      emissiveMap: image(h.glow),
+      alphaTest: h.kind % 2 === 1 ? 0.5 : 0.0,
+      unlit: h.kind === 4,
+    };
+    if (h.kind >= 2 && h.kind < 4) {
+      o.shader = OWN;
+      o.textures = { tint: white };
+    }
+    return o;
+  };
+  const pick = (): i64 => below(3) === 0 ? -1 : below(IMAGES);
+  const some = (): Has => ({
+    map: pick(),
+    bump: below(4) === 0 ? pick() : -1,
+    glow: below(4) === 0 ? pick() : -1,
+    kind: below(5),
+  });
+  const setting = (w: World): void => {
+    w.add({
+      light: Light.sun({ intensity: 3.0, shadows: true }),
+      rotation: Quat.fromAxisAngle(vec3(1.0, 0.0, 0.0), -1.2),
+    });
+    w.add({
+      geometry: Geometry.box(9.0, 0.2, 9.0),
+      material: new Material({ roughness: 1.0 }),
+      position: vec3(0.0, -0.2, 0.0),
+    });
+  };
+  const box = Geometry.box(0.9, 0.9, 0.9);
+  const placeOf = (i: i64) => vec3((i % 4) as f64 * 1.4 - 2.1, 0.9, (i / 4) as f64 * 1.4 - 1.4);
+  const w = new World();
+  setting(w);
+  const slots: Slot[] = Array.from({ length: 5 }, () => {
+    const has = some();
+    return { material: new Material(optionsOf(has)), has };
+  });
+  const objects: (Object3D | null)[] = Array.from({ length: PLACES }, () => null);
+  const which: i64[] = Array.from({ length: PLACES }, () => 0);
+  const [c, d] = [new Canvas(48, 48, 1), new Canvas(48, 48, 1)];
+  for (let n: i64 = 0; n < STEPS; n++) {
+    for (let k = below(4); k >= 0; k--) {
+      const [s, i] = [below(5), below(PLACES)];
+      const o = objects[i];
+      if (below(2) === 0) {
+        const kind = slots[s].has.kind;
+        const has = { ...some(), kind };
+        slots[s].has = has;
+        slots[s].material.set({
+          map: image(has.map),
+          normalMap: image(has.bump),
+          emissiveMap: image(has.glow),
+        });
+      } else if (o === null) {
+        which[i] = s;
+        objects[i] = w.add({ geometry: box, material: slots[s].material, position: placeOf(i) });
+      } else if (below(2) === 0) {
+        w.remove(o);
+        objects[i] = null;
+      } else {
+        which[i] = s;
+        w.setMaterial(o, slots[s].material);
+      }
+    }
+    const fresh = new World();
+    setting(fresh);
+    const same: Material[] = slots.map((s) => new Material(optionsOf(s.has)));
+    for (const [i, o] of objects.entries()) {
+      if (o !== null) {
+        fresh.add({ geometry: box, material: same[which[i]], position: placeOf(i as i64) });
+      }
+    }
+    const [a, b] = [c.picture(w, EYE).pixels, d.picture(fresh, EYE).pixels];
+    let off = 0;
+    for (let i: i64 = 0; i < a.length; i++) {
+      off += Math.abs((a[i] as f64) - (b[i] as f64)) > 1.0 ? 1 : 0;
+    }
+    if (off > 0) {
+      return `seed ${seed}, step ${n}: ${off} numbers of the picture differ`;
+    }
+    fresh[Symbol.dispose]();
+  }
+  return "";
+}
+
+describe("a world whose images come and go", () => {
+  for (const least of [false, true]) {
+    it(
+      `looks as a new one with the same in it, ${least ? "without arrays" : "as the card is"}`,
+      () => {
+        leastGpuForTest(least);
+        loseGpuForTest();
+        reopenGpu();
+        const wrong: string[] = [];
+        for (let seed: i64 = 1; seed <= RUNS; seed++) {
+          const what = run(seed);
+          if (what !== "") {
+            wrong.push(what);
+          }
+        }
+        expect(wrong.join("\n")).toBe("");
+      },
+    );
+  }
+});
