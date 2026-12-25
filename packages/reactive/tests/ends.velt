@@ -4,13 +4,21 @@ import {
   computed,
   effect,
   flush,
+  inject,
+  injectable,
   liveNodes,
   onCleanup,
   onError,
   onSchedule,
+  ownScope,
+  provide,
+  reporter,
+  Scope,
   scope,
   signal,
+  View,
 } from "../src/lib";
+import { dispose, freeOnce, node, nodeNumbers, NONE, SCOPE, within } from "../src/graph";
 import { describe, expect, it } from "velt/test";
 
 describe("order", () => {
@@ -387,5 +395,321 @@ describe("after an error", () => {
     });
     s.dispose();
     expect(asked).toBe(2);
+  });
+});
+
+describe("what is made where the owner has ended already", () => {
+  it("ends when that is done, but for a scope of its own", () => {
+    const before = liveNodes();
+    const outer = scope();
+    const [plain, own] = outer.run(() => {
+      outer.dispose();
+      return [scope(), ownScope()];
+    });
+    expect(`${plain.active} ${own.active}`).toBe("false true");
+    let runs = 0;
+    const n = own.run(() => signal(1.0));
+    own.run(() => {
+      effect(() => {
+        runs += n.value > 0.0 ? 1 : 0;
+      });
+    });
+    n.value = 2.0;
+    flush();
+    expect(runs).toBe(2);
+    own.dispose();
+    expect(liveNodes()).toBe(before);
+  });
+
+  it("isn't so where the owner lives: a scope of its own ends with that", () => {
+    const outer = scope();
+    const own = outer.run(() => ownScope());
+    expect(own.active).toBe(true);
+    outer.dispose();
+    expect(own.active).toBe(false);
+  });
+});
+
+describe("what goes on in an owner that has ended", () => {
+  const key = injectable<i64>("a number");
+
+  /** In `inner`, once `ends` has run there: what is provided; and an error is told. */
+  const after = (inner: Scope, ends: () => void): string => {
+    const said: string[] = [];
+    inner.run(() => {
+      ends();
+      // (Numbers that are free are given to these.)
+      for (let i = 0; i < 4; i++) {
+        const _ = scope();
+      }
+      scope().run(() => {
+        said.push(`${inject(key, 7)}`);
+        reporter()(new Error("told later"));
+      });
+    });
+    return said.join();
+  };
+
+  it("finds who is around it and lives on, what they provide and their onError", () => {
+    const live = liveNodes();
+    const heard: string[] = [];
+    const top = scope();
+    const [middle, inner] = top.run(() => {
+      provide(key, 3);
+      onError((e) => {
+        heard.push(e.message);
+      });
+      const middle = scope();
+      return [middle, middle.run(() => scope())];
+    });
+    expect(after(inner, () => inner.dispose())).toBe("3");
+    expect(heard.join()).toBe("told later");
+    const next = middle.run(() => scope());
+    // First itself, then the one around it: who is around both is there still.
+    expect(
+      after(next, () => {
+        next.dispose();
+        middle.dispose();
+      }),
+    ).toBe("3");
+    expect(heard.join()).toBe("told later,told later");
+    top.dispose();
+    expect(liveNodes()).toBe(live);
+  });
+
+  it("comes to an end when all around it have ended, with something provided in it or not", () => {
+    const live = liveNodes();
+    for (const provides of [false, true]) {
+      const top = scope();
+      const inner = top.run(() => scope().run(() => scope()));
+      let got: i64 = 0;
+      inner.run(() => {
+        if (provides) {
+          provide(key, 1);
+          provide(key, 2);
+        }
+        top.dispose();
+        scope().run(() => {
+          got = inject(key, 7);
+        });
+      });
+      expect(got).toBe(7);
+    }
+    expect(liveNodes()).toBe(live);
+  });
+
+  it("leaves the effect around it as it is: that is told of what is written meanwhile", () => {
+    const live = liveNodes();
+    const top = scope();
+    const got: i64[] = [];
+    const inners: Scope[] = [];
+    const n = top.run(() => signal<i64>(1));
+    top.run(() => {
+      effect(() => {
+        got.push(n.value);
+        inners.push(scope());
+      });
+    });
+    const first = inners[0];
+    first.run(() => {
+      first.dispose();
+      n.value = 2;
+    });
+    flush();
+    expect(got.join()).toBe("1,2");
+    top.dispose();
+    expect(liveNodes()).toBe(live);
+  });
+
+  it("lets the effect around it have its turn before what is in that, in a flush meanwhile", () => {
+    const top = scope();
+    const log: string[] = [];
+    const inners: Scope[] = [];
+    const user = top.run(() => signal<string | null>("ada"));
+    top.run(() => {
+      effect(() => {
+        if (user.value !== null) {
+          inners.push(scope());
+          effect(() => {
+            log.push(user.value ?? "NULL");
+          });
+        }
+      });
+    });
+    const first = inners[0];
+    first.run(() => {
+      user.value = null;
+      first.dispose();
+      flush();
+    });
+    expect(log.join()).toBe("ada");
+    top.dispose();
+  });
+
+  it(
+    "is over for good when that is done: nothing runs in it again, and no number is given out twice",
+    () => {
+      const maker = scope();
+      const v = maker.run(() => new View(() => {}));
+      // (In use it goes on, as here a render that ends itself.)
+      let ran = 0;
+      v.within(() => {
+        maker.dispose();
+        v.within(() => {
+          ran += 1;
+        });
+      });
+      expect(ran).toBe(1);
+      expect(() => v.within(() => {})).toThrow("View.within");
+      const id = node(SCOPE, null);
+      const _ = dispose(id);
+      expect(() => within(id, () => {})).toThrow("has ended");
+      const [a, b, c] = [scope(), scope(), scope()];
+      a.dispose();
+      expect(`${b.active} ${c.active}`).toBe("true true");
+      b.dispose();
+      c.dispose();
+    },
+  );
+
+  it("isn't asked for where nobody is the owner: what is made there lives on", () => {
+    const top = scope();
+    const own = top.run(() => within(NONE, () => scope()));
+    top.dispose();
+    expect(own.active).toBe(true);
+    own.dispose();
+  });
+
+  it("refuses without a trace: the effect that tried follows what it reads after that", () => {
+    const top = scope();
+    const got: i64[] = [];
+    const n = top.run(() => signal<i64>(1));
+    top.run(() => {
+      effect(() => {
+        const id = node(SCOPE, null);
+        const _ = dispose(id);
+        try {
+          within(id, () => {});
+        } catch (_) {
+          got.push(0);
+        }
+        got.push(n.value);
+      });
+    });
+    n.value = 2;
+    flush();
+    expect(got.join()).toBe("0,1,0,2");
+    top.dispose();
+  });
+
+  it("gives its number back once, also when a cleanup of one in it ends the others", () => {
+    /** Two, each of which ends whichever lives when it ends itself. */
+    const pair = (): void => {
+      const both = [scope(), scope()];
+      for (const s of both) {
+        s.run(
+          () => onCleanup(() => {
+            for (const o of both) {
+              if (o.active) {
+                o.run(() => o.dispose());
+              }
+            }
+          }),
+        );
+      }
+    };
+    const top = scope();
+    top.run(pair);
+    top.dispose();
+    expect(freeOnce()).toBe(true);
+    // The same where it is in use, and what is in it ends when that is over.
+    const other = scope();
+    other.run(() => {
+      other.dispose();
+      pair();
+    });
+    expect(freeOnce()).toBe(true);
+  });
+
+  it("gives its number back once, also when a cleanup of it ends all around it", () => {
+    const page = scope();
+    const made: Scope[] = [];
+    page.run(() => {
+      effect(() => {
+        made.push(scope());
+      });
+    });
+    const panel = made[0];
+    panel.run(() => onCleanup(() => page.dispose()));
+    panel.run(() => panel.dispose());
+    expect(freeOnce()).toBe(true);
+  });
+
+  it("gives all numbers back at its end, also when something throws on the way", () => {
+    const once = (throws: bool): void => {
+      const top = scope();
+      const middle = top.run(() => {
+        provide(key, 1);
+        return scope();
+      });
+      const inner = middle.run(() => scope());
+      try {
+        inner.run(() => {
+          provide(key, 2);
+          inner.dispose();
+          const _ = scope();
+          middle.dispose();
+          scope().run(() => {
+            onCleanup(() => {
+              if (throws) {
+                throw new Error("a cleanup");
+              }
+            });
+            if (throws) {
+              throw new Error("a handler");
+            }
+          });
+          top.dispose();
+        });
+      } catch (e) {
+        expect((e as Error).message).toBe("a handler");
+      }
+      try {
+        flush();
+      } catch (e) {
+        expect((e as Error).message).toBe("a cleanup");
+      }
+      top.dispose();
+    };
+    /** The same where an effect is around it, which goes first or last. */
+    const inEffect = (first: bool): void => {
+      const top = scope();
+      const inners: Scope[] = [];
+      top.run(() => {
+        effect(() => {
+          inners.push(scope());
+        });
+      });
+      const inner = inners[0];
+      inner.run(() => {
+        inner.dispose();
+        if (first) {
+          top.dispose();
+        }
+        const _ = scope();
+      });
+      top.dispose();
+    };
+    once(false);
+    once(true);
+    inEffect(false);
+    inEffect(true);
+    const [live, numbers] = [liveNodes(), nodeNumbers()];
+    for (let i = 0; i < 100; i++) {
+      once(i % 2 === 0);
+      inEffect(i % 2 === 0);
+      expect(freeOnce()).toBe(true);
+    }
+    expect(`${liveNodes()} ${nodeNumbers()}`).toBe(`${live} ${numbers}`);
   });
 });
