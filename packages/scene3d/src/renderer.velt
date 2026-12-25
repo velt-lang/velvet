@@ -19,7 +19,6 @@ import {
   Texture,
   TextureUse,
 } from "velvet-gpu";
-import { Plane } from "velvet-math";
 import { Glare, levelsOf, prepareBloom } from "./bloom";
 import { Camera } from "./camera";
 import { linear, within } from "./color";
@@ -32,7 +31,8 @@ import { Memory } from "./memory";
 import { Mirror } from "./mirror";
 import { Overlays } from "./overlays";
 import { Pipelines } from "./pipelines";
-import { Glass, Reflection } from "./reflection";
+import { Glass } from "./reflection";
+import { Reflections } from "./reflections";
 import {
   ENLARGE_SHADER,
   finishShader,
@@ -54,6 +54,8 @@ import { World } from "./world";
 const SPLIT: i32 = 64;
 /** (One for all: written out at a pass it takes a block of memory in some programs, by what else is in them: docs/velt-gaps.md.) */
 const EMPTY: Clear = { r: 0.0, g: 0.0, b: 0.0, a: 0.0 };
+/** The longer side of a mirror's picture at the most: what each card can do. */
+const LARGEST = 8192.0;
 /** Pictures between two looks for what is no longer used. */
 const SWEEP: i64 = 16;
 /** Pictures without bloom until its textures go. */
@@ -88,10 +90,18 @@ export type RendererOptions = {
 };
 
 /** What was drawn for flat mirrors (`Renderer.reflect`), and sent. */
-export type MirrorStats = { pictures: i64; draws: i64; triangles: i64; shadows: i64; sent: i64 };
+export type MirrorStats = {
+  pictures: i64;
+  draws: i64;
+  triangles: i64;
+  shadows: i64;
+  sent: i64;
+  /** Of `Stats.waiting`, those in mirrors. */
+  waiting: i64;
+};
 
 function noMirrors(): MirrorStats {
-  return { pictures: 0, draws: 0, triangles: 0, shadows: 0, sent: 0 };
+  return { pictures: 0, draws: 0, triangles: 0, shadows: 0, sent: 0, waiting: 0 };
 }
 
 /** Gives `to` what `from` has, which begins anew. */
@@ -101,11 +111,13 @@ function hand(from: MirrorStats, to: MirrorStats): void {
   to.triangles = from.triangles;
   to.shadows = from.shadows;
   to.sent = from.sent;
+  to.waiting = from.waiting;
   from.pictures = 0;
   from.draws = 0;
   from.triangles = 0;
   from.shadows = 0;
   from.sent = 0;
+  from.waiting = 0;
 }
 
 /** What the last `render` did. */
@@ -120,7 +132,7 @@ export type Stats = {
   searched: bool;
   /** The shadow maps drawn: of the sun and the spots, those in which something moved. */
   shadows: i64;
-  /** Draw calls left out or drawn plainly, as their shaders weren't ready: draw again soon. */
+  /** Draw calls left out or drawn plainly, those in mirrors too, as their shaders weren't ready: draw again soon. */
   waiting: i64;
   /** What mirrors took besides, since the picture before. */
   mirrors: MirrorStats;
@@ -255,7 +267,7 @@ class Kit {
   readonly plain: Pipelines;
   readonly views: Kept<View> = new Kept<View>((v: View) => v.dispose());
   readonly stages: Kept<Stage> = new Kept<Stage>((s: Stage) => s.dispose());
-  readonly reflections: Kept<Reflection> = new Kept<Reflection>((r: Reflection) => r.dispose());
+  readonly reflections: Reflections = new Reflections();
 
   constructor(format: i32, samples: i32, linear: bool) {
     shaderParts();
@@ -424,6 +436,8 @@ export class Renderer {
     if (!gpuLost()) {
       this.#into(world, camera, target, null);
       hand(this.#mirrors, this.stats.mirrors);
+      this.stats.waiting += this.stats.mirrors.waiting;
+      this.#kit?.reflections.ended();
     }
   }
 
@@ -444,12 +458,13 @@ export class Renderer {
       return null;
     }
     world.update();
-    const seen = this.#reflection(this.#ready().reflections, mirror, camera);
+    const seen = this.#ready().reflections.of(mirror, camera);
     if (!seen.stand(world, plane, width, height)) {
       return null;
     }
     const part = within(mirror.size, 0.01, 4.0);
-    const side = (n: i32): i32 => Math.max(1.0, Math.round((n as f64) * part)) as i32;
+    const most = Math.min(part, LARGEST / (Math.max(width, height) as f64));
+    const side = (n: i32): i32 => Math.max(1.0, Math.round((n as f64) * most)) as i32;
     const picture = seen.fit(side(width), side(height));
     const shown = mirror.world ?? world;
     if (seen.changed(shown)) {
@@ -457,29 +472,19 @@ export class Renderer {
         this.#inner ??
         new Renderer({ linear: true, samples: this.#samples, unready: this.#unready });
       this.#inner = inner;
-      const begin: Plane = { normal: plane.normal, offset: plane.offset + mirror.overlap };
-      inner.#into(shown, seen.camera, picture.whole, { plane: begin });
+      inner.#into(shown, seen.camera, picture.whole, { plane: seen.begin });
       const [took, m] = [inner.stats, this.#mirrors];
       m.pictures += 1;
       m.draws += took.draws;
       m.triangles += took.triangles;
       m.shadows += took.shadows;
       m.sent += took.sent;
+      m.waiting += took.waiting;
       picture.shrink();
       submit();
       seen.drawn(shown, inner.stats.waiting === 0);
     }
     return picture.texture;
-  }
-
-  #reflection(all: Kept<Reflection>, mirror: Mirror, eye: Camera): Reflection {
-    for (let i: i64 = 0; i < all.length; i++) {
-      const have = all.at(i);
-      if (have.mirror === mirror && have.eye === eye) {
-        return all.use(i);
-      }
-    }
-    return all.add(new Reflection(mirror, eye));
   }
 
   /** `glass`: it is what a mirror shows. */
@@ -497,6 +502,7 @@ export class Renderer {
     const stage = this.#stage(kit, target, reads);
     this.#kept = this.#keepDepth ? stage : null;
     view.prepare(target, stage.light, memory, sky, glass);
+    // Not in a mirror: they get ready for where the eye is, and that one's camera is behind it.
     if (glass === null) {
       this.#overlays.gather(
         world,
@@ -507,9 +513,6 @@ export class Renderer {
         stage.number,
         this.#samples,
       );
-    } else {
-      // Not in a mirror: they get ready for where the eye is, and this one is behind it.
-      this.#overlays.forget();
     }
     const chains = stage.chainsMade;
     const chain = this.#linear ? null : stage.chain(camera.after, this.#samples, this.#format);
@@ -537,7 +540,6 @@ export class Renderer {
     if (this.#frame % SWEEP === 0) {
       kit.views.sweep();
       kit.stages.sweep();
-      kit.reflections.sweep();
       stage.sweep();
     }
   }
@@ -545,7 +547,7 @@ export class Renderer {
   /**
    * Makes the shaders that `world`, as it is now, is drawn with, without keeping the thread: after it the
    * first picture is not late. It is no use to a world whose materials come later: then call it again.
-   * `camera`: one that has bloom.
+   * `camera`: one that has bloom. What `reflect` alone needs isn't among them.
    */
   async prepare(world: World, camera?: Camera): Promise<void> {
     openGpu();

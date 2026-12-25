@@ -13,7 +13,9 @@ import {
   Quat,
   Renderer,
   rgb,
+  Shader,
   ToneMap,
+  Unready,
   Vec3,
   vec3,
   World,
@@ -330,8 +332,136 @@ describe("what a flat mirror shows", () => {
     expect([shadows, mirrors.shadows, mirrors.pictures]).toEqual([1, 1, 1]);
     expect(mirrors.sent > 0).toBe(true);
     renderer.render(world, camera, target);
-    expect([renderer.stats.mirrors.pictures, renderer.stats.mirrors.draws]).toEqual([0, 0]);
+    const none = renderer.stats.mirrors;
+    expect([none.pictures, none.draws, none.triangles]).toEqual([0, 0, 0]);
+    expect([none.shadows, none.sent, none.waiting]).toEqual([0, 0, 0]);
     target.dispose();
+  });
+
+  it("is right with an overlap larger than the eye is high", async () => {
+    using renderer = new Renderer({ linear: true, samples: 1 });
+    const world = new World();
+    furnish(world, world.add({}), false);
+    const camera = new Camera({ position: vec3(1.4, 0.1, 5.0), lookAt: vec3(0.0, 0.6, 0.0) });
+    const mirror = floor();
+    const wanted = await shown(renderer, world, camera, mirror);
+    expect(covered(wanted) > 500).toBe(true);
+    // There is nothing under the floor: so it is the same picture, near things before far ones.
+    for (const overlap of [0.05, 0.1, 0.2, 5.0]) {
+      mirror.overlap = overlap;
+      const seen = await shown(renderer, world, camera, mirror);
+      expect(others(seen, turned(wanted), 0.0005)).toBe(0);
+    }
+  });
+
+  it("is drawn again when mirror and eye move so that its camera doesn't", async () => {
+    using renderer = new Renderer({ linear: true, samples: 1 });
+    const [world, _] = both();
+    const [camera, mirror] = [eye(), floor()];
+    camera.position = vec3(0.0, 2.0, 5.0);
+    const first = await shown(renderer, world, camera, mirror);
+    camera.position = vec3(0.0, 4.0, 5.0);
+    mirror.position = UP;
+    const now = await shown(renderer, world, camera, mirror);
+    expect(pictures(renderer)).toBe(2);
+    // What is lower than a metre is no longer in it.
+    expect(covered(now) < covered(first)).toBe(true);
+  });
+
+  it("is seen without perspective by an eye behind it that has some of it in sight", async () => {
+    using renderer = new Renderer({ linear: true, samples: 1 });
+    const [world, over] = both();
+    const camera = new Camera({
+      position: vec3(0.0, -1.0, 9.0),
+      rotation: Quat.lookAlong(vec3(0.0, -0.3, -1.0)),
+      height: 14.0,
+      toneMap: ToneMap.None,
+    });
+    const wanted = await drawn(renderer, over, camera);
+    expect(covered(wanted) > 200).toBe(true);
+    expect(others(await shown(renderer, world, camera, floor()), wanted, 0.0005)).toBe(0);
+  });
+
+  it("has nothing in it when all there is lies behind it", async () => {
+    using renderer = new Renderer({ linear: true, samples: 1 });
+    const world = new World();
+    world.add({ geometry: Geometry.box(0.5, 0.5, 0.5), position: vec3(0.0, -3.0, 3.0) });
+    const camera = new Camera({ position: vec3(0.0, 4.0, 4.0), lookAt: HERE, height: 2.0 });
+    // It ends where the last thing does.
+    camera.far = Infinity;
+    const seen = await shown(renderer, world, camera, floor());
+    expect(seen.length as i64).toBe(WIDE * HIGH * 4);
+    expect(covered(seen)).toBe(0);
+  });
+
+  it("is each its own for several mirrors and cameras, and all can be drawn with", async () => {
+    using renderer = new Renderer({ linear: true, samples: 1 });
+    const [world, _] = both();
+    const mirrors = [0.0, 0.5, 1.0].map(
+      (y) => new Mirror({ size: 1.0, position: vec3(0.0, y, 0.0), normal: UP }),
+    );
+    const cameras = [eye(), eye(), eye()];
+    cameras[1].position = vec3(0.0, 2.5, 5.0);
+    cameras[2].position = vec3(-1.0, 3.0, 6.0);
+    const all: (Texture | null)[] = [];
+    for (const m of mirrors) {
+      for (const c of cameras) {
+        all.push(renderer.reflect(world, c, m, WIDE as i32, HIGH as i32));
+      }
+    }
+    // Only now is anything done with them.
+    for (const [n, t] of all.entries()) {
+      const i = n as i64;
+      using alone = new Renderer({ linear: true, samples: 1 });
+      const wanted = await shown(alone, world, cameras[i % 3], mirrors[i / 3]);
+      const seen = t === null ? [] : await t.readFloatsAsync();
+      expect(covered(wanted) > 200).toBe(true);
+      expect(others(seen, turned(wanted), 0.0005)).toBe(0);
+    }
+    expect(pictures(renderer)).toBe(9);
+    for (const m of mirrors) {
+      for (const c of cameras) {
+        const _ = renderer.reflect(world, c, m, WIDE as i32, HIGH as i32);
+      }
+    }
+    expect(pictures(renderer)).toBe(0);
+  });
+
+  it("lets go of the picture of one that didn't come back", () => {
+    using renderer = new Renderer({ linear: true, samples: 1 });
+    const [world, _] = both();
+    const camera = eye();
+    const all = [floor(), floor(), floor()];
+    const drawn = (m: Mirror): i64 => {
+      expect(renderer.reflect(world, camera, m, 40, 30) === null).toBe(false);
+      return pictures(renderer);
+    };
+    expect(all.map((m) => drawn(m))).toEqual([1, 1, 1]);
+    // (The first one is kept, should they be used in turn: reflections.test.velt.)
+    expect(drawn(all[1])).toBe(1);
+  });
+
+  it("says that something in it waits for its shader", () => {
+    using renderer = new Renderer({ linear: true, samples: 1, unready: Unready.LeaveOut });
+    const world = new World();
+    const surface = `fn surface(s: Surface, p: Pixel, my: Values) -> Surface {
+      var out = s;
+      out.roughness = 0.4321;
+      return out;
+    }`;
+    const material = new Material({ shader: new Shader({ name: "waits", surface }) });
+    world.add({ geometry: Geometry.box(1.0, 1.0, 1.0), material, position: UP });
+    expect(renderer.reflect(world, eye(), floor(), 40, 30) === null).toBe(false);
+    pictures(renderer);
+    expect([renderer.stats.waiting, renderer.stats.mirrors.waiting]).toEqual([1, 1]);
+  });
+
+  it("is no larger than any card can draw", () => {
+    using renderer = new Renderer({ linear: true, samples: 1 });
+    const mirror = new Mirror({ size: 4.0, position: HERE, normal: UP });
+    const [world, _] = both();
+    const t = renderer.reflect(world, eye(), mirror, 2880, 8);
+    expect([t?.width ?? 0, t?.height ?? 0]).toEqual([8192, 23]);
   });
 
   it("needs to know its plane", () => {
