@@ -1,0 +1,121 @@
+// scene3d (internal): the WGSL that looks a place up in the shadows' maps (shadows.velt).
+
+import { PENUMBRA } from "./penumbra";
+import { CASCADES } from "./shadows";
+
+/** How much of a light gets to a place. `sized`: some light with shadows has a size (penumbra.velt). */
+export function shade(sized: bool): string {
+  // Of the sun's maps one has a place, and near its edge the next has it too.
+  const looks =
+    sized
+      ? "let i = edge_map(place, out); sum = from_map(sum, i, place, out, lean); sum = from_map(sum, i + 1, place, out, lean);"
+      : Array.from(
+        { length: CASCADES },
+        (_, i) => `sum = from_map(sum, ${i}, place, out, lean);`,
+      ).join(" ");
+  const [soft, sun, spot] =
+    sized ? ["edge_soft", ", deep.zw", ", (*shadow).parts[0].zw"] : ["soft", "", ""];
+  // Off the surface is also a little to the side, and in each map by another way: a sharp shadow has a step where two
+  // of them meet. One with a wide edge would show it more, so there it goes as far off, but straight to the light.
+  const off = "(REACH * length(up.xy) + shadows[0].x.w)";
+  const lift = "pixel * (REACH * sqrt(max(1.0 - c * c, 0.0)) + (*shadow).parts[0].y)";
+  return `
+// How much of what a map says around a place is nothing nearer to the light: over 5 by 5 pixels, those in the
+// middle counting most, in 9 looks (as Ignacio Castano did it for The Witness). \`slope\`: how the surface's
+// own depth changes with uv, so that a leaning one isn't in its own shadow.
+fn soft(map: texture_depth_2d_array, uv: vec2f, layer: i32, depth: f32, slope: vec2f) -> f32 {
+  let size = f32(textureDimensions(map).x);
+  let whole = floor(uv * size + 0.5);
+  let s = uv * size + 0.5 - whole;
+  let base = (whole - 0.5) / size;
+  let u0 = 4.0 - 3.0 * s;
+  let u2 = 1.0 + 3.0 * s;
+  let a = base + ((3.0 - 2.0 * s) / u0 - 2.0) / size;
+  let b = base + (3.0 + s) / (7.0 * size);
+  let c = base + (s / u2 + 2.0) / size;
+  // One by one: a loop over arrays takes twice as long.
+  let top = u0.x * look(map, vec2f(a.x, a.y), layer, uv, depth, slope) +
+    7.0 * look(map, vec2f(b.x, a.y), layer, uv, depth, slope) +
+    u2.x * look(map, vec2f(c.x, a.y), layer, uv, depth, slope);
+  let middle = u0.x * look(map, vec2f(a.x, b.y), layer, uv, depth, slope) +
+    7.0 * look(map, vec2f(b.x, b.y), layer, uv, depth, slope) +
+    u2.x * look(map, vec2f(c.x, b.y), layer, uv, depth, slope);
+  let bottom = u0.x * look(map, vec2f(a.x, c.y), layer, uv, depth, slope) +
+    7.0 * look(map, vec2f(b.x, c.y), layer, uv, depth, slope) +
+    u2.x * look(map, vec2f(c.x, c.y), layer, uv, depth, slope);
+  return (u0.y * top + 7.0 * middle + u2.y * bottom) / 144.0;
+}
+fn look(map: texture_depth_2d_array, at: vec2f, layer: i32, uv: vec2f, depth: f32, slope: vec2f) -> f32 {
+  // Under all there is nothing.
+  return textureSampleCompareLevel(map, nearer, at, layer, clamp(depth + dot(at - uv, slope), 0.0, 1.0));
+}
+// Each look takes in the pixels around it, over which \`slope\` can't help: a place is looked up from so many
+// pixels off its surface, by as much as that leans.
+const REACH = 1.6;
+// And by the light's own \`shadowOffset\` always: a round shape is made of flat triangles, which lean a little where
+// its smooth way up says that it faces the light, and would throw dark dots on themselves there. (The triangle's own
+// way up, from how its place changes, is wrong where two of them meet in a pixel.)
+
+// What map \`i\` of the sun knows of a place, as the maps have it: added to \`sum\`'s x, and taken from its y, what
+// is still to know. \`out\` and \`lean\`: the surface's, for a pixel of a metre.
+fn from_map(sum: vec2f, i: i32, place: vec3f, out: vec3f, lean: vec2f) -> vec2f {
+  let map = shadows[0].parts[2 * i];
+  let deep = shadows[0].parts[2 * i + 1];
+  let p = place + out * map.w;
+  let q = (p.xy - map.xy) * map.z;
+  let edge = max(abs(q.x), abs(q.y));
+  if (sum.y <= 0.0 || edge >= 0.995 || p.z < deep.x) {
+    return sum;
+  }
+  // Near its edge each goes over into the next, and the last into light.
+  let part = min(sum.y, clamp((0.995 - edge) * 12.0, 0.0, 1.0));
+  let slope = lean * vec2f(-2.0, 2.0) / map.z * deep.y;
+  let lit = ${soft}(sun_maps, q * vec2f(0.5, -0.5) + 0.5, i, (p.z - deep.x) * deep.y, slope${sun});
+  return sum + vec2f(part * lit, -part);
+}
+// \`n\`: the surface's own way up, without bumps.
+fn sun_reaches(at: vec3f, n: vec3f) -> f32 {
+  let place = vec3f(dot(shadows[0].x.xyz, at), dot(shadows[0].y.xyz, at), dot(shadows[0].z.xyz, at));
+  let up = vec3f(dot(shadows[0].x.xyz, n), dot(shadows[0].y.xyz, n), dot(shadows[0].z.xyz, n));
+  // Only bumps can be lit on a side that faces away: the solid is before the sun there.
+  if (up.z <= 0.0) {
+    return 0.0;
+  }
+  let out = ${sized ? `vec3f(0.0, 0.0, ${off} / max(up.z, 0.1))` : `up * ${off}`};
+  let lean = up.xy / max(up.z, 1e-3);
+  // One by one too: this and \`soft\` as loops cost 3.5 ms more than no shadows, like this about one.
+  var sum = vec2f(0.0, 1.0);
+  ${looks}
+  return sum.x + sum.y;
+}
+fn across(n: vec3f) -> vec3f {
+  return normalize(cross(n, select(vec3f(0.0, 1.0, 0.0), vec3f(1.0, 0.0, 0.0), abs(n.y) > 0.7)));
+}
+fn on_map(number: u32, at: vec3f) -> vec3f {
+  let shadow = &shadows[number - 1u];
+  let p = vec4f(at, 1.0);
+  return vec3f(dot((*shadow).x, p), dot((*shadow).y, p), dot((*shadow).z, p)) / dot((*shadow).w, p);
+}
+// \`to\`: the way to the lamp.
+fn spot_reaches(number: u32, at: vec3f, n: vec3f, to: vec3f) -> f32 {
+  let shadow = &shadows[number - 1u];
+  let pixel = (*shadow).parts[0].x * dot((*shadow).w, vec4f(at, 1.0));
+  let c = dot(n, to);
+  let p = vec4f(at + ${sized ? `to * ${lift} / max(c, 0.1)` : `n * ${lift}`}, 1.0);
+  let w = dot((*shadow).w, p);
+  let q = vec2f(dot((*shadow).x, p), dot((*shadow).y, p)) / w;
+  if (w <= 0.0 || max(abs(q.x), abs(q.y)) >= 0.995) {
+    return 1.0;
+  }
+  let depth = dot((*shadow).z, p) / w;
+  // Two places a little farther on the surface tell its slope: in the map a plane is a plane.
+  let a = across(n) * pixel;
+  let b = cross(n, a);
+  let u = on_map(number, p.xyz + a) - vec3f(q, depth);
+  let v = on_map(number, p.xyz + b) - vec3f(q, depth);
+  let k = u.x * v.y - u.y * v.x;
+  let slope = select(vec2f(0.0), vec2f(u.z * v.y - v.z * u.y, v.z * u.x - u.z * v.x) / k, abs(k) > 1e-20);
+  return ${soft}(spot_maps, q * vec2f(0.5, -0.5) + 0.5, i32(number) - 2, depth * 1.0002, slope * vec2f(2.0, -2.0)${spot});
+}
+${sized ? PENUMBRA.replaceAll("CASCADES", `${CASCADES}`) : ""}`;
+}
