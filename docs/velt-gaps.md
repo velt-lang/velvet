@@ -32,7 +32,6 @@ All of it, in order of weight and with what is no gap, is in the tracking issue 
 | What can be reached by name from an object that is somewhere an `any` changes how its types are kept in the whole program: a public getter that led from `Stage` to a `Map` made every loop over any map take a block of memory. | `Stage` keeps its `Hearing` to itself. | not yet |
 | What more is in a program can change how the rest of it is compiled: which small functions are put inline, and with that how often it takes memory. With the kit's `Table`, on a page without one, each control took two blocks more to be drawn again (`packages/heapcount/tests/controls.test.velt`: a checkbox 131 for 129). Another type in it took them away, and `TreeView` brought them back. | Its three limits for that are 2 higher. | no: no small program |
 | `gpuBlock` says where a struct's numbers lie in a uniform block, but nothing puts them there for a type that is only `T`: a `Ptr` or a `PinnedBuffer` takes C's structs alone, so its numbers go through `any`, a block of memory for each (445 ns for 8). | `GpuValue` does it only when the struct is another; what is drawn in every picture is bound once (`GpuPixels.bind`). | not yet |
-| In a `@gpu` function `Math.pow` asks whether its base is below 0, also where it can't be: 12 instructions for 2. | Multiplied out where the exponent is a small whole number. | velt #6676 |
 | A struct that a `@gpu` function only hands over as a value is taken apart into numbers and put together again. | None: it costs moves only. | velt #6678 |
 | A `@gpu` function can't have the library's WGSL as its body. | `new Shader` puts it in place of what the compiler printed for `lit`, `sky`, `lamps` and `lamp` (scene3d/src/asked.velt), and throws when it doesn't find each once. | |
 
@@ -77,7 +76,6 @@ package, never file by file):
   take them into locals first, the last declared one first. Not worth looking for: what ships is built by LLVM.
 - A function taken out of an `any` is called through a converter, 4 to 5 times slower, once an object with a method that
   throws is given to an `any` (velt #5958). Give such a function the whole loop, not one element.
-- `Map.delete` keeps the key alive until the map tidies itself up (velt #5942): no leak, but it looks like one.
 - **A chain of calls, `a.f().g().h()`, takes twice as long to check with each link** in a program with a `Proxy`, which every app
   of ours is: 20 links take 16 s, 10 half a second, in each round of the check. Not filed yet. At most six or so in a row, then
   a name: `surfaceShader` in scene3d's `shader.velt` had 16, and that was a quarter of the check of a program with the engine.

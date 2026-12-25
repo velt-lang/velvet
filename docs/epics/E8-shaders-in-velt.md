@@ -16,7 +16,7 @@ Of 45 cases 24 are the same, those of `clamp`, `mix` and `smoothstep` since velt
 
 | What | By hand | In Velt | What would mend it |
 |---|---|---|---|
-| `pow` where the base is known to be 0 or more | 2 | 12 | no question whether it is below 0 (velt #6676) |
+| `pow` where the base is known to be 0 or more | 2 | was 12; less since velt #6676, to be counted anew | what is left is the question whether the exponent is 0 |
 | `pow` with a constant exponent that is odd | 1 | 5 | the same, or a `pow` that is the card's own |
 | `pow` of a vector | 1 | 4 | the card's own |
 | `smoothstep` of vectors | 1 | 7 | the card's own word: there is one for numbers |
