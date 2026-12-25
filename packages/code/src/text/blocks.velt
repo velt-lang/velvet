@@ -1,0 +1,322 @@
+// code (internal): `Blocks`, the text of a document of any size, for reading and changing anywhere in it.
+//
+// It stands in blocks of about 2 KB, which end with a line where they can, and the blocks in groups. Each knows its
+// units and its newlines, so a place or a line is found by adding up groups, then blocks, then the bytes of one block.
+// A change writes one block anew. Newlines are "\n" and nothing else: document.velt sees to that.
+
+import { utf8ByteAt, utf8Substring } from "velt/encoding";
+import { afterNewline, byteAt, bytesOf, newlines, nextNewline, unitsBefore } from "./bytes";
+
+/** What a new block has at most, and one that was added to: past it, it is taken apart. In bytes. */
+const FULL: i64 = 2048;
+const MOST: i64 = 4096;
+/** Two neighbours with no more than this together are one. */
+const FEW: i64 = 1024;
+/** Blocks in a new group, and at most. */
+const WIDE: i64 = 256;
+const WIDEST: i64 = 512;
+
+class Group {
+  readonly texts: string[] = [];
+  readonly lines: i32[] = [];
+  units: i64 = 0;
+  newlines: i64 = 0;
+
+  add(text: string): void {
+    const n = newlines(text, bytesOf(text));
+    this.texts.push(text);
+    this.lines.push(n as i32);
+    this.units += text.length as i64;
+    this.newlines += n;
+  }
+
+  /** `text` in place of block `at`. */
+  set(at: i64, text: string): void {
+    const n = newlines(text, bytesOf(text));
+    this.units += (text.length as i64) - (this.texts[at].length as i64);
+    this.newlines += n - (this.lines[at] as i64);
+    this.texts[at] = text;
+    this.lines[at] = n as i32;
+  }
+
+  /** `texts` in place of the blocks from `from` to `to`. */
+  splice(from: i64, to: i64, texts: string[]): void {
+    const [after, before] = [this.texts.slice(to), this.texts.slice(0, from)];
+    this.texts.length = 0;
+    this.lines.length = 0;
+    this.units = 0;
+    this.newlines = 0;
+    for (const t of before) {
+      this.add(t);
+    }
+    for (const t of texts) {
+      this.add(t);
+    }
+    for (const t of after) {
+      this.add(t);
+    }
+  }
+}
+
+/** A block, and what is before it. */
+struct Found {
+  readonly group: i64;
+  readonly block: i64;
+  /** Units and lines before the block. */
+  readonly units: i64;
+  readonly lines: i64;
+}
+
+/** Takes `text` apart into blocks, at the ends of lines where there are any. */
+function cut(text: string): string[] {
+  const all: string[] = [];
+  const end = bytesOf(text);
+  let from: i64 = 0;
+  while (end - from > FULL) {
+    let to = from + FULL;
+    const least = from + FULL / 2;
+    while (to > least && utf8ByteAt(text, (to - 1) as usize) !== 10) {
+      to -= 1;
+    }
+    if (to === least) {
+      // A long line: anywhere, but not inside a character.
+      to = from + FULL;
+      while ((utf8ByteAt(text, to as usize) & 0xc0) === 0x80) {
+        to -= 1;
+      }
+    }
+    all.push(utf8Substring(text, from as usize, to as usize));
+    from = to;
+  }
+  if (from < end || all.length === 0) {
+    all.push(from === 0 ? text : utf8Substring(text, from as usize, end as usize));
+  }
+  return all;
+}
+
+export class Blocks {
+  #groups: Group[] = [];
+  #units: i64 = 0;
+  #newlines: i64 = 0;
+
+  constructor(text: string = "") {
+    this.#groups = grouped(cut(text));
+    this.#count();
+  }
+
+  #count(): void {
+    let units: i64 = 0;
+    let lines: i64 = 0;
+    for (const g of this.#groups) {
+      units += g.units;
+      lines += g.newlines;
+    }
+    this.#units = units;
+    this.#newlines = lines;
+  }
+
+  get length(): i64 {
+    return this.#units;
+  }
+
+  /** One more than there are newlines. */
+  get lineCount(): i64 {
+    return this.#newlines + 1;
+  }
+
+  /** (Tests.) */
+  get blocks(): i64 {
+    let n: i64 = 0;
+    for (const g of this.#groups) {
+      n += g.texts.length as i64;
+    }
+    return n;
+  }
+
+  /** The block with unit `at`: of two that meet there the first, so that what is typed goes on with its line's block. */
+  #find(at: i64): Found {
+    const groups = this.#groups;
+    let units: i64 = 0;
+    let lines: i64 = 0;
+    let g: i64 = 0;
+    while (g + 1 < groups.length && units + groups[g].units < at) {
+      units += groups[g].units;
+      lines += groups[g].newlines;
+      g += 1;
+    }
+    const { texts, lines: counts } = groups[g];
+    let b: i64 = 0;
+    while (b + 1 < texts.length && units + (texts[b].length as i64) < at) {
+      units += texts[b].length as i64;
+      lines += counts[b] as i64;
+      b += 1;
+    }
+    return { group: g, block: b, units, lines };
+  }
+
+  /** The block in which line `line` begins: the one with its newline before it, which may be the block's last byte. */
+  #findLine(line: i64): Found {
+    const groups = this.#groups;
+    let units: i64 = 0;
+    let lines: i64 = 0;
+    let g: i64 = 0;
+    while (g + 1 < groups.length && lines + groups[g].newlines < line) {
+      units += groups[g].units;
+      lines += groups[g].newlines;
+      g += 1;
+    }
+    const { texts, lines: counts } = groups[g];
+    let b: i64 = 0;
+    while (b + 1 < texts.length && lines + (counts[b] as i64) < line) {
+      units += texts[b].length as i64;
+      lines += counts[b] as i64;
+      b += 1;
+    }
+    return { group: g, block: b, units, lines };
+  }
+
+  /** Where line `line` begins; for one that isn't there, the text's end. */
+  startOf(line: i64): i64 {
+    if (line <= 0) {
+      return 0;
+    }
+    if (line > this.#newlines) {
+      return this.#units;
+    }
+    const f = this.#findLine(line);
+    const text = this.#groups[f.group].texts[f.block];
+    return f.units + unitsBefore(text, afterNewline(text, line - f.lines));
+  }
+
+  /** Which line `at` is in. A newline belongs to the line it ends. */
+  lineAt(at: i64): i64 {
+    const f = this.#find(at);
+    const text = this.#groups[f.group].texts[f.block];
+    return f.lines + newlines(text, byteAt(text, at - f.units));
+  }
+
+  /** Line `line` without its newline. */
+  line(line: i64): string {
+    const f = this.#findLine(line);
+    let [g, b]: i64[] = [f.group, f.block];
+    let text = this.#groups[g].texts[b];
+    const from = afterNewline(text, line - f.lines);
+    const to = nextNewline(text, from);
+    const first = utf8Substring(text, from as usize, to as usize);
+    if (to < bytesOf(text)) {
+      return first;
+    }
+    // It goes on in the next block, or only begins there.
+    const parts = [first];
+    while (true) {
+      b += 1;
+      if (b === this.#groups[g].texts.length) {
+        g += 1;
+        b = 0;
+        if (g === this.#groups.length) {
+          break;
+        }
+      }
+      text = this.#groups[g].texts[b];
+      const end = nextNewline(text, 0);
+      parts.push(utf8Substring(text, 0, end as usize));
+      if (end < bytesOf(text)) {
+        break;
+      }
+    }
+    return parts.length === 2 ? parts[0] + parts[1] : parts.join("");
+  }
+
+  slice(from: i64, to: i64): string {
+    if (from >= to) {
+      return "";
+    }
+    const f = this.#find(from);
+    let [g, b, units]: i64[] = [f.group, f.block, f.units];
+    const parts: string[] = [];
+    while (units < to && g < this.#groups.length) {
+      const text = this.#groups[g].texts[b];
+      const n = text.length as i64;
+      const start = from > units ? from - units : 0;
+      const end = to - units < n ? to - units : n;
+      parts.push(start === 0 && end === n ? text : text.slice(start, end));
+      units += n;
+      b += 1;
+      if (b === this.#groups[g].texts.length) {
+        g += 1;
+        b = 0;
+      }
+    }
+    return parts.length === 1 ? parts[0] : parts.join("");
+  }
+
+  /** The text's blocks in their order: to write it to a file, or to search it, without a copy of all. */
+  *parts(): Generator<string> {
+    for (const g of this.#groups) {
+      for (const t of g.texts) {
+        yield t;
+      }
+    }
+  }
+
+  /** `came` in place of what is from `from` to `to`. */
+  replace(from: i64, to: i64, came: string): void {
+    const a = this.#find(from);
+    const z = from === to ? a : this.#find(to);
+    const [first, last] = [this.#groups[a.group], this.#groups[z.group]];
+    const [head, tail] = [first.texts[a.block], last.texts[z.block]];
+    const text = head.slice(0, from - a.units) + came + tail.slice(to - z.units);
+    const lines = first.newlines + (a.group === z.group ? 0 : last.newlines);
+    if (a.group === z.group && a.block === z.block && bytesOf(text) <= MOST && text !== "") {
+      first.set(a.block, text);
+      this.#units += (came.length as i64) - (to - from);
+      this.#newlines += first.newlines - lines;
+      return;
+    }
+    this.#splice(a, z, text);
+  }
+
+  /** `text` in place of the blocks from `a` to `z`. */
+  #splice(a: Found, z: Found, text: string): void {
+    const groups = this.#groups;
+    let [start, end]: i64[] = [a.block, z.block + 1];
+    let all = text;
+    const [first, last] = [groups[a.group].texts, groups[z.group].texts];
+    // What is left of a deletion joins a small neighbour, or many of them left a block for each.
+    if (start > 0 && bytesOf(all) + bytesOf(first[start - 1]) <= FEW) {
+      start -= 1;
+      all = first[start] + all;
+    }
+    if (end < last.length && bytesOf(all) + bytesOf(last[end]) <= FEW) {
+      all += last[end];
+      end += 1;
+    }
+    const texts = all === "" ? [] : cut(all);
+    if (a.group === z.group) {
+      groups[a.group].splice(start, end, texts);
+    } else {
+      groups[a.group].splice(start, first.length, [...texts, ...last.slice(end)]);
+    }
+    const made = groups[a.group].texts;
+    const few = made.length > 0 && made.length <= WIDEST;
+    const now = few ? [groups[a.group]] : made.length === 0 ? [] : grouped(made);
+    if (!few || a.group !== z.group) {
+      this.#groups = [...groups.slice(0, a.group), ...now, ...groups.slice(z.group + 1)];
+      if (this.#groups.length === 0) {
+        this.#groups = grouped([""]);
+      }
+    }
+    this.#count();
+  }
+}
+
+function grouped(texts: string[]): Group[] {
+  const all: Group[] = [];
+  for (let i: i64 = 0; i < texts.length; i++) {
+    if (i % WIDE === 0) {
+      all.push(new Group());
+    }
+    all[all.length - 1].add(texts[i]);
+  }
+  return all;
+}

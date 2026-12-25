@@ -1,0 +1,194 @@
+// code: documents: edits at once, undoing them, what listeners hear, newlines and indents.
+
+import { describe, expect, it } from "velt/test";
+import { Change, Delta, Edit, moved } from "../src/text/change";
+import { CodeDocument } from "../src/text/document";
+import { Random } from "./random";
+
+/** `text` after `change`, by what a listener was told alone. */
+function applied(text: string, change: Change): string {
+  let now = text;
+  for (const d of [...change.deltas].reverse()) {
+    now = now.slice(0, d.from) + d.text + now.slice(d.to);
+  }
+  return now;
+}
+
+/** Some edits of `text`, none over another. */
+function some(text: string, random: Random): Edit[] {
+  const places: i64[] = [];
+  for (let i: i64 = 0; i < 2 * (1 + random.whole(4)); i++) {
+    places.push(random.place(text));
+  }
+  places.sort((a, b) => a - b);
+  const edits: Edit[] = [];
+  for (let i: i64 = 0; i + 1 < (places.length as i64); i += 2) {
+    // (Two that touch are one or the other: which comes first would be anyone's guess.)
+    if (i === 0 || places[i] > places[i - 1]) {
+      edits.push({ from: places[i], to: places[i + 1], text: random.text(random.whole(4)) });
+    }
+  }
+  return edits;
+}
+
+describe("CodeDocument", () => {
+  it("makes edits at once, says so to listeners, and undoes and redoes them all", () => {
+    for (let seed: i64 = 0; seed < 60; seed++) {
+      const random = new Random(seed);
+      const first = random.text(80);
+      const doc = new CodeDocument(first);
+      let heard = first;
+      const _ = doc.onChange((change) => {
+        heard = applied(heard, change);
+      });
+      const texts = [first];
+      for (let i = 0; i < 20; i++) {
+        const text = texts[texts.length - 1];
+        const edits = some(text, random);
+        let next = text;
+        for (const e of [...edits].reverse()) {
+          next = next.slice(0, e.from) + e.text + next.slice(e.to);
+        }
+        // (In any order.)
+        if (doc.edit(edits.reverse()).deltas.length > 0) {
+          texts.push(next);
+        }
+        expect(doc.text).toBe(next);
+        expect(heard).toBe(next);
+      }
+      for (let i: i64 = (texts.length as i64) - 2; i >= 0; i--) {
+        expect(doc.undo() !== null).toBe(true);
+        expect(doc.text).toBe(texts[i]);
+      }
+      expect(doc.undo() === null).toBe(true);
+      for (let i: i64 = 1; i < texts.length; i++) {
+        expect(doc.redo() !== null).toBe(true);
+        expect(doc.text).toBe(texts[i]);
+      }
+      expect(doc.redo() === null).toBe(true);
+      expect(heard).toBe(doc.text);
+    }
+  });
+
+  it("takes letters typed one after the other back at once, until it is sealed", () => {
+    const doc = new CodeDocument("ab");
+    for (const [i, c] of [..."xyz"].entries()) {
+      const at = 1 + (i as i64);
+      const _ = doc.edit([{ from: at, to: at, text: c }], {
+        before: [at, at],
+        after: [at + 1, at + 1],
+        join: true,
+      });
+    }
+    doc.seal();
+    const _ = doc.edit([{ from: 4, to: 4, text: "!" }], {
+      before: [4, 4],
+      after: [5, 5],
+      join: true,
+    });
+    expect(doc.text).toBe("axyz!b");
+    expect((doc.undo() ?? []).join()).toBe("4,4");
+    expect(doc.text).toBe("axyzb");
+    expect((doc.undo() ?? []).join()).toBe("1,1");
+    expect(doc.text).toBe("ab");
+    expect((doc.redo() ?? []).join()).toBe("4,4");
+    expect(doc.text).toBe("axyzb");
+  });
+
+  it("says where each edit was, by line and column, before all of them", () => {
+    const doc = new CodeDocument("one\ntwo\nthree");
+    const change = doc.edit([
+      { from: 5, to: 9, text: "x\ny" },
+      { from: 0, to: 0, text: "\n" },
+    ]);
+    const show = (
+      d: Delta,
+    ) => `${d.start.line}:${d.start.column}-${d.end.line}:${d.end.column} +${d.newlines}`;
+    expect(change.deltas.map(show).join("; ")).toBe("0:0-0:0 +1; 1:1-2:1 +1");
+    expect(doc.text).toBe("\none\ntx\nyhree");
+    expect(`${change.version} ${doc.version}`).toBe("2 2");
+  });
+
+  it("refuses an edit over another, and brings places into the text", () => {
+    const doc = new CodeDocument("abcdef");
+    const _ = doc.edit([
+      { from: 1, to: 4, text: "X" },
+      { from: 3, to: 5, text: "Y" },
+      { from: 6, to: 99, text: "!" },
+    ]);
+    expect(doc.text).toBe("aXef!");
+    expect(doc.edit([{ from: 2, to: 2, text: "" }]).deltas.length as i64).toBe(0);
+    expect(doc.version).toBe(2);
+    expect(doc.offsetAt({ line: 0, column: 99 })).toBe(5);
+    expect(doc.offsetAt({ line: 7, column: 0 })).toBe(5);
+    expect(doc.offsetAt({ line: -1, column: 3 })).toBe(0);
+  });
+
+  it("keeps a file's newlines and its mark, and has one kind inside", () => {
+    const doc = new CodeDocument("\ufeffa\r\nb\r\nc\nd\re");
+    expect(doc.text).toBe("a\nb\nc\nd\ne");
+    expect(doc.saved).toBe("\ufeffa\r\nb\r\nc\r\nd\r\ne");
+    const _ = doc.edit([{ from: 1, to: 1, text: "\r\n!" }]);
+    expect(doc.line(1)).toBe("!");
+    expect(new CodeDocument("a\nb").saved).toBe("a\nb");
+    expect(new CodeDocument("a", { eol: "\r\n" }).eol).toBe("\r\n");
+  });
+
+  it("knows whether it is as it was saved, also after undoing", () => {
+    const doc = new CodeDocument("a");
+    expect(doc.dirty).toBe(false);
+    const _ = doc.edit([{ from: 1, to: 1, text: "b" }], { join: true });
+    expect(doc.dirty).toBe(true);
+    doc.markSaved();
+    const _2 = doc.edit([{ from: 2, to: 2, text: "c" }], { join: true });
+    expect(doc.dirty).toBe(true);
+    const _3 = doc.undo();
+    expect(`${doc.text} ${doc.dirty}`).toBe("ab false");
+    const _4 = doc.undo();
+    expect(`${doc.text} ${doc.dirty}`).toBe("a true");
+    const _5 = doc.edit([{ from: 1, to: 1, text: "b" }]);
+    expect(`${doc.text} ${doc.dirty}`).toBe("ab true");
+    doc.reset("new");
+    expect(`${doc.text} ${doc.dirty} ${doc.canUndo}`).toBe("new false false");
+  });
+
+  it("finds how lines are indented", () => {
+    const show = (text: string) => {
+      const { spaces, size } = new CodeDocument(text).indent;
+      return `${spaces ? "spaces" : "tabs"} ${size}`;
+    };
+    expect(show("a {\n  b {\n    c\n  }\n}")).toBe("spaces 2");
+    expect(show("a:\n    b:\n        c\nd")).toBe("spaces 4");
+    expect(show("a {\n\tb\n\tc\n}")).toBe("tabs 4");
+    expect(show("/**\n * a\n * b\n */\nf {\n   g\n}")).toBe("spaces 3");
+    expect(show("nothing")).toBe("spaces 4");
+  });
+
+  it("no longer calls a listener that was taken away", () => {
+    const doc = new CodeDocument("a");
+    let heard = 0;
+    const stop = doc.onChange((_) => {
+      heard += 1;
+    });
+    const _ = doc.edit([{ from: 0, to: 0, text: "b" }]);
+    stop();
+    const _2 = doc.edit([{ from: 0, to: 0, text: "c" }]);
+    expect(heard).toBe(1);
+  });
+});
+
+describe("moved", () => {
+  it("keeps a place with the letters around it", () => {
+    const doc = new CodeDocument("0123456789");
+    const { deltas } = doc.edit([
+      { from: 2, to: 2, text: "ab" },
+      { from: 4, to: 7, text: "c" },
+    ]);
+    const all = (after: bool) => [0, 1, 2, 3, 4, 5, 7, 8, 10]
+      .map((at) => moved(at as i64, deltas, after))
+      .join(" ");
+    expect(doc.text).toBe("01ab23c789");
+    expect(all(false)).toBe("0 1 2 5 6 6 7 8 10");
+    expect(all(true)).toBe("0 1 4 5 7 7 7 8 10");
+  });
+});

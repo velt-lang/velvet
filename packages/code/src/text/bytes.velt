@@ -1,0 +1,135 @@
+// code (internal): newlines and UTF-16 units in the bytes of a short text, sixteen bytes at a time.
+//
+// "Bytes" are those of its UTF-8, "units" what `length` and every index of a string count.
+
+import { utf8ByteAt, utf8Length } from "velt/encoding";
+import { u8x16 } from "velt/simd";
+
+const NEWLINE: u8 = 10;
+
+/** The lowest `n` lanes of sixteen. */
+function lanes(n: i64): u64 {
+  return n >= 16 ? 0xffff : ((1 as u64) << (n as u64)) - 1;
+}
+
+function ones(bits: u64): i64 {
+  let left = bits;
+  let n: i64 = 0;
+  while (left !== 0) {
+    left = left & (left - 1);
+    n += 1;
+  }
+  return n;
+}
+
+export function bytesOf(text: string): i64 {
+  return utf8Length(text) as i64;
+}
+
+/** How many newlines there are before byte `end`. */
+export function newlines(text: string, end: i64): i64 {
+  const line = u8x16.splat(NEWLINE);
+  let n: i64 = 0;
+  let at: i64 = 0;
+  for (; at + 16 <= end; at += 16) {
+    n +=
+      u8x16
+        .loadString(text, at as usize)
+        .eq(line)
+        .count() as i64;
+  }
+  if (at < end) {
+    n += ones(
+      u8x16
+        .loadString(text, at as usize)
+        .eq(line)
+        .bitmask() &
+        lanes(end - at),
+    );
+  }
+  return n;
+}
+
+/** The byte after the `n`th newline, counted from 1; 0 for none; the text's end when there are fewer. */
+export function afterNewline(text: string, n: i64): i64 {
+  if (n <= 0) {
+    return 0;
+  }
+  const end = bytesOf(text);
+  const line = u8x16.splat(NEWLINE);
+  let left = n;
+  for (let at: i64 = 0; at < end; at += 16) {
+    let bits = u8x16
+      .loadString(text, at as usize)
+      .eq(line)
+      .bitmask();
+    const here = ones(bits);
+    if (here < left) {
+      left -= here;
+      continue;
+    }
+    for (; left > 1; left--) {
+      bits = bits & (bits - 1);
+    }
+    return at + lowest(bits) + 1;
+  }
+  return end;
+}
+
+/** The first newline at or after byte `from`; the text's end when there is none. */
+export function nextNewline(text: string, from: i64): i64 {
+  const end = bytesOf(text);
+  const line = u8x16.splat(NEWLINE);
+  for (let at = from; at < end; at += 16) {
+    const found = u8x16.loadString(text, at as usize).eq(line);
+    if (found.any()) {
+      return at + (found.first() as i64);
+    }
+  }
+  return end;
+}
+
+function lowest(bits: u64): i64 {
+  let n: i64 = 0;
+  let left = bits;
+  while ((left & 1) === 0) {
+    left = left >> 1;
+    n += 1;
+  }
+  return n;
+}
+
+/** How many units the text has before byte `end`, which begins a character. */
+export function unitsBefore(text: string, end: i64): i64 {
+  if (bytesOf(text) === (text.length as i64)) {
+    return end;
+  }
+  // Each byte that begins a character is one, but for those of four bytes, which are two.
+  let n: i64 = 0;
+  for (let at: i64 = 0; at < end; at++) {
+    const b = utf8ByteAt(text, at as usize);
+    n += (b & 0xc0) === 0x80 ? 0 : b >= 0xf0 ? 2 : 1;
+  }
+  return n;
+}
+
+/** The byte where unit `unit` begins; for the second half of a pair, where the pair does. */
+export function byteAt(text: string, unit: i64): i64 {
+  const end = bytesOf(text);
+  if (end === (text.length as i64)) {
+    return unit;
+  }
+  let n: i64 = 0;
+  let at: i64 = 0;
+  while (at < end) {
+    const b = utf8ByteAt(text, at as usize);
+    const [size, wide]: [i64, i64] =
+      b < 0x80 ? [1, 1] : b < 0xe0 ? [2, 1] : b < 0xf0 ? [3, 1] : [4, 2];
+    if (n + wide > unit) {
+      return at;
+    }
+    n += wide;
+    at += size;
+  }
+  return end;
+}
