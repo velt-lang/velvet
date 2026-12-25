@@ -1,0 +1,237 @@
+// levels: `followLevel` and `FollowedLevel`, a level that changes with its text while it is played: for whoever makes one.
+
+import { Kind, Made } from "./kind";
+import { Level } from "./level";
+import { FileThing } from "./file-parts";
+import { LevelFile } from "./level-file";
+import { Limits, LIMITS } from "./limits";
+import { Line, lineOf } from "./line";
+import { inOrder, Live } from "./live";
+import { orderOf } from "./order";
+import { LevelOptions, tellGroundless, tellKinds } from "./plan";
+import { ENDING, partsOf, readFiles } from "./whole";
+import { Wrong, Wrongs } from "./wrong";
+
+/**
+ * Opens the level `name` as `openLevel` does, and lets it change afterwards. It costs memory for each thing: a game that is given to
+ * people calls `openLevel`.
+ */
+export async function followLevel<G>(
+  name: string,
+  options: LevelOptions<G>,
+  limits: Limits = LIMITS,
+): Promise<FollowedLevel<G>> {
+  const wrong = new Wrongs();
+  const files = await readFiles(name, options.read, limits, wrong);
+  return new FollowedLevel<G>(name, files, options, limits, wrong);
+}
+
+/** A level that changes with its text. What isn't other stays as it is, and is the same object still. */
+export class FollowedLevel<G> extends Level {
+  readonly #name: string;
+  readonly #limits: Limits;
+  readonly #kinds: readonly Kind<G>[];
+  readonly #live: Live<G>;
+  readonly #grounded: bool;
+  readonly #files: Map<string, LevelFile> = new Map();
+  /** The lines as they are written: in the game one that can't be land is none. */
+  readonly #lines: Map<string, Line> = new Map();
+  /** Lines that `put` gave and no text has yet. */
+  readonly #over: Map<string, JsonValue> = new Map();
+  /** Mistakes of the files, and by their ids those of single lines. */
+  #ofFiles: readonly Wrong[] = [];
+  readonly #ofLines: Map<string, readonly Wrong[]> = new Map();
+  #unread: string = "";
+  /** How many lines were parsed for the newest text, and how many things looked at for the last change: for tests. */
+  #parsed: i64 = 0;
+
+  /** (`followLevel` makes one.) */
+  constructor(
+    name: string,
+    files: readonly LevelFile[],
+    options: LevelOptions<G>,
+    limits: Limits,
+    wrong: Wrongs,
+  ) {
+    super(name + ENDING, [], limits.slices, new Wrongs());
+    this.#name = name;
+    this.#limits = limits;
+    this.#kinds = options.kinds;
+    this.#grounded = options.ground != null;
+    this.#live = new Live<G>(this, options.kinds, options.game, options.ground ?? null);
+    for (const f of files) {
+      this.#files.set(f.name, f);
+    }
+    this.#ofFiles = wrong.list;
+    this.#all();
+  }
+
+  /** All mistakes there are now. */
+  override get wrong(): readonly Wrong[] {
+    return this.#ofFiles
+      .concat([...this.#ofLines.values()].flat())
+      .concat(this.#live.wrong)
+      .concat(super.wrong);
+  }
+
+  /** Why the game isn't as the newest text says, with file and line; "" when it is. What can't be read or made is tried again with the next. */
+  get trouble(): string {
+    return this.#unread !== "" ? this.#unread : this.#live.trouble;
+  }
+
+  /** (This package's own.) What the last change cost: lines parsed, and things whose place was looked for. */
+  get cost(): { parsed: i64; looked: i64 } {
+    return { parsed: this.#parsed, looked: this.#live.looked };
+  }
+
+  /**
+   * The text of `file` is another: the level is as it says when this returns. False when it can't be read, as one that is only half
+   * written: then nothing changes, and `trouble` says why.
+   */
+  change(file: string, text: string): bool {
+    this.#live.looked = 0;
+    const old = this.#files.get(file);
+    const next =
+      old == null ? LevelFile.parse(file, text, this.#limits) : old.again(text, this.#limits);
+    this.#parsed = next.parsed;
+    // (A mistake that names a value leaves the line readable.)
+    const broken = next.wrong.find((w) => w.value === "");
+    if (broken != null) {
+      this.#unread = broken.toString();
+      return false;
+    }
+    this.#unread = "";
+    this.#files.set(file, next);
+    this.#over.clear();
+    this.#all();
+    return true;
+  }
+
+  /**
+   * The thing `id` says `json` from now on, all of it, as in `LevelFile.set`: for one that is being dragged. It costs what depends on
+   * this thing, however many others there are. No file is written, and the next `change` counts over it. False when there is no such thing.
+   */
+  put(id: string, json: JsonValue): bool {
+    this.#live.looked = 0;
+    this.#parsed = 0;
+    if (json.get("id")?.asString() !== id) {
+      return false;
+    }
+    const old = this.#live.line(id) == null ? null : this.#lines.get(id) ?? null;
+    if (old == null) {
+      // One that was left out, as it hangs on nothing there is: now it may hang elsewhere.
+      if (![...this.#files.values()].some((f) => f.get(id) != null)) {
+        return false;
+      }
+      this.#over.set(id, json.clone());
+      this.#all();
+      return true;
+    }
+    const told = new Wrongs();
+    const line = lineOf(old.file, { line: old.line, id, json: json.clone() }, told);
+    if (line == null) {
+      return false;
+    }
+    if (alone(old, line)) {
+      this.#lines.set(id, line);
+      this.#tell(id, told);
+      this.#live.set(line);
+    } else {
+      this.#over.set(id, json.clone());
+      this.#all();
+    }
+    return true;
+  }
+
+  override inOrder(made: readonly Made[]): readonly Made[] {
+    return inOrder(made);
+  }
+
+  #tell(id: string, told: Wrongs): void {
+    if (told.list.length > 0) {
+      this.#ofLines.set(id, told.list);
+    } else {
+      const _ = this.#ofLines.delete(id);
+    }
+  }
+
+  /** Brings the game to what all files say. */
+  #all(): void {
+    const wrong = new Wrongs();
+    const lines: Line[] = [];
+    const known = new Map<string, Line>();
+    const before = new Set<string>(this.#ofLines.keys());
+    this.#ofLines.clear();
+    const files = [this.#name + ENDING];
+    const folder = this.#name.slice(0, this.#name.lastIndexOf("/") + 1);
+    const first = this.#files.get(files[0]);
+    if (first != null) {
+      files.push(
+        ...partsOf(first, this.#limits, wrong).map((p) => folder + p).filter((p) => p !== files[0]),
+      );
+    }
+    for (const name of new Set<string>(files)) {
+      const file = this.#files.get(name);
+      if (file == null) {
+        wrong.add(new Wrong(name, 0, "", "", "can't be read"));
+        continue;
+      }
+      wrong.addAll(file.wrong);
+      for (const thing of file.things) {
+        const line = this.#lineOf(name, thing, before);
+        if (line == null) {
+          continue;
+        }
+        const other = known.get(line.id);
+        if (other != null) {
+          wrong.add(
+            new Wrong(
+              line.file,
+              line.line,
+              line.id,
+              "",
+              `${other.file}:${other.line} has this id already`,
+            ),
+          );
+        } else {
+          known.set(line.id, line);
+          lines.push(line);
+        }
+      }
+    }
+    this.#lines.clear();
+    for (const line of lines) {
+      this.#lines.set(line.id, line);
+    }
+    const order = orderOf(lines, this.#limits.hanging, wrong);
+    tellKinds(order.land.concat(order.rest).flat(), this.#kinds, wrong);
+    if (!this.#grounded) {
+      tellGroundless(order.rest, wrong);
+    }
+    this.#ofFiles = wrong.list;
+    this.#live.setAll(order);
+  }
+
+  /** The line of `thing`: the one there was, where it says the same. */
+  #lineOf(file: string, thing: FileThing, before: Set<string>): Line | null {
+    const { line, id } = thing;
+    const over = this.#over.get(id);
+    const json = over ?? thing.json;
+    const old = this.#lines.get(id);
+    if (old != null && old.json === json && old.file === file && !before.has(id)) {
+      return old.line === line ? old : { ...old, line };
+    }
+    const told = new Wrongs();
+    const next = lineOf(file, { line, id, json }, told);
+    this.#tell(id, told);
+    return next;
+  }
+}
+
+/** Whether `line` can take the place of `old` without a look at all others: only its own values and place are new. */
+function alone(old: Line, line: Line): bool {
+  return old.kind === line.kind &&
+    old.parent === line.parent &&
+    old.land === line.land &&
+    old.stands === line.stands;
+}
