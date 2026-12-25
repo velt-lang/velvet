@@ -8,7 +8,7 @@
 # fail with nothing changed prove nothing either: they are listed first (KNOWN). A package none of whose
 # tests pass is refused, and a break that leaves a program running is bad (LEFT), also when it is noticed.
 # $JOBS (3) at once; $LIMIT gives each run another time than 60 s unchanged and 90 s with a break.
-# The test file (packages/<name>/tests/<file>.velt, where it exists) is the one that notices the break. Then a program with
+# The test file (<package>/tests/<file>.velt, where it exists) is the one that notices the break. Then a program with
 # it alone is tried first, which in a package with one large program takes a fifth of the time. It counts only if it
 # passed with nothing changed, in this same run; whatever it doesn't notice, all the package's tests decide.
 # Where they notice a break without it, the line to put into mutations.txt instead is printed (LINE).
@@ -26,7 +26,7 @@ failed() {
     print $_ eq $f ? "$f\n" : "$f: $_\n"' | sort -u
 }
 # The test files that lines of mutations.txt end with. A path to nothing is none: it is a part of the replacement.
-field() { perl -ne 'print "$1\n" if m{ \| *(packages/[^/| ]+/tests/[^| ]+\.velt)$} && -f "$ENV{ROOT}/$1"'; }
+field() { perl -ne 'print "$1\n" if m{ \| *((?:packages|apps)/[^/| ]+/tests/[^| ]+\.velt)$} && -f "$ENV{ROOT}/$1"'; }
 # A copy of the repo in $1, without what was built.
 copy() { mkdir -p "$1"; tar -C "$ROOT" --exclude target --exclude .git --exclude third_party -cf - . | tar -C "$1" -xf -; ln -s "$ROOT/third_party" "$1/third_party"; }
 # Runs test file $2 alone, in copy $1, with its log in $3. One that isn't a program of its own gets one.

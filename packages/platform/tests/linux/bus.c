@@ -156,7 +156,7 @@ int main(void) {
   for (int i = 0; i < 2; i++) {
     int code = 0;
     fflush(stdout);
-    pid_t child = fork();
+    pid_t child = forked();
     if (!child) without[i](), fflush(stdout), _exit(wrong);
     waitpid(child, &code, 0);
     HOLDS(code == 0);
@@ -227,14 +227,14 @@ int main(void) {
   change(1);
   COMES(begun, 4);
   int was = asks;
-  kill(server, SIGTERM), waitpid(server, NULL, 0);
+  send_to(server, SIGTERM), waitpid(server, NULL, 0);
   daemon_of(other, sizeof other);
   COMES(ended, 4);
   COMES(begun, 5);
   HOLDS(asks > was && bus);
   // The session's ends: then nobody listens any more.
   bus_dbus_connection_close(plays), bus_dbus_connection_unref(plays), plays = NULL;
-  kill(session_daemon, SIGTERM), waitpid(session_daemon, NULL, 0);
+  send_to(session_daemon, SIGTERM), waitpid(session_daemon, NULL, 0);
   COMES(ended, 5);
   HOLDS(!bus && !session);
   bus_end();

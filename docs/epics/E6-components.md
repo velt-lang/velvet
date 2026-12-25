@@ -40,6 +40,10 @@ export const Todos = component(({ signal }) => {
    live in tables that are used again from render to render, not one object each. Children given to a
    component are such nodes, so nothing exists before it is shown, context is right, and showing them
    twice or not at all is harmless.
+   A style is an object of 2 KB, made, compared field by field and freed for each `style={{ … }}` that a render meets.
+   For `<view>` and `<text>`, one that never changes is a constant beside the component, `const ROW: Style = { … }` and
+   `style={ROW}`: the same object needs no look. 1,000 rows of two styles rendered again take 5.6 ms with them written in
+   the row, 1.7 ms as constants.
 3. **Who is the same:** same place among its siblings (or same `key`), and same tag or component. Then the
    element or component stays, with its state; else the old one ends and a new one starts. Keyed lists move
    the fewest elements. `null`, `undefined`, `false` and `true` show nothing but keep their place, so
@@ -80,6 +84,11 @@ export const Todos = component(({ signal }) => {
    `batch`); here once after the handler, before the next event or frame, because objects change without
    telling and a row must not render before the list that drops it. What a handler needs at once is a
    `computed`, always up to date when read, or a function it calls itself, as the effect does.
+
+**Handlers that only a screen reader's asks call** (E10, section 5), on any `<view>`: `onSetValue` (the number is `e.value`, never
+beyond `min` and `max`), `onToggle` (what is `expanded` is to be closed, or opened; it isn't called when it is so already) and
+`actions={[{ label, onPress }]}`. A component of one's own that is written for keys and presses needs none of them, unless a number is
+set at once or its rows open by keys alone.
 
 ## Steps, one commit or more each
 

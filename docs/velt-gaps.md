@@ -23,16 +23,18 @@ All of it, in order of weight and with what is no gap, is in the tracking issue 
 | The tests of the errors that core's `background` brings back (some thrown again, some through an `any`) make Velt refuse closures of other tests in the same program ("this async closure modifies captured …"), with the pinned version too. | `workers.test.velt` in core is a program of its own; into `all.test.velt` with the others when Velt takes it. | told Velt |
 | "a function of this generic function type names a type-level form …", at `array.velt:1:1` of std, for a small program that makes an object signal (`signal({ name: "x" })`) with reactive alone. | None is known. Our apps and tests, which have core or `velt test` around it, build. | velt #6663 |
 | "This closure modifies captured … it is sent on a channel here", for closures that no thread but the first ever sees, once a program awaits certain promises, as `exists(…)`. It depends on the types of the whole program, so an edit elsewhere brings it or takes it away. `velt check` passes; `velt test` and `velt build` say it. | `existsSync` in scene3d's `gltf.velt`. On Windows `openWrite` is such a promise too, with Velt `15aca88c98` as before: golden and Hearth's tests write with `writeFileSync`. | told Velt |
+| Velt collects rings of objects, but not one that goes through a function: an object that keeps a function which holds that object (`a.f = () => a.v`) stays for ever, with all it has. Velt's `cycles.md` says so, under "What stays allocated". | `dispose` lets go of such a function, as a stage does of its focus's (core's `stage.velt`). Not by a table of the living ones at a module's top level: with one of stages each picture took 29,000 instructions more, 3 % of its time. `packages/heapcount/tests/stays.test.velt` finds such rings. | velt #3119 |
 | A cast from `any` to a class with a type argument is exact (a `Signal<f64>` is no `Signal<Vec3 \| f64>`); its fields can be read through `any`. | An attribute of canvas3d takes a signal of one type only: `Bind<Vec3> \| f64`. | velt #924 |
 | The `constructor` of a std error such as `IoError` can't be read through `any`: "not supported yet". The walk over what the signals hold does that, so an error in a signal ends the program at the next turn. | No `Error` in a signal: canvas3d's `<model>` keeps a count there, and the error in a field. | velt #926 |
 | A method `draw(): Element` of one class forbids every property of the type `() => Element` whose value isn't written in the literal, in the whole program: "it has the type of method `draw`, which may use `this`, so it is not supported yet". velt #6590 lifts it only where the program reads nothing by a computed name (`o[k]`); the kit does. | No method of a type that props have: a getter gives the function (`ToastItem.drawing`). | reported |
 | The compiler ends with "VIR verification failed" when a file imports from a module by `import type` alone, and that module takes a value from one with a constant made by a spread (`["x", ...FEW]`). | Such a file doesn't import from "velvet" by type alone: `piecesOf` is in tune's `insert.velt` for that. | velt #6804 |
 | An object of a class given where an object type is wanted ("expected Read, found Known") compiles in one program and is refused in another, by what else is in it. The refusal is meant. | A literal with the fields: `{ tags: known.tags, code: known.code }`. | velt #5160 |
 | As soon as one caller in the program passes a function that can throw, all who pass one that can't give it an adapter on the heap, one at each call: `sender.update(…, look)` took a block of memory for each update. | Core's `heard.velt` catches inside the function it passes, and throws after the call. | velt #6778 |
-| What can be reached by name from an object that is somewhere an `any` changes how its types are kept in the whole program: a public getter that led from `Stage` to a `Map` made every loop over any map take a block of memory. | `Stage` keeps its `Hearing` to itself. | not yet |
+| A pair in a type that can be reached by name from an `any`: a public field of `Field` that held a `[i64, i64]` made each `[i64, i64]` of the program a block of memory, in the reactive graph and in the layout of texts too: 8 more for each change on a page without a field. | `Field.composes` says only whether there is something. | not yet |
 | What more is in a program can change how the rest of it is compiled: which small functions are put inline, and with that how often it takes memory. With the kit's `Table`, on a page without one, each control took two blocks more to be drawn again (`packages/heapcount/tests/controls.test.velt`: a checkbox 131 for 129). Another type in it took them away, and `TreeView` brought them back. | Its three limits for that are 2 higher. | no: no small program |
 | A struct for the graphics card whose type is only known as an `any` is written number by number, a block of memory for each (445 ns for 8). Where the type is known `GpuBlock.write` copies it whole (velt #6544). | `GpuValue` takes its struct as an `any` still, and writes only when it is another; what is drawn in every picture is bound once (`GpuPixels.bind`). | mended in Velt; `GpuValue` is to use it |
 | A `@gpu` function can't have the library's WGSL as its body. | `new Shader` puts it in place of what the compiler printed for `lit`, `sky`, `lamps` and `lamp` (scene3d/src/asked.velt), and throws when it doesn't find each once. | |
+| Once `forEach` is called on an `any` somewhere, and an object becomes an `any` whose type leads to a `Map` or a `Set` by names that can be read from outside, every `for … of` over any map or set in the whole program takes a block of memory, one a loop. Core always has the first: reactive's `contents.velt` reads what is in a map that way, and by `keys()`, `entries()` or `next()` it is the same; `for … of` and `Array.from` don't take an `any`. For the second a public getter from `Stage` to a `Map` was enough, and so was a component's prop that is a function with a `Set` as its parameter, which nobody need call. In the same programs an object written out as a field of another in a call, `begin({ clear: { r, g, b, a } })`, was on the heap too: found by a debugger, the reason isn't known. | `Stage` keeps its `Hearing` to itself, and its `Ears` too, by which one comes there (`earsOf` finds those of a stage). `velt test tests/lines.test.velt` in heapcount shows such a way in some minutes, with one block where there was none. What scrolls is a list beside its map (`Scrollers`), as each picture and `stage.due` go through it; scene3d's passes share one constant. heapcount's `with-kit` hears of both. | the loops: mended by velt #6842 |
 
 Not filed, because no small program shows it yet:
 
@@ -45,7 +47,7 @@ Costly: a `Map` as a field of a class that components share (`defineInjectable`,
 map, and many a class, of the whole program with the checks for a Proxy that may stand in for it. With one in tooltip.velt's
 `Group`, `apps/hello` grew from 2.8 to 4.5 million lines of VIR, and one method of the 3D engine, which has nothing to do
 with it, from 168 to 2,685 lines. With a list in its place all is as before. By which way the map gets there isn't known:
-keeping the value itself out of `any` and `object` changed nothing. heapcount's `frames.test.velt` hears of it: a warm
+keeping the value itself out of `any` and `object` changed nothing. heapcount's `frames.velt` hears of it: a warm
 picture takes memory then.
 
 Costly: a spread of one `Style` over another. Something in our programs may be a Proxy (what a signal holds), whose `get` may
@@ -54,8 +56,8 @@ The kit's `over`, 20 lines, was 9.3 MB of the gallery by Cranelift, and `viewOf`
 with a field or two after it is still 1.4 to 2.0 MB (velt #6744). So `overlaid` in core lays one over another field by field, in
 one place, and the kit uses that.
 
-Costly, and decided for the whole program, so a package's own tests may not show it (run heapcount's tests as one
-package, never file by file):
+Costly, and decided for the whole program, so a package's own tests may not show it (run heapcount's
+`all.test.velt` whole, never with fewer files in it):
 
 - **A `[f64, f64]` that a function returns is on the heap** in a program that writes to one somewhere, or casts an `any`
   to a type with one in it, as core does with props (velt #5970). Code that runs in each picture returns a `struct`.
@@ -66,6 +68,10 @@ package, never file by file):
   a program of its own, debug and Cranelift, 0 by LLVM; the first form 200 in a program with core, debug. One variable
   in it, `[x, 1.0]`, or `i64` numbers, `[0 as i64, 1 as i64]`: 0. In code that runs in each picture or with each move of
   the pointer: a line for each.
+- **`options: Options = {}` is a new object for each call that gives none**, and a pair from a function that a lock's `with` runs,
+  `const [a, b] = q.with((q) => […])`, is a new list. By itself a small program takes nothing for the first and a block for the
+  second; with a `Stage` in it, as in every app, a block and two, also by LLVM. In what runs in each picture or for each event: a
+  constant that is only read, and a number (`scene.velt`, `inbox.velt`).
 - **`Math.hypot(x, y)`, and each function with a rest that is empty**: once two objects anywhere in the program share one
   `f64[]`, 100 in 100 calls, debug, and 0 without that, in a program of its own; `velt build --emit vir` shows the empty
   rest go to the heap. By LLVM 0 there, but 100 in a program with core, why is open. core has `lengthOf(x, y)`; elsewhere

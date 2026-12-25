@@ -2,7 +2,8 @@
 // here by the OS's callbacks and read by the Velt side, so no Velt code runs inside them except
 // the turn (`vui_run`'s callback), which runs the executor and the program's handlers.
 //
-// Every function belongs to the process's first thread, except `vui_wake` and those of files (`vui_file_…`).
+// Every function belongs to the process's first thread, except `vui_wake`, `vui_swapped`, `vui_swaps` and
+// those of files (`vui_file_…`).
 #ifndef VUI_H
 #define VUI_H
 
@@ -29,7 +30,9 @@ enum {
   // The close button: the program decides. Also once for every window when the display server goes (Linux): that one can't
   // be refused, nothing is drawn after it, and the program should save what it can and end.
   VUI_CLOSE = 8,
-  VUI_FRAME = 9,        // the display is ready for a frame asked for; x: its time, y: the interval (s)
+  // The display is ready for a frame asked for; x: its time, y: the interval (s). One more comes, not asked for, when a
+  // window that nobody saw comes into sight.
+  VUI_FRAME = 9,
   VUI_MOUSE_LEAVE = 10, // the pointer left the content
   // The text being composed is now `text` (empty: none), a to b of it selected; the part x to y of
   // it is being converted, c to d of the program's text gives way to it (-1: no such part).
@@ -76,7 +79,8 @@ enum {
   // opens while somebody listens is told too.
   VUI_HEARD = 31,
   // They ask for something, of a node that `can` it. a: a VUI_ASK_…; c, d: its id, the lower and the upper half.
-  // STEP: b: 1 up, -1 down. SET_NUMBER: x. SET_TEXT: text. SCROLL: b: a VUI_EDIT_PAGE_UP, PAGE_DOWN, LEFT or RIGHT. NAMED: b: which
+  // SHOW: b: 0 the node itself; or, of one that has a `count`, which of its rows, from 1: the one whose index is b - 1, also when
+  // it has no node as it isn't there yet. More than there are is refused. STEP: b: 1 up, -1 down. SET_NUMBER: x. SET_TEXT: text. SCROLL: b: a VUI_EDIT_PAGE_UP, PAGE_DOWN, LEFT or RIGHT. NAMED: b: which
   // of its `actions`. SELECT: from x to y, where the caret then is: places in the field's text, as its paragraphs with a \n
   // between each two, in UTF-16. The node may be gone by the time the program reads this.
   // REPLACE: what is from x to y in that text, x <= y, becomes `text`; an empty one takes it out. It is no SET_TEXT, with which
@@ -87,6 +91,7 @@ enum {
   // text, and nothing else in the window counts, has changed since that update, sent or not, and never moves the places. It
   // looks too whether both are in the text and cut no letter of two units. If all is well it is as if the user had typed. Of a secret field the places are right, as there is a dot for each unit; `text` is what was really
   // typed: it goes into the field and nowhere else, into no log either.
+  // With VUI_ASK_SELECT b says the same, for its places; 0: the adapter doesn't know.
   VUI_ASK = 32
 };
 // As the bits HEARD_CAN_… in native/common/heard.h, and two more.
@@ -166,9 +171,14 @@ void vui_end(void);
 typedef void (*vui_turn)(void *context);
 void vui_run(vui_turn turn, void *context);
 void vui_stop(void);
-// Makes the loop call `turn` soon: safe on any thread (ForeignLoopWake.callback's shape).
+// Makes the loop call `turn` soon: safe on any thread (ForeignLoopWake.callback's shape). Before the first `vui_begin` it does
+// nothing; `vui_run` begins with a turn anyway.
 void vui_wake(void *context);
 void *vui_wake_fn(void);
+// `velt dev` has put new code into the program: counts it, and wakes the loop. Safe on any thread, never waits; also when no app runs.
+void vui_swapped(void);
+// How many times that was. On any thread.
+int64_t vui_swaps(void);
 // The clock of a frame's time and of input: seconds, from any moment.
 double vui_now(void);
 // 1 when the user has asked the OS for less motion. Each open window is told of a change (VUI_LESS_MOTION).

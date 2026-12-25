@@ -8,6 +8,7 @@
 #include <sys/prctl.h>
 #include <sys/wait.h>
 
+#include "forked.h"
 #include "paste.h"
 
 #define FUNCTIONS(X) \
@@ -84,13 +85,13 @@ static void owner(void) {
 
 static pid_t server, other;
 static void end_all(void) {
-  if (other > 0) kill(other, SIGKILL), waitpid(other, NULL, 0);
-  if (server > 0) kill(server, SIGTERM), waitpid(server, NULL, 0);
+  if (other > 0) send_to(other, SIGKILL), waitpid(other, NULL, 0);
+  if (server > 0) send_to(server, SIGTERM), waitpid(server, NULL, 0);
 }
 static int begin(void) {
   int ends[2];
   if (pipe(ends)) return 0;
-  server = fork();
+  server = forked();
   if (!server) {
     prctl(PR_SET_PDEATHSIG, SIGTERM);
     char number[16];
@@ -110,7 +111,7 @@ static int begin(void) {
   setenv("DISPLAY", display, 1);
   setenv("VELVET_DISPLAY", "x11", 1);
   shared = mmap(NULL, sizeof *shared, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
-  other = fork();
+  other = forked();
   if (!other) owner();
   for (int i = 0; i < 2000 && !shared->ready; i++) usleep(5000);
   return shared->ready;

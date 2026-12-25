@@ -48,7 +48,8 @@ the kit's `RadioGroup`, and who uses them. The old spelling is then an error of 
 <view role="button" label="Red" onPress={() => pick(RED)} style={swatch(RED)} />
 ```
 
-For later: that a reader can ask for row n of a list or table that doesn't exist yet.
+A reader can ask a list or table for row n though that doesn't exist yet: "show it" of the list, with the row, counted from 1
+(`VUI_ASK_SHOW`, b; 0 is the list itself). It is there after the next picture. No adapter asks so yet.
 
 **A table** needs no names of its own: its `count` is its rows, a row's `index` is which one, a row's `count` is its columns
 and a cell's `index` is its column. So rows and columns that don't exist yet are counted too.
@@ -128,6 +129,11 @@ Goals (release, quiet Mac), to be measured in the first task:
 | A slider moves, the focus moves | 0.1 ms |
 | A list of 100,000 rows scrolls | 0.3 ms a picture |
 
+Where things are is looked at only when it can be another place: after a layout those that it moved, at each picture those that are
+moved, turned or stick to an edge. So a list that scrolls, rows of 12 cells, 535 nodes with the page more on both sides, takes 0.10 ms
+a picture for what is told (release by Cranelift, a Linux server; it was 0.65). One picture in twenty takes 0.38 ms, over the goal:
+those that bring new rows. What could help there: rows that are far from what is seen are told later.
+
 ## 4. Text, what speaks by itself, focus, 3D
 
 **Text fields.** The adapter holds a copy of the field's text with its lines and the caret and selection, so that it answers
@@ -146,6 +152,9 @@ for the pointer and the focus. For what isn't on the screen there is one functio
 <Button onPress={() => { copy(link); announce("Link copied"); }}>Copy</Button>
 ```
 
+It is said in the window that has the keyboard, or in the first one. `announce(text, true)` interrupts. In a test without a window
+`stage.window.announced` has what was said.
+
 **Focus.** There are two. The keyboard's is core's `Focus`; the reader is told of every move. The reader's own cursor
 wanders over everything, text too, and moves the keyboard's focus only when it asks to. In a combobox the focus stays in the
 field, and `activeItem` says which item is meant.
@@ -154,9 +163,12 @@ field, and `activeItem` says which item is meant.
 they make of the mark. A popup that isn't modal stands right after its trigger, wherever it is painted. What is closing and
 only fades is out at once. A tooltip describes what it belongs to.
 
-**3D.** A `<canvas3d>` is one picture with a name. Things in it that have a `label` are in the tree too, with the box they
-cover on the screen; those without are not. Their boxes are looked at again ten times a second at most, and only while
-somebody listens.
+**3D.** A `<canvas3d>` with a `label` is one picture (`img`). Things in it that have a `label` are in the tree too, each in the
+one it stands in, with the box they cover in the picture, as far as that shows it; those without are not, nor is what is
+hidden, itself or by a group around it. What stands behind something else is told all the same. Pressed by a reader, a thing
+hears its `onPress` with a `MeshEvent` about itself, whatever is in front of it. While something moves the boxes are looked at
+four times a second at most, and once more when it rests; one that shifts by less than a point is no news. All of that only
+while somebody listens. What can be pressed and has no `label` stands in `stage.unnamed()`, and `<ViewTools>` warns of it.
 
 ```tsx
 <canvas3d label="The harbour, from above">
@@ -165,8 +177,29 @@ somebody listens.
 ```
 
 A game's menus and displays are normal elements, and `announce("Two enemies to the left")` says what only happens in its
-world. A custom element that draws many things itself, a chart for example, gives nodes of its own through a new method of
-`Custom`, which gives none unless overridden.
+world. A custom element that draws many things itself gives nodes of its own through `Custom.parts`, which gives none unless overridden.
+Each is a box in the element, and what is there:
+
+```ts
+class Chart extends Custom {
+  override parts(): readonly CustomPart[] {
+    // Asked only while somebody listens. `key` says which it is: the same number is the same bar, wherever it stands by now.
+    return this.bars.map((b, i) => ({
+      key: b.id, x: this.wide * i, y: this.high - b.high, width: this.wide, height: b.high,
+      role: "button", label: b.name, value: b.value, onPress: () => this.open(b.id),
+    }));
+  }
+}
+```
+
+One that has elements without a box in it, as a canvas has meshes, gives their `place` and the box, and all else comes from the
+element.
+
+One that shows a stage of its own (`Custom.stage`, as tune's `<Preview>` does) says nothing more: what is in that stage stands in the
+element that shows it, with its boxes as large as they are seen there. A modal dialog in it shuts out what is below it in that stage,
+not what stands around it. What a reader asks is done in that stage; "focus" gives the element the focus here too, so that the keys
+go there. Is the element disabled, nothing in it can be used. Missing: an element that is turned and shows a stage has the boxes in
+there where they are, and as large, but not turned.
 
 ## 5. Actions
 
@@ -179,10 +212,10 @@ an ask that was under way when the dialog opened is refused by core in the turn.
 | The reader asks | Core does |
 |---|---|
 | press | what Enter does: `onPress`, bubbling, without moving the focus |
-| up or down a step | the arrow key, given to that element: a slider written for keys just works |
-| set a value | a field: selects all and types; the kit's `Slider`: the value, then `onValueCommit` |
+| up or down a step | the arrow key, given to that element: a slider written for keys just works. Of a `slider` and a `spinbutton` with `onKey` |
+| set a value | a field: selects all and types; else `onSetValue`, with the number between `min` and `max` in `e.value`: the kit's `Slider` does with it what a key does that ends there, `onValueCommit` too |
 | replace a part of a text | what typing over that part does: `onInput`, `maxLength`, one step of undo, the caret after it |
-| open, close | presses the trigger if it isn't so already; in a tree the right or left arrow |
+| open, close | `onToggle`, or where there is none a press, and only when it isn't so already: asked twice to open, it stays open |
 | show it | `scrollIntoView`; in a `List` also to a row that doesn't exist yet |
 | focus, select text | `focus()`; the field's selection |
 | dismiss | Escape, given to that element: closes one layer |
@@ -198,7 +231,12 @@ window counts, or each clock would refuse dictation. Core never moves the range.
 there is a dot for each unit, but only core can see whether a letter is cut. The text that comes in is the real one: it goes
 into the field, never into the bytes or a log.
 
-What only works by dragging needs another way: `actions={[{ label: "Move up", onPress: up }]}`, which the reader lists.
+What only works by dragging needs another way: `actions={[{ label: "Move up", onPress: () => up() }]}`, which the reader lists.
+
+**What an app writes for this and nothing else:** `onSetValue`, `onToggle` and `actions`. No key and no pointer calls them, so each
+does what the key or the press does that comes to the same: the same callbacks, in the same order. Most need none: a press, a
+step, a menu, Escape and the focus go the ways that are there. In tests `stage.act("slider", "Volume", "setNumber", { x: 40.0 })` asks
+as a reader does.
 
 ## 6. Tests that need no reader
 
@@ -245,14 +283,14 @@ What no test shows is how it sounds. That is tried by hand with the owner: the g
 |---|---|---|---|---|---|
 | 1 | **The format:** node, roles, comparing, as bytes and as text. No other package needed. | `packages/a11y` | – | 2 | **done** (#120) |
 | 2 | **The contract:** the functions and events below, a stand-in that keeps the bytes for tests | `vui.h`, `native/common` | – | 1 | **done** (#120; version 3 with the keys: #134) |
-| 3 | **The tree from core:** new attributes, notes of what changed, `heard()`, actions, `announce` | core: `says`, `element`, `stage`, new `heard.velt` | 1 | 4, 5, 6 | **half**: the names of section 1 are there (#134, #163), but for `description`, `labelledBy`, `describedBy`, `live` and `actions`, and `role` is still any text. Nothing collects the nodes yet: no `heard()`, `act`, `unnamed()`, `announce`, and no ask is answered. So no app is heard on any system |
+| 3 | **The tree from core:** new attributes, notes of what changed, `heard()`, actions, `announce` | core: `says`, `element`, `stage`, new `heard.velt` | 1 | 4, 5, 6 | **done**: the attributes of section 1, `heard()`, `unnamed()`, what changed told to who listens, fields letter by letter, and all asks, `act()` for tests among them. `announce`, and lists make a page more while somebody listens. A list's row that doesn't exist yet can be shown. Not tried with a real reader (9) |
 | 4 | **Mac:** nodes (4a), then fields (4b), then long lists and tables (4c) | `native/mac` | 1, 2 | 3, 5, 6 | **half**: the adapter is written on the branch `a11y/plan`, and has no pull request yet; in the main branch the Mac's functions do nothing |
 | 5a | **Windows: nodes.** Names, roles, states, focus, actions, notices: buttons and menus can be heard | `native/win` | 1, 2 | 3, 4, 6 | **done** (#120, the keys: #134); not tried with a real reader |
 | 5b | **Windows: fields,** then **5c long lists** and tables | `native/win` | 5a | 3, 4, 6 | nothing pushed yet |
 | 6a | **Linux: nodes,** as 5a | `native/linux` | 1, 2 | 3, 4, 5 | **done** (#109), tried with Orca |
 | 6b | **Linux: fields,** then **6c long lists** and tables | `native/linux` | 6a | 3, 4, 5 | **done** (#113, which came in with #134), tried with Orca |
 | 7 | **The kit:** each component's `heard()` test, and what it shows to be wrong | `packages/kit`; core's layers and `List` | 3 | 8 | **half**: the parts say their role, name and state, and some tests look at single ones; no `heard()` test, as 3 lacks it |
-| 8 | **3D and custom elements** | core's `custom`, `packages/canvas3d` | 3 | 7 | not begun |
+| 8 | **3D and custom elements** | core's `custom`, `packages/canvas3d` | 3 | 7 | **done**: `Custom.parts`, `<canvas3d>` and what is in it, and the stage that a custom element shows (`Custom.stage`, tune's preview). Not tried with a real reader |
 | 9 | **By hand** with VoiceOver, Narrator, NVDA and Orca | – | all | – | not begun |
 
 Tasks 4 to 6 don't wait for core or for each other: the tree written by hand is enough to begin with.

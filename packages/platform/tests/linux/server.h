@@ -4,7 +4,6 @@
 #define open open_file
 #include <fcntl.h>
 #undef open
-#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -12,17 +11,19 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include "forked.h"
+
 enum { LEFT_OUT = 77 }; // this machine has no such server: linux.test.velt says so
 static pid_t server;
 static void end_server(void) {
-  if (server > 0) kill(server, SIGTERM), waitpid(server, NULL, 0);
+  if (server > 0) send_to(server, SIGTERM), waitpid(server, NULL, 0);
   server = 0;
 }
 // Starts it, silent, with `keep` open for it (-1: nothing). It ends the test when it isn't installed.
 static void start_server(char *const words[], int keep) {
   int missing[2];
   if (pipe2(missing, O_CLOEXEC)) exit(1); // closed by the start itself
-  server = fork();
+  server = forked();
   if (!server) {
     prctl(PR_SET_PDEATHSIG, SIGTERM);
     close(missing[0]);
