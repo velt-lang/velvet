@@ -1,8 +1,11 @@
 // levels (tests): a level that changes with its text: always the same world as one that is made anew, and nothing touched that is the same.
 
 import { utf8Encode } from "velt/encoding";
+import { mkdirSync, removeSync, writeFileSync } from "velt/fs";
+import { tmpdir } from "velt/os";
+import { pid } from "velt/process";
 import { describe, expect, it } from "velt/test";
-import { FollowedLevel, followLevel } from "../src/follow";
+import { FollowedLevel, followLevel, followPlan } from "../src/follow";
 import { kind, Kind, many } from "../src/kind";
 import { Placed } from "../src/placed";
 import { openLevel } from "../src/plan";
@@ -154,6 +157,13 @@ const KINDS: readonly Kind<Yard>[] = [
     },
   }),
 ];
+
+/** Lets others do their work for so many milliseconds. */
+function sleep(ms: i64): Promise<void> {
+  return new Promise<void>((resolve) => {
+    setTimeout(async () => resolve(), ms);
+  });
+}
 
 function written(things: readonly JsonValue[]): string {
   return `{ "format": "velvet-level 1", "things": [\n${things.map((t) => t.stringify()).join(",\n")}\n] }`;
@@ -383,5 +393,63 @@ describe("a level that is followed", () => {
     expect(level.put("t7", JSON.parseValue('{ "id": "t7", "kind": "reed", "w": 3 }'))).toBe(true);
     expect(`${level.cost.parsed} ${level.cost.looked} ${yard.made - made}`).toBe("0 1 1");
     expect(yard.there.get("t7") ?? "").toBe("t7 reed 0 0 0 0 1 on - 3 wood");
+  });
+
+  it("sees what is saved in its files, new parts too, and never half of one", async () => {
+    const folder = `${tmpdir()}/velvet-levels-follow-${pid()}`;
+    mkdirSync(folder, { recursive: true });
+    const save = (name: string, things: string, parts: string = ""): void => {
+      writeFileSync(
+        `${folder}/${name}.level.json`,
+        `{ "format": "velvet-level 1", ${parts}"things": [\n${things}\n] }`,
+      );
+    };
+    try {
+      save("l", '{ "id": "a", "kind": "post" }');
+      const yard = new Yard();
+      const plan = await followPlan<Yard>(`${folder}/l`, { kinds: KINDS });
+      const level = plan.open(yard, { ground: (x, _z, _n) => yard.ground(x) });
+      /** Steps until the world is `ids`, or five seconds are over. */
+      const becomes = async (ids: string): Promise<string> => {
+        const end = performance.now() + 5000.0;
+        while ([...yard.there.keys()].toSorted().join() !== ids && performance.now() < end) {
+          const _ = level.step();
+          await sleep(5);
+        }
+        return [...yard.there.keys()].toSorted().join();
+      };
+      expect(await becomes("a")).toBe("a");
+      save("l", '{ "id": "a", "kind": "post" },\n{ "id": "b", "kind": "door" }');
+      expect(await becomes("a,b")).toBe("a,b");
+      // A part that is named before it is there, and one that is there.
+      save("l", '{ "id": "a", "kind": "post" }', '"parts": ["p.level.json"], ');
+      expect(await becomes("a")).toBe("a");
+      save("p", '{ "id": "p", "kind": "post" }');
+      expect(await becomes("a,p")).toBe("a,p");
+      expect(level.trouble).toBe("");
+      expect(level.wrong.length).toBe(0);
+      writeFileSync(
+        `${folder}/p.level.json`,
+        '{ "format": "velvet-level 1", "things": [\n{ "id": "p", "ki',
+      );
+      while (level.trouble === "") {
+        const _ = level.step();
+        await sleep(5);
+      }
+      expect(level.trouble).toContain("p.level.json:2: this thing can't be read");
+      expect(await becomes("a,p")).toBe("a,p");
+      // One that begins again has the newest that could be read, and both are followed.
+      const second = new Yard();
+      const again = plan.open(second, { ground: (x, _z, _n) => second.ground(x) });
+      expect(second.text).toBe(yard.text);
+      save("p", '{ "id": "q", "kind": "post" }');
+      expect(await becomes("a,q")).toBe("a,q");
+      expect(again.step()).toBe(true);
+      expect(again.step()).toBe(false);
+      expect(second.text).toBe(yard.text);
+      plan.close();
+    } finally {
+      removeSync(folder, { recursive: true });
+    }
   });
 });

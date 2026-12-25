@@ -3,37 +3,75 @@
 import { Kind, Made } from "./kind";
 import { Level } from "./level";
 import { FileThing } from "./file-parts";
-import { LevelFile } from "./level-file";
 import { Limits, LIMITS } from "./limits";
 import { Line, lineOf } from "./line";
 import { inOrder, Live } from "./live";
 import { orderOf } from "./order";
-import { LevelOptions, tellGroundless, tellKinds } from "./plan";
-import { ENDING, partsOf, readFiles } from "./whole";
+import { LevelOptions, OpenOptions, ReadOptions, tellGroundless, tellKinds } from "./plan";
+import { Texts } from "./texts";
+import { readFiles } from "./whole";
 import { Wrong, Wrongs } from "./wrong";
 
 /**
- * Opens the level `name` as `openLevel` does, and lets it change afterwards. It costs memory for each thing: a game that is given to
- * people calls `openLevel`.
+ * Opens the level `name` as `openLevel` does, and follows its files: whoever saves one sees it in the running game at once. It costs
+ * memory for each thing, and a thread looks at the files: a game that is given to people calls `openLevel`.
  */
 export async function followLevel<G>(
   name: string,
   options: LevelOptions<G>,
   limits: Limits = LIMITS,
 ): Promise<FollowedLevel<G>> {
-  const wrong = new Wrongs();
-  const files = await readFiles(name, options.read, limits, wrong);
-  return new FollowedLevel<G>(name, files, options, limits, wrong);
+  const plan = await followPlan<G>(name, options, limits);
+  return plan.open(options.game, { ground: options.ground });
+}
+
+/** `readLevel` for a level that is followed. With an `options.read` of the game's own it isn't: then `FollowedLevel.change` tells the texts. */
+export async function followPlan<G>(
+  name: string,
+  options: ReadOptions<G>,
+  limits: Limits = LIMITS,
+): Promise<FollowedPlan<G>> {
+  const files = await readFiles(name, options.read, limits);
+  const texts = new Texts(name, files, limits);
+  if (options.read == null) {
+    texts.watch();
+  }
+  return new FollowedPlan<G>(texts, options.kinds, limits);
+}
+
+/** A level whose texts are followed, and that can be made as often as one likes: each time as it is written by then. */
+export class FollowedPlan<G> {
+  readonly #texts: Texts;
+  readonly #kinds: readonly Kind<G>[];
+  readonly #limits: Limits;
+
+  /** (`followPlan` makes one.) */
+  constructor(texts: Texts, kinds: readonly Kind<G>[], limits: Limits) {
+    this.#texts = texts;
+    this.#kinds = kinds;
+    this.#limits = limits;
+  }
+
+  open(game: G, options: OpenOptions = {}): FollowedLevel<G> {
+    this.#texts.take();
+    return new FollowedLevel<G>(this.#texts, this.#kinds, game, options, this.#limits);
+  }
+
+  /** The files aren't looked at any more. */
+  close(): void {
+    this.#texts.close();
+  }
 }
 
 /** A level that changes with its text. What isn't other stays as it is, and is the same object still. */
 export class FollowedLevel<G> extends Level {
-  readonly #name: string;
+  readonly #texts: Texts;
   readonly #limits: Limits;
   readonly #kinds: readonly Kind<G>[];
   readonly #live: Live<G>;
   readonly #grounded: bool;
-  readonly #files: Map<string, LevelFile> = new Map();
+  /** The version of the texts that the game shows. */
+  #version: i64 = -1;
   /** The lines as they are written: in the game one that can't be land is none. */
   readonly #lines: Map<string, Line> = new Map();
   /** Lines that `put` gave and no text has yet. */
@@ -41,29 +79,36 @@ export class FollowedLevel<G> extends Level {
   /** Mistakes of the files, and by their ids those of single lines. */
   #ofFiles: readonly Wrong[] = [];
   readonly #ofLines: Map<string, readonly Wrong[]> = new Map();
-  #unread: string = "";
-  /** How many lines were parsed for the newest text, and how many things looked at for the last change: for tests. */
-  #parsed: i64 = 0;
 
-  /** (`followLevel` makes one.) */
+  /** (`followLevel` and `FollowedPlan.open` make one.) */
   constructor(
-    name: string,
-    files: readonly LevelFile[],
-    options: LevelOptions<G>,
+    texts: Texts,
+    kinds: readonly Kind<G>[],
+    game: G,
+    options: OpenOptions,
     limits: Limits,
-    wrong: Wrongs,
   ) {
-    super(name + ENDING, [], limits.slices, new Wrongs());
-    this.#name = name;
+    super(texts.file, [], limits.slices, new Wrongs());
+    this.#texts = texts;
     this.#limits = limits;
-    this.#kinds = options.kinds;
+    this.#kinds = kinds;
     this.#grounded = options.ground != null;
-    this.#live = new Live<G>(this, options.kinds, options.game, options.ground ?? null);
-    for (const f of files) {
-      this.#files.set(f.name, f);
-    }
-    this.#ofFiles = wrong.list;
+    this.#live = new Live<G>(this, kinds, game, options.ground ?? null);
     this.#all();
+  }
+
+  /**
+   * Brings the game to what the files say by now; true when anything is other. Call it once a picture, when things may come and go:
+   * between two steps of the physics. It never waits for a disk.
+   */
+  step(): bool {
+    this.#texts.take();
+    if (this.#version === this.#texts.version) {
+      return false;
+    }
+    this.#over.clear();
+    this.#all();
+    return true;
   }
 
   /** All mistakes there are now. */
@@ -76,12 +121,12 @@ export class FollowedLevel<G> extends Level {
 
   /** Why the game isn't as the newest text says, with file and line; "" when it is. What can't be read or made is tried again with the next. */
   get trouble(): string {
-    return this.#unread !== "" ? this.#unread : this.#live.trouble;
+    return this.#texts.unread !== "" ? this.#texts.unread : this.#live.trouble;
   }
 
   /** (This package's own.) What the last change cost: lines parsed, and things whose place was looked for. */
   get cost(): { parsed: i64; looked: i64 } {
-    return { parsed: this.#parsed, looked: this.#live.looked };
+    return { parsed: this.#texts.parsed, looked: this.#live.looked };
   }
 
   /**
@@ -89,22 +134,12 @@ export class FollowedLevel<G> extends Level {
    * written: then nothing changes, and `trouble` says why.
    */
   change(file: string, text: string): bool {
-    this.#live.looked = 0;
-    const old = this.#files.get(file);
-    const next =
-      old == null ? LevelFile.parse(file, text, this.#limits) : old.again(text, this.#limits);
-    this.#parsed = next.parsed;
-    // (A mistake that names a value leaves the line readable.)
-    const broken = next.wrong.find((w) => w.value === "");
-    if (broken != null) {
-      this.#unread = broken.toString();
-      return false;
+    const read = this.#texts.change(file, text);
+    if (read) {
+      this.#over.clear();
+      this.#all();
     }
-    this.#unread = "";
-    this.#files.set(file, next);
-    this.#over.clear();
-    this.#all();
-    return true;
+    return read;
   }
 
   /**
@@ -113,14 +148,14 @@ export class FollowedLevel<G> extends Level {
    */
   put(id: string, json: JsonValue): bool {
     this.#live.looked = 0;
-    this.#parsed = 0;
+    this.#texts.parsed = 0;
     if (json.get("id")?.asString() !== id) {
       return false;
     }
     const old = this.#live.line(id) == null ? null : this.#lines.get(id) ?? null;
     if (old == null) {
       // One that was left out, as it hangs on nothing there is: now it may hang elsewhere.
-      if (![...this.#files.values()].some((f) => f.get(id) != null)) {
+      if (!this.#texts.has(id)) {
         return false;
       }
       this.#over.set(id, json.clone());
@@ -157,21 +192,15 @@ export class FollowedLevel<G> extends Level {
 
   /** Brings the game to what all files say. */
   #all(): void {
+    this.#version = this.#texts.version;
+    this.#live.looked = 0;
     const wrong = new Wrongs();
     const lines: Line[] = [];
     const known = new Map<string, Line>();
     const before = new Set<string>(this.#ofLines.keys());
     this.#ofLines.clear();
-    const files = [this.#name + ENDING];
-    const folder = this.#name.slice(0, this.#name.lastIndexOf("/") + 1);
-    const first = this.#files.get(files[0]);
-    if (first != null) {
-      files.push(
-        ...partsOf(first, this.#limits, wrong).map((p) => folder + p).filter((p) => p !== files[0]),
-      );
-    }
-    for (const name of new Set<string>(files)) {
-      const file = this.#files.get(name);
+    for (const name of this.#texts.names(wrong)) {
+      const file = this.#texts.get(name);
       if (file == null) {
         wrong.add(new Wrong(name, 0, "", "", "can't be read"));
         continue;
