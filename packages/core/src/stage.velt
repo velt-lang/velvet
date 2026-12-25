@@ -27,6 +27,7 @@ import { PointerButton, UiEvent } from "./event";
 import { Editing, EDITING, inMemory } from "./editing";
 import { Clip as Clipboard, Field, TextInput } from "./field";
 import { Focus } from "./focus";
+import { focusMoved } from "./focused";
 import { Hearing, heardText, inWindow, unnamedIn } from "./heard";
 import { Keyboard } from "./keyboard";
 import { Later, LATER } from "./later";
@@ -50,6 +51,9 @@ import { cutsOff } from "./style";
 
 /** What scrolls may ask for so many further layouts in a frame before it is painted as it is. */
 const MOST_ROUNDS: i64 = 50;
+
+/** The stages that aren't disposed yet, by their root. */
+const living: Map<i32, Stage> = new Map<i32, Stage>();
 
 /**
  * What an app shows, without a window (`run` makes one for its window): it takes events and time, and gives a `scene`.
@@ -127,36 +131,13 @@ export class Stage {
     this.#scope = scope();
     this.root = elements.create(false);
     elements.setStyle(this.root, {});
-    this.#focus = new Focus(this.root, (p, inside, shows) => {
-      const e = new UiEvent();
-      e.focusVisible = shows;
-      e.about = p;
-      const now = this.#focus.id;
-      e.next = inside || now === NONE ? null : elements.named(now);
-      const on = around(p.id);
-      call(p, inside ? FOCUS : BLUR, e, !inside);
-      bubble(on, inside ? FOCUS_IN : FOCUS_OUT, e, !inside);
-      if (inside) {
-        if (!this.#active) {
-          this.wanted?.();
-        }
-        this.#layers.holds(on);
-        const field = elements.fieldIn(p.id);
-        if (field !== null && !this.#active) {
-          field.active = false;
-        }
-      }
-      const nested = stageIn(p.id);
-      if (nested !== null) {
-        nested.clipboard = this.clipboard;
-        if (!inside) {
-          nested.leave();
-        }
-        nested.active = inside && this.#active;
-        nested.#scrolling.brought = inside ? (part) => bring(p, part) : null;
-        if (inside && !this.#focus.led) {
-          nested.comeBack();
-        }
+    const root = this.root;
+    living.set(root, this);
+    // (By its number: a function that held the stage would keep it for ever, as the stage has the focus.)
+    this.#focus = new Focus(root, (p, inside, shows) => {
+      const stage = living.get(root) ?? null;
+      if (stage !== null) {
+        focusMoved(stage, stage.#focus, stage.#layers, p, inside, shows);
       }
     });
     this.#layers = new Layers(this.root, this.#focus);
@@ -752,6 +733,9 @@ export class Stage {
    * `anew` gives them also then.
    */
   solid(anew: bool = false): f64[] | null {
+    if (!this.#scope.active) {
+      return null;
+    }
     if (anew) {
       this.#solid.forget();
     }
@@ -774,6 +758,9 @@ export class Stage {
    * `update` is true from then on, until `frame`.
    */
   get due(): f64 {
+    if (!this.#scope.active) {
+      return Infinity;
+    }
     const now = this.#now();
     return motions.active ? now : this.#dueAt(now);
   }
@@ -903,7 +890,7 @@ export class Stage {
   /** Something in it takes files that are let go on it (`onDrop`), so the window does. */
   get takesFiles(): bool {
     for (const id of elements.droppers) {
-      if (this.#has(id) && !isOff(id)) {
+      if (this.#scope.active && this.#has(id) && !isOff(id)) {
         return true;
       }
     }
@@ -954,6 +941,9 @@ export class Stage {
    * False when nobody made anything of it: a field may still. `leaves`: Tab doesn't go round, but out at the end.
    */
   keyDown(key: i32, repeat: bool, mods: i32, leaves: bool = false): bool {
+    if (!this.#scope.active) {
+      return false;
+    }
     const now = this.#now();
     motions.tell(now);
     this.#unwait(now);
@@ -972,7 +962,9 @@ export class Stage {
 
   /** Tab came in from the stage around it: to its first element, or its last. */
   enter(back: bool): void {
-    this.#keyboard.enter(back);
+    if (this.#scope.active) {
+      this.#keyboard.enter(back);
+    }
   }
 
   /** The focus went elsewhere in the stage around it: nothing in it has it any more. */
@@ -983,6 +975,11 @@ export class Stage {
   /** And came back, by neither Tab nor a press: to where it was. */
   comeBack(): void {
     this.#focus.comeBack();
+  }
+
+  /** What is brought into view in this one is to be seen in the stage around it too: it is shown by `p` there. Null: no longer. */
+  showIn(p: Place | null): void {
+    this.#scrolling.brought = p === null ? null : (part) => bring(p, part);
   }
 
   /** A field has the focus. */
@@ -1089,6 +1086,9 @@ export class Stage {
       this.#scope.dispose();
     } finally {
       this.scene.dispose();
+      const _ = living.delete(this.root);
+      // Who gave it may have this stage, and be in what it gave.
+      this.wanted = null;
     }
     if (failed !== null) {
       throw failed;
