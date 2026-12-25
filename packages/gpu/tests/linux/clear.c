@@ -20,13 +20,14 @@ static int wrong;
 #define HOLDS(what) do { if (!(what)) wrong = 1, printf("%d: %s\n", __LINE__, #what); } while (0)
 
 static pid_t server;
-static void end_server(void) { kill(server, SIGTERM), waitpid(server, NULL, 0); }
+static void end_server(void) { if (server > 0) kill(server, SIGTERM), waitpid(server, NULL, 0); }
 static void start_server(void) {
   int number[2];
   char fd[12], name[16] = ":";
   if (pipe(number)) exit(1);
   snprintf(fd, sizeof fd, "%d", number[1]);
   server = fork();
+  if (server < 0) perror("fork"), exit(1); // `kill(-1, …)` would end every program of the user
   if (!server) {
     prctl(PR_SET_PDEATHSIG, SIGTERM);
     close(number[0]);
