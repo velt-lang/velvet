@@ -1,0 +1,330 @@
+// packs: what goes in comes out, by name, whole or in part, and what can't be so is told.
+import { existsSync, readFileBytesSync, removeSync } from "velt/fs";
+import { fnv1a64Bytes } from "velt/hash";
+import { afterAll, beforeAll, describe, expect, it } from "velt/test";
+import { BLOCK, bytesOf, Folder, Layers, liesPlain, word } from "velvet-files";
+import { EDGE, ENTRY, MOST_NAMES, MOST_SIZE, MOST_TABLE } from "../src/format";
+import { Pack, writePack } from "../src/lib";
+import { Chance, HERE, put, seal, setWord, words } from "./scratch";
+
+const LARGE = 2 * BLOCK + 5000;
+const NOISE = new Chance(1).bytes(3000);
+put("base/levels/garden.json", words(5000));
+put("base/levels/large", words(LARGE));
+put("base/music/night.flac", words(4000));
+put("base/noise", NOISE);
+put("base/none", []);
+put("base/note", [1, 2, 3]);
+put("base/sj\u00f6", [4]);
+const base = new Folder(`${HERE}/base`);
+const GAME = `${HERE}/game.pack`;
+
+beforeAll(async () => {
+  await writePack(GAME, base);
+});
+
+afterAll(() => {
+  removeSync(HERE, { recursive: true });
+});
+
+async function wrong(work: () => Promise<void>): Promise<string> {
+  try {
+    await work();
+    return "nothing was wrong";
+  } catch (e) {
+    return (e as Error).message;
+  }
+}
+
+/** What opening says of the game's pack once `change` was at it. `sealed`: with the sum it then should have. */
+async function said(change: (b: u8[]) => void, sealed: bool = true): Promise<string> {
+  const b = readFileBytesSync(GAME);
+  change(b);
+  if (sealed) {
+    seal(b);
+  }
+  const path = put("changed.pack", b);
+  return await wrong(async () => {
+    await Pack.open(path);
+  });
+}
+
+/** What reading `name` says when the word at `word` of its line in the table is another. */
+async function saidOf(name: string, index: i64, to: (was: u64) => u64): Promise<string> {
+  const b = readFileBytesSync(GAME);
+  const at = lineAt(b, name);
+  setWord(b, at + index * 8, to(word(b, at + index * 8)));
+  seal(b);
+  const path = put("changed.pack", b);
+  return await wrong(async () => {
+    const pack = await Pack.open(path);
+    // The others are as they were.
+    expect((await pack.read("note")).join()).toBe("1,2,3");
+    await pack.read(name);
+  });
+}
+
+const tableAt = (b: readonly u8[]): i64 => word(b, (b.length as i64) - EDGE + 24) as i64;
+
+function lineAt(b: readonly u8[], name: string): i64 {
+  const [table, count] = [tableAt(b), word(b, (b.length as i64) - EDGE + 40) & 0xffffffff];
+  const size = base.at(name)?.size ?? -1;
+  for (let i: i64 = 0; i < (count as i64); i++) {
+    if ((word(b, table + i * ENTRY + 16) as i64) === size) {
+      return table + i * ENTRY;
+    }
+  }
+  throw new Error(`no line has the size of ${name}`);
+}
+
+describe("a pack", () => {
+  it("has what the folder had, under the same names", async () => {
+    const pack = await Pack.open(GAME);
+    expect(pack.list().join()).toBe(base.list().join());
+    expect(pack.list("levels/").join()).toBe("levels/garden.json,levels/large");
+    expect(pack.count).toBe(7);
+    for (const name of base.list()) {
+      const [a, b] = [await pack.read(name), await base.read(name)];
+      expect(`${name} ${a.length} ${a.every((x, i) => x === b[i])}`).toBe(
+        `${name} ${b.length} true`,
+      );
+    }
+    expect((await pack.read("sjo\u0308")).join()).toBe("4");
+    expect(pack.at("Note") === null).toBe(true);
+    expect(pack.at("levels") === null).toBe(true);
+    expect(
+      await wrong(async () => {
+        await pack.read("levels/none");
+      }),
+    ).toBe(`files: there is no "levels/none" in ${GAME}`);
+  });
+
+  it("gives a part from any place, over the borders of its blocks", async () => {
+    const pack = await Pack.open(GAME);
+    const all = words(LARGE);
+    const chance = new Chance(2);
+    const parts: [i64, i64][] = [
+      [0, 1],
+      [BLOCK - 1, 2],
+      [BLOCK, BLOCK],
+      [BLOCK - 1, BLOCK + 2],
+      [LARGE - 1, 1],
+      [LARGE, 0],
+      [0, LARGE],
+    ];
+    for (let i: i64 = 0; i < 20; i++) {
+      const at = chance.below(LARGE);
+      parts.push([at, chance.below(LARGE - at + 1)]);
+    }
+    for (const [at, length] of parts) {
+      const got = await pack.read("levels/large", { at, length });
+      const right = got.length === length && got.every((x, i) => x === all[at + (i as i64)]);
+      expect(`${at} ${length} ${right}`).toBe(`${at} ${length} true`);
+    }
+  });
+
+  it("reads a thing of more blocks than it takes at once", async () => {
+    const bytes = new Chance(3).bytes(18 * BLOCK + 100);
+    put("much/much", bytes);
+    await writePack(`${HERE}/much.pack`, new Folder(`${HERE}/much`), { plain: (_) => true });
+    const pack = await Pack.open(`${HERE}/much.pack`);
+    const got = await pack.read("much");
+    expect(got.length).toBe(bytes.length);
+    expect(got.findIndex((x, i) => x !== bytes[i])).toBe(-1);
+    const some = await pack.read("much", { at: 15 * BLOCK + 7, length: 2 * BLOCK });
+    expect(some.findIndex((x, i) => x !== bytes[15 * BLOCK + 7 + (i as i64)])).toBe(-1);
+  });
+
+  it("packs what gets smaller, and leaves sounds as they are for others to read", async () => {
+    const pack = await Pack.open(GAME);
+    const plain = (name: string): bool => {
+      const piece = pack.at(name);
+      return piece !== null && liesPlain(piece);
+    };
+    expect(plain("levels/garden.json")).toBe(false);
+    expect(plain("noise")).toBe(true);
+    expect(plain("music/night.flac")).toBe(true);
+    const piece = pack.at("music/night.flac");
+    if (piece !== null) {
+      expect(piece.from % 64).toBe(0);
+      const there = readFileBytesSync(GAME).slice(piece.from, piece.from + piece.size);
+      expect(there.join()).toBe(words(4000).join());
+    }
+    expect(readFileBytesSync(GAME).length < LARGE / 2).toBe(true);
+    await writePack(`${HERE}/plain.pack`, base, { plain: (name) => name === "levels/garden.json" });
+    const other = (await Pack.open(`${HERE}/plain.pack`)).at("levels/garden.json");
+    expect(other !== null && liesPlain(other)).toBe(true);
+  });
+
+  it("is the same on every system, and each time", async () => {
+    await writePack(`${HERE}/again.pack`, base);
+    const b = readFileBytesSync(GAME);
+    expect(readFileBytesSync(`${HERE}/again.pack`).join() === b.join()).toBe(true);
+    // Whoever changes the form, or takes a Velt that packs otherwise, writes this anew.
+    expect(`${b.length} ${fnv1a64Bytes(b)}`).toBe("9495 15915635752167214501");
+    expect((await Pack.open(GAME)).id === (await Pack.open(`${HERE}/again.pack`)).id).toBe(true);
+  });
+
+  it("isn't there before it is whole, and leaves nothing behind when that fails", async () => {
+    const twins = new Layers([base, new Folder(`${HERE}/base`)]);
+    expect(twins.list().length).toBe(7);
+    put("more/Note", [1]);
+    const path = `${HERE}/twins.pack`;
+    const all = new Layers([base, new Folder(`${HERE}/more`)]);
+    expect(
+      await wrong(async () => {
+        await writePack(path, all);
+      }),
+    ).toContain('"Note" and "note" differ in capitals only');
+    expect(existsSync(path) || existsSync(`${path}.part`)).toBe(false);
+    expect(
+      await wrong(async () => {
+        await writePack(path, base, { gone: ["note"] });
+      }),
+    ).toContain("two of its names are the same");
+  });
+});
+
+describe("a pack laid over another", () => {
+  it("adds, changes and takes away", async () => {
+    put("winter/note", [9]);
+    put("winter/snow", [7]);
+    const game = await Pack.open(GAME);
+    const path = `${HERE}/winter.pack`;
+    await writePack(path, new Folder(`${HERE}/winter`), {
+      over: game,
+      gone: ["noise", "levels/large"],
+    });
+    const winter = await Pack.open(path);
+    expect(winter.over).toBe(game.id);
+    expect(game.over).toBe("");
+    expect(winter.gone().join()).toBe("levels/large,noise");
+    expect(winter.list().join()).toBe("note,snow");
+    expect(winter.takesAway("noise")).toBe(true);
+    expect(winter.takesAway("note")).toBe(false);
+    expect(winter.at("noise") === null).toBe(true);
+    const files = new Layers([game, winter]);
+    expect((await files.read("note")).join()).toBe("9");
+    expect(files.at("noise") === null).toBe(true);
+    expect(files.list().join()).toBe("levels/garden.json,music/night.flac,none,note,sj\u00f6,snow");
+  });
+});
+
+describe("a pack that is no good", () => {
+  it("says what it is when it is opened", async () => {
+    expect(
+      await wrong(async () => {
+        await Pack.open(`${HERE}/nowhere.pack`);
+      }),
+    ).toBe(`packs: ${HERE}/nowhere.pack isn't there`);
+    const last = (b: u8[]): i64 => (b.length as i64) - EDGE;
+    expect(await said((b) => b.truncate(100))).toContain("is no pack, or is cut off");
+    expect(await said((b) => b.truncate(b.length - 1), false)).toContain(
+      "is cut off, or was never finished",
+    );
+    expect(await said((b) => b.truncate(5000), false)).toContain(
+      "is cut off, or was never finished",
+    );
+    expect(await said((b) => b.fill(0), false)).toContain("is no pack");
+    expect(await said((b) => setWord(b, last(b) + 8, 2))).toContain(
+      "a pack of version 2; this knows 1",
+    );
+    expect(await said((b) => setWord(b, last(b) + 16, 7))).toContain("not the 7 it says");
+    expect(await said((b) => setWord(b, last(b) + 24, 64))).toContain(
+      "its table can't be where it says",
+    );
+    expect(await said((b) => setWord(b, last(b) + 40, 0x0fffffff00000007))).toContain(
+      "can't be where it says",
+    );
+    // Any one byte of the table, and of the end.
+    const table = tableAt(readFileBytesSync(GAME));
+    for (const back of [1, 9, 60, 65, 100] as i64[]) {
+      const at = (b: u8[]): i64 => (b.length as i64) - back;
+      expect(
+        await said(
+          (b) => {
+            b[at(b)] = b[at(b)] ^ 1;
+          },
+          false,
+        ),
+      ).toContain("changed.pack");
+    }
+    expect(
+      await said(
+        (b) => {
+          b[table + 3] = b[table + 3] ^ 1;
+        },
+        false,
+      ),
+    ).toContain("hasn't the sum it should have");
+    // Two lines in each other's place.
+    expect(
+      await said((b) => {
+        const [one, two] = [b.slice(table, table + 8), b.slice(table + ENTRY, table + ENTRY + 8)];
+        setWord(b, table, word(two, 0));
+        setWord(b, table + ENTRY, word(one, 0));
+      }),
+    ).toContain("its names aren't in order");
+  });
+
+  it("holds the limits of what it may say", async () => {
+    const last = (b: u8[]): i64 => (b.length as i64) - EDGE;
+    const names = (n: i64) => (b: u8[]): void => setWord(b, last(b) + 40, n as u64);
+    expect(await said(names(MOST_NAMES))).toContain("can't be where it says");
+    expect(await said(names(MOST_NAMES + 1))).toContain("too many");
+    const table = (n: i64) => (b: u8[]): void => setWord(b, last(b) + 32, n as u64);
+    expect(await said(table(MOST_TABLE), false)).toContain("can't be where it says");
+    expect(await said(table(MOST_TABLE + 1), false)).toContain("too many");
+    expect(await saidOf("noise", 2, (_) => (MOST_SIZE + 1) as u64)).toContain(
+      "it says it has 1099511627777 bytes",
+    );
+    expect(await saidOf("noise", 2, (_) => MOST_SIZE as u64)).toContain(
+      "it says it has the 4194304 blocks",
+    );
+  });
+
+  it("tells of a thing that can't lie where it says, and has the others", async () => {
+    expect(await saidOf("noise", 1, (was) => was + 1)).toContain("it says it lies at");
+    expect(await saidOf("noise", 1, (_) => 0)).toContain("it says it lies at 0");
+    expect(await saidOf("noise", 1, (_) => (1 as u64) << 40)).toContain("it says it lies at");
+    expect(await saidOf("noise", 1, (_) => (1 as u64) << 63)).toContain("it says it lies at");
+    expect(await saidOf("noise", 2, (was) => was + 1)).toContain("bytes of 3001");
+    expect(await saidOf("noise", 3, (was) => was + 100)).toContain("blocks from");
+    // Its name is another's, or lies nowhere: it isn't there.
+    expect(await saidOf("noise", 4, (was) => was + 1)).toContain('there is no "noise"');
+    expect(await saidOf("noise", 4, (_) => (1 as u64) << 40)).toContain('there is no "noise"');
+    expect(await saidOf("noise", 4, (_) => (1 as u64) << 63)).toContain('there is no "noise"');
+  });
+
+  it("tells of damage in a thing, by its block", async () => {
+    const b = readFileBytesSync(GAME);
+    const piece = (await Pack.open(GAME)).at("levels/large");
+    if (piece === null) {
+      throw new Error("it isn't there");
+    }
+    b[piece.from + 1] = b[piece.from + 1] ^ 1;
+    const pack = await Pack.open(put("changed.pack", b));
+    expect(
+      await wrong(async () => {
+        await pack.read("levels/large");
+      }),
+    ).toBe(`files: "levels/large" can't be read, in ${HERE}/changed.pack: its block 0 is damaged`);
+    // Its other blocks are as good as they were.
+    expect((await pack.read("levels/large", { at: BLOCK, length: 3 })).length).toBe(3);
+    expect((await pack.read("levels/garden.json")).length).toBe(5000);
+  });
+
+  it("tells when it was written over while it was open", async () => {
+    const path = put("over.pack", readFileBytesSync(GAME));
+    const pack = await Pack.open(path);
+    const piece = pack.at("levels/large");
+    await writePack(path, new Folder(`${HERE}/winter`));
+    expect(
+      await wrong(async () => {
+        if (piece !== null) {
+          await bytesOf(piece);
+        }
+      }),
+    ).toContain("the file ends in its block 0");
+  });
+});

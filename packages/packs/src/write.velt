@@ -1,0 +1,205 @@
+// packs (internal): `writePack`, a pack of all that a `Files` has.
+
+import {
+  AS_IT_IS,
+  BLOCK,
+  bytesOf,
+  DEFLATED,
+  Files,
+  Piece,
+  putWord,
+  quoted,
+  sumOf,
+} from "velvet-files";
+import { deflateRaw } from "velt/compress";
+import { existsSync, FileWriter, openWrite, removeSync, renameSync } from "velt/fs";
+import {
+  EDGE,
+  End,
+  endOf,
+  Entry,
+  hashOf,
+  lettersOf,
+  MAGIC,
+  MOST_NAMES,
+  MOST_SIZE,
+  MOST_TABLE,
+  putEntry,
+  STEP,
+  VERSION,
+} from "./format";
+import { Pack } from "./pack";
+
+export type PackOptions = {
+  /** The pack it is laid over: over any other it isn't taken. A mod says none. */
+  over?: Pack;
+  /** Names it takes away from what it is laid over. */
+  gone?: readonly string[];
+  /** What is written as it is, though it could be packed, as other code reads it from its place; without it, sounds. */
+  plain?: (name: string) => bool;
+};
+
+/** Sounds are read while they play, by code that knows nothing of blocks. */
+const SOUND = /\.(wav|flac|mp3|ogg|opus|m4a|aac)$/i;
+
+/** A block is packed when that saves an eighth of it: less isn't worth the time to unpack it. */
+const WORTH: i64 = 8;
+
+/**
+ * Writes all of `from` into one file. The same things give the same bytes on every system, with the same Velt. The file is there when it
+ * is whole: until then it has another name, `.part` at its end.
+ */
+export async function writePack(
+  path: string,
+  from: Files,
+  options: PackOptions = {},
+): Promise<void> {
+  const part = `${path}.part`;
+  const file = await openWrite(part);
+  let open = true;
+  try {
+    const w = new Writer(file);
+    await w.all(from, options);
+    open = false;
+    await file.close();
+    renameSync(part, path);
+  } catch (e) {
+    if (open) {
+      await file.close();
+    }
+    if (existsSync(part)) {
+      removeSync(part);
+    }
+    throw new Error(`packs: ${path} can't be written: ${(e as Error).message}`);
+  }
+}
+
+class Writer {
+  readonly #file: FileWriter;
+  #length: i64 = 0;
+  #entries: Entry[] = [];
+  #blocks: u8[] = [];
+  #blockCount: i64 = 0;
+  #letters: u8[] = [];
+
+  constructor(file: FileWriter) {
+    this.#file = file;
+  }
+
+  async all(from: Files, options: PackOptions): Promise<void> {
+    const start: u8[] = [];
+    putWord(start, MAGIC);
+    putWord(start, VERSION as u64);
+    await this.#put(start);
+    await this.#fill(EDGE);
+    const plain = options.plain ?? ((name: string) => SOUND.test(name));
+    const names = from.list();
+    for (const name of names) {
+      const piece = await from.look(name);
+      if (piece === null) {
+        throw new Error(`${quoted(name)} went while it was made`);
+      }
+      await this.#thing(piece, plain(name));
+    }
+    for (const name of options.gone ?? []) {
+      this.#name(name, 0, 0, true);
+    }
+    refuseTwins(names);
+    await this.#finish(options.over?.known() ?? 0);
+  }
+
+  async #thing(piece: Piece, plain: bool): Promise<void> {
+    if (piece.size > MOST_SIZE) {
+      throw new Error(`${quoted(piece.name)} has more than ${MOST_SIZE} bytes`);
+    }
+    await this.#fill(STEP);
+    this.#name(piece.name, this.#length, piece.size, false);
+    for (let at: i64 = 0; at < piece.size; at += BLOCK) {
+      const left = piece.size - at;
+      const bytes = await bytesOf(piece, { at, length: left < BLOCK ? left : BLOCK });
+      const small = plain ? bytes : deflateRaw(bytes);
+      const saves = !plain && (bytes.length - small.length) * WORTH >= bytes.length;
+      await this.#block(saves ? small : bytes, saves ? DEFLATED : AS_IT_IS);
+    }
+  }
+
+  async #block(bytes: u8[], how: i64): Promise<void> {
+    const n = bytes.length as i64;
+    putWord(this.#blocks, (n as u64) | ((how as u64) << 32));
+    putWord(this.#blocks, sumOf(bytes, 0, n));
+    this.#blockCount++;
+    await this.#put(bytes);
+  }
+
+  #name(name: string, from: i64, size: i64, gone: bool): void {
+    const letters = lettersOf(name);
+    this.#entries.push({
+      hash: hashOf(name),
+      from,
+      size,
+      gone,
+      block: this.#blockCount,
+      name: this.#letters.length as i64,
+      letters: letters.length as i64,
+    });
+    this.#letters.push(...letters);
+  }
+
+  async #finish(over: u64): Promise<void> {
+    const entries = this.#entries;
+    entries.sort((a, b) => (a.hash < b.hash ? -1 : a.hash > b.hash ? 1 : 0));
+    const table: u8[] = [];
+    for (const [i, e] of entries.entries()) {
+      if (i > 0 && entries[i - 1].hash === e.hash) {
+        throw new Error("two of its names are the same, or can't be told apart: give one another");
+      }
+      putEntry(table, e);
+    }
+    table.push(...this.#blocks, ...this.#letters);
+    const [names, tableLength] = [entries.length as i64, table.length as i64];
+    if (names > MOST_NAMES || tableLength > MOST_TABLE) {
+      throw new Error(`${names} names are more than fit into a pack: make several`);
+    }
+    await this.#fill(STEP);
+    const [at, blocks] = [this.#length, this.#blockCount];
+    const length = at + tableLength + EDGE;
+    const end: End = {
+      version: VERSION,
+      length,
+      table: at,
+      tableLength,
+      names,
+      blocks,
+      over,
+      id: 0,
+    };
+    await this.#put(table);
+    await this.#put(endOf(table, end));
+  }
+
+  async #put(bytes: u8[]): Promise<void> {
+    this.#length += bytes.length as i64;
+    await this.#file.writeBytes(bytes);
+  }
+
+  /** Nothing, up to the next multiple of `step`. */
+  async #fill(step: i64): Promise<void> {
+    const over = this.#length % step;
+    if (over > 0) {
+      await this.#put(new Array<u8>(step - over).fill(0));
+    }
+  }
+}
+
+/** Names that differ in capitals only would be one file in a folder on many systems. */
+function refuseTwins(names: readonly string[]): void {
+  const seen = new Map<string, string>();
+  for (const name of names) {
+    const low = name.toLowerCase();
+    const twin = seen.get(low);
+    if (twin !== undefined) {
+      throw new Error(`${quoted(twin)} and ${quoted(name)} differ in capitals only`);
+    }
+    seen.set(low, name);
+  }
+}

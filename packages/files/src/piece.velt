@@ -2,7 +2,9 @@
 
 import { openRead } from "velt/fs";
 import { chooseThread } from "velvet-threads";
+import { BLOCK, Blocks, blocksIn, Line, lineOf, unpacked } from "./blocks";
 import { quoted } from "./name";
+import { sumOf } from "./words";
 
 /** Bytes that are read at once unless more is asked for: a wrong size mustn't fill the memory. */
 const MOST: i64 = 1073741824;
@@ -15,7 +17,23 @@ export type Piece = {
   /** The file they are in, and from which byte on: for code that reads by itself, such as a player of music. */
   readonly path: string;
   readonly from: i64;
+  /** How it lies there when it is in a pack; without them its bytes lie there as they are. */
+  readonly blocks?: Blocks;
 };
+
+/** Whether a thing's bytes lie in its file as they are, one behind the other: then other code can read them from there. */
+export function liesPlain(piece: Piece): bool {
+  const { blocks, size } = piece;
+  if (blocks === undefined) {
+    return true;
+  }
+  for (let k: i64 = 0; k < blocksIn(size); k++) {
+    if (lineOf(blocks, k, size).packed) {
+      return false;
+    }
+  }
+  return true;
+}
 
 /**
  * What of a thing is read. A way to give a read up, and one to say which is wanted first, come in here when worlds are loaded by
@@ -49,6 +67,10 @@ export async function bytesOf(piece: Piece, options: ReadOptions = {}): Promise<
       `files: ${length} bytes of ${quoted(piece.name)} are more than the ${most} allowed`,
     );
   }
+  const blocks = piece.blocks;
+  if (blocks !== undefined) {
+    return await outOf(piece, blocks, at, length);
+  }
   const bytes = await rangeOf(piece.path, piece.from + at, length);
   if ((bytes.length as i64) !== length) {
     throw new Error(
@@ -56,6 +78,64 @@ export async function bytesOf(piece: Piece, options: ReadOptions = {}): Promise<
     );
   }
   return bytes;
+}
+
+/** Blocks that are read at once: what is held beside the result has a bound. */
+const TOGETHER: i64 = 16;
+
+/** A part of a thing that lies in blocks: each that it touches is read whole, for its sum. */
+async function outOf(piece: Piece, blocks: Blocks, at: i64, length: i64): Promise<u8[]> {
+  const out: u8[] = [];
+  if (length === 0) {
+    return out;
+  }
+  const [first, end] = [at / BLOCK, (at + length + BLOCK - 1) / BLOCK];
+  try {
+    let from = piece.from;
+    for (let k: i64 = 0; k < first; k++) {
+      from += lineOf(blocks, k, piece.size).stored;
+    }
+    for (let k = first; k < end; k += TOGETHER) {
+      const lines: Line[] = [];
+      let stored: i64 = 0;
+      for (let i = k; i < k + TOGETHER && i < end; i++) {
+        const line = lineOf(blocks, i, piece.size);
+        lines.push(line);
+        stored += line.stored;
+      }
+      const bytes = await rangeOf(piece.path, from, stored);
+      if ((bytes.length as i64) !== stored) {
+        throw new Error(`the file ends in its block ${k} or soon after`);
+      }
+      from += stored;
+      take(bytes, lines, k, at, at + length, out);
+    }
+  } catch (e) {
+    throw new Error(
+      `files: ${quoted(piece.name)} can't be read, in ${piece.path}: ${(e as Error).message}`,
+    );
+  }
+  return out;
+}
+
+/** Checks and unpacks blocks from the `k`th on, and adds of them what lies between `at` and `end` of the thing. */
+function take(bytes: u8[], lines: readonly Line[], k: i64, at: i64, end: i64, out: u8[]): void {
+  let from: i64 = 0;
+  for (const [i, line] of lines.entries()) {
+    const to = from + line.stored;
+    if (sumOf(bytes, from, to) !== line.sum) {
+      throw new Error(`its block ${k + (i as i64)} is damaged`);
+    }
+    const start = (k + (i as i64)) * BLOCK;
+    const a = at > start ? at - start : 0 as i64;
+    const b = end - start < line.size ? end - start : line.size;
+    if (line.packed) {
+      out.push(...unpacked(bytes.slice(from, to), line.size).slice(a, b));
+    } else {
+      out.push(...bytes.slice(from + a, from + b));
+    }
+    from = to;
+  }
 }
 
 /** `bytesOf` on a thread that has little to do, never the one that draws. */
