@@ -1,0 +1,151 @@
+// lsp (internal): reads texts and edits.
+
+import { EditStep, Hover, Markup, RenamePlace, TextEdit, WorkspaceEdit } from "../types/text";
+import { elements, flagIn, member, textIn, wholeOf } from "./json";
+import { rangeIn, rangeOf } from "./place";
+
+/** A `MarkedString`: Markdown, or `{ language, value }`, which is code. */
+function marked(v: JsonValue): string {
+  const text = v.asString();
+  if (text !== null) {
+    return text;
+  }
+  const code = textIn(v, "value");
+  // The fence is longer than any in the code.
+  let fence = "```";
+  while (code.includes(fence)) {
+    fence += "`";
+  }
+  return code === "" ? "" : `${fence}${textIn(v, "language")}\n${code}\n${fence}`;
+}
+
+/** `string | MarkupContent`, where a mere string isn't Markdown. */
+export function markupOf(v: JsonValue | null): Markup | null {
+  const plain = v === null ? null : v.asString();
+  const text = plain ?? textIn(v, "value");
+  return text === ""
+    ? null
+    : { text, markdown: plain === null && textIn(v, "kind") === "markdown" };
+}
+
+export function markupIn(v: JsonValue | null, key: string): Markup | null {
+  return markupOf(member(v, key));
+}
+
+/** `MarkupContent | MarkedString | MarkedString[]`; null when there is nothing to read. */
+function contentsOf(v: JsonValue | null): Markup | null {
+  if (v === null) {
+    return null;
+  }
+  if (v.isObject() && v.has("kind")) {
+    return markupOf(v);
+  }
+  const texts = (v.isArray() ? elements(v) : [v]).map((e) => marked(e)).filter((t) => t !== "");
+  return texts.length === 0 ? null : { text: texts.join("\n\n"), markdown: true };
+}
+
+export function hoverOf(v: JsonValue | null): Hover | null {
+  const contents = contentsOf(member(v, "contents"));
+  return contents === null ? null : { contents, range: rangeIn(v, "range") };
+}
+
+export function editOf(v: JsonValue | null): TextEdit | null {
+  const range = rangeIn(v, "range");
+  return range === null ? null : { range, text: textIn(v, "newText") };
+}
+
+export function editsOf(v: JsonValue | null): TextEdit[] {
+  const all: TextEdit[] = [];
+  for (const e of elements(v)) {
+    const edit = editOf(e);
+    if (edit !== null) {
+      all.push(edit);
+    }
+  }
+  return all;
+}
+
+function editing(uri: string, version: i64 | null, edits: TextEdit[]): EditStep {
+  return {
+    kind: "edit",
+    uri,
+    to: "",
+    edits,
+    version,
+    overwrite: false,
+    lenient: false,
+    recursive: false,
+  };
+}
+
+/** One of `documentChanges`: null when it is none that we know. */
+function stepOf(v: JsonValue): EditStep | null {
+  const kind = textIn(v, "kind");
+  if (kind === "") {
+    const document = member(v, "textDocument");
+    const uri = textIn(document, "uri");
+    return uri === ""
+      ? null
+      : editing(uri, wholeOf(member(document, "version")), editsOf(member(v, "edits")));
+  }
+  if (kind !== "create" && kind !== "rename" && kind !== "delete") {
+    return null;
+  }
+  const uri = textIn(v, kind === "rename" ? "oldUri" : "uri");
+  const to = textIn(v, "newUri");
+  if (uri === "" || (kind === "rename" && to === "")) {
+    return null;
+  }
+  const options = member(v, "options");
+  return {
+    kind: kind === "create" ? "create" : kind === "rename" ? "rename" : "delete",
+    uri,
+    to,
+    edits: [],
+    version: null,
+    overwrite: flagIn(options, "overwrite"),
+    lenient: flagIn(options, kind === "delete" ? "ignoreIfNotExists" : "ignoreIfExists"),
+    recursive: flagIn(options, "recursive"),
+  };
+}
+
+/**
+ * `documentChanges` where there are any, else `changes`. Null when it isn't an edit, and also when one of its steps can't be
+ * read: half of a rename is worse than none.
+ */
+export function workspaceEditOf(v: JsonValue | null): WorkspaceEdit | null {
+  if (v === null || !v.isObject()) {
+    return null;
+  }
+  const steps: EditStep[] = [];
+  const ordered = member(v, "documentChanges");
+  if (ordered !== null) {
+    for (const e of elements(ordered)) {
+      const step = stepOf(e);
+      if (step === null) {
+        return null;
+      }
+      steps.push(step);
+    }
+    return { steps };
+  }
+  const changes = member(v, "changes");
+  if (changes !== null) {
+    for (const uri of changes.keys()) {
+      steps.push(editing(uri, null, editsOf(changes.get(uri))));
+    }
+  }
+  return { steps };
+}
+
+/** `Range | { range, placeholder } | { defaultBehavior } | null`. */
+export function renamePlaceOf(v: JsonValue | null): RenamePlace | null {
+  if (v === null || !v.isObject()) {
+    return null;
+  }
+  const range = rangeOf(v) ?? rangeIn(v, "range");
+  if (range === null && !flagIn(v, "defaultBehavior")) {
+    return null;
+  }
+  return { range, name: member(v, "placeholder")?.asString() ?? null };
+}

@@ -1,0 +1,169 @@
+// lsp (internal): reads semantic tokens, inlay hints, links and colours.
+
+import {
+  Color,
+  ColorText,
+  DocumentColor,
+  DocumentLink,
+  HintPart,
+  InlayHint,
+  SemanticToken,
+} from "../types/decoration";
+import { Raw } from "../types/raw";
+import { commandOf } from "./action";
+import { elements, flagIn, member, textIn, wholeIn, wholeOf } from "./json";
+import { locationOf, positionOf, rangeIn } from "./place";
+import { editOf, editsOf, markupIn } from "./text";
+
+/** The numbers of `SemanticTokens.data`, five for each token. */
+export function tokenDataOf(v: JsonValue | null): i64[] {
+  const data: i64[] = [];
+  if (v !== null && v.isArray()) {
+    const n = v.len();
+    for (let i: i64 = 0; i < n; i++) {
+      data.push(wholeOf(v.at(i)) ?? 0);
+    }
+  }
+  return data;
+}
+
+/** The tokens that these numbers stand for: each is given by how far it is from the one before. */
+export function tokensOf(data: readonly i64[]): SemanticToken[] {
+  const all: SemanticToken[] = [];
+  const n = data.length as i64;
+  let line: i64 = 0;
+  let start: i64 = 0;
+  for (let i: i64 = 0; i + 4 < n; i += 5) {
+    line += data[i];
+    start = data[i] === 0 ? start + data[i + 1] : data[i + 1];
+    all.push({ line, start, length: data[i + 2], type: data[i + 3], modifiers: data[i + 4] });
+  }
+  return all;
+}
+
+/** `data` with the edits of a `SemanticTokensDelta`. Null: they don't fit it, so all tokens have to be asked for. */
+export function withTokenEdits(data: readonly i64[], edits: JsonValue | null): i64[] | null {
+  const order = elements(edits).map(
+    (e) => ({
+      start: wholeIn(e, "start"),
+      remove: wholeIn(e, "deleteCount"),
+      data: tokenDataOf(member(e, "data")),
+    }),
+  );
+  order.sort((a, b) => (a.start - b.start) as f64);
+  const all: i64[] = [];
+  let at: i64 = 0;
+  for (const edit of order) {
+    if (edit.start < at || edit.start + edit.remove > (data.length as i64)) {
+      return null;
+    }
+    all.push(...data.slice(at, edit.start));
+    all.push(...edit.data);
+    at = edit.start + edit.remove;
+  }
+  all.push(...data.slice(at));
+  return all.length % 5 === 0 ? all : null;
+}
+
+function partOf(v: JsonValue): HintPart {
+  return {
+    text: textIn(v, "value"),
+    tooltip: markupIn(v, "tooltip"),
+    location: locationOf(member(v, "location")),
+    command: commandOf(member(v, "command")),
+  };
+}
+
+export function inlayHintOf(v: JsonValue): InlayHint | null {
+  const position = positionOf(member(v, "position"));
+  const label = member(v, "label");
+  if (position === null || label === null) {
+    return null;
+  }
+  const text = label.asString();
+  const parts: HintPart[] =
+    text !== null
+      ? [{ text, tooltip: null, location: null, command: null }]
+      : elements(label).map((e) => partOf(e));
+  const kind = wholeIn(v, "kind");
+  return {
+    position,
+    parts,
+    kind: kind === 1 ? "type" : kind === 2 ? "parameter" : "other",
+    tooltip: markupIn(v, "tooltip"),
+    edits: editsOf(member(v, "textEdits")),
+    paddingLeft: flagIn(v, "paddingLeft"),
+    paddingRight: flagIn(v, "paddingRight"),
+    raw: new Raw(v),
+  };
+}
+
+export function inlayHintsOf(v: JsonValue | null): InlayHint[] {
+  const all: InlayHint[] = [];
+  for (const e of elements(v)) {
+    const one = inlayHintOf(e);
+    if (one !== null) {
+      all.push(one);
+    }
+  }
+  return all;
+}
+
+export function linkOf(v: JsonValue): DocumentLink | null {
+  const range = rangeIn(v, "range");
+  return range === null
+    ? null
+    : {
+      range,
+      target: member(v, "target")?.asString() ?? null,
+      tooltip: textIn(v, "tooltip"),
+      raw: new Raw(v),
+    };
+}
+
+export function linksOf(v: JsonValue | null): DocumentLink[] {
+  const all: DocumentLink[] = [];
+  for (const e of elements(v)) {
+    const one = linkOf(e);
+    if (one !== null) {
+      all.push(one);
+    }
+  }
+  return all;
+}
+
+function partIn(v: JsonValue, key: string, or: f64): f64 {
+  const n = member(v, key)?.asNumber() ?? or;
+  return n >= 0.0 && n <= 1.0 ? n : or;
+}
+
+function colorOf(v: JsonValue): Color {
+  return {
+    red: partIn(v, "red", 0.0),
+    green: partIn(v, "green", 0.0),
+    blue: partIn(v, "blue", 0.0),
+    alpha: partIn(v, "alpha", 1.0),
+  };
+}
+
+export function colorsOf(v: JsonValue | null): DocumentColor[] {
+  const all: DocumentColor[] = [];
+  for (const e of elements(v)) {
+    const range = rangeIn(e, "range");
+    const color = member(e, "color");
+    if (range !== null && color !== null) {
+      all.push({ range, color: colorOf(color) });
+    }
+  }
+  return all;
+}
+
+export function colorTextsOf(v: JsonValue | null): ColorText[] {
+  return elements(v).map(
+    (e) => ({
+      label: textIn(e, "label"),
+      edit: editOf(member(e, "textEdit")),
+      edits: editsOf(member(e, "additionalTextEdits")),
+    }),
+  );
+}

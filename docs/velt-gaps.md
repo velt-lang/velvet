@@ -39,6 +39,8 @@ All of it, in order of weight and with what is no gap, is in the tracking issue 
 | A `@gpu` function can't have the library's WGSL as its body. | `new Shader` puts it in place of what the compiler printed for `lit`, `sky`, `lamps` and `lamp` (scene3d/src/asked.velt), and throws when it doesn't find each once. | |
 | In debug, once a program casts an `any` to `[i64, i64]`, also where that never runs, `for (const [k, v] of map)` over a `Map<i64, i64>` takes a block of memory for each entry; so for each type of pair. A release build takes none. | Nothing: no loop in a picture is hit. `map.values()` and `map.keys()` take none. | velt #7344 |
 | An object written out as a field of another in a call, `begin({ clear: { r, g, b, a } })`, takes a block of memory in some programs in debug, by what else is in them. Found by a debugger; the reason isn't known. | scene3d's passes share one constant. heapcount's tests of warm pictures hear of it. | |
+| A program can't be started in a group of its own (on Windows: a job), so what it started can't be ended with it. | `packages/lsp` asks the system's `ps` what hangs on a server before it ends it, and ends that with `kill`; on Windows `taskkill /T`. | a wish, no number yet |
+| A program that is started by its name alone is looked for in its `cwd` too: on Windows first of all, elsewhere where `PATH` has an empty or relative entry. | `packages/lsp` looks through the full paths of `PATH` itself, and gives a full path. | as Node does it; no number yet |
 
 Not filed, because no small program shows it yet:
 

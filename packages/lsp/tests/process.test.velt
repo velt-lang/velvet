@@ -1,0 +1,396 @@
+// lsp: a server that is a program: what goes in and comes out, its last words, and its end, however it comes. The programs here are
+// the system's own small ones, of macOS and Linux.
+import { utf8Encode } from "velt/encoding";
+import { copyFileSync, mkdirSync, rmSync } from "velt/fs";
+import { platform, tmpdir } from "velt/os";
+import { pid as ownPid } from "velt/process";
+import { execSync, spawn as start } from "velt/process/child";
+import { describe, expect, it } from "velt/test";
+import { Connection, Host, Reply } from "../src/connection";
+import { Session } from "../src/lib";
+import { hangersOf, ProcessWire } from "../src/process";
+import {
+  during,
+  Ends,
+  Hanging,
+  hangers,
+  hangingIn,
+  hangingOn,
+  printed,
+  windowsFolder,
+} from "../src/hanging";
+import { Tail } from "../src/tail";
+import { Published } from "../src/types/action";
+import { crash, runs } from "./running";
+import { until } from "./scripted";
+
+/** True, and says so, where there is no `sh`. */
+function elsewhere(what: string): bool {
+  if (platform() !== "win32") {
+    return false;
+  }
+  console.log(`did nothing (Windows has no sh) ${what}`);
+  return true;
+}
+
+class Heard implements Host {
+  readonly all: string[] = [];
+
+  heard(method: string, params: JsonValue | null, _: Published | null): void {
+    this.all.push(`${method} ${params?.stringify() ?? "-"}`);
+  }
+
+  async asked(_: string, _params: JsonValue | null): Promise<Reply> {
+    return { value: null, error: "", code: 0 };
+  }
+
+  troubled(text: string): void {
+    this.all.push(text);
+  }
+}
+
+type Set = { wire: ProcessWire; connection: Connection; heard: Heard; listening: Promise<void> };
+
+function shell(
+  script: string,
+  args: string[] = [],
+  env: Map<string, string> = new Map(),
+  cwd: string = "/",
+): Set {
+  const wire = new ProcessWire({ program: "sh", args: ["-c", script, "sh", ...args], env, cwd });
+  const heard = new Heard();
+  const connection = new Connection(wire, heard);
+  return { wire, connection, heard, listening: connection.listen() };
+}
+
+describe("a program", () => {
+  it("gets what is sent, all of it before its input ends, and is heard", async () => {
+    if (elsewhere("gets what is sent, all of it before its input ends, and is heard")) {
+      return;
+    }
+    const s = shell("exec cat");
+    expect(runs(s.wire.pid!)).toBe(true);
+    const long = "ö".repeat(300000);
+    for (let i = 0; i < 5; i++) {
+      s.connection.notify("n", JsonValue.of(`${i}${long}`));
+    }
+    await s.connection.close(20000);
+    await s.listening;
+    expect(s.heard.all.map((t) => t.slice(0, 4)).join()).toBe('n "0,n "1,n "2,n "3,n "4');
+    expect(s.heard.all.every((t) => t.length === 300005)).toBe(true);
+    expect(s.connection.end!.code).toBe(0);
+    expect(runs(s.wire.pid!)).toBe(false);
+  });
+
+  it(
+    "starts with its arguments, its environment and its folder, and its last words are kept",
+    async () => {
+      if (
+        elsewhere(
+          "starts with its arguments, its environment and its folder, and its last words are kept",
+        )
+      ) {
+        return;
+      }
+      const s = shell(
+        'echo "$1 $LSP_TEST $(pwd) $HOME" >&2; exit 3',
+        ["a b"],
+        new Map([["LSP_TEST", "ö"]]),
+        "/usr",
+      );
+      await s.connection.ended();
+      expect(s.connection.end!.code).toBe(3);
+      expect(s.connection.end!.message).toBe("the server ended with code 3");
+      expect(s.connection.said.startsWith("a b ö /usr /")).toBe(true);
+      await s.listening;
+    },
+  );
+
+  it("that doesn't want to end is ended", async () => {
+    if (elsewhere("that doesn't want to end is ended")) {
+      return;
+    }
+    // (What is ignored stays so in the program that takes the shell's place.)
+    const s = shell("trap '' TERM; echo ready >&2; exec sleep 60");
+    try {
+      await until("the trap is set", () => s.connection.said === "ready\n");
+    } finally {
+      await s.connection.close(50);
+    }
+    expect(s.connection.end!.code).toBe(137);
+    expect(runs(s.wire.pid!)).toBe(false);
+    await s.listening;
+  });
+
+  it("that closes its output is of no use, and is ended", async () => {
+    if (elsewhere("that closes its output is of no use, and is ended")) {
+      return;
+    }
+    const s = shell("exec >&-; exec sleep 60");
+    await s.connection.ended();
+    expect(s.connection.end!.code).toBe(137);
+    await s.listening;
+  });
+
+  it("has ended though one that it started holds its pipes", async () => {
+    if (elsewhere("has ended though one that it started holds its pipes")) {
+      return;
+    }
+    // (It says which one, in a message.)
+    const say = "printf 'Content-Length: %d\\r\\n\\r\\n%s' ${#m} \"$m\"";
+    const s = shell(`sleep 60 & m="{\\"method\\":\\"p\\",\\"params\\":$!}"; ${say}; exit 5`);
+    await s.connection.ended();
+    crash(Number(s.heard.all[0].slice(2)) as i64);
+    expect(s.connection.end!.code).toBe(5);
+    await s.listening;
+  });
+});
+
+/** Says, in a message, the number of the program that the shell started last. */
+const SAY =
+  "m=\"{\\\"method\\\":\\\"p\\\",\\\"params\\\":$!}\"; printf 'Content-Length: %d\\r\\n\\r\\n%s' ${#m} \"$m\"";
+
+describe("what a server started", () => {
+  it("ends with it when it has to be ended, asked first", async () => {
+    if (elsewhere("ends with it when it has to be ended, asked first")) {
+      return;
+    }
+    const asked = "trap 'echo asked >&2; exit' TERM; sleep 60 & wait";
+    // One that ends when it is asked, one that doesn't, and one that hangs on another.
+    for (const inner of [asked, "trap '' TERM; sleep 60", "sh -c 'sleep 60; true'"]) {
+      const s = shell(`sh -c "${inner}; true" & ${SAY}; wait`);
+      await until("it says who", () => s.heard.all.length > 0);
+      const child = Number(s.heard.all[0].slice(2)) as i64;
+      let all: i64[] = [];
+      const late = performance.now() + 10000.0;
+      while (all.length < 2 && performance.now() < late) {
+        all = [child, ...(await hangers(child)).map((h) => h.pid)];
+      }
+      try {
+        await s.connection.close(50);
+        await s.listening;
+        expect(runs(s.wire.pid!)).toBe(false);
+        // (One without a parent any more is let go of by the system, by and by.)
+        await until(`${inner} ended`, () => !all.some((pid) => runs(pid)));
+        expect(s.wire.said()).toBe(inner === asked ? "asked\n" : "");
+      } finally {
+        for (const pid of all) {
+          if (runs(pid)) {
+            crash(pid);
+          }
+        }
+      }
+    }
+  });
+
+  it("is told from what hangs on another", () => {
+    const text = `    1     0 Ss   Thu Dec 24 15:38:02 2026
+   20     1 S    Thu Dec 24 15:38:03 2026
+   22    21 R+   Fri Dec 25 15:38:04 2026
+   21    20 S    Fri Dec 25 15:38:04 2026
+   23    20 Z    Fri Dec 25 15:38:04 2026
+   30     1 S    Fri Dec 25 15:38:05 2026
+    x    20 S    Fri Dec 25 15:38:05 2026
+  -31    20 S    Fri Dec 25 15:38:05 2026
+    0    20 S    Fri Dec 25 15:38:05 2026
+   32     x S    Fri Dec 25 15:38:05 2026
+rubbish`;
+    const all = hangingIn(text);
+    expect(all.map((h) => h.pid)).toEqual([20, 22, 21, 30]);
+    expect(all[0].start).toBe("Thu Dec 24 15:38:03 2026");
+    expect(hangingOn(20, all).map((h) => h.pid)).toEqual([21, 22]);
+    expect(hangingOn(30, all)).toEqual([]);
+  });
+
+  it("isn't what hangs on a stranger who has its number by now", async () => {
+    if (elsewhere("isn't what hangs on a stranger who has its number by now")) {
+      return;
+    }
+    const over = start("/bin/sh", ["-c", "exit 0"]);
+    const _ = await over.wait();
+    const stranger = start("/bin/sh", ["-c", "sleep 60 & wait"]);
+    let theirs: i64[] = [];
+    try {
+      const late = performance.now() + 10000.0;
+      while (theirs.length === 0 && performance.now() < late) {
+        theirs = (await hangers(stranger.pid as i64)).map((h) => h.pid);
+      }
+      expect(theirs.length).toBe(1);
+      expect(await hangersOf(over, stranger.pid as i64)).toBeNull();
+      expect((await hangersOf(stranger, stranger.pid as i64))!.map((h) => h.pid)).toEqual(theirs);
+    } finally {
+      stranger.kill("SIGKILL");
+      for (const one of theirs) {
+        crash(one);
+      }
+    }
+    expect(await hangers(1)).toEqual([]);
+  });
+
+  it("is ended before the server's number is free, or not at all", () => {
+    const ends = new Ends();
+    const one: Hanging = { pid: 20, parent: 2, start: "a" };
+    expect(ends.begin()).toBe(true);
+    expect(ends.close()).toBeNull();
+    // Another may still begin.
+    expect(ends.begin()).toBe(true);
+    ends.found([one]);
+    ends.done();
+    expect(ends.close()).toBeNull();
+    ends.done();
+    expect(ends.close()!).toEqual([one]);
+    expect(ends.begin()).toBe(false);
+    expect(ends.close()!).toEqual([one]);
+  });
+
+  it("isn't waited for when the system refuses to end it", async () => {
+    const ends = shared(new Mutex<Ends>(new Ends()));
+    let times: i64 = 0;
+    const work = async (): Promise<void> => {
+      times += 1;
+      throw new Error("os error 5");
+    };
+    await Promise.race([during(ends.clone(), work), sleep(5000)]);
+    expect(ends.with((e) => e.close()) === null).toBe(false);
+    // And none begins any more.
+    await during(ends.clone(), work);
+    expect(times).toBe(1);
+  });
+
+  it("isn't ended by a program that comes to it late", async () => {
+    if (elsewhere("isn't ended by a program that comes to it late")) {
+      return;
+    }
+    const text = await printed("/bin/sh", ["-c", "echo $$; exec sleep 60"], 200);
+    const late = Number(text.trim()) as i64;
+    const still = runs(late);
+    if (still) {
+      crash(late);
+    }
+    expect(still).toBe(false);
+  });
+
+  it("ends with it on Windows too", async () => {
+    if (platform() !== "win32") {
+      console.log("did nothing (only for Windows) ends with it on Windows too");
+      return;
+    }
+    const folder = `${tmpdir()}\\velvet-lsp-tree-${ownPid()}`;
+    const [name, system] = [`velvet-ping-${ownPid()}.exe`, `${windowsFolder()}\\System32`];
+    const running = (): bool => execSync("tasklist", [
+      "/NH",
+      "/FI",
+      `IMAGENAME eq ${name}`,
+    ]).stdout.includes("velvet-ping");
+    mkdirSync(folder, { recursive: true });
+    try {
+      copyFileSync(`${system}\\PING.EXE`, `${folder}\\${name}`);
+      const wire = new ProcessWire({
+        program: `${system}\\cmd.exe`,
+        args: ["/d", "/c", `${name} -n 60 127.0.0.1 >nul`],
+        cwd: folder,
+        env: new Map<string, string>([["PATH", folder]]),
+      });
+      const connection = new Connection(wire, new Heard());
+      const listening = connection.listen();
+      await until("it runs", running);
+      await connection.close(50);
+      await listening;
+      await until("it has ended", () => !running());
+    } finally {
+      if (running()) {
+        const _ = execSync("taskkill", ["/F", "/IM", name]);
+      }
+      rmSync(folder, { recursive: true });
+    }
+  });
+});
+
+describe("a server without a folder", () => {
+  it("starts in its program's, not in the app's", async () => {
+    if (elsewhere("starts in its program's, not in the app's")) {
+      return;
+    }
+    const wire = new ProcessWire({ program: "sh", args: ["-c", "pwd >&2"] });
+    const connection = new Connection(wire, new Heard());
+    await connection.listen();
+    expect(wire.said().trim()).toMatch(/\/bin$/);
+  });
+});
+
+describe("a server that doesn't read", () => {
+  it("is ended when it has taken nothing for long, and that is told", async () => {
+    if (elsewhere("is ended when it has taken nothing for long, and that is told")) {
+      return;
+    }
+    const wire = new ProcessWire({ program: "sh", args: ["-c", "exec sleep 60"] }, 100);
+    const heard = new Heard();
+    const connection = new Connection(wire, heard);
+    const listening = connection.listen();
+    // (More than its pipe holds.)
+    connection.notify("n", JsonValue.of("x".repeat(1000000)));
+    connection.notify("n", null);
+    expect(connection.waiting).toBe(2);
+    await connection.ended();
+    expect(connection.end!.code).toBe(137);
+    expect(heard.all.join()).toBe("the server has taken nothing for 100 ms: it is ended");
+    await listening;
+  });
+});
+
+describe("a session with a program", () => {
+  it("says that it isn't there, and doesn't try again", async () => {
+    const states: string[] = [];
+    const session = new Session({
+      server: { program: "velvet-lsp-no-such-program" },
+      onState: (state, why) => {
+        states.push(`${state} ${why}`);
+      },
+    });
+    session.start();
+    expect(await session.ready()).toBe(false);
+    expect(states.length).toBe(2);
+    expect(states[1].startsWith("failed the server can't be started: spawn")).toBe(true);
+    expect(states[1].includes("ENOENT")).toBe(true);
+  });
+
+  it(
+    "starts it again when it ends at once, and tells its last words after it gave up",
+    async () => {
+      if (
+        elsewhere("starts it again when it ends at once, and tells its last words after it gave up")
+      ) {
+        return;
+      }
+      const states: string[] = [];
+      const session = new Session({
+        server: { program: "sh", args: ["-c", "echo no licence >&2; exit 3"] },
+        restarts: 2,
+        restartPause: 1,
+        onState: (state, why) => {
+          states.push(`${state} ${why}`);
+        },
+      });
+      session.start();
+      expect(await session.ready()).toBe(false);
+      const why = "initialize: the server ended with code 3";
+      expect(states).toEqual(["starting ", `starting ${why}`, `starting ${why}`, `failed ${why}`]);
+      expect(session.stderr).toBe("no licence\n");
+    },
+  );
+});
+
+describe("Tail", () => {
+  it("keeps the last 8 KB, whole characters only", () => {
+    const tail = new Tail();
+    tail.add(utf8Encode("first"));
+    expect(tail.text()).toBe("first");
+    for (let i = 0; i < 100; i++) {
+      tail.add(utf8Encode("€".repeat(100)));
+    }
+    tail.add(utf8Encode("last"));
+    const text = tail.text();
+    // 8192 bytes: "last" and 2729.3 of three bytes each.
+    expect(text).toBe(`${"€".repeat(2729)}last`);
+  });
+});
