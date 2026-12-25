@@ -106,7 +106,8 @@ int main(int argc, char **argv) {
   free(t);
   snprintf(folder, sizeof folder, "%svelvet f\xc3\xa5r %lu", temp, GetCurrentProcessId());
   snprintf(file, sizeof file, "%s/settings.json", folder);
-  snprintf(beside, sizeof beside, "%s.new", file);
+  // (Where this program writes first.)
+  snprintf(beside, sizeof beside, "%s/.velvet-%lu-0.new", folder, GetCurrentProcessId());
   snprintf(guard, sizeof guard, "%s/settings.lock", folder);
   wchar_t *wide_folder = vui_wide(folder), *wide_guard = vui_wide(guard);
   wide_file = vui_wide(file);
@@ -129,11 +130,14 @@ int main(int argc, char **argv) {
   HOLDS(!vui_file_replace(file, b, 3) && all_of('b', 3) == 1 && nothing_beside());
   HOLDS(!vui_file_replace(file, b, 0) && all_of('b', 0) == 1);
 
-  // What was left by a program that was ended is written over.
+  // What has that name already is somebody's, and stays as it was.
   FILE *left = _wfopen(wide_beside, L"wb");
   fwrite(a, 1, 5000, left);
   fclose(left);
-  HOLDS(!vui_file_replace(file, b, 3) && all_of('b', 3) == 1 && nothing_beside());
+  HOLDS(!vui_file_replace(file, b, 3) && all_of('b', 3) == 1);
+  WIN32_FILE_ATTRIBUTE_DATA about = {0};
+  HOLDS(GetFileAttributesExW(wide_beside, GetFileExInfoStandard, &about) && about.nFileSizeLow == 5000);
+  DeleteFileW(wide_beside);
 
   // Somebody has it open and lets nobody take its place, for a moment.
   scanner = CreateFileW(wide_file, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);

@@ -14,7 +14,7 @@ import { exit, pid, readAll } from "velt/process";
 import { ChildProcess, exec, spawn as start } from "velt/process/child";
 import { workerCount } from "velt/task";
 import { CString } from "velt/ffi";
-import { replaceFile, whileLocked } from "../src/lib";
+import { held, replaceFile, whileLocked } from "../src/lib";
 import * as c from "../src/native";
 import { describe, expect, it } from "velt/test";
 
@@ -100,11 +100,23 @@ function tests(): void {
           replaceFile(path, text);
           expect(readFileSync(path)).toBe(text);
         }
-        // What a program that was ended left beside it doesn't matter.
-        writeFileSync(`${path}.new`, "half of a much longer o");
-        replaceFile(path, "y");
-        expect(readFileSync(path)).toBe("y");
         expect(readDirSync(folder).join()).toBe("settings å.json");
+      });
+    });
+
+    it("leaves every other file as it was, whatever that is called", async () => {
+      await within("others", async (folder) => {
+        const path = `${folder}/x`;
+        // (The second is what this program would write to.)
+        const others = [`${path}.new`, `${folder}/.velvet-${pid()}-0.new`];
+        for (const other of others) {
+          writeFileSync(other, "somebody's");
+        }
+        replaceFile(path, "one");
+        replaceFile(path, "two");
+        expect(readFileSync(path)).toBe("two");
+        expect(others.map((o) => readFileSync(o)).join()).toBe("somebody's,somebody's");
+        expect(readDirSync(folder).length).toBe(3);
       });
     });
 
@@ -114,17 +126,11 @@ function tests(): void {
         const said = await wrong(async () => replaceFile(none, "x"));
         expect(said).toContain(`${none} can't be written: `);
         expect(/ \(\d+\)$/.test(said)).toBe(true);
-        const path = `${folder}/settings.json`;
-        replaceFile(path, "old");
-        // Something stands where the new one is written.
-        mkdirSync(`${path}.new/in it`, { recursive: true });
-        expect(await wrong(async () => replaceFile(path, "new"))).toContain("can't be written");
-        expect(readFileSync(path)).toBe("old");
         // A folder has the name: what was written beside it goes again.
         const taken = `${folder}/taken`;
         mkdirSync(`${taken}/in it`, { recursive: true });
         expect(await wrong(async () => replaceFile(taken, "x"))).toContain("can't be written");
-        expect(existsSync(`${taken}.new`)).toBe(false);
+        expect(readDirSync(folder).join()).toBe("taken");
         expect(existsSync(`${taken}/in it`)).toBe(true);
       });
     });
@@ -197,6 +203,29 @@ function tests(): void {
       });
     });
 
+    it("is kept until it is let go, once however often one says so", async () => {
+      await within("held", async (folder) => {
+        const lock = `${folder}/x.lock`;
+        const first = held(lock);
+        expect(first !== null).toBe(true);
+        expect(held(lock) === null).toBe(true);
+        first?.();
+        const second = held(lock);
+        expect(second !== null).toBe(true);
+        // The first one's again: the second one's isn't let go by that.
+        first?.();
+        expect(held(lock) === null).toBe(true);
+        second?.();
+        expect(existsSync(lock)).toBe(true);
+        const none = `${folder}/none/x.lock`;
+        expect(
+          await wrong(async () => {
+            const _ = held(none);
+          }),
+        ).toContain(`${none} can't be locked: `);
+      });
+    });
+
     for (const how of ["is ended", "loses who started it"]) {
       it(`is had by another program until that ${how}`, async () => {
         await within("other", async (folder) => {
@@ -212,6 +241,7 @@ function tests(): void {
             expect(await wrong(() => whileLocked(lock, 50.0, () => {}))).toContain(
               "is locked by another",
             );
+            expect(held(lock) === null).toBe(true);
             if (how === "is ended") {
               other.kill();
             } else {
