@@ -13,10 +13,10 @@ import {
   writeFileSync,
 } from "velt/fs";
 import { apart, unmarked } from "./marks";
-import { bring, importsOf, Need, without } from "./imports";
+import { bring, importsOf, Need, Put, without } from "./imports";
 import { insert, Inserted, Piece, remove } from "./insert";
 import { Field, isAlone, Read, read, scan, Span, STYLE, Tag } from "./scan";
-import { Themes } from "./themes";
+import { HOOKED, themeColorOf, Themes } from "./themes";
 import { change, Change, needsOf, restyled } from "./writing";
 
 const SPREAD = `${STYLE}...`;
@@ -252,6 +252,16 @@ export class Sources {
       : known.themes.names(tag.at.from).at(0) ?? "";
   }
 
+  /** Why nothing can give the theme to that tag, also not by a line more in its component (`HOOKED`); "" when it can. */
+  themeless(mark: string): string {
+    const [known, tag] = [this.#of(apart(mark)[0]), this.tag(mark)];
+    if (known === null || tag === null || tag.place.startsWith("=")) {
+      return "A constant has no theme.";
+    }
+    const hook = known.themes.hook(tag.at.from);
+    return this.theme(mark) !== "" || typeof hook !== "string" ? "" : hook as string;
+  }
+
   /** All of its style, as it is written: `{ … }`, or a name; "" without one. */
   styleOf(mark: string): string {
     const [known, at] = [this.#of(apart(mark)[0]), this.tag(mark)?.style ?? null];
@@ -288,44 +298,69 @@ export class Sources {
   ): string {
     const needs = needsOf(from, to);
     const how: Change = (text, tags, i, puts) => change(text, tags, i, name, from, to, puts);
-    return this.#put(mark, needs, how, wrote, back);
+    return this.#put(mark, needs, to, how, wrote, back);
   }
 
   /** `write` for all of a tag's style, `{ … }` or a name; "" for none. `value`: what of it is new, for its import. */
   restyle(mark: string, from: string, to: string, value: string, wrote: Wrote, back: bool): string {
     const how: Change = (text, tags, i, puts) => restyled(text, tags, i, from, to, puts.slice());
-    const why = this.#put(mark, needsOf("", value), how, wrote, back);
+    const why = this.#put(mark, needsOf("", value), value, how, wrote, back);
     // Another tag may have the value of a constant now, or this one no more.
     this.#users.clear();
     return why;
   }
 
-  #put(mark: string, needed: Need[], how: Change, wrote: Wrote, back: bool): string {
+  /** `value`: what is written, for the line in the component that may have to come with it. */
+  #put(mark: string, needed: Need[], value: string, how: Change, wrote: Wrote, back: bool): string {
     const [file, id] = apart(mark);
     const known = this.#of(file);
     const index = known?.index(id) ?? -1;
     if (known === null || index < 0) {
       return "Its tag isn't known.";
     }
-    const needs = back ? [] : needed;
+    const hooks =
+      !back &&
+      themeColorOf(value)?.of === HOOKED &&
+      !known.themes.names(known.tags[index].at.from).includes(HOOKED);
+    const needs =
+      back ? [] : hooks ? [...needed, { name: "useTheme", from: "velvet-kit" }] : needed;
     const own = bring(known.text, known.code, needs);
     if (typeof own === "string") {
       return own;
     }
     // Of the file itself, in which somebody may have written the import, or named it once more: `added` is of that.
     let { added } = own;
+    let hooked = false;
     const make = (text: string, i: i64): string | null => {
       if (back) {
         const then = how(text, scan(text), i, []);
-        return then === null ? null : without(then, wrote.added, codeOf);
+        if (then === null) {
+          return null;
+        }
+        const { tags, themes } = read(then);
+        const less = wrote.hooked ? themes.unhooked(then, tags[i].at.from) : then;
+        return without(less, wrote.added, codeOf);
       }
-      const { tags, code } = read(text);
+      const { tags, code, themes } = read(text);
       const brought = bring(text, code, needs);
       if (typeof brought === "string") {
         return null;
       }
       added = brought.added;
-      return how(text, tags, i, brought.puts);
+      // (Somebody may have written it there by now.)
+      const at = tags[i].at.from;
+      const hook = hooks && !themes.names(at).includes(HOOKED) ? themes.hook(at) : null;
+      if (typeof hook === "string") {
+        return null;
+      }
+      hooked = hook !== null;
+      const then = how(
+        text,
+        tags,
+        i,
+        hook === null ? brought.puts : [...brought.puts, hook as Put],
+      );
+      return then !== null && hooks && !givesTheme(then, i) ? null : then;
     };
     // Nothing was done here since but what was undone: then all is as it was, to the letter.
     const then = back && known.text === wrote.then ? wrote.was : make(known.text, index);
@@ -338,6 +373,7 @@ export class Sources {
       known.now(then);
       if (!back) {
         [wrote.added, wrote.was, wrote.then] = [added, was, then];
+        wrote.hooked = hooked;
       }
     }
     return why;
@@ -602,9 +638,17 @@ export class Sources {
 export class Wrote {
   /** What it brought into the file. */
   added: readonly Need[] = [];
+  /** And that the component asks for the theme. */
+  hooked: bool = false;
   /** What is known of the file, before and after. */
   was: string = "";
   then: string = "";
+}
+
+/** Whether the `i`th tag of `text` has the theme by the line that was written. */
+function givesTheme(text: string, i: i64): bool {
+  const { tags, themes } = read(text);
+  return themes.names(tags[i].at.from).includes(HOOKED);
 }
 
 function codeOf(text: string): string {
