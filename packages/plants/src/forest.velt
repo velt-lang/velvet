@@ -6,7 +6,7 @@ import { Object3D, World } from "velvet-scene3d";
 import { Cells } from "./cells";
 import { TreeKind } from "./kind";
 import { Species } from "./species";
-import { CHANGE, FAR, NOT_YET, Planted, Stage } from "./stage";
+import { CHANGE, COARSE, FAR, NOT_YET, Planted, Stage } from "./stage";
 
 export type ForestOptions = {
   kinds: readonly TreeKind[];
@@ -17,13 +17,18 @@ export type ForestOptions = {
   /** As in `TreeLook`; a forest without it stays still. */
   wind?: Vec3;
   /**
-   * What trees in the wind throw: "still" shadows, as if there were none (unless said otherwise); "moving" ones, which are drawn
-   * anew in each picture; or "none". Cards for far trees throw none.
+   * What shadows they throw: "still" ones (unless said otherwise), from a simpler shape that nobody sees, which stand still in the wind
+   * too; "moving" ones by all that is no card, which are drawn anew in each picture; or "none".
    */
   shadows?: "still" | "moving" | "none";
   /**
-   * Up to so many metres a tree 10 m high has all its twigs (35), and up to so many it is a tree and no card (140; `Infinity`:
-   * always, and then all trees are looked at).
+   * Up to so many metres they throw them (110): a little more than the `shadowDistance` of the sun, which is 100 if the app says
+   * nothing.
+   */
+  shadowsTo?: f64;
+  /**
+   * Up to so many metres a tree 10 m high has all its twigs (25), and up to so many it is a tree and no card (70; `Infinity`:
+   * always, and then all trees are looked at). In between it loses its twigs in two steps.
    */
   near?: f64;
   middle?: f64;
@@ -66,6 +71,9 @@ export class Forest {
   readonly #windy: bool;
   readonly #near: f64;
   readonly #middle: f64;
+  /** Metres, whatever the tree. */
+  readonly #shadowsTo: f64;
+  readonly #moving: bool;
   readonly #trees: Planted[] = [];
   readonly #free: i32[] = [];
   readonly #cells: Cells = new Cells();
@@ -95,16 +103,14 @@ export class Forest {
     }
     this.world = world;
     this.#kinds = [...kinds];
-    const [near, middle] = [options.near ?? 35.0, options.middle ?? 140.0];
-    if (!(near >= 0.0 && middle > 0.0)) {
-      throw new RangeError(`plants: near is ${near} and middle ${middle}, not metres above 0`);
-    }
-    this.#near = near;
-    this.#middle = Math.max(middle, near);
+    const [near, middle] = [options.near ?? 25.0, options.middle ?? 70.0];
+    this.#near = within("near", near);
+    this.#middle = Math.max(within("middle", middle), near);
     this.#windy = wind !== undefined;
     const shadows = options.shadows ?? "still";
-    const still = this.#windy && shadows === "still";
-    this.#stage = new Stage(world, still, shadows !== "none" && !still);
+    this.#stage = new Stage(world, shadows === "moving");
+    this.#moving = shadows === "moving";
+    this.#shadowsTo = shadows === "none" ? 0.0 : within("shadowsTo", options.shadowsTo ?? 110.0);
     this.#species = kinds.map((k) => new Species(k, forms, options.seed ?? 1, wind));
     for (const s of this.#species) {
       s.draw();
@@ -378,7 +384,8 @@ export class Forest {
     for (const s of this.#species) {
       s.card?.look(eye);
     }
-    this.#cells.around(eye.x, eye.z, this.#middle * this.#largest, this.#around);
+    const wide = Math.max(this.#middle * this.#largest, this.#shadowsTo);
+    this.#cells.around(eye.x, eye.z, wide, this.#around);
     const close: i32[] = [];
     for (const all of [this.#around, this.#close]) {
       for (const index of all) {
@@ -391,7 +398,7 @@ export class Forest {
         if (t.level !== NOT_YET && !t.changing) {
           this.#fit(t, eye, atOnce);
         }
-        if (t.level < FAR || t.changing) {
+        if (t.level < FAR || t.changing || t.shaded) {
           close.push(index);
         }
       }
@@ -400,47 +407,54 @@ export class Forest {
   }
 
   #fit(t: Planted, eye: Vec3, atOnce: bool): void {
-    const want = this.#wanted(t, eye);
-    if (want === t.level) {
-      return;
+    const far = t.position.distanceTo(eye);
+    const level = this.#best(t, this.#wanted(t, far / t.scale));
+    if (level !== t.level) {
+      if (atOnce || this.#stage.changing < CHANGES) {
+        this.#stage.change(t, level, atOnce);
+      } else {
+        this.#again = true;
+      }
     }
-    const level = this.#best(t, want);
-    if (level === t.level) {
-      return;
+    // What throws one itself needs no other.
+    const own = this.#moving && t.level < FAR;
+    const shaded = !own && far < this.#shadowsTo * (t.shaded ? LAG : 1.0);
+    if (!shaded || t.shaded || this.#has(t, COARSE)) {
+      this.#stage.shade(t, shaded);
     }
-    if (!atOnce && this.#stage.changing >= CHANGES) {
-      this.#again = true;
-      return;
-    }
-    this.#stage.change(t, level, atOnce);
   }
 
-  /** The level for its distance; the one it has, near the border. */
-  #wanted(t: Planted, eye: Vec3): i64 {
-    const far = t.position.distanceTo(eye) / t.scale;
-    const level: i64 = far < this.#near ? 0 : far < this.#middle ? 1 : FAR;
-    const border = t.level === 0 ? this.#near : this.#middle;
-    return level > t.level && far < border * LAG ? t.level : level;
+  /** The level for its distance, in metres for a tree of 10 m; the one it has, near the border. */
+  #wanted(t: Planted, far: f64): i64 {
+    const between = Math.min((this.#near + this.#middle) * 0.5, this.#near * 2.0);
+    const borders = [this.#near, between, this.#middle];
+    const level = borders.filter((b) => far >= b).length as i64;
+    return level > t.level && far < borders[t.level] * LAG ? t.level : level;
   }
 
-  /** What there is of that: another level while it grows. */
+  /** What there is of that: while it grows the next simpler one that is ready, if that is more than there is now. */
   #best(t: Planted, want: i64): i64 {
-    if (want === FAR) {
-      return FAR;
-    }
-    const [form, middle] = [t.forms[want], t.forms[1]];
-    // The middle one throws the shadow.
-    const lent = !this.#stage.still || middle.ready;
-    if (!lent) {
-      middle.grow();
-    }
-    if (form.ready && lent) {
+    if (want === FAR || want === t.level || this.#has(t, want)) {
       return want;
+    }
+    for (let level = want + 1; level < t.level && level < FAR; level++) {
+      if (t.forms[level].ready) {
+        return level;
+      }
+    }
+    return t.level;
+  }
+
+  /** Whether one of its forms can be shown; if not it begins to grow. */
+  #has(t: Planted, level: i64): bool {
+    const form = t.forms[level];
+    if (form.ready) {
+      return true;
     }
     form.grow();
     // (What went wrong a moment ago isn't begun again yet: then somebody has to ask later, also while the eye rests.)
-    this.#again = this.#again || !(form.ready || form.busy) || !(lent || middle.busy);
-    return want === 0 && t.level === FAR && middle.ready ? 1 : t.level;
+    this.#again = this.#again || !form.busy;
+    return false;
   }
 
   /** Gives back what nobody has shown for a while. */
@@ -462,4 +476,14 @@ export class Forest {
 function byPlace(p: Vec3, forms: i64): i64 {
   const mixed = Math.sin(p.x * 12.9898 + p.z * 78.233) * 43758.5453;
   return Math.floor((mixed - Math.floor(mixed)) * (forms as f64)) as i64 % forms;
+}
+
+/** A distance; `Infinity` is one. */
+function within(name: string, metres: f64): f64 {
+  if (!(metres >= 0.0)) {
+    throw new RangeError(
+      `plants: ${name} of a forest is ${metres}, and has to be metres, 0 or more`,
+    );
+  }
+  return metres;
 }
