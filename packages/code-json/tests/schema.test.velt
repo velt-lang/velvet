@@ -1,0 +1,300 @@
+// code-json: checking by a schema: what is said, where, and about which alternative; schemas that refer to others, to what
+// nobody knows, and to themselves.
+
+import { describe, expect, test } from "velt/test";
+import {
+  fitsSchema,
+  JsonSchemas,
+  jsonSchema,
+  parseJson,
+  ProblemOptions,
+  problemsOf,
+  validateJson,
+  WITH_COMMENTS,
+} from "../src/lib";
+import { Random } from "./random";
+
+/** `<where it is>: <message>` for each problem of `text` by `schema`. */
+function wrong(text: string, schema: string): string[] {
+  return validateJson(parseJson(text), jsonSchema(schema)).map(
+    (p) => `${text.slice(p.from, p.to)}: ${p.message}`,
+  );
+}
+
+describe("what is said, and where", () => {
+  test("of each keyword", () => {
+    for (const [text, schema, said] of [
+      ["1", '{"type":"string"}', '1: Incorrect type. Expected "string".'],
+      ["1", '{"type":["string","null"]}', "1: Incorrect type. Expected one of string, null."],
+      ["1", '{"not":{"type":"number"}}', "1: Matches a schema that is not allowed."],
+      [
+        "1",
+        '{"enum":["a",2,{"b":[null]}]}',
+        '1: Value is not accepted. Valid values: "a", 2, {"b":[null]}.',
+      ],
+      ["1", '{"const":"a"}', '1: Value must be "a".'],
+      [
+        "123",
+        '{"oneOf":[{"type":"number"},{"minimum":1}]}',
+        "1: Matches multiple schemas when only one must validate.",
+      ],
+      ["7", '{"multipleOf":2}', "7: Value is not divisible by 2."],
+      ["0.35", '{"multipleOf":0.1}', "0.35: Value is not divisible by 0.1."],
+      ["1", '{"exclusiveMinimum":1}', "1: Value is below the exclusive minimum of 1."],
+      [
+        "1",
+        '{"minimum":1,"exclusiveMinimum":true}',
+        "1: Value is below the exclusive minimum of 1.",
+      ],
+      ["1", '{"exclusiveMaximum":1}', "1: Value is above the exclusive maximum of 1."],
+      ["1", '{"minimum":1.5}', "1: Value is below the minimum of 1.5."],
+      ["2", '{"maximum":1.5}', "2: Value is above the maximum of 1.5."],
+      ['"😀"', '{"minLength":2}', '"😀": String is shorter than the minimum length of 2.'],
+      ['"ab"', '{"maxLength":1}', '"ab": String is longer than the maximum length of 1.'],
+      ['"ab"', '{"pattern":"^b"}', '"ab": String does not match the pattern of "^b".'],
+      ['"ab"', '{"format":"date"}', '"ab": String is not a RFC3339 date.'],
+      ['"ab"', '{"format":"uri"}', '"ab": String is not a URI: URI with a scheme is expected.'],
+      ["[1]", '{"minItems":2}', "[1]: Array has too few items. Expected 2 or more."],
+      ["[1]", '{"maxItems":0}', "[1]: Array has too many items. Expected 0 or fewer."],
+      ["[1,1.0]", '{"uniqueItems":true}', "[1,1.0]: Array has duplicate items."],
+      ["[1]", '{"contains":{"type":"null"}}', "[1]: Array does not contain required item."],
+      [
+        "[1,2]",
+        '{"items":[{}],"additionalItems":false}',
+        "[1,2]: Array has too many items according to schema. Expected 1 or fewer.",
+      ],
+      ["{}", '{"required":["a"]}', '{}: Missing property "a".'],
+      ['{"a":1}', '{"additionalProperties":false}', '"a": Property a is not allowed.'],
+      ['{"a":1}', '{"maxProperties":0}', '{"a":1}: Object has more properties than limit of 0.'],
+      [
+        "{}",
+        '{"minProperties":1}',
+        "{}: Object has fewer properties than the required number of 1",
+      ],
+      [
+        '{"a":1}',
+        '{"dependentRequired":{"a":["b"]}}',
+        '{"a":1}: Object is missing property b required by property a.',
+      ],
+      ['{"a":1}', '{"properties":{"a":{"deprecationMessage":"Use b."}}}', '"a":1: Use b.'],
+      ['{"a":1}', '{"properties":{"a":{"deprecated":true}}}', '"a":1: Value is deprecated'],
+      [
+        '{"ab":1}',
+        '{"propertyNames":{"maxLength":1}}',
+        '"ab": String is longer than the maximum length of 1.',
+      ],
+      ['{"a":1}', '{"unevaluatedProperties":false}', '"a": Property a is not allowed.'],
+    ] as [string, string, string][]) {
+      expect(`${schema} ${wrong(text, schema).join(" | ")}`).toBe(`${schema} ${said}`);
+    }
+  });
+
+  test("a schema's own words", () => {
+    expect(wrong("1", '{"type":"string","errorMessage":"Words, please."}')).toEqual([
+      "1: Words, please.",
+    ]);
+    expect(
+      wrong('"a"', '{"pattern":"b","patternErrorMessage":"With b.","errorMessage":"no"}'),
+    ).toEqual(['"a": With b.']);
+    expect(
+      wrong(
+        "5",
+        '{"$ref":"#/definitions/a","definitions":{"a":{"enum":[1],"errorMessage":"One."}}}',
+      ),
+    ).toEqual(["5: One."]);
+  });
+
+  test("how bad it is, and which kind", () => {
+    const schema = jsonSchema(
+      '{"properties":{"a":{"enum":[1]},"b":{"deprecated":true},"c":{"type":"null"}}}',
+    );
+    const text = '{"c":1,"b":1,"a":2}';
+    const kinds = validateJson(parseJson(text), schema, { severity: "error" }).map(
+      (p) => `${p.severity} ${p.code}`,
+    );
+    expect(kinds).toEqual(["error undefined", "warning deprecated", "error enumValueMismatch"]);
+    expect(fitsSchema(parseJson('{"b":1}'), schema)).toBe(true);
+    expect(fitsSchema(parseJson(text), schema)).toBe(false);
+  });
+
+  test("once, by however many rules", () => {
+    const type = '{"type":"string"}';
+    expect(wrong("1", `{"allOf":[${type},${type}]}`).length).toBe(1);
+  });
+});
+
+describe("alternatives", () => {
+  test("the one that was meant is told about", () => {
+    const schema = `{"oneOf":[
+      {"properties":{"type":{"enum":["foo"]},"p":{"type":"boolean"}}},
+      {"properties":{"type":{"enum":["bar"]},"p":{"type":"number"}}}]}`;
+    expect(wrong('{"type":"foo", "p":1}', schema)).toEqual([
+      '1: Incorrect type. Expected "boolean".',
+    ]);
+    expect(wrong('{"type":"bar", "p":true}', schema)).toEqual([
+      'true: Incorrect type. Expected "number".',
+    ]);
+    // Without such a property, the one that more fits.
+    const loose = `{"anyOf":[{"properties":{"a":{"type":"null"},"b":{"type":"null"}}},{"properties":{"a":{"const":1},"b":{"type":"null"}}}]}`;
+    expect(wrong('{"a":1,"b":2}', loose)).toEqual(['2: Incorrect type. Expected "null".']);
+  });
+
+  test("the values of all when none is more likely", () => {
+    const schema = '{"oneOf":[{"enum":["a","b"]},{"enum":["c"]},{"const":"d"}]}';
+    expect(wrong("3", schema)).toEqual([
+      '3: Value is not accepted. Valid values: "a", "b", "c", "d".',
+    ]);
+  });
+
+  test("a deprecated one that fits is one that fits", () => {
+    const schema = '{"anyOf":[{"const":"no"},{"pattern":"^text$","deprecated":true}]}';
+    expect(wrong('"text"', schema)).toEqual(['"text": Value is deprecated']);
+  });
+
+  test("alternatives that contain themselves take no time", () => {
+    const one = (name: string) => `{"required":["${name}"],"properties":{"c":{"$ref":"#"}}}`;
+    const schema = `{"anyOf":[${one("x")},${one("y")},${one("z")}]}`;
+    let text = "{}";
+    for (let i = 0; i < 14; i++) {
+      text = `{"c":${text}}`;
+    }
+    // By trying each at every level it would be 3 to the power of 14, 5 million: seconds instead of a few thousandths of one.
+    const start = performance.now();
+    expect(wrong(text, schema).length > 0).toBe(true);
+    expect(performance.now() - start < 1500.0).toBe(true);
+  });
+});
+
+describe("references", () => {
+  test("to documents that were added, and never to any other", () => {
+    const schemas = new JsonSchemas();
+    schemas.add(
+      "http://a.b/main.json",
+      '{"properties":{"p":{"$ref":"parts/p.json#/definitions/x"},"q":{"$ref":"gone.json"}}}',
+    );
+    schemas.add("http://a.b/parts/p.json", '{"definitions":{"x":{"type":"null"}}}');
+    const tree = parseJson('{"p":1,"q":1}');
+    const first = schemas.get("http://a.b/main.json")!;
+    expect(first.missing).toEqual(["http://a.b/gone.json"]);
+    expect(validateJson(tree, first).length).toBe(1);
+    expect(problemsOf(tree, first).map((p) => `${p.from}-${p.to} ${p.code} ${p.message}`)).toEqual([
+      "0-1 schemaResolveError The schema 'http://a.b/gone.json', to which this document's schema refers, is not known.",
+      '5-6 undefined Incorrect type. Expected "null".',
+    ]);
+    // Whoever has it adds it.
+    schemas.add("http://a.b/gone.json", '{"type":"string"}');
+    expect(validateJson(tree, schemas.get("http://a.b/main.json")!).length).toBe(2);
+    // What is behind "#" is no part of an address.
+    schemas.add("http://a.b/else.json#", '{"type":"null"}');
+    expect(schemas.get("http://a.b/else.json") !== null).toBe(true);
+    schemas.remove("http://a.b/parts/p.json");
+    expect(schemas.get("http://a.b/main.json")!.missing).toEqual(["http://a.b/parts/p.json"]);
+    expect([
+      schemas.has("http://a.b/gone.json"),
+      schemas.has("http://a.b/x"),
+      schemas.get("x") === null,
+    ]).toEqual([true, false, true]);
+  });
+
+  test("that lead nowhere are said", () => {
+    const tree = parseJson('{"$schema":"x"}');
+    const schema = jsonSchema('{"$ref":"#/definitions/none"}', "a:b");
+    const problems = problemsOf(tree, schema);
+    expect(problems.map((p) => `${p.from}-${p.to} ${p.message}`)).toEqual([
+      "11-14 $ref '/definitions/none' in 'a:b' can not be resolved.",
+    ]);
+  });
+
+  test("in circles come to an end, and so do documents without a bottom", () => {
+    expect(wrong("1", '{"$ref":"#"}')).toEqual([]);
+    expect(wrong("1", '{"allOf":[{"$ref":"#"},{"type":"null"}]}')).toEqual([
+      '1: Incorrect type. Expected "null".',
+    ]);
+    const [deep, schema] = [5000, '{"items":{"$ref":"#"}}'];
+    expect(wrong("[".repeat(deep) + "]".repeat(deep), schema).length).toBe(1);
+    expect(
+      wrong(
+        "[".repeat(300) + "1" + "]".repeat(300),
+        '{"type":"array","items":{"$ref":"#"}}',
+      ).length,
+    ).toBe(1);
+  });
+
+  test("schemas are checked by the schemas for schemas, which are always there", () => {
+    const schemas = new JsonSchemas();
+    for (const uri of schemas.uris) {
+      const own = schemas.get(uri)!;
+      expect([...own.missing, ...own.problems, ...own.unchecked]).toEqual([]);
+      const tree = parseJson(
+        `{"$schema":"${uri}","type":"strin","properties":{"a":{"minLength":-1}}}`,
+      );
+      expect(JsonSchemas.addressIn(tree)).toBe(uri);
+      expect(`${uri} ${validateJson(tree, own).length}`).toBe(`${uri} 2`);
+      expect(validateJson(own.trees[0], own)).toEqual([]);
+    }
+    expect(schemas.uris.length).toBe(5);
+  });
+
+  test("patterns that can't be done are listed, and wrong ones match nothing", () => {
+    const schema = jsonSchema(
+      '{"properties":{"a":{"pattern":"(?=x)y"},"b":{"pattern":"(?i)^AB"}}}',
+    );
+    expect(schema.unchecked).toEqual(["(?=x)y"]);
+    expect(validateJson(parseJson('{"a":"1","b":"abc"}'), schema)).toEqual([]);
+    expect(validateJson(parseJson('{"b":"cab"}'), schema).length).toBe(1);
+  });
+});
+
+describe("problemsOf", () => {
+  const TEXT = '{"a":1, // c\n"b":[1,],}';
+  const said = (schema: string, options: ProblemOptions): string => problemsOf(
+    parseJson(TEXT),
+    jsonSchema(schema),
+    options,
+  )
+    .map((p) => `${p.from} ${p.severity} ${p.code}`)
+    .join(", ");
+
+  test(
+    "comments and commas are errors, unless the kind of document or the schema allows them",
+    () => {
+      expect(said("{}", {})).toBe(
+        "8 error commentNotPermitted, 19 error trailingComma, 21 error trailingComma",
+      );
+      expect(said("{}", { comments: "warning", trailingCommas: "ignore" })).toBe(
+        "8 warning commentNotPermitted",
+      );
+      expect(said("{}", WITH_COMMENTS)).toBe("");
+      expect(said('{"allOf":[{"allowComments":true}],"allowTrailingCommas":true}', {})).toBe("");
+      expect(
+        said('{"allowComments":false,"allOf":[{"allowComments":true}]}', {
+          trailingCommas: "ignore",
+        }),
+      ).toBe("8 error commentNotPermitted");
+    },
+  );
+
+  test("a schema's problems are warnings, or as bad as wanted", () => {
+    const schema = '{"properties":{"a":{"type":"null"}}}';
+    expect(said(schema, WITH_COMMENTS)).toBe("5 warning undefined");
+    expect(said(schema, { ...WITH_COMMENTS, schema: "error" })).toBe("5 error undefined");
+    expect(said(schema, { ...WITH_COMMENTS, schema: "ignore" })).toBe("");
+    const unknown = problemsOf(parseJson("{}"), null, {}, "http://a.b/c");
+    expect(unknown.map((p) => p.message)).toEqual(["The schema 'http://a.b/c' is not known."]);
+    expect(problemsOf(parseJson("{}"), null, { missing: "ignore" }, "http://a.b/c")).toEqual([]);
+  });
+});
+
+test("damaged documents and schemas are checked, whatever they are", () => {
+  const all = `{"type":["object","array"],"properties":{"key-0":{"$ref":"#"}},"additionalProperties":{"anyOf":[{"type":"string","maxLength":3},{"$ref":"#"}]},
+    "items":{"oneOf":[{"enum":[1,"a",null]},{"$ref":"#"},{"minimum":3}]},"uniqueItems":true,"required":["key-1"],"minProperties":2}`;
+  const fine = jsonSchema(all);
+  for (let seed: i64 = 0; seed < 500; seed++) {
+    const random = new Random(seed);
+    const text = random.damaged(random.value(3, true));
+    const problems = validateJson(parseJson(text), fine);
+    expect(problems.every((p) => p.from >= 0 && p.to >= p.from && p.to <= text.length)).toBe(true);
+    const broken = jsonSchema(random.damaged(all));
+    const _ = validateJson(parseJson(text), broken);
+  }
+});

@@ -1,0 +1,225 @@
+// code-json: `formatJson`, a text set in order: only the white space between its tokens is changed, each place by an edit of
+// its own, so that carets and marks elsewhere stay where they are.
+//
+// Where lines break is taken from jsonc-parser (MIT): every property and item is on a line of its own, comments stay beside
+// what they are beside, and next to something that isn't JSON nothing is changed.
+
+import {
+  BLOCK_COMMENT,
+  CLOSE_BRACE,
+  CLOSE_BRACKET,
+  COLON,
+  COMMA,
+  END,
+  FINE,
+  LINE_COMMENT,
+  NULL,
+  NUMBER,
+  OPEN_BRACE,
+  OPEN_BRACKET,
+  Scanner,
+  WORD,
+} from "../syntax/scan";
+import { JsonRange } from "../syntax/tree";
+
+/** What is between `from` and `to` becomes `text`. */
+export type JsonEdit = { readonly from: i64; readonly to: i64; readonly text: string };
+
+export type FormatOptions = {
+  /** Spaces go in, and no tabs. */
+  readonly insertSpaces?: bool;
+  /** The spaces for one level, and what a tab counts for. 4 when left out. */
+  readonly tabSize?: i64;
+  /** Only this is changed, by whole tokens. */
+  readonly range?: JsonRange;
+  /** The end of a line for a text that has only one. "\n" when left out. */
+  readonly eol?: string;
+  readonly insertFinalNewline?: bool;
+  /** Lines break where they do, and only what they begin with is set in order. */
+  readonly keepLines?: bool;
+};
+
+function endsLine(text: string, at: i64): bool {
+  const c = text.charAt(at);
+  return c === "\n" || c === "\r";
+}
+
+function eolOf(text: string, usual: string): string {
+  const at = text.search(new RegExp("[\\r\\n]")) as i64;
+  if (at < 0) {
+    return usual;
+  }
+  return text.charAt(at) === "\n" ? "\n" : text.charAt(at + 1) === "\n" ? "\r\n" : "\r";
+}
+
+/** For how many levels the first line of `text` goes in. */
+function levelOf(text: string, tabSize: i64): i64 {
+  let n: i64 = 0;
+  for (let i: i64 = 0; i < text.length; i++) {
+    const c = text.charAt(i);
+    if (c !== " " && c !== "\t") {
+      break;
+    }
+    n += c === " " ? 1 : tabSize;
+  }
+  return n / tabSize;
+}
+
+class Formatter {
+  readonly edits: JsonEdit[] = [];
+  readonly #text: string;
+  readonly #scanner: Scanner;
+  /** Where the lines that are looked at begin. */
+  readonly #start: i64;
+  readonly #from: i64;
+  readonly #to: i64;
+  readonly #eol: string;
+  readonly #step: string;
+  readonly #outer: i64;
+  readonly #keep: bool;
+  readonly #last: bool;
+  #level: i64 = 0;
+  /** Lines that end before the token that was read last: at most 1, unless they are kept. */
+  #lines: i64 = 0;
+  /** Nothing is changed before the token that was read last. */
+  #wrong: bool = false;
+  #wrongToken: bool = false;
+  #behindWrong: bool = false;
+
+  constructor(text: string, options: FormatOptions) {
+    const tabSize = options.tabSize ?? 4;
+    if (tabSize < 1) {
+      throw new RangeError("formatJson: tabSize is at least 1");
+    }
+    const range: JsonRange = options.range ?? { from: 0, to: text.length as i64 };
+    let [start, end]: i64[] = [range.from, range.to];
+    while (start > 0 && !endsLine(text, start - 1)) {
+      start -= 1;
+    }
+    while (end < text.length && !endsLine(text, end)) {
+      end += 1;
+    }
+    const whole = options.range === undefined;
+    const lines = whole ? text : text.slice(start, end);
+    this.#text = text;
+    this.#scanner = new Scanner(lines);
+    this.#start = start;
+    this.#from = whole ? -1 : range.from;
+    this.#to = whole ? (text.length as i64) + 1 : range.to;
+    this.#eol = eolOf(text, options.eol ?? "\n");
+    this.#step = options.insertSpaces ?? false ? " ".repeat(tabSize) : "\t";
+    this.#outer = whole ? 0 : levelOf(lines, tabSize);
+    this.#keep = options.keepLines ?? false;
+    this.#last = whole && (options.insertFinalNewline ?? false);
+  }
+
+  #next(): u8 {
+    const scanner = this.#scanner;
+    this.#behindWrong = this.#wrongToken;
+    const token = scanner.scan();
+    this.#lines = this.#keep ? scanner.newlines : scanner.newlines > 0 ? 1 : 0;
+    this.#wrongToken = token === WORD || scanner.wrong !== FINE;
+    // Behind one that breaks off, too: a string without its end would go on in the next line. (jsonc-parser joins them.)
+    this.#wrong = this.#wrongToken || this.#behindWrong;
+    return token;
+  }
+
+  #edit(from: i64, to: i64, text: string): void {
+    const inside = from < this.#to && to > this.#from;
+    if (!this.#wrong && inside && this.#text.slice(from, to) !== text) {
+      this.edits.push({ from, to, text });
+    }
+  }
+
+  #line(): string {
+    // (More brackets may close than open.)
+    const level = this.#outer + this.#level;
+    return this.#eol.repeat(this.#lines > 1 ? this.#lines : 1) +
+      this.#step.repeat(level > 0 ? level : 0);
+  }
+
+  run(): JsonEdit[] {
+    const scanner = this.#scanner;
+    let first = this.#next();
+    if (first === END) {
+      return this.edits;
+    }
+    // (A byte order mark stays.)
+    const mark: i64 = this.#start === 0 && this.#text.charCodeAt(0) === 0xfeff ? 1 : 0;
+    const begin = this.#keep ? this.#eol.repeat(this.#lines) : "";
+    this.#edit(
+      this.#start + mark,
+      this.#start + scanner.from,
+      begin + this.#step.repeat(this.#outer),
+    );
+    while (first !== END) {
+      let end = this.#start + scanner.to;
+      let second = this.#next();
+      let between = "";
+      let breaks = false;
+      // Comments behind something in its line stay there.
+      while (this.#lines === 0 && (second === LINE_COMMENT || second === BLOCK_COMMENT)) {
+        this.#edit(end, this.#start + scanner.from, " ");
+        end = this.#start + scanner.to;
+        breaks = second === LINE_COMMENT;
+        second = this.#next();
+        between = breaks ? this.#line() : "";
+      }
+      between = this.#between(first, second, between, breaks);
+      this.#edit(end, this.#start + scanner.from, between);
+      first = second;
+    }
+    return this.edits;
+  }
+
+  /** What belongs between two tokens. `breaks`: a comment that ends with its line is between them. */
+  #between(first: u8, second: u8, comment: string, breaks: bool): string {
+    const kept = this.#keep && this.#lines > 0;
+    const isComment = second === LINE_COMMENT || second === BLOCK_COMMENT;
+    const closes = second === CLOSE_BRACE || second === CLOSE_BRACKET;
+    // Behind a value only a comma belongs, or the end of what it is in.
+    const isValue =
+      first === CLOSE_BRACE || first === CLOSE_BRACKET || (first >= NUMBER && first <= NULL);
+    const strange = isValue && !kept && !isComment && !closes && second !== COMMA && second !== END;
+    if (first === WORD || strange) {
+      this.#wrong = true;
+    }
+    if (second === END) {
+      return kept ? this.#line() : this.#last ? this.#eol : "";
+    }
+    if (closes) {
+      const empty = first === (second === CLOSE_BRACE ? OPEN_BRACE : OPEN_BRACKET);
+      this.#level -= empty ? 0 : 1;
+      return kept || (!this.#keep && !empty) || breaks ? this.#line() : this.#keep ? " " : comment;
+    }
+    const opens = first === OPEN_BRACE || first === OPEN_BRACKET;
+    this.#level += opens ? 1 : 0;
+    if ((this.#lines > 0 && isComment) || first === LINE_COMMENT || kept || breaks) {
+      return this.#line();
+    }
+    if (opens || first === COMMA) {
+      return this.#keep ? " " : this.#line();
+    }
+    if (first === BLOCK_COMMENT) {
+      return this.#lines > 0 ? this.#line() : " ";
+    }
+    return first === COLON || isComment ? " " : comment;
+  }
+}
+
+/** The edits, in the order of the text and none over another, that set `text` in order. The value it has stays the same. */
+export function formatJson(text: string, options: FormatOptions = {}): JsonEdit[] {
+  return new Formatter(text, options).run();
+}
+
+/** `text` with the edits made. */
+export function edited(text: string, edits: readonly JsonEdit[]): string {
+  const parts: string[] = [];
+  let at: i64 = 0;
+  for (const edit of edits) {
+    parts.push(text.slice(at, edit.from), edit.text);
+    at = edit.to;
+  }
+  parts.push(text.slice(at));
+  return parts.join("");
+}
