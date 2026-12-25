@@ -57,22 +57,22 @@ export class Watch {
 }
 
 async function watching(desk: shared<Mutex<Desk>>, most: i64): Promise<void> {
-  // What each file was when it was read: its time and its size.
-  const known = new Map<string, string>();
+  const seen = new Seen();
   while (true) {
     const files = desk.with((d): string[] | null => (d.over ? null : d.files.slice()));
     if (files == null) {
       return;
     }
+    seen.only(files);
     for (const file of files) {
-      const now = stampOf(file);
-      if (known.get(file) !== now) {
-        known.set(file, now);
+      if (seen.wants(file, stampOf(file))) {
         const saved = readNow(file, most);
-        desk.with((d) => {
-          d.saved = d.saved.filter((s) => s.file !== file);
-          d.saved.push(saved);
-        });
+        if (seen.tells(file, saved.fault)) {
+          desk.with((d) => {
+            d.saved = d.saved.filter((s) => s.file !== file);
+            d.saved.push(saved);
+          });
+        }
       }
     }
     await quietly(EVERY);
@@ -110,4 +110,48 @@ function quietly(ms: i64): Promise<void> {
   return new Promise<void>((resolve) => {
     setTimeout(async () => resolve(), ms).unref();
   });
+}
+
+/** After how many rounds a file that couldn't be read is tried again, though nobody wrote it: another program may have held it. */
+const AGAIN: i64 = 10;
+
+/** Which files have to be read, and what of it is new. */
+export class Seen {
+  /** By file, what it was when it was read: its time and its size. */
+  readonly #stamps: Map<string, string> = new Map();
+  /** By file, why it couldn't be read, and how many rounds it rests. */
+  readonly #faults: Map<string, { readonly fault: string; rest: i64 }> = new Map();
+
+  /** Forgets all files but these. */
+  only(files: readonly string[]): void {
+    for (const file of [...this.#stamps.keys()]) {
+      if (!files.includes(file)) {
+        const _ = this.#stamps.delete(file);
+        const _ = this.#faults.delete(file);
+      }
+    }
+  }
+
+  /** Whether `file`, which has the `stamp` now, is to be read. */
+  wants(file: string, stamp: string): bool {
+    const other = this.#stamps.get(file) !== stamp;
+    this.#stamps.set(file, stamp);
+    const failed = this.#faults.get(file);
+    if (failed == null || other) {
+      return other;
+    }
+    failed.rest--;
+    return failed.rest <= 0;
+  }
+
+  /** It was read, or couldn't be: `fault` says why, or is "". False when that was told already. */
+  tells(file: string, fault: string): bool {
+    const before = this.#faults.get(file)?.fault ?? "";
+    if (fault === "") {
+      const _ = this.#faults.delete(file);
+      return true;
+    }
+    this.#faults.set(file, { fault, rest: AGAIN });
+    return fault !== before;
+  }
 }

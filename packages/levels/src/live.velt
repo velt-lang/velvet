@@ -21,8 +21,12 @@ class Node {
   readonly children: string[] = [];
   /** Null while it isn't there. */
   made: Made | null = null;
+  /** It couldn't be made as it is now: those that are made together aren't made anew only to try it again. */
+  refused: bool = false;
   /** The how many-th it is of what was made together. */
   slot: i64 = 0;
+  /** In which change it was made. */
+  turn: i64 = 0;
   /** What is wrong with where it is, and with its values or its making. */
   placing: readonly Wrong[] = [];
   making: readonly Wrong[] = [];
@@ -66,6 +70,8 @@ export class Live<G> {
   readonly #missing: Set<string> = new Set();
   /** What went wrong when things were let go for the last change. */
   #leaving: Wrongs = new Wrongs();
+  /** The kinds of which something is other since the last change. */
+  #other: Set<string> = new Set();
   /** How many things were given a place, for tests: what a change costs. */
   looked: i64 = 0;
 
@@ -201,6 +207,7 @@ export class Live<G> {
       if (old != null) {
         node.made = old.made;
         node.slot = old.slot;
+        node.refused = old.refused;
         node.placing = old.placing;
         node.making = old.making;
       }
@@ -240,6 +247,7 @@ export class Live<G> {
       const one = this.#nodes.get(s.line.id);
       if (one != null) {
         one.made = null;
+        this.#other.add(one.line.kind);
         one.making = [];
         this.#missing.add(s.line.id);
         for (const child of one.children) {
@@ -249,8 +257,12 @@ export class Live<G> {
     }
   }
 
+  /** The how many-th change this is. */
+  #turn: i64 = 0;
+
   /** Brings the game to what the lines of `dirty` say. `landed`: some land is gone already. */
   #settle(dirty: readonly string[], landed: bool): void {
+    this.#turn++;
     const changed = new Set<string>(dirty);
     const land = new ByDepth();
     const rest = new ByDepth();
@@ -270,6 +282,32 @@ export class Live<G> {
       }
     }
     const _ = this.#part(rest, rest, changed, false);
+    this.#askAgain(moved);
+    this.#other = new Set();
+  }
+
+  /** Makes anew what asks more than its own place, when what it asks is other. */
+  #askAgain(landed: bool): void {
+    const asking = new Set<string>();
+    const kinds = this.#kinds;
+    for (const k of kinds) {
+      if (k.asks != null && (landed || k.asks.some((name) => this.#other.has(name)))) {
+        asking.add(k.name);
+      }
+    }
+    if (asking.size === 0) {
+      return;
+    }
+    const [dead, seen]: [Made[], Set<Made>] = [[], new Set()];
+    for (const [id, node] of this.#nodes) {
+      // (What was made just now saw all else as it is; only land is made before the rest.)
+      if (asking.has(node.line.kind) && (node.land || node.turn !== this.#turn)) {
+        this.#kill(id, dead, seen);
+      }
+    }
+    this.#level.drop(inOrder(dead).toReversed(), this.#leaving);
+    const _ = this.#make(true);
+    const _ = this.#make(false);
   }
 
   /** Land, or all else; what hangs on land and is none has its turn `later`. True when anything is other than before. */
@@ -291,6 +329,7 @@ export class Live<G> {
         this.looked++;
         node.placing = told.list;
         const moved = stand == null || old == null || !together(old, stand);
+        node.refused = node.refused && !moved && !changed.has(id);
         if (stand == null) {
           this.#places.forget(id);
         } else {
@@ -314,18 +353,12 @@ export class Live<G> {
           node.making = [];
           this.#missing.add(id);
         } else if (made == null && stand != null) {
-          other = true;
           this.#missing.add(id);
-          // It joins those of its kind that are made together: all of them anew.
-          for (const mate of this.#groups.get(groupOf(node)) ?? []) {
-            this.#kill(mate, dead, seen);
-          }
         }
       }
     }
     this.#level.drop(inOrder(dead).toReversed(), this.#leaving);
-    this.#make(land);
-    return other;
+    return this.#make(land) || other;
   }
 
   /** Whether what stands for a thing takes its new line or place. */
@@ -337,6 +370,10 @@ export class Live<G> {
     if (took && now != null) {
       made.stands[node.slot] = now;
       node.making = told.list;
+      this.#other.add(node.line.kind);
+    } else {
+      // (Why, if it threw: the thing is made anew, and whoever writes the kind wants to know.)
+      this.#leaving.addAll(told.list.filter((w) => w.says.startsWith("it can't be changed")));
     }
     return took && stand.line === node.line;
   }
@@ -346,41 +383,71 @@ export class Live<G> {
     return parent == null || this.#places.of(parent) != null;
   }
 
-  /** Makes all that is missing, as far as what it hangs on is there. */
-  #make(land: bool): void {
+  /** Makes all that is missing, as far as what it hangs on is there. True when anything was made. */
+  #make(land: bool): bool {
+    let any = false;
     const todo = new ByDepth();
+    this.#gather(todo, land);
+    const kinds = this.#kinds;
+    // (The rounds grow: whoever is made anew takes along what hangs on it.)
+    for (let depth: i64 = 0; depth < todo.rounds.length; depth++) {
+      for (const kind of kinds) {
+        const nodes = this.#ready(todo.rounds[depth], kind.name);
+        if (nodes.length === 0) {
+          continue;
+        }
+        if (!kind.together) {
+          any = this.#makeOf(kind.name, nodes) || any;
+        } else if (nodes.some((n) => !n.refused)) {
+          // Those that are there already are made anew with the new ones.
+          const mates = this.#groups.get(groupOf(nodes[0])) ?? [];
+          const [dead, seen]: [Made[], Set<Made>] = [[], new Set()];
+          for (const mate of mates) {
+            this.#kill(mate, dead, seen);
+          }
+          this.#level.drop(inOrder(dead).toReversed(), this.#leaving);
+          this.#gather(todo, land);
+          any = this.#makeOf(kind.name, this.#ready(mates, kind.name)) || any;
+        }
+      }
+      for (const id of todo.rounds[depth]) {
+        const node = this.#nodes.get(id);
+        if (
+          node != null && node.made == null && (this.#places.of(id) == null || !this.#holds(node))
+        ) {
+          // Why it isn't there is told of another.
+          node.making = this.#values(node);
+        }
+      }
+    }
+    return any;
+  }
+
+  #gather(todo: ByDepth, land: bool): void {
     for (const id of this.#missing) {
       const node = this.#nodes.get(id);
       if (node != null && node.land === land) {
         todo.add(id, node.depth);
       }
     }
-    for (const round of todo.rounds) {
-      const byKind = new Map<string, Node[]>();
-      for (const id of round) {
-        const node = this.#nodes.get(id);
-        if (node == null) {
-          continue;
-        }
-        if (this.#places.of(id) == null || !this.#holds(node)) {
-          node.making = this.#values(node);
-          continue;
-        }
-        const list = byKind.get(node.line.kind);
-        if (list == null) {
-          byKind.set(node.line.kind, [node]);
-        } else {
-          list.push(node);
-        }
-      }
-      const kinds = this.#kinds;
-      for (const kind of kinds) {
-        const nodes = byKind.get(kind.name);
-        if (nodes != null) {
-          this.#makeOf(kind.name, nodes.toSorted((a, b) => (a.index - b.index) as f64));
-        }
+  }
+
+  /** Those of `ids` that are of a kind, aren't there and can be made now, in the order of their lines. */
+  #ready(ids: readonly string[], kind: string): Node[] {
+    const nodes: Node[] = [];
+    for (const id of ids) {
+      const node = this.#nodes.get(id);
+      if (
+        node != null &&
+        node.line.kind === kind &&
+        node.made == null &&
+        this.#places.of(id) != null &&
+        this.#holds(node)
+      ) {
+        nodes.push(node);
       }
     }
+    return nodes.toSorted((a, b) => (a.index - b.index) as f64);
   }
 
   /** What is wrong in the values of a thing that can't be made now: why it isn't there is told of another. */
@@ -404,11 +471,13 @@ export class Live<G> {
     return node.line.parent == null || this.#nodes.get(node.line.parent)?.made != null;
   }
 
-  #makeOf(name: string, nodes: readonly Node[]): void {
+  /** True when any of them was made. (One that can't be is tried with each change, and nobody has to look at that.) */
+  #makeOf(name: string, nodes: readonly Node[]): bool {
     const kind = this.#byName.get(name);
     if (kind == null) {
-      return;
+      return false;
     }
+    let any = false;
     const [left, told] = [new LeftOut(), new Wrongs()];
     const batch = kind.read(nodes.map((n) => n.line), left, told);
     const made = batch.make(this.#game, { places: this.#places, left, wrong: told });
@@ -417,19 +486,26 @@ export class Live<G> {
       if (this.#level.find(m.stands[0].line.id) !== m.placed) {
         continue;
       }
+      any = true;
       for (let i: i64 = 0; i < m.stands.length; i++) {
         const { id } = m.stands[i].line;
         const node = this.#nodes.get(id);
         if (node != null) {
           node.made = m;
           node.slot = i;
+          node.turn = this.#turn;
         }
         const _ = this.#missing.delete(id);
       }
     }
+    if (any) {
+      this.#other.add(name);
+    }
     for (const node of nodes) {
+      node.refused = node.made == null;
       node.making = told.list.filter((w) => w.id === node.line.id);
     }
+    return any;
   }
 }
 
