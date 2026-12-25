@@ -5,7 +5,15 @@ import { describe, expect, it } from "velt/test";
 import { START } from "velvet-textmate";
 import { pace } from "../src/highlight/pace";
 import { hasReader, readerOf } from "../src/highlight/readers";
-import { CodeDocument, CodeEditor, Editor, GrammarFile, readyAhead } from "../src/lib";
+import {
+  CodeDocument,
+  CodeEditor,
+  Editor,
+  GrammarFile,
+  LanguagePack,
+  readyAhead,
+  refusedGrammars,
+} from "../src/lib";
 import { DARK_PLUS, TYPESCRIPT } from "./packs";
 
 const TEXT = `const some = "a text"; // and what is said of it
@@ -23,20 +31,23 @@ function looks(e: Editor): i64 {
 }
 
 describe("a reader", () => {
-  it("is made file by file when there is little time, and then stays", () => {
-    const more = ["a", "b"].map(
-      (scope) => new GrammarFile({ scope, text: `{ "scopeName": "${scope}" }` }),
-    );
-    const grammars = [...TYPESCRIPT.grammars ?? [], ...more];
-    const pack = { ...TYPESCRIPT, grammars };
-    for (const _ of grammars) {
-      expect(readerOf(pack, 0.0) === null).toBe(true);
-      expect(hasReader(pack)).toBe(false);
-    }
-    const reader = readerOf(pack, 0.0);
-    expect(reader === null).toBe(false);
-    expect(readerOf(pack) === reader).toBe(true);
-  });
+  it(
+    "is made file by file when there is little time, but not of what it may include, and then stays",
+    () => {
+      const more = ["a", "b", "never"].map(
+        (scope) => new GrammarFile({ scope, text: `{ "scopeName": "${scope}" }` }),
+      );
+      const grammars = [...TYPESCRIPT.grammars ?? [], ...more];
+      const pack = { ...TYPESCRIPT, grammars, injected: ["a", "b"] };
+      for (const _ of [TYPESCRIPT.scope, "a", "b"]) {
+        expect(readerOf(pack, 0.0) === null).toBe(true);
+        expect(hasReader(pack)).toBe(false);
+      }
+      const reader = readerOf(pack, 0.0);
+      expect(reader === null).toBe(false);
+      expect(readerOf(pack) === reader).toBe(true);
+    },
+  );
 
   it("can be made ahead, with the patterns that most lines need", () => {
     const pack = { ...TYPESCRIPT };
@@ -53,6 +64,78 @@ describe("a reader", () => {
     }
     // One without a grammar has nothing to make.
     expect(readyAhead({ id: "plain", name: "Plain" }, 0.0)).toBe(true);
+  });
+});
+
+/** A language of one grammar file, `text`, and maybe others. */
+function packOf(id: string, text: string, others: readonly GrammarFile[] = []): LanguagePack {
+  const own = new GrammarFile({ scope: `source.${id}`, text });
+  return { id, name: id, scope: `source.${id}`, grammars: [own, ...others] };
+}
+
+describe("a grammar that is none", () => {
+  /** An editor with `text` in the language of `pack`, once nothing is left to do for its colours. */
+  function shown(pack: LanguagePack, text: string): { stage: Stage; editor: Editor } {
+    let editor: Editor | null = null;
+    const document = new CodeDocument(text, { language: pack.id });
+    const stage = new Stage(600.0, 200.0, 1.0, () => (
+      <CodeEditor
+        document={document}
+        languages={[pack]}
+        theme={DARK_PLUS}
+        onEditor={(e) => {
+          editor = e ?? editor;
+        }}
+      />
+    ));
+    const [before, all] = [pace.ms, 100];
+    pace.ms = 5.0;
+    for (let i = 0; i < all; i++) {
+      stage.frame();
+    }
+    pace.ms = before;
+    if (editor === null) {
+      throw new Error("there is no editor");
+    }
+    return { stage, editor };
+  }
+
+  const said = (id: string): string[] => refusedGrammars
+    .peek()
+    .filter((r) => r.language === id)
+    .map((r) => r.why);
+
+  it("leaves the text plain, and is told of once", () => {
+    const pack = packOf("damaged", "{ nothing");
+    for (let i = 0; i < 2; i++) {
+      const { stage, editor } = shown(pack, TEXT);
+      expect(looks(editor)).toBe(1);
+      expect(editor.highlight?.unfinished ?? true).toBe(false);
+      expect(editor.document.lineCount).toBe(3);
+      stage.dispose();
+    }
+    expect(said("damaged").length).toBe(1);
+    expect(said("damaged")[0].length > 5).toBe(true);
+    const gone = shown({ ...pack, id: "gone", grammars: [] }, TEXT);
+    expect(looks(gone.editor)).toBe(1);
+    expect(said("gone").join()).toBe(`there is no grammar "source.damaged"`);
+    gone.stage.dispose();
+  });
+
+  it("is left out where another one includes it, and told of once that is needed", () => {
+    const text = `{ "scopeName": "source.outer", "patterns": [
+      { "match": "export", "name": "keyword" },
+      { "begin": "// ", "end": "$", "name": "comment", "patterns": [{ "include": "source.inner" }] }] }`;
+    const inner = new GrammarFile({ scope: "source.inner", text: "[" });
+    const pack = packOf("outer", text, [inner]);
+    const first = shown(pack, "export");
+    expect(said("outer").length).toBe(0);
+    first.stage.dispose();
+    const second = shown(pack, TEXT);
+    expect(looks(second.editor) > 2).toBe(true);
+    expect(said("outer").length).toBe(1);
+    expect(said("outer")[0].startsWith("source.inner: ")).toBe(true);
+    second.stage.dispose();
   });
 });
 
@@ -93,6 +176,48 @@ describe("colours", () => {
     document.value = 1;
     s.frame();
     expect(looks(editors[1])).toBe(slowly);
+    pace.ms = before;
+    s.dispose();
+  });
+
+  it("wait while letters are typed, and then a letter costs one line", () => {
+    const pack = { ...TYPESCRIPT };
+    const document = new CodeDocument(TEXT, { language: "typescript" });
+    let editor: Editor | null = null;
+    const s = new Stage(600.0, 200.0, 1.0, () => (
+      <CodeEditor
+        document={document}
+        languages={[pack]}
+        theme={DARK_PLUS}
+        autoFocus
+        onEditor={(e) => {
+          editor = e ?? editor;
+        }}
+      />
+    ));
+    const before = pace.ms;
+    pace.ms = 0.0;
+    s.frame();
+    s.frame();
+    s.edit("documentStart");
+    const h = editor?.highlight ?? null;
+    if (h === null) {
+      throw new Error("there are no colours");
+    }
+    // Each picture with a letter makes one thing for the colours, and gives up there.
+    let typed: i64 = 0;
+    while ((h.unfinished || typed === 0) && typed < 2000) {
+      s.text("x");
+      s.frame();
+      typed += 1;
+    }
+    expect(typed > 10 && typed < 2000 ? "" : `${typed}`).toBe("");
+    const read = h.read;
+    for (let i: i64 = 1; i <= 20; i++) {
+      s.text("x");
+      s.frame();
+      expect(`${h.unfinished} ${h.read - read}`).toBe(`false ${i}`);
+    }
     pace.ms = before;
     s.dispose();
   });

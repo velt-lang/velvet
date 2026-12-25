@@ -2,6 +2,7 @@
 // that stops a grammar that gets nowhere.
 
 import { utf8Substring } from "velt/encoding";
+import { Matcher } from "../regex/match";
 import { Text } from "../regex/text";
 import { withBackReferences, withGroups } from "./capture_names";
 import { Injections } from "./injections";
@@ -21,6 +22,14 @@ import {
 import { Scopes } from "./scopes";
 import { Stack } from "./stack";
 
+/** Captures whose text is read with rules, in each other, at most: such rules may find the same text again, and so for ever. */
+const DEEPEST: i64 = 200;
+/** What it costs, in steps of the matcher, to take a match over, and to read the text of a capture. */
+const TAKEN: i64 = 8;
+const READ_AGAIN: i64 = 20;
+/** The groups of a match, and the scopes of a name, that cost nothing beside that. */
+const MANY: i32 = 32;
+
 /** What the search for the next match has found. */
 struct Found {
   /** The rule, END for the end of the rule that is on, or NO_RULE where nothing matches. */
@@ -34,6 +43,8 @@ const NOTHING: Found = { rule: NO_RULE, groups: 0, count: 0 };
 
 export class Tokenizer {
   readonly #rules: Rules;
+  /** The one of the rules' patterns: its fuel is what the line may still cost. */
+  readonly #matcher: Matcher;
   readonly #scopes: Scopes;
   readonly #injections: Injections;
   readonly stack = new Stack();
@@ -49,9 +60,12 @@ export class Tokenizer {
   #isMerged: bool = true;
   /** Where the last token ends. */
   #end: i32 = 0;
+  /** The captures whose text is being read. */
+  #depth: i64 = 0;
 
   constructor(rules: Rules, scopes: Scopes, injections: Injections) {
     this.#rules = rules;
+    this.#matcher = rules.pool.matcher;
     this.#scopes = scopes;
     this.#injections = injections;
     this.#text = rules.pool.text("");
@@ -65,7 +79,8 @@ export class Tokenizer {
     this.#asScopes = asScopes;
     this.#isMerged = !asScopes && !hasRightToLeft(this.#text);
     this.#end = 0;
-    this.#rules.pool.matcher.fuel = fuel;
+    this.#matcher.fuel = fuel;
+    this.#depth = 0;
     this.#whiles(isFirst);
     return this.#finish();
   }
@@ -82,6 +97,15 @@ export class Tokenizer {
       tokens.push(0, this.#asScopes ? scopes : this.#scopes.emitted[scopes]);
     }
     return tokens;
+  }
+
+  /** Takes `work` off what the line may cost: all that isn't the matcher's own work. */
+  #spend(work: i64): void {
+    this.#matcher.fuel -= work;
+  }
+
+  get #isOut(): bool {
+    return this.#matcher.fuel < 0;
   }
 
   /** The text up to byte `end` that no token has yet is in the scopes `row`. */
@@ -115,6 +139,7 @@ export class Tokenizer {
         stack.top = i - 1;
         break;
       }
+      this.#spend(TAKEN);
       const found = this.#keep(rule, pattern, 0);
       this.#emit(stack.content[i], this.#groups[0]);
       this.#captures(found, rules.endCaptures[rule], i, first);
@@ -154,6 +179,9 @@ export class Tokenizer {
     let found = NOTHING;
     let foundAt: i32 = 0x7fffffff;
     const inside = rules.scanner(rule);
+    if (this.#isOut) {
+      return NOTHING;
+    }
     const which = inside.scanner.find(this.#text, at, searchStart, textStart);
     if (which >= 0) {
       foundAt = inside.scanner.at;
@@ -219,7 +247,9 @@ export class Tokenizer {
     let anchor = anchorAt;
     let first = isFirst;
     while (true) {
-      const found = this.#next(at, anchor, first, room);
+      this.#matcher.fuel -= TAKEN + this.#scopes.work;
+      this.#scopes.work = 0;
+      const found = this.#matcher.fuel < 0 ? NOTHING : this.#next(at, anchor, first, room);
       if (found.rule === NO_RULE) {
         this.#emit(stack.content[stack.top], length);
         return;
@@ -244,7 +274,11 @@ export class Tokenizer {
         const kind = rules.kind[found.rule];
         if (kind === BEGIN_END || kind === BEGIN_WHILE) {
           anchor = end;
-          if (!hasAdvanced && stack.isBegunAgain()) {
+          const again = hasAdvanced ? 0 : stack.begunAgain();
+          if (again !== 0) {
+            this.#spend((Math.abs(again) as i64) >> 3);
+          }
+          if (again > 0) {
             stack.top--;
             this.#emit(stack.content[stack.top], length);
             return;
@@ -289,6 +323,7 @@ export class Tokenizer {
     );
     if (rules.end[rule] === NO_PATTERN) {
       const source = withBackReferences(rules.endSource[rule], (g) => this.#groupText(found, g));
+      this.#spend((source.length >> 4) as i64);
       stack.end[stack.top] = rules.pool.add(source);
     }
   }
@@ -298,11 +333,17 @@ export class Tokenizer {
     const scopes = this.#scopes;
     let r = row;
     if (list === HAS_GROUPS) {
-      for (const n of withGroups(name, (g) => this.#groupText(found, g)).split(" ")) {
+      const text = withGroups(name, (g) => this.#groupText(found, g));
+      const names = text.split(" ");
+      this.#spend(((text.length >> 4) + names.length) as i64);
+      for (const n of names) {
         r = scopes.push(r, scopes.nameId(n));
       }
     } else if (list !== NO_NAME) {
       const lists = this.#rules.nameLists;
+      if (lists[list] > MANY) {
+        this.#spend(lists[list] as i64);
+      }
       for (let i: i32 = 1; i <= lists[list]; i++) {
         r = scopes.push(r, lists[list + i]);
       }
@@ -329,6 +370,9 @@ export class Tokenizer {
     const groups = this.#groups;
     const last = groups[found.groups + 1];
     const base = this.stack.content[depth];
+    if (count > MANY) {
+      this.#spend(count as i64);
+    }
     // The groups that are open, one in the other: their scopes, and where each ends.
     const open: i32[] = [];
     for (let i: i32 = 0; i < count; i++) {
@@ -359,10 +403,18 @@ export class Tokenizer {
     }
   }
 
-  /** Reads the text of a group with rules of its own, as if the line ended with it. */
+  /** Reads the text of a group with rules of its own, as if the line ended with it. The line is left off where that is too deep. */
   #over(found: Found, capture: i32, base: i32, start: i32, end: i32, isFirst: bool): void {
     const rules = this.#rules;
     const stack = this.stack;
+    // A copy of the stack is taken below.
+    this.#spend(READ_AGAIN + ((stack.top >> 2) as i64));
+    if (this.#depth >= DEEPEST) {
+      this.#matcher.fuel = -1;
+    }
+    if (this.#isOut) {
+      return;
+    }
     const over = rules.over[capture];
     const names = this.#named(base, rules.nameList[capture], rules.name(capture), found);
     const content = this.#named(
@@ -375,8 +427,10 @@ export class Tokenizer {
     // A rule with an end of its own may end, and then what is below it on the stack changes.
     const kept = rules.kind[over] === RULES || rules.kind[over] === MATCH ? null : stack.copy();
     stack.push(over, start, -1, false, names, content);
-    const cut = rules.pool.cut(this.#text, end);
+    const cut = rules.pool.cut(this.#text, start, end);
+    this.#depth++;
     this.#read(start, -1, isFirst, found.groups + 2 * found.count);
+    this.#depth--;
     this.#text.uncut(cut);
     if (kept !== null) {
       stack.restore(kept);

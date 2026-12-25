@@ -1,6 +1,7 @@
 // textmate (internal): `parse`, which reads a pattern in Oniguruma's syntax into a `Tree`.
 
 import { CharSet, LAST } from "./char_set";
+import { RegexError } from "./error";
 import {
   AHEAD,
   ALT,
@@ -33,7 +34,7 @@ import {
   Tree,
 } from "./node";
 import { ASCII_WORD, DOT_ALL, EXTENDED, IGNORE_CASE, optionOf } from "./options";
-import { readClass, readProperty, typeSet } from "./parse_class";
+import { DEEPEST, readClass, readProperty, typeSet } from "./parse_class";
 import { readRepeat } from "./repeat";
 import { BACKSLASH, NO_CHAR, Source } from "./source";
 import { Unicode } from "./unicode";
@@ -42,11 +43,16 @@ const OPEN: i32 = 0x28;
 const CLOSE: i32 = 0x29;
 const BAR: i32 = 0x7c;
 const QUESTION: i32 = 0x3f;
-/** Groups in groups, at most. */
-const DEEPEST: i64 = 1000;
+/** The groups of a pattern, at most; one of VS Code's has 912. Each try of a match forgets them all. */
+export const MOST_GROUPS: i64 = 5000;
+/** Characters in a pattern, at most. */
+const LONGEST: i64 = 500_000;
 
 /** Throws a `RegexError` where the pattern is none. */
 export function parse(pattern: string, unicode: Unicode): Tree {
+  if (pattern.length > LONGEST) {
+    throw new RegexError("the pattern is too long", LONGEST);
+  }
   const p = new Parser(pattern, unicode);
   return p.pattern();
 }
@@ -62,7 +68,7 @@ class Parser {
   readonly #callNames: string[] = [];
 
   constructor(pattern: string, unicode: Unicode) {
-    this.#s = new Source(pattern);
+    this.#s = new Source(pattern, this.#tree.effort);
     this.#unicode = unicode;
   }
 
@@ -73,6 +79,7 @@ class Parser {
       this.#s.fail("a ) without its (");
     }
     for (let i: i64 = 0; i < this.#calls.length; i++) {
+      t.effort.spend((t.groupNames.length >> 4) as i64);
       const group = t.groupNames.indexOf(this.#callNames[i], 1);
       if (group < 0) {
         this.#s.fail(`there is no group ${this.#callNames[i]}`);
@@ -90,6 +97,9 @@ class Parser {
       if (t.kind[i] === CALL) {
         t.called[group] = true;
       }
+      if (t.kind[i] === BACK) {
+        t.isAsked[group] = true;
+      }
     }
     return t;
   }
@@ -97,15 +107,10 @@ class Parser {
   /** Up to the end of the group, or of the pattern. */
   #alternatives(): i32 {
     const before = this.#options;
-    this.#depth++;
-    if (this.#depth > DEEPEST) {
-      this.#s.fail("too many groups in groups");
-    }
     const all: i32[] = [this.#sequence()];
     while (this.#s.take(BAR)) {
       all.push(this.#sequence());
     }
-    this.#depth--;
     this.#options = before;
     return this.#tree.list(ALT, all);
   }
@@ -162,7 +167,7 @@ class Parser {
     const c = s.next();
     switch (c) {
       case OPEN:
-        return this.#group();
+        return this.#nested();
       case 0x5b:
         // [
         return t.set(readClass(s, this.#unicode, this.#options));
@@ -384,6 +389,7 @@ class Parser {
   /** The groups named `name` so far, the last one first. */
   #named(name: string): i32[] {
     const names = this.#tree.groupNames;
+    this.#tree.effort.spend((names.length >> 4) as i64);
     const all: i32[] = [];
     for (let i = names.length - 1; i > 0; i--) {
       if (names[i] === name) {
@@ -419,7 +425,17 @@ class Parser {
     return node;
   }
 
-  /** A group, whose `(` was read. */
+  /** A group in others, whose `(` was read. */
+  #nested(): i32 {
+    this.#depth++;
+    if (this.#depth >= DEEPEST) {
+      this.#s.fail("too many groups in groups");
+    }
+    const node = this.#group();
+    this.#depth--;
+    return node;
+  }
+
   #group(): i32 {
     const s = this.#s;
     if (!s.take(QUESTION)) {
@@ -493,9 +509,13 @@ class Parser {
   #captured(name: string): i32 {
     const t = this.#tree;
     const n = t.groupNodes.length as i32;
+    if ((n as i64) > MOST_GROUPS) {
+      this.#s.fail("too many groups");
+    }
     t.groupNodes.push(-1);
     t.groupNames.push(name);
     t.called.push(false);
+    t.isAsked.push(false);
     const node = t.add(GROUP, this.#rest(), n);
     t.groupNodes[n] = node;
     return node;
@@ -569,10 +589,13 @@ class Parser {
       }
       return n >= 0 ? [n] : this.#named(name);
     }
-    while (s.peek() !== CLOSE && !s.done) {
+    if (c === 0x2d || c === 0x2b) {
       s.next();
     }
-    const n = this.#numberOf(s.text(start, s.at));
+    while (s.peek() >= 0x30 && s.peek() <= 0x39) {
+      s.next();
+    }
+    const n = s.peek() === CLOSE ? this.#numberOf(s.text(start, s.at)) : -1;
     if (n >= 0) {
       s.next();
       return [n];

@@ -18,6 +18,9 @@ export const BEGIN_WHILE: i32 = 4;
 /** What a group of a match is named, and maybe the rules that go over its text. */
 export const CAPTURE: i32 = 5;
 
+/** Of a list of rules inside: nobody has asked for them yet. */
+export const UNOPENED: i32 = -1;
+
 export const NO_RULE: i32 = 0;
 /** Of a scanner's rule: the pattern is the end of the rule that is on. */
 export const END: i32 = -1;
@@ -39,6 +42,11 @@ export class RuleScanner {
   }
 }
 
+// (With a name, for the field `open`: a workaround for a fault in Velt.)
+function allOpen(_: i32): bool {
+  return true;
+}
+
 export class Rules {
   readonly pool: Pool;
   readonly #scopes: Scopes;
@@ -55,18 +63,27 @@ export class Rules {
   readonly end: i32[] = [NO_PATTERN];
   readonly endSource: string[] = [""];
   readonly endLast: bool[] = [false];
-  /** Lists in `lists`: the rules inside; the rules of the groups of the begin, and of the end. */
+  /** Lists in `lists`: the rules inside, or UNOPENED; the rules of the groups of the begin, and of the end. */
   readonly inside: i32[] = [0];
   readonly beginCaptures: i32[] = [0];
   readonly endCaptures: i32[] = [0];
   /** Of a CAPTURE: the rule that goes over its text, or NO_RULE. */
   readonly over: i32[] = [NO_RULE];
-  readonly #scanners: (RuleScanner | null)[] = [null];
+  #scanners: (RuleScanner | null)[] = [null];
   /** Lists of numbers: how many, then they. The one at 0 is empty. */
   readonly lists: i32[] = [0];
   /** The same for the names of scopes: what a name with spaces in it is. */
   readonly nameLists: i32[] = [];
-  readonly #singles: (Scanner | null)[] = [];
+  #singles: (Scanner | null)[] = [];
+  /** The pool's when the scanners were made. */
+  #epoch: i32 = 0;
+  // By rule and by pattern: the number of the last scanner in which it was seen.
+  readonly #ruleSeen: i32[] = [];
+  readonly #patternSeen: i32[] = [];
+  #seen: i32 = 0;
+
+  /** Makes the rules inside one that is UNOPENED; false where there is no time for it. The maker sets it. */
+  open: (rule: i32) => bool = allOpen;
 
   constructor(pool: Pool, scopes: Scopes) {
     this.pool = pool;
@@ -150,6 +167,16 @@ export class Rules {
     return start;
   }
 
+  /** Has to be called before each line: scanners that take too much memory are forgotten. */
+  checkScanners(): void {
+    this.pool.checkLists();
+    if (this.#epoch !== this.pool.epoch) {
+      this.#epoch = this.pool.epoch;
+      this.#scanners = this.#scanners.map((_) => null);
+      this.#singles = [];
+    }
+  }
+
   /** What to look for while `rule` is on. An end that names groups isn't in it. */
   scanner(rule: i32): RuleScanner {
     const known = this.#scanners[rule];
@@ -159,39 +186,73 @@ export class Rules {
     const patterns: i32[] = [];
     const rules: i32[] = [];
     const hasEnd = this.kind[rule] === BEGIN_END && this.end[rule] !== NO_PATTERN;
-    if (hasEnd && !this.endLast[rule]) {
+    this.#seen++;
+    if (hasEnd && !this.endLast[rule] && this.#isNew(this.end[rule])) {
       patterns.push(this.end[rule]);
       rules.push(END);
     }
-    if (this.kind[rule] === MATCH) {
-      this.#collect(rule, patterns, rules);
-    } else {
-      this.#collectInside(rule, patterns, rules);
-    }
-    if (hasEnd && this.endLast[rule] && !patterns.includes(this.end[rule])) {
+    this.#collect(rule, patterns, rules);
+    if (hasEnd && this.endLast[rule] && this.#isNew(this.end[rule])) {
       patterns.push(this.end[rule]);
       rules.push(END);
     }
+    // To sort the characters by what each pattern says of them takes time.
+    this.pool.matcher.fuel -= 16 * patterns.length;
     const made = new RuleScanner(new Scanner(this.pool, patterns), rules);
-    this.#scanners[rule] = made;
+    if (this.pool.matcher.fuel >= 0) {
+      // Else the line is left off, and it may not be whole.
+      this.#scanners[rule] = made;
+    }
     return made;
   }
 
-  #collectInside(rule: i32, patterns: i32[], rules: i32[]): void {
-    const list = this.inside[rule];
-    for (let i: i32 = 1; i <= this.lists[list]; i++) {
-      this.#collect(this.lists[list + i], patterns, rules);
+  /** Puts in what `rule` looks for: its own pattern, or, for one with rules inside, theirs, and those of sets of rules in them. */
+  #collect(rule: i32, patterns: i32[], rules: i32[]): void {
+    const left: i32[] = [];
+    if (this.kind[rule] === MATCH) {
+      left.push(rule);
+    } else {
+      this.#pushInside(rule, left);
+    }
+    while (left.length > 0 && this.pool.matcher.fuel >= 0) {
+      const next = left.pop() ?? NO_RULE;
+      if (this.kind[next] === RULES) {
+        this.#pushInside(next, left);
+      } else if (this.#isNew(this.begin[next])) {
+        patterns.push(this.begin[next]);
+        rules.push(next);
+      }
     }
   }
 
-  #collect(rule: i32, patterns: i32[], rules: i32[]): void {
-    if (this.kind[rule] === RULES) {
-      this.#collectInside(rule, patterns, rules);
-    } else if (!patterns.includes(this.begin[rule])) {
-      // The same pattern a second time never gets its turn.
-      patterns.push(this.begin[rule]);
-      rules.push(rule);
+  /** The rules inside `rule`, the first one last. A set that is there twice, or in itself, brings nothing the second time. */
+  #pushInside(rule: i32, left: i32[]): void {
+    while (this.#ruleSeen.length <= rule) {
+      this.#ruleSeen.push(0);
     }
+    if (this.#ruleSeen[rule] === this.#seen) {
+      return;
+    }
+    this.#ruleSeen[rule] = this.#seen;
+    if (this.inside[rule] === UNOPENED && !this.open(rule)) {
+      this.pool.matcher.fuel = -1;
+      return;
+    }
+    const list = this.inside[rule];
+    for (let i = this.lists[list]; i > 0; i--) {
+      left.push(this.lists[list + i]);
+    }
+    this.pool.matcher.fuel -= (1 + (this.lists[list] >> 2)) as i64;
+  }
+
+  /** Whether `pattern` isn't in this scanner yet: the same one a second time never gets its turn. */
+  #isNew(pattern: i32): bool {
+    while (this.#patternSeen.length <= pattern) {
+      this.#patternSeen.push(0);
+    }
+    const isNew = this.#patternSeen[pattern] !== this.#seen;
+    this.#patternSeen[pattern] = this.#seen;
+    return isNew;
   }
 
   /** A scanner for one pattern. */

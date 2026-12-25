@@ -5,13 +5,59 @@ import { Theme } from "../theme/theme";
 import { Grammar } from "./grammar";
 import { GrammarOptions } from "./options";
 import { RawGrammar } from "./raw";
+import { Files } from "./rule_maker";
 
-/** All that it makes belongs to the thread that has made it; each thread has a Registry of its own. */
-export class Registry {
+/** The files of a Registry: each is asked for once, and read once, when it is needed. */
+class Loaded implements Files {
   readonly #load: (scope: string) => string | null;
+  /** What `#load` gave for those that aren't read yet. */
+  readonly #texts = new Map<string, string | null>();
+  readonly #read = new Map<string, RawGrammar | null>();
+
+  constructor(load: (scope: string) => string | null) {
+    this.#load = load;
+  }
+
+  #textOf(scope: string): string | null {
+    const known = this.#texts.get(scope);
+    if (known !== undefined) {
+      return known;
+    }
+    const text = this.#load(scope);
+    this.#texts.set(scope, text);
+    return text;
+  }
+
+  has(scope: string): bool {
+    return this.#textOf(scope) !== null;
+  }
+
+  toRead(scope: string): f64 {
+    return this.#read.has(scope) ? 0.0 : this.#textOf(scope)?.length ?? 0.0;
+  }
+
+  file(scope: string): RawGrammar | null {
+    const known = this.#read.get(scope);
+    if (known !== undefined) {
+      return known;
+    }
+    const text = this.#textOf(scope);
+    this.#read.set(scope, null); // for when the next line throws
+    const raw = text === null ? null : new RawGrammar(text);
+    this.#read.set(scope, raw);
+    return raw;
+  }
+}
+
+/**
+ * All that it makes belongs to the thread that has made it; each thread has a Registry of its own. It keeps the states that lines
+ * have ended with, the names and patterns that were made with a piece of the text, and the patterns that were used: another
+ * Registry in its place gives all of that back.
+ */
+export class Registry {
   readonly #injected: (scope: string) => readonly string[];
   readonly #pool = new Pool();
-  readonly #files = new Map<string, RawGrammar | null>();
+  readonly #files: Files;
   readonly #grammars = new Map<string, Grammar>();
   #theme = Theme.parse("{}");
 
@@ -23,20 +69,21 @@ export class Registry {
     load: (scope: string) => string | null,
     injected: (scope: string) => readonly string[] = () => [],
   ) {
-    this.#load = load;
+    this.#files = new Loaded(load);
     this.#injected = injected;
   }
 
   /**
    * The grammar of `scope`, made when it is first asked for, which is when `options` count; null where `load` has none. Throws a
-   * `JsonError` where its file, or one that it includes, is no JSON.
+   * `JsonError` where its file is no JSON, but once: from then on it is as if there were none. What it includes is read when a line
+   * first needs it; of a file among that which is no JSON `Grammar.errors` tells.
    */
   grammar(scope: string, options: GrammarOptions = {}): Grammar | null {
     const known = this.#grammars.get(scope);
     if (known !== undefined) {
       return known;
     }
-    const raw = this.#file(scope);
+    const raw = this.#files.file(scope);
     if (raw === null) {
       return null;
     }
@@ -45,7 +92,7 @@ export class Registry {
       options,
       this.#theme,
       this.#pool,
-      (s) => this.#file(s),
+      this.#files,
       this.#injected(scope),
     );
     this.#grammars.set(scope, made);
@@ -54,21 +101,10 @@ export class Registry {
 
   /**
    * Reads the file of `scope` now, if there is one: a grammar that includes it has it then. For a thread that can't stand still
-   * until all the files of a grammar are read. Throws a `JsonError` where it is no JSON.
+   * for the largest of them. Throws a `JsonError` where it is no JSON, once, as `grammar` does.
    */
   read(scope: string): void {
-    const _ = this.#file(scope);
-  }
-
-  #file(scope: string): RawGrammar | null {
-    const known = this.#files.get(scope);
-    if (known !== undefined) {
-      return known;
-    }
-    const text = this.#load(scope);
-    const raw = text === null ? null : new RawGrammar(text);
-    this.#files.set(scope, raw);
-    return raw;
+    const _ = this.#files.file(scope);
   }
 
   get theme(): Theme {

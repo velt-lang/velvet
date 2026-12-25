@@ -1,0 +1,354 @@
+// textmate: files of grammars that would end the program, hang it or fill its memory: each is refused, or the line is cut short.
+
+import { describe, expect, it } from "velt/test";
+import { Grammar, Registry, START, State } from "../src/lib";
+
+function grammarOf(patterns: string, more: string = ""): Grammar {
+  const text = `{ "scopeName": "a", "patterns": [${patterns}]${more} }`;
+  const g = new Registry((scope) => scope === "a" ? text : null).grammar("a");
+  if (g === null) {
+    throw new Error("no grammar");
+  }
+  return g;
+}
+
+/** Rules `r0`, `r1` and so on, as `rule` writes each, and a last one, `end`. */
+function repository(count: i64, rule: (i: i64) => string, end: string): string {
+  const all: string[] = [];
+  for (let i: i64 = 0; i < count; i++) {
+    all.push(`"r${i}": ${rule(i)}`);
+  }
+  all.push(`"r${count}": ${end}`);
+  return `, "repository": { ${all.join(", ")} }`;
+}
+
+/** Where each token of `line` starts, and its scopes without the grammar's own. */
+function read(g: Grammar, line: string): string {
+  return g
+    .scopesOfLine(line, START)
+    .tokens.map((t) => `${t.start}${t.scopes.slice(1).map((s) => ` ${s}`).join("")}`)
+    .join(", ");
+}
+
+/** What `work` throws. */
+function thrownBy(work: () => void): string {
+  try {
+    work();
+    return "nothing";
+  } catch (e) {
+    return e instanceof JsonError ? "JsonError" : `another: ${e}`;
+  }
+}
+
+const SELF = `{ "patterns": [{ "include": "$self" }] }`;
+
+describe("a line is cut short", () => {
+  it("whose capture finds the same text again by its own rules", () => {
+    const g = grammarOf(`{ "match": "(a+)", "name": "x", "captures": { "1": ${SELF} } }`);
+    // The stack of the thread has an end however many steps a line may take.
+    g.steps = 1_000_000_000;
+    const line = g.tokenizeLine("aaa", START);
+    expect(line.isCutShort).toBe(true);
+    expect(line.state).toBe(START);
+    expect(line.tokens[0]).toBe(0);
+    // Where each is in less text there is an end.
+    const parts = grammarOf(
+      `{ "match": "\\\\((.*)\\\\)", "name": "p", "captures": { "1": ${SELF} } }`,
+    );
+    expect(read(parts, "((b))")).toBe("0 p, 1 p p, 2 p p, 3 p p, 4 p");
+    expect(parts.tokenizeLine(`${"(".repeat(150)}${")".repeat(150)}`, START).isCutShort).toBe(
+      false,
+    );
+  });
+
+  it("whose captures are read with rules on a deep stack", () => {
+    const g = grammarOf(
+      `{ "include": "#p" }, { "match": "(b) ", "captures": { "1": { "begin": "b", "end": "$", "patterns": [] } } }`,
+      `, "repository": { "p": { "begin": "\\\\(", "end": "\\\\)", "patterns": [{ "include": "$self" }] } }`,
+    );
+    const deep = g.tokenizeLine("(".repeat(10_000), START);
+    g.steps = 1_000_000;
+    expect(g.tokenizeLine("b ".repeat(2000), START).isCutShort).toBe(false);
+    expect(g.tokenizeLine("b ".repeat(2000), deep.state).isCutShort).toBe(true);
+  });
+
+  it("that begins hundreds of rules at each place", () => {
+    const g = grammarOf(
+      `{ "include": "#r0" }`,
+      repository(
+        900,
+        (i) => `{ "begin": "(?=a)", "end": "(?!a)", "patterns": [{ "include": "#r${i + 1}" }] }`,
+        `{ "match": "b" }`,
+      ),
+    );
+    // Making the scanners of all rules is part of it.
+    g.steps = 80_000;
+    expect(g.tokenizeLine("a", START).isCutShort).toBe(true);
+    g.steps = 200_000;
+    expect(g.tokenizeLine("a", START).isCutShort).toBe(false);
+  });
+
+  it("whose scopes are asked by many selectors", () => {
+    const g = grammarOf(
+      `{ "begin": "\\\\(", "end": "\\\\)", "name": "p", "patterns": [{ "include": "$self" }] }`,
+      `, "injections": { "(${"x -q | ".repeat(300)}q)": { "patterns": [{ "match": "z" }] } }`,
+    );
+    g.steps = 1_000_000;
+    expect(g.tokenizeLine("(".repeat(100), START).isCutShort).toBe(false);
+    expect(g.tokenizeLine("(".repeat(1000), START).isCutShort).toBe(true);
+  });
+
+  it("that is searched to its end again and again", () => {
+    const more: string[] = [];
+    for (let i = 0; i < 50; i++) {
+      more.push(`"L:a - x${i}": { "patterns": [{ "match": "\\\\G${i}|Q" }] }`);
+    }
+    const g = grammarOf(`{ "begin": "a", "end": "" }`, `, "injections": { ${more.join(", ")} }`);
+    g.steps = 1_000_000;
+    expect(g.tokenizeLine("a".repeat(500), START).isCutShort).toBe(false);
+    expect(g.tokenizeLine("a".repeat(4000), START).isCutShort).toBe(true);
+  });
+
+  it("for which a thousand patterns are asked at each place", () => {
+    const all: string[] = [];
+    for (let i = 0; i < 1000; i++) {
+      all.push(`{ "match": "a${i}!" }`);
+    }
+    const g = grammarOf(all.join(", "));
+    g.steps = 60_000;
+    expect(g.tokenizeLine("a".repeat(100), START).isCutShort).toBe(false);
+    expect(g.tokenizeLine("a".repeat(4000), START).isCutShort).toBe(true);
+  });
+
+  it("that needs too many scanners with all of the patterns in them", () => {
+    const all: string[] = [];
+    let line = "";
+    for (let i = 0; i < 300; i++) {
+      const c = String.fromCodePoint(0x4e00 + i);
+      line += c;
+      all.push(`{ "begin": "${c}", "end": "z", "patterns": [{ "include": "$self" }] }`);
+    }
+    const g = grammarOf(all.join(", "));
+    g.steps = 500_000;
+    expect(g.tokenizeLine(line, START).isCutShort).toBe(true);
+    // What was made stays, so that it is read in the end.
+    let times = 1;
+    while (g.tokenizeLine(line, START).isCutShort && times < 20) {
+      times++;
+    }
+    expect(times < 10).toBe(true);
+  });
+});
+
+describe("a line is read to its end", () => {
+  it("whose captures need what only the text before them has", () => {
+    const all: string[] = [];
+    for (let i = 0; i < 26; i++) {
+      all.push(`{ "match": "a?${String.fromCharCode(65 + i)}" }`);
+    }
+    const g = grammarOf(
+      `{ "match": "(a) ", "captures": { "1": { "patterns": [${all.join(", ")}] } } }`,
+    );
+    g.steps = 200_000;
+    expect(g.tokenizeLine(`ABCDEFGHIJKLMNOPQRSTUVWXYZ${"a ".repeat(2000)}`, START).isCutShort).toBe(
+      false,
+    );
+  });
+
+  it("with sets of rules that are in themselves, or in each other many times", () => {
+    const ring = grammarOf(
+      `{ "include": "$self" }, { "include": "#r0" }, { "match": "x", "name": "x" }`,
+      `, "repository": { "r0": { "patterns": [{ "include": "#r1" }] },
+        "r1": { "patterns": [{ "include": "#r0" }, { "match": "y", "name": "y" }] } }`,
+    );
+    expect(read(ring, "xyz")).toBe("0 x, 1 y, 2");
+    const often = grammarOf(
+      `{ "include": "#r0" }`,
+      repository(
+        30,
+        (i) => `{ "patterns": [{ "include": "#r${i + 1}" }, { "include": "#r${i + 1}" }] }`,
+        `{ "match": "x", "name": "x" }`,
+      ),
+    );
+    expect(read(often, "xy")).toBe("0 x, 1");
+    const chain = grammarOf(
+      `{ "include": "#r0" }`,
+      repository(
+        20_000,
+        (i) => `{ "patterns": [{ "include": "#r${i + 1}" }] }`,
+        `{ "match": "x", "name": "x" }`,
+      ),
+    );
+    expect(read(chain, "xy")).toBe("0 x, 1");
+  });
+});
+
+describe("the texts of groups", () => {
+  it("make no name and no pattern longer than it may be", () => {
+    const g = grammarOf(`{ "match": "(a+)!", "name": "${"$1".repeat(2000)}" },
+       { "begin": "(b+)", "end": "${"\\\\1".repeat(2000)}" }`);
+    const name = g.scopesOfLine(`${"a".repeat(300)}!`, START).tokens[0].scopes[1];
+    expect(name.length).toBe(10_200);
+    expect(g.tokenizeLine("b".repeat(300), START).isCutShort).toBe(false);
+    expect(g.errors.join()).toBe("");
+  });
+});
+
+describe("what a grammar keeps", () => {
+  it("has an end, after which each line is cut short", () => {
+    const g = grammarOf(`{ "match": ".+", "name": "$0" }`);
+    const text = "x".repeat(19_000);
+    // A new name for each line: a hundred million letters are the most.
+    let read = 0;
+    while (read < 6000 && !g.tokenizeLine(`${read}${text}`, START).isCutShort) {
+      read++;
+    }
+    expect(read > 5000).toBe(true);
+    expect(read < 6000).toBe(true);
+    expect(grammarOf(`{ "match": "x", "name": "x" }`).tokenizeLine("x", START).isCutShort).toBe(
+      false,
+    );
+  });
+});
+
+describe("captures", () => {
+  it("of groups that no pattern has are left out", () => {
+    const odd = [`"-1"`, `"01"`, `"1a"`, `"5001"`, `"99999999999"`, `"x"`, `""`].map(
+      (n) => `${n}: { "name": "odd" }`,
+    );
+    const g = grammarOf(
+      `{ "match": "(a)", "captures": { "1": { "name": "one" }, ${odd.join(", ")} } }`,
+    );
+    expect(read(g, "ba")).toBe("0, 1 one");
+    // A list with a place for each of so many groups, a few hundred times, would be too much.
+    const all: string[] = [];
+    for (let i = 0; i < 250; i++) {
+      all.push(`{ "match": "${i}", "captures": { "99999": { "name": "x" } } }`);
+    }
+    expect(read(grammarOf(all.join(", ")), "7")).toBe("0");
+  });
+});
+
+describe("an injection", () => {
+  it("that is itself a rule with a begin has that looked for, not its end", () => {
+    const g = grammarOf(
+      `{ "match": "x", "name": "x" }`,
+      `, "injections": { "L:a - q": { "begin": "<", "end": ">", "name": "q", "patterns": [{ "match": "y", "name": "y" }] } }`,
+    );
+    expect(read(g, "x>y<y>")).toBe("0 x, 1, 3 q, 4 q y, 5 q");
+  });
+
+  it("whose selector is too deep in itself is left out, and that is said", () => {
+    for (const [before, after] of [
+      ["(", ")"],
+      ["- ", ""],
+    ]) {
+      const of = (deep: i64): Grammar => grammarOf(
+        "",
+        `, "injections": { "${before.repeat(deep)}a${after.repeat(deep)}": { "patterns": [{ "match": "x", "name": "x" }] } }`,
+      );
+      expect(read(of(400), "x")).toBe("0 x");
+      expect(of(400).errors.length).toBe(0);
+      expect(read(of(1001), "x")).toBe("0");
+      expect(of(1001).errors.join().endsWith(": the selector can't be read")).toBe(true);
+    }
+  });
+
+  it("applies by the outermost scope however deep the text is", () => {
+    const g = grammarOf(
+      `{ "begin": "\\\\(", "end": "\\\\)", "name": "p", "patterns": [{ "include": "$self" }] }`,
+      `, "injections": { "L:a": { "patterns": [{ "match": "x", "name": "x" }] } }`,
+    );
+    const { tokens } = g.scopesOfLine(`${"(".repeat(800)}x`, START);
+    expect(tokens[800].scopes[801]).toBe("x");
+  });
+});
+
+describe("a file is refused, once,", () => {
+  /** What a Registry with the file `b` of these contents throws the first time, and the second. */
+  function twice(b: string): string {
+    let asked = 0;
+    const registry = new Registry((scope) => {
+      asked++;
+      return scope === "b" ? b : null;
+    });
+    const first = thrownBy(() => {
+      const _ = registry.grammar("b");
+    });
+    const second = thrownBy(() => {
+      if (registry.grammar("b") !== null) {
+        throw new Error("there is one");
+      }
+    });
+    return `${first}, ${second}, asked ${asked}`;
+  }
+
+  it("that is no JSON, and no property list", () => {
+    expect(twice("{ nothing")).toBe("JsonError, nothing, asked 1");
+    expect(twice(`<plist>${"<array>".repeat(100_000)}`)).toBe("JsonError, nothing, asked 1");
+  });
+
+  it("and one that includes it does without, and says so", () => {
+    const files = new Map([
+      [
+        "a",
+        `{ "scopeName": "a", "patterns": [{ "include": "b" }, { "match": "x", "name": "x" }] }`,
+      ],
+      ["b", "{ nothing"],
+    ]);
+    const g = new Registry((scope) => files.get(scope) ?? null).grammar("a");
+    expect(g === null ? "none" : read(g, "yx")).toBe("0, 1 x");
+    expect(g?.errors.length ?? 0).toBe(1);
+    expect(g?.errors.join().startsWith("b: ")).toBe(true);
+  });
+});
+
+describe("a grammar", () => {
+  it("has no rules after the first twenty million numbers of them, and says so", () => {
+    const all: string[] = [];
+    for (let i = 0; i < 4100; i++) {
+      all.push(`{ "match": "a${i}", "name": "a", "captures": { "5000": {} } }`);
+    }
+    const g = grammarOf(`{ "match": "b", "name": "b" }, ${all.join(", ")}`);
+    g.steps = 100_000_000;
+    expect(read(g, "b")).toBe("0 b");
+    expect(g.errors.join()).toBe("the rules have too much in them");
+  });
+});
+
+describe("a property list", () => {
+  it("has no character where an entity names none", () => {
+    const text = `<plist><dict><key>scopeName</key><string>a</string><key>patterns</key><array><dict>
+      <key>match</key><string>&#120;</string><key>name</key><string>n&#99999999;&#xffffffff;&#-5;</string>
+      </dict></array></dict></plist>`;
+    const g = new Registry((_) => text).grammar("a");
+    expect(g === null ? "none" : read(g, "x")).toBe("0 n&#99999999;&#xffffffff;&#-5;");
+  });
+});
+
+describe("a saved state", () => {
+  it("that is damaged is START, or some state that lines can go on from", () => {
+    const g = grammarOf(
+      `{ "begin": "(a)", "while": "\\\\1", "name": "w" }, { "begin": "(b)", "end": "\\\\1", "name": "e" },
+       { "begin": "c", "end": "d", "name": "f" }`,
+    );
+    for (const line of ["a", "b"]) {
+      const saved = g.save(g.tokenizeLine(line, START).state);
+      expect(g.tokenizeLine(line, g.restore(saved)).isCutShort).toBe(false);
+      for (let i: i64 = 0; i < saved.numbers.length; i++) {
+        for (const other of [-1, 0, 1, 2, 3, 4, 5, 100]) {
+          const numbers = [...saved.numbers];
+          numbers[i] = other as i32;
+          const state: State = g.restore({ scope: saved.scope, numbers, words: saved.words });
+          expect(g.tokenizeLine("dd", state).tokens[0]).toBe(0);
+        }
+      }
+    }
+  });
+
+  it("of a name with thousands of scopes is written and read", () => {
+    const g = grammarOf(`{ "begin": "a", "end": "b", "name": "${"n ".repeat(30_000)}n" }`);
+    const { state } = g.tokenizeLine("a", START);
+    expect(g.restore(g.save(state))).toBe(state);
+  });
+});

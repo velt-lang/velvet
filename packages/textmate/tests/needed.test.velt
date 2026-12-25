@@ -1,0 +1,164 @@
+// textmate: a grammar makes what a line needs, and no more: rules when they are first on, and files when something leads into them.
+
+import { describe, expect, it } from "velt/test";
+import { Grammar, Registry, START } from "../src/lib";
+
+/** One language in a block of its own: `<n … >`, whose text `source.n` reads. */
+function block(n: i64): string {
+  return `{ "begin": "<${n} ", "end": ">", "name": "in${n}", "patterns": [{ "include": "source.${n}" }] }`;
+}
+
+/** The files of a grammar `a` with so many others in it. */
+function filesOf(count: i64): Map<string, string> {
+  const blocks: string[] = [];
+  const files = new Map<string, string>();
+  for (let n: i64 = 0; n < count; n++) {
+    blocks.push(block(n));
+    const words: string[] = [];
+    for (let i = 0; i < 20; i++) {
+      words.push(`{ "match": "w${i}", "name": "word${i}.${n}" }`);
+    }
+    files.set(
+      `source.${n}`,
+      `{ "scopeName": "source.${n}", "patterns": [${words.join(", ")}, { "begin": "\\\\(", "end": "\\\\)", "name": "round${n}",
+        "patterns": [{ "include": "$self" }] }] }`,
+    );
+  }
+  files.set(
+    "a",
+    `{ "scopeName": "a", "patterns": [${blocks.join(", ")}, { "match": "x", "name": "x" }] }`,
+  );
+  return files;
+}
+
+function grammarOf(files: Map<string, string>): Grammar {
+  const g = new Registry((scope) => files.get(scope) ?? null).grammar("a");
+  if (g === null) {
+    throw new Error("no grammar");
+  }
+  return g;
+}
+
+/** How many turns `line` takes where there is time for one thing in each. */
+function turnsOf(g: Grammar, line: string): i64 {
+  g.until = 0.0;
+  let turns: i64 = 1;
+  while (turns < 10_000) {
+    const _ = g.tokenizeLine(line, START);
+    if (!g.isLate) {
+      break;
+    }
+    turns++;
+  }
+  g.until = Infinity;
+  return turns;
+}
+
+function read(g: Grammar, line: string): string {
+  return g
+    .scopesOfLine(line, START)
+    .tokens.map((t) => `${t.start} ${t.scopes.slice(1).join(" ")}`)
+    .join(", ");
+}
+
+describe("a grammar with many others in it", () => {
+  it("reads and makes none of them before a line leads there", () => {
+    // Its own 71 patterns, one in each turn.
+    const g = grammarOf(filesOf(70));
+    expect(turnsOf(g, "x")).toBe(71);
+    // The end of the block; the file; its 21 patterns.
+    expect(turnsOf(g, "<3 w5")).toBe(23);
+    expect(turnsOf(g, "<3 w6")).toBe(1);
+    // Only the end of the round is new.
+    expect(turnsOf(g, "<3 (w6")).toBe(1);
+    expect(read(g, "<3 (w6)> w6x")).toBe(
+      "0 in3, 3 in3 round3, 4 in3 round3 word6.3, 6 in3 round3, 7 in3, 8 , 11 x",
+    );
+  });
+
+  it("tells of a damaged one when a line leads there", () => {
+    const files = filesOf(3);
+    files.set("source.1", "[");
+    const g = grammarOf(files);
+    expect(read(g, "<0 w1> x")).toBe("0 in0, 3 in0 word1.0, 5 in0, 6 , 7 x");
+    expect(g.refusedFiles.length).toBe(0);
+    expect(read(g, "<1 w1> x")).toBe("0 in1, 3 in1, 5 in1, 6 , 7 x");
+    expect(g.refusedFiles.length).toBe(1);
+    expect(g.refusedFiles[0].startsWith("source.1: ")).toBe(true);
+  });
+
+  it("has the same states whatever was read before", () => {
+    const [one, other] = [grammarOf(filesOf(9)), grammarOf(filesOf(9))];
+    // Each meets the languages in another order, and so its rules.
+    for (const n of [1, 2, 3, 4]) {
+      const _ = one.tokenizeLine(`<${n} (w1`, START);
+      const _2 = other.tokenizeLine(`<${7 - n} (w1`, START);
+    }
+    for (const n of [1, 3, 5, 6, 8]) {
+      const line = `<${n} ((w1`;
+      const state = other.restore(one.save(one.tokenizeLine(line, START).state));
+      expect(state).toBe(other.tokenizeLine(line, START).state);
+      const after = other.scopesOfLine("w2)", state).tokens;
+      expect(after.map((t) => t.scopes.slice(1).join(" ")).join()).toBe(
+        `in${n} round${n} round${n} word2.${n},in${n} round${n} round${n}`,
+      );
+    }
+  });
+});
+
+describe("a damaged file", () => {
+  it("counts as something, whether it was met before or not", () => {
+    const files = new Map([
+      ["a", `{ "scopeName": "a", "patterns": [
+        { "begin": "x", "end": "y", "patterns": [{ "include": "bad" }] }, { "include": "#later" }],
+        "repository": { "later": { "begin": "<", "end": ">", "patterns": [{ "match": "q" }, { "include": "#inner" }] },
+          "inner": { "begin": "i", "end": "j", "name": "inner", "patterns": [{ "include": "bad" }] } } }`],
+      ["bad", "{ nothing"],
+    ]);
+    const [fresh, met] = [grammarOf(files), grammarOf(files)];
+    expect(read(met, "x here y").startsWith("0 ")).toBe(true);
+    expect(met.refusedFiles.length).toBe(1);
+    expect(read(met, "< i a >")).toBe(read(fresh, "< i a >"));
+    expect(read(fresh, "< i a >").includes("inner")).toBe(true);
+  });
+});
+
+describe("names inside a rule", () => {
+  it("count for what stands in it, whichever way that was come to", () => {
+    // `y` stands outside, so its `x` is the grammar's, also where the rule with an `x` of its own leads there first.
+    const text = `{ "scopeName": "a", "patterns": [
+      { "patterns": [{ "include": "#y" }, { "include": "#x" }], "repository": { "x": { "match": "x", "name": "inner" } } }],
+      "repository": { "x": { "match": "x", "name": "outer" },
+        "y": { "begin": "<", "end": ">", "name": "y", "patterns": [{ "include": "#x" }] } } }`;
+    expect(read(grammarOf(new Map([["a", text]])), "x<x>")).toBe("0 inner, 1 y, 2 y outer, 3 y");
+  });
+});
+
+describe("a rule of which nothing is left", () => {
+  const files = (inside: string): Map<string, string> => new Map([
+    [
+      "a",
+      `{ "scopeName": "a", "patterns": [{ "begin": "<", "end": ">", "name": "b", "patterns": [${inside}] }, { "match": "<", "name": "m" }],
+      "repository": { "empty": { "patterns": [{ "include": "#none" }, { "include": "#empty2" }] },
+        "empty2": { "patterns": [{ "include": "none" }] }, "ring": { "patterns": [{ "include": "#ring2" }] },
+        "ring2": { "patterns": [{ "include": "#none" }, { "include": "#ring" }] }, "good": { "match": "x" } } }`,
+    ],
+  ]);
+
+  it("isn't looked for", () => {
+    for (const inside of [
+      `{ "include": "#none" }`,
+      `{ "include": "#empty" }, { "include": "#empty2" }`,
+    ]) {
+      expect(read(grammarOf(files(inside)), "<")).toBe("0 m");
+    }
+    for (const inside of [
+      ``,
+      `{ "include": "#ring" }`,
+      `{ "include": "#empty" }, { "include": "#good" }`,
+      `{ "include": "$self" }`,
+    ]) {
+      expect(read(grammarOf(files(inside)), "<")).toBe("0 b");
+    }
+  });
+});
