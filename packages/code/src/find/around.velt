@@ -1,0 +1,112 @@
+// code (internal): `Around`, what is marked because of where the caret is: the bracket there with its other one, and the places in
+// view with the same word, or with what is selected.
+
+import { fade, Later } from "velvet-core";
+import { fromOf, isEmpty, toOf } from "../edit/cursors";
+import { pairAt } from "../edit/brackets";
+import { Pairs } from "../edit/pairs";
+import { nameAt } from "../edit/words";
+import { Marks } from "../view/marks";
+import { EditorView } from "../view/view";
+import { Query } from "./query";
+
+/** So long (s) the caret has to rest before words are looked for, as in VS Code. */
+const REST: f64 = 0.25;
+/** So many lines beyond what is in view are looked through, each way: for a little scrolling. */
+const BESIDE: i64 = 100;
+/** What is longer isn't looked for. */
+const LONG: i64 = 200;
+
+export class Around {
+  readonly #view: EditorView;
+  readonly #pairs: Pairs;
+  readonly #later: Later;
+  readonly brackets: Marks;
+  readonly words: Marks;
+  readonly #stops: (() => void)[] = [];
+  #waits: i64 = 0;
+
+  constructor(view: EditorView, pairs: Pairs, later: Later) {
+    this.#view = view;
+    this.#pairs = pairs;
+    this.#later = later;
+    const { bracket, text } = view.colors;
+    this.brackets = new Marks({ fill: fade(bracket, 0.15), border: bracket }, 5);
+    this.words = new Marks({ fill: fade(text, 0.16) }, 1);
+    this.#stops.push(
+      view.addMarks(this.brackets),
+      view.addMarks(this.words),
+      view.session.onCursors(() => this.#moved()),
+    );
+  }
+
+  end(): void {
+    this.#later.cancel(this.#waits);
+    for (const stop of this.#stops) {
+      stop();
+    }
+  }
+
+  /** The colours are others now. */
+  paint(): void {
+    const { bracket, text } = this.#view.colors;
+    this.brackets.look = { fill: fade(bracket, 0.15), border: bracket };
+    this.words.look = { fill: fade(text, 0.16) };
+  }
+
+  #moved(): void {
+    const { document, cursors } = this.#view.session;
+    const { first } = cursors;
+    const pair =
+      isEmpty(first) ? pairAt(document, this.#pairs.config, first.head, this.#pairs.inside) : null;
+    if (pair === null) {
+      this.brackets.put([], []);
+    } else {
+      this.brackets.put([pair.open, pair.close], [pair.open + 1, pair.close + 1]);
+    }
+    // Those there were go when the caret left them, and stay while it moves inside one.
+    const i = this.words.firstAt(first.head);
+    if (i >= this.words.count || this.words.from(i) > first.head || !isEmpty(first)) {
+      this.words.put([], []);
+    }
+    const later = this.#later;
+    later.cancel(this.#waits);
+    this.#waits = later.after(REST, () => this.look());
+  }
+
+  /** Looks for the word at the caret, or for what is selected, near what is in view. */
+  look(): void {
+    const view = this.#view;
+    const { document, cursors, separators } = view.session;
+    const { first, single } = cursors;
+    let [from, to]: i64[] = [fromOf(first), toOf(first)];
+    const selected = from < to;
+    if (!selected) {
+      const { line, column } = document.positionAt(from);
+      const name = nameAt(document.line(line), column, separators);
+      if (name === null) {
+        this.words.put([], []);
+        return;
+      }
+      [from, to] = [from - column + name.from, from - column + name.to];
+    }
+    const text = to - from > LONG || !single ? "" : document.slice(from, to);
+    if (text.trim() === "" || text.includes("\n")) {
+      this.words.put([], []);
+      return;
+    }
+    const { heights, scrolled, page } = view;
+    const top = heights.lineAt(scrolled);
+    const start = document.startOf(top > BESIDE ? top - BESIDE : 0);
+    const end = document.startOf(top + page + BESIDE);
+    const found = new Query(text, { matchCase: true, wholeWord: !selected }).all(
+      document,
+      start,
+      end,
+    );
+    // (One alone says nothing.)
+    const some = found.from.length > 1;
+    this.words.put(some ? found.from : [], some ? found.to : []);
+    view.stir();
+  }
+}
