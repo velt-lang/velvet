@@ -46,7 +46,7 @@ __attribute__((unused)) static void start_xvfb(void) {
   char fd[12], name[16] = ":";
   if (pipe(number)) exit(1);
   snprintf(fd, sizeof fd, "%d", number[1]);
-  start_server((char *[]){"Xvfb", "-displayfd", fd, "-screen", "0", "800x600x24", "-nolisten", "tcp", NULL}, number[1]);
+  start_server((char *[]){"Xvfb", "-displayfd", fd, "-screen", "0", "800x600x24", "-noreset", "-nolisten", "tcp", NULL}, number[1]);
   close(number[1]);
   // It writes its number once it takes programs in, and closes the pipe if it can't. The line's end comes by itself: who
   // reads once may get a part of the number, which is another server's.
