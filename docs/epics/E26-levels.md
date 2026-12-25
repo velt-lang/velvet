@@ -177,11 +177,13 @@ const level = await openLevel("levels/garden", { game: yard, kinds: [DOOR, OAK, 
   memory of the card before a cell came and after it went, for each kind of ours.
 - **While one edits,** `change: (door: Door, thing) => bool` in the options takes other values or another place; without it, or when it
   gives false, the thing is made anew.
-- **A `many` lets some come and go** if it says `swap: (forest, gone, come, numbers) => bool`. Each of its things has a number as long as
-  it stands, at first its place in the lists of `make`. `gone` are the numbers that are free now, and the i-th of `come` gets
-  `numbers[i]`, free ones first; nobody else's changes. After it `goOn` is called again until it is through. Without `swap`, when it is
-  false, or when more than half is other, all are made anew; so they are when it throws, and that is told once. A kind that `asks` for
-  others is still made anew when these are other.
+- **A `many` lets some come and go** if it says `swap: (forest, gone, come, numbers) => bool`. Each of its things has a number as
+  long as it stands, at first its place in the lists of `make`. `gone` are the numbers that are free now, and the i-th of `come`
+  gets `numbers[i]`, free ones first; nobody else's changes. After it `goOn` is called again until it is through. Without `swap`,
+  when it is false, when more than half is other, or when three of four numbers would have nobody (they never get fewer by
+  themselves), all are made anew; so they are when it throws, and that is told once. A kind that `asks` for others is still made
+  anew when these are other. What can't say what it `needs` is left out, as when a level is opened; as long as it is there, each
+  change that would bring it makes all anew.
 - **The order of a `many` is a level's that was just made,** lines first as they stand and then what is sown. With `swap` it isn't kept
   while one edits, so nothing in the game may hang on it.
 - **A kind that throws** ends with its own thing: that is told with file, line and id, left out, and let go if `make` was through.
