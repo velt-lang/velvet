@@ -1,0 +1,95 @@
+// bench/height_parts (a throwaway): what each part of the depth from heights costs the card. All trials take turns, a
+// picture each, so that a card that changes its clock is as fast for one as for the other. 2880 by 1800. From the root:
+//   scripts/limit.pl 400 velt run --release --backend cranelift packages/scene3d/bench/height_parts.velt
+
+import {
+  Format,
+  generateMips,
+  takeGpuTimes,
+  Texture,
+  TextureUse,
+  timeGpu,
+  waitForGpu,
+} from "velvet-gpu";
+import { Camera, Geometry, Light, Material, Renderer, vec3, World } from "../src/lib";
+import { TRIALS } from "../src/height_trial";
+
+const ROUNDS = Number(process.env.ROUNDS ?? "40");
+const SIZE: i64 = 1024;
+const target = Texture.create(2880, 1800, Format.Bgra8, TextureUse.Target);
+const HERE = vec3(0.0, 0.0, 0.0);
+
+/** Bumps of waves over each other, with their height in the alpha. */
+function waves(): Texture {
+  const use = TextureUse.Sampled | TextureUse.Target;
+  const [width, height] = [SIZE as i32, SIZE as i32];
+  const t = Texture.make({ width, height, format: Format.Rgba8, use, mips: 0 });
+  const pixels: u8[] = [];
+  const part = (x: f64): u8 => Math.round((x * 0.5 + 0.5) * 255.0) as u8;
+  for (let y: i64 = 0; y < SIZE; y++) {
+    for (let x: i64 = 0; x < SIZE; x++) {
+      const [a, b] = [(x as f64) / 1024.0 * 100.53, (y as f64) / 1024.0 * 75.4];
+      const n = vec3(-Math.cos(a) * 0.5, Math.cos(b) * 0.5, 1.0).normalized();
+      pixels.push(part(n.x), part(n.y), part(n.z), part((Math.sin(a) + Math.sin(b)) * 0.5));
+    }
+  }
+  t.write(0, 0, width, height, pixels);
+  generateMips(t);
+  return t;
+}
+
+const normalMap = waves();
+const GEOMETRY = new Geometry({
+  positions: [-200.0, 200.0, 0.0, -200.0, -200.0, 0.0, 200.0, -200.0, 0.0, 200.0, 200.0, 0.0],
+  uvs: [0.0, 0.0, 0.0, 400.0, 400.0, 400.0, 400.0, 0.0],
+  indices: [0, 1, 2, 0, 2, 3],
+});
+
+/** `trial` -1: bumps alone. */
+function wall(trial: i64): World {
+  const world = new World();
+  const heightMap = trial < 0 ? undefined : normalMap;
+  const material = new Material({ normalMap, heightMap, heightScale: 0.05, roughness: 0.8 });
+  material.trial = trial < 0 ? 0 : trial;
+  world.add({ geometry: GEOMETRY, material });
+  world.add({ light: Light.sun(), position: vec3(1.0, 2.0, 2.0), lookAt: HERE });
+  return world;
+}
+
+const cameras: [string, Camera][] = [
+  ["straight on", new Camera({ position: vec3(0.0, 0.0, 2.0), lookAt: HERE })],
+  ["flat angle", new Camera({ position: vec3(0.0, -4.0, 1.07), lookAt: HERE, fov: 0.45 })],
+  ["far off", new Camera({ position: vec3(0.0, -60.0, 60.0), lookAt: HERE })],
+];
+const names = ["bumps alone", ...TRIALS];
+const worlds = names.map((_, i) => wall((i as i64) - 1));
+timeGpu(true);
+for (const samples of [4, 1] as i32[]) {
+  const renderer = new Renderer({ samples });
+  for (const [where, camera] of cameras) {
+    const times: f64[][] = names.map((_) => [] as f64[]);
+    for (let round = -1; round < ROUNDS; round++) {
+      for (const [i, world] of worlds.entries()) {
+        renderer.render(world, camera, target);
+        waitForGpu();
+        let sum = 0.0;
+        for (const t of takeGpuTimes()) {
+          sum += t.name === "scene3d/world" ? t.ms : 0.0;
+        }
+        // (The first picture of each makes its shader.)
+        if (round >= 0) {
+          times[i].push(sum);
+        }
+      }
+    }
+    console.log(`${samples} sample(s), ${where}: best, median, ms; over the bumps alone`);
+    const sorted = times.map((t) => t.toSorted((a, b) => a - b));
+    const middle = (i: i64) => sorted[i][Math.floor(sorted[i].length / 2.0) as i64];
+    for (const [i, name] of names.entries()) {
+      const [best, half] = [sorted[i][0], middle(i as i64)];
+      const more = `+${(best - sorted[0][0]).toFixed(2)} +${(half - middle(0)).toFixed(2)}`;
+      console.log(`  ${name.padEnd(44)} ${best.toFixed(2)} ${half.toFixed(2)}   ${more}`);
+    }
+  }
+}
+timeGpu(false);
