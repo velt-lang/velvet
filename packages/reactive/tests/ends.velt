@@ -4,14 +4,20 @@ import {
   computed,
   effect,
   flush,
+  inject,
+  injectable,
   liveNodes,
   onCleanup,
   onError,
   onSchedule,
   ownScope,
+  provide,
+  reporter,
+  Scope,
   scope,
   signal,
 } from "../src/lib";
+import { nodeNumbers } from "../src/graph";
 import { describe, expect, it } from "velt/test";
 
 describe("order", () => {
@@ -454,5 +460,119 @@ describe("what is made where the owner has ended already", () => {
     expect(own.active).toBe(true);
     outer.dispose();
     expect(own.active).toBe(false);
+  });
+});
+
+describe("what goes on in an owner that has ended", () => {
+  const key = injectable<i64>("a number");
+
+  /** In `inner`, once `ends` has run there: what is provided; and an error is told. */
+  const after = (inner: Scope, ends: () => void): string => {
+    const said: string[] = [];
+    inner.run(() => {
+      ends();
+      // (Numbers that are free are given to these.)
+      for (let i = 0; i < 4; i++) {
+        const _ = scope();
+      }
+      scope().run(() => {
+        said.push(`${inject(key, 7)}`);
+        reporter()(new Error("told later"));
+      });
+    });
+    return said.join();
+  };
+
+  it("finds who is around it and lives on, what they provide and their onError", () => {
+    const live = liveNodes();
+    const heard: string[] = [];
+    const top = scope();
+    const [middle, inner] = top.run(() => {
+      provide(key, 3);
+      onError((e) => {
+        heard.push(e.message);
+      });
+      const middle = scope();
+      return [middle, middle.run(() => scope())];
+    });
+    expect(after(inner, () => inner.dispose())).toBe("3");
+    expect(heard.join()).toBe("told later");
+    const next = middle.run(() => scope());
+    // First itself, then the one around it: who is around both is there still.
+    expect(
+      after(next, () => {
+        next.dispose();
+        middle.dispose();
+      }),
+    ).toBe("3");
+    expect(heard.join()).toBe("told later,told later");
+    top.dispose();
+    expect(liveNodes()).toBe(live);
+  });
+
+  it("comes to an end when all around it have ended, with something provided in it or not", () => {
+    const live = liveNodes();
+    for (const provides of [false, true]) {
+      const top = scope();
+      const inner = top.run(() => scope().run(() => scope()));
+      let got: i64 = 0;
+      inner.run(() => {
+        if (provides) {
+          provide(key, 1);
+          provide(key, 2);
+        }
+        top.dispose();
+        scope().run(() => {
+          got = inject(key, 7);
+        });
+      });
+      expect(got).toBe(7);
+    }
+    expect(liveNodes()).toBe(live);
+  });
+
+  it("gives all numbers back at its end, also when something throws on the way", () => {
+    const once = (throws: bool): void => {
+      const top = scope();
+      const middle = top.run(() => {
+        provide(key, 1);
+        return scope();
+      });
+      const inner = middle.run(() => scope());
+      try {
+        inner.run(() => {
+          provide(key, 2);
+          inner.dispose();
+          const _ = scope();
+          middle.dispose();
+          scope().run(() => {
+            onCleanup(() => {
+              if (throws) {
+                throw new Error("a cleanup");
+              }
+            });
+            if (throws) {
+              throw new Error("a handler");
+            }
+          });
+          top.dispose();
+        });
+      } catch (e) {
+        expect((e as Error).message).toBe("a handler");
+      }
+      try {
+        flush();
+      } catch (e) {
+        expect((e as Error).message).toBe("a cleanup");
+      }
+      top.dispose();
+    };
+    once(false);
+    once(true);
+    const [live, numbers] = [liveNodes(), nodeNumbers()];
+    for (let i = 0; i < 100; i++) {
+      once(i % 2 === 0);
+    }
+    expect(`${liveNodes()} ${nodeNumbers()}`).toBe(`${live} ${numbers}`);
   });
 });
