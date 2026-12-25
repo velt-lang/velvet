@@ -9,8 +9,9 @@
 #include "../functions.h"
 #include "../wgsl.h"
 
-// WebGPU's default limits, which wgpu.c asks for on every GPU.
-enum { MOST_SIDE = 8192, MOST_LAYERS = 256, MOST_BUFFER = 268435456, MOST_GROUPS = 4, MOST_COLORS = 8, MOST_STORAGE = 8 };
+// WebGPU's default limits, but for the textures of a shader: wgpu.c asks for more of those where there are more, as here.
+enum { MOST_SIDE = 8192, MOST_LAYERS = 256, MOST_BUFFER = 268435456, MOST_GROUPS = 4, MOST_COLORS = 8, MOST_STORAGE = 8,
+       MOST_TEXTURES = 64, LEAST_TEXTURES = 16 };
 enum { MOST_CALLS = 1 << 20 }; // bytes of calls kept for who asks
 
 typedef struct { _Atomic int32_t refs; WGPUDevice device; } head; // every object's first member
@@ -25,6 +26,7 @@ struct WGPUDeviceImpl {
   WGPUDeviceLostCallbackInfo on_lost;
   WGPUUncapturedErrorCallbackInfo on_error;
   WGPUQueue queue;
+  uint32_t textures; // that a shader may have
   WGPUBuffer mapping; // those asked for, in a list: `DevicePoll` answers
 };
 struct WGPUBufferImpl {
@@ -65,7 +67,7 @@ struct WGPUBindGroupImpl {
   head h;
   slots *slots;
   int32_t group, count;
-  struct { WGPUBuffer buffer; WGPUTextureView view; } holds[16]; // as wgpu does, until it is released
+  struct { WGPUBuffer buffer; WGPUTextureView view; } holds[MOST_BINDINGS]; // as wgpu does, until it is released
 };
 struct WGPUCommandEncoderImpl {
   head h;

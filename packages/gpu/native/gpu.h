@@ -108,6 +108,7 @@ const char *vgpu_error(void);        // the last failure, "" when none; valid un
 int64_t vgpu_error_count(void);      // validation errors so far: 0 in a correct program
 const char *vgpu_adapter_name(void);
 int32_t vgpu_most_buffers(void);     // storage buffers that one shader may have: 8 to 16
+int32_t vgpu_most_textures(void);    // textures that one shader may have in slots: 16 to 64
 int64_t vgpu_memory(void);           // bytes of GPU memory this process holds now, 0 when not known
 
 // What the next buffer, texture, pass or pipeline that is made is called: in Metal's captures and in errors.
@@ -238,6 +239,8 @@ void *vgpu_test_layer(void);
 int32_t vgpu_test_gives_up(void *layer);
 int32_t vgpu_test_opaque(void *layer); // whether it hides what is behind it (-1: not known)
 int32_t vgpu_test_remove(void); // the system takes the device away; 0: that can't be asked of it here
+// Test support: called before opening (or `vgpu_reopen`), the next device gives no more than WebGPU promises on every card.
+void vgpu_test_least(int32_t on);
 // Test support: a ghost's handle, or with one that number of it; and what was drawn into its surface last (NULL: nothing).
 void *vgpu_test_ghost(void *handle, int32_t shown);
 vgpu_read *vgpu_test_ghost_read(vgpu_surface *s);
