@@ -1,0 +1,202 @@
+// materials: their images: the card draws what the functions say, all goes on over the edge, and the mean is that of the smallest.
+
+import {
+  errorCount,
+  Format,
+  generateMips,
+  pipelinesWaitedFor,
+  TextureUse,
+  gpuMemory,
+  hasGpu,
+  lastError,
+  Texture,
+  waitForGpu,
+} from "velvet-gpu";
+import { linear } from "velvet-scene3d";
+import { Vec2f, vec2f, Vec4f } from "velt/gpu";
+import {
+  bark,
+  barkImages,
+  MaterialImages,
+  moss,
+  mossImages,
+  prepareImages,
+  rock,
+  rockImages,
+  wood,
+  woodImages,
+} from "../src/lib";
+import { barkPixel, mossPixel, Painted, rockPixel, woodPixel } from "../src/images";
+import { describe, expect, it } from "velt/test";
+import { said } from "./sums";
+
+const SIZE: i32 = 128;
+const STEP: f32 = 0.6 / 128.0;
+
+type Kind = {
+  name: string;
+  draw: () => MaterialImages;
+  here: (deep: f32, pixel: Vec2f) => Painted;
+};
+
+/** The four, by the card and by the same function here, over 0.6 metres. */
+function kinds(): Kind[] {
+  const o = { pixels: SIZE, across: 0.6 };
+  const [w, b, r, m] = [wood({}, 0.6), bark({}, 0.6), rock({}, 0.6), moss({}, 0.6)];
+  return [
+    { name: "wood", draw: () => woodImages(o), here: (d, p) => woodPixel(w, STEP, d, p) },
+    { name: "bark", draw: () => barkImages(o), here: (d, p) => barkPixel(b, STEP, d, p) },
+    { name: "rock", draw: () => rockImages(o), here: (d, p) => rockPixel(r, STEP, d, p) },
+    { name: "moss", draw: () => mossImages(o), here: (d, p) => mossPixel(m, STEP, d, p) },
+  ];
+}
+
+function onlyGpu(name: string, run: () => void): void {
+  if (hasGpu()) {
+    it(name, run);
+  } else {
+    console.log(`skipped (no GPU) ${name}`);
+  }
+}
+
+/** How far a byte is from a number that it is to hold, in bytes; `light`: by the curve of sRGB. */
+function off(byte: u8, x: f32, light: bool): f64 {
+  const wanted = Math.min(Math.max(x as f64, 0.0), 1.0);
+  if (!light) {
+    return Math.abs((byte as f64) - wanted * 255.0);
+  }
+  const b = byte as f64;
+  const [low, high] = [linear((b - 1.0) / 255.0), linear((b + 1.0) / 255.0)];
+  return wanted >= low && wanted <= high ? 0.0 : 9.0;
+}
+
+/** What the card holds once it has done all that it was given. */
+function held(): i64 {
+  waitForGpu();
+  return gpuMemory();
+}
+
+/** The part of a texture that is one pixel: its only smallest image. */
+function mean(t: Texture): readonly u8[] {
+  const small = t.view({ mip: t.mips - 1 });
+  const all = small.read();
+  small.dispose();
+  return all;
+}
+
+describe("the shaders of images", () => {
+  // (First in this file: later all of them are there.)
+  it("can be made aside, and nobody waits then", async () => {
+    if (!hasGpu()) {
+      console.log("skipped (no GPU)");
+      return;
+    }
+    await prepareImages();
+    // The smaller sizes have a shader of their own, for each of two formats.
+    const other = Texture.make({
+      width: 2,
+      height: 2,
+      format: Format.Rgba8,
+      use: TextureUse.Target | TextureUse.Sampled,
+      mips: 0,
+    });
+    generateMips(other);
+    const before = pipelinesWaitedFor();
+    for (const { draw } of kinds()) {
+      draw().dispose();
+    }
+    expect(pipelinesWaitedFor() - before <= 1).toBe(true);
+  });
+});
+
+describe("the images of a material", () => {
+  onlyGpu("are what its function says", () => {
+    const wrong = errorCount();
+    for (const { name, draw, here } of kinds()) {
+      const images = draw();
+      const [color, normal, surface] = [
+        images.map.read(),
+        images.normalMap.read(),
+        images.surfaceMap.read(),
+      ];
+      let [most, far] = [0.0, 0];
+      for (let i: i64 = 0; i < 128 * 128; i += 7) {
+        const p = here(images.deep as f32, vec2f((i % 128) as f32 + 0.5, (i / 128) as f32 + 0.5));
+        const at = i * 4;
+        let worst = 0.0;
+        for (const [k, x] of [p.color.x, p.color.y, p.color.z].entries()) {
+          worst = Math.max(worst, off(color[at + (k as i64)], x, true));
+        }
+        for (const [k, x] of [p.normal.x, p.normal.y, p.normal.z, p.normal.w].entries()) {
+          worst = Math.max(worst, off(normal[at + (k as i64)], x, false));
+        }
+        for (const [k, x] of [p.surface.x, p.surface.y, p.surface.z].entries()) {
+          worst = Math.max(worst, off(surface[at + (k as i64)], x, false));
+        }
+        most = Math.max(most, worst);
+        far += worst > 1.0 ? 1 : 0;
+      }
+      console.log(`${name}: at most ${most} of 255 off, ${far} pixels more than one`);
+      expect(far < 8).toBe(true);
+      images.dispose();
+    }
+    expect(`${errorCount() - wrong} ${lastError()}`).toBe("0 ");
+  });
+
+  onlyGpu("have a height that uses its range and stays in it", () => {
+    for (const { name, draw } of kinds()) {
+      const images = draw();
+      const normal = images.normalMap.read();
+      let [least, most, cut] = [255.0, 0.0, 0];
+      for (let i: i64 = 3; i < normal.length; i += 4) {
+        const h = normal[i] as f64;
+        [least, most] = [Math.min(least, h), Math.max(most, h)];
+        cut += h === 0.0 ? 1 : 0;
+      }
+      console.log(`${name}: heights ${least} to ${most}, ${cut} at 0`);
+      expect(most - least > 50.0 && cut < 600).toBe(true);
+      images.dispose();
+    }
+  });
+
+  onlyGpu("have all smaller sizes, down to the mean", () => {
+    const images = rockImages({ pixels: 64 });
+    expect(images.map.mips).toBe(7);
+    const [color, surface] = [images.map.read(), images.surfaceMap.read()];
+    let [red, green] = [0.0, 0.0];
+    for (let i: i64 = 0; i < color.length; i += 4) {
+      red += linear((color[i] as f64) / 255.0);
+      green += surface[i + 1] as f64;
+    }
+    const [c, s] = [mean(images.map), mean(images.surfaceMap)];
+    expect(Math.abs(linear((c[0] as f64) / 255.0) - red / 4096.0) < 0.01).toBe(true);
+    expect(Math.abs((s[1] as f64) - green / 4096.0) < 3.0).toBe(true);
+    images.dispose();
+  });
+
+  onlyGpu("leave nothing on the card when they are disposed", () => {
+    // The first makes what stays: shaders. Three images of 1024 x 1024 take 12 MB, their smaller sizes 4.
+    mossImages().dispose();
+    if (held() === 0) {
+      // (The card in software doesn't say what it holds.)
+      console.log("not weighed");
+      const images = mossImages({ pixels: 8 });
+      images.dispose();
+      expect(said(() => images.surfaceMap.read())).toContain("disposed");
+      return;
+    }
+    const before = held();
+    const images = mossImages();
+    const more = held() - before;
+    console.log(`${more} bytes more`);
+    expect(more > 12000000 && more < 24000000).toBe(true);
+    images.dispose();
+    expect(held() - before < 1000000).toBe(true);
+  });
+
+  it("are refused with a size that no card has, before anything is made", () => {
+    expect(said(() => rockImages({ pixels: 0 }))).toContain("images of rock 0 pixels wide");
+    expect(said(() => rockImages({ pixels: 20000 }))).toContain("images of rock 20000 pixels wide");
+    expect(said(() => rockImages({ across: 0.0 }))).toContain("`across` of rock is 0");
+  });
+});

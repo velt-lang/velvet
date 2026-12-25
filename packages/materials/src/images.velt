@@ -1,0 +1,223 @@
+// materials: images of the ready materials, drawn once by the graphics card: what nearly every surface should have, and on a phone
+// all of them.
+
+import { MaterialOptions } from "velvet-scene3d";
+import {
+  Blend,
+  Format,
+  generateMips,
+  GpuCode,
+  gpu,
+  gpuCode,
+  GpuPixels,
+  Pass,
+  PixelOptions,
+  Texture,
+  TextureUse,
+} from "velvet-gpu";
+import { Vec2f, vec3f, Vec3f, vec4f, Vec4f } from "velt/gpu";
+import { Bark, bark, barkAt, BarkOptions } from "./bark";
+import { Made } from "./made";
+import { Moss, moss, mossAt, MossOptions } from "./moss";
+import { sizeOf } from "./options";
+import { Rock, rock, rockAt, RockOptions } from "./rock";
+import { boardAt, Wood, wood, WoodOptions } from "./wood";
+
+export type ImageOptions = {
+  /** How many pixels the images are wide and high (1024). Three images with their smaller sizes: 16 MB, and at 512 4 MB. */
+  pixels?: i32;
+  /**
+   * How many metres they show (1), and then again from the beginning. Seen from far that shows: what helps is a larger piece, two
+   * materials of different `across` over each other, or a turn and a shift of the `uv` for each object.
+   */
+  across?: f64;
+};
+
+/** A material's images on the graphics card. Whoever made them disposes of them, when no material has them any longer. */
+export class MaterialImages {
+  /** The colour. */
+  readonly map: Texture;
+  /** The bumps; its alpha is the height, 1 the outside and 0 `deep` below it. */
+  readonly normalMap: Texture;
+  /** Red: how much light from all around gets there, green: roughness, blue: metalness, which is none. */
+  readonly surfaceMap: Texture;
+  /** How many metres they show, and how many the deepest place is below the outside. */
+  readonly across: f64;
+  readonly deep: f64;
+
+  /** (`woodImages` and the others make them.) */
+  constructor(size: i32, across: f64, deep: f64, name: string) {
+    if (size < 1 || size > 8192) {
+      throw new RangeError(
+        `materials: images of ${name} ${size} pixels wide: 1 to 8192 can be made`,
+      );
+    }
+    const use = TextureUse.Target | TextureUse.Sampled | TextureUse.Read;
+    const one = (format: i32): Texture => Texture.make({
+      name,
+      width: size,
+      height: size,
+      format,
+      use,
+      mips: 0,
+    });
+    this.map = one(Format.Rgba8Srgb);
+    this.normalMap = one(Format.Rgba8);
+    this.surfaceMap = one(Format.Rgba8);
+    this.across = across;
+    this.deep = deep;
+  }
+
+  /** For a `Material`: `new Material({ ...images.material })`, where `uv` 0 to 1 are `across` metres. */
+  get material(): MaterialOptions {
+    return {
+      map: this.map,
+      normalMap: this.normalMap,
+      metalRoughMap: this.surfaceMap,
+      occlusionMap: this.surfaceMap,
+      roughness: 1.0,
+    };
+  }
+
+  dispose(): void {
+    this.map.dispose();
+    this.normalMap.dispose();
+    this.surfaceMap.dispose();
+  }
+}
+
+/** A pixel of the three images. */
+export struct Painted {
+  readonly color: Vec4f;
+  readonly normal: Vec4f;
+  readonly surface: Vec4f;
+}
+
+/** Where a pixel is, in metres: x to the right, y up, as the tangents of a surface have it. */
+function placeOf(pixel: Vec2f, step: f32): Vec3f {
+  return vec3f(pixel.x * step, -pixel.y * step, 0.0);
+}
+
+function painted(m: Made, deep: f32): Painted {
+  const n = vec3f(-m.slope.x, -m.slope.y, 1.0).normalize() * 0.5 + 0.5;
+  return {
+    color: vec4f(m.color, 1.0),
+    normal: vec4f(n, 1.0 + m.height / deep),
+    surface: vec4f(m.occlusion, m.roughness, 0.0, 1.0),
+  };
+}
+
+@gpu
+export function woodPixel(my: Wood, step: f32, deep: f32, pixel: Vec2f): Painted {
+  return painted(boardAt(placeOf(pixel, step), step, my), deep);
+}
+
+@gpu
+export function barkPixel(my: Bark, step: f32, deep: f32, pixel: Vec2f): Painted {
+  return painted(barkAt(placeOf(pixel, step), step, my), deep);
+}
+
+@gpu
+export function rockPixel(my: Rock, step: f32, deep: f32, pixel: Vec2f): Painted {
+  return painted(rockAt(placeOf(pixel, step), step, my), deep);
+}
+
+@gpu
+export function mossPixel(my: Moss, step: f32, deep: f32, pixel: Vec2f): Painted {
+  return painted(mossAt(placeOf(pixel, step), step, my), deep);
+}
+
+const HOW: PixelOptions = {
+  targets: [
+    { format: Format.Rgba8Srgb, blend: Blend.None },
+    { format: Format.Rgba8, blend: Blend.None },
+    { format: Format.Rgba8, blend: Blend.None },
+  ],
+};
+
+const WOOD: GpuCode<typeof woodPixel> = gpuCode(woodPixel);
+const BARK: GpuCode<typeof barkPixel> = gpuCode(barkPixel);
+const ROCK: GpuCode<typeof rockPixel> = gpuCode(rockPixel);
+const MOSS: GpuCode<typeof mossPixel> = gpuCode(mossPixel);
+
+/** Images as `o` says; `draw` draws one pass, for which it gets how many metres a pixel has. */
+function drawn(
+  name: string,
+  o: ImageOptions,
+  deep: f32,
+  draw: (pass: Pass, step: f32) => void,
+): MaterialImages {
+  const size = o.pixels ?? 1024;
+  const across = o.across ?? 1.0;
+  const metres = sizeOf(name, "across", across);
+  const images = new MaterialImages(size, across, deep as f64, name);
+  const all = [images.map, images.normalMap, images.surfaceMap];
+  const views = all.map((texture) => texture.view({ mip: 0 }));
+  const pass = new Pass({
+    targets: views.map((texture) => ({ texture })),
+    name: `materials/${name}`,
+  });
+  draw(pass, metres / (size as f32));
+  pass.end();
+  for (const [i, t] of all.entries()) {
+    views[i].dispose();
+    generateMips(t);
+  }
+  return images;
+}
+
+/** Makes the shaders of all of them without keeping the thread: those that come after it wait for nothing. */
+export async function prepareImages(): Promise<void> {
+  const [w, b] = [new GpuPixels(WOOD, HOW), new GpuPixels(BARK, HOW)];
+  const [r, m] = [new GpuPixels(ROCK, HOW), new GpuPixels(MOSS, HOW)];
+  const _ = await Promise.all([w.ready(), b.ready(), r.ready(), m.ready()]);
+}
+
+/**
+ * Boards side by side, along `v`: `new Material({ ...woodImages({ ring: 0.005 }).material })`. As all images they are recorded like
+ * a pass, so no other may be open, and are there with the next picture. The first of a kind waits for its shader (`prepareImages`).
+ */
+export function woodImages(o: WoodOptions & ImageOptions = {}): MaterialImages {
+  const my = wood(o, o.across ?? 1.0);
+  const deep = my.depth * 1.5 + 0.002;
+  const pixels = new GpuPixels(WOOD, HOW);
+  const images = drawn("wood", o, deep, (pass, step) => pixels.draw(pass, [my, step, deep]));
+  pixels.dispose();
+  return images;
+}
+
+/** Bark, along `v`. */
+export function barkImages(o: BarkOptions & ImageOptions = {}): MaterialImages {
+  const my = bark(o, o.across ?? 1.0);
+  const pixels = new GpuPixels(BARK, HOW);
+  const images = drawn(
+    "bark",
+    o,
+    my.depth,
+    (pass, step) => pixels.draw(pass, [my, step, my.depth]),
+  );
+  pixels.dispose();
+  return images;
+}
+
+export function rockImages(o: RockOptions & ImageOptions = {}): MaterialImages {
+  const my = rock(o, o.across ?? 1.0);
+  const deep = my.depth + 0.0006;
+  const pixels = new GpuPixels(ROCK, HOW);
+  const images = drawn("rock", o, deep, (pass, step) => pixels.draw(pass, [my, step, deep]));
+  pixels.dispose();
+  return images;
+}
+
+export function mossImages(o: MossOptions & ImageOptions = {}): MaterialImages {
+  const my = moss(o, o.across ?? 1.0);
+  const pixels = new GpuPixels(MOSS, HOW);
+  const images = drawn(
+    "moss",
+    o,
+    my.depth,
+    (pass, step) => pixels.draw(pass, [my, step, my.depth]),
+  );
+  pixels.dispose();
+  return images;
+}
