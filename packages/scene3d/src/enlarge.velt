@@ -1,0 +1,80 @@
+// scene3d (internal): the shader that makes a finished picture as large as its target.
+
+/**
+ * A picture made larger. Each pixel is a mean of the 12 around its place, as Lanczos weighs them, but drawn out
+ * along the edge that goes through there, so that it is smooth and not a staircase; and never brighter or darker
+ * than the 4 next to it, or edges would have a rim.
+ */
+export const ENLARGE_SHADER = `
+@group(0) @binding(0) var small: texture_2d<f32>;
+struct V { @builtin(position) pos: vec4f, @location(0) uv: vec2f }
+fn squared(x: f32) -> f32 {
+  return x * x;
+}
+@vertex fn vs(@builtin(vertex_index) i: u32) -> V {
+  let p = vec2f(f32((i << 1u) & 2u), f32(i & 2u));
+  return V(vec4f(p * 2.0 - 1.0, 0.0, 1.0), vec2f(p.x, 1.0 - p.y));
+}
+// How bright, and how much of it there is: an edge of either counts.
+fn weight(c: vec4f) -> f32 {
+  return dot(c, vec4f(0.3, 0.5, 0.2, 0.5));
+}
+// An edge's direction, whichever side is the brighter one: twice its angle, and how strong it is.
+fn edge(x: f32, y: f32) -> vec3f {
+  return vec3f(x * x - y * y, 2.0 * x * y, x * x + y * y);
+}
+// What a pixel \`to\` away counts for, in \`all\`. (Written out and without arrays: those cost a GPU ten times as much.)
+fn add(c: vec4f, to: vec2f, across: vec2f, long: f32, all: ptr<function, f32>) -> vec4f {
+  let a = dot(to, across);
+  let b = dot(to, vec2f(-across.y, across.x)) * long;
+  let r = min(a * a + b * b, 4.0);
+  // Close to sinc(x) * sinc(x / 2).
+  let s = squared(1.0 - 0.25 * r);
+  let w = (1.0 - r) * s * s;
+  *all += w;
+  return c * w;
+}
+@fragment fn fs(in: V) -> @location(0) vec4f {
+  let last = vec2i(textureDimensions(small)) - 1;
+  let at = in.uv * vec2f(last + 1) - 0.5;
+  let base = vec2i(floor(at));
+  let f = at - floor(at);
+  // The columns and rows, inside the picture; then the pixels, by row and column: the corners aren't needed.
+  let x = clamp(vec4i(-1, 0, 1, 2) + base.x, vec4i(0), vec4i(last.x));
+  let y = clamp(vec4i(-1, 0, 1, 2) + base.y, vec4i(0), vec4i(last.y));
+  let c11 = textureLoad(small, vec2i(x.y, y.y), 0);
+  let c12 = textureLoad(small, vec2i(x.z, y.y), 0);
+  let c21 = textureLoad(small, vec2i(x.y, y.z), 0);
+  let c22 = textureLoad(small, vec2i(x.z, y.z), 0);
+  let low = min(min(c11, c12), min(c21, c22));
+  let high = max(max(c11, c12), max(c21, c22));
+  if (all(high - low < vec4f(0.012))) {
+    // Three steps of 255: no edge that anyone sees. Most of a picture is so, and done in a third of the time.
+    return mix(mix(c11, c12, f.x), mix(c21, c22, f.x), f.y);
+  }
+  let c01 = textureLoad(small, vec2i(x.y, y.x), 0);
+  let c02 = textureLoad(small, vec2i(x.z, y.x), 0);
+  let c10 = textureLoad(small, vec2i(x.x, y.y), 0);
+  let c13 = textureLoad(small, vec2i(x.w, y.y), 0);
+  let c20 = textureLoad(small, vec2i(x.x, y.z), 0);
+  let c23 = textureLoad(small, vec2i(x.w, y.z), 0);
+  let c31 = textureLoad(small, vec2i(x.y, y.w), 0);
+  let c32 = textureLoad(small, vec2i(x.z, y.w), 0);
+  let e = mix(mix(edge(weight(c12 - c10), weight(c21 - c01)), edge(weight(c13 - c11), weight(c22 - c02)), f.x),
+    mix(edge(weight(c22 - c20), weight(c31 - c11)), edge(weight(c23 - c21), weight(c32 - c12)), f.x), f.y);
+  let strong = length(e.xy);
+  // Half the angle; an edge that lies has none to halve.
+  let half = vec2f(strong + e.x, e.y);
+  let across = select(vec2f(0.0, 1.0), normalize(half), dot(half, half) > 1e-12);
+  // How much all around agrees that there is one edge, and not a corner or noise.
+  let long = 1.0 - 0.5 * select(0.0, strong / e.z, e.z > 1e-5);
+  var all = 0.0;
+  let sum = add(c01, vec2f(0.0, -1.0) - f, across, long, &all) + add(c02, vec2f(1.0, -1.0) - f, across, long, &all) +
+    add(c10, vec2f(-1.0, 0.0) - f, across, long, &all) + add(c11, vec2f(0.0, 0.0) - f, across, long, &all) +
+    add(c12, vec2f(1.0, 0.0) - f, across, long, &all) + add(c13, vec2f(2.0, 0.0) - f, across, long, &all) +
+    add(c20, vec2f(-1.0, 1.0) - f, across, long, &all) + add(c21, vec2f(0.0, 1.0) - f, across, long, &all) +
+    add(c22, vec2f(1.0, 1.0) - f, across, long, &all) + add(c23, vec2f(2.0, 1.0) - f, across, long, &all) +
+    add(c31, vec2f(0.0, 2.0) - f, across, long, &all) + add(c32, vec2f(1.0, 2.0) - f, across, long, &all);
+  return clamp(sum / all, low, high);
+}
+`;
