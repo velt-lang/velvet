@@ -1,0 +1,252 @@
+// code-json: hover, outline, folds, growing selections, colours and links.
+
+import { describe, expect, test } from "velt/test";
+import {
+  colorOf,
+  colorsOf,
+  colorText,
+  foldsOf,
+  hoverJson,
+  jsonSchema,
+  linksOf,
+  parseJson,
+  selectionsAt,
+  symbolsOf,
+} from "../src/lib";
+import { Random } from "./random";
+
+/** What hovering over "|" shows: `<what it is about> → <words>`, "" for nothing. */
+function hover(marked: string, schema: string): string {
+  const caret = marked.indexOf("|") as i64;
+  const text = marked.replace("|", "");
+  const h = hoverJson(parseJson(text), caret, jsonSchema(schema));
+  return h === null ? "" : `${text.slice(h.from, h.to)} → ${h.markdown}`;
+}
+
+describe("hoverJson", () => {
+  const SCHEMA = `{"title":"All","description":"of it","properties":{
+    "a":{"title":"T","description":"has *stars*"},"b":{"markdownDescription":"*M*","description":"no"},
+    "e":{"description":"E","enum":["x\`y",1,null],"enumDescriptions":["ex","one","none"]},
+    "m":{"enum":[true],"markdownEnumDescriptions":["**yes**"],"enumDescriptions":["no"]},
+    "r":{"$ref":"#/definitions/r","description":"own"},"s":{"$ref":"#/definitions/r"},
+    "l":{"items":{"description":"item"}},"n":{"not":{"description":"not"}}},
+    "definitions":{"r":{"title":"R","description":"there"}}}`;
+
+  test("keys and values, by the description of the value", () => {
+    expect(hover('{"|a": 1}', SCHEMA)).toBe('"a" → T\n\nhas \\*stars\\*');
+    expect(hover('{"a": |12}', SCHEMA)).toBe("12 → T\n\nhas \\*stars\\*");
+    expect(hover('{"b|": 1}', SCHEMA)).toBe('"b" → *M*');
+    expect(hover('{"l": [1, |2]}', SCHEMA)).toBe("2 → item");
+    expect(hover('|{"a": 1}', SCHEMA)).toBe('{"a": 1} → All\n\nof it');
+  });
+
+  test("nothing within an object, at a key without a value and where nothing is said", () => {
+    for (const marked of [
+      '{"a": 1, | "b": 2}',
+      '{"a|"}',
+      '{"l": [|1, 2]}',
+      '{"zz|": 1}',
+      '{"n|": 1}',
+      "1 |",
+    ]) {
+      const expected = marked.startsWith('{"l"') ? "1 → item" : "";
+      expect(`${marked} ${hover(marked, SCHEMA)}`).toBe(`${marked} ${expected}`);
+    }
+  });
+
+  test("values that are listed", () => {
+    expect(hover('{"e": |"x`y"}', SCHEMA)).toBe('"x`y" → E\n\n``` x`y ```: ex');
+    expect(hover('{"e": |1.0}', SCHEMA)).toBe("1.0 → E\n\n`1.0`: one");
+    expect(hover('{"e": |null}', SCHEMA)).toBe("null → E\n\n`null`: none");
+    expect(hover('{"e": |2}', SCHEMA)).toBe("2 → E");
+    expect(hover('{"m": |true}', SCHEMA)).toBe("true → `true`: **yes**");
+  });
+
+  test("words beside a reference win, and are taken from its target when there are none", () => {
+    expect(hover('{"|r": 1}', SCHEMA)).toBe('"r" → R\n\nown');
+    expect(hover('{"|s": 1}', SCHEMA)).toBe('"s" → R\n\nthere');
+  });
+
+  test("plain text as it is, in Markdown", () => {
+    const schema = `{"description":" a\\n  b  c\\t$(x) [l](u)"}`;
+    expect(hover("|1", schema)).toBe(
+      "1 → a\\\n&nbsp;&nbsp;b &nbsp;c&nbsp;&nbsp;&nbsp;&nbsp;&#36;\\(x\\) \\[l\\]\\(u\\)",
+    );
+  });
+
+  test("in a broken document", () => {
+    expect(hover('{"a": 1 "|b": [2,', SCHEMA)).toBe('"b" → *M*');
+    expect(hover('{"b|": tru', SCHEMA)).toBe("");
+  });
+});
+
+describe("symbolsOf", () => {
+  /** `<parent>/<name>:<kind>=<detail>` for each. */
+  const outline = (text: string, limit: i64 | null = null): string[] => symbolsOf(
+    parseJson(text),
+    limit,
+  ).map((s) => `${s.parent}/${s.name}:${s.kind}=${s.detail}`);
+
+  test("properties and items, in the order of the text", () => {
+    const text = '{"a": [1, {"b": null}, []], "c": "x", "\\n": true, " ": 1.50, "gone": , "o": {}}';
+    expect(outline(text)).toEqual([
+      "-1/a:array=",
+      "0/0:number=",
+      "0/1:object=",
+      "2/b:null=null",
+      "0/2:array=",
+      "-1/c:string=x",
+      "-1/↵:boolean=true",
+      '-1/" ":number=1.50',
+      "-1/o:object={}",
+    ]);
+    const c = symbolsOf(parseJson(text))[5];
+    expect([text.slice(c.from, c.to), text.slice(c.nameFrom, c.nameTo)]).toEqual([
+      '"c": "x"',
+      '"c"',
+    ]);
+    expect([outline("").length, outline("1").length]).toEqual([0, 0]);
+  });
+
+  test("no more than wanted, the outer ones first", () => {
+    const text = '{"a": {"b": {"c": 1}}, "d": 1, "e": 2}';
+    expect(outline(text, 2)).toEqual(["-1/a:object=", "-1/d:number=1"]);
+    expect(outline(text, 4)).toEqual([
+      "-1/a:object=",
+      "0/b:object=",
+      "-1/d:number=1",
+      "-1/e:number=2",
+    ]);
+  });
+});
+
+describe("foldsOf", () => {
+  const folds = (lines: string[], end: string = "\n"): string => foldsOf(lines.join(end))
+    .map((f) => `${f.kind} ${f.from}-${f.to}`)
+    .join(", ");
+
+  test("objects and lists of three lines and more", () => {
+    expect(folds(["{", '"a":1', "}"])).toBe("object 0-1");
+    expect(folds(["[", "{", '"a":1', "}", "]"])).toBe("object 1-2, array 0-3");
+    expect(folds(["{", "}"])).toBe("");
+    // Of two that begin in one line only the inner one.
+    expect(folds(["[[", "[", "],[", "1", "]", "]]"])).toBe("array 2-3, array 0-4");
+    expect(folds(["{", '"a": [', "1", "}"])).toBe("");
+  });
+
+  test("comments and regions", () => {
+    expect(folds(["/*", " many", "*/"])).toBe("comment 0-2");
+    expect(folds(["/*", "x", "*/", "[", "1", "]"], "\r\n")).toBe("comment 0-2, array 3-4");
+    expect(folds(["// #region a", "{", "  // The endregion is below", "}", "//#endregion"])).toBe(
+      "object 1-2, region 0-4",
+    );
+    expect(folds(["// #endregion", "// #regional", "1", "// #endregion"])).toBe("");
+  });
+
+  test("below a comment that is only begun things fold as before", () => {
+    expect(folds(["éééééééé /* x", "{", '"a":1', "}"])).toBe("object 1-2");
+  });
+});
+
+describe("selectionsAt", () => {
+  const steps = (marked: string): string[] => {
+    const text = marked.replace("|", "");
+    return selectionsAt(parseJson(text), marked.indexOf("|") as i64).map(
+      (r) => text.slice(r.from, r.to),
+    );
+  };
+
+  test("grows from the string to the whole text", () => {
+    expect(steps('{ "a": ["x|y", 1], "b": 2 }')).toEqual([
+      "xy",
+      '"xy"',
+      '"xy",',
+      '"xy", 1',
+      '["xy", 1]',
+      '"a": ["xy", 1]',
+      '"a": ["xy", 1],',
+      ' "a": ["xy", 1], "b": 2 ',
+      '{ "a": ["xy", 1], "b": 2 }',
+    ]);
+    expect(steps('{ "|a": 1 }')).toEqual(["a", '"a"', '"a": 1', ' "a": 1 ', '{ "a": 1 }']);
+    expect(steps("1  |")).toEqual([""]);
+  });
+});
+
+describe("colours", () => {
+  const SCHEMA = `{"items":{"anyOf":[{"format":"color"},{"type":"number"}]}}`;
+
+  test("those that a schema says are one", () => {
+    const text = '["#f00", "#12345678", "red", 1, "#0f08"]';
+    const all = colorsOf(parseJson(text), jsonSchema(SCHEMA));
+    expect(all.map((c) => `${text.slice(c.from, c.to)} ${colorText(c.color)}`)).toEqual([
+      '"#f00" "#ff0000"',
+      '"#12345678" "#12345678"',
+      '"#0f08" "#00ff0088"',
+    ]);
+    expect(
+      colorsOf(parseJson(text), jsonSchema('{"items":{"not":{"format":"color"}}}')).length,
+    ).toBe(0);
+    expect(colorsOf(parseJson('"#fff"'), jsonSchema('{"format":"color-hex"}')).length).toBe(1);
+  });
+
+  test("their parts", () => {
+    expect(colorOf("#336699")!).toEqual({ red: 0.2, green: 0.4, blue: 0.6, alpha: 1.0 });
+    expect([colorOf("#12"), colorOf("#12345"), colorOf("123"), colorOf("#ggg")]).toEqual([
+      null,
+      null,
+      null,
+      null,
+    ]);
+    expect(colorText({ red: 2.0, green: -1.0, blue: 0.5, alpha: 0.0 })).toBe('"#ff008000"');
+  });
+});
+
+describe("linksOf", () => {
+  const links = (text: string, uri: string = ""): string[] => linksOf(parseJson(text), uri).map(
+    (l) => `${text.slice(l.from, l.to)} → ${text.slice(l.targetFrom, l.targetTo)}`,
+  );
+
+  test("pointers, names and addresses in the same document", () => {
+    const text = `{"definitions":{"a/b":{"x":1},"n":{"$anchor":"name"},"i":{"$id":"other.json","definitions":{"d":[7]},"$ref":"#/definitions/d/0"}},
+      "l":[{"$ref":"#/definitions/a~1b/x"},{"$ref":"#name"},{"$ref":"other.json"},{"$ref":"other.json#/definitions/d"},
+      {"$ref":"#/no"},{"$ref":"else.json"},{"$ref":5},{"$ref":"#%2Fdefinitions%2Fn"}]}`;
+    expect(links(text, "http://x.y/main.json").map((l) => l.slice(0, 60))).toEqual([
+      "#/definitions/d/0 → 7",
+      "#/definitions/a~1b/x → 1",
+      '#name → {"$anchor":"name"}',
+      'other.json → {"$id":"other.json","definitions":{"d":[7]},"$r',
+      "other.json#/definitions/d → [7]",
+      '#%2Fdefinitions%2Fn → {"$anchor":"name"}',
+    ]);
+    expect(links('{"$ref":"#"}')).toEqual(['# → {"$ref":"#"}']);
+  });
+});
+
+test("damaged documents are answered about, everywhere", () => {
+  const schema = jsonSchema(
+    `{"format":"color","description":"d","additionalProperties":{"$ref":"#"},"items":{"$ref":"#"}}`,
+  );
+  for (let seed: i64 = 0; seed < 300; seed++) {
+    const random = new Random(seed);
+    const text = random.damaged(random.value(3, true));
+    const tree = parseJson(text);
+    const length = text.length as i64;
+    for (const s of symbolsOf(tree)) {
+      expect(s.from >= 0 && s.nameFrom >= s.from && s.nameTo <= s.to && s.to <= length).toBe(true);
+    }
+    for (const f of foldsOf(text)) {
+      expect(f.from >= 0 && f.to > f.from).toBe(true);
+    }
+    expect(linksOf(tree).length + (colorsOf(tree, schema).length as i64)).toBe(0);
+    const at = random.whole(length + 1);
+    const h = hoverJson(tree, at, schema);
+    expect(h === null || (h.from <= at && h.to > at)).toBe(true);
+    let [from, to]: i64[] = [at, at];
+    for (const r of selectionsAt(tree, at)) {
+      expect(r.from <= from && r.to >= to && r.from >= 0 && r.to <= length).toBe(true);
+      from = r.from;
+      to = r.to;
+    }
+  }
+});
