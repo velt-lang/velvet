@@ -3,7 +3,7 @@
 import { Channel, channel } from "velt/sync";
 import { lastThread } from "velvet-threads";
 import { framed, Framer } from "./framing";
-import { ended, Incoming, incomingOf } from "./incoming";
+import { ended, Incoming, incomingOf, trouble } from "./incoming";
 
 export interface Wire {
   /** Its last message is an "ended"; after that nothing comes. */
@@ -12,6 +12,8 @@ export interface Wire {
   readonly pid: i64 | null;
   /** Sends it by and by, in order. Nothing happens once the server is gone. */
   send(message: JsonValue): void;
+  /** How many messages the server hasn't taken yet. */
+  readonly waiting: i64;
   /** Sends what is still to be sent, and then tells the server that no more will come. */
   finish(): void;
   /** Ends the server, asked nicely or not. */
@@ -37,6 +39,8 @@ export interface Transport {
 export class Reader {
   readonly #framer: Framer = new Framer();
   readonly #to: Channel<Incoming>;
+  /** Of so many bytes that were no message it was told. */
+  #told: i64 = 0;
 
   constructor(to: Channel<Incoming>) {
     this.#to = to;
@@ -45,7 +49,17 @@ export class Reader {
   take(bytes: readonly u8[]): void {
     this.#framer.push(bytes);
     for (let text = this.#framer.next(); text !== null; text = this.#framer.next()) {
+      const cut = this.#framer.cut;
+      if (cut !== "") {
+        this.#to.trySend(trouble(cut));
+      }
       this.#to.trySend(incomingOf(text));
+    }
+    const skipped = this.#framer.skipped;
+    // At first, and then each time it is twice as much: a server that logs there would fill the app's own log.
+    if (skipped > this.#told * 2) {
+      this.#told = skipped;
+      this.#to.trySend(trouble(`${skipped} bytes of what the server wrote are no message`));
     }
   }
 }
@@ -81,6 +95,7 @@ export class TransportWire implements Wire {
   readonly #outgoing: Channel<JsonValue> = channel<JsonValue>();
   readonly #transport: Transport;
   #closed: bool = false;
+  #unsent: i64 = 0;
 
   constructor(transport: Transport) {
     this.#transport = transport;
@@ -110,11 +125,17 @@ export class TransportWire implements Wire {
         break;
       }
       await this.#transport.send(text);
+      this.#unsent -= 1;
     }
     this.kill(false);
   }
 
+  get waiting(): i64 {
+    return this.#unsent;
+  }
+
   send(message: JsonValue): void {
+    this.#unsent += 1;
     this.#outgoing.trySend(message);
   }
 

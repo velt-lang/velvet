@@ -2,6 +2,7 @@
 import { AbortController } from "velt/task";
 import { describe, expect, it } from "velt/test";
 import { LspError, Published, Session, SessionOptions } from "../src/lib";
+import { Gate } from "../src/gate";
 import { Got, Scripted, until } from "./scripted";
 
 const URI = "file:///p/a.velt";
@@ -198,6 +199,21 @@ describe("a session", () => {
     expect(s.states[s.states.length - 1]).toBe("stopped");
   });
 
+  it("starts again when it is asked to while it stops, unless it is stopped again", async () => {
+    const s = await ready("{}");
+    const stopped = s.session.stop();
+    s.session.start();
+    await stopped;
+    expect(await s.session.ready()).toBe(true);
+    expect(s.servers.length).toBe(2);
+    const first = s.session.stop();
+    s.session.start();
+    await Promise.all([first, s.session.stop()]);
+    expect(s.session.state).toBe("stopped");
+    expect(s.servers.length).toBe(2);
+    expect(s.states.join()).toBe("starting,ready,stopped,starting,ready,stopped");
+  });
+
   it("ends one that doesn't answer any more", async () => {
     const s = await ready("{}", { stopTimeout: 20 });
     s.server.answers.delete("shutdown");
@@ -334,6 +350,57 @@ describe("documents", () => {
   });
 });
 
+describe("a server that doesn't keep up", () => {
+  it("hears of changes as one", async () => {
+    const s = await ready('{"textDocumentSync":1}', { changeDelay: 5 });
+    let text = "0";
+    s.session.open(URI, "velt", () => text);
+    await s.server.last("textDocument/didOpen");
+    const busy = new Gate();
+    s.server.busy = busy;
+    for (let i: i64 = 0; i < 9; i++) {
+      s.session.configurationChanged(JsonValue.of(null));
+    }
+    // Each change has its time to be told.
+    for (let i: i64 = 1; i <= 5; i++) {
+      text = `${i}`;
+      s.session.change(URI, [{ range: null, text }]);
+      await sleep(20);
+    }
+    s.server.busy = null;
+    busy.open();
+    const told = await s.server.last("textDocument/didChange");
+    expect(told.params!.get("contentChanges")!.stringify()).toBe('[{"text":"5"}]');
+    expect(s.server.of("textDocument/didChange").length).toBe(1);
+    await s.session.stop();
+  });
+
+  it("isn't asked any more when it takes nothing", async () => {
+    const s = await ready("{}", { stopTimeout: 20 });
+    const busy = new Gate();
+    s.server.busy = busy;
+    for (let i: i64 = 0; i < 201; i++) {
+      s.session.configurationChanged(JsonValue.of(null));
+    }
+    let why = "";
+    try {
+      const _ = await s.session.request("x", null);
+    } catch (e) {
+      why = (e as Error).message;
+    }
+    expect(why).toBe("x: the server doesn't take what it is sent");
+    s.server.busy = null;
+    busy.open();
+    await until(
+      "all is taken",
+      () => s.server.of("workspace/didChangeConfiguration").length === 201,
+    );
+    s.server.answers.set("x", "1");
+    expect(await reason(s.session.request("x", null))).toBe("answered");
+    await s.session.stop();
+  });
+});
+
 describe("the server's own", () => {
   it(
     "diagnostics come with the app's name of the document, and say when they are old",
@@ -422,7 +489,7 @@ describe("the server's own", () => {
         throw new Error(state);
       },
       onMessage: (m) => {
-        throw new Error(m.text);
+        throw m.text;
       },
       configuration: (section, _) => {
         throw new Error(section);

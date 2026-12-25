@@ -1,0 +1,102 @@
+// lsp (internal): the programs that hang on a server: what it started, and what those did. A server is often a script that starts the
+// real one, and to end the script ends that alone. The system's own small programs say who they are, and end them.
+
+import { platform } from "velt/os";
+import { envAll } from "velt/process";
+import { exec } from "velt/process/child";
+
+/** A program, known by its number and the time of its start: numbers are given out again. */
+export type Hanging = { readonly pid: i64; readonly parent: i64; readonly start: string };
+
+/** So long one of the system's programs is waited for, in milliseconds. */
+const SLOW: i64 = 2000;
+/** So long those that hang on a server that had to be ended may take to end by themselves. */
+const GRACE: f64 = 300.0;
+
+/** The lines of `ps -o pid=,ppid=,stat=,lstart=`, without those that only wait for their end to be read. */
+export function hangingIn(text: string): Hanging[] {
+  const all: Hanging[] = [];
+  for (const line of text.split("\n")) {
+    const words = line.trim().split(/\s+/);
+    if (words.length > 3 && !words[2].startsWith("Z")) {
+      const start = words.slice(3).join(" ");
+      all.push({ pid: Number(words[0]) as i64, parent: Number(words[1]) as i64, start });
+    }
+  }
+  return all;
+}
+
+/** Those among `all` that hang on `pid`, by way of others too. */
+export function hangingOn(pid: i64, all: readonly Hanging[]): Hanging[] {
+  const out: Hanging[] = [];
+  const known = new Set<i64>([pid]);
+  for (let more = true; more;) {
+    more = false;
+    for (const one of all) {
+      if (known.has(one.parent) && !known.has(one.pid)) {
+        known.add(one.pid);
+        out.push(one);
+        more = true;
+      }
+    }
+  }
+  return out;
+}
+
+/** What the program prints; "" when it isn't there, or takes too long. */
+async function printed(program: string, args: string[]): Promise<string> {
+  let text = "";
+  const run = async (): Promise<void> => {
+    try {
+      text = (await exec(program, args)).stdout;
+    } catch (_) {
+      // This system has none.
+    }
+  };
+  await Promise.race([run(), sleep(SLOW)]);
+  return text;
+}
+
+async function everybody(): Promise<Hanging[]> {
+  return hangingIn(await printed("/bin/ps", ["-A", "-o", "pid=,ppid=,stat=,lstart="]));
+}
+
+/** What hangs on `pid` now. To be asked before that one is ended: after it nobody knows any more. Nothing on Windows (`endTree`). */
+export async function hangers(pid: i64): Promise<Hanging[]> {
+  return platform() === "win32" ? [] : hangingOn(pid, await everybody());
+}
+
+async function tell(signal: string, all: readonly Hanging[]): Promise<void> {
+  if (all.length > 0) {
+    const _ = await printed("/bin/kill", [`-${signal}`, ...all.map((h) => `${h.pid}`)]);
+  }
+}
+
+/** Windows: ends `pid` with all that hangs on it. */
+export async function endTree(pid: i64): Promise<void> {
+  if (platform() === "win32") {
+    const all = envAll();
+    const name = Object.keys(all).find((n) => n.toUpperCase() === "SYSTEMROOT");
+    const root = name === undefined ? "C:\\Windows" : all[name];
+    const _ = await printed(`${root}\\System32\\taskkill.exe`, ["/T", "/F", "/PID", `${pid}`]);
+  }
+}
+
+/** Asks them to end, and ends those that are still there a moment later. */
+export async function endAll(all: readonly Hanging[]): Promise<void> {
+  if (all.length === 0) {
+    return;
+  }
+  const left = async (): Promise<Hanging[]> => {
+    const now = await everybody();
+    return all.filter((h) => now.some((n) => n.pid === h.pid && n.start === h.start));
+  };
+  await tell("TERM", await left());
+  const late = performance.now() + GRACE;
+  let still = await left();
+  while (still.length > 0 && performance.now() < late) {
+    await sleep(20);
+    still = await left();
+  }
+  await tell("KILL", still);
+}

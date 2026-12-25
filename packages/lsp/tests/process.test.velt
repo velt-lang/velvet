@@ -6,6 +6,7 @@ import { describe, expect, it } from "velt/test";
 import { Connection, Host, Reply } from "../src/connection";
 import { Session } from "../src/lib";
 import { ProcessWire } from "../src/process";
+import { hangers, hangingIn, hangingOn } from "../src/hanging";
 import { Tail } from "../src/tail";
 import { Published } from "../src/types/action";
 import { crash, runs } from "./running";
@@ -130,6 +131,91 @@ describe("a program", () => {
     crash(Number(s.heard.all[0].slice(2)) as i64);
     expect(s.connection.end!.code).toBe(5);
     await s.listening;
+  });
+});
+
+/** Says, in a message, the number of the program that the shell started last. */
+const SAY =
+  "m=\"{\\\"method\\\":\\\"p\\\",\\\"params\\\":$!}\"; printf 'Content-Length: %d\\r\\n\\r\\n%s' ${#m} \"$m\"";
+
+describe("what a server started", () => {
+  it("ends with it when it has to be ended, asked first", async () => {
+    if (elsewhere("ends with it when it has to be ended, asked first")) {
+      return;
+    }
+    const asked = "trap 'echo asked >&2; exit' TERM; sleep 60 & wait";
+    // One that ends when it is asked, one that doesn't, and one that hangs on another.
+    for (const inner of [asked, "trap '' TERM; sleep 60", "sh -c 'sleep 60; true'"]) {
+      const s = shell(`sh -c "${inner}; true" & ${SAY}; wait`);
+      await until("it says who", () => s.heard.all.length > 0);
+      const child = Number(s.heard.all[0].slice(2)) as i64;
+      let all: i64[] = [];
+      const late = performance.now() + 10000.0;
+      while (all.length < 2 && performance.now() < late) {
+        all = [child, ...(await hangers(child)).map((h) => h.pid)];
+      }
+      try {
+        await s.connection.close(50);
+        await s.listening;
+        expect(runs(s.wire.pid!)).toBe(false);
+        // (One without a parent any more is let go of by the system, by and by.)
+        await until(`${inner} ended`, () => !all.some((pid) => runs(pid)));
+        expect(s.wire.said()).toBe(inner === asked ? "asked\n" : "");
+      } finally {
+        for (const pid of all) {
+          if (runs(pid)) {
+            crash(pid);
+          }
+        }
+      }
+    }
+  });
+
+  it("is told from what hangs on another", () => {
+    const text = `    1     0 Ss   Thu Dec 24 15:38:02 2026
+   20     1 S    Thu Dec 24 15:38:03 2026
+   22    21 R+   Fri Dec 25 15:38:04 2026
+   21    20 S    Fri Dec 25 15:38:04 2026
+   23    20 Z    Fri Dec 25 15:38:04 2026
+   30     1 S    Fri Dec 25 15:38:05 2026
+rubbish`;
+    const all = hangingIn(text);
+    expect(all.map((h) => h.pid)).toEqual([1, 20, 22, 21, 30]);
+    expect(all[1].start).toBe("Thu Dec 24 15:38:03 2026");
+    expect(hangingOn(20, all).map((h) => h.pid)).toEqual([21, 22]);
+    expect(hangingOn(30, all)).toEqual([]);
+  });
+});
+
+describe("a server without a folder", () => {
+  it("starts in its program's, not in the app's", async () => {
+    if (elsewhere("starts in its program's, not in the app's")) {
+      return;
+    }
+    const wire = new ProcessWire({ program: "sh", args: ["-c", "pwd >&2"] });
+    const connection = new Connection(wire, new Heard());
+    await connection.listen();
+    expect(wire.said().trim()).toMatch(/\/bin$/);
+  });
+});
+
+describe("a server that doesn't read", () => {
+  it("is ended when it has taken nothing for long, and that is told", async () => {
+    if (elsewhere("is ended when it has taken nothing for long, and that is told")) {
+      return;
+    }
+    const wire = new ProcessWire({ program: "sh", args: ["-c", "exec sleep 60"] }, 100);
+    const heard = new Heard();
+    const connection = new Connection(wire, heard);
+    const listening = connection.listen();
+    // (More than its pipe holds.)
+    connection.notify("n", JsonValue.of("x".repeat(1000000)));
+    connection.notify("n", null);
+    expect(connection.waiting).toBe(2);
+    await connection.ended();
+    expect(connection.end!.code).toBe(137);
+    expect(heard.all.join()).toBe("the server has taken nothing for 100 ms: it is ended");
+    await listening;
   });
 });
 

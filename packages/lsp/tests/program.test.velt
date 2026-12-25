@@ -1,0 +1,124 @@
+// lsp: which program is started as a server: never one that lies in the folder it starts in, which is most often somebody else's.
+import { copyFileSync, mkdirSync, rmSync, writeFileSync } from "velt/fs";
+import { platform, tmpdir } from "velt/os";
+import { envAll, pid } from "velt/process";
+import { execSync } from "velt/process/child";
+import { describe, expect, it } from "velt/test";
+import { ProcessWire } from "../src/process";
+import { programAt } from "../src/program";
+import { saidBy } from "../src/errors";
+
+/** Where `program` is found among `files`, or why not. */
+function found(program: string, windows: bool, path: string, files: string[]): string {
+  try {
+    return programAt(program, { windows, path, isFile: (f) => files.includes(f) });
+  } catch (e) {
+    return saidBy(e);
+  }
+}
+
+describe("a server's program", () => {
+  it("is found in the full folders of PATH alone", () => {
+    const files = ["/usr/bin/ls", "/opt/ls", "ls", "./ls", "bin/ls", "/ls"];
+    expect(found("ls", false, "/none:/opt:/usr/bin", files)).toBe("/opt/ls");
+    for (const path of [
+      ":/usr/bin",
+      "/none::/usr/bin",
+      ".:/usr/bin",
+      "bin:/usr/bin/",
+      "./:/usr/bin",
+    ]) {
+      expect(found("ls", false, path, files)).toBe("/usr/bin/ls");
+    }
+    for (const path of ["", ":", ".", "bin", "/none"]) {
+      expect(found("ls", false, path, files)).toContain("ENOENT");
+    }
+    expect(found("", false, "/usr", ["/usr/"])).toContain("ENOENT");
+  });
+
+  it("is found by Windows' rules there, but for the folder it starts in", () => {
+    const files = [
+      "C:\\t\\ls.exe",
+      "D:\\u\\ls.com",
+      "D:\\u\\ls.exe",
+      "E:\\ls.js",
+      "ls.exe",
+      "\\x\\ls.exe",
+      "\\\\s\\f\\ls.exe",
+    ];
+    expect(found("ls", true, "C:\\none;C:\\t", files)).toBe("C:\\t\\ls.exe");
+    expect(found("ls", true, ';.;bin;\\x;C:x;"D:\\u";C:\\t', files)).toBe("D:\\u\\ls.com");
+    expect(found("ls.exe", true, "D:\\u\\", files)).toBe("D:\\u\\ls.exe");
+    expect(found("ls.js", true, "E:/", ["E:/ls.js"])).toBe("E:/ls.js");
+    expect(found("ls", true, "\\\\s\\f", files)).toBe("\\\\s\\f\\ls.exe");
+    for (const path of ["", ".", "\\x", "C:", "C:x", ";"]) {
+      expect(found("ls", true, path, files)).toContain("ENOENT");
+    }
+  });
+
+  it("is given by its full path or its name, not by one that counts from somewhere", () => {
+    expect(found("/x/ls", false, "", [])).toBe("/x/ls");
+    expect(found("C:\\x\\ls.exe", true, "", [])).toBe("C:\\x\\ls.exe");
+    expect(found("C:/x/ls.exe", true, "", [])).toBe("C:/x/ls.exe");
+    expect(found("\\\\s\\f\\ls.exe", true, "", [])).toBe("\\\\s\\f\\ls.exe");
+    for (const [program, windows] of [
+      ["./ls", false],
+      ["bin/ls", false],
+      ["bin\\ls", true],
+      ["\\x\\ls", true],
+      ["C:ls", true],
+      ["./ls", true],
+    ] as [string, bool][]) {
+      expect(found(program, windows, "/usr/bin;C:\\t", [program])).toContain("full path");
+    }
+  });
+
+  it("isn't the one that lies in its folder", async () => {
+    const windows = platform() === "win32";
+    const root = `${tmpdir()}/velvet-lsp-${pid()}`;
+    const [opened, real] = [`${root}/opened`, `${root}/real`];
+    // What lies in the opened folder ends with 2, the real one with 0.
+    const put = (folder: string, good: bool): void => {
+      mkdirSync(`${folder}/bin`, { recursive: true });
+      for (const at of [folder, `${folder}/bin`]) {
+        if (windows) {
+          const system = `${envAll()["SystemRoot"]}\\System32`;
+          copyFileSync(`${system}\\${good ? "whoami" : "where"}.exe`, `${at}/velvet-ls.exe`);
+        } else {
+          writeFileSync(`${at}/velvet-ls`, `#!/bin/sh\nexit ${good ? 0 : 2}\n`);
+          const _ = execSync("chmod", ["755", `${at}/velvet-ls`]);
+        }
+      }
+    };
+    const code = async (path: string): Promise<i64> => {
+      const env = new Map<string, string>([["PATH", path]]);
+      const wire = new ProcessWire({ program: "velvet-ls", cwd: opened, env });
+      for (;;) {
+        const message = await wire.incoming.receive();
+        if (message === null || message.kind === "ended") {
+          return message?.code ?? -1;
+        }
+      }
+    };
+    try {
+      put(opened, false);
+      put(real, true);
+      const by = windows ? ";" : ":";
+      const full = windows ? real.replaceAll("/", "\\") : real;
+      for (const before of ["", by, `.${by}`, `bin${by}`]) {
+        expect(await code(`${before}${full}`)).toBe(0);
+      }
+      for (const path of ["", ".", `${root}/none`]) {
+        let why = "";
+        try {
+          const _ = await code(path);
+        } catch (e) {
+          why = saidBy(e);
+        }
+        expect(why).toContain("ENOENT");
+      }
+    } finally {
+      rmSync(root, { recursive: true });
+    }
+  });
+});

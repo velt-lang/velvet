@@ -6,7 +6,7 @@ import { Abilities } from "./abilities";
 import { initializeParams } from "./client";
 import { Connection } from "./connection";
 import { Documents, OpenDocument } from "./documents";
-import { LspError } from "./errors";
+import { LspError, saidBy } from "./errors";
 import { Gate } from "./gate";
 import { SessionOptions, SessionState, Watch } from "./options";
 import { ProcessWire } from "./process";
@@ -35,9 +35,8 @@ type Ending = {
   readonly ready: f64;
 };
 
-function whyOf(e: unknown): string {
-  return (e as Error).message;
-}
+/** With so many messages that a server hasn't taken nothing more is asked of it. */
+const MOST: i64 = 200;
 
 export class Lifecycle {
   readonly #options: SessionOptions;
@@ -51,6 +50,8 @@ export class Lifecycle {
   #life: Promise<void> | null = null;
   #stopping: bool = false;
   #stop: Gate = new Gate();
+  /** It was started while it was stopping: to be done once it has stopped. */
+  #again: bool = false;
   /** What the last server wrote for people, once it is gone. */
   #said: string = "";
 
@@ -95,19 +96,21 @@ export class Lifecycle {
     try {
       this.#options.onState?.(state, why);
     } catch (e) {
-      this.#talk.troubled(`onState: ${(e as Error).message}`);
+      this.#talk.troubled(`onState: ${saidBy(e)}`);
     }
   }
 
   /**
-   * Starts the server; `onState` and `ready` say what comes of it. Nothing happens when it is running already. It runs until
-   * `stop`: a program whose server isn't stopped doesn't end.
+   * Starts the server; `onState` and `ready` say what comes of it. Nothing happens when it is running already; while it is stopping it
+   * starts once that is done. It runs until `stop`: a program whose server isn't stopped doesn't end.
    */
   start(): void {
     if (this.#life === null) {
       this.#stopping = false;
       this.#stop = new Gate();
       this.#life = this.#live();
+    } else if (this.#stopping) {
+      this.#again = true;
     }
   }
 
@@ -125,6 +128,7 @@ export class Lifecycle {
    */
   async stop(): Promise<void> {
     const life = this.#life;
+    this.#again = false;
     if (life === null) {
       return;
     }
@@ -185,6 +189,10 @@ export class Lifecycle {
     }
     this.#life = null;
     this.#say("stopped", "");
+    if (this.#again) {
+      this.#again = false;
+      this.start();
+    }
   }
 
   #wire(): Wire {
@@ -204,7 +212,7 @@ export class Lifecycle {
     try {
       connection = new Connection(this.#wire(), this.#talk);
     } catch (e) {
-      return { why: `the server can't be started: ${whyOf(e)}`, hopeless: true, ready: 0.0 };
+      return { why: `the server can't be started: ${saidBy(e)}`, hopeless: true, ready: 0.0 };
     }
     this.#connection = connection;
     this.#said = "";
@@ -226,7 +234,7 @@ export class Lifecycle {
     } catch (e) {
       // It says no, or it ended, or it says nothing.
       hopeless = e instanceof LspError && e.reason === "server";
-      why = whyOf(e);
+      why = saidBy(e);
     }
     if (why !== "") {
       await connection.close(this.#options.stopTimeout ?? 3000);
@@ -275,6 +283,9 @@ export class Lifecycle {
     const connection = this.#connection;
     if (this.#state !== "ready" || this.#stopping || connection === null) {
       throw new LspError("gone", `${method}: there is no server`);
+    }
+    if (connection.waiting > MOST) {
+      throw new LspError("timeout", `${method}: the server doesn't take what it is sent`);
     }
     this.documents.flush();
     return connection;
