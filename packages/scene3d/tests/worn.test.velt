@@ -1,6 +1,13 @@
 // scene3d: materials that wear a flat mirror.
 
-import { Format, pipelinesWaitedFor, Texture, TextureUse } from "velvet-gpu";
+import {
+  Format,
+  loseGpuForTest,
+  pipelinesWaitedFor,
+  reopenGpu,
+  Texture,
+  TextureUse,
+} from "velvet-gpu";
 import { describe, expect, it } from "velt/test";
 import {
   Camera,
@@ -17,6 +24,7 @@ import {
   Shader,
   Sky,
   ToneMap,
+  Unready,
   vec3,
   World,
 } from "../src/lib";
@@ -163,10 +171,16 @@ describe("a material that wears a mirror", () => {
       const spot = Light.spot({ intensity: 30.0, range: 12.0, angle: 0.6, shadows: true });
       const rotation = Quat.lookAlong(vec3(0.0, -1.0, -0.1));
       world.add({ light: spot, position: vec3(0.0, 6.0, 0.6), rotation });
-      floor(world, { mirror: new Mirror({ ownShadows }) });
-      await drawn(renderer, world, eye());
+      const [mirror, camera] = [new Mirror({ ownShadows }), eye()];
+      floor(world, { mirror });
+      await drawn(renderer, world, camera);
       expect(renderer.stats.shadows).toBe(1);
       expect(renderer.stats.mirrors.shadows).toBe(wanted);
+      // And when it is told otherwise while all stands still.
+      mirror.ownShadows = !ownShadows;
+      await drawn(renderer, world, camera);
+      expect(renderer.stats.mirrors.pictures).toBe(1);
+      expect(renderer.stats.mirrors.shadows).toBe(1 - wanted);
     }
   });
 
@@ -431,5 +445,59 @@ describe("a material that wears a mirror", () => {
     mirror.normal = vec3(0.0, 1.0, 0.0);
     await drawn(renderer, world, eye());
     expect(renderer.stats.mirrors.pictures).toBe(1);
+  });
+
+  it("is drawn again once the eye's shadow maps have all in them", async () => {
+    using renderer = new Renderer({ linear: true, samples: 1, unready: Unready.LeaveOut });
+    const world = new World();
+    // It moves its corners, so that its shadow takes a shader that nothing else has.
+    const shader = new Shader({
+      name: "late shadow",
+      vertex: `fn vertex(v: Vertex, my: Values) -> Vertex {
+        var to = v;
+        to.position.x += 0.0625;
+        return to;
+      }`,
+      reach: 0.1,
+    });
+    world.setMaterial(lamp(world), new Material({ shader }));
+    floor(world, { mirror: new Mirror() });
+    await renderer.prepare(world, eye());
+    const spot = Light.spot({ intensity: 30.0, range: 12.0, angle: 0.6, shadows: true });
+    world.add({ light: spot, position: vec3(0.0, 6.0, 0.6), lookAt: vec3(0.0, 0.0, 0.0) });
+    const target = Texture.create(WIDE as i32, HIGH as i32, Format.Rgba16f, TextureUse.Target);
+    renderer.render(world, eye(), target);
+    // Only shadows are missing.
+    expect(renderer.stats.waiting > 0).toBe(true);
+    expect(renderer.stats.mirrors.waiting).toBe(0);
+    const camera = eye();
+    renderer.render(world, camera, target);
+    const end = performance.now() + 20000.0;
+    while (renderer.stats.waiting > 0 && performance.now() < end) {
+      await new Promise<void>((go) => {
+        setTimeout(go, 1);
+      });
+      renderer.render(world, camera, target);
+    }
+    expect(renderer.stats.waiting).toBe(0);
+    expect(renderer.stats.mirrors.pictures).toBe(1);
+    renderer.render(world, camera, target);
+    expect(renderer.stats.mirrors.pictures).toBe(0);
+    target.dispose();
+  });
+
+  it("shows the same once a lost card is back", async () => {
+    using renderer = shiny();
+    const world = new World();
+    lamp(world);
+    floor(world, { roughness: 0.0, mirror: new Mirror({ size: 1.0 }) });
+    const camera = eye();
+    const before = await drawn(renderer, world, camera);
+    loseGpuForTest();
+    reopenGpu();
+    const after = await drawn(renderer, world, camera);
+    expect(renderer.stats.mirrors.pictures).toBe(1);
+    expect(at(after, WIDE / 2, row(-2.0))[0] > 0.9).toBe(true);
+    expect(others(after, before, 0.0005)).toBe(0);
   });
 });
