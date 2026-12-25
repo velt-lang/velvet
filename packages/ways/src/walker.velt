@@ -1,0 +1,214 @@
+// ways: `Walker`, somebody who goes where they are told to, and what the game says and hears of them.
+
+import { Vec3, ZERO } from "velvet-math";
+import { NONE } from "./ground";
+import { Link } from "./net";
+import { Way } from "./way";
+
+/**
+ * - "standing": has nowhere to go.
+ * - "waiting": has asked for a way, and has none yet.
+ * - "walking"
+ * - "link": at the beginning of a link, or on it.
+ * - "arrived": as near to the goal as it gets; `reached` says whether that is the goal. It stays there, also when a door opens
+ *   later: ask again then.
+ * - "stuck": gets no nearer, whatever way it tries. Ask again later.
+ *
+ * Whose ground is shut (`Zone.open`) while they stand walks out by itself, "waiting" and "walking", and is then what it was before.
+ */
+export type WalkerState = "standing" | "waiting" | "walking" | "link" | "arrived" | "stuck";
+
+export type WalkerOptions = {
+  at: Vec3;
+  /** In metres. Default: the ground's; more than that would brush the walls. */
+  radius?: f64;
+  /** How fast it likes to walk, in m/s. Default: 1.4. Who stands makes room for others, unless this is 0. */
+  speed?: f64;
+  /** True: the game moves it by its `wish` and sets `at` before each step. Default: false. */
+  moved?: bool;
+  /** Whether it goes over links by itself, in a straight line. Default: only one that isn't `moved`. */
+  crosses?: bool;
+};
+
+/** What `Walkers` keeps of a walker. */
+export class Own {
+  state: WalkerState = "standing";
+  wish: Vec3 = ZERO;
+  /** The speed it would like, were nobody else there. */
+  wanted: Vec3 = ZERO;
+  /** How it really moves. */
+  velocity: Vec3 = ZERO;
+  facing: Vec3 = { x: 0.0, y: 0.0, z: -1.0 };
+  /** Where it was at the beginning of the last step, and at its end. */
+  before: Vec3;
+  last: Vec3;
+  goal: Vec3 = ZERO;
+  /** Where it stood when it arrived, whether that was the goal, and that it goes back there. */
+  rest: Vec3 = ZERO;
+  reached: bool = false;
+  back: bool = false;
+  /** For how long it waits before it does; and others stand there who wanted the same. */
+  wait: f64 = 1.0;
+  shares: bool = false;
+  /** It has asked, and nobody has heard it yet; it is in the queue. */
+  asks: bool = false;
+  queued: bool = false;
+  /** How often it looked for another way as it got no nearer; and what was left of the way when it last did. */
+  again: i32 = 0;
+  mark: f64 = Infinity;
+  /** The goal that its patience counts for; and that it has another one now. */
+  aim: Vec3 = ZERO;
+  anew: bool = true;
+  /** It was told to stop: what is looked for is for nobody. */
+  stopped: bool = false;
+  /** It isn't on its piece of ground, which is another place's: it walks there. */
+  off: bool = false;
+  /** It stands on ground that was shut and looks for the way out; and what it was before. */
+  leaves: bool = false;
+  was: WalkerState = "standing";
+  readonly way: Way = new Way();
+  /** The point of the way that it goes to. */
+  next: i64 = 0;
+  /** Which of the ground's pieces it is on, and the ground's version when that was so and when the way was found. */
+  row: i32 = NONE;
+  version: i64 = -1;
+  found: i64 = -1;
+  /** The least that was left of the way so far, and for how long it hasn't been less. */
+  least: f64 = Infinity;
+  still: f64 = 0.0;
+  left: f64 = 0.0;
+  link: Link | null = null;
+  over: bool = false;
+  gone: bool = false;
+
+  constructor(at: Vec3) {
+    this.before = at;
+    this.last = at;
+  }
+}
+
+/** A goal so near to the old one, in metres, is the same. */
+const SAME: f64 = 1.0;
+
+export class Walker {
+  /** Where its feet are. One that is `moved` says so here before each step; any may be put elsewhere. */
+  at: Vec3;
+  readonly radius: f64;
+  speed: f64;
+  readonly moved: bool;
+  crosses: bool;
+  /** (The package's own.) */
+  readonly own: Own;
+
+  constructor(options: WalkerOptions, radius: f64) {
+    this.at = options.at;
+    this.own = new Own(options.at);
+    this.radius = options.radius ?? radius;
+    this.speed = options.speed ?? 1.4;
+    this.moved = options.moved ?? false;
+    this.crosses = options.crosses ?? !this.moved;
+    if (!(this.radius > 0.0 && this.speed >= 0.0 && this.at.isFinite())) {
+      throw new RangeError(`a walker with a radius of ${this.radius} at ${this.at} is none`);
+    }
+  }
+
+  get state(): WalkerState {
+    return this.own.state;
+  }
+
+  /** The speed it wants now, over the ground, in m/s: for who moves it. */
+  get wish(): Vec3 {
+    return this.own.wish;
+  }
+
+  /** Where it looks: a direction over the ground of length 1. It turns there and never jumps. */
+  get facing(): Vec3 {
+    return this.own.facing;
+  }
+
+  /** Where its way ends, and whether that is the goal: false when nothing leads there and this is as near as one gets. */
+  get end(): Vec3 {
+    return this.own.way.end;
+  }
+
+  get reached(): bool {
+    return this.own.back || this.own.state === "arrived" ? this.own.reached : this.own.way.reached;
+  }
+
+  /** Its way, for who wants to see it; it is another one after the next search. */
+  get way(): Way {
+    return this.own.way;
+  }
+
+  /** The point of the way that it goes to now. */
+  get next(): i64 {
+    return this.own.next;
+  }
+
+  /** The link that it is at, in the state "link". */
+  get link(): Link | null {
+    return this.own.link;
+  }
+
+  /** Where to draw it, `t` of the way from the last step but one to the last. */
+  between(t: f64): Vec3 {
+    return this.own.before.lerp(this.at, t);
+  }
+
+  /**
+   * Go there. Until a way is found it keeps to the old one, or stands; a link that it is on it first goes to the end of. It may
+   * be told in each step, to chase somebody: a search that has begun is finished, and the new goal waits behind the others.
+   */
+  goTo(goal: Vec3): void {
+    if (!goal.isFinite()) {
+      throw new RangeError(`${goal} is no place to go to`);
+    }
+    // Told the same again, as who chases somebody does in each step, it doesn't begin to hope anew.
+    if (
+      this.own.state === "stuck" ||
+      this.own.state === "standing" ||
+      goal.distanceTo(this.own.aim) > SAME
+    ) {
+      this.own.anew = true;
+      this.own.aim = goal;
+    }
+    this.own.goal = goal;
+    this.own.asks = true;
+    this.own.back = false;
+    this.own.leaves = false;
+    if (this.own.state !== "walking" && this.own.state !== "link") {
+      this.own.state = "waiting";
+    }
+  }
+
+  /** Stay here. */
+  stop(): void {
+    this.own.asks = false;
+    this.own.stopped = true;
+    this.own.leaves = false;
+    this.own.state = "standing";
+    this.own.wish = ZERO;
+    this.own.link = null;
+    this.own.way.clear();
+  }
+
+  /** The game has brought it over the link: it goes on from where it is. */
+  over(): void {
+    this.own.over = this.own.state === "link";
+  }
+}
+
+/** Something that everybody goes round and that goes round nobody: the player, a car. Set its place and speed as they change. */
+export class Round {
+  at: Vec3;
+  radius: f64;
+  velocity: Vec3;
+  /** (The package's own.) */
+  gone: bool = false;
+
+  constructor(at: Vec3, radius: f64, velocity: Vec3) {
+    this.at = at;
+    this.radius = radius;
+    this.velocity = velocity;
+  }
+}

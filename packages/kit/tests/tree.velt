@@ -1,0 +1,327 @@
+// kit: `TreeView`: what opens and closes, where the keys go, what is chosen, and what a reader is told.
+
+import { elements, Key, Mods, signal } from "velvet";
+import { mainModifier } from "velvet-platform";
+import { TableChosen, TableSelection, TreeView } from "../src/lib";
+import { Page, within } from "./help";
+import { describe, expect, it } from "velt/test";
+
+class File {
+  readonly name: string;
+  readonly files: File[] | null;
+
+  constructor(name: string, files: File[] | null = null) {
+    this.name = name;
+    this.files = files;
+  }
+}
+
+/** a (b (c, d), e), f, g (), h (i) */
+const FILES: File[] = [
+  new File("a", [new File("b", [new File("c"), new File("d")]), new File("e")]),
+  new File("f"),
+  new File("g", []),
+  new File("h", [new File("i")]),
+];
+
+function tree(
+  selection: TableSelection,
+  fn: (p: Page, open: () => string, chosen: () => string, log: string[]) => void,
+): void {
+  const state = signal<{ open: string[]; chosen: TableChosen }>({
+    open: [],
+    chosen: { all: false, keys: [] },
+  });
+  const log: string[] = [];
+  within(
+    () => (
+      <TreeView
+        label="t"
+        items={FILES}
+        itemKey={(f) => f.name}
+        itemLabel={(f) => f.name}
+        itemChildren={(f) => f.files}
+        selection={selection}
+        model={() => state.chosen}
+        model:expanded={() => state.open}
+        onItemPress={selection === "none" ? (f) => log.push(f.name) : undefined}
+        style={{ width: 200.0, height: 300.0 }}
+      />
+    ),
+    (p) => fn(
+      p,
+      () => state.open.join(""),
+      () => `${state.chosen.all ? "all but " : ""}${state.chosen.keys.join("")}`,
+      log,
+    ),
+  );
+}
+
+/** The nodes that are there, from the top down. */
+function nodes(p: Page): string {
+  const all: [f64, string][] = [];
+  elements.role.forEach((role, id) => {
+    if (role === "treeitem") {
+      all.push([elements.origin(id as i32)[1], elements.label[id]]);
+    }
+  });
+  return all
+    .toSorted((a, b) => a[0] - b[0])
+    .map((e) => e[1])
+    .join("");
+}
+
+function meant(p: Page): string {
+  const at = p.says("t")?.activeItem?.current ?? null;
+  return at === null ? "-" : elements.label[at.place.id];
+}
+
+function send(p: Page, key: i32, mods: i32 = 0): string {
+  p.s.keyDown(key, false, mods);
+  p.s.keyUp();
+  p.pass(0.05);
+  return meant(p);
+}
+
+function type(p: Page, text: string): string {
+  p.s.text(text);
+  p.pass(0.05);
+  return meant(p);
+}
+
+describe("a TreeView", () => {
+  it("opens and goes in by Right, closes and goes out by Left", () => {
+    tree("one", (p, open, chosen, _) => {
+      p.key(Key.Tab);
+      expect(`${p.focused} ${meant(p)} ${nodes(p)}`).toBe("t a afgh");
+      expect(`${send(p, Key.Right)} ${nodes(p)}`).toBe("a abefgh");
+      expect(`${send(p, Key.Right)}${send(p, Key.Right)} ${nodes(p)}`).toBe("bb abcdefgh");
+      expect([send(p, Key.Right), send(p, Key.Right), send(p, Key.Down)].join()).toBe("c,c,d");
+      expect([send(p, Key.Left), send(p, Key.Left), send(p, Key.Left)].join()).toBe("b,b,a");
+      expect(`${open()} ${nodes(p)}`).toBe("a abefgh");
+      // An empty branch opens, and there is nothing to go into.
+      expect(
+        [send(p, Key.End), send(p, Key.Up), send(p, Key.Right), send(p, Key.Right)].join(),
+      ).toBe("h,g,g,g");
+      expect(`${open()} ${chosen()}`).toBe("ag ");
+    });
+  });
+
+  it(
+    "opens all beside the one that is meant by a star, and finds by letters what is to be seen",
+    () => {
+      tree("one", (p, open, _, _2) => {
+        p.key(Key.Tab);
+        type(p, "*");
+        expect(`${open()} ${nodes(p)}`).toBe("agh abefghi");
+        // Those beside it alone: b is to be seen, and deeper.
+        type(p, "*");
+        expect(open()).toBe("agh");
+        expect([type(p, "i"), type(p, "c")].join()).toBe("i,i");
+        p.pass(2.0);
+        expect(type(p, "e")).toBe("e");
+      });
+    },
+  );
+
+  it("chooses as a table does; what is folded away stays chosen, and the branch is meant", () => {
+    tree("many", (p, _, chosen, _2) => {
+      p.key(Key.Tab);
+      send(p, Key.Right);
+      send(p, Key.Down);
+      send(p, Key.Space);
+      expect(chosen()).toBe("b");
+      send(p, Key.Down, Mods.Shift);
+      expect(chosen()).toBe("be");
+      // The sign of a is pressed: it closes, and chooses nothing.
+      const y = p.at("a")[1];
+      p.s.pointerButton(true, 14.0, y, 0);
+      p.s.pointerButton(false, 14.0, y, 0);
+      p.pass(0.05);
+      expect(`${nodes(p)} ${chosen()} ${meant(p)}`).toBe("afgh be a");
+      p.click("f");
+      expect(`${chosen()} ${meant(p)}`).toBe("f f");
+      send(p, Key.A, mainModifier());
+      expect(chosen()).toBe("all but ");
+      expect(`${p.says("f")?.selected} ${p.says("h")?.selected}`).toBe("true true");
+    });
+  });
+
+  it("tells a reader how deep each is, which of how many, and what is open", () => {
+    tree("none", (p, _, _2, log) => {
+      p.key(Key.Tab);
+      send(p, Key.Right);
+      const says = (name: string): string => {
+        const s = p.says(name);
+        return `${s?.level} ${s?.index}/${s?.count} ${s?.expanded ?? "-"} ${s?.selected ?? "-"}`;
+      };
+      expect([says("a"), says("b"), says("e"), says("f")].join(", ")).toBe(
+        "1 0/4 true -, 2 0/2 false -, 2 1/2 - -, 1 1/4 - -",
+      );
+      send(p, Key.Down);
+      send(p, Key.Enter);
+      p.click("f");
+      expect(log.join()).toBe("b,f");
+      expect(p.tabs()).toBe("t");
+    });
+  });
+
+  it("shows only what is seen of very many, and asks only what is open for what is in it", () => {
+    let asked = 0;
+    const many: File[] = [];
+    for (let i: i64 = 0; i < 20000; i++) {
+      many.push(new File(`n${i}`, [new File(`n${i} in`)]));
+    }
+    within(
+      () => (
+        <TreeView
+          label="t"
+          items={many}
+          itemKey={(f) => f.name}
+          itemLabel={(f) => f.name}
+          itemChildren={(f) => {
+            asked += 1;
+            return f.files;
+          }}
+          defaultExpanded={["n3"]}
+          style={{ width: 200.0, height: 280.0 }}
+        />
+      ),
+      (p) => {
+        expect(asked).toBe(20001);
+        p.key(Key.Tab);
+        expect(send(p, Key.End)).toBe("n19999");
+        expect(elements.role.filter((r) => r === "treeitem").length < 30).toBe(true);
+        // Another is meant: nobody is asked anything.
+        expect(asked).toBe(20001);
+      },
+    );
+  });
+
+  it(
+    "chooses by a range only what is to be seen, also when that goes from the first to the last",
+    () => {
+      tree("many", (p, _, chosen, _2) => {
+        p.key(Key.Tab);
+        send(p, Key.End, Mods.Shift);
+        expect(chosen()).toBe("afgh");
+        send(p, Key.Right);
+        expect(`${nodes(p)} ${p.says("i")?.selected}`).toBe("afghi false");
+      });
+    },
+  );
+
+  it(
+    "means the nearest that is there when the app closes the branch the keys are in, or takes the node away",
+    () => {
+      const state = signal<{ open: string[]; items: File[] }>({
+        open: ["a", "b", "h"],
+        items: FILES,
+      });
+      within(
+        () => (
+          <TreeView
+            label="t"
+            items={state.items}
+            itemKey={(f) => f.name}
+            itemLabel={(f) => f.name}
+            itemChildren={(f) => f.files}
+            model:expanded={() => state.open}
+            style={{ width: 200.0, height: 300.0 }}
+          />
+        ),
+        (p) => {
+          const now = (open: string[], items: File[]): string => {
+            [state.open, state.items] = [open, items];
+            p.pass(0.05);
+            return `${nodes(p)} ${meant(p)}`;
+          };
+          p.key(Key.Tab);
+          send(p, Key.Down);
+          expect(send(p, Key.Down)).toBe("c");
+          expect(now(["a"], FILES)).toBe("abefgh b");
+          // Two of them at once: the outermost is what is left.
+          now(["a", "b"], FILES);
+          send(p, Key.Down);
+          expect(now([], FILES)).toBe("afgh a");
+          // The keys go on from there.
+          expect(`${send(p, Key.Right)} ${nodes(p)}`).toBe("a abefgh");
+          // Taken away: what stood after it, and before it when there is none.
+          send(p, Key.Down);
+          send(p, Key.Down);
+          expect(send(p, Key.Down)).toBe("f");
+          expect(now([], [FILES[0], FILES[2], FILES[3]])).toBe("agh g");
+          send(p, Key.End);
+          expect(now([], [FILES[0], FILES[1], FILES[2]])).toBe("afg g");
+          expect(now([], [])).toBe(" -");
+          expect(now([], FILES)).toBe("afgh g");
+          now([], []);
+          expect(now([], [FILES[3]])).toBe("h h");
+        },
+      );
+    },
+  );
+
+  it("leaves Enter and Space to what is around it when it has nothing to do with them", () => {
+    const [heard, press] = [[] as string[], signal(false)];
+    within(
+      () => (
+        <view onKey={(e) => heard.push(`${e.key === Key.Enter}`)}>
+          <TreeView
+            label="t"
+            items={FILES}
+            itemKey={(f) => f.name}
+            itemLabel={(f) => f.name}
+            itemChildren={(f) => f.files}
+            onItemPress={press.value ? (_) => {} : undefined}
+            style={{ width: 200.0, height: 300.0 }}
+          />
+        </view>
+      ),
+      (p) => {
+        p.key(Key.Tab);
+        heard.length = 0;
+        send(p, Key.Enter);
+        send(p, Key.Space);
+        expect(heard.join()).toBe("true,false");
+        press.value = true;
+        p.pass(0.05);
+        send(p, Key.Enter);
+        expect(heard.length).toBe(2);
+      },
+    );
+  });
+
+  it("keeps room in a narrow tree for the text of what is far in", () => {
+    let deep = new File("the last of them all");
+    const open: string[] = [];
+    for (let i = 0; i < 12; i++) {
+      open.push(`d${i}`);
+      deep = new File(`d${i}`, [deep]);
+    }
+    within(
+      () => (
+        <TreeView
+          label="t"
+          items={[deep]}
+          itemKey={(f) => f.name}
+          itemLabel={(f) => f.name}
+          itemChildren={(f) => f.files}
+          defaultExpanded={open}
+          style={{ width: 160.0, height: 390.0 }}
+        />
+      ),
+      (p) => {
+        /** Where the text of a node begins, and where it ends. */
+        const text = (name: string): [f64, f64] => {
+          const id = elements.tree.last[p.id(name)];
+          const x = elements.origin(id)[0];
+          return [x, x + elements.tree.width[id]];
+        };
+        expect(text("d10")[0] - text("d11")[0]).toBe(16.0);
+        const [from, to] = text("the last of them all");
+        expect(from < 100.0 && to > from + 45.0 && to <= 160.0).toBe(true);
+      },
+    );
+  });
+});

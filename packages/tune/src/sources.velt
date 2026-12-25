@@ -1,0 +1,680 @@
+// tune (internal): `Sources`, the files of the app that is tuned: what is written there, and changing one value of it. It changes
+// nothing that it isn't sure of, and says why.
+
+import {
+  copyFileSync,
+  existsSync,
+  readFileBytesSync,
+  readDirEntriesSync,
+  readFileSync,
+  realpathSync,
+  removeSync,
+  renameSync,
+  writeFileSync,
+} from "velt/fs";
+import { apart, unmarked } from "./marks";
+import { importsOf, insert, Inserted, Need, Piece, remove } from "./insert";
+import { Field, isAlone, Read, read, scan, Span, STYLE, Tag } from "./scan";
+
+const SPREAD = `${STYLE}...`;
+const LOST =
+  "The file was changed, and it isn't sure any more which tag this is. Nothing was written.";
+
+/** A file as it was when the copy with the marks was made, but for what was changed here since. */
+class Known {
+  text: string;
+  tags: Tag[];
+  /**
+   * What the running program calls each of them: its place when the copy was made, and "+1", "+2" … for one that was put in here.
+   * So a mark stays the same tag, however many come before it.
+   */
+  ids: string[];
+  /** Without its comments and texts. */
+  code: string;
+
+  constructor(text: string) {
+    this.text = text;
+    const { tags, code } = read(text);
+    this.tags = tags;
+    this.ids = tags.map((t) => t.place);
+    this.code = code;
+  }
+
+  index(id: string): i64 {
+    return this.ids.indexOf(id) as i64;
+  }
+
+  /** `text` is what stands there now: no tag came or went. */
+  now(text: string, { tags, code }: Read = read(text)): void {
+    [this.text, this.tags, this.code] = [text, tags, code];
+  }
+
+  /** The same, but those in `at` are new, and called `ids`. */
+  with({ text, at, tags, code }: Inserted, ids: string[]): void {
+    const old = this.ids.values();
+    const own = ids.values();
+    this.now(text, { tags, code });
+    this.ids = this.tags.map((t) => {
+      const isNew = t.at.from >= at.from && t.at.to <= at.to;
+      return (isNew ? own.next().value : old.next().value) ?? "";
+    });
+  }
+
+  /** The same, but those called `ids` are gone. */
+  without(text: string, ids: string[]): void {
+    const left = this.ids.filter((id) => !ids.includes(id));
+    this.now(text);
+    this.ids = left;
+  }
+}
+
+export class Sources {
+  readonly #folder: string;
+  readonly #copy: string;
+  readonly #known: Map<string, Known> = new Map<string, Known>();
+  /** What `#find` and `users` found: a value that is written changes nothing of it. */
+  readonly #constants: Map<string, string> = new Map<string, string>();
+  #next: i64 = 0;
+  /** The files as they were when they were last looked at: reading one again takes a while. */
+  readonly #seen: Map<string, { text: string; tags: Tag[] }> = new Map<string, {
+    text: string;
+    tags: Tag[];
+  }>();
+  readonly #users: Map<string, string[]> = new Map<string, string[]>();
+
+  /** `folder`: where the app's files are. `copy`: those with the marks, that this program was built from. */
+  constructor(folder: string, copy: string) {
+    this.#folder = folder;
+    this.#copy = copy;
+  }
+
+  #of(file: string): Known | null {
+    const have = this.#known.get(file);
+    if (have !== undefined) {
+      return have;
+    }
+    try {
+      const made = new Known(unmarked(readFileSync(`${this.#copy}/${file}`)));
+      this.#known.set(file, made);
+      return made;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /** Whether a file isn't any more what the copy was made from: so the running program isn't either. */
+  get older(): bool {
+    return filesIn(this.#copy, "").some((file) => {
+      const path = `${this.#folder}/${file}`;
+      return !existsSync(path) ||
+        readFileSync(path) !== unmarked(readFileSync(`${this.#copy}/${file}`));
+    });
+  }
+
+  /** Reads all the files now, so that a drag over the app needn't wait for the first tag of each. */
+  ready(): void {
+    for (const file of filesIn(this.#copy, "")) {
+      const _ = this.#of(file);
+    }
+  }
+
+  /** The tag with that mark, as it is written; null when that isn't known. */
+  tag(mark: string): Tag | null {
+    const [file, id] = apart(mark);
+    const known = this.#of(file);
+    const index = known?.index(id) ?? -1;
+    return known === null || index < 0 ? null : known.tags[index];
+  }
+
+  #constant(file: string, code: string): string {
+    const key = `${file} ${code}`;
+    const have = this.#constants.get(key);
+    if (have !== undefined) {
+      return have;
+    }
+    const found = this.#find(file, code);
+    this.#constants.set(key, found);
+    return found;
+  }
+
+  /** The mark of the constant that `code` names in `file`: its own, or one that it imports from a file beside it. "": none. */
+  #find(file: string, code: string): string {
+    const own = this.#of(file);
+    if (own === null || !/^[A-Za-z_]\w*$/.test(code)) {
+      return "";
+    }
+    if (own.tags.some((t) => t.place === `=${code}`)) {
+      return `${file}#=${code}`;
+    }
+    if (!isAlone(own.code, code)) {
+      return "";
+    }
+    const folder = file.slice(0, file.lastIndexOf("/") + 1.0);
+    for (const m of own.code.matchAll(/\bimport \{([^}]*)\} from "/g)) {
+      const names = (m[1] ?? "").split(",").map((n) => n.trim());
+      const path = /^\.\/([\w\/-]+)";/.exec(own.text.slice(m.index + m[0].length));
+      const other = `${folder}${path?.[1] ?? ""}.velt`;
+      if (
+        path !== null &&
+        names.includes(code) &&
+        this.#of(other)?.tags.some((t) => t.place === `=${code}`) === true
+      ) {
+        return `${other}#=${code}`;
+      }
+    }
+    return "";
+  }
+
+  /** The marks of the constants whose fields a tag's style has: `style={line}`, `style={{ ...line, gap: 3.0 }}`. */
+  constants(mark: string): string[] {
+    const [file, _] = apart(mark);
+    const all: string[] = [];
+    for (const f of this.tag(mark)?.fields ?? []) {
+      if (f.name === "style" || f.name.startsWith(SPREAD)) {
+        const text = this.text(mark, f);
+        const found = this.#constant(file, text.startsWith("...") ? text.slice(3) : text);
+        if (found !== "") {
+          all.push(found);
+        }
+      }
+    }
+    return all;
+  }
+
+  /** The marks of the tags whose value `name` comes from the constant `mark`. */
+  users(mark: string, name: string): string[] {
+    const have = this.#users.get(`${mark} ${name}`);
+    if (have !== undefined) {
+      return have;
+    }
+    const all: string[] = [];
+    this.#users.set(`${mark} ${name}`, all);
+    for (const file of filesIn(this.#copy, "")) {
+      const known = this.#of(file);
+      if (known === null) {
+        continue;
+      }
+      for (let i: i64 = 0; i < known.tags.length; i++) {
+        const [t, one] = [known.tags[i], `${file}#${known.ids[i]}`];
+        if (!t.fields.some((f) => f.name === name) && this.constants(one).includes(mark)) {
+          all.push(one);
+        }
+      }
+    }
+    return all;
+  }
+
+  /** Which of the things in the tag `mark` has the tag `inner` in it, or is that; -1: it isn't written in there. */
+  itemOf(mark: string, inner: string): i64 {
+    const [outer, tag] = [this.tag(mark), this.tag(inner)];
+    if (
+      outer === null ||
+      tag === null ||
+      apart(mark)[0] !== apart(inner)[0] ||
+      tag.parent !== outer.place
+    ) {
+      return -1;
+    }
+    return outer.items.findIndex((i) => i.at.from <= tag.at.from && i.at.to >= tag.at.to) as i64;
+  }
+
+  /** What to call it: a tag by its name, else how it begins. */
+  itemName(mark: string, item: i64): string {
+    const known = this.#of(apart(mark)[0]);
+    const at = this.tag(mark)?.items[item].at;
+    if (known === null || at === undefined) {
+      return "";
+    }
+    const text = known.text.slice(at.from, at.to);
+    return /^<([\w.]+)/.exec(text)?.[1] ?? text.split("\n")[0].slice(0, 20);
+  }
+
+  /** Whether `name` comes from the kit, in the file of `mark`. */
+  isKits(mark: string, name: string): bool {
+    const known = this.#of(apart(mark)[0]);
+    return known !== null &&
+      importsOf(known.text, known.code).some(
+        (i) => i.from === "velvet-kit" && i.names.includes(name),
+      );
+  }
+
+  /** What is written for one of its values. */
+  text(mark: string, field: Field): string {
+    const [file, _] = apart(mark);
+    const { from, to } = field.value.at;
+    return this.#of(file)?.text.slice(from, to) ?? "";
+  }
+
+  /** Which line of its file it begins in. */
+  line(mark: string): i64 {
+    const [file, _] = apart(mark);
+    const [known, tag] = [this.#of(file), this.tag(mark)];
+    return known === null || tag === null
+      ? 0
+      : known.text.slice(0, tag.at.from).split("\n").length as i64;
+  }
+
+  /** Writes `to` where `from` stands as the value `name` of a tag, and nothing else. "" when it did, else why not. */
+  write(mark: string, name: string, from: string, to: string): string {
+    const [file, id] = apart(mark);
+    const known = this.#of(file);
+    const index = known?.index(id) ?? -1;
+    if (known === null || index < 0) {
+      return "Its tag isn't known.";
+    }
+    const make = (text: string, i: i64) => change(text, scan(text), i, name, from, to);
+    const then = make(known.text, index);
+    if (then === null) {
+      return "The new value can't be written there as it is.";
+    }
+    const why = this.#save(file, known, index, then, make);
+    if (why === "") {
+      known.now(then);
+    }
+    return why;
+  }
+
+  /**
+   * Puts `piece` into the tag `mark`, before the `item`th thing between it and its end, and its import. What it is called then, or
+   * why nothing was written. `again`: it was there before, and is called as it was.
+   */
+  add(mark: string, item: i64, piece: Piece, again: Added | null = null): Added | string {
+    const [file, id] = apart(mark);
+    const known = this.#of(file);
+    const index = known?.index(id) ?? -1;
+    if (known === null || index < 0) {
+      return "Its tag isn't known.";
+    }
+    const then = insert(known.text, index, item, piece, { tags: known.tags, code: known.code });
+    if (typeof then === "string") {
+      return `It can't be put into ${file}. ${then}`;
+    }
+    // Of the file itself, in which somebody may have written an import that isn't known here: that one is theirs.
+    let needs = then.added;
+    // It may be there, as an editor saved it back: then it is only to be known.
+    const why =
+      again !== null && this.more(again) > 0
+        ? ""
+        : this.#save(file, known, index, then.text, (text, i) => {
+          const made = insert(text, i, item, piece);
+          if (typeof made === "string") {
+            return null;
+          }
+          needs = made.added;
+          return made.text;
+        });
+    if (why !== "") {
+      return why;
+    }
+    const [own, of] = this.#place(known, index, item);
+    const ids = (again?.marks ?? []).map((m) => apart(m)[1]);
+    const count = scan(`const a = ${piece.text};`).length;
+    for (let i = ids.length as i64; i < count; i++) {
+      this.#next += 1;
+      ids.push(`+${this.#next}`);
+    }
+    const before = { text: known.text, ids: known.ids };
+    known.with(then, ids);
+    this.#users.clear();
+    return {
+      marks: ids.map((i) => `${file}#${i}`),
+      before: of,
+      nth: own,
+      needs,
+      known: then.added,
+      end: then.end,
+      written: asWritten(
+        then.text,
+        then.tags,
+        then.tags.findIndex((t) => t.at.from === then.at.from) as i64,
+      ),
+      was: before,
+      then: then.text,
+    };
+  }
+
+  /** How many of ours, and how many of the program's own, are before the `item`th thing in a tag; of ours only those right there. */
+  #place(known: Known, index: i64, item: i64): [i64, i64] {
+    let [own, of]: [i64, i64] = [0, 0];
+    known.tags[index].items.slice(0, item).forEach((it) => {
+      const tag =
+        it.kind === "tag" ? known.tags.findIndex((t) => t.at.from === it.at.from) as i64 : -1;
+      if (tag >= 0 && known.ids[tag].startsWith("+")) {
+        own += 1;
+      } else {
+        [own, of] = [0, of + 1];
+      }
+    });
+    return [own, of];
+  }
+
+  /** What the file is now; null when it can't be read, as somebody is in the middle of it. `known` needn't be read again. */
+  #file(file: string, known: Known): { text: string; tags: Tag[] } | null {
+    try {
+      const text = readFileSync(`${this.#folder}/${file}`);
+      if (text === known.text) {
+        return { text, tags: known.tags };
+      }
+      const seen = this.#seen.get(file);
+      if (seen !== undefined && seen.text === text) {
+        return seen;
+      }
+      const made = { text, tags: scan(text) };
+      this.#seen.set(file, made);
+      return made;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /** Whether the file still has the tag as it was written here: all of it, or its own values alone. */
+  stands(mark: string, whole: bool): bool {
+    const [file, id] = apart(mark);
+    const known = this.#of(file);
+    const index = known?.index(id) ?? -1;
+    const now = known === null ? null : this.#file(file, known);
+    if (known === null || index < 0 || now === null) {
+      return false;
+    }
+    if (now.text === known.text) {
+      return true;
+    }
+    const as = (text: string, t: Tag): string => text.slice(
+      t.at.from,
+      whole ? t.at.to : t.inside?.from ?? t.at.to,
+    );
+    const own = as(known.text, known.tags[index]);
+    const count = (text: string, tags: Tag[]): i64 =>
+      tags.filter((t) => as(text, t) === own).length as i64;
+    return count(now.text, now.tags) >= count(known.text, known.tags);
+  }
+
+  /** Whether somebody took the tag out of the file: it isn't there as it was written, nor is one that it may have become. */
+  gone(mark: string): bool {
+    const [file, id] = apart(mark);
+    const known = this.#of(file);
+    const index = known?.index(id) ?? -1;
+    const now = known === null ? null : this.#file(file, known);
+    if (known === null || index < 0 || now === null || this.stands(mark, true)) {
+      return false;
+    }
+    const { name } = known.tags[index];
+    const of = (text: string, tags: Tag[]): string[] => tags
+      .filter((t) => t.name === name)
+      .map((t) => text.slice(t.at.from, t.at.to));
+    const [here, there] = [of(known.text, known.tags), of(now.text, now.tags)];
+    return there.length < here.length && there.every((t) => here.includes(t));
+  }
+
+  /**
+   * How many tags there are like the one that `add` put in, in one like that it was in, and that aren't known: after it was taken
+   * out, an editor may have saved the text that had it.
+   */
+  more(added: Added): i64 {
+    const file = apart(added.marks[0])[0];
+    const known = this.#of(file);
+    const now = known === null ? null : this.#file(file, known);
+    if (known === null || now === null || now.text === known.text) {
+      return 0;
+    }
+    const count = (text: string, tags: Tag[]): i64 =>
+      tags.filter((_, i) => asWritten(text, tags, i as i64) === added.written).length as i64;
+    return count(now.text, now.tags) - count(known.text, known.tags);
+  }
+
+  /** What `add` put in isn't in the file any more: nor is it in what is known of that. */
+  forget(added: Added): void {
+    const [file, id] = apart(added.marks[0]);
+    const known = this.#of(file);
+    const index = known?.index(id) ?? -1;
+    if (known === null || index < 0) {
+      return;
+    }
+    const back =
+      known.text === added.then
+        ? added.was.text
+        : remove(known.text, index, added.known, added.end);
+    if (back !== null) {
+      known.without(back, added.marks.map((m) => apart(m)[1]));
+      this.#users.clear();
+    }
+  }
+
+  /** Takes out what `add` put in, and its import. "" when it did, else why not: then it still stands there. */
+  take(added: Added): string {
+    const [file, id] = apart(added.marks[0]);
+    const known = this.#of(file);
+    const index = known?.index(id) ?? -1;
+    if (known === null || index < 0) {
+      return "Its tag isn't known.";
+    }
+    if (this.gone(added.marks[0])) {
+      this.forget(added);
+      return "";
+    }
+    // Nothing was done here since but what was undone: then all is as it was, to the letter.
+    const back =
+      known.text === added.then
+        ? added.was.text
+        : remove(known.text, index, added.known, added.end);
+    if (back === null) {
+      return LOST;
+    }
+    // What was imported by somebody else stays, though what is known of the file looks the same.
+    const take = (text: string, i: i64) => remove(text, i, added.needs, added.end);
+    const theirs = added.needs.length !== added.known.length;
+    const then = theirs ? take(known.text, index) : back;
+    if (then === null) {
+      return LOST;
+    }
+    const why = this.#save(file, known, index, then, take);
+    if (why === "") {
+      known.without(back, added.marks.map((m) => apart(m)[1]));
+      this.#users.clear();
+    }
+    return why;
+  }
+
+  /**
+   * Writes `then` in place of what is known of the file. If somebody else wrote in it: what `make` makes of it, given which tag
+   * `index` is in it now; nothing, when that isn't sure. "" when it did, else why not.
+   */
+  #save(
+    file: string,
+    known: Known,
+    index: i64,
+    then: string,
+    make: (text: string, index: i64) => string | null,
+  ): string {
+    let aside = "";
+    try {
+      const path = `${this.#folder}/${file}`;
+      if (!existsSync(path)) {
+        return `There is no ${path}.`;
+      }
+      const real = realpathSync(path);
+      const now = readFileSync(real);
+      if (!sameBytes(readFileBytesSync(real), now)) {
+        return "The file has letters that aren't UTF-8.";
+      }
+      let next: string | null = then;
+      if (now !== known.text) {
+        const there = found(known, index, now);
+        next = there < 0 ? null : make(now, there);
+      }
+      if (next === null) {
+        return LOST;
+      }
+      // In a copy of the file, which has its rights, and then in its place: nobody ever sees half of it.
+      // Its name is no other program's, and no file's that is there.
+      let turn = 0;
+      while (existsSync(`${real}.${process.pid}-${turn}.tune`)) {
+        turn += 1;
+      }
+      aside = `${real}.${process.pid}-${turn}.tune`;
+      copyFileSync(real, aside);
+      writeFileSync(aside, next);
+      if (readFileSync(real) !== now) {
+        return "The file was changed just now. Nothing was written.";
+      }
+      renameSync(aside, real);
+      return "";
+    } catch (e) {
+      return e instanceof Error ? e.message : "It can't be written.";
+    } finally {
+      if (aside !== "" && existsSync(aside)) {
+        removeSync(aside);
+      }
+    }
+  }
+}
+
+/** What `Sources.add` did. */
+export type Added = {
+  /** The new tags, the outermost first, in the order in which they are written. */
+  readonly marks: string[];
+  /** Before which of the children that the program itself has there, and behind how many of ours that stand before the same one. */
+  readonly before: i64;
+  readonly nth: i64;
+  /** What it brought into the file, and into what is known of that. */
+  readonly needs: readonly Need[];
+  readonly known: readonly Need[];
+  /** How the tag that it is in ended before. */
+  readonly end: string;
+  /** `asWritten` of it. */
+  readonly written: string;
+  readonly was: { text: string; ids: string[] };
+  readonly then: string;
+};
+
+/** A tag's text behind how the one around it begins, and the declaration that they are in. */
+function asWritten(text: string, tags: Tag[], i: i64): string {
+  const { at, place, parent } = tags[i];
+  const around = tags.find((t) => t.place === parent);
+  const start = around === undefined ? "" : text.slice(around.at.from, around.inside?.from);
+  return `${place.split(":")[0]} ${start}${text.slice(at.from, at.to)}`;
+}
+
+/** Which tag of `now`, that somebody else wrote in, the known one `index` is; -1 when that isn't sure. */
+function found(known: Known, index: i64, now: string): i64 {
+  // It is where the whole of its old text stands, if that is in one place only; and it was in no other before, or that one may be
+  // the only one left.
+  const { at, place } = known.tags[index];
+  const old = known.text.slice(at.from, at.to);
+  const tags = scan(now);
+  const [all, were] = [having(now, tags, old), having(known.text, known.tags, old)];
+  if (all.length !== were.length) {
+    return -1;
+  }
+  if (all.length > 1) {
+    // No tag came or went, and each of them has its number and its parent: so they are the same ones. If one was moved, another
+    // may be the app's own.
+    const same =
+      tags.length === known.tags.length &&
+      all.every((a, k) => {
+        const [here, there] = [tags[a], known.tags[were[k]]];
+        return here.place === there.place && here.parent === there.parent;
+      });
+    return same ? all[were.indexOf(index)] : -1;
+  }
+  // Or its neighbour was changed to look like it: so it is in the same declaration, and when no tag was added or taken out, it
+  // has the same number.
+  const there = tags[all[0]].place;
+  if (there.split(":")[0] !== place.split(":")[0]) {
+    return -1;
+  }
+  if (tags.length === known.tags.length && there !== place) {
+    return -1;
+  }
+  return all[0];
+}
+
+/** Which of `tags` are written as `old`, all of them. */
+function having(text: string, tags: Tag[], old: string): i64[] {
+  const all: i64[] = [];
+  for (let i: i64 = 0; i < tags.length; i++) {
+    if (text.slice(tags[i].at.from, tags[i].at.to) === old) {
+      all.push(i);
+    }
+  }
+  return all;
+}
+
+/** The source files in `folder` and the folders in it, as they are called from there. */
+function filesIn(folder: string, inside: string): string[] {
+  const all: string[] = [];
+  for (const e of readDirEntriesSync(`${folder}/${inside}`)) {
+    if (e.isDirectory()) {
+      all.push(...filesIn(folder, `${inside}${e.name}/`));
+    } else if (e.name.endsWith(".velt")) {
+      all.push(`${inside}${e.name}`);
+    }
+  }
+  return all;
+}
+
+/** Whether `text` written as UTF-8 is `bytes`: else writing it would change more than one means to. */
+function sameBytes(bytes: u8[], text: string): bool {
+  const again = new TextEncoder().encode(text);
+  if (again.length !== bytes.length) {
+    return false;
+  }
+  for (let i: i64 = 0; i < bytes.length; i++) {
+    if (again[i] !== bytes[i]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * `text` with `to` for `from` as the value `name` of its tag `index`. Null when `from` doesn't stand there, or when the
+ * tags of what comes out don't say the same as before but for that one value.
+ */
+export function change(
+  text: string,
+  tags: Tag[],
+  index: i64,
+  name: string,
+  from: string,
+  to: string,
+): string | null {
+  const field = tags[index].fields.find((f) => f.name === name);
+  if (field === undefined || field.value.kind === "other") {
+    return null;
+  }
+  const { at, kind } = field.value;
+  if (text.slice(at.from, at.to) !== from) {
+    return null;
+  }
+  const next = text.slice(0, at.from) + to + text.slice(at.to);
+  let after: Tag[] = [];
+  try {
+    after = scan(next);
+  } catch (_) {
+    return null;
+  }
+  if (after.length !== tags.length) {
+    return null;
+  }
+  for (let i: i64 = 0; i < tags.length; i++) {
+    const [a, b] = [tags[i], after[i]];
+    if (a.name !== b.name || a.place !== b.place || a.fields.length !== b.fields.length) {
+      return null;
+    }
+    for (let k: i64 = 0; k < a.fields.length; k++) {
+      const [x, y] = [a.fields[k], b.fields[k]];
+      const mine = i === index && x === field;
+      const old = mine ? to : text.slice(x.value.at.from, x.value.at.to);
+      // A tag's text may be in another's value, as in `slots={{ … }}`: that one holds it, and is another then.
+      const holds = x.value.at.from <= at.from && x.value.at.to >= at.to && !mine;
+      if (x.name !== y.name || x.value.kind !== y.value.kind || (mine && y.value.kind !== kind)) {
+        return null;
+      }
+      if (!holds && next.slice(y.value.at.from, y.value.at.to) !== old) {
+        return null;
+      }
+    }
+  }
+  return next;
+}

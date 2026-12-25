@@ -68,7 +68,7 @@ Early, and moving fast: names change without notice, and nothing is released yet
 | Scrolling, lists of any length | `core` | works |
 | Text fields, menus, dialogs, popovers, tooltips | `core` | works |
 | Transforms, blur and glass, springs and transitions | `core`, `scene` | works |
-| Layout (flexbox), text, 2D drawing, PNG and JPEG pictures | `layout`, `text`, `scene`, `media` | works |
+| Layout (flexbox and grid), text, 2D drawing, PNG and JPEG pictures | `layout`, `text`, `scene`, `media` | works |
 | 3D: lamps, shadows, fog, bloom, sky, glTF with animation | `scene3d` | works |
 | Physics: bodies, joints, characters, cars, landscapes | `physics` | works |
 | Games: actions for keys, mouse and gamepads, cameras, a steady loop | `game` | works |
@@ -86,10 +86,10 @@ with other work: a frame of scrolling through 100,000 rows of unknown height tak
 
 ## Building
 
-Velvet needs a build of Velt newer than its last release (0.6.0), at commit `15aca88c98`, and an installed `velt` to link it with:
+Velvet needs a build of Velt newer than its last release (0.6.0), at commit `e4593ea1c6`, and an installed `velt` to link it with:
 
 ```sh
-git clone https://github.com/velt-lang/velt && cd velt && git checkout 15aca88c98
+git clone https://github.com/velt-lang/velt && cd velt && git checkout e4593ea1c6
 
 # macOS and Linux
 scripts/package.sh --no-bundled-linker --no-archive

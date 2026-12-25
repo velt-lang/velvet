@@ -51,14 +51,27 @@ export const Todos = component(({ signal }) => {
    that passes it on, `onPress={props.onPress}`, runs again for it, as in SignalX. `<Inner {...props} />` passes on
    all that the component is given now, and hears when that is more or less. What stands between its tags isn't among
    them, nor are its `slots` and `ref`: give those on by themselves, `<Inner {...props}>{slots.default?.()}</Inner>`.
+   What a prop holds may be changed in place, `user.name = "Ada"`, and is still seen: so in each turn every object, array and
+   `Map` in the props of all components is compared with what it was, five blocks for an object of three fields, twice in a
+   picture. **What goes to many rows is a struct or an object of a class.** A struct can't change, it is another one then, and
+   isn't looked at (an array in it is); an object of a class keeps its own state, in signals. A literal, `{ from, to }` of a
+   `type`, is fine for one or two.
 5. **Slots:** what stands between a component's tags is `slots.default?.()`; named ones and ones with a value
    are given with `slots={{ row: (n) => … }}`. An absent one is `undefined`.
 6. **Names are SignalX's:** `component(setup, { name })`, `signal` in the context and imported, `onMounted`,
    `onUnmounted`, `onCreated`, `onUpdated`, `ref`, `expose`, `defineInjectable`, `defineProvide`, `errorScope`,
-   `useData`. `onMounted` runs after the first layout, when sizes are known, and before the frame shows; one
+   `useData`, `useAction`. `onMounted` runs after the first layout, when sizes are known, and before the frame shows; one
    that shows new components of its own kind again and again is an error after 100 rounds. A `ref` that
    another component took is that one's: the first doesn't clear it when it ends. A function as `ref` is told
    null then, after it was told of the other.
+   `useData`'s key is a text or two to four parts, `useData(() => ["user", props.id], ([, id]) => fetchUser(id))`, each of
+   them a text, a number, `true` or `false`, or nothing. Different from SignalX: there may be any number of parts there, also
+   objects and lists; no key yet is `ready ? ["user", id] : null` here, as Velt finds no parts in `ready && ["user", id]`;
+   and the `error` arm of `match` is given `(error, retry, stale)`, where SignalX has `(error, { retry, value })`.
+   Not SignalX's: `background(fn)` around the function of a `useAction` runs it on another thread. It is a function and
+   no option because the compiler refuses by where a closure may go, whatever an option says at run time: so it
+   refuses those that would change a copy, and only those. A run there is asked to stop (`signal`) once its answer
+   is worthless; an action on the first thread never is, as in SignalX.
 7. **Not in SignalX, so not here:** `For`, `Show`, `Switch`, `Boundary`, `resource`, function children as live
    values. Lists are `map` with `key`, choices are `?:` and `&&`.
 8. **Errors** in setup, render, effects and handlers go to the nearest `errorScope`; what a failed render had
@@ -74,7 +87,7 @@ export const Todos = component(({ signal }) => {
 |---|---|---|
 | 1 | Rules 1 to 4, and `apps/hello`, `apps/bench`, `packages/testkit` and all tests written this way | Random changes: the live tree equals one built from nothing; counts of renders and of touched elements |
 | 2 | Slots, lifecycle, `ref`, `expose`, context | Each by a small component |
-| 3 | `errorScope`, `useData` | Throwing at every place; answers in the wrong order |
+| 3 | `errorScope`, `useData`, `useAction`, `background` | Throwing at every place; answers in the wrong order |
 | 4 | Object signals: `signal({ count: 0 })`, read and written as `state.count`, deep, typed as the object. Try `Proxy` first; measure a read. If it can't be typed or is slow, report what Velt would need | `state.list.push(x)`, `state.a.b++`, only readers of that field render |
 | 5 | `use:show`, and `model={() => state.name}` if step 4 allows | |
 

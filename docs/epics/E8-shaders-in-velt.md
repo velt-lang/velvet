@@ -12,21 +12,19 @@ fast yet stays text until it is. Steps 3 and 4 are wanted then, each when the th
 ## What still stands between
 
 Counted on Velt d68460818: each case as a small function beside the same by hand, as SPIR-V, without what only moves numbers.
-Of 45 cases 20 are the same.
+Of 45 cases 24 are the same, those of `clamp`, `mix` and `smoothstep` since velt #6677.
 
 | What | By hand | In Velt | What would mend it |
 |---|---|---|---|
-| `pow` where the base is known to be 0 or more | 2 | 12 | no question whether it is below 0 (velt #6676) |
+| `pow` where the base is known to be 0 or more | 2 | was 12; less since velt #6676, to be counted anew | what is left is the question whether the exponent is 0 |
 | `pow` with a constant exponent that is odd | 1 | 5 | the same, or a `pow` that is the card's own |
 | `pow` of a vector | 1 | 4 | the card's own |
-| `clamp`, `mix`, `smoothstep` of numbers | 1 | 2, 4, 8 | the card's own words (velt #6677) |
-| `clamp`, `smoothstep` of vectors | 1 | 2, 8 | the same |
+| `smoothstep` of vectors | 1 | 7 | the card's own word: there is one for numbers |
 | `step`, 1 / `sqrt` | 1 | 2 | the same |
 | `Math.round` | 1 | 5 | it rounds a half up, as JavaScript does; a word for the card's own |
 | `2 ** x` | 1 | 9 | `exp2` |
 | Four bytes of a `u32` as a colour, the bits of a `u32` turned round | 3, 4 | 13, 26 | `unpack4x8unorm`, `reverseBits` |
 | `m.transpose() * v` | 1 | 2 | a vector times a matrix |
-| A struct handed over as a value | 0 | 0, and up to twice the moves | the card's own vectors in it (velt #6678) |
 | Numbers of a vector in another order | 0 | 0, and twice the moves | `v.yxwz` |
 
 | Only text can do it | What of ours uses it today |

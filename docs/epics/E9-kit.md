@@ -20,15 +20,17 @@ The names are those of SignalX's `zero`, which splits things as we do: behaviour
 - **Behaviour without looks is core's**, as the layers are. The kit gives it looks, and nothing else.
 - **Theme roles only.** No colour, size of text or length of its own in a component; what isn't a role is worked out
   from one, in one place (`skin.velt`).
-- **By keyboard alone.** Each has a role and a name for assistive technology, a focus ring that only the keyboard shows,
+- **By keyboard alone.** Each has a role and a name for assistive technology (as text in `tests/heard.velt`), a focus ring that only the keyboard shows,
   and looks for disabled and for less motion. Text has a contrast of 4.5 to what is behind it, the edge or mark of a
   control 3: a test works that out for both themes.
 - **A change of theme is seen at once**, in everything, also halfway through a motion.
 - **Nothing changes, nothing is spent.** The style of a kind of button is one object, shared by all of them. No timers;
   hover and press are states of a style where they can be, and render one small component where they can't.
 - **An app changes a look in three steps, each only if the one before isn't enough:** a theme of its own
-  (`{ ...LIGHT, primary, radius: 2.0 }`), then `looks` on `ThemeProvider` for all of a kind, then `style` on one. For
+  (`{ ...LIGHT, primary, radius: 2.0 }`), then `looks` on `ThemeProvider` for all of a kind, then `style` on one.
+  Looks may be made of others by a spread (`{ ...LOOKS, card }`), best as constants: they are known by the object they are. For
   something else altogether it takes core's behaviour and draws it itself.
+- **A `Look` can't be changed in place:** it is a struct. Another one is `{ ...look, size: "sm" }`.
 
 ## Names, and where we differ from `zero`
 
@@ -188,7 +190,7 @@ A dialog with `role="alertdialog"` interrupts, to ask before something is lost: 
 From core: typing finds an item, and a safe way across the corner to a menu in a menu. Looks: `menu`, `menuItem`,
 `dialog`, `popover`, `tooltip`; what opens or closes is a `button`.
 
-### 1d: `Row`, `Column`, `Spacer`, `Center`
+### 1d: `Row`, `Column`, `Stack`, `Spacer`, `Center`
 
 ```tsx
 <Row gap={12.0} align="center">
@@ -197,12 +199,14 @@ From core: typing finds an item, and a safe way across the corner to a menu in a
   <Button>Open</Button>
 </Row>
 <Column gap={8.0} style={{ padding: 16.0 }}>…</Column>
+<Stack align="end" justify="end"><Photo /><Badge>New</Badge></Stack>
 <Center><Spinner label="Loads" /></Center>
 ```
 
 | | Its own props | Is the same as |
 |---|---|---|
 | `Row`, `Column` | `gap`, `align`, `justify`, `wrap`, with a style's words and defaults | `<view style={{ direction: "row", gap: 12.0, align: "center" }}>` |
+| `Stack` | `align` up and down, `justify` across: "stretch" when not said | `<view style={{ flow: "stack", align: "end", justifyItems: "end" }}>` |
 | `Spacer` | none: all the room that is left | `<view style={{ grow: 1.0, basis: 0.0 }} />` |
 | | `size`: so many points, along whatever it is in, and none given up | `<view style={{ basis: 24.0, shrink: 0.0 }} />` |
 | `Center` | none | `<view style={{ align: "center", justify: "center", grow: 1.0 }}>` |
@@ -210,6 +214,8 @@ From core: typing finds an item, and a safe way across the corner to a menu in a
 - **`Row` centres nothing by itself.** As in a `<view>` what is in it is as high as the row; `align="center"` centres it.
 - **`Center` takes the room that is left** in what it is in, or it would be as high as its child, with no middle to go to. Beside
   others in a `Row` it moves them aside; `style={{ grow: 0.0 }}` undoes that.
+- **`Stack` lays its children over each other**, later ones on top, and is as large as the largest each way. One of them goes
+  elsewhere by its own `alignSelf` and `justifySelf`; an absolute one counts for nothing in the size.
 - A `Spacer` in a row with a `gap` has that on both sides of it.
 - Each takes all that a `<view>` takes, `ref`, `role` and the handlers too. Its `style` wins over the short props.
 - They need no `ThemeProvider`, and there is no word for them in `looks`: they have no look.
@@ -227,8 +233,6 @@ set, and rows that say the same share one style. What one costs beside the `<vie
 
 A `Row` with a `style` puts the two into one at each render. Where thousands are drawn, write a `<view>` with one constant
 style instead.
-
-`Stack`, whose children lie over each other, comes with the layout grid (E5).
 
 ### 2a: `Input`, `Textarea`, `NumberInput`, `Field`
 
@@ -411,14 +415,20 @@ Later, if somebody asks: a stack that lies in cards until the pointer comes, oth
 ### 2d: `Table`, then `TreeView`
 
 ```tsx
-<Table items={orders.value} itemKey={(o) => o.id} label="Orders" fixedColumns={1}
-  model:sort={() => state.sort} selection="many" model={() => state.chosen}
+<Table label="Orders" items={shown} itemKey={(o) => o.id} fixedColumns={1} selection="many" model={() => state.chosen}
+  model:sort={() => state.sort} empty="No orders" loading={state.loading}
   columns={[
-    { key: "name", title: "Name", width: "2fr", minWidth: 120.0, text: (o) => o.name },
+    { key: "name", title: "Name", width: 200.0, sortable: true, text: (o) => o.name },
     { key: "sum", title: "Sum", width: 90.0, align: "end", sortable: true, text: (o) => o.sum.toFixed(2) },
-    { key: "state", title: "State", width: "content", cell: (o) => <Badge>{o.state}</Badge> },
+    { key: "state", title: "State", width: 100.0, cell: (o) => <Badge>{o.state}</Badge> },
   ]} />
 ```
+
+**Built,** and otherwise than planned below: the `model` is `{ all, keys }`, the rows with these keys or every one but them, as a
+million keys in a list cost 130 ms in each picture; `model:sort` is `{ key, direction }` or null; widths are points so far.
+`TreeView` has the same choosing (`choosing.velt`), and `model:expanded`. Both are on the gallery's page "Table, TreeView".
+**Still to come:** widths that are dragged; shares of the room, in the layout grid's words (`fr(1.0)`, `minmax(120.0, fr(1.0))`)
+in place of "1fr" and `minWidth`; Left and Right to what takes the focus in a row; in a tree ticks, and children that load.
 
 **Where it follows `zero`, and where not.** The same: `model:sort` with the column and "ascending" or "descending", `sortCycle`
 "two" or "three", and the table never sorts: the app does, by the model. Not the same: it takes data, where `zero` has rows and
@@ -443,17 +453,21 @@ for a grid whose rows are chosen.
 - Nor are they a prop of a component of one's own: props are compared too, a million numbers took 150 ms a picture (debug,
   Linux). Hand on the object that has them, as `apps/scroll` does. (`DataGrid` and `List` take them as they are.)
 
-**Widths:** points; `"1fr"`, a share of what is left, and `minWidth` (40 when not said) before that, so that a narrow window
-scrolls; `"content"`, as wide as the title and the rows first seen, once, when the first ones come (a table is often empty while it
-loads), and then it stays. With `resizable` the edge in the
-head is dragged, and `onColumnResize` tells the app; two presses there are "content" again.
+**Widths:** points, and with `resizable` an edge at each title that is dragged, down to `minWidth` (40 when not said); Escape puts
+it back. Two presses there: as wide as the title and the cells that exist need (`widest` of the handle). `model:widths` holds
+`{ key, width }` of those columns that somebody changed, and only those: a list to keep (`persist`). One of a column that is gone
+is not used and stays in the list, as the column may come back. To come: a reader is told the new width (by keys nothing says a
+number yet; it needs a value on a column's head in all three adapters); `"1fr"`, a share of what is left and `minWidth` before
+that, so that a narrow window scrolls; `"content"`, as wide as the title and the rows first seen, once, when the first ones come (a
+table is often empty while it loads), and then it stays.
 
 **A cell** is `text`, a string, or `cell`, any element. A text cell is one `<text>` with a style that all of its column share: no
 component, no handler. If that is still too much (below), the row paints its texts itself; to be measured before anything is built
 for it.
 
 **The box of the rows has the focus and means a row** (`activeItem`, as the listbox does), never a cell. So a row that is scrolled
-out of existence can't take the focus along. Tab comes by twice: once for the head, once for the rows.
+out of existence can't take the focus along. Tab comes by twice: once for the rows, once for the titles that sort
+(all titles in a table that is `resizable`), where a title is meant in the same way.
 
 | | On a row | In the head |
 |---|---|---|
@@ -499,16 +513,304 @@ section 1), which comes first and by itself, with a name for that several may be
 The third is the one in doubt: it is 420 new texts in 2 ms. So it is measured first, with the plainest rows there can be.
 
 **`TreeView`** after it, on `List` alone: the open branches as one list of rows, each of which knows how deep it is. `itemChildren`
-is asked only for what is open. Its keys are `zero`'s, which are the web's pattern: Right opens, then goes in; Left closes, then goes
-out; `*` opens all at that level; letters find; Enter and Space choose. Ticks, and children that load, as in `zero`.
+is asked for each node of an open branch, closed ones too, as only it tells a branch from a leaf; never for what is in a closed one. Its keys are `zero`'s, which are the web's pattern: Right opens, then goes in; Left closes, then goes
+out; `*` opens all at that level; letters find; Enter and Space choose. `all` is every node there is, and only Ctrl+A writes it: a range has the keys of what is to
+be seen. Indents take two fifths of a narrow tree at most. Later: ticks, and children that load, as in `zero`.
 
 **The order of the work**, each a pull request of its own: `sticks` in core; `count`, `index` and `sorted`, for all tags and for
 `List`; `DataGrid`, with a page of times (`bench grid`); the kit's table with its focus and its choosing; widths that are dragged; `TreeView`.
 
-### Later
+### `Split`
 
-`Accordion`, `ToggleGroup`, `Breadcrumbs`, `Pagination`, `Alert`, `Avatar`, `Skeleton`, `Kbd`: small, made of what is there.
-Split panes and date fields: `zero` has none, so their names are ours to choose.
+Areas beside or above each other, whose borders are dragged. `zero` has none, so names and form are ours.
+
+```tsx
+<Split.Root>
+  <Split.Pane label="Files" model={() => kept.files} model:open={() => kept.filesOpen} min={160.0} foldable>…</Split.Pane>
+  <Split.Fill min={240.0}>…</Split.Fill>
+  <Split.Pane label="Outline" defaultSize={200.0}>…</Split.Pane>
+</Split.Root>
+```
+
+**A border belongs to its pane.** One `Fill` takes the room that is left; every `Pane`, before or after it, has one border, on its
+side towards the fill, which sets the size of that pane and of nothing else. No handles are placed, so none is forgotten, and one
+that comes or goes brings its own. One `Split` may stand in another.
+
+**Sizes are points**: a side bar keeps its width when the window grows. `share` counts from 0 to 1 of all the room instead, for two
+areas that grow together; `min` and `max` are points either way. When there is too little room the fill gives way first, down to its
+`min`, then the panes together, none below theirs. The models stay as they are, so all is back when there is room again.
+
+**Folding**, with `foldable`: dragged below half its `min` a pane folds to nothing, or to `foldedSize`, and comes out in the same
+drag. Its border stays at the edge with all that takes the pointer inside the window. Its size and the state of what is in it are kept.
+
+| On a border | |
+|---|---|
+| the pointer | takes it up to 4 points beside the line; it goes along exactly; Escape gives back the size, and whether it was open |
+| two presses | its `defaultSize`, when it has one |
+| the arrows of its direction | 10 points the way they point, with Shift 50. On a folded one: what makes it larger opens it |
+| Home, End | the pane's least, and its most: no more than its `max`, and what the fill's `min` and the other panes leave |
+| Enter | folds it, or opens it as it was |
+
+A reader is told of a `separator` with the pane's `label`: its value, least and most in points, or per cent with `share`.
+
+**What a drag costs** (`apps/bench`, page `split`; release with cranelift, a busy Linux machine, a window of 1,200 by 800; each move to
+the scene of its frame, median of 300): 0.1 ms with nothing in the areas, 0.7 to 0.9 beside a list of 100,000 rows, 1.4 to 1.9 beside a page
+of text, which is wrapped anew at each width, and 1.9 to 2.1 between the two. Two small components render, nothing in the areas does.
+
+From core: `Border`, all this without looks. Looks: `splitLine`. Not there yet: right to left (`Style` has no writing direction), a
+word for a reader whether a separator stands or lies (E10), and the corner of two borders dragged at once.
+
+### `Calendar`, `DateField`
+
+A day, or the days from one to another. `zero` has none, so names and form are ours.
+
+```tsx
+<Calendar label="Due" model={() => state.due} min={today()} dayDisabled={(d) => Days.weekday(d) === 0} />
+<RangeCalendar label="Your stay" model={() => state.stay} />
+
+<Field.Root required validate={() => state.born === null ? "Please say when." : null}>
+  <Field.Label>Born</Field.Label>
+  <DateField model={() => state.born} max={today()} />
+  <Field.Error />
+</Field.Root>
+<DateRangeField label="Your stay" model={() => state.stay} />
+
+const SWEDISH: DateLocale = { ...ENGLISH_DATES, months: ["januari", …], order: "ymd", separator: "-" };
+<LocaleProvider dates={SWEDISH}>…</LocaleProvider>
+```
+
+**A day is `Day`, `{ year, month, day }`**, the month from 1: a struct, compared by its value, which `persist` keeps. It is no moment, so no
+time zone moves it. `Days` has its arithmetic: `add`, `addMonths` (31 January and a month is the last of February), `weekday` (0 is Sunday, as in
+`Date`), `lengthOf` a month, `isLeap`, `weekOf`, `compare`, `between`, `number` and `from` (days since 1970), `text` and `parse` ("2026-12-24").
+Only `today()` asks the clock. A range is `DayRange`, `{ from, to }`, both in it. No choice is `null`.
+
+| Props | Of | |
+|---|---|---|
+| `model`, `defaultValue`, `onValueChange` | all | `Day \| null`, or `DayRange \| null` |
+| `min`, `max`, `dayDisabled` | all | Days that can't be chosen. No range goes over one of them |
+| `weekNumbers` | all | The number of each week before it |
+| `today` | all | The day with the mark; the clock's when not said |
+| `disabled`, `readOnly`, `label`, `color`, `size`, `style` | all | As the other controls have them |
+| `invalid`, `required`, `autoFocus`; `placement`, `defaultOpen`, `onOpenChange` | the fields | As `Input` and as `Select` |
+
+Two names for one day and for several, as JSX takes no props that depend on each other (velt #6455, #6456).
+
+**The calendar** shows one month in six weeks, always, so that nothing below it moves from month to month. The days before and after it are
+there, faint, and can be chosen, which goes to their month. Of a range the first press is one end, the second the other, whichever comes
+first; between the two what it would be is seen under the pointer or the focus. The model changes with the second.
+
+| On a day | |
+|---|---|
+| the arrows | a day, or a week, also into the next month |
+| Home, End | the first and last day of the week |
+| Page Up, Page Down | a month; with Shift a year |
+| Enter, Space | choose it; of a range one end, then the other |
+| Escape | while a range has one end only: gives that up. Else it is the popover's |
+| Tab | comes by once: at the day chosen, else today, else the first that can be; the two arrows of the month come before it |
+
+A day that can't be chosen gets the focus all the same, or nobody could hear that it can't; beyond `min` and `max` the focus doesn't go.
+When these or the model change from outside, the day in question goes along, and the focus with it. A range whose first end
+can't be chosen any more begins anew. With `min` after `max` all days are to be seen and none to be chosen. At the last month
+there is, the focus goes from its arrow to the day. Two months on from 31 January is 28 March: it goes from the day it is on.
+
+While a range waits for its other end, `dayDisabled` is asked at each month for all days from the first end on, a year away 365
+of them: another answer for any day is heard at once.
+
+Nobody hears the clock, so after midnight the mark stays until something else changes: an app that stays open gives `today`
+from a signal, and `min` too. A calendar keeps its width in a narrower box, and stands out of it: 238 points for `md`, a column
+more with `weekNumbers`.
+
+**The field** has three parts, in the order the locale says, and a button that opens the calendar in a `Popover`.
+
+| In a part | |
+|---|---|
+| digits | fill it; when no further digit fits, the next part is in question. One that no day has, as the 5 of 35, isn't taken |
+| `.` `/` `-` Space | the next part |
+| Left, Right | the part before, the next |
+| Tab, Shift+Tab | the same, and out of the field after the last |
+| Up, Down | one more or less: days and months go round, years don't; an empty one begins at today's |
+| Home, End | its least, its most |
+| Backspace, Delete | empties it; Backspace in an empty one: the part before |
+| Alt+Down | opens the calendar |
+| Enter | what is typed counts now, as when the focus leaves the field |
+| Escape | takes back what was typed since; else it isn't the field's |
+
+The focus is on the field, not on a part, so a `Field` around it hears only once that it was left; the parts are told as its
+`activeItem`. The button is no stop for Tab: Alt+Down does the same. The calendar belongs to the field: who goes there and
+back hasn't left it, and who goes on from there with Tab has, which closes the calendar. So does a field that becomes
+disabled or read only.
+
+**What is typed gets to the model** when the focus leaves the field, by Enter, or when its `Field` is asked to `validate()`;
+the arrows count at once while it is a day that can be chosen. **The model never holds another one**: 30 February, half a
+date, a year of fewer than four digits, or a day after `max` stays written, is marked as invalid, and the model is `null`.
+(`NumberInput` takes the nearest number instead; a date that somebody typed and that quietly became another one is a mistake
+nobody sees.) Its `Field` says what is wrong with words of the `DateLocale` as it is left, whatever `validateOn` says, and
+`validate()` fails until it is mended or emptied, also where nothing is `required`: that `null` isn't "left empty". The app's
+own `validate` is given the day as a text, "2026-12-24", a range as "2026-12-24/2026-12-31".
+
+Setting the model to `null` empties no field in which something wrong is written, as it is `null` already: `clear()` of the
+field's `ref` does, or `reset()` of the `Field`'s. What was wrong stays so when `min`, `max` or `dayDisabled` change, until
+somebody was in the field again: a model doesn't change by itself. A range asks `dayDisabled` for each of its days.
+
+**Names and orders are the app's**: `DateLocale` has the months and weekdays, long and short, the `order` ("dmy", "mdy",
+"ymd"), the `separator`, `firstWeekday`, how many days of a year its first week has at least (4 as ISO 8601 has it, or 1),
+what is wrong with a date ("There is no such day."), and the words a reader hears ("Next month"). `title` and `full` write a
+month and a day otherwise than in English. `ENGLISH_DATES`, the default, is day, month, year with "/", and weeks from Monday,
+the first with 4 days. One with names missing is an error that says so. Not said by the system: that is a question for the C
+headers of three systems, for later.
+
+**For a reader** the month is a `status`, so a new one is told; the days a `grid` of `row`s with `columnheader`s, each a
+`gridcell` called "Thursday 24 December 2026", chosen or not; the parts of the field are `spinbutton`s ("Month, December"; in
+a range "From: Month") in a `group`.
+
+From core: `Day`, `Days`, `Dates` (which day has the focus, what is chosen, and the keys) and `TypedDate` (a date by its
+parts), both without looks. Of the data grid (`core/data-grid`) nothing fits: its focus is on rows, and it is made for many.
+Nor is a grid layout needed: seven equal columns are a row of `grow`. Looks: `calendar`, `calendarDay`, `datePart`; the
+field's box is an `input`.
+
+Not there yet: times of the day, several months side by side, other calendars than the Gregorian one, a choice of months and years by the pointer
+(until then: Shift+Page, or the field), dragging a range, pasting a date.
+
+### `ColorPicker`, `ColorArea`, `ColorSlider`, `ColorField`, `ColorSwatches`
+
+```tsx
+<ColorField model={() => state.tint} label="Tint" alpha swatches={BRAND} />
+<ColorPicker model={() => state.tint} alpha swatches={BRAND} />
+<ColorPicker model={() => state.tint}>
+  <ColorArea />
+  <ColorSlider channel="hue" />
+</ColorPicker>
+<ColorSwatches colors={BRAND} model={() => state.tint} />
+```
+
+- `zero` has none: the names are those of React Aria. The `model` is a `Color`. `onValueChange` tells each move, `onValueCommit` the end
+  of a drag and each key, as in `Slider`; Escape in a drag takes it back.
+- **Grey keeps its hue**, and black its strength too. The parts in one `ColorPicker` share what was chosen last; it counts for as
+  long as the model has the colour that was made of it, also when the app keeps that with 8 bits a part. So an area and a slider
+  that belong together stand in a `ColorPicker`.
+- `ColorField`: digits as people write them, "#36f", "3366ff", "0x3366ff80"; they count at Enter and when the focus goes. What is no colour
+  stays there and is wrong, until it is one, or Escape takes it back. The sample beside them opens the picker, and so does Alt+Down.
+- Each part is 24 points or more to hit, in all sizes.
+- **Drawn by gradients**: white to clear over the hue, clear to black over that. Nothing new in the scene.
+- **From core**: `ColorChoice`, `hexOf`, `readHex`, `sameHex`, without looks.
+
+| Key | `ColorArea` | `ColorSlider` |
+|---|---|---|
+| Right, Left | stronger, weaker by 1 %, with Shift 10 % | up, down, as in `Slider` |
+| Up, Down | brighter, darker, the same steps | the same |
+| Page Up, Page Down | brighter, darker by 10 % | by a large step |
+| Home, End | no strength, all of it | the first, the last |
+
+**For a reader** the area is one `slider`, whose text says both: there is no role for two directions.
+
+Not in it: a pipette, a wheel, other notations than digits.
+
+Looks: `colorArea`, `colorTrack`, `colorThumb`, `colorSwatch`; the field is an `input`.
+
+### 2e: `Accordion`, `ToggleGroup`, `MultiToggleGroup`
+
+```tsx
+<Accordion.Root model={() => state.open} multiple>
+  <Accordion.Item value="cost">
+    <Accordion.Trigger>What does it cost?</Accordion.Trigger>
+    <Accordion.Panel>Nothing.</Accordion.Panel>
+  </Accordion.Item>
+</Accordion.Root>
+
+<ToggleGroup.Root model={() => state.align} label="Alignment">
+  <ToggleGroup.Item value="left">Left</ToggleGroup.Item>
+  <ToggleGroup.Item value="right">Right</ToggleGroup.Item>
+</ToggleGroup.Root>
+<MultiToggleGroup.Root model={() => state.marks} label="Style">…</MultiToggleGroup.Root>
+```
+
+What is open is a `string[]`, with one at a time too. `collapsible={false}` keeps the last one open. Nothing of a closed panel
+is there: what is typed in one and should last belongs in the app's state. While it opens and closes, only the room for it
+changes; what is in it is as large all the while. When the panel that has the focus closes, its trigger gets it.
+
+The toggle groups take over what their field says, as any control does. They are as wide as their items: in a narrow box they
+neither wrap nor scroll.
+
+| Key | `Accordion` | `ToggleGroup`, `MultiToggleGroup` |
+|---|---|---|
+| Tab | each trigger | once: the first that is on, else the first |
+| Down, Up | the next, the one before; round at the ends unless `loop` is false | the same with `orientation="vertical"` |
+| Right, Left | the panel's own | the next, the one before |
+| Home, End | the first, the last | the first, the last |
+| Enter, Space | opens, closes | on, off |
+
+**For a reader**: a trigger is a `button` with `expanded` in a `heading` of `level`, 3 when not said. A panel is a `region` when it
+has a `label`: that the trigger names it can't be said yet, and a region without a name is noise. A toggle is a `button` with
+`checked`: the web's `aria-pressed`.
+
+| `zero` | Here | Why |
+|---|---|---|
+| `ToggleGroup.Root multiple` | `MultiToggleGroup.Root` | Another type of model, and Velt's JSX takes no overloads (velt #6455, #6456) |
+| `Accordion.Indicator`, `ToggleGroup.ItemIndicator` | the trigger brings its mark; a child of the item | As `Tabs.Tab` does |
+| `Accordion.Root orientation` | not there | Until somebody has headings side by side |
+| `Accordion.Root regions` | a `label` on the panel | See above |
+| — | `Accordion.Root level` | The web's pattern wants a heading, `zero` leaves it to the app |
+| `name` of `ToggleGroup` | not there | There is no `<form>` to be sent |
+
+From core: nothing; both walk by `Choice`. Looks: `accordionItem`, `accordionTrigger`, `accordionPanel`; `toggleGroup`, `toggleItem`.
+
+### 2f: `Alert`, `Avatar`, `Skeleton`, `Kbd`
+
+```tsx
+<Alert.Root color="warning" model={() => state.warns}>
+  <Alert.Title>Nearly full</Alert.Title>
+  <Alert.Description>You have used 92 % of your space.</Alert.Description>
+  <Alert.Close />
+</Alert.Root>
+<Avatar name={user.name} image={photo.value} present />
+<Skeleton loading={user.loading}><text>{user.value?.name ?? "Somebody"}</text></Skeleton>
+<Kbd keys="mod+shift+k" />
+```
+
+- `Alert` stays until it is closed; `Toast` is what comes and goes. It is an `alert` for a reader, with `live="polite"` a `status`.
+- `Avatar` shows a picture that the app has loaded (`useData`), and the initials while that is null: the first letters of the first and
+  the last word, without what is in brackets.
+- `Skeleton`: what is in it holds the room, out of reach of pointer, keys and readers, and shows once `loading` is false. A reader
+  hears "Loading"; of several, all but one are `decorative`. With less motion wanted it stands still. Of one that loads again
+  while the focus is in it the focus is lost, and isn't given back.
+- `Kbd` writes the keys as core's `keysLabel` does: "⇧⌘K" on a Mac, "Ctrl+Shift+K" elsewhere.
+
+| `zero` | Here | Why |
+|---|---|---|
+| `Alert.Icon` | a child like any other | It says nothing to a reader there either |
+| `Alert.Root finalFocus` gives an element | is called when it closes | One brings the focus where one wants by a `ref` |
+| `Avatar.Root`, `.Image src`, `.Fallback delay` | `Avatar` with `name` and `image` | There is no `<img>` that loads by itself; the initials follow from the name |
+| — | `Avatar present` | |
+| `Skeleton.Root model` | `loading` | Nothing in it ever changes that |
+| `Kbd` around a text | `keys`, or a text in it | One text for what is shown and what works |
+
+Looks: `alert`, `avatar`, `avatarDot`, `skeleton`, `kbd`.
+
+### 2g: `Breadcrumbs`, `Pagination`
+
+```tsx
+<Breadcrumbs items={path} itemLabel={(folder) => folder.name} onSelect={(folder) => open(folder)} />
+<Pagination count={20.0} model={() => state.page} withEdges />
+```
+
+- `Breadcrumbs`: what has no room goes into a menu at its place, those after the first one first; it follows when the room
+  changes. The last item is where one is, and can't be pressed. The one that was just pressed is the last one then, and keeps
+  the focus until that goes on.
+- `Pagination`: the row has as many places whatever page is open, and is as wide, so nothing moves under the pointer. It knows
+  no narrow box: what has no room sticks out. Give it fewer pages beside and at the ends there, or put it in what scrolls. At
+  the first and the last page the buttons that go no further look faint and do nothing, but aren't `disabled`: they would lose
+  the focus with the very press that got there.
+- **For a reader** both are a `navigation` with a name; the way is a `list` of `link`s, a page a `button` called "Page 3", or "Page 3,
+  current": there is no `aria-current` yet.
+
+| `zero` | Here | Why |
+|---|---|---|
+| `Breadcrumbs.List`, `.Item`, `.Link`, `.Separator`, `.Ellipsis` … | `Breadcrumbs` with `items` | It has to know them all to know which have no room, as a `Select` does |
+| `maxItems`, `itemsBeforeCollapse`, `itemsAfterCollapse`, `model:expanded` | as many as there is room for, the others in a menu | A window has any width |
+| `Pagination.Root` | `Pagination`, with the same props | One part needs no name |
+| `getPageHref`, `href` | `onSelect`, `onPageChange` | There are no addresses |
+
+Looks: `crumb`; the buttons of `Pagination` are `button`s.
 
 ## Slots, props and models
 

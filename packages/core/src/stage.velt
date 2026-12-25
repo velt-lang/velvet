@@ -2,7 +2,7 @@
 // given the pointer's and keys' events. A window has one (window.velt), and so do tests.
 
 import { ATTENTION, Attention } from "./attention";
-import { flush, provide, scope, Scope, signal, unseen, untrack } from "velvet-reactive";
+import { flush, provide, scope, Scope, unseen } from "velvet-reactive";
 import { across, layout, leftOf, NONE, topOf } from "velvet-layout";
 import { CLEAR, Clip, Corners, fade, Glass, GroupOptions, reachOf, Scene } from "velvet-scene";
 import { Cursor, DropPhase, EditCommand, Key, Mods, TextRange, TouchPhase } from "velvet-platform";
@@ -24,18 +24,21 @@ import {
   WHEEL,
 } from "./element";
 import { PointerButton, UiEvent } from "./event";
-import { Editing, EDITING } from "./editing";
+import { Editing, EDITING, inMemory } from "./editing";
 import { Clip as Clipboard, Field, TextInput } from "./field";
 import { Focus } from "./focus";
+import { Hearing, heardText, inWindow, unnamedIn } from "./heard";
+import { Keyboard } from "./keyboard";
 import { Later, LATER } from "./later";
-import { Layers } from "./layers";
-import { isUnbroken } from "./letters";
+import { fadedAround, Layers } from "./layers";
 import { Mounts, MOUNTS } from "./mount";
 import { Render } from "./component";
 import { BLOCK, clipOf, Edges, lastOf } from "./extent";
 import { CALM, Look } from "./look";
+import { measure } from "./measure";
 import { meter, Part } from "./meter";
 import { motions } from "./motions";
+import { bring, nestedAt, Passing, stageIn } from "./nested";
 import { hasBox, paintBox } from "./paint";
 import { Pointer } from "./pointer";
 import { renderer } from "./render";
@@ -44,9 +47,6 @@ import { Touches } from "./touch";
 import { Axis } from "./scroller";
 import { Solid } from "./solid";
 import { cutsOff } from "./style";
-
-/** The keys that press what has the focus. */
-const PRESSING: i32[] = [Key.Enter, Key.Space];
 
 /** What scrolls may ask for so many further layouts in a frame before it is painted as it is. */
 const MOST_ROUNDS: i64 = 50;
@@ -73,6 +73,7 @@ export class Stage {
   readonly #customs: Customs;
   #touches: Touches;
   readonly #dropping: Dropping;
+  readonly #passing: Passing = new Passing();
   #later: Later = new Later();
   readonly #solid: Solid = new Solid();
   /** `elements.pressables` when it was looked at. */
@@ -96,11 +97,10 @@ export class Stage {
   #frames: i64 = 0;
   #asked: bool = false;
   #resized: bool = false;
-  /** The app stopped the last key: what else comes of it isn't done. */
-  #mute: bool = false;
-  /** A key that went to a field, until it is known whether that does something with it. */
-  #waiting: { key: i32; mods: i32 } | null = null;
+  readonly #keyboard: Keyboard;
   #active: bool = true;
+  /** Hears that something in it got the focus while it isn't `active`: for who shows it in another stage. */
+  wanted: (() => void) | null = null;
   readonly #attention: Attention = new Attention();
   readonly #editing: Editing = new Editing(inMemory());
   /** The time in seconds, from anywhere (tests have their own). */
@@ -131,14 +131,31 @@ export class Stage {
       const e = new UiEvent();
       e.focusVisible = shows;
       e.about = p;
+      const now = this.#focus.id;
+      e.next = inside || now === NONE ? null : elements.named(now);
       const on = around(p.id);
       call(p, inside ? FOCUS : BLUR, e, !inside);
       bubble(on, inside ? FOCUS_IN : FOCUS_OUT, e, !inside);
       if (inside) {
+        if (!this.#active) {
+          this.wanted?.();
+        }
         this.#layers.holds(on);
         const field = elements.fieldIn(p.id);
         if (field !== null && !this.#active) {
           field.active = false;
+        }
+      }
+      const nested = stageIn(p.id);
+      if (nested !== null) {
+        nested.clipboard = this.clipboard;
+        if (!inside) {
+          nested.leave();
+        }
+        nested.active = inside && this.#active;
+        nested.#scrolling.brought = inside ? (part) => bring(p, part) : null;
+        if (inside && !this.#focus.led) {
+          nested.comeBack();
         }
       }
     });
@@ -151,6 +168,15 @@ export class Stage {
     const [mounts, later, editing] = [this.#mounts, this.#later, this.#editing];
     const attention = this.#attention;
     editing.high = height;
+    this.#keyboard = new Keyboard(
+      this.#focus,
+      this.#layers,
+      this.#pointer,
+      this.#touches,
+      this.#scrolling,
+      attention,
+      editing,
+    );
     this.#app = this.#scope.run(() => {
       provide(MOUNTS, mounts);
       provide(LATER, later);
@@ -175,6 +201,10 @@ export class Stage {
 
   set clipboard(clip: Clipboard) {
     this.#editing.clipboard = clip;
+  }
+
+  get width(): f64 {
+    return this.#width;
   }
 
   resize(width: f64, height: f64, scale: f64): void {
@@ -234,15 +264,14 @@ export class Stage {
    * seconds: where motions are by then. Once it is disposed it shows nothing, and does nothing.
    */
   frame(at: f64 = this.clock()): void {
-    if (!this.#scope.active) {
-      return;
+    if (this.#scope.active) {
+      const was = meter.enter(Part.Other);
+      motions.look(this.#frame(at));
+      meter.to(was);
     }
-    const was = meter.enter(Part.Other);
-    this.#frame(at);
-    meter.to(was);
   }
 
-  #frame(at: f64): void {
+  #frame(at: f64): Place[] | null {
     const now = this.#now();
     this.#frames += 1;
     this.#unwait(now);
@@ -270,7 +299,7 @@ export class Stage {
     const patched = this.#patch(now);
     meter.to(outer);
     if (patched) {
-      return;
+      return this.#moved;
     }
     this.#place();
     // What a component does once it has its place may change the layout, or show further ones.
@@ -282,7 +311,7 @@ export class Stage {
       elements.wanted = null;
       if (elements.alive(wanted)) {
         this.#focus.set(wanted.id, elements.wantedShows ?? undefined);
-        this.#reveal();
+        this.#focus.reveal();
         this.#again();
       }
     }
@@ -335,6 +364,7 @@ export class Stage {
     }
     this.#scrolling.keep();
     meter.to(outer);
+    return null;
   }
 
   /** What a handler changed shows in this frame. */
@@ -360,15 +390,6 @@ export class Stage {
         return;
       }
       this.#flush();
-    }
-  }
-
-  /** What has the focus comes into view, and the ring around it. */
-  #reveal(): void {
-    const id = this.#focus.id;
-    if (id !== NONE) {
-      elements.asked.push({ place: elements.named(id), view: "nearest", ring: true });
-      elements.dirty = true;
     }
   }
 
@@ -799,10 +820,18 @@ export class Stage {
     this.#pointer.left();
   }
 
-  /** The wheel or the trackpad: `onWheel` hears of it, then something scrolls. */
-  scrolled(e: Wheel): void {
+  /** What the pointer does here is broken off: the system took it, or Escape in the stage around this one. */
+  pointerCancelled(): void {
+    if (!this.#pointer.cancel()) {
+      this.#pointer.lifts(0, true, this.#now());
+    }
+    this.#touches.drop();
+  }
+
+  /** The wheel or the trackpad: `onWheel` hears of it, then something scrolls. False: nobody wanted it. */
+  scrolled(e: Wheel): bool {
     if (this.#touches.busy) {
-      return;
+      return false;
     }
     const _ = this.#touches.halt();
     const now = this.#now();
@@ -812,6 +841,10 @@ export class Stage {
       this.#pointer.moved(e.x, e.y, e.mods);
     }
     const on = this.#pointer.at(e.x, e.y);
+    if (!this.#scrolling.keeps(on, e) && this.#passing.wheel(on, e)) {
+      this.#scrolling.yields();
+      return true;
+    }
     let kept = false;
     if (e.dx !== 0.0 || e.dy !== 0.0) {
       const w = new UiEvent();
@@ -826,6 +859,8 @@ export class Stage {
     if (this.#scrolling.wheel(on, kept ? still : e, now)) {
       this.#pointer.scrolled();
     }
+    // (Whose the gesture is keeps it at its end too, where nothing moves any more.)
+    return kept || this.#scrolling.owner !== null;
   }
 
   /** `clicks`: 2 for the second of a double click, as the OS counts. */
@@ -888,6 +923,20 @@ export class Stage {
   touch(finger: i32, phase: TouchPhase, x: f64, y: f64, mods: i32, time: f64 = this.clock()): void {
     const now = this.#now();
     motions.tell(time);
+    const nested =
+      phase === "begin" && !this.#touches.busy ? nestedAt(this.#pointer.at(x, y)) : null;
+    if (nested !== null) {
+      const press = new UiEvent();
+      [press.x, press.y, press.mods] = [x, y, mods];
+      if (this.#layers.pressed(press)) {
+        return;
+      }
+      this.#focus.click(nested.id);
+      this.#passing.begin(finger, nested);
+    }
+    if (this.#passing.tell(finger, phase, x, y, mods, time)) {
+      return;
+    }
     this.#touches.tell(finger, phase, x, y, mods, time, now);
     this.#rest();
   }
@@ -902,98 +951,49 @@ export class Stage {
    * A key went down: to the focused element and those around it, or to the app's first. If none stops it,
    * Tab moves the focus, Enter and Space press what has it, and arrows, Page Up and Down, Home and End
    * scroll. Escape first of all ends a drag, and closes a layer when none stops it.
+   * False when nobody made anything of it: a field may still. `leaves`: Tab doesn't go round, but out at the end.
    */
-  keyDown(key: i32, repeat: bool, mods: i32): void {
+  keyDown(key: i32, repeat: bool, mods: i32, leaves: bool = false): bool {
     const now = this.#now();
     motions.tell(now);
     this.#unwait(now);
-    this.#mute = false;
-    this.#focus.keyed();
-    const _ = this.#touches.halt();
-    if (key === Key.Escape && this.#pointer.cancel()) {
-      this.#touches.drop();
-      this.#mute = true;
-      return;
-    }
-    const e = new UiEvent();
-    e.key = key;
-    e.repeat = repeat;
-    e.mods = mods;
-    // The app's own first element: components have none of their own.
-    const [focused, modal] = [this.#user, this.#layers.modal];
-    const from = focused !== NONE ? focused : modal !== NONE ? modal : elements.firstBox(this.#app);
-    bubble(around(from), KEY, e);
-    if (!e.stopped && modal === NONE) {
-      this.#attention.key(e);
-    }
-    if (e.stopped) {
-      this.#mute = true;
-      return;
-    }
-    if (key === Key.Escape) {
-      if (repeat) {
-        // One closes one layer, however long it is held.
-        return;
-      }
-      const leave = new UiEvent();
-      [leave.key, leave.mods] = [key, mods];
-      if (this.#layers.escape(leave)) {
-        return;
-      }
-    }
-    if (key === Key.Tab) {
-      this.#focus.move((mods & Mods.Shift) !== 0, modal);
-      this.#reveal();
-    } else if (elements.fieldIn(focused) !== null) {
-      // What the key means to it comes next, if anything: else it may scroll.
-      this.#waiting = { key, mods };
-      elements.dirty = true;
-    } else if (!repeat && focused !== NONE && PRESSING.includes(key)) {
-      const press = new UiEvent();
-      press.mods = mods;
-      bubble(aroundIn(focused), PRESS, press);
-    } else {
-      const _ = this.#scrolling.key(focused, key, mods, now);
-    }
-  }
-
-  /** What has the focus and is there to be seen, or NONE: a popup may be scrolled away with its anchor. */
-  get #user(): i32 {
-    const id = this.#focus.id;
-    return this.#layers.hides(id) ? NONE : id;
+    return this.#keyboard.down(key, repeat, mods, leaves, elements.firstBox(this.#app), now);
   }
 
   /** A key was let go: what comes now isn't that one's. */
   keyUp(): void {
-    this.#mute = false;
+    this.#keyboard.up();
   }
 
   /** The key that the field with the focus made nothing of scrolls. */
   #unwait(now: f64): void {
-    const w = this.#waiting;
-    this.#waiting = null;
-    if (w !== null) {
-      const _ = this.#scrolling.key(this.#focus.id, w.key, w.mods, now);
-    }
+    this.#keyboard.unwait(now);
   }
 
-  /** The field that has the focus, for what comes from a key: none when the app stopped that. */
-  #typed(): Field | null {
-    const _ = this.#now();
-    this.#waiting = null;
-    return this.#mute ? null : elements.fieldIn(this.#user);
+  /** Tab came in from the stage around it: to its first element, or its last. */
+  enter(back: bool): void {
+    this.#keyboard.enter(back);
+  }
+
+  /** The focus went elsewhere in the stage around it: nothing in it has it any more. */
+  leave(): void {
+    this.#focus.rest();
+  }
+
+  /** And came back, by neither Tab nor a press: to where it was. */
+  comeBack(): void {
+    this.#focus.comeBack();
+  }
+
+  /** A field has the focus. */
+  get typing(): bool {
+    return this.#keyboard.typing;
   }
 
   /** Text was typed. `replace`: in place of that part of the text. */
   text(text: string, replace: TextRange | null = null): void {
-    const field = this.#typed();
-    if (field !== null) {
-      field.type(text, replace);
-    } else if (!this.#mute && this.#user !== NONE) {
-      const e = new UiEvent();
-      e.text = text;
-      const _ = bubble(around(this.#user), TEXT, e);
-    }
+    const _ = this.#now();
+    this.#keyboard.text(text, replace);
   }
 
   /** An input method composes `text`, all of it each time; empty: it is done, or gave up. */
@@ -1003,21 +1003,27 @@ export class Stage {
     clause: TextRange | null = null,
     replace: TextRange | null = null,
   ): void {
-    this.#typed()?.compose(text, selection, clause, replace);
+    const _ = this.#now();
+    this.#keyboard.compose(text, selection, clause, replace);
   }
 
   /** What the last key means to an editor. */
   edit(command: EditCommand): void {
-    this.#typed()?.edit(command, this.clipboard);
+    const _ = this.#now();
+    this.#keyboard.edit(command);
   }
 
   /** The clipboard's text, for the field that asked for it; null: it has none. */
   pasted(text: string | null): void {
     const _ = this.#now();
-    elements.fieldIn(this.#focus.id)?.paste(text);
+    this.#keyboard.pasted(text);
   }
 
   /** The window has the keyboard, or not. */
+  get active(): bool {
+    return this.#active;
+  }
+
   set active(on: bool) {
     this.#active = on;
     this.#attention.active.value = on;
@@ -1028,21 +1034,47 @@ export class Stage {
     if (field !== null) {
       field.active = on;
     }
+    const nested = stageIn(this.#focus.id);
+    if (nested !== null) {
+      nested.active = on;
+    }
   }
 
   /** What an input method is to know (`Window.setTextInput`): null while no field has the focus. */
   get textInput(): TextInput | null {
-    const field = elements.fieldIn(this.#focus.id);
-    return field === null || field.readOnly ? null : field.input;
+    return this.#keyboard.input;
   }
 
   /** The field that has the focus (`textInput` is about), as a number that no other has; 0: none. */
   get editing(): i64 {
-    return elements.fieldIn(this.#focus.id)?.id ?? 0;
+    return this.#keyboard.editing;
   }
 
   dump(): string {
     return elements.dump(elements.tree.first[this.root]);
+  }
+
+  /**
+   * What a screen reader is told of it. (Private: public, it was a way by names from a tool's object to a `Map`, and each
+   * loop over any map of the program took a block of memory: docs/velt-gaps.md.)
+   */
+  get #hearing(): Hearing {
+    return new Hearing(this.root, this.#layers, this.#focus, () => this.window.title);
+  }
+
+  /** What a screen reader hears of the last frame, a line for each node: `button "Save" focused` (for tests). */
+  heard(): string {
+    return heardText(this.#hearing.read());
+  }
+
+  /** Where each of these nodes is in the window: `button "Save" at 20, 30 is 80 x 24` (for tests). */
+  heardBoxes(): string {
+    return inWindow(this.#hearing.read().boxes());
+  }
+
+  /** What an author forgot to name, though a reader needs it: `button in dialog "Options"` (for tests). */
+  unnamed(): string[] {
+    return unnamedIn(this.#hearing.read());
   }
 
   /** Ends the tree: its components and their effects, its elements. */
@@ -1062,40 +1094,4 @@ export class Stage {
       throw failed;
     }
   }
-}
-
-/** How much is to be seen of the layers that the layer `id` is written in. */
-function fadedAround(id: i32): f64 {
-  const t = elements.tree;
-  let opacity = 1.0;
-  for (let n = t.parent[id]; n !== NONE; n = t.parent[n]) {
-    if (t.lifted[n]) {
-      opacity *= elements.look[n]?.opacity ?? 1.0;
-    }
-  }
-  return opacity;
-}
-
-function inMemory(): Clipboard {
-  const held = signal<string>("");
-  return {
-    set: (text) => {
-      held.value = text;
-    },
-    ask: () => untrack(() => held.value),
-  };
-}
-
-/** A text's size in `width`; 0 asks how narrow it can be. */
-function measure(id: i32, width: f64): [f64, f64] {
-  const field = elements.field(id);
-  if (field !== null) {
-    const [wide, high] = field.measure(width);
-    elements.tree.baseline[id] = field.baseline;
-    return [wide, high];
-  }
-  const t = elements.shaped(id, width);
-  elements.tree.baseline[id] = t.baseline;
-  elements.tree.unbroken[id] = isUnbroken(t);
-  return [Math.ceil(t.width), t.height];
 }
