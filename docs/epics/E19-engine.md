@@ -261,8 +261,8 @@ Not planned in detail yet; the owner orders it. Each would be a part, or a packa
 |---|---|
 | Tools to look into a running scene | See bodies, joints and bones, stop, go on by one step, change a number while it runs. Makes all the others quicker to build. |
 | Finding ways (navigation) | People and enemies that walk around things to where they want to be |
-| Levels loaded and let go in the background | Worlds larger than the memory, no waiting at a door |
+| Levels loaded and let go in the background | Worlds larger than the memory, no waiting at a door The plan: `E26-levels.md` |
 | Levels of detail, and leaving out what is hidden | Large scenes at full rate |
-| Saving and loading a game | Every part says what of it has to be kept |
+| Saving and loading a game | Every part says what of it has to be kept A level's things: `E26-levels.md`, section 5 |
 | Ground, water, plants | Landscapes |
 | Several players over the network | Stands on rule 5, the same input gives the same game |
