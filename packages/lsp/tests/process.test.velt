@@ -1,0 +1,186 @@
+// lsp: a server that is a program: what goes in and comes out, its last words, and its end, however it comes. The programs here are
+// the system's own small ones, of macOS and Linux.
+import { utf8Encode } from "velt/encoding";
+import { platform } from "velt/os";
+import { describe, expect, it } from "velt/test";
+import { Connection, Host, Reply } from "../src/connection";
+import { Session } from "../src/lib";
+import { ProcessWire } from "../src/process";
+import { Tail } from "../src/tail";
+import { Published } from "../src/types/action";
+import { crash, runs } from "./running";
+import { until } from "./scripted";
+
+/** True, and says so, where there is no `sh`. */
+function elsewhere(what: string): bool {
+  if (platform() !== "win32") {
+    return false;
+  }
+  console.log(`did nothing (Windows has no sh) ${what}`);
+  return true;
+}
+
+class Heard implements Host {
+  readonly all: string[] = [];
+
+  heard(method: string, params: JsonValue | null, _: Published | null): void {
+    this.all.push(`${method} ${params?.stringify() ?? "-"}`);
+  }
+
+  async asked(_: string, _params: JsonValue | null): Promise<Reply> {
+    return { value: null, error: "", code: 0 };
+  }
+
+  troubled(text: string): void {
+    this.all.push(text);
+  }
+}
+
+type Set = { wire: ProcessWire; connection: Connection; heard: Heard; listening: Promise<void> };
+
+function shell(
+  script: string,
+  args: string[] = [],
+  env: Map<string, string> = new Map(),
+  cwd: string = "/",
+): Set {
+  const wire = new ProcessWire({ program: "sh", args: ["-c", script, "sh", ...args], env, cwd });
+  const heard = new Heard();
+  const connection = new Connection(wire, heard);
+  return { wire, connection, heard, listening: connection.listen() };
+}
+
+describe("a program", () => {
+  it("gets what is sent, all of it before its input ends, and is heard", async () => {
+    if (elsewhere("gets what is sent, all of it before its input ends, and is heard")) {
+      return;
+    }
+    const s = shell("exec cat");
+    expect(runs(s.wire.pid!)).toBe(true);
+    const long = "ö".repeat(300000);
+    for (let i = 0; i < 5; i++) {
+      s.connection.notify("n", JsonValue.of(`${i}${long}`));
+    }
+    await s.connection.close(20000);
+    await s.listening;
+    expect(s.heard.all.map((t) => t.slice(0, 4)).join()).toBe('n "0,n "1,n "2,n "3,n "4');
+    expect(s.heard.all.every((t) => t.length === 300005)).toBe(true);
+    expect(s.connection.end!.code).toBe(0);
+    expect(runs(s.wire.pid!)).toBe(false);
+  });
+
+  it(
+    "starts with its arguments, its environment and its folder, and its last words are kept",
+    async () => {
+      if (
+        elsewhere(
+          "starts with its arguments, its environment and its folder, and its last words are kept",
+        )
+      ) {
+        return;
+      }
+      const s = shell(
+        'echo "$1 $LSP_TEST $(pwd) $HOME" >&2; exit 3',
+        ["a b"],
+        new Map([["LSP_TEST", "ö"]]),
+        "/usr",
+      );
+      await s.connection.ended();
+      expect(s.connection.end!.code).toBe(3);
+      expect(s.connection.end!.message).toBe("the server ended with code 3");
+      expect(s.connection.said.startsWith("a b ö /usr /")).toBe(true);
+      await s.listening;
+    },
+  );
+
+  it("that doesn't want to end is ended", async () => {
+    if (elsewhere("that doesn't want to end is ended")) {
+      return;
+    }
+    // (What is ignored stays so in the program that takes the shell's place.)
+    const s = shell("trap '' TERM; echo ready >&2; exec sleep 60");
+    await until("the trap is set", () => s.connection.said === "ready\n");
+    await s.connection.close(50);
+    expect(s.connection.end!.code).toBe(137);
+    expect(runs(s.wire.pid!)).toBe(false);
+    await s.listening;
+  });
+
+  it("that closes its output is of no use, and is ended", async () => {
+    if (elsewhere("that closes its output is of no use, and is ended")) {
+      return;
+    }
+    const s = shell("exec >&-; exec sleep 60");
+    await s.connection.ended();
+    expect(s.connection.end!.code).toBe(137);
+    await s.listening;
+  });
+
+  it("has ended though one that it started holds its pipes", async () => {
+    if (elsewhere("has ended though one that it started holds its pipes")) {
+      return;
+    }
+    const s = shell("sleep 60 & echo $! >&2; exit 5");
+    await s.connection.ended();
+    crash(Number(s.connection.said) as i64);
+    expect(s.connection.end!.code).toBe(5);
+    await s.listening;
+  });
+});
+
+describe("a session with a program", () => {
+  it("says that it isn't there, and doesn't try again", async () => {
+    const states: string[] = [];
+    const session = new Session({
+      server: { program: "velvet-lsp-no-such-program" },
+      onState: (state, why) => {
+        states.push(`${state} ${why}`);
+      },
+    });
+    session.start();
+    expect(await session.ready()).toBe(false);
+    expect(states.length).toBe(2);
+    expect(states[1].startsWith("failed the server can't be started: spawn")).toBe(true);
+    expect(states[1].includes("ENOENT")).toBe(true);
+  });
+
+  it(
+    "starts it again when it ends at once, and tells its last words after it gave up",
+    async () => {
+      if (
+        elsewhere("starts it again when it ends at once, and tells its last words after it gave up")
+      ) {
+        return;
+      }
+      const states: string[] = [];
+      const session = new Session({
+        server: { program: "sh", args: ["-c", "echo no licence >&2; exit 3"] },
+        restarts: 2,
+        restartPause: 1,
+        onState: (state, why) => {
+          states.push(`${state} ${why}`);
+        },
+      });
+      session.start();
+      expect(await session.ready()).toBe(false);
+      const why = "initialize: the server ended with code 3";
+      expect(states).toEqual(["starting ", `starting ${why}`, `starting ${why}`, `failed ${why}`]);
+      expect(session.stderr).toBe("no licence\n");
+    },
+  );
+});
+
+describe("Tail", () => {
+  it("keeps the last 8 KB, whole characters only", () => {
+    const tail = new Tail();
+    tail.add(utf8Encode("first"));
+    expect(tail.text()).toBe("first");
+    for (let i = 0; i < 100; i++) {
+      tail.add(utf8Encode("€".repeat(100)));
+    }
+    tail.add(utf8Encode("last"));
+    const text = tail.text();
+    // 8192 bytes: "last" and 2729.3 of three bytes each.
+    expect(text).toBe(`${"€".repeat(2729)}last`);
+  });
+});
