@@ -1,9 +1,11 @@
 // files (internal): `Piece`, where the bytes of a thing lie, and `bytesOf`, which reads them.
 
-import { openRead } from "velt/fs";
+import { CString } from "velt/ffi";
+import { IoError } from "velt/io";
 import { chooseThread } from "velvet-threads";
 import { BLOCK, Blocks, blocksIn, Line, lineOf, unpacked } from "./blocks";
 import { quoted } from "./name";
+import * as c from "./native";
 import { sumOf } from "./words";
 
 /** Bytes that are read at once unless more is asked for: a wrong size mustn't fill the memory. */
@@ -21,8 +23,10 @@ export type Piece = {
   readonly blocks?: Blocks;
 };
 
-/** Whether a thing's bytes lie in its file as they are, one behind the other: then other code can read them from there.
- * It looks at the line of each block, four for a megabyte. */
+/**
+ * Whether a thing's bytes lie in its file as they are, one behind the other: then other code can read them from there.
+ * It looks at the line of each block, four for a megabyte.
+ */
 export function liesPlain(piece: Piece): bool {
   const { blocks, from, size } = piece;
   if (blocks === undefined) {
@@ -156,25 +160,31 @@ export async function bytesAside(piece: Piece, options: ReadOptions): Promise<u8
 }
 
 /**
- * Bytes of a file from a place on; fewer when it ends before. The one place that reads: the file is opened for each piece, as Velt
- * reads from a place of an open file on two of three systems only.
+ * Bytes of a file from a place on; fewer when it ends before. The one place that reads: the file is open for as long as that takes, also
+ * when nobody waits for it any more.
  */
 async function rangeOf(path: string, from: i64, length: i64): Promise<u8[]> {
   if (length === 0) {
     return [];
   }
-  const file = await openRead(path, { start: from as u64, end: (from + length - 1) as u64 });
-  try {
-    const all = await file.read(length as u64);
-    while ((all.length as i64) < length) {
-      const more = await file.read((length - (all.length as i64)) as u64);
-      if (more.length === 0) {
-        break;
-      }
-      all.push(...more);
-    }
-    return all;
-  } finally {
-    file.close();
+  // SAFETY: a path that ends with its NUL; what is begun is ended below, once.
+  const job = unsafe { c.vfiles_begin(new CString(path), from, length) };
+  if (job === null) {
+    throw new IoError("ENOMEM", `files: there is no memory for ${length} bytes of ${path}`);
   }
+  // SAFETY: a job that nobody else uses until this is done.
+  await unsafe { c.vfiles_run$aside(job) };
+  // SAFETY: a live job that has run.
+  const got = unsafe { c.vfiles_got(job) };
+  const bytes = new Array<u8>(got > 0 ? got : 0 as i64).fill(0);
+  // SAFETY: it isn't used after this, and `bytes` has room for all there were.
+  unsafe {
+    c.vfiles_end(job, bytes);
+  }
+  if (got < 0) {
+    throw got === c.NONE
+      ? new IoError("ENOENT", `files: ${path} is no file that can be opened`)
+      : new IoError("EIO", `files: ${path} can't be read`);
+  }
+  return bytes;
 }
