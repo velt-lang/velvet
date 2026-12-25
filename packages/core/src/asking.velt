@@ -1,0 +1,149 @@
+// core (internal): `Asking`, what a screen reader asks of a node, done the way that keys and the pointer go, so that an app
+// has nothing to add. The rules: docs/epics/E10-accessibility.md, section 5.
+
+import { Can } from "velvet-a11y";
+import { NONE } from "velvet-layout";
+import { Ask, Key } from "velvet-platform";
+import { around, aroundIn, bubble, call, isOff } from "./dispatch";
+import { CONTEXT_MENU, elements, KEY, PRESS, SET_VALUE, TOGGLE } from "./element";
+import { UiEvent } from "./event";
+import { Focus } from "./focus";
+import { elementOf, Hearing } from "./heard";
+import { Layers } from "./layers";
+import { renderer } from "./render";
+import { Scrolling } from "./scroll";
+
+export { Ask } from "velvet-platform";
+
+/** What is asked, beside of whom: as `Event`'s `ask` has it. */
+export type Wish = { which?: i32; x?: f64; y?: f64; text?: string };
+
+function bitOf(ask: Ask): i32 {
+  switch (ask) {
+    case "press":
+      return Can.Press;
+    case "focus":
+      return Can.Focus;
+    case "step":
+      return Can.Step;
+    case "setNumber":
+      return Can.SetNumber;
+    case "open":
+      return Can.Open;
+    case "close":
+      return Can.Close;
+    case "show":
+      return Can.Show;
+    case "dismiss":
+      return Can.Dismiss;
+    case "menu":
+      return Can.Menu;
+    case "scroll":
+      return Can.Scroll;
+    default:
+      return 0;
+  }
+}
+
+export class Asking {
+  readonly #focus: Focus;
+  readonly #layers: Layers;
+  readonly #scrolling: Scrolling;
+
+  constructor(focus: Focus, layers: Layers, scrolling: Scrolling) {
+    this.#focus = focus;
+    this.#layers = layers;
+    this.#scrolling = scrolling;
+  }
+
+  /**
+   * Does what is asked of `node`. False: it is refused. The adapter looked already, but at what the reader had heard: by now the
+   * node may be gone or disabled, or a modal dialog may be open, below which there are no nodes.
+   */
+  run(hearing: Hearing, node: i64, ask: Ask, by: Wish, now: f64, told: string | null): bool {
+    const id = elementOf(node);
+    const h = this.#layers.opening !== NONE ? null : hearing.reach(id);
+    // (Who can't see what is disabled has to find it as others do.)
+    if (h === null || (ask !== "show" && isOff(id))) {
+      return false;
+    }
+    if (ask === "named") {
+      return this.#named(id, by.which ?? 0, told);
+    }
+    if ((h.can & bitOf(ask)) === 0) {
+      return false;
+    }
+    const e = new UiEvent();
+    switch (ask) {
+      case "press":
+        return bubble(aroundIn(id), PRESS, e);
+      case "focus":
+        this.#focus.set(id);
+        this.#focus.reveal();
+        return true;
+      case "step":
+        e.key = (by.which ?? 1) < 0 ? Key.Down : Key.Up;
+        return bubble(around(id), KEY, e);
+      case "setNumber":
+        return this.#setNumber(id, by.x ?? NaN, e);
+      case "open":
+      case "close":
+        // (It isn't so already, or it couldn't.)
+        return elements.handler(id, TOGGLE) !== null
+          ? call(elements.named(id), TOGGLE, e)
+          : bubble(aroundIn(id), PRESS, e);
+      case "show":
+        elements.asked.push({ place: elements.named(id), view: "nearest" });
+        elements.dirty = true;
+        return true;
+      case "dismiss":
+        return this.#dismiss(id, e);
+      case "menu":
+        [e.x, e.y] = middleOf(id);
+        return bubble(aroundIn(id), CONTEXT_MENU, e);
+      case "scroll":
+        return this.#scrolling.page(id, by.x ?? 0.0, by.y ?? 0.0, now);
+      default:
+        return false;
+    }
+  }
+
+  /** Escape, for this one: whoever hears that key may stop it. */
+  #dismiss(id: i32, e: UiEvent): bool {
+    const place = elements.named(id);
+    e.key = Key.Escape;
+    bubble(around(id), KEY, e);
+    if (e.stopped) {
+      return true;
+    }
+    const leave = new UiEvent();
+    leave.key = Key.Escape;
+    return this.#layers.dismiss(place, leave);
+  }
+
+  #setNumber(id: i32, to: f64, e: UiEvent): bool {
+    if (!Number.isFinite(to)) {
+      return false;
+    }
+    const says = elements.saysOf(id);
+    e.value = Math.max(says?.min ?? -Infinity, Math.min(says?.max ?? Infinity, to));
+    return call(elements.named(id), SET_VALUE, e);
+  }
+
+  /** `told`: what the reader heard that action is called, when one listens. Another one by now is another one. */
+  #named(id: i32, which: i32, told: string | null): bool {
+    const all = elements.saysOf(id)?.actions ?? [];
+    if (which < 0 || which >= all.length || (told !== null && told !== all[which].label)) {
+      return false;
+    }
+    renderer.call(id, all[which].onPress, new UiEvent());
+    return true;
+  }
+}
+
+/** The middle of `id`, where it is shown in the window. */
+function middleOf(id: i32): [f64, f64] {
+  const m = elements.placeOf(id);
+  const [x, y] = [elements.tree.width[id] / 2.0, elements.tree.height[id] / 2.0];
+  return [m.a * x + m.c * y + m.x, m.b * x + m.d * y + m.y];
+}

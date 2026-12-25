@@ -76,6 +76,11 @@ export const Todos = component(({ signal }) => {
    telling and a row must not render before the list that drops it. What a handler needs at once is a
    `computed`, always up to date when read, or a function it calls itself, as the effect does.
 
+**Handlers that only a screen reader's asks call** (E10, section 5), on any `<view>`: `onSetValue` (the number is `e.value`, never
+beyond `min` and `max`), `onToggle` (what is `expanded` is to be closed, or opened; it isn't called when it is so already) and
+`actions={[{ label, onPress }]}`. A component of one's own that is written for keys and presses needs none of them, unless a number is
+set at once or its rows open by keys alone.
+
 ## Steps, one commit or more each
 
 | Step | What | Test |

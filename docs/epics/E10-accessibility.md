@@ -179,10 +179,10 @@ an ask that was under way when the dialog opened is refused by core in the turn.
 | The reader asks | Core does |
 |---|---|
 | press | what Enter does: `onPress`, bubbling, without moving the focus |
-| up or down a step | the arrow key, given to that element: a slider written for keys just works |
-| set a value | a field: selects all and types; the kit's `Slider`: the value, then `onValueCommit` |
+| up or down a step | the arrow key, given to that element: a slider written for keys just works. Of a `slider` and a `spinbutton` with `onKey` |
+| set a value | a field: selects all and types; else `onSetValue`, with the number between `min` and `max` in `e.value`: the kit's `Slider` does with it what a key does that ends there, `onValueCommit` too |
 | replace a part of a text | what typing over that part does: `onInput`, `maxLength`, one step of undo, the caret after it |
-| open, close | presses the trigger if it isn't so already; in a tree the right or left arrow |
+| open, close | `onToggle`, or where there is none a press, and only when it isn't so already: asked twice to open, it stays open |
 | show it | `scrollIntoView`; in a `List` also to a row that doesn't exist yet |
 | focus, select text | `focus()`; the field's selection |
 | dismiss | Escape, given to that element: closes one layer |
@@ -198,7 +198,12 @@ window counts, or each clock would refuse dictation. Core never moves the range.
 there is a dot for each unit, but only core can see whether a letter is cut. The text that comes in is the real one: it goes
 into the field, never into the bytes or a log.
 
-What only works by dragging needs another way: `actions={[{ label: "Move up", onPress: up }]}`, which the reader lists.
+What only works by dragging needs another way: `actions={[{ label: "Move up", onPress: () => up() }]}`, which the reader lists.
+
+**What an app writes for this and nothing else:** `onSetValue`, `onToggle` and `actions`. No key and no pointer calls them, so each
+does what the key or the press does that comes to the same: the same callbacks, in the same order. Most need none: a press, a
+step, a menu, Escape and the focus go the ways that are there. In tests `stage.act("slider", "Volume", "setNumber", { x: 40.0 })` asks
+as a reader does.
 
 ## 6. Tests that need no reader
 
