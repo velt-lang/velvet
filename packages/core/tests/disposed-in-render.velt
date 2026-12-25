@@ -1,0 +1,231 @@
+// core: a component that disposes its own stage while the elements are brought up to date: nothing is made for it after that.
+
+import { Child, component, Define, elements, onCreated, onUpdated, Stage } from "../src/lib";
+import { nodes } from "../src/node";
+import { flush, liveNodes, onCleanup, signal } from "velvet-reactive";
+import { describe, expect, it } from "velt/test";
+
+/** Ends the stage, when `when` is where it is to end. */
+type End = (when: string) => void;
+
+const InRender = component<{ end: End }>(
+  ({ props }) => () => {
+    props.end("render");
+    return (
+      <view>
+        <text>in it</text>
+      </view>
+    );
+  },
+);
+
+const InSetup = component<{ end: End }>(({ props }) => {
+  props.end("setup");
+  return () => <text>in it</text>;
+});
+
+const Around = component<{ end: End }>(
+  ({ props }) => () => (
+    <view>
+      <InSetup end={props.end} />
+    </view>
+  ),
+);
+
+const Created = component<{ end: End }>(({ props }) => {
+  onCreated(() => props.end("created"));
+  return () => <text>in it</text>;
+});
+
+const Gone = component<{ end: End }>(({ props }) => {
+  onCleanup(() => props.end("unmounted"));
+  return () => <text>in it</text>;
+});
+
+const Updated = component<{ end: End; n: i64 }>(({ props }) => {
+  onUpdated(() => props.end("updated"));
+  return () => <text>{props.n}</text>;
+});
+
+const Handy = component<{ end: End } & Define.Expose<string>>(({ props, expose }) => {
+  expose("here");
+  return () => {
+    props.end("render");
+    return <text>in it</text>;
+  };
+});
+
+/** What was drawn, and what has ended, of the next stage. */
+let [drawn, over]: string[] = ["", ""];
+
+const Item = component<{ is: string }>(({ props }) => {
+  onCleanup(() => {
+    over += props.is;
+  });
+  return () => {
+    drawn += props.is;
+    return (
+      <view>
+        <text>{props.is}</text>
+      </view>
+    );
+  };
+});
+
+/** What the app shows after `n` changes, in the one way or the other. */
+type Shows = (n: i64, end: End) => Child;
+
+/**
+ * The elements, the nodes of JSX and those of the graph that are left when the stage ends at `when`. `another`: the next one is made
+ * at once, and gets the numbers of its elements.
+ */
+function left(when: string, shows: Shows, another: bool): string {
+  const live = [elements.tree.live as i64, nodes.live as i64, liveNodes()];
+  [drawn, over] = ["", ""];
+  const n = signal<i64>(0);
+  let ended: i64 = 0;
+  const all: Stage[] = [];
+  const next = (): Stage => new Stage(100.0, 100.0, 1.0, () => {
+    drawn += "app ";
+    return (
+      <view>
+        {["b", "c", "d", "e", "f", "g", "h"].map((t) => (
+          <Item key={t} is={t} />
+        ))}
+      </view>
+    );
+  });
+  const end: End = (now) => {
+    if (now === when && n.value > 0 && ended === 0) {
+      ended += 1;
+      all[0].dispose();
+      if (another) {
+        all.push(next());
+      }
+    }
+  };
+  all.push(
+    new Stage(100.0, 100.0, 1.0, () => (
+      <view>
+        {shows(n.value, end)}
+        <text>after it</text>
+      </view>
+    )),
+  );
+  n.value = 1;
+  const _ = all[0].update();
+  all[0].dispose();
+  flush();
+  // Another one is as it should be.
+  const other = another ? all[1] : next();
+  const once = `${drawn}, ${over}` === "app bcdefgh, ";
+  const [said, usual] = [other.dump(), next()];
+  const same = once && said === usual.dump();
+  other.dispose();
+  usual.dispose();
+  const now = [elements.tree.live as i64, nodes.live as i64, liveNodes()];
+  const more = now.map((c, i) => c - live[i]).join(", ");
+  return `ended ${ended}, left ${more}${same ? "" : `, and the next is wrong: ${said}`}`;
+}
+
+describe("a stage that ends while its elements are brought up to date", () => {
+  const ways: [string, string, Shows][] = [
+    [
+      "in a render again",
+      "render",
+      (n, end) => <InRender key="a" end={(w) => end(n > 0 ? w : "")} />,
+    ],
+    ["in the first render of a new one", "render", (n, end) => n > 0 && <InRender end={end} />],
+    ["in a setup", "setup", (n, end) => n > 0 && <InSetup end={end} />],
+    ["in a setup in another new one", "setup", (n, end) => n > 0 && <Around end={end} />],
+    ["in onCreated", "created", (n, end) => n > 0 && <Created end={end} />],
+    ["in onUnmounted", "unmounted", (n, end) => n === 0 && <Gone end={end} />],
+    ["in onUpdated", "updated", (n, end) => <Updated n={n} end={end} />],
+    [
+      "in a setup, among some with keys",
+      "setup",
+      (n, end) =>
+        n === 0
+          ? [<text key="a">a</text>, <text key="b">b</text>]
+          : [
+            <text key="c">c</text>,
+            <InSetup key="d" end={end} />,
+            <text key="e">e</text>,
+            <text key="a">a</text>,
+          ],
+    ],
+    [
+      "in onUnmounted, among some with keys",
+      "unmounted",
+      (n, end) =>
+        n === 0
+          ? [<text key="a">a</text>, <Gone key="b" end={end} />, <text key="c">c</text>]
+          : [<text key="d">d</text>, <text key="c">c</text>, <text key="e">e</text>],
+    ],
+    [
+      "in onUnmounted of the first of three that go",
+      "unmounted",
+      (n, end) => n === 0 && [<Gone end={end} />, <Gone end={end} />, <Gone end={end} />],
+    ],
+    [
+      "in onUnmounted of one in a box that goes",
+      "unmounted",
+      (n, end) => n === 0 && (
+        <view>
+          <Gone end={end} />
+          <text>beside it</text>
+          <Gone end={end} />
+          <Gone end={end} />
+        </view>
+      ),
+    ],
+    [
+      "in onUnmounted of the first of three with keys that go",
+      "unmounted",
+      (n, end) =>
+        n === 0
+          ? [<Gone key="a" end={end} />, <Gone key="b" end={end} />, <Gone key="c" end={end} />]
+          : [<text key="d">d</text>],
+    ],
+  ];
+  // Its element's number is another of the next stage's by how many are beside it: once it is a component's.
+  for (const beside of [3, 4, 5]) {
+    ways.push([
+      `in a setup, with ${beside} beside it,`,
+      "setup",
+      (n, end) => (
+        <view>
+          {n > 0 && <InSetup end={end} />}
+          {Array.from({ length: beside }, (_, i) => (
+            <view key={i} />
+          ))}
+        </view>
+      ),
+    ]);
+  }
+  for (const [name, when, shows] of ways) {
+    it(`${name} leaves nothing`, () => {
+      for (const another of [false, true]) {
+        expect(left(when, shows, another)).toBe("ended 1, left 0, 0, 0");
+      }
+    });
+  }
+
+  it("gives its ref nothing once it has ended", () => {
+    const heard: string[] = [];
+    const said = left(
+      "render",
+      (n, end) => n > 0 && (
+        <Handy
+          end={end}
+          ref={(api) => {
+            heard.push(api ?? "gone");
+          }}
+        />
+      ),
+      false,
+    );
+    expect(said).toBe("ended 1, left 0, 0, 0");
+    expect(heard.at(-1) ?? "").toBe("gone");
+  });
+});
