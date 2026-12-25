@@ -236,13 +236,15 @@ the start all at once behind a curtain. Cells come nearest first, and those ahea
 - A thing with other values gets `change`, else it is let go and made again, with what hangs on it. When land changes, what stands on it
   is put down again. So **the game's ground counts land alone** (`Thing.land`), or a gate that is moved climbs upon its own beam.
 - **Measured** (Linux, no graphics card): in Lamplight 114 ms from the save to the picture, 126 at 95 %, 40 of them for drawing. One value
-  while somebody drags it, `level.put`: 0.13 ms among 10,000 things, 3 to 4 ms in Lamplight, 8 for its whole island. A new text of 10,000
-  lines keeps the thread that draws for 26 ms: comparing it on the other one is still to come.
+  while somebody drags it: 0.13 ms among 10,000 things, 3 to 4 ms in Lamplight, 8 for its whole island. A new text of 10,000 lines in
+  which only the inside of one is other: 0.7 ms, as only that one is read; any other new text: 26 ms.
 - **Held by a test:** after each of 1,000 changes by chance the same world and the same mistakes as a level made anew.
-- **The game goes on.** What a player did to a thing stays, from step 5 on, by the book, unless the file changes just that value.
+- **The game goes on.** From step 5 on what a player did stays, by the book, unless the file changes just that value.
 - A file that can't be read (saved half, a comma too many) changes nothing, and `level.trouble` says why: a game shows it.
-- **A changed kind is code:** that is `velt dev`'s, and slower (E23, section 3). A changed model or image is a `needs` that is new.
-- **For the editor** (E23, step 5), still to come: `level.pick(object)` gives the id. `LevelFile.write` leaves all else to the letter.
+- **A changed kind is code:** that is `velt dev`'s, and slower (E23, section 3).
+- **For the editor** (E23, step 5): while one drags, `level.put(id, json)` with all that the line says, in each picture; on letting go
+  `LevelFile.set` and `write`, which leave all else to the letter, and the file is saved. Beside a text: `level.change(file, text)` at
+  each letter. The next `level.step()` tells the game. Still to come: `level.pick(object)`, which gives the id.
 
 ## 8. Not locked in
 
@@ -295,5 +297,4 @@ step is a pull request.
 - **Everything becomes a kind with twenty values,** and the level a bad programming language. What has conditions stays code: the file
   says *which*, not *when*.
 - **The text and the shipped form differ.** So both go through one table of columns, and a test compares them for each level of ours.
-- **The numbers of section 4 are aims.** If 1 ms a picture isn't enough for bodies, `physics` needs a way to take many at once; that is
-  measured first.
+- **The numbers of section 4 are aims.** If 1 ms a picture isn't enough for bodies, `physics` has to take many at once.
