@@ -11,9 +11,12 @@ mkdir -p "$1"; out=$(cd "$1" && pwd)
 export RUSTUP_HOME=$out/rustup CARGO_HOME=$out/cargo CARGO_TARGET_DIR=$out/target
 export RUSTUP_TOOLCHAIN=1.93.1 WGPU_NATIVE_VERSION=$version IPHONEOS_DEPLOYMENT_TARGET=17.0
 unset RUSTFLAGS CARGO_BUILD_TARGET
+# What strips symbols may leave the table of their names at an odd multiple of 4, and iOS 27 refuses to load that. As linked, it is right,
+# and -S has the linker leave out where the object files lay.
+export CARGO_PROFILE_RELEASE_STRIP=none
 # Nothing of the machine is to be in the library: not the folders it was made in, and its own name is one that an app gives it.
 s=$'\x1f'
-export CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$CARGO_HOME=/cargo$s--remap-path-prefix=$RUSTUP_HOME=/rustup$s--remap-path-prefix=$out=/build$s-Clink-arg=-Wl,-install_name,@rpath/libwgpu_native.dylib"
+export CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$CARGO_HOME=/cargo$s--remap-path-prefix=$RUSTUP_HOME=/rustup$s--remap-path-prefix=$out=/build$s-Clink-arg=-Wl,-install_name,@rpath/libwgpu_native.dylib$s-Clink-arg=-Wl,-S"
 source=$out/source
 git -c advice.detachedHead=false clone -q --depth 1 --branch $version https://github.com/gfx-rs/wgpu-native "$source"
 cd "$source"
@@ -29,6 +32,8 @@ for target in aarch64-apple-ios-sim aarch64-apple-ios; do
   for made in "$out/target/$target/release/"libwgpu_native.{a,dylib}; do
     ! LC_ALL=C grep -aqF -e "$out" -e "$HOME" "$made" || { echo "library.sh: $made names a folder of this machine" >&2; exit 1; }
   done
+  names=$(xcrun otool -l "$out/target/$target/release/libwgpu_native.dylib" | awk '$1 == "stroff" { print $2 }')
+  [ $((names % 8)) = 0 ] || { echo "library.sh: iOS will not load it: its names begin at $names" >&2; exit 1; }
   xcrun otool -D "$out/target/$target/release/libwgpu_native.dylib"
   xcrun vtool -show-build "$out/target/$target/release/libwgpu_native.dylib"
 done
