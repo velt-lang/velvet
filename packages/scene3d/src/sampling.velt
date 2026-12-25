@@ -1,0 +1,213 @@
+// scene3d (internal): what is worked out once for a sky, and once for all: its images as light, by roughness, and how much
+// comes back off a surface's mirrors, by angle. Functions of Velt's, which `Surroundings` and `Renderer` run on the graphics
+// card and a test calls for one pixel. (The same in WGSL stands in shader.velt for whatever shades a surface.)
+
+import {
+  gpu,
+  gpuCode,
+  GpuCode,
+  vec2f,
+  Vec2f,
+  vec2i,
+  Vec2i,
+  vec3f,
+  Vec3f,
+  vec4f,
+  Vec4f,
+  WritableTexture2D,
+  WritableTexture2DArray,
+} from "velt/gpu";
+
+const PI: f32 = 3.14159265;
+
+/** A sky's numbers (`Sky.data`). */
+export struct SkyLight {
+  readonly zenith: Vec4f;
+  /** w: how fast the glow around the sun ends, as a power. */
+  readonly horizon: Vec4f;
+  readonly ground: Vec4f;
+  /** The direction to it. */
+  readonly sun: Vec4f;
+  readonly glow: Vec4f;
+}
+
+export function skyLight(d: readonly f32[]): SkyLight {
+  const four = (at: i64): Vec4f => vec4f(d[at], d[at + 1], d[at + 2], d[at + 3]);
+  return { zenith: four(0), horizon: four(4), ground: four(8), sun: four(12), glow: four(16) };
+}
+
+/** How much there is of each of its colours in a direction: zenith, horizon, ground, glow. */
+export function partsAt(sky: SkyLight, d: Vec3f): Vec4f {
+  const up = (1.0 - Math.exp(-3.5 * Math.max(d.y, 0.0))) / 0.9698;
+  const down = 1.0 - Math.exp(-9.0 * Math.max(-d.y, 0.0));
+  const near = Math.max(d.dot(sky.sun.xyz), 0.0);
+  const glow = 0.25 * Math.pow(near, sky.horizon.w * 0.125) + 0.75 * Math.pow(near, sky.horizon.w);
+  const much = vec3f(up, 1.0 - up, 0.0) * (1.0 - down) + vec3f(0.0, 0.0, down);
+  return vec4f(much, glow * (1.0 - down));
+}
+
+/** The bits from the last to the first. (WGSL has a word for it; Velt has none for a card, so they change places in five steps.) */
+function turned(bits: u32): u32 {
+  let x = (bits << 16) | (bits >> 16);
+  x = ((x & 0x00ff00ff) << 8) | ((x & 0xff00ff00) >> 8);
+  x = ((x & 0x0f0f0f0f) << 4) | ((x & 0xf0f0f0f0) >> 4);
+  x = ((x & 0x33333333) << 2) | ((x & 0xcccccccc) >> 2);
+  return ((x & 0x55555555) << 1) | ((x & 0xaaaaaaaa) >> 1);
+}
+
+/** Evenly spread points in a square (Hammersley). */
+function spread(i: u32, n: u32): Vec2f {
+  return vec2f(((i as f32) + 0.5) / (n as f32), (turned(i) as f32) * 2.3283064365386963e-10);
+}
+
+function squared(roughness: f32): f32 {
+  const r = Math.max(roughness, 0.045);
+  return r * r;
+}
+
+/** A mirror's direction around z, more often where there are more of them. */
+function mirrorAt(p: Vec2f, a: f32): Vec3f {
+  const c = Math.sqrt((1.0 - p.y) / (1.0 + (a * a - 1.0) * p.y));
+  const s = Math.sqrt(Math.max(1.0 - c * c, 0.0));
+  return vec3f(Math.cos(2.0 * PI * p.x) * s, Math.sin(2.0 * PI * p.x) * s, c);
+}
+
+function around(n: Vec3f, v: Vec3f): Vec3f {
+  const up = Math.abs(n.y) > 0.9 ? vec3f(1.0, 0.0, 0.0) : vec3f(0.0, 1.0, 0.0);
+  const x = up.cross(n).normalize();
+  return x * v.x + n.cross(x) * v.y + n * v.z;
+}
+
+function cubeDirection(face: i32, uv: Vec2f): Vec3f {
+  const p = uv * 2.0 - 1.0;
+  switch (face) {
+    case 0:
+      return vec3f(1.0, -p.y, -p.x).normalize();
+    case 1:
+      return vec3f(-1.0, -p.y, p.x).normalize();
+    case 2:
+      return vec3f(p.x, 1.0, p.y).normalize();
+    case 3:
+      return vec3f(p.x, -1.0, -p.y).normalize();
+    case 4:
+      return vec3f(p.x, -p.y, 1.0).normalize();
+    default:
+      return vec3f(-p.x, -p.y, -1.0).normalize();
+  }
+}
+
+/** What a mirror of that roughness shows in the direction `n`: 256 looks, more where it has more tiny mirrors. */
+export function mirrored(sky: SkyLight, roughness: f32, n: Vec3f): Vec4f {
+  if (roughness === 0.0) {
+    return partsAt(sky, n);
+  }
+  const a = squared(roughness);
+  let sum = vec4f(0.0);
+  let all: f32 = 0.0;
+  for (let i: u32 = 0; i < 256; i++) {
+    const h = around(n, mirrorAt(spread(i, 256), a));
+    const l = (-n).reflect(h);
+    const nol = n.dot(l);
+    if (nol > 0.0) {
+      sum += partsAt(sky, l) * nol;
+      all += nol;
+    }
+  }
+  return sum / Math.max(all, 1e-6);
+}
+
+/** What a surface that faces `n` gets from all sides, 1,024 looks. */
+export function scattered(sky: SkyLight, n: Vec3f): Vec4f {
+  let sum = vec4f(0.0);
+  for (let i: u32 = 0; i < 1024; i++) {
+    const p = spread(i, 1024);
+    const r = Math.sqrt(p.y);
+    const l = vec3f(
+      Math.cos(2.0 * PI * p.x) * r,
+      Math.sin(2.0 * PI * p.x) * r,
+      Math.sqrt(1.0 - p.y),
+    );
+    sum += partsAt(sky, around(n, l));
+  }
+  return sum / 1024.0;
+}
+
+/** The middle of pixel `at` of a picture, 0 to 1 across and down. */
+function middle(at: Vec2i, size: Vec2i): Vec2f {
+  return (vec2f(at) + vec2f(0.5, 0.5)) / vec2f(size);
+}
+
+/** All six sides of a cube, one level of it. */
+@gpu
+function mirrorAll(into: WritableTexture2DArray, sky: SkyLight, roughness: f32): void {
+  for (let face: i32 = 0; face < into.layers(); face++) {
+    for (let y: i32 = 0; y < into.size().y; y++) {
+      for (let x: i32 = 0; x < into.size().x; x++) {
+        const n = cubeDirection(face, middle(vec2i(x, y), into.size()));
+        into.store(vec2i(x, y), face, mirrored(sky, roughness, n));
+      }
+    }
+  }
+}
+
+@gpu
+function scatterAll(into: WritableTexture2DArray, sky: SkyLight): void {
+  for (let face: i32 = 0; face < into.layers(); face++) {
+    for (let y: i32 = 0; y < into.size().y; y++) {
+      for (let x: i32 = 0; x < into.size().x; x++) {
+        const n = cubeDirection(face, middle(vec2i(x, y), into.size()));
+        into.store(vec2i(x, y), face, scattered(sky, n));
+      }
+    }
+  }
+}
+
+/** What of the light gets past the mirrors' neighbours, there and back (Smith), over 4 nol nov. */
+function unhidden(a: f32, nov: f32, nol: f32): f32 {
+  const there = nol * Math.sqrt(nov * nov * (1.0 - a * a) + a * a);
+  const back = nov * Math.sqrt(nol * nol * (1.0 - a * a) + a * a);
+  return 0.5 / Math.max(there + back, 1e-6);
+}
+
+function fifth(x: f32): f32 {
+  const y = x * x;
+  return y * y * x;
+}
+
+/** How much light comes back off the mirrors when the same comes from everywhere, for f0 1 (x + y) and 0 (y). */
+export function splitAt(nov: f32, roughness: f32): Vec2f {
+  const a = squared(roughness);
+  const v = vec3f(Math.sqrt(Math.max(1.0 - nov * nov, 0.0)), 0.0, nov);
+  let sum = vec2f(0.0, 0.0);
+  for (let i: u32 = 0; i < 1024; i++) {
+    const h = mirrorAt(spread(i, 1024), a);
+    const voh = Math.max(v.dot(h), 0.0);
+    const nol = 2.0 * voh * h.z - v.z;
+    if (nol > 0.0) {
+      const g = unhidden(a, nov, nol) * nol * voh * 4.0 / Math.max(h.z, 1e-6);
+      const f = fifth(1.0 - voh);
+      sum += vec2f(1.0 - f, f) * g;
+    }
+  }
+  return sum / 1024.0;
+}
+
+/** `splitAt` for every angle (across) and roughness (down). */
+@gpu
+function splitAll(into: WritableTexture2D): void {
+  for (let y: i32 = 0; y < into.size().y; y++) {
+    for (let x: i32 = 0; x < into.size().x; x++) {
+      const p = middle(vec2i(x, y), into.size());
+      const s = splitAt(p.x, p.y);
+      into.store(vec2i(x, y), vec4f(s.x, s.y, 0.0, 1.0));
+    }
+  }
+}
+
+export type MirrorAll = typeof mirrorAll;
+export type ScatterAll = typeof scatterAll;
+export type SplitAll = typeof splitAll;
+
+export const MIRROR: GpuCode<MirrorAll> = gpuCode(mirrorAll);
+export const SCATTER: GpuCode<ScatterAll> = gpuCode(scatterAll);
+export const SPLIT: GpuCode<SplitAll> = gpuCode(splitAll);

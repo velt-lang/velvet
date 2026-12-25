@@ -27,7 +27,19 @@ functions and describes their parameters; ours is all that knows a graphics card
   (`on: "processor"`). A `GpuArray` knows where its newest numbers are, so both sides and what draws see each other's in the
   order they were asked for. On the processor on one thread: Velt copies an array for another one.
 - Structs of the app laid out for the graphics card, and read back.
-- Vertex and pixel stages, and materials of scene3d (`new Shader`), from such functions.
+- **Pictures** (`GpuPixels`, and a `GpuFunction` with a loop over the pixels of a picture). A `GpuPixels` runs its function for
+  every pixel of a pass; the last parameter is the pixel, a `Vec2f`, and a function without it doesn't compile. Textures and
+  samplers are those on the graphics card, a struct may lie there already (`GpuValue`), so that several functions share it.
+  - `draw(pass, args)` takes its arguments apart each time, half a microsecond with a `GpuValue`, 2.5 with a struct of eight
+    numbers. `bind(args)` does it once: its draws make the same calls as a pipeline of our own and take no memory
+    (`bench/pixels.velt`).
+  - `GpuFunction.bind(args)` is the same for what computes: its `run(pass)` goes into a `ComputePass` that is open, so that
+    the ten steps of a glow are one pass and not ten.
+  - What is bound is kept while the same things are given, 32 of them for one function, and goes when a texture among them is
+    disposed.
+  - **A function over textures needs a graphics card.** `run` and `draw` never do it on the processor. The function itself is an
+    ordinary one: a test, or who wants one pixel of it, calls it with `Texture2D.of(…)`.
+- Vertex stages, and materials of scene3d (`new Shader`), from such functions: `E8-shaders-in-velt.md`.
 - Programs that Velt can test against: particles, a wave, the wet street.
 
 Until then everything is written in WGSL, own shaders and particles too, and changes over one at a time. A version of our own,

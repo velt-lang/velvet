@@ -1,0 +1,99 @@
+// gpu: what a draw by a function of Velt's (`GpuPixels`) costs the processor beside one by a pipeline of our own with the same
+// picture and the same numbers. In packages/gpu: velt run --release --backend cranelift bench/pixels.velt
+
+import {
+  Blend,
+  Buffer,
+  BufferUse,
+  Format,
+  gpu,
+  GpuCode,
+  gpuCode,
+  GpuPixels,
+  GpuValue,
+  Pass,
+  Pipeline,
+  submit,
+  Texture,
+  TextureUse,
+  waitForGpu,
+} from "../src/lib";
+import { Texture2D, Vec2f, vec2i, Vec4f, vec4f } from "velt/gpu";
+
+struct Tint {
+  readonly by: Vec4f;
+  readonly more: Vec4f;
+}
+
+@gpu
+function tinted(picture: Texture2D, tint: Tint, pixel: Vec2f): Vec4f {
+  return picture.load(vec2i(pixel), 0) * tint.by + tint.more;
+}
+
+const TINTED: GpuCode<typeof tinted> = gpuCode(tinted);
+
+const OWN = `
+struct Tint { by: vec4f, more: vec4f }
+@group(0) @binding(0) var picture: texture_2d<f32>;
+@group(0) @binding(1) var<uniform> tint: Tint;
+@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+  return vec4f(vec2f(f32((i << 1u) & 2u), f32(i & 2u)) * 2.0 - 1.0, 0.0, 1.0);
+}
+@fragment fn fs(@builtin(position) at: vec4f) -> @location(0) vec4f {
+  return textureLoad(picture, vec2i(at.xy), 0) * tint.by + tint.more;
+}`;
+
+const DRAWS: i64 = 200;
+const PICTURES: i64 = 300;
+
+const use = TextureUse.Target | TextureUse.Sampled;
+const [from, to] = [
+  Texture.create(4, 4, Format.Rgba8, use),
+  Texture.create(4, 4, Format.Rgba8, use),
+];
+const how = { format: Format.Rgba8, blend: Blend.None };
+const own = Pipeline.render(OWN, how);
+const numbers = new Buffer(32, BufferUse.Uniform);
+const list: f32[] = [1.0, 1.0, 1.0, 1.0, 0.5, 0.5, 0.5, 0.5];
+const bound = own.bind(0, [from, numbers]);
+const f = new GpuPixels(TINTED, how);
+const tint: Tint = { by: vec4f(1.0), more: vec4f(0.5) };
+const kept = new GpuValue<Tint>(tint);
+const options = { color: to };
+const once = f.bind([from, kept]);
+
+/** Nanoseconds for each draw, of the middle one of many pictures. */
+function timed(name: string, before: (k: i64) => void, draw: (pass: Pass) => void): void {
+  const all: f64[] = [];
+  for (let k: i64 = 0; k < PICTURES; k++) {
+    const pass = new Pass(options);
+    const start = performance.now();
+    before(k);
+    for (let i: i64 = 0; i < DRAWS; i++) {
+      draw(pass);
+    }
+    all.push(performance.now() - start);
+    pass.end();
+    submit();
+    waitForGpu();
+  }
+  const middle = all.toSorted((a, b) => a - b)[PICTURES / 2];
+  console.log(`${name.padEnd(44)} ${(middle * 1e6 / (DRAWS as f64)).toFixed(0)} ns a draw`);
+}
+
+for (let round = 0; round < 3; round++) {
+  timed(
+    "our own pipeline, bound once",
+    (_) => {},
+    (pass) => {
+      pass.pipeline(own);
+      pass.bind(0, bound);
+      pass.draw(3);
+    },
+  );
+  timed("GpuPixels, bound once", (_) => {}, (pass) => once.draw(pass));
+  timed("GpuPixels, a GpuValue", (_) => {}, (pass) => f.draw(pass, [from, kept]));
+  timed("GpuPixels, a struct", (_) => {}, (pass) => f.draw(pass, [from, tint]));
+}
+list[0] = 2.0;
+numbers.write(list);

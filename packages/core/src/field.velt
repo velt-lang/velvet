@@ -9,8 +9,9 @@ import { EditCommand, TextRange } from "velvet-platform";
 import { signal, Signal } from "velvet-reactive";
 import { Clip as Reach, Color, fade, reachOf, rgb, Scene } from "velvet-scene";
 import { layoutSpans, Span, TextLayout, TextLine } from "velvet-text";
-import { aroundCaret, Context } from "./around-caret";
+import { aroundCaret } from "./around-caret";
 import { linesOf } from "./border";
+import { Caret, CARET, caretBox, chosenBox, reachOfCaret, seatOf } from "./caret-box";
 import { endOf, fitting, lettersIn } from "./count";
 import { Editor, Kind } from "./editor";
 import { call } from "./dispatch";
@@ -20,16 +21,25 @@ import { UiEvent } from "./event";
 import { Later } from "./later";
 import { Letters } from "./letters";
 import { Box, UiElement } from "./ref";
+import { ReadLines } from "./read-lines";
 import { placed, Scroller } from "./scroller";
 import { inView } from "./seen";
 import { Style } from "./style";
 import { Sums, UNKNOWN } from "./sums";
+import {
+  Clip,
+  nextTextId,
+  RowBox,
+  RowLines,
+  RowPlace,
+  Rows,
+  TextClient,
+  TextInput,
+} from "./text-client";
 import { SLACK } from "./touch-limits";
 
 /** So long (s) the caret is there, and then away. */
 const BLINK: f64 = 0.53;
-/** How wide it is, and what the lines leave free for it at their end. */
-const CARET: f64 = 2.0;
 /** So many paragraphs are laid out at once, though nobody sees them: their height is right from the start. */
 const FEW: i64 = 64;
 /** How often a selection that is drawn out of the box goes on, and by how much of the way out. */
@@ -57,39 +67,10 @@ struct Found {
   readonly upstream: bool;
 }
 
-/** The caret in the element that shows the text. */
-struct Caret {
-  readonly x: f64;
-  readonly y: f64;
-  readonly height: f64;
-  readonly row: i64;
-  /** Of the paragraph's lines, and where that is. */
-  readonly line: i64;
-  readonly top: f64;
-  readonly high: f64;
-}
-
-/** What the input method is told (`Window.setTextInput`). */
-export type TextInput = { readonly rect: Box; readonly context?: Context };
-
-/** What fields copy to and paste from. */
-export type Clip = {
-  set: (text: string) => void;
-  /** Its text, null when it has none; `undefined`: the answer comes later (`Stage.pasted`). */
-  ask: () => string | null | undefined;
-};
-
 /** What a key that deletes to an end took away last, in whichever field. */
 let killed = "";
 
-let fields: i64 = 0;
-
-/** What is to be seen of it: its line's height. */
-function reachOfCaret(c: Caret): Reach {
-  return { left: c.x, top: c.top, right: c.x + CARET, bottom: c.top + c.high };
-}
-
-export class Field {
+export class Field implements TextClient {
   /** No other field has or had it. */
   readonly id: i64;
   readonly editor: Editor;
@@ -169,10 +150,11 @@ export class Field {
   #asked: Box | null = null;
   /** There are handles at the selection's ends. */
   readonly handles: Signal<bool> = signal<bool>(false);
+  /** What a reader was given; null as long as nobody listens. */
+  #given: ReadLines | null = null;
 
   constructor(many: bool, later: Later, editing: Editing) {
-    fields += 1;
-    this.id = fields;
+    this.id = nextTextId();
     this.#many = many;
     this.editor = new Editor(many);
     this.#later = later;
@@ -441,20 +423,83 @@ export class Field {
     return this.#composing !== null;
   }
 
-  /** Paragraph `row` in lines; null when nobody needed them so far, or something is being composed in it. */
-  linesOf(row: i64): TextLayout | null {
+  // — For who reads it (`TextClient`) —
+
+  get multiline(): bool {
+    return this.#many;
+  }
+
+  get edits(): i64 {
+    return this.editor.edits;
+  }
+
+  get rows(): i64 {
+    return this.editor.rows;
+  }
+
+  get told(): readonly Rows[] {
+    return this.#read.told;
+  }
+
+  get #read(): ReadLines {
+    const had = this.#given;
+    const read = had !== null && had.told[0].to === this.rows ? had : new ReadLines(this.rows);
+    this.#given = read;
+    return read;
+  }
+
+  /** Never what is really there: of a password only how many letters it has. */
+  row(row: i64): string {
+    return this.#shown(this.editor.row(row));
+  }
+
+  /** (Its height is what it is taken to be until somebody needs its lines.) */
+  boxOf(row: i64): RowBox {
+    const p = this.inside;
+    if (p === null || !elements.alive(p)) {
+      return { x: 0.0, y: 0.0, width: 0.0, height: 0.0 };
+    }
+    this.#follow();
+    const [t, h] = [elements.tree, this.#heights];
+    return { x: t.x[p.id], y: t.y[p.id] + h.start(row), width: t.width[p.id], height: h.size(row) };
+  }
+
+  /** Null when nobody needed them so far, or something is being composed in it. */
+  linesOf(row: i64): RowLines | null {
     this.#follow();
     const composes = this.#composing !== null && this.editor.spot(this.editor.head).row === row;
-    return composes ? null : this.#laid[row];
+    const layout = composes ? null : this.#laid[row];
+    return layout === null ? null : this.#read.of(row, layout, this.shift(layout));
   }
 
-  /** Where it begins, and how high it is or is taken to be. */
-  topOf(row: i64): f64 {
-    return this.#heights.start(row);
+  get anchorPlace(): RowPlace {
+    return this.#spotOf(this.editor.anchor);
   }
 
-  highOf(row: i64): f64 {
-    return this.#heights.size(row);
+  get headPlace(): RowPlace {
+    return this.#spotOf(this.editor.head);
+  }
+
+  #spotOf(index: i64): RowPlace {
+    const { row, at } = this.editor.spot(index);
+    return { row, at: this.secret ? this.#placeIn(this.editor.row(row), at) : at };
+  }
+
+  selectAt(from: RowPlace, to: RowPlace): void {
+    this.choose(this.#indexOf(from), this.#indexOf(to));
+  }
+
+  replaceAt(from: RowPlace, to: RowPlace, text: string): bool {
+    const e = this.editor;
+    const [start, end, edits] = [this.#indexOf(from), this.#indexOf(to), e.edits];
+    const same = e.slice(start, end) === text;
+    this.type(text, { start, end });
+    return same || e.edits !== edits;
+  }
+
+  #indexOf({ row, at }: RowPlace): i64 {
+    const e = this.editor;
+    return e.startOf(row) + this.#placeOf(e.row(row), at);
   }
 
   // — Places —
@@ -502,8 +547,7 @@ export class Field {
 
   /** The caret's line where the caret is, in the window: null when nothing of that is in view. */
   get seat(): Box | null {
-    const c = this.#caret();
-    return this.#seatOf(c);
+    return seatOf(this.inside, this.#caret());
   }
 
   /** The same for the selection's start, or its end (`last`). */
@@ -511,48 +555,14 @@ export class Field {
     const index = last ? this.editor.to : this.editor.from;
     // (A line that ends with it has it at its end, not the next one at its start.)
     const c = this.#caretAt(index, last);
-    return this.#seatOf(c);
-  }
-
-  #seatOf(c: Caret | null): Box | null {
-    const p = this.inside;
-    if (c === null || p === null || !elements.alive(p)) {
-      return null;
-    }
-    const part = reachOfCaret(c);
-    if (!inView(p, Infinity, Infinity, part)) {
-      return null;
-    }
-    const r = reachOf(elements.placeOf(p.id), part);
-    return { x: r.left, y: r.top, width: r.right - r.left, height: r.bottom - r.top };
+    return seatOf(this.inside, c);
   }
 
   /** The lines that are selected, or the caret's: what of them is seen in the field, in the window. */
   chosen(): Box | null {
     const { from, to } = this.editor;
     const [a, b] = [this.#caretAt(from, false), this.#caretAt(to, true)];
-    const [p, box] = [this.inside, this.box];
-    if (a === null || b === null || p === null || box === null || !elements.alive(p)) {
-      return null;
-    }
-    const line = a.top === b.top;
-    const part: Reach = {
-      left: line ? Math.min(a.x, b.x) : 0.0,
-      top: a.top,
-      right: line ? Math.max(a.x, b.x) + CARET : elements.tree.width[p.id],
-      bottom: b.top + b.high,
-    };
-    const there = inView(p, Infinity, Infinity, part);
-    if (!there) {
-      return null;
-    }
-    const all = reachOf(elements.placeOf(p.id), part);
-    const t = elements.tree;
-    const whole: Reach = { left: 0.0, top: 0.0, right: t.width[box.id], bottom: t.height[box.id] };
-    const seen = reachOf(elements.placeOf(box.id), whole);
-    const [x, y] = [Math.max(all.left, seen.left), Math.max(all.top, seen.top)];
-    const [right, bottom] = [Math.min(all.right, seen.right), Math.min(all.bottom, seen.bottom)];
-    return { x, y, width: Math.max(0.0, right - x), height: Math.max(0.0, bottom - y) };
+    return chosenBox(this.inside, this.box, a, b);
   }
 
   /** The place nearest to a point of the element that shows the text. */
@@ -753,19 +763,8 @@ export class Field {
 
   /** For the input method: where the caret is in the window, and the text around it. */
   get input(): TextInput | null {
-    const c = this.#caret();
-    const p = this.inside;
-    if (!this.#on || c === null || p === null || !elements.alive(p)) {
-      return null;
-    }
-    const m = elements.placeOf(p.id);
-    const rect: Box = {
-      x: m.a * c.x + m.c * c.y + m.x,
-      y: m.b * c.x + m.d * c.y + m.y,
-      width: CARET,
-      height: c.height,
-    };
-    return { rect, context: aroundCaret(this.editor) ?? undefined };
+    const rect = this.#on ? caretBox(this.inside, this.#caret()) : null;
+    return rect === null ? null : { rect, context: aroundCaret(this.editor) ?? undefined };
   }
 
   /** It got the focus; `byKeys`: by Tab. */
@@ -796,7 +795,7 @@ export class Field {
   }
 
   /** The window has the keyboard, or not. */
-  set active(on: bool) {
+  wake(on: bool): void {
     if (on !== this.#active) {
       this.#active = on;
       this.#steady();

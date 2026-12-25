@@ -2,9 +2,13 @@
 
 import {
   Bindings,
+  BoundRun,
   Buffer,
   ComputePass,
   Format,
+  GpuFunction,
+  GpuFunctionOptions,
+  GpuValue,
   Pipeline,
   PipelineOptions,
   Sampler,
@@ -12,7 +16,8 @@ import {
   TextureUse,
 } from "velvet-gpu";
 import { within } from "./color";
-import { BLOOM_DOWN, BLOOM_UP, bloomFirst, finishShader } from "./shader";
+import { bloomFirst, finishShader } from "./shader";
+import { NARROWED, Narrowed, Wide, WIDENED, Widened } from "./spreading";
 
 export type BloomOptions = {
   /** How much of the light spreads: 0 none, 1 as much again. */
@@ -61,9 +66,8 @@ export function levelsOf(light: Texture): i32 {
   return levels;
 }
 
-type Step = { pipeline: Pipeline; bindings: Bindings[]; x: i32; y: i32 };
-
 const NAME = "scene3d/bloom";
+const HOW: GpuFunctionOptions = { format: Format.Rgba16f, name: NAME };
 
 /**
  * What it takes for a picture of one size: the bright light at half the size, a quarter and so on, then back up
@@ -74,7 +78,16 @@ export class Glare {
   readonly bindings: Bindings;
   /** Pictures since it was used. */
   idle: i64 = 0;
-  #steps: Step[] = [];
+  /** The first step, at half the size of the light. */
+  readonly #first: Pipeline;
+  readonly #bright: Bindings[];
+  readonly #narrow: GpuFunction<Narrowed> = new GpuFunction(NARROWED, HOW);
+  readonly #widen: GpuFunction<Widened> = new GpuFunction(WIDENED, HOW);
+  readonly #wide: GpuValue<Wide> = new GpuValue<Wide>({ part: 0.0 });
+  /** What `#wide` has. */
+  #part: f32 = 0.0;
+  /** The others, down and up again. */
+  #steps: BoundRun[] = [];
   #pass: ComputePass | null = null;
   #views: Texture[] = [];
   readonly #sampler: Sampler = new Sampler({ linear: true });
@@ -99,29 +112,27 @@ export class Glare {
       downs.push(level(this.#down, i));
     }
     const first = Pipeline.compute(bloomFirst(samples), "main", NAME);
-    this.#step(first, first.bind(0, [numbers, light, downs[0]]), downs[0]);
-    const down = Pipeline.compute(BLOOM_DOWN, "main", NAME);
+    this.#first = first;
+    this.#bright = [first.bind(0, [numbers, light, downs[0]])];
     for (let i: i32 = 1; i < mips; i++) {
-      this.#step(down, down.bind(0, [downs[i - 1], this.#sampler, downs[i]]), downs[i]);
+      this.#steps.push(this.#narrow.bind([downs[i - 1], this.#sampler, downs[i]]));
     }
-    const up = Pipeline.compute(BLOOM_UP, "main", NAME);
     let wide = downs[mips - 1];
     for (let i: i32 = mips - 2; i >= 1; i--) {
       const into = level(this.#up, i - 1);
-      this.#step(up, up.bind(0, [numbers, downs[i], wide, this.#sampler, into]), into);
+      this.#steps.push(this.#widen.bind([this.#wide, downs[i], wide, this.#sampler, into]));
       wide = into;
     }
     this.finish = Pipeline.render(finishShader(samples, true), options);
     this.bindings = this.finish.bind(0, [numbers, light, downs[0], wide, this.#sampler]);
   }
 
-  #step(pipeline: Pipeline, bindings: Bindings, into: Texture): void {
-    this.#steps.push({
-      pipeline,
-      bindings: [bindings],
-      x: (into.width + 7) / 8,
-      y: (into.height + 7) / 8,
-    });
+  /** Each step up gets this much of what is wider: the second of the numbers that `Bloom.write` gives. */
+  spread(part: f32): void {
+    if (part !== this.#part) {
+      this.#part = part;
+      this.#wide.set({ part });
+    }
   }
 
   /** Records the steps up to the last. */
@@ -131,17 +142,23 @@ export class Glare {
     have?.again(NAME);
     const pass = have ?? new ComputePass(NAME);
     this.#pass = pass;
+    const half = this.#down;
+    pass.run(this.#first, this.#bright, (half.width + 7) / 8, (half.height + 7) / 8);
     for (const s of this.#steps) {
-      pass.run(s.pipeline, s.bindings, s.x, s.y);
+      s.run(pass);
     }
     pass.end();
   }
 
   dispose(): void {
     this.bindings.dispose();
+    this.#bright[0].dispose();
     for (const s of this.#steps) {
-      s.bindings[0].dispose();
+      s.dispose();
     }
+    this.#narrow.dispose();
+    this.#widen.dispose();
+    this.#wide.dispose();
     for (const v of this.#views) {
       v.dispose();
     }
@@ -157,12 +174,16 @@ function half(side: i32): i32 {
   return side > 1 ? side / 2 : 1;
 }
 
+async function made(p: Promise<Pipeline>): Promise<void> {
+  const _ = await p;
+}
+
 /** Makes its shaders without keeping the thread. */
-export function prepareBloom(samples: i32, options: PipelineOptions): Promise<Pipeline>[] {
+export function prepareBloom(samples: i32, options: PipelineOptions): Promise<void>[] {
   return [
-    Pipeline.computeAsync(bloomFirst(samples), "main", NAME),
-    Pipeline.computeAsync(BLOOM_DOWN, "main", NAME),
-    Pipeline.computeAsync(BLOOM_UP, "main", NAME),
-    Pipeline.renderAsync(finishShader(samples, true), options),
+    made(Pipeline.computeAsync(bloomFirst(samples), "main", NAME)),
+    new GpuFunction(NARROWED, HOW).ready(),
+    new GpuFunction(WIDENED, HOW).ready(),
+    made(Pipeline.renderAsync(finishShader(samples, true), options)),
   ];
 }

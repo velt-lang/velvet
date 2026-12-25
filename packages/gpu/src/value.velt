@@ -1,0 +1,193 @@
+// gpu: `GpuValue`, a struct on the graphics card that several functions read.
+
+import { entryCount, entryValue, typeOf } from "velt/reflect";
+import { Buffer } from "./buffer";
+import { gpuGeneration } from "./device";
+import { submits } from "./memory";
+import { Stamp } from "./stamp";
+import { BufferUse } from "./types";
+import { GpuType } from "velt/gpu";
+
+/** What a `GpuValue` is whatever its struct is. */
+export class ValueMemory {
+  /** As it was given; its numbers are taken out when the first function says of what kind each is. */
+  #value: any;
+  #type: GpuType | null = null;
+  readonly #numbers: u32[] = [];
+  /** Buffers with it: more than one when it changed between two uses of one submit. */
+  #spots: Spot[] = [];
+  #device: i32 = -1;
+  /** Its place in `#spots`; -1: no buffer has the newest numbers. */
+  #at: i64 = -1;
+  #gone: bool = false;
+
+  constructor(value: any) {
+    this.#value = value;
+  }
+
+  /** This package only (all below but `dispose`). */
+  change(value: any): void {
+    this.#alive();
+    this.#value = value;
+    const type = this.#type;
+    if (type !== null && numbersInto(this.#numbers, 0, type, WHO, "it", value)) {
+      this.#at = -1;
+    }
+  }
+
+  /** As it was given last, for a function that runs on the processor. */
+  get value(): any {
+    this.#alive();
+    return this.#value;
+  }
+
+  /** The buffer that has it, for something that is recorded now and takes a `type`. */
+  use(type: GpuType | null = null): Buffer {
+    this.#alive();
+    if (this.#type === null) {
+      if (type === null) {
+        throw new Error(
+          "gpu: a GpuValue learns from a function how its numbers lie: give it to one before a shader in text",
+        );
+      }
+      this.#type = type;
+      const _ = numbersInto(this.#numbers, 0, type, WHO, "it", this.#value);
+    }
+    if (this.#device !== gpuGeneration()) {
+      this.#drop();
+      this.#device = gpuGeneration();
+    }
+    const now = submits();
+    if (this.#at < 0) {
+      // Writing goes before all that isn't submitted: what was recorded with the last one must still read that.
+      let free: i64 = 0;
+      while (free < this.#spots.length && this.#spots[free].used === now) {
+        free += 1;
+      }
+      if (free === this.#spots.length) {
+        const buffer = new Buffer(blockSize(this.#numbers.length * 4), BufferUse.Uniform);
+        this.#spots.push({ buffer, stamp: new Stamp(), used: -1 });
+      }
+      this.#spots[free].buffer.writeU32(this.#numbers);
+      this.#at = free;
+    }
+    const s = this.#spots[this.#at];
+    s.used = now;
+    return s.buffer;
+  }
+
+  /** Of the buffer that `use` gave last. */
+  get stamp(): Stamp {
+    this.#alive();
+    return this.#spots[this.#at].stamp;
+  }
+
+  /** Frees its memory, once the GPU is done with it. Again does nothing. */
+  dispose(): void {
+    this.#gone = true;
+    this.#value = null;
+    this.#drop();
+  }
+
+  #drop(): void {
+    for (const s of this.#spots) {
+      s.stamp.over();
+      s.buffer.dispose();
+    }
+    this.#spots = [];
+    this.#at = -1;
+  }
+
+  #alive(): void {
+    if (this.#gone) {
+      throw new Error("gpu: the GpuValue is disposed");
+    }
+  }
+}
+
+const WHO = "a GpuValue";
+
+type Spot = { buffer: Buffer; stamp: Stamp; used: i64 };
+
+/**
+ * A struct in the graphics card's memory, for a `GpuFunction` or a `GpuPixels` that takes such a struct, in its place. It
+ * is worth it for one that several take, or that seldom changes: a struct given as it is gets a place in each function.
+ *
+ *     const view = new GpuValue<View>({ width: 800.0, height: 600.0, … });
+ *     bright.draw(pass, [light, view]);
+ *     view.set(next);
+ */
+export class GpuValue<T> extends ValueMemory {
+  constructor(value: T) {
+    super(value);
+  }
+
+  /** What uses it from now on gets `value`; what was recorded before still has the last one. */
+  set(value: T): void {
+    this.change(value);
+  }
+}
+
+/** The bytes of a block with so many in it. */
+export function blockSize(bytes: i64): i64 {
+  return (bytes + 15) / 16 * 16;
+}
+
+/**
+ * Puts the numbers of `v`, a `type`, into `out` from `at` on, one behind the other as they lie in a block. Gives whether
+ * one is another than was there. A message says `who` got it, and calls it `name`.
+ */
+export function numbersInto(
+  out: u32[],
+  at: i64,
+  type: GpuType,
+  who: string,
+  name: string,
+  v: any,
+): bool {
+  if (type.fields.length === 0) {
+    const bits = bitsOf(type, who, name, v);
+    if (at < out.length) {
+      const other = out[at] !== bits;
+      out[at] = bits;
+      return other;
+    }
+    out.push(bits);
+    return true;
+  }
+  if (typeof v !== "object" || v === null || entryCount(v) !== type.fields.length) {
+    throw new TypeError(`gpu: ${who}: ${name} is a struct, not ${what(v)}`);
+  }
+  let [other, next] = [false, at];
+  for (let i: i64 = 0; i < type.fields.length; i++) {
+    const f = type.fields[i];
+    // (No name of the field is put together: this runs in every picture, and would take memory.)
+    const more = numbersInto(out, next, f.type, who, name, entryValue(v, i));
+    other = other || more;
+    next += f.type.size / 4;
+  }
+  return other;
+}
+
+function bitsOf(type: GpuType, who: string, name: string, v: any): u32 {
+  if (type.name === "bool" ? typeof v !== "boolean" : typeof v !== "number") {
+    throw new TypeError(`gpu: ${who}: ${name} is a ${type.name}, not ${what(v)}`);
+  }
+  switch (type.name) {
+    case "bool":
+      return (v as bool) ? 1 : 0;
+    case "f32":
+      return (v as f32).toBits();
+    case "i32":
+      return (v as i32) as u32;
+    case "u32":
+      return v as u32;
+    default:
+      throw new TypeError(`gpu: ${who}: ${name} is a ${type.name}, which can't be passed yet`);
+  }
+}
+
+/** What a message calls something that was given. */
+export function what(v: any): string {
+  return v === null || v === undefined ? `${v}` : `a ${typeOf(v).name}`;
+}
