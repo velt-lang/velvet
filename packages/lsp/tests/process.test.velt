@@ -1,12 +1,23 @@
 // lsp: a server that is a program: what goes in and comes out, its last words, and its end, however it comes. The programs here are
 // the system's own small ones, of macOS and Linux.
 import { utf8Encode } from "velt/encoding";
-import { platform } from "velt/os";
+import { copyFileSync, mkdirSync, rmSync } from "velt/fs";
+import { platform, tmpdir } from "velt/os";
+import { pid as ownPid } from "velt/process";
+import { execSync, spawn as start } from "velt/process/child";
 import { describe, expect, it } from "velt/test";
 import { Connection, Host, Reply } from "../src/connection";
 import { Session } from "../src/lib";
-import { ProcessWire } from "../src/process";
-import { hangers, hangingIn, hangingOn } from "../src/hanging";
+import { hangersOf, ProcessWire } from "../src/process";
+import {
+  Ends,
+  Hanging,
+  hangers,
+  hangingIn,
+  hangingOn,
+  printed,
+  windowsFolder,
+} from "../src/hanging";
 import { Tail } from "../src/tail";
 import { Published } from "../src/types/action";
 import { crash, runs } from "./running";
@@ -178,12 +189,105 @@ describe("what a server started", () => {
    21    20 S    Fri Dec 25 15:38:04 2026
    23    20 Z    Fri Dec 25 15:38:04 2026
    30     1 S    Fri Dec 25 15:38:05 2026
+    x    20 S    Fri Dec 25 15:38:05 2026
+  -31    20 S    Fri Dec 25 15:38:05 2026
+    0    20 S    Fri Dec 25 15:38:05 2026
+   32     x S    Fri Dec 25 15:38:05 2026
 rubbish`;
     const all = hangingIn(text);
-    expect(all.map((h) => h.pid)).toEqual([1, 20, 22, 21, 30]);
-    expect(all[1].start).toBe("Thu Dec 24 15:38:03 2026");
+    expect(all.map((h) => h.pid)).toEqual([20, 22, 21, 30]);
+    expect(all[0].start).toBe("Thu Dec 24 15:38:03 2026");
     expect(hangingOn(20, all).map((h) => h.pid)).toEqual([21, 22]);
     expect(hangingOn(30, all)).toEqual([]);
+  });
+
+  it("isn't what hangs on a stranger who has its number by now", async () => {
+    if (elsewhere("isn't what hangs on a stranger who has its number by now")) {
+      return;
+    }
+    const over = start("/bin/sh", ["-c", "exit 0"]);
+    const _ = await over.wait();
+    const stranger = start("/bin/sh", ["-c", "sleep 60 & wait"]);
+    let theirs: i64[] = [];
+    try {
+      const late = performance.now() + 10000.0;
+      while (theirs.length === 0 && performance.now() < late) {
+        theirs = (await hangers(stranger.pid as i64)).map((h) => h.pid);
+      }
+      expect(theirs.length).toBe(1);
+      expect(await hangersOf(over, stranger.pid as i64)).toBeNull();
+      expect((await hangersOf(stranger, stranger.pid as i64))!.map((h) => h.pid)).toEqual(theirs);
+    } finally {
+      stranger.kill("SIGKILL");
+      for (const one of theirs) {
+        crash(one);
+      }
+    }
+    expect(await hangers(1)).toEqual([]);
+  });
+
+  it("is ended before the server's number is free, or not at all", () => {
+    const ends = new Ends();
+    const one: Hanging = { pid: 20, parent: 2, start: "a" };
+    expect(ends.begin()).toBe(true);
+    expect(ends.close()).toBeNull();
+    // Another may still begin.
+    expect(ends.begin()).toBe(true);
+    ends.found([one]);
+    ends.done();
+    expect(ends.close()).toBeNull();
+    ends.done();
+    expect(ends.close()!).toEqual([one]);
+    expect(ends.begin()).toBe(false);
+    expect(ends.close()!).toEqual([one]);
+  });
+
+  it("isn't ended by a program that comes to it late", async () => {
+    if (elsewhere("isn't ended by a program that comes to it late")) {
+      return;
+    }
+    const text = await printed("/bin/sh", ["-c", "echo $$; exec sleep 60"], 200);
+    const late = Number(text.trim()) as i64;
+    const still = runs(late);
+    if (still) {
+      crash(late);
+    }
+    expect(still).toBe(false);
+  });
+
+  it("ends with it on Windows too", async () => {
+    if (platform() !== "win32") {
+      console.log("did nothing (only for Windows) ends with it on Windows too");
+      return;
+    }
+    const folder = `${tmpdir()}\\velvet-lsp-tree-${ownPid()}`;
+    const [name, system] = [`velvet-ping-${ownPid()}.exe`, `${windowsFolder()}\\System32`];
+    const running = (): bool => execSync("tasklist", [
+      "/NH",
+      "/FI",
+      `IMAGENAME eq ${name}`,
+    ]).stdout.includes("velvet-ping");
+    mkdirSync(folder, { recursive: true });
+    try {
+      copyFileSync(`${system}\\PING.EXE`, `${folder}\\${name}`);
+      const wire = new ProcessWire({
+        program: `${system}\\cmd.exe`,
+        args: ["/d", "/c", `${name} -n 60 127.0.0.1 >nul`],
+        cwd: folder,
+        env: new Map<string, string>([["PATH", folder]]),
+      });
+      const connection = new Connection(wire, new Heard());
+      const listening = connection.listen();
+      await until("it runs", running);
+      await connection.close(50);
+      await listening;
+      await until("it has ended", () => !running());
+    } finally {
+      if (running()) {
+        const _ = execSync("taskkill", ["/F", "/IM", name]);
+      }
+      rmSync(folder, { recursive: true });
+    }
   });
 });
 

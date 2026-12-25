@@ -3,7 +3,7 @@
 
 import { platform } from "velt/os";
 import { envAll } from "velt/process";
-import { exec } from "velt/process/child";
+import { ChildProcess, spawn as start } from "velt/process/child";
 
 /** A program, known by its number and the time of its start: numbers are given out again. */
 export type Hanging = { readonly pid: i64; readonly parent: i64; readonly start: string };
@@ -13,14 +13,25 @@ const SLOW: i64 = 2000;
 /** So long those that hang on a server that had to be ended may take to end by themselves. */
 const GRACE: f64 = 300.0;
 
+/** Whether this may be the number of a program that is to be ended: 1 is the system's first, and to `kill` 0 and less are whole groups. */
+function isProgram(pid: i64): bool {
+  return pid > 1;
+}
+
+function isWhole(word: string): bool {
+  return /^[0-9]{1,15}$/.test(word);
+}
+
 /** The lines of `ps -o pid=,ppid=,stat=,lstart=`, without those that only wait for their end to be read. */
 export function hangingIn(text: string): Hanging[] {
   const all: Hanging[] = [];
   for (const line of text.split("\n")) {
     const words = line.trim().split(/\s+/);
-    if (words.length > 3 && !words[2].startsWith("Z")) {
-      const start = words.slice(3).join(" ");
-      all.push({ pid: Number(words[0]) as i64, parent: Number(words[1]) as i64, start });
+    if (words.length > 3 && isWhole(words[0]) && isWhole(words[1]) && !words[2].startsWith("Z")) {
+      const [pid, parent]: i64[] = [Number(words[0]) as i64, Number(words[1]) as i64];
+      if (isProgram(pid)) {
+        all.push({ pid, parent, start: words.slice(3).join(" ") });
+      }
     }
   }
   return all;
@@ -43,18 +54,49 @@ export function hangingOn(pid: i64, all: readonly Hanging[]): Hanging[] {
   return out;
 }
 
-/** What the program prints; "" when it isn't there, or takes too long. */
-async function printed(program: string, args: string[]): Promise<string> {
-  let text = "";
-  const run = async (): Promise<void> => {
+/** Runs one of the system's programs to its end, which is `over` then. */
+class Run {
+  text: string = "";
+  over: bool = false;
+
+  async read(child: ChildProcess): Promise<void> {
     try {
-      text = (await exec(program, args)).stdout;
+      for (;;) {
+        const part = await child.readStdout();
+        if (part === "") {
+          break;
+        }
+        this.text += part;
+      }
+      const _ = await child.wait();
     } catch (_) {
-      // This system has none.
+      // What is broken has ended.
     }
-  };
-  await Promise.race([run(), sleep(SLOW)]);
-  return text;
+    this.over = true;
+    child.close();
+  }
+}
+
+/**
+ * What the program prints; "" when it isn't there. One that takes too long is ended, and it is waited for: a `kill` that came to its
+ * work later might meet a stranger, who has the number by then.
+ */
+export async function printed(program: string, args: string[], slow: i64 = SLOW): Promise<string> {
+  let child: ChildProcess;
+  try {
+    child = start(program, args, { stdin: "ignore", stdout: "pipe", stderr: "ignore" });
+  } catch (_) {
+    // This system has none.
+    return "";
+  }
+  const run = new Run();
+  const reading = run.read(child);
+  await Promise.race([reading, sleep(slow)]);
+  if (!run.over) {
+    child.kill("SIGKILL");
+    await reading;
+  }
+  return run.text;
 }
 
 async function everybody(): Promise<Hanging[]> {
@@ -63,22 +105,28 @@ async function everybody(): Promise<Hanging[]> {
 
 /** What hangs on `pid` now. To be asked before that one is ended: after it nobody knows any more. Nothing on Windows (`endTree`). */
 export async function hangers(pid: i64): Promise<Hanging[]> {
-  return platform() === "win32" ? [] : hangingOn(pid, await everybody());
+  return platform() === "win32" || !isProgram(pid) ? [] : hangingOn(pid, await everybody());
 }
 
 async function tell(signal: string, all: readonly Hanging[]): Promise<void> {
-  if (all.length > 0) {
-    const _ = await printed("/bin/kill", [`-${signal}`, ...all.map((h) => `${h.pid}`)]);
+  const pids = all.map((h) => h.pid).filter((pid) => isProgram(pid));
+  if (pids.length > 0) {
+    const _ = await printed("/bin/kill", [`-${signal}`, ...pids.map((pid) => `${pid}`)]);
   }
+}
+
+/** The folder of Windows itself. (Its name comes in other letters too, in Git Bash as "SYSTEMROOT".) */
+export function windowsFolder(): string {
+  const all = envAll();
+  const name = Object.keys(all).find((n) => n.toUpperCase() === "SYSTEMROOT");
+  return name === undefined ? "C:\\Windows" : all[name];
 }
 
 /** Windows: ends `pid` with all that hangs on it. */
 export async function endTree(pid: i64): Promise<void> {
-  if (platform() === "win32") {
-    const all = envAll();
-    const name = Object.keys(all).find((n) => n.toUpperCase() === "SYSTEMROOT");
-    const root = name === undefined ? "C:\\Windows" : all[name];
-    const _ = await printed(`${root}\\System32\\taskkill.exe`, ["/T", "/F", "/PID", `${pid}`]);
+  if (platform() === "win32" && isProgram(pid)) {
+    const program = `${windowsFolder()}\\System32\\taskkill.exe`;
+    const _ = await printed(program, ["/T", "/F", "/PID", `${pid}`]);
   }
 }
 
@@ -99,4 +147,38 @@ export async function endAll(all: readonly Hanging[]): Promise<void> {
     still = await left();
   }
   await tell("KILL", still);
+}
+
+/**
+ * The ends of one server that are under way, and what hung on it. A number is the server's for as long as the system wasn't asked
+ * how it ended, on Windows until its handle is closed: so what is ended by its number is ended before that.
+ */
+export class Ends {
+  readonly #hanging: Hanging[] = [];
+  #underWay: i64 = 0;
+  #closed: bool = false;
+
+  /** One begins, and `done` has to be called after it. False: the server is gone, and nothing may be ended any more. */
+  begin(): bool {
+    this.#underWay += this.#closed ? 0 : 1;
+    return !this.#closed;
+  }
+
+  /** `all` hung on the server, surely on it. */
+  found(all: readonly Hanging[]): void {
+    this.#hanging.push(...all);
+  }
+
+  done(): void {
+    this.#underWay -= 1;
+  }
+
+  /** From now on none begins. Null while one is under way; else what hung on the server. */
+  close(): Hanging[] | null {
+    if (this.#underWay > 0) {
+      return null;
+    }
+    this.#closed = true;
+    return this.#hanging.slice();
+  }
 }
