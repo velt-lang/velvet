@@ -6,7 +6,7 @@ All of it, in order of weight and with what is no gap, is in the tracking issue 
 
 | Gap | What we do | Filed |
 |---|---|---|
-| `{ ...ROUND, duration: 4.0 }`, given to a function, where `ROUND` is a constant of the module with a `"linear" as const` in it: `velt check` of core's tests takes 154 s of processor time instead of 59, and warns of a `catch` in another file because of "mismatched types" here. A small program doesn't show it. | Write the fields out (core's `unseen.velt`). | not yet |
+| `{ ...ROUND, duration: 4.0 }` of a constant that has an `as const` in it and no type written, in a program with a typed `Proxy`: the check starts over for "mismatched types", up to 4 times with core. | Write the constant's type: `const ROUND: Motion & { repeat?: bool } = …` (core's `unseen.velt`). | told Velt, with a small program |
 | JSX passes by the overloads of a function and takes the types of its implementation; a call takes them. | Components of their own: `MultiSelect` and `MultiCombobox` beside `Select` and `Combobox`. | velt #6455 |
 | JSX refuses a component whose props are a union; a call takes it. | The same: `MultiSelect`, `MultiCombobox`. | velt #6456 |
 | A component whose model is a pair, `Define.Model<[f64, f64]>`, makes every other control of the program take more memory: a checkbox that is drawn again 157 blocks in place of 129, a switch 374 in place of 317. | A struct: `SliderRange` of `RangeSlider`. | no small program shows it yet |
