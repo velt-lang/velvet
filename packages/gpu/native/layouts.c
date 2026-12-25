@@ -21,7 +21,8 @@ wgsl *vgpu_array_text(const char *text, size_t length) {
     named |= s->resource[i].named;
   }
   for (int32_t i = 0; i < s->count; i++) there |= s->tokens[i].length == sizeof word - 1 && !memcmp(s->tokens[i].at, word, sizeof word - 1);
-  if (list || (named && there)) return s;
+  // (One that couldn't be read to its end may have an array further on.)
+  if (list || (there && (named || s->error[0]))) return s;
   wgsl_free(s);
   return NULL;
 }
